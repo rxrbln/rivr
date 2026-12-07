@@ -538,6 +538,37 @@ static const OpCost ev5[OC_COUNT] = {
     {},
 };
 
+// Alpha 21264 (EV6), out of order: its Hardware Reference Manual (Compaq
+// DS-0027C-TE, 2002), 2.3: four integer pipes in two clusters, U0 and U1
+// (shifts and byte operations, conditional branches; U1 the pipelined
+// multiplier, 7 cycles) and L0 and L1 (loads and stores), adds and logic on
+// all four, loads 3 (FP 4); FP add and multiply 4 on FA and FM, divt 15
+// holding FA 12 cycles; the extra cycle between the clusters is not modeled
+enum { EV6_U0 = 1,
+       EV6_U1 = 2,
+       EV6_L = 12,
+       EV6_FA = 16,
+       EV6_FM = 32 };
+static const OpCost ev6[OC_COUNT] = {
+    {},
+    {1, 1, 1, EV6_U0 | EV6_U1 | EV6_L},
+    {1, 1, 1, EV6_U0 | EV6_U1},
+    {7, 1, 1, EV6_U1},
+    {7, 1, 1, EV6_U1},
+    {},
+    {},
+    {3, 1, 1, EV6_L},
+    {4, 1, 1, EV6_L},
+    {1, 1, 1, EV6_L},
+    {1, 1, 1, EV6_U0 | EV6_U1},
+    {4, 1, 1, EV6_FA},
+    {4, 1, 1, EV6_FM},
+    {15, 12, 1, EV6_FA},
+    {},
+    {},
+    {},
+};
+
 // RISC-V generic: an in-order dual-issue core, GCC's sifive-7.md (the U74):
 // pipe A loads, stores, B branches, multiplies, divides and FP, the ALU
 // either; ALU 2 with a bypass of 1 to ALU, branch and store data, so ALU 1
@@ -664,6 +695,8 @@ static const OpCost a64[OC_COUNT] = {
 // 1.0.4, A.49, fcn 0-4): prefetch for ultrasparc3.
 // From the 21164 on, loads to $31 and $f31 are prefetches (Alpha
 // Architecture Handbook v4, table A-1): prefetch for ev5.
+// ev6: the 21264's AMASK (its manual, table 2-15: BWX, FIX, MVI, no CIX),
+// prefetches (2.6) and 64-byte Dcache blocks (2.1.5.2): line 64.
 // The i486 and the Pentium Pro take no bt, bts, btr or btc (GCC's
 // X86_TUNE_USE_BT leaves them out): slowBitOps.
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
@@ -717,6 +750,7 @@ static const CpuModel models[] = {
     {"ultrasparc3", "sparc sparc64", "vis2,prefetch", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"niagara4", "sparc sparc64", "vis3,cbcond", true, 2, 0, false, n4, 0, 0, 0, false, false, 0},
     {"ev5", "alpha", "prefetch", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
+    {"ev6", "alpha", "fix,mvi,prefetch", true, 4, 0, false, ev6, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"generic", "rv64", "", false, 2, 1, false, rvio, 0, 0, 0, false, false, 0},
     {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0},
     {"armv8.2", "arm64", "fp16", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},

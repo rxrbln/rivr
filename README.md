@@ -4702,6 +4702,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `ultrasparc3` | sparc, sparc64 | vis2, prefetch; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
   | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
+  | `ev6` | alpha | fix, mvi, prefetch (the 21264's AMASK, its manual's table 2-15; CIX came with the 21264A, `--cpu ev6+cix`) | out-of-order, 4 (U0, U1, L0, L1; FA, FM) | Alpha 21264/EV6 Hardware Reference Manual (Compaq DS-0027C-TE, 2002), 2.3 |
   | `generic` | rv64 | (baseline; rv64's default schedule) | in-order, 2 (pipes A, B) | an in-order dual-issue core: GCC 16.2's `sifive-7.md` (the SiFive U74, GCC's dual-issue in-order RISC-V description) |
   | `rva23` | rv64 | c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | out-of-order, 4 | an out-of-order core: GCC 16.2's `generic-ooo.md` and `generic-vector-ooo.md` (which issue six); RVA23 Profiles 1.0 |
   | `armv8.2` | arm64 | fp16 (the Cortex-A76 class: FP16 arithmetic, the N1 guide's H-form operations) | out-of-order, 4 | the generic AArch64 out-of-order table: Arm's Neoverse N1 Software Optimization Guide (PJDOC-466751330-9707 issue 4.0, the A76's core), checked against the Neoverse N2's (PJDOC-466751330-18256 issue 5.0) |
@@ -4766,7 +4767,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   on the divider; loads and stores not issuing together, the multiplier
   taking E0 again when it completes, `cmov`'s 2 cycles and the 21164's issue
   from aligned groups of four (GCC's `alpha_align_insns` pads them with
-  `unop`) are not modeled; RISC-V `generic` (an in-order dual-issue
+  `unop`) are not modeled; `ev6` (the 21264, out of order, so not
+  scheduled; not the default) four integer pipes in two clusters, U0 and
+  U1 for shifts, byte operations and conditional branches (U1 the
+  pipelined multiplier, 7 cycles for all products) and L0 and L1 for loads
+  and stores, adds and logic on all four, loads 3 (FP 4), FP add and
+  multiply 4, `divt` 15 holding the adder pipe 12 cycles, 64-byte Dcache
+  blocks as the prefetch line (against `--cpu generic+fix+mvi+prefetch`
+  31 of 125 programs and kernels change, text 1235632 to 1236252 bytes:
+  constant products by 7-cycle `mulq` become longer `s4addq`, `s8addq`
+  chains); RISC-V `generic` (an in-order dual-issue
   core, GCC's `sifive-7.md`) pipe A for loads, stores and FP-integer
   moves, B for branches, multiplies, divides and FP, the ALU either: ALU
   2 with a bypass of 1 to ALU, branch and store data users, folded as ALU
@@ -5178,7 +5188,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   test-all` once per model of each target (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
   bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`, `cortex-a76` and `neoverse-n2` for
-  arm64 armv8.2 and armv9;
+  arm64 armv8.2 and armv9, `ev6` for alpha ev6;
   x86-64 atom and bulldozer natively), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
   (a load's delay filled on the R4000, a multiplication started first on

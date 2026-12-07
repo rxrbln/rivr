@@ -201,6 +201,7 @@ cpu_models() {
 	arm) echo "armv7/cortex-a9" ;;
 	sparc) echo "ultrasparc/TI-UltraSparc-II,-vis2/qemu-sparc32plus ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 	sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
+	alpha) echo "ev6/ev6" ;;
 	esac
 }
 
