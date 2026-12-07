@@ -6920,6 +6920,29 @@ instruction set with MMX and 3DNow!, WinChip tuning), best of 2:
 | gcc `-O2` | 28 | 20 | 13 | 12 | 25 | 11 |
 | gcc `-O3` | 28 | 20 | 35 | 12 | 28 | 12 |
 
+An AMD K6-III (600 MHz, out of order, MMX and 3DNow!, no `cmov`, 494 MB
+RAM) in the same machine, master b52c0fb: rivr `--cpu i586+mmx+3dnow` (no
+K6 model; the Pentium's schedule) against gcc `-march=k6-3`, best of 2:
+
+| K6-III | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|--------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 689.7 | 602.2 | 0.87x | 596.0 |
+| SHA-256, 4 MiB (MB/s) | 9.5 | 9.5 | 1.00x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 8317040 | 1709742 | 4.86x | |
+| CoreMark workloads (iter/s) | 1763 | 1858 | 0.95x | 1819 |
+
+| K6-III (MB/s) | ascii | count | lead | latin1 | valid ASCII | valid mixed |
+|---------------|------:|------:|-----:|-------:|------------:|------------:|
+| rivr `-O2` (MMX) | 74 | 68 | 68 | 39 | 97 | 35 |
+| gcc `-O2` | 128 | 40 | 47 | 37 | 128 | 36 |
+| gcc `-O3` | 128 | 40 | 67 | 39 | 128 | 42 |
+
+| K6-III (MFLOPS) | FFT | SOR | MC | sparse | LU | composite |
+|-----------------|----:|----:|---:|-------:|---:|----------:|
+| rivr `-O2` (x87) | 16 | 32 | 13 | 30 | 42 | 27 |
+| gcc `-O2` | 44 | 152 | 23 | 90 | 89 | 79 |
+| gcc `-O3` | 44 | 155 | 23 | 80 | 89 | 78 |
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
