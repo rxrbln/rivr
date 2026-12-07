@@ -257,7 +257,8 @@ ARM::ARM() {
   addr.updHi = 255;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
-  vec.regs = 12;
+  // the register file, as x86's (spill scratch, ld4/st4's v28-v31 outside them)
+  vec.regs = 32;
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
   vec.splatLocal = true;
   for (u32 k = 0; k < 4; k++)

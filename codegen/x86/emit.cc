@@ -313,7 +313,8 @@ X86::X86(bool i386) {
   // SSE2, baseline x86-64: no byte shifts, no 64-bit multiplication, less
   // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
   vec.bytes = 16;
-  vec.regs = 8;
+  // the register file: its spill scratch pair is allocated where nothing spills
+  vec.regs = 16;
   vec.splatLocal = true;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP;
   vec.caps[1] = VC_INT | VC_MUL | VC_CMP;
@@ -1023,7 +1024,7 @@ bool X86::enableExt64(std::string_view name) {
     ext = (ext & EXT_SCALAR) | EXT_AVX512;
     vec.bytes = 64;
     vec.partial = true;
-    vec.regs = 24;
+    vec.regs = 32;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT;
     vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT;
@@ -1036,6 +1037,7 @@ bool X86::enableExt64(std::string_view name) {
     features |= FT_FMA | FT_FROUND;
     ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
+    vec.regs = 16;
     vec.caps[3] |= VC_LT;
     vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA;
     vec.caps[5] = VC_FLOAT | VC_FMA;

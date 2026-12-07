@@ -740,15 +740,14 @@ bool PPC::enableExt(std::string_view name) {
   features |= FT_VEC;
   vec = VecUnit();
   vec.bytes = 16;
-  vec.regs = 16;
+  // AltiVec and VSX: 28 of v2..v31 (v20..v31 saved by the callees)
+  vec.regs = 28;
   if (ext & EXT_VSX) {
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
     return true;
   }
-  // AltiVec: v20..v31 saved by the callees (VSX not measured yet)
-  vec.regs = 28;
   vec.align = 16;
   vec.realign = vec.unpack = true;
   for (u32 k = 0; k < 3; k++)
