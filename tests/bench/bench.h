@@ -1,10 +1,11 @@
 // rivr - shared parts of the kernel benchmark drivers: the clock, the data
-// generator, the best of 5 runs, and the C builds of the kernels (s_ -O2
-// without vectorization, o2_ -O2, o3_ -O3 -march=native, o3f_ that with
-// -fassociative-math (reassociated float sums as rivr -O3), with BENCH_TCC t_
-// by tcc, none with BENCH_NOC, only o2_ and o3_ with BENCH_SCALAR); a driver
-// declares them with C_BUILDS(C_DECL), its DECL(prefix),
-// and lists them after rivr's with C_BUILDS(C_IMPL), its IMPL(name, prefix)
+// generator, the best of BENCH_RUNS (5) runs, and the C builds of the
+// kernels (s_ -O2 without vectorization, o2_ -O2, o3_ -O3 -march=native,
+// o3f_ that with -fassociative-math (reassociated float sums as rivr -O3),
+// with BENCH_TCC t_ by tcc, none with BENCH_NOC, only o2_ and o3_ with
+// BENCH_SCALAR); a driver declares them with C_BUILDS(C_DECL), its
+// DECL(prefix), and lists them after rivr's with C_BUILDS(C_IMPL), its
+// IMPL(name, prefix)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <stddef.h>
@@ -50,10 +51,13 @@ static uint32_t rnd(void) {
 
 static volatile int64_t sink;
 
-// the best time of 5 runs of statement s, in seconds
+// the best time of BENCH_RUNS runs of statement s, in seconds
+#ifndef BENCH_RUNS
+#define BENCH_RUNS 5
+#endif
 #define BEST(s) ({ \
   double best_ = 1e30; \
-  for (int run_ = 0; run_ < 5; run_++) { \
+  for (int run_ = 0; run_ < BENCH_RUNS; run_++) { \
     double t_ = now(); \
     s; \
     t_ = now() - t_; \

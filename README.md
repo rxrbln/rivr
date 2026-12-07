@@ -6624,6 +6624,19 @@ linked on the host:
 | Dhrystone, 5000000 runs (Dhry/s) | 243814 | 125574 | 1.94x |
 | Dhrystone DMIPS | 138.8 | 71.5 | |
 
+After the reload folding (48315c6) the same machine with a Pentium Pro
+(233 MHz, 1 MB L2, 115 MB RAM, its own T2 root with glibc 2.43): rivr
+`--cpu i686` against gcc 16.1 `-O2 -march=pentiumpro` (both with
+`cmov`), built and linked on the host against that system's static
+glibc, one run per build (`BENCH_RUNS=1` for Richards):
+
+| Pentium Pro | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|-------------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 1913.2 | 1818.9 | 0.95x | 1735.8 |
+| SHA-256, 4 MiB (MB/s) | 5.2 | 5.8 | 0.89x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 3096230 | 688401 | 4.50x | |
+| Dhrystone DMIPS | 1762.2 | 391.8 | | |
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
