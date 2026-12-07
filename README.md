@@ -6910,6 +6910,15 @@ instruction set with MMX and 3DNow!, WinChip tuning), best of 2:
 | WinChip 2 | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
 |-----------|-----------:|----------:|-------:|----------:|
 | Richards ms (lower is better) | 2443.3 | 2425.5 | 0.99x | 2402.2 |
+| SHA-256, 4 MiB (MB/s) | 2.5 | 2.6 | 0.96x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 551135 | 346585 | 1.59x | |
+| CoreMark workloads (iter/s) | 411 | 480 | 0.86x | 477 |
+
+| WinChip 2 (MB/s) | ascii | count | lead | latin1 | valid ASCII | valid mixed |
+|------------------|------:|------:|-----:|-------:|------------:|------------:|
+| rivr `-O2` | 25 | 23 | 13 | 12 | 25 | 9 |
+| gcc `-O2` | 28 | 20 | 13 | 12 | 25 | 11 |
+| gcc `-O3` | 28 | 20 | 35 | 12 | 28 | 12 |
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
