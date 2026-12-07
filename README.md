@@ -1116,7 +1116,13 @@ Working end to end on all targets:
 - `-O1` optimizes the SSA IR to a fixpoint: constant folding and algebraic
   simplification (shared with lowering), constant branch folding, merging
   of straight-line blocks, forwarding of jumps through empty blocks,
-  dominator-based common subexpression elimination, jump threading,
+  dominator-based common subexpression elimination (also of the phis of
+  one block with equal operands: the runtime unroller's exit left two
+  for one sum, and the sum's register a copy on each path, two `fmr`
+  of a 6-cycle FPU latency per row of SciMark's `sparse_matmult`, G5
+  `--cpu 970` 526 to 584 MFLOPS; instructions of the tests and kernels
+  x86-64, AArch64, RISC-V, ppc64be -0.03 to -0.04%, ppc -0.1%), jump
+  threading,
   demanded bits (an `and` with a constant demands only the mask's bits, a
   right shift by c of d bits only c + d; an extension or mask that keeps
   every bit its users read goes, a single user reading only such bits
