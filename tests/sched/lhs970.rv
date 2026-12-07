@@ -1,0 +1,12 @@
+// sched: ppc64be 970
+// the 970 flushes a load that may read an older store's bytes in the
+// store's dispatch group or within four instructions after it (970FX
+// User's Manual 6.2): the independent logic goes between std and ld
+// plain: std ld add
+// order: std xor or and ld add
+// cycles: 30 -> 10
+pub fn i64 k(*i64 p, *i64 q, i64 a, i64 b, i64 c) {
+    p[0] = a;
+    i64 x = q[1];
+    x + ((a ^ b) | c) + (b & c)
+}

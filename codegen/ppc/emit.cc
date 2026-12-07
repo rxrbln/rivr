@@ -620,6 +620,57 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
       s.defs.push(CR0);
     break;
   }
+  // dispatch groups (970FX User's Manual 2.2.7.3, 6.1, 6.2): cracked update
+  // forms, X-form integer stores, algebraic loads, andi., divides, addc and
+  // subfc; divides, addc, subfc, mtspr, mfspr and CR logicals first in a
+  // group; mfcr microcoded; addis before TOC-relative accesses, lis and ori
+  // of large displacements
+  bool acc = s.load || s.store || m.op == STDU || m.op == STWU;
+  bool upd = acc && ((m.aux & (AUX_UPD | AUX_UREG)) || m.op == STDU || m.op == STWU);
+  bool far = acc && !upd && !m.index && !(m.flags & MF_DATA) && !fits16(m.imm);
+  bool xst = (m.op == STB || m.op == STH || m.op == STW || m.op == STD) && (m.index || far);
+  if (m.flags & MF_DATA)
+    s.slots++;
+  if (far || (m.op == ADDI && !fits16(m.imm)))
+    s.slots += 2;
+  switch (m.op) {
+  case DIVW:
+  case DIVWU:
+  case DIVD:
+  case DIVDU:
+  case ADDC:
+  case SUBFC: s.group = GF_FIRST | GF_CRACK; break;
+  case LHA:
+  case LWA:
+  case ANDI:
+  case STHBRX:
+  case STWBRX:
+  case STDBRX: s.group = GF_CRACK; break;
+  case MTCTR:
+  case MTLR:
+  case MFLR: s.group = GF_FIRST; break;
+  case SETCR:
+    s.slots = (m.imm & 0x20 ? 3 : 2) + (m.imm & 0x10 ? 1 : 0);
+    s.group = w32 ? GF_ALONE : m.imm & 0x20 ? GF_FIRST
+                                            : 0;
+    break;
+  case P_LA:
+  case P_LAF:
+  case P_LAB: s.slots = 2; break;
+  case BC:
+  case SC:
+  case P_J:
+  case P_JR:
+  case P_CALL:
+  case P_CALLR:
+  case P_RET:
+  case P_TAIL: s.group = GF_END; break;
+  default: break;
+  }
+  if (upd || xst)
+    s.group |= GF_CRACK;
+  if (s.group & GF_CRACK)
+    s.slots++;
 }
 
 MInst PPC::spillLoad(u32 reg, u32 slot) {

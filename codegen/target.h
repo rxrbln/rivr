@@ -357,15 +357,23 @@ const u32 RES0 = 1u << 30;
 // a machine op as the scheduler sees it: its class, its memory access
 // (bytes 0: unknown; base: the r[] index of its address register, -1 none),
 // the r[] indices it reads as addresses (bit mask), resources beyond
-// operands()
+// operands(); for dispatch groups (CpuModel::group) the slots it takes (its
+// instructions, cracked ones two) and GroupFlag bits
 struct SchedInfo {
   u8 cls = OC_NONE;
   bool load = false, store = false;
   u8 bytes = 0;
   i8 base = -1;
   u8 addr = 0;
+  u8 slots = 1, group = 0;
   Vec<u32> uses, defs;
 };
+// GF_CRACK: its last two slots in one group; GF_FIRST: first in a group;
+// GF_ALONE: a group of its own (microcoded); GF_END: ends its group (a branch)
+enum GroupFlag : u8 { GF_CRACK = 1,
+                      GF_FIRST = 2,
+                      GF_ALONE = 4,
+                      GF_END = 8 };
 
 // the size of the buffer Target::regName may write a name into
 constexpr u32 REG_NAME_SIZE = 16;
@@ -379,7 +387,7 @@ struct Target : TargetCost {
   bool slowSextLoad = false;  // CpuModel::slowSextLoad
   bool slowRecord = false;    // CpuModel::slowRecord
   bool slowBitOps = false;    // CpuModel::slowBitOps
-  u8 spreadRegs = 0;          // by RegClass bit: the allocator picks the least recently used register (scheduled in order)
+  u8 spreadRegs = 0;          // by RegClass bit: the allocator picks the least recently used register (code scheduled after allocation: in order, dispatch groups)
   // the CPU model whose costs schedule code without --cpu (codegen/cpu.cc;
   // its extensions not implied), null: none
   const char* schedModel = nullptr;

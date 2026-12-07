@@ -49,6 +49,13 @@ struct CpuModel {
   // out of order, but its vector unit issues in order without renaming:
   // vector registers spread, regions with vector operations list scheduled
   bool vecInOrder = false;
+  // out-of-order issue from dispatch groups formed in order: up to group
+  // slots, the last a branch's (0: none); bit s of groupSide: slot s feeds
+  // the second of a class's two units
+  u8 group = 0, groupSide = 0;
+  // a load that may read an older store's bytes in its group or fewer than
+  // lhsDist instructions after it costs lhsCost cycles (a flush)
+  u8 lhsDist = 0, lhsCost = 0;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's)
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI  ? of(OC_MUL)

@@ -13,6 +13,12 @@
 // width and units. A schedule the model estimates slower is not taken.
 // Hazards the hardware does not interlock are minimum distances on the
 // edges (Hennessy and Gross, ACM TOPLAS 5(3), 1983): useful work for nops.
+// Models that issue out of order from dispatch groups formed in order
+// (CpuModel::group, POWER4 and the 970) are simulated as such: one group a
+// cycle, its slots bound to units, operations issued when their operands
+// and unit are ready, flushes of loads close after stores they may read;
+// the slots are filled by the earliest start first, ties by the critical
+// path (ETF: Hwang, Chow, Anger and Lee, SIAM J. Comput. 18(2), 1989).
 // Debug markers stay after the instruction they followed: -g changes no code.
 
 namespace {
@@ -39,8 +45,9 @@ struct Node {
   i64 off;
   u32 lat, occ, iss;
   u16 units;
-  bool alone;  // issues alone in its cycle
-  bool inc;    // an in-place add of incK to register incR
+  bool alone;     // issues alone in its cycle
+  u8 slots, grp;  // dispatch group slots and GroupFlag bits
+  bool inc;       // an in-place add of incK to register incR
   u32 incR;
   i64 incK;
   u32 before;  // inc: the def its use reads (NONE: before the region)
@@ -75,6 +82,16 @@ struct Sched {
   Vec<Edge> exposed;                // register, its first read before any def in the region
   Vec<u32> mem;                     // the region's memory accesses
   const Vec<MInst>* blk = nullptr;  // the block being scheduled
+  // dispatch groups: store, later load that may read its bytes; per region
+  // node its group and the instructions dispatched through it; per load
+  // (from lhs0) the stores in lhsFrom; the next slot at the region's start
+  Vec<Edge> lhs;
+  Vec<u32> gid, gpos, lhs0, lhsFrom;
+  u32 gslot = 0;
+  // a dispatch group: its cycle, number and next slot, the instructions dispatched
+  struct Grp {
+    u32 t, id, slot, iop;
+  };
 
   Sched(MFunc& fn, Target& t, const CpuModel& c) : f(fn), T(t), C(c) {}
 
@@ -102,6 +119,8 @@ struct Sched {
         si.bytes = 0;
         si.base = -1;
         si.addr = 0;
+        si.slots = 1;
+        si.group = 0;
         clob = false;
         if (m.op != OP_TABLE) {
           T.operands(m, uses, defs, clob);
@@ -165,6 +184,8 @@ struct Sched {
         n.iss = c.iss;
         n.units = c.units;
         n.alone = c.alone;
+        n.slots = si.slots;
+        n.grp = si.group;
       }
     }
     first.push(nodes.n);
@@ -342,14 +363,18 @@ struct Sched {
     }
     u32 sl = C.of(OC_STORE).lat;
     mem.clear();
+    lhs.clear();
     for (u32 j = s; j < e; j++) {
       Node& b = nodes[j];
       if (!b.load && !b.store)
         continue;
       for (u32 i : mem) {
         Node& a = nodes[i];
-        if ((a.store || b.store || (a.vol && b.vol)) && mayAlias(a, b))
+        if ((a.store || b.store || (a.vol && b.vol)) && mayAlias(a, b)) {
           edge(i, j, a.store ? sl : 0);
+          if (C.group && a.store && b.load)
+            lhs.push(Edge{i, j, 0});
+        }
       }
       mem.push(j);
     }
@@ -401,6 +426,181 @@ struct Sched {
     return end;
   }
 
+  // dispatch groups: non-branch slots, whether x may start at slot (its
+  // cracked pair within one group), the next group
+  u32 slotsPer() const { return C.group - 1; }
+  bool fits(const Node& x, u32 slot) const {
+    if ((x.grp & (GF_FIRST | GF_ALONE)) && slot)
+      return false;
+    return !(x.grp & GF_CRACK) || (slot + x.slots - 2) % slotsPer() != slotsPer() - 1;
+  }
+  static void next(Grp& G) {
+    G.t++;
+    G.id++;
+    G.slot = 0;
+  }
+  // the slot after a barrier x at slot
+  u32 advance(const Node& x, u32 slot) const {
+    if (x.grp & GF_END)
+      return 0;
+    if (!fits(x, slot))
+      slot = 0;
+    slot = (slot + x.slots) % slotsPer();
+    return x.grp & GF_ALONE ? 0 : slot;
+  }
+  // the unit of x in slot: of a class with two units the one the slot feeds
+  u32 unitAt(const Node& x, u32 slot, const u32* unitFree) const {
+    if (!x.units)
+      return UNITS;
+    if (C.groupSide && __builtin_popcount(x.units) == 2)
+      return C.groupSide >> slot & 1 ? 31 - __builtin_clz(x.units) : __builtin_ctz(x.units);
+    u32 best = UNITS;
+    for (u32 u = 0; u < UNITS; u++)
+      if (x.units >> u & 1 && (best == UNITS || unitFree[u] < unitFree[best]))
+        best = u;
+    return best;
+  }
+  // load k dispatched next would read an older store too close (its group,
+  // fewer than lhsDist instructions after it)
+  bool hazard(u32 k, const Grp& G) const {
+    for (u32 x = lhs0[k]; x < lhs0[k + 1]; x++) {
+      u32 st = lhsFrom[x];
+      if (gid[st] != NONE && (gid[st] == G.id || G.iop + 1 - gpos[st] < C.lhsDist))
+        return true;
+    }
+    return false;
+  }
+  // dispatches node k of the region at s: its issue cycle's result
+  u32 dispatch(u32 s, u32 k, Grp& G, Vec<u32>& ready, Vec<u8>& done, u32* unitFree, const Vec<u32>& succ0,
+               const Vec<Edge>& es, const Vec<Edge>& bk) {
+    Node& x = nodes[s + k];
+    if (!fits(x, G.slot))
+      next(G);
+    // a flush refetches the load into a group of its own
+    if (x.load && hazard(k, G)) {
+      G.t += C.lhsCost;
+      next(G);
+    }
+    u32 u = unitAt(x, G.slot, unitFree), t = G.t + 1 > ready[k] ? G.t + 1 : ready[k];
+    if (u < UNITS) {
+      if (unitFree[u] > t)
+        t = unitFree[u];
+      unitFree[u] = t + x.occ;
+    }
+    gid[k] = G.id;
+    G.iop += x.slots;
+    gpos[k] = G.iop;
+    for (G.slot += x.slots; G.slot >= slotsPer(); G.slot -= slotsPer()) {
+      G.t++;
+      G.id++;
+    }
+    if ((x.grp & GF_ALONE) && G.slot)
+      next(G);
+    done[k] = 1;
+    for (u32 q = succ0[k]; q < succ0[k + 1]; q++)
+      if (t + es[q].lat > ready[es[q].to])
+        ready[es[q].to] = t + es[q].lat;
+    for (const Edge& b : bk)
+      if (b.from == k && !done[b.to] && t + b.lat > ready[b.to])
+        ready[b.to] = t + b.lat;
+    return t + (x.lat ? x.lat : 1);
+  }
+  // the model's cycles to run the region's nodes in order from group G
+  u32 simGroups(const Vec<u32>& order, u32 s, Grp& G, const Vec<u32>& succ0, const Vec<Edge>& es,
+                const Vec<Edge>& bk) {
+    Vec<u32> ready;
+    Vec<u8> done;
+    ready.resize(order.n);
+    ready.fill(0);
+    done.resize(order.n);
+    done.fill(0);
+    gid.fill(NONE);
+    u32 unitFree[UNITS] = {}, end = 0;
+    for (u32 k : order) {
+      u32 c = dispatch(s, k, G, ready, done, unitFree, succ0, es, bk);
+      if (c > end)
+        end = c;
+    }
+    return end;
+  }
+  // list scheduling for dispatch groups: each slot takes the candidate that
+  // fits it without a flush and starts first, ties by height, then order
+  void groupSchedule(u32 s, u32 n, const Vec<u32>& succ0, Vec<u32>& npred, const Vec<Edge>& es,
+                     const Vec<Edge>& bk, const Vec<u32>& height, Vec<u32>& order, u32& before, u32& after) {
+    gid.resize(n);
+    gpos.resize(n);
+    lhs0.resize(n + 1);
+    lhs0.fill(0);
+    lhsFrom.resize(lhs.n);
+    for (const Edge& x : lhs)
+      lhs0[x.to - s + 1]++;
+    for (u32 k = 0; k < n; k++)
+      lhs0[k + 1] += lhs0[k];
+    for (const Edge& x : lhs)
+      lhsFrom[lhs0[x.to - s]++] = x.from - s;
+    for (u32 k = n; k-- > 0;)
+      lhs0[k + 1] = lhs0[k];
+    lhs0[0] = 0;
+    Grp G0 = {0, 0, gslot, 0}, G = G0, B = G0;
+    order.clear();
+    for (u32 k = 0; k < n; k++)
+      order.push(k);
+    before = simGroups(order, s, B, succ0, es, bk);
+    Vec<u32> ready, cand;
+    Vec<u8> done;
+    ready.resize(n);
+    ready.fill(0);
+    done.resize(n);
+    done.fill(0);
+    gid.fill(NONE);
+    for (u32 k = 0; k < n; k++)
+      if (!npred[k])
+        cand.push(k);
+    u32 unitFree[UNITS] = {};
+    order.clear();
+    while (order.n < n) {
+      u32 best = NONE, bEst = 0;
+      bool bHaz = false;
+      for (u32 c = 0; c < cand.n; c++) {
+        u32 k = cand[c];
+        Node& x = nodes[s + k];
+        if (!fits(x, G.slot))
+          continue;
+        bool hz = x.load && hazard(k, G);
+        u32 u = unitAt(x, G.slot, unitFree), est = G.t + 1 > ready[k] ? G.t + 1 : ready[k];
+        if (u < UNITS && unitFree[u] > est)
+          est = unitFree[u];
+        u32 b = best == NONE ? 0 : cand[best];
+        if (best == NONE || hz < bHaz ||
+            (hz == bHaz && (est < bEst || (est == bEst && (height[k] > height[b] || (height[k] == height[b] && k < b)))))) {
+          best = c;
+          bEst = est;
+          bHaz = hz;
+        }
+      }
+      if (best == NONE) {
+        next(G);
+        continue;
+      }
+      u32 k = cand[best];
+      cand.erase(best);
+      order.push(k);
+      dispatch(s, k, G, ready, done, unitFree, succ0, es, bk);
+      for (u32 q = succ0[k]; q < succ0[k + 1]; q++)
+        if (!--npred[es[q].to])
+          cand.push(es[q].to);
+    }
+    Grp A = G0;
+    after = simGroups(order, s, A, succ0, es, bk);
+    if (after >= before) {
+      after = before;
+      for (u32 k = 0; k < n; k++)
+        order[k] = k;
+      A = B;
+    }
+    gslot = A.slot;
+  }
+
   // nodes [s, e) in a new order, with the cycle estimates before and after
   void listSchedule(u32 s, u32 e, Vec<u32>& order, u32& before, u32& after) {
     u32 n = e - s;
@@ -446,6 +646,10 @@ struct Sched {
         for (u32 x = succ0[k]; x < succ0[k + 1]; x++)
           if (es[x].lat + height[es[x].to] > height[k])
             height[k] = es[x].lat + height[es[x].to];
+    }
+    if (C.group) {
+      groupSchedule(s, n, succ0, npred, es, bk, height, order, before, after);
+      return;
     }
     order.clear();
     for (u32 k = 0; k < n; k++)
@@ -576,8 +780,11 @@ struct Sched {
       Vec<MInst>& in = f.blocks[b].insts;
       // the block's nodes in their new order
       seq.clear();
+      gslot = 0;
       for (u32 s = first[b]; s < first[b + 1];) {
         if (nodes[s].barrier) {
+          if (C.group)
+            gslot = advance(nodes[s], gslot);
           seq.push(s++);
           continue;
         }
@@ -585,7 +792,9 @@ struct Sched {
         while (e < first[b + 1] && !nodes[e].barrier)
           e++;
         u32 before = 0, after = 0;
-        if (e - s > 1 && (!C.ooo || vector(s, e))) {
+        if (e - s == 1 && C.group)
+          gslot = advance(nodes[s], gslot);
+        if (e - s > 1 && (!C.ooo || C.group || vector(s, e))) {
           blk = &in;
           build(s, e, region++);
           recurrences(b, e);
@@ -631,8 +840,9 @@ struct Sched {
 
 // out-of-order models are not scheduled (on the out-of-order host it
 // gained nothing, README.md, CPU models), but their in-order vector unit's regions
+// and those issuing from dispatch groups
 bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est) {
-  if (!C.cost || (C.ooo && !C.vecInOrder))
+  if (!C.cost || (C.ooo && !C.vecInOrder && !C.group))
     return false;
   Sched s(f, T, C);
   s.run(est);

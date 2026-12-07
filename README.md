@@ -4774,8 +4774,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `x86-64-v4` | x86-64 | avx512 (rivr's: F, BW, DQ on 64-byte vectors; CD and VL unused), f16c, bmi, bmi2, lzcnt | out-of-order, 4 | the shared generic table |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
-  | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; the POWER4 Redbook (SG24-7041) 2.3.8, 2.3.9, 3.1.7; load-use penalties from the 970FX User's Manual 1.2.1.1; multiply, divide and branch latencies without public source |
-  | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5; list scheduled as in order (measured) | the POWER4 costs; its VMX unit's 19, 22 and 25 stages (970FX User's Manual 1.2.1.1): simple 2, complex 5, float 8 (the 2 without public source) |
+  | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order from dispatch groups of 4 + branch (`group`) | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; the POWER4 Redbook (SG24-7041) 2.3.8, 2.3.9, 3.1.7; load-use penalties from the 970FX User's Manual 1.2.1.1; multiply, divide and branch latencies without public source |
+  | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order from dispatch groups of 4 + branch (`group`) | the POWER4 costs; its VMX unit's 19, 22 and 25 stages (970FX User's Manual 1.2.1.1): simple 2, complex 5, float 8 (the 2 without public source) |
   | `power6` | ppc64, ppc64be | fsqrt, altivec, fprnd (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units; no public source checked (Le et al., IBM J. Res. Dev. 51(6), 2007, is not freely available) |
   | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec or ISA 2.06 conversions; ldbrx unknown); 64-byte lines for the prefetching | out-of-order, 2 | the e5500 Core Reference Manual needs an NXP account (not read): the e6500's table 10-4, whose units the E6500RM's table 1-3 lists unchanged from the e5500 but mfocrf; Freescale's e5500 white paper (64BTTCHNLGYWP) |
   | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt; its ldbrx, E6500RM table 3-12, not implied); 64-byte lines for the prefetching | out-of-order, 2 | e6500 Core Reference Manual (E6500RM rev. 0), tables 3-1 and 10-4 |
@@ -5273,7 +5273,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `atom` but 3-10% more code from spills, made image fail to compile (a
   vector register spill) and i486 code slower by the estimate (41740 vs
   41286 cycles): only the post-pass runs. Out-of-order models are not
-  scheduled, only their extensions apply: i386 code scheduled for `i686`
+  scheduled (but those dispatching groups, below), only their extensions apply: i386 code scheduled for `i686`
   ran on the out-of-order host (Zen 5) within 1% of the unscheduled code,
   but 6% slower in one UTF-8 kernel; their tables are kept for later use.
   The x86-64 `atom` schedule on the host: with `cmp` moved away from its
@@ -5525,6 +5525,41 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   731, adds 2004 to 2336, thresh 6696 to 10040, blur 387 to 618, Sobel 301
   to 476; the scalar rows, Dhrystone 1915, CoreMark 12573 and Richards
   within noise; other targets byte-identical.
+- Dispatch groups (`CpuModel::group`, `groupSide`, `lhsDist`, `lhsCost`;
+  the owner's decision: the 970 scheduled as the out-of-order core it is).
+  POWER4 and the 970 issue out of order from groups of up to five
+  instructions formed in program order, one group a cycle: four
+  non-branch slots and a branch in the last; both instructions of a
+  cracked one (update forms, X-form integer stores, `lha`/`lwa`, `andi.`,
+  divides, `addc`/`subfc`) in one group; divides, `addc`/`subfc`,
+  `mtspr`/`mfspr` (`mtctr`, `mtlr`, `mflr`) and CR logicals (`setcr`'s
+  `cror`) first in a group; microcoded ones (`mfcr`) a group of their
+  own; slots 0 and 3 feed the first, 1 and 2 the second FX, LS and FP
+  queue and unit; a load that may read an older store's bytes in the
+  store's group, or that executes before the store's address is known,
+  flushes and refetches (about 20 cycles; the manual's rule: four
+  instructions or more after the store) (970FX User's Manual 1.7,
+  2.2.7.3, 6.1, 6.2; Tendler et al. 2002). The backend gives each
+  instruction's slots and `GroupFlag`s (`SchedInfo::slots`, `group`;
+  `addis` of TOC-relative accesses and `lis`/`ori` of large displacements
+  count as slots). The scheduler simulates that machine (`Sched::dispatch`:
+  group formation, slot-bound units, issue when operands and unit are
+  ready, the flush for a load that may read a store in its group or fewer
+  than `lhsDist` instructions after it, by the same alias test as the
+  dependences), and fills each slot by the earliest start, ties by the
+  critical path, then by the original order: ETF (Hwang, Chow, Anger and
+  Lee, "Scheduling Precedence Graphs in Systems with Interprocessor
+  Communication Times", SIAM J. Comput. 18(2), 1989) with the group's
+  slots as the processors; the original order stays where the model
+  estimates no gain. Latency is no objective of its own (the core issues
+  out of order): what changes the estimate is fewer groups, units in
+  balance through the slots and no flushes. Registers spread as for the
+  in-order models: the hardware renames, but the scheduler runs after
+  allocation, and a register reused at once forbids the reorderings
+  (image `planar_gray`'s three `mulli` on both multipliers instead of one
+  needs the loaded bytes in three registers). Other models and targets
+  are byte-identical (all test programs and kernels at `-O2`, every
+  target and model).
 - RISC-V costs from primary sources instead of GCC's machine
   descriptions: `generic` from the U74 Core Complex Manual, `rva23` from
   the X100 measured by `tests/bench/rvlat.cc` (K3, CPU 5; above). With
@@ -6189,29 +6224,14 @@ its group, flushes the group (about 20 cycles; 970FX User's Manual 1.7,
 6.1 and 6.2). Unscheduled (as out-of-order models are), LINPACK's
 unrolled `daxpy` loaded each `dy[i + 1]` after the store of `dy[i]`;
 gcc's own `-O2` code with only that order changed in its assembly fell
-from 1636 to 1224 MFLOPS (100-u). The `970` model is list scheduled as
-in order since (its registers spread). At `-O2 --cpu 970`, one run each:
+from 1636 to 1224 MFLOPS (100-u). The `970` model was list scheduled as
+in order next (its registers spread). At `-O2 --cpu 970`, one run each:
 LINPACK 100-u 1133 to 1449 MFLOPS (gcc 1636), 500-u 616 to 651, SHA-256
 83.6 to 87.9 MB/s, Adler-32 bytes 1058 to 1160, UTF-8 count 599 to 633,
 image scalar planar-y 167 to 238 and blend 178 to 206, AltiVec blur 616
 to 703, SciMark sparse 584 to 618, CoreMark 7187 to 7324; but SciMark FFT
 636 to 582 and MC 86 to 78, Adler-32 sums 534 to 486, image scalar
 rgba-y 234 to 220, Dhrystone -2.5% (three runs each, `setarch -R`).
-`--cpu power4` shares the design and stays unscheduled until measured.
-
-A dispatch group model in the shared scheduler was measured and not kept;
-it is a follow-up (970FX User's Manual 6.1 and 6.2: in-order groups of
-five, load-hit-store flushes), so the 970 can be out of order again: the
-970 out of order, list scheduled with a dispatch group
-as the cycle (up to four operations and a branch; cracked update forms,
-`lwa`, X-form stores, `andi.`, divides and `addc`/`subfc` in two slots
-of one group, divides, `mtctr` and `cror` first in a group, `mfcr`
-alone; 970FX User's Manual 1.7, 2.2.7.3, 6.1), a load that may read an
-older store's bytes out of its group and four instructions after it
-(6.2). One run each at `-O2 --cpu 970` against the unscheduled code: as in
-order +2.6%, the group model +2.5% (geometric mean over all rows; -0.1%
-against in order), +1.6% without spread registers, binding slots 0 and 3
-to the first and 1 and 2 to the second FX, LS and FP queues (6.1) -0.2%.
 Measured on the G5 with small loops: `std` then `lfd` of its bytes 19.5
 cycles per iteration, with six instructions between 9.6, another
 doubleword 2.0; `mfcr` 5.75 against `mfocrf` 2.25; a load of a
@@ -6220,7 +6240,32 @@ when the store's data comes late, but one 4096 or 8192 bytes away costs
 12 to 17 cycles (partially overlapping modulo 4096: 40): the store queue
 compares page offsets only. SciMark's FFT, whose `data[i]` and `data[j]`
 lie 4096 and 8192 bytes apart in its last stages, runs 11% slower per
-butterfly at 1024 points with spread registers (2% at 64).
+butterfly at 1024 points with spread registers (2% at 64) as in order.
+
+Since, POWER4 and the 970 are out-of-order models with dispatch groups
+(CPU models above: group formation, slot-bound queues, the load-hit-store
+flush; their default schedule for `ppc64` and `ppc64be`), and fetch
+placement pads only where no instruction runs the nops (Dhrystone 46 to
+13 nops). One run of that final state (`-O2`, the default `970`
+schedule, PIN=1), against the in-order schedule of before (master: the
+default-schedule numbers above, Dhrystone 3704.6 ms) and the unscheduled
+code at the start of that work (gcc 16.1 `-O2`, `-mcpu=power4`, in
+parentheses): Dhrystone 27.0 to 28.1 M/s (28.5; gcc 19.9), SHA-256 87.8
+to 86.2 MB/s (83.7; 81.6), UTF-8 count 637 to 623 and valid-a 771 to 770
+(596, 611; 478, 941), Adler-32 bytes 1165 to 1050 and sums 488 to 477
+(1057, 537; 948, 335), image scalar rgba-y 220 to 238, planar-y 239 to
+241, blend 207 to 208 (233, 168, 179; gcc 208, 216, 227), blur 150
+(136; 163), LINPACK 100 1596 (1172; 1256), 100-u 1482 to 1487 (1157;
+1554), 500-u 635 to 633 (621; 667), SciMark FFT 577 to 624, MC 76 to
+63, sparse 621 to 596 (593, 61, 527; 603, 104, 476), LU 1504 (1141;
+1155), composite 651 to
+731 (638; 641), CoreMark 7326 to 7347 (7164; 8099), Richards 173.4 to
+174.0 ms (204.4; 178.2), AltiVec Adler-32 sums 951 (827). The Adler-32
+byte loop lost its in-order interleave: the model gives an update
+form's new base the load's latency instead of its add's, so the loads
+after `lbzu` go later (a follow-up: a latency per result). MC and sparse
+are not explained (MC's loop moved by the padding no longer run before
+it).
 
 ### IA-64
 
