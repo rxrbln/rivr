@@ -4,8 +4,9 @@
 //
 // -O1 iterates to a fixpoint: constant folding and algebraic simplification,
 // folding of constant branches, merging of straight-line blocks, dominator
-// based common subexpression elimination, removal of extensions whose users
-// only read low bits, and dead code removal by irCleanup. Then element-wise
+// based common subexpression elimination, hoisting of what both sides of a
+// branch compute, removal of extensions whose users only read low bits, and
+// dead code removal by irCleanup. Then element-wise
 // loops become vector loops (comp/vectorize.cc), repeated loads of a block
 // are removed, and byte loads and stores of consecutive addresses combine
 // into wide accesses. Instructions are never moved, so the order constraints of the
@@ -1410,6 +1411,127 @@ struct Opt {
         return true;
       if (x <= 0 || idom[x] < 0 || idom[x] == x)
         return x == (i32)a->id;
+    }
+  }
+
+  // --- code hoisting ---
+
+  // An operation both successors of a branch compute, each with the branch's
+  // block as its only predecessor, runs once at that block's end (code
+  // hoisting of very busy expressions: Muchnick, "Advanced Compiler Design
+  // and Implementation", 1997, 13.5). Loads and divisions only from before
+  // any side effect of their blocks; constants and addresses go along.
+  struct HEnt {
+    u64 h;
+    Inst* i;
+    i32 next;
+  };
+  static bool leaf(Inst* i) { return !i->args.n && numberable(i); }
+  static bool ordered(Inst* i) {
+    return i->op == Op::Load || i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU;
+  }
+  static bool effect(Inst* i) { return !i->dead && !isPure(i) && i->op != Op::DbgValue; }
+  // i computes its value from operands available at the end of s's predecessor
+  static bool hoistable(Inst* i, Block* s) {
+    if (i->dead || i->op == Op::Phi || leaf(i) || isVecTy(i->ty) ||
+        !(numberable(i) || (i->op == Op::Load && !i->vol)))
+      return false;
+    for (Inst* a : i->args)
+      if (a->bb == s && !leaf(a))
+        return false;
+    return true;
+  }
+  static u64 hoistKey(Inst* i) {
+    u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign;
+    u64 sum = 0, seq = 0;
+    for (Inst* a : i->args) {
+      u64 k = leaf(a) ? valueHash(a) : (u64)(uintptr_t)a * 0xC2B2AE3D27D4EB4Full;
+      sum += k;
+      seq = seq * 31 ^ k;
+    }
+    return h ^ (commutative(i->op) ? sum : seq);
+  }
+  static bool sameOperand(Inst* a, Inst* b) { return a == b || (leaf(a) && leaf(b) && valueEqual(a, b)); }
+  static bool sameOp(Inst* x, Inst* y) {
+    if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
+        x->aux != y->aux || x->args.n != y->args.n)
+      return false;
+    if (x->args.n == 1)
+      return sameOperand(x->args[0], y->args[0]);
+    return (sameOperand(x->args[0], y->args[0]) && sameOperand(x->args[1], y->args[1])) ||
+           (commutative(x->op) && sameOperand(x->args[0], y->args[1]) && sameOperand(x->args[1], y->args[0]));
+  }
+  static void moveToEnd(Inst* i, Block* B) {
+    i->bb = B;
+    B->insts.insert(B->insts.n - 1, i);
+  }
+  void hoistCommon() {
+    Vec<u8> late;
+    Vec<HEnt> ents;
+    Vec<i32> heads;
+    for (Block* B : f->blocks) {
+      Inst* t = B->term();
+      if (!t || t->op != Op::CondBr)
+        continue;
+      Block *s0 = t->tgt[0], *s1 = t->tgt[1];
+      if (s0 == s1 || s0 == B || s1 == B || s0->preds.n != 1 || s1->preds.n != 1)
+        continue;
+      late.resize(f->nextId);
+      u32 n = 16;
+      while (n < 2 * s1->insts.n)
+        n *= 2;
+      heads.resize(n);
+      heads.fill(-1);
+      ents.clear();
+      // s1's candidates, more as their operands are hoisted
+      auto offer = [&](Inst* j) {
+        if (j->bb != s1 || !hoistable(j, s1) || (late[j->id] && ordered(j)))
+          return;
+        u64 h = hoistKey(j);
+        ents.push(HEnt{h, j, heads[h & (n - 1)]});
+        heads[h & (n - 1)] = (i32)ents.n - 1;
+      };
+      bool side = false;
+      for (Inst* j : s1->insts) {
+        late[j->id] = side;
+        side |= effect(j);
+      }
+      for (Inst* j : s1->insts)
+        offer(j);
+      side = false;
+      bool any = false;
+      for (Inst* i : s0->insts) {
+        if (i->dead)
+          continue;
+        bool now = side;
+        side |= effect(i);
+        if (!hoistable(i, s0) || (now && ordered(i)))
+          continue;
+        u64 h = hoistKey(i);
+        Inst* j = nullptr;
+        for (i32 e = heads[h & (n - 1)]; e >= 0 && !j; e = ents[e].next)
+          if (ents[e].h == h && !ents[e].i->dead && sameOp(i, ents[e].i))
+            j = ents[e].i;
+        if (!j)
+          continue;
+        for (Inst* a : i->args)
+          if (a->bb == s0)
+            moveToEnd(a, B);
+        moveToEnd(i, B);
+        if (i->lowBits != j->lowBits)
+          i->lowBits = 0;
+        replace(j, i);
+        any = true;
+        for (u32 u = 0; u < i->users.n; u++)
+          offer(i->users[u]);
+      }
+      if (!any)
+        continue;
+      u32 w = 0;
+      for (Inst* i : s0->insts)
+        if (i->bb == s0)
+          s0->insts[w++] = i;
+      s0->insts.resize(w);
     }
   }
 
@@ -7717,6 +7839,8 @@ struct Opt {
       forward();
       irCleanup(f);
       cse();
+      irCleanup(f);
+      hoistCommon();
       irCleanup(f);
       loads();
       irCleanup(f);

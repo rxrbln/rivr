@@ -1,0 +1,39 @@
+// exit: 42
+// what both sides of a branch compute runs once before it (code hoisting):
+// both's load, product and conversion; after's loads follow a store on
+// their sides (q may be p) and stay there
+// ir-count: 1 = mul
+// ir-count: 1 itof
+// ir-count: 3 load
+i64 g = 0;
+f64 h = 0.0;
+
+fn i64 both(*i64 p, i64 a, i64 b) {
+    if a > b {
+        g = p[0] * a;
+        h = a as f64 + 0.5;
+        return 1;
+    }
+    g = p[0] * a + 3;
+    h = a as f64 * 2.0;
+    2
+}
+
+fn i64 after(*i64 p, *i64 q, i64 a) {
+    if a > 0 {
+        q[0] = a;
+        return p[0] + 1;
+    }
+    q[1] = a;
+    p[0] + 2
+}
+
+fn isize main() {
+    [2]i64 v;
+    v[0] = 5;
+    v[1] = 0;
+    i64 r = both(&v[0], 4, 3) + g;
+    r += both(&v[0], 2, 3) + g + (h as i64);
+    r += after(&v[0], &v[0], 7) + after(&v[0], &v[0], -1);
+    (r - 15) as isize
+}

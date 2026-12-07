@@ -1,0 +1,12 @@
+// sched: ppc64be 970
+// the 970 moves an integer to an FPR through memory (std, lfd), a load in
+// its store's dispatch group or within four instructions flushes (970FX
+// User's Manual 6.1, 6.2): the conversion both sides make is hoisted before
+// the branch, where the independent logic goes between std and lfd
+// plain: std lfd fcfid
+// order: std xor lfd fcfid
+// cycles: 54 -> 32
+pub fn f64 k(*i64 p, i64 x, i64 a, i64 b, f64 s) {
+    p[1] = ((a ^ b) | (a & x)) + (b | x);
+    if (a < b) s + x as f64 else s * x as f64
+}

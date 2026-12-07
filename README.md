@@ -1120,8 +1120,13 @@ Working end to end on all targets:
   for one sum, and the sum's register a copy on each path, two `fmr`
   of a 6-cycle FPU latency per row of SciMark's `sparse_matmult`, G5
   `--cpu 970` 526 to 584 MFLOPS; instructions of the tests and kernels
-  x86-64, AArch64, RISC-V, ppc64be -0.03 to -0.04%, ppc -0.1%), jump
-  threading,
+  x86-64, AArch64, RISC-V, ppc64be -0.03 to -0.04%, ppc -0.1%), code
+  hoisting (an operation both successors of a branch compute, each with
+  the branch's block as its only predecessor, runs once before the
+  branch; loads and divisions only from before any side effect of their
+  blocks; Muchnick, "Advanced Compiler Design and Implementation", 13.5:
+  SciMark's `random_next` converts `k` to a double on both of its
+  `haveRange` paths, `tests/opt/hoist.rv`), jump threading,
   demanded bits (an `and` with a constant demands only the mask's bits, a
   right shift by c of d bits only c + d; an extension or mask that keeps
   every bit its users read goes, a single user reading only such bits
@@ -5584,6 +5589,25 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   the second group instead of slot 2) gains nothing in the model (23
   cycles either way), so the loss to 1050 MB/s is not explained by the
   base's latency.
+  Conversions between integers and floats go through memory on the
+  PowerPC CPUs without direct moves (all before POWER8's `mtvsrd` and
+  `mfvsrd`): `std` and `lfd`, `stfd` and `ld`, a flush where the load
+  follows too close. The scheduler saw them as a store and a dependent
+  load, but SciMark MC's two conversions a sample were each alone in a
+  side block of `random_next`'s `haveRange` branch, five and eight
+  instructions without independent work: the load in its store's group.
+  Code hoisting (`-O1` above) moves the conversion both sides make into
+  the block computing `k`, where the index updates go between `std` and
+  `lfd`; and each conversion of a block has a stack slot of its own (one
+  slot of the function before: a second conversion's store waited for
+  the first's load), so a block's stores go ahead of its loads
+  (`tests/sched/cvt970.rv`, `cvt2970.rv`). The model's estimate of MC's
+  blocks fell from 374 to 244 cycles; to be measured on the G5. Where a
+  region has no independent work the flush stays (as where a
+  conversion's result feeds the next one: `exp`'s `fctidz`, `stfd`, `ld`
+  then `std`, `lfd`): work from other iterations (unrolling, software
+  pipelining) is the next step. Unscheduled code (`ppc` without `--cpu`)
+  keeps the store and the load in its selection order, back to back.
 - RISC-V costs from primary sources instead of GCC's machine
   descriptions: `generic` from the U74 Core Complex Manual, `rva23` from
   the X100 measured by `tests/bench/rvlat.cc` (K3, CPU 5; above). With
@@ -6314,6 +6338,11 @@ manual 6.1) twice a sample, the selects of `k < 0` and the index wraps
 and the `under_curve` count through `fcmpu`, `cror`, `mfocrf` (gcc
 branches), `lwa` (cracked) for the indices, and the common
 `haveRange == 0` path out of line (two taken branches a call).
+Since, the conversion both `haveRange` paths make is hoisted into the
+block computing `k` (code hoisting), where the scheduler puts the index
+updates between `std` and `lfd`, and each conversion of a block has its
+own stack slot (CPU models above, dispatch groups); the out-of-line path
+is an empty block now. To be measured on the G5.
 
 ### IA-64
 

@@ -116,7 +116,11 @@ struct Sel : ISel {
     return true;
   }
 
-  i32 cvtSlot[2] = {-1, -1};  // stack slots for moves between register files without fmove
+  // stack slots for moves between register files without fmove: one per
+  // conversion of a block, so the scheduler may overlap them
+  Vec<u32> cvtSlots;
+  u32 cvtNext = 0;
+  void prepare(Block*) override { cvtNext = 0; }
 
   // POWER8 moves between the register files, else they go through memory
   bool fmove() const { return !w32 && (M.features & FT_FMOVE); }
@@ -132,37 +136,38 @@ struct Sel : ISel {
   }
 
   // FPUs before POWER8 cannot move to and from GPRs, data goes through memory
-  u32 slot(u32 k) {
-    if (cvtSlot[k] < 0) {
+  u32 cvtSlot() {
+    if (cvtNext == cvtSlots.n) {
       mf.slots.push(MSlot{8, 8, 0});
-      cvtSlot[k] = (i32)mf.slots.n - 1;
+      cvtSlots.push(mf.slots.n - 1);
     }
-    return (u32)cvtSlot[k];
+    return cvtSlots[cvtNext++];
   }
-  MInst atSlot(MInst m, i64 off, u32 k = 0) {
+  static MInst atSlot(MInst m, i64 off, u32 s) {
     m.flags = MF_FRAME;
-    m.sym = slot(k);
+    m.sym = s;
     m.imm = off;
     return m;
   }
-  // a doubleword between the register files (slot k without direct moves)
-  u32 toFpr(u32 x, u32 k) {
+  // a doubleword between the register files (through memory without direct moves)
+  u32 toFpr(u32 x) {
     u32 t = newV(RC_FP);
     if (fmove())
       put(mI(MTVSRD, t, x, 0));
     else {
-      put(atSlot(mS(STD, R1, x, 0), 0, k));
-      put(atSlot(mI(LFD, t, R1, 0), 0, k));
+      u32 s = cvtSlot();
+      put(atSlot(mS(STD, R1, x, 0), 0, s));
+      put(atSlot(mI(LFD, t, R1, 0), 0, s));
     }
     return t;
   }
-  u32 toGpr(u32 f, u32 k) {
-    u32 t = newV();
+  u32 toGpr(u32 f, u32 t) {
     if (fmove())
       put(mI(MFVSRD, t, f, 0));
     else {
-      put(atSlot(mS(STFD, R1, f, 0), 0, k));
-      put(atSlot(mI(LD, t, R1, 0), 0, k));
+      u32 s = cvtSlot();
+      put(atSlot(mS(STFD, R1, f, 0), 0, s));
+      put(atSlot(mI(LD, t, R1, 0), 0, s));
     }
     return t;
   }
@@ -213,10 +218,10 @@ struct Sel : ISel {
       y = z;
     }
     u32 c = newV(RC_FP);
-    put(mI(FCFID, c, toFpr(y, 0), 0));
+    put(mI(FCFID, c, toFpr(y), 0));
     if (!i->sign) {
       u32 ec = newV(RC_FP);
-      put(mI(FCFID, ec, toFpr(e, 1), 0));
+      put(mI(FCFID, ec, toFpr(e), 0));
       // c * e + c: doubled from 2^63 on, exact, rounded once to single
       MInst m = mR(FMADD, v(i), c, ec);
       m.nu = 3;
@@ -234,7 +239,7 @@ struct Sel : ISel {
     poolLoad(c, 0x43e0000000000000ull, false);
     put(mR(FSUB, s, x, c));
     put(mI(FCTIDZ, b, s, 0));
-    u32 ga = toGpr(a, 0), gb = toGpr(b, 1), t = newV(), m = newV(), u = newV(), u1 = newV(), u2 = newV();
+    u32 ga = toGpr(a, newV()), gb = toGpr(b, newV()), t = newV(), m = newV(), u = newV(), u1 = newV(), u2 = newV();
     put(mI(ADDI, t, ga, 1));
     put(mI(SRADI, m, t, 63));
     put(mR(ADD, u, gb, t));
@@ -755,10 +760,11 @@ struct Sel : ISel {
           put(mI(XORIS, lo, x, 0x8000));
         }
         li(cb->insts, hi, 0x43300000);
-        put(atSlot(mS(STW, R1, hi, 0), be ? 0 : 4));
-        put(atSlot(mS(STW, R1, lo, 0), be ? 4 : 0));
+        u32 sl = cvtSlot();
+        put(atSlot(mS(STW, R1, hi, 0), be ? 0 : 4, sl));
+        put(atSlot(mS(STW, R1, lo, 0), be ? 4 : 0, sl));
         u32 d = newV(RC_FP), c = newV(RC_FP), r = i->ty == IT_F32 ? newV(RC_FP) : v(i);
-        put(atSlot(mI(LFD, d, R1, 0), 0));
+        put(atSlot(mI(LFD, d, R1, 0), 0, sl));
         poolLoad(c, i->sign ? 0x4330000080000000ull : 0x4330000000000000ull, false);
         put(mR(FSUB, r, d, c));
         if (i->ty == IT_F32)
@@ -768,23 +774,16 @@ struct Sel : ISel {
         itof(i);
         break;
       } else {
-        u32 t = newV(RC_FP);
-        if (fmove())
-          put(mI(MTVSRD, t, reg(a), 0));
-        else {
-          put(atSlot(mS(STD, R1, reg(a), 0), 0));
-          put(atSlot(mI(LFD, t, R1, 0), 0));
-        }
-        put(mI(FCFID, v(i), t, (i->ty == IT_F32) | (i->sign ? 0 : 2)));
+        put(mI(FCFID, v(i), toFpr(reg(a)), (i->ty == IT_F32) | (i->sign ? 0 : 2)));
         break;
       }
     // 32-bit: signed only, unsigned conversions are runtime helpers
     case ::Op::FToI:
       if (w32) {
-        u32 t = newV(RC_FP);
+        u32 t = newV(RC_FP), sl = cvtSlot();
         put(mI(FCTIWZ, t, reg(a), 0));
-        put(atSlot(mS(STFD, R1, t, 0), 0));
-        put(atSlot(mI(LWZ, v(i), R1, 0), be ? 4 : 0));
+        put(atSlot(mS(STFD, R1, t, 0), 0, sl));
+        put(atSlot(mI(LWZ, v(i), R1, 0), be ? 4 : 0, sl));
         break;
       } else if (!fpcvt() && !i->sign) {
         ftou(i);
@@ -792,12 +791,7 @@ struct Sel : ISel {
       } else {
         u32 t = newV(RC_FP);
         put(mI(FCTIDZ, t, reg(a), i->sign ? 0 : 2));
-        if (fmove())
-          put(mI(MFVSRD, v(i), t, 0));
-        else {
-          put(atSlot(mS(STFD, R1, t, 0), 0));
-          put(atSlot(mI(LD, v(i), R1, 0), 0));
-        }
+        toGpr(t, v(i));
         break;
       }
     // singles already are in double format

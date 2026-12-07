@@ -1,0 +1,11 @@
+// sched: ppc64be 970
+// each conversion of a block has its own stack slot: the second's store
+// need not wait for the first's load, both stores go ahead of the loads
+// with the independent logic between (970FX User's Manual 6.1, 6.2)
+// plain: std lfd fcfid fdiv
+// order: std xor lfd fcfid fdiv
+// cycles: 90 -> 47
+pub fn f64 k(*i64 p, i64 a, i64 b, i64 c) {
+    p[1] = ((a ^ c) | (b & c)) + (a | b);
+    a as f64 / b as f64
+}
