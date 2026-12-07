@@ -6656,6 +6656,14 @@ model; both schedule for the Pentium), best of 2:
 | Dhrystone, 5000000 runs (Dhry/s) | 358374 | 236491 | 1.52x | |
 | Dhrystone DMIPS | 204.0 | 134.6 | | |
 
+UTF-8 kernels on the K5 (MB/s, one run per build, `BENCH_RUNS=1`):
+
+| AMD K5 | ascii | count | lead | latin1 | valid ASCII | valid mixed |
+|--------|------:|------:|-----:|-------:|------------:|------------:|
+| rivr `-O2` | 22 | 14 | 8 | 8 | 22 | 7 |
+| gcc `-O2` | 24 | 13 | 8 | 9 | 24 | 9 |
+| gcc `-O3` | 24 | 13 | 23 | 9 | 24 | 10 |
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
