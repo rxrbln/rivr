@@ -5072,6 +5072,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   (-2.9%); image, LINPACK, SciMark (composite 135 both) and nn16 within
   the noise (identical code varies by up to 4% within a run); o32 (gcc
   -mabi=32) UTF-8 ascii 78 to 107 (gcc 99), valid-a 98 to 107.
+  Set for `power4` and `970` too, fetch and fetchBlock 32: "Fetches are
+  aligned on 8-word blocks", eight instructions a cycle (970FX User's
+  Manual 1.7, 6.1; IBM SG24-7041 2.3.2). On the G5 at `-O2 --cpu 970`
+  (one run each): Richards 204.3 to 177.4 ms, UTF-8 valid-a 607 to 774
+  MB/s, SciMark LU 1073 to 1142 and MC 68 to 87 MFLOPS, but FFT 654 to 603
+  (the same code 16 bytes further on, its time moved into the short
+  bit-reversal loop the model places in one block either way;
+  unexplained), others within the noise; kernel text +1.3%.
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose depth d stays below its 32-bit multiply latency (64-bit

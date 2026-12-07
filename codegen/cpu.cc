@@ -848,8 +848,10 @@ static const CpuModel models[] = {
     {"x86-64-v4", "x86-64", "avx512,bmi,bmi2,lzcnt", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
-    {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0},
-    {"970", "ppc64 ppc64be", "fsqrt,altivec", true, 5, 0, false, g5, 0, 0, 0, false, false, 0},
+    // POWER4 and 970 fetch aligned 8-word blocks (970FX User's Manual 1.7, 6.1 and
+    // 6.2; SG24-7041 2.3.2)
+    {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0, 32, 32},
+    {"970", "ppc64 ppc64be", "fsqrt,altivec", true, 5, 0, false, g5, 0, 0, 0, false, false, 0, 32, 32},
     {"power6", "ppc64 ppc64be", "fsqrt,altivec,fprnd", false, 5, 0, false, p6s, 0, 0, 0, false, false, 0},
     {"e5500", "ppc64 ppc64be", "isel", true, 2, 0, false, e55, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"e6500", "ppc64 ppc64be", "isel,altivec", true, 2, 0, false, e65, 0, 0, 0, false, false, 0, 0, 0, 64},
