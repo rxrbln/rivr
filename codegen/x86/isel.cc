@@ -1840,6 +1840,85 @@ struct Sel : ISel {
     }
   }
 
+  // a permute control loaded from a global, read by the permutes from memory
+  static bool ctlMem(Inst* c) { return c->op == ::Op::VLoad && c->aux == 2 && c->args[0]->op == ::Op::Global; }
+  static bool onlyCtl(Inst* c) {
+    for (Inst* u : c->users)
+      if (u->op != ::Op::DbgValue && (u->op != ::Op::VPerm || u->args[0] == c || (u->args.n > 2 && u->args[2] == c)))
+        return false;
+    return true;
+  }
+  // VLoad aux 4: the 128-bit block j from addr + j * imm, AVX2 and AVX-512
+  // the first broadcast, the others inserted
+  u32 blocks() const { return evex() ? 4 : avx() ? 2
+                                                 : 1; }
+  void blockLoad(Inst* i, Inst* a) {
+    MInst m = vm(mLd(blocks() > 1 ? VBCASTI128 : MOVDQU_LD, v(i), 0, 0));
+    addrMode(a, m, 1, 16);
+    put(m);
+    for (u32 j = 1; j < blocks(); j++) {
+      MInst n = vm(mP(VINSERTI128));
+      n.nd = 1;
+      n.nu = 2;
+      n.r[0] = n.r[1] = v(i);
+      addrMode(a, n, 2, 16);
+      n.imm += (i64)j * i->imm;
+      n.aux |= j << X_BLK;
+      put(n);
+    }
+  }
+  // VStore aux 4: whole blocks stored or extracted to memory; the first
+  // size bytes of each block (SSE, AVX2) by pieces of 8, 4, 2 and 1 bytes
+  void blockStore(Inst* i, Inst* a, Inst* b) {
+    u32 x = reg(b), s = i->size;
+    for (u32 j = 0; j < blocks(); j++) {
+      if (s == 16) {
+        MInst m = vm(mSt(blocks() > 1 ? VEXTRACTM : MOVDQU_ST, 0, x, 0));
+        addrMode(a, m, 0, 16);
+        m.imm += (i64)j * i->imm;
+        m.aux |= j << X_BLK;
+        put(m);
+        continue;
+      }
+      u32 t = x;
+      if (j) {
+        t = newV(RC_VEC);
+        MInst e = mRR(VEXTRACTI128, t, x);
+        e.aux = X_VEX;
+        put(e);
+      }
+      for (u32 o = 0; o < s;) {
+        u32 n = s - o >= 8 ? 8 : s - o >= 4 ? 4
+                             : s - o >= 2   ? 2
+                                            : 1,
+            d = o / 4;
+        u32 u = d ? newV(RC_VEC) : t;
+        if (d) {
+          MInst p = mRRi(PSHUFD, u, t, d | (d < 3 ? d + 1 : d) << 2);
+          p.aux = x128();
+          put(p);
+        }
+        MInst m;
+        if (n >= 4) {
+          m = mSt(STF, 0, u, 0);
+          m.aux = n == 8;
+        } else {
+          u32 g = newV();
+          MInst mv = mRR(MOVQ_XF, g, u);
+          mv.imm = 1;
+          put(mv);
+          if (o % 4)
+            put(m2i(SHRI, g, 8 * (o % 4)));
+          m = mSt(n == 2 ? ST16 : ST8, 0, g, 0);
+        }
+        addrMode(a, m, 0, n);
+        m.imm += (i64)j * i->imm + o;
+        put(m);
+        o += n;
+      }
+    }
+  }
+
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -1875,6 +1954,12 @@ struct Sel : ISel {
         put(m);
         break;
       }
+      if (i->aux == 4) {
+        blockLoad(i, a);
+        break;
+      }
+      if (ctlMem(i) && onlyCtl(i))
+        break;
       if (i->size < laneBytes(i->ty)) {
         extLoad(i, a, part);
         break;
@@ -1896,6 +1981,10 @@ struct Sel : ISel {
         put(m);
         break;
       }
+      if (i->aux == 4) {
+        blockStore(i, a, b);
+        break;
+      }
       if (i->size < laneBytes(b->ty)) {
         truncStore(i, a, b, part);
         break;
@@ -1909,6 +1998,27 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Phi: vcopy(v(i), tmp(i)); break;
+    // pshufb in each 128-bit block (a constant control read from memory),
+    // or'ed with the third operand
+    case ::Op::VPerm: {
+      u32 d = i->args.n > 2 ? newV(RC_VEC) : v(i), ra = reg(a);
+      MInst m = mP(PSHUFBM);
+      if (ctlMem(b) && dataAddr(b->args[0], m, 16)) {
+        if (!vex() && !evex()) {
+          vcopy(d, ra);
+          ra = d;
+        }
+        m.nd = m.nu = 1;
+        m.r[0] = d;
+        m.r[1] = ra;
+        put(vm(m));
+      } else {
+        vbin(PSHUFB, d, ra, reg(b));
+      }
+      if (i->args.n > 2)
+        vbin(POR, v(i), d, reg(i->args[2]));
+      break;
+    }
     case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl)
     case ::Op::VLen: {

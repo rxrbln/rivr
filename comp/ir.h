@@ -124,7 +124,12 @@ enum class Op : u8 {
   // aligned one of a + bytes - 1, and lo, that of a (unused if a is aligned),
   // by c = VAlignCtl(a) (or of an address congruent modulo the vector size);
   // VUnpack(v) imm j (units with unpack): the lanes of ty from part j of v's
-  // narrower elements of size bytes in memory order, extended by sign
+  // narrower elements of size bytes in memory order, extended by sign;
+  // VPerm(a, c[, o]) (units with perm): in each block of perm bytes, byte k
+  // in memory order is a's byte c[k] of that block, 0 where c[k] >= 0x80
+  // (written 0x80 + perm: a zero second operand gives it too), or'ed with
+  // o's; VLoad aux 4 reads block j of perm bytes at addr + j * imm,
+  // VStore aux 4 writes the first size bytes of block j there
   VLen,
   VLoad,
   VStore,
@@ -139,6 +144,7 @@ enum class Op : u8 {
   VAlignCtl,
   VRealign,
   VUnpack,
+  VPerm,
   // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);
   // it never faults
   Prefetch,
@@ -566,6 +572,9 @@ struct VecUnit {
   bool unpack = false;       // realigned whole vectors of narrower elements, unpacked (VUnpack)
   u8 xfer = 0;               // instructions' worth of a word from vector lanes (VAll, VFirst, VLoaded)
   u8 cvtBits = 0;            // VC_CVT: IToF rounds correctly only integers of these signed bits (0 all)
+  u8 perm = 0;               // byte permutes within blocks of perm bytes (VPerm, VLoad and VStore aux 4)
+  bool permPart = false;     // VStore aux 4 of fewer bytes than a block
+  bool permMem = false;      // VPerm reads a constant control from memory (no register)
 };
 
 // costs of a target's instructions that the generic passes weigh (codegen's

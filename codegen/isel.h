@@ -589,7 +589,7 @@ struct ISel {
   static bool fixedAddr(Inst* p) { return p->op == Op::Const || p->op == Op::Slot || p->op == Op::Global || p->op == Op::Func; }
   // an upper bound of the unsigned lanes of integer vector x: narrower
   // elements zero-extended, constants, and sums, differences and products of them
-  static u64 laneMax(Inst* x, u32 depth = 6) {
+  u64 laneMax(Inst* x, u32 depth = 6) {
     u32 bits = 8 * laneBytes(x->ty);
     u64 all = bits >= 64 ? ~0ull : (1ull << bits) - 1, a, b;
     if (!depth)
@@ -616,6 +616,21 @@ struct ISel {
       a = arg(0), b = arg(1);
       return a < b ? a : b;
     case Op::ShrL: return con(x->args[1]) < bits ? arg(0) >> con(x->args[1]) : all;
+    // the lane bytes a constant control fills, with those of the or'ed operand
+    case Op::VPerm: {
+      Inst* c = x->args[1];
+      if (c->op != Op::VLoad || c->args[0]->op != Op::Global)
+        return all;
+      const Global& g = M.globals[(u32)c->args[0]->imm];
+      u32 L = bits / 8;
+      u64 m = x->args.n > 2 ? arg(2) : 0;
+      for (u32 k = 0; k < g.data.n; k++)
+        if (g.data[k] < 0x80)
+          m |= 0xffull << 8 * (M.bigEndian ? L - 1 - k % L : k % L);
+      for (u32 sh = 1; sh < 64; sh *= 2)
+        m |= m >> sh;
+      return m & all;
+    }
     default: return all;
     }
   }

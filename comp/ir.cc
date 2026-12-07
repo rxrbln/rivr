@@ -88,6 +88,7 @@ static const char* opNames[] = {
     "valignctl",
     "vrealign",
     "vunpack",
+    "vperm",
     "prefetch",
     "vfield",
     "build_error",
@@ -610,11 +611,11 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           if (i->aux == 1 || i->aux == 3)
             fprintf(out, i->aux == 1 ? ".ff" : ".block");
           if (i->imm)
-            fprintf(out, ".seg%lld", (long long)i->imm);
+            fprintf(out, i->aux == 4 ? ".blocks%lld" : ".seg%lld", (long long)i->imm);
           break;
         case Op::VStore:
           if (i->imm)
-            fprintf(out, ".seg%lld", (long long)i->imm);
+            fprintf(out, i->aux == 4 ? ".blocks%lld.%u" : ".seg%lld", (long long)i->imm, i->size);
           break;
         case Op::VUnpack:
         case Op::VField: fprintf(out, "%lld.%c", (long long)i->imm, i->sign ? 's' : 'u'); break;

@@ -746,6 +746,9 @@ bool PPC::enableExt(std::string_view name) {
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
+    // vperm of 16 bytes, misaligned loads (lxvd2x) of the blocks
+    vec.perm = 16;
+    vec.permPart = true;
     return true;
   }
   vec.align = 16;
