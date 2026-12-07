@@ -4760,7 +4760,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |
-  | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5 | the POWER4 costs; GCC's `power4.md` for its VMX unit (simple 2, complex 5, float 8) |
+  | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5; list scheduled as in order (measured) | the POWER4 costs; GCC's `power4.md` for its VMX unit (simple 2, complex 5, float 8) |
   | `power6` | ppc64, ppc64be | fsqrt, altivec, fprnd (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | GCC's `power6.md`: FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units |
   | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions); 64-byte lines for the prefetching | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
   | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt); 64-byte lines for the prefetching | out-of-order, 2 | GCC's `e6500.md` |
@@ -6136,6 +6136,22 @@ kernels), `make bench REMOTE=... PIN=1 BENCH_OPT="-O2 --cpu 970"`:
 | image blur / Sobel, AltiVec (Mpixel/s) | 136 / 76 | 619 / 516 | 790 / 603 (`-O3`) |
 | image planar-y / blend, AltiVec | 812 / 299 | 916 / 391 | 925 / 848 (`-O3`) |
 | Adler-32 sums, AltiVec (MB/s) | 831 | 927 | 335 |
+
+The 970 issues out of order, but forms its dispatch groups of five in
+order, and a load that runs before an older store to its bytes, or shares
+its group, flushes the group (about 20 cycles; 970FX User's Manual 1.7,
+6.1 and 6.2). Unscheduled (as out-of-order models are), LINPACK's
+unrolled `daxpy` loaded each `dy[i + 1]` after the store of `dy[i]`;
+gcc's own `-O2` code with only that order changed in its assembly fell
+from 1636 to 1224 MFLOPS (100-u). The `970` model is list scheduled as
+in order since (its registers spread). At `-O2 --cpu 970`, one run each:
+LINPACK 100-u 1133 to 1449 MFLOPS (gcc 1636), 500-u 616 to 651, SHA-256
+83.6 to 87.9 MB/s, Adler-32 bytes 1058 to 1160, UTF-8 count 599 to 633,
+image scalar planar-y 167 to 238 and blend 178 to 206, AltiVec blur 616
+to 703, SciMark sparse 584 to 618, CoreMark 7187 to 7324; but SciMark FFT
+636 to 582 and MC 86 to 78, Adler-32 sums 534 to 486, image scalar
+rgba-y 234 to 220, Dhrystone -2.5% (three runs each, `setarch -R`).
+POWER4 shares the design and stays unscheduled until measured.
 
 ### IA-64
 
