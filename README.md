@@ -855,10 +855,37 @@ Working end to end on all targets:
   motion `.text` of the test programs even shrinks slightly (x86-64
   -0.05%, RISC-V 64 -0.09%: one copy for several edges).
 - Block placement (`-O1`, last before selection): static branch
-  probabilities by Ball and Larus' heuristics (1993; the first that
-  applies, as LLVM's BranchProbabilityInfo: staying in the innermost loop
-  7/8, a successor that returns or calls 1/4, `x == 0` and `x < 0` false
-  5/8), block frequencies from them (a loop header's times 8), and
+  probabilities by Wu and Larus ("Static branch frequency and program
+  profile analysis", MICRO 1994, Algorithm 1): a branch with a back edge
+  takes it 88% (the loop branch heuristic); a two-way branch otherwise
+  combines all of Ball and Larus' heuristics ("Branch prediction for
+  free", PLDI 1993) that apply, each predicting with the hit rate Wu and
+  Larus list, by Dempster-Shafer (`p q / (p q + (1 - p)(1 - q))`):
+  pointer 60% (pointers equal to null or to each other fail; the front
+  end marks pointer compares, `Inst::ptr`), call 78% (a successor that
+  calls, or passes control to a block it dominates that calls, is
+  avoided), opcode 84% (integers less than or equal to zero, or equal to a
+  constant, fail, as Wu and Larus state it; floats equal fail), loop exit
+  80% (a branch in a loop whose successors are no loop headers stays),
+  return 72% (a successor that returns, or jumps to a return, is
+  avoided), store 55%, loop header 75% (a successor that is a loop's
+  header or preheader is taken), guard 62% (a successor that uses a
+  compared value is taken). Call, store, loop header and guard apply to
+  successors that do not postdominate the branch (postdominators by
+  Cooper, Harvey and Kennedy's algorithm on the reversed graph);
+  successors are seen as the machine code branches, past blocks of only a
+  jump. A successor that throws stays 1/2^20. The IR listing shows each
+  branch's permille (`condbr %3, b3, b1 p160`; `tests/opt/branchprob.rv`).
+  Before, LLVM's subset in its order (the first that applied; no `x ==
+  c`, pointer, store, guard or loop header heuristics) estimated
+  Richards' `st == S_WAITPKT` even. qemu-insns at `-O2` against it: i386
+  Richards -0.85%, utf8 -0.52%, sha256 -0.44%, CoreMark +0.47%, the others
+  within 0.15%; x86-64 Richards -1.03%, vector -0.40%, CoreMark +0.39%
+  (`core_list_mergesort` +6.6%: `cmp(...) <= 0` predicted false, the
+  opcode heuristic), utf8 +0.67%, sha256 +0.24%; PowerPC Richards -0.71%,
+  CoreMark +0.84%, the others within 0.3%. Text i386 +0.43%, x86-64
+  -0.05%, PowerPC -0.16%. Block frequencies follow (a loop header's times
+  8), and
   Pettis and Hansen's bottom-up chains (1990): the heaviest edges join a
   chain's tail to another's head, back edges excepted; a loop's run from
   a header that tests for the exit to its latch is rotated, the header

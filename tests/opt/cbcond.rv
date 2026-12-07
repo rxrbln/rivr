@@ -6,7 +6,7 @@
 // ir-target: sparc64
 // ir-flags: --cpu niagara4
 // asm: cbcond	%o0, %o1, 19, .Lb1
-// asm: cbcond	%o0, 1, .Lb1
+// asm: cbcond	%o0, 1, .Lb
 // asm: cmp	%o0, 100
 // asm: , 17, .Lb
 // asm: fcmp	%f0, %f2

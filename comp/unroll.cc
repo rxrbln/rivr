@@ -260,6 +260,7 @@ struct Unroller {
     c->size = i->size;
     c->sign = i->sign;
     c->vol = i->vol;
+    c->ptr = i->ptr;
     c->imm = i->imm;
     c->aux = i->aux;
     c->loc = i->loc;

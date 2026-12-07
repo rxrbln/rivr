@@ -1268,6 +1268,11 @@ struct Lower {
       }
     }
     bool u = !(t->isInt() && t->sign);
+    if ((e->op == T_EQ || e->op == T_NE) && (t->plain()->kind == Type::Ptr || t->plain()->kind == Type::Fn)) {
+      Inst* c = bin(e->op == T_EQ ? Op::Eq : Op::Ne, a, b);
+      c->ptr = c->op == Op::Eq || c->op == Op::Ne;
+      return c;
+    }
     switch (e->op) {
     case T_EQ: return bin(Op::Eq, a, b);
     case T_NE: return bin(Op::Ne, a, b);
