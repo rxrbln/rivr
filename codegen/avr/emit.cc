@@ -136,14 +136,14 @@ void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   }
 }
 
-MInst AVR::spillLoad(u32 reg, u32 slot) {
+MInst AVR::spillLoad(u32 reg, u32 slot, u8 cls) {
   MInst m = mLd(LD16, reg, Y, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst AVR::spillStore(u32 reg, u32 slot) {
+MInst AVR::spillStore(u32 reg, u32 slot, u8 cls) {
   MInst m = mSt(ST16, Y, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;

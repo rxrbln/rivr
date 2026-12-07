@@ -215,8 +215,8 @@ struct MIPS : Target {
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
-  MInst spillLoad(u32 reg, u32 slot) override;
-  MInst spillStore(u32 reg, u32 slot) override;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
+  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
     return m.nd == 1 && ((m.nu == 1 && m.r[1] == ZERO && (m.op == ADDIU || m.op == ORI)) || (m.op == LUI && m.nu == 0));
@@ -239,7 +239,9 @@ struct MIPS : Target {
   }
   // P_LA, P_LAF: lui, addiu (n64 lui, then daddiu and dsll by 16 twice and
   // daddiu); pic lui, addiu, addu from the function's address
-  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? (m.nu ? 3 : w64 ? 6 : 2) : 1; }
+  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? (m.nu ? 3 : w64 ? 6
+                                                                                                  : 2)
+                                                                                : 1; }
   void finalize(MFunc& f) override;
   u32 hazard(const MInst* a, const MInst* b) override;
   void hazards(MFunc& f);

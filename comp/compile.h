@@ -24,6 +24,7 @@ struct CompileOptions {
   const CpuModel* cpu = nullptr;  // --cpu: the list scheduler's model
   bool schedStats = false;        // print the model's cycle estimates of each function
   i32 unroll = -1;                // --unroll: runtime unrolling factor, -1: 4
+  u32 vecRegs = 0;                // --vec-regs: the vectorizer's register budget, 0: the unit's
 };
 
 // source files to machine code and read-only data in o, which refers to M

@@ -477,18 +477,18 @@ const char* HPPA::helpers() {
          "fn f32 __rv_sqrtf(f32 a) { sqrt(a) }\n";
 }
 
-MInst HPPA::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? FLDD : w64 ? LDD
-                                                 : LDW,
+MInst HPPA::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_FP ? FLDD : w64 ? LDD
+                                         : LDW,
                reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst HPPA::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? FSTD : w64 ? STD
-                                                 : STW,
+MInst HPPA::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_FP ? FSTD : w64 ? STD
+                                         : STW,
                SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;

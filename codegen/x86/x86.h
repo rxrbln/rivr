@@ -38,7 +38,8 @@ inline bool isX87(u32 r) { return r >= FP0 && r < FP0 + NFP; }
 // vector operations: aux bits X_W (REX.W, EVEX.W), X_VEX (VEX.256, three
 // operands d, a, b without the two-address copy; VEX.128 with X_V128),
 // X_MMX (mm registers, no prefix), X_EVEX (EVEX.512, three operands),
-// X_MASK (under k1, zeroing for loads); the log2 lane bytes at X_LANE
+// X_MASK (under k1, zeroing for loads), X_MEM (the source r[2] the base of a
+// memory operand at imm: a spill slot, X86::foldSpill); the log2 lane bytes at X_LANE
 enum : u32 { X_W = 1u << 0,
              X_VEX = 1u << 1,
              X_MMX = 1u << 2,
@@ -46,6 +47,7 @@ enum : u32 { X_W = 1u << 0,
              X_MASK = 1u << 4,
              X_V128 = 1u << 5,
              X_ALIGN = 1u << 6,
+             X_MEM = 1u << 7,
              X_LANE = 8,
              X_BLK = 12 };
 // SSSE3, SSE4.1 and AVX are levels: each includes the ones before, AVX2 all
@@ -501,13 +503,22 @@ struct X86 : Target {
   void schedInfo(const MInst& m, SchedInfo& s) override;
   bool addImm(const MInst& m, u32& r, i64& k) override;
   bool dispFits(const MInst& m, i64 d) override;
-  MInst spillLoad(u32 reg, u32 slot) override;
-  MInst spillStore(u32 reg, u32 slot) override;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
+  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
   bool foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) override;
-  // x87 values spill as 80 bits: intermediates may lie outside the double range
-  u32 spillSize(u8 cls) override { return m32 && cls == RC_INT ? 4 : m32 && cls == RC_X87 ? 16
-                                                                                          : 8; }
+  // x87 values spill as 80 bits: intermediates may lie outside the double
+  // range; vectors whole, aligned as the ABI's stack (16 bytes) at most,
+  // through unaligned moves
+  u32 spillSize(u8 cls) override { return cls == RC_VEC ? vec.bytes : m32 && cls == RC_INT ? 4
+                                                                  : m32 && cls == RC_X87   ? 16
+                                                                                           : 8; }
+  u32 spillAlign(u8 cls) override { return spillSize(cls) < 16 ? spillSize(cls) : 16; }
+  bool vecSpills() override { return true; }
+  // the aux bits of a whole vector move of the unit
+  u32 vecAux() const;
+  // vector operations d = a op s whose s may be a memory operand (X_MEM)
+  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKLDQ) || (op >= PFADD && op <= PFACC); }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
     if (m32 && m.nd == 1 && !m.nu && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF))

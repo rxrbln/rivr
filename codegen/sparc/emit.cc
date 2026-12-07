@@ -480,18 +480,18 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   }
 }
 
-MInst SPARC::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? LDDF : isa9() ? LDX
-                                                    : LDUW,
+MInst SPARC::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_FP ? LDDF : isa9() ? LDX
+                                            : LDUW,
                reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst SPARC::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? STDF : isa9() ? STX
-                                                    : STW,
+MInst SPARC::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_FP ? STDF : isa9() ? STX
+                                            : STW,
                SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;

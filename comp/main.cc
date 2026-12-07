@@ -70,6 +70,8 @@ static void usage() {
           "                model, no scheduling\n"
           "  --unroll N    small loops of unknown trip counts unrolled N times (a power\n"
           "                of two, 0 none; from -O2 on, default 4)\n"
+          "  --vec-regs N  the vectorizer's budget of vector registers per loop, where\n"
+          "                vectors spill (to test their spills; default: the unit's)\n"
           "  --sched-stats print the CPU model's cycle estimate of each function's blocks\n"
           "                before and after scheduling\n"
           "  -mNAME        a target's option: alpha ieee (IEEE results for infinities,\n"
@@ -178,7 +180,9 @@ int main(int argc, char** argv) {
       if (k > 16 || (k & (k - 1)))
         fatal("--unroll takes a power of two up to 16, or 0");
       opt.unroll = (i32)k;
-    } else if (a == "--sched-stats")
+    } else if (a == "--vec-regs" && i + 1 < argc)
+      opt.vecRegs = (u32)strtoul(argv[++i], nullptr, 10);
+    else if (a == "--sched-stats")
       opt.schedStats = true;
     else if (a == "--error-limit" && i + 1 < argc)
       setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));

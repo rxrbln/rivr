@@ -617,8 +617,9 @@ part_ext() {
 		# realign: AltiVec without VSX in both byte orders; vec16: halfword lanes;
 		# opt/vfloat: float compares, min, max, conversions and sums in lanes;
 		# opt/vapprox: -ffast-math estimates of division and square root;
-		# opt/vperm: structures permuted (pshufb, vperm)
-		for vt in vector vec16 vsearch utf8 realign opt/neon opt/vfloat opt/vapprox opt/vperm; do
+		# vecspill: vector values spilled to the stack; opt/vperm: structures
+		# permuted (pshufb, vperm)
+		for vt in vector vec16 vsearch utf8 realign vecspill opt/neon opt/vfloat opt/vapprox opt/vperm; do
 			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 		done
 		[ -n "$cpu" ] && unset QEMU_CPU

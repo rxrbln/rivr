@@ -310,7 +310,11 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // ppc64: r12 holds the global entry's address and the high part of TOC-relative accesses
   ri.scratchFree[RC_INT] = w32 ? 3 : 1;
   ri.scratchFree[RC_FP] = 3;
-  // v0..v19 volatile, v20..v31 callee saved (stvx, lvx); v2..v31 for vectors
+  // v0..v19 volatile, v20..v31 callee saved (stvx, lvx); v2..v31 for
+  // vectors, v0 and v1 for their spill code
+  ri.scratch[RC_VEC][0] = V0;
+  ri.scratch[RC_VEC][1] = V0 + 1;
+  ri.scratchFree[RC_VEC] = 3;
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_VEC;
     if (r < 20)
@@ -679,20 +683,20 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     s.slots++;
 }
 
-MInst PPC::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_VEC ? LVX : ri.cls[reg] == RC_FP ? LFD
-                                         : w32                    ? LWZ
-                                                                  : LD,
+MInst PPC::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_VEC ? LVX : cls == RC_FP ? LFD
+                                 : w32            ? LWZ
+                                                  : LD,
                reg, R1, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst PPC::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_VEC ? STVX : ri.cls[reg] == RC_FP ? STFD
-                                          : w32                    ? STW
-                                                                   : STD,
+MInst PPC::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_VEC ? STVX : cls == RC_FP ? STFD
+                                  : w32            ? STW
+                                                   : STD,
                R1, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
@@ -736,7 +740,8 @@ bool PPC::enableExt(std::string_view name) {
   features |= FT_VEC;
   vec = VecUnit();
   vec.bytes = 16;
-  vec.regs = 16;
+  // AltiVec and VSX: 28 of v2..v31 (v20..v31 saved by the callees)
+  vec.regs = 28;
   if (ext & EXT_VSX) {
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
@@ -746,8 +751,6 @@ bool PPC::enableExt(std::string_view name) {
     vec.permPart = true;
     return true;
   }
-  // AltiVec: v20..v31 saved by the callees (VSX not measured yet)
-  vec.regs = 28;
   vec.align = 16;
   vec.realign = vec.unpack = true;
   for (u32 k = 0; k < 3; k++)

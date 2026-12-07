@@ -16,7 +16,9 @@
 // into short-lived temporaries and the scan runs again (spill everywhere,
 // iterated: Chaitin 1982, Poletto and Sarkar 1999), the scratch registers
 // reserved only if a temporary cannot get a register. They also restrict
-// vregs to a subset of their class (byte registers of i386).
+// vregs to a subset of their class (byte registers of i386). Classes may
+// share registers (x86 xmm, AArch64 v: floats and vectors); the spill hooks
+// get the vreg's class, slots its size (vectors: the unit's width).
 #include <cmath>
 #include "codegen/frame.h"
 
@@ -275,11 +277,12 @@ struct Loops {
   }
 };
 
-// a spill load or store of vreg (or register) v and slot s, built on a
-// placeholder register of v's class; the final rewrite builds it again
-MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at) {
-  u32 ph = isVreg(v) ? T.ri.order[T.ri.classOf(f, v)][0] : v;
-  MInst m = load ? T.spillLoad(ph, s) : T.spillStore(ph, s);
+// a spill load or store of vreg (or register) v of class c and slot s,
+// built on a placeholder register of the class; the final rewrite builds it again
+MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at, u8 c) {
+  u32 ph = !isVreg(v) ? v : f.order[c].n ? f.order[c][0]
+                                         : T.ri.order[c][0];
+  MInst m = load ? T.spillLoad(ph, s, c) : T.spillStore(ph, s, c);
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (m.r[j] == ph)
       m.r[j] = v;
@@ -308,7 +311,7 @@ bool isAccess(MFunc& f, Target& T, const MInst& m) {
         return false;
       v = m.r[j];
     }
-  return v && sameInst(m, access(f, T, m.nd != 0, v, m.sym, m));
+  return v && sameInst(m, access(f, T, m.nd != 0, v, m.sym, m, f.vregClass(v)));
 }
 
 // one spilled use of m read from its slot by a memory operand form of the
@@ -341,7 +344,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
   auto load = [&](u32 v, u32 r, const MInst& at) {
     u32 x = r - VREG0;
     if (!remat[x])
-      return access(f, T, true, v, (u32)sp.home[x], at);
+      return access(f, T, true, v, (u32)sp.home[x], at, f.vclass[x]);
     MInst m = rdef[x];
     m.r[0] = v;
     m.line = at.line;
@@ -390,7 +393,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       else if (T.isCopy(m, cd, cs) && in(cd) && in(cs) && !remat[cs - VREG0] && sp.home[cd - VREG0] == sp.home[cs - VREG0])
         continue;
       else if (T.isCopy(m, cd, cs) && in(cd) != in(cs) && ri.classOf(f, cd) == ri.classOf(f, cs))
-        o.push(in(cs) ? load(cd, cs, m) : access(f, T, false, cs, (u32)sp.home[cd - VREG0], m));
+        o.push(in(cs) ? load(cd, cs, m) : access(f, T, false, cs, (u32)sp.home[cd - VREG0], m, f.vregClass(cd)));
       else {
         tm.clear();
         post.clear();
@@ -422,7 +425,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         for (u32 j = 0; j < m.nd; j++)
           if (in(m.r[j])) {
             u32 t = tempOf(m.r[j], fresh);
-            post.push(access(f, T, false, t, (u32)sp.home[m.r[j] - VREG0], m));
+            post.push(access(f, T, false, t, (u32)sp.home[m.r[j] - VREG0], m, f.vregClass(t)));
             m.r[j] = t;
           }
         o.push(m);
@@ -446,7 +449,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       sp.within[t - VREG0] = (i32)h;
       Vec<MInst>& pi = f.blocks[P].insts;
       u32 jt = (u32)Loops::jumpAt(f, T, P, h);
-      pi.insert(jt, access(f, T, true, t, (u32)sp.home[x], pi[jt]));
+      pi.insert(jt, access(f, T, true, t, (u32)sp.home[x], pi[jt], f.vclass[x]));
     }
 }
 
@@ -539,7 +542,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   rok.fill(0);
   pinned.resize(nv);
   pinned.fill(0);
-  Ranges fixed[NPHYS];
+  Ranges fixed[NPHYS], calls;
   auto alloc = [&](u32 r) {
     if (ri.allocatable.has(r))
       return true;
@@ -603,10 +606,12 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           fixEnd[d] = NONE;
         }
       }
-      if (clob)
+      if (clob) {
+        calls.r.push(Range{pd, pd});
         for (u32 r = 0; r < NPHYS; r++)
           if (alloc(r) && ri.callerSaved.has(r))
             fixed[r].r.push(Range{pd, pd});
+      }
       for (u32 u : uses) {
         if (isVreg(u)) {
           u32 x = u - VREG0;
@@ -678,6 +683,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   }
   for (u32 r = 0; r < NPHYS; r++)
     fixed[r].finish();
+  calls.finish();
+  // a vector in r would lose all but the part calls preserve (RegInfo::vecClobbered)
+  auto vecCall = [&](u8 c, u32 r) { return c == RC_VEC && calls.r.n && ri.vecClobbered.has(r); };
 
   // the block of position p; intervals within one block
   auto blockOf = [&](u32 p) {
@@ -761,8 +769,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     // scalable vectors have no fixed size spill slot yet
     if (f.vclass[x] == RC_VEC && !T.vecSpills())
       fatal("internal: vector register spill not supported yet in '%s'", S(f.name));
-    u32 sz = T.spillSize(f.vclass[x]);
-    f.slots.push(MSlot{sz, sz, 0});
+    f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
     spill[x] = (i32)f.slots.n - 1;
   };
   Vec<u32> active, inactive;
@@ -825,14 +832,20 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             u32 p = ix.intersect(fixed[a]);
             fx = p < fx ? p : fx;
           }
+        if (vecCall(c, r)) {
+          u32 p = ix.intersect(calls);
+          fx = p < fx ? p : fx;
+        }
         freeUntil[r] = fx;
       }
-      // registers of other classes block those sharing their storage
+      // registers of other classes block those sharing their storage: the
+      // same register in both orders (x86 xmm, AArch64 v) or an alias
       auto blocks = [&](u32 y, u32 at) {
-        if (f.vclass[y] == c) {
+        if (f.vclass[y] == c || inOrd[c].has(assign[y])) {
           if (at < freeUntil[assign[y]])
             freeUntil[assign[y]] = at;
-          return;
+          if (f.vclass[y] == c)
+            return;
         }
         for (u32 a : ri.alias[assign[y]])
           if (at < freeUntil[a])
@@ -841,7 +854,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       for (u32 y : active)
         blocks(y, 0);
       for (u32 y : inactive) {
-        if (f.vclass[y] != c && !ri.alias[assign[y]].n)
+        if (f.vclass[y] != c && !ri.alias[assign[y]].n && !inOrd[c].has(assign[y]))
           continue;
         u32 p = ix.intersect(live[y]);
         if (p != NONE)
@@ -906,20 +919,24 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       if (pick < 0) {
         // evict the cheapest register's intervals, or spill x
         for (u32 r : ord(c))
-          cost[r] = !allowed(x, r) || (fixed[r].r.n && ix.intersect(fixed[r]) != NONE) ? -1 : 0;
+          cost[r] = !allowed(x, r) || (fixed[r].r.n && ix.intersect(fixed[r]) != NONE) || (vecCall(c, r) && ix.intersect(calls) != NONE) ? -1 : 0;
         // not evicted across classes: storage another class holds stays
         for (u32 r : ord(c))
           for (u32 a : ri.alias[r])
             if (fixed[a].r.n && ix.intersect(fixed[a]) != NONE)
               cost[r] = -1;
+        auto held = [&](u32 y) {
+          if (inOrd[c].has(assign[y]))
+            cost[assign[y]] = -1;
+          for (u32 a : ri.alias[assign[y]])
+            cost[a] = -1;
+        };
         for (u32 y : active)
           if (f.vclass[y] != c)
-            for (u32 a : ri.alias[assign[y]])
-              cost[a] = -1;
+            held(y);
         for (u32 y : inactive)
-          if (f.vclass[y] != c && ri.alias[assign[y]].n && ix.intersect(live[y]) != NONE)
-            for (u32 a : ri.alias[assign[y]])
-              cost[a] = -1;
+          if (f.vclass[y] != c && (ri.alias[assign[y]].n || inOrd[c].has(assign[y])) && ix.intersect(live[y]) != NONE)
+            held(y);
         for (u32 y : active)
           if (f.vclass[y] == c && cost[assign[y]] >= 0)
             cost[assign[y]] += weight[y];
@@ -970,12 +987,13 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         sp.noTemps[f.vclass[x]] = 1;
         again = true;
       }
-    // spill code of a class takes its scratch registers: classes sharing
-    // their storage (RegInfo::alias) leave theirs unallocated
+    // spill code of a class takes its scratch registers (a class allocating
+    // them rewrites its spilled values instead): classes sharing their
+    // storage (the same registers or RegInfo::alias) leave theirs unallocated
     for (u32 x : order)
-      for (u32 c = 0; c < RC_COUNT && assign[x] < 0; c++)
-        for (u32 k = 0; k < countof(ri.scratch[c]) && withScratch[c]; k++)
-          if (shares(ri.scratch[f.vclass[x]][0], ri.scratch[c][k]) || shares(ri.scratch[f.vclass[x]][1], ri.scratch[c][k])) {
+      for (u32 c = 0; c < RC_COUNT && assign[x] < 0 && !withScratch[f.vclass[x]]; c++)
+        for (u32 k = 0; k < countof(ri.scratch[c]) && withScratch[c] && c != f.vclass[x]; k++)
+          if (overlaps(ri.scratch[f.vclass[x]][0], ri.scratch[c][k]) || overlaps(ri.scratch[f.vclass[x]][1], ri.scratch[c][k])) {
             withScratch[c] = 0;
             sp.noTemps[c] = 1;
             again = true;
@@ -1001,8 +1019,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       if (split[x] && !remat[x] && sp.home[x] >= 0)
         slot[x] = sp.home[x];
       else if (split[x] && !remat[x]) {
-        u32 sz = T.spillSize(f.vclass[x]);
-        f.slots.push(MSlot{sz, sz, 0});
+        f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
         slot[x] = (i32)f.slots.n - 1;
       }
     // a spilled vreg that a loop reads but does not define is loaded once
@@ -1047,11 +1064,12 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     // per loop and register the weight of the values it holds in the loop or
     // at its preheader's jump (fixed uses and claimed ones: HUGE_VAL)
     Vec<double> held;
-    Vec<u8> known, defd;
+    Vec<u8> known, defd, callIn;
     held.resize(L.body.n * NPHYS);
     known.resize(L.body.n);
     known.fill(0);
     defd.resize(L.body.n);
+    callIn.resize(L.body.n);
     auto add = [&](double* c, u32 r, double w) {
       c[r] += w;
       for (u32 a : ri.alias[r])
@@ -1071,6 +1089,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       if (first[P + 1] > first[P])
         span.r.push(Range{2 * first[P + 1] - 2, 2 * first[P + 1] - 1});
       span.finish();
+      callIn[l] = calls.intersect(span) != NONE;
       for (u32 r = 0; r < NPHYS; r++)
         if (fixed[r].r.n && fixed[r].intersect(span) != NONE)
           add(c, r, HUGE_VAL);
@@ -1111,7 +1130,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           double* c = heldIn(l);
           i32 r = -1;
           for (u32 q : ord(f.vclass[x]))
-            if (allowed(x, q) && c[q] < gain && (r < 0 || c[q] < c[r]))
+            if (allowed(x, q) && !(callIn[l] && vecCall(f.vclass[x], q)) && c[q] < gain && (r < 0 || c[q] < c[r]))
               r = (i32)q;
           if (r < 0)
             continue;
@@ -1136,7 +1155,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   // the load of spilled vreg r into reg: its constant again, or from its slot
   auto reload = [&](u32 reg, u32 r, const MInst& at) {
     u32 x = r - VREG0;
-    MInst ld = remat[x] ? rdef[x] : T.spillLoad(reg, (u32)spill[x]);
+    MInst ld = remat[x] ? rdef[x] : T.spillLoad(reg, (u32)spill[x], f.vclass[x]);
     if (remat[x])
       ld.r[0] = reg;
     ld.line = at.line;
@@ -1176,16 +1195,17 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         if (!v)
           out.push(m);
         else if (spilled(v)) {
-          u32 s = ri.scratch[ri.classOf(f, v)][0];
+          u8 c = f.vregClass(v);
+          u32 s = ri.scratch[c][0];
           if (m.nd) {
-            out.push(access(f, T, true, s, m.sym, m));
-            out.push(access(f, T, false, s, (u32)spill[v - VREG0], m));
+            out.push(access(f, T, true, s, m.sym, m, c));
+            out.push(access(f, T, false, s, (u32)spill[v - VREG0], m, c));
           } else {
             out.push(reload(s, v, m));
-            out.push(access(f, T, false, s, m.sym, m));
+            out.push(access(f, T, false, s, m.sym, m, c));
           }
         } else
-          out.push(access(f, T, m.nd, loc(v), m.sym, m));
+          out.push(access(f, T, m.nd, loc(v), m.sym, m, f.vregClass(v)));
         continue;
       }
       // a copy with one side in memory is a single load or store
@@ -1196,7 +1216,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       if (T.isCopy(m, cd, cs) && spilled(cd) && spilled(cs) && !remat[cs - VREG0] && spill[cd - VREG0] == spill[cs - VREG0])
         continue;
       if (T.isCopy(m, cd, cs) && spilled(cd) != spilled(cs) && ri.classOf(f, cd) == ri.classOf(f, cs)) {
-        MInst x = spilled(cs) ? reload(loc(cd), cs, m) : T.spillStore(loc(cs), (u32)spill[cd - VREG0]);
+        MInst x = spilled(cs) ? reload(loc(cd), cs, m) : T.spillStore(loc(cs), (u32)spill[cd - VREG0], f.vregClass(cd));
         x.line = m.line;
         x.file = m.file;
         x.site = m.site;
@@ -1238,8 +1258,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       // adds): another register of the class, saved around the instruction
       // in an emergency slot (LLVM's RegScavenger)
       u32 nb = 0, borrowed[MI_OPS];
+      u8 bcls[MI_OPS];
       u32 picked[MI_OPS], npk = 0;
-      auto busy = [&](u32 p) {
+      auto busy = [&](u32 p, u8 c) {
+        if (p == ri.scratch[c][0] || p == ri.scratch[c][1])
+          return true;
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
           if (overlaps(p, loc(orig.r[j])))
             return true;
@@ -1260,15 +1283,16 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       };
       auto borrow = [&](u8 c) {
         for (u32 p : f.order[c].n ? f.order[c] : ri.order[c])
-          if (!busy(p)) {
+          if (!busy(p, c)) {
             while (emergency.n <= nb)
               emergency.push(-1);
-            if (emergency[nb] < 0 || f.slots[(u32)emergency[nb]].size < T.spillSize(c)) {
-              u32 sz = T.spillSize(c);
-              f.slots.push(MSlot{sz, sz, 0});
+            u32 sz = T.spillSize(c), al = T.spillAlign(c);
+            if (emergency[nb] < 0 || f.slots[(u32)emergency[nb]].size < sz || f.slots[(u32)emergency[nb]].align < al) {
+              f.slots.push(MSlot{sz, al, 0});
               emergency[nb] = (i32)f.slots.n - 1;
             }
-            out.push(T.spillStore(p, (u32)emergency[nb]));
+            out.push(T.spillStore(p, (u32)emergency[nb], c));
+            bcls[nb] = c;
             return borrowed[nb++] = p;
           }
         fatal("internal: too many spilled operands");
@@ -1330,14 +1354,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       if (!(T.isCopy(m, d, s) && d == s))
         out.push(m);
       for (u32 p = 0; p < np; p++) {
-        MInst st = T.spillStore(m.r[posts[p]], (u32)spill[orig.r[posts[p]] - VREG0]);
+        MInst st = T.spillStore(m.r[posts[p]], (u32)spill[orig.r[posts[p]] - VREG0], f.vregClass(orig.r[posts[p]]));
         st.line = m.line;
         st.file = m.file;
         st.site = m.site;
         out.push(st);
       }
       for (u32 q = 0; q < nb; q++)
-        out.push(T.spillLoad(borrowed[q], (u32)emergency[q]));
+        out.push(T.spillLoad(borrowed[q], (u32)emergency[q], bcls[q]));
     }
     mb.insts = std::move(out);
   }
@@ -1351,13 +1375,20 @@ static i32 slotOf(const MFunc& f, const MInst& m, u32 first) {
   return !(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym >= first && m.sym < f.slots.n ? (i32)m.sym : -1;
 }
 
-// m is exactly a spill load of r[0], or a spill store of the register returned
-static bool isSpillLoad(Target& T, const MInst& m) { return m.nd == 1 && m.r[0] < NPHYS && sameInst(m, T.spillLoad(m.r[0], m.sym)); }
+// m is exactly a spill load of r[0], or a spill store of the register
+// returned, of any class (classes may share registers)
+static bool isSpillLoad(Target& T, const MInst& m) {
+  for (u32 c = 0; m.nd == 1 && m.r[0] < NPHYS && c < RC_COUNT; c++)
+    if (sameInst(m, T.spillLoad(m.r[0], m.sym, (u8)c)))
+      return true;
+  return false;
+}
 
 static i32 spillStoreReg(Target& T, const MInst& m) {
   for (u32 j = 0; !m.nd && j < m.nu; j++)
-    if (m.r[j] < NPHYS && sameInst(m, T.spillStore(m.r[j], m.sym)))
-      return (i32)m.r[j];
+    for (u32 c = 0; m.r[j] < NPHYS && c < RC_COUNT; c++)
+      if (sameInst(m, T.spillStore(m.r[j], m.sym, (u8)c)))
+        return (i32)m.r[j];
   return -1;
 }
 

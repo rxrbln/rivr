@@ -257,7 +257,8 @@ ARM::ARM() {
   addr.updHi = 255;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
-  vec.regs = 12;
+  // the register file, as x86's (spill scratch, ld4/st4's v28-v31 outside them)
+  vec.regs = 32;
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
   vec.splatLocal = true;
   for (u32 k = 0; k < 4; k++)
@@ -294,14 +295,17 @@ ARM::ARM() {
     ri.cls[V0 + r] = RC_FP;
     if (r < 30)
       ri.allocatable.set(V0 + r);
-    if (r >= 8 && r <= 15)
+    // AAPCS64 saves only d8-d15, the low halves of v8-v15
+    if (r >= 8 && r <= 15) {
       ri.calleeSaved.set(V0 + r);
-    else
+      ri.vecClobbered.set(V0 + r);
+    } else
       ri.callerSaved.set(V0 + r);
   }
-  ri.scratch[RC_FP][0] = V30;
-  ri.scratch[RC_FP][1] = V31;
-  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
+  // NEON vectors spill through the floats' pair too
+  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = V30;
+  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = V31;
+  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = ri.scratchFree[RC_VEC] = 3;
 }
 
 void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -620,15 +624,19 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   }
 }
 
-MInst ARM::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? LDRD : LDRX, reg, SP, 0);
+MInst ARM::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_VEC ? LDRQ : cls == RC_FP ? LDRD
+                                                   : LDRX,
+               reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst ARM::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? STRD : STRX, SP, reg, 0);
+MInst ARM::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_VEC ? STRQ : cls == RC_FP ? STRD
+                                                   : STRX,
+               SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -660,6 +668,9 @@ bool ARM::enableExt(std::string_view name) {
   if (!sve2 && name != "sve")
     return false;
   ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
+  // scalable vectors do not spill (ARM::vecSpills): z16-z27 hold them alone
+  ri.scratchFree[RC_VEC] = 0;
+  vec.regs = 12;
   vec.bytes = 0;
   vec.partial = true;
   vec.ff = true;

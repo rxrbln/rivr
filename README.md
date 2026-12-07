@@ -146,9 +146,30 @@ Working end to end on all targets:
   RegScavenger does; also where a scratch register shares storage with
   another operand's), and a copy to or from a spilled value becomes one
   load or store. Registers of classes that share storage
-  (`RegInfo::alias`: SH-4's quads and their pairs) block each other in
-  the scan, are not evicted across classes, and spill code of one class
-  keeps the other from allocating scratch registers sharing its own. A value whose only
+  (`RegInfo::alias`: SH-4's quads and their pairs; or the same registers
+  in two classes' orders: scalar floats and vectors in x86's `xmm` and
+  AArch64's `v` registers) block each other in the scan, are not evicted
+  across classes, and spill code of one class through its scratch
+  registers keeps the other from allocating those it shares. Vector values
+  spill like the others (Chaitin's spill everywhere; the spill hooks take
+  the value's class, as one register may hold either): to slots of the
+  unit's vector size (`Target::spillSize`, 8 to 64 bytes) aligned to it up
+  to the stack's alignment (`Target::spillAlign`), loaded and stored whole
+  by the backend's vector move. x86-64's System V stack is aligned to 16
+  bytes, so AVX2's and AVX-512's 32 and 64-byte slots are 16-byte aligned
+  and moved by `vmovdqu`/`vmovdqu64`, which take any alignment, instead of
+  realigning frames (which needs a frame pointer); 16-byte slots stay
+  aligned for legacy SSE's memory operands, into which x86 folds spilled
+  vector sources (`padd`, `psub`, `pand`, `por`, `pxor`, `pmullw`,
+  `pcmpeqd`, `addps` and the other float operations, `punpckl`, 3DNow!'s:
+  `X86::foldSpill`, the same as for scalars). AArch64 NEON spills `q`
+  registers by `ldr q`/`str q`; a vector stays out of `v8`-`v15` across
+  calls, which preserve only their low halves `d8`-`d15`
+  (`RegInfo::vecClobbered`, AAPCS64); PowerPC's AltiVec by `lvx`/`stvx`
+  through `v0` and `v1`. Scalable vectors (SVE, RISC-V V) have no slot of
+  a fixed size and do not spill yet; nor does 32-bit ARM's NEON
+  (`Target::vecSpills`). `--vec-regs N` sets the vectorizer's budget
+  beyond the registers to test vector spills (`tests/vecspill.rv`). A value whose only
   definition is a single-instruction constant load (on AArch64, RISC-V
   64 and 64-bit PowerPC also a global's address) is rematerialized
   instead (Briggs, Cooper and Torczon): no slot, the load again at each
@@ -222,11 +243,13 @@ Working end to end on all targets:
   for the reload forwarding (a latch inheriting its single
   predecessor's registers) measured no gain there or in the suites. Caller saved ones come before the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
-  them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,
-  `v30`/`v31`; RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`,
-  `FP5`/`FP6`, `xmm6`/`xmm7`; m68k `d6`/`d7`, `a5`/`a6`, `fp6`/`fp7`;
-  PowerPC `r11` and on 32-bit `r12` (ppc64: `r12` holds the global
-  entry's address and the high part of TOC-relative accesses), `f0`/`f31`;
+  them: x86-64 `r10`/`r11`, `xmm14`/`xmm15` (for floats and vectors;
+  MMX `mm6`/`mm7`); AArch64 `x16`/`x17`, `v30`/`v31` (NEON vectors too);
+  RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`, `FP5`/`FP6`,
+  `xmm6`/`xmm7` (floats and vectors; MMX `mm6`/`mm7`); m68k `d6`/`d7`,
+  `a5`/`a6`, `fp6`/`fp7`; PowerPC `r11` and on 32-bit `r12` (ppc64: `r12`
+  holds the global entry's address and the high part of TOC-relative
+  accesses), `f0`/`f31`, `v0`/`v1`;
   MIPS `t9` and, without PIC, `t8` (PIC long jumps keep `ra` in it), the
   float scratch pair; 32-bit ARM `lr` (a frame saves it then) and
   `d14`/`d15`, not `r12` (the emitter's temporary for unencodable
@@ -1908,7 +1931,7 @@ Working end to end on all targets:
     added, the identity (0, all ones for `&`) on the lanes that did not
     update, and the root adds it to the accumulator (`tests/opt/vbranch.rv`).
     A switch in the body gives joins of more edges. On x86 the eight
-    vector registers (`xmm6` to `xmm13`) keep larger predicated bodies
+    vector registers of the budget then (`xmm6` to `xmm13`) kept larger predicated bodies
     scalar below AVX-512. Blocks with vector accesses across the test
     programs and suites (`--dump-ir`): x86-64 AVX2 2749 before, 2772 after;
     arm64 2792, 2831 (`vselect`'s `pick`, `narrowacc`'s `count`, loops of
@@ -2087,9 +2110,9 @@ Working end to end on all targets:
     with the operands swapped and the control complemented once at its
     load), partial blocks by `mfvsrd` pieces. SSE2, MMX, AltiVec without
     VSX and the other units keep such groups scalar; NEON and SVE keep
-    `ld3`, RVV its strided loads. `rgb_ycbcr` vectorizes so on AVX-512;
-    on AVX2 (8 registers) and POWER8 its nine constants alone exceed the
-    budget, as for the same loop on three planes.
+    `ld3`, RVV its strided loads. `rgb_ycbcr` vectorizes so on AVX-512, AVX2 and POWER8
+    (before, their budgets of 8 and 16 kept it scalar: its
+    nine constants alone exceeded them); AVX2 880 to 2886 Mpixel/s.
   - Rotates the unit lacks become shifts and `or`; operations a unit lacks
     otherwise keep the loop scalar.
   - Units that need aligned accesses (AltiVec) and CPU models whose
@@ -2167,8 +2190,24 @@ Working end to end on all targets:
     in both directions (before, `c[i] = 7; e[i] = d[i]` with `d = c + 1`
     read the stored 7s), an access between the stores of a merged location
     (its scalar order depends on the path) against any overlap.
-  - Vector values have no spill slots yet, so the vectorizer limits the
-    vector values live at once to the unit's registers. Where the splats
+  - The vectorizer limits the vector values live at once to the unit's
+    budget (`VecUnit::regs`); where vectors spill (x86, AArch64 NEON,
+    PowerPC; see the register allocator) it bounds the spills, elsewhere
+    (SVE, RISC-V V, 32-bit ARM's NEON) the code depends on it. Where
+    vectors spill the budget is the register file (the spill scratch
+    registers are allocated where nothing spills): x86-64 16, with AVX-512
+    32 (before 8 and 24), i386 SSE and MMX 8, AArch64 NEON 32 (before 12);
+    PowerPC 28 (VSX before 16). Unchanged: SVE 12 and RISC-V V 31 (no
+    vector spills), 32-bit ARM's NEON 8 (no vector spill slots); SPARC VIS
+    12, PA-RISC 12, IA-64 16, i860 8 and SH-4 2 (not measured in this
+    step). 14 and 30 (the
+    file less the scratch pair) gave the same code in the qemu suites. On
+    the Ryzen 9 9950X3D, AVX2 (Mpixel/s, MB/s): `sobel` 735 to 6141,
+    `planar-y` 15046 to 17287, `rgba-y` 6505 to 7589, UTF-8 count 95799 to
+    127940, Adler-32 sums 18980 to 28073 (four accumulators instead of
+    one); executed instructions (qemu, x86-64): `image` -22% (AVX2 -24%),
+    `utf8` +0.7% and `adler32` +0.3% (their short lengths pay for the
+    larger interleaving), arm64 `image` -0.6%. Where the splats
     of invariants exceed them, those used least are made at each use
     instead of before the loop (rematerialized, Briggs, Cooper and Torczon
     1992; x86 and AArch64, `VecUnit::splatLocal`): AVX2 `rgba-y` and
@@ -2196,8 +2235,12 @@ Working end to end on all targets:
     `pcmpeqd` and its halves swapped (`pshufd $0xb1`) and `pand`. The
     64-bit less-than (LLVM's `pcmpgtq` emulation, eight instructions for
     two lanes) is left out: these kernels need none, and nothing yet
-    weighs such a sequence against the scalar loop. Functions with vectors
-    use `xmm6` to `xmm13` for them, as floats share the `xmm` registers.
+    weighs such a sequence against the scalar loop. Vectors and floats
+    share the 16 `xmm` registers in functions with vectors: vectors from
+    `xmm6` up, floats from `xmm5` down, both spill; the vectorizer's
+    budget is the 16 (SSE2 to AVX2; before vectors spilled 8, `xmm6` to
+    `xmm13`), the spill scratch pair `xmm14`/`xmm15` allocated where
+    nothing spills.
     i386 SSE2 takes the same products (`tests/opt/vlanes.rv`).
   - x86-64 SSSE3, SSE4.1 and AVX (`--cpu +ssse3`, `sse4.1`, `avx`;
     each includes the ones before, AVX2 all of them): SSSE3 splats bytes
@@ -2239,8 +2282,11 @@ Working end to end on all targets:
   - AArch64 SVE2 (`--cpu +sve2`, included in `all`): rotates as
     `lsl` and `sri`, a rotate of an xor as `movprfx` and `xar`.
 
-    Both use `v16` to `v27` (`z16` to `z27`) in functions with vectors, as
-    floats share the registers. Vector moves (`orr` of a register with
+    Vectors and floats share the registers. NEON vectors take `v16` up,
+    then `v0` to `v15` (`v8` to `v15` not across calls, which keep only
+    their low halves), floats `v7` down; the budget is the 32 registers
+    (12 before vectors spilled). SVE's scalable vectors do not spill: they
+    keep `z16` to `z27` alone and a budget of 12. Vector moves (`orr` of a register with
     itself) are copies to the register allocator: coalesced, and removed
     where both ends share a register (before, three `mov v.16b` of the
     accumulators ran in every step of a reduction loop).
@@ -2252,7 +2298,9 @@ Working end to end on all targets:
     memory order by `lxvd2x`/`stxvd2x` and `xxswapd`, as GCC's code for
     POWER8 before its swap optimization), native rotates `vrl*`, shift counts by
     `vspltis*` or `mtvsrd`, `vmuluwm` for 32-bit lanes only, VSX `xv*` for
-    floats. Vectors are `v2` to `v19`, apart from the FPRs.
+    floats. Vectors are `v2` to `v31` apart from the FPRs, with AltiVec's
+    budget of 28 (16 before; not measured
+    on POWER8 hardware).
   - PowerPC AltiVec (`--cpu +altivec`: the G4 on 32-bit PowerPC, the
     970 on 64-bit): aligned `lvx`/`stvx`
     behind a runtime alignment check with peeling, loads realigned by
@@ -2335,15 +2383,15 @@ Working end to end on all targets:
   - x86-64 AVX2 (`--cpu +avx2`): 256-bit `ymm` in three-operand VEX
     forms, `vpmulld`, `vpbroadcast`, `vpcmpeqq`, `vptest`.
   - x86-64 AVX-512 F/BW/DQ (`--cpu +avx512`): 512-bit `zmm16` to
-    `zmm31` and, as below AVX-512, `zmm6` to `zmm13`: a budget of 24
-    (scalar floats take `xmm0` to `xmm5` in functions with vectors, as
-    with SSE and AVX2). Measured on the Zen 5 against 16 (`zmm16` up
-    only) and 20 (`zmm10` up): of the suites only Adler-32 sums
-    changes its loop, interleaved by four instead of two, 0.1145 to
-    0.1027 cycles per byte (1.12x; 20 gives the same); LINPACK and
-    SciMark change register names only, the same cycles; 28 would spill
-    scalar floats in SciMark's `lu_factor`. Every test program compiles
-    at each budget (vectors do not spill). EVEX forms with
+    `zmm31` first, then the 16 shared with scalar floats as below
+    AVX-512: a budget of the 32. Before vectors spilled it was 24 (`zmm6`
+    to `zmm13` besides, floats `xmm0` to `xmm5`), measured on the Zen 5
+    against 16 (`zmm16` up only) and 20 (`zmm10` up): of the suites only
+    Adler-32 sums changes its loop, interleaved by four instead of two,
+    0.1145 to 0.1027 cycles per byte (1.12x; 20 gives the same); LINPACK
+    and SciMark change register names only, the same cycles; 28 spilled
+    scalar floats in SciMark's `lu_factor` then (with the shared file and
+    32 it has no float or vector spill). EVEX forms with
     compressed displacements, native `vprold`/`vprolq`, 64-bit
     multiplication and arithmetic shifts. After the full vectors, the
     remainder is one partial vector under `k1 = bzhi(-1, min(rem, lanes))`,
@@ -7378,11 +7426,11 @@ as `rgba-y`'s 32-bit pixels: SSE2 multiplies them by `pmuludq` pairs now
 and `rgba-y` 1761 to 1815 on the Ryzen, on the FX-6100 376 to 694 and
 486 to 618, gcc `-O2` 473 and 503); `planar-y`
 16-bit ones, but with its four constants it exceeds the eight vector
-registers of SSE2 and AVX2 (xmm6 to xmm13): its splats are made at each
+registers of SSE2 and AVX2 then (xmm6 to xmm13): its splats are made at each
 use now (SSE2 `movd` and `pshufd`, AVX2 `vmovd` and `vpbroadcastw`, the
 reason AVX2 is slower here), as `rgba-y`'s on AVX2 (one RGBA pixel per
 32-bit lane, its bytes by shifts and masks; before 1692, 1699 with
-AVX-512). `sobel` still exceeds them. `blur` reads three rows at `x - 1`,
+AVX-512). `sobel` exceeded them; since vectors spill and the budget is the register file (16 `xmm`) it vectorizes: SSE2 746 to 3436 Mpixel/s (clang 2048), AVX2 735 to 6141 on the Ryzen 9 9950X3D. `blur` reads three rows at `x - 1`,
 `x` and `x + 1` in 16-bit lanes; `thresh` compares bytes (the sign bits
 flipped) and stores the mask itself. Not vectorized yet: `ycbcr` on x86
 (3-byte pixels, see the loop vectorizer).
@@ -7774,20 +7822,19 @@ AVX2 and AVX-512 builds against `-O3 -march=native`:
 
 | Row | rivr | best C | ratio | Measured cause | Confirmed by |
 |-----|-----:|-------:|------:|----------------|--------------|
-| image ycbcr, native | 745 | 6879 (gcc) | 0.11 | not vectorized: the stride-3 group fails `groupsFit` (power-of-two structures only), on every x86 unit; gcc uses `vpermt2b` and `vpmulld` (7.24 against 0.77 cycles per pixel) | F25 fixed: AVX-512 892 to 7539 Mpixel/s (gcc -O3 -march=native 7016); AVX2 stays scalar on the 8-register budget (nine constants) |
+| image ycbcr, native | 745 | 6879 (gcc) | 0.11 | not vectorized: the stride-3 group fails `groupsFit` (power-of-two structures only), on every x86 unit; gcc uses `vpermt2b` and `vpmulld` (7.24 against 0.77 cycles per pixel) | F25 fixed: AVX-512 892 to 7539 Mpixel/s (gcc -O3 -march=native 7016); AVX2 with vector spills and the budget of 16: 880 to 2886 (memory controls, no spill) |
 | image adds, SSE2 | 12551 | 43396 (clang) | 0.29 | widened to `i16`, a compare and `xor`/`and`/`xor` select, five instructions to narrow, 8 pixels per block where clang uses `paddusb` | `paddusb` on 16 bytes by hand: 0.428 to 0.096 cycles per pixel, memory bound (F14) |
 | image blend, SSE2 | 1812 | 5474 (clang) | 0.33 | not vectorized: `a * x + (255 - a) * y + 128` needs 17 bits, so `i32` lanes, and SSE2 has no `i32` multiply | clang's mixed widths (`pmullw`, widening, `i32` adds) (F26, F27) |
 | UTF-8 count, native | 16906 | 50137 (clang) | 0.34 | eight bytes per vector in `i64` lanes (`vpmovzxbq`, `vpandq`, `vpcmpeqq`), `!=` as an equal mask, `not` (`vpternlogq`, `vpxorq`), negation (zero, `vpsubq`) and add; the all-ones and zero vectors rebuilt at every use; one accumulator through all four copies | by hand, cumulative, in cycles per byte: `vpcmpneqq` and `vpsubq` of the mask 0.341 to 0.305, four accumulators 0.218, the compare on the bytes before widening (`vpcmpgtb` with -65, F10) 0.144; clang 0.133: 2.37x (F28, F29, F10) |
 | LINPACK 500 / 100 unrolled, native | 9418 / 8436 | 26605 / 21093 (gcc) | 0.35 / 0.40 | the manually unrolled `daxpy`/`ddot` loops stay scalar: no SLP vectorizer | rivr's rolled loops reach 20.5k and 17k (an estimate of SLP's reach, 0.81-0.86x of gcc) (F30) |
-| image sobel, SSE2 | 763 | 2048 (clang) | 0.37 | not vectorized: register pressure (`feasible`); the budget is 8 vector registers and vector values cannot spill (12 or 14 stops in the allocator) | AVX2 with a budget of 12: 0.905 cycles per pixel, 7.8x (F24) |
 | UTF-8 ascii / valid ASCII, native | 76179 / 73236 | 201272 / 199543 (gcc) | 0.38 / 0.37 | the early-exit vector loop checks every 64-byte load for a page crossing and runs the last 63 bytes of each page as scalar steps (rivr starts at byte 1, so every load is misaligned; alignment alone does not matter) | the loop without the check: 0.0803 to 0.0370 cycles per byte, 2.17x, gcc 0.0363 (gcc peels to an aligned load) (F31) |
 | SciMark SOR, native | 1992 | 4663 (clang) | 0.43 | as in the scalar row (store-to-load forwarding); gcc and clang contract into FMA | scalar replacement by source: 16.57 to 8.42 cycles per element with AVX-512, gcc -O3 with FMA 7.08 (F1; rivr contracts by default since, measured before) |
-| image planar-y, SSE2 | 7205 | 15482 (clang) | 0.47 | splats of 77 and 150 rebuilt at every use (8-register budget), `pxor` zero per load, half vectors (`movsd`), narrowing by `psllw`/`psraw`/`packsswb` | budget 10: 0.741 to 0.505; full width with `punpck`, `packuswb` and hoisted splats: 0.344 cycles per pixel, clang's speed (F24, F26, F32) |
 | Adler-32 sums, SSE2 | 2778 | 5548 (clang) | 0.50 | not vectorized: no `i32` lane multiply in SSE2 (`pmulld` is SSE4.1) | `--cpu +sse4.1`: 2.08 to 0.725 cycles per byte (gcc -O2 1.14) (F27) |
-| image rgba-y, SSE2 | 1810 | 3342 (clang) | 0.54 | not vectorized: the RGBA group as `i32` lanes needs an `i32` multiply | `pmaddwd` on `(r, b)`/`(g, a)` pairs by hand: 0.514 cycles per pixel, 3.1x of clang (F26, F27) |
 | UTF-8 count, SSE2 | 3450 | 5489 (clang) | 0.63 | not vectorized: no `i64` lane compare (`pcmpeqq` is SSE4.1) | `--cpu +sse4.1`: 1.674 to 1.150 cycles per byte, gcc's (F10, F27) |
 | image blur, SSE2 | 4743 | 7298 (clang) | 0.65 | `pxor` zero per load, five-instruction narrowing, half width | zero hoisted 1.13 to 0.97, `packuswb` 0.90 cycles per pixel (F24, F32, F26) |
 | image sobel, native | 11950 | 18146 (gcc) | 0.66 | `abs` in seven instructions, the clamp in five | `vpabsw` 0.443 to 0.318, with `vpminsw` 0.269 cycles per pixel, ahead of gcc (F6) |
+| image planar-y, SSE2 | 10670 | 15482 (clang) | 0.69 | `pxor` zero per load, half vectors (`movsd`), narrowing by `psllw`/`psraw`/`packsswb` (before, at the 8-register budget, splats of 77 and 150 rebuilt at every use: 7503 to 10670 with the budget of 16) | budget 10: 0.741 to 0.505; full width with `punpck`, `packuswb` and hoisted splats: 0.344 cycles per pixel, clang's speed (F24, F26, F32) |
+| image rgba-y, SSE2 | 2421 | 3342 (clang) | 0.72 | the RGBA group as `i32` lanes multiplied by `pmuludq` pairs (1946 to 2421 with the budget of 16) | `pmaddwd` on `(r, b)`/`(g, a)` pairs by hand: 0.514 cycles per pixel, 3.1x of clang (F26, F27) |
 | SciMark Monte Carlo, SSE2 and native | 1417 | 1947 (gcc) | 0.73 | not vectorized; the scalar causes (above) | (F5) |
 | Adler-32 sums, native | 33745 | 44852 (clang) | 0.75 | the four copies of the AVX-512 loop chain one accumulator per sum and step the multiplier vector `m - k` four times in series | four accumulators alone or split multipliers alone: under 5%; both: 0.176 to 0.122 cycles per byte, 1.44x, ahead of clang (0.135) (F28) |
 | CoreMark, native | 51440 | 68160 (clang) | 0.75 | scalar (above); clang's vector build gains 1.6% over its scalar one | |

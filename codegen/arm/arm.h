@@ -382,8 +382,11 @@ struct ARM : Target {
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
-  MInst spillLoad(u32 reg, u32 slot) override;
-  MInst spillStore(u32 reg, u32 slot) override;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
+  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  // NEON's q registers; SVE's scalable ones do not spill yet
+  u32 spillSize(u8 cls) override { return cls == RC_VEC ? 16 : 8; }
+  bool vecSpills() override { return !(ext & EXT_SVE); }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA) && m.nd == 1 && m.nu == 0; }
   // mov and movk chains, addresses, float constants from integer registers

@@ -1,0 +1,36 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// the vector budget is x86-64's register file (16 xmm): Sobel's 3x3 kernel,
+// beyond the former budget of 8, vectorizes with SSE2 and fits without
+// spilling a vector
+// ir-target: x86-64
+// ir: vload
+// ir: vstore
+// asm-not: movdqu	rsp
+
+fn sobel(*u8 o, *u8 r0, *u8 r1, *u8 r2, isize w) {
+    for (isize x = 1; x < w - 1; x += 1) {
+        i32 gx = r0[x + 1] as i32 + 2 * r1[x + 1] as i32 + r2[x + 1] as i32 - r0[x - 1] as i32 -
+            2 * r1[x - 1] as i32 - r2[x - 1] as i32;
+        i32 gy = r2[x - 1] as i32 + 2 * r2[x] as i32 + r2[x + 1] as i32 - r0[x - 1] as i32 -
+            2 * r0[x] as i32 - r0[x + 1] as i32;
+        i32 m = (if (gx < 0) -gx else gx) + (if (gy < 0) -gy else gy);
+        o[x] = (if (m > 255) 255 else m) as u8;
+    }
+}
+
+fn isize main() {
+    [3][64]u8 s;
+    [64]u8 o;
+    for (isize i = 0; i < countof(o); i += 1) {
+        s[0][i] = (i * 7) as u8;
+        s[1][i] = (i * i) as u8;
+        s[2][i] = (255 - i * 3) as u8;
+    }
+    sobel(&o[0], &s[0][0], &s[1][0], &s[2][0], countof(o));
+    isize h = 0;
+    for (isize i = 1; i < countof(o) - 1; i += 1)
+        h = h * 3 + o[i] as isize;
+    if (h != 0) 0 else 1
+}

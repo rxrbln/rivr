@@ -203,18 +203,18 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   }
 }
 
-MInst I860::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_INT ? LDL : isFOdd(reg) ? FLDL
-                                                         : FLDD,
+MInst I860::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_INT ? LDL : isFOdd(reg) ? FLDL
+                                                 : FLDD,
                reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst I860::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_INT ? STL : isFOdd(reg) ? FSTL
-                                                         : FSTD,
+MInst I860::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_INT ? STL : isFOdd(reg) ? FSTL
+                                                 : FSTD,
                SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;

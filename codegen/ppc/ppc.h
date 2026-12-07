@@ -373,8 +373,8 @@ struct PPC : Target {
   void schedInfo(const MInst& m, SchedInfo& s) override;
   bool addImm(const MInst& m, u32& r, i64& k) override;
   bool dispFits(const MInst& m, i64 d) override;
-  MInst spillLoad(u32 reg, u32 slot) override;
-  MInst spillStore(u32 reg, u32 slot) override;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
+  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   // 32-bit: bcl 20,31 of jump tables and PC-relative addresses (pic);
   // 64-bit addresses are TOC-relative
