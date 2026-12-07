@@ -2961,7 +2961,17 @@ struct Opt {
         u32 n = 1;
         while (n * 8 < i->lowBits)
           n *= 2;
-        if (!i->vol && n < i->size) {
+        // only where a mask or zero extension then goes (an x86 and of
+        // memory with a narrower mask stays one instruction)
+        bool gone = false;
+        for (Inst* u : i->users) {
+          if (u->dead)
+            continue;
+          gone |= u->op == Op::ZExt && (u32)u->imm >= 8 * n;
+          for (u32 j = 0; j < 2 && u->op == Op::And; j++)
+            gone |= u->args[j] == i && isC(u->args[1 - j]) && ((u64)u->args[1 - j]->imm & lowMask(8 * n)) == lowMask(8 * n);
+        }
+        if (!i->vol && n < i->size && gone) {
           if (M.bigEndian) {
             Inst* a = make(Op::Add, i->args[0], constBefore(i, i->size - n, IT_W), b, i->loc);
             k += 1;
