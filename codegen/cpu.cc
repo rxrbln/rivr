@@ -197,6 +197,37 @@ static const OpCost p8[OC_COUNT] = {
     {6, 1, 1, P8_VS},
 };
 
+// POWER10, approximated until its User's Manual: four 128-bit execution
+// slices per thread domain taking branches too, two loads and two stores per
+// cycle, loads 4 (Hot Chips 32, 2020; REDP-5675 2.2); the rest POWER9's
+// (POWER9 User's Manual v2.1, table 25-4 and A-1): ALU and shifts 2,
+// multiply 5, divide 12-16 and 12-24 every 8 on a divider per two slices,
+// vector loads 5, branches 2, FP 5-7, fdiv 27-33 every 7-8, VMX simple 2,
+// multiplies 7, VSX float 5-7
+enum { P10_SL = 15,
+       P10_DIV = 48,
+       P10_LD = 192,
+       P10_ST = 768 };
+static const OpCost p10[OC_COUNT] = {
+    {},
+    {2, 1, 1, P10_SL},
+    {2, 1, 1, P10_SL},
+    {5, 1, 1, P10_SL},
+    {5, 1, 1, P10_SL},
+    {16, 8, 1, P10_DIV},
+    {24, 8, 1, P10_DIV},
+    {4, 1, 1, P10_LD},
+    {5, 1, 1, P10_LD},
+    {1, 1, 1, P10_ST},
+    {2, 1, 1, P10_SL},
+    {7, 1, 1, P10_SL},
+    {7, 1, 1, P10_SL},
+    {33, 8, 1, P10_SL},
+    {2, 1, 1, P10_SL},
+    {7, 1, 1, P10_SL},
+    {7, 1, 1, P10_SL},
+};
+
 // POWER4: Tendler et al., "POWER4 System Microarchitecture", IBM J. Res.
 // Dev. 46(1), 2002 (two FX, LS and FP units, groups of five, dependent FX
 // ops a cycle apart, FP six cycles pipelined); loads, multiplication,
@@ -786,7 +817,9 @@ static const OpCost a64[OC_COUNT] = {
 // fsqrt and AltiVec, as the 970 (7400 mask, GPOPT, MFCRF); POWER6 fsqrt and
 // its VMX unit (GCC's -mcpu=power6 leaves AltiVec off: no win there); POWER8 ISA 2.07
 // frin, friz, frip, frim (FPRND, ISA 2.02) only POWER6 and POWER8 of these
-// (rs6000-cpus.def: not power4, 970, cell, e5500, e6500)
+// (rs6000-cpus.def: not power4, 970, cell, e5500, e6500). POWER10 implements
+// Power ISA 3.1 (Hot Chips 32), whose AIX and Linux subsets require all of
+// these and VMX/VSX (ISA 3.1B, preface); its decode takes 8 (Thompto et al., ISCA 2021, II.B)
 // armv8.2 (the Cortex-A76 class) has FP16 arithmetic (the N1 guide's
 // H-form FP operations), armv9 (the Cortex-A710 class) SVE and SVE2 (the
 // N2 guide, section 2) and FP16; both 4 wide (the N1's dispatch of four
@@ -814,6 +847,7 @@ static const CpuModel models[] = {
     {"e6500", "ppc64 ppc64be", "isel,altivec", true, 2, 0, false, e65, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"cell", "ppc64 ppc64be", "fsqrt,altivec", false, 2, 3, false, cell, 8, 4, 0, true, true, 0},
     {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd", true, 8, 0, true, p8, 0, 0, 0, false, false, 0},
+    {"power10", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd", true, 8, 0, false, p10, 0, 0, 0, false, false, 0},
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},

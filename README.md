@@ -66,8 +66,8 @@ Basically an ultra-minimal LLVM, built in layers:
 | `arm64` | AArch64 with NEON, optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow!, BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
-| `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8` | ELFv2, static ELF, shared objects, JIT |
-| `ppc64be` | PowerPC 64 big endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8` | ELFv2, static ELF, shared objects, JIT |
+| `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 (its ISA 2.07 part) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |
+| `ppc64be` | PowerPC 64 big endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 (its ISA 2.07 part) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
 | `arm` | 32-bit ARM, ARMv7-A (A32) with VFPv3-D16, little endian, optionally idiv, VFPv4 and NEON | AAPCS-VFP (`gnueabihf`), static ELF32, shared objects, JIT |
@@ -4736,6 +4736,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt); 64-byte lines for the prefetching | out-of-order, 2 | GCC's `e6500.md` |
   | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX, ldbrx or ISA 2.06 conversions) | in-order, 2 | GCC's `cell.md` (Sony's, from IBM's PPU Book IV for DD3.0/3.1), `rs6000-cpus.def` |
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec), fprnd | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
+  | `power10` | ppc64, ppc64be | the POWER8 set (Power ISA 3.1, whose AIX and Linux compliancy subsets require VMX and VSX; ISA 3.0/3.1 instructions not emitted yet) | out-of-order, 8 | approximated until IBM's POWER10 Processor User's Manual: Hot Chips 32 (2020, Starke and Thompto), Thompto et al., ISCA 2021, REDP-5675 for POWER10's structure and load latency; the POWER9 Processor User's Manual v2.1 (OpenPOWER) for the rest |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2; fetch blocks §1.6 |
   | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, GCC's `cortex-a9.md` (ARM's) for the integer core |
@@ -4932,6 +4933,53 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   a disassembly of every test program per model has no newer mnemonic.
   `--jit` and `make bench` compile for the baseline unless `--cpu` (or
   `--cpu +EXT`) says otherwise; the host's CPU is not detected.
+- `power10` (IBM POWER10) is approximated from public material until IBM's
+  POWER10 Processor User's Manual (OpenPOWER members only) replaces its
+  table. POWER10's own figures: decode and dispatch of 8 instructions a
+  cycle (6 on POWER9), per thread domain (the SMT4 core equivalent) four
+  128-bit execution slices that also take branches (twice POWER9's SIMD),
+  two loads and two stores of up to 32 bytes per cycle, L1 data
+  load-to-use 4 cycles with store forwarding adding none (Hot Chips 32,
+  2020, Starke and Thompto; Thompto et al., "Energy Efficiency Boost in
+  the AI-Infused POWER10 Processor", ISCA 2021, II.B; IBM Redpaper
+  REDP-5675, 2.2). No POWER10 latencies are public, so the others are
+  POWER9's (POWER9 Processor User's Manual v2.1, OpenPOWER, tables 25-4
+  and A-1), the upper ends of its ranges: ALU, shifts and rotates 2,
+  `mullw`/`mulld`/`mulhdu` 5 pipelined on each slice, `divw` 12-16 and
+  `divd` 12-24 every 8 cycles on one divider per two slices, `lxvd2x` 5
+  (`lfd` 4), `b`/`bc` 2, `fadd`, `fmul`, `fmadd` and their VSX forms 5-7,
+  `fdiv` 27-33 every 7-8, VMX simple integer 2 (compares and permutes 3),
+  `vmuluwm`/`vmsumuhm` 7, VSX float 5-7. The ISCA paper says POWER10's
+  unified register file added stages to the execution pipeline, so
+  POWER9's latencies may be low. Not modeled: the fusion of more than 200
+  instruction pairs (ISCA), `fmaAcc` (no figure), loop placement (the
+  target's). Extensions: POWER10 implements Power ISA 3.1 (Hot Chips 32),
+  whose AIX and Linux compliancy subsets (Power ISA 3.1B, preface) require
+  the scalar FP and SIMD (VMX and VSX) features, optional only in the
+  scalar subsets, and have no optional category for the rest; so it has
+  the POWER8 set (FP with `fsqrt` and `fri*`, the ISA 2.06
+  conversions, `isel`, `ldbrx`, VMX and VSX). What ISA 3.0 and 3.1 have
+  that rivr does not emit yet: modulo (`modsw`, `modud`), `cnttzw`/`cnttzd`,
+  `setb` and 3.1's `setbc`/`setnbc`, `maddld`/`maddhdu`, `extswsli`,
+  `darn`, DQ-form vector loads and stores (`lxv`, `stxv`, `lxsd`),
+  `mtvsrdd`/`mfvsrld`, `xxspltib`, vector extract and insert, `xxperm`,
+  the byte reversals `xxbrh`/`xxbrw`/`xxbrd` and 3.1's `brh`/`brw`/`brd`,
+  `vcmpne*`, `vabsdu*`, `vctz*`, `xsmaxcdp`; from 3.1 prefixed loads and
+  stores with 34-bit displacements (`pld`, `pstd`, `pli`, `paddi`) and
+  PC-relative addressing (no TOC), `pdepd`/`pextd`, `cfuged`,
+  `cntlzdm`/`cnttzdm`, vector 64-bit multiplies, divides and modulo
+  (`vmulld`, `vdivsd`, `vmodsd`), 128-bit vector integers, `xxeval`,
+  `xxblendv*`, `xxpermx`, the paired 32-byte loads and stores
+  (`lxvp`/`stxvp`), mask operations (`mtvsrbm`, `vexpand*`, `vextractm`),
+  string isolation (`vstribl`) and MMA (`xvf64ger` and the other
+  outer products). qemu's `power10` runs the cpu mode (ALL) of `ppc64`
+  and `ppc64be`. At `-O2` the code is byte-identical to `--cpu power8`
+  for both targets (the 117 test programs, text 1118968 and 1111656
+  bytes, the 81 of `tests/opt` and the kernel suites): out of order, so
+  not scheduled; no constant products (`mulDigits` 0, a pipelined
+  multiplier per ALU), no constant division sequence as deep as either
+  model's `divd`, and FP add and multiply-add equal in both (the
+  contraction's accumulator rule).
 - Loop alignment (`CpuModel::loopAlign`, `loopPad`): loop heads start at
   a multiple of `loopAlign` where that takes at most `loopPad` bytes of
   the target's nops (the emitter's generic loop placement, which otherwise
@@ -5277,7 +5325,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   under qemu's `Sun-UltraSparc-IIIi`), `make
   test-all` once per model of each target (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium` for i586, `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
-  bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`, `cortex-a76` and `neoverse-n2` for
+  bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`, `power10`, `cortex-a76` and `neoverse-n2` for
   arm64 armv8.2 and armv9, `ev6` for alpha ev6;
   x86-64 atom, bulldozer, x86-64-v2, v3 and v4 natively), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
