@@ -1,0 +1,118 @@
+// Spilled values under register pressure (i386: 7 registers): reloads
+// folded into memory operands of and, xor, add, sub, imul and compares,
+// read-modify-write on a spilled accumulator, and rotations of eight and
+// of two words (a cycle of copies) whose spilled values share slots
+// ir-target: i386
+// asm: and.m
+// asm: xor.m
+// asm: add.m
+// asm: sub.m
+// asm: imul.m
+// asm: cmp.m
+// asm: cmp.mi
+// asm: cmp.mr
+// asm: xor.mr
+// asm: sub.mr
+
+// a SHA-256 like round: the state words rotate, e..h and b..d spilled
+pub fn u32 rounds(*u32 s, isize n) {
+    u32 a = s[0], b = s[1], c = s[2], d = s[3], e = s[4], f = s[5], g = s[6], h = s[7];
+    for (isize i = 0; i < n; i += 1) {
+        const u32 t1 = h + ((e >>> 6) ^ (e >>> 11) ^ (e >>> 25)) + (e & f ^ ~e & g) +
+            i as u32 * 0x9e3779b9;
+        const u32 t2 = ((a >>> 2) ^ (a >>> 13) ^ (a >>> 22)) + (a & b ^ a & c ^ b & c);
+        h = g;
+        g = f;
+        f = e;
+        e = d + t1;
+        d = c;
+        c = b;
+        b = a;
+        a = t1 + t2;
+    }
+    s[0] = a;
+    s[1] = b;
+    s[2] = c;
+    s[3] = d;
+    s[4] = e;
+    s[5] = f;
+    s[6] = g;
+    s[7] = h;
+    a ^ b ^ c ^ d ^ e ^ f ^ g ^ h
+}
+
+// two words swapped each step beside six others: a cycle of copies
+pub fn u32 swaps(*u32 s, isize n) {
+    u32 x = s[0], y = s[1], p = s[2], q = s[3], r = s[4], t = s[5], u = s[6], v = s[7];
+    for (isize i = 0; i < n; i += 1) {
+        const u32 z = x;
+        x = y ^ (p - q);
+        y = z + (r * t);
+        p = (p >>> 3) - u;
+        q = q * v + 1;
+        r = r ^ (x & y);
+        t = (t | p) - q;
+        u = u + r;
+        v = v - t;
+    }
+    x ^ y ^ p ^ q ^ r ^ t ^ u ^ v
+}
+
+// ten accumulators over one loop: += of the spilled ones on their slots,
+// compares of a spilled bound and a test of a spilled value against zero
+pub fn u32 sums(*u32 p, isize n, u32 m) {
+    u32 s0 = 0, s1 = 1, s2 = 2, s3 = 3, s4 = 4, s5 = 5, s6 = 6, s7 = 7, s8 = 8, s9 = 9;
+    for (isize i = 0; i < n; i += 1) {
+        const u32 x = p[i];
+        s0 += x;
+        s1 ^= x;
+        s2 -= x;
+        s3 += x * 3;
+        s4 &= x | 1;
+        s5 |= x >> 3;
+        s6 = s6 * x + 7;
+        s7 += s0;
+        s8 -= s1;
+        s9 += s2 ^ s3;
+        if (s4 != 0)
+            s4 += 1;
+        if (s5 < m)
+            s5 += 5;
+    }
+    s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9
+}
+
+// differences and products with spilled operands
+pub fn u32 mixes(*u32 p, isize n) {
+    u32 a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7, h = 8;
+    for (isize i = 0; i < n; i += 1) {
+        const u32 x = p[i];
+        a = x - b;
+        b = c * x;
+        c = d - a;
+        d = e * b;
+        e = f - c;
+        f = g * d;
+        g = h - e;
+        h = (a * f) ^ g;
+    }
+    a + b + c + d + e + f + g + h
+}
+
+fn main() {
+    [8]u32 s = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19];
+    [16]u32 w;
+    for (isize i = 0; i < 16; i += 1)
+        w[i] = (i as u32 + 1) * 0x01000193;
+    printf("%u\n", rounds(&s[0], 64));
+    printf("%u %u %u %u\n", s[0], s[1], s[6], s[7]);
+    printf("%u\n", rounds(&s[0], 0));
+    printf("%u\n", swaps(&s[0], 33));
+    printf("%u\n", swaps(&s[0], 1));
+    printf("%u\n", sums(&w[0], 16, 0x10000));
+    printf("%u\n", sums(&w[0], 1, 0));
+    printf("%u\n", sums(&w[0], 0, 9));
+    printf("%u\n", mixes(&w[0], 16));
+    printf("%u\n", mixes(&w[0], 3));
+}

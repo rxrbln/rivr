@@ -473,6 +473,7 @@ struct X86 : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
+  bool foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) override;
   // x87 values spill as 80 bits: intermediates may lie outside the double range
   u32 spillSize(u8 cls) override { return m32 && cls == RC_INT ? 4 : m32 && cls == RC_X87 ? 16
                                                                                           : 8; }

@@ -794,6 +794,110 @@ MInst X86::spillStore(u32 reg, u32 slot) {
   return m;
 }
 
+// the memory operand forms of the ALU, compare and scalar SSE operations;
+// read-modify-write where the def fills the whole slot (no 32-bit form on x86-64)
+bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
+  if (m.flags || m.index)
+    return false;
+  bool full = m32 || !m.aux;
+  u8 msize = full && !m32 ? 8 : 4;
+  MInst x;
+  x.flags = MF_FRAME;
+  x.sym = slot;
+  switch (m.op) {
+  case ADD:
+  case SUB:
+  case AND:
+  case OR:
+  case XOR:
+  case IMUL:
+    if (m.nu != 2 || m.r[0] != m.r[1])
+      return false;
+    if (j == 2) {
+      x.op = (u16)(ADDM + (m.op - ADD));
+      x.nd = 1;
+      x.nu = 2;
+      x.r[0] = x.r[1] = m.r[0];
+      x.r[2] = RSP;
+      x.aux = m.aux;
+    } else if (m.op != IMUL && full) {
+      static const u16 rmw[] = {ADDMR, SUBMR, ANDMR, ORMR, XORMR};
+      x.op = rmw[m.op - ADD];
+      x.nu = 2;
+      x.r[0] = RSP;
+      x.r[1] = m.r[2];
+      x.msize = msize;
+    } else
+      return false;
+    break;
+  case ADDI:
+  case SUBI:
+  case ANDI:
+  case ORI:
+  case XORI:
+    if (m.nu != 1 || !full || !fits32(m.imm))
+      return false;
+    x.op = (u16)(ADDMI + (m.op - ADDI));
+    x.nu = 1;
+    x.r[0] = RSP;
+    x.aux = (u32)m.imm;
+    x.msize = msize;
+    break;
+  case CMP:
+    x.nu = 2;
+    x.op = j == 1 ? CMPM : CMPMR;
+    x.r[0] = j == 1 ? m.r[0] : RSP;
+    x.r[1] = j == 1 ? RSP : m.r[1];
+    x.aux = j == 1 ? m.aux : 0;
+    x.msize = j == 1 ? 0 : m.aux ? 4
+                                 : msize;
+    break;
+  // test a, a and cmp [m], 0 set the same flags
+  case CMPI:
+  case TEST:
+    if (m.nu != 1 || !fits32(m.imm))
+      return false;
+    x.op = CMPMI;
+    x.nu = 1;
+    x.r[0] = RSP;
+    x.aux = m.op == CMPI ? (u32)m.imm : 0;
+    x.msize = m.aux ? 4 : msize;
+    break;
+  case FADD:
+  case FSUB:
+  case FMUL:
+  case FDIV:
+  case FMIN:
+  case FMAX: {
+    static const u16 fm[] = {FADDM, FSUBM, FMULM, FDIVM, 0, 0, 0, 0, FMINM, FMAXM};
+    if (j != 2 || m.nu != 2 || m.r[0] != m.r[1] || m.aux > 1)
+      return false;
+    x.op = fm[m.op - FADD];
+    x.nd = 1;
+    x.nu = 2;
+    x.r[0] = x.r[1] = m.r[0];
+    x.r[2] = RSP;
+    x.aux = m.aux;
+    break;
+  }
+  case UCOMI:
+    if (j != 1 || m.aux > 1)
+      return false;
+    x.op = UCOMIM;
+    x.nu = 2;
+    x.r[0] = m.r[0];
+    x.r[1] = RSP;
+    x.aux = m.aux;
+    break;
+  default: return false;
+  }
+  x.line = m.line;
+  x.file = m.file;
+  x.site = m.site;
+  m = x;
+  return true;
+}
+
 bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
   if (ri.cls[d] != RC_INT || ri.cls[s] != RC_INT)
     return false;

@@ -171,19 +171,45 @@ Working end to end on all targets:
   another register holds becomes a register copy where the target offers
   one (x86: a store and its reload, or two reloads of one slot, as
   `mov %ebx,8(%esp)` then `mov %ebx,%edx`), and a spill store that the
-  block overwrites before any reload goes. Spill slot coalescing
-  (Chaitin's coalescing applied to slots, as LLVM's StackSlotColoring):
-  spilled values joined by a copy whose live intervals are disjoint share
-  one slot, innermost loops' copies first, and the copy goes; the rotated
-  SHA-256 state on i386 lost four loads and stores per round (with the
-  indexed absolute addresses below, the Atom's SHA-256 0.79x to 0.87x of
-  gcc `-O2 -march=atom`). The rest of that rotation is not a slot
-  problem: b, c, d (f, g, h) live at once in the round, so each chain of
-  copies needs three slot changes per round however slots are shared (8
-  stores and 15 reloads in the round, gcc 6 and 11); gcc keeps the counter
-  and one more value in registers by splitting live ranges, which this
-  allocator does not (Wimmer and Franz's interval splitting would). Extended
-  basic blocks for the reload forwarding (a latch inheriting its single
+  block overwrites before any reload goes, so does a store of a register
+  still holding the slot's value and a reload whose register the block
+  writes before reading it. Reloads fold into memory operands where the
+  target has the form (`Target::foldSpill`; Appel and George, "Optimal
+  spilling for CISC machines with few registers", 2001): a spilled use
+  becomes the instruction's memory operand instead of a load into a
+  register (x86 `and.m`, `xor.m`, `add.m`, `sub.m`, `imul.m`, `cmp` on the
+  slot, SSE `addsd` and friends, `ucomisd`; m68k `add.l`, `sub.l`,
+  `and.l`, `or.l`, `muls.l`, `divs.l`/`divu.l` from `<ea>`, `cmp.l`,
+  `cmpi.l`, `tst.l`, 68881 `fadd.d` and friends, `fcmp.d`), and a spilled
+  two-address def of the same value becomes read-modify-write on the slot
+  (`add [m], r`, `and [m], imm`; m68k for data registers, x86-64 only for
+  full-width forms, whose 32-bit ones would leave the slot's upper half),
+  in the spill everywhere rewriting and in the final one: one instruction
+  and one temporary register less per folded use. Spill slot coalescing
+  (Chaitin's coalescing applied to slots) runs after the allocation on
+  the final code, as the rewriting rounds each see only part of the
+  spilled values: every spilled value gets its own slot, a slot's liveness
+  comes from its loads and stores (a memory operand that writes it, as
+  read-modify-write, interferes with all slots live there), a slot
+  interferes with those live at its stores but the one whose value the
+  store copies (a register still holding it), and slots copied into each
+  other share one where they do not interfere; innermost loops' copies
+  first, along each chain of copies from the value no copy stores (breadth
+  first), so a rotation pairs each phi with the value it carries into the
+  round instead of in its middle. Slots no copy joins stay apart (debug
+  locations, below). SHA-256's round on i386 (`lib/sha256.rv`, objdump
+  of the loop) went from 62 instructions with 25 memory accesses to 54
+  with 20 (gcc 16 `-m32 -march=i486 -O2`: 52 and 18; x86-64 49 and 2
+  unchanged, gcc 47 and 2); executed instructions under qemu, before and
+  after: i386 SHA-256 test 119225 to 112486 (-5.7%), CoreMark -1.7%,
+  linpack -0.8%, SciMark -0.3%, Dhrystone -0.2%; x86-64 CoreMark -0.5%,
+  linpack -0.6%; m68k SHA-256 -3.6%, CoreMark -1.1%, linpack -0.4%;
+  Richards unchanged, nothing grows. The rest of that rotation is not a
+  slot problem: b, c, d (f, g, h) live at once in the round, so each
+  chain of copies needs a slot change per value per round however slots
+  are shared; gcc keeps h in a register and the counter in memory where
+  rivr does the reverse (no interval splitting). Extended basic blocks
+  for the reload forwarding (a latch inheriting its single
   predecessor's registers) measured no gain there or in the suites. Caller saved ones come before the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
   them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,

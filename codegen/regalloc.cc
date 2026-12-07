@@ -232,6 +232,39 @@ MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at) {
   return m;
 }
 
+bool sameInst(const MInst& a, const MInst& b) {
+  if (a.op != b.op || a.nd != b.nd || a.nu != b.nu || a.sym != b.sym || a.imm != b.imm || a.aux != b.aux)
+    return false;
+  for (u32 j = 0; j < MI_OPS; j++)
+    if (a.r[j] != b.r[j])
+      return false;
+  return true;
+}
+
+// m is spill code built by access() on a vreg, not an instruction with a
+// memory operand folded from a slot
+bool isAccess(MFunc& f, Target& T, const MInst& m) {
+  u32 v = 0;
+  for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+    if (isVreg(m.r[j])) {
+      if (v && v != m.r[j])
+        return false;
+      v = m.r[j];
+    }
+  return v && sameInst(m, access(f, T, m.nd != 0, v, m.sym, m));
+}
+
+// one spilled use of m read from its slot by a memory operand form of the
+// instruction (Appel and George 2001: spilling for CISC machines)
+template <class Slot>
+void foldUse(const MFunc& f, Target& T, MInst& m, Slot slot) {
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
+    i32 s = slot(m.r[j]);
+    if (s >= 0 && T.foldSpill(f, m, j, (u32)s))
+      return;
+  }
+}
+
 // each use of a vreg in out reads a new temporary loaded (or rematerialized)
 // before it, each def writes one stored to the vreg's home slot after it
 void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const Vec<u8>& remat, const Vec<MInst>& rdef,
@@ -292,6 +325,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
           fresh = true;
           return t;
         };
+        foldUse(f, T, m, [&](u32 r) { return in(r) && !remat[r - VREG0] ? sp.home[r - VREG0] : -1; });
         bool fresh;
         for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
           if (in(m.r[j])) {
@@ -620,68 +654,6 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   for (u32 x = 0; x < f.vsub.n; x++)
     if (f.vsub[x] && live[x].r.n)
       restricted.push(x);
-  // spill slot coalescing (Chaitin's coalescing on slots, as LLVM's
-  // StackSlotColoring): copy related spilled vregs of disjoint intervals
-  // share a slot, innermost copies first; the copies between them go
-  auto shareSlots = [&](const Vec<u8>& sel, Vec<i32>& slot) {
-    Vec<u32> rep;
-    Vec<Ranges> grp;
-    rep.resize(nv);
-    grp.resize(nv);
-    for (u32 x = 0; x < nv; x++)
-      rep[x] = x;
-    auto find = [&](u32 x) {
-      while (rep[x] != x)
-        x = rep[x] = rep[rep[x]];
-      return x;
-    };
-    auto ok = [&](u32 r) { return isVreg(r) && sel[r - VREG0] && !remat[r - VREG0]; };
-    Vec<std::pair<u32, u32>> cp;
-    Vec<u32> cpDepth;
-    for (u32 b = 0; b < nb; b++)
-      for (const MInst& m : f.blocks[b].insts) {
-        u32 cd, cs;
-        if ((m.flags & MF_DBG) || !T.isCopy(m, cd, cs) || cd == cs || !ok(cd) || !ok(cs) ||
-            T.spillSize(f.vclass[cd - VREG0]) != T.spillSize(f.vclass[cs - VREG0]))
-          continue;
-        cp.push(std::make_pair(cd - VREG0, cs - VREG0));
-        cpDepth.push(depth[b]);
-      }
-    Vec<u32> byDepth;
-    for (u32 k = 0; k < cp.n; k++)
-      byDepth.push(k);
-    msort(byDepth, [&](u32 a, u32 b) { return cpDepth[a] > cpDepth[b]; });
-    for (u32 k : byDepth) {
-      u32 a = find(cp[k].first), b = find(cp[k].second);
-      if (a == b)
-        continue;
-      if (!grp[a].r.n)
-        for (const Range& r : live[a].r)
-          grp[a].r.push(r);
-      if (!grp[b].r.n)
-        for (const Range& r : live[b].r)
-          grp[b].r.push(r);
-      if (grp[a].intersect(grp[b]) != NONE)
-        continue;
-      for (const Range& r : grp[b].r)
-        grp[a].r.push(r);
-      grp[a].finish();
-      rep[b] = a;
-    }
-    slot.resize(nv);
-    slot.fill(-1);
-    for (u32 x = 0; x < nv; x++) {
-      if (!sel[x] || remat[x])
-        continue;
-      u32 r = find(x);
-      if (slot[r] < 0) {
-        u32 sz = T.spillSize(f.vclass[x]);
-        f.slots.push(MSlot{sz, sz, 0});
-        slot[r] = (i32)f.slots.n - 1;
-      }
-      slot[x] = slot[r];
-    }
-  };
   auto spillTo = [&](u32 x) {
     if (remat[x])
       return;
@@ -918,20 +890,20 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   for (u32 x : order)
     if (assign[x] < 0 && withScratch[f.vclass[x]])
       rewrite = (split[x] = 1);
+  // each spilled vreg its own slot, coalesced after the allocation (coalesceSlots)
   if (rewrite) {
     f.slots.resize(slots0);
     Vec<i32> slot;
-    shareSlots(split, slot);
+    slot.resize(nv);
+    slot.fill(-1);
+    for (u32 x = 0; x < nv; x++)
+      if (split[x] && !remat[x]) {
+        u32 sz = T.spillSize(f.vclass[x]);
+        f.slots.push(MSlot{sz, sz, 0});
+        slot[x] = (i32)f.slots.n - 1;
+      }
     spillEverywhere(f, T, sp, split, remat, rdef, slot);
     return false;
-  }
-  {
-    Vec<u8> sel;
-    sel.resize(nv);
-    for (u32 x = 0; x < nv; x++)
-      sel[x] = spill[x] >= 0;
-    f.slots.resize(slots0);
-    shareSlots(sel, spill);
   }
 
   // rewrite operands, insert spill code; spilled operands use the scratch
@@ -975,7 +947,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         continue;
       }
       // spill code of a home slot again on the register (or scratch) of its vreg
-      if (m.flags & MF_FRAME && m.sym < sp.isHome.n && sp.isHome[m.sym]) {
+      if (m.flags & MF_FRAME && m.sym < sp.isHome.n && sp.isHome[m.sym] && isAccess(f, T, m)) {
         u32 v = 0;
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
           if (isVreg(m.r[j]))
@@ -1039,6 +1011,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           k[RC_INT] = 1;
         }
       }
+      foldUse(f, T, m, [&](u32 r) { return spilled(r) && !remat[r - VREG0] ? spill[r - VREG0] : -1; });
       const MInst orig = m;
       // more spilled uses of a class than scratch registers (fused multiply-
       // adds): another register of the class, saved around the instruction
@@ -1152,80 +1125,344 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
 
 }  // namespace
 
-static bool sameInst(const MInst& a, const MInst& b) {
-  if (a.op != b.op || a.nd != b.nd || a.nu != b.nu || a.sym != b.sym || a.imm != b.imm || a.aux != b.aux)
-    return false;
-  for (u32 j = 0; j < MI_OPS; j++)
-    if (a.r[j] != b.r[j])
+// the spill slot m accesses, -1 for none
+static i32 slotOf(const MFunc& f, const MInst& m, u32 first) {
+  return !(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym >= first && m.sym < f.slots.n ? (i32)m.sym : -1;
+}
+
+// m is exactly a spill load of r[0], or a spill store of the register returned
+static bool isSpillLoad(Target& T, const MInst& m) { return m.nd == 1 && m.r[0] < NPHYS && sameInst(m, T.spillLoad(m.r[0], m.sym)); }
+
+static i32 spillStoreReg(Target& T, const MInst& m) {
+  for (u32 j = 0; !m.nd && j < m.nu; j++)
+    if (m.r[j] < NPHYS && sameInst(m, T.spillStore(m.r[j], m.sym)))
+      return (i32)m.r[j];
+  return -1;
+}
+
+// by register: the spill slot whose value it holds, -1 none; within a block,
+// from spill loads and stores until the register or the slot is written again
+// or a call clobbers (spill slots are not addressed otherwise)
+struct Holds {
+  Target& T;
+  Vec<i32> slot;
+  Vec<u32> uses, defs;
+  explicit Holds(Target& t) : T(t) { slot.resize(NPHYS); }
+  void reset() { slot.fill(-1); }
+  void forget(u32 r) {
+    slot[r] = -1;
+    for (u32 a : T.ri.alias[r])
+      slot[a] = -1;
+  }
+  void written(i32 s) {
+    for (u32 r = 0; r < NPHYS; r++)
+      if (slot[r] == s)
+        slot[r] = -1;
+  }
+  // after m, an access of spill slot s (-1 none) that is no exact load or
+  // store: a memory operand the scheduler's view tells read only keeps it
+  void after(const MInst& m, i32 s) {
+    if (m.flags & MF_DBG)
+      return;
+    if (s >= 0) {
+      SchedInfo si;
+      T.schedInfo(m, si);
+      if (!si.load || si.store)
+        written(s);
+    }
+    bool clobber = false;
+    uses.clear();
+    defs.clear();
+    T.operands(m, uses, defs, clobber);
+    if (clobber)
+      reset();
+    for (u32 d : defs)
+      if (d < NPHYS)
+        forget(d);
+  }
+};
+
+// spill slot coalescing: Chaitin's coalescing (Chaitin 1982) on the spill
+// slots, with their liveness from the spill code after the allocation. A
+// slot interferes with those live at its stores but the one whose value the
+// store copies (a register still holding it), and with those live where a
+// memory operand writes it; slots copied into each other share one where
+// they do not interfere, innermost copies first and along each chain of
+// copies from its start (a rotation's values pair up); slots not copied stay
+// apart, so a variable's debug location in one holds past its live range
+static void coalesceSlots(MFunc& f, Target& T, u32 first) {
+  u32 ns = f.slots.n - first, W = (ns + 63) / 64, nb = f.blocks.n;
+  if (ns < 2)
+    return;
+  Vec<u32> depth;
+  loopDepth(f, depth);
+  // the block's slots read before a store (gen) and stored (kill); per
+  // instruction the slot a store copies, the copies (to, from) and their depth
+  Vec<u64> gen, kill, lin, lout;
+  for (Vec<u64>* v : {&gen, &kill, &lin, &lout}) {
+    v->resize(nb * W);
+    v->fill(0);
+  }
+  auto bit = [](u64* s, u32 x) { return s[x / 64] >> (x % 64) & 1; };
+  auto set = [](u64* s, u32 x) { s[x / 64] |= 1ull << (x % 64); };
+  auto clr = [](u64* s, u32 x) { s[x / 64] &= ~(1ull << (x % 64)); };
+  Vec<u32> at;
+  Vec<i32> src;
+  Vec<std::pair<u32, u32>> cp;
+  Vec<u32> cpDepth;
+  // slots with spill stores: the others (written otherwise) keep their own
+  Vec<u8> known;
+  known.resize(ns);
+  known.fill(0);
+  Holds h(T);
+  for (u32 b = 0; b < nb; b++) {
+    at.push(src.n);
+    h.reset();
+    for (const MInst& m : f.blocks[b].insts) {
+      i32 s = slotOf(f, m, first), r = s >= 0 ? spillStoreReg(T, m) : -1, c = -1;
+      if (s >= 0 && isSpillLoad(T, m)) {
+        h.forget(m.r[0]);
+        h.slot[m.r[0]] = s;
+      } else if (r >= 0) {
+        c = h.slot[(u32)r];
+        if (c >= 0 && c != s && f.slots[(u32)c].size == f.slots[(u32)s].size && f.slots[(u32)c].align == f.slots[(u32)s].align) {
+          cp.push(std::make_pair((u32)s - first, (u32)c - first));
+          cpDepth.push(depth[b]);
+        }
+        h.written(s);
+        h.slot[(u32)r] = s;
+      } else
+        h.after(m, s);
+      src.push(c >= 0 ? c - (i32)first : -1);
+    }
+    u64 *g = gen.p + b * W, *k = kill.p + b * W;
+    for (u32 j = f.blocks[b].insts.n; j-- > 0;) {
+      const MInst& m = f.blocks[b].insts[j];
+      i32 s = slotOf(f, m, first);
+      if (s < 0)
+        continue;
+      u32 x = (u32)s - first;
+      if (spillStoreReg(T, m) >= 0) {
+        clr(g, x);
+        set(k, x);
+        known[x] = 1;
+      } else
+        set(g, x);
+    }
+  }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (u32 b = nb; b-- > 0;) {
+      u64 *out = lout.p + b * W, *in = lin.p + b * W, *g = gen.p + b * W, *k = kill.p + b * W;
+      for (u32 s : f.blocks[b].succs)
+        for (u32 w = 0; w < W; w++)
+          out[w] |= lin[s * W + w];
+      for (u32 w = 0; w < W; w++) {
+        u64 v = g[w] | (out[w] & ~k[w]);
+        if (v != in[w]) {
+          in[w] = v;
+          changed = true;
+        }
+      }
+    }
+  }
+  // interference at each store; rows and members of each group's slots
+  Vec<u64> row, mem, live;
+  row.resize(ns * W);
+  row.fill(0);
+  mem.resize(ns * W);
+  mem.fill(0);
+  live.resize(W);
+  for (u32 b = 0; b < nb; b++) {
+    for (u32 w = 0; w < W; w++)
+      live[w] = lout[b * W + w];
+    for (u32 j = f.blocks[b].insts.n; j-- > 0;) {
+      const MInst& m = f.blocks[b].insts[j];
+      i32 s = slotOf(f, m, first);
+      if (s < 0)
+        continue;
+      u32 x = (u32)s - first;
+      // a store; a read-modify-write (or what may write) a new value too
+      bool store = spillStoreReg(T, m) >= 0, rmw = false;
+      if (!store && !isSpillLoad(T, m)) {
+        SchedInfo si;
+        T.schedInfo(m, si);
+        rmw = !si.load || si.store;
+      }
+      for (u32 y = 0; y < ns && (store || rmw); y++)
+        if (bit(live.p, y) && y != x && (rmw || (i32)y != src[at[b] + j])) {
+          set(row.p + x * W, y);
+          set(row.p + y * W, x);
+        }
+      if (store)
+        clr(live.p, x);
+      else
+        set(live.p, x);
+    }
+  }
+  // the copies' order: innermost first, then by the distance of their source
+  // from a slot no copy stores (breadth first; cycles from any member)
+  Vec<u32> first2, to, rank, queue, rep;
+  first2.resize(ns + 1);
+  first2.fill(0);
+  rank.resize(ns);
+  rank.fill(NONE);
+  for (auto& c : cp)
+    first2[c.second + 1]++;
+  for (u32 x = 0; x < ns; x++)
+    first2[x + 1] += first2[x];
+  to.resize(cp.n);
+  {
+    Vec<u32> fill;
+    fill.resize(ns);
+    for (u32 x = 0; x < ns; x++)
+      fill[x] = first2[x];
+    for (auto& c : cp)
+      to[fill[c.second]++] = c.first;
+  }
+  auto walk = [&](u32 root) {
+    if (rank[root] != NONE)
+      return;
+    rank[root] = 0;
+    queue.clear();
+    queue.push(root);
+    for (u32 q = 0; q < queue.n; q++)
+      for (u32 e = first2[queue[q]]; e < first2[queue[q] + 1]; e++)
+        if (rank[to[e]] == NONE) {
+          rank[to[e]] = rank[queue[q]] + 1;
+          queue.push(to[e]);
+        }
+  };
+  {
+    Vec<u8> stored;
+    stored.resize(ns);
+    stored.fill(0);
+    for (auto& c : cp)
+      stored[c.first] = 1;
+    for (auto& c : cp)
+      if (!stored[c.second])
+        walk(c.second);
+    for (auto& c : cp)
+      walk(c.second);
+  }
+  Vec<u32> order;
+  for (u32 k = 0; k < cp.n; k++)
+    order.push(k);
+  msort(order, [&](u32 a, u32 b) {
+    return cpDepth[a] != cpDepth[b] ? cpDepth[a] > cpDepth[b] : rank[cp[a].second] < rank[cp[b].second];
+  });
+  rep.resize(ns);
+  for (u32 x = 0; x < ns; x++) {
+    rep[x] = x;
+    set(mem.p + x * W, x);
+  }
+  auto find = [&](u32 x) {
+    while (rep[x] != x)
+      x = rep[x] = rep[rep[x]];
+    return x;
+  };
+  auto join = [&](u32 a, u32 b) {
+    const MSlot &sa = f.slots[first + a], &sb = f.slots[first + b];
+    if (a == b || !known[a] || !known[b] || sa.size != sb.size || sa.align != sb.align)
       return false;
-  return true;
+    for (u32 w = 0; w < W; w++)
+      if (row[a * W + w] & mem[b * W + w])
+        return false;
+    for (u32 w = 0; w < W; w++) {
+      row[a * W + w] |= row[b * W + w];
+      mem[a * W + w] |= mem[b * W + w];
+    }
+    rep[b] = a;
+    return true;
+  };
+  for (u32 k : order)
+    join(find(cp[k].second), find(cp[k].first));
+  for (MBlock& mb : f.blocks)
+    for (MInst& m : mb.insts) {
+      if (m.flags & MF_DBG) {
+        for (u32 p = 0; p < dbgPieces(m); p++)
+          if (dbgKind(m, p) == DK_SPILL && m.r[p] >= first && m.r[p] < f.slots.n)
+            m.r[p] = first + find(m.r[p] - first);
+      } else if (slotOf(f, m, first) >= 0)
+        m.sym = first + find(m.sym - first);
+    }
+  for (u32 x = 0; x < ns; x++)
+    if (find(x) != x)
+      f.slots[first + x] = MSlot{0, 1, 0};
 }
 
 // a reload of a spill slot into a register that still holds it goes, one
-// that another register holds becomes a copy where the target has one: per
-// block, from spill loads and stores until the register or the slot is
-// written again or a call clobbers (spill slots are not addressed otherwise)
+// that another register holds becomes a copy where the target has one; a
+// store of a register holding the slot's value goes, a spill store the block
+// overwrites before any reload too, and a reload whose register the block
+// writes before reading it
 static void redundantReloads(MFunc& f, Target& T, u32 first) {
-  Vec<u32> uses, defs;
-  Vec<i32> holds;
-  holds.resize(NPHYS);
+  Holds h(T);
   for (MBlock& mb : f.blocks) {
-    holds.fill(-1);
+    h.reset();
     Vec<MInst> out;
     out.reserve(mb.insts.n);
     for (const MInst& m : mb.insts) {
-      bool spill = !(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym >= first && m.sym < f.slots.n;
-      i32 s = (i32)m.sym;
-      if (spill && m.nd == 1 && m.r[0] < NPHYS && sameInst(m, T.spillLoad(m.r[0], m.sym))) {
-        if (holds[m.r[0]] == s)
+      i32 s = slotOf(f, m, first), r = s >= 0 ? spillStoreReg(T, m) : -1;
+      if (s >= 0 && isSpillLoad(T, m)) {
+        if (h.slot[m.r[0]] == s)
           continue;
         // forwarded from another register that holds the slot
         MInst c = m;
-        for (u32 r = 0; r < NPHYS; r++)
-          if (holds[r] == s && T.reloadCopy(m.r[0], r, c))
+        for (u32 x = 0; x < NPHYS; x++)
+          if (h.slot[x] == s && T.reloadCopy(m.r[0], x, c))
             break;
-        holds[m.r[0]] = s;
+        h.forget(m.r[0]);
+        h.slot[m.r[0]] = s;
         out.push(c);
         continue;
       }
-      if (spill && m.nd == 0) {
-        for (u32 r = 0; r < NPHYS; r++)
-          if (holds[r] == s)
-            holds[r] = -1;
-        for (u32 j = 0; j < m.nu; j++)
-          if (m.r[j] < NPHYS && sameInst(m, T.spillStore(m.r[j], m.sym)))
-            holds[m.r[j]] = s;
+      if (r >= 0) {
+        if (h.slot[(u32)r] == s)
+          continue;
+        h.written(s);
+        h.slot[(u32)r] = s;
         out.push(m);
         continue;
       }
-      if (!(m.flags & MF_DBG)) {
+      h.after(m, s);
+      out.push(m);
+    }
+    Vec<u8> over;
+    over.resize(f.slots.n);
+    RegSet dead;
+    Vec<u32>&uses = h.uses, &defs = h.defs;
+    u32 keep = out.n;
+    for (u32 k = out.n; k-- > 0;) {
+      const MInst& m = out[k];
+      i32 s = slotOf(f, m, first);
+      bool drop = false;
+      if (s >= 0 && spillStoreReg(T, m) >= 0) {
+        drop = over[(u32)s];
+        over[(u32)s] = 1;
+      } else if (s >= 0)
+        over[(u32)s] = 0;
+      if (s >= 0 && isSpillLoad(T, m) && dead.has(m.r[0]))
+        drop = true;
+      if (!drop && !(m.flags & MF_DBG)) {
         bool clobber = false;
         uses.clear();
         defs.clear();
         T.operands(m, uses, defs, clobber);
-        if (clobber)
-          holds.fill(-1);
+        auto mark = [&](u32 r, bool d) {
+          if (r >= NPHYS)
+            return;
+          d ? dead.set(r) : dead.clr(r);
+          for (u32 a : T.ri.alias[r])
+            d ? dead.set(a) : dead.clr(a);
+        };
+        // a predicated instruction may leave its defs as they were
         for (u32 d : defs)
-          if (d < NPHYS)
-            holds[d] = -1;
+          if (!m.pred)
+            mark(d, true);
+        for (u32 u : uses)
+          mark(u, false);
       }
-      out.push(m);
-    }
-    // a spill store the block overwrites before any reload goes
-    Vec<u8> over;
-    over.resize(f.slots.n);
-    u32 keep = out.n;
-    for (u32 k = out.n; k-- > 0;) {
-      const MInst& m = out[k];
-      bool spill = !(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym >= first && m.sym < f.slots.n;
-      bool drop = false, store = false;
-      for (u32 j = 0; spill && m.nd == 0 && j < m.nu; j++)
-        store |= m.r[j] < NPHYS && sameInst(m, T.spillStore(m.r[j], m.sym));
-      if (store) {
-        drop = over[m.sym];
-        over[m.sym] = 1;
-      } else if (spill)
-        over[m.sym] = 0;
       if (!drop)
         out[--keep] = m;
     }
@@ -1246,5 +1483,6 @@ void regalloc(MFunc& f, Target& T) {
   u32 first = f.slots.n;
   while (!allocate(f, T, sp))
     ;
+  coalesceSlots(f, T, first);
   redundantReloads(f, T, first);
 }

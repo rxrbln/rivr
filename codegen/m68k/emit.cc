@@ -252,6 +252,106 @@ MInst M68K::spillStore(u32 reg, u32 slot) {
   return m;
 }
 
+// the <ea> source forms of the ALU, compare and 68881 operations; read-modify-
+// write (Dn,<ea> and the immediate forms) for data registers, whose flags they set alike
+bool M68K::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
+  if (m.flags || m.index)
+    return false;
+  auto data = [&](u32 r) { return ri.classOf(f, r) == RC_INT; };
+  MInst x;
+  x.flags = MF_FRAME;
+  x.sym = slot;
+  x.msize = 4;
+  switch (m.op) {
+  case ADD:
+  case SUB:
+  case AND:
+  case OR:
+  case EOR:
+  case MULS:
+  case DIVS:
+  case DIVU:
+    if (m.nu != 2 || m.r[0] != m.r[1])
+      return false;
+    if (j == 2 && m.op != EOR && (data(m.r[0]) || m.op == ADD || m.op == SUB)) {
+      static const u16 mem[] = {ADDM, SUBM, ANDM, ORM, 0, MULSM, DIVSM, DIVUM};
+      x.op = mem[m.op - ADD];
+      x.nd = 1;
+      x.nu = 2;
+      x.r[0] = x.r[1] = m.r[0];
+      x.r[2] = SP;
+      x.base = 2;
+    } else if (j == 1 && m.op <= EOR && data(m.r[0]) && data(m.r[2])) {
+      static const u16 rmw[] = {ADDMR, SUBMR, ANDMR, ORMR, EORMR};
+      x.op = rmw[m.op - ADD];
+      x.nu = 2;
+      x.r[0] = SP;
+      x.r[1] = m.r[2];
+    } else
+      return false;
+    break;
+  case ADDI:
+  case SUBI:
+  case ANDI:
+  case ORI:
+  case EORI:
+    if (m.nu != 1 || !data(m.r[0]))
+      return false;
+    x.op = (u16)(ADDMI + (m.op - ADDI));
+    x.nu = 1;
+    x.r[0] = SP;
+    x.aux = (u32)m.imm;
+    break;
+  // cmp <ea>, Rn; cmpi and tst on the slot
+  case CMP:
+    if (j != 1)
+      return false;
+    x.op = CMPM;
+    x.nu = 2;
+    x.r[0] = m.r[0];
+    x.r[1] = SP;
+    x.base = 1;
+    break;
+  case CMPI:
+  case TST:
+    x.op = m.op == CMPI ? CMPIM : TSTM;
+    x.nu = 1;
+    x.r[0] = SP;
+    x.aux = (u32)m.imm;
+    break;
+  case FADD:
+  case FSUB:
+  case FMUL:
+  case FDIV:
+    if (j != 2 || m.nu != 2 || m.r[0] != m.r[1])
+      return false;
+    x.op = (u16)(FADDM + (m.op - FADD));
+    x.nd = 1;
+    x.nu = 2;
+    x.r[0] = x.r[1] = m.r[0];
+    x.r[2] = SP;
+    x.base = 2;
+    x.msize = 8;
+    break;
+  case FCMP:
+    if (j != 1)
+      return false;
+    x.op = FCMPM;
+    x.nu = 2;
+    x.r[0] = m.r[0];
+    x.r[1] = SP;
+    x.base = 1;
+    x.msize = 8;
+    break;
+  default: return false;
+  }
+  x.line = m.line;
+  x.file = m.file;
+  x.site = m.site;
+  m = x;
+  return true;
+}
+
 bool M68K::isCopy(const MInst& m, u32& d, u32& s) {
   if (m.op != P_MV && m.op != P_FMV)
     return false;
