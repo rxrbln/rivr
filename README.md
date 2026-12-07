@@ -2110,9 +2110,9 @@ Working end to end on all targets:
     with the operands swapped and the control complemented once at its
     load), partial blocks by `mfvsrd` pieces. SSE2, MMX, AltiVec without
     VSX and the other units keep such groups scalar; NEON and SVE keep
-    `ld3`, RVV its strided loads. `rgb_ycbcr` vectorizes so on AVX-512;
-    on AVX2 (8 registers) and POWER8 its nine constants alone exceed the
-    budget, as for the same loop on three planes.
+    `ld3`, RVV its strided loads. `rgb_ycbcr` vectorizes so on AVX-512, AVX2 and POWER8
+    (before, their budgets of 8 and 16 kept it scalar: its
+    nine constants alone exceeded them); AVX2 880 to 2886 Mpixel/s.
   - Rotates the unit lacks become shifts and `or`; operations a unit lacks
     otherwise keep the loop scalar.
   - Units that need aligned accesses (AltiVec) and CPU models whose
@@ -7815,7 +7815,7 @@ AVX2 and AVX-512 builds against `-O3 -march=native`:
 
 | Row | rivr | best C | ratio | Measured cause | Confirmed by |
 |-----|-----:|-------:|------:|----------------|--------------|
-| image ycbcr, native | 745 | 6879 (gcc) | 0.11 | not vectorized: the stride-3 group fails `groupsFit` (power-of-two structures only), on every x86 unit; gcc uses `vpermt2b` and `vpmulld` (7.24 against 0.77 cycles per pixel) | F25 fixed: AVX-512 892 to 7539 Mpixel/s (gcc -O3 -march=native 7016); AVX2 stays scalar on the 8-register budget (nine constants) |
+| image ycbcr, native | 745 | 6879 (gcc) | 0.11 | not vectorized: the stride-3 group fails `groupsFit` (power-of-two structures only), on every x86 unit; gcc uses `vpermt2b` and `vpmulld` (7.24 against 0.77 cycles per pixel) | F25 fixed: AVX-512 892 to 7539 Mpixel/s (gcc -O3 -march=native 7016); AVX2 with vector spills and the budget of 16: 880 to 2886 (memory controls, no spill) |
 | image adds, SSE2 | 12551 | 43396 (clang) | 0.29 | widened to `i16`, a compare and `xor`/`and`/`xor` select, five instructions to narrow, 8 pixels per block where clang uses `paddusb` | `paddusb` on 16 bytes by hand: 0.428 to 0.096 cycles per pixel, memory bound (F14) |
 | image blend, SSE2 | 1812 | 5474 (clang) | 0.33 | not vectorized: `a * x + (255 - a) * y + 128` needs 17 bits, so `i32` lanes, and SSE2 has no `i32` multiply | clang's mixed widths (`pmullw`, widening, `i32` adds) (F26, F27) |
 | UTF-8 count, native | 16906 | 50137 (clang) | 0.34 | eight bytes per vector in `i64` lanes (`vpmovzxbq`, `vpandq`, `vpcmpeqq`), `!=` as an equal mask, `not` (`vpternlogq`, `vpxorq`), negation (zero, `vpsubq`) and add; the all-ones and zero vectors rebuilt at every use; one accumulator through all four copies | by hand, cumulative, in cycles per byte: `vpcmpneqq` and `vpsubq` of the mask 0.341 to 0.305, four accumulators 0.218, the compare on the bytes before widening (`vpcmpgtb` with -65, F10) 0.144; clang 0.133: 2.37x (F28, F29, F10) |
