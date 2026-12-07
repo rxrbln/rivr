@@ -5637,6 +5637,15 @@ make bench            # SHA-256 against C, Dhrystone and the kernels against gcc
 REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by clang
 ```
 
+Testing policy, for progress over exhaustive checking: a change is tested
+on two targets, the one it is for and one of the opposite bit width or
+byte order (`TARGETS="x86-64 ppc" make test`), and committed when it
+passes. There are no byte-identity or compile-only sweeps over the other
+targets and CPU models: their regressions are found and fixed when those
+targets are used. A hardware benchmark is one run of the final state,
+compared with the previous recorded numbers, without A/B pairs, repeats or
+variant runs.
+
 `tests/run.sh` runs each mode of each target and level (plain with the
 error, warning and debug tests, `base`, `soft`, `pic`, `cpu`, `ext`, `obj`,
 `shared`, `jit`, the further levels) and the target-independent `ir`,
