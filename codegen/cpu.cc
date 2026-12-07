@@ -5,7 +5,7 @@
 #include "codegen/cpu.h"
 
 // Costs by OpClass: NONE, ALU, SHIFT, MUL, MUL64, DIV, DIV64, LOAD, FLOAD,
-// STORE, BRANCH, FADD, FMUL, FDIV, VALU, VMUL, VFP, MULI, LOADEXT. A documented range
+// STORE, BRANCH, FADD, FMUL, FDIV, VALU, VMUL, VFP, MULI, LOADEXT, FSTORE. A documented range
 // takes its upper end; {} where the CPU has no such unit.
 
 // Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1
@@ -38,7 +38,8 @@ static const OpCost i486[OC_COUNT] = {
 // either (ALU, loads, stores), in U only (shifts by an immediate), in V only
 // (jumps); multiply 9 and divide 46 not pairable, holding the issue; x87
 // operations not paired (but with fxch) on the FPU, fadd and fmul 3, fmul
-// every 2 cycles, fdiv 39 of which integer work overlaps 38, FP work 2;
+// every 2 cycles, fdiv 39 of which integer work overlaps 38, FP work 2; fst
+// to memory 2 cycles alone, its value needed a cycle early (chapter 4.5);
 // MMX 1, multiplies 3, in either pipe
 enum { P5_U = 1,
        P5_V = 2,
@@ -61,6 +62,9 @@ static const OpCost p5[OC_COUNT] = {
     {1, 1, 1, P5_U | P5_V},
     {3, 1, 1, P5_U | P5_V},
     {},
+    {},
+    {},
+    {2, 2, 2, P5_FPU, true, 1},
 };
 
 // Pentium Pro: Intel Architecture MMX Technology Developer's Guide, table

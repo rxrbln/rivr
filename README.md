@@ -6943,6 +6943,39 @@ K6 model; the Pentium's schedule) against gcc `-march=k6-3`, best of 2:
 | gcc `-O2` | 44 | 152 | 23 | 90 | 89 | 79 |
 | gcc `-O3` | 44 | 155 | 23 | 80 | 89 | 78 |
 
+The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
+qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
+tables (pairing, AGI, FPU overlap, FXCH pairing, FST's early operand),
+gives clocks per instruction (`detail=FILE`) of a short SciMark driver
+(FFT 10x, SOR 10 sweeps, MC 100000, sparse 20, LU 2x), in millions:
+
+| model clocks | SOR | LU | sparse | FFT | MC | all |
+|---|---:|---:|---:|---:|---:|---:|
+| rivr before | 5.79 | 14.39 | 2.80 | 12.13 | 13.60 | 50.1 |
+| rivr after | 5.42 | 12.43 | 2.78 | 12.09 | 13.70 | 47.8 |
+| gcc `-O2 -march=pentium` | 1.93 | 7.68 | 1.10 | 4.90 | 9.27 | 26.7 |
+
+Most of the gap is the exact rounding: every f64 result goes through
+memory (`fst` 2 clocks, needing its value a clock early, and `fld`,
+about 4 clocks on each dependency chain) and products and quotients are
+scaled twice. The changes: separate rounding slots per value (one slot
+made false memory dependences), shared after scheduling by an interval
+coloring per block (`shareTempSlots`); the x87 store as its own class
+(`OC_FSTORE`, the Pentium's 2 clocks with the early operand); machine
+LICM hoists a product's scaled register operand also at full pressure
+when the operand dies there (SOR's and LU's invariant factors). Executed
+instructions (`qemu-insns.sh i386`): LINPACK 16920183 to 15866673,
+SciMark 22292336 to 21782806 (`--cpu i586`: 17414474 to 16362730 and
+22811821 to 22402353), the others and x86-64 unchanged. The AMD K6
+(21924C, chapter 3 and table 12) executes x87 operations in one FPU,
+FADD and FMUL with a throughput of one per 2 clocks, and FXCH, FLD ST(i)
+and FSTP ST(i) as FPU operations (no free FXCH): counting those
+operations, SOR 2.50 to 2.32 million (gcc 1.06), LU 4.05 to 3.42 (gcc
+2.06), FFT 5.11 to 5.09 (gcc 1.82). Contracting `a * b + c` on the x87
+(the product unscaled and unrounded, which differs from separate
+rounding only outside double's normal range) would reach SOR 4.74, LU
+8.15, sparse 1.78 model clocks; it changes results and is not enabled.
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
