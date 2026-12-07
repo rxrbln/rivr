@@ -2060,11 +2060,36 @@ Working end to end on all targets:
     `or`; the byte order places the fields. A group that reads a gap at its
     end (RGBA without alpha) leaves the last element to the scalar loop,
     the vector reading up to the next structure; RVV reads only the
-    fields used. Structures of 3 or 6 bytes stay scalar on x86: a gather
-    per pixel (`vpgatherdd`) ran `ycbcr`'s luma at 1.3 times the scalar
-    loop on the Ryzen, `vpermd` and `vpshufb` at 4.3 times (AVX2,
-    measured in C), which needs constant vectors the x86 code generator
-    does not have yet.
+    fields used. Other structures (strides of 3, 5 or 6 elements, any whose
+    packing does not fit) are permuted on units with a byte permute (`VecUnit::perm`, the
+    block size it permutes in; the 128-bit inserts and in-lane shuffles
+    of AoS to SoA in Intel's optimization manual, generalized): the
+    vector is split into blocks of `perm` bytes, block j holding the lanes
+    j * B to j * B + B - 1 (B = perm / lane size); the structures of a
+    block span a window of B structures, read by ceil(window / perm)
+    source vectors whose block j is loaded at `j * window` (`VLoad` aux 4,
+    the last source ending at the window's end); each field is one
+    `VPerm` per source with a constant control (bytes outside the field
+    zero, or'ed together), signed fields placed at the lane's top and
+    shifted back. Stores build each piece of the window by `VPerm`s of
+    all fields or'ed together and write its blocks (`VStore` aux 4, fewer
+    bytes where the window is shorter: `permPart`). The controls are
+    read-only data (`.LvpermN`, deduplicated in the module) and count as
+    registers unless the unit reads them from memory (`permMem`), the
+    permutes count in the cost. The loads read past the last structure:
+    the elements of a window beyond it run in the scalar loop (no masked
+    partial step). x86 SSSE3 to AVX2: `pshufb` with the control from
+    memory, blocks by `movdqu`, `vbroadcasti128` and `vinserti128`,
+    stores by `vextracti128` (partial blocks by `movq`/`movd` pieces);
+    AVX-512 (BW) `vpshufb` on zmm, `vbroadcasti32x4`/`vinserti32x4`
+    (rivr's AVX-512 level has no VBMI, so no `vpermt2b`; no partial
+    blocks); POWER8 VSX `vperm` of the source and zero (little endian
+    with the operands swapped and the control complemented once at its
+    load), partial blocks by `mfvsrd` pieces. SSE2, MMX, AltiVec without
+    VSX and the other units keep such groups scalar; NEON and SVE keep
+    `ld3`, RVV its strided loads. `rgb_ycbcr` vectorizes so on AVX-512;
+    on AVX2 (8 registers) and POWER8 its nine constants alone exceed the
+    budget, as for the same loop on three planes.
   - Rotates the unit lacks become shifts and `or`; operations a unit lacks
     otherwise keep the loop scalar.
   - Units that need aligned accesses (AltiVec) and CPU models whose
@@ -7718,7 +7743,7 @@ AVX2 and AVX-512 builds against `-O3 -march=native`:
 
 | Row | rivr | best C | ratio | Measured cause | Confirmed by |
 |-----|-----:|-------:|------:|----------------|--------------|
-| image ycbcr, native | 745 | 6879 (gcc) | 0.11 | not vectorized: the stride-3 group fails `groupsFit` (power-of-two structures only), on every x86 unit; gcc uses `vpermt2b` and `vpmulld` (7.24 against 0.77 cycles per pixel) | (F25) |
+| image ycbcr, native | 745 | 6879 (gcc) | 0.11 | not vectorized: the stride-3 group fails `groupsFit` (power-of-two structures only), on every x86 unit; gcc uses `vpermt2b` and `vpmulld` (7.24 against 0.77 cycles per pixel) | F25 fixed: AVX-512 892 to 7539 Mpixel/s (gcc -O3 -march=native 7016); AVX2 stays scalar on the 8-register budget (nine constants) |
 | image adds, SSE2 | 12551 | 43396 (clang) | 0.29 | widened to `i16`, a compare and `xor`/`and`/`xor` select, five instructions to narrow, 8 pixels per block where clang uses `paddusb` | `paddusb` on 16 bytes by hand: 0.428 to 0.096 cycles per pixel, memory bound (F14) |
 | image blend, SSE2 | 1812 | 5474 (clang) | 0.33 | not vectorized: `a * x + (255 - a) * y + 128` needs 17 bits, so `i32` lanes, and SSE2 has no `i32` multiply | clang's mixed widths (`pmullw`, widening, `i32` adds) (F26, F27) |
 | UTF-8 count, native | 16906 | 50137 (clang) | 0.34 | eight bytes per vector in `i64` lanes (`vpmovzxbq`, `vpandq`, `vpcmpeqq`), `!=` as an equal mask, `not` (`vpternlogq`, `vpxorq`), negation (zero, `vpsubq`) and add; the all-ones and zero vectors rebuilt at every use; one accumulator through all four copies | by hand, cumulative, in cycles per byte: `vpcmpneqq` and `vpsubq` of the mask 0.341 to 0.305, four accumulators 0.218, the compare on the bytes before widening (`vpcmpgtb` with -65, F10) 0.144; clang 0.133: 2.37x (F28, F29, F10) |
@@ -7780,7 +7805,7 @@ size (lines of C++, estimates from the code they would extend):
 | F19, F20, F21 | `i << s` sunk into each address (LLVM's CodeGenPrepare); high-byte stores (`%dh`); `ucomisd`+`jp`/`je` branches (F21 fixed: float compares branch, `ISel::foldsBranch`) | 45-90 | rgba-y +11%, +8%; LINPACK +1% |
 | F17, F18 | function specialization on constant arguments (Callahan, Cooper, Kennedy, Torczon 1986); shrink-wrapping (Chow, PLDI 1988) | 300-400 | CoreMark 2.4%, LINPACK 1.5% |
 | F26, F27 | mixed-width vectors (LLVM's minimal bit widths, GCC's over-widening patterns); `i32` multiply on SSE2 by `pmuludq` or `pmaddwd` (operands under 2^15) | 280-450 | SSE2 blend 3x, rgba-y 3x, planar-y 2x, Adler-32 sums |
-| F25 | stride-3 interleaved groups by shuffles (Nuzman, Rosen, Zaks, PLDI 2006, generalized; `vpermt2b`) | 120-250 | ycbcr native 9.3x |
+| F25 | stride-3 interleaved groups by shuffles (Nuzman, Rosen, Zaks, PLDI 2006, generalized; `vpshufb` in 128-bit blocks, fixed) | 120-250 (about 500 with POWER8) | ycbcr AVX-512 8.5x |
 | F30 | SLP vectorization (Larsen, Amarasinghe, PLDI 2000), or loop rerolling for LINPACK alone (200-300) | 600-1000 | LINPACK unrolled native about 2x, FFT native +7-23% |
 
 The previous entries of this section: SOR, Monte Carlo, CoreMark's CRC and

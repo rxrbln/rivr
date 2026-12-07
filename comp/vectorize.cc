@@ -161,19 +161,26 @@ struct Vectorizer {
   // interleaved groups (Nuzman, Rosen and Zaks, "Auto-vectorization of
   // interleaved data for SIMD", PLDI 2006): accesses base + iv * st * sz +
   // start + pos * sz, a structure per lane; seg: the unit's structure loads
-  // and stores, else the structure packed in each lane, its fields by shifts
+  // and stores, else the structure packed in each lane, its fields by shifts,
+  // or (perm) blocks of structures permuted, their sources psrc[src ..]
   struct Group {
     Inst* base;
     i64 start;
     u32 sz, st, used;
     bool store, seg, sign;
     Inst *first, *last, *v;
+    bool perm = false;
+    u32 src = 0;
   };
   Vec<Group> groups;
   Vec<u32> grp;                      // by mem index: its group, ~0u none
   u32 tail = 0;                      // elements past each vector a group's loads read
   Inst* fieldMask[ELEM_SIZES] = {};  // by log2 field bytes
-  Vec<u8> remat;                     // by id: an invariant splat at each use, not before the loop
+  Vec<Inst*> psrc;                   // permuted groups' source vectors in the body being emitted
+  // permute controls: their bytes (perm each), vectors in G (null: not yet)
+  Vec<u8> ctlBytes;
+  Vec<Inst*> ctlInst;
+  Vec<u8> remat;  // by id: an invariant splat at each use, not before the loop
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
@@ -767,8 +774,11 @@ struct Vectorizer {
     u32 widest = 0;
     for (const Mem& m : mem)
       widest = m.sz > widest ? m.sz : widest;
-    for (const Group& g : groups)
-      widest = !g.seg && g.st * g.sz > widest ? g.st * g.sz : widest;
+    // packed structures: a power of two of bytes up to a word
+    for (const Group& g : groups) {
+      u32 w = g.st * g.sz;
+      widest = !g.seg && !(w & (w - 1)) && w <= M.wordBits / 8 && w > widest ? w : widest;
+    }
     for (S = widest; S <= M.wordBits / 8; S *= 2) {
       lane = laneType(S);
       if (lanesFit(S) && opsFit())
@@ -812,23 +822,177 @@ struct Vectorizer {
           return false;
         if (!g.store && !(g.seg && U.segUsed) && !(g.used >> (g.st - 1)))
           tail = 1;
+        g.src = psrc.n;
+        psrc.resize(psrc.n + g.st);
         groups.push(g);
       }
     }
     return true;
   }
   // packed structures: a power of two of bytes in each lane, fields taken
-  // apart by shifts and masks, or put together by masks, shifts and or
+  // apart by shifts and masks, or put together by masks, shifts and or;
+  // else permuted where the unit has byte permutes
   bool groupsFit() {
     u32 c = caps();
-    for (const Group& g : groups) {
+    for (Group& g : groups) {
       u32 w = g.st * g.sz, need = g.store ? VC_SHL | VC_LOGIC : VC_SHRL | VC_LOGIC | (g.sign ? VC_SHL | VC_SHRA : 0u);
-      if (g.seg)
+      g.perm = false;
+      if (g.seg || (!isVecFloat(lane) && !(w & (w - 1)) && w <= S && (w == S || (c & VC_WIDEN)) && (c & need) == need))
         continue;
-      if (isVecFloat(lane) || (w & (w - 1)) || w > S || (w < S && !(c & VC_WIDEN)) || (c & need) != need)
+      if (!permFits(g))
         return false;
+      g.perm = true;
     }
     return true;
+  }
+  // fields of sz bytes into lanes of S: floats as they are, integers extended
+  // (signed ones placed at the lanes' top and shifted back) or truncated
+  bool permFits(const Group& g) {
+    if (!U.perm || !U.bytes || S > U.perm || g.sz > S || mixed)
+      return false;
+    if (g.store && window(g) < U.perm && !U.permPart)
+      return false;
+    if (isVecFloat(lane))
+      return g.sz == S;
+    return g.store || !g.sign || g.sz == S || (caps() & VC_SHRA);
+  }
+
+  // permuted groups (Nuzman, Rosen and Zaks; the 128-bit inserts and in-lane
+  // shuffles of AoS to SoA in Intel's optimization manual): block j of perm
+  // bytes holds lanes j * B .. j * B + B - 1, B = perm / S, whose structures
+  // are a window of w = B * st * sz bytes; the sources are its blocks of perm
+  // bytes (the last one ending at the window's end), read for every block of
+  // the vector (VLoad aux 4) and permuted into fields, or stored from pieces
+  // permuted from the fields (VStore aux 4)
+  u32 window(const Group& g) const { return U.perm / S * g.st * g.sz; }
+  u32 pieces(const Group& g) const { return (window(g) + U.perm - 1) / U.perm; }
+  u32 srcOff(const Group& g, u32 q) const {
+    u32 w = window(g);
+    return w > U.perm && q + 1 == pieces(g) ? w - U.perm : q * U.perm;
+  }
+  // the control of source q for field pos of a load (top: the field at the
+  // lanes' top), or of piece q from field pos for a store, the window's
+  // bytes from their first source; false if it has no byte
+  bool permCtl(const Group& g, u32 pos, bool top, u32 q, Vec<u8>& c) {
+    u32 PB = U.perm, sz = g.sz, ss = g.st * sz, w = window(g), lo = top ? S - sz : 0;
+    bool be = M.bigEndian, any = false;
+    c.resize(PB);
+    for (u32 k = 0; k < PB; k++) {
+      c[k] = (u8)(0x80 + PB);
+      if (g.store) {
+        u32 wi = srcOff(g, q) + k, r = wi % ss;
+        if (wi >= w || r / sz != pos)
+          continue;
+        u32 es = be ? sz - 1 - r % sz : r % sz;
+        c[k] = (u8)(wi / ss * S + (be ? S - 1 - es : es));
+        any = true;
+        continue;
+      }
+      u32 e = k % S, sg = be ? S - 1 - e : e;
+      if (sg < lo || sg >= lo + sz)
+        continue;
+      u32 es = sg - lo, wi = k / S * ss + pos * sz + (be ? sz - 1 - es : es), o = 0;
+      while (wi >= srcOff(g, o) + PB)
+        o++;
+      if (o != q)
+        continue;
+      c[k] = (u8)(wi - srcOff(g, q));
+      any = true;
+    }
+    return any;
+  }
+  // the permutes of field pos of a load
+  u32 permOps(const Group& g, u32 pos, bool top) {
+    Vec<u8> c;
+    u32 n = 0;
+    for (u32 q = 0; q < pieces(g); q++)
+      n += permCtl(g, pos, top, q, c);
+    return n;
+  }
+  bool top(const Group& g, Inst* x) const { return x->sign && S > g.sz; }
+  // the loads of permuted groups read past their last field: elements left
+  // to the scalar loop
+  void permTail() {
+    for (const Group& g : groups) {
+      if (!g.perm || g.store)
+        continue;
+      u32 hi = 0, w = window(g), ss = g.st * g.sz;
+      for (u32 p = 0; p < g.st; p++)
+        hi = g.used >> p & 1 ? p : hi;
+      u32 over = (g.st - 1 - hi) * g.sz + (w < U.perm ? U.perm - w : 0), t = (over + ss - 1) / ss;
+      tail = t > tail ? t : tail;
+    }
+  }
+  // the index of control c among the loop's (added if new)
+  u32 ctlIndex(const Vec<u8>& c) {
+    u32 PB = U.perm, n = ctlBytes.n / PB;
+    for (u32 j = 0; j < n; j++) {
+      bool eq = true;
+      for (u32 k = 0; k < PB && eq; k++)
+        eq = ctlBytes[j * PB + k] == c[k];
+      if (eq)
+        return j;
+    }
+    for (u8 x : c)
+      ctlBytes.push(x);
+    ctlInst.push(nullptr);
+    return n;
+  }
+  // the controls of the permuted groups
+  u32 permCtls() {
+    ctlBytes.clear();
+    ctlInst.clear();
+    Vec<u8> c;
+    for (u32 j = 0; j < mem.n; j++) {
+      if (grp[j] == ~0u || !groups[grp[j]].perm)
+        continue;
+      const Group& g = groups[grp[j]];
+      u32 pos = (u32)((mem[j].disp - g.start) / g.sz);
+      for (u32 q = 0; q < pieces(g); q++)
+        if (permCtl(g, pos, !g.store && top(g, mem[j].op), q, c))
+          ctlIndex(c);
+    }
+    return ctlInst.n;
+  }
+  bool anyPerm() const {
+    for (const Group& g : groups)
+      if (g.perm)
+        return true;
+    return false;
+  }
+  // the control vector of bytes c (repeated in each block), a constant of
+  // the module, in G
+  Inst* ctl(const Vec<u8>& c) {
+    u32 j = ctlIndex(c);
+    if (ctlInst[j])
+      return ctlInst[j];
+    Vec<u8> data;
+    for (u32 r = 0; r < U.bytes / U.perm; r++)
+      for (u8 x : c)
+        data.push(x);
+    u32 gi = 0;
+    for (; gi < M.globals.n; gi++) {
+      const Global& o = M.globals[gi];
+      bool eq = o.sect == Global::RODATA && o.data.n == data.n && std::string_view(::S(o.name)).substr(0, 7) == ".Lvperm";
+      for (u32 k = 0; k < data.n && eq; k++)
+        eq = o.data[k] == data[k];
+      if (eq)
+        break;
+    }
+    if (gi == M.globals.n) {
+      Global& o = M.globals.add();
+      o.name = strtab.intern(".Lvperm" + std::to_string(gi));
+      o.align = U.bytes;
+      o.size = data.n;
+      o.data = std::move(data);
+    }
+    Inst* a = make(G, Op::Global, IT_W);
+    a->imm = gi;
+    Inst* v = make(G, Op::VLoad, IT_V8, a, k(G, U.bytes));
+    v->size = 1;
+    v->aux = 2;
+    ctlInst[j] = v;
+    return v;
   }
 
   // r = phi(init, root): r's users in the loop and theirs up to root (its
@@ -1312,6 +1476,9 @@ struct Vectorizer {
   // fixed width loops, six per overlap check, the splats
   u32 vcost(Inst* x) {
     u32 c = 1;
+    u32 g = x->op == Op::Load || x->op == Op::Store ? grp[memIdx(x)] : ~0u;
+    if (g != ~0u && groups[g].perm)
+      return permCost(groups[g], x);
     if (x->op == Op::Load || x->op == Op::Store) {
       u32 sz = x->size;
       for (u32 w = sz; w && w < S && !isVecFloat(lane); w *= 2)
@@ -1322,6 +1489,24 @@ struct Vectorizer {
       c = 2;
     }
     return c;
+  }
+  // a permuted group's member: its permutes (and the shift back of a field
+  // at the lanes' top), the sources' or pieces' blocks of each vector at the
+  // first load or the last store (a piece of the window's tail by pieces of
+  // 8, 4, 2 and 1 bytes)
+  u32 permCost(const Group& g, Inst* x) {
+    u32 blocks = U.bytes / U.perm, n = 0;
+    if (x->op == Op::Load) {
+      u32 pos = (u32)((find(x)->disp - g.start) / g.sz);
+      return permOps(g, pos, top(g, x)) + top(g, x) + (x == g.first ? pieces(g) * blocks : 0);
+    }
+    if (x != g.last)
+      return 0;
+    for (u32 q = 0; q < pieces(g); q++) {
+      u32 w = window(g) - srcOff(g, q);
+      n += g.st + blocks * (w < U.perm ? __builtin_popcount(w) : 1);
+    }
+    return n;
   }
   bool profitable() {
     u64 sc = 2, vc = 2, L = (U.bytes ? U.bytes : 16) / S, K = rolled;
@@ -1700,6 +1885,7 @@ struct Vectorizer {
     nchecks = 0;
     if (!checks(false, none))
       return false;
+    permTail();
     // vector registers: the peak of lane values live in the body, the splats
     // live throughout, two for temporaries of the selected instructions;
     // groups load their fields at the first member (packed structures live
@@ -1804,14 +1990,21 @@ struct Vectorizer {
       born[g != ~0u && groups[g].seg ? at[groups[g].first->id] : j]++;
       dies[last[x->id] == ~0u ? nb : last[x->id]]++;
     }
+    // permuted groups: the sources of loads to the last member, the controls throughout
     for (const Group& g : groups)
-      if (!g.seg) {
+      if (g.perm && !g.store) {
+        born[at[g.first->id]] += pieces(g);
+        dies[at[g.last->id]] += pieces(g);
+      } else if (!g.seg && !g.perm) {
         splatsNeeded++;
         if (!g.store) {
           born[at[g.first->id]]++;
           dies[at[g.last->id]]++;
         }
       }
+    // in registers unless the unit reads them from memory
+    u32 nctl = permCtls();
+    splatsNeeded += U.permMem ? 0 : nctl;
     // masks from their making to their last user: the mask of p's edge to s
     // the OR of a masked s and the selects of s's phis (but by the last edge)
     auto user = [&](Block* p, Block* s) {
@@ -2239,6 +2432,10 @@ struct Vectorizer {
         m = make(G, Op::VSplat, lane, k(G, (i64)((1ull << w) - 1)));
       return m;
     };
+    if (g.perm) {
+      permMember(b, g, x, mi, idx, off);
+      return;
+    }
     if (x->op == Op::Load) {
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
       if (x == g.first) {
@@ -2299,6 +2496,49 @@ struct Vectorizer {
     }
     Inst* st = make(b, Op::VStore, IT_VOID, a, v, vl);
     st->size = (u8)(g.st * g.sz);
+  }
+
+  // a member of a permuted group: the sources loaded at the first, a field
+  // permuted from them; the pieces permuted from the fields and stored at the last
+  void permMember(Block* b, const Group& g, Inst* x, u32 mi, Inst* idx, i64 off) {
+    Inst* a = x == (x->op == Op::Load ? g.first : g.last) ? saddr(b, g.base, g.st * g.sz, g.start, idx, off) : nullptr;
+    auto at = [&](u32 q) { return srcOff(g, q) ? make(b, Op::Add, IT_W, a, k(b, srcOff(g, q))) : a; };
+    Vec<u8> c;
+    if (x->op == Op::Load) {
+      for (u32 q = 0; x == g.first && q < pieces(g); q++) {
+        Inst* v = make(b, Op::VLoad, IT_V8, at(q), k(b, U.bytes));
+        v->size = 1;
+        v->aux = 4;
+        v->imm = window(g);
+        psrc[g.src + q] = v;
+      }
+      u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
+      bool tp = top(g, x);
+      Inst* v = nullptr;
+      for (u32 q = 0; q < pieces(g); q++)
+        if (permCtl(g, pos, tp, q, c))
+          v = make(b, Op::VPerm, lane, psrc[g.src + q], ctl(c), v);
+      vmap[x->id] = tp ? make(b, Op::ShrA, lane, v, k(b, 8 * (S - g.sz))) : v;
+      return;
+    }
+    if (x != g.last)
+      return;
+    Vec<Inst*> fs;
+    fs.resize(g.st);
+    for (u32 j = 0; j < mem.n; j++)
+      if (grp[j] == grp[mi])
+        fs[(u32)((mem[j].disp - g.start) / g.sz)] = vec(mem[j].op->args[1]);
+    for (u32 q = 0; q < pieces(g); q++) {
+      Inst* v = nullptr;
+      for (u32 p = 0; p < g.st; p++)
+        if (permCtl(g, p, false, q, c))
+          v = make(b, Op::VPerm, IT_V8, fs[p], ctl(c), v);
+      Inst* st = make(b, Op::VStore, IT_VOID, at(q), v, k(b, U.bytes));
+      u32 w = window(g) - srcOff(g, q);
+      st->size = (u8)(w < U.perm ? w : U.perm);
+      st->aux = 4;
+      st->imm = window(g);
+    }
   }
 
   // fixed width: the induction variables' first vectors from the counter's
@@ -2672,7 +2912,7 @@ struct Vectorizer {
     } else {
       loop(cur, i, 4);
       loop(cur, i, 1);
-      if (U.partial && !reds.n) {
+      if (U.partial && !reds.n && !anyPerm()) {
         Block *t = block(), *exit = block();
         condbr(cur, fits(cur, i, 0), t, exit);
         Inst* end = tail ? make(t, Op::Sub, IT_W, use(n, t), k(t, tail)) : use(n, t);
@@ -2760,7 +3000,7 @@ struct Vectorizer {
     if (pl)
       G = block();
     // the scalar loop finishes fixed width loops, partial vectors the others
-    Block* after = U.partial && (!U.bytes || !reds.n) && !tail ? X : H;
+    Block* after = U.partial && (!U.bytes || !reds.n) && !tail && !anyPerm() ? X : H;
     Vec<Inst*> result;
     Inst* i = vectors(cur, pl, after, result);
     // alignOpt: arrays not congruent run unaligned vector loops (from GU)
@@ -2779,6 +3019,7 @@ struct Vectorizer {
       signSplat = zeroSplat = oneSplat = nullptr;
       for (Inst*& m : fieldMask)
         m = nullptr;
+      ctlInst.fill(nullptr);
       for (Ind& d : inds)
         d.step = nullptr;
       unal = !ra;

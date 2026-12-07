@@ -46,7 +46,8 @@ enum : u32 { X_W = 1u << 0,
              X_MASK = 1u << 4,
              X_V128 = 1u << 5,
              X_ALIGN = 1u << 6,
-             X_LANE = 8 };
+             X_LANE = 8,
+             X_BLK = 12 };
 // SSSE3, SSE4.1 and AVX are levels: each includes the ones before, AVX2 all
 enum Ext : u32 { EXT_AVX2 = 1u << 0,
                  EXT_MMX = 1u << 1,
@@ -233,7 +234,11 @@ enum Op : u16 {
   // narrower integers in lanes, msize = the opcode byte: PMOVX d, base, disp
   // (SSE4.1 pmovzx and pmovsx), VPMOVT base, val, disp (AVX-512 truncating
   // vpmov); PACKSSDW, PACKSSWB, PCMPGTD d, d, s; SHUFPS d, d, s, imm;
-  // VEXTRACTI128 d, s (the upper 128 bits, AVX2)
+  // VEXTRACTI128 d, s (the upper 128 bits, AVX2);
+  // 128-bit blocks (AVX2, AVX-512 vbroadcasti32x4, vinserti32x4 and
+  // vextracti32x4), the block at X_BLK: VBCASTI128 d, base, disp (every
+  // block), VINSERTI128 d, a, base, disp, VEXTRACTM base, s, disp;
+  // PSHUFBM d, a, mem (a global's control)
   // F16C: VCVTPH2PS d, s / d, base, disp (halves to singles, msize 1),
   // VCVTPS2PH d, s / base, val, disp (msize 1; rounded by MXCSR.RC)
   PMOVX,
@@ -243,6 +248,10 @@ enum Op : u16 {
   PCMPGTD,
   SHUFPS,
   VEXTRACTI128,
+  VBCASTI128,
+  VINSERTI128,
+  VEXTRACTM,
+  PSHUFBM,
   VCVTPH2PS,
   VCVTPS2PH,
   PCMPGTB,
