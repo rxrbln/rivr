@@ -6625,7 +6625,7 @@ linked on the host:
 | Dhrystone DMIPS | 138.8 | 71.5 | |
 
 After the reload folding (48315c6) the same machine with a Pentium Pro
-(233 MHz, 1 MB L2, 115 MB RAM, its own T2 root with glibc 2.43): rivr
+(233 MHz, 1 MB L2, 115 MB RAM, the same NFS root): rivr
 `--cpu i686` against gcc 16.1 `-O2 -march=pentiumpro` (both with
 `cmov`), built and linked on the host against that system's static
 glibc, one run per build (`BENCH_RUNS=1` for Richards):
