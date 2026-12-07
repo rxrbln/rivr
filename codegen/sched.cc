@@ -271,7 +271,7 @@ struct Sched {
 
   // access j reads its base (regs[k]) from an in-place add of a constant:
   // it may go before the add with the constant in its displacement
-  // (dependence breaking, GCC's sched-deps find_inc: Schmidt, 2011)
+  // (dependence breaking)
   bool breakable(u32 j, u32 k) {
     Node& n = nodes[j];
     u32 r = regs[k];

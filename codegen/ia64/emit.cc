@@ -3846,7 +3846,7 @@ struct IaEmitter : Emitter {
     return any;
   }
   // renaming against the anti and output dependences register allocation
-  // leaves in block b for the schedulers (as GCC's regrename): a value
+  // leaves in block b for the schedulers: a value
   // defined and read in it takes the free scratch register referenced
   // longest ago; a counted loop of a leaf also registers past the frame
   void renameFalse(u32 b) {

@@ -339,7 +339,7 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // caller saved first; r1 (addil, long displacements), rp, dp and sp are
   // not allocated. Spill scratch: r19 and r31 (32-bit); r31 and dp (r27,
   // hppa64, where r19-r26 hold arguments and the 64-bit runtime has callers
-  // restore gp after calls, GCC's PIC_OFFSET_TABLE_REG_CALL_CLOBBERED)
+  // restore gp after calls: 64-Bit Runtime Architecture for PA-RISC 2.0, 4.1)
   static const u32 order32[] = {RET0, RET1, 26, 25, 24, 23, R22, R21, R20,
                                 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
   static const u32 order64[] = {RET0, RET1, 26, 25, 24, 23, R22, R21, R20, R19,
@@ -859,7 +859,7 @@ struct HppaEmitter : Emitter {
 
   // Non-restoring division by 32 divide steps (ds), each followed by the
   // shift of the next dividend bit through the carry (addc), as HP's
-  // millicode $$divU, $$remU, $$divI and $$remI (libgcc's milli64.S): n in
+  // millicode $$divU, $$remU, $$divI and $$remI: n in
   // r26, d in r25, the result in r28, r29 the partial remainder
   void divide(u16 op) {
     const u32 N = R26, D = 25, Q = RET0, T = RET1;
@@ -1033,7 +1033,7 @@ struct HppaEmitter : Emitter {
       b32(w64 ? depd(true, a, R1, 55, 8) : dep(true, a, R1, 23, 8));
       b32(copy(R1, d));
       break;
-    // halfwords reversed, then the bytes of each (GCC's bswapdi2)
+    // halfwords reversed, then the bytes of each
     case BSWAP64:
       b32(permh(a, 0xe4, R1));
       b32(hshl(R1, 8, d));
@@ -1278,8 +1278,8 @@ struct HppaEmitter : Emitter {
         b32(NOP);
       break;
     // 32-bit: a plabel (bit 30 set) holds the entry and r19 (as $$dyncall);
-    // hppa64: the descriptor in r31, entry at 16 and gp at 24 (GCC's
-    // pa_output_indirect_call)
+    // hppa64: the descriptor in r31, entry at 16 and gp at 24 (64-Bit
+    // Runtime Architecture for PA-RISC 2.0, 5.2)
     case P_CALLR:
       if (w64) {
         b32(dmem(false, false, R31, RP, 16));

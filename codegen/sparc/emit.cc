@@ -284,7 +284,7 @@ bool SPARC::enableExt(std::string_view name) {
 
 // V7: products by multiply steps in the helpers the generic expansion
 // calls, by a small operand the short way, 12 steps (the V8 manual's
-// Appendix E .umul, libgcc's lb1spc.S, takes it where both are small);
+// Appendix E .umul takes it where both are small);
 // the double word's from the word products
 const char* SPARC::helpers() {
   if (v8)
@@ -300,7 +300,7 @@ const char* SPARC::helpers() {
 }
 
 // V7 and V8 write %y three instructions late (the V8 manual, B.29 "Write
-// State Register Instructions"); V9 does not delay it (GCC's divsi3_sp32)
+// State Register Instructions"); V9 does not delay it (the V9 manual, A.63)
 u32 SPARC::hazard(const MInst* a, const MInst* b) {
   if (v9 || v8plus || !a || a->op != WRY)
     return 0;
@@ -680,9 +680,10 @@ struct SparcEmitter : Emitter {
                                                                            : 2;
     return fitsDisp(d, m.imm & CC_X ? 19 : 22) ? 0 : 1;
   }
-  // The T4 takes a severe penalty for a transfer right after a CBcond
-  // (GCC's emit_cbcond_nop, the SPARC T4 Supplement): a nop between, also
-  // at the end of the function
+  // CBcond should not follow another transfer, CBconds in sequence separated
+  // by nops (Oracle SPARC Architecture 2011, CBcond programming note); a
+  // transfer right after one costs the T4 a severe penalty (OpenJDK's
+  // JDK-8038297): a nop after a CBcond before a transfer, also at the end
   bool cti(const MInst& m) {
     switch (m.op) {
     case BICC:

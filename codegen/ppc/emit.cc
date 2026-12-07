@@ -267,8 +267,8 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   elfFlags = w32 ? 0 : 2;     // ELFv2 ABI for 64-bit
   gpSym = w32 ? nullptr : ".TOC.";
   pageSize = 0x10000;
-  // cache lines of the 603 and 7400, of POWER4 and its successors (GCC's
-  // rs6000.cc processor_costs); the e5500 and e6500 models' 64 bytes
+  // cache lines of the 603e and 7400 (their user's manuals), of POWER4 and
+  // its successors (POWER4 Redbook table 2-3); the e5500 and e6500 models' 64 bytes
   prefetchLine = w32 ? 32 : 128;
   prefetchAhead = 256;
   cc = w32 ? CC_PPC32 : CC_ELFV2;

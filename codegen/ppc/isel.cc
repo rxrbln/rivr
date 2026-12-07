@@ -194,7 +194,8 @@ struct Sel : ISel {
       put(mI(SRDI, e, x, 63));
     }
     // singles: outside [-2^53, 2^53) rounded to odd at bit 11, so fcfid is
-    // exact and the rounding to single the only one (GCC's floatdisf2_internal2)
+    // exact and the rounding to single the only one (rounding to odd: Boldo
+    // and Melquiond, IEEE Trans. Computers 57(4), 2008)
     if (sg) {
       u32 t = newV(), t1 = newV(), t2 = newV(), t3 = newV(), m = newV();
       put(mI(SRADI, t, y, 53));
@@ -440,7 +441,8 @@ struct Sel : ISel {
   }
 
   // r from an andi. of this block with cr0 unchanged since: its cr0 (of a
-  // value 0 to 0xffff) stands for any compare of r with 0, kept (GCC's dot forms)
+  // value 0 to 0xffff) stands for any compare of r with 0, kept (record
+  // forms, PowerPC Compiler Writer's Guide 3.1.1.3)
   bool recorded(u32 r) {
     for (u32 k = cb->insts.n; k-- > 0;) {
       MInst& m = cb->insts[k];
@@ -824,9 +826,10 @@ struct Sel : ISel {
       put(mMV(v(i), R3));
   }
 
-  // A compare's 0/1 value without mfcr (slow: 4 cycles holding the e6500's
-  // SFX0, 34 unpipelined on the Cell PPE), as GCC's rs6000 back end: isel
-  // where the CPU has it; else (Hacker's Delight 2-12) == by leading zeros,
+  // A compare's 0/1 value without mfcr (slow: 5 cycles on the e6500's CFX,
+  // E6500RM table 10-4; 34 unpipelined on the Cell PPE, its Handbook's table
+  // A-1): isel where the CPU has it; else (Hacker's Delight 2-12; the
+  // PowerPC Compiler Writer's Guide, appendix D.1) == by leading zeros,
   // != and unsigned < by the carry, signed < by the sign bits and the carry,
   // tests of 0 by the sign bit, of low words by the sign of a wide difference
   void setCond(Inst* i) {
@@ -914,7 +917,8 @@ struct Sel : ISel {
       put(mI(XORI, d, g, 1));
   }
   // without isel, x + c, x - c and -c of an unsigned compare take the carry
-  // of its subfc (GCC's rs6000 patterns): addze adds CA, subfe gives CA - 1
+  // of its subfc (PowerPC Compiler Writer's Guide D.5): addze adds CA,
+  // subfe gives CA - 1
   bool carryForm(Inst* c) { return !(M.features & FT_SELECT) && (c->op == ::Op::LtU || c->op == ::Op::LeU) && (w32 || c->imm != 32); }
   // a low word's extension: none where the value is one already
   using ISel::ext32;
@@ -1412,7 +1416,8 @@ struct Sel : ISel {
                                                               : 1));
       break;
     }
-    // realignment by -a (GCC's mask_for_load): an aligned a takes all of hi;
+    // realignment by -a (lvsr or lvsl and vperm, AltiVec PEM 3.1.6): an
+    // aligned a takes all of hi;
     // little endian reverses the bytes, the control and the operands
     case ::Op::VAlignCtl: {
       u32 n = newV();

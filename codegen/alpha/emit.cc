@@ -204,7 +204,7 @@ Alpha::Alpha() {
   elfRelative = 27;                         // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
   hashEnt = 8;                              // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
   pageSize = 8192;
-  // the EV56's 32-byte L1 lines (GCC's alpha.cc cpu_table)
+  // the 21164's 32-byte Dcache blocks (21164 Hardware Reference Manual 2.1.6.1)
   prefetchAhead = 256;
   prefetchLine = 32;
   baseAddr = 0x120000000;
@@ -284,9 +284,10 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   }
 }
 
-// the classes of the 21164's pipes (GCC's ev5.md): shifts, byte operations,
-// stores and the multiplier E0, adds, logic, compares, cmov and loads either
-// integer pipe; pseudo operations with branches and calls are barriers
+// the classes of the 21164's pipes (its Hardware Reference Manual, table
+// 2-8): shifts, byte operations, stores and the multiplier E0, adds, logic,
+// compares, cmov and loads either integer pipe; pseudo operations with
+// branches and calls are barriers
 void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
   auto mem = [&](u8 cls, bool st, u8 bytes) {
     s.cls = cls;
@@ -381,7 +382,7 @@ static bool control(u16 op) {
 }
 
 // Software completion of IEEE exceptions (Alpha Architecture Handbook,
-// 4.7.7.3; GCC's alpha_handle_trap_shadows): the shadow of a trapping
+// 4.7.7.3): the shadow of a trapping
 // operation, up to a trapb, holds no branch and writes no register twice
 // nor one read in it; an operation that overwrites its own operand
 // computes into $f28 and is closed at once.

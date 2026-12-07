@@ -191,11 +191,11 @@ enum RelKind : u16 { REL_WDISP30,
                      REL_H44,
                      REL_HH };
 
-// address forms of GCC's -mcmodel (gcc/config/sparc/sparc.cc,
-// sparc_emit_set_symbolic_const64): medlow below 4 GB (sethi %hi, or %lo),
-// medmid below 2^44 (sethi %h44, or %m44, sllx 12, or %l44), medany
-// anywhere (sethi %hh, sethi %lm, or %hm, sllx 32, or, or %lo, a
-// temporary); position-independent code PC-relative
+// address forms of the 64-bit ABI's absolute code models (SPARC Compliance
+// Definition 2.4.1, 3P-29 to 3P-31, figure 3.35b; GCC's -mcmodel names):
+// medlow below 4 GB (sethi %hi, or %lo), medmid below 2^44 (sethi %h44, or
+// %m44, sllx 12, or %l44), medany anywhere (sethi %hh, sethi %lm, or %hm,
+// sllx 32, or, or %lo, a temporary); position-independent code PC-relative
 enum AddrModel : u8 { AM_LOW,
                       AM_MID,
                       AM_ANY,

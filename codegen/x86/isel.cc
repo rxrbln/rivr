@@ -1215,9 +1215,9 @@ struct Sel : ISel {
   }
   // --- single bits by the 386's bt, bts, btr and btc on registers, whose bit
   // number is taken modulo the operand width as the IR's shifts take it; a
-  // constant bit only where its mask takes no imm32 (GCC's *btsq_imm: never
-  // faster than and, or, xor with an immediate), (x >> k) & 1 tested by test
-  // x, 2^k; not on the i486 and Pentium Pro (GCC's X86_TUNE_USE_BT) ---
+  // constant bit only where its mask takes no imm32 (bts never faster than
+  // and, or, xor with an immediate: Agner Fog's instruction tables), (x >>
+  // k) & 1 tested by test x, 2^k; not where the model has slowBitOps ---
   // BMI1's blsr, blsi, blsmsk for the lowest set bit
   bool bitOk(Inst* i, const Bit& r) override {
     if (r.kind >= Bit::LCLR)

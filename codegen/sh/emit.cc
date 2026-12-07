@@ -1478,10 +1478,9 @@ struct ShEmitter : Emitter {
 
   // Literal pools after the code that loads from them (mov.l and mova reach
   // 1020 bytes forward), placed by maximal instruction sizes so that the
-  // relaxation only brings them closer, like the minipools of gcc's ARM
-  // and SH backends (arm_reorg, sh_reorg's find_barrier): at an unconditional
-  // transfer while the pending entries still reach the next one, else in an
-  // island branched over. The jump tables after the code are aligned.
+  // relaxation only brings them closer: at an unconditional transfer while
+  // the pending entries still reach the next one, else in an island
+  // branched over. The jump tables after the code are aligned.
   void prepare() override {
     u32 nb = f.blocks.n, tb = nb;
     for (u32 b = 0; b < nb && tb == nb; b++)

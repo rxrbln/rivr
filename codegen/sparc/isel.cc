@@ -326,8 +326,8 @@ struct Sel : ISel {
     return C_NE | (v9 ? CC_X : 0);
   }
 
-  // 32-bit: equality and unsigned order from the carry (GCC's sltu, also
-  // V8+); V8 has no conditional moves, signed order flips the sign bits
+  // 32-bit: equality and unsigned order from the carry (Hacker's Delight
+  // 2-12, also V8+); V8 has no conditional moves, signed order flips the sign bits
   void setcc(Inst* i) {
     u32 cond;
     if (!v9 && (i->op == ::Op::Eq || i->op == ::Op::Ne)) {
