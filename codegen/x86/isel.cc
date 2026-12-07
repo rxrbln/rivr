@@ -656,10 +656,15 @@ struct Sel : ISel {
     if (isFloatTy(l->ty)) {
       if (l->ty != IT_F32 && l->ty != IT_F64)
         return false;
-      // x87: fadd, fmul, fsub(r), fdiv(r) with a memory operand
-      if (!sseF(l->ty))
-        return (u->op == ::Op::FAdd || u->op == ::Op::FMul || u->op == ::Op::FSub || u->op == ::Op::FDiv) &&
-               u->ty == l->ty && a != b;
+      // x87: fadd, fmul, fsub(r), fdiv(r) with a memory operand, also the
+      // product's and the sum's of a multiply-add
+      if (!sseF(l->ty)) {
+        u32 n = 0;
+        for (Inst* x : u->args)
+          n += x == l;
+        return (u->op == ::Op::FAdd || u->op == ::Op::FMul || u->op == ::Op::FSub || u->op == ::Op::FDiv || u->op == ::Op::FMA) &&
+               u->ty == l->ty && n == 1;
+      }
       switch (u->op) {
       case ::Op::FAdd:
       case ::Op::FMul: return dies(a == l ? b : a, u);
@@ -2851,6 +2856,28 @@ struct Sel : ISel {
         u32 s = newV(RC_X87);
         scale(s, t, 15360);
         t = s;
+      }
+      round(i, t);
+      break;
+    }
+    // contraction (FT_MADD): the product at 53 bits in the x87's exponent
+    // range, neither scaled nor stored, then the sum rounded as any result;
+    // -(x y) + c = c - x y, x y - c, -(x y) - c = -(x y + c)
+    case ::Op::FMA: {
+      u32 neg = 0;
+      Inst *x = fmaArg(i, 0, neg), *y = fmaArg(i, 1, neg), *c = fmaArg(i, 2, neg);
+      u32 p = newV(RC_X87), t = newV(RC_X87);
+      xop(p, x, 0, y, 0, XA_MUL);
+      if (neg == 1)
+        xop(t, c, 0, nullptr, p, XA_SUB);
+      else
+        xop(t, nullptr, p, c, 0, neg == 2 ? XA_SUB : XA_ADD);
+      if (neg == 3) {
+        u32 n = newV(RC_X87);
+        MInst m = mRR(XUN, n, t);
+        m.aux = XU_CHS;
+        put(m);
+        t = n;
       }
       round(i, t);
       break;

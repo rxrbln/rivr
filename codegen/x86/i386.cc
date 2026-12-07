@@ -19,7 +19,7 @@ void X86::init32() {
   raOnStack = true;
   elfMachine = 3;  // EM_386
   shAdd = 0xe;     // lea
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY | FT_CLZ;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY | FT_CLZ | FT_MADD;
   addr.index(15);
   addr.indexDisp = true;
   addr.dispLo = INT32_MIN;
@@ -167,13 +167,14 @@ bool X86::enableExt32(std::string_view name) {
     vec.caps[4] = name == "mmx" ? 0 : (u32)VC_3DNOW;
     vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
   } else if (name == "sse") {
+    features &= ~(u32)FT_MADD;
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT)) | EXT_SSE;
     vec.bytes = 16;
     vec.regs = 8;
     vec.caps[4] = VC_FLOAT;
   } else if (name == "sse2" || all) {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT)) | EXT_SSE | EXT_SSE2;
-    features |= FT_FMOVE;
+    features = (features | FT_FMOVE) & ~(u32)FT_MADD;
     vec.bytes = 16;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;

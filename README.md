@@ -841,7 +841,12 @@ Working end to end on all targets:
   model of the MIPS IV manual; the R8000 and Loongson's GS464 fuse), which
   contraction permits but `fma()` does not, so such an `FMA` carries aux 1
   (`fma.madd` in `--dump-ir`), and `fma()` calls `__rv_fma` there; see the
-  MIPS backend. With the vector
+  MIPS backend. i386 contracts the same way while its floats are on the
+  x87 (feature `madd`, not with `sse` or `sse2`): the product stays in
+  its register at 53 bits in the x87's exponent range, neither scaled nor
+  stored, and only the sum is rounded; that equals separate rounding
+  inside double's normal range, a product or sum outside it can differ.
+  With the vector
   lanes fused too, LINPACK and SciMark give the same bits on every target
   with FMA (vector loops and their scalar remainders alike).
   Executed instructions (qemu, `tests/linpack.rv` and `tests/scimark.rv`
@@ -7072,7 +7077,7 @@ operations, SOR 2.50 to 2.32 million (gcc 1.06), LU 4.05 to 3.42 (gcc
 2.06), FFT 5.11 to 5.09 (gcc 1.82). Contracting `a * b + c` on the x87
 (the product unscaled and unrounded, which differs from separate
 rounding only outside double's normal range) would reach SOR 4.74, LU
-8.15, sparse 1.78 model clocks; it changes results and is not enabled.
+8.15, sparse 1.78 model clocks; it is enabled (see the contraction above).
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
