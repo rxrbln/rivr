@@ -6588,6 +6588,16 @@ Richards, ms per 1000000 idle task runs (lower is better):
 | gcc `-O2` | 6580.3 | 1.00x |
 | gcc `-O3 -march=i486` | 5880.5 | 1.12x |
 
+The kernel suites take 18 to 42 minutes each there (estimated from their
+host times at Richards' ratio); scaled down, one run per build, built and
+linked on the host:
+
+| Am5x86-WB | rivr `-O2` | gcc `-O2` | vs gcc |
+|-----------|-----------:|----------:|-------:|
+| SHA-256, 4 MiB (MB/s) | 1.1 | 1.3 | 0.88x |
+| Dhrystone, 5000000 runs (Dhry/s) | 243814 | 125574 | 1.94x |
+| Dhrystone DMIPS | 138.8 | 71.5 | |
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
