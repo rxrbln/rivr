@@ -30,25 +30,26 @@
 // and SPARC V9 (16 slots, %o0-%o5 then the stack, float scalars and struct
 // fields in %f by position, struct words with other data in the integer
 // slots, unions there as a whole; up to 32 bytes returned in registers),
-// Linux m68k (gcc's m68k/linux.h: everything on the stack in words,
-// aggregates as their memory image, below a word right-justified; results
-// in d0/d1 or fp0, pointers in a0 as well, aggregates of 1, 2, 4 or 8 bytes
-// in d0/d1, one float field in fp0, others through memory at a1),
-// the PA-RISC 32-bit runtime (four argument words in r26-r23, floats in
-// fr4-fr7, aggregates up to 8 bytes right-justified, larger by reference,
-// results in r28/r29 or fr4, a result address in r28), Linux
-// SH-4 (gcc's sh.cc: words in r4-r7, singles in fr4-fr11 with the pair's
-// halves swapped on little endian, doubles in dr4-dr10; an argument that
-// does not fit whole into the rest goes on the stack, the later ones may
-// still take registers; aggregates as words, a record of one float as that
-// float; results in r0/r1, fr0 or dr0, aggregates of an integer mode
-// there, others through memory at r2),
-// Linux/i860 (gcc's i860.c: words in r16-r27, 64-bit pairs in the next two
-// unaligned, floats in the words f8-f15, doubles at an even one; an
-// argument that does not fit goes to the stack aligned to its size, the
-// class's registers counted on; aggregates always on the stack, results in
-// r16/r17 or f8, aggregates through memory at r16), the PA-RISC
-// 64-bit runtime (GCC's pa.cc for TARGET_64BIT: eight doubleword slots,
+// Linux m68k (as GCC implements it, the compatibility reference: everything
+// on the stack in words, aggregates as their memory image, below a word
+// right-justified; results in d0/d1 or fp0, pointers in a0 as well,
+// aggregates of 1, 2, 4 or 8 bytes in d0/d1, one float field in fp0, others
+// through memory at a1), the PA-RISC 32-bit runtime (four argument words in
+// r26-r23, floats in fr4-fr7, aggregates up to 8 bytes right-justified,
+// larger by reference, results in r28/r29 or fr4, a result address in r28),
+// Linux SH-4 (as GCC implements it, the compatibility reference: words in
+// r4-r7, singles in fr4-fr11 with the pair's halves swapped on little
+// endian, doubles in dr4-dr10; an argument that does not fit whole into the
+// rest goes on the stack, the later ones may still take registers;
+// aggregates as words, a record of one float as that float; results in
+// r0/r1, fr0 or dr0, aggregates of an integer mode there, others through
+// memory at r2), Linux/i860 (as the i860 port's GCC implements it: words in
+// r16-r27, 64-bit pairs in the next two unaligned, floats in the words
+// f8-f15, doubles at an even one; an argument that does not fit goes to the
+// stack aligned to its size, the class's registers counted on; aggregates
+// always on the stack, results in r16/r17 or f8, aggregates through memory
+// at r16), the PA-RISC 64-bit runtime (HP's 64-Bit Runtime Architecture for
+// PA-RISC 2.0, 5.3 and 5.4: eight doubleword slots,
 // r26-r19 or fr4-fr11 by position, aggregates left-justified in the
 // integer slots from an even one when larger than a doubleword, split
 // with the stack, none by reference; up to 16 bytes returned in r28/r29,
