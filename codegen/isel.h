@@ -141,6 +141,10 @@ struct ISel {
       r.slot = (i32)a->imm;
       return r;
     }
+    r.base = a;
+    // the step an update form computes is the base, its operands need not live on
+    if (a->op == Op::Add && folded[a->id] == F_EXT32)
+      return r;
     if (foldsData && a->op == Op::Add)
       a = peelData(a, r.disp, a == top);
     r.base = a;

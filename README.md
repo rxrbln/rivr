@@ -2512,7 +2512,10 @@ Working end to end on all targets:
   column `B[k * N + j]` steps by `2 * N`, 32-bit ARM `ldrsh r, [p], #2`,
   `ldrsh r, [q], rs`, `mla`, `add`, `cmp`, `blo` (gcc's `ldrsh`, `ldrh
   [r10], r8`, 9 in all); PowerPC `lhau`, `lhaux`, `mullw`, `add`, `bdnz`.
-  Not yet: IA-64's `ld8 r = [p], r2` (its bundling and renaming know
+  The other accesses at the step u take u as their base (`ISel::address`),
+  not `p + r` again, which kept p live beside u and cost copies: SciMark's
+  FFT butterfly on PowerPC 22 to 18 instructions (four `mr` fewer), G5
+  `--cpu 970` 604 to 636 MFLOPS; other targets unchanged. Not yet: IA-64's `ld8 r = [p], r2` (its bundling and renaming know
   immediate post-increments only).
 - Global addresses (AArch64, RISC-V 64; `ISel::dataStretch`, the
   backends state `dataFold` and `dataNear`): an access at a global plus a
