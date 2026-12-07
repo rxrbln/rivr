@@ -7202,6 +7202,30 @@ The scalar code is even with gcc or ahead except the image sobel kernel
 or narrow in rivr (sobel 702 against gcc's 5054 Mpixel/s), and nn16's
 matrix kernels reach 0.68-0.75x of gcc's.
 
+The same suite on a Surface Pro 2 with an Intel Core i5-4200U (Haswell,
+2 cores, 4 threads; pinned to CPU 2, sharing core 0 with CPU 0, the
+machine otherwise idle; on AC), master 2f8fecb, gcc 14.2 (T2 SDE,
+default `-march=nocona`), best of 2:
+
+| benchmark | rivr `-O2` | gcc `-O2` | vs gcc | rivr `+avx2` | gcc `-O3` native | vs gcc |
+|-----------|-----------:|----------:|-------:|-------------:|-----------------:|-------:|
+| SHA-256 (MB/s) | 127.0 | 147.9 | 0.86x | | | |
+| Dhrystone (DMIPS) | 42180 | 20296 | 2.08x | | | |
+| CoreMark workloads (iter/s) | 16557 | 17121 | 0.97x | 16293 | 16714 | 0.97x |
+| Richards (ms, lower is better) | 53.5 | 61.0 | 1.14x | 65.0 | 62.2 | 0.96x |
+| SciMark composite (MFLOPS) | 1362 | 1392 | 0.98x | 1941 | 1959 | 0.99x |
+| LINPACK 500-u (MFLOPS) | 2441 | 2450 | 1.00x | 3965 | 4009 | 0.99x |
+| UTF-8 valid ASCII (MB/s) | 2591 | 1804 | 1.44x | 22379 | 1531 | 14.6x |
+| Adler-32 sums (MB/s) | 976 | 1177 | 0.83x | 6794 | 2726 | 2.49x |
+| image sobel (Mpixel/s) | 230 | 253 | 0.91x | 214 | 2076 | 0.10x |
+| image ycbcr (Mpixel/s) | 279 | 247 | 1.13x | 283 | 513 | 0.55x |
+| image rgba-y (Mpixel/s) | 619 | 583 | 1.06x | 1302 | 2055 | 0.63x |
+| nn16 matmul (MFLOPS) | 343 | 184 | 1.86x | 1120 | 1121 | 1.00x |
+
+SHA-256 loses here (0.86x) where it wins on the 125U (1.06x) and Zen 5;
+Richards' AVX2 build (65.0 ms) is slower than the scalar one (53.5 ms)
+with the same scalar code paths, not analyzed.
+
 ### UTF-8 kernels
 
 `lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
