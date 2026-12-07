@@ -1,0 +1,122 @@
+// Loops whose blocks the final placement rotates (codegen/emit.cc,
+// placeBlocks): a header that does not exit with the latch behind a
+// call, a list walk tested at its top, an if/else in the body, nested
+// loops, early exits, a latch that swaps values (copies on the back
+// edge), loops of no iterations and a switch in the loop
+// modes: base obj
+struct Node {
+    *Node next;
+    i32 state;
+    i32 val;
+}
+
+fn i32 step(i32 x) {
+    x * 3 + 1
+}
+
+// the scheduler's shape: states tested at the top, the call's result the next
+fn i64 sched(*Node n) {
+    i64 s = 0;
+    while n != null {
+        i32 st = n.state;
+        if st == 3 {
+            s += n.val as i64;
+            n.state = 0;
+        }
+        if st <= 1 || st == 3 {
+            s += step(n.val) as i64;
+            n = n.next;
+        } else if st < 8 {
+            n = n.next;
+        } else {
+            return -s;
+        }
+    }
+    s
+}
+
+fn i32 last(*Node n) {
+    while (n.next != null)
+        n = n.next;
+    n.val
+}
+
+fn i64 collatz(i64 x) {
+    i64 k = 0;
+    while x != 1 {
+        if (x & 1 == 1)
+            x = 3 * x + 1;
+        else
+            x = x / 2;
+        k += 1;
+    }
+    k
+}
+
+fn i64 nested(i32 n) {
+    i64 s = 0;
+    for (i32 i = 0; i < n; i += 1) {
+        for (i32 j = 0; j < i; j += 1) {
+            if ((i + j) % 3 == 0)
+                continue;
+            s += (i * j) as i64;
+        }
+    }
+    s
+}
+
+fn i32 find(*i32 a, i32 n, i32 v) {
+    for (i32 i = 0; i < n; i += 1) {
+        if (a[i] == v)
+            return i;
+        if (a[i] > v)
+            break;
+    }
+    -1
+}
+
+fn i64 fib(i32 n) {
+    i64 a = 0, b = 1;
+    for (i32 i = 0; i < n; i += 1) {
+        i64 t = a + b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+fn i32 classify(*u8 s) {
+    i32 c = 0;
+    isize i = 0;
+    while s[i] != 0 {
+        switch s[i] {
+        case 'a', 'e', 'i', 'o', 'u':
+            c += 10;
+        case ' ':
+            c += 1;
+        default:
+            c += 100;
+        }
+        i += 1;
+    }
+    c
+}
+
+fn main() {
+    [6]Node ns;
+    for (isize i = 0; i < 6; i += 1) {
+        ns[i].next = if (i < 5) &ns[i + 1] else null;
+        ns[i].state = (i * 5 % 7) as i32;
+        ns[i].val = (i * 11) as i32;
+    }
+    printf("%d %d\n", sched(&ns[0]), sched(&ns[2]));
+    ns[4].state = 9;
+    printf("%d %d %d\n", sched(&ns[0]), last(&ns[0]), last(&ns[5]));
+    printf("%d %d %d\n", collatz(1), collatz(27), collatz(97));
+    printf("%d %d %d\n", nested(0), nested(1), nested(40));
+    [8]i32 a = [1, 3, 5, 7, 9, 11, 13, 15];
+    printf("%d %d %d %d\n", find(&a[0], 8, 9), find(&a[0], 8, 4), find(&a[0], 8, 99),
+        find(&a[0], 0, 1));
+    printf("%d %d %d\n", fib(0), fib(1), fib(80));
+    printf("%d %d\n", classify("an ice cube"), classify(""));
+}

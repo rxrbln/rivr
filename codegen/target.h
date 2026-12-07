@@ -170,6 +170,7 @@ enum FrameAt : u8 { FA_OUT,
 struct MBlock {
   Vec<MInst> insts;
   Vec<u32> succs;
+  Vec<double> weight;  // each successor edge's estimated frequency (Block::weight), empty: unknown
 };
 
 // taken: its address is a value (else only frame accesses reach it)
@@ -568,3 +569,5 @@ struct CpuModel;
 bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est = nullptr);
 // variable locations for debug info, after finalize
 void debugLocations(MFunc& f, Target& T);
+// loop rotation of the final block order (codegen/emit.cc)
+void placeBlocks(MFunc& f, Target& T);

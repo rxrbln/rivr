@@ -856,6 +856,26 @@ Working end to end on all targets:
   chains are placed from the entry, the next the one reached by the
   heaviest edge. Richards takes 24% fewer taken branches, CoreMark gains
   3%.
+- Final block placement (`-O1`, `placeBlocks` in `codegen/emit.cc`, all
+  targets): after register allocation, whose linear scan keeps the IR
+  order (a loop's header first), the machine blocks are placed again by
+  the IR's edge frequencies (`MBlock::weight`) in Calder and Grunwald's
+  cost model ("Reducing Branch Costs via Branch Alignment", ASPLOS 1994):
+  a taken branch costs 1, a jump 2 (an instruction and a taken branch).
+  Pettis and Hansen's chains are formed again over the forward edges
+  (blocks of only a jump, which emission bypasses, left out); then, the
+  innermost loops first, a loop's run in a chain from its header on has
+  the header's part moved behind a latch where that costs less (the latch
+  falls into the header, the loop is entered by a jump, also for headers
+  that do not test for the exit), and the chains join again. Richards'
+  scheduler loop (i386 `--cpu i586`, qemu, the benchmark's 1000000 idle
+  task runs) takes 18.9 instead of 40.4 million jumps, 847.5 instead of
+  869.0 million instructions (g++ 16.1 `-O2 -march=i586`: 11.4 million
+  jumps, 819.4 million). The qemu-insns programs at `-O2`: i386 Richards
+  -2.5%, vector -0.7%, mul32 -0.8%, linpack -0.2%, utf8 +0.4% (loop
+  alignment `lea` padding run where a loop is entered by falling in), the
+  others within 0.2%; x86-64 Richards -3.4%, sha256 -1.1%, mul32 -1.6%,
+  the others -0.3% to 0.
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.

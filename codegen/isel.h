@@ -1478,6 +1478,9 @@ struct ISel {
       }
       for (Block* s : b->succs)
         cb->succs.push(s->id);
+      if (b->weight.n == b->succs.n)
+        for (double w : b->weight)
+          cb->weight.push(w);
     }
     // a value that never got a vreg is unavailable
     for (MBlock& mb : mf.blocks)
