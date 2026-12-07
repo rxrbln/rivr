@@ -6652,6 +6652,9 @@ model; both schedule for the Pentium), best of 2:
 | AMD K5 | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
 |--------|-----------:|----------:|-------:|----------:|
 | Richards ms (lower is better) | 4565.8 | 3558.0 | 0.78x | 3553.9 |
+| SHA-256, 4 MiB (MB/s) | 2.2 | 2.1 | 1.04x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 358374 | 236491 | 1.52x | |
+| Dhrystone DMIPS | 204.0 | 134.6 | | |
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
