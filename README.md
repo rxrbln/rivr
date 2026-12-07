@@ -1082,7 +1082,9 @@ Working end to end on all targets:
   `<=`, `== 0` and `!= 0` through the constant plus one) as `cmp` and
   `adc $0`, `sbb $0`, `sbb $-1`, `sbb r, r` (LLVM's X86 `SETCC_CARRY`; F12),
   the mask anded with k where the low bits a store reads are not all set;
-  `(x & y) == 0` as `test`, `test $imm`; a constant compared first swapped
+  `(x & y) == 0` as `test`, `test $imm`, and as such an `x & y` that only a
+  select or branch takes as its condition (`!= 0`: CoreMark's CRC, `and
+  $1`, `test`, `cmov` to `test $1`, `cmov`); a constant compared first swapped
   (`test` for 0), a `cmov` keeping a condition of one flag (two run at
   half throughput on Zen 5); i386: the legalized 64-bit compare `hi < ||
   (hi == && lo <)` as `cmp` of the low and `sbb` of the high words, then
@@ -1171,7 +1173,14 @@ Working end to end on all targets:
   cycle are);
   known bits (an upper bound on a value's significant bits, depth-limited
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
-  extensions of values that fit, `x == 1` of a 0 or 1 disappear), and dead
+  extensions of values that fit, `x == 1` of a 0 or 1 disappear; where a
+  query reaches the depth limit, the simplification takes the widths of
+  the whole function, computed once per run as an optimistic fixpoint over
+  reverse postorder, phis widened to the full word where they grow after
+  their first evaluation (Cousot and Cousot, POPL 1977): CoreMark's bitwise
+  CRC keeps no `& 0x7fff` in its 16 steps, which the depth of 6 kept from
+  the third on; the table also spares the queries' recursion: the compiler
+  runs 7% fewer instructions for `tests/regex.rv`, 5% for CoreMark), and dead
   code removal (unused values, then mark and sweep from the effects, which
   also removes cycles of phis no effect reads, like an induction variable
   a counted loop no longer tests). Jump threading: a block of phis and
@@ -6667,6 +6676,7 @@ recognition), the list `core_bench_list`, `core_list_mergesort`,
 | gcc `-O2` | 6832 | 2334 | 1519 | 821 | 2122 |
 | rivr before | 8849 | 3499 | 1719 | 1160 | 2428 |
 | `lea` padding | 8458 | 3114 | 1719 | 1160 | 2423 |
+| `test` of a condition's `and`, known widths | 8294 | 3106 | 1719 | 1013 | 2414 |
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|

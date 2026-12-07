@@ -423,13 +423,13 @@ struct Sel : ISel {
   u8 cmp(Inst* c, bool cmov = false) {
     if (c->op == ::Op::Or)
       return pairCmp(c);
-    Inst *a = c->args[0], *b = c->args[1];
-    u8 cc = cond(c->op);
-    // (x & y) == 0 as test x, y; a single bit as bt or test
-    if (Inst* t = tested(c); t && folded[t->id] == F_AND) {
+    // (x & y) == 0 as test x, y, x & y as a condition (prepare) != 0; a
+    // single bit as bt or test
+    bool self = c->op == ::Op::And;
+    if (Inst* t = self ? c : tested(c); t && folded[t->id] == F_AND) {
       if (const Bit* r = bitAt(t)) {
         u8 s = bitTest(*r);
-        return c->op == ::Op::Ne ? s : s ^ 1;
+        return self || c->op == ::Op::Ne ? s : s ^ 1;
       }
       Inst *x = t->args[0], *y = t->args[1];
       if (cImm(x))
@@ -437,14 +437,16 @@ struct Sel : ISel {
       MInst m = mP(cImm(y) ? TESTI : TEST);
       m.r[0] = reg(x);
       m.nu = 1;
-      m.aux = c->imm == 32;
+      m.aux = !self && c->imm == 32;
       if (cImm(y))
         m.imm = y->imm;
       else
         m.r[m.nu++] = reg(y);
       put(m);
-      return cc;
+      return self ? (u8)CNE : cond(c->op);
     }
+    Inst *a = c->args[0], *b = c->args[1];
+    u8 cc = cond(c->op);
     // a cmov keeps a condition of one flag (two run at half throughput on Zen 5)
     if (cImm(a) && !cImm(b) && (!cmov || !a->imm || one(swapped(cc)) || !one(cc))) {
       std::swap(a, b);
@@ -1029,6 +1031,13 @@ struct Sel : ISel {
           if (x->op == ::Op::And)
             folded[x->args[0]->id] = folded[x->args[1]->id] = F_PART;
         }
+    // an And only a select or branch of b takes as its condition: test
+    for (Inst* i : b->insts) {
+      Inst* a = i->dead || (i->op != ::Op::Select && i->op != ::Op::CondBr) ? nullptr : i->args[0];
+      if (a && a->op == ::Op::And && a->ty == IT_W && a->bb == b && !folded[a->id] && realUsers(a) == 1 &&
+          (i->op == ::Op::CondBr || (i->args[1] != a && i->args[2] != a)))
+        folded[a->id] = F_AND;
+    }
   }
   // a <= b as b >= a: the flags of b - a
   u8 pairCmp(Inst* c) {

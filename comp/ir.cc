@@ -695,6 +695,20 @@ static void postorder(Block* b, Vec<u8>& seen, Vec<Block*>& out) {
   }
 }
 
+void reversePostorder(IRFunc* f, Vec<Block*>& rpo) {
+  u32 n = 0;
+  for (Block* b : f->blocks)
+    n = b->id >= n ? b->id + 1 : n;
+  Vec<u8> seen;
+  seen.resize(n);
+  seen.fill(0);
+  Vec<Block*> po;
+  postorder(f->blocks[0], seen, po);
+  rpo.clear();
+  for (u32 k = po.n; k-- > 0;)
+    rpo.push(po[k]);
+}
+
 // Cooper, Harvey, Kennedy: "A Simple, Fast Dominance Algorithm"
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom) {
   u32 nb = f->blocks.n;

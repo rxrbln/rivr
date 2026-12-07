@@ -1,0 +1,42 @@
+// An and only a select or a branch takes as its condition is a test of its
+// operands (x86 test with an immediate or a register), not an and and a
+// test (the last step of the CRC tests an xor); the known widths reach
+// through long chains (CoreMark's bitwise CRC: (crc >> 1) & 0x7fff of a
+// 16-bit crc needs no mask in any of its steps)
+// ir-target: i386
+// ir-flags: --cpu i686
+// asm-count: 8 testi
+// asm-count: 1 andi
+// ir-not: 32767
+
+// CoreMark's crcu8, its selects on (data ^ crc) & 1
+pub fn u16 crc8(u8 data, u16 crc) {
+    for (u8 i = 0; i < 8; i += 1) {
+        u8 x16 = (data & 1) ^ (crc as u8 & 1);
+        data >>= 1;
+        if x16 == 1 {
+            crc ^= 0x4002;
+            crc = (crc >> 1) | 0x8000;
+        } else {
+            crc = (crc >> 1) & 0x7fff;
+        }
+    }
+    crc
+}
+
+// branches on masks of a register and of a constant
+pub fn i32 classify(u32 x, u32 m) {
+    i32 r = 0;
+    if ((x & m) != 0)
+        r += 1;
+    if ((x & 0x30) != 0)
+        r += 10;
+    r
+}
+
+fn main() {
+    printf("%u %u %u\n", crc8(0, 0), crc8(0x5a, 0xffff), crc8(0xff, 0x1234));
+    printf("%u %u\n", crc8(1, 0), crc8(0x80, 0x8001));
+    printf("%d %d %d %d\n", classify(0, 0xff), classify(1, 1), classify(0x10, 2),
+        classify(0x31, 0x21));
+}
