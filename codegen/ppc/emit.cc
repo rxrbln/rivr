@@ -1040,8 +1040,9 @@ struct PpcEmitter : Emitter {
     case CMPLDI: b32(dform(10, 1, d, m.imm)); break;
     case SETCR:
       if (m.imm & 0x20)
-        b32(19u << 26 | CR_EQ << 21 | CR_LT << 16 | CR_EQ << 11 | 449u << 1);                    // cror eq, lt, eq
-      b32(31u << 26 | d << 21 | 19u << 1);                                                       // mfcr
+        b32(19u << 26 | CR_EQ << 21 | CR_LT << 16 | CR_EQ << 11 | 449u << 1);  // cror eq, lt, eq
+      // 64-bit (ISA 2.01): mfocrf of the bit's field (G5: 2 cycles, mfcr 5)
+      b32(31u << 26 | d << 21 | 19u << 1 | (w32 ? 0u : 1u << 20 | (0x80u >> crBit((u32)m.imm) / 4) << 12));
       b32(21u << 26 | d << 21 | d << 16 | (crBit((u32)m.imm) + 1) << 11 | 31u << 6 | 31u << 1);  // rlwinm
       if (m.imm & 0x10)
         b32(dform(26, d, d, 1));  // xori

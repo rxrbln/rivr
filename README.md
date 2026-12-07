@@ -1083,7 +1083,10 @@ Working end to end on all targets:
   `x + c`, `x - c`, `-c` of an unsigned compare by the carry of its `subfc`
   (`addze`, `subfe`), CA a scheduler resource the algebraic shifts set
   too; float compares branch (`a <= b`: neither `gt` nor unordered) and
-  select by `isel`. SPARC V8: signed `<` and `<=` and a constant first by
+  select by `isel`; a float compare's value reads its CR field by
+  `mfocrf` on ppc64 (ISA 2.01; on the G5 2 cycles after the compare where
+  `mfcr` takes 5, measured; SciMark MC at the 970 level 53 to 68
+  MFLOPS), `mfcr` on 32-bit. SPARC V8: signed `<` and `<=` and a constant first by
   the carry with the sign bits flipped (Hacker's Delight 2-12), the sign
   bit for 0, no branch.
 
