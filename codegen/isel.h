@@ -964,6 +964,11 @@ struct ISel {
       m.nu = 2;
       m.r[2] = v(i->args[1]);
       break;
+    case VS_REV:
+      m.nu = 2;
+      m.r[2] = m.r[1];
+      m.r[1] = v(i->args[1]);
+      break;
     case VS_SELF:
       m.nu = 2;
       m.r[2] = m.r[1];

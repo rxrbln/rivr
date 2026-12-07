@@ -97,6 +97,9 @@ struct Vectorizer {
   u8 lane = IT_VOID;   // vector type of the loop
   u32 S = 0;           // lane bytes
   u8 flane = IT_VOID;  // float loops: the lane type of their accesses
+  // float loops with integer accesses of the float lanes' width (VC_CVT):
+  // integer values in integer lanes beside them, no masks
+  bool mixed = false, ints = false;
   // sz: element bytes; ix: an invariant index term, element base + ix + iv;
   // st: elements per step (strided addresses, which have no ix)
   struct Mem {
@@ -211,6 +214,10 @@ struct Vectorizer {
   bool invariant(Inst* x) { return !inLoop(x) || constLike(x); }
   static bool dbg(Inst* x) { return x->op == Op::DbgValue; }
   u32 caps() const { return U.caps[lane - IT_V8]; }
+  // the vector type of x's lanes: the loop's, integers of mixed loops in
+  // integer lanes of its width
+  u8 vty(Inst* x) const { return mixed && !isFloatTy(x->ty) ? laneType(S) : lane; }
+  static bool anyCmp(Op o) { return isCmp(o) || isFCmp(o); }
   // float lanes of a unit with dot products only (VC_DOT): float sums of
   // lane products or lanes, each vector's VDot added to a scalar
   bool dotOnly() const { return isVecFloat(lane) && (caps() & VC_DOT) && !(caps() & (VC_FADD | VC_FMUL)); }
@@ -503,7 +510,10 @@ struct Vectorizer {
     case Op::ShrA: {
       Range a = arg(0);
       i32 c = cnt();
-      return a.ok && c >= 0 ? mk(a.lo >> c, a.hi >> c) : Range();
+      if (c < 0)
+        return Range();
+      return a.ok ? mk(a.lo >> c, a.hi >> c) : c ? bitsR(W - (u32)c, true)
+                                                 : Range();
     }
     case Op::Select: {
       Range a = arg(1), b = arg(2);
@@ -520,7 +530,7 @@ struct Vectorizer {
       }
       return u;
     }
-    default: return isCmp(x->op) ? mk(0, 1) : Range();
+    default: return anyCmp(x->op) ? mk(0, 1) : Range();
     }
   }
   static bool fits(const Range& r, u32 bits, bool sign) {
@@ -536,8 +546,9 @@ struct Vectorizer {
   // a lane operation the unit has (rotates also as shifts and or) that
   // computes the scalar code's bits in lanes of S bytes
   bool laneOp(Inst* x) {
-    bool fl = isVecFloat(lane);
-    u32 bits = 8 * S, c = caps();
+    u8 lt = vty(x);
+    bool fl = isVecFloat(lt), ft = fl && x->ty == laneTy(lane);
+    u32 bits = 8 * S, c = U.caps[lt - IT_V8], fc = caps();
     bool cnt = x->args.n > 1 && x->args[1]->op == Op::Const && (u64)x->args[1]->imm < bits;
     switch (x->op) {
     case Op::Add:
@@ -569,26 +580,53 @@ struct Vectorizer {
     // others through not, swapped operands and the sign bit flipped)
     case Op::Eq:
     case Op::Ne:
-      return !fl && cmpFits(x) && (c & VC_CMP) && (c & VC_LOGIC) && (c & VC_ADD);
+      return !fl && !mixed && cmpFits(x) && (c & VC_CMP) && (c & VC_LOGIC) && (c & VC_ADD);
     case Op::LtS:
     case Op::LeS:
     case Op::LtU:
     case Op::LeU:
-      return !fl && cmpFits(x) && (c & VC_LT) && (c & VC_LOGIC) && (c & VC_ADD);
+      return !fl && !mixed && cmpFits(x) && (c & VC_LT) && (c & VC_LOGIC) && (c & VC_ADD);
+    // float compares as masks of the float lanes, for branches only (no
+    // integer lanes beside them)
+    case Op::FEq:
+    case Op::FNe:
+    case Op::FLt:
+    case Op::FLe:
+      return fl && !mixed && x->args[0]->ty == laneTy(lane) && (c & VC_LOGIC) &&
+             (c & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) && branchesOnly(x);
     // selects by their condition's mask, phis of joins by their edges'
-    case Op::Select: return !fl && x->ty == IT_W && cond(x->args[0]);
-    case Op::Phi: return !fl && x->ty == IT_W && (c & VC_LOGIC);
+    case Op::Select: return !fl && !mixed && x->ty == IT_W && cond(x->args[0]);
+    case Op::Phi: return !mixed && (fl ? ft : x->ty == IT_W) && (c & VC_LOGIC);
     case Op::FAdd:
     case Op::FSub:
-    case Op::FNeg: return fl && x->ty == laneTy(lane) && (c & VC_FADD);
-    case Op::FMul: return fl && x->ty == laneTy(lane) && ((c & VC_FMUL) || (dotOnly() && dotTerm(x)));
-    case Op::FDiv: return fl && x->ty == laneTy(lane) && (c & VC_FDIV);
+    case Op::FNeg: return ft && (c & VC_FADD);
+    case Op::FMul: return ft && ((c & VC_FMUL) || (dotOnly() && dotTerm(x)));
+    case Op::FDiv: return ft && (c & VC_FDIV);
+    case Op::FMin:
+    case Op::FMax: return ft && (c & VC_FMIN);
+    // integer lanes of the float lanes' width: signed (VC_CVT), IToF of
+    // values the unit rounds correctly, FToI of words of the lanes' width
+    case Op::IToF: {
+      Inst* a = x->args[0];
+      u32 w = U.cvtBits ? U.cvtBits : bits;
+      return ft && mixed && (c & VC_CVT) && a->ty == IT_W && laneValue(a) &&
+             ((x->sign && w == bits && M.wordBits == bits) || fits(range(a), w, true));
+    }
+    case Op::FToI:
+      return mixed && x->ty == IT_W && x->sign && M.wordBits == bits && x->args[0]->ty == laneTy(lane) && (fc & VC_CVT);
     // f16 to and from f32 lanes: the accesses convert
     case Op::FConv:
       return lane == IT_VF32 && (c & VC_HALF) &&
              ((x->ty == IT_F32 && x->args[0]->ty == IT_F16) || (x->ty == IT_F16 && x->args[0]->ty == IT_F32));
     default: return false;
     }
+  }
+  // a float compare that only branches use (no 0 or 1 in float lanes)
+  static bool branchesOnly(Inst* x) {
+    for (Inst* u : x->users)
+      if (!dbg(u) && u->op != Op::CondBr)
+        return false;
+    return true;
   }
   // a compare's operands as the lanes hold them: a 32-bit compare (imm 32)
   // of values that fit in 32 bits is the word compare
@@ -607,7 +645,9 @@ struct Vectorizer {
   // nonzero lanes of a value that fits them
   bool cond(Inst* x) {
     u32 c = caps(), bits = 8 * S;
-    bool mask = isCmp(x->op) && laneValue(x);
+    bool mask = anyCmp(x->op) && laneValue(x);
+    if (isVecFloat(lane))
+      return (c & VC_LOGIC) && mask;
     return (c & VC_LOGIC) && (mask || ((c & VC_CMP) && (fits(range(x), bits, false) || fits(range(x), bits, true))));
   }
   bool laneValue(Inst* x) {
@@ -634,12 +674,20 @@ struct Vectorizer {
       return false;
     if (isFloatTy(ty) && m->size != floatBits(ty) / 8)
       return false;
-    // float loops access their lane type only (f16 elements converted in f32
-    // lanes); integer loops choose theirs from their accesses and values (chooseLane)
-    u8 fl = isFloatTy(ty) ? (ty == IT_F64 ? (u8)IT_VF64 : (u8)IT_VF32) : (u8)IT_V8;
-    if (mem.n && fl != flane)
-      return false;
-    flane = fl;
+    // float loops access their lane type (f16 elements converted in f32
+    // lanes), integers beside them make them mixed; integer loops choose
+    // their lanes from their accesses and values (chooseLane)
+    if (isFloatTy(ty)) {
+      u8 fl = ty == IT_F64 ? (u8)IT_VF64 : (u8)IT_VF32;
+      if (isVecFloat(flane) && fl != flane)
+        return false;
+      flane = fl;
+    } else {
+      ints = true;
+      if (!isVecFloat(flane))
+        flane = IT_V8;
+    }
+    mixed = ints && isVecFloat(flane);
     if (m->size > M.wordBits / 8 && !isFloatTy(ty))
       return false;
     Mem a{m, nullptr, 0, m->size, nullptr};
@@ -670,8 +718,17 @@ struct Vectorizer {
       if (mem[j].sz != S && isVecFloat(lane) && !(caps() & VC_HALF))
         return false;
     }
-    // lane masks: integer lanes and their logic
-    if (masked && (isVecFloat(lane) || !(caps() & VC_LOGIC)))
+    // mixed: integer accesses of the lanes' width, no masks, counter lanes,
+    // structures or streams
+    if (mixed) {
+      if (!(caps() & VC_CVT) || masked || ivLane || groups.n || U.realign || U.unpack)
+        return false;
+      for (const Mem& m : mem)
+        if (!isFloatTy(m.op->op == Op::Store ? m.op->args[1]->ty : m.op->ty) && (m.sz != S || m.st != 1))
+          return false;
+    }
+    // lane masks: the logic of the lanes
+    if (masked && !(caps() & VC_LOGIC))
       return false;
     for (Inst* x : seq) {
       bool sel = (x->op == Op::CondBr || x->op == Op::Select) && role[x->id] != 1;
@@ -694,7 +751,7 @@ struct Vectorizer {
     if (flane != IT_V8) {
       // f16 arithmetic in f16 lanes where the unit has them, else f32 lanes
       // of converted f16 elements
-      bool half = flane == IT_VF32 && U.caps[IT_VF16 - IT_V8];
+      bool half = flane == IT_VF32 && U.caps[IT_VF16 - IT_V8] && !mixed;
       for (const Mem& m : mem)
         half &= m.sz == 2;
       lane = IT_VF16;
@@ -1257,7 +1314,7 @@ struct Vectorizer {
       u32 sz = x->size;
       for (u32 w = sz; w && w < S && !isVecFloat(lane); w *= 2)
         c++;
-    } else if (isCmp(x->op) || x->op == Op::Select || (x->op == Op::Phi && x->bb != H)) {
+    } else if (anyCmp(x->op) || x->op == Op::Select || (x->op == Op::Phi && x->bb != H)) {
       c = 2;
     } else if (isExt(x) && !extIsLane(x)) {
       c = 2;
@@ -1347,9 +1404,9 @@ struct Vectorizer {
   }
   Inst* splat(Inst* x) {
     if (x->id < remat.n && remat[x->id])
-      return make(curB, Op::VSplat, lane, use(x, curB));
+      return make(curB, Op::VSplat, vty(x), use(x, curB));
     if (!splats[x->id])
-      splats[x->id] = make(G, Op::VSplat, lane, use(x, G));
+      splats[x->id] = make(G, Op::VSplat, vty(x), use(x, G));
     return splats[x->id];
   }
   // a compare's value is 0 or 1: the negated mask; the counter of a scalable
@@ -1593,7 +1650,7 @@ struct Vectorizer {
       return !laneValue(y) || aff[y->id];
     };
     for (Inst* x : seq) {
-      if (x->dead || !laneValue(x) || x->op == Op::Load || isCmp(x->op))
+      if (x->dead || !laneValue(x) || x->op == Op::Load || anyCmp(x->op))
         continue;
       u64 a = 0, b = 0;
       bool ok = term(x, 0, a);
@@ -1670,7 +1727,7 @@ struct Vectorizer {
       if (x->op == Op::ZExt && !extIsLane(x))
         splatsNeeded++;
       Inst* c = x->op == Op::CondBr || x->op == Op::Select ? x->args[0] : nullptr;
-      if (c && !(isCmp(c->op) && laneValue(c)))
+      if (c && !(anyCmp(c->op) && laneValue(c)))
         zero = true;
       bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR ||
                    x->op == Op::SExt || x->op == Op::ZExt || x->op == Op::CondBr;
@@ -1852,9 +1909,10 @@ struct Vectorizer {
       return vec(x->args[0]);
     bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR;
     i32 sh = mulShift(x);
+    u8 t = vty(x);
     if (sh >= 0) {
       Inst* y = x->args[x->args[0]->op == Op::Const && x->args[0]->imm == (1ll << sh) ? 1 : 0];
-      return sh ? make(b, Op::Shl, lane, vec(y), k(b, sh)) : vec(y);
+      return sh ? make(b, Op::Shl, t, vec(y), k(b, sh)) : vec(y);
     }
     Inst* a = vec(x->args[0]);
     if ((x->op == Op::RotL || x->op == Op::RotR) && !(caps() & VC_ROT)) {
@@ -1864,14 +1922,16 @@ struct Vectorizer {
         l = (bits - l) & (bits - 1);
       if (!l)
         return a;
-      Inst* hi = make(b, Op::Shl, lane, a, k(b, l));
-      Inst* lo = make(b, Op::ShrL, lane, a, k(b, bits - l));
-      return make(b, Op::Or, lane, hi, lo);
+      Inst* hi = make(b, Op::Shl, t, a, k(b, l));
+      Inst* lo = make(b, Op::ShrL, t, a, k(b, bits - l));
+      return make(b, Op::Or, t, hi, lo);
     }
     Inst* c = x->args.n < 2 ? nullptr : count ? use(x->args[1], b)
                                               : vec(x->args[1]);
-    Inst* v = make(b, x->op, lane, a, c);
+    Inst* v = make(b, x->op, t, a, c);
     v->imm = x->imm;
+    if (x->op == Op::IToF || x->op == Op::FToI)
+      v->sign = x->sign;
     return v;
   }
 
@@ -1882,19 +1942,25 @@ struct Vectorizer {
     if (extIsLane(x))
       return a;
     u32 from = (u32)x->imm, up = 8 * S - from;
+    u8 t = vty(x);
     if (x->op == Op::ZExt) {
       Inst*& m = splats[x->id];
       if (!m)
-        m = make(G, Op::VSplat, lane, k(G, (i64)((1ull << from) - 1)));
-      return make(b, Op::And, lane, a, m);
+        m = make(G, Op::VSplat, t, k(G, (i64)((1ull << from) - 1)));
+      return make(b, Op::And, t, a, m);
     }
-    return make(b, Op::ShrA, lane, make(b, Op::Shl, lane, a, k(b, up)), k(b, up));
+    return make(b, Op::ShrA, t, make(b, Op::Shl, t, a, k(b, up)), k(b, up));
   }
 
   // the lane mask of compare x: a < b signed; unsigned with the sign bits
   // flipped unless both fit below them; a <= b as not b < a
   Inst* cmpMask(Block* b, Inst* x) {
     Inst *p = vec(x->args[0]), *q = vec(x->args[1]);
+    // floats: a != b (true unordered) as not a == b (ordered)
+    if (isFCmp(x->op)) {
+      Inst* m = make(b, x->op == Op::FNe ? Op::FEq : x->op, lane, p, q);
+      return x->op == Op::FNe ? make(b, Op::Not, lane, m) : m;
+    }
     if (x->op == Op::Eq || x->op == Op::Ne) {
       Inst* e = make(b, Op::Eq, lane, p, q);
       return x->op == Op::Ne ? make(b, Op::Not, lane, e) : e;
@@ -1911,7 +1977,7 @@ struct Vectorizer {
   }
   // the lane mask of condition c: a compare's, or a value's nonzero lanes
   Inst* condMask(Block* b, Inst* c) {
-    if (isCmp(c->op) && laneValue(c))
+    if (anyCmp(c->op) && laneValue(c))
       return masks[c->id];
     return make(b, Op::Not, lane, make(b, Op::Eq, lane, vec(c), splatK(zeroSplat, 0)));
   }
@@ -1920,6 +1986,16 @@ struct Vectorizer {
   // and when one side is 0, the mask itself for all ones and 0
   Inst* blend(Block* b, Inst* m, Inst* t, Inst* e, Inst* ev = nullptr) {
     u64 ones = S >= 8 ? ~0ull : (1ull << (8 * S)) - 1;
+    // p < q ? p : q is FMin(p, q), p < q ? q : p FMax(q, p) (their definitions)
+    bool neg = m->op == Op::Not && m->bb == b;
+    Inst* c = neg ? m->args[0] : m;
+    if (c->op == Op::FLt && (caps() & VC_FMIN)) {
+      Inst *tv = vec(t), *fv = ev ? ev : vec(e);
+      if (neg)
+        std::swap(tv, fv);
+      if ((tv == c->args[0] && fv == c->args[1]) || (tv == c->args[1] && fv == c->args[0]))
+        return make(b, tv == c->args[0] ? Op::FMin : Op::FMax, lane, tv, fv);
+    }
     if (!ev && e->op == Op::Const && e->imm == 0) {
       if (t->op == Op::Const && ((u64)t->imm & ones) == ones)
         return m;
@@ -2122,7 +2198,15 @@ struct Vectorizer {
   }
   // a fixed width accumulator's lanes combined: stored to a stack slot and
   // loaded back one by one (once, after the loop)
-  Inst* lanes(Block* b, const Red& r) { return lanes(b, r.acc, comb(r)); }
+  Inst* lanes(Block* b, const Red& r) {
+    // float sums: the unit's VRed of the whole vector (VC_RED)
+    if (isFloat(r) && (caps() & VC_RED)) {
+      Inst* s = make(b, Op::VRed, r.phi->ty, r.acc, k(b, U.bytes / S));
+      s->imm = (i64)Op::FAdd;
+      return s;
+    }
+    return lanes(b, r.acc, comb(r));
+  }
   Inst* lanes(Block* b, Inst* acc, Op comb) {
     u32 n = U.bytes / S;
     Inst* s = make(b, Op::Slot, IT_W);
@@ -2303,7 +2387,7 @@ struct Vectorizer {
             vmap[x->id] = u;
             continue;
           }
-          Inst* v = np > 1 ? make(b, Op::VLoad, lane, addr(b, m, idx, off), vl) : vload(b, m, addr(b, m, idx, off), vl, lane);
+          Inst* v = np > 1 ? make(b, Op::VLoad, lane, addr(b, m, idx, off), vl) : vload(b, m, addr(b, m, idx, off), vl, vty(x));
           if (v->op == Op::VLoad) {
             v->size = (u8)m.sz;
             v->sign = x->sign;
@@ -2351,7 +2435,7 @@ struct Vectorizer {
           });
         } else if (role[x->id] == 5) {
           delta(b, x);
-        } else if (role[x->id] == 1 && isCmp(x->op)) {
+        } else if (role[x->id] == 1 && anyCmp(x->op)) {
           masks[x->id] = cmpMask(b, x);
           vmap[x->id] = nullptr;
         } else if (role[x->id] == 1) {
@@ -3504,10 +3588,10 @@ void vectorize(IRModule& m, IRFunc* f) {
     else
       unreroll(r);
   }
-  // search loops on units with lane compares
+  // search loops on units with integer lane compares
   bool cmp = false;
-  for (u32 c : m.vec.caps)
-    cmp |= (c & VC_CMP) != 0;
+  for (u32 k = 0; k <= IT_V64 - IT_V8; k++)
+    cmp |= (m.vec.caps[k] & VC_CMP) != 0;
   if (cmp) {
     heads.clear();
     for (Block* b : f->blocks)

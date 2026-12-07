@@ -9,11 +9,25 @@ namespace x86 {
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 // 3DNow!'s f32 pairs, the integer rows, SSE's floats: MMX units take the
-// first two parts, SSE and AVX the last two; two-address without VEX (vecPut)
+// first two parts, SSE and AVX the last two; two-address without VEX (vecPut).
+// 3DNow! (AMD 21928): pfmin and pfmax are a < b ? a : b and a > b ? a : b
+// (zeros give +0), a < b and a <= b are pfcmpgt and pfcmpge of b and a,
+// pf2id truncates (saturating), pi2fd too (VecUnit::cvtBits); the bit
+// operations of the masks on f32 lanes
 static const VecForm vecForms[] = {
     {::Op::FAdd, VL_F32, VS_BIN, PFADD},
     {::Op::FSub, VL_F32, VS_BIN, PFSUB},
     {::Op::FMul, VL_F32, VS_BIN, PFMUL},
+    {::Op::FMin, VL_F32, VS_BIN, PFMIN},
+    {::Op::FMax, VL_F32, VS_BIN, PFMAX},
+    {::Op::FEq, VL_F32, VS_BIN, PFCMPEQ},
+    {::Op::FLt, VL_F32, VS_REV, PFCMPGT},
+    {::Op::FLe, VL_F32, VS_REV, PFCMPGE},
+    {::Op::IToF, VL_F32, VS_UN, PI2FD},
+    {::Op::FToI, VL_32, VS_UN, PF2ID},
+    {::Op::And, VL_F32, VS_BIN, PAND},
+    {::Op::Or, VL_F32, VS_BIN, POR},
+    {::Op::Xor, VL_F32, VS_BIN, PXOR},
     {::Op::Add, VL_8, VS_BIN, PADDB},
     {::Op::Add, VL_16, VS_BIN, PADDW},
     {::Op::Add, VL_32, VS_BIN, PADDD},
@@ -51,7 +65,7 @@ static const VecForm vecForms[] = {
     {::Op::FDiv, VL_F32, VS_BIN, DIVPS},
     {::Op::FDiv, VL_F64, VS_BIN, DIVPD},
 };
-const u32 N3DNOW = 3, NSSEF = 8, NVEC = countof(vecForms);
+const u32 N3DNOW = 13, NSSEF = 8, NVEC = countof(vecForms);
 
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
@@ -1551,7 +1565,7 @@ struct Sel : ISel {
     put(m);
   }
   void vecPut(MInst m, const VecForm& f, Inst* i) override {
-    if (!vex() && !evex()) {
+    if (!vex() && !evex() && f.shape != VS_UN) {
       vcopy(m.r[0], m.r[1]);
       m.r[1] = m.r[0];
     }
@@ -1771,8 +1785,9 @@ struct Sel : ISel {
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty
-                                                                                        : i->ty;
+    u8 t = i->op == ::Op::VStore                                                 ? b->ty
+           : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
+                                                                                 : i->ty;
     u32 k = t == IT_V8 ? 0 : t == IT_V16 ? 1
                          : t == IT_V32   ? 2
                                          : 3;  // integer lane index
@@ -1861,6 +1876,21 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VSplat: {
+      // 3DNow! constants: their bits from an immediate, zero by pxor
+      if (fl && mmx() && a->op == ::Op::Const) {
+        if (!(u32)a->imm) {
+          MInst z = mP(VZERO);
+          z.nd = 1;
+          z.r[0] = v(i);
+          put(vm(z));
+          break;
+        }
+        u32 g = newV();
+        put(mRI(g, (i64)(u32)a->imm));
+        put(vm(mRR(MOVQ_XG, v(i), g)));
+        put(vm(m2(PUNPCKLDQ, v(i), v(i))));
+        break;
+      }
       u32 x = reg(a);
       if (evex() && !fl) {
         put(vm(mRR(VPBROADCASTG, v(i), x)));
@@ -2072,13 +2102,26 @@ struct Sel : ISel {
       vbin(PXOR, v(i), ra, sm);
       break;
     }
+    // 3DNow! f32 sums: pfacc adds the lanes (AMD 21928), lane 0 to the scalar through memory
+    case ::Op::VRed: {
+      if (!fl || f64 || !(unit & EXT_3DNOW) || i->imm != (i64)::Op::FAdd)
+        fatal("internal: x86 vector reduction of this lane type");
+      u32 s = newV(RC_VEC), ra = reg(a), ts = tmpSlot();
+      vcopy(s, ra);
+      put(vm(m2(PFACC, s, s)));
+      put(slotted(vm(mSt(MOVDQU_ST, RSP, s, 0)), ts));
+      MInst ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LDF, v(i), RSP, 0), ts);
+      ld.aux = x87(v(i)) ? (u32)XK_F32 : fprec(IT_F32);
+      put(ld);
+      break;
+    }
     default: fatal("internal: no x86 form of vector '%s'", opName(i->op));
     }
   }
 
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
-        i->op == ::Op::VFirst) {
+        i->op == ::Op::VFirst || i->op == ::Op::VRed) {
       vinst(i);
       return;
     }

@@ -55,6 +55,12 @@ enum Ext : u32 { EXT_AVX2 = 1u << 0,
                  EXT_SSSE3 = 1u << 4,
                  EXT_SSE41 = 1u << 5,
                  EXT_AVX = 1u << 6 };
+// AMD's extended 3DNow! (K6-2+, K6-III+, Athlon; with EXT_3DNOW)
+const u32 EXT_3DNOWEXT = 1u << 14;
+// 3DNow!'s f32 lanes (AMD 21928): pi2fd truncates, so it converts integers
+// of 25 signed bits (at most 2^24 in magnitude) exactly
+const u32 VC_3DNOW = VC_FADD | VC_FMUL | VC_FMIN | VC_CMP | VC_LT | VC_LOGIC | VC_RED | VC_CVT;
+const u8 CVT_3DNOW = 25;
 // i386: scalar floats in SSE registers (SSE f32, SSE2 also f64), P6 cmov
 enum Ext32 : u32 { EXT_SSE = 1u << 7,
                    EXT_SSE2 = 1u << 8,
@@ -175,7 +181,13 @@ enum Op : u16 {
   PUNPCKLDQ,
   PFADD,
   PFSUB,
-  PFMUL,  // 3DNow!, d, d, s
+  PFMUL,
+  PFMIN,
+  PFMAX,
+  PFCMPEQ,
+  PFCMPGE,
+  PFCMPGT,
+  PFACC,  // 3DNow!, d, d, s
   PSLLW,
   PSRLW,
   PSRAW,
@@ -195,7 +207,9 @@ enum Op : u16 {
   VPBROADCAST,  // AVX2: d, a, b / d, s; imm = lane bytes, 16 for vbroadcastss, 17 sd
   VZEROUPPER,
   EMMS,
-  FEMMS,   // after vector code
+  FEMMS,  // after vector code
+  PI2FD,
+  PF2ID,   // 3DNow!: d, s
   VPROLI,  // AVX-512 rotate left: d, a, imm
   PCMPEQB,
   PCMPEQW,       // like PCMPEQD

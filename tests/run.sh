@@ -231,13 +231,13 @@ vector_variants() {
 	case $1 in
 	rv64) echo "all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,vlen=256 all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,vlen=1024" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
-	x86-64) echo "avx2/ mmx/ 3dnow/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
+	x86-64) echo "avx2/ mmx/ 3dnow/phenom 3dnowext/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
 	# AltiVec without VSX: the 970, POWER7 for little endian
 	ppc64be) echo "altivec/970" ;;
 	ppc64) echo "altivec/power7" ;;
-	# the CPUs that brought the units: Pentium II (MMX, cmov), Athlon (3DNow!),
-	# Pentium III (SSE), Core Duo (SSE2; qemu has no Pentium 4)
-	i386) echo "mmx/pentium2 3dnow/athlon sse/pentium3 sse2/coreduo" ;;
+	# the CPUs that brought the units: Pentium II (MMX, cmov), Athlon (3DNow!
+	# and its extensions), Pentium III (SSE), Core Duo (SSE2; qemu has no Pentium 4)
+	i386) echo "mmx/pentium2 3dnow/athlon 3dnowext/athlon sse/pentium3 sse2/coreduo" ;;
 	# NEON alone on the baseline's Cortex-A8
 	arm) echo "neon/cortex-a8" ;;
 	# 32-bit SPARC as V8+ (qemu-sparc32plus, a third field: the runner)
@@ -614,8 +614,9 @@ part_ext() {
 		# a CPU model needs qemu, also for the host
 		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
 		# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87);
-		# realign: AltiVec without VSX in both byte orders; vec16: halfword lanes
-		for vt in vector vec16 vsearch utf8 realign opt/neon; do
+		# realign: AltiVec without VSX in both byte orders; vec16: halfword lanes;
+		# opt/vfloat: float compares, min, max, conversions and sums in lanes
+		for vt in vector vec16 vsearch utf8 realign opt/neon opt/vfloat; do
 			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 		done
 		[ -n "$cpu" ] && unset QEMU_CPU

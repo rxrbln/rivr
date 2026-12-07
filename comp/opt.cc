@@ -358,7 +358,7 @@ struct Opt {
       return true;
     }
     // lane masks are no scalar truth values
-    if (isVecTy(i->ty) && isCmp(i->op))
+    if (isVecTy(i->ty) && (isCmp(i->op) || isFCmp(i->op)))
       return false;
     if (binary(i->op)) {
       Inst *a = i->args[0], *b = i->args[1];

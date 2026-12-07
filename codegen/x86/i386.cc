@@ -138,7 +138,8 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // cmov (P6): word selects and fucomi. The vector units of the CPUs that had
 // them, the last one named holding the vectors: MMX (Pentium MMX, 8 bytes
 // in mm registers, which alias the x87 stack), 3DNow! (K6-2, MMX with f32
-// pairs), SSE (Pentium III: f32 scalars in xmm registers, f32 vectors of 16
+// pairs; 3dnowext: AMD's extensions of the K6-2+, K6-III+ and Athlon,
+// without the Athlon's MMX extensions), SSE (Pentium III: f32 scalars in xmm registers, f32 vectors of 16
 // bytes; its integer operations work on mm registers only) and SSE2
 // (Pentium 4: f64 scalars too, all lane types of 16 bytes as x86-64's
 // baseline). No 64-bit integer lanes: rivr's words are 32 bits here. "all"
@@ -154,21 +155,24 @@ bool X86::enableExt32(std::string_view name) {
   for (u32& c : vec.caps)
     c = 0;
   vec.partial = false;
-  if (name == "mmx" || name == "3dnow") {
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW)) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
+  if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT)) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
+    if (name == "3dnowext")
+      ext |= EXT_3DNOWEXT;
     vec.bytes = 8;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC;
     vec.caps[1] = VC_INT | VC_MUL;
     vec.caps[2] = VC_INT;
-    vec.caps[4] = name == "3dnow" ? VC_FADD | VC_FMUL : 0;
+    vec.caps[4] = name == "mmx" ? 0 : (u32)VC_3DNOW;
+    vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
   } else if (name == "sse") {
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW)) | EXT_SSE;
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT)) | EXT_SSE;
     vec.bytes = 16;
     vec.regs = 8;
     vec.caps[4] = VC_FLOAT;
   } else if (name == "sse2" || all) {
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW)) | EXT_SSE | EXT_SSE2;
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT)) | EXT_SSE | EXT_SSE2;
     features |= FT_FMOVE;
     vec.bytes = 16;
     vec.regs = 8;

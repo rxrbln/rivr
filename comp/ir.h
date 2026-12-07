@@ -465,7 +465,9 @@ enum CloopLimit : u8 { CL_SIGNED = 1,
                        CL_DEC = 4,
                        CL_NOJUMP = 8 };
 
-// lane operations of a vector unit, per lane type
+// lane operations of a vector unit, per lane type; of float lanes VC_CMP
+// and VC_LT are FEq and FLt, FLe masks, VC_LOGIC the bit operations on
+// them (masks, selects), VC_RED a fixed width unit's VRed of FAdd
 enum VecCap : u32 {
   VC_ADD = 1u << 0,  // add, sub, neg
   VC_MUL = 1u << 1,
@@ -487,7 +489,10 @@ enum VecCap : u32 {
   VC_FMA = 1u << 15,   // FMA, fused multiply-add of float lanes
   // f32 lanes: f16 elements converted by VLoad and VStore of size 2
   VC_HALF = 1u << 16,
-  VC_DOT = 1u << 17,  // VDot of float lanes
+  VC_DOT = 1u << 17,   // VDot of float lanes
+  VC_FMIN = 1u << 18,  // FMin, FMax of float lanes
+  // float lanes: IToF from and FToI (signed) to integer lanes of their width
+  VC_CVT = 1u << 19,
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
@@ -557,6 +562,7 @@ struct VecUnit {
   bool realign = false;      // misaligned loads from aligned ones (VLoad aux 3, VAlignCtl, VRealign)
   bool unpack = false;       // realigned whole vectors of narrower elements, unpacked (VUnpack)
   u8 xfer = 0;               // instructions' worth of a word from vector lanes (VAll, VFirst, VLoaded)
+  u8 cvtBits = 0;            // VC_CVT: IToF rounds correctly only integers of these signed bits (0 all)
 };
 
 // costs of a target's instructions that the generic passes weigh (codegen's

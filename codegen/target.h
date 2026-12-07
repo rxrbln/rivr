@@ -97,8 +97,9 @@ inline const RmwForm& rmwRow(const RmwForm* t, u32 n, u16 o) {
 
 // a target's vector instruction mop for IR operation op on the lane types
 // of lanes (bit k: IT_V8 + k), by its operands (ISel::vecForm): d = a op b,
-// d = op a, d = a op a, d = a op #imm, d = zero op a (ISel::vecZero), or
-// d = a op #count with a shift's count, a rotate's to the left or right;
+// d = op a, d = a op a, d = a op #imm, d = zero op a (ISel::vecZero),
+// d = a op #count with a shift's count, a rotate's to the left or right, or
+// d = b op a (a compare a < b as b > a);
 // imm: the instruction's immediate field (lane sizes), the count or'ed in
 enum VecShape : u8 { VS_BIN,
                      VS_UN,
@@ -107,7 +108,8 @@ enum VecShape : u8 { VS_BIN,
                      VS_NEG,
                      VS_SHIFT,
                      VS_ROTL,
-                     VS_ROTR };
+                     VS_ROTR,
+                     VS_REV };
 enum VecLanes : u8 { VL_8 = 1,
                      VL_16 = 2,
                      VL_32 = 4,

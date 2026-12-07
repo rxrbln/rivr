@@ -64,8 +64,8 @@ Basically an ultra-minimal LLVM, built in layers:
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb, Zvfhmin, Zvfh | LP64D, static ELF, shared objects, JIT |
 | `arm64` | AArch64 with NEON, optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
-| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow!, BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |
-| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
+| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! (and its extensions), BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |
+| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow! (and its extensions), SSE, SSE2, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 (its ISA 2.07 part) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 (its ISA 2.07 part) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -1840,6 +1840,23 @@ Working end to end on all targets:
     Units: x86 `pcmpgt` (`pcmpgtq` from AVX2, AVX-512 through `k2`),
     NEON `cmgt` (32-bit ARM `vcgt.s`), SVE `cmpgt` into a predicate, RVV `vmslt.vv` and
     `vmerge`.
+  - Float lanes (so far 3DNow!'s, see the x86 units): compares are masks
+    of the float lanes where the unit says so for that lane type (`VC_CMP`
+    `==`, `VC_LT` `<` and `<=`, `!=` as not `==`, `VC_LOGIC` their bit
+    operations), for branches only (a float compare used as 0 or 1 keeps
+    the loop scalar); predicated bodies and their phis then select float
+    values as integer ones. `FMin` and `FMax` (`VC_FMIN`) are lane
+    operations, and a select `p < q ? p : q` of a mask `p < q` is
+    `FMin(p, q)`, `p < q ? q : p` `FMax(q, p)`: their definitions, so
+    `min()` on targets that branch for it (i386's x87) and `x < 0.0 ? 0.0
+    : x` become them. Conversions (`VC_CVT`): a float loop may access
+    integers of its lanes' width (mixed loops, without masks, counter
+    lanes, structures or realignment), held in integer lanes beside the
+    float ones, with `IToF` of values the unit converts correctly
+    (`VecUnit::cvtBits` signed bits by the interval analysis, or the
+    signed word itself) and `FToI` (signed, words of the lanes' width:
+    out-of-range results are target-specific, so lanes follow the unit).
+    A right shift by `c` of an unknown word has `W - c` signed bits.
   - Bodies with branches are predicated (Allen, Kennedy, Porterfield and
     Warren, "Conversion of control dependence to data dependence", POPL
     1983; block predicates as in Park and Schlansker, "On predicated
@@ -1892,8 +1909,9 @@ Working end to end on all targets:
     reductions): fixed width units accumulate partial sums in lanes from
     `+0.0` (the four interleaved copies in four accumulators), scalable
     units over whole vectors, then add the lanes to the sum once
-    (`VRed` of floats: RVV `vfredusum.vs`, SVE `faddv`) and each partial
-    vector after it. Units whose float lanes only take inner products
+    (`VRed` of floats: RVV `vfredusum.vs`, SVE `faddv`; of fixed width
+    units with `VC_RED` on their float lanes, 3DNow!'s `pfacc`, else
+    through a stack slot) and each partial vector after it. Units whose float lanes only take inner products
     (`VC_DOT`, `VDot(a, b)` the sum of the lanes' products in any order,
     possibly approximate) vectorize sums of adds in loops without stores:
     each vector's `VDot` (of a product term's operands, of other terms with
@@ -2284,9 +2302,8 @@ Working end to end on all targets:
     Search loops take full vectors: lane masks are `vpcmpeq*` into `k2`
     and `vpmovm2*`; `VAll` is `vpmovb2m` and `kortestq` (`vptestmb` for a
     negated mask), `VFirst` `kmovq`, `not` and `bsf`.
-  - x86-64 MMX (`--cpu +mmx`) and 3DNow! (`--cpu +3dnow`):
-    64-bit `mm0` to `mm7`, 3DNow!
-    `pfadd`/`pfsub`/`pfmul` for `f32` pairs.
+  - x86-64 MMX (`--cpu +mmx`) and 3DNow! (`--cpu +3dnow`, `+3dnowext`):
+    64-bit `mm0` to `mm7`, 3DNow! `f32` pairs as on i386 (see there).
   - SPARC VIS 1, the sparc64 baseline (UltraSPARC Architecture 2005; Sun's
     VIS Instruction Set User's Manual): 8 bytes in the doubles `%d0` to
     `%d26` with the scalar floats (all caller saved, as the V9 ABI's),
@@ -3246,8 +3263,41 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     (`femms` with 3DNow!) before x87 code that MMX code may have run
     before (a forward dataflow over the blocks), besides the `emms`
     before calls and returns of vector functions that x86-64 has.
-  - `3dnow` (K6-2): MMX with f32 pairs (`pfadd`, `pfsub`, `pfmul`); an x87
-    scalar reaches the lanes through memory.
+  - `3dnow` (K6-2): MMX with f32 pairs, every 3DNow! instruction an IR
+    operation means (AMD 3DNow! Technology Manual, 21928G): `pfadd`,
+    `pfsub`, `pfmul`; `pfmin`/`pfmax` for `FMin`/`FMax` (`a < b ? a : b`
+    and `a > b ? a : b`, as the IR defines them; two zeros give `+0`);
+    masks by `pfcmpeq`, `pfcmpgt` and `pfcmpge` (`a < b`, `a <= b` with
+    swapped operands) and `pand`/`pandn`/`pxor`; `pi2fd` for `IToF` of
+    values of at most 25 signed bits (it truncates, so larger integers
+    stay scalar), `pf2id` for `FToI` (truncating; i386's words); `pfacc`
+    for the final sum of `f32` partial sums. Constant splats load their
+    bits by `mov` and `movd` (zero by `pxor`), other x87 scalars reach the
+    lanes through memory. Not used: `pfrcp`, `pfrcpit1`/`pfrcpit2`,
+    `pfrsqrt`/`pfrsqit1` (the refined reciprocal is the correctly rounded
+    one for about 99% of the arguments and 1 ulp off otherwise, the
+    reciprocal square root for 87%, and the quotient takes another
+    rounding, 21928 chapter 3: `FDiv` and `FSqrt` are correctly rounded,
+    so 3DNow! has no division or square root); `pfsubr` (a subtraction
+    copies its minuend into the destination as the other two-address
+    operations; the reversed form would save that copy only where the
+    minuend stays live and the subtrahend dies, not selected yet);
+    `pavgusb`, `pmulhrw` (no IR operation means them). Executed
+    instructions under qemu (`tests/bench/qemu-insns.sh i386` with
+    `--cpu k6+3dnow` on the Athlon model, before to after): vector 5456203
+    to 5455738, the other benchmarks the same (their float code is `f64`
+    or scalar); `k6+3dnowext` the same as `k6+3dnow`; x86-64 `+3dnow`
+    vector 492229 to 492121; i386 and x86-64 without extensions and `ppc`
+    unchanged.
+  - `3dnowext` (K6-2+, K6-III+, Athlon; implies `3dnow`): AMD's five
+    extensions (AMD Extensions to the 3DNow! and MMX Instruction Sets,
+    22466D), none used yet: the vectorizer permutes no lanes (`pswapd`),
+    its float sums need no differences of lanes (`pfnacc`, `pfpnacc`), and
+    the IR has no conversions of 16-bit lanes (`pi2fw`, `pf2iw`: in 32-bit
+    lanes `pi2fd` and `pf2id` convert the same values; folding a sign
+    extension into `pi2fw` needs loads widened into 32-bit MMX lanes,
+    which the unit lacks). The Athlon's MMX extensions (`pshufw`,
+    `pmovmskb`, `pminub`, ...) are a separate extension.
   - `sse` (Pentium III): f32 scalars in `xmm` registers (SSE arithmetic,
     `ucomiss`, `cvtsi2ss`/`cvttss2si`, constants from memory, `andps`/
     `xorps` for abs and negation), f64 stays on the x87; f32 vectors of 16
@@ -3272,8 +3322,8 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   table, unit flags, and the encoder's 32-bit mode (no REX, `ps` forms for
   SSE without SSE2).
 - Tests run under `qemu-i386 -cpu 486`; the ext mode (`all`) on Haswell
-  (without TSX), the vector tests also with `mmx` on the Pentium II, `3dnow` on the
-  Athlon, `sse` on the Pentium III and `sse2` on the Core Duo (qemu has no
+  (without TSX), the vector tests also with `mmx` on the Pentium II, `3dnow` and
+  `3dnowext` on the Athlon, `sse` on the Pentium III and `sse2` on the Core Duo (qemu has no
   Pentium 4 model); objects link with `ld.lld` (and
   C code by `clang -march=i486`), the JIT runs in rivr built for i386
   (`make cross`, the host compiler with `-m32`) under qemu as the Core Duo
@@ -4962,7 +5012,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `i486` | i386 | (baseline); no `bt`, `bts`, `btr`, `btc` (3 and 6 clocks against 1 for `or`: the manual's chapter 26) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
   | `i586` | i386 | (baseline: the Pentium has no cmov; MMX by `+mmx`, the Pentium MMX is no model of its own); no `bt` and its forms (`bt` 4 clocks, `bts`, `btr`, `btc` 7-14, none pairable, against 1 for shifts and logic: Agner Fog's tables) | in-order, 2 (U and V pipes) | Agner Fog's instruction tables (Pentium and Pentium MMX) and microarchitecture manual ch. 4 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486, without a source: Agner Fog's tables give its register forms one micro-op, as `or`) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
-  | `k6` | i386 | mmx (the K6, no cmov; the K6-2 and K6-III with `+3dnow`); the Pentium Pro's costs (`i686`'s table, not measured) | out-of-order, 2 (two x86 instructions decoded per clock) | AMD-K6 Processor Code Optimization Application Note (21924C), chapter 3 |
+  | `k6` | i386 | mmx (the K6, no cmov; the K6-2 and K6-III with `+3dnow`, the K6-2+ and K6-III+ with `+3dnowext`); the Pentium Pro's costs (`i686`'s table, not measured) | out-of-order, 2 (two x86 instructions decoded per clock) | AMD-K6 Processor Code Optimization Application Note (21924C), chapter 3 |
   | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: 47414 §2.1, §9.7); prefetch (47414 §6.5) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.1, §2.7, §6.5, §7.1.1, §9.7 |
   | `x86-64-v2` | x86-64 | sse4.1 (with ssse3); the level's CMPXCHG16B, LAHF/SAHF, POPCNT, SSE3 and SSE4.2 have no rivr extension (rivr emits none of them: no popcount operation, no 64-bit compare of vectors before AVX2) | out-of-order, 4 | the levels share one table for the out-of-order cores from Haswell to Zen 4: the upper ends of Agner Fog's instruction tables (Haswell, Skylake-X, Zen 1 to 4) and microarchitecture manual (tables 10.1, 10.2, 11.1, 11.2) |

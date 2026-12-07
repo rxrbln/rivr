@@ -115,6 +115,12 @@ static const char* names[] = {
     "pfadd",
     "pfsub",
     "pfmul",
+    "pfmin",
+    "pfmax",
+    "pfcmpeq",
+    "pfcmpge",
+    "pfcmpgt",
+    "pfacc",
     "psllw",
     "psrlw",
     "psraw",
@@ -135,6 +141,8 @@ static const char* names[] = {
     "vzeroupper",
     "emms",
     "femms",
+    "pi2fd",
+    "pf2id",
     "vprol",
     "pcmpeqb",
     "pcmpeqw",
@@ -607,6 +615,14 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PFADD:
   case PFSUB:
   case PFMUL:
+  case PFMIN:
+  case PFMAX:
+  case PFCMPEQ:
+  case PFCMPGE:
+  case PFCMPGT:
+  case PFACC:
+  case PI2FD:
+  case PF2ID:
     s.cls = OC_VFP;
     break;
   case PMULLW:
@@ -962,8 +978,8 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT;
     vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT;
-    vec.caps[4] |= VC_FMA;
-    vec.caps[5] |= VC_FMA;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA;
+    vec.caps[5] = VC_FLOAT | VC_FMA;
     return true;
   }
   if (name == "avx2") {
@@ -972,12 +988,13 @@ bool X86::enableExt64(std::string_view name) {
     ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
     vec.caps[3] |= VC_LT;
-    vec.caps[4] |= VC_FMA;
-    vec.caps[5] |= VC_FMA;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA;
+    vec.caps[5] = VC_FLOAT | VC_FMA;
     return true;
   }
-  if (name == "mmx" || name == "3dnow") {
-    ext = (ext & EXT_SCALAR) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
+  if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
+    ext = (ext & EXT_SCALAR) | (name == "mmx" ? EXT_MMX : name == "3dnow" ? EXT_3DNOW
+                                                                          : EXT_3DNOW | EXT_3DNOWEXT);
     features &= ~FT_FROUND;
     vec.bytes = 8;
     vec.regs = 8;
@@ -985,8 +1002,9 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[1] = VC_INT | VC_MUL;
     vec.caps[2] = VC_INT;
     vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL;
-    vec.caps[4] = name == "3dnow" ? VC_FADD | VC_FMUL : 0;
+    vec.caps[4] = name == "mmx" ? 0 : (u32)VC_3DNOW;
     vec.caps[5] = 0;
+    vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
     return true;
   }
   return false;
@@ -1905,15 +1923,26 @@ struct X64Emitter : Emitter {
       vx(m, m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, 1, op[k], r0, r1, r2, false);
       break;
     }
-    // 3DNow!: 0F 0F modrm, then the operation
+    // 3DNow!: 0F 0F modrm, then the operation (AMD 21928, table 2)
     case PFADD:
     case PFSUB:
-    case PFMUL: {
-      static const u8 op[] = {0x9E, 0x9A, 0xB4};
+    case PFMUL:
+    case PFMIN:
+    case PFMAX:
+    case PFCMPEQ:
+    case PFCMPGE:
+    case PFCMPGT:
+    case PFACC: {
+      static const u8 op[] = {0x9E, 0x9A, 0xB4, 0x94, 0xA4, 0xB0, 0x90, 0xA0, 0xAE};
       vx(m, 0, 1, 0x0F, r0, 0, r2, false);
       b8(op[m.op - PFADD]);
       break;
     }
+    case PI2FD:
+    case PF2ID:
+      vx(m, 0, 1, 0x0F, r0, 0, r1, false);
+      b8(m.op == PI2FD ? 0x0D : 0x1D);
+      break;
     case PSLLW:
     case PSRLW:
     case PSRAW:

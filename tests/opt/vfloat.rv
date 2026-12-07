@@ -1,0 +1,113 @@
+// float lane operations of the vectorizer: min and max (also as the selects
+// that define them), compares as masks of branches, conversions between f32
+// and i32 lanes, sums combined in the unit; on 3DNow! (AMD 21928) pfmin,
+// pfmax, pfcmpgt, pfcmpge, pfcmpeq, pi2fd, pf2id and pfacc
+// ir-target: i386
+// ir-flags: --cpu k6+3dnow -fassociative-math
+// asm: pfmin
+// asm: pfmax
+// asm: pfcmpgt
+// asm: pfcmpge
+// asm: pfcmpeq
+// asm: pi2fd
+// asm: pf2id
+// asm: pfacc
+// modes: ext
+fn vmin(*f32 c, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = min(a[i], b[i]);
+}
+
+fn vmax(*f32 c, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = max(a[i], b[i]);
+}
+
+fn relu(*f32 c, *f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] < 0.0) 0.0 else a[i];
+}
+
+fn lt(*f32 c, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] < b[i]) a[i] * 2.0 else b[i];
+}
+
+fn le(*f32 c, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] <= b[i]) a[i] else b[i] * 4.0;
+}
+
+fn eq(*f32 c, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] == b[i]) 8.0 else a[i] + b[i];
+}
+
+fn ne(*f32 c, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] != b[i]) a[i] - b[i] else -3.0;
+}
+
+// values of 24 bits: exact in f32
+fn itof(*f32 c, *i32 p, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (p[i] >> 8) as f32 * 0.5;
+}
+
+// truncated toward zero
+fn ftoi(*i32 q, *f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        q[i] = (a[i] * 3.0) as i32;
+}
+
+fn f32 sum(*f32 a, isize n) {
+    f32 s = 0.0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i];
+    s
+}
+
+const isize N = 37;
+
+// the results weighted by their index (exact: quarters of small integers)
+fn show(*u8 name, *f32 c) {
+    f64 s = 0.0;
+    for (isize i = 0; i < N; i += 1)
+        s += (i + 1) as f64 * c[i] as f64;
+    printf("%s %f %f %f\n", name, s, c[3], c[N - 1]);
+}
+
+fn isize main() {
+    [N]f32 a;
+    [N]f32 b;
+    [N]f32 c;
+    [N]i32 p;
+    [N]i32 q;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = (i * 7 % 23 - 11) as f32 * 0.25;
+        b[i] = if (i % 6 == 0) a[i] else (i * 5 % 19 - 9) as f32 * 0.25;
+        p[i] = (i as u32 * 0x9e3779b1) as i32;
+    }
+    // through function values: the kernels' own vector loops
+    [6]fn (*f32, *f32, *f32, isize) k2 = [vmin, vmax, lt, le, eq, ne];
+    [6]*u8 names = ["min", "max", "lt", "le", "eq", "ne"];
+    for (isize k = 0; k < countof(k2); k += 1) {
+        k2[k](&c[0], &a[0], &b[0], N);
+        show(names[k], &c[0]);
+    }
+    fn (*f32, *f32, isize) kr = relu;
+    kr(&c[0], &a[0], N);
+    show("relu", &c[0]);
+    fn (*f32, *i32, isize) ki = itof;
+    ki(&c[0], &p[0], N);
+    show("itof", &c[0]);
+    fn (*i32, *f32, isize) kt = ftoi;
+    kt(&q[0], &a[0], N);
+    i64 w = 0;
+    for (isize i = 0; i < N; i += 1)
+        w += (i + 1) as i64 * q[i] as i64;
+    printf("ftoi %d %d %d\n", w, q[3], q[N - 1]);
+    fn f32(*f32, isize) ks = sum;
+    printf("sum %f %f\n", ks(&b[0], N) as f64, ks(&a[0], 29) as f64);
+    0
+}
