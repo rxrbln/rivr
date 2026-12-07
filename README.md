@@ -6638,6 +6638,12 @@ glibc, one run per build (`BENCH_RUNS=1` for Richards):
 | SHA-256, 4 MiB (MB/s) | 5.2 | 5.8 | 0.89x | |
 | Dhrystone, 5000000 runs (Dhry/s) | 3096230 | 688401 | 4.50x | |
 | Dhrystone DMIPS | 1762.2 | 391.8 | | |
+| CoreMark workloads, best of 2 (iter/s) | 661 | 876 | 0.75x | 887 |
+
+The same CoreMark binary reaches 0.95x of gcc on the Zen 5 host. rivr's
+hot code is 13.4 KB (`calc_func` 6.5 KB with the matrix and state
+benchmarks inlined) against gcc's 9.4 KB, beyond the Pentium Pro's 8 KB
+instruction cache; not yet measured with its counters.
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
