@@ -164,7 +164,17 @@ Working end to end on all targets:
   two registers (i386 adler32: no stack reload in the inner loop; the
   kernel suites 9% less i386 code, 21-23% fewer stack accesses in
   loops); only a temporary without a register makes the scan reserve
-  them. After allocation a reload of a spill slot into a register that
+  them. A spilled value that a loop reads but does not define is loaded
+  once before the loop (at its preheader's jump) into a temporary of its
+  own, for the outermost such loop around its reads where a register
+  holds values of less spill cost there than the reloads saved, the
+  heaviest values first; a loop temporary spilled again splits only at
+  loops within its own (spill code at loop boundaries: Callahan and
+  Koblenz, "Register allocation via hierarchical graph coloring", PLDI
+  1991). CoreMark i386 `--cpu i686` 8187 to 8129 million instructions
+  (the matrix code 3106 to 3046), the test programs under qemu up to 4.7%
+  fewer on i386 (adler32; scimark 4.4%), x86-64 CoreMark 1.2%, none more
+  (`tests/spillloops.rv`). After allocation a reload of a spill slot into a register that
   still holds it goes (per block, until the register or the slot is
   written or a call clobbers; spill slots have no address): on the Atom
   CoreMark +0.9%, SciMark's sparse multiply +10%. A reload of a slot
@@ -6691,6 +6701,7 @@ recognition), the list `core_bench_list`, `core_list_mergesort`,
 | `test` of a condition's `and`, known widths | 8294 | 3106 | 1719 | 1013 | 2414 |
 | narrowed loads | 8237 | 3106 | 1719 | 1013 | 2357 |
 | i386 absolute jump tables | 8187 | 3106 | 1669 | 1013 | 2357 |
+| reloads before loops | 8129 | 3046 | 1669 | 1013 | 2359 |
 
 An AMD K5 model 0 (SSA/5, 100 MHz, no `cmov`, 51 MB RAM) in the same
 machine: rivr `--cpu i586` against gcc `-march=i586` (neither has a K5
