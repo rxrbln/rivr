@@ -1512,7 +1512,9 @@ Working end to end on all targets:
   LLVM's `ReduceLoadWidth`), so the mask or extension goes: CoreMark's
   list search on `data16 & 0xff` is `movzbl` instead of `movzwl` and `and
   $0xff` (i386 57 million instructions less); loads an operation takes as
-  its memory operand (x86 `add m32`) keep their width. Then loops are
+  its memory operand (x86 `add m32`) or stores back to their address (one
+  read-modify-write instruction, `andl $0xfffb, m32` for Richards' `state
+  &= NOTHOLDBIT`, 4 million instructions) keep their width. Then loops are
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Early exit vectorization (`-O2`, `comp/vectorize.cc`, units with lane

@@ -2952,6 +2952,15 @@ struct Opt {
   // form on every target; extensions it already does are removed first. One
   // whose users read fewer bytes reads only those (the low end of the word:
   // at its start little endian, its end big endian; LLVM's ReduceLoadWidth)
+  // an operation of the load stored back to its address of its width: one
+  // read-modify-write instruction where the target has those
+  static bool storedBack(Inst* i) {
+    for (Inst* u : i->users)
+      for (Inst* s : u->users)
+        if (!u->dead && !s->dead && s->op == Op::Store && s->args[1] == u && s->args[0] == i->args[0] && s->size == i->size)
+          return true;
+    return false;
+  }
   void narrowLoads() {
     for (Block* b : f->blocks)
       for (u32 k = 0; k < b->insts.n; k++) {
@@ -2961,7 +2970,7 @@ struct Opt {
         u32 n = 1;
         while (n * 8 < i->lowBits)
           n *= 2;
-        if (!i->vol && n < i->size) {
+        if (!i->vol && n < i->size && !storedBack(i)) {
           if (M.bigEndian) {
             Inst* a = make(Op::Add, i->args[0], constBefore(i, i->size - n, IT_W), b, i->loc);
             k += 1;
