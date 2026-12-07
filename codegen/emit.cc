@@ -390,7 +390,9 @@ void Emitter::run() {
     if (m.cfi & CFI_REMEMBER)
       of.cfi.push(CfiEvent{before, CFI_REMEMBER, 0, 0});
     u32 nrel = o.relocs.n;
-    if (m.op == OP_TABLE)
+    if (m.op == OP_TABLE && m.imm)
+      tableAbs(boff[m.sym]);
+    else if (m.op == OP_TABLE)
       b32((u32)(boff[m.sym] - boff[m.aux]));
     else
       encode(m, state[k], off[k]);
@@ -442,7 +444,10 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
         continue;
       }
       if (m.op == OP_TABLE) {
-        fprintf(out, "\t.long\t.Lb%u - .Lb%u\n", m.sym, m.aux);
+        if (m.imm)
+          fprintf(out, "\t.long\t.Lb%u\n", m.sym);
+        else
+          fprintf(out, "\t.long\t.Lb%u - .Lb%u\n", m.sym, m.aux);
         continue;
       }
       fprintf(out, "\t%s", T.opName(m.op));

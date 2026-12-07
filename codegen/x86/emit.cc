@@ -171,6 +171,7 @@ static const char* names[] = {
     "kmovq.g",
     "leab",
     "jmpr",
+    "jmpt",
     "add.m",
     "sub.m",
     "and.m",
@@ -1169,10 +1170,16 @@ struct X64Emitter : Emitter {
   u32 loopLine() override { return 64; }
   // the SDM's recommended multi-byte nops
   void nops(u32 bytes) override {
-    // the i486 has no long nops
+    // 0F 1F needs the P6 family (SDM, NOP): on i386 lea of %esi with a zero
+    // displacement (2: mov %esi,%esi), one instruction of up to 7 bytes
     if (m32) {
-      while (bytes--)
-        b8(0x90);
+      static const u8 lea[NOP32_MAX][NOP32_MAX] = {{0x90}, {0x89, 0xF6}, {0x8D, 0x76, 0x00}, {0x8D, 0x74, 0x26, 0x00}, {0x90, 0x8D, 0x74, 0x26, 0x00}, {0x8D, 0xB6, 0x00, 0x00, 0x00, 0x00}, {0x8D, 0xB4, 0x26, 0x00, 0x00, 0x00, 0x00}};
+      while (bytes) {
+        u32 n = bytes < NOP32_MAX ? bytes : NOP32_MAX;
+        for (u32 k = 0; k < n; k++)
+          b8(lea[n - 1][k]);
+        bytes -= n;
+      }
       return;
     }
     static const u8 seq[NOP_MAX][NOP_MAX] = {
@@ -1185,6 +1192,10 @@ struct X64Emitter : Emitter {
     }
   }
   u8 padByte() override { return 0xCC; }
+  void tableAbs(u32 off) override {
+    reloc(REL_ABS32, RS_FUNC, f.index, off);
+    b32(0);
+  }
 
   // byte operands of regs 4-7 need a REX prefix to mean spl/bpl/sil/dil
   void rex(bool w, u32 reg, u32 base, bool byteRegs = false, u32 index = 0) {
@@ -1786,6 +1797,13 @@ struct X64Emitter : Emitter {
       b8(0xFF);
       modrr(4, r0);
       break;
+    case JMPT:
+      b8(0xFF);
+      b8(0x24);
+      b8(0x80 | (r0 & 7) << 3 | 5);
+      reloc(REL_ABS32, RS_FUNC, f.index, boff[m.sym]);
+      b32(0);
+      break;
     case JCC: {
       i64 d = dest(m) - here;
       if (st == 0) {
@@ -2234,7 +2252,7 @@ const char* X86::regName(u32 r, char* buf) {
 }
 
 u8 X86::symKind(u16 op) {
-  if (op == P_J || op == JCC || op == LEAB)
+  if (op == P_J || op == JCC || op == LEAB || op == JMPT)
     return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;

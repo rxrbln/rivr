@@ -493,8 +493,10 @@ struct ISel {
     u32 W = M.wordBits;
     u64 all = lowOnes(W);
     Inst* c = realUsers(i) == 1 ? realUser(i) : nullptr;
-    bool cond = i->op == Op::And && c && (c->op == Op::Eq || c->op == Op::Ne) && (isK0(c->args[0]) || isK0(c->args[1]));
-    bool c32 = cond && c->imm == 32;
+    bool eq = c && (c->op == Op::Eq || c->op == Op::Ne) && (isK0(c->args[0]) || isK0(c->args[1]));
+    // tested by its compare with 0, or a condition the target tests (F_AND)
+    bool cond = i->op == Op::And && c && (eq || folded[i->id] == F_AND);
+    bool c32 = eq && c->imm == 32;
     for (u32 j = 0; j < 2; j++) {
       Inst *x = i->args[j], *b = i->args[1 - j];
       r = Bit();

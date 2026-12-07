@@ -1082,7 +1082,9 @@ Working end to end on all targets:
   `<=`, `== 0` and `!= 0` through the constant plus one) as `cmp` and
   `adc $0`, `sbb $0`, `sbb $-1`, `sbb r, r` (LLVM's X86 `SETCC_CARRY`; F12),
   the mask anded with k where the low bits a store reads are not all set;
-  `(x & y) == 0` as `test`, `test $imm`; a constant compared first swapped
+  `(x & y) == 0` as `test`, `test $imm`, and as such an `x & y` that only a
+  select or branch takes as its condition (`!= 0`: CoreMark's CRC, `and
+  $1`, `test`, `cmov` to `test $1`, `cmov`); a constant compared first swapped
   (`test` for 0), a `cmov` keeping a condition of one flag (two run at
   half throughput on Zen 5); i386: the legalized 64-bit compare `hi < ||
   (hi == && lo <)` as `cmp` of the low and `sbb` of the high words, then
@@ -1171,7 +1173,14 @@ Working end to end on all targets:
   cycle are);
   known bits (an upper bound on a value's significant bits, depth-limited
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
-  extensions of values that fit, `x == 1` of a 0 or 1 disappear), and dead
+  extensions of values that fit, `x == 1` of a 0 or 1 disappear; where a
+  query reaches the depth limit, the simplification takes the widths of
+  the whole function, computed once per run as an optimistic fixpoint over
+  reverse postorder, phis widened to the full word where they grow after
+  their first evaluation (Cousot and Cousot, POPL 1977): CoreMark's bitwise
+  CRC keeps no `& 0x7fff` in its 16 steps, which the depth of 6 kept from
+  the third on; the table also spares the queries' recursion: the compiler
+  runs 7% fewer instructions for `tests/regex.rv`, 5% for CoreMark), and dead
   code removal (unused values, then mark and sweep from the effects, which
   also removes cycles of phis no effect reads, like an induction variable
   a counted loop no longer tests). Jump threading: a block of phis and
@@ -1204,7 +1213,8 @@ Working end to end on all targets:
   A table's index `x - lo` is computed once for its range check and the
   table, and is `x` itself for tables from 0.
   A jump table holds 32-bit offsets of the targets from the table, after
-  the function's code (no relocations, also in objects and the JIT); the
+  the function's code (no relocations, also in objects and the JIT; i386
+  without a PC base absolute addresses, see the i386 backend); the
   backends load the table address PC-relative (`lea`, `adr`,
   `auipc`/`addi`, `bcl`/`mflr`), the entry, and jump through a register.
   On 32-bit targets a 64-bit value switches on its high word, then on its
@@ -1496,7 +1506,13 @@ Working end to end on all targets:
   `movslq`, `lhz` instead of `lha`). An extension of a load that already
   extends from no more bits is the load itself (an argument extended by
   the callee, after inlining, or a forwarded store); such loads keep their
-  extension until it is gone. Then loops are
+  extension until it is gone. A load whose users read fewer of its bytes,
+  among them a mask or zero extension that keeps all of those, reads only
+  them (the low end: at the start little endian, the end big endian; as
+  LLVM's `ReduceLoadWidth`), so the mask or extension goes: CoreMark's
+  list search on `data16 & 0xff` is `movzbl` instead of `movzwl` and `and
+  $0xff` (i386 57 million instructions less); loads an operation takes as
+  its memory operand (x86 `add m32`) keep their width. Then loops are
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Early exit vectorization (`-O2`, `comp/vectorize.cc`, units with lane
@@ -2974,14 +2990,22 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   encoder. The 32-bit mode drops REX prefixes (operations are 32 bits
   wide, `cqo` becomes `cdq`), addresses data and functions absolutely
   (`mov r, imm32`, `[disp32]`; `R_386_32`, calls `R_386_PC32`) instead of
-  RIP relative, and loads a jump table's address the same way. A global
+  RIP relative. A jump table without a PC base (not `--pic`) holds
+  absolute addresses (`R_386_32` of the function plus the target's
+  offset) and is one `jmp *table(, i, 4)` instead of `mov $table`, the
+  load of the offset, `add` and `jmp *reg` with two registers:
+  CoreMark's `core_state_transition` saves two callee-saved registers
+  less (50 million instructions less). A global
   indexed by a register is `[disp32 + index * scale]` (`K(,%esi,4)`)
   instead of the address in a register, which i386 has few of (not on
   x87 operations or accesses without another operand, whose index would
   have to be operand 0). With
   `--pic` (implied by `-shared`) they are relative to a PC base register
   that a call of `__x86.get_pc_thunk.REG` sets (see Shared objects). Alignment
-  padding is single-byte `nop`s (the long `nopl` came with the P6).
+  padding is `lea 0(%esi), %esi` in its 3, 4, 6 and 7-byte forms (2: `mov
+  %esi, %esi`), one instruction per 7 bytes: the long `nopl` came with the
+  P6 (SDM, NOP), and single-byte `nop`s were 5.5% of CoreMark's executed
+  instructions (485 of 8849 million), run where code falls into a loop.
 - The baseline is the i486: `bswap` for byte swaps, `xadd`/`cmpxchg`
   available; no `cmov`, so selects take the generic expansion.
   `--cpu +cmov` (P6) enables word selects by `cmov`.
@@ -6643,7 +6667,30 @@ glibc, one run per build (`BENCH_RUNS=1` for Richards):
 The same CoreMark binary reaches 0.95x of gcc on the Zen 5 host. rivr's
 hot code is 13.4 KB (`calc_func` 6.5 KB with the matrix and state
 benchmarks inlined) against gcc's 9.4 KB, beyond the Pentium Pro's 8 KB
-instruction cache; not yet measured with its counters.
+instruction cache. Its counters (one run each) put the loss into the
+instructions, not the fetch: 7.00 G cycles and 8.85 G instructions
+against gcc's 5.29 G and 6.83 G (IPC 1.26 and 1.29), 53 M against 14 M
+instruction fetch stall cycles, 64 M against 77 M mispredicted branches.
+
+Executed instructions of that CoreMark build (`tests/bench/coremark.c`
+with `BENCH_RUNS=1`, `--cpu i686` against gcc 16.1 `-O2
+-march=pentiumpro`, the same on the host as on the Pentium Pro; gcc's
+code also linked into rivr's slot for its profile), in millions, by
+area: rivr's `calc_func` holds the matrix and state benchmarks inlined
+(gcc's `matrix_*`, `core_bench_state`, `calc_func`), the CRC is gcc's
+`crc16`, `crcu16` and `crcu32` (gcc's `-foptimize-crc`, on at `-O2`,
+replaces CoreMark's bitwise loop by a table; rivr has no such
+recognition), the list `core_bench_list`, `core_list_mergesort`,
+`cmp_idx` and `cmp_complex`:
+
+| step | total | matrix + state | `core_state_transition` | CRC | list |
+|---|---:|---:|---:|---:|---:|
+| gcc `-O2` | 6832 | 2334 | 1519 | 821 | 2122 |
+| rivr before | 8849 | 3499 | 1719 | 1160 | 2428 |
+| `lea` padding | 8458 | 3114 | 1719 | 1160 | 2423 |
+| `test` of a condition's `and`, known widths | 8294 | 3106 | 1719 | 1013 | 2414 |
+| narrowed loads | 8237 | 3106 | 1719 | 1013 | 2357 |
+| i386 absolute jump tables | 8187 | 3106 | 1669 | 1013 | 2357 |
 
 An AMD K5 model 0 (SSA/5, 100 MHz, no `cmov`, 51 MB RAM) in the same
 machine: rivr `--cpu i586` against gcc `-march=i586` (neither has a K5

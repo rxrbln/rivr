@@ -32,6 +32,7 @@ enum Reg : u32 {
 };
 const u32 NFP = 7, X87_DEPTH = 8;  // virtual x87 registers, slots of the x87 stack
 const u32 NOP_MAX = 9;             // bytes of the longest nop the SDM recommends
+const u32 NOP32_MAX = 7;           // i386: of the longest lea nop
 inline bool isX87(u32 r) { return r >= FP0 && r < FP0 + NFP; }
 
 // vector operations: aux bits X_W (REX.W, EVEX.W), X_VEX (VEX.256, three
@@ -238,6 +239,7 @@ enum Op : u16 {
   KMOVQG,    // general d = k2
   LEAB,
   JMPR,  // d = address of block sym (RIP relative) / jmp to s
+  JMPT,  // i386: jmp to entry s of the table of absolute addresses at block sym
   // memory operands (ISel::memSource), the base and index after the
   // registers as in the loads; aux = 1 for 32 bits, the precision
   ADDM,

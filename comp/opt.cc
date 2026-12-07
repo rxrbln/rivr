@@ -161,13 +161,11 @@ struct Opt {
 
   // --- known bits ---
   // an upper bound on the significant low bits of word x as an unsigned
-  // value, W if unknown (depth limited like LLVM's computeKnownBits)
-  u32 width(Inst* x, u32 depth = 6) {
+  // value from its operands' (arg(k)), W if unknown
+  template <class Arg>
+  u32 widthOf(Inst* x, Arg arg) {
     u32 W = M.wordBits;
-    if (x->ty != IT_W)
-      return W;
     auto bitsOf = [](u64 v) { u32 n = 0; while (v) { v >>= 1; n++; } return n; };
-    auto arg = [&](u32 k) { return depth ? width(x->args[k], depth - 1) : W; };
     auto cap = [&](u32 n) { return n < W ? n : W; };
     switch (x->op) {
     case Op::Const: return x->imm >= 0 ? bitsOf((u64)x->imm) : W;
@@ -210,9 +208,9 @@ struct Opt {
     case Op::Arg: return !x->sign && x->size && x->size * 8u < W ? x->size * 8u : W;
     case Op::Phi: {
       u32 n = 0;
-      for (Inst* a : x->args)
-        if (a != x) {
-          u32 w = depth ? width(a, depth - 1) : W;
+      for (u32 k = 0; k < x->args.n; k++)
+        if (x->args[k] != x) {
+          u32 w = arg(k);
           if (w > n)
             n = w;
         }
@@ -220,6 +218,62 @@ struct Opt {
     }
     default: return isCmp(x->op) || isFCmp(x->op) ? 1 : W;
     }
+  }
+  // known widths of the words of f for simplify(), wtab by id: an
+  // optimistic fixpoint over reverse postorder, phis widened to W where
+  // they grow after their first evaluation (Cousot and Cousot, POPL 1977)
+  Vec<u8> wtab;
+  u8 wState = 0;  // 1: wanted for this round of simplify(), 2: computed
+  void knownWidths() {
+    Vec<Block*> order;
+    reversePostorder(f, order);
+    wtab.resize(f->nextId);
+    wtab.fill(0);
+    Vec<u8> seen;
+    seen.resize(f->nextId);
+    seen.fill(0);
+    u32 W = M.wordBits;
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (Block* b : order)
+        for (Inst* x : b->insts) {
+          if (x->dead || x->ty != IT_W)
+            continue;
+          u32 w = widthOf(x, [&](u32 k) { Inst* a = x->args[k]; return a->ty != IT_W ? W : a->id < wtab.n ? (u32)wtab[a->id] : W; });
+          if (x->op == Op::Phi && seen[x->id] && w > wtab[x->id])
+            w = W;
+          seen[x->id] = 1;
+          if (w != wtab[x->id]) {
+            wtab[x->id] = (u8)w;
+            grew = true;
+          }
+        }
+    }
+    wState = 2;
+  }
+  // the width of x depth limited like LLVM's computeKnownBits; in simplify()
+  // from the table where that limit is reached
+  bool wDeep = false;
+  u32 width(Inst* x) {
+    if (wState == 2 && x->id < wtab.n)
+      return x->ty != IT_W ? M.wordBits : wtab[x->id];
+    wDeep = false;
+    u32 w = widthTo(x, 6);
+    if (!wDeep || wState != 1)
+      return w;
+    knownWidths();
+    return width(x);
+  }
+  u32 widthTo(Inst* x, u32 depth) {
+    if (x->ty != IT_W)
+      return M.wordBits;
+    if (wState == 2 && x->id < wtab.n)
+      return wtab[x->id];
+    if (!depth) {
+      wDeep = true;
+      return M.wordBits;
+    }
+    return widthOf(x, [&](u32 k) { return widthTo(x->args[k], depth - 1); });
   }
   static u64 lowMask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
   // operations the known bits make redundant: masks keeping every possible
@@ -401,7 +455,9 @@ struct Opt {
     return false;
   }
 
+  // the known widths stay true while the rules keep every value
   void simplify() {
+    wState = 1;
     for (bool again = true; again;) {
       again = false;
       for (Block* b : f->blocks)
@@ -411,6 +467,7 @@ struct Opt {
             again = true;
         }
     }
+    wState = 0;
   }
 
   // --- reassociation by rank (Briggs and Cooper, "Effective partial
@@ -2892,11 +2949,30 @@ struct Opt {
     return w <= (u32)e->imm && (a->sign == (e->op == Op::SExt) || (!a->sign && w < (u32)e->imm));
   }
   // a load whose users read no more than its bytes zero extends, the plain
-  // form on every target; extensions it already does are removed first
+  // form on every target; extensions it already does are removed first. One
+  // whose users read fewer bytes reads only those (the low end of the word:
+  // at its start little endian, its end big endian; LLVM's ReduceLoadWidth)
   void narrowLoads() {
     for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::Load && i->sign && i->ty == IT_W && i->lowBits && i->lowBits <= i->size * 8u) {
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* i = b->insts[k];
+        if (i->dead || i->op != Op::Load || i->ty != IT_W || !i->lowBits)
+          continue;
+        u32 n = 1;
+        while (n * 8 < i->lowBits)
+          n *= 2;
+        if (!i->vol && n < i->size) {
+          if (M.bigEndian) {
+            Inst* a = make(Op::Add, i->args[0], constBefore(i, i->size - n, IT_W), b, i->loc);
+            k += 1;
+            insertAt(b, k++, a);
+            setArg(i, 0, a);
+          }
+          i->size = (u8)n;
+          i->sign = false;
+          changed = true;
+        }
+        if (i->sign && i->lowBits <= i->size * 8u) {
           bool ext = false;
           for (Inst* u : i->users)
             ext |= !u->dead && loadExtends(u);
@@ -2904,6 +2980,7 @@ struct Opt {
             i->sign = false;
           changed = true;
         }
+      }
   }
 
   // --- loop rotation ---
