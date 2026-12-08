@@ -1223,6 +1223,29 @@ whole live range, which spills others in register-bound functions
 (SciMark's `random_next`, its Monte Carlo score 57 against 71 old on
 Bulldozer, 214 against 219 on Zen 5).
 
+On an Intel Atom Z550 (Sony VAIO P, 2.00 GHz nominal, 1 core / 2 threads,
+`PIN=0`, unpinned clock — note the Z550 can thermally throttle at 2.00 GHz;
+pinning cpufreq to 1.33 GHz avoids thermal downclocking), master `879ac1c`:
+rivr `-O2` scalar (`i486`/x87) against gcc 15.2.0 `-O2` (default
+`-march=i486 -mtune=i686 -mfpmath=387`), and rivr `-O2 --cpu
++cmov+sse2+sse3` against gcc `-O3 -march=native` (`nn16` skipped: gcc
+`-march=i486` rejects `_Float16` without `-msse2`):
+
+| Intel Atom Z550 (`i386`) | rivr `-O2` scalar | gcc `-O2` (`i486`) | rivr `+cmov+sse2+sse3` | gcc `-O3 -march=native` |
+|---|---:|---:|---:|---:|
+| SHA-256 (MB/s) | 36.0 (0.99x) | 36.2 | — | — |
+| Dhrystone (DMIPS) | 17479 (7.13x) | 2451 | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 318 / 349 / 293 | 383 / 242 / 309 | 1785 / 2852 / 538 | 480 / 1862 / 537 |
+| UTF-8 latin1 / valid-a / valid-m | 406 / 275 / 106 | 297 / 383 / 107 | 415 / 1784 / 99 | 414 / 388 / 125 |
+| Adler-32 bytes / sums (MB/s) | 501 / 135 | 473 / 216 | 501 / 471 | 611 / 405 (zlib 446) |
+| image rgba-y / planar-y / ycbcr / blend (Mpx/s) | 77 / 65 / 30 / 64 | 74 / 63 / 40 / 69 | 122 / 365 / 30 / 366 | 350 / 358 / 57 / 364 |
+| image adds / thresh / blur / sobel (Mpx/s) | 238 / 323 / 60 / 31 | 173 / 269 / 75 / 37 | 502 / 735 / 299 / 34 | 511 / 735 / 209 / 183 |
+| LINPACK 100 / 100-u / 500 / 500-u (MFLOPS) | 256 / 244 / 195 / 194 | 242 / 254 / 189 / 195 | 208 / 197 / 178 / 177 | 245 / 258 / 189 / 193 |
+| SciMark FFT / SOR / MC / sparse / LU | 121 / 312 / 61 / 239 / 261 | 145 / 297 / 54 / 277 / 245 | 144 / 369 / 92 / 242 / 215 | 151 / 351 / 70 / 284 / 247 |
+| SciMark composite (MFLOPS) | 199 (0.98x) | 204 | 212 (0.96x) | 221 |
+| CoreMark workloads (iter/s) | 4408 (0.83x) | 5284 | 4607 (0.83x) | 5521 |
+| Richards (ms, lower is better) | 250.8 (0.97x) | 243.6 | 250.8 (1.01x) | 253.8 |
+
 ### Intel Core Ultra 5 125U
 
 `make bench` (`tests/bench/remote.sh`, `EXTS=avx2`) on a ThinkPad with an
