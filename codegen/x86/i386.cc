@@ -147,8 +147,9 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // bytes; its integer operations work on mm registers only) and SSE2
 // (Pentium 4: f64 scalars too, all lane types of 16 bytes as x86-64's
 // baseline); SSE3 (Prescott) is SSE2 with fisttp, the x87's truncating
-// store to integers. No 64-bit integer lanes: rivr's words are 32 bits
-// here. "all" is SSE3 with cmov (and BMI1, BMI2, LZCNT: X86::enableExt).
+// store to integers; SSSE3 adds pshufb and pabs, SSE4.1 pmulld, pmin/pmax,
+// ptest and roundsd/roundss. No 64-bit integer lanes: rivr's words are 32 bits
+// here. "all" is SSE4.1 with cmov (and BMI1, BMI2, LZCNT: X86::enableExt).
 bool X86::enableExt32(std::string_view name) {
   bool all = name == "all";
   if (name == "cmov" || all) {
@@ -162,11 +163,31 @@ bool X86::enableExt32(std::string_view name) {
     if (!all)
       return (ext & EXT_SSE2) || enableExt32("sse2");
   }
+  if (name == "ssse3" || name == "sse4.1") {
+    if (!(ext & EXT_SSE2))
+      enableExt32("sse2");
+    ext |= EXT_SSE3 | EXT_SSSE3 | (name == "sse4.1" ? (u32)EXT_SSE41 : 0u);
+    vec.perm = 16;
+    vec.permPart = true;
+    vec.permMem = true;
+    for (u32 k = 0; k < 3; k++)
+      vec.caps[k] |= VC_ABS;
+    if (ext & EXT_SSE41) {
+      features |= FT_FROUND;
+      vec.caps[0] |= VC_SMIN;
+      vec.caps[1] |= VC_UMIN;
+      vec.caps[2] |= VC_SMIN | VC_UMIN;
+    }
+    return true;
+  }
   for (u32& c : vec.caps)
     c = 0;
   vec.partial = false;
+  vec.perm = 0;
+  vec.permPart = vec.permMem = false;
+  features &= ~(u32)FT_FROUND;
   if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT)) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
     if (name == "3dnowext")
       ext |= EXT_3DNOWEXT;
     vec.bytes = 8;
@@ -178,12 +199,12 @@ bool X86::enableExt32(std::string_view name) {
     vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
   } else if (name == "sse") {
     features &= ~(u32)FT_MADD;
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT)) | EXT_SSE;
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE;
     vec.bytes = 16;
     vec.regs = 8;
     vec.caps[4] = VC_FLOAT;
   } else if (name == "sse2" || all) {
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT)) | EXT_SSE | EXT_SSE2;
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE | EXT_SSE2;
     features = (features | FT_FMOVE) & ~(u32)FT_MADD;
     vec.bytes = 16;
     vec.regs = 8;
@@ -193,6 +214,18 @@ bool X86::enableExt32(std::string_view name) {
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
     // splats beyond the 8 registers made at each use, as on x86-64
     vec.splatLocal = true;
+    if (all) {
+      ext |= EXT_SSE3 | EXT_SSSE3 | EXT_SSE41;
+      vec.perm = 16;
+      vec.permPart = true;
+      vec.permMem = true;
+      for (u32 k = 0; k < 3; k++)
+        vec.caps[k] |= VC_ABS;
+      features |= FT_FROUND;
+      vec.caps[0] |= VC_SMIN;
+      vec.caps[1] |= VC_UMIN;
+      vec.caps[2] |= VC_SMIN | VC_UMIN;
+    }
   } else {
     return false;
   }

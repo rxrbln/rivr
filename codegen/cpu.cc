@@ -902,7 +902,7 @@ static const CpuModel models[] = {
     {"i586", "i386", "", false, 2, 1, false, p5, 0, 0, 0, false, false, 0, 0, 0, 0, 0, true, 0, false, 0, 0, 0, 0, true},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
     {"k6", "i386", "mmx", true, 2, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
-    {"atom", "i386", "cmov,sse2,sse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
+    {"atom", "i386", "cmov,sse2,sse3,ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
     {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
     {"bulldozer", "i386", "cmov,sse2,sse3,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"bulldozer", "x86-64", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},

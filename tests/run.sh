@@ -239,7 +239,7 @@ vector_variants() {
 	ppc64) echo "altivec/power7" ;;
 	# the CPUs that brought the units: Pentium II (MMX, cmov), Athlon (3DNow!
 	# and its extensions), Pentium III (SSE), Core Duo (SSE2; qemu has no Pentium 4)
-	i386) echo "mmx/pentium2 3dnow/athlon 3dnowext/athlon sse/pentium3 sse2/coreduo" ;;
+	i386) echo "mmx/pentium2 3dnow/athlon 3dnowext/athlon sse/pentium3 sse2/coreduo ssse3/Conroe sse4.1/Penryn" ;;
 	# NEON alone on the baseline's Cortex-A8
 	arm) echo "neon/cortex-a8" ;;
 	# 32-bit SPARC as V8+ (qemu-sparc32plus, a third field: the runner)

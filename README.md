@@ -3670,6 +3670,12 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     control word switch around `fistp`. In the `atom` and `bulldozer`
     models (Agner Fog's tables list the Atom's `fisttp`; Family 15h has
     SSE3, CPUID Fn0000_0001_ECX bit 0).
+  - `ssse3` (Conroe; implies `sse3`): `pshufb` byte permutes and splats
+    (enabling stride-3 interleaved kernels such as `rgb_ycbcr`) and
+    `pabsb`/`pabsw`/`pabsd`. In the `atom` model.
+  - `sse4.1` (Penryn; implies `ssse3`): `pmulld`, `pmin`/`pmax` across
+    8/16/32-bit lanes, `pmovzx`/`pmovsx` widening loads, `ptest`, and
+    `roundss`/`roundsd`. In `all`.
   - `cmov` (P6): word selects by `cmov`, float compares by `fucomi`.
   - `bmi`, `bmi2`, `lzcnt`: the scalar forms of x86-64 (see the optional
     ISA extensions), in 32-bit operand size; in `all` (over the tests and
@@ -5411,7 +5417,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `i586` | i386 | (baseline: the Pentium has no cmov; MMX by `+mmx`, the Pentium MMX is no model of its own); no `bt` and its forms (`bt` 4 clocks, `bts`, `btr`, `btc` 7-14, none pairable, against 1 for shifts and logic: Agner Fog's tables); `inc` and `dec` for adding 1 and -1 (pairable in either pipe as `add`, one byte) | in-order, 2 (U and V pipes) | Agner Fog's instruction tables (Pentium and Pentium MMX) and microarchitecture manual ch. 4 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486, without a source: Agner Fog's tables give its register forms one micro-op, as `or`) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
   | `k6` | i386 | mmx (the K6, no cmov; the K6-2 and K6-III with `+3dnow`, the K6-2+ and K6-III+ with `+3dnowext`); the Pentium Pro's costs (`i686`'s table, not measured) | out-of-order, 2 (two x86 instructions decoded per clock) | AMD-K6 Processor Code Optimization Application Note (21924C), chapter 3 |
-  | `atom` | i386, x86-64 | i386: cmov, sse2, sse3; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured); `lea` as `add` only where an ALU operation or a load feeds it (`leaAgu`, see Address modes) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
+  | `atom` | i386, x86-64 | i386: cmov, sse2, sse3, ssse3; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured); `lea` as `add` only where an ALU operation or a load feeds it (`leaAgu`, see Address modes) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2, sse3, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: 47414 §2.1, §9.7); prefetch (47414 §6.5) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.1, §2.7, §6.5, §7.1.1, §9.7 |
   | `x86-64-v2` | x86-64 | sse4.1 (with ssse3); the level's CMPXCHG16B, LAHF/SAHF, POPCNT, SSE3 and SSE4.2 have no rivr extension (rivr emits none of them: no popcount operation, no 64-bit compare of vectors before AVX2) | out-of-order, 4 | the levels share one table for the out-of-order cores from Haswell to Zen 4: the upper ends of Agner Fog's instruction tables (Haswell, Skylake-X, Zen 1 to 4) and microarchitecture manual (tables 10.1, 10.2, 11.1, 11.2) |
   | `x86-64-v3` | x86-64 | avx2 (with avx, FMA), f16c, bmi, bmi2, lzcnt; MOVBE has no rivr extension (OSXSAVE is the operating system's) | out-of-order, 4 | the shared generic table |

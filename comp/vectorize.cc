@@ -2010,18 +2010,23 @@ struct Vectorizer : VecBase {
     // groups load their fields at the first member (packed structures live
     // to the last), store them at the last
     u32 nb = seq.n;
-    Vec<u32> last, at, born, dies;
+    Vec<u32> last, at, born, dies, liveAt;
     last.resize(f->nextId);
     last.fill(~0u);
     at.resize(f->nextId);
     for (u32 j = 0; j < nb; j++)
       at[seq[j]->id] = j;
     born.resize(nb + 1);
-    dies.resize(nb + 1);
+    dies.resize(nb + 2);
+    liveAt.resize(nb);
+    auto span = [&](u32 a, u32 b, u32 n = 1) {
+      born[a] += n;
+      dies[b <= a ? a + 1 : b] += n;
+    };
     Vec<u32> inv;  // uses of invariant operands
     Vec<Inst*> invs;
     inv.resize(f->nextId);
-    u32 splatsNeeded = 0, peak = 0, live = 0, maxInv = 0;
+    u32 splatsNeeded = 0, peak = 0, live = 0;
     bool zero = false;  // conditions of values: their compare with 0
     affine();
     // chain nodes of reductions are lane values (what their paths add)
@@ -2043,22 +2048,17 @@ struct Vectorizer : VecBase {
       u32 first = x->op == Op::Store ? 1 : 0, end = count ? 1 : x->args.n, p = j;
       if (x->op == Op::Store && grp[memIdx(x)] != ~0u)
         p = at[groups[grp[memIdx(x)]].last->id];
-      u32 ninv = 0;
       for (u32 a = first; a < end; a++) {
         Inst* y = x->args[a];
         if ((mulShift(x) >= 0 && y->op == Op::Const) || role[y->id] == 4)
           continue;
         if (lv(y))
           last[y->id] = last[y->id] == ~0u || p > last[y->id] ? p : last[y->id];
-        else {
-          ninv++;
-          if (!inv[y->id]++) {
-            invs.push(y);
-            splatsNeeded++;
-          }
+        else if (!inv[y->id]++) {
+          invs.push(y);
+          splatsNeeded++;
         }
       }
-      maxInv = ninv > maxInv ? ninv : maxInv;
     }
     splatsNeeded += zero;
     // fixed width: the induction variables and their steps throughout;
@@ -2108,20 +2108,16 @@ struct Vectorizer : VecBase {
       if (!lv(x) || role[x->id] == 2 || aff[x->id] || alias[x->id] || (dotOnly() && (x->op == Op::FMul || role[x->id] == 5)))
         continue;
       u32 g = x->op == Op::Load ? grp[memIdx(x)] : ~0u;
-      born[g != ~0u && groups[g].seg ? at[groups[g].first->id] : j]++;
-      dies[last[x->id] == ~0u ? nb : last[x->id]]++;
+      span(g != ~0u && groups[g].seg ? at[groups[g].first->id] : j, last[x->id] == ~0u ? nb : last[x->id]);
     }
     // permuted groups: the sources of loads to the last member, the controls throughout
     for (const Group& g : groups)
       if (g.perm && !g.store) {
-        born[at[g.first->id]] += pieces(g);
-        dies[at[g.last->id]] += pieces(g);
+        span(at[g.first->id], at[g.last->id], pieces(g));
       } else if (!g.seg && !g.perm) {
         splatsNeeded++;
-        if (!g.store) {
-          born[at[g.first->id]]++;
-          dies[at[g.last->id]]++;
-        }
+        if (!g.store)
+          span(at[g.first->id], at[g.last->id]);
       }
     // in registers unless the unit reads them from memory
     u32 nctl = permCtls();
@@ -2148,31 +2144,27 @@ struct Vectorizer : VecBase {
         for (u32 j = 0; j < mem.n; j++)
           if (slast[j] != ~0u && mem[j].op->bb == R[r])
             me = later(me, at[mem[j].op->id]);
-        if (me != ~0u) {
-          born[bstart[r]]++;
-          dies[me]++;
-        }
+        if (me != ~0u)
+          span(bstart[r], me);
       }
       for (u32 k = 0; k < R[r]->succs.n && t->op != Op::Br; k++)
-        if (user(R[r], R[r]->succs[k]) != ~0u) {
-          born[end]++;
-          dies[user(R[r], R[r]->succs[k])]++;
-        }
+        if (user(R[r], R[r]->succs[k]) != ~0u)
+          span(end, user(R[r], R[r]->succs[k]));
     }
     for (u32 j = 0; j < mem.n; j++) {
       bool head = slast[j] != ~0u;
       for (u32 k = 0; k < j && head; k++)
         head = slast[k] != slast[j];
-      if (head) {
-        born[at[mem[j].op->id]]++;
-        dies[at[mem[slast[j]].op->id]]++;
-      }
+      if (head)
+        span(at[mem[j].op->id], at[mem[slast[j]].op->id]);
     }
     for (u32 j = 0; j < nb; j++) {
+      u32 before = live;
+      live -= dies[j];
       live += born[j];
+      liveAt[j] = live > before ? live : before;
       if (live > peak)
         peak = live;
-      live -= dies[j];
     }
     // flushed sums: their zero lanes
     nsplats = splatsNeeded;
@@ -2209,14 +2201,35 @@ struct Vectorizer : VecBase {
       return true;
     // vector values do not spill: splats of the invariants used least are
     // made again at each use (rematerialized), a register only there
-    u32 over = need + maxInv - U.regs;
-    if (!U.splatLocal || over > invs.n)
+    if (!U.splatLocal || !invs.n)
       return false;
     msort(invs, [&](Inst* a, Inst* b) { return inv[a->id] < inv[b->id]; });
     remat.resize(f->nextId);
-    for (u32 j = 0; j < over; j++)
-      remat[invs[j]->id] = 1;
-    return true;
+    u32 base = need - peak;
+    for (Inst* y : invs) {
+      u32 newPeak = peak;
+      for (u32 j = 0; j < nb; j++) {
+        Inst* x = seq[j];
+        bool br = x->op == Op::CondBr || x->op == Op::Switch;
+        if (!(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || br) || aff[x->id])
+          continue;
+        bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL ||
+                     x->op == Op::RotR || x->op == Op::SExt || x->op == Op::ZExt || x->op == Op::CondBr;
+        u32 first = x->op == Op::Store ? 1 : 0, end = count ? 1 : x->args.n;
+        bool used = false;
+        for (u32 a = first; a < end; a++)
+          if (x->args[a] == y && !(mulShift(x) >= 0 && y->op == Op::Const) && role[y->id] != 4)
+            used = true;
+        if (used && ++liveAt[j] > newPeak)
+          newPeak = liveAt[j];
+      }
+      remat[y->id] = 1;
+      peak = newPeak;
+      base--;
+      if (base + peak <= U.regs)
+        return true;
+    }
+    return false;
   }
 
   // the vector form of lane operation x in block b
