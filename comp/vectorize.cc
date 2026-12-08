@@ -430,6 +430,35 @@ struct Vectorizer {
         if (!(low & (low + 1)) && low < (1ull << 62) && t.ok && t.lo >= 0)
           return mk(-t.hi, (i64)low - t.lo);
       }
+      // a * x + (C - a) * y with 0 <= a <= C: linear in a, monotone in x and y
+      if (x->op == Op::Add && x->args[0]->op == Op::Mul && x->args[1]->op == Op::Mul) {
+        Inst *p0 = x->args[0], *p1 = x->args[1];
+        for (u32 s = 0; s < 2; s++) {
+          Inst *ma = s ? p1 : p0, *mc = s ? p0 : p1;
+          for (u32 j = 0; j < 2; j++) {
+            Inst* sub = mc->args[j];
+            if (sub->op != Op::Sub || sub->args[0]->op != Op::Const || sub->args[0]->imm <= 0)
+              continue;
+            i64 C = sub->args[0]->imm;
+            Inst *a = sub->args[1], *y = mc->args[1 - j];
+            if (ma->args[0] != a && ma->args[1] != a)
+              continue;
+            Inst* xv = ma->args[ma->args[0] == a ? 1 : 0];
+            Range ra = range(a, depth - 1), rx = range(xv, depth - 1), ry = range(y, depth - 1);
+            if (!ra.ok || !rx.ok || !ry.ok || ra.lo < 0 || ra.hi > C)
+              continue;
+            auto eval = [&](i64 av, i64 x0, i64 y0, i64& out) {
+              i64 t0, t1;
+              return !__builtin_mul_overflow(av, x0, &t0) && !__builtin_mul_overflow(C - av, y0, &t1) &&
+                     !__builtin_add_overflow(t0, t1, &out);
+            };
+            i64 l0, l1, h0, h1;
+            if (eval(ra.lo, rx.lo, ry.lo, l0) && eval(ra.hi, rx.lo, ry.lo, l1) &&
+                eval(ra.lo, rx.hi, ry.hi, h0) && eval(ra.hi, rx.hi, ry.hi, h1))
+              return mk(l0 < l1 ? l0 : l1, h0 > h1 ? h0 : h1);
+          }
+        }
+      }
       Range a = arg(0), b = arg(1);
       if (!a.ok || !b.ok)
         return Range();
