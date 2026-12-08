@@ -169,6 +169,14 @@ settled: follow them, do not re-ask. README.md describes the current state.
   types (not aliases of `i64`/`u64` or `i32`/`u32`).
 - Bit casts are the builtin `bitcast(x)`, the result type from its context
   (like `null`); without a context it is an error.
+- Type-based aliasing (`-fstrict-aliasing`, on from `-O2`;
+  `-fno-strict-aliasing` turns it off): scalar accesses of different
+  classes do not alias. Integers form one class per width whatever their
+  sign (`isize` with the fixed integer of its width, enums included),
+  pointers share their width's integer class, floats one class per width.
+  Byte-size types (`u8`, `i8`, `bool`) and accesses through union members
+  alias everything; accesses at known offsets of the same base, slot or
+  global overlap by their bytes, whatever their types.
 - `for` loops are C-style: `for (init; cond; step) body`, init a
   declaration (scoped to the loop), assignment or expression, each part
   optional; `continue` runs the step.
