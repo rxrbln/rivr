@@ -145,7 +145,8 @@ enum Op : u16 {
   FAND,
   FANDN,
   FOR,
-  FXOR,  // d, d, b (packed bit operations)
+  FXOR,   // d, d, b (packed bit operations)
+  FZERO,  // d: xorps/vxorps d, d without reading d (breaks partial-reg false deps)
   FMIN,
   FMAX,    // d, d, b: d < b ? d : b, d > b ? d : b (minsd, maxsd)
   FSQRT,   // d, s
@@ -577,7 +578,8 @@ struct X86 : Target {
   bool prefetch = false;  // --cpu +prefetch
   void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;
-  u8 flagsAccess(const MInst& m);
+  u8 flagsRW(const MInst& m);
+  void optCompare(MFunc& f, const Vec<u8>& in);
   bool fromAlu(const MBlock& b, u32 k, u32 r);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

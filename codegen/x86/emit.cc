@@ -73,6 +73,7 @@ static const char* names[] = {
     "fandn",
     "for",
     "fxor",
+    "fzero",
     "fmin",
     "fmax",
     "fsqrt",
@@ -675,6 +676,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case FANDN:
   case FOR:
   case FXOR:
+  case FZERO:
   case MOVQ_FX:
   case MOVQ_XF:
   case P_FMV:
@@ -1149,19 +1151,121 @@ bool X86::isCopy(const MInst& m, u32& d, u32& s) {
   return true;
 }
 
-// the flags as m reads (1) or writes (2) them, 0 neither
-u8 X86::flagsAccess(const MInst& m) {
+// the flags as m reads (1) or writes/clobbers (2) them, 0 neither
+u8 X86::flagsRW(const MInst& m) {
   if ((m.flags & MF_DBG) || m.op == OP_TABLE)
     return 0;
+  switch (m.op) {
+  case P_CALL:
+  case P_CALLR:
+  case P_TAIL:
+  case SYSCALL:
+  case INT80:
+  case KORTESTQ: return 2;
+  default: break;
+  }
   SchedInfo s;
   schedInfo(m, s);
+  u8 a = 0;
   for (u32 r : s.uses)
     if (r == RES0)
-      return 1;
+      a |= 1;
   for (u32 r : s.defs)
     if (r == RES0)
-      return 2;
-  return 0;
+      a |= 2;
+  return a;
+}
+
+// remove test r, r when an earlier ALU instruction in the block already set
+// ZF/SF for r at the same width and no user needs OF/CF that arithmetic may set
+void X86::optCompare(MFunc& f, const Vec<u8>& in) {
+  Vec<u32> uses, defs;
+  bool clob;
+  for (u32 b = 0; b < f.blocks.n; b++) {
+    MBlock& mb = f.blocks[b];
+    u8 lo = 0;
+    for (u32 s : mb.succs)
+      lo |= in[s];
+    Vec<u8> drop;
+    drop.resize(mb.insts.n);
+    drop.fill(0);
+    bool any = false;
+    for (u32 k = 0; k < mb.insts.n; k++) {
+      const MInst& m = mb.insts[k];
+      if ((m.flags & MF_DBG) || m.op != TEST || m.nu != 1)
+        continue;
+      u32 reg = m.r[0];
+      bool w32 = m32 || m.aux;
+      bool found = false, isLogic = false;
+      for (u32 j = k; j-- > 0;) {
+        const MInst& p = mb.insts[j];
+        if ((p.flags & MF_DBG) || drop[j])
+          continue;
+        bool logic = p.op == AND || p.op == OR || p.op == XOR || p.op == ANDI || p.op == ORI || p.op == XORI ||
+                     p.op == ANDM || p.op == ORM || p.op == XORM || p.op == ANDN;
+        bool arith = p.op == ADD || p.op == SUB || p.op == ADDI || p.op == SUBI || p.op == ADDM || p.op == SUBM ||
+                     p.op == NEG || p.op == INC || p.op == DEC || p.op == ADC || p.op == SBB || p.op == ADCI || p.op == SBBI;
+        if ((logic || arith) && p.nd == 1 && p.r[0] == reg && p.aux <= 1 && (m32 || (p.aux != 0) == w32)) {
+          found = true;
+          isLogic = logic;
+          break;
+        }
+        if (flagsRW(p) & 2)
+          break;
+        if (p.op == P_MV && p.r[0] == reg && (m32 || !p.aux || w32)) {
+          reg = p.r[1];
+          continue;
+        }
+        uses.clear();
+        defs.clear();
+        operands(p, uses, defs, clob);
+        bool mod = clob;
+        for (u32 d : defs)
+          mod |= d == reg;
+        if (mod)
+          break;
+      }
+      if (!found)
+        continue;
+      bool ok = true, killed = false;
+      for (u32 j = k + 1; j < mb.insts.n; j++) {
+        const MInst& u = mb.insts[j];
+        if ((u.flags & MF_DBG) || drop[j])
+          continue;
+        u8 a = flagsRW(u);
+        if (a & 1) {
+          if (u.op != JCC && u.op != CMOVCC && u.op != SETCC) {
+            ok = false;
+            break;
+          }
+          u8 cc = (u8)u.imm;
+          bool sfzf = cc == CE || cc == CNE || cc == CS || cc == CNS;
+          bool sgn = sfzf || cc == CL || cc == CGE || cc == CLE || cc == CG;
+          if (!(isLogic ? sgn : sfzf)) {
+            ok = false;
+            break;
+          }
+        }
+        if (a & 2) {
+          killed = true;
+          break;
+        }
+      }
+      if (ok && !killed && lo)
+        ok = false;
+      if (ok) {
+        drop[k] = 1;
+        any = true;
+      }
+    }
+    if (!any)
+      continue;
+    u32 o = 0;
+    for (u32 k = 0; k < mb.insts.n; k++)
+      if (!drop[k])
+        mb.insts[o++] = mb.insts[k];
+    mb.insts.resize(o);
+  }
 }
 
 // whether register r was last written in b before instruction k by an
@@ -1192,35 +1296,45 @@ void X86::afterAlloc(MFunc& f) {
   u32 nb = f.blocks.n;
   Vec<u8> first, in, live;
   first.resize(nb);
-  first.fill(0);
   in.resize(nb);
-  in.fill(0);
-  for (u32 b = 0; b < nb; b++)
-    for (const MInst& m : f.blocks[b].insts)
-      if ((first[b] = flagsAccess(m)))
-        break;
   auto liveOut = [&](u32 b) {
     u8 l = 0;
     for (u32 s : f.blocks[b].succs)
       l |= in[s];
     return l;
   };
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (u32 b = nb; b-- > 0;) {
-      u8 l = first[b] == 1 || (!first[b] && liveOut(b));
-      changed |= l != in[b];
-      in[b] = l;
+  auto solveFlags = [&]() {
+    first.fill(0);
+    in.fill(0);
+    for (u32 b = 0; b < nb; b++)
+      for (const MInst& m : f.blocks[b].insts)
+        if (u8 a = flagsRW(m)) {
+          first[b] = (a & 1) ? 1 : 2;
+          break;
+        }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (u32 b = nb; b-- > 0;) {
+        u8 l = first[b] == 1 || (!first[b] && liveOut(b));
+        changed |= l != in[b];
+        in[b] = l;
+      }
     }
-  }
+  };
+  solveFlags();
+  optCompare(f, in);
+  solveFlags();
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     live.resize(mb.insts.n);
     u8 l = liveOut(b);
     for (u32 k = mb.insts.n; k-- > 0;) {
       live[k] = l;
-      if (u8 a = flagsAccess(mb.insts[k]))
-        l = a == 1;
+      u8 a = flagsRW(mb.insts[k]);
+      if (a & 2)
+        l = 0;
+      if (a & 1)
+        l = 1;
     }
     for (u32 k = 0; k < mb.insts.n; k++) {
       MInst& m = mb.insts[k];
@@ -1251,6 +1365,8 @@ void X86::afterAlloc(MFunc& f) {
       }
     }
   }
+  solveFlags();
+  optCompare(f, in);
 }
 
 // at entry rsp is 8 mod 16 because of the return address (esp 12 mod 16)
@@ -1277,6 +1393,39 @@ void X86::finalize(MFunc& f) {
           if (r < 8)
             f.usedRegs.set(r);
       }
+  }
+  // break partial XMM register write false dependencies with xorps/vxorps
+  bool vexAll = ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512);
+  for (MBlock& b : f.blocks) {
+    bool any = false;
+    auto needsZero = [&](const MInst& m) {
+      if (m.flags & MF_DBG)
+        return false;
+      if (m.op == CVTSI2F)
+        return m.r[0] >= XMM0 && m.r[0] <= XMM15;
+      if (!vexAll && (m.op == CVTF2F || m.op == FSQRT || m.op == ROUNDS))
+        return m.r[0] != m.r[1] && m.r[0] >= XMM0 && m.r[0] <= XMM15;
+      return false;
+    };
+    for (const MInst& m : b.insts)
+      any |= needsZero(m);
+    if (!any)
+      continue;
+    Vec<MInst> out;
+    out.reserve(b.insts.n + 4);
+    for (const MInst& m : b.insts) {
+      if (needsZero(m)) {
+        MInst z = mP(FZERO);
+        z.nd = 1;
+        z.r[0] = m.r[0];
+        z.line = m.line;
+        z.file = m.file;
+        z.site = m.site;
+        out.push(z);
+      }
+      out.push(m);
+    }
+    b.insts = std::move(out);
   }
   i64 off = alignUp(f.outArgs, W);
   for (MSlot& s : f.slots) {
@@ -2108,8 +2257,9 @@ struct X64Emitter : Emitter {
       sx(m, ps ? 0 : 0x66, op[m.op - FAND], r0, r0, r2, false);
       break;
     }
+    case FZERO: sx(m, 0, 0x57, r0, r0, r0, false); break;
     case UCOMI: sx(m, m.aux & 1 ? 0x66 : 0, 0x2E, r0, 0, r1, false); break;
-    case CVTSI2F: sx(m, sse(m), 0x2A, r0, r0, r1, true); break;
+    case CVTSI2F: sx(m, sse(m), 0x2A, r0, r0, r1, !(m.aux & 2)); break;
     case CVTTF2SI: sx(m, sse(m), 0x2C, r0, 0, r1, true); break;
     case CVTF2F: sx(m, sse(m), 0x5A, r0, r1, r1, false); break;  // prefix of the source
     case MOVQ_FX: sx(m, 0x66, 0x6E, r0, 0, r1, true); break;
@@ -2397,7 +2547,7 @@ struct X64Emitter : Emitter {
          r0, 0, r1, false);
       break;
     }
-    case CMOVCC: rr(0, true, {0x0F, (u8)(0x40 + m.imm)}, r0, r2); break;
+    case CMOVCC: rr(0, !m.aux, {0x0F, (u8)(0x40 + m.imm)}, r0, r2); break;
     // BMI1, BMI2 (VEX.LZ.0F38 or 0F3A, W1 for 64 bits; Intel SDM vol. 2, AMD
     // APM vol. 3): andn F2 /r (vvvv the inverted operand), blsr, blsmsk, blsi
     // F3 /1, /2, /3 (vvvv the destination), bzhi F5, shlx 66, sarx

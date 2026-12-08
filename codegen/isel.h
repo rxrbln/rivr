@@ -917,6 +917,7 @@ struct ISel {
     case Op::And:
     case Op::Or:
     case Op::Xor:
+    case Op::Select:
       break;
     // a 32-bit shift takes its count modulo 32
     case Op::Shl:

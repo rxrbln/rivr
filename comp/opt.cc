@@ -718,7 +718,43 @@ struct Opt {
       }
       if (foldUAddSat(i))
         return true;
-      return foldAbsMinMax(i);
+      if (foldAbsMinMax(i))
+        return true;
+      // select(c, ext_b(u), ext_b(v)) -> ext_b(select(c, u, v))
+      if (i->ty == IT_W) {
+        Inst *x = i->args[1], *y = i->args[2];
+        auto isExt = [](Inst* e) { return e->op == Op::SExt || e->op == Op::ZExt; };
+        Op eop = isExt(x) ? x->op : isExt(y) ? y->op
+                                             : Op::Const;
+        i64 eb = isExt(x) ? x->imm : isExt(y) ? y->imm
+                                              : 0;
+        auto fitsExt = [&](Inst* v) {
+          return (v->op == eop && v->imm == eb) ||
+                 (isC(v) && extConst(v->imm, (u32)eb, eop == Op::SExt) == v->imm);
+        };
+        if (eop != Op::Const && fitsExt(x) && fitsExt(y) &&
+            ((isExt(x) && realUsers(x) == 1) || (isExt(y) && realUsers(y) == 1))) {
+          Inst *ux = isExt(x) ? x->args[0] : x, *uy = isExt(y) ? y->args[0] : y;
+          if (ux->ty == IT_W && uy->ty == IT_W) {
+            u32 pos = 0;
+            while (i->bb->insts[pos] != i)
+              pos++;
+            Inst* s = insertAt(i->bb, pos, Op::Select, IT_W, i->loc);
+            addArg(s, c);
+            addArg(s, ux);
+            addArg(s, uy);
+            setArg(i, 0, s);
+            removeUser(i->args[1], i);
+            removeUser(i->args[2], i);
+            i->args.resize(1);
+            i->op = eop;
+            i->imm = eb;
+            changed = true;
+            return true;
+          }
+        }
+      }
+      return false;
     }
     if (i->op == Op::Load)
       return foldLoad(i);

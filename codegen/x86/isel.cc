@@ -306,11 +306,19 @@ struct Sel : ISel {
       break;
     }
     case ::Op::IToF: {
-      u32 q = fprec(i->ty), s = reg(a);
+      u32 q = fprec(i->ty);
       if (i->sign) {
+        if (!m32 && a->op == ::Op::SExt && a->imm == 32 && inReg(a->args[0])) {
+          put(sse1(CVTSI2F, v(i), reg(a->args[0]), q | 2));
+          break;
+        }
+        u32 s = reg(a);
+        if (!m32 && a->zeroAbove && a->zeroAbove <= 31)
+          q |= 2;
         put(sse1(CVTSI2F, v(i), s, q));
         break;
       }
+      u32 s = reg(a);
       // u64: halve with the low bit kept for rounding when the top bit is set, then select
       u32 h = newV(), lo = newV(), big = newV(RC_FP), small = newV(RC_FP), m = newV(), xm = newV(RC_FP);
       put(mMV(h, s));
@@ -557,15 +565,26 @@ struct Sel : ISel {
   }
 
   // Compare c as the carry flag (CF = c, or !c with inv): LtU as it is,
-  // LeU and ==/!= 0 (x <u 1) through the constant plus one, else swapped
+  // LeU and ==/!= 0 (x <u 1) through the constant plus one, else swapped;
+  // non-negative signed compares as unsigned, SSE FLe by ucomis b, a (CF = !(a <= b))
   bool carryOf(Inst* c, bool& inv, Inst*& x, Inst*& y, i64& k) {
+    if (c->op == ::Op::FLe) {
+      if (!sseCmp(c))
+        return false;
+      inv = true;
+      return true;
+    }
     Inst *a = c->args[0], *b = c->args[1];
-    u64 top = c->imm == 32 || m32 ? 0xffffffffull : ~0ull;
+    u32 cw = c->imm == 32 || m32 ? 32 : 64;
+    u64 top = cw == 32 ? 0xffffffffull : ~0ull;
     auto plus1 = [&](Inst* q) { return cImm(q) && ((u64)q->imm & top) != top && fits32(q->imm + 1); };
+    ::Op op = c->op;
+    if ((op == ::Op::LtS || op == ::Op::LeS) && nonNeg(a, cw) && nonNeg(b, cw))
+      op = op == ::Op::LtS ? ::Op::LtU : ::Op::LeU;
     x = a;
     y = cImm(b) ? nullptr : b;
     k = cImm(b) ? b->imm : 0;
-    switch (c->op) {
+    switch (op) {
     case ::Op::LtU:
       inv = cImm(a);
       if (!inv)
@@ -592,7 +611,7 @@ struct Sel : ISel {
         std::swap(a, b);
       if (!cImm(b) || b->imm || cImm(a) || folded[a->id] == F_AND)
         return false;
-      inv = c->op == ::Op::Ne;
+      inv = op == ::Op::Ne;
       x = a, y = nullptr, k = 1;
       return true;
     default: return false;
@@ -601,10 +620,14 @@ struct Sel : ISel {
   bool carry(Inst* c, bool& inv) {
     Inst *x, *y;
     i64 k;
-    return isCmp(c->op) && carryOf(c, inv, x, y, k);
+    return (isCmp(c->op) || c->op == ::Op::FLe) && carryOf(c, inv, x, y, k);
   }
   // the flags of carry form c, its operands read first (reg)
   void carryCmp(Inst* c) {
+    if (c->op == ::Op::FLe) {
+      ucomi(c->args[1], c->args[0], fprec(c->args[0]->ty));
+      return;
+    }
     bool inv;
     Inst *x, *y;
     i64 k;
@@ -1218,6 +1241,72 @@ struct Sel : ISel {
       put(m2i(ANDI, v(i), k));
     return true;
   }
+  // select(c, x +/- 1, x) or select(c, x, x +/- 1) by adc $0 / sbb $-1 when c is CF
+  bool incSelect(Inst* i) {
+    Inst *c = i->args[0], *x = i->args[1], *y = i->args[2];
+    bool inv;
+    if (i->ty != IT_W || !folded[c->id] || !carry(c, inv))
+      return false;
+    auto step = [&](Inst* a, Inst* b, i64& d) {
+      if (a->bb != i->bb || realUsers(a) != 1 || !inReg(b))
+        return false;
+      if (a->op == ::Op::Add && a->args[0] == b && isC(a->args[1]) && (a->args[1]->imm == 1 || a->args[1]->imm == -1)) {
+        d = a->args[1]->imm;
+        return true;
+      }
+      if (a->op == ::Op::Sub && a->args[0] == b && isC(a->args[1]) && (a->args[1]->imm == 1 || a->args[1]->imm == -1)) {
+        d = -a->args[1]->imm;
+        return true;
+      }
+      return false;
+    };
+    i64 d = 0;
+    Inst* base = nullptr;
+    bool flip = false;
+    if (step(x, y, d))
+      base = y;
+    else if (step(y, x, d))
+      base = x, flip = true;
+    else
+      return false;
+    u32 rb = reg(base);
+    carryCmp(c);
+    put(mMV(v(i), rb));
+    bool effInv = inv ^ flip, sub = d < 0;
+    put(m2i(sub != effInv ? SBBI : ADCI, v(i), effInv ? -1 : 0));
+    return true;
+  }
+  // select(x == 0, alt, x - 1) as sub $1, x; cmovb alt, x (CF iff x == 0)
+  bool decWrapSelect(Inst* i) {
+    Inst *c = i->args[0], *x = i->args[1], *y = i->args[2];
+    if (i->ty != IT_W || !folded[c->id] || (c->op != ::Op::Eq && c->op != ::Op::Ne))
+      return false;
+    Inst *a = c->args[0], *b = c->args[1];
+    if (isK0(a))
+      std::swap(a, b);
+    if (!isK0(b) || isC(a) || folded[a->id] == F_AND || !inReg(a))
+      return false;
+    bool w32 = !m32 && c->imm == 32;
+    if (w32 && !low32(i))
+      return false;
+    Inst *dec = c->op == ::Op::Eq ? y : x, *alt = c->op == ::Op::Eq ? x : y;
+    if (dec->bb != i->bb || realUsers(dec) != 1 || !inReg(alt))
+      return false;
+    bool isDec = (dec->op == ::Op::Add && dec->args[0] == a && isC(dec->args[1]) && (w32 ? (i32)dec->args[1]->imm == -1 : dec->args[1]->imm == -1)) ||
+                 (dec->op == ::Op::Sub && dec->args[0] == a && isC(dec->args[1]) && (w32 ? (i32)dec->args[1]->imm == 1 : dec->args[1]->imm == 1));
+    if (!isDec)
+      return false;
+    u32 ra = reg(a), ralt = reg(alt);
+    put(mMV(v(i), ra));
+    MInst sb = m2i(SUBI, v(i), 1);
+    sb.aux = w32;
+    put(sb);
+    MInst cm = m2(CMOVCC, v(i), ralt);
+    cm.imm = CB;
+    cm.aux = w32;
+    put(cm);
+    return true;
+  }
   // shift count b without what keeps its bits modulo the word
   Inst* count(Inst* b) {
     Inst* n = bitNum(b);
@@ -1528,6 +1617,7 @@ struct Sel : ISel {
     case ADCI:
     case SBBI:
     case SBBR:
+    case CMOVCC:
     case IMUL3:
     case NEG:
     case NOT:
@@ -2725,7 +2815,7 @@ struct Sel : ISel {
     // compare, or of the value tested); operands come first, so no
     // constant's move is between the flags and the cmov
     case ::Op::Select: {
-      if (maskSelect(i))
+      if (maskSelect(i) || incSelect(i) || decWrapSelect(i))
         break;
       u32 rx = reg(b), ry = reg(i->args[2]);
       u8 cc = CNE;

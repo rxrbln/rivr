@@ -1,0 +1,257 @@
+// exit: 0
+// F5: x86 scalar codegen: sub/add flag reuse with overflow safety, 32-bit i32
+// arithmetic and cvtsi2sd/ss, xorps false-dep breaks, carry inc/dec, sub/cmovb wrap
+// ir-target: x86-64
+// asm: fzero	xmm0
+// asm: sbbi	rax <- rax, -1
+// asm: subi	rdi <- rdi, 1
+// asm: cmov	rdi <- rdi, rsi, 2
+// asm: cmov	rdi <- rdi, r9, 8
+// modes: soft ext
+
+pub fn i32 sub_lt0_32(i32 a, i32 b) {
+    i32 k = a - b;
+    if (k < 0)
+        k += 2147483647;
+    k
+}
+
+pub fn i32 sub_le0_32(i32 a, i32 b) {
+    i32 k = a - b;
+    if (k <= 0) 10 else 20
+}
+
+pub fn i32 sub_gt0_32(i32 a, i32 b) {
+    i32 k = a - b;
+    if (k > 0) 30 else 40
+}
+
+pub fn i32 sub_ge0_32(i32 a, i32 b) {
+    i32 k = a - b;
+    if (k >= 0) 50 else 60
+}
+
+pub fn i32 sub_eq0_32(i32 a, i32 b) {
+    i32 k = a - b;
+    if (k == 0) 70 else 80
+}
+
+pub fn i64 sub_le0_64(i64 a, i64 b) {
+    i64 k = a - b;
+    if (k <= 0) 1 else 2
+}
+
+pub fn i64 sub_gt0_64(i64 a, i64 b) {
+    i64 k = a - b;
+    if (k > 0) 3 else 4
+}
+
+pub fn i64 sub_lt0_64(i64 a, i64 b) {
+    i64 k = a - b;
+    if (k < 0) 5 else 6
+}
+
+pub fn i32 add_le0_32(i32 a, i32 b) {
+    i32 k = a + b;
+    if (k <= 0) 11 else 22
+}
+
+pub fn i32 add_gt0_32(i32 a, i32 b) {
+    i32 k = a + b;
+    if (k > 0) 33 else 44
+}
+
+pub fn i32 and_le0_32(i32 a, i32 b) {
+    i32 k = a & b;
+    if (k <= 0) 1 else 2
+}
+
+pub fn i32 dec_wrap_32(i32 x, i32 top) {
+    if (x == 0) top else x - 1
+}
+
+pub fn i64 dec_wrap_64(i64 x, i64 top) {
+    if (x == 0) top else x - 1
+}
+
+pub fn f64 sub_to_f64(i32 a, i32 b) {
+    i32 k = a - b;
+    if (k < 0)
+        k += 2147483647;
+    k as f64
+}
+
+pub fn f32 sub_to_f32(i32 a, i32 b) {
+    i32 k = a - b;
+    if (k < 0)
+        k += 2147483647;
+    k as f32
+}
+
+pub fn isize fle_inc64(isize acc, f64 x, f64 y) {
+    if (x <= y)
+        acc += 1;
+    acc
+}
+
+pub fn isize fle_dec64(isize acc, f64 x, f64 y) {
+    if (x <= y)
+        acc -= 1;
+    acc
+}
+
+pub fn isize fle_inv_inc64(isize acc, f64 x, f64 y) {
+    if (x <= y) acc else acc + 1
+}
+
+pub fn isize fle_inc32(isize acc, f32 x, f32 y) {
+    if (x <= y)
+        acc += 1;
+    acc
+}
+
+pub fn isize fle_add_bool(isize acc, f64 x, f64 y) {
+    acc + (if (x <= y) 1 else 0)
+}
+
+pub fn isize ucmp_inc(isize acc, u64 a, u64 b) {
+    if (a < b)
+        acc += 1;
+    if (a <= b)
+        acc += 1;
+    if (a == 0)
+        acc += 1;
+    if (b != 0)
+        acc -= 1;
+    acc
+}
+
+pub fn isize nonneg_inc(isize acc, u32 a, u32 b) {
+    i64 x = a as i64;
+    i64 y = b as i64;
+    if (x < y)
+        acc += 1;
+    if (x <= y)
+        acc += 1;
+    acc
+}
+
+pub fn f64 cvt_chain(i32 a, f64 b, f32 c) {
+    f64 d = a as f64 + b;
+    f32 s = d as f32;
+    f64 e = c as f64;
+    sqrt(d * d + e * e) + s as f64
+}
+
+[5]i32 g_a32 = [10, 3, 5, -2147483648, 2147483647];
+[5]i32 g_b32 = [3, 10, 5, 1, -1];
+[2]i64 g_a64 = [-9223372036854775807 - 1, 9223372036854775807];
+[2]i64 g_b64 = [1, -1];
+[5]i32 g_wrap = [0, 1, 16, -1, -2147483648];
+[3]f64 g_fx = [0.5, 1.0, 1.5];
+
+fn isize main() {
+    // prevent constant folding by reading test vectors through globals
+    if (sub_lt0_32(g_a32[0], g_b32[0]) != 7)
+        return 1;
+    if (sub_lt0_32(g_a32[1], g_b32[1]) != 2147483640)
+        return 2;
+    if (sub_lt0_32(g_a32[2], g_b32[2]) != 0)
+        return 3;
+    // INT32_MIN - 1 wraps to INT32_MAX (> 0, SF=0, OF=1)
+    if (sub_lt0_32(g_a32[3], g_b32[3]) != 2147483647)
+        return 4;
+    // INT32_MAX - (-1) wraps to INT32_MIN (< 0, SF=1, OF=1)
+    if (sub_lt0_32(g_a32[4], g_b32[4]) != -1)
+        return 5;
+
+    // sub_le0 / sub_gt0 / sub_ge0 / sub_eq0 with signed overflow!
+    if (sub_le0_32(g_a32[2], g_b32[2]) != 10 || sub_le0_32(g_a32[1], g_b32[1]) != 10 ||
+            sub_le0_32(g_a32[0], g_b32[0]) != 20)
+        return 6;
+    if (sub_le0_32(g_a32[3], g_b32[3]) != 20 || sub_gt0_32(g_a32[3], g_b32[3]) != 30 ||
+            sub_ge0_32(g_a32[3], g_b32[3]) != 50)
+        return 7;
+    if (sub_le0_32(g_a32[4], g_b32[4]) != 10 || sub_gt0_32(g_a32[4], g_b32[4]) != 40 ||
+            sub_ge0_32(g_a32[4], g_b32[4]) != 60)
+        return 8;
+    if (sub_eq0_32(g_a32[3], g_a32[3]) != 70 || sub_eq0_32(g_a32[3], g_b32[3]) != 80)
+        return 9;
+
+    // 64-bit sub overflow cases
+    if (sub_le0_64(g_a64[0], g_b64[0]) != 2 || sub_gt0_64(g_a64[0], g_b64[0]) != 3 ||
+            sub_lt0_64(g_a64[0], g_b64[0]) != 6)
+        return 10;
+    if (sub_le0_64(g_a64[1], g_b64[1]) != 1 || sub_gt0_64(g_a64[1], g_b64[1]) != 4 ||
+            sub_lt0_64(g_a64[1], g_b64[1]) != 5)
+        return 11;
+
+    // add overflow cases
+    if (add_le0_32(g_a32[4], g_b32[3]) != 11 || add_gt0_32(g_a32[4], g_b32[3]) != 44)
+        return 12;
+    if (add_le0_32(g_a32[3], g_b32[4]) != 22 || add_gt0_32(g_a32[3], g_b32[4]) != 33)
+        return 13;
+
+    // logic op flags (OF = 0)
+    if (and_le0_32(g_a32[3], g_a32[3]) != 1 || and_le0_32(0, g_a32[0]) != 1 ||
+            and_le0_32(g_a32[0], g_b32[0]) != 2)
+        return 14;
+
+    // dec_wrap_32 / dec_wrap_64 (sub $1; cmovb)
+    if (dec_wrap_32(g_wrap[0], 16) != 16 || dec_wrap_32(g_wrap[1], 16) != 0 ||
+            dec_wrap_32(g_wrap[2], 16) != 15)
+        return 15;
+    if (dec_wrap_32(g_wrap[3], 16) != -2 || dec_wrap_32(g_wrap[4], 16) != 2147483647)
+        return 16;
+    if (dec_wrap_64(g_wrap[0] as i64, 16) != 16 || dec_wrap_64(g_wrap[1] as i64, 16) != 0 ||
+            dec_wrap_64(g_wrap[3] as i64, 16) != -2)
+        return 17;
+
+    // 32-bit cvtsi2sd / cvtsi2ss
+    if (sub_to_f64(g_a32[0], g_b32[0]) != 7.0 || sub_to_f64(g_a32[1], g_b32[1]) != 2147483640.0)
+        return 18;
+    if (sub_to_f32(g_a32[0], g_b32[0]) != 7.0 || sub_to_f32(g_a32[2], g_b32[2]) != 0.0)
+        return 19;
+
+    // float <= carry increments (including NaN and inf)
+    f64 z = g_fx[0] - g_fx[0];
+    f64 nan64 = z / z;
+    f64 inf64 = g_fx[1] / z;
+    f32 z32 = z as f32;
+    f32 nan32 = z32 / z32;
+    if (fle_inc64(10, g_fx[0], g_fx[1]) != 11 || fle_inc64(10, g_fx[1], g_fx[1]) != 11 ||
+            fle_inc64(10, g_fx[2], g_fx[1]) != 10)
+        return 20;
+    if (fle_inc64(10, nan64, g_fx[1]) != 10 || fle_inc64(10, g_fx[1], nan64) != 10)
+        return 21;
+    if (fle_inc64(10, -inf64, g_fx[1]) != 11 || fle_inc64(10, inf64, g_fx[1]) != 10)
+        return 22;
+    if (fle_dec64(10, g_fx[0], g_fx[1]) != 9 || fle_dec64(10, g_fx[2], g_fx[1]) != 10 ||
+            fle_dec64(10, nan64, g_fx[1]) != 10)
+        return 23;
+    if (fle_inv_inc64(10, g_fx[0], g_fx[1]) != 10 || fle_inv_inc64(10, g_fx[2], g_fx[1]) != 11 ||
+            fle_inv_inc64(10, nan64, g_fx[1]) != 11)
+        return 24;
+    if (fle_inc32(5, g_fx[0] as f32, g_fx[1] as f32) != 6 ||
+            fle_inc32(5, g_fx[2] as f32, g_fx[1] as f32) != 5 ||
+            fle_inc32(5, nan32, g_fx[1] as f32) != 5)
+        return 25;
+    if (fle_add_bool(7, g_fx[1], g_fx[1]) != 8 || fle_add_bool(7, g_fx[2], g_fx[1]) != 7 ||
+            fle_add_bool(7, nan64, g_fx[1]) != 7)
+        return 26;
+
+    // integer carry inc/dec
+    if (ucmp_inc(10, 0, g_a32[0] as u64) != 12 || ucmp_inc(10, g_a32[2] as u64, g_b32[2] as u64) !=
+            10 || ucmp_inc(10, g_a32[0] as u64, g_b32[0] as u64) != 9 || ucmp_inc(10, 0, 0) != 12)
+        return 27;
+    if (nonneg_inc(10, g_b32[0] as u32, g_a32[2] as u32) != 12 ||
+            nonneg_inc(10, g_a32[2] as u32, g_b32[2] as u32) != 11 ||
+            nonneg_inc(10, g_a32[0] as u32, g_a32[2] as u32) != 10)
+        return 28;
+
+    // cvt_chain (cvtsi2sd, cvtsd2ss, cvtss2sd, sqrtsd)
+    if (cvt_chain(g_b32[0], z, 4.0) != 8.0)
+        return 29;
+
+    0
+}
