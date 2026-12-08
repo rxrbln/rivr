@@ -243,6 +243,27 @@ pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1:
 | clang `-O2` | 155.9 M | 88755 | | 1.00x |
 | clang `-O2 -fno-inline` | 40.4 M | 23007 | | 0.26x |
 
+On a Qualcomm Oryon (Snapdragon X Elite, 12 cores, `PIN=1`, AArch64 with
+NEON and FP16, no SVE), master `a736077`, rivr `-O2` (baseline NEON and
+`--cpu +fp16`) against gcc 16.1.0 (default AArch64 with NEON, and `-O3
+-march=native`):
+
+| Qualcomm Oryon | rivr `-O2` scalar | rivr `-O2` NEON | gcc `-O2` | gcc `-O3 -march=native` |
+|---|---:|---:|---:|---:|
+| SHA-256 (MB/s) | 347.7 (blocks 348.1) | — | 203.5 (1.71x) | — |
+| Dhrystone (DMIPS) | 117669 | — | 58615 (2.01x) | — |
+| UTF-8 ascii / count / lead (MB/s) | 3737 / 6747 / 5873 | 44095 / 92220 / 56828 | 3795 / 3797 / 2749 | 30385 / 3797 / 56309 |
+| UTF-8 latin1 / valid-a / valid-m | 6954 / 3735 / 518 | 33870 / 44149 / 539 | 3796 / 3795 / 493 | 37436 / 30385 / 454 |
+| Adler-32 bytes / sums (MB/s) | 3493 / 3691 | 3589 / 9993 | 2942 / 7473 | 2951 / 8615 (zlib 3736) |
+| image adds / thresh / sobel / blur (Mpx/s) | 4167 / 6072 / 707 / 907 | 38026 / 57899 / 4222 / 4529 | 2081 / 3796 / 735 / 1052 | 37693 / 57835 / 6895 / 8432 |
+| image rgba-y / planar-y / blend / ycbcr | 1896 / 1791 / 1443 / 941 | 7944 / 10975 / 3774 / 938 | 2210 / 2370 / 1458 / 898 | 14429 / 25943 / 11970 / 3306 |
+| LINPACK 100 / 100-u / 500 / 500-u (MFLOPS) | 7877 / 7516 / 6906 / 6834 | 11362 / 11562 / 10754 / 11581 | 6230 / 9681 / 6557 / 8444 | 9473 / 14913 / 9761 / 11871 |
+| SciMark FFT / SOR / MC / sparse / LU | 3627 / 3803 / 1310 / 5304 / 8574 | 3685 / 3873 / 1316 / 5305 / 12365 | 4043 / 3854 / 564 / 5407 / 5813 | 4089 / 3845 / 541 / 5407 / 9530 |
+| SciMark composite (MFLOPS) | 4524 | 5309 | 3936 (1.35x) | 4683 (assoc 4980) |
+| CoreMark workloads (iter/s) | 44660 | 44665 | 44655 | 50030 |
+| Richards (ms, lower is better) | 30.2 | 30.2 | 31.7 | 31.5 |
+| nn16 matvec / matmul / relu (`+fp16`) | 2494 / 3701 / 2241 | 2493 / 3689 / 2268 | 2455 / 3611 / 1306 | 2455 / 3452 / 1435 (assoc 18904 / 33542) |
+
 ### RISC-V
 
 On a SpacemiT K3 (an X100 core at 2.0 GHz, pinned; RV64GCV with Zba, Zbb,
