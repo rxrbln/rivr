@@ -7394,6 +7394,24 @@ ASCII 690, valid mixed 51 (gcc 278, 145, 169, 173, 233, 62). SciMark FFT
 117, 254, 33, 161, 159, 145): Monte Carlo and LU ahead, FFT and sparse
 behind.
 
+A VIA Nehemiah (C3, CPUID `CentaurHauls` family 6 model 9, 1.0 GHz, 969
+MB RAM; cmov, MMX and SSE, no SSE2 or 3DNow!) in a VIA CLE266 board on
+the same NFS root, master 8d03547: rivr `--cpu i686+mmx+sse` (no
+Nehemiah model; f32 in SSE, f64 on the x87, vectors in MMX and SSE)
+against gcc `-march=c3-2 -mfpmath=sse` (the same extensions), best of 2:
+
+| VIA Nehemiah | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|--------------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 696.6 | 662.7 | 0.95x | 649.7 |
+| SHA-256, 16 MiB (MB/s) | 11.2 | 10.9 | 1.02x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 10227440 | 1687579 | 6.06x | |
+| CoreMark workloads (iter/s) | 1572 | 1762 | 0.89x | 1693 |
+
+UTF-8 kernels (MB/s): ascii 98, count 83, lead 96, latin1 79, valid
+ASCII 98, valid mixed 32 (gcc 106, 70, 73, 78, 98, 35). SciMark FFT 84,
+SOR 181, MC 32, sparse 91, LU 110, composite 100 MFLOPS (0.96x; gcc 86,
+177, 30, 119, 111, 104): sparse behind.
+
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
 tables (pairing, AGI, FPU overlap, FXCH pairing, FST's early operand),
