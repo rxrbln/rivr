@@ -1,8 +1,9 @@
-// flags-rv64: --cpu rva23-c-v+v-zicond
-// flags-x86-64: --cpu x86-64-v3-avx2+avx2-bmi2
+// flags-rv64: --cpu -c+zbb-zbb
+// flags-x86-64: --cpu +bmi2-bmi2+lzcnt
 // --cpu with -EXT: extensions removed from the baseline, a model, or added
-// before (rv64: RVA23 without C and Zicond; x86-64: v3 without BMI2); a
-// switch's jump table after the code
+// before (rv64: without C, Zbb added and removed; x86-64: BMI2 likewise),
+// valid with any model a test mode adds; a switch's jump table after the
+// code
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
