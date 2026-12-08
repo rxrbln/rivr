@@ -7194,6 +7194,16 @@ SciMark FFT 22, SOR 37, MC 14, sparse 40, LU 97, composite 42 MFLOPS
 (0.53x, gcc 44, 151, 23, 89, 86, 79): LU 50 to 97, ahead of gcc's 86, by
 the x87 contraction.
 
+Again at that level, master 58ceab8 (`emms` placed where the MMX code
+ends, x87 excess precision by default), one run of best of 2: Richards
+642.3 ms (0.94x, gcc 606.7), SHA-256 9.2 MB/s (0.98x, gcc 9.5),
+Dhrystone 8005256 Dhry/s (4.72x, gcc 1694302), CoreMark 1703 iter/s
+(0.92x, gcc 1858), UTF-8 as before (ascii 97, count 69, lead 67, latin1
+40, valid 97, mixed 35 MB/s; gcc 127, 40, 47, 39, 127, 36); SciMark FFT
+42, SOR 135, MC 21, sparse 72, LU 103, composite 75 MFLOPS (0.95x, gcc
+44, 152, 23, 89, 88, 79): from 0.53x by the excess precision (FFT 22 to
+42, SOR 37 to 135, sparse 40 to 72), LU ahead of gcc.
+
 A Cyrix MII (6x86MX core, 225 MHz: 3x 75 MHz, 115 MB RAM; CPUID cmov
 and mmx, fcomi and fcmov checked on the chip) in the same machine, master
 7f7f509: rivr `--cpu i686+mmx` (no Cyrix model; the 6x86 core issues out of
