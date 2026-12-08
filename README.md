@@ -8301,7 +8301,7 @@ fn isize main() {
 | `codegen/dwarf.*` | DWARF line table, types, variables, locations and call frames |
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations, dominators and shrink-wrapping |
-| `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection (address modes, memory operands) and emission drivers, printer |
+| `codegen/isel.*`, `codegen/emit.*` | Shared instruction selection (address modes, memory operands) and emission drivers, printer |
 | `codegen/modsched.h` | Iterative modulo scheduling core of the software pipeliners (IA-64, i860) |
 | `codegen/delay.cc` | Delay slot filling for targets with delayed transfers (MIPS, SPARC, i860): from before, the target and the fall-through, with liveness and hazards |
 | `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |
