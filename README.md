@@ -6700,6 +6700,13 @@ padding), without C, master 9b58bef with that change: Dhrystone 22.1 M
 Dhry/s (3.07x, from 18.4 M), nn16 matvec 76, matmul 80, relu 60 (from
 74, 70, 55), planar-y 60 (57); Richards 265.0 ms (0.86x, from 256.2),
 LINPACK 500 and 500-u 170 and 166 (174 and 170); the others unchanged.
+With C and that alignment (master 33dd665, `--cpu +c`): SHA-256 34.1 MB/s
+(1.12x), Dhrystone 22.1 M Dhry/s (as without C), CoreMark 4930 iter/s,
+Richards 258.5 ms, nn16 matvec 84, matmul 85, relu 57; Adler-32 sums 267,
+planar-y 57, LINPACK 500 and 500-u 173 and 168, SciMark 154 MFLOPS, the
+rest as without C. Against the aligned run without C: SHA-256 +3.6%,
+CoreMark +2.0%, Richards +2.5%, matvec +10.5%; Adler-32 sums and planar-y
+-5%.
 
 ### PowerPC
 
