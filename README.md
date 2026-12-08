@@ -7223,6 +7223,25 @@ the gap is not analyzed. Since `X86::placeEmms` the one `emms` follows
 the MMX stores before the loop (3 executed, 811 million instructions;
 not measured on the MII yet).
 
+A Rise mP6 (CPUID `RiseRiseRise` family 5 model 2, 250 MHz, 494 MB
+RAM; CPUID flags only fpu, tsc and mmx: no `cmov`, no `cmpxchg8b`) in the
+same machine, master cc623c3 (the x87 excess precision default): rivr
+`--cpu i586+mmx` against gcc `-march=pentium-mmx` (neither has a Rise
+model; both schedule for the Pentium), best of 2:
+
+| Rise mP6 | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|----------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 1916.3 | 1645.0 | 0.86x | 1629.7 |
+| SHA-256, 64 MiB (MB/s) | 5.7 | 5.6 | 1.03x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 757535 | 560350 | 1.35x | |
+| CoreMark workloads (iter/s) | 654 | 779 | 0.84x | 771 |
+
+UTF-8 kernels (MB/s; rivr's with MMX): ascii 40, count 45, lead 63,
+latin1 15, valid ASCII 40, valid mixed 15 (gcc 48, 34, 14, 14, 48, 19).
+SciMark FFT 8, SOR 38, MC 15, sparse 13, LU 19, composite 19 MFLOPS
+(1.06x; gcc 8, 37, 11, 13, 19, 18): the first x87 result even with gcc,
+Monte Carlo ahead.
+
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
 tables (pairing, AGI, FPU overlap, FXCH pairing, FST's early operand),
