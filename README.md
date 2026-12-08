@@ -79,8 +79,8 @@ Basically an ultra-minimal LLVM, built in layers:
 | `sparc` | SPARC V7, 32-bit big endian, register windows, optionally V8's multiply and divide (`--cpu +v8`) or V8+ (V9 instructions, `--cpu +v8plus`, the UltraSPARC models) | SysV SPARC ABI (V8+: SCD 2.4), static ELF32 |
 | `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
-| `hppa` | PA-RISC 1.1, big endian, optionally PA 2.0's fused multiply-add (`--cpu +fma`) and the multimedia halfword lanes MAX-1 and MAX-2 (`+max1`, `+max2`) | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
-| `hppa64` | PA-RISC 2.0 wide mode, big endian | HP's 64-bit runtime (as hppa64-linux), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
+| `hppa` | PA-RISC 1.1, big endian, optionally PA 2.0's fused multiply-add (`--cpu +fma`) and the multimedia halfword lanes MAX-1 and MAX-2 (`+max1`, `+max2`) | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here); tested on a PA-8900 (`REMOTE`) |
+| `hppa64` | PA-RISC 2.0 wide mode, big endian | HP's 64-bit runtime (as hppa64-linux), static ELF64, objects; **not working in wide mode yet**: a PA-8900 with a 64-bit Linux 6.6 kernel starts the executables, but their system calls fail (`write` ENOTDIR, `exit` EFAULT under strace), not analyzed; checked in narrow mode (see below) |
 | `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
 | `i860` | Intel i860XR, little endian, pipelined FP, dual-instruction mode, 2-lane vectors in FP pairs | Linux/i860 (the port's gcc), static ELF32, objects |
 | `avr` | 8-bit AVR, the ATmega2560 (avr6), 16-bit words in register pairs, freestanding (proof of concept) | avr-gcc's, static ELF32 with a startup stub, no floats yet |
@@ -4791,6 +4791,11 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   alignment peeling outweigh the few vector steps). qemu runs MAX-1 on its
   PA 2.0 CPUs only (its `pa-7300lc` faults on `hadd`), so `max1` is tested
   on the PA-8700 (a vector variant of the ext mode); hardware tests pending.
+- On hardware: `REMOTE=user@host TARGETS=hppa tests/run.sh` runs the
+  programs on a 64-bit PA-RISC Linux machine (`parisc64` runs 32-bit
+  `hppa` programs). On an HP C8000 (PA-8900, 1 GHz, Linux 6.6) at master
+  c9b5fc5 all 562 tests passed: plain, high base, soft, pic, ext (MAX-1)
+  and shared modes (no `obj` mode: no hppa-linux GNU ld on the host).
 - Tests run under `qemu-hppa -cpu pa-7300lc` (a PA-RISC 1.1 CPU, so PA 2.0
   instructions would fault). The `obj` mode needs GNU ld for hppa-linux in
   `HPPA_CROSS` (default `hppa-linux-gnu-`); with binutils 2.47 built from

@@ -89,6 +89,8 @@ runner() {
 	case $rm in armv7*|armv8l) rm=arm ;; esac
 	# 64-bit SPARC machines run 32-bit SPARC programs (V7, V8 and V8+)
 	[ $m = sparc ] && [ "$rm" = sparc64 ] && rm=sparc
+	# 64-bit PA-RISC kernels run 32-bit hppa programs
+	[ $m = parisc ] && [ "$rm" = parisc64 ] && rm=parisc
 	if [ -n "$REMOTE" ] && [ "$rm" = "$m" ]; then echo tests/remote.sh
 	elif [ "$hm" = "$m" ]; then echo ""
 	elif [ $m = i860 ]; then echo batch
