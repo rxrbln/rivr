@@ -7327,6 +7327,28 @@ latin1 98, valid ASCII 101, valid mixed 45 (gcc 116, 101, 93, 91, 115,
 MFLOPS (1.04x; gcc 110, 150, 29, 71, 180, 108): Monte Carlo and sparse
 ahead, FFT and LU behind.
 
+A Transmeta Efficeon TM8000 (CPUID `GenuineTMx86` family 15 model 2,
+1.2 GHz, 1 MB L2, 977 MB RAM; cmov, MMX, SSE and SSE2, no SSE3; LongRun
+without a cpufreq driver, 1197 MHz before and after the run) in an HP
+t5000 on the same NFS root, master 6896d92: rivr `--cpu i686+mmx+sse2`
+(scalar floats in SSE2, vectors in SSE2; not scheduled) against gcc
+`-march=pentium4 -mfpmath=sse`, best of 2:
+
+| Efficeon TM8000 | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|-----------------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 448.8 | 441.7 | 0.98x | 459.6 |
+| SHA-256, 64 MiB (MB/s) | 43.8 | 40.3 | 1.09x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 13472915 | 3348350 | 4.02x | |
+| CoreMark workloads (iter/s) | 3385 | 3991 | 0.85x | 4004 |
+
+UTF-8 kernels (MB/s): ascii 768, count 1720, lead 346, latin1 237, valid
+ASCII 805, valid mixed 59 (gcc 328, 323, 242, 208, 327, 89). SciMark FFT
+228, SOR 379, MC 107, sparse 137, LU 567, composite 283 MFLOPS (1.00x; gcc
+278, 379, 53, 148, 550, 282). LINPACK 100, 100-u, 500, 500-u: 565, 441,
+232, 224 MFLOPS (gcc 488, 572, 253, 275). Image rgba-y 82, planar-y 171,
+ycbcr 32, blend 92, adds 281, thresh 366, blur 104, sobel 44 Mpixel/s
+(gcc 57, 54, 37, 53, 99, 191, 60, 40).
+
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
 tables (pairing, AGI, FPU overlap, FXCH pairing, FST's early operand),
