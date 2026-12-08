@@ -4818,6 +4818,32 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   `hppa` programs). On an HP C8000 (PA-8900, 1 GHz, Linux 6.6) at master
   c9b5fc5 all 562 tests passed: plain, high base, soft, pic, ext (MAX-1)
   and shared modes (no `obj` mode: no hppa-linux GNU ld on the host).
+- Benchmarks on that C8000 (`REMOTE=user@host EXTS=fma+max2
+  NATIVE=-march=2.0 PIN=1 tests/bench/remote.sh`, master cb7f2e4): rivr's
+  baseline (PA 1.1) against gcc 12.2 `-O2` at its default, PA 1.1 with
+  `-mschedule=8000`; rivr `--cpu +fma+max2` and gcc `-O3 -march=2.0` beside
+  them:
+
+  | C8000, PA-8900 1 GHz | rivr PA 1.1 | gcc `-O2` | vs gcc | rivr `+fma+max2` | gcc `-O3 -march=2.0` |
+  |---|---:|---:|---:|---:|---:|
+  | SHA-256 (MB/s) | 34.3 | 34.0 | 1.01x | | |
+  | Dhrystone (DMIPS) | 8629 | 2669 | 3.23x | | |
+  | CoreMark workloads (iter/s) | 2256 | 2129 | 1.06x | 2256 | 2185 |
+  | Richards ms (lower is better) | 456.0 | 392.0 | 0.86x | 456.0 | 392.0 |
+  | SciMark composite (MFLOPS) | 338 | 339 | 1.00x | 422 | 418 |
+  | LINPACK 100, 100-u (MFLOPS) | 572, 470 | 381, 642 | 1.50x, 0.73x | 738, 613 | 723, 763 |
+  | LINPACK 500, 500-u | 338, 317 | 278, 388 | 1.22x, 0.82x | 381, 364 | 355, 403 |
+  | Adler-32 bytes, sums (MB/s) | 442, 48 | 409, 39 | 1.08x, 1.23x | 442, 49 | 409, 40 |
+  | UTF-8 ascii, count, lead, latin1 (MB/s) | 311, 342, 200, 258 | 294, 233, 169, 243 | 1.06-1.47x | 305, 342, 200, 254 | 294, 230, 579, 233 |
+  | UTF-8 valid ASCII, valid mixed | 329, 89 | 323, 89 | 1.02x, 1.00x | 329, 89 | 294, 104 |
+  | image rgba-y, planar-y, blend (Mpixel/s) | 95, 99, 19 | 86, 94, 17 | 1.05-1.12x | 95, 99, 19 | 89, 88, 17 |
+  | image ycbcr, adds, thresh, blur, sobel | 19, 148, 144, 86, 49 | 26, 170, 182, 99, 64 | 0.73-0.87x | 19, 146, 144, 86, 49 | 26, 170, 182, 100, 63 |
+  | nn16 matvec, matmul (MFLOPS) | 43, 43 | | | 47, 46 | |
+
+  The fused multiply-add carries SciMark (LU 556 to 758) and LINPACK 100
+  (572 to 738, ahead of gcc's PA 2.0 code); MAX-2 changes no integer
+  kernel here. Behind: Richards, the unrolled LINPACK, the image kernels
+  ycbcr to sobel; gcc's PA 2.0 UTF-8 lead (579) not analyzed.
 - Tests run under `qemu-hppa -cpu pa-7300lc` (a PA-RISC 1.1 CPU, so PA 2.0
   instructions would fault). The `obj` mode needs GNU ld for hppa-linux in
   `HPPA_CROSS` (default `hppa-linux-gnu-`); with binutils 2.47 built from
