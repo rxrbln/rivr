@@ -2475,16 +2475,22 @@ bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
     }
     if (i == b->term() || isC(i))
       continue;
+    if (i->ty == IT_W && !(i->args.n && isFloatTy(i->args[0]->ty))) {
+      if (binary(i->op) && dfaKnown(d, i->args[0], a) && dfaKnown(d, i->args[1], c) &&
+          foldBinary(i->op, i->args[0]->ty, a, c, M.wordBits, r, (u32)i->imm)) {
+        dfaSet(d, i, r);
+        continue;
+      }
+      if (unary(i->op) && dfaKnown(d, i->args[0], a) && foldUnary(i->op, i->ty, i->args[0]->ty, a, i->imm, i->sign, M.wordBits, r)) {
+        dfaSet(d, i, r);
+        continue;
+      }
+      if (i->op == Op::Select && dfaKnown(d, i->args[0], a) && dfaKnown(d, i->args[a ? 1 : 2], r)) {
+        dfaSet(d, i, r);
+        continue;
+      }
+    }
     added++;
-    if (i->ty != IT_W || (i->args.n && isFloatTy(i->args[0]->ty)))
-      continue;
-    if (binary(i->op) && dfaKnown(d, i->args[0], a) && dfaKnown(d, i->args[1], c) &&
-        foldBinary(i->op, i->args[0]->ty, a, c, M.wordBits, r, (u32)i->imm))
-      dfaSet(d, i, r);
-    else if (unary(i->op) && dfaKnown(d, i->args[0], a) && foldUnary(i->op, i->ty, i->args[0]->ty, a, i->imm, i->sign, M.wordBits, r))
-      dfaSet(d, i, r);
-    else if (i->op == Op::Select && dfaKnown(d, i->args[0], a) && dfaKnown(d, i->args[a ? 1 : 2], r))
-      dfaSet(d, i, r);
   }
   d.insts += added;
   Inst* t = b->term();
@@ -2500,8 +2506,13 @@ bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
         return true;
     } else if (t->op == Op::CondBr || t->op == Op::Switch) {
       if (dfaKnown(d, t->args[0], c)) {
-        if (dfaSearch(d, b, decided(t, c), X))
+        Block* to = decided(t, c);
+        if (dfaSearch(d, b, to, X))
           return true;
+        if (!d.self && t->op == Op::CondBr && !d.on[to->id]) {
+          d.target = to;
+          return true;
+        }
       } else if (t->op == Op::CondBr && t->tgt[0] != t->tgt[1]) {
         if (dfaSearch(d, b, t->tgt[0], X) || dfaSearch(d, b, t->tgt[1], X))
           return true;

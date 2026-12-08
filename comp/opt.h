@@ -496,7 +496,7 @@ struct Opt {
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
         ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
-    const u32 budget = ops;
+    const u32 budget = ops * 2;
     for (bool again = true; again && grown < budget;) {
       again = false;
       for (u32 k = 0; k < f->blocks.n; k++)
