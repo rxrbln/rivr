@@ -7546,6 +7546,11 @@ adds 199, thresh 392, blur 119, sobel 14 Mpixel/s (gcc 41, 33, 19, 43,
 112, 213, 34, 21; gcc `-O3` sobel 97, not analyzed). nn16 matvec and
 matmul 23 MFLOPS (gcc without `_Float16` on i386, no comparison).
 Adler-32 not run (the NFS root's static zlib holds LTO objects).
+Again on master f8c3886 (loop unswitching, IR loop-invariant code motion,
+type-based alias analysis, inline x87 64-bit conversions): CoreMark 2581
+iter/s (from 2518; 0.90x, gcc 2858), Dhrystone 17519972 Dhry/s (from
+16.8 M), Richards 445.0 ms (0.92x, gcc 410.3), SciMark composite 153
+(sparse 142 to 137), SHA-256, UTF-8, image and LINPACK unchanged.
 
 A VIA Nehemiah (C3, CPUID `CentaurHauls` family 6 model 9, 1.0 GHz, 969
 MB RAM; cmov, MMX and SSE, no SSE2 or 3DNow!) in a VIA CLE266 board on
