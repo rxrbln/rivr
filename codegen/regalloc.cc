@@ -32,6 +32,7 @@ struct Range {
 
 // sorted, disjoint ranges
 struct Ranges {
+  static constexpr bool relocatable = true;
   Vec<Range> r;
   void finish() {
     msort(r, [](const Range& a, const Range& b) { return a.s < b.s; });
@@ -658,7 +659,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
                                                                                            : ri.order[c]; };
   u32 slots0 = f.slots.n;
   // a vreg restricted to a subset of its class (MFunc::vsub)
-  auto allowed = [&](u32 x, u32 r) { u8 k = x < f.vsub.n ? f.vsub[x] : 0; return !k || ri.sub[k].has(r); };
+  auto allowed = [&](u32 x, u32 r) {
+    u8 k = x < f.vsub.n ? f.vsub[x] : 0;
+    return !k || (k < countof(ri.sub) && ri.sub[k].has(r));
+  };
   auto inSub = [&](u32 r) { return ri.sub[1].has(r); };
   Vec<u32> restricted;
   for (u32 x = 0; x < f.vsub.n; x++)

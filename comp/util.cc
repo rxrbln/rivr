@@ -17,9 +17,12 @@ void fatal(const char* fmt, ...) {
   exit(1);
 }
 
-Arena::~Arena() {
+Arena::~Arena() { reset(); }
+
+void Arena::reset() {
   for (u32 i = dtors.n; i-- > 0;)
     dtors[i].fn(dtors[i].obj);
+  dtors.clear();
   while (head) {
     Chunk* n = head->next;
     free(head);

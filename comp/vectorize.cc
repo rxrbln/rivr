@@ -189,6 +189,7 @@ struct Vectorizer : VecBase {
   // and stores, else the structure packed in each lane, its fields by shifts,
   // or (perm) blocks of structures permuted, their sources psrc[src ..]
   struct Group {
+    static constexpr bool relocatable = true;
     Inst* base;
     i64 start;
     u32 sz, st, used;

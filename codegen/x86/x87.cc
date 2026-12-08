@@ -41,6 +41,7 @@ struct Stackifier {
   Vec<u8> liveIn, liveOut;
   Vec<u32> parent;  // union-find over block entries 2b and exits 2b + 1
   struct Bundle {
+    static constexpr bool relocatable = true;
     u8 mask = 0;
     bool fixed = false;
     Vec<u32> order;

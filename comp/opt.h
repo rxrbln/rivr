@@ -606,6 +606,7 @@ struct Opt {
   // calls end a global's (callees write it by name). At the entry of main
   // globals hold their initial data, unless code calls main.
   struct KnownMem {
+    static constexpr bool relocatable = true;
     bool slot;
     u32 obj;
     bool ok;
@@ -824,6 +825,7 @@ struct Opt {
     bool plain;  // at the register iv or x (shifted): no displacement
   };
   struct Group {
+    static constexpr bool relocatable = true;
     Inst* b;
     i64 m;
     u32 s;  // log2 of m, 64 if no power of two
@@ -896,6 +898,7 @@ struct Opt {
   // path or under a condition invariant in them), as LoopVersioningLICM's
   // one check: where it fails the original loop runs.
   struct Level {
+    static constexpr bool relocatable = true;
     Loop L;
     Inst *i0, *n, *g;  // counted bounds; g: the condition entering the inner loop
     bool down;

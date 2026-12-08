@@ -20,6 +20,7 @@ struct AbiLeaf {
   u8 in = 0;
 };
 struct AbiArg {
+  static constexpr bool relocatable = true;
   u8 ty = IT_VOID;
   u32 size = 0;
   u32 align = 0;        // of the aggregate (AAPCS32 places 8-byte aligned ones at even registers)
@@ -41,6 +42,7 @@ struct AbiPiece {
   u32 off;
 };
 struct AbiPart {
+  static constexpr bool relocatable = true;
   bool indirect = false;
   Vec<AbiPiece> pieces;
 };
@@ -51,6 +53,7 @@ struct AbiPart {
 // legalization (a 64-bit piece on a 32-bit target has two, low first),
 // locFirst the first of each piece; argStack the stack argument bytes.
 struct AbiSig {
+  static constexpr bool relocatable = true;
   bool sret = false, retPtr = false;
   Vec<AbiPart> params;
   AbiPart ret;

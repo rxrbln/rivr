@@ -295,7 +295,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         delete m;
     }
   } owner{&m, opt.freeAtExit};
-  u32 features = T.features & ~opt.noFeatures, W = T.wordBits();
+  u64 features = T.features & ~opt.noFeatures;
+  u32 W = T.wordBits();
+  loadedPath.clear();
+  clearGenerics();
   bool lib = opt.object || opt.shared;
   // targets of narrower words get the runtime helpers for 64-bit integers
   if (W < 64) {
@@ -340,6 +343,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     parseTokens(t, m);
   srcToks.clear();
   srcIds.clear();
+  loadedPath.clear();
   exitOnErrors();
   sema(m, W / 8, T.maxAlign, !lib, T.syscallFn != nullptr);
   exitOnErrors();

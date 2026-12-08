@@ -106,9 +106,11 @@ static const char* opNames[] = {
     "subc",
 };
 
+static_assert(countof(opNames) == (u32)Op::SubC + 1, "opNames out of sync with Op");
+
 const char* opName(Op o) { return opNames[(int)o]; }
 
-const char* featureName(u32 bit) {
+const char* featureName(u64 bit) {
   switch (bit) {
   case FT_MUL: return "mul";
   case FT_DIV: return "div";

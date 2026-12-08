@@ -656,6 +656,7 @@ struct Lit {
   bool operator==(const Lit& o) const { return kind == o.kind && skind == o.skind && sym == o.sym && val == o.val; }
 };
 struct Pool {
+  static constexpr bool relocatable = true;
   Vec<Lit> ents;
   Vec<u32> offs;
   u32 bytes = 0;

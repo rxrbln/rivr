@@ -705,6 +705,7 @@ struct I860Emitter : Emitter {
     return tmp.n / 4;
   }
   struct Acc {
+    static constexpr bool relocatable = true;
     Vec<u32> uses, defs;
     bool mem, store;
   };

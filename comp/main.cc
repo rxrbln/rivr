@@ -176,10 +176,10 @@ int main(int argc, char** argv) {
       while (!list.empty()) {
         size_t c = list.find(',');
         std::string_view n = list.substr(0, c);
-        u32 bit = 0;
+        u64 bit = 0;
         if (n == "all")
           bit = FT_ALL;
-        for (u32 b = 1; b < FT_ALL && !bit; b <<= 1)
+        for (u64 b = 1; b < FT_ALL && !bit; b <<= 1)
           if (n == featureName(b))
             bit = b;
         if (!bit)

@@ -11,8 +11,14 @@ inline bool isVreg(u32 r) { return r >= VREG0; }
 
 struct RegSet {
   u64 w[NPHYS / 64] = {};
-  void set(u32 r) { w[r >> 6] |= 1ull << (r & 63); }
-  void clr(u32 r) { w[r >> 6] &= ~(1ull << (r & 63)); }
+  void set(u32 r) {
+    if (r < NPHYS)
+      w[r >> 6] |= 1ull << (r & 63);
+  }
+  void clr(u32 r) {
+    if (r < NPHYS)
+      w[r >> 6] &= ~(1ull << (r & 63));
+  }
   bool has(u32 r) const { return r < NPHYS && (w[r >> 6] >> (r & 63) & 1); }
 };
 
@@ -173,6 +179,7 @@ enum FrameAt : u8 { FA_OUT,
                     FA_NONE };
 
 struct MBlock {
+  static constexpr bool relocatable = true;
   Vec<MInst> insts;
   Vec<u32> succs;
   Vec<double> weight;  // each successor edge's estimated frequency (Block::weight), empty: unknown
@@ -295,6 +302,7 @@ struct VarRange {
 };
 
 struct ObjFunc {
+  static constexpr bool relocatable = true;
   Sym name = 0;
   u32 off = 0, size = 0;
   bool emitted = false;
@@ -472,7 +480,7 @@ struct Target : TargetCost {
   bool excessFloat = false;                 // floats wider than their types (x87 without -mieee): IRModule::excess
   AddrModes addr;                           // IRModule's
   u8 cc = CC_SYSV_X64;                      // CallConv
-  u32 features = 0;                         // Feature bits
+  u64 features = 0;                         // Feature bits
   VecUnit vec;                              // vector unit for the loop vectorizer (FT_VEC)
   u32 ext = 0;                              // enabled optional ISA extensions, target specific bits
   u32 maxAlign = 0;                         // the C ABI's largest scalar alignment (m68k 2), 0: their size

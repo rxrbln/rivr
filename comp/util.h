@@ -33,6 +33,18 @@ constexpr u32 countof(const T (&)[N]) {
 // growable array; T must be trivially relocatable (PODs, pointers, Vec),
 // which excludes std::string
 template <class T>
+struct Vec;
+template <class T, class = void>
+struct IsRelocatable : std::is_trivially_copyable<T> {};
+template <class T>
+struct IsRelocatable<Vec<T>> : std::true_type {};
+template <class A, class B>
+struct IsRelocatable<std::pair<A, B>>
+    : std::integral_constant<bool, IsRelocatable<A>::value && IsRelocatable<B>::value> {};
+template <class T>
+struct IsRelocatable<T, std::enable_if_t<T::relocatable>> : std::true_type {};
+
+template <class T>
 struct Vec {
   T* p = nullptr;
   u32 n = 0, cap = 0;
@@ -69,6 +81,8 @@ struct Vec {
     cap = 0;
   }
   void reserve(u32 c) {
+    static_assert(alignof(T) <= alignof(std::max_align_t), "Vec<T> alignment exceeds malloc");
+    static_assert(IsRelocatable<T>::value, "Vec<T> requires trivially copyable or relocatable T");
     if (c <= cap)
       return;
     if (c > 0x80000000u)
@@ -159,7 +173,9 @@ struct Arena {
 
   Arena() = default;
   Arena(const Arena&) = delete;
+  Arena& operator=(const Arena&) = delete;
   ~Arena();
+  void reset();
   void* alloc(size_t sz, size_t align = 16);
   template <class T, class... A>
   T* make(A&&... a) {
@@ -210,6 +226,8 @@ void msortRec(T* a, T* tmp, u32 n, L& less) {
 }
 template <class T, class L>
 void msort(Vec<T>& v, L less) {
+  static_assert(std::is_trivially_destructible<T>::value && IsRelocatable<T>::value,
+                "msort requires trivially destructible relocatable T");
   if (v.n < 2)
     return;
   T* tmp = (T*)malloc(sizeof(T) * v.n);
@@ -231,8 +249,8 @@ struct StrTab {
   Arena mem;
   Sym intern(const char* s, u32 len);
   Sym intern(std::string_view s) { return intern(s.data(), (u32)s.size()); }
-  const char* str(Sym s) const { return ents[s].s; }
-  u32 len(Sym s) const { return ents[s].len; }
+  const char* str(Sym s) const { return s < ents.n ? ents[s].s : ""; }
+  u32 len(Sym s) const { return s < ents.n ? ents[s].len : 0; }
   u32 size() const { return ents.n; }
 
 private:

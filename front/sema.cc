@@ -34,6 +34,9 @@ u32 Type::align() const {
 }
 
 void Types::init(u32 pb, u32 ma) {
+  fns.clear();
+  multis.clear();
+  A.reset();
   ptrBytes = pb;
   maxAlign = ma;
   auto mkInt = [&](u8 bits, bool sign) { Type* t = A.make<Type>(); t->kind = Type::Int; t->bits = bits; t->sign = sign; return t; };

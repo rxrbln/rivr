@@ -43,7 +43,7 @@ struct Expander {
 
   Expander(IRModule& m, IRFunc* fn) : M(m), f(fn), W(m.wordBits) {}
 
-  bool has(u32 ft) const { return M.features & ft; }
+  bool has(u64 ft) const { return (M.features & ft) != 0; }
   // the target's own helper of the word or the double word product: its
   // word products are the target's sequences
   bool ownProduct() const {

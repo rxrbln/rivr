@@ -28,6 +28,7 @@ struct DwarfFix {
 };
 
 struct DebugSection {
+  static constexpr bool relocatable = true;
   const char* name = "";
   Vec<u8> data;
   Vec<DwarfFix> fixes;

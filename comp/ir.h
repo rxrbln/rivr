@@ -284,6 +284,7 @@ struct DbgMember {
   u64 off;
 };  // enumerators: off is the value
 struct DbgType {
+  static constexpr bool relocatable = true;
   // Function: a subroutine type, result elem (when count is 1), the
   // parameters' types in members
   enum Kind : u8 { Base,
@@ -337,6 +338,7 @@ struct ArgLoc {
 // first of Arg k), the result words, the stack argument bytes, those the
 // callee removes (i386: the hidden result pointer)
 struct CallSig {
+  static constexpr bool relocatable = true;
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
   u32 argStack = 0;
@@ -397,6 +399,7 @@ struct GlobalRef {
 // RELRO: read-only data holding addresses (relocated, .data.rel.ro in objects);
 // NONE: left out of a program, nothing refers to it
 struct Global {
+  static constexpr bool relocatable = true;
   enum Sect : u8 { RODATA,
                    DATA,
                    BSS,
@@ -424,54 +427,54 @@ struct DbgGlobal {
 // (PowerPC), or by type but 32-bit values sign-extended (RV64)
 // target features; the generic expansion (comp/expand.cc) replaces what a
 // target lacks
-enum Feature : u32 {
-  FT_MUL = 1u << 0,         // word multiplication
-  FT_DIV = 1u << 1,         // word division and remainder
-  FT_ROT32 = 1u << 2,       // 32-bit rotates
-  FT_ROT64 = 1u << 3,       // 64-bit rotates of 64-bit words
-  FT_BSWAP = 1u << 4,       // byte reversal of 16 and 32 bits and words in registers
-  FT_BSWAP_MEM = 1u << 5,   // byte-reversed loads and stores (Bswap of a load, stored Bswap)
-  FT_MISALIGNED = 1u << 6,  // wide loads and stores at any address
-  FT_VEC = 1u << 7,         // scalable vectors, the loop vectorizer targets them
-  FT_SELECT = 1u << 8,      // word selects (cmov, csel, isel)
-  FT_FSQRT = 1u << 9,       // float square root
-  FT_FMA = 1u << 10,        // fused multiply-add
-  FT_FMINMAX = 1u << 11,    // FMin and FMax (else the front end branches)
-  FT_FMOVE = 1u << 12,      // Bitcast between integer and float registers (else through memory)
-  FT_CMP32 = 1u << 13,      // compares of the low 32 bits of 64-bit words (imm 32)
-  FT_INDEXED = 1u << 14,    // loads and stores at base + (index << scale)
-  FT_CLOOP = 1u << 15,      // a loop count register (CountSet, CountBr)
-  FT_PREFETCH = 1u << 16,   // Prefetch of address streams in loops
-  FT_CLZ = 1u << 17,        // leading zero counts (Clz)
-  FT_DIV32 = 1u << 18,      // division of the low 32 bits of 64-bit words (imm 32), with FT_DIV
-  FT_FROUND = 1u << 19,     // FRound in all modes, f32 and f64
-  FT_F16 = 1u << 20,        // IEEE binary16 arithmetic (RISC-V Zfh, ARMv8.2 FP16), with FT_F16CVT
-  FT_F16CVT = 1u << 21,     // binary16 in float registers: loads, stores, moves, conversions
-  FT_MADD = 1u << 22,       // multiply-adds that may round the product, for contraction (MIPS IV)
-  FT_CARRY = 1u << 23,      // add with carry, subtract with borrow (AddC, SubC)
+enum Feature : u64 {
+  FT_MUL = 1ull << 0,         // word multiplication
+  FT_DIV = 1ull << 1,         // word division and remainder
+  FT_ROT32 = 1ull << 2,       // 32-bit rotates
+  FT_ROT64 = 1ull << 3,       // 64-bit rotates of 64-bit words
+  FT_BSWAP = 1ull << 4,       // byte reversal of 16 and 32 bits and words in registers
+  FT_BSWAP_MEM = 1ull << 5,   // byte-reversed loads and stores (Bswap of a load, stored Bswap)
+  FT_MISALIGNED = 1ull << 6,  // wide loads and stores at any address
+  FT_VEC = 1ull << 7,         // scalable vectors, the loop vectorizer targets them
+  FT_SELECT = 1ull << 8,      // word selects (cmov, csel, isel)
+  FT_FSQRT = 1ull << 9,       // float square root
+  FT_FMA = 1ull << 10,        // fused multiply-add
+  FT_FMINMAX = 1ull << 11,    // FMin and FMax (else the front end branches)
+  FT_FMOVE = 1ull << 12,      // Bitcast between integer and float registers (else through memory)
+  FT_CMP32 = 1ull << 13,      // compares of the low 32 bits of 64-bit words (imm 32)
+  FT_INDEXED = 1ull << 14,    // loads and stores at base + (index << scale)
+  FT_CLOOP = 1ull << 15,      // a loop count register (CountSet, CountBr)
+  FT_PREFETCH = 1ull << 16,   // Prefetch of address streams in loops
+  FT_CLZ = 1ull << 17,        // leading zero counts (Clz)
+  FT_DIV32 = 1ull << 18,      // division of the low 32 bits of 64-bit words (imm 32), with FT_DIV
+  FT_FROUND = 1ull << 19,     // FRound in all modes, f32 and f64
+  FT_F16 = 1ull << 20,        // IEEE binary16 arithmetic (RISC-V Zfh, ARMv8.2 FP16), with FT_F16CVT
+  FT_F16CVT = 1ull << 21,     // binary16 in float registers: loads, stores, moves, conversions
+  FT_MADD = 1ull << 22,       // multiply-adds that may round the product, for contraction (MIPS IV)
+  FT_CARRY = 1ull << 23,      // add with carry, subtract with borrow (AddC, SubC)
   // products by multiply steps, one per multiplier bit (SPARC V7 mulscc):
   // without FT_MUL, high products and those by constants stay inline
-  FT_MULSTEP = 1u << 24,
+  FT_MULSTEP = 1ull << 24,
   // 64-bit products, quotients and remainders of word pairs: legalization's
   // calls of __muldi3, __udivdi3, __divdi3, __umoddi3, __moddi3 the backend
   // selects inline (SPARC V8+ mulx, udivx, sdivx)
-  FT_MULDIV64 = 1u << 25,
-  FT_FMAF = 1u << 26,  // fused multiply-add of f32 only (SH-4 fmac)
+  FT_MULDIV64 = 1ull << 25,
+  FT_FMAF = 1ull << 26,  // fused multiply-add of f32 only (SH-4 fmac)
   // conversions between floats and integers of two words (IToF of a pair,
   // FToI halves) and unsigned words, kept by legalization (i386's x87)
-  FT_FCVT64 = 1u << 27,
-  FT_UADDSAT = 1u << 28,  // scalar unsigned saturating add (UAddSat)
-  FT_ABS = 1u << 29,      // scalar integer absolute value (Abs)
-  FT_ALL = (1u << 30) - 1,
+  FT_FCVT64 = 1ull << 27,
+  FT_UADDSAT = 1ull << 28,  // scalar unsigned saturating add (UAddSat)
+  FT_ABS = 1ull << 29,      // scalar integer absolute value (Abs)
+  FT_ALL = (1ull << 30) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 30,
+  FT_FDIV = 1ull << 30,
   // with FT_DIV: the divide gives the remainder itself (x86 edx, MIPS hi,
   // RISC-V rem), not by a product and difference after it
-  FT_REM = 1u << 31,
+  FT_REM = 1ull << 31,
 };
 // a fused multiply-add instruction for float type ty
-inline bool hasFMA(u32 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }
+inline bool hasFMA(u64 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)
 enum FRoundMode : u8 { FR_TRUNC,
@@ -480,7 +483,7 @@ enum FRoundMode : u8 { FR_TRUNC,
                        FR_ROUND,
                        FR_EVEN,
                        FR_COUNT };
-const char* featureName(u32 bit);
+const char* featureName(u64 bit);
 
 // limits of a count register (FT_CLOOP): counts tested as signed words
 // (below 2^(w-1)), a count that does not survive calls (system calls and
@@ -661,7 +664,7 @@ struct IRModule {
   bool excess = false;         // Target::excessFloat: a cast to the same float type is an FConv
   AddrModes addr;              // the target's address modes
   u8 cc = 0;                   // CallConv of the target
-  u32 features = 0;            // Feature bits of the target
+  u64 features = 0;            // Feature bits of the target
   VecUnit vec;                 // the target's vector unit (FT_VEC)
   bool debug = false;
   Vec<DbgType> dbgTypes;
