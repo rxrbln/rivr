@@ -493,7 +493,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           u32 x = d - VREG0;
           weight[x] += freq;
           pinned[x] |= T.branchDef(m);
-          if (!ndefs[x]++ && T.remat(m) && m.r[0] == d) {
+          if (!ndefs[x]++ && !(m.flags & MF_HERE) && T.remat(m) && m.r[0] == d) {
             rdef[x] = m;
             rok[x] = 1;
           }
@@ -1044,7 +1044,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             continue;
           at[x].push(l);
           for (u32 o = 0; o < L.body.n; o++)
-            if (nested(l, o))
+            if (L.pre[o] >= 0 && nested(l, o))
               add(heldIn(o), (u32)r, HUGE_VAL);
           covered = true;
         }
@@ -1073,6 +1073,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   };
   auto loc = [&](u32 r) { return isVreg(r) ? (u32)assign[r - VREG0] : r; };
   Vec<i32> emergency;  // the slots of registers borrowed for spilled uses
+  Vec<u32> impUses, impDefs;
   for (MBlock& mb : f.blocks) {
     Vec<MInst> out;
     out.reserve(mb.insts.n);
@@ -1167,7 +1168,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       // in an emergency slot (LLVM's RegScavenger)
       u32 nb = 0, borrowed[MI_OPS];
       u8 bcls[MI_OPS];
-      u32 picked[MI_OPS], npk = 0;
+      u32 picked[MI_OPS], npk = 0, dpicked[MI_OPS], ndpk = 0;
+      bool impReady = false;
       auto isScratch = [&](u8 c, u32 p) {
         for (u32 s = 0; s < countof(ri.scratch[c]); s++)
           if (p == ri.scratch[c][s])
@@ -1178,13 +1180,22 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         if (isScratch(c, p))
           return true;
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-          if (overlaps(p, loc(orig.r[j])))
+          if (!spilled(orig.r[j]) && overlaps(p, loc(orig.r[j])))
+            return true;
+        for (u32 r : impUses)
+          if (!isVreg(r) && overlaps(p, r))
+            return true;
+        for (u32 r : impDefs)
+          if (!isVreg(r) && overlaps(p, r))
             return true;
         for (u32 q = 0; q < nb; q++)
           if (overlaps(p, borrowed[q]))
             return true;
         for (u32 q = 0; q < npk; q++)
           if (overlaps(p, picked[q]))
+            return true;
+        for (u32 q = 0; q < ndpk; q++)
+          if (overlaps(p, dpicked[q]))
             return true;
         return isScratch(ri.cls[p], p);
       };
@@ -1196,6 +1207,13 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         return false;
       };
       auto borrow = [&](u8 c) {
+        if (!impReady) {
+          impUses.clear();
+          impDefs.clear();
+          bool clob = false;
+          T.operands(orig, impUses, impDefs, clob);
+          impReady = true;
+        }
         for (u32 p : f.order[c].n ? f.order[c] : ri.order[c])
           if (!busy(p, c)) {
             while (emergency.n <= nb)
@@ -1205,7 +1223,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
               f.slots.push(MSlot{sz, al, 0});
               emergency[nb] = (i32)f.slots.n - 1;
             }
-            out.push(T.spillStore(p, (u32)emergency[nb], c));
+            MInst st = T.spillStore(p, (u32)emergency[nb], c);
+            st.line = m.line;
+            st.file = m.file;
+            st.site = m.site;
+            out.push(st);
             bcls[nb] = c;
             return borrowed[nb++] = p;
           }
@@ -1228,7 +1250,15 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       }
       // spilled defs: one that is also read keeps the scratch register of
       // its use (an updated address), the others take the free ones
-      u32 posts[MI_OPS], np = 0, taken[RC_COUNT] = {};
+      u32 posts[MI_OPS], np = 0;
+      auto defClash = [&](u32 p) {
+        if (T.earlyDef(m) && clash(p))
+          return true;
+        for (u32 q = 0; q < ndpk; q++)
+          if (overlaps(p, dpicked[q]))
+            return true;
+        return false;
+      };
       for (u32 j = 0; j < m.nd; j++) {
         u32 r = m.r[j];
         if (!isVreg(r) || assign[r - VREG0] >= 0)
@@ -1236,10 +1266,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         for (u32 q = m.nd; q < (u32)m.nd + m.nu; q++)
           if (orig.r[q] == r) {
             m.r[j] = m.r[q];
-            u8 c = f.vclass[r - VREG0];
-            for (u32 s = 0; s < countof(ri.scratch[c]); s++)
-              if (ri.scratch[c][s] == m.r[q])
-                taken[c] |= 1u << s;
+            dpicked[ndpk++] = m.r[q];
+            break;
           }
       }
       u32 next[RC_COUNT] = {};
@@ -1258,11 +1286,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         }
         u8 c = f.vclass[x];
         if (isVreg(m.r[j])) {
-          while (next[c] < countof(ri.scratch[c]) && (taken[c] >> next[c] & 1))
+          while (next[c] < countof(ri.scratch[c]) && defClash(ri.scratch[c][next[c]]))
             next[c]++;
-          if (next[c] >= countof(ri.scratch[c]))
-            fatal("internal: too many spilled operands");
-          m.r[j] = ri.scratch[c][next[c]++];
+          u32 p = next[c] < countof(ri.scratch[c]) ? ri.scratch[c][next[c]++] : borrow(c);
+          m.r[j] = p;
+          dpicked[ndpk++] = p;
         }
         posts[np++] = j;
       }
@@ -1276,8 +1304,13 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         st.site = m.site;
         out.push(st);
       }
-      for (u32 q = 0; q < nb; q++)
-        out.push(T.spillLoad(borrowed[q], (u32)emergency[q], bcls[q]));
+      for (u32 q = 0; q < nb; q++) {
+        MInst ld = T.spillLoad(borrowed[q], (u32)emergency[q], bcls[q]);
+        ld.line = m.line;
+        ld.file = m.file;
+        ld.site = m.site;
+        out.push(ld);
+      }
     }
     mb.insts = std::move(out);
   }
@@ -1614,19 +1647,18 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
         uses.clear();
         defs.clear();
         T.operands(m, uses, defs, clobber);
-        auto mark = [&](u32 r, bool d) {
-          if (r >= NPHYS)
-            return;
-          d ? dead.set(r) : dead.clr(r);
-          for (u32 a : T.ri.alias[r])
-            d ? dead.set(a) : dead.clr(a);
-        };
-        // a predicated instruction may leave its defs as they were
+        // a predicated instruction may leave its defs as they were;
+        // defining a sub-register does not kill an aliased super-register
         for (u32 d : defs)
-          if (!m.pred)
-            mark(d, true);
-        for (u32 u : uses)
-          mark(u, false);
+          if (!m.pred && d < NPHYS)
+            dead.set(d);
+        for (u32 u : uses) {
+          if (u >= NPHYS)
+            continue;
+          dead.clr(u);
+          for (u32 a : T.ri.alias[u])
+            dead.clr(a);
+        }
       }
       if (!drop)
         out[--keep] = m;

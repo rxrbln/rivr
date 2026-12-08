@@ -100,6 +100,27 @@ struct Filler {
     return false;
   }
 
+  bool overlaps(u32 a, u32 b) const {
+    if (a == b)
+      return true;
+    const RegInfo* ri = e.regInfo();
+    if (ri && a < NPHYS)
+      for (u32 x : ri->alias[a])
+        if (x == b)
+          return true;
+    return false;
+  }
+  bool isLive(const RegSet& s, u32 r) const {
+    if (s.has(r))
+      return true;
+    const RegInfo* ri = e.regInfo();
+    if (ri && r < NPHYS)
+      for (u32 a : ri->alias[r])
+        if (s.has(a))
+          return true;
+    return false;
+  }
+
   void liveness() {
     const u32 W64 = NPHYS / 64;
     Vec<RegSet> gen, kill;
@@ -111,9 +132,15 @@ struct Filler {
         if ((m.flags & MF_DBG) || m.op == OP_TABLE)
           continue;
         info(m, xi);
-        for (u32 r : xi.uses)
+        const RegInfo* ri = e.regInfo();
+        for (u32 r : xi.uses) {
           if (!kill[b].has(r))
             gen[b].set(r);
+          if (ri && r < NPHYS)
+            for (u32 a : ri->alias[r])
+              if (!kill[b].has(a))
+                gen[b].set(a);
+        }
         for (u32 r : xi.defs)
           kill[b].set(r);
       }
@@ -152,7 +179,7 @@ struct Filler {
           return;
       }
       if (!b || refs[b])
-        seq.push(Ent{nullptr, p - 3, G_BEFORE});
+        seq.push(Ent{nullptr, p - 1, G_BEFORE});
       if (!b)
         return;
       k = f.blocks[--b].insts.n;
@@ -275,9 +302,9 @@ struct Filler {
       info(x, xi);
       bool dep = (xi.load || xi.store) && ymem;
       for (u32 r : xi.defs)
-        dep |= yu.has(r) || yd.has(r) || early.has(r);
+        dep |= isLive(yu, r) || isLive(yd, r) || isLive(early, r);
       for (u32 r : xi.uses)
-        dep |= yd.has(r);
+        dep |= isLive(yd, r);
       if (!dep && xi.slot && cfiOK(x, in[k], ycfi) && bytes(x) == e.slotBytes() && hazardFree(b, i, k)) {
         MInst m = x;
         MInst& br = in[k];
@@ -403,7 +430,7 @@ struct Filler {
       if (!fl)
         return false;
       for (u32 r : xi.defs)
-        if (fl->has(r))
+        if (isLive(*fl, r))
           return false;
     }
     if (W) {
@@ -426,42 +453,43 @@ struct Filler {
   // a slot that always runs, filled otherwise, for a copy that passes a
   // filled jump at the target: the slot's instruction goes before the
   // branch, unless it writes what the branch reads or reads what it writes
-  void refill(u32 b, u32 k, u8 w) {
+  bool refill(u32 b, u32 k, u8 w) {
     Vec<MInst>& in = f.blocks[b].insts;
     if (W || in[k].ds != DS_SLOT || k + 1 >= in.n)
-      return;
+      return false;
     i32 t = first(in[k].sym);
     if (t < 0)
-      return;
+      return false;
     const MInst& j = f.blocks[in[k].sym].insts[(u32)t];
     if (!e.isJump(j) || !(j.ds & DS_SLOT))
-      return;
+      return false;
     MInst y = in[k + 1];
     if (y.cfi || (y.flags & MF_DBG))
-      return;
+      return false;
     Vec<u32> eu, ed;
     e.dsEarly(in[k], eu, ed);
     info(y, xi);
     for (u32 r : xi.defs)
       for (u32 q : eu)
-        if (r == q)
-          return;
+        if (overlaps(r, q))
+          return false;
     for (u32 r : xi.defs)
       for (u32 q : ed)
-        if (r == q)
-          return;
+        if (overlaps(r, q))
+          return false;
     for (u32 r : xi.uses)
       for (u32 q : ed)
-        if (r == q)
-          return;
+        if (overlaps(r, q))
+          return false;
     in.erase(k + 1);
     in[k].ds = 0;
     if (!fromTarget(b, k, w)) {
       in.insert(k + 1, y);
       in[k].ds = DS_SLOT;
-      return;
+      return false;
     }
     in.insert(k, y);
+    return true;
   }
 
   // (3) the fall-through's first instruction, when only the branch at k,
@@ -484,7 +512,7 @@ struct Filler {
     if (!slotOK(x, true))
       return false;
     for (u32 r : xi.defs)
-      if (live[s].has(r))
+      if (isLive(live[s], r))
         return false;
     if (W) {
       seq.clear();
@@ -531,8 +559,8 @@ struct Filler {
           if ((w & FILL_TAKEN) && !tk)
             w &= ~FILL_TARGET;
           if (m.ds) {
-            if (pass && (w & FILL_TARGET) && (w & FILL_ALWAYS))
-              refill(b, k, w);
+            if (pass && (w & FILL_TARGET) && (w & FILL_ALWAYS) && refill(b, k, w))
+              k++;
             continue;
           }
           if (!(w & ~(FILL_TAKEN | FILL_ALWAYS)))

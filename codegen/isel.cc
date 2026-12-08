@@ -493,8 +493,11 @@ u64 ISel::laneMax(Inst* x, u32 depth) {
       return all;
     const Global& g = M.globals[(u32)c->args[0]->imm];
     u32 L = bits / 8;
+    if (g.sect != Global::RODATA || !g.data.n || (M.vec.bytes && g.data.n < M.vec.bytes))
+      return all;
+    u32 n = M.vec.bytes && M.vec.bytes < g.data.n ? M.vec.bytes : g.data.n;
     u64 m = x->args.n > 2 ? arg(2) : 0;
-    for (u32 k = 0; k < g.data.n; k++)
+    for (u32 k = 0; k < n; k++)
       if (g.data[k] < 0x80)
         m |= 0xffull << 8 * (M.bigEndian ? L - 1 - k % L : k % L);
     for (u32 sh = 1; sh < 64; sh *= 2)

@@ -158,7 +158,7 @@ struct Licm {
           continue;
         ops(is[k]);
         calls |= clob;
-        bool c = (every || T.rematCost(is[k]) > 1) && !(is[k].flags & MF_VOL) && !is[k].pred && !clob && ds.n && T.invariant(is[k]);
+        bool c = (every || T.rematCost(is[k]) > 1) && !(is[k].flags & (MF_VOL | MF_HERE)) && !is[k].pred && !clob && ds.n && T.invariant(is[k]);
         for (u32 u : us)
           if (isVreg(u) && !self(u)) {
             VReg& x = touch(u);
@@ -386,7 +386,7 @@ struct Licm {
           continue;
         ops(is[k]);
         calls |= clob;
-        bool inv = !(is[k].flags & MF_VOL) && !is[k].pred && !clob && ds.n == 1 && T.invariant(is[k]);
+        bool inv = !(is[k].flags & (MF_VOL | MF_HERE)) && !is[k].pred && !clob && ds.n == 1 && T.invariant(is[k]);
         for (u32 u : us)
           if (isVreg(u) && !self(u) && nd[u - VREG0] && blk[u - VREG0] == b)
             rd[u - VREG0] = 1;

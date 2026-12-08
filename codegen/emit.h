@@ -75,6 +75,7 @@ struct Emitter {
   virtual u32 hazard(const MInst* a, const MInst* b) { return 0; }
   virtual u32 hazardWindow() { return 0; }
   virtual u32 slotBytes() { return 4; }
+  virtual const RegInfo* regInfo() { return nullptr; }
   // after fallthrough(), before the layout: code the target inserts
   // (SuperH literal pools)
   virtual void prepare() {}

@@ -64,9 +64,23 @@ struct Flow {
   Flow(MFunc& fn, Target& t) : f(fn), T(t) {}
 
   bool defined(u32 r) {
-    for (u32 d : defs)
+    for (u32 d : defs) {
       if (d == r)
         return true;
+      if (d < NPHYS)
+        for (u32 a : T.ri.alias[d])
+          if (a == r)
+            return true;
+    }
+    return false;
+  }
+  bool clobbered(u32 r) {
+    if (T.ri.callerSaved.has(r))
+      return true;
+    if (r < NPHYS)
+      for (u32 a : T.ri.alias[r])
+        if (T.ri.callerSaved.has(a))
+          return true;
     return false;
   }
 
@@ -82,7 +96,7 @@ struct Flow {
     if (beforeInst && !clob)
       return;
     u32 cd = NOREG, cs = NOREG;
-    if (!beforeInst && !T.isCopy(m, cd, cs))
+    if (!beforeInst && (m.pred || !T.isCopy(m, cd, cs)))
       cd = cs = NOREG;
     for (u32 v = 0; v < nv; v++) {
       DLoc& l = st[v];
@@ -92,7 +106,7 @@ struct Flow {
       for (u32 k = 0; k < l.pieces(); k++) {
         if (!l.reg(k))
           continue;
-        auto gone = [&](u32 r) { return beforeInst ? T.ri.callerSaved.has(r) : defined(r); };
+        auto gone = [&](u32 r) { return beforeInst ? clobbered(r) : defined(r); };
         if (l.alt[k] != NOREG && gone(l.alt[k]))
           l.alt[k] = NOREG;
         if (gone(l.r[k])) {
@@ -143,13 +157,10 @@ struct Flow {
         defs.clear();
         bool clob;
         T.operands(c, uses, defs, clob);
-        if (!defined(m.r[0])) {
-          if (clob && T.ri.callerSaved.has(m.r[0]))
-            break;
-          continue;
-        }
+        if (!defined(m.r[0]))
+          break;
         u32 d, s;
-        if (T.isCopy(c, d, s) && d == m.r[0] && s != d) {
+        if (!c.pred && T.isCopy(c, d, s) && d == m.r[0] && s != d) {
           m.r[0] = s;
           b.insts.erase(i);
           b.insts.insert(j, m);
@@ -202,11 +213,8 @@ struct Flow {
             }
             first = false;
           }
-        // a predecessor not processed yet must not widen the state later
-        for (u32 p : preds[b])
-          if (!done[p])
-            for (u32 v = 0; v < nv; v++)
-              st[v] = DLoc();
+        if (b && first)
+          continue;
         for (u32 v = 0; v < nv; v++)
           in[b][v] = st[v];
         transfer(f.blocks[b], st);

@@ -254,6 +254,7 @@ void placeBlocks(MFunc& f, Target& T) {
     if (c == h) {
       c = first;
       setHead(first, (i32)c);
+      tail[c] = tail[h];
     }
     if (nx < 0)
       tail[c] = (i32)last;

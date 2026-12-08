@@ -132,7 +132,7 @@ struct Sched {
         Node& n = nodes.add();
         n.pos = p;
         n.cls = si.cls;
-        n.barrier = si.cls == OC_NONE || clob || m.cfi || m.pred;
+        n.barrier = si.cls == OC_NONE || clob || m.cfi || m.pred || (m.flags & MF_HERE);
         n.load = si.load;
         n.store = si.store;
         n.vol = m.flags & MF_VOL;
@@ -157,33 +157,68 @@ struct Sched {
           if (si.addr >> k & 1)
             addr.push(m.r[k]);
         n.r0 = regs.n;
-        n.nu = uses.n + si.uses.n;
-        n.nd = defs.n + si.defs.n;
         const OpCost& c = C.of(n.barrier ? (u8)OC_ALU : n.cls);
         n.lat = c.lat + (n.load && n.cls != OC_LOAD && n.cls != OC_FLOAD ? C.of(OC_LOAD).lat : 0);
+        auto pushUse = [&](u32 r, bool a) {
+          regs.push(r);
+          flag.push((u8)a);
+          rlat.push(0);
+          if (r < NPHYS)
+            for (u32 al : T.ri.alias[r]) {
+              regs.push(al);
+              flag.push((u8)0);
+              rlat.push(0);
+            }
+        };
         for (u32 r : uses) {
           bool a = false;
           for (u32 x : addr)
             a |= x == r;
-          regs.push(r);
-          flag.push((u8)a);
-          rlat.push(0);
+          pushUse(r, a);
         }
-        for (u32 r : si.uses) {
-          regs.push(r);
-          flag.push((u8)0);
-          rlat.push(0);
-        }
+        for (u32 r : si.uses)
+          pushUse(r, false);
+        // defining a sub-register partially preserves any aliased super-register
+        for (u32 r : defs)
+          if (r < NPHYS)
+            for (u32 al : T.ri.alias[r]) {
+              regs.push(al);
+              flag.push((u8)0);
+              rlat.push(0);
+            }
+        for (u32 r : si.defs)
+          if (r < NPHYS)
+            for (u32 al : T.ri.alias[r]) {
+              regs.push(al);
+              flag.push((u8)0);
+              rlat.push(0);
+            }
+        n.nu = regs.n - n.r0;
+        u32 d0 = regs.n;
         for (u32 k = 0; k < defs.n; k++) {
+          u32 l = k < si.defCls.n && si.defCls[k] != OC_NONE ? C.of(si.defCls[k]).lat : n.lat;
           regs.push(defs[k]);
           flag.push((u8)0);
-          rlat.push(k < si.defCls.n && si.defCls[k] != OC_NONE ? C.of(si.defCls[k]).lat : n.lat);
+          rlat.push(l);
+          if (defs[k] < NPHYS)
+            for (u32 al : T.ri.alias[defs[k]]) {
+              regs.push(al);
+              flag.push((u8)0);
+              rlat.push(l);
+            }
         }
         for (u32 r : si.defs) {
           regs.push(r);
           flag.push((u8)0);
           rlat.push(n.lat);
+          if (r < NPHYS)
+            for (u32 al : T.ri.alias[r]) {
+              regs.push(al);
+              flag.push((u8)0);
+              rlat.push(n.lat);
+            }
         }
+        n.nd = regs.n - d0;
         for (u32 k = n.r0; k < regs.n; k++)
           if (regs[k] >= RES0 && regs[k] - RES0 + 1 > maxImpl)
             maxImpl = regs[k] - RES0 + 1;

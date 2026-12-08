@@ -531,7 +531,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
     funcSyms();
   u32 gotsym = dsyms.n + nlocal, ngot = 0;
   for (u32 g = 0; g < o.dataOff.n; g++)
-    if (o.dataExport[g]) {
+    if (o.dataExport[g] && o.dataSec[g] != Global::NONE) {
       dsyms.push(DynSym{false, g, addStr(dynstr, S(o.dataName[g]))});
       dataDyn[g] = dsyms.n + nlocal - 1;
       ngot++;
@@ -562,7 +562,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
     if (inGot(r))
       continue;
     nrel++;
-    nrelative += !(r.skind == RS_DATA && o.dataExport[r.sym]);
+    nrelative += !(r.skind == RS_DATA && o.dataExport[r.sym] && o.dataSec[r.sym] != Global::NONE);
   }
   // the tables, their sizes and DT_NULL, DT_SONAME, the relocations
   bool relCount = nrel && !T.relSegSym && !mips;

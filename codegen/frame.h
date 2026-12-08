@@ -124,10 +124,19 @@ inline void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need) {
       defs.clear();
       T.operands(m, uses, defs, clob);
       bool n = clob || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m);
+      auto has = [&](u32 r) {
+        if (regs.has(r))
+          return true;
+        if (r < NPHYS)
+          for (u32 a : T.ri.alias[r])
+            if (regs.has(a))
+              return true;
+        return false;
+      };
       for (u32 r : uses)
-        n |= regs.has(r);
+        n |= has(r);
       for (u32 r : defs)
-        n |= regs.has(r);
+        n |= has(r);
       if (n) {
         need[b] = 1;
         break;
