@@ -791,6 +791,7 @@ void expandHalf(IRModule& m, IRFunc* f);
 // whether the generic expansion may turn i into a call of a runtime helper
 bool expandCalls(const IRModule& m, const Inst* i);
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level);
+void splitCriticalEdges(IRModule& m, IRFunc* f);
 // constants of masks and sums replaced by cheaper ones with the bits that
 // matter (-O1: the users' demanded bits, a mask's operand's known zeros)
 void shrinkConstants(IRModule& m, IRFunc* f);

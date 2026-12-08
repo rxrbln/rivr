@@ -1014,6 +1014,21 @@ void Opt::splitCritical() {
   }
 }
 
+void splitCriticalEdges(IRModule& m, IRFunc* f) {
+  for (Block* s : f->blocks) {
+    if (s->preds.n < 2 || !s->insts.n || s->insts[0]->op != Op::Phi)
+      continue;
+    for (Block* p : s->preds) {
+      Inst* pt = p->term();
+      if (p->succs.n > 1 && !(pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1])) {
+        Opt(m, f).splitCritical();
+        irCleanup(f);
+        return;
+      }
+    }
+  }
+}
+
 // A header of two nested loops (the inner one's preheader empty) has
 // back edges that pass a phi its own value: those are the inner loop's,
 // the other edges get a header of their own, the outer loop's (LLVM's

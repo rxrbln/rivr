@@ -862,7 +862,6 @@ struct Sel : ISel {
         put(mI(a->ty == IT_F32 ? MFC1 : DMFC1, v(i), reg(a), 0));
       }
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i), i->ty == IT_F32)); break;
     case ::Op::Add: rri(ADDU, ADDIU, i, a, b, true, false); break;
     case ::Op::Sub:
       if (cI(b) && fits16(-cv(b))) {

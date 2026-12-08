@@ -865,7 +865,6 @@ struct Sel : ISel {
     case ::Op::FConv:
       fop(i);
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: add(i); break;
     case ::Op::Sub:
       if (carryUser(i)) {

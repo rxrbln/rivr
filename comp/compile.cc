@@ -475,6 +475,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   for (IRFunc* f : M.funcs) {
     if (!live[f->index])
       continue;
+    splitCriticalEdges(M, f);
     MFunc mf;
     // Pc: the backends' address of a function, of this one at the
     // instruction computing it (MF_HERE)

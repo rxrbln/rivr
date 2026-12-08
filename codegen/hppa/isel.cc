@@ -834,7 +834,6 @@ struct Sel : ISel {
         put(mI(HSPLAT, v(i), reg(a), 0));
       }
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     default: fatal("internal: no PA-RISC form of vector '%s'", opName(i->op));
     }
   }
@@ -921,7 +920,6 @@ struct Sel : ISel {
         break;
       fop(i);
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
       if (isC(a))
         std::swap(a, b);

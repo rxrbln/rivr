@@ -976,7 +976,6 @@ struct Sel : ISel {
       break;
     }
     // the whole register group, whatever vl is
-    case ::Op::Phi: put(mI(VMV1R_V, v(i), tmp(i), (1 << lmul) - 1)); break;
     // the addend copied into d: vfmacc d, a, b (or a negated form)
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
@@ -1100,7 +1099,6 @@ struct Sel : ISel {
         put(mI(FMV_XF, v(i), reg(a), fpFmt(a->ty)));
       }
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
       // Zba: (x << 1, 2 or 3) + y
       Inst *x = b->op == ::Op::Shl ? b : a, *y = x == b ? a : b;

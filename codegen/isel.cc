@@ -32,12 +32,6 @@ u32 ISel::v(Inst* i) {
   return vr[i->id];
 }
 
-u32 ISel::tmp(Inst* phi) {
-  if (!ptmp[phi->id])
-    ptmp[phi->id] = newV(cls(phi));
-  return ptmp[phi->id];
-}
-
 Inst* ISel::carryUser(Inst* s) {
   for (Inst* u : s->users)
     if ((u->op == ::Op::AddC || u->op == ::Op::SubC) && u->args[2] == s)
@@ -1092,7 +1086,27 @@ u32 ISel::table(Block* b) {
   return t;
 }
 
+// Parallel-copy sequentialization directly into phi vregs (Briggs et al. 1998):
+// omit self-copies and allocate a temporary only to break true swap cycles.
 void ISel::phiCopies(Block* b) {
+  auto emitCopy = [&](Inst* p, u32 dst, Inst* src) {
+    u32 from = cb->insts.n;
+    copyTo(dst, src);
+    // a phi of values that fit in 32 bits takes them by 32-bit copies
+    if (short32() && p->ty == IT_W && p->zeroAbove && p->zeroAbove <= 32)
+      for (u32 k = from; k < cb->insts.n; k++)
+        if (cb->insts[k].nd && cb->insts[k].r[0] == dst)
+          copy32(cb->insts[k]);
+  };
+  auto regSrc = [](Inst* x) { return x->op != Op::Const && x->op != Op::Global && x->op != Op::Func && x->op != Op::Slot; };
+  struct Copy {
+    Inst* phi;
+    Inst* src;
+    Inst* srcPhi;
+    u32 dst;
+    u32 srcV;
+    bool done;
+  };
   for (u32 si = 0; si < b->succs.n; si++) {
     Block* s = b->succs[si];
     bool dup = false;
@@ -1103,16 +1117,61 @@ void ISel::phiCopies(Block* b) {
     u32 pi = 0;
     while (s->preds[pi] != b)
       pi++;
+    Vec<Copy> copies;
     for (Inst* p : s->insts) {
       if (p->op != Op::Phi)
         break;
-      u32 from = cb->insts.n;
-      copyTo(tmp(p), p->args[pi]);
-      // a phi of values that fit in 32 bits takes them by 32-bit copies
-      if (short32() && p->ty == IT_W && p->zeroAbove && p->zeroAbove <= 32)
-        for (u32 k = from; k < cb->insts.n; k++)
-          if (cb->insts[k].nd && cb->insts[k].r[0] == ptmp[p->id])
-            copy32(cb->insts[k]);
+      Inst* a = p->args[pi];
+      u32 dst = v(p);
+      if (a == p)
+        continue;
+      u32 sv = regSrc(a) ? v(a) : 0;
+      if (sv == dst)
+        continue;
+      copies.push(Copy{p, a, nullptr, dst, sv, false});
+    }
+    for (u32 rem = copies.n; rem;) {
+      u32 ready = copies.n;
+      for (u32 j = 0; j < copies.n; j++) {
+        if (copies[j].done)
+          continue;
+        bool busy = false;
+        for (u32 k = 0; k < copies.n; k++)
+          if (!copies[k].done && copies[k].srcV == copies[j].dst) {
+            busy = true;
+            break;
+          }
+        if (!busy) {
+          ready = j;
+          break;
+        }
+      }
+      if (ready < copies.n) {
+        Copy& c = copies[ready];
+        if (c.src) {
+          emitCopy(c.phi, c.dst, c.src);
+        } else {
+          u32 saved = vr[c.srcPhi->id];
+          vr[c.srcPhi->id] = c.srcV;
+          emitCopy(c.phi, c.dst, c.srcPhi);
+          vr[c.srcPhi->id] = saved;
+        }
+        c.done = true;
+        rem--;
+      } else {
+        u32 j = 0;
+        while (copies[j].done)
+          j++;
+        Inst* src = copies[j].src;
+        u32 sv = copies[j].srcV, t = newV(cls(src));
+        copyTo(t, src);
+        for (Copy& c : copies)
+          if (!c.done && c.srcV == sv) {
+            c.srcPhi = src;
+            c.src = nullptr;
+            c.srcV = t;
+          }
+      }
     }
   }
 }
@@ -1180,7 +1239,6 @@ void ISel::run() {
   for (Slot& s : f.slots)
     mf.slots.push(MSlot{s.size, s.align, 0});
   vr.resize(f.nextId);
-  ptmp.resize(f.nextId);
   folded.resize(f.nextId);
   at.resize(f.nextId);
   updStep.resize(f.nextId);
@@ -1240,6 +1298,8 @@ void ISel::run() {
       site = i->loc.site;
       if (i == t)
         phiCopies(b);
+      if (i->op == Op::Phi)
+        continue;
       if (i->op == Op::DbgValue) {
         dbg(i);
         continue;

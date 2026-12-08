@@ -11,7 +11,7 @@ struct ISel {
   IRModule& M;
   IRFunc& f;
   MFunc& mf;
-  Vec<u32> vr, ptmp;
+  Vec<u32> vr;
   Vec<u8> folded;   // compares merged into their conditional branch
   Vec<u32> tables;  // by block: the block of its jump table's entries
   MBlock* cb = nullptr;
@@ -77,7 +77,6 @@ struct ISel {
   const ArgLoc& paramLoc(Inst* arg) { return f.abi.locs[f.abi.locFirst[(u32)arg->imm] + (arg->aux ? arg->aux - 1 : 0)]; }
   // the signature of a direct or indirect (target args[0]) call
   const CallSig& callSig(Inst* call) { return call->op == Op::CallInd ? M.sigs[(u32)call->imm] : M.funcs[(u32)call->imm]->abi; }
-  u32 tmp(Inst* phi);
   static bool isC(Inst* i) { return i->op == Op::Const; }
   static bool isK0(Inst* i) { return isC(i) && !isFloatTy(i->ty) && !i->imm; }
   // the AddC or SubC reading the carry of s, right after it (comp/expand.cc)

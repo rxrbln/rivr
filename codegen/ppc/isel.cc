@@ -1569,11 +1569,6 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::Phi: {
-      u32 t = tmp(i);
-      put(mR(VOR, v(i), t, t));
-      break;
-    }
     case ::Op::Shl:
     case ::Op::ShrL:
     case ::Op::ShrA:
@@ -1690,7 +1685,6 @@ struct Sel : ISel {
           put(mI(MFVSRD, v(i), x, 0));
       }
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add:
       if (carryUser(i)) {
         carry(i, a, b);

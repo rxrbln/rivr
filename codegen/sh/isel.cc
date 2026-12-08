@@ -543,7 +543,6 @@ struct Sel : ISel {
       fop(i);
       break;
     case ::Op::Bitcast: put(mI(isFloatTy(i->ty) ? FMOVSR : FMOVRS, v(i), reg(a), 0)); break;
-    case ::Op::Phi: put(mov(v(i), tmp(i), i->ty == IT_F32)); break;
     case ::Op::Add:
       if (isC(a))
         std::swap(a, b);

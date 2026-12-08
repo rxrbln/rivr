@@ -617,7 +617,6 @@ struct Sel : ISel {
         put(mR(a->ty == IT_F32 ? FTOIS : FTOIT, v(i), reg(a), ZERO));
       }
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
       // (x << 2 or 3) + y: s4addq, s8addq
       Inst* x = scaled(b) ? b : scaled(a) ? a

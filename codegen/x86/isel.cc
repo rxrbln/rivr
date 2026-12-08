@@ -2346,7 +2346,6 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::Phi: vcopy(v(i), tmp(i)); break;
     // pshufb in each 128-bit block (a constant control read from memory),
     // or'ed with the third operand
     case ::Op::VPerm: {
@@ -2770,7 +2769,6 @@ struct Sel : ISel {
           put(mRR(MOVZX16R, v(i), d));
       }
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
       if (carryUser(i)) {
         carry(ADD, ADDI, i, a, b);

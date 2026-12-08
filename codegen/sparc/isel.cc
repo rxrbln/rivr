@@ -1080,7 +1080,6 @@ struct Sel : ISel {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
-    case ::Op::Phi: put(mov(v(i), tmp(i), i->ty)); return;
     case ::Op::Eq:
     case ::Op::LtS:
       if (!notsOnly(i))
@@ -1224,7 +1223,6 @@ struct Sel : ISel {
     case ::Op::FConv:
       fop(i);
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i), i->ty)); break;
     case ::Op::Add: alu(carryUser(i) ? ADDCC : ADD, v(i), a, b, true, carryUser(i)); break;
     case ::Op::Sub:
       if (carryUser(i))

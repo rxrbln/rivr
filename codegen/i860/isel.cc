@@ -486,7 +486,6 @@ struct Sel : ISel {
       put(mR(IXFRH, v(i), x, v(i)));
       break;
     }
-    case ::Op::Phi: put(mI(P_FMV, v(i), tmp(i), 0)); break;
     default: fatal("internal: no i860 form of vector '%s'", opName(i->op));
     }
   }
@@ -537,7 +536,6 @@ struct Sel : ISel {
     case ::Op::Bitcast:
       put(mI(isFloatTy(i->ty) ? IXFR : FXFR, v(i), reg(a), 0));
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i), i->ty == IT_F32)); break;
     case ::Op::Add:
       if (isC(a))
         std::swap(a, b);

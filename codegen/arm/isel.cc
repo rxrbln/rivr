@@ -1437,7 +1437,6 @@ struct Sel : ISel {
       put(mI(UBFM, d, d, sh | 63 << 8));
       break;
     }
-    case ::Op::Phi: vmove(v(i), tmp(i)); break;
     // the addend copied into d (coalesced where it dies): fmla d, n, m (SVE under p0)
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
@@ -1574,7 +1573,6 @@ struct Sel : ISel {
       } else
         put(mI(FMOV_XF, v(i), reg(a), ftype(a->ty)));
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add:
       if (folded[a->id] == F_COND || folded[b->id] == F_COND)
         condOp(i, folded[a->id] == F_COND ? b : a, folded[a->id] == F_COND ? a : b);

@@ -721,11 +721,6 @@ struct Sel : ISel {
     }
     // a float from the low half of its d register
     case ::Op::VSplat: put(mI(isVecFloat(t) ? NDUPS : NDUP, v(i), reg(a), lanes(t))); break;
-    case ::Op::Phi: {
-      u32 s = tmp(i);
-      put(mR(NORR, v(i), s, s));
-      break;
-    }
     case ::Op::VAll:
       if (!folded[i->id]) {
         Cond cc = allLanes(i);
@@ -855,7 +850,6 @@ struct Sel : ISel {
       else
         put(mI(VMOVRS, v(i), reg(a), 0));
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i), i->ty == IT_F32)); break;
     case ::Op::Add:
       if (carryUser(i)) {
         carry(ADDSR, ADDSI, i, a, b);

@@ -270,7 +270,6 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::Phi: put(mMV(v(i), tmp(i))); break;
     case ::Op::Add: alu(ADD, ADDI, i, a, b, true); break;
     case ::Op::Sub:
       if (isC(b)) {

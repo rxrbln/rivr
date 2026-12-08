@@ -741,7 +741,6 @@ struct Sel : ISel {
       put(mR(MIX2R, v(i), t, lo));
       break;
     }
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::FAdd:
     case ::Op::FSub: {
       u32 ra = reg(a), rb = reg(b), o = fpOnes();
@@ -836,7 +835,6 @@ struct Sel : ISel {
       else
         put(mI(a->ty == IT_F32 ? GETFS : GETFD, v(i), reg(a), 0));
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
       if (isC(a))
         std::swap(a, b);
