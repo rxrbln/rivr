@@ -7281,6 +7281,26 @@ latin1 103, valid ASCII 73, valid mixed 21 (gcc 85, 53, 53, 67, 85, 27).
 SciMark FFT 24, SOR 61, MC 18, sparse 36, LU 47, composite 37 MFLOPS
 (0.93x; gcc 25, 61, 13, 55, 48, 40): sparse behind.
 
+A Transmeta Crusoe TM5800 (CPUID `GenuineTMx86` family 5 model 4, 800
+MHz, 512 KB L2, 225 MB RAM; cmov and MMX, no 3DNow! or SSE; LongRun
+without a cpufreq driver, 800 MHz before and after the run) in a Fujitsu
+FUTRO S on the same NFS root, master c8f1df9: rivr `--cpu i686+mmx` (no
+Crusoe model; its code morphing software translates and schedules the
+x86 code) against gcc `-march=pentium2`, best of 2:
+
+| Crusoe TM5800 | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|---------------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 642.6 | 601.5 | 0.94x | 598.8 |
+| SHA-256, 4 MiB (MB/s) | 20.7 | 23.9 | 0.87x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 7578700 | 1604061 | 4.72x | |
+| CoreMark workloads (iter/s) | 1775 | 1827 | 0.97x | 1842 |
+
+UTF-8 kernels (MB/s; rivr's with MMX): ascii 101, count 156, lead 174,
+latin1 98, valid ASCII 101, valid mixed 45 (gcc 116, 101, 93, 91, 115,
+49). SciMark FFT 92, SOR 149, MC 47, sparse 106, LU 163, composite 112
+MFLOPS (1.04x; gcc 110, 150, 29, 71, 180, 108): Monte Carlo and sparse
+ahead, FFT and LU behind.
+
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
 tables (pairing, AGI, FPU overlap, FXCH pairing, FST's early operand),
