@@ -121,7 +121,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - RISC-V's two models are such classes: `generic` an in-order dual-issue
   core and rv64's default schedule without `--cpu` (costs only, no
   extensions), `rva23` an out-of-order four-wide core with the RVA23U64
-  extensions.
+  extensions. rv64's baseline is RV64GC (as gcc's and the Linux distributions');
+  `--cpu -EXT` removes an extension (`-c`: RV64G), `+EXT` adds one.
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
   mapped as well to fixed width units wherever they exist: x86 MMX,

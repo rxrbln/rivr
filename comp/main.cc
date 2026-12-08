@@ -49,9 +49,10 @@ static void usage() {
           "                (default: this host, else rv64)\n"
           "  --image-base A  load address of the executable image\n"
           "  --host-target print the target of this host for --jit\n"
-          "  --cpu NAME+EXT+...  a CPU model and optional ISA extensions (NAME\n"
+          "  --cpu NAME+EXT-EXT...  a CPU model and optional ISA extensions (NAME\n"
           "                generic or empty: the target's baseline; --cpu +EXT adds to the\n"
-          "                model chosen; all: every extension): rv64 zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfh, zfhmin, v, zvbb, zvfhmin, zvfh; arm64 sve, fp16;\n"
+          "                model chosen, -EXT removes one of the baseline's, the model's or\n"
+          "                added before; all: every extension): rv64 c (baseline), zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfh, zfhmin, v, zvbb, zvfhmin, zvfh; arm64 sve, fp16;\n"
           "                ppc altivec; ppc64* altivec, vsx, isel, fpcvt, ldbrx, fsqrt, fprnd;\n"
           "                x86-64 avx512, avx2, f16c, mmx, 3dnow, 3dnowext, bmi, bmi2, lzcnt; arm idiv,\n"
           "                vfpv4, neon; alpha fix, cix, mvi; mips* r2; mips64* pref; i386 mmx, 3dnow,\n"
@@ -111,8 +112,8 @@ int main(int argc, char** argv) {
   u64 base = 0;
   CompileOptions opt;
   Vec<const char*> inputs, mopts;
-  std::string cpuName, extList;  // --cpu NAME+ext: the model, the extensions (comma separated)
-  int progArgs = argc;           // after --: the JIT program's arguments
+  std::string cpuSpecs;  // the --cpu arguments, space separated: parsed once the target is known
+  int progArgs = argc;   // after --: the JIT program's arguments
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--") {
@@ -166,18 +167,7 @@ int main(int argc, char** argv) {
         list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
       }
     } else if (a == "--cpu" && i + 1 < argc) {
-      // NAME+ext+ext: a model (none for generic, the target's baseline)
-      // and extensions; +ext alone adds to the model chosen
-      std::string_view s = argv[++i];
-      size_t p = s.find('+');
-      std::string_view name = s.substr(0, p);
-      if (!name.empty())
-        cpuName = std::string(name);
-      for (; p != std::string_view::npos;) {
-        size_t q = s.find('+', p + 1);
-        extList += (extList.empty() ? "" : ",") + std::string(s.substr(p + 1, q == std::string_view::npos ? q : q - p - 1));
-        p = q;
-      }
+      cpuSpecs += (cpuSpecs.empty() ? "" : " ") + std::string(argv[++i]);
     } else if (a == "--unroll" && i + 1 < argc) {
       u32 k = (u32)strtoul(argv[++i], nullptr, 10);
       if (k > 16 || (k & (k - 1)))
@@ -229,7 +219,27 @@ int main(int argc, char** argv) {
   Target* T = targetByName(target);
   if (!T)
     fatal("unknown target '%s'", target.c_str());
-  std::string why;
+  std::string why, cpuName;
+  // each --cpu: NAME up to the first + (or the first - after a model name:
+  // x86-64-v3 contains one), then +EXT and -EXT in order
+  Vec<std::string_view> ops;
+  for (std::string_view specs = cpuSpecs; !specs.empty();) {
+    size_t sp = specs.find(' ');
+    std::string_view s = specs.substr(0, sp);
+    specs = sp == std::string_view::npos ? std::string_view() : specs.substr(sp + 1);
+    size_t p = 0;
+    for (; p < s.size(); p++)
+      if (s[p] == '+' || (s[p] == '-' && (!p || s.substr(0, p) == "generic" || cpuModel(s.substr(0, p), T->name, why))))
+        break;
+    if (p)
+      cpuName = std::string(s.substr(0, p));
+    for (size_t q; p < s.size(); p = q) {
+      q = s.find_first_of("+-", p + 1);
+      if (q == std::string_view::npos)
+        q = s.size();
+      ops.push(s.substr(p, q - p));
+    }
+  }
   if (!cpuName.empty()) {
     opt.cpu = cpuModel(cpuName.c_str(), T->name, why);
     if (!opt.cpu && cpuName != "generic")
@@ -239,14 +249,38 @@ int main(int argc, char** argv) {
   // without a model the target's default schedules, its extensions not implied
   if (cpuName.empty() && T->schedModel)
     opt.cpu = cpuModel(T->schedModel, T->name, why);
-  for (std::string_view e : {std::string_view(named ? named->exts : ""), std::string_view(extList)})
+  // the baseline's extensions, the model's, then the --cpu additions and removals
+  Vec<std::string_view> exts;
+  auto find = [&](std::string_view n) {
+    u32 k = 0;
+    while (k < exts.n && exts[k] != n)
+      k++;
+    return k;
+  };
+  for (std::string_view e : {std::string_view(T->baseExts), std::string_view(named ? named->exts : "")})
     for (std::string_view list = e; !list.empty();) {
       size_t c = list.find(',');
       std::string_view n = list.substr(0, c);
-      if (!T->enableExt(n))
-        fatal("target '%s' has no extension '%.*s'", target.c_str(), (int)n.size(), n.data());
+      if (find(n) == exts.n)
+        exts.push(n);
       list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
     }
+  for (std::string_view o : ops) {
+    std::string_view n = o.substr(1);
+    u32 k = find(n);
+    if (o[0] == '+' && k == exts.n)
+      exts.push(n);
+    else if (o[0] == '-') {
+      if (k == exts.n)
+        fatal("extension '%.*s' is not enabled", (int)n.size(), n.data());
+      for (; k + 1 < exts.n; k++)
+        exts[k] = exts[k + 1];
+      exts.resize(exts.n - 1);
+    }
+  }
+  for (std::string_view n : exts)
+    if (!T->enableExt(n))
+      fatal("target '%s' has no extension '%.*s'", target.c_str(), (int)n.size(), n.data());
   for (const char* o : mopts)
     if (!T->machineOption(o))
       fatal("target '%s' has no option '-m%s'", target.c_str(), o);

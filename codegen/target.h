@@ -401,6 +401,8 @@ struct Target : TargetCost {
   // the CPU model whose costs schedule code without --cpu (codegen/cpu.cc;
   // its extensions not implied), null: none
   const char* schedModel = nullptr;
+  // extensions of the baseline, comma separated (--cpu -EXT removes one)
+  const char* baseExts = "";
   bool is64 = true;     // ELF class and pointer size
   bool word16 = false;  // words and pointers of 16 bits (AVR), in an ELF32
   u32 wordBits() const { return word16 ? 16 : is64 ? 64

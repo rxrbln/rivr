@@ -62,7 +62,7 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb, Zvfhmin, Zvfh | LP64D, static ELF, shared objects, JIT |
+| `rv64` | RISC-V 64, RV64GC (C removable by `--cpu -c`), optionally Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb, Zvfhmin, Zvfh | LP64D, static ELF, shared objects, JIT |
 | `arm64` | AArch64 with NEON, optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! (and its extensions), BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow! (and its extensions), SSE, SSE2, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
@@ -2993,7 +2993,9 @@ Working end to end on all targets:
     and `fcvt` between `h` and `s`/`d`; Zfh adds the `f16` arithmetic in
     `.h` forms (`fadd.h` .. `fsqrt.h`, compares, integer conversions).
   - V and Zvbb: scalable vectors for the loop vectorizer (above).
-  - C: the emitter replaces each 32-bit instruction that has a 16-bit form
+  - C (part of the baseline since the U74 runs below; `--cpu -c` removes it,
+    as `-EXT` any extension of the baseline, the model or added before):
+    the emitter replaces each 32-bit instruction that has a 16-bit form
     (as GNU `as` does; relocated ones stay), branches on x8..x15 against
     zero and jumps start as `c.beqz`/`c.bnez`/`c.j` in the relaxation,
     functions align to 2 bytes, objects carry `EF_RISCV_RVC`; the

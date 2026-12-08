@@ -388,7 +388,7 @@ RISCV::RISCV() {
   elfMachine = 243;  // EM_RISCV
   abiExt = ABI_EXT_SEXT32;
   cc = CC_LP64D;
-  features = FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;  // RV64GC; Zbb adds rotates and byte reversal
+  features = FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;  // RV64G (C: baseExts); Zbb adds rotates and byte reversal
   features |= FT_DIV32;                                                          // divw, divuw, remw, remuw
   addr.dispLo = -2048;
   addr.dispHi = 2047;
@@ -401,6 +401,7 @@ RISCV::RISCV() {
   prefetchLine = 64;
   baseAddr = 0x10000;
   schedModel = "generic";
+  baseExts = "c";  // RV64GC
   static const u32 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
                               9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
   for (u32 r : order) {
