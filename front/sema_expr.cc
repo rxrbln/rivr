@@ -1,0 +1,1234 @@
+// rivr - expression and statement type checking
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "sema.h"
+
+// the result and parameter types of f, its parameters' variables
+void Sema::signature(Func* f) {
+  if (f->ty)
+    return;
+  curFile = f->loc.file;
+  fn = f;
+  f->ret = f->retTe ? resolve(f->retTe)->plain() : types.tvoid;
+  if (f->ret->kind == Type::Array) {
+    errorAt(f->retTe->loc, "functions cannot return arrays, return a struct or pass a pointer");
+    f->ret = types.terr;
+  }
+  if (f->ret->kind == Type::Struct)
+    complete(f->ret);
+  if (noCopy(f->ret))
+    copied(f->retTe->loc, f->ret);
+  for (Param& p : f->params) {
+    Type* t = resolve(p.te);
+    if (t->kind == Type::Array) {
+      errorAt(p.te->loc, "array parameters are not supported, pass a pointer or a struct");
+      t = types.terr;
+    }
+    complete(t);
+    if (noCopy(t))
+      copied(p.te->loc, t);
+    p.var = newVar(p.name, p.loc, t, p.mut, true);
+  }
+  Vec<Type*> pts;
+  for (Param& p : f->params)
+    pts.push(p.var->ty->plain());
+  f->ty = types.fn(f->ret->plain(), pts);
+  scope.clear();
+}
+
+void Sema::checkShift(Expr* amount, Type* t) {
+  if (amount->k != EK::Int || !t->isInt())
+    return;
+  if (amount->neg && amount->ival)
+    warnAt(W_SHIFT_COUNT, amount->loc, "shift count is negative");
+  else if (amount->ival >= t->bits)
+    warnAt(W_SHIFT_COUNT, amount->loc, "shift count %llu >= width of type '%s'",
+           (unsigned long long)amount->ival, typeName(t));
+}
+
+void Sema::checkDivisor(Tok op, Expr* d) {
+  if ((op == T_SLASH || op == T_PERCENT) && isZero(d))
+    warnAt(W_DIVISION_BY_ZERO, d->loc, "%s by zero", op == T_SLASH ? "division" : "remainder");
+}
+
+// unsigned x < 0 and x >= 0 (also mirrored) do not depend on x
+void Sema::checkTautology(Expr* e, Type* t) {
+  if (!t->isInt() || t->sign)
+    return;
+  const char* res = nullptr;
+  if (isZero(e->b) && !isZero(e->a))
+    res = e->op == T_LT ? "false" : e->op == T_GE ? "true"
+                                                  : nullptr;
+  else if (isZero(e->a) && !isZero(e->b))
+    res = e->op == T_GT ? "false" : e->op == T_LE ? "true"
+                                                  : nullptr;
+  if (res)
+    warnAt(W_TAUTOLOGICAL_COMPARE, e->loc, "comparison of unsigned expression %s 0 is always %s",
+           tokName(isZero(e->b) ? e->op : e->op == T_GT ? T_LT
+                                                        : T_GE),
+           res);
+}
+
+Type* Sema::binary(Expr* e, Type* ex) {
+  Tok op = e->op;
+  if (op == T_ANDAND || op == T_OROR) {
+    cond(e->a);
+    cond(e->b);
+    return types.tbool;
+  }
+  // rotates take their count modulo the width, any count is valid
+  bool rot = op == T_ROTL || op == T_ROTR;
+  if (op == T_SHL || op == T_SHR || rot) {
+    const char* what = rot ? "rotate" : "shift";
+    Type* ta = value(e->a, ex);
+    Type* tb = value(e->b, nullptr);
+    if (!bad(tb) && !tb->isArith())
+      errorAt(e->b->loc, "%s amount must be an integer", what);
+    if (bad(ta))
+      return ta;
+    if (!ta->isArith()) {
+      errorAt(e->a->loc, "%s of non-integer '%s'", what, typeName(ta));
+      return types.terr;
+    }
+    if (!rot)
+      checkShift(e->b, ta);
+    return ta;
+  }
+  bool cmp = op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE;
+  Type* hint = cmp ? nullptr : ex;
+  if ((!hint || !hint->isNum()) && isLit(e->a) && isLit(e->b) && hasFloatLit(e))
+    hint = types.tf64;
+  Type *ta, *tb;
+  if (isLit(e->a) && !isLit(e->b)) {
+    tb = value(e->b, hint);
+    ta = value(e->a, tb);
+  } else {
+    ta = value(e->a, hint);
+    tb = value(e->b, ta);
+  }
+  Type* fail = cmp ? types.tbool : types.terr;
+  if (bad(ta) || bad(tb))
+    return fail;
+  if (!convertible(ta, tb) && !convertible(tb, ta)) {
+    errorAt(e->loc, "mismatched operand types '%s' and '%s'", typeName(ta), typeName(tb));
+    return fail;
+  }
+  if (cmp) {
+    bool eq = op == T_EQ || op == T_NE;
+    bool ok = (ta->isNum() && (eq || !isFlags(ta))) || ta->kind == Type::Ptr || ((ta->kind == Type::Bool || ta->kind == Type::Fn) && eq);
+    if (!ok)
+      errorAt(e->loc, isFlags(ta) ? "values of flags enum '%s' have no order" : "cannot compare values of type '%s'", typeName(ta));
+    checkTautology(e, ta);
+    return types.tbool;
+  }
+  if (ta->isFloat() && (op == T_PLUS || op == T_MINUS || op == T_STAR || op == T_SLASH))
+    return ta;
+  if (ta->isFloat()) {
+    errorAt(e->loc, "operator '%s' is not defined for '%s'", tokName(op), typeName(ta));
+    return types.terr;
+  }
+  if (isFlags(ta) && bitOp(op))
+    return ta;
+  if (!ta->isArith()) {
+    errorAt(e->loc, "arithmetic on non-integer type '%s'", typeName(ta));
+    return types.terr;
+  }
+  checkDivisor(op, e->b);
+  return ta;
+}
+
+// a call of e->a, a value of type ft
+Type* Sema::callThrough(Expr* e, Type* ft) {
+  if (bad(ft)) {
+    for (Expr* a : e->args)
+      expr(a, nullptr);
+    return ft;
+  }
+  if (ft->kind != Type::Fn) {
+    errorAt(e->a->loc, "call of '%s', not a function", typeName(ft));
+    for (Expr* a : e->args)
+      expr(a, nullptr);
+    return types.terr;
+  }
+  if (e->args.n != ft->params.n)
+    errorAt(e->loc, "'%s' takes %u argument%s, %u given", typeName(ft), ft->params.n, ft->params.n == 1 ? "" : "s", e->args.n);
+  for (u32 k = 0; k < e->args.n; k++) {
+    if (k >= ft->params.n) {
+      expr(e->args[k], nullptr);
+      continue;
+    }
+    same(e->args[k]->loc, value(e->args[k], ft->params[k]), ft->params[k]);
+  }
+  return ft->elem;
+}
+
+Type* Sema::call(Expr* e, Type* ex) {
+  if (!e->a && e->fn)
+    return resolvedCall(e, 0);
+  if (!e->a && e->targs.n) {
+    e->fn = instFn(e->sym, e->targs, e->loc);
+    if (e->fn)
+      return resolvedCall(e, 0);
+    for (Expr* a : e->args)
+      expr(a, nullptr);
+    return types.terr;
+  }
+  if (e->a && e->a->k == EK::Field)
+    return memberCall(e);
+  if (e->a)
+    return callValue(e);
+  // in a member function its struct's member functions come first
+  if (fn && fn->owner && !lookupLocal(e->sym))
+    if (Func* mf = memberFn(fn->owner, e->sym)) {
+      Expr* fe = mkExpr(EK::Field, e->loc);
+      fe->sym = e->sym;
+      if (mf->member == MK_STATIC || fn->member == MK_STATIC) {
+        fe->a = mkExpr(EK::Name, e->loc);
+        fe->a->sym = fn->owner->name;
+      } else {
+        fe->a = mkExpr(EK::Name, e->loc);
+        fe->a->sym = symThis;
+      }
+      e->a = fe;
+      return memberCall(e);
+    }
+  // and a field of a function type is called through: this.f(args)
+  if (fn && fn->owner && fn->member != MK_STATIC && !lookupLocal(e->sym) && fieldIn(fn->owner, e->sym)) {
+    Expr* fe = mkExpr(EK::Field, e->loc);
+    fe->sym = e->sym;
+    fe->a = mkExpr(EK::Name, e->loc);
+    fe->a->sym = symThis;
+    e->a = fe;
+    return memberCall(e);
+  }
+  // a variable of a function type is called through
+  if (Var* v = lookup(e->sym))
+    if (v->ty->plain()->kind == Type::Fn || !defined(e->sym)) {
+      Expr* n = m.A.make<Expr>();
+      n->k = EK::Name;
+      n->loc = e->loc;
+      n->sym = e->sym;
+      e->a = n;
+      return callValue(e);
+    }
+  if (e->sym == symBuiltin[BI_SYSCALL] && !defined(e->sym)) {
+    if (e->args.n < 1 || e->args.n > 7)
+      errorAt(e->loc, "syscall takes 1 to 7 arguments");
+    for (Expr* a : e->args) {
+      Type* t = value(a, types.ti64);
+      if (!bad(t) && !t->isInt() && t->kind != Type::Ptr && t->kind != Type::Bool)
+        errorAt(a->loc, "invalid syscall argument type '%s'", typeName(t));
+    }
+    e->builtin = BI_SYSCALL;
+    return types.ti64;
+  }
+  if (e->sym == symBuiltin[BI_BITCAST] && !defined(e->sym))
+    return bitcast(e, ex);
+  if (e->sym == symBuiltin[BI_BUILD_ERROR] && !defined(e->sym))
+    return buildError(e);
+  // the stack pointer, an address of this code, the register stack (usize), the frame table
+  for (u32 k = BI_STACK_POINTER; k <= BI_REGISTER_STACK; k++)
+    if (e->sym == symBuiltin[k] && !defined(e->sym)) {
+      if (e->args.n)
+        errorAt(e->loc, "'%s' takes no arguments", S(e->sym));
+      e->builtin = (u8)k;
+      return k == BI_EH_FRAME ? types.ptr(types.tu8) : types.tusize;
+    }
+  for (u32 k = BI_SQRT; k <= BI_FROUND; k++)
+    if (e->sym == symBuiltin[k] && !defined(e->sym))
+      return builtin(e, (Builtin)k);
+  Func* f = findFn(e->sym);
+  if (!f)
+    if (Generic* g = visible(genBySym, e->sym))
+      if (!g->isStruct)
+        return inferredCall(e, g);
+  if (!f) {
+    errorAt(e->loc, "undefined function '%s'", S(e->sym));
+    for (Expr* a : e->args)
+      expr(a, nullptr);
+    return types.terr;
+  }
+  if (f != fn)
+    f->used = true;
+  if (e->args.n != f->params.n) {
+    errorAt(e->loc, "'%s' takes %u argument%s, %u given", S(f->name), f->params.n,
+            f->params.n == 1 ? "" : "s", e->args.n);
+    noteAt(f->loc, "'%s' declared here", S(f->name));
+  }
+  for (u32 i = 0; i < e->args.n; i++) {
+    if (i >= f->params.n) {
+      expr(e->args[i], nullptr);
+      continue;
+    }
+    Type* pt = f->params[i].var->ty;
+    same(e->args[i]->loc, value(e->args[i], pt), pt);
+  }
+  e->fn = f;
+  return f->ret;
+}
+
+// sqrt and fma of floats, abs, min and max of numbers, clz (leading zero
+// bits) of integers: the operands of one type (literals take the
+// others'), which is the result's
+Type* Sema::builtin(Expr* e, Builtin k) {
+  static const u32 arity[] = {0, 0, 1, 1, 2, 2, 3, 1, 2};
+  static const char* const names[] = {"", "", "sqrt", "abs", "min", "max", "fma", "clz", "fround"};
+  if (e->args.n != arity[k]) {
+    errorAt(e->loc, "'%s' takes %u argument%s, %u given", names[k], arity[k], arity[k] == 1 ? "" : "s", e->args.n);
+    for (Expr* a : e->args)
+      expr(a, nullptr);
+    return types.terr;
+  }
+  if (k == BI_FROUND)
+    return fround(e);
+  // the first operand that is no literal gives the type
+  Type* t = nullptr;
+  for (Expr* a : e->args)
+    if (!isLit(a)) {
+      t = value(a, nullptr);
+      break;
+    }
+  if (!t)
+    t = value(e->args[0], k == BI_SQRT || k == BI_FMA ? types.tf64 : nullptr);
+  for (Expr* a : e->args)
+    if (!a->ty)
+      same(a->loc, value(a, t), t);
+    else if (a->ty != t)
+      same(a->loc, a->ty, t);
+  if (bad(t))
+    return t;
+  t = t->plain();
+  // f16: sqrt through f32 is exact, fma is not (yet)
+  bool fl = t->isFloat() && (t->bits == 32 || t->bits == 64), half = t->isFloat() && t->bits == 16;
+  if (k == BI_CLZ ? !t->isInt() : k == BI_FMA ? !fl
+                              : k == BI_SQRT  ? !(fl || half)
+                                              : !(fl || half || t->isArith())) {
+    errorAt(e->loc, "'%s' of '%s'", names[k], typeName(t));
+    return types.terr;
+  }
+  e->builtin = (u8)k;
+  return t;
+}
+
+// fround(x, mode): x rounded to an integral value of its float type, the
+// mode a constant FRoundMode (0 trunc, 1 floor, 2 ceil, 3 round, 4 rint)
+Type* Sema::fround(Expr* e) {
+  Type* t = value(e->args[0], isLit(e->args[0]) ? types.tf64 : nullptr);
+  Type* m = value(e->args[1], types.ti32);
+  if (bad(t) || bad(m))
+    return types.terr;
+  t = t->plain();
+  CVal c;
+  if (!t->isFloat() || (t->bits != 32 && t->bits != 64)) {
+    errorAt(e->loc, "'fround' of '%s'", typeName(t));
+    return types.terr;
+  }
+  if (!m->plain()->isInt() || !eval(e->args[1], c) || c.addr || c.v > 4) {
+    errorAt(e->args[1]->loc, "'fround' needs a constant mode from 0 to 4");
+    return types.terr;
+  }
+  e->builtin = BI_FROUND;
+  return t;
+}
+
+// the bits of a number as the number type of the same size its context
+// expects; a literal operand is the unsigned integer or float of that size
+Type* Sema::bitcast(Expr* e, Type* ex) {
+  if (e->args.n != 1) {
+    errorAt(e->loc, "'bitcast' takes 1 argument, %u given", e->args.n);
+    for (Expr* a : e->args)
+      expr(a, nullptr);
+    return types.terr;
+  }
+  Expr* a = e->args[0];
+  Type* to = ex ? ex->plain() : nullptr;
+  if (!to || !(to->isArith() || to->isFloat())) {
+    expr(a, nullptr);
+    if (!to || !bad(to))
+      errorAt(e->loc, "'bitcast' needs a number type from its context");
+    return types.terr;
+  }
+  u64 n = to->size();
+  Type* lit = nullptr;
+  if (isLit(a))
+    lit = hasFloatLit(a) ? (n == 2 ? types.tf16 : n == 4 ? types.tf32
+                                                         : types.tf64)
+          : n == 4       ? types.tu32
+          : n == 8       ? types.tu64
+          : n == 2       ? types.tu16
+                         : types.tu8;
+  Type* from = value(a, lit);
+  if (bad(from))
+    return from;
+  if (!(from->isArith() || from->isFloat())) {
+    errorAt(a->loc, "'bitcast' of '%s', not a number", typeName(from));
+    return types.terr;
+  }
+  if (from->size() != n) {
+    errorAt(e->loc, "'bitcast' of '%s' (%u bytes) to '%s' (%u bytes)", typeName(from), (u32)from->size(), typeName(to), (u32)n);
+    return types.terr;
+  }
+  e->builtin = BI_BITCAST;
+  return to;
+}
+
+// build_error(x, "message"): an error where x is a constant after the
+// optimizations and the call reachable (Linux's BUILD_BUG_ON and Rust
+// build_error!, GCC's error attribute); nothing at run time
+Type* Sema::buildError(Expr* e) {
+  if (e->args.n != 2 || e->args[1]->k != EK::Str) {
+    errorAt(e->loc, "'build_error' takes an integer and a message string literal");
+    for (Expr* a : e->args)
+      expr(a, nullptr);
+    return types.terr;
+  }
+  Type* t = value(e->args[0], nullptr);
+  if (!bad(t) && !t->isInt() && t->kind != Type::Bool)
+    errorAt(e->args[0]->loc, "'build_error' of '%s', not an integer", typeName(t));
+  expr(e->args[1], nullptr);
+  e->builtin = BI_BUILD_ERROR;
+  return types.tvoid;
+}
+
+bool Sema::castable(Type* from, Type* to) {
+  bool fi = from->isInt() || from->kind == Type::Bool;
+  if (to->isInt() && fi)
+    return true;
+  if ((to->isFloat() && from->isNum()) || (from->isFloat() && to->isNum()))
+    return true;
+  if (to->kind == Type::Ptr && from->kind == Type::Ptr)
+    return true;
+  // function addresses: to and from pointers, words, other function types
+  bool tf = to->kind == Type::Fn, ff = from->kind == Type::Fn;
+  if ((tf || ff) && (to->kind == Type::Ptr || from->kind == Type::Ptr || tf == ff))
+    return true;
+  if ((tf && from->isInt() && from->bits == types.ptrBytes * 8) || (ff && to->isInt() && to->bits == types.ptrBytes * 8))
+    return true;
+  if (to->kind == Type::Ptr && from->isInt() && from->bits == types.ptrBytes * 8)
+    return true;
+  if (from->kind == Type::Ptr && to->isInt() && to->bits == types.ptrBytes * 8)
+    return true;
+  return from->plain() == to->plain();
+}
+
+Var* Sema::name(Expr* e) {
+  Var* v = lookup(e->sym);
+  if (!v) {
+    if (findFn(e->sym))
+      errorAt(e->loc, "function '%s' used as a value", S(e->sym));
+    else if (fn && fn->pack == e->sym)
+      errorAt(e->loc, "the pack '%s' is no value: 'inline for (auto a : %s)', or '...%s' in a call", S(e->sym), S(e->sym), S(e->sym));
+    else
+      errorAt(e->loc, "undefined name '%s'", S(e->sym));
+  }
+  e->var = v;
+  return v;
+}
+
+Type* Sema::index(Expr* e, Type* bt) {
+  Type* t = types.terr;
+  if (bt->kind == Type::Array) {
+    if (!isPlace(e->a))
+      errorAt(e->a->loc, "indexed array is not a place");
+    t = bt->elem;
+  } else if (bt->kind == Type::Ptr) {
+    t = bt->elem;
+  } else if (!bad(bt)) {
+    errorAt(e->loc, "cannot index type '%s'", typeName(bt));
+  }
+  Type* it = value(e->b, nullptr);
+  if (!bad(it) && !it->isArith())
+    errorAt(e->b->loc, "index must be an integer");
+  if (bt->kind == Type::Array && e->b->k == EK::Int && (e->b->neg || e->b->ival >= bt->len))
+    errorAt(e->b->loc, "index out of bounds for '%s'", typeName(bt));
+  return t;
+}
+
+Type* Sema::expr(Expr* e, Type* ex) {
+  Type* t = types.terr;
+  switch (e->k) {
+  case EK::Int: t = litType(e, ex); break;
+  case EK::Float: t = floatLitType(e, ex); break;
+  case EK::Bool: t = types.tbool; break;
+  case EK::Str: t = types.ptr(types.tu8); break;
+  // the null pointer of the expected pointer or function type
+  case EK::Null:
+    if (ex && (ex->plain()->kind == Type::Ptr || ex->plain()->kind == Type::Fn))
+      t = ex->plain();
+    else
+      errorAt(e->loc, "null needs a pointer or function type from its context");
+    break;
+  case EK::Name:
+    if (e->targs.n) {
+      if ((e->fn = instFn(e->sym, e->targs, e->loc))) {
+        if (e->fn != fn)
+          e->fn->used = true;
+        t = e->fn->ty;
+      }
+      break;
+    }
+    if (int r = implicitField(e)) {
+      if (r == 1)
+        t = field(e, expr(e->a, nullptr));
+      break;
+    }
+    // a function as a value is its address
+    if (!lookup(e->sym) && findFn(e->sym)) {
+      e->fn = findFn(e->sym);
+      if (e->fn != fn)
+        e->fn->used = true;
+      t = e->fn->ty;
+      break;
+    }
+    if (Var* v = name(e)) {
+      v->read = true;
+      t = v->ty;
+    }
+    break;
+  case EK::Unary:
+    if (e->op == T_BANG) {
+      cond(e->a);
+      t = types.tbool;
+    } else {
+      t = value(e->a, ex);
+      if (bad(t))
+        break;
+      if (t->isFloat() && e->op == T_MINUS)
+        break;
+      if (!t->isArith() && !(isFlags(t) && e->op == T_TILDE)) {
+        errorAt(e->loc, "'%s' needs an integer operand", tokName(e->op));
+        t = types.terr;
+      } else if (e->op == T_MINUS && !t->sign)
+        errorAt(e->loc, "cannot negate unsigned type '%s'", typeName(t));
+    }
+    break;
+  case EK::Binary: t = binary(e, ex); break;
+  case EK::Call:
+    t = call(e, ex);
+    if (isMulti(t) && !e->multiOk) {
+      if (e->fn)
+        errorAt(e->loc, "'%s' returns several values '%s': take them in a declaration or assignment, 'a, b = f()'", S(e->fn->name), typeName(t));
+      else
+        errorAt(e->loc, "the call returns several values '%s': take them in a declaration or assignment, 'a, b = f()'", typeName(t));
+      t = types.terr;
+    }
+    break;
+  case EK::Index: t = index(e, expr(e->a, nullptr)); break;
+  case EK::Deref: {
+    Type* pt = value(e->a, nullptr);
+    if (pt->kind == Type::Ptr)
+      t = pt->elem;
+    else if (!bad(pt))
+      errorAt(e->loc, "dereference of non-pointer '%s'", typeName(pt));
+    break;
+  }
+  case EK::AddrOf: {
+    Type* at = expr(e->a, nullptr);
+    if (!isPlace(e->a))
+      errorAt(e->loc, "cannot take the address of this expression");
+    else if (e->a->k == EK::Name && e->a->var)
+      e->a->var->mem = true;
+    t = types.ptr(at);
+    break;
+  }
+  case EK::Cast: {
+    t = resolve(e->te);
+    Type* from = value(e->a, nullptr);
+    if (!bad(t) && !bad(from) && !castable(from, t))
+      errorAt(e->loc, "cannot cast '%s' to '%s'", typeName(from), typeName(t));
+    break;
+  }
+  case EK::If:
+  case EK::Block:
+    // { x } for a struct: a literal of one value
+    if (e->k == EK::Block && ex && ex->plain()->kind == Type::Struct && e->st->body.n == 1 && e->st->tail &&
+        e->st->body[0]->k == SK::Expr) {
+      e->k = EK::StructLit;
+      e->args = Slice<Expr*>{&e->st->body[0]->e, 1};
+      t = structLit(e, ex);
+      break;
+    }
+    if (!fn) {
+      errorAt(e->loc, "a global's initializer must be a constant expression");
+      break;
+    }
+    t = valueOf(e->st, ex);
+    if (!t) {
+      errorAt(e->loc, "expression never produces a value");
+      t = types.terr;
+    }
+    if (t->kind == Type::Struct) {
+      errorAt(e->loc, "struct values of blocks and 'if' are not supported yet");
+      t = types.terr;
+    }
+    break;
+  case EK::Field:
+    // Enum.Item, unless a variable has the enum's name
+    if (e->a->k == EK::Name && !lookup(e->a->sym) && visible(enumBySym, e->a->sym)) {
+      t = enumItem(e, visible(enumBySym, e->a->sym));
+      break;
+    }
+    t = field(e, expr(e->a, nullptr));
+    break;
+  // a size, alignment or array length, of a type or of a variable
+  // expression's type (never evaluated), is an untyped integer literal
+  case EK::SizeOf: {
+    // a lone name is a type if it names one, else a variable or field
+    Sym n = e->te ? e->te->name : 0;
+    if (!e->a && e->te->k == TypeExpr::Name && !e->te->params.n && !named(n) &&
+        (lookup(n) || (fn && fn->owner && fieldIn(fn->owner, n)))) {
+      e->a = mkExpr(EK::Name, e->te->loc);
+      e->a->sym = n;
+    }
+    if (e->a && !varPath(e->a)) {
+      errorAt(e->a->loc, "the operand of '%s' is a type or a variable, its fields and elements", tokName(e->op));
+      break;
+    }
+    Type* st = e->a ? expr(e->a, nullptr) : resolve(e->te);
+    if (bad(st))
+      break;
+    complete(st);
+    if (e->op == T_COUNTOF && st->plain()->kind != Type::Array) {
+      errorAt(e->loc, "countof needs an array, not '%s'", typeName(st));
+      break;
+    }
+    e->k = EK::Int;
+    e->neg = false;
+    e->ival = e->op == T_SIZEOF ? st->size() : e->op == T_ALIGNOF ? st->align()
+                                                                  : st->plain()->len;
+    e->a = nullptr;
+    t = litType(e, ex);
+    break;
+  }
+  case EK::Addr: t = e->ty; break;
+  case EK::ArrayLit:
+    if (!ex || ex->kind != Type::Array) {
+      errorAt(e->loc, "an array literal needs an array type from its declaration");
+      for (Expr* x : e->args)
+        expr(x, nullptr);
+      break;
+    }
+    if (e->args.n > ex->len)
+      errorAt(e->loc, "%u elements for '%s'", e->args.n, typeName(ex));
+    for (Expr* x : e->args)
+      same(x->loc, init(x, ex->elem), ex->elem);
+    t = ex;
+    break;
+  case EK::StructLit: t = structLit(e, ex); break;
+  }
+  e->ty = t;
+  return t;
+}
+
+// the results of a call taken apart by n targets, null if it has not
+// that many
+Type* Sema::results(Expr* e, u32 n, Type* t) {
+  if (e->k == EK::Call)
+    e->multiOk = true;
+  if (!t)
+    t = value(e, nullptr);
+  if (bad(t))
+    return nullptr;
+  if (!isMulti(t)) {
+    errorAt(e->loc, "%u targets for one value of '%s'", n, typeName(t));
+    return nullptr;
+  }
+  if (t->params.n != n) {
+    errorAt(e->loc, "%u targets for the %u results '%s'", n, t->params.n, typeName(t));
+    return nullptr;
+  }
+  return t;
+}
+
+// assignment target: the variable or array written to is not read
+Type* Sema::lvalue(Expr* l) {
+  if (l->k == EK::Name)
+    if (int r = implicitField(l))
+      return l->ty = r == 1 ? field(l, expr(l->a, nullptr)) : types.terr;
+  if (l->k == EK::Name) {
+    Var* v = name(l);
+    if (v)
+      v->written = true;
+    return l->ty = v ? v->ty : types.terr;
+  }
+  if (l->k == EK::Index) {
+    Expr* b = l->a;
+    bool arr = b->k == EK::Index || b->k == EK::Field || (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->kind == Type::Array);
+    return l->ty = index(l, arr ? lvalue(b) : expr(b, nullptr));
+  }
+  // a field of a struct variable writes the variable, through a pointer not
+  if (l->k == EK::Field) {
+    Expr* b = l->a;
+    bool val = b->k == EK::Field || b->k == EK::Index || (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->kind == Type::Struct);
+    return l->ty = field(l, val ? lvalue(b) : expr(b, nullptr));
+  }
+  return expr(l, nullptr);
+}
+
+Var* Sema::rootVar(Expr* l) {
+  while ((l->k == EK::Index || l->k == EK::Field) && l->a->ty && (l->a->ty->kind == Type::Array || l->a->ty->kind == Type::Struct))
+    l = l->a;
+  return l->k == EK::Name ? l->var : nullptr;
+}
+
+void Sema::assignable(Expr* l) {
+  switch (l->k) {
+  case EK::Name:
+    if (l->var && !l->var->mut) {
+      l->var->written = false;
+      errorAt(l->loc, "cannot assign to const '%s'", S(l->var->name));
+      noteAt(l->var->loc, "'%s' declared here", S(l->var->name));
+    }
+    break;
+  case EK::Index:
+    if (l->a->ty && l->a->ty->kind == Type::Array)
+      assignable(l->a);
+    break;
+  case EK::Field:
+    if (l->a->ty && l->a->ty->kind == Type::Struct)
+      assignable(l->a);
+    break;
+  case EK::Deref: break;
+  default: errorAt(l->loc, "invalid assignment target");
+  }
+}
+
+Var* Sema::newVar(Sym nm, Loc l, Type* t, bool mut, bool param) {
+  if (warnEnabled(W_SHADOW))
+    if (Var* prev = lookupLocal(nm)) {
+      warnAt(W_SHADOW, l, "declaration of '%s' shadows a previous local", S(nm));
+      noteAt(prev->loc, "previous declaration is here");
+    }
+  Var* v = m.A.make<Var>();
+  v->name = nm;
+  v->loc = l;
+  v->ty = t;
+  v->mut = mut;
+  v->param = param;
+  v->mem = t->kind == Type::Array || t->kind == Type::Struct || t->vol;
+  v->id = fn->vars.n;
+  fn->vars.push(v);
+  scope.push(ScopeEnt{nm, v});
+  return v;
+}
+
+// control never reaches the statement following s (not taken so for an
+// inline switch's case, the others may continue)
+bool Sema::terminates(Stmt* s) {
+  switch (s->k) {
+  case SK::Return:
+  case SK::Throw:
+  case SK::Break:
+  case SK::Continue: return true;
+  case SK::Block:
+    if (s->op == T_INLINE)
+      return false;
+    for (Stmt* b : s->body)
+      if (terminates(b))
+        return true;
+    return false;
+  case SK::If: return s->else_ && terminates(s->then_) && terminates(s->else_);
+  // every way through, the default included, ends without a break out
+  case SK::Switch: {
+    bool def = false;
+    for (Case& c : s->cases) {
+      def |= !c.labels.n;
+      if (!terminates(c.body) || breaksOut(c.body))
+        return false;
+    }
+    return def;
+  }
+  default: return false;
+  }
+}
+
+// a break in s leaves the switch s is in (not one of a nested loop or switch)
+bool Sema::breaksOut(Stmt* s) {
+  switch (s->k) {
+  case SK::Break: return !s->name;
+  case SK::Block:
+    for (Stmt* b : s->body)
+      if (breaksOut(b))
+        return true;
+    return false;
+  case SK::If: return breaksOut(s->then_) || (s->else_ && breaksOut(s->else_));
+  default: return false;
+  }
+}
+
+// the value expression ending a block, if it is a plain expression
+Expr* Sema::tailExpr(Stmt* s) {
+  if (s->k == SK::Expr)
+    return s->e;
+  if (s->k == SK::Block && s->tail)
+    return tailExpr(s->body[s->body.n - 1]);
+  return nullptr;
+}
+
+Loc Sema::tailLoc(Stmt* s) {
+  Expr* e = tailExpr(s);
+  return e ? e->loc : s->loc;
+}
+
+// statements of a block; with val, the type of its value, or null when
+// control never reaches its end
+Type* Sema::block(Stmt* s, bool val, Type* ex) {
+  u32 mark = scope.n;
+  bool dead = false, warned = false;
+  Type* t = nullptr;
+  for (u32 k = 0; k < s->body.n; k++) {
+    Stmt* b = s->body[k];
+    if (dead && !warned) {
+      warnAt(W_UNREACHABLE_CODE, b->loc, "code will never be executed");
+      warned = true;
+    }
+    if (val && s->tail && k + 1 == s->body.n)
+      t = valueOf(b, ex);
+    else
+      stmt(b);
+    dead |= terminates(b);
+  }
+  scope.resize(mark);
+  if (val && !s->tail && !dead) {
+    errorAt(s->end.line ? s->end : s->loc, "block has no value, its last statement ends with ';' or is not an expression");
+    t = types.terr;
+  }
+  return t;
+}
+
+// type of a valued Block, If or tail expression, null if it diverges
+Type* Sema::valueOf(Stmt* s, Type* ex) {
+  Type* t = types.terr;
+  switch (s->k) {
+  case SK::Expr:
+    // a function's results from a call ending its body
+    if (isMulti(ex) && s->e->k == EK::Call)
+      s->e->multiOk = true;
+    t = value(s->e, ex);
+    break;
+  case SK::Block: t = block(s, true, ex); break;
+  case SK::If: {
+    cond(s->e);
+    if (!s->else_) {
+      valueOf(s->then_, ex);
+      errorAt(s->loc, "'if' used as a value needs an 'else'");
+      break;
+    }
+    // an untyped literal branch takes the type of the other one
+    Expr *te = tailExpr(s->then_), *ee = tailExpr(s->else_);
+    Type *tt, *et;
+    if (te && isLit(te) && !(ee && isLit(ee))) {
+      et = valueOf(s->else_, ex);
+      tt = valueOf(s->then_, et ? et : ex);
+    } else {
+      tt = valueOf(s->then_, ex);
+      et = valueOf(s->else_, tt ? tt : ex);
+    }
+    t = tt ? tt : et;
+    if (tt && et)
+      same(tailLoc(s->else_), et, tt);
+    break;
+  }
+  default: fatal("internal: statement has no value");
+  }
+  s->ty = t;
+  return t;
+}
+
+// a declaration of one name; typed: its initializer's type, checked already
+void Sema::let(Stmt* s, Type* typed) {
+  Type* t = s->te ? resolve(s->te) : nullptr;
+  u32 mark = errorCount();
+  if (s->e) {
+    Type* it = typed ? typed : init(s->e, t);
+    if (t)
+      same(s->e->loc, it, t);
+    else
+      t = it;
+    if (noCopy(t))
+      copied(s->e->loc, t);
+  } else if (!s->ctor) {
+    if (!s->mut)
+      errorAt(s->loc, "'const' needs an initializer");
+    if (!t) {
+      errorAt(s->loc, "'auto' needs an initializer");
+      t = types.terr;
+    }
+  }
+  s->var = newVar(s->name, s->loc, t, s->mut, false);
+  // a const scalar of a constant initializer is a named constant, folded
+  CVal c;
+  cfail = false;
+  if (!s->mut && s->e && !typed && errorCount() == mark && (t->isNum() || t->kind == Type::Bool) && !t->vol &&
+      eval(s->e, c) && !c.addr) {
+    fold(s->e, c);
+    s->var->value = s->e;
+  }
+  lifetime(s, t);
+}
+
+void Sema::stmt(Stmt* s) {
+  switch (s->k) {
+  // several from a call: each its result's type, or the one declared
+  case SK::Let:
+    if (s->body.n) {
+      Type* rt;
+      if (s->te) {
+        // T a, b = f(): its results, or one for the last of a declarator list
+        Type* t = resolve(s->te);
+        s->e->multiOk = true;
+        Type* it = value(s->e, t);
+        if (!isMulti(it)) {
+          s->e->multiOk = false;
+          Stmt* last = s->body[s->body.n - 1];
+          last->e = s->e;
+          s->e = nullptr;
+          bool mut = s->body[0]->mut;
+          for (Stmt* v : s->body) {
+            v->te = s->te;
+            v->mut = mut;
+            let(v, v == last ? it : nullptr);
+          }
+          break;
+        }
+        rt = results(s->e, s->body.n, it);
+      } else
+        rt = results(s->e, s->body.n);
+      for (u32 k = 0; k < s->body.n; k++) {
+        Stmt* v = s->body[k];
+        if (v->name == symDiscard && !v->te)
+          continue;
+        Type* t = rt ? rt->params[k] : types.terr;
+        if (v->te) {
+          Type* dt = resolve(v->te);
+          if (rt)
+            same(v->loc, t, dt);
+          t = dt;
+        }
+        v->var = newVar(v->name, v->loc, t, v->mut, false);
+        v->var->written = true;
+      }
+      break;
+    }
+    let(s, nullptr);
+    break;
+  case SK::Assign:
+    if (s->list.n) {
+      Type* rt = results(s->e, s->list.n);
+      for (u32 k = 0; k < s->list.n; k++) {
+        Expr* l = s->list[k];
+        if (discard(l) && !lookup(symDiscard))
+          continue;
+        Type* lt = lvalue(l);
+        assignable(l);
+        if (rt)
+          same(l->loc, rt->params[k], lt);
+      }
+      break;
+    } else {
+      Type* lt = lvalue(s->lhs);
+      assignable(s->lhs);
+      if (s->op != T_EOF)
+        if (Var* v = rootVar(s->lhs))
+          v->read = true;
+      if (lt->kind == Type::Array) {
+        errorAt(s->lhs->loc, "cannot assign whole arrays");
+        lt = types.terr;
+      }
+      if (noCopy(lt))
+        copied(s->lhs->loc, lt);
+      bool rot = s->op == T_ROTL || s->op == T_ROTR;
+      if (s->op == T_SHL || s->op == T_SHR || rot) {
+        Type* rt = value(s->e, nullptr);
+        if ((!bad(lt) && !lt->isArith()) || (!bad(rt) && !rt->isArith()))
+          errorAt(s->loc, "%s needs integer operands", rot ? "rotate" : "shift");
+        if (!rot)
+          checkShift(s->e, lt);
+      } else {
+        same(s->e->loc, value(s->e, bad(lt) ? nullptr : lt), lt);
+        bool fop = s->op == T_PLUS || s->op == T_MINUS || s->op == T_STAR || s->op == T_SLASH;
+        if (s->op != T_EOF && !bad(lt) && !lt->isArith() && !(lt->isFloat() && fop) && !(isFlags(lt) && bitOp(s->op)))
+          errorAt(s->loc, "compound assignment '%s=' on '%s'", tokName(s->op), typeName(lt));
+        if (lt->isInt())
+          checkDivisor(s->op, s->e);
+      }
+      break;
+    }
+  case SK::Expr:
+    if (s->e->k == EK::Call) {
+      s->e->multiOk = true;
+      expr(s->e, nullptr);
+    } else {
+      value(s->e, nullptr);
+      warnAt(W_UNUSED_VALUE, s->e->loc, "expression result unused");
+    }
+    break;
+  case SK::If:
+    cond(s->e);
+    stmt(s->then_);
+    if (s->else_)
+      stmt(s->else_);
+    break;
+  case SK::While:
+    cond(s->e);
+    loopBody(s, s->then_);
+    break;
+  case SK::Inline: loopBody(s, nullptr); break;
+  case SK::Switch: switchStmt(s); break;
+  case SK::TypeSwitch: typeSwitch(s); break;
+  case SK::Return:
+    if (deferDepth)
+      errorAt(s->loc, "cannot return from a deferred statement");
+    if (s->list.n) {
+      // return a, b; of the results
+      if (!isMulti(fn->ret) || fn->ret->params.n != s->list.n) {
+        if (!bad(fn->ret))
+          errorAt(s->loc, "'%s' returns '%s', not %u values", S(fn->name), typeName(fn->ret), s->list.n);
+        for (Expr* x : s->list)
+          expr(x, nullptr);
+        break;
+      }
+      for (u32 k = 0; k < s->list.n; k++)
+        same(s->list[k]->loc, value(s->list[k], fn->ret->params[k]), fn->ret->params[k]);
+    } else if (fn->ret->kind == Type::Void) {
+      if (s->e) {
+        errorAt(s->e->loc, "'%s' does not return a value", S(fn->name));
+        expr(s->e, nullptr);
+      }
+    } else if (!s->e) {
+      errorAt(s->loc, "'%s' must return a '%s'", S(fn->name), typeName(fn->ret));
+    } else {
+      // the results of a call of the same ones pass on
+      if (isMulti(fn->ret) && s->e->k == EK::Call)
+        s->e->multiOk = true;
+      same(s->e->loc, value(s->e, fn->ret), fn->ret);
+    }
+    break;
+  case SK::Break:
+  case SK::Continue:
+    if (s->name) {
+      for (u32 k = loopStmts.n; k-- > 0;)
+        if (loopStmts[k]->name == s->name) {
+          s->then_ = loopStmts[k];
+          break;
+        }
+      if (!s->then_)
+        errorAt(s->loc, "no enclosing loop is labelled '%s'", S(s->name));
+    } else if (s->k == SK::Break ? !breaks : !loops)
+      errorAt(s->loc, s->k == SK::Break ? "'break' outside of a loop or switch" : "'continue' outside of a loop");
+    break;
+  case SK::Block: block(s, false, nullptr); break;
+  // the deferred statement runs on leaving: no return, and no break or
+  // continue past its own loops
+  case SK::Defer: {
+    Vec<Stmt*> outer;
+    for (Stmt* l : loopStmts)
+      outer.push(l);
+    loopStmts.clear();
+    int lo = loops, br = breaks;
+    loops = breaks = 0;
+    deferDepth++;
+    stmt(s->then_);
+    deferDepth--;
+    loops = lo;
+    breaks = br;
+    for (Stmt* l : outer)
+      loopStmts.push(l);
+    break;
+  }
+  // the overlay: a call of the runtime's __rv_throw(msg), which does not return
+  case SK::Throw: {
+    Sym rt = strtab.intern("__rv_throw");
+    if (!findFn(rt)) {
+      errorAt(s->loc, "throw needs the runtime function '__rv_throw' (lib/std.rv)");
+      expr(s->e, nullptr);
+      break;
+    }
+    Expr* c = m.A.make<Expr>();
+    c->k = EK::Call;
+    c->loc = s->loc;
+    c->sym = rt;
+    Vec<Expr*> args;
+    args.push(s->e);
+    c->args = m.A.slice(args);
+    s->e = c;
+    expr(c, nullptr);
+    break;
+  }
+  }
+}
+
+// a local of a struct with constructors is constructed: T x(args), or by
+// the one without arguments; one with a destructor is destroyed when
+// its block is left (a deferred call)
+void Sema::lifetime(Stmt* s, Type* t) {
+  Type* p = t->plain();
+  Type* e = p;
+  while (e->kind == Type::Array)
+    e = e->elem->plain();
+  if (e->kind != Type::Struct) {
+    if (s->ctor && !e->isErr())
+      errorAt(s->loc, "'%s' has no constructor", typeName(t));
+    return;
+  }
+  StructDecl* d = e->sd;
+  // a local constructed or destroyed does its work by living
+  if (s->var && (hasCtors(d) || needsDtor(d)))
+    s->var->read = true;
+  if (e != p) {
+    if (hasCtors(d) || needsDtor(d))
+      errorAt(s->loc, "arrays of '%s', which has a constructor or destructor, are not supported yet", S(d->name));
+    return;
+  }
+  if (s->ctor && !hasCtors(d)) {
+    errorAt(s->loc, "'%s' has no constructor", S(d->name));
+    return;
+  }
+  Expr* self = mkExpr(EK::AddrOf, s->loc);
+  self->a = mkExpr(EK::Name, s->loc);
+  self->a->sym = s->name;
+  self->a->var = s->var;
+  self->a->ty = t;
+  self->ty = types.ptr(t);
+  if (hasCtors(d) && !s->e) {
+    Func* c = ctorFor(d, s->cargs.n);
+    if (!c) {
+      errorAt(s->loc, "'%s' has no constructor with %u argument%s", S(d->name), s->cargs.n, s->cargs.n == 1 ? "" : "s");
+      for (Expr* a : s->cargs)
+        expr(a, nullptr);
+    } else {
+      if (!access(d, c->mpub))
+        denied(s->loc, d, "constructor", d->name);
+      Expr* call = mkExpr(EK::Call, s->loc);
+      call->fn = c;
+      Vec<Expr*> args;
+      args.push(self);
+      for (Expr* a : s->cargs)
+        args.push(a);
+      call->args = m.A.slice(args);
+      call->ty = resolvedCall(call, 1);
+      s->lhs = call;
+    }
+  }
+  if (needsDtor(d)) {
+    if (!access(d, d->dtor->mpub))
+      denied(s->loc, d, "destructor", d->name);
+    d->dtor->used = true;
+    Stmt* x = mkStmt(SK::Expr, s->loc);
+    x->e = mkCall(d->dtor, self, s->loc);
+    x->e->ty = types.tvoid;
+    s->else_ = x;
+  }
+}
+
+// a loop's body, its label distinct from those of the enclosing loops
+void Sema::loopBody(Stmt* loop, Stmt* body) {
+  if (loop->name)
+    for (Stmt* o : loopStmts)
+      if (o->name == loop->name) {
+        errorAt(loop->loc, "label '%s' is already used by an enclosing loop", S(loop->name));
+        noteAt(o->loc, "enclosing loop is here");
+      }
+  loops++;
+  breaks++;
+  loopStmts.push(loop);
+  if (body)
+    stmt(body);
+  for (Stmt* c : loop->k == SK::Inline ? loop->body : Slice<Stmt*>())
+    stmt(c);
+  if (loop->else_)
+    stmt(loop->else_);
+  loopStmts.pop();
+  loops--;
+  breaks--;
+}
+
+// the value of a case label: an integer, enum or bool constant, folded
+bool Sema::labelValue(Expr* e, i64& v) {
+  CVal c;
+  cfail = false;
+  if (!eval(e, c) || c.addr)
+    return false;
+  fold(e, c);
+  v = (i64)c.v;
+  return true;
+}
+
+void Sema::switchStmt(Stmt* s) {
+  Type* t = value(s->e, nullptr);
+  if (!bad(t) && !t->isInt() && t->kind != Type::Bool) {
+    errorAt(s->e->loc, "switch on '%s', not an integer, enum or bool", typeName(t));
+    t = types.terr;
+  }
+  struct Lab {
+    i64 v;
+    Expr* e;
+  };
+  Vec<Lab> labs;
+  Case* def = nullptr;
+  breaks++;
+  for (Case& c : s->cases) {
+    if (!c.labels.n) {
+      if (def) {
+        errorAt(c.loc, "more than one 'default'");
+        noteAt(def->loc, "previous 'default' is here");
+      }
+      def = &c;
+    }
+    for (Expr* l : c.labels) {
+      u32 mark = errorCount();
+      Type* lt = value(l, bad(t) ? nullptr : t);
+      if (bad(t) || !same(l->loc, lt, t))
+        continue;
+      i64 v;
+      if (!labelValue(l, v)) {
+        if (!cfail && errorCount() == mark)
+          errorAt(l->loc, "a case label must be a constant");
+        continue;
+      }
+      labs.push(Lab{v, l});
+    }
+    stmt(c.body);
+  }
+  breaks--;
+  // stable: of equal labels the first in the source comes first
+  msort(labs, [](const Lab& a, const Lab& b) { return a.v < b.v; });
+  for (u32 k = 1; k < labs.n; k++)
+    if (labs[k].v == labs[k - 1].v) {
+      errorAt(labs[k].e->loc, "duplicate case label");
+      noteAt(labs[k - 1].e->loc, "previous label is here");
+    }
+}
+
+// inline switch e { case T, U: ... }: the first case with a type (or
+// pattern, '_' any type: *_ any pointer) of e's (e is not evaluated)
+// replaces the statement, the others are only parsed
+bool Sema::matches(TypeExpr* te, Type* t, Sema& s) {
+  if (te->k == TypeExpr::Name && te->name == s.symDiscard && !te->params.n)
+    return true;
+  if (te->k == TypeExpr::Ptr)
+    return t->kind == Type::Ptr && matches(te->elem, t->elem, s);
+  return s.resolve(te) == t;
+}
+
+void Sema::typeSwitch(Stmt* s) {
+  Type* t = expr(s->e, nullptr);
+  Case* pick = nullptr;
+  for (Case& c : s->cases)
+    for (TypeExpr* te : c.types)
+      if (matches(te, bad(t) ? types.tvoid : t, *this) && !pick && !bad(t))
+        pick = &c;
+  for (Case& c : s->cases)
+    if (!pick && !c.types.n)
+      pick = &c;
+  if (!pick) {
+    if (!bad(t))
+      errorAt(s->e->loc, "no case of the 'inline switch' takes '%s', and it has no 'default'", typeName(t));
+    s->k = SK::Block;
+    s->body = Slice<Stmt*>();
+    return;
+  }
+  *s = *pick->body;
+  s->op = T_INLINE;
+  block(s, false, nullptr);
+}

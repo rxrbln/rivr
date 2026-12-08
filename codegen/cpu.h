@@ -17,19 +17,23 @@ struct OpCost {
 };
 
 struct CpuModel {
+  // --- identity and implied extensions ---
   const char* name;
   const char* targets;  // the targets it applies to, space separated
   const char* exts;     // implied extensions (Target::enableExt), comma separated
-  bool ooo;             // out-of-order issue
-  u8 width;             // instructions issued per cycle
-  u8 agi;               // cycles added where a result is used as an address
-  bool fuse;            // the condition code writer before a branch stays there
-  const OpCost* cost;   // by OpClass; null: neutral, no scheduling
+  // --- pipeline and issue ---
+  bool ooo;            // out-of-order issue
+  u8 width;            // instructions issued per cycle
+  u8 agi;              // cycles added where a result is used as an address
+  bool fuse;           // the condition code writer before a branch stays there
+  const OpCost* cost;  // by OpClass; null: neutral, no scheduling
+  // --- alignment, fetch and prefetch ---
   // loop heads start at a multiple of loopAlign where that takes at most
   // loopPad bytes of nops (0: the target's placement)
   u8 loopAlign, loopPad;
   // vector accesses peeled to this alignment where unaligned forms are slow
   u8 vecAlign;
+  // --- microarchitecture tuning ---
   // sign-extending loads are microcoded: a load and an extension instead
   bool slowSextLoad;
   // record forms (andi.) are microcoded: masks by rotates, compares apart

@@ -8288,7 +8288,7 @@ fn isize main() {
 | `comp/vectorize.cc` | Loop vectorizer for the target's vector unit |
 | `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32- and 16-bit targets, 32-bit division on 16-bit ones, soft multiplication and division |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
-| `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking, instances of generics |
+| `front/ast.h`, `front/sema.*`, `front/sema_gen.cc`, `front/sema_expr.cc` | AST, types, layout, generics/RAII, and expression/statement type checking |
 | `front/lower.cc` | AST to SSA lowering |
 | `front/format.cc` | Source formatter (`rivr --format`), the layout of STYLE.md |
 | `codegen/target.h` | Machine IR, object model, target interface |

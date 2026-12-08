@@ -407,10 +407,12 @@ struct Target : TargetCost {
   const char* schedModel = nullptr;
   // extensions of the baseline, comma separated (--cpu -EXT removes one)
   const char* baseExts = "";
+  // --- identity and ABI ---
   bool is64 = true;     // ELF class and pointer size
   bool word16 = false;  // words and pointers of 16 bits (AVR), in an ELF32
   u32 wordBits() const { return word16 ? 16 : is64 ? 64
                                                    : 32; }
+  // --- DWARF call frame ---
   // DWARF call frame description: stack pointer and return address columns,
   // CFA = SP + cfaEntry at entry; x86 keeps the return address at CFA - 8
   u32 dwarfSP = 0, dwarfRA = 0;
@@ -418,6 +420,7 @@ struct Target : TargetCost {
   bool raOnStack = false;
   // the stack grows upward (PA-RISC): the prologue adds the frame to SP
   bool stackUp = false;
+  // --- ELF, relocations and linking ---
   u64 baseAddr = 0x10000;
   // where the image loads, for absolute address forms: the executable's
   // base, objects at the system linker's (baseAddr), the JIT anywhere (~0)
@@ -454,6 +457,7 @@ struct Target : TargetCost {
   bool mipsDynamic = false;
   u32 elfFlagsShared = 0;           // e_flags of shared objects beyond elfFlags (MIPS: PIC, CPIC)
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
+  // --- ISA features, ABI and tuning ---
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;                         // IRModule::mulDigits
   u8 mulImm = 0;                            // IRModule::mulImm
@@ -478,6 +482,7 @@ struct Target : TargetCost {
   u64 dataVA = 0;
   // freestanding targets: system calls are calls of this runtime function
   const char* syscallFn = nullptr;
+  // --- register file and codegen hooks ---
   RegInfo ri;
   virtual ~Target() {}
   // enables an optional ISA extension by name ("all" for every one), with
