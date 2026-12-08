@@ -1832,13 +1832,8 @@ void Opt::collapsePhiBlocks() {
           }
         for (Inst* px : X->insts)
           if (!px->dead && px->op == Op::Phi) {
-            Inst* old = px->args[k];
+            removeUser(px->args[k], px);
             px->args.erase(k);
-            bool still = false;
-            for (Inst* a : px->args)
-              still |= a == old;
-            if (!still)
-              removeUser(old, px);
           }
         irEpoch++;
         again = true;
@@ -1849,13 +1844,8 @@ void Opt::collapsePhiBlocks() {
             kill(i);
         for (Inst* i : S->insts)
           if (!i->dead && i->op == Op::Phi) {
-            Inst* old = i->args[xs];
+            removeUser(i->args[xs], i);
             i->args.erase(xs);
-            bool still = false;
-            for (Inst* a : i->args)
-              still |= a == old;
-            if (!still)
-              removeUser(old, i);
           }
         S->preds.erase(xs);
         X->succs.clear();

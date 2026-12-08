@@ -416,13 +416,22 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   }
   if (!M.addr.fpRegs)
     M.addr.fpRegs = x87;
+  auto verify = [&](const char* stage, const Vec<u8>* only = nullptr) {
+    if (!opt.verifyIr)
+      return;
+    for (IRFunc* f : M.funcs)
+      if (!only || (*only)[f->index])
+        irVerify(M, f, stage);
+  };
   lowerModule(m, M);
   exitOnErrors();
   if (opt.shared)
     o.got = indirectExported(M, T.mipsDynamic);
+  verify("lower");
   if (opt.optLevel) {
     inlineCalls(M, !lib);
     promoteArgs(M);
+    verify("inline");
   }
   escapeAnalysis(M, !lib);
   // without floating point, functions with float operations that nothing
@@ -434,13 +443,16 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     reach(M, lib, true, live);
     noFloats(M, T, live, done);
   }
-  if (W < 64)
+  if (W < 64) {
     for (IRFunc* f : M.funcs)
       if (done[f->index])
         legalize(M, f);
+    verify("legalize", &done);
+  }
   for (IRFunc* f : M.funcs)
     if (done[f->index])
       optimize(M, f, opt.optLevel);
+  verify("opt", &done);
   reach(M, lib, false, M.reach);
   buildErrors(M, done);
   for (IRFunc* f : M.funcs)
@@ -451,6 +463,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         shrinkConstants(M, f);
       formCarries(M, f);
     }
+  verify("expand", &done);
   if (opt.dumpIr)
     irPrint(M, stdout, &done);
   reach(M, lib, false, live);

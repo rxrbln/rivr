@@ -6332,6 +6332,7 @@ build/rivr --jit lib/sys/x86-64.rv lib/std.rv prog.rv   # compile and run in-pro
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr -shared lib.rv -o libx.so && cc main.c -L. -lx -Wl,-rpath,.   # shared object
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
+build/rivr prog.rv --verify-ir -O2    # verify SSA IR invariants between passes
 build/rivr --format -i prog.rv        # rewrite in the layout of STYLE.md (--check: name the files that differ)
 build/rivr --target ppc --cpu 7400 -O2 --sched-stats prog.rv  # AltiVec, scheduled for the G4
 valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting

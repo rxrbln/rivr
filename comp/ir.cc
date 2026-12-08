@@ -966,3 +966,115 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in) {
   }
   return inv + most;
 }
+
+void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
+  auto isTerm = [](Op o) {
+    return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable || o == Op::CountBr;
+  };
+  auto fail = [&](const char* msg, const Block* b = nullptr, const Inst* i = nullptr) {
+    if (i)
+      fatal("verify-ir (%s) in '%s' B%u v%u (%s): %s", stage, S(f->name), b ? b->id : 0, i->id, opName(i->op), msg);
+    if (b)
+      fatal("verify-ir (%s) in '%s' B%u: %s", stage, S(f->name), b->id, msg);
+    fatal("verify-ir (%s) in '%s': %s", stage, S(f->name), msg);
+  };
+  if (!f->blocks.n)
+    fail("function has no blocks");
+  Vec<Block*> rpo;
+  Vec<i32> order, idom;
+  dominatorTree(f, rpo, order, idom);
+  Vec<u32> pos;
+  Vec<u8> inFunc;
+  pos.resize(f->nextId);
+  pos.fill(~0u);
+  inFunc.resize(f->nextId);
+  inFunc.fill(0);
+  for (Block* b : rpo) {
+    if (!b->insts.n || !isTerm(b->insts.back()->op))
+      fail("block missing terminator", b);
+    for (Block* s : b->succs) {
+      u32 cs = 0, cp = 0;
+      for (Block* x : b->succs)
+        cs += x == s;
+      for (Block* x : s->preds)
+        cp += x == b;
+      if (cs != cp)
+        fail("CFG succ/pred mismatch", b);
+    }
+    bool sawNonPhi = false;
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* i = b->insts[k];
+      if (i->dead)
+        fail("dead instruction in block", b, i);
+      if (i->bb != b)
+        fail("Inst::bb mismatch", b, i);
+      if (i->id >= f->nextId)
+        fail("Inst::id out of range", b, i);
+      if (inFunc[i->id])
+        fail("duplicate Inst::id", b, i);
+      inFunc[i->id] = 1;
+      pos[i->id] = k;
+      if (k + 1 < b->insts.n && isTerm(i->op))
+        fail("terminator not at end of block", b, i);
+      if (i->op == Op::Phi) {
+        if (sawNonPhi)
+          fail("phi after non-phi instruction", b, i);
+        if (i->args.n != b->preds.n)
+          fail("phi arg count does not match preds", b, i);
+      } else
+        sawNonPhi = true;
+      if (i->ty > IT_VF16)
+        fail("invalid IR type", b, i);
+      if (i->op == Op::Const && isVecTy(i->ty))
+        fail("vector-typed Const", b, i);
+    }
+  }
+  for (Block* b : rpo)
+    for (Inst* i : b->insts) {
+      for (u32 k = 0; k < i->args.n; k++) {
+        Inst* a = i->args[k];
+        if (!a)
+          fail("null operand", b, i);
+        if (a->dead)
+          fail("operand is dead", b, i);
+        if (!a->bb)
+          fail("operand has null bb", b, i);
+        bool predReach = i->op != Op::Phi || (b->preds[k]->id < order.n && order[b->preds[k]->id] >= 0);
+        if (predReach) {
+          if (a->id >= f->nextId || !inFunc[a->id])
+            fail("operand not defined in reachable block", b, i);
+          if (a->ty == IT_VOID)
+            fail("operand has IT_VOID type", b, i);
+          if (i->op == Op::Phi) {
+            if (!irDominates(idom, a->bb, b->preds[k]))
+              fail("phi operand does not dominate predecessor", b, i);
+          } else {
+            if (!irDominates(idom, a->bb, b))
+              fail("operand does not dominate use", b, i);
+            if (a->bb == b && pos[a->id] >= pos[i->id])
+              fail("operand defined at or after use in same block", b, i);
+          }
+        }
+        u32 na = 0, nu = 0;
+        for (Inst* x : i->args)
+          na += x == a;
+        for (Inst* u : a->users)
+          nu += u == i;
+        if (na != nu)
+          fail("use-def mismatch between args and users", b, i);
+      }
+      for (Inst* u : i->users) {
+        if (u->dead)
+          fatal("verify-ir (%s) in '%s' B%u v%u (%s): dead user v%u (%s) still in users list", stage, S(f->name), b->id,
+                i->id, opName(i->op), u->id, opName(u->op));
+        if (u->bb && u->bb->id < order.n && order[u->bb->id] >= 0) {
+          bool found = false;
+          for (Inst* x : u->args)
+            found |= x == i;
+          if (!found)
+            fail("user does not reference definition in args", b, i);
+        }
+      }
+    }
+  (void)m;
+}

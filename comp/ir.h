@@ -769,6 +769,8 @@ void inlineCalls(IRModule& m, bool program);
 void promoteArgs(IRModule& m);
 // the functions only marks (all without it)
 void irPrint(IRModule& m, FILE* out, const Vec<u8>* only = nullptr);
+// verifies SSA invariants on f (fatals on violation)
+void irVerify(const IRModule& m, IRFunc* f, const char* stage);
 void legalize(IRModule& m, IRFunc* f);
 // element-wise loops to scalable vector loops (-O1, FT_VEC)
 void vectorize(IRModule& m, IRFunc* f);

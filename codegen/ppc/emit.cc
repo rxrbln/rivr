@@ -269,7 +269,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // 64-bit rotates of 32-bit PowerPC become word pairs in legalization;
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
   features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
-             FT_FDIV | FT_INDEXED | FT_CLOOP | (w32 ? FT_CARRY : 0u);
+             FT_FDIV | FT_INDEXED | FT_CLOOP | (w32 ? (u64)FT_CARRY : 0ull);
   // X-form indexed accesses: the index unscaled
   addr.index(1);
   // update forms (lwzu, stfdu): pre-increments by 16 bits or a register

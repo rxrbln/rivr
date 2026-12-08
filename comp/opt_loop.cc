@@ -3235,6 +3235,11 @@ bool Opt::placeSteps() {
         for (u32 k = a ? indexOf(B, a) + 1 : px; k < px; k++)
           between |= B->insts[k]->op != Op::DbgValue;
         if (between) {
+          Inst* k = x->args[1];
+          if (k->bb == B && indexOf(B, k) > indexOf(B, a)) {
+            moveAfter(B, k, a);
+            a = k;
+          }
           moveAfter(B, x, a);
           any = true;
         }

@@ -44,6 +44,7 @@ static void usage() {
           "                members) never overlap, from -O2 on (default there)\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
+          "  --verify-ir   verify SSA IR invariants between passes\n"
           "  --dump-mir    print machine IR before register allocation\n"
           "  --target T    target architecture: rv64, arm64, x86-64, i386, ppc64, ppc64be, ppc,\n"
           "                ia64, arm, alpha, mips, mipsel (o32), mips64, mips64el (n64),\n"
@@ -162,6 +163,8 @@ int main(int argc, char** argv) {
       opt.dumpAsm = true;
     else if (a == "--dump-ir")
       opt.dumpIr = true;
+    else if (a == "--verify-ir")
+      opt.verifyIr = true;
     else if (a == "--dump-mir")
       opt.dumpMir = true;
     else if (a == "--target")
