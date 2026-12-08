@@ -27,7 +27,10 @@ char* readFile(const char* path, u32& len) {
   while ((n = fread(tmp, 1, sizeof tmp, f)) > 0)
     for (size_t i = 0; i < n; i++)
       buf.push(tmp[i]);
+  bool err = ferror(f) != 0;
   fclose(f);
+  if (err)
+    fatal("cannot read '%s'", path);
   len = buf.n;
   return dupStr(buf.p, buf.n);
 }
@@ -142,7 +145,7 @@ static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
   Vec<u32> work;
   for (IRFunc* f : M.funcs)
     if ((object ? f->exported : M.hasMain && f->index == M.mainIdx) ||
-        (helpers && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")) {
+        (helpers && f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")) {
       live[f->index] = 1;
       work.push(f->index);
     }
@@ -157,7 +160,7 @@ static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
     work.pop();
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
-        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm] && !(i->op == Op::Call && inlineHelper(M, (u32)i->imm))) {
+        if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && !live[i->imm] && !(i->op == Op::Call && inlineHelper(M, (u32)i->imm))) {
           live[i->imm] = 1;
           work.push((u32)i->imm);
         }
@@ -171,6 +174,8 @@ static void noFloats(IRModule& M, Target& T, const Vec<u8>& live, Vec<u8>& done)
     bool any = false;
     for (Block* b : f->blocks)
       for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
         bool fl = isFloatTy(i->ty);
         for (Inst* a : i->args)
           fl |= isFloatTy(a->ty);
@@ -253,7 +258,7 @@ static i32 indirectExported(IRModule& M, bool got) {
     for (Block* b : f->blocks)
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];
-        if (i->op != Op::Global || !M.globals[(u32)i->imm].exported)
+        if (i->dead || i->op != Op::Global || !M.globals[(u32)i->imm].exported)
           continue;
         u32 g = (u32)i->imm;
         if (!word[g]) {

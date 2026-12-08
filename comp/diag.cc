@@ -43,7 +43,7 @@ const char* esc(const char* c) { return st.color ? c : ""; }
 
 void report(const char* kind, const char* color, Loc l, const char* flag, const char* fmt, va_list ap) {
   st.setup();
-  bool src = l.file < srcFiles.n;
+  bool src = l.line > 0 && l.file < srcFiles.n;
   if (src)
     fprintf(stderr, "%s%s:%u:%u: ", esc("\033[1m"), srcFiles[l.file].name, l.line, l.col);
   else

@@ -267,8 +267,9 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
       r = ty == IT_F32 ? (i64)(u32)a : ty == IT_F16 ? (i64)(u16)a
                                                     : a;
     else
-      r = srcTy == IT_F32 ? canonTy((i64)(u32)a, ty, wordBits) : srcTy == IT_F16 ? (i64)(u16)a
-                                                                                 : a;
+      r = srcTy == IT_F32   ? canonTy((i64)(u32)a, ty, wordBits)
+          : srcTy == IT_F16 ? canonTy((i64)(u16)a, ty, wordBits)
+                            : a;
     return true;
   case Op::FConv:
     if (!isFloatTy(ty) || ty == IT_F128 || !isFloatTy(srcTy) || srcTy == IT_F128)

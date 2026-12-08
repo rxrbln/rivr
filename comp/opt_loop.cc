@@ -967,7 +967,7 @@ Block* Opt::splitEdge(Block* S, u32 k) {
   while (f->blocks[at] != S)
     at++;
   f->blocks.insert(at, E);
-  E->id = f->blocks.n;
+  E->id = f->blocks.n - 1;
   Inst* j = M.A.make<Inst>();
   j->op = Op::Br;
   j->ty = IT_VOID;

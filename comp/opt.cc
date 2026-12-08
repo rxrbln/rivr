@@ -658,6 +658,7 @@ bool Opt::simplifyInst(Inst* i) {
     i->imm = t->imm;
     removeUser(t, i);
     i->args.erase(0);
+    changed = true;
     return true;
   }
   // lane masks are no scalar truth values
@@ -2064,6 +2065,8 @@ void Opt::hoistCommon() {
       moveToEnd(i, B);
       if (i->lowBits != j->lowBits)
         i->lowBits = 0;
+      if (i->tc != j->tc)
+        i->tc = TC_ANY;
       replace(j, i);
       any = true;
       for (u32 u = 0; u < i->users.n; u++)
@@ -2993,6 +2996,7 @@ void Opt::splitPhis(const Vec<u8>& dem) {
           e->imm = b;
           addArg(e, w);
           setArg(u, k, e);
+          changed = true;
         }
       if (split)
         return;
@@ -3660,7 +3664,7 @@ Block* Opt::newBlock(Block* a) {
   while (f->blocks[at] != a)
     at++;
   f->blocks.insert(at + 1, B);
-  B->id = f->blocks.n;
+  B->id = f->blocks.n - 1;
   return B;
 }
 

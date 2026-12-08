@@ -365,9 +365,10 @@ void Opt::narrowLoads() {
         bool ext = false;
         for (Inst* u : i->users)
           ext |= !u->dead && loadExtends(u);
-        if (!ext)
+        if (!ext) {
           i->sign = false;
-        changed = true;
+          changed = true;
+        }
       } else if (!i->sign && !i->vol && i->size * 8u < M.wordBits && i->lowBits <= i->size * 8u) {
         bool sext = false, zext = false;
         for (Inst* u : i->users) {

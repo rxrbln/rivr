@@ -5,6 +5,7 @@
 #include "codegen/jit.h"
 #include "comp/diag.h"
 #include "codegen/cpu.h"
+#include <cerrno>
 
 static void usage() {
   fprintf(stderr,
@@ -65,14 +66,15 @@ static void usage() {
           "                x86-64, i386 (with sse or 3dnow), arm64, ppc*, sparc (V8+), sparc64,\n"
           "                alpha, hppa* (PA 2.0)\n"
           "                Models, with the extensions they imply and, from -O1 on,\n"
-          "                list scheduling for them: i386 i486, i686, k6, atom, bulldozer;\n"
-          "                x86-64 atom, bulldozer; ppc 603, 7400; ppc64* power4, 970,\n"
-          "                power6, e5500, e6500, cell, power8; mips, mipsel r4000; mips*\n"
-          "                r10000; rv64 generic, rva23 (profiles, no scheduling); arm armv7;\n"
-          "                sparc ultrasparc3; sparc64 ultrasparc3, niagara4; alpha ev5.\n"
-          "                Without --cpu sparc and sparc64 are scheduled for ultrasparc3\n"
-          "                (its extensions not implied), alpha for ev5; --cpu generic: no\n"
-          "                model, no scheduling\n"
+          "                list scheduling for them: i386 i486, i586, i686, k6, atom, bulldozer;\n"
+          "                x86-64 atom, bulldozer, x86-64-v2, x86-64-v3, x86-64-v4; arm64 armv8.2,\n"
+          "                armv9; ppc 603, 7400; ppc64* power4, 970, power6, e5500, e6500, cell,\n"
+          "                power8, power10; mips, mipsel r4000; mips* r10000; rv64 generic, rva23;\n"
+          "                arm armv7; sparc ultrasparc, ultrasparc3; sparc64 ultrasparc,\n"
+          "                ultrasparc3, niagara4; alpha ev5, ev6; hppa* pa8000.\n"
+          "                Without --cpu sparc and sparc64 are scheduled for ultrasparc3,\n"
+          "                ppc64* for 970, rv64 for generic, alpha for ev5 (extensions not\n"
+          "                implied); --cpu generic: no model, no scheduling\n"
           "  --unroll N    small loops of unknown trip counts unrolled N times (a power\n"
           "                of two, 0 none; from -O2 on, default 4)\n"
           "  --vec-regs N  the vectorizer's budget of vector registers per loop, where\n"
@@ -118,22 +120,37 @@ int main(int argc, char** argv) {
   Vec<const char*> inputs, mopts;
   std::string cpuSpecs;  // the --cpu arguments, space separated: parsed once the target is known
   int progArgs = argc;   // after --: the JIT program's arguments
+  auto parseU64 = [](const char* s, int base, const char* flag) -> u64 {
+    if (!*s || *s == '-' || *s == '+')
+      fatal("invalid number '%s' for %s", s, flag);
+    errno = 0;
+    char* end = nullptr;
+    unsigned long long v = strtoull(s, &end, base);
+    if (errno || end == s || *end)
+      fatal("invalid number '%s' for %s", s, flag);
+    return (u64)v;
+  };
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
+    auto need = [&](const char* flag) -> const char* {
+      if (i + 1 >= argc)
+        fatal("option '%s' requires an argument", flag);
+      return argv[++i];
+    };
     if (a == "--") {
       progArgs = i + 1;
       break;
     }
-    if (a == "-o" && i + 1 < argc)
-      out = argv[++i];
+    if (a == "-o")
+      out = need("-o");
     else if (a == "--jit")
       jit = true;
     else if (a == "-c")
       object = true;
     else if (a == "-shared")
       shared = true;
-    else if (a == "--soname" && i + 1 < argc)
-      soname = argv[++i];
+    else if (a == "--soname")
+      soname = need("--soname");
     else if (a == "--pic")
       pic = true;
     else if (a == "--host-target") {
@@ -147,15 +164,15 @@ int main(int argc, char** argv) {
       opt.dumpIr = true;
     else if (a == "--dump-mir")
       opt.dumpMir = true;
-    else if (a == "--target" && i + 1 < argc)
-      target = argv[++i];
-    else if (a == "-I" && i + 1 < argc)
-      opt.importDirs.push(argv[++i]);
-    else if (a == "--image-base" && i + 1 < argc) {
-      base = strtoull(argv[++i], nullptr, 0);
+    else if (a == "--target")
+      target = need("--target");
+    else if (a == "-I")
+      opt.importDirs.push(need("-I"));
+    else if (a == "--image-base") {
+      base = parseU64(need("--image-base"), 0, "--image-base");
       haveBase = true;
-    } else if (a == "--no-feature" && i + 1 < argc) {
-      std::string_view list = argv[++i];
+    } else if (a == "--no-feature") {
+      std::string_view list = need("--no-feature");
       while (!list.empty()) {
         size_t c = list.find(',');
         std::string_view n = list.substr(0, c);
@@ -170,26 +187,33 @@ int main(int argc, char** argv) {
         opt.noFeatures |= bit;
         list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
       }
-    } else if (a == "--cpu" && i + 1 < argc) {
-      cpuSpecs += (cpuSpecs.empty() ? "" : " ") + std::string(argv[++i]);
-    } else if (a == "--unroll" && i + 1 < argc) {
-      u32 k = (u32)strtoul(argv[++i], nullptr, 10);
+    } else if (a == "--cpu") {
+      cpuSpecs += (cpuSpecs.empty() ? "" : " ") + std::string(need("--cpu"));
+    } else if (a == "--unroll") {
+      u64 k = parseU64(need("--unroll"), 10, "--unroll");
       if (k > 16 || (k & (k - 1)))
         fatal("--unroll takes a power of two up to 16, or 0");
       opt.unroll = (i32)k;
-    } else if (a == "--vec-regs" && i + 1 < argc)
-      opt.vecRegs = (u32)strtoul(argv[++i], nullptr, 10);
-    else if (a == "--sched-stats")
+    } else if (a == "--vec-regs") {
+      u64 k = parseU64(need("--vec-regs"), 10, "--vec-regs");
+      if (k > 0xffffffffu)
+        fatal("invalid number for --vec-regs");
+      opt.vecRegs = (u32)k;
+    } else if (a == "--sched-stats")
       opt.schedStats = true;
-    else if (a == "--error-limit" && i + 1 < argc)
-      setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
-    else if (a == "-g")
+    else if (a == "--error-limit") {
+      u64 k = parseU64(need("--error-limit"), 10, "--error-limit");
+      if (k > 0xffffffffu)
+        fatal("invalid number for --error-limit");
+      setErrorLimit((u32)k);
+    } else if (a == "-g")
       opt.debug = true;
     else if (a == "--free-at-exit")
       opt.freeAtExit = true;
-    else if (a == "-O0")
+    else if (a == "-O0") {
       opt.optLevel = 0;
-    else if (a == "-O1") {
+      opt.optSize = false;
+    } else if (a == "-O1") {
       opt.optLevel = 1;
       opt.optSize = false;
     } else if (a == "-O" || a == "-O2") {

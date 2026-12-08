@@ -560,9 +560,11 @@ struct Legalizer {
   }
 
   void run() {
+    Vec<Block*> rpo;
+    reversePostorder(f, rpo);
     // phis first, their operands may be defined later in loops
     Vec<Inst*> phis;
-    for (Block* b : f->blocks)
+    for (Block* b : rpo)
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Phi && i->ty == WT) {
           Inst *lo = M.A.make<Inst>(), *hi = M.A.make<Inst>();
@@ -577,7 +579,7 @@ struct Legalizer {
           phis.push(i);
         }
     // and the halves of floats loaded for their bits, in their place
-    for (Block* b : f->blocks) {
+    for (Block* b : rpo) {
       cur = b;
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];
@@ -592,7 +594,7 @@ struct Legalizer {
       }
     }
     Vec<Inst*> dead;
-    for (Block* b : f->blocks) {
+    for (Block* b : rpo) {
       cur = b;
       out.clear();
       for (Inst* i : b->insts) {
@@ -624,19 +626,28 @@ struct Legalizer {
       for (Inst* i : out)
         b->insts.push(i);
     }
-    // constant phi operands get their halves in the entry block
+    // constant phi operands get their halves in the entry block after Op::Arg
+    Block* entry = f->blocks[0];
+    u32 ins = 0;
+    while (ins < entry->insts.n && entry->insts[ins]->op == Op::Arg)
+      ins++;
+    Vec<Inst*> ccache;
+    auto entryK = [&](i64 v) {
+      i64 cv = canonTy(v, HT, M.wordBits);
+      for (Inst* c : ccache)
+        if (c->imm == cv)
+          return c;
+      cur = entry;
+      out.clear();
+      loc = f->loc;
+      Inst* c = kh(v);
+      entry->insts.insert(ins++, c);
+      ccache.push(c);
+      return c;
+    };
     for (Inst* p : phis)
       for (Inst* a : p->args) {
-        Pair x;
-        if (a->op == Op::Const) {
-          cur = f->blocks[0];
-          out.clear();
-          x = Pair{kh(a->imm), kh(a->imm >> H)};
-          cur->insts.insert(0, x.lo);
-          cur->insts.insert(0, x.hi);
-        } else {
-          x = P(a);
-        }
+        Pair x = a->op == Op::Const ? Pair{entryK(a->imm), entryK(a->imm >> H)} : P(a);
         addArg(parts[p->id].lo, x.lo);
         addArg(parts[p->id].hi, x.hi);
       }

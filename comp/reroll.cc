@@ -197,7 +197,7 @@ struct Reroller {
       for (u32 q = 0; q < len; q++) {
         Inst *a = flat[q], *b = flat[j * len + q];
         if (a->op != b->op || a->ty != b->ty || a->size != b->size || a->sign != b->sign || a->imm != b->imm ||
-            a->aux != b->aux || a->args.n != b->args.n)
+            a->aux != b->aux || a->tc != b->tc || a->args.n != b->args.n)
           return false;
         for (u32 k = 0; k < a->args.n; k++)
           if (!same(a->args[k], b->args[k], j))
@@ -384,7 +384,18 @@ bool reroll(IRModule& m, IRFunc* f, Block* h, Rerolled& out) {
 void unreroll(Rerolled& r) {
   Inst* t = r.guard->term();
   Block* RH = t->tgt[0];
+  Block* RB = RH->term()->tgt[0];
+  Block* Z = RH->term()->tgt[1];
   removeEdge(r.guard, RH);
+  removeEdge(RH, Z);
+  removeEdge(RH, RB);
+  removeEdge(RB, RH);
+  for (Block* b : {RH, RB}) {
+    b->reachable = false;
+    for (Inst* i : b->insts)
+      killInst(i);
+    b->insts.clear();
+  }
   removeUser(t->args[0], t);
   t->args.clear();
   t->op = Op::Br;

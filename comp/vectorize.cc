@@ -2618,7 +2618,7 @@ struct Vectorizer : VecBase {
     u32 n = U.bytes / S;
     Inst* s = make(b, Op::Slot, IT_W);
     s->imm = f->slots.n;
-    f->slots.push(Slot{U.bytes, 16});
+    f->slots.push(Slot{U.bytes, U.align > 16 ? U.align : 16});
     Inst* st = make(b, Op::VStore, IT_VOID, s, acc, k(b, n));
     st->size = (u8)S;
     Inst* v = nullptr;
