@@ -7119,6 +7119,15 @@ rounding slots, which change only SciMark here), one run of best of 2:
 | UTF-8 ascii, count, lead, latin1, valid ASCII, valid mixed (MB/s) | 97, 69, 69, 40, 97, 35 | 127, 40, 49, 39, 127, 36 | |
 | SciMark FFT, SOR, MC, sparse, LU, composite (MFLOPS) | 16, 33, 12, 30, 50, 28 | 44, 152, 23, 89, 89, 79 | 0.35x |
 
+Again with `--cpu k6+3dnowext` (the K6-III+'s level), master ad74f49
+(x87 contraction, vector spill slots, byte permutes), one run of best of
+2: Richards 640.9 ms (0.94x, gcc 602.3), SHA-256 9.2 MB/s (0.98x),
+Dhrystone 7904131 Dhry/s (4.68x), CoreMark 1703 iter/s (0.92x), UTF-8 as
+before (ascii 97, count 69, lead 71, latin1 39, valid 97, mixed 35 MB/s);
+SciMark FFT 22, SOR 37, MC 14, sparse 40, LU 97, composite 42 MFLOPS
+(0.53x, gcc 44, 151, 23, 89, 86, 79): LU 50 to 97, ahead of gcc's 86, by
+the x87 contraction.
+
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
 tables (pairing, AGI, FPU overlap, FXCH pairing, FST's early operand),
