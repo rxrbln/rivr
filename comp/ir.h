@@ -218,6 +218,12 @@ inline u8 laneTy(u8 t) { return t == IT_VF16 ? (u8)IT_F16 : t == IT_VF32 ? (u8)I
 inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32
                                                    : t == IT_F64   ? 64
                                                                    : 128; }
+// type-based alias analysis (Diwan, McKinley and Moss, PLDI 1998): the
+// class of a load's or store's source type; accesses of different classes
+// never overlap, TC_ANY (bytes, unions, copies, unknown) overlaps all
+enum TypeClass : u8 { TC_ANY = 0,
+                      TC_INT = 1,       // + log2 of the width in bytes: integers, pointers
+                      TC_FLOAT = 16 };  // + log2 of the width in bytes
 
 struct Block;
 
@@ -229,6 +235,7 @@ struct Inst {
   bool dead = false;
   bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses
   bool ptr = false;  // Eq, Ne: of pointers (branch probabilities)
+  u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
   u32 id = 0;
   i64 imm = 0;
   u32 aux = 0;       // after legalization: Arg word k + 1 (low first), Call 1 = result in words
@@ -603,12 +610,13 @@ struct IRModule {
   Vec<Global> globals;
   u32 mainIdx = 0;
   bool hasMain = false;
-  bool size = false;     // -Os
-  u8 level = 0;          // -O level
-  bool contract = true;  // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
-  bool assoc = true;     // -fassociative-math: float sums reassociated (-O2)
-  bool fast = false;     // -ffast-math: approximate division and square root (VC_FAPPROX)
-  u32 wordBits = 64;     // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
+  bool size = false;         // -Os
+  u8 level = 0;              // -O level
+  bool contract = true;      // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
+  bool assoc = true;         // -fassociative-math: float sums reassociated (-O2)
+  bool fast = false;         // -ffast-math: approximate division and square root (VC_FAPPROX)
+  bool strictAlias = false;  // -fstrict-aliasing: TypeClass disambiguates (-O2)
+  u32 wordBits = 64;         // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   bool bigEndian = false;
   u8 abiExt = 0;  // AbiExt of the target
   // constant products of at most this many signed digits become shifts and
@@ -682,10 +690,14 @@ void escapeAnalysis(IRModule& m, bool program);
 Inst* addrObject(Inst* a);
 Inst* addrBase(Inst* a, i64& off);
 bool readOnlyObject(const IRModule& m, Inst* obj);
+// whether accesses of type classes a and b may overlap: always without
+// strict aliasing, else when one is TC_ANY or both are the same
+inline bool classesAlias(const IRModule& M, u8 a, u8 b) { return !M.strictAlias || !a || !b || a == b; }
 // whether a store of n bytes at s (0: unknown) may write the bytes a load
-// of m bytes at l reads; priv(obj): no address of unknown origin reaches obj
+// of m bytes at l reads; priv(obj): no address of unknown origin reaches obj;
+// accesses of classes cs and cl overlap where their addresses do not tell
 template <class P>
-bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv) {
+bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv, u8 cs = TC_ANY, u8 cl = TC_ANY) {
   Inst *os = addrObject(s), *ol = addrObject(l);
   if (readOnlyObject(M, ol))
     return false;
@@ -696,9 +708,9 @@ bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv) {
   i64 ds, dl;
   Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
   bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
-  if (n && same)
-    return ds < dl + (i64)m && dl < ds + (i64)n;
-  return true;
+  if (same)
+    return !n || !m || (ds < dl + (i64)m && dl < ds + (i64)n);
+  return classesAlias(M, cs, cl);
 }
 // block ids become positions; rpo in reverse postorder, order[id] its
 // position there (-1 unreachable), idom[id] the immediate dominator

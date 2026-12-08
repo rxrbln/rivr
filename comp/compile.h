@@ -13,6 +13,7 @@ struct CompileOptions {
   bool contract = true;  // -ffp-contract=fast (off: false)
   i8 assoc = -1;         // -f[no-]associative-math; -1: from -O3 on, or -ffast-math
   bool fast = false;     // -ffast-math
+  i8 strictAlias = -1;   // -f[no-]strict-aliasing; -1: from -O2 on
   bool debug = false;
   bool startStub = true;  // _start for executables, the JIT calls main itself
   bool object = false;    // relocatable object: all functions, main optional

@@ -38,6 +38,9 @@ static void usage() {
           "                and approximate division and square root: a last-bit\n"
           "                difference, infinities, NaNs, denormals and the sign of\n"
           "                zero not as IEEE (vector lanes of 3DNow!; default off)\n"
+          "  -f[no-]strict-aliasing  accesses of different scalar types (integers\n"
+          "                and pointers by width, floats by width; not bytes or union\n"
+          "                members) never overlap, from -O2 on (default there)\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
@@ -202,6 +205,8 @@ int main(int argc, char** argv) {
       opt.contract = a == "-ffp-contract=fast";
     else if (a == "-fassociative-math" || a == "-fno-associative-math")
       opt.assoc = a == "-fassociative-math" ? 1 : 0;
+    else if (a == "-fstrict-aliasing" || a == "-fno-strict-aliasing")
+      opt.strictAlias = a == "-fstrict-aliasing" ? 1 : 0;
     else if (a == "-ffast-math" || a == "-fno-fast-math")
       opt.fast = a == "-ffast-math";
     else if (diagOption(a))

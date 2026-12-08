@@ -1686,6 +1686,38 @@ Working end to end on all targets:
   overwrite and the stores of the global `tasklist` the next constructor
   replaces (same speed), the math library's `rv_rempio2` the zeroing of
   its array `tx`; the other kernels are unchanged.
+  Stores through any address go the same way, before that dataflow, by a
+  search forward from each store: dead when every path writes the same
+  address value again (an equal or larger store) before a load that may
+  alias it (by addresses and the type rule below), a call, a volatile
+  access or a return; a path into the block that defines the address ends
+  the search (the value changes there), as do 512 steps. CoreMark's
+  `C[i * N + j] = 0` before the promoted sum goes (`tests/opt/tbaa.rv`).
+- Type-based alias analysis (`-O2`, `-f[no-]strict-aliasing`; Diwan,
+  McKinley and Moss, "Type-based alias analysis", PLDI 1998, the
+  TypeDecl level): the front end tags each load and store with the class
+  of its source type (the language's aliasing rule below; copies of
+  aggregates by the scalar field under each chunk), and where the
+  addresses do not decide (different bases, unknown offsets), accesses of
+  different classes do not alias, in redundant load elimination, load
+  PRE, scalar promotion and its run-time checks, scalar replacement and
+  the dead stores above. An access available in another class than a
+  later load's stands only for loads of its class or of any. CoreMark's
+  matrix products and matrix-vector product (`*i32` results over `*i16`
+  inputs) promote their sums in place, without run-time checks and loop
+  copies (Lu and Cooper, PLDI 1997). The runtime unrolling's guard
+  (`i0 < n` on entry, so the remainder counts `tc & (K - 1)`) is now also
+  found across an outer loop's header entered from its test, and
+  remainder loops (fewer than K iterations) are no longer aligned or
+  placed for fetch, so the padding before them is not run. Executed
+  instructions (qemu, against the LICM above): CoreMark i386 -1.0%,
+  x86-64 -0.8%, PowerPC -0.4%, AArch64 -0.8%, RISC-V 64 -0.4%, Pentium
+  model clocks -0.3%; LINPACK PowerPC -2.1%, RISC-V 64 -2.4%, x86-64
+  +0.7% (a vector remainder's alignment padding now runs); geometric mean
+  i386 -0.15%, x86-64 -0.04%, PowerPC -0.27%, AArch64 -0.16%, RISC-V 64
+  -0.35%, Pentium -0.07%; `.text` -1.4 to -2.6 KB per target over the
+  tests. `tests/loopversion.rv` stores `*i32` over `*i16` on purpose and
+  is compiled with `-fno-strict-aliasing`.
 - Stack slots to values (`-O1`): a slot only loaded and stored at its own
   address, in one size and kind of value, so its address does not escape
   (after inlining, locals passed by pointer to inlined functions), becomes
@@ -9257,6 +9289,22 @@ fn isize main() {
   like structs: fields, nesting, copies, parameters and results by value
   in the C calling convention (the `obj` tests check unions against
   clang), and `DW_TAG_union_type` in debug information.
+- **Aliasing rule** (C's effective types, `-fstrict-aliasing`, on from
+  `-O2`; `-fno-strict-aliasing` turns it off): a scalar access (load or
+  store of an lvalue) has the class of its type, integers (enums, `bool`
+  excepted) of each width one class regardless of sign (`i32` with `u32`,
+  `isize` with the same-width fixed one), pointers the class of the
+  integers of their width, floats one class per width. Accesses of
+  different classes never overlap, so storing through `*f64` keeps a
+  value loaded through `*i64`. Byte accesses (`u8`, `i8`, `bool`) may
+  overlap anything, as do accesses through a union's member (also within
+  its fields and elements) and struct copies of parts that are not one
+  scalar field. Struct fields are accesses of their own types. A pointer
+  cast (`p as *u32`) changes the class of the accesses through it, as in
+  C: reading an object written as `u64` through `*u32` is outside the rule
+  (use bytes, a union or `bitcast`). The addresses come first: accesses
+  of one stack slot or global at known offsets overlap where their bytes
+  do, whatever their types.
 - **Generics** (proof of concept; instances made by the checker):
 
   ```

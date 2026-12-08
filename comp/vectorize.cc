@@ -3711,6 +3711,7 @@ struct EarlyExit {
         y->aux = x->aux;
         y->vol = x->vol;
         y->ptr = x->ptr;
+        y->tc = x->tc;
         y->loc = x->loc;
         for (Inst* a : x->args)
           addArg(y, mapped(a));

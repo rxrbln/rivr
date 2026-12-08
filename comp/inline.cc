@@ -136,6 +136,7 @@ struct Inliner {
         c->sign = i->sign;
         c->vol = i->vol;
         c->ptr = i->ptr;
+        c->tc = i->tc;
         c->imm = i->imm;
         c->aux = i->aux;
         for (u8 t : i->argTy)

@@ -210,11 +210,20 @@ struct Unroller {
   }
 
   static bool same(Inst* a, Inst* b) { return a == b || (a->op == Op::Const && b->op == Op::Const && a->imm == b->imm); }
-  // i0 < n holds on entry: a branch on it into H or a dominator of P
+  // c is entered only from d, but over back edges (an outer loop's header
+  // entered from its guard): the values tested before stay
+  bool onlyFrom(Block* c, Block* d) {
+    for (Block* p : c->preds)
+      if (p != d && !(order[p->id] >= 0 && dom(c, p)))
+        return false;
+    return true;
+  }
+  // i0 < n holds on entry: a branch on it into H or a dominator of P, the
+  // blocks between entered only from their dominator or over back edges
   bool guarded(Inst* i0) {
     for (Block *c = H, *d = P;; c = d, d = f->blocks[(u32)idom[d->id]]) {
       Inst* t = d->term();
-      if (c != H && c->preds.n != 1)
+      if (c != H && !onlyFrom(c, d))
         t = nullptr;
       Inst* q = t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1] ? t->args[0] : nullptr;
       if (!q || q->imm || q->args.n != 2) {
@@ -261,6 +270,7 @@ struct Unroller {
     c->sign = i->sign;
     c->vol = i->vol;
     c->ptr = i->ptr;
+    c->tc = i->tc;
     c->imm = i->imm;
     c->aux = i->aux;
     c->loc = i->loc;

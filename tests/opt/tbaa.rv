@@ -1,0 +1,89 @@
+// exit: 0
+// type-based alias analysis: accesses of different scalar types (by
+// width, floats apart from integers) do not overlap, so f64's store does
+// not end the i64 store's value (no load in typed), and mm's i32 location
+// is promoted without run-time checks against the i16 arrays, its zeroing
+// then dead (one store32 left); bytes, the other sign, union members and
+// pointers against words of their width may overlap (their loads stay),
+// and a store that a load of the same type may read stays (kept)
+// ir-count: 3 = loads64
+// ir-count: 1 = loads32
+// ir-count: 2 = loadu32
+// ir-count: 1 = loadu64
+// ir-count: 9 store64
+// ir-count: 6 store32
+union U {
+    f32 f;
+    u32 u;
+}
+
+fn i64 typed(*i64 p, *f64 q) {
+    *p = 7;
+    *q = 2.5;
+    *p
+}
+
+fn i64 bytes(*i64 p, *u8 q) {
+    *p = 7;
+    *q = 1;
+    *p
+}
+
+fn i32 signs(*i32 p, *u32 q) {
+    *p = -1;
+    *q = 5;
+    *p
+}
+
+fn u32 member(*U x, *U y) {
+    y.u = 5;
+    x.f = 2.0;
+    y.u
+}
+
+fn usize word(**u8 p, *usize q, *u8 r) {
+    *q = 3;
+    *p = r;
+    *q
+}
+
+fn i64 kept(*i64 p, *i64 q, *f64 d) {
+    *p = 1;
+    *d = 0.5;
+    i64 t = *q;
+    *p = t + 1;
+    *p
+}
+
+fn mm(usize N, *i32 C, *i16 A, *i16 B) {
+    for (usize i = 0; i < N; i += 1) {
+        for (usize j = 0; j < N; j += 1) {
+            C[i * N + j] = 0;
+            for (usize k = 0; k < N; k += 1)
+                C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32;
+        }
+    }
+}
+
+fn isize main() {
+    i64 bad = 0;
+    i64 a = 0;
+    f64 d = 0.0;
+    bad |= if (typed(&a, &d) == 7 && d == 2.5) 0 else 1;
+    [8]u8 b;
+    bad |= if (bytes(&b[0] as *i64, &b[0]) != 7) 0 else 2;
+    i32 s = 0;
+    bad |= if (signs(&s, &s as *u32) == 5) 0 else 4;
+    U x;
+    bad |= if (member(&x, &x) == 0x40000000) 0 else 8;
+    usize w = 0;
+    bad |= if (word(&w as **u8, &w, null) == 0) 0 else 16;
+    i64 p = 0;
+    bad |= if (kept(&p, &p, &d) == 2 && kept(&p, &a, &d) == 8) 0 else 32;
+    [4]i32 c;
+    [8]i16 ab = [1, 2, 3, 4, 5, 6, 7, 8];
+    mm(2, &c[0], &ab[0], &ab[4]);
+    bad |= if (c[0] == 1 * 5 + 2 * 7 && c[3] == 3 * 6 + 4 * 8) 0 else 64;
+    mm(0, &c[0], &ab[0], &ab[4]);
+    bad as isize
+}

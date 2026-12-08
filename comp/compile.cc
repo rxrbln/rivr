@@ -363,6 +363,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.size = opt.optSize;
   M.level = (u8)opt.optLevel;
   M.contract = opt.contract;
+  M.strictAlias = opt.strictAlias < 0 ? opt.optLevel >= 2 : opt.strictAlias != 0;
   M.assoc = opt.assoc < 0 ? opt.fast || (opt.optLevel >= 3 && !opt.optSize) : opt.assoc != 0;
   M.fast = opt.fast;
   T.slowSextLoad = opt.cpu && opt.cpu->slowSextLoad;

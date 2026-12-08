@@ -604,7 +604,8 @@ void Emitter::run() {
     for (u32 h = 1; h < nb; h++) {
       if (!head[h])
         continue;
-      inner[h] = 1;
+      // a remainder loop runs fewer iterations than padding before it costs
+      inner[h] = !f.blocks[h].rem;
       for (u32 b = h + 1; b <= last[h]; b++)
         if (head[b])
           inner[h] = 0;
@@ -636,7 +637,7 @@ void Emitter::run() {
         continue;
       if (seen && !falls)
         gap = b;
-      if ((((fw || ll) && inner[b]) || (la && head[b] && b)) && !used[gap]) {
+      if ((((fw || ll) && inner[b]) || (la && head[b] && b && !f.blocks[b].rem)) && !used[gap]) {
         used[gap] = 1;
         host[b] = gap;
       }
@@ -678,7 +679,7 @@ void Emitter::run() {
     for (u32 b = 0; b < nb; b++) {
       u32 old = pad[b];
       pad[b] = 0;
-      if (head[b] && b && la) {
+      if (head[b] && b && la && !f.blocks[b].rem) {
         u32 p = (la - (base + pos) % la) % la;
         if (p <= lp)
           pad[b] = p;

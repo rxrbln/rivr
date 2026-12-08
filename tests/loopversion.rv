@@ -1,4 +1,6 @@
-// scalar promotion of a location the loop loads and stores: with run-time
+// flags: -fno-strict-aliasing
+// scalar promotion of a location the loop loads and stores (C of i32 over
+// A of i16 breaks the type rule: -fno-strict-aliasing): with run-time
 // overlap checks the promoting copy runs where the other accesses stay apart
 // and the original loop where they overlap; loops that run no iteration
 // leave the location alone; a location alias analysis separates is

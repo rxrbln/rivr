@@ -173,6 +173,7 @@ struct MBlock {
   Vec<MInst> insts;
   Vec<u32> succs;
   Vec<double> weight;  // each successor edge's estimated frequency (Block::weight), empty: unknown
+  bool rem = false;    // a remainder loop's block (Block::rem): its head is not aligned
 };
 
 // taken: its address is a value (else only frame accesses reach it)

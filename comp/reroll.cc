@@ -311,6 +311,7 @@ struct Reroller {
         Inst* y = make(RB, x->op, x->ty);
         y->size = x->size;
         y->sign = x->sign;
+        y->tc = x->tc;
         y->imm = x->imm;
         y->aux = x->aux;
         y->loc = x->loc;

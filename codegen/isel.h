@@ -1530,6 +1530,7 @@ struct ISel {
       if (b->weight.n == b->succs.n && !tail)
         for (double w : b->weight)
           cb->weight.push(w);
+      cb->rem = b->rem;
     }
     // a return block that only sibling calls reached is left empty
     for (Block* r : f.blocks) {

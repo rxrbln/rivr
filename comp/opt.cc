@@ -2041,6 +2041,7 @@ struct Opt {
       c->size = i->size;
       c->sign = i->sign;
       c->ptr = i->ptr;
+      c->tc = i->tc;
       c->imm = i->imm;
       c->aux = i->aux;
       c->loc = i->loc;
@@ -2521,6 +2522,7 @@ struct Opt {
         y->sign = x->sign;
         y->vol = x->vol;
         y->ptr = x->ptr;
+        y->tc = x->tc;
         y->imm = x->imm;
         y->aux = x->aux;
         y->loc = x->loc;
@@ -3051,6 +3053,7 @@ struct Opt {
     c->sign = i->sign;
     c->vol = i->vol;
     c->ptr = i->ptr;
+    c->tc = i->tc;
     c->imm = i->imm;
     c->aux = i->aux;
     c->loc = i->loc;
@@ -4347,13 +4350,16 @@ struct Opt {
   // whether a store of n bytes at address s (n 0: unknown) may write the
   // bytes a load of m bytes at address l reads
   // at: the store's block, for slots private only before their escape
-  bool mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at = nullptr) {
+  bool mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at = nullptr, u8 cs = TC_ANY, u8 cl = TC_ANY) {
     Inst* ol = addrObject(l);
     if (at && !addrObject(s) && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at))
       return false;
-    return ::mayAlias(M, s, n, l, m, [&](Inst* o) { return privateObject(o); });
+    return ::mayAlias(M, s, n, l, m, [&](Inst* o) { return privateObject(o); }, cs, cl);
   }
   static u32 accessBytes(Inst* i) { return i->op == Op::Load || i->op == Op::Store ? i->size : 0; }
+  // whether available access a stands for load l: what may write l's
+  // bytes also ended a (a of any class or of l's)
+  bool covers(Inst* a, Inst* l) { return !M.strictAlias || !a->tc || a->tc == l->tc; }
 
   // the value a load of l's size reads where store s wrote v: v itself for
   // word and float accesses, else extended like the load; null if the
@@ -4426,7 +4432,7 @@ struct Opt {
       if (i->op == Op::Store || i->op == Op::VStore) {
         keep.clear();
         for (Inst* x : av)
-          if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b))
+          if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b, i->tc, x->tc))
             keep.push(x);
         std::swap(av, keep);
         if (i->op == Op::Store && av.n < CAP)
@@ -4437,6 +4443,8 @@ struct Opt {
         continue;
       Inst *same = nullptr, *st = nullptr;
       for (Inst* a : av) {
+        if (!covers(a, i))
+          continue;
         if (a->op == Op::Store) {
           if (forwards(i, a)) {
             st = a;
@@ -4589,7 +4597,7 @@ struct Opt {
         for (Block* p : b->preds) {
           Inst* v = nullptr;
           for (Inst* a : out[p->id]) {
-            if (a->dead)
+            if (a->dead || !covers(a, i))
               continue;
             if (a->op == Op::Store ? forwards(i, a) && a->args[1]->ty == i->ty
                                    : a->op == Op::Load && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
@@ -4612,6 +4620,7 @@ struct Opt {
           Inst* l = insertAt(p, p->insts.n - 1, Op::Load, i->ty, i->loc);
           l->size = i->size;
           l->sign = i->sign;
+          l->tc = i->tc;
           l->aux = i->aux;
           l->imm = i->imm;
           addArg(l, i->args[0]);
@@ -4748,9 +4757,68 @@ struct Opt {
         return true;
     return false;
   }
+  // A store whose bytes every path from it writes again by a store to the
+  // same address value, of at least its size, before anything may read
+  // them (a load that may alias by address and type class, a call, a
+  // volatile access, the return) is dead. A path into the address's block
+  // ends the search (the value changes there), as does a budget of steps.
+  bool overwritten(Inst* s, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
+    Inst* X = s->args[0];
+    u32 steps = 0;
+    const u32 BUDGET = 512;
+    // 1: overwritten in b from j on, 0: b ends first, -1: may be read
+    auto scan = [&](Block* b, u32 j) -> i32 {
+      for (; j < b->insts.n; j++) {
+        Inst* i = b->insts[j];
+        if (i->dead || i->op == Op::DbgValue)
+          continue;
+        if (++steps > BUDGET || isCall(i->op) || i->op == Op::Syscall || i->vol || i->op == Op::Ret)
+          return -1;
+        if (i->op == Op::Store && i->args[0] == X && i->size >= s->size)
+          return 1;
+        if ((i->op == Op::Load || i->op == Op::VLoad) && mayAlias(X, s->size, i->args[0], accessBytes(i), nullptr, s->tc, i->tc))
+          return -1;
+      }
+      return b->succs.n ? 0 : -1;
+    };
+    work.clear();
+    i32 r = scan(s->bb, indexOf(s->bb, s) + 1);
+    if (r)
+      return r > 0;
+    work.push(s->bb);
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      for (Block* t : b->succs) {
+        if (mark[t->id] == stamp)
+          continue;
+        mark[t->id] = stamp;
+        if (t == X->bb)
+          return false;
+        r = scan(t, 0);
+        if (r < 0)
+          return false;
+        if (!r)
+          work.push(t);
+      }
+    }
+    return true;
+  }
+  void deadStoresTo() {
+    Vec<u32> mark;
+    mark.resize(f->blocks.n);
+    Vec<Block*> work;
+    u32 stamp = 0;
+    for (Block* b : rpo)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Store && !i->vol && !isC(i->args[0]) && overwritten(i, mark, ++stamp, work))
+          kill(i);
+  }
+
   void deadStores() {
     dominators();
     slotEscapeAnalysis();
+    deadStoresTo();
     // the objects stored at constant offsets
     Vec<u32> keys;
     for (Block* b : rpo)
@@ -6846,7 +6914,7 @@ struct Opt {
 
   // the loads of X in blocks bs become the value reaching them, its stores
   // define it: loaded at the end of pre, stored on every edge leaving bs
-  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty) {
+  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc) {
     for (u32 k = 0; k < f->blocks.n; k++)
       f->blocks[k]->id = k;
     Vec<u8> in;
@@ -6868,6 +6936,7 @@ struct Opt {
     Inst* A = fixedAddr(X) ? fixedCopy(X, pre, j) : X;
     Inst* v0 = insertAt(pre, j, Op::Load, ty, pre->term()->loc);
     v0->size = (u8)sz;
+    v0->tc = tc;
     addArg(v0, A);
     Repair r(*this, ty);
     r.define(pre, v0);
@@ -6881,6 +6950,7 @@ struct Opt {
     for (Block* E : exits) {
       Inst* st = insertAt(E, 0, Op::Store, IT_VOID, E->term()->loc);
       st->size = (u8)sz;
+      st->tc = tc;
       addArg(st, A);
       addArg(st, r.atEnd(E));
     }
@@ -7070,6 +7140,7 @@ struct Opt {
     u32 sz;
     u8 ty;
     u32 c0, cn;  // chk[c0 ..] the cn accesses that may alias X
+    u8 tc;       // the TypeClass of all accesses of X, else TC_ANY
   };
   // a loop's counted exit test as its only exit (see exitTest), entered
   // where i0 < n (n < i0 down): n - i0 iterations
@@ -7305,12 +7376,15 @@ struct Opt {
         seen |= sameAddr(p.X, X);
       if (s->op != Op::Store || !invariant(L, X) || seen)
         continue;
-      Promo p{X, s->size, s->args[1]->ty, chk.n, 0};
+      Promo p{X, s->size, s->args[1]->ty, chk.n, 0, s->tc};
+      for (Inst* i : acc)
+        if (sameAddr(i->args[0], X) && i->tc != p.tc)
+          p.tc = TC_ANY;
       bool ok = isFloatTy(p.ty) ? floatBits(p.ty) == p.sz * 8 : p.ty == IT_W && p.sz * 8 <= M.wordBits;
       for (Inst* i : acc) {
         Inst* a = i->args[0];
         if (!sameAddr(a, X)) {
-          if (mayAlias(X, p.sz, a, i->size))
+          if (mayAlias(X, p.sz, a, i->size, nullptr, p.tc, i->tc))
             chk.push(i);
           continue;
         }
@@ -7354,7 +7428,7 @@ struct Opt {
       L.P = splitEdge(H, L.pk);
     if (!chk.n) {
       for (Promo& p : ps)
-        promoteIn(body, L.P, p.X, p.sz, p.ty);
+        promoteIn(body, L.P, p.X, p.sz, p.ty, p.tc);
       return true;
     }
     // the checks before that loop (or P), then P enters the loop (P1) or
@@ -7369,8 +7443,8 @@ struct Opt {
     versionLoop(L, body, bad, P1, P2, cb);
     for (Promo& p : ps) {
       if (!p.cn)
-        promoteIn(body, P1, p.X, p.sz, p.ty);
-      promoteIn(cb, P2, p.X, p.sz, p.ty);
+        promoteIn(body, P1, p.X, p.sz, p.ty, p.tc);
+      promoteIn(cb, P2, p.X, p.sz, p.ty, p.tc);
     }
     return true;
   }
@@ -7545,7 +7619,7 @@ struct Opt {
             continue;
           }
           for (Ref& o : ch)
-            ok &= !mayAlias(s->args[0], 0, o.i->args[0], 0);
+            ok &= !mayAlias(s->args[0], 0, o.i->args[0], 0, nullptr, s->tc, o.i->tc);
         }
         if (!ok)
           continue;
@@ -7633,6 +7707,7 @@ struct Opt {
             Inst* l = insertAt(P, j++, Op::Load, ty, loc);
             l->size = tl->size;
             l->sign = tl->sign;
+            l->tc = tl->tc;
             l->aux = tl->aux;
             l->imm = tl->imm;
             addArg(l, ad);
