@@ -7551,6 +7551,11 @@ type-based alias analysis, inline x87 64-bit conversions): CoreMark 2581
 iter/s (from 2518; 0.90x, gcc 2858), Dhrystone 17519972 Dhry/s (from
 16.8 M), Richards 445.0 ms (0.92x, gcc 410.3), SciMark composite 153
 (sparse 142 to 137), SHA-256, UTF-8, image and LINPACK unchanged.
+On master 37ebb24 (shared condition flags): CoreMark 2611 iter/s (0.92x,
+gcc 2845), Richards 444.5 ms, SciMark 154 (sparse 142 again), the rest as
+before. Its Dhrystone binary is byte-identical to f8c3886's, measured
+285.4 and 315.9 ms: the machine's spread for it is about 10%, so the
+earlier Dhrystone gain and the sparse dip are within it.
 
 A VIA Nehemiah (C3, CPUID `CentaurHauls` family 6 model 9, 1.0 GHz, 969
 MB RAM; cmov, MMX and SSE, no SSE2 or 3DNow!) in a VIA CLE266 board on
