@@ -84,8 +84,11 @@ u32 addStr(Vec<u8>& tab, const char* s) {
 }
 
 void append(Vec<u8>& dst, const Vec<u8>& src) {
-  for (u8 c : src)
-    dst.push(c);
+  if (!src.n)
+    return;
+  dst.reserve(dst.n + src.n);
+  memcpy(dst.p + dst.n, src.p, src.n);
+  dst.n += src.n;
 }
 
 struct Sec {

@@ -279,8 +279,11 @@ inline void setN(u8* p, u64 v, u32 bytes, bool be) {
     p[i] = (u8)(v >> (8 * (be ? bytes - 1 - i : i)));
 }
 inline void padTo(Vec<u8>& b, u64 n) {
-  while (b.n < n)
-    b.push((u8)0);
+  if (b.n < n) {
+    b.reserve((u32)n);
+    memset(b.p + b.n, 0, (size_t)(n - b.n));
+    b.n = (u32)n;
+  }
 }
 inline u64 alignUp(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
 inline bool isPow2(u64 v) { return v && !(v & (v - 1)); }

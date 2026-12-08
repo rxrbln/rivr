@@ -317,8 +317,10 @@ struct Lexer {
           i++;
         t.k = T_IDENT;
         for (auto& k : kws)
-          if (std::string_view(s + b, i - b) == k.s)
+          if (std::string_view(s + b, i - b) == k.s) {
             t.k = k.t;
+            break;
+          }
         if (t.k == T_IDENT)
           t.sym = strtab.intern(s + b, i - b);
       } else if (isDigit(c)) {

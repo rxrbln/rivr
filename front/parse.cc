@@ -144,6 +144,13 @@ struct Parser {
   // instance's name, the parameters and their types (as Bound types; the
   // generic's bare name is the instance)
   u32 gtTaken = 0;
+  struct AngleMemo {
+    u32 end = 0;  // 0: unvisited, ~0u: failed, else end index + 1
+    u32 n = 0;
+    u8 taken = 0;
+  };
+  Vec<AngleMemo> angleMemo;
+  Vec<u32> matchEnd;
   Sym genName = 0, instName = 0;
   Slice<Sym> tparams;
   Slice<TypeExpr*> selfArgs;
@@ -344,11 +351,19 @@ struct Parser {
     }
     return true;
   }
-  // at '<' after the name s: type arguments if they close; in an expression
-  // only before a token that continues no comparison (C#'s rule, ECMA-334
-  // "Grammar ambiguities"). Comparisons do not chain, so only several before
-  // an operand, f(a < b, c > (d)), may compare: a declared generic decides
-  bool typeArgsAhead(Sym s, bool expr) {
+  // at '<': skip '< type, ... >' (or '<>'), memoized per token index
+  bool skipAngleArgs(u32& outN) {
+    u32 pos = i;
+    if (!angleMemo.n)
+      angleMemo.resize(t.n);
+    if (angleMemo[pos].end) {
+      if (angleMemo[pos].end == ~0u)
+        return false;
+      i = angleMemo[pos].end - 1;
+      gtTaken = angleMemo[pos].taken;
+      outN = angleMemo[pos].n;
+      return true;
+    }
     u32 save = i, taken = gtTaken, n = 0;
     i++;
     bool ok = accept(T_GT);
@@ -358,6 +373,23 @@ struct Parser {
       while (ok && accept(T_COMMA));
       ok = ok && closeArgs();
     }
+    if (ok) {
+      angleMemo[pos] = {i + 1, n, (u8)gtTaken};
+      outN = n;
+      return true;
+    }
+    angleMemo[pos].end = ~0u;
+    i = save;
+    gtTaken = taken;
+    return false;
+  }
+  // at '<' after the name s: type arguments if they close; in an expression
+  // only before a token that continues no comparison (C#'s rule, ECMA-334
+  // "Grammar ambiguities"). Comparisons do not chain, so only several before
+  // an operand, f(a < b, c > (d)), may compare: a declared generic decides
+  bool typeArgsAhead(Sym s, bool expr) {
+    u32 save = i, taken = gtTaken, n = 0;
+    bool ok = skipAngleArgs(n);
     Tok f = cur().k;
     if (ok && expr) {
       ok = f == T_LPAREN || f == T_RPAREN || f == T_RBRACK || f == T_LBRACK || f == T_RBRACE || f == T_COLON ||
@@ -622,37 +654,53 @@ struct Parser {
       return mk(EK::Int, l);
     }
   }
+  void buildMatchEnd() {
+    matchEnd.resize(t.n);
+    Vec<u32> st;
+    for (u32 j = 0; j < t.n; j++) {
+      Tok k = t[j].k;
+      if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE)
+        st.push(j);
+      else if ((k == T_RPAREN || k == T_RBRACK || k == T_RBRACE) && st.n) {
+        matchEnd[st.back()] = j;
+        st.pop();
+      }
+    }
+  }
   // at '{': a struct literal, designated ('.') or positional: values
   // separated by ',' with no ';' or assignment among them (else a block)
   bool structLitAhead() {
     if (at(i + 1).k == T_DOT)
       return true;
+    if (!matchEnd.n)
+      buildMatchEnd();
     u32 save = i, taken = gtTaken;
     bool comma = false;
     i++;
-    for (u32 depth = 0; !is(T_EOF);) {
+    while (!is(T_EOF)) {
       Tok k = cur().k;
-      if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE)
-        depth++;
-      else if (k == T_RPAREN || k == T_RBRACK || k == T_RBRACE) {
-        if (!depth)
+      if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE) {
+        u32 end = matchEnd[i];
+        if (!end)
           break;
-        depth--;
-      } else if (!depth) {
-        if (k == T_SEMI || k == T_ASSIGN || compoundOp(k) != T_EOF) {
-          comma = false;
-          break;
+        i = end + 1;
+        continue;
+      }
+      if (k == T_RPAREN || k == T_RBRACK || k == T_RBRACE)
+        break;
+      if (k == T_SEMI || k == T_ASSIGN || compoundOp(k) != T_EOF) {
+        comma = false;
+        break;
+      }
+      comma |= k == T_COMMA;
+      // the ',' of a generic's type arguments separates no values
+      if (k == T_IDENT && at(i + 1).k == T_LT) {
+        Sym s = t[i++].sym;
+        if (genericKind(s) == 3 || typeArgsAhead(s, true)) {
+          i--;
+          skipType();
         }
-        comma |= k == T_COMMA;
-        // the ',' of a generic's type arguments separates no values
-        if (k == T_IDENT && at(i + 1).k == T_LT) {
-          Sym s = t[i++].sym;
-          if (genericKind(s) == 3 || typeArgsAhead(s, true)) {
-            i--;
-            skipType();
-          }
-          continue;
-        }
+        continue;
       }
       i++;
     }
@@ -924,14 +972,14 @@ struct Parser {
     if (!is(T_IDENT))
       return false;
     Sym s = t[i++].sym;
-    if (!is(T_LT) || !(isGeneric(s) || typeArgsAhead(s, false)))
+    if (!is(T_LT))
       return true;
-    i++;
-    do
-      if (!skipType())
-        return false;
-    while (accept(T_COMMA));
-    return closeArgs();
+    u32 n = 0;
+    if (isGeneric(s))
+      return skipAngleArgs(n) && n > 0;
+    if (skipAngleArgs(n) && !n)
+      return false;
+    return true;
   }
 
   // C-like declaration: a type followed by a name and '=' or ';'

@@ -248,7 +248,8 @@ struct Sema {
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
   Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
-  Sym symSyscall, symMain, symThis, symBase, symVptr, symDiscard;
+  Sym symSyscall, symMain, symThis, symBase, symVptr, symDiscard, symF128;
+  Vec<Type*> primBySym;
   bool program = true;
   bool freestanding = false;
 
@@ -260,6 +261,32 @@ struct Sema {
     symDiscard = strtab.intern("_");
     symBase = strtab.intern(".base");
     symVptr = strtab.intern(".vptr");
+    symF128 = strtab.intern("f128");
+    static const struct {
+      std::string_view n;
+      Type* Types::* t;
+    } prims[] = {
+        {"bool", &Types::tbool},
+        {"i8", &Types::ti8},
+        {"i16", &Types::ti16},
+        {"i32", &Types::ti32},
+        {"i64", &Types::ti64},
+        {"u8", &Types::tu8},
+        {"u16", &Types::tu16},
+        {"u32", &Types::tu32},
+        {"u64", &Types::tu64},
+        {"isize", &Types::tisize},
+        {"usize", &Types::tusize},
+        {"f16", &Types::tf16},
+        {"f32", &Types::tf32},
+        {"f64", &Types::tf64},
+    };
+    Sym ps[countof(prims)];
+    for (u32 k = 0; k < countof(prims); k++)
+      ps[k] = strtab.intern(prims[k].n);
+    primBySym.resize(strtab.size());
+    for (u32 k = 0; k < countof(prims); k++)
+      primBySym[ps[k]] = types.*(prims[k].t);
     static const char* const names[BI_COUNT] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "fround", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
     for (u32 k = 0; k < BI_COUNT; k++)
       symBuiltin[k] = strtab.intern(names[k]);
@@ -708,28 +735,8 @@ struct Sema {
 
   // the type named s, null if s names none
   Type* named(Sym s) {
-    static const struct {
-      std::string n;
-      Type* Types::* t;
-    } names[] = {
-        {"bool", &Types::tbool},
-        {"i8", &Types::ti8},
-        {"i16", &Types::ti16},
-        {"i32", &Types::ti32},
-        {"i64", &Types::ti64},
-        {"u8", &Types::tu8},
-        {"u16", &Types::tu16},
-        {"u32", &Types::tu32},
-        {"u64", &Types::tu64},
-        {"isize", &Types::tisize},
-        {"usize", &Types::tusize},
-        {"f16", &Types::tf16},
-        {"f32", &Types::tf32},
-        {"f64", &Types::tf64},
-    };
-    for (auto& n : names)
-      if (S(s) == n.n)
-        return types.*(n.t);
+    if (s < primBySym.n && primBySym[s])
+      return primBySym[s];
     if (StructDecl* d = visible(structBySym, s))
       return d->ty;
     if (EnumDecl* d = visible(enumBySym, s))
@@ -750,7 +757,7 @@ struct Sema {
         errorAt(te->loc, "generic '%s' needs type arguments, '%s<...>'", S(te->name), S(te->name));
         return types.terr;
       }
-      if (S(te->name) == std::string("f128")) {
+      if (te->name == symF128) {
         errorAt(te->loc, "type '%s' is not supported yet", S(te->name));
         return types.terr;
       }
