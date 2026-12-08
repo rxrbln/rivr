@@ -7147,6 +7147,13 @@ best of 2:
 
 At 3.5x 67 MHz (234 MHz) the chip ran unstably: SciMark crashed there
 and Richards took 2720.5 ms; those runs are discarded.
+Richards' `richards()` executes an `emms` before each indirect task call
+(13.2 million; MMX code before the scheduler loop leaves the x87
+stackifier's state "maybe dirty" at the loop head), but built without
+MMX (`--cpu i686`, no `emms`) it keeps the same ratio: 2122.9 against
+1854.7 ms (0.87x), so the `emms` cost little here; rivr executes 4% more
+instructions than gcc (824 against 790 million under qemu), the rest of
+the gap is not analyzed.
 
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
