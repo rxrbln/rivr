@@ -31,11 +31,7 @@ struct Opt {
   static bool isK(Inst* i, i64 v) { return isC(i) && !isFloatTy(i->ty) && i->imm == v; }
 
   void kill(Inst* i) {
-    for (Inst* a : i->args)
-      removeUser(a, i);
-    i->args.clear();
-    i->dead = true;
-    irEpoch++;
+    killInst(i);
     changed = true;
   }
   void replace(Inst* i, Inst* by) {
@@ -1934,14 +1930,7 @@ struct Opt {
     cseBlock(f->blocks[0]);
   }
 
-  bool dominates(Block* a, Block* b) {
-    for (i32 x = (i32)b->id;; x = idom[x]) {
-      if (x == (i32)a->id)
-        return true;
-      if (x <= 0 || idom[x] < 0 || idom[x] == x)
-        return x == (i32)a->id;
-    }
-  }
+  bool dominates(Block* a, Block* b) { return irDominates(idom, a, b); }
 
   // --- code hoisting ---
 

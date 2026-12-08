@@ -2,7 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/emit.h"
-#include "codegen/frame.h"
+#include "codegen/cfg.h"
 
 // Branches to a block of only a jump go to its target, such blocks nobody
 // reaches any more are dropped, then jumps to the following block (past

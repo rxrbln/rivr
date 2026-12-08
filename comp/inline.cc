@@ -224,81 +224,16 @@ struct Inliner {
       f->blocks[k]->id = k;
   }
 
-  // by block of f (ids renumbered): on a cycle of the CFG, a strongly
-  // connected component (Tarjan) of several blocks or a self loop
-  void cyclic(IRFunc* f, Vec<u8>& in) {
-    u32 n = f->blocks.n, next = 0;
-    for (u32 k = 0; k < n; k++)
-      f->blocks[k]->id = k;
-    Vec<u32> index, low, stack;
-    Vec<u8> on;
+  // iterative Tarjan SCC over a graph of n nodes with out-degree deg(v) and
+  // target edge(v, e); calls onScc(members, selfLoop) in topological order
+  template <class Deg, class Edge, class OnScc>
+  static void tarjanSCC(u32 n, Deg deg, Edge edge, OnScc onScc) {
+    Vec<u32> index, low, stack, members;
+    Vec<u8> on, self;
     index.resize(n);
     low.resize(n);
     on.resize(n);
-    in.resize(n);
-    index.fill(UINT32_MAX);
-    on.fill(0);
-    in.fill(0);
-    Vec<std::pair<u32, u32>> work;
-    for (u32 r = 0; r < n; r++) {
-      if (index[r] != UINT32_MAX)
-        continue;
-      work.push(std::make_pair(r, 0u));
-      while (work.n) {
-        u32 v = work.back().first;
-        u32& e = work.back().second;
-        Block* b = f->blocks[v];
-        if (e == 0 && index[v] == UINT32_MAX) {
-          index[v] = low[v] = next++;
-          stack.push(v);
-          on[v] = 1;
-        }
-        if (e < b->succs.n) {
-          u32 w = b->succs[e++]->id;
-          if (w == v)
-            in[v] = 1;
-          if (index[w] == UINT32_MAX)
-            work.push(std::make_pair(w, 0u));
-          else if (on[w] && index[w] < low[v])
-            low[v] = index[w];
-          continue;
-        }
-        work.pop();
-        if (work.n) {
-          u32 p = work.back().first;
-          if (low[v] < low[p])
-            low[p] = low[v];
-        }
-        if (low[v] != index[v])
-          continue;
-        bool many = stack.back() != v;
-        u32 w;
-        do {
-          w = stack.back();
-          stack.pop();
-          on[w] = 0;
-          in[w] |= many;
-        } while (w != v);
-      }
-    }
-  }
-
-  // strongly connected components of the call graph, callees first (Tarjan)
-  void components(Vec<u32>& comp, Vec<Vec<u32>>& sccs) {
-    u32 n = M.funcs.n;
-    Vec<Vec<u32>> calls;
-    calls.resize(n);
-    for (IRFunc* f : M.funcs)
-      for (Block* b : f->blocks)
-        for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Call)
-            calls[f->index].push((u32)i->imm);
-    Vec<u32> index, low, stack;
-    Vec<u8> on;
-    index.resize(n);
-    low.resize(n);
-    on.resize(n);
-    comp.resize(n);
+    self.resize(n);
     index.fill(UINT32_MAX);
     u32 next = 0;
     Vec<std::pair<u32, u32>> work;
@@ -314,8 +249,10 @@ struct Inliner {
           stack.push(v);
           on[v] = 1;
         }
-        if (e < calls[v].n) {
-          u32 w = calls[v][e++];
+        if (e < deg(v)) {
+          u32 w = edge(v, e++);
+          if (w == v)
+            self[v] = 1;
           if (index[w] == UINT32_MAX)
             work.push(std::make_pair(w, 0u));
           else if (on[w] && index[w] < low[v])
@@ -330,17 +267,60 @@ struct Inliner {
         }
         if (low[v] != index[v])
           continue;
-        Vec<u32>& c = sccs.add();
+        members.clear();
         u32 w;
         do {
           w = stack.back();
           stack.pop();
           on[w] = 0;
-          comp[w] = sccs.n - 1;
-          c.push(w);
+          members.push(w);
         } while (w != v);
+        onScc(members, members.n == 1 && self[v]);
       }
     }
+  }
+
+  // by block of f (ids renumbered): on a cycle of the CFG, a strongly
+  // connected component (Tarjan) of several blocks or a self loop
+  void cyclic(IRFunc* f, Vec<u8>& in) {
+    u32 n = f->blocks.n;
+    for (u32 k = 0; k < n; k++)
+      f->blocks[k]->id = k;
+    in.resize(n);
+    in.fill(0);
+    tarjanSCC(
+        n,
+        [&](u32 v) { return f->blocks[v]->succs.n; },
+        [&](u32 v, u32 e) { return f->blocks[v]->succs[e]->id; },
+        [&](const Vec<u32>& ms, bool self) {
+          if (ms.n > 1 || self)
+            for (u32 w : ms)
+              in[w] = 1;
+        });
+  }
+
+  // strongly connected components of the call graph, callees first (Tarjan)
+  void components(Vec<u32>& comp, Vec<Vec<u32>>& sccs) {
+    u32 n = M.funcs.n;
+    Vec<Vec<u32>> calls;
+    calls.resize(n);
+    for (IRFunc* f : M.funcs)
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Call)
+            calls[f->index].push((u32)i->imm);
+    comp.resize(n);
+    tarjanSCC(
+        n,
+        [&](u32 v) { return calls[v].n; },
+        [&](u32 v, u32 e) { return calls[v][e]; },
+        [&](const Vec<u32>& ms, bool) {
+          Vec<u32>& c = sccs.add();
+          for (u32 w : ms) {
+            comp[w] = sccs.n - 1;
+            c.push(w);
+          }
+        });
   }
 
   static bool leaf(IRFunc* g) {

@@ -8,7 +8,7 @@
 // A forward dataflow carries locations into blocks whose predecessors all
 // agree. The result is explicit: markers at block starts and unavailable
 // markers where a location ends, so emission only follows them in order.
-#include "codegen/frame.h"
+#include "codegen/cfg.h"
 
 namespace {
 

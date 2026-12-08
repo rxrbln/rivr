@@ -11,7 +11,7 @@
 // chains merge. Chains of several instructions (Target::rematCost) also
 // move out of blocks not run each iteration and keep a callee-saved register.
 // Then equal chains merge across the function (Licm::cse).
-#include "codegen/frame.h"
+#include "codegen/cfg.h"
 
 namespace {
 
@@ -104,48 +104,8 @@ struct Licm {
 
   // the vregs live into each block (backward dataflow over precomputed gen/kill)
   void liveness() {
-    Vec<u64> gen, kill;
-    gen.resize(nb * W);
-    gen.fill(0);
-    kill.resize(nb * W);
-    kill.fill(0);
-    for (u32 b = 0; b < nb; b++) {
-      u64 *g = gen.p + b * W, *kl = kill.p + b * W;
-      Vec<MInst>& is = f.blocks[b].insts;
-      for (u32 k = is.n; k-- > 0;) {
-        if (is[k].flags & MF_DBG)
-          continue;
-        ops(is[k]);
-        for (u32 d : ds)
-          if (isVreg(d)) {
-            u32 x = d - VREG0;
-            g[x >> 6] &= ~(1ull << (x & 63));
-            kl[x >> 6] |= 1ull << (x & 63);
-          }
-        for (u32 u : us)
-          if (isVreg(u)) {
-            u32 x = u - VREG0;
-            g[x >> 6] |= 1ull << (x & 63);
-          }
-      }
-    }
-    liveIn.resize(nb * W);
-    liveIn.fill(0);
+    vregLiveness(f, T, liveIn);
     live.resize(W);
-    for (bool again = true; again;) {
-      again = false;
-      for (u32 b = nb; b-- > 0;) {
-        u64 *g = gen.p + b * W, *kl = kill.p + b * W, *inB = liveIn.p + b * W;
-        for (u32 w = 0; w < W; w++) {
-          u64 out = 0;
-          for (u32 s : f.blocks[b].succs)
-            out |= liveIn[s * W + w];
-          u64 v = g[w] | (out & ~kl[w]);
-          again |= v != inB[w];
-          inB[w] = v;
-        }
-      }
-    }
   }
 
   // in dominance order: a candidate whose operands are not invariant, or

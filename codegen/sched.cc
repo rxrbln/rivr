@@ -1,6 +1,7 @@
 // rivr - list scheduling of basic blocks for a CPU model
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include "codegen/cfg.h"
 #include "codegen/cpu.h"
 
 // List scheduling (Gibbons and Muchnick, "Efficient Instruction Scheduling
@@ -226,22 +227,7 @@ struct Sched {
           k[regs[j] >> 6] |= 1ull << (regs[j] & 63);
       }
     }
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (u32 b = nb; b-- > 0;) {
-        u64* o = &liveOut[b * words];
-        for (u32 s : f.blocks[b].succs)
-          for (u32 w = 0; w < words; w++)
-            o[w] |= in[s * words + w];
-        for (u32 w = 0; w < words; w++) {
-          u64 v = gen[b * words + w] | (o[w] & ~kill[b * words + w]);
-          if (v != in[b * words + w]) {
-            in[b * words + w] = v;
-            changed = true;
-          }
-        }
-      }
-    }
+    solveLiveness(f, words, gen, kill, in, &liveOut);
     Vec<u64> live;
     live.resize(words);
     for (u32 b = 0; b < nb; b++) {

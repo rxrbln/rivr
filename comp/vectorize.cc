@@ -35,34 +35,12 @@ bool otherLoop(IRFunc* f, Block* p, Block* h) {
   Vec<Block*> rpo;
   Vec<i32> order, idom;
   dominatorTree(f, rpo, order, idom);
-  auto dom = [&](Block* a, Block* b) {
-    for (i32 x = (i32)b->id; x >= 0; x = idom[(u32)x]) {
-      if (x == (i32)a->id)
-        return true;
-      if (!x)
-        break;
-    }
-    return false;
-  };
   Vec<u8> in;
-  Vec<Block*> work;
   for (Block* d : rpo)
     for (Block* t : d->preds) {
-      if (!dom(d, t) || !dom(d, p))
+      if (!irDominates(idom, d, t) || !irDominates(idom, d, p))
         continue;
-      in.resize(f->blocks.n);
-      in.fill(0);
-      in[d->id] = in[t->id] = 1;
-      work.push(t);
-      while (work.n) {
-        Block* b = work.back();
-        work.pop();
-        for (Block* q : b->preds)
-          if (!in[q->id]) {
-            in[q->id] = 1;
-            work.push(q);
-          }
-      }
+      irLoopBody(f, d, t, in);
       if (in[p->id] && !in[h->id])
         return true;
     }

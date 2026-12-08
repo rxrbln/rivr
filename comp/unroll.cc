@@ -36,15 +36,7 @@ struct Unroller {
 
   Unroller(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
-  bool dom(Block* a, Block* b) {
-    for (i32 x = (i32)b->id; x >= 0; x = idom[(u32)x]) {
-      if (x == (i32)a->id)
-        return true;
-      if (!x)
-        break;
-    }
-    return false;
-  }
+  bool dom(Block* a, Block* b) { return irDominates(idom, a, b); }
   bool inLoop(Inst* x) { return x->bb->id < in.n && in[x->bb->id]; }
 
   // the loop of header h and its counter: one preheader, one latch whose
@@ -71,25 +63,7 @@ struct Unroller {
     Inst* pt = P ? P->term() : nullptr;
     if (!L || !pt || (pt->op != Op::Br && pt->op != Op::CondBr) || pt->tgt[0] == pt->tgt[1])
       return false;
-    in.resize(f->blocks.n);
-    in.fill(0);
-    in[H->id] = in[L->id] = 1;
-    Vec<Block*> work;
-    if (L != H)
-      work.push(L);
-    while (work.n) {
-      Block* b = work.back();
-      work.pop();
-      for (Block* p : b->preds)
-        if (!in[p->id]) {
-          in[p->id] = 1;
-          work.push(p);
-        }
-    }
-    body.clear();
-    for (Block* b : rpo)
-      if (in[b->id])
-        body.push(b);
+    irLoopBody(f, H, L, in, &body, &rpo);
     ops = 0;
     for (Block* b : body) {
       if (b->rem)

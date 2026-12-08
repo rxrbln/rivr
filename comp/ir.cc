@@ -410,7 +410,7 @@ static void removePred(Block* s, Block* p) {
   }
 }
 
-static void killInst(Inst* i) {
+void killInst(Inst* i) {
   irEpoch++;
   for (Inst* a : i->args)
     removeUser(a, i);
@@ -773,6 +773,46 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
         idom[b->id] = nd;
         again = true;
       }
+    }
+  }
+}
+
+bool irDominates(const Vec<i32>& idom, Block* a, Block* b) {
+  for (i32 x = (i32)b->id; x >= 0; x = idom[(u32)x]) {
+    if (x == (i32)a->id)
+      return true;
+    if (!x)
+      break;
+  }
+  return false;
+}
+
+void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>* body, const Vec<Block*>* rpo) {
+  in.resize(f->blocks.n);
+  in.fill(0);
+  in[header->id] = in[latch->id] = 1;
+  Vec<Block*> work;
+  if (latch != header)
+    work.push(latch);
+  while (work.n) {
+    Block* b = work.back();
+    work.pop();
+    for (Block* p : b->preds)
+      if (!in[p->id]) {
+        in[p->id] = 1;
+        work.push(p);
+      }
+  }
+  if (body) {
+    body->clear();
+    if (rpo) {
+      for (Block* b : *rpo)
+        if (in[b->id])
+          body->push(b);
+    } else {
+      for (Block* b : f->blocks)
+        if (in[b->id])
+          body->push(b);
     }
   }
 }

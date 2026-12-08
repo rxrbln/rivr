@@ -20,7 +20,7 @@
 // share registers (x86 xmm, AArch64 v: floats and vectors); the spill hooks
 // get the vreg's class, slots its size (vectors: the unit's width).
 #include <cmath>
-#include "codegen/frame.h"
+#include "codegen/cfg.h"
 
 namespace {
 
@@ -88,67 +88,7 @@ struct Ranges {
 
 }  // namespace
 
-// loop nesting depth of each block, from the natural loops of retreating edges
-void loopDepth(const MFunc& f, Vec<u32>& depth) {
-  u32 nb = f.blocks.n;
-  depth.resize(nb);
-  depth.fill(0);
-  if (!nb)
-    return;
-  Vec<Vec<u32>> preds;
-  preds.resize(nb);
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      preds[s].push(b);
-  // iterative DFS; an edge to a block on the stack enters a loop header
-  Vec<u8> state;  // 0 new, 1 on stack, 2 done
-  state.resize(nb);
-  Vec<Vec<u32>> tails;
-  tails.resize(nb);
-  Vec<std::pair<u32, u32>> st;
-  st.push(std::make_pair(0u, 0u));
-  state[0] = 1;
-  while (st.n) {
-    auto& top = st.back();
-    const MBlock& mb = f.blocks[top.first];
-    if (top.second < mb.succs.n) {
-      u32 s = mb.succs[top.second++];
-      if (state[s] == 1)
-        tails[s].push(top.first);
-      else if (!state[s]) {
-        state[s] = 1;
-        st.push(std::make_pair(s, 0u));
-      }
-    } else {
-      state[top.first] = 2;
-      st.pop();
-    }
-  }
-  // the loop of header h: blocks reaching a tail backwards without passing h
-  Vec<u32> mark, work;
-  mark.resize(nb);
-  mark.fill(NONE);
-  for (u32 h = 0; h < nb; h++) {
-    if (!tails[h].n)
-      continue;
-    mark[h] = h;
-    depth[h]++;
-    work.clear();
-    for (u32 t : tails[h])
-      work.push(t);
-    while (work.n) {
-      u32 b = work.back();
-      work.pop();
-      if (mark[b] == h)
-        continue;
-      mark[b] = h;
-      depth[b]++;
-      for (u32 p : preds[b])
-        if (mark[p] != h)
-          work.push(p);
-    }
-  }
-}
+// loopDepth is defined in codegen/cfg.cc
 
 namespace {
 
@@ -477,50 +417,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   first[nb] = ni;
 
   // without vregs W is 0, the sets empty (pointers, no element references)
-  Vec<u64> gen, kill, lin, lout;
-  gen.resize(nb * W);
-  kill.resize(nb * W);
-  lin.resize(nb * W);
-  lout.resize(nb * W);
+  Vec<u64> lin, lout;
+  vregLiveness(f, T, lin, &lout);
   Vec<u32> uses, defs;
   bool clob;
-  for (u32 b = 0; b < nb; b++) {
-    u64 *g = gen.p + b * W, *k = kill.p + b * W;
-    for (MInst& m : f.blocks[b].insts) {
-      if (m.flags & MF_DBG)
-        continue;
-      uses.clear();
-      defs.clear();
-      T.operands(m, uses, defs, clob);
-      for (u32 u : uses)
-        if (isVreg(u)) {
-          u32 x = u - VREG0;
-          if (!(k[x / 64] >> (x % 64) & 1))
-            g[x / 64] |= 1ull << (x % 64);
-        }
-      for (u32 d : defs)
-        if (isVreg(d)) {
-          u32 x = d - VREG0;
-          k[x / 64] |= 1ull << (x % 64);
-        }
-    }
-  }
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (u32 b = nb; b-- > 0;) {
-      u64 *out = lout.p + b * W, *in = lin.p + b * W, *g = gen.p + b * W, *k = kill.p + b * W;
-      for (u32 s : f.blocks[b].succs)
-        for (u32 w = 0; w < W; w++)
-          out[w] |= lin[s * W + w];
-      for (u32 w = 0; w < W; w++) {
-        u64 v = g[w] | (out[w] & ~k[w]);
-        if (v != in[w]) {
-          in[w] = v;
-          changed = true;
-        }
-      }
-    }
-  }
 
   Vec<u32> depth;
   loopDepth(f, depth);
@@ -1515,22 +1415,7 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
         set(g, x);
     }
   }
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (u32 b = nb; b-- > 0;) {
-      u64 *out = lout.p + b * W, *in = lin.p + b * W, *g = gen.p + b * W, *k = kill.p + b * W;
-      for (u32 s : f.blocks[b].succs)
-        for (u32 w = 0; w < W; w++)
-          out[w] |= lin[s * W + w];
-      for (u32 w = 0; w < W; w++) {
-        u64 v = g[w] | (out[w] & ~k[w]);
-        if (v != in[w]) {
-          in[w] = v;
-          changed = true;
-        }
-      }
-    }
-  }
+  solveLiveness(f, W, gen, kill, lin, &lout);
   // interference at each store; rows and members of each group's slots
   Vec<u64> row, mem, live;
   row.resize(ns * W);

@@ -732,6 +732,13 @@ bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv, u8 cs =
 // block ids become positions; rpo in reverse postorder, order[id] its
 // position there (-1 unreachable), idom[id] the immediate dominator
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom);
+// whether block a dominates block b (after dominatorTree)
+bool irDominates(const Vec<i32>& idom, Block* a, Block* b);
+// natural loop of back edge latch -> header: marks members in `in`, and if
+// body is given fills it in rpo order (if rpo is provided) or reverse walk order
+void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>* body = nullptr, const Vec<Block*>* rpo = nullptr);
+// marks i dead and detaches it from its operands' user lists
+void killInst(Inst* i);
 // the reachable blocks in reverse postorder, block ids unchanged
 void reversePostorder(IRFunc* f, Vec<Block*>& rpo);
 // the integer registers a loop (its blocks marked in by id) takes
