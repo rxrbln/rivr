@@ -1,0 +1,127 @@
+// exit: 0
+// AArch64 NEON integer mla/mls, widening umull/smull/umlal/smlal, shrn/rshrn,
+// unpacked ld3/ld4 and paired 16-byte narrowing stores, plus convex blend in v16
+// ir-target: arm64
+// asm: mla.v
+// asm: mull.v
+// asm: mlal.v
+// asm: shrn.v
+// asm: ldseg.v
+// asm: strq
+
+pub fn mla_u32(*u32 out, *u32 a, *u32 b, *u32 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = c[i] + a[i] * b[i];
+}
+
+pub fn mls_u32(*u32 out, *u32 a, *u32 b, *u32 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = c[i] - a[i] * b[i];
+}
+
+pub fn luma_u8(*u8 y, *u8 r, *u8 g, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = ((77 * r[i] as u32 + 150 * g[i] as u32 + 29 * b[i] as u32 + 128) >> 8) as u8;
+}
+
+pub fn signed_mac(*i16 out, *i8 a, *i8 b, *i8 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = (a[i] as i32 * 5 + b[i] as i32 * -3 - c[i] as i32 * 7) as i16;
+}
+
+pub fn blend_u8(*u8 out, *u8 x, *u8 y, *u8 alpha, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 a = alpha[i] as u32;
+        u32 t = a * x[i] as u32 + (255 - a) * y[i] as u32 + 128;
+        out[i] = ((t + (t >> 8)) >> 8) as u8;
+    }
+}
+
+pub fn rgb_sum(*u8 out, *u8 rgb, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        i32 r = rgb[3 * i] as i32;
+        i32 g = rgb[3 * i + 1] as i32;
+        i32 b = rgb[3 * i + 2] as i32;
+        out[i] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) as u8;
+    }
+}
+
+fn isize main() {
+    const isize N = 73;
+    [N]u32 a32;
+    [N]u32 b32;
+    [N]u32 c32;
+    [N]u32 o32;
+    for (isize i = 0; i < N; i += 1) {
+        a32[i] = (i * 17 + 3) as u32;
+        b32[i] = (i * 29 + 5) as u32;
+        c32[i] = (i * 101 + 7) as u32;
+    }
+    mla_u32(&o32[0], &a32[0], &b32[0], &c32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (o32[i] != c32[i] + a32[i] * b32[i])
+            return 1;
+    mls_u32(&o32[0], &a32[0], &b32[0], &c32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (o32[i] != c32[i] - a32[i] * b32[i])
+            return 2;
+
+    [N]u8 r;
+    [N]u8 g;
+    [N]u8 b;
+    [N]u8 al;
+    [N]u8 o8;
+    [3 * N]u8 rgb;
+    for (isize i = 0; i < N; i += 1) {
+        u8 rv = if (i < 4) (if (i == 0) 0 else if (i == 1) 255 else if (i ==
+            2) 127 else 128) else ((i * 53 + 11) & 255) as u8;
+        u8 gv = if (i < 4) (if (i == 0) 0 else if (i == 1) 255 else if (i ==
+            2) 128 else 127) else ((i * 97 + 23) & 255) as u8;
+        u8 bv = if (i < 4) (if (i == 0) 0 else if (i == 1) 255 else if (i ==
+            2) 255 else 0) else ((i * 131 + 7) & 255) as u8;
+        r[i] = rv;
+        g[i] = gv;
+        b[i] = bv;
+        al[i] = if (i == 0) 0 else if (i == 1) 255 else if (i ==
+            2) 128 else ((i * 37 + 1) & 255) as u8;
+        rgb[3 * i] = rv;
+        rgb[3 * i + 1] = gv;
+        rgb[3 * i + 2] = bv;
+    }
+    luma_u8(&o8[0], &r[0], &g[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u8 want = ((77 * r[i] as u32 + 150 * g[i] as u32 + 29 * b[i] as u32 + 128) >> 8) as u8;
+        if (o8[i] != want)
+            return 3;
+    }
+    blend_u8(&o8[0], &r[0], &g[0], &al[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 av = al[i] as u32;
+        u32 t = av * r[i] as u32 + (255 - av) * g[i] as u32 + 128;
+        if (o8[i] != ((t + (t >> 8)) >> 8) as u8)
+            return 4;
+    }
+    rgb_sum(&o8[0], &rgb[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        i32 rv = rgb[3 * i] as i32, gv = rgb[3 * i + 1] as i32, bv = rgb[3 * i + 2] as i32;
+        if (o8[i] != ((19595 * rv + 38470 * gv + 7471 * bv + 32768) >> 16) as u8)
+            return 5;
+    }
+
+    [N]i8 sa;
+    [N]i8 sb;
+    [N]i8 sc;
+    [N]i16 so;
+    for (isize i = 0; i < N; i += 1) {
+        sa[i] = ((i * 23 - 100) & 255) as i8;
+        sb[i] = ((i * 41 - 64) & 255) as i8;
+        sc[i] = ((i * 19 + 50) & 255) as i8;
+    }
+    signed_mac(&so[0], &sa[0], &sb[0], &sc[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        i16 want = (sa[i] as i32 * 5 + sb[i] as i32 * -3 - sc[i] as i32 * 7) as i16;
+        if (so[i] != want)
+            return 6;
+    }
+    0
+}

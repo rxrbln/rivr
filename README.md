@@ -63,7 +63,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64GC (C removable by `--cpu -c`), optionally Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb, Zvfhmin, Zvfh | LP64D, static ELF, shared objects, JIT |
-| `arm64` | AArch64 with NEON, optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
+| `arm64` | AArch64 with NEON (including `mla`/`mls`, widening `umull`/`smull`/`umlal`/`smlal`, `shrn`/`rshrn`, unpacked `ld2`-`ld4`/16-byte widening loads and paired narrowing stores), optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! (and its extensions), BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow! (and its extensions), SSE, SSE2, SSE3, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 (its ISA 2.07 part) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |

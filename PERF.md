@@ -264,6 +264,17 @@ NEON and FP16, no SVE), master `a736077`, rivr `-O2` (baseline NEON and
 | Richards (ms, lower is better) | 30.2 | 30.2 | 31.7 | 31.5 |
 | nn16 matvec / matmul / relu (`+fp16`) | 2494 / 3701 / 2241 | 2493 / 3689 / 2268 | 2455 / 3611 / 1306 | 2455 / 3452 / 1435 (assoc 18904 / 33542) |
 
+With NEON integer `mla`/`mls`, widening `umull`/`smull`/`umlal`/`smlal`/`umlsl`/`smlsl`,
+`shrn`/`rshrn` fusion, convex-combination range bounds (`a * x + (C - a) * y`),
+unpacked 16-byte loads (`ld3`/`ld4` `.16b` and `ldr q` with `uxtl`/`uxtl2`) and
+paired 16-byte narrowing stores (`rshrn2`/`shrn2`/`xtn2` + `str q`), the image
+kernels on the same Qualcomm Oryon (`PIN=1`, rivr `-O2` NEON vs gcc 16.1.0
+`-O3 -march=native`): `rgba-y` 7944 to 14156 Mpx/s (1.78x, 0.98x gcc 14396;
+`+fp16` 14289), `planar-y` 10975 to 25507 (2.32x, 0.99x gcc 25801), `blend`
+3774 to 12103 (3.21x, 1.01x gcc 11962), `ycbcr` 938 to 2664 (2.84x, 0.81x gcc
+3305), `blur` 4529 to 4969 (0.59x gcc 8427), `sobel` 4222 to 4268 (0.62x gcc
+6892), `adds` 38011 (1.01x gcc 37748) and `thresh` 58005 (1.00x gcc 57941).
+
 ### RISC-V
 
 On a SpacemiT K3 (an X100 core at 2.0 GHz, pinned; RV64GCV with Zba, Zbb,
