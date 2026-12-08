@@ -1153,6 +1153,8 @@ void X86::finalize(MFunc& f) {
         continue;
       m.aux = aux;
     }
+  if (ext & (EXT_MMX | EXT_3DNOW))
+    placeEmms(f);
   if (m32) {
     stackify(f);
     // the scratch registers and system call arguments are callee saved too

@@ -1769,8 +1769,9 @@ Working end to end on all targets:
   take it from there but waits for them.
 - Vector code ends before calls and returns of a function with vectors:
   x86 `vzeroupper` after `ymm`/`zmm` (no transition penalty for the SSE
-  code after it), `emms`/`femms` after `mm` registers (the x87 state the
-  ABI expects). Vector values are never live across a call, so none is
+  code after it); `emms`/`femms` after `mm` registers (the x87 state the
+  ABI expects) where the MMX code ends (`X86::placeEmms`, the i386
+  extensions below). Vector values are never live across a call, so none is
   lost; ending it after each loop would clear the splats of an inner loop
   that outer code keeps. Within a function, scalar SSE after vector code
   would still merge the dirty upper halves (a legacy-SSE daxpy loop took
@@ -3356,10 +3357,24 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     registers alias the x87 stack: selection marks their instructions
     (`MF_TGT`), which then define all x87 registers for the allocator (the
     scratch `FP5` and `FP6` too, which it allocates where no x87 value
-    spills), so no x87 value lives across them, and the stackifier puts `emms`
-    (`femms` with 3DNow!) before x87 code that MMX code may have run
-    before (a forward dataflow over the blocks), besides the `emms`
-    before calls and returns of vector functions that x86-64 has.
+    spills), so no x87 value lives across them. `emms` (`femms` with
+    3DNow!) goes between MMX code and the x87 code, calls, returns and
+    stackifier shuffles at block edges after it, on x86-64 too
+    (`X86::placeEmms`, after scheduling): the points are a minimum cut
+    (Edmonds and Karp) between the ends of MMX code and those needs,
+    weighted by block and edge frequencies propagated from the static
+    branch probabilities (Wu and Larus' Algorithm 1): partial redundancy
+    elimination as a minimum cut (Cai and Xue, CGO 2003) after lazy code
+    motion (Knoop, Rüthing and Steffen, PLDI 1992). A need ends the MMX
+    state, so a loop that cleans before its calls is not dirty at its head
+    through the back edge; a point in a loop costs at least the loop's
+    entry, so MMX code before a loop is ended before it; among equal costs
+    fewer instructions win, then the point nearest the MMX code; an edge
+    from a branch into a join gets a block of its own for it. `emms` only
+    empties the tag word and keeps the mm registers (Intel SDM vol. 2), so
+    an early one is correct; a check of the result rejects any path from
+    MMX code to a need without one (`tests/opt/emms.rv`). Under qemu
+    Richards' benchmark executes 3 instead of 13.2 million `emms`.
   - `3dnow` (K6-2): MMX with f32 pairs, every 3DNow! instruction an IR
     operation means (AMD 3DNow! Technology Manual, 21928G): `pfadd`,
     `pfsub`, `pfmul`; `pfmin`/`pfmax` for `FMin`/`FMax` (`a < b ? a : b`
@@ -7147,13 +7162,15 @@ best of 2:
 
 At 3.5x 67 MHz (234 MHz) the chip ran unstably: SciMark crashed there
 and Richards took 2720.5 ms; those runs are discarded.
-Richards' `richards()` executes an `emms` before each indirect task call
+Richards' `richards()` executed an `emms` before each indirect task call
 (13.2 million; MMX code before the scheduler loop leaves the x87
 stackifier's state "maybe dirty" at the loop head), but built without
 MMX (`--cpu i686`, no `emms`) it keeps the same ratio: 2122.9 against
 1854.7 ms (0.87x), so the `emms` cost little here; rivr executes 4% more
 instructions than gcc (824 against 790 million under qemu), the rest of
-the gap is not analyzed.
+the gap is not analyzed. Since `X86::placeEmms` the one `emms` follows
+the MMX stores before the loop (3 executed, 811 million instructions;
+not measured on the MII yet).
 
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and

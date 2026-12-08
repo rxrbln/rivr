@@ -1,0 +1,166 @@
+// emms (femms with 3DNow!) between MMX code and the x87 code, calls and
+// returns after it, where the MMX code ends (X86::placeEmms): before the
+// loop of calls in tasks() and rare() (the Richards shape), not in it;
+// after a vector loop on the paths that leave it, once where they join;
+// not on the path without MMX code in branch(); in loops only where the
+// MMX code is (nested(), calls()): one emms per function but those two
+// (19 with main's inlined copies; 2 per call and return before)
+// ir-target: i386
+// ir-flags: --cpu i686+mmx
+// asm-count: 19 emms
+// modes: ext
+[16]i32 tab;
+[64]u8 a8, b8, c8;
+f64 fk = 0.5;
+
+// recursion is not inlined: a call
+fn i64 tri(i64 n) {
+    if (n <= 0)
+        return 0;
+    n + tri(n - 1)
+}
+
+fn clear() {
+    for (isize i = 0; i < 16; i += 1)
+        tab[i] = 0;
+}
+
+// a vector loop of n bytes
+fn mix(isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c8[i] = (a8[i] + b8[i]) ^ 0x5a;
+}
+
+fn i64 sum8() {
+    i64 s = 0;
+    for (isize i = 0; i < 64; i += 1)
+        s += c8[i] as i64;
+    s
+}
+
+// the Richards shape: MMX stores, then a loop of calls
+pub fn i64 tasks(i64 n) {
+    clear();
+    i64 s = 0;
+    for (i64 k = 0; k < n; k += 1) {
+        s += tri(k & 7);
+        tab[k & 15] += 1;
+    }
+    s + tab[3] as i64
+}
+
+// MMX code before a loop of x87 floats
+pub fn f64 floats(i64 n) {
+    mix(64);
+    f64 x = 0.0;
+    for (i64 k = 0; k < n; k += 1)
+        x += k as f64 * fk;
+    x + c8[5] as f64
+}
+
+// one path with MMX code, one without, then a call
+pub fn i64 branch(i64 n) {
+    if ((n & 1) != 0)
+        mix(n as isize);
+    tri(n) + c8[1] as i64
+}
+
+// MMX code in the outer loop before a call in it
+pub fn i64 nested(i64 n) {
+    i64 s = 0;
+    for (i64 j = 0; j < n; j += 1) {
+        mix((j * 7 & 63) as isize);
+        s += tri(c8[j & 63] as i64 & 7);
+    }
+    s
+}
+
+// an early return after MMX code
+pub fn i64 early(i64 n) {
+    mix(32);
+    if (n < 0)
+        return c8[0] as i64;
+    tri(n) + c8[2] as i64
+}
+
+// a vector loop, then the return
+pub fn i64 tailret(i64 n) {
+    mix(n as isize);
+    c8[(n - 1) as isize] as i64
+}
+
+// a rarely taken call in a loop after MMX code
+pub fn i64 rare(i64 n) {
+    clear();
+    i64 s = 0;
+    for (i64 k = 0; k < n; k += 1) {
+        s += k * 3 + tab[k & 15] as i64;
+        if (s % 97 == 0)
+            s += tri(3);
+    }
+    s
+}
+
+// MMX code, then an f32 conversion (x87 on i386)
+pub fn f32 conv(i64 n) {
+    mix(n as isize);
+    c8[7] as f32 * 1.5
+}
+
+// MMX code, then a switch
+pub fn i64 choose(i64 k) {
+    mix(16);
+    switch k {
+    case 0:
+        return tri(2);
+    case 1:
+        return tri(3) + 1;
+    case 2:
+        return c8[3] as i64;
+    case 3:
+        return tri(4) * 2;
+    case 4:
+        return 11;
+    default:
+        return tri(k);
+    }
+}
+
+// a call, then MMX code, in each iteration
+pub fn i64 calls(i64 n) {
+    i64 s = 0;
+    for (i64 k = 0; k < n; k += 1) {
+        s += tri(k & 3);
+        mix((k & 31) as isize);
+    }
+    s + sum8()
+}
+
+// MMX code on both paths, then a call
+pub fn i64 both(i64 n) {
+    if (n > 3)
+        mix(40);
+    else
+        clear();
+    tri(n) + tab[2] as i64 + c8[9] as i64
+}
+
+fn main() {
+    for (isize i = 0; i < 64; i += 1) {
+        a8[i] = i as u8;
+        b8[i] = (3 * i + 1) as u8;
+    }
+    printf("%d %d\n", tasks(40), tab[3]);
+    printf("%d\n", floats(10) as i64);
+    printf("%d %d\n", branch(5), branch(6));
+    printf("%d\n", nested(9));
+    printf("%d %d\n", early(-1), early(4));
+    printf("%d\n", tailret(17));
+    printf("%d\n", rare(300));
+    printf("%d\n", (conv(9) * 2.0) as i64);
+    printf("%d", choose(-1));
+    for (i64 k = 0; k < 7; k += 1)
+        printf(" %d", choose(k));
+    printf("\n%d\n", calls(12));
+    printf("%d %d\n", both(2), both(5));
+}

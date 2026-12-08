@@ -1498,17 +1498,13 @@ struct Sel : ISel {
     return m;
   }
   // vector code ends before calls and returns of functions with vectors:
-  // vzeroupper after ymm/zmm (no transition penalty for SSE code), emms or
-  // femms after mm registers (the x87 state the ABI expects); vector
-  // values are never live across a call, so none is lost
+  // vzeroupper after ymm/zmm (no transition penalty for SSE code); vector
+  // values are never live across a call, so none is lost. MMX code ends
+  // with emms where X86::placeEmms puts it
   bool vecUsed = false;
   void endVec() {
-    if (!vecUsed)
-      return;
-    if (avx() || evex())
+    if (vecUsed && (avx() || evex()))
       put(mP(VZEROUPPER));
-    else if (mmx())
-      put(mP(unit & EXT_3DNOW ? FEMMS : EMMS));
   }
   void vcopy(u32 d, u32 s) { put(vm(mRR(MOVDQA, d, s))); }
   // d = a op b

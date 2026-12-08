@@ -15,12 +15,24 @@
 // (missing registers get a dummy 0, dead ones are popped). Calls and
 // returns see an empty stack, a float result in st(0) only.
 #include "x86.h"
+#include "codegen/frame.h"
 
 namespace x86 {
 
 namespace {
 
 u8 bit(u32 r) { return (u8)(1u << (r - FP0)); }
+
+// an instruction on mm registers, which alias the x87 stack
+bool mmxInst(const MInst& m) {
+  if (m.flags & MF_DBG)
+    return false;
+  for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+    if (isMM(m.r[j]))
+      return true;
+  return false;
+}
+bool emms(const MInst& m) { return m.op == EMMS || m.op == FEMMS; }
 
 struct Stackifier {
   X86& T;
@@ -113,11 +125,6 @@ struct Stackifier {
         return (i32)(stk.n - 1 - k);
     return -1;
   }
-  // after MMX instructions (dirty) the x87 needs emms (femms with 3DNow!)
-  bool dirty = false;
-  Vec<u8> dirtyIn;
-  static bool mmxOp(const MInst& m) { return (m.flags & MF_TGT) && m.op != EMMS && m.op != FEMMS; }
-  static bool emms(const MInst& m) { return m.op == EMMS || m.op == FEMMS; }
   void op(u16 o, u32 aux = 0, i64 imm = 0) {
     MInst m;
     m.op = o;
@@ -128,15 +135,7 @@ struct Stackifier {
     m.site = at.site;
     out->push(m);
   }
-  void clean() {
-    if (dirty)
-      op(T.ext & EXT_3DNOW ? FEMMS : EMMS);
-    dirty = false;
-  }
-  void raw(u32 bytes, u32 i = 0) {
-    clean();
-    op(XSTK, bytes, i);
-  }
+  void raw(u32 bytes, u32 i = 0) { op(XSTK, bytes, i); }
   void push(u32 r) {
     if (stk.n >= X87_DEPTH || (r != ~0u && pos(r) >= 0))
       fatal("internal: x87 stack overflow or fp%u twice in '%s'", r - FP0, S(f.name));
@@ -242,10 +241,7 @@ struct Stackifier {
     }
     return x;
   }
-  void emitMem(const MInst& m, u32 opc, u32 digit) {
-    clean();
-    out->push(memOp(m, opc, digit));
-  }
+  void emitMem(const MInst& m, u32 opc, u32 digit) { out->push(memOp(m, opc, digit)); }
 
   // the x87 forms: load and store opcode, digit by XKind; arithmetic
   // st(0) = st(0) op st(i), st(i) = st(i) op st(0) with pop, and their
@@ -272,11 +268,11 @@ struct Stackifier {
   }
 
   void inst(MInst& m, u8 after) {
-    if (mmxOp(m) || emms(m)) {
+    // placeEmms put emms between MMX code and the x87 code after it
+    if (mmxInst(m) || emms(m)) {
       if (stk.n)
         fatal("internal: x87 values live across MMX code in '%s'", S(f.name));
       out->push(m);
-      dirty = mmxOp(m);
       return;
     }
     u8 u, d;
@@ -454,7 +450,6 @@ struct Stackifier {
     Vec<MInst> res;
     out = &res;
     at = mb.insts.n ? mb.insts[0] : MInst();
-    dirty = dirtyIn[b];
     adjust(liveIn[b]);
     // liveness after each instruction, backwards from the exit
     Vec<u8> after;
@@ -501,44 +496,8 @@ struct Stackifier {
     mb.insts = std::move(res);
   }
 
-  // the blocks MMX code may reach without emms or x87 code since
-  void mmxState() {
-    dirtyIn.resize(nb);
-    dirtyIn.fill(0);
-    Vec<u8> out;
-    out.resize(nb);
-    out.fill(0);
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (u32 b = 0; b < nb; b++) {
-        u8 s = dirtyIn[b];
-        for (MInst& m : f.blocks[b].insts) {
-          if (m.flags & MF_DBG)
-            continue;
-          u8 u, d;
-          if (mmxOp(m))
-            s = 1;
-          else if (emms(m))
-            s = 0;
-          else if (fpOperands(m, u, d), u | d)
-            s = 0;
-        }
-        if (s != out[b]) {
-          out[b] = s;
-          changed = true;
-        }
-        for (u32 x : f.blocks[b].succs)
-          if (s && !dirtyIn[x]) {
-            dirtyIn[x] = 1;
-            changed = true;
-          }
-      }
-    }
-  }
-
   void run() {
     liveness();
-    mmxState();
     Vec<u8> done;
     done.resize(nb);
     done.fill(0);
@@ -567,7 +526,477 @@ struct Stackifier {
   }
 };
 
+// emms (femms with 3DNow!) between MMX code, which leaves the x87 tag word
+// full, and the x87 code, calls, returns and stack shuffles after it, which
+// need it empty (Intel SDM vol. 2, EMMS; AMD 3DNow! Technology Manual,
+// FEMMS). emms keeps the mm registers, so it may run early: the emms points
+// are a minimum cut between the ends of MMX code and those needs, weighted
+// by the estimated frequencies (partial redundancy elimination as a minimum
+// cut, Cai and Xue, CGO 2003, after Knoop, Rüthing and Steffen's lazy code
+// motion, PLDI 1992); among equal costs the one of fewer instructions, then
+// the one nearest the MMX code; a point in a loop costs at least its entry.
+struct EmmsPlacer {
+  X86& T;
+  MFunc& f;
+  u32 nb;
+  Vec<u8> needIn, needOut;      // i386: x87 stack code at a block's entry or exit (bundles with values)
+  Vec<u32> tail;                // a block's first jump, else its end
+  Vec<std::pair<u32, u32>> at;  // emms before instruction (block, index)
+  Vec<u32> uses, defs;
+  enum : u8 { E_NONE,
+              E_NEED,
+              E_MMX,
+              E_EMMS };
+
+  EmmsPlacer(X86& t, MFunc& fn) : T(t), f(fn), nb(fn.blocks.n) {
+    needIn.resize(nb);
+    needOut.resize(nb);
+    needIn.fill(0);
+    needOut.fill(0);
+    tail.resize(nb);
+    if (!T.m32)
+      return;
+    Stackifier s(T, f);
+    s.liveness();
+    for (u32 b = 0; b < nb; b++) {
+      needIn[b] = s.bundles[s.find(2 * b)].mask != 0;
+      needOut[b] = f.blocks[b].succs.n && s.bundles[s.find(2 * b + 1)].mask;
+    }
+  }
+  u8 event(const MInst& m) {
+    if (m.flags & MF_DBG)
+      return E_NONE;
+    if (mmxInst(m))
+      return E_MMX;
+    if (emms(m))
+      return E_EMMS;
+    if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == P_RET)
+      return E_NEED;
+    if (!T.m32)
+      return E_NONE;
+    uses.clear();
+    defs.clear();
+    bool clob;
+    T.operands(m, uses, defs, clob);
+    for (u32 r : uses)
+      if (isX87(r))
+        return E_NEED;
+    for (u32 r : defs)
+      if (isX87(r))
+        return E_NEED;
+    return E_NONE;
+  }
+  static bool jump(const MInst& m) { return !(m.flags & MF_DBG) && (m.op == JCC || m.op == P_J || m.op == JMPR || m.op == JMPT); }
+  // the events of block b in order, the exit's need at its first jump
+  template <class F>
+  void events(u32 b, F step) {
+    const MBlock& B = f.blocks[b];
+    bool ended = false;
+    if (b < nb && needIn[b])
+      step(E_NEED, 0);
+    for (u32 k = 0; k < B.insts.n; k++) {
+      if (!ended && jump(B.insts[k])) {
+        ended = true;
+        if (b < nb) {
+          tail[b] = k;
+          if (needOut[b])
+            step(E_NEED, k);
+        }
+      }
+      step(event(B.insts[k]), k);
+    }
+    if (!ended && b < nb) {
+      tail[b] = B.insts.n;
+      if (needOut[b])
+        step(E_NEED, B.insts.n);
+    }
+  }
+
+  void run() {
+    // per block its first event (E_NONE: it passes the state on) and the
+    // last MMX instruction no need follows (-1 none); emms between MMX
+    // code and a need after it in one block
+    Vec<u8> head;
+    Vec<i32> gen;
+    head.resize(nb);
+    gen.resize(nb);
+    bool open = false;
+    for (u32 b = 0; b < nb; b++) {
+      u8 h = E_NONE;
+      i32 last = -1;
+      events(b, [&](u8 e, u32 k) {
+        if (e == E_NONE)
+          return;
+        if (h == E_NONE)
+          h = e;
+        if (e == E_MMX) {
+          last = (i32)k;
+          return;
+        }
+        if (e == E_NEED && last >= 0)
+          at.push(std::make_pair(b, (u32)last + 1));
+        last = -1;
+      });
+      head[b] = h;
+      gen[b] = last;
+      open |= last >= 0;
+    }
+    if (open)
+      cut(head, gen);
+    apply();
+    verify();
+  }
+
+  // block and edge frequencies by Wu and Larus' propagation (MICRO 1994,
+  // Algorithm 1) of the edges' probabilities, their shares of the weights
+  // (else even): loops innermost first, a header's frequency its entries'
+  // over 1 - its cyclic probability, so loops keep the flow (its exits
+  // carry what entered it); the entry 1
+  Vec<i32> idom, place;
+  Vec<Vec<u32>> preds, loops;
+  Vec<double> freq;
+  Vec<Vec<double>> efreq, back;
+  void frequencies() {
+    blockDominators(f, idom, &place);
+    blockPreds(f, preds);
+    naturalLoops(idom, preds, loops);
+    freq.resize(nb);
+    freq.fill(0);
+    efreq.resize(nb);
+    back.resize(nb);
+    for (u32 b = 0; b < nb; b++) {
+      efreq[b].resize(f.blocks[b].succs.n);
+      efreq[b].fill(0);
+      back[b].resize(f.blocks[b].succs.n);
+      back[b].fill(0);
+    }
+    auto prob = [&](u32 b, u32 k) {
+      const MBlock& B = f.blocks[b];
+      double t = 0;
+      for (double w : B.weight)
+        t += w;
+      return B.weight.n == B.succs.n && t > 0 ? B.weight[k] / t : 1.0 / B.succs.n;
+    };
+    Vec<u32> mark, region;
+    mark.resize(nb);
+    mark.fill(~0u);
+    auto propagate = [&](u32 h, u32 id) {
+      msort(region, [&](u32 x, u32 y) { return place[x] < place[y]; });
+      for (u32 b : region) {
+        double v = 1, cyc = 0;
+        if (b != h) {
+          v = 0;
+          for (u32 j = 0; j < preds[b].n; j++) {
+            u32 p = preds[b][j];
+            if (mark[p] != id || (j && preds[b][j - 1] == p))
+              continue;
+            for (u32 k = 0; k < f.blocks[p].succs.n; k++)
+              if (f.blocks[p].succs[k] == b) {
+                if (place[p] >= place[b])
+                  cyc += back[p][k];
+                else
+                  v += efreq[p][k];
+              }
+          }
+          v /= 1 - (cyc < CYCLIC ? cyc : CYCLIC);
+        }
+        freq[b] = v;
+        for (u32 k = 0; k < f.blocks[b].succs.n; k++) {
+          efreq[b][k] = v * prob(b, k);
+          if (f.blocks[b].succs[k] == h)
+            back[b][k] = efreq[b][k];
+        }
+      }
+    };
+    Vec<u32> order;
+    for (u32 l = 0; l < loops.n; l++)
+      order.push(l);
+    msort(order, [&](u32 x, u32 y) { return loops[x].n < loops[y].n; });
+    for (u32 l : order) {
+      region.clear();
+      for (u32 b : loops[l]) {
+        mark[b] = l;
+        region.push(b);
+      }
+      propagate(loops[l][0], l);
+    }
+    region.clear();
+    for (u32 b = 0; b < nb; b++)
+      if (place[b] >= 0) {
+        mark[b] = loops.n;
+        region.push(b);
+      }
+    propagate(0, loops.n);
+  }
+  static constexpr double CYCLIC = 1 - 1.0 / 4096;  // an endless loop's cyclic probability
+  static constexpr double TIE = 1e-6;               // relative cost differences of rounding
+  static constexpr double SIZE = 1.0 / 4096;        // an instruction's cost, per run of the function
+
+  // the minimum cut by Edmonds and Karp's shortest augmenting paths over
+  // block entries 2b, exits 2b + 1, a source (MMX code) and a sink (needs);
+  // arcs left with less than TIE of their capacity count as saturated, so
+  // rounding moves no cut away from the source
+  struct Arc {
+    u32 to;
+    double cap, full;
+  };
+  struct Place {
+    u32 b, k;
+    bool split;  // the edge from block b to block k
+  };
+  void cut(const Vec<u8>& head, const Vec<i32>& gen) {
+    frequencies();
+    // a loop's blocks and inner edges cost at least its entry edges
+    Vec<double> least;
+    least.resize(nb);
+    least.fill(0);
+    Vec<Vec<double>> eleast;
+    eleast.resize(nb);
+    for (u32 p = 0; p < nb; p++) {
+      eleast[p].resize(f.blocks[p].succs.n);
+      eleast[p].fill(0);
+    }
+    Vec<u32> mark;
+    mark.resize(nb);
+    mark.fill(~0u);
+    Vec<u8> in;
+    in.resize(nb);
+    in.fill(0);
+    for (u32 l = 0; l < loops.n; l++) {
+      const Vec<u32>& L = loops[l];
+      for (u32 b : L)
+        in[b] = 1;
+      double e = 0;
+      for (u32 p : preds[L[0]])
+        if (!in[p] && mark[p] != l) {
+          mark[p] = l;
+          for (u32 k = 0; k < f.blocks[p].succs.n; k++)
+            if (f.blocks[p].succs[k] == L[0])
+              e += efreq[p][k];
+        }
+      for (u32 b : L) {
+        least[b] = least[b] > e ? least[b] : e;
+        for (u32 k = 0; k < f.blocks[b].succs.n; k++)
+          if (in[f.blocks[b].succs[k]] && eleast[b][k] < e)
+            eleast[b][k] = e;
+      }
+      for (u32 b : L)
+        in[b] = 0;
+    }
+    Vec<u32> npred;
+    npred.resize(nb);
+    npred.fill(0);
+    mark.fill(~0u);
+    for (u32 s = 0; s < nb; s++)
+      for (u32 p : preds[s])
+        if (mark[p] != s) {
+          mark[p] = s;
+          npred[s]++;
+        }
+    u32 S = 2 * nb, Z = S + 1;
+    Vec<Arc> arcs;
+    Vec<Place> places;
+    Vec<Vec<u32>> adj;
+    adj.resize(Z + 1);
+    auto arc = [&](u32 a, u32 z, double c, Place p) {
+      adj[a].push(arcs.n);
+      arcs.push(Arc{z, c + SIZE, c + SIZE});
+      adj[z].push(arcs.n);
+      arcs.push(Arc{a, 0, c + SIZE});
+      places.push(p);
+    };
+    auto cost = [&](u32 b) { return freq[b] > least[b] ? freq[b] : least[b]; };
+    for (u32 b = 0; b < nb; b++) {
+      const MBlock& B = f.blocks[b];
+      if (head[b] == E_NEED)
+        arc(2 * b, Z, cost(b), Place{b, 0, false});
+      else if (head[b] == E_NONE)
+        arc(2 * b, 2 * b + 1, cost(b), Place{b, 0, false});
+      if (gen[b] >= 0)
+        arc(S, 2 * b + 1, cost(b), Place{b, (u32)gen[b] + 1, false});
+      auto first = [&](u32 k) {
+        for (u32 j = 0; j < k; j++)
+          if (B.succs[j] == B.succs[k])
+            return false;
+        return true;
+      };
+      u32 distinct = 0;
+      for (u32 k = 0; k < B.succs.n; k++)
+        distinct += first(k);
+      bool table = tail[b] < B.insts.n && (B.insts[tail[b]].op == JMPR || B.insts[tail[b]].op == JMPT);
+      for (u32 k = 0; k < B.succs.n; k++) {
+        u32 s = B.succs[k];
+        if (!first(k))
+          continue;
+        double w = 0, lw = 0;
+        for (u32 j = k; j < B.succs.n; j++)
+          if (B.succs[j] == s) {
+            w += efreq[b][j];
+            lw = lw > eleast[b][j] ? lw : eleast[b][j];
+          }
+        w = w > lw ? w : lw;
+        // at b's end, at s's start, else in a new block of emms and a jump
+        if (distinct == 1)
+          arc(2 * b + 1, 2 * s, w, Place{b, tail[b], false});
+        else if (npred[s] == 1)
+          arc(2 * b + 1, 2 * s, w, Place{s, 0, false});
+        else if (table)
+          arc(2 * b + 1, 2 * s, cost(s), Place{s, 0, false});
+        else
+          arc(2 * b + 1, 2 * s, 2 * w, Place{b, s, true});
+      }
+    }
+    Vec<i32> via;
+    via.resize(Z + 1);
+    Vec<u32> q;
+    for (;;) {
+      via.fill(-1);
+      q.clear();
+      q.push(S);
+      via[S] = (i32)arcs.n;
+      for (u32 h = 0; h < q.n && via[Z] < 0; h++)
+        for (u32 a : adj[q[h]]) {
+          u32 z = arcs[a].to;
+          if (via[z] < 0 && arcs[a].cap > 0) {
+            via[z] = (i32)a;
+            q.push(z);
+          }
+        }
+      if (via[Z] < 0)
+        break;
+      double d = arcs[(u32)via[Z]].cap;
+      for (u32 z = Z; z != S; z = arcs[(u32)via[z] ^ 1].to)
+        d = arcs[(u32)via[z]].cap < d ? arcs[(u32)via[z]].cap : d;
+      for (u32 z = Z; z != S; z = arcs[(u32)via[z] ^ 1].to) {
+        arcs[(u32)via[z]].cap -= d;
+        arcs[(u32)via[z] ^ 1].cap += d;
+      }
+    }
+    // the cut: arcs from what the source still reaches to what reaches the sink
+    via.fill(-1);
+    q.clear();
+    q.push(S);
+    via[S] = 0;
+    for (u32 h = 0; h < q.n; h++)
+      for (u32 a : adj[q[h]]) {
+        u32 z = arcs[a].to;
+        if (via[z] < 0 && arcs[a].cap > TIE * arcs[a].full) {
+          via[z] = 0;
+          q.push(z);
+        }
+      }
+    Vec<u8> sink;
+    sink.resize(Z + 1);
+    sink.fill(0);
+    sink[Z] = 1;
+    q.clear();
+    q.push(Z);
+    for (u32 h = 0; h < q.n; h++)
+      for (u32 a : adj[q[h]])
+        if ((a & 1) && !sink[arcs[a].to]) {
+          sink[arcs[a].to] = 1;
+          q.push(arcs[a].to);
+        }
+    Vec<std::pair<u32, u32>> splits;
+    for (u32 a = 0; a < arcs.n; a += 2) {
+      u32 from = arcs[a + 1].to, to = arcs[a].to;
+      if (via[from] < 0 || via[to] >= 0 || !sink[to])
+        continue;
+      const Place& p = places[a / 2];
+      if (p.split)
+        splits.push(std::make_pair(p.b, p.k));
+      else
+        at.push(std::make_pair(p.b, p.k));
+    }
+    for (auto& e : splits)
+      split(e.first, e.second);
+  }
+
+  MInst emmsAt(const MBlock& B, u32 k) {
+    MInst m = mP(T.ext & EXT_3DNOW ? FEMMS : EMMS);
+    if (B.insts.n) {
+      const MInst& x = B.insts[k < B.insts.n ? k : B.insts.n - 1];
+      m.line = x.line;
+      m.file = x.file;
+      m.site = x.site;
+    }
+    return m;
+  }
+  // the edge from p to s through a new block of emms and a jump
+  void split(u32 p, u32 s) {
+    u32 n = f.blocks.n;
+    MBlock N;
+    N.insts.push(emmsAt(f.blocks[p], tail[p]));
+    MInst j = N.insts[0];
+    j.op = P_J;
+    j.sym = s;
+    N.insts.push(j);
+    N.succs.push(s);
+    MBlock& P = f.blocks[p];
+    if (P.weight.n == P.succs.n) {
+      double w = 0;
+      for (u32 k = 0; k < P.succs.n; k++)
+        w += P.succs[k] == s ? P.weight[k] : 0;
+      N.weight.push(w);
+    }
+    for (u32& x : P.succs)
+      if (x == s)
+        x = n;
+    for (MInst& m : P.insts)
+      if (!(m.flags & MF_DBG) && (m.op == JCC || m.op == P_J) && m.sym == s)
+        m.sym = n;
+    f.blocks.push(std::move(N));
+  }
+  void apply() {
+    // by block, from its end, each point once
+    msort(at, [](const std::pair<u32, u32>& x, const std::pair<u32, u32>& y) { return x.first < y.first || (x.first == y.first && x.second > y.second); });
+    for (u32 i = 0; i < at.n; i++) {
+      if (i && at[i] == at[i - 1])
+        continue;
+      MBlock& B = f.blocks[at[i].first];
+      B.insts.insert(at[i].second, emmsAt(B, at[i].second));
+    }
+  }
+  // no path from MMX code reaches a need without emms
+  void verify() {
+    u32 n = f.blocks.n;
+    Vec<u8> din;
+    din.resize(n);
+    din.fill(0);
+    bool bad = false;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (u32 b = 0; b < n; b++) {
+        u8 s = din[b];
+        events(b, [&](u8 e, u32) {
+          bad |= e == E_NEED && s;
+          if (e != E_NONE)
+            s = e == E_MMX;
+        });
+        for (u32 x : f.blocks[b].succs)
+          if (s && !din[x]) {
+            din[x] = 1;
+            changed = true;
+          }
+      }
+    }
+    if (bad)
+      fatal("internal: MMX state reaches x87 code, a call or a return in '%s'", S(f.name));
+  }
+};
+
 }  // namespace
+
+void X86::placeEmms(MFunc& f) {
+  bool any = false;
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts)
+      any |= mmxInst(m);
+  if (!any)
+    return;
+  EmmsPlacer p(*this, f);
+  p.run();
+}
 
 void X86::stackify(MFunc& f) {
   bool any = false;

@@ -31,9 +31,11 @@ enum Reg : u32 {
   ZMM16 = 112,  // AVX-512 zmm16..zmm31, vectors with that unit
 };
 const u32 NFP = 7, X87_DEPTH = 8;  // virtual x87 registers, slots of the x87 stack
+const u32 NMM = 8;                 // MMX registers
 const u32 NOP_MAX = 9;             // bytes of the longest nop the SDM recommends
 const u32 NOP32_MAX = 7;           // i386: of the longest lea nop
 inline bool isX87(u32 r) { return r >= FP0 && r < FP0 + NFP; }
+inline bool isMM(u32 r) { return r >= MM0 && r < MM0 + NMM; }
 
 // vector operations: aux bits X_W (REX.W, EVEX.W), X_VEX (VEX.256, three
 // operands d, a, b without the two-address copy; VEX.128 with X_V128),
@@ -553,6 +555,8 @@ struct X86 : Target {
   const char* regName(u32 r, char* buf) override;
   u8 symKind(u16 op) override;
   u32 dwarfReg(u32 r) override;
+  // emms or femms between MMX code and x87 code, calls and returns (x87.cc)
+  void placeEmms(MFunc& f);
   // i386
   void init32();
   void operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber);
