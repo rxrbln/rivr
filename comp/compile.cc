@@ -7,6 +7,16 @@
 #include "codegen/cpu.h"
 #include "codegen/dwarf.h"
 
+static char* dupStr(const char* p, size_t n) {
+  char* s = (char*)malloc(n + 1);
+  if (!s)
+    fatal("out of memory");
+  if (n)
+    memcpy(s, p, n);
+  s[n] = 0;
+  return s;
+}
+
 char* readFile(const char* path, u32& len) {
   FILE* f = fopen(path, "rb");
   if (!f)
@@ -19,11 +29,7 @@ char* readFile(const char* path, u32& len) {
       buf.push(tmp[i]);
   fclose(f);
   len = buf.n;
-  char* s = (char*)malloc(buf.n + 1);
-  if (buf.n)
-    memcpy(s, buf.p, buf.n);
-  s[buf.n] = 0;
-  return s;
+  return dupStr(buf.p, buf.n);
 }
 
 // every source's tokens, parsed once all are read (the names of generics
@@ -290,9 +296,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   if (W < 64) {
     extern const char *prelude32, *prelude32Float;
     std::string p = std::string(prelude32) + (T.fpu ? prelude32Float : "");
-    char* text = (char*)malloc(p.size() + 1);
-    memcpy(text, p.c_str(), p.size() + 1);
-    parseSource(m, "<builtin>", text, (u32)p.size(), true);
+    parseSource(m, "<builtin>", dupStr(p.c_str(), p.size()), (u32)p.size(), true);
   }
   // and targets without multiplication or division those for words, 16-bit
   // targets those for 32-bit division; the target's own helpers replace the
@@ -307,9 +311,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   bool softDiv = !(features & FT_DIV) && !ownFn("__udiv" + sfx + "3");
   if (softMul || softWide || softDiv || W < 32) {
     std::string soft = preludeSoft(W, softMul, softWide, softDiv);
-    char* text = (char*)malloc(soft.size() + 1);
-    memcpy(text, soft.c_str(), soft.size() + 1);
-    parseSource(m, "<builtin>", text, (u32)soft.size(), true);
+    parseSource(m, "<builtin>", dupStr(soft.c_str(), soft.size()), (u32)soft.size(), true);
   }
   // and those without square root or fused multiply-add the float helpers
   if (own)
@@ -317,9 +319,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   bool softSqrt = !(features & FT_FSQRT) && !ownFn("__rv_sqrt");
   if (T.fpu && (softSqrt || !(features & FT_FMA) || !(features & FT_FROUND) || T.froundModes != 0x1f)) {
     std::string soft = preludeFloat(softSqrt, !(features & FT_FMA), !(features & FT_FROUND) || T.froundModes != 0x1f);
-    char* text = (char*)malloc(soft.size() + 1);
-    memcpy(text, soft.c_str(), soft.size() + 1);
-    parseSource(m, "<builtin>", text, (u32)soft.size(), true);
+    parseSource(m, "<builtin>", dupStr(soft.c_str(), soft.size()), (u32)soft.size(), true);
   }
   if (T.fpu && (!(features & (FT_F16 | FT_F16CVT)) || !T.halfFromDouble)) {
     extern const char* preludeHalf;

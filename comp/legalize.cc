@@ -339,13 +339,12 @@ struct Legalizer {
       if (a->ty == WT)
         return true;
     // unsigned conversion to a 32-bit word is a helper too
-    return i->op == Op::FToI && !i->sign && i->ty == IT_W && HT == IT_W && H == 32 && !cvt(i);
+    return i->op == Op::FToI && !i->sign && i->ty == IT_W && HT == IT_W && H == 32 && !cvt(i->args[0]->ty);
   }
   // a conversion between a float and an integer of two words (or an
   // unsigned word) the target keeps as an operation (FT_FCVT64)
-  bool cvt(Inst* i) {
-    Inst* x = i->op == Op::IToF ? i : i->args[0];
-    return (M.features & FT_FCVT64) && HT == IT_W && (x->ty == IT_F32 || x->ty == IT_F64);
+  bool cvt(u8 ft) {
+    return (M.features & FT_FCVT64) && HT == IT_W && (ft == IT_F32 || ft == IT_F64);
   }
 
   // returns the replacement for a narrower or float result, or null
@@ -528,28 +527,32 @@ struct Legalizer {
       return l;
     }
     case Op::IToF: {
-      bool f32 = i->ty == IT_F32;
-      if (cvt(i)) {
+      bool f16 = i->ty == IT_F16;
+      u8 dst = f16 ? (u8)IT_F32 : i->ty;
+      Inst* r;
+      if (cvt(dst)) {
         Pair x = P(a);
-        Inst* r = mk(Op::IToF, i->ty, x.lo, x.hi);
+        r = mk(Op::IToF, dst, x.lo, x.hi);
         r->sign = i->sign;
-        return r;
+      } else {
+        r = callHelper(std::string(i->sign ? "__float" : "__floatun") + sfx + (dst == IT_F32 ? "sf" : "df"), i, dst);
       }
-      return callHelper(std::string(i->sign ? "__float" : "__floatun") + sfx + (f32 ? "sf" : "df"), i, i->ty);
+      return f16 ? mk(Op::FConv, IT_F16, r) : r;
     }
     case Op::FToI: {
-      std::string fm = a->ty == IT_F32 ? "sf" : "df";
+      Inst* src = a->ty == IT_F16 ? mk(Op::FConv, IT_F32, a) : a;
+      std::string fm = src->ty == IT_F32 ? "sf" : "df";
       if (i->ty != WT)
-        return callHelper("__fixuns" + fm + "si", i, IT_W);
-      if (cvt(i)) {
-        Inst *lo = h(Op::FToI, a), *hi = h(Op::FToI, a);
+        return call(helper("__fixuns" + fm + "si"), &src, 1, IT_W, i, nullptr);
+      if (cvt(src->ty)) {
+        Inst *lo = h(Op::FToI, src), *hi = h(Op::FToI, src);
         lo->sign = hi->sign = i->sign;
         lo->imm = 1;
         hi->imm = 2;
         setPair(i, lo, hi);
         return nullptr;
       }
-      callHelper((i->sign ? "__fix" : "__fixuns") + fm + sfx, i, WT);
+      call(helper((i->sign ? "__fix" : "__fixuns") + fm + sfx), &src, 1, WT, i, nullptr);
       return nullptr;
     }
     default: fatal("internal: cannot legalize %u-bit '%s'", 2 * H, opName(i->op));
@@ -561,7 +564,7 @@ struct Legalizer {
     Vec<Inst*> phis;
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
-        if (i->op == Op::Phi && i->ty == WT) {
+        if (!i->dead && i->op == Op::Phi && i->ty == WT) {
           Inst *lo = M.A.make<Inst>(), *hi = M.A.make<Inst>();
           for (Inst* p : {lo, hi}) {
             p->op = Op::Phi;
@@ -578,7 +581,7 @@ struct Legalizer {
       cur = b;
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];
-        if (!wordsLoad(i))
+        if (i->dead || !wordsLoad(i))
           continue;
         out.clear();
         loc = i->loc;
@@ -593,6 +596,8 @@ struct Legalizer {
       cur = b;
       out.clear();
       for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
         if (i->op == Op::Load && wordsOf(i)) {
           dead.push(i);
           continue;

@@ -71,6 +71,8 @@ struct Vec {
   void reserve(u32 c) {
     if (c <= cap)
       return;
+    if (c > 0x80000000u)
+      fatal("out of memory");
     u32 nc = cap ? cap * 2 : 8;
     while (nc < c)
       nc *= 2;
@@ -211,6 +213,8 @@ void msort(Vec<T>& v, L less) {
   if (v.n < 2)
     return;
   T* tmp = (T*)malloc(sizeof(T) * v.n);
+  if (!tmp)
+    fatal("out of memory");
   msortRec(v.p, tmp, v.n, less);
   free(tmp);
 }

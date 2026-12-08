@@ -200,6 +200,9 @@ struct Promoter {
     for (u32 j = 0; j < rts.n; j++)
       if (sig.ret.pieces[j].ty != rts[j])
         return false;
+    for (u32 k = 0; k < ps.n; k++)
+      if (sig.params[k].pieces.n != 1 || sig.params[k].pieces[0].ty != ps[k].ty)
+        return false;
     // the function: each value into a local slot its accesses use, every
     // return also giving the slots' values
     Block* entry = g->blocks[0];

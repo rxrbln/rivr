@@ -222,6 +222,28 @@ struct Expander {
     Inst* u = onlyUser(ld);
     return u && u == next && u->op == Op::Bswap && u->imm == ld->size * 8u;
   }
+  bool canSinkLoad(Inst* ld, Inst* use) {
+    if (ld->bb != use->bb || ld->vol)
+      return false;
+    bool after = false;
+    for (Inst* x : ld->bb->insts) {
+      if (x == ld) {
+        after = true;
+        continue;
+      }
+      if (x == use)
+        return after;
+      if (!after || x->dead || x->op == Op::DbgValue)
+        continue;
+      if (x->op == Op::Store) {
+        if (mayAlias(M, x->args[0], x->size, ld->args[0], ld->size, [](Inst*) { return false; }, x->tc, ld->tc))
+          return false;
+      } else if (x->op == Op::VStore || isCall(x->op) || x->op == Op::Syscall || x->op == Op::Bsp || x->vol) {
+        return false;
+      }
+    }
+    return false;
+  }
   // a byte swap whose stores all write its operand's bytes reversed
   bool swappedStores(Inst* s) {
     bool any = false;
@@ -440,7 +462,7 @@ struct Expander {
   // the leading zeros s of a word x (W - 1 for 0) by a binary search, and x << s
   Inst* clzSearch(Inst* x, Inst*& norm) {
     Inst* s = k(0);
-    for (i32 l = W == 64 ? 5 : 4; l >= 0; l--) {
+    for (i32 l = (i32)log2u(W) - 1; l >= 0; l--) {
       Inst* sh = w(Op::Shl, w(Op::Eq, w(Op::ShrL, x, k(W - (1u << l))), k(0)), k(l));
       x = w(Op::Shl, x, sh);
       s = w(Op::Add, s, sh);
@@ -648,7 +670,7 @@ struct Expander {
         return nullptr;
       return rotate(i);
     case Op::Bswap:
-      if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && onlyUser(a) == i)
+      if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && onlyUser(a) == i && canSinkLoad(a, i))
         return loadBytes(a->args[0], a->size, true);
       if (!has(FT_MISALIGNED) && swappedStores(i))
         return nullptr;

@@ -222,6 +222,8 @@ struct Inliner {
     f->blocks = std::move(blocks);
     for (u32 k = 0; k < f->blocks.n; k++)
       f->blocks[k]->id = k;
+    if (!rets.n)
+      irCleanup(f);
   }
 
   // iterative Tarjan SCC over a graph of n nodes with out-degree deg(v) and
@@ -365,8 +367,10 @@ struct Inliner {
             if (!i->dead && i->op == Op::Call && comp[(u32)i->imm] != comp[fi] &&
                 !(b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER))
               calls.push(i);
-        bool cyclicValid = false;
+        bool cyclicValid = false, inlined = false;
         for (Inst* call : calls) {
+          if (call->dead)
+            continue;
           IRFunc* g = M.funcs[(u32)call->imm];
           if (own[g->index])
             continue;
@@ -391,7 +395,10 @@ struct Inliner {
           inlineCall(f, call, g);
           costs[fi] += gc;
           cyclicValid = false;
+          inlined = true;
         }
+        if (inlined)
+          irCleanup(f);
       }
   }
 };

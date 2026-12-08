@@ -26,8 +26,9 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
     s.known = true;
     return true;
   }
-  // float identities do not hold for NaN and signed zeros
-  if (isFloatTy(a->ty) || isWideTy(a->ty))
+  // float identities do not hold for NaN and signed zeros; wide and vector
+  // ops do not fold to word constants
+  if (a->ty != IT_W)
     return false;
   Inst* v = nullptr;
   switch (op) {

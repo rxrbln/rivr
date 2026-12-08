@@ -143,6 +143,7 @@ static bool fold64(Op op, i64 a, i64 b, i64& r) {
   case Op::Add: r = (i64)(ua + ub); return true;
   case Op::Sub: r = (i64)(ua - ub); return true;
   case Op::Mul: r = (i64)(ua * ub); return true;
+  case Op::MulHU: r = (i64)mulHi64(ua, ub); return true;
   case Op::DivS:
     if (!b)
       return false;

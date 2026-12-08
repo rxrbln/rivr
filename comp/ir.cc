@@ -167,6 +167,7 @@ bool isPure(Op o) {
   case Op::Prefetch:
   case Op::BuildError:
   case Op::SlotEnd:
+  case Op::Bsp:
     return false;
   default: return true;
   }
@@ -272,24 +273,41 @@ void escapeAnalysis(IRModule& m, bool program) {
           m.escapes[(u32)i->imm] = 1;
 }
 
-Inst* addrObject(Inst* a) {
-  for (u32 d = 0; d < 16; d++) {
+static Inst* addrObjectRec(Inst* a, u32 d, u32& budget) {
+  for (; d < 16 && budget; d++) {
+    budget--;
     if (a->op == Op::Slot || a->op == Op::Global)
       return a;
-    // pointer minus integer, within the object as for addressEscapes
+    // pointer minus integer (not pointer minus pointer)
     if (a->op == Op::Sub) {
+      if (hasAddress(a->args[1]))
+        return nullptr;
       a = a->args[0];
       continue;
     }
-    if (a->op != Op::Add)
+    if (a->op != Op::Add || a->args[0] == a->args[1])
       return nullptr;
-    // pointer plus integer: the pointer is the operand with an object
-    Inst* x = addrObject(a->args[1]);
-    if (x)
-      return x;
-    a = a->args[0];
+    if (a->args[1]->op == Op::Const) {
+      a = a->args[0];
+      continue;
+    }
+    if (a->args[0]->op == Op::Const) {
+      a = a->args[1];
+      continue;
+    }
+    // pointer plus integer: at most one operand carries an address
+    Inst* l = addrObjectRec(a->args[0], d + 1, budget);
+    Inst* r = addrObjectRec(a->args[1], d + 1, budget);
+    if (l && r)
+      return nullptr;
+    return l ? l : r;
   }
   return nullptr;
+}
+
+Inst* addrObject(Inst* a) {
+  u32 budget = 64;
+  return addrObjectRec(a, 0, budget);
 }
 
 Inst* addrBase(Inst* a, i64& off) {
@@ -326,6 +344,8 @@ void removeUser(Inst* v, Inst* user) {
 }
 
 void replaceAllUses(Inst* old, Inst* nw) {
+  if (old == nw)
+    return;
   irEpoch++;
   for (Inst* u : old->users)
     for (Inst*& a : u->args)
