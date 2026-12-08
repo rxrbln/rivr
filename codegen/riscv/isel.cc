@@ -689,7 +689,7 @@ struct Sel : ISel {
     return true;
   }
   static bool fusedEq(Inst* e) {
-    if (e->op != ::Op::Eq || !isVecTy(e->ty) || isVecFloat(e->ty))
+    if ((e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     for (Inst* u : e->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
@@ -697,13 +697,28 @@ struct Sel : ISel {
     return true;
   }
   // v0 = the lanes that stop mask x: for a fused compare (or its not) the
-  // compare again (ne, or eq for the not), else the zero lanes of x
+  // compare again (eq: ne/eq; lts: le/lt), else the zero lanes of x
   // (nonzero ones of a not's operand)
   void stopMask(Inst* x) {
     bool nx = x->op == ::Op::Not;
     Inst* e = nx ? x->args[0] : x;
     if (fusedEq(e)) {
       Inst *a = e->args[0], *b = e->args[1];
+      if (e->op == ::Op::LtS) {
+        if (nx) {
+          if (splat(b))
+            put(mR(VMSLT_VX, V0, reg(a), reg(b->args[0])));
+          else if (splat(a))
+            put(mR(VMSGT_VX, V0, reg(b), reg(a->args[0])));
+          else
+            put(mR(VMSLT_VV, V0, reg(a), reg(b)));
+        } else if (splat(a)) {
+          put(mR(VMSLE_VX, V0, reg(b), reg(a->args[0])));
+        } else {
+          put(mR(VMSLE_VV, V0, reg(b), reg(a)));
+        }
+        return;
+      }
       if (splat(a))
         std::swap(a, b);
       u32 ra = reg(a), rb = reg(splat(b) ? b->args[0] : b);
@@ -903,8 +918,14 @@ struct Sel : ISel {
     }
     // the mask into v0, then all ones lanes where it is set
     case ::Op::LtS: {
-      u32 ra = reg(a), rb = reg(b);
-      put(mR(VMSLT_VV, V0, ra, rb));
+      if (fusedEq(i))
+        break;  // compared again by VAll and VFirst
+      if (splat(b))
+        put(mR(VMSLT_VX, V0, reg(a), reg(b->args[0])));
+      else if (splat(a))
+        put(mR(VMSGT_VX, V0, reg(b), reg(a->args[0])));
+      else
+        put(mR(VMSLT_VV, V0, reg(a), reg(b)));
       MInst z = mP(VMV_V_I);
       z.nd = 1;
       z.r[0] = v(i);

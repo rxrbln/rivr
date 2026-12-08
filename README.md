@@ -1405,12 +1405,24 @@ Working end to end on all targets:
   `LeS`/`LeU` with a constant folds to `LtS`/`LtU` (one compare, no
   `Not`), unsigned compares at the sign-bit boundary (`x <u 128`) become
   signed compares against `-1`/`0`, and `EarlyExit` accepts ordered
-  compares (`LtS`, `LeS`, `LtU`, `LeU`) with AVX-512 and SVE `VAll`/`VFirst`
-  fusion and AArch64 `tbz`/`tbnz` sign-bit branches (`tests/opt/maskedcmp.rv`).
+  compares (`LtS`, `LeS`, `LtU`, `LeU`) with AVX-512, SVE and RVV
+  (`vmslt.vx`, `vmsle.vv`/`vx`, `vmsgt.vx`) `VAll`/`VFirst` fusion and
+  AArch64 `tbz`/`tbnz` sign-bit branches (`tests/opt/maskedcmp.rv`).
   On the Ryzen 9 9950X3D (`kernels.sh utf8`): `utf8_count` 4506 MB/s scalar
   (gcc `-O2` scalar 3728), 120.8 GB/s SSE2, 153.1 GB/s AVX2, 208.0 GB/s
   AVX-512 (gcc `-O3 -march=native` 20.6 GB/s); `utf8_ascii` and `valid-a`
   179.0 and 180.6 GB/s AVX-512 (gcc `-O3 -march=native` 157.1 and 168.8).
+  On the SpacemiT K3 (X100, `PIN=1`, `--cpu rva23`, against gcc 16.1 whose
+  default is `rv64imafdbv_zba_zbb_zbs` without C, and `-O3` native ISA):
+  `utf8_count` 1030 to 2198 MB/s scalar (gcc `-O2` scalar 1034) and 3668 to
+  8585 MB/s RVV (gcc `-O3` native 733), `utf8_ascii` 3044 to 6249 MB/s RVV
+  (gcc `-O3` 2198), `valid-a` 3044 to 6251 MB/s RVV, `valid-m` 211 to 225
+  MB/s RVV (235 scalar); SHA-256 116.6 MB/s (1.53x gcc `-O2`), Dhrystone
+  28058 DMIPS (2.30x), Adler-32 bytes/sums 1823/1398 MB/s (zlib 1849, gcc
+  `-O3` 1374/876), LINPACK 100-u/500-u 1975/2505 MFLOPS (gcc `-O3`
+  1962/2343), SciMark composite 1142 MFLOPS (gcc `-O2` 1040, `-O3` 702),
+  CoreMark 13089 iter/s (gcc `-O2` 14211, `-O3` 10522), Richards 98.2 ms
+  (g++ `-O2` 95.4, `-O3` 88.5).
 - Dominating conditions (`-O1`, in the fixpoint): a branch or select
   whose condition the same facts decide at its block's entry (the
   branches into its dominators entered over a single conditional edge)

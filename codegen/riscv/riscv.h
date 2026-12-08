@@ -224,6 +224,10 @@ enum Op : u16 {
   VFNCVT_F_F,  // Zvfhmin: d, s under the narrower SEW
   VNSRL_WI,
   VMSLT_VV,  // v0 = lanes vs2 < vs1 (signed)
+  VMSLT_VX,
+  VMSLE_VV,
+  VMSLE_VX,
+  VMSGT_VX,
   // reductions: vd[0] = vs1[0] op the active lanes of vs2; element 0 to and
   // from a general register
   VREDSUM_VS,
