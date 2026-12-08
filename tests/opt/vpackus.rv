@@ -1,0 +1,79 @@
+// exit: 0
+// narrowing vector stores whose values fit unsigned [0, 255] or [0, 65535]
+// pack directly with packuswb / packusdw on x86; out-of-range values keep
+// exact truncating shifts
+// ir-target: x86-64
+// ir: vstore.u
+// modes: ext
+pub fn avg_u8(*u8 out, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = ((a[i] as u32 + b[i] as u32 + 1) >> 1) as u8;
+}
+
+pub fn avg_u16(*u16 out, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = ((a[i] as u32 + b[i] as u32 + 1) >> 1) as u16;
+}
+
+pub fn wide32_u8(*u8 out, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = (a[i] & 0xff) as u8;
+}
+
+// values exceeding 255 or negative must wrap modulo 256, never saturate
+pub fn wrap_u8(*u8 out, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = (a[i] as i32 - b[i] as i32) as u8;
+}
+
+pub fn wrap_u16(*u16 out, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = (a[i] as i32 + b[i] as i32) as u16;
+}
+
+pub fn cond_wrap_u8(*u8 out, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        if (a[i] > 128)
+            out[i] = (a[i] as i32 + b[i] as i32) as u8;
+        else
+            out[i] = a[i];
+    }
+}
+
+fn isize main() {
+    const isize N = 71;
+    [N]u8 a8, b8, o8, w8, c8;
+    [N]u16 a16, b16, o16, w16;
+    [N]u32 a32;
+    [N]u8 o32;
+    for (isize i = 0; i < N; i += 1) {
+        a8[i] = ((i * 37 + 19) & 0xff) as u8;
+        b8[i] = ((i * 73 + 200) & 0xff) as u8;
+        a16[i] = ((i * 4099 + 123) & 0xffff) as u16;
+        b16[i] = ((i * 7919 + 50000) & 0xffff) as u16;
+        a32[i] = (i as u32) * 0x10203 + 7;
+    }
+    avg_u8(&o8[0], &a8[0], &b8[0], N);
+    avg_u16(&o16[0], &a16[0], &b16[0], N);
+    wide32_u8(&o32[0], &a32[0], N);
+    wrap_u8(&w8[0], &a8[0], &b8[0], N);
+    wrap_u16(&w16[0], &a16[0], &b16[0], N);
+    cond_wrap_u8(&c8[0], &a8[0], &b8[0], N);
+    isize bad = 0;
+    for (isize i = 0; i < N; i += 1) {
+        if (o8[i] != ((a8[i] as u32 + b8[i] as u32 + 1) >> 1) as u8)
+            bad += 1;
+        if (o16[i] != ((a16[i] as u32 + b16[i] as u32 + 1) >> 1) as u16)
+            bad += 1;
+        if (o32[i] != (a32[i] & 0xff) as u8)
+            bad += 1;
+        if (w8[i] != (a8[i] as i32 - b8[i] as i32) as u8)
+            bad += 1;
+        if (w16[i] != (a16[i] as i32 + b16[i] as i32) as u16)
+            bad += 1;
+        u8 exp = if (a8[i] > 128) (a8[i] as i32 + b8[i] as i32) as u8 else a8[i];
+        if (c8[i] != exp)
+            bad += 1;
+    }
+    bad
+}

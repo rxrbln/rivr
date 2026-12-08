@@ -627,6 +627,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
             fprintf(out, i->aux == 4 ? ".blocks%lld" : ".seg%lld", (long long)i->imm);
           break;
         case Op::VStore:
+          if (i->sign)
+            fprintf(out, ".u");
           if (i->imm)
             fprintf(out, i->aux == 4 ? ".blocks%lld.%u" : ".seg%lld", (long long)i->imm, i->size);
           break;

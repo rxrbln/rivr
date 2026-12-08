@@ -1878,17 +1878,26 @@ struct Sel : ISel {
       L = 2;
     }
     if (L > s) {
-      u32 sh = (8u << L) - (8u << s);
-      u16 sl = L == 1 ? PSLLW : PSLLD, sr = L == 1 ? PSRAW : PSRAD;
-      lo = xshift(sr, xshift(sl, lo, sh), sh);
-      if (hi)
-        hi = xshift(sr, xshift(sl, hi, sh), sh);
-      if (L == 2) {
-        lo = xop(PACKSSDW, lo, hi ? hi : lo);
-        hi = 0;
+      if (i->sign && (s == 0 || sse41())) {
+        if (L == 2) {
+          lo = xop(s == 1 ? PACKUSDW : PACKSSDW, lo, hi ? hi : lo);
+          hi = 0;
+        }
+        if (s == 0)
+          lo = xop(PACKUSWB, lo, hi ? hi : lo);
+      } else {
+        u32 sh = (8u << L) - (8u << s);
+        u16 sl = L == 1 ? PSLLW : PSLLD, sr = L == 1 ? PSRAW : PSRAD;
+        lo = xshift(sr, xshift(sl, lo, sh), sh);
+        if (hi)
+          hi = xshift(sr, xshift(sl, hi, sh), sh);
+        if (L == 2) {
+          lo = xop(PACKSSDW, lo, hi ? hi : lo);
+          hi = 0;
+        }
+        if (s == 0)
+          lo = xop(PACKSSWB, lo, hi ? hi : lo);
       }
-      if (s == 0)
-        lo = xop(PACKSSWB, lo, hi ? hi : lo);
     }
     u32 bytes = ((avx() ? 32u : 16u) >> L0) << s;
     if (bytes == 16) {

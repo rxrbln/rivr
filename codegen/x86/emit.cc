@@ -173,6 +173,8 @@ static const char* names[] = {
     "vpmovt",
     "packssdw",
     "packsswb",
+    "packusdw",
+    "packuswb",
     "pcmpgtd",
     "shufps",
     "vextracti128",
@@ -722,6 +724,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PCMPEQQ:
   case PACKSSDW:
   case PACKSSWB:
+  case PACKUSDW:
+  case PACKUSWB:
   case PCMPGTD:
   case SHUFPS:
   case VEXTRACTI128:
@@ -2271,15 +2275,18 @@ struct X64Emitter : Emitter {
     }
     case PACKSSDW:
     case PACKSSWB:
+    case PACKUSWB:
     case PCMPGTD:
     case PCMPGTB:
     case PCMPGTW:
       vx(m, 0x66, 1, m.op == PACKSSDW ? 0x6B : m.op == PACKSSWB ? 0x63
+                                           : m.op == PACKUSWB   ? 0x67
                                            : m.op == PCMPGTD    ? 0x66
                                            : m.op == PCMPGTB    ? 0x64
                                                                 : 0x65,
          r0, r1, r2, false);
       break;
+    case PACKUSDW: vx(m, 0x66, 2, 0x2B, r0, r1, r2, false); break;
     case PCMPGTQ: vx(m, 0x66, 2, 0x37, r0, r1, r2, false); break;
     case PMULUDQ: vx(m, 0x66, 1, 0xF4, r0, r1, r2, false); break;
     case PABSB:

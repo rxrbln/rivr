@@ -108,7 +108,8 @@ enum class Op : u8 {
   // operations up to the next VLen (RVV vl, SVE predicate), on units with
   // partial vectors; VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
   // (all of them on fixed width units), elements of size bytes (narrower
-  // than the lanes: extended by sign, truncated; VC_WIDEN; f16 elements of
+  // than the lanes: extended by sign, truncated; VC_WIDEN; VStore sign:
+  // lane values fit unsigned [0, 2^(8*size) - 1]; f16 elements of
   // f32 lanes converted, VC_HALF); a VLoad with
   // aux 1 is first-faulting (units with ff): only its first lane faults, aux
   // 2 (VLoad, VStore) an address aligned to the vector size (narrower

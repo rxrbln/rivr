@@ -2803,6 +2803,17 @@ struct Vectorizer {
           Inst* st = make(b, Op::VStore, IT_VOID, addr(b, mem[j], idx, off), v, vl);
           st->size = (u8)mem[j].sz;
           st->aux = aligned(mem[j]);
+          if (mem[j].sz < S && !isVecFloat(lane)) {
+            bool ufit = true;
+            if (slast[j] != ~0u) {
+              for (u32 k = 0; k < mem.n && ufit; k++)
+                if (slast[k] == slast[j])
+                  ufit = fits(range(mem[k].op->args[1]), 8 * mem[j].sz, false);
+            } else {
+              ufit = fits(range(x->args[1]), 8 * mem[j].sz, false);
+            }
+            st->sign = ufit;
+          }
         } else if (x->op == Op::Br || (x->op == Op::CondBr && x->tgt[0] == x->tgt[1])) {
           for (u32 k = 0; k < R[r]->succs.n; k++)
             emask[eoff[r] + k] = bm;
