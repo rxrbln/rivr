@@ -7128,6 +7128,24 @@ SciMark FFT 22, SOR 37, MC 14, sparse 40, LU 97, composite 42 MFLOPS
 (0.53x, gcc 44, 151, 23, 89, 86, 79): LU 50 to 97, ahead of gcc's 86, by
 the x87 contraction.
 
+A Cyrix MII (6x86MX core, 225 MHz: 3x 75 MHz, 115 MB RAM; CPUID cmov
+and mmx, fcomi and fcmov checked on the chip) in the same machine, master
+7f7f509: rivr `--cpu i686+mmx` (no Cyrix model: unscheduled, the Pentium
+Pro's costs) against gcc `-march=pentium2` (the same instruction set),
+best of 2:
+
+| MII | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|-----|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 2148.8 | 1873.7 | 0.87x | 1832.7 |
+| SHA-256, 4 MiB (MB/s) | 3.9 | 4.5 | 0.88x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 2336890 | 506086 | 4.62x | |
+| CoreMark workloads (iter/s) | 485 | 576 | 0.84x | 526 |
+| UTF-8 ascii, count, lead, latin1, valid ASCII, valid mixed (MB/s) | 35, 33, 45, 25, 36, 12 | 42, 27, 22, 21, 35, 14 | | 42, 27, 44, 21, 35, 16 |
+| SciMark FFT, SOR, MC, sparse, LU, composite (MFLOPS) | 6, 8, 4, 10, 23, 10 | 11, 28, 7, 24, 23, 19 | 0.53x | 11, 33, 7, 24, 23, 20 |
+
+At 3.5x 67 MHz (234 MHz) the chip ran unstably: SciMark crashed there
+and Richards took 2720.5 ms; those runs are discarded.
+
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
 tables (pairing, AGI, FPU overlap, FXCH pairing, FST's early operand),
