@@ -1827,8 +1827,9 @@ bool Opt::reduceIVs() {
             if (isC(base) || (L.in[base->bb->id] && !symbolic(base)) || !ivTerm(a->args[k], iv, x, m, d, plain, L, sym))
               continue;
             Group* g = nullptr;
+            i64 dd;
             for (Group& e : gs)
-              if (e.b == base && e.m == m && M.addr.dispFits(d - e.ks[0]) && sameSym(e.sym, sym))
+              if (e.b == base && e.m == m && !__builtin_sub_overflow(d, e.ks[0], &dd) && M.addr.dispFits(dd) && sameSym(e.sym, sym))
                 g = &e;
             if (!g) {
               g = &gs.add();
@@ -2008,7 +2009,8 @@ bool Opt::reduceIVs() {
           }
           Inst* st = b;
           for (Sym& t : g.sym)
-            st = t.f < 0 ? op2(Op::Sub, st, scaleK(t.v, -t.f, P, j, loc), P, j, loc) : op2(Op::Add, st, scaleK(t.v, t.f, P, j, loc), P, j, loc);
+            st = t.f < 0 && t.f != INT64_MIN ? op2(Op::Sub, st, scaleK(t.v, -t.f, P, j, loc), P, j, loc)
+                                             : op2(Op::Add, st, scaleK(t.v, t.f, P, j, loc), P, j, loc);
           bool rwg = bestRw && !rwQ && g.s < 64 && !g.back;
           Inst* base = rwg ? addK(st, g.d0, P, j, loc) : nullptr;
           st = addK(op2(Op::Add, st, scaleK(i0, g.m, P, j, loc), P, j, loc), g.d0, P, j, loc);
@@ -2036,7 +2038,7 @@ bool Opt::reduceIVs() {
           for (u32 u = 0; u < g.uses.n; u++) {
             Inst* a = g.uses[u];
             u32 ja = indexOf(a->bb, a);
-            replace(a, addK(from, g.ks[u] - g.d0 - (after ? cm : 0), a->bb, ja, a->loc));
+            replace(a, addK(from, (i64)((u64)g.ks[u] - (u64)g.d0 - (after ? (u64)cm : 0)), a->bb, ja, a->loc));
           }
           did = true;
           continue;
@@ -2107,7 +2109,7 @@ bool Opt::reduceIVs() {
                 putAt(E, j++, sh);
                 d = op2(Op::ShrA, d, sh, E, j, loc);
               }
-              setArg(u, k, addK(d, (e ? c : 0) - (nx ? c : 0), E, j, loc));
+              setArg(u, k, addK(d, (i64)((e ? (u64)c : 0) - (nx ? (u64)c : 0)), E, j, loc));
             }
         }
       }
@@ -2168,11 +2170,12 @@ bool Opt::lftr() {
         Inst* s = p == iv ? nullptr : ivStep(L, p);
         if (!s || !dominates(s->bb, T))
           continue;
-        u64 a = (u64)(s->args[1]->imm < 0 ? -s->args[1]->imm : s->args[1]->imm);
+        i64 st = s->args[1]->imm;
+        u64 a = st < 0 ? 0 - (u64)st : (u64)st;
         u32 e = 0;
         while (e < 63 && (1ull << e) < a)
           e++;
-        if (!a || (1ull << e) != a || e >= k || (e && !everyIteration(L, p) && !everyIteration(L, s)))
+        if (!a || e >= 63 || (1ull << e) != a || e >= k || (e && !everyIteration(L, p) && !everyIteration(L, s)))
           continue;
         q = p;
         y = s;
@@ -2183,7 +2186,7 @@ bool Opt::lftr() {
       Loc loc = cmp->loc;
       Block* P = L.P;
       u32 j = P->insts.n - 1;
-      Inst* span = scaleK(op2(Op::Sub, n, i0, P, j, loc), 1ll << k, P, j, loc);
+      Inst* span = scaleK(op2(Op::Sub, n, i0, P, j, loc), (i64)(1ull << k), P, j, loc);
       bool up = (y->args[1]->imm > 0) == !down;
       Inst* end = op2(up ? Op::Add : Op::Sub, q->args[L.pk], span, P, j, loc);
       Inst* t = T->term();
@@ -2824,7 +2827,9 @@ bool Opt::ivAffine(const Loop& L, Inst* e, Inst* iv, i64 s, Inst*& B, i64& m, i6
   if (e->ty != IT_W)
     return false;
   if (isC(e)) {
-    k += s * e->imm;
+    i64 p;
+    if (__builtin_mul_overflow(s, e->imm, &p) || __builtin_add_overflow(k, p, &k))
+      return false;
     return true;
   }
   if (invariant(L, e)) {
@@ -2837,7 +2842,7 @@ bool Opt::ivAffine(const Loop& L, Inst* e, Inst* iv, i64 s, Inst*& B, i64& m, i6
   switch (e->op) {
   case Op::Add: return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, s, B, m, k, depth + 1);
   case Op::Sub: return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, -s, B, m, k, depth + 1);
-  case Op::Shl: return isC(b) && (u64)b->imm < 16 && ivAffine(L, a, iv, s << b->imm, B, m, k, depth + 1);
+  case Op::Shl: return isC(b) && (u64)b->imm < 16 && ivAffine(L, a, iv, (i64)((u64)s << b->imm), B, m, k, depth + 1);
   case Op::Mul:
     if (isC(a))
       std::swap(a, b);
@@ -2912,8 +2917,8 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
     }
     for (u32 a = 0; a < refs.n; a++) {
       Ref r = refs[a];
-      i64 mc = r.m * c;
-      if (!r.i || mc == 0 || (mc < 0 ? -mc : mc) < r.i->size)
+      i64 mc;
+      if (!r.i || __builtin_mul_overflow(r.m, c, &mc) || mc == 0 || mc == INT64_MIN || (mc < 0 ? -mc : mc) < r.i->size)
         continue;
       // a chain: the accesses of the same bytes in some iteration
       ch.clear();
@@ -2922,7 +2927,8 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
       bool ok = true;
       for (u32 q = a; q < refs.n; q++) {
         Ref& o = refs[q];
-        if (!o.i || !sameBase(o.B, r.B) || o.m != r.m || (o.k - r.k) % mc)
+        i64 dk;
+        if (!o.i || !sameBase(o.B, r.B) || o.m != r.m || __builtin_sub_overflow(o.k, r.k, &dk) || (dk == INT64_MIN && mc == -1) || dk % mc)
           continue;
         ok &= o.i->size == r.i->size && accessTy(o.i) == ty;
         if (o.i->op == Op::Load) {
@@ -2942,9 +2948,9 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
         if (in)
           continue;
         Inst* B = nullptr;
-        i64 m = 0, k = 0;
-        if (ivAffine(L, s->args[0], iv, 1, B, m, k) && sameBase(B, r.B) && m == r.m) {
-          i64 am = mc < 0 ? -mc : mc, rd = ((k - r.k) % am + am) % am;
+        i64 m = 0, k = 0, dk;
+        if (ivAffine(L, s->args[0], iv, 1, B, m, k) && sameBase(B, r.B) && m == r.m && !__builtin_sub_overflow(k, r.k, &dk)) {
+          i64 am = mc < 0 ? -mc : mc, rd = (dk % am + am) % am;
           ok &= rd >= r.i->size && am - rd >= s->size;
           continue;
         }
@@ -2961,8 +2967,11 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
         i64 bd = 0;
         for (u32 q = 0; q < ch.n; q++) {
           Ref& o = ch[q];
-          i64 d = (o.k - l.k) / mc;
-          if (o.i == l.i || d < 0 || (d == 0 && !o.before(l)))
+          i64 dk;
+          if (o.i == l.i || __builtin_sub_overflow(o.k, l.k, &dk) || (dk == INT64_MIN && mc == -1))
+            continue;
+          i64 d = dk / mc;
+          if (d < 0 || (d == 0 && !o.before(l)))
             continue;
           if (g == ~0u || d < bd || (d == bd && ch[g].before(o))) {
             g = q;

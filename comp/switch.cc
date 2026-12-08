@@ -55,7 +55,7 @@ struct Lower {
     c->imm = canonW(x, M.wordBits);
     return c;
   }
-  Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, -lo)) : v; }
+  Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, (i64)(0 - (u64)lo))) : v; }
   Block* block() {
     Block* b = M.A.make<Block>();
     b->sealed = b->reachable = true;

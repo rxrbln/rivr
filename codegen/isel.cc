@@ -59,9 +59,11 @@ bool ISel::onlyAddresses(Inst* x) {
 }
 
 Inst* ISel::peel(Inst* a, i64& d, bool top) {
-  while (a->op == Op::Add && isC(a->args[1]) && (top || onlyAddresses(a)) && !condUser(a) && dispOk(d + a->args[1]->imm)) {
+  i64 nd;
+  while (a->op == Op::Add && isC(a->args[1]) && (top || onlyAddresses(a)) && !condUser(a) &&
+         !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd)) {
     top = false;
-    d += a->args[1]->imm;
+    d = nd;
     a = a->args[0];
   }
   return a;
@@ -96,7 +98,8 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
   if (!shifts || a->op != Op::Add || condUser(a))
     return r;
   // a sum with a constant left whole (needed elsewhere) is the base
-  if (isC(a->args[1]) && dispOk(r.disp + a->args[1]->imm))
+  i64 nd;
+  if (isC(a->args[1]) && !__builtin_add_overflow(r.disp, a->args[1]->imm, &nd) && dispOk(nd))
     return r;
   for (u32 k = 0; k < 2; k++) {
     // a shifted operand is the index, a slot only a base
@@ -119,8 +122,9 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     i64 d = r.disp;
     // (j + c) << s is j << s plus c << s, unless j + c is computed anyway
     // (an induction variable's next value): then j would stay live too
-    if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && indexDisp() && dispOk(d + (i64)((u64)x->args[1]->imm << s))) {
-      d += (i64)((u64)x->args[1]->imm << s);
+    if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && indexDisp() &&
+        !__builtin_add_overflow(d, (i64)((u64)x->args[1]->imm << s), &nd) && dispOk(nd)) {
+      d = nd;
       x = x->args[0];
     }
     if (absorbed(x))
@@ -163,7 +167,7 @@ bool ISel::bitField(Inst* i, u32 bits, Inst*& x, u32& lsb, u32& width, bool& sgn
   };
   u32 w = 0, l = 0;
   sgn = i->op == Op::SExt;
-  if (i->op == Op::And && isC(i->args[1]) && i->args[1]->imm > 0 && !(i->args[1]->imm & (i->args[1]->imm + 1)))
+  if (i->op == Op::And && isC(i->args[1]) && i->args[1]->imm > 0 && !((u64)i->args[1]->imm & ((u64)i->args[1]->imm + 1)))
     w = 64 - __builtin_clzll((u64)i->args[1]->imm);
   else if (i->op == Op::ZExt || i->op == Op::SExt)
     w = (u32)i->imm;
@@ -612,11 +616,13 @@ void ISel::updateRegs(MInst& m, const Update& r, bool store) {
 }
 
 Inst* ISel::peelData(Inst* a, i64& d, bool top) {
-  i64 e = d;
+  i64 e = d, ne;
   Inst* x = a;
   while (x->op == Op::Add && isC(x->args[1]) && (top || onlyAddresses(x))) {
+    if (__builtin_add_overflow(e, x->args[1]->imm, &ne))
+      return a;
     top = false;
-    e += x->args[1]->imm;
+    e = ne;
     x = x->args[0];
   }
   if (x->op != Op::Global || (i64)(i32)e != e)

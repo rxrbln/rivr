@@ -1025,7 +1025,7 @@ void formCarries(IRModule& m, IRFunc* f) {
       for (Inst* w : x->users) {
         Inst* k = w->op == Op::Add && w->args[0] == x ? w->args[1] : nullptr;
         if (!s && !w->dead && k && w->bb == bb && k->op == Op::Const && y->op == Op::Const && canonW(y->imm, W) &&
-            canonW(-y->imm, W) == canonW(k->imm, W))
+            canonW((i64)(0 - (u64)y->imm), W) == canonW(k->imm, W))
           s = w, sub = negK = true;
       }
       u32 n;

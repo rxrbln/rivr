@@ -296,7 +296,7 @@ struct Vectorizer : VecBase {
   bool index(Inst* t, u32 sz, i64& disp, Inst*& ix) {
     Inst* s = nullptr;
     if (sz > 1) {
-      if (t->op != Op::Shl || !inLoop(t) || t->args[1]->op != Op::Const || (1ull << t->args[1]->imm) != sz)
+      if (t->op != Op::Shl || !inLoop(t) || t->args[1]->op != Op::Const || (u64)t->args[1]->imm >= 64 || (1ull << t->args[1]->imm) != sz)
         return false;
       s = t;
       t = t->args[0];
@@ -308,14 +308,14 @@ struct Vectorizer : VecBase {
       return false;
     if (s)
       role[s->id] = 2;
-    disp += c * (i64)sz;
+    disp = (i64)((u64)disp + (u64)c * (u64)sz);
     return true;
   }
   // address = base + ((iv + ix) << log2 sz) + disp, with an invariant base
   bool address(Inst* a, u32 sz, Inst*& base, Inst*& ix, i64& disp) {
     disp = 0;
     while (a->op == Op::Add && a->args[1]->op == Op::Const && inLoop(a)) {
-      disp += a->args[1]->imm;
+      disp = (i64)((u64)disp + (u64)a->args[1]->imm);
       role[a->id] = 2;
       a = a->args[0];
     }
@@ -667,9 +667,13 @@ struct Vectorizer : VecBase {
   static bool fits(const Range& r, u32 bits, bool sign) {
     if (bits >= 64)
       return true;
-    if (!r.ok)
+    if (!r.ok || !bits)
       return false;
-    return sign ? r.lo >= -(1ll << (bits - 1)) && r.hi < (1ll << (bits - 1)) : r.lo >= 0 && r.hi < (1ll << bits);
+    if (sign) {
+      i64 lim = (i64)(1ull << (bits - 1));
+      return r.lo >= -lim && r.hi < lim;
+    }
+    return r.lo >= 0 && (u64)r.hi < (1ull << bits);
   }
   // x as the lanes compute it: whole words, or a value that fits
   bool exact(Inst* x, bool sign) { return 8 * S >= M.wordBits || fits(range(x), 8 * S, sign); }
@@ -3455,7 +3459,7 @@ struct EarlyExit : VecBase {
   bool address(Inst* a, Inst*& base, i64& disp) {
     disp = 0;
     while (a->op == Op::Add && isC(a->args[1]) && inLoop(a)) {
-      disp += a->args[1]->imm;
+      disp = (i64)((u64)disp + (u64)a->args[1]->imm);
       role[a->id] = 2;
       a = a->args[0];
     }
@@ -3463,7 +3467,9 @@ struct EarlyExit : VecBase {
       return false;
     for (u32 k = 0; k < 2; k++) {
       Inst *t = a->args[k], *b = a->args[1 - k];
-      bool idx = S == 1 ? t == iv : t->op == Op::Shl && t->args[0] == iv && isC(t->args[1]) && (1ull << t->args[1]->imm) == S;
+      bool idx = S == 1 ? t == iv
+                        : t->op == Op::Shl && t->args[0] == iv && isC(t->args[1]) && (u64)t->args[1]->imm < 64 &&
+                              (1ull << t->args[1]->imm) == S;
       if (!idx || !invariant(b))
         continue;
       role[a->id] = 2;
