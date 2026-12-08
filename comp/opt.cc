@@ -1924,6 +1924,40 @@ struct Opt {
     return true;
   }
 
+  // A branch or select whose condition the branches into its block's
+  // dominators decide (factsAt: the edge dominates it) takes the known
+  // value, so a loop's test of an invariant its guard tested folds.
+  void dominatingConditions() {
+    dominators();
+    Vec<Fact> fs;
+    for (Block* b : rpo) {
+      bool got = false;
+      for (u32 j = 0; j < b->insts.n; j++) {
+        Inst* i = b->insts[j];
+        if (i->dead || !((i->op == Op::CondBr && i->tgt[0] != i->tgt[1]) || i->op == Op::Select) || isC(i->args[0]))
+          continue;
+        if (!got) {
+          fs.clear();
+          factsAt(b, fs);
+          got = true;
+        }
+        Inst* c = i->args[0];
+        i64 v = 0;
+        bool known = false;
+        for (const Fact& F : fs)
+          if (F.c == c) {
+            v = F.v;
+            known = true;
+          }
+        if (!known && !((isCmp(c->op) && decides(fs, c->op, c->args[0], c->args[1], (u32)c->imm, v))))
+          continue;
+        setArg(i, 0, constBefore(i, v, IT_W));
+        changed = true;
+        j++;
+      }
+    }
+  }
+
   // A block of phis and a few pure operations that ends in a branch its
   // predecessor p already decides: p goes to the known target through a
   // copy of the block, which folds to a jump. Loop headers stay, their
@@ -5790,6 +5824,40 @@ struct Opt {
     }
     return true;
   }
+  // x (and its constants in L) to the end of P, or the equal value there: which
+  Inst* moveToEnd(const Loop& L, Inst* x, Block* P) {
+    for (Inst* a : x->args)
+      if (L.in[a->bb->id])
+        moveToEnd(L, a, P);
+    Block* b = x->bb;
+    for (u32 j = 0; j < b->insts.n; j++)
+      if (b->insts[j] == x) {
+        b->insts.erase(j);
+        break;
+      }
+    P->insts.insert(P->insts.n - 1, x);
+    x->bb = P;
+    changed = true;
+    for (Inst* y : P->insts)
+      if (y != x && !y->dead && numberable(y) && valueEqual(x, y)) {
+        replace(x, y);
+        return y;
+      }
+    return x;
+  }
+  // x computed in L only from invariants and constants (moveToEnd lifts it)
+  bool liftable(const Loop& L, Inst* x, u32 depth = 0) {
+    Op o = x->op;
+    if (!L.in[x->bb->id] || isC(x))
+      return true;
+    if (depth > 4 || !numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU))
+      return false;
+    for (Inst* a : x->args)
+      if (!liftable(L, a, depth + 1))
+        return false;
+    return true;
+  }
+
   // a loop the count register may count (FT_CLOOP): innermost (no other
   // block of it heads a loop), one latch, no calls or jumps through tables
   // where the register does not survive them
@@ -6849,6 +6917,90 @@ struct Opt {
     }
   }
 
+  // L's preheader (of one successor) branches on c to the loop (P1) or to
+  // a copy cb of its body (P2)
+  void versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P1, Block*& P2, Vec<Block*>& cb) {
+    Block* P = L.P;
+    Inst* t = P->term();
+    P1 = blockAfter(P);
+    P2 = blockAfter(P1);
+    for (Block* b : {P1, P2}) {
+      clone(t, b);
+      b->preds.push(P);
+    }
+    t->op = Op::CondBr;
+    addArg(t, c);
+    t->tgt[0] = P1;
+    t->tgt[1] = P2;
+    P->succs.clear();
+    P->succs.push(P1);
+    P->succs.push(P2);
+    P1->succs.push(L.H);
+    L.H->preds[L.pk] = P1;
+    cloneLoop(body, L.H, L.pk, P2, cb);
+  }
+
+  // --- loop unswitching ---
+
+  // A loop that branches on a condition invariant in it runs in two
+  // copies, one per outcome, behind a test of it before the loop (Allen and
+  // Cocke, "A catalogue of optimizing transformations", 1971; Muchnick
+  // 1997, ch. 18): the outermost such loop of at most 64 operations (-O3
+  // 128), the copies at most doubling the function (-O2).
+  bool unswitchLoops() {
+    i32 budget = 0;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        budget += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
+    u32 limit = M.level >= 3 ? 128 : 64;
+    bool any = false;
+    Loop L;
+    for (bool again = true; again;) {
+      again = false;
+      dominators();
+      for (Block* H : rpo) {
+        if (!loopAt(H, L))
+          continue;
+        Vec<Block*> body;
+        Inst* c = nullptr;
+        i32 ops = 0;
+        for (Block* b : f->blocks)
+          if (L.in[b->id]) {
+            body.push(b);
+            for (Inst* i : b->insts) {
+              if (i->dead || i->op == Op::Phi || i->op == Op::DbgValue || isC(i))
+                continue;
+              ops++;
+              if (!c && i->op == Op::CondBr && i->tgt[0] != i->tgt[1] && !isC(i->args[0]) &&
+                  liftable(L, i->args[0]))
+                c = i->args[0];
+            }
+          }
+        if (!c || ops > (i32)limit || ops > budget)
+          continue;
+        budget -= ops;
+        if (L.P->succs.n != 1) {
+          L.P = splitEdge(H, L.pk);
+          L.in.resize(f->blocks.n + 1);
+        }
+        if (L.in[c->bb->id])
+          c = moveToEnd(L, c, L.P);
+        Block *P1, *P2;
+        Vec<Block*> cb;
+        versionLoop(L, body, c, P1, P2, cb);
+        // the copies' tests of c decided
+        for (u32 side = 0; side < 2; side++)
+          for (Block* b : side ? cb : body)
+            for (Inst* i : b->insts)
+              if (!i->dead && i->op == Op::CondBr && i->args[0] == c)
+                setArg(i, 0, constBefore(i, side ? 0 : 1, IT_W));
+        any = again = changed = true;
+        break;
+      }
+    }
+    return any;
+  }
+
   struct Promo {
     Inst* X;
     u32 sz;
@@ -7143,30 +7295,14 @@ struct Opt {
     }
     // the checks before that loop (or P), then P enters the loop (P1) or
     // the copy that promotes (P2)
-    Block* P = L.P;
-    Inst* t = P->term();
-    Block* G = m > 1 ? ls[m - 1].L.P : P;
+    Block* G = m > 1 ? ls[m - 1].L.P : L.P;
     if (G->succs.n != 1)
       G = splitEdge(ls[m - 1].L.H, ls[m - 1].L.pk);
     j = G->insts.n - 1;
     nestCheck(ls, m, ps, chk, true, G, j, bad);
-    Block* P1 = blockAfter(P);
-    Block* P2 = blockAfter(P1);
-    for (Block* b : {P1, P2}) {
-      clone(t, b);
-      b->preds.push(P);
-    }
-    t->op = Op::CondBr;
-    addArg(t, bad);
-    t->tgt[0] = P1;
-    t->tgt[1] = P2;
-    P->succs.clear();
-    P->succs.push(P1);
-    P->succs.push(P2);
-    P1->succs.push(H);
-    H->preds[L.pk] = P1;
+    Block *P1, *P2;
     Vec<Block*> cb;
-    cloneLoop(body, H, L.pk, P2, cb);
+    versionLoop(L, body, bad, P1, P2, cb);
     for (Promo& p : ps) {
       if (!p.cn)
         promoteIn(body, P1, p.X, p.sz, p.ty);
@@ -8031,6 +8167,7 @@ struct Opt {
     for (u32 round = 0; round < 16; round++) {
       changed = false;
       simplify();
+      dominatingConditions();
       foldBranches();
       irCleanup(f);
       mergeBlocks();
@@ -8272,6 +8409,10 @@ struct Opt {
       irCleanup(f);
       fixpoint();
       if (promoteLoops()) {
+        irCleanup(f);
+        fixpoint();
+      }
+      if (unswitchLoops()) {
         irCleanup(f);
         fixpoint();
       }

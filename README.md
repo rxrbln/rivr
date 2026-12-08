@@ -1376,6 +1376,13 @@ Working end to end on all targets:
   conditions (Richards' `st == 3` goes straight to the dispatch instead of
   testing `st <= 1 || st == 3` again), within a budget of copied
   operations of an eighth of the function's.
+- Dominating conditions (`-O1`, in the fixpoint): a branch or select
+  whose condition the same facts decide at its block's entry (the
+  branches into its dominators entered over a single conditional edge)
+  takes the known value, without copying code. A loop's own test of what
+  its guard tested folds: CoreMark's matrix loops tested `N == 0` again in
+  each inner loop's guard, once per row and once per element of the
+  product (`tests/opt/unswitch.rv`).
 - Switches: a `Switch` terminator in the IR, its targets the block's
   successors, so a switch on a constant folds to a jump (also inside
   unrolling by evaluation). The generic expansion turns each into a
@@ -1497,6 +1504,22 @@ Working end to end on all targets:
   the CoreMark score within the host's noise; `add` to memory was one
   instruction there, and the CPU forwards it). `tests/loopversion.rv`,
   `tests/opt/loopversion.rv`.
+- Loop unswitching (`-O2`, after scalar promotion; Allen and Cocke, "A
+  catalogue of optimizing transformations", 1971; Muchnick 1997, ch.
+  18): a loop that branches on a condition invariant in it (defined
+  before it, or computed in it only from such values and constants, which
+  move to the preheader) runs in two copies behind one test of it before
+  the loop, the copies' tests decided; the outermost such loop of at most
+  64 operations (`-O3` 128), all copies of a function at most its own
+  size. The promotion's run-time check, tested in the inner loop's
+  preheader, moves before the outer loops (CoreMark's matrix products)
+  and LINPACK's `roll` and pivot tests before the row loop. Executed
+  instructions (qemu, the bench tests, with the dominating conditions
+  above): CoreMark i386 (`--cpu i686+mmx`) -1.0%, x86-64 -1.4%, PowerPC
+  -0.9%, RISC-V 64 -0.4%; LINPACK i386 -2.3%, PowerPC +0.7% (a copy's
+  unrolled loop keeps its counter); Pentium model clocks (`--cpu
+  i586+mmx`) CoreMark -1.7%, LINPACK -1.8%; `.text` +0.9 to 1.7 KB per
+  target over the tests, most of it LINPACK's (`tests/opt/unswitch.rv`).
 - Runtime unrolling (`-O2`, after scalar promotion, `comp/unroll.cc`;
   Davidson and Jinturkar, "Aggressive loop unrolling in a retargetable
   optimizing compiler", CC 1996; LLVM's UnrollRuntimeLoopRemainder with

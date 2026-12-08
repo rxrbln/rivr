@@ -1,0 +1,96 @@
+// exit: 0
+// ir-flags: --unroll 0
+// a loop's test of a condition its guard decided folds (guarded's inner
+// n > 0: one les of n); a branch on a condition invariant in a loop moves
+// before it, one copy of the loop per outcome (unswitching, -O2): sum's
+// neg test (one ne) before two loops, nested's flag test (computed in its
+// inner loop) before two copies of the nest: 11 loop branches, 7 without
+// unswitching. A condition that changes inside the loop (alt) stays; a
+// loop that runs zero times takes no side effect of either copy; exit
+// values of both copies meet after the loop
+// ir-count: 11 p880
+// ir-count: 1 les %0, %2
+// ir-count: 1 ne %3, %4
+i64 calls;
+
+fn i64 sum(*i64 a, *i64 out, usize n, i64 neg) {
+    i64 s = 0;
+    for (usize i = 0; i < n; i += 1) {
+        if neg != 0 {
+            s -= a[i];
+            out[i] = s;
+        } else {
+            s += a[i];
+        }
+    }
+    s
+}
+
+fn i64 guarded(i64 n, i64 m) {
+    i64 t = 0;
+    if (n > 0)
+        for (i64 i = 0; i < m; i += 1)
+            for (i64 j = 0; j < m; j += 1)
+                if (n > 0)
+                    t += i * j;
+    t
+}
+
+fn i64 nested(*i64 a, usize n, i64 flag) {
+    i64 s = 0;
+    for (usize i = 0; i < n; i += 1) {
+        for (usize j = 0; j < n; j += 1) {
+            if (flag > 2)
+                s += a[i] * a[j];
+            else
+                s ^= a[j];
+        }
+    }
+    s
+}
+
+fn i64 alt(*i64 a, usize n) {
+    i64 s = 0;
+    i64 odd = 0;
+    for (usize i = 0; i < n; i += 1) {
+        if (odd != 0)
+            s += a[i];
+        odd ^= 1;
+    }
+    s
+}
+
+fn tick() {
+    calls += 1;
+}
+
+fn i64 effects(usize n, i64 c) {
+    usize last = 99;
+    for (usize i = 0; i < n; i += 1) {
+        if c > 0 {
+            tick();
+            last = i;
+        } else {
+            calls += 10;
+        }
+    }
+    last as i64
+}
+
+fn isize main() {
+    [6]i64 a, o;
+    for (usize k = 0; k < countof(a); k += 1)
+        a[k] = k as i64 * 3 + 1;
+    i64 bad = 0;
+    bad += if (sum(&a[0], &o[0], countof(a), 0) == 51) 0 else 1;
+    bad += if (sum(&a[0], &o[0], countof(a), 1) == -51 && o[5] == -51) 0 else 2;
+    bad += if (sum(&a[0], &o[0], 0, 1) == 0) 0 else 4;
+    bad += if (guarded(1, 8) == 784 && guarded(0, 8) == 0) 0 else 8;
+    bad += if (nested(&a[0], 3, 3) == 144) 0 else 16;
+    bad += if (nested(&a[0], 3, 0) == 2) 0 else 32;
+    bad += if (alt(&a[0], countof(a)) == 30) 0 else 64;
+    bad += if (effects(0, 1) == 99 && effects(0, 0) == 99 && calls == 0) 0 else 128;
+    bad += if (effects(3, 1) == 2 && calls == 3) 0 else 256;
+    bad += if (effects(2, 0) == 99 && calls == 23) 0 else 512;
+    bad as isize
+}
