@@ -5212,7 +5212,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
   | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: Alpha 21164 Hardware Reference Manual (EC-QAEQD-TE, 1996), 2.2, tables 2-8 and 2-9 (four-issue, integer pipeline 7 stages, FP 9) |
   | `ev6` | alpha | fix, mvi, prefetch (the 21264's AMASK, its manual's table 2-15; CIX came with the 21264A, `--cpu ev6+cix`) | out-of-order, 4 (U0, U1, L0, L1; FA, FM) | Alpha 21264/EV6 Hardware Reference Manual (Compaq DS-0027C-TE, 2002), 2.3 |
-  | `generic` | rv64 | (baseline; rv64's default schedule) | in-order, 2 | the SiFive U74: U74 Core Complex Manual 21G3.02.00, 3.3 and table 6, appendix D tables 179 and 180 |
+  | `generic` | rv64 | (baseline; rv64's default schedule) | in-order, 2; loop heads and functions 8-byte aligned (at most 6 bytes of padding) | the SiFive U74: U74 Core Complex Manual 21G3.02.00, 3.3 and table 6, appendix D tables 179 and 180; 3.2.5 and 3.2.6 (a branch to an unaligned 32-bit instruction costs a cycle, predicted branches are free only to 8-byte-aligned targets) |
   | `rva23` | rv64 | c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | out-of-order, 4; vector unit in order | the SpacemiT X100 (K3), measured there (`tests/bench/rvlat.cc`; no public timing documentation found); RVA23 Profiles 1.0 |
   | `armv8.2` | arm64 | fp16 (the Cortex-A76 class: FP16 arithmetic, the N1 guide's H-form operations) | out-of-order, 4 | the generic AArch64 out-of-order table: Arm's Neoverse N1 Software Optimization Guide (PJDOC-466751330-9707 issue 4.0, the A76's core), checked against the Neoverse N2's (PJDOC-466751330-18256 issue 5.0) |
   | `armv9` | arm64 | fp16, sve2 (with SVE: the Cortex-A710 class, the N2 guide's section 2) | out-of-order, 4 | the same generic table |
@@ -6689,6 +6689,17 @@ iter/s, rivr against gcc `-O2`:
 
 nn16 (rivr only, gcc 11.2 lacks `_Float16` here): matvec 74, matmul 70
 MFLOPS, relu 55, gelu 6, softmax 6 Melem/s.
+
+Then with C (`--cpu +c`, rivr's rows only against the same gcc rows; gcc
+11.2 compiles C by default): SHA-256 32.5 MB/s, CoreMark 4972 iter/s
+(1.08x), Richards 263.4 ms (0.86x), the others within a few percent of the
+rows above; Dhrystone took 7.4 times as long until jump tables were
+aligned (the C paragraph above). Then the `generic` model's loop heads and
+functions at 8 bytes (3.2.5 and 3.2.6 of the manual; at most 6 bytes of
+padding), without C, master 9b58bef with that change: Dhrystone 22.1 M
+Dhry/s (3.07x, from 18.4 M), nn16 matvec 76, matmul 80, relu 60 (from
+74, 70, 55), planar-y 60 (57); Richards 265.0 ms (0.86x, from 256.2),
+LINPACK 500 and 500-u 170 and 166 (174 and 170); the others unchanged.
 
 ### PowerPC
 
