@@ -7603,6 +7603,35 @@ idle): SHA-256 123.7 MB/s, Dhrystone 41487 DMIPS, CoreMark 16777 / 17389
 machine's run-to-run spread of the code unchanged there (up to about 10%
 on a passively cooled tablet: SciMark's scalar LU 2523 to 2812).
 
+### VIA Nano U3500
+
+A VIA Nano U3500 (Isaiah, 1.0 GHz, one core, 2 MB L2, 7.4 GB; SSE to
+SSE4.1 with SSSE3 and POPCNT, no SSE4.2 or AVX; the `schedutil` governor
+between 800 and 1000 MHz, not fixable without root) in an HP thin client,
+master 550649e: rivr's baseline (SSE2; vectors in its "vec" rows) against
+gcc 16.2 `-march=x86-64` (the same level; the system's gcc defaults to
+`nocona`, SSE3), `-O3 -march=native` beside it:
+
+| VIA Nano | rivr | gcc `-O2` | vs gcc |
+|----------|-----:|----------:|-------:|
+| SHA-256, 64 MiB (MB/s) | 29.0 | 25.8 | 1.12x |
+| Dhrystone (Dhry/s) | 9.30 M | 7.90 M | 1.18x |
+| CoreMark workloads (iter/s), vec | 4055 | 4160 | 0.97x |
+| Richards ms (lower is better), scalar / vec | 298.6 / 277.9 | 248.5 / 261.0 | 0.83x / 0.94x |
+| SciMark composite (MFLOPS), scalar / vec | 326 / 296 | 289 / 304 | 1.13x / 0.97x |
+| LINPACK 100, 100-u (MFLOPS), vec | 338, 566 | 394, 483 | 0.86x, 1.17x |
+| LINPACK 100, 100-u (MFLOPS), scalar | 475, 444 | 392, 488 | 1.21x, 0.91x |
+| UTF-8 ascii, count, lead (MB/s), vec | 2639, 2802, 1172 | 324, 457, 241 | 8.1x, 6.1x, 4.9x |
+| image adds, thresh, sobel (Mpixel/s), vec | 489, 1147, 122 | 238, 241, 58 | 2.1x, 4.8x, 2.1x |
+| image rgba-y, ycbcr (Mpixel/s), vec | 130, 69 | 157, 78 | 0.83x, 0.88x |
+| nn16 matmul (MFLOPS) | 66 | 34 | 1.94x |
+
+Two-lane f64 vectors lose to scalar code on this core for both compilers:
+rivr's LINPACK 100 475 scalar against 338 vectorized, SciMark's LU 494
+against 341; gcc `-O3 -march=native` 328 against its scalar 392. Richards'
+scalar and vector builds run the same scalar code and differ by 7%, as
+gcc's by 5% (the governor). rivr's `sse4.1` extension (SSSE3, SSE4.1:
+the chip has both) is not measured here.
 ### UTF-8 kernels
 
 `lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
