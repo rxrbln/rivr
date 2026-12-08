@@ -6659,6 +6659,32 @@ expansion, and RISC-V shifts a 32-bit zero extended value right by
 | gcc `-O2 -fno-inline` | 12.8 M | 7308 | 0.66x |
 | gcc `-O2 -fno-inline`, byte string loops | 7.6 M | 4304 | 0.39x |
 
+A HiFive Unmatched (SiFive U74, the in-order dual-issue core of the
+`generic` model, RV64GC, CPU 1 pinned, 16 GB), the model's first run on
+its core, master bfb1af5: rivr's baseline with the `generic` schedule
+against the board's own gcc 11.2 (2021, default `rv64imafdc`; four to
+five major versions older than the gcc 15 and 16 of the other machines,
+so its rows are weaker baselines and not comparable with theirs); no
+vector rows (no V). SHA-256 (64 MiB) 32.9 MB/s (1.09x, gcc 30.2),
+Dhrystone 18.4 M Dhry/s (2.56x, gcc 7.19 M); MB/s, Mpixel/s, MFLOPS and
+iter/s, rivr against gcc `-O2`:
+
+| U74 | rivr | gcc `-O2` | vs gcc |
+|-----|-----:|----------:|-------:|
+| UTF-8 ascii, count, lead | 406, 378, 272 | 268, 222, 200 | 1.51x, 1.70x, 1.36x |
+| UTF-8 latin1, valid ASCII, valid mixed | 122, 406, 116 | 114, 191, 121 | 1.07x, 2.13x, 0.96x |
+| Adler-32 bytes, sums | 575, 281 | 405, 255 | 1.42x, 1.10x |
+| image rgba-y, planar-y, ycbcr, blend | 51, 57, 33, 55 | 45, 49, 29, 53 | 1.13x, 1.16x, 1.14x, 1.04x |
+| image adds, thresh, blur, sobel | 77, 134, 54, 40 | 61, 135, 57, 47 | 1.26x, 0.99x, 0.95x, 0.85x |
+| LINPACK 100, 100-u, 500, 500-u | 193, 186, 174, 170 | 171, 189, 154, 170 | 1.13x, 0.98x, 1.13x, 1.00x |
+| SciMark FFT, SOR, MC, sparse, LU | 130, 229, 83, 158, 178 | 128, 224, 69, 159, 177 | 1.02x, 1.02x, 1.20x, 0.99x, 1.01x |
+| SciMark composite | 155 | 152 | 1.02x |
+| CoreMark workloads | 4822 | 4595 | 1.05x |
+| Richards ms (lower is better) | 256.2 | 227.4 | 0.89x |
+
+nn16 (rivr only, gcc 11.2 lacks `_Float16` here): matvec 74, matmul 70
+MFLOPS, relu 55, gelu 6, softmax 6 Melem/s.
+
 ### PowerPC
 
 Executed instructions under qemu (`tests/bench/qemu-insns.sh`, `-O2`) of
