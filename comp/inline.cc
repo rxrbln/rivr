@@ -385,16 +385,23 @@ struct Inliner {
             if (!i->dead && i->op == Op::Call && comp[(u32)i->imm] != comp[fi] &&
                 !(b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER))
               calls.push(i);
+        bool cyclicValid = false;
         for (Inst* call : calls) {
           IRFunc* g = M.funcs[(u32)call->imm];
-          cyclic(f, inLoop);
           if (own[g->index])
             continue;
           u32 gc = costs[g->index];
           // once: its body moves, unless into an inline function, whose copies would each take one
           bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint && !(M.hasMain && g->index == M.mainIdx);
           // a leaf called in a loop: the -O3 budget (its call is all the overhead)
-          bool hot = inLoop[call->bb->id] && leaf(g);
+          bool hot = false;
+          if (!M.size && M.level < 3 && !g->inlineHint && !once && gc > SMALL && gc <= 2 * SMALL && leaf(g)) {
+            if (!cyclicValid) {
+              cyclic(f, inLoop);
+              cyclicValid = true;
+            }
+            hot = inLoop[call->bb->id];
+          }
           bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= (M.size ? SIZE_SMALL : M.level >= 3 || hot ? 2 * SMALL
                                                                                                                         : SMALL) ||
                                                                        once) &&
@@ -403,6 +410,7 @@ struct Inliner {
             continue;
           inlineCall(f, call, g);
           costs[fi] += gc;
+          cyclicValid = false;
         }
       }
   }

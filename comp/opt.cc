@@ -1823,8 +1823,29 @@ struct Opt {
   Vec<Block*> rpo;
   Vec<i32> order, idom;   // by block id
   Vec<Vec<Block*>> kids;  // dominator tree
+  u64 domHash = 0;
+
+  u64 cfgHash() const {
+    u64 h = 0x9E3779B97F4A7C15ull ^ f->blocks.n;
+    auto mix = [&](u64 v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull; };
+    for (u32 k = 0; k < f->blocks.n; k++) {
+      Block* b = f->blocks[k];
+      mix((u64)(uintptr_t)b);
+      mix(b->id == k ? k : ~0ull);
+      mix(b->preds.n);
+      for (Block* p : b->preds)
+        mix((u64)(uintptr_t)p);
+      mix(b->succs.n);
+      for (Block* s : b->succs)
+        mix((u64)(uintptr_t)s);
+    }
+    return h ? h : 1;
+  }
 
   void dominators() {
+    u64 h = cfgHash();
+    if (h == domHash && rpo.n && idom.n == f->blocks.n && kids.n == f->blocks.n)
+      return;
     dominatorTree(f, rpo, order, idom);
     u32 nb = f->blocks.n;
     kids.clear();
@@ -1832,6 +1853,7 @@ struct Opt {
     for (Block* b : rpo)
       if (b->id && idom[b->id] >= 0)
         kids[idom[b->id]].push(b);
+    domHash = cfgHash();
   }
 
   // chained hash table, scopes undo their insertions in LIFO order
@@ -3321,7 +3343,6 @@ struct Opt {
       if (bad[s] || !acc[s].n)
         continue;
       u8 ty = (u8)(kind[s] - 1);
-      dominators();
       Repair r(*this, ty);
       Block* entry = f->blocks[0];
       Inst* zero = M.A.make<Inst>();
@@ -3675,6 +3696,23 @@ struct Opt {
   Vec<KnownMem> knownMem;
   Block* evalP = nullptr;
   const Vec<Block*>* evalLoop = nullptr;
+  i8 mainCalled = -1;
+
+  bool isMainEntry() {
+    if (!M.hasMain || f->index != M.mainIdx)
+      return false;
+    if (mainCalled < 0) {
+      mainCalled = 0;
+      for (IRFunc* g : M.funcs)
+        for (Block* b : g->blocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx) {
+              mainCalled = 1;
+              return false;
+            }
+    }
+    return !mainCalled;
+  }
 
   bool known(const EVal& a, u32 n, u64& v) {
     KnownMem* km = nullptr;
@@ -3741,12 +3779,7 @@ struct Opt {
     Vec<i16> init;
     init.resize((u32)size);
     init.fill(-1);
-    bool mainEntry = !km.slot && M.hasMain && f->index == M.mainIdx;
-    for (IRFunc* g : M.funcs)
-      for (Block* b : g->blocks)
-        for (Inst* i : b->insts)
-          if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx)
-            mainEntry = false;
+    bool mainEntry = !km.slot && isMainEntry();
     if (mainEntry) {
       const Global& gl = M.globals[km.obj];
       for (u32 k = 0; k < (u32)size; k++)
@@ -4979,6 +5012,9 @@ struct Opt {
     out.resize(nb);
     Vec<u8> done;
     done.resize(nb);
+    Vec<u32> seen;
+    seen.resize(f->nextId);
+    u32 gen = 0;
     Vec<Inst*> av, keep;
     auto meet = [&](Block* b, bool pessimistic) {
       av.clear();
@@ -4997,13 +5033,13 @@ struct Opt {
           first = false;
           continue;
         }
+        u32 g = ++gen;
+        for (Inst* y : out[p->id])
+          seen[y->id] = g;
         keep.clear();
         for (Inst* x : av)
-          for (Inst* y : out[p->id])
-            if (x == y) {
-              keep.push(x);
-              break;
-            }
+          if (seen[x->id] == g)
+            keep.push(x);
         std::swap(av, keep);
       }
     };
