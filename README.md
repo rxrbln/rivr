@@ -7392,7 +7392,12 @@ UTF-8 kernels (MB/s): ascii 690, count 776, lead 381, latin1 283, valid
 ASCII 690, valid mixed 51 (gcc 278, 145, 169, 173, 233, 62). SciMark FFT
 96, SOR 241, MC 50, sparse 136, LU 240, composite 153 MFLOPS (1.06x; gcc
 117, 254, 33, 161, 159, 145): Monte Carlo and LU ahead, FFT and sparse
-behind.
+behind. LINPACK 100, 100-u, 500, 500-u: 232, 210, 114, 114 MFLOPS (gcc
+175, 173, 121, 108). Image rgba-y 52, planar-y 138, ycbcr 15, blend 58,
+adds 199, thresh 392, blur 119, sobel 14 Mpixel/s (gcc 41, 33, 19, 43,
+112, 213, 34, 21; gcc `-O3` sobel 97, not analyzed). nn16 matvec and
+matmul 23 MFLOPS (gcc without `_Float16` on i386, no comparison).
+Adler-32 not run (the NFS root's static zlib holds LTO objects).
 
 A VIA Nehemiah (C3, CPUID `CentaurHauls` family 6 model 9, 1.0 GHz, 969
 MB RAM; cmov, MMX and SSE, no SSE2 or 3DNow!) in a VIA CLE266 board on
