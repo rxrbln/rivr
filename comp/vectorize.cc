@@ -933,11 +933,13 @@ struct Vectorizer : VecBase {
     u32 widest = 0;
     for (const Mem& m : mem)
       widest = m.sz > widest ? m.sz : widest;
-    // packed structures: a power of two of bytes up to a word
-    for (const Group& g : groups) {
-      u32 w = g.st * g.sz;
-      widest = !g.seg && !(w & (w - 1)) && w <= M.wordBits / 8 && w > widest ? w : widest;
-    }
+    // packed structures: a power of two of bytes up to a word when the unit
+    // cannot permute narrower lanes directly
+    if (!U.perm)
+      for (const Group& g : groups) {
+        u32 w = g.st * g.sz;
+        widest = !g.seg && !(w & (w - 1)) && w <= M.wordBits / 8 && w > widest ? w : widest;
+      }
     for (S = widest; S <= M.wordBits / 8; S *= 2) {
       lane = laneType(S);
       if (lanesFit(S) && opsFit())
