@@ -7374,6 +7374,26 @@ ASCII 805, valid mixed 59 (gcc 328, 323, 242, 208, 327, 89). SciMark FFT
 ycbcr 32, blend 92, adds 281, thresh 366, blur 104, sobel 44 Mpixel/s
 (gcc 57, 54, 37, 53, 99, 191, 60, 40).
 
+A VIA Esther (C7, CPUID `CentaurHauls` family 6 model 10, 1.5 GHz, 937 MB
+RAM; cmov, MMX, SSE, SSE2 and SSE3, no 3DNow!) in a VIA CX700 board on the
+same NFS root, master 1c11c9a: rivr `--cpu i686+mmx+sse2` (no Esther
+model) against gcc `-march=c7 -mno-sse3 -mfpmath=sse` (the same
+extensions; with SSE3 gcc emits one `fisttpll` in these kernels, in
+SciMark), best of 2:
+
+| VIA Esther | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|------------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 443.4 | 410.0 | 0.92x | 411.2 |
+| SHA-256, 64 MiB (MB/s) | 17.8 | 17.3 | 1.03x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 16722333 | 2786981 | 6.00x | |
+| CoreMark workloads (iter/s) | 2517 | 2856 | 0.88x | 2828 |
+
+UTF-8 kernels (MB/s): ascii 690, count 776, lead 381, latin1 283, valid
+ASCII 690, valid mixed 51 (gcc 278, 145, 169, 173, 233, 62). SciMark FFT
+96, SOR 241, MC 50, sparse 136, LU 240, composite 153 MFLOPS (1.06x; gcc
+117, 254, 33, 161, 159, 145): Monte Carlo and LU ahead, FFT and sparse
+behind.
+
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
 tables (pairing, AGI, FPU overlap, FXCH pairing, FST's early operand),
