@@ -1,4 +1,5 @@
 // flags: lib/math.rv -ffp-contract=off
+// flags-i386: -mieee
 // sine and cosine bit for bit as fdlibm's (without contraction, as it was
 // compiled): small, near multiples of pi/2, medium and huge arguments
 // (Payne-Hanek), signed zeros and subnormals

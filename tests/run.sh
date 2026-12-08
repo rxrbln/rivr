@@ -354,7 +354,8 @@ run_test() {
 	t=$1 n=$2${MODE:+-$MODE} what="$TARGET $OPT${MODE:+ $MODE}"
 	exe=$OUT/$n out=$OUT/$n
 	[ "$MODE" = obj ] && out=$exe.o
-	flags="$(sed -n 's,^// flags: *,,p' $t) $(target_flags $TARGET) -I ."
+	# "// flags-TARGET: options" only for that target (i386's -mieee)
+	flags="$(sed -n 's,^// flags: *,,p' $t) $(sed -n "s,^// flags-$TARGET: *,,p" $t) $(target_flags $TARGET) -I ."
 	srcs="lib/sys/$TARGET.rv lib/std.rv $t"
 	# "// args: words" are the program's arguments (a batch runner passes none)
 	args=$(sed -n 's,^// args: *,,p' $t)
@@ -421,8 +422,10 @@ check_test() {
 		echo "FAIL $what $n (exit $code, expected $want)"; sed 's/^/  /' $OUT/$n.err | head -5; return 1
 	fi
 	exp=${t%.rv}.expect
-	# a target of its own C layout (m68k) has its own output
+	# a target of its own C layout (m68k) has its own output, also a mode
+	# of it (i386's x87 excess precision, not with SSE2 floats in ext)
 	[ -f ${t%.rv}.$TARGET.expect ] && exp=${t%.rv}.$TARGET.expect
+	[ -n "$MODE" ] && [ -f ${t%.rv}.$TARGET-$MODE.expect ] && exp=${t%.rv}.$TARGET-$MODE.expect
 	if [ -f $exp ] && ! cmp -s $OUT/$n.out $exp; then
 		echo "FAIL $what $n (output)"; diff $exp $OUT/$n.out | head -20 | sed 's/^/  /'
 		return 1

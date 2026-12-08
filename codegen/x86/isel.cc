@@ -2743,8 +2743,10 @@ struct Sel : ISel {
   }
 
   // --- i386 floats: the x87 on virtual registers (x87.cc makes stack code)
-  // unless SSE or SSE2 hold the type. Every result is its type's IEEE
-  // result: a function with x87 arithmetic sets the precision control to
+  // unless SSE or SSE2 hold the type. By default results keep the 80-bit
+  // registers' range and precision (C's FLT_EVAL_METHOD 2) and round to
+  // their type where stored or converted. With -mieee every result is its
+  // type's IEEE result: a function with x87 arithmetic sets the precision control to
   // 53 bits (restored at returns); results go through a store and load in
   // their format (the format's exponent range: overflow, subnormals; f32
   // rounding twice, from 53 bits, is innocuous for +, -, *, /, sqrt as
@@ -2755,8 +2757,9 @@ struct Sel : ISel {
   // scaled back. Sums of doubles are exact where subnormal, square roots
   // never are. Truncating conversions switch to round toward zero.
   X86* T = nullptr;
-  bool pc = false;  // the function sets 53-bit precision
-  bool cw = false;  // the caller's control word is saved (cwSlot)
+  bool ieee = false;  // -mieee
+  bool pc = false;    // the function sets 53-bit precision
+  bool cw = false;    // the caller's control word is saved (cwSlot)
   u32 cwSlot = 0;
   static u32 cwWord(bool pc, bool trunc) { return (pc ? 0x027F : 0x037F) | (trunc ? 0x0C00 : 0); }
   // position-independent code: m's pool operand from the PC base
@@ -2828,6 +2831,25 @@ struct Sel : ISel {
     st.aux = ld.aux = i->ty == IT_F32 ? XK_F32 : XK_F64;
     put(st);
     put(ld);
+  }
+  // v(i) = t, an arithmetic result: rounded with -mieee
+  void result(Inst* i, u32 t) {
+    if (ieee)
+      round(i, t);
+    else if (t != v(i))
+      put(mov(v(i), t));
+  }
+  // values that hold no more than their type: from memory, constants, conversions
+  static bool exact(Inst* a) {
+    switch (a->op) {
+    case ::Op::Const:
+    case ::Op::Arg:
+    case ::Op::Load:
+    case ::Op::IToF:
+    case ::Op::FConv:
+    case ::Op::Bitcast: return true;
+    default: return false;
+    }
   }
   void fconst32(u32 d, Inst* c) {
     bool s = c->ty == IT_F32;
@@ -2934,6 +2956,10 @@ struct Sel : ISel {
       xfer(v(i), t, i->ty);
       return true;
     }
+    if (i->op == ::Op::FConv && i->ty == a->ty && sseF(a->ty)) {
+      put(mov(v(i), reg(a)));
+      return true;
+    }
     if (sseF(i->op == ::Op::IToF ? i->ty : a->ty))
       return false;
     bool f32 = i->ty == IT_F32;
@@ -2943,8 +2969,8 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u32 ops[] = {XA_ADD, XA_SUB, XA_MUL, XA_DIV};
-      bool sc = !f32 && (i->op == ::Op::FMul || i->op == ::Op::FDiv);
-      u32 op = ops[(int)i->op - (int)::Op::FAdd], t = newV(RC_X87);
+      bool sc = ieee && !f32 && (i->op == ::Op::FMul || i->op == ::Op::FDiv);
+      u32 op = ops[(int)i->op - (int)::Op::FAdd], t = ieee ? newV(RC_X87) : v(i);
       if (!sc)
         xop(t, a, 0, b, 0, op);
       else if (memLoad(a) || memLoad(b)) {
@@ -2963,7 +2989,7 @@ struct Sel : ISel {
         scale(s, t, 15360);
         t = s;
       }
-      round(i, t);
+      result(i, t);
       break;
     }
     // contraction (FT_MADD): the product at 53 bits in the x87's exponent
@@ -2985,13 +3011,13 @@ struct Sel : ISel {
         put(m);
         t = n;
       }
-      round(i, t);
+      result(i, t);
       break;
     }
     case ::Op::FNeg:
     case ::Op::FAbs:
     case ::Op::FSqrt: {
-      bool sq = i->op == ::Op::FSqrt && f32;
+      bool sq = ieee && i->op == ::Op::FSqrt && f32;
       u32 ra = reg(a), t = sq ? newV(RC_X87) : v(i);
       MInst m = mRR(XUN, t, ra);
       m.aux = i->op == ::Op::FNeg ? XU_CHS : i->op == ::Op::FSqrt ? XU_SQRT
@@ -3050,8 +3076,9 @@ struct Sel : ISel {
       put(slotted(mLd(LD32U, v(i), RSP, 0), ts));
       break;
     }
+    // a cast rounds to its type (also to the same one) where the value may be wider
     case ::Op::FConv:
-      if (f32 && a->ty != IT_F32)
+      if ((f32 && a->ty != IT_F32) || (!ieee && !exact(a)))
         round(i, reg(a));
       else
         put(mov(v(i), reg(a)));
@@ -3147,7 +3174,8 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   s.unit = ext;
   s.scal = vec && !(ext & (EXT_MMX | EXT_3DNOW)) ? 0 : ext;
   s.T = this;
-  // i386: x87 arithmetic rounds at 53 bits, conversions truncate
+  s.ieee = ieee;
+  // i386: x87 arithmetic rounds at 53 bits (-mieee), conversions truncate
   if (m32) {
     bool conv = false;
     for (Block* b : f.blocks)
@@ -3158,12 +3186,12 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         switch (i->op) {
         case ::Op::FMul:
         case ::Op::FDiv:
-          s.pc = true;
-          s.scales |= t == IT_F64;
+          s.pc |= ieee;
+          s.scales |= ieee && t == IT_F64;
           break;
         case ::Op::FAdd:
         case ::Op::FSub:
-        case ::Op::FSqrt: s.pc = true; break;
+        case ::Op::FSqrt: s.pc |= ieee; break;
         case ::Op::FToI: conv = true; break;
         default: break;
         }

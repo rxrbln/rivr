@@ -5,6 +5,7 @@
 // and with a recurrence through memory, with their results compared bit
 // for bit (without contraction: the same bits on targets without FMA)
 // flags: -O3 -ffp-contract=off -fno-associative-math
+// flags-i386: -mieee
 import lib.testing;
 
 fn axpy(i32 n, f64 a, *f64 x, *f64 y) {

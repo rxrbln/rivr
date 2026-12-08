@@ -1,0 +1,62 @@
+// flags: -ffp-contract=off
+// modes: base obj soft cpu ext
+// Floats wider than their types: i386's x87 keeps values in its 80-bit
+// registers (excess precision, tests/excess.i386.expect) and rounds them
+// where they are stored, converted or cast; other targets and the x87
+// with -mieee (or SSE2 floats: the ext, atom and bulldozer modes) give
+// each type's IEEE result
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+volatile f64 vbig = 1.0e16;
+volatile f64 vone = 1.0;
+volatile f64 vten = 10.0;
+volatile f64 vmax = 1.0e308;
+volatile f64 vmin = 1.0e-308;
+volatile f32 v24 = 16777216.0;
+volatile f32 v1f = 1.0;
+volatile f64 vst;
+volatile u64 v60 = 0x3c30000000000000;   // 2^-60
+volatile u64 v24f = 0x3e70000000000000;  // 2^-24
+
+fn f64 add(f64 a, f64 b) return a + b;
+
+fn main() {
+    f64 tiny = bitcast(v60), t24 = bitcast(v24f);
+    // 1e16 + 1 needs 54 bits: kept in registers, rounded (to even) where stored or cast
+    printf("sum %d\n", ((vbig + vone) - vbig) as i32);
+    vst = vbig + vone;
+    printf("stored %d\n", (vst - vbig) as i32);
+    printf("cast %d\n", (((vbig + vone) as f64) - vbig) as i32);
+    u64 b = bitcast(vbig + vone);
+    u64 bb = bitcast(vbig);
+    printf("bitcast %d\n", (b == bb) as i32);
+    printf("printf %f\n", vbig + vone);
+    printf("compare %d %d\n", (vbig + vone == vbig) as i32, ((vbig + vone) as f64 == vbig) as i32);
+    printf("return %d\n", (add(vbig, vone) - vbig) as i32);
+    // f32: 2^24 + 1, and its cast to f64 keeps it
+    printf("f32 %d %d\n", ((v24 + v1f) - v24) as i32, (((v24 + v1f) as f32) - v24) as i32);
+    printf("widen %d\n", (((v24 + v1f) as f64) - 16777216.0) as i32);
+    // 1 + 2^-24 + 2^-60 to f32: rounded once from the register, twice through a double
+    f32 n = (vone + t24 + tiny) as f32;
+    u32 nb = bitcast(n);
+    printf("narrow %x\n", nb as u64);
+    // 1 - 2^-60 truncates to 0 unless rounded first
+    printf("int %d %d\n", (vone - tiny) as i32, ((vone - tiny) as f64) as i32);
+    // ten values live across a call and spilled: each keeps its 54 bits
+    f64 x1 = vbig + 1.0, x2 = vbig + 2.0, x3 = vbig + 3.0, x4 = vbig + 5.0, x5 = vbig + 7.0;
+    f64 x6 = vbig + 9.0, x7 = vbig + 11.0, x8 = vbig + 13.0, x9 = vbig + 15.0, x10 = vbig + 17.0;
+    printf("spill\n");
+    f64 s = (x1 - vbig) + (x2 - vbig) + (x3 - vbig) + (x4 - vbig) + (x5 - vbig) + (x6 - vbig) +
+        (x7 - vbig) + (x8 - vbig) + (x9 - vbig) + (x10 - vbig);
+    printf("spilled %d\n", s as i32);
+    // beyond double's range in registers: 1e308 * 10 / 10, infinite once stored
+    printf("overflow %d\n", ((vmax * vten) / vten == vmax) as i32);
+    vst = vmax * vten;
+    u64 inf = bitcast(vst);
+    printf("stored %x\n", inf);
+    // below it: 1e-308 * 1e-10 * 1e10 without a subnormal intermediate
+    u64 u = bitcast(vmin * 1.0e-10 * 1.0e10);
+    u64 um = bitcast(vmin);
+    printf("underflow %d\n", (u == um) as i32);
+}

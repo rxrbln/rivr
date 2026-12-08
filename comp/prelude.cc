@@ -58,7 +58,7 @@ fn i64 __moddi3(i64 a, i64 b) {
 // int/float conversions, for targets with floating point
 const char* prelude32Float = R"RIVR(
 // both halves convert exactly, the sum rounds once
-fn f64 __floatundidf(u64 x) return ((x >> 32) as u32) as f64 * 4294967296.0 + (x as u32) as f64;
+fn f64 __floatundidf(u64 x) return (((x >> 32) as u32) as f64 * 4294967296.0 + (x as u32) as f64) as f64;
 
 fn f64 __floatdidf(i64 x) {
     if (x < 0) return -__floatundidf(0 - x as u64);
@@ -488,7 +488,7 @@ fn f64 __rv_fma(f64 x, f64 y, f64 z) {
 
 fn f32 __rv_fmaf(f32 x, f32 y, f32 z) {
     f64 xy = x as f64 * y as f64;
-    f64 ur = xy + z as f64;
+    f64 ur = (xy + z as f64) as f64;
     u64 ui = __rv_bits(ur);
     i32 e = (ui >> 52) as i32 & 0x7ff;
     // |r| > 2^-126 halfway cases, and tiny inexact or halfway cases

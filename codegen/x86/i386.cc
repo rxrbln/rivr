@@ -19,7 +19,7 @@ void X86::init32() {
   raOnStack = true;
   elfMachine = 3;  // EM_386
   shAdd = 0xe;     // lea
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY | FT_CLZ | FT_MADD;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY | FT_CLZ;
   addr.index(15);
   addr.indexDisp = true;
   addr.dispLo = INT32_MIN;
@@ -31,6 +31,7 @@ void X86::init32() {
   elfRelative = 8;            // R_386_RELATIVE, with pic
   baseAddr = 0x8048000;
   maxAlign = 4;  // i386 psABI: doubles and long longs 4-byte aligned
+  excessFloat = true;
 
   static const u32 order[] = {RCX, RDX, RAX, RBX, RBP};
   for (u32 r : order) {
@@ -188,6 +189,19 @@ bool X86::enableExt32(std::string_view name) {
     return false;
   }
   features |= FT_VEC;
+  return true;
+}
+
+// -mieee: contraction of x87 products as with exact rounding (only there
+// does it save a rounding); the extensions are enabled before
+bool X86::machineOption(std::string_view name) {
+  if (!m32 || (name != "ieee" && name != "no-ieee"))
+    return false;
+  ieee = name == "ieee";
+  excessFloat = !ieee;
+  features &= ~(u32)FT_MADD;
+  if (ieee && !(ext & EXT_SSE))
+    features |= FT_MADD;
   return true;
 }
 

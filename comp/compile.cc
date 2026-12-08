@@ -395,6 +395,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.cloop = T.cloop;
   M.froundModes = T.froundModes;
   M.halfFromDouble = T.halfFromDouble;
+  M.excess = T.excessFloat;
   M.addr = T.addr;
   M.addr.intRegs = M.addr.fpRegs = 0;
   u8 x87 = 0;

@@ -6,6 +6,7 @@
 // payload differ between units (IEEE leaves them open); without contraction,
 // which would fuse the separately rounded product
 // flags: -ffp-contract=off
+// flags-i386: -mieee
 import lib.testing;
 
 fn u64 b64(f64 x) {

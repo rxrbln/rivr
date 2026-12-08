@@ -1,3 +1,4 @@
+// flags-i386: -mieee
 // division and square root, correctly rounded (IEEE 754) on every target,
 // also where helpers compute them (i860): the bits of quotients and roots
 // of random operands of every exponent, results near the underflow and

@@ -71,7 +71,7 @@ enum class Op : u8 {
   FLe,  // ordered compares, FNe is true for unordered
   IToF,
   FToI,   // sign: signed integer side, FToI truncates
-  FConv,  // float to float of another width
+  FConv,  // float to float of another width (IRModule::excess: also the same, a rounding)
   // sqrt (correctly rounded), abs, min and max as a < b ? a : b and
   // a > b ? a : b, fused multiply-add a * b + c rounded once (aux 1: one
   // the contraction made, which may also round the product, FT_MADD)
@@ -627,6 +627,7 @@ struct IRModule {
   u8 cloop = 0;                // CloopLimit bits of the target's count register
   u8 froundModes = 0x1f;       // FT_FROUND: the FRoundMode bits the target has
   bool halfFromDouble = true;  // FT_F16CVT: f64 to f16 in one rounding (else __truncdfhf2)
+  bool excess = false;         // Target::excessFloat: a cast to the same float type is an FConv
   AddrModes addr;              // the target's address modes
   u8 cc = 0;                   // CallConv of the target
   u32 features = 0;            // Feature bits of the target

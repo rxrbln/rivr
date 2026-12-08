@@ -1,0 +1,16 @@
+sum 0
+stored 0
+cast 0
+bitcast 1
+printf 10000000000000000.000000
+compare 1 1
+return 0
+f32 0 0
+widen 0
+narrow 3f800000
+int 1 1
+spill
+spilled 82
+overflow 0
+stored 7ff0000000000000
+underflow 0

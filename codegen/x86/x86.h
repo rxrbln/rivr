@@ -561,6 +561,10 @@ struct X86 : Target {
   void init32();
   void operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber);
   bool enableExt32(std::string_view name);
+  // -mieee: x87 results rounded to their type at each operation (else
+  // they keep the 80-bit registers' range and precision until stored)
+  bool ieee = false;
+  bool machineOption(std::string_view name) override;
   void emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args);
   void finishText(Obj& o) override;
   u32 pcThunk(Obj& o, u32 r);

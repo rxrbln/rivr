@@ -864,7 +864,7 @@ Working end to end on all targets:
   model of the MIPS IV manual; the R8000 and Loongson's GS464 fuse), which
   contraction permits but `fma()` does not, so such an `FMA` carries aux 1
   (`fma.madd` in `--dump-ir`), and `fma()` calls `__rv_fma` there; see the
-  MIPS backend. i386 contracts the same way while its floats are on the
+  MIPS backend. i386 with `-mieee` contracts the same way while its floats are on the
   x87 (feature `madd`, not with `sse` or `sse2`): the product stays in
   its register at 53 bits in the x87's exponent range, neither scaled nor
   stored, and only the sum is rounded; that equals separate rounding
@@ -3311,7 +3311,42 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   (`fstp tbyte`), as intermediates may lie outside the double range.
   Debug information marks values in x87 registers unavailable (their
   stack position changes).
-- Precision: every result is the IEEE result of its type, as on the other
+- Precision by default: values stay in the x87's 80-bit registers (64-bit
+  significand, 15-bit exponent), as GCC's default for GNU C and C's
+  `FLT_EVAL_METHOD` 2: no rounding after each operation, no scaling, the
+  precision control left at its Linux default (64 bits; only conversions
+  to integers switch to truncation). A value rounds to its type where the
+  program observes it: stores of its type (`fst` rounds to the
+  destination format; globals, arrays, fields, arguments on the stack,
+  bit casts through memory), conversions with `as` (to `f32`; to `f64`
+  unless the operand holds no more than its type: a load, constant,
+  argument or conversion; to integers `fistp` truncates the extended
+  value) and `as` to the same type (the library's rounding points; Intel
+  SDM vol. 1, chapter 8: the precision control applies to the arithmetic,
+  `fst` rounds to the destination format). Comparisons, `min`, `max`, `sqrt`,
+  negation and selects take the extended values, results return in
+  `st(0)` unrounded (the i386 ABI's C callers keep them so too); spills
+  are 80-bit, so results do not depend on register allocation, also
+  across calls. A stored value that the optimizer forwards to a later
+  load (store-to-load forwarding, promoted locals) stays extended, as in
+  GCC; 64-bit integer conversions go through the helpers, whose `f64`
+  arguments round. Contraction is not formed (on the x87 the fused form
+  is the same product and sum, the IR stays plain). The library rounds
+  where its algorithms need doubles: `lib/math.rv` (a sum's bits and its
+  residual, Dekker's split), the digits of `printf`, the prelude's soft
+  `fmaf` and `u64` conversions. Its errors (`tests/libm/ulp.sh` with
+  `TARGET=i386`, 20000 arguments per sweep) mostly drop to about 0.5 ulp:
+  `sin` 0.81 to 0.53, `cos` 0.79 to 0.53, `tan` 0.78 to 0.57, `exp` 0.86
+  to 0.52, `log` 0.79 to 0.51, `pow` 0.80 to 0.50, `tanh` 1.85 to 0.50,
+  `sinh` 1.61 to 0.55, `asinh`, `acosh`, `atanh` 1.38-1.62 to 1.27-1.28;
+  `atan2` 1.24 to 1.33, the `f32` forms unchanged. Executed instructions
+  (`qemu-insns.sh i386`): LINPACK 15866673 to 10850299 (-31.6%), SciMark
+  21782806 to 16653974 (-23.5%), `vector` 5415272 to 5350984 (`--cpu
+  i586`: 16362730 to 11274411, 22402353 to 16684307, 5421572 to 5366520),
+  the others unchanged; `tests/excess.rv` shows the semantics.
+- Precision with `-mieee` (the target option, `tests/run.sh` passes it to
+  the tests that compare bits through `// flags-i386:`): every result is
+  the IEEE result of its type, as on the other
   targets. A function with x87 arithmetic sets the precision control to
   53 bits on entry (`fnstcw`/`fldcw`, the caller's word restored before
   each return; constants from read-only data); each result goes through
@@ -3328,10 +3363,8 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   subnormal and square roots never are. The two factors are values of
   the function loaded once at its entry (`fld tbyte` is slow; loops keep
   them in registers, 2.2x LINPACK). This costs two multiplications per
-  f64 product or quotient and a store and load per result, which GCC's
-  x87 code (extended precision, no reload) does not pay: measured
-  without them (an experiment, not a mode), LINPACK runs 4400-5000
-  MFLOPS instead of 2200-2400 and SciMark 2196 instead of 917 (below).
+  f64 product or quotient and a store and load per result, which the
+  default (as GCC's x87 code) does not pay.
 - x87 arithmetic takes a load as its memory operand (`fadd qword [m]`,
   `fsubr`/`fdivr` where the load is the left operand; a quotient then
   scales its denominator up instead).
@@ -6142,9 +6175,14 @@ selection:
 Every test runs for each target at `-O2` (`make test-all`: also `-O0` in
 every mode, `-O1` and `-O3` in the plain one). Each test compares the exit code (a `// exit: N` comment, default 0) and,
 if a `tests/NAME.expect` file exists (`tests/NAME.TARGET.expect` where the
-output depends on a target's C layout), the program's stdout. It must also
+output depends on a target's C layout or float evaluation,
+`tests/NAME.TARGET-MODE.expect` for one mode of it), the program's
+stdout. It must also
 compile without any diagnostics. Per-test compiler options go in a
-`// flags:` comment, the program's arguments in a `// args:` comment
+`// flags:` comment, those of one target in `// flags-TARGET:` (i386's
+`-mieee` for the tests that compare bits with IEEE results: `builtins`,
+`fdiv`, `float32`, `linpack`, `math`, `mathlib`, `memop`, `pipe`,
+`scimark`), the program's arguments in a `// args:` comment
 (plain words: the executable gets them on its command line, natively,
 under qemu and through `tests/remote.sh`, the JIT after `--`; the i860
 batch runner passes none, so `tests/argv.i860.expect` has its output).
@@ -7218,6 +7256,23 @@ operations, SOR 2.50 to 2.32 million (gcc 1.06), LU 4.05 to 3.42 (gcc
 rounding only outside double's normal range) would reach SOR 4.74, LU
 8.15, sparse 1.78 model clocks; it is enabled (see the contraction above).
 
+Since then the x87 keeps excess precision by default and `-mieee` is the
+exact rounding above (with contraction). The same model on a short driver
+of the same kernels (`--cpu i586`, gcc 16.1 `-O2 -march=pentium`; FFT 10x
+forward and inverse, SOR 10 sweeps, MC 100000, sparse 20, LU 2x; the
+driver's own 1.4 million clocks in the total), in millions:
+
+| model clocks | SOR | LU | sparse | FFT | MC | all |
+|---|---:|---:|---:|---:|---:|---:|
+| rivr `-mieee` | 4.74 | 8.15 | 1.78 | 9.46 | 12.90 | 38.8 |
+| rivr | 2.62 | 7.77 | 1.30 | 7.02 | 10.00 | 30.5 |
+| gcc `-O2 -march=pentium` | 1.94 | 7.68 | 1.10 | 5.62 | 9.27 | 27.4 |
+
+gcc's FFT counts its separate bit reversal, its MC the calls of
+`Random_nextDouble` (rivr inlines both). What remains is mostly stack
+shuffling: 1.15 million `fxch` against gcc's 0.54 million (2.41 million
+with `-mieee`).
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
@@ -7229,9 +7284,9 @@ rounding only outside double's normal range) would reach SOR 4.74, LU
 | CoreMark workloads (iter/s) | 37494 | 52163 | 36822 | 37105 | 53078 |
 | Richards (ms) | 30.0 | 25.9 | 30.2 | 30.1 | 28.1 |
 
-The x87 columns differ mostly by the exact rounding (above): without the
-scaling and reloads, rivr's x87 LINPACK reaches gcc's and SciMark's
-composite 2196. Where rivr loses besides: register pressure with five
+The x87 columns differ mostly by the exact rounding (above, now
+`-mieee`): without the scaling and reloads (then an experiment, now the
+default), rivr's x87 LINPACK reached gcc's and SciMark's composite 2196. Where rivr loses besides: register pressure with five
 to seven registers (loop counters and pointers spill, CoreMark,
 Richards), SciMark's FFT and sparse product (also with SSE2), and
 `thresh`/`adds` and blur's byte loops. A function with SSE vectors keeps
@@ -9347,6 +9402,13 @@ fn isize main() {
   musl builds with `-std=c99` and so without it). The tests that compare
   bits with C code compiled without contraction (LINPACK, SciMark, fdlibm's
   `sin`/`cos`, the math library's hashes, `builtins`, `pipe`) pass it.
+  i386's x87 keeps values in its 80-bit registers by default (excess
+  precision, C's `FLT_EVAL_METHOD` 2 as GCC's default for GNU C): results
+  round to their type where they are stored, converted or cast, and `as`
+  to the same float type rounds there too (as C's cast; elsewhere it is no
+  operation), where an algorithm needs its type's rounding (musl's
+  `eval_as_double`); `-mieee` rounds every operation (see i386). Tests
+  that compare bits with IEEE results pass it there (`// flags-i386:`).
 - **Strings:** string literals have type `*u8` and are NUL-terminated
   read-only data. `std.str` (`lib/std/str.rv`, a draft) adds byte
   strings with a stored length, as C++'s and Lua's, so lengths are O(1)

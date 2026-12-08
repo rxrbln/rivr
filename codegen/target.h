@@ -457,6 +457,7 @@ struct Target : TargetCost {
   u8 cloop = 0;                             // IRModule::cloop
   u8 froundModes = 0x1f;                    // IRModule::froundModes
   bool halfFromDouble = true;               // IRModule::halfFromDouble
+  bool excessFloat = false;                 // floats wider than their types (x87 without -mieee): IRModule::excess
   AddrModes addr;                           // IRModule's
   u8 cc = CC_SYSV_X64;                      // CallConv
   u32 features = 0;                         // Feature bits

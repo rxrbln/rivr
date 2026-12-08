@@ -28,7 +28,7 @@ ${CXX:-g++} -O2 -std=c++17 -shared -fPIC -fno-exceptions -fno-rtti $(pkg-config 
 	-o $D/insns.so tests/bench/insns.cc || exit 1
 printf "%-10s %14s\n" test insns
 for t in $TESTS; do
-	f=$(sed -n 's,^// flags: *,,p' tests/$t.rv)
+	f="$(sed -n 's,^// flags: *,,p' tests/$t.rv) $(sed -n "s,^// flags-$T: *,,p" tests/$t.rv)"
 	[ -z "$NOFLAGS" ] || f=$(printf "%s\n" "$f" | sed "s,$NOFLAGS,,g")
 	src="-I . lib/sys/$T.rv lib/std.rv $f tests/$t.rv"
 	$RIVR --target $T $OPT $RIVR_FLAGS $src -o $D/$t || exit 1

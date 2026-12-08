@@ -1,3 +1,4 @@
+// flags-i386: -mieee
 // modes: soft ext
 fn f32 div(f32 a, f32 b) return a / b;
 fn f32 neg(f32 a) return -a;

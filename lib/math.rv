@@ -9,7 +9,9 @@
 // hardware). Results are those of rounding to nearest, exception
 // flags are not raised on purpose (rivr has no fenv). The f32 forms round
 // the f64 function's result once: exact where the function is, else below
-// 1 ulp (faithful)
+// 1 ulp (faithful). Where an algorithm needs a double's rounding (the bits
+// of a sum and its residual, Dekker's split), a cast to f64 rounds what the
+// x87 keeps wider (musl's eval_as_double)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -318,10 +320,10 @@ pub fn f64 cbrt(f64 x) {
 // musl hypot.c: the squares exact as sums of two doubles (Dekker's split),
 // scaled by 2^+-700 against overflow and underflow
 fn f64, f64 rv_sq(f64 x) {
-    f64 xc = x * 134217729.0;
-    f64 xh = x - xc + xc;
+    f64 xc = (x * 134217729.0) as f64;
+    f64 xh = (x - xc + xc) as f64;
     f64 xl = x - xh;
-    f64 hi = x * x;
+    f64 hi = (x * x) as f64;
     return hi, xh * xh - hi + 2.0 * xh * xl + xl * xl;
 }
 
@@ -649,7 +651,7 @@ pub fn f64 log1p(f64 x) {
         return x;
     }
     if k != 0 {
-        f64 v = 1.0 + x;
+        f64 v = (1.0 + x) as f64;
         u64 uv = bitcast(v);
         u32 hu = (uv >> 32) as u32 + (0x3ff00000 - 0x3fe6a09e);
         k = (hu >> 20) as i32 - 0x3ff;
@@ -1050,6 +1052,7 @@ fn i32 rv_krempio2(*f64 x, *f64 y, i32 e0, i32 nx) {
     fw = 0.0;
     for (i = jz; i >= 0; i -= 1)
         fw += fq[i];
+    fw = fw as f64;
     y[0] = if (ih == 0) fw else -fw;
     fw = fq[0] - fw;
     for (i = 1; i <= jz; i += 1)
@@ -1070,22 +1073,22 @@ fn i32, f64, f64 rv_rempio2(f64 x) {
         if hx > 0 {
             f64 z = x - 1.57079632673412561417e+00;
             if ix != 0x3ff921fb {
-                y0 = z - 6.07710050650619224932e-11;
+                y0 = (z - 6.07710050650619224932e-11) as f64;
                 y1 = (z - y0) - 6.07710050650619224932e-11;
             } else {
                 z -= 6.07710050630396597660e-11;
-                y0 = z - 2.02226624879595063154e-21;
+                y0 = (z - 2.02226624879595063154e-21) as f64;
                 y1 = (z - y0) - 2.02226624879595063154e-21;
             }
             return 1, y0, y1;
         }
         f64 z = x + 1.57079632673412561417e+00;
         if ix != 0x3ff921fb {
-            y0 = z + 6.07710050650619224932e-11;
+            y0 = (z + 6.07710050650619224932e-11) as f64;
             y1 = (z - y0) + 6.07710050650619224932e-11;
         } else {
             z += 6.07710050630396597660e-11;
-            y0 = z + 2.02226624879595063154e-21;
+            y0 = (z + 2.02226624879595063154e-21) as f64;
             y1 = (z - y0) + 2.02226624879595063154e-21;
         }
         return -1, y0, y1;
@@ -1097,24 +1100,24 @@ fn i32, f64, f64 rv_rempio2(f64 x) {
         f64 r = t - dn * 1.57079632673412561417e+00;
         f64 w = dn * 6.07710050650619224932e-11;
         if n < countof(RV_NPIO2_HW) && ix != RV_NPIO2_HW[n - 1] {
-            y0 = r - w;
+            y0 = (r - w) as f64;
         } else {
             i32 j = ix >> 20;
-            y0 = r - w;
+            y0 = (r - w) as f64;
             i32 i = j - ((rv_hi(y0) >> 20) & 0x7ff);
             if i > 16 {
                 t = r;
                 w = dn * 6.07710050630396597660e-11;
                 r = t - w;
                 w = dn * 2.02226624879595063154e-21 - ((t - r) - w);
-                y0 = r - w;
+                y0 = (r - w) as f64;
                 i = j - ((rv_hi(y0) >> 20) & 0x7ff);
                 if i > 49 {
                     t = r;
                     w = dn * 2.02226624871116645580e-21;
                     r = t - w;
                     w = dn * 8.47842766036889956997e-32 - ((t - r) - w);
-                    y0 = r - w;
+                    y0 = (r - w) as f64;
                 }
             }
         }
@@ -1593,7 +1596,7 @@ pub fn f32 expf(f32 x) {
             return 0.0;
     }
     f64 z = rv_from(0x40471547652b82fe) * x as f64;
-    f64 kd = z + 6755399441055744.0;
+    f64 kd = (z + 6755399441055744.0) as f64;
     u64 ki = bitcast(kd);
     kd -= 6755399441055744.0;
     f64 r = z - kd;

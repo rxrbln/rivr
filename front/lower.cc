@@ -1220,8 +1220,9 @@ struct Lower {
   // only u64 needs the unsigned conversion, narrower ints are exact in i64
   Inst* fcast(Inst* v, Type* from, Type* to) {
     if (from->isFloat() && to->isFloat()) {
+      // the same type: a rounding where values may hold more
       if (from->bits == to->bits)
-        return v;
+        return M.excess && from->bits >= 32 && !foldable(v) ? conv(Op::FConv, v, ity(to), true) : v;
       if (foldable(v))
         return fconst(fval(v), ity(to));
       return conv(Op::FConv, v, ity(to), true);

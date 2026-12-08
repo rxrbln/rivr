@@ -1,3 +1,4 @@
+// flags-i386: -mieee
 // memory operands of arithmetic: loads folded into their one user (sums,
 // differences, bit operations, products, quotients, compares, float
 // arithmetic and compares) through slots, globals, pointers and indexed
