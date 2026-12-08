@@ -116,6 +116,9 @@ static const char* names[] = {
     "cmeq.v",
     "uminv.v",
     "shrn.v",
+    "mla.v",
+    "mull.v",
+    "mlal.v",
     "whilelt",
     "ptrue",
     "cntp",
@@ -590,7 +593,10 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case ZUZP1:
   case ZSRI:
   case ZXAR: s.cls = OC_VALU; break;
-  case VMUL: s.cls = OC_VMUL; break;
+  case VMUL:
+  case VMLA:
+  case VMULL:
+  case VMLAL: s.cls = OC_VMUL; break;
   case VFADD:
   case VFSUB:
   case VFMUL:
@@ -1017,7 +1023,22 @@ struct A64Emitter : Emitter {
       break;
     case VCMEQ: b32(0x6E208C00 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMINV: b32(0x6E31A800 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VSHRN: b32(0x0F0C8400 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VSHRN: {
+      u32 nb = m.aux & 63, rnd = m.aux >> 6 & 1;
+      b32(0x0F008400u | rnd << 11 | (2 * nb - (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    }
+    case VMLA:
+      b32(0x4E209400u | (u32)(m.imm >> 4 & 1) << 29 | (u32)(m.imm & 3) << 22 | E(m.r[3]) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
+      break;
+    case VMULL:
+      b32(0x0E20C000u | (u32)(m.imm >> 3 & 1) << 30 | (u32)(m.imm >> 2 & 1) << 29 | (u32)(m.imm & 3) << 22 | E(m.r[2]) << 16 |
+          E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    case VMLAL:
+      b32(0x0E208000u | (u32)(m.imm >> 4 & 1) << 30 | (u32)(m.imm >> 2 & 1) << 29 | (u32)(m.imm & 3) << 22 |
+          (u32)(m.imm >> 3 & 1) << 13 | E(m.r[3]) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
+      break;
     // SVE, p0 governing
     case WHILELT: b32(0x25201400 | (u32)m.imm << 22 | E(m.r[0]) << 16 | 31u << 5 | m.aux); break;  // aux 1: p1
     case PTRUE: b32(0x2518E3E0 | (u32)m.imm << 22); break;

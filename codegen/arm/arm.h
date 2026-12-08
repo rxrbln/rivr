@@ -140,7 +140,10 @@ enum Op : u16 {
   VDUPE,  // d from a general register / element 0 of n
   VCMEQ,  // d, n, m: lane masks of equality
   VUMINV,
-  VSHRN,  // d, n: smallest byte; halves shifted right by 4 to bytes
+  VSHRN,  // d, n: imm = shift, aux = narrow bits | round << 6
+  VMLA,   // d, d, n, m: d += n * m (imm >> 4: subtract, mls)
+  VMULL,  // d, n, m: widening multiply; imm = narrow size | uns << 2 | q << 3
+  VMLAL,  // d, d, n, m: widening mla/mls; imm = narrow size | uns << 2 | sub << 3 | q << 4
   // SVE, p0 the governing predicate; imm = lane size (0 B .. 3 D)
   WHILELT,  // rem: p0 = lanes below rem
   PTRUE,    // p0 = all lanes

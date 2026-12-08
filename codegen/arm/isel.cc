@@ -88,6 +88,164 @@ struct Sel : ISel {
   }
 
   bool sve, sve2;  // SVE instead of NEON, SVE2
+  struct Shrn {
+    Inst* src = nullptr;
+    u8 shift = 0, round = 0;
+  };
+  Vec<u8> vnarrow, wmul, vmulFused, vshrnSkip;
+  Vec<Inst*> vmlaMul;
+  Vec<Shrn> vshrnInfo;
+
+  // whether x (a narrow load, field, or constant splat) fits in narrow width
+  // N = 8 << (L - 1) with signedness sgn (0 unsigned, 1 signed)
+  static bool narrowFit(Inst* x, u32 L, bool sgn) {
+    u32 N = 8u << (L - 1);
+    if (x->op == ::Op::VLoad || x->op == ::Op::VField) {
+      u32 s = lg(x->size);
+      if (s >= L)
+        return false;
+      return s < L - 1 ? (sgn || !x->sign) : (bool)x->sign == sgn;
+    }
+    if (x->op == ::Op::VSplat && isC(x->args[0])) {
+      u64 mask = (1ull << (2 * N)) - 1, v = (u64)x->args[0]->imm & mask;
+      if (!sgn)
+        return v < (1ull << N);
+      i64 sv = (i64)(v << (64 - 2 * N)) >> (64 - 2 * N);
+      return sv >= -(1ll << (N - 1)) && sv < (1ll << (N - 1));
+    }
+    return false;
+  }
+  static bool isNarrowSrc(Inst* x) {
+    return (x->op == ::Op::VLoad && x->imm < 2 && x->size < laneBytes(x->ty)) ||
+           (x->op == ::Op::VField && x->size < laneBytes(x->ty));
+  }
+  static bool isSplatConst(Inst* x, u32 bits, u64 want) {
+    if (x->op != ::Op::VSplat || !isC(x->args[0]))
+      return false;
+    u64 mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+    return ((u64)x->args[0]->imm & mask) == (want & mask);
+  }
+  void analyzeNeon() {
+    vnarrow.resize(f.nextId);
+    wmul.resize(f.nextId);
+    vmulFused.resize(f.nextId);
+    vshrnSkip.resize(f.nextId);
+    vmlaMul.resize(f.nextId);
+    vshrnInfo.resize(f.nextId);
+    // 1. shrn / rshrn: right shift feeding a truncating vector store
+    for (Block* b : f.blocks)
+      for (Inst* st : b->insts) {
+        if (st->dead || st->op != ::Op::VStore)
+          continue;
+        u32 n = st->imm >= 2 ? (u32)st->imm : 1;
+        for (u32 k = 0; k < n; k++) {
+          Inst* val = st->args[1 + k];
+          if (isVecFloat(val->ty) || st->size >= laneBytes(val->ty))
+            continue;
+          u32 L = lg(laneBytes(val->ty)), nb = 4u << L;
+          if ((val->op != ::Op::ShrL && val->op != ::Op::ShrA) || val->bb != b || realUsers(val) != 1 || !isC(val->args[1]))
+            continue;
+          i64 sh = val->args[1]->imm;
+          if (sh < 1 || sh > (i64)nb)
+            continue;
+          Inst* src = val->args[0];
+          u8 rnd = 0;
+          if (src->op == ::Op::Add && src->bb == b && realUsers(src) == 1) {
+            u64 half = 1ull << (sh - 1);
+            for (u32 j = 0; j < 2; j++)
+              if (isSplatConst(src->args[j], 2 * nb, half)) {
+                vshrnSkip[src->id] = 1;
+                src = src->args[1 - j];
+                rnd = 1;
+                break;
+              }
+          }
+          vshrnSkip[val->id] = 1;
+          vshrnInfo[val->id] = Shrn{src, (u8)sh, rnd};
+        }
+      }
+    // skip splats whose only real users were absorbed into rshrn
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op != ::Op::VSplat || !realUsers(i))
+          continue;
+        bool all = true;
+        for (Inst* u : i->users)
+          if (u->op != ::Op::DbgValue && !vshrnSkip[u->id])
+            all = false;
+        if (all)
+          vshrnSkip[i->id] = 1;
+      }
+    // 2. widening multiplies (umull / smull) on v16 and v32
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead || !isVecTy(i->ty) || isVecFloat(i->ty) || (i->ty != IT_V16 && i->ty != IT_V32))
+          continue;
+        if (!isNarrowSrc(i) && !(i->op == ::Op::VSplat && isC(i->args[0])))
+          continue;
+        if (!realUsers(i))
+          continue;
+        bool ok = true;
+        for (Inst* u : i->users)
+          if (u->op != ::Op::DbgValue && (u->op != ::Op::Mul || u->ty != i->ty))
+            ok = false;
+        if (ok)
+          vnarrow[i->id] = 1;
+      }
+    for (Block* b : f.blocks)
+      for (Inst* m : b->insts) {
+        if (m->dead || m->op != ::Op::Mul || (m->ty != IT_V16 && m->ty != IT_V32))
+          continue;
+        Inst *a = m->args[0], *c = m->args[1];
+        if (!vnarrow[a->id] || !vnarrow[c->id] || (!isNarrowSrc(a) && !isNarrowSrc(c)))
+          continue;
+        u32 L = lg(laneBytes(m->ty));
+        if (narrowFit(a, L, false) && narrowFit(c, L, false))
+          wmul[m->id] = 1;
+        else if (narrowFit(a, L, true) && narrowFit(c, L, true))
+          wmul[m->id] = 2;
+      }
+    bool chg = true;
+    while (chg) {
+      chg = false;
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts) {
+          if (!vnarrow[i->id])
+            continue;
+          bool ok = true;
+          for (Inst* u : i->users)
+            if (u->op != ::Op::DbgValue && !wmul[u->id])
+              ok = false;
+          if (!ok) {
+            vnarrow[i->id] = 0;
+            for (Inst* u : i->users)
+              if (u->op != ::Op::DbgValue)
+                wmul[u->id] = 0;
+            chg = true;
+          }
+        }
+    }
+    // 3. integer mla / mls (and umlal / smlal / umlsl / smlsl) on v8, v16, v32
+    for (Block* b : f.blocks)
+      for (Inst* s : b->insts) {
+        if (s->dead || vshrnSkip[s->id] || (s->op != ::Op::Add && s->op != ::Op::Sub))
+          continue;
+        if (!isVecTy(s->ty) || isVecFloat(s->ty) || laneBytes(s->ty) > 4)
+          continue;
+        Inst* pick = nullptr;
+        for (u32 k = s->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
+          Inst* m = s->args[k];
+          if (m->op != ::Op::Mul || m->ty != s->ty || m->bb != b || realUsers(m) != 1 || vmulFused[m->id])
+            continue;
+          if (!pick || (wmul[m->id] && !wmul[pick->id]))
+            pick = m;
+        }
+        if (pick) {
+          vmulFused[pick->id] = 1;
+          vmlaMul[s->id] = pick;
+        }
+      }
+  }
   // fmsub, fnmadd, fnmsub; NEON fmls, SVE fmls, fnmla, fnmls
   u32 fmaNegs(u8 ty) override { return isVecTy(ty) && !sve ? 1 : 3; }
   bool ffr = false;  // setffr done for the first-faulting loads since the last VLen
@@ -802,9 +960,10 @@ struct Sel : ISel {
   }
 
   // NEON narrower elements: ldr b, h, s or d, then ushll/sshll #0 a lane
-  // width at a time; stores xtn a width at a time, then str
+  // width at a time; stores shrn/rshrn or xtn a width at a time, then str
   void neonExtLoad(Inst* i, Inst* a, u32 L) {
-    u32 s = lg(i->size), bytes = 16u >> (L - s), cur = newV(RC_VEC);
+    u32 s = lg(i->size), bytes = 16u >> (L - s), end = vnarrow.n && vnarrow[i->id] ? L - 1 : L;
+    u32 cur = !isVecFloat(i->ty) && s == end ? v(i) : newV(RC_VEC);
     MInst m = mI(VLDN, cur, 0, 0);
     m.aux = bytes;
     addrMode(a, m, 1, bytes);
@@ -813,22 +972,34 @@ struct Sel : ISel {
       put(mI(VFCVTL, v(i), cur, 0));
       return;
     }
-    for (u32 w = s; w < L; w++) {
-      u32 d = w + 1 == L ? v(i) : newV(RC_VEC);
+    for (u32 w = s; w < end; w++) {
+      u32 d = w + 1 == end ? v(i) : newV(RC_VEC);
       MInst x = mI(VXTL, d, cur, w);
       x.aux = i->sign;
       put(x);
       cur = d;
     }
   }
-  void neonTruncStore(Inst* i, Inst* a, u32 rv, u32 L) {
-    u32 s = lg(i->size), bytes = 16u >> (L - s);
-    bool f = isVecFloat(i->args[1]->ty);
+  u32 neonNarrow(Inst* val, u32 L, u32 s, u32 dstFinal) {
+    bool f = isVecFloat(val->ty);
+    Shrn sh = vshrnInfo.n ? vshrnInfo[val->id] : Shrn{};
+    u32 rv = sh.shift ? reg(sh.src) : reg(val);
     for (u32 w = L; w > s; w--) {
-      u32 d = newV(RC_VEC);
-      put(f ? mI(VFCVTN, d, rv, 0) : mI(VXTN, d, rv, w - 1));
+      u32 d = w - 1 == s && dstFinal ? dstFinal : newV(RC_VEC);
+      if (w == L && sh.shift) {
+        MInst x = vu(VSHRN, d, rv, sh.shift);
+        x.aux = (4u << L) | (u32)sh.round << 6;
+        put(x);
+      } else {
+        put(f ? mI(VFCVTN, d, rv, 0) : mI(VXTN, d, rv, w - 1));
+      }
       rv = d;
     }
+    return rv;
+  }
+  void neonTruncStore(Inst* i, Inst* a, Inst* val, u32 L) {
+    u32 s = lg(i->size), bytes = 16u >> (L - s);
+    u32 rv = neonNarrow(val, L, s, 0);
     MInst m = mS(VSTN, 0, rv, 0);
     m.aux = bytes;
     addrMode(a, m, 0, bytes);
@@ -886,13 +1057,13 @@ struct Sel : ISel {
     for (Inst* f : i->users) {
       if (f->op != ::Op::VField)
         continue;
-      u32 cur = V0 + 28 + (u32)f->imm;
-      if (s == L) {
+      u32 cur = V0 + 28 + (u32)f->imm, end = !sve && vnarrow.n && vnarrow[f->id] ? L - 1 : L;
+      if (s == end) {
         vmove(v(f), cur);
         continue;
       }
-      for (u32 w = s; w < L; w++) {
-        u32 d = w + 1 == L ? v(f) : newV(RC_VEC);
+      for (u32 w = s; w < end; w++) {
+        u32 d = w + 1 == end ? v(f) : newV(RC_VEC);
         MInst x = sve ? mI(ZUNPK, d, cur, w + 1) : mI(VXTL, d, cur, w);
         x.aux = f->sign;
         put(x);
@@ -903,14 +1074,19 @@ struct Sel : ISel {
   void segStore(Inst* i) {
     u32 n = (u32)i->imm, s = lg(i->size), L = lg(laneBytes(i->args[1]->ty));
     for (u32 k = 0; k < n; k++) {
-      u32 cur = reg(i->args[1 + k]);
+      Inst* val = i->args[1 + k];
       if (s == L) {
-        vmove(V0 + 28 + k, cur);
+        vmove(V0 + 28 + k, reg(val));
         continue;
       }
+      if (!sve) {
+        neonNarrow(val, L, s, V0 + 28 + k);
+        continue;
+      }
+      u32 cur = reg(val);
       for (u32 w = L; w > s; w--) {
         u32 d = w - 1 == s ? V0 + 28 + k : newV(RC_VEC);
-        put(mI(sve ? ZUZP1 : VXTN, d, cur, w - 1));
+        put(mI(ZUZP1, d, cur, w - 1));
         cur = d;
       }
     }
@@ -942,8 +1118,31 @@ struct Sel : ISel {
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    // in the rotate's xar, compared again by VAll and VFirst
-    if (xarOf(i) || (i->op == ::Op::Not && fusedEq(a)) || vecForm(i))
+    // in the rotate's xar, compared again by VAll and VFirst, or fused in NEON
+    if (xarOf(i) || (i->op == ::Op::Not && fusedEq(a)))
+      return;
+    if (!sve && vshrnSkip.n && (vshrnSkip[i->id] || vmulFused[i->id]))
+      return;
+    if (!sve && wmul.n && i->op == ::Op::Mul && wmul[i->id]) {
+      u32 sz = lg(laneBytes(i->ty)), uns = wmul[i->id] == 1 ? 1u : 0u;
+      put(vm(VMULL, v(i), reg(a), reg(b), (sz - 1) | uns << 2));
+      return;
+    }
+    if (!sve && vmlaMul.n && vmlaMul[i->id]) {
+      Inst* m = vmlaMul[i->id];
+      Inst* o = m == b ? a : b;
+      u32 sz = lg(laneBytes(i->ty));
+      bool sub = i->op == ::Op::Sub;
+      vmove(v(i), reg(o));
+      MInst x = wmul[m->id]
+                    ? vm(VMLAL, v(i), v(i), reg(m->args[0]), (sz - 1) | (wmul[m->id] == 1 ? 4u : 0u) | (u32)sub << 3)
+                    : vm(VMLA, v(i), v(i), reg(m->args[0]), sz | (u32)sub << 4);
+      x.nu = 3;
+      x.r[3] = reg(m->args[1]);
+      put(x);
+      return;
+    }
+    if (vecForm(i))
       return;
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
                                                                                                                : i->ty;
@@ -1007,24 +1206,28 @@ struct Sel : ISel {
         segStore(i);
         break;
       }
+      if (!sve && i->size < laneBytes(t)) {
+        neonTruncStore(i, a, b, sz);
+        break;
+      }
       u32 rv = reg(b);
       if (sve) {
         MInst m = mS(ZST1, 0, rv, lg(i->size) | sz << 2);
         zmem(m, a, i->size, 0);
         put(m);
-      } else if (i->size < laneBytes(t))
-        neonTruncStore(i, a, rv, sz);
-      else {
+      } else {
         MInst m = mS(STRQ, 0, rv, 0);
         addrMode(a, m, 0, 16);
         put(m);
       }
       break;
     }
-    case ::Op::VSplat:
+    case ::Op::VSplat: {
+      u32 dsz = !sve && !fl && vnarrow.n && vnarrow[i->id] ? sz - 1 : sz;
       // SVE dup takes SP for encoding 31
-      put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : sz));
+      put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : dsz));
       break;
+    }
     case ::Op::VIota: put(vu(ZINDEX, v(i), reg(a), sz)); break;
     case ::Op::VLanes: {
       MInst m = mP(CNTV);
@@ -1118,7 +1321,9 @@ struct Sel : ISel {
         break;
       }
       u32 t = newV(RC_VEC), d = v(i);
-      put(vu(VSHRN, t, ra, 0));
+      MInst sr = vu(VSHRN, t, ra, 4);
+      sr.aux = 8;
+      put(sr);
       put(mI(FMOV_XF, d, t, 1));
       put(mR(ORN, d, XZR, d));
       put(mI(RBIT, d, d, 0));
@@ -1513,6 +1718,8 @@ void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   }
   Sel s(m, f, mf, ext);
   s.tgt = this;
+  if (vec && !(ext & EXT_SVE))
+    s.analyzeNeon();
   s.run();
 }
 
