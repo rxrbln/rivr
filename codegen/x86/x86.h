@@ -553,9 +553,11 @@ struct X86 : Target {
   // the aux bits of a whole vector move of the unit
   u32 vecAux() const;
   // vector operations d = a op s whose s may be a memory operand (X_MEM)
-  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKLDQ) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD); }
+  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKLDQ) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD) || op == PMADDWD; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
+    if (m.nd == 1 && !m.nu && ((m.op == MOVDQU_LD && (m.flags & MF_DATA) && !(m.aux & X_MASK)) || m.op == VZERO))
+      return true;
     if (m32 && m.nd == 1 && !m.nu && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF))
       return true;
     return m.op == MOVRI && m.nd == 1 && m.nu == 0;
@@ -608,6 +610,7 @@ struct X86 : Target {
   // of bits, an 80-bit one's sign and exponent in top
   Vec<u32> pool;
   u32 poolEntry(IRModule& M, u64 bits, u32 size, u16 top = 0);
+  u32 vecPoolEntry(IRModule& M, const u8* d, u32 size);
 };
 
 // i386 results: eax, edx (a pair's high word), ecx; P_RET and P_CALL aux

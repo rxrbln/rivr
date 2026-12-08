@@ -1817,6 +1817,53 @@ struct Sel : ISel {
     default: return false;
     }
   }
+  bool sse2Legacy() const { return !mmx() && !avx() && !evex() && (!m32 || (T->ext & EXT_SSE2)); }
+  bool splatZero(Inst* x) const {
+    if (x->op != ::Op::VSplat || x->args[0]->op != ::Op::Const)
+      return false;
+    u32 lb = laneBytes(x->ty);
+    u64 val = m32 && x->ty == IT_V64 ? (u64)(u32)x->args[0]->imm : (u64)x->args[0]->imm;
+    u64 mask = lb == 8 ? ~0ull : (1ull << (8 * lb)) - 1;
+    return (val & mask) == 0;
+  }
+  bool splatPoolOk(Inst* x) const { return sse2Legacy() && x->op == ::Op::VSplat && x->args[0]->op == ::Op::Const && !splatZero(x); }
+  u32 splatPool(Inst* x) {
+    u8 d[16];
+    u32 lb = laneBytes(x->ty);
+    u64 val = m32 && x->ty == IT_V64 ? (u64)(u32)x->args[0]->imm : (u64)x->args[0]->imm;
+    for (u32 o = 0; o < 16; o += lb)
+      for (u32 j = 0; j < lb; j++)
+        d[o + j] = (u8)(val >> (8 * j));
+    return T->vecPoolEntry(M, d, 16);
+  }
+  bool onlySplatFold(Inst* x) {
+    if (!splatPoolOk(x))
+      return false;
+    for (Inst* u : x->users) {
+      if (u->op == ::Op::DbgValue)
+        continue;
+      if (u->args.n < 2 || u->args[0] == u->args[1])
+        return false;
+      Inst *a = u->args[0], *b = u->args[1];
+      if (memLoad(a) || memLoad(b))
+        return false;
+      if (u->op == ::Op::And && (andNot(a) || andNot(b)))
+        return false;
+      if (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) {
+        if (!((isU15(a) && isS16(b)) || (isU15(b) && isS16(a))))
+          return false;
+        if (x == a && splatPoolOk(b))
+          return false;
+        continue;
+      }
+      const VecForm* f = vecOf(u->op, u->ty);
+      if (!f || f->shape != VS_BIN || !X86::vecFold(f->mop))
+        return false;
+      if (x == a && (!vecCommut(u->op) || splatPoolOk(b)))
+        return false;
+    }
+    return true;
+  }
   void vecPut(MInst m, const VecForm& f, Inst* i) override {
     if (f.shape == VS_BIN && (memLoad(i->args[0]) || memLoad(i->args[1]))) {
       Inst* ld = memLoad(i->args[0]) ? i->args[0] : i->args[1];
@@ -1831,6 +1878,27 @@ struct Sel : ISel {
       addrMode(ld->args[0], m, 2, 16);
       put(vm(m));
       return;
+    }
+    if (f.shape == VS_BIN && sse2Legacy() && X86::vecFold(m.op) && i->args[0] != i->args[1]) {
+      Inst* sp = splatPoolOk(i->args[1]) ? i->args[1] : (vecCommut(i->op) && splatPoolOk(i->args[0]) ? i->args[0] : nullptr);
+      if (sp) {
+        u32 other = sp == i->args[0] ? m.r[2] : m.r[1];
+        vcopy(m.r[0], other);
+        m.r[1] = m.r[0];
+        m.aux |= X_MEM;
+        m.sym = splatPool(sp);
+        m.imm = 0;
+        if (pcb) {
+          m.flags = MF_PCREL;
+          m.r[2] = pcb;
+          m.nu = 2;
+        } else {
+          m.flags = MF_DATA;
+          m.nu = 1;
+        }
+        put(vm(m));
+        return;
+      }
     }
     if (!vex() && !evex() && f.shape != VS_UN) {
       if (f.shape == VS_BIN && vecCommut(i->op)) {
@@ -2122,7 +2190,7 @@ struct Sel : ISel {
   }
 
   // a permute control loaded from a global, read by the permutes from memory
-  static bool ctlMem(Inst* c) { return c->op == ::Op::VLoad && c->aux == 2 && c->args[0]->op == ::Op::Global; }
+  bool ctlMem(Inst* c) const { return !pcb && c->op == ::Op::VLoad && c->aux == 2 && c->args[0]->op == ::Op::Global; }
   static bool onlyCtl(Inst* c) {
     for (Inst* u : c->users)
       if (u->op != ::Op::DbgValue && (u->op != ::Op::VPerm || u->args[0] == c || (u->args.n > 2 && u->args[2] == c)))
@@ -2325,6 +2393,31 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VSplat: {
+      // legacy SSE2 constant splats: zero by pxor, others from deduplicated
+      // 16-byte aligned .rodata (.Lvconst), or folded directly into binary ops
+      if (sse2Legacy() && a->op == ::Op::Const) {
+        if (splatZero(i)) {
+          MInst z = mP(VZERO);
+          z.nd = 1;
+          z.r[0] = v(i);
+          put(vm(z));
+          break;
+        }
+        if (onlySplatFold(i))
+          break;
+        MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
+        m.aux |= X_ALIGN;
+        m.sym = splatPool(i);
+        if (pcb) {
+          m.flags = MF_PCREL;
+          m.r[1] = pcb;
+        } else {
+          m.nu = 0;
+          m.flags = MF_DATA;
+        }
+        put(m);
+        break;
+      }
       // 3DNow! constants: their bits from an immediate, zero by pxor
       if (fl && mmx() && a->op == ::Op::Const) {
         if (unusedOne(i))

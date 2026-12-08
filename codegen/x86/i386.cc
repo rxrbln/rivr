@@ -271,6 +271,26 @@ u32 X86::poolEntry(IRModule& M, u64 bits, u32 size, u16 top) {
   return M.globals.n - 1;
 }
 
+u32 X86::vecPoolEntry(IRModule& M, const u8* d, u32 size) {
+  for (u32 g : pool) {
+    const Vec<u8>& x = M.globals[g].data;
+    bool same = x.n == size;
+    for (u32 k = 0; k < size && same; k++)
+      same = x.p[k] == d[k];
+    if (same)
+      return g;
+  }
+  Global& g = M.globals.add();
+  char nm[32];
+  snprintf(nm, sizeof nm, ".Lvconst%u", M.globals.n - 1);
+  g.name = strtab.intern(nm);
+  g.align = 16;
+  for (u32 k = 0; k < size; k++)
+    g.data.push(d[k]);
+  pool.push(M.globals.n - 1);
+  return M.globals.n - 1;
+}
+
 // call main (argc and argv pushed below 8 bytes of padding: esp stays
 // 16-byte aligned at the call), exit(eax) by int 0x80
 void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
