@@ -9,7 +9,8 @@
 // dead code removal by irCleanup. Then element-wise
 // loops become vector loops (comp/vectorize.cc), repeated loads of a block
 // are removed, and byte loads and stores of consecutive addresses combine
-// into wide accesses. Instructions are never moved, so the order constraints of the
+// into wide accesses. Instructions move only to the end of a loop preheader
+// (loop-invariant code motion), so the order constraints of the
 // backends (phis first, CallRes right after its call) stay intact.
 #include "simplify.h"
 
@@ -5835,6 +5836,35 @@ struct Opt {
     }
     return true;
   }
+  // --- loop-invariant code motion ---
+
+  // A pure operation of a loop whose operands are defined outside it (or
+  // by operations moved before) runs once at the end of its preheader
+  // (Aho, Lam, Sethi and Ullman, 2006, 9.5.2), inner loops first, so
+  // outer loops take it further, with its constants (selection places
+  // those at their uses). Not divisions (they may trap), vectors, or
+  // compares that only tests use (they fold into them). No pressure limit:
+  // a spilled invariant costs a reload, less than recomputing it.
+  bool invariantOp(const Loop& L, Inst* x) {
+    Op o = x->op;
+    if (!numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU))
+      return false;
+    for (Inst* a : x->args)
+      if (L.in[a->bb->id] && !isC(a))
+        return false;
+    // a displacement of its accesses costs nothing (of a register, not of
+    // an address constant that selection builds with it)
+    if (o == Op::Add && x->args[0]->op != Op::Global && isC(x->args[1]) && M.addr.dispFits(x->args[1]->imm) &&
+        addressOnly(x))
+      return false;
+    if (isCmp(o) || isFCmp(o)) {
+      bool tests = true;
+      for (Inst* u : x->users)
+        tests &= u->op == Op::CondBr || u->op == Op::Select || u->op == Op::DbgValue;
+      return !tests;
+    }
+    return true;
+  }
   // x (and its constants in L) to the end of P, or the equal value there: which
   Inst* moveToEnd(const Loop& L, Inst* x, Block* P) {
     for (Inst* a : x->args)
@@ -5867,6 +5897,29 @@ struct Opt {
       if (!liftable(L, a, depth + 1))
         return false;
     return true;
+  }
+  bool hoistInvariants() {
+    dominators();
+    bool any = false;
+    Loop L;
+    Vec<Inst*> xs;
+    for (u32 r = rpo.n; r-- > 0;) {
+      if (!loopAt(rpo[r], L) || L.P->succs.n != 1)
+        continue;
+      for (Block* b : rpo) {
+        if (!L.in[b->id])
+          continue;
+        xs.clear();
+        for (Inst* x : b->insts)
+          xs.push(x);
+        for (Inst* x : xs)
+          if (!x->dead && invariantOp(L, x)) {
+            moveToEnd(L, x, L.P);
+            any = true;
+          }
+      }
+    }
+    return any;
   }
 
   // a loop the count register may count (FT_CLOOP): innermost (no other
@@ -8519,6 +8572,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     irCleanup(f);
   o.sinkFromLoops();
   o.preheaders();
+  if (o.hoistInvariants())
+    irCleanup(f);
   // the edge blocks kept for slot ends are bypassed where they are empty now
   Vec<u8> emptied;
   if (colorSlots(f, emptied)) {

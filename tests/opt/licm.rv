@@ -1,0 +1,55 @@
+// exit: 0
+// ir-flags: --unroll 0
+// loop-invariant code motion: pick's k * k, in its conditional store and
+// in the sum after it (neither dominates the other), moves before the
+// loop, where the two are one (3 mul, 4 without the motion); a division
+// by an invariant stays in a loop that may run zero times (it could trap:
+// quot with d = 0 and no iterations); nested's k << 3 moves out of both
+// loops; values that change in the loop stay
+// ir-count: 3 = mul %
+// ir-count: 1 = divs %
+fn i64 pick(*i64 a, *i64 out, usize n, i64 k) {
+    i64 s = 0;
+    for (usize i = 0; i < n; i += 1) {
+        if (a[i] > 2)
+            out[i] = a[i] * (k * k);
+        s += k * k;
+    }
+    s
+}
+
+fn i64 step(*i64 a, usize n) {
+    i64 s = 0;
+    for (usize i = 0; i < n; i += 1)
+        s += a[i] + (i * 5) as i64;
+    s
+}
+
+fn i64 quot(*i64 a, usize n, i64 d) {
+    i64 s = 0;
+    for (usize i = 0; i < n; i += 1)
+        s += a[i] / d;
+    s
+}
+
+fn i64 nested(*i64 a, usize n, usize m, i64 k) {
+    i64 s = 0;
+    for (usize i = 0; i < n; i += 1)
+        for (usize j = 0; j < m; j += 1)
+            s += a[(i * m + j) % 6] + (k << 3);
+    s
+}
+
+fn isize main() {
+    [6]i64 a, o;
+    for (usize k = 0; k < countof(a); k += 1)
+        a[k] = k as i64 * 3 + 1;
+    i64 bad = 0;
+    bad += if (pick(&a[0], &o[0], countof(a), 3) == 54 && o[5] == 144) 0 else 1;
+    bad += if (pick(&a[0], &o[0], 0, 3) == 0) 0 else 2;
+    bad += if (step(&a[0], countof(a)) == 51 + 75) 0 else 4;
+    bad += if (quot(&a[0], 0, 0) == 0 && quot(&a[0], countof(a), 2) == 24) 0 else 8;
+    bad += if (nested(&a[0], 2, 3, 1) == 51 + 48) 0 else 16;
+    bad += if (nested(&a[0], 0, 3, 1) == 0 && nested(&a[0], 2, 0, 1) == 0) 0 else 32;
+    bad as isize
+}

@@ -1520,6 +1520,29 @@ Working end to end on all targets:
   unrolled loop keeps its counter); Pentium model clocks (`--cpu
   i586+mmx`) CoreMark -1.7%, LINPACK -1.8%; `.text` +0.9 to 1.7 KB per
   target over the tests, most of it LINPACK's (`tests/opt/unswitch.rv`).
+- Loop-invariant code motion in the IR (`-O1` on, after the loop
+  passes, when the preheaders exist; Aho, Lam, Sethi and Ullman 2006,
+  9.5.2): a pure operation of a loop whose operands are defined outside
+  it (or by operations moved before) moves with its constants to the end
+  of the preheader, inner loops first so outer loops take it further,
+  where it merges with an equal value there. That covers what lies in
+  only some paths of the loop (a conditional store's index product, the
+  row bases of CoreMark's matrix loops) and what the machine LICM above
+  cannot move (non-rematerializable chains). Not moved: divisions (they
+  may trap in a loop that runs zero times), vector operations, compares
+  only tests use (they fold into the branch), and address sums of a base
+  and a displacement the target's address mode takes. Without a register
+  pressure limit: a limit at the target's integer registers less the
+  values live through the loop measured worse on i386 (CoreMark +1.4%,
+  geometric mean +0.4%), a spilled invariant costs a reload, less than
+  recomputing it. Executed instructions (qemu, the bench tests, against
+  the unswitching above): CoreMark i386 -1.4%, x86-64 -1.2%, PowerPC
+  -1.3%, AArch64 -0.9%, RISC-V 64 -1.9%; image i386 -1.3%; LINPACK
+  -0.2 to -0.9%; geometric mean over the suites i386 -0.41%, x86-64
+  -0.27%, PowerPC -0.33%, AArch64 -0.17%, RISC-V 64 -0.29%, Pentium model
+  clocks -0.13%; losses SHA-256 PowerPC +0.5%,
+  AArch64 +0.1%; `.text` +0.4 to 0.6 KB per target
+  over the tests (`tests/opt/licm.rv`).
 - Runtime unrolling (`-O2`, after scalar promotion, `comp/unroll.cc`;
   Davidson and Jinturkar, "Aggressive loop unrolling in a retargetable
   optimizing compiler", CC 1996; LLVM's UnrollRuntimeLoopRemainder with
