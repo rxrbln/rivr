@@ -8280,7 +8280,7 @@ fn isize main() {
 | `comp/simplify.*` | Algebraic simplification and value numbering keys, shared too |
 | `comp/inline.cc` | Inlining, bottom-up over the call graph (`-O1`) |
 | `comp/argpromote.cc` | In-out pointer parameters as values and results (`-O1`) |
-| `comp/opt.cc` | SSA optimizations for `-O1` |
+| `comp/opt.*`, `comp/opt_mem.cc`, `comp/opt_loop.cc` | SSA optimizations for `-O1`..`-O3` (scalar/CFG, memory/SROA, loops/IVs) |
 | `comp/legalize.cc` | Splits integers wider than the word into words: 64 bits on 32-bit targets, 64 and 32 bits on 16-bit ones |
 | `comp/expand.cc` | Generic expansion of operations a target lacks |
 | `comp/switch.cc` | Switches to compare trees and jump tables |

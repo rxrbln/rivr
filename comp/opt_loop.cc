@@ -1,0 +1,3604 @@
+// rivr - SSA optimizations: loops, unrolling, rotation, LICM, IVs and promotion
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "opt.h"
+
+bool Opt::extendedFrom(Inst* x, u32 b, bool sign, u32 depth) {
+  switch (x->op) {
+  case Op::SExt: return sign && x->imm <= b;
+  case Op::ZExt:
+  case Op::UAddSat: return sign ? x->imm < b : x->imm <= b;
+  case Op::Load:
+  case Op::Arg:
+    return x->size && x->size * 8u <= b && (x->sign == sign || (!x->sign && sign && x->size * 8u < b));
+  case Op::Const:
+    if (isFloatTy(x->ty))
+      return false;
+    return sign ? b >= 64 || (x->imm >= -(1ll << (b - 1)) && x->imm < (1ll << (b - 1)))
+                : x->imm >= 0 && (b >= 63 || x->imm < (1ll << b));
+  case Op::Phi: {
+    for (const ExtStep& e : extPath)
+      if (e.x == x && e.b == b && e.sign == sign)
+        return true;
+    if (!depth)
+      return false;
+    extPath.push(ExtStep{x, b, sign});
+    bool ok = true;
+    for (Inst* a : x->args)
+      if (a != x && !extendedFrom(a, b, sign, depth - 1)) {
+        ok = false;
+        break;
+      }
+    extPath.pop();
+    return ok;
+  }
+  case Op::Select: return depth && extendedFrom(x->args[1], b, sign, depth - 1) && extendedFrom(x->args[2], b, sign, depth - 1);
+  case Op::SMin:
+  case Op::SMax:
+  case Op::UMin:
+  case Op::UMax: return depth && extendedFrom(x->args[0], b, sign, depth - 1) && extendedFrom(x->args[1], b, sign, depth - 1);
+  case Op::Add: return depth && fitsIncrement(x, b, sign, depth - 1);
+  default: return false;
+  }
+}
+
+bool Opt::below(Inst* c, Inst* v, u32 b, bool sign) {
+  return (c->op == Op::LtS || (c->op == Op::LtU && !sign)) && c->args[0] == v && extendedFrom(c->args[1], b, sign, 2);
+}
+
+// a branch on p < n with n a b-bit value dominates x
+bool Opt::guardedBelow(Inst* x, Inst* p, u32 b, bool sign) {
+  for (i32 d = (i32)x->bb->id; d > 0 && idom[d] >= 0 && idom[d] != d; d = idom[d]) {
+    Block* D = f->blocks[(u32)d];
+    if (D->preds.n != 1)
+      continue;
+    Inst* t = D->preds[0]->term();
+    if (t && t->op == Op::CondBr && t->tgt[0] == D && t->tgt[1] != D && below(t->args[0], p, b, sign))
+      return true;
+  }
+  return false;
+}
+
+// the edge into blk from its k-th predecessor is taken only where v < n
+// for a b-bit n: the predecessor, or the one above a chain of blocks with
+// a single predecessor, branches to it on v < n
+bool Opt::edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign) {
+  Block *to = blk, *p = blk->preds[k];
+  for (u32 d = 0; d < 8; d++) {
+    Inst* t = p->term();
+    if (!t)
+      return false;
+    if (t->op == Op::CondBr)
+      return t->tgt[0] == to && t->tgt[1] != to && below(t->args[0], v, b, sign);
+    if (t->op != Op::Br || p->preds.n != 1)
+      return false;
+    to = p;
+    p = p->preds[0];
+  }
+  return false;
+}
+
+// x = p + 1 for a b-bit p is a b-bit value where p < n for a b-bit n: a
+// branch on it dominates x, or every value entering the phi p is below
+// such an n (x itself, or its extension, by induction). Then p is below
+// the largest b-bit value, which x is at most.
+bool Opt::fitsIncrement(Inst* x, u32 b, bool sign, u32 depth) {
+  if (x->op != Op::Add || x->ty != IT_W || !isK(x->args[1], 1))
+    return false;
+  Inst* p = x->args[0];
+  auto own = [&](Inst* v) { return v == x || ((v->op == Op::SExt || v->op == Op::ZExt) && v->args[0] == x && v->imm == b); };
+  if (p->op == Op::Phi) {
+    for (Inst* a : p->args)
+      if (a != p && !own(a) && !extendedFrom(a, b, sign, depth))
+        return false;
+  } else if (!extendedFrom(p, b, sign, depth)) {
+    return false;
+  }
+  if (guardedBelow(x, p, b, sign))
+    return true;
+  if (p->op != Op::Phi || p->args.n != p->bb->preds.n)
+    return false;
+  for (u32 k = 0; k < p->args.n; k++)
+    if (!edgeBelow(p->bb, k, p->args[k], b, sign))
+      return false;
+  return true;
+}
+
+// An extension from b bits of an increment that fits b bits is the
+// increment itself (induction counters of narrow types).
+void Opt::boundedIncrements() {
+  dominators();
+  for (Block* bb : f->blocks)
+    for (Inst* i : bb->insts) {
+      if (i->dead || (i->op != Op::SExt && i->op != Op::ZExt) || i->imm >= M.wordBits)
+        continue;
+      if (!fitsIncrement(i->args[0], (u32)i->imm, i->op == Op::SExt, 4))
+        continue;
+      replace(i, i->args[0]);
+      changed = true;
+    }
+}
+
+// v * s (an invariant, or the constant c) in D before its terminator
+Inst* Opt::mulAt(Block* D, Inst* v, Inst* s, i64 c) {
+  if (!s && c == 1)
+    return v;
+  Inst* t = D->insts.back();
+  Inst* m = insertAt(D, D->insts.n - 1, Op::Mul, IT_W, t->loc);
+  addArg(m, v);
+  addArg(m, s ? s : constBefore(m, canonW(c, M.wordBits), IT_W));
+  return m;
+}
+
+void Opt::strengthReduce() {
+  dominators();
+  Vec<u8> body;
+  Vec<Block*> work, latches;
+  Vec<SrUse> cand;
+  for (u32 hi = 0; hi < rpo.n; hi++) {
+    Block* H = rpo[hi];
+    latches.clear();
+    for (Block* p : H->preds)
+      if (order[p->id] >= 0 && dominates(H, p))
+        latches.push(p);
+    if (!latches.n || idom[H->id] < 0)
+      continue;
+    body.resize(f->blocks.n);
+    body.fill(0);
+    body[H->id] = 1;
+    work.clear();
+    for (Block* l : latches)
+      if (!body[l->id]) {
+        body[l->id] = 1;
+        work.push(l);
+      }
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      for (Block* p : b->preds)
+        if (!body[p->id] && order[p->id] >= 0) {
+          body[p->id] = 1;
+          work.push(p);
+        }
+    }
+    // invariants available on entry: dominating every edge into H (then
+    // also H's immediate dominator D, where the new invariants go)
+    Block* D = f->blocks[(u32)idom[H->id]];
+    auto entry = [&](Inst* v) {
+      if (body[v->bb->id])
+        return false;
+      for (Block* q : H->preds)
+        if (!body[q->id] && !dominates(v->bb, q))
+          return false;
+      return true;
+    };
+    for (u32 pi = 0; pi < H->insts.n; pi++) {
+      Inst* p = H->insts[pi];
+      if (p->op != Op::Phi)
+        break;
+      if (p->dead || p->ty != IT_W || p->args.n != H->preds.n)
+        continue;
+      // operands from the loop: p, or p + s of one step s
+      Inst* s = nullptr;
+      bool ok = true;
+      for (u32 k = 0; k < p->args.n && ok; k++) {
+        Inst* a = p->args[k];
+        if (!body[H->preds[k]->id] || a == p)
+          continue;
+        Inst* t = nullptr;
+        if (a->op == Op::Add && (a->args[0] == p || a->args[1] == p))
+          t = a->args[a->args[0] == p];
+        ok = t && (isC(t) ? !isFloatTy(t->ty) && (!s || (isC(s) && s->imm == t->imm)) : (!s || s == t) && entry(t));
+        s = ok ? t : s;
+      }
+      if (!s || !ok)
+        continue;
+      // the products of p and of p + c by invariants, by v
+      cand.clear();
+      auto collect = [&](Inst* t, i64 c) {
+        for (Inst* u : t->users) {
+          if (u->dead || u->op != Op::Mul || u->ty != IT_W || !body[u->bb->id])
+            continue;
+          Inst* v = u->args[0] == t ? u->args[1] : u->args[0];
+          if (v != t && !isC(v) && entry(v))
+            cand.push(SrUse{u, v, c});
+        }
+      };
+      collect(p, 0);
+      for (Inst* t : p->users)
+        if (!t->dead && t->op == Op::Add && t->args[0] == p && isC(t->args[1]) && !isFloatTy(t->args[1]->ty) &&
+            body[t->bb->id])
+          collect(t, t->args[1]->imm);
+      msort(cand, [](const SrUse& a, const SrUse& b) { return a.v->id < b.v->id; });
+      for (u32 j = 0; j < cand.n;) {
+        Inst* v = cand[j].v;
+        Inst* sv = isC(s) ? mulAt(D, v, nullptr, s->imm) : mulAt(D, v, s, 0);
+        Inst* q = insertAt(H, 0, Op::Phi, IT_W, p->loc);
+        pi++;
+        for (u32 k = 0; k < H->preds.n; k++) {
+          Block* e = H->preds[k];
+          Inst* a = p->args[k];
+          Inst* val;
+          if (!body[e->id]) {
+            val = insertAt(e, e->insts.n - 1, Op::Mul, IT_W, cand[j].u->loc);
+            addArg(val, a);
+            addArg(val, v);
+          } else if (a == p) {
+            val = q;
+          } else {
+            val = insertAt(e, e->insts.n - 1, Op::Add, IT_W, cand[j].u->loc);
+            addArg(val, q);
+            addArg(val, sv);
+          }
+          addArg(q, val);
+        }
+        for (; j < cand.n && cand[j].v == v; j++) {
+          Inst* u = cand[j].u;
+          if (!cand[j].c) {
+            replace(u, q);
+            continue;
+          }
+          Inst* cv = mulAt(D, v, nullptr, cand[j].c);
+          Inst* x = insertAt(u->bb, indexOf(u->bb, u), Op::Add, IT_W, u->loc);
+          addArg(x, q);
+          addArg(x, cv);
+          replace(u, x);
+        }
+      }
+    }
+  }
+}
+
+// --- loop rotation ---
+
+Inst* Opt::clone(Inst* i, Block* b) {
+  Inst* c = M.A.make<Inst>();
+  c->op = i->op;
+  c->ty = i->ty;
+  c->size = i->size;
+  c->sign = i->sign;
+  c->vol = i->vol;
+  c->ptr = i->ptr;
+  c->tc = i->tc;
+  c->imm = i->imm;
+  c->aux = i->aux;
+  c->loc = i->loc;
+  c->id = f->nextId++;
+  c->bb = b;
+  for (u32 t = 0; t < countof(c->tgt); t++)
+    c->tgt[t] = i->tgt[t];
+  b->insts.push(c);
+  return c;
+}
+
+Block* Opt::blockAfter(Block* after) {
+  Block* b = M.A.make<Block>();
+  b->sealed = b->reachable = true;
+  u32 at = 0;
+  while (f->blocks[at] != after)
+    at++;
+  f->blocks.insert(at + 1, b);
+  return b;
+}
+
+// the predecessors ps of H jump to a new block after the last of them
+Block* Opt::funnel(Block* H, const Vec<Block*>& ps) {
+  stale = true;
+  Vec<u32> ks;
+  for (u32 k = 0; k < H->preds.n; k++)
+    for (Block* p : ps)
+      if (H->preds[k] == p) {
+        ks.push(k);
+        break;
+      }
+  return splitEdges(M, f, H, ks, H->preds[ks.back()], H->term()->loc);
+}
+
+// x's value, from env for loop values (in[block id]) and from its operands
+// outside; depth bounds the walk over invariant address arithmetic
+Opt::EVal Opt::evalOf(Inst* x, const Vec<u8>& in, const Vec<EVal>& env, u32 depth) {
+  if (in[x->bb->id])
+    return x->id < env.n ? env[x->id] : EVal();
+  EVal r;
+  if (isC(x) && !isFloatTy(x->ty)) {
+    r.k = EV_CONST;
+    r.v = x->imm;
+    return r;
+  }
+  if (x->op == Op::Global || x->op == Op::Slot) {
+    r.k = EV_ADDR;
+    r.slot = x->op == Op::Slot;
+    r.g = (u32)x->imm;
+    return r;
+  }
+  if (x->op == Op::Add && depth < 8) {
+    EVal a = evalOf(x->args[0], in, env, depth + 1), b = evalOf(x->args[1], in, env, depth + 1);
+    return add(a, b);
+  }
+  // a phi before the loop whose operands all have one value
+  if (x->op == Op::Phi && depth < 8 && x->args.n) {
+    EVal a = evalOf(x->args[0], in, env, depth + 1);
+    for (u32 k = 1; k < x->args.n && a.k; k++) {
+      EVal b = evalOf(x->args[k], in, env, depth + 1);
+      if (b.k != a.k || b.slot != a.slot || b.g != a.g || b.v != a.v)
+        a = EVal();
+    }
+    return a;
+  }
+  return r;
+}
+
+// sums wrap around as the machine's (two's complement)
+Opt::EVal Opt::add(EVal a, EVal b) {
+  EVal r;
+  i64 s = (i64)((u64)a.v + (u64)b.v);
+  if (a.k == EV_CONST && b.k == EV_CONST) {
+    r.k = EV_CONST;
+    r.v = canonW(s, M.wordBits);
+  } else if ((a.k == EV_ADDR && b.k == EV_CONST) || (a.k == EV_CONST && b.k == EV_ADDR)) {
+    r = a.k == EV_ADDR ? a : b;
+    r.v = s;
+  }
+  r.data = r.k && (a.data || b.data);
+  return r;
+}
+
+// the value instruction i computes from its operands' values
+Opt::EVal Opt::evalInst(Inst* i, const Vec<u8>& in, const Vec<EVal>& env) {
+  EVal r;
+  auto arg = [&](u32 k) { return evalOf(i->args[k], in, env); };
+  if (isC(i) && !isFloatTy(i->ty)) {
+    r.k = EV_CONST;
+    r.v = i->imm;
+    return r;
+  }
+  if (i->op == Op::Global || i->op == Op::Slot) {
+    r.k = EV_ADDR;
+    r.slot = i->op == Op::Slot;
+    r.g = (u32)i->imm;
+    return r;
+  }
+  if (i->op == Op::Add)
+    return add(arg(0), arg(1));
+  if (i->op == Op::Select) {
+    EVal c = arg(0);
+    if (c.k != EV_CONST)
+      return r;
+    r = arg(c.v ? 1 : 2);
+    r.data |= r.k && c.data;
+    return r;
+  }
+  if (i->op == Op::Load && i->ty == IT_W && !i->vol) {
+    EVal a = arg(0);
+    u64 v;
+    if (a.k == EV_ADDR && ((!a.slot && rodata(a.g, a.v, i->size, v)) || known(a, i->size, v))) {
+      r.k = EV_CONST;
+      r.v = extConst((i64)v, i->size * 8, i->sign);
+      r.data = true;
+    }
+    return r;
+  }
+  if (binary(i->op) && i->op != Op::RotL && i->op != Op::RotR && !isFloatTy(i->args[0]->ty)) {
+    EVal a = arg(0), b = arg(1);
+    if (a.k == EV_CONST && b.k == EV_CONST && foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v, (u32)i->imm))
+      r.k = EV_CONST;
+    r.data = r.k && (a.data || b.data);
+    return r;
+  }
+  if (unary(i->op) && !isFloatTy(i->ty) && !isFloatTy(i->args[0]->ty)) {
+    EVal a = arg(0);
+    if (a.k == EV_CONST && foldUnary(i->op, i->ty, i->args[0]->ty, a.v, i->imm, i->sign, M.wordBits, r.v))
+      r.k = EV_CONST;
+    r.data = r.k && a.data;
+  }
+  return r;
+}
+
+bool Opt::isMainEntry() {
+  if (!M.hasMain || f->index != M.mainIdx)
+    return false;
+  if (mainCalled < 0) {
+    mainCalled = 0;
+    for (IRFunc* g : M.funcs)
+      for (Block* b : g->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx) {
+            mainCalled = 1;
+            return false;
+          }
+  }
+  return !mainCalled;
+}
+
+bool Opt::known(const EVal& a, u32 n, u64& v) {
+  KnownMem* km = nullptr;
+  for (KnownMem& k : knownMem)
+    if (k.slot == a.slot && k.obj == a.g)
+      km = &k;
+  if (!km) {
+    knownMem.add();
+    km = &knownMem.back();
+    km->slot = a.slot;
+    km->obj = a.g;
+    km->ok = memoryAt(*km);
+  }
+  if (!km->ok || a.v < 0 || (u64)a.v + n > km->bytes.n)
+    return false;
+  v = 0;
+  for (u32 k = 0; k < n; k++) {
+    i16 b = km->bytes[(u32)a.v + (M.bigEndian ? k : n - 1 - k)];
+    if (b < 0)
+      return false;
+    v = v << 8 | (u64)b;
+  }
+  return true;
+}
+
+// whether the store or call i may change object (slot, obj); off is
+// its constant offset in it when known (-1 otherwise)
+bool Opt::writes(Inst* i, bool slot, u32 obj, i64& off) {
+  off = -1;
+  if (isCall(i->op) || i->op == Op::Syscall)
+    return !slot;
+  if (i->op != Op::Store && i->op != Op::VStore)
+    return false;
+  Inst* o = addrObject(i->args[0]);
+  if (!o || o->op != (slot ? Op::Slot : Op::Global) || (u32)o->imm != obj)
+    return false;
+  i64 d;
+  Inst* b = addrBase(i->args[0], d);
+  if (i->op == Op::Store && b == o)
+    off = d;
+  return true;
+}
+
+// a slot whose address escapes only where no path leads to the loop is
+// private for it
+bool Opt::privateAtLoop(u32 slot) {
+  if (!slotPrivateAt(slot, evalP))
+    return false;
+  for (Block* b : *evalLoop)
+    if (!slotPrivateAt(slot, b))
+      return false;
+  return true;
+}
+
+bool Opt::memoryAt(KnownMem& km) {
+  bool priv = km.slot ? km.obj < slotEscapes.n && (!slotEscapes[km.obj] || privateAtLoop(km.obj))
+                      : globalPrivate(km.obj);
+  u64 size = km.slot ? f->slots[km.obj].size : M.globals[km.obj].size;
+  if (!priv || size > 4096 || !size)
+    return false;
+  i64 off;
+  for (Block* b : *evalLoop)
+    for (Inst* i : b->insts)
+      if (!i->dead && writes(i, km.slot, km.obj, off))
+        return false;
+  // initial data of a global at main's entry
+  Vec<i16> init;
+  init.resize((u32)size);
+  init.fill(-1);
+  bool mainEntry = !km.slot && isMainEntry();
+  if (mainEntry) {
+    const Global& gl = M.globals[km.obj];
+    for (u32 k = 0; k < (u32)size; k++)
+      init[k] = gl.sect == Global::BSS ? 0 : k < gl.data.n ? gl.data[k]
+                                                           : 0;
+    // addresses are known after linking
+    for (const GlobalRef& r : gl.refs)
+      for (u32 k = 0; k < M.wordBits / 8; k++)
+        init[r.off + k] = -1;
+  }
+  u32 nb = f->blocks.n;
+  Vec<Vec<i16>> out;
+  out.resize(nb);
+  Vec<u8> done;
+  done.resize(nb);
+  Vec<i16> st;
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (Block* b : rpo) {
+      st.clear();
+      if (b == f->blocks[0])
+        for (i16 x : init)
+          st.push(x);
+      bool first = st.n == 0;
+      for (Block* p : b->preds) {
+        if (!done[p->id])
+          continue;
+        if (first) {
+          for (i16 x : out[p->id])
+            st.push(x);
+          first = false;
+          continue;
+        }
+        for (u32 k = 0; k < st.n; k++)
+          if (st[k] != out[p->id][k])
+            st[k] = -1;
+      }
+      if (first) {
+        st.resize((u32)size);
+        st.fill(-1);
+      }
+      for (Inst* i : b->insts) {
+        if (i->dead || !writes(i, km.slot, km.obj, off))
+          continue;
+        bool cst = i->op == Op::Store && off >= 0 && isC(i->args[1]) && !isFloatTy(i->args[1]->ty);
+        if (off < 0 || (u64)off + i->size > size) {
+          st.fill(-1);
+          continue;
+        }
+        for (u32 k = 0; k < i->size; k++) {
+          u32 sh = M.bigEndian ? 8 * (i->size - 1 - k) : 8 * k;
+          st[(u32)off + k] = cst ? (i16)((u64)i->args[1]->imm >> sh & 255) : (i16)-1;
+        }
+      }
+      bool same = done[b->id];
+      for (u32 k = 0; same && k < st.n; k++)
+        same = st[k] == out[b->id][k];
+      if (!same) {
+        out[b->id].clear();
+        for (i16 x : st)
+          out[b->id].push(x);
+        done[b->id] = 1;
+        changed = true;
+      }
+    }
+  }
+  for (i16 x : out[evalP->id])
+    km.bytes.push(x);
+  return true;
+}
+
+// A loop whose exit evaluation decides, from the values entering it,
+// within a budget of iterations and instructions, runs those iterations
+// as straight code: each iteration's path through the loop is copied with
+// its branches decided (GCC's loop_niter_by_eval, generalized to paths).
+// The SSA repair joins the copies' values for uses after the loop. A loop
+// whose branches read constant data (an interpreter of it, as printf of
+// its format) is unfolded by its static control as in partial evaluation
+// (Jones, Gomard and Sestoft 1993): the budget is then of the copies'
+// operations that do not fold, the evaluation bounded at 16 times that.
+bool Opt::unroll(Block* H) {
+  const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
+  bool driven = false;
+  Vec<Block*> latches, outside;
+  for (Block* p : H->preds)
+    (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+  if (!latches.n || !outside.n)
+    return false;
+  // one entry and one latch, funneled
+  if (outside.n > 1 || latches.n > 1) {
+    if (outside.n > 1)
+      funnel(H, outside);
+    if (latches.n > 1)
+      funnel(H, latches);
+    dominators();
+    latches.clear();
+    outside.clear();
+    for (Block* p : H->preds)
+      (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+    if (latches.n != 1 || outside.n != 1)
+      return false;
+  }
+  Block *P = outside[0], *L = latches[0];
+  Vec<u8> in;
+  in.resize(f->blocks.n);
+  in[H->id] = 1;
+  Vec<Block*> work;
+  if (!in[L->id]) {
+    in[L->id] = 1;
+    work.push(L);
+  }
+  while (work.n) {
+    Block* b = work.back();
+    work.pop();
+    for (Block* p : b->preds)
+      if (!in[p->id]) {
+        in[p->id] = 1;
+        work.push(p);
+      }
+  }
+  Vec<Block*> loop;
+  for (u32 k = 0; k < in.n; k++)
+    if (in[k])
+      loop.push(f->blocks[k]);
+  knownMem.clear();
+  evalP = P;
+  evalLoop = &loop;
+  // the iterations' paths: blocks and the block each one came from
+  Vec<EVal> env, phis;
+  env.resize(f->nextId);
+  Vec<Block*> path;
+  Vec<u32> starts;
+  Block *exitFrom = nullptr, *exitTo = nullptr;
+  u32 insts = 0, residual = 0;  // residual: copied operations of unknown value
+  for (u32 it = 0; it < MAXIT && !exitTo; it++) {
+    starts.push(path.n);
+    Block *from = it ? L : P, *b = H;
+    for (;;) {
+      if (path.n > (driven ? 16 * MAXINSTS : MAXINSTS))
+        return false;
+      path.push(b);
+      u32 pk = 0;
+      while (b->preds[pk] != from)
+        pk++;
+      phis.clear();
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Phi)
+          phis.push(evalOf(i->args[pk], in, env));
+      u32 q = 0;
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op == Op::DbgValue)
+          continue;
+        if (i->op == Op::Phi) {
+          env[i->id] = phis[q++];
+          continue;
+        }
+        if (++insts > (driven ? 16 * MAXINSTS : MAXINSTS))
+          return false;
+        if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty))
+          return false;
+        env[i->id] = evalInst(i, in, env);
+        residual += !isC(i) && env[i->id].k == EV_NONE;
+        if (residual > MAXINSTS)
+          return false;
+      }
+      Inst* t = b->term();
+      if (!t || t->op == Op::Ret || t->op == Op::JumpTable)
+        return false;
+      Block* next = t->tgt[0];
+      if (t->op == Op::CondBr || t->op == Op::Switch) {
+        EVal c = evalOf(t->args[0], in, env);
+        if (c.k != EV_CONST)
+          return false;
+        driven |= c.data;
+        next = decided(t, c.v);
+      }
+      if (next == H) {
+        if (b != L)
+          return false;
+        break;
+      }
+      if (!in[next->id]) {
+        exitFrom = b;
+        exitTo = next;
+        break;
+      }
+      from = b;
+      b = next;
+    }
+  }
+  if (!exitTo)
+    return false;
+  // -Os, -O1: only where the copies are no larger than the loop (its
+  // branches included), what evaluates to constants folds away
+  if (lean()) {
+    u32 own = 0;
+    for (Block* b : loop)
+      for (Inst* i : b->insts)
+        own += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
+    if (residual > own)
+      return false;
+  }
+  starts.push(path.n);
+
+  // values used after the loop, defined in each copy
+  Vec<Inst*> outsideUsed;
+  for (u32 k = 0; k < f->blocks.n; k++) {
+    if (!in[k])
+      continue;
+    for (Inst* i : f->blocks[k]->insts) {
+      if (i->dead || i->op == Op::DbgValue || i == f->blocks[k]->term())
+        continue;
+      bool out = false;
+      for (Inst* u : i->users)
+        out |= !in[u->bb->id];
+      if (out)
+        outsideUsed.push(i);
+    }
+  }
+  Vec<Vec<std::pair<Block*, Inst*>>> defs;
+  defs.resize(outsideUsed.n);
+  Vec<i32> slotOf;
+  slotOf.resize(f->nextId);
+  slotOf.fill(-1);
+  for (u32 k = 0; k < outsideUsed.n; k++)
+    slotOf[outsideUsed[k]->id] = (i32)k;
+  Vec<Inst*> map;
+  map.resize(f->nextId);
+  auto mapped = [&](Inst* a) { return in[a->bb->id] && map[a->id] ? map[a->id] : a; };
+  Block *prev = P, *at = P;
+  Vec<Inst*> vals;
+  for (u32 it = 0; it + 1 < starts.n; it++) {
+    Block* from = it ? L : P;
+    for (u32 j = starts[it]; j < starts[it + 1]; j++) {
+      Block* b = path[j];
+      Block* nb = blockAfter(at);
+      at = nb;
+      u32 pk = 0;
+      while (b->preds[pk] != from)
+        pk++;
+      // phis first, all from the values before this block
+      vals.clear();
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Phi)
+          vals.push(from == P ? i->args[pk] : mapped(i->args[pk]));
+      u32 q = 0;
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        Inst* c;
+        if (i->op == Op::Phi)
+          c = vals[q++];
+        else if (i == b->term())
+          break;
+        else {
+          c = clone(i, nb);
+          for (Inst* a : i->args)
+            addArg(c, mapped(a));
+          c->tgt[0] = c->tgt[1] = nullptr;
+        }
+        map.resize(f->nextId);
+        map[i->id] = c;
+        if (slotOf[i->id] >= 0)
+          defs[(u32)slotOf[i->id]].push(std::make_pair(nb, c));
+      }
+      // the jump from the previous copy
+      if (prev == P) {
+        moveEdge(P, H, nb);
+      } else {
+        prev->term()->tgt[0] = nb;
+        prev->succs.push(nb);
+        nb->preds.push(prev);
+      }
+      Inst* j2 = M.A.make<Inst>();
+      j2->op = Op::Br;
+      j2->ty = IT_VOID;
+      j2->id = f->nextId++;
+      j2->bb = nb;
+      j2->loc = b->term()->loc;
+      nb->insts.push(j2);
+      prev = nb;
+      from = b;
+    }
+  }
+  // the last copy continues at the exit with the exit edge's phi values
+  u32 xk = 0;
+  while (exitTo->preds[xk] != exitFrom)
+    xk++;
+  for (Inst* x : exitTo->insts)
+    if (!x->dead && x->op == Op::Phi)
+      addArg(x, mapped(x->args[xk]));
+  prev->term()->tgt[0] = exitTo;
+  prev->succs.push(exitTo);
+  exitTo->preds.push(prev);
+  // the original loop has no way in left; its edges out go, and so do
+  // those of outside blocks left unreachable (an exit the copies do not
+  // take, also cycles behind it), before the repair walks predecessors
+  for (Block* b : loop)
+    for (u32 s = b->succs.n; s-- > 0;) {
+      Block* t = b->succs[s];
+      bool inside = false;
+      for (Block* x : loop)
+        inside |= x == t;
+      if (!inside)
+        removeEdge(b, t);
+    }
+  cutUnreachable(f);
+  for (u32 k = 0; k < outsideUsed.n; k++) {
+    Inst* v = outsideUsed[k];
+    Repair r(*this, v->ty);
+    r.dead = v;  // uses in exits the copies left unreachable
+    for (auto& d : defs[k])
+      r.define(d.first, d.second);
+    Vec<u8> skip;
+    skip.resize(f->blocks.n);
+    for (Block* b : loop)
+      skip[b->id] = 1;
+    r.rewrite(v, &skip);
+  }
+  changed = true;
+  return true;
+}
+
+bool Opt::unrollLoops() {
+  bool any = false;
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  // a header removed with an unrolled loop is no longer reachable; the
+  // copy's loads of read-only data and its branches fold before the next
+  // loop's evaluation
+  // the analyses again only after a change (an unrolled loop, funnel())
+  stale = true;
+  for (Block* h : heads) {
+    if (!h->reachable)
+      continue;
+    if (stale) {
+      dominators();
+      slotEscapeAnalysis();
+      stale = false;
+    }
+    if (order[h->id] >= 0 && unroll(h)) {
+      irCleanup(f);
+      simplify();
+      foldBranches();
+      irCleanup(f);
+      any = true;
+      stale = true;
+    }
+  }
+  return any;
+}
+
+// A loop tested at its top, header H of phis and a few operations that
+// branches into the loop or out of it, gets a copy H2 of the test at its
+// end: H runs once as the guard, H2 branches back into the loop, so an
+// iteration takes one branch instead of a branch and a jump.
+bool Opt::rotate(Block* H) {
+  Inst* t = H->term();
+  if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || H == f->blocks[0])
+    return false;
+  Vec<Block*> latches, outside;
+  for (Block* p : H->preds)
+    (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+  if (!latches.n || !outside.n)
+    return false;
+  // the loop: blocks that reach a latch without passing H
+  Vec<u8> in;
+  in.resize(f->blocks.n);
+  in[H->id] = 1;
+  Vec<Block*> work;
+  for (Block* l : latches)
+    if (!in[l->id]) {
+      in[l->id] = 1;
+      work.push(l);
+    }
+  while (work.n) {
+    Block* b = work.back();
+    work.pop();
+    for (Block* p : b->preds)
+      if (!in[p->id]) {
+        in[p->id] = 1;
+        work.push(p);
+      }
+  }
+  u32 bk = in[t->tgt[0]->id] ? 0 : 1;
+  Block *B = t->tgt[bk], *X = t->tgt[1 - bk];
+  if (!in[B->id] || in[X->id] || B == H)
+    return false;
+  u32 ops = 0;
+  for (Inst* i : H->insts) {
+    if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue)
+      continue;
+    if (!isPure(i->op) || ++ops > 16)
+      return false;
+  }
+  if (outside.n > 1)
+    funnel(H, outside);
+  Block* L = latches.n > 1 ? funnel(H, latches) : latches[0];
+  u32 lk = 0;
+  while (H->preds[lk] != L)
+    lk++;
+
+  // H2 copies H with phis of one operand, the latch's: a value of H the
+  // latch passes is that of the iteration ending, which the repair finds
+  // H dominates the loop and what follows it once it is the guard, so
+  // its operations on invariants (no memory access) are shared, not copied
+  Block* H2 = blockAfter(L);
+  Vec<Inst*> map;
+  map.resize(f->nextId);
+  Vec<u8> shared;
+  shared.resize(f->nextId);
+  for (Inst* i : H->insts) {
+    if (i->dead)
+      continue;
+    bool inv = i->op != Op::Phi && i != t && i->op != Op::DbgValue && isPure(i->op) && i->op != Op::Load &&
+               i->op != Op::VLoad;
+    for (Inst* a : i->args)
+      inv = inv && (a->bb == H ? shared[a->id] != 0 : a->bb->id >= in.n || !in[a->bb->id]);
+    if (inv) {
+      shared[i->id] = 1;
+      map[i->id] = i;
+      continue;
+    }
+    map.resize(f->nextId + 1);
+    map[i->id] = clone(i, H2);
+  }
+  auto mapped = [&](Inst* a) { return a->bb == H && a->id < map.n && map[a->id] ? map[a->id] : a; };
+  for (Inst* i : H->insts) {
+    if (i->dead || shared[i->id])
+      continue;
+    if (i->op == Op::Phi)
+      addArg(map[i->id], i->args[lk]);
+    else
+      for (Inst* a : i->args)
+        addArg(map[i->id], mapped(a));
+  }
+  // the targets of H2 take what H passed them
+  for (Block* s : {B, X}) {
+    u32 hs = 0;
+    while (s->preds[hs] != H)
+      hs++;
+    for (Inst* x : s->insts)
+      if (!x->dead && x->op == Op::Phi)
+        addArg(x, mapped(x->args[hs]));
+    s->preds.push(H2);
+    H2->succs.push(s);
+  }
+  // the latch continues at H2
+  moveEdge(L, H, H2);
+  for (Inst* i : H->insts) {
+    if (i->dead || i == t || i->op == Op::DbgValue || shared[i->id])
+      continue;
+    bool outsideUse = false;
+    for (Inst* u : i->users)
+      outsideUse |= u->bb != H && (u->bb != H2 || u->op == Op::Phi);
+    if (!outsideUse)
+      continue;
+    Repair r(*this, i->ty);
+    r.define(H, i);
+    r.define(H2, map[i->id]);
+    r.rewrite(i);
+  }
+  changed = true;
+  return true;
+}
+
+// An edge from a branch to a block with phis gets a block of its own, so
+// the phi copies run only on that edge (loop exits after rotation).
+// a block on the edge into S from its k-th predecessor, S's phis keep
+// their operands
+Block* Opt::splitEdge(Block* S, u32 k) {
+  Block* p = S->preds[k];
+  Inst* pt = p->term();
+  Block* E = M.A.make<Block>();
+  E->sealed = E->reachable = true;
+  u32 at = 0;
+  while (f->blocks[at] != S)
+    at++;
+  f->blocks.insert(at, E);
+  E->id = f->blocks.n;
+  Inst* j = M.A.make<Inst>();
+  j->op = Op::Br;
+  j->ty = IT_VOID;
+  j->id = f->nextId++;
+  j->bb = E;
+  j->loc = pt->loc;
+  j->tgt[0] = S;
+  E->insts.push(j);
+  for (u32 q = 0; q < countof(pt->tgt); q++)
+    if (pt->tgt[q] == S) {
+      pt->tgt[q] = E;
+      break;
+    }
+  for (Block*& s : p->succs)
+    if (s == S) {
+      s = E;
+      break;
+    }
+  S->preds[k] = E;
+  E->preds.push(p);
+  E->succs.push(S);
+  return E;
+}
+
+void Opt::splitCritical() {
+  Vec<Block*> blocks;
+  for (Block* b : f->blocks)
+    blocks.push(b);
+  for (Block* S : blocks) {
+    if (S->preds.n < 2)
+      continue;
+    bool phis = false;
+    for (Inst* i : S->insts)
+      phis |= !i->dead && i->op == Op::Phi;
+    if (!phis)
+      continue;
+    for (u32 k = 0; k < S->preds.n; k++) {
+      Block* p = S->preds[k];
+      Inst* pt = p->term();
+      if (p->succs.n < 2 || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]))
+        continue;
+      splitEdge(S, k);
+    }
+  }
+}
+
+// A header of two nested loops (the inner one's preheader empty) has
+// back edges that pass a phi its own value: those are the inner loop's,
+// the other edges get a header of their own, the outer loop's (LLVM's
+// LoopSimplify, separateNestedLoop). The inner loop's own headers may
+// pass it on through phis not yet simplified.
+bool Opt::passes(Inst* v, Inst* x, u32 depth) {
+  if (v == x)
+    return true;
+  if (v->op != Op::Phi || depth > 8)
+    return false;
+  for (Inst* a : v->args)
+    if (a != v && !passes(a, x, depth + 1))
+      return false;
+  return true;
+}
+
+bool Opt::separateNested(Block* H) {
+  Vec<u8> latch;
+  latch.resize(H->preds.n);
+  u32 nl = 0;
+  for (u32 k = 0; k < H->preds.n; k++) {
+    Block* p = H->preds[k];
+    latch[k] = order[p->id] >= 0 && dominates(H, p);
+    nl += latch[k];
+    Inst* pt = p->term();
+    if (!pt || (pt->op != Op::Br && pt->op != Op::CondBr))
+      return false;
+  }
+  if (nl < 2)
+    return false;
+  for (Inst* x : H->insts) {
+    if (x->dead || x->op != Op::Phi)
+      continue;
+    Vec<Block*> outer;
+    bool self = false, outerLatch = false;
+    for (u32 k = 0; k < H->preds.n; k++) {
+      if (latch[k] && passes(x->args[k], x)) {
+        self = true;
+        continue;
+      }
+      outer.push(H->preds[k]);
+      outerLatch |= latch[k] != 0;
+    }
+    if (!self || !outerLatch)
+      continue;
+    funnel(H, outer);
+    changed = true;
+    return true;
+  }
+  return false;
+}
+
+void Opt::rotateLoops() {
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  bool fresh = false;
+  for (Block* h : heads) {
+    if (!fresh) {
+      dominators();
+      fresh = true;
+    }
+    if (order[h->id] < 0)
+      continue;
+    if (separateNested(h))
+      dominators();
+    if (rotate(h))
+      fresh = false;
+  }
+}
+
+// --- address induction variables: strength reduction (Allen, Cocke and
+// Kennedy, "Reduction of Operator Strength", 1981) by the target's
+// address modes and costs (LLVM's LoopStrengthReduce, its formulae
+// reduced to the choices below), linear function test replacement and
+// the placement of the steps ---
+Inst* Opt::make(Op op, Inst* a, Inst* b, Block* bb, Loc loc) {
+  Inst* x = M.A.make<Inst>();
+  x->op = op;
+  x->ty = IT_W;
+  x->id = f->nextId++;
+  x->bb = bb;
+  x->loc = loc;
+  if (a)
+    addArg(x, a);
+  if (b)
+    addArg(x, b);
+  return x;
+}
+
+u32 Opt::indexOf(Block* b, Inst* x) {
+  for (u32 j = 0; j < b->insts.n; j++)
+    if (b->insts[j] == x)
+      return j;
+  return b->insts.n;
+}
+
+// only addresses of accesses (fp: of floats) and prefetches, or of
+// constant offsets from it
+bool Opt::addressOnly(Inst* a, bool fp) {
+  for (Inst* u : a->users) {
+    if (u->op == Op::DbgValue || u->op == Op::Prefetch)
+      continue;
+    bool fl = isFloatTy((u->op == Op::Store ? u->args[1] : u)->ty);
+    if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a) && (fl || !fp))
+      continue;
+    if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u, fp))
+      continue;
+    return false;
+  }
+  return true;
+}
+
+// x + k (canonical constant) before instruction j of b
+Inst* Opt::addK(Inst* x, i64 k, Block* b, u32& j, Loc loc) {
+  k = canonW(k, M.wordBits);
+  if (!k)
+    return x;
+  Inst* c = make(Op::Const, nullptr, nullptr, b, loc);
+  c->imm = k;
+  Inst* a = make(Op::Add, x, c, b, loc);
+  putAt(b, j++, c);
+  putAt(b, j++, a);
+  return a;
+}
+
+Inst* Opt::op2(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc) {
+  Inst* a = make(op, x, y, b, loc);
+  putAt(b, j++, a);
+  return a;
+}
+
+u32 Opt::realUsers(Inst* x) {
+  u32 n = 0;
+  for (Inst* u : x->users)
+    n += !u->dead && u->op != Op::DbgValue;
+  return n;
+}
+
+// the leaves of the word sum at x: its operands that are no sums of one user in its block
+void Opt::sumLeaves(Inst* x, Vec<Inst*>& out, u32& depth, u32 d) {
+  depth = d > depth ? d : depth;
+  for (Inst* a : x->args)
+    if (a->op == Op::Add && a->ty == IT_W && a->bb == x->bb && realUsers(a) == 1)
+      sumLeaves(a, out, depth, d + 1);
+    else
+      out.push(a);
+}
+
+// sums as balanced trees for wide in-order issue (tree-height reduction,
+// Baer and Bovet, "Compilation of arithmetic expressions for parallel
+// computations", IFIP 1968), level by level a shift that fuses (shAdd) with another term
+bool Opt::balanceSums() {
+  bool any = false;
+  Vec<Inst*> items, next, fuse, rest;
+  for (Block* b : f->blocks)
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* r = b->insts[k];
+      if (r->dead || r->op != Op::Add || r->ty != IT_W)
+        continue;
+      bool inner = realUsers(r) == 1;
+      for (Inst* u : r->users)
+        inner &= u->op == Op::DbgValue || u->dead || (u->op == Op::Add && u->ty == IT_W && u->bb == b);
+      u32 depth = 0, levels = 0;
+      items.clear();
+      if (!inner)
+        sumLeaves(r, items, depth);
+      while ((1u << levels) < items.n)
+        levels++;
+      if (inner || items.n < 4 || depth <= levels)
+        continue;
+      u32 j = k;
+      while (items.n > 1) {
+        fuse.clear();
+        rest.clear();
+        for (Inst* x : items) {
+          bool sh = x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 64 && (M.shAdd >> x->args[1]->imm & 1) && realUsers(x) == 1;
+          (sh ? fuse : rest).push(x);
+        }
+        // constants last, where the sum adds them
+        msort(rest, [](Inst* x, Inst* y) { return !isC(x) && isC(y); });
+        next.clear();
+        u32 p = 0, q = 0;
+        for (; p < rest.n && !isC(rest[p]) && q < fuse.n; p++, q++)
+          next.push(op2(Op::Add, rest[p], fuse[q], b, j, r->loc));
+        for (; q + 1 < fuse.n; q += 2)
+          next.push(op2(Op::Add, fuse[q], fuse[q + 1], b, j, r->loc));
+        for (; p + 1 < rest.n; p += 2)
+          next.push(op2(Op::Add, rest[p], rest[p + 1], b, j, r->loc));
+        if (!next.n)
+          next.push(op2(Op::Add, rest[p++], fuse[q++], b, j, r->loc));
+        if (p < rest.n)
+          next.push(rest[p]);
+        if (q < fuse.n)
+          next.push(fuse[q]);
+        std::swap(items, next);
+      }
+      replace(r, items[0]);
+      k = j;
+      any = true;
+    }
+  return any;
+}
+
+// x * m: a shift for a power of two
+Inst* Opt::scaleK(Inst* x, i64 m, Block* b, u32& j, Loc loc) {
+  if (m == 1)
+    return x;
+  u32 s = log2of(m);
+  // a shift of a shift by constants: one shift
+  if (s < 64 && x->op == Op::Shl && x->ty == IT_W && !x->imm && isC(x->args[1]) && (u64)x->args[1]->imm + s < M.wordBits) {
+    s += (u32)x->args[1]->imm;
+    x = x->args[0];
+  }
+  Inst* c = make(Op::Const, nullptr, nullptr, b, loc);
+  c->imm = s < 64 ? (i64)s : m;
+  putAt(b, j++, c);
+  return op2(s < 64 ? Op::Shl : Op::Mul, x, c, b, j, loc);
+}
+
+// log2 of a power of two m > 0, else 64
+u32 Opt::log2of(i64 m) {
+  if (m <= 0 || (m & (m - 1)))
+    return 64;
+  u32 s = 0;
+  while ((1ll << s) < m)
+    s++;
+  return s;
+}
+
+bool Opt::loopAt(Block* H, Loop& L) {
+  L.H = H;
+  L.P = nullptr;
+  L.latches.clear();
+  for (u32 k = 0; k < H->preds.n; k++) {
+    Block* p = H->preds[k];
+    if (order[p->id] >= 0 && dominates(H, p)) {
+      L.latches.push(p);
+    } else {
+      if (L.P)
+        return false;
+      L.P = p;
+      L.pk = k;
+    }
+  }
+  if (!L.P || !L.latches.n)
+    return false;
+  L.in.resize(f->blocks.n);
+  L.in.fill(0);
+  L.in[H->id] = 1;
+  Vec<Block*> work;
+  for (Block* l : L.latches)
+    if (!L.in[l->id]) {
+      L.in[l->id] = 1;
+      work.push(l);
+    }
+  while (work.n) {
+    Block* b = work.back();
+    work.pop();
+    for (Block* p : b->preds)
+      if (!L.in[p->id]) {
+        L.in[p->id] = 1;
+        work.push(p);
+      }
+  }
+  return true;
+}
+
+// --- loop-invariant code motion ---
+
+// A pure operation of a loop whose operands are defined outside it (or
+// by operations moved before) runs once at the end of its preheader
+// (Aho, Lam, Sethi and Ullman, 2006, 9.5.2), inner loops first, so
+// outer loops take it further, with its constants (selection places
+// those at their uses). Not divisions (they may trap), vectors, or
+// compares that only tests use (they fold into them). No pressure limit:
+// a spilled invariant costs a reload, less than recomputing it.
+bool Opt::invariantOp(const Loop& L, Inst* x) {
+  Op o = x->op;
+  if (!numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU))
+    return false;
+  for (Inst* a : x->args)
+    if (L.in[a->bb->id] && !isC(a))
+      return false;
+  // a displacement of its accesses costs nothing (of a register, not of
+  // an address constant that selection builds with it)
+  if (o == Op::Add && x->args[0]->op != Op::Global && isC(x->args[1]) && M.addr.dispFits(x->args[1]->imm) &&
+      addressOnly(x))
+    return false;
+  if (isCmp(o) || isFCmp(o)) {
+    bool tests = true;
+    for (Inst* u : x->users)
+      tests &= u->op == Op::CondBr || u->op == Op::Select || u->op == Op::DbgValue;
+    return !tests;
+  }
+  return true;
+}
+
+// x (and its constants in L) to the end of P, or the equal value there: which
+Inst* Opt::hoistExpr(const Loop& L, Inst* x, Block* P) {
+  for (Inst* a : x->args)
+    if (L.in[a->bb->id])
+      hoistExpr(L, a, P);
+  Block* b = x->bb;
+  for (u32 j = 0; j < b->insts.n; j++)
+    if (b->insts[j] == x) {
+      b->insts.erase(j);
+      break;
+    }
+  P->insts.insert(P->insts.n - 1, x);
+  x->bb = P;
+  changed = true;
+  for (Inst* y : P->insts)
+    if (y != x && !y->dead && numberable(y) && valueEqual(x, y)) {
+      replace(x, y);
+      return y;
+    }
+  return x;
+}
+
+// x computed in L only from invariants and constants (moveToEnd lifts it)
+bool Opt::liftable(const Loop& L, Inst* x, u32 depth) {
+  Op o = x->op;
+  if (!L.in[x->bb->id] || isC(x))
+    return true;
+  if (depth > 4 || !numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU))
+    return false;
+  for (Inst* a : x->args)
+    if (!liftable(L, a, depth + 1))
+      return false;
+  return true;
+}
+
+bool Opt::hoistInvariants() {
+  dominators();
+  bool any = false;
+  Loop L;
+  Vec<Inst*> xs;
+  for (u32 r = rpo.n; r-- > 0;) {
+    if (!loopAt(rpo[r], L) || L.P->succs.n != 1)
+      continue;
+    for (Block* b : rpo) {
+      if (!L.in[b->id])
+        continue;
+      xs.clear();
+      for (Inst* x : b->insts)
+        xs.push(x);
+      for (Inst* x : xs)
+        if (!x->dead && invariantOp(L, x)) {
+          hoistExpr(L, x, L.P);
+          any = true;
+        }
+    }
+  }
+  return any;
+}
+
+// a loop the count register may count (FT_CLOOP): innermost (no other
+// block of it heads a loop), one latch, no calls or jumps through tables
+// where the register does not survive them
+bool Opt::countable(const Loop& L) {
+  if (!(M.features & FT_CLOOP) || L.latches.n != 1)
+    return false;
+  for (Block* b : f->blocks) {
+    if (!L.in[b->id])
+      continue;
+    for (Block* p : b->preds)
+      if (b != L.H && L.in[p->id] && order[p->id] >= 0 && dominates(b, p))
+        return false;
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      if ((M.cloop & CL_NOCALL) && (isCall(i->op) || i->op == Op::Syscall || expandCalls(M, i)))
+        return false;
+      if ((M.cloop & CL_NOJUMP) && (i->op == Op::Switch || i->op == Op::JumpTable))
+        return false;
+    }
+  }
+  return true;
+}
+
+// the step of a basic induction variable: a word phi of H that every
+// latch edge steps by the same addition of a constant
+Inst* Opt::ivStep(const Loop& L, Inst* iv) {
+  if (iv->dead || iv->op != Op::Phi || iv->ty != IT_W)
+    return nullptr;
+  Inst* x = nullptr;
+  for (u32 k = 0; k < L.H->preds.n; k++) {
+    if (k == L.pk)
+      continue;
+    Inst* a = iv->args[k];
+    if (a->op != Op::Add || a->args[0] != iv || !isC(a->args[1]) || (x && a != x))
+      return nullptr;
+    x = a;
+  }
+  return x;
+}
+
+// or, with reg, by a loop invariant register: an induction variable for
+// the address induction variables only
+Inst* Opt::ivStepReg(const Loop& L, Inst* iv) {
+  if (iv->dead || iv->op != Op::Phi || iv->ty != IT_W)
+    return nullptr;
+  Inst* x = nullptr;
+  for (u32 k = 0; k < L.H->preds.n; k++) {
+    Inst* a = iv->args[k];
+    if (k != L.pk && (a->op != Op::Add || a->args[0] != iv || (x && a != x)))
+      return nullptr;
+    x = k != L.pk ? a : x;
+  }
+  Inst* s = x ? x->args[1] : nullptr;
+  return s && !isC(s) && s->ty == IT_W && (!L.in[s->bb->id] || invOp(L, s)) ? x : ivStep(L, iv);
+}
+
+// an operation of the loop on invariants or constants only (an invariant
+// step the loop computes), copied before instruction j of P by invCopy
+bool Opt::invOp(const Loop& L, Inst* s) {
+  bool arith = s->op == Op::Add || s->op == Op::Sub || s->op == Op::Shl || s->op == Op::Mul;
+  if (!arith || s->args.n != 2)
+    return false;
+  for (Inst* a : s->args)
+    if (!isC(a) && L.in[a->bb->id])
+      return false;
+  return true;
+}
+
+Inst* Opt::invCopy(const Loop& L, Inst* s, Block* P, u32& j) {
+  if (!L.in[s->bb->id])
+    return s;
+  Inst* c = clone(s, P);
+  P->insts.pop();
+  for (u32 k = 0; k < s->args.n; k++)
+    addArg(c, invCopy(L, s->args[k], P, j));
+  putAt(P, j++, c);
+  return c;
+}
+
+bool Opt::linear(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& extra, const Loop* L, Vec<Sym>* sym,
+                 u32 depth) {
+  if (e == iv || e == x) {
+    m = 1;
+    k = e == x && isC(x->args[1]) ? x->args[1]->imm : 0;
+    if (e == x && !isC(x->args[1])) {
+      if (!sym)
+        return false;
+      sym->push(Sym{x->args[1], 1});
+    }
+    return true;
+  }
+  if (isC(e) && !isFloatTy(e->ty)) {
+    m = 0;
+    k = e->imm;
+    extra = true;
+    return true;
+  }
+  if (sym && e->ty == IT_W && !L->in[e->bb->id]) {
+    m = k = 0;
+    sym->push(Sym{e, 1});
+    extra = true;
+    return true;
+  }
+  i64 m1, k1, m2, k2;
+  u32 n0 = sym ? sym->n : 0;
+  if (depth > 6 || e->ty != IT_W || e->args.n != 2 || !linear(e->args[0], iv, x, m1, k1, extra, L, sym, depth + 1))
+    return false;
+  Inst* b = e->args[1];
+  u32 n1 = sym ? sym->n : 0;
+  switch (e->op) {
+  case Op::Add:
+  case Op::Sub:
+    if (!linear(b, iv, x, m2, k2, extra, L, sym, depth + 1))
+      return false;
+    if (e->op == Op::Sub) {
+      m2 = (i64)(0 - (u64)m2);
+      k2 = (i64)(0 - (u64)k2);
+      for (u32 j = n1; j < (sym ? sym->n : 0); j++)
+        (*sym)[j].f = (i64)(0 - (u64)(*sym)[j].f);
+    }
+    m = (i64)((u64)m1 + (u64)m2);
+    k = (i64)((u64)k1 + (u64)k2);
+    return true;
+  case Op::Shl:
+  case Op::Mul:
+    if (!isC(b) || (e->op == Op::Shl && (u64)b->imm >= 32))
+      return false;
+    m2 = e->op == Op::Shl ? 1ll << b->imm : b->imm;
+    m = (i64)((u64)m1 * (u64)m2);
+    k = (i64)((u64)k1 * (u64)m2);
+    for (u32 j = n0; j < (sym ? sym->n : 0); j++)
+      (*sym)[j].f = (i64)((u64)(*sym)[j].f * (u64)m2);
+    return true;
+  default: return false;
+  }
+}
+
+// an index term of iv: m * iv + k + sym with m > 0, sym sorted by value
+// with the factors of equal ones summed; plain: iv or x scaled, no
+// displacement of its own
+bool Opt::ivTerm(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& plain, const Loop& L, Vec<Sym>& sym) {
+  bool extra = false;
+  sym.clear();
+  if (!linear(e, iv, x, m, k, extra, &L, &sym) || m <= 0)
+    return false;
+  plain = !extra;
+  msort(sym, [](const Sym& a, const Sym& b) { return a.v->id < b.v->id; });
+  u32 n = 0;
+  for (u32 j = 0; j < sym.n; j++)
+    if (n && sym[n - 1].v == sym[j].v)
+      sym[n - 1].f = (i64)((u64)sym[n - 1].f + (u64)sym[j].f);
+    else
+      sym[n++] = sym[j];
+  u32 z = 0;
+  for (u32 j = 0; j < n; j++)
+    if (sym[j].f)
+      sym[z++] = sym[j];
+  sym.n = z;
+  return true;
+}
+
+// the exit test of a loop with one latch: the latch's branch, or that of
+// its only predecessor before a latch of only a jump (T), continuing
+// into the loop on a compare of the step x with an invariant n: x < n
+// for a step of +1, n < x for -1 (down); its compare, nullptr if none
+Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T) {
+  for (Block* b : f->blocks) {
+    Inst* c = loopTest(L, b);
+    if (!c || c->users.n != 1)
+      continue;
+    i64 step = x->args[1]->imm;
+    down = c->args[1] == x;
+    n = c->args[!down];
+    if (c->args[down] == x && !L.in[n->bb->id] && step == (down ? -1 : 1)) {
+      T = b;
+      return c;
+    }
+  }
+  return nullptr;
+}
+
+// the compare of b's branch on each iteration's path (b dominates the
+// only latch) that stays in the loop on a < b and leaves it otherwise
+Inst* Opt::loopTest(const Loop& L, Block* b) {
+  Inst* t = L.in[b->id] && L.latches.n == 1 && dominates(b, L.latches[0]) ? b->term() : nullptr;
+  if (!t || t->op != Op::CondBr || !L.in[t->tgt[0]->id] || L.in[t->tgt[1]->id])
+    return nullptr;
+  Inst* c = t->args[0];
+  return c->op == Op::LtS || c->op == Op::LtU ? c : nullptr;
+}
+
+// the exit test compares words: a 32-bit compare of i0 and n extended
+// from 32 bits as it compares (the counter runs between them)
+bool Opt::wordTest(Inst* c, Inst* i0, Inst* n) {
+  bool sign = c->op == Op::LtS;
+  return !c->imm || (c->imm == 32 && extendedFrom(i0, 32, sign) && extendedFrom(n, 32, sign));
+}
+
+// P is entered only where a < b holds (compare c's kind): the branch of
+// its only predecessor on a < b, or the other way on b <= a (with to: P's
+// own branch into to); with ranges (current dominators) also the facts at
+// P's entry (factsAt) that hold either or decide it (unsigned 0 < b: b != 0)
+bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, bool ranges) {
+  // or constants that hold it
+  if (isC(a) && isC(b) && !c->imm) {
+    u32 sh = 64 - M.wordBits;
+    return c->op == Op::LtS ? a->imm < b->imm : (u64)a->imm << sh < (u64)b->imm << sh;
+  }
+  Inst* gt = to ? P->term() : P->preds.n == 1 ? P->preds[0]->term()
+                                              : nullptr;
+  to = to ? to : P;
+  Inst* g = gt && gt->op == Op::CondBr && gt->tgt[0] != gt->tgt[1] ? gt->args[0] : nullptr;
+  Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
+  if (g && g->imm == c->imm &&
+      ((g->op == c->op && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
+       (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to)))
+    return true;
+  Vec<Fact> fs;
+  i64 v;
+  if (!ranges || to != P)
+    return false;
+  factsAt(P, fs);
+  for (const Fact& F : fs)
+    if (F.c->op == le && !F.v && F.c->imm == c->imm && F.c->args.n == 2 && F.c->args[0] == b && F.c->args[1] == a)
+      return true;
+  return decides(fs, c->op, a, b, (u32)c->imm, v) && v;
+}
+
+// a memory access at p (plus constants or an invariant) in a block that
+// runs on every iteration (dominating the latches): p stays in one object
+bool Opt::everyIteration(const Loop& L, Inst* p) {
+  for (Inst* u : p->users) {
+    bool mem = (u->op == Op::Load || u->op == Op::Store) && u->args[0] == p;
+    if (mem) {
+      bool all = true;
+      for (Block* l : L.latches)
+        all &= dominates(u->bb, l);
+      if (all)
+        return true;
+    } else if (u->op == Op::Add && L.in[u->bb->id] && (isC(u->args[1]) || !L.in[u->args[u->args[0] == p]->bb->id]) &&
+               everyIteration(L, u)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Opt::sameSym(const Vec<Sym>& a, const Vec<Sym>& b) {
+  if (a.n != b.n)
+    return false;
+  for (u32 j = 0; j < a.n; j++)
+    if (a[j].v != b[j].v || a[j].f != b[j].f)
+      return false;
+  return true;
+}
+
+void Opt::accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out) {
+  for (Inst* u : a->users)
+    if (u->op == Op::Load || u->op == Op::Store || u->op == Op::Prefetch)
+      out.push(Acc{u, d, plain});
+    else if (u->op == Op::Add)
+      accessesAt(u, d + u->args[1]->imm, false, out);
+}
+
+// the cost model of one group, for iv stepped by c (or by a register:
+// reg) in block X, the exit test in T (null: none)
+void Opt::costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Group>& gs, Block* T) {
+  const AddrModes& am = M.addr;
+  bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
+  for (Acc& a : g.acc) {
+    // prefetches without an index form
+    u32 sh = indexed && a.m->op != Op::Prefetch ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty) : 0;
+    if (!(sh & 1))
+      none = true;
+    else if (g.s >= 8 || !(sh >> g.s & 1))
+      shift = true;
+    disp |= a.d && !a.plain && !am.indexDisp;
+  }
+  // the invariant terms: one more sum
+  g.idx = (none || disp) + (g.sym.n > 0);
+  // b + (i << s) in one instruction (shAdd) where the sum is needed; a
+  // factor of no power of two is a multiplication
+  g.shift = g.m != 1 && (none || shift) && !(g.idx && g.s < 64 && (M.shAdd >> g.s & 1));
+  // the pointer: an update form at the last access of X (post) or the
+  // first (pre) takes the step; else the offset all displacements fit.
+  // X: the step's block, or the one block of all accesses on every iteration
+  g.at = g.acc[0].m->bb;
+  for (Acc& a : g.acc)
+    if (a.m->bb != g.at || L.latches.n != 1 || !dominates(g.at, L.latches[0]))
+      g.at = X;
+  Block* X0 = X;
+  X = g.at;
+  i64 cs = (i64)((u64)c * (u64)g.m);
+  i32 post = -1, pre = -1;
+  u32 at = 0, best = ~0u;
+  // a register step's pre form steps before the group's first address
+  bool inX = true;
+  for (Inst* a : g.uses)
+    inX &= a->bb == X;
+  for (u32 k = 0; k < g.acc.n; k++) {
+    Inst* m = g.acc[k].m;
+    inX &= m->bb == X;
+    if (m->bb != X || m->op == Op::Prefetch)
+      continue;
+    u32 j = indexOf(X, m);
+    bool st = m->op == Op::Store, fp = isFloatTy((st ? m->args[1] : m)->ty);
+    if ((reg ? am.updateReg(m->size, st, false, fp) : am.update(m->size, st, cs, false, fp)) && (post < 0 || j > at))
+      post = (i32)k, at = j;
+    if ((reg ? am.updateReg(m->size, st, true, fp) : am.update(m->size, st, cs, true, fp)) && (pre < 0 || j < best))
+      pre = (i32)k, best = j;
+  }
+  if (reg && !inX)
+    pre = -1;
+  g.ptr = 1;
+  g.back = false;
+  if (post >= 0 || pre >= 0) {
+    g.ptr = 0;
+    g.back = reg && post < 0;
+    g.d0 = post >= 0 ? g.acc[(u32)post].d : g.acc[(u32)pre].d - (reg ? 0 : cs);
+  } else {
+    // without update forms stepped after the step of iv where only that
+    // reaches the exit test, which can then move to the pointer
+    if (T && !dominates(g.at, T) && dominates(X0, T))
+      g.at = X0;
+    best = ~0u;
+    auto accFp = [](const Acc& a) { return isFloatTy((a.m->op == Op::Store ? a.m->args[1] : a.m)->ty); };
+    auto tryBase = [&](i64 d0) {
+      u32 miss = 0;
+      for (Acc& a : g.acc)
+        miss += !am.dispFits(a.d - d0, accFp(a));
+      if (miss < best) {
+        best = miss;
+        g.d0 = d0;
+      }
+    };
+    tryBase(0);
+    for (Acc& a : g.acc)
+      tryBase(a.d);
+    if (best > 0 && g.acc.n) {
+      i64 minD = g.acc[0].d;
+      bool anyFp = false;
+      for (Acc& a : g.acc) {
+        if (a.d < minD)
+          minD = a.d;
+        anyFp |= accFp(a);
+      }
+      i32 lo = anyFp && (am.fpDispLo || am.fpDispHi) ? am.fpDispLo : am.dispLo;
+      if (lo < 0)
+        tryBase(minD - lo);
+    }
+  }
+  for (Acc& a : g.acc)
+    g.ptr += !am.dispFits(a.d - g.d0, isFloatTy((a.m->op == Op::Store ? a.m->args[1] : a.m)->ty));
+  // the base: a register only while it has users in the loop besides
+  // the groups at it
+  Inst* b = g.b;
+  g.reg = b->op == Op::Global || b->op == Op::Slot || b->op == Op::Func;
+  for (Inst* u : b->users)
+    if (!u->dead && L.in[u->bb->id] && u->op != Op::DbgValue) {
+      bool own = false;
+      for (const Group& e : gs)
+        for (Inst* a : e.uses)
+          own |= e.b == b && a == u;
+      g.reg |= !own;
+    }
+}
+
+// iv dies when the uses in `gone` (marked by id) leave: only its step,
+// the exit compare and those reach it (through the arithmetic of terms)
+// (with L: only its uses in L count; with X: the uses of iv and its step
+// xs outside X, whose exit values are rewritten)
+bool Opt::dies(Inst* v, Inst* iv, Inst* cmp, const Vec<u8>& gone, u32 depth, const Loop* L, const Loop* X,
+               Inst* xs) {
+  for (Inst* u : v->users) {
+    if (u->dead || u->op == Op::DbgValue || u == iv || u == cmp || gone[u->id] || (L && !L->in[u->bb->id]))
+      continue;
+    if (X && (v == iv || v == xs) && !X->in[u->bb->id])
+      continue;
+    bool lin = u->op == Op::Add || u->op == Op::Sub || u->op == Op::Shl || u->op == Op::Mul;
+    if (lin && depth < 8 && dies(u, iv, cmp, gone, depth + 1, L, X, xs))
+      continue;
+    return false;
+  }
+  return true;
+}
+
+// lftr() can move the exit test in T to a new pointer (groups in mask) or
+// scaled induction variable: stepped by a power of two in a block
+// dominating T, beyond byte steps with an access on every iteration
+bool Opt::testMoves(const Loop& L, Block* T, Inst* x, i64 c, u32 mask, bool sc, const Vec<Group>& gs) {
+  for (u32 k = 0; k < gs.n; k++) {
+    const Group& g = gs[k];
+    bool p = mask >> k & 1;
+    if (!p && !(sc && g.shift && !g.sym.n))
+      continue;
+    u64 a = (u64)(c < 0 ? -c : c) * (u64)(g.m < 0 ? -g.m : g.m);
+    if (!a || (a & (a - 1)) || !dominates(p ? g.at : x->bb, T))
+      continue;
+    if (a == 1)
+      return true;
+    for (Inst* u : g.uses) {
+      bool all = true;
+      for (Block* l : L.latches)
+        all &= dominates(u->bb, l);
+      if (all)
+        return true;
+    }
+  }
+  return false;
+}
+
+bool Opt::reduceIVs() {
+  dominators();
+  bool any = false;
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  Loop L;
+  Vec<Inst*> phis;
+  Vec<Group> gs;
+  Vec<u8> gone;
+  Vec<i64> ms;
+  Vec<Inst*> scaled, syms;
+  Vec<Sym> sym;
+  for (Block* H : heads) {
+    if (!loopAt(H, L))
+      continue;
+    phis.clear();
+    for (Inst* x : H->insts) {
+      if (x->op != Op::Phi)
+        break;
+      phis.push(x);
+    }
+    for (Inst* iv : phis) {
+      Inst* x = ivStepReg(L, iv);
+      if (!x)
+        continue;
+      // a register step: pointers stepped by its multiples
+      Inst* sr = isC(x->args[1]) ? nullptr : x->args[1];
+      i64 c = sr ? 0 : x->args[1]->imm;
+      // the address groups
+      gs.clear();
+      for (Block* b : f->blocks) {
+        if (!L.in[b->id])
+          continue;
+        for (Inst* a : b->insts) {
+          if (a->dead || a->op != Op::Add || a->ty != IT_W || !addressOnly(a))
+            continue;
+          for (u32 k = 0; k < 2; k++) {
+            Inst* base = a->args[1 - k];
+            i64 m, d;
+            bool plain;
+            if (isC(base) || (L.in[base->bb->id] && !symbolic(base)) || !ivTerm(a->args[k], iv, x, m, d, plain, L, sym))
+              continue;
+            Group* g = nullptr;
+            for (Group& e : gs)
+              if (e.b == base && e.m == m && M.addr.dispFits(d - e.ks[0]) && sameSym(e.sym, sym))
+                g = &e;
+            if (!g) {
+              g = &gs.add();
+              g->b = base;
+              g->m = m;
+              g->s = log2of(m);
+              g->sym.clear();
+              for (Sym& t : sym)
+                g->sym.push(t);
+            }
+            g->uses.push(a);
+            g->ks.push(d);
+            accessesAt(a, d, plain, g->acc);
+            break;
+          }
+        }
+      }
+      if (!gs.n || gs.n > 12)
+        continue;
+      // the exit: a counted loop's register (FT_CLOOP), or a test of
+      // another induction variable (linear function test replacement)
+      Inst* n = nullptr;
+      bool down = false;
+      Block* T = nullptr;
+      Inst* cmp = sr ? nullptr : exitTest(L, x, n, down, T);
+      for (Group& g : gs)
+        costs(g, L, c, sr, x->bb, gs, T);
+      // exit values (LLVM IndVarSimplify's rewriteLoopExitValues): the
+      // uses of iv and x after the loop, phis of exit edges leaving the
+      // loop or others, become (q - b) >> s of a pointer q = b + iv << s
+      // of the loop, so iv may die
+      bool exitRw = !sr;
+      for (u32 e = 0; e < 2 && exitRw; e++)
+        for (Inst* u : (e ? x : iv)->users) {
+          if (u->dead || L.in[u->bb->id])
+            continue;
+          if (u->op == Op::Phi)
+            for (u32 k = 0; k < u->args.n; k++)
+              exitRw &= u->args[k] != (e ? x : iv) || !L.in[u->bb->preds[k]->id];
+        }
+      bool counted = cmp && !down && countable(L);
+      bool exitOk = cmp && (counted ||
+                            (wordTest(cmp, iv->args[L.pk], n) && guarded(L.P, cmp, down ? n : iv->args[L.pk], down ? iv->args[L.pk] : n, nullptr, true)));
+      gone.resize(f->nextId);
+      // every choice: groups as pointers (mask), the scaled index of the
+      // other ones as induction variables of their own (sc); per
+      // iteration the instructions, and the registers beside the ones
+      // they free (a margin of one where there are 24 or more)
+      u32 bestMask = 0;
+      bool bestScaled = false, bestRw = false;
+      i64 bestCost = -1;
+      // beyond the old margin what the loop's register pressure leaves
+      i32 slack = M.addr.intRegs >= 24 ? 1 : 0, room = (i32)M.addr.intRegs - loopValues(f, L.in);
+      slack = room > slack ? room : slack;
+      for (u32 mask = 0; mask < 1u << gs.n; mask++)
+        for (u32 sc = 0; sc < 2; sc++) {
+          i64 cost = 0;
+          i32 regs = 0;
+          bool scaledOk = true;
+          ms.clear();
+          gone.fill(0);
+          for (u32 k = 0; k < gs.n; k++) {
+            Group& g = gs[k];
+            bool p = mask >> k & 1;
+            if (p) {
+              cost += g.ptr;
+              // and a scaled register step, one per factor
+              bool seen = false;
+              for (u32 e = 0; e < k; e++)
+                seen |= (mask >> e & 1) && gs[e].m == g.m;
+              regs += 1 + (sr && g.m != 1 && !seen);
+            } else {
+              cost += g.idx;
+              bool seen = false;
+              for (i64 e : ms)
+                seen |= e == g.m;
+              if (g.shift && !seen)
+                ms.push(g.m);
+              scaledOk &= g.shift;
+            }
+            if (p || sc)
+              for (Inst* a : g.uses)
+                gone[a->id] = 1;
+          }
+          // a base whose groups all become pointers dies: one takes its register
+          for (u32 k = 0; k < gs.n; k++) {
+            bool first = true, all = !gs[k].reg;
+            for (u32 e = 0; e < gs.n; e++)
+              if (gs[e].b == gs[k].b) {
+                first &= e >= k;
+                all &= mask >> e & 1;
+              }
+            regs -= first && all;
+          }
+          // an invariant term whose uses in the loop all leave frees its register
+          syms.clear();
+          for (u32 k = 0; k < gs.n; k++)
+            if (mask >> k & 1)
+              for (Sym& t : gs[k].sym) {
+                bool seen = false;
+                for (Inst* v : syms)
+                  seen |= v == t.v;
+                if (!seen) {
+                  syms.push(t.v);
+                  regs -= !isC(t.v) && t.v != sr && dies(t.v, iv, nullptr, gone, 0, &L);
+                }
+              }
+          if (sc && (sr || !scaledOk || !ms.n))
+            continue;
+          cost += ms.n;
+          regs += sc ? (i32)ms.n : 0;
+          bool rwOk = false;
+          for (u32 k = 0; k < gs.n; k++)
+            rwOk |= exitRw && (mask >> k & 1) && gs[k].s < 64 && !gs[k].back;
+          bool plain = dies(iv, iv, cmp, gone), rw = !plain && rwOk && dies(iv, iv, cmp, gone, 0, nullptr, &L, x);
+          bool dead = (cmp ? exitOk : true) && (mask || sc) && (plain || rw) && (!cmp || counted || testMoves(L, T, x, c, mask, sc, gs));
+          if (cmp && dead && !counted && !mask && !sc)
+            dead = false;
+          rw &= dead;
+          // the rewritten exit values keep the pointer's base
+          if (dead)
+            regs -= !rw;
+          else
+            cost++;
+          // then fewer multiplications in the loop (LLVM's NumIVMuls), where
+          // a pointer is no spill candidate (more than 8 registers)
+          u32 muls = 0;
+          for (i64 e : ms)
+            muls += !sc && log2of(e) == 64 && M.addr.intRegs > 8;
+          cost = cost * 16 + muls;
+          if (regs > slack || (bestCost >= 0 && cost >= bestCost))
+            continue;
+          bestCost = cost;
+          bestMask = mask;
+          bestScaled = sc;
+          bestRw = rw;
+        }
+      if (bestCost < 0)
+        continue;
+      Loc loc = x->loc;
+      Block* P = L.P;
+      Inst* i0 = iv->args[L.pk];
+      bool did = false;
+      // pointers and scaled induction variables: i0 * m on entry, stepped
+      // after x by c * m, or at the end of its accesses' block B
+      // (a register step rs: at the end of B, or before at)
+      auto newIV = [&](Inst* start, i64 step, Block* B, Inst* rs = nullptr, Inst* before = nullptr) {
+        Inst* q = make(Op::Phi, nullptr, nullptr, H, loc);
+        putAt(H, 0, q);
+        u32 at = before ? indexOf(B, before) : B == x->bb && !rs ? indexOf(B, x) + 1
+                                                                 : B->insts.n - 1;
+        Inst* next = rs ? op2(Op::Add, q, rs, B, at, loc) : addK(q, step, B, at, loc);
+        for (u32 e = 0; e < H->preds.n; e++)
+          addArg(q, e == L.pk ? start : next);
+        return q;
+      };
+      ms.clear();
+      scaled.clear();
+      Inst *rwQ = nullptr, *rwBase = nullptr;
+      u32 rwS = 0;
+      if (sr) {
+        u32 j = P->insts.n - 1;
+        sr = invCopy(L, sr, P, j);
+      }
+      for (u32 k = 0; k < gs.n; k++) {
+        Group& g = gs[k];
+        i64 cm = (i64)((u64)c * (u64)g.m);
+        if (bestMask >> k & 1) {
+          u32 j = P->insts.n - 1;
+          Inst* b = g.b;
+          if (L.in[b->bb->id]) {
+            b = clone(b, P);
+            P->insts.pop();
+            putAt(P, j++, b);
+          }
+          Inst* st = b;
+          for (Sym& t : g.sym)
+            st = t.f < 0 ? op2(Op::Sub, st, scaleK(t.v, -t.f, P, j, loc), P, j, loc) : op2(Op::Add, st, scaleK(t.v, t.f, P, j, loc), P, j, loc);
+          bool rwg = bestRw && !rwQ && g.s < 64 && !g.back;
+          Inst* base = rwg ? addK(st, g.d0, P, j, loc) : nullptr;
+          st = addK(op2(Op::Add, st, scaleK(i0, g.m, P, j, loc), P, j, loc), g.d0, P, j, loc);
+          Inst* rs = sr ? scaleK(sr, g.m, P, j, loc) : nullptr;
+          // a pre form of a register step: the step before the first address, which the addresses take
+          Inst* first = nullptr;
+          if (g.back) {
+            st = op2(Op::Sub, st, rs, P, j, loc);
+            for (Inst* a : g.uses)
+              if (!first || indexOf(g.at, a) < indexOf(g.at, first))
+                first = a;
+          }
+          Inst* q = newIV(st, cm, g.at, rs, first);
+          if (rwg) {
+            rwQ = q;
+            rwBase = base;
+            rwS = g.s;
+          }
+          Inst* next = q->args[L.pk == 0 ? 1 : 0];
+          // stepped after x: addresses after the step take it, q dies there
+          bool after = !g.back && !rs && g.at == x->bb;
+          for (Inst* a : g.uses)
+            after &= a->bb == g.at ? indexOf(g.at, a) > indexOf(g.at, next) : dominates(g.at, a->bb);
+          Inst* from = g.back || after ? next : q;
+          for (u32 u = 0; u < g.uses.n; u++) {
+            Inst* a = g.uses[u];
+            u32 ja = indexOf(a->bb, a);
+            replace(a, addK(from, g.ks[u] - g.d0 - (after ? cm : 0), a->bb, ja, a->loc));
+          }
+          did = true;
+          continue;
+        }
+        if (g.sym.n)
+          continue;
+        bool sc = bestScaled && g.shift;
+        // the index form: one sum b + index for several addresses, the
+        // accesses at displacements
+        if (!sc && (!g.idx || g.uses.n < 2))
+          continue;
+        Block* B = g.uses[0]->bb;
+        bool one = true;
+        for (Inst* a : g.uses)
+          one &= a->bb == B;
+        if (!sc && !one)
+          continue;
+        Inst* j0 = nullptr;
+        for (u32 e = 0; e < ms.n; e++)
+          if (ms[e] == g.m)
+            j0 = scaled[e];
+        if (sc && !j0) {
+          u32 j = P->insts.n - 1;
+          j0 = newIV(scaleK(i0, g.m, P, j, loc), cm, x->bb);
+          ms.push(g.m);
+          scaled.push(j0);
+        }
+        Inst* t = nullptr;
+        if (one) {
+          u32 j = indexOf(B, g.uses[0]);
+          for (Inst* a : g.uses)
+            if (indexOf(B, a) < j)
+              j = indexOf(B, a);
+          t = op2(Op::Add, g.b, sc ? j0 : scaleK(iv, g.m, B, j, loc), B, j, loc);
+        }
+        for (u32 u = 0; u < g.uses.n; u++) {
+          Inst* a = g.uses[u];
+          u32 ja = indexOf(a->bb, a);
+          Inst* ta = t ? t : op2(Op::Add, g.b, j0, a->bb, ja, a->loc);
+          replace(a, addK(ta, g.ks[u], a->bb, ja, a->loc));
+        }
+        did = true;
+      }
+      // the exit values from q, or from its step where that is defined
+      if (rwQ) {
+        Inst* qn = rwQ->args[L.pk == 0 ? 1 : 0];
+        for (u32 e = 0; e < 2; e++) {
+          Inst* v = e ? x : iv;
+          Vec<Inst*> outs;
+          for (Inst* u : v->users) {
+            bool seen = false;
+            for (Inst* o : outs)
+              seen |= o == u;
+            if (!u->dead && !L.in[u->bb->id] && !seen)
+              outs.push(u);
+          }
+          for (Inst* u : outs)
+            for (u32 k = 0; k < u->args.n; k++) {
+              if (u->args[k] != v)
+                continue;
+              Block* E = u->op == Op::Phi ? u->bb->preds[k] : u->bb;
+              u32 j = u->op == Op::Phi ? E->insts.n - 1 : indexOf(E, u);
+              bool nx = dominates(qn->bb, E);
+              Inst* d = op2(Op::Sub, nx ? qn : rwQ, rwBase, E, j, loc);
+              if (rwS) {
+                Inst* sh = make(Op::Const, nullptr, nullptr, E, loc);
+                sh->imm = rwS;
+                putAt(E, j++, sh);
+                d = op2(Op::ShrA, d, sh, E, j, loc);
+              }
+              setArg(u, k, addK(d, (e ? c : 0) - (nx ? c : 0), E, j, loc));
+            }
+        }
+      }
+      if (!did)
+        continue;
+      any = true;
+      irCleanup(f);
+      dominators();
+      if (!loopAt(H, L))
+        break;
+    }
+  }
+  return any;
+}
+
+// Linear function test replacement (Cocke and Kennedy, "An algorithm
+// for reduction of operator strength", CACM 1977; LLVM's IndVarSimplify
+// linearFunctionTestReplace): a counter i that is only stepped by +-1
+// and tested against an invariant n (x < n, or n < x down), entered only
+// where i0 < n (n < i0) holds, leaves at x == n; another induction
+// variable q stepped by +-2^k in a block before the test then leaves at
+// q0 +- ((n - i0) << k), and the test becomes y != that for q's step y.
+// Exact for k = 0; for k > 0 an access at q on every iteration keeps
+// its values in one object (fewer than 2^(w-k) steps; as LLVM's inbounds)
+bool Opt::lftr() {
+  dominators();
+  bool any = false;
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  Loop L;
+  for (Block* H : heads) {
+    if (!loopAt(H, L))
+      continue;
+    for (Inst* iv : H->insts) {
+      if (iv->op != Op::Phi)
+        break;
+      Inst* x = ivStep(L, iv);
+      Inst* n = nullptr;
+      bool down = false;
+      Block* T = nullptr;
+      Inst* cmp = x ? exitTest(L, x, n, down, T) : nullptr;
+      if (!cmp)
+        continue;
+      bool only = true;
+      for (Inst* u : iv->users)
+        only &= u == x || u->op == Op::DbgValue;
+      for (Inst* u : x->users)
+        only &= u == iv || u == cmp || u->op == Op::DbgValue;
+      Inst* i0 = iv->args[L.pk];
+      if (!only || !wordTest(cmp, i0, n) || !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true))
+        continue;
+      Inst *q = nullptr, *y = nullptr;
+      u32 k = 64;
+      for (Inst* p : H->insts) {
+        if (p->op != Op::Phi)
+          break;
+        Inst* s = p == iv ? nullptr : ivStep(L, p);
+        if (!s || !dominates(s->bb, T))
+          continue;
+        u64 a = (u64)(s->args[1]->imm < 0 ? -s->args[1]->imm : s->args[1]->imm);
+        u32 e = 0;
+        while (e < 63 && (1ull << e) < a)
+          e++;
+        if (!a || (1ull << e) != a || e >= k || (e && !everyIteration(L, p) && !everyIteration(L, s)))
+          continue;
+        q = p;
+        y = s;
+        k = e;
+      }
+      if (!q)
+        continue;
+      Loc loc = cmp->loc;
+      Block* P = L.P;
+      u32 j = P->insts.n - 1;
+      Inst* span = scaleK(op2(Op::Sub, n, i0, P, j, loc), 1ll << k, P, j, loc);
+      bool up = (y->args[1]->imm > 0) == !down;
+      Inst* end = op2(up ? Op::Add : Op::Sub, q->args[L.pk], span, P, j, loc);
+      Inst* t = T->term();
+      u32 jt = T->insts.n - 1;
+      Inst* ne = op2(Op::Ne, y, end, T, jt, loc);
+      setArg(t, 0, ne);
+      any = true;
+      break;
+    }
+  }
+  return any;
+}
+
+bool Opt::sameAddr(Inst* a, Inst* b) {
+  return a == b || (fixedAddr(a) && a->op == b->op && a->imm == b->imm && a->aux == b->aux && a->ty == b->ty);
+}
+
+// a copy of v (fixedAddr) before instruction j of b
+Inst* Opt::fixedCopy(Inst* v, Block* b, u32& j) {
+  Inst* c = op2(v->op, nullptr, nullptr, b, j, v->loc);
+  c->ty = v->ty;
+  c->imm = v->imm;
+  c->aux = v->aux;
+  return c;
+}
+
+// x in iteration t of L as a + t * s, a and s invariant (s null: 0); with
+// emit computed before instruction j of G (constants of the loop copied)
+bool Opt::affine(const Loop& L, Inst* x, Inst*& a, Inst*& s, bool emit, Block* G, u32& j, u32 depth) {
+  auto op = [&](Op o, Inst* p, Inst* q) {
+    if (!emit)
+      return x;
+    // constant strides fold, so their sign is known
+    i64 r;
+    bool k = p && isC(p) && (q ? isC(q) && foldBinary(o, IT_W, p->imm, q->imm, M.wordBits, r) : foldUnary(o, IT_W, IT_W, p->imm, 0, false, M.wordBits, r));
+    Inst* y = op2(k ? Op::Const : o, k ? nullptr : p, k ? nullptr : q, G, j, x->loc);
+    y->imm = k ? r : 0;
+    return y;
+  };
+  auto inv = [&](Inst* v) { return !emit || !L.in[v->bb->id] ? v : fixedCopy(v, G, j); };
+  if (x->ty != IT_W)
+    return false;
+  if (invariant(L, x)) {
+    a = inv(x);
+    s = nullptr;
+    return true;
+  }
+  if (x->op == Op::Phi) {
+    Inst* n = x->bb == L.H && L.H->preds.n == 2 ? x->args[!L.pk] : nullptr;
+    if (!n || n->op != Op::Add || n->args[0] != x || !invariant(L, n->args[1]))
+      return false;
+    a = x->args[L.pk];
+    s = inv(n->args[1]);
+    return true;
+  }
+  if (depth > 8 || x->args.n != 2)
+    return false;
+  Inst *e = x->args[0], *b = x->args[1], *a2, *s2;
+  if (x->op == Op::Mul && invariant(L, e)) {
+    e = b;
+    b = x->args[0];
+  }
+  if ((x->op == Op::Mul && !invariant(L, b)) || (x->op == Op::Shl && (!isC(b) || (u64)b->imm >= M.wordBits)) ||
+      !affine(L, e, a, s, emit, G, j, depth + 1))
+    return false;
+  switch (x->op) {
+  case Op::Add:
+  case Op::Sub:
+    if (!affine(L, b, a2, s2, emit, G, j, depth + 1))
+      return false;
+    a = op(x->op, a, a2);
+    if (s2)
+      s = s ? op(x->op, s, s2) : x->op == Op::Add ? s2
+                                                  : op(Op::Neg, s2, nullptr);
+    return true;
+  case Op::Shl:
+  case Op::Mul:
+    b = inv(b);
+    a = op(x->op, a, b);
+    s = s ? op(x->op, s, b) : nullptr;
+    return true;
+  default: return false;
+  }
+}
+
+// the loads of X in blocks bs become the value reaching them, its stores
+// define it: loaded at the end of pre, stored on every edge leaving bs
+void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc) {
+  for (u32 k = 0; k < f->blocks.n; k++)
+    f->blocks[k]->id = k;
+  Vec<u8> in;
+  in.resize(f->blocks.n);
+  for (Block* b : bs)
+    in[b->id] = 1;
+  Vec<Block*> exits;
+  for (Block* b : bs)
+    for (u32 q = 0; q < b->succs.n; q++) {
+      Block* s = b->succs[q];
+      if (s->id < in.n && in[s->id])
+        continue;
+      u32 k = 0;
+      while (s->preds[k] != b)
+        k++;
+      exits.push(splitEdge(s, k));
+    }
+  u32 j = pre->insts.n - 1;
+  Inst* A = fixedAddr(X) ? fixedCopy(X, pre, j) : X;
+  Inst* v0 = insertAt(pre, j, Op::Load, ty, pre->term()->loc);
+  v0->size = (u8)sz;
+  v0->tc = tc;
+  addArg(v0, A);
+  Repair r(*this, ty);
+  r.define(pre, v0);
+  auto at = [&](Inst* i) {
+    return !i->dead && (i->op == Op::Load || i->op == Op::Store) && sameAddr(i->args[0], X);
+  };
+  for (Block* b : bs)
+    for (Inst* i : b->insts)
+      if (at(i) && i->op == Op::Store)
+        r.define(b, i->args[1]);
+  for (Block* E : exits) {
+    Inst* st = insertAt(E, 0, Op::Store, IT_VOID, E->term()->loc);
+    st->size = (u8)sz;
+    st->tc = tc;
+    addArg(st, A);
+    addArg(st, r.atEnd(E));
+  }
+  for (Block* b : bs) {
+    Inst* cur = nullptr;
+    // a phi the repair inserts here shifts the instructions
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* i = b->insts[k];
+      if (!at(i))
+        continue;
+      if (i->op == Op::Store) {
+        cur = i->args[1];
+        kill(i);
+        continue;
+      }
+      Inst* v = cur ? cur : r.atEntry(b);
+      if (i->size * 8u >= M.wordBits || isFloatTy(ty))
+        replace(i, v);
+      else
+        toExt(i, v);
+    }
+  }
+}
+
+// a copy cb of the loop body (header H, entered from outside by its pk-th
+// predecessor) entered from P2; the loop's values used after it come from
+// either
+void Opt::cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Block*>& cb) {
+  Block* after = body[body.n - 1];
+  for (u32 q = 0; q < body.n; q++)
+    cb.push(after = blockAfter(after));
+  for (u32 k = 0; k < f->blocks.n; k++)
+    f->blocks[k]->id = k;
+  Vec<i32> idx;
+  idx.resize(f->blocks.n);
+  idx.fill(-1);
+  for (u32 q = 0; q < body.n; q++)
+    idx[body[q]->id] = (i32)q;
+  auto copyOf = [&](Block* b) { return idx[b->id] >= 0 ? cb[idx[b->id]] : nullptr; };
+  Vec<Inst*> map, out;
+  for (u32 q = 0; q < body.n; q++)
+    for (Inst* x : body[q]->insts)
+      if (!x->dead) {
+        Inst* y = clone(x, cb[q]);
+        map.resize(f->nextId);
+        map[x->id] = y;
+        bool outside = false;
+        for (Inst* u : x->users)
+          outside |= idx[u->bb->id] < 0;
+        if (outside)
+          out.push(x);
+      }
+  auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] ? map[a->id] : a; };
+  for (u32 q = 0; q < body.n; q++) {
+    Block *b = body[q], *c = cb[q];
+    for (Inst* x : b->insts)
+      if (!x->dead) {
+        Inst* y = map[x->id];
+        for (Inst* a : x->args)
+          addArg(y, mapped(a));
+        for (u32 t = 0; t < countof(y->tgt); t++)
+          if (y->tgt[t] && copyOf(y->tgt[t]))
+            y->tgt[t] = copyOf(y->tgt[t]);
+      }
+    for (u32 k = 0; k < b->preds.n; k++)
+      c->preds.push(b == H && k == pk ? P2 : copyOf(b->preds[k]));
+    for (u32 e = 0; e < b->succs.n; e++) {
+      Block* s = b->succs[e];
+      c->succs.push(copyOf(s) ? copyOf(s) : s);
+      bool seen = false;
+      for (u32 d = 0; d < e; d++)
+        seen |= b->succs[d] == s;
+      if (copyOf(s) || seen)
+        continue;
+      // an exit: its phis take the copy's values on the copy's edges
+      for (u32 k = 0, n = s->preds.n; k < n; k++) {
+        if (s->preds[k] != b)
+          continue;
+        s->preds.push(c);
+        for (Inst* x : s->insts)
+          if (!x->dead && x->op == Op::Phi)
+            addArg(x, mapped(x->args[k]));
+      }
+    }
+  }
+  P2->term()->tgt[0] = copyOf(H);
+  P2->succs.push(copyOf(H));
+  for (Inst* x : out) {
+    Repair r(*this, x->ty);
+    r.dead = x;
+    r.define(x->bb, x);
+    r.define(map[x->id]->bb, map[x->id]);
+    Vec<u8> skip;
+    skip.resize(f->blocks.n);
+    for (u32 q = 0; q < body.n; q++)
+      skip[body[q]->id] = skip[cb[q]->id] = 1;
+    r.rewrite(x, &skip);
+  }
+}
+
+// L's preheader (of one successor) branches on c to the loop (P1) or to
+// a copy cb of its body (P2)
+void Opt::versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P1, Block*& P2, Vec<Block*>& cb) {
+  Block* P = L.P;
+  Inst* t = P->term();
+  P1 = blockAfter(P);
+  P2 = blockAfter(P1);
+  for (Block* b : {P1, P2}) {
+    clone(t, b);
+    b->preds.push(P);
+  }
+  t->op = Op::CondBr;
+  addArg(t, c);
+  t->tgt[0] = P1;
+  t->tgt[1] = P2;
+  P->succs.clear();
+  P->succs.push(P1);
+  P->succs.push(P2);
+  P1->succs.push(L.H);
+  L.H->preds[L.pk] = P1;
+  cloneLoop(body, L.H, L.pk, P2, cb);
+}
+
+// --- loop unswitching ---
+
+// A loop that branches on a condition invariant in it runs in two
+// copies, one per outcome, behind a test of it before the loop (Allen and
+// Cocke, "A catalogue of optimizing transformations", 1971; Muchnick
+// 1997, ch. 18): the outermost such loop of at most 64 operations (-O3
+// 128), the copies at most doubling the function (-O2).
+bool Opt::unswitchLoops() {
+  i32 budget = 0;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      budget += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
+  u32 limit = M.level >= 3 ? 128 : 64;
+  bool any = false;
+  Loop L;
+  for (bool again = true; again;) {
+    again = false;
+    dominators();
+    for (Block* H : rpo) {
+      if (!loopAt(H, L))
+        continue;
+      Vec<Block*> body;
+      Inst* c = nullptr;
+      i32 ops = 0;
+      for (Block* b : f->blocks)
+        if (L.in[b->id]) {
+          body.push(b);
+          for (Inst* i : b->insts) {
+            if (i->dead || i->op == Op::Phi || i->op == Op::DbgValue || isC(i))
+              continue;
+            ops++;
+            if (!c && i->op == Op::CondBr && i->tgt[0] != i->tgt[1] && !isC(i->args[0]) &&
+                liftable(L, i->args[0]))
+              c = i->args[0];
+          }
+        }
+      if (!c || ops > (i32)limit || ops > budget)
+        continue;
+      budget -= ops;
+      if (L.P->succs.n != 1) {
+        L.P = splitEdge(H, L.pk);
+        L.in.resize(f->blocks.n + 1);
+      }
+      if (L.in[c->bb->id])
+        c = hoistExpr(L, c, L.P);
+      Block *P1, *P2;
+      Vec<Block*> cb;
+      versionLoop(L, body, c, P1, P2, cb);
+      // the copies' tests of c decided
+      for (u32 side = 0; side < 2; side++)
+        for (Block* b : side ? cb : body)
+          for (Inst* i : b->insts)
+            if (!i->dead && i->op == Op::CondBr && i->args[0] == c)
+              setArg(i, 0, constBefore(i, side ? 0 : 1, IT_W));
+      any = again = changed = true;
+      break;
+    }
+  }
+  return any;
+}
+
+// a loop's counted exit test as its only exit (see exitTest), entered
+// where i0 < n (n < i0 down): n - i0 iterations
+bool Opt::countedTest(const Loop& L, Inst*& i0, Inst*& n, bool& down) {
+  u32 exits = 0;
+  for (Block* b : f->blocks)
+    if (L.in[b->id])
+      for (Block* s : b->succs)
+        exits += !L.in[s->id];
+  Inst *iv = nullptr, *tst = nullptr;
+  Block* T = nullptr;
+  for (Inst* p : L.H->insts) {
+    if (p->op != Op::Phi || tst)
+      break;
+    Inst* x = ivStep(L, p);
+    tst = x ? exitTest(L, x, n, down, T) : nullptr;
+    iv = p;
+  }
+  i0 = tst ? iv->args[L.pk] : nullptr;
+  Block* to = L.P->succs.n > 1 ? L.H : nullptr;
+  return tst && exits == 1 && wordTest(tst, i0, n) && guarded(L.P, tst, down ? n : i0, down ? i0 : n, to);
+}
+
+void Opt::nest(Loop& L, Inst* i0, Inst* n, bool down, Vec<Level>& ls) {
+  Level& z = ls.add();
+  loopAt(L.H, z.L);
+  z.i0 = i0;
+  z.n = n;
+  z.g = nullptr;
+  z.down = down;
+  for (i32 d = idom[L.H->id]; d >= 0; d = d && idom[d] != d ? idom[d] : -1) {
+    Level& o = ls.add();
+    Block* p = ls[ls.n - 2].L.P;
+    if (!loopAt(f->blocks[(u32)d], o.L) || !o.L.in[L.H->id]) {
+      ls.pop();
+      continue;
+    }
+    Block* l = o.L.latches.n == 1 ? o.L.latches[0] : nullptr;
+    Inst* t = p->preds.n == 1 ? p->preds[0]->term() : nullptr;
+    bool each = l && dominates(p, l);
+    o.g = l && !each && t && t->op == Op::CondBr && dominates(p->preds[0], l) ? t->args[0] : nullptr;
+    o.down = false;
+    if (!(each || o.g) || !countedTest(o.L, o.i0, o.n, o.down)) {
+      ls.pop();
+      return;
+    }
+  }
+}
+
+// x as a + the sum of s[l] times the iteration of ls[l] for l < m, a and
+// s[l] invariant in ls[m - 1]; with emit computed before instruction j of G
+bool Opt::nestAffine(const Vec<Level>& ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>& s, bool emit, Block* G, u32& j, u32 depth) {
+  const Loop& top = ls[m - 1].L;
+  auto op = [&](Op o, Inst* p, Inst* q) {
+    if (!emit)
+      return x;
+    i64 r;
+    bool k = p && isC(p) && (q ? isC(q) && foldBinary(o, IT_W, p->imm, q->imm, M.wordBits, r) : foldUnary(o, IT_W, IT_W, p->imm, 0, false, M.wordBits, r));
+    Inst* y = op2(k ? Op::Const : o, k ? nullptr : p, k ? nullptr : q, G, j, x->loc);
+    y->imm = k ? r : 0;
+    return y;
+  };
+  auto inv = [&](Inst* v) { return emit && fixedAddr(v) ? fixedCopy(v, G, j) : v; };
+  s.resize(m);
+  s.fill(nullptr);
+  if (x->ty != IT_W)
+    return false;
+  if (invariant(top, x)) {
+    a = inv(x);
+    return true;
+  }
+  if (depth > 8)
+    return false;
+  if (x->op == Op::Phi) {
+    for (u32 l = 0; l < m; l++) {
+      const Loop& L = ls[l].L;
+      if (x->bb != L.H)
+        continue;
+      Inst* nx = L.H->preds.n == 2 ? x->args[!L.pk] : nullptr;
+      if (!nx || nx->op != Op::Add || nx->args[0] != x || !invariant(top, nx->args[1]) ||
+          !nestAffine(ls, m, x->args[L.pk], a, s, emit, G, j, depth + 1) || s[l])
+        return false;
+      s[l] = inv(nx->args[1]);
+      return true;
+    }
+    return false;
+  }
+  if (x->args.n != 2)
+    return false;
+  Inst *e = x->args[0], *b = x->args[1], *a2;
+  if (x->op == Op::Mul && invariant(top, e)) {
+    e = b;
+    b = x->args[0];
+  }
+  if ((x->op == Op::Mul && !invariant(top, b)) || (x->op == Op::Shl && (!isC(b) || (u64)b->imm >= M.wordBits)) ||
+      !nestAffine(ls, m, e, a, s, emit, G, j, depth + 1))
+    return false;
+  switch (x->op) {
+  case Op::Add:
+  case Op::Sub: {
+    Vec<Inst*> s2;
+    if (!nestAffine(ls, m, b, a2, s2, emit, G, j, depth + 1))
+      return false;
+    a = op(x->op, a, a2);
+    for (u32 l = 0; l < m; l++)
+      if (s2[l])
+        s[l] = s[l] ? op(x->op, s[l], s2[l]) : x->op == Op::Add ? s2[l]
+                                                                : op(Op::Neg, s2[l], nullptr);
+    return true;
+  }
+  case Op::Shl:
+  case Op::Mul:
+    b = inv(b);
+    a = op(x->op, a, b);
+    for (u32 l = 0; l < m; l++)
+      s[l] = s[l] ? op(x->op, s[l], b) : nullptr;
+    return true;
+  default: return false;
+  }
+}
+
+// over the iterations of ls[0 .. m) the bytes of no promoted X overlap
+// those of an access that may alias it: the check (bad where some may),
+// with emit computed before instruction j of G; false if not affine
+bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>& ps, const Vec<Inst*>& chk, bool emit, Block* G, u32& j, Inst*& bad) {
+  const Loop& top = ls[m - 1].L;
+  Loc loc = emit ? G->term()->loc : Loc();
+  auto K = [&](i64 v) {
+    Inst* c = op2(Op::Const, nullptr, nullptr, G, j, loc);
+    c->imm = canonW(v, M.wordBits);
+    return c;
+  };
+  auto sub = [&](Inst* x, Inst* y) { return op2(Op::Sub, x, y, G, j, loc); };
+  auto add = [&](Inst* x, Inst* y) { return op2(Op::Add, x, y, G, j, loc); };
+  auto fixed = [](const Vec<Inst*>& s) {
+    for (Inst* x : s)
+      if (x)
+        return false;
+    return true;
+  };
+  Vec<Inst*> tm1, s;
+  for (u32 l = 0; l < m; l++) {
+    Inst *i0, *n;
+    if ((ls[l].g && !invariant(top, ls[l].g)) || !nestAffine(ls, m, ls[l].i0, i0, s, emit, G, j) || !fixed(s) ||
+        !nestAffine(ls, m, ls[l].n, n, s, emit, G, j) || !fixed(s))
+      return false;
+    if (emit)
+      tm1.push(sub(ls[l].down ? sub(i0, n) : sub(n, i0), K(1)));
+  }
+  // the bytes [lo, lo + len) at x (size sz) over the iterations: each
+  // step's distance d to the last iteration's, k its sign as a mask:
+  // lo = a + the sum of d & k, len = the sum of |d| + sz
+  auto range = [&](Inst* x, u32 sz, Inst*& lo, Inst*& len) {
+    if (!nestAffine(ls, m, x, lo, s, emit, G, j))
+      return false;
+    if (!emit)
+      return true;
+    len = K(sz);
+    for (u32 l = 0; l < m; l++)
+      if (s[l]) {
+        Inst* d = op2(Op::Mul, tm1[l], s[l], G, j, loc);
+        Inst* k = isC(s[l]) ? K(s[l]->imm < 0 ? -1 : 0) : op2(Op::ShrA, d, K(M.wordBits - 1), G, j, loc);
+        lo = add(lo, op2(Op::And, d, k, G, j, loc));
+        len = add(len, sub(op2(Op::Xor, d, k, G, j, loc), k));
+      }
+    return true;
+  };
+  bad = nullptr;
+  for (const Promo& p : ps) {
+    Inst *lx, *nx, *la, *na, *nx1 = nullptr;
+    if (!p.cn)
+      continue;
+    if (!range(p.X, p.sz, lx, nx))
+      return false;
+    if (emit)
+      nx1 = isC(nx) ? K(nx->imm - 1) : sub(nx, K(1));
+    // X's bytes and the access's overlap: lx - la + nx - 1 <u na + nx - 1
+    for (u32 k = p.c0; k < p.c0 + p.cn; k++) {
+      if (!range(chk[k]->args[0], chk[k]->size, la, na))
+        return false;
+      if (!emit)
+        continue;
+      Inst* c = op2(Op::LtU, add(sub(lx, la), nx1), add(na, nx1), G, j, loc);
+      bad = bad ? op2(Op::Or, bad, c, G, j, loc) : c;
+    }
+  }
+  return true;
+}
+
+bool Opt::promoteLoop(Loop& L) {
+  Block* H = L.H;
+  Vec<Block*> body;
+  Vec<Inst*> acc;
+  u32 ops = 0;
+  for (Block* b : f->blocks)
+    if (L.in[b->id])
+      body.push(b);
+  for (Block* b : body) {
+    for (Block* p : b->preds)
+      if (b != H && L.in[p->id] && order[p->id] >= 0 && dominates(b, p))
+        return false;
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op == Op::DbgValue)
+        continue;
+      ops += i->op != Op::Phi && !isC(i);
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLoad || i->op == Op::VStore ||
+          i->op == Op::SlotEnd || i->vol)
+        return false;
+      if (i->op == Op::Load || i->op == Op::Store)
+        acc.push(i);
+    }
+  }
+  if (ops > (M.level >= 3 ? 128u : 64u))
+    return false;
+  // the counted exit test as the only exit: checks over T iterations
+  Inst *i0 = nullptr, *n = nullptr;
+  bool down = false, counted = countedTest(L, i0, n, down);
+  Vec<Promo> ps;
+  Vec<Inst*> chk;
+  for (Inst* s : acc) {
+    Inst* X = s->args[0];
+    bool seen = false, sure = false;
+    for (Promo& p : ps)
+      seen |= sameAddr(p.X, X);
+    if (s->op != Op::Store || !invariant(L, X) || seen)
+      continue;
+    Promo p{X, s->size, s->args[1]->ty, chk.n, 0, s->tc};
+    for (Inst* i : acc)
+      if (sameAddr(i->args[0], X) && i->tc != p.tc)
+        p.tc = TC_ANY;
+    bool ok = isFloatTy(p.ty) ? floatBits(p.ty) == p.sz * 8 : p.ty == IT_W && p.sz * 8 <= M.wordBits;
+    for (Inst* i : acc) {
+      Inst* a = i->args[0];
+      if (!sameAddr(a, X)) {
+        if (mayAlias(X, p.sz, a, i->size, nullptr, p.tc, i->tc))
+          chk.push(i);
+        continue;
+      }
+      Inst* v = i->op == Op::Store ? i->args[1] : i;
+      ok &= i->size == p.sz && v->ty == p.ty && v != X;
+      bool all = i->op == Op::Store;
+      for (Block* b : body)
+        for (Block* x : b->succs)
+          all &= L.in[x->id] || dominates(i->bb, b);
+      sure |= all;
+    }
+    // affine accesses of every iteration, at most 8 checks (LLVM's
+    // runtime-memory-check-threshold)
+    u32 j = 0;
+    for (u32 k = p.c0; k < chk.n; k++) {
+      Inst *i = chk[k], *a, *st;
+      ok &= counted && dominates(i->bb, L.latches[0]) && affine(L, i->args[0], a, st, false, nullptr, j);
+    }
+    p.cn = chk.n - p.c0;
+    if (ok && sure && chk.n <= 8)
+      ps.push(p);
+    else
+      while (chk.n > p.c0)
+        chk.pop();
+  }
+  if (!ps.n)
+    return false;
+  // the outermost loop around L (ls[m - 1]) over whose iterations the checks hold
+  Vec<Level> ls;
+  u32 m = 1, j = 0;
+  Inst* bad = nullptr;
+  if (chk.n) {
+    nest(L, i0, n, down, ls);
+    if (!nestCheck(ls, 1, ps, chk, false, nullptr, j, bad))
+      return false;
+    for (u32 k = 2; k <= ls.n; k++)
+      if (nestCheck(ls, k, ps, chk, false, nullptr, j, bad))
+        m = k;
+  }
+  if (L.P->succs.n != 1)
+    L.P = splitEdge(H, L.pk);
+  if (!chk.n) {
+    for (Promo& p : ps)
+      promoteIn(body, L.P, p.X, p.sz, p.ty, p.tc);
+    return true;
+  }
+  // the checks before that loop (or P), then P enters the loop (P1) or
+  // the copy that promotes (P2)
+  Block* G = m > 1 ? ls[m - 1].L.P : L.P;
+  if (G->succs.n != 1)
+    G = splitEdge(ls[m - 1].L.H, ls[m - 1].L.pk);
+  j = G->insts.n - 1;
+  nestCheck(ls, m, ps, chk, true, G, j, bad);
+  Block *P1, *P2;
+  Vec<Block*> cb;
+  versionLoop(L, body, bad, P1, P2, cb);
+  for (Promo& p : ps) {
+    if (!p.cn)
+      promoteIn(body, P1, p.X, p.sz, p.ty, p.tc);
+    promoteIn(cb, P2, p.X, p.sz, p.ty, p.tc);
+  }
+  return true;
+}
+
+bool Opt::promoteLoops() {
+  slotEscapeAnalysis();
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  bool any = false, fresh = false;
+  Loop L;
+  for (Block* H : heads) {
+    if (!fresh)
+      dominators();
+    fresh = true;
+    if (order[H->id] < 0 || !loopAt(H, L) || !promoteLoop(L))
+      continue;
+    any = changed = true;
+    fresh = false;
+  }
+  return any;
+}
+
+// e as s * (B + m * iv + k), added to B, m and k
+bool Opt::ivAffine(const Loop& L, Inst* e, Inst* iv, i64 s, Inst*& B, i64& m, i64& k, u32 depth) {
+  if (s > (1 << 24) || s < -(1 << 24) || depth > 8)
+    return false;
+  if (e == iv) {
+    m += s;
+    return true;
+  }
+  if (e->ty != IT_W)
+    return false;
+  if (isC(e)) {
+    k += s * e->imm;
+    return true;
+  }
+  if (invariant(L, e)) {
+    if (s != 1 || B)
+      return false;
+    B = e;
+    return true;
+  }
+  Inst *a = e->args.n == 2 ? e->args[0] : nullptr, *b = a ? e->args[1] : nullptr;
+  switch (e->op) {
+  case Op::Add: return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, s, B, m, k, depth + 1);
+  case Op::Sub: return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, -s, B, m, k, depth + 1);
+  case Op::Shl: return isC(b) && (u64)b->imm < 16 && ivAffine(L, a, iv, s << b->imm, B, m, k, depth + 1);
+  case Op::Mul:
+    if (isC(a))
+      std::swap(a, b);
+    return isC(b) && b->imm > -(1 << 16) && b->imm < (1 << 16) && ivAffine(L, a, iv, s * b->imm, B, m, k, depth + 1);
+  default: return false;
+  }
+}
+
+// the value type of a word or float access of its full width, else IT_VOID
+u8 Opt::accessTy(Inst* i) {
+  u8 ty = i->op == Op::Load ? i->ty : i->args[1]->ty;
+  bool ok = isFloatTy(ty) ? floatBits(ty) == i->size * 8u : ty == IT_W && i->size * 8u == M.wordBits;
+  return ok ? ty : (u8)IT_VOID;
+}
+
+bool Opt::replaceRefs(Loop& L, const u32* budget) {
+  Block* H = L.H;
+  if (L.latches.n != 1 || H->preds.n != 2)
+    return false;
+  Vec<Block*> exits;
+  Vec<Inst*> st, ivs, repl, phis;
+  for (Block* b : f->blocks) {
+    if (!L.in[b->id])
+      continue;
+    for (Block* p : b->preds)
+      if (b != H && L.in[p->id] && order[p->id] >= 0 && dominates(b, p))
+        return false;
+    for (Block* s : b->succs)
+      if (!L.in[s->id]) {
+        exits.push(b);
+        break;
+      }
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VStore || i->op == Op::SlotEnd || i->vol)
+        return false;
+      if (i->op == Op::Store)
+        st.push(i);
+    }
+  }
+  for (Inst* iv : H->insts)
+    if (iv->op == Op::Phi && ivStep(L, iv))
+      ivs.push(iv);
+  // the accesses of every iteration, iteration 0 included
+  auto every = [&](Block* b) {
+    bool all = dominates(b, L.latches[0]);
+    for (Block* x : exits)
+      all &= dominates(b, x);
+    return all;
+  };
+  Block* P = L.P;
+  Loc loc = H->insts[0]->loc;
+  Vec<Ref> refs, ch;
+  Vec<u32> gen, gs;
+  Vec<i64> dist;
+  u32 used[2] = {};
+  bool any = false;
+  for (Inst* iv : ivs) {
+    i64 c = ivStep(L, iv)->args[1]->imm;
+    refs.clear();
+    for (Block* b : f->blocks) {
+      if (!L.in[b->id] || !every(b))
+        continue;
+      for (u32 q = 0; q < b->insts.n; q++) {
+        Inst* i = b->insts[q];
+        Ref r{i, nullptr, 0, 0, order[b->id], q};
+        if (!i->dead && (i->op == Op::Load || i->op == Op::Store) && accessTy(i) != IT_VOID &&
+            ivAffine(L, i->args[0], iv, 1, r.B, r.m, r.k) && r.m)
+          refs.push(r);
+      }
+    }
+    for (u32 a = 0; a < refs.n; a++) {
+      Ref r = refs[a];
+      i64 mc = r.m * c;
+      if (!r.i || mc == 0 || (mc < 0 ? -mc : mc) < r.i->size)
+        continue;
+      // a chain: the accesses of the same bytes in some iteration
+      ch.clear();
+      Inst* tl = nullptr;
+      u8 ty = accessTy(r.i);
+      bool ok = true;
+      for (u32 q = a; q < refs.n; q++) {
+        Ref& o = refs[q];
+        if (!o.i || !sameBase(o.B, r.B) || o.m != r.m || (o.k - r.k) % mc)
+          continue;
+        ok &= o.i->size == r.i->size && accessTy(o.i) == ty;
+        if (o.i->op == Op::Load) {
+          tl = tl ? tl : o.i;
+          ok &= o.i->sign == tl->sign && o.i->aux == tl->aux && o.i->imm == tl->imm;
+        }
+        ch.push(o);
+        o.i = nullptr;
+      }
+      if (!ok || !tl || ch.n < 2)
+        continue;
+      // no other store writes the chain's object, or with its stride its bytes
+      for (Inst* s : st) {
+        bool in = false;
+        for (Ref& o : ch)
+          in |= o.i == s;
+        if (in)
+          continue;
+        Inst* B = nullptr;
+        i64 m = 0, k = 0;
+        if (ivAffine(L, s->args[0], iv, 1, B, m, k) && sameBase(B, r.B) && m == r.m) {
+          i64 am = mc < 0 ? -mc : mc, rd = ((k - r.k) % am + am) % am;
+          ok &= rd >= r.i->size && am - rd >= s->size;
+          continue;
+        }
+        for (Ref& o : ch)
+          ok &= !mayAlias(s->args[0], 0, o.i->args[0], 0, nullptr, s->tc, o.i->tc);
+      }
+      if (!ok)
+        continue;
+      // each load's latest earlier access of its bytes: d iterations before
+      gen.clear();
+      dist.clear();
+      for (Ref& l : ch) {
+        u32 g = ~0u;
+        i64 bd = 0;
+        for (u32 q = 0; q < ch.n; q++) {
+          Ref& o = ch[q];
+          i64 d = (o.k - l.k) / mc;
+          if (o.i == l.i || d < 0 || (d == 0 && !o.before(l)))
+            continue;
+          if (g == ~0u || d < bd || (d == bd && ch[g].before(o))) {
+            g = q;
+            bd = d;
+          }
+        }
+        gen.push(l.i->op == Op::Load && bd > 0 ? g : ~0u);
+        dist.push(bd);
+      }
+      // generators by loads saved per carried value, stores first (Carr
+      // and Kennedy's greedy choice under register pressure)
+      gs.clear();
+      for (u32 g = 0; g < ch.n; g++) {
+        i64 dm = 0, n = 0;
+        for (u32 q = 0; q < ch.n; q++)
+          if (gen[q] == g) {
+            dm = std::max(dm, dist[q]);
+            n++;
+          }
+        if (!dm)
+          continue;
+        auto better = [&](u32 o) {
+          i64 dn = 0, nn = 0;
+          for (u32 q = 0; q < ch.n; q++)
+            if (gen[q] == o) {
+              dn = std::max(dn, dist[q]);
+              nn++;
+            }
+          return n * dn > nn * dm || (n * dn == nn * dm && ch[g].i->op == Op::Store && ch[o].i->op != Op::Store);
+        };
+        u32 at = gs.n;
+        while (at && better(gs[at - 1]))
+          at--;
+        gs.insert(at, g);
+      }
+      if (!gs.n)
+        continue;
+      // the phis rotating each generator's value, preloaded in P
+      if (P->succs.n != 1) {
+        P = L.P = splitEdge(H, L.pk);
+        L.in.resize(f->blocks.n + 1);
+      }
+      Inst* base0 = nullptr;
+      u32 j = P->insts.n - 1;
+      auto K = [&](i64 v) {
+        Inst* k = op2(Op::Const, nullptr, nullptr, P, j, loc);
+        k->imm = canonW(v, M.wordBits);
+        return k;
+      };
+      u32& u = used[isFloatTy(ty)];
+      for (u32 g : gs) {
+        i64 dm = 0;
+        for (u32 q = 0; q < ch.n; q++)
+          if (gen[q] == g)
+            dm = std::max(dm, dist[q]);
+        if (u + dm > budget[isFloatTy(ty)])
+          continue;
+        u += (u32)dm;
+        if (!base0) {
+          Inst* iv0 = iv->args[L.pk];
+          base0 = r.m == 1 ? iv0 : op2(Op::Mul, iv0, K(r.m), P, j, loc);
+          if (r.B)
+            base0 = op2(Op::Add, fixedAddr(r.B) ? fixedCopy(r.B, P, j) : r.B, base0, P, j, loc);
+        }
+        Inst* gi = ch[g].i;
+        Inst* v = gi->op == Op::Store ? gi->args[1] : gi;
+        if (v == gi && gi->id < repl.n && repl[gi->id])
+          v = repl[gi->id];
+        phis.clear();
+        for (i64 d = 1; d <= dm; d++) {
+          Inst* ad = op2(Op::Add, base0, K(ch[g].k - d * mc), P, j, loc);
+          Inst* l = insertAt(P, j++, Op::Load, ty, loc);
+          l->size = tl->size;
+          l->sign = tl->sign;
+          l->tc = tl->tc;
+          l->aux = tl->aux;
+          l->imm = tl->imm;
+          addArg(l, ad);
+          Inst* p = insertAt(H, 0, Op::Phi, ty, gi->loc);
+          for (u32 q = 0; q < 2; q++)
+            addArg(p, q == L.pk ? l : v);
+          phis.push(v = p);
+        }
+        for (u32 q = 0; q < ch.n; q++) {
+          if (gen[q] != g)
+            continue;
+          Inst* by = phis[(u32)dist[q] - 1];
+          repl.resize(f->nextId);
+          repl[ch[q].i->id] = by;
+          replace(ch[q].i, by);
+          any = true;
+        }
+      }
+    }
+  }
+  return any;
+}
+
+bool Opt::replaceArrayRefs() {
+  slotEscapeAnalysis();
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  bool any = false, fresh = false;
+  Loop L;
+  // the carried values per loop: at most a third of the registers of their class
+  u32 budget[2] = {std::max(1u, M.addr.intRegs / 3u), std::max(1u, M.addr.fpRegs / 3u)};
+  for (Block* H : heads) {
+    if (!fresh)
+      dominators();
+    fresh = true;
+    if (order[H->id] < 0 || !loopAt(H, L) || !replaceRefs(L, budget))
+      continue;
+    any = changed = true;
+    fresh = false;
+  }
+  return any;
+}
+
+// The steps of induction variables after the old value's last use, so
+// value and successor are not live at once (a copy on the back edge):
+// the step x = p + c moves past the last use of p in its block, the
+// uses of x it passes take p + c; or the uses of p after x take x - c.
+// Uses through address arithmetic count where their access is, and a
+// rewritten access must fold the constant (a displacement, or an index
+// with one). Targets with pre-update forms only rewrite: an access at x
+// then takes the step
+// u folds into the accesses at v's chain end (where uses count)
+bool Opt::foldOp(Inst* u, Inst* v) {
+  if (u->op == Op::Add && u->args[0] == v && isC(u->args[1]))
+    return true;
+  if (!(M.features & FT_INDEXED) || !M.addr.shifts[0])
+    return false;
+  if (u->op == Op::Shl && u->args[0] == v && isC(u->args[1]) && (u64)u->args[1]->imm < 8) {
+    bool any = false;
+    for (u8 s : M.addr.shifts)
+      any |= s >> u->args[1]->imm & 1;
+    return any;
+  }
+  return u->op == Op::Add && addressOnly(u, M.addr.fpIndex);
+}
+
+void Opt::endUses(Inst* v, Inst* stop, Vec<Inst*>& out) {
+  for (Inst* u : v->users) {
+    if (u->dead || u->op == Op::DbgValue || u == stop)
+      continue;
+    if (foldOp(u, v)) {
+      endUses(u, stop, out);
+      continue;
+    }
+    bool dup = false;
+    for (Inst* o : out)
+      dup |= o == u;
+    if (!dup)
+      out.push(u);
+  }
+}
+
+// the users of v reached through address arithmetic lie in b up to last
+bool Opt::within(Inst* v, Block* b, u32 last) {
+  for (Inst* u : v->users) {
+    if (u->dead || u->op == Op::DbgValue)
+      continue;
+    if (foldOp(u, v) ? !within(u, b, last) : u->bb != b || indexOf(b, u) > last)
+      return false;
+  }
+  return true;
+}
+
+bool Opt::dependsOn(Inst* v, Inst* from, u32 depth) {
+  if (v == from)
+    return true;
+  if (depth > 8 || (v->op != Op::Add && v->op != Op::Shl))
+    return false;
+  return dependsOn(v->args[0], from, depth + 1) || dependsOn(v->args[1], from, depth + 1);
+}
+
+// access u's address with `from` as from' + k folds k
+bool Opt::foldsRebased(Inst* u, Inst* from, i64 k) {
+  if ((u->op != Op::Load && u->op != Op::Store) || (u->op == Op::Store && dependsOn(u->args[1], from)))
+    return false;
+  bool scaled = false;
+  for (Inst* v = u->args[0]; v != from;) {
+    if (v->op != Op::Add && v->op != Op::Shl)
+      return false;
+    u32 ai = dependsOn(v->args[0], from) ? 0 : 1;
+    scaled |= v->op == Op::Shl || !isC(v->args[1 - ai]);
+    v = v->args[ai];
+  }
+  return scaled ? (M.features & FT_INDEXED) && M.addr.indexDisp : M.addr.dispFits(k);
+}
+
+// the address chain v again, `from` as to + k, before instruction j of b
+Inst* Opt::rebase(Inst* v, Inst* from, Inst* to, i64 k, Block* b, u32& j) {
+  if (v == from)
+    return addK(to, k, b, j, v->loc);
+  u32 ai = dependsOn(v->args[0], from) ? 0 : 1;
+  Inst* r = rebase(v->args[ai], from, to, k, b, j);
+  return op2(v->op, ai ? v->args[0] : r, ai ? r : v->args[1], b, j, v->loc);
+}
+
+void Opt::rebaseAccess(Inst* u, Inst* from, Inst* to, i64 k) {
+  u32 j = indexOf(u->bb, u);
+  setArg(u, 0, rebase(u->args[0], from, to, k, u->bb, j));
+}
+
+// x after a in its block, its debug markers following it
+void Opt::moveAfter(Block* B, Inst* x, Inst* a) {
+  B->insts.erase(indexOf(B, x));
+  putAt(B, indexOf(B, a) + 1, x);
+  for (Inst* u : x->users)
+    if (u->op == Op::DbgValue && u->bb == B && indexOf(B, u) < indexOf(B, x)) {
+      B->insts.erase(indexOf(B, u));
+      putAt(B, indexOf(B, x) + 1, u);
+    }
+}
+
+bool Opt::placeSteps() {
+  dominators();
+  bool any = false;
+  Loop L;
+  Vec<Inst*> ps, xs, rs, phis;
+  bool preOnly = M.addr.pre && !M.addr.post;
+  for (Block* H : f->blocks) {
+    if (!loopAt(H, L))
+      continue;
+    // the phis first: rebased accesses insert into the header's block
+    phis.clear();
+    for (Inst* p : H->insts) {
+      if (p->op != Op::Phi)
+        break;
+      phis.push(p);
+    }
+    for (Inst* p : phis) {
+      Inst* x = ivStep(L, p);
+      if (!x)
+        continue;
+      Block* B = x->bb;
+      i64 c = x->args[1]->imm;
+      u32 px = indexOf(B, x), last = 0;
+      Inst* lastUse = nullptr;
+      bool other = false;
+      ps.clear();
+      endUses(p, x, ps);
+      for (Inst* u : ps) {
+        if (u->bb != B || u->op == Op::Phi) {
+          other |= u->op == Op::Phi || dominates(B, u->bb);
+        } else if (indexOf(B, u) > px && indexOf(B, u) >= last) {
+          last = indexOf(B, u);
+          lastUse = u;
+        }
+      }
+      if (!lastUse && !other) {
+        // no use after x: x right after p's last use, as far as can be
+        // from the next iteration's address (address generation interlocks)
+        Inst* a = nullptr;
+        for (Inst* u : ps)
+          if (u->bb == B && indexOf(B, u) < px && (!a || indexOf(B, u) > indexOf(B, a)))
+            a = u;
+        bool between = false;
+        for (u32 k = a ? indexOf(B, a) + 1 : px; k < px; k++)
+          between |= B->insts[k]->op != Op::DbgValue;
+        if (between) {
+          moveAfter(B, x, a);
+          any = true;
+        }
+        continue;
+      }
+      if (other)
+        continue;
+      // sink x after p's last use
+      bool ok = !preOnly && lastUse != B->term();
+      for (Inst* u : x->users)
+        if (ok && !u->dead && u->op != Op::DbgValue && u != p && u->bb == B && indexOf(B, u) <= last)
+          ok = foldOp(u, x) ? within(u, B, last) : u->op == Op::Load || u->op == Op::Store;
+      xs.clear();
+      rs.clear();
+      endUses(x, nullptr, xs);
+      for (Inst* u : xs)
+        if (u != p && u->bb == B && indexOf(B, u) <= last) {
+          ok = ok && foldsRebased(u, x, c);
+          rs.push(u);
+        }
+      if (ok) {
+        for (Inst* u : rs)
+          rebaseAccess(u, x, p, c);
+        moveAfter(B, x, lastUse);
+        any = true;
+        continue;
+      }
+      // or p's uses after x take x - c
+      ok = true;
+      rs.clear();
+      for (Inst* u : ps)
+        if (u->bb == B && indexOf(B, u) > px) {
+          ok = ok && foldsRebased(u, p, -c);
+          rs.push(u);
+        }
+      if (!ok)
+        continue;
+      for (Inst* u : rs)
+        rebaseAccess(u, p, x, -c);
+      any = true;
+    }
+  }
+  return any;
+}
+
+// Counted loops (FT_CLOOP): an innermost loop with one latch, reached
+// from a test that continues while i + 1 < n (signed or unsigned, of
+// words or their low 32 bits) for a basic induction variable i from i0
+// and a loop invariant n, takes that edge v < n ? n - v : 0 times for
+// v = i0 + 1 (wrapping like the test's operands; 32-bit ones extended
+// for the difference); the entry sets the count register to it and the
+// test becomes a CountBr. Entered through a branch on i0 < n, v <= n
+// and the count is n - v. A count register tested as signed (CL_SIGNED)
+// takes counts below 2^(w-1): unless known (v >= 0 for a signed test, n
+// below it for an unsigned one), a larger one (negative: no back edge)
+// also goes to a header phi r; the exit continues while r != 0, one back
+// edge now and min(r - 1, 2^(w-1) - 1) in the register, the rest in r.
+// A register lost across calls (CL_NOCALL) counts only loops without
+// (nor system calls or helper calls of the expansion); CL_DEC sets it
+// to the count plus one, CL_NOJUMP leaves loops with a Switch.
+// Prefetching (FT_PREFETCH; Mowry, Lam and Gupta, ASPLOS 1992): in an
+// innermost loop, the accesses at one base expression stepped by a
+// constant stride (a pointer phi, or invariant + iv * scale) form a
+// stream; one Prefetch per iteration and stream fetches the line
+// prefetchAhead bytes (at least a stride) beyond its leading access.
+// Strides below a quarter line would prefetch each line too often.
+i64 Opt::stride(Inst* x, Block* H, const Vec<u8>& in) {
+  i64 scale = 1;
+  Inst* t = x;
+  if (t->op == Op::Add) {
+    Inst *a = t->args[0], *b = t->args[1];
+    if (!in[a->bb->id])
+      t = b;
+    else if (!in[b->bb->id])
+      t = a;
+    else
+      return 0;
+    if ((t->op == Op::Shl || t->op == Op::Mul) && isC(t->args[1])) {
+      scale = t->op == Op::Shl ? (i64)1 << (t->args[1]->imm & 31) : t->args[1]->imm;
+      t = t->args[0];
+    }
+    if ((t->op == Op::SExt || t->op == Op::ZExt) && t->imm == 32)
+      t = t->args[0];
+  }
+  if (t->op != Op::Phi || t->bb != H)
+    return 0;
+  i64 step = 0;
+  for (Inst* v : t->args) {
+    if (!in[v->bb->id])
+      continue;
+    Inst* s = (v->op == Op::SExt || v->op == Op::ZExt) && v->imm == 32 ? v->args[0] : v;
+    if (s->op != Op::Add || s->args[0] != t || !isC(s->args[1]) || (step && step != s->args[1]->imm))
+      return 0;
+    step = s->args[1]->imm;
+  }
+  return step * scale;
+}
+
+bool Opt::prefetchLoops() {
+  dominators();
+  bool any = false;
+  u32 nb = f->blocks.n;
+  Vec<u8> in;
+  Vec<Block*> work, heads;
+  struct Stream {
+    Inst* base;
+    i64 stride, lead;
+    Inst* at;
+    bool store;
+  };
+  Vec<Stream> streams;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  for (Block* H : heads) {
+    Block *L = nullptr, *P = nullptr;
+    bool bad = false;
+    for (Block* p : H->preds) {
+      if (order[p->id] >= 0 && dominates(H, p)) {
+        bad |= L != nullptr;
+        L = p;
+      } else {
+        bad |= P != nullptr;
+        P = p;
+      }
+    }
+    if (bad || !L || !P)
+      continue;
+    in.resize(nb);
+    in.fill(0);
+    in[H->id] = 1;
+    if (L != H) {
+      in[L->id] = 1;
+      work.push(L);
+    }
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      for (Block* p : b->preds)
+        if (!in[p->id]) {
+          in[p->id] = 1;
+          work.push(p);
+        }
+    }
+    bool inner = true;
+    for (u32 k = 0; k < nb && inner; k++) {
+      Block* b = f->blocks[k];
+      if (!in[b->id] || b == H)
+        continue;
+      for (Block* p : b->preds)
+        if (in[p->id] && order[p->id] >= 0 && dominates(b, p))
+          inner = false;
+    }
+    if (!inner)
+      continue;
+    streams.clear();
+    for (u32 k = 0; k < nb; k++) {
+      Block* b = f->blocks[k];
+      if (!in[b->id])
+        continue;
+      for (Inst* i : b->insts) {
+        bool st = i->op == Op::Store || i->op == Op::VStore;
+        if (i->dead || i->vol || !(st || i->op == Op::Load || i->op == Op::VLoad))
+          continue;
+        Inst* x = i->args[0];
+        i64 disp = 0;
+        while (x->op == Op::Add && isC(x->args[1]) && in[x->bb->id]) {
+          disp += x->args[1]->imm;
+          x = x->args[0];
+        }
+        i64 s = stride(x, H, in);
+        if (!s || (u64)(s < 0 ? -s : s) * 4 < M.prefetchLine)
+          continue;
+        Stream* g = nullptr;
+        for (Stream& e : streams)
+          if (e.base == x)
+            g = &e;
+        if (!g) {
+          streams.push(Stream{x, s, disp, i, st});
+          continue;
+        }
+        g->store |= st;
+        if (s > 0 ? disp > g->lead : disp < g->lead) {
+          g->lead = disp;
+          g->at = i;
+        }
+      }
+    }
+    for (Stream& e : streams) {
+      i64 a = (i64)M.prefetchAhead, s = e.stride < 0 ? -e.stride : e.stride;
+      if (a < s)
+        a = s;
+      Block* b = e.at->bb;
+      u32 j = indexOf(b, e.at);
+      Inst* c = make(Op::Const, nullptr, nullptr, b, e.at->loc);
+      c->imm = e.lead + (e.stride < 0 ? -a : a);
+      Inst* ad = make(Op::Add, e.base, c, b, e.at->loc);
+      Inst* p = make(Op::Prefetch, ad, nullptr, b, e.at->loc);
+      p->ty = IT_VOID;
+      p->imm = e.store;
+      putAt(b, j, c);
+      putAt(b, j + 1, ad);
+      putAt(b, j + 2, p);
+      any = true;
+    }
+  }
+  return any;
+}
+
+// x as a W-bit unsigned value is below 2^b
+bool Opt::below(Inst* x, u32 b, u32 W) {
+  if (isC(x))
+    return ((u64)x->imm << (64 - W) >> (64 - W)) < (1ull << b);
+  return x->zeroAbove && x->zeroAbove <= b;
+}
+
+bool Opt::countedLoops() {
+  dominators();
+  bool any = false;
+  Loop lp;
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  for (Block* H : heads) {
+    if (any)
+      dominators();
+    if (!loopAt(H, lp) || !countable(lp))
+      continue;
+    Block* P = lp.P;
+    Vec<u8>& in = lp.in;
+    // the test: the branch of a block on each iteration's path (one that
+    // dominates the latch) staying while i + 1 < n; other exits of the
+    // loop leave the count register behind
+    u32 pk = 0, lk = 0;
+    for (u32 k = 0; k < H->preds.n; k++)
+      (H->preds[k] == P ? pk : lk) = k;
+    Block* T = nullptr;
+    Inst *t = nullptr, *c = nullptr, *n = nullptr, *i0 = nullptr;
+    for (Block* b : f->blocks) {
+      c = loopTest(lp, b);
+      if (!c)
+        continue;
+      t = b->term();
+      Inst* nx = c->args[0];
+      n = c->args[1];
+      if (nx->op != Op::Add || !isK(nx->args[1], 1) || in[n->bb->id])
+        continue;
+      Inst* iv = nx->args[0];
+      if (iv->op == Op::Phi && iv->bb == H && iv->args[lk] == nx) {
+        T = b;
+        i0 = iv->args[pk];
+        break;
+      }
+    }
+    if (!T)
+      continue;
+    bool w32 = c->imm == 32;
+    bool split = false;
+    if (M.cloop & CL_SIGNED) {
+      u32 W = w32 ? 32 : M.wordBits;
+      i64 s0 = (i64)((u64)i0->imm << (64 - W)) >> (64 - W);
+      split = W >= M.wordBits && !(c->op == Op::LtU ? below(n, W - 1, W)
+                                                    : (isC(i0) && s0 >= -1 && s0 <= (i64)((1ull << (W - 1)) - 2)) || below(i0, W - 2, W));
+    }
+    Loc loc = t->loc;
+    u32 at = P->insts.n - 1;
+    Inst* one = make(Op::Const, nullptr, nullptr, P, loc);
+    one->imm = 1;
+    Inst* v = make(Op::Add, i0, one, P, loc);
+    Vec<Inst*> seq;
+    seq.push(one);
+    seq.push(v);
+    Inst *a = v, *b = n;
+    if (w32) {
+      Op e = c->op == Op::LtS ? Op::SExt : Op::ZExt;
+      a = make(e, v, nullptr, P, loc);
+      b = make(e, n, nullptr, P, loc);
+      a->imm = b->imm = 32;
+      seq.push(a);
+      seq.push(b);
+    }
+    Inst* cnt = make(Op::Sub, b, a, P, loc);
+    seq.push(cnt);
+    // the guard: P only after a branch on i0 < n (or not n <= i0)
+    bool guard = guarded(P, c, i0, n, nullptr, true);
+    if (!guard) {
+      Inst* lt = make(c->op, v, n, P, loc);
+      lt->imm = c->imm;
+      seq.push(lt);
+      Inst* neg = make(Op::Neg, lt, nullptr, P, loc);
+      Inst* m = make(Op::And, cnt, neg, P, loc);
+      seq.push(neg);
+      seq.push(m);
+      cnt = m;
+    }
+    Inst* r0 = nullptr;
+    if (split) {
+      Inst* sh = make(Op::Const, nullptr, nullptr, P, loc);
+      sh->imm = M.wordBits - 1;
+      Inst* sg = make(Op::ShrA, cnt, sh, P, loc);
+      r0 = make(Op::And, cnt, sg, P, loc);
+      for (Inst* x : {sh, sg, r0})
+        seq.push(x);
+    }
+    // CL_DEC: one more (guarded word counts: n - i0), one (no back edge)
+    // where the split leaves the count to r
+    if (M.cloop & CL_DEC) {
+      if (split) {
+        cnt = make(Op::Sub, cnt, r0, P, loc);
+        seq.push(cnt);
+      }
+      cnt = guard && !w32 && !split ? make(Op::Sub, n, i0, P, loc) : make(Op::Add, cnt, one, P, loc);
+      seq.push(cnt);
+    }
+    Inst* set = make(Op::CountSet, cnt, nullptr, P, loc);
+    set->ty = IT_VOID;
+    seq.push(set);
+    for (Inst* x : seq)
+      P->insts.insert(at++, x);
+    Block* E = t->tgt[1];
+    Inst* br = make(Op::CountBr, nullptr, nullptr, T, loc);
+    br->ty = IT_VOID;
+    br->tgt[0] = t->tgt[0];
+    br->tgt[1] = E;
+    kill(t);
+    T->insts.back() = br;
+    any = true;
+    if (!split)
+      continue;
+    Block* X = newBlock(T);
+    Block* Xr = newBlock(f->blocks.back());
+    Inst* rr = make(Op::Phi, nullptr, nullptr, H, loc);
+    for (Block* p : H->preds)
+      addArg(rr, p == P ? r0 : rr);
+    H->insts.insert(0, rr);
+    Inst* zero = make(Op::Const, nullptr, nullptr, X, loc);
+    Inst* ne = make(Op::Ne, rr, zero, X, loc);
+    Inst* cb = make(Op::CondBr, ne, nullptr, X, loc);
+    cb->ty = IT_VOID;
+    cb->aux = 1;
+    cb->tgt[0] = Xr;
+    cb->tgt[1] = E;
+    for (Inst* x : {zero, ne, cb})
+      X->insts.push(x);
+    br->tgt[1] = X;
+    for (Block*& s : T->succs)
+      if (s == E)
+        s = X;
+    for (Block*& p : E->preds)
+      if (p == T)
+        p = X;
+    X->preds.push(T);
+    X->succs.push(Xr);
+    X->succs.push(E);
+    Inst* one1 = make(Op::Const, nullptr, nullptr, Xr, loc);
+    one1->imm = 1;
+    Inst* t1 = make(Op::Sub, rr, one1, Xr, loc);
+    Inst* mx = make(Op::Const, nullptr, nullptr, Xr, loc);
+    mx->imm = (i64)((1ull << (M.wordBits - 1)) - 1);
+    Inst* sh1 = make(Op::Const, nullptr, nullptr, Xr, loc);
+    sh1->imm = M.wordBits - 1;
+    Inst* over = make(Op::Sub, t1, mx, Xr, loc);
+    Inst* sg1 = make(Op::ShrA, t1, sh1, Xr, loc);
+    Inst* r1 = make(Op::And, over, sg1, Xr, loc);
+    Inst* k1 = make(Op::Sub, t1, r1, Xr, loc);
+    for (Inst* x : {one1, t1, mx, sh1, over, sg1, r1, k1})
+      Xr->insts.push(x);
+    if (M.cloop & CL_DEC) {
+      k1 = make(Op::Add, k1, one1, Xr, loc);
+      Xr->insts.push(k1);
+    }
+    Inst* set1 = make(Op::CountSet, k1, nullptr, Xr, loc);
+    set1->ty = IT_VOID;
+    Inst* j = make(Op::Br, nullptr, nullptr, Xr, loc);
+    j->ty = IT_VOID;
+    j->tgt[0] = H;
+    Xr->insts.push(set1);
+    Xr->insts.push(j);
+    Xr->preds.push(X);
+    Xr->succs.push(H);
+    H->preds.push(Xr);
+    for (Inst* x : H->insts) {
+      if (x->dead || x->op != Op::Phi)
+        continue;
+      addArg(x, x == rr ? r1 : x->args[lk]);
+    }
+    irCleanup(f);
+    dominators();
+  }
+  return any;
+}

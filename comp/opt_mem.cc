@@ -1,0 +1,1347 @@
+// rivr - SSA optimizations: memory, SROA, promotion, loads, DSE and combining
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "opt.h"
+
+// --- stack slots to SSA values ---
+
+// A slot only loaded and stored at its address, in one size and one kind
+// of value (its address does not escape), holds an SSA value: its
+// stores define it, its loads use what reaches them, the SSA repair joins
+// them with phis, slots start zeroed. A variable kept in it is described
+// by markers at the stores instead.
+// Scalar replacement of aggregates (LLVM's SROA): a slot only loaded and
+// stored at its address plus constants, one size per offset and no two
+// accesses overlapping in part, gets a slot of its own per accessed field,
+// which promote() makes a value (a struct only inlined code took the
+// address of). A store of an integer constant over whole fields (the
+// zeroing of a declaration) becomes one per field, of its bytes there.
+// Its debug variable becomes unavailable.
+void Opt::sroa() {
+  u32 ns = f->slots.n;
+  struct Acc {
+    Inst* u;
+    i64 off;
+  };
+  Vec<u8> bad;
+  bad.resize(ns);
+  Vec<Vec<Acc>> acc;
+  acc.resize(ns);
+  Vec<u8> offset;  // an access through slot + constant
+  offset.resize(ns);
+  auto access = [&](Inst* u, Inst* a) {
+    return (u->op == Op::Load || (u->op == Op::Store && u->args[1] != a)) && u->args[0] == a && u->size && !u->vol;
+  };
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op != Op::Slot)
+        continue;
+      u32 s = (u32)i->imm;
+      for (Inst* u : i->users) {
+        if (u->op == Op::DbgValue)
+          continue;
+        if (access(u, i)) {
+          acc[s].push(Acc{u, 0});
+          continue;
+        }
+        if (u->op != Op::Add || u->args[0] != i || !isC(u->args[1]) || u->args[1]->imm < 0) {
+          bad[s] = 1;
+          continue;
+        }
+        offset[s] = 1;
+        for (Inst* w : u->users) {
+          if (w->op == Op::DbgValue)
+            continue;
+          if (access(w, u))
+            acc[s].push(Acc{w, u->args[1]->imm});
+          else
+            bad[s] = 1;
+        }
+      }
+    }
+  auto cstore = [&](Inst* u) { return u->op == Op::Store && isC(u->args[1]) && u->args[1]->ty == IT_W; };
+  for (u32 s = 0; s < ns; s++) {
+    if (bad[s] || !acc[s].n)
+      continue;
+    // constant stores spanning more than one field split at the fields
+    Vec<Acc> a, wide;
+    for (Acc& x : acc[s])
+      (cstore(x.u) ? wide : a).push(x);
+    for (Acc& w : wide) {
+      bool field = false;
+      for (Acc& x : a)
+        field |= x.off == w.off && x.u->size == w.u->size;
+      if (field)
+        a.push(w);
+    }
+    msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
+    // fields: one size per offset, inside the slot, apart from each other
+    u32 groups = 0;
+    bool ok = true;
+    for (u32 k = 0; k < a.n && ok; k++) {
+      if (a[k].off + a[k].u->size > (i64)f->slots[s].size)
+        ok = false;
+      if (!k || a[k].off != a[k - 1].off)
+        groups++;
+      else if (a[k].u->size != a[k - 1].u->size)
+        ok = false;
+      if (k && a[k].off != a[k - 1].off && a[k - 1].off + a[k - 1].u->size > a[k].off)
+        ok = false;
+    }
+    // a wide store covers fields whole or not at all
+    Vec<Acc> split;
+    for (Acc& w : wide) {
+      bool field = false;
+      for (Acc& x : a)
+        field |= x.u == w.u;
+      if (field)
+        continue;
+      for (u32 k = 0; k < a.n && ok; k++) {
+        if (k && a[k].off == a[k - 1].off)
+          continue;
+        i64 lo = a[k].off, hi = lo + a[k].u->size, wl = w.off, wh = wl + w.u->size;
+        if (hi <= wl || lo >= wh)
+          continue;
+        if (lo < wl || hi > wh)
+          ok = false;
+      }
+      split.push(w);
+    }
+    if (!ok || (groups == 1 && !offset[s] && !split.n))
+      continue;
+    // each field a wide store covers gets the constant's bytes there
+    Vec<Acc> made;
+    for (Acc& w : split) {
+      u64 v = (u64)w.u->args[1]->imm;
+      u32 n = w.u->size;
+      for (u32 k = 0; k < a.n; k++) {
+        if (k && a[k].off == a[k - 1].off)
+          continue;
+        i64 lo = a[k].off;
+        u32 fs = a[k].u->size;
+        if (lo < w.off || lo + fs > w.off + n)
+          continue;
+        u64 fv = 0;
+        for (u32 j = 0; j < fs; j++) {
+          u32 m = (u32)(lo - w.off) + (M.bigEndian ? j : fs - 1 - j);
+          u32 sh = 8 * (M.bigEndian ? n - 1 - m : m);
+          fv = fv << 8 | (sh < 64 ? v >> sh & 0xff : 0);
+        }
+        // before the wide store; its address becomes the field's slot below
+        u32 at = 0;
+        while (w.u->bb->insts[at] != w.u)
+          at++;
+        Inst* st = insertAt(w.u->bb, at, Op::Store, IT_VOID, w.u->loc);
+        st->size = (u8)fs;
+        addArg(st, w.u->args[0]);
+        addArg(st, constBefore(st, canonW((i64)fv, M.wordBits), IT_W));
+        made.push(Acc{st, lo});
+      }
+      kill(w.u);
+    }
+    for (Acc& x : made)
+      a.push(x);
+    msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
+    Block* entry = f->blocks[0];
+    Inst* ns2 = nullptr;
+    for (u32 k = 0; k < a.n; k++) {
+      if (!k || a[k].off != a[k - 1].off) {
+        u32 sz = a[k].u->size;
+        f->slots.push(Slot{sz, sz});
+        ns2 = insertAt(entry, 0, Op::Slot, IT_W, f->loc);
+        ns2->imm = f->slots.n - 1;
+      }
+      setArg(a[k].u, 0, ns2);
+    }
+    // markers of the old slot's address describe nothing now
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::DbgValue)
+          for (Inst* x : i->args)
+            if (x->op == Op::Slot && x->imm == (i64)s) {
+              kill(i);
+              break;
+            }
+    for (DbgVar& v : f->dbgVars)
+      if (v.slot == (i32)s)
+        v.slot = -1;
+    f->slots[s].size = 0;
+    f->slots[s].align = 1;
+    changed = true;
+  }
+}
+
+void Opt::promote() {
+  u32 ns = f->slots.n;
+  Vec<u8> bad, kind, sizes;
+  bad.resize(ns);
+  kind.resize(ns);
+  sizes.resize(ns);
+  Vec<Vec<Inst*>> acc;
+  acc.resize(ns);
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op != Op::Slot)
+        continue;
+      u32 s = (u32)i->imm;
+      for (Inst* u : i->users) {
+        if (u->op == Op::DbgValue)
+          continue;
+        Inst* v = u->op == Op::Store ? u->args[1] : u;
+        u32 size = u->size;
+        bool ok = (u->op == Op::Load || (u->op == Op::Store && v != i)) && u->args[0] == i && size && !u->vol &&
+                  size <= f->slots[s].size &&
+                  (isFloatTy(v->ty) ? floatBits(v->ty) == size * 8 : v->ty == IT_W && size * 8 <= M.wordBits);
+        if (ok && kind[s] && (kind[s] != v->ty + 1 || sizes[s] != size))
+          ok = false;
+        if (!ok) {
+          bad[s] = 1;
+          continue;
+        }
+        kind[s] = (u8)(v->ty + 1);
+        sizes[s] = (u8)size;
+        acc[s].push(u);
+      }
+    }
+  for (u32 s = 0; s < ns; s++) {
+    if (bad[s] || !acc[s].n)
+      continue;
+    u8 ty = (u8)(kind[s] - 1);
+    Repair r(*this, ty);
+    Block* entry = f->blocks[0];
+    Inst* zero = M.A.make<Inst>();
+    zero->op = Op::Const;
+    zero->ty = ty;
+    zero->id = f->nextId++;
+    zero->bb = entry;
+    zero->loc = f->loc;
+    entry->insts.insert(0, zero);
+    r.none = zero;
+    // in block order: the last store of each block defines its end
+    Vec<u8> mark;
+    mark.resize(f->nextId);
+    for (Inst* a : acc[s])
+      mark[a->id] = 1;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (i->id < mark.n && mark[i->id] && i->op == Op::Store)
+          r.define(b, i->args[1]);
+    Vec<i32> vars;
+    if (M.debug)
+      for (u32 v = 0; v < f->dbgVars.n; v++)
+        if (f->dbgVars[v].slot == (i32)s) {
+          vars.push((i32)v);
+          f->dbgVars[v].slot = -1;
+        }
+    for (Block* b : f->blocks) {
+      Inst* cur = nullptr;
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* i = b->insts[k];
+        // a phi the repair inserts here shifts the instructions
+        if (i->dead || i->id >= mark.n || !mark[i->id] || (i->op != Op::Load && i->op != Op::Store))
+          continue;
+        if (i->op == Op::Store) {
+          cur = i->args[1];
+          for (i32 v : vars) {
+            Inst* d = M.A.make<Inst>();
+            d->op = Op::DbgValue;
+            d->ty = IT_VOID;
+            d->imm = v;
+            d->id = f->nextId++;
+            d->bb = b;
+            d->loc = i->loc;
+            addArg(d, cur);
+            b->insts.insert(++k, d);
+          }
+          kill(i);
+          continue;
+        }
+        Inst* v = cur ? cur : r.atEntry(b);
+        if (i->size * 8u >= M.wordBits || isFloatTy(ty))
+          replace(i, v);
+        else
+          toExt(i, v);
+      }
+    }
+    f->slots[s].size = 0;
+    f->slots[s].align = 1;
+    changed = true;
+  }
+}
+
+// A slot that is only written, at its address plus constants (nothing
+// reads it, its address does not escape), needs none of its stores.
+void Opt::deadSlots() {
+  u32 ns = f->slots.n;
+  Vec<u8> bad;
+  bad.resize(ns);
+  Vec<Vec<Inst*>> stores;
+  stores.resize(ns);
+  Vec<Inst*> work;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op != Op::Slot)
+        continue;
+      u32 s = (u32)i->imm;
+      work.clear();
+      work.push(i);
+      while (work.n && !bad[s]) {
+        Inst* a = work.back();
+        work.pop();
+        for (Inst* u : a->users) {
+          if (u->op == Op::DbgValue)
+            continue;
+          if (u->op == Op::Add && u->args[0] == a && isC(u->args[1]))
+            work.push(u);
+          else if ((u->op == Op::Store || u->op == Op::VStore) && u->args[0] == a && u->args[1] != a && !u->vol)
+            stores[s].push(u);
+          else {
+            bad[s] = 1;
+            break;
+          }
+        }
+      }
+    }
+  for (u32 s = 0; s < ns; s++) {
+    if (bad[s] || !stores[s].n)
+      continue;
+    for (Inst* st : stores[s])
+      if (!st->dead)
+        kill(st);
+    if (M.debug)
+      for (DbgVar& v : f->dbgVars)
+        if (v.slot == (i32)s)
+          v.slot = -1;
+    f->slots[s].size = 0;
+    f->slots[s].align = 1;
+  }
+}
+
+// an extension of a load that extends from no more bits (zero extension
+// from fewer bits is both)
+bool Opt::loadExtends(Inst* e) {
+  Inst* a = e->args[0];
+  if ((e->op != Op::SExt && e->op != Op::ZExt) || a->op != Op::Load || a->ty != IT_W)
+    return false;
+  u32 w = a->size * 8u;
+  return w <= (u32)e->imm && (a->sign == (e->op == Op::SExt) || (!a->sign && w < (u32)e->imm));
+}
+
+// a load whose users read no more than its bytes zero extends, the plain
+// form on every target; extensions it already does are removed first. One
+// whose users read fewer bytes reads only those (the low end of the word:
+// at its start little endian, its end big endian; LLVM's ReduceLoadWidth)
+void Opt::narrowLoads() {
+  for (Block* b : f->blocks)
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* i = b->insts[k];
+      if (i->dead || i->op != Op::Load || i->ty != IT_W || !i->lowBits)
+        continue;
+      u32 n = 1;
+      while (n * 8 < i->lowBits)
+        n *= 2;
+      // only where a mask or zero extension then goes (an x86 and of
+      // memory with a narrower mask stays one instruction)
+      bool gone = false;
+      for (Inst* u : i->users) {
+        if (u->dead)
+          continue;
+        gone |= u->op == Op::ZExt && (u32)u->imm >= 8 * n;
+        for (u32 j = 0; j < 2 && u->op == Op::And; j++)
+          gone |= u->args[j] == i && isC(u->args[1 - j]) && ((u64)u->args[1 - j]->imm & lowMask(8 * n)) == lowMask(8 * n);
+      }
+      if (!i->vol && n < i->size && gone) {
+        if (M.bigEndian) {
+          Inst* a = make(Op::Add, i->args[0], constBefore(i, i->size - n, IT_W), b, i->loc);
+          k += 1;
+          putAt(b, k++, a);
+          setArg(i, 0, a);
+        }
+        i->size = (u8)n;
+        i->sign = false;
+        changed = true;
+      }
+      if (i->sign && i->lowBits <= i->size * 8u) {
+        bool ext = false;
+        for (Inst* u : i->users)
+          ext |= !u->dead && loadExtends(u);
+        if (!ext)
+          i->sign = false;
+        changed = true;
+      } else if (!i->sign && !i->vol && i->size * 8u < M.wordBits && i->lowBits <= i->size * 8u) {
+        bool sext = false, zext = false;
+        for (Inst* u : i->users) {
+          if (u->dead || u->op == Op::DbgValue)
+            continue;
+          sext |= u->op == Op::SExt && (u32)u->imm == i->size * 8u;
+          zext |= u->op == Op::ZExt && (u32)u->imm == i->size * 8u;
+        }
+        if (sext && !zext) {
+          i->sign = true;
+          i->zeroAbove = 0;
+          changed = true;
+        }
+      }
+    }
+}
+
+void Opt::slotEscapeAnalysis() {
+  u32 ns = f->slots.n, nb = f->blocks.n;
+  for (u32 k = 0; k < nb; k++)
+    f->blocks[k]->id = k;
+  slotEscapes.resize(ns);
+  slotEscapes.fill(0);
+  globalEscapes.resize(M.globals.n);
+  globalEscapes.fill(0);
+  slotReach.clear();
+  slotReach.resize(ns);
+  Vec<Vec<Inst*>> esc;
+  esc.resize(ns);
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts) {
+      if (!i->dead && i->op == Op::Slot && addressEscapes(i, &esc[(u32)i->imm]))
+        slotEscapes[(u32)i->imm] = 1;
+      if (!i->dead && i->op == Op::Global && globalPrivate((u32)i->imm) && addressEscapes(i))
+        globalEscapes[(u32)i->imm] = 1;
+    }
+  Vec<Block*> work;
+  for (u32 s = 0; s < ns; s++) {
+    if (!slotEscapes[s])
+      continue;
+    Vec<u8>& r = slotReach[s];
+    r.resize(nb);
+    for (Inst* u : esc[s])
+      if (!r[u->bb->id]) {
+        r[u->bb->id] = 1;
+        work.push(u->bb);
+      }
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      for (Block* x : b->succs)
+        if (!r[x->id]) {
+          r[x->id] = 1;
+          work.push(x);
+        }
+    }
+  }
+}
+
+// no escaping use of slot s leads to block b: its address is not out yet
+bool Opt::slotPrivateAt(u32 s, Block* b) {
+  return s < slotEscapes.n && (!slotEscapes[s] || (b->id < slotReach[s].n && !slotReach[s][b->id]));
+}
+
+// an object no pointer of other code or of unknown origin can reach
+bool Opt::privateObject(Inst* obj) {
+  if (!obj)
+    return false;
+  if (obj->op == Op::Slot)
+    return obj->imm < slotEscapes.n && !slotEscapes[(u32)obj->imm];
+  return globalPrivate((u32)obj->imm);
+}
+
+// whether a store of n bytes at address s (n 0: unknown) may write the
+// bytes a load of m bytes at address l reads
+// at: the store's block, for slots private only before their escape
+bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
+  Inst* ol = addrObject(l);
+  if (at && !addrObject(s) && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at))
+    return false;
+  return ::mayAlias(M, s, n, l, m, [&](Inst* o) { return privateObject(o); }, cs, cl);
+}
+
+// the value a load of l's size reads where store s wrote v: v itself for
+// word and float accesses, else extended like the load; null if the
+// types differ. The load becomes the extension in place.
+bool Opt::forwards(Inst* l, Inst* s) {
+  Inst* v = s->args[1];
+  if (s->size != l->size || s->args[0] != l->args[0] || l->op != Op::Load)
+    return false;
+  if (isFloatTy(l->ty) || isFloatTy(v->ty))
+    return l->ty == v->ty;
+  return l->ty == IT_W && v->ty == IT_W;
+}
+
+bool Opt::forwardStore(Inst* l, Inst* s) {
+  Inst* v = s->args[1];
+  if (!forwards(l, s))
+    return false;
+  if (isFloatTy(l->ty) || isFloatTy(v->ty)) {
+    if (l->ty != v->ty)
+      return false;
+    replace(l, v);
+    return true;
+  }
+  if (l->ty != IT_W || v->ty != IT_W)
+    return false;
+  if (l->size * 8u >= M.wordBits) {
+    replace(l, v);
+    return true;
+  }
+  toExt(l, v);
+  return true;
+}
+
+// a narrow load becomes the extension of v from the load's width
+void Opt::toExt(Inst* l, Inst* v) {
+  for (Inst* a : l->args)
+    removeUser(a, l);
+  l->args.clear();
+  l->op = l->sign ? Op::SExt : Op::ZExt;
+  l->imm = l->size * 8;
+  l->size = 0;
+  l->sign = false;
+  l->aux = 0;
+  addArg(l, v);
+  changed = true;
+}
+
+// A load of the same address, size and lanes as one available on every
+// path to it (no store that may alias, no call in between) is that load,
+// and a load of what an available store wrote is the stored value.
+// Blocks in reverse postorder take what all predecessors provide; a
+// predecessor not visited yet (a loop's back edge) provides nothing.
+// the transfer of block b on the available accesses av; with apply,
+// loads are replaced (the analysis only follows what would happen)
+void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) {
+  const u32 CAP = 128;
+  for (Inst* i : b->insts) {
+    if (i->dead)
+      continue;
+    // calls write globals by name, but no slot whose address stays here;
+    // volatile accesses order those of memory other hands may reach
+    if (isCall(i->op) || i->op == Op::Syscall || i->vol) {
+      keep.clear();
+      for (Inst* x : av) {
+        Inst* o = addrObject(x->args[0]);
+        if (readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b)) || (i->vol && o && o->op == Op::Global && privateObject(o)))
+          keep.push(x);
+      }
+      std::swap(av, keep);
+      continue;
+    }
+    if (i->op == Op::Store || i->op == Op::VStore) {
+      keep.clear();
+      for (Inst* x : av)
+        if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b, i->tc, x->tc))
+          keep.push(x);
+      std::swap(av, keep);
+      if (i->op == Op::Store && av.n < CAP)
+        av.push(i);
+      continue;
+    }
+    if (i->op != Op::Load && i->op != Op::VLoad)
+      continue;
+    Inst *same = nullptr, *st = nullptr;
+    for (Inst* a : av) {
+      if (!covers(a, i))
+        continue;
+      if (a->op == Op::Store) {
+        if (forwards(i, a)) {
+          st = a;
+          break;
+        }
+        continue;
+      }
+      if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux && a->imm == i->imm &&
+          a->args[0] == i->args[0] && (i->op == Op::Load || (a->args[1] == i->args[1] && a->bb == i->bb))) {
+        same = a;
+        break;
+      }
+    }
+    if (st) {
+      if (apply)
+        forwardStore(i, st);
+      continue;
+    }
+    if (same) {
+      if (apply)
+        replace(i, same);
+      continue;
+    }
+    if (av.n < CAP)
+      av.push(i);
+  }
+}
+
+// A load of the same address, size and lanes as one available on every
+// path to it (no store that may alias, no call in between) is that load,
+// and a load of what an available store wrote is the stored value. The
+// available accesses are a forward dataflow to its fixpoint (Kildall):
+// a block takes what all its visited predecessors provide, so a value
+// loaded before a loop that does not overwrite it stays available in it;
+// the replacements follow from the converged sets.
+void Opt::loads() {
+  Vec<Vec<Inst*>> in, out;
+  Vec<Inst*> av, keep;
+  availLoads(in, out);
+  for (Block* b : rpo) {
+    av.clear();
+    for (Inst* x : in[b->id])
+      av.push(x);
+    transferLoads(b, av, keep, true);
+  }
+}
+
+// the accesses available at each block's entry and end
+bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
+  dominators();
+  slotEscapeAnalysis();
+  u32 nb = f->blocks.n;
+  in.clear();
+  out.clear();
+  in.resize(nb);
+  out.resize(nb);
+  Vec<u8> done;
+  done.resize(nb);
+  Vec<u32> seen;
+  seen.resize(f->nextId);
+  u32 gen = 0;
+  Vec<Inst*> av, keep;
+  auto meet = [&](Block* b, bool pessimistic) {
+    av.clear();
+    bool first = true;
+    for (Block* p : b->preds) {
+      if (!done[p->id]) {
+        if (pessimistic) {
+          av.clear();
+          return;
+        }
+        continue;
+      }
+      if (first) {
+        for (Inst* x : out[p->id])
+          av.push(x);
+        first = false;
+        continue;
+      }
+      u32 g = ++gen;
+      for (Inst* y : out[p->id])
+        seen[y->id] = g;
+      keep.clear();
+      for (Inst* x : av)
+        if (seen[x->id] == g)
+          keep.push(x);
+      std::swap(av, keep);
+    }
+  };
+  bool stable = false;
+  for (u32 pass = 0; pass < 16 && !stable; pass++) {
+    stable = true;
+    for (Block* b : rpo) {
+      meet(b, false);
+      transferLoads(b, av, keep, false);
+      bool same = done[b->id] && av.n == out[b->id].n;
+      for (u32 k = 0; same && k < av.n; k++)
+        same = av[k] == out[b->id][k];
+      if (!same) {
+        stable = false;
+        out[b->id].clear();
+        for (Inst* x : av)
+          out[b->id].push(x);
+        done[b->id] = 1;
+      }
+    }
+  }
+  // the entry sets; without convergence the pessimistic ones
+  for (Block* b : rpo) {
+    if (!stable)
+      done[b->id] = 0;
+    meet(b, !stable);
+    for (Inst* x : av)
+      in[b->id].push(x);
+    if (!stable) {
+      transferLoads(b, av, keep, false);
+      out[b->id].clear();
+      for (Inst* x : av)
+        out[b->id].push(x);
+      done[b->id] = 1;
+    }
+  }
+  return stable;
+}
+
+// Load PRE (Kennedy et al., "Partial redundancy elimination in SSA form",
+// TOPLAS 21(3), 1999; LLVM GVN's PerformLoadPRE): a load at a join that
+// nothing before it in its block may overwrite takes a phi of what each
+// predecessor provides at its end, a store's value or an equal load;
+// one predecessor that provides none and leads only here loads it there.
+bool Opt::loadPRE() {
+  Vec<Vec<Inst*>> in, out;
+  if (!availLoads(in, out))
+    return false;
+  bool any = false;
+  Vec<Inst*> vals;
+  for (Block* b : rpo) {
+    if (b->preds.n < 2)
+      continue;
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* i = b->insts[k];
+      if (i->dead)
+        continue;
+      if (isCall(i->op) || i->op == Op::Syscall || i->vol || i->op == Op::Store || i->op == Op::VStore)
+        break;
+      if (i->op != Op::Load || (!isFloatTy(i->ty) && (i->ty != IT_W || i->size * 8u < M.wordBits)))
+        continue;
+      // one address on every edge: from a block strictly dominating b
+      Inst* ad = i->args[0];
+      if (!isC(ad) && (ad->bb == b || !dominates(ad->bb, b)))
+        continue;
+      vals.clear();
+      u32 miss = ~0u;
+      for (Block* p : b->preds) {
+        Inst* v = nullptr;
+        for (Inst* a : out[p->id]) {
+          if (a->dead || !covers(a, i))
+            continue;
+          if (a->op == Op::Store ? forwards(i, a) && a->args[1]->ty == i->ty
+                                 : a->op == Op::Load && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
+                                       a->imm == i->imm && a->args[0] == i->args[0]) {
+            v = a->op == Op::Store ? a->args[1] : a;
+            break;
+          }
+        }
+        if (!v) {
+          if (miss != ~0u || p->succs.n != 1 || !(isC(i->args[0]) || dominates(i->args[0]->bb, p)))
+            break;
+          miss = vals.n;
+        }
+        vals.push(v);
+      }
+      if (vals.n != b->preds.n)
+        continue;
+      if (miss != ~0u) {
+        Block* p = b->preds[miss];
+        Inst* l = insertAt(p, p->insts.n - 1, Op::Load, i->ty, i->loc);
+        l->size = i->size;
+        l->sign = i->sign;
+        l->tc = i->tc;
+        l->aux = i->aux;
+        l->imm = i->imm;
+        addArg(l, i->args[0]);
+        vals[miss] = l;
+      }
+      Inst* q = insertAt(b, 0, Op::Phi, i->ty, i->loc);
+      k++;
+      for (Inst* v : vals)
+        addArg(q, v);
+      replace(i, q);
+      any = true;
+    }
+  }
+  return any;
+}
+
+void Opt::bytesAdd(Vec<Bytes>& v, Bytes r, Vec<Bytes>& t) {
+  t.clear();
+  u32 j = 0;
+  while (j < v.n && (v[j].key < r.key || (v[j].key == r.key && v[j].hi < r.lo)))
+    t.push(v[j++]);
+  for (; j < v.n && v[j].key == r.key && v[j].lo <= r.hi; j++) {
+    r.lo = std::min(r.lo, v[j].lo);
+    r.hi = std::max(r.hi, v[j].hi);
+  }
+  t.push(r);
+  while (j < v.n)
+    t.push(v[j++]);
+  std::swap(v, t);
+}
+
+void Opt::bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t) {
+  t.clear();
+  for (u32 i = 0, j = 0; i < v.n && j < w.n;) {
+    if (v[i].key != w[j].key) {
+      v[i].key < w[j].key ? i++ : j++;
+      continue;
+    }
+    i64 lo = std::max(v[i].lo, w[j].lo), hi = std::min(v[i].hi, w[j].hi);
+    if (lo < hi)
+      t.push(Bytes{v[i].key, lo, hi});
+    v[i].hi < w[j].hi ? i++ : j++;
+  }
+  std::swap(v, t);
+}
+
+bool Opt::sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w) {
+  if (v.n != w.n)
+    return false;
+  for (u32 k = 0; k < v.n; k++)
+    if (v[k].key != w[k].key || v[k].lo != w[k].lo || v[k].hi != w[k].hi)
+      return false;
+  return true;
+}
+
+// the object of access i (null if unknown), exact when at a constant offset
+Inst* Opt::accessAt(Inst* i, u32& key, i64& off, bool& exact) {
+  Inst* o = addrObject(i->args[0]);
+  if (!o)
+    return nullptr;
+  key = (u32)o->imm * 2 + (o->op == Op::Global);
+  exact = (i->op == Op::Load || i->op == Op::Store) && addrBase(i->args[0], off) == o && off > INT64_MIN / 2 && off < INT64_MAX / 2;
+  return o;
+}
+
+// backward through block b from its exit set v; with apply, stores whose
+// bytes v holds go
+void Opt::dseBlock(Block* b, Vec<Bytes>& v, Vec<Bytes>& t, bool apply) {
+  auto reach = [&](u32 k) { return k & 1 ? !globalPrivate(k / 2) : !slotPrivateAt(k / 2, b); };
+  auto called = [&](u32 k) { return (k & 1) || !slotPrivateAt(k / 2, b); };
+  for (u32 j = b->insts.n; j-- > 0;) {
+    Inst* i = b->insts[j];
+    if (i->dead)
+      continue;
+    if (isCall(i->op) || i->op == Op::Syscall) {
+      bytesCut(v, called, INT64_MIN, INT64_MAX, t);
+      continue;
+    }
+    bool st = i->op == Op::Store || i->op == Op::VStore;
+    if (!st && i->op != Op::Load && i->op != Op::VLoad)
+      continue;
+    u32 key = 0;
+    i64 off = 0;
+    bool exact = false;
+    Inst* o = accessAt(i, key, off, exact);
+    if (i->vol) {
+      bytesCut(v, reach, INT64_MIN, INT64_MAX, t);
+      if (o)
+        bytesCut(v, [&](u32 k) { return k == key; }, INT64_MIN, INT64_MAX, t);
+    } else if (st) {
+      if (!exact)
+        continue;
+      if (apply && bytesCover(v, key, off, off + i->size)) {
+        kill(i);
+        continue;
+      }
+      bytesAdd(v, Bytes{key, off, off + i->size}, t);
+    } else if (!o) {
+      bytesCut(v, reach, INT64_MIN, INT64_MAX, t);
+    } else {
+      bytesCut(v, [&](u32 k) { return k == key; }, exact ? off : INT64_MIN, exact ? off + i->size : INT64_MAX, t);
+    }
+  }
+}
+
+bool Opt::bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi) {
+  for (const Bytes& x : v)
+    if (x.key == key && x.lo <= lo && hi <= x.hi)
+      return true;
+  return false;
+}
+
+// A store whose bytes every path from it writes again by a store to the
+// same address value, of at least its size, before anything may read
+// them (a load that may alias by address and type class, a call, a
+// volatile access, the return) is dead. A path into the address's block
+// ends the search (the value changes there), as does a budget of steps.
+bool Opt::overwritten(Inst* s, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
+  Inst* X = s->args[0];
+  u32 steps = 0;
+  const u32 BUDGET = 512;
+  // 1: overwritten in b from j on, 0: b ends first, -1: may be read
+  auto scan = [&](Block* b, u32 j) -> i32 {
+    for (; j < b->insts.n; j++) {
+      Inst* i = b->insts[j];
+      if (i->dead || i->op == Op::DbgValue)
+        continue;
+      if (++steps > BUDGET || isCall(i->op) || i->op == Op::Syscall || i->vol || i->op == Op::Ret)
+        return -1;
+      if (i->op == Op::Store && i->args[0] == X && i->size >= s->size)
+        return 1;
+      if ((i->op == Op::Load || i->op == Op::VLoad) && mayAlias(X, s->size, i->args[0], accessBytes(i), nullptr, s->tc, i->tc))
+        return -1;
+    }
+    return b->succs.n ? 0 : -1;
+  };
+  work.clear();
+  i32 r = scan(s->bb, indexOf(s->bb, s) + 1);
+  if (r)
+    return r > 0;
+  work.push(s->bb);
+  while (work.n) {
+    Block* b = work.back();
+    work.pop();
+    for (Block* t : b->succs) {
+      if (mark[t->id] == stamp)
+        continue;
+      mark[t->id] = stamp;
+      if (t == X->bb)
+        return false;
+      r = scan(t, 0);
+      if (r < 0)
+        return false;
+      if (!r)
+        work.push(t);
+    }
+  }
+  return true;
+}
+
+void Opt::deadStoresTo() {
+  Vec<u32> mark;
+  mark.resize(f->blocks.n);
+  Vec<Block*> work;
+  u32 stamp = 0;
+  for (Block* b : rpo)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::Store && !i->vol && !isC(i->args[0]) && overwritten(i, mark, ++stamp, work))
+        kill(i);
+}
+
+void Opt::deadStores() {
+  dominators();
+  slotEscapeAnalysis();
+  deadStoresTo();
+  // the objects stored at constant offsets
+  Vec<u32> keys;
+  for (Block* b : rpo)
+    for (Inst* i : b->insts) {
+      u32 key = 0;
+      i64 off = 0;
+      bool exact = false;
+      if (!i->dead && i->op == Op::Store && !i->vol && accessAt(i, key, off, exact) && exact)
+        keys.push(key);
+    }
+  if (!keys.n)
+    return;
+  msort(keys, [](u32 a, u32 b) { return a < b; });
+  u32 nk = 0;
+  for (u32 k : keys)
+    if (!nk || keys[nk - 1] != k)
+      keys[nk++] = k;
+  keys.resize(nk);
+  u32 nb = f->blocks.n;
+  Vec<Vec<Bytes>> in;
+  in.resize(nb);
+  Vec<u8> done;
+  done.resize(nb);
+  Vec<Bytes> v, t;
+  // the meet of the successors' sets, those not visited yet all bytes; at
+  // a return the slots' bytes
+  auto exitSet = [&](Block* b) {
+    v.clear();
+    bool any = false;
+    for (Block* s : b->succs) {
+      if (!done[s->id])
+        continue;
+      if (any) {
+        bytesMeet(v, in[s->id], t);
+        continue;
+      }
+      for (const Bytes& x : in[s->id])
+        v.push(x);
+      any = true;
+    }
+    Inst* r = b->term();
+    if (!any && (b->succs.n || (r && r->op == Op::Ret)))
+      for (u32 k : keys)
+        if (b->succs.n || !(k & 1))
+          v.push(Bytes{k, INT64_MIN, INT64_MAX});
+  };
+  bool stable = false;
+  for (u32 pass = 0; pass < 32 && !stable; pass++) {
+    stable = true;
+    for (u32 k = rpo.n; k-- > 0;) {
+      Block* b = rpo[k];
+      exitSet(b);
+      dseBlock(b, v, t, false);
+      if (done[b->id] && sameBytes(v, in[b->id]))
+        continue;
+      stable = false;
+      std::swap(in[b->id], v);
+      done[b->id] = 1;
+    }
+  }
+  if (!stable)
+    return;
+  for (Block* b : rpo) {
+    exitSet(b);
+    dseBlock(b, v, t, true);
+  }
+}
+
+// --- combining byte accesses ---
+
+// the only user besides debug markers
+Inst* Opt::soleUser(Inst* i) {
+  Inst* x = nullptr;
+  for (Inst* u : i->users) {
+    if (u->op == Op::DbgValue)
+      continue;
+    if (x)
+      return nullptr;
+    x = u;
+  }
+  return x;
+}
+
+Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc) {
+  Inst* i = M.A.make<Inst>();
+  i->op = op;
+  i->ty = ty;
+  i->id = f->nextId++;
+  i->bb = b;
+  i->loc = loc;
+  b->insts.insert(at, i);
+  changed = true;
+  return i;
+}
+
+// an or-tree of shifted byte loads from consecutive addresses is one wide
+// load, byte swapped when its order is not the target's; it may be
+// misaligned (aux 1), which the generic expansion handles
+void Opt::combineLoads(Block* b) {
+  Vec<Inst*> leaves, stack;
+  for (u32 j = 0; j < b->insts.n; j++) {
+    Inst* r = b->insts[j];
+    if (r->dead || r->op != Op::Or || r->ty != IT_W)
+      continue;
+    Inst* top = soleUser(r);
+    if (top && top->op == Op::Or && top->bb == b)
+      continue;
+    leaves.clear();
+    stack.clear();
+    stack.push(r);
+    while (stack.n && leaves.n <= WIDE_BYTES) {
+      Inst* x = stack.back();
+      stack.pop();
+      if (x->op == Op::Or && (x == r || (soleUser(x) && x->bb == b))) {
+        stack.push(x->args[0]);
+        stack.push(x->args[1]);
+      } else
+        leaves.push(x);
+    }
+    u32 n = leaves.n;
+    if (stack.n || (n != 2 && n != 4 && n != 8) || n * 8 > M.wordBits)
+      continue;
+    Inst *ld[WIDE_BYTES], *base = nullptr;
+    i64 off[WIDE_BYTES], o0 = INT64_MAX;
+    u32 sh[WIDE_BYTES];
+    bool ok = true;
+    for (u32 k = 0; k < n && ok; k++) {
+      // zero extensions keep a shifted byte that fits their width
+      Inst* x = leaves[k];
+      u32 zw = 64;
+      sh[k] = 0;
+      for (; x->op == Op::ZExt; x = x->args[0])
+        if (x->imm < zw)
+          zw = (u32)x->imm;
+      if (x->op == Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 0 && x->args[1]->imm < 64) {
+        sh[k] = (u32)x->args[1]->imm;
+        x = x->args[0];
+      }
+      for (; x->op == Op::ZExt; x = x->args[0])
+        if (x->imm < zw)
+          zw = (u32)x->imm;
+      ok = x->op == Op::Load && !x->vol && x->size == 1 && !x->sign && x->ty == IT_W && x->bb == b && sh[k] + 8 <= zw;
+      if (!ok)
+        break;
+      Inst* bs = addrBase(x->args[0], off[k]);
+      ok = !base || bs == base;
+      base = bs;
+      ld[k] = x;
+      if (off[k] < o0)
+        o0 = off[k];
+    }
+    if (!ok)
+      continue;
+    u32 first = 0;
+    for (u32 k = 0; k < n; k++)
+      off[k] -= o0, first = off[k] ? first : k;
+    u32 order = byteOrder(off, sh, n);
+    if (!order)
+      continue;
+    // no store or call from the first byte load on
+    bool started = false, clob = false;
+    for (u32 q = 0; q < j && !clob; q++) {
+      Inst* y = b->insts[q];
+      for (u32 k = 0; k < n && !started; k++)
+        started = y == ld[k];
+      if (started && clobbers(y))
+        clob = true;
+    }
+    if (clob)
+      continue;
+    Inst* l = insertAt(b, j++, Op::Load, IT_W, r->loc);
+    l->size = (u8)n;
+    l->aux = 1;
+    addArg(l, ld[first]->args[0]);
+    Inst* v = l;
+    if ((order == 2) != M.bigEndian) {
+      v = insertAt(b, j++, Op::Bswap, IT_W, r->loc);
+      v->imm = 8 * n;
+      addArg(v, l);
+    }
+    replace(r, v);
+  }
+}
+
+// consecutive byte stores of one value shifted by multiples of 8 are one
+// wide store, of the byte swapped value when the order is not the target's
+void Opt::combineStores(Block* b) {
+  Vec<Inst*> g;
+  for (u32 j = 0; j < b->insts.n; j++) {
+    Inst* s = b->insts[j];
+    if (s->dead || s->op != Op::Store || s->vol || s->size != 1 || s->args[1]->ty != IT_W)
+      continue;
+    auto source = [](Inst* st, u32& t) {
+      Inst* v = st->args[1];
+      t = 0;
+      if ((v->op == Op::ShrL || v->op == Op::ShrA) && isC(v->args[1]) && v->args[1]->imm >= 0 && v->args[1]->imm < 64) {
+        t = (u32)v->args[1]->imm;
+        v = v->args[0];
+      }
+      return v;
+    };
+    u32 t0;
+    Inst* v = source(s, t0);
+    i64 o;
+    Inst* base = addrBase(s->args[0], o);
+    g.clear();
+    g.push(s);
+    u32 last[WIDE_BYTES] = {j};
+    for (u32 q = j + 1; q < b->insts.n && g.n < WIDE_BYTES; q++) {
+      Inst* y = b->insts[q];
+      if (y->dead)
+        continue;
+      if (y->op == Op::Load || clobbers(y)) {
+        u32 t;
+        i64 oy;
+        if (y->op != Op::Store || y->vol || y->size != 1 || source(y, t) != v || addrBase(y->args[0], oy) != base)
+          break;
+        last[g.n] = q;
+        g.push(y);
+      }
+    }
+    for (u32 n = WIDE_BYTES; n >= 2; n /= 2) {
+      if (n > g.n || n * 8 > M.wordBits)
+        continue;
+      i64 off[WIDE_BYTES], o0 = INT64_MAX;
+      u32 sh[WIDE_BYTES];
+      for (u32 k = 0; k < n; k++) {
+        source(g[k], sh[k]);
+        addrBase(g[k]->args[0], off[k]);
+        if (off[k] < o0)
+          o0 = off[k];
+      }
+      u32 first = 0;
+      for (u32 k = 0; k < n; k++)
+        off[k] -= o0, first = off[k] ? first : k;
+      u32 order = byteOrder(off, sh, n);
+      if (!order)
+        continue;
+      // the wide store takes the place of the last byte store
+      u32 at = last[n - 1] + 1;
+      Inst* val = v;
+      if ((order == 2) != M.bigEndian) {
+        val = insertAt(b, at++, Op::Bswap, IT_W, s->loc);
+        val->imm = 8 * n;
+        addArg(val, v);
+      }
+      Inst* w = insertAt(b, at, Op::Store, IT_VOID, s->loc);
+      w->size = (u8)n;
+      w->aux = 1;
+      addArg(w, g[first]->args[0]);
+      addArg(w, val);
+      for (u32 k = 0; k < n; k++)
+        kill(g[k]);
+      break;
+    }
+  }
+}
+
+// A run of stores of integer constants at one base plus constants, with
+// no other memory access between, writes known bytes: they are stored
+// again with the fewest wide stores (later stores override earlier ones),
+// at the run's last store. Without misaligned accesses only aligned ones.
+void Opt::combineConstStores(Block* b) {
+  u32 wb = M.wordBits / 8;
+  Vec<Inst*> run;
+  Vec<i16> bytes;
+  for (u32 j = 0; j <= b->insts.n; j++) {
+    Inst* s = j < b->insts.n ? b->insts[j] : nullptr;
+    if (s && s->dead)
+      continue;
+    i64 o;
+    bool cst = s && s->op == Op::Store && !s->vol && isC(s->args[1]) && s->args[1]->ty == IT_W && s->size <= wb;
+    Inst* base = cst ? addrBase(s->args[0], o) : nullptr;
+    i64 o0;
+    if (cst && run.n && base == addrBase(run[0]->args[0], o0)) {
+      run.push(s);
+      continue;
+    }
+    bool mem = s && (s->op == Op::Load || s->op == Op::VLoad || clobbers(s) || s->op == Op::VStore);
+    if (!s || mem) {
+      if (run.n > 1)
+        j = flushConst(b, run, bytes, j);
+      run.clear();
+      if (cst)
+        run.push(s);
+    }
+  }
+}
+
+// the stores of run as wide ones; returns the scan position after them
+u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
+  u32 wb = M.wordBits / 8;
+  i64 lo = INT64_MAX, hi = INT64_MIN, o;
+  Inst* base = addrBase(run[0]->args[0], o);
+  for (Inst* s : run) {
+    addrBase(s->args[0], o);
+    if (o < lo)
+      lo = o;
+    if (o + s->size > hi)
+      hi = o + s->size;
+  }
+  if (hi - lo > 4096)
+    return j;
+  bytes.resize((u32)(hi - lo));
+  bytes.fill(-1);
+  for (Inst* s : run) {
+    addrBase(s->args[0], o);
+    for (u32 k = 0; k < s->size; k++) {
+      u32 sh = M.bigEndian ? 8 * (s->size - 1 - k) : 8 * k;
+      bytes[(u32)(o - lo) + k] = (i16)((u64)s->args[1]->imm >> sh & 255);
+    }
+  }
+  // alignment of the base, for targets without misaligned accesses
+  u32 balign = base->op == Op::Slot ? f->slots[(u32)base->imm].align : base->op == Op::Global ? M.globals[(u32)base->imm].align
+                                                                                              : 1;
+  bool mis = M.features & FT_MISALIGNED;
+  Vec<std::pair<i64, u32>> plan;
+  for (u32 k = 0; k < bytes.n;) {
+    if (bytes[k] < 0) {
+      k++;
+      continue;
+    }
+    u32 n = wb;
+    for (; n > 1; n /= 2) {
+      bool ok = k + n <= bytes.n;
+      for (u32 q = 0; ok && q < n; q++)
+        ok = bytes[k + q] >= 0;
+      if (ok && !mis)
+        ok = balign >= n && (lo + k) % n == 0;
+      if (ok)
+        break;
+    }
+    plan.push(std::make_pair((i64)k, n));
+    k += n;
+  }
+  if (plan.n >= run.n)
+    return j;
+  u32 at = 0;
+  while (b->insts[at] != run.back())
+    at++;
+  at++;
+  for (auto& p : plan) {
+    u64 v = 0;
+    for (u32 q = 0; q < p.second; q++) {
+      u32 k = M.bigEndian ? q : p.second - 1 - q;
+      v = v << 8 | (u64)bytes[(u32)p.first + k];
+    }
+    i64 off = lo + p.first;
+    Inst* a = base;
+    if (off) {
+      Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
+      c->imm = off;
+      a = insertAt(b, at++, Op::Add, IT_W, run.back()->loc);
+      addArg(a, base);
+      addArg(a, c);
+    }
+    Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
+    c->imm = canonW(extConst((i64)v, p.second * 8, false), M.wordBits);
+    Inst* w = insertAt(b, at++, Op::Store, IT_VOID, run.back()->loc);
+    w->size = (u8)p.second;
+    w->aux = mis && (balign < p.second || off % p.second) ? 1 : 0;
+    addArg(w, a);
+    addArg(w, c);
+  }
+  for (Inst* s : run)
+    kill(s);
+  return at;
+}
+
+// Floating-point contraction as GCC's -ffp-contract=fast (convert_mult_to_fma):
+// a product whose only use is an add or subtract of its block (also through
+// a negation) becomes one fused multiply-add, negated operands FNegs the
+// backends fold into fmsub, fnmadd and fnmsub; without FT_FMA, FT_MADD
+// (aux 1) also permits the product rounded, as on the R5000 and R10000
+bool Opt::fusable(u8 ty) {
+  if (ty == IT_F32 || ty == IT_F64)
+    return hasFMA(M.features, ty) || (M.features & FT_MADD);
+  return isVecFloat(ty) && (M.vec.caps[ty - IT_V8] & VC_FMA);
+}
+
+bool Opt::single(Inst* x, Block* b) {
+  u32 n = 0;
+  for (Inst* u : x->users)
+    n += u->op != Op::DbgValue;
+  return n == 1 && x->bb == b;
+}
+
+// x as a product of i's block used only by i, neg when negated
+Inst* Opt::product(Inst* x, Block* b, bool& neg) {
+  neg = x->op == Op::FNeg;
+  if (neg && single(x, b))
+    x = x->args[0];
+  return x->op == Op::FMul && single(x, b) ? x : nullptr;
+}
+
+// -x before instruction k of b
+Inst* Opt::negate(Inst* x, Block* b, u32& k) {
+  if (x->op == Op::FNeg)
+    return x->args[0];
+  if (isC(x))
+    return constBefore(b->insts[k++], x->imm ^ (i64)(1ull << (floatBits(x->ty) - 1)), x->ty);
+  Inst* n = insertAt(b, k, Op::FNeg, x->ty, b->insts[k]->loc);
+  addArg(n, x);
+  k++;
+  return n;
+}
+
+// a scalar accumulator s = s + x * y, i the phi's value from the latch,
+// stays unfused where the CPU model's multiply-add is slower than its add:
+// the loop waits on the add, the product runs ahead (GCC's avoid-fma-max-bits)
+bool Opt::carried(Inst* i, Inst* c) {
+  if (M.latFMA <= M.latFAdd || isVecTy(i->ty) || c->op != Op::Phi)
+    return false;
+  for (Inst* a : c->args)
+    if (a == i)
+      return true;
+  return false;
+}
+
+void Opt::contract() {
+  for (Block* b : f->blocks)
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* i = b->insts[k];
+      if (i->dead || (i->op != Op::FAdd && i->op != Op::FSub) || !fusable(i->ty))
+        continue;
+      bool sub = i->op == Op::FSub, neg;
+      for (u32 j = 0; j < 2; j++) {
+        Inst* m = product(i->args[j], b, neg);
+        if (!m)
+          continue;
+        Inst *x = m->args[0], *y = m->args[1], *c = i->args[1 - j];
+        if (carried(i, c))
+          break;
+        if (neg != (sub && j == 1)) {
+          if (isC(y) || y->op == Op::FNeg)
+            std::swap(x, y);
+          x = negate(x, b, k);
+        }
+        if (sub && j == 0)
+          c = negate(c, b, k);
+        for (Inst* a : i->args)
+          removeUser(a, i);
+        i->args.clear();
+        i->op = Op::FMA;
+        i->aux = !isVecTy(i->ty) && !hasFMA(M.features, i->ty);
+        addArg(i, x);
+        addArg(i, y);
+        addArg(i, c);
+        changed = true;
+        break;
+      }
+    }
+}
