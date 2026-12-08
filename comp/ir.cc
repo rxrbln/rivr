@@ -131,6 +131,7 @@ const char* featureName(u32 bit) {
   case FT_MULSTEP: return "mulstep";
   case FT_MULDIV64: return "muldiv64";
   case FT_FMAF: return "fmaf";
+  case FT_FCVT64: return "fcvt64";
   case FT_FDIV: return "fdiv";
   case FT_REM: return "rem";
   default: return "?";
@@ -604,8 +605,12 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           else
             fprintf(out, " %lld", (long long)i->imm);
           break;
-        case Op::IToF:
         case Op::FToI:
+          if (i->imm)
+            fprintf(out, i->imm == 1 ? ".lo" : ".hi");
+          fprintf(out, ".%c", i->sign ? 's' : 'u');
+          break;
+        case Op::IToF:
         case Op::Ext64: fprintf(out, ".%c", i->sign ? 's' : 'u'); break;
         case Op::VLoad:
           if (i->aux == 1 || i->aux == 3)

@@ -70,6 +70,8 @@ const u8 CVT_3DNOW = 25;
 enum Ext32 : u32 { EXT_SSE = 1u << 7,
                    EXT_SSE2 = 1u << 8,
                    EXT_CMOV = 1u << 9 };
+// i386: SSE3's fisttp, truncating x87 stores to integers (Prescott; with SSE2)
+const u32 EXT_SSE3 = 1u << 15;
 // F16C half precision conversions (with AVX: Ivy Bridge, Bulldozer)
 const u32 EXT_F16C = 1u << 10;
 // scalar extensions beside the vector units: BMI1, BMI2 and LZCNT (ABM)
@@ -390,7 +392,8 @@ enum XKind : u32 { XK_F32,
                    XK_I32,
                    XK_I64,
                    XK_F80,
-                   XK_POOL = 8 };
+                   XK_POOL = 8,
+                   XK_TRUNC = 16 };  // XST of an integer by fisttp (SSE3)
 enum XArith : u32 { XA_ADD,
                     XA_MUL,
                     XA_SUB,

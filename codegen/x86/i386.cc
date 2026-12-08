@@ -19,7 +19,9 @@ void X86::init32() {
   raOnStack = true;
   elfMachine = 3;  // EM_386
   shAdd = 0xe;     // lea
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY | FT_CLZ;
+  // the x87 converts 64-bit integers (fild, fistp m64) on every level
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY |
+             FT_CLZ | FT_FCVT64;
   addr.index(15);
   addr.indexDisp = true;
   addr.dispLo = INT32_MIN;
@@ -144,8 +146,9 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // without the Athlon's MMX extensions), SSE (Pentium III: f32 scalars in xmm registers, f32 vectors of 16
 // bytes; its integer operations work on mm registers only) and SSE2
 // (Pentium 4: f64 scalars too, all lane types of 16 bytes as x86-64's
-// baseline). No 64-bit integer lanes: rivr's words are 32 bits here. "all"
-// is SSE2 with cmov (and BMI1, BMI2, LZCNT: X86::enableExt).
+// baseline); SSE3 (Prescott) is SSE2 with fisttp, the x87's truncating
+// store to integers. No 64-bit integer lanes: rivr's words are 32 bits
+// here. "all" is SSE3 with cmov (and BMI1, BMI2, LZCNT: X86::enableExt).
 bool X86::enableExt32(std::string_view name) {
   bool all = name == "all";
   if (name == "cmov" || all) {
@@ -153,6 +156,11 @@ bool X86::enableExt32(std::string_view name) {
     features |= FT_SELECT;
     if (!all)
       return true;
+  }
+  if (name == "sse3" || all) {
+    ext |= EXT_SSE3;
+    if (!all)
+      return (ext & EXT_SSE2) || enableExt32("sse2");
   }
   for (u32& c : vec.caps)
     c = 0;

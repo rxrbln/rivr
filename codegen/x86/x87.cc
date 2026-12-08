@@ -294,14 +294,19 @@ struct Stackifier {
       break;
     case XST: {
       u32 s = m.r[(m.flags & MF_DATA) ? 0 : 1], k = m.aux & 7, opc, dg;
-      bool pop = kill(s);
-      // 64-bit integers and 80-bit floats have only the popping store
-      if ((k == XK_I64 || k == XK_F80) && !pop) {
+      bool pop = kill(s), trunc = m.aux & XK_TRUNC;
+      // 64-bit integers, 80-bit floats and fisttp have only the popping store
+      if ((k == XK_I64 || k == XK_F80 || trunc) && !pop) {
         dup(s, ~0u);
         pop = true;
       } else
         toTop(s);
       storeForm(k, pop, opc, dg);
+      // fisttp m16 DF /1, m32 DB /1, m64 DD /1 (SDM vol. 2A, FISTTP)
+      if (trunc) {
+        opc = k == XK_I64 ? 0xDD : opc;
+        dg = 1;
+      }
       emitMem(m, opc, dg);
       if (pop)
         stk.pop();

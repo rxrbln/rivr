@@ -1,0 +1,11 @@
+// tests/fcvt64.rv with -mieee: i386's x87 rounds at 53 bits, the
+// conversions round once
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// flags-i386: -mieee
+// modes: soft cpu ext pic
+import mod.fcvt64;
+
+fn main() {
+    fcvt64();
+}

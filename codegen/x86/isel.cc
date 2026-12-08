@@ -318,15 +318,16 @@ struct Sel : ISel {
         put(sse1(CVTTF2SI, v(i), s, p));
         break;
       }
-      // u64: values from 2^63 convert as x - 2^63 and get the top bit back
+      // u64 (i386: u32): values from 2^63 (2^31) convert as x - 2^63 and get the top bit back
       u32 r0 = newV(), r1 = newV(), t = newV(RC_FP), top = newV();
-      u32 c = fbits(p ? 0x43E0000000000000ull : 0x5F000000ull);
+      u64 w64 = p ? 0x43E0000000000000ull : 0x5F000000ull, w32 = p ? 0x41E0000000000000ull : 0x4F000000ull;
+      u32 c = fbits(m32 ? w32 : w64);
       put(sse1(CVTTF2SI, r0, s, p));
       put(mov(t, s));
       put(sse(FSUB, t, c, p));
       put(sse1(CVTTF2SI, r1, t, p));
       put(mMV(top, r0));
-      put(m2i(SARI, top, 63));
+      put(m2i(SARI, top, m32 ? 31 : 63));
       put(m2(AND, r1, top));
       put(m2(OR, r0, r1));
       put(mMV(v(i), r0));
@@ -656,6 +657,9 @@ struct Sel : ISel {
     if (isFloatTy(l->ty)) {
       if (l->ty != IT_F32 && l->ty != IT_F64)
         return false;
+      // conversions on the x87 load from memory (fist)
+      if (m32 && u->op == ::Op::FToI && (u->imm || !sseF(l->ty)))
+        return true;
       // x87: fadd, fmul, fsub(r), fdiv(r) with a memory operand, also the
       // product's and the sum's of a multiply-add
       if (!sseF(l->ty)) {
@@ -976,8 +980,8 @@ struct Sel : ISel {
   }
   // i386: values through memory (a float between the x87 and an SSE
   // register, rounding): a slot of the block, shared after scheduling
-  u32 tmpSlot() {
-    mf.slots.push(MSlot{8, 8, 0});
+  u32 tmpSlot(u32 size = 8) {
+    mf.slots.push(MSlot{size, 8, 0});
     mf.slots.back().temp = true;
     return mf.slots.n - 1;
   }
@@ -1074,6 +1078,28 @@ struct Sel : ISel {
           if (x->op == ::Op::And)
             folded[x->args[0]->id] = folded[x->args[1]->id] = F_PART;
         }
+    // a load only the halves of a pair convert (FT_FCVT64): fld from memory
+    for (u32 k = 0; k < b->insts.n && M.level && m32; k++)
+      at[b->insts[k]->id] = k;
+    for (Inst* i : b->insts) {
+      Inst* h = M.level && m32 && !i->dead && i->imm == 1 ? half(i) : nullptr;
+      Inst* l = h ? i->args[0] : nullptr;
+      if (l && l->op == ::Op::Load && !l->vol && l->bb == b && !folded[l->id] && realUsers(l) == 2 &&
+          unchanged(l, std::min(at[i->id], at[h->id])))
+        folded[l->id] = F_MEM;
+    }
+    // the words of a signed pair loaded from one place: fild from memory
+    for (Inst* i : b->insts) {
+      if (!M.level || !m32 || i->dead || i->op != ::Op::IToF || i->args.n != 2 || !i->sign)
+        continue;
+      Inst *lo = i->args[0], *hi = i->args[1];
+      if (!single(lo, b) || !single(hi, b) || lo->size != 4 || hi->size != 4 || folded[lo->id] || folded[hi->id])
+        continue;
+      Addr x = address(lo->args[0], 4), y = address(hi->args[0], 4);
+      if (x.base == y.base && x.slot == y.slot && x.index == y.index && x.shift == y.shift && y.disp == x.disp + 4 &&
+          unchanged(lo, at[i->id]) && unchanged(hi, at[i->id]))
+        folded[lo->id] = folded[hi->id] = F_MEM;
+    }
     // an And only a select or branch of b takes as its condition: test
     for (Inst* i : b->insts) {
       Inst* a = i->dead || (i->op != ::Op::Select && i->op != ::Op::CondBr) ? nullptr : i->args[0];
@@ -2919,6 +2945,152 @@ struct Sel : ISel {
     ld.aux = sign ? XK_I32 : XK_I64;
     put(ld);
   }
+  // the control word back after a switch: the function's or the caller's
+  void cwRestore() {
+    if (pc)
+      ldcw(cwWord(pc, false));
+    else
+      cwAt(XLDCW);
+  }
+  // d = a op the pool's f32 constant of these bits
+  void xopPool(u32 d, u32 a, u32 bits, u32 op) {
+    MInst m = mRR(XOPM, d, a);
+    m.aux = op | XK_F32 << 4;
+    m.flags = MF_DATA;
+    m.sym = T->poolEntry(M, bits, 4);
+    if (T->pic)
+      poolBase(m);
+    put(m);
+  }
+  // the integer of two words (FT_FCVT64) through a slot as an x87 value
+  // (fild is exact); unsigned ones get 2^64 added where the top bit is set
+  // (the f32 constant by that bit's mask, beside them), exact at 64-bit
+  // precision, which an f32 result switches to under -mieee (from 53 bits,
+  // the sum would round twice); one rounding by the store to the type
+  void itof64(Inst* i) {
+    bool u = !i->sign, p64 = u && ieee && i->ty == IT_F32;
+    u32 t = newV(RC_X87);
+    if (memLoad(i->args[0]) && memLoad(i->args[1])) {
+      xldMem(t, i->args[0], XK_I64);
+      done64(i, t);
+      return;
+    }
+    u32 lo = reg(i->args[0]), hi = reg(i->args[1]), ts = tmpSlot(u ? 16 : 8);
+    put(slotted(mSt(ST32, RSP, lo, 0), ts));
+    put(slotted(mSt(ST32, RSP, hi, 4), ts));
+    if (u) {
+      u32 c = newV();
+      put(mMV(c, hi));
+      put(m2i(SARI, c, 31));
+      put(m2i(ANDI, c, 0x5F800000));
+      put(slotted(mSt(ST32, RSP, c, 8), ts));
+    }
+    if (p64)
+      ldcw(cwWord(false, false));
+    MInst ld = slotted(mLd(XLD, t, RSP, 0), ts);
+    ld.aux = XK_I64;
+    put(ld);
+    if (u) {
+      u32 s = newV(RC_X87);
+      MInst m = slotted(mRR(XOPM, s, t), ts);
+      m.nu = 2;
+      m.r[2] = RSP;
+      m.imm = 8;
+      m.aux = XA_ADD | XK_F32 << 4;
+      put(m);
+      t = s;
+    }
+    if (p64)
+      cwRestore();
+    done64(i, t);
+  }
+  // i's x87 value t in i's type: rounded by a store
+  void done64(Inst* i, u32 t) {
+    if (sseF(i->ty))
+      xfer(v(i), t, i->ty);
+    else
+      round(i, t);
+  }
+  // d = the x87 value of kind k that the folded load l reads
+  void xldMem(u32 d, Inst* l, u32 k) {
+    MInst m = mLd(XLD, d, 0, 0);
+    m.aux = k;
+    if (dataAddr(l->args[0], m, l->size)) {
+      m.nu = 0;
+      addIndex(m);
+    } else
+      addrMode(l->args[0], m, 1, l->size);
+    put(m);
+  }
+  // the other half of a pair's conversion in i's block
+  static Inst* half(Inst* i) {
+    Inst* h = nullptr;
+    if (i->op != ::Op::FToI || !i->imm)
+      return h;
+    for (Inst* u : i->args[0]->users)
+      if (u != i && !u->dead && u->op == ::Op::FToI && u->imm == 3 - i->imm && u->sign == i->sign && u->bb == i->bb)
+        h = u;
+    return h;
+  }
+  // FToI on the x87 through a slot: fisttp (SSE3), else fistp under a
+  // control word rounding toward zero. Unsigned words and integers of two
+  // words convert as 64-bit integers, unsigned ones from 2^63 on as x - 2^63
+  // with the top bit back where the signed conversion gives its indefinite
+  // 2^63 (as the SSE sequence); a pair's halves at once
+  Vec<u8> cvtDone;
+  void fist(Inst* i) {
+    if (!cvtDone.n) {
+      cvtDone.resize(f.nextId);
+      cvtDone.fill(0);
+    }
+    if (cvtDone[i->id])
+      return;
+    Inst *a = i->args[0], *sib = half(i);
+    if (sib)
+      cvtDone[sib->id] = 1;
+    u32 x = memLoad(a) ? newV(RC_X87) : reg(a);
+    if (memLoad(a))
+      xldMem(x, a, a->ty == IT_F32 ? XK_F32 : XK_F64);
+    else if (!x87(x)) {
+      u32 t = newV(RC_X87);
+      xfer(t, x, a->ty);
+      x = t;
+    }
+    bool wide = i->imm || !i->sign, big = i->imm && !i->sign, tt = unit & EXT_SSE3;
+    u32 ts = tmpSlot(big ? 16 : 8), vals[] = {x, 0};
+    if (big) {
+      vals[1] = newV(RC_X87);
+      xopPool(vals[1], x, 0x5F000000, XA_SUB);
+    }
+    if (!tt)
+      ldcw(cwWord(pc, true));
+    // the difference first, from the top of the stack
+    for (u32 k = big ? 2 : 1; k-- > 0;) {
+      MInst st = slotted(mSt(XST, RSP, vals[k], 8 * k), ts);
+      st.aux = (wide ? XK_I64 : XK_I32) | (tt ? (u32)XK_TRUNC : 0u);
+      put(st);
+    }
+    if (!tt)
+      cwRestore();
+    u32 m = 0;
+    if (big) {
+      m = newV();
+      put(slotted(mLd(LD32U, m, RSP, 4), ts));
+      put(m2i(SARI, m, 31));
+    }
+    for (Inst* o : {i, sib}) {
+      if (!o)
+        continue;
+      u32 w = o->imm == 2 ? 4 : 0, d = v(o);
+      put(slotted(mLd(LD32U, d, RSP, w), ts));
+      if (big) {
+        u32 r = newV();
+        put(slotted(mLd(LD32U, r, RSP, 8 + w), ts));
+        put(m2(AND, r, m));
+        put(m2(OR, d, r));
+      }
+    }
+  }
   void ahop(u32 k, u32 mask) {
     MInst m = mP(AHOP);
     m.aux = k;
@@ -2948,6 +3120,15 @@ struct Sel : ISel {
     // between the register files through memory, the f32 rounding of the store
     if (i->op == ::Op::FConv && sseF(i->ty) != sseF(a->ty)) {
       xfer(v(i), reg(a), IT_F32);
+      return true;
+    }
+    if (i->op == ::Op::IToF && i->args.n == 2) {
+      itof64(i);
+      return true;
+    }
+    // an unsigned word from an SSE register by the SSE sequence (fop)
+    if (i->op == ::Op::FToI && (i->imm || !sseF(a->ty))) {
+      fist(i);
       return true;
     }
     if (i->op == ::Op::IToF && !i->sign && sseF(i->ty)) {
@@ -3062,20 +3243,6 @@ struct Sel : ISel {
         round(i, t);
       break;
     }
-    case ::Op::FToI: {
-      u32 ra = reg(a);
-      ldcw(cwWord(pc, true));
-      u32 ts = tmpSlot();
-      MInst st = slotted(mSt(XST, RSP, ra, 0), ts);
-      st.aux = XK_I32;
-      put(st);
-      if (pc)
-        ldcw(cwWord(pc, false));
-      else
-        cwAt(XLDCW);
-      put(slotted(mLd(LD32U, v(i), RSP, 0), ts));
-      break;
-    }
     // a cast rounds to its type (also to the same one) where the value may be wider
     case ::Op::FConv:
       if ((f32 && a->ty != IT_F32) || (!ieee && !exact(a)))
@@ -3181,7 +3348,12 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
         u8 t = i->op == ::Op::IToF || !i->args.n ? i->ty : i->args[0]->ty;
-        if (i->dead || !isFloatTy(t) || s.sseF(t))
+        if (i->dead || !isFloatTy(t))
+          continue;
+        // fistp without SSE3; an unsigned pair to f32 sums at 64 bits under -mieee
+        conv |= i->op == ::Op::FToI && (i->imm || !s.sseF(t)) && !(ext & EXT_SSE3);
+        conv |= i->op == ::Op::IToF && i->args.n == 2 && !i->sign && ieee && t == IT_F32;
+        if (s.sseF(t))
           continue;
         switch (i->op) {
         case ::Op::FMul:
@@ -3192,7 +3364,6 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         case ::Op::FAdd:
         case ::Op::FSub:
         case ::Op::FSqrt: s.pc |= ieee; break;
-        case ::Op::FToI: conv = true; break;
         default: break;
         }
       }

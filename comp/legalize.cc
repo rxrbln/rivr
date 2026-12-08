@@ -9,8 +9,9 @@
 // schoolbook method on halves (Knuth, TAOCP vol. 2, 4.3.1, algorithm M).
 // Operations without a short sequence of half operations (division,
 // conversions to and from floats) call the runtime helpers of the builtin
-// prelude. Calls keep the original argument types in argTy so the target
-// can assign registers per its ABI.
+// prelude; targets with FT_FCVT64 keep the conversions on word pairs. Calls
+// keep the original argument types in argTy so the target can assign
+// registers per its ABI.
 #include "fold.h"
 
 namespace {
@@ -338,7 +339,13 @@ struct Legalizer {
       if (a->ty == WT)
         return true;
     // unsigned conversion to a 32-bit word is a helper too
-    return i->op == Op::FToI && !i->sign && i->ty == IT_W && HT == IT_W && H == 32;
+    return i->op == Op::FToI && !i->sign && i->ty == IT_W && HT == IT_W && H == 32 && !cvt(i);
+  }
+  // a conversion between a float and an integer of two words (or an
+  // unsigned word) the target keeps as an operation (FT_FCVT64)
+  bool cvt(Inst* i) {
+    Inst* x = i->op == Op::IToF ? i : i->args[0];
+    return (M.features & FT_FCVT64) && HT == IT_W && (x->ty == IT_F32 || x->ty == IT_F64);
   }
 
   // returns the replacement for a narrower or float result, or null
@@ -522,12 +529,26 @@ struct Legalizer {
     }
     case Op::IToF: {
       bool f32 = i->ty == IT_F32;
+      if (cvt(i)) {
+        Pair x = P(a);
+        Inst* r = mk(Op::IToF, i->ty, x.lo, x.hi);
+        r->sign = i->sign;
+        return r;
+      }
       return callHelper(std::string(i->sign ? "__float" : "__floatun") + sfx + (f32 ? "sf" : "df"), i, i->ty);
     }
     case Op::FToI: {
       std::string fm = a->ty == IT_F32 ? "sf" : "df";
       if (i->ty != WT)
         return callHelper("__fixuns" + fm + "si", i, IT_W);
+      if (cvt(i)) {
+        Inst *lo = h(Op::FToI, a), *hi = h(Op::FToI, a);
+        lo->sign = hi->sign = i->sign;
+        lo->imm = 1;
+        hi->imm = 2;
+        setPair(i, lo, hi);
+        return nullptr;
+      }
       callHelper((i->sign ? "__fix" : "__fixuns") + fm + sfx, i, WT);
       return nullptr;
     }

@@ -1,0 +1,120 @@
+// conversions between floats and 64-bit integers (and unsigned words) at
+// their edges, in functions called through function values and in loops,
+// for tests/fcvt64.rv and tests/fcvt64ieee.rv (i386: the x87's fild, fistp
+// or fisttp; the runtime helpers without FT_FCVT64)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// bit patterns, also converted as i64: ties of f32 and f64, a double
+// rounding of f32 through f64 (2^62 + 2^38 + 1, 2^63 + 2^39 + 1)
+[19]u64 ints = [0, 1, 0xffffffffffffffff, 0x80000000, 0xffffffff80000000, 0x100000000,
+    0x1fffffffffffff, 0x20000000000001, 0x20000000000003, 0xffdfffffffffffff, 0x1000001, 0x1000003,
+    0x10000010000, 0x4000004000000001, 0x7fffffffffffffff, 0x8000000000000000, 0x8000000000000401,
+    0x8000008000000001, 0xfffffffffffff800];
+
+[18]f64 sdbls = [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 1.9999, -1.9999, -2.5, 2147483648.0,
+    -2147483648.0, 4294967296.5, 9007199254740991.0, -9007199254740994.0, 9.2e18, -9.2e18,
+    9223372036854774784.0, -9223372036854775808.0];
+
+[12]f64 udbls = [0.0, -0.0, 0.7, -0.7, 1.0, 4294967296.0, 9007199254740992.0, 9223372036854774784.0,
+    9223372036854775808.0, 9223372036854777856.0, 1.5e19, 18446744073709549568.0];
+
+[8]f64 wdbls = [0.0, -0.9, 1.9, 2147483647.5, 2147483648.0, 2147483648.5, 3.0e9, 4294967295.0];
+
+[8]f32 sflts = [0.0, -1.5, 2147483648.0, -2147483648.0, 16777216.0, 1099511627776.0,
+    -4611686018427387904.0, 9223371487098961920.0];
+
+[6]f32 uflts = [0.0, 1.5, 4294967296.0, 9223372036854775808.0, 9223373136366403584.0,
+    18446742974197923840.0];
+
+[4]f32 wflts = [0.0, 0.99, 2147483648.0, 4294967040.0];
+
+const [4]i64 KS = [3, -5, 0x100000001, -0x100000001];
+
+fn f64 uf64(u64 x) return x as f64;
+fn f32 uf32(u64 x) return x as f32;
+fn f64 sf64(i64 x) return x as f64;
+fn f32 sf32(i64 x) return x as f32;
+fn i64 f64s(f64 x) return x as i64;
+fn u64 f64u(f64 x) return x as u64;
+fn u32 f64w(f64 x) return x as u32;
+fn i64 f32s(f32 x) return x as i64;
+fn u64 f32u(f32 x) return x as u64;
+fn u32 f32w(f32 x) return x as u32;
+
+const usize NCV = 1;
+[NCV]fn f64(u64) cuf64 = [uf64];
+[NCV]fn f32(u64) cuf32 = [uf32];
+[NCV]fn f64(i64) csf64 = [sf64];
+[NCV]fn f32(i64) csf32 = [sf32];
+[NCV]fn i64(f64) cf64s = [f64s];
+[NCV]fn u64(f64) cf64u = [f64u];
+[NCV]fn u32(f64) cf64w = [f64w];
+[NCV]fn i64(f32) cf32s = [f32s];
+[NCV]fn u64(f32) cf32u = [f32u];
+[NCV]fn u32(f32) cf32w = [f32w];
+
+fn u64 b64(f64 x) {
+    bitcast(x)
+}
+
+fn u64 b32(f32 x) {
+    u32 b = bitcast(x);
+    b as u64
+}
+
+pub fn fcvt64() {
+    usize z = 0;
+    for (usize k = 0; k < countof(ints); k += 1) {
+        u64 x = ints[k];
+        printf("%x: %x %x %x %x\n", x, b64(cuf64[z](x)), b32(cuf32[z](x)), b64(csf64[z](x as i64)),
+            b32(csf32[z](x as i64)));
+    }
+    for (usize k = 0; k < countof(sdbls); k += 1)
+        printf("s %x %x\n", b64(sdbls[k]), cf64s[z](sdbls[k]) as u64);
+    for (usize k = 0; k < countof(udbls); k += 1)
+        printf("u %x %x\n", b64(udbls[k]), cf64u[z](udbls[k]));
+    for (usize k = 0; k < countof(wdbls); k += 1)
+        printf("w %x %x\n", b64(wdbls[k]), cf64w[z](wdbls[k]) as u64);
+    for (usize k = 0; k < countof(sflts); k += 1)
+        printf("sf %x %x\n", b32(sflts[k]), cf32s[z](sflts[k]) as u64);
+    for (usize k = 0; k < countof(uflts); k += 1)
+        printf("uf %x %x\n", b32(uflts[k]), cf32u[z](uflts[k]));
+    for (usize k = 0; k < countof(wflts); k += 1)
+        printf("wf %x %x\n", b32(wflts[k]), cf32w[z](wflts[k]) as u64);
+    printf("narrow %d %d %d %d\n", (wdbls[2] * 105.0) as u8 as i64,
+        (wdbls[7] / 65537.0) as u16 as i64, (sdbls[8] * 120.0) as i16 as i64,
+        (sdbls[8] * 51.2) as i8 as i64);
+
+    // in loops, conversions of loaded and computed values (hashes of the
+    // rounded bits)
+    u64 hs = 0, hu = 0, gs = 0, gu = 0;
+    for (usize k = 0; k < countof(ints); k += 1) {
+        hs = hs * 31 + b64(ints[k] as i64 as f64);
+        hu = hu * 31 + b64((ints[k] >> 1) as f64);
+        gs = gs * 31 + b32((ints[k] as i64 >> 3) as f32);
+        gu = gu * 31 + b32(ints[k] as f32);
+    }
+    printf("hashes %x %x %x %x\n", hs, hu, gs, gu);
+    i64 si = 0;
+    u64 su = 0;
+    u32 sw = 0;
+    for (usize k = 0; k < countof(sdbls); k += 1)
+        si += sdbls[k] as i64 >> 8;
+    for (usize k = 0; k < countof(udbls); k += 1)
+        su += udbls[k] as u64 >> 8;
+    for (usize k = 0; k < countof(wdbls); k += 1)
+        sw ^= wdbls[k] as u32;
+    for (usize k = 0; k < countof(uflts); k += 1)
+        su ^= uflts[k] as u64;
+    printf("isums %x %x %x\n", si as u64, su, sw as u64);
+
+    // of constants the optimizer knows
+    f64 c = 0.0;
+    i64 ci = 0;
+    for (usize k = 0; k < countof(KS); k += 1) {
+        c += KS[k] as f64;
+        ci += (KS[k] as f64 * 0.5) as i64;
+    }
+    printf("consts %x %x\n", b64(c), ci as u64);
+}
