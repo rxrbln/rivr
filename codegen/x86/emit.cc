@@ -189,6 +189,7 @@ static const char* names[] = {
     "pcmpgtw",
     "pcmpgtq",
     "pmuludq",
+    "pmaddwd",
     "pabsb",
     "pabsw",
     "pabsd",
@@ -671,7 +672,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   case PMULLW:
   case PMULLD:
-  case PMULUDQ: s.cls = OC_VMUL; break;
+  case PMULUDQ:
+  case PMADDWD: s.cls = OC_VMUL; break;
   case FAND:
   case FANDN:
   case FOR:
@@ -2439,6 +2441,7 @@ struct X64Emitter : Emitter {
     case PACKUSDW: vx(m, 0x66, 2, 0x2B, r0, r1, r2, false); break;
     case PCMPGTQ: vx(m, 0x66, 2, 0x37, r0, r1, r2, false); break;
     case PMULUDQ: vx(m, 0x66, 1, 0xF4, r0, r1, r2, false); break;
+    case PMADDWD: vx(m, 0x66, 1, 0xF5, r0, r1, r2, m.aux & X_MEM, m.imm); break;
     case PABSB:
     case PABSW:
     case PABSD:

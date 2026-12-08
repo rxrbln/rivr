@@ -273,6 +273,7 @@ enum Op : u16 {
   PCMPGTW,
   PCMPGTQ,  // like PCMPGTD (PCMPGTQ: AVX2)
   PMULUDQ,  // like PCMPGTD: the even dwords' 64-bit unsigned products
+  PMADDWD,  // SSE2 66 0F F5: signed i16 pairs multiplied and added to i32 lanes
   // SSSE3/SSE4.1/AVX2/AVX-512 map 2 (0F 38): abs (unary) and min/max (binary, W1 for 64-bit)
   PABSB,
   PABSW,

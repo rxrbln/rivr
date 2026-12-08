@@ -1705,10 +1705,66 @@ struct Sel : ISel {
     vcopy(d, a);
     put(vm(m2i(op, d, n)));
   }
-  // 32-bit lane products without SSE4.1's pmulld, as LLVM lowers mul <4 x i32>:
-  // pmuludq of the even lanes and of the odd ones ([1,1,3,3]), low dwords interleaved
-  void mul32(u32 d, Inst* a, Inst* b) {
-    u32 ra = reg(a), rb = reg(b), e = newV(RC_VEC), o = newV(RC_VEC), el = newV(RC_VEC), ol = newV(RC_VEC);
+  // a v32 value whose lanes lie in [0, 32767] (top 17 bits zero)
+  bool isU15(Inst* x, u32 depth = 0) const {
+    if (depth > 4)
+      return false;
+    switch (x->op) {
+    case ::Op::VSplat:
+      if (isC(x->args[0])) {
+        i32 c = (i32)x->args[0]->imm;
+        return c >= 0 && c <= 32767;
+      }
+      return false;
+    case ::Op::VLoad: return !x->sign && x->size == 1;
+    case ::Op::And: return isU15(x->args[0], depth + 1) || isU15(x->args[1], depth + 1);
+    case ::Op::Or:
+    case ::Op::Xor: return isU15(x->args[0], depth + 1) && isU15(x->args[1], depth + 1);
+    case ::Op::ShrL: return isC(x->args[1]) && x->args[1]->imm >= 17;
+    case ::Op::VPerm: {
+      if (x->args.n != 2 || !ctlMem(x->args[1]))
+        return false;
+      const Global& g = M.globals[x->args[1]->args[0]->imm];
+      if (g.sect != Global::RODATA || g.data.n < 16 || (g.data.n & 3))
+        return false;
+      for (u32 o = 0; o < g.data.n; o += 4)
+        if (!((g.data[o + 1] & g.data[o + 2] & g.data[o + 3]) & 0x80))
+          return false;
+      return true;
+    }
+    default: return false;
+    }
+  }
+  // a v32 value whose lanes lie in [-32768, 32767] (signed 16-bit)
+  bool isS16(Inst* x) const {
+    if (isU15(x))
+      return true;
+    switch (x->op) {
+    case ::Op::VSplat:
+      if (isC(x->args[0])) {
+        i32 c = (i32)x->args[0]->imm;
+        return c >= -32768 && c <= 32767;
+      }
+      return false;
+    case ::Op::VLoad: return x->sign && x->size <= 2;
+    case ::Op::ShrA: return isC(x->args[1]) && x->args[1]->imm >= 16;
+    default: return false;
+    }
+  }
+  // 32-bit lane products without SSE4.1's pmulld: single pmaddwd when one
+  // operand is in [0, 32767] (high word 0, low word non-negative) and the
+  // other in [-32768, 32767]; else pmuludq of even and odd lanes
+  void mul32(Inst* i, Inst* a, Inst* b) {
+    if ((isU15(a) && isS16(b)) || (isU15(b) && isS16(a))) {
+      bool ma = memLoad(a), mb = !ma && memLoad(b);
+      MInst m = mRR(PMADDWD, v(i), ma ? 0 : reg(a));
+      m.nu = 2;
+      m.r[2] = mb ? 0 : reg(b);
+      static const VecForm f = {::Op::Mul, VL_32, VS_BIN, PMADDWD};
+      vecPut(m, f, i);
+      return;
+    }
+    u32 d = v(i), ra = reg(a), rb = reg(b), e = newV(RC_VEC), o = newV(RC_VEC), el = newV(RC_VEC), ol = newV(RC_VEC);
     u32 oa = odd(a, ra), ob = b == a ? oa : odd(b, rb);
     vbin(PMULUDQ, e, ra, rb);
     vbin(PMULUDQ, o, oa, ob);
@@ -2159,7 +2215,7 @@ struct Sel : ISel {
                                  : laneBytes(t) == 4   ? 2
                                                        : 3;
     if (i->op == ::Op::Mul && k == 2 && !sse41() && !evex() && !mmx()) {
-      mul32(v(i), a, b);
+      mul32(i, a, b);
       return;
     }
     if (!(i->op == ::Op::And && (andNot(a) || andNot(b))) && vecForm(i))
