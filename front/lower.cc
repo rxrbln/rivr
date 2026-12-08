@@ -917,24 +917,28 @@ struct Lower {
       Var* v = s->var;
       if (!v)
         continue;
-      Global& g = M.globals[v->id];
-      g.name = v->name;
-      g.align = v->ty->align();
-      g.exported = v->pub;
-      g.size = v->ty->size();
-      g.sect = !v->mut ? (s->e && hasAddr(s->e) ? Global::RELRO : Global::RODATA) : s->e ? Global::DATA
-                                                                                         : Global::BSS;
-      if (g.sect != Global::BSS) {
-        g.data.resize((u32)g.size);
-        g.data.fill(0);
-        if (s->e)
-          encode(s->e, v->ty, v->id, 0);
+      u32 id = v->id;
+      u64 sz = v->ty->size();
+      {
+        Global& g = M.globals[id];
+        g.name = v->name;
+        g.align = v->ty->align();
+        g.exported = v->pub;
+        g.size = sz;
+        g.sect = !v->mut ? (s->e && hasAddr(s->e) ? Global::RELRO : Global::RODATA) : s->e ? Global::DATA
+                                                                                           : Global::BSS;
+        if (g.sect != Global::BSS) {
+          g.data.resize((u32)sz);
+          g.data.fill(0);
+        }
       }
+      if (M.globals[id].sect != Global::BSS && s->e)
+        encode(s->e, v->ty, id, 0);
       if (M.debug) {
-        DbgGlobal d{v->name, dbgType(v->ty), v->loc, v->id};
+        DbgGlobal d{v->name, dbgType(v->ty), v->loc, id};
         Expr* c = v->value;
         if (c && (c->k == EK::Int || c->k == EK::Float || c->k == EK::Bool)) {
-          d.constSize = (u8)g.size;
+          d.constSize = (u8)sz;
           d.value = c->neg ? 0 - c->ival : c->ival;
         }
         M.dbgGlobals.push(d);
@@ -1559,7 +1563,7 @@ struct Lower {
     case SK::Expr: curLoc = s->loc; return rval(s->e);
     case SK::Block: {
       Inst* v = nullptr;
-      u32 mark = defers.n;
+      u32 smark = scoped.n, mark = defers.n;
       for (u32 k = 0; k < s->body.n; k++)
         if (k + 1 == s->body.n && s->tail)
           v = valueOf(s->body[k]);
@@ -1567,6 +1571,8 @@ struct Lower {
           stmt(s->body[k]);
       runDefers(mark);
       defers.resize(mark);
+      endSlots(smark, false);
+      scoped.resize(smark);
       return v;
     }
     case SK::If: {

@@ -1087,15 +1087,21 @@ void Sema::enumValues(EnumDecl* d) {
         next = (i64)c.v;
         uv = !vt->sign;
       }
-    }
+    } else if (!wide)
+      uv = false;
     it.v = next;
     it.done = true;
-    bool fits = b->sign ? (b->bits >= 64 || (next >= -(1ll << (b->bits - 1)) && next < (1ll << (b->bits - 1))))
+    bool fits = b->sign ? (uv ? next >= 0 && (b->bits >= 64 || next < (1ll << (b->bits - 1)))
+                              : (b->bits >= 64 || (next >= -(1ll << (b->bits - 1)) && next < (1ll << (b->bits - 1)))))
                         : (next >= 0 || (wide && uv)) && (b->bits >= 64 || (u64)next >> b->bits == 0);
     if (past)
       errorAt(it.loc, "item '%s' after the largest '%c%u' does not fit", S(it.name), b->sign ? 'i' : 'u', b->bits);
-    else if (!fits)
-      errorAt(it.loc, "item '%s' = %lld does not fit '%c%u'", S(it.name), (long long)next, b->sign ? 'i' : 'u', b->bits);
+    else if (!fits) {
+      if (uv)
+        errorAt(it.loc, "item '%s' = %llu does not fit '%c%u'", S(it.name), (unsigned long long)(u64)next, b->sign ? 'i' : 'u', b->bits);
+      else
+        errorAt(it.loc, "item '%s' = %lld does not fit '%c%u'", S(it.name), (long long)next, b->sign ? 'i' : 'u', b->bits);
+    }
     // the next value in 64 bits, a wide base's past the top bit as u64
     past = wide ? (u64)next == ~0ull : next == INT64_MAX;
     uv |= wide && next == INT64_MAX;

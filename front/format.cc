@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "front/ast.h"
 #include "comp/compile.h"
+#include <unistd.h>
 
 static const u32 COLS = 100;
 
@@ -848,7 +849,10 @@ int formatMain(int argc, char** argv) {
       write = true;
     else if (a == "--check")
       check = true;
-    else
+    else if (a.size() > 1 && a[0] == '-') {
+      fprintf(stderr, "rivr --format: unknown option '%s'\n", argv[i]);
+      return 1;
+    } else
       files.push(argv[i]);
   }
   if (!files.n || (write && check)) {
@@ -895,8 +899,13 @@ int formatMain(int argc, char** argv) {
     } else if (write) {
       if (o == std::string_view(sf.text, sf.len))
         continue;
-      FILE* f = fopen(files[i], "wb");
-      if (!f || fwrite(o.data(), 1, o.size(), f) != o.size() || fclose(f)) {
+      std::string tmp = std::string(files[i]) + ".tmp." + std::to_string(getpid());
+      FILE* f = fopen(tmp.c_str(), "wb");
+      bool ok = f && fwrite(o.data(), 1, o.size(), f) == o.size();
+      if (f && fclose(f))
+        ok = false;
+      if (!ok || rename(tmp.c_str(), files[i])) {
+        unlink(tmp.c_str());
         fprintf(stderr, "rivr: cannot write '%s'\n", files[i]);
         rc = 1;
       }

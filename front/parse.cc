@@ -6,9 +6,19 @@
 // generics: the names declared generic in the files parsed together (1 a
 // function, 2 a variadic one, 3 a struct or union); '<' after a struct's
 // starts type arguments, after other names as typeArgsAhead decides
-static Vec<u8> genericSyms;
-static u8 genericKind(Sym s) { return s < genericSyms.n ? genericSyms[s] : 0; }
-static bool isGeneric(Sym s) { return genericKind(s); }
+struct PrivGen {
+  Sym sym;
+  u32 file;
+  u8 kind;
+};
+static Vec<u8> pubGenerics;
+static Vec<PrivGen> privGenerics;
+static u8 genericKind(Sym s, u32 file) {
+  for (const PrivGen& g : privGenerics)
+    if (g.sym == s && g.file == file)
+      return g.kind;
+  return s < pubGenerics.n ? pubGenerics[s] : 0;
+}
 
 // the end of a balanced '(' group at k, past its ')'
 static u32 parenEnd(const Vec<Token>& v, u32 k) {
@@ -107,7 +117,10 @@ void importsOf(const Vec<Token>& v, Vec<Import>& out) {
   }
 }
 
-void clearGenerics() { genericSyms.clear(); }
+void clearGenerics() {
+  pubGenerics.clear();
+  privGenerics.clear();
+}
 
 void markGenerics(const Vec<Token>& v) {
   Vec<Sym> ps;
@@ -117,16 +130,20 @@ void markGenerics(const Vec<Token>& v) {
       depth++;
     else if (v[k].k == T_RBRACE && depth)
       depth--;
-    else if (!depth && genericHeader(v, k, nameAt, ps)) {
+    else if (!depth && !(v[k].k == T_FN && k > 0 && v[k - 1].k == T_INLINE) && genericHeader(v, k, nameAt, ps)) {
       Sym n = v[nameAt].sym;
-      if (genericSyms.n <= n) {
-        u32 o = genericSyms.n;
-        genericSyms.resize(n + 1);
-        for (u32 j = o; j < genericSyms.n; j++)
-          genericSyms[j] = 0;
-      }
-      genericSyms[n] = v[k].k == T_STRUCT || v[k].k == T_UNION ? 3 : ps.n ? 1
-                                                                          : 2;
+      u8 kind = v[k].k == T_STRUCT || v[k].k == T_UNION ? 3 : ps.n ? 1
+                                                                   : 2;
+      if (k > 0 && v[k - 1].k == T_PUB) {
+        if (pubGenerics.n <= n) {
+          u32 o = pubGenerics.n;
+          pubGenerics.resize(n + 1);
+          for (u32 j = o; j < pubGenerics.n; j++)
+            pubGenerics[j] = 0;
+        }
+        pubGenerics[n] = kind;
+      } else
+        privGenerics.push(PrivGen{n, v[k].loc.file, kind});
     }
   }
 }
@@ -136,7 +153,10 @@ struct Parser {
   Module& m;
   Arena& A;
   u32 i = 0;
-  bool panic = false;   // after an error, until resynchronized
+  bool panic = false;  // after an error, until resynchronized
+  u32 file() const { return t.n ? t[0].loc.file : 0; }
+  u8 genKind(Sym s) const { return genericKind(s, file()); }
+  bool isGen(Sym s) const { return genKind(s) != 0; }
   u32 stmtStart = 0;    // first token of the statement being parsed
   Tok tailEnd = T_EOF;  // the next statement may give a value without ';' before this
   // generics: the '>' of the '>>' or '>>>' at the cursor used by type
@@ -311,7 +331,7 @@ struct Parser {
             te->bound = selfArgs[p]->bound;
             return te;
           }
-        if (is(T_LT) && (isGeneric(te->name) || typeArgsAhead(te->name, cast)))
+        if (is(T_LT) && (isGen(te->name) || typeArgsAhead(te->name, cast)))
           te->params = typeArgs();
         else if (instName && te->name == genName && !variadic)
           te->params = selfArgs;
@@ -326,7 +346,7 @@ struct Parser {
     if (is(T_GT)) {
       cur().fmt |= FM_ANGLE;
       // a variadic generic's empty pack
-      if (!(i >= 2 && t[i - 2].k == T_IDENT && genericKind(t[i - 2].sym) == 2))
+      if (!(i >= 2 && t[i - 2].k == T_IDENT && genKind(t[i - 2].sym) == 2))
         err(cur().loc, "empty type argument list");
       i++;
       return A.slice(as);
@@ -396,7 +416,7 @@ struct Parser {
            f == T_SEMI || f == T_COMMA || f == T_DOT || f == T_EQ || f == T_NE || f == T_ANDAND || f == T_OROR ||
            f == T_AMP || f == T_PIPE || f == T_CARET || f == T_EOF;
       if (ok && n > 1 && (f == T_LPAREN || f == T_LBRACK || f == T_AMP))
-        ok = isGeneric(s);
+        ok = isGen(s);
     }
     i = save;
     gtTaken = taken;
@@ -593,7 +613,7 @@ struct Parser {
       i++;
       Expr* e = mk(EK::Name, l);
       e->sym = tk.sym;
-      if (is(T_LT) && (genericKind(e->sym) == 3 || typeArgsAhead(e->sym, true)))
+      if (is(T_LT) && (genKind(e->sym) == 3 || typeArgsAhead(e->sym, true)))
         e->targs = typeArgs();
       else if (instName && e->sym == genName && !variadic)
         e->targs = selfArgs;
@@ -696,7 +716,7 @@ struct Parser {
       // the ',' of a generic's type arguments separates no values
       if (k == T_IDENT && at(i + 1).k == T_LT) {
         Sym s = t[i++].sym;
-        if (genericKind(s) == 3 || typeArgsAhead(s, true)) {
+        if (genKind(s) == 3 || typeArgsAhead(s, true)) {
           i--;
           skipType();
         }
@@ -975,7 +995,7 @@ struct Parser {
     if (!is(T_LT))
       return true;
     u32 n = 0;
-    if (isGeneric(s))
+    if (isGen(s))
       return skipAngleArgs(n) && n > 0;
     if (skipAngleArgs(n) && !n)
       return false;

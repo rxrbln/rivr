@@ -670,20 +670,31 @@ Type* Sema::lvalue(Expr* l) {
   }
   if (l->k == EK::Index) {
     Expr* b = l->a;
-    bool arr = b->k == EK::Index || b->k == EK::Field || (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->kind == Type::Array);
-    return l->ty = index(l, arr ? lvalue(b) : expr(b, nullptr));
+    bool arr = b->k == EK::Index || b->k == EK::Field ||
+               (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->plain()->kind == Type::Array);
+    Type* bt = arr ? lvalue(b) : expr(b, nullptr);
+    if (arr && bt->plain()->kind == Type::Ptr)
+      if (Var* v = rootVar(b))
+        v->read = true;
+    return l->ty = index(l, bt);
   }
   // a field of a struct variable writes the variable, through a pointer not
   if (l->k == EK::Field) {
     Expr* b = l->a;
-    bool val = b->k == EK::Field || b->k == EK::Index || (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->kind == Type::Struct);
-    return l->ty = field(l, val ? lvalue(b) : expr(b, nullptr));
+    bool val = b->k == EK::Field || b->k == EK::Index ||
+               (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->plain()->kind == Type::Struct);
+    Type* bt = val ? lvalue(b) : expr(b, nullptr);
+    if (val && bt->plain()->kind == Type::Ptr)
+      if (Var* v = rootVar(b))
+        v->read = true;
+    return l->ty = field(l, bt);
   }
   return expr(l, nullptr);
 }
 
 Var* Sema::rootVar(Expr* l) {
-  while ((l->k == EK::Index || l->k == EK::Field) && l->a->ty && (l->a->ty->kind == Type::Array || l->a->ty->kind == Type::Struct))
+  while ((l->k == EK::Index || l->k == EK::Field) && l->a->ty &&
+         (l->a->ty->plain()->kind == Type::Array || l->a->ty->plain()->kind == Type::Struct))
     l = l->a;
   return l->k == EK::Name ? l->var : nullptr;
 }
@@ -698,14 +709,21 @@ void Sema::assignable(Expr* l) {
     }
     break;
   case EK::Index:
-    if (l->a->ty && l->a->ty->kind == Type::Array)
+    if (l->a->ty && l->a->ty->plain()->kind == Type::Array)
       assignable(l->a);
+    else if (l->a->k == EK::AddrOf)
+      assignable(l->a->a);
     break;
   case EK::Field:
-    if (l->a->ty && l->a->ty->kind == Type::Struct)
+    if (l->a->ty && l->a->ty->plain()->kind == Type::Struct)
       assignable(l->a);
+    else if (l->a->k == EK::AddrOf)
+      assignable(l->a->a);
     break;
-  case EK::Deref: break;
+  case EK::Deref:
+    if (l->a->k == EK::AddrOf)
+      assignable(l->a->a);
+    break;
   default: errorAt(l->loc, "invalid assignment target");
   }
 }
@@ -1223,21 +1241,32 @@ void Sema::switchStmt(Stmt* s) {
 bool Sema::matches(TypeExpr* te, Type* t, Sema& s) {
   if (te->k == TypeExpr::Name && te->name == s.symDiscard && !te->params.n)
     return true;
-  if (te->k == TypeExpr::Ptr)
-    return t->kind == Type::Ptr && matches(te->elem, t->elem, s);
-  return s.resolve(te) == t;
+  if (te->k == TypeExpr::Ptr) {
+    bool ok = t && t->kind == Type::Ptr;
+    return matches(te->elem, ok ? t->elem : nullptr, s) && ok;
+  }
+  Type* r = s.resolve(te);
+  return t && r == t;
 }
 
 void Sema::typeSwitch(Stmt* s) {
   Type* t = expr(s->e, nullptr);
+  Type* pt = bad(t) ? nullptr : t->plain();
   Case* pick = nullptr;
-  for (Case& c : s->cases)
+  Case* def = nullptr;
+  for (Case& c : s->cases) {
+    if (!c.types.n) {
+      if (def)
+        errorAt(c.loc, "duplicate 'default' in 'inline switch'");
+      else
+        def = &c;
+    }
     for (TypeExpr* te : c.types)
-      if (matches(te, bad(t) ? types.tvoid : t, *this) && !pick && !bad(t))
+      if (matches(te, pt, *this) && !pick && pt)
         pick = &c;
-  for (Case& c : s->cases)
-    if (!pick && !c.types.n)
-      pick = &c;
+  }
+  if (!pick)
+    pick = def;
   if (!pick) {
     if (!bad(t))
       errorAt(s->e->loc, "no case of the 'inline switch' takes '%s', and it has no 'default'", typeName(t));

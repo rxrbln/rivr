@@ -131,9 +131,15 @@ struct Lexer {
           }
           i++;
         }
-        if (i + 1 >= n)
+        if (i + 1 >= n) {
           errorAt(l, "unterminated comment");
-        i += 2;
+          if (i < n && s[i] == '\n') {
+            line++;
+            lineStart = i + 1;
+          }
+          i = n;
+        } else
+          i += 2;
       } else
         break;
     }
@@ -149,6 +155,10 @@ struct Lexer {
       return 0;
     }
     c = s[i++];
+    if (c == '\n') {
+      line++;
+      lineStart = i;
+    }
     switch (c) {
     case 'n': return '\n';
     case 't': return '\t';
@@ -377,8 +387,15 @@ struct Lexer {
           t.ival = escape();
         if (i < n && s[i] == '\'')
           i++;
-        else
-          errorAt(t.loc, "unterminated character literal");
+        else {
+          while (i < n && s[i] != '\'' && s[i] != '\n')
+            escape();
+          if (i < n && s[i] == '\'') {
+            i++;
+            errorAt(t.loc, "multi-character literal");
+          } else
+            errorAt(t.loc, "unterminated character literal");
+        }
       } else if (c == '"') {
         i++;
         Vec<char> buf;

@@ -279,8 +279,8 @@ Type* Sema::memberCall(Expr* e) {
           expr(a, nullptr);
         return types.terr;
       }
-      if (!access(d, f->mpub))
-        denied(fe->loc, d, "member function", fe->sym);
+      if (!access(f->owner, f->mpub))
+        denied(fe->loc, f->owner, "member function", fe->sym);
       e->a = nullptr;
       e->fn = f;
       return resolvedCall(e, 0);
