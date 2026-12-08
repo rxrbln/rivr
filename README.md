@@ -7630,8 +7630,31 @@ Two-lane f64 vectors lose to scalar code on this core for both compilers:
 rivr's LINPACK 100 475 scalar against 338 vectorized, SciMark's LU 494
 against 341; gcc `-O3 -march=native` 328 against its scalar 392. Richards'
 scalar and vector builds run the same scalar code and differ by 7%, as
-gcc's by 5% (the governor). rivr's `sse4.1` extension (SSSE3, SSE4.1:
-the chip has both) is not measured here.
+gcc's by 5% (the governor).
+
+With the chip's SSSE3 and SSE4.1 on both sides (`--cpu +sse4.1` against
+gcc `-march=x86-64 -mssse3 -msse4.1 -O2`; the same master), the scalar
+code is unchanged and the vectorized rows differ from SSE2's only in
+the integer kernels:
+
+| VIA Nano, `+sse4.1` | rivr | rivr SSE2 | gcc `-O2` | vs gcc | gcc `-O3 -march=native` |
+|---------------------|-----:|----------:|----------:|-------:|------------------------:|
+| Adler-32 sums (MB/s) | 696 | 321 | 348 | 2.00x | 366 |
+| image rgba-y (Mpixel/s) | 179 | 130 | 156 | 1.15x | 286 |
+| image planar-y | 346 | 466 | 190 | 1.82x | 579 |
+| image ycbcr | 74 | 69 | 78 | 0.95x | 68 |
+| image blend | 167 | 102 | 88 | 1.90x | 236 |
+| image adds | 556 | 489 | 237 | 2.35x | 788 |
+| image blur | 194 | 165 | 78 | 2.49x | 209 |
+| image sobel | 137 | 122 | 58 | 2.36x | 201 |
+| CoreMark (iter/s) | 4070 | 4074 | 4133 | 0.98x | 4086 |
+| Richards ms (lower is better) | 274.9 | 273.9 | 245.3 | 0.89x | 238.6 |
+| SciMark composite (MFLOPS) | 296 | 296 | 313 | 0.95x | 305 |
+
+planar-y loses 26% against rivr's own SSE2 code, not analyzed;
+SHA-256 (1.13x), Dhrystone (1.18x), LINPACK and SciMark are as without
+the extension.
+
 ### UTF-8 kernels
 
 `lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
