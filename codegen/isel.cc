@@ -789,11 +789,11 @@ bool ISel::vecForm(Inst* i) {
   m.nd = 1;
   m.nu = 1;
   m.imm = f->imm;
-  m.r[1] = v(i->args[0]);
+  m.r[1] = memLoad(i->args[0]) ? 0 : v(i->args[0]);
   switch (f->shape) {
   case VS_BIN:
     m.nu = 2;
-    m.r[2] = v(i->args[1]);
+    m.r[2] = memLoad(i->args[1]) ? 0 : v(i->args[1]);
     break;
   case VS_REV:
     m.nu = 2;
@@ -852,7 +852,7 @@ bool ISel::keeps(Inst* w, Inst* l) {
   case Op::VStore:
     if (w->vol && !calm && !(o && privateObj(o)))
       return false;
-    return !mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->size,
+    return !mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->op == Op::Load ? l->size : 0,
                      [&](Inst* x) { return privateObj(x); });
   default: return true;
   }
@@ -910,7 +910,8 @@ void ISel::memOperands(Block* b) {
   // a load its user reads from memory, one per instruction: at its
   // user's place, or a compare's branch or select that computes it
   for (Inst* l : b->insts) {
-    if (!single(l, b) || folded[l->id])
+    bool vld = l->op == Op::VLoad && !l->vol && !l->dead && l->bb == b && realUsers(l) == 1;
+    if ((!single(l, b) && !vld) || folded[l->id])
       continue;
     Inst* u = realUser(l);
     if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || bitIdx[u->id] || takenApart(u) || condUser(u))

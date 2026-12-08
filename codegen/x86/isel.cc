@@ -720,6 +720,19 @@ struct Sel : ISel {
   }
   bool memSource(Inst* u, Inst* l) override {
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
+    if (l->op == ::Op::VLoad) {
+      if (l->aux == 4 || l->size != laneBytes(l->ty) || !isC(l->args[1]) ||
+          (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
+          (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) ||
+          (u->op == ::Op::And && (andNot(a) || andNot(b))))
+        return false;
+      const VecForm* f = vecOf(u->op, u->ty);
+      if (!f || f->shape != VS_BIN || !X86::vecFold(f->mop))
+        return false;
+      if (vecCommut(u->op))
+        return vex() || evex() || dies(a == l ? b : a, u);
+      return b == l && (vex() || evex() || dies(a, u));
+    }
     if (isFloatTy(l->ty)) {
       if (l->ty != IT_F32 && l->ty != IT_F64)
         return false;
@@ -1730,8 +1743,49 @@ struct Sel : ISel {
     m.imm = neg;
     put(m);
   }
+  static bool vecCommut(::Op op) {
+    switch (op) {
+    case ::Op::Add:
+    case ::Op::Mul:
+    case ::Op::And:
+    case ::Op::Or:
+    case ::Op::Xor:
+    case ::Op::Eq:
+    case ::Op::FAdd:
+    case ::Op::FMul:
+    case ::Op::UAddSat:
+    case ::Op::SMin:
+    case ::Op::SMax:
+    case ::Op::UMin:
+    case ::Op::UMax: return true;
+    default: return false;
+    }
+  }
   void vecPut(MInst m, const VecForm& f, Inst* i) override {
+    if (f.shape == VS_BIN && (memLoad(i->args[0]) || memLoad(i->args[1]))) {
+      Inst* ld = memLoad(i->args[0]) ? i->args[0] : i->args[1];
+      u32 other = ld == i->args[0] ? m.r[2] : m.r[1];
+      if (!vex() && !evex()) {
+        vcopy(m.r[0], other);
+        m.r[1] = m.r[0];
+      } else {
+        m.r[1] = other;
+      }
+      m.aux |= X_MEM;
+      addrMode(ld->args[0], m, 2, 16);
+      put(vm(m));
+      return;
+    }
     if (!vex() && !evex() && f.shape != VS_UN) {
+      if (f.shape == VS_BIN && vecCommut(i->op)) {
+        Inst *a = i->args[0], *b = i->args[1];
+        if (realUsers(b) == 1 && b->bb == i->bb &&
+            (realUsers(a) > 1 || a->bb != i->bb || (b->op == ::Op::Phi && a->op != ::Op::Phi))) {
+          u32 t = m.r[1];
+          m.r[1] = m.r[2];
+          m.r[2] = t;
+        }
+      }
       vcopy(m.r[0], m.r[1]);
       m.r[1] = m.r[0];
     }
