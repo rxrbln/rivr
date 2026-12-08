@@ -3000,7 +3000,12 @@ Working end to end on all targets:
     allocator takes `a0`..`a5` first (most 16-bit forms reach x8..x15
     only). Text 19% to 31% smaller (CoreMark 8312 to 5788 bytes at
     `-O1`, 5980 to 4134 at `-Os`; SciMark 10984 to 8744). On the K3 about
-    as fast (CoreMark +1.7%, SciMark +5%, the image `adds` -17%).
+    as fast (CoreMark +1.7%, SciMark +5%, the image `adds` -17%). Jump
+    tables align to their 4-byte entries (all targets, in the shared
+    emitter): after 16-bit code a table at a 2-byte boundary made each
+    entry load misaligned, which the U74 traps and emulates (U74 Core
+    Complex Manual 3.4): Dhrystone with `+c` there 785 to 126 ms per 2
+    million runs (97 without C).
 
   Zbb's `ctz`, `cpop`, `min` and `max` wait for IR operations and
   language builtins that use them; its `clz` could select `Clz`, which
