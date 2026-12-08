@@ -311,8 +311,12 @@ void placeBlocks(MFunc& f, Target& T) {
     for (u32& x : b.succs)
       x = pos[x];
     for (MInst& m : b.insts)
-      if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK))
+      if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
         m.sym = pos[m.sym];
+        // a relative entry's base: its own table
+        if (m.op == OP_TABLE)
+          m.aux = pos[m.aux];
+      }
   }
   if (f.frameAt.n) {
     Vec<u8> at;
