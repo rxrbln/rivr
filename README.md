@@ -7263,6 +7263,24 @@ SciMark FFT 8, SOR 38, MC 15, sparse 13, LU 19, composite 19 MFLOPS
 (1.06x; gcc 8, 37, 11, 13, 19, 18): the first x87 result even with gcc,
 Monte Carlo ahead.
 
+An AMD Geode LX (CPUID family 5 model 10, 564 MHz, 128 KB cache, 470 MB
+RAM; cmov, MMX and 3DNow! with its extensions, no SSE) on the same NFS
+root, master 9c1fb63 (`lea` as `add`): rivr `--cpu i486+cmov+3dnowext`
+(no Geode model; the i486's single-issue schedule) against gcc
+`-march=geode` (cmov, MMX, 3DNow! and its extensions), best of 2:
+
+| Geode LX | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|----------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 1392.4 | 1350.1 | 0.97x | 1327.1 |
+| SHA-256, 4 MiB (MB/s) | 6.2 | 6.1 | 1.02x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 4563363 | 1009428 | 4.52x | |
+| CoreMark workloads (iter/s) | 1019 | 1165 | 0.87x | 1193 |
+
+UTF-8 kernels (MB/s; rivr's with MMX): ascii 73, count 67, lead 233,
+latin1 103, valid ASCII 73, valid mixed 21 (gcc 85, 53, 53, 67, 85, 27).
+SciMark FFT 24, SOR 61, MC 18, sparse 36, LU 47, composite 37 MFLOPS
+(0.93x; gcc 25, 61, 13, 55, 48, 40): sparse behind.
+
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
 tables (pairing, AGI, FPU overlap, FXCH pairing, FST's early operand),
