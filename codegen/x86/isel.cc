@@ -1683,7 +1683,7 @@ struct Sel : ISel {
     return true;
   }
   bool fusedEq(Inst* e) {
-    if (!evex() || e->op != ::Op::Eq || !isVecTy(e->ty) || isVecFloat(e->ty))
+    if (!evex() || (e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     for (Inst* u : e->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
@@ -1695,10 +1695,11 @@ struct Sel : ISel {
     u32 lb = laneBytes(e->ty), lg = lb == 1 ? 0 : lb == 2 ? 1
                                               : lb == 4   ? 2
                                                           : 3;
-    MInst k = mP(KCMPEQ);
+    bool lt = e->op == ::Op::LtS;
+    MInst k = mP(lt ? KCMPGT : KCMPEQ);
     k.nu = 2;
-    k.r[0] = reg(e->args[0]);
-    k.r[1] = reg(e->args[1]);
+    k.r[0] = reg(e->args[lt ? 1 : 0]);
+    k.r[1] = reg(e->args[lt ? 0 : 1]);
     k.imm = lg;
     put(k);
     return lg;
@@ -2183,6 +2184,8 @@ struct Sel : ISel {
     }
     // a < b as b > a: pcmpgt, AVX-512 into k2 and back to lanes
     case ::Op::LtS: {
+      if (fusedEq(i))
+        break;  // in the VAll/VFirst's compare
       if (evex()) {
         MInst c = mP(KCMPGT);
         c.nu = 2;

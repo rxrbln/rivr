@@ -1120,11 +1120,12 @@ struct A64Emitter : Emitter {
       b32(0x25208020 | (u32)m.imm << 22 | E(m.r[0]));
       break;
     case ZRDFFR: b32(0x2518F000); break;
-    // cmpeq or cmpne p1.T, p0/z, zn, zm [; brkb p1.b, p0/z, p1.b; cntp xd, p0, p1.T]
+    // cmpeq/cmpne/cmpge/cmpgt p1.T, p0/z, zn, zm [; brkb; cntp]
     case ZTEST:
     case ZFIRSTC: {
+      static const u32 cmp[] = {0x2400A001, 0x2400A011, 0x24008001, 0x24008011};
       u32 x = m.op == ZFIRSTC;
-      b32(0x2400A001 | (m.aux ? 0x10u : 0u) | (u32)m.imm << 22 | E(m.r[x + 1]) << 16 | E(m.r[x]) << 5);
+      b32(cmp[m.aux & 3] | (u32)m.imm << 22 | E(m.r[x + 1]) << 16 | E(m.r[x]) << 5);
       if (x) {
         b32(0x25904021);
         b32(0x25208020 | (u32)m.imm << 22 | E(m.r[0]));

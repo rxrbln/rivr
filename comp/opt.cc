@@ -277,6 +277,198 @@ struct Opt {
     return widthOf(x, [&](u32 k) { return widthTo(x->args[k], depth - 1); });
   }
   static u64 lowMask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
+  // an upper bound on the signed bit width of word x (bits [n-1, W-1] equal
+  // bit n-1), depth limited like widthTo
+  u32 signWidthTo(Inst* x, u32 depth) {
+    u32 W = M.wordBits;
+    if (x->ty != IT_W || !depth)
+      return W;
+    auto cap = [&](u32 n) { return n < W ? n : W; };
+    switch (x->op) {
+    case Op::Const: {
+      u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
+      u32 n = 1;
+      for (; v; v >>= 1)
+        n++;
+      return cap(n);
+    }
+    case Op::SExt: {
+      u32 a = signWidthTo(x->args[0], depth - 1);
+      return cap(a < x->imm ? a : (u32)x->imm);
+    }
+    case Op::ZExt: {
+      u32 a = widthTo(x->args[0], depth - 1);
+      u32 w = a < x->imm ? a : (u32)x->imm;
+      return cap(w + 1);
+    }
+    case Op::Load:
+    case Op::Arg:
+      if (x->size && x->size * 8u < W)
+        return cap(x->size * 8u + !x->sign);
+      return W;
+    case Op::And:
+    case Op::Or:
+    case Op::Xor: {
+      u32 a = signWidthTo(x->args[0], depth - 1), b = signWidthTo(x->args[1], depth - 1);
+      return a > b ? a : b;
+    }
+    case Op::ShrA:
+      if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+        u32 a = signWidthTo(x->args[0], depth - 1), c = (u32)x->args[1]->imm;
+        return a > c ? a - c : 1;
+      }
+      return W;
+    case Op::Select: {
+      u32 a = signWidthTo(x->args[1], depth - 1), b = signWidthTo(x->args[2], depth - 1);
+      return a > b ? a : b;
+    }
+    default: {
+      u32 u = widthTo(x, depth);
+      return u < W ? u + 1 : W;
+    }
+    }
+  }
+  // masked compare (x & m) == c (or !=) as a range compare when the matching
+  // values form one interval at an unsigned or signed domain boundary
+  bool foldMaskedCmp(Inst* i) {
+    if ((i->op != Op::Eq && i->op != Op::Ne) || i->ty != IT_W || i->imm)
+      return false;
+    Inst *a = i->args[0], *b = i->args[1];
+    if (isC(a) && !isC(b))
+      std::swap(a, b);
+    if (!isC(b) || a->op != Op::And || a->ty != IT_W)
+      return false;
+    Inst *x = a->args[0], *km = a->args[1];
+    if (isC(x) && !isC(km))
+      std::swap(x, km);
+    if (!isC(km) || isC(x))
+      return false;
+    u32 W = M.wordBits;
+    u64 wmask = lowMask(W), m = (u64)km->imm & wmask, c = (u64)b->imm & wmask;
+    bool eq = i->op == Op::Eq;
+    if (c & ~m) {
+      toConst(i, eq ? 0 : 1, IT_W);
+      return true;
+    }
+    u32 uw = width(x);
+    u64 umask = lowMask(uw), mw = m & umask;
+    if (c & ~mw) {
+      toConst(i, eq ? 0 : 1, IT_W);
+      return true;
+    }
+    if (!mw) {
+      toConst(i, (c == 0) == eq ? 1 : 0, IT_W);
+      return true;
+    }
+    auto rewrite = [&](Op op, Inst* lhs, Inst* rhs) {
+      i->op = op;
+      setArg(i, 0, lhs);
+      setArg(i, 1, rhs);
+      changed = true;
+      return true;
+    };
+    auto k = [&](i64 v) { return constBefore(i, canonW(v, W), IT_W); };
+    // signed comparison on v (sign-extended from bw bits)
+    auto emitSigned = [&](Inst* v, u32 bw, u32 shift, u64 cv, bool isEq) -> bool {
+      u64 sbit = 1ull << (bw - 1), step = 1ull << shift;
+      if (cv == sbit) {
+        u64 smin = bw == 64 ? (1ull << 63) : (~0ull << (bw - 1));
+        i64 bound = canonW((i64)(smin + step), W);
+        if (!bound)
+          return isEq ? rewrite(Op::LtS, v, k(0)) : rewrite(Op::LeS, k(0), v);
+        return isEq ? rewrite(Op::LtS, v, k(bound)) : rewrite(Op::LtS, k(bound - 1), v);
+      }
+      if (cv == sbit - step) {
+        if (!cv)
+          return isEq ? rewrite(Op::LeS, k(0), v) : rewrite(Op::LtS, v, k(0));
+        return isEq ? rewrite(Op::LtS, k((i64)(cv - 1)), v) : rewrite(Op::LtS, v, k((i64)cv));
+      }
+      return false;
+    };
+    // x already sign-extended from sw bits (including full-width words)
+    u32 sw = signWidthTo(x, 6);
+    if (sw < W && !(m & lowMask(sw - 1))) {
+      if (c == 0)
+        return eq ? rewrite(Op::LeS, k(0), x) : rewrite(Op::LtS, x, k(0));
+      if (c == m)
+        return eq ? rewrite(Op::LtS, x, k(0)) : rewrite(Op::LeS, k(0), x);
+      toConst(i, eq ? 0 : 1, IT_W);
+      return true;
+    }
+    if (sw <= W) {
+      u32 shift = (u32)__builtin_ctzll(m);
+      if (shift > 0 && shift < W) {
+        u64 lo = lowMask(shift), top = m | lo;
+        u32 bw = 0;
+        bool hiOnes = false;
+        if (top == wmask) {
+          bw = sw > shift + 1 ? sw : shift + 1;
+          hiOnes = bw < W;
+        } else if (top < wmask && ((top + 1) & top) == 0) {
+          bw = (u32)__builtin_ctzll(top + 1);
+          if (bw < sw)
+            bw = 0;
+        }
+        if (bw > shift && bw <= W) {
+          u64 bmask = lowMask(bw), bm = m & bmask, bc = c & bmask;
+          if (hiOnes) {
+            u64 hi = wmask & ~bmask;
+            u64 expect = (bc & (1ull << (bw - 1))) ? hi : 0;
+            if ((c & hi) != expect) {
+              toConst(i, eq ? 0 : 1, IT_W);
+              return true;
+            }
+          }
+          if (emitSigned(x, bw, shift, bc, eq))
+            return true;
+          if (bc == 0) {
+            u64 lim = 1ull << shift;
+            return eq ? rewrite(Op::LtU, x, k((i64)lim)) : rewrite(Op::LtU, k((i64)(lim - 1)), x);
+          }
+          if (bc == bm) {
+            i64 loBound = canonW((i64)(0ull - (1ull << shift)), W);
+            return eq ? rewrite(Op::LtU, k((i64)((u64)loBound - 1)), x) : rewrite(Op::LtU, x, k(loBound));
+          }
+        }
+      }
+    }
+    // x unsigned within uw < W bits
+    if (uw < W) {
+      u32 shift = (u32)__builtin_ctzll(mw);
+      if (shift > 0) {
+        u64 lo = lowMask(shift), top = mw | lo;
+        u32 bw = 0;
+        if (top == ~0ull)
+          bw = 64;
+        else if (((top + 1) & top) == 0)
+          bw = (u32)__builtin_ctzll(top + 1);
+        if (bw >= uw && bw > shift && bw < W) {
+          bool nat = bw == 8 || bw == 16 || bw == 32;
+          u64 sbit = 1ull << (bw - 1), step = 1ull << shift;
+          bool load = x->op == Op::Load && !x->sign && x->size * 8u == bw &&
+                      (realUsers(x) == 1 || (x->lowBits && x->lowBits <= bw));
+          // single-bit MSB tests only sign-extend a matching load (which
+          // narrowLoads flips to signed); other values stay unsigned
+          if (nat && (c == sbit || c == sbit - step) && (shift < bw - 1 || load)) {
+            u32 at = 0;
+            while (i->bb->insts[at] != i)
+              at++;
+            Inst* sx = insertAt(i->bb, at, Op::SExt, IT_W, i->loc);
+            sx->imm = bw;
+            addArg(sx, x);
+            return emitSigned(sx, bw, shift, c, eq);
+          }
+          if (c == 0) {
+            u64 lim = 1ull << shift;
+            return eq ? rewrite(Op::LtU, x, k((i64)lim)) : rewrite(Op::LtU, k((i64)(lim - 1)), x);
+          }
+          if (c == mw)
+            return eq ? rewrite(Op::LtU, k((i64)(mw - 1)), x) : rewrite(Op::LtU, x, k((i64)mw));
+        }
+      }
+    }
+    return false;
+  }
   // operations the known bits make redundant: masks keeping every possible
   // bit, extensions of values that fit, x == 1 and x != 0 of a 0 or 1
   bool knownBits(Inst* i) {
@@ -313,7 +505,7 @@ struct Opt {
         replace(i, a);
         return true;
       }
-      return false;
+      return foldMaskedCmp(i);
     }
     default: return false;
     }
@@ -3039,6 +3231,19 @@ struct Opt {
           if (!ext)
             i->sign = false;
           changed = true;
+        } else if (!i->sign && !i->vol && i->size * 8u < M.wordBits && i->lowBits <= i->size * 8u) {
+          bool sext = false, zext = false;
+          for (Inst* u : i->users) {
+            if (u->dead || u->op == Op::DbgValue)
+              continue;
+            sext |= u->op == Op::SExt && (u32)u->imm == i->size * 8u;
+            zext |= u->op == Op::ZExt && (u32)u->imm == i->size * 8u;
+          }
+          if (sext && !zext) {
+            i->sign = true;
+            i->zeroAbove = 0;
+            changed = true;
+          }
         }
       }
   }

@@ -1389,6 +1389,28 @@ Working end to end on all targets:
   conditions (Richards' `st == 3` goes straight to the dispatch instead of
   testing `st <= 1 || st == 3` again), within a budget of copied
   operations of an eighth of the function's.
+- Masked compares as range compares (`-O1`, `foldMaskedCmp` in
+  `comp/opt.cc`; LLVM's InstCombine): `(x & m) == c` (and `!=`) folds to
+  a constant when `c` has bits outside `m` or `x`'s known width, and to a
+  single signed or unsigned range compare when the matching values form
+  one interval at a domain boundary of `x`'s signed or unsigned width:
+  unsigned bottom (`(x & ~7) == 0` as `x <u 8`), unsigned top (`(b &
+  0xc0) == 0xc0` as `191 <u b`), signed bottom (`(b & 0xc0) != 0x80` as
+  `-65 <s sext8(b)`), signed top (`(b & 0xc0) == 0x40` as `63 <s
+  sext8(b)`), and sign-bit tests (`(b & 0x80) == 0` as `0 <=s sext8(b)` on
+  a matching byte load). `narrowLoads` promotes an unsigned load whose
+  users only read its bytes and include a matching `SExt` to a signed
+  load (`loadu8` + `sext8` becomes `loads8`; also fuses LP64D `u32`
+  return extensions on RISC-V). In the vectorizer (`comp/vectorize.cc`),
+  `LeS`/`LeU` with a constant folds to `LtS`/`LtU` (one compare, no
+  `Not`), unsigned compares at the sign-bit boundary (`x <u 128`) become
+  signed compares against `-1`/`0`, and `EarlyExit` accepts ordered
+  compares (`LtS`, `LeS`, `LtU`, `LeU`) with AVX-512 and SVE `VAll`/`VFirst`
+  fusion and AArch64 `tbz`/`tbnz` sign-bit branches (`tests/opt/maskedcmp.rv`).
+  On the Ryzen 9 9950X3D (`kernels.sh utf8`): `utf8_count` 4506 MB/s scalar
+  (gcc `-O2` scalar 3728), 120.8 GB/s SSE2, 153.1 GB/s AVX2, 208.0 GB/s
+  AVX-512 (gcc `-O3 -march=native` 20.6 GB/s); `utf8_ascii` and `valid-a`
+  179.0 and 180.6 GB/s AVX-512 (gcc `-O3 -march=native` 157.1 and 168.8).
 - Dominating conditions (`-O1`, in the fixpoint): a branch or select
   whose condition the same facts decide at its block's entry (the
   branches into its dominators entered over a single conditional edge)
@@ -8421,7 +8443,7 @@ size (lines of C++, estimates from the code they would extend):
 | F2 | reassociation by rank, the late operand last (Briggs, Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's Reassociate; tree height: Baer, Bovet 1968) (fixed: `reassociateByRank`, Zen 5 SHA-256 427 to 464 MB/s) | 60-120 (150) | SHA-256 1.11x, blur +11% |
 | F3 | the bitwise select and majority as `(f ^ g) & e ^ g` and `(b ^ c) & a ^ b & c` (LLVM InstCombine) (majority fixed: factoring in the reassociation; PowerPC `andc` for the select) | 20-30 | SHA-256 -5% instructions (FX-6100: with F2 0.79x to 0.83-0.87x of gcc) |
 | F5 | compare with 0 by the flags of the `sub` that computed it (LLVM's `optimizeCompareInstr`); `i32` arithmetic in 32-bit forms without sign extensions; a dependency-breaking `xorps` before `cvtsi2sd` and other partial register writes (LLVM's BreakFalseDeps); adding a condition by `setcc`+`add` or `adc`/`sbb` | 60-100 | Monte Carlo 1.43x |
-| F10 | masked compares as range compares (`(x & 0xc0) != 0x80` as the signed byte `>= -64`; LLVM InstCombine) and vector compares in the narrow type before widening | 30-60 | UTF-8 count native 1.51x (with F28), scalar count |
+| F10 | masked compares as range compares (`(x & 0xc0) != 0x80` as the signed byte `>= -64`; LLVM InstCombine) and vector compares in the narrow type before widening (fixed: `foldMaskedCmp`, load sign promotion, ordered `EarlyExit`, AVX-512/SVE `LtS` fusion) | 30-60 (380) | UTF-8 count AVX-512 208k MB/s, AVX2 153k, SSE2 121k, scalar 4506 (gcc -O2 scalar 3728, -O3 native 20.6k); ascii/valid-a AVX-512 179k/181k |
 | F29 | vector constants (all ones, zero) built once per loop, not at every use | 10-20 | part of UTF-8 count native |
 | F11 | constants hoisted out of loops, rematerialized only under pressure (Briggs, Cooper, Torczon, PLDI 1992; LLVM's MachineLICM) | 40-60 | thresh +18%, adds +13%, sobel +4% |
 | F12 | `sbb r, r` for `select(c, -1, 0)` (LLVM's X86 `SETCC_CARRY`) (fixed: with `adc`/`sbb` for adding a carry compare, by `ISel::foldsUse`; thresh 8 to 7 instructions per pixel, gcc's loop) | 15-25 (60) | thresh 1.18 to 1.15 cycles per pixel, gcc's |

@@ -469,8 +469,12 @@ struct Sel : ISel {
     put(m);
     return cc;
   }
-  // == or != 0 of a value (cbz, cbnz), or of one bit of a mask tested (tbz, tbnz)
+  // == or != 0 of a value (cbz, cbnz), one bit of a mask tested, or sign bit
+  // of a < 0 / >= 0 compare (tbz, tbnz)
   bool zeroTest(Inst* c) {
+    if ((c->op == ::Op::LtS && isK0(c->args[1]) && !isC(c->args[0])) ||
+        (c->op == ::Op::LeS && isK0(c->args[0]) && !isC(c->args[1])))
+      return true;
     if (c->op != ::Op::Eq && c->op != ::Op::Ne)
       return false;
     Inst *x = c->args[0], *z = c->args[1];
@@ -669,7 +673,7 @@ struct Sel : ISel {
     return true;
   }
   bool fusedEq(Inst* e) {
-    if (!sve || e->op != ::Op::Eq || !isVecTy(e->ty) || isVecFloat(e->ty))
+    if (!sve || (e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     for (Inst* u : e->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
@@ -677,16 +681,22 @@ struct Sel : ISel {
     return true;
   }
   // for mask x (a fused compare or its not): the compare of the lanes that
-  // stop x (ne for an eq, eq for its not)
+  // stop x (eq: ne/eq; lts: ge/gt with swapped operands)
   MInst stopCompare(u16 op, Inst* x) {
     bool nx = x->op == ::Op::Not;
     Inst* e = nx ? x->args[0] : x;
     MInst m = mP(op);
-    m.aux = !nx;
     m.imm = lg(laneBytes(e->ty));
     u32 ra = reg(e->args[0]), rb = reg(e->args[1]);
-    m.r[m.nd] = ra;
-    m.r[m.nd + 1] = rb;
+    if (e->op == ::Op::LtS) {
+      m.aux = nx ? 3 : 2;
+      m.r[m.nd] = nx ? rb : ra;
+      m.r[m.nd + 1] = nx ? ra : rb;
+    } else {
+      m.aux = !nx;
+      m.r[m.nd] = ra;
+      m.r[m.nd + 1] = rb;
+    }
     m.nu = 2;
     return m;
   }
@@ -710,20 +720,29 @@ struct Sel : ISel {
       b.sym = t->tgt[0]->id;
       put(b);
     } else if (folded[c->id] && zeroTest(c)) {
-      // cbz, cbnz; tbz, tbnz for one bit of a mask tested
-      Inst* x = isC(c->args[0]) ? c->args[1] : c->args[0];
-      Inst* a = tested(c);
-      bool ne = c->op == ::Op::Ne;
-      MInst b = mP(ne ? CBNZ : CBZ);
+      // cbz, cbnz; tbz, tbnz for one bit of a mask or sign test
+      MInst b = mP(CBZ);
       b.nu = 1;
       b.aux = c->imm == 32;
-      if (a && folded[a->id] == F_AND) {
-        Inst *y = a->args[0], *k = a->args[1];
-        if (isC(y))
-          std::swap(y, k);
-        b.op = ne ? TBNZ : TBZ;
-        b.imm = __builtin_ctzll((u64)k->imm);
-        x = y;
+      Inst* x;
+      if (c->op == ::Op::LtS || c->op == ::Op::LeS) {
+        bool lt = c->op == ::Op::LtS;
+        b.op = lt ? TBNZ : TBZ;
+        b.imm = c->imm == 32 ? 31 : 63;
+        x = c->args[lt ? 0 : 1];
+      } else {
+        x = isC(c->args[0]) ? c->args[1] : c->args[0];
+        Inst* a = tested(c);
+        bool ne = c->op == ::Op::Ne;
+        b.op = ne ? CBNZ : CBZ;
+        if (a && folded[a->id] == F_AND) {
+          Inst *y = a->args[0], *k = a->args[1];
+          if (isC(y))
+            std::swap(y, k);
+          b.op = ne ? TBNZ : TBZ;
+          b.imm = __builtin_ctzll((u64)k->imm);
+          x = y;
+        }
       }
       b.r[0] = reg(x);
       b.sym = t->tgt[0]->id;
@@ -1027,6 +1046,8 @@ struct Sel : ISel {
     }
     // a < b as b > a
     case ::Op::LtS: {
+      if (fusedEq(i))
+        break;  // compared again by VAll and VFirst
       u32 ra = reg(a), rb = reg(b);
       put(vm(sve ? ZCMPGT : VCMGT, v(i), rb, ra, sz));
       break;
