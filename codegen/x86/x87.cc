@@ -371,12 +371,20 @@ struct Stackifier {
           rename(b, dd);
         }
       } else if (ka) {
-        toTop(a);
-        raw(opTop(op, false), (u32)pos(b));
+        if (pos(b) == 0)
+          raw(opPop(op, false) - 0x0200, (u32)pos(a));
+        else {
+          toTop(a);
+          raw(opTop(op, false), (u32)pos(b));
+        }
         rename(a, dd);
       } else if (kb) {
-        toTop(b);
-        raw(opTop(op, true), (u32)pos(a));
+        if (pos(a) == 0)
+          raw(opPop(op, true) - 0x0200, (u32)pos(b));
+        else {
+          toTop(b);
+          raw(opTop(op, true), (u32)pos(a));
+        }
         rename(b, dd);
       } else {
         dup(a, dd);
