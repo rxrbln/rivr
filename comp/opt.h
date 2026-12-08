@@ -201,6 +201,7 @@ struct Opt {
   void mergeConditions();
   void mergeBlocks();
   void forward(const Vec<u8>* only = nullptr);
+  void collapsePhiBlocks();
 
   // --- dominator based common subexpression elimination ---
 

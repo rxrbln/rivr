@@ -707,7 +707,7 @@ struct Expander {
         addArg(sel, fv);
         return sel;
       }
-      return w(Op::Xor, fv, w(Op::And, w(Op::Xor, tv, fv), w(Op::Sub, k(0), c)));
+      return w(Op::Xor, fv, w(Op::And, w(Op::Xor, tv, fv), w(Op::Neg, c)));
     }
     case Op::Load:
       if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next))
@@ -783,7 +783,7 @@ struct Expander {
       if (has(FT_SELECT))
         return nullptr;
       Inst* c = isCmp(a->op) ? a : w(Op::Ne, a, k(0));
-      return w(Op::Xor, i->args[2], w(Op::And, w(Op::Xor, i->args[1], i->args[2]), w(Op::Sub, k(0), c)));
+      return w(Op::Xor, i->args[2], w(Op::And, w(Op::Xor, i->args[1], i->args[2]), w(Op::Neg, c)));
     }
     case Op::MulHU:
       if (!has(FT_MUL | FT_MULSTEP) && !ownProduct())

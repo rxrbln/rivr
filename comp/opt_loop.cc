@@ -1872,6 +1872,7 @@ bool Opt::reduceIVs() {
       u32 bestMask = 0;
       bool bestScaled = false, bestRw = false;
       i64 bestCost = -1;
+      i32 bestRegs = 0;
       // beyond the old margin what the loop's register pressure leaves
       i32 slack = M.addr.intRegs >= 24 ? 1 : 0, room = (i32)M.addr.intRegs - loopValues(f, L.in);
       slack = room > slack ? room : slack;
@@ -1951,9 +1952,10 @@ bool Opt::reduceIVs() {
           for (i64 e : ms)
             muls += !sc && log2of(e) == 64 && M.addr.intRegs > 8;
           cost = cost * 16 + muls;
-          if (regs > slack || (bestCost >= 0 && cost >= bestCost))
+          if (regs > slack || (bestCost >= 0 && (cost > bestCost || (cost == bestCost && regs >= bestRegs))))
             continue;
           bestCost = cost;
+          bestRegs = regs;
           bestMask = mask;
           bestScaled = sc;
           bestRw = rw;

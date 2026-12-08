@@ -686,6 +686,39 @@ bool Opt::simplifyInst(Inst* i) {
       return true;
     }
     if (!isFloatTy(a->ty) && !isWideTy(i->ty)) {
+      // a - (x + c) -> (a - x) + -c when a - x is already computed before i in the block
+      if (i->op == Op::Sub && i->ty == IT_W && b->op == Op::Add && b->ty == IT_W && isC(b->args[1])) {
+        Inst* x = b->args[0];
+        for (Inst* u : a->users)
+          if (u != i && !u->dead && u->op == Op::Sub && u->ty == IT_W && u->args[0] == a && u->args[1] == x &&
+              u->bb == i->bb) {
+            bool before = false;
+            for (Inst* q : i->bb->insts) {
+              if (q == u) {
+                before = true;
+                break;
+              }
+              if (q == i)
+                break;
+            }
+            if (before) {
+              setArg(i, 0, u);
+              setArg(i, 1, constBefore(i, canonW((i64)(0 - (u64)b->args[1]->imm), M.wordBits), IT_W));
+              i->op = Op::Add;
+              changed = true;
+              return true;
+            }
+          }
+      }
+      // 0 - x becomes neg x
+      if (i->op == Op::Sub && i->ty == IT_W && isK(a, 0)) {
+        removeUser(a, i);
+        i->args[0] = b;
+        i->args.pop();
+        i->op = Op::Neg;
+        changed = true;
+        return true;
+      }
       // x - c becomes x + -c, so equal sums meet in CSE
       if (i->op == Op::Sub && isC(b)) {
         setArg(i, 1, constBefore(i, canonW((i64)(0 - (u64)b->imm), M.wordBits), b->ty));
@@ -699,6 +732,36 @@ bool Opt::simplifyInst(Inst* i) {
         i->op = Op::Shl;
         changed = true;
         return true;
+      }
+      // (x ^ c) >>u k -> (x >>u k) ^ (c >>u k) when xor has one user: smaller
+      // constant and exposes (x >>u k) for CSE
+      if (i->op == Op::ShrL && i->ty == IT_W && isC(b) && a->op == Op::Xor && a->ty == IT_W && isC(a->args[1]) &&
+          a->users.n == 1 && b->imm > 0 && b->imm < (i64)M.wordBits) {
+        u32 W = M.wordBits, sh = (u32)b->imm;
+        u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
+        Inst* s = insertAt(i->bb, indexOf(i->bb, i), Op::ShrL, IT_W, i->loc);
+        addArg(s, a->args[0]);
+        addArg(s, b);
+        i->op = Op::Xor;
+        setArg(i, 0, s);
+        setArg(i, 1, constBefore(i, canonW((i64)(((u64)a->args[1]->imm & wmask) >> sh), W), IT_W));
+        changed = true;
+        return true;
+      }
+      // (y ^ c1) | c2 -> y ^ (c1 | c2) when bits of c2 are known zero in y and c1
+      if (i->op == Op::Or && i->ty == IT_W && isC(b) && a->op == Op::Xor && a->ty == IT_W && isC(a->args[1])) {
+        Inst* y = a->args[0];
+        u32 W = M.wordBits, wy = width(y);
+        u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
+        u64 c1 = (u64)a->args[1]->imm & wmask, c2 = (u64)b->imm & wmask;
+        u64 low = wy >= 64 ? ~0ull : (1ull << wy) - 1;
+        if (wy < W && (c2 & low) == 0 && (c1 & c2) == 0) {
+          i->op = Op::Xor;
+          setArg(i, 0, y);
+          setArg(i, 1, constBefore(i, canonW((i64)(c1 | c2), W), IT_W));
+          changed = true;
+          return true;
+        }
       }
       // !cmp: invert a compare with no other users
       if (i->op == Op::Xor && isK(b, 1) && isCmp(a->op) && a->users.n == 1 && invert(a)) {
@@ -948,8 +1011,7 @@ bool Opt::reassociateByRank() {
       for (Inst* x : r->users)
         if (!x->dead && x->op != Op::DbgValue)
           u = x;
-      // addresses stay to the address modes and induction variables
-      if ((u && innerOf(r, u)) || (r->op == Op::Add && addressOnly(r)))
+      if (u && innerOf(r, u))
         continue;
       // the leaves, in chain order when the tree is a chain
       ls.clear();
@@ -1681,6 +1743,121 @@ void Opt::forward(const Vec<u8>* only) {
       for (Inst* i : X->insts)
         if (i->op == Op::DbgValue && !i->dead)
           kill(i);
+  }
+}
+
+// after loop passes and splitCritical: collapse blocks of only phis (and
+// debug/slot markers) + br S into S along unconditional incoming edges
+void Opt::collapsePhiBlocks() {
+  for (bool again = true; again;) {
+    again = false;
+    for (Block* X : f->blocks) {
+      Inst* t = X->term();
+      if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n)
+        continue;
+      Block* S = t->tgt[0];
+      if (S == X)
+        continue;
+      bool ok = true, hasPhi = false;
+      for (Inst* i : X->insts) {
+        if (i->dead || i == t || i->op == Op::DbgValue || i->op == Op::SlotEnd)
+          continue;
+        if (i->op == Op::Phi) {
+          hasPhi = true;
+          continue;
+        }
+        ok = false;
+        break;
+      }
+      if (!ok || !hasPhi)
+        continue;
+      u32 xs = 0, xcnt = 0;
+      for (u32 k = 0; k < S->preds.n; k++)
+        if (S->preds[k] == X) {
+          xs = k;
+          xcnt++;
+        }
+      if (xcnt != 1)
+        continue;
+      for (Inst* px : X->insts) {
+        if (px->dead || px->op != Op::Phi)
+          continue;
+        if (px->args.n != X->preds.n) {
+          ok = false;
+          break;
+        }
+        for (Inst* u : px->users) {
+          if (u->dead || u->op == Op::DbgValue)
+            continue;
+          if (u->op != Op::Phi || u->bb != S || u->args.n != S->preds.n || u->args[xs] != px) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok)
+          break;
+      }
+      if (!ok)
+        continue;
+      for (u32 k = X->preds.n; k-- > 0;) {
+        Block* p = X->preds[k];
+        Inst* pt = p->term();
+        if (!pt || pt->op != Op::Br || p->succs.n != 1)
+          continue;
+        bool already = false;
+        for (Block* q : S->preds)
+          already |= q == p;
+        if (already)
+          continue;
+        for (Inst* i : X->insts)
+          if (!i->dead && i->op == Op::SlotEnd)
+            insertAt(p, p->insts.n - 1, Op::SlotEnd, IT_VOID, i->loc)->imm = i->imm;
+        pt->tgt[0] = S;
+        p->succs[0] = S;
+        X->preds.erase(k);
+        S->preds.push(p);
+        for (Inst* i : S->insts)
+          if (!i->dead && i->op == Op::Phi) {
+            Inst* v = i->args[xs];
+            if (v->op == Op::Phi && v->bb == X)
+              v = v->args[k];
+            addArg(i, v);
+          }
+        for (Inst* px : X->insts)
+          if (!px->dead && px->op == Op::Phi) {
+            Inst* old = px->args[k];
+            px->args.erase(k);
+            bool still = false;
+            for (Inst* a : px->args)
+              still |= a == old;
+            if (!still)
+              removeUser(old, px);
+          }
+        irEpoch++;
+        again = true;
+      }
+      if (!X->preds.n) {
+        for (Inst* i : X->insts)
+          if (i->op == Op::DbgValue && !i->dead)
+            kill(i);
+        for (Inst* i : S->insts)
+          if (!i->dead && i->op == Op::Phi) {
+            Inst* old = i->args[xs];
+            i->args.erase(xs);
+            bool still = false;
+            for (Inst* a : i->args)
+              still |= a == old;
+            if (!still)
+              removeUser(old, i);
+          }
+        S->preds.erase(xs);
+        X->succs.clear();
+        t->dead = true;
+        for (Inst* px : X->insts)
+          if (!px->dead && px->op == Op::Phi)
+            kill(px);
+      }
+    }
   }
 }
 
@@ -3619,6 +3796,9 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   o.expanded = true;
   o.tidy();
   irCleanup(f);
+  o.preheaders();
+  if (o.hoistInvariants())
+    irCleanup(f);
   if (o.reduceIVs()) {
     irCleanup(f);
     o.tidy();
@@ -3648,6 +3828,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     o.forward(&emptied);
     irCleanup(f);
   }
+  o.collapsePhiBlocks();
+  irCleanup(f);
   o.layout();
   o.sinkCompares();
 }

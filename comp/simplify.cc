@@ -113,6 +113,19 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
       return true;
     }
   }
+  if (op == Op::Xor) {
+    if (a->op == Op::Xor && a->args.n == 2) {
+      if (a->args[0] == b)
+        v = a->args[1];
+      else if (a->args[1] == b)
+        v = a->args[0];
+    } else if (b->op == Op::Xor && b->args.n == 2) {
+      if (b->args[0] == a)
+        v = b->args[1];
+      else if (b->args[1] == a)
+        v = b->args[0];
+    }
+  }
   if (op == Op::Or && a == b)
     v = a;
   if (v) {

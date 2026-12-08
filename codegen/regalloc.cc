@@ -991,9 +991,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       Ranges span;
       for (u32 b : L.body[l])
         span.r.push(Range{2 * first[b], first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : 2 * first[b]});
-      u32 P = (u32)L.pre[l];
-      if (first[P + 1] > first[P])
-        span.r.push(Range{2 * first[P + 1] - 2, 2 * first[P + 1] - 1});
+      if (L.pre[l] >= 0) {
+        u32 P = (u32)L.pre[l];
+        if (first[P + 1] > first[P])
+          span.r.push(Range{2 * first[P + 1] - 2, 2 * first[P + 1] - 1});
+      }
       span.finish();
       callIn[l] = calls.intersect(span) != NONE;
       for (u32 r = 0; r < NPHYS; r++)

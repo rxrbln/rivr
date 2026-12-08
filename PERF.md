@@ -1246,6 +1246,18 @@ rivr `-O2` scalar (`i486`/x87) against gcc 15.2.0 `-O2` (default
 | CoreMark workloads (iter/s) | 4408 (0.83x) | 5284 | 4607 (0.83x) | 5521 |
 | Richards (ms, lower is better) | 250.8 (0.97x) | 243.6 | 250.8 (1.01x) | 253.8 |
 
+After reassociating address `Add` chains by rank (`p + (i + (k + c))`),
+hoisting loop invariants before `reduceIVs()`/`lftr()` in `tidyExpanded()`,
+`a - (x + c) -> (a - x) + (-c)` reuse, `xor`/`shr`/`or` and `0 - x -> neg x`
+simplifications, `Op::Neg` in branchless `Select` expansion, `bestRegs`
+tie-breaking in `reduceIVs()`, and `collapsePhiBlocks()` (Atom Z550, `PIN=0`,
+GCC reference rows unchanged within 0.1%):
+- Adler-32 `sums` scalar: 135 to **199 MB/s** (+47.4%, 0.92x gcc `-O2` 216);
+  `+cmov+sse2+sse3`: 471 to **472 MB/s** (1.17x gcc `-O3 -march=native` 405).
+- CoreMark workloads: scalar 4408 to **4711 iter/s** (+6.9%, 0.89x gcc `-O2`
+  5284); `+cmov+sse2+sse3`: 4607 to **4714 iter/s** (+2.3%, 0.85x gcc `-O3`
+  5515).
+
 ### Intel Core Ultra 5 125U
 
 `make bench` (`tests/bench/remote.sh`, `EXTS=avx2`) on a ThinkPad with an
