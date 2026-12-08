@@ -206,8 +206,12 @@ void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, u16 tailOp, const Vec<u8>
   // the events from the entry state to the body's and back
   auto events = [](const Vec<MInst>& seq, Vec<CfiEvent>& out) {
     for (const MInst& m : seq) {
+      if (m.cfi & CFI_WINDOW)
+        out.push(CfiEvent{0, CFI_WINDOW, 0, 0});
       if (m.cfi & CFI_DEF)
         out.push(CfiEvent{0, CFI_DEF, 0, m.coff});
+      if (m.cfi & CFI_REG)
+        out.push(CfiEvent{0, CFI_REG, m.creg, m.coff});
       if (m.cfi & CFI_SAVE)
         out.push(CfiEvent{0, CFI_SAVE, m.creg, m.coff});
       if (m.cfi & CFI_RESTORE)

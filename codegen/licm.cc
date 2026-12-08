@@ -202,7 +202,7 @@ struct Licm {
       walk(b, most, &inLoop);
     for (u32 c = 0; c < RC_COUNT; c++)
       for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c])
-        room[c] += !calls || !T.ri.callerSaved.has(r);
+        room[c] += !calls || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r)));
     // a one-instruction chain equal to a held one merges into it: no register
     Vec<u32> kept;
     for (u32 c = cand.n; c-- > 0;) {
@@ -264,6 +264,20 @@ struct Licm {
     for (u32 r : touched)
       v[r].nIn = v[r].reads = v[r].mreads = v[r].cost = v[r].ok = v[r].mark = v[r].touched = 0;
     bool merged = number(moved);
+    if (merged)
+      for (u32 b = 0; b < f.blocks.n; b++)
+        for (u32 w = 0; w < W; w++) {
+          u64 m = liveIn[b * W + w];
+          while (m) {
+            u32 bit = (u32)__builtin_ctzll(m);
+            m &= m - 1;
+            u32 r = w * 64 + bit, k = rep(r + VREG0) - VREG0;
+            if (k != r) {
+              liveIn[b * W + w] &= ~(1ull << bit);
+              liveIn[b * W + (k >> 6)] |= 1ull << (k & 63);
+            }
+          }
+        }
     // before the preheader's jump, at its source position
     for (MInst m : moved) {
       m.line = pi[jt].line;

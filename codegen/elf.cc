@@ -753,8 +753,11 @@ static bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
     return false;
   bool ok = fwrite(img.p, 1, img.n, fp) == img.n;
   ok &= fclose(fp) == 0;
-  if (exec)
-    chmod(path, 0755);
+  if (ok && exec) {
+    mode_t m = umask(0);
+    umask(m);
+    chmod(path, 0777 & ~m);
+  }
   return ok;
 }
 

@@ -16,6 +16,9 @@ struct JitImage {
   Vec<u8> symfile;        // as an ELF file: for gdb, the symbols of the frame table
   void* entry = nullptr;  // gdb's jit_code_entry
 
+  JitImage() = default;
+  JitImage(const JitImage&) = delete;
+  JitImage& operator=(const JitImage&) = delete;
   ~JitImage();
   void load(Obj& o, Target& T, bool debug);
   void* func(const Obj& o, u32 idx) const { return (void*)(uintptr_t)funcAddr(o, L, idx); }

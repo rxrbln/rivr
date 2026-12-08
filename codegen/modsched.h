@@ -14,6 +14,8 @@
 // node without a time; else t holds the times.
 template <class Dep, class Fits, class Take>
 bool moduloSchedule(u32 n, const Vec<Dep>& deps, u32 II, Fits fits, Take take, Vec<i64>& t) {
+  if (!II)
+    return false;
   Vec<i64> est;
   est.resize(n);
   est.fill(0);
@@ -28,7 +30,7 @@ bool moduloSchedule(u32 n, const Vec<Dep>& deps, u32 II, Fits fits, Take take, V
     }
     if (!ch)
       break;
-    if (it > n)
+    if (it >= n)
       return false;
   }
   Vec<u32> order;

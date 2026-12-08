@@ -350,11 +350,12 @@ void location(W& w, Ctx& c, const VarRange& r, u32 size) {
     piece(w, c, r, 0, size);
     return;
   }
+  u32 psz = c.asz;
   for (u32 k = 0; k < countof(r.kind); k++) {
     u32 p = c.be ? 1 - k : k;
-    piece(w, c, r, p, 4);
+    piece(w, c, r, p, psz);
     w.u8_(DW_OP_piece);
-    w.uleb(4);
+    w.uleb(psz);
   }
 }
 
@@ -374,8 +375,10 @@ struct FuncInfo {
   Vec<Vec<u32>> varRanges;               // by dbgVar: valid indices in f.vars
   Vec<Vec<u32>> siteVars;                // by site: dbgVar indices
 
-  // a range whose value is the address of data the program left out
+  // a range whose value is the address of data the program left out, or empty
   bool gone(const VarRange& r) {
+    if (!r.pieces || (r.pieces == 1 && r.kind[0] == DK_NONE))
+      return true;
     for (u32 p = 0; p < r.pieces; p++)
       if (r.kind[p] == DK_GLOBAL && c.o.dataSec[(u32)r.val[p]] == Global::NONE)
         return true;

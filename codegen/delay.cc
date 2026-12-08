@@ -24,7 +24,7 @@
 namespace {
 
 // call frame events that apply after their instruction
-const u8 CFI_AFTER = CFI_DEF | CFI_SAVE | CFI_RESTORE | CFI_RESTATE | CFI_WINDOW;
+const u8 CFI_AFTER = CFI_DEF | CFI_REG | CFI_SAVE | CFI_RESTORE | CFI_RESTATE | CFI_WINDOW;
 
 // an instruction at a position of a path (null: any instruction); the
 // group tells which pairs a change brings closer
