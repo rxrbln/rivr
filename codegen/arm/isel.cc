@@ -93,7 +93,8 @@ struct Sel : ISel {
     u8 shift = 0, round = 0;
   };
   Vec<u8> vnarrow, wmul, vmulFused, vshrnSkip;
-  Vec<Inst*> vmlaMul;
+  Vec<Inst*> vmlaMul, vpairLo, vpairHi;
+  Vec<u32> vpairReg;
   Vec<Shrn> vshrnInfo;
 
   struct XtlEntry {
@@ -140,6 +141,9 @@ struct Sel : ISel {
     vmulFused.resize(f.nextId);
     vshrnSkip.resize(f.nextId);
     vmlaMul.resize(f.nextId);
+    vpairLo.resize(f.nextId);
+    vpairHi.resize(f.nextId);
+    vpairReg.resize(f.nextId);
     vshrnInfo.resize(f.nextId);
     // 1. shrn / rshrn: right shift feeding a truncating vector store
     for (Block* b : f.blocks)
@@ -256,6 +260,43 @@ struct Sel : ISel {
           vmlaMul[s->id] = pick;
         }
       }
+    // 4. pair adjacent 8-byte narrowing stores into shrn/shrn2 or xtn/xtn2 + str q
+    auto splitOff = [](Inst* a, i64& off) {
+      off = 0;
+      while (a->op == ::Op::Add && isC(a->args[1])) {
+        off += a->args[1]->imm;
+        a = a->args[0];
+      }
+      return a;
+    };
+    for (Block* b : f.blocks) {
+      Inst* prev = nullptr;
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        if (i->op == ::Op::VStore && i->imm < 2) {
+          u32 L = lg(laneBytes(i->args[1]->ty)), s = lg(i->size);
+          if (L == s + 1) {
+            if (prev && prev->size == i->size && prev->args[1]->ty == i->args[1]->ty) {
+              i64 o0, o1;
+              Inst *b0 = splitOff(prev->args[0], o0), *b1 = splitOff(i->args[0], o1);
+              if (b0 == b1 && o1 - o0 == 8) {
+                vpairHi[prev->id] = i;
+                vpairLo[i->id] = prev;
+                prev = nullptr;
+                continue;
+              }
+            }
+            prev = i;
+            continue;
+          }
+          prev = nullptr;
+        } else if (i->op == ::Op::Load || i->op == ::Op::Store || i->op == ::Op::VLoad ||
+                   i->op == ::Op::Call || i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
+          prev = nullptr;
+        }
+      }
+    }
   }
   // fmsub, fnmadd, fnmsub; NEON fmls, SVE fmls, fnmla, fnmls
   u32 fmaNegs(u8 ty) override { return isVecTy(ty) && !sve ? 1 : 3; }
@@ -991,18 +1032,23 @@ struct Sel : ISel {
       cur = d;
     }
   }
-  u32 neonNarrow(Inst* val, u32 L, u32 s, u32 dstFinal) {
+  u32 neonNarrow(Inst* val, u32 L, u32 s, u32 dstFinal, bool hi = false) {
     bool f = isVecFloat(val->ty);
     Shrn sh = vshrnInfo.n ? vshrnInfo[val->id] : Shrn{};
     u32 rv = sh.shift ? reg(sh.src) : reg(val);
     for (u32 w = L; w > s; w--) {
       u32 d = w - 1 == s && dstFinal ? dstFinal : newV(RC_VEC);
+      bool q = hi && w - 1 == s;
       if (w == L && sh.shift) {
-        MInst x = vu(VSHRN, d, rv, sh.shift);
+        MInst x = q ? mR(VSHRN, d, d, rv) : vu(VSHRN, d, rv, sh.shift);
+        x.imm = sh.shift;
         x.aux = (4u << L) | (u32)sh.round << 6;
         put(x);
       } else {
-        put(f ? mI(VFCVTN, d, rv, 0) : mI(VXTN, d, rv, w - 1));
+        u16 op = f ? VFCVTN : VXTN;
+        MInst x = q ? mR(op, d, d, rv) : mI(op, d, rv, f ? 0 : (i64)(w - 1));
+        x.imm = f ? 0 : (i64)(w - 1);
+        put(x);
       }
       rv = d;
     }
@@ -1010,6 +1056,19 @@ struct Sel : ISel {
   }
   void neonTruncStore(Inst* i, Inst* a, Inst* val, u32 L) {
     u32 s = lg(i->size), bytes = 16u >> (L - s);
+    if (vpairHi.n && vpairHi[i->id]) {
+      vpairReg[i->id] = neonNarrow(val, L, s, 0);
+      return;
+    }
+    if (vpairLo.n && vpairLo[i->id]) {
+      Inst* lo = vpairLo[i->id];
+      u32 dst = vpairReg[lo->id];
+      neonNarrow(val, L, s, dst, true);
+      MInst m = mS(STRQ, 0, dst, 0);
+      addrMode(lo->args[0], m, 0, 16);
+      put(m);
+      return;
+    }
     u32 rv = neonNarrow(val, L, s, 0);
     MInst m = mS(VSTN, 0, rv, 0);
     m.aux = bytes;

@@ -1026,8 +1026,8 @@ struct A64Emitter : Emitter {
     case VCMEQ: b32(0x6E208C00 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMINV: b32(0x6E31A800 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VSHRN: {
-      u32 nb = m.aux & 63, rnd = m.aux >> 6 & 1;
-      b32(0x0F008400u | rnd << 11 | (2 * nb - (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
+      u32 q = m.nu == 2, nb = m.aux & 63, rnd = m.aux >> 6 & 1;
+      b32(0x0F008400u | q << 30 | rnd << 11 | (2 * nb - (u32)m.imm) << 16 | E(m.r[1 + q]) << 5 | E(m.r[0]));
       break;
     }
     case VMLA:
@@ -1104,10 +1104,18 @@ struct A64Emitter : Emitter {
       b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | (u32)(m.imm >> 2 & 1) << 30 | 1u << (19 + (u32)(m.imm & 3)) | E(m.r[1]) << 5 |
           E(m.r[0]));
       break;
-    case VXTN: b32(0x0E212800u | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    // Arm ARM C7.2: FCVTL Vd.4S, Vn.4H; FCVTN Vd.4H, Vn.4S (Q 0, sz 0)
+    case VXTN: {
+      u32 q = m.nu == 2;
+      b32(0x0E212800u | q << 30 | (u32)m.imm << 22 | E(m.r[1 + q]) << 5 | E(m.r[0]));
+      break;
+    }
+    // Arm ARM C7.2: FCVTL/FCVTL2 Vd.4S, Vn.4H/8H; FCVTN/FCVTN2 Vd.4H/8H, Vn.4S
     case VFCVTL: b32(0x0E217800u | (u32)(m.imm & 1) << 30 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VFCVTN: b32(0x0E216800u | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VFCVTN: {
+      u32 q = m.nu == 2;
+      b32(0x0E216800u | q << 30 | E(m.r[1 + q]) << 5 | E(m.r[0]));
+      break;
+    }
     case ZINDEX: b32(0x04214400 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZFADDV: b32(0x65002000 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZRED: {
