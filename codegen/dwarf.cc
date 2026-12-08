@@ -371,6 +371,8 @@ struct FuncInfo {
   W& rw;
   Vec<Vec<std::pair<u32, u32>>> ranges;  // by site: text covered, descendants included
   Vec<Vec<u32>> kids;                    // by site (0 the function): inner sites
+  Vec<Vec<u32>> varRanges;               // by dbgVar: valid indices in f.vars
+  Vec<Vec<u32>> siteVars;                // by site: dbgVar indices
 
   // a range whose value is the address of data the program left out
   bool gone(const VarRange& r) {
@@ -384,9 +386,7 @@ struct FuncInfo {
     const DbgVar& v = irf.dbgVars[vi];
     u32 size = M.dbgTypes[v.type].size;
     u32 base = v.param ? AB_PARAM_LIST : AB_VAR_LIST;
-    bool any = false;
-    for (VarRange& r : f.vars)
-      any |= r.var == vi && r.end > r.start && !gone(r);
+    bool any = varRanges[vi].n != 0;
     w.uleb(v.slot >= 0 ? base + 1 : any ? base
                                         : base + 2);
     w.str(S(v.name));
@@ -406,9 +406,8 @@ struct FuncInfo {
       // DWARF 4 location list, addresses relative to the CU base
       Vec<u8>& loc = lw.b;
       w.secOff(loc.n, DS_LOC);
-      for (VarRange& r : f.vars) {
-        if (r.var != vi || r.end <= r.start || gone(r))
-          continue;
+      for (u32 ri : varRanges[vi]) {
+        VarRange& r = f.vars[ri];
         lw.addr(r.start);
         lw.addr(r.end);
         u32 at = loc.n;
@@ -422,9 +421,8 @@ struct FuncInfo {
   }
 
   void scope(u32 s) {
-    for (u32 vi = 0; vi < irf.dbgVars.n; vi++)
-      if (irf.dbgVars[vi].site == s)
-        var(vi);
+    for (u32 vi : siteVars[s])
+      var(vi);
     for (u32 k : kids[s]) {
       if (!ranges[k].n)
         continue;  // no code left
@@ -449,6 +447,15 @@ struct FuncInfo {
     u32 ns = irf.sites.n + 1;
     ranges.resize(ns);
     kids.resize(ns);
+    varRanges.resize(irf.dbgVars.n);
+    for (u32 ri = 0; ri < f.vars.n; ri++) {
+      VarRange& r = f.vars[ri];
+      if (r.var < irf.dbgVars.n && r.end > r.start && !gone(r))
+        varRanges[r.var].push(ri);
+    }
+    siteVars.resize(ns);
+    for (u32 vi = 0; vi < irf.dbgVars.n; vi++)
+      siteVars[irf.dbgVars[vi].site].push(vi);
     for (u32 k = 1; k < ns; k++)
       kids[irf.sites[k - 1].parent].push(k);
     for (SiteRange& r : f.sites)
@@ -610,7 +617,7 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
     w.u32_(f.size);
     w.uleb(1);
     w.u8_(DW_OP_call_frame_cfa);
-    FuncInfo fn{w, lw, c, M, irf, f, tref, abstractRef, rw, {}, {}};
+    FuncInfo fn{w, lw, c, M, irf, f, tref, abstractRef, rw, {}, {}, {}, {}};
     fn.run();
     w.u8_(0);
   }

@@ -562,8 +562,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     for (u32 d = 0; d < depth[b] && d < 8; d++)
       freq *= 8;
     opened.clear();
-    for (u32 x = 0; x < nv; x++)
-      if (lout[b * W + x / 64] >> (x % 64) & 1) {
+    for (u32 w = 0; w < W; w++)
+      for (u64 m = lout[b * W + w]; m; m &= m - 1) {
+        u32 x = w * 64 + (u32)__builtin_ctzll(m);
         openEnd[x] = be;
         opened.push(x);
       }
@@ -1455,7 +1456,6 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
     v->resize(nb * W);
     v->fill(0);
   }
-  auto bit = [](u64* s, u32 x) { return s[x / 64] >> (x % 64) & 1; };
   auto set = [](u64* s, u32 x) { s[x / 64] |= 1ull << (x % 64); };
   auto clr = [](u64* s, u32 x) { s[x / 64] &= ~(1ull << (x % 64)); };
   Vec<u32> at;
@@ -1541,11 +1541,24 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
         T.schedInfo(m, si);
         rmw = !si.load || si.store;
       }
-      for (u32 y = 0; y < ns && (store || rmw); y++)
-        if (bit(live.p, y) && y != x && (rmw || (i32)y != src[at[b] + j])) {
-          set(row.p + x * W, y);
-          set(row.p + y * W, x);
+      if (store || rmw) {
+        u64* rx = row.p + x * W;
+        i32 skip = rmw ? -1 : src[at[b] + j];
+        for (u32 w = 0; w < W; w++) {
+          u64 m = live[w];
+          if (w == x / 64)
+            m &= ~(1ull << (x % 64));
+          if (skip >= 0 && w == (u32)skip / 64)
+            m &= ~(1ull << ((u32)skip % 64));
+          if (!m)
+            continue;
+          rx[w] |= m;
+          for (u64 t = m; t; t &= t - 1) {
+            u32 y = w * 64 + (u32)__builtin_ctzll(t);
+            set(row.p + y * W, x);
+          }
         }
+      }
       if (store)
         clr(live.p, x);
       else

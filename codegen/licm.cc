@@ -102,18 +102,47 @@ struct Licm {
     }
   }
 
-  // the vregs live into each block (backward dataflow to its fixpoint)
+  // the vregs live into each block (backward dataflow over precomputed gen/kill)
   void liveness() {
+    Vec<u64> gen, kill;
+    gen.resize(nb * W);
+    gen.fill(0);
+    kill.resize(nb * W);
+    kill.fill(0);
+    for (u32 b = 0; b < nb; b++) {
+      u64 *g = gen.p + b * W, *kl = kill.p + b * W;
+      Vec<MInst>& is = f.blocks[b].insts;
+      for (u32 k = is.n; k-- > 0;) {
+        if (is[k].flags & MF_DBG)
+          continue;
+        ops(is[k]);
+        for (u32 d : ds)
+          if (isVreg(d)) {
+            u32 x = d - VREG0;
+            g[x >> 6] &= ~(1ull << (x & 63));
+            kl[x >> 6] |= 1ull << (x & 63);
+          }
+        for (u32 u : us)
+          if (isVreg(u)) {
+            u32 x = u - VREG0;
+            g[x >> 6] |= 1ull << (x & 63);
+          }
+      }
+    }
     liveIn.resize(nb * W);
+    liveIn.fill(0);
     live.resize(W);
-    u32 most[RC_COUNT] = {};
     for (bool again = true; again;) {
       again = false;
       for (u32 b = nb; b-- > 0;) {
-        walk(b, most);
+        u64 *g = gen.p + b * W, *kl = kill.p + b * W, *inB = liveIn.p + b * W;
         for (u32 w = 0; w < W; w++) {
-          again |= live[w] != liveIn[b * W + w];
-          liveIn[b * W + w] = live[w];
+          u64 out = 0;
+          for (u32 s : f.blocks[b].succs)
+            out |= liveIn[s * W + w];
+          u64 v = g[w] | (out & ~kl[w]);
+          again |= v != inB[w];
+          inB[w] = v;
         }
       }
     }
@@ -307,12 +336,25 @@ struct Licm {
   // value numbering: a moved chain (the definitions of a vreg, besides
   // scratch vregs nothing reads) equal to an earlier one gives way to it
   bool number(Vec<MInst>& moved) {
-    Vec<u32> prev, done;  // a chain's previous definition; complete chains
+    Vec<u32> prev;  // a chain's previous definition
     Vec<u64> keys;
     Vec<u8> drop;
     prev.resize(moved.n);
     keys.resize(moved.n * KEY_WORDS);
     drop.resize(moved.n);
+    struct Ent {
+      u64 h;
+      u32 idx;
+      i32 next;
+    };
+    u32 nbuk = 16;
+    while (nbuk < moved.n * 2)
+      nbuk *= 2;
+    u32 mask = nbuk - 1;
+    Vec<i32> heads;
+    heads.resize(nbuk);
+    heads.fill(-1);
+    Vec<Ent> ents;
     bool any = false;
     for (u32 i = 0; i < moved.n; i++) {
       VReg& x = v[moved[i].r[0] - VREG0];
@@ -322,18 +364,29 @@ struct Licm {
       for (u32 d = 1; d < moved[i].nd; d++)
         x.mark |= !isVreg(moved[i].r[d]) || v[moved[i].r[d] - VREG0].used;
       bool eq = false;
-      for (u32 j = 0; j < done.n && !eq && x.seen == x.ndef && !x.mark; j++) {
-        u32 a = i, b = done[j];
-        for (eq = true; eq && a != NO && b != NO; a = prev[a], b = prev[b])
+      if (x.seen == x.ndef && !x.mark) {
+        u64 h = 0x9E3779B97F4A7C15ull;
+        for (u32 a = i; a != NO; a = prev[a])
           for (u32 t = 0; t < KEY_WORDS; t++)
-            eq &= keys[KEY_WORDS * a + t] == keys[KEY_WORDS * b + t];
-        eq &= a == b;
-        x.canon = eq ? moved[done[j]].r[0] : x.canon;
+            h = (h ^ keys[KEY_WORDS * a + t]) * 0x9E3779B97F4A7C15ull;
+        for (i32 e = heads[h & mask]; e >= 0 && !eq; e = ents[e].next) {
+          if (ents[e].h != h)
+            continue;
+          u32 a = i, b = ents[e].idx;
+          for (eq = true; eq && a != NO && b != NO; a = prev[a], b = prev[b])
+            for (u32 t = 0; t < KEY_WORDS; t++)
+              eq &= keys[KEY_WORDS * a + t] == keys[KEY_WORDS * b + t];
+          eq &= a == b;
+          if (eq)
+            x.canon = moved[ents[e].idx].r[0];
+        }
+        if (!eq) {
+          ents.push(Ent{h, i, heads[h & mask]});
+          heads[h & mask] = (i32)ents.n - 1;
+        }
       }
       for (u32 a = i; eq && a != NO; a = prev[a])
         drop[a] = 1;
-      if (!eq && x.seen == x.ndef && !x.mark)
-        done.push(i);
       any |= eq;
     }
     u32 w = 0;
@@ -404,12 +457,24 @@ struct Licm {
     for (u32 b = 1; b < nb; b++)
       if (idom[b] >= 0)
         kids[(u32)idom[b]].push(b);
-    // the scoped table: the chains (their vreg and keys) of the dominators
+    // the scoped hash table: the chains (their vreg and keys) of the dominators
     struct Scope {
-      u32 b, tab, keys;
+      u32 b, ents, keys;
       bool exit;
     };
-    Vec<u32> tab;
+    struct Ent {
+      u64 h;
+      u32 vreg, off, nwords;
+      i32 next;
+    };
+    u32 nbuk = 64;
+    while (nbuk < nv * 2)
+      nbuk *= 2;
+    u32 mask = nbuk - 1;
+    Vec<i32> heads;
+    heads.resize(nbuk);
+    heads.fill(-1);
+    Vec<Ent> ents;
     Vec<u64> keys, kx;
     Vec<Scope> stack;
     stack.push(Scope{0, 0, 0, false});
@@ -418,11 +483,15 @@ struct Licm {
       Scope s = stack.back();
       stack.pop();
       if (s.exit) {
-        tab.resize(s.tab);
+        while (ents.n > s.ents) {
+          Ent& e = ents.back();
+          heads[e.h & mask] = e.next;
+          ents.pop();
+        }
         keys.resize(s.keys);
         continue;
       }
-      stack.push(Scope{s.b, tab.n, keys.n, true});
+      stack.push(Scope{s.b, ents.n, keys.n, true});
       for (u32 c : kids[s.b])
         stack.push(Scope{c, 0, 0, false});
       Vec<MInst>& is = f.blocks[s.b].insts;
@@ -451,14 +520,18 @@ struct Licm {
           continue;
         // one live into the block already; else never into a deeper loop,
         // single instructions (the allocator rematerializes) within a block
+        u64 h = 0x9E3779B97F4A7C15ull ^ kx.n;
+        for (u64 w : kx)
+          h = (h ^ w) * 0x9E3779B97F4A7C15ull;
         u32 y = NO;
-        for (u32 e = tab.n, o = keys.n; e-- > 0 && y == NO;) {
-          u32 t = tab[e] - VREG0;
-          o -= KEY_WORDS * nd[t];
-          bool eq = nd[t] == nd[x];
+        for (i32 e = heads[h & mask]; e >= 0 && y == NO; e = ents[e].next) {
+          if (ents[e].h != h || ents[e].nwords != kx.n)
+            continue;
+          bool eq = true;
           for (u32 i = 0; eq && i < kx.n; i++)
-            eq = keys[o + i] == kx[i];
-          y = eq ? t : NO;
+            eq = keys[ents[e].off + i] == kx[i];
+          if (eq)
+            y = ents[e].vreg;
         }
         bool near = y != NO && depth[s.b] <= depth[blk[y]] && (cost[x] > 1 || (blk[y] == s.b && nd[x] == 1 && T.remat(is[k])));
         if (y != NO && (near || liveAt(s.b, y))) {
@@ -466,9 +539,11 @@ struct Licm {
           drop[x] = any = true;
           continue;
         }
-        tab.push(x + VREG0);
+        u32 off = keys.n;
         for (u64 w : kx)
           keys.push(w);
+        ents.push(Ent{h, x, off, kx.n, heads[h & mask]});
+        heads[h & mask] = (i32)ents.n - 1;
       }
     }
     if (!any)

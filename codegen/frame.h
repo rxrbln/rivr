@@ -168,33 +168,58 @@ inline u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need) 
   }
   // up the dominators to one whose region is closed: everything it
   // reaches it dominates, and it reaches not itself (no loop)
-  Vec<u8> seen;
-  Vec<u32> work;
-  seen.resize(n);
-  for (; s > 0; s = idom[(u32)s]) {
-    seen.fill(0);
-    work.clear();
-    bool closed = true;
-    for (u32 t : f.blocks[(u32)s].succs)
-      if (!seen[t]) {
-        seen[t] = 1;
-        work.push(t);
-      }
-    while (work.n && closed) {
-      u32 b = work.back();
-      work.pop();
-      if (b == (u32)s || !blockDominates(idom, (u32)s, b))
-        closed = false;
-      for (u32 t : f.blocks[b].succs)
-        if (!seen[t]) {
-          seen[t] = 1;
-          work.push(t);
-        }
+  if (s <= 0)
+    return 0;
+  Vec<u32> chain;
+  for (i32 x = s; x > 0; x = idom[(u32)x])
+    chain.push((u32)x);
+  chain.push(0);
+  for (u32 i = 0, j = chain.n - 1; i < j; i++, j--)
+    std::swap(chain[i], chain[j]);
+  // deepest chain node dominating each reachable block
+  Vec<i32> anc;
+  anc.resize(n);
+  anc.fill(-1);
+  for (u32 j = 0; j < chain.n; j++)
+    anc[chain[j]] = (i32)j;
+  Vec<u32> path;
+  for (u32 u = 0; u < n; u++) {
+    if (idom[u] < 0 || anc[u] >= 0)
+      continue;
+    path.clear();
+    u32 x = u;
+    while (anc[x] < 0) {
+      path.push(x);
+      x = (u32)idom[x];
     }
-    if (closed)
-      return (u32)s;
+    i32 a = anc[x];
+    for (u32 y : path)
+      anc[y] = a;
   }
-  return 0;
+  // an edge u -> v forbids every chain[j] (j <= anc[u]) not strictly dominating v
+  Vec<i32> diff;
+  diff.resize(chain.n + 1);
+  for (u32 u = 0; u < n; u++) {
+    if (idom[u] < 0 || anc[u] <= 0)
+      continue;
+    u32 du = (u32)anc[u];
+    for (u32 v : f.blocks[u].succs) {
+      u32 dv = (u32)anc[v];
+      u32 lo = v == chain[dv] ? dv : dv + 1;
+      if (lo <= du) {
+        diff[lo]++;
+        diff[du + 1]--;
+      }
+    }
+  }
+  i32 bad = 0;
+  u32 best = 0;
+  for (u32 j = 0; j < chain.n; j++) {
+    bad += diff[j];
+    if (j > 0 && !bad)
+      best = chain[j];
+  }
+  return best;
 }
 
 // The blocks that need the frame: accesses to its slots and the stack

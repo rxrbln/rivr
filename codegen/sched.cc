@@ -599,7 +599,8 @@ struct Sched {
         continue;
       }
       u32 k = cand[best];
-      cand.erase(best);
+      cand[best] = cand.back();
+      cand.pop();
       order.push(k);
       dispatch(s, k, G, ready, done, unitFree, succ0, es, bk);
       for (u32 q = succ0[k]; q < succ0[k + 1]; q++)
@@ -707,7 +708,8 @@ struct Sched {
       }
       u32 k = cand[best];
       Node& x = nodes[s + k];
-      cand.erase(best);
+      cand[best] = cand.back();
+      cand.pop();
       order.push(k);
       if (bu < UNITS)
         unitFree[bu] = t + x.occ;

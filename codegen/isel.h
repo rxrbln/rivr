@@ -678,22 +678,25 @@ struct ISel {
     Update r;
     Inst* a = m->args[0];
     bool st = m->op == Op::Store;
-    Vec<Inst*>& bi = m->bb->insts;
     if (!M.level || m->vol)
       return r;
+    u32 mk = at[m->id];
     if (stepAdd(a) && a->bb == m->bb && !folded[a->id] && !fixedAddr(a->args[0]) && !onlyAddresses(a) &&
         !(st && m->args[1] == a) && updateOk(m, a, stepC(a), true)) {
-      u32 k = 0;
-      while (bi[k] != a)
-        k++;
-      bool first = true;
-      for (k++; k < bi.n && bi[k] != m; k++)
-        first &= bi[k]->dead || bi[k]->op == Op::DbgValue || !uses(bi[k], a);
-      if (first && k < bi.n) {
-        r.u = a;
-        r.p = a->args[0];
-        r.pre = true;
-        return r;
+      u32 ak = at[a->id];
+      if (ak < mk) {
+        bool first = true;
+        for (Inst* x : a->users)
+          if (!x->dead && x->op != Op::DbgValue && x->bb == m->bb && at[x->id] > ak && at[x->id] < mk) {
+            first = false;
+            break;
+          }
+        if (first) {
+          r.u = a;
+          r.p = a->args[0];
+          r.pre = true;
+          return r;
+        }
       }
     }
     if (fixedAddr(a))
@@ -702,17 +705,17 @@ struct ISel {
       if (!stepAdd(u) || u->bb != m->bb || u->args[0] != a || folded[u->id] || onlyAddresses(u) ||
           (st && m->args[1] == u) || !updateOk(m, u, stepC(u), false))
         continue;
-      bool seen = false, after = false, later = false;
-      for (Inst* x : bi)
-        if (x == m) {
-          seen = true;
-        } else if (x == u) {
-          after = seen;
-          break;
-        } else if (seen && !x->dead && (x->op == Op::Load || x->op == Op::Store) && x->args[0] == a) {
+      u32 uk = at[u->id];
+      if (uk <= mk)
+        continue;
+      bool later = false;
+      for (Inst* x : a->users)
+        if (!x->dead && (x->op == Op::Load || x->op == Op::Store) && x->args[0] == a && x->bb == m->bb &&
+            at[x->id] > mk && at[x->id] < uk) {
           later = true;
+          break;
         }
-      if (after && !later) {
+      if (!later) {
         r.u = u;
         r.p = a;
         return r;
