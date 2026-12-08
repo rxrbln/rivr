@@ -534,6 +534,38 @@ struct Vectorizer {
       }
       return mk(0, m);
     }
+    case Op::Abs: {
+      Range a = arg(0);
+      if (!a.ok)
+        return Range();
+      if (a.lo >= 0)
+        return a;
+      if (a.lo <= wmin)
+        return Range();
+      if (a.hi <= 0)
+        return mk(-a.hi, -a.lo);
+      return mk(0, -a.lo > a.hi ? -a.lo : a.hi);
+    }
+    case Op::SMin: {
+      Range a = arg(0), c = arg(1);
+      return a.ok && c.ok ? mk(a.lo < c.lo ? a.lo : c.lo, a.hi < c.hi ? a.hi : c.hi) : Range();
+    }
+    case Op::SMax: {
+      Range a = arg(0), c = arg(1);
+      return a.ok && c.ok ? mk(a.lo > c.lo ? a.lo : c.lo, a.hi > c.hi ? a.hi : c.hi) : Range();
+    }
+    case Op::UMin: {
+      Range a = arg(0), c = arg(1);
+      if (a.ok && c.ok && a.lo >= 0 && c.lo >= 0)
+        return mk(a.lo < c.lo ? a.lo : c.lo, a.hi < c.hi ? a.hi : c.hi);
+      if (a.ok && a.lo >= 0)
+        return mk(0, a.hi);
+      return c.ok && c.lo >= 0 ? mk(0, c.hi) : Range();
+    }
+    case Op::UMax: {
+      Range a = arg(0), c = arg(1);
+      return a.ok && c.ok && a.lo >= 0 && c.lo >= 0 ? mk(a.lo > c.lo ? a.lo : c.lo, a.hi > c.hi ? a.hi : c.hi) : Range();
+    }
     case Op::Select: {
       Range a = arg(1), b = arg(2);
       return a.ok && b.ok ? mk(a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi) : Range();
@@ -580,6 +612,29 @@ struct Vectorizer {
         return (c & VC_USAT) != 0;
       return x->imm < bits && (c & VC_ADD) && (c & VC_LT) && (c & VC_LOGIC) &&
              fits(range(x->args[0]), (u32)x->imm, false) && fits(range(x->args[1]), (u32)x->imm, false);
+    case Op::Abs:
+      return !fl && x->ty == IT_W && exact(x->args[0], true) &&
+             ((c & VC_ABS) || ((c & VC_SMIN) && (c & VC_ADD)) ||
+              ((c & VC_SHRA) && (c & VC_LOGIC) && (c & VC_ADD)) ||
+              ((c & VC_LT) && (c & VC_LOGIC) && (c & VC_ADD)));
+    case Op::SMin:
+    case Op::SMax:
+      if (fl || x->ty != IT_W || !exact(x->args[0], true) || !exact(x->args[1], true))
+        return false;
+      if (c & VC_SMIN)
+        return true;
+      if ((c & VC_UMIN) && fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))
+        return true;
+      return (c & VC_LT) && (c & VC_LOGIC);
+    case Op::UMin:
+    case Op::UMax:
+      if (fl || x->ty != IT_W || !exact(x->args[0], false) || !exact(x->args[1], false))
+        return false;
+      if (c & VC_UMIN)
+        return true;
+      if ((c & VC_SMIN) && fits(range(x->args[0]), bits, true) && fits(range(x->args[1]), bits, true))
+        return true;
+      return (c & VC_LT) && (c & VC_LOGIC);
     case Op::Mul: return !fl && x->ty == IT_W && (c & (mulShift(x) >= 0 ? VC_SHL : VC_MUL));
     case Op::And:
     case Op::Or:
@@ -1933,6 +1988,8 @@ struct Vectorizer {
         continue;
       if ((x->op == Op::ZExt && !extIsLane(x)) || (x->op == Op::UAddSat && x->imm < 8 * S))
         splatsNeeded++;
+      if (x->op == Op::Abs && !(caps() & (VC_ABS | VC_SMIN | VC_SHRA)))
+        zero = true;
       Inst* c = x->op == Op::CondBr || x->op == Op::Select ? x->args[0] : nullptr;
       if (c && !(anyCmp(c->op) && laneValue(c)))
         zero = true;
@@ -2136,6 +2193,39 @@ struct Vectorizer {
         m = make(G, Op::VSplat, t, k(G, (i64)((1ull << x->imm) - 1)));
       Inst* ov = make(b, Op::LtS, t, m, s);
       return make(b, Op::Xor, t, s, make(b, Op::And, t, make(b, Op::Xor, t, m, s), ov));
+    }
+    if (x->op == Op::Abs) {
+      u32 c = U.caps[t - IT_V8], bits = 8 * S;
+      if (c & VC_ABS)
+        return make(b, Op::Abs, t, a);
+      if ((c & VC_SMIN) && (c & VC_ADD))
+        return make(b, Op::SMax, t, a, make(b, Op::Neg, t, a));
+      if ((c & VC_SHRA) && (c & VC_LOGIC) && (c & VC_ADD)) {
+        Inst* s = make(b, Op::ShrA, t, a, k(b, bits - 1));
+        return make(b, Op::Sub, t, make(b, Op::Xor, t, a, s), s);
+      }
+      Inst *m = make(b, Op::LtS, t, a, splatK(zeroSplat, 0)), *na = make(b, Op::Neg, t, a);
+      return make(b, Op::Xor, t, a, make(b, Op::And, t, make(b, Op::Xor, t, na, a), m));
+    }
+    if (x->op == Op::SMin || x->op == Op::SMax || x->op == Op::UMin || x->op == Op::UMax) {
+      u32 c = U.caps[t - IT_V8], bits = 8 * S;
+      bool sg = x->op == Op::SMin || x->op == Op::SMax, mn = x->op == Op::SMin || x->op == Op::UMin;
+      Inst* vb = vec(x->args[1]);
+      if (c & (sg ? VC_SMIN : VC_UMIN))
+        return make(b, x->op, t, a, vb);
+      if (sg && (c & VC_UMIN) && fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))
+        return make(b, mn ? Op::UMin : Op::UMax, t, a, vb);
+      if (!sg && (c & VC_SMIN) && fits(range(x->args[0]), bits, true) && fits(range(x->args[1]), bits, true))
+        return make(b, mn ? Op::SMin : Op::SMax, t, a, vb);
+      Inst *p = a, *q = vb;
+      if (!sg && !(fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))) {
+        Inst* h = splatK(signSplat, (i64)(1ull << (bits - 1)));
+        p = make(b, Op::Xor, t, a, h);
+        q = make(b, Op::Xor, t, vb, h);
+      }
+      Inst* m = make(b, Op::LtS, t, p, q);
+      Inst *tv = mn ? a : vb, *fv = mn ? vb : a;
+      return make(b, Op::Xor, t, fv, make(b, Op::And, t, make(b, Op::Xor, t, tv, fv), m));
     }
     if ((x->op == Op::RotL || x->op == Op::RotR) && !(caps() & VC_ROT)) {
       // x << l | x >> (bits - l), the generic rotate

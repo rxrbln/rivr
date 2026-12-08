@@ -167,6 +167,10 @@ enum Op : u16 {
   PADDQ,
   PADDUSB,
   PADDUSW,
+  PMINUB,
+  PMAXUB,
+  PMINSW,
+  PMAXSW,
   PSUBB,
   PSUBW,
   PSUBD,
@@ -266,7 +270,20 @@ enum Op : u16 {
   PCMPGTW,
   PCMPGTQ,  // like PCMPGTD (PCMPGTQ: AVX2)
   PMULUDQ,  // like PCMPGTD: the even dwords' 64-bit unsigned products
-  KCMPGT,   // AVX-512 a, b: k2 = lanes a > b; imm = log2 lane bytes
+  // SSSE3/SSE4.1/AVX2/AVX-512 map 2 (0F 38): abs (unary) and min/max (binary, W1 for 64-bit)
+  PABSB,
+  PABSW,
+  PABSD,
+  PABSQ,
+  PMINSB,
+  PMINSD,
+  PMINUW,
+  PMINUD,
+  PMAXSB,
+  PMAXSD,
+  PMAXUW,
+  PMAXUD,
+  KCMPGT,  // AVX-512 a, b: k2 = lanes a > b; imm = log2 lane bytes
   // AVX-512 lane masks through k2; imm = log2 lane bytes
   KCMPEQ,   // a, b: k2 = lanes equal (vpcmpeq*)
   VPMOVM2,  // d = k2 lanes all ones (vpmovm2*)
@@ -420,10 +437,14 @@ enum Cond : u8 { CB = 2,
                  CNE = 5,
                  CBE = 6,
                  CA = 7,
+                 CS = 8,
+                 CNS = 9,
                  CP = 10,
                  CNP = 11,
                  CL = 12,
-                 CLE = 14 };
+                 CGE = 13,
+                 CLE = 14,
+                 CG = 15 };
 inline u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : 0; }  // f16 needs AVX512-FP16, f128 a library
 enum RelKind : u16 { REL_PC32,
                      REL_CALL32,
@@ -528,7 +549,7 @@ struct X86 : Target {
   // the aux bits of a whole vector move of the unit
   u32 vecAux() const;
   // vector operations d = a op s whose s may be a memory operand (X_MEM)
-  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKLDQ) || (op >= PFADD && op <= PFACC); }
+  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKLDQ) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD); }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
     if (m32 && m.nd == 1 && !m.nu && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF))

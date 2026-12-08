@@ -32,6 +32,11 @@ enum class Op : u8 {
   Bswap,    // reverses the low imm / 8 bytes, zero extended
   Clz,      // leading zeros of the low imm bits (imm for 0), higher bits ignored
   UAddSat,  // unsigned saturating add of the low imm bits (8, 16, 32 or word), zero extended
+  Abs,      // |args[0]|, wrapping at word/lane width
+  SMin,
+  SMax,
+  UMin,
+  UMax,  // signed and unsigned integer minimum and maximum
   Eq,
   Ne,
   LtS,
@@ -455,13 +460,14 @@ enum Feature : u32 {
   // FToI halves) and unsigned words, kept by legalization (i386's x87)
   FT_FCVT64 = 1u << 27,
   FT_UADDSAT = 1u << 28,  // scalar unsigned saturating add (UAddSat)
-  FT_ALL = (1u << 29) - 1,
+  FT_ABS = 1u << 29,      // scalar integer absolute value (Abs)
+  FT_ALL = (1u << 30) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 29,
+  FT_FDIV = 1u << 30,
   // with FT_DIV: the divide gives the remainder itself (x86 edx, MIPS hi,
   // RISC-V rem), not by a product and difference after it
-  FT_REM = 1u << 30,
+  FT_REM = 1u << 31,
 };
 // a fused multiply-add instruction for float type ty
 inline bool hasFMA(u32 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }
@@ -518,6 +524,9 @@ enum VecCap : u32 {
   // (IRModule::fast)
   VC_FAPPROX = 1u << 20,
   VC_USAT = 1u << 21,  // UAddSat of integer lanes
+  VC_ABS = 1u << 22,   // Abs of integer lanes
+  VC_SMIN = 1u << 23,  // SMin, SMax of integer lanes
+  VC_UMIN = 1u << 24,  // UMin, UMax of integer lanes
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

@@ -93,6 +93,10 @@ static const char* names[] = {
     "paddq",
     "paddusb",
     "paddusw",
+    "pminub",
+    "pmaxub",
+    "pminsw",
+    "pmaxsw",
     "psubb",
     "psubw",
     "psubd",
@@ -182,6 +186,18 @@ static const char* names[] = {
     "pcmpgtw",
     "pcmpgtq",
     "pmuludq",
+    "pabsb",
+    "pabsw",
+    "pabsd",
+    "pabsq",
+    "pminsb",
+    "pminsd",
+    "pminuw",
+    "pminud",
+    "pmaxsb",
+    "pmaxsd",
+    "pmaxuw",
+    "pmaxud",
     "kcmpgt",
     "kcmpeq",
     "vpmovm2",
@@ -312,7 +328,7 @@ X86::X86(bool i386) {
   raOnStack = true;
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_UADDSAT;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_UADDSAT | FT_ABS;
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
   addr.indexDisp = true;
@@ -324,8 +340,8 @@ X86::X86(bool i386) {
   // the register file: its spill scratch pair is allocated where nothing spills
   vec.regs = 16;
   vec.splatLocal = true;
-  vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT;
-  vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT;
+  vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT | VC_UMIN;
+  vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT | VC_SMIN;
   vec.caps[2] = VC_INT | VC_MUL | VC_CMP;
   vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_CMP;
   for (u32 k = 1; k < 4; k++)
@@ -666,6 +682,10 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PADDQ:
   case PADDUSB:
   case PADDUSW:
+  case PMINUB:
+  case PMAXUB:
+  case PMINSW:
+  case PMAXSW:
   case PSUBB:
   case PSUBW:
   case PSUBD:
@@ -708,6 +728,18 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PCMPGTB:
   case PCMPGTW:
   case PCMPGTQ:
+  case PABSB:
+  case PABSW:
+  case PABSD:
+  case PABSQ:
+  case PMINSB:
+  case PMINSD:
+  case PMINUW:
+  case PMINUD:
+  case PMAXSB:
+  case PMAXSD:
+  case PMAXUW:
+  case PMAXUD:
     if (!(m.aux & X_MASK))
       s.cls = OC_VALU;
     break;
@@ -1037,8 +1069,14 @@ bool X86::enableExt64(std::string_view name) {
   if (name == "ssse3" || name == "sse4.1" || name == "avx") {
     // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
     ext = (ext & (EXT_SCALAR | EXT_SSSE3 | EXT_SSE41 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
-    if (ext & EXT_SSE41)
+    for (u32 k = 0; k < 3; k++)
+      vec.caps[k] |= VC_ABS;
+    if (ext & EXT_SSE41) {
       features |= FT_FROUND;  // roundsd, roundss
+      vec.caps[0] |= VC_SMIN;
+      vec.caps[1] |= VC_UMIN;
+      vec.caps[2] |= VC_SMIN | VC_UMIN;
+    }
     return true;
   }
   // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
@@ -1050,9 +1088,9 @@ bool X86::enableExt64(std::string_view name) {
     vec.bytes = 64;
     vec.partial = true;
     vec.regs = 32;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_USAT;
-    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN;
+    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA;
     vec.caps[5] = VC_FLOAT | VC_FMA;
     return true;
@@ -1063,6 +1101,8 @@ bool X86::enableExt64(std::string_view name) {
     ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
     vec.regs = 16;
+    for (u32 k = 0; k < 3; k++)
+      vec.caps[k] |= VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[3] |= VC_LT;
     vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA;
     vec.caps[5] = VC_FLOAT | VC_FMA;
@@ -1755,7 +1795,7 @@ struct X64Emitter : Emitter {
       r0 = 0;
     }
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR) ||
-         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC || (m.op >= ADDM && m.op <= FMAXM) || (m.op >= BTS && m.op <= BTCI)) &&
+         (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD)) && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC || (m.op >= ADDM && m.op <= FMAXM) || (m.op >= BTS && m.op <= BTCI)) &&
         r0 != r1)
       fatal("internal: two-address operands differ");
     // memory operands: the base after the registers, none for RIP relative
@@ -2079,6 +2119,10 @@ struct X64Emitter : Emitter {
     case PADDQ:
     case PADDUSB:
     case PADDUSW:
+    case PMINUB:
+    case PMAXUB:
+    case PMINSW:
+    case PMAXSW:
     case PSUBB:
     case PSUBW:
     case PSUBD:
@@ -2100,7 +2144,7 @@ struct X64Emitter : Emitter {
     case PUNPCKLWD:
     case PUNPCKLQDQ:
     case PUNPCKLDQ: {
-      static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xDC, 0xDD, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
+      static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xDC, 0xDD, 0xDA, 0xDE, 0xEA, 0xEE, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
                               0x58, 0x5C, 0x59, 0x5E, 0x58, 0x5C, 0x59, 0x5E, 0x60, 0x61, 0x6C, 0x62};
       u32 k = m.op - PADDB;
       vx(m, m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, 1, op[k], r0, r1, r2, m.aux & X_MEM, m.imm);
@@ -2238,6 +2282,18 @@ struct X64Emitter : Emitter {
       break;
     case PCMPGTQ: vx(m, 0x66, 2, 0x37, r0, r1, r2, false); break;
     case PMULUDQ: vx(m, 0x66, 1, 0xF4, r0, r1, r2, false); break;
+    case PABSB:
+    case PABSW:
+    case PABSD:
+    case PABSQ: vx(m, 0x66, 2, (u8)(0x1C + (m.op - PABSB)), r0, 0, r1, false); break;
+    case PMINSB:
+    case PMINSD:
+    case PMINUW:
+    case PMINUD:
+    case PMAXSB:
+    case PMAXSD:
+    case PMAXUW:
+    case PMAXUD: vx(m, 0x66, 2, (u8)(0x38 + (m.op - PMINSB)), r0, r1, r2, m.aux & X_MEM, m.imm); break;
     case SHUFPS:
       vx(m, 0, 1, 0xC6, r0, r1, r2, false);
       b8((u32)m.imm);

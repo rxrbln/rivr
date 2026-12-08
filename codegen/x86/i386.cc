@@ -153,7 +153,7 @@ bool X86::enableExt32(std::string_view name) {
   bool all = name == "all";
   if (name == "cmov" || all) {
     ext |= EXT_CMOV;
-    features |= FT_SELECT;
+    features |= FT_SELECT | FT_ABS;
     if (!all)
       return true;
   }
@@ -187,8 +187,8 @@ bool X86::enableExt32(std::string_view name) {
     features = (features | FT_FMOVE) & ~(u32)FT_MADD;
     vec.bytes = 16;
     vec.regs = 8;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN | VC_USAT;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT | VC_UMIN;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN | VC_USAT | VC_SMIN;
     vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN;
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
     // splats beyond the 8 registers made at each use, as on x86-64

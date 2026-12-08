@@ -124,6 +124,11 @@ enum Op : u16 {
   VFMUL,
   VFDIV,  // d, n, m
   VUQADD,
+  VABS,
+  VSMIN,
+  VSMAX,
+  VUMIN,
+  VUMAX,
   VNOT,
   VNEG,
   VFNEG,  // d, n
@@ -152,6 +157,11 @@ enum Op : u16 {
   ZFSUB,
   ZFMUL,  // d, n, m
   ZUQADD,
+  ZABS,
+  ZSMIN,
+  ZSMAX,
+  ZUMIN,
+  ZUMAX,
   ZNOT,
   ZNEG,
   ZFNEG,  // d, n under p0

@@ -208,7 +208,7 @@ struct Lower {
     if (isC(a) && foldUnary(op, a->ty, a->ty, a->imm, 0, false, M.wordBits, r))
       return icnst(r, a->ty);
     if (a->op == op)
-      return a->args[0];  // -(-x), ~~x
+      return op == Op::Abs ? a : a->args[0];  // abs(abs(x)), -(-x), ~~x
     Inst* i = emit(op, a);
     i->ty = a->ty;
     return vn(i);
@@ -377,9 +377,17 @@ struct Lower {
       i->imm = t->bits;
       return vn(i);
     }
-    case BI_ABS: return s ? norm(select(bin(Op::LtS, a, icnst(0, ty)), un(Op::Neg, a), a, ty), t) : a;
-    case BI_MIN: return select(bin(s ? Op::LtS : Op::LtU, a, b), a, b, ty);
-    default: return select(bin(s ? Op::LtS : Op::LtU, b, a), a, b, ty);
+    case BI_ABS:
+      if (!s)
+        return a;
+      return ty == IT_W ? norm(un(Op::Abs, a), t)
+                        : norm(select(bin(Op::LtS, a, icnst(0, ty)), un(Op::Neg, a), a, ty), t);
+    case BI_MIN:
+      return ty == IT_W ? bin(s ? Op::SMin : Op::UMin, a, b)
+                        : select(bin(s ? Op::LtS : Op::LtU, a, b), a, b, ty);
+    default:
+      return ty == IT_W ? bin(s ? Op::SMax : Op::UMax, a, b)
+                        : select(bin(s ? Op::LtS : Op::LtU, b, a), a, b, ty);
     }
   }
 

@@ -126,6 +126,10 @@ static bool foldN(Op op, i64 a, i64 b, u32 n, i64& r) {
   case Op::LeS: v = sa <= sb; break;
   case Op::LtU: v = ua < ub; break;
   case Op::LeU: v = ua <= ub; break;
+  case Op::SMin: v = sa < sb ? ua : ub; break;
+  case Op::SMax: v = sa > sb ? ua : ub; break;
+  case Op::UMin: v = ua < ub ? ua : ub; break;
+  case Op::UMax: v = ua > ub ? ua : ub; break;
   case Op::MulHU: v = n < 64 ? (ua * ub) >> n : mulHi64(ua, ub); break;
   default: return false;
   }
@@ -171,6 +175,10 @@ static bool fold64(Op op, i64 a, i64 b, i64& r) {
   case Op::LeS: r = a <= b; return true;
   case Op::LtU: r = ua < ub; return true;
   case Op::LeU: r = ua <= ub; return true;
+  case Op::SMin: r = a < b ? a : b; return true;
+  case Op::SMax: r = a > b ? a : b; return true;
+  case Op::UMin: r = ua < ub ? a : b; return true;
+  case Op::UMax: r = ua > ub ? a : b; return true;
   default: return false;
   }
 }
@@ -224,6 +232,11 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
   switch (op) {
   case Op::Neg: r = canonTy((i64)(0 - (u64)a), srcTy, wordBits); return true;
   case Op::Not: r = canonTy(~a, srcTy, wordBits); return true;
+  case Op::Abs: {
+    i64 sa = extConst(a, sb, true);
+    r = canonTy(sa < 0 ? (i64)(0 - (u64)sa) : sa, srcTy, wordBits);
+    return true;
+  }
   case Op::SExt:
   case Op::ZExt: r = canonW(extConst(a, (u32)imm, op == Op::SExt), wordBits); return true;
   case Op::Ext64: r = canonTy(sign ? a : extConst(a, sb, false), ty, wordBits); return true;

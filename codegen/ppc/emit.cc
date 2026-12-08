@@ -154,6 +154,22 @@ static const char* names[] = {
     "vaddubs",
     "vadduhs",
     "vadduws",
+    "vminsb",
+    "vminsh",
+    "vminsw",
+    "vminsd",
+    "vmaxsb",
+    "vmaxsh",
+    "vmaxsw",
+    "vmaxsd",
+    "vminub",
+    "vminuh",
+    "vminuw",
+    "vminud",
+    "vmaxub",
+    "vmaxuh",
+    "vmaxuw",
+    "vmaxud",
     "vcmpequb",
     "vcmpequh",
     "vcmpequw",
@@ -747,7 +763,7 @@ bool PPC::enableExt(std::string_view name) {
   vec.regs = 28;
   if (ext & EXT_VSX) {
     for (u32 k = 0; k < 4; k++)
-      vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | (k < 3 ? (u32)VC_USAT : 0u) | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
+      vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_SMIN | VC_UMIN | (k < 3 ? (u32)VC_USAT : 0u) | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
     // vperm of 16 bytes, misaligned loads (lxvd2x) of the blocks
     vec.perm = 16;
@@ -757,7 +773,7 @@ bool PPC::enableExt(std::string_view name) {
   vec.align = 16;
   vec.realign = vec.unpack = true;
   for (u32 k = 0; k < 3; k++)
-    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_USAT | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u);
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;
   return true;
 }
@@ -1232,10 +1248,27 @@ struct PpcEmitter : Emitter {
     case VADDUBS:
     case VADDUHS:
     case VADDUWS:
+    case VMINSB:
+    case VMINSH:
+    case VMINSW:
+    case VMINSD:
+    case VMAXSB:
+    case VMAXSH:
+    case VMAXSW:
+    case VMAXSD:
+    case VMINUB:
+    case VMINUH:
+    case VMINUW:
+    case VMINUD:
+    case VMAXUB:
+    case VMAXUH:
+    case VMAXUW:
+    case VMAXUD:
     case VBPERMQ: {
       static const u16 xo[] = {0, 64, 128, 192, 1024, 1088, 1152, 1216, 1028, 1156, 1220, 1284, 137, 260, 324,
                                388, 1476, 516, 580, 644, 1732, 772, 836, 900, 964, 4, 68, 132, 196, 12, 76,
-                               140, 268, 332, 396, 14, 78, 1102, 72, 512, 576, 640};
+                               140, 268, 332, 396, 14, 78, 1102, 72, 512, 576, 640,
+                               770, 834, 898, 962, 258, 322, 386, 450, 514, 578, 642, 706, 2, 66, 130, 194};
       b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.op == VBPERMQ ? 1356u : xo[m.op - VADDUBM]));
       break;
     }

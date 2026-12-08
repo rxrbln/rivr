@@ -678,6 +678,37 @@ struct Expander {
       }
       return w(Op::And, w(Op::Or, s, w(Op::Neg, ov)), m);
     }
+    case Op::Abs: {
+      if (i->ty != IT_W || has(FT_ABS))
+        return nullptr;
+      if (has(FT_SELECT)) {
+        Inst *c = w(Op::LtS, a, k(0)), *n = w(Op::Neg, a);
+        Inst* sel = raw(Op::Select, c, n);
+        addArg(sel, a);
+        return sel;
+      }
+      Inst* s = w(Op::ShrA, a, k(W - 1));
+      return w(Op::Sub, w(Op::Xor, a, s), s);
+    }
+    case Op::SMin:
+    case Op::SMax:
+    case Op::UMin:
+    case Op::UMax: {
+      if (i->ty != IT_W)
+        return nullptr;
+      Op cmpOp = i->op == Op::SMin || i->op == Op::SMax ? Op::LtS : Op::LtU;
+      bool isMin = i->op == Op::SMin || i->op == Op::UMin;
+      Inst *x = a, *y = i->args[1];
+      if (x->op == Op::Const && y->op != Op::Const)
+        std::swap(x, y);
+      Inst *c = w(cmpOp, x, y), *tv = isMin ? x : y, *fv = isMin ? y : x;
+      if (has(FT_SELECT)) {
+        Inst* sel = raw(Op::Select, c, tv);
+        addArg(sel, fv);
+        return sel;
+      }
+      return w(Op::Xor, fv, w(Op::And, w(Op::Xor, tv, fv), w(Op::Sub, k(0), c)));
+    }
     case Op::Load:
       if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next))
         return nullptr;

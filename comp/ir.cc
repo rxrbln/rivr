@@ -29,6 +29,11 @@ static const char* opNames[] = {
     "bswap",
     "clz",
     "uaddsat",
+    "abs",
+    "smin",
+    "smax",
+    "umin",
+    "umax",
     "eq",
     "ne",
     "lts",
@@ -134,6 +139,7 @@ const char* featureName(u32 bit) {
   case FT_FMAF: return "fmaf";
   case FT_FCVT64: return "fcvt64";
   case FT_UADDSAT: return "uaddsat";
+  case FT_ABS: return "abs";
   case FT_FDIV: return "fdiv";
   case FT_REM: return "rem";
   default: return "?";

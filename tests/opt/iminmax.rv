@@ -1,0 +1,166 @@
+// exit: 0
+// integer abs, smin, smax, umin, umax from builtins and select idioms,
+// vectorized with native lane ops, scalar x86 neg+cmovs and single-flag cmov
+// ir-target: x86-64
+// ir: = abs
+// ir: :v16 = smin
+// ir: :v16 = smax
+// ir: :v8 = umin
+// ir: :v8 = umax
+// modes: soft ext
+pub fn i64 abs64_sel(i64 x) return if (x < 0) -x else x;
+
+pub fn i64 abs64_bi(i64 x) return abs(x);
+
+pub fn i32 abs32_bi(i32 x) return abs(x);
+
+pub fn i16 abs16_bi(i16 x) return abs(x);
+
+pub fn i8 abs8_bi(i8 x) return abs(x);
+
+pub fn i64 smin64(i64 a, i64 b) return if (a < b) a else b;
+
+pub fn i64 smax64(i64 a, i64 b) return if (a > b) a else b;
+
+pub fn u64 umin64(u64 a, u64 b) return min(a, b);
+
+pub fn u64 umax64(u64 a, u64 b) return max(a, b);
+
+pub fn i32 clamp_nonneg(i32 x) {
+    i32 a = abs(x);
+    if (a > 255) 255 else a
+}
+
+pub fn vec_s16(*i16 lo, *i16 hi, *i16 ab, *i16 a, *i16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        lo[i] = min(a[i], b[i]);
+        hi[i] = max(a[i], b[i]);
+        ab[i] = abs(a[i]);
+    }
+}
+
+pub fn vec_u8(*u8 lo, *u8 hi, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        lo[i] = if (a[i] < b[i]) a[i] else b[i];
+        hi[i] = if (a[i] > b[i]) a[i] else b[i];
+    }
+}
+
+pub fn vec_s32(*i32 lo, *i32 hi, *i32 ab, *i32 a, *i32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        lo[i] = min(a[i], b[i]);
+        hi[i] = max(a[i], b[i]);
+        ab[i] = abs(a[i]);
+    }
+}
+
+pub fn vec_u32(*u32 lo, *u32 hi, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        lo[i] = min(a[i], b[i]);
+        hi[i] = max(a[i], b[i]);
+    }
+}
+
+pub fn vec_s64(*i64 lo, *i64 hi, *i64 ab, *i64 a, *i64 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        lo[i] = min(a[i], b[i]);
+        hi[i] = max(a[i], b[i]);
+        ab[i] = abs(a[i]);
+    }
+}
+
+pub fn vec_u64(*u64 lo, *u64 hi, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        lo[i] = min(a[i], b[i]);
+        hi[i] = max(a[i], b[i]);
+    }
+}
+
+fn isize main() {
+    isize bad = 0;
+    const i64 I64_MIN = 1 << 63;
+    const i64 I64_MAX = ~(1 << 63);
+    [7]i64 s64 = [I64_MIN, I64_MIN + 1, -100, -1, 0, 1, I64_MAX];
+    for (isize i = 0; i < countof(s64); i += 1) {
+        i64 x = s64[i];
+        i64 ea = if (x < 0) -x else x;
+        if (abs64_sel(x) != ea)
+            bad += 1;
+        if (abs64_bi(x) != ea)
+            bad += 1;
+        for (isize j = 0; j < countof(s64); j += 1) {
+            i64 y = s64[j];
+            if (smin64(x, y) != (if (x < y) x else y))
+                bad += 1;
+            if (smax64(x, y) != (if (x > y) x else y))
+                bad += 1;
+            u64 ux = x as u64, uy = y as u64;
+            if (umin64(ux, uy) != (if (ux < uy) ux else uy))
+                bad += 1;
+            if (umax64(ux, uy) != (if (ux > uy) ux else uy))
+                bad += 1;
+        }
+    }
+    if (abs8_bi(-128) != -128 || abs8_bi(-127) != 127 || abs8_bi(0) != 0 || abs8_bi(127) != 127)
+        bad += 1;
+    if (abs16_bi(-32768) != -32768 || abs16_bi(-32767) != 32767 || abs16_bi(0) != 0)
+        bad += 1;
+    i32 i32_min = -2147483647 - 1;
+    if (abs32_bi(i32_min) != i32_min || abs32_bi(-12345) != 12345 || abs32_bi(0) != 0)
+        bad += 1;
+    if (clamp_nonneg(-500) != 255 || clamp_nonneg(-42) != 42 || clamp_nonneg(0) != 0 ||
+            clamp_nonneg(300) != 255)
+        bad += 1;
+
+    const isize N = 67;
+    [N]u8 ua, ub, u8lo, u8hi;
+    [N]i16 sa16, sb16, s16lo, s16hi, s16ab;
+    [N]i32 sa32, sb32, s32lo, s32hi, s32ab;
+    [N]u32 ua32, ub32, u32lo, u32hi;
+    [N]i64 sa64, sb64, s64lo, s64hi, s64ab;
+    [N]u64 ua64, ub64, u64lo, u64hi;
+    for (isize i = 0; i < N; i += 1) {
+        ua[i] = ((i * 37) & 0xff) as u8;
+        ub[i] = ((i * 71 + 128) & 0xff) as u8;
+        sa16[i] = if (i == 0) -32768 else (((i * 997) & 0xffff) - 32768) as i16;
+        sb16[i] = (((i * 1301 + 5000) & 0xffff) - 32768) as i16;
+        sa32[i] = if (i == 0) i32_min else (i as i32 - 33) * 10000000;
+        sb32[i] = (33 - i as i32) * 12345678;
+        ua32[i] = sa32[i] as u32;
+        ub32[i] = sb32[i] as u32;
+        sa64[i] = if (i == 0) I64_MIN else (i as i64 - 33) * 1000000000000;
+        sb64[i] = (33 - i as i64) * 1234567890123;
+        ua64[i] = sa64[i] as u64;
+        ub64[i] = sb64[i] as u64;
+    }
+    vec_u8(&u8lo[0], &u8hi[0], &ua[0], &ub[0], N);
+    vec_s16(&s16lo[0], &s16hi[0], &s16ab[0], &sa16[0], &sb16[0], N);
+    vec_s32(&s32lo[0], &s32hi[0], &s32ab[0], &sa32[0], &sb32[0], N);
+    vec_u32(&u32lo[0], &u32hi[0], &ua32[0], &ub32[0], N);
+    vec_s64(&s64lo[0], &s64hi[0], &s64ab[0], &sa64[0], &sb64[0], N);
+    vec_u64(&u64lo[0], &u64hi[0], &ua64[0], &ub64[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (u8lo[i] != (if (ua[i] < ub[i]) ua[i] else ub[i]) ||
+                u8hi[i] != (if (ua[i] > ub[i]) ua[i] else ub[i]))
+            bad += 1;
+        if (s16lo[i] != (if (sa16[i] < sb16[i]) sa16[i] else sb16[i]) ||
+                s16hi[i] != (if (sa16[i] > sb16[i]) sa16[i] else sb16[i]) ||
+                s16ab[i] != (if (sa16[i] < 0) -sa16[i] else sa16[i]))
+            bad += 1;
+        if (s32lo[i] != (if (sa32[i] < sb32[i]) sa32[i] else sb32[i]) ||
+                s32hi[i] != (if (sa32[i] > sb32[i]) sa32[i] else sb32[i]) ||
+                s32ab[i] != (if (sa32[i] < 0) -sa32[i] else sa32[i]))
+            bad += 1;
+        if (u32lo[i] != (if (ua32[i] < ub32[i]) ua32[i] else ub32[i]) ||
+                u32hi[i] != (if (ua32[i] > ub32[i]) ua32[i] else ub32[i]))
+            bad += 1;
+        if (s64lo[i] != (if (sa64[i] < sb64[i]) sa64[i] else sb64[i]) ||
+                s64hi[i] != (if (sa64[i] > sb64[i]) sa64[i] else sb64[i]) ||
+                s64ab[i] != (if (sa64[i] < 0) -sa64[i] else sa64[i]))
+            bad += 1;
+        if (u64lo[i] != (if (ua64[i] < ub64[i]) ua64[i] else ub64[i]) ||
+                u64hi[i] != (if (ua64[i] > ub64[i]) ua64[i] else ub64[i]))
+            bad += 1;
+    }
+    bad
+}

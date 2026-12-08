@@ -34,6 +34,22 @@ static const VecForm vecForms[] = {
     {::Op::Add, VL_64, VS_BIN, PADDQ},
     {::Op::UAddSat, VL_8, VS_BIN, PADDUSB},
     {::Op::UAddSat, VL_16, VS_BIN, PADDUSW},
+    {::Op::Abs, VL_8, VS_UN, PABSB},
+    {::Op::Abs, VL_16, VS_UN, PABSW},
+    {::Op::Abs, VL_32, VS_UN, PABSD},
+    {::Op::Abs, VL_64, VS_UN, PABSQ},
+    {::Op::SMin, VL_8, VS_BIN, PMINSB},
+    {::Op::SMin, VL_16, VS_BIN, PMINSW},
+    {::Op::SMin, VL_32 | VL_64, VS_BIN, PMINSD},
+    {::Op::SMax, VL_8, VS_BIN, PMAXSB},
+    {::Op::SMax, VL_16, VS_BIN, PMAXSW},
+    {::Op::SMax, VL_32 | VL_64, VS_BIN, PMAXSD},
+    {::Op::UMin, VL_8, VS_BIN, PMINUB},
+    {::Op::UMin, VL_16, VS_BIN, PMINUW},
+    {::Op::UMin, VL_32 | VL_64, VS_BIN, PMINUD},
+    {::Op::UMax, VL_8, VS_BIN, PMAXUB},
+    {::Op::UMax, VL_16, VS_BIN, PMAXUW},
+    {::Op::UMax, VL_32 | VL_64, VS_BIN, PMAXUD},
     {::Op::Sub, VL_8, VS_BIN, PSUBB},
     {::Op::Sub, VL_16, VS_BIN, PSUBW},
     {::Op::Sub, VL_32, VS_BIN, PSUBD},
@@ -436,7 +452,12 @@ struct Sel : ISel {
   // a compare with 0 is a test: the same flags for every condition
   // compare c's operands, their low 32 bits for imm 32 (aux 1); the
   // condition of c, of the operands swapped when a constant comes first
-  static bool one(u8 cc) { return cc == CB || cc == CAE || cc == CE || cc == CNE; }
+  static bool one(u8 cc) { return cc == CB || cc == CAE || cc == CE || cc == CNE || cc == CS || cc == CNS; }
+  bool nonNeg(Inst* x, u32 cw) {
+    if (isC(x))
+      return cw == 32 ? (i32)x->imm >= 0 : x->imm >= 0;
+    return x->zeroAbove && x->zeroAbove < cw;
+  }
   u8 cmp(Inst* c, bool cmov = false) {
     if (c->op == ::Op::Or)
       return pairCmp(c);
@@ -463,13 +484,33 @@ struct Sel : ISel {
       return self ? (u8)CNE : cond(c->op);
     }
     Inst *a = c->args[0], *b = c->args[1];
+    u32 cw = c->imm == 32 || m32 ? 32 : 64;
     u8 cc = cond(c->op);
+    // signed compares of non-negative operands are unsigned (single-flag CF)
+    if ((c->op == ::Op::LtS || c->op == ::Op::LeS) && nonNeg(a, cw) && nonNeg(b, cw))
+      cc = c->op == ::Op::LtS ? (u8)CB : (u8)CBE;
+    auto canInc = [&](u8 sc, i64 v) {
+      u64 top = cw == 32 ? 0xffffffffull : ~0ull;
+      return (sc == CA || sc == CBE) && ((u64)v & top) != top && fits32(v + 1);
+    };
     // a cmov keeps a condition of one flag (two run at half throughput on Zen 5)
-    if (cImm(a) && !cImm(b) && (!cmov || !a->imm || one(swapped(cc)) || !one(cc))) {
+    if (cImm(a) && !cImm(b) && (!cmov || !a->imm || one(swapped(cc)) || canInc(swapped(cc), a->imm) || !one(cc))) {
       std::swap(a, b);
       cc = swapped(cc);
     }
-    cmpOps(a, cImm(b) ? nullptr : b, cImm(b) ? b->imm : 0, c->imm == 32);
+    // compare with 0 clears OF: SF alone for < 0 / >= 0
+    if (cImm(b) && !b->imm) {
+      if (cc == CL)
+        cc = CS;
+      else if (cc == CGE)
+        cc = CNS;
+    }
+    i64 k = cImm(b) ? b->imm : 0;
+    if (cmov && cImm(b) && canInc(cc, k)) {
+      k++;
+      cc = cc == CA ? (u8)CAE : (u8)CB;
+    }
+    cmpOps(a, cImm(b) ? nullptr : b, k, c->imm == 32);
     return cc;
   }
   // the flags of a - b, of a - k without b
@@ -2643,6 +2684,15 @@ struct Sel : ISel {
       put(o);
       if (wb < 32 && (!i->lowBits || i->lowBits > wb))
         put(mRR(wb == 8 ? MOVZX8R : MOVZX16R, d, d));
+      break;
+    }
+    case ::Op::Abs: {
+      u32 ra = reg(a), d = v(i);
+      put(mMV(d, ra));
+      put(mRR(NEG, d, d));
+      MInst c = m2(CMOVCC, d, ra);
+      c.imm = CS;
+      put(c);
       break;
     }
     case ::Op::Neg:

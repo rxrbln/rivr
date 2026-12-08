@@ -137,6 +137,10 @@ const OpInfo info[] = {
     {"vxor.vv", F_V, 0x57, 0, 0x0b},
     {"vmul.vv", F_V, 0x57, 2, 0x25},
     {"vsaddu.vv", F_V, 0x57, 0, 0x20},
+    {"vmin.vv", F_V, 0x57, 0, 0x05},
+    {"vmax.vv", F_V, 0x57, 0, 0x07},
+    {"vminu.vv", F_V, 0x57, 0, 0x04},
+    {"vmaxu.vv", F_V, 0x57, 0, 0x06},
     {"vadd.vx", F_V, 0x57, 4, 0x00},
     {"vsub.vx", F_V, 0x57, 4, 0x02},
     {"vrsub.vx", F_V, 0x57, 4, 0x03},
@@ -145,6 +149,10 @@ const OpInfo info[] = {
     {"vxor.vx", F_V, 0x57, 4, 0x0b},
     {"vmul.vx", F_V, 0x57, 6, 0x25},
     {"vsaddu.vx", F_V, 0x57, 4, 0x20},
+    {"vmin.vx", F_V, 0x57, 4, 0x05},
+    {"vmax.vx", F_V, 0x57, 4, 0x07},
+    {"vminu.vx", F_V, 0x57, 4, 0x04},
+    {"vmaxu.vx", F_V, 0x57, 4, 0x06},
     {"vsll.vx", F_V, 0x57, 4, 0x25},
     {"vsrl.vx", F_V, 0x57, 4, 0x28},
     {"vsra.vx", F_V, 0x57, 4, 0x29},
@@ -349,7 +357,7 @@ bool RISCV::enableExt(std::string_view name) {
     // X100, UTF-8 validation of mixed text best from 18 scalar steps on
     vec.xfer = 32;
     for (u32 k = 0; k < 4; k++)
-      vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_USAT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
+      vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
   }
   // vector rotates

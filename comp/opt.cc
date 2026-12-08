@@ -77,7 +77,7 @@ struct Opt {
 
   static bool binary(Op o) {
     return (o >= Op::Add && o <= Op::RotR) || isCmp(o) || (o >= Op::FAdd && o <= Op::FDiv) || isFCmp(o) ||
-           o == Op::UAddSat || o == Op::MulHU;
+           o == Op::UAddSat || (o >= Op::SMin && o <= Op::UMax) || o == Op::MulHU;
   }
   static bool unary(Op o) {
     switch (o) {
@@ -93,6 +93,7 @@ struct Opt {
     case Op::Trunc64:
     case Op::Bitcast:
     case Op::Clz:
+    case Op::Abs:
       return true;
     default: return false;
     }
@@ -196,6 +197,22 @@ struct Opt {
     case Op::UAddSat: {
       u32 a = arg(0), b = arg(1), n = (a > b ? a : b) + 1;
       return cap(n < (u32)x->imm ? n : (u32)x->imm);
+    }
+    case Op::Abs: return arg(0);
+    case Op::UMin: {
+      u32 a = arg(0), b = arg(1);
+      return a < b ? a : b;
+    }
+    case Op::UMax: {
+      u32 a = arg(0), b = arg(1);
+      return a > b ? a : b;
+    }
+    case Op::SMin:
+    case Op::SMax: {
+      u32 a = arg(0), b = arg(1);
+      if (a >= W || b >= W)
+        return W;
+      return x->op == Op::SMin ? (a < b ? a : b) : (a > b ? a : b);
     }
     case Op::Mul: return cap(arg(0) + arg(1));
     case Op::ShrL:
@@ -609,6 +626,70 @@ struct Opt {
     return false;
   }
 
+  // integer abs, smin, smax, umin, umax from select idioms
+  bool foldAbsMinMax(Inst* i) {
+    if (expanded || i->ty != IT_W)
+      return false;
+    Inst *c = i->args[0], *t = i->args[1], *e = i->args[2];
+    if (!isCmp(c->op) || c->imm)
+      return false;
+    Inst *a = c->args[0], *b = c->args[1];
+    auto toUn = [&](Op op, Inst* x) {
+      for (Inst* o : i->args)
+        removeUser(o, i);
+      i->args.clear();
+      i->op = op;
+      i->imm = 0;
+      addArg(i, x);
+      changed = true;
+      return true;
+    };
+    auto toBin = [&](Op op, Inst* x, Inst* y) {
+      for (Inst* o : i->args)
+        removeUser(o, i);
+      i->args.clear();
+      i->op = op;
+      i->imm = 0;
+      addArg(i, x);
+      addArg(i, y);
+      changed = true;
+      return true;
+    };
+    auto isNegOf = [](Inst* n, Inst* x) {
+      return (n->op == Op::Neg && n->args[0] == x) || (n->op == Op::Sub && isK(n->args[0], 0) && n->args[1] == x);
+    };
+    // abs(x): (x < 0 ? -x : x), (x <= 0 ? -x : x), (0 <= x ? x : -x), (0 < x ? x : -x)
+    if (c->op == Op::LtS || c->op == Op::LeS) {
+      if (isK(b, 0) && e == a && isNegOf(t, a))
+        return toUn(Op::Abs, a);
+      if (isK(a, 0) && t == b && isNegOf(e, b))
+        return toUn(Op::Abs, b);
+    }
+    if (c->op == Op::Eq || c->op == Op::Ne)
+      return false;
+    bool sg = c->op == Op::LtS || c->op == Op::LeS;
+    if (t == a && e == b)
+      return toBin(sg ? Op::SMin : Op::UMin, a, b);
+    if (t == b && e == a)
+      return toBin(sg ? Op::SMax : Op::UMax, a, b);
+    // off-by-one constant boundary: (x < k ? x : k - 1) -> min(x, k - 1), etc.
+    u32 W = M.wordBits;
+    i64 wmin = W >= 64 ? INT64_MIN : -(1ll << (W - 1));
+    i64 wmax = W >= 64 ? INT64_MAX : (1ll << (W - 1)) - 1;
+    u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
+    auto canDec = [&](i64 k) { return sg ? k > wmin : ((u64)k & wmask) > 0; };
+    auto canInc = [&](i64 k) { return sg ? k < wmax : ((u64)k & wmask) < wmask; };
+    if ((c->op == Op::LtS || c->op == Op::LtU) && isC(b) && canDec(b->imm) && t == a && isK(e, canonW(b->imm - 1, W)))
+      return toBin(sg ? Op::SMin : Op::UMin, a, e);
+    if ((c->op == Op::LeS || c->op == Op::LeU) && isC(a) && canDec(a->imm) && e == b && isK(t, canonW(a->imm - 1, W)))
+      return toBin(sg ? Op::SMin : Op::UMin, b, t);
+    if ((c->op == Op::LtS || c->op == Op::LtU) && isC(a) && canInc(a->imm) && t == b && isK(e, canonW(a->imm + 1, W)))
+      return toBin(sg ? Op::SMax : Op::UMax, b, e);
+    if ((c->op == Op::LeS || c->op == Op::LeU) && isC(b) && canInc(b->imm) && e == a && isK(t, canonW(b->imm + 1, W)))
+      return toBin(sg ? Op::SMax : Op::UMax, a, t);
+    return false;
+  }
+
   bool simplifyInst(Inst* i) {
     i64 r;
     if (knownBits(i))
@@ -635,7 +716,9 @@ struct Opt {
           return true;
         }
       }
-      return foldUAddSat(i);
+      if (foldUAddSat(i))
+        return true;
+      return foldAbsMinMax(i);
     }
     if (i->op == Op::Load)
       return foldLoad(i);
@@ -696,6 +779,24 @@ struct Opt {
           replace(i, a);
           return true;
         }
+        // min(x + y, 2^w - 1) -> uaddsat_w(x, y) when x, y fit in w bits
+        if (!expanded && i->ty == IT_W && (i->op == Op::UMin || i->op == Op::SMin) && isC(b) && a->op == Op::Add && a->ty == IT_W) {
+          u32 W = M.wordBits;
+          u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1, u = (u64)b->imm & wmask;
+          for (u32 w : {8u, 16u, 32u}) {
+            if (w >= W || u != (1ull << w) - 1)
+              continue;
+            Inst *x = a->args[0], *y = a->args[1];
+            if (width(x) <= w && width(y) <= w) {
+              setArg(i, 0, x);
+              setArg(i, 1, y);
+              i->op = Op::UAddSat;
+              i->imm = w;
+              changed = true;
+              return true;
+            }
+          }
+        }
       }
       return false;
     }
@@ -719,6 +820,17 @@ struct Opt {
       if ((i->op == Op::Neg || i->op == Op::Not || i->op == Op::FNeg) && a->op == i->op) {
         replace(i, a->args[0]);
         return true;
+      }
+      if (i->op == Op::Abs && i->ty == IT_W) {
+        if (a->op == Op::Abs || width(a) < M.wordBits) {
+          replace(i, a);
+          return true;
+        }
+        if (a->op == Op::Neg && a->ty == IT_W) {
+          setArg(i, 0, a->args[0]);
+          changed = true;
+          return true;
+        }
       }
       // an extension of a value already extended at most as wide
       if ((i->op == Op::SExt || i->op == Op::ZExt) && a->op == i->op && a->imm <= i->imm) {
@@ -2429,6 +2541,10 @@ struct Opt {
       return ok;
     }
     case Op::Select: return depth && extendedFrom(x->args[1], b, sign, depth - 1) && extendedFrom(x->args[2], b, sign, depth - 1);
+    case Op::SMin:
+    case Op::SMax:
+    case Op::UMin:
+    case Op::UMax: return depth && extendedFrom(x->args[0], b, sign, depth - 1) && extendedFrom(x->args[1], b, sign, depth - 1);
     case Op::Add: return depth && fitsIncrement(x, b, sign, depth - 1);
     default: return false;
     }
@@ -4287,12 +4403,17 @@ struct Opt {
           break;
         case Op::Add:
         case Op::Sub: n = max(a, c) + 1; break;
-        case Op::Neg: n = a + 1; break;
+        case Op::Neg:
+        case Op::Abs: n = a + 1; break;
         case Op::Not: n = a; break;
         case Op::Mul: n = a + c; break;
         case Op::And:
         case Op::Or:
-        case Op::Xor: n = max(a, c); break;
+        case Op::Xor:
+        case Op::SMin:
+        case Op::SMax:
+        case Op::UMin:
+        case Op::UMax: n = max(a, c); break;
         case Op::Shl: n = sh >= 0 ? a + (u32)sh : W; break;
         case Op::ShrA:
           n = sh < 0 ? W : a > sh ? a - (u32)sh
@@ -4382,14 +4503,29 @@ struct Opt {
           }
         }
       }
-    Vec<u8> sw;
+    Vec<u8> sw, ub;
     signWidths(sw);
+    // unsigned bit widths in RPO, using signWidths for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
+    ub.resize(f->nextId);
+    ub.fill((u8)M.wordBits);
+    for (Block* bb : rpo)
+      for (Inst* i : bb->insts) {
+        if (i->dead || i->ty != IT_W)
+          continue;
+        u32 wd = widthOf(i, [&](u32 k) {
+          Inst* a = i->args[k];
+          return a->ty == IT_W && a->id < ub.n ? (u32)ub[a->id] : M.wordBits;
+        });
+        if (i->op == Op::Abs && i->args[0]->ty == IT_W && sw[i->args[0]->id] && sw[i->args[0]->id] < wd)
+          wd = sw[i->args[0]->id];
+        ub[i->id] = (u8)(wd < M.wordBits ? wd : M.wordBits);
+      }
     for (Block* bb : f->blocks)
       for (Inst* i : bb->insts) {
         if (i->dead || i->ty != IT_W)
           continue;
         i->lowBits = dem[i->id] < M.wordBits ? dem[i->id] : 0;
-        u32 wd = width(i);
+        u32 wd = ub[i->id];
         i->zeroAbove = wd && wd < M.wordBits ? (u8)wd : 0;
         if ((i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm)
           replace(i, i->args[0]);

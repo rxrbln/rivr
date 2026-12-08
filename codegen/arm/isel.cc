@@ -40,6 +40,11 @@ static bool addImm(i64 v) { return v > -4096 && v < 4096; }
 static const VecForm neonForms[] = {
     {::Op::Add, VL_INT, VS_BIN, VADD},
     {::Op::UAddSat, VL_INT, VS_BIN, VUQADD},
+    {::Op::Abs, VL_INT, VS_UN, VABS},
+    {::Op::SMin, VL_8 | VL_16 | VL_32, VS_BIN, VSMIN},
+    {::Op::SMax, VL_8 | VL_16 | VL_32, VS_BIN, VSMAX},
+    {::Op::UMin, VL_8 | VL_16 | VL_32, VS_BIN, VUMIN},
+    {::Op::UMax, VL_8 | VL_16 | VL_32, VS_BIN, VUMAX},
     {::Op::Sub, VL_INT, VS_BIN, VSUB},
     {::Op::Mul, VL_8 | VL_16 | VL_32, VS_BIN, VMUL},
     {::Op::And, VL_INT, VS_BIN, VAND},
@@ -59,6 +64,7 @@ static const VecForm neonForms[] = {
 static const VecForm sveForms[] = {
     {::Op::Add, VL_INT, VS_BIN, ZADD},
     {::Op::UAddSat, VL_INT, VS_BIN, ZUQADD},
+    {::Op::Abs, VL_INT, VS_UN, ZABS},
     {::Op::Sub, VL_INT, VS_BIN, ZSUB},
     {::Op::And, VL_INT, VS_BIN, ZAND},
     {::Op::Or, VL_INT, VS_BIN, ZORR},
@@ -1134,10 +1140,19 @@ struct Sel : ISel {
     }
     // SVE: destructive under p0, movprfx d, a; op d, p0/m, d, b
     case ::Op::Mul:
-    case ::Op::FDiv: {
+    case ::Op::FDiv:
+    case ::Op::SMin:
+    case ::Op::SMax:
+    case ::Op::UMin:
+    case ::Op::UMax: {
       u32 ra = reg(a), rb = reg(b);
       put(vu(MOVPRFX, v(i), ra, 0));
-      put(vm(i->op == ::Op::Mul ? ZMUL : ZFDIV, v(i), v(i), rb, sz));
+      u16 op = i->op == ::Op::Mul ? ZMUL : i->op == ::Op::FDiv ? ZFDIV
+                                       : i->op == ::Op::SMin   ? ZSMIN
+                                       : i->op == ::Op::SMax   ? ZSMAX
+                                       : i->op == ::Op::UMin   ? ZUMIN
+                                                               : ZUMAX;
+      put(vm(op, v(i), v(i), rb, sz));
       break;
     }
     case ::Op::RotL:

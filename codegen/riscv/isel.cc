@@ -61,6 +61,10 @@ void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs) {
 static const VecForm vecForms[] = {
     {::Op::Add, VL_INT, VS_BIN, VADD_VV},
     {::Op::UAddSat, VL_INT, VS_BIN, VSADDU_VV},
+    {::Op::SMin, VL_INT, VS_BIN, VMIN_VV},
+    {::Op::SMax, VL_INT, VS_BIN, VMAX_VV},
+    {::Op::UMin, VL_INT, VS_BIN, VMINU_VV},
+    {::Op::UMax, VL_INT, VS_BIN, VMAXU_VV},
     {::Op::Sub, VL_INT, VS_BIN, VSUB_VV},
     {::Op::And, VL_INT, VS_BIN, VAND_VV},
     {::Op::Or, VL_INT, VS_BIN, VOR_VV},
@@ -88,6 +92,10 @@ struct VxForm {
 static const VxForm vxForms[] = {
     {::Op::Add, VADD_VX, 0, true},
     {::Op::UAddSat, VSADDU_VX, 0, true},
+    {::Op::SMin, VMIN_VX, 0, true},
+    {::Op::SMax, VMAX_VX, 0, true},
+    {::Op::UMin, VMINU_VX, 0, true},
+    {::Op::UMax, VMAXU_VX, 0, true},
     {::Op::Sub, VSUB_VX, VRSUB_VX, false},
     {::Op::And, VAND_VX, 0, true},
     {::Op::Or, VOR_VX, 0, true},

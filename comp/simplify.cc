@@ -72,7 +72,38 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
         v = b;
     }
     break;
+  case Op::SMin:
+  case Op::SMax:
+  case Op::UMin:
+  case Op::UMax: {
+    if (a == b) {
+      v = a;
+      break;
+    }
+    i64 wmin = wordBits >= 64 ? INT64_MIN : -(1ll << (wordBits - 1));
+    i64 wmax = wordBits >= 64 ? INT64_MAX : (1ll << (wordBits - 1)) - 1;
+    i64 id = op == Op::SMin ? wmax : op == Op::SMax ? wmin
+                                 : op == Op::UMin   ? -1
+                                                    : 0;
+    if (isK(b, id))
+      v = a;
+    else if (isK(a, id))
+      v = b;
+    break;
+  }
   default: break;
+  }
+  if (op == Op::SMin || op == Op::SMax || op == Op::UMin || op == Op::UMax) {
+    i64 wmin = wordBits >= 64 ? INT64_MIN : -(1ll << (wordBits - 1));
+    i64 wmax = wordBits >= 64 ? INT64_MAX : (1ll << (wordBits - 1)) - 1;
+    i64 ab = op == Op::SMin ? wmin : op == Op::SMax ? wmax
+                                 : op == Op::UMin   ? 0
+                                                    : -1;
+    if (isK(a, ab) || isK(b, ab)) {
+      s.known = true;
+      s.k = ab;
+      return true;
+    }
   }
   if (op == Op::UAddSat) {
     u64 m = imm >= 64 ? ~0ull : (1ull << imm) - 1;
@@ -107,7 +138,10 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
   return false;
 }
 
-bool associative(Op o) { return o == Op::Add || o == Op::Mul || o == Op::And || o == Op::Or || o == Op::Xor; }
+bool associative(Op o) {
+  return o == Op::Add || o == Op::Mul || o == Op::And || o == Op::Or || o == Op::Xor ||
+         o == Op::SMin || o == Op::SMax || o == Op::UMin || o == Op::UMax;
+}
 
 bool distributes(Op in, Op out) {
   return (in == Op::And && (out == Op::Xor || out == Op::Or)) || (in == Op::Or && out == Op::And) || (in == Op::Mul && out == Op::Add);
@@ -152,6 +186,10 @@ bool commutative(Op o) {
   case Op::Eq:
   case Op::Ne:
   case Op::UAddSat:
+  case Op::SMin:
+  case Op::SMax:
+  case Op::UMin:
+  case Op::UMax:
   case Op::MulHU:
   case Op::FAdd:
   case Op::FMul:
