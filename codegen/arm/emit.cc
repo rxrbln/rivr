@@ -98,6 +98,7 @@ static const char* names[] = {
     "fsub.v",
     "fmul.v",
     "fdiv.v",
+    "uqadd.v",
     "not.v",
     "neg.v",
     "fneg.v",
@@ -124,6 +125,7 @@ static const char* names[] = {
     "fadd.z",
     "fsub.z",
     "fmul.z",
+    "uqadd.z",
     "not.z",
     "neg.z",
     "fneg.z",
@@ -262,7 +264,7 @@ ARM::ARM() {
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
   vec.splatLocal = true;
   for (u32 k = 0; k < 4; k++)
-    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u) | VC_LT | (k ? (u32)VC_WIDEN : 0u);
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u) | VC_LT | VC_USAT | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
   vec.caps[4] |= VC_HALF;  // fcvtl, fcvtn (ARMv8.0)
   elfAbs32 = 258;          // R_AARCH64_ABS32
@@ -537,6 +539,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case FSQRT:
   case VFDIV: s.cls = OC_FDIV; break;
   case VADD:
+  case VUQADD:
   case VSUB:
   case VAND:
   case VORR:
@@ -556,6 +559,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VXTL:
   case VXTN:
   case ZADD:
+  case ZUQADD:
   case ZSUB:
   case ZAND:
   case ZORR:
@@ -676,7 +680,7 @@ bool ARM::enableExt(std::string_view name) {
   vec.ff = true;
   vec.exact = true;
   for (u32 k = 0; k < 4; k++)
-    vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
+    vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_USAT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
   vec.caps[6] = VC_FLOAT | VC_FMA;
   return true;
@@ -966,6 +970,7 @@ struct A64Emitter : Emitter {
       b32((k >= 6 && m.imm == 3 ? half[k - 6] : base[k] | sz) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
+    case VUQADD: b32(0x6E200C00 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VNOT: b32(0x6E205800 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VNEG: b32(0x6E20B800 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VFNEG: b32((m.imm == 3 ? 0x6EF8F800 : 0x6EA0F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
@@ -1073,6 +1078,7 @@ struct A64Emitter : Emitter {
       b32(base[k] | sz | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
+    case ZUQADD: b32(0x04201400 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZNOT:
     case ZNEG:
     case ZFNEG: {

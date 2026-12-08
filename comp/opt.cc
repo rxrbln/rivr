@@ -20,6 +20,7 @@ struct Opt {
   IRModule& M;
   IRFunc* f;
   bool changed = false;
+  bool expanded = false;
 
   Opt(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
   bool stale = false;  // unrollLoops: the CFG changed since its analyses
@@ -76,7 +77,7 @@ struct Opt {
 
   static bool binary(Op o) {
     return (o >= Op::Add && o <= Op::RotR) || isCmp(o) || (o >= Op::FAdd && o <= Op::FDiv) || isFCmp(o) ||
-           o == Op::MulHU;
+           o == Op::UAddSat || o == Op::MulHU;
   }
   static bool unary(Op o) {
     switch (o) {
@@ -191,6 +192,10 @@ struct Opt {
     case Op::Add: {
       u32 a = arg(0), b = arg(1);
       return cap((a > b ? a : b) + 1);
+    }
+    case Op::UAddSat: {
+      u32 a = arg(0), b = arg(1), n = (a > b ? a : b) + 1;
+      return cap(n < (u32)x->imm ? n : (u32)x->imm);
     }
     case Op::Mul: return cap(arg(0) + arg(1));
     case Op::ShrL:
@@ -490,6 +495,12 @@ struct Opt {
         return true;
       }
       return false;
+    case Op::UAddSat:
+      if (isK(i->args[1], 0) && width(i->args[0]) <= i->imm) {
+        replace(i, i->args[0]);
+        return true;
+      }
+      return false;
     case Op::SExt:
       if (width(i->args[0]) < i->imm) {
         replace(i, i->args[0]);
@@ -509,6 +520,93 @@ struct Opt {
     }
     default: return false;
     }
+  }
+
+  // unsigned saturating add: select(a + b > M, M, a + b) for a, b fitting in
+  // w bits (w < W), or select(a + b <u a, M, a + b) / select(M - a <u b, M, a + b)
+  bool foldUAddSat(Inst* i) {
+    if (expanded)
+      return false;
+    u32 W = M.wordBits;
+    Inst *c = i->args[0], *t = i->args[1], *e = i->args[2];
+    if (i->ty != IT_W || !isCmp(c->op))
+      return false;
+    u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
+    auto isSatWidth = [&](i64 v, u32& w) {
+      u64 u = (u64)v & wmask;
+      for (u32 b : {8u, 16u, 32u, W}) {
+        if (b > W)
+          continue;
+        u64 m = b >= 64 ? ~0ull : (1ull << b) - 1;
+        if (u == m) {
+          w = b;
+          return true;
+        }
+      }
+      return false;
+    };
+    for (u32 k = 0; k < 2; k++) {
+      Inst *sat = k ? e : t, *sum = k ? t : e;
+      u32 w = 0;
+      if (!isC(sat) || !isSatWidth(sat->imm, w))
+        continue;
+      u64 m = w >= 64 ? ~0ull : (1ull << w) - 1;
+      bool onTrue = k == 0;
+      Inst* add = sum;
+      bool wrapped = false;
+      if (w < W && ((sum->op == Op::ZExt && sum->imm == w) ||
+                    (sum->op == Op::And && isC(sum->args[1]) && ((u64)sum->args[1]->imm & wmask) == m))) {
+        add = sum->args[0];
+        wrapped = true;
+      }
+      if (add->op != Op::Add || add->ty != IT_W)
+        continue;
+      Inst *x = add->args[0], *y = add->args[1];
+      bool ok = false;
+      if (!wrapped && w < W && (!c->imm || (c->imm == 32 && w < 32)) && width(x) <= w && width(y) <= w) {
+        Inst *a = c->args[0], *b = c->args[1];
+        bool gt = ((c->op == Op::LtU || c->op == Op::LtS) && b == sum && isK(a, (i64)m)) ||
+                  ((c->op == Op::LeU || c->op == Op::LeS) && b == sum && isK(a, (i64)(m + 1)));
+        bool le = ((c->op == Op::LeU || c->op == Op::LeS) && a == sum && isK(b, (i64)m)) ||
+                  ((c->op == Op::LtU || c->op == Op::LtS) && a == sum && isK(b, (i64)(m + 1)));
+        ok = onTrue ? gt : le;
+      }
+      if (!ok && (c->op == Op::LtU || c->op == Op::LeU) &&
+          ((w == W && !c->imm) || (wrapped && !c->imm) || (w == 32 && c->imm == 32)) &&
+          (w == W || (width(x) <= w && width(y) <= w))) {
+        Inst *a = c->args[0], *b = c->args[1];
+        bool ov = c->op == Op::LtU && a == sum && (b == x || b == y);
+        bool no = c->op == Op::LeU && b == sum && (a == x || a == y);
+        ok = onTrue ? ov : no;
+      }
+      if (!ok && !wrapped && (c->op == Op::LtU || c->op == Op::LeU) && !c->imm &&
+          (w == W || (width(x) <= w && width(y) <= w))) {
+        i64 km = canonW((i64)m, W);
+        auto isComp = [&](Inst* d, Inst* v) {
+          if (w == W && d->op == Op::Not && d->args[0] == v)
+            return true;
+          if (d->op == Op::Xor && ((d->args[0] == v && isK(d->args[1], km)) || (d->args[1] == v && isK(d->args[0], km))))
+            return true;
+          return d->op == Op::Sub && isK(d->args[0], km) && d->args[1] == v;
+        };
+        Inst *a = c->args[0], *b = c->args[1];
+        bool ov = c->op == Op::LtU && ((isComp(a, x) && b == y) || (isComp(a, y) && b == x));
+        bool no = c->op == Op::LeU && ((isComp(b, x) && a == y) || (isComp(b, y) && a == x));
+        ok = onTrue ? ov : no;
+      }
+      if (!ok)
+        continue;
+      for (Inst* a : i->args)
+        removeUser(a, i);
+      i->args.clear();
+      i->op = Op::UAddSat;
+      i->imm = w;
+      addArg(i, x);
+      addArg(i, y);
+      changed = true;
+      return true;
+    }
+    return false;
   }
 
   bool simplifyInst(Inst* i) {
@@ -537,7 +635,7 @@ struct Opt {
           return true;
         }
       }
-      return false;
+      return foldUAddSat(i);
     }
     if (i->op == Op::Load)
       return foldLoad(i);
@@ -2304,7 +2402,8 @@ struct Opt {
   bool extendedFrom(Inst* x, u32 b, bool sign, u32 depth = 4) {
     switch (x->op) {
     case Op::SExt: return sign && x->imm <= b;
-    case Op::ZExt: return sign ? x->imm < b : x->imm <= b;
+    case Op::ZExt:
+    case Op::UAddSat: return sign ? x->imm < b : x->imm <= b;
     case Op::Load:
     case Op::Arg:
       return x->size && x->size * 8u <= b && (x->sign == sign || (!x->sign && sign && x->size * 8u < b));
@@ -4127,7 +4226,8 @@ struct Opt {
                             : (u32)u->imm;
     case Op::SExt:
     case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
-    case Op::Clz: return (u32)u->imm;
+    case Op::Clz:
+    case Op::UAddSat: return (u32)u->imm;
     case Op::DivS:
     case Op::DivU:
     case Op::RemS:
@@ -8829,6 +8929,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   if (!level)
     return;
   Opt o(m, f);
+  o.expanded = true;
   o.tidy();
   irCleanup(f);
   if (o.reduceIVs()) {

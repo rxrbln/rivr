@@ -170,6 +170,9 @@ enum Op : u16 {
   VPKUWUM,
   VPKUDUM,
   VMULOUH,
+  VADDUBS,
+  VADDUHS,
+  VADDUWS,
   // lane compares, aux 1 the record form (CR6: bit 0 all lanes true, bit 2 none)
   VCMPEQUB,
   VCMPEQUH,

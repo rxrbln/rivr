@@ -32,6 +32,8 @@ static const VecForm vecForms[] = {
     {::Op::Add, VL_16, VS_BIN, PADDW},
     {::Op::Add, VL_32, VS_BIN, PADDD},
     {::Op::Add, VL_64, VS_BIN, PADDQ},
+    {::Op::UAddSat, VL_8, VS_BIN, PADDUSB},
+    {::Op::UAddSat, VL_16, VS_BIN, PADDUSW},
     {::Op::Sub, VL_8, VS_BIN, PSUBB},
     {::Op::Sub, VL_16, VS_BIN, PSUBW},
     {::Op::Sub, VL_32, VS_BIN, PSUBD},
@@ -1468,12 +1470,16 @@ struct Sel : ISel {
   bool w32(MInst& m, bool last) override {
     switch (m.op) {
     case ADD:
+    case ADDI:
+      if (m.aux > 1)
+        return false;
+      m.aux = 1;
+      return true;
     case SUB:
     case AND:
     case OR:
     case XOR:
     case IMUL:
-    case ADDI:
     case SUBI:
     case ANDI:
     case ORI:
@@ -2606,6 +2612,37 @@ struct Sel : ISel {
         s.aux = 1;
         put(s);
       }
+      break;
+    }
+    case ::Op::UAddSat: {
+      u32 wb = (u32)i->imm, t = newV(), d = v(i);
+      u32 aux = wb == 8 ? 2 : wb == 16       ? 3
+                          : wb == 32 && !m32 ? 1
+                                             : 0;
+      bool w32 = wb <= 32 && !m32;
+      if (m32 && wb == 8)
+        mf.restrict(t, 1);
+      bool imm = isC(b) && (wb == 8 || wb == 16 || fits32(b->imm));
+      u32 ra = reg(a), rb = imm ? 0 : reg(b);
+      if (!imm && m32 && wb == 8) {
+        u32 tb = newV();
+        mf.restrict(tb, 1);
+        put(mMV(tb, rb));
+        rb = tb;
+      }
+      put(mMV(t, ra));
+      MInst ad = imm ? m2i(ADDI, t, b->imm) : m2(ADD, t, rb);
+      ad.aux = aux;
+      put(ad);
+      MInst sb = mRR(SBBR, d, d);
+      sb.nu = 0;
+      sb.aux = w32;
+      put(sb);
+      MInst o = m2(OR, d, t);
+      o.aux = w32;
+      put(o);
+      if (wb < 32 && (!i->lowBits || i->lowBits > wb))
+        put(mRR(wb == 8 ? MOVZX8R : MOVZX16R, d, d));
       break;
     }
     case ::Op::Neg:

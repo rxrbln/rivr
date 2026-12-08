@@ -522,6 +522,18 @@ struct Vectorizer {
       return a.ok ? mk(a.lo >> c, a.hi >> c) : c ? bitsR(W - (u32)c, true)
                                                  : Range();
     }
+    case Op::UAddSat: {
+      u32 b = (u32)x->imm;
+      if (b >= W || b >= 63)
+        return Range();
+      i64 m = (1ll << b) - 1;
+      Range a = arg(0), c = arg(1);
+      if (a.ok && c.ok && a.lo >= 0 && c.lo >= 0 && a.hi <= m && c.hi <= m) {
+        i64 lo = a.lo + c.lo, hi = a.hi + c.hi;
+        return mk(lo > m ? m : lo, hi > m ? m : hi);
+      }
+      return mk(0, m);
+    }
     case Op::Select: {
       Range a = arg(1), b = arg(2);
       return a.ok && b.ok ? mk(a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi) : Range();
@@ -561,6 +573,13 @@ struct Vectorizer {
     case Op::Add:
     case Op::Sub:
     case Op::Neg: return !fl && x->ty == IT_W && (c & VC_ADD);
+    case Op::UAddSat:
+      if (fl || x->ty != IT_W)
+        return false;
+      if (x->imm == bits)
+        return (c & VC_USAT) != 0;
+      return x->imm < bits && (c & VC_ADD) && (c & VC_LT) && (c & VC_LOGIC) &&
+             fits(range(x->args[0]), (u32)x->imm, false) && fits(range(x->args[1]), (u32)x->imm, false);
     case Op::Mul: return !fl && x->ty == IT_W && (c & (mulShift(x) >= 0 ? VC_SHL : VC_MUL));
     case Op::And:
     case Op::Or:
@@ -1912,7 +1931,7 @@ struct Vectorizer {
       bool br = x->op == Op::CondBr || x->op == Op::Switch;
       if (!(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || br) || aff[x->id])
         continue;
-      if (x->op == Op::ZExt && !extIsLane(x))
+      if ((x->op == Op::ZExt && !extIsLane(x)) || (x->op == Op::UAddSat && x->imm < 8 * S))
         splatsNeeded++;
       Inst* c = x->op == Op::CondBr || x->op == Op::Select ? x->args[0] : nullptr;
       if (c && !(anyCmp(c->op) && laneValue(c)))
@@ -2110,6 +2129,14 @@ struct Vectorizer {
       return sh ? make(b, Op::Shl, t, vec(y), k(b, sh)) : vec(y);
     }
     Inst* a = vec(x->args[0]);
+    if (x->op == Op::UAddSat && x->imm < 8 * S) {
+      Inst* s = make(b, Op::Add, t, a, vec(x->args[1]));
+      Inst*& m = splats[x->id];
+      if (!m)
+        m = make(G, Op::VSplat, t, k(G, (i64)((1ull << x->imm) - 1)));
+      Inst* ov = make(b, Op::LtS, t, m, s);
+      return make(b, Op::Xor, t, s, make(b, Op::And, t, make(b, Op::Xor, t, m, s), ov));
+    }
     if ((x->op == Op::RotL || x->op == Op::RotR) && !(caps() & VC_ROT)) {
       // x << l | x >> (bits - l), the generic rotate
       u32 bits = 8 * S, l = (u32)x->args[1]->imm & (bits - 1);

@@ -8485,7 +8485,7 @@ size (lines of C++, estimates from the code they would extend):
 | F29 | vector constants (all ones, zero) built once per loop, not at every use | 10-20 | part of UTF-8 count native |
 | F11 | constants hoisted out of loops, rematerialized only under pressure (Briggs, Cooper, Torczon, PLDI 1992; LLVM's MachineLICM) | 40-60 | thresh +18%, adds +13%, sobel +4% |
 | F12 | `sbb r, r` for `select(c, -1, 0)` (LLVM's X86 `SETCC_CARRY`) (fixed: with `adc`/`sbb` for adding a carry compare, by `ISel::foldsUse`; thresh 8 to 7 instructions per pixel, gcc's loop) | 15-25 (60) | thresh 1.18 to 1.15 cycles per pixel, gcc's |
-| F14 | saturating add as an IR op (LLVM `uadd.sat`): `paddusb`/`paddusw`, scalar `add`+`sbb`+`or`, a generic expansion | 60-80 | adds SSE2 4.5x, scalar +13% |
+| F14 | saturating add as an IR op (LLVM `uadd.sat`): `paddusb`/`paddusw`, `uqadd`, `vsaddu`, `vaddubs`/`vadduhs`/`vadduws`, scalar x86 `add`+`sbb`+`or`, a generic expansion (fixed: `Op::UAddSat`, `VC_USAT`, `FT_UADDSAT`, `tests/opt/uaddsat.rv`) | 60-80 | adds SSE2 4.5x, scalar +13% |
 | F6, F7 | integer `abs`/`min`/`max` as IR ops (`pabs`, `pminsw`, `vpabsw`; scalar `neg`+`cmovns`) and single-flag conditions (`S`/`NS`, `B`/`AE` for non-negative ranges) | 120-190 | sobel native 1.65x, scalar 1.27x |
 | F24 | vector spill slots and the real register budget (14 xmm, 16 ymm), splats and zeros hoisted | 40-80 | SSE2 planar-y +47%, sobel vectorized (AVX2 7.8x), blur |
 | F32 | narrowing by `packuswb`/`vpackuswb` where the range allows | 20-40 | SSE2 blur -8%, AVX2 planar-y -29%, blur -13% (cycles) |

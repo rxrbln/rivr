@@ -21,7 +21,7 @@ void X86::init32() {
   shAdd = 0xe;     // lea
   // the x87 converts 64-bit integers (fild, fistp m64) on every level
   features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY |
-             FT_CLZ | FT_FCVT64;
+             FT_CLZ | FT_FCVT64 | FT_UADDSAT;
   addr.index(15);
   addr.indexDisp = true;
   addr.dispLo = INT32_MIN;
@@ -171,8 +171,8 @@ bool X86::enableExt32(std::string_view name) {
       ext |= EXT_3DNOWEXT;
     vec.bytes = 8;
     vec.regs = 8;
-    vec.caps[0] = VC_ADD | VC_LOGIC;
-    vec.caps[1] = VC_INT | VC_MUL;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
+    vec.caps[1] = VC_INT | VC_MUL | VC_USAT;
     vec.caps[2] = VC_INT;
     vec.caps[4] = name == "mmx" ? 0 : (u32)VC_3DNOW;
     vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
@@ -187,8 +187,8 @@ bool X86::enableExt32(std::string_view name) {
     features = (features | FT_FMOVE) & ~(u32)FT_MADD;
     vec.bytes = 16;
     vec.regs = 8;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN | VC_USAT;
     vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN;
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
     // splats beyond the 8 registers made at each use, as on x86-64

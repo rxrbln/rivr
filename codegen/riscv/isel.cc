@@ -60,6 +60,7 @@ void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs) {
 // vv forms; a splat operand takes the vx forms of vxForms
 static const VecForm vecForms[] = {
     {::Op::Add, VL_INT, VS_BIN, VADD_VV},
+    {::Op::UAddSat, VL_INT, VS_BIN, VSADDU_VV},
     {::Op::Sub, VL_INT, VS_BIN, VSUB_VV},
     {::Op::And, VL_INT, VS_BIN, VAND_VV},
     {::Op::Or, VL_INT, VS_BIN, VOR_VV},
@@ -86,6 +87,7 @@ struct VxForm {
 };
 static const VxForm vxForms[] = {
     {::Op::Add, VADD_VX, 0, true},
+    {::Op::UAddSat, VSADDU_VX, 0, true},
     {::Op::Sub, VSUB_VX, VRSUB_VX, false},
     {::Op::And, VAND_VX, 0, true},
     {::Op::Or, VOR_VX, 0, true},

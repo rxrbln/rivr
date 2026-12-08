@@ -200,6 +200,14 @@ bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
     return foldF<double>(op, decodeFloat(ty, a), decodeFloat(ty, b), ty, r);
   if (isFloatTy(ty))
     return false;
+  if (op == Op::UAddSat) {
+    u32 w = cmpBits ? cmpBits : intBits(ty, wordBits);
+    u64 m = w >= 64 ? ~0ull : (1ull << w) - 1;
+    u64 ua = (u64)a & m, ub = (u64)b & m, s = ua + ub;
+    u64 v = (w < 64 ? s > m : s < ua) ? m : s;
+    r = canonTy((i64)v, ty, wordBits);
+    return true;
+  }
   bool cmp = op == Op::Eq || op == Op::Ne || op == Op::LtS || op == Op::LeS || op == Op::LtU || op == Op::LeU;
   bool div = op >= Op::DivS && op <= Op::RemU;
   u32 n = (cmp || div) && cmpBits == 32 ? 32 : intBits(ty, wordBits);

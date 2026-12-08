@@ -165,6 +165,8 @@ enum Op : u16 {
   PADDW,
   PADDD,
   PADDQ,
+  PADDUSB,
+  PADDUSW,
   PSUBB,
   PSUBW,
   PSUBD,

@@ -91,6 +91,8 @@ static const char* names[] = {
     "paddw",
     "paddd",
     "paddq",
+    "paddusb",
+    "paddusw",
     "psubb",
     "psubw",
     "psubd",
@@ -310,7 +312,7 @@ X86::X86(bool i386) {
   raOnStack = true;
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_UADDSAT;
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
   addr.indexDisp = true;
@@ -322,8 +324,8 @@ X86::X86(bool i386) {
   // the register file: its spill scratch pair is allocated where nothing spills
   vec.regs = 16;
   vec.splatLocal = true;
-  vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP;
-  vec.caps[1] = VC_INT | VC_MUL | VC_CMP;
+  vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT;
+  vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT;
   vec.caps[2] = VC_INT | VC_MUL | VC_CMP;
   vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_CMP;
   for (u32 k = 1; k < 4; k++)
@@ -452,7 +454,7 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 // zero-extend)
 bool X86::addImm(const MInst& m, u32& r, i64& k) {
   bool lea = m.op == LEA && !m.index && !(m.flags & (MF_FRAME | MF_INARG | MF_DATA | MF_PCREL)) && !m.sym;
-  if ((!lea && m.op != ADDI && m.op != SUBI && m.op != INC && m.op != DEC) || m.r[0] != m.r[1] || (m.aux && !m32))
+  if ((!lea && m.op != ADDI && m.op != SUBI && m.op != INC && m.op != DEC) || m.r[0] != m.r[1] || m.aux > 1 || (m.aux && !m32))
     return false;
   r = m.r[0];
   k = m.op == SUBI ? -m.imm : m.op == INC ? 1
@@ -662,6 +664,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PADDW:
   case PADDD:
   case PADDQ:
+  case PADDUSB:
+  case PADDUSW:
   case PSUBB:
   case PSUBW:
   case PSUBD:
@@ -888,7 +892,7 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case OR:
   case XOR:
   case IMUL:
-    if (m.nu != 2 || m.r[0] != m.r[1])
+    if (m.nu != 2 || m.r[0] != m.r[1] || m.aux > 1)
       return false;
     if (j == 2) {
       x.op = (u16)(ADDM + (m.op - ADD));
@@ -912,7 +916,7 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case ANDI:
   case ORI:
   case XORI:
-    if (m.nu != 1 || !full || !fits32(m.imm))
+    if (m.nu != 1 || !full || m.aux > 1 || !fits32(m.imm))
       return false;
     x.op = (u16)(ADDMI + (m.op - ADDI));
     x.nu = 1;
@@ -1046,8 +1050,8 @@ bool X86::enableExt64(std::string_view name) {
     vec.bytes = 64;
     vec.partial = true;
     vec.regs = 32;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_USAT;
     vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT;
     vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA;
     vec.caps[5] = VC_FLOAT | VC_FMA;
@@ -1070,8 +1074,8 @@ bool X86::enableExt64(std::string_view name) {
     features &= ~FT_FROUND;
     vec.bytes = 8;
     vec.regs = 8;
-    vec.caps[0] = VC_ADD | VC_LOGIC;
-    vec.caps[1] = VC_INT | VC_MUL;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
+    vec.caps[1] = VC_INT | VC_MUL | VC_USAT;
     vec.caps[2] = VC_INT;
     vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL;
     vec.caps[4] = name == "mmx" ? 0 : (u32)VC_3DNOW;
@@ -1586,6 +1590,33 @@ struct X64Emitter : Emitter {
       b8(0xC0);
       b8(0x90 + r0);
       return true;
+    case ADDI:
+      if (m.aux != 2 || r0 < 4)
+        return false;
+      b8(0x90 + r0);
+      b8(0x80);
+      modrr(0, RAX);
+      b8((u32)m.imm);
+      b8(0x90 + r0);
+      return true;
+    case ADD: {
+      if (m.aux != 2 || (r0 < 4 && m.r[2] < 4))
+        return false;
+      u32 r2 = m.r[2];
+      u32 t0 = r0 < 4 ? r0 : (r2 == RAX ? (u32)RDX : (u32)RAX);
+      u32 t2 = r2 == r0 ? t0 : r2 < 4 ? r2
+                                      : (t0 == RAX ? (u32)RDX : (u32)RAX);
+      if (r0 >= 4)
+        rr(0, false, {0x87}, t0, r0);
+      if (r2 >= 4 && r2 != r0)
+        rr(0, false, {0x87}, t2, r2);
+      rr(0, false, {0x02}, t0, t2);
+      if (r2 >= 4 && r2 != r0)
+        rr(0, false, {0x87}, t2, r2);
+      if (r0 >= 4)
+        rr(0, false, {0x87}, t0, r0);
+      return true;
+    }
     case MOVZX8R:
       if (r1 < 4)
         return false;
@@ -1791,13 +1822,32 @@ struct X64Emitter : Emitter {
         b32((u32)v);
       break;
     }
-    case ADD: rr(0, !m.aux, {0x03}, r0, r2); break;
+    case ADD: rr(m.aux == 3 ? 0x66 : 0, !m.aux, {(u8)(m.aux == 2 ? 0x02 : 0x03)}, r0, r2, m.aux == 2); break;
     case SUB: rr(0, !m.aux, {0x2B}, r0, r2); break;
     case AND: rr(0, !m.aux, {0x23}, r0, r2); break;
     case OR: rr(0, !m.aux, {0x0B}, r0, r2); break;
     case XOR: rr(0, !m.aux, {0x33}, r0, r2); break;
     case IMUL: rr(0, !m.aux, {0x0F, 0xAF}, r0, r2); break;
     case ADDI:
+      if (m.aux == 2) {
+        rr(0, false, {0x80}, 0, r0, true);
+        b8((u32)m.imm);
+        break;
+      }
+      if (m.aux == 3) {
+        if (fits8(m.imm)) {
+          rr(0x66, false, {0x83}, 0, r0);
+          b8((u32)m.imm);
+        } else {
+          rr(0x66, false, {0x81}, 0, r0);
+          b16((u32)m.imm);
+        }
+        break;
+      }
+      if (!fits32(m.imm))
+        fatal("internal: immediate out of range");
+      aluImm(0, r0, m.imm, !m.aux);
+      break;
     case SUBI:
     case ANDI:
     case ORI:
@@ -2027,6 +2077,8 @@ struct X64Emitter : Emitter {
     case PADDW:
     case PADDD:
     case PADDQ:
+    case PADDUSB:
+    case PADDUSW:
     case PSUBB:
     case PSUBW:
     case PSUBD:
@@ -2048,7 +2100,7 @@ struct X64Emitter : Emitter {
     case PUNPCKLWD:
     case PUNPCKLQDQ:
     case PUNPCKLDQ: {
-      static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
+      static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xDC, 0xDD, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
                               0x58, 0x5C, 0x59, 0x5E, 0x58, 0x5C, 0x59, 0x5E, 0x60, 0x61, 0x6C, 0x62};
       u32 k = m.op - PADDB;
       vx(m, m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, 1, op[k], r0, r1, r2, m.aux & X_MEM, m.imm);

@@ -1,0 +1,161 @@
+// exit: 0
+// unsigned saturating add (UAddSat) recognized from widened clamps and wrap
+// checks, vectorized in narrow byte and halfword lanes, scalar add+sbb+or
+// ir-target: x86-64
+// ir: :v8 = uaddsat8
+// ir: :v16 = uaddsat16
+// ir: = uaddsat8
+// ir: = uaddsat16
+// ir: = uaddsat32
+// ir: = uaddsat64
+// modes: soft ext
+pub fn u8 sat8_clamp(u8 a, u8 b) {
+    u32 s = a as u32 + b as u32;
+    (if (s > 255) 255 else s) as u8
+}
+
+pub fn u8 sat8_le(u8 a, u8 b) {
+    u32 s = a as u32 + b as u32;
+    (if (s <= 255) s else 255) as u8
+}
+
+pub fn u8 sat8_const(u8 a) {
+    u32 s = a as u32 + 40;
+    (if (s >= 256) 255 else s) as u8
+}
+
+pub fn u16 sat16_clamp(u16 a, u16 b) {
+    u32 s = a as u32 + b as u32;
+    (if (s > 65535) 65535 else s) as u16
+}
+
+pub fn u16 sat16_const(u16 a) {
+    u32 s = a as u32 + 1000;
+    (if (s < 65536) s else 65535) as u16
+}
+
+pub fn u32 sat32_wrap(u32 a, u32 b) {
+    u32 s = a + b;
+    if (s < a) 0xffffffff else s
+}
+
+pub fn u32 sat32_comp(u32 a, u32 b) {
+    if (b > 0xffffffff - a) 0xffffffff else a + b
+}
+
+pub fn u64 sat64_wrap(u64 a, u64 b) {
+    u64 s = a + b;
+    if (s < a) ~0 else s
+}
+
+pub fn u64 sat64_comp(u64 a, u64 b) {
+    if (b > ~a) ~0 else a + b
+}
+
+pub fn vec_sat8(*u8 out, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] as u32 + b[i] as u32;
+        out[i] = (if (s > 255) 255 else s) as u8;
+    }
+}
+
+pub fn vec_sat16(*u16 out, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] as u32 + b[i] as u32;
+        out[i] = (if (s > 65535) 65535 else s) as u16;
+    }
+}
+
+pub fn vec_sat32(*u32 out, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] + b[i];
+        out[i] = if (s < a[i]) 0xffffffff else s;
+    }
+}
+
+fn isize main() {
+    isize bad = 0;
+    [8]u8 e8 = [0, 1, 127, 128, 200, 254, 255, 55];
+    for (isize i = 0; i < countof(e8); i += 1) {
+        for (isize j = 0; j < countof(e8); j += 1) {
+            u32 ref = e8[i] as u32 + e8[j] as u32;
+            u8 exp = (if (ref > 255) 255 else ref) as u8;
+            if (sat8_clamp(e8[i], e8[j]) != exp)
+                bad += 1;
+            if (sat8_le(e8[i], e8[j]) != exp)
+                bad += 1;
+        }
+    }
+    for (isize i = 0; i < 256; i += 1) {
+        u32 ref = i as u32 + 40;
+        u8 exp = (if (ref > 255) 255 else ref) as u8;
+        if (sat8_const(i as u8) != exp)
+            bad += 1;
+    }
+
+    [7]u16 e16 = [0, 1, 32767, 32768, 64535, 65534, 65535];
+    for (isize i = 0; i < countof(e16); i += 1) {
+        u32 rc = e16[i] as u32 + 1000;
+        u16 ec = (if (rc > 65535) 65535 else rc) as u16;
+        if (sat16_const(e16[i]) != ec)
+            bad += 1;
+        for (isize j = 0; j < countof(e16); j += 1) {
+            u32 ref = e16[i] as u32 + e16[j] as u32;
+            u16 exp = (if (ref > 65535) 65535 else ref) as u16;
+            if (sat16_clamp(e16[i], e16[j]) != exp)
+                bad += 1;
+        }
+    }
+
+    [7]u32 e32 = [0, 1, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff, 123456];
+    for (isize i = 0; i < countof(e32); i += 1) {
+        for (isize j = 0; j < countof(e32); j += 1) {
+            u64 ref = e32[i] as u64 + e32[j] as u64;
+            u32 exp = (if (ref > 0xffffffff) 0xffffffff else ref) as u32;
+            if (sat32_wrap(e32[i], e32[j]) != exp)
+                bad += 1;
+            if (sat32_comp(e32[i], e32[j]) != exp)
+                bad += 1;
+        }
+    }
+
+    [7]u64 e64 = [0, 1, (1 << 63) - 1, 1 << 63, ~0 - 1, ~0, 999999999];
+    for (isize i = 0; i < countof(e64); i += 1) {
+        for (isize j = 0; j < countof(e64); j += 1) {
+            u64 a = e64[i], b = e64[j];
+            u64 exp = if (a > ~0 - b) ~0 else a + b;
+            if (sat64_wrap(a, b) != exp)
+                bad += 1;
+            if (sat64_comp(a, b) != exp)
+                bad += 1;
+        }
+    }
+
+    const isize N = 73;
+    [N]u8 a8, b8, o8;
+    [N]u16 a16, b16, o16;
+    [N]u32 a32, b32, o32;
+    for (isize i = 0; i < N; i += 1) {
+        a8[i] = ((i * 37) & 0xff) as u8;
+        b8[i] = ((i * 53 + 11) & 0xff) as u8;
+        a16[i] = ((i * 4099) & 0xffff) as u16;
+        b16[i] = ((i * 5113 + 777) & 0xffff) as u16;
+        a32[i] = (i as u32) * 0x10101011;
+        b32[i] = (i as u32) * 0x07070707 + 0x70000000;
+    }
+    vec_sat8(&o8[0], &a8[0], &b8[0], N);
+    vec_sat16(&o16[0], &a16[0], &b16[0], N);
+    vec_sat32(&o32[0], &a32[0], &b32[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 r8 = a8[i] as u32 + b8[i] as u32;
+        if (o8[i] != (if (r8 > 255) 255 else r8) as u8)
+            bad += 1;
+        u32 r16 = a16[i] as u32 + b16[i] as u32;
+        if (o16[i] != (if (r16 > 65535) 65535 else r16) as u16)
+            bad += 1;
+        u64 r32 = a32[i] as u64 + b32[i] as u64;
+        if (o32[i] != (if (r32 > 0xffffffff) 0xffffffff else r32) as u32)
+            bad += 1;
+    }
+    bad
+}

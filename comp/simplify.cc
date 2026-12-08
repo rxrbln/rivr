@@ -64,7 +64,23 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
     else if (isK(a, -1))
       v = b;
     break;
+  case Op::UAddSat:
+    if (imm == intBits(a->ty, wordBits)) {
+      if (isK(b, 0))
+        v = a;
+      else if (isK(a, 0))
+        v = b;
+    }
+    break;
   default: break;
+  }
+  if (op == Op::UAddSat) {
+    u64 m = imm >= 64 ? ~0ull : (1ull << imm) - 1;
+    if ((isC(a) && ((u64)a->imm & m) == m) || (isC(b) && ((u64)b->imm & m) == m)) {
+      s.known = true;
+      s.k = canonTy((i64)m, a->ty, wordBits);
+      return true;
+    }
   }
   if (op == Op::Or && a == b)
     v = a;
@@ -135,6 +151,7 @@ bool commutative(Op o) {
   case Op::Xor:
   case Op::Eq:
   case Op::Ne:
+  case Op::UAddSat:
   case Op::MulHU:
   case Op::FAdd:
   case Op::FMul:

@@ -659,6 +659,25 @@ struct Expander {
       if (i->ty != IT_W || has(FT_CLZ))
         return nullptr;
       return clz(a, (u32)i->imm);
+    case Op::UAddSat: {
+      if (i->ty != IT_W || has(FT_UADDSAT))
+        return nullptr;
+      u32 wb = (u32)i->imm;
+      Inst* x = wb < W && unsignedBits(a) > wb ? w(Op::And, a, k((i64)mask(wb))) : a;
+      Inst* y = wb < W && unsignedBits(i->args[1]) > wb ? w(Op::And, i->args[1], k((i64)mask(wb))) : i->args[1];
+      Inst* s = w(Op::Add, x, y);
+      if (wb >= W) {
+        Inst* ov = w(Op::LtU, s, x);
+        return w(Op::Or, s, w(Op::Neg, ov));
+      }
+      Inst *m = k((i64)mask(wb)), *ov = w(Op::LtU, m, s);
+      if (has(FT_SELECT)) {
+        Inst* sel = raw(Op::Select, ov, m);
+        addArg(sel, s);
+        return sel;
+      }
+      return w(Op::And, w(Op::Or, s, w(Op::Neg, ov)), m);
+    }
     case Op::Load:
       if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next))
         return nullptr;

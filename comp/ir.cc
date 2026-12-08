@@ -28,6 +28,7 @@ static const char* opNames[] = {
     "not",
     "bswap",
     "clz",
+    "uaddsat",
     "eq",
     "ne",
     "lts",
@@ -132,6 +133,7 @@ const char* featureName(u32 bit) {
   case FT_MULDIV64: return "muldiv64";
   case FT_FMAF: return "fmaf";
   case FT_FCVT64: return "fcvt64";
+  case FT_UADDSAT: return "uaddsat";
   case FT_FDIV: return "fdiv";
   case FT_REM: return "rem";
   default: return "?";
@@ -642,6 +644,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::RotR:
         case Op::Bswap:
         case Op::Clz:
+        case Op::UAddSat:
         case Op::VLen:
         case Op::VLoaded:
         case Op::VLanes:
