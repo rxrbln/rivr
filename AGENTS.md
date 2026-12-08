@@ -221,8 +221,10 @@ settled: follow them, do not re-ask. README.md describes the current state.
   hand or a benchmark. Diagnose with measurements (hardware counters,
   experiments) before changing code, not from guesses.
 - Do not assume. If something is unknown, ask; do not invent facts.
-- Small and efficient code. Comments minimal: none for trivial lines, a
-  one-line (at most two-line) comment for complex parts.
+- Small and efficient code: the project must stay small, so avoid bloated
+  code and minor edge-case optimizations that do not carry their weight in
+  the size budget. Comments minimal: none for trivial lines, a one-line (at
+  most two-line) comment for complex parts.
 - C++ style: formatted by `clang-format -i` (`.clang-format`, STYLE.md);
   `std::string` / `std::string_view` compared with `==`, never
   `strcmp`, `memcmp` and friends. Never put `std::string` into rivr's
@@ -233,6 +235,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Environment: source `/etc/profile` for `PATH`. `/tmp` is noexec: keep
   temporary files, scripts and test output in the project's `tmp/`, build
   trees in `objs/`. Clean up stale logs and artifacts.
+- Work in a temporary git worktree under `tmp/` (e.g.
+  `git worktree add -d tmp/wt-<name> HEAD`) so multiple agents can edit,
+  build and test concurrently without disturbing each other or the main
+  checkout; cherry-pick or fast-forward tested commits onto `master` and
+  remove the worktree when done.
 - Never let a compile, build or test step run unbounded: a compiler
   change can loop. `tests/run.sh` and `tests/tools/run.sh` end each
   compile after `RIVR_TIMEOUT` seconds (default 300) and limit every
