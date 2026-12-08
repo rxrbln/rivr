@@ -219,6 +219,7 @@ bool Sema::noCopy(Type* t) {
 // a call whose function is known, its arguments from 'from' on unchecked
 Type* Sema::resolvedCall(Expr* e, u32 from) {
   Func* f = e->fn;
+  signature(f);
   if (f != fn)
     f->used = true;
   u32 self = f->member && f->member != MK_STATIC ? 1 : 0;
@@ -339,6 +340,7 @@ bool Sema::pure(Expr* x) {
 
 // the object is read for its vtable and passed as this
 Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
+  signature(f);
   if (!pure(b)) {
     errorAt(e->loc, "a virtual call needs its object in a variable, a field or an element");
     for (Expr* a : e->args)
@@ -372,7 +374,7 @@ Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
       expr(args[j], nullptr);
       continue;
     }
-    Type* pt = f->params[j].var->ty;
+    Type* pt = f->params[j].var ? f->params[j].var->ty : types.terr;
     same(args[j]->loc, value(args[j], pt), pt);
   }
   e->args = m.A.slice(args);
@@ -630,15 +632,16 @@ void Sema::members(StructDecl* d) {
   }
 }
 
-Generic::Inst* Sema::instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruct, Generic*& g, Vec<Type*>& args) {
+bool Sema::instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruct, Generic*& g, Vec<Type*>& args, Generic::Inst*& out) {
+  out = nullptr;
   g = visible(genBySym, s);
   if (!g) {
     errorAt(l, named(s) ? "'%s' is not generic" : "unknown generic '%s'", S(s));
-    return nullptr;
+    return false;
   }
   if (g->isStruct != isStruct) {
     errorAt(l, isStruct ? "generic function '%s' is not a type" : "generic struct '%s' is not a function", S(s));
-    return nullptr;
+    return false;
   }
   bool ok = true;
   for (TypeExpr* te : targs) {
@@ -647,19 +650,21 @@ Generic::Inst* Sema::instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruc
     args.push(t);
   }
   if (!ok)
-    return nullptr;
+    return false;
   if (g->variadic ? args.n < g->params.n : args.n != g->params.n) {
     errorAt(l, "'%s' takes %s%u type argument%s, given %u", S(s), g->variadic ? "at least " : "", g->params.n, g->params.n == 1 ? "" : "s", args.n);
-    return nullptr;
+    return false;
   }
   for (Generic::Inst& in : g->insts) {
     bool same = in.args.n == args.n;
     for (u32 k = 0; k < args.n && same; k++)
       same = in.args[k] == args[k];
-    if (same)
-      return &in;
+    if (same) {
+      out = &in;
+      return true;
+    }
   }
-  return nullptr;
+  return true;
 }
 
 Sym Sema::instName(Generic* g, const Vec<Type*>& args) {
@@ -692,9 +697,12 @@ void Sema::instFunc(Func* f, Generic* g, Loc l) {
 StructDecl* Sema::instStruct(Sym s, Slice<TypeExpr*> targs, Loc l) {
   Generic* g;
   Vec<Type*> args;
-  if (Generic::Inst* in = instance(s, targs, l, true, g, args))
+  Generic::Inst* in;
+  if (!instance(s, targs, l, true, g, args, in))
+    return nullptr;
+  if (in)
     return in->sd;
-  if (!g || args.n != g->params.n || tooDeep(g, l))
+  if (tooDeep(g, l))
     return nullptr;
   Sym name = instName(g, args);
   Outside out(*this);
@@ -726,9 +734,12 @@ StructDecl* Sema::instStruct(Sym s, Slice<TypeExpr*> targs, Loc l) {
 Func* Sema::instFn(Sym s, Slice<TypeExpr*> targs, Loc l) {
   Generic* g;
   Vec<Type*> args;
-  if (Generic::Inst* in = instance(s, targs, l, false, g, args))
+  Generic::Inst* in;
+  if (!instance(s, targs, l, false, g, args, in))
+    return nullptr;
+  if (in)
     return in->fn;
-  if (!g || args.n < g->params.n || tooDeep(g, l))
+  if (tooDeep(g, l))
     return nullptr;
   Sym name = instName(g, args);
   Outside out(*this);

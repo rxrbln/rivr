@@ -420,22 +420,23 @@ struct Lower {
                                                                : conv(Op::Trunc64, v, IT_W, false); }
 
   // canonical register form of a narrow integer: sign or zero extended
-  Inst* norm(Inst* v, Type* t) {
-    if (!t->isInt() || t->bits >= M.wordBits)
+  Inst* normBits(Inst* v, u32 bits, bool sign) {
+    if (bits >= M.wordBits)
       return v;
-    Op op = t->sign ? Op::SExt : Op::ZExt;
+    Op op = sign ? Op::SExt : Op::ZExt;
     if (isC(v))
-      return cnst(extConst(v->imm, t->bits, t->sign));
-    if (v->op == op && v->imm <= t->bits)
+      return cnst(extConst(v->imm, bits, sign));
+    if (v->op == op && v->imm <= bits)
       return v;
-    if (!t->sign && (v->op == Op::RotL || v->op == Op::RotR) && v->imm <= t->bits)
+    if (!sign && (v->op == Op::RotL || v->op == Op::RotR) && v->imm <= bits)
       return v;
-    if (v->op == Op::Load && v->size * 8u <= t->bits && v->sign == t->sign)
+    if (v->op == Op::Load && v->size * 8u <= bits && v->sign == sign)
       return v;
     Inst* i = emit(op, v);
-    i->imm = t->bits;
+    i->imm = bits;
     return vn(i);
   }
+  Inst* norm(Inst* v, Type* t) { return t->isInt() ? normBits(v, t->bits, t->sign) : v; }
 
   Inst* ext(Op op, Inst* v, u32 bits) {
     Inst* i = emit(op, v);
@@ -1052,7 +1053,8 @@ struct Lower {
           continue;
         // forwarded, so a pending store is not read by this load; a stored
         // narrow value reads back sign or zero extended
-        return t->isInt() ? norm(e.val, t) : e.val;
+        return t->isInt() ? norm(e.val, t) : t->kind == Type::Bool ? normBits(e.val, 8, false)
+                                                                   : e.val;
       }
       for (MemEnt& e : mem)
         if (overlap(e, sl, off, size))
@@ -1705,7 +1707,7 @@ struct Lower {
         }
       } else {
         Inst* val = s->e ? rval(s->e) : v->ty->isFloat() ? fcnst(0, ity(v->ty))
-                                                         : cnst(0);
+                                                         : icnst(0, ity(v->ty));
         writeVar(v->id, cur, val);
         dbgValue(v->id, val);
       }
@@ -1889,9 +1891,10 @@ struct Lower {
       else if (s->k == SK::Continue)
         while (!c->loop)
           c--;
-      runDefers(c->defers);
-      endSlots(c->scoped);
-      br(s->k == SK::Break ? c->exit : c->head);
+      LoopCtx lc = *c;
+      runDefers(lc.defers);
+      endSlots(lc.scoped);
+      br(s->k == SK::Break ? lc.exit : lc.head);
       deadBlock();
       break;
     }

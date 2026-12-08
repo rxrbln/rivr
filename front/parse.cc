@@ -1570,7 +1570,7 @@ struct Parser {
 
   // 'pub', 'fn', 'struct', 'union' and 'enum' only appear at the top level, so they are resync points
   void skipToFn() {
-    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB) && !is(T_IMPORT) && !flagsEnum())
+    while (!is(T_EOF) && !is(T_FN) && !(is(T_INLINE) && at(i + 1).k == T_FN) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB) && !is(T_IMPORT) && !flagsEnum())
       i++;
     panic = false;
   }
@@ -1635,7 +1635,7 @@ struct Parser {
       }
       // pub: exported and visible in all files
       bool pub = accept(T_PUB);
-      if (pub && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !flagsEnum() && !is(T_FN) && !is(T_INLINE) && !is(T_CONST) && !is(T_AUTO) && !startsDecl()) {
+      if (pub && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !flagsEnum() && !is(T_FN) && !(is(T_INLINE) && at(i + 1).k == T_FN) && !is(T_CONST) && !is(T_AUTO) && !startsDecl()) {
         err(cur().loc, "'pub' must be followed by a function, type or global, found %s", desc(cur()));
         skipToFn();
         continue;

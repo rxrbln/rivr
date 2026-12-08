@@ -208,7 +208,7 @@ struct Sema {
   // in the generic's file and named by them (Pair<i64>); it is no
   // module-level name, so it is local to objects.
   static const u32 MAX_DEPTH = 1u << 6;
-  Generic::Inst* instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruct, Generic*& g, Vec<Type*>& args);
+  bool instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruct, Generic*& g, Vec<Type*>& args, Generic::Inst*& out);
   Sym instName(Generic* g, const Vec<Type*>& args);
   // the checker's state around making an instance in the middle of others
   struct Outside {

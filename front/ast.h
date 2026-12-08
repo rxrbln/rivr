@@ -334,6 +334,7 @@ struct Func {
   Func* nextSame = nullptr;  // other functions of the name, in other files
   Vec<Var*> vars;
   Type* ty = nullptr;  // its function type
+  u8 sigState = 0;     // signature: 0 unchecked, 1 in progress, 2 done
   // of an instance of a generic (or its struct): 1 the generic's first, 2
   // a later one; where it was first used, how deep in other instances
   u8 inst = 0;

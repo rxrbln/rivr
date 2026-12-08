@@ -5,10 +5,22 @@
 
 // the result and parameter types of f, its parameters' variables
 void Sema::signature(Func* f) {
-  if (f->ty)
+  if (f->sigState == 2)
     return;
-  curFile = f->loc.file;
+  if (f->sigState == 1) {
+    errorAt(f->loc, "signature of '%s' depends on itself", S(f->name));
+    if (!f->ret)
+      f->ret = types.terr;
+    if (!f->ty)
+      f->ty = types.terr;
+    return;
+  }
+  f->sigState = 1;
+  FileScope fs(curFile, f->loc.file);
+  Func* outer = fn;
+  u32 base = scopeBase, mark = scope.n;
   fn = f;
+  scopeBase = mark;
   f->ret = f->retTe ? resolve(f->retTe)->plain() : types.tvoid;
   if (f->ret->kind == Type::Array) {
     errorAt(f->retTe->loc, "functions cannot return arrays, return a struct or pass a pointer");
@@ -33,7 +45,10 @@ void Sema::signature(Func* f) {
   for (Param& p : f->params)
     pts.push(p.var->ty->plain());
   f->ty = types.fn(f->ret->plain(), pts);
-  scope.clear();
+  scope.resize(mark);
+  scopeBase = base;
+  fn = outer;
+  f->sigState = 2;
 }
 
 void Sema::checkShift(Expr* amount, Type* t) {
@@ -248,6 +263,7 @@ Type* Sema::call(Expr* e, Type* ex) {
       expr(a, nullptr);
     return types.terr;
   }
+  signature(f);
   if (f != fn)
     f->used = true;
   if (e->args.n != f->params.n) {
@@ -260,7 +276,7 @@ Type* Sema::call(Expr* e, Type* ex) {
       expr(e->args[i], nullptr);
       continue;
     }
-    Type* pt = f->params[i].var->ty;
+    Type* pt = f->params[i].var ? f->params[i].var->ty : types.terr;
     same(e->args[i]->loc, value(e->args[i], pt), pt);
   }
   e->fn = f;
@@ -475,6 +491,7 @@ Type* Sema::expr(Expr* e, Type* ex) {
     // a function as a value is its address
     if (!lookup(e->sym) && findFn(e->sym)) {
       e->fn = findFn(e->sym);
+      signature(e->fn);
       if (e->fn != fn)
         e->fn->used = true;
       t = e->fn->ty;
@@ -847,8 +864,8 @@ void Sema::let(Stmt* s, Type* typed) {
       t = it;
     if (noCopy(t))
       copied(s->e->loc, t);
-  } else if (!s->ctor) {
-    if (!s->mut)
+  } else {
+    if (!s->ctor && !s->mut)
       errorAt(s->loc, "'const' needs an initializer");
     if (!t) {
       errorAt(s->loc, "'auto' needs an initializer");

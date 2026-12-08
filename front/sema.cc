@@ -700,7 +700,10 @@ Type* Sema::resolve(TypeExpr* te) {
       return e;
     if (!arrayLen(te))
       return types.terr;
-    if (te->len > (1ull << 30) || e->size() * te->len > (1ull << 30)) {
+    complete(e);
+    constexpr u64 MAX_SIZE = 1ull << 30;
+    u64 es = e->size();
+    if (te->len > MAX_SIZE || (es && te->len > MAX_SIZE / es)) {
       errorAt(te->loc, "array too large");
       return types.terr;
     }
@@ -812,16 +815,21 @@ bool Sema::floatBits(std::string_view text, bool neg, Type* t, u64& out) {
   } else {
     double d = 0;
     auto r = std::from_chars(b, end, d);
-    if (r.ec == std::errc::result_out_of_range && t->bits != 16)
+    if (r.ec == std::errc::result_out_of_range)
       return false;
-    if (t->bits == 16)
+    if (t->bits == 16) {
       d = halfMidpoint(text, d);
-    if (neg)
-      d = -d;
-    if (t->bits == 16)
-      out = (u64)encodeFloat(IT_F16, d);
-    else
+      if (neg)
+        d = -d;
+      u16 h = (u16)encodeFloat(IT_F16, d);
+      if ((h & 0x7c00u) == 0x7c00u)
+        return false;
+      out = h;
+    } else {
+      if (neg)
+        d = -d;
       memcpy(&out, &d, 8);
+    }
   }
   return true;
 }
@@ -973,7 +981,9 @@ void Sema::layout(StructDecl* d) {
     return;
   }
   d->state = 1;
+  constexpr u64 MAX_SIZE = 1ull << 30;
   u64 off = 0;
+  bool tooBig = false;
   for (u32 k = 0; k < d->fields.n; k++) {
     Field& f = d->fields[k];
     for (u32 j = 0; j < k; j++)
@@ -984,11 +994,27 @@ void Sema::layout(StructDecl* d) {
     u32 al = f.ty->align();
     if (al > d->align)
       d->align = al;
-    f.off = d->isUnion ? 0 : alignUp(off, al);
-    if (f.off + f.ty->size() > off)
-      off = f.off + f.ty->size();
+    u64 fsz = f.ty->size();
+    if (d->isUnion) {
+      f.off = 0;
+      if (fsz > off)
+        off = fsz;
+    } else {
+      u64 ao = alignUp(off, al);
+      f.off = ao;
+      if (ao > MAX_SIZE || fsz > MAX_SIZE - ao) {
+        tooBig = true;
+        off = MAX_SIZE;
+      } else
+        off = ao + fsz;
+    }
   }
-  d->size = alignUp(off, d->align);
+  u64 total = alignUp(off, d->align);
+  if (tooBig || total > MAX_SIZE) {
+    errorAt(d->loc, "%s '%s' too large", d->what(), S(d->name));
+    total = 0;
+  }
+  d->size = total;
   d->state = 2;
 }
 

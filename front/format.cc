@@ -301,7 +301,7 @@ struct Fmt {
       if (best < 0)
         break;
       pushLine(lind, c.substr(start, brk[best].pos - start), {});
-      start = brk[best].pos + 1;
+      start = brk[best].pos + (c[brk[best].pos] == ' ' ? 1 : 0);
       lind = curInd + (lineList ? 0 : 4u << lineHead);
     }
     pushLine(lind, c.substr(start), cmt);
