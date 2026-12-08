@@ -7098,6 +7098,16 @@ instruction set with MMX and 3DNow!, WinChip tuning), best of 2:
 | gcc `-O2` | 28 | 20 | 13 | 12 | 25 | 11 |
 | gcc `-O3` | 28 | 20 | 35 | 12 | 28 | 12 |
 
+The WinChip 2 again at 225 MHz (3x 75 MHz; the bus of the 240 MHz run
+not recorded), master 8a3ca50, now at gcc's level: rivr `--cpu
+i486+3dnow` (the i486 model, MMX and 3DNow!) against `-march=winchip2`,
+best of 2: Richards 2629.0 ms (0.98x, gcc 2588.1), SHA-256 2.3 MB/s
+(0.96x, gcc 2.4), Dhrystone 648739 Dhry/s (1.86x, gcc 348367), CoreMark
+387 iter/s (0.86x, gcc 451); UTF-8 ascii 24, count 22, lead 69, latin1
+16, valid ASCII 24, valid mixed 9 MB/s (gcc 27, 20, 16, 16, 24, 10);
+SciMark FFT 10, SOR 20, MC 5, sparse 11, LU 21, composite 13 MFLOPS
+(0.68x; gcc 17, 34, 7, 18, 19, 19).
+
 An AMD K6-III (600 MHz, out of order, MMX and 3DNow!, no `cmov`, 494 MB
 RAM) in the same machine, master b52c0fb: rivr `--cpu i586+mmx+3dnow` (no
 K6 model; the Pentium's schedule) against gcc `-march=k6-3`, best of 2:
