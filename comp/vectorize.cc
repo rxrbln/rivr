@@ -47,11 +47,58 @@ bool otherLoop(IRFunc* f, Block* p, Block* h) {
   return false;
 }
 
-struct Vectorizer {
+// shared IR builder helpers for Vectorizer and EarlyExit
+struct VecBase {
   IRModule& M;
   IRFunc* f;
   const VecUnit& U;
+
+  VecBase(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
+
+  static bool isC(Inst* x) { return x->op == Op::Const; }
+  static bool constLike(Inst* x) { return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global; }
+  static void edge(Block* a, Block* b) {
+    a->succs.push(b);
+    b->preds.push(a);
+  }
+  Inst* makeAt(Block* b, bool beforeTerm, Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
+    Inst* i = M.A.make<Inst>();
+    i->op = op;
+    i->ty = ty;
+    i->id = f->nextId++;
+    i->bb = b;
+    i->loc = loc;
+    for (Inst* x : {a, c, d})
+      if (x)
+        addArg(i, x);
+    if (beforeTerm)
+      b->insts.insert(b->insts.n - 1, i);
+    else
+      b->insts.push(i);
+    return i;
+  }
+  Inst* makeConst(Block* b, bool beforeTerm, i64 v, Loc loc) {
+    Inst* c = makeAt(b, beforeTerm, Op::Const, IT_W, loc);
+    c->imm = canonW(v, M.wordBits);
+    return c;
+  }
+  void emitBr(Block* a, Block* t, Loc loc) {
+    Inst* x = makeAt(a, false, Op::Br, IT_VOID, loc);
+    x->tgt[0] = t;
+    edge(a, t);
+  }
+  void emitCondBr(Block* a, Inst* c, Block* t, Block* e, Loc loc) {
+    Inst* x = makeAt(a, false, Op::CondBr, IT_VOID, loc, c);
+    x->tgt[0] = t;
+    x->tgt[1] = e;
+    edge(a, t);
+    edge(a, e);
+  }
+};
+
+struct Vectorizer : VecBase {
   Block *H = nullptr, *E = nullptr, *L = nullptr, *P = nullptr, *X = nullptr;
+  Vec<Inst*> headerHoist;  // invariant header ops deferred until transform()
   // the body: blocks from E to the latch L in reverse postorder, by block id
   // their index (~0u outside), on every path from E to L (no lane mask),
   // the first instruction of each in seq and of its edges in emask, the
@@ -190,13 +237,18 @@ struct Vectorizer {
   bool ralFree = true;
   u32 ncarry = 0;
 
-  Vectorizer(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
+  Vectorizer(IRModule& m, IRFunc* fn) : VecBase(m, fn) {}
 
+  bool isHoisted(Inst* x) const {
+    for (Inst* h : headerHoist)
+      if (h == x)
+        return true;
+    return false;
+  }
   bool inBody(Inst* x) { return x->bb->id < ri.n && ri[x->bb->id] != ~0u; }
   bool inLoop(Inst* x) { return x->bb == H || inBody(x); }
   bool always(Block* b) { return every[ri[b->id]]; }
-  static bool constLike(Inst* x) { return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global; }
-  bool invariant(Inst* x) { return !inLoop(x) || constLike(x); }
+  bool invariant(Inst* x) { return !inLoop(x) || constLike(x) || isHoisted(x); }
   static bool dbg(Inst* x) { return x->op == Op::DbgValue; }
   u32 caps() const { return U.caps[lane - IT_V8]; }
   // the vector type of x's lanes: the loop's, integers of mixed loops in
@@ -362,6 +414,27 @@ struct Vectorizer {
     }
     return r;
   }
+  Range initRange(u32 depth) {
+    if (i0)
+      return range(i0, depth);
+    Range r;
+    bool first = true;
+    for (u32 k = 0; k < iv->args.n; k++) {
+      if (k == pb)
+        continue;
+      Range a = range(iv->args[k], depth);
+      if (!a.ok)
+        return Range();
+      if (first) {
+        r = a;
+        first = false;
+      } else {
+        r.lo = a.lo < r.lo ? a.lo : r.lo;
+        r.hi = a.hi > r.hi ? a.hi : r.hi;
+      }
+    }
+    return r;
+  }
   Range rangeOf(Inst* x, u32 depth) {
     u32 W = M.wordBits;
     i64 wmin = W >= 64 ? INT64_MIN : -(1ll << (W - 1)), wmax = W >= 64 ? INT64_MAX : (1ll << (W - 1)) - 1;
@@ -378,7 +451,7 @@ struct Vectorizer {
     // the counter in the body steps by 1 from i0 while below n: i0 <= iv < n
     // (unsigned compares: below an n known to be nonnegative)
     if (x == iv) {
-      Range a = range(i0, depth - 1), b = range(n, depth - 1);
+      Range a = initRange(depth - 1), b = range(n, depth - 1);
       if (cmp->imm || (b.ok && b.hi <= wmin))
         return Range();
       if (cmp->op == Op::LtS)
@@ -1406,36 +1479,28 @@ struct Vectorizer {
     cmp = t->args[0];
     if ((cmp->op != Op::LtS && cmp->op != Op::LtU) || cmp->bb != H)
       return false;
-    if (H->preds.n > 2)
-      preheader();
-    u32 pb = H->preds[0] == L ? 0 : 1;
-    if (H->preds[pb] != L)
+    u32 pb = 0;
+    while (pb < H->preds.n && H->preds[pb] != L)
+      pb++;
+    if (pb == H->preds.n)
       return false;
-    P = H->preds[1 - pb];
-    // invariant arithmetic in the header (a bound like w - 1) moves to the
-    // preheader, which enters the header once before the loop, with the
-    // header's constants (the preheader dominates the loop and its exits)
-    for (u32 j = 0; j < H->insts.n;) {
-      Inst* x = H->insts[j];
+    P = H->preds.n == 2 ? H->preds[1 - pb] : nullptr;
+    // record invariant header ops to hoist into P if transformation proceeds
+    headerHoist.clear();
+    for (Inst* x : H->insts) {
       bool pure = x->op == Op::Add || x->op == Op::Sub || x->op == Op::Mul || x->op == Op::And || x->op == Op::Or ||
                   x->op == Op::Xor || x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::SExt ||
                   x->op == Op::ZExt;
       bool inv = !x->dead && (constLike(x) || (pure && x != cmp));
       for (Inst* a : x->args)
-        inv &= !inLoop(a);
-      if (!inv) {
-        j++;
-        continue;
-      }
-      preheader();
-      H->insts.erase(j);
-      P->insts.insert(P->insts.n - 1, x);
-      x->bb = P;
+        inv &= !inLoop(a) || isHoisted(a);
+      if (inv)
+        headerHoist.push(x);
     }
     // the counter, compared, and reductions
     Vec<Inst*> phis;
     for (Inst* x : H->insts) {
-      if (x->dead || dbg(x) || x == cmp || x == t || x->op == Op::Const)
+      if (x->dead || dbg(x) || x == cmp || x == t || x->op == Op::Const || isHoisted(x))
         continue;
       if (x->op != Op::Phi)
         return false;
@@ -1448,7 +1513,7 @@ struct Vectorizer {
     if (!iv || iv->ty != IT_W || !invariant(cmp->args[1]))
       return false;
     n = cmp->args[1];
-    i0 = iv->args[1 - pb];
+    i0 = H->preds.n == 2 ? iv->args[1 - pb] : nullptr;
     inc = iv->args[pb];
     // a 32-bit counter of a 64-bit target is extended after its increment;
     // the vector loop stays below n, so it never needs that
@@ -1492,7 +1557,7 @@ struct Vectorizer {
     };
     for (u32 j = 0; j < H->insts.n + seq.n; j++) {
       Inst* x = j < H->insts.n ? H->insts[j] : seq[j - H->insts.n];
-      if (x->dead || dbg(x))
+      if (x->dead || dbg(x) || isHoisted(x))
         continue;
       if (role[x->id] >= 4)
         continue;  // reductions, checked already
@@ -1604,7 +1669,7 @@ struct Vectorizer {
     if (!U.bytes)
       vc += 1 + (flushAt ? 0 : 3 * (u64)reds.n);
     // the largest trip count a range bounds: the checks before the loop count
-    Range a = range(i0), b = range(n);
+    Range a = initRange(16), b = range(n);
     i64 t;
     if (a.ok && b.ok && !__builtin_sub_overflow(b.hi, a.lo, &t) && t < (i64)(64 * L)) {
       if (t < 0)
@@ -1619,23 +1684,9 @@ struct Vectorizer {
   // --- transformation ---
 
   Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
-    Inst* i = M.A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = b;
-    i->loc = loc;
-    for (Inst* x : {a, c, d})
-      if (x)
-        addArg(i, x);
-    b->insts.push(i);
-    return i;
+    return makeAt(b, false, op, ty, loc, a, c, d);
   }
-  Inst* k(Block* b, i64 v) {
-    Inst* c = make(b, Op::Const, IT_W);
-    c->imm = canonW(v, M.wordBits);
-    return c;
-  }
+  Inst* k(Block* b, i64 v) { return makeConst(b, false, v, loc); }
   Block* block() {
     Block* b = M.A.make<Block>();
     b->id = f->blocks.n;
@@ -1643,22 +1694,8 @@ struct Vectorizer {
     f->blocks.push(b);
     return b;
   }
-  void edge(Block* a, Block* b) {
-    a->succs.push(b);
-    b->preds.push(a);
-  }
-  void br(Block* a, Block* t) {
-    Inst* x = make(a, Op::Br, IT_VOID);
-    x->tgt[0] = t;
-    edge(a, t);
-  }
-  void condbr(Block* a, Inst* c, Block* t, Block* e) {
-    Inst* x = make(a, Op::CondBr, IT_VOID, c);
-    x->tgt[0] = t;
-    x->tgt[1] = e;
-    edge(a, t);
-    edge(a, e);
-  }
+  void br(Block* a, Block* t) { emitBr(a, t, loc); }
+  void condbr(Block* a, Inst* c, Block* t, Block* e) { emitCondBr(a, c, t, e, loc); }
   // an invariant value in block b: constants, slots and globals of the loop are copied
   Inst* use(Inst* x, Block* b) {
     if (!inLoop(x))
@@ -3141,6 +3178,23 @@ struct Vectorizer {
 
   void transform() {
     loc = H->term()->loc;
+    preheader();
+    pb = H->preds[0] == L ? 0 : 1;
+    P = H->preds[1 - pb];
+    i0 = iv->args[1 - pb];
+    if (headerHoist.n) {
+      for (u32 j = 0; j < H->insts.n;) {
+        Inst* x = H->insts[j];
+        if (!isHoisted(x)) {
+          j++;
+          continue;
+        }
+        H->insts.erase(j);
+        P->insts.insert(P->insts.n - 1, x);
+        x->bb = P;
+      }
+      headerHoist.clear();
+    }
     vmap.resize(f->nextId);
     whole.resize(mem.n);
     splats.resize(f->nextId);
@@ -3149,7 +3203,6 @@ struct Vectorizer {
     bmask.resize(R.n);
     emask.resize(eoff.back());
     sval.resize(mem.n);
-    preheader();
     // partial vectors leave to X: an exit of its own (H its only predecessor,
     // no phis) takes their edges and the reductions' phis
     bool phis = false;
@@ -3349,10 +3402,7 @@ struct Vectorizer {
 // units with first-faulting loads (SVE ldff1, RVV vle*ff) need that only
 // for the first lane; the vector covers the lanes all loads read. Their
 // vector attempts cost more (words from lanes): scalar steps first (rent).
-struct EarlyExit {
-  IRModule& M;
-  IRFunc* f;
-  const VecUnit& U;
+struct EarlyExit : VecBase {
   Block *H = nullptr, *L = nullptr, *P = nullptr;
   Vec<Block*> chain;
   Vec<u8> in;
@@ -3371,11 +3421,9 @@ struct EarlyExit {
   static const u32 PAGE = 4096;  // the smallest page of every target
 
   bool ff;  // first-faulting loads: lane 0 safe is enough
-  EarlyExit(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec), ff(m.vec.partial && m.vec.ff) {}
+  EarlyExit(IRModule& m, IRFunc* fn) : VecBase(m, fn), ff(m.vec.partial && m.vec.ff) {}
 
-  static bool isC(Inst* x) { return x->op == Op::Const; }
   bool inLoop(Inst* x) { return x->bb->id < in.n && in[x->bb->id]; }
-  static bool constLike(Inst* x) { return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global; }
   bool invariant(Inst* x) { return !inLoop(x) || constLike(x); }
   u32 caps() const { return U.caps[lane - IT_V8]; }
 
@@ -3701,27 +3749,9 @@ struct EarlyExit {
   // --- transformation ---
 
   Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr) {
-    Inst* i = M.A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = b;
-    i->loc = H->term()->loc;
-    for (Inst* x : {a, c})
-      if (x)
-        addArg(i, x);
-    // before P's terminator, at the end elsewhere
-    if (b == P)
-      b->insts.insert(b->insts.n - 1, i);
-    else
-      b->insts.push(i);
-    return i;
+    return makeAt(b, b == P, op, ty, H->term()->loc, a, c);
   }
-  Inst* k(Block* b, i64 v) {
-    Inst* c = make(b, Op::Const, IT_W);
-    c->imm = canonW(v, M.wordBits);
-    return c;
-  }
+  Inst* k(Block* b, i64 v) { return makeConst(b, b == P, v, H->term()->loc); }
   // ski rental (Karlin, Manasse, Rudolph and Sleator, "Competitive snoopy
   // caching", 1988): scalar steps until they cost what a vector attempt
   // does (made's blocks but skip0..skip1), its words from lanes at the unit's xfer
@@ -3754,17 +3784,7 @@ struct EarlyExit {
     f->blocks.insert(at + 1, b);
     return b;
   }
-  void edge(Block* a, Block* b) {
-    a->succs.push(b);
-    b->preds.push(a);
-  }
-  void condbr(Block* a, Inst* c, Block* t, Block* e) {
-    Inst* x = make(a, Op::CondBr, IT_VOID, c);
-    x->tgt[0] = t;
-    x->tgt[1] = e;
-    edge(a, t);
-    edge(a, e);
-  }
+  void condbr(Block* a, Inst* c, Block* t, Block* e) { emitCondBr(a, c, t, e, H->term()->loc); }
   // an invariant in P: constants, slots and globals of the loop are copied
   Inst* inv(Inst* x) {
     if (!inLoop(x))
