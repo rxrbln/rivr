@@ -1,0 +1,10 @@
+// conversions between floats and 64-bit integers at their edges
+// (tests/mod/fcvt64.rv); ext: i386's SSE3 fisttp
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// modes: soft cpu ext pic
+import mod.fcvt64;
+
+fn main() {
+    fcvt64();
+}

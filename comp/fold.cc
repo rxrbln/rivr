@@ -273,17 +273,13 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
     if (!isFloatTy(srcTy) || srcTy == IT_F128)
       return false;
     double v = decodeFloat(srcTy, a);
-    u32 bits = intBits(ty, wordBits);
+    // imm 1 and 2: the low and high word of an integer of two words
+    u32 bits = imm ? 2 * wordBits : intBits(ty, wordBits);
     double lim = ldexp(1.0, (int)bits);
-    if (sign) {
-      if (!(v >= -lim / 2 && v < lim / 2))
-        return false;
-      r = canonW((i64)v, bits);
-    } else {
-      if (!(v > -1.0 && v < lim))
-        return false;
-      r = canonW((i64)(u64)v, bits);
-    }
+    if (sign ? !(v >= -lim / 2 && v < lim / 2) : !(v > -1.0 && v < lim))
+      return false;
+    i64 x = sign ? (i64)v : (i64)(u64)v;
+    r = imm ? canonW(x >> (imm == 2 ? wordBits : 0), wordBits) : canonW(x, bits);
     return true;
   }
   default: return false;

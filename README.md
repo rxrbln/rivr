@@ -65,7 +65,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `rv64` | RISC-V 64, RV64GC (C removable by `--cpu -c`), optionally Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb, Zvfhmin, Zvfh | LP64D, static ELF, shared objects, JIT |
 | `arm64` | AArch64 with NEON, optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! (and its extensions), BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |
-| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow! (and its extensions), SSE, SSE2, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
+| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow! (and its extensions), SSE, SSE2, SSE3, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 (its ISA 2.07 part) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 (its ISA 2.07 part) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -3370,8 +3370,9 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   are 80-bit, so results do not depend on register allocation, also
   across calls. A stored value that the optimizer forwards to a later
   load (store-to-load forwarding, promoted locals) stays extended, as in
-  GCC; 64-bit integer conversions go through the helpers, whose `f64`
-  arguments round. Contraction is not formed (on the x87 the fused form
+  GCC; conversions to integers truncate the extended value, the 64-bit
+  ones too (until their inline form the helpers took a rounded `f64`).
+  Contraction is not formed (on the x87 the fused form
   is the same product and sum, the IR stays plain). The library rounds
   where its algorithms need doubles: `lib/math.rv` (a sum's bits and its
   residual, Dekker's split), the digits of `printf`, the prelude's soft
@@ -3411,8 +3412,58 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   scales its denominator up instead).
 - Conversions: `fild`/`fistp` through a stack slot (an unsigned word as
   the low half of a 64-bit integer), truncation by a control word with
-  round toward zero around `fistp`; 64-bit conversions use the generic
-  helpers. Compares: `fucom`/`fucomp`/`fucompp`, then `fnstsw ax` and
+  round toward zero around `fistp`, with SSE3 by `fisttp`, which
+  truncates without it (Intel SDM vol. 2A, FISTTP). The control word is
+  costly (Agner Fog's tables): `fldcw` takes 8 clocks on the Pentium, has
+  a latency of 10 on the Pentium II and III and a reciprocal throughput
+  of 8 on the Atom and 3 on Bulldozer, two per conversion. Conversions
+  between floats and 64-bit integers are inline on every level, as the
+  x87 has them (`FT_FCVT64`: legalization keeps `IToF` of a word pair and
+  the two halves of `FToI` as operations, and unsigned word conversions,
+  instead of calls of the prelude's `__floatdidf` .. `__fixunssfdi` and
+  `__fixunsdfsi`; the other 32-bit targets keep the helpers). `f64` to
+  `i64`: `fld qword` (a load folded into it, also one both halves read;
+  an SSE value through memory), `fldcw`, `fistp qword` to a slot,
+  `fldcw`, two `mov` of the words (with SSE3 `fld`, `fisttp`, two
+  `mov`). `u64` from 2^63 on converts as x - 2^63 (`fld st(0)`, `fsub
+  dword` of 2^63) beside x, both under one control word switch, and
+  `sar`, two `and` and two `or` take x - 2^63's words with the top bit
+  where x's signed conversion gave the indefinite 2^63 (the SSE sequence
+  of x86-64): 17 instructions with the switch, 15 with `fisttp`. `u32`
+  from an SSE register by that SSE sequence on words (`cvttsd2si` of x
+  and of x - 2^31), from the x87 as the low word of the 64-bit
+  conversion. `i64` to floats: the words to the slot, `fild qword`
+  (exact, the 64-bit significand holds every `i64`; from memory where
+  both words are loads of one place), the result rounded once by the
+  store to its type (`fstp`, `fld` or the load into SSE), also in the
+  default mode (a conversion's result is of its type). `u64` adds 2^64
+  where its top bit is set, an `f32` operand its mask selects (`sar`,
+  `and` 0x5F800000, a store beside the words, `fadd dword`): exact at
+  64-bit precision. Under `-mieee` a caller may have set 53 bits, where
+  that sum rounds once and the store to `f32` again (2^62 + 2^38 + 1
+  goes to 2^62 instead of 2^62 + 2^39), so an `f32` result switches to
+  64-bit precision around `fild` and `fadd`; `f64` results round once at
+  either precision. `tests/fcvt64.rv` and `tests/fcvt64ieee.rv` check the
+  edges against the helpers' results (and x86-64's, ppc's). Out of range
+  and NaN (target-specific): signed results are the indefinite integer
+  (0x8000000000000000, 0x80000000 for words), `u64` ones from 2^64 and
+  NaN 0x8000000000000000, of negative values the signed conversion's
+  bits, as x86-64's; `u32` the low word of the 64-bit conversion on the
+  x87, 0x80000000 from SSE registers; the helpers gave other bits (two
+  32-bit conversions). Executed instructions under qemu, before to after,
+  of a kernel converting 4096 `i64` to `f64` (scaled sum) and 4096 `f64`
+  to `i64` (truncated sum) 200 times (gcc 16.1 `-O2` on the same C loops
+  at the same level): `--cpu i686+sse2` 71430641 to 18385802 (gcc
+  `-march=pentium4 -mfpmath=sse` 16644692), `+sse3` 16747398 (gcc with
+  `-msse3` 15005086), `i686` 80445565 to 17570900 (gcc `pentiumpro`
+  13365494), `i586` 91095254 to 17775572 and in Pentium model clocks
+  (`p5cycles.cc`) 146895740 to 35274919 (gcc `pentium` 13365704 and
+  30566792); the conversions match gcc's instructions, the rest of the
+  gap is the 64-bit sum (`add`/`adc` of the stored words, which gcc takes
+  as memory operands). SciMark has no 64-bit conversions in its kernels
+  (their code is unchanged; gcc's one `fisttpll` with SSE3 is in the C
+  driver's timing): 15589395 to 15588379 (`+sse3` 15588373) executed
+  instructions, the printing's conversions. Compares: `fucom`/`fucomp`/`fucompp`, then `fnstsw ax` and
   tests of the condition codes in `ah` (`test ah, 0x41` for `<`, `and ah,
   0x44; cmp ah, 0x40` for `==`), as GCC's code without `sahf`: qemu
   11.0.2 computes the carry flag of `sahf` wrongly when the flags before
@@ -3423,7 +3474,7 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   `fld1`, else loads from a read-only pool; constant stores of floats are
   integer stores of their bits.
 - Extensions (`--cpu +EXT`), the units of the CPUs that brought them;
-  the last vector unit named holds the vectors, `all` is SSE2 with
+  the last vector unit named holds the vectors, `all` is SSE3 with
   `cmov`:
   - `mmx` (Pentium MMX): 8-byte vectors of 8 to 32-bit integers in
     `mm0`-`mm7`, the x86-64 backend's MMX selection; splats by unpacks
@@ -3511,6 +3562,12 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     widths up to 32 bits, f32 and f64 lanes, compares, widening and
     narrowing accesses); no 64-bit integer lanes as rivr's words are 32
     bits. Results to and from the ABI's `st(0)` go through memory.
+  - `sse3` (Prescott; implies `sse2`): `fisttp`, the x87's truncating
+    store to integers, for all conversions to integers on the x87 (the
+    64-bit ones, and the words of floats the x87 holds), without the
+    control word switch around `fistp`. In the `atom` and `bulldozer`
+    models (Agner Fog's tables list the Atom's `fisttp`; Family 15h has
+    SSE3, CPUID Fn0000_0001_ECX bit 0).
   - `cmov` (P6): word selects by `cmov`, float compares by `fucomi`.
   - `bmi`, `bmi2`, `lzcnt`: the scalar forms of x86-64 (see the optional
     ISA extensions), in 32-bit operand size; in `all` (over the tests and
@@ -5214,8 +5271,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `i586` | i386 | (baseline: the Pentium has no cmov; MMX by `+mmx`, the Pentium MMX is no model of its own); no `bt` and its forms (`bt` 4 clocks, `bts`, `btr`, `btc` 7-14, none pairable, against 1 for shifts and logic: Agner Fog's tables); `inc` and `dec` for adding 1 and -1 (pairable in either pipe as `add`, one byte) | in-order, 2 (U and V pipes) | Agner Fog's instruction tables (Pentium and Pentium MMX) and microarchitecture manual ch. 4 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486, without a source: Agner Fog's tables give its register forms one micro-op, as `or`) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
   | `k6` | i386 | mmx (the K6, no cmov; the K6-2 and K6-III with `+3dnow`, the K6-2+ and K6-III+ with `+3dnowext`); the Pentium Pro's costs (`i686`'s table, not measured) | out-of-order, 2 (two x86 instructions decoded per clock) | AMD-K6 Processor Code Optimization Application Note (21924C), chapter 3 |
-  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured); `lea` as `add` only where an ALU operation or a load feeds it (`leaAgu`, see Address modes) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
-  | `bulldozer` | i386, x86-64 | i386: cmov, sse2, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: 47414 §2.1, §9.7); prefetch (47414 §6.5) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.1, §2.7, §6.5, §7.1.1, §9.7 |
+  | `atom` | i386, x86-64 | i386: cmov, sse2, sse3; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured); `lea` as `add` only where an ALU operation or a load feeds it (`leaAgu`, see Address modes) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
+  | `bulldozer` | i386, x86-64 | i386: cmov, sse2, sse3, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: 47414 §2.1, §9.7); prefetch (47414 §6.5) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.1, §2.7, §6.5, §7.1.1, §9.7 |
   | `x86-64-v2` | x86-64 | sse4.1 (with ssse3); the level's CMPXCHG16B, LAHF/SAHF, POPCNT, SSE3 and SSE4.2 have no rivr extension (rivr emits none of them: no popcount operation, no 64-bit compare of vectors before AVX2) | out-of-order, 4 | the levels share one table for the out-of-order cores from Haswell to Zen 4: the upper ends of Agner Fog's instruction tables (Haswell, Skylake-X, Zen 1 to 4) and microarchitecture manual (tables 10.1, 10.2, 11.1, 11.2) |
   | `x86-64-v3` | x86-64 | avx2 (with avx, FMA), f16c, bmi, bmi2, lzcnt; MOVBE has no rivr extension (OSXSAVE is the operating system's) | out-of-order, 4 | the shared generic table |
   | `x86-64-v4` | x86-64 | avx512 (rivr's: F, BW, DQ on 64-byte vectors; CD and VL unused), f16c, bmi, bmi2, lzcnt | out-of-order, 4 | the shared generic table |

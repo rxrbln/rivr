@@ -69,8 +69,11 @@ enum class Op : u8 {
   FNe,
   FLt,
   FLe,  // ordered compares, FNe is true for unordered
+  // sign: signed integer side, FToI truncates; with FT_FCVT64 after
+  // legalization IToF(lo, hi) converts the integer of two words, FToI imm 1
+  // and 2 are the low and high word of the conversion to one
   IToF,
-  FToI,   // sign: signed integer side, FToI truncates
+  FToI,
   FConv,  // float to float of another width (IRModule::excess: also the same, a rounding)
   // sqrt (correctly rounded), abs, min and max as a < b ? a : b and
   // a > b ? a : b, fused multiply-add a * b + c rounded once (aux 1: one
@@ -440,13 +443,16 @@ enum Feature : u32 {
   // selects inline (SPARC V8+ mulx, udivx, sdivx)
   FT_MULDIV64 = 1u << 25,
   FT_FMAF = 1u << 26,  // fused multiply-add of f32 only (SH-4 fmac)
-  FT_ALL = (1u << 27) - 1,
+  // conversions between floats and integers of two words (IToF of a pair,
+  // FToI halves) and unsigned words, kept by legalization (i386's x87)
+  FT_FCVT64 = 1u << 27,
+  FT_ALL = (1u << 28) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 27,
+  FT_FDIV = 1u << 28,
   // with FT_DIV: the divide gives the remainder itself (x86 edx, MIPS hi,
   // RISC-V rem), not by a product and difference after it
-  FT_REM = 1u << 28,
+  FT_REM = 1u << 29,
 };
 // a fused multiply-add instruction for float type ty
 inline bool hasFMA(u32 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }

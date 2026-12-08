@@ -618,11 +618,11 @@ struct Vectorizer {
     case Op::IToF: {
       Inst* a = x->args[0];
       u32 w = U.cvtBits ? U.cvtBits : bits;
-      return ft && mixed && (c & VC_CVT) && a->ty == IT_W && laneValue(a) &&
+      return ft && mixed && (c & VC_CVT) && x->args.n == 1 && a->ty == IT_W && laneValue(a) &&
              ((x->sign && w == bits && M.wordBits == bits) || fits(range(a), w, true));
     }
     case Op::FToI:
-      return mixed && x->ty == IT_W && x->sign && M.wordBits == bits && x->args[0]->ty == laneTy(lane) && (fc & VC_CVT);
+      return mixed && x->ty == IT_W && x->sign && !x->imm && M.wordBits == bits && x->args[0]->ty == laneTy(lane) && (fc & VC_CVT);
     // f16 to and from f32 lanes: the accesses convert
     case Op::FConv:
       return lane == IT_VF32 && (c & VC_HALF) &&

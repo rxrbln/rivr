@@ -408,6 +408,17 @@ struct Opt {
       }
       return false;
     }
+    // the integer of two words (FT_FCVT64)
+    if (i->op == Op::IToF && i->args.n == 2) {
+      Inst *lo = i->args[0], *hi = i->args[1];
+      u32 w = M.wordBits;
+      if (!isC(lo) || !isC(hi) ||
+          !foldUnary(Op::IToF, i->ty, IT_I64, (i64)(((u64)lo->imm & (~0ull >> (64 - w))) | (u64)hi->imm << w), 0,
+                     i->sign, w, r))
+        return false;
+      toConst(i, r, i->ty);
+      return true;
+    }
     if (unary(i->op)) {
       Inst* a = i->args[0];
       if (isC(a) && foldUnary(i->op, i->ty, a->ty, a->imm, i->imm, i->sign, M.wordBits, r)) {
