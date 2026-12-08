@@ -1854,7 +1854,7 @@ struct Vectorizer : VecBase {
           seen = mem[e].op->op == Op::Store && once(e, s);
         if (seen)
           continue;
-        if (q.base != p.base && q.base->op == Op::Slot && p.base->op == Op::Slot)
+        if (q.base->op == Op::Slot && p.base->op == Op::Slot && q.base->imm != p.base->imm)
           continue;
         if (!emit) {
           nchecks++;
@@ -2922,14 +2922,20 @@ struct Vectorizer : VecBase {
       count += count ? tail : tail + 1;
     if (!count)
       return make(b, cmp->op, IT_W, i, use(n, b));
-    return make(b, cmp->op == Op::LtS ? Op::LeS : Op::LeU, IT_W, make(b, Op::Add, IT_W, i, k(b, count)), use(n, b));
+    Inst* nv = use(n, b);
+    Inst* lt = make(b, cmp->op, IT_W, i, nv);
+    Inst* rem = make(b, Op::Sub, IT_W, nv, i);
+    Inst* ge = make(b, Op::LeU, IT_W, k(b, count), rem);
+    return make(b, Op::And, IT_W, lt, ge);
   }
   // the same for a count in a word
   Inst* fitsV(Block* b, Inst* i, Inst* count) {
-    Inst* e = make(b, Op::Add, IT_W, i, count);
-    if (tail)
-      e = make(b, Op::Add, IT_W, e, k(b, tail));
-    return make(b, cmp->op == Op::LtS ? Op::LeS : Op::LeU, IT_W, e, use(n, b));
+    Inst* c = tail ? make(b, Op::Add, IT_W, count, k(b, tail)) : count;
+    Inst* nv = use(n, b);
+    Inst* lt = make(b, cmp->op, IT_W, i, nv);
+    Inst* rem = make(b, Op::Sub, IT_W, nv, i);
+    Inst* ge = make(b, Op::LeU, IT_W, c, rem);
+    return make(b, Op::And, IT_W, lt, ge);
   }
 
   // a rotated loop of copies full vectors per step, or of one partial vector
@@ -3372,7 +3378,7 @@ struct Vectorizer : VecBase {
           out.push(u);
       if (!out.n)
         continue;
-      Inst* p = make(X, Op::Phi, IT_W);
+      Inst* p = make(X, Op::Phi, r->ty);
       X->insts.pop();
       X->insts.insert(0, p);
       for (Block* q : X->preds)
@@ -3574,7 +3580,9 @@ struct EarlyExit : VecBase {
     }
     if (!iv)
       return false;
-    u32 pl = H->preds[0] == L ? 0 : 1;
+    u32 pl = 0;
+    while (H->preds[pl] != L)
+      pl++;
     inc = iv->args[pl];
     if (inc->op != Op::Add || inc->args[0] != iv || !isC(inc->args[1]) || inc->args[1]->imm != 1 || !inLoop(inc))
       return false;
@@ -3655,6 +3663,8 @@ struct EarlyExit : VecBase {
         if (x->op == Op::CondBr) {
           Inst* c = x->args[0];
           if (!inLoop(c) || (role[c->id] != 4 && !(isCmp(c->op) && role[c->id] == 1)))
+            return false;
+          if (role[c->id] == 4 && !in[x->tgt[0]->id])
             return false;
         }
       }
@@ -3865,8 +3875,12 @@ struct EarlyExit : VecBase {
         Inst* c = t->args[0];
         if (!in[t->tgt[0]->id])
           fatal("internal: early exit bound on false");
-        Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
-        check(make(cur, le, IT_W, make(cur, Op::Add, IT_W, vi, k(cur, lanes)), inv(c->args[1])));
+        Inst* nv = inv(c->args[1]);
+        Inst* lt = make(cur, c->op, IT_W, vi, nv);
+        Inst* rem = make(cur, Op::Sub, IT_W, nv, vi);
+        Inst* ge = make(cur, Op::LeU, IT_W, k(cur, lanes), rem);
+        lt->imm = ge->imm = c->imm;
+        check(make(cur, Op::And, IT_W, lt, ge));
       }
       for (u32 j = 0; j < mem.n; j++) {
         // the first lane of a load in H is what the scalar loop loads next

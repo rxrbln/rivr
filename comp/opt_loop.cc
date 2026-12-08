@@ -3477,6 +3477,8 @@ bool Opt::countedLoops() {
       split = W >= M.wordBits && !(c->op == Op::LtU ? below(n, W - 1, W)
                                                     : (isC(i0) && s0 >= -1 && s0 <= (i64)((1ull << (W - 1)) - 2)) || below(i0, W - 2, W));
     }
+    if (split && T != H->preds[lk])
+      continue;
     Loc loc = t->loc;
     u32 at = P->insts.n - 1;
     Inst* one = make(Op::Const, nullptr, nullptr, P, loc);

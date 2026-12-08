@@ -1104,7 +1104,7 @@ void Opt::combineStores(Block* b) {
       Inst* y = b->insts[q];
       if (y->dead)
         continue;
-      if (y->op == Op::Load || clobbers(y)) {
+      if (y->op == Op::Load || y->op == Op::VLoad || clobbers(y)) {
         u32 t;
         i64 oy;
         if (y->op != Op::Store || y->vol || y->size != 1 || source(y, t) != v || addrBase(y->args[0], oy) != base)
