@@ -279,9 +279,7 @@ int main(int argc, char** argv) {
     else if (o[0] == '-') {
       if (k == exts.n)
         fatal("extension '%.*s' is not enabled", (int)n.size(), n.data());
-      for (; k + 1 < exts.n; k++)
-        exts[k] = exts[k + 1];
-      exts.resize(exts.n - 1);
+      exts.erase(k);
     }
   }
   for (std::string_view n : exts)

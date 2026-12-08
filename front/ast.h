@@ -49,7 +49,7 @@ struct Type {
 struct Types {
   Arena A;
   Type *terr, *tvoid, *tbool, *ti8, *ti16, *ti32, *ti64, *tu8, *tu16, *tu32, *tu64;
-  Type *tf16, *tf32, *tf64, *tf128;
+  Type *tf16, *tf32, *tf64;
   Type *tisize, *tusize;
   u32 ptrBytes = 8;  // target pointer size
   u32 maxAlign = 0;  // the largest scalar alignment, 0: their size
@@ -305,11 +305,11 @@ struct Var {
 };
 
 struct Param {
-  Sym name;
+  Sym name = 0;
   Loc loc;
-  bool mut;
-  TypeExpr* te;
-  Var* var;
+  bool mut = false;
+  TypeExpr* te = nullptr;
+  Var* var = nullptr;
 };
 
 struct Func {
@@ -356,8 +356,8 @@ struct Generic {
   Func* decl = nullptr;  // a function: as written (its parameters' types for inference)
   struct Inst {
     Slice<Type*> args;
-    StructDecl* sd;
-    Func* fn;
+    StructDecl* sd = nullptr;
+    Func* fn = nullptr;
   };
   Vec<Inst> insts;
   Generic* nextSame = nullptr;
@@ -381,7 +381,7 @@ void clearGenerics();
 // the modules toks imports at the top level, 'import a.b;' as "a/b" with
 // the import's location
 struct Import {
-  Sym path;
+  Sym path = 0;
   Loc loc;
 };
 void importsOf(const Vec<Token>& toks, Vec<Import>& out);

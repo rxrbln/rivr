@@ -430,7 +430,11 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
     e.secs[s].info = target;
     e.secs[s].entsize = (e.is64 ? 8 : 4) * (T.elfRel ? 2 : 3);
   };
-  e.owned.resize(3 + DS_COUNT);  // sized up front, sections point into it
+  enum { OWN_RELA_TEXT = 0,
+         OWN_RELA_DBG = 1,
+         OWN_RELA_DATA = 1 + DS_COUNT,
+         OWN_OBJ_COUNT = OWN_RELA_DATA + 2 };
+  e.owned.resize(OWN_OBJ_COUNT);  // sized up front, sections point into it
   Out rt{Vec<u8>(), e.be, e.is64};
   for (u32 i = 0; i < o.relocs.n; i++) {
     const Reloc& r = o.relocs[i];
@@ -450,8 +454,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       rela(rt, T, x.off, s, x.type, a, o.text, 4);
     }
   }
-  e.owned[0] = std::move(rt.b);
-  relaSec(".text", textIdx, e.owned[0]);
+  e.owned[OWN_RELA_TEXT] = std::move(rt.b);
+  relaSec(".text", textIdx, e.owned[OWN_RELA_TEXT]);
   // address words in data
   for (u32 k = 0; k < 2; k++) {
     u8 sect = k ? Global::RELRO : Global::DATA;
@@ -464,8 +468,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       rela(rd, T, r.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], type, r.addend + (fn ? 0 : (i64)o.dataOff[r.sym]),
            k ? o.relro : o.data, T.wordBits() / 8);
     }
-    e.owned[1 + DS_COUNT + k] = std::move(rd.b);
-    relaSec(k ? ".data.rel.ro" : ".data", secIdx[sect], e.owned[1 + DS_COUNT + k]);
+    e.owned[OWN_RELA_DATA + k] = std::move(rd.b);
+    relaSec(k ? ".data.rel.ro" : ".data", secIdx[sect], e.owned[OWN_RELA_DATA + k]);
   }
   for (u32 k = 0; k < dbg.n; k++) {
     Out rd{Vec<u8>(), e.be, e.is64};
@@ -474,8 +478,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
                                                                     : dbgSym[f.target];
       rela(rd, T, f.off, s, f.size == 4 ? T.elfAbs32 : T.elfAbsWord, f.addend, dbg[k].data, f.size);
     }
-    e.owned[1 + k] = std::move(rd.b);
-    relaSec(dbg[k].name, dbgIdx[k], e.owned[1 + k]);
+    e.owned[OWN_RELA_DBG + k] = std::move(rd.b);
+    relaSec(dbg[k].name, dbgIdx[k], e.owned[OWN_RELA_DBG + k]);
   }
   e.finish(out, ET_REL, 0, Vec<Seg>());
 }
@@ -596,18 +600,23 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   Vec<DebugSection> dbg;
   if (debug)
     buildDwarf(o, T, L, dbg);
-  e.owned.resize(4);
-  u16 hashIdx = e.section(".hash", SHT_HASH, SHF_ALLOC, hashOff, hashSize, 8, &e.owned[0]);
-  u16 dynsymIdx = e.section(".dynsym", SHT_DYNSYM, SHF_ALLOC, dynsymOff, (u64)nsym * symEnt, W, &e.owned[1]);
+  enum { OWN_HASH = 0,
+         OWN_DYNSYM,
+         OWN_REL,
+         OWN_DYN,
+         OWN_SO_COUNT };
+  e.owned.resize(OWN_SO_COUNT);
+  u16 hashIdx = e.section(".hash", SHT_HASH, SHF_ALLOC, hashOff, hashSize, 8, &e.owned[OWN_HASH]);
+  u16 dynsymIdx = e.section(".dynsym", SHT_DYNSYM, SHF_ALLOC, dynsymOff, (u64)nsym * symEnt, W, &e.owned[OWN_DYNSYM]);
   u16 dynstrIdx = e.section(".dynstr", SHT_STRTAB, SHF_ALLOC, dynstrOff, dynstr.n, 1, &dynstr);
-  u16 relIdx = nrel ? e.section(rel ? ".rel.dyn" : ".rela.dyn", rel ? SHT_REL : SHT_RELA, SHF_ALLOC, relOff, (u64)nrel * relEnt, W, &e.owned[2]) : 0;
+  u16 relIdx = nrel ? e.section(rel ? ".rel.dyn" : ".rela.dyn", rel ? SHT_REL : SHT_RELA, SHF_ALLOC, relOff, (u64)nrel * relEnt, W, &e.owned[OWN_REL]) : 0;
   u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textVA, o.text.n, 64, &o.text);
   u16 secIdx[Global::NONE] = {};  // by Global::Sect
   if (o.rodata.n)
     secIdx[Global::RODATA] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, L.roVA, o.rodata.n, 16, &o.rodata);
   if (o.relro.n)
     secIdx[Global::RELRO] = e.section(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.relroVA, o.relro.n, 16, &o.relro);
-  u16 dynIdx = e.section(".dynamic", SHT_DYNAMIC, SHF_ALLOC | SHF_WRITE, dynVA, dynSize, W, &e.owned[3]);
+  u16 dynIdx = e.section(".dynamic", SHT_DYNAMIC, SHF_ALLOC | SHF_WRITE, dynVA, dynSize, W, &e.owned[OWN_DYN]);
   if (o.data.n)
     secIdx[Global::DATA] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.dataVA, o.data.n, 16, &o.data);
   if (o.bss)
@@ -712,11 +721,11 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
     tag(DT_MIPS_GOTSYM, gotsym);
   }
   tag(DT_NULL, 0);
-  e.owned[0] = std::move(h.b);
-  e.owned[1] = std::move(sy.b);
-  e.owned[2] = std::move(rt.b);
-  e.owned[3] = std::move(dy.b);
-  if (e.owned[0].n != hashSize || e.owned[3].n != dynSize || e.owned[2].n != (u64)nrel * relEnt)
+  e.owned[OWN_HASH] = std::move(h.b);
+  e.owned[OWN_DYNSYM] = std::move(sy.b);
+  e.owned[OWN_REL] = std::move(rt.b);
+  e.owned[OWN_DYN] = std::move(dy.b);
+  if (e.owned[OWN_HASH].n != hashSize || e.owned[OWN_DYN].n != dynSize || e.owned[OWN_REL].n != (u64)nrel * relEnt)
     fatal("internal: shared object tables");
 
   Vec<u32> funcSym;

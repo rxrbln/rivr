@@ -51,12 +51,8 @@ static bool loadOnce(Module& m, const char* path) {
     return false;
   Sym r = strtab.intern(real);
   free(real);
-  if (loadedPath.n <= r) {
-    u32 n = loadedPath.n;
+  if (loadedPath.n <= r)
     loadedPath.resize(r + 1);
-    for (u32 k = n; k < loadedPath.n; k++)
-      loadedPath[k] = 0;
-  }
   if (loadedPath[r])
     return true;
   loadedPath[r] = 1;

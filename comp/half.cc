@@ -41,7 +41,7 @@ struct Half {
   }
   Inst* call(const char* name, u8 ty, Inst* a) {
     Inst* c = mk(Op::Call, ty, a);
-    for (u32 n = 0; n < M.funcs.n && c->op == Op::Call; n++)
+    for (u32 n = 0; n < M.funcs.n; n++)
       if (S(M.funcs[n]->name) == std::string_view(name)) {
         c->imm = n;
         return c;

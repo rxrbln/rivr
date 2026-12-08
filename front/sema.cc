@@ -59,7 +59,6 @@ void Types::init(u32 pb, u32 ma) {
   tf16 = mkFloat(16);
   tf32 = mkFloat(32);
   tf64 = mkFloat(64);
-  tf128 = mkFloat((u8)128);
 }
 
 Type* Types::ptr(Type* e) {
@@ -248,14 +247,13 @@ struct Sema {
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
   Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
-  Sym symSyscall, symMain, symThis, symBase, symVptr, symDiscard, symF128;
+  Sym symMain, symThis, symBase, symVptr, symDiscard, symF128;
   Vec<Type*> primBySym;
   bool program = true;
   bool freestanding = false;
 
   Sym symBuiltin[BI_COUNT];
   Sema(Module& mod) : m(mod) {
-    symSyscall = strtab.intern("syscall");
     symMain = strtab.intern("main");
     symThis = strtab.intern("this");
     symDiscard = strtab.intern("_");
@@ -2355,7 +2353,7 @@ struct Sema {
         e->a = n;
         return callValue(e);
       }
-    if (e->sym == symSyscall && !defined(e->sym)) {
+    if (e->sym == symBuiltin[BI_SYSCALL] && !defined(e->sym)) {
       if (e->args.n < 1 || e->args.n > 7)
         errorAt(e->loc, "syscall takes 1 to 7 arguments");
       for (Expr* a : e->args) {

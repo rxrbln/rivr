@@ -152,8 +152,11 @@ struct MInst {
   u8 msize = 0;  // bytes of the memory operand of an arithmetic instruction where its form leaves them open
 };
 
-inline u32 dbgKind(const MInst& m, u32 k) { return (m.aux >> (4 * k)) & 15; }
-inline u32 dbgPieces(const MInst& m) { return (m.aux >> 8) & 3; }
+static constexpr u32 DBG_PIECES = 2;
+inline u32 dbgKind(u32 aux, u32 k) { return (aux >> (4 * k)) & 15; }
+inline u32 dbgPieces(u32 aux) { return (aux >> 8) & 3; }
+inline u32 dbgKind(const MInst& m, u32 k) { return dbgKind(m.aux, k); }
+inline u32 dbgPieces(const MInst& m) { return dbgPieces(m.aux); }
 inline void setDbgKind(MInst& m, u32 k, u32 kind) { m.aux = (m.aux & ~(15u << (4 * k))) | kind << (4 * k); }
 
 struct CfiEvent {
@@ -286,9 +289,9 @@ struct SiteRange {
 struct VarRange {
   u32 var, start, end;
   u8 pieces;
-  u8 kind[2];
-  u32 reg[2];
-  i64 val[2];
+  u8 kind[DBG_PIECES];
+  u32 reg[DBG_PIECES];
+  i64 val[DBG_PIECES];
 };
 
 struct ObjFunc {

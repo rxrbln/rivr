@@ -1076,7 +1076,8 @@ struct Vectorizer {
     u32 gi = 0;
     for (; gi < M.globals.n; gi++) {
       const Global& o = M.globals[gi];
-      bool eq = o.sect == Global::RODATA && o.data.n == data.n && std::string_view(::S(o.name)).substr(0, 7) == ".Lvperm";
+      static constexpr std::string_view VPERM_PFX = ".Lvperm";
+      bool eq = o.sect == Global::RODATA && o.data.n == data.n && std::string_view(::S(o.name)).substr(0, VPERM_PFX.size()) == VPERM_PFX;
       for (u32 k = 0; k < data.n && eq; k++)
         eq = o.data[k] == data[k];
       if (eq)

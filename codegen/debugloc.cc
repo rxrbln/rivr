@@ -16,17 +16,17 @@ const u32 NOREG = UINT32_MAX;
 
 struct DLoc {
   u32 aux = 0;
-  u32 r[2] = {0, 0};
-  u32 alt[2] = {NOREG, NOREG};  // register holding a copy of the piece
+  u32 r[DBG_PIECES] = {0, 0};
+  u32 alt[DBG_PIECES] = {NOREG, NOREG};  // register holding a copy of the piece
   i64 imm = 0;
   i32 coff = 0;
   bool same(const DLoc& o) const {
     return aux == o.aux && r[0] == o.r[0] && r[1] == o.r[1] && imm == o.imm && coff == o.coff;
   }
   bool operator==(const DLoc& o) const { return same(o) && alt[0] == o.alt[0] && alt[1] == o.alt[1]; }
-  u32 pieces() const { return (aux >> 8) & 3; }
+  u32 pieces() const { return dbgPieces(aux); }
   bool live() const { return pieces() > 0; }
-  bool reg(u32 k) const { return ((aux >> (4 * k)) & 15) == DK_REG; }
+  bool reg(u32 k) const { return dbgKind(aux, k) == DK_REG; }
 };
 
 DLoc of(const MInst& m) {

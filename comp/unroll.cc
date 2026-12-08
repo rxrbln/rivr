@@ -491,7 +491,6 @@ struct Unroller {
       none.push(z);
     }
     u32 q = 0;
-    Inst* ri = nullptr;
     for (Inst* x : H->insts) {
       if (x->dead || x->op != Op::Phi)
         continue;
@@ -503,7 +502,6 @@ struct Unroller {
       removeUser(init, x);
       x->args[pk] = r;
       r->users.push(x);
-      ri = x == iv ? r : ri;
       q++;
     }
     for (u32 j = 0; j < outs.n; j++) {
@@ -524,7 +522,6 @@ struct Unroller {
       condbr(RJ, make(RJ, Op::LtU, IT_W, zero, r), RH, XE);
       RL = RH;
     }
-    (void)ri;
     br(RL, H);
     H->preds.pop();
     H->preds[pk] = RL;

@@ -1404,7 +1404,7 @@ struct ISel {
     // a condition folded into its branch, a load or operation folded into
     // memory operands have no register, a value of more than two words (64
     // bits on 16-bit targets) no location yet: unavailable
-    if (i->args.n > 2) {
+    if (i->args.n > DBG_PIECES) {
       m.aux = 0;
       put(m);
       return;
@@ -1535,10 +1535,10 @@ struct ISel {
           u32 from = cb->insts.n;
           inst(i);
           bool ok = true;
-          for (u32 k = from; k < cb->insts.n; k++) {
-            MInst& m = cb->insts[k];
+          for (u32 mi = from; mi < cb->insts.n; mi++) {
+            MInst& m = cb->insts[mi];
             bool last = true;
-            for (u32 j = k + 1; j < cb->insts.n; j++)
+            for (u32 j = mi + 1; j < cb->insts.n; j++)
               if (cb->insts[j].nd && cb->insts[j].r[0] == vr[i->id])
                 last = false;
             if (m.nd && m.r[0] == vr[i->id] && !w32(m, last))
@@ -1559,8 +1559,8 @@ struct ISel {
         if (short32() && i->ty == IT_W && ((i->lowBits && i->lowBits <= 32) || fits))
           narrow32(i, from, fits);
         if (i->vol)
-          for (u32 k = from; k < cb->insts.n; k++)
-            cb->insts[k].flags |= MF_VOL;
+          for (u32 mi = from; mi < cb->insts.n; mi++)
+            cb->insts[mi].flags |= MF_VOL;
       }
       // a sibling call ends the function
       for (Block* s : b->succs)

@@ -904,7 +904,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             // (after the registers never used)
             if (u + 1 == pos)
               u = 1;
-            bool save = ri.calleeSaved.has(r) || (f.window.has(r) && !windowUsed) || r == ri.scratch[c][0] || r == ri.scratch[c][1];
+            bool isScr = false;
+            for (u32 k = 0; k < countof(ri.scratch[c]); k++)
+              isScr |= r == ri.scratch[c][k];
+            bool save = ri.calleeSaved.has(r) || (f.window.has(r) && !windowUsed) || isScr;
             // RegInfo::spread first, then the least recently used
             bool p = ri.spread.has(r);
             if ((used.has(r) || !save) && (lru < 0 || p > lruPref || (p == lruPref && u < at))) {
@@ -994,11 +997,13 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     for (u32 x : order)
       for (u32 c = 0; c < RC_COUNT && assign[x] < 0 && !withScratch[f.vclass[x]]; c++)
         for (u32 k = 0; k < countof(ri.scratch[c]) && withScratch[c] && c != f.vclass[x]; k++)
-          if (overlaps(ri.scratch[f.vclass[x]][0], ri.scratch[c][k]) || overlaps(ri.scratch[f.vclass[x]][1], ri.scratch[c][k])) {
-            withScratch[c] = 0;
-            sp.noTemps[c] = 1;
-            again = true;
-          }
+          for (u32 j = 0; j < countof(ri.scratch[f.vclass[x]]); j++)
+            if (overlaps(ri.scratch[f.vclass[x]][j], ri.scratch[c][k])) {
+              withScratch[c] = 0;
+              sp.noTemps[c] = 1;
+              again = true;
+              break;
+            }
   }
   for (u32 x : order)
     if (assign[x] < 0 && pinned[x])
@@ -1261,8 +1266,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       u32 nb = 0, borrowed[MI_OPS];
       u8 bcls[MI_OPS];
       u32 picked[MI_OPS], npk = 0;
+      auto isScratch = [&](u8 c, u32 p) {
+        for (u32 s = 0; s < countof(ri.scratch[c]); s++)
+          if (p == ri.scratch[c][s])
+            return true;
+        return false;
+      };
       auto busy = [&](u32 p, u8 c) {
-        if (p == ri.scratch[c][0] || p == ri.scratch[c][1])
+        if (isScratch(c, p))
           return true;
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
           if (overlaps(p, loc(orig.r[j])))
@@ -1273,7 +1284,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         for (u32 q = 0; q < npk; q++)
           if (overlaps(p, picked[q]))
             return true;
-        return p == ri.scratch[ri.cls[p]][0] || p == ri.scratch[ri.cls[p]][1];
+        return isScratch(ri.cls[p], p);
       };
       // a scratch register sharing storage with another operand's is borrowed instead
       auto clash = [&](u32 p) {
@@ -1324,7 +1335,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           if (orig.r[q] == r) {
             m.r[j] = m.r[q];
             u8 c = f.vclass[r - VREG0];
-            taken[c] |= ri.scratch[c][1] == m.r[q] ? 2 : 1;
+            for (u32 s = 0; s < countof(ri.scratch[c]); s++)
+              if (ri.scratch[c][s] == m.r[q])
+                taken[c] |= 1u << s;
           }
       }
       u32 next[RC_COUNT] = {};

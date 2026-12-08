@@ -8677,7 +8677,6 @@ struct Opt {
                                                       : (isC(i0) && s0 >= -1 && s0 <= (i64)((1ull << (W - 1)) - 2)) || below(i0, W - 2, W));
       }
       Loc loc = t->loc;
-      Inst* pt = P->term();
       u32 at = P->insts.n - 1;
       Inst* one = make(Op::Const, nullptr, nullptr, P, loc);
       one->imm = 1;
@@ -8732,7 +8731,6 @@ struct Opt {
       seq.push(set);
       for (Inst* x : seq)
         P->insts.insert(at++, x);
-      (void)pt;
       Block* E = t->tgt[1];
       Inst* br = make(Op::CountBr, nullptr, nullptr, T, loc);
       br->ty = IT_VOID;
