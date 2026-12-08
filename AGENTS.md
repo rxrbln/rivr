@@ -77,6 +77,12 @@ settled: follow them, do not re-ask. README.md describes the current state.
   combined at the end, results may differ in the last bits from the
   sequential order; `-fno-associative-math` turns it off, and tests that
   compare bits pass it.
+- x87 floating point keeps values in its 80-bit registers by default
+  (excess precision, as GCC's default for GNU C): no rounding of each
+  result through memory, more precision and speed; values round where
+  they are stored or converted. An option restores exact per-operation
+  rounding to f32/f64 (`-fexcess-precision=standard`), and tests that
+  compare bits pass it.
 - A byte swap is a swap instruction. Byte-reversed loads and stores are
   only an optional fusion that a backend detects (PowerPC `lwbrx`), never
   dedicated swapped load/store IR ops.
