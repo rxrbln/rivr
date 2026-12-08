@@ -7107,6 +7107,9 @@ best of 2: Richards 2629.0 ms (0.98x, gcc 2588.1), SHA-256 2.3 MB/s
 16, valid ASCII 24, valid mixed 9 MB/s (gcc 27, 20, 16, 16, 24, 10);
 SciMark FFT 10, SOR 20, MC 5, sparse 11, LU 21, composite 13 MFLOPS
 (0.68x; gcc 17, 34, 7, 18, 19, 19).
+Richards scheduled for the Pentium instead (`--cpu i586+3dnow`, the same
+instructions): 2719.8 ms against gcc's 2592.4 (0.95x), 3.4% slower than
+the `i486` model's schedule: the WinChip wants the single-issue model.
 
 An AMD K6-III (600 MHz, out of order, MMX and 3DNow!, no `cmov`, 494 MB
 RAM) in the same machine, master b52c0fb: rivr `--cpu i586+mmx+3dnow` (no
