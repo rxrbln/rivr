@@ -800,12 +800,17 @@ struct Expander {
       l->size = (u8)n;
       return l;
     }
-    // without selects: b ^ ((a ^ b) & -(c != 0)), branch free
+    // without selects: branch-free mask arithmetic; simplify when an arm is 0
     case Op::Select: {
       if (has(FT_SELECT))
         return nullptr;
       Inst* c = isCmp(a->op) ? a : w(Op::Ne, a, k(0));
-      return w(Op::Xor, i->args[2], w(Op::And, w(Op::Xor, i->args[1], i->args[2]), w(Op::Neg, c)));
+      Inst *t = i->args[1], *e = i->args[2];
+      if (e->op == Op::Const && !e->imm)
+        return w(Op::And, t, w(Op::Neg, c));
+      if (t->op == Op::Const && !t->imm)
+        return w(Op::And, e, w(Op::Add, c, k(-1)));
+      return w(Op::Xor, e, w(Op::And, w(Op::Xor, t, e), w(Op::Neg, c)));
     }
     case Op::MulHU:
       if (!has(FT_MUL | FT_MULSTEP) && !ownProduct())

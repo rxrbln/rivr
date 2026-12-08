@@ -1240,13 +1240,18 @@ void Opt::ifConvert() {
       continue;
     Block *p0 = h0 ? s0 : B, *p1 = h1 ? s1 : B;
     u32 k0 = J->preds[0] == p0 ? 0 : 1;
-    bool ok = J->preds[k0] == p0 && J->preds[1 - k0] == p1, phis = false;
+    bool ok = J->preds[k0] == p0 && J->preds[1 - k0] == p1;
+    u32 nphis = 0;
     for (Inst* p : J->insts)
       if (!p->dead && p->op == Op::Phi) {
-        phis = true;
+        nphis++;
         ok &= p->ty == IT_W;
       }
-    if (!ok || !phis)
+    if (!ok || !nphis)
+      continue;
+    // on register-tight targets too many simultaneous phis cause spills
+    // (especially without hardware select, where each expands to mask ops)
+    if (M.addr.intRegs <= 8 && nphis > ((M.features & FT_SELECT) ? 2u : 1u))
       continue;
     if (h0)
       hoist(s0, B);
