@@ -7130,7 +7130,9 @@ the x87 contraction.
 
 A Cyrix MII (6x86MX core, 225 MHz: 3x 75 MHz, 115 MB RAM; CPUID cmov
 and mmx, fcomi and fcmov checked on the chip) in the same machine, master
-7f7f509: rivr `--cpu i686+mmx` (no Cyrix model: unscheduled, the Pentium
+7f7f509: rivr `--cpu i686+mmx` (no Cyrix model; the 6x86 core issues out of
+order with register renaming and speculation, as the `i686` model assumes:
+unscheduled, the Pentium
 Pro's costs) against gcc `-march=pentium2` (the same instruction set),
 best of 2:
 
