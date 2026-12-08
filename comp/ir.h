@@ -547,6 +547,7 @@ struct AddrModes {
   u8 shifts[7] = {};
   bool indexDisp = false, fpIndex = false, fpStep = false;
   i32 dispLo = -32768, dispHi = 32767;
+  i32 fpDispLo = 0, fpDispHi = 0;  // float displacement range when narrower (0, 0: same)
   u8 post = 0, pre = 0, postReg = 0, preReg = 0;
   i16 updLo = 0, updHi = 0;
   u8 intRegs = 16;  // allocatable integer registers (pointers beside them)
@@ -565,7 +566,10 @@ struct AddrModes {
   u32 shiftsOf(u32 size) const { return shifts[log2(size)]; }
   // of a load or store of a value of type ty
   u32 shiftsOf(u32 size, u8 ty) const { return fpIndex && !isFloatTy(ty) ? 0 : shifts[log2(size)]; }
-  bool dispFits(i64 d) const { return d >= dispLo && d <= dispHi; }
+  bool dispFits(i64 d, bool fp = false) const {
+    bool narrow = fp && (fpDispLo || fpDispHi);
+    return d >= (narrow ? fpDispLo : dispLo) && d <= (narrow ? fpDispHi : dispHi);
+  }
   // an update form of an access of size bytes stepping by c
   bool update(u32 size, bool store, i64 c, bool pre_, bool fp = false) const {
     u32 k = log2(size);

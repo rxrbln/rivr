@@ -79,7 +79,8 @@ enum Op : u16 {
   // compares: aux = Cond | C_DW for doublewords (hppa64), else of words
   SETC,   // d, a, b: d = a cond b
   SETCI,  // d, a, imm: d = a cond imm (11 bits)
-  SEL,    // d, x, y, a, imm: d = a cond imm (11 bits) ? x : y
+  SEL,    // d, a[, b][, x][, y]: d = cond ? x : y (aux: Cond | C_DW | SelFlag, imm: packed 16-bit imms)
+  ABS,    // d, a: d = |a| (or,>= a, r0, d; sub r0, d, d)
   CMPB,   // a, b; sym = block: branch if a cond b
   CMPIB,  // a, imm; sym = block: branch if a cond imm (5 bits)
   ADDIB,  // a (both), imm; aux = c | f << 3 (add conditions), sym = block
@@ -125,6 +126,7 @@ enum Op : u16 {
   P_JR,
   P_CALL,
   P_CALLR,
+  P_TAIL,
   P_RET,
   P_ENTRY,
   P_SC,
@@ -143,6 +145,15 @@ enum Cond : u8 { C_EQ,
                  C_LEU,
                  C_GTU };
 const u32 C_DW = 16;  // with a Cond: a doubleword compare (the * conditions)
+// SEL aux flags above Cond | C_DW: register-register compare (cmpclr), and
+// 2-bit source tags for the true (X) and false (Y) arms: register in r[],
+// 14-bit signed immediate in imm (bits 16..31 / 32..47), or compare operand a / b
+const u32 SEL_RR = 32;
+const u32 SEL_X_SHIFT = 6, SEL_Y_SHIFT = 8;
+enum SelArm : u32 { SA_REG = 0,
+                    SA_IMM = 1,
+                    SA_A = 2,
+                    SA_B = 3 };
 // float compare conditions: the relations that satisfy them (fcmp's c field,
 // quiet forms): greater 16, less 8, equal 4, unordered 2
 enum FCond : u8 { FC_EQ = 4,
@@ -224,12 +235,15 @@ struct HPPA : Target {
   const char* helpers() override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  void schedInfo(const MInst& m, SchedInfo& s) override;
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool remat(const MInst& m) override { return m.op == LI && m.nd == 1 && m.nu == 0; }
-  bool invariant(const MInst& m) override { return m.op == LI || m.op == P_LA || m.op == P_LAF || (m.op == LDO && (m.flags & MF_FRAME)); }
+  bool invariant(const MInst& m) override {
+    return m.op == LI || m.op == P_LA || (m.op == P_LAF && !(m.flags & MF_HERE)) || (m.op == LDO && (m.flags & MF_FRAME));
+  }
   // ldil, ldo; mfia or the PC base, addil, ldo
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? (w64 || pic ? 3 : 2) : 1; }
   void finalize(MFunc& f) override;

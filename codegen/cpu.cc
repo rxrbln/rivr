@@ -783,6 +783,37 @@ static const OpCost a64[OC_COUNT] = {
     {4, 1, 1, A64_V},
 };
 
+// PA-8000 (PA-8000..PA-8900): Kumar, "The HP PA-8000 RISC CPU", IEEE Micro
+// 17(2), 1997; Hunt, "Advanced Performance Features of the 64-bit PA-8000",
+// Compcon 1995: four-wide out of order, two ALUs, two shift/merge units, two
+// address units (loads 3 cycles), two pipelined FMAC units (3 cycles) and two
+// FP divide/sqrt units (17 single, 31 double); integer multiplies go through
+// the stack scratch slot and xmpyu
+enum { PA8_ALU = 3,
+       PA8_SH = 12,
+       PA8_LS = 48,
+       PA8_FMAC = 192,
+       PA8_FDIV = 768 };
+static const OpCost pa8k[OC_COUNT] = {
+    {},
+    {1, 1, 1, PA8_ALU},
+    {1, 1, 1, PA8_SH},
+    {16, 12, 1, PA8_LS},
+    {24, 16, 1, PA8_LS},
+    {70, 70, 1, PA8_ALU},
+    {120, 120, 1, PA8_ALU},
+    {3, 1, 1, PA8_LS},
+    {3, 1, 1, PA8_LS},
+    {1, 1, 1, PA8_LS},
+    {1, 1, 1, PA8_ALU},
+    {3, 1, 1, PA8_FMAC},
+    {3, 1, 1, PA8_FMAC},
+    {31, 31, 1, PA8_FDIV},
+    {1, 1, 1, PA8_ALU},
+    {},
+    {},
+};
+
 // Loop alignment only where the model's documentation gives it: the
 // Pentium Pro's loop entries at 16 bytes when less than 8 bytes away
 // (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1);
@@ -908,6 +939,7 @@ static const CpuModel models[] = {
     {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, true},
     {"armv8.2", "arm64", "fp16", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
     {"armv9", "arm64", "fp16,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
+    {"pa8000", "hppa hppa64", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},
 };
 
 static bool inList(std::string_view list, std::string_view w) {

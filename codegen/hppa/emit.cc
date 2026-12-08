@@ -55,6 +55,7 @@ static const char* names[] = {
     "setc",
     "setci",
     "sel",
+    "abs",
     "cmpb",
     "cmpib",
     "addib",
@@ -97,6 +98,7 @@ static const char* names[] = {
     "bv",
     "bl",
     "blr",
+    "tail",
     "ret",
     "entry",
     "syscall",
@@ -143,9 +145,10 @@ enum Ext6 : u32 { X_ANDCM = 0x00,
                   X_DS = 0x11,
                   X_SUBB = 0x14,
                   X_ADD = 0x18,
-                  X_SH1ADD = 0x19,
                   X_ADDC = 0x1c,
-                  X_CMPCLR = 0x22 };
+                  X_CMPCLR = 0x22,
+                  X_ADDL = 0x28,
+                  X_SH1ADDL = 0x29 };
 static u32 arith(u32 ext, u32 r1, u32 r2, u32 t, u32 cf = 0) { return 0x08000000u | r2 << 21 | r1 << 16 | cf << 12 | ext << 6 | t; }
 static u32 cf(u32 c) { return (1 + (c & 15) / 2) << 1 | (c & 1); }
 static u32 dbit(u32 c, u32 at) { return c & C_DW ? 1u << at : 0; }
@@ -298,14 +301,26 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // of few digits are shifts and adds. 32-bit: division by the divide step
   // helpers; hppa64: by the generic ones, and no addib (its conditions
   // change with the PSW W bit) for counted loops
-  mulDigits = 4;
+  mulDigits = 5;
   shAdd = 0xe;  // shladd
-  features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED;
-  // ldwx/flddx unscaled or scaled by the size (,s), 14-bit displacements
+  features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED | FT_VEC | FT_ABS;
+  // 8-bit SWAR bitwise logic in words (hppa64: doublewords); MAX-1/2 add halfword lanes
+  vec.bytes = vec.align = w64 ? 8 : 4;
+  vec.regs = 12;
+  vec.caps[0] = VC_LOGIC;
+  // ldwx/flddx unscaled or scaled by the size (,s), 14-bit integer displacements;
+  // PA 1.1 float displacements are 5 bits (PA 2.0 enables 14-bit aligned forms)
   addr.index(1, true);
   addr.shifts[4] = addr.shifts[5] = addr.shifts[6] = 1;
   addr.dispLo = -8192;
   addr.dispHi = 8191;
+  if (!w64) {
+    addr.fpDispLo = -16;
+    addr.fpDispHi = 15;
+  }
+  addr.intRegs = w64 ? 26 : 25;
+  addr.fpRegs = 26;
+  schedModel = "pa8000";
   // ,ma: post-modify by 5 bits
   addr.post = 0xff;
   addr.updLo = -16;
@@ -403,15 +418,12 @@ bool HPPA::enableExt(std::string_view name) {
   // halfword lanes of the integer registers: two in words (also on PA 2.0
   // CPUs, whose 32-bit kernels keep only the right halves), four in
   // hppa64's doublewords; aligned accesses; MAX-2 adds the shifts
-  if (ext & EXT_MAX1) {
-    features |= FT_VEC;
-    vec = VecUnit();
-    vec.bytes = vec.align = w64 ? 8 : 4;
-    vec.regs = 12;
+  if (ext & EXT_MAX1)
     vec.caps[1] = VC_ADD | VC_LOGIC | (ext & EXT_MAX2 ? VC_SHL | VC_SHRL | VC_SHRA : 0u);
-  }
-  if (!w64 && (ext & EXT_PA20))
+  if (!w64 && (ext & EXT_PA20)) {
     elfFlags = 0x0214;
+    addr.fpDispLo = addr.fpDispHi = 0;
+  }
   return true;
 }
 
@@ -446,6 +458,11 @@ void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     defs.push(RET0);
     clobber = true;
     break;
+  case P_TAIL:
+    for (u32 k = 0; k < n; k++)
+      if (m.aux >> k & 1)
+        uses.push(maskReg(w64, k));
+    break;
   case P_RET:
     for (u32 k = 0; k < n; k++)
       if (m.aux >> k & 1)
@@ -460,6 +477,101 @@ void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     defs.push(RET0);
     defs.push(RET1);
     break;
+  default: break;
+  }
+}
+
+void HPPA::schedInfo(const MInst& m, SchedInfo& s) {
+  if (m.flags & MF_VOL)
+    return;
+  auto mem = [&](u8 cls, bool st, u8 bytes) {
+    s.cls = cls;
+    s.load = !st;
+    s.store = st;
+    s.base = m.flags & MF_DATA ? -1 : m.aux ? (st ? 1 : 2)
+                                            : (st ? 0 : 1);
+    s.bytes = bytes;
+    if (s.base >= 0)
+      s.addr = (u8)(1u << s.base);
+    if (m.index)
+      s.addr |= (u8)(1u << m.index);
+  };
+  switch (m.op) {
+  case LDB: mem(OC_LOAD, false, 1); break;
+  case LDH: mem(OC_LOAD, false, 2); break;
+  case LDW: mem(OC_LOAD, false, 4); break;
+  case LDD: mem(OC_LOAD, false, 8); break;
+  case STB: mem(OC_STORE, true, 1); break;
+  case STH: mem(OC_STORE, true, 2); break;
+  case STW: mem(OC_STORE, true, 4); break;
+  case STD: mem(OC_STORE, true, 8); break;
+  case FLDW: mem(OC_FLOAD, false, 4); break;
+  case FLDD: mem(OC_FLOAD, false, 8); break;
+  case FSTW: mem(OC_FSTORE, true, 4); break;
+  case FSTD: mem(OC_FSTORE, true, 8); break;
+  case PREFETCH:
+    s.cls = OC_LOAD;
+    s.addr = (u8)(1u | (m.index ? 1u << m.index : 0u));
+    break;
+  case ADD:
+  case SUB:
+  case AND:
+  case OR:
+  case XOR:
+  case ANDCM:
+  case SH1ADD:
+  case SH2ADD:
+  case SH3ADD:
+  case LDO:
+  case LI:
+  case SUBI:
+  case HADD:
+  case HSUB:
+  case SETC:
+  case SETCI:
+  case SEL:
+  case ABS:
+  case P_MV:
+  case P_LA: s.cls = OC_ALU; break;
+  case P_LAF:
+    if (!(m.flags & MF_HERE))
+      s.cls = OC_ALU;
+    break;
+  case SHLI:
+  case SHRLI:
+  case SHRAI:
+  case EXTRU:
+  case EXTRS:
+  case DEPI0:
+  case DEPI1:
+  case DEP:
+  case DEPI:
+  case ROTRI:
+  case SHLV:
+  case SHRLV:
+  case SHRAV:
+  case ROTRV:
+  case ROTLV:
+  case BSWAP16:
+  case BSWAP32:
+  case BSWAP64:
+  case HSHL:
+  case HSHR:
+  case PERMH:
+  case HSPLAT: s.cls = OC_SHIFT; break;
+  case FADD:
+  case FSUB:
+  case FABS:
+  case FNEG:
+  case FCNV:
+  case FSET:
+  case P_FMV: s.cls = OC_FADD; break;
+  case FMPY:
+  case FMPYFADD:
+  case FMPYNFADD:
+  case XMPYU: s.cls = OC_FMUL; break;
+  case FDIV:
+  case FSQRT: s.cls = OC_FDIV; break;
   default: break;
   }
 }
@@ -564,7 +676,7 @@ void HPPA::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm -= F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA;
+      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
     }
   if (!F)
     return;
@@ -575,7 +687,7 @@ void HPPA::finalize(MFunc& f) {
   pro.push(cfiDef(mI(LDO, SP, SP, F), -F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? (u16)FSTD : st, SP, s.first, s.second), dwarfReg(s.first), s.second + F));
-  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved)
       epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? (u16)FLDD : ld, s.first, SP, s.second), dwarfReg(s.first)));
     if (f.hasCalls)
@@ -584,13 +696,13 @@ void HPPA::finalize(MFunc& f) {
   });
 }
 
-// one instruction word that neither reads nor writes rp or r31 (the links
-// of calls), for a delay slot
-static bool oneWord(const MInst& m, bool w64) {
+// one instruction word for a delay slot; call/return slots also exclude
+// rp and r31 (the links of calls)
+static bool oneWord(const MInst& m, bool w64, bool pa20, bool call = false) {
   if (m.flags & (MF_DBG | MF_DATA))
     return false;
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-    if (m.r[j] == RP || m.r[j] == R31 || m.r[j] == R1)
+    if (m.r[j] == R1 || (call && (m.r[j] == RP || m.r[j] == R31)))
       return false;
   switch (m.op) {
   case ADD:
@@ -647,9 +759,9 @@ static bool oneWord(const MInst& m, bool w64) {
   case LDD:
   case STD: return m.index || m.aux || fits5(m.imm) || (fits14(m.imm) && !(m.imm & 7));
   case FLDD:
-  case FSTD: return m.index || m.aux || fits5(m.imm) || (w64 && fits14(m.imm) && !(m.imm & 7));
+  case FSTD: return m.index || m.aux || fits5(m.imm) || (pa20 && fits14(m.imm) && !(m.imm & 7));
   case FLDW:
-  case FSTW: return m.index || m.aux || fits5(m.imm) || (w64 && fits14(m.imm) && !(m.imm & 3));
+  case FSTW: return m.index || m.aux || fits5(m.imm) || (pa20 && fits14(m.imm) && !(m.imm & 3));
   case DEPI0:
   case DEPI1: return m.r[0] == m.r[1];
   case HSPLAT: return w64 || m.r[0] == m.r[1];
@@ -661,12 +773,12 @@ static bool oneWord(const MInst& m, bool w64) {
 // moves into the slot (it runs before the target's first instruction).
 // For a return it may be the epilogue's last (sp), whose call frame
 // event then precedes the restored body state. imm 1 marks a filled slot.
-static void fillSlots(MFunc& f, bool w64) {
+static void fillSlots(MFunc& f, bool w64, bool pa20) {
   for (MBlock& b : f.blocks) {
     u32 from = 0;  // a filled slot is no candidate for the next one
     for (u32 k = 0; k < b.insts.n; k++) {
       MInst& m = b.insts[k];
-      if ((m.op != P_CALL && m.op != P_SC && m.op != P_RET) || m.cfi & ~CFI_RESTATE)
+      if ((m.op != P_CALL && m.op != P_SC && m.op != P_RET && m.op != P_TAIL) || m.cfi & ~CFI_RESTATE)
         continue;
       i32 j = (i32)k - 1;
       while (j >= 0 && (b.insts[(u32)j].flags & MF_DBG))
@@ -674,11 +786,11 @@ static void fillSlots(MFunc& f, bool w64) {
       if (j < (i32)from)
         continue;
       MInst p = b.insts[(u32)j];
-      if (!oneWord(p, w64))
+      if (!oneWord(p, w64, pa20, true))
         continue;
-      if (p.cfi && (m.op != P_RET || (p.cfi & ~(CFI_DEF | CFI_REMEMBER))))
+      if (p.cfi && ((m.op != P_RET && m.op != P_TAIL) || (p.cfi & ~(CFI_DEF | CFI_REMEMBER))))
         continue;
-      if (m.op == P_RET) {
+      if (m.op == P_RET || m.op == P_TAIL) {
         p.cfi |= m.cfi;
         m.cfi = 0;
       }
@@ -696,8 +808,8 @@ u32 HPPA::dwarfReg(u32 r) { return r >= F0 ? 64 + 2 * (r - F0) : r; }
 
 namespace {
 struct HppaEmitter : Emitter {
-  HppaEmitter(MFunc& fn, Obj& ob, bool wide, bool p) : Emitter(fn, ob, true), w64(wide), pic(p) {}
-  bool w64, pic;  // pic (32-bit): addresses from the PC of bl .+8
+  HppaEmitter(MFunc& fn, Obj& ob, bool wide, bool p, bool p20) : Emitter(fn, ob, true), w64(wide), pic(p), pa20(p20) {}
+  bool w64, pic, pa20;  // pic (32-bit): addresses from the PC of bl .+8; pa20: PA 2.0 instructions
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == CMPB || m.op == CMPIB || m.op == ADDIB || m.op == FBR; }
@@ -796,9 +908,9 @@ struct HppaEmitter : Emitter {
     d = 0;
     return R1;
   }
-  // doublewords: the long form (hppa64, multiples of 8), the short one (5 bits)
+  // doublewords: the long form (PA 2.0, multiples of 8), the short one (5 bits)
   void dwmem(bool store, bool fl, u32 b, u32 r, i64 d) {
-    bool lng = fits14(d) && !(d & 7) && w64;
+    bool lng = fits14(d) && !(d & 7) && pa20;
     b = base(b, d, lng || fits5(d));
     if (lng || !fits5(d)) {
       b32(dmem(store, fl, b, r, d));
@@ -811,10 +923,10 @@ struct HppaEmitter : Emitter {
     b32(store ? 0x0c0012c0u | b << 21 | r << 16 | im5(d) : 0x0c0010c0u | b << 21 | im5(d) << 16 | r);
   }
   void fwmem2(bool store, u32 b, u32 r, i64 d) {
-    bool lng = w64 && fits14(d) && !(d & 3);
+    bool lng = pa20 && fits14(d) && !(d & 3);
     b = base(b, d, lng || fits5(d));
     if (lng)
-      b32(fwmem(store, b, d, r, true));
+      b32(fwmem(store, b, d, r, w64));
     else
       b32(fmems(true, store, b, d, r, w64));
   }
@@ -924,7 +1036,7 @@ struct HppaEmitter : Emitter {
     u32 pos = (u32)m.imm & 63, len = (u32)m.imm >> 8 & 127;
     bool sgl = w64 && !m.imm;  // a single in a right half (float operations)
     switch (m.op) {
-    case ADD: b32(arith(X_ADD, a, b, d)); break;
+    case ADD: b32(arith(m.flags & MF_VOL ? X_ADD : X_ADDL, a, b, d)); break;
     case SUB: b32(arith(X_SUB, a, b, d)); break;
     case AND: b32(arith(X_AND, a, b, d)); break;
     case OR: b32(arith(X_OR, a, b, d)); break;
@@ -932,7 +1044,7 @@ struct HppaEmitter : Emitter {
     case ANDCM: b32(arith(X_ANDCM, a, b, d)); break;
     case SH1ADD:
     case SH2ADD:
-    case SH3ADD: b32(arith(X_SH1ADD + (m.op - SH1ADD), a, b, d)); break;
+    case SH3ADD: b32(arith(X_SH1ADDL + (m.op - SH1ADD), a, b, d)); break;
     case LDO:
       if (fits14(m.imm)) {
         b32(ldo(a, d, m.imm));
@@ -1065,33 +1177,75 @@ struct HppaEmitter : Emitter {
       b32(cmpiclr(commute(negate(m.aux)), m.imm, a, d));
       b32(ldo(R0, d, 1));
       break;
-    // y, then x unless cmpiclr nullifies its copy; r1 when d is the compared one
+    // select: cmpclr or cmpiclr nullifying the other arm (copy or ldi); a
+    // zero arm clears d directly in the compare
     case SEL: {
-      u32 x = a, y = b, c = m.r[3];
-      auto skipIf = [&](u32 k) { b32(cmpiclr(commute(k), m.imm, c, R0)); };
-      if (x == y) {
-        if (d != x)
-          b32(copy(x, d));
+      u32 k = m.aux & 31, ca = a, cb = b;
+      bool rr = (m.aux & SEL_RR) != 0;
+      i64 cimm = (i16)m.imm;
+      u32 next = rr ? 3 : 2;
+      struct Arm {
+        bool imm;
+        i64 val;
+        u32 reg;
+      };
+      auto decode = [&](u32 tag, u32 immShift) -> Arm {
+        if (tag == SA_IMM)
+          return {true, (i16)(m.imm >> immShift), R0};
+        if (tag == SA_A)
+          return {false, 0, ca};
+        if (tag == SA_B)
+          return {false, 0, cb};
+        return {false, 0, m.r[next++]};
+      };
+      Arm x = decode(m.aux >> SEL_X_SHIFT & 3, 16);
+      Arm y = decode(m.aux >> SEL_Y_SHIFT & 3, 32);
+      auto cmp = [&](u32 c, u32 dst) {
+        b32(rr ? arith(X_CMPCLR, ca, cb, dst, cf(c)) | dbit(c, 5) : cmpiclr(commute(c), cimm, ca, dst));
+      };
+      auto isZero = [](const Arm& v) { return (v.imm && !v.val) || (!v.imm && v.reg == R0); };
+      auto load = [&](const Arm& v, u32 dst) {
+        if (v.imm)
+          b32(ldo(R0, dst, v.val));
+        else if (dst != v.reg)
+          b32(copy(v.reg, dst));
+      };
+      if ((x.imm && y.imm && x.val == y.val) || (!x.imm && !y.imm && x.reg == y.reg)) {
+        load(x, d);
         break;
       }
-      if (d == x) {
-        skipIf(m.aux);
-        b32(copy(y, d));
+      if (isZero(y) && (x.imm || d != x.reg)) {
+        cmp(negate(k), d);
+        load(x, d);
         break;
       }
-      if (d == y) {
-        skipIf(negate(m.aux));
-        b32(copy(x, d));
+      if (isZero(x) && (y.imm || d != y.reg)) {
+        cmp(k, d);
+        load(y, d);
         break;
       }
-      u32 t = d == c ? R1 : d;
-      b32(copy(y, t));
-      skipIf(negate(m.aux));
-      b32(copy(x, t));
+      if (!x.imm && d == x.reg) {
+        cmp(k, R0);
+        load(y, d);
+        break;
+      }
+      if (!y.imm && d == y.reg) {
+        cmp(negate(k), R0);
+        load(x, d);
+        break;
+      }
+      u32 t = d == ca || (rr && d == cb) ? R1 : d;
+      load(y, t);
+      cmp(negate(k), R0);
+      load(x, t);
       if (t != d)
         b32(copy(t, d));
       break;
     }
+    case ABS:
+      b32(arith(X_OR, a, R0, d, cf(C_GE)) | (w64 ? 1u << 5 : 0));
+      b32(arith(X_SUB, R0, d, d));
+      break;
     case CMPB:
     case CMPIB:
     case ADDIB: {
@@ -1110,7 +1264,7 @@ struct HppaEmitter : Emitter {
       // backward: the target's first instruction in the slot, run only
       // when taken (,n), the branch to the one after it
       const MInst* h = st == 1 && dd < 0 ? first(m.sym) : nullptr;
-      if (h && oneWord(*h, w64) && !h->cfi) {
+      if (h && oneWord(*h, w64, pa20) && !h->cfi) {
         br(m.aux, dd - 4, true);
         encode(*h, 0, here + 4);
         break;
@@ -1291,8 +1445,17 @@ struct HppaEmitter : Emitter {
       b32(depi(true, 0, R22, 31, 2));
       b32(memop(0x12, R22, R19, 4));
       b32(memop(0x12, R22, R22, 0));
-      b32(ble(R22, 4, 0));
-      b32(copy(R31, RP));
+      if (pa20) {
+        b32(bvel(R22));
+        b32(NOP);
+      } else {
+        b32(ble(R22, 4, 0));
+        b32(copy(R31, RP));
+      }
+      break;
+    case P_TAIL:
+      reloc(REL_PCREL17, RS_FUNC, m.sym);
+      b32(bl(R0, 0, !m.imm));
       break;
     case P_RET: b32(w64 ? bve(RP, !m.imm) : bv(R0, RP, !m.imm)); break;
     case P_SC:
@@ -1339,10 +1502,11 @@ static void fuseAddBranch(MFunc& f) {
 }
 
 void HPPA::emit(MFunc& f, Obj& o) {
+  bool pa20 = w64 || (ext & EXT_PA20);
   if (!w64)
     fuseAddBranch(f);
-  fillSlots(f, w64);
-  HppaEmitter e(f, o, w64, !w64 && pic);
+  fillSlots(f, w64, pa20);
+  HppaEmitter e(f, o, w64, !w64 && pic, pa20);
   e.run();
 }
 
@@ -1424,7 +1588,7 @@ const char* HPPA::regName(u32 r, char* buf) {
 u8 HPPA::symKind(u16 op) {
   if (op == P_J || op == CMPB || op == CMPIB || op == ADDIB || op == FBR || op == P_LAB)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;

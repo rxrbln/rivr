@@ -4831,31 +4831,38 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   c9b5fc5 all 562 tests passed: plain, high base, soft, pic, ext (MAX-1)
   and shared modes (no `obj` mode: no hppa-linux GNU ld on the host).
 - Benchmarks on that C8000 (`REMOTE=user@host EXTS=fma+max2
-  NATIVE=-march=2.0 PIN=1 tests/bench/remote.sh`, master cb7f2e4): rivr's
-  baseline (PA 1.1) against gcc 12.2 `-O2` at its default, PA 1.1 with
-  `-mschedule=8000`; rivr `--cpu +fma+max2` and gcc `-O3 -march=2.0` beside
-  them:
+  NATIVE=-march=2.0 PIN=1 tests/bench/remote.sh`, gcc 12.2 rows from
+  cb7f2e4): rivr's baseline (PA 1.1, scheduled for `pa8000`) against
+  gcc 12.2 `-O2` at its default, PA 1.1 with `-mschedule=8000`; rivr
+  `--cpu +fma+max2` and gcc `-O3 -march=2.0` beside them:
 
   | C8000, PA-8900 1 GHz | rivr PA 1.1 | gcc `-O2` | vs gcc | rivr `+fma+max2` | gcc `-O3 -march=2.0` |
   |---|---:|---:|---:|---:|---:|
-  | SHA-256 (MB/s) | 34.3 | 34.0 | 1.01x | | |
-  | Dhrystone (DMIPS) | 8629 | 2669 | 3.23x | | |
-  | CoreMark workloads (iter/s) | 2256 | 2129 | 1.06x | 2256 | 2185 |
-  | Richards ms (lower is better) | 456.0 | 392.0 | 0.86x | 456.0 | 392.0 |
-  | SciMark composite (MFLOPS) | 338 | 339 | 1.00x | 422 | 418 |
-  | LINPACK 100, 100-u (MFLOPS) | 572, 470 | 381, 642 | 1.50x, 0.73x | 738, 613 | 723, 763 |
-  | LINPACK 500, 500-u | 338, 317 | 278, 388 | 1.22x, 0.82x | 381, 364 | 355, 403 |
-  | Adler-32 bytes, sums (MB/s) | 442, 48 | 409, 39 | 1.08x, 1.23x | 442, 49 | 409, 40 |
-  | UTF-8 ascii, count, lead, latin1 (MB/s) | 311, 342, 200, 258 | 294, 233, 169, 243 | 1.06-1.47x | 305, 342, 200, 254 | 294, 230, 579, 233 |
-  | UTF-8 valid ASCII, valid mixed | 329, 89 | 323, 89 | 1.02x, 1.00x | 329, 89 | 294, 104 |
-  | image rgba-y, planar-y, blend (Mpixel/s) | 95, 99, 19 | 86, 94, 17 | 1.05-1.12x | 95, 99, 19 | 89, 88, 17 |
-  | image ycbcr, adds, thresh, blur, sobel | 19, 148, 144, 86, 49 | 26, 170, 182, 99, 64 | 0.73-0.87x | 19, 146, 144, 86, 49 | 26, 170, 182, 100, 63 |
-  | nn16 matvec, matmul (MFLOPS) | 43, 43 | | | 47, 46 | |
+  | SHA-256 (MB/s) | 34.2 | 34.0 | 1.01x | | |
+  | Dhrystone (DMIPS) | 7654 | 2669 | 2.87x | | |
+  | CoreMark workloads (iter/s) | 2254 | 2129 | 1.06x | 2263 | 2185 |
+  | Richards ms (lower is better) | 464.0 | 392.0 | 0.84x | 432.0 | 392.0 |
+  | SciMark composite (MFLOPS) | 377 | 339 | 1.11x | 440 | 418 |
+  | LINPACK 100, 100-u (MFLOPS) | 723, 582 | 381, 642 | 1.90x, 0.91x | 808, 715 | 723, 763 |
+  | LINPACK 500, 500-u | 395, 358 | 278, 388 | 1.42x, 0.92x | 411, 391 | 355, 403 |
+  | Adler-32 bytes, sums (MB/s) | 541, 49 | 409, 39 | 1.32x, 1.26x | 559, 49 | 409, 40 |
+  | UTF-8 ascii, count, lead, latin1 (MB/s) | 311, 342, 699, 233 | 294, 233, 169, 243 | 0.96-4.14x | 311, 342, 699, 233 | 294, 230, 579, 233 |
+  | UTF-8 valid ASCII, valid mixed | 323, 89 | 323, 89 | 1.00x, 1.00x | 323, 89 | 294, 104 |
+  | image rgba-y, planar-y, blend (Mpixel/s) | 97, 99, 19 | 86, 94, 17 | 1.05-1.13x | 97, 99, 19 | 89, 88, 17 |
+  | image ycbcr, adds, thresh, blur, sobel | 26, 203, 230, 86, 50 | 26, 170, 182, 99, 64 | 0.78-1.26x | 26, 203, 230, 86, 50 | 26, 170, 182, 100, 63 |
+  | nn16 matvec, matmul (MFLOPS) | 43, 42 | | | 46, 46 | |
 
-  The fused multiply-add carries SciMark (LU 556 to 758) and LINPACK 100
-  (572 to 738, ahead of gcc's PA 2.0 code); MAX-2 changes no integer
-  kernel here. Behind: Richards, the unrolled LINPACK, the image kernels
-  ycbcr to sobel; gcc's PA 2.0 UTF-8 lead (579) not analyzed.
+  After PA 2.0 14-bit float displacements, PA 1.1 5-bit float
+  displacement biasing (`AddrModes::fpDispLo`/`fpDispHi`), 8-bit SWAR
+  bitwise vectorization (`VC_LOGIC`), register-register `cmpclr` and
+  immediate-arm selects, 2-instruction `abs` (`or,>=` + `sub`),
+  `mulDigits = 5`, sibling calls, loop-aware `MF_DATA`, PA 2.0 `bve,l`,
+  logical `add,l`/`shladd,l`, `r31` branch delay-slot fills and the
+  `pa8000` scheduling model: UTF-8 lead 200 to 699 MB/s (ahead of gcc
+  `-O3 -march=2.0`'s 579), threshold 144 to 230, adds 148 to 203, ycbcr
+  19 to 26, Adler-32 bytes 442 to 541/559, SciMark 338/422 to 377/440,
+  LINPACK 100 572/738 to 723/808 and 100-u 470/613 to 582/715, Richards
+  PA 2.0 456.0 to 432.0 ms. Behind: blur, sobel, and PA 1.1 Richards.
 - Tests run under `qemu-hppa -cpu pa-7300lc` (a PA-RISC 1.1 CPU, so PA 2.0
   instructions would fault). The `obj` mode needs GNU ld for hppa-linux in
   `HPPA_CROSS` (default `hppa-linux-gnu-`); with binutils 2.47 built from

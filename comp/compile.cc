@@ -375,8 +375,9 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   if (opt.cpu && opt.cpu->cost && opt.optLevel)
     T.spreadRegs = opt.cpu->ooo && !opt.cpu->group ? (opt.cpu->vecInOrder ? 1 << RC_VEC : 0) : 0xff;
   M.unroll = opt.unroll >= 0 ? (u8)opt.unroll : 4;
-  M.mulDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(OC_MUL, T.shAddCls) : T.mulDigits;
-  M.mulImmDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(OC_MULI, T.shAddCls) : M.mulDigits;
+  u8 md = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(OC_MUL, T.shAddCls) : 0;
+  M.mulDigits = T.mulDigits > md ? T.mulDigits : md;
+  M.mulImmDigits = opt.cpu && opt.cpu->cost && T.mulImm ? opt.cpu->mulDigits(OC_MULI, T.shAddCls) : M.mulDigits;
   M.mulImm = T.mulImm;
   M.shAdd = T.shAdd;
   M.shSub = T.shSub;

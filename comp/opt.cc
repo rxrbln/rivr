@@ -6813,19 +6813,34 @@ struct Opt {
       if (T && !dominates(g.at, T) && dominates(X0, T))
         g.at = X0;
       best = ~0u;
-      for (i32 k = -1; k < (i32)g.acc.n; k++) {
-        i64 d0 = k < 0 ? 0 : g.acc[(u32)k].d;
+      auto accFp = [](const Acc& a) { return isFloatTy((a.m->op == Op::Store ? a.m->args[1] : a.m)->ty); };
+      auto tryBase = [&](i64 d0) {
         u32 miss = 0;
         for (Acc& a : g.acc)
-          miss += !am.dispFits(a.d - d0);
+          miss += !am.dispFits(a.d - d0, accFp(a));
         if (miss < best) {
           best = miss;
           g.d0 = d0;
         }
+      };
+      tryBase(0);
+      for (Acc& a : g.acc)
+        tryBase(a.d);
+      if (best > 0 && g.acc.n) {
+        i64 minD = g.acc[0].d;
+        bool anyFp = false;
+        for (Acc& a : g.acc) {
+          if (a.d < minD)
+            minD = a.d;
+          anyFp |= accFp(a);
+        }
+        i32 lo = anyFp && (am.fpDispLo || am.fpDispHi) ? am.fpDispLo : am.dispLo;
+        if (lo < 0)
+          tryBase(minD - lo);
       }
     }
     for (Acc& a : g.acc)
-      g.ptr += !am.dispFits(a.d - g.d0);
+      g.ptr += !am.dispFits(a.d - g.d0, isFloatTy((a.m->op == Op::Store ? a.m->args[1] : a.m)->ty));
     // the base: a register only while it has users in the loop besides
     // the groups at it
     Inst* b = g.b;

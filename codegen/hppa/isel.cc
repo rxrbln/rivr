@@ -28,13 +28,61 @@ static const VecForm vecForms[] = {
 static const u32 retInt[] = {RET0, RET1, 26, 25, 24, 23, R22, R21};
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool wide, u32 e) : ISel(m, fn, out), w64(wide), ext(e), W(wide ? 64 : 32) {
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, HPPA& tgt) : ISel(m, fn, out), T(tgt), w64(tgt.w64), ext(tgt.ext), W(tgt.w64 ? 64 : 32) {
     vec = vecForms;
     nvec = countof(vecForms);
+    foldsData = true;
+    findLoops();
   }
+  HPPA& T;
   bool w64;
   u32 ext;  // Ext
   u32 W;    // word bits
+  Vec<u8> inLoop;
+
+  void findLoops() {
+    u32 nb = f.blocks.n;
+    inLoop.resize(nb);
+    if (!nb)
+      return;
+    Vec<u8> st;
+    st.resize(nb);
+    Vec<u32> stk, cur, work;
+    stk.push(0);
+    cur.push(0);
+    st[0] = 1;
+    while (stk.n) {
+      u32 u = stk.back();
+      Vec<Block*>& succs = f.blocks[u]->succs;
+      if (cur.back() < succs.n) {
+        u32 v = succs[cur.back()++]->id;
+        if (!st[v]) {
+          st[v] = 1;
+          stk.push(v);
+          cur.push(0);
+        } else if (st[v] == 1) {
+          inLoop[v] = 1;
+          if (u != v && !inLoop[u]) {
+            inLoop[u] = 1;
+            work.push(u);
+          }
+          while (work.n) {
+            u32 w = work.back();
+            work.pop();
+            for (Block* p : f.blocks[w]->preds)
+              if (p->id != v && (p->id != 0 || v == 0) && !inLoop[p->id]) {
+                inLoop[p->id] = 1;
+                work.push(p->id);
+              }
+          }
+        }
+      } else {
+        st[u] = 2;
+        stk.pop();
+        cur.pop();
+      }
+    }
+  }
 
   u32 count = 0;  // the register of the counted loops (CountSet, CountBr)
   u32 counter() {
@@ -147,8 +195,11 @@ struct Sel : ISel {
     }
     case ::Op::Global:
     case ::Op::Func: {
+      if (u32 s = dataReg(i))
+        return s;
       u32 t = newV();
       la(t, (u32)i->imm, i->op == ::Op::Func);
+      dataDef(i, t);
       return t;
     }
     default: return v(i);
@@ -204,12 +255,21 @@ struct Sel : ISel {
                                                      : FC_LE;
   }
 
-  // 14-bit displacements, also on hppa64 (where wide mode would take 16)
-  bool dispOk(i64 d) override { return fits14(d); }
+  // 14-bit integer displacements; float displacements are 5 bits on PA 1.1,
+  // 14 bits aligned to the access size on PA 2.0
+  bool fpMem = false;
+  u32 memSize = 4;
+  bool dispOk(i64 d) override {
+    if (!fpMem)
+      return fits14(d);
+    return fits5(d) || ((w64 || (ext & EXT_PA20)) && fits14(d) && !(d & (memSize - 1)));
+  }
   // indexed loads (ldwx, flddx) unscaled or scaled by the size (,s); float
   // stores only, PA-RISC has no indexed integer stores
   bool intStore = false;
   u32 indexShifts(u32 size) override { return intStore ? 0 : ISel::indexShifts(size); }
+  // fold single/pair global accesses outside loops into ldil + memop (1..4 byte int only)
+  bool dataFold(Inst*, i64, u32 size) override { return !inLoop[(u32)(cb - &mf.blocks[0])] && size <= 4; }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
@@ -226,7 +286,7 @@ struct Sel : ISel {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
-    } else if (r.base->op == ::Op::Global) {
+    } else if (!fpMem && r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
       // a global plus a displacement: ldil (hppa64 mfia, addil) into r1
       // and the access at R'
       m.r[baseIdx] = R0;
@@ -251,11 +311,14 @@ struct Sel : ISel {
     bool f = isFloatTy(i->ty);
     u16 op = f ? (u16)(i->size == 4 ? FLDW : FLDD) : (u16)(LDB + sizeIdx(i->size));
     MInst m = mI(op, v(i), 0, 0);
+    fpMem = f;
+    memSize = i->size;
     Update up = update(i);
     if (up.u)
       postForm(m, up, false);
     else
       addrMode(i->args[0], m, 1, i->size);
+    fpMem = false;
     put(m);
     if (!f && i->sign && i->size * 8u < W)
       put(mI(EXTRS, v(i), v(i), (W - 1) | (8 * i->size) << 8));
@@ -266,12 +329,15 @@ struct Sel : ISel {
     MInst m = mS(f ? (u16)(i->size == 4 ? FSTW : FSTD) : (u16)(STB + sizeIdx(i->size)), 0, 0, 0);
     m.r[1] = reg(i->args[1]);
     intStore = !f;
+    fpMem = f;
+    memSize = i->size;
     Update up = update(i);
     if (up.u)
       postForm(m, up, true);
     else
       addrMode(i->args[0], m, 0, i->size);
     intStore = false;
+    fpMem = false;
     put(m);
   }
 
@@ -326,6 +392,23 @@ struct Sel : ISel {
     mf.hasCalls = true;
     if (i->ty != IT_VOID && i->users.n)
       put(mov(v(i), retReg(g.rets[0])));
+  }
+
+  bool tailOk(Inst* i) override {
+    return !w64 || !(T.object || T.pic) || !M.funcs[(u32)i->imm]->exported;
+  }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    MInst c = mP(P_TAIL);
+    for (u32 k = 0; k < av.n; k++) {
+      put(mov(argReg(g.locs[k]), av[k]));
+      c.aux |= mask(argReg(g.locs[k]));
+    }
+    c.sym = (u32)i->imm;
+    put(c);
   }
 
   // the other word of the same product later in the block (legalized
@@ -535,34 +618,73 @@ struct Sel : ISel {
   // fmpynfadd: a negated product
   u32 fmaNegs(u8 ty) override { return 1; }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
-  // selects nullify by cmpiclr: compares with an 11-bit constant
+  // selects nullify by cmpiclr (11-bit immediate) or cmpclr (register-register
+  // when at least one arm is a 14-bit immediate or a compare operand)
+  bool selDirect(Inst* c, Inst* u) {
+    Inst *a = c->args[0], *b = c->args[1];
+    if ((isC(b) && fits11(cval(b))) || (isC(a) && fits11(cval(a))))
+      return true;
+    Inst *x = u->args[1], *y = u->args[2];
+    return (isC(x) && fits14(cval(x))) || (isC(y) && fits14(cval(y))) || x == a || x == b || y == a || y == b;
+  }
   bool foldsSelect(Inst* c) override {
-    return isCmp(c->op) && ((isC(c->args[1]) && fits11(cval(c->args[1]))) || (isC(c->args[0]) && fits11(cval(c->args[0]))));
+    if (!isCmp(c->op))
+      return false;
+    for (Inst* u : c->users)
+      if (u->op == ::Op::Select && !selDirect(c, u))
+        return false;
+    return true;
   }
   void select(Inst* i) {
-    Inst* c = i->args[0];
-    u32 rx = reg(i->args[1]), ry = reg(i->args[2]);
-    MInst m;
-    m.op = SEL;
-    m.nd = 1;
-    m.nu = 3;
-    m.r[0] = v(i);
-    m.r[1] = rx;
-    m.r[2] = ry;
+    Inst *c = i->args[0], *x = i->args[1], *y = i->args[2];
+    Inst *a = nullptr, *b = nullptr;
+    Cond k = C_NE;
+    u32 width = w64 ? C_DW : 0;
+    bool rr = false;
+    i64 cimm = 0;
     if (folded[c->id]) {
-      Inst *a = c->args[0], *b = c->args[1];
-      Cond k = cond(c->op);
-      if (isC(a)) {
+      a = c->args[0];
+      b = c->args[1];
+      k = cond(c->op);
+      width = dw(c);
+      if (isC(a) && fits11(cval(a))) {
         std::swap(a, b);
         k = commute(k);
       }
-      m.r[3] = reg(a);
-      m.imm = cval(b);
-      m.aux = k | dw(c);
+      if (isC(b) && fits11(cval(b)))
+        cimm = cval(b);
+      else
+        rr = true;
     } else {
-      m.r[3] = reg(c);
-      m.aux = C_NE | (w64 ? C_DW : 0);
+      a = c;
     }
+    MInst m;
+    m.op = SEL;
+    m.nd = 1;
+    m.r[0] = v(i);
+    m.r[1] = reg(a);
+    u32 next = 2;
+    if (rr)
+      m.r[next++] = reg(b);
+    u32 aux = k | width | (rr ? SEL_RR : 0);
+    u64 imm = (u16)cimm;
+    auto arm = [&](Inst* v_, u32 shift, u32 immShift) {
+      if (isC(v_) && fits14(cval(v_))) {
+        aux |= SA_IMM << shift;
+        imm |= (u64)(u16)cval(v_) << immShift;
+      } else if (v_ == a) {
+        aux |= SA_A << shift;
+      } else if (rr && v_ == b) {
+        aux |= SA_B << shift;
+      } else {
+        m.r[next++] = reg(v_);
+      }
+    };
+    arm(x, SEL_X_SHIFT, 16);
+    arm(y, SEL_Y_SHIFT, 32);
+    m.nu = (u8)(next - 1);
+    m.aux = aux;
+    m.imm = (i64)imm;
     put(m);
   }
 
@@ -696,10 +818,21 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VSplat:
-      if (isC(a))
+      if (i->ty == IT_V8) {
+        if (isC(a)) {
+          li(v(i), (i64)((u64)(u8)a->imm * (w64 ? 0x0101010101010101ull : 0x01010101ull)));
+        } else {
+          u32 d = v(i), s = reg(a);
+          put(mI(EXTRU, d, s, fieldImm(0, 8)));
+          put(mR(DEP, d, d, s));
+          cb->insts.back().imm = fieldImm(8, 8);
+          put(mI(HSPLAT, d, d, 0));
+        }
+      } else if (isC(a)) {
         li(v(i), (i64)((u64)(u16)a->imm * (w64 ? 0x0001000100010001ull : 0x00010001ull)));
-      else
+      } else {
         put(mI(HSPLAT, v(i), reg(a), 0));
+      }
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     default: fatal("internal: no PA-RISC form of vector '%s'", opName(i->op));
@@ -908,6 +1041,7 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::Abs: put(mI(ABS, v(i), reg(a), 0)); break;
     case ::Op::Neg: put(mR(SUB, v(i), R0, reg(a))); break;
     case ::Op::Not: put(mI(SUBI, v(i), reg(a), -1)); break;
     case ::Op::Bswap:
@@ -1023,7 +1157,7 @@ struct Sel : ISel {
 };
 
 void HPPA::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, w64, ext);
+  Sel s(m, f, mf, *this);
   s.run();
 }
 
