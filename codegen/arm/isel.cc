@@ -96,11 +96,18 @@ struct Sel : ISel {
   Vec<Inst*> vmlaMul;
   Vec<Shrn> vshrnInfo;
 
-  // whether x (a narrow load, field, or constant splat) fits in narrow width
-  // N = 8 << (L - 1) with signedness sgn (0 unsigned, 1 signed)
+  struct XtlEntry {
+    u32 src, dst;
+    u8 w, sign, q;
+  };
+  MBlock* xtlBlock = nullptr;
+  Vec<XtlEntry> xtlCache;
+
+  // whether x (a narrow load, field, unpack, or constant splat) fits in narrow
+  // width N = 8 << (L - 1) with signedness sgn (0 unsigned, 1 signed)
   static bool narrowFit(Inst* x, u32 L, bool sgn) {
     u32 N = 8u << (L - 1);
-    if (x->op == ::Op::VLoad || x->op == ::Op::VField) {
+    if (x->op == ::Op::VLoad || x->op == ::Op::VField || x->op == ::Op::VUnpack) {
       u32 s = lg(x->size);
       if (s >= L)
         return false;
@@ -117,8 +124,10 @@ struct Sel : ISel {
   }
   static bool isNarrowSrc(Inst* x) {
     return (x->op == ::Op::VLoad && x->imm < 2 && x->size < laneBytes(x->ty)) ||
-           (x->op == ::Op::VField && x->size < laneBytes(x->ty));
+           (x->op == ::Op::VField && x->size < laneBytes(x->ty)) ||
+           (x->op == ::Op::VUnpack && x->size < laneBytes(x->ty));
   }
+  static u32 narrowQ(Inst* x) { return x->op == ::Op::VUnpack ? (u32)x->imm & 1u : 0u; }
   static bool isSplatConst(Inst* x, u32 bits, u64 want) {
     if (x->op != ::Op::VSplat || !isC(x->args[0]))
       return false;
@@ -199,11 +208,13 @@ struct Sel : ISel {
         Inst *a = m->args[0], *c = m->args[1];
         if (!vnarrow[a->id] || !vnarrow[c->id] || (!isNarrowSrc(a) && !isNarrowSrc(c)))
           continue;
-        u32 L = lg(laneBytes(m->ty));
+        if (isNarrowSrc(a) && isNarrowSrc(c) && narrowQ(a) != narrowQ(c))
+          continue;
+        u32 L = lg(laneBytes(m->ty)), q = isNarrowSrc(a) ? narrowQ(a) : narrowQ(c);
         if (narrowFit(a, L, false) && narrowFit(c, L, false))
-          wmul[m->id] = 1;
+          wmul[m->id] = (u8)(1 | q << 2);
         else if (narrowFit(a, L, true) && narrowFit(c, L, true))
-          wmul[m->id] = 2;
+          wmul[m->id] = (u8)(2 | q << 2);
       }
     bool chg = true;
     while (chg) {
@@ -1124,8 +1135,8 @@ struct Sel : ISel {
     if (!sve && vshrnSkip.n && (vshrnSkip[i->id] || vmulFused[i->id]))
       return;
     if (!sve && wmul.n && i->op == ::Op::Mul && wmul[i->id]) {
-      u32 sz = lg(laneBytes(i->ty)), uns = wmul[i->id] == 1 ? 1u : 0u;
-      put(vm(VMULL, v(i), reg(a), reg(b), (sz - 1) | uns << 2));
+      u32 sz = lg(laneBytes(i->ty)), uns = (wmul[i->id] & 3) == 1 ? 1u : 0u, q = wmul[i->id] >> 2 & 1;
+      put(vm(VMULL, v(i), reg(a), reg(b), (sz - 1) | uns << 2 | q << 3));
       return;
     }
     if (!sve && vmlaMul.n && vmlaMul[i->id]) {
@@ -1134,9 +1145,9 @@ struct Sel : ISel {
       u32 sz = lg(laneBytes(i->ty));
       bool sub = i->op == ::Op::Sub;
       vmove(v(i), reg(o));
-      MInst x = wmul[m->id]
-                    ? vm(VMLAL, v(i), v(i), reg(m->args[0]), (sz - 1) | (wmul[m->id] == 1 ? 4u : 0u) | (u32)sub << 3)
-                    : vm(VMLA, v(i), v(i), reg(m->args[0]), sz | (u32)sub << 4);
+      u32 wm = wmul[m->id], uns = (wm & 3) == 1 ? 1u : 0u, q = wm >> 2 & 1;
+      MInst x = wm ? vm(VMLAL, v(i), v(i), reg(m->args[0]), (sz - 1) | uns << 2 | (u32)sub << 3 | q << 4)
+                   : vm(VMLA, v(i), v(i), reg(m->args[0]), sz | (u32)sub << 4);
       x.nu = 3;
       x.r[3] = reg(m->args[1]);
       put(x);
@@ -1178,6 +1189,41 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VField: break;  // by its VLoad
+    case ::Op::VUnpack: {
+      if (isVecFloat(i->ty)) {
+        put(mI(VFCVTL, v(i), reg(a), i->imm & 1));
+        break;
+      }
+      u32 s = lg(i->size), end = vnarrow.n && vnarrow[i->id] ? sz - 1 : sz, part = (u32)i->imm;
+      u32 cur = reg(a);
+      if (xtlBlock != cb) {
+        xtlBlock = cb;
+        xtlCache.clear();
+      }
+      for (u32 w = s; w < end; w++) {
+        u32 q = (part >> (sz - 1 - w)) & 1u, hit = 0;
+        for (const XtlEntry& e : xtlCache)
+          if (e.src == cur && e.w == w && e.sign == i->sign && e.q == q) {
+            hit = e.dst;
+            break;
+          }
+        if (hit) {
+          cur = hit;
+          continue;
+        }
+        u32 d = w + 1 == end && !vr[i->id] ? v(i) : newV(RC_VEC);
+        MInst x = mI(VXTL, d, cur, w | q << 2);
+        x.aux = i->sign;
+        put(x);
+        xtlCache.push(XtlEntry{cur, d, (u8)w, i->sign, (u8)q});
+        cur = d;
+      }
+      if (!vr[i->id])
+        vr[i->id] = cur;
+      else if (vr[i->id] != cur)
+        vmove(vr[i->id], cur);
+      break;
+    }
     case ::Op::VLoad:
       if (i->imm >= 2) {
         segLoad(i);

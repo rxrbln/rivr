@@ -276,6 +276,7 @@ ARM::ARM() {
   vec.regs = 32;
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
   vec.splatLocal = true;
+  vec.unpack = true;
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
@@ -702,6 +703,7 @@ bool ARM::enableExt(std::string_view name) {
   ri.scratchFree[RC_VEC] = 0;
   vec.regs = 12;
   vec.bytes = 0;
+  vec.unpack = false;
   vec.partial = true;
   vec.ff = true;
   vec.exact = true;
@@ -1098,10 +1100,13 @@ struct A64Emitter : Emitter {
     }
     case ZUNPK: b32((m.aux ? 0x05303800u : 0x05323800u) | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZUZP1: b32(0x05206800u | (u32)m.imm << 22 | E(m.r[1]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VXTL: b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | 1u << (19 + (u32)m.imm) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VXTL:
+      b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | (u32)(m.imm >> 2 & 1) << 30 | 1u << (19 + (u32)(m.imm & 3)) | E(m.r[1]) << 5 |
+          E(m.r[0]));
+      break;
     case VXTN: b32(0x0E212800u | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     // Arm ARM C7.2: FCVTL Vd.4S, Vn.4H; FCVTN Vd.4H, Vn.4S (Q 0, sz 0)
-    case VFCVTL: b32(0x0E217800u | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VFCVTL: b32(0x0E217800u | (u32)(m.imm & 1) << 30 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VFCVTN: b32(0x0E216800u | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZINDEX: b32(0x04214400 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZFADDV: b32(0x65002000 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;

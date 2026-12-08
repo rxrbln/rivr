@@ -2617,6 +2617,28 @@ struct Vectorizer {
     }
     if (x->op == Op::Load) {
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
+      u32 np = U.unpack && g.seg && g.sz < S && !isVecFloat(lane) ? S / g.sz : 1;
+      if (np > 1 && curCopies >= np && curCopies % np == 0) {
+        u32 part = (u32)(off / (U.bytes / S)) % np;
+        if (!part) {
+          if (x == g.first) {
+            g.v = make(b, Op::VLoad, laneType(g.sz), saddr(b, g.base, g.st * g.sz, g.start, idx, off), k(b, U.bytes / g.sz));
+            g.v->size = (u8)g.sz;
+            g.v->imm = g.st;
+          }
+          Inst* f = make(b, Op::VField, laneType(g.sz), g.v);
+          f->imm = pos;
+          f->size = (u8)g.sz;
+          f->sign = x->sign;
+          this->whole[mi] = f;
+        }
+        Inst* u = make(b, Op::VUnpack, lane, this->whole[mi]);
+        u->imm = part;
+        u->size = (u8)g.sz;
+        u->sign = x->sign;
+        vmap[x->id] = u;
+        return;
+      }
       if (x == g.first) {
         g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl, lane);
         if (g.v->op == Op::VLoad) {
