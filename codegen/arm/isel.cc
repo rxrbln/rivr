@@ -728,9 +728,9 @@ struct Sel : ISel {
       b.r[0] = reg(x);
       b.sym = t->tgt[0]->id;
       put(b);
-    } else if (folded[c->id]) {
+    } else if (u8 cc; flagsHold(c, cc) || folded[c->id]) {
       MInst b = mP(BCC);
-      b.imm = cmp(c);
+      b.imm = flagsHold(c, cc) ? cc : cmp(c);
       b.sym = t->tgt[0]->id;
       put(b);
     } else {
@@ -1349,6 +1349,7 @@ struct Sel : ISel {
     case ::Op::LeU:
       if (!folded[i->id]) {
         u8 cc = cmp(i);
+        flagsSet(i, cc);
         MInst m = mP(CSET);
         m.nd = 1;
         m.r[0] = v(i);
@@ -1365,13 +1366,17 @@ struct Sel : ISel {
       bool ones = all(b) && isK0(y), zeros = isK0(b) && all(y);
       u32 rx = ones || zeros ? XZR : reg(b), ry = ones || zeros ? XZR : reg(y);
       u8 cc = NE;
-      if (folded[a->id]) {
-        cc = cmp(a);
-      } else {
-        MInst m = mP(CMPI);
-        m.nu = 1;
-        m.r[0] = reg(a);
-        put(m);
+      // the flags of an earlier select's or cset's compare of a serve again
+      if (!flagsHold(a, cc)) {
+        if (folded[a->id]) {
+          cc = cmp(a);
+        } else {
+          MInst m = mP(CMPI);
+          m.nu = 1;
+          m.r[0] = reg(a);
+          put(m);
+        }
+        flagsSet(a, cc);
       }
       MInst m = mR(ones || zeros ? CSINV : CSEL, v(i), rx, ry);
       m.imm = ones ? cc ^ 1 : cc;
@@ -1469,6 +1474,7 @@ void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       mf.order[RC_FP].push(V0 + r);
   }
   Sel s(m, f, mf, ext);
+  s.tgt = this;
   s.run();
 }
 

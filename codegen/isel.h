@@ -48,7 +48,41 @@ struct ISel {
     m.line = line;
     m.file = file;
     m.site = site;
+    if (flagsCond && !(m.flags & MF_DBG) && writesFlags(m))
+      flagsCond = nullptr;
     cb->insts.push(m);
+  }
+  // Condition flags shared by the users of one compare: flagsCond's
+  // compare set them (true where condition flagsCc holds) and no
+  // instruction since wrote them. A target opts in with Target::flagsRes,
+  // the flags resource its schedInfo reports (so scheduling and the
+  // allocation's rewrites see them), and its selection setting tgt and
+  // asking flagsHold before a compare, flagsSet after.
+  Target* tgt = nullptr;
+  Inst* flagsCond = nullptr;
+  u8 flagsCc = 0;
+  bool writesFlags(const MInst& m) {
+    SchedInfo s;
+    tgt->schedInfo(m, s);
+    for (u32 r : s.defs)
+      if (r == tgt->flagsRes())
+        return true;
+    Vec<u32> uses, defs;
+    bool clob = false;
+    tgt->operands(m, uses, defs, clob);
+    return clob || s.cls == OC_NONE;
+  }
+  bool flagsHold(Inst* c, u8& cc) {
+    if (!c || flagsCond != c)
+      return false;
+    cc = flagsCc;
+    return true;
+  }
+  void flagsSet(Inst* c, u8 cc) {
+    if (!tgt || !tgt->flagsRes())
+      return;
+    flagsCond = c;
+    flagsCc = cc;
   }
   // the register class of a value; vectors in RC_VEC unless the target
   // keeps them in its integer or float registers (IA-64)
@@ -1440,6 +1474,7 @@ struct ISel {
     tailEnd.fill(0);
     for (Block* b : f.blocks) {
       cb = &mf.blocks[b->id];
+      flagsCond = nullptr;
       Inst* tail = sibling(b);
       if (tail)
         tailEnd[b->id] = 1;

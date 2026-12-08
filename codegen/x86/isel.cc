@@ -1430,6 +1430,8 @@ struct Sel : ISel {
         p.sym = t->tgt[c->op == ::Op::FEq ? 1 : 0]->id;
         put(p);
       }
+    } else if (u8 cc; flagsHold(c, cc)) {
+      j.imm = cc;
     } else if (folded[c->id]) {
       j.imm = cmp(c);
     } else {
@@ -2642,13 +2644,17 @@ struct Sel : ISel {
         }
         break;
       }
-      if (folded[a->id]) {
-        cc = cmp(a, true);
-      } else {
-        MInst m = mP(TEST);
-        m.nu = 1;
-        m.r[0] = reg(a);
-        put(m);
+      // the flags of an earlier select's or setcc's compare of a serve again
+      if (!flagsHold(a, cc)) {
+        if (folded[a->id]) {
+          cc = cmp(a, true);
+        } else {
+          MInst m = mP(TEST);
+          m.nu = 1;
+          m.r[0] = reg(a);
+          put(m);
+        }
+        flagsSet(a, cc);
       }
       put(mov(v(i), ry));
       MInst m = m2(CMOVCC, v(i), rx);
@@ -2662,8 +2668,11 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
-      if (!folded[i->id])
-        setFlag(i, cmp(i));
+      if (!folded[i->id]) {
+        u8 cc = cmp(i);
+        flagsSet(i, cc);
+        setFlag(i, cc);
+      }
       break;
     case ::Op::SExt: ext(i, true); break;
     case ::Op::ZExt: ext(i, false); break;
@@ -3341,6 +3350,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   s.unit = ext;
   s.scal = vec && !(ext & (EXT_MMX | EXT_3DNOW)) ? 0 : ext;
   s.T = this;
+  s.tgt = this;
   s.ieee = ieee;
   // i386: x87 arithmetic rounds at 53 bits (-mieee), conversions truncate
   if (m32) {

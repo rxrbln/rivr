@@ -489,6 +489,9 @@ struct Target : TargetCost {
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
   // the scheduler's view of m (SchedInfo, cleared); the default: a barrier
   virtual void schedInfo(const MInst& m, SchedInfo& s) {}
+  // the implicit resource (RES0 + k in schedInfo) of the condition flags a
+  // compare sets for several users (ISel::flagsHold), 0: none or not shared
+  virtual u32 flagsRes() { return 0; }
   // the instructions needed between a and b that the hardware does not
   // interlock (MIPS), a or b null for any instruction
   virtual u32 hazard(const MInst* a, const MInst* b) { return 0; }

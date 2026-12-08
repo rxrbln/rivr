@@ -1229,6 +1229,19 @@ Working end to end on all targets:
   compare folded in (a compare of the block that only selects and its
   branch use is computed again by each, not materialized and tested); the others (RISC-V, the G3 and G4) get the branch
   free `b ^ ((a ^ b) & -c)` from the generic expansion.
+- Shared condition flags (`ISel::flagsHold`, `flagsSet` in
+  `codegen/isel.h`): the users of one compare in a block (its selects,
+  `setcc`/`cset` and the branch) compare once while no instruction
+  between them writes the flags. A target opts in with
+  `Target::flagsRes`, the flags resource its `schedInfo` reports, so the
+  scheduler and the passes after the allocation keep the flags between
+  the compare and its users; the selection asks `flagsHold` before
+  emitting a compare. x86 (EFLAGS) and AArch64 (NZCV) do: CoreMark's
+  `matrix_sum` compares once for its two `cmov`s or `csel`s per element
+  (`tests/opt/flags.rv`; CoreMark -1.09% instructions on i386, -0.82% on
+  x86-64, -0.37% on AArch64). i386's `matrix_sum` still builds its zero
+  per element (`mov $0`): all seven registers are live there, and the
+  move is cheaper than a spill and reload.
 - Conditions of `if` and `while` branch directly: `&&` and `||`
   short-circuit into the two targets and `!` swaps them, without a boolean
   value (also at `-O0`).
