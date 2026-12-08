@@ -601,7 +601,10 @@ bool Opt::simplifyInst(Inst* i) {
         replace(i, c);
         return true;
       }
-      if (isK(i->args[1], 0) && isK(i->args[2], 1) && isCmp(c->op) && c->users.n == 1 && invert(c)) {
+      if (isK(i->args[1], 0) && isK(i->args[2], 1) && isCmp(c->op) && realUsers(c) == 1 && invert(c)) {
+        for (u32 k = c->users.n; k-- > 0;)
+          if (c->users[k]->op == Op::DbgValue)
+            clearDbg(c->users[k]);
         replace(i, c);
         return true;
       }
@@ -764,7 +767,10 @@ bool Opt::simplifyInst(Inst* i) {
         }
       }
       // !cmp: invert a compare with no other users
-      if (i->op == Op::Xor && isK(b, 1) && isCmp(a->op) && a->users.n == 1 && invert(a)) {
+      if (i->op == Op::Xor && isK(b, 1) && isCmp(a->op) && realUsers(a) == 1 && invert(a)) {
+        for (u32 k = a->users.n; k-- > 0;)
+          if (a->users[k]->op == Op::DbgValue)
+            clearDbg(a->users[k]);
         replace(i, a);
         return true;
       }
@@ -2399,9 +2405,13 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
       continue;
     bool outside = false;
     for (Inst* u : i->users)
-      outside |= u->bb != T;
-    if (!outside)
+      outside |= u->op != Op::DbgValue && u->bb != T;
+    if (!outside) {
+      for (u32 q = i->users.n; q-- > 0;)
+        if (i->users[q]->op == Op::DbgValue && i->users[q]->bb != T)
+          clearDbg(i->users[q]);
       continue;
+    }
     Repair r(*this, i->ty);
     r.dead = i;  // uses in blocks left unreachable
     r.define(T, i);
@@ -2611,9 +2621,13 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
         continue;
       bool outside = false;
       for (Inst* u : x->users)
-        outside |= u->bb != d.blocks[i];
-      if (!outside)
+        outside |= u->op != Op::DbgValue && u->bb != d.blocks[i];
+      if (!outside) {
+        for (u32 q = x->users.n; q-- > 0;)
+          if (x->users[q]->op == Op::DbgValue && x->users[q]->bb != d.blocks[i])
+            clearDbg(x->users[q]);
         continue;
+      }
       Repair r(*this, x->ty);
       r.dead = x;
       r.define(d.blocks[i], x);

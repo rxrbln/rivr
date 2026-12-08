@@ -336,16 +336,21 @@ struct Unroller {
         if (v->dead || v == b->term())
           continue;
         users.clear();
+        bool realOut = false;
         for (Inst* u : v->users)
           if (!inLoop(u)) {
+            realOut |= u->op != Op::DbgValue;
             bool seen = false;
             for (Inst* w : users)
               seen |= w == u;
             if (!seen)
               users.push(u);
           }
-        if (!users.n)
+        if (!realOut) {
+          for (Inst* u : users)
+            clearDbg(u);
           continue;
+        }
         Inst* p = make(XE, Op::Phi, v->ty);
         XE->insts.pop();
         XE->insts.insert(0, p);

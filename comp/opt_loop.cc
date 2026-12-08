@@ -693,9 +693,13 @@ bool Opt::unroll(Block* H) {
         continue;
       bool out = false;
       for (Inst* u : i->users)
-        out |= !in[u->bb->id];
+        out |= u->op != Op::DbgValue && !in[u->bb->id];
       if (out)
         outsideUsed.push(i);
+      else
+        for (u32 q = i->users.n; q-- > 0;)
+          if (i->users[q]->op == Op::DbgValue && !in[i->users[q]->bb->id])
+            clearDbg(i->users[q]);
     }
   }
   Vec<Vec<std::pair<Block*, Inst*>>> defs;
@@ -934,9 +938,13 @@ bool Opt::rotate(Block* H) {
       continue;
     bool outsideUse = false;
     for (Inst* u : i->users)
-      outsideUse |= u->bb != H && (u->bb != H2 || u->op == Op::Phi);
-    if (!outsideUse)
+      outsideUse |= u->op != Op::DbgValue && u->bb != H && (u->bb != H2 || u->op == Op::Phi);
+    if (!outsideUse) {
+      for (u32 q = i->users.n; q-- > 0;)
+        if (i->users[q]->op == Op::DbgValue && i->users[q]->bb != H && i->users[q]->bb != H2)
+          clearDbg(i->users[q]);
       continue;
+    }
     Repair r(*this, i->ty);
     r.define(H, i);
     r.define(H2, map[i->id]);
@@ -1532,7 +1540,7 @@ bool Opt::ivTerm(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& plain, const 
 Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T) {
   for (Block* b : f->blocks) {
     Inst* c = loopTest(L, b);
-    if (!c || c->users.n != 1)
+    if (!c || realUsers(c) != 1)
       continue;
     i64 step = x->args[1]->imm;
     down = c->args[1] == x;
@@ -2348,9 +2356,13 @@ void Opt::cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Bl
         map[x->id] = y;
         bool outside = false;
         for (Inst* u : x->users)
-          outside |= idx[u->bb->id] < 0;
+          outside |= u->op != Op::DbgValue && idx[u->bb->id] < 0;
         if (outside)
           out.push(x);
+        else
+          for (u32 q = x->users.n; q-- > 0;)
+            if (x->users[q]->op == Op::DbgValue && idx[x->users[q]->bb->id] < 0)
+              clearDbg(x->users[q]);
       }
   auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] ? map[a->id] : a; };
   for (u32 q = 0; q < body.n; q++) {

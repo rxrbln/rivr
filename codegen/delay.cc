@@ -316,8 +316,23 @@ struct Filler {
         m.cfi |= a;
         br.cfi &= ~CFI_AFTER;
         br.ds = DS_SLOT;
+        Vec<MInst> dbg;
+        while (i + 1 < k && (in[i + 1].flags & MF_DBG)) {
+          bool usesDef = false;
+          for (u32 p = 0; p < dbgPieces(in[i + 1]); p++)
+            if (dbgKind(in[i + 1], p) == DK_REG)
+              for (u32 r : xi.defs)
+                usesDef |= overlaps(in[i + 1].r[p], r);
+          if (!usesDef)
+            break;
+          dbg.push(in[i + 1]);
+          in.erase(i + 1);
+          k--;
+        }
         in.erase(i);
         in.insert(k, m);
+        for (u32 j = 0; j < dbg.n; j++)
+          in.insert(k + 1 + j, dbg[j]);
         return true;
       }
       for (u32 r : xi.uses)
@@ -455,7 +470,12 @@ struct Filler {
   // branch, unless it writes what the branch reads or reads what it writes
   bool refill(u32 b, u32 k, u8 w) {
     Vec<MInst>& in = f.blocks[b].insts;
-    if (W || in[k].ds != DS_SLOT || k + 1 >= in.n)
+    if (W || in[k].ds != DS_SLOT)
+      return false;
+    u32 slot = k + 1;
+    while (slot < in.n && (in[slot].flags & MF_DBG))
+      slot++;
+    if (slot >= in.n)
       return false;
     i32 t = first(in[k].sym);
     if (t < 0)
@@ -463,8 +483,8 @@ struct Filler {
     const MInst& j = f.blocks[in[k].sym].insts[(u32)t];
     if (!e.isJump(j) || !(j.ds & DS_SLOT))
       return false;
-    MInst y = in[k + 1];
-    if (y.cfi || (y.flags & MF_DBG))
+    MInst y = in[slot];
+    if (y.cfi)
       return false;
     Vec<u32> eu, ed;
     e.dsEarly(in[k], eu, ed);
@@ -481,10 +501,10 @@ struct Filler {
       for (u32 q : ed)
         if (overlaps(r, q))
           return false;
-    in.erase(k + 1);
+    in.erase(slot);
     in[k].ds = 0;
     if (!fromTarget(b, k, w)) {
-      in.insert(k + 1, y);
+      in.insert(slot, y);
       in[k].ds = DS_SLOT;
       return false;
     }

@@ -63,19 +63,25 @@ void Emitter::fallthrough() {
   };
   for (u32 b = 0; b < nb; b++) {
     Vec<MInst>& in = f.blocks[b].insts;
-    if (!in.n || (in.back().flags & MF_DBG) || !jump(in.back()))
+    i32 last = (i32)in.n - 1;
+    while (last >= 0 && (in[(u32)last].flags & MF_DBG))
+      last--;
+    if (last < 0 || !jump(in[(u32)last]))
       continue;
     u32 nx = next(b);
-    if (in.back().sym == nx || in.back().sym == b + 1) {
-      in.pop();
+    if (in[(u32)last].sym == nx || in[(u32)last].sym == b + 1) {
+      in.erase((u32)last);
       continue;
     }
-    if (in.n >= 2 && !(in[in.n - 2].flags & MF_DBG) && cond(in[in.n - 2]) && invertible(in[in.n - 2]) &&
-        (in[in.n - 2].sym == nx || in[in.n - 2].sym == b + 1)) {
-      MInst& br = in[in.n - 2];
+    i32 prev = last - 1;
+    while (prev >= 0 && (in[(u32)prev].flags & MF_DBG))
+      prev--;
+    if (prev >= 0 && cond(in[(u32)prev]) && invertible(in[(u32)prev]) &&
+        (in[(u32)prev].sym == nx || in[(u32)prev].sym == b + 1)) {
+      MInst& br = in[(u32)prev];
       invert(br);
-      br.sym = in.back().sym;
-      in.pop();
+      br.sym = in[(u32)last].sym;
+      in.erase((u32)last);
     }
   }
 }

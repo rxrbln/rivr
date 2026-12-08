@@ -3373,11 +3373,17 @@ struct Vectorizer : VecBase {
     for (u32 j = 0; j < reds.n; j++) {
       Inst* r = reds[j].phi;
       Vec<Inst*> out;
+      bool realOut = false;
       for (Inst* u : r->users)
-        if (!inLoop(u))
+        if (!inLoop(u)) {
+          realOut |= u->op != Op::DbgValue;
           out.push(u);
-      if (!out.n)
+        }
+      if (!realOut) {
+        for (Inst* u : out)
+          clearDbg(u);
         continue;
+      }
       Inst* p = make(X, Op::Phi, r->ty);
       X->insts.pop();
       X->insts.insert(0, p);
