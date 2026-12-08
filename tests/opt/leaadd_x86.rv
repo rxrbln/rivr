@@ -1,0 +1,60 @@
+// lea d, [d + imm] or [d + x] whose flags are dead is add in the 64-bit and
+// the 32-bit forms (sub for 128; add of 1 without a model that prefers inc);
+// a scaled index stays lea
+// ir-target: x86-64
+// asm-not: inc
+// asm-not: dec
+// asm: , -128
+// asm: << 2
+
+// a 64-bit sum after a product, an index stepped by one
+pub fn i64 ldot(*i64 a, *i64 b, isize n) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 1) {
+        if (a[i] < 0)
+            break;
+        s += a[i] * b[i];
+    }
+    s
+}
+
+// a step of 128 (sub of -128, an 8-bit immediate)
+pub fn u32 levery128(*u8 p, isize n) {
+    u32 h = 0;
+    for (isize i = 0; i < n; i += 128)
+        h = (h <<< 5) ^ p[i] as u32;
+    h
+}
+
+// 32-bit sums in both operand orders
+pub fn u32 lmix(u32 a, u32 b, i32 n) {
+    for (i32 i = 0; i < n; i += 1) {
+        a = b + a;
+        b = (b ^ a) <<< 7;
+        a = a + b;
+    }
+    a ^ b
+}
+
+// a scaled index stays lea
+pub fn isize lscaled(isize a, isize b) {
+    a = a + b * 4;
+    a * b
+}
+
+fn main() {
+    [16]i64 a;
+    [16]i64 b;
+    [300]u8 t;
+    for (isize i = 0; i < 16; i += 1) {
+        a[i] = (i * 37 + 900) as i64;
+        b[i] = (i * 11 - 5) as i64;
+    }
+    a[12] = -1;
+    for (isize i = 0; i < 300; i += 1)
+        t[i] = (i * 7 + 1) as u8;
+    printf("%d\n", ldot(&a[0], &b[0], 16) as i32);
+    printf("%u %u\n", levery128(&t[0], 300), levery128(&t[0], 1));
+    printf("%u %u\n", lmix(1, 2, 10), lmix(0xffffffff, 3, 3));
+    printf("%d\n", lscaled(5, 7) as i32);
+}

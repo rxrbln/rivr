@@ -395,6 +395,8 @@ struct Target : TargetCost {
   bool slowSextLoad = false;  // CpuModel::slowSextLoad
   bool slowRecord = false;    // CpuModel::slowRecord
   bool slowBitOps = false;    // CpuModel::slowBitOps
+  bool incDec = false;        // CpuModel::incDec
+  bool leaAgu = false;        // CpuModel::leaAgu
   u8 spreadRegs = 0;          // by RegClass bit: the allocator picks the least recently used register (code scheduled after allocation: in order, dispatch groups)
   // the CPU model whose costs schedule code without --cpu (codegen/cpu.cc;
   // its extensions not implied), null: none
@@ -527,6 +529,8 @@ struct Target : TargetCost {
   // d = base + (index << shift), for indexed accesses with more spilled
   // operands than scratch registers; only targets with indexed modes
   virtual MInst addIndex(u32 d, u32 base, u32 index, u32 shift) { fatal("internal: no indexed addressing"); }
+  // rewrites of the allocated code before scheduling
+  virtual void afterAlloc(MFunc& f) {}
   virtual void finalize(MFunc& f) = 0;
   virtual void emit(MFunc& f, Obj& o) = 0;
   // _start: main called (args: with argc and argv from the initial process

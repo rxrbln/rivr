@@ -333,6 +333,8 @@ enum Op : u16 {
   SARX,
   RORX,
   LZCNT,
+  INC,
+  DEC,  // d, d: d + 1, d - 1 (CF kept), aux = 1 for 32 bits
   // base, disp; MF_DATA: disp: aux the ModRM reg field, 8 + it for 0F 0D
   // (3DNow! prefetch /0, prefetchw /1) instead of 0F 18 (SSE prefetcht0 /1)
   PREFETCH,
@@ -544,8 +546,9 @@ struct X86 : Target {
   bool enableExt(std::string_view name) override;
   bool enableExt64(std::string_view name);
   bool prefetch = false;  // --cpu +prefetch
+  void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;
-  bool flagsDead(const MBlock& b, u32 k);
+  u8 flagsAccess(const MInst& m);
   bool fromAlu(const MBlock& b, u32 k, u32 r);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

@@ -284,6 +284,9 @@ Ins* decode(const uint8_t* b, size_t n, uint64_t va) {
     const cs_x86_op& o = d.operands[k];
     if (o.type == X86_OP_MEM) {
       x->addr |= (uint16_t)(regBit(o.mem.base) | regBit(o.mem.index));
+      // lea computes an address, it reads no memory (capstone says it does)
+      if (in->id == X86_INS_LEA)
+        continue;
       memRd |= (o.access & CS_AC_READ) != 0;
       memWr |= (o.access & CS_AC_WRITE) != 0;
     } else if (o.type == X86_OP_IMM)

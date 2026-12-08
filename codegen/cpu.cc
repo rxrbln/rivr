@@ -824,6 +824,14 @@ static const OpCost a64[OC_COUNT] = {
 // without a source. On the Pentium bt takes 4
 // clocks, bts, btr and btc 7-14, none pairable, against 1 for a shift or
 // logic operation (Agner Fog's instruction tables): slowBitOps.
+// inc and dec take a clock as add on the i486 (chapter 26) and pair in either
+// of the Pentium's pipes as add (Agner Fog, microarchitecture, chapter 4), one byte
+// against three: incDec; elsewhere add, which writes all flags (Intel's
+// optimization manual 248966, 3.5.1.1: inc and dec depend on older flags).
+// The Atom's lea runs in the address stage, which waits on ALU and load
+// results: rewriting every lea d, [d + x] as add cost UTF-8 lead 27%, thresh
+// 23%, SciMark LU 11% there, only those fed by such results gain (Adler-32
+// 47%; measured on the Z550): leaAgu.
 // i586 is the Pentium: no cmov, MMX only by +mmx; i686 is the Pentium Pro:
 // cmov, no MMX (that came with the Pentium II);
 // k6 is the K6: out of order, two x86 instructions decoded per clock (AMD
@@ -859,12 +867,12 @@ static const OpCost a64[OC_COUNT] = {
 // 32 bytes; measured on the Cortex-A720); fmaAcc: an fmadd's late
 // forwarded addend (both guides: 4 (2))
 static const CpuModel models[] = {
-    {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0, 0, 0, 0, 0, true},
-    {"i586", "i386", "", false, 2, 1, false, p5, 0, 0, 0, false, false, 0, 0, 0, 0, 0, true},
+    {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0, 0, 0, 0, 0, true, 0, false, 0, 0, 0, 0, true},
+    {"i586", "i386", "", false, 2, 1, false, p5, 0, 0, 0, false, false, 0, 0, 0, 0, 0, true, 0, false, 0, 0, 0, 0, true},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
     {"k6", "i386", "mmx", true, 2, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
-    {"atom", "i386", "cmov,sse2,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
-    {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
+    {"atom", "i386", "cmov,sse2,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
+    {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
     {"bulldozer", "i386", "cmov,sse2,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"bulldozer", "x86-64", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"x86-64-v2", "x86-64", "sse4.1", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
