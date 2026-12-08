@@ -1,0 +1,105 @@
+// After register allocation an lea d, [d + imm] or [d + x] whose flags are
+// dead is add (sub for a negative or 128 immediate; inc and dec on the
+// Pentium); scaled indices and other destinations stay lea; carry chains
+// and selects next to them keep their flags
+// ir-target: i386
+// ir-flags: --cpu i586
+// asm: inc
+// asm: dec
+// asm: , -128
+// asm: << 2
+
+// a sum of a product (lea s, [s + x]) and an index stepped by one
+pub fn i32 ldot(*i16 a, *i16 b, isize n) {
+    i32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] as i32 * b[i] as i32;
+    s
+}
+
+// counting down by 3
+pub fn i64 ldown(*i64 p, isize n) {
+    i64 s = 0;
+    for (isize i = n - 1; i >= 0; i -= 3)
+        s += p[i];
+    s
+}
+
+// steps of 1 and -1
+pub fn isize llen(*u8 s) {
+    isize n = 0;
+    while (s[n] != 0)
+        n += 1;
+    n
+}
+
+pub fn isize lback(*u8 s, isize n) {
+    while (n > 0 && s[n - 1] == 32)
+        n -= 1;
+    n
+}
+
+// a step of 128 (sub of -128, an 8-bit immediate)
+pub fn u32 levery128(*u8 p, isize n) {
+    u32 h = 0;
+    for (isize i = 0; i < n; i += 128)
+        h = (h <<< 5) ^ p[i] as u32;
+    h
+}
+
+// 32-bit sums in both operand orders
+pub fn u32 lmix(u32 a, u32 b, i32 n) {
+    for (i32 i = 0; i < n; i += 1) {
+        a = b + a;
+        b = (b ^ a) <<< 7;
+        a = a + b;
+    }
+    a ^ b
+}
+
+// a scaled index stays lea
+pub fn isize lscaled(isize a, isize b) {
+    a = a + b * 4;
+    a * b
+}
+
+// carries and selects next to sums
+pub fn u64 ladd128(u64 a, u64 b, u64 x, u64 y, i64 k) {
+    u64 lo = a + b;
+    k = k + 3;
+    u64 hi = x + y + (if (lo < a) 1 else 0);
+    hi ^ lo ^ k as u64
+}
+
+pub fn i64 lsel(i64 a, i64 b, i64 c, i64 d, i64 e) {
+    i64 x = if (a < b) c else d;
+    e = e + d;
+    i64 y = if (a < b) e else c;
+    x ^ y ^ e
+}
+
+fn main() {
+    [64]i16 a;
+    [64]i16 b;
+    [64]i64 w;
+    [300]u8 t;
+    for (isize i = 0; i < 64; i += 1) {
+        a[i] = (i * 37 - 900) as i16;
+        b[i] = (i * 11 + 5) as i16;
+        w[i] = (i * i - 50) as i64;
+    }
+    for (isize i = 0; i < 300; i += 1)
+        t[i] = (i * 7 + 1) as u8;
+    t[200] = 0;
+    t[17] = 32;
+    t[18] = 32;
+    printf("%d %d\n", ldot(&a[0], &b[0], 64), ldot(&a[0], &b[0], 5));
+    printf("%d %d\n", ldown(&w[0], 64) as i32, ldown(&w[0], 2) as i32);
+    printf("%d %d %d\n", llen(&t[0]) as i32, lback(&t[0], 19) as i32, lback(&t[0], 0) as i32);
+    printf("%u %u\n", levery128(&t[0], 300), levery128(&t[0], 1));
+    printf("%u %u\n", lmix(1, 2, 10), lmix(0xffffffff, 3, 3));
+    printf("%d\n", lscaled(5, 7) as i32);
+    printf("%x %x\n", ladd128(0xffffffffffffffff, 2, 5, 6, 7) as u32,
+        ladd128(1, 2, 3, 4, -3) as u32);
+    printf("%d %d\n", lsel(1, 2, 3, 4, 5) as i32, lsel(2, 1, 3, 4, 5) as i32);
+}

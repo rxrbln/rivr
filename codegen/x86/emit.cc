@@ -239,6 +239,8 @@ static const char* names[] = {
     "sarx",
     "rorx",
     "lzcnt",
+    "inc",
+    "dec",
     "prefetch",
     "mov",
     "la",
@@ -450,10 +452,12 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 // zero-extend)
 bool X86::addImm(const MInst& m, u32& r, i64& k) {
   bool lea = m.op == LEA && !m.index && !(m.flags & (MF_FRAME | MF_INARG | MF_DATA | MF_PCREL)) && !m.sym;
-  if ((!lea && m.op != ADDI && m.op != SUBI) || m.r[0] != m.r[1] || (m.aux && !m32))
+  if ((!lea && m.op != ADDI && m.op != SUBI && m.op != INC && m.op != DEC) || m.r[0] != m.r[1] || (m.aux && !m32))
     return false;
   r = m.r[0];
-  k = m.op == SUBI ? -m.imm : m.imm;
+  k = m.op == SUBI ? -m.imm : m.op == INC ? 1
+                          : m.op == DEC   ? -1
+                                          : m.imm;
   return true;
 }
 
@@ -506,6 +510,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case BLSMSK:
   case BLSI:
   case LZCNT:
+  case INC:
+  case DEC:
     s.cls = OC_ALU;
     s.defs.push(FLAGS);
     break;
@@ -1095,21 +1101,19 @@ bool X86::isCopy(const MInst& m, u32& d, u32& s) {
   return true;
 }
 
-// at entry rsp is 8 mod 16 because of the return address (esp 12 mod 16)
-// whether the flags are written before anything reads them after b's
-// instruction k (live at the block's end)
-bool X86::flagsDead(const MBlock& b, u32 k) {
-  for (u32 j = k + 1; j < b.insts.n; j++) {
-    SchedInfo s;
-    schedInfo(b.insts[j], s);
-    for (u32 r : s.uses)
-      if (r == RES0)
-        return false;
-    for (u32 r : s.defs)
-      if (r == RES0)
-        return true;
-  }
-  return false;
+// the flags as m reads (1) or writes (2) them, 0 neither
+u8 X86::flagsAccess(const MInst& m) {
+  if ((m.flags & MF_DBG) || m.op == OP_TABLE)
+    return 0;
+  SchedInfo s;
+  schedInfo(m, s);
+  for (u32 r : s.uses)
+    if (r == RES0)
+      return 1;
+  for (u32 r : s.defs)
+    if (r == RES0)
+      return 2;
+  return 0;
 }
 
 // whether register r was last written in b before instruction k by an
@@ -1131,28 +1135,79 @@ bool X86::fromAlu(const MBlock& b, u32 k, u32 r) {
   return false;
 }
 
-void X86::finalize(MFunc& f) {
-  u32 W = m32 ? 4 : 8;
-  // lea d, [d + x] is add d, x where the flags are dead and an input comes
-  // from an ALU operation or a load in the block: address generation waits
-  // on those (Atom); fed by another lea it stays off the ALUs
-  for (MBlock& b : f.blocks)
-    for (u32 k = 0; k < b.insts.n; k++) {
-      MInst& m = b.insts[k];
-      if (m.op != LEA || (m.flags & (MF_FRAME | MF_INARG | MF_PCREL | MF_DATA)) || m.sym || !flagsDead(b, k))
+// lea d, [d + imm] and [d + x] are add (sub; inc and dec where the model
+// takes them) where the flags are dead: never longer, and an ALU operation
+// whose inputs are no addresses (AGI: i486, Pentium); on the Atom only where
+// an ALU operation or a load in the block feeds it
+void X86::afterAlloc(MFunc& f) {
+  // flags liveness: live into a block that reads them before any write
+  u32 nb = f.blocks.n;
+  Vec<u8> first, in, live;
+  first.resize(nb);
+  first.fill(0);
+  in.resize(nb);
+  in.fill(0);
+  for (u32 b = 0; b < nb; b++)
+    for (const MInst& m : f.blocks[b].insts)
+      if ((first[b] = flagsAccess(m)))
+        break;
+  auto liveOut = [&](u32 b) {
+    u8 l = 0;
+    for (u32 s : f.blocks[b].succs)
+      l |= in[s];
+    return l;
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (u32 b = nb; b-- > 0;) {
+      u8 l = first[b] == 1 || (!first[b] && liveOut(b));
+      changed |= l != in[b];
+      in[b] = l;
+    }
+  }
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& mb = f.blocks[b];
+    live.resize(mb.insts.n);
+    u8 l = liveOut(b);
+    for (u32 k = mb.insts.n; k-- > 0;) {
+      live[k] = l;
+      if (u8 a = flagsAccess(mb.insts[k]))
+        l = a == 1;
+    }
+    for (u32 k = 0; k < mb.insts.n; k++) {
+      MInst& m = mb.insts[k];
+      if (m.op != LEA || live[k] || (m.flags & (MF_FRAME | MF_INARG | MF_PCREL | MF_DATA)) || m.sym)
         continue;
       u32 d = m.r[0], base = m.r[1], x = m.index ? m.r[m.index] : 0;
-      if (!fromAlu(b, k, base) && !(m.index && fromAlu(b, k, x)))
+      bool imm = !m.index && base == d && m.imm, reg = m.index && !m.shift && !m.imm && (base == d || x == d);
+      if ((!imm && !reg) || (leaAgu && !fromAlu(mb, k, base) && !(m.index && fromAlu(mb, k, x))))
         continue;
-      bool aux = m.aux;
-      if (!m.index && base == d && m.imm)
-        m = m2i(ADDI, d, m.imm);
-      else if (m.index && !m.shift && !m.imm && (base == d || x == d))
-        m = m2(ADD, d, base == d ? x : base);
-      else
-        continue;
-      m.aux = aux;
+      i64 c = m.imm;
+      m.nu = 1;
+      m.r[1] = d;
+      m.imm = 0;
+      m.base = m.index = m.shift = 0;
+      if (reg) {
+        m.op = ADD;
+        m.nu = 2;
+        m.r[2] = base == d ? x : base;
+      } else if (incDec && (c == 1 || c == -1)) {
+        m.op = c == 1 ? INC : DEC;
+      } else if ((c < 0 && c != INT32_MIN && c != -128) || c == 128) {
+        // 8-bit immediates from -128 to 127: sub of -128, add of -128
+        m.op = SUBI;
+        m.imm = -c;
+      } else {
+        m.op = ADDI;
+        m.imm = c;
+      }
     }
+  }
+}
+
+// at entry rsp is 8 mod 16 because of the return address (esp 12 mod 16)
+void X86::finalize(MFunc& f) {
+  u32 W = m32 ? 4 : 8;
   if (ext & (EXT_MMX | EXT_3DNOW))
     placeEmms(f);
   if (m32) {
@@ -1755,6 +1810,13 @@ struct X64Emitter : Emitter {
     }
     case ADCI:
     case SBBI: aluImm(m.op == ADCI ? 2 : 3, r0, m.imm, !m.aux); break;
+    case INC:
+    case DEC:
+      if (m32)
+        b8((u8)((m.op == INC ? 0x40 : 0x48) + r0));
+      else
+        rr(0, !m.aux, {0xFF}, m.op == DEC, r0);
+      break;
     case SBBR: rr(0, !m.aux, {0x1B}, r0, r0); break;
     case SBB: rr(0, !m.aux, {0x1B}, r0, r2); break;
     case ADC: rr(0, !m.aux, {0x13}, r0, r2); break;

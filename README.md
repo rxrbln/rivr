@@ -2775,13 +2775,24 @@ Working end to end on all targets:
   displacements its selection folds (`dispOk`).
   - x86-64: `[base + index * 1/2/4/8 + disp32]` with SIB, stack slots as
     `rsp` bases. Sums and scaled indices also become three-address `lea`;
-    after register allocation an `lea d, [d + x]` or `[d + imm]` whose
-    flags are dead and that an ALU operation or a load in the block feeds
-    is `add`: the Atom's address generation waits on those, and the
-    Adler-32 byte loop took 9.2 cycles per byte, with `add` 6.2 (gcc 3.2;
-    the rest a reload). A `lea` fed by another or from outside the block
-    stays, off the ALUs: rewriting those as well cost UTF-8 lead 27%,
-    thresh 23%, SciMark LU 11% on the Atom.
+    after register allocation, before scheduling (`X86::afterAlloc`), an
+    `lea d, [d + x]` or `[d + imm]` whose flags are dead (liveness over the
+    blocks) is `add` (`sub` for negative immediates but -128 and for 128, which
+    keeps 8-bit immediates; `inc` and `dec` for 1 and -1 on the `i486` and
+    `i586` models, which run them as fast as `add` in one byte): never
+    longer, an ALU operation whose inputs are no addresses (no AGI on the
+    i486 and Pentium), and the scheduler sees it as one. On the Atom
+    (`leaAgu`) only where an ALU operation or a load in the block feeds
+    it: its address generation waits on those, and the Adler-32 byte loop
+    took 9.2 cycles per byte, with `add` 6.2 (gcc 3.2; the rest a reload);
+    a `lea` fed by another or from outside the block stays, off the ALUs:
+    rewriting those as well cost UTF-8 lead 27%, thresh 23%, SciMark LU
+    11% on the Atom. A three-address `lea` whose source stays live (the
+    state machine's `lea -0x30(%eax),%ebx` of each character) remains the
+    one instruction it is; copy hints for its result to a dying source's
+    register were tried and dropped (CoreMark's Pentium model clocks
+    +0.1%, executed instructions mixed: x86-64 CoreMark -0.8%, SHA-256
+    +0.7% on both).
   - AArch64: register offset `[xn, xm]` or `[xn, xm, lsl #log2(size)]`,
     without displacement; a stack slot base becomes a register; a global
     plus a constant `adrp` and the access at `:lo12:` (see Global addresses).
@@ -5169,11 +5180,11 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
 
   | model | targets | implies | issue | source |
   |-------|---------|---------|-------|--------|
-  | `i486` | i386 | (baseline); no `bt`, `bts`, `btr`, `btc` (3 and 6 clocks against 1 for `or`: the manual's chapter 26) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
-  | `i586` | i386 | (baseline: the Pentium has no cmov; MMX by `+mmx`, the Pentium MMX is no model of its own); no `bt` and its forms (`bt` 4 clocks, `bts`, `btr`, `btc` 7-14, none pairable, against 1 for shifts and logic: Agner Fog's tables) | in-order, 2 (U and V pipes) | Agner Fog's instruction tables (Pentium and Pentium MMX) and microarchitecture manual ch. 4 |
+  | `i486` | i386 | (baseline); no `bt`, `bts`, `btr`, `btc` (3 and 6 clocks against 1 for `or`: the manual's chapter 26); `inc` and `dec` for adding 1 and -1 (1 clock as `add`, one byte) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
+  | `i586` | i386 | (baseline: the Pentium has no cmov; MMX by `+mmx`, the Pentium MMX is no model of its own); no `bt` and its forms (`bt` 4 clocks, `bts`, `btr`, `btc` 7-14, none pairable, against 1 for shifts and logic: Agner Fog's tables); `inc` and `dec` for adding 1 and -1 (pairable in either pipe as `add`, one byte) | in-order, 2 (U and V pipes) | Agner Fog's instruction tables (Pentium and Pentium MMX) and microarchitecture manual ch. 4 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486, without a source: Agner Fog's tables give its register forms one micro-op, as `or`) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
   | `k6` | i386 | mmx (the K6, no cmov; the K6-2 and K6-III with `+3dnow`, the K6-2+ and K6-III+ with `+3dnowext`); the Pentium Pro's costs (`i686`'s table, not measured) | out-of-order, 2 (two x86 instructions decoded per clock) | AMD-K6 Processor Code Optimization Application Note (21924C), chapter 3 |
-  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
+  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured); `lea` as `add` only where an ALU operation or a load feeds it (`leaAgu`, see Address modes) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: 47414 §2.1, §9.7); prefetch (47414 §6.5) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.1, §2.7, §6.5, §7.1.1, §9.7 |
   | `x86-64-v2` | x86-64 | sse4.1 (with ssse3); the level's CMPXCHG16B, LAHF/SAHF, POPCNT, SSE3 and SSE4.2 have no rivr extension (rivr emits none of them: no popcount operation, no 64-bit compare of vectors before AVX2) | out-of-order, 4 | the levels share one table for the out-of-order cores from Haswell to Zen 4: the upper ends of Agner Fog's instruction tables (Haswell, Skylake-X, Zen 1 to 4) and microarchitecture manual (tables 10.1, 10.2, 11.1, 11.2) |
   | `x86-64-v3` | x86-64 | avx2 (with avx, FMA), f16c, bmi, bmi2, lzcnt; MOVBE has no rivr extension (OSXSAVE is the operating system's) | out-of-order, 4 | the shared generic table |
@@ -7301,6 +7312,19 @@ gcc's FFT counts its separate bit reversal, its MC the calls of
 `Random_nextDouble` (rivr inlines both). What remains is mostly stack
 shuffling: 1.15 million `fxch` against gcc's 0.54 million (2.41 million
 with `-mieee`).
+
+CoreMark under the same model (`--cpu i586+mmx` against gcc 16.1 `-O2
+-march=pentium-mmx`; the driver with 2000 iterations, rivr's 2200 with the
+validation runs, gcc's 2300): `p5cycles.cc` charged every `lea` 2 clocks
+as a load (capstone reports its operand as read); counted as the
+1-clock pairable instruction it is (Agner Fog's tables), rivr takes
+1059.8 million clocks, gcc 936.6. The `lea` to `add` rewrite before
+scheduling for all models but the Atom (it was limited to the Atom's
+feeding rule after scheduling) gives 1053.3 million: `calc_func` 536.5
+to 531.0 (the matrix loops' `lea 0x2(%edx),%edx` and the accumulation
+after `imul` are `add`), the list 184.6 to 183.8 and its merge sort 36.2
+to 36.0; `core_state_transition` (185.0, gcc 140.7) and `crcu16` (95.7)
+unchanged. Executed instructions stay 914 million (gcc 796).
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|

@@ -58,6 +58,10 @@ struct CpuModel {
   // a load that may read an older store's bytes in its group or fewer than
   // lhsDist instructions after it costs lhsCost cycles (a flush)
   u8 lhsDist = 0, lhsCost = 0;
+  // x86: inc and dec add 1 and -1 where the flags are dead (shorter, as
+  // fast as add); lea runs in the address stage, which waits on ALU and
+  // load results: only an lea fed by those becomes add
+  bool incDec = false, leaAgu = false;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's, x87 stores
   // the store's)

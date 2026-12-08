@@ -368,6 +368,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   T.slowSextLoad = opt.cpu && opt.cpu->slowSextLoad;
   T.slowRecord = opt.cpu && opt.cpu->slowRecord;
   T.slowBitOps = opt.cpu && opt.cpu->slowBitOps;
+  T.incDec = opt.cpu && opt.cpu->incDec;
+  T.leaAgu = opt.cpu && opt.cpu->leaAgu;
   T.spreadRegs = 0;
   if (opt.cpu && opt.cpu->cost && opt.optLevel)
     T.spreadRegs = opt.cpu->ooo && !opt.cpu->group ? (opt.cpu->vecInOrder ? 1 << RC_VEC : 0) : 0xff;
@@ -481,6 +483,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       printMFunc(T, M, mf, stdout);
     checkDefined(mf, T, f);
     regalloc(mf, T);
+    T.afterAlloc(mf);
     u64 est[2] = {0, 0};
     if (opt.cpu && opt.optLevel && schedule(mf, T, *opt.cpu, est) && opt.schedStats)
       fprintf(stderr, "%s: %llu -> %llu cycles\n", S(f->name), (unsigned long long)est[0], (unsigned long long)est[1]);
