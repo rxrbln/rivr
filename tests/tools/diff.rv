@@ -47,17 +47,15 @@ struct Opts {
     i64 context;
 }
 
-fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
-
 fn read_file(*u8 name, *File f) {
     i64 fd = if (is_dash(name)) 0 else open(name, O_RDONLY, 0);
     if (fd < 0)
         fail("%s: %s", name, strerror(fd));
+    defer if (!is_dash(name))
+        close(fd);
     Reader r(fd);
     if (!r.read_all(&f.buf))
         fail("%s: %s", name, strerror(r.err));
-    if (!is_dash(name))
-        close(fd);
 
     *u8 p = f.buf.c();
     isize n = f.buf.len(), i = 0;

@@ -47,17 +47,6 @@ fn bool is_zero_block(*u8 h) {
     true
 }
 
-fn bool write_all(i64 fd, *u8 buf, isize n) {
-    isize off = 0;
-    while off < n {
-        i64 w = write(fd, &buf[off], (n - off) as i64);
-        if (w <= 0)
-            return false;
-        off += w as isize;
-    }
-    true
-}
-
 fn i64 read_exact(i64 fd, *u8 buf, isize n) {
     isize got = 0;
     while got < n {
@@ -170,24 +159,22 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
             fprintf(2, "tar: %s: %s\n", path, strerror(-fd));
             return false;
         }
+        defer close(fd);
         [IO_BUF]u8 buf;
         u64 left = size;
         while left > 0 {
             isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
             i64 r = read_exact(fd, &buf[0], want);
             if r != want as i64 {
-                close(fd);
                 fprintf(2, "tar: %s: short read\n", path);
                 return false;
             }
             if !write_all(out_fd, &buf[0], want) {
-                close(fd);
                 fprintf(2, "tar: write error\n");
                 return false;
             }
             left -= want as u64;
         }
-        close(fd);
         isize pad = ((BLOCK as u64 - (size % BLOCK as u64)) % BLOCK as u64) as isize;
         if pad > 0 {
             [BLOCK]u8 zeros;
@@ -393,6 +380,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose) {
                 fprintf(2, "tar: %s: %s\n", path.c(), strerror(-fd));
                 return false;
             }
+            defer close(fd);
             [IO_BUF]u8 buf;
             u64 left = size;
             while left > 0 {
@@ -400,18 +388,15 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose) {
                     sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
                 i64 n = read_exact(in_fd, &buf[0], want_b);
                 if n != want_b as i64 {
-                    close(fd);
                     fprintf(2, "tar: unexpected EOF in archive\n");
                     return false;
                 }
                 if !write_all(fd, &buf[0], want_b) {
-                    close(fd);
                     fprintf(2, "tar: %s: write error\n", path.c());
                     return false;
                 }
                 left -= want_b as u64;
             }
-            close(fd);
             chmod(path.c(), mode as i64);
             if !skip_bytes(in_fd, pad) {
                 fprintf(2, "tar: unexpected EOF in archive\n");

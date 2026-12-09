@@ -72,6 +72,7 @@ fn isize main(isize argc, **u8 argv) {
     i64 fd = open(path, O_RDWR, 0);
     if (fd < 0)
         fail("cannot open '%s': %s", path, strerror(fd));
+    defer close(fd);
 
     [PAGESIZE]u8 page;
     mem_set(&page[0], 0, PAGESIZE);
@@ -87,16 +88,9 @@ fn isize main(isize argc, **u8 argv) {
     }
     mem_copy(&page[PAGESIZE - 10], "SWAPSPACE2", 10);
 
-    isize off = 0;
-    while off < PAGESIZE {
-        i64 w = write(fd, &page[off], (PAGESIZE - off) as i64);
-        if w < 0 {
-            close(fd);
-            fail("write '%s': %s", path, strerror(w));
-        }
-        off += w as isize;
-    }
-    close(fd);
+    i64 werr = 0;
+    if (!write_all(fd, &page[0], PAGESIZE, &werr))
+        fail("write '%s': %s", path, strerror(werr));
 
     u64 usable = (pages - 1) * PAGESIZE as u64;
     printf("Setting up swapspace version 1, size = %u KiB (%u bytes)\n", usable / 1024, usable);

@@ -40,8 +40,6 @@ struct Opts {
     *u8 input, output, reject;
 }
 
-fn bool is_dash(*u8 s) return s != null && s[0] == '-' && s[1] == 0;
-
 fn Str line_str(*String target_buf, *String patch_buf, *Line ln) {
     *u8 base = if (ln.from_patch) patch_buf.c() else target_buf.c();
     Str s(&base[ln.off], ln.len);

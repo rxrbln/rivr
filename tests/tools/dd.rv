@@ -54,17 +54,11 @@ fn u64 parse_size(*u8 s) {
     v
 }
 
-fn bool write_all(i64 fd, *u8 p, isize n, *u8 name) {
-    isize off = 0;
-    while off < n {
-        i64 r = write(fd, &p[off], (n - off) as i64);
-        if (r == -4)
-            continue;
-        if r < 0 {
-            fprintf(2, "dd: error writing '%s': %s\n", name, strerror(r));
-            return false;
-        }
-        off += r as isize;
+fn bool write_out(i64 fd, *u8 p, isize n, *u8 name) {
+    i64 err = 0;
+    if !write_all(fd, p, n, &err) {
+        fprintf(2, "dd: error writing '%s': %s\n", name, strerror(err));
+        return false;
     }
     true
 }
@@ -205,7 +199,7 @@ fn isize main(isize argc, **u8 argv) {
             }
             if left > 0 {
                 mem_set(obuf, 0, left);
-                if (!write_all(out_fd, obuf, left, out_name))
+                if (!write_out(out_fd, obuf, left, out_name))
                     return 1;
             }
         }
@@ -237,7 +231,7 @@ fn isize main(isize argc, **u8 argv) {
         }
 
         if has_bs {
-            if !write_all(out_fd, ibuf, n, out_name) {
+            if !write_out(out_fd, ibuf, n, out_name) {
                 ok = false;
                 break;
             }
@@ -255,7 +249,7 @@ fn isize main(isize argc, **u8 argv) {
                 olen += take;
                 off += take;
                 if olen == obs as isize {
-                    if !write_all(out_fd, obuf, olen, out_name) {
+                    if !write_out(out_fd, obuf, olen, out_name) {
                         ok = false;
                         break;
                     }
@@ -270,7 +264,7 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     if ok && !has_bs && olen > 0 {
-        if !write_all(out_fd, obuf, olen, out_name) {
+        if !write_out(out_fd, obuf, olen, out_name) {
             ok = false;
         } else {
             out_part += 1;

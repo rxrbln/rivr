@@ -183,16 +183,11 @@ fn canonical(*u8 len, isize n, *u16 code) {
 
 // --- output ---
 
-fn write_all(*u8 p, isize n) {
-    isize i = 0;
-    while i < n {
-        i64 r = write(1, &p[i], (n - i) as i64);
-        if r >= 0 {
-            i += r as isize;
-        } else if r != -EINTR {
-            fprintf(2, "gzip: stdout: %s\n", strerror(r));
-            exit(1);
-        }
+fn write_out(*u8 p, isize n) {
+    i64 err = 0;
+    if !write_all(1, p, n, &err) {
+        fprintf(2, "gzip: stdout: %s\n", strerror(err));
+        exit(1);
     }
 }
 
@@ -256,7 +251,7 @@ struct Bits {
     }
 
     fn flush() {
-        write_all(buf, n);
+        write_out(buf, n);
         n = 0;
     }
 }
@@ -495,7 +490,7 @@ struct Inflate {
         isize n = op - flushed;
         crc = crc32(crc, &out[flushed], n);
         size += n as u32;
-        write_all(&out[flushed], n);
+        write_out(&out[flushed], n);
         flushed = op;
     }
 

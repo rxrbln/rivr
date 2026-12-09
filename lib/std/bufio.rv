@@ -11,7 +11,7 @@ const isize BLOCK = 65536;
 const i64 EINTR = 4;
 
 // whether s is "-" (standard input or output)
-pub fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
+pub fn bool is_dash(*u8 s) return s != null && s[0] == '-' && s[1] == 0;
 
 // a file descriptor read in blocks into a buffer that grows to hold the
 // longest record

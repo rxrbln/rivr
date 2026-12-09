@@ -17,19 +17,6 @@ struct Line {
     isize off, len;
 }
 
-fn bool load_fd(i64 fd, *String buf) {
-    [16384]u8 chunk;
-    while true {
-        i64 r = read(fd, &chunk[0], sizeof(chunk) as i64);
-        if (r == 0)
-            break;
-        if (r < 0)
-            return false;
-        buf.append(&chunk[0], r as isize);
-    }
-    true
-}
-
 fn split_lines(*String buf, bool squeeze, *Vec<Line> lines) {
     lines.clear();
     *u8 p = buf.c();
@@ -283,12 +270,19 @@ pub fn isize main(isize argc, **u8 argv) {
             interactive = false;
         }
     }
+    defer {
+        if (raw_on)
+            tcsetattr(tty, &orig);
+        if (close_tty)
+            close(tty);
+    }
 
     isize rc = 0;
     if files.len() == 0 {
         String buf;
         Vec<Line> lines;
-        load_fd(0, &buf);
+        Reader rd(0);
+        rd.read_all(&buf);
         split_lines(&buf, o.squeeze, &lines);
         page_file(&buf, &lines, "", false, rows, start_line, o.prompt_help, o.clear_page, tty,
             interactive);
@@ -304,17 +298,13 @@ pub fn isize main(isize argc, **u8 argv) {
             }
             String buf;
             Vec<Line> lines;
-            load_fd(fd, &buf);
+            Reader rd(fd);
+            rd.read_all(&buf);
             close(fd);
             split_lines(&buf, o.squeeze, &lines);
             page_file(&buf, &lines, path, multi, rows, if (i == 0) start_line else 0, o.prompt_help,
                 o.clear_page, tty, interactive);
         }
     }
-
-    if (raw_on)
-        tcsetattr(tty, &orig);
-    if (close_tty)
-        close(tty);
     rc
 }

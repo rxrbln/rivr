@@ -92,8 +92,7 @@ fn isize main(isize argc, **u8 argv) {
 
     *u8 f1 = a.operand(0);
     *u8 f2 = if (a.operands >= 2) a.operand(1) else "-";
-    bool s1 = f1[0] == '-' && f1[1] == 0;
-    bool s2 = f2[0] == '-' && f2[1] == 0;
+    bool s1 = is_dash(f1), s2 = is_dash(f2);
     if (s1 && s2)
         return 0;
 

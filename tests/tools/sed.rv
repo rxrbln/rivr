@@ -1043,7 +1043,7 @@ fn fill() {
                 return;
             *u8 name = *files.at(fi);
             fi += 1;
-            i64 fd = if (name[0] == '-' && name[1] == 0) 0 else open(name, O_RDONLY, 0);
+            i64 fd = if (is_dash(name)) 0 else open(name, O_RDONLY, 0);
             if fd < 0 {
                 fprintf(2, "sed: can't read %s: %s\n", name, strerror(fd));
                 status = 2;

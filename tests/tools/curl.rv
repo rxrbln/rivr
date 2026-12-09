@@ -253,17 +253,7 @@ fn bool send_request(i64 sock, *TlsConn tls, *u8 data, isize len, *i64 err_out) 
         }
         return true;
     }
-    isize off = 0;
-    while off < len {
-        i64 r = write(sock, &data[off], (len - off) as i64);
-        if r > 0 {
-            off += r as isize;
-        } else if r != -EINTR {
-            *err_out = r;
-            return false;
-        }
-    }
-    true
+    write_all(sock, data, len, err_out)
 }
 
 fn close_conn(i64 sock, *TlsConn tls) {

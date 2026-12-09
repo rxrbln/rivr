@@ -46,6 +46,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
         fprintf(2, "cp: cannot open '%s' for reading: %s\n", src, strerror(sfd));
         return false;
     }
+    defer close(sfd);
 
     i64 mode = (st.mode & 0x1ff) as i64;
     i64 dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
@@ -55,12 +56,13 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     }
     if dfd < 0 {
         fprintf(2, "cp: cannot create regular file '%s': %s\n", dst, strerror(dfd));
-        close(sfd);
         return false;
     }
+    defer close(dfd);
 
     const isize BUF = 65536;
     *u8 buf = alloc(BUF as i64);
+    defer free(buf);
     bool ok = true;
     while true {
         i64 n = read(sfd, buf, BUF as i64);
@@ -71,22 +73,13 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
         }
         if (n == 0)
             break;
-        i64 off = 0;
-        while off < n {
-            i64 w = write(dfd, &buf[off as isize], n - off);
-            if w < 0 {
-                fprintf(2, "cp: error writing '%s': %s\n", dst, strerror(w));
-                ok = false;
-                break;
-            }
-            off += w;
-        }
-        if (!ok)
+        i64 werr = 0;
+        if !write_all(dfd, buf, n as isize, &werr) {
+            fprintf(2, "cp: error writing '%s': %s\n", dst, strerror(werr));
+            ok = false;
             break;
+        }
     }
-    free(buf);
-    close(sfd);
-    close(dfd);
 
     if ok && o.preserve {
         chmod(dst, (st.mode & 0xfff) as i64);

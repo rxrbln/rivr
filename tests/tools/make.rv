@@ -8,6 +8,7 @@
 import std;
 import std.string;
 import std.vector;
+import std.bufio;
 import std.errno;
 import std.fs;
 import std.proc;
@@ -218,22 +219,14 @@ struct Make {
             fprintf(2, "make: %s: %s\n", path, strerror(-fd));
             return false;
         }
-        String content;
-        [8192]u8 buf;
-        while true {
-            i64 r = read(fd, &buf[0], sizeof(buf) as i64);
-            if r < 0 {
-                if (fd != 0)
-                    close(fd);
-                fprintf(2, "make: %s: %s\n", path, strerror(-r));
-                return false;
-            }
-            if (r == 0)
-                break;
-            content.append_bytes(&buf[0], r as isize);
-        }
-        if (fd != 0)
+        defer if (fd != 0)
             close(fd);
+        String content;
+        Reader rd(fd);
+        if !rd.read_all(&content) {
+            fprintf(2, "make: %s: %s\n", path, strerror(-rd.err));
+            return false;
+        }
 
         *u8 src = content.c();
         isize len = content.len(), pos = 0;

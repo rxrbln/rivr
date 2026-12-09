@@ -23,19 +23,6 @@ struct Doc {
     *u8 name;
 }
 
-fn bool load_fd(i64 fd, *String buf) {
-    [16384]u8 chunk;
-    while true {
-        i64 r = read(fd, &chunk[0], sizeof(chunk) as i64);
-        if (r == 0)
-            break;
-        if (r < 0)
-            return false;
-        buf.append(&chunk[0], r as isize);
-    }
-    true
-}
-
 fn split_lines(*String buf, bool squeeze, *Vec<Line> lines) {
     lines.clear();
     *u8 p = buf.c();
@@ -332,7 +319,8 @@ pub fn isize main(isize argc, **u8 argv) {
         if files.len() == 0 {
             Doc d;
             d.name = "";
-            load_fd(0, &d.buf);
+            Reader rd(0);
+            rd.read_all(&d.buf);
             split_lines(&d.buf, o.squeeze, &d.lines);
             isize sl = start_line;
             if search_pat.len() > 0 {
@@ -353,7 +341,8 @@ pub fn isize main(isize argc, **u8 argv) {
                 }
                 Doc d;
                 d.name = path;
-                load_fd(fd, &d.buf);
+                Reader rd(fd);
+                rd.read_all(&d.buf);
                 close(fd);
                 split_lines(&d.buf, o.squeeze, &d.lines);
                 isize sl = if (i == 0) start_line else 0;
@@ -391,7 +380,8 @@ pub fn isize main(isize argc, **u8 argv) {
             doc.lines.clear();
             if files.len() == 0 {
                 doc.name = "";
-                load_fd(0, &doc.buf);
+                Reader rd(0);
+                rd.read_all(&doc.buf);
             } else {
                 *u8 path = files.data()[file_idx];
                 doc.name = path;
@@ -401,7 +391,8 @@ pub fn isize main(isize argc, **u8 argv) {
                     rc = 1;
                     break;
                 }
-                load_fd(fd, &doc.buf);
+                Reader rd(fd);
+                rd.read_all(&doc.buf);
                 close(fd);
             }
             split_lines(&doc.buf, o.squeeze, &doc.lines);

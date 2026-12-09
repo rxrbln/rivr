@@ -64,8 +64,6 @@ fn emit(*Writer w, *Uniq u, Str line, u64 cnt) {
     w.byte(u.eol);
 }
 
-fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
-
 Uniq u = { .eol = '\n' };
 bool zero;
 
@@ -107,13 +105,14 @@ fn isize main(isize argc, **u8 argv) {
     i64 infd = if (in_stdin) 0 else open(in_name, O_RDONLY, 0);
     if (infd < 0)
         fail("%s: %s", in_name, strerror(infd));
+    defer if (!in_stdin)
+        close(infd);
 
     i64 outfd = if (out_stdout) 1 else open(out_name, O_WRONLY | O_CREAT | O_TRUNC, 0x1b6);
-    if outfd < 0 {
-        if (!in_stdin)
-            close(infd);
+    if (outfd < 0)
         fail("%s: %s", out_name, strerror(outfd));
-    }
+    defer if (!out_stdout)
+        close(outfd);
 
     Reader r(infd);
     Writer w(outfd);
@@ -146,9 +145,5 @@ fn isize main(isize argc, **u8 argv) {
         fprintf(2, "uniq: write error: %s\n", strerror(w.err));
         ok = false;
     }
-    if (!in_stdin)
-        close(infd);
-    if (!out_stdout)
-        close(outfd);
     if (ok) 0 else 1
 }

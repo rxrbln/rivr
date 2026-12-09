@@ -129,18 +129,15 @@ fn isize main(isize argc, **u8 argv) {
     i64 ffd = open(file, flags, 0);
     if (ffd < 0)
         fail("%s: %s", file, strerror(ffd));
+    defer close(ffd);
     i64 lfd = open(dev, flags, 0);
-    if lfd < 0 {
-        close(ffd);
+    if (lfd < 0)
         fail("%s: %s", dev, strerror(lfd));
-    }
+    defer close(lfd);
 
     i64 r = ioctl(lfd, LOOP_SET_FD, ffd as usize as *u8);
-    if r < 0 {
-        close(lfd);
-        close(ffd);
+    if (r < 0)
         fail("%s: %s", dev, strerror(r));
-    }
 
     if o.offset > 0 || o.ro {
         LoopInfo64 info;
@@ -155,12 +152,8 @@ fn isize main(isize argc, **u8 argv) {
         r = ioctl(lfd, LOOP_SET_STATUS64, &info as *u8);
         if r < 0 {
             ioctl(lfd, LOOP_CLR_FD, null);
-            close(lfd);
-            close(ffd);
             fail("%s: %s", dev, strerror(r));
         }
     }
-    close(lfd);
-    close(ffd);
     0
 }

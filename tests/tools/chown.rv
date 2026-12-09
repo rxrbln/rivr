@@ -42,6 +42,7 @@ fn u32, bool lookup_etc(*u8 file, Str name) {
     i64 fd = open(file, O_RDONLY, 0);
     if (fd < 0)
         return 0, false;
+    defer close(fd);
     Reader r(fd);
     Str line;
     while r.line('\n', &line) {
@@ -57,11 +58,8 @@ fn u32, bool lookup_etc(*u8 file, Str name) {
         isize c3 = line.find_byte(':', c2 + 1);
         if (c3 < 0)
             c3 = line.n;
-        u32 id, bool ok = parse_u32(line.slice(c2 + 1, c3));
-        close(fd);
-        return id, ok;
+        return parse_u32(line.slice(c2 + 1, c3));
     }
-    close(fd);
     return 0, false;
 }
 

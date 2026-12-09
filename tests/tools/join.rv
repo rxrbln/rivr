@@ -232,8 +232,6 @@ fn emit_line(*Writer w, *Join j, *Vec<Str> fs1, *Vec<Str> fs2, Str key, bool has
     w.byte('\n');
 }
 
-fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
-
 fn i64 open_in(*u8 name) {
     if (is_dash(name))
         return 0;

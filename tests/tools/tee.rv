@@ -22,21 +22,6 @@ const []Opt OPTS = [
     "append to the given FILEs, do not overwrite" },
 ];
 
-fn bool write_all(i64 fd, *u8 p, isize n, *i64 err) {
-    isize off = 0;
-    while off < n {
-        i64 r = write(fd, &p[off], (n - off) as i64);
-        if (r == -4)
-            continue;
-        if r < 0 {
-            *err = r;
-            return false;
-        }
-        off += r as isize;
-    }
-    true
-}
-
 fn isize main(isize argc, **u8 argv) {
     Args a("tee", "[OPTION]... [FILE]...",
         "Copy standard input to each FILE, and also to standard output.", &OPTS[0], countof(OPTS));
