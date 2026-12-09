@@ -86,7 +86,7 @@ const isize SLACK = sizeof(u64);  // room after a buffer for word accesses
 // the end, and from 8 bytes after s on (a repeating pattern)
 inline fn copy_words(*u8 d, *u8 s, isize n) {
     for (isize k = 0; k < n; k += sizeof(u64))
-        store64(&d[k], load64(&s[k]));
+        store_le64(&d[k], load_le64(&s[k]));
 }
 
 fn u32 reverse(u32 code, u32 len) {
@@ -149,7 +149,7 @@ fn u32 crc32(u32 crc, *u8 p, isize n) {
     u32 c = ~crc;
     isize i = 0;
     for (; i + CRC_SLICES <= n; i += CRC_SLICES) {
-        u32 a = c ^ load32(&p[i]), b = load32(&p[i + sizeof(u32)]);
+        u32 a = c ^ load_le32(&p[i]), b = load_le32(&p[i + sizeof(u32)]);
         c = crc_tab[7][(a & 0xff) as isize] ^ crc_tab[6][(a >> 8 & 0xff) as isize] ^
             crc_tab[5][(a >> 16 & 0xff) as isize] ^ crc_tab[4][(a >> 24) as isize] ^
             crc_tab[3][(b & 0xff) as isize] ^ crc_tab[2][(b >> 8 & 0xff) as isize] ^
@@ -209,7 +209,7 @@ struct Bits {
         bits |= v as u64 << cnt;
         cnt += len;
         if cnt >= 32 {
-            store32(&buf[n], bits as u32);
+            store_le32(&buf[n], bits as u32);
             n += sizeof(u32);
             bits >>= 32;
             cnt -= 32;
@@ -545,7 +545,7 @@ struct Inflate {
         while i <= ilim && o <= olim {
             // at least 56 bits, enough for a length and a distance with their
             // extra bits (F. Giesen, "Reading bits in far too many ways", 2018)
-            b |= load64(&src[i]) << c;
+            b |= load_le64(&src[i]) << c;
             i += ((63 - c) >> 3) as isize;
             c |= 56;
             u32 e = lt[(b & ((1 << LROOT) - 1)) as isize];
@@ -1113,7 +1113,7 @@ struct Deflate {
             if m[best] == end0 && m[best - 1] == end1 && m[0] == w[scan] && m[1] == w[scan + 1] {
                 isize len = MIN_MATCH - 1;
                 while len < MAX_MATCH {
-                    u64 x = load64(&m[len]) ^ load64(&w[scan + len]);
+                    u64 x = load_le64(&m[len]) ^ load_le64(&w[scan + len]);
                     if x != 0 {
                         len += ctz(x) >> 3;
                         break;

@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.crypto;
+import std.int;
 import std.io;
 import std.net;
 import std.string;
@@ -44,24 +45,12 @@ pub struct TlsConn {
     *u8 err;
 }
 
-fn u16 rd16(*u8 p) return p[0] as u16 << 8 | p[1] as u16;
-
 fn isize rd24(*u8 p) return p[0] as isize << 16 | p[1] as isize << 8 | p[2] as isize;
-
-fn wr16(*u8 p, u16 v) {
-    p[0] = (v >> 8) as u8;
-    p[1] = v as u8;
-}
 
 fn wr24(*u8 p, isize v) {
     p[0] = (v >> 16) as u8;
     p[1] = (v >> 8) as u8;
     p[2] = v as u8;
-}
-
-fn wr64(*u8 p, u64 v) {
-    for (isize i = 0; i < 8; i += 1)
-        p[i] = (v >> (56 - i * 8) as u64) as u8;
 }
 
 fn bool write_all(i64 fd, *u8 p, isize n) {
@@ -94,8 +83,8 @@ fn i64 read_exact(i64 fd, *u8 p, isize n) {
 fn bool send_record_plain(i64 fd, u8 ctype, *u8 payload, isize len) {
     [TLS_RECORD_HDR]u8 hdr;
     hdr[0] = ctype;
-    wr16(&hdr[1], TLS_1_2);
-    wr16(&hdr[3], len as u16);
+    store_be16(&hdr[1], TLS_1_2);
+    store_be16(&hdr[3], len as u16);
     if (!write_all(fd, &hdr[0], TLS_RECORD_HDR))
         return false;
     if (len > 0 && !write_all(fd, payload, len))
@@ -108,19 +97,19 @@ fn bool send_record_enc(*TlsConn c, u8 ctype, *u8 pt, isize pt_len) {
         return false;
     [GCM_IV_SIZE]u8 nonce;
     mem_copy(&nonce[0], &c.client_iv[0], 4);
-    wr64(&nonce[4], c.client_seq);
+    store_be64(&nonce[4], c.client_seq);
 
     [13]u8 aad;
-    wr64(&aad[0], c.client_seq);
+    store_be64(&aad[0], c.client_seq);
     aad[8] = ctype;
-    wr16(&aad[9], TLS_1_2);
-    wr16(&aad[11], pt_len as u16);
+    store_be16(&aad[9], TLS_1_2);
+    store_be16(&aad[11], pt_len as u16);
 
     isize frag_len = TLS_EXPLICIT_NONCE + pt_len + GCM_TAG_SIZE;
     [TLS_RECORD_HDR + TLS_EXPLICIT_NONCE]u8 prefix;
     prefix[0] = ctype;
-    wr16(&prefix[1], TLS_1_2);
-    wr16(&prefix[3], frag_len as u16);
+    store_be16(&prefix[1], TLS_1_2);
+    store_be16(&prefix[3], frag_len as u16);
     mem_copy(&prefix[TLS_RECORD_HDR], &nonce[4], TLS_EXPLICIT_NONCE);
 
     [TLS_MAX_PLAIN + GCM_TAG_SIZE]u8 out;
@@ -141,7 +130,7 @@ fn i64 recv_record_raw(i64 fd, *u8 ctype_out, *u8 buf, isize cap, *isize len_out
         return r;
     if (hdr[1] != 0x03)
         return -1;
-    isize rlen = rd16(&hdr[3]) as isize;
+    isize rlen = load_be16(&hdr[3]) as isize;
     if (rlen > cap)
         return -1;
     if (rlen > 0 && read_exact(fd, buf, rlen) != 1)
@@ -169,10 +158,10 @@ fn i64 recv_record_enc(*TlsConn c, *u8 ctype_out, *u8 out, *isize pt_len_out) {
     mem_copy(&nonce[4], out, TLS_EXPLICIT_NONCE);
 
     [13]u8 aad;
-    wr64(&aad[0], c.server_seq);
+    store_be64(&aad[0], c.server_seq);
     aad[8] = ctype;
-    wr16(&aad[9], TLS_1_2);
-    wr16(&aad[11], pt_len as u16);
+    store_be16(&aad[9], TLS_1_2);
+    store_be16(&aad[11], pt_len as u16);
 
     if (!aes128_gcm_open(&c.server_key[0], &nonce[0], &aad[0], sizeof(aad),
             &out[TLS_EXPLICIT_NONCE], pt_len, &out[TLS_EXPLICIT_NONCE + pt_len], out))
@@ -347,7 +336,7 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
         isize blen = msg.len() - 4;
 
         if htype == HS_SERVER_HELLO {
-            if blen < 38 || rd16(body) != TLS_1_2 {
+            if blen < 38 || load_be16(body) != TLS_1_2 {
                 c.err = "unsupported TLS version in ServerHello";
                 return false;
             }
@@ -358,7 +347,7 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
                 c.err = "malformed ServerHello";
                 return false;
             }
-            u16 suite = rd16(&body[off]);
+            u16 suite = load_be16(&body[off]);
             u8 comp = body[off + 2];
             if suite != CIPHER_ECDHE_RSA_AES128_GCM_SHA256 || comp != 0 {
                 c.err = "unsupported cipher suite";
@@ -371,7 +360,7 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
                 return false;
             }
         } else if htype == HS_SERVER_KEY_EXCHANGE {
-            if blen < 4 + P256_PUB_SIZE || body[0] != 3 || rd16(&body[1]) != GROUP_SECP256R1 ||
+            if blen < 4 + P256_PUB_SIZE || body[0] != 3 || load_be16(&body[1]) != GROUP_SECP256R1 ||
                     body[3] as isize != P256_PUB_SIZE {
                 c.err = "unsupported ECDHE parameters";
                 return false;

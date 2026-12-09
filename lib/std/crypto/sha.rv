@@ -3,6 +3,8 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import std.int;
+
 pub const isize SHA256_SIZE = 32;
 const isize BLOCK = 64;
 const isize ROUNDS = 64;
@@ -44,10 +46,8 @@ pub fn sha256_blocks(*u32 h, *u8 p, isize n) {
     [ROUNDS]u32 w;
     while n > 0 {
         isize i;
-        for (i = 0; i < BLOCK / sizeof(u32); i += 1) {
-            const auto q = &p[i * sizeof(u32)];
-            w[i] = q[0] as u32 << 24 | q[1] as u32 << 16 | q[2] as u32 << 8 | q[3] as u32;
-        }
+        for (i = 0; i < BLOCK / sizeof(u32); i += 1)
+            w[i] = load_be32(&p[i * sizeof(u32)]);
         while i < ROUNDS {
             const u32 x = w[i - 15];
             const u32 y = w[i - 2];
@@ -110,16 +110,10 @@ pub fn sha256(*u8 p, isize n, *u8 out) {
         tail[i] = 0;
         i += 1;
     }
-    const u64 bits = n as u64 * 8;
-    for (i = 0; i < sizeof(bits); i += 1)
-        tail[len - 1 - i] = (bits >> (i * 8) as u64) as u8;
+    store_be64(&tail[len - sizeof(u64)], n as u64 * 8);
     sha256_blocks(&h[0], &tail[0], len / BLOCK);
-    for (i = 0; i < countof(h); i += 1) {
-        out[i * sizeof(u32)] = (h[i] >> 24) as u8;
-        out[i * sizeof(u32) + 1] = (h[i] >> 16) as u8;
-        out[i * sizeof(u32) + 2] = (h[i] >> 8) as u8;
-        out[i * sizeof(u32) + 3] = h[i] as u8;
-    }
+    for (i = 0; i < countof(h); i += 1)
+        store_be32(&out[i * sizeof(u32)], h[i]);
 }
 
 pub fn sha256_sum(*u8 p, isize n, *u8 out) {
@@ -174,15 +168,10 @@ pub struct Sha256 {
             len = 0;
         }
         zero_bytes(&buf[len], BLOCK - 8 - len);
-        for (isize i = 0; i < 8; i += 1)
-            buf[BLOCK - 1 - i] = (bits >> (i * 8) as u64) as u8;
+        store_be64(&buf[BLOCK - 8], bits);
         sha256_blocks(&h[0], &buf[0], 1);
-        for (isize i = 0; i < countof(h); i += 1) {
-            out[i * sizeof(u32)] = (h[i] >> 24) as u8;
-            out[i * sizeof(u32) + 1] = (h[i] >> 16) as u8;
-            out[i * sizeof(u32) + 2] = (h[i] >> 8) as u8;
-            out[i * sizeof(u32) + 3] = h[i] as u8;
-        }
+        for (isize i = 0; i < countof(h); i += 1)
+            store_be32(&out[i * sizeof(u32)], h[i]);
     }
 }
 

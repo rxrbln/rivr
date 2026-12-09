@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.int;
 import std.io;
 import std.string;
 
@@ -16,12 +17,8 @@ pub const i64 SHUT_RDWR = 2;
 fn pack_addr(*u8 a, u32 ip, u16 port) {
     mem_set(a, 0, 16);
     *(a as *u16) = AF_INET as u16;
-    a[2] = (port >> 8) as u8;
-    a[3] = port as u8;
-    a[4] = (ip >> 24) as u8;
-    a[5] = (ip >> 16) as u8;
-    a[6] = (ip >> 8) as u8;
-    a[7] = ip as u8;
+    store_be16(&a[2], port);
+    store_be32(&a[4], ip);
 }
 
 // dotted-quad IPv4 ("a.b.c.d") into host-order u32
@@ -176,8 +173,8 @@ fn bool dns_query(Str host, u32 ns_ip, *u32 out) {
     if (rn < 12 || r[0] != 0x12 || r[1] != 0x34 || (r[2] & 0x80) == 0 || (r[3] & 0x0f) != 0)
         return false;
 
-    isize qd = r[4] as isize << 8 | r[5] as isize;
-    isize an = r[6] as isize << 8 | r[7] as isize;
+    isize qd = load_be16(&r[4]) as isize;
+    isize an = load_be16(&r[6]) as isize;
     isize off = 12;
     for (isize k = 0; k < qd; k += 1) {
         off = skip_dns_name(&r[0], rn as isize, off);
@@ -189,15 +186,14 @@ fn bool dns_query(Str host, u32 ns_ip, *u32 out) {
         off = skip_dns_name(&r[0], rn as isize, off);
         if (off < 0 || off + 10 > rn as isize)
             return false;
-        u16 rtype = r[off] as u16 << 8 | r[off + 1] as u16;
-        u16 rclass = r[off + 2] as u16 << 8 | r[off + 3] as u16;
-        isize rdlen = r[off + 8] as isize << 8 | r[off + 9] as isize;
+        u16 rtype = load_be16(&r[off]);
+        u16 rclass = load_be16(&r[off + 2]);
+        isize rdlen = load_be16(&r[off + 8]) as isize;
         off += 10;
         if (off + rdlen > rn as isize)
             return false;
         if rtype == 1 && rclass == 1 && rdlen == 4 {
-            *out = r[off] as u32 << 24 | r[off + 1] as u32 << 16 | r[off + 2] as u32 << 8 |
-                r[off + 3] as u32;
+            *out = load_be32(&r[off]);
             return true;
         }
         off += rdlen;

@@ -1,0 +1,70 @@
+// std.int: byte swapping, host/endianness conversions, and unaligned
+// big-endian and little-endian loads and stores
+// modes: soft
+import std.int;
+
+fn main() {
+    isize bad = 0;
+
+    // endianness query
+    u16 probe = 0x0102;
+    bool be = (&probe as *u8)[0] == 1;
+    if (is_big_endian() != be || is_little_endian() == be)
+        bad += 1;
+
+    // byte swapping
+    if (bswap16(0x1234) != 0x3412)
+        bad += 1;
+    if (bswap32(0x12345678) != 0x78563412)
+        bad += 1;
+    if (bswap64(0x0123456789abcdef) != 0xefcdab8967452301)
+        bad += 1;
+
+    // host <-> big/little endian conversions and exact wire bytes
+    u16 w16 = to_be16(0x1234);
+    u32 w32 = to_be32(0x12345678);
+    u64 w64 = to_be64(0x0123456789abcdef);
+    if (from_be16(w16) != 0x1234 || from_be32(w32) != 0x12345678 ||
+            from_be64(w64) != 0x0123456789abcdef)
+        bad += 1;
+    if (load_be16(&w16 as *u8) != 0x1234 || load_be32(&w32 as *u8) != 0x12345678 ||
+            load_be64(&w64 as *u8) != 0x0123456789abcdef)
+        bad += 1;
+
+    u16 l16 = to_le16(0x1234);
+    u32 l32 = to_le32(0x12345678);
+    u64 l64 = to_le64(0x0123456789abcdef);
+    if (from_le16(l16) != 0x1234 || from_le32(l32) != 0x12345678 ||
+            from_le64(l64) != 0x0123456789abcdef)
+        bad += 1;
+    if (load_le16(&l16 as *u8) != 0x1234 || load_le32(&l32 as *u8) != 0x12345678 ||
+            load_le64(&l64 as *u8) != 0x0123456789abcdef)
+        bad += 1;
+
+    // aligned and misaligned loads and stores
+    [16]u8 buf;
+    for (isize off = 0; off < 4; off += 1) {
+        store_be16(&buf[off], 0xabcd);
+        if (buf[off] != 0xab || buf[off + 1] != 0xcd || load_be16(&buf[off]) != 0xabcd)
+            bad += 1;
+        store_le16(&buf[off], 0xabcd);
+        if (buf[off] != 0xcd || buf[off + 1] != 0xab || load_le16(&buf[off]) != 0xabcd)
+            bad += 1;
+
+        store_be32(&buf[off], 0x12345678);
+        if (buf[off] != 0x12 || buf[off + 3] != 0x78 || load_be32(&buf[off]) != 0x12345678)
+            bad += 1;
+        store_le32(&buf[off], 0x12345678);
+        if (buf[off] != 0x78 || buf[off + 3] != 0x12 || load_le32(&buf[off]) != 0x12345678)
+            bad += 1;
+
+        store_be64(&buf[off], 0x0123456789abcdef);
+        if (buf[off] != 0x01 || buf[off + 7] != 0xef || load_be64(&buf[off]) != 0x0123456789abcdef)
+            bad += 1;
+        store_le64(&buf[off], 0x0123456789abcdef);
+        if (buf[off] != 0xef || buf[off + 7] != 0x01 || load_le64(&buf[off]) != 0x0123456789abcdef)
+            bad += 1;
+    }
+
+    printf("%d\n", bad as i64);
+}

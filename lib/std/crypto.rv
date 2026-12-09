@@ -5,21 +5,13 @@
 
 import std.crypto.aes;
 import std.crypto.sha;
+import std.int;
 import std.io;
 
 pub const isize P256_SIZE = 32;
 pub const isize P256_PUB_SIZE = 65;
 
 const i64 EINTR = 4;
-
-fn u32 be32(*u8 p) return p[0] as u32 << 24 | p[1] as u32 << 16 | p[2] as u32 << 8 | p[3] as u32;
-
-fn put_be32(*u8 p, u32 v) {
-    p[0] = (v >> 24) as u8;
-    p[1] = (v >> 16) as u8;
-    p[2] = (v >> 8) as u8;
-    p[3] = v as u8;
-}
 
 // fill buf with n cryptographically random bytes from /dev/urandom
 pub fn bool rand_bytes(*u8 buf, isize n) {
@@ -84,12 +76,12 @@ fn fe_from_const(*Fe r, *u32 c) {
 
 fn fe_from_be(*Fe r, *u8 b) {
     for (isize i = 0; i < 8; i += 1)
-        r.v[7 - i] = be32(&b[i * 4]);
+        r.v[7 - i] = load_be32(&b[i * 4]);
 }
 
 fn fe_to_be(*Fe a, *u8 b) {
     for (isize i = 0; i < 8; i += 1)
-        put_be32(&b[i * 4], a.v[7 - i]);
+        store_be32(&b[i * 4], a.v[7 - i]);
 }
 
 fn bool fe_is_zero(*Fe a) {

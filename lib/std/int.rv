@@ -1,0 +1,118 @@
+// rivr - std.int: freestanding byte swapping, host/endianness conversions,
+// and unaligned big-endian and little-endian integer loads and stores
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// target byte order (folds to a constant at -O2)
+pub inline fn bool is_big_endian() {
+    u16 v = 1;
+    (&v as *u8)[0] == 0
+}
+
+pub inline fn bool is_little_endian() return !is_big_endian();
+
+// byte-order reversal
+pub inline fn u16 bswap16(u16 x) return x >> 8 | x << 8;
+
+pub inline fn u32 bswap32(u32 x) {
+    x >> 24 | (x >> 8 & 0xff00) | (x & 0xff00) << 8 | x << 24
+}
+
+pub inline fn u64 bswap64(u64 x) {
+    x >> 56 | (x >> 40 & 0xff00) | (x >> 24 & 0xff0000) | (x >> 8 & 0xff000000) |
+        (x & 0xff000000) << 8 | (x & 0xff0000) << 24 | (x & 0xff00) << 40 | x << 56
+}
+
+// host <-> big-endian conversions
+pub inline fn u16 to_be16(u16 x) return if (is_big_endian()) x else bswap16(x);
+
+pub inline fn u32 to_be32(u32 x) return if (is_big_endian()) x else bswap32(x);
+
+pub inline fn u64 to_be64(u64 x) return if (is_big_endian()) x else bswap64(x);
+
+pub inline fn u16 from_be16(u16 x) return to_be16(x);
+
+pub inline fn u32 from_be32(u32 x) return to_be32(x);
+
+pub inline fn u64 from_be64(u64 x) return to_be64(x);
+
+// host <-> little-endian conversions
+pub inline fn u16 to_le16(u16 x) return if (is_big_endian()) bswap16(x) else x;
+
+pub inline fn u32 to_le32(u32 x) return if (is_big_endian()) bswap32(x) else x;
+
+pub inline fn u64 to_le64(u64 x) return if (is_big_endian()) bswap64(x) else x;
+
+pub inline fn u16 from_le16(u16 x) return to_le16(x);
+
+pub inline fn u32 from_le32(u32 x) return to_le32(x);
+
+pub inline fn u64 from_le64(u64 x) return to_le64(x);
+
+// unaligned big-endian loads and stores (combine into wide accesses + bswap)
+pub inline fn u16 load_be16(*u8 p) return p[0] as u16 << 8 | p[1] as u16;
+
+pub inline fn u32 load_be32(*u8 p) return p[0] as u32 << 24 | p[1] as u32 << 16 | p[2] as u32 << 8 |
+    p[3] as u32;
+
+pub inline fn u64 load_be64(*u8 p) {
+    p[0] as u64 << 56 | p[1] as u64 << 48 | p[2] as u64 << 40 | p[3] as u64 << 32 |
+        p[4] as u64 << 24 | p[5] as u64 << 16 | p[6] as u64 << 8 | p[7] as u64
+}
+
+pub inline fn store_be16(*u8 p, u16 v) {
+    p[0] = (v >> 8) as u8;
+    p[1] = v as u8;
+}
+
+pub inline fn store_be32(*u8 p, u32 v) {
+    p[0] = (v >> 24) as u8;
+    p[1] = (v >> 16) as u8;
+    p[2] = (v >> 8) as u8;
+    p[3] = v as u8;
+}
+
+pub inline fn store_be64(*u8 p, u64 v) {
+    p[0] = (v >> 56) as u8;
+    p[1] = (v >> 48) as u8;
+    p[2] = (v >> 40) as u8;
+    p[3] = (v >> 32) as u8;
+    p[4] = (v >> 24) as u8;
+    p[5] = (v >> 16) as u8;
+    p[6] = (v >> 8) as u8;
+    p[7] = v as u8;
+}
+
+// unaligned little-endian loads and stores (combine into wide accesses + bswap)
+pub inline fn u16 load_le16(*u8 p) return p[0] as u16 | p[1] as u16 << 8;
+
+pub inline fn u32 load_le32(*u8 p) return p[0] as u32 | p[1] as u32 << 8 | p[2] as u32 << 16 |
+    p[3] as u32 << 24;
+
+pub inline fn u64 load_le64(*u8 p) {
+    p[0] as u64 | p[1] as u64 << 8 | p[2] as u64 << 16 | p[3] as u64 << 24 | p[4] as u64 << 32 |
+        p[5] as u64 << 40 | p[6] as u64 << 48 | p[7] as u64 << 56
+}
+
+pub inline fn store_le16(*u8 p, u16 v) {
+    p[0] = v as u8;
+    p[1] = (v >> 8) as u8;
+}
+
+pub inline fn store_le32(*u8 p, u32 v) {
+    p[0] = v as u8;
+    p[1] = (v >> 8) as u8;
+    p[2] = (v >> 16) as u8;
+    p[3] = (v >> 24) as u8;
+}
+
+pub inline fn store_le64(*u8 p, u64 v) {
+    p[0] = v as u8;
+    p[1] = (v >> 8) as u8;
+    p[2] = (v >> 16) as u8;
+    p[3] = (v >> 24) as u8;
+    p[4] = (v >> 32) as u8;
+    p[5] = (v >> 40) as u8;
+    p[6] = (v >> 48) as u8;
+    p[7] = (v >> 56) as u8;
+}
