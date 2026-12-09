@@ -825,12 +825,27 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       // a register free for the whole interval, a copy partner's first; a
       // physical partner only from the order of this pass (freeUntil is set)
       i32 pick = -1;
-      for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++) {
-        u32 p = hints[h];
+      auto tryHint = [&](u32 p) {
         i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
                                                                 : -1;
         if (r >= 0 && inOrd[c].has((u32)r) && freeUntil[r] > end && allowed(x, (u32)r))
           pick = r;
+      };
+      for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++)
+        tryHint(hints[h]);
+      // one hop through an unallocated copy partner (e.g. phi copy chain)
+      for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++) {
+        u32 p = hints[h];
+        if (isVreg(p) && assign[p - VREG0] < 0) {
+          u32 q = p - VREG0;
+          for (u32 g = hintAt[q]; g < hintAt[q + 1] && pick < 0; g++) {
+            u32 p2 = hints[g];
+            i32 r = isVreg(p2) ? assign[p2 - VREG0] : -1;
+            if (r >= 0 && inOrd[c].has((u32)r) && freeUntil[r] > end && allowed(x, (u32)r) &&
+                allowed(q, (u32)r) && (!fixed[r].r.n || live[q].intersect(fixed[r]) == NONE))
+              pick = r;
+          }
+        }
       }
       // an unrestricted vreg overlapping restricted ones leaves them their
       // subset where another register is free; also leave registers held by
