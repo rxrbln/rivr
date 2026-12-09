@@ -63,7 +63,7 @@ for S in $SUITES; do
 		if [ -d tests/bench/$S ]; then
 			rm -f $D/$S/c-$2.o
 			for c in tests/bench/$S/*.c; do
-				$CC $1 -std=gnu17 -w -DPFX=$2_ -Itests/bench/$S -include tests/bench/${S}k.h -c $c -o $D/$S/$2-$(basename $c .c).o || return 1
+				$CC $1 -std=gnu11 -w -DPFX=$2_ -Itests/bench/$S -include tests/bench/${S}k.h -c $c -o $D/$S/$2-$(basename $c .c).o || return 1
 			done
 			ar rcs $D/$S/c-$2.o $D/$S/$2-*.o
 		elif [ -f tests/bench/${S}k.cpp ]; then
