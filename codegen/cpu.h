@@ -52,9 +52,9 @@ struct CpuModel {
   // a fused multiply-add's latency through its addend where that is
   // forwarded late (0: the product class's)
   u8 fmaAcc = 0;
-  // out of order, but its vector unit issues in order without renaming:
-  // vector registers spread, regions with vector operations list scheduled
-  bool vecInOrder = false;
+  // out of order, but its vector (bit 0) and/or scalar FP (bit 1) unit issues
+  // in order without renaming: registers spread, matching regions list scheduled
+  u8 vecInOrder = 0;
   // out-of-order issue from dispatch groups formed in order: up to group
   // slots, the last a branch's (0: none); bit s of groupSide: slot s feeds
   // the second of a class's two units

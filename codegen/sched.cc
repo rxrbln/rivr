@@ -772,11 +772,15 @@ struct Sched {
       }
   }
 
-  // a region with vector operations
+  // a region with in-order vector or scalar FP operations
   bool vector(u32 s, u32 e) {
-    for (u32 k = s; k < e; k++)
-      if (nodes[k].cls == OC_VALU || nodes[k].cls == OC_VMUL || nodes[k].cls == OC_VFP)
+    for (u32 k = s; k < e; k++) {
+      u8 c = nodes[k].cls;
+      if ((C.vecInOrder & 1) && (c == OC_VALU || c == OC_VMUL || c == OC_VFP))
         return true;
+      if ((C.vecInOrder & 2) && (c == OC_FADD || c == OC_FMUL || c == OC_FDIV || c == OC_FLOAD))
+        return true;
+    }
     return false;
   }
 
