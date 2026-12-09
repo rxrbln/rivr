@@ -486,6 +486,7 @@ struct Target : TargetCost {
   u32 ext = 0;                              // enabled optional ISA extensions, target specific bits
   u32 maxAlign = 0;                         // the C ABI's largest scalar alignment (m68k 2), 0: their size
   bool fpu = true;                          // floating point (without: float operations are an error)
+  bool softFloat = false;                   // lower f32/f64 to integer soft-float helpers before legalize
   // Harvard targets: the data runs at this address, its image loads into
   // the code memory after the text (0: one address space)
   u64 dataVA = 0;
@@ -595,6 +596,7 @@ Target* targetSH4();
 Target* targetI860();
 Target* targetHPPA64();
 Target* targetAVR();
+Target* targetBFIN();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // moves invariant constants and addresses out of loops (codegen/licm.cc)

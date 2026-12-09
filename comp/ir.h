@@ -362,7 +362,8 @@ enum CallConv : u8 { CC_SYSV_X64,
                      CC_I860,
                      CC_PA64,
                      CC_AVR,
-                     CC_I386 };
+                     CC_I386,
+                     CC_BFIN };
 
 struct IRFunc {
   Sym name = 0;
@@ -800,6 +801,8 @@ void unreroll(IRFunc* f, Rerolled& r);
 void expand(IRModule& m, IRFunc* f);
 // binary16 operations the target lacks: in f32, rounded back (comp/half.cc)
 void expandHalf(IRModule& m, IRFunc* f);
+// IEEE 754 soft-float lowering for targets without an FPU (comp/softfp.cc)
+void lowerSoftFloat(IRModule& m, IRFunc* f);
 // whether the generic expansion may turn i into a call of a runtime helper
 bool expandCalls(const IRModule& m, const Inst* i);
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level);

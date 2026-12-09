@@ -363,6 +363,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     extern const char* preludeHalf;
     parseSource(m, "<builtin>", preludeHalf, (u32)std::string_view(preludeHalf).size());
   }
+  if (T.softFloat) {
+    extern const char* preludeSoftFloat;
+    parseSource(m, "<builtin>", preludeSoftFloat, (u32)std::string_view(preludeSoftFloat).size());
+  }
   for (const char* path : inputs)
     if (!loadOnce(m, path))
       fatal("cannot open '%s'", path);
@@ -476,6 +480,14 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   if (!T.fpu) {
     reach(M, lib, true, live);
     noFloats(M, T, live, done);
+  }
+  if (T.softFloat) {
+    for (IRFunc* f : M.funcs)
+      if (done[f->index]) {
+        expandHalf(M, f);
+        lowerSoftFloat(M, f);
+      }
+    verify("softfp", &done);
   }
   if (W < 64) {
     for (IRFunc* f : M.funcs)
