@@ -37,27 +37,89 @@ E: curl: (22) The requested URL returned error: 404
 == GET -L /redir
 -- exit 0
 hello world
+== FTP RETR /hello.txt
+-- exit 0
+hello world
+== FTP RETR binary
+-- exit 0
+cmp ok
+== FTP LIST /
+-- exit 0
+big.bin
+hello.txt
+== FTP -T upload
+-- exit 0
+cmp ok
+== FTP -u auth
+-- exit 0
+hello world
+== FTP url auth
+-- exit 0
+hello world
+== FTP bad auth
+-- exit 67
+E: curl: FTP login failed: 530 Login incorrect
+== FTP -I -v SIZE
+-- exit 0
+Content-Length: 12
+E: < 220-Welcome to test FTP
+E: < 220 Ready
+E: > USER anonymous
+E: < 331 Password required
+E: > PASS ***
+E: < 230 Logged in
+E: > TYPE I
+E: < 200 Type set to I
+E: > SIZE hello.txt
+E: < 213 12
+E: > QUIT
+E: < 221 Goodbye
+== FTP 550
+-- exit 78
+E: curl: FTP error: 550 No such file
+== TFTP RRQ small
+-- exit 0
+hello world
+== TFTP RRQ exact 512
+-- exit 0
+cmp ok
+== TFTP RRQ multi-block
+-- exit 0
+cmp ok
+== TFTP WRQ exact 512
+-- exit 0
+cmp ok
+== TFTP WRQ multi-block
+-- exit 0
+cmp ok
+== TFTP ERROR
+-- exit 68
+E: curl: TFTP error (1): File not found
 == help
 -- exit 0
 Usage: curl [OPTION]... URL
-Transfer a URL over HTTP/1.1 or HTTPS.
+Transfer a URL over HTTP, HTTPS, FTP, or TFTP.
 
 Mandatory arguments to long options are mandatory for short options too.
-  -X, --request=METHOD   specify request method to use
-  -H, --header=HEADER    pass custom header to server
-  -d, --data=DATA        HTTP POST data
-  -I, --head             show document info only
-  -i, --include          include response headers in the output
-  -o, --output=FILE      write output to FILE instead of stdout
-  -s, --silent           silent mode
-  -f, --fail             fail with exit code 22 on HTTP errors (>= 400)
-  -L, --location         follow redirects
-  -k, --insecure         allow insecure server connections
-  -A, --user-agent=NAME  send User-Agent NAME to server
-      --help             display this help and exit
+  -X, --request=METHOD    specify request method to use
+  -H, --header=HEADER     pass custom header to server
+  -d, --data=DATA         HTTP POST data
+  -T, --upload-file=FILE  transfer local FILE to destination
+  -u, --user=USER[:PASS]  server user and password
+  -I, --head              show document info only
+  -i, --include           include response headers in the output
+  -o, --output=FILE       write output to FILE instead of stdout
+  -s, --silent            silent mode
+  -S, --show-error        show error even when -s is used
+  -f, --fail              fail with exit code 22 on HTTP errors (>= 400)
+  -L, --location          follow redirects
+  -k, --insecure          allow insecure server connections
+  -v, --verbose           make the operation more talkative
+  -A, --user-agent=NAME   send User-Agent NAME to server
+      --help              display this help and exit
 == unsupported protocol
 -- exit 1
-E: curl: unsupported protocol: ftp://example.com/
+E: curl: unsupported protocol: gopher://example.com/
 == missing url
 -- exit 1
 E: curl: no URL specified
