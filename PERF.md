@@ -881,37 +881,37 @@ On an Oracle UltraSPARC T4 (Niagara 4, `sparc64` big-endian, 1 socket × 8 cores
 × 8 threads, parallel across 8 physical cores without SMT siblings), rivr `-O2
 --cpu niagara4` (VIS 3, FMAF, CBcond, prefetch, 32 double FP regs, `P_TAIL`,
 `foldsData`, `BPr`/`MOVR`, `ASI_PRIMARY_LITTLE`, `bmask` dedup, VIS cost model,
-branchless `UAddSat`, multi-step LFTR) at `d9cabc5` against GCC 15.2.0 (default
-`-O2` is `-m64 -mcpu=v9 -mtune=niagara4`; `-O3 -mcpu=native` enables `niagara4`
-with VIS 3, CBcond, and FMAF):
+branchless `UAddSat`, multi-step LFTR, and 8 KiB page-non-crossing inner loop
+placement) against GCC 15.2.0 (default `-O2` is `-m64 -mcpu=v9 -mtune=niagara4`;
+`-O3 -mcpu=native` enables `niagara4` with VIS 3, CBcond, and FMAF):
 
 | UltraSPARC T4 (`sparc64`, `--cpu niagara4`) | rivr `-O2` scalar | gcc `-O2` (`v9`) | rivr `-O2` `vec` (`vis3`) | gcc `-O3 -mcpu=native` |
 |---|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 90.7 (1.48x) | 61.1 (`-O2`) | — | — |
-| Dhrystone (DMIPS) | 12347 (1.92x) | 6470 (`-O2`) | — | — |
-| UTF-8 ascii / count / lead (MB/s) | 867 / 876 / 806 | 733 / 641 / 601 | 886 / 897 / 4269 | 859 / 638 / 1976 |
-| UTF-8 latin1 / valid-a / valid-m | 651 / 860 / 171 | 641 / 726 / 160 | 632 / 885 / 172 | 669 / 874 / 176 |
-| Adler-32 bytes / sums (MB/s) | 1310 / 832 | 852 / 639 | 1321 / 829 | 847 / 635 (zlib 1431) |
-| image rgba-y / planar-y / ycbcr / blend | 320 / 339 / 66 / 307 | 60 / 165 / 60 / 301 | 320 / 338 / 65 / 307 | 59 / 166 / 60 / 310 |
-| image adds / thresh / blur / sobel | 209 / 777 / 162 / 96 | 64 (510 scalar) / 615 / 187 / 101 | 214 / 817 / 165 / 108 | 573 / 720 / 190 / 113 |
-| LINPACK 100 / 100-u / 500 / 500-u | 401 / 895 / 374 / 972 | 756 / 807 / 873 / 855 | 947 / 846 / 996 / 981 | 905 / 1023 / 1005 / 1006 |
-| SciMark FFT / SOR / MC / sparse / LU | 440 / 515 / 231 / 713 / 1025 | 420 / 388 / 122 / 658 / 831 | 443 / 516 / 232 / 680 / 1020 | 437 / 522 / 131 / 747 / 844 |
-| SciMark composite (MFLOPS) | 585 (1.21x `-O2`, 1.09x `-O3`) | 484 | 578 (1.08x `-O3`) | 536 (assoc 575) |
-| CoreMark workloads (iter/s) | 6641 (`aa06145` 10333) | 7826 (9259 scalar) | 6698 (`aa06145` 10380) | 9712 |
-| Richards (ms, lower is better) | 196.5 (1.01x) | 197.6 | 196.0 (1.18x `-O3`) | 231.4 |
-| nn16 matvec / matmul / relu / gelu / sm | 47 / 48 / 39 / 7 / 5 | — | 44 / 48 / 38 / 7 / 5 | — |
+| SHA-256 (MB/s) | 92.9 (1.52x) | 61.0 (`-O2`) | — | — |
+| Dhrystone (DMIPS) | 12329 (1.91x) | 6477 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 866 / 877 / 806 | 732 / 640 / 600 | 872 / 882 / 2697 | 857 / 638 / 2788 |
+| UTF-8 latin1 / valid-a / valid-m | 655 / 860 / 172 | 646 / 725 / 160 | 594 / 873 / 171 | 681 / 877 / 176 |
+| Adler-32 bytes / sums (MB/s) | 1317 / 834 | 856 / 642 | 1314 / 832 | 851 / 637 (zlib 1446) |
+| image rgba-y / planar-y / ycbcr / blend | 320 / 338 / 67 / 307 | 59 / 165 / 60 / 301 | 320 / 338 / 65 / 307 | 58 / 167 / 60 / 310 |
+| image adds / thresh / blur / sobel | 211 / 778 / 162 / 97 | 510 / 618 / 188 / 111 | 212 / 821 / 166 / 110 | 573 / 720 / 189 / 102 |
+| LINPACK 100 / 100-u / 500 / 500-u | 1036 / 981 / 961 / 985 | 831 / 895 / 887 / 852 | 1029 / 1003 / 1022 / 1022 | 853 / 916 / 986 / 983 |
+| SciMark FFT / SOR / MC / sparse / LU | 438 / 514 / 232 / 704 / 961 | 415 / 387 / 47 (122 scalar) / 659 / 837 | 445 / 516 / 233 / 691 / 1027 | 439 / 523 / 59 / 744 / 824 |
+| SciMark composite (MFLOPS) | 570 (1.22x `-O2`, 1.10x `-O3`) | 469 | 583 (1.13x `-O3`) | 518 (assoc 578) |
+| CoreMark workloads (iter/s) | 10741 (1.17x `-O2`, 1.10x `-O3`) | 9203 | 10903 (1.12x `-O3`) | 9745 |
+| Richards (ms, lower is better) | 196.6 (1.01x `-O2`) | 198.3 | 196.9 | 194.2 |
+| nn16 matvec / matmul / relu / gelu / sm | 48 / 48 / 39 / 8 / 5 | — | 49 / 48 / 38 / 8 / 5 | — |
 
-Progression from `aa06145` through `80b4bea` and `c3abb37`..`d9cabc5`: SHA-256
-71.8 to **90.7 MB/s** (+26.3%, 1.48x gcc `-O2`), UTF-8 vec `count` 181 to
-**897 MB/s** (5.0x, 1.41x gcc `-O3`), image vec `thresh` 198 to **817 Mpx/s**
-(4.1x, 1.13x gcc `-O3`), `adds` 159 to **214**, LINPACK vec `100` 833 to
-**947** (+13.7%, 1.05x gcc `-O3`), `500` 874 to **996** (+14.0%), `500-u` 835
-to **981 MFLOPS** (+17.5%), SciMark `SOR` 390 to **516** (+32.3%), `LU` 924 to
-**1025** (+10.9%, 1.21x gcc `-O3`), `sparse` 650 to **713** (+9.7%), composite
-523 to **585 MFLOPS** (+11.9%, 1.09x gcc `-O3` 536), Dhrystone 12196 to
-**12347 DMIPS** (1.92x gcc `-O2`), Richards 197.6 to **196.0 ms**. Note:
-CoreMark (10380 to 6698) and scalar LINPACK rolled `100`/`500` (830/879 to
-401/374) regressed between `aa06145` and `80b4bea` and need investigation.
+On UltraSPARC T4, any taken branch (`CBcond`, `BICC`, `BPr`) that crosses an
+8 KiB page boundary (`(pc >> 13) != (target >> 13)`) suffers a 99.9% branch
+misprediction (~26 cycles per taken crossing, verified with `perf stat` and a
+page-boundary offset sweep). That caused the earlier CoreMark (6698) and scalar
+LINPACK rolled `100`/`500` (401/374) cliffs (and still hits GCC on `blur` 62
+and `MC` 47/59). Setting `SparcEmitter::loopLine() = 8192` for `cbcond` and
+propagating `Obj::textAlign` into `.o` `.text` alignment keeps innermost loops
+inside a single 8 KiB page, lifting CoreMark to **10903 iter/s** (1.12x GCC
+`-O3`), scalar LINPACK `100`/`500` to **1036 / 961 MFLOPS** (2.6x), vec LINPACK
+to **1029 / 1022 MFLOPS**, SHA-256 to **92.9 MB/s** (1.52x GCC `-O2`), and
+SciMark composite to **583 MFLOPS** (1.13x GCC `-O3`).
 
 ### Alpha
 

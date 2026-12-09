@@ -583,6 +583,8 @@ void Emitter::run() {
                                     : loopAlign(),
       ll = f.size ? 0 : loopLine(), fw = f.size ? 0 : f.fetch, fb = f.fetchBlock;
   u32 lp = f.loopAlign ? f.loopPad : loopPad();
+  if (ll > o.textAlign)
+    o.textAlign = ll;
   // loop heads: the first block with code of a natural loop, where its
   // iterations restart; not a cold block laid out later jumping back. A
   // loop's last block: the latest of its blocks branching back to its head

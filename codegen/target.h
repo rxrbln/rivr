@@ -329,7 +329,7 @@ struct Obj {
   Vec<Reloc> relocs;
   Vec<DataReloc> dataRelocs;
   Vec<ObjFunc> funcs;
-  u32 startOff = 0, startSize = 0;
+  u32 startOff = 0, startSize = 0, textAlign = 64;
   Vec<u8> rodata, data;  // read-only and writable data
   Vec<u8> relro;         // read-only data with addresses, after rodata
   u64 bss = 0;           // zeroed bytes after the writable data

@@ -373,7 +373,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       setN(&s.data[f.off], 0, f.size, T.bigEndian);
   const char* rel = T.elfRel ? ".rel" : ".rela";
   // loop heads align within it (Emitter::loopAlign)
-  u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, o.text.n, 64, &o.text);
+  u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, o.text.n, o.textAlign, &o.text);
   u16 secIdx[Global::NONE] = {};  // by Global::Sect
   if (o.rodata.n)
     secIdx[Global::RODATA] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, 0, o.rodata.n, 16, &o.rodata);

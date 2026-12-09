@@ -4378,6 +4378,11 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   -10.3%/-10.3%, Richards -8.5%/-7.4%, LINPACK -6.8%/-6.5%, UTF-8
   -5.3%/-14.0%, Adler-32 -3.9%/-8.5%, vector -3.4%/-6.1%, SciMark
   -3.0%/-3.0%, SHA-256 -2.1%/-2.6%, Dhrystone -2.1%/-1.7%.
+- UltraSPARC T4 (`--cpu niagara4`): any taken branch (`CBcond`, `BICC`,
+  `BPr`) crossing an 8 KiB page boundary mispredicts (~26 cycles).
+  `SparcEmitter::loopLine()` returns 8192 when `cbcond` is enabled and
+  `Obj::textAlign` preserves 8 KiB `.text` alignment in `.o` files so
+  innermost loops stay inside a single 8 KiB page.
 - Addresses: V8 `sethi %hi`/`or %lo` (`R_SPARC_HI22`/`LO10`), wrapping in
   32 bits; V9 absolute in the 64-bit ABI's code models for the load
   address (SPARC Compliance Definition 2.4.1, 3P-29 to 3P-31, figure

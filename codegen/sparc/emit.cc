@@ -705,6 +705,13 @@ struct SparcEmitter : Emitter {
     if (m.op == P_RET)
       uses.push(m.imm & RET_LEAF ? O7 : I7);
   }
+  // UltraSPARC T4 mispredicts any taken branch crossing an 8 KiB page
+  // boundary (~26 cycles); keep innermost loops inside one 8 KiB page
+  u32 loopLine() override { return T.cbcond ? 8192 : 0; }
+  void nops(u32 bytes) override {
+    for (u32 i = 0; i < bytes; i += 4)
+      b32(NOP);
+  }
   void slotNop(const MInst& m) {
     if (!(m.ds & DS_SLOT))
       b32(NOP);
