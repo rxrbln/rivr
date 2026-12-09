@@ -682,19 +682,58 @@ struct Sel : ISel {
     put(mR(OR, v(i), l, r));
   }
 
-  // the low word doubled (unpack4.l), its window at the count
+  static bool fitsU32(Inst* x) {
+    switch (x->op) {
+    case ::Op::Const: return (u64)x->imm <= 0xffffffffull;
+    case ::Op::ZExt: return x->imm <= 32;
+    case ::Op::Load: return !isFloatTy(x->ty) && !x->sign && x->size <= 4;
+    case ::Op::And:
+      return (isC(x->args[0]) && (u64)x->args[0]->imm <= 0xffffffffull) ||
+             (isC(x->args[1]) && (u64)x->args[1]->imm <= 0xffffffffull);
+    case ::Op::ShrL: return isC(x->args[1]) && (x->args[1]->imm & 63) >= 32;
+    default: return false;
+    }
+  }
+
+  // the low word doubled (dep.z + or/shrp), its window at the count
   void rotate32(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     bool right = i->op == ::Op::RotR;
     u32 ra = reg(a);
     // x >> s | x << (32 - s) by extr.u and dep.z, one cycle each (the
-    // multimedia unpack4.l takes 4 cycles to an integer consumer)
+    // multimedia unpack4.l takes 4 cycles to an integer consumer); when a
+    // has multiple constant 32-bit rotates in the block, double it once so
+    // each rotate is a single extr.u (fewer I-unit ops)
     if (isC(b)) {
       u32 s = (u32)(b->imm & 31);
       if (!right)
         s = (32 - s) & 31;
       if (!s) {
         put(mI(EXTRU, v(i), ra, 32 << 8));
+        return;
+      }
+      u32 d = cached(4, ra, 0);
+      if (!d) {
+        u32 rots = 0;
+        for (Inst* u : a->users)
+          if (!u->dead && u->bb == i->bb && (u->op == ::Op::RotL || u->op == ::Op::RotR) && u->imm == 32 && u->args[0] == a && isC(u->args[1]) && (u->args[1]->imm & 31))
+            rots++;
+        if (rots >= 3 || (rots >= 2 && fitsU32(a))) {
+          u32 w = newV();
+          d = newV();
+          put(mI(DEPZ, w, ra, 32 | 32 << 8));
+          if (fitsU32(a))
+            put(mR(OR, d, w, ra));
+          else {
+            MInst m = mR(SHRP, d, ra, w);
+            m.imm = 32;
+            put(m);
+          }
+          remember(4, ra, 0, d);
+        }
+      }
+      if (d) {
+        put(mI(EXTRU, v(i), d, s | 32 << 8));
         return;
       }
       u32 lo = newV(), hi = newV();
