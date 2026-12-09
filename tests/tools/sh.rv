@@ -51,15 +51,9 @@ struct StrKey {
     isize n;
 }
 
-fn StrKey strkey(*u8 s) {
-    StrKey k = { .p = s, .n = strlen(s) as isize };
-    k
-}
+fn StrKey strkey(*u8 s) return { .p = s, .n = strlen(s) as isize };
 
-fn StrKey strkey_n(*u8 s, isize n) {
-    StrKey k = { .p = s, .n = n };
-    k
-}
+fn StrKey strkey_n(*u8 s, isize n) return { .p = s, .n = n };
 
 fn u64 hash_strkey(*StrKey k) {
     u64 h = 14695981039346656037;
@@ -1215,110 +1209,89 @@ struct Lexer {
                 break;
         }
 
-        if pos >= len {
-            Tok t = { .kind = TokKind.Eof, .text = null };
-            return t;
-        }
+        if (pos >= len)
+            return { .kind = TokKind.Eof, .text = null };
 
         u8 c = src[pos];
         if c == '\n' {
             pos += 1;
             if (heres.len() > 0)
                 read_heredocs();
-            Tok t = { .kind = TokKind.Newline, .text = null };
-            return t;
+            return { .kind = TokKind.Newline, .text = null };
         }
 
         // operators
         if c == ';' {
             if ch2(1) == ';' {
                 pos += 2;
-                Tok t = { .kind = TokKind.DSemi };
-                return t;
+                return { .kind = TokKind.DSemi };
             }
             pos += 1;
-            Tok t = { .kind = TokKind.Semi };
-            return t;
+            return { .kind = TokKind.Semi };
         }
         if c == '&' {
             if ch2(1) == '&' {
                 pos += 2;
-                Tok t = { .kind = TokKind.AndIf };
-                return t;
+                return { .kind = TokKind.AndIf };
             }
             if ch2(1) == '>' {
                 pos += 2;
-                Tok t = { .kind = TokKind.AndGreat };
-                return t;
+                return { .kind = TokKind.AndGreat };
             }
             pos += 1;
-            Tok t = { .kind = TokKind.Amp };
-            return t;
+            return { .kind = TokKind.Amp };
         }
         if c == '|' {
             if ch2(1) == '|' {
                 pos += 2;
-                Tok t = { .kind = TokKind.OrIf };
-                return t;
+                return { .kind = TokKind.OrIf };
             }
             pos += 1;
-            Tok t = { .kind = TokKind.Pipe };
-            return t;
+            return { .kind = TokKind.Pipe };
         }
         if c == '(' {
             pos += 1;
-            Tok t = { .kind = TokKind.LParen };
-            return t;
+            return { .kind = TokKind.LParen };
         }
         if c == ')' {
             pos += 1;
-            Tok t = { .kind = TokKind.RParen };
-            return t;
+            return { .kind = TokKind.RParen };
         }
         if c == '<' {
             if ch2(1) == '<' {
                 if ch2(2) == '<' {
                     pos += 3;
-                    Tok t = { .kind = TokKind.TLess };
-                    return t;
+                    return { .kind = TokKind.TLess };
                 }
                 if ch2(2) == '-' {
                     pos += 3;
-                    Tok t = { .kind = TokKind.DLessDash };
-                    return t;
+                    return { .kind = TokKind.DLessDash };
                 }
                 pos += 2;
-                Tok t = { .kind = TokKind.DLess };
-                return t;
+                return { .kind = TokKind.DLess };
             }
             if ch2(1) == '&' {
                 pos += 2;
-                Tok t = { .kind = TokKind.LessAnd };
-                return t;
+                return { .kind = TokKind.LessAnd };
             }
             pos += 1;
-            Tok t = { .kind = TokKind.Less };
-            return t;
+            return { .kind = TokKind.Less };
         }
         if c == '>' {
             if ch2(1) == '>' {
                 pos += 2;
-                Tok t = { .kind = TokKind.DGreat };
-                return t;
+                return { .kind = TokKind.DGreat };
             }
             if ch2(1) == '&' {
                 pos += 2;
-                Tok t = { .kind = TokKind.GreatAnd };
-                return t;
+                return { .kind = TokKind.GreatAnd };
             }
             if ch2(1) == '|' {
                 pos += 2;
-                Tok t = { .kind = TokKind.Clobber };
-                return t;
+                return { .kind = TokKind.Clobber };
             }
             pos += 1;
-            Tok t = { .kind = TokKind.Great };
-            return t;
+            return { .kind = TokKind.Great };
         }
 
         // word or IO_NUMBER
@@ -1379,12 +1352,9 @@ struct Lexer {
                 pos += 1;
             }
         }
-        if all_digits && pos > start && pos < len && (src[pos] == '<' || src[pos] == '>') {
-            Tok t = { .kind = TokKind.IoNum, .text = dup_bytes(w.c(), w.len()) };
-            return t;
-        }
-        Tok t = { .kind = TokKind.Word, .text = dup_bytes(w.c(), w.len()) };
-        t
+        if (all_digits && pos > start && pos < len && (src[pos] == '<' || src[pos] == '>'))
+            return { .kind = TokKind.IoNum, .text = dup_bytes(w.c(), w.len()) };
+        return { .kind = TokKind.Word, .text = dup_bytes(w.c(), w.len()) };
     }
 
     fn *Tok peek() {
