@@ -1,0 +1,216 @@
+// driver: tests/tools/shred.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// shred: overwrite a file to hide its contents, and optionally delete it, as GNU shred
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.string;
+import std.args;
+import std.errno;
+import std.fs;
+import std.io;
+import std.proc;
+
+struct Opts {
+    bool zero, remove, verbose;
+    i64 iterations;
+    *u8 size_str;
+}
+
+Opts o = { .iterations = 3 };
+
+const []Opt OPTS = [
+    { 'n', "iterations", "N", Kind.Int, { .int = &o.iterations },
+    "overwrite N times instead of the default (3)" },
+    { 's', "size", "N", Kind.Str, { .str = &o.size_str },
+    "shred this many bytes (suffixes like K, M, G)" },
+    { 'u', "remove", null, Kind.Flag, { .flag = &o.remove },
+    "deallocate and remove file after overwriting" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "show progress" },
+    { 'z', "zero", null, Kind.Flag, { .flag = &o.zero },
+    "add a final overwrite with zeros to hide shredding" },
+];
+
+struct Timespec {
+    isize sec, nsec;
+}
+
+u64 rng_state;
+
+fn seed_rng() {
+    Timespec ts;
+    syscall(NR_CLOCK_GETTIME, 0, &ts);
+    u64 s = (ts.sec as u64) * 6364136223846793005 + (ts.nsec as u64) ^ ((getpid() as u64) << 32);
+    rng_state = if (s != 0) s else 0x9e3779b97f4a7c15;
+}
+
+fn u64 next_u64() {
+    u64 x = rng_state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    rng_state = x;
+    x * 2685821657736338717
+}
+
+fn fill_random(*u8 buf, isize n) {
+    isize i = 0;
+    while i + 8 <= n {
+        u64 v = next_u64();
+        mem_copy(&buf[i], &v as *u8, 8);
+        i += 8;
+    }
+    if i < n {
+        u64 v = next_u64();
+        mem_copy(&buf[i], &v as *u8, n - i);
+    }
+}
+
+fn i64, bool parse_size(*u8 s) {
+    if (s[0] == 0)
+        return 0, false;
+    isize i = 0;
+    i64 val = 0;
+    while s[i] >= '0' && s[i] <= '9' {
+        val = val * 10 + (s[i] - '0') as i64;
+        i += 1;
+    }
+    if (i == 0)
+        return 0, false;
+    if (s[i] == 0)
+        return val, true;
+
+    *u8 suf = &s[i];
+    i64 mult = 0;
+    if suf[1] == 0 {
+        switch suf[0] {
+        case 'K', 'k':
+            mult = 1024;
+        case 'M', 'm':
+            mult = 1024 * 1024;
+        case 'G', 'g':
+            mult = 1024 * 1024 * 1024;
+        default:
+            return 0, false;
+        }
+    } else if strcmp(suf, "KiB") == 0 {
+        mult = 1024;
+    } else if strcmp(suf, "MiB") == 0 {
+        mult = 1024 * 1024;
+    } else if strcmp(suf, "GiB") == 0 {
+        mult = 1024 * 1024 * 1024;
+    } else if strcmp(suf, "KB") == 0 || strcmp(suf, "kB") == 0 {
+        mult = 1000;
+    } else if strcmp(suf, "MB") == 0 {
+        mult = 1000 * 1000;
+    } else if strcmp(suf, "GB") == 0 {
+        mult = 1000 * 1000 * 1000;
+    } else {
+        return 0, false;
+    }
+    return val * mult, true;
+}
+
+fn bool write_pass(i64 fd, *u8 path, i64 total, bool zeros, *u8 buf, isize buf_cap) {
+    if lseek(fd, 0, SEEK_SET) < 0 {
+        fprintf(2, "shred: %s: cannot seek to beginning\n", path);
+        return false;
+    }
+    if (zeros)
+        mem_set(buf, 0, buf_cap);
+    i64 rem = total;
+    while rem > 0 {
+        isize chunk = if (rem < buf_cap as i64) rem as isize else buf_cap;
+        if (!zeros)
+            fill_random(buf, chunk);
+        i64 werr = 0;
+        if !write_all(fd, buf, chunk, &werr) {
+            fprintf(2, "shred: %s: error writing: %s\n", path, strerror(werr));
+            return false;
+        }
+        rem -= chunk as i64;
+    }
+    true
+}
+
+fn bool shred_one(*u8 path, i64 opt_size) {
+    Stat st;
+    i64 sr = stat(path, &st);
+    if sr < 0 {
+        fprintf(2, "shred: %s: failed to open for writing: %s\n", path, strerror(sr));
+        return false;
+    }
+    i64 fd = open(path, O_WRONLY, 0);
+    if fd < 0 {
+        fprintf(2, "shred: %s: failed to open for writing: %s\n", path, strerror(fd));
+        return false;
+    }
+
+    i64 size = if (opt_size >= 0) opt_size else st.size as i64;
+    i64 total_passes = o.iterations + (if (o.zero) 1 else 0);
+
+    const isize BUF = 64 * 1024;
+    *u8 buf = alloc(BUF as i64);
+    defer free(buf);
+
+    bool ok = true;
+    for (i64 p = 1; p <= o.iterations; p += 1) {
+        if (o.verbose)
+            fprintf(2, "shred: %s: pass %d/%d (random)...\n", path, p, total_passes);
+        if !write_pass(fd, path, size, false, buf, BUF) {
+            ok = false;
+            break;
+        }
+    }
+    if ok && o.zero {
+        if (o.verbose)
+            fprintf(2, "shred: %s: pass %d/%d (000000)...\n", path, total_passes, total_passes);
+        if (!write_pass(fd, path, size, true, buf, BUF))
+            ok = false;
+    }
+
+    if ok && o.remove {
+        ftruncate(fd, 0);
+        close(fd);
+        i64 ur = unlink(path);
+        if ur < 0 {
+            fprintf(2, "shred: %s: failed to remove: %s\n", path, strerror(ur));
+            return false;
+        }
+        if (o.verbose)
+            fprintf(2, "shred: %s: removed\n", path);
+        return true;
+    }
+    close(fd);
+    ok
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("shred", "[OPTION]... FILE...",
+        "Overwrite the specified FILE(s) repeatedly, in order to make it harder to recover the data.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.iterations < 0)
+        fail("invalid number of passes: '%d'", o.iterations);
+
+    i64 opt_size = -1;
+    if o.size_str != null {
+        i64 sz, bool ok = parse_size(o.size_str);
+        if (!ok || sz < 0)
+            fail("invalid file size: '%s'", o.size_str);
+        opt_size = sz;
+    }
+
+    if (a.operands == 0)
+        usage_error("missing file operand");
+
+    seed_rng();
+    isize status = 0;
+    for (isize i = 0; i < a.operands; i += 1)
+        if (!shred_one(a.operand(i), opt_size))
+            status = 1;
+    status
+}

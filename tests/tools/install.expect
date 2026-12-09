@@ -1,0 +1,19 @@
+== default install (mode 755)
+-- exit 0 mode=755 content=payload one
+== -m octal and -p preserve
+-- exit 0 mode=640 mtime=1700000000
+== -m symbolic
+-- exit 0 mode=640 content=payload two
+== -d create directories
+-- exit 0 isdir=yes mode=750
+== -D create leading dirs and -v
+install: creating directory 'deep'
+install: creating directory 'deep/path'
+'src/a.txt' -> 'deep/path/out.txt'
+-- exit 0 mode=644 content=payload one
+== -t target directory
+-- exit 0 a=payload one b=payload two mode=600
+== -o/-g current uid/gid
+-- exit 0 content=payload one
+== missing source fails
+-- exit 1

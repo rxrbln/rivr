@@ -1,0 +1,226 @@
+// driver: tests/tools/split.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// split: split a file into pieces, as POSIX and GNU split
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.fs;
+
+struct Opts {
+    bool numeric;
+    i64 lines, suffix_len;
+    *u8 bytes_str;
+}
+
+Opts o = { .lines = 1000, .suffix_len = 2 };
+
+const []Opt OPTS = [
+    { 'a', "suffix-length", "N", Kind.Int, { .int = &o.suffix_len },
+    "generate suffixes of length N (default 2)" },
+    { 'b', "bytes", "SIZE", Kind.Str, { .str = &o.bytes_str }, "put SIZE bytes per output file" },
+    { 'd', "numeric-suffixes", null, Kind.Flag, { .flag = &o.numeric },
+    "use numeric suffixes starting at 0, not alphabetic" },
+    { 'l', "lines", "NUMBER", Kind.Int, { .int = &o.lines },
+    "put NUMBER lines/records per output file" },
+];
+
+fn i64, bool parse_size(*u8 s) {
+    if (s[0] == 0)
+        return 0, false;
+    isize i = 0;
+    i64 val = 0;
+    while s[i] >= '0' && s[i] <= '9' {
+        val = val * 10 + (s[i] - '0') as i64;
+        i += 1;
+    }
+    if (i == 0)
+        return 0, false;
+    if (s[i] == 0)
+        return val, true;
+
+    *u8 suf = &s[i];
+    i64 mult = 0;
+    if suf[1] == 0 {
+        switch suf[0] {
+        case 'b':
+            mult = 512;
+        case 'K', 'k':
+            mult = 1024;
+        case 'M', 'm':
+            mult = 1024 * 1024;
+        case 'G', 'g':
+            mult = 1024 * 1024 * 1024;
+        default:
+            return 0, false;
+        }
+    } else if strcmp(suf, "KiB") == 0 {
+        mult = 1024;
+    } else if strcmp(suf, "MiB") == 0 {
+        mult = 1024 * 1024;
+    } else if strcmp(suf, "GiB") == 0 {
+        mult = 1024 * 1024 * 1024;
+    } else if strcmp(suf, "KB") == 0 || strcmp(suf, "kB") == 0 {
+        mult = 1000;
+    } else if strcmp(suf, "MB") == 0 {
+        mult = 1000 * 1000;
+    } else if strcmp(suf, "GB") == 0 {
+        mult = 1000 * 1000 * 1000;
+    } else {
+        return 0, false;
+    }
+    return val * mult, true;
+}
+
+fn bool make_name(*String out, *u8 prefix, i64 idx) {
+    out.clear();
+    out.append(prefix);
+    i64 base = if (o.numeric) 10 else 26;
+    u8 zero = if (o.numeric) '0' else 'a';
+    isize slen = o.suffix_len as isize;
+    *u8 sbuf = alloc(slen as i64);
+    defer free(sbuf);
+    i64 v = idx;
+    for (isize k = slen - 1; k >= 0; k -= 1) {
+        sbuf[k] = (zero as i64 + v % base) as u8;
+        v /= base;
+    }
+    if (v != 0)
+        return false;
+    out.append(sbuf, slen);
+    true
+}
+
+fn i64 open_piece(*u8 prefix, *i64 idx) {
+    String name;
+    if !make_name(&name, prefix, *idx) {
+        fprintf(2, "split: output file suffixes exhausted\n");
+        return -1;
+    }
+    *idx += 1;
+    i64 fd = open(name.c(), O_WRONLY | O_CREAT | O_TRUNC, 0x1b6);
+    if fd < 0 {
+        fprintf(2, "split: cannot open '%s' for writing: %s\n", name.c(), strerror(fd));
+        return -1;
+    }
+    fd
+}
+
+fn bool split_bytes(i64 infd, *u8 prefix, i64 limit) {
+    const isize BUF = 64 * 1024;
+    *u8 buf = alloc(BUF as i64);
+    defer free(buf);
+
+    i64 idx = 0, outfd = -1, written = 0;
+    while true {
+        i64 n = read(infd, buf, BUF as i64);
+        if n < 0 {
+            if (outfd >= 0)
+                close(outfd);
+            fprintf(2, "split: read error: %s\n", strerror(n));
+            return false;
+        }
+        if (n == 0)
+            break;
+        isize off = 0;
+        while off < n as isize {
+            if outfd < 0 || written >= limit {
+                if (outfd >= 0)
+                    close(outfd);
+                outfd = open_piece(prefix, &idx);
+                if (outfd < 0)
+                    return false;
+                written = 0;
+            }
+            i64 rem = limit - written;
+            i64 avail = (n as isize - off) as i64;
+            i64 chunk = if (avail < rem) avail else rem;
+            i64 werr = 0;
+            if !write_all(outfd, &buf[off], chunk as isize, &werr) {
+                close(outfd);
+                fprintf(2, "split: write error: %s\n", strerror(werr));
+                return false;
+            }
+            off += chunk as isize;
+            written += chunk;
+        }
+    }
+    if (outfd >= 0)
+        close(outfd);
+    true
+}
+
+fn bool split_lines(i64 infd, *u8 prefix, i64 limit) {
+    Reader r(infd);
+    i64 idx = 0, outfd = -1, count = 0;
+    Str line;
+    while r.line('\n', &line) {
+        if outfd < 0 || count >= limit {
+            if (outfd >= 0)
+                close(outfd);
+            outfd = open_piece(prefix, &idx);
+            if (outfd < 0)
+                return false;
+            count = 0;
+        }
+        i64 werr = 0;
+        if !write_all(outfd, line.p, line.n, &werr) {
+            close(outfd);
+            fprintf(2, "split: write error: %s\n", strerror(werr));
+            return false;
+        }
+        count += 1;
+    }
+    if (outfd >= 0)
+        close(outfd);
+    if r.err != 0 {
+        fprintf(2, "split: read error: %s\n", strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("split", "[OPTION]... [FILE [PREFIX]]",
+        "Output pieces of FILE to PREFIXaa, PREFIXab, ...; default size is 1000 lines, and default PREFIX is 'x'.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.suffix_len <= 0)
+        fail("invalid suffix length: '%d'", o.suffix_len);
+    if (o.lines <= 0)
+        fail("invalid number of lines: '%d'", o.lines);
+
+    i64 byte_limit = 0;
+    if o.bytes_str != null {
+        i64 sz, bool ok = parse_size(o.bytes_str);
+        if (!ok || sz <= 0)
+            fail("invalid number of bytes: '%s'", o.bytes_str);
+        byte_limit = sz;
+    }
+
+    if (a.operands > 2)
+        usage_error("extra operand '%s'", a.operand(2));
+
+    *u8 infile = if (a.operands >= 1) a.operand(0) else "-";
+    *u8 prefix = if (a.operands >= 2) a.operand(1) else "x";
+
+    i64 infd = 0;
+    bool close_in = false;
+    if !(infile[0] == '-' && infile[1] == 0) {
+        infd = open(infile, O_RDONLY, 0);
+        if (infd < 0)
+            fail("cannot open '%s' for reading: %s", infile, strerror(infd));
+        close_in = true;
+    }
+
+    bool ok = if (byte_limit > 0) split_bytes(infd, prefix, byte_limit) else split_lines(infd,
+        prefix, o.lines);
+    if (close_in)
+        close(infd);
+    if (ok) 0 else 1
+}

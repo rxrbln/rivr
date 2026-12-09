@@ -1,0 +1,14 @@
+== overwrite changes content
+-- exit 0 size=35 same=no
+== -z final zero pass
+-- exit 0 size=16 nonzero=0
+== -s explicit size with -z
+-- exit 0 size=1024 nonzero=0
+== -u -v remove and verbose
+shred: f4.txt: pass 1/3 (random)...
+shred: f4.txt: pass 2/3 (random)...
+shred: f4.txt: pass 3/3 (000000)...
+shred: f4.txt: removed
+-- exit 0 exists=no
+== missing file fails
+-- exit 1

@@ -1,0 +1,21 @@
+== -l 2 default prefix
+-- exit 0
+xaa: l1,l2,
+xab: l3,l4,
+xac: l5,
+== -b 4 custom prefix
+-- exit 0
+part_aa: abcd
+part_ab: efgh
+part_ac: ij
+== -d -a 3 numeric suffixes
+-- exit 0
+num_000: abc
+num_001: def
+num_002: ghi
+num_003: j
+== -b 1K from stdin
+-- exit 0
+chunk_aa: 1024
+chunk_ab: 1024
+chunk_ac: 452

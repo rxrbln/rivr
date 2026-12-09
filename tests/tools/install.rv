@@ -1,0 +1,354 @@
+// driver: tests/tools/install.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// install: copy files and set attributes, as GNU install
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.fs;
+
+struct Opts {
+    bool dir_mode, create_leading, preserve, verbose;
+    *u8 mode_str, owner_str, group_str, target_dir;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'd', "directory", null, Kind.Flag, { .flag = &o.dir_mode },
+    "treat all arguments as directory names; create all components" },
+    { 'D', null, null, Kind.Flag, { .flag = &o.create_leading },
+    "create all leading components of DEST except the last" },
+    { 'g', "group", "GROUP", Kind.Str, { .str = &o.group_str }, "set group ownership" },
+    { 'm', "mode", "MODE", Kind.Str, { .str = &o.mode_str },
+    "set permission mode (as in chmod), instead of rwxr-xr-x" },
+    { 'o', "owner", "OWNER", Kind.Str, { .str = &o.owner_str }, "set ownership" },
+    { 'p', "preserve-timestamps", null, Kind.Flag, { .flag = &o.preserve },
+    "apply access/modification times of SOURCE files to destination" },
+    { 't', "target-directory", "DIRECTORY", Kind.Str, { .str = &o.target_dir },
+    "copy all SOURCE arguments into DIRECTORY" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose },
+    "print the name of each directory or file as it is created" },
+];
+
+fn Str base_name(*u8 path) {
+    Str s(path);
+    isize end = s.n;
+    while (end > 0 && s.p[end - 1] == '/')
+        end -= 1;
+    isize start = end;
+    while (start > 0 && s.p[start - 1] != '/')
+        start -= 1;
+    s.slice(start, end)
+}
+
+fn u32, bool parse_octal(*u8 s) {
+    if (s[0] == 0)
+        return 0, false;
+    u32 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '7')
+            return 0, false;
+        v = v * 8 + (s[i] - '0') as u32;
+    }
+    return v, true;
+}
+
+fn u32, bool parse_mode(*u8 spec, bool is_dir) {
+    u32 oct, bool is_oct = parse_octal(spec);
+    if (is_oct)
+        return oct, true;
+
+    u32 mode = 0;
+    isize i = 0;
+    while true {
+        u32 who = 0;
+        while true {
+            u8 c = spec[i];
+            if (c == 'u')
+                who |= 0x1c0;
+            else if (c == 'g')
+                who |= 0x38;
+            else if (c == 'o')
+                who |= 0x7;
+            else if (c == 'a')
+                who |= 0x1ff;
+            else
+                break;
+            i += 1;
+        }
+        if (who == 0)
+            who = 0x1ff;
+
+        bool had_op = false;
+        while spec[i] == '+' || spec[i] == '-' || spec[i] == '=' {
+            had_op = true;
+            u8 op = spec[i];
+            i += 1;
+            u32 perm = 0;
+            while true {
+                u8 c = spec[i];
+                if c == 'r' {
+                    perm |= 0x124;
+                } else if c == 'w' {
+                    perm |= 0x92;
+                } else if c == 'x' {
+                    perm |= 0x49;
+                } else if c == 'X' {
+                    if (is_dir || (mode & 0x49) != 0)
+                        perm |= 0x49;
+                } else {
+                    break;
+                }
+                i += 1;
+            }
+            if (op == '+')
+                mode |= perm & who;
+            else if (op == '-')
+                mode &= ~(perm & who);
+            else
+                mode = (mode & ~who) | (perm & who);
+        }
+        if (!had_op)
+            return 0, false;
+        if (spec[i] == 0)
+            break;
+        if (spec[i] != ',')
+            return 0, false;
+        i += 1;
+    }
+    return mode, true;
+}
+
+fn u32, bool lookup_id(*u8 file, *u8 name) {
+    Str s(name);
+    i64 num, bool ok = s.to_i64();
+    if (ok && num >= 0)
+        return num as u32, true;
+
+    i64 fd = open(file, O_RDONLY, 0);
+    if (fd < 0)
+        return 0, false;
+    defer close(fd);
+    Reader r(fd);
+    Str line;
+    while r.line('\n', &line) {
+        isize c1 = line.find_byte(':', 0);
+        if (c1 <= 0)
+            continue;
+        Str nm = line.slice(0, c1);
+        if (!nm.eq(s))
+            continue;
+        isize c2 = line.find_byte(':', c1 + 1);
+        if (c2 < 0)
+            continue;
+        isize c3 = line.find_byte(':', c2 + 1);
+        if (c3 < 0)
+            c3 = line.n;
+        Str ids = line.slice(c2 + 1, c3);
+        i64 id, bool iok = ids.to_i64();
+        if (iok && id >= 0)
+            return id as u32, true;
+    }
+    return 0, false;
+}
+
+fn bool mkdir_parents(*u8 path, u32 mode, bool verbose) {
+    String cur;
+    isize i = 0;
+    if path[0] == '/' {
+        cur.push('/');
+        i = 1;
+    }
+    while path[i] != 0 {
+        while (path[i] == '/')
+            i += 1;
+        if (path[i] == 0)
+            break;
+        isize start = i;
+        while (path[i] != 0 && path[i] != '/')
+            i += 1;
+        if (cur.len() > 0 && cur.at(cur.len() - 1) != '/')
+            cur.push('/');
+        cur.append(&path[start], i - start);
+        if !is_dir(cur.c()) {
+            i64 r = mkdir(cur.c(), 0x1ff);
+            if r < 0 && !(r == -17 && is_dir(cur.c())) {
+                fprintf(2, "install: cannot create directory '%s': %s\n", cur.c(), strerror(r));
+                return false;
+            }
+            if (verbose)
+                printf("install: creating directory '%s'\n", cur.c());
+        }
+    }
+    if (cur.len() > 0)
+        chmod(cur.c(), mode as i64);
+    true
+}
+
+fn bool create_leading_dirs(*u8 dst) {
+    Str s(dst);
+    isize sl = s.rfind_byte('/');
+    if (sl <= 0)
+        return true;
+    String parent;
+    parent.append(dst, sl);
+    mkdir_parents(parent.c(), 0x1ed, o.verbose)
+}
+
+fn bool install_file(*u8 src, *u8 dst, u32 mode, u32 uid, u32 gid) {
+    Stat st;
+    i64 sr = stat(src, &st);
+    if sr < 0 {
+        fprintf(2, "install: cannot stat '%s': %s\n", src, strerror(sr));
+        return false;
+    }
+    if st.is_dir() {
+        fprintf(2, "install: omitting directory '%s'\n", src);
+        return false;
+    }
+
+    i64 sfd = open(src, O_RDONLY, 0);
+    if sfd < 0 {
+        fprintf(2, "install: cannot open '%s' for reading: %s\n", src, strerror(sfd));
+        return false;
+    }
+    defer close(sfd);
+
+    unlink(dst);
+    i64 dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0x180);
+    if dfd < 0 {
+        fprintf(2, "install: cannot create regular file '%s': %s\n", dst, strerror(dfd));
+        return false;
+    }
+    defer close(dfd);
+
+    const isize BUF = 64 * 1024;
+    *u8 buf = alloc(BUF as i64);
+    defer free(buf);
+    while true {
+        i64 n = read(sfd, buf, BUF as i64);
+        if n < 0 {
+            fprintf(2, "install: error reading '%s': %s\n", src, strerror(n));
+            return false;
+        }
+        if (n == 0)
+            break;
+        i64 werr = 0;
+        if !write_all(dfd, buf, n as isize, &werr) {
+            fprintf(2, "install: error writing '%s': %s\n", dst, strerror(werr));
+            return false;
+        }
+    }
+
+    i64 cr = chmod(dst, mode as i64);
+    if cr < 0 {
+        fprintf(2, "install: cannot change permissions of '%s': %s\n", dst, strerror(cr));
+        return false;
+    }
+    if uid != ~0 || gid != ~0 {
+        i64 or = chown(dst, uid, gid);
+        if or < 0 {
+            fprintf(2, "install: cannot change ownership of '%s': %s\n", dst, strerror(or));
+            return false;
+        }
+    }
+    if (o.preserve)
+        utimens(dst, st.mtime_sec, st.mtime_nsec as i64, false);
+    if (o.verbose)
+        printf("'%s' -> '%s'\n", src, dst);
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("install",
+        "[OPTION]... SOURCE DEST\n  or:  install [OPTION]... SOURCE... DIRECTORY\n  or:  install [OPTION]... -t DIRECTORY SOURCE...\n  or:  install [OPTION]... -d DIRECTORY...",
+        "Copy files and set attributes.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    u32 mode = 0x1ed;  // 0755
+    if o.mode_str != null {
+        u32 m, bool ok = parse_mode(o.mode_str, o.dir_mode);
+        if (!ok)
+            fail("invalid mode '%s'", o.mode_str);
+        mode = m;
+    }
+
+    u32 uid = ~0, gid = ~0;
+    if o.owner_str != null {
+        u32 u, bool ok = lookup_id("/etc/passwd", o.owner_str);
+        if (!ok)
+            fail("invalid user '%s'", o.owner_str);
+        uid = u;
+    }
+    if o.group_str != null {
+        u32 g, bool ok = lookup_id("/etc/group", o.group_str);
+        if (!ok)
+            fail("invalid group '%s'", o.group_str);
+        gid = g;
+    }
+
+    if (a.operands == 0)
+        usage_error("missing file operand");
+
+    isize status = 0;
+    if o.dir_mode {
+        for (isize i = 0; i < a.operands; i += 1) {
+            *u8 dir = a.operand(i);
+            if !mkdir_parents(dir, mode, o.verbose) {
+                status = 1;
+                continue;
+            }
+            if uid != ~0 || gid != ~0 {
+                i64 or = chown(dir, uid, gid);
+                if or < 0 {
+                    fprintf(2, "install: cannot change ownership of '%s': %s\n", dir, strerror(or));
+                    status = 1;
+                }
+            }
+        }
+        return status;
+    }
+
+    if o.target_dir != null {
+        if (o.create_leading && !mkdir_parents(o.target_dir, 0x1ed, o.verbose))
+            return 1;
+        if (!is_dir(o.target_dir))
+            fail("target '%s' is not a directory", o.target_dir);
+        String dst;
+        for (isize i = 0; i < a.operands; i += 1) {
+            *u8 src = a.operand(i);
+            dst.clear();
+            path_join(&dst, o.target_dir, base_name(src));
+            if (!install_file(src, dst.c(), mode, uid, gid))
+                status = 1;
+        }
+        return status;
+    }
+
+    if (a.operands == 1)
+        usage_error("missing destination file operand after '%s'", a.operand(0));
+
+    *u8 last = a.operand(a.operands - 1);
+    if a.operands == 2 && !is_dir(last) {
+        if (o.create_leading && !create_leading_dirs(last))
+            return 1;
+        return if (install_file(a.operand(0), last, mode, uid, gid)) 0 else 1;
+    }
+    if (!is_dir(last))
+        fail("target '%s' is not a directory", last);
+
+    String dst;
+    for (isize i = 0; i < a.operands - 1; i += 1) {
+        *u8 src = a.operand(i);
+        dst.clear();
+        path_join(&dst, last, base_name(src));
+        if (!install_file(src, dst.c(), mode, uid, gid))
+            status = 1;
+    }
+    status
+}
