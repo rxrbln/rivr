@@ -509,7 +509,8 @@ struct Sel : ISel {
       return (sc == CA || sc == CBE) && ((u64)v & top) != top && fits32(v + 1);
     };
     // a cmov keeps a condition of one flag (two run at half throughput on Zen 5)
-    if (cImm(a) && !cImm(b) && (!cmov || !a->imm || one(swapped(cc)) || canInc(swapped(cc), a->imm) || !one(cc))) {
+    if (cImm(a) && !cImm(b) &&
+        ((memLoad(b) && b->size == 1) || !cmov || !a->imm || one(swapped(cc)) || canInc(swapped(cc), a->imm) || !one(cc))) {
       std::swap(a, b);
       cc = swapped(cc);
     }
@@ -521,7 +522,7 @@ struct Sel : ISel {
         cc = CNS;
     }
     i64 k = cImm(b) ? b->imm : 0;
-    if (cmov && cImm(b) && canInc(cc, k)) {
+    if (cmov && cImm(b) && !(memLoad(a) && a->size == 1) && canInc(cc, k)) {
       k++;
       cc = cc == CA ? (u8)CAE : (u8)CB;
     }
@@ -542,7 +543,7 @@ struct Sel : ISel {
     }
     if (memLoad(a)) {
       MInst m = mP(b ? CMPMR : CMPMI);
-      m.msize = w32 || m32 ? 4 : 8;
+      m.msize = a->size < 4 ? a->size : (w32 || m32 ? 4 : 8);
       m.nu = 1;
       if (!b)
         m.aux = (u32)k;
@@ -583,7 +584,8 @@ struct Sel : ISel {
     }
     Inst *a = c->args[0], *b = c->args[1];
     u32 cw = c->imm == 32 || m32 ? 32 : 64;
-    u64 top = cw == 32 ? 0xffffffffull : ~0ull;
+    u64 top = (memLoad(a) && a->size == 1) || (memLoad(b) && b->size == 1) ? 0xffull : cw == 32 ? 0xffffffffull
+                                                                                                : ~0ull;
     auto plus1 = [&](Inst* q) { return cImm(q) && ((u64)q->imm & top) != top && fits32(q->imm + 1); };
     ::Op op = c->op;
     if ((op == ::Op::LtS || op == ::Op::LeS) && nonNeg(a, cw) && nonNeg(b, cw))
@@ -770,6 +772,15 @@ struct Sel : ISel {
       }
     }
     u32 W = M.wordBits / 8;
+    if (l->ty == IT_W && l->size == 1 && isCmp(u->op)) {
+      Inst* x = a == l ? b : a;
+      if (!isC(x) || x == l)
+        return false;
+      if (l->sign)
+        return (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtS || u->op == ::Op::LeS) &&
+               x->imm >= -128 && x->imm <= 127;
+      return (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtU || u->op == ::Op::LeU) && (u64)x->imm <= 255;
+    }
     if (l->ty != IT_W || (l->size != 8 && l->size != 4) || l->size > W)
       return false;
     if (isCmp(u->op))
