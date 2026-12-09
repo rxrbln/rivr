@@ -1,9 +1,12 @@
-// flags: lib/std/string.rv lib/std/bufio.rv
 // driver: tests/tools/echo.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // echo: display a line of text, as GNU echo (-n, -e, -E)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
 
 fn i32 hex_val(u8 c) {
     if (c >= '0' && c <= '9')

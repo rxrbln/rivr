@@ -1,9 +1,13 @@
-// flags: lib/std/string.rv lib/std/vector.rv lib/std/args.rv
 // driver: tests/tools/sleep.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // sleep: delay for a specified amount of time, as POSIX and GNU sleep
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.args;
 
 const i64 NSEC = 1000000000;
 

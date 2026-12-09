@@ -4,6 +4,8 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import std;
+
 fn isize main(isize argc, **u8 argv) {
     put("\x1b[H\x1b[2J\x1b[3J");
     0

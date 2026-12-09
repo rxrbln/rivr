@@ -1,10 +1,16 @@
-// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
 // driver: tests/tools/tr.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // tr: standard input to standard output with bytes translated, deleted or
 // squeezed, as POSIX and GNU tr (C locale: characters are bytes)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
 
 // the byte values
 const u32 BYTES = 256;

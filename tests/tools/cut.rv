@@ -1,10 +1,16 @@
-// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
 // driver: tests/tools/cut.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // cut: the selected bytes or fields of each line of the files, as POSIX
 // and GNU cut (C locale: characters are bytes)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
 
 // "to the end of the line" as a range's end
 const u64 END = ~0;

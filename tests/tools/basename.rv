@@ -1,9 +1,14 @@
-// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv
 // driver: tests/tools/basename.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // basename: strip directory and suffix from filenames, as POSIX and GNU basename
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
 
 struct Opts {
     bool multi, zero;

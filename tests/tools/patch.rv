@@ -1,9 +1,15 @@
-// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
 // driver: tests/tools/patch.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // patch: apply a unified or normal diff to a file, as POSIX and GNU patch
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
 
 struct Line {
     isize off, len;

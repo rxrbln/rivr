@@ -1,9 +1,15 @@
-// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/errno.rv lib/std/args.rv
 // driver: tests/tools/free.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // free: display amount of free and used memory in the system
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.errno;
+import std.args;
 
 struct Opts {
     bool bytes, kibi, mebi, gibi, human;

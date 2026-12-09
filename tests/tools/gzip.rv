@@ -1,4 +1,3 @@
-// flags: lib/std/string.rv lib/std/vector.rv lib/std/args.rv lib/std/errno.rv
 // driver: tests/tools/gzip.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // gzip: files compressed into gzip members (RFC 1952) of DEFLATE data
@@ -6,6 +5,12 @@
 // standard output
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.args;
+import std.errno;
 
 // the format's bounds (RFC 1951)
 const isize WSIZE = 1 << 15;  // the window, the farthest distance

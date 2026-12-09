@@ -8,13 +8,12 @@ RIVR="timeout ${RIVR_TIMEOUT:-300} ${RIVR:-build/rivr}"
 ulimit -d ${RIVR_MEMLIMIT:-2097152}
 OPT=${OPT:--O2}
 D=tmp/tools
-T=$($RIVR --host-target) || exit 1
 rm -rf $D
 mkdir -p $D
 fail=0
 for t in tests/tools/*.rv; do
 	n=$(basename $t .rv)
-	$RIVR $OPT $(sed -n 's,^// flags: *,,p' $t) lib/sys/$T.rv lib/std.rv $t -o $D/$n || { echo "FAIL $n (compile)"; fail=$((fail+1)); continue; }
+	$RIVR $OPT $(sed -n 's,^// flags: *,,p' $t) $t -o $D/$n || { echo "FAIL $n (compile)"; fail=$((fail+1)); continue; }
 	PROG=$D/$n sh $(sed -n 's,^// driver: *,,p' $t) $D/$n.d > $D/$n.out 2>&1
 	if cmp -s $D/$n.out tests/tools/$n.expect; then
 		echo "pass $n"

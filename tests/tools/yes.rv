@@ -1,9 +1,11 @@
-// flags: lib/std/string.rv
 // driver: tests/tools/yes.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // yes: output a string repeatedly until killed or write fails
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
 
 fn isize main(isize argc, **u8 argv) {
     isize start = 1;

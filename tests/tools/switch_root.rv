@@ -1,9 +1,15 @@
-// flags: lib/std/string.rv lib/std/vector.rv lib/std/fs.rv lib/std/errno.rv lib/std/args.rv
 // driver: tests/tools/switch_root.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // switch_root: switch to another filesystem as the root of the mount tree
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.fs;
+import std.errno;
+import std.args;
 
 struct Opts {
     *u8 console;
