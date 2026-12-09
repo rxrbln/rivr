@@ -1,0 +1,137 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/uniq.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// uniq: report or omit repeated lines, as POSIX and GNU uniq (C locale:
+// characters are bytes)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Uniq {
+    bool count, repeated, unique, icase;
+    i64 fields, chars;
+    u8 eol;
+}
+
+fn isize digits(u64 v) {
+    isize d = 1;
+    while v >= 10 {
+        v /= 10;
+        d += 1;
+    }
+    d
+}
+
+fn Str key(Str s, i64 fields, i64 chars) {
+    isize i = 0;
+    for (i64 f = 0; f < fields && i < s.n; f += 1) {
+        while (i < s.n && is_blank(s.p[i]))
+            i += 1;
+        while (i < s.n && !is_blank(s.p[i]))
+            i += 1;
+    }
+    if (chars > 0)
+        i = min(s.n, i + chars as isize);
+    s.from(i)
+}
+
+fn bool same(Str a, Str b, *Uniq u) {
+    Str ka = key(a, u.fields, u.chars);
+    Str kb = key(b, u.fields, u.chars);
+    if (u.icase) ka.cmp_icase(kb) == 0 else ka.eq(kb)
+}
+
+fn emit(*Writer w, *Uniq u, Str line, u64 cnt) {
+    if (u.repeated && u.unique)
+        return;
+    if (u.repeated && cnt < 2)
+        return;
+    if (u.unique && cnt != 1)
+        return;
+    if u.count {
+        isize d = digits(cnt);
+        for (isize i = d; i < 7; i += 1)
+            w.byte(' ');
+        w.u64(cnt);
+        w.byte(' ');
+    }
+    w.put(line);
+    w.byte(u.eol);
+}
+
+fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
+
+fn isize main(isize argc, **u8 argv) {
+    Uniq u = { .eol = '\n' };
+    bool zero = false;
+    Args a("uniq", "[OPTION]... [INPUT [OUTPUT]]",
+        "Filter adjacent matching lines from INPUT (or standard input),\nwriting to OUTPUT (or standard output).");
+    opt(&a, 'c', "count", &u.count, "prefix lines by the number of occurrences");
+    opt(&a, 'd', "repeated", &u.repeated, "only print duplicate lines, one for each group");
+    opt(&a, 'f', "skip-fields=N", &u.fields, "avoid comparing the first N fields");
+    opt(&a, 'i', "ignore-case", &u.icase, "ignore differences in case when comparing");
+    opt(&a, 's', "skip-chars=N", &u.chars, "avoid comparing the first N characters");
+    opt(&a, 'u', "unique", &u.unique, "only print unique lines");
+    opt(&a, 'z', "zero-terminated", &zero, "line delimiter is NUL, not newline");
+    a.parse(argc, argv);
+
+    if (zero)
+        u.eol = 0;
+    if (u.fields < 0)
+        fail("invalid number of fields to skip");
+    if (u.chars < 0)
+        fail("invalid number of bytes to skip");
+    if (a.operands > 2)
+        usage_error("extra operand '%s'", a.operand(2));
+
+    *u8 in_name = if (a.operands >= 1) a.operand(0) else "-";
+    *u8 out_name = if (a.operands >= 2) a.operand(1) else "-";
+    bool in_stdin = is_dash(in_name), out_stdout = is_dash(out_name);
+
+    i64 infd = if (in_stdin) 0 else open(in_name, O_RDONLY, 0);
+    if (infd < 0)
+        fail("%s: %s", in_name, strerror(infd));
+
+    i64 outfd = if (out_stdout) 1 else open(out_name, O_WRONLY | O_CREAT | O_TRUNC, 0x1b6);
+    if outfd < 0 {
+        if (!in_stdin)
+            close(infd);
+        fail("%s: %s", out_name, strerror(outfd));
+    }
+
+    Reader r(infd);
+    Writer w(outfd);
+    String prev;
+    Str raw;
+    bool has_prev = false;
+    u64 cnt = 0;
+    while r.line(u.eol, &raw) {
+        Str cur = raw.strip_suffix(u.eol);
+        if has_prev && same(prev.view(), cur, &u) {
+            cnt += 1;
+        } else {
+            if (has_prev)
+                emit(&w, &u, prev.view(), cnt);
+            prev.assign(cur);
+            has_prev = true;
+            cnt = 1;
+        }
+    }
+    if (has_prev)
+        emit(&w, &u, prev.view(), cnt);
+    w.flush();
+
+    bool ok = true;
+    if r.err != 0 {
+        fprintf(2, "uniq: %s: %s\n", in_name, strerror(r.err));
+        ok = false;
+    }
+    if w.err != 0 {
+        fprintf(2, "uniq: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (!in_stdin)
+        close(infd);
+    if (!out_stdout)
+        close(outfd);
+    if (ok) 0 else 1
+}

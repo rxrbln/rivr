@@ -1,0 +1,123 @@
+==  <basic
+-- exit 0
+a
+b
+c
+a
+== -c <basic
+-- exit 0
+      2 a
+      1 b
+      3 c
+      1 a
+== -d <basic
+-- exit 0
+a
+c
+== -u <basic
+-- exit 0
+b
+a
+== -cd <basic
+-- exit 0
+      2 a
+      3 c
+== -cu <basic
+-- exit 0
+      1 b
+      1 a
+== -du <basic
+-- exit 0
+== -i <icase
+-- exit 0
+Hello
+World
+foo
+== -ic <icase
+-- exit 0
+      3 Hello
+      2 World
+      1 foo
+== -id <icase
+-- exit 0
+Hello
+World
+== -iu <icase
+-- exit 0
+foo
+== -f 1 <fields
+-- exit 0
+  one  alpha
+  three alpha
+  four  beta
+== -f 1 -c <fields
+-- exit 0
+      2   one  alpha
+      1   three alpha
+      2   four  beta
+== -f 2 <fields
+-- exit 0
+  one  alpha
+== -s 2 <chars
+-- exit 0
+xx123
+zz456
+== -s 2 -c <chars
+-- exit 0
+      2 xx123
+      1 zz456
+== -f 1 -s 2 <fields
+-- exit 0
+  one  alpha
+  three alpha
+  four  beta
+== -s 99 <chars
+-- exit 0
+xx123
+== -c <nonl
+-- exit 0
+      2 same
+==  <empty
+-- exit 0
+== -c <empty
+-- exit 0
+== -z <nul
+-- exit 0
+   a  \0   b  \0   c  \0
+== -z -c <nul
+-- exit 0
+                           2       a  \0                        
+   1       b  \0                           2       c  \0
+==  <long
+-- exit 0
+2380359285 78901
+== @basic <basic
+-- exit 0
+a
+b
+c
+a
+== @basic @out2 <basic
+-- exit 0
+== out2
+a
+b
+c
+a
+== - - <basic
+-- exit 0
+a
+b
+c
+a
+== @missing <basic
+-- exit 1
+E: uniq: missing: No such file or directory
+== @basic @out2 extra <basic
+-- exit 1
+E: uniq: extra operand 'extra'
+E: Try 'uniq --help' for more information.
+== -x <basic
+-- exit 1
+E: uniq: invalid option -- 'x'
+E: Try 'uniq --help' for more information.
