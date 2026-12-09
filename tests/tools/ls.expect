@@ -1,0 +1,53 @@
+== default
+alpha
+beta
+link
+run
+sub
+== -a
+.
+..
+.hidden
+alpha
+beta
+link
+run
+sub
+== -A
+.hidden
+alpha
+beta
+link
+run
+sub
+== -1 -r
+sub
+run
+link
+beta
+alpha
+== -S (by size)
+DIR/dir/alpha
+DIR/dir/run
+DIR/dir/beta
+== -t (by mtime)
+beta
+link
+run
+alpha
+sub
+== -F (classify)
+alpha
+beta
+link@
+run*
+sub/
+== -d
+DIR/dir
+== -l files
+-rw-r--r-- 1 ai usertest 32 Nov 14  2023 DIR/dir/alpha
+-rw-r--r-- 1 ai usertest  5 Nov 14  2023 DIR/dir/beta
+lrwxrwxrwx 1 ai usertest  4 Nov 14  2023 DIR/dir/link -> beta
+-rwxr-xr-x 1 ai usertest 10 Nov 14  2023 DIR/dir/run
+== missing fails
+-- exit 2

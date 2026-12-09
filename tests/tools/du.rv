@@ -1,0 +1,144 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/du.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// du: estimate file space usage, as POSIX and GNU du
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool all, bytes, human, kbytes, summary, total;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'a', "all", null, Kind.Flag, { .flag = &o.all },
+    "write counts for all files, not just directories" },
+    { 'b', "bytes", null, Kind.Flag, { .flag = &o.bytes },
+    "equivalent to '--apparent-size --block-size=1'" },
+    { 'c', "total", null, Kind.Flag, { .flag = &o.total }, "produce a grand total" },
+    { 'h', "human-readable", null, Kind.Flag, { .flag = &o.human },
+    "print sizes in human readable format" },
+    { 'k', null, null, Kind.Flag, { .flag = &o.kbytes }, "like --block-size=1K" },
+    { 's', "summarize", null, Kind.Flag, { .flag = &o.summary },
+    "display only a total for each argument" },
+];
+
+fn fmt_human(u64 bytes, *u8 buf, isize n) {
+    if bytes < 1024 {
+        snprintf(buf, n, "%u", bytes);
+        return;
+    }
+    const [4]u8 SUF = ['K', 'M', 'G', 'T'];
+    u64 unit = 1024;
+    isize idx = 0;
+    while idx < 3 && bytes >= unit * 1024 {
+        unit *= 1024;
+        idx += 1;
+    }
+    // tenths rounded up, matching GNU human_readable(human_ceiling)
+    u64 tenths = (bytes * 10 + unit - 1) / unit;
+    if tenths < 100 {
+        snprintf(buf, n, "%u.%u%c", tenths / 10, tenths % 10, SUF[idx]);
+    } else {
+        u64 whole = (bytes + unit - 1) / unit;
+        snprintf(buf, n, "%u%c", whole, SUF[idx]);
+    }
+}
+
+fn emit_size(*Writer w, u64 units, *u8 path) {
+    [64]u8 buf;
+    if o.human {
+        u64 bytes = if (o.bytes) units else units * 512;
+        fmt_human(bytes, &buf[0], sizeof(buf));
+    } else if o.bytes {
+        snprintf(&buf[0], sizeof(buf), "%u", units);
+    } else {
+        snprintf(&buf[0], sizeof(buf), "%u", (units + 1) / 2);
+    }
+    w.cstr(&buf[0]);
+    w.byte('\t');
+    w.cstr(path);
+    w.byte('\n');
+}
+
+fn bool is_dots(*u8 name) {
+    name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))
+}
+
+fn u64, bool walk(*Writer w, *u8 path, isize depth) {
+    Stat st;
+    i64 sr = lstat(path, &st);
+    if sr < 0 {
+        fprintf(2, "du: cannot access '%s': %s\n", path, strerror(sr));
+        return 0, false;
+    }
+
+    u64 sum = if (o.bytes) st.size else st.blocks;
+    bool ok = true;
+    if st.is_dir() {
+        Dir d(path);
+        if !d.ok() {
+            fprintf(2, "du: cannot read directory '%s': %s\n", path, strerror(d.err));
+            ok = false;
+        } else {
+            Vec<*u8> names;
+            *u8 name = null;
+            u8 dtype = 0;
+            while d.next(&name, &dtype) {
+                if (is_dots(name))
+                    continue;
+                isize n = strlen(name) as isize;
+                *u8 copy = alloc(n as i64 + 1);
+                mem_copy(copy, name, n + 1);
+                names.push(copy);
+            }
+            String child;
+            for (isize i = 0; i < names.len(); i += 1) {
+                *u8 entry = *names.at(i);
+                child.clear();
+                child.append_c(path);
+                if (child.len() > 0 && child.at(child.len() - 1) != '/')
+                    child.push('/');
+                child.append_c(entry);
+                free(entry);
+                u64 sub, bool sub_ok = walk(w, child.c(), depth + 1);
+                sum += sub;
+                if (!sub_ok)
+                    ok = false;
+            }
+        }
+        if (depth == 0 || !o.summary)
+            emit_size(w, sum, path);
+    } else if depth == 0 || (o.all && !o.summary) {
+        emit_size(w, sum, path);
+    }
+    return sum, ok;
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("du", "[OPTION]... [FILE]...", "Summarize device usage of the set of FILEs.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    Writer w(1);
+    u64 grand = 0;
+    isize rc = 0;
+    if a.operands == 0 {
+        u64 sz, bool ok = walk(&w, ".", 0);
+        grand += sz;
+        if (!ok)
+            rc = 1;
+    } else {
+        for (isize i = 0; i < a.operands; i += 1) {
+            u64 sz, bool ok = walk(&w, a.operand(i), 0);
+            grand += sz;
+            if (!ok)
+                rc = 1;
+        }
+    }
+    if (o.total)
+        emit_size(&w, grand, "total");
+    w.flush();
+    if (w.err != 0) 1 else rc
+}

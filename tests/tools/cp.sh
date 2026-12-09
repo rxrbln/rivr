@@ -1,0 +1,47 @@
+#!/bin/sh
+# rivr - the cases of tests/tools/cp.rv (PROG=cp tests/tools/cp.sh DIR > tests/tools/cp.expect)
+# Copyright (C) 2026 René Rebe <rene@exactco.de>
+# SPDX-License-Identifier: GPL-2.0-only
+d=$1
+rm -rf "$d"
+umask 022
+mkdir -p "$d/src/sub" "$d/dest" || exit 1
+printf 'hello world\n' > "$d/src/a.txt"
+printf 'second file\n' > "$d/src/b.txt"
+printf 'nested data\n' > "$d/src/sub/c.txt"
+chmod 750 "$d/src/a.txt"
+touch -d @1700000000 "$d/src/a.txt"
+ln -s a.txt "$d/src/link.txt"
+export LC_ALL=C
+
+echo "== single file"
+$PROG "$d/src/a.txt" "$d/copy1.txt"
+echo "-- exit $? content=$(cat "$d/copy1.txt")"
+
+echo "== -p preserve mode and mtime"
+$PROG -p "$d/src/a.txt" "$d/copy_p.txt"
+echo "-- exit $? mode=$(stat -c %a "$d/copy_p.txt") mtime=$(stat -c %Y "$d/copy_p.txt")"
+
+echo "== -f overwrite readonly"
+printf 'old\n' > "$d/ro.txt"
+chmod 444 "$d/ro.txt"
+$PROG -f "$d/src/b.txt" "$d/ro.txt"
+echo "-- exit $? content=$(cat "$d/ro.txt")"
+
+echo "== multiple into dir"
+$PROG "$d/src/a.txt" "$d/src/b.txt" "$d/dest"
+echo "-- exit $? a=$(cat "$d/dest/a.txt") b=$(cat "$d/dest/b.txt")"
+
+echo "== dir without -r fails"
+$PROG "$d/src" "$d/nodir" 2>/dev/null
+echo "-- exit $?"
+
+echo "== -a archive recursive with symlink"
+$PROG -a "$d/src" "$d/arch"
+echo "-- exit $? c=$(cat "$d/arch/sub/c.txt") mode=$(stat -c %a "$d/arch/a.txt") mtime=$(stat -c %Y "$d/arch/a.txt") link=$(readlink "$d/arch/link.txt")"
+
+echo "== -rP recursive no-deref"
+$PROG -rP "$d/src" "$d/rec"
+echo "-- exit $? c=$(cat "$d/rec/sub/c.txt") link=$(readlink "$d/rec/link.txt")"
+
+rm -rf "$d"

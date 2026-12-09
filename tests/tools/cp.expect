@@ -1,0 +1,14 @@
+== single file
+-- exit 0 content=hello world
+== -p preserve mode and mtime
+-- exit 0 mode=750 mtime=1700000000
+== -f overwrite readonly
+-- exit 0 content=second file
+== multiple into dir
+-- exit 0 a=hello world b=second file
+== dir without -r fails
+-- exit 1
+== -a archive recursive with symlink
+-- exit 0 c=nested data mode=750 mtime=1700000000 link=a.txt
+== -rP recursive no-deref
+-- exit 0 c=nested data link=a.txt

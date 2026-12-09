@@ -1,0 +1,120 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/df.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// df: report file system space usage, as POSIX and GNU df
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool human, inodes, kbytes, posix;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'h', "human-readable", null, Kind.Flag, { .flag = &o.human },
+    "print sizes in powers of 1024" },
+    { 'i', "inodes", null, Kind.Flag, { .flag = &o.inodes },
+    "list inode information instead of block usage" },
+    { 'k', null, null, Kind.Flag, { .flag = &o.kbytes }, "like --block-size=1K" },
+    { 'P', "portability", null, Kind.Flag, { .flag = &o.posix }, "use the POSIX output format" },
+];
+
+fn fmt_human(u64 bytes, *u8 buf, isize n) {
+    if bytes < 1024 {
+        snprintf(buf, n, "%u", bytes);
+        return;
+    }
+    const [4]u8 SUF = ['K', 'M', 'G', 'T'];
+    u64 unit = 1024;
+    isize idx = 0;
+    while idx < 3 && bytes >= unit * 1024 {
+        unit *= 1024;
+        idx += 1;
+    }
+    u64 tenths = (bytes * 10 + unit - 1) / unit;
+    if tenths < 100 {
+        snprintf(buf, n, "%u.%u%c", tenths / 10, tenths % 10, SUF[idx]);
+    } else {
+        u64 whole = (bytes + unit - 1) / unit;
+        snprintf(buf, n, "%u%c", whole, SUF[idx]);
+    }
+}
+
+fn fmt_val(u64 v, bool human_bytes, *u8 buf, isize n) {
+    if (human_bytes)
+        fmt_human(v, buf, n);
+    else
+        snprintf(buf, n, "%u", v);
+}
+
+fn bool report_one(*Writer w, *u8 path) {
+    StatFs sfs;
+    i64 r = statfs(path, &sfs);
+    if r < 0 {
+        fprintf(2, "df: %s: %s\n", path, strerror(r));
+        return false;
+    }
+
+    u64 total = 0, used = 0, avail = 0;
+    bool hbytes = false;
+    if o.inodes {
+        total = sfs.f_files;
+        used = if (sfs.f_files >= sfs.f_ffree) sfs.f_files - sfs.f_ffree else 0;
+        avail = sfs.f_ffree;
+    } else if o.human {
+        total = sfs.f_blocks * sfs.f_bsize;
+        u64 free_b = sfs.f_bfree * sfs.f_bsize;
+        used = if (total >= free_b) total - free_b else 0;
+        avail = sfs.f_bavail * sfs.f_bsize;
+        hbytes = true;
+    } else {
+        // 1K blocks
+        total = (sfs.f_blocks * sfs.f_bsize) / 1024;
+        u64 free_k = (sfs.f_bfree * sfs.f_bsize) / 1024;
+        used = if (total >= free_k) total - free_k else 0;
+        avail = (sfs.f_bavail * sfs.f_bsize) / 1024;
+    }
+
+    u64 denom = used + avail;
+    u64 pct = if (denom == 0) 0 else (used * 100 + denom - 1) / denom;
+    [32]u8 stot, sused, savail;
+    fmt_val(total, hbytes, &stot[0], sizeof(stot));
+    fmt_val(used, hbytes, &sused[0], sizeof(sused));
+    fmt_val(avail, hbytes, &savail[0], sizeof(savail));
+
+    [256]u8 line;
+    snprintf(&line[0], sizeof(line), "%-14s %10s %10s %10s %3u%% %s\n", path, &stot[0], &sused[0],
+        &savail[0], pct, path);
+    w.cstr(&line[0]);
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("df", "[OPTION]... [FILE]...",
+        "Show information about the file system on which each FILE resides.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    Writer w(1);
+    if (o.inodes)
+        w.cstr("Filesystem         Inodes      IUsed      IFree IUse% Mounted on\n");
+    else if (o.posix)
+        w.cstr("Filesystem     1024-blocks       Used  Available Capacity Mounted on\n");
+    else if (o.human)
+        w.cstr("Filesystem           Size       Used      Avail Use% Mounted on\n");
+    else
+        w.cstr("Filesystem      1K-blocks       Used  Available Use% Mounted on\n");
+
+    isize rc = 0;
+    if a.operands == 0 {
+        if (!report_one(&w, "/"))
+            rc = 1;
+    } else {
+        for (isize i = 0; i < a.operands; i += 1)
+            if (!report_one(&w, a.operand(i)))
+                rc = 1;
+    }
+    w.flush();
+    if (w.err != 0) 1 else rc
+}

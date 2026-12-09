@@ -1,0 +1,18 @@
+== -k /
+-- exit 0
+H: Filesystem 1K-blocks Used Available Use% Mounted on
+R: ok ok ok
+== -P /
+-- exit 0
+H: Filesystem 1024-blocks Used Available Capacity Mounted on
+R: ok ok ok
+== -h /
+-- exit 0
+H: Filesystem Size Used Avail Use% Mounted on
+R: ok ok ok
+== -i /
+-- exit 0
+H: Filesystem Inodes IUsed IFree IUse% Mounted on
+R: ok ok ok
+== missing fails
+-- exit 1

@@ -1,0 +1,55 @@
+#!/bin/sh
+# rivr - the cases of tests/tools/ls.rv (PROG=ls tests/tools/ls.sh DIR > tests/tools/ls.expect)
+# Copyright (C) 2026 René Rebe <rene@exactco.de>
+# SPDX-License-Identifier: GPL-2.0-only
+d=$1
+rm -rf "$d"
+umask 022
+mkdir -p "$d/dir/sub" || exit 1
+printf 'small' > "$d/dir/beta"
+printf '0123456789abcdef0123456789abcdef' > "$d/dir/alpha"
+printf '#!/bin/sh\n' > "$d/dir/run"
+printf 'secret' > "$d/dir/.hidden"
+chmod 644 "$d/dir/alpha" "$d/dir/beta" "$d/dir/.hidden"
+chmod 755 "$d/dir/run" "$d/dir/sub"
+ln -s beta "$d/dir/link"
+touch -d @1700000100 "$d/dir/alpha"
+touch -d @1700000300 "$d/dir/beta"
+touch -d @1700000200 "$d/dir/run"
+touch -d @1700000050 "$d/dir/sub"
+touch -d @1700000000 "$d/dir/.hidden"
+touch -h -d @1700000250 "$d/dir/link"
+export LC_ALL=C TZ=UTC
+
+echo "== default"
+$PROG "$d/dir"
+
+echo "== -a"
+$PROG -a "$d/dir"
+
+echo "== -A"
+$PROG -A "$d/dir"
+
+echo "== -1 -r"
+$PROG -1 -r "$d/dir"
+
+echo "== -S (by size)"
+$PROG -S "$d/dir/alpha" "$d/dir/beta" "$d/dir/run" | sed "s|$d|DIR|g"
+
+echo "== -t (by mtime)"
+$PROG -t "$d/dir"
+
+echo "== -F (classify)"
+$PROG -F "$d/dir"
+
+echo "== -d"
+$PROG -d "$d/dir" | sed "s|$d|DIR|g"
+
+echo "== -l files"
+$PROG -l "$d/dir/alpha" "$d/dir/beta" "$d/dir/run" "$d/dir/link" | sed "s|$d|DIR|g"
+
+echo "== missing fails"
+$PROG "$d/nope" 2>/dev/null
+echo "-- exit $?"
+
+rm -rf "$d"
