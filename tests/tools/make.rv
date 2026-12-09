@@ -1,0 +1,664 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/errno.rv lib/std/fs.rv lib/std/proc.rv
+// driver: tests/tools/make.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// make: minimal POSIX make (variables, automatic vars, rules, .PHONY, mtime,
+// circular dependency detection, -f, -C, -n, -s, -B)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Arena {
+    Vec<*u8> ptrs;
+
+    ~Arena() {
+        for (isize i = 0; i < ptrs.len(); i += 1)
+            free(*ptrs.at(i));
+    }
+
+    fn *u8 dup(*u8 s, isize n) {
+        *u8 p = alloc(n as i64 + 1);
+        mem_copy(p, s, n);
+        p[n] = 0;
+        ptrs.push(p);
+        p
+    }
+
+    fn *u8 dup_str(Str s) return dup(s.p, s.n);
+    fn *u8 dup_c(*u8 s) return dup(s, strlen(s) as isize);
+}
+
+struct Var {
+    *u8 name, val;
+    bool simple, cli;
+}
+
+struct Rule {
+    *u8 name;
+    bool phony, has_rule, rebuilt;
+    i32 state;  // 0 unvisited, 1 visiting, 2 done
+}
+
+struct Item {
+    isize rule;
+    *u8 text;
+}
+
+struct AutoVars {
+    *u8 target, first_prereq, all_prereqs, stem;
+}
+
+struct Make {
+    Arena arena;
+    Vec<Var> vars;
+    Vec<Rule> rules;
+    Vec<Item> prereqs, recipes;
+    **u8 envp;
+    bool dry_run, silent, always_make;
+
+    fn isize find_var(*u8 name) {
+        for (isize i = 0; i < vars.len(); i += 1)
+            if (strcmp(vars.at(i).name, name) == 0)
+                return i;
+        -1
+    }
+
+    fn *u8 get_env(*u8 name) {
+        if (envp == null)
+            return null;
+        isize n = strlen(name) as isize;
+        for (isize i = 0; envp[i] != null; i += 1) {
+            *u8 e = envp[i];
+            if (mem_eq(e, name, n) && e[n] == '=')
+                return &e[n + 1];
+        }
+        null
+    }
+
+    fn set_var(*u8 name, *u8 val, bool simple, bool cli) {
+        isize idx = find_var(name);
+        if idx >= 0 {
+            *Var v = vars.at(idx);
+            if (v.cli && !cli)
+                return;
+            v.val = arena.dup_c(val);
+            v.simple = simple;
+            if (cli)
+                v.cli = true;
+            return;
+        }
+        Var v = { .name = arena.dup_c(name), .val = arena.dup_c(val), .simple = simple,
+            .cli = cli };
+        vars.push(v);
+    }
+
+    fn isize get_rule(*u8 name) {
+        for (isize i = 0; i < rules.len(); i += 1)
+            if (strcmp(rules.at(i).name, name) == 0)
+                return i;
+        Rule r = { .name = arena.dup_c(name) };
+        rules.push(r);
+        rules.len() - 1
+    }
+
+    fn isize find_rule(*u8 name) {
+        for (isize i = 0; i < rules.len(); i += 1)
+            if (strcmp(rules.at(i).name, name) == 0)
+                return i;
+        -1
+    }
+
+    fn bool has_recipe(isize r) {
+        for (isize i = 0; i < recipes.len(); i += 1)
+            if (recipes.at(i).rule == r)
+                return true;
+        false
+    }
+
+    fn clear_recipes(isize r) {
+        for (isize i = 0; i < recipes.len(); i += 1)
+            if (recipes.at(i).rule == r)
+                recipes.at(i).rule = -1;
+    }
+
+    fn expand_into(*u8 s, *AutoVars av, i32 depth, *String out) {
+        if (depth > 64)
+            return;
+        isize n = strlen(s) as isize;
+        for (isize i = 0; i < n; i += 1) {
+            if s[i] != '$' {
+                out.push(s[i]);
+                continue;
+            }
+            if i + 1 >= n {
+                out.push('$');
+                break;
+            }
+            u8 c = s[i + 1];
+            if c == '$' {
+                out.push('$');
+                i += 1;
+                continue;
+            }
+            String vname;
+            if c == '(' || c == '{' {
+                u8 close = if (c == '(') ')' else '}';
+                isize j = i + 2, nest = 1;
+                while j < n && nest > 0 {
+                    if (s[j] == c)
+                        nest += 1;
+                    else if (s[j] == close)
+                        nest -= 1;
+                    if (nest > 0)
+                        j += 1;
+                }
+                if nest == 0 {
+                    String raw;
+                    raw.append_bytes(&s[i + 2], j - (i + 2));
+                    expand_into(raw.c(), av, depth + 1, &vname);
+                    i = j;
+                } else {
+                    out.push('$');
+                    continue;
+                }
+            } else {
+                vname.push(c);
+                i += 1;
+            }
+
+            if av != null && vname.len() == 1 {
+                u8 k = vname.at(0);
+                if k == '@' {
+                    if (av.target != null)
+                        out.append_c(av.target);
+                    continue;
+                } else if k == '<' {
+                    if (av.first_prereq != null)
+                        out.append_c(av.first_prereq);
+                    continue;
+                } else if k == '^' {
+                    if (av.all_prereqs != null)
+                        out.append_c(av.all_prereqs);
+                    continue;
+                } else if k == '*' {
+                    if (av.stem != null)
+                        out.append_c(av.stem);
+                    continue;
+                }
+            }
+
+            isize vi = find_var(vname.c());
+            if vi >= 0 {
+                *Var v = vars.at(vi);
+                if (v.simple)
+                    out.append_c(v.val);
+                else
+                    expand_into(v.val, av, depth + 1, out);
+            } else {
+                *u8 ev = get_env(vname.c());
+                if (ev != null)
+                    out.append_c(ev);
+            }
+        }
+    }
+
+    fn *u8 expand(*u8 s, *AutoVars av) {
+        String out;
+        expand_into(s, av, 0, &out);
+        arena.dup_str(out.view())
+    }
+
+    fn bool parse(*u8 path) {
+        i64 fd = if (strcmp(path, "-") == 0) 0 else open(path, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "make: %s: %s\n", path, strerror(-fd));
+            return false;
+        }
+        String content;
+        [8192]u8 buf;
+        while true {
+            i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+            if r < 0 {
+                if (fd != 0)
+                    close(fd);
+                fprintf(2, "make: %s: %s\n", path, strerror(-r));
+                return false;
+            }
+            if (r == 0)
+                break;
+            content.append_bytes(&buf[0], r as isize);
+        }
+        if (fd != 0)
+            close(fd);
+
+        *u8 src = content.c();
+        isize len = content.len(), pos = 0;
+        Vec<isize> cur_targets;
+
+        while pos < len {
+            bool is_recipe = src[pos] == '\t';
+            String line;
+            if is_recipe {
+                pos += 1;
+                while pos < len {
+                    if src[pos] == '\\' && pos + 1 < len && src[pos + 1] == '\n' {
+                        line.push('\\');
+                        line.push('\n');
+                        pos += 2;
+                        if (pos < len && src[pos] == '\t')
+                            pos += 1;
+                    } else if src[pos] == '\n' {
+                        pos += 1;
+                        break;
+                    } else {
+                        line.push(src[pos]);
+                        pos += 1;
+                    }
+                }
+                if cur_targets.len() > 0 {
+                    *u8 rec = arena.dup_str(line.view());
+                    for (isize i = 0; i < cur_targets.len(); i += 1) {
+                        Item it = { .rule = *cur_targets.at(i), .text = rec };
+                        recipes.push(it);
+                    }
+                }
+                continue;
+            }
+
+            // non-recipe line: join backslash continuations
+            while pos < len {
+                if src[pos] == '\\' && pos + 1 < len && src[pos + 1] == '\n' {
+                    pos += 2;
+                    while (pos < len && (src[pos] == ' ' || src[pos] == '\t'))
+                        pos += 1;
+                    while (line.len() > 0 && (line.at(line.len() - 1) == ' ' ||
+                            line.at(line.len() - 1) == '\t'))
+                        line.set_len(line.len() - 1);
+                    line.push(' ');
+                } else if src[pos] == '\n' {
+                    pos += 1;
+                    break;
+                } else {
+                    line.push(src[pos]);
+                    pos += 1;
+                }
+            }
+
+            // strip comments
+            isize hash = -1;
+            for (isize i = 0; i < line.len(); i += 1) {
+                if line.at(i) == '#' && (i == 0 || line.at(i - 1) != '\\') {
+                    hash = i;
+                    break;
+                }
+            }
+            if (hash >= 0)
+                line.set_len(hash);
+
+            Str lv = line.view();
+            Str trimmed = lv.trim();
+            if (trimmed.n == 0)
+                continue;
+
+            cur_targets.clear();
+
+            // classify: variable assignment vs rule (scan for = or : outside $(...))
+            isize eq_pos = -1, col_pos = -1, nest = 0;
+            for (isize i = 0; i < trimmed.n; i += 1) {
+                u8 c = trimmed.p[i];
+                if c == '$' && i + 1 < trimmed.n && (trimmed.p[i + 1] == '(' ||
+                        trimmed.p[i + 1] == '{') {
+                    nest += 1;
+                    i += 1;
+                } else if nest > 0 && (c == ')' || c == '}') {
+                    nest -= 1;
+                } else if nest == 0 {
+                    if c == '=' && eq_pos < 0 {
+                        eq_pos = i;
+                        break;
+                    }
+                    if c == ':' {
+                        if i + 1 < trimmed.n && trimmed.p[i + 1] == '=' {
+                            eq_pos = i + 1;
+                            break;
+                        }
+                        if i + 2 < trimmed.n && trimmed.p[i + 1] == ':' && trimmed.p[i + 2] == '=' {
+                            eq_pos = i + 2;
+                            break;
+                        }
+                        if (col_pos < 0)
+                            col_pos = i;
+                    }
+                }
+            }
+
+            if eq_pos >= 0 && (col_pos < 0 || eq_pos < col_pos) {
+                u8 op = '=';
+                isize name_end = eq_pos;
+                if eq_pos >= 2 && trimmed.p[eq_pos - 1] == ':' && trimmed.p[eq_pos - 2] == ':' {
+                    op = ':';
+                    name_end = eq_pos - 2;
+                } else if eq_pos >= 1 && (trimmed.p[eq_pos - 1] == ':' ||
+                        trimmed.p[eq_pos - 1] == '?' || trimmed.p[eq_pos - 1] == '+') {
+                    op = trimmed.p[eq_pos - 1];
+                    name_end = eq_pos - 1;
+                }
+                Str lhs0 = trimmed.slice(0, name_end), rhs0 = trimmed.slice(eq_pos + 1, trimmed.n);
+                Str lhs = lhs0.trim(), rhs = rhs0.trim_left();
+                String nbuf, vbuf;
+                nbuf.append(lhs);
+                vbuf.append(rhs);
+                *u8 vname = expand(nbuf.c(), null);
+
+                if op == '=' {
+                    set_var(vname, vbuf.c(), false, false);
+                } else if op == ':' {
+                    *u8 exp = expand(vbuf.c(), null);
+                    set_var(vname, exp, true, false);
+                } else if op == '?' {
+                    if (find_var(vname) < 0 && get_env(vname) == null)
+                        set_var(vname, vbuf.c(), false, false);
+                } else if op == '+' {
+                    isize idx = find_var(vname);
+                    if idx < 0 {
+                        set_var(vname, vbuf.c(), false, false);
+                    } else if !vars.at(idx).cli {
+                        *Var v = vars.at(idx);
+                        String joined;
+                        joined.append_c(v.val);
+                        if (joined.len() > 0 && vbuf.len() > 0)
+                            joined.push(' ');
+                        if (v.simple)
+                            joined.append_c(expand(vbuf.c(), null));
+                        else
+                            joined.append(vbuf.view());
+                        v.val = arena.dup_str(joined.view());
+                    }
+                }
+                continue;
+            }
+
+            if col_pos < 0 {
+                fprintf(2, "make: %s: missing separator\n", path);
+                return false;
+            }
+
+            // split rule into targets : prereqs [; inline_cmd]
+            Str tpart = trimmed.slice(0, col_pos);
+            Str rest = trimmed.slice(col_pos + 1, trimmed.n);
+            isize semi = rest.find_byte(';', 0);
+            Str ppart = rest, icmd;
+            if semi >= 0 {
+                ppart = rest.slice(0, semi);
+                icmd = rest.slice(semi + 1, rest.n);
+            }
+
+            String tbuf, pbuf;
+            tbuf.append(tpart);
+            pbuf.append(ppart);
+            *u8 texp = expand(tbuf.c(), null);
+            *u8 pexp = expand(pbuf.c(), null);
+
+            Str tstr(texp, strlen(texp) as isize);
+            Words tw(tstr);
+            Str tok;
+            bool is_phony_decl = false;
+            while tw.next(&tok) {
+                if tok.eq_c(".PHONY") {
+                    is_phony_decl = true;
+                } else {
+                    isize ri = get_rule(arena.dup_str(tok));
+                    rules.at(ri).has_rule = true;
+                    cur_targets.push(ri);
+                }
+            }
+
+            Str pstr(pexp, strlen(pexp) as isize);
+            Words pw(pstr);
+            while pw.next(&tok) {
+                *u8 pname = arena.dup_str(tok);
+                if is_phony_decl {
+                    isize ri = get_rule(pname);
+                    rules.at(ri).phony = true;
+                } else {
+                    for (isize i = 0; i < cur_targets.len(); i += 1) {
+                        Item it = { .rule = *cur_targets.at(i), .text = pname };
+                        prereqs.push(it);
+                    }
+                }
+            }
+
+            if icmd.n > 0 && cur_targets.len() > 0 {
+                *u8 rec = arena.dup_str(icmd);
+                for (isize i = 0; i < cur_targets.len(); i += 1) {
+                    clear_recipes(*cur_targets.at(i));
+                    Item it = { .rule = *cur_targets.at(i), .text = rec };
+                    recipes.push(it);
+                }
+            }
+        }
+        true
+    }
+
+    fn bool is_newer(*Stat a, *Stat b) {
+        a.mtime_sec > b.mtime_sec || (a.mtime_sec == b.mtime_sec && a.mtime_nsec > b.mtime_nsec)
+    }
+
+    fn i32 build(*u8 name, bool top) {
+        isize ri = find_rule(name);
+        if ri < 0 {
+            Stat st;
+            if (stat(name, &st) == 0)
+                return 0;
+            fprintf(2, "make: *** No rule to make target '%s'.  Stop.\n", name);
+            return 2;
+        }
+        if (rules.at(ri).state == 2)
+            return 0;
+        if rules.at(ri).state == 1 {
+            fprintf(2, "make: Circular %s <- %s dependency dropped.\n", name, name);
+            return 0;
+        }
+        rules.at(ri).state = 1;
+
+        Stat tst;
+        bool exists = !rules.at(ri).phony && stat(name, &tst) == 0;
+        bool need = always_make || rules.at(ri).phony || !exists;
+        bool any_prereq_rebuilt = false;
+
+        *u8 first_pre = null;
+        String all_pre;
+        Vec<*u8> seen_pre;
+
+        for (isize i = 0; i < prereqs.len(); i += 1) {
+            if (prereqs.at(i).rule != ri)
+                continue;
+            *u8 p = prereqs.at(i).text;
+            if (first_pre == null)
+                first_pre = p;
+            bool dup = false;
+            for (isize j = 0; j < seen_pre.len(); j += 1)
+                if (strcmp(*seen_pre.at(j), p) == 0)
+                    dup = true;
+            if !dup {
+                if (all_pre.len() > 0)
+                    all_pre.push(' ');
+                all_pre.append_c(p);
+                seen_pre.push(p);
+            }
+
+            isize pri = find_rule(p);
+            if pri >= 0 && rules.at(pri).state == 1 {
+                fprintf(2, "make: Circular %s <- %s dependency dropped.\n", name, p);
+                continue;
+            }
+            i32 rc = build(p, false);
+            if (rc != 0)
+                return rc;
+            if pri >= 0 && (rules.at(pri).rebuilt || rules.at(pri).phony) {
+                need = true;
+                any_prereq_rebuilt = true;
+            } else if exists {
+                Stat pst;
+                if (stat(p, &pst) == 0 && is_newer(&pst, &tst))
+                    need = true;
+            }
+        }
+
+        bool ran = false;
+        if need {
+            // compute stem ($*): strip final .ext if present
+            isize nlen = strlen(name) as isize, dot = -1;
+            for (isize i = nlen - 1; i >= 0; i -= 1) {
+                if (name[i] == '/')
+                    break;
+                if name[i] == '.' {
+                    dot = i;
+                    break;
+                }
+            }
+            *u8 stem = if (dot > 0) arena.dup(name, dot) else "";
+            AutoVars av = { .target = name, .first_prereq = first_pre, .all_prereqs = all_pre.c(),
+                .stem = stem };
+
+            for (isize i = 0; i < recipes.len(); i += 1) {
+                if (recipes.at(i).rule != ri)
+                    continue;
+                *u8 cmd = expand(recipes.at(i).text, &av);
+                bool line_silent = silent, ignore_err = false;
+                isize k = 0;
+                while cmd[k] == '@' || cmd[k] == '-' || cmd[k] == '+' || cmd[k] == ' ' ||
+                        cmd[k] == '\t' {
+                    if (cmd[k] == '@')
+                        line_silent = true;
+                    else if (cmd[k] == '-')
+                        ignore_err = true;
+                    k += 1;
+                }
+                *u8 run = &cmd[k];
+                if (dry_run || !line_silent)
+                    printf("%s\n", run);
+                ran = true;
+                if !dry_run {
+                    i64 st = run_sh(run, envp);
+                    if st != 0 && !ignore_err {
+                        fprintf(2, "make: *** [%s] Error %d\n", name, st);
+                        return 2;
+                    }
+                }
+            }
+            if (ran || rules.at(ri).phony)
+                rules.at(ri).rebuilt = true;
+        }
+
+        if top && !ran && !any_prereq_rebuilt {
+            if (has_recipe(ri))
+                printf("make: '%s' is up to date.\n", name);
+            else
+                printf("make: Nothing to be done for '%s'.\n", name);
+        }
+
+        rules.at(ri).state = 2;
+        0
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Make mk;
+    mk.envp = &argv[argc + 1];
+    *u8 makefile = null, dir = null;
+    Vec<*u8> goals;
+
+    for (isize i = 1; i < argc; i += 1) {
+        *u8 a = argv[i];
+        if strcmp(a, "--no-print-directory") == 0 {
+            continue;
+        } else if a[0] == '-' && a[1] != 0 {
+            for (isize j = 1; a[j] != 0; j += 1) {
+                u8 c = a[j];
+                if c == 'n' {
+                    mk.dry_run = true;
+                } else if c == 's' {
+                    mk.silent = true;
+                } else if c == 'B' {
+                    mk.always_make = true;
+                } else if c == 'f' {
+                    if a[j + 1] != 0 {
+                        makefile = &a[j + 1];
+                    } else if i + 1 < argc {
+                        i += 1;
+                        makefile = argv[i];
+                    } else {
+                        fprintf(2, "make: option -f requires an argument\n");
+                        return 2;
+                    }
+                    break;
+                } else if c == 'C' {
+                    if a[j + 1] != 0 {
+                        dir = &a[j + 1];
+                    } else if i + 1 < argc {
+                        i += 1;
+                        dir = argv[i];
+                    } else {
+                        fprintf(2, "make: option -C requires an argument\n");
+                        return 2;
+                    }
+                    break;
+                } else {
+                    fprintf(2, "make: invalid option -- '%c'\n", c);
+                    return 2;
+                }
+            }
+        } else {
+            isize eq = mem_chr(a, '=', strlen(a) as isize);
+            if eq > 0 {
+                *u8 vname = mk.arena.dup(a, eq);
+                mk.set_var(vname, &a[eq + 1], true, true);
+            } else {
+                goals.push(a);
+            }
+        }
+    }
+
+    if dir != null {
+        i64 cr = chdir(dir);
+        if cr < 0 {
+            fprintf(2, "make: *** %s: %s.  Stop.\n", dir, strerror(-cr));
+            return 2;
+        }
+    }
+
+    if makefile == null {
+        Stat st;
+        if stat("makefile", &st) == 0 {
+            makefile = "makefile";
+        } else if stat("Makefile", &st) == 0 {
+            makefile = "Makefile";
+        } else {
+            fprintf(2, "make: *** No targets specified and no makefile found.  Stop.\n");
+            return 2;
+        }
+    }
+
+    if (!mk.parse(makefile))
+        return 2;
+
+    if goals.len() == 0 {
+        for (isize i = 0; i < mk.rules.len(); i += 1) {
+            *Rule r = mk.rules.at(i);
+            if r.has_rule && r.name[0] != '.' {
+                goals.push(r.name);
+                break;
+            }
+        }
+        if goals.len() == 0 {
+            fprintf(2, "make: *** No targets.  Stop.\n");
+            return 2;
+        }
+    }
+
+    for (isize i = 0; i < goals.len(); i += 1) {
+        i32 rc = mk.build(*goals.at(i), true);
+        if (rc != 0)
+            return rc as isize;
+    }
+    0
+}

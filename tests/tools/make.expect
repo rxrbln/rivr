@@ -1,0 +1,67 @@
+== default build (from scratch)
+== build all
+echo alpha > a.txt
+echo beta > b.txt
+building out.o from a.txt (all: a.txt b.txt, stem: out)
+cat a.txt b.txt > out.o
+-- exit 0
+alpha
+beta
+== up to date
+== up to date
+make: Nothing to be done for 'all'.
+-- exit 0
+== touch target older -> rebuild
+== rebuild after touch
+building out.o from a.txt (all: a.txt b.txt, stem: out)
+cat a.txt b.txt > out.o
+-- exit 0
+== -B always make
+== always make -B
+echo alpha > a.txt
+echo beta > b.txt
+building out.o from a.txt (all: a.txt b.txt, stem: out)
+cat a.txt b.txt > out.o
+-- exit 0
+== -n dry run
+== dry run -n
+rm -f out.o a.txt b.txt
+-- exit 0
+== -s silent
+== silent -s
+-- exit 0
+== silent build
+building out.o from a.txt (all: a.txt b.txt, stem: out)
+-- exit 0
+== variables, deferred vs simple, ?=, +=, CLI override, env
+== vars with env
+A=hi B=hello world C=from_env D=hi LIST=one two three DOLLAR=
+-- exit 0
+== vars with cli override
+A=override B=override world C=cli D=override LIST=one two three DOLLAR=
+-- exit 0
+== -f alt.mk
+== alt.mk
+from alt.mk: works
+-- exit 0
+== -C sub
+== sub dir
+in sub
+-- exit 0
+== - prefix ignores error
+== ignore error
+false
+after-ignored
+-- exit 0
+== failing recipe exits 2
+== fail recipe
+-- exit 2
+== circular dependency
+== cycle
+b
+a
+-- exit 0
+circular detected
+== missing target exits 2
+== missing target
+-- exit 2
