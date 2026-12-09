@@ -196,6 +196,7 @@ struct Sel : ISel {
     return t;
   }
 
+  bool vexScalar() const { return !m32 && (T->ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)); }
   // d = a op [m] for the folded load b
   bool fmem(u32 op, Inst* d, Inst* a, Inst* b, u32 p) {
     if (!memLoad(b))
@@ -203,7 +204,10 @@ struct Sel : ISel {
     u32 ra = reg(a);
     MInst m = sse((u16)op, v(d), 0, p);
     memAt(m, b, 2);
-    put(mov(v(d), ra));
+    if (vexScalar())
+      m.r[1] = ra;
+    else
+      put(mov(v(d), ra));
     put(m);
     return true;
   }
@@ -243,8 +247,12 @@ struct Sel : ISel {
       if (fmem(FADDM + ((int)i->op - (int)::Op::FAdd), i, a, b, p))
         break;
       u32 ra = reg(a), rb = reg(b);
-      put(mov(v(i), ra));
-      put(sse(ops[(int)i->op - (int)::Op::FAdd], v(i), rb, p));
+      MInst m = sse(ops[(int)i->op - (int)::Op::FAdd], v(i), rb, p);
+      if (vexScalar())
+        m.r[1] = ra;
+      else
+        put(mov(v(i), ra));
+      put(m);
       break;
     }
     case ::Op::FSqrt: {
@@ -767,7 +775,7 @@ struct Sel : ISel {
       }
       switch (u->op) {
       case ::Op::FAdd:
-      case ::Op::FMul: return dies(a == l ? b : a, u);
+      case ::Op::FMul: return vexScalar() || dies(a == l ? b : a, u);
       case ::Op::FEq:
       case ::Op::FNe: return true;
       case ::Op::FSub:

@@ -518,6 +518,94 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
   if (addrIndexed(s, b1, i1, s1, o1) && addrIndexed(l, b2, i2, s2, o2) && i1 == i2 && s1 == s2 &&
       (b1 == b2 || (b1->op == b2->op && (b1->op == Op::Slot || b1->op == Op::Global) && b1->imm == b2->imm)))
     return !n || !m || (o1 < o2 + (i64)m && o2 < o1 + (i64)n);
+  // symbolic difference: same base/IV differing by a non-zero scaled stride
+  // (e.g. data[i] vs data[i + 2*dual] with dual > 0)
+  if (n && m && at && domEpoch == f->cfgEpoch) {
+    Inst *ps = bs, *pl = bl;
+    i64 os = ds, ol = dl;
+    // peel matching same-step induction phis in the same header
+    if (ps->op == Op::Phi && pl->op == Op::Phi && ps->bb == pl->bb && ps->args.n == 2 && pl->args.n == 2) {
+      auto stepOf = [](Inst* phi, Inst* arg) -> Inst* {
+        if (arg->op != Op::Add)
+          return nullptr;
+        return arg->args[0] == phi ? arg->args[1] : arg->args[1] == phi ? arg->args[0]
+                                                                        : nullptr;
+      };
+      for (u32 k = 0; k < 2; k++) {
+        Inst *st1 = stepOf(ps, ps->args[k]), *st2 = stepOf(pl, pl->args[k]);
+        if (st1 && st1 == st2) {
+          i64 d1, d2;
+          ps = addrBase(ps->args[1 - k], d1);
+          pl = addrBase(pl->args[1 - k], d2);
+          os += d1;
+          ol += d2;
+          break;
+        }
+      }
+    }
+    // peel a shared addend (e.g. (a + idx) vs (b + idx))
+    for (u32 depth = 0; depth < 4 && ps->op == Op::Add && pl->op == Op::Add; depth++)
+      if (ps->args[1] == pl->args[1]) {
+        ps = ps->args[0];
+        pl = pl->args[0];
+      } else if (ps->args[0] == pl->args[0]) {
+        ps = ps->args[1];
+        pl = pl->args[1];
+      } else if (ps->args[0] == pl->args[1]) {
+        ps = ps->args[1];
+        pl = pl->args[0];
+      } else if (ps->args[1] == pl->args[0]) {
+        ps = ps->args[0];
+        pl = pl->args[1];
+      } else
+        break;
+    Inst* diff = nullptr;
+    i64 da = os, db = ol;
+    u32 na = n, nb = m;
+    if (ps->op == Op::Add && (ps->args[0] == pl || ps->args[1] == pl))
+      diff = ps->args[0] == pl ? ps->args[1] : ps->args[0];
+    else if (pl->op == Op::Add && (pl->args[0] == ps || pl->args[1] == ps)) {
+      diff = pl->args[0] == ps ? pl->args[1] : pl->args[0];
+      std::swap(da, db);
+      std::swap(na, nb);
+    }
+    if (diff) {
+      Inst* k = nullptr;
+      u64 stride = 0;
+      if (diff->op == Op::Shl && isC(diff->args[1]) && diff->args[1]->imm > 0 && diff->args[1]->imm < 32) {
+        k = diff->args[0];
+        stride = 1ull << (u32)diff->args[1]->imm;
+      } else if (diff->op == Op::Mul && isC(diff->args[1]) && diff->args[1]->imm > 0 && diff->args[1]->imm < (1ll << 32)) {
+        k = diff->args[0];
+        stride = (u64)diff->args[1]->imm;
+      }
+      if (k && stride && db + (i64)nb - da <= (i64)stride) {
+        // prove k >= 1 from a dominating branch condition
+        bool pos = false;
+        for (Block* cur = at; cur && !pos;) {
+          i32 pid = idom[cur->id];
+          if (pid < 0 || (u32)pid == cur->id)
+            break;
+          Block* p = f->blocks[(u32)pid];
+          Inst* t = p->term();
+          if (t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1]) {
+            bool onTrue = t->tgt[0]->preds.n == 1 && dominates(t->tgt[0], at);
+            bool onFalse = !onTrue && t->tgt[1]->preds.n == 1 && dominates(t->tgt[1], at);
+            Inst* c = t->args[0];
+            if (onTrue && ((c->op == Op::LtS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 0) ||
+                           (c->op == Op::LeS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 1)))
+              pos = true;
+            else if (onFalse && ((c->op == Op::LeS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm <= 0) ||
+                                 (c->op == Op::LtS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm <= 1)))
+              pos = true;
+          }
+          cur = p;
+        }
+        if (pos)
+          return false;
+      }
+    }
+  }
   return classesAlias(M, cs, cl);
 }
 

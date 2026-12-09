@@ -1004,12 +1004,13 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case FMIN:
   case FMAX: {
     static const u16 fm[] = {FADDM, FSUBM, FMULM, FDIVM, 0, 0, 0, 0, FMINM, FMAXM};
-    if (j != 2 || m.nu != 2 || m.r[0] != m.r[1] || m.aux > 1)
+    if (j != 2 || m.nu != 2 || (!(ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)) && m.r[0] != m.r[1]) || m.aux > 1)
       return false;
     x.op = fm[m.op - FADD];
     x.nd = 1;
     x.nu = 2;
-    x.r[0] = x.r[1] = m.r[0];
+    x.r[0] = m.r[0];
+    x.r[1] = m.r[1];
     x.r[2] = RSP;
     x.aux = m.aux;
     break;
@@ -1998,8 +1999,11 @@ struct X64Emitter : Emitter {
       r1 = r0;
       r0 = 0;
     }
-    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR) ||
-         (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD)) && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC || (m.op >= ADDM && m.op <= FMAXM) || (m.op >= BTS && m.op <= BTCI)) &&
+    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) ||
+         ((m.op >= FADD && m.op <= FXOR) && (!vexAll || (m.op >= FAND && m.op <= FXOR))) ||
+         (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD)) && !(m.aux & (X_VEX | X_EVEX))) ||
+         m.op == CMOVCC || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
+         (m.op >= BTS && m.op <= BTCI)) &&
         r0 != r1)
       fatal("internal: two-address operands differ");
     // memory operands: the base after the registers, none for RIP relative
@@ -2027,7 +2031,7 @@ struct X64Emitter : Emitter {
     case FMINM:
     case FMAXM: {
       static const u8 op[] = {0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F};
-      sx(m, sse(m), op[m.op - FADDM], r0, r0, mb, false, true, m.imm);
+      sx(m, sse(m), op[m.op - FADDM], r0, r1, mb, false, true, m.imm);
       break;
     }
     case CMPM: rm(0, !m.aux, {0x3B}, r0, mb, m.imm); break;
@@ -2275,11 +2279,11 @@ struct X64Emitter : Emitter {
     case FMUL:
     case FDIV: {
       static const u8 op[] = {0x58, 0x5C, 0x59, 0x5E};
-      sx(m, sse(m), op[m.op - FADD], r0, r0, r2, false);
+      sx(m, sse(m), op[m.op - FADD], r0, r1, r2, false);
       break;
     }
     case FMIN:
-    case FMAX: sx(m, sse(m), m.op == FMIN ? 0x5D : 0x5F, r0, r0, r2, false); break;
+    case FMAX: sx(m, sse(m), m.op == FMIN ? 0x5D : 0x5F, r0, r1, r2, false); break;
     case FSQRT: sx(m, sse(m), 0x51, r0, r1, r1, false); break;
     // 66 0F 3A 0B (sd) / 0A (ss) ib, VEX.LIG with the source in vvvv
     case ROUNDS: {
