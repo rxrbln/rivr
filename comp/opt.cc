@@ -2339,12 +2339,28 @@ void Opt::dominatingConditions() {
     bool got = false;
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
-      if (i->dead || !((i->op == Op::CondBr && i->tgt[0] != i->tgt[1]) || i->op == Op::Select) || isC(i->args[0]))
+      if (i->dead)
+        continue;
+      bool div = (i->op == Op::DivS || i->op == Op::RemS) && isC(i->args[1]) &&
+                 (i->imm == 32 ? (i32)i->args[1]->imm > 0 : i->args[1]->imm > 0);
+      bool br = (i->op == Op::CondBr && i->tgt[0] != i->tgt[1]) || i->op == Op::Select;
+      if (!div && (!br || isC(i->args[0])))
         continue;
       if (!got) {
         fs.clear();
         factsAt(b, fs);
         got = true;
+      }
+      if (div) {
+        Inst zero{};
+        zero.op = Op::Const;
+        zero.ty = IT_W;
+        i64 v = 0;
+        if (decides(fs, Op::LtS, i->args[0], &zero, (u32)i->imm, v) && !v) {
+          i->op = i->op == Op::DivS ? Op::DivU : Op::RemU;
+          changed = true;
+        }
+        continue;
       }
       Inst* c = i->args[0];
       i64 v = 0;

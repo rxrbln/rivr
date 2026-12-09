@@ -864,7 +864,7 @@ struct Opt {
   static bool linear(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& extra, const Loop* L = nullptr, Vec<Sym>* sym = nullptr,
                      u32 depth = 0);
   static bool ivTerm(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& plain, const Loop& L, Vec<Sym>& sym);
-  Inst* exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T);
+  Inst* exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi = false);
   Inst* loopTest(const Loop& L, Block* b);
   bool wordTest(Inst* c, Inst* i0, Inst* n);
   bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr, bool ranges = false);

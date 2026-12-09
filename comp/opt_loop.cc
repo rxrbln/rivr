@@ -1569,7 +1569,7 @@ bool Opt::ivTerm(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& plain, const 
 // its only predecessor before a latch of only a jump (T), continuing
 // into the loop on a compare of the step x with an invariant n: x < n
 // for a step of +1, n < x for -1 (down); its compare, nullptr if none
-Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T) {
+Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi) {
   for (Block* b : f->blocks) {
     Inst* c = loopTest(L, b);
     if (!c || realUsers(c) != 1)
@@ -1577,7 +1577,8 @@ Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T) {
     i64 step = x->args[1]->imm;
     down = c->args[1] == x;
     n = c->args[!down];
-    if (c->args[down] == x && !L.in[n->bb->id] && step == (down ? -1 : 1)) {
+    bool stepOk = multi ? (down ? step < 0 : step > 0) : step == (down ? -1 : 1);
+    if (c->args[down] == x && !L.in[n->bb->id] && stepOk) {
       T = b;
       return c;
     }
@@ -2185,7 +2186,7 @@ bool Opt::lftr() {
       Inst* n = nullptr;
       bool down = false;
       Block* T = nullptr;
-      Inst* cmp = x ? exitTest(L, x, n, down, T) : nullptr;
+      Inst* cmp = x ? exitTest(L, x, n, down, T, true) : nullptr;
       if (!cmp)
         continue;
       bool only = true;
@@ -2195,6 +2196,36 @@ bool Opt::lftr() {
         only &= u == iv || u == cmp || u->op == Op::DbgValue;
       Inst* i0 = iv->args[L.pk];
       if (!only || !wordTest(cmp, i0, n) || !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true))
+        continue;
+      i64 step = x->args[1]->imm;
+      u64 astep = step < 0 ? 0 - (u64)step : (u64)step;
+      auto isMult = [&](Inst* y, u64 s) {
+        bool p2 = (s & (s - 1)) == 0;
+        if (isC(y) && (u64)y->imm % s == 0)
+          return true;
+        if (p2 && y->op == Op::And && isC(y->args[1]) && ((u64)y->args[1]->imm & (s - 1)) == 0)
+          return true;
+        if (y->op == Op::Mul && isC(y->args[1]) && (u64)y->args[1]->imm % s == 0)
+          return true;
+        return y->op == Op::Shl && isC(y->args[1]) && (u64)y->args[1]->imm < 64 && (1ull << y->args[1]->imm) % s == 0;
+      };
+      auto diffMult = [&](Inst* a, Inst* b, u64 s) {
+        if (s == 1)
+          return true;
+        bool p2 = (s & (s - 1)) == 0;
+        if (isC(a) && isC(b) && ((u64)a->imm - (u64)b->imm) % s == 0)
+          return true;
+        if ((b->op == Op::RemS || b->op == Op::RemU) && b->args[0] == a && isC(b->args[1]) && (u64)b->args[1]->imm == s)
+          return true;
+        if (p2 && b->op == Op::And &&
+            ((b->args[0] == a && isC(b->args[1]) && (u64)b->args[1]->imm == s - 1) ||
+             (b->args[1] == a && isC(b->args[0]) && (u64)b->args[0]->imm == s - 1)))
+          return true;
+        if (b->op == Op::Sub && b->args[0] == a && isMult(b->args[1], s))
+          return true;
+        return isC(b) && !b->imm && isMult(a, s);
+      };
+      if (!diffMult(down ? i0 : n, down ? n : i0, astep))
         continue;
       Inst *q = nullptr, *y = nullptr;
       u32 k = 64;
@@ -2206,10 +2237,13 @@ bool Opt::lftr() {
           continue;
         i64 st = s->args[1]->imm;
         u64 a = st < 0 ? 0 - (u64)st : (u64)st;
+        if (!a || a % astep)
+          continue;
+        a /= astep;
         u32 e = 0;
         while (e < 63 && (1ull << e) < a)
           e++;
-        if (!a || e >= 63 || (1ull << e) != a || e >= k || (e && !everyIteration(L, p) && !everyIteration(L, s)))
+        if (e >= 63 || (1ull << e) != a || e >= k || (e && !everyIteration(L, p) && !everyIteration(L, s)))
           continue;
         q = p;
         y = s;
