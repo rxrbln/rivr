@@ -5,8 +5,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.termios;
 
 fn isize main(isize argc, **u8 argv) {
-    put("\x1b[H\x1b[2J\x1b[3J");
+    put(TERM_CLEAR_ALL);
     0
 }

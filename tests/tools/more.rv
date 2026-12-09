@@ -97,11 +97,11 @@ fn bool read_prompt_line(i64 tty, *String out) {
     while read(tty, &ch, 1) == 1 {
         if (ch == '\r' || ch == '\n')
             return true;
-        if ch == 27 || ch == 3 {
+        if ch == KEY_ESC as u8 || ch == KEY_CTRL_C as u8 {
             out.clear();
             return false;
         }
-        if ch == 127 || ch == 8 {
+        if ch == KEY_DEL_BS as u8 || ch == KEY_BS as u8 {
             if out.len() > 0 {
                 out.erase(out.len() - 1, 1);
                 put("\x08 \x08");
@@ -166,7 +166,7 @@ fn page_stream(i64 fd, *u8 label, bool multi, isize rows, isize cols, isize star
     isize step = page;
     while st.ensure(pos + 1) {
         if (clear_page)
-            bw.put("\x1b[H\x1b[2J");
+            bw.put(TERM_CLEAR_SCREEN);
         isize drawn = 0;
         while st.ensure(pos + 1) {
             Line ln = st.lines.data()[pos];
@@ -186,40 +186,37 @@ fn page_stream(i64 fd, *u8 label, bool multi, isize rows, isize cols, isize star
 
         while true {
             String prompt;
+            prompt.append(TERM_REV_ON);
             if st.eof && st.lines.len() > 0 {
                 isize pct = pos * 100 / st.lines.len();
                 if (prompt_help)
-                    fmt(&prompt,
-                        "\x1b[7m--More--(%d%%) [Press space to continue, 'q' to quit.]\x1b[0m",
+                    fmt(&prompt, "--More--(%d%%) [Press space to continue, 'q' to quit.]",
                         pct as i64);
                 else
-                    fmt(&prompt, "\x1b[7m--More--(%d%%)\x1b[0m", pct as i64);
+                    fmt(&prompt, "--More--(%d%%)", pct as i64);
             } else if prompt_help {
-                prompt.append("\x1b[7m--More-- [Press space to continue, 'q' to quit.]\x1b[0m");
+                prompt.append("--More-- [Press space to continue, 'q' to quit.]");
             } else {
-                prompt.append("\x1b[7m--More--\x1b[0m");
+                prompt.append("--More--");
             }
+            prompt.append(TERM_SGR_RESET);
             write(1, prompt.c(), prompt.len() as i64);
 
-            u8 ch = 0;
-            if read(tty, &ch, 1) != 1 {
-                put("\r\x1b[K");
+            i32 ch = read_key_fd(tty);
+            putc('\r');
+            put(TERM_CLEAR_EOL);
+            if (ch == KEY_EOF || ch == 'q' || ch == 'Q' || ch == KEY_CTRL_C)
                 return;
-            }
-            put("\r\x1b[K");
-
-            if ch == 'q' || ch == 'Q' || ch == 3 {
-                return;
-            } else if ch == ' ' {
+            if ch == ' ' || ch == KEY_PGDN {
                 step = page;
                 break;
-            } else if ch == '\r' || ch == '\n' {
+            } else if ch == '\r' || ch == '\n' || ch == KEY_DOWN {
                 step = 1;
                 break;
-            } else if ch == 'd' || ch == 4 {
+            } else if ch == 'd' || ch == KEY_CTRL_D {
                 step = if (page > 1) page / 2 else 1;
                 break;
-            } else if ch == 'b' {
+            } else if ch == 'b' || ch == KEY_PGUP {
                 pos -= page * 2;
                 if (pos < 0)
                     pos = 0;
@@ -229,25 +226,31 @@ fn page_stream(i64 fd, *u8 label, bool multi, isize rows, isize cols, isize star
                 String msg;
                 fmt(&msg, "%d", pos as i64);
                 write(1, msg.c(), msg.len() as i64);
-                read(tty, &ch, 1);
-                put("\r\x1b[K");
+                read_key_fd(tty);
+                putc('\r');
+                put(TERM_CLEAR_EOL);
             } else if ch == '/' {
                 putc('/');
                 String pat;
                 if read_prompt_line(tty, &pat) && pat.len() > 0 {
                     last_pat.assign(pat.view());
                     isize hit = find_line(&st, pos, last_pat.view());
-                    put("\r\x1b[K");
+                    putc('\r');
+                    put(TERM_CLEAR_EOL);
                     if hit >= 0 {
                         pos = if (hit > 2) hit - 2 else 0;
                         step = page;
                         break;
                     }
-                    put("\x1b[7mPattern not found\x1b[0m");
-                    read(tty, &ch, 1);
-                    put("\r\x1b[K");
+                    put(TERM_REV_ON);
+                    put("Pattern not found");
+                    put(TERM_SGR_RESET);
+                    read_key_fd(tty);
+                    putc('\r');
+                    put(TERM_CLEAR_EOL);
                 } else {
-                    put("\r\x1b[K");
+                    putc('\r');
+                    put(TERM_CLEAR_EOL);
                 }
             } else if ch == 'n' && last_pat.len() > 0 {
                 isize hit = find_line(&st, pos, last_pat.view());
@@ -256,9 +259,12 @@ fn page_stream(i64 fd, *u8 label, bool multi, isize rows, isize cols, isize star
                     step = page;
                     break;
                 }
-                put("\x1b[7mPattern not found\x1b[0m");
-                read(tty, &ch, 1);
-                put("\r\x1b[K");
+                put(TERM_REV_ON);
+                put("Pattern not found");
+                put(TERM_SGR_RESET);
+                read_key_fd(tty);
+                putc('\r');
+                put(TERM_CLEAR_EOL);
             }
         }
     }
@@ -286,14 +292,7 @@ pub fn isize main(isize argc, **u8 argv) {
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
-    isize rows = 24, cols = 80;
-    Winsize ws;
-    if winsize(1, &ws) {
-        if (ws.ws_row > 1)
-            rows = ws.ws_row as isize;
-        if (ws.ws_col > 1)
-            cols = ws.ws_col as isize;
-    }
+    isize rows, isize cols = term_size(1, 24, 80);
     if (o.num_lines > 0)
         rows = o.num_lines as isize;
 
@@ -309,38 +308,13 @@ pub fn isize main(isize argc, **u8 argv) {
         files.push(op);
     }
 
-    bool interactive = isatty(1);
-    i64 tty = -1;
-    bool close_tty = false;
-    Termios orig;
-    bool raw_on = false;
-    if interactive {
-        if isatty(0) {
-            tty = 0;
-        } else {
-            tty = open("/dev/tty", O_RDONLY, 0);
-            close_tty = tty >= 0;
-        }
-        if tty >= 0 && tcgetattr(tty, &orig) == 0 {
-            Termios cbreak = orig;
-            cfmakecbreak(&cbreak);
-            tcsetattr(tty, &cbreak);
-            raw_on = true;
-        } else {
-            interactive = false;
-        }
-    }
-    defer {
-        if (raw_on)
-            tcsetattr(tty, &orig);
-        if (close_tty)
-            close(tty);
-    }
+    Tty tty;
+    bool interactive = tty.enter_cbreak();
 
     isize rc = 0;
     if files.len() == 0 {
         page_stream(0, "", false, rows, cols, start_line, o.squeeze, o.prompt_help, o.clear_page,
-            tty, interactive);
+            tty.fd, interactive);
     } else {
         bool multi = files.len() > 1;
         for (isize i = 0; i < files.len(); i += 1) {
@@ -353,7 +327,7 @@ pub fn isize main(isize argc, **u8 argv) {
             }
             defer close(fd);
             page_stream(fd, path, multi, rows, cols, if (i == 0) start_line else 0, o.squeeze,
-                o.prompt_help, o.clear_page, tty, interactive);
+                o.prompt_help, o.clear_page, tty.fd, interactive);
         }
     }
     rc

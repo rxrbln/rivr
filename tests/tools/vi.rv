@@ -178,16 +178,14 @@ struct Vi {
         raw_active = false;
         // clear screen and show cursor on exit
         Writer w(1);
-        w.put("\x1b[?25h\x1b[2J\x1b[H");
+        w.put(TERM_CURSOR_SHOW);
+        w.put(TERM_CLEAR);
+        w.put(TERM_HOME);
         w.flush();
     }
 
     fn query_winsize() {
-        Winsize ws;
-        if winsize(1, &ws) && ws.ws_row > 1 && ws.ws_col > 1 {
-            rows = ws.ws_row as isize;
-            cols = ws.ws_col as isize;
-        }
+        rows, cols = term_size(1, 24, 80);
     }
 
     fn i32 read_key() {
@@ -421,7 +419,8 @@ fn render_screen(*Vi v) {
         v.top_row = v.row - text_rows + 1;
 
     Writer w(1);
-    w.put("\x1b[?25l\x1b[H");
+    w.put(TERM_CURSOR_HIDE);
+    w.put(TERM_HOME);
     isize gutter = if (v.show_number) 6 else 0;
     isize max_text = max(1, v.cols - gutter);
 
@@ -442,7 +441,8 @@ fn render_screen(*Vi v) {
         } else {
             w.byte('~');
         }
-        w.put("\x1b[K\r\n");
+        w.put(TERM_CLEAR_EOL);
+        w.put("\r\n");
     }
 
     // status or command line
@@ -450,15 +450,16 @@ fn render_screen(*Vi v) {
         u8 prompt = if (v.mode == Mode.Ex) ':' else if (v.search_bwd) '?' else '/';
         w.byte(prompt);
         w.put(v.cmd_buf.view());
-        w.put("\x1b[K");
+        w.put(TERM_CLEAR_EOL);
         isize ccol = min(v.cols, v.cmd_buf.len() + 2);
         w.put("\x1b[");
         w.put(v.rows as i64);
         w.byte(';');
         w.put(ccol as i64);
-        w.put("H\x1b[?25h");
+        w.byte('H');
+        w.put(TERM_CURSOR_SHOW);
     } else {
-        w.put("\x1b[7m");
+        w.put(TERM_REV_ON);
         if (v.mode == Mode.Insert)
             w.put("-- INSERT -- ");
         else if (v.mode == Mode.Replace)
@@ -477,14 +478,16 @@ fn render_screen(*Vi v) {
         w.put((v.row + 1) as i64);
         w.byte(',');
         w.put((v.col + 1) as i64);
-        w.put("\x1b[m\x1b[K");
+        w.put(TERM_SGR_RESET);
+        w.put(TERM_CLEAR_EOL);
         isize crow = v.row - v.top_row + 1;
         isize ccol = min(v.cols, gutter + v.col + 1);
         w.put("\x1b[");
         w.put(crow as i64);
         w.byte(';');
         w.put(ccol as i64);
-        w.put("H\x1b[?25h");
+        w.byte('H');
+        w.put(TERM_CURSOR_SHOW);
     }
     w.flush();
 }
@@ -1709,50 +1712,42 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
     *count = 0;
 
     // escape sequences for arrows, PageUp/PageDown, Home/End, Delete
-    if k == 27 {
+    if k == KEY_ESC {
         i32 k2 = v.read_key();
         if k2 == '[' || k2 == 'O' {
             i32 k3 = v.read_key();
-            if k3 == 'A' {
+            i32 k4 = if (k2 == '[' && k3 >= '1' && k3 <= '8') v.read_key() else 0;
+            i32 key = decode_esc(k2, k3, k4);
+            if key == KEY_UP {
                 v.row = max(0, v.row - n);
                 v.clamp_cursor();
-            } else if k3 == 'B' {
+            } else if key == KEY_DOWN {
                 v.row = min(max(0, v.lines.len() - 1), v.row + n);
                 v.clamp_cursor();
-            } else if k3 == 'C' {
+            } else if key == KEY_RIGHT {
                 v.col += n;
                 v.clamp_cursor();
-            } else if k3 == 'D' {
+            } else if key == KEY_LEFT {
                 v.col = max(0, v.col - n);
                 v.clamp_cursor();
-            } else if k3 == 'H' {
+            } else if key == KEY_HOME {
                 v.col = 0;
-            } else if k3 == 'F' {
+            } else if key == KEY_END {
                 if (v.lines.len() > 0)
                     v.col = max(0, v.lines.at(v.row).n - 1);
-            } else if k2 == '[' && k3 >= '1' && k3 <= '8' {
-                i32 k4 = v.read_key();
-                if k4 == '~' {
-                    if k3 == '5' {
-                        isize step = n * max(1, v.rows - 3);
-                        page_scroll(v, -step);
-                    } else if k3 == '6' {
-                        isize step = n * max(1, v.rows - 3);
-                        page_scroll(v, step);
-                    } else if k3 == '1' || k3 == '7' {
-                        v.col = 0;
-                    } else if k3 == '4' || k3 == '8' {
-                        if (v.lines.len() > 0)
-                            v.col = max(0, v.lines.at(v.row).n - 1);
-                    } else if k3 == '3' {
-                        k = 'x';
-                    }
-                }
+            } else if key == KEY_PGUP {
+                isize step = n * max(1, v.rows - 3);
+                page_scroll(v, -step);
+            } else if key == KEY_PGDN {
+                isize step = n * max(1, v.rows - 3);
+                page_scroll(v, step);
+            } else if key == KEY_DEL {
+                k = 'x';
             }
         } else if k2 >= 0 {
             v.unget(k2 as u8);
         }
-        if (k == 27)
+        if (k == KEY_ESC)
             return;
     }
 
@@ -1826,16 +1821,16 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
             v.col = first_non_blank(line_view(v.lines.at(v.row)));
             v.clamp_cursor();
         }
-    case 6:  // Ctrl-F
+    case KEY_CTRL_F:
         isize step = n * max(1, v.rows - 3);
         page_scroll(v, step);
-    case 2:  // Ctrl-B
+    case KEY_CTRL_B:
         isize step = n * max(1, v.rows - 3);
         page_scroll(v, -step);
-    case 4:  // Ctrl-D
+    case KEY_CTRL_D:
         isize step = if (raw_cnt > 0) raw_cnt else max(1, (v.rows - 1) / 2);
         page_scroll(v, step);
-    case 21:  // Ctrl-U
+    case KEY_CTRL_U:
         isize step = if (raw_cnt > 0) raw_cnt else max(1, (v.rows - 1) / 2);
         page_scroll(v, -step);
     case 'G':

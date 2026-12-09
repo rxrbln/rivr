@@ -6,6 +6,7 @@
 
 import std;
 import std.string;
+import std.termios;
 import std.vector;
 import std.map;
 import std.bufio;
@@ -338,7 +339,7 @@ fn isize main(isize argc, **u8 argv) {
         sort(procs.data(), procs.len(), proc_before);
 
         if (!o.batch)
-            put("\x1b[H\x1b[2J");
+            put(TERM_CLEAR_SCREEN);
         printf("top - up %d:%02d, load average: %.*s\n", up_sec / 3600, (up_sec % 3600) / 60,
             load.n as i32, load.p);
         printf("Tasks: %d total, %d running, %d sleeping, %d stopped, %d zombie\n", procs.len(),

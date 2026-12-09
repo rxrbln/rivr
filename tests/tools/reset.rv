@@ -17,6 +17,6 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
     // VT100 RIS (Reset to Initial State)
-    put("\x1bc");
+    put(TERM_RIS);
     0
 }

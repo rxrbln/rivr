@@ -108,14 +108,14 @@ fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool li
         Str pat, bool icase, *u8 status_msg) {
     String out;
     out.reserve(rows * cols + 256);
-    out.append("\x1b[H");
+    out.append(TERM_HOME);
     *u8 p = d.buf.c();
     isize body_rows = if (rows > 1) rows - 1 else 1;
     isize total = d.lines.len();
 
     for (isize r = 0; r < body_rows; r += 1) {
         isize idx = top + r;
-        out.append("\x1b[2K");
+        out.append(TERM_CLEAR_LINE);
         if idx >= total {
             out.append("~\r\n");
             continue;
@@ -144,9 +144,9 @@ fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool li
                     }
                     if (hit > cur)
                         out.append(s.slice(cur, hit));
-                    out.append("\x1b[7m");
+                    out.append(TERM_REV_ON);
                     out.append(s.slice(hit, hit + pat.n));
-                    out.append("\x1b[0m");
+                    out.append(TERM_SGR_RESET);
                     cur = hit + pat.n;
                 }
             } else {
@@ -157,7 +157,8 @@ fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool li
     }
 
     // status bar
-    out.append("\x1b[2K\x1b[7m");
+    out.append(TERM_CLEAR_LINE);
+    out.append(TERM_REV_ON);
     if status_msg != null && status_msg[0] != 0 {
         out.append(status_msg);
     } else if top + body_rows >= total {
@@ -174,25 +175,26 @@ fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool li
             fmt(&out, ":lines %d-%d/%d (%d%%)", (top + 1) as i64, (top + body_rows) as i64,
                 total as i64, pct as i64);
     }
-    out.append("\x1b[0m");
+    out.append(TERM_SGR_RESET);
     write(1, out.c(), out.len() as i64);
 }
 
 fn bool read_search(i64 tty, u8 prefix, *String out) {
     out.clear();
     String p;
-    p.append("\r\x1b[2K");
+    p.append('\r' as u8);
+    p.append(TERM_CLEAR_LINE);
     p.append(prefix);
     write(1, p.c(), p.len() as i64);
     u8 ch = 0;
     while read(tty, &ch, 1) == 1 {
         if (ch == '\r' || ch == '\n')
             return true;
-        if ch == 27 || ch == 3 {
+        if ch == KEY_ESC as u8 || ch == KEY_CTRL_C as u8 {
             out.clear();
             return false;
         }
-        if ch == 127 || ch == 8 {
+        if ch == KEY_DEL_BS as u8 || ch == KEY_BS as u8 {
             if out.len() > 0 {
                 out.erase(out.len() - 1, 1);
                 write(1, "\x08 \x08", 3);
@@ -257,14 +259,7 @@ pub fn isize main(isize argc, **u8 argv) {
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
-    isize rows = 24, cols = 80;
-    Winsize ws;
-    if winsize(1, &ws) {
-        if (ws.ws_row > 1)
-            rows = ws.ws_row as isize;
-        if (ws.ws_col > 1)
-            cols = ws.ws_col as isize;
-    }
+    isize rows, isize cols = term_size(1, 24, 80);
     if (o.num_lines > 0)
         rows = o.num_lines as isize;
 
@@ -285,27 +280,8 @@ pub fn isize main(isize argc, **u8 argv) {
         search_pat.append(o.init_pat);
     bool search_fwd = true;
 
-    bool interactive = isatty(1);
-    i64 tty = -1;
-    bool close_tty = false;
-    Termios orig;
-    bool raw_on = false;
-    if interactive {
-        if isatty(0) {
-            tty = 0;
-        } else {
-            tty = open("/dev/tty", O_RDONLY, 0);
-            close_tty = tty >= 0;
-        }
-        if tty >= 0 && tcgetattr(tty, &orig) == 0 {
-            Termios raw = orig;
-            cfmakeraw(&raw);
-            tcsetattr(tty, &raw);
-            raw_on = true;
-        } else {
-            interactive = false;
-        }
-    }
+    Tty tty;
+    bool interactive = tty.enter_raw();
 
     // non-interactive (piped stdout): dump files straight through
     if !interactive {
@@ -360,9 +336,8 @@ pub fn isize main(isize argc, **u8 argv) {
     isize rc = 0;
 
     if (!o.no_init)
-        write(1, "\x1b[?1049h\x1b[?25l", 14);
-    else
-        write(1, "\x1b[?25l", 6);
+        put(TERM_ALT_ON);
+    put(TERM_CURSOR_HIDE);
 
     isize top = start_line, hscroll = 0;
     *u8 status_msg = null;
@@ -401,13 +376,10 @@ pub fn isize main(isize argc, **u8 argv) {
             loaded = true;
             if o.quit_one && doc.lines.len() < rows {
                 if (!o.no_init)
-                    write(1, "\x1b[?1049l", 8);
-                write(1, "\x1b[?25h", 6);
-                if (raw_on)
-                    tcsetattr(tty, &orig);
+                    put(TERM_ALT_OFF);
+                put(TERM_CURSOR_SHOW);
+                tty.restore();
                 dump_plain(&doc, top, o.line_nums, o.chop, cols);
-                if (close_tty)
-                    close(tty);
                 return rc;
             }
         }
@@ -424,41 +396,39 @@ pub fn isize main(isize argc, **u8 argv) {
             status_msg);
         status_msg = null;
 
-        u8 ch = 0;
-        if (read(tty, &ch, 1) != 1)
+        i32 ch = tty.read_key();
+        if (ch == KEY_EOF || ch == 'q' || ch == 'Q' || ch == KEY_CTRL_C)
             break;
 
-        if ch == 'q' || ch == 'Q' || ch == 3 {
-            break;
-        } else if ch == 'j' || ch == '\r' || ch == '\n' {
+        if ch == 'j' || ch == '\r' || ch == '\n' || ch == KEY_DOWN {
             if (o.quit_eof && top >= max_top)
                 break;
             top += 1;
-        } else if ch == 'k' {
+        } else if ch == 'k' || ch == KEY_UP {
             top -= 1;
-        } else if ch == ' ' || ch == 'f' {
+        } else if ch == ' ' || ch == 'f' || ch == KEY_PGDN {
             if (o.quit_eof && top >= max_top)
                 break;
             top += body_rows;
-        } else if ch == 'b' {
+        } else if ch == 'b' || ch == KEY_PGUP {
             top -= body_rows;
-        } else if ch == 'd' || ch == 4 {
+        } else if ch == 'd' || ch == KEY_CTRL_D {
             top += if (body_rows > 1) body_rows / 2 else 1;
-        } else if ch == 'u' || ch == 21 {
+        } else if ch == 'u' || ch == KEY_CTRL_U {
             top -= if (body_rows > 1) body_rows / 2 else 1;
-        } else if ch == 'g' || ch == '<' {
+        } else if ch == 'g' || ch == '<' || ch == KEY_HOME {
             top = 0;
-        } else if ch == 'G' || ch == '>' {
+        } else if ch == 'G' || ch == '>' || ch == KEY_END {
             top = max_top;
-        } else if ch == 'l' && o.chop {
+        } else if (ch == 'l' || ch == KEY_RIGHT) && o.chop {
             hscroll += 8;
-        } else if ch == 'h' && o.chop {
+        } else if (ch == 'h' || ch == KEY_LEFT) && o.chop {
             hscroll -= 8;
             if (hscroll < 0)
                 hscroll = 0;
         } else if ch == '/' || ch == '?' {
             String pat;
-            if read_search(tty, ch, &pat) && pat.len() > 0 {
+            if read_search(tty.fd, ch as u8, &pat) && pat.len() > 0 {
                 search_pat.assign(pat.view());
                 search_fwd = ch == '/';
                 bool ic2 = o.ignore_case && !pat_has_upper(search_pat.view());
@@ -479,7 +449,7 @@ pub fn isize main(isize argc, **u8 argv) {
                 status_msg = "Pattern not found";
         } else if ch == ':' {
             u8 cmd = 0;
-            if read(tty, &cmd, 1) == 1 {
+            if read(tty.fd, &cmd, 1) == 1 {
                 if cmd == 'n' && file_idx + 1 < nfiles {
                     file_idx += 1;
                     loaded = false;
@@ -490,43 +460,15 @@ pub fn isize main(isize argc, **u8 argv) {
                     break;
                 }
             }
-        } else if ch == 27 {
-            [2]u8 seq;
-            if read(tty, &seq[0], 1) == 1 && seq[0] == '[' && read(tty, &seq[1], 1) == 1 {
-                if seq[1] == 'A' {
-                    top -= 1;
-                } else if seq[1] == 'B' {
-                    top += 1;
-                } else if seq[1] == 'C' && o.chop {
-                    hscroll += 8;
-                } else if seq[1] == 'D' && o.chop {
-                    hscroll -= 8;
-                    if (hscroll < 0)
-                        hscroll = 0;
-                } else if seq[1] == 'H' {
-                    top = 0;
-                } else if seq[1] == 'F' {
-                    top = max_top;
-                } else if seq[1] == '5' || seq[1] == '6' {
-                    u8 tilde = 0;
-                    read(tty, &tilde, 1);
-                    if (seq[1] == '5')
-                        top -= body_rows;
-                    else
-                        top += body_rows;
-                }
-            }
         }
     }
 
-    if (!o.no_init)
-        write(1, "\x1b[?1049l", 8);
-    else
-        write(1, "\r\x1b[2K", 5);
-    write(1, "\x1b[?25h", 6);
-    if (raw_on)
-        tcsetattr(tty, &orig);
-    if (close_tty)
-        close(tty);
+    if !o.no_init {
+        put(TERM_ALT_OFF);
+    } else {
+        putc('\r');
+        put(TERM_CLEAR_LINE);
+    }
+    put(TERM_CURSOR_SHOW);
     rc
 }

@@ -1,9 +1,11 @@
-// rivr - std.termios: POSIX terminal attributes, raw mode and window size
+// rivr - std.termios: POSIX terminal attributes, raw/cbreak/sane modes,
+// window size, ANSI/VT100 escape constants, key decoding, and RAII Tty guard
 // on Linux ioctl (generic x86/arm/rv64 and PowerPC)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.fs;
+import std.io;
 
 // Linux termios/winsize ioctl requests: generic (x86/arm/rv64) and PowerPC
 const u64 TCGETS_GEN = 0x5401;
@@ -30,6 +32,43 @@ const u32 PPC_ISIG = 0x0080;
 const u32 PPC_ICANON = 0x0100;
 const u32 PPC_ECHO = 0x0008;
 const u32 PPC_IEXTEN = 0x0400;
+
+// ANSI/VT100 terminal control sequences
+pub const *u8 TERM_RIS = "\x1bc";
+pub const *u8 TERM_HOME = "\x1b[H";
+pub const *u8 TERM_CLEAR = "\x1b[2J";
+pub const *u8 TERM_CLEAR_SCROLL = "\x1b[3J";
+pub const *u8 TERM_CLEAR_SCREEN = "\x1b[H\x1b[2J";
+pub const *u8 TERM_CLEAR_ALL = "\x1b[H\x1b[2J\x1b[3J";
+pub const *u8 TERM_CLEAR_EOL = "\x1b[K";
+pub const *u8 TERM_CLEAR_LINE = "\x1b[2K";
+pub const *u8 TERM_ALT_ON = "\x1b[?1049h";
+pub const *u8 TERM_ALT_OFF = "\x1b[?1049l";
+pub const *u8 TERM_CURSOR_HIDE = "\x1b[?25l";
+pub const *u8 TERM_CURSOR_SHOW = "\x1b[?25h";
+pub const *u8 TERM_REV_ON = "\x1b[7m";
+pub const *u8 TERM_SGR_RESET = "\x1b[0m";
+
+// control keys and decoded escape-sequence key codes
+pub const i32 KEY_EOF = -1;
+pub const i32 KEY_CTRL_B = 2;
+pub const i32 KEY_CTRL_C = 3;
+pub const i32 KEY_CTRL_D = 4;
+pub const i32 KEY_CTRL_F = 6;
+pub const i32 KEY_BS = 8;
+pub const i32 KEY_CTRL_U = 21;
+pub const i32 KEY_ESC = 27;
+pub const i32 KEY_DEL_BS = 127;
+
+pub const i32 KEY_UP = 256;
+pub const i32 KEY_DOWN = 257;
+pub const i32 KEY_RIGHT = 258;
+pub const i32 KEY_LEFT = 259;
+pub const i32 KEY_HOME = 260;
+pub const i32 KEY_END = 261;
+pub const i32 KEY_PGUP = 262;
+pub const i32 KEY_PGDN = 263;
+pub const i32 KEY_DEL = 264;
 
 pub struct Termios {
     u32 c_iflag, c_oflag, c_cflag, c_lflag;
@@ -111,4 +150,130 @@ pub fn bool winsize(i64 fd, *Winsize ws) {
     if (ioctl(fd, TIOCGWINSZ_GEN, ws as *u8) == 0)
         return true;
     ioctl(fd, TIOCGWINSZ_PPC, ws as *u8) == 0
+}
+
+// query terminal dimensions on fd with fallback defaults
+pub fn isize, isize term_size(i64 fd, isize def_rows, isize def_cols) {
+    isize rows = def_rows, cols = def_cols;
+    Winsize ws;
+    if winsize(fd, &ws) {
+        if (ws.ws_row > 1)
+            rows = ws.ws_row as isize;
+        if (ws.ws_col > 1)
+            cols = ws.ws_col as isize;
+    }
+    return rows, cols;
+}
+
+// decode CSI ('[') or SS3 ('O') escape sequence bytes (k4 is '~' for CSI N~);
+// returns KEY_UP..KEY_DEL, or 0 if unrecognized
+pub fn i32 decode_esc(i32 k2, i32 k3, i32 k4) {
+    if (k2 != '[' && k2 != 'O')
+        return 0;
+    if (k3 == 'A')
+        return KEY_UP;
+    if (k3 == 'B')
+        return KEY_DOWN;
+    if (k3 == 'C')
+        return KEY_RIGHT;
+    if (k3 == 'D')
+        return KEY_LEFT;
+    if (k3 == 'H')
+        return KEY_HOME;
+    if (k3 == 'F')
+        return KEY_END;
+    if k2 == '[' && k4 == '~' {
+        if (k3 == '1' || k3 == '7')
+            return KEY_HOME;
+        if (k3 == '3')
+            return KEY_DEL;
+        if (k3 == '4' || k3 == '8')
+            return KEY_END;
+        if (k3 == '5')
+            return KEY_PGUP;
+        if (k3 == '6')
+            return KEY_PGDN;
+    }
+    0
+}
+
+// read one key or decoded ANSI escape sequence from fd
+pub fn i32 read_key_fd(i64 fd) {
+    u8 ch = 0;
+    if (read(fd, &ch, 1) != 1)
+        return KEY_EOF;
+    if (ch != KEY_ESC as u8)
+        return ch as i32;
+    u8 k2 = 0, k3 = 0, k4 = 0;
+    if (read(fd, &k2, 1) != 1)
+        return KEY_ESC;
+    if (k2 != '[' && k2 != 'O')
+        return KEY_ESC;
+    if (read(fd, &k3, 1) != 1)
+        return KEY_ESC;
+    if (k2 == '[' && k3 >= '1' && k3 <= '8')
+        if (read(fd, &k4, 1) != 1)
+            return KEY_ESC;
+    i32 key = decode_esc(k2 as i32, k3 as i32, k4 as i32);
+    if (key != 0) key else KEY_ESC
+}
+
+// RAII terminal guard: opens /dev/tty if stdin is piped, enters raw or cbreak
+// mode when stdout is a TTY, and restores termios / closes /dev/tty on exit
+pub struct Tty {
+    i64 fd;
+    Termios orig;
+    bool active, owned;
+
+    Tty() {
+        fd = -1;
+    }
+
+    ~Tty() {
+        restore();
+    }
+
+    fn bool open_mode(bool raw) {
+        if (!isatty(1))
+            return false;
+        if isatty(0) {
+            fd = 0;
+        } else {
+            fd = open("/dev/tty", O_RDONLY, 0);
+            owned = fd >= 0;
+        }
+        if fd < 0 || tcgetattr(fd, &orig) != 0 {
+            if owned {
+                close(fd);
+                owned = false;
+            }
+            fd = -1;
+            return false;
+        }
+        Termios mode = orig;
+        if (raw)
+            cfmakeraw(&mode);
+        else
+            cfmakecbreak(&mode);
+        tcsetattr(fd, &mode);
+        active = true;
+        true
+    }
+
+    fn bool enter_raw() return open_mode(true);
+    fn bool enter_cbreak() return open_mode(false);
+
+    fn restore() {
+        if active {
+            tcsetattr(fd, &orig);
+            active = false;
+        }
+        if owned {
+            close(fd);
+            owned = false;
+        }
+        fd = -1;
+    }
+
+    fn i32 read_key() return read_key_fd(fd);
 }
