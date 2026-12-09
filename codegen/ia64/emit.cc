@@ -1563,7 +1563,7 @@ struct IaEmitter : Emitter {
       Ins& x = add(U_I, movToB(0, d));
       x.r(d);
       x.w(RES_B);
-      x.lat = 3;
+      x.lat = 6;
       break;
     }
     case MOVTPFS: {
@@ -1694,7 +1694,7 @@ struct IaEmitter : Emitter {
       Ins& x = add(U_I, movToB(6, d));
       x.r(d);
       x.w(RES_B + 6);
-      x.lat = 3;
+      x.lat = 6;
       Ins& j = add(U_B, brInd(6));
       j.r(RES_B + 6);
       break;
@@ -1722,7 +1722,7 @@ struct IaEmitter : Emitter {
       Ins& x = add(U_I, movToB(6, R2));
       x.r(R2);
       x.w(RES_B + 6);
-      x.lat = 3;
+      x.lat = 6;
       Ins& c = add(U_B, brCallInd(0, 6));
       c.r(RES_B + 6);
       c.w(RES_CFM);
@@ -4308,6 +4308,16 @@ struct IaEmitter : Emitter {
           }
         for (u32 u : ds)
           writes |= u == d;
+        if (x.op == P_CALLR && reads && !writes && x.r[0] == d && T.ri.callerSaved.has(d)) {
+          bool arg = false;
+          for (u32 q = x.nu; q < us.n; q++)
+            arg |= us[q] == d;
+          if (!arg) {
+            last = (i32)j;
+            redef = true;
+            break;
+          }
+        }
         ok &= !clob && !(isBranch(x) && liveIn[x.sym].has(d));
         if (reads)
           last = (i32)j;
@@ -4454,6 +4464,91 @@ struct IaEmitter : Emitter {
       }
       kernel.resize(f.blocks.n);
       lastRef[t] = -1;
+    }
+    // fuse an unconditional jump to a small loop-internal trace directly
+    // into its predecessor so both schedule as one region (e.g. moving an
+    // indirect call's descriptor load and mov b6 above preceding work)
+    Vec<u32> fused;
+    for (u32 b = 0; b < nb; b++) {
+      if (table[b] || kernel[b] || fixed[b] || size(b) <= 1)
+        continue;
+      Vec<MInst>& bi = f.blocks[b].insts;
+      i32 ji = -1;
+      for (u32 k = bi.n; k-- > 0;)
+        if (!(bi[k].flags & MF_DBG)) {
+          ji = (i32)k;
+          break;
+        }
+      if (ji < 0 || bi[(u32)ji].op != P_J || bi[(u32)ji].pred)
+        continue;
+      bool hasBr = false;
+      for (u32 k = 0; k < (u32)ji; k++)
+        if (!(bi[k].flags & MF_DBG)) {
+          u16 op = bi[k].op;
+          hasBr |= op == BRC || op == P_J || op == CLOOP || op == CTOP || op == P_RET || op == P_TAIL || op == P_JR;
+        }
+      if (hasBr)
+        continue;
+      u32 t = bi[(u32)ji].sym;
+      if (t >= nb || t == b || fixed[t] || table[t] || kernel[t])
+        continue;
+      // if b is placed after t, ensure b is an out-of-line branch from before
+      // t (not a loop latch jumping back to a loop header t)
+      if (b > t) {
+        bool back = false;
+        for (u32 p = t; p < nb && !back; p++)
+          for (u32 s : f.blocks[p].succs)
+            back |= s == b;
+        if (back)
+          continue;
+      }
+      u32 x = t, cost = size(t);
+      while (!endsJump(x) && x + 1 < nb && !table[x + 1] && !kernel[x + 1] && cost <= budget)
+        cost += size(++x);
+      if (cost > budget || (b >= t && b <= x))
+        continue;
+      bool loop = false, self = false;
+      for (u32 q = t; q <= x; q++)
+        for (const MInst& m : f.blocks[q].insts)
+          if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP)) {
+            loop |= m.sym <= t || m.sym <= b;
+            self |= m.sym == b || (m.sym >= t && m.sym <= x);
+          }
+      if (!loop || self)
+        continue;
+      bi.erase((u32)ji);
+      bool keepT = false;
+      for (const MInst& m : bi)
+        keepT |= !(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP) && m.sym == t;
+      if (!keepT) {
+        Vec<u32>& sc = f.blocks[b].succs;
+        for (u32 k = sc.n; k-- > 0;)
+          if (sc[k] == t)
+            sc.erase(k);
+      }
+      for (u32 q = t; q <= x; q++)
+        for (const MInst& m : f.blocks[q].insts)
+          bi.push(m);
+      for (u32 q = t; q <= x; q++)
+        for (u32 s : f.blocks[q].succs)
+          if (q == x || s != q + 1)
+            f.blocks[b].succs.push(s);
+      if (falls(x)) {
+        MInst j = mP(P_J);
+        j.sym = x + 1;
+        const Vec<MInst>& xi = f.blocks[x].insts;
+        if (xi.n) {
+          j.line = xi[xi.n - 1].line;
+          j.file = xi[xi.n - 1].file;
+        }
+        bi.push(j);
+      }
+      fused.push(b);
+    }
+    if (fused.n) {
+      liveness(true);
+      for (u32 b : fused)
+        renameFalse(b);
     }
   }
   // -O0: no if-conversion, pipelining or scheduling, program order
