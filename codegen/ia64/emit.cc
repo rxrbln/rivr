@@ -39,16 +39,18 @@ static const char* names[OP_COUNT] = {
     "extr.u",
     "shrp",
     "mux1.rev",
-    "unpack4.l",
+    "unpack.l",
     "fmin",
     "fmax",
     "padd",
+    "padd.uuu",
     "psub",
     "pmpyshr2",
     "pmpyshr2.u",
     "pmpy2.r",
     "dep",
     "mix2.r",
+    "pack2.uss",
     "mux2",
     "pshl",
     "pshr",
@@ -220,8 +222,8 @@ IA64::IA64() {
   vec.bytes = 8;
   vec.align = 8;
   vec.regs = 16;
-  vec.caps[0] = VC_ADD | VC_LOGIC;
-  vec.caps[1] = VC_INT | VC_MUL;
+  vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
+  vec.caps[1] = VC_INT | VC_MUL | VC_WIDEN | VC_USAT;
   vec.caps[2] = VC_INT | VC_MUL;
   vec.caps[4] = VC_FADD | VC_FMUL;
 }
@@ -742,7 +744,7 @@ struct Ins {
   // a memory access: its alias class, bytes and offset; of a frame slot
   // whose address is taken, of global mobj, at base register mbase
   u8 mk = 0, msz = 0;
-  bool mtaken = false;
+  bool mtaken = false, mvec = false;
   u16 mbase = 0;
   u32 mobj = 0;
   i64 moff = 0;
@@ -851,6 +853,7 @@ struct IaEmitter : Emitter {
   // the alias class of access m at base register base
   void memInfo(Ins& x, const MInst& m, u32 base, u32 size) {
     x.msz = (u8)size;
+    x.mvec = (m.aux & 16) != 0;
     i64 disp = (m.aux & 8) ? m.coff : m.imm;
     if (m.flags & MF_VOL) {
       x.mk = MK_ANY;
@@ -1190,8 +1193,9 @@ struct IaEmitter : Emitter {
       multimedia(x);
       break;
     }
-    case UNPACK4L: {
-      Ins& x = add(U_I, opc(7) | fld(1, 36, 1) | fld(2, 34, 2) | fld(2, 28, 2) | fld(1, 30, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+    case UNPACKL: {
+      u32 k = (u32)m.imm;
+      Ins& x = add(U_I, opc(7) | fld(k == 2, 36, 1) | fld(2, 34, 2) | fld(k == 1, 33, 1) | fld(1, 30, 2) | fld(2, 28, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
       x.r(a);
       x.r(b);
       x.w(d);
@@ -1199,9 +1203,10 @@ struct IaEmitter : Emitter {
       break;
     }
     case PADD:
+    case PADDUS:
     case PSUB: {
       u32 k = (u32)m.imm;
-      Ins& x = add(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB, 29, 4) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+      Ins& x = add(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB, 29, 4) | fld(m.op == PADDUS ? 2 : 0, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
       x.r(a);
       x.r(b);
       x.w(d);
@@ -1236,6 +1241,14 @@ struct IaEmitter : Emitter {
     }
     case MIX2R: {
       Ins& x = add(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+      x.r(a);
+      x.r(b);
+      x.w(d);
+      multimedia(x);
+      break;
+    }
+    case PACK2USS: {
+      Ins& x = add(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
       x.r(a);
       x.r(b);
       x.w(d);
@@ -1738,6 +1751,9 @@ struct IaEmitter : Emitter {
     auto apart = [&]() { return a.moff + a.msz <= b.moff || b.moff + b.msz <= a.moff; };
     if (a.mk == MK_ANY || b.mk == MK_ANY)
       return 1;
+    // vectorized accesses with different base registers were proven disjoint
+    if (a.mvec && b.mvec && (a.mk != b.mk || (a.mk == MK_BASE && (a.mbase != b.mbase || va != vb))))
+      return 0;
     if (a.mk == b.mk) {
       if (a.mk == MK_FRAME)
         return apart() ? 0 : 2;
@@ -2382,16 +2398,18 @@ struct IaEmitter : Emitter {
     case EXTRU:
     case SHRP:
     case MUX1REV:
-    case UNPACK4L:
+    case UNPACKL:
     case FMIN:
     case FMAX:
     case PADD:
+    case PADDUS:
     case PSUB:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
     case DEP:
     case MIX2R:
+    case PACK2USS:
     case MUX2:
     case PSHLI:
     case PSHRI:
@@ -2781,17 +2799,19 @@ struct IaEmitter : Emitter {
     case FPACK:
     case P_FMV: return 4;
     case MUX1REV:
-    case UNPACK4L:
+    case UNPACKL:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
     case MIX2R:
+    case PACK2USS:
     case MUX2:
     case PSHLI:
     case PSHRI:
     case PSHRUI:
     case PSPLAT:
     case PADD:
+    case PADDUS:
     case PSUB:
     case SHL:
     case SHR:
@@ -2802,17 +2822,19 @@ struct IaEmitter : Emitter {
   static bool swpMM(const MInst& m) {
     switch (m.op) {
     case MUX1REV:
-    case UNPACK4L:
+    case UNPACKL:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
     case MIX2R:
+    case PACK2USS:
     case MUX2:
     case PSHLI:
     case PSHRI:
     case PSHRUI:
     case PSPLAT:
     case PADD:
+    case PADDUS:
     case PSUB:
     case SHL:
     case SHR:
@@ -2855,12 +2877,13 @@ struct IaEmitter : Emitter {
     case EXTRU:
     case SHRP:
     case MUX1REV:
-    case UNPACK4L:
+    case UNPACKL:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
     case DEP:
     case MIX2R:
+    case PACK2USS:
     case MUX2:
     case PSHLI:
     case PSHRI:
@@ -2913,16 +2936,18 @@ struct IaEmitter : Emitter {
     case EXTRU:
     case SHRP:
     case MUX1REV:
-    case UNPACK4L:
+    case UNPACKL:
     case FMIN:
     case FMAX:
     case PADD:
+    case PADDUS:
     case PSUB:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
     case DEP:
     case MIX2R:
+    case PACK2USS:
     case MUX2:
     case PSHLI:
     case PSHRI:
@@ -4143,7 +4168,7 @@ struct IaEmitter : Emitter {
     Vec<MInst>& in = f.blocks[b].insts;
     u32 n = in.n, sol = 0;
     Vec<u32> us, ds;
-    bool clob, loop = false;
+    bool clob, cloop = false, back = false;
     MInst* alloc = nullptr;
     for (MInst& m : f.blocks[0].insts)
       if (m.op == ALLOC) {
@@ -4158,8 +4183,10 @@ struct IaEmitter : Emitter {
         if (us[k] >= OUT0 && us[k] < F0)
           us[k] = 32 + sol + (us[k] - OUT0);
     };
-    for (MInst& m : in)
-      loop |= m.op == CLOOP;
+    for (MInst& m : in) {
+      cloop |= m.op == CLOOP;
+      back |= (m.op == BRC || m.op == P_J) && m.sym <= b;
+    }
     auto isBranch = [&](const MInst& m) { return (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP) && m.sym < liveIn.n; };
     // the scratch registers; a loop to pipeline keeps to f8-f15
     Vec<u32> pool;
@@ -4168,14 +4195,14 @@ struct IaEmitter : Emitter {
         pool.push(r);
     // registers past the frame only in a leaf: they are the output area
     // callees and system calls (out0-out7) see
-    bool leaf = loop && alloc && !f.hasCalls;
+    bool leaf = (cloop || back) && alloc && !f.hasCalls;
     for (MBlock& bb : f.blocks)
       for (MInst& m : bb.insts)
         leaf &= m.op != SYSCALL;
     for (u32 r = 32 + (leaf ? (u32)alloc->imm & 255 : 96); r < 128; r++)
       pool.push(r);
     for (u32 r = 8; r < 128; r++)
-      if (r < 16 || (r >= 32 && !loop))
+      if (r < 16 || (r >= 32 && !cloop))
         pool.push(F0 + r);
     RegSet out = retLive;
     for (u32 s : f.blocks[b].succs)

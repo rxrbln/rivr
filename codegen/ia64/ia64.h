@@ -68,22 +68,24 @@ enum Op : u16 {
   SHRU,  // d, a, b: variable counts
   DEPZ,
   EXTR,
-  EXTRU,     // d, a, imm = pos | len << 8: dep.z, extr, extr.u
-  SHRP,      // d, a, b, imm: (a:b) >> imm
-  MUX1REV,   // d, a: byte reversal
-  UNPACK4L,  // d, a, b: a's low word above b's
+  EXTRU,    // d, a, imm = pos | len << 8: dep.z, extr, extr.u
+  SHRP,     // d, a, b, imm: (a:b) >> imm
+  MUX1REV,  // d, a: byte reversal
+  UNPACKL,  // d, a, b, imm: unpack{1,2,4}.l (k = 0, 1, 2)
   FMIN,
   FMAX,  // d, a, b: a < b ? a : b, a > b ? a : b
   // vectors of 8 bytes: integer lanes in general registers (imm: lane
   // bytes log2), f32 pairs in float registers
   PADD,
-  PSUB,     // d, a, b
-  PMPY2,    // d, a, b: 16-bit lanes' low products
-  PMPYU16,  // d, a, b: their high halves, unsigned
-  PMPY2R,   // d, a, b: signed 16-bit lanes' 32-bit products (pmpy2.r)
-  DEP,      // d, a, b, imm = pos | len << 8: a's low bits into b
-  MIX2R,    // d, a, b: even 16-bit lanes of a above those of b
-  MUX2,     // d, a, imm: 16-bit lanes permuted (mux2)
+  PADDUS,    // d, a, b: unsigned saturating add (padd{1,2}.uuu)
+  PSUB,      // d, a, b
+  PMPY2,     // d, a, b: 16-bit lanes' low products
+  PMPYU16,   // d, a, b: their high halves, unsigned
+  PMPY2R,    // d, a, b: signed 16-bit lanes' 32-bit products (pmpy2.r)
+  DEP,       // d, a, b, imm = pos | len << 8: a's low bits into b
+  MIX2R,     // d, a, b: even 16-bit lanes of a above those of b
+  PACK2USS,  // d, a, b: saturate 16-bit lanes to unsigned 8-bit (pack2.uss)
+  MUX2,      // d, a, imm: 16-bit lanes permuted (mux2)
   PSHLI,
   PSHRI,
   PSHRUI,  // d, a, imm = count | lane log2 << 8 (16, 32-bit)

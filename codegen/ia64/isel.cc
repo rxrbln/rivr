@@ -14,6 +14,8 @@ static const VecForm vecForms[] = {
     {::Op::Add, VL_8, VS_BIN, PADD, 0},
     {::Op::Add, VL_16, VS_BIN, PADD, 1},
     {::Op::Add, VL_32, VS_BIN, PADD, 2},
+    {::Op::UAddSat, VL_8, VS_BIN, PADDUS, 0},
+    {::Op::UAddSat, VL_16, VS_BIN, PADDUS, 1},
     {::Op::Sub, VL_8, VS_BIN, PSUB, 0},
     {::Op::Sub, VL_16, VS_BIN, PSUB, 1},
     {::Op::Sub, VL_32, VS_BIN, PSUB, 2},
@@ -847,14 +849,106 @@ struct Sel : ISel {
     bool fl = isVecFloat(t);
     switch (i->op) {
     case ::Op::VLoad: {
+      u32 lb = laneBytes(i->ty), sz = i->size;
+      if (!fl && sz && sz < lb) {
+        u32 bytes = sz * (8 / lb), t = newV();
+        MInst m = mI(bytes == 2 ? LD2 : LD4, t, 0, 0);
+        addrMode(a, m, 1, bytes);
+        m.aux |= 16;
+        put(m);
+        if (sz == 1 && lb == 2) {
+          if (!i->sign) {
+            MInst u = mR(UNPACKL, v(i), R0, t);
+            u.imm = 0;
+            put(u);
+          } else {
+            u32 u2 = newV();
+            MInst u = mR(UNPACKL, u2, t, R0);
+            u.imm = 0;
+            put(u);
+            put(mI(PSHRI, v(i), u2, 8 | 1 << 8));
+          }
+        } else if (sz == 2 && lb == 4) {
+          if (!i->sign) {
+            MInst u = mR(UNPACKL, v(i), R0, t);
+            u.imm = 1;
+            put(u);
+          } else {
+            u32 u2 = newV();
+            MInst u = mR(UNPACKL, u2, t, R0);
+            u.imm = 1;
+            put(u);
+            put(mI(PSHRI, v(i), u2, 16 | 2 << 8));
+          }
+        } else {
+          u32 t1 = newV();
+          if (!i->sign) {
+            MInst u1 = mR(UNPACKL, t1, R0, t);
+            u1.imm = 0;
+            put(u1);
+            MInst u2 = mR(UNPACKL, v(i), R0, t1);
+            u2.imm = 1;
+            put(u2);
+          } else {
+            u32 t2 = newV();
+            MInst u1 = mR(UNPACKL, t1, t, R0);
+            u1.imm = 0;
+            put(u1);
+            MInst u2 = mR(UNPACKL, t2, t1, R0);
+            u2.imm = 1;
+            put(u2);
+            put(mI(PSHRI, v(i), t2, 24 | 2 << 8));
+          }
+        }
+        break;
+      }
       MInst m = mI(fl ? LDF8 : LD8, v(i), 0, 0);
       vmem(m, a, 1);
+      m.aux |= 16;
       put(m);
       break;
     }
     case ::Op::VStore: {
+      u32 lb = laneBytes(b->ty), sz = i->size;
+      if (!fl && sz && sz < lb) {
+        u32 val = reg(b);
+        if (sz == 1 && lb == 2) {
+          u32 src = val, p = newV();
+          // a logical right shift by >= 8 leaves each u16 lane in 0..255
+          if (!(b->op == ::Op::ShrL && isC(b->args[1]) && (b->args[1]->imm & 15) >= 8)) {
+            u32 mask = newV();
+            src = newV();
+            li(mask, 0x00ff00ff00ff00ffll);
+            put(mR(AND, src, val, mask));
+          }
+          put(mR(PACK2USS, p, src, R0));
+          MInst st = mS(ST4, 0, p, 0);
+          addrMode(a, st, 0, 4);
+          st.aux |= 16;
+          put(st);
+        } else if (sz == 2 && lb == 4) {
+          u32 p = newV();
+          put(mI(MUX2, p, val, 0x08));
+          MInst st = mS(ST4, 0, p, 0);
+          addrMode(a, st, 0, 4);
+          st.aux |= 16;
+          put(st);
+        } else {
+          u32 mask = newV(), m1 = newV(), m2 = newV(), p = newV();
+          put(mI(MUX2, m1, val, 0x08));
+          li(mask, 0x00ff00ffll);
+          put(mR(AND, m2, m1, mask));
+          put(mR(PACK2USS, p, m2, R0));
+          MInst st = mS(ST2, 0, p, 0);
+          addrMode(a, st, 0, 2);
+          st.aux |= 16;
+          put(st);
+        }
+        break;
+      }
       MInst m = mS(fl ? STF8 : ST8, 0, reg(b), 0);
       vmem(m, a, 0);
+      m.aux |= 16;
       put(m);
       break;
     }
