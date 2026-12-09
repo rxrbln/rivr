@@ -132,8 +132,8 @@ Inst* Opt::mulAt(Block* D, Inst* v, Inst* s, i64 c) {
 
 void Opt::strengthReduce() {
   dominators();
-  Vec<u8> body;
-  Vec<Block*> work, latches;
+  Vec<u8>& body = scrByte;
+  Vec<Block*>&work = scrBlocks, &latches = scrBlocks2;
   Vec<SrUse> cand;
   for (u32 hi = 0; hi < rpo.n; hi++) {
     Block* H = rpo[hi];

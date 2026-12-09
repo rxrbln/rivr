@@ -1011,5 +1011,18 @@ struct Opt {
   Inst* negate(Inst* x, Block* b, u32& k);
   bool carried(Inst* i, Inst* c);
   void contract();
+  // reusable scratch buffers across hot passes to reduce malloc/free traffic
+  Vec<u8> scrDem, scrByte, scrByte2, scrByte3;
+  Vec<u32> scrU32, scrU32b;
+  Vec<i32> scrI32, scrI32b;
+  Vec<i16> scrI16;
+  Vec<u64> scrU64;
+  Vec<Block*> scrBlocks, scrBlocks2;
+  Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrAv, scrKeep;
+  Vec<Fact> scrFacts;
+  Vec<HEnt> scrHEnts;
+  Vec<Bytes> scrBytes, scrBytes2;
+  Vec<Vec<Inst*>> loadIn, loadOut;
+
   void run();
 };

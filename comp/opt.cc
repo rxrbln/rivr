@@ -137,17 +137,15 @@ bool Opt::foldLoad(Inst* i) {
 }
 
 void Opt::knownWidths() {
-  Vec<Block*> ord;
   const Vec<Block*>* po = &rpo;
   if (domEpoch != f->cfgEpoch || !rpo.n) {
-    reversePostorder(f, ord);
-    po = &ord;
+    reversePostorder(f, scrBlocks);
+    po = &scrBlocks;
   }
   wtab.resize(f->nextId);
   wtab.fill(0);
-  Vec<u8> seen;
-  seen.resize(f->nextId);
-  seen.fill(0);
+  scrByte.resize(f->nextId);
+  scrByte.fill(0);
   u32 W = M.wordBits;
   for (bool grew = true; grew;) {
     grew = false;
@@ -156,9 +154,9 @@ void Opt::knownWidths() {
         if (x->dead || x->ty != IT_W)
           continue;
         u32 w = widthOf(x, [&](u32 k) { Inst* a = x->args[k]; return a->ty != IT_W ? W : a->id < wtab.n ? (u32)wtab[a->id] : W; });
-        if (x->op == Op::Phi && seen[x->id] && w > wtab[x->id])
+        if (x->op == Op::Phi && scrByte[x->id] && w > wtab[x->id])
           w = W;
-        seen[x->id] = 1;
+        scrByte[x->id] = 1;
         if (w != wtab[x->id]) {
           wtab[x->id] = (u8)w;
           grew = true;
@@ -192,11 +190,10 @@ void Opt::signWidths() {
   u32 W = M.wordBits;
   if (wEpoch != irEpoch && !(wKeep && wEpoch))
     knownWidths();
-  Vec<Block*> ord;
   const Vec<Block*>* po = &rpo;
   if (domEpoch != f->cfgEpoch || !rpo.n) {
-    reversePostorder(f, ord);
-    po = &ord;
+    reversePostorder(f, scrBlocks);
+    po = &scrBlocks;
   }
   stab.resize(f->nextId);
   stab.fill(0);
@@ -968,7 +965,10 @@ void Opt::place(Block* b, u32 lo, u32 from, u32 to) {
 // the most leaves of b[lo..k] live at once, from definition to use: the
 // tree's operations (old) or a chain placed as early as its leaves allow
 u32 Opt::liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain) {
-  Vec<i32> def, use;
+  Vec<i32>& def = scrI32;
+  Vec<i32>& use = scrI32b;
+  def.clear();
+  use.clear();
   i32 c = -1;
   for (u32 p = 0; p < xs.n; p++) {
     i32 d = -1;
@@ -1004,8 +1004,8 @@ u32 Opt::liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain) {
 bool Opt::reassociateByRank() {
   ranks();
   bool any = false;
-  Vec<Inst*> ls, st, sorted;
-  Vec<u64> key;
+  Vec<Inst*>&ls = scrInsts, &st = scrInsts2, &sorted = scrInsts3;
+  Vec<u64>& key = scrU64;
   for (Block* b : f->blocks)
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* r = b->insts[k];
@@ -1872,7 +1872,8 @@ void Opt::dominators() {
     return;
   dominatorTree(f, rpo, order, idom);
   u32 nb = f->blocks.n;
-  kids.clear();
+  for (Vec<Block*>& k : kids)
+    k.clear();
   kids.resize(nb);
   for (Block* b : rpo)
     if (b->id && idom[b->id] >= 0)
@@ -1992,9 +1993,9 @@ void Opt::moveToEnd(Inst* i, Block* B) {
 }
 
 void Opt::hoistCommon() {
-  Vec<u8> late;
-  Vec<HEnt> ents;
-  Vec<i32> heads;
+  Vec<u8>& late = scrByte;
+  Vec<HEnt>& ents = scrHEnts;
+  Vec<i32>& heads = scrI32;
   for (Block* B : f->blocks) {
     Inst* t = B->term();
     if (!t || t->op != Op::CondBr)
@@ -2163,14 +2164,14 @@ bool Opt::holds(Op op, bool swapped, i64 v, i64 c) {
 bool Opt::edgeDecides(Block* T, u32 k, Inst* q, i64& out) {
   if (q->args.n != 2)
     return false;
-  Vec<Fact> fs;
-  edgeFacts(T, k, fs);
+  scrFacts.clear();
+  edgeFacts(T, k, scrFacts);
   Inst *a0 = q->args[0], *a1 = q->args[1];
   if (a0->op == Op::Phi && a0->bb == T)
     a0 = a0->args[k];
   if (a1->op == Op::Phi && a1->bb == T)
     a1 = a1->args[k];
-  return decides(fs, q->op, a0, a1, (u32)q->imm, out);
+  return decides(scrFacts, q->op, a0, a1, (u32)q->imm, out);
 }
 
 // the outcome of compare op a0, a1 (imm 32: of the low 32 bits) under fs
@@ -2296,7 +2297,7 @@ bool Opt::decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& 
 // value, so a loop's test of an invariant its guard tested folds.
 void Opt::dominatingConditions() {
   dominators();
-  Vec<Fact> fs;
+  Vec<Fact>& fs = scrFacts;
   for (Block* b : rpo) {
     bool got = false;
     for (u32 j = 0; j < b->insts.n; j++) {
@@ -2699,13 +2700,14 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
 // whose users only read the bits it keeps is removed, so narrow arithmetic
 // runs at word width and is extended where a full value is needed.
 void Opt::narrow() {
-  Vec<u8> dem;
+  Vec<u8>& dem = scrDem;
   dem.resize(f->nextId);
   dem.fill(0);
   // a worklist: an operand is evaluated again when a user's bits change,
   // first all in reverse program order (popped from the back)
-  Vec<Inst*> wl;
-  Vec<u8> queued;
+  Vec<Inst*>& wl = scrInsts;
+  wl.clear();
+  Vec<u8>& queued = scrByte;
   queued.resize(f->nextId);
   queued.fill(0);
   for (Block* bb : f->blocks)
@@ -2767,7 +2769,7 @@ void Opt::narrow() {
   dominators();
   if (sEpoch != irEpoch)
     signWidths();
-  Vec<u8> ub;
+  Vec<u8>& ub = scrByte2;
   // unsigned bit widths in RPO, using stab for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
   ub.resize(f->nextId);
   ub.fill((u8)M.wordBits);
@@ -2819,9 +2821,10 @@ void Opt::narrow() {
 void Opt::splitPhis(const Vec<u8>& dem) {
   static const u32 widths[] = {8, 16, 32};
   dominators();
-  Vec<u8> body;
-  Vec<Block*> work;
-  Vec<Inst*> phis;
+  Vec<u8>& body = scrByte;
+  Vec<Block*>& work = scrBlocks;
+  Vec<Inst*>& phis = scrInsts;
+  phis.clear();
   for (Block* bb : f->blocks)
     for (Inst* p : bb->insts) {
       if (p->op != Op::Phi)

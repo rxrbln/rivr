@@ -19,6 +19,8 @@
 // Its debug variable becomes unavailable.
 void Opt::sroa() {
   u32 ns = f->slots.n;
+  if (!ns)
+    return;
   struct Acc {
     Inst* u;
     i64 off;
@@ -173,6 +175,8 @@ void Opt::sroa() {
 
 void Opt::promote() {
   u32 ns = f->slots.n;
+  if (!ns)
+    return;
   Vec<u8> bad, kind, sizes;
   bad.resize(ns);
   kind.resize(ns);
@@ -273,6 +277,8 @@ void Opt::promote() {
 // reads it, its address does not escape), needs none of its stores.
 void Opt::deadSlots() {
   u32 ns = f->slots.n;
+  if (!ns)
+    return;
   Vec<u8> bad;
   bad.resize(ns);
   Vec<Vec<Inst*>> stores;
@@ -609,12 +615,11 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
 // loaded before a loop that does not overwrite it stays available in it;
 // the replacements follow from the converged sets.
 void Opt::loads() {
-  Vec<Vec<Inst*>> in, out;
-  Vec<Inst*> av, keep;
-  availLoads(in, out);
+  availLoads(loadIn, loadOut);
+  Vec<Inst*>&av = scrAv, &keep = scrKeep;
   for (Block* b : rpo) {
     av.clear();
-    for (Inst* x : in[b->id])
+    for (Inst* x : loadIn[b->id])
       av.push(x);
     transferLoads(b, av, keep, true);
   }
@@ -625,15 +630,19 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   dominators();
   slotEscapeAnalysis();
   u32 nb = f->blocks.n;
-  in.clear();
-  out.clear();
+  for (Vec<Inst*>& v : in)
+    v.clear();
+  for (Vec<Inst*>& v : out)
+    v.clear();
   in.resize(nb);
   out.resize(nb);
-  Vec<u8> done, dirty, hasMem;
+  Vec<u8>&done = scrByte, &dirty = scrByte2, &hasMem = scrByte3;
   done.resize(nb);
+  done.fill(0);
   dirty.resize(nb);
   dirty.fill(1);
   hasMem.resize(nb);
+  hasMem.fill(0);
   for (Block* b : rpo)
     for (Inst* i : b->insts)
       if (!i->dead && (i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore ||
@@ -641,10 +650,11 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         hasMem[b->id] = 1;
         break;
       }
-  Vec<u32> seen;
+  Vec<u32>& seen = scrU32;
   seen.resize(f->nextId);
+  seen.fill(0);
   u32 gen = 0;
-  Vec<Inst*> av, keep;
+  Vec<Inst*>&av = scrAv, &keep = scrKeep;
   auto meet = [&](Block* b, bool pessimistic) {
     av.clear();
     bool first = true;
@@ -721,11 +731,11 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
 // predecessor provides at its end, a store's value or an equal load;
 // one predecessor that provides none and leads only here loads it there.
 bool Opt::loadPRE() {
-  Vec<Vec<Inst*>> in, out;
-  if (!availLoads(in, out))
+  if (!availLoads(loadIn, loadOut))
     return false;
+  Vec<Vec<Inst*>>& out = loadOut;
   bool any = false;
-  Vec<Inst*> vals;
+  Vec<Inst*>& vals = scrInsts;
   for (Block* b : rpo) {
     if (b->preds.n < 2)
       continue;
@@ -931,9 +941,11 @@ bool Opt::overwritten(Inst* s, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
 }
 
 void Opt::deadStoresTo() {
-  Vec<u32> mark;
+  Vec<u32>& mark = scrU32;
   mark.resize(f->blocks.n);
-  Vec<Block*> work;
+  mark.fill(0);
+  Vec<Block*>& work = scrBlocks;
+  work.clear();
   u32 stamp = 0;
   for (Block* b : rpo)
     for (Inst* i : b->insts)
@@ -946,7 +958,8 @@ void Opt::deadStores() {
   slotEscapeAnalysis();
   deadStoresTo();
   // the objects stored at constant offsets
-  Vec<u32> keys;
+  Vec<u32>& keys = scrU32b;
+  keys.clear();
   for (Block* b : rpo)
     for (Inst* i : b->insts) {
       u32 key = 0;
@@ -966,9 +979,10 @@ void Opt::deadStores() {
   u32 nb = f->blocks.n;
   Vec<Vec<Bytes>> in;
   in.resize(nb);
-  Vec<u8> done;
+  Vec<u8>& done = scrByte;
   done.resize(nb);
-  Vec<Bytes> v, t;
+  done.fill(0);
+  Vec<Bytes>&v = scrBytes, &t = scrBytes2;
   // the meet of the successors' sets, those not visited yet all bytes; at
   // a return the slots' bytes
   auto exitSet = [&](Block* b) {
@@ -1044,7 +1058,7 @@ Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc) {
 // load, byte swapped when its order is not the target's; it may be
 // misaligned (aux 1), which the generic expansion handles
 void Opt::combineLoads(Block* b) {
-  Vec<Inst*> leaves, stack;
+  Vec<Inst*>&leaves = scrInsts, &stack = scrInsts2;
   for (u32 j = 0; j < b->insts.n; j++) {
     Inst* r = b->insts[j];
     if (r->dead || r->op != Op::Or || r->ty != IT_W)
@@ -1132,7 +1146,7 @@ void Opt::combineLoads(Block* b) {
 // consecutive byte stores of one value shifted by multiples of 8 are one
 // wide store, of the byte swapped value when the order is not the target's
 void Opt::combineStores(Block* b) {
-  Vec<Inst*> g;
+  Vec<Inst*>& g = scrInsts;
   for (u32 j = 0; j < b->insts.n; j++) {
     Inst* s = b->insts[j];
     if (s->dead || s->op != Op::Store || s->vol || s->size != 1 || s->args[1]->ty != IT_W)
@@ -1209,8 +1223,10 @@ void Opt::combineStores(Block* b) {
 // at the run's last store. Without misaligned accesses only aligned ones.
 void Opt::combineConstStores(Block* b) {
   u32 wb = M.wordBits / 8;
-  Vec<Inst*> run;
-  Vec<i16> bytes;
+  Vec<Inst*>& run = scrInsts2;
+  run.clear();
+  Vec<i16>& bytes = scrI16;
+  bytes.clear();
   for (u32 j = 0; j <= b->insts.n; j++) {
     Inst* s = j < b->insts.n ? b->insts[j] : nullptr;
     if (s && s->dead)
