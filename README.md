@@ -8292,6 +8292,23 @@ fn isize main() {
   instead); x86 now counts with `bsr`.
   Not yet: `-k`, `-l`, `-t`, `-r`, levels, in-place compression, the file's
   time in `MTIME` (no `stat` in `std`).
+- **wc** (`tests/tools/wc.rv`, 175 lines): POSIX and GNU `wc` in the C locale
+  (`-l`, `-w`, `-c`, `-m`, `-L`, multiple files with `total`, chunked scanning
+  via `Reader.chunk`), verified byte-exact against GNU coreutils `wc`.
+- **uniq** (`tests/tools/uniq.rv`, 137 lines): POSIX and GNU `uniq` in the C
+  locale (`-c`, `-d`, `-u`, `-i`, `-f N`, `-s N`, `-z`, optional `INPUT` /
+  `OUTPUT`), verified byte-exact against GNU coreutils `uniq`.
+- **comm** (`tests/tools/comm.rv`, 126 lines): POSIX and GNU `comm` in the C
+  locale (`-1`, `-2`, `-3`, `--output-delimiter=STR`, `-z`, streaming two-file
+  comparison), verified byte-exact against GNU coreutils `comm`.
+- **join** (`tests/tools/join.rv`, 330 lines): POSIX and GNU `join` in the C
+  locale (`-1`, `-2`, `-j`, `-t`, `-a`, `-v`, `-e`, `-o`, `-i`, streaming
+  sorted merge-join with equal-key run cross-product), verified byte-exact
+  against GNU coreutils `join`.
+- **hexdump** (`tests/tools/hexdump.rv`, 276 lines): util-linux `hexdump`
+  (`-C`, default 16-bit hex, `-b`, `-c`, `-x`, `-n`, `-s`, `-v`, duplicate-line
+  `*` squeezing, multiple files and stdin), verified byte-exact against
+  util-linux `hexdump`.
 - The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for
   the host, each driver's output against GNU's, gzip's against its own
   with the differences marked), not in `make test`.

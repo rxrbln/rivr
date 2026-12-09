@@ -1,0 +1,276 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/hexdump.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// hexdump: display file contents in hexadecimal, octal or ASCII, as util-linux
+// hexdump (C locale)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+enum Mode { Default, Canon, Octal, Char, TwoHex }
+
+const *u8 HEX = "0123456789abcdef";
+
+fn put_hex(*Writer w, u64 v, isize width) {
+    [16]u8 b;
+    isize i = 16;
+    while i > 16 - width || v != 0 {
+        i -= 1;
+        b[i] = HEX[(v & 15) as isize];
+        v >>= 4;
+    }
+    w.bytes(&b[i], 16 - i);
+}
+
+fn put_oct3(*Writer w, u8 v) {
+    [3]u8 b;
+    b[0] = '0' + ((v >> 6) & 7);
+    b[1] = '0' + ((v >> 3) & 7);
+    b[2] = '0' + (v & 7);
+    w.bytes(&b[0], 3);
+}
+
+fn put_spaces(*Writer w, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        w.byte(' ');
+}
+
+fn u16 read16(*u8 b, isize i, isize n, bool le) {
+    u16 a = b[i] as u16;
+    u16 c = if (i + 1 < n) b[i + 1] as u16 else 0;
+    if (le) a | c << 8 else a << 8 | c
+}
+
+fn emit_line(*Writer w, Mode m, u64 off, *u8 b, isize n, bool le) {
+    if m == Mode.Canon {
+        put_hex(w, off, 8);
+        w.cstr("  ");
+        for (isize i = 0; i < 16; i += 1) {
+            if (i == 8)
+                w.byte(' ');
+            if i < n {
+                put_hex(w, b[i] as u64, 2);
+                w.byte(' ');
+            } else {
+                w.cstr("   ");
+            }
+        }
+        w.cstr(" |");
+        for (isize i = 0; i < n; i += 1)
+            w.byte(if (b[i] >= 32 && b[i] <= 126) b[i] else '.');
+        w.cstr("|\n");
+        return;
+    }
+
+    put_hex(w, off, 7);
+    if m == Mode.Default || m == Mode.TwoHex {
+        isize pad = if (m == Mode.TwoHex) 4 else 1;
+        for (isize i = 0; i < 16; i += 2) {
+            if i < n {
+                put_spaces(w, pad);
+                put_hex(w, read16(b, i, n, le) as u64, 4);
+            } else {
+                put_spaces(w, pad + 4);
+            }
+        }
+    } else if m == Mode.Octal {
+        for (isize i = 0; i < 16; i += 1) {
+            if i < n {
+                w.byte(' ');
+                put_oct3(w, b[i]);
+            } else {
+                w.cstr("    ");
+            }
+        }
+    } else {
+        for (isize i = 0; i < 16; i += 1) {
+            if i >= n {
+                w.cstr("    ");
+                continue;
+            }
+            u8 c = b[i];
+            if c == 0 {
+                w.cstr("  \\0");
+            } else if c == 7 {
+                w.cstr("  \\a");
+            } else if c == 8 {
+                w.cstr("  \\b");
+            } else if c == 9 {
+                w.cstr("  \\t");
+            } else if c == 10 {
+                w.cstr("  \\n");
+            } else if c == 11 {
+                w.cstr("  \\v");
+            } else if c == 12 {
+                w.cstr("  \\f");
+            } else if c == 13 {
+                w.cstr("  \\r");
+            } else if c >= 32 && c <= 126 {
+                w.cstr("   ");
+                w.byte(c);
+            } else {
+                w.byte(' ');
+                put_oct3(w, c);
+            }
+        }
+    }
+    w.byte('\n');
+}
+
+fn u64, bool parse_num(*u8 s) {
+    if (s[0] == 0)
+        return 0, false;
+    u64 base = 10, v = 0;
+    isize i = 0;
+    if s[0] == '0' {
+        if s[1] == 'x' || s[1] == 'X' {
+            base = 16;
+            i = 2;
+        } else if s[1] != 0 {
+            base = 8;
+            i = 1;
+        }
+    }
+    if (s[i] == 0)
+        return 0, false;
+    for (; s[i] != 0; i += 1) {
+        u8 c = s[i];
+        u64 d = 99;
+        if (c >= '0' && c <= '9')
+            d = (c - '0') as u64;
+        else if (c >= 'a' && c <= 'f')
+            d = (c - 'a' + 10) as u64;
+        else if (c >= 'A' && c <= 'F')
+            d = (c - 'A' + 10) as u64;
+        if (d >= base)
+            return 0, false;
+        v = v * base + d;
+    }
+    return v, true;
+}
+
+fn isize main(isize argc, **u8 argv) {
+    bool f_oct, f_chr, f_can, f_hex, verbose;
+    *u8 len_arg = null, skip_arg = null;
+
+    Args a("hexdump", "[OPTION]... [FILE]...",
+        "Display file contents in hexadecimal, decimal, octal, or ascii.");
+    opt(&a, 'b', "one-byte-octal", &f_oct, "one-byte octal display");
+    opt(&a, 'c', "one-byte-char", &f_chr, "one-byte character display");
+    opt(&a, 'C', "canonical", &f_can, "canonical hex+ASCII display");
+    opt(&a, 'n', "length=LENGTH", &len_arg, "interpret only LENGTH bytes of input");
+    opt(&a, 's', "skip=OFFSET", &skip_arg, "skip OFFSET bytes from the beginning");
+    opt(&a, 'v', "no-squeezing", &verbose, "output identical lines");
+    opt(&a, 'x', "two-bytes-hex", &f_hex, "two-byte hexadecimal display");
+    a.parse(argc, argv);
+
+    Mode mode = Mode.Default;
+    if (f_can)
+        mode = Mode.Canon;
+    else if (f_oct)
+        mode = Mode.Octal;
+    else if (f_chr)
+        mode = Mode.Char;
+    else if (f_hex)
+        mode = Mode.TwoHex;
+
+    u64 skip = 0, limit = 0;
+    bool has_limit = false;
+    if skip_arg != null {
+        bool ok = false;
+        skip, ok = parse_num(skip_arg);
+        if (!ok)
+            fail("failed to parse offset: '%s'", skip_arg);
+    }
+    if len_arg != null {
+        bool ok = false;
+        limit, ok = parse_num(len_arg);
+        if (!ok)
+            fail("failed to parse length: '%s'", len_arg);
+        has_limit = true;
+    }
+
+    u16 probe = 1;
+    bool le = *(&probe as *u8) == 1;
+
+    Inputs in(&a, 0);
+    Reader r(0);
+    Writer w(1);
+    [16]u8 cur, prev;
+    isize fill = 0, opened = 0;
+    bool has_prev = false, squeezed = false, ok = true;
+    u64 off = 0, skipped = 0, emitted = 0;
+
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "hexdump: %s: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        opened += 1;
+        r.reset(in.fd);
+        Str blk;
+        while r.chunk(&blk) {
+            isize pos = 0;
+            if skipped < skip {
+                isize take = min(blk.n, (skip - skipped) as isize);
+                skipped += take as u64;
+                off += take as u64;
+                pos += take;
+            }
+            while pos < blk.n && (!has_limit || emitted < limit) {
+                isize need = 16 - fill;
+                isize avail = blk.n - pos;
+                if (has_limit && avail as u64 > limit - emitted)
+                    avail = (limit - emitted) as isize;
+                isize take = min(need, avail);
+                mem_copy(&cur[fill], &blk.p[pos], take);
+                fill += take;
+                pos += take;
+                emitted += take as u64;
+                if fill == 16 {
+                    if !verbose && has_prev && mem_eq(&cur[0], &prev[0], 16) {
+                        if !squeezed {
+                            w.cstr("*\n");
+                            squeezed = true;
+                        }
+                    } else {
+                        emit_line(&w, mode, off, &cur[0], 16, le);
+                        mem_copy(&prev[0], &cur[0], 16);
+                        has_prev = true;
+                        squeezed = false;
+                    }
+                    off += 16;
+                    fill = 0;
+                }
+            }
+            if (has_limit && emitted >= limit)
+                break;
+        }
+        if r.err != 0 {
+            fprintf(2, "hexdump: %s: %s\n", in.name, strerror(r.err));
+            ok = false;
+        }
+        if (has_limit && emitted >= limit)
+            break;
+    }
+
+    if in.files() > 0 && opened == 0 {
+        fprintf(2, "hexdump: all input file arguments failed\n");
+        return 1;
+    }
+
+    if fill > 0 {
+        emit_line(&w, mode, off, &cur[0], fill, le);
+        off += fill as u64;
+    }
+    if off > 0 && (!has_limit || limit > 0) {
+        put_hex(&w, off, if (mode == Mode.Canon) 8 else 7);
+        w.byte('\n');
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "hexdump: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}
