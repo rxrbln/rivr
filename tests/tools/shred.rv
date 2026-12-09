@@ -4,14 +4,13 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import sys;
 import std;
 import std.string;
 import std.args;
 import std.errno;
 import std.fs;
 import std.io;
-import std.proc;
+import std.rand;
 
 struct Opts {
     bool zero, remove, verbose;
@@ -33,40 +32,7 @@ const []Opt OPTS = [
     "add a final overwrite with zeros to hide shredding" },
 ];
 
-struct Timespec {
-    isize sec, nsec;
-}
-
-u64 rng_state;
-
-fn seed_rng() {
-    Timespec ts;
-    syscall(NR_CLOCK_GETTIME, 0, &ts);
-    u64 s = (ts.sec as u64) * 6364136223846793005 + (ts.nsec as u64) ^ ((getpid() as u64) << 32);
-    rng_state = if (s != 0) s else 0x9e3779b97f4a7c15;
-}
-
-fn u64 next_u64() {
-    u64 x = rng_state;
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    rng_state = x;
-    x * 2685821657736338717
-}
-
-fn fill_random(*u8 buf, isize n) {
-    isize i = 0;
-    while i + 8 <= n {
-        u64 v = next_u64();
-        mem_copy(&buf[i], &v as *u8, 8);
-        i += 8;
-    }
-    if i < n {
-        u64 v = next_u64();
-        mem_copy(&buf[i], &v as *u8, n - i);
-    }
-}
+Rng rng;
 
 fn i64, bool parse_size(*u8 s) {
     if (s[0] == 0)
@@ -124,7 +90,7 @@ fn bool write_pass(i64 fd, *u8 path, i64 total, bool zeros, *u8 buf, isize buf_c
     while rem > 0 {
         isize chunk = if (rem < buf_cap as i64) rem as isize else buf_cap;
         if (!zeros)
-            fill_random(buf, chunk);
+            rng.fill(buf, chunk);
         i64 werr = 0;
         if !write_all(fd, buf, chunk, &werr) {
             fprintf(2, "shred: %s: error writing: %s\n", path, strerror(werr));
@@ -207,7 +173,8 @@ fn isize main(isize argc, **u8 argv) {
     if (a.operands == 0)
         usage_error("missing file operand");
 
-    seed_rng();
+    if (!rng.seed_os())
+        fail("failed to seed random number generator");
     isize status = 0;
     for (isize i = 0; i < a.operands; i += 1)
         if (!shred_one(a.operand(i), opt_size))

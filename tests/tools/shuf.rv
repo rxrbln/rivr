@@ -10,6 +10,7 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.rand;
 
 struct Opts {
     bool echo_args, repeat, zero_term;
@@ -31,71 +32,30 @@ const []Opt OPTS = [
     { 0, "random-source", "FILE", Kind.Str, { .str = &o.rand_src }, "get random bytes from FILE" },
 ];
 
-// xoshiro256** seeded from /dev/urandom or --random-source=FILE
-struct Rng {
-    [4]u64 s;
-    i64 src_fd;
-    bool use_file;
-
-    fn bool init(*u8 src) {
-        *u8 path = if (src != null) src else "/dev/urandom";
-        i64 fd = open(path, O_RDONLY, 0);
-        if fd < 0 {
-            fprintf(2, "shuf: %s: %s\n", path, strerror(fd));
+fn bool seed_rng(*Rng rng, *u8 src) {
+    if src == null {
+        if !rng.seed_os() {
+            fprintf(2, "shuf: /dev/urandom: failed to read random bytes\n");
             return false;
         }
-        [32]u8 seed;
-        isize got = 0;
-        while got < sizeof(seed) {
-            i64 r = read(fd, &seed[got], (sizeof(seed) - got) as i64);
-            if r <= 0 {
-                if src != null {
-                    // deterministic wrap-fill if random-source file is shorter than 32 bytes
-                    for (isize k = got; k < sizeof(seed); k += 1)
-                        seed[k] = if (got > 0) seed[k % got] else (k as u8);
-                    break;
-                }
-                close(fd);
-                fprintf(2, "shuf: %s: end of file\n", path);
-                return false;
-            }
-            got += r as isize;
-        }
-        close(fd);
-        for (isize i = 0; i < 4; i += 1) {
-            u64 v = 0;
-            for (isize b = 0; b < 8; b += 1)
-                v = (v << 8) | seed[i * 8 + b] as u64;
-            s[i] = v;
-        }
-        if (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0)
-            s[0] = 0x9e3779b97f4a7c15;
-        true
+        return true;
     }
-
-    fn u64 next() {
-        u64 res = ((s[1] * 5) <<< 7) * 9;
-        u64 t = s[1] << 17;
-        s[2] ^= s[0];
-        s[3] ^= s[1];
-        s[1] ^= s[2];
-        s[0] ^= s[3];
-        s[2] ^= t;
-        s[3] = s[3] <<< 45;
-        res
+    i64 fd = open(src, O_RDONLY, 0);
+    if fd < 0 {
+        fprintf(2, "shuf: %s: %s\n", src, strerror(fd));
+        return false;
     }
-
-    // uniform in [0, bound)
-    fn u64 below(u64 bound) {
-        if (bound <= 1)
-            return 0;
-        u64 threshold = (0 - bound) % bound;
-        while true {
-            u64 r = next();
-            if (r >= threshold)
-                return r % bound;
-        }
+    [32]u8 seed;
+    isize got = 0;
+    while got < sizeof(seed) {
+        i64 r = read(fd, &seed[got], (sizeof(seed) - got) as i64);
+        if (r <= 0)
+            break;
+        got += r as isize;
     }
+    close(fd);
+    rng.seed_bytes(&seed[0], got);
+    true
 }
 
 struct Line {
@@ -130,7 +90,7 @@ fn isize main(isize argc, **u8 argv) {
         fail("invalid line count: '%d'", o.head_count);
 
     Rng rng;
-    if (!rng.init(o.rand_src))
+    if (!seed_rng(&rng, o.rand_src))
         return 1;
 
     u8 delim = if (o.zero_term) 0 else '\n';

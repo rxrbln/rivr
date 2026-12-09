@@ -1,0 +1,66 @@
+// rivr - std.rand: xoshiro256** PRNG seeded from /dev/urandom or a byte slice
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.int;
+import std.crypto;
+
+pub struct Rng {
+    [4]u64 s;
+
+    fn seed_bytes(*u8 p, isize n) {
+        [32]u8 seed;
+        for (isize i = 0; i < sizeof(seed); i += 1)
+            seed[i] = if (n > 0) p[i % n] else i as u8;
+        for (isize i = 0; i < countof(s); i += 1)
+            s[i] = load_be64(&seed[i * sizeof(u64)]);
+        if (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+            s[0] = 0x9e3779b97f4a7c15;
+    }
+
+    fn bool seed_os() {
+        [32]u8 seed;
+        if (!rand_bytes(&seed[0], sizeof(seed)))
+            return false;
+        seed_bytes(&seed[0], sizeof(seed));
+        true
+    }
+
+    fn u64 next() {
+        u64 res = ((s[1] * 5) <<< 7) * 9;
+        u64 t = s[1] << 17;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = s[3] <<< 45;
+        res
+    }
+
+    // uniform in [0, bound)
+    fn u64 below(u64 bound) {
+        if (bound <= 1)
+            return 0;
+        u64 threshold = (0 - bound) % bound;
+        while true {
+            u64 r = next();
+            if (r >= threshold)
+                return r % bound;
+        }
+    }
+
+    fn fill(*u8 buf, isize n) {
+        isize i = 0;
+        while i + 8 <= n {
+            u64 v = next();
+            mem_copy(&buf[i], &v as *u8, 8);
+            i += 8;
+        }
+        if i < n {
+            u64 v = next();
+            mem_copy(&buf[i], &v as *u8, n - i);
+        }
+    }
+}
