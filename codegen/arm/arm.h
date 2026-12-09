@@ -151,6 +151,9 @@ enum Op : u16 {
   CNTV,     // d = lanes of a whole vector (cntb, cnth, cntw, cntd)
   ZLD1,
   ZST1,  // like loads and stores, [xn] or [xn, xm, lsl #size]
+  ZLDR,
+  ZSTR,   // unpredicated scalable spill loads/stores: [xn|sp, #imm, mul vl]
+  ADDVL,  // xd|sp, xn|sp, #imm: add imm * VL
   ZADD,
   ZSUB,
   ZAND,
@@ -400,9 +403,10 @@ struct ARM : Target {
   u32 flagsRes() override { return RES0; }
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
-  // NEON's q registers; SVE's scalable ones do not spill yet
-  u32 spillSize(u8 cls) override { return cls == RC_VEC ? 16 : 8; }
-  bool vecSpills() override { return !(ext & EXT_SVE); }
+  // NEON's q registers (16 bytes); SVE's scalable slots are marked by size 0, align 16
+  u32 spillSize(u8 cls) override { return cls == RC_VEC ? (ext & EXT_SVE ? 0 : 16) : 8; }
+  u32 spillAlign(u8 cls) override { return cls == RC_VEC ? 16 : 8; }
+  bool vecSpills() override { return true; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA) && m.nd == 1 && m.nu == 0; }
   // mov and movk chains, addresses, float constants from integer registers

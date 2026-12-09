@@ -125,6 +125,9 @@ static const char* names[] = {
     "cnt.v",
     "ld1",
     "st1",
+    "ldr.z",
+    "str.z",
+    "addvl",
     "add.z",
     "sub.z",
     "and.z",
@@ -439,6 +442,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case MOVN:
   case MOVK:
   case CNTV:
+  case ADDVL:
   case ADRB:
   case P_MV:
   case P_LA:
@@ -478,6 +482,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case LDRS: mem(OC_FLOAD, false, 4, m.aux & 3); break;
   case LDRD: mem(OC_FLOAD, false, 8, m.aux & 3); break;
   case LDRQ: mem(OC_FLOAD, false, 16, m.aux & 3); break;
+  case ZLDR: mem(OC_FLOAD, false, 0); break;
   case STRB: mem(OC_STORE, true, 1, m.aux & 3); break;
   case STRH:
   case STRHF: mem(OC_STORE, true, 2, m.aux & 3); break;
@@ -486,6 +491,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case STRX:
   case STRD: mem(OC_STORE, true, 8, m.aux & 3); break;
   case STRQ: mem(OC_STORE, true, 16, m.aux & 3); break;
+  case ZSTR: mem(OC_STORE, true, 0); break;
   case VLDN: mem(OC_FLOAD, false, (u8)m.aux); break;
   case VSTN: mem(OC_STORE, true, (u8)m.aux); break;
   // structures: [n] in r[0], the lane forms' post-incremented n after d
@@ -656,18 +662,18 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
 }
 
 MInst ARM::spillLoad(u32 reg, u32 slot, u8 cls) {
-  MInst m = mI(cls == RC_VEC ? LDRQ : cls == RC_FP ? LDRD
-                                                   : LDRX,
-               reg, SP, 0);
+  u16 op = cls == RC_VEC ? (ext & EXT_SVE ? ZLDR : LDRQ) : cls == RC_FP ? LDRD
+                                                                        : LDRX;
+  MInst m = mI(op, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 MInst ARM::spillStore(u32 reg, u32 slot, u8 cls) {
-  MInst m = mS(cls == RC_VEC ? STRQ : cls == RC_FP ? STRD
-                                                   : STRX,
-               SP, reg, 0);
+  u16 op = cls == RC_VEC ? (ext & EXT_SVE ? ZSTR : STRQ) : cls == RC_FP ? STRD
+                                                                        : STRX;
+  MInst m = mS(op, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -699,9 +705,6 @@ bool ARM::enableExt(std::string_view name) {
   if (!sve2 && name != "sve")
     return false;
   ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
-  // scalable vectors do not spill (ARM::vecSpills): z16-z27 hold them alone
-  ri.scratchFree[RC_VEC] = 0;
-  vec.regs = 12;
   vec.bytes = 0;
   vec.unpack = false;
   vec.partial = true;
@@ -725,7 +728,13 @@ bool ARM::isCopy(const MInst& m, u32& d, u32& s) {
 
 void ARM::finalize(MFunc& f) {
   i64 off = alignUp(f.outArgs, 8);
+  i64 nVec = 0;
   for (MSlot& s : f.slots) {
+    if (!s.size) {
+      if (s.align >= 16)
+        s.offset = nVec++;
+      continue;
+    }
     off = alignUp(off, s.align);
     s.offset = off;
     off += s.size;
@@ -747,7 +756,7 @@ void ARM::finalize(MFunc& f) {
     fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
-  if (F) {
+  if (F || nVec) {
     RegSet regs;
     regs.set(SP);
     for (auto& s : saved)
@@ -755,18 +764,40 @@ void ARM::finalize(MFunc& f) {
     frameNeed(f, *this, regs, need);
   }
 
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
+  for (MBlock& b : f.blocks) {
+    if (!nVec) {
+      for (MInst& m : b.insts) {
+        if (m.flags & MF_FRAME)
+          m.imm += f.slots[m.sym].offset;
+        else if (m.flags & MF_INARG)
+          m.imm += F;
+        m.flags &= MF_HERE | MF_DBG | MF_DATA;
+      }
+      continue;
+    }
+    Vec<MInst> out;
+    out.reserve(b.insts.n);
+    for (MInst m : b.insts) {
       if (m.flags & MF_FRAME)
         m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
+      else if (m.flags & MF_INARG) {
+        out.push(mI(ADDI, X15, SP, F + m.imm));
+        out.push(mI(ADDVL, X15, X15, nVec));
+        m.r[isStore(m.op) ? 0 : 1] = X15;
+        m.imm = 0;
+      }
       m.flags &= MF_HERE | MF_DBG | MF_DATA;
+      out.push(m);
     }
-  if (!F)
+    b.insts = std::move(out);
+  }
+  if (!F && !nVec)
     return;
   Vec<MInst> pro;
-  pro.push(cfiDef(mI(SUBI, SP, SP, F), F));
+  if (nVec)
+    pro.push(mI(ADDVL, SP, SP, -nVec));
+  if (F)
+    pro.push(cfiDef(mI(SUBI, SP, SP, F), F));
   if (lrOff >= 0)
     pro.push(cfiSave(mS(STRX, SP, X30, lrOff), dwarfReg(X30), lrOff - F));
   for (auto& s : saved)
@@ -776,7 +807,10 @@ void ARM::finalize(MFunc& f) {
       epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
     if (lrOff >= 0)
       epi.push(cfiRestore(mI(LDRX, X30, SP, lrOff), dwarfReg(X30)));
-    epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
+    if (F)
+      epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
+    if (nVec)
+      epi.push(mI(ADDVL, SP, SP, nVec));
   });
 }
 
@@ -842,6 +876,17 @@ struct A64Emitter : Emitter {
       // extended register (uxtx, or uxtw for W), 31 = SP
       u32 x = w32 ? (sub ? 0x4B204000 : 0x0B204000) : (sub ? 0xCB206000 : 0x8B206000);
       b32(x | X15 << 16 | rn << 5 | rd);
+    }
+  }
+
+  void addvl(u32 rd, u32 rn, i64 n) {
+    u32 s = rn;
+    while (n) {
+      i64 d = n > 31 ? 31 : n < -32 ? -32
+                                    : n;
+      b32(0x04205000u | s << 16 | ((u32)d & 0x3f) << 5 | rd);
+      s = rd;
+      n -= d;
     }
   }
 
@@ -1061,6 +1106,25 @@ struct A64Emitter : Emitter {
         b32(f | (st ? 0xE000u : 0xA000u) | rn << 5 | zt);
       break;
     }
+    case ZLDR:
+    case ZSTR: {
+      bool st = m.op == ZSTR;
+      u32 zt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
+      i64 k = m.imm;
+      if (f.frameSize) {
+        addImm(false, X15, rn, f.frameSize);
+        rn = X15;
+      }
+      if (k < -256 || k > 255) {
+        addvl(X15, rn, k);
+        rn = X15;
+        k = 0;
+      }
+      u32 imm9 = (u32)k & 0x1ff;
+      b32((st ? 0xE5804000u : 0x85804000u) | (imm9 >> 3) << 16 | (imm9 & 7) << 10 | rn << 5 | zt);
+      break;
+    }
+    case ADDVL: addvl(E(m.r[0]), E(m.r[1]), m.imm); break;
     case VLDN:
     case VSTN: {
       static const u32 ld[] = {0x3D400000, 0x7D400000, 0xBD400000, 0xFD400000};

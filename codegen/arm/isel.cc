@@ -1796,20 +1796,14 @@ struct Sel : ISel {
 };
 
 void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  // vectors and floats share the v registers: NEON vectors from v16 up,
+  // vectors and floats share the v/z registers: vectors from v16/z16 up,
   // then v0-v7 and v8-v15 (not across calls, RegInfo::vecClobbered), floats
-  // from v7 down; SVE's z registers, which do not spill, v16-v27 alone
+  // from v7 down
   bool vec = false;
   for (Block* b : f.blocks)
     for (Inst* i : b->insts)
       vec |= isVecTy(i->ty);
-  if (vec && (ext & EXT_SVE)) {
-    for (u32 r = 16; r < 28; r++)
-      mf.order[RC_VEC].push(V0 + r);
-    for (u32 r : ri.order[RC_FP])
-      if (r < V0 + 16 || r >= V0 + 28)
-        mf.order[RC_FP].push(r);
-  } else if (vec) {
+  if (vec) {
     for (u32 r = 0; r < 30; r++)
       mf.order[RC_VEC].push(V0 + (r + 16) % 30);
     for (u32 r = 8; r-- > 0;)
