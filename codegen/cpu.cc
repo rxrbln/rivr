@@ -952,7 +952,7 @@ static const CpuModel models[] = {
     {"e6500", "ppc64 ppc64be", "isel,altivec", true, 2, 0, false, e65, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"cell", "ppc64 ppc64be", "fsqrt,altivec", false, 2, 3, false, cell, 8, 4, 0, true, true, 0},
     {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd", true, 8, 0, true, p8, 0, 0, 0, false, false, 0},
-    {"power10", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd", true, 8, 0, false, p10, 0, 0, 0, false, false, 0},
+    {"power10", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd,isa3", true, 8, 0, false, p10, 0, 0, 0, false, false, 0},
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},

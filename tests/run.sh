@@ -139,8 +139,8 @@ high_base() {
 # the first Intel CPU with the three; plain Haswell warns of TSX under TCG);
 # the e5500 for 64-bit PowerPC
 # big endian (no fsqrt, AltiVec or ISA 2.06 conversions; POWER5+ lacks isel),
-# POWER7 for little endian (the first qemu runs little endian), POWER8 for
-# their extensions; the MB86904 without V8's multiply and divide for 32-bit
+# POWER7 for little endian (the first qemu runs little endian), POWER10 for
+# their extensions (ISA 3.0); the MB86904 without V8's multiply and divide for 32-bit
 # SPARC (V7; qemu has no V7 CPU), with them for +v8; the UltraSPARC II
 # without VIS 2 (qemu gives its models VIS 2) for sparc64, the T2 with VIS 3
 # (qemu has no T4) for its extensions; the PA-8700 for PA-RISC's (fmpyfadd,
@@ -149,7 +149,7 @@ qemu_cpu() {
 	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc) echo Fujitsu-MB86904,-mul,-div,-fsmuld ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo Haswell-noTSX ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
+	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power10 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo Haswell-noTSX ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
 }
 # rivr built for the target (make cross) may need more: the host's 32-bit
 # libraries (glibc, libstdc++) need more than the 486

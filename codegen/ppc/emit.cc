@@ -13,6 +13,8 @@ static const char* names[] = {
     "mulld",
     "divd",
     "divdu",
+    "modsd",
+    "modud",
     "and",
     "or",
     "xor",
@@ -82,6 +84,8 @@ static const char* names[] = {
     "mulli",
     "divw",
     "divwu",
+    "modsw",
+    "moduw",
     "mulhwu",
     "slw",
     "srw",
@@ -198,8 +202,10 @@ static const char* names[] = {
     "vspltw",
     "lxvw4x",
     "lxvd2x",
+    "lxv",
     "stxvw4x",
     "stxvd2x",
+    "stxv",
     "xvaddsp",
     "xvsubsp",
     "xvmulsp",
@@ -214,6 +220,7 @@ static const char* names[] = {
     "xscvspdpn",
     "xvmadda",
     "xxspltw",
+    "xxspltib",
     "xxpermdi",
     "mtvsrwz",
     "lvx",
@@ -270,7 +277,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // 64-bit rotates of 32-bit PowerPC become word pairs in legalization;
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
   features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
-             FT_FDIV | FT_INDEXED | FT_CLOOP | (w32 ? (u64)FT_CARRY : 0ull);
+             FT_FDIV | FT_INDEXED | FT_CLOOP | FT_CLZ | (w32 ? (u64)FT_CARRY : 0ull);
   // X-form indexed accesses: the index unscaled
   addr.index(1);
   // update forms (lwzu, stfdu): pre-increments by 16 bits or a register
@@ -352,7 +359,8 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   for (u32 j = 0; j < m.nd; j++)
     defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
+    if (m.r[j] != R0 || m.op != ISEL || j != 1)
+      uses.push(m.r[j]);
   switch (m.op) {
   // aux: bits 0-7 for r3-r10, bits 8-20 for f1-f13
   case P_ENTRY:
@@ -409,6 +417,8 @@ bool PPC::dispFits(const MInst& m, i64 d) {
   case LD:
   case STD:
   case LWA: return !(d & 3);
+  case LXV:
+  case STXV: return !(d & 15);
   case LBZ:
   case LHZ:
   case LHA:
@@ -546,9 +556,13 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case MULLD:
   case MULHDU: s.cls = OC_MUL64; break;
   case DIVW:
-  case DIVWU: s.cls = OC_DIV; break;
+  case DIVWU:
+  case MODSW:
+  case MODUW: s.cls = OC_DIV; break;
   case DIVD:
-  case DIVDU: s.cls = OC_DIV64; break;
+  case DIVDU:
+  case MODSD:
+  case MODUD: s.cls = OC_DIV64; break;
   case LBZ: mem(OC_LOAD, false, 1); break;
   case LHZ:
   case LHA:
@@ -571,10 +585,12 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case LFD: mem(OC_FLOAD, false, 8); break;
   // lvx and stvx ignore the low address bits: their bytes are unknown
   case LXVW4X:
-  case LXVD2X: mem(OC_FLOAD, false, 16); break;
+  case LXVD2X:
+  case LXV: mem(OC_FLOAD, false, 16); break;
   case LVX: mem(OC_FLOAD, false, 0); break;
   case STXVW4X:
-  case STXVD2X: mem(OC_STORE, true, 16); break;
+  case STXVD2X:
+  case STXV: mem(OC_STORE, true, 16); break;
   case STVX:
   case STVEWX: mem(OC_STORE, true, 0); break;
   case FADD:
@@ -607,6 +623,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case XSCVDPSPN:
   case XSCVSPDPN:
   case XXSPLTW:
+  case XXSPLTIB:
   case XXPERMDI:
   case VSPLTISB:
   case VSPLTISH:
@@ -704,9 +721,9 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
 }
 
 MInst PPC::spillLoad(u32 reg, u32 slot, u8 cls) {
-  MInst m = mI(cls == RC_VEC ? LVX : cls == RC_FP ? LFD
-                                 : w32            ? LWZ
-                                                  : LD,
+  MInst m = mI(cls == RC_VEC ? (ext & EXT_ISA3 ? LXV : LVX) : cls == RC_FP ? LFD
+                                                          : w32            ? LWZ
+                                                                           : LD,
                reg, R1, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
@@ -714,9 +731,9 @@ MInst PPC::spillLoad(u32 reg, u32 slot, u8 cls) {
 }
 
 MInst PPC::spillStore(u32 reg, u32 slot, u8 cls) {
-  MInst m = mS(cls == RC_VEC ? STVX : cls == RC_FP ? STFD
-                                  : w32            ? STW
-                                                   : STD,
+  MInst m = mS(cls == RC_VEC ? (ext & EXT_ISA3 ? STXV : STVX) : cls == RC_FP ? STFD
+                                                            : w32            ? STW
+                                                                             : STD,
                R1, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
@@ -740,7 +757,7 @@ bool PPC::enableExt(std::string_view name) {
   static const struct {
     const char* name;
     u32 ext;
-  } exts[] = {{"altivec", EXT_ALTIVEC}, {"vsx", EXT_VSX | EXT_ALTIVEC}, {"isel", EXT_ISEL}, {"fpcvt", EXT_FPCVT}, {"ldbrx", EXT_LDBRX}, {"fsqrt", EXT_FSQRT}, {"fprnd", EXT_FPRND}};
+  } exts[] = {{"altivec", EXT_ALTIVEC}, {"vsx", EXT_VSX | EXT_ALTIVEC}, {"isel", EXT_ISEL}, {"fpcvt", EXT_FPCVT}, {"ldbrx", EXT_LDBRX}, {"fsqrt", EXT_FSQRT}, {"fprnd", EXT_FPRND}, {"isa3", EXT_ISA3}};
   // dcbt, dcbtst (all PowerPC) for the -O3 prefetching
   if (name == "all" || name == "prefetch")
     features |= FT_PREFETCH;
@@ -754,7 +771,8 @@ bool PPC::enableExt(std::string_view name) {
     return false;
   ext |= e;
   features |= (ext & EXT_ISEL ? (u32)FT_SELECT : 0u) | (ext & EXT_FSQRT ? (u32)FT_FSQRT : 0u) |
-              (ext & EXT_VSX ? (u32)FT_FMOVE : 0u) | (ext & EXT_FPRND ? (u32)FT_FROUND : 0u);
+              (ext & EXT_VSX ? (u32)FT_FMOVE : 0u) | (ext & EXT_FPRND ? (u32)FT_FROUND : 0u) |
+              (ext & EXT_ISA3 ? (u64)FT_REM : 0ull);
   if (!(ext & EXT_ALTIVEC))
     return true;
   features |= FT_VEC;
@@ -878,15 +896,15 @@ void PPC::finalize(MFunc& f) {
 void PPC::saveReg(Vec<MInst>& out, u32 r, i64 off, i64 F, bool restore) {
   u8 c = ri.cls[r];
   if (restore)
-    out.push(cfiRestore(mI(c == RC_VEC ? LVX : c == RC_FP ? LFD
-                                           : w32          ? LWZ
-                                                          : LD,
+    out.push(cfiRestore(mI(c == RC_VEC ? (ext & EXT_ISA3 ? LXV : LVX) : c == RC_FP ? LFD
+                                                                    : w32          ? LWZ
+                                                                                   : LD,
                            r, R1, off),
                         dwarfReg(r)));
   else
-    out.push(cfiSave(mS(c == RC_VEC ? STVX : c == RC_FP ? STFD
-                                         : w32          ? STW
-                                                        : STD,
+    out.push(cfiSave(mS(c == RC_VEC ? (ext & EXT_ISA3 ? STXV : STVX) : c == RC_FP ? STFD
+                                                                   : w32          ? STW
+                                                                                  : STD,
                         R1, r, off),
                      dwarfReg(r), off - F));
 }
@@ -1071,6 +1089,8 @@ struct PpcEmitter : Emitter {
     case MULLD: b32(xform(d, a, b, 233)); break;
     case DIVD: b32(xform(d, a, b, 489)); break;
     case DIVDU: b32(xform(d, a, b, 457)); break;
+    case MODSD: b32(xform(d, a, b, 777)); break;
+    case MODUD: b32(xform(d, a, b, 265)); break;
     // logical forms take the destination in the RA field
     case AND: b32(xform(a, d, b, 28)); break;
     case OR: b32(xform(a, d, b, 444)); break;
@@ -1181,6 +1201,8 @@ struct PpcEmitter : Emitter {
     case MULLI: b32(dform(7, d, a, m.imm)); break;
     case DIVW: b32(xform(d, a, b, 491)); break;
     case DIVWU: b32(xform(d, a, b, 459)); break;
+    case MODSW: b32(xform(d, a, b, 779)); break;
+    case MODUW: b32(xform(d, a, b, 267)); break;
     case MULHWU: b32(xform(d, a, b, 11)); break;
     case MULHDU: b32(xform(d, a, b, 9)); break;
     case SLW: b32(xform(a, d, b, 24)); break;
@@ -1320,12 +1342,30 @@ struct PpcEmitter : Emitter {
     case LXVD2X:
     case STXVW4X:
     case STXVD2X: {
-      static const u16 xo[] = {780, 844, 908, 972};
+      static const u16 xo[] = {780, 844, 0, 908, 972};
       bool st = m.op >= STXVW4X;
       u32 t = vsr(st ? a : d), base = st ? d : a;
       // indexed: RA base, RB index; else RA 0, RB the address
       u32 ra = m.index ? base : 0, rb = m.index ? m.r[m.index] : base;
       b32(31u << 26 | (t & 31) << 21 | ra << 16 | rb << 11 | (u32)xo[m.op - LXVW4X] << 1 | t >> 5);
+      break;
+    }
+    // ISA 3.0: DQ-form lxv/stxv (16-byte aligned disp), X-form lxvx/stxvx
+    case LXV:
+    case STXV: {
+      bool st = m.op == STXV;
+      u32 t = vsr(st ? a : d), base = st ? d : a;
+      if (m.index) {
+        b32(31u << 26 | (t & 31) << 21 | base << 16 | m.r[m.index] << 11 | (st ? 396u : 268u) << 1 | t >> 5);
+      } else if (fits16(m.imm) && !(m.imm & 15)) {
+        b32(61u << 26 | (t & 31) << 21 | base << 16 | ((u32)m.imm & 0xfff0) | (t >> 5) << 3 | (st ? 5u : 1u));
+      } else {
+        if (fits16(m.imm))
+          b32(dform(14, R0, 0, m.imm));
+        else
+          loadR0(m.imm);
+        b32(31u << 26 | (t & 31) << 21 | base << 16 | R0 << 11 | (st ? 396u : 268u) << 1 | t >> 5);
+      }
       break;
     }
     case XVADDSP:
@@ -1358,6 +1398,11 @@ struct PpcEmitter : Emitter {
     case XXSPLTW: {
       u32 t = vsr(d), xb = vsr(a);
       b32(60u << 26 | (t & 31) << 21 | ((u32)m.imm & 3) << 16 | (xb & 31) << 11 | 164u << 2 | (xb >> 5) << 1 | t >> 5);
+      break;
+    }
+    case XXSPLTIB: {
+      u32 t = vsr(d);
+      b32(60u << 26 | (t & 31) << 21 | ((u32)m.imm & 0xff) << 11 | 360u << 1 | t >> 5);
       break;
     }
     case XXPERMDI: {

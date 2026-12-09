@@ -58,7 +58,7 @@ static void usage() {
           "                generic or empty: the target's baseline; --cpu +EXT adds to the\n"
           "                model chosen, -EXT removes one of the baseline's, the model's or\n"
           "                added before; all: every extension): rv64 c (baseline), zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfh, zfhmin, v, zvbb, zvfhmin, zvfh; arm64 sve, fp16;\n"
-          "                ppc altivec; ppc64* altivec, vsx, isel, fpcvt, ldbrx, fsqrt, fprnd;\n"
+          "                ppc altivec; ppc64* altivec, vsx, isel, fpcvt, ldbrx, fsqrt, fprnd, isa3;\n"
           "                x86-64 avx512, avx2, avx, sse4.1, ssse3, f16c, mmx, 3dnow, 3dnowext, bmi, bmi2,\n"
           "                lzcnt; arm idiv,\n"
           "                vfpv4, neon; alpha fix, cix, mvi; mips* r2; mips64* pref; i386 mmx, 3dnow,\n"

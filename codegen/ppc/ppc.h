@@ -27,7 +27,9 @@ enum Op : u16 {
   SUBF,
   MULLD,
   DIVD,
-  DIVDU,  // d, a, b (subf: d = b - a)
+  DIVDU,
+  MODSD,
+  MODUD,  // d, a, b (subf: d = b - a; mod*: ISA 3.0)
   AND,
   OR,
   XOR,
@@ -98,6 +100,8 @@ enum Op : u16 {
   MULLI,  // d, a, imm: the low product with a 16-bit immediate (also 64-bit)
   DIVW,
   DIVWU,
+  MODSW,
+  MODUW,
   MULHWU,
   SLW,
   SRW,
@@ -218,9 +222,11 @@ enum Op : u16 {
   VSPLTW,  // d, b, imm = element
   // VSX, on vector class registers (VSRs 32-63) or FPRs (VSRs 0-31)
   LXVW4X,
-  LXVD2X,  // d, base [, index]
+  LXVD2X,
+  LXV,  // d, base [, index] (LXV: ISA 3.0 DQ-form / X-form lxvx)
   STXVW4X,
-  STXVD2X,  // base, val [, index]
+  STXVD2X,
+  STXV,  // base, val [, index] (STXV: ISA 3.0 DQ-form / X-form stxvx)
   XVADDSP,
   XVSUBSP,
   XVMULSP,
@@ -235,7 +241,8 @@ enum Op : u16 {
   XSCVSPDPN,  // d, b
   XVMADDA,    // d, d, a, b: d = a * b + d; imm: doubles, aux 1: a * b - d (xvmsuba)
   XXSPLTW,
-  XXPERMDI,  // d, b, imm / d, a, b, imm = dm
+  XXSPLTIB,
+  XXPERMDI,  // d, b, imm / d, imm8 (ISA 3.0) / d, a, b, imm = dm
   MTVSRWZ,   // vector d from general a, the word in element 1
   LVX,
   STVX,    // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X
@@ -383,6 +390,7 @@ enum Ext : u32 {
   EXT_LDBRX = 1u << 4,    // ldbrx, stdbrx (ISA 2.06, POWER7)
   EXT_FSQRT = 1u << 5,    // fsqrt, fsqrts (POWER4 and later servers, not the e500 family)
   EXT_FPRND = 1u << 6,    // frin, friz, frip, frim (ISA 2.02, POWER5+)
+  EXT_ISA3 = 1u << 7,     // ISA 3.0 (POWER9+): lxv/stxv/lxvx/stxvx, mod*, xxspltib
 };
 
 struct PPC : Target {
@@ -436,12 +444,14 @@ struct PPC : Target {
     case ORI:
     case ORIS:
     case SLDI:
+    case CLRLDI:
     case P_LA:
     case P_LAF:
     case MTVSRD:
     case VSPLTISB:
     case VSPLTISH:
-    case VSPLTISW: return true;
+    case VSPLTISW:
+    case XXSPLTIB: return true;
     case ADDI: return m.flags & MF_FRAME;
     case LFS:
     case LFD: return m.aux == 1;
