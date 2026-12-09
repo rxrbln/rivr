@@ -1,0 +1,530 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/tar.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// tar: minimal POSIX ustar archiver (-c, -x, -t, -f, -v, -C)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+const isize BLOCK = 512;
+const isize IO_BUF = 8192;
+
+fn put_oct(*u8 dst, isize n, u64 val) {
+    dst[n - 1] = 0;
+    for (isize i = n - 2; i >= 0; i -= 1) {
+        dst[i] = ('0' as u64 + (val & 7)) as u8;
+        val >>= 3;
+    }
+}
+
+fn u64 parse_oct(*u8 src, isize n) {
+    isize i = 0;
+    while (i < n && (src[i] == ' ' || src[i] == 0))
+        i += 1;
+    u64 v = 0;
+    while i < n && src[i] >= '0' && src[i] <= '7' {
+        v = (v << 3) | (src[i] - '0') as u64;
+        i += 1;
+    }
+    v
+}
+
+fn u64 hdr_chksum(*u8 h) {
+    u64 sum = 0;
+    for (isize i = 0; i < BLOCK; i += 1)
+        sum += if (i >= 148 && i < 156) ' ' as u64 else h[i] as u64;
+    sum
+}
+
+fn bool is_zero_block(*u8 h) {
+    for (isize i = 0; i < BLOCK; i += 1)
+        if (h[i] != 0)
+            return false;
+    true
+}
+
+fn bool write_all(i64 fd, *u8 buf, isize n) {
+    isize off = 0;
+    while off < n {
+        i64 w = write(fd, &buf[off], (n - off) as i64);
+        if (w <= 0)
+            return false;
+        off += w as isize;
+    }
+    true
+}
+
+fn i64 read_exact(i64 fd, *u8 buf, isize n) {
+    isize got = 0;
+    while got < n {
+        i64 r = read(fd, &buf[got], (n - got) as i64);
+        if (r < 0)
+            return r;
+        if (r == 0)
+            break;
+        got += r as isize;
+    }
+    got as i64
+}
+
+fn bool skip_bytes(i64 fd, u64 n) {
+    [IO_BUF]u8 buf;
+    while n > 0 {
+        isize want = if (n > sizeof(buf) as u64) sizeof(buf) as isize else n as isize;
+        i64 r = read_exact(fd, &buf[0], want);
+        if (r != want as i64)
+            return false;
+        n -= want as u64;
+    }
+    true
+}
+
+fn bool str_less(*Str a, *Str b) return a.cmp(*b) < 0;
+
+// encode path into ustar header name[100] and optional prefix[155]
+fn bool set_hdr_name(*u8 h, *u8 path, isize len) {
+    if len <= 100 {
+        mem_copy(h, path, len);
+        return true;
+    }
+    isize split = -1;
+    for (isize i = len - 101; i < len && i <= 155; i += 1) {
+        if i > 0 && path[i] == '/' && len - i - 1 <= 100 {
+            split = i;
+            break;
+        }
+    }
+    if (split < 0)
+        return false;
+    mem_copy(&h[345], path, split);
+    mem_copy(h, &path[split + 1], len - split - 1);
+    true
+}
+
+fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
+    Stat st;
+    i64 sr = lstat(path, &st);
+    if sr < 0 {
+        fprintf(2, "tar: %s: %s\n", path, strerror(-sr));
+        return false;
+    }
+    bool is_dir = st.is_dir(), is_link = st.is_link(), is_reg = st.is_reg();
+    if !is_dir && !is_link && !is_reg {
+        fprintf(2, "tar: %s: unsupported file type\n", path);
+        return false;
+    }
+
+    String hname;
+    hname.append_c(path);
+    if (is_dir && hname.len() > 0 && hname.at(hname.len() - 1) != '/')
+        hname.push('/');
+
+    [BLOCK]u8 h;
+    if !set_hdr_name(&h[0], hname.c(), hname.len()) {
+        fprintf(2, "tar: %s: file name too long\n", path);
+        return false;
+    }
+    put_oct(&h[100], 8, (st.mode & 0xfff) as u64);
+    put_oct(&h[108], 8, st.uid as u64);
+    put_oct(&h[116], 8, st.gid as u64);
+    u64 size = if (is_reg) st.size else 0;
+    put_oct(&h[124], 12, size);
+    u64 mtime = if (st.mtime_sec > 0) st.mtime_sec as u64 else 0;
+    put_oct(&h[136], 12, mtime);
+    h[156] = if (is_dir) '5' else if (is_link) '2' else '0';
+    if is_link {
+        i64 rn = readlink(path, &h[157], 100);
+        if rn < 0 {
+            fprintf(2, "tar: %s: %s\n", path, strerror(-rn));
+            return false;
+        }
+        if rn == 100 {
+            fprintf(2, "tar: %s: link name too long\n", path);
+            return false;
+        }
+        h[157 + rn as isize] = 0;
+    }
+    mem_copy(&h[257], "ustar", 6);
+    h[263] = '0';
+    h[264] = '0';
+    put_oct(&h[329], 8, 0);
+    put_oct(&h[337], 8, 0);
+    u64 sum = hdr_chksum(&h[0]);
+    put_oct(&h[148], 7, sum);
+    h[155] = ' ';
+
+    if !write_all(out_fd, &h[0], BLOCK) {
+        fprintf(2, "tar: write error\n");
+        return false;
+    }
+    if (verbose)
+        printf("%s\n", hname.c());
+
+    if is_reg && size > 0 {
+        i64 fd = open(path, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "tar: %s: %s\n", path, strerror(-fd));
+            return false;
+        }
+        [IO_BUF]u8 buf;
+        u64 left = size;
+        while left > 0 {
+            isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
+            i64 r = read_exact(fd, &buf[0], want);
+            if r != want as i64 {
+                close(fd);
+                fprintf(2, "tar: %s: short read\n", path);
+                return false;
+            }
+            if !write_all(out_fd, &buf[0], want) {
+                close(fd);
+                fprintf(2, "tar: write error\n");
+                return false;
+            }
+            left -= want as u64;
+        }
+        close(fd);
+        isize pad = ((BLOCK as u64 - (size % BLOCK as u64)) % BLOCK as u64) as isize;
+        if pad > 0 {
+            [BLOCK]u8 zeros;
+            if (!write_all(out_fd, &zeros[0], pad))
+                return false;
+        }
+    }
+
+    if is_dir {
+        Dir d(path);
+        if !d.ok() {
+            fprintf(2, "tar: %s: %s\n", path, strerror(d.err));
+            return false;
+        }
+        String pool;
+        Vec<isize> offs, lens;
+        *u8 name = null;
+        u8 dtype = 0;
+        while d.next(&name, &dtype) {
+            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+                continue;
+            isize off = pool.len(), nlen = strlen(name) as isize;
+            pool.append_bytes(name, nlen);
+            pool.push(0);
+            offs.push(off);
+            lens.push(nlen);
+        }
+        Vec<Str> ents;
+        for (isize i = 0; i < offs.len(); i += 1) {
+            Str s(&pool.c()[*offs.at(i)], *lens.at(i));
+            ents.push(s);
+        }
+        sort<Str>(ents.data(), ents.len(), str_less);
+
+        bool ok = true;
+        for (isize i = 0; i < ents.len(); i += 1) {
+            String child;
+            child.append_c(hname.c());
+            child.append(*ents.at(i));
+            if (!add_entry(out_fd, child.c(), verbose))
+                ok = false;
+        }
+        return ok;
+    }
+    true
+}
+
+fn mkdir_p(*u8 path, i64 mode) {
+    String cur;
+    isize n = strlen(path) as isize;
+    for (isize i = 0; i < n; i += 1) {
+        if (i > 0 && path[i] == '/')
+            mkdir(cur.c(), mode);
+        cur.push(path[i]);
+    }
+    if (cur.len() > 0)
+        mkdir(cur.c(), mode);
+}
+
+fn mkdir_parents(*u8 path) {
+    isize n = strlen(path) as isize;
+    isize last = -1;
+    for (isize i = 0; i < n; i += 1)
+        if (path[i] == '/')
+            last = i;
+    if last > 0 {
+        String p;
+        p.append_bytes(path, last);
+        mkdir_p(p.c(), 0x1ed);  // 0755
+    }
+}
+
+fn format_mode(u8 tflag, u64 mode, *u8 out) {
+    out[0] = if (tflag == '5') 'd' else if (tflag == '2') 'l' else '-';
+    *u8 bits = "rwxrwxrwx";
+    for (isize i = 0; i < 9; i += 1)
+        out[1 + i] = if ((mode >> (8 - i) as u64) & 1 != 0) bits[i] else '-';
+    out[10] = 0;
+}
+
+fn isize strnlen_c(*u8 p, isize max_n) {
+    isize i = 0;
+    while (i < max_n && p[i] != 0)
+        i += 1;
+    i
+}
+
+fn bool read_archive(i64 in_fd, bool extract, bool verbose) {
+    [BLOCK]u8 h;
+    String long_name;
+    while true {
+        i64 r = read_exact(in_fd, &h[0], BLOCK);
+        if (r == 0)
+            break;
+        if r < BLOCK as i64 {
+            fprintf(2, "tar: unexpected EOF in archive\n");
+            return false;
+        }
+        if (is_zero_block(&h[0]))
+            break;
+
+        u64 want = parse_oct(&h[148], 8);
+        u64 got = hdr_chksum(&h[0]);
+        if want != got {
+            fprintf(2, "tar: invalid header checksum\n");
+            return false;
+        }
+
+        u64 size = parse_oct(&h[124], 12);
+        u64 mode = parse_oct(&h[100], 8) & 0xfff;
+        u64 uid = parse_oct(&h[108], 8);
+        u64 gid = parse_oct(&h[116], 8);
+        u8 tflag = h[156];
+        u64 pad = (BLOCK as u64 - (size % BLOCK as u64)) % BLOCK as u64;
+
+        // GNU long name ('L') or PAX extended header ('x'/'g')
+        if tflag == 'L' {
+            long_name.clear();
+            [IO_BUF]u8 buf;
+            u64 left = size;
+            while left > 0 {
+                isize want_b = if (left >
+                    sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
+                if (read_exact(in_fd, &buf[0], want_b) != want_b as i64)
+                    return false;
+                long_name.append_bytes(&buf[0], want_b);
+                left -= want_b as u64;
+            }
+            while (long_name.len() > 0 && long_name.at(long_name.len() - 1) == 0)
+                long_name.set_len(long_name.len() - 1);
+            if (!skip_bytes(in_fd, pad))
+                return false;
+            continue;
+        }
+        if tflag == 'x' || tflag == 'g' {
+            if (!skip_bytes(in_fd, size + pad))
+                return false;
+            continue;
+        }
+
+        String name;
+        if long_name.len() > 0 {
+            name.append(long_name.view());
+            long_name.clear();
+        } else {
+            if h[345] != 0 && mem_eq(&h[257], "ustar", 5) {
+                name.append_bytes(&h[345], strnlen_c(&h[345], 155));
+                name.push('/');
+            }
+            name.append_bytes(&h[0], strnlen_c(&h[0], 100));
+        }
+
+        String link;
+        if (tflag == '2')
+            link.append_bytes(&h[157], strnlen_c(&h[157], 100));
+
+        if !extract {
+            if verbose {
+                [11]u8 ms;
+                format_mode(tflag, mode, &ms[0]);
+                if (tflag == '2')
+                    printf("%s %u/%u %u %s -> %s\n", &ms[0], uid, gid, size, name.c(), link.c());
+                else
+                    printf("%s %u/%u %u %s\n", &ms[0], uid, gid, size, name.c());
+            } else {
+                printf("%s\n", name.c());
+            }
+            if !skip_bytes(in_fd, size + pad) {
+                fprintf(2, "tar: unexpected EOF in archive\n");
+                return false;
+            }
+            continue;
+        }
+
+        if (verbose)
+            printf("%s\n", name.c());
+
+        // strip trailing slashes for filesystem calls
+        String path;
+        path.append(name.view());
+        while (path.len() > 1 && path.at(path.len() - 1) == '/')
+            path.set_len(path.len() - 1);
+
+        if tflag == '5' {
+            mkdir_p(path.c(), 0x1ed);
+            if (mode != 0)
+                chmod(path.c(), mode as i64);
+            if (!skip_bytes(in_fd, size + pad))
+                return false;
+        } else if tflag == '2' {
+            mkdir_parents(path.c());
+            unlink(path.c());
+            i64 sr = symlink(link.c(), path.c());
+            if sr < 0 {
+                fprintf(2, "tar: %s: %s\n", path.c(), strerror(-sr));
+                return false;
+            }
+            if (!skip_bytes(in_fd, size + pad))
+                return false;
+        } else if tflag == '0' || tflag == 0 {
+            mkdir_parents(path.c());
+            unlink(path.c());
+            i64 fd = open(path.c(), O_WRONLY | O_CREAT | O_TRUNC, 0x1a4);  // 0644
+            if fd < 0 {
+                fprintf(2, "tar: %s: %s\n", path.c(), strerror(-fd));
+                return false;
+            }
+            [IO_BUF]u8 buf;
+            u64 left = size;
+            while left > 0 {
+                isize want_b = if (left >
+                    sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
+                i64 n = read_exact(in_fd, &buf[0], want_b);
+                if n != want_b as i64 {
+                    close(fd);
+                    fprintf(2, "tar: unexpected EOF in archive\n");
+                    return false;
+                }
+                if !write_all(fd, &buf[0], want_b) {
+                    close(fd);
+                    fprintf(2, "tar: %s: write error\n", path.c());
+                    return false;
+                }
+                left -= want_b as u64;
+            }
+            close(fd);
+            chmod(path.c(), mode as i64);
+            if !skip_bytes(in_fd, pad) {
+                fprintf(2, "tar: unexpected EOF in archive\n");
+                return false;
+            }
+        } else if !skip_bytes(in_fd, size + pad) {
+            return false;
+        }
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    u8 mode = 0;
+    bool verbose = false;
+    *u8 archive = "-", dir = null;
+    Vec<*u8> files;
+
+    bool opts_done = false;
+    for (isize i = 1; i < argc; i += 1) {
+        *u8 a = argv[i];
+        if !opts_done && a[0] == '-' && a[1] != 0 {
+            if a[1] == '-' && a[2] == 0 {
+                opts_done = true;
+                continue;
+            }
+            for (isize j = 1; a[j] != 0; j += 1) {
+                u8 c = a[j];
+                if c == 'c' || c == 'x' || c == 't' {
+                    if mode != 0 && mode != c {
+                        fprintf(2, "tar: specify only one of -c, -x, -t\n");
+                        return 2;
+                    }
+                    mode = c;
+                } else if c == 'v' {
+                    verbose = true;
+                } else if c == 'f' {
+                    if a[j + 1] != 0 {
+                        archive = &a[j + 1];
+                    } else if i + 1 < argc {
+                        i += 1;
+                        archive = argv[i];
+                    } else {
+                        fprintf(2, "tar: option -f requires an argument\n");
+                        return 2;
+                    }
+                    break;
+                } else if c == 'C' {
+                    if a[j + 1] != 0 {
+                        dir = &a[j + 1];
+                    } else if i + 1 < argc {
+                        i += 1;
+                        dir = argv[i];
+                    } else {
+                        fprintf(2, "tar: option -C requires an argument\n");
+                        return 2;
+                    }
+                    break;
+                } else {
+                    fprintf(2, "tar: invalid option -- '%c'\n", c);
+                    return 2;
+                }
+            }
+        } else {
+            files.push(a);
+        }
+    }
+
+    if mode == 0 {
+        fprintf(2, "tar: must specify one of -c, -x, -t\n");
+        return 2;
+    }
+
+    i64 fd = -1;
+    bool close_fd = false;
+    if strcmp(archive, "-") == 0 {
+        fd = if (mode == 'c') 1 else 0;
+    } else if mode == 'c' {
+        fd = open(archive, O_WRONLY | O_CREAT | O_TRUNC, 0x1a4);  // 0644
+        if fd < 0 {
+            fprintf(2, "tar: %s: %s\n", archive, strerror(-fd));
+            return 2;
+        }
+        close_fd = true;
+    } else {
+        fd = open(archive, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "tar: %s: %s\n", archive, strerror(-fd));
+            return 2;
+        }
+        close_fd = true;
+    }
+
+    if dir != null {
+        i64 cr = chdir(dir);
+        if cr < 0 {
+            fprintf(2, "tar: %s: %s\n", dir, strerror(-cr));
+            if (close_fd)
+                close(fd);
+            return 2;
+        }
+    }
+
+    bool ok = true;
+    if mode == 'c' {
+        for (isize i = 0; i < files.len(); i += 1)
+            if (!add_entry(fd, *files.at(i), verbose))
+                ok = false;
+        [2 * BLOCK]u8 end_blocks;
+        if (!write_all(fd, &end_blocks[0], sizeof(end_blocks) as isize))
+            ok = false;
+    } else {
+        ok = read_archive(fd, mode == 'x', verbose);
+    }
+
+    if (close_fd)
+        close(fd);
+    if (ok) 0 else 2
+}

@@ -1,0 +1,105 @@
+== orig
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3733384285 12
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 3135702263 132000
+F src/sub/run.sh 755 3783648674 18
+== create -cvf (sorted)
+src/
+src/empty
+src/hello.txt
+src/link.txt
+src/run-link
+src/sub/
+src/sub/deep/
+src/sub/deep/big.txt
+src/sub/run.sh
+-- exit 0
+== gnu -tf on rivr.tar
+src/
+src/empty
+src/hello.txt
+src/link.txt
+src/run-link
+src/sub/
+src/sub/deep/
+src/sub/deep/big.txt
+src/sub/run.sh
+-- exit 0
+== gnu -xf on rivr.tar
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3733384285 12
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 3135702263 132000
+F src/sub/run.sh 755 3783648674 18
+== gnu -cf -> prog -tf and -xf
+src/
+src/empty
+src/hello.txt
+src/link.txt
+src/run-link
+src/sub/
+src/sub/deep/
+src/sub/deep/big.txt
+src/sub/run.sh
+-- exit 0
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3733384285 12
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 3135702263 132000
+F src/sub/run.sh 755 3783648674 18
+== prog -cf - | prog -xvf -
+src/
+src/empty
+src/hello.txt
+src/link.txt
+src/run-link
+src/sub/
+src/sub/deep/
+src/sub/deep/big.txt
+src/sub/run.sh
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3733384285 12
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 3135702263 132000
+F src/sub/run.sh 755 3783648674 18
+== prog -tvf modes
+-rw------- src/empty
+-rw-r--r-- src/hello.txt
+-rw-r--r-- src/sub/deep/big.txt
+-rwxr-xr-x src/sub/run.sh
+drwxr-xr-x src/
+drwxr-xr-x src/sub/
+drwxr-xr-x src/sub/deep/
+lrwxrwxrwx hello.txt
+lrwxrwxrwx sub/run.sh
+-- exit 0
+== errors: bad checksum
+-- exit 2
+== errors: truncated
+-- exit 2
+== errors: missing archive
+-- exit 2
+== errors: missing input
+-- exit 2
+== errors: bad flag
+-- exit 2
