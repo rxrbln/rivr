@@ -1,0 +1,299 @@
+// driver: tests/tools/expr.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// expr: evaluate expressions, as POSIX and GNU expr
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.regex;
+
+struct Parser {
+    **u8 argv;
+    isize argc, pos;
+
+    fn bool eof() return pos >= argc;
+
+    fn *u8 peek() return if (pos < argc) argv[pos] else null;
+
+    fn bool is_tok(*u8 s) {
+        if (pos >= argc)
+            return false;
+        Str a(argv[pos]);
+        a.eq_c(s)
+    }
+
+    fn *u8 next() {
+        if pos >= argc {
+            fprintf(2, "expr: syntax error: missing argument\n");
+            exit(2);
+        }
+        *u8 s = argv[pos];
+        pos += 1;
+        s
+    }
+
+    fn bool eat(*u8 s) {
+        if is_tok(s) {
+            pos += 1;
+            return true;
+        }
+        false
+    }
+}
+
+fn syntax_err(*u8 msg) {
+    fprintf(2, "expr: %s\n", msg);
+    exit(2);
+}
+
+fn bool is_truthy(Str s) {
+    if (s.n == 0)
+        return false;
+    i64 v, bool ok = s.to_i64();
+    if (ok)
+        return v != 0;
+    true
+}
+
+fn i64 require_int(Str s) {
+    i64 v, bool ok = s.to_i64();
+    if (!ok)
+        syntax_err("non-integer argument");
+    v
+}
+
+fn set_i64(*String dst, i64 v) {
+    dst.clear();
+    dst.append_i64(v);
+}
+
+fn do_match(Str text, Str pat, *String out) {
+    String anchored;
+    if (pat.n == 0 || pat.p[0] != '^')
+        anchored.push('^');
+    anchored.append(pat);
+
+    Regex re(anchored.view(), ReMode.Basic);
+    if re.error() >= 0 {
+        fprintf(2, "expr: %s\n", re.message());
+        exit(2);
+    }
+
+    out.clear();
+    bool has_group = re.groups() > 0;
+    if re.search(text, 0) && re.start(0) == 0 {
+        if has_group {
+            isize s = re.start(1), e = re.end(1);
+            if (s >= 0 && e >= s)
+                out.append(text.slice(s, e));
+        } else {
+            out.append_i64(re.end(0) as i64);
+        }
+    } else if !has_group {
+        out.push('0');
+    }
+}
+
+fn eval_primary(*Parser p, *String out) {
+    if (p.eof())
+        syntax_err("syntax error: missing argument");
+    if p.eat("(") {
+        eval_or(p, out);
+        if (!p.eat(")"))
+            syntax_err("syntax error: missing ')'");
+        return;
+    }
+    if p.eat("+") {
+        out.clear();
+        out.append(p.next());
+        return;
+    }
+    if p.eat("length") {
+        String s;
+        eval_primary(p, &s);
+        set_i64(out, s.len() as i64);
+        return;
+    }
+    if p.eat("substr") {
+        String s, sp, sl;
+        eval_primary(p, &s);
+        eval_primary(p, &sp);
+        eval_primary(p, &sl);
+        i64 pos = require_int(sp.view());
+        i64 len = require_int(sl.view());
+        out.clear();
+        if pos >= 1 && len > 0 && (pos - 1) < s.len() as i64 {
+            isize st = (pos - 1) as isize;
+            isize n = min(len as isize, s.len() - st);
+            out.append(&s.c()[st], n);
+        }
+        return;
+    }
+    if p.eat("index") {
+        String s, chars;
+        eval_primary(p, &s);
+        eval_primary(p, &chars);
+        Str sv = s.view(), cv = chars.view();
+        i64 found = 0;
+        for (isize i = 0; i < sv.n; i += 1) {
+            if cv.find_byte(sv.p[i], 0) >= 0 {
+                found = i as i64 + 1;
+                break;
+            }
+        }
+        set_i64(out, found);
+        return;
+    }
+    if p.eat("match") {
+        String s, pat;
+        eval_primary(p, &s);
+        eval_primary(p, &pat);
+        do_match(s.view(), pat.view(), out);
+        return;
+    }
+    out.clear();
+    out.append(p.next());
+}
+
+fn eval_colon(*Parser p, *String out) {
+    eval_primary(p, out);
+    while p.eat(":") {
+        String pat, res;
+        eval_primary(p, &pat);
+        do_match(out.view(), pat.view(), &res);
+        out.swap(&res);
+    }
+}
+
+fn eval_mul(*Parser p, *String out) {
+    eval_colon(p, out);
+    while true {
+        u8 op = 0;
+        if (p.eat("*"))
+            op = '*';
+        else if (p.eat("/"))
+            op = '/';
+        else if (p.eat("%"))
+            op = '%';
+        else
+            break;
+        String rhs;
+        eval_colon(p, &rhs);
+        i64 a = require_int(out.view());
+        i64 b = require_int(rhs.view());
+        if ((op == '/' || op == '%') && b == 0)
+            syntax_err("division by zero");
+        i64 r = if (op == '*') a * b else if (op == '/') a / b else a % b;
+        set_i64(out, r);
+    }
+}
+
+fn eval_add(*Parser p, *String out) {
+    eval_mul(p, out);
+    while true {
+        u8 op = 0;
+        if (p.eat("+"))
+            op = '+';
+        else if (p.eat("-"))
+            op = '-';
+        else
+            break;
+        String rhs;
+        eval_mul(p, &rhs);
+        i64 a = require_int(out.view());
+        i64 b = require_int(rhs.view());
+        set_i64(out, if (op == '+') a + b else a - b);
+    }
+}
+
+fn eval_cmp(*Parser p, *String out) {
+    eval_add(p, out);
+    while true {
+        isize op = 0;
+        if (p.eat("=") || p.eat("=="))
+            op = 1;
+        else if (p.eat("!="))
+            op = 2;
+        else if (p.eat("<"))
+            op = 3;
+        else if (p.eat("<="))
+            op = 4;
+        else if (p.eat(">"))
+            op = 5;
+        else if (p.eat(">="))
+            op = 6;
+        else
+            break;
+        String rhs;
+        eval_add(p, &rhs);
+        Str lv = out.view(), rv = rhs.view();
+        i64 a, bool oka = lv.to_i64();
+        i64 b, bool okb = rv.to_i64();
+        i32 c = 0;
+        if (oka && okb)
+            c = if (a < b) -1 else if (a > b) 1 else 0;
+        else
+            c = lv.cmp(rv);
+        bool res = switch op {
+        case 1:
+            c == 0
+        case 2:
+            c != 0
+        case 3:
+            c < 0
+        case 4:
+            c <= 0
+        case 5:
+            c > 0
+        default:
+            c >= 0
+        };
+        set_i64(out, if (res) 1 else 0);
+    }
+}
+
+fn eval_and(*Parser p, *String out) {
+    eval_cmp(p, out);
+    while p.eat("&") {
+        String rhs;
+        eval_cmp(p, &rhs);
+        if (!is_truthy(out.view()) || !is_truthy(rhs.view()))
+            set_i64(out, 0);
+    }
+}
+
+fn eval_or(*Parser p, *String out) {
+    eval_and(p, out);
+    while p.eat("|") {
+        String rhs;
+        eval_and(p, &rhs);
+        if !is_truthy(out.view()) {
+            if (is_truthy(rhs.view()))
+                out.swap(&rhs);
+            else
+                set_i64(out, 0);
+        }
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    isize start = 1;
+    if (start < argc && argv[start][0] == '-' && argv[start][1] == '-' && argv[start][2] == 0)
+        start += 1;
+    if start >= argc {
+        fprintf(2, "expr: missing operand\n");
+        return 2;
+    }
+
+    Parser p = { .argv = argv, .argc = argc, .pos = start };
+    String res;
+    eval_or(&p, &res);
+    if !p.eof() {
+        fprintf(2, "expr: syntax error: unexpected argument '%s'\n", p.peek());
+        return 2;
+    }
+
+    printf("%s\n", res.c());
+    if (is_truthy(res.view())) 0 else 1
+}

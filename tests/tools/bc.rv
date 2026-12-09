@@ -1,0 +1,1343 @@
+// driver: tests/tools/bc.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// bc: arbitrary-scale calculator language, as POSIX and GNU bc
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+const f64 PI = 3.14159265358979323846;
+const f64 HALF_PI = 1.57079632679489661923;
+const f64 TWO_PI = 6.28318530717958647692;
+const f64 LN2 = 0.69314718055994530942;
+
+struct Opts {
+    bool mathlib, quiet;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'l', "mathlib", null, Kind.Flag, { .flag = &o.mathlib }, "define the standard math library" },
+    { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet },
+    "do not print the normal GNU bc welcome" },
+];
+
+// --- IEEE-754 f64 math helpers ---
+
+fn f64 m_abs(f64 x) return if (x < 0.0) -x else x;
+
+fn f64 m_trunc(f64 x) {
+    if (x != x || m_abs(x) >= 4503599627370496.0)
+        return x;
+    (x as i64) as f64
+}
+
+fn f64 m_floor(f64 x) {
+    f64 t = m_trunc(x);
+    if (x < t) t - 1.0 else t
+}
+
+fn f64 m_pow10(isize n) {
+    f64 p = 1.0, b = 10.0;
+    isize k = if (n < 0) -n else n;
+    while k > 0 {
+        if ((k & 1) != 0)
+            p *= b;
+        b *= b;
+        k >>= 1;
+    }
+    if (n < 0) 1.0 / p else p
+}
+
+fn f64 m_trunc_scale(f64 x, isize sc) {
+    if (sc <= 0)
+        return m_trunc(x);
+    isize s = min(sc, 15);
+    f64 p = m_pow10(s);
+    // add tiny guard for binary representation error (e.g. 0.3 * 10 = 2.9999999999999996)
+    f64 y = x * p;
+    f64 r = m_trunc(y + if (y >= 0.0) 1e-12 else -1e-12);
+    r / p
+}
+
+fn f64 m_sqrt(f64 x) {
+    if (x <= 0.0)
+        return 0.0;
+    f64 g = if (x > 1.0) x else 1.0;
+    for (isize i = 0; i < 64; i += 1) {
+        f64 ng = 0.5 * (g + x / g);
+        if (m_abs(ng - g) <= 1e-15 * ng)
+            break;
+        g = ng;
+    }
+    g
+}
+
+fn f64 m_exp(f64 x) {
+    // range reduction: x = k * ln(2) + r, |r| <= ln(2)/2
+    i64 k = m_floor(x / LN2 + 0.5) as i64;
+    f64 r = x - k as f64 * LN2;
+    f64 sum = 1.0, term = 1.0;
+    for (isize i = 1; i <= 25; i += 1) {
+        term *= r / i as f64;
+        sum += term;
+        if (m_abs(term) <= 1e-16 * m_abs(sum))
+            break;
+    }
+    if (k > 0)
+        for (i64 i = 0; i < k; i += 1)
+            sum *= 2.0;
+    else
+        for (i64 i = 0; i > k; i -= 1)
+            sum *= 0.5;
+    sum
+}
+
+fn f64 m_ln(f64 x) {
+    if (x <= 0.0)
+        return 0.0;
+    i64 k = 0;
+    while x >= 2.0 {
+        x *= 0.5;
+        k += 1;
+    }
+    while x < 0.5 {
+        x *= 2.0;
+        k -= 1;
+    }
+    // ln(x) = 2 * atanh((x - 1) / (x + 1))
+    f64 t = (x - 1.0) / (x + 1.0);
+    f64 t2 = t * t, term = t, sum = t;
+    for (isize i = 3; i <= 41; i += 2) {
+        term *= t2;
+        sum += term / i as f64;
+        if (m_abs(term) <= 1e-16)
+            break;
+    }
+    2.0 * sum + k as f64 * LN2
+}
+
+fn f64 m_sin(f64 x) {
+    // reduce to [-pi, pi]
+    x -= m_floor((x + PI) / TWO_PI) * TWO_PI;
+    f64 x2 = x * x, term = x, sum = x;
+    for (isize i = 1; i <= 18; i += 1) {
+        term = -term * x2 / ((2 * i) * (2 * i + 1)) as f64;
+        sum += term;
+        if (m_abs(term) <= 1e-16)
+            break;
+    }
+    sum
+}
+
+fn f64 m_cos(f64 x) {
+    x -= m_floor((x + PI) / TWO_PI) * TWO_PI;
+    f64 x2 = x * x, term = 1.0, sum = 1.0;
+    for (isize i = 1; i <= 18; i += 1) {
+        term = -term * x2 / ((2 * i - 1) * (2 * i)) as f64;
+        sum += term;
+        if (m_abs(term) <= 1e-16)
+            break;
+    }
+    sum
+}
+
+fn f64 m_atan(f64 x) {
+    bool neg = x < 0.0;
+    if (neg)
+        x = -x;
+    bool inv = x > 1.0;
+    if (inv)
+        x = 1.0 / x;
+    // half-angle reduction: atan(x) = 2 * atan(x / (1 + sqrt(1 + x^2)))
+    x = x / (1.0 + m_sqrt(1.0 + x * x));
+    x = x / (1.0 + m_sqrt(1.0 + x * x));
+    f64 x2 = x * x, term = x, sum = x;
+    for (isize i = 3; i <= 35; i += 2) {
+        term = -term * x2;
+        sum += term / i as f64;
+        if (m_abs(term) <= 1e-16)
+            break;
+    }
+    f64 res = 4.0 * sum;
+    if (inv)
+        res = HALF_PI - res;
+    if (neg) -res else res
+}
+
+// --- Value and runtime state ---
+
+struct Num {
+    f64 v;
+    isize sc;
+}
+
+fn Num num(f64 v, isize sc) {
+    Num n = { .v = v, .sc = sc };
+    n
+}
+
+struct Var {
+    isize name_off, name_len;
+    Num val;
+}
+
+struct ArrEntry {
+    isize name_off, name_len;
+    i64 idx;
+    Num val;
+}
+
+struct FuncDef {
+    isize name_off, name_len;
+    isize body_pos;  // token index of '(' in define f(...)
+}
+
+enum TokKind {
+    Eof, Semi, Nl, Num, Str, Ident,
+    LParen, RParen, LBrace, RBrace, LBrack, RBrack, Comma,
+    Plus, Minus, Star, Slash, Percent, Caret,
+    PlusPlus, MinusMinus,
+    Eq, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, CaretEq,
+    EqEq, BangEq, Lt, Le, Gt, Ge,
+    Bang, AndAnd, OrOr,
+    KwIf, KwElse, KwWhile, KwFor, KwBreak, KwContinue, KwReturn,
+    KwDefine, KwAuto, KwPrint, KwQuit, KwHalt
+}
+
+struct Tok {
+    TokKind kind;
+    isize off, len;
+}
+
+struct Env {
+    Str src;
+    Vec<Tok> toks;
+    isize pos;
+    String pool;
+    Vec<Var> vars;
+    Vec<ArrEntry> arrs;
+    Vec<FuncDef> funcs;
+    isize g_scale, g_ibase, g_obase;
+    Num last;
+    bool mathlib, halted, do_break, do_continue, do_return;
+    Num ret_val;
+    *Writer out;
+
+    fn isize intern(Str s) {
+        isize off = pool.len();
+        pool.append(s);
+        off
+    }
+
+    fn bool name_eq(isize off, isize len, Str s) {
+        Str a(&pool.c()[off], len);
+        a.eq(s)
+    }
+
+    fn Num get_var(Str name) {
+        if (name.eq_c("scale"))
+            return num(g_scale as f64, 0);
+        if (name.eq_c("ibase"))
+            return num(g_ibase as f64, 0);
+        if (name.eq_c("obase"))
+            return num(g_obase as f64, 0);
+        if (name.eq_c("last"))
+            return last;
+        for (isize i = 0; i < vars.len(); i += 1) {
+            *Var vr = vars.at(i);
+            if (name_eq(vr.name_off, vr.name_len, name))
+                return vr.val;
+        }
+        num(0.0, 0)
+    }
+
+    fn set_var(Str name, Num val) {
+        if name.eq_c("scale") {
+            g_scale = max(0, m_trunc(val.v) as isize);
+            return;
+        }
+        if name.eq_c("ibase") {
+            isize b = m_trunc(val.v) as isize;
+            if (b >= 2 && b <= 16)
+                g_ibase = b;
+            return;
+        }
+        if name.eq_c("obase") {
+            isize b = m_trunc(val.v) as isize;
+            if (b >= 2)
+                g_obase = b;
+            return;
+        }
+        if name.eq_c("last") {
+            last = val;
+            return;
+        }
+        for (isize i = 0; i < vars.len(); i += 1) {
+            *Var vr = vars.at(i);
+            if name_eq(vr.name_off, vr.name_len, name) {
+                vr.val = val;
+                return;
+            }
+        }
+        isize off = intern(name);
+        Var nv = { .name_off = off, .name_len = name.n, .val = val };
+        vars.push(nv);
+    }
+
+    fn Num get_arr(Str name, i64 idx) {
+        for (isize i = 0; i < arrs.len(); i += 1) {
+            *ArrEntry e = arrs.at(i);
+            if (e.idx == idx && name_eq(e.name_off, e.name_len, name))
+                return e.val;
+        }
+        num(0.0, 0)
+    }
+
+    fn set_arr(Str name, i64 idx, Num val) {
+        for (isize i = 0; i < arrs.len(); i += 1) {
+            *ArrEntry e = arrs.at(i);
+            if e.idx == idx && name_eq(e.name_off, e.name_len, name) {
+                e.val = val;
+                return;
+            }
+        }
+        isize off = intern(name);
+        ArrEntry ne = { .name_off = off, .name_len = name.n, .idx = idx, .val = val };
+        arrs.push(ne);
+    }
+
+    fn Tok peek() {
+        if (pos < toks.len())
+            return *toks.at(pos);
+        Tok e = { .kind = TokKind.Eof };
+        e
+    }
+
+    fn Tok peek_at(isize delta) {
+        if (pos + delta < toks.len())
+            return *toks.at(pos + delta);
+        Tok e = { .kind = TokKind.Eof };
+        e
+    }
+
+    fn Str tok_str(Tok t) return src.slice(t.off, t.off + t.len);
+
+    fn bool eat(TokKind k) {
+        if peek().kind == k {
+            pos += 1;
+            return true;
+        }
+        false
+    }
+
+    fn skip_nl() {
+        while (peek().kind == TokKind.Nl)
+            pos += 1;
+    }
+}
+
+fn i32 digit_val(u8 c) {
+    if (c >= '0' && c <= '9')
+        return (c - '0') as i32;
+    if (c >= 'A' && c <= 'F')
+        return (c - 'A' + 10) as i32;
+    -1
+}
+
+fn bool is_ident_start(u8 c) return (c >= 'a' && c <= 'z') || c == '_';
+fn bool is_ident_char(u8 c) return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+
+fn lex(Str src, *Vec<Tok> out) {
+    isize i = 0, n = src.n;
+    while i < n {
+        u8 c = src.p[i];
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1;
+            continue;
+        }
+        if c == '\\' && i + 1 < n && src.p[i + 1] == '\n' {
+            i += 2;
+            continue;
+        }
+        if c == '#' {
+            while (i < n && src.p[i] != '\n')
+                i += 1;
+            continue;
+        }
+        if c == '/' && i + 1 < n && src.p[i + 1] == '*' {
+            i += 2;
+            while (i + 1 < n && !(src.p[i] == '*' && src.p[i + 1] == '/'))
+                i += 1;
+            if (i + 1 < n)
+                i += 2;
+            continue;
+        }
+        if c == '\n' {
+            Tok t = { .kind = TokKind.Nl, .off = i, .len = 1 };
+            out.push(t);
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            isize st = i + 1;
+            i += 1;
+            while i < n && src.p[i] != '"' {
+                if (src.p[i] == '\\' && i + 1 < n)
+                    i += 2;
+                else
+                    i += 1;
+            }
+            Tok t = { .kind = TokKind.Str, .off = st, .len = i - st };
+            out.push(t);
+            if (i < n)
+                i += 1;
+            continue;
+        }
+        if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') ||
+                (c == '.' && i + 1 < n && (digit_val(src.p[i + 1]) >= 0)) {
+            isize st = i;
+            while (i < n && (digit_val(src.p[i]) >= 0 || src.p[i] == '.'))
+                i += 1;
+            Tok t = { .kind = TokKind.Num, .off = st, .len = i - st };
+            out.push(t);
+            continue;
+        }
+        if is_ident_start(c) {
+            isize st = i;
+            while (i < n && is_ident_char(src.p[i]))
+                i += 1;
+            Str w = src.slice(st, i);
+            TokKind k = TokKind.Ident;
+            if (w.eq_c("if"))
+                k = TokKind.KwIf;
+            else if (w.eq_c("else"))
+                k = TokKind.KwElse;
+            else if (w.eq_c("while"))
+                k = TokKind.KwWhile;
+            else if (w.eq_c("for"))
+                k = TokKind.KwFor;
+            else if (w.eq_c("break"))
+                k = TokKind.KwBreak;
+            else if (w.eq_c("continue"))
+                k = TokKind.KwContinue;
+            else if (w.eq_c("return"))
+                k = TokKind.KwReturn;
+            else if (w.eq_c("define"))
+                k = TokKind.KwDefine;
+            else if (w.eq_c("auto"))
+                k = TokKind.KwAuto;
+            else if (w.eq_c("print"))
+                k = TokKind.KwPrint;
+            else if (w.eq_c("quit"))
+                k = TokKind.KwQuit;
+            else if (w.eq_c("halt"))
+                k = TokKind.KwHalt;
+            Tok t = { .kind = k, .off = st, .len = i - st };
+            out.push(t);
+            continue;
+        }
+
+        u8 nx = if (i + 1 < n) src.p[i + 1] else 0;
+        TokKind k = TokKind.Eof;
+        isize l = 1;
+        if c == '+' && nx == '+' {
+            k = TokKind.PlusPlus;
+            l = 2;
+        } else if c == '-' && nx == '-' {
+            k = TokKind.MinusMinus;
+            l = 2;
+        } else if c == '+' && nx == '=' {
+            k = TokKind.PlusEq;
+            l = 2;
+        } else if c == '-' && nx == '=' {
+            k = TokKind.MinusEq;
+            l = 2;
+        } else if c == '*' && nx == '=' {
+            k = TokKind.StarEq;
+            l = 2;
+        } else if c == '/' && nx == '=' {
+            k = TokKind.SlashEq;
+            l = 2;
+        } else if c == '%' && nx == '=' {
+            k = TokKind.PercentEq;
+            l = 2;
+        } else if c == '^' && nx == '=' {
+            k = TokKind.CaretEq;
+            l = 2;
+        } else if c == '=' && nx == '=' {
+            k = TokKind.EqEq;
+            l = 2;
+        } else if c == '!' && nx == '=' {
+            k = TokKind.BangEq;
+            l = 2;
+        } else if c == '<' && nx == '=' {
+            k = TokKind.Le;
+            l = 2;
+        } else if c == '>' && nx == '=' {
+            k = TokKind.Ge;
+            l = 2;
+        } else if c == '&' && nx == '&' {
+            k = TokKind.AndAnd;
+            l = 2;
+        } else if c == '|' && nx == '|' {
+            k = TokKind.OrOr;
+            l = 2;
+        } else {
+            switch c {
+            case ';':
+                k = TokKind.Semi;
+            case '(':
+                k = TokKind.LParen;
+            case ')':
+                k = TokKind.RParen;
+            case '{':
+                k = TokKind.LBrace;
+            case '}':
+                k = TokKind.RBrace;
+            case '[':
+                k = TokKind.LBrack;
+            case ']':
+                k = TokKind.RBrack;
+            case ',':
+                k = TokKind.Comma;
+            case '+':
+                k = TokKind.Plus;
+            case '-':
+                k = TokKind.Minus;
+            case '*':
+                k = TokKind.Star;
+            case '/':
+                k = TokKind.Slash;
+            case '%':
+                k = TokKind.Percent;
+            case '^':
+                k = TokKind.Caret;
+            case '=':
+                k = TokKind.Eq;
+            case '<':
+                k = TokKind.Lt;
+            case '>':
+                k = TokKind.Gt;
+            case '!':
+                k = TokKind.Bang;
+            default:
+                i += 1;
+                continue;
+            }
+        }
+        Tok t = { .kind = k, .off = i, .len = l };
+        out.push(t);
+        i += l;
+    }
+    Tok eof = { .kind = TokKind.Eof, .off = n, .len = 0 };
+    out.push(eof);
+}
+
+fn Num parse_bc_num(Str s, isize ibase) {
+    f64 base = ibase as f64;
+    f64 val = 0.0;
+    isize i = 0, sc = 0;
+    while i < s.n && s.p[i] != '.' {
+        i32 d = digit_val(s.p[i]);
+        if (d as isize >= ibase)
+            d = (ibase - 1) as i32;
+        val = val * base + d as f64;
+        i += 1;
+    }
+    if i < s.n && s.p[i] == '.' {
+        i += 1;
+        f64 frac = 1.0 / base;
+        while i < s.n {
+            i32 d = digit_val(s.p[i]);
+            if (d as isize >= ibase)
+                d = (ibase - 1) as i32;
+            val += d as f64 * frac;
+            frac /= base;
+            sc += 1;
+            i += 1;
+        }
+    }
+    num(val, sc)
+}
+
+fn print_num(*Writer w, Num x, isize obase) {
+    f64 v = x.v;
+    if (m_abs(v) < 1e-15 && x.sc == 0)
+        v = 0.0;
+    if v < 0.0 {
+        w.byte('-');
+        v = -v;
+    }
+    if obase != 10 {
+        const *u8 DIGS = "0123456789ABCDEF";
+        u64 iv = m_trunc(v + 1e-12) as u64;
+        [64]u64 ds;
+        isize nd = 0;
+        if iv == 0 {
+            ds[0] = 0;
+            nd = 1;
+        } else {
+            while iv > 0 && nd < countof(ds) {
+                ds[nd] = iv % obase as u64;
+                iv /= obase as u64;
+                nd += 1;
+            }
+        }
+        for (isize i = nd - 1; i >= 0; i -= 1) {
+            if obase <= 16 {
+                w.byte(DIGS[ds[i]]);
+            } else {
+                w.byte(' ');
+                if (obase > 10 && ds[i] < 10)
+                    w.byte('0');
+                w.put(ds[i]);
+            }
+        }
+        return;
+    }
+
+    isize sc = min(x.sc, 15);
+    if sc <= 0 {
+        // integer output
+        u64 iv = m_trunc(v + 1e-9) as u64;
+        w.put(iv);
+        return;
+    }
+    f64 p = m_pow10(sc);
+    f64 scaled = m_trunc(v * p + 1e-9);
+    u64 whole = m_trunc(scaled / p + 1e-9) as u64;
+    u64 frac = m_trunc(scaled - whole as f64 * p + 0.5) as u64;
+    if (whole > 0)
+        w.put(whole);
+    if whole == 0 && frac == 0 {
+        w.byte('0');
+        return;
+    }
+    w.byte('.');
+    [20]u8 fb;
+    for (isize i = sc - 1; i >= 0; i -= 1) {
+        fb[i] = (frac % 10) as u8 + '0';
+        frac /= 10;
+    }
+    w.put(&fb[0], sc);
+}
+
+fn print_escaped(*Writer w, Str s) {
+    isize i = 0;
+    while i < s.n {
+        if s.p[i] == '\\' && i + 1 < s.n {
+            i += 1;
+            switch s.p[i] {
+            case 'n':
+                w.byte('\n');
+            case 't':
+                w.byte('\t');
+            case 'r':
+                w.byte('\r');
+            case '\\':
+                w.byte('\\');
+            case '"':
+                w.byte('"');
+            default:
+                w.byte('\\');
+                w.byte(s.p[i]);
+            }
+        } else {
+            w.byte(s.p[i]);
+        }
+        i += 1;
+    }
+}
+
+fn Num pow_num(*Env e, Num base, Num exp) {
+    i64 n = m_trunc(exp.v) as i64;
+    if (n == 0)
+        return num(1.0, 0);
+    bool neg = n < 0;
+    i64 k = if (neg) -n else n;
+    f64 r = 1.0, b = base.v;
+    while k > 0 {
+        if ((k & 1) != 0)
+            r *= b;
+        b *= b;
+        k >>= 1;
+    }
+    if neg {
+        isize sc = e.g_scale;
+        return num(m_trunc_scale(1.0 / r, sc), sc);
+    }
+    isize sc = min(base.sc * k as isize, max(e.g_scale, base.sc));
+    num(m_trunc_scale(r, sc), sc)
+}
+
+fn Num call_user(*Env e, *FuncDef fn_def, *Vec<Num> args) {
+    isize saved_pos = e.pos;
+    e.pos = fn_def.body_pos;
+    e.eat(TokKind.LParen);
+    Vec<Str> params;
+    if e.peek().kind != TokKind.RParen {
+        while true {
+            Tok t = e.peek();
+            if t.kind == TokKind.Ident {
+                params.push(e.tok_str(t));
+                e.pos += 1;
+            }
+            if (!e.eat(TokKind.Comma))
+                break;
+        }
+    }
+    e.eat(TokKind.RParen);
+    e.skip_nl();
+    e.eat(TokKind.LBrace);
+    e.skip_nl();
+
+    // save previous values of params and auto locals
+    Vec<Str> saved_names;
+    Vec<Num> saved_vals;
+    for (isize i = 0; i < params.len(); i += 1) {
+        Str pname = *params.at(i);
+        saved_names.push(pname);
+        saved_vals.push(e.get_var(pname));
+        Num aval = num(0.0, 0);
+        if (i < args.len())
+            aval = *args.at(i);
+        e.set_var(pname, aval);
+    }
+
+    while e.eat(TokKind.KwAuto) {
+        while true {
+            Tok t = e.peek();
+            if t.kind == TokKind.Ident {
+                Str aname = e.tok_str(t);
+                e.pos += 1;
+                saved_names.push(aname);
+                saved_vals.push(e.get_var(aname));
+                e.set_var(aname, num(0.0, 0));
+            }
+            if (!e.eat(TokKind.Comma))
+                break;
+        }
+        while (e.peek().kind == TokKind.Semi || e.peek().kind == TokKind.Nl)
+            e.pos += 1;
+    }
+
+    bool prev_ret = e.do_return;
+    e.do_return = false;
+    e.ret_val = num(0.0, 0);
+    while e.peek().kind != TokKind.RBrace && e.peek().kind != TokKind.Eof && !e.halted &&
+            !e.do_return {
+        exec_stmt(e);
+        while (e.peek().kind == TokKind.Semi || e.peek().kind == TokKind.Nl)
+            e.pos += 1;
+    }
+    Num res = e.ret_val;
+    e.do_return = prev_ret;
+
+    // restore saved locals in reverse order
+    for (isize i = saved_names.len() - 1; i >= 0; i -= 1)
+        e.set_var(*saved_names.at(i), *saved_vals.at(i));
+
+    e.pos = saved_pos;
+    res
+}
+
+fn Num eval_primary(*Env e, *bool was_assign) {
+    Tok t = e.peek();
+    if t.kind == TokKind.Num {
+        e.pos += 1;
+        return parse_bc_num(e.tok_str(t), e.g_ibase);
+    }
+    if t.kind == TokKind.LParen {
+        e.pos += 1;
+        bool dummy = false;
+        Num v = eval_expr(e, &dummy);
+        e.eat(TokKind.RParen);
+        return v;
+    }
+    if t.kind == TokKind.Ident {
+        Str name = e.tok_str(t);
+        TokKind nx = e.peek_at(1).kind;
+        // function call
+        if nx == TokKind.LParen {
+            e.pos += 2;
+            Vec<Num> args;
+            if e.peek().kind != TokKind.RParen {
+                while true {
+                    bool d = false;
+                    args.push(eval_expr(e, &d));
+                    if (!e.eat(TokKind.Comma))
+                        break;
+                }
+            }
+            e.eat(TokKind.RParen);
+            Num a0 = num(0.0, 0);
+            if (args.len() > 0)
+                a0 = *args.at(0);
+            if name.eq_c("sqrt") {
+                isize sc = max(e.g_scale, a0.sc);
+                return num(m_trunc_scale(m_sqrt(a0.v), sc), sc);
+            }
+            if (name.eq_c("scale"))
+                return num(a0.sc as f64, 0);
+            if name.eq_c("length") {
+                f64 av = m_abs(a0.v);
+                isize int_d = if (av < 1.0) 0 else digits(m_trunc(av) as u64);
+                isize tot = int_d + a0.sc;
+                if (tot == 0)
+                    tot = 1;
+                return num(tot as f64, 0);
+            }
+            if e.mathlib {
+                isize sc = e.g_scale;
+                if (name.eq_c("s"))
+                    return num(m_trunc_scale(m_sin(a0.v), sc), sc);
+                if (name.eq_c("c"))
+                    return num(m_trunc_scale(m_cos(a0.v), sc), sc);
+                if (name.eq_c("a"))
+                    return num(m_trunc_scale(m_atan(a0.v), sc), sc);
+                if (name.eq_c("l"))
+                    return num(m_trunc_scale(m_ln(a0.v), sc), sc);
+                if (name.eq_c("e"))
+                    return num(m_trunc_scale(m_exp(a0.v), sc), sc);
+            }
+            for (isize i = 0; i < e.funcs.len(); i += 1) {
+                *FuncDef fd = e.funcs.at(i);
+                if (e.name_eq(fd.name_off, fd.name_len, name))
+                    return call_user(e, fd, &args);
+            }
+            fprintf(2, "bc: undefined function '%.*s'\n", name.n, name.p);
+            return num(0.0, 0);
+        }
+
+        // array element
+        if nx == TokKind.LBrack {
+            e.pos += 2;
+            bool d = false;
+            i64 idx = m_trunc(eval_expr(e, &d).v) as i64;
+            e.eat(TokKind.RBrack);
+            TokKind op = e.peek().kind;
+            if op == TokKind.PlusPlus || op == TokKind.MinusMinus {
+                e.pos += 1;
+                Num cur = e.get_arr(name, idx);
+                Num nxt = num(cur.v + if (op == TokKind.PlusPlus) 1.0 else -1.0, cur.sc);
+                e.set_arr(name, idx, nxt);
+                return cur;
+            }
+            if op == TokKind.Eq || op == TokKind.PlusEq || op == TokKind.MinusEq ||
+                    op == TokKind.StarEq || op == TokKind.SlashEq || op == TokKind.PercentEq ||
+                    op == TokKind.CaretEq {
+                e.pos += 1;
+                bool d2 = false;
+                Num rhs = eval_expr(e, &d2);
+                Num cur = e.get_arr(name, idx);
+                Num nv = apply_assign(e, op, cur, rhs);
+                e.set_arr(name, idx, nv);
+                *was_assign = true;
+                return nv;
+            }
+            return e.get_arr(name, idx);
+        }
+
+        e.pos += 1;
+        TokKind op = e.peek().kind;
+        if op == TokKind.PlusPlus || op == TokKind.MinusMinus {
+            e.pos += 1;
+            Num cur = e.get_var(name);
+            Num nxt = num(cur.v + if (op == TokKind.PlusPlus) 1.0 else -1.0, cur.sc);
+            e.set_var(name, nxt);
+            return cur;
+        }
+        if op == TokKind.Eq || op == TokKind.PlusEq || op == TokKind.MinusEq ||
+                op == TokKind.StarEq || op == TokKind.SlashEq || op == TokKind.PercentEq ||
+                op == TokKind.CaretEq {
+            e.pos += 1;
+            bool d2 = false;
+            Num rhs = eval_expr(e, &d2);
+            Num cur = e.get_var(name);
+            Num nv = apply_assign(e, op, cur, rhs);
+            e.set_var(name, nv);
+            *was_assign = true;
+            return nv;
+        }
+        return e.get_var(name);
+    }
+    num(0.0, 0)
+}
+
+fn Num apply_assign(*Env e, TokKind op, Num cur, Num rhs) {
+    switch op {
+    case TokKind.Eq:
+        return rhs;
+    case TokKind.PlusEq:
+        return num(cur.v + rhs.v, max(cur.sc, rhs.sc));
+    case TokKind.MinusEq:
+        return num(cur.v - rhs.v, max(cur.sc, rhs.sc));
+    case TokKind.StarEq:
+        isize sc = min(cur.sc + rhs.sc, max(e.g_scale, max(cur.sc, rhs.sc)));
+        return num(m_trunc_scale(cur.v * rhs.v, sc), sc);
+    case TokKind.SlashEq:
+        if (rhs.v == 0.0)
+            return num(0.0, 0);
+        return num(m_trunc_scale(cur.v / rhs.v, e.g_scale), e.g_scale);
+    case TokKind.PercentEq:
+        if (rhs.v == 0.0)
+            return num(0.0, 0);
+        f64 q = m_trunc_scale(cur.v / rhs.v, e.g_scale);
+        isize sc = max(e.g_scale + rhs.sc, cur.sc);
+        return num(m_trunc_scale(cur.v - q * rhs.v, sc), sc);
+    case TokKind.CaretEq:
+        return pow_num(e, cur, rhs);
+    default:
+        return rhs;
+    }
+}
+
+fn Num eval_unary(*Env e, *bool was_assign) {
+    TokKind k = e.peek().kind;
+    if k == TokKind.Minus {
+        e.pos += 1;
+        Num v = eval_unary(e, was_assign);
+        return num(-v.v, v.sc);
+    }
+    if k == TokKind.Bang {
+        e.pos += 1;
+        Num v = eval_unary(e, was_assign);
+        return num(if (v.v == 0.0) 1.0 else 0.0, 0);
+    }
+    if k == TokKind.PlusPlus || k == TokKind.MinusMinus {
+        e.pos += 1;
+        Tok t = e.peek();
+        if t.kind == TokKind.Ident {
+            Str name = e.tok_str(t);
+            e.pos += 1;
+            Num cur = e.get_var(name);
+            Num nxt = num(cur.v + if (k == TokKind.PlusPlus) 1.0 else -1.0, cur.sc);
+            e.set_var(name, nxt);
+            return nxt;
+        }
+    }
+    eval_primary(e, was_assign)
+}
+
+fn Num eval_pow(*Env e, *bool was_assign) {
+    Num lhs = eval_unary(e, was_assign);
+    if e.eat(TokKind.Caret) {
+        *was_assign = false;
+        bool d = false;
+        Num rhs = eval_pow(e, &d);
+        return pow_num(e, lhs, rhs);
+    }
+    lhs
+}
+
+fn Num eval_mul(*Env e, *bool was_assign) {
+    Num lhs = eval_pow(e, was_assign);
+    while true {
+        TokKind k = e.peek().kind;
+        if (k != TokKind.Star && k != TokKind.Slash && k != TokKind.Percent)
+            break;
+        e.pos += 1;
+        *was_assign = false;
+        bool d = false;
+        Num rhs = eval_pow(e, &d);
+        if k == TokKind.Star {
+            isize sc = min(lhs.sc + rhs.sc, max(e.g_scale, max(lhs.sc, rhs.sc)));
+            lhs = num(m_trunc_scale(lhs.v * rhs.v, sc), sc);
+        } else if k == TokKind.Slash {
+            if rhs.v == 0.0 {
+                fprintf(2, "Runtime error: Divide by zero\n");
+                lhs = num(0.0, 0);
+            } else {
+                lhs = num(m_trunc_scale(lhs.v / rhs.v, e.g_scale), e.g_scale);
+            }
+        } else if rhs.v == 0.0 {
+            fprintf(2, "Runtime error: Modulo by zero\n");
+            lhs = num(0.0, 0);
+        } else {
+            f64 q = m_trunc_scale(lhs.v / rhs.v, e.g_scale);
+            isize sc = max(e.g_scale + rhs.sc, lhs.sc);
+            lhs = num(m_trunc_scale(lhs.v - q * rhs.v, sc), sc);
+        }
+    }
+    lhs
+}
+
+fn Num eval_add(*Env e, *bool was_assign) {
+    Num lhs = eval_mul(e, was_assign);
+    while true {
+        TokKind k = e.peek().kind;
+        if (k != TokKind.Plus && k != TokKind.Minus)
+            break;
+        e.pos += 1;
+        *was_assign = false;
+        bool d = false;
+        Num rhs = eval_mul(e, &d);
+        isize sc = max(lhs.sc, rhs.sc);
+        lhs = num(if (k == TokKind.Plus) lhs.v + rhs.v else lhs.v - rhs.v, sc);
+    }
+    lhs
+}
+
+fn Num eval_cmp(*Env e, *bool was_assign) {
+    Num lhs = eval_add(e, was_assign);
+    TokKind k = e.peek().kind;
+    if k == TokKind.EqEq || k == TokKind.BangEq || k == TokKind.Lt || k == TokKind.Le ||
+            k == TokKind.Gt || k == TokKind.Ge {
+        e.pos += 1;
+        *was_assign = false;
+        bool d = false;
+        Num rhs = eval_add(e, &d);
+        bool r = switch k {
+        case TokKind.EqEq:
+            lhs.v == rhs.v
+        case TokKind.BangEq:
+            lhs.v != rhs.v
+        case TokKind.Lt:
+            lhs.v < rhs.v
+        case TokKind.Le:
+            lhs.v <= rhs.v
+        case TokKind.Gt:
+            lhs.v > rhs.v
+        default:
+            lhs.v >= rhs.v
+        };
+        return num(if (r) 1.0 else 0.0, 0);
+    }
+    lhs
+}
+
+fn Num eval_and(*Env e, *bool was_assign) {
+    Num lhs = eval_cmp(e, was_assign);
+    while e.eat(TokKind.AndAnd) {
+        *was_assign = false;
+        bool d = false;
+        Num rhs = eval_cmp(e, &d);
+        lhs = num(if (lhs.v != 0.0 && rhs.v != 0.0) 1.0 else 0.0, 0);
+    }
+    lhs
+}
+
+fn Num eval_expr(*Env e, *bool was_assign) {
+    Num lhs = eval_and(e, was_assign);
+    while e.eat(TokKind.OrOr) {
+        *was_assign = false;
+        bool d = false;
+        Num rhs = eval_and(e, &d);
+        lhs = num(if (lhs.v != 0.0 || rhs.v != 0.0) 1.0 else 0.0, 0);
+    }
+    lhs
+}
+
+// skip a single statement without executing it
+fn skip_stmt(*Env e) {
+    e.skip_nl();
+    TokKind k = e.peek().kind;
+    if k == TokKind.LBrace {
+        e.pos += 1;
+        isize depth = 1;
+        while depth > 0 && e.peek().kind != TokKind.Eof {
+            TokKind c = e.peek().kind;
+            if (c == TokKind.LBrace)
+                depth += 1;
+            else if (c == TokKind.RBrace)
+                depth -= 1;
+            e.pos += 1;
+        }
+        return;
+    }
+    if k == TokKind.KwIf {
+        e.pos += 1;
+        skip_parens(e);
+        skip_stmt(e);
+        e.skip_nl();
+        if (e.eat(TokKind.KwElse))
+            skip_stmt(e);
+        return;
+    }
+    if k == TokKind.KwWhile || k == TokKind.KwFor {
+        e.pos += 1;
+        skip_parens(e);
+        skip_stmt(e);
+        return;
+    }
+    while e.peek().kind != TokKind.Semi && e.peek().kind != TokKind.Nl &&
+            e.peek().kind != TokKind.RBrace && e.peek().kind != TokKind.Eof {
+        if (e.peek().kind == TokKind.LParen)
+            skip_parens(e);
+        else
+            e.pos += 1;
+    }
+}
+
+fn skip_parens(*Env e) {
+    if (!e.eat(TokKind.LParen))
+        return;
+    isize depth = 1;
+    while depth > 0 && e.peek().kind != TokKind.Eof {
+        TokKind c = e.peek().kind;
+        if (c == TokKind.LParen)
+            depth += 1;
+        else if (c == TokKind.RParen)
+            depth -= 1;
+        e.pos += 1;
+    }
+}
+
+fn exec_stmt(*Env e) {
+    e.skip_nl();
+    Tok t = e.peek();
+    switch t.kind {
+    case TokKind.Eof, TokKind.Semi, TokKind.Nl:
+        if (t.kind != TokKind.Eof)
+            e.pos += 1;
+        return;
+    case TokKind.LBrace:
+        e.pos += 1;
+        while e.peek().kind != TokKind.RBrace && e.peek().kind != TokKind.Eof && !e.halted &&
+                !e.do_break && !e.do_continue && !e.do_return {
+            exec_stmt(e);
+            while (e.peek().kind == TokKind.Semi || e.peek().kind == TokKind.Nl)
+                e.pos += 1;
+        }
+        e.eat(TokKind.RBrace);
+        return;
+    case TokKind.KwQuit, TokKind.KwHalt:
+        e.pos += 1;
+        e.halted = true;
+        return;
+    case TokKind.KwBreak:
+        e.pos += 1;
+        e.do_break = true;
+        return;
+    case TokKind.KwContinue:
+        e.pos += 1;
+        e.do_continue = true;
+        return;
+    case TokKind.KwReturn:
+        e.pos += 1;
+        if e.peek().kind != TokKind.Semi && e.peek().kind != TokKind.Nl &&
+                e.peek().kind != TokKind.RBrace && e.peek().kind != TokKind.Eof {
+            bool d = false;
+            e.ret_val = eval_expr(e, &d);
+        } else {
+            e.ret_val = num(0.0, 0);
+        }
+        e.do_return = true;
+        return;
+    case TokKind.KwPrint:
+        e.pos += 1;
+        while true {
+            Tok pt = e.peek();
+            if pt.kind == TokKind.Str {
+                print_escaped(e.out, e.tok_str(pt));
+                e.pos += 1;
+            } else {
+                bool d = false;
+                Num v = eval_expr(e, &d);
+                e.last = v;
+                print_num(e.out, v, e.g_obase);
+            }
+            if (!e.eat(TokKind.Comma))
+                break;
+        }
+        return;
+    case TokKind.Str:
+        e.out.put(e.tok_str(t));
+        e.pos += 1;
+        return;
+    case TokKind.KwDefine:
+        e.pos += 1;
+        Tok nt = e.peek();
+        if nt.kind == TokKind.Ident {
+            Str fname = e.tok_str(nt);
+            e.pos += 1;
+            isize body_pos = e.pos;
+            bool found = false;
+            for (isize i = 0; i < e.funcs.len(); i += 1) {
+                *FuncDef fd = e.funcs.at(i);
+                if e.name_eq(fd.name_off, fd.name_len, fname) {
+                    fd.body_pos = body_pos;
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                isize off = e.intern(fname);
+                FuncDef fd = { .name_off = off, .name_len = fname.n, .body_pos = body_pos };
+                e.funcs.push(fd);
+            }
+            skip_parens(e);
+            e.skip_nl();
+            skip_stmt(e);
+        }
+        return;
+    case TokKind.KwIf:
+        e.pos += 1;
+        e.eat(TokKind.LParen);
+        bool d = false;
+        Num cond = eval_expr(e, &d);
+        e.eat(TokKind.RParen);
+        e.skip_nl();
+        if cond.v != 0.0 {
+            exec_stmt(e);
+            e.skip_nl();
+            if (e.eat(TokKind.KwElse))
+                skip_stmt(e);
+        } else {
+            skip_stmt(e);
+            e.skip_nl();
+            if (e.eat(TokKind.KwElse))
+                exec_stmt(e);
+        }
+        return;
+    case TokKind.KwWhile:
+        e.pos += 1;
+        isize cond_pos = e.pos;
+        while !e.halted && !e.do_return {
+            e.pos = cond_pos;
+            e.eat(TokKind.LParen);
+            bool d = false;
+            Num cond = eval_expr(e, &d);
+            e.eat(TokKind.RParen);
+            e.skip_nl();
+            if cond.v == 0.0 {
+                skip_stmt(e);
+                break;
+            }
+            exec_stmt(e);
+            if e.do_break {
+                e.do_break = false;
+                e.pos = cond_pos;
+                skip_parens(e);
+                e.skip_nl();
+                skip_stmt(e);
+                break;
+            }
+            e.do_continue = false;
+        }
+        return;
+    case TokKind.KwFor:
+        e.pos += 1;
+        e.eat(TokKind.LParen);
+        if e.peek().kind != TokKind.Semi {
+            bool d = false;
+            eval_expr(e, &d);
+        }
+        e.eat(TokKind.Semi);
+        isize cond_pos = e.pos;
+        while (e.peek().kind != TokKind.Semi && e.peek().kind != TokKind.Eof)
+            e.pos += 1;
+        e.eat(TokKind.Semi);
+        isize step_pos = e.pos;
+        isize depth = 1;
+        while depth > 0 && e.peek().kind != TokKind.Eof {
+            if e.peek().kind == TokKind.LParen {
+                depth += 1;
+            } else if e.peek().kind == TokKind.RParen {
+                depth -= 1;
+                if (depth == 0)
+                    break;
+            }
+            e.pos += 1;
+        }
+        e.eat(TokKind.RParen);
+        e.skip_nl();
+        isize body_pos = e.pos;
+        while !e.halted && !e.do_return {
+            e.pos = cond_pos;
+            bool ok = true;
+            if e.peek().kind != TokKind.Semi {
+                bool d = false;
+                ok = eval_expr(e, &d).v != 0.0;
+            }
+            if !ok {
+                e.pos = body_pos;
+                skip_stmt(e);
+                break;
+            }
+            e.pos = body_pos;
+            exec_stmt(e);
+            if e.do_break {
+                e.do_break = false;
+                e.pos = body_pos;
+                skip_stmt(e);
+                break;
+            }
+            e.do_continue = false;
+            if !e.halted && !e.do_return {
+                e.pos = step_pos;
+                if e.peek().kind != TokKind.RParen {
+                    bool d = false;
+                    eval_expr(e, &d);
+                }
+            }
+        }
+        return;
+    default:
+        bool was_assign = false;
+        Num v = eval_expr(e, &was_assign);
+        e.last = v;
+        if !was_assign {
+            print_num(e.out, v, e.g_obase);
+            e.out.byte('\n');
+        }
+    }
+}
+
+fn bool run_fd(*Env e, i64 fd, *u8 name) {
+    Reader r(fd);
+    String data;
+    if !r.read_all(&data) {
+        fprintf(2, "bc: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    e.src = data.view();
+    e.toks.clear();
+    e.pos = 0;
+    lex(e.src, &e.toks);
+    while e.peek().kind != TokKind.Eof && !e.halted {
+        exec_stmt(e);
+        while (e.peek().kind == TokKind.Semi || e.peek().kind == TokKind.Nl)
+            e.pos += 1;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("bc", "[OPTION]... [FILE]...", "An arbitrary precision calculator language.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    Writer w(1);
+    Env e;
+    e.g_scale = if (o.mathlib) 20 else 0;
+    e.g_ibase = 10;
+    e.g_obase = 10;
+    e.mathlib = o.mathlib;
+    e.out = &w;
+
+    Inputs in(&a, 0);
+    bool ok = true;
+    while in.next() && !e.halted {
+        if in.fd < 0 {
+            fprintf(2, "bc: %s: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        if (!run_fd(&e, in.fd, in.name))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "bc: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}

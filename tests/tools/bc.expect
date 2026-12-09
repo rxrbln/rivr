@@ -1,0 +1,35 @@
+== basic arithmetic and scale
+-- exit 0
+14
+20
+3
+2
+1024
+3.3333
+.2500
+1.4142
+== ibase and obase
+-- exit 0
+FF
+101010
+256
+== control flow
+-- exit 0
+big
+55
+5
+4
+3
+2
+== functions and quit
+-- exit 0
+720
+15
+99
+== mathlib
+-- exit 0
+0
+1.000000
+3.141592
+2.718281
+1.999999
