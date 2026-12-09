@@ -1,4 +1,4 @@
-// flags: lib/std/str.rv lib/std/vec.rv lib/std/args.rv lib/std/errno.rv
+// flags: lib/std/string.rv lib/std/vec.rv lib/std/args.rv lib/std/errno.rv
 // driver: tests/tools/gzip.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // gzip: files compressed into gzip members (RFC 1952) of DEFLATE data

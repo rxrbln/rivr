@@ -1,4 +1,4 @@
-// flags: lib/std/str.rv lib/std/vec.rv lib/std/args.rv
+// flags: lib/std/string.rv lib/std/vec.rv lib/std/args.rv
 // driver: tests/options.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // std.args: the option kinds, clusters, abbreviations, operands, errors and help

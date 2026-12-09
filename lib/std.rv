@@ -1,11 +1,11 @@
 // rivr - minimal Linux runtime written in rivr: printing and formatted output
 // (printf), on std.io (open, close, read, write), std.sys (exit, alloc, free)
-// and std.string (strlen, strcmp); throw's runtime in std.unwind
+// and std.str (strlen, strcmp); throw's runtime in std.unwind
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.io;
-import std.string;
+import std.str;
 import std.sys;
 import std.unwind;
 

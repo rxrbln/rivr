@@ -1,6 +1,6 @@
 // rivr - std.args: a program's options declared once, each with the place
 // of its value and its help (as Go's flag package), parsed as GNU
-// getopt_long with its messages, --help generated; on std.str and std.vec
+// getopt_long with its messages, --help generated; on std.string and std.vec
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 

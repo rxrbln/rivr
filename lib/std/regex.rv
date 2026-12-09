@@ -1,6 +1,6 @@
 // rivr - std.regex: regular expressions over bytes, compiled by recursive
 // descent into a Thompson NFA program run by the Pike VM; on std.sys
-// (alloc, free) and std.str (Str, mem_move)
+// (alloc, free) and std.string (Str, mem_move)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 

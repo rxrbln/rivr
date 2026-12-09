@@ -3232,8 +3232,8 @@ Working end to end on all targets:
   string and a newline; `put` without it; `putc`; `printf`, `fprintf` and
   `snprintf`, see "Formatted output") on `std.io`
   (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `abort`, `alloc`, `free`, and pages: `map`,
-  `protect`, `unmap`), `std.string` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `lib/std/`; `std.str`
-  (`lib/std/str.rv`, see Strings below), `std.fmt` (`lib/std/fmt.rv`,
+  `protect`, `unmap`), `std.str` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `lib/std/`; `std.string`
+  (`lib/std/string.rv`, see Strings below), `std.fmt` (`lib/std/fmt.rv`,
   printf into a `String`, see "Formatting into strings"), `std.regex` (`lib/std/regex.rv`, see
   "Regular expressions"), `std.bufio`, `std.args`, `std.vec` and `std.errno`
   (see "Tools' library") are added by the programs that use them. Those use the
@@ -7680,7 +7680,7 @@ fn isize main() {
   more frame (its calls' buffers share one slot, see stack slot coloring),
   also on the avr (8 KB of SRAM), whose tests all run with it.
 - **Formatting into strings** (`std.fmt`, `lib/std/fmt.rv`, on
-  `std.str`; added by the programs that use it, as `std.str`):
+  `std.string`; added by the programs that use it, as `std.string`):
   `fmt(&s, fmt, ...)` appends printf's output to the `String` `s`, with
   printf's engine: the same `format`, formatters, compile-time checks (their
   messages say `printf:`) and folding of literal formats; `s.clear()` first
@@ -7708,7 +7708,7 @@ fn isize main() {
   the function's entry (one `movzbl` or `ubfx` on the fast path; pure
   values sink only out of loops, not into colder blocks). The hook is a
   function value in a derived struct, as `std.rv` cannot name `String`
-  (`std.str` is optional), and has no member functions or constants of its
+  (`std.string` is optional), and has no member functions or constants of its
   own, which objects would carry; a struct literal of a struct with a base
   is not supported, so `StrSink` has a constructor.
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
@@ -7963,7 +7963,7 @@ fn isize main() {
   `eval_as_double`); `-mieee` rounds every operation (see i386). Tests
   that compare bits with IEEE results pass it there (`// flags-i386:`).
 - **Strings:** string literals have type `*u8` and are NUL-terminated
-  read-only data. `std.str` (`lib/std/str.rv`, a draft) adds byte
+  read-only data. `std.string` (`lib/std/string.rv`, a draft) adds byte
   strings with a stored length, as C++'s and Lua's, so lengths are O(1)
   and zero bytes may be inside:
   - `Str` (`*u8 p; isize n`, C++'s `string_view`): a view, copied freely,
@@ -8008,7 +8008,7 @@ fn isize main() {
     into the object itself (fixed up on every swap) or cost a branch per
     access, and what they save, an allocation per short string, is the
     job of a heap allocator with size classes (`alloc` maps pages for
-    each block so far). Out of memory throws (`std.str: out of memory`).
+    each block so far). Out of memory throws (`std.string: out of memory`).
   - Language gaps: no constructor expressions and no member calls on
     temporaries (`Str v("x"); s.append(v);`, `Str t = s.view();` first);
     no overloading (constructors only by argument count, so `append`,
@@ -8017,7 +8017,7 @@ fn isize main() {
     constant, so `Str v("x")` calls `strlen` (the vectorizer turns the
     loop into a vector search before complete unrolling could fold it).
 - **Regular expressions** (`std.regex`, `lib/std/regex.rv`, on
-  `std.str`; added by the programs that use it, a first engine for
+  `std.string`; added by the programs that use it, a first engine for
   drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the
   position of a syntax error (-1 if none) and `re.message()` its text
   (regcomp's texts where POSIX has one: `Unmatched ( or \(`, `Unmatched ) or
@@ -8086,8 +8086,8 @@ fn isize main() {
   non-capturing groups, `\b`, multi-line anchors, case folding, UTF-8, a
   DFA cache or literal prefix scan, compiling literal patterns at compile
   time.
-- **Tools' library** (added by the programs that use them, as `std.str`):
-  `std.bufio` (`lib/std/bufio.rv`, on `std.str`): `Reader r(fd)`
+- **Tools' library** (added by the programs that use them, as `std.string`):
+  `std.bufio` (`lib/std/bufio.rv`, on `std.string`): `Reader r(fd)`
   reads in 64 KB blocks, `r.line(term, &v)` gives the next record up to
   and including the byte `term` (the last may lack it, as POSIX
   `getdelim`) as a `Str` into its buffer, which grows to the longest
@@ -8095,7 +8095,7 @@ fn isize main() {
   `Writer w(fd)` buffers `byte`, `bytes` and `put(Str)` (larger writes go
   directly), writes partial writes on, keeps the first error in `w.err`
   and flushes in `flush()` and its destructor. `std.args`
-  (`lib/std/args.rv`, on `std.str` and `std.vec`): a program
+  (`lib/std/args.rv`, on `std.string` and `std.vec`): a program
   declares each option once, with the place of its value and its help
   (as Go's `flag` package), and gets parsing, values, messages and
   `--help`:
@@ -8327,7 +8327,7 @@ fn isize main() {
 | `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
 | `codegen/avr/` | AVR (ATmega2560) instruction selection on register pairs, Y frames, encoding, startup stub |
 | `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
-| `lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`, `std/unwind.rv` (throw's runtime); `std/str.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
+| `lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/str.rv`, `std/unwind.rv` (throw's runtime); `std/string.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 | `tests/libm/` | The math library's errors in ulps against the host's libm (`ulp.sh`, `ulp.cc`; `make ulp`) |
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |

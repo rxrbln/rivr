@@ -1,4 +1,4 @@
-// flags: lib/std/str.rv lib/std/fmt.rv
+// flags: lib/std/string.rv lib/std/fmt.rv
 // std.fmt: printf's formatting appended to a String: every conversion
 // against snprintf, repeated appends, growth across printf's 256 bytes and
 // far beyond, the empty format, zero bytes from %c, String's other

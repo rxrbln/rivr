@@ -1,5 +1,5 @@
-// flags: lib/std/str.rv lib/testing.rv
-// std.str: views and owned strings with a stored length, embedded zeros,
+// flags: lib/std/string.rv lib/testing.rv
+// std.string: views and owned strings with a stored length, embedded zeros,
 // empty strings, growth over many appends, find and rfind against a plain
 // search on pseudo-random text, replace, insert and erase at the edges
 // and with views of the string itself, and the 0 after the bytes after

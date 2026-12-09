@@ -1,5 +1,5 @@
 // search loops with early exits (vectorized where the unit has lane
-// compares): std.string's strcmp and strlen, bounded searches of halves and
+// compares): std.str's strcmp and strlen, bounded searches of halves and
 // words, and strings ending right before a page without access, which a
 // vector load must never touch
 // modes: ext

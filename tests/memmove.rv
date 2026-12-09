@@ -1,4 +1,4 @@
-// flags: lib/std/str.rv
+// flags: lib/std/string.rv
 // exit: 0
 // mem_move of 0 to 40 bytes at every offset from -9 to 9, overlapping
 // both ways: the short paths (both ends loaded first) and the loops,

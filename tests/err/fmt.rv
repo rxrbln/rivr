@@ -1,5 +1,5 @@
 // runtime
-// flags: -O2 lib/std/str.rv lib/std/fmt.rv
+// flags: -O2 lib/std/string.rv lib/std/fmt.rv
 // not-on: avr
 // error: printf: an integer takes %d, %i, %u, %x, %X, %o or %c
 // error: printf: a float takes %f, %e or %g
