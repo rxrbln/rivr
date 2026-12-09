@@ -469,32 +469,36 @@ void cutUnreachable(IRFunc* f) {
 }
 
 void irCleanup(IRFunc* f) {
-  // reachability from entry (also of edges passes change directly)
-  markReachable(f);
-  // without unreachable blocks and unchanged operands and uses since the
-  // last cleanup (irEpoch, blocks, ids) there is nothing to remove
-  bool all = true;
-  for (Block* b : f->blocks)
-    all &= b->reachable;
-  bool same = all && f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId;
-  if (same)
+  bool cfgSame = f->cleanCfgEpoch == f->cfgEpoch && f->cleanBlocks == f->blocks.n;
+  if (cfgSame && f->cleanEpoch == irEpoch && f->cleanNext == f->nextId)
     return;
-  for (Block* b : f->blocks) {
-    if (b->reachable)
-      continue;
-    for (Block* s : b->succs)
-      if (s->reachable)
-        removePred(s, b);
-    for (Inst* i : b->insts)
-      killInst(i);
-  }
-  u32 nb = 0;
-  for (Block* b : f->blocks)
-    if (b->reachable)
-      f->blocks[nb++] = b;
-  if (nb != f->blocks.n) {
-    f->blocks.resize(nb);
-    f->cfgEpoch++;
+  if (!cfgSame) {
+    // reachability from entry (also of edges passes change directly)
+    markReachable(f);
+    bool all = true;
+    for (Block* b : f->blocks)
+      all &= b->reachable;
+    if (all && f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId) {
+      f->cleanCfgEpoch = f->cfgEpoch;
+      return;
+    }
+    if (!all) {
+      for (Block* b : f->blocks) {
+        if (b->reachable)
+          continue;
+        for (Block* s : b->succs)
+          if (s->reachable)
+            removePred(s, b);
+        for (Inst* i : b->insts)
+          killInst(i);
+      }
+      u32 nb = 0;
+      for (Block* b : f->blocks)
+        if (b->reachable)
+          f->blocks[nb++] = b;
+      f->blocks.resize(nb);
+      f->cfgEpoch++;
+    }
   }
 
   // phis made trivial by removed predecessors
@@ -548,17 +552,19 @@ void irCleanup(IRFunc* f) {
       }
   }
   // the end of a slot stays while its address is used
-  Vec<u8> used;
-  used.resize(f->slots.n);
-  used.fill(0);
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts)
-      if (!i->dead && i->op == Op::Slot && live[i->id])
-        used[(u32)i->imm] = 1;
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts)
-      if (!i->dead && i->op == Op::SlotEnd && used[(u32)i->imm])
-        live[i->id] = 1;
+  if (f->slots.n) {
+    Vec<u8> used;
+    used.resize(f->slots.n);
+    used.fill(0);
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Slot && live[i->id])
+          used[(u32)i->imm] = 1;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::SlotEnd && used[(u32)i->imm])
+          live[i->id] = 1;
+  }
   // debug markers of a dead value say the variable is unavailable
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
@@ -581,7 +587,8 @@ void irCleanup(IRFunc* f) {
   // compact and renumber
   u32 id = 0, bid = 0;
   for (Block* b : f->blocks) {
-    b->id = bid++;
+    if (!cfgSame)
+      b->id = bid++;
     u32 k = 0;
     for (Inst* i : b->insts)
       if (!i->dead) {
