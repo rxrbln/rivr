@@ -33,11 +33,11 @@ fn bool canonicalize(*u8 path, *String out) {
         [4096]u8 cwd;
         if (getcwd(&cwd[0], sizeof(cwd)) < 0)
             return false;
-        out.append_c(&cwd[0]);
+        out.append(&cwd[0]);
     }
 
     String rem;
-    rem.append_c(path);
+    rem.append(path);
     isize pos = 0, links = 0;
     while pos < rem.len() {
         while (pos < rem.len() && rem.at(pos) == '/')
@@ -65,7 +65,7 @@ fn bool canonicalize(*u8 path, *String out) {
         if (out.len() > 1)
             out.push('/');
         *u8 rp = rem.c();
-        out.append_bytes(&rp[start], clen);
+        out.append(&rp[start], clen);
 
         Stat st;
         i64 sr = lstat(out.c(), &st);
@@ -90,10 +90,10 @@ fn bool canonicalize(*u8 path, *String out) {
             lbuf[ln as isize] = 0;
 
             String next_rem;
-            next_rem.append_bytes(&lbuf[0], ln as isize);
+            next_rem.append(&lbuf[0], ln as isize);
             if pos < rem.len() {
                 next_rem.push('/');
-                next_rem.append_bytes(&rp[pos], rem.len() - pos);
+                next_rem.append(&rp[pos], rem.len() - pos);
             }
             rem.swap(&next_rem);
             pos = 0;

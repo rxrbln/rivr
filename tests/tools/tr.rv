@@ -179,7 +179,7 @@ fn isize main(isize argc, **u8 argv) {
         if !delete && !squeeze {
             for (isize i = 0; i < k; i += 1)
                 buf[i] = map[buf[i] as isize];
-            w.bytes(buf, k);
+            w.put(buf, k);
             continue;
         }
         isize o = 0;
@@ -195,7 +195,7 @@ fn isize main(isize argc, **u8 argv) {
                 out[o] = buf[i];
                 o += !del[buf[i] as isize] as isize;
             }
-            w.bytes(out, o);
+            w.put(out, o);
             continue;
         }
         for (isize i = 0; i < k; i += 1) {
@@ -209,7 +209,7 @@ fn isize main(isize argc, **u8 argv) {
             o += 1;
             last = c as i32;
         }
-        w.bytes(buf, o);
+        w.put(buf, o);
     }
     free(out);
     if r.err != 0 {

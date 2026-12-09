@@ -1186,7 +1186,7 @@ fn flush_apps() {
         [4096]u8 buf;
         i64 k = read(fd, &buf[0], sizeof(buf));
         while k > 0 {
-            o.w.bytes(&buf[0], k as isize);
+            o.w.put(&buf[0], k as isize);
             k = read(fd, &buf[0], sizeof(buf));
         }
         close(fd);
@@ -1233,10 +1233,10 @@ fn list(*Out o) {
             }
         }
         if w + k > 69 {
-            sb.append_c("\\\n");
+            sb.append("\\\n");
             w = 0;
         }
-        sb.append_bytes(&e[0], k);
+        sb.append(&e[0], k);
         w += k;
     }
     sb.push('$');
@@ -1301,7 +1301,7 @@ fn Flow, i64 execute() {
         switch c.op {
         case '=':
             sb.clear();
-            sb.append_i64(lineno);
+            sb.append(lineno);
             emit(o, sb.view(), true);
             o.missing = false;
         case 'a':

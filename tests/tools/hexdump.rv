@@ -24,7 +24,7 @@ fn put_hex(*Writer w, u64 v, isize width) {
         b[i] = HEX[(v & 15) as isize];
         v >>= 4;
     }
-    w.bytes(&b[i], 16 - i);
+    w.put(&b[i], 16 - i);
 }
 
 fn put_oct3(*Writer w, u8 v) {
@@ -32,7 +32,7 @@ fn put_oct3(*Writer w, u8 v) {
     b[0] = '0' + ((v >> 6) & 7);
     b[1] = '0' + ((v >> 3) & 7);
     b[2] = '0' + (v & 7);
-    w.bytes(&b[0], 3);
+    w.put(&b[0], 3);
 }
 
 fn put_spaces(*Writer w, isize n) {
@@ -49,7 +49,7 @@ fn u16 read16(*u8 b, isize i, isize n, bool le) {
 fn emit_line(*Writer w, Mode m, u64 off, *u8 b, isize n, bool le) {
     if m == Mode.Canon {
         put_hex(w, off, 8);
-        w.cstr("  ");
+        w.put("  ");
         for (isize i = 0; i < 16; i += 1) {
             if (i == 8)
                 w.byte(' ');
@@ -57,13 +57,13 @@ fn emit_line(*Writer w, Mode m, u64 off, *u8 b, isize n, bool le) {
                 put_hex(w, b[i] as u64, 2);
                 w.byte(' ');
             } else {
-                w.cstr("   ");
+                w.put("   ");
             }
         }
-        w.cstr(" |");
+        w.put(" |");
         for (isize i = 0; i < n; i += 1)
             w.byte(if (b[i] >= 32 && b[i] <= 126) b[i] else '.');
-        w.cstr("|\n");
+        w.put("|\n");
         return;
     }
 
@@ -84,34 +84,34 @@ fn emit_line(*Writer w, Mode m, u64 off, *u8 b, isize n, bool le) {
                 w.byte(' ');
                 put_oct3(w, b[i]);
             } else {
-                w.cstr("    ");
+                w.put("    ");
             }
         }
     } else {
         for (isize i = 0; i < 16; i += 1) {
             if i >= n {
-                w.cstr("    ");
+                w.put("    ");
                 continue;
             }
             u8 c = b[i];
             if c == 0 {
-                w.cstr("  \\0");
+                w.put("  \\0");
             } else if c == 7 {
-                w.cstr("  \\a");
+                w.put("  \\a");
             } else if c == 8 {
-                w.cstr("  \\b");
+                w.put("  \\b");
             } else if c == 9 {
-                w.cstr("  \\t");
+                w.put("  \\t");
             } else if c == 10 {
-                w.cstr("  \\n");
+                w.put("  \\n");
             } else if c == 11 {
-                w.cstr("  \\v");
+                w.put("  \\v");
             } else if c == 12 {
-                w.cstr("  \\f");
+                w.put("  \\f");
             } else if c == 13 {
-                w.cstr("  \\r");
+                w.put("  \\r");
             } else if c >= 32 && c <= 126 {
-                w.cstr("   ");
+                w.put("   ");
                 w.byte(c);
             } else {
                 w.byte(' ');
@@ -241,7 +241,7 @@ fn isize main(isize argc, **u8 argv) {
                 if fill == 16 {
                     if !verbose && has_prev && mem_eq(&cur[0], &prev[0], 16) {
                         if !squeezed {
-                            w.cstr("*\n");
+                            w.put("*\n");
                             squeezed = true;
                         }
                     } else {

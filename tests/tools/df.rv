@@ -35,7 +35,7 @@ fn fmt_human(u64 bytes, *u8 buf, isize n) {
     const [4]u8 SUF = ['K', 'M', 'G', 'T'];
     u64 unit = 1024;
     isize idx = 0;
-    while idx < 3 && bytes >= unit * 1024 {
+    while idx < countof(SUF) - 1 && bytes >= unit * 1024 {
         unit *= 1024;
         idx += 1;
     }
@@ -93,7 +93,7 @@ fn bool report_one(*Writer w, *u8 path) {
     [256]u8 line;
     snprintf(&line[0], sizeof(line), "%-14s %10s %10s %10s %3u%% %s\n", path, &stot[0], &sused[0],
         &savail[0], pct, path);
-    w.cstr(&line[0]);
+    w.put(&line[0]);
     true
 }
 
@@ -105,13 +105,13 @@ fn isize main(isize argc, **u8 argv) {
 
     Writer w(1);
     if (o.inodes)
-        w.cstr("Filesystem         Inodes      IUsed      IFree IUse% Mounted on\n");
+        w.put("Filesystem         Inodes      IUsed      IFree IUse% Mounted on\n");
     else if (o.posix)
-        w.cstr("Filesystem     1024-blocks       Used  Available Capacity Mounted on\n");
+        w.put("Filesystem     1024-blocks       Used  Available Capacity Mounted on\n");
     else if (o.human)
-        w.cstr("Filesystem           Size       Used      Avail Use% Mounted on\n");
+        w.put("Filesystem           Size       Used      Avail Use% Mounted on\n");
     else
-        w.cstr("Filesystem      1K-blocks       Used  Available Use% Mounted on\n");
+        w.put("Filesystem      1K-blocks       Used  Available Use% Mounted on\n");
 
     isize rc = 0;
     if a.operands == 0 {

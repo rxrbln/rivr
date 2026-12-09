@@ -25,21 +25,15 @@ struct Doc {
 
 fn split_lines(*String buf, bool squeeze, *Vec<Line> lines) {
     lines.clear();
-    *u8 p = buf.c();
-    isize n = buf.len(), i = 0;
+    Lines it(buf.view());
+    Str s;
     bool prev_blank = false;
-    while i < n {
-        isize start = i;
-        while (i < n && p[i] != '\n')
-            i += 1;
-        isize len = i - start;
-        if (i < n && p[i] == '\n')
-            i += 1;
-        bool blank = len == 0;
+    while it.next(&s) {
+        bool blank = s.n == 0;
         if (squeeze && blank && prev_blank)
             continue;
         prev_blank = blank;
-        Line ln = { .off = start, .len = len };
+        Line ln = { .off = (s.p as usize - buf.c() as usize) as isize, .len = s.n };
         lines.push(ln);
     }
 }
@@ -220,13 +214,13 @@ fn dump_plain(*Doc d, isize start_line, bool line_nums, bool chop, isize cols) {
         if line_nums {
             String num;
             fmt(&num, "%6d ", (i + 1) as i64);
-            bw.bytes(num.c(), num.len());
+            bw.put(num.c(), num.len());
         }
         Line ln = d.lines.data()[i];
         isize show = ln.len;
         if (chop && show > cols)
             show = cols;
-        bw.bytes(&p[ln.off], show);
+        bw.put(&p[ln.off], show);
         bw.byte('\n');
     }
     bw.flush();

@@ -33,7 +33,7 @@ fn isize main(isize argc, **u8 argv) {
     bool ok = true;
     if a.operands == 0 {
         for (isize i = 0; envp[i] != null; i += 1) {
-            w.cstr(envp[i]);
+            w.put(envp[i]);
             w.byte(term);
         }
     } else {
@@ -45,7 +45,7 @@ fn isize main(isize argc, **u8 argv) {
                 for (isize i = 0; envp[i] != null; i += 1) {
                     *u8 e = envp[i];
                     if mem_eq(e, name, nlen) && e[nlen] == '=' {
-                        w.cstr(&e[nlen + 1]);
+                        w.put(&e[nlen + 1]);
                         w.byte(term);
                         found = true;
                         break;

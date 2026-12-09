@@ -189,7 +189,7 @@ fn parse_fmt(*u8 s, *Vec<FieldSpec> out) {
 
 fn put_val(*Writer w, *Join j, Str v) {
     if (v.n == 0 && j.empty_str != null)
-        w.cstr(j.empty_str);
+        w.put(j.empty_str);
     else
         w.put(v);
 }

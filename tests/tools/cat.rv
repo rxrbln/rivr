@@ -40,7 +40,7 @@ fn put_lineno(*Writer w, u64 v) {
     isize d = end - i;
     for (isize k = d; k < 6; k += 1)
         w.byte(' ');
-    w.bytes(&b[i], d);
+    w.put(&b[i], d);
     w.byte('\t');
 }
 

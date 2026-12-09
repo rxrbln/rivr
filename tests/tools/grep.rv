@@ -23,7 +23,7 @@ struct Grep {
 fn prefix(*Writer w, *u8 name, bool show) {
     if (!show)
         return;
-    w.cstr(name);
+    w.put(name);
     w.byte(':');
 }
 
@@ -76,7 +76,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
                 continue;
             prefix(w, name, g.name);
             if g.number {
-                w.i64(n);
+                w.put(n);
                 w.byte(':');
             }
             w.put(text);
@@ -90,11 +90,11 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
     }
     if g.count && !g.list {
         prefix(w, name, g.name);
-        w.i64(selected);
+        w.put(selected);
         w.byte('\n');
     }
     if g.list && selected > 0 {
-        w.cstr(name);
+        w.put(name);
         w.byte('\n');
     }
     true

@@ -97,7 +97,7 @@ fn bool head_fd(*Writer w, i64 fd, *u8 name, bool by_bytes, u64 count, bool neg,
             u64 rem = count;
             while rem > 0 && r.chunk(&blk) {
                 isize take = if (rem < blk.n as u64) rem as isize else blk.n;
-                w.bytes(blk.p, take);
+                w.put(blk.p, take);
                 rem -= take as u64;
             }
         } else {
@@ -119,7 +119,7 @@ fn bool head_fd(*Writer w, i64 fd, *u8 name, bool by_bytes, u64 count, bool neg,
             isize cut = if by_bytes { if (count >= s.n as u64) 0 else s.n -
                 count as isize } else { lines_from_end(s, count, term) };
             if (cut > 0)
-                w.bytes(s.p, cut);
+                w.put(s.p, cut);
         }
     }
     if r.err != 0 {
@@ -158,9 +158,9 @@ fn isize main(isize argc, **u8 argv) {
         if headers {
             if (shown)
                 w.byte('\n');
-            w.cstr("==> ");
-            w.cstr(if (in.is_stdin) "'standard input'" else in.name);
-            w.cstr(" <==\n");
+            w.put("==> ");
+            w.put(if (in.is_stdin) "'standard input'" else in.name);
+            w.put(" <==\n");
             shown = true;
         }
         if (!head_fd(&w, in.fd, label, by_bytes, count, neg, term))

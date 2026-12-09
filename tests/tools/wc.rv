@@ -22,22 +22,13 @@ struct Counts {
     bool show;
 }
 
-fn isize digits(u64 v) {
-    isize d = 1;
-    while v >= 10 {
-        v /= 10;
-        d += 1;
-    }
-    d
-}
-
 fn put_col(*Writer w, u64 v, isize width, bool first) {
     if (!first)
         w.byte(' ');
     isize d = digits(v);
     for (isize i = d; i < width; i += 1)
         w.byte(' ');
-    w.u64(v);
+    w.put(v);
 }
 
 fn show_row(*Writer w, *Opts o, *Counts c, isize width) {
@@ -64,7 +55,7 @@ fn show_row(*Writer w, *Opts o, *Counts c, isize width) {
     }
     if c.name != null {
         w.byte(' ');
-        w.cstr(c.name);
+        w.put(c.name);
     }
     w.byte('\n');
 }

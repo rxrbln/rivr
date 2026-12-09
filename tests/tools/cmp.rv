@@ -27,15 +27,6 @@ const []Opt OPTS = [
     { 's', "silent", null, Kind.Flag, { .flag = &o.quiet }, "suppress all normal output" },
 ];
 
-fn isize digits(u64 v) {
-    isize d = 1;
-    while v >= 10 {
-        v /= 10;
-        d += 1;
-    }
-    d
-}
-
 fn u64 parse_limit(*u8 s) {
     Str t(s);
     if (t.n == 0)
@@ -165,7 +156,7 @@ fn isize main(isize argc, **u8 argv) {
                     isize d = digits(byte_no);
                     for (isize k = d; k < width; k += 1)
                         w.byte(' ');
-                    w.u64(byte_no);
+                    w.put(byte_no);
                     w.byte(' ');
                     put_oct3(&w, b1[i]);
                     w.byte(' ');

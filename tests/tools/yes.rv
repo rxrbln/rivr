@@ -14,12 +14,12 @@ fn isize main(isize argc, **u8 argv) {
 
     String line;
     if start >= argc {
-        line.append_c("y\n");
+        line.append("y\n");
     } else {
         for (isize i = start; i < argc; i += 1) {
             if (i > start)
                 line.push(' ');
-            line.append_c(argv[i]);
+            line.append(argv[i]);
         }
         line.push('\n');
     }

@@ -151,7 +151,7 @@ struct HttpReader {
                 return false;
             isize avail = end - pos;
             isize take = if (left < avail as i64) left as isize else avail;
-            out.bytes(&buf[pos], take);
+            out.put(&buf[pos], take);
             pos += take;
             left -= take as i64;
         }
@@ -161,7 +161,7 @@ struct HttpReader {
     fn copy_to_eof(*Writer out) {
         while true {
             if pos < end {
-                out.bytes(&buf[pos], end - pos);
+                out.put(&buf[pos], end - pos);
                 pos = end;
             }
             if (!fill())

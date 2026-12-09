@@ -56,7 +56,7 @@ fn bool make_dir(*u8 path, bool has_mode, i64 mode) {
     }
 
     String cur;
-    cur.append_c(path);
+    cur.append(path);
     while (cur.len() > 1 && cur.at(cur.len() - 1) == '/')
         cur.erase(cur.len() - 1, 1);
 

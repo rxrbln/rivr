@@ -133,7 +133,7 @@ fn cut_bytes(*Cut c, Str line, *Writer w) {
         u64 hi = min(c.r[j].hi, len);
         if (any && c.delim_out)
             w.put(c.od);
-        w.bytes(&line.p[(lo - 1) as isize], (hi - lo + 1) as isize);
+        w.put(&line.p[(lo - 1) as isize], (hi - lo + 1) as isize);
         any = true;
     }
     w.byte(c.eol);
@@ -163,7 +163,7 @@ fn cut_fields(*Cut c, Str line, *Writer w) {
         if c.r[j].lo <= idx {
             if (any)
                 w.put(c.od);
-            w.bytes(&line.p[start], e - start);
+            w.put(&line.p[start], e - start);
             any = true;
         }
         if (d < 0)

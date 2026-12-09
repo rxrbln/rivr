@@ -19,21 +19,15 @@ struct Line {
 
 fn split_lines(*String buf, bool squeeze, *Vec<Line> lines) {
     lines.clear();
-    *u8 p = buf.c();
-    isize n = buf.len(), i = 0;
+    Lines it(buf.view());
+    Str s;
     bool prev_blank = false;
-    while i < n {
-        isize start = i;
-        while (i < n && p[i] != '\n')
-            i += 1;
-        isize len = i - start;
-        if (i < n && p[i] == '\n')
-            i += 1;
-        bool blank = len == 0;
+    while it.next(&s) {
+        bool blank = s.n == 0;
         if (squeeze && blank && prev_blank)
             continue;
         prev_blank = blank;
-        Line ln = { .off = start, .len = len };
+        Line ln = { .off = (s.p as usize - buf.c() as usize) as isize, .len = s.n };
         lines.push(ln);
     }
 }
@@ -96,13 +90,13 @@ fn page_file(*String buf, *Vec<Line> lines, *u8 label, bool multi, isize rows, i
 
     if !interactive {
         if multi {
-            bw.cstr("::::::::::::::\n");
-            bw.cstr(label);
-            bw.cstr("\n::::::::::::::\n");
+            bw.put("::::::::::::::\n");
+            bw.put(label);
+            bw.put("\n::::::::::::::\n");
         }
         for (isize i = pos; i < total; i += 1) {
             Line ln = lines.data()[i];
-            bw.bytes(&p[ln.off], ln.len);
+            bw.put(&p[ln.off], ln.len);
             bw.byte('\n');
         }
         bw.flush();
@@ -112,22 +106,22 @@ fn page_file(*String buf, *Vec<Line> lines, *u8 label, bool multi, isize rows, i
     isize page = if (rows > 2) rows - 1 else 1;
     String last_pat;
     if multi {
-        bw.cstr("::::::::::::::\n");
-        bw.cstr(label);
-        bw.cstr("\n::::::::::::::\n");
+        bw.put("::::::::::::::\n");
+        bw.put(label);
+        bw.put("\n::::::::::::::\n");
         bw.flush();
     }
 
     isize step = page;
     while pos < total {
         if (clear_page)
-            bw.cstr("\x1b[H\x1b[2J");
+            bw.put("\x1b[H\x1b[2J");
         isize end = pos + step;
         if (end > total)
             end = total;
         for (isize i = pos; i < end; i += 1) {
             Line ln = lines.data()[i];
-            bw.bytes(&p[ln.off], ln.len);
+            bw.put(&p[ln.off], ln.len);
             bw.byte('\n');
         }
         pos = end;

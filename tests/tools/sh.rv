@@ -356,8 +356,8 @@ fn glob_dir_recurse(*u8 dir, *u8 pat, isize pn, *Vec<*u8> out) {
         }
         String next;
         if (dir[0] != 0)
-            next.append_c(dir);
-        next.append_bytes(lit.c(), lit.len());
+            next.append(dir);
+        next.append(&lit);
         if has_more {
             next.push('/');
             isize rest_start = sl + 1;
@@ -398,8 +398,8 @@ fn glob_dir_recurse(*u8 dir, *u8 pat, isize pn, *Vec<*u8> out) {
     for (isize i = 0; i < names.len(); i += 1) {
         String next;
         if (dir[0] != 0)
-            next.append_c(dir);
-        next.append_c(*names.at(i));
+            next.append(dir);
+        next.append(*names.at(i));
         if has_more {
             next.push('/');
             isize rest_start = sl + 1;
@@ -870,17 +870,17 @@ struct Shell {
             if (overridden)
                 continue;
             String s;
-            s.append_bytes(k.p, k.n);
+            s.append(k.p, k.n);
             s.push('=');
-            s.append_c(v.val);
+            s.append(v.val);
             entries.push(dup_bytes(s.c(), s.len()));
         }
         if extra_k != null {
             for (isize j = 0; j < extra_k.len(); j += 1) {
                 String s;
-                s.append_c(*extra_k.at(j));
+                s.append(*extra_k.at(j));
                 s.push('=');
-                s.append_c(*extra_v.at(j));
+                s.append(*extra_v.at(j));
                 entries.push(dup_bytes(s.c(), s.len()));
             }
         }
@@ -979,7 +979,7 @@ struct Lexer {
                 isize dlen = strlen(ph.delim) as isize;
                 if (le - ts == dlen && mem_eq(&src[ts], ph.delim, dlen))
                     break;
-                body.append_bytes(&src[ts], le - ts);
+                body.append(&src[ts], le - ts);
                 body.push('\n');
             }
             ph.redir.word = dup_bytes(body.c(), body.len());
@@ -1011,7 +1011,7 @@ struct Lexer {
     // scan $(...) or $((...)) starting at pos pointing to '('
     fn scan_paren_sub(*String out) {
         if pos + 1 < len && src[pos] == '(' && src[pos + 1] == '(' {
-            out.append_bytes("((", 2);
+            out.append("((", 2);
             pos += 2;
             isize depth = 2;
             while pos < len && depth > 0 {
@@ -2601,7 +2601,7 @@ fn *u8 capture_cmdsub(*Shell sh, *u8 cmd) {
             continue;
         if (r <= 0)
             break;
-        out.append_bytes(&buf[0], r as isize);
+        out.append(&buf[0], r as isize);
     }
     close(pfd[0] as i64);
     i32 status = 0;
@@ -2676,7 +2676,7 @@ fn *u8 lookup_param(*Shell sh, *u8 name, *bool is_set) {
                 for (isize i = 0; i < sh.args.len(); i += 1) {
                     if (i > 0 && sep != 0)
                         s.push(sep);
-                    s.append_c(*sh.args.at(i));
+                    s.append(*sh.args.at(i));
                 }
                 return dup_bytes(s.c(), s.len());
             }
@@ -3558,7 +3558,7 @@ fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
                     return false;
                 }
                 String hs;
-                hs.append_c(s);
+                hs.append(s);
                 hs.push('\n');
                 free(s);
                 data = dup_bytes(hs.c(), hs.len());
@@ -3754,7 +3754,7 @@ fn i64 bi_echo(isize argc, **u8 argv) {
                 break;
             }
         } else {
-            out.append_c(argv[k]);
+            out.append(argv[k]);
         }
     }
     if (!no_nl && !stopped)
@@ -3874,7 +3874,7 @@ fn i64 bi_printf(isize argc, **u8 argv) {
             if (!left)
                 for (isize k = 0; k < pad; k += 1)
                     out.push(pc);
-            out.append_bytes(piece, plen);
+            out.append(piece, plen);
             if (left)
                 for (isize k = 0; k < pad; k += 1)
                     out.push(' ');
@@ -4474,9 +4474,9 @@ fn *u8 find_in_path(*Shell sh, *u8 cmd) {
         if (i == st)
             cand.push('.');
         else
-            cand.append_bytes(&path[st], i - st);
+            cand.append(&path[st], i - st);
         cand.push('/');
-        cand.append_c(cmd);
+        cand.append(cmd);
         Stat sb;
         if (stat(cand.c(), &sb) == 0 && !sb.is_dir() && (sb.mode & 0x49) != 0)
             return dup_bytes(cand.c(), cand.len());
@@ -4519,7 +4519,7 @@ fn i64 bi_source(*Shell sh, isize argc, **u8 argv) {
         i64 r = read(fd, &buf[0], sizeof(buf) as i64);
         if (r <= 0)
             break;
-        src.append_bytes(&buf[0], r as isize);
+        src.append(&buf[0], r as isize);
     }
     close(fd);
     sh.fn_depth += 1;
@@ -5045,7 +5045,7 @@ fn i64 run_builtin(*Shell sh, isize argc, **u8 argv, *Redir redirs, *Vec<*u8> en
         for (isize i = 1; i < argc; i += 1) {
             if (i > 1)
                 joined.push(' ');
-            joined.append_c(argv[i]);
+            joined.append(argv[i]);
         }
         return eval_string(sh, joined.c());
     }
@@ -5273,14 +5273,14 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
         **u8 aval = sh.aliases.get(&ak);
         if aval != null {
             String expanded;
-            expanded.append_c(*aval);
+            expanded.append(*aval);
             for (isize i = 1; i < words.len(); i += 1) {
                 expanded.push(' ');
                 expanded.push('\'');
                 *u8 a = *words.at(i);
                 for (isize j = 0; a[j] != 0; j += 1) {
                     if (a[j] == '\'')
-                        expanded.append_c("'\\''");
+                        expanded.append("'\\''");
                     else
                         expanded.push(a[j]);
                 }
@@ -5803,7 +5803,7 @@ fn isize main(isize argc, **u8 argv) {
             i64 r = read(fd, &buf[0], sizeof(buf) as i64);
             if (r <= 0)
                 break;
-            src.append_bytes(&buf[0], r as isize);
+            src.append(&buf[0], r as isize);
         }
         close(fd);
         eval_string(&sh, src.c());
@@ -5849,7 +5849,7 @@ fn isize main(isize argc, **u8 argv) {
         i64 r = read(0, &buf[0], sizeof(buf) as i64);
         if (r <= 0)
             break;
-        src.append_bytes(&buf[0], r as isize);
+        src.append(&buf[0], r as isize);
     }
     eval_string(&sh, src.c());
     run_exit_trap(&sh) as isize

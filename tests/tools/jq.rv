@@ -1294,7 +1294,7 @@ struct PrintOpts {
 
 fn emit_indent(*Writer w, isize depth) {
     for (isize i = 0; i < depth; i += 1)
-        w.cstr("  ");
+        w.put("  ");
 }
 
 fn emit_json_str(*Writer w, Str s) {
@@ -1302,22 +1302,22 @@ fn emit_json_str(*Writer w, Str s) {
     for (isize i = 0; i < s.n; i += 1) {
         u8 c = s.p[i];
         if c == '"' {
-            w.cstr("\\\"");
+            w.put("\\\"");
         } else if c == '\\' {
-            w.cstr("\\\\");
+            w.put("\\\\");
         } else if c == 8 {
-            w.cstr("\\b");
+            w.put("\\b");
         } else if c == 12 {
-            w.cstr("\\f");
+            w.put("\\f");
         } else if c == '\n' {
-            w.cstr("\\n");
+            w.put("\\n");
         } else if c == '\r' {
-            w.cstr("\\r");
+            w.put("\\r");
         } else if c == '\t' {
-            w.cstr("\\t");
+            w.put("\\t");
         } else if c < 0x20 {
             *u8 hex = "0123456789abcdef";
-            w.cstr("\\u00");
+            w.put("\\u00");
             w.byte(hex[(c >> 4) as isize]);
             w.byte(hex[(c & 15) as isize]);
         } else {
@@ -1329,7 +1329,7 @@ fn emit_json_str(*Writer w, Str s) {
 
 fn emit_num(*Writer w, *Store st, *Val v) {
     if v.len > 0 {
-        w.bytes(&st.strs.c()[v.off], v.len);
+        w.put(&st.strs.c()[v.off], v.len);
         return;
     }
     f64 x = v.num;
@@ -1339,28 +1339,28 @@ fn emit_num(*Writer w, *Store st, *Val v) {
     }
     i64 iv = x as i64;
     if iv as f64 == x && x >= -9007199254740992.0 && x <= 9007199254740992.0 {
-        w.i64(iv);
+        w.put(iv);
         return;
     }
     [64]u8 buf;
     isize n = snprintf(&buf[0], sizeof(buf), "%.17g", x);
-    w.bytes(&buf[0], n);
+    w.put(&buf[0], n);
 }
 
 fn emit_val(*Writer w, *Store st, i32 id, *PrintOpts po, isize depth) {
     Val v = *st.vals.at(id as isize);
     switch v.kind {
     case ValKind.VNull:
-        w.cstr("null");
+        w.put("null");
     case ValKind.VBool:
-        w.cstr(if (v.b) "true" else "false");
+        w.put(if (v.b) "true" else "false");
     case ValKind.VNum:
         emit_num(w, st, &v);
     case ValKind.VStr:
         emit_json_str(w, st.str_of(id));
     case ValKind.VArr:
         if v.len == 0 {
-            w.cstr("[]");
+            w.put("[]");
             return;
         }
         w.byte('[');
@@ -1380,7 +1380,7 @@ fn emit_val(*Writer w, *Store st, i32 id, *PrintOpts po, isize depth) {
         w.byte(']');
     case ValKind.VObj:
         if v.len == 0 {
-            w.cstr("{}");
+            w.put("{}");
             return;
         }
         Vec<Pair> ps;
@@ -1397,7 +1397,7 @@ fn emit_val(*Writer w, *Store st, i32 id, *PrintOpts po, isize depth) {
             if (!po.compact)
                 emit_indent(w, depth + 1);
             emit_json_str(w, st.str_of(ps.at(i).key));
-            w.cstr(if (po.compact) ":" else ": ");
+            w.put(if (po.compact) ":" else ": ");
             emit_val(w, st, ps.at(i).val, po, depth + 1);
             if (i + 1 < ps.len())
                 w.byte(',');

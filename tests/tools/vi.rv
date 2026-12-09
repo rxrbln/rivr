@@ -149,7 +149,7 @@ struct Vi {
         raw_active = false;
         // clear screen and show cursor on exit
         Writer w(1);
-        w.cstr("\x1b[?25h\x1b[2J\x1b[H");
+        w.put("\x1b[?25h\x1b[2J\x1b[H");
         w.flush();
     }
 
@@ -331,7 +331,7 @@ fn render_screen(*Vi v) {
         v.top_row = v.row - text_rows + 1;
 
     Writer w(1);
-    w.cstr("\x1b[?25l\x1b[H");
+    w.put("\x1b[?25l\x1b[H");
     isize gutter = if (v.show_number) 6 else 0;
     isize max_text = max(1, v.cols - gutter);
 
@@ -340,7 +340,7 @@ fn render_screen(*Vi v) {
         if idx < v.lines.len() {
             if v.show_number {
                 String num;
-                num.append_i64((idx + 1) as i64);
+                num.append((idx + 1) as i64);
                 for (isize sp = num.len(); sp < 5; sp += 1)
                     w.byte(' ');
                 w.put(num.view());
@@ -348,50 +348,50 @@ fn render_screen(*Vi v) {
             }
             Str s = line_view(v.lines.at(idx));
             isize show_n = min(s.n, max_text);
-            w.bytes(s.p, show_n);
+            w.put(s.p, show_n);
         } else {
             w.byte('~');
         }
-        w.cstr("\x1b[K\r\n");
+        w.put("\x1b[K\r\n");
     }
 
     // status or command line
     if v.mode == Mode.Ex || v.mode == Mode.Search {
         w.byte(if (v.mode == Mode.Ex) ':' else '/');
         w.put(v.cmd_buf.view());
-        w.cstr("\x1b[K");
+        w.put("\x1b[K");
         isize ccol = min(v.cols, v.cmd_buf.len() + 2);
-        w.cstr("\x1b[");
-        w.i64(v.rows as i64);
+        w.put("\x1b[");
+        w.put(v.rows as i64);
         w.byte(';');
-        w.i64(ccol as i64);
-        w.cstr("H\x1b[?25h");
+        w.put(ccol as i64);
+        w.put("H\x1b[?25h");
     } else {
-        w.cstr("\x1b[7m");
+        w.put("\x1b[7m");
         if (v.mode == Mode.Insert)
-            w.cstr("-- INSERT -- ");
+            w.put("-- INSERT -- ");
         if (v.filename.len() > 0)
             w.put(v.filename.view());
         else
-            w.cstr("[No Name]");
+            w.put("[No Name]");
         if (v.dirty)
-            w.cstr(" [+]");
+            w.put(" [+]");
         if v.status_msg.len() > 0 {
-            w.cstr("  ");
+            w.put("  ");
             w.put(v.status_msg.view());
         }
-        w.cstr("  ");
-        w.i64((v.row + 1) as i64);
+        w.put("  ");
+        w.put((v.row + 1) as i64);
         w.byte(',');
-        w.i64((v.col + 1) as i64);
-        w.cstr("\x1b[m\x1b[K");
+        w.put((v.col + 1) as i64);
+        w.put("\x1b[m\x1b[K");
         isize crow = v.row - v.top_row + 1;
         isize ccol = min(v.cols, gutter + v.col + 1);
-        w.cstr("\x1b[");
-        w.i64(crow as i64);
+        w.put("\x1b[");
+        w.put(crow as i64);
         w.byte(';');
-        w.i64(ccol as i64);
-        w.cstr("H\x1b[?25h");
+        w.put(ccol as i64);
+        w.put("H\x1b[?25h");
     }
     w.flush();
 }

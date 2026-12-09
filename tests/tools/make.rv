@@ -159,7 +159,7 @@ struct Make {
                 }
                 if nest == 0 {
                     String raw;
-                    raw.append_bytes(&s[i + 2], j - (i + 2));
+                    raw.append(&s[i + 2], j - (i + 2));
                     expand_into(raw.c(), av, depth + 1, &vname);
                     i = j;
                 } else {
@@ -175,19 +175,19 @@ struct Make {
                 u8 k = vname.at(0);
                 if k == '@' {
                     if (av.target != null)
-                        out.append_c(av.target);
+                        out.append(av.target);
                     continue;
                 } else if k == '<' {
                     if (av.first_prereq != null)
-                        out.append_c(av.first_prereq);
+                        out.append(av.first_prereq);
                     continue;
                 } else if k == '^' {
                     if (av.all_prereqs != null)
-                        out.append_c(av.all_prereqs);
+                        out.append(av.all_prereqs);
                     continue;
                 } else if k == '*' {
                     if (av.stem != null)
-                        out.append_c(av.stem);
+                        out.append(av.stem);
                     continue;
                 }
             }
@@ -196,13 +196,13 @@ struct Make {
             if vi >= 0 {
                 *Var v = vars.at(vi);
                 if (v.simple)
-                    out.append_c(v.val);
+                    out.append(v.val);
                 else
                     expand_into(v.val, av, depth + 1, out);
             } else {
                 *u8 ev = get_env(vname.c());
                 if (ev != null)
-                    out.append_c(ev);
+                    out.append(ev);
             }
         }
     }
@@ -362,11 +362,11 @@ struct Make {
                     } else if !vars.at(idx).cli {
                         *Var v = vars.at(idx);
                         String joined;
-                        joined.append_c(v.val);
+                        joined.append(v.val);
                         if (joined.len() > 0 && vbuf.len() > 0)
                             joined.push(' ');
                         if (v.simple)
-                            joined.append_c(expand(vbuf.c(), null));
+                            joined.append(expand(vbuf.c(), null));
                         else
                             joined.append(vbuf.view());
                         v.val = arena.dup_str(joined.view());
@@ -480,7 +480,7 @@ struct Make {
             if !dup {
                 if (all_pre.len() > 0)
                     all_pre.push(' ');
-                all_pre.append_c(p);
+                all_pre.append(p);
                 seen_pre.push(p);
             }
 

@@ -99,7 +99,7 @@ struct Ed {
     }
 
     fn err(*Writer w) {
-        w.cstr("?\n");
+        w.put("?\n");
         w.flush();
         exit_code = 1;
     }
@@ -138,21 +138,21 @@ fn print_escaped(*Writer w, Str s) {
         u8 c = s.p[i];
         switch c {
         case '\\':
-            w.cstr("\\\\");
+            w.put("\\\\");
         case '$':
-            w.cstr("\\$");
+            w.put("\\$");
         case 7:
-            w.cstr("\\a");
+            w.put("\\a");
         case 8:
-            w.cstr("\\b");
+            w.put("\\b");
         case 12:
-            w.cstr("\\f");
+            w.put("\\f");
         case '\r':
-            w.cstr("\\r");
+            w.put("\\r");
         case '\t':
-            w.cstr("\\t");
+            w.put("\\t");
         case 11:
-            w.cstr("\\v");
+            w.put("\\v");
         default:
             if c >= 32 && c < 127 {
                 w.byte(c);
@@ -164,14 +164,14 @@ fn print_escaped(*Writer w, Str s) {
             }
         }
     }
-    w.cstr("$\n");
+    w.put("$\n");
 }
 
 fn print_lines(*Ed ed, *Writer w, isize a1, isize a2, u8 mode) {
     for (isize i = a1; i <= a2; i += 1) {
         Str s = line_view(ed.lines.at(i - 1));
         if mode == 'n' {
-            w.i64(i as i64);
+            w.put(i as i64);
             w.byte('\t');
             w.put(s);
             w.byte('\n');
@@ -705,7 +705,7 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
         isize target = if (cnt == 0) ed.last() else a2;
         if (target < 0 || target > ed.last() || trim_arg(rest).n != 0)
             return false;
-        w.i64(target as i64);
+        w.put(target as i64);
         w.byte('\n');
         return true;
     }
@@ -890,7 +890,7 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
         if (!wok)
             return false;
         if !ed.silent {
-            w.i64(nb);
+            w.put(nb);
             w.byte('\n');
         }
         if (cnt == 0 || (a1 == 1 && a2 == ed.last()))
@@ -933,7 +933,7 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
         ed.dot = ed.last();
         ed.dirty = false;
         if !ed.silent {
-            w.i64(nb);
+            w.put(nb);
             w.byte('\n');
         }
         return true;
@@ -970,7 +970,7 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
             ed.dirty = true;
         }
         if !ed.silent {
-            w.i64(nb);
+            w.put(nb);
             w.byte('\n');
         }
         return true;
@@ -1066,7 +1066,7 @@ pub fn isize main(isize argc, **u8 argv) {
             ed.insert_at(0, &loaded);
             ed.dot = ed.last();
             if !ed.silent {
-                w.i64(nb);
+                w.put(nb);
                 w.byte('\n');
                 w.flush();
             }

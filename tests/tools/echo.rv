@@ -116,7 +116,7 @@ fn isize main(isize argc, **u8 argv) {
                 return 0;
             }
         } else {
-            w.cstr(argv[j]);
+            w.put(argv[j]);
         }
     }
     if (!no_nl)

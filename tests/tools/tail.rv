@@ -99,7 +99,7 @@ fn bool tail_fd(*Writer w, i64 fd, *u8 name, bool by_bytes, u64 count, bool from
                 } else {
                     isize off = skip as isize;
                     skip = 0;
-                    w.bytes(&blk.p[off], blk.n - off);
+                    w.put(&blk.p[off], blk.n - off);
                 }
             }
         } else {
@@ -118,7 +118,7 @@ fn bool tail_fd(*Writer w, i64 fd, *u8 name, bool by_bytes, u64 count, bool from
             isize pos = if by_bytes { if (count >= s.n as u64) 0 else s.n -
                 count as isize } else { lines_start(s, count, term) };
             if (pos < s.n)
-                w.bytes(&s.p[pos], s.n - pos);
+                w.put(&s.p[pos], s.n - pos);
         }
     }
     if r.err != 0 {
@@ -157,9 +157,9 @@ fn isize main(isize argc, **u8 argv) {
         if headers {
             if (shown)
                 w.byte('\n');
-            w.cstr("==> ");
-            w.cstr(if (in.is_stdin) "'standard input'" else in.name);
-            w.cstr(" <==\n");
+            w.put("==> ");
+            w.put(if (in.is_stdin) "'standard input'" else in.name);
+            w.put(" <==\n");
             shown = true;
         }
         if (!tail_fd(&w, in.fd, label, by_bytes, count, from_start, term))

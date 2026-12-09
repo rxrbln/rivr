@@ -194,7 +194,7 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
     if !o.long_fmt {
         for (isize i = 0; i < ents.len(); i += 1) {
             *Entry e = ents.at(i);
-            w.cstr(e.name);
+            w.put(e.name);
             if o.classify && e.has_stat {
                 u8 c = classify_char(&e.st);
                 if (c != 0)
@@ -222,7 +222,7 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
     [256]u8 line;
     if show_total {
         snprintf(&line[0], sizeof(line), "total %u\n", (total_blocks + 1) / 2);
-        w.cstr(&line[0]);
+        w.put(&line[0]);
     }
 
     [16]u8 mbuf;
@@ -236,14 +236,14 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
         fmt_time(e.st.mtime_sec, &tbuf[0], sizeof(tbuf));
         snprintf(&line[0], sizeof(line), "%s %*u %-*s %-*s %*u %s ", &mbuf[0], wnlink, e.st.nlink,
             wuser, un, wgroup, gn, wsize, e.st.size, &tbuf[0]);
-        w.cstr(&line[0]);
-        w.cstr(e.name);
+        w.put(&line[0]);
+        w.put(e.name);
         if e.st.is_link() {
             i64 ln = readlink(e.path, &lbuf[0], sizeof(lbuf) as i64 - 1);
             if ln >= 0 {
                 lbuf[ln as isize] = 0;
-                w.cstr(" -> ");
-                w.cstr(&lbuf[0]);
+                w.put(" -> ");
+                w.put(&lbuf[0]);
             }
         } else if o.classify {
             u8 c = classify_char(&e.st);
@@ -358,8 +358,8 @@ fn isize main(isize argc, **u8 argv) {
         if (printed)
             w.byte('\n');
         if header {
-            w.cstr(d.name);
-            w.cstr(":\n");
+            w.put(d.name);
+            w.put(":\n");
         }
         if (!list_dir(&w, d.path))
             rc = 2;

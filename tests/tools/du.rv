@@ -39,7 +39,7 @@ fn fmt_human(u64 bytes, *u8 buf, isize n) {
     const [4]u8 SUF = ['K', 'M', 'G', 'T'];
     u64 unit = 1024;
     isize idx = 0;
-    while idx < 3 && bytes >= unit * 1024 {
+    while idx < countof(SUF) - 1 && bytes >= unit * 1024 {
         unit *= 1024;
         idx += 1;
     }
@@ -63,9 +63,9 @@ fn emit_size(*Writer w, u64 units, *u8 path) {
     } else {
         snprintf(&buf[0], sizeof(buf), "%u", (units + 1) / 2);
     }
-    w.cstr(&buf[0]);
+    w.put(&buf[0]);
     w.byte('\t');
-    w.cstr(path);
+    w.put(path);
     w.byte('\n');
 }
 

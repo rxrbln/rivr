@@ -111,7 +111,7 @@ fn intern_file(*File f, *Opts o, *String arena, *Map<Key, i32> ids, *i32 next_id
                 arena.push(c);
             }
         } else {
-            arena.append_bytes(&p[ln.off], ln.len);
+            arena.append(&p[ln.off], ln.len);
         }
         if (ln.has_nl)
             arena.push('\n');
@@ -248,17 +248,17 @@ fn emit_line(*Writer w, u8 pfx, bool space, *File f, isize idx) {
     w.byte(pfx);
     if (space)
         w.byte(' ');
-    w.bytes(&f.buf.c()[ln.off], ln.len);
+    w.put(&f.buf.c()[ln.off], ln.len);
     w.byte('\n');
     if (!ln.has_nl)
-        w.cstr("\\ No newline at end of file\n");
+        w.put("\\ No newline at end of file\n");
 }
 
 fn emit_range(*Writer w, isize s, isize e) {
-    w.i64(s as i64);
+    w.put(s as i64);
     if e > s {
         w.byte(',');
-        w.i64(e as i64);
+        w.put(e as i64);
     }
 }
 
@@ -267,7 +267,7 @@ fn emit_normal(*Writer w, *File fa, *File fb, *Vec<Edit> edits) {
         *Edit e = edits.at(k);
         isize na = e.a1 - e.a0, nb = e.b1 - e.b0;
         if na == 0 {
-            w.i64(e.a0 as i64);
+            w.put(e.a0 as i64);
             w.byte('a');
             emit_range(w, e.b0 + 1, e.b1);
             w.byte('\n');
@@ -276,7 +276,7 @@ fn emit_normal(*Writer w, *File fa, *File fb, *Vec<Edit> edits) {
         } else if nb == 0 {
             emit_range(w, e.a0 + 1, e.a1);
             w.byte('d');
-            w.i64(e.b0 as i64);
+            w.put(e.b0 as i64);
             w.byte('\n');
             for (isize i = e.a0; i < e.a1; i += 1)
                 emit_line(w, '<', true, fa, i);
@@ -287,7 +287,7 @@ fn emit_normal(*Writer w, *File fa, *File fb, *Vec<Edit> edits) {
             w.byte('\n');
             for (isize i = e.a0; i < e.a1; i += 1)
                 emit_line(w, '<', true, fa, i);
-            w.cstr("---\n");
+            w.put("---\n");
             for (isize j = e.b0; j < e.b1; j += 1)
                 emit_line(w, '>', true, fb, j);
         }
@@ -297,19 +297,19 @@ fn emit_normal(*Writer w, *File fa, *File fb, *Vec<Edit> edits) {
 fn emit_urange(*Writer w, isize s, isize e) {
     isize cnt = e - s;
     isize start = if (cnt == 0) s else s + 1;
-    w.i64(start as i64);
+    w.put(start as i64);
     if cnt != 1 {
         w.byte(',');
-        w.i64(cnt as i64);
+        w.put(cnt as i64);
     }
 }
 
 fn emit_unified(*Writer w, *u8 n1, *u8 n2, *File fa, *File fb, *Vec<Edit> edits, isize ctx) {
-    w.cstr("--- ");
-    w.cstr(n1);
+    w.put("--- ");
+    w.put(n1);
     w.byte('\n');
-    w.cstr("+++ ");
-    w.cstr(n2);
+    w.put("+++ ");
+    w.put(n2);
     w.byte('\n');
 
     isize k = 0;
@@ -323,11 +323,11 @@ fn emit_unified(*Writer w, *u8 n1, *u8 n2, *File fa, *File fb, *Vec<Edit> edits,
         isize hb0 = max(0, edits.at(k).b0 - ctx);
         isize hb1 = min(fb.lines.len(), edits.at(last).b1 + ctx);
 
-        w.cstr("@@ -");
+        w.put("@@ -");
         emit_urange(w, ha0, ha1);
-        w.cstr(" +");
+        w.put(" +");
         emit_urange(w, hb0, hb1);
-        w.cstr(" @@\n");
+        w.put(" @@\n");
 
         isize ai = ha0;
         for (isize t = k; t <= last; t += 1) {
@@ -385,7 +385,7 @@ fn isize main(isize argc, **u8 argv) {
     Writer w(1);
     if is_dash(n1) && is_dash(n2) {
         if o.report_same {
-            w.cstr("Files - and - are identical\n");
+            w.put("Files - and - are identical\n");
             w.flush();
         }
         return 0;
@@ -406,22 +406,22 @@ fn isize main(isize argc, **u8 argv) {
 
     if edits.empty() {
         if o.report_same {
-            w.cstr("Files ");
-            w.cstr(n1);
-            w.cstr(" and ");
-            w.cstr(n2);
-            w.cstr(" are identical\n");
+            w.put("Files ");
+            w.put(n1);
+            w.put(" and ");
+            w.put(n2);
+            w.put(" are identical\n");
         }
         w.flush();
         return if (w.err != 0) 2 else 0;
     }
 
     if o.brief {
-        w.cstr("Files ");
-        w.cstr(n1);
-        w.cstr(" and ");
-        w.cstr(n2);
-        w.cstr(" differ\n");
+        w.put("Files ");
+        w.put(n1);
+        w.put(" and ");
+        w.put(n2);
+        w.put(" differ\n");
     } else if o.unified {
         emit_unified(&w, n1, n2, &fa, &fb, &edits, o.context as isize);
     } else {

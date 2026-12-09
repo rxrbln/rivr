@@ -116,13 +116,13 @@ fn bool list_mounts() {
         if (s4 < 0)
             s4 = line.n;
         w.put(line.slice(0, s1));
-        w.cstr(" on ");
+        w.put(" on ");
         w.put(line.slice(s1 + 1, s2));
-        w.cstr(" type ");
+        w.put(" type ");
         w.put(line.slice(s2 + 1, s3));
-        w.cstr(" (");
+        w.put(" (");
         w.put(line.slice(s3 + 1, s4));
-        w.cstr(")\n");
+        w.put(")\n");
     }
     w.flush();
     close(fd);

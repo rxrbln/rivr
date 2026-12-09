@@ -108,7 +108,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
     }
 
     String hname;
-    hname.append_c(path);
+    hname.append(path);
     if (is_dir && hname.len() > 0 && hname.at(hname.len() - 1) != '/')
         hname.push('/');
 
@@ -195,7 +195,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
         u8 dtype = 0;
         while d.next_entry(&name, &dtype) {
             isize off = pool.len(), nlen = strlen(name) as isize;
-            pool.append_bytes(name, nlen);
+            pool.append(name, nlen);
             pool.push(0);
             offs.push(off);
             lens.push(nlen);
@@ -210,7 +210,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
         bool ok = true;
         for (isize i = 0; i < ents.len(); i += 1) {
             String child;
-            child.append_c(hname.c());
+            child.append(&hname);
             child.append(*ents.at(i));
             if (!add_entry(out_fd, child.c(), verbose))
                 ok = false;
@@ -240,7 +240,7 @@ fn mkdir_parents(*u8 path) {
             last = i;
     if last > 0 {
         String p;
-        p.append_bytes(path, last);
+        p.append(path, last);
         mkdir_p(p.c(), 0x1ed);  // 0755
     }
 }
@@ -298,7 +298,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose) {
                     sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
                 if (read_exact(in_fd, &buf[0], want_b) != want_b as i64)
                     return false;
-                long_name.append_bytes(&buf[0], want_b);
+                long_name.append(&buf[0], want_b);
                 left -= want_b as u64;
             }
             while (long_name.len() > 0 && long_name.at(long_name.len() - 1) == 0)
@@ -319,15 +319,15 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose) {
             long_name.clear();
         } else {
             if h[345] != 0 && mem_eq(&h[257], "ustar", 5) {
-                name.append_bytes(&h[345], strnlen_c(&h[345], 155));
+                name.append(&h[345], strnlen_c(&h[345], 155));
                 name.push('/');
             }
-            name.append_bytes(&h[0], strnlen_c(&h[0], 100));
+            name.append(&h[0], strnlen_c(&h[0], 100));
         }
 
         String link;
         if (tflag == '2')
-            link.append_bytes(&h[157], strnlen_c(&h[157], 100));
+            link.append(&h[157], strnlen_c(&h[157], 100));
 
         if !extract {
             if verbose {

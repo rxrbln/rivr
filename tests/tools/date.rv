@@ -37,7 +37,7 @@ fn pad_int(*Writer w, i64 v, isize width, u8 fill) {
     isize n = snprintf(&buf[0], sizeof(buf), "%d", v);
     for (isize i = n; i < width; i += 1)
         w.byte(fill);
-    w.bytes(&buf[0], n);
+    w.put(&buf[0], n);
 }
 
 fn isize main(isize argc, **u8 argv) {
@@ -124,7 +124,7 @@ fn isize main(isize argc, **u8 argv) {
         case 'S':
             pad_int(&w, s, 2, '0');
         case 's':
-            w.i64(sec);
+            w.put(sec);
         case 'F':
             pad_int(&w, y, 4, '0');
             w.byte('-');
@@ -138,15 +138,15 @@ fn isize main(isize argc, **u8 argv) {
             w.byte(':');
             pad_int(&w, s, 2, '0');
         case 'a':
-            w.cstr(WDAYS[wday as isize]);
+            w.put(WDAYS[wday as isize]);
         case 'b':
-            w.cstr(MONTHS[(m - 1) as isize]);
+            w.put(MONTHS[(m - 1) as isize]);
         case 'w':
-            w.i64(wday);
+            w.put(wday);
         case 'j':
             pad_int(&w, yday, 3, '0');
         case 'Z':
-            w.cstr("UTC");
+            w.put("UTC");
         default:
             w.byte('%');
             w.byte(fmt[i]);

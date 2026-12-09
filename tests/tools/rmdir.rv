@@ -33,7 +33,7 @@ fn bool remove_one(*u8 path) {
         return true;
 
     String cur;
-    cur.append_c(path);
+    cur.append(path);
     while true {
         while (cur.len() > 1 && cur.at(cur.len() - 1) == '/')
             cur.erase(cur.len() - 1, 1);
