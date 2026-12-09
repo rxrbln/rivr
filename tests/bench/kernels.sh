@@ -32,7 +32,7 @@ native() {
 }
 NATIVE=${NATIVE-$(native)}
 PIN_CMD=${PIN:+taskset -c $PIN}
-TCC=${TCC-$(command -v tcc)}
+TCC=${TCC:-}
 # rivr-vec only where the vector unit of the baseline changes the code; on a
 # CPU without one (none in EXTS either) no unvectorized or reassociated C rows
 VEC=1

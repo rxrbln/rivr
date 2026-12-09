@@ -1,7 +1,6 @@
 #!/bin/bash
 # rivr - SHA-256 of lib/std/crypto/sha.rv against its portable C reference
-# (tests/bench/sha256k.c) by $CC -O2 and by $TCC (default tcc where
-# installed); RIVR_OBJ is rivr's object built already (for another
+# (tests/bench/sha256k.c) by $CC -O2 and, when TCC is set, by $TCC;
 # machine), PIN a CPU to run on
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
@@ -9,7 +8,7 @@ RIVR=${RIVR:-build/rivr}
 ulimit -d ${RIVR_MEMLIMIT:-2097152}
 OPT=${BENCH_OPT:--O2}
 CC=${CC:-gcc}
-TCC=${TCC-$(command -v tcc)}
+TCC=${TCC:-}
 D=build/bench
 mkdir -p $D
 if [ -n "$RIVR_OBJ" ]; then

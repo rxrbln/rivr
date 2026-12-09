@@ -21,7 +21,7 @@ fi
 $CC -O2 -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-cc || exit 1
 $CC -O2 -fno-inline -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-cc-noinline || exit 1
 $CC -O2 -fno-inline -w -DRUNS=$RUNS -DBYTE_STR tests/bench/dhrystone.c -o $D/dhry-cc-bytestr || exit 1
-TCC=${TCC-$(command -v tcc)}
+TCC=${TCC:-}
 tcc=
 [ -n "$TCC" ] && { $TCC -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-tcc || exit 1; tcc=tcc:dhry-tcc; }
 
