@@ -675,6 +675,125 @@ bool RISCV::isCopy(const MInst& m, u32& d, u32& s) {
   return true;
 }
 
+// eliminate redundant intra-block vsetvlis and dead vsetvli x0, x0, vtype
+void RISCV::afterAlloc(MFunc& f) {
+  bool any = false;
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts)
+      if (!(m.flags & MF_DBG) && m.op == VSETVLI) {
+        any = true;
+        break;
+      }
+  if (!any)
+    return;
+
+  auto readsVtype = [](u16 op) { return op >= VLE8 && op <= VSSE64 && op != VMV1R_V && op != CSRR_VL; };
+  auto killsVtype = [](u16 op) { return op == VSETVLI || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == ECALL; };
+
+  // forward per-block: drop vsetvli when vtype (and vl = VLMAX) already match
+  for (MBlock& b : f.blocks) {
+    bool known = false, vlmax = false;
+    i64 cur = 0;
+    u32 k = 0;
+    for (u32 j = 0; j < b.insts.n; j++) {
+      MInst& m = b.insts[j];
+      if (m.flags & MF_DBG) {
+        b.insts[k++] = m;
+        continue;
+      }
+      if (m.op == VSETVLI) {
+        if (m.r[0] == ZERO && m.r[1] == ZERO) {
+          if (known && cur == m.imm)
+            continue;
+          known = true;
+          cur = m.imm;
+          vlmax = false;
+        } else if (m.r[0] == T1 && m.r[1] == ZERO) {
+          if (known && cur == m.imm && vlmax)
+            continue;
+          known = true;
+          cur = m.imm;
+          vlmax = true;
+        } else {
+          known = true;
+          cur = m.imm;
+          vlmax = false;
+        }
+      } else if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL) {
+        known = vlmax = false;
+      } else if (m.op >= VLE8FF && m.op <= VLE64FF) {
+        vlmax = false;
+      }
+      b.insts[k++] = m;
+    }
+    b.insts.resize(k);
+  }
+
+  // backward cross-block: drop vsetvli zero, zero, vtype when vtype is dead
+  u32 nb = f.blocks.n;
+  Vec<u8> use, kill, in, out;
+  use.resize(nb);
+  kill.resize(nb);
+  in.resize(nb);
+  out.resize(nb);
+  use.fill(0);
+  kill.fill(0);
+  in.fill(0);
+  out.fill(0);
+  for (u32 bi = 0; bi < nb; bi++) {
+    for (MInst& m : f.blocks[bi].insts) {
+      if (m.flags & MF_DBG)
+        continue;
+      if (readsVtype(m.op)) {
+        if (!kill[bi])
+          use[bi] = 1;
+      } else if (killsVtype(m.op)) {
+        kill[bi] = 1;
+      }
+    }
+  }
+  for (bool ch = true; ch;) {
+    ch = false;
+    for (u32 bi = nb; bi-- > 0;) {
+      u8 o = 0;
+      for (u32 s : f.blocks[bi].succs)
+        o |= in[s];
+      u8 i = use[bi] | (o & (u8)!kill[bi]);
+      if (o != out[bi] || i != in[bi]) {
+        out[bi] = o;
+        in[bi] = i;
+        ch = true;
+      }
+    }
+  }
+  for (u32 bi = 0; bi < nb; bi++) {
+    Vec<MInst>& is = f.blocks[bi].insts;
+    u8 live = out[bi];
+    Vec<u8> drop;
+    drop.resize(is.n);
+    drop.fill(0);
+    for (u32 j = is.n; j-- > 0;) {
+      MInst& m = is[j];
+      if (m.flags & MF_DBG)
+        continue;
+      if (m.op == VSETVLI) {
+        if (m.r[0] == ZERO && m.r[1] == ZERO && !live)
+          drop[j] = 1;
+        live = 0;
+      } else if (killsVtype(m.op)) {
+        live = 0;
+      } else if (readsVtype(m.op)) {
+        live = 1;
+      }
+    }
+    u32 k = 0;
+    for (u32 j = 0; j < is.n; j++)
+      if (!drop[j])
+        is[k++] = is[j];
+    is.resize(k);
+  }
+}
+
 void RISCV::finalize(MFunc& f) {
   i64 off = alignUp(f.outArgs, 8);
   for (MSlot& s : f.slots) {

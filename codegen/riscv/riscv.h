@@ -432,6 +432,7 @@ struct RISCV : Target {
     }
   }
   bool enableExt(std::string_view name) override;
+  void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

@@ -835,22 +835,26 @@ struct Sel : ISel {
   }
   void segStore(Inst* i) {
     u32 n = (u32)i->imm, L = lg(laneBytes(i->args[1]->ty)), s = lg(i->size), stride = 0;
-    for (u32 k = 0; k < n; k++) {
-      u32 rv = reg(i->args[1 + k]);
-      for (u32 w = L; w > s; w--) {
-        put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
+    Vec<u32> rv;
+    for (u32 k = 0; k < n; k++)
+      rv.push(reg(i->args[1 + k]));
+    for (u32 w = L; w > s; w--) {
+      put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
+      for (u32 k = 0; k < n; k++) {
         u32 t = newV(RC_VEC);
-        put(mI(VNSRL_WI, t, rv, 0));
-        rv = t;
+        put(mI(VNSRL_WI, t, rv[k], 0));
+        rv[k] = t;
       }
+    }
+    for (u32 k = 0; k < n; k++) {
       u32 a = segField(i, k, stride);
-      MInst m = mS((u16)(VSSE8 + s), a, rv, 0);
+      MInst m = mS((u16)(VSSE8 + s), a, rv[k], 0);
       m.nu = 3;
       m.r[2] = stride;
       put(m);
-      if (L > s)
-        put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
     }
+    if (L > s)
+      put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
   }
 
   // VRed aux 1: the exact sum of lanes of SEW 8 << s by vwredsumu.vs (2 *
@@ -881,8 +885,8 @@ struct Sel : ISel {
       put(mR(VWREDSUMU_VS, zz, p, zz));
       s = 1;
     } else {
-      put(mI(VSETVLI, T1, ZERO, vtype(s, (i32)lmul)));
-      zero(zz);
+      put(mI(VSETVLI, T1, ZERO, vtype(s + 1, 0)));
+      put(mI(VMV_S_X, zz, ZERO, 0));
       put(mI(VSETVLI, ZERO, vl, vtype(s, (i32)lmul)));
       put(mR(VWREDSUMU_VS, zz, x, zz));
     }
@@ -1069,6 +1073,8 @@ struct Sel : ISel {
     // splats come before the loop's first VLen: vl = VLMAX (rs1 zero, rd t1,
     // a physical def so it stays), vtype valid for the lane width
     case ::Op::VSplat: {
+      if (splatFolded(i))
+        break;
       u32 rs = reg(a);
       put(mI(VSETVLI, T1, ZERO, 0xc0 | lg(laneBytes(t)) << 3 | lmul));
       put(mI(isVecFloat(t) ? VFMV_V_F : VMV_V_X, v(i), rs, 0));
