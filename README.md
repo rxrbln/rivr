@@ -7972,7 +7972,8 @@ fn isize main() {
     n)`, `Str v`. Positions are clamped to the bytes, as Lua's
     `string.sub` does (no trap): `slice(i, j)`, `from(i)`, `find(o, from)`;
     `at(i)` outside is 0, as C++'s `s[s.size()]`. Also `len`, `cmp`
-    (bytes unsigned, a prefix first), `eq`, `starts_with`, `ends_with`,
+    (bytes unsigned, a prefix first), `cmp_icase` (ASCII case-insensitive),
+    `eq`, `eq_c`, `starts_with`, `ends_with`, `strip_suffix`,
     `find_byte`, `rfind_byte`, `rfind`, `trim`, `trim_left`,
     `trim_right`, `hash` (64-bit FNV-1a) and `to_i64` (an optional sign
     and decimal digits; a second result, false for other bytes or beyond
@@ -7982,12 +7983,19 @@ fn isize main() {
     search skips to the next position that starts with the needle's first
     byte. `finder(needle)` gives a `Finder` whose `find(h, from)` searches
     for one needle many times, its factorization computed once (`sed`
-    10-20% fewer cycles on short lines). `mem_move` (C's `memmove`) moves
+    10-20% fewer cycles on short lines). `load32`/`store32`/`load64`/`store64`
+    read and write little-endian words at any alignment; `mem_move` (C's `memmove`) moves
     up to 16 bytes with both ends loaded before the stores, as glibc's: two
     overlapping 8- or 4-byte words, combined byte accesses (one access
     where the target has misaligned ones); `cut` with short fields 9-17%
     fewer cycles than the byte loop. Up to 64 bytes it moves 8-byte words,
-    the one at the far end loaded first and stored last.
+    the one at the far end loaded first and stored last. Also `mem_copy`,
+    `mem_set`, `mem_chr`, `mem_cmp`, `mem_eq`, a 256-byte ASCII class
+    table (`ascii_class`, `is_alpha`, `is_digit`, `is_alnum`, `is_blank`,
+    `is_space`, `is_upper`, `is_lower`, `is_xdigit`, `is_punct`,
+    `is_cntrl`, `is_print`, `is_graph`, `posix_class(name)`), and the
+    32-byte `ByteSet` (`has`, `add`, `add_range`, `add_mask`, `add_class`,
+    `invert`, `clear`, `join`, `fold`, `all`, `empty`).
   - `Split s(text, sep)`: `while s.next(&field)` gives the fields between
     the separators, empty ones too (n separators, n + 1 fields).
   - `String` (`p`, `n`, `cap`, private): an owned buffer of `cap + 1`
@@ -8137,11 +8145,13 @@ fn isize main() {
   the kinds, clusters, abbreviations, aliases, `--`, every message and
   the generated help; its messages are those of glibc's `getopt_long`
   on the same table. `std.vector` (`lib/std/vector.rv`): `Vec<T>`
-  (`push`, `at`, `data`, `len`, `reserve`, `truncate`; doubling) and
-  `sort(a, n, less)`, merge sort (von Neumann 1945; Knuth, TAOCP vol. 3,
+  (`push`, `at`, `data`, `len`, `reserve`, `truncate`; doubling),
+  `Span<T>` (`len`, `data`, `at`, `slice`, `from`), `sort(a, n, less)`,
+  merge sort (von Neumann 1945; Knuth, TAOCP vol. 3,
   5.2.4): stable, O(n log n) comparisons, runs of up to 16 by insertion, a
   run already in order merged by one comparison, a buffer of n / 2 values
-  (the heapsort before took 1.6x the cycles in `sort`). `std.errno`: `strerror(e)`, glibc's
+  (the heapsort before took 1.6x the cycles in `sort`), plus
+  `lower_bound`, `upper_bound`, and `dedup`. `std.errno`: `strerror(e)`, glibc's
   texts of the errors 1 to 34, the numbers every Linux architecture
   shares (others are "Unknown error").
 - **cut** (`tests/tools/cut.rv`, 282 lines): POSIX and GNU `cut` on that

@@ -45,6 +45,33 @@ pub struct Vec<T> {
     }
 }
 
+// a view of n values at p (C++'s span); positions are clamped
+pub struct Span<T> {
+    *T p;
+    isize n;
+
+    Span() {
+        p = null;
+    }
+
+    Span(*T ptr, isize len) {
+        p = ptr;
+        n = len;
+    }
+
+    fn isize len() return n;
+    fn *T data() return p;
+    fn *T at(isize i) return &p[i];
+
+    fn Span<T> slice(isize i, isize j) {
+        i = max(0, min(i, n));
+        Span<T> r(&p[i], max(i, min(j, n)) - i);
+        r
+    }
+
+    fn Span<T> from(isize i) return slice(i, n);
+}
+
 // a[0..n) in order by less, t room for n / 2 values: runs of up to 16 by
 // insertion, else both halves sorted and merged unless already in order
 fn msort<T>(*T a, *T t, isize n, fn bool(*T, *T) less) {
@@ -89,6 +116,49 @@ pub fn sort<T>(*T a, isize n, fn bool(*T, *T) less) {
     if (n < 2)
         return;
     *T t = alloc((n / 2) as i64 * sizeof(T) as i64) as *T;
+    if (t == null)
+        throw "std.vector: out of memory";
     msort(a, t, n, less);
     free(t as *u8);
+}
+
+// first index in sorted a[0..n) not less than key (n if all are less)
+pub fn isize lower_bound<T>(*T a, isize n, *T key, fn bool(*T, *T) less) {
+    isize lo = 0, hi = n;
+    while lo < hi {
+        isize m = lo + (hi - lo) / 2;
+        if (less(&a[m], key))
+            lo = m + 1;
+        else
+            hi = m;
+    }
+    lo
+}
+
+// first index in sorted a[0..n) greater than key (n if none)
+pub fn isize upper_bound<T>(*T a, isize n, *T key, fn bool(*T, *T) less) {
+    isize lo = 0, hi = n;
+    while lo < hi {
+        isize m = lo + (hi - lo) / 2;
+        if (less(key, &a[m]))
+            hi = m;
+        else
+            lo = m + 1;
+    }
+    lo
+}
+
+// collapse adjacent equal elements in a[0..n), returning the new count
+pub fn isize dedup<T>(*T a, isize n, fn bool(*T, *T) eq) {
+    if (n < 2)
+        return n;
+    isize w = 1;
+    for (isize i = 1; i < n; i += 1) {
+        if !eq(&a[w - 1], &a[i]) {
+            if (w != i)
+                a[w] = a[i];
+            w += 1;
+        }
+    }
+    w
 }

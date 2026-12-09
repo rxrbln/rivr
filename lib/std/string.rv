@@ -7,22 +7,50 @@
 
 // words of bytes in little-endian order, any alignment: one access where the
 // target has misaligned ones (combined loads and stores), bytes elsewhere
-inline fn u64 load64(*u8 p) {
+pub inline fn u64 load64(*u8 p) {
     p[0] as u64 | p[1] as u64 << 8 | p[2] as u64 << 16 | p[3] as u64 << 24 | p[4] as u64 << 32 |
         p[5] as u64 << 40 | p[6] as u64 << 48 | p[7] as u64 << 56
 }
 
-inline fn store64(*u8 p, u64 v) {
+pub inline fn store64(*u8 p, u64 v) {
     for (isize k = 0; k < 8; k += 1)
         p[k] = (v >> 8 * k) as u8;
 }
 
-inline fn u32 load32(*u8 p) return p[0] as u32 | p[1] as u32 << 8 | p[2] as u32 << 16 |
+pub inline fn u32 load32(*u8 p) return p[0] as u32 | p[1] as u32 << 8 | p[2] as u32 << 16 |
     p[3] as u32 << 24;
 
-inline fn store32(*u8 p, u32 v) {
+pub inline fn store32(*u8 p, u32 v) {
     for (isize k = 0; k < 4; k += 1)
         p[k] = (v >> 8 * k) as u8;
+}
+
+// n non-overlapping bytes from s to d (C's memcpy)
+pub fn mem_copy(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[i];
+}
+
+// n bytes at d set to c (C's memset)
+pub fn mem_set(*u8 d, u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = c;
+}
+
+// the first position of c in n bytes at p, -1 if none (C's memchr)
+pub fn isize mem_chr(*u8 p, u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        if (p[i] == c)
+            return i;
+    -1
+}
+
+// compare n unsigned bytes at a and b (C's memcmp)
+pub fn i32 mem_cmp(*u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        if (a[i] != b[i])
+            return a[i] as i32 - b[i] as i32;
+    0
 }
 
 // n bytes from s to d, the two may overlap (C's memmove); up to 16 bytes
@@ -178,8 +206,59 @@ inline fn isize two_way(*u8 h, isize hn, *u8 nd, isize l, isize from, bool rev) 
     two_way_at(h, hn, nd, l, ms, p, mem0, from, rev)
 }
 
-// C's isspace in the "C" locale
-fn bool space(u8 c) return c == ' ' || (c >= '\t' && c <= '\r');
+// ASCII character classes in the C locale: 9 atomic bits in 128 u16 entries
+// (256 bytes) so every POSIX class is one bitmask test
+const u16 CC_UPPER = 1 << 0;
+const u16 CC_LOWER = 1 << 1;
+const u16 CC_DIGIT = 1 << 2;
+const u16 CC_XHEX = 1 << 3;  // A-F, a-f (with CC_DIGIT: xdigit)
+const u16 CC_PUNCT = 1 << 4;
+const u16 CC_SPACE = 1 << 5;   // ' '
+const u16 CC_TAB = 1 << 6;     // '\t'
+const u16 CC_VSPACE = 1 << 7;  // '\n'..'\r'
+const u16 CC_CNTRL = 1 << 8;   // other control bytes
+
+const u16 CC_ALPHA = CC_UPPER | CC_LOWER;
+const u16 CC_ALNUM = CC_ALPHA | CC_DIGIT;
+const u16 CC_XDIGIT = CC_DIGIT | CC_XHEX;
+const u16 CC_BLANK = CC_SPACE | CC_TAB;
+const u16 CC_ALLSPACE = CC_BLANK | CC_VSPACE;
+const u16 CC_GRAPH = CC_ALNUM | CC_PUNCT;
+const u16 CC_PRINT = CC_GRAPH | CC_SPACE;
+const u16 CC_ALLCNTRL = CC_TAB | CC_VSPACE | CC_CNTRL;
+
+const [128]u16 ASCII_CLASS = [
+    0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100,
+    0x100, 0x040, 0x080, 0x080, 0x080, 0x080, 0x100, 0x100,
+    0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100,
+    0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100,
+    0x020, 0x010, 0x010, 0x010, 0x010, 0x010, 0x010, 0x010,
+    0x010, 0x010, 0x010, 0x010, 0x010, 0x010, 0x010, 0x010,
+    0x004, 0x004, 0x004, 0x004, 0x004, 0x004, 0x004, 0x004,
+    0x004, 0x004, 0x010, 0x010, 0x010, 0x010, 0x010, 0x010,
+    0x010, 0x009, 0x009, 0x009, 0x009, 0x009, 0x009, 0x001,
+    0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001,
+    0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001,
+    0x001, 0x001, 0x001, 0x010, 0x010, 0x010, 0x010, 0x010,
+    0x010, 0x00a, 0x00a, 0x00a, 0x00a, 0x00a, 0x00a, 0x002,
+    0x002, 0x002, 0x002, 0x002, 0x002, 0x002, 0x002, 0x002,
+    0x002, 0x002, 0x002, 0x002, 0x002, 0x002, 0x002, 0x002,
+    0x002, 0x002, 0x002, 0x010, 0x010, 0x010, 0x010, 0x100,
+];
+
+pub fn u16 ascii_class(u8 c) return if (c < 128) ASCII_CLASS[c] else 0;
+pub fn bool is_upper(u8 c) return (ascii_class(c) & CC_UPPER) != 0;
+pub fn bool is_lower(u8 c) return (ascii_class(c) & CC_LOWER) != 0;
+pub fn bool is_alpha(u8 c) return (ascii_class(c) & CC_ALPHA) != 0;
+pub fn bool is_digit(u8 c) return (ascii_class(c) & CC_DIGIT) != 0;
+pub fn bool is_alnum(u8 c) return (ascii_class(c) & CC_ALNUM) != 0;
+pub fn bool is_xdigit(u8 c) return (ascii_class(c) & CC_XDIGIT) != 0;
+pub fn bool is_blank(u8 c) return (ascii_class(c) & CC_BLANK) != 0;
+pub fn bool is_space(u8 c) return (ascii_class(c) & CC_ALLSPACE) != 0;
+pub fn bool is_punct(u8 c) return (ascii_class(c) & CC_PUNCT) != 0;
+pub fn bool is_cntrl(u8 c) return (ascii_class(c) & CC_ALLCNTRL) != 0;
+pub fn bool is_print(u8 c) return (ascii_class(c) & CC_PRINT) != 0;
+pub fn bool is_graph(u8 c) return (ascii_class(c) & CC_GRAPH) != 0;
 
 // a view of n bytes at p, not necessarily followed by a 0 (the views of a
 // whole String and of a C string are); copied freely, valid while the
@@ -218,23 +297,44 @@ pub struct Str {
     // below 0, 0 or above 0 as this orders before, equal to or after o:
     // bytes unsigned, a prefix first (C++'s compare)
     fn i32 cmp(Str o) {
+        i32 d = mem_cmp(p, o.p, min(n, o.n));
+        if (d != 0) d else if (n < o.n) -1 else if (n > o.n) 1 else 0
+    }
+
+    // ASCII case-insensitive comparison, folding 'a'..'z' to 'A'..'Z'
+    fn i32 cmp_icase(Str o) {
         isize k = min(n, o.n);
-        for (isize i = 0; i < k; i += 1)
-            if (p[i] != o.p[i])
-                return p[i] as i32 - o.p[i] as i32;
+        for (isize i = 0; i < k; i += 1) {
+            u8 a = if (p[i] >= 'a' && p[i] <= 'z') p[i] - 32 else p[i];
+            u8 b = if (o.p[i] >= 'a' && o.p[i] <= 'z') o.p[i] - 32 else o.p[i];
+            if (a != b)
+                return a as i32 - b as i32;
+        }
         if (n < o.n) -1 else if (n > o.n) 1 else 0
     }
 
     fn bool eq(Str o) return n == o.n && mem_eq(p, o.p, n);
+
+    fn bool eq_c(*u8 s) {
+        Str o(s);
+        eq(o)
+    }
+
     fn bool starts_with(Str o) return n >= o.n && mem_eq(p, o.p, o.n);
     fn bool ends_with(Str o) return n >= o.n && mem_eq(&p[n - o.n], o.p, o.n);
 
+    fn Str strip_suffix(u8 c) {
+        Str r(p, if (n > 0 && p[n - 1] == c) n - 1 else n);
+        r
+    }
+
     // the first position of c from `from` on, -1 if none
     fn isize find_byte(u8 c, isize from) {
-        for (isize i = max(from, 0); i < n; i += 1)
-            if (p[i] == c)
-                return i;
-        -1
+        from = max(from, 0);
+        if (from >= n)
+            return -1;
+        isize i = mem_chr(&p[from], c, n - from);
+        if (i < 0) -1 else from + i
     }
 
     // the last position of c, -1 if none
@@ -266,14 +366,14 @@ pub struct Str {
 
     fn Str trim_left() {
         isize i = 0;
-        while (i < n && space(p[i]))
+        while (i < n && is_space(p[i]))
             i += 1;
         from(i)
     }
 
     fn Str trim_right() {
         isize j = n;
-        while (j > 0 && space(p[j - 1]))
+        while (j > 0 && is_space(p[j - 1]))
             j -= 1;
         slice(0, j)
     }
@@ -576,4 +676,102 @@ pub fn Finder finder(Str o) {
     if (o.n > 0)
         f.ms, f.p, f.mem0 = factor(o.p, o.n, false);
     f
+}
+
+// the ASCII_CLASS bitmask of a POSIX character class name, 0 if unknown
+pub fn u16 posix_class(Str name) {
+    if (name.eq_c("alpha"))
+        return CC_ALPHA;
+    if (name.eq_c("alnum"))
+        return CC_ALNUM;
+    if (name.eq_c("digit"))
+        return CC_DIGIT;
+    if (name.eq_c("upper"))
+        return CC_UPPER;
+    if (name.eq_c("lower"))
+        return CC_LOWER;
+    if (name.eq_c("xdigit"))
+        return CC_XDIGIT;
+    if (name.eq_c("space"))
+        return CC_ALLSPACE;
+    if (name.eq_c("blank"))
+        return CC_BLANK;
+    if (name.eq_c("punct"))
+        return CC_PUNCT;
+    if (name.eq_c("cntrl"))
+        return CC_ALLCNTRL;
+    if (name.eq_c("print"))
+        return CC_PRINT;
+    if (name.eq_c("graph"))
+        return CC_GRAPH;
+    0
+}
+
+// a 256-bit set of byte values
+pub struct ByteSet {
+    [256 / (sizeof(u64) * 8)]u64 w;
+
+    fn bool has(u8 c) return (w[c >> 6] >> (c & 63) as u64) & 1 != 0;
+
+    fn add(u8 c) {
+        w[c >> 6] |= (1 as u64) << (c & 63) as u64;
+    }
+
+    fn add_range(isize lo, isize hi) {
+        for (isize c = max(lo, 0); c <= min(hi, 255); c += 1)
+            add(c as u8);
+    }
+
+    fn add_mask(u16 mask) {
+        for (isize c = 0; c < countof(ASCII_CLASS); c += 1)
+            if ((ASCII_CLASS[c] & mask) != 0)
+                add(c as u8);
+    }
+
+    fn bool add_class(Str name) {
+        u16 m = posix_class(name);
+        if (m == 0)
+            return false;
+        add_mask(m);
+        true
+    }
+
+    fn invert() {
+        for (isize i = 0; i < countof(w); i += 1)
+            w[i] = ~w[i];
+    }
+
+    fn clear() {
+        for (isize i = 0; i < countof(w); i += 1)
+            w[i] = 0;
+    }
+
+    fn join(*ByteSet o) {
+        for (isize i = 0; i < countof(w); i += 1)
+            w[i] |= o.w[i];
+    }
+
+    // both cases of the ASCII letters in it
+    fn fold() {
+        for (isize c = 'a'; c <= 'z'; c += 1) {
+            if has(c as u8) || has((c - 32) as u8) {
+                add(c as u8);
+                add((c - 32) as u8);
+            }
+        }
+    }
+
+    fn bool all() {
+        for (isize i = 0; i < countof(w); i += 1)
+            if (w[i] != ~0)
+                return false;
+        true
+    }
+
+    fn bool empty() {
+        for (isize i = 0; i < countof(w); i += 1)
+            if (w[i] != 0)
+                return false;
+        true
+    }
 }

@@ -1,4 +1,4 @@
-// flags: lib/std/string.rv lib/testing.rv
+// flags: lib/std/string.rv lib/std/vector.rv lib/testing.rv
 // std.string: views and owned strings with a stored length, embedded zeros,
 // empty strings, growth over many appends, find and rfind against a plain
 // search on pseudo-random text, replace, insert and erase at the edges
@@ -333,6 +333,146 @@ fn edits() {
     putc('\n');
 }
 
+fn bool i64_less(*i64 a, *i64 b) return *a < *b;
+fn bool i64_eq(*i64 a, *i64 b) return *a == *b;
+
+fn mem_and_class() {
+    [16]u8 b;
+    mem_set(&b[0], 0x5a, sizeof(b));
+    for (isize i = 0; i < sizeof(b); i += 1)
+        if (b[i] != 0x5a)
+            bad += 1;
+    store32(&b[0], 0x04030201);
+    store64(&b[4], 0x0807060504030201);
+    if (load32(&b[0]) != 0x04030201 || load64(&b[4]) != 0x0807060504030201)
+        bad += 1;
+    if (b[0] != 1 || b[3] != 4 || b[4] != 1 || b[11] != 8)
+        bad += 1;
+
+    [16]u8 c;
+    mem_copy(&c[0], &b[0], sizeof(b));
+    if (mem_cmp(&b[0], &c[0], sizeof(b)) != 0)
+        bad += 1;
+    c[5] = 0xff;
+    if (mem_cmp(&b[0], &c[0], sizeof(b)) >= 0 || mem_cmp(&c[0], &b[0], sizeof(b)) <= 0)
+        bad += 1;
+    if (mem_chr(&c[0], 0xff, sizeof(c)) != 5 || mem_chr(&c[0], 0xee, sizeof(c)) != -1)
+        bad += 1;
+
+    Str hi("Hello\n");
+    Str lo("hello");
+    Str stripped = hi.strip_suffix('\n');
+    if (!stripped.eq_c("Hello") || stripped.eq_c("hello"))
+        bad += 1;
+    Str stripped2 = stripped.strip_suffix('\n');
+    if (!stripped2.eq_c("Hello"))
+        bad += 1;
+    if (stripped.cmp_icase(lo) != 0)
+        bad += 1;
+    Str z("Z");
+    Str a("a");
+    // 'a' folds to 'A' < 'Z'
+    if (a.cmp_icase(z) >= 0 || z.cmp_icase(a) <= 0)
+        bad += 1;
+    Str us("_");
+    // 'a' folds to 'A' (65) < '_' (95)
+    if (a.cmp_icase(us) >= 0)
+        bad += 1;
+
+    // verify every ASCII class predicate across all 256 byte values
+    for (isize i = 0; i < 256; i += 1) {
+        u8 ch = i as u8;
+        bool up = i >= 'A' && i <= 'Z';
+        bool dn = i >= 'a' && i <= 'z';
+        bool dg = i >= '0' && i <= '9';
+        bool xd = dg || (i >= 'A' && i <= 'F') || (i >= 'a' && i <= 'f');
+        bool bl = i == ' ' || i == '\t';
+        bool sp = i == ' ' || (i >= '\t' && i <= '\r');
+        bool cn = (i >= 0 && i <= 31) || i == 127;
+        bool pr = i >= ' ' && i <= '~';
+        bool gr = i >= '!' && i <= '~';
+        bool pu = gr && !(up || dn || dg);
+        if (is_upper(ch) != up || is_lower(ch) != dn || is_alpha(ch) != (up || dn))
+            bad += 1;
+        if (is_digit(ch) != dg || is_alnum(ch) != (up || dn || dg) || is_xdigit(ch) != xd)
+            bad += 1;
+        if (is_blank(ch) != bl || is_space(ch) != sp || is_cntrl(ch) != cn)
+            bad += 1;
+        if (is_print(ch) != pr || is_graph(ch) != gr || is_punct(ch) != pu)
+            bad += 1;
+    }
+
+    ByteSet s;
+    if (!s.empty() || s.all())
+        bad += 1;
+    Str xdig("xdigit");
+    Str bogus("nope");
+    if (posix_class(bogus) != 0 || s.add_class(bogus))
+        bad += 1;
+    if (!s.add_class(xdig))
+        bad += 1;
+    for (isize i = 0; i < 256; i += 1)
+        if (s.has(i as u8) != is_xdigit(i as u8))
+            bad += 1;
+    s.invert();
+    if (s.has('a') || !s.has('z'))
+        bad += 1;
+    s.clear();
+    if (!s.empty())
+        bad += 1;
+    s.add('a');
+    s.fold();
+    if (!s.has('a') || !s.has('A') || s.has('b'))
+        bad += 1;
+    s.invert();
+    ByteSet t;
+    t.add('a');
+    t.add('A');
+    s.join(&t);
+    if (!s.all())
+        bad += 1;
+}
+
+fn vec_algos() {
+    [8]i64 a = [1, 2, 2, 2, 5, 7, 7, 9];
+    Span<i64> sp(&a[0], countof(a));
+    if (sp.len() != 8 || *sp.at(4) != 5)
+        bad += 1;
+    Span<i64> sub = sp.slice(2, 6);
+    if (sub.len() != 4 || *sub.at(0) != 2 || *sub.at(3) != 7)
+        bad += 1;
+    Span<i64> tail = sp.from(6);
+    if (tail.len() != 2 || *tail.at(1) != 9)
+        bad += 1;
+    Span<i64> empty = sp.slice(99, 100);
+    if (empty.len() != 0)
+        bad += 1;
+
+    i64 k = 2;
+    if (lower_bound(&a[0], countof(a), &k, i64_less) != 1)
+        bad += 1;
+    if (upper_bound(&a[0], countof(a), &k, i64_less) != 4)
+        bad += 1;
+    k = 0;
+    if (lower_bound(&a[0], countof(a), &k, i64_less) != 0 ||
+            upper_bound(&a[0], countof(a), &k, i64_less) != 0)
+        bad += 1;
+    k = 10;
+    if (lower_bound(&a[0], countof(a), &k, i64_less) != 8 ||
+            upper_bound(&a[0], countof(a), &k, i64_less) != 8)
+        bad += 1;
+    k = 4;
+    if (lower_bound(&a[0], countof(a), &k, i64_less) != 4 ||
+            upper_bound(&a[0], countof(a), &k, i64_less) != 4)
+        bad += 1;
+
+    isize u = dedup(&a[0], countof(a), i64_eq);
+    if (u != 5 || a[0] != 1 || a[1] != 2 || a[2] != 5 || a[3] != 7 || a[4] != 9)
+        bad += 1;
+    if (dedup(&a[0], 0, i64_eq) != 0 || dedup(&a[0], 1, i64_eq) != 1)
+        bad += 1;
+}
+
 fn main() {
     basics();
     growth();
@@ -340,5 +480,7 @@ fn main() {
     finds();
     views();
     edits();
+    mem_and_class();
+    vec_algos();
     num(bad as isize);
 }
