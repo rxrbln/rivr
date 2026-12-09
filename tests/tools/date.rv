@@ -56,10 +56,7 @@ fn isize main(isize argc, **u8 argv) {
 
     i64 sec = 0, nsec = 0;
     if o.date_str != null {
-        if (o.date_str[0] != '@')
-            fail("invalid date '%s'", o.date_str);
-        Str s(&o.date_str[1]);
-        i64 v, bool ok = s.to_i64();
+        i64 v, bool ok = parse_epoch_at(o.date_str);
         if (!ok)
             fail("invalid date '%s'", o.date_str);
         sec = v;

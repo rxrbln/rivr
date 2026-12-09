@@ -128,6 +128,16 @@ pub fn sync() {
 
 pub fn i64 chroot(*u8 path) return syscall(NR_CHROOT, path);
 
+pub const u64 MS_RDONLY = 1 << 0;
+pub const u64 MS_NOSUID = 1 << 1;
+pub const u64 MS_NODEV = 1 << 2;
+pub const u64 MS_NOEXEC = 1 << 3;
+pub const u64 MS_SYNCHRONOUS = 1 << 4;
+pub const u64 MS_REMOUNT = 1 << 5;
+pub const u64 MS_NOATIME = 1 << 10;
+pub const u64 MS_BIND = 1 << 12;
+pub const u64 MS_MOVE = 1 << 13;
+
 pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) return syscall(NR_MOUNT, src,
     tgt, fstype, flags as i64, data);
 

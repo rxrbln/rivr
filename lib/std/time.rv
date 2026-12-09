@@ -3,6 +3,8 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import std.str;
+
 pub const i64 SECONDS_PER_DAY = 24 * 3600;
 
 const [12]i64 MONTH_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
@@ -53,7 +55,7 @@ pub fn CivilDate civil_from_epoch(i64 sec) {
         y += 1;
 
     i64 yday = MONTH_DAYS[(m - 1) as isize] + d + (if (m > 2 && is_leap_year(y)) 1 else 0);
-    CivilDate dt = {
+    return {
         .year = y,
         .month = m,
         .day = d,
@@ -63,5 +65,63 @@ pub fn CivilDate civil_from_epoch(i64 sec) {
         .wday = wday,
         .yday = yday,
     };
-    dt
+}
+
+fn i64, bool parse_ndigits(*u8 s, isize n) {
+    i64 v = 0;
+    for (isize i = 0; i < n; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return 0, false;
+        v = v * 10 + (s[i] - '0') as i64;
+    }
+    return v, true;
+}
+
+// parse @EPOCH seconds
+pub fn i64, bool parse_epoch_at(*u8 s) {
+    if (s == null || s[0] != '@')
+        return 0, false;
+    Str ds(&s[1]);
+    return ds.to_i64();
+}
+
+// parse POSIX [[CC]YY]MMDDhhmm[.ss] in UTC (using default_year when year is omitted)
+pub fn i64, bool parse_posix_stamp(*u8 s, i64 default_year) {
+    Str st(s);
+    isize dot = st.find_byte('.', 0);
+    isize main_len = if (dot < 0) st.n else dot;
+    i64 ss = 0;
+    if dot >= 0 {
+        if (st.n - dot != 3)
+            return 0, false;
+        bool ok;
+        ss, ok = parse_ndigits(&s[dot + 1], 2);
+        if (!ok || ss > 60)
+            return 0, false;
+    }
+    if (main_len != 8 && main_len != 10 && main_len != 12)
+        return 0, false;
+
+    isize off = 0;
+    i64 yr = default_year;
+    bool ok = true;
+    if main_len == 12 {
+        yr, ok = parse_ndigits(&s[0], 4);
+        off = 4;
+    } else if main_len == 10 {
+        i64 yy;
+        yy, ok = parse_ndigits(&s[0], 2);
+        yr = if (yy >= 69) 1900 + yy else 2000 + yy;
+        off = 2;
+    }
+    if (!ok)
+        return 0, false;
+    i64 mo, bool ok1 = parse_ndigits(&s[off], 2);
+    i64 da, bool ok2 = parse_ndigits(&s[off + 2], 2);
+    i64 hh, bool ok3 = parse_ndigits(&s[off + 4], 2);
+    i64 mi, bool ok4 = parse_ndigits(&s[off + 6], 2);
+    if (!ok1 || !ok2 || !ok3 || !ok4 || mo < 1 || mo > 12 || da < 1 || da > 31 || hh > 23 ||
+            mi > 59)
+        return 0, false;
+    return epoch_from_civil(yr, mo, da, hh, mi, ss), true;
 }

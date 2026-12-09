@@ -26,16 +26,6 @@ const []Opt OPTS = [
     { 't', "types", "TYPE", Kind.Str, { .str = &o.fstype }, "limit the set of filesystem types" },
 ];
 
-const u64 MS_RDONLY = 1;
-const u64 MS_NOSUID = 2;
-const u64 MS_NODEV = 4;
-const u64 MS_NOEXEC = 8;
-const u64 MS_SYNCHRONOUS = 16;
-const u64 MS_REMOUNT = 32;
-const u64 MS_NOATIME = 1024;
-const u64 MS_BIND = 4096;
-const u64 MS_MOVE = 8192;
-
 fn bool tok_eq(Str t, *u8 s) {
     Str k(s);
     t.eq(k)

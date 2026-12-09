@@ -22,8 +22,6 @@ const []Opt OPTS = [
     { 'c', "console", "DEV", Kind.Str, { .str = &o.console }, "console device" },
 ];
 
-const u64 MS_MOVE = 8192;
-
 fn isize main(isize argc, **u8 argv) {
     **u8 envp = &argv[argc + 1];
     Args a("switch_root", "[-c /dev/console] NEWROOT INIT [ARGS...]",

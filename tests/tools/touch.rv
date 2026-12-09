@@ -30,57 +30,6 @@ const []Opt OPTS = [
     "use [[CC]YY]MMDDhhmm[.ss] instead of current time" },
 ];
 
-fn i64, bool parse_digits(*u8 s, isize n) {
-    i64 v = 0;
-    for (isize i = 0; i < n; i += 1) {
-        if (s[i] < '0' || s[i] > '9')
-            return 0, false;
-        v = v * 10 + (s[i] - '0') as i64;
-    }
-    return v, true;
-}
-
-// parse [[CC]YY]MMDDhhmm[.ss] in UTC
-fn i64, bool parse_stamp(*u8 s) {
-    Str st(s);
-    isize dot = st.find_byte('.', 0);
-    isize main_len = if (dot < 0) st.n else dot;
-    i64 ss = 0;
-    if dot >= 0 {
-        if (st.n - dot != 3)
-            return 0, false;
-        bool ok;
-        ss, ok = parse_digits(&s[dot + 1], 2);
-        if (!ok || ss > 60)
-            return 0, false;
-    }
-    if (main_len != 8 && main_len != 10 && main_len != 12)
-        return 0, false;
-
-    isize off = 0;
-    i64 yr = 2026;
-    bool ok = true;
-    if main_len == 12 {
-        yr, ok = parse_digits(&s[0], 4);
-        off = 4;
-    } else if main_len == 10 {
-        i64 yy;
-        yy, ok = parse_digits(&s[0], 2);
-        yr = if (yy >= 69) 1900 + yy else 2000 + yy;
-        off = 2;
-    }
-    if (!ok)
-        return 0, false;
-    i64 mo, bool ok1 = parse_digits(&s[off], 2);
-    i64 da, bool ok2 = parse_digits(&s[off + 2], 2);
-    i64 hh, bool ok3 = parse_digits(&s[off + 4], 2);
-    i64 mi, bool ok4 = parse_digits(&s[off + 6], 2);
-    if (!ok1 || !ok2 || !ok3 || !ok4 || mo < 1 || mo > 12 || da < 1 || da > 31 || hh > 23 ||
-            mi > 59)
-        return 0, false;
-    return epoch_from_civil(yr, mo, da, hh, mi, ss), true;
-}
-
 fn isize main(isize argc, **u8 argv) {
     Args a("touch", "[OPTION]... FILE...",
         "Update the access and modification times of each FILE to the current time.", &OPTS[0],
@@ -99,17 +48,16 @@ fn isize main(isize argc, **u8 argv) {
         sec = st.mtime_sec;
         nsec = st.mtime_nsec as i64;
     } else if o.date_str != null {
-        if (o.date_str[0] != '@')
-            fail("invalid date format '%s'", o.date_str);
-        Str ds(&o.date_str[1]);
         bool ok;
-        sec, ok = ds.to_i64();
+        sec, ok = parse_epoch_at(o.date_str);
         if (!ok)
             fail("invalid date format '%s'", o.date_str);
         nsec = 0;
     } else if o.stamp_str != null {
+        i64 now_s = 0, now_ns = 0;
+        clock_gettime(CLOCK_REALTIME, &now_s, &now_ns);
         bool ok;
-        sec, ok = parse_stamp(o.stamp_str);
+        sec, ok = parse_posix_stamp(o.stamp_str, civil_from_epoch(now_s).year);
         if (!ok)
             fail("invalid date format '%s'", o.stamp_str);
         nsec = 0;
