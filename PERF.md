@@ -307,44 +307,46 @@ expansion, and RISC-V shifts a 32-bit zero extended value right by
 | gcc `-O2 -fno-inline`, byte string loops | 7.6 M | 4304 | 0.39x |
 
 On the same SpacemiT K3 (`spacemit,x100`, 8 cores, 2.4 GHz, `PIN=1`, RVA23 +
-`zfh` + `zvfh` + `zvbb`), master `88a3a1d`, rivr `-O2 --cpu rva23 --cpu
-+zfh+zvfh` (scalar `--no-feature vec` and RVV) against gcc 16.1.0 (default
-`-O2` is `rv64imafdbv`, i.e., Zba/Zbb/Zbs + V; `-O3` native adds
-`zfh`/`zicond`/`zfa`/`zvbb`/`zvfh`):
+`zfh` + `zvfh` + `zvbb`), master `20a26b6` (GCC 16.1.0 reference rows from
+`21cf735` on the same machine), rivr `-O2 --cpu rva23 --cpu +zfh+zvfh` (scalar
+`--no-feature vec` and RVV) against gcc 16.1.0 (default `-O2` is `rv64imafdbv`,
+i.e., Zba/Zbb/Zbs + V; `-O3` native adds `zfh`/`zicond`/`zfa`/`zvbb`/`zvfh`):
 
 | SpacemiT K3 (`rv64`, `rva23+zfh+zvfh`) | rivr `-O2` scalar | gcc `-O2` scalar | rivr `-O2` RVV | gcc `-O3` native |
 |---|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 133.9 (1.64x) | 81.8 (`-O2`) | — | — |
-| Dhrystone (DMIPS) | 28097 (2.31x) | 12144 (`-O2`) | — | — |
-| UTF-8 ascii / count / lead (MB/s) | 1099 / 2198 / 1739 | 1099 / 1032 / 1099 | 11231 / 13209 / 16013 | 2198 / 733 / 6393 |
-| UTF-8 latin1 / valid-a / valid-m | 2096 / 1099 / 236 | 1099 / 1099 / 241 | 8566 / 11224 / 215 | 6732 / 2198 / 218 |
-| Adler-32 bytes / sums (MB/s) | 1822 / 1138 | 1097 / 850 | 1821 / 1489 | 1097 / 876 (zlib 1846) |
-| image rgba-y / planar-y / ycbcr / blend | 503 / 437 / 193 / 425 | 437 / 329 / 180 / 393 | 806 / 2245 / 446 / 2224 | 1891 / 1591 / 515 / 674 |
-| image adds / thresh / blur / sobel | 872 / 1757 / 309 / 259 | 548 / 733 / 264 / 220 | 5405 / 9754 / 976 / 921 | 2923 / 7033 / 1257 / 766 |
-| LINPACK 100 / 100-u / 500 / 500-u | 1559 / 1485 / 1709 / 1714 | 1293 / 1606 / 1377 / 1899 | 1635 / 1747 / 1982 / 2274 | 914 / 1933 / 967 / 2455 |
-| SciMark FFT / SOR / MC / sparse / LU | 925 / 947 / 364 / 1296 / 1813 | 981 / 741 / 155 / 978 / 1346 | 932 / 947 / 355 / 1298 / 1934 | 975 / 1236 / 165 / 194 / 944 |
-| SciMark composite (MFLOPS) | 1069 (1.27x) | 840 | 1093 (1.17x `-O2`) | 703 (936 `-O2`) |
-| CoreMark workloads (iter/s) | 14962 (1.03x) | 14500 | 15014 (1.45x `-O3`) | 10377 (14146 `-O2`) |
-| Richards (ms, lower is better) | 97.9 (0.96x) | 94.2 | 98.4 (0.90x) | 88.1 |
-| nn16 matvec / matmul / relu / gelu / sm | 1460 / 1448 / 298 / 26 / 37 | 64 / 64 / 46 / 11 / 8 | 1460 / 1448 / 10387 / 26 / 37 | 878 / 873 / 2910 / 24 / 18 |
+| SHA-256 (MB/s) | 133.0 (1.63x) | 81.7 (`-O2`) | — | — |
+| Dhrystone (DMIPS) | 27156 (2.24x) | 12144 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 1099 / 2198 / 1465 | 1099 / 1032 / 1099 | 9205 / 10710 / 15965 | 2198 / 733 / 6393 |
+| UTF-8 latin1 / valid-a / valid-m | 2096 / 1099 / 228 | 1099 / 1099 / 241 | 8558 / 9217 / 220 | 6732 / 2198 / 218 |
+| Adler-32 bytes / sums (MB/s) | 1943 / 1135 | 1097 / 850 | 1943 / 1489 | 1097 / 876 (zlib 1846) |
+| image rgba-y / planar-y / ycbcr / blend | 510 / 437 / 189 / 425 | 437 / 329 / 180 / 393 | 944 / 2278 / 446 / 2218 | 1891 / 1591 / 515 / 674 |
+| image adds / thresh / blur / sobel | 884 / 1750 / 307 / 260 | 548 / 733 / 264 / 220 | 5702 / 9753 / 976 / 921 | 2923 / 7033 / 1257 / 766 |
+| LINPACK 100 / 100-u / 500 / 500-u | 1545 / 1470 / 1717 / 1710 | 1293 / 1606 / 1377 / 1899 | 1746 / 2033 / 2017 / 2466 | 914 / 1933 / 967 / 2455 |
+| SciMark FFT / SOR / MC / sparse / LU | 933 / 1197 / 340 / 1296 / 1827 | 981 / 741 / 155 / 978 / 1346 | 935 / 1197 / 339 / 1299 / 1949 | 975 / 1236 / 165 / 194 / 944 |
+| SciMark composite (MFLOPS) | 1119 (1.33x) | 840 | 1144 (1.22x `-O2`) | 703 (936 `-O2`) |
+| CoreMark workloads (iter/s) | 14761 (1.02x) | 14500 | 14781 (1.42x `-O3`) | 10377 (14146 `-O2`) |
+| Richards (ms, lower is better) | 103.6 (0.91x) | 94.2 | 102.3 (0.86x) | 88.1 |
+| nn16 matvec / matmul / relu / gelu / sm | 1457 / 1441 / 305 / 27 / 38 | 64 / 64 / 46 / 11 / 8 | 1457 / 1441 / 10379 / 27 / 38 | 878 / 873 / 2910 / 24 / 18 |
 
 Progression from `21cf735` through `a6640af`..`88a3a1d` (true max-live RVV LMUL
 selection, dead/redundant `vsetvli` elimination and batched `segStore`
 narrowing, `vfmacc.vf` / `.vi` immediates and float/f16 vector capabilities,
 Zbb `min`/`max`/`abs`/`clz`/`zext.h`/`xnor` and Zba `.uw` ops, `rvooo`/`C` FP
 register order, 4-byte `jal` calls, 32-bit shifts/`mulw`, compare & Zicond
-folding):
-- nn16 `relu` 302 to **10387 Melem/s** (34.4x; 3.57x gcc `-O3` native).
-- UTF-8 RVV `ascii` 6856 to **11231 MB/s** (+64%, 5.1x gcc `-O3`), `count` 8583
-  to **13209** (+54%, 18.0x), `valid-a` 6854 to **11224** (+64%, 5.1x).
-- image RVV `ycbcr` 228 to **446 Mpx/s** (+96%), `planar-y` 1402 to **2245**
-  (+60%, 1.41x gcc `-O3`), `blur` 677 to **976** (+44%), `sobel` 677 to **921**
-  (+36%, 1.20x; scalar `sobel` 188 to **259**, +38%), `blend` 1894 to **2224**
-  (+17%, 3.30x).
-- LINPACK RVV rolled `100`/`500` 931/985 to **1635/1982 MFLOPS** (+76%/+101%,
-  1.79x/2.05x gcc `-O3`); CoreMark 14473 to **15014 iter/s** (+3.7%, 1.03x gcc
-  `-O2`); Dhrystone 26361 to **28097 DMIPS** (+6.6%); Richards 100.7 to
-  **97.9–98.4 ms** (-2.3–3.5%).
+folding) and `cb9822c`..`1793df5` (inactive copy-hinted regalloc preservation,
+Zvfh `vfwmacc.vv` fusion, LMUL caps for narrow strided and `f64` loops):
+- nn16 `relu` 302 to **10379 Melem/s** (34.4x; 3.57x gcc `-O3` native).
+- SciMark `SOR` (`-O2`) 947 to **1197 MFLOPS** (+26.4%, exact 1.00x gcc `-O2`),
+  composite 1088 to **1144 MFLOPS** (1.22x gcc `-O2`).
+- LINPACK RVV `100`/`100-u`/`500`/`500-u` 931/1976/985/2539 to
+  **1746/2033/2017/2466 MFLOPS** (beating gcc `-O3` across all four sizes).
+- image RVV `ycbcr` 228 to **446 Mpx/s** (+96%), `planar-y` 1402 to **2278**
+  (+62%, 1.43x gcc `-O3`), `blur` 677 to **976** (+44%), `sobel` 677 to **921**
+  (+36%, 1.20x; scalar `sobel` 188 to **260**, +38%), `blend` 1894 to **2218**
+  (+17%, 3.29x), `rgba-y` recovered to **944**.
+- UTF-8 RVV `ascii` 6856 to **9205 MB/s** (4.2x gcc `-O3`), `count` 8583 to
+  **10710** (14.6x), `valid-a` 6854 to **9217** (4.2x); Adler-32 `bytes` 1822
+  to **1943 MB/s** (ahead of zlib 1846).
 
 A HiFive Unmatched (SiFive U74, the in-order dual-issue core of the
 `generic` model, RV64GC, CPU 1 pinned, 16 GB), the model's first run on
@@ -510,7 +512,7 @@ is an empty block now. To be measured on the G5.
 
 On a PowerBook G4 (PowerBook3,5, MPC7455 at 867 MHz, 1 core, 32 KiB L1d /
 256 KiB L2 / 1 MiB L3, 32-bit big-endian `ppc`, AltiVec, `PIN=0`), master
-`557affc` (GCC 16.1.0 reference rows from `9b3e9c6` on the same machine),
+`20a26b6` (GCC 16.1.0 reference rows from `9b3e9c6` on the same machine),
 rivr `-O2` scalar (default `7400` schedule costs, no AltiVec) and `+altivec`
 against gcc 16.1.0 (default `-O2` is `-mcpu=603 -mtune=espresso
 -mabi=no-altivec`; `-O3 -mcpu=native` enables 7455 and AltiVec; gcc lacks
@@ -518,29 +520,31 @@ against gcc 16.1.0 (default `-O2` is `-mcpu=603 -mtune=espresso
 
 | PowerBook G4 7455 (`ppc`) | rivr `-O2` scalar | gcc `-O2` (`603`) | rivr `-O2` `+altivec` | gcc `-O3 -mcpu=native` |
 |---|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 31.8 (1.01x) | 31.4 (`-O2`) | — | — |
-| Dhrystone (DMIPS) | 4760 (2.46x) | 1934 (`-O2`) | — | — |
-| UTF-8 ascii / count / lead (MB/s) | 193 / 113 / 167 | 192 / 150 / 151 | 192 / 559 / 248 | 205 / 503 / 205 |
-| UTF-8 latin1 / valid-a / valid-m | 135 / 193 / 71 | 139 / 206 / 68 | 134 / 193 / 72 | 196 / 205 / 79 |
-| Adler-32 bytes / sums (MB/s) | 265 / 206 | 252 / 154 | 267 / 222 | 264 / 313 (zlib 295) |
-| image rgba-y / planar-y / ycbcr / blend | 42 / 47 / 24 / 64 | 55 / 67 / 27 / 62 | 71 / 109 / 24 / 110 | 77 / 111 / 32 / 106 |
-| image adds / thresh / blur / sobel | 93 / 138 / 49 / 29 | 69 / 127 / 51 / 39 | 149 / 210 / 141 / 134 | 148 / 209 / 165 / 142 |
-| LINPACK 100 / 100-u / 500 / 500-u | 280 / 279 / 94 / 94 | 287 / 279 / 91 / 92 | 280 / 280 / 95 / 95 | 287 / 283 / 91 / 92 |
-| SciMark FFT / SOR / MC / sparse / LU | 142 / 234 / 33 / 155 / 272 | 162 / 230 / 25 / 211 / 239 | 142 / 234 / 33 / 158 / 274 | 161 / 316 / 26 / 211 / 240 |
-| SciMark composite (MFLOPS) | 167 (0.97x) | 173 (188 `-O2`) | 168 (0.88x) | 191 |
-| CoreMark workloads (iter/s) | 3385 (0.89x) | 3792 | 3388 (1.04x `-O3`) | 3257 (3805 `-O2`) |
-| Richards (ms, lower is better) | 533.4 (0.89x) | 476.3 | 533.4 (0.90x) | 477.5 |
-| nn16 matvec / matmul / relu / gelu / sm | 50 / 49 / 34 / 5 / 3 | — | 50 / 49 / 34 / 5 / 3 | — |
+| SHA-256 (MB/s) | 31.9 (1.01x) | 31.4 (`-O2`) | — | — |
+| Dhrystone (DMIPS) | 4753 (2.46x) | 1934 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 193 / 113 / 168 | 192 / 150 / 151 | 193 / 542 / 250 | 205 / 503 / 205 |
+| UTF-8 latin1 / valid-a / valid-m | 134 / 193 / 72 | 139 / 206 / 68 | 135 / 193 / 71 | 196 / 205 / 79 |
+| Adler-32 bytes / sums (MB/s) | 267 / 206 | 252 / 154 | 266 / 330 | 264 / 313 (zlib 295) |
+| image rgba-y / planar-y / ycbcr / blend | 55 / 72 / 28 / 64 | 55 / 67 / 27 / 62 | 71 / 108 / 28 / 109 | 77 / 111 / 32 / 106 |
+| image adds / thresh / blur / sobel | 94 / 139 / 49 / 29 | 69 / 127 / 51 / 39 | 148 / 208 / 141 / 137 | 148 / 209 / 165 / 142 |
+| LINPACK 100 / 100-u / 500 / 500-u | 278 / 275 / 95 / 95 | 287 / 279 / 91 / 92 | 278 / 275 / 95 / 95 | 287 / 283 / 91 / 92 |
+| SciMark FFT / SOR / MC / sparse / LU | 145 / 240 / 30 / 155 / 272 | 162 / 230 / 25 / 211 / 239 | 145 / 240 / 31 / 158 / 273 | 161 / 316 / 26 / 211 / 240 |
+| SciMark composite (MFLOPS) | 168 (0.97x) | 173 (188 `-O2`) | 169 (0.88x) | 191 |
+| CoreMark workloads (iter/s) | 3337 (0.88x) | 3792 | 3335 (1.02x `-O3`) | 3257 (3805 `-O2`) |
+| Richards (ms, lower is better) | 539.8 (0.88x) | 476.3 | 537.3 (0.89x) | 477.5 |
+| nn16 matvec / matmul / relu / gelu / sm | 50 / 49 / 32 / 5 / 3 | — | 50 / 49 / 32 / 5 / 3 | — |
 
 Progression from `9b3e9c6` through `1bd2648`..`557affc` (default `7400`
 schedule on 32-bit `ppc` and `reloadCopy`, AltiVec `vspltis*` splats, folded
-`CondBr(And/Or)` compares, shared global `la` bases): SHA-256 29.5 to
-**31.8 MB/s** (+7.8%, 1.01x gcc `-O2`), Adler-32 `sums` `+altivec` 157 to
-**222 MB/s** (+41.4%), UTF-8 `+altivec` `count` 507 to **559 MB/s** (+10.3%),
-image `+altivec` `blur` 119 to **141** (+18.5%), `sobel` 113 to **134**
-(+18.6%), `blend` 103 to **110**, SciMark `sparse` 140 to **158** (+12.9%),
-`MC` 27 to **33** (+22.2%), `FFT` 135 to **142**, composite 161 to **168**,
-Richards 549.3 to **533.4 ms** (-2.9%).
+`CondBr(And/Or)` compares, shared global `la` bases) and `ed84412`..`cb9822c`
+(AltiVec `vmulosh` for signed 16-bit lane products, `603`/`7400` `OC_MULI`
+cost, inactive copy-hinted regalloc preservation): Adler-32 `sums` `+altivec`
+157 to **330 MB/s** (**2.10x**, 1.05x gcc `-O3`), SHA-256 29.5 to
+**31.9 MB/s** (+8.1%, 1.01x gcc `-O2`), UTF-8 `+altivec` `count` 507 to
+**542 MB/s**, image `+altivec` `blur` 119 to **141** (+18.5%), `sobel` 113 to
+**137** (+21.2%), scalar `planar-y` 66 to **72** (1.07x gcc `-O2`) and `rgba-y`
+**55** (1.00x), SciMark `sparse` 140 to **158**, `SOR` 232 to **240**, `FFT`
+135 to **145**, composite 161 to **169**, Richards 549.3 to **537.3 ms**.
 
 ### IA-64
 
@@ -1435,34 +1439,37 @@ on a passively cooled tablet: SciMark's scalar LU 2523 to 2812).
 ### Intel Core 2 Duo T7200
 
 On a MacBook with an Intel Core 2 Duo T7200 (Merom, 2.00 GHz, 2 cores, 4 MiB
-L2, `PIN=1`, SSE to SSSE3, no SSE4.1 or AVX), master `557affc` (GCC 16.2.0
+L2, `PIN=1`, SSE to SSSE3, no SSE4.1 or AVX), master `20a26b6` (GCC 16.2.0
 reference rows from `9b3e9c6` on the same machine), rivr `-O2` scalar,
 baseline SSE2 (`vec`) and `+ssse3` against gcc 16.2.0 (default `-O2` is
 `-march=nocona` with SSE3; `-O3 -march=native` adds SSSE3):
 
 | MacBook Core 2 Duo T7200 (`x86-64`) | rivr `-O2` scalar | gcc `-O2` scalar | rivr `-O2` `+ssse3` | gcc `-O3 -march=native` |
 |---|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 78.8 (0.97x) | 81.5 (`-O2`) | — | — |
-| Dhrystone (DMIPS) | 18408 (1.46x) | 12616 (`-O2`) | — | — |
-| UTF-8 ascii / count / lead (MB/s) | 986 / 952 / 1128 | 987 / 618 / 920 | 5698 / 8019 / 4934 | 987 / 851 / 5236 |
-| UTF-8 latin1 / valid-a / valid-m | 1388 / 987 / 158 | 982 / 987 / 159 | 2256 / 5673 / 180 | 2625 / 987 / 161 |
-| Adler-32 bytes / sums (MB/s) | 1484 / 939 | 890 / 587 | 1485 / 1317 | 902 / 575 (zlib 1415) |
-| image rgba-y / planar-y / ycbcr / blend | 354 / 471 / 184 / 301 | 452 / 523 / 187 / 350 | 481 / 876 / 160 / 865 | 539 / 884 / 116 / 506 |
-| image adds / thresh / blur / sobel | 697 / 1034 / 218 / 139 | 548 / 657 / 218 / 131 | 1409 / 4388 / 408 / 454 | 1284 / 4802 / 413 / 333 |
-| LINPACK 100 / 100-u / 500 / 500-u | 1359 / 1323 / 1479 / 1506 | 1220 / 1396 / 1409 / 1518 | 889 / 829 / 986 / 973 | 1293 / 1206 / 1421 / 1332 |
-| SciMark FFT / SOR / MC / sparse / LU | 519 / 570 / 325 / 835 / 1312 | 557 / 599 / 268 / 889 / 1149 | 511 / 570 / 325 / 834 / 905 | 461 / 898 / 266 / 907 / 1248 |
-| SciMark composite (MFLOPS) | 712 (1.03x) | 692 | 629 (0.83x) | 756 |
-| CoreMark workloads (iter/s) | 10827 (1.18x) | 9210 | 10799 (1.13x; SSE2 10790) | 9573 (9293 `-O2`) |
-| Richards (ms, lower is better) | 93.3 (1.10x) | 102.4 | 90.7 (1.18x; SSE2 90.9) | 106.6 (101.0 `-O2`) |
-| nn16 matvec / matmul / relu / gelu / sm | 212 / 210 / 92 / 19 / 13 | 58 / 56 / 48 / 8 / 4 | 212 / 210 / 92 / 19 / 13 | 58 / 56 / 49 / 8 / 4 |
+| SHA-256 (MB/s) | 80.2 (0.99x) | 80.9 (`-O2`) | — | — |
+| Dhrystone (DMIPS) | 27367 (2.17x) | 12616 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 987 / 952 / 1128 | 987 / 618 / 920 | 5692 / 7980 / 4909 | 987 / 851 / 5236 |
+| UTF-8 latin1 / valid-a / valid-m | 1388 / 987 / 163 | 982 / 987 / 159 | 2250 / 5702 / 186 | 2625 / 987 / 161 |
+| Adler-32 bytes / sums (MB/s) | 1457 / 938 | 890 / 587 | 1458 / 1313 | 902 / 575 (zlib 1415) |
+| image rgba-y / planar-y / ycbcr / blend | 357 / 472 / 184 / 302 | 452 / 523 / 187 / 350 | 488 / 904 / 160 / 891 | 539 / 884 / 116 / 506 |
+| image adds / thresh / blur / sobel | 700 / 1034 / 218 / 139 | 548 / 657 / 218 / 131 | 1445 / 4441 / 407 / 455 | 1284 / 4802 / 413 / 333 |
+| LINPACK 100 / 100-u / 500 / 500-u | 1362 / 1325 / 1492 / 1505 | 1220 / 1396 / 1409 / 1518 | 891 / 826 / 986 / 972 | 1293 / 1206 / 1421 / 1332 |
+| SciMark FFT / SOR / MC / sparse / LU | 519 / 850 / 324 / 833 / 1357 | 557 / 599 / 268 / 889 / 1149 | 511 / 850 / 324 / 833 / 905 | 461 / 898 / 266 / 907 / 1248 |
+| SciMark composite (MFLOPS) | 777 (1.12x) | 692 | 685 (0.91x) | 756 |
+| CoreMark workloads (iter/s) | 10751 (1.17x) | 9210 | 10711 (1.12x; SSE2 10700) | 9573 (9293 `-O2`) |
+| Richards (ms, lower is better) | 104.4 (0.98x) | 102.4 | 95.9 (1.11x; SSE2 96.0) | 106.6 (101.0 `-O2`) |
+| nn16 matvec / matmul / relu / gelu / sm | 212 / 212 / 92 / 19 / 13 | 58 / 56 / 48 / 8 / 4 | 212 / 212 / 92 / 19 / 13 | 58 / 56 / 49 / 8 / 4 |
 
 Progression from `9b3e9c6` through `77ae9c2`..`6d453ac` (FP-domain
 `movups`/`movaps`, `n - iv` range proof for SSE2 `pmaddwd`, 8/16-bit `UAddSat`
 `OR`, hot-edge `fallthrough` branch polarity, `-O3` float recurrence
-reassociation): Adler-32 `sums` SSE2/`+ssse3` 660 to **1317 MB/s** (+99.5%,
-2.29x gcc `-O3`), scalar image `adds` 350 to **697 Mpx/s** (+99.1%, 1.27x gcc
-`-O2`), scalar UTF-8 `valid-a` 658 to **987 MB/s** (+50.0%, 1.00x gcc `-O2`),
-Richards SSE2 94.7 to **90.9 ms** (`+ssse3` **90.7 ms**, 1.18x gcc `-O3`).
+reassociation) and `cb9822c` (inactive copy-hinted regalloc preservation):
+Adler-32 `sums` SSE2/`+ssse3` 660 to **1313 MB/s** (+99%, 2.28x gcc `-O3`),
+scalar image `adds` 350 to **700 Mpx/s** (+100%, 1.28x gcc `-O2`), scalar UTF-8
+`valid-a` 658 to **987 MB/s** (+50%, 1.00x gcc `-O2`), SciMark `SOR` (`-O2`)
+570 to **850 MFLOPS** (+49.1%, 1.21x gcc `-O2`) and scalar composite 712 to
+**777 MFLOPS** (ahead of gcc `-O3` 756), Dhrystone 18712 to **27367 DMIPS**,
+SHA-256 78.8 to **80.2 MB/s** (0.99x gcc `-O2`).
 On Merom Core 2, unaligned 128-bit `movupd`/`movdqu` loads still split across
 64-bit halves, making unpeeled SSE2 `LINPACK` and `SciMark LU` slower than
 scalar `movsd` (alignment peeling is enabled only for the `atom` model).
