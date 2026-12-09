@@ -88,6 +88,10 @@ const OpInfo info[] = {
     {"mulw", F_R, 0x3b, 0, 1},
     {"slliw", F_SH, 0x1b, 1, 0},
     {"srliw", F_SH, 0x1b, 5, 0},
+    {"sraiw", F_SH, 0x1b, 5, 0x10},
+    {"sllw", F_R, 0x3b, 1, 0},
+    {"srlw", F_R, 0x3b, 5, 0},
+    {"sraw", F_R, 0x3b, 5, 0x20},
     {"divw", F_R, 0x3b, 4, 1},
     {"divuw", F_R, 0x3b, 5, 1},
     {"remw", F_R, 0x3b, 6, 1},
@@ -586,6 +590,10 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case SRAI:
   case SLLIW:
   case SRLIW:
+  case SRAIW:
+  case SLLW:
+  case SRLW:
+  case SRAW:
   case SLLIUW: s.cls = OC_SHIFT; break;
   case ADD:
   case SUB:
@@ -1096,8 +1104,19 @@ static u32 compress(u32 w) {
 
 namespace {
 struct RvEmitter : Emitter {
-  RvEmitter(MFunc& fn, Obj& ob, bool compressed) : Emitter(fn, ob), c(compressed) {}
-  bool c;  // C: 16-bit forms where they exist
+  RvEmitter(MFunc& fn, Obj& ob, bool compressed, bool pic_, bool smallText_) : Emitter(fn, ob), c(compressed), pic(pic_), smallText(smallText_) {}
+  bool c;          // C: 16-bit forms where they exist
+  bool pic;        // -fPIC / shared library: exported calls go through PLT
+  bool smallText;  // module text guaranteed within +-1 MiB for 4-byte jal
+  bool jalCall(u32 sym) const {
+    if (!o.ir || sym >= o.ir->funcs.n)
+      return false;
+    if (pic && o.ir->funcs[sym]->exported)
+      return false;
+    if (smallText)
+      return true;
+    return o.funcs[sym].size && fitsJ((i64)o.funcs[sym].off - (i64)(o.text.n + buf->n));
+  }
   u32 codeAlign() override { return c ? 2 : 4; }
   // a short loop in one 32-byte line: SciMark's LU update loop took 1.25x
   // the time where its 28 bytes crossed one (SpacemiT X100)
@@ -1319,12 +1338,22 @@ struct RvEmitter : Emitter {
       }
       case P_CALLR: b32(encI(0x67, 0, RA, m.r[0], 0)); break;
       case P_CALL:
+        if (jalCall(m.sym)) {
+          reloc(REL_JAL, RS_FUNC, m.sym);
+          b32(encJ(RA, 0));
+          break;
+        }
         reloc(REL_CALL_PAIR, RS_FUNC, m.sym);
         b32(encU(0x17, RA, 0));
         b32(encI(0x67, 0, RA, RA, 0));
         break;
       // the tail pseudo instruction's t1 (RISC-V assembly manual)
       case P_TAIL:
+        if (jalCall(m.sym)) {
+          reloc(REL_JAL, RS_FUNC, m.sym);
+          b32(encJ(ZERO, 0));
+          break;
+        }
         reloc(REL_CALL_PAIR, RS_FUNC, m.sym);
         b32(encU(0x17, T1, 0));
         b32(encI(0x67, 0, ZERO, T1, 0));
@@ -1343,7 +1372,14 @@ struct RvEmitter : Emitter {
 }  // namespace
 
 void RISCV::emit(MFunc& f, Obj& o) {
-  RvEmitter e(f, o, ext & EXT_C);
+  u64 est = o.text.n;
+  if (o.ir)
+    for (IRFunc* fn : o.ir->funcs)
+      for (Block* b : fn->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op != ::Op::DbgValue)
+            est += 16;
+  RvEmitter e(f, o, ext & EXT_C, pic, est < (1u << 19));
   e.run();
 }
 
@@ -1366,6 +1402,13 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 
 void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   i64 d = (i64)(S - P);
+  if (r.kind == REL_JAL) {
+    if (!fitsJ(d))
+      fatal("relocation out of range");
+    u32 w = (u32)getN(&o.text[r.off], 4, bigEndian);
+    setN(&o.text[r.off], encJ((w >> 7) & 31, d), 4, bigEndian);
+    return;
+  }
   if (d < INT32_MIN || d > INT32_MAX - 0x800)
     fatal("relocation out of range");
   i64 hi, lo;
@@ -1413,6 +1456,10 @@ Target* targetRV64() { return new riscv::RISCV(); }
 
 // auipc+jalr calls are one R_RISCV_CALL_PLT; data pairs refer to the auipc
 void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  if (r.kind == REL_JAL) {
+    out.push(ElfReloc{r.off, 17, 0, false});  // R_RISCV_JAL
+    return;
+  }
   if (r.kind == REL_CALL_PAIR) {
     out.push(ElfReloc{r.off, 19, 0, false});
     return;

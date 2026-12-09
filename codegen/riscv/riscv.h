@@ -111,6 +111,10 @@ enum Op : u16 {
   MULW,
   SLLIW,
   SRLIW,
+  SRAIW,
+  SLLW,
+  SRLW,
+  SRAW,
   DIVW,
   DIVUW,
   REMW,
@@ -424,11 +428,12 @@ inline MInst mP(u16 op) {
   return m;
 }
 
-// auipc and addi, jalr, a load (I-type low part) or a store (S-type)
+// auipc and addi, jalr, a load (I-type low part) or a store (S-type), or a 4-byte jal
 enum RelKind : u16 { REL_PCREL_PAIR,
                      REL_CALL_PAIR,
                      REL_PCREL_LD,
-                     REL_PCREL_ST };
+                     REL_PCREL_ST,
+                     REL_JAL };
 
 void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs);
 

@@ -375,6 +375,15 @@ struct Sel : ISel {
     case ::Op::LtU: rri(SLTU, SLTIU, d, a, b, false); break;
     case ::Op::LeS:
     case ::Op::LeU: {
+      if (isC(b)) {
+        bool sgn = op == ::Op::LeS;
+        bool maxv = sgn ? b->imm == INT64_MAX : (u64)b->imm == UINT64_MAX;
+        i64 p1 = (i64)((u64)b->imm + 1);
+        if (!maxv && fits12(p1)) {
+          put(mI(sgn ? SLTI : SLTIU, rd, reg(a), p1));
+          break;
+        }
+      }
       u32 ra = reg(a), rb = reg(b);
       put(mR(op == ::Op::LeS ? SLT : SLTU, rd, rb, ra));
       put(mI(XORI, rd, rd, 1));
@@ -667,12 +676,18 @@ struct Sel : ISel {
       put(mMV(v(i), A0));
   }
 
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll; }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || c->op == ::Op::FNe; }
   void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id, fb = t->tgt[1]->id;
     if (folded[c->id] && c->op == ::Op::VAll) {
       put(mB(BEQ, stopLanes(c), ZERO, tb));
+    } else if (folded[c->id] && c->op == ::Op::FNe) {
+      u32 ra = reg(c->args[0]), rb = reg(c->args[1]), r = newV();
+      MInst m = mR(FEQ, r, ra, rb);
+      m.imm = fpFmt(c->args[0]->ty);
+      put(m);
+      put(mB(BEQ, r, ZERO, tb));
     } else if (folded[c->id]) {
       Inst *a = c->args[0], *b = c->args[1];
       u32 ra = 0;
@@ -1233,7 +1248,8 @@ struct Sel : ISel {
     case ::Op::IToF:
     case ::Op::FToI:
     case ::Op::FConv:
-      fop(i);
+      if (!folded[i->id])
+        fop(i);
       break;
     // fmv.x.w sign extends: zero extended unless only the low word is read
     case ::Op::Bitcast:
@@ -1289,7 +1305,7 @@ struct Sel : ISel {
     case ::Op::RemU: {
       static const u16 ops[] = {MUL, DIV, DIVU, REM, REMU}, ops32[] = {MULW, DIVW, DIVUW, REMW, REMUW};
       u32 ra = reg(a), rb = reg(b), k = (u32)i->op - (u32)::Op::Mul;
-      bool w = i->op != ::Op::Mul && i->imm == 32;
+      bool w = (i->op != ::Op::Mul && i->imm == 32) || (i->op == ::Op::Mul && i->lowBits && i->lowBits <= 32);
       // the W forms sign extend: an unsigned result read in full is zero extended
       if (w && (i->op == ::Op::DivU || i->op == ::Op::RemU) && !(i->lowBits && i->lowBits <= 32)) {
         u32 t = newV();
@@ -1307,12 +1323,33 @@ struct Sel : ISel {
     }
     // Zicond: a ? b : y as czero.eqz b, a | czero.nez y, a (one of them for a 0 side)
     case ::Op::Select: {
-      Inst* y = i->args[2];
-      u32 c = reg(a), d = v(i);
+      Inst *cond = a, *y = i->args[2];
+      if ((a->op == ::Op::Eq || a->op == ::Op::Ne) && (isK0(a->args[1]) || isK0(a->args[0]))) {
+        cond = isK0(a->args[1]) ? a->args[0] : a->args[1];
+        if (a->op == ::Op::Eq)
+          std::swap(b, y);
+      }
+      u32 c = reg(cond), d = v(i);
       if (isK0(y)) {
         put(mR(CZERO_EQZ, d, reg(b), c));
       } else if (isK0(b)) {
         put(mR(CZERO_NEZ, d, reg(y), c));
+      } else if (b->op == ::Op::Add && (b->args[0] == y || b->args[1] == y)) {
+        u32 ry = reg(y), rk = reg(b->args[0] == y ? b->args[1] : b->args[0]), t = newV();
+        put(mR(CZERO_EQZ, t, rk, c));
+        put(mR(ADD, d, ry, t));
+      } else if (y->op == ::Op::Add && (y->args[0] == b || y->args[1] == b)) {
+        u32 rb = reg(b), rk = reg(y->args[0] == b ? y->args[1] : y->args[0]), t = newV();
+        put(mR(CZERO_NEZ, t, rk, c));
+        put(mR(ADD, d, rb, t));
+      } else if (b->op == ::Op::Sub && b->args[0] == y) {
+        u32 ry = reg(y), rk = reg(b->args[1]), t = newV();
+        put(mR(CZERO_EQZ, t, rk, c));
+        put(mR(SUB, d, ry, t));
+      } else if (y->op == ::Op::Sub && y->args[0] == b) {
+        u32 rb = reg(b), rk = reg(y->args[1]), t = newV();
+        put(mR(CZERO_NEZ, t, rk, c));
+        put(mR(SUB, d, rb, t));
       } else {
         u32 t = newV(), u = newV();
         put(mR(CZERO_EQZ, t, reg(b), c));
@@ -1416,13 +1453,33 @@ struct Sel : ISel {
         put(mR(BSET, v(i), ZERO, rn));
         break;
       }
-      // a 32-bit zero extended value shifted right by 1 to 31: srliw of the
-      // value itself (bit 31 of the result is clear, so its sign extension)
+      // a 32-bit zero/sign extended value shifted right by 1 to 31: srliw/sraiw of the value
       if (i->op == ::Op::ShrL && isC(b) && b->imm >= 1 && b->imm <= 31) {
-        Inst* x = a->op == ::Op::ZExt && a->imm == 32 ? a->args[0] : a->op == ::Op::And && lowOnes(a->args[1]) == 32 ? a->args[0]
-                                                                                                                     : nullptr;
-        if (x) {
+        if (Inst* x = zext32Of(a)) {
           put(mI(SRLIW, v(i), reg(x), b->imm));
+          break;
+        }
+      }
+      if (i->op == ::Op::ShrA && isC(b) && b->imm >= 1 && b->imm <= 31 && a->op == ::Op::SExt && a->imm == 32) {
+        put(mI(SRAIW, v(i), reg(a->args[0]), b->imm));
+        break;
+      }
+      if (!isC(b) && b->zeroAbove && b->zeroAbove <= 5) {
+        if (i->op == ::Op::ShrA && a->op == ::Op::SExt && a->imm == 32) {
+          u32 rx = reg(a->args[0]), rb = reg(b);
+          put(mR(SRAW, v(i), rx, rb));
+          break;
+        }
+        if (i->op == ::Op::ShrL && i->lowBits && i->lowBits <= 32) {
+          if (Inst* x = zext32Of(a)) {
+            u32 rx = reg(x), rb = reg(b);
+            put(mR(SRLW, v(i), rx, rb));
+            break;
+          }
+        }
+        if (i->op == ::Op::Shl && i->lowBits && i->lowBits <= 32) {
+          u32 ra = reg(a), rb = reg(b);
+          put(mR(SLLW, v(i), ra, rb));
           break;
         }
       }
