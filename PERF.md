@@ -1631,6 +1631,41 @@ gcc's default is `-march=nocona` (SSE2 + SSE3), rivr's the x86-64 baseline
 | nn16 gelu (Melem/s) | 55 / 57 | 24 | 2.38x | 65 | 70 | 0.93x |
 | nn16 softmax (Melem/s) | 39 / 39 | 8 | 4.88x | 88 | 72 | 1.22x |
 
+### AMD Ryzen 7 2700
+
+`make bench` (`tests/bench/remote.sh`, `EXTS=avx2`, `NATIVE=-march=native`,
+`PIN=0`) on an AMD Ryzen 7 2700 (Zen+, 8 cores / 16 threads, double-pumped
+256-bit AVX2; Linux 6.11.5-t2), master `772efea`, gcc 12.1.0, best of 2.
+Levels: gcc's default on this system is `-march=znver2` (AVX2, FMA, F16C,
+BMI/BMI2 enabled even at `-O2`), while rivr's `-O2` is the x86-64 baseline
+(SSE2); the equal-level comparison is the `+avx2` columns (rivr `+avx2`
+against gcc `-O3 -march=native`):
+
+| benchmark | rivr `-O2` (scalar / vec) | gcc `-O2` (`znver2`) | vs gcc | rivr `+avx2` | gcc `-O3` native | vs gcc |
+|-----------|--------------------------:|---------------------:|-------:|-------------:|-----------------:|-------:|
+| SHA-256 (MB/s) | 297.4 | 302.8 | 0.98x | | | |
+| Dhrystone (DMIPS) | 72058 | 31854 | 2.26x | | | |
+| CoreMark workloads (iter/s) | 30256 / 30627 | 27534 | 1.11x | 30340 | 29436 | 1.03x |
+| Richards (ms, lower is better) | 44.2 / 44.3 | 46.9 | 1.06x | 45.7 | 41.2 | 0.90x |
+| SciMark composite (MFLOPS) | 2646 / 3170 | 2569 | 1.23x | 3213 | 3072 | 1.05x |
+| LINPACK 500-u (MFLOPS) | 4868 / 7905 | 4987 | 1.59x | 8365 | 8516 | 0.98x |
+| UTF-8 valid ASCII (MB/s) | 4083 / 31249 | 2032 | 15.38x | 59991 | 4068 | 14.75x |
+| UTF-8 count (MB/s) | 2655 / 65263 | 1622 | 40.24x | 68986 | 5786 | 11.92x |
+| Adler-32 sums (MB/s) | 2831 / 6590 | 1846 | 3.57x | 6717 | 5069 | 1.33x |
+| image rgba-y (Mpixel/s) | 1115 / 2832 | 1197 | 2.37x | 4088 | 3558 | 1.15x |
+| image planar-y (Mpixel/s) | 1181 / 6436 | 1255 | 5.13x | 6656 | 6740 | 0.99x |
+| image ycbcr (Mpixel/s) | 489 / 489 | 483 | 1.01x | 941 | 873 | 1.08x |
+| image blend (Mpixel/s) | 1078 / 5672 | 1233 | 4.60x | 6725 | 3062 | 2.20x |
+| image adds (Mpixel/s) | 2419 / 31853 | 1567 | 20.33x | 31766 | 14073 | 2.26x |
+| image thresh (Mpixel/s) | 3289 / 37480 | 2101 | 17.84x | 42490 | 39220 | 1.08x |
+| image blur (Mpixel/s) | 489 / 2744 | 615 | 4.46x | 2819 | 3434 | 0.82x |
+| image sobel (Mpixel/s) | 483 / 2533 | 454 | 5.58x | 2998 | 3091 | 0.97x |
+| nn16 matvec (MFLOPS) | 701 / 702 | 1657 | 0.42x | 1839 | 1953 | 0.94x |
+| nn16 matmul (MFLOPS) | 680 / 680 | 1799 | 0.38x | 1858 | 1838 | 1.01x |
+| nn16 relu (Melem/s) | 216 / 215 | 172 | 1.26x | 1108 | 426 | 2.60x |
+| nn16 gelu (Melem/s) | 75 / 75 | 42 | 1.79x | 91 | 42 | 2.17x |
+| nn16 softmax (Melem/s) | 43 / 43 | 90 | 0.48x | 106 | 90 | 1.18x |
+
 ### Intel Pentium Gold 8505
 
 `make bench` (`tests/bench/remote.sh`, `EXTS=avx2`, `NATIVE=-march=native`,
