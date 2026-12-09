@@ -612,6 +612,8 @@ struct VecUnit {
   bool realign = false;      // misaligned loads from aligned ones (VLoad aux 3, VAlignCtl, VRealign)
   bool unpack = false;       // realigned whole vectors of narrower elements, unpacked (VUnpack)
   u8 xfer = 0;               // instructions' worth of a word from vector lanes (VAll, VFirst, VLoaded)
+  u8 widenCost = 1;          // extra vector cost per halving of a widening load / narrowing store
+  u8 cmpCost = 2;            // vector cost of a lane compare
   u8 cvtBits = 0;            // VC_CVT: IToF rounds correctly only integers of these signed bits (0 all)
   u8 perm = 0;               // byte permutes within blocks of perm bytes (VPerm, VLoad and VStore aux 4)
   bool permPart = false;     // VStore aux 4 of fewer bytes than a block

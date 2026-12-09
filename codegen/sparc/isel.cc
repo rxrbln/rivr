@@ -43,6 +43,9 @@ struct Sel : ISel {
   SPARC& T;
   bool v9, isa9;
   i64 bias;
+  u32 bmaskVal = 0;
+  bool bmaskOk = false;
+  void prepare(Block*) override { bmaskOk = false; }
   Sel(IRModule& m, IRFunc& fn, MFunc& out, SPARC& t) : ISel(m, fn, out), T(t), v9(t.v9), isa9(t.isa9()), bias(t.v9 ? BIAS64 : 0) {
     foldsData = !t.pic && t.addrModel() == AM_LOW;
     vec = vecForms;
@@ -648,6 +651,7 @@ struct Sel : ISel {
     } else
       c.sym = (u32)i->imm;
     put(c);
+    bmaskOk = false;
     mf.hasCalls = true;
     if (i->ty != IT_VOID && i->users.n) {
       const ArgLoc& r = g.rets[0];
@@ -1138,12 +1142,16 @@ struct Sel : ISel {
   }
   // VIS 2: d = the bytes of x:y that the nibbles of m select (bmask, bshuffle)
   void shuffle(u32 d, u32 x, u32 y, u32 m) {
-    u32 k = newV();
-    li(k, (i32)m);
-    MInst b = mP(BMASK);
-    b.nu = 1;
-    b.r[0] = k;
-    put(b);
+    if (!bmaskOk || bmaskVal != m) {
+      u32 k = newV();
+      li(k, (i32)m);
+      MInst b = mP(BMASK);
+      b.nu = 1;
+      b.r[0] = k;
+      put(b);
+      bmaskVal = m;
+      bmaskOk = true;
+    }
     put(mR(BSHUFFLE, d, x, y));
   }
   // the n = lanes * s bytes of a load of s-byte elements, aligned to n
@@ -1304,6 +1312,7 @@ struct Sel : ISel {
       al.nu = 1;
       al.r[0] = c;
       put(al);
+      bmaskOk = false;
       put(mR(FALIGNDATA, t, lo, hi));
       MInst m = mR(FMOVRZ, v(i), t, hi);
       m.nu = 3;

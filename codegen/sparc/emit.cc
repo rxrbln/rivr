@@ -232,6 +232,7 @@ void SPARC::visUnit() {
   vec.realign = true;
   vec.caps[0] = VC_LOGIC;
   vec.caps[1] = vec.caps[2] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
+  vec.cmpCost = 10;  // fpcmp (FP->INT) + sllx + table lddf
 }
 
 // 32-bit sparc: V8's multiply and divide (+v8); V8+ (+v8plus, implied
@@ -282,6 +283,7 @@ bool SPARC::enableExt(std::string_view name) {
     vis2 = true;
     elfFlags |= 0x800;  // EF_SPARC_SUN_US3
     vec.caps[1] |= VC_WIDEN;
+    vec.widenCost = 9;  // serializing bmask + bshuffle (+ fxor/fpsub16 when signed)
   }
   if (v3) {
     vis3 = true;

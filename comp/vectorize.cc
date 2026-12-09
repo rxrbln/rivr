@@ -1673,8 +1673,10 @@ struct Vectorizer : VecBase {
     if (x->op == Op::Load || x->op == Op::Store) {
       u32 sz = x->size;
       for (u32 w = sz; w && w < S && !isVecFloat(lane); w *= 2)
-        c++;
-    } else if (anyCmp(x->op) || x->op == Op::Select || (x->op == Op::Phi && x->bb != H)) {
+        c += U.widenCost;
+    } else if (anyCmp(x->op)) {
+      c = U.cmpCost;
+    } else if (x->op == Op::Select || (x->op == Op::Phi && x->bb != H)) {
       c = 2;
     } else if (isExt(x) && !extIsLane(x)) {
       c = 2;
