@@ -660,29 +660,31 @@ the runs):
 
 Full run on the same HP rx2660 (Itanium 2 9140M, 1.67 GHz, `PIN=6`, sibling CPU
 7 idle, gcc 16.1.0 `-mtune=itanium2`, GCC reference rows from `f112ff8` on the
-same machine), master `e796d23` (after post-increment `ld.a` speculation,
+same machine), master `8d4b1eb` (after post-increment `ld.a` speculation,
 `pmpy2.r`/half-width `pmpyshr2`, `tbit` + predicated ALU folding, `br.cloop`
 latch folding, shared doubled-word rotates, inactive copy-hinted regalloc,
-`cmp4`/`tbit` without `extr`, GP-relative `addl` + `MMI` priority + static
-indirect calls, probability-aware return predication, stacked-local
-`renameFalse`, `P_TAIL` sibling tail calls, redundant-store elimination,
-counted vector trip-counts, and paired-widening `unpack.l`/`unpack.h` +
-`pack2.uss`/`padd.uuu` with multimedia software pipelining):
+`cmp4`/`tbit` without `extr`, GP-relative `addl` in executables and `.o` files
++ `MMI` priority + static indirect calls, probability-aware return predication,
+stacked-local `renameFalse`, `P_TAIL` sibling tail calls, redundant-store
+elimination, counted vector trip-counts, paired-widening `unpack.l`/`unpack.h`
++ `pack2.uss`/`padd.uuu` with multimedia software pipelining, `IA64::rematCost`
+hoisting, TBAA bundle scheduling, narrowed unsigned range checks, and 1-hop
+copy-hint coalescing):
 
-| HP rx2660 (`ia64`, `e796d23`) | rivr `-O2` scalar | rivr `-O2` vec | gcc `-O2` | gcc `-O3` native | rivr vs gcc `-O2` |
+| HP rx2660 (`ia64`, `8d4b1eb`) | rivr `-O2` scalar | rivr `-O2` vec | gcc `-O2` | gcc `-O3` native | rivr vs gcc `-O2` |
 |---|---:|---:|---:|---:|---:|
 | SHA-256 (MB/s) | 61.0 | — | 59.4 | — | 1.03x |
-| Dhrystone (DMIPS) | 17441 | — | 6007 | — | 2.90x |
-| UTF-8 ascii / count / lead (MB/s) | 398 / 508 / 310 | 390 / 508 / 3902 | 401 / 270 / 345 | 401 / 270 / 2510 | 0.99x / 1.88x / 11.3x (1.55x `-O3`) |
-| UTF-8 latin1 / valid-a / valid-m | 359 / 527 / 130 | 2258 / 527 / 129 | 347 / 401 / 151 | 1462 / 401 / 147 | 6.51x (1.54x `-O3`) / 1.31x / 0.86x |
+| Dhrystone (DMIPS) | 17767 | — | 6007 | — | 2.96x |
+| UTF-8 ascii / count / lead (MB/s) | 387 / 508 / 310 | 385 / 508 / 3903 | 401 / 270 / 345 | 401 / 270 / 2510 | 0.97x / 1.88x / 11.3x (1.55x `-O3`) |
+| UTF-8 latin1 / valid-a / valid-m | 359 / 527 / 129 | 2281 / 391 / 128 | 347 / 401 / 151 | 1462 / 401 / 147 | 6.57x (1.56x `-O3`) / 1.31x / 0.85x |
 | Adler-32 bytes / sums (MB/s) | 1315 / 320 | 1315 / 320 | 526 / 180 | 526 / 180 (zlib 1136) | 2.50x / 1.78x |
-| image rgba-y / planar-y / ycbcr / blend | 182 / 245 / 84 / 163 | 184 / 450 / 84 / 465 | 105 / 134 / 71 / 46 | 203 / 527 / 71 / 374 | 1.75x / 3.36x / 1.18x / 10.1x (1.24x `-O3`) |
-| image adds / thresh / blur / sobel | 313 / 345 / 268 / 117 | 1734 / 345 / 268 / 117 | 316 / 270 / 164 / 117 | 557 / 270 / 164 / 117 | 5.49x (3.11x `-O3`) / 1.28x / 1.63x / 1.00x |
-| LINPACK 100 / 100-u / 500 / 500-u | 553 / 338 / 573 / 355 | 553 / 338 / 573 / 355 | 217 / 255 / 214 / 253 | 218 / 255 / 214 / 253 | 2.55x / 1.33x / 2.68x / 1.40x |
-| SciMark FFT / SOR / MC / sparse / LU | 169 / 435 / 96 / 258 / 575 | 169 / 435 / 96 / 258 / 575 | 136 / 439 / 92 / 242 / 222 | 136 / 478 / 92 / 242 / 222 | 1.24x / 0.99x / 1.04x / 1.07x / 2.59x |
-| SciMark composite (MFLOPS) | 307 | 307 | 226 (213 scalar) | 234 | 1.36x (`-O2`), 1.31x (`-O3`) |
-| CoreMark workloads (iter/s) | 6568 | 6568 | 4952 | 4863 | 1.33x (+53.2% vs `ec03888`) |
-| Richards (ms, lower is better) | 257.1 | 252.9 | 179.0 | 177.8 | 0.71x (-16.3% vs `ec03888`) |
+| image rgba-y / planar-y / ycbcr / blend | 178 / 249 / 84 / 163 | 176 / 453 / 86 / 465 | 105 / 134 / 71 / 46 | 203 / 527 / 71 / 374 | 1.70x / 3.38x / 1.21x / 10.1x (1.24x `-O3`) |
+| image adds / thresh / blur / sobel | 307 / 345 / 268 / 117 | 1830 / 345 / 268 / 117 | 316 / 270 / 164 / 117 | 557 / 270 / 164 / 117 | 5.79x (3.29x `-O3`) / 1.28x / 1.63x / 1.00x |
+| LINPACK 100 / 100-u / 500 / 500-u | 554 / 339 / 573 / 355 | 554 / 339 / 573 / 355 | 217 / 255 / 214 / 253 | 218 / 255 / 214 / 253 | 2.55x / 1.33x / 2.68x / 1.40x |
+| SciMark FFT / SOR / MC / sparse / LU | 170 / 435 / 118 / 258 / 584 | 170 / 435 / 118 / 258 / 584 | 136 / 439 / 92 / 242 / 222 | 136 / 478 / 92 / 242 / 222 | 1.25x / 0.99x / 1.28x / 1.07x / 2.63x |
+| SciMark composite (MFLOPS) | 313 | 313 | 226 (213 scalar) | 234 | 1.38x (`-O2`), 1.34x (`-O3`) |
+| CoreMark workloads (iter/s) | 6578 | 6581 | 4952 | 4863 | 1.33x (+53.5% vs `ec03888`) |
+| Richards (ms, lower is better) | 225.9 | 226.1 | 179.0 | 177.8 | 0.79x (-25.2% vs `ec03888`) |
 | nn16 matvec / matmul / relu / gelu / sm | 114 / 111 / 85 / 12 / 9 | 114 / 111 / 85 / 12 / 9 | — | — | +48% / +46% / +37% vs `f112ff8` |
 
 LINPACK's rolled `daxpy` and SciMark's LU counted with `i32` (now
