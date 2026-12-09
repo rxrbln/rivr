@@ -3931,7 +3931,7 @@ struct EarlyExit : VecBase {
     addArg(ei, inc);
     auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
     // the loop from block B at index vi, continuing to phi x of block back
-    auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x) {
+    auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x, bool knownLt = false) {
       // a branch per check: bounds i < n of all lanes, then every array's
       // vector within the page of the previous element, else the scalar step
       Block* cur = B;
@@ -3949,9 +3949,11 @@ struct EarlyExit : VecBase {
         if (!in[t->tgt[0]->id])
           fatal("internal: early exit bound on false");
         Inst* nv = inv(c->args[1]);
-        Inst* lt = make(cur, c->op, IT_W, vi, nv);
-        lt->imm = c->imm;
-        check(lt);
+        if (!knownLt) {
+          Inst* lt = make(cur, c->op, IT_W, vi, nv);
+          lt->imm = c->imm;
+          check(lt);
+        }
         Inst* rem = make(cur, Op::Sub, IT_W, nv, vi);
         Inst* ge = make(cur, Op::LeU, IT_W, k(cur, lanes), rem);
         ge->imm = c->imm;
@@ -4004,13 +4006,28 @@ struct EarlyExit : VecBase {
       probe(E, ei, ff || U.xfer ? rent(0, 0) : 0);
       return;
     }
-    Block *VA = blockAfter(E), *VU = blockAfter(VA);
-    condbr(E, make(E, Op::Eq, IT_W, misalign(E, ei), k(E, 0)), VA, VU);
+    Block *VAP = blockAfter(E), *VU = blockAfter(VAP);
+    condbr(E, make(E, Op::Eq, IT_W, misalign(E, ei), k(E, 0)), VAP, VU);
+    // check i < n once before the aligned self-loop so its back-edge only checks n - i >= lanes
+    Block* cur = VAP;
+    for (Block* b : chain) {
+      Inst* t = b->term();
+      if (t->op != Op::CondBr || role[t->args[0]->id] != 4)
+        continue;
+      Inst* c = t->args[0];
+      Inst* lt = make(cur, c->op, IT_W, ei, inv(c->args[1]));
+      lt->imm = c->imm;
+      Block* next = blockAfter(cur);
+      condbr(cur, lt, next, H);
+      addArg(iv, ei);
+      cur = next;
+    }
+    Block* VA = cur;
     Inst* vi = make(VA, Op::Phi, IT_W);
     addArg(vi, ei);
     // an attempt runs the unaligned loop's checks, not the aligned loop
     u32 a0 = made.n;
-    loop(VA, vi, true, VA, vi);
+    loop(VA, vi, true, VA, vi, true);
     u32 a1 = made.n;
     loop(VU, ei, false, E, ei);
     probe(E, ei, ff || U.xfer ? rent(a0, a1) : 0);

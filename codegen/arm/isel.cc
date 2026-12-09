@@ -1023,7 +1023,7 @@ struct Sel : ISel {
       put(mMV(v(i), X0));
   }
 
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || scalarFCmp(c) || (sve && c->op == ::Op::VAll); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || scalarFCmp(c) || c->op == ::Op::VAll; }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || scalarFCmp(c); }
   bool scalarFCmp(Inst* c) { return isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64); }
   bool testsAnd(Inst* a) override {
@@ -1091,15 +1091,40 @@ struct Sel : ISel {
       b.sym = t->tgt[0]->id;
       put(b);
     } else if (folded[c->id] && c->op == ::Op::VAll) {
-      MInst z = mP(ZALL);
-      z.nu = 1;
-      z.r[0] = reg(c->args[0]);
-      z.imm = lg(laneBytes(c->args[0]->ty));
-      put(z);
-      MInst b = mP(BCC);
-      b.imm = EQ;
-      b.sym = t->tgt[0]->id;
-      put(b);
+      if (sve) {
+        MInst z = mP(ZALL);
+        z.nu = 1;
+        z.r[0] = reg(c->args[0]);
+        z.imm = lg(laneBytes(c->args[0]->ty));
+        put(z);
+        MInst b = mP(BCC);
+        b.imm = EQ;
+        b.sym = t->tgt[0]->id;
+        put(b);
+      } else {
+        Inst* a = c->args[0];
+        u32 sz = lg(laneBytes(a->ty)), bits = 8 * laneBytes(a->ty);
+        u32 vt = newV(RC_VEC), rt = newV();
+        if (a->op == ::Op::LtS && sz < 3 && isSplatConst(a->args[0], bits, ~0ull)) {
+          put(vu(VUMAXV, vt, reg(a->args[1]), sz));
+          put(mI(FMOV_XF, rt, vt, 0));
+          MInst b = mP(TBZ);
+          b.nu = 1;
+          b.r[0] = rt;
+          b.imm = bits - 1;
+          b.sym = t->tgt[0]->id;
+          put(b);
+        } else {
+          put(vu(VUMINV, vt, reg(a), 0));
+          put(mI(FMOV_XF, rt, vt, 0));
+          MInst b = mP(CBNZ);
+          b.nu = 1;
+          b.aux = 1;
+          b.r[0] = rt;
+          b.sym = t->tgt[0]->id;
+          put(b);
+        }
+      }
     } else if (folded[c->id] && zeroTest(c)) {
       // cbz, cbnz; tbz, tbnz for one bit of a mask or sign test
       MInst b = mP(CBZ);

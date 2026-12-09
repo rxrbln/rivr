@@ -142,6 +142,7 @@ enum Op : u16 {
   VDUPE,  // d from a general register / element 0 of n
   VCMEQ,  // d, n, m: lane masks of equality
   VUMINV,
+  VUMAXV,
   VSHRN,   // d, n: imm = shift, aux = narrow bits | round << 6
   VMLA,    // d, d, n, m: d += n * m (imm >> 4: subtract, mls)
   VMULL,   // d, n, m: widening multiply; imm = narrow size | uns << 2 | q << 3

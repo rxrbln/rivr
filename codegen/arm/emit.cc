@@ -117,6 +117,7 @@ static const char* names[] = {
     "dup.ve",
     "cmeq.v",
     "uminv.v",
+    "umaxv.v",
     "shrn.v",
     "mla.v",
     "mull.v",
@@ -601,6 +602,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VCMEQ:
   case VCMGT:
   case VUMINV:
+  case VUMAXV:
   case VSHRN:
   case VXTL:
   case VXTN:
@@ -1142,6 +1144,7 @@ struct A64Emitter : Emitter {
       break;
     case VCMEQ: b32(0x6E208C00 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMINV: b32(0x6E31A800 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VUMAXV: b32(0x6E30A800 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VSHRN: {
       u32 q = m.nu == 2, nb = m.aux & 63, rnd = m.aux >> 6 & 1;
       b32(0x0F008400u | q << 30 | rnd << 11 | (2 * nb - (u32)m.imm) << 16 | E(m.r[1 + q]) << 5 | E(m.r[0]));
