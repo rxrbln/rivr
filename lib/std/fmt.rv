@@ -1,5 +1,6 @@
-// rivr - std.fmt: printf's formatting appended to a String, on the
-// runtime's format and GrowSink (lib/std.rv) and std.string (String)
+// rivr - std.fmt: printf's formatting appended to a String (with Str and
+// *String support for %s), on the runtime's Sink and GrowSink (lib/std.rv)
+// and std.string (Str, String)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -31,10 +32,174 @@ fn grow(*GrowSink g, u8 c) {
     s.n += 1;
 }
 
-// the arguments by format f, as printf's, appended to out; no argument may
-// point into out's bytes (as with C's sprintf)
+// the arguments by format f, as printf's plus Str and *String for %s, appended
+// to out; no argument may point into out's bytes (as with C's sprintf)
 pub inline fn fmt<>(*String out, *u8 f, ...args) {
     StrSink s(out);
-    format(&s, false, f, ...args);
+    Spec sp;
+    inline for (auto a : args) {
+        if sp.conv == 0 {
+            f = s.text(f, false);
+            if f[0] == 0 {
+                build_error(f[0], "printf: more arguments than conversions");
+                s.copy("%!(EXTRA)", 9, false);
+                continue;
+            }
+
+            isize k = 1;
+            sp.flags = 0;
+            while true {
+                u8 x = f[k];
+                if (x == '-')
+                    sp.flags |= Flag.Left;
+                else if (x == '0')
+                    sp.flags |= Flag.Zero;
+                else if (x == '+')
+                    sp.flags |= Flag.Plus;
+                else if (x == ' ')
+                    sp.flags |= Flag.Space;
+                else
+                    break;
+                k += 1;
+            }
+            sp.width = 0;
+            sp.prec = -1;
+            sp.star = 0;
+            if f[k] == '*' {
+                sp.star = Star.Width;
+                k += 1;
+            }
+            while f[k] >= '0' && f[k] <= '9' {
+                sp.width = sp.width * 10 + (f[k] - '0') as isize;
+                k += 1;
+            }
+            if f[k] == '.' {
+                k += 1;
+                sp.prec = 0;
+                if f[k] == '*' {
+                    sp.star |= Star.Prec;
+                    k += 1;
+                }
+                while f[k] >= '0' && f[k] <= '9' {
+                    sp.prec = sp.prec * 10 + (f[k] - '0') as isize;
+                    k += 1;
+                }
+            }
+
+            sp.conv = f[k];
+            if sp.conv == 'h' || sp.conv == 'l' || sp.conv == 'L' || sp.conv == 'j' ||
+                    sp.conv == 'z' || sp.conv == 't' || sp.conv == 'q' {
+                build_error(sp.conv,
+                    "printf: no length modifiers (h, l, ll, z), the arguments' types give their sizes");
+                s.bad(sp.conv);
+                sp.conv = 0;
+                f = &f[k + 1];
+                continue;
+            }
+            if (sp.conv != 0)
+                k += 1;
+            f = &f[k];
+            if sp.conv == 0 {
+                s.copy("%!(NOVERB)", 10, false);
+                continue;
+            }
+        }
+
+        if sp.star {
+            isize v = 0;
+            inline switch a {
+            case i8, i16, i32, i64, isize, u8, u16, u32, u64, usize:
+                v = a as isize;
+            default:
+                build_error(sp.conv, "printf: '*' takes an integer argument");
+            }
+            if sp.star & Star.Width {
+                sp.star &= Star.Prec;
+                sp.width = v;
+                if v < 0 {
+                    sp.flags |= Flag.Left;
+                    sp.width = -v;
+                }
+            } else {
+                sp.star = 0;
+                sp.prec = if (v < 0) -1 else v;
+            }
+            continue;
+        }
+
+        u8 c = sp.conv;
+        inline switch a {
+        case i8, i16, i32, i64, isize:
+            u64 v = a as i64 as u64;
+            if (c != 'd' && c != 'i' && sizeof(a) < 8)
+                v &= (1 << sizeof(a) * 8) - 1;
+            if int_conv(c) {
+                s.int_(v, c, sp.flags | Flag.Signed, sp.width, sp.prec);
+            } else {
+                build_error(c, "printf: an integer takes %d, %i, %u, %x, %X, %o or %c");
+                s.bad(c);
+            }
+        case u8, u16, u32, u64, usize:
+            if int_conv(c) {
+                s.int_(a as u64, c, sp.flags, sp.width, sp.prec);
+            } else {
+                build_error(c, "printf: an integer takes %d, %i, %u, %x, %X, %o or %c");
+                s.bad(c);
+            }
+        case f16, f32, f64:
+            if float_conv(c) {
+                s.float_(a as f64, c, sp.flags, sp.width, sp.prec);
+            } else {
+                build_error(c, "printf: a float takes %f, %e or %g");
+                s.bad(c);
+            }
+        case *u8:
+            if c == 's' {
+                s.str(a, sp.flags, sp.width, sp.prec);
+            } else if c == 'p' {
+                s.int_(a as usize as u64, c, sp.flags, sp.width, sp.prec);
+            } else {
+                build_error(c, "printf: a string takes %s or %p");
+                s.bad(c);
+            }
+        case Str:
+            if c == 's' {
+                s.str_n(a.p, a.n, sp.flags, sp.width, sp.prec);
+            } else {
+                build_error(c, "printf: a string takes %s");
+                s.bad(c);
+            }
+        case *String:
+            if c == 's' {
+                s.str_n(a.c(), a.len(), sp.flags, sp.width, sp.prec);
+            } else if c == 'p' {
+                s.int_(a as usize as u64, c, sp.flags, sp.width, sp.prec);
+            } else {
+                build_error(c, "printf: a string takes %s or %p");
+                s.bad(c);
+            }
+        case *_:
+            if c == 'p' {
+                s.int_(a as usize as u64, c, sp.flags, sp.width, sp.prec);
+            } else {
+                build_error(c, "printf: a pointer takes %p");
+                s.bad(c);
+            }
+        default:
+            build_error(c, "printf: no conversion takes this argument's type");
+            s.bad(c);
+        }
+        sp.conv = 0;
+    }
+
+    if sp.conv != 0 {
+        build_error(sp.conv, "printf: more conversions than arguments");
+        s.missing(sp.conv);
+    }
+    f = s.text(f, false);
+    if f[0] != 0 {
+        build_error(f[0], "printf: more conversions than arguments");
+        s.rest(f);
+    }
     out.set_len(s.n);
 }

@@ -8,6 +8,7 @@ import std;
 import std.args;
 import std.bufio;
 import std.errno;
+import std.fmt;
 import std.net;
 import std.string;
 import std.tls;
@@ -271,20 +272,6 @@ fn close_conn(i64 sock, *TlsConn tls) {
     close(sock);
 }
 
-fn append_c(*String s, *u8 p) {
-    Str v(p);
-    s.append(v);
-}
-
-fn append_u64(*String s, u64 v) {
-    [24]u8 tmp;
-    isize n = snprintf(&tmp[0], sizeof(tmp), "%u", v) as isize;
-    if n > 0 {
-        Str sv(&tmp[0], n);
-        s.append(sv);
-    }
-}
-
 pub fn isize main(isize argc, **u8 argv) {
     *u8 req_method = null, data = null, out_path = null, ua = null;
     bool head = false, include = false, silent = false, fail_http = false, location = false,
@@ -366,35 +353,27 @@ pub fn isize main(isize argc, **u8 argv) {
         // build and send HTTP/1.1 request
         {
             String req;
-            append_c(&req, method);
-            req.push(' ');
-            req.append(url.path.view());
-            append_c(&req, " HTTP/1.1\r\nHost: ");
-            req.append(url.host.view());
             bool default_port = (url.tls && url.port == 443) || (!url.tls && url.port == 80);
-            if !default_port {
-                req.push(':');
-                append_u64(&req, url.port as u64);
-            }
-            append_c(&req, "\r\nUser-Agent: ");
-            append_c(&req, agent);
-            append_c(&req, "\r\nAccept: */*\r\nConnection: close\r\n");
-            for (isize i = 0; i < headers.len(); i += 1) {
-                append_c(&req, headers.data()[i]);
-                append_c(&req, "\r\n");
-            }
+            fmt(&req, "%s %s HTTP/1.1\r\n", method, url.path.view());
+            if (default_port)
+                fmt(&req, "Host: %s\r\n", url.host.view());
+            else
+                fmt(&req, "Host: %s:%u\r\n", url.host.view(), url.port);
+            fmt(&req, "User-Agent: %s\r\n", agent);
+            req.append_c("Accept: */*\r\n");
+            req.append_c("Connection: close\r\n");
+            for (isize i = 0; i < headers.len(); i += 1)
+                fmt(&req, "%s\r\n", headers.data()[i]);
             Str mstr(method);
             bool send_body = body != null && !mstr.eq_c("GET") && !mstr.eq_c("HEAD");
             if send_body {
                 if (!has_header(&headers, "Content-Type"))
-                    append_c(&req, "Content-Type: application/x-www-form-urlencoded\r\n");
-                append_c(&req, "Content-Length: ");
-                append_u64(&req, strlen(body) as u64);
-                append_c(&req, "\r\n");
+                    req.append_c("Content-Type: application/x-www-form-urlencoded\r\n");
+                fmt(&req, "Content-Length: %d\r\n", strlen(body));
             }
-            append_c(&req, "\r\n");
+            req.append_c("\r\n");
             if (send_body)
-                append_c(&req, body);
+                req.append_c(body);
             i64 serr = 0;
             if !send_request(sock, tls, req.c(), req.len(), &serr) {
                 if (!silent)

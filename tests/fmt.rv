@@ -141,6 +141,15 @@ fn mixed() {
     fmt(&u, "%s", s.c());
     ok(&u);
     printf("%d\n", u.len());
+
+    // Str (non-NUL-terminated slice) and *String arguments
+    String st;
+    Str full("abcdef");
+    Str mid = full.slice(1, 5);
+    String name("rivr");
+    fmt(&st, "[%s][%-6s][%.2s][%s]", mid, mid, mid, &name);
+    ok(&st);
+    print(st.c());
 }
 
 fn main() {

@@ -35,7 +35,7 @@ pub fn putc(u8 c) {
 // folds to a constant (-O2), else prints %!c; a missing argument %!c(MISSING),
 // an extra one %!(EXTRA).
 
-flags enum u8 Flag {
+pub flags enum u8 Flag {
     Left = 1,
     Zero = 2,
     Plus = 4,
@@ -44,7 +44,7 @@ flags enum u8 Flag {
     Signed = 32,  // a signed value, two's complement
 }
 
-flags enum u8 Star { Width = 1, Prec = 2 }
+pub flags enum u8 Star { Width = 1, Prec = 2 }
 
 // a conversion: its character, flags, width, precision (-1: none), and
 // the '*' width and precision still to take from the arguments
@@ -222,13 +222,19 @@ pub struct Sink {
         if (fl & (Flag.Neg | Flag.Plus | Flag.Space)) 1 else 0
     }
 
+    fn str_n(*u8 a, isize k, Flag fl, isize w, isize p) {
+        if (p >= 0 && p < k)
+            k = p;
+        isize r = lead(a, 0, k, fl, w, false);
+        copy(a, k, false);
+        fill(' ', r);
+    }
+
     fn str(*u8 a, Flag fl, isize w, isize p) {
         isize k = 0;
         while (a[k] != 0 && (p < 0 || k < p))
             k += 1;
-        isize r = lead(a, 0, k, fl, w, false);
-        copy(a, k, false);
-        fill(' ', r);
+        str_n(a, k, fl, w, -1);
     }
 
     // x by f e g (F E G): its decimal digits (for f the integer part and
@@ -495,11 +501,11 @@ fn isize, i32 fixed(f64 x, i32 p, *u8 ds) {
     return n + q as isize, (n - 1) as i32;
 }
 
-inline fn bool int_conv(u8 c) {
+pub inline fn bool int_conv(u8 c) {
     c == 'd' || c == 'i' || c == 'u' || c == 'x' || c == 'X' || c == 'o' || c == 'c'
 }
 
-inline fn bool float_conv(u8 c) {
+pub inline fn bool float_conv(u8 c) {
     c == 'f' || c == 'e' || c == 'g' || c == 'F' || c == 'E' || c == 'G'
 }
 

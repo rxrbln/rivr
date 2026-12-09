@@ -359,6 +359,16 @@ fn mem_and_class() {
     if (mem_chr(&c[0], 0xff, sizeof(c)) != 5 || mem_chr(&c[0], 0xee, sizeof(c)) != -1)
         bad += 1;
 
+    // append_u64 and variadic cat
+    String cs;
+    Str sv("view");
+    String owned("own");
+    u64 big = 18446744073709551615;
+    cat(&cs, "a=", -7 as i32, ",b=", big, ',' as u8, sv, "/", &owned);
+    Str csv = cs.view();
+    if (!csv.eq_c("a=-7,b=18446744073709551615,view/own"))
+        bad += 1;
+
     Str hi("Hello\n");
     Str lo("hello");
     Str stripped = hi.strip_suffix('\n');

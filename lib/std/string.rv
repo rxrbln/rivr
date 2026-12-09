@@ -593,21 +593,27 @@ pub struct String {
     }
 
     // the decimal digits of v
-    fn append_i64(i64 v) {
+    fn append_u64(u64 v) {
         // fewer than 2.5 decimal digits per byte
-        [sizeof(i64) * 5 / 2]u8 b;
+        [sizeof(u64) * 5 / 2]u8 b;
         isize end = sizeof(b), i = end;
-        u64 x = if (v < 0) 0 - v as u64 else v as u64;
         while true {
             i -= 1;
-            b[i] = (x % 10) as u8 + '0';
-            x /= 10;
-            if (x == 0)
+            b[i] = (v % 10) as u8 + '0';
+            v /= 10;
+            if (v == 0)
                 break;
         }
-        if (v < 0)
-            push('-');
         append_bytes(&b[i], end - i);
+    }
+
+    fn append_i64(i64 v) {
+        if v < 0 {
+            push('-');
+            append_u64(0 - v as u64);
+        } else {
+            append_u64(v as u64);
+        }
     }
 
     // v in place of the bytes (v may be a view of them)
@@ -698,6 +704,28 @@ pub struct String {
         for (isize i = 0; i < n; i += 1)
             if (p[i] >= 'A' && p[i] <= 'Z')
                 p[i] += 32;
+    }
+}
+
+// append any mix of strings, views, bytes and integers to s
+pub inline fn cat<>(*String s, ...args) {
+    inline for (auto a : args) {
+        inline switch a {
+        case *u8:
+            s.append_c(a);
+        case Str:
+            s.append(a);
+        case *String:
+            s.append(a.view());
+        case u8:
+            s.push(a);
+        case i8, i16, i32, i64, isize:
+            s.append_i64(a as i64);
+        case u16, u32, u64, usize:
+            s.append_u64(a as u64);
+        default:
+            build_error(0, "cat: unsupported argument type");
+        }
     }
 }
 
