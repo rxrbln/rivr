@@ -92,9 +92,15 @@ struct Sel : ISel {
     Inst* src = nullptr;
     u8 shift = 0, round = 0, sat = 0;
   };
-  Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip;
-  Vec<Inst*> vmlaMul, vpairLo, vpairHi;
-  Vec<u32> vpairReg;
+  struct StoreGrp {
+    Inst* first = nullptr;
+    u32 regs[4] = {};
+    u32 tmp[4] = {};
+  };
+  Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip, vstoreGpos, vstoreGlen;
+  Vec<Inst*> vmlaMul;
+  Vec<u32> vstoreGid;
+  Vec<StoreGrp> vstoreGrps;
   Vec<Shrn> vshrnInfo;
 
   struct XtlEntry {
@@ -142,9 +148,9 @@ struct Sel : ISel {
     vmulFused.resize(f.nextId);
     vshrnSkip.resize(f.nextId);
     vmlaMul.resize(f.nextId);
-    vpairLo.resize(f.nextId);
-    vpairHi.resize(f.nextId);
-    vpairReg.resize(f.nextId);
+    vstoreGid.resize(f.nextId);
+    vstoreGpos.resize(f.nextId);
+    vstoreGlen.resize(f.nextId);
     vshrnInfo.resize(f.nextId);
     // 1. shrn / rshrn / uqxtn: right shift or unsigned clamp feeding a truncating vector store
     for (Block* b : f.blocks)
@@ -318,7 +324,7 @@ struct Sel : ISel {
           }
         }
     }
-    // 4. pair adjacent 8-byte narrowing stores into shrn/shrn2 or xtn/xtn2 + str q
+    // 4. combine adjacent narrowing stores (2-way 8B or 4-way 4B) into 16B str q or st2-4.16b/8h
     auto splitOff = [](Inst* a, i64& off) {
       off = 0;
       while (a->op == ::Op::Add && isC(a->args[1])) {
@@ -327,31 +333,75 @@ struct Sel : ISel {
       }
       return a;
     };
+    struct Open {
+      Inst* base;
+      i64 off0;
+      u32 size, n, L, want;
+      Inst* st[4];
+      u8 cnt;
+    };
     for (Block* b : f.blocks) {
-      Inst* prev = nullptr;
+      Vec<Open> open;
       for (Inst* i : b->insts) {
         if (i->dead)
           continue;
-        if (i->op == ::Op::VStore && i->imm < 2) {
+        if (i->op == ::Op::VStore) {
+          u32 n = i->imm >= 2 ? (u32)i->imm : 1;
           u32 L = lg(laneBytes(i->args[1]->ty)), s = lg(i->size);
-          if (L == s + 1) {
-            if (prev && prev->size == i->size && prev->args[1]->ty == i->args[1]->ty) {
-              i64 o0, o1;
-              Inst *b0 = splitOff(prev->args[0], o0), *b1 = splitOff(i->args[0], o1);
-              if (b0 == b1 && o1 - o0 == 8) {
-                vpairHi[prev->id] = i;
-                vpairLo[i->id] = prev;
-                prev = nullptr;
+          if (L == s + 1 || L == s + 2) {
+            u32 want = L == s + 1 ? 2u : 4u, step = (16u / want) * n;
+            i64 off;
+            Inst* base = splitOff(i->args[0], off);
+            bool matched = false;
+            for (u32 k = 0; k < open.n; k++) {
+              Open& o = open[k];
+              if (o.base != base)
                 continue;
+              bool ok = o.size == i->size && o.n == n && o.L == L && o.st[0]->args[1]->ty == i->args[1]->ty &&
+                        off == o.off0 + (i64)o.cnt * (i64)step;
+              if (ok && want == 4)
+                for (u32 f0 = 0; f0 < n; f0++)
+                  if (vshrnInfo[i->args[1 + f0]->id].sat != vshrnInfo[o.st[0]->args[1 + f0]->id].sat)
+                    ok = false;
+              if (ok) {
+                o.st[o.cnt++] = i;
+                if (o.cnt == o.want) {
+                  u32 gid = vstoreGrps.n + 1;
+                  vstoreGrps.push(StoreGrp{o.st[0]});
+                  for (u32 m = 0; m < o.want; m++) {
+                    vstoreGid[o.st[m]->id] = gid;
+                    vstoreGpos[o.st[m]->id] = (u8)m;
+                    vstoreGlen[o.st[m]->id] = (u8)o.want;
+                  }
+                  open[k] = open[--open.n];
+                }
+                matched = true;
+              } else {
+                open[k] = open[--open.n];
               }
+              break;
             }
-            prev = i;
+            if (!matched) {
+              Open o{base, off, i->size, n, L, want, {i, nullptr, nullptr, nullptr}, 1};
+              open.push(o);
+            }
             continue;
           }
-          prev = nullptr;
-        } else if (i->op == ::Op::Load || i->op == ::Op::Store || i->op == ::Op::VLoad ||
-                   i->op == ::Op::Call || i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
-          prev = nullptr;
+          open.clear();
+        } else if (i->op == ::Op::VLoad) {
+          i64 loff;
+          Inst* lbase = splitOff(i->args[0], loff);
+          u32 ln = i->imm >= 2 ? (u32)i->imm : 1;
+          i64 lbytes = (i64)((16u >> (lg(laneBytes(i->ty)) - lg(i->size))) * ln);
+          for (u32 k = open.n; k-- > 0;) {
+            Open& o = open[k];
+            i64 sbytes = (i64)((16u / o.want) * o.n * o.cnt);
+            if (o.base == lbase && loff < o.off0 + sbytes && loff + lbytes > o.off0)
+              open[k] = open[--open.n];
+          }
+        } else if (i->op == ::Op::Load || i->op == ::Op::Store || i->op == ::Op::Call ||
+                   i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
+          open.clear();
         }
       }
     }
@@ -1090,6 +1140,25 @@ struct Sel : ISel {
       cur = d;
     }
   }
+  u32 neonNarrowOne(Inst* val, u32 L, u32 dstFinal, bool hi) {
+    bool f = isVecFloat(val->ty);
+    Shrn sh = vshrnInfo.n ? vshrnInfo[val->id] : Shrn{};
+    u32 rv = (sh.shift || sh.sat) ? reg(sh.src) : reg(val);
+    u32 d = dstFinal ? dstFinal : newV(RC_VEC);
+    if (sh.shift) {
+      MInst x = hi ? mR(VSHRN, d, d, rv) : vu(VSHRN, d, rv, sh.shift);
+      x.imm = sh.shift;
+      x.aux = (4u << L) | (u32)sh.round << 6;
+      put(x);
+    } else {
+      u16 op = f ? VFCVTN : sh.sat ? VUQXTN
+                                   : VXTN;
+      MInst x = hi ? mR(op, d, d, rv) : mI(op, d, rv, f ? 0 : (i64)(L - 1));
+      x.imm = f ? 0 : (i64)(L - 1);
+      put(x);
+    }
+    return d;
+  }
   u32 neonNarrow(Inst* val, u32 L, u32 s, u32 dstFinal, bool hi = false) {
     bool f = isVecFloat(val->ty);
     Shrn sh = vshrnInfo.n ? vshrnInfo[val->id] : Shrn{};
@@ -1113,19 +1182,58 @@ struct Sel : ISel {
     }
     return rv;
   }
+  void neonNarrowGrp(Inst* i) {
+    u32 gid = vstoreGid[i->id] - 1, pos = vstoreGpos[i->id], len = vstoreGlen[i->id];
+    StoreGrp& g = vstoreGrps[gid];
+    u32 n = i->imm >= 2 ? (u32)i->imm : 1;
+    u32 L = lg(laneBytes(i->args[1]->ty)), s = lg(i->size);
+    for (u32 k = 0; k < n; k++) {
+      Inst* val = i->args[1 + k];
+      if (len == 2) {
+        if (pos == 0)
+          g.regs[k] = neonNarrow(val, L, s, 0);
+        else
+          neonNarrow(val, L, s, g.regs[k], true);
+      } else {
+        bool hi1 = (pos & 1) != 0, hi2 = (pos >> 1) != 0;
+        if (!hi1) {
+          g.tmp[k] = neonNarrowOne(val, L, 0, false);
+        } else {
+          neonNarrowOne(val, L, g.tmp[k], true);
+          u8 sat = vshrnInfo.n ? vshrnInfo[val->id].sat : 0;
+          u16 op = sat ? VUQXTN : VXTN;
+          if (!hi2) {
+            g.regs[k] = newV(RC_VEC);
+            put(mI(op, g.regs[k], g.tmp[k], (i64)s));
+          } else {
+            MInst x = mR(op, g.regs[k], g.regs[k], g.tmp[k]);
+            x.imm = (i64)s;
+            put(x);
+          }
+        }
+      }
+    }
+    if (pos + 1 < len)
+      return;
+    if (n == 1) {
+      MInst m = mS(STRQ, 0, g.regs[0], 0);
+      addrMode(g.first->args[0], m, 0, 16);
+      put(m);
+    } else {
+      for (u32 k = 0; k < n; k++)
+        vmove(V0 + 28 + k, g.regs[k]);
+      MInst m = mP(VSTSEG);
+      m.nu = 1;
+      m.r[0] = reg(g.first->args[0]);
+      m.imm = n;
+      m.aux = s | 4u;
+      put(m);
+    }
+  }
   void neonTruncStore(Inst* i, Inst* a, Inst* val, u32 L) {
     u32 s = lg(i->size), bytes = 16u >> (L - s);
-    if (vpairHi.n && vpairHi[i->id]) {
-      vpairReg[i->id] = neonNarrow(val, L, s, 0);
-      return;
-    }
-    if (vpairLo.n && vpairLo[i->id]) {
-      Inst* lo = vpairLo[i->id];
-      u32 dst = vpairReg[lo->id];
-      neonNarrow(val, L, s, dst, true);
-      MInst m = mS(STRQ, 0, dst, 0);
-      addrMode(lo->args[0], m, 0, 16);
-      put(m);
+    if (vstoreGid.n && vstoreGid[i->id]) {
+      neonNarrowGrp(i);
       return;
     }
     u32 rv = neonNarrow(val, L, s, 0);
@@ -1201,6 +1309,10 @@ struct Sel : ISel {
     }
   }
   void segStore(Inst* i) {
+    if (!sve && vstoreGid.n && vstoreGid[i->id]) {
+      neonNarrowGrp(i);
+      return;
+    }
     u32 n = (u32)i->imm, s = lg(i->size), L = lg(laneBytes(i->args[1]->ty));
     for (u32 k = 0; k < n; k++) {
       Inst* val = i->args[1 + k];
