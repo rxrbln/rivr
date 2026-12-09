@@ -659,26 +659,29 @@ the runs):
 | Richards (ms, C++ -O2) | 370 | 346 | 302 | 292 | 178 | 0.59x |
 
 Full run on the same HP rx2660 (Itanium 2 9140M, 1.67 GHz, `PIN=6`, sibling CPU
-7 idle, gcc 16.1.0 `-mtune=itanium2`), master `f112ff8` (after post-increment
-`ld.a` speculation, `pmpy2.r`/half-width `pmpyshr2`, `tbit` + predicated ALU
-folding, `br.cloop` latch folding, shared doubled-word rotates, and inactive
-copy-hinted regalloc preservation):
+7 idle, gcc 16.1.0 `-mtune=itanium2`, GCC reference rows from `f112ff8` on the
+same machine), master `9d5cdf3` (after post-increment `ld.a` speculation,
+`pmpy2.r`/half-width `pmpyshr2`, `tbit` + predicated ALU folding, `br.cloop`
+latch folding, shared doubled-word rotates, inactive copy-hinted regalloc,
+`cmp4`/`tbit` without `extr`, GP-relative `addl` + `MMI` priority + static
+indirect calls, probability-aware return predication, stacked-local
+`renameFalse`, and multimedia `unpack.l`/`pack2.uss`/`padd.uuu`):
 
-| HP rx2660 (`ia64`, `f112ff8`) | rivr `-O2` scalar | rivr `-O2` vec | gcc `-O2` | gcc `-O3` native | rivr vs gcc `-O2` |
+| HP rx2660 (`ia64`, `9d5cdf3`) | rivr `-O2` scalar | rivr `-O2` vec | gcc `-O2` | gcc `-O3` native | rivr vs gcc `-O2` |
 |---|---:|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 47.5 | — | 59.4 | — | 0.80x |
-| Dhrystone (DMIPS) | 16818 | — | 6007 | — | 2.80x |
-| UTF-8 ascii / count / lead (MB/s) | 400 / 509 / 308 | 401 / 509 / 2449 | 401 / 270 / 345 | 401 / 270 / 2510 | 1.00x / 1.89x / 7.10x |
-| UTF-8 latin1 / valid-a / valid-m | 344 / 379 / 120 | 353 / 382 / 120 | 347 / 401 / 151 | 1462 / 401 / 147 | 1.02x / 0.95x / 0.79x |
-| Adler-32 bytes / sums (MB/s) | 1315 / 320 | 1315 / 320 | 526 / 180 | 526 / 180 (zlib 1136) | 2.50x / 1.78x |
-| image rgba-y / planar-y / ycbcr / blend | 185 / 309 / 77 / 177 | 186 / 245 / 76 / 161 | 105 / 134 / 71 / 46 | 203 / 527 / 71 / 374 | 1.76x / 2.31x / 1.08x / 3.85x |
-| image adds / thresh / blur / sobel | 316 / 345 / 164 / 91 | 295 / 345 / 164 / 91 | 316 / 270 / 164 / 117 | 557 / 270 / 164 / 117 | 1.00x / 1.28x / 1.00x / 0.78x |
-| LINPACK 100 / 100-u / 500 / 500-u | 550 / 313 / 573 / 330 | 550 / 313 / 573 / 330 | 217 / 255 / 214 / 253 | 218 / 255 / 214 / 253 | 2.53x / 1.23x / 2.68x / 1.30x |
-| SciMark FFT / SOR / MC / sparse / LU | 168 / 435 / 92 / 249 / 575 | 168 / 435 / 92 / 249 / 575 | 136 / 439 / 92 / 242 / 222 | 136 / 478 / 92 / 242 / 222 | 1.24x / 0.99x / 1.00x / 1.03x / 2.59x |
-| SciMark composite (MFLOPS) | 304 | 304 | 226 (213 scalar) | 234 | 1.35x (`-O2`), 1.30x (`-O3`) |
-| CoreMark workloads (iter/s) | 6492 | 6472 | 4952 | 4863 | 1.31x (+51.4% vs `ec03888`) |
-| Richards (ms, lower is better) | 267.3 | 267.6 | 179.0 | 177.8 | 0.67x (-11.5% vs `ec03888`) |
-| nn16 matvec / matmul / relu / gelu / sm | 77 / 76 / 62 / 11 / 7 | 77 / 76 / 62 / 11 / 7 | — | — | — |
+| SHA-256 (MB/s) | 61.0 | — | 59.4 | — | 1.03x (+28% vs `f112ff8`) |
+| Dhrystone (DMIPS) | 17440 | — | 6007 | — | 2.90x |
+| UTF-8 ascii / count / lead (MB/s) | 391 / 508 / 310 | 395 / 508 / 3132 | 401 / 270 / 345 | 401 / 270 / 2510 | 0.99x / 1.88x / 9.08x |
+| UTF-8 latin1 / valid-a / valid-m | 359 / 527 / 130 | 1856 / 487 / 128 | 347 / 401 / 151 | 1462 / 401 / 147 | 5.35x / 1.31x / 0.86x |
+| Adler-32 bytes / sums (MB/s) | 1315 / 320 | 1315 / 319 | 526 / 180 | 526 / 180 (zlib 1136) | 2.50x / 1.78x |
+| image rgba-y / planar-y / ycbcr / blend | 182 / 247 / 85 / 162 | 183 / 297 / 84 / 187 | 105 / 134 / 71 / 46 | 203 / 527 / 71 / 374 | 1.74x / 2.22x / 1.20x / 4.07x |
+| image adds / thresh / blur / sobel | 303 / 331 / 262 / 116 | 1618 / 345 / 268 / 117 | 316 / 270 / 164 / 117 | 557 / 270 / 164 / 117 | 5.12x / 1.28x / 1.63x / 1.00x |
+| LINPACK 100 / 100-u / 500 / 500-u | 553 / 338 / 573 / 355 | 553 / 338 / 573 / 355 | 217 / 255 / 214 / 253 | 218 / 255 / 214 / 253 | 2.55x / 1.33x / 2.68x / 1.40x |
+| SciMark FFT / SOR / MC / sparse / LU | 169 / 435 / 96 / 258 / 575 | 169 / 435 / 96 / 258 / 575 | 136 / 439 / 92 / 242 / 222 | 136 / 478 / 92 / 242 / 222 | 1.24x / 0.99x / 1.04x / 1.07x / 2.59x |
+| SciMark composite (MFLOPS) | 307 | 307 | 226 (213 scalar) | 234 | 1.36x (`-O2`), 1.31x (`-O3`) |
+| CoreMark workloads (iter/s) | 6568 | 6567 | 4952 | 4863 | 1.33x (+53.2% vs `ec03888`) |
+| Richards (ms, lower is better) | 259.5 | 259.5 | 179.0 | 177.8 | 0.69x (-14.1% vs `ec03888`) |
+| nn16 matvec / matmul / relu / gelu / sm | 114 / 111 / 85 / 12 / 9 | 114 / 111 / 85 / 12 / 9 | — | — | +48% / +46% / +37% vs `f112ff8` |
 
 LINPACK's rolled `daxpy` and SciMark's LU counted with `i32` (now
 `isize`): as counted loops they pipeline (15 stages, a cycle per element), 4.8x; the
