@@ -443,13 +443,35 @@ struct RISCV : Target {
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
+  bool addImm(const MInst& m, u32& r, i64& k) override {
+    if (m.op != ADDI || m.r[0] != m.r[1] || !m.r[0] || (m.flags & (MF_FRAME | MF_INARG | MF_DATA)))
+      return false;
+    r = m.r[0];
+    k = m.imm;
+    return true;
+  }
+  bool dispFits(const MInst& m, i64 d) override {
+    if ((m.flags & (MF_FRAME | MF_INARG | MF_DATA)) || !fits12(d))
+      return false;
+    u8 fmt = info[m.op].fmt;
+    return fmt == F_LD || fmt == F_S;
+  }
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  bool reloadCopy(u32 d, u32 s, MInst& m) override {
+    if (ri.cls[d] != ri.cls[s] || ri.cls[d] == RC_VEC)
+      return false;
+    m = mMV(d, s);
+    if (ri.cls[d] == RC_FP)
+      m.op = P_FMV;
+    return true;
+  }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override { return m.op >= VZEXT_VF2 && m.op <= VNSRL_WI; }
   bool remat(const MInst& m) override {
     return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || ((m.op == LUI || m.op == P_LA) && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO) || m.op == FLI);
   }
+  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 2 : 1; }
   // li sequences, addresses, float constants from integer registers
   bool invariant(const MInst& m) override {
     switch (m.op) {

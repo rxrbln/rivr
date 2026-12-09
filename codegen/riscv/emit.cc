@@ -417,14 +417,21 @@ bool RISCV::enableExt(std::string_view name) {
   if (all || name == "c") {
     ext |= EXT_C;
     elfFlags |= 1;  // EF_RISCV_RVC
-    // most 16-bit forms reach x8..x15 only: a0..a5 first
+    // most 16-bit forms reach x8..x15 and f8..f15 only: a0..a5, fa0..fa5 first
     static const u32 corder[] = {15, 14, 13, 12, 11, 10, 28, 29, 30, 31, 17, 16,
                                  9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
+    static const u32 cforder[] = {15, 14, 13, 12, 11, 10, 0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 17, 16,
+                                  8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
     ri.order[RC_INT].clear();
     for (u32 r : corder)
       ri.order[RC_INT].push(r);
-    for (u32 r = 8; r < 16; r++)
+    ri.order[RC_FP].clear();
+    for (u32 r : cforder)
+      ri.order[RC_FP].push(F0 + r);
+    for (u32 r = 8; r < 16; r++) {
       ri.spread.set(r);
+      ri.spread.set(F0 + r);
+    }
   }
   return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zfa" || name == "zicclsm" || name == "v" || name == "zvbb" ||
          name == "c" || name == "zfh" || name == "zfhmin" || name == "zvfhmin" || name == "zvfh";
@@ -547,7 +554,7 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
     s.bytes = bytes;
     s.addr = (u8)(1 << s.base);
   };
-  if (m.op >= VSETVLI && m.op <= VSSE64)
+  if (m.op >= VSETVLI && m.op <= VSSE64 && m.op != VMV1R_V)
     s.uses.push(VL);
   switch (m.op) {
   case LB:
@@ -557,9 +564,9 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case LW:
   case LWU: mem(OC_LOAD, false, 4); break;
   case LD: mem(OC_LOAD, false, 8); break;
-  case FLH: mem(OC_FLOAD, false, 2); break;
-  case FLW: mem(OC_FLOAD, false, 4); break;
-  case FLD: mem(OC_FLOAD, false, 8); break;
+  case FLH: mem(OC_LOAD, false, 2); break;
+  case FLW: mem(OC_LOAD, false, 4); break;
+  case FLD: mem(OC_LOAD, false, 8); break;
   case SB: mem(OC_STORE, true, 1); break;
   case SH:
   case FSH: mem(OC_STORE, true, 2); break;
@@ -648,8 +655,8 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case VSSE8:
   case VSSE16:
   case VSSE32:
-  case VSSE64: mem(OC_STORE, true, 0); break;
-  // multiplies and reductions (the multi-cycle vector unit)
+  case VSSE64: mem(OC_VALU, true, 0); break;
+  // multiplies, reductions and vector-to-scalar transfers (the multi-cycle vector unit)
   case VMUL_VV:
   case VMUL_VX:
   case VREDSUM_VS:
@@ -657,7 +664,9 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case VREDOR_VS:
   case VREDXOR_VS:
   case VWREDSUMU_VS:
-  case VFREDUSUM_VS: s.cls = OC_VMUL; break;
+  case VFREDUSUM_VS:
+  case VCPOP_M:
+  case VMV_X_S: s.cls = OC_VMUL; break;
   case VFADD_VV:
   case VFSUB_VV:
   case VFMUL_VV:
@@ -851,12 +860,6 @@ void RISCV::afterAlloc(MFunc& f) {
 
 void RISCV::finalize(MFunc& f) {
   i64 off = alignUp(f.outArgs, 8);
-  for (MSlot& s : f.slots) {
-    off = alignUp(off, s.align);
-    s.offset = off;
-    off += s.size;
-  }
-  off = alignUp(off, 8);
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < NPHYS; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
@@ -867,6 +870,11 @@ void RISCV::finalize(MFunc& f) {
   if (f.hasCalls) {
     raOff = off;
     off += 8;
+  }
+  for (MSlot& s : f.slots) {
+    off = alignUp(off, s.align);
+    s.offset = off;
+    off += s.size;
   }
   i64 F = alignUp(off, 16);
   if (F > INT32_MAX - 0x1000)

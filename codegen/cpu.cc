@@ -718,9 +718,9 @@ static const OpCost rvio[OC_COUNT] = {
 // SpacemiT X100 (K3), measured there (tests/bench/rvlat.cc; no public timing
 // manual): four a cycle, three ALUs 1; mulw 2, mul 3, one a cycle; div 4 every
 // 3 cycles; two loads a cycle, 3; FP add 3, multiply 4, fma 5, two a cycle;
-// fdiv.d 19 every 18 (fdiv.s 11); one vector operation a cycle, loads among
-// them (FP loads share the class), stores every 2 cycles; vector ALU 3,
-// multiply 3-4, reductions 5, float 4-5; vector registers not renamed
+// fdiv.d 19 every 18 (fdiv.s 11); one vector operation a cycle, vector loads
+// (OC_FLOAD) and stores among them; scalar FP loads use K3_LSU (OC_LOAD);
+// vector ALU 3, multiply 3-4, reductions 5, float 4-5; vector registers not renamed
 enum { K3_ALU = 7,
        K3_MUL = 8,
        K3_DIV = 16,
