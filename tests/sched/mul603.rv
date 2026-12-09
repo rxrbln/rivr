@@ -1,7 +1,8 @@
 // sched: ppc 603
 // the 603's multiply takes five cycles in its one integer unit, the load
-// two in the load/store unit: the critical path's mullw goes first
-// plain: lwz addi mullw
+// two in the load/store unit: the critical path's mullw goes first;
+// without --cpu ppc is scheduled for 7400 too
+// plain: mullw lwz addi
 // order: mullw lwz addi
 // cycles: 9 -> 7
 pub fn i32 k(*i32 p, i32 a, i32 b) {
