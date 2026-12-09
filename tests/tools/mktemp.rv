@@ -11,7 +11,7 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
-import std.proc;
+import std.crypto;
 
 const i64 O_EXCL = 0x80;
 
@@ -39,14 +39,6 @@ fn *u8 find_env(**u8 envp, *u8 key) {
             return &e[n + 1];
     }
     null
-}
-
-fn u64 next_rand(*u64 state) {
-    u64 x = *state + 0x9e3779b97f4a7c15;
-    *state = x;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111eb;
-    x ^ (x >> 31)
 }
 
 fn isize main(isize argc, **u8 argv) {
@@ -84,15 +76,20 @@ fn isize main(isize argc, **u8 argv) {
         return 1;
     }
 
-    i64 sec = 0, nsec = 0;
-    clock_gettime(CLOCK_REALTIME, &sec, &nsec);
-    u64 seed = (sec as u64 << 32) ^ nsec as u64 ^ (getpid() as u64 * 0x9e3779b9);
     *u8 chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    isize xlen = xend - xstart;
+    *u8 rbuf = alloc(xlen as i64);
+    defer free(rbuf);
 
     for (isize attempt = 0; attempt < 100; attempt += 1) {
+        if !rand_bytes(rbuf, xlen) {
+            if (!o.quiet)
+                fprintf(2, "mktemp: failed to read random bytes\n");
+            return 1;
+        }
         *u8 p = path.c();
-        for (isize i = xstart; i < xend; i += 1)
-            p[i] = chars[(next_rand(&seed) % 62) as isize];
+        for (isize i = 0; i < xlen; i += 1)
+            p[xstart + i] = chars[(rbuf[i] % 62) as isize];
 
         if o.dry_run {
             Stat st;
