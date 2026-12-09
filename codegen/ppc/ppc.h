@@ -170,6 +170,7 @@ enum Op : u16 {
   VPKUWUM,
   VPKUDUM,
   VMULOUH,
+  VMULOSH,
   VADDUBS,
   VADDUHS,
   VADDUWS,

@@ -151,6 +151,7 @@ static const char* names[] = {
     "vpkuwum",
     "vpkudum",
     "vmulouh",
+    "vmulosh",
     "vaddubs",
     "vadduhs",
     "vadduws",
@@ -617,6 +618,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   case VMULUWM:
   case VMULOUH:
+  case VMULOSH:
   case VMSUMUHM:
   case VMLADDUHM: s.cls = OC_VMUL; break;
   case VPERM:
@@ -1244,6 +1246,7 @@ struct PpcEmitter : Emitter {
     case VPKUWUM:
     case VPKUDUM:
     case VMULOUH:
+    case VMULOSH:
     case VADDUBS:
     case VADDUHS:
     case VADDUWS:
@@ -1266,7 +1269,7 @@ struct PpcEmitter : Emitter {
     case VBPERMQ: {
       static const u16 xo[] = {0, 64, 128, 192, 1024, 1088, 1152, 1216, 1028, 1156, 1220, 1284, 137, 260, 324,
                                388, 1476, 516, 580, 644, 1732, 772, 836, 900, 964, 4, 68, 132, 196, 12, 76,
-                               140, 268, 332, 396, 14, 78, 1102, 72, 512, 576, 640,
+                               140, 268, 332, 396, 14, 78, 1102, 72, 328, 512, 576, 640,
                                770, 834, 898, 962, 258, 322, 386, 450, 514, 578, 642, 706, 2, 66, 130, 194};
       b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.op == VBPERMQ ? 1356u : xo[m.op - VADDUBM]));
       break;

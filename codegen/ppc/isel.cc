@@ -1601,8 +1601,8 @@ struct Sel : ISel {
     // plus the cross products (vmsumuhm, b's halves rotated) shifted up by 16,
     // none where both high halves are zero
     case ::Op::Mul: {
-      if (k == 2 && laneMax(a) <= 0xffff && laneMax(b) <= 0xffff) {
-        put(mR(VMULOUH, v(i), reg(a), reg(b)));
+      if (k == 2 && ((i->aux & 1) || (laneMax(a) <= 0xffff && laneMax(b) <= 0xffff))) {
+        put(mR((i->aux & 1) ? VMULOSH : VMULOUH, v(i), reg(a), reg(b)));
         break;
       }
       u32 ra = reg(a), rb = reg(b), z = vsplti(2, 0), x = v(i), lo = 0, s = 0;
