@@ -1478,7 +1478,9 @@ struct A32Emitter : Emitter {
                                                 : 0xF4000A0F) |
           dd(qLow(a)) | d << 16);
       break;
-    case NMOVL: b32((m.aux ? 0xF2800A10 : 0xF3800A10) | 1u << (19 + (u32)m.imm) | dd(qLow(d)) | dm(qLow(a))); break;
+    case NMOVL:
+      b32(((m.aux & 1) ? 0xF2800A10 : 0xF3800A10) | ((8u << (u32)m.imm) | (m.aux >> 1)) << 16 | dd(qLow(d)) | dm(qLow(a)));
+      break;
     case NMOVN: b32(0xF3B20200 | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
     case NQMOVUN: b32(0xF3B20240 | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
     case NFOLD: b32(0xF2200110 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(a) + 1)); break;

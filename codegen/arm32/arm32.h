@@ -288,7 +288,8 @@ struct ARM32 : Target {
   bool remat(const MInst& m) override { return (m.op == P_LI || m.op == P_LA || m.op == P_LAF) && m.nd == 1; }
   // constants, addresses, float constants from integer registers
   bool invariant(const MInst& m) override {
-    return remat(m) || m.op == VMOVI || m.op == VMOVSR || m.op == VMOVDRR || (m.op == ADDI && (m.flags & MF_FRAME));
+    return remat(m) || m.op == VMOVI || m.op == VMOVSR || m.op == VMOVDRR || m.op == NDUP || m.op == NDUPS ||
+           (m.op == ADDI && (m.flags & MF_FRAME));
   }
   // movw, movt (plus add pc when PIC)
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? (pic ? 3 : 2) : 1; }

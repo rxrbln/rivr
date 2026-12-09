@@ -52,7 +52,7 @@ struct Sel : ISel {
   ARM32& T;
   Vec<Shrn> vshrn;
   Vec<Inst*> vabs, vminA, vminB, vqmovun;
-  Vec<u8> vskip, vnarrow, wmul, wadd, invMask;
+  Vec<u8> vskip, vnarrow, wmul, wadd, wshl, invMask;
   Sel(IRModule& m, IRFunc& fn, MFunc& out, ARM32& t) : ISel(m, fn, out), T(t) {
     vec = neonForms;
     nvec = countof(neonForms);
@@ -77,6 +77,7 @@ struct Sel : ISel {
     vnarrow.resize(f.nextId);
     wmul.resize(f.nextId);
     wadd.resize(f.nextId);
+    wshl.resize(f.nextId);
     invMask.resize(f.nextId);
     auto splatConst = [](Inst* x, u32 bytes, u64 val) {
       if (x->op != ::Op::VSplat || !isC(x->args[0]))
@@ -224,6 +225,7 @@ struct Sel : ISel {
       chg = false;
       wmul.fill(0);
       wadd.fill(0);
+      wshl.fill(0);
       for (Block* b : f.blocks)
         for (Inst* u : b->insts) {
           if (u->dead || (u->ty != IT_V16 && u->ty != IT_V32) || vskip[u->id] || vabs[u->id] || vnarrow[u->id] == 2)
@@ -252,6 +254,14 @@ struct Sel : ISel {
               else if (narrowFit(x, L, true))
                 wadd[u->id] = 4;
             }
+          } else if (u->op == ::Op::Shl && isC(u->args[1]) && vnarrow[u->args[0]->id] && u->args[0]->op != ::Op::VSplat) {
+            u32 nb = 8u << (L - 1);
+            if (u->args[1]->imm >= 1 && u->args[1]->imm < (i64)nb) {
+              if (narrowFit(u->args[0], L, false))
+                wshl[u->id] = 1;
+              else if (narrowFit(u->args[0], L, true))
+                wshl[u->id] = 2;
+            }
           }
         }
       for (Block* b : f.blocks)
@@ -262,7 +272,7 @@ struct Sel : ISel {
           for (Inst* u : i->users) {
             if (u->op == ::Op::DbgValue)
               continue;
-            bool used = wmul[u->id] || (vnarrow[u->id] == 2 && u->args[1] == i) ||
+            bool used = wmul[u->id] || wshl[u->id] || (vnarrow[u->id] == 2 && u->args[1] == i) ||
                         (wadd[u->id] && i->op != ::Op::VSplat &&
                          (wadd[u->id] <= 2 || u->op == ::Op::Add || u->args[1] == i));
             if (!used)
@@ -1094,6 +1104,12 @@ struct Sel : ISel {
         std::swap(la, lb);
       MInst x = mR(sub ? (wide ? NSUBW : NSUBL) : (wide ? NADDW : NADDL), v(i), reg(la), reg(lb));
       x.imm = (lanes(i->ty) - 1) | uns << 2;
+      put(x);
+      return;
+    }
+    if (wshl.n && wshl[i->id]) {
+      MInst x = mI(NMOVL, v(i), reg(i->args[0]), lanes(i->ty) - 1);
+      x.aux = (wshl[i->id] == 2 ? 1u : 0u) | (u32)i->args[1]->imm << 1;
       put(x);
       return;
     }
