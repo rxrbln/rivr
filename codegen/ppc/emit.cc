@@ -1545,7 +1545,7 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});
   putN(o.text, 18u << 26 | 1, 4, bigEndian);
-  if (mainTy == IT_I64)
+  if (w32 && mainTy == IT_I64)
     putN(o.text, 31u << 26 | 4 << 21 | 3 << 16 | 4 << 11 | 444 << 1, 4, bigEndian);  // mr r3, r4: low word
   if (!mainRet)
     putN(o.text, dform(14, R3, 0, 0), 4, bigEndian);

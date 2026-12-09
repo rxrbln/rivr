@@ -109,11 +109,13 @@ struct Sel : ISel {
     nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
     foldsData = true;
     // POWER8 little endian: lane order matters to extending loads, truncating
-    // stores, VFirst and byte permutes, lanes in memory order then (lxvd2x and
-    // xxswapd, as GCC)
+    // or partial stores, VFirst and byte permutes, lanes in memory order then
+    // (lxvd2x and xxswapd, as GCC)
     for (Block* b : f.blocks)
       for (Inst* i : b->insts)
-        swapLE |= vsx() && !be && (i->op == ::Op::VFirst || i->op == ::Op::VPerm || narrow(i));
+        swapLE |= vsx() && !be &&
+                  (i->op == ::Op::VFirst || i->op == ::Op::VPerm || narrow(i) ||
+                   (i->op == ::Op::VStore && i->aux == 4 && i->size < 16));
   }
   bool swapLE = false;
   static bool narrow(Inst* i) {
@@ -590,10 +592,16 @@ struct Sel : ISel {
     m.index = (u8)x;
   }
 
-  // update forms (pre: lwzu, stfdu): not lwa (no D form), DS forms (ldu,
-  // stdu) only at multiples of 4
+  // update forms (pre: lwzu, stfdu): not lwa (no D form), not byte-reversed
+  // loads/stores (*brx), DS forms (ldu, stdu) only at multiples of 4
   bool updateOk(Inst* m, Inst* u, i64 c, bool pre) override {
     bool st = m->op == ::Op::Store;
+    if (st) {
+      Inst* b = m->args[1];
+      if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b))
+        return false;
+    } else if (Inst* ru = realUser(m); ru && ru->op == ::Op::Bswap && swapLoad(ru))
+      return false;
     bool f = isFloatTy(st ? m->args[1]->ty : m->ty);
     if (!f && m->size == 8 && (c & 3))
       return false;
@@ -757,10 +765,8 @@ struct Sel : ISel {
     case ::Op::FLe: {
       // isel of 1 or 0 on the bit (a <= b: neither gt nor unordered)
       if (M.features & FT_SELECT) {
-        u32 bit, one = newV(), zero = newV(), t = i->op == ::Op::FLe ? newV() : v(i);
+        u32 bit, one = kreg(1), zero = kreg(0), t = i->op == ::Op::FLe ? newV() : v(i);
         bool tr;
-        put(mI(LI, one, 0, 1));
-        put(mI(LI, zero, 0, 0));
         fcmp(i, bit, tr);
         MInst m = mR(ISEL, t, tr ? one : zero, tr ? zero : one);
         m.imm = bit;
@@ -869,9 +875,7 @@ struct Sel : ISel {
     bool tr, uns, w = w32 || i->imm == 32, full = w32 || i->imm != 32;
     cond(i->op, bit, tr, uns);
     if (M.features & FT_SELECT) {
-      u32 one = newV(), zero = newV();
-      put(mI(LI, one, 0, 1));
-      put(mI(LI, zero, 0, 0));
+      u32 one = kreg(1), zero = kreg(0);
       cmp(i, uns, &bit);
       MInst m = mR(ISEL, d, tr ? one : zero, tr ? zero : one);
       m.imm = bit;
@@ -1127,8 +1131,7 @@ struct Sel : ISel {
   u32 vcount(u32 k, u32 c) {
     if (k < 3)
       return vsplti(k, k == 2 && c >= 16 ? (i64)c - 32 : (i64)c);
-    u32 r = newV(), t = newV(RC_VEC);
-    put(mI(LI, r, 0, c));
+    u32 r = kreg(c), t = newV(RC_VEC);
     put(mI(MTVSRD, t, r, 0));
     put(mR(XXPERMDI, t, t, t));
     return t;
@@ -1327,8 +1330,7 @@ struct Sel : ISel {
     for (u32 o = 0; o < n; o += 4) {
       MInst m = mS(STVEWX, ra, x, 0);
       if (o) {
-        u32 c = newV();
-        put(mI(LI, c, 0, o));
+        u32 c = kreg(o);
         m.nu = 3;
         m.r[2] = c;
         m.index = 2;
@@ -1487,8 +1489,7 @@ struct Sel : ISel {
     case ::Op::VFirst: {
       if (!vsx())
         fatal("internal: VFirst without VSX");
-      u32 z = newV(), c = newV(RC_VEC), p = newV(RC_VEC), n = newV(RC_VEC), g = newV(RC_VEC), r = newV(), q = newV(), ra = reg(a);
-      put(mI(LI, z, 0, 0));
+      u32 z = kreg(0), c = newV(RC_VEC), p = newV(RC_VEC), n = newV(RC_VEC), g = newV(RC_VEC), r = newV(), q = newV(), ra = reg(a);
       put(mI(LVSL, c, z, 0));
       if (!be) {
         u32 f = vsplti(0, 15), d = newV(RC_VEC);
