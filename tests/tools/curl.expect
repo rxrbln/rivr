@@ -37,6 +37,38 @@ E: curl: (22) The requested URL returned error: 404
 == GET -L /redir
 -- exit 0
 hello world
+== H2 GET -i /hello
+-- exit 0
+HTTP/2 200
+content-type: text/plain
+x-dyn: cached
+x-huff: h2-works!
+x-dyn: cached
+
+hello h2
+== H2 HEAD /hello
+-- exit 0
+HTTP/2 200
+content-type: text/plain
+x-dyn: cached
+x-huff: h2-works!
+x-dyn: cached
+
+== H2 POST /echo
+-- exit 0
+method=POST x-test=h2ok body=a=1&b=2
+== H2 PING /ping
+-- exit 0
+pong
+== H2 GET big flow-control
+-- exit 0
+cmp ok
+== H2 GET -f /404
+-- exit 22
+E: curl: (22) The requested URL returned error: 404
+== H2 GET -L /redir
+-- exit 0
+hello h2
 == FTP RETR /hello.txt
 -- exit 0
 hello world
@@ -101,22 +133,25 @@ Usage: curl [OPTION]... URL
 Transfer a URL over HTTP, HTTPS, FTP, or TFTP.
 
 Mandatory arguments to long options are mandatory for short options too.
-  -X, --request=METHOD    specify request method to use
-  -H, --header=HEADER     pass custom header to server
-  -d, --data=DATA         HTTP POST data
-  -T, --upload-file=FILE  transfer local FILE to destination
-  -u, --user=USER[:PASS]  server user and password
-  -I, --head              show document info only
-  -i, --include           include response headers in the output
-  -o, --output=FILE       write output to FILE instead of stdout
-  -s, --silent            silent mode
-  -S, --show-error        show error even when -s is used
-  -f, --fail              fail with exit code 22 on HTTP errors (>= 400)
-  -L, --location          follow redirects
-  -k, --insecure          allow insecure server connections
-  -v, --verbose           make the operation more talkative
-  -A, --user-agent=NAME   send User-Agent NAME to server
-      --help              display this help and exit
+  -X, --request=METHOD         specify request method to use
+  -H, --header=HEADER          pass custom header to server
+  -d, --data=DATA              HTTP POST data
+  -T, --upload-file=FILE       transfer local FILE to destination
+  -u, --user=USER[:PASS]       server user and password
+  -I, --head                   show document info only
+  -i, --include                include response headers in the output
+  -o, --output=FILE            write output to FILE instead of stdout
+  -s, --silent                 silent mode
+  -S, --show-error             show error even when -s is used
+  -f, --fail                   fail with exit code 22 on HTTP errors (>= 400)
+  -L, --location               follow redirects
+  -k, --insecure               allow insecure server connections
+  -v, --verbose                make the operation more talkative
+  -A, --user-agent=NAME        send User-Agent NAME to server
+      --http1.1                use HTTP/1.1
+      --http2                  use HTTP/2
+      --http2-prior-knowledge  use HTTP/2 without HTTP/1.1 Upgrade
+      --help                   display this help and exit
 == unsupported protocol
 -- exit 1
 E: curl: unsupported protocol: gopher://example.com/

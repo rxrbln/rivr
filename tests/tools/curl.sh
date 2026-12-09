@@ -1,5 +1,5 @@
 #!/bin/sh
-# rivr - loopback HTTP/1.1, FTP, and TFTP test driver for tests/tools/curl.rv
+# rivr - loopback HTTP/1.1, HTTP/2, FTP, and TFTP test driver for tests/tools/curl.rv
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 d=$1
@@ -405,12 +405,312 @@ cc -O2 "$d/srv.c" -o "$d/srv" || exit 1
 cc -O2 "$d/ftpsrv.c" -o "$d/ftpsrv" || exit 1
 cc -O2 "$d/tftpsrv.c" -o "$d/tftpsrv" || exit 1
 
+cat <<'EOF' > "$d/h2srv.c"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static int read_exact(int fd, uint8_t *buf, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        ssize_t r = read(fd, buf + off, n - off);
+        if (r <= 0) return 0;
+        off += (size_t)r;
+    }
+    return 1;
+}
+
+static int write_all(int fd, const uint8_t *buf, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        ssize_t r = write(fd, buf + off, n - off);
+        if (r <= 0) return 0;
+        off += (size_t)r;
+    }
+    return 1;
+}
+
+static int send_frame(int fd, uint8_t type, uint8_t flags, uint32_t sid,
+                      const uint8_t *pay, size_t len) {
+    uint8_t hdr[9];
+    hdr[0] = (uint8_t)(len >> 16);
+    hdr[1] = (uint8_t)(len >> 8);
+    hdr[2] = (uint8_t)(len);
+    hdr[3] = type;
+    hdr[4] = flags;
+    hdr[5] = (uint8_t)((sid >> 24) & 0x7f);
+    hdr[6] = (uint8_t)(sid >> 16);
+    hdr[7] = (uint8_t)(sid >> 8);
+    hdr[8] = (uint8_t)(sid);
+    if (!write_all(fd, hdr, 9)) return 0;
+    if (len > 0 && !write_all(fd, pay, len)) return 0;
+    return 1;
+}
+
+static int read_frame(int fd, uint8_t *type, uint8_t *flags, uint32_t *sid,
+                      uint8_t *pay, size_t cap, size_t *len_out) {
+    uint8_t hdr[9];
+    if (!read_exact(fd, hdr, 9)) return 0;
+    size_t len = ((size_t)hdr[0] << 16) | ((size_t)hdr[1] << 8) | hdr[2];
+    if (len > cap) return 0;
+    if (len > 0 && !read_exact(fd, pay, len)) return 0;
+    *type = hdr[3];
+    *flags = hdr[4];
+    *sid = (((uint32_t)hdr[5] & 0x7f) << 24) | ((uint32_t)hdr[6] << 16) |
+           ((uint32_t)hdr[7] << 8) | hdr[8];
+    *len_out = len;
+    return 1;
+}
+
+static size_t dec_int(const uint8_t *b, size_t n, size_t *p, int pfx) {
+    size_t mask = (1u << pfx) - 1;
+    size_t v = b[(*p)++] & mask;
+    if (v < mask) return v;
+    int m = 0;
+    while (*p < n) {
+        uint8_t c = b[(*p)++];
+        v += (size_t)(c & 0x7f) << m;
+        m += 7;
+        if (!(c & 0x80)) break;
+    }
+    return v;
+}
+
+static void dec_str(const uint8_t *b, size_t n, size_t *p, char *out, size_t cap) {
+    size_t slen = dec_int(b, n, p, 7);
+    size_t cp = slen < cap - 1 ? slen : cap - 1;
+    if (*p + slen <= n) {
+        memcpy(out, b + *p, cp);
+        out[cp] = 0;
+        *p += slen;
+    } else {
+        out[0] = 0;
+        *p = n;
+    }
+}
+
+static void parse_req_hpack(const uint8_t *b, size_t n,
+                            char *method, char *path, char *xtest) {
+    size_t p = 0;
+    while (p < n) {
+        uint8_t c = b[p];
+        if (c & 0x80) {
+            size_t idx = dec_int(b, n, &p, 7);
+            if (idx == 2) strcpy(method, "GET");
+            else if (idx == 3) strcpy(method, "POST");
+            else if (idx == 4) strcpy(path, "/");
+        } else if ((c & 0xe0) == 0x20) {
+            dec_int(b, n, &p, 5);
+        } else {
+            int pfx = (c & 0xc0) == 0x40 ? 6 : 4;
+            size_t idx = dec_int(b, n, &p, pfx);
+            char name[128] = {0}, val[256] = {0};
+            if (idx == 0) dec_str(b, n, &p, name, sizeof(name));
+            else if (idx == 2) strcpy(name, ":method");
+            else if (idx == 4) strcpy(name, ":path");
+            dec_str(b, n, &p, val, sizeof(val));
+            if (strcmp(name, ":method") == 0) snprintf(method, 16, "%s", val);
+            else if (strcmp(name, ":path") == 0) snprintf(path, 256, "%s", val);
+            else if (strcmp(name, "x-test") == 0) snprintf(xtest, 128, "%s", val);
+        }
+    }
+}
+
+static void handle_client(int cfd) {
+    uint8_t preface[24];
+    if (!read_exact(cfd, preface, 24) ||
+        memcmp(preface, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 24) != 0)
+        return;
+
+    // send empty server SETTINGS
+    if (!send_frame(cfd, 4, 0, 0, NULL, 0)) return;
+
+    int conn_win = 65535, stream_win = 65535;
+    char method[16] = "GET", path[256] = "/", xtest[128] = "none";
+    char body[2048] = {0};
+    size_t blen = 0;
+    uint32_t req_sid = 0;
+    int req_done = 0;
+
+    uint8_t pay[32768];
+    while (!req_done) {
+        uint8_t type, flags;
+        uint32_t sid;
+        size_t len;
+        if (!read_frame(cfd, &type, &flags, &sid, pay, sizeof(pay), &len)) return;
+        if (type == 4) {
+            if (!(flags & 1)) {
+                for (size_t off = 0; off + 6 <= len; off += 6) {
+                    uint16_t id = (uint16_t)((pay[off] << 8) | pay[off + 1]);
+                    uint32_t v = ((uint32_t)pay[off + 2] << 24) | ((uint32_t)pay[off + 3] << 16) |
+                                 ((uint32_t)pay[off + 4] << 8) | pay[off + 5];
+                    if (id == 4) stream_win = (int)v;
+                }
+                send_frame(cfd, 4, 1, 0, NULL, 0);
+            }
+        } else if (type == 8 && len == 4) {
+            uint32_t inc = (((uint32_t)pay[0] & 0x7f) << 24) | ((uint32_t)pay[1] << 16) |
+                           ((uint32_t)pay[2] << 8) | pay[3];
+            if (sid == 0) conn_win += (int)inc;
+            else if (sid == req_sid) stream_win += (int)inc;
+        } else if (type == 1) {
+            req_sid = sid;
+            parse_req_hpack(pay, len, method, path, xtest);
+            if (flags & 1) req_done = 1;
+        } else if (type == 0 && sid == req_sid) {
+            size_t cp = len < sizeof(body) - 1 - blen ? len : sizeof(body) - 1 - blen;
+            if (cp > 0) {
+                memcpy(body + blen, pay, cp);
+                blen += cp;
+                body[blen] = 0;
+            }
+            if (flags & 1) req_done = 1;
+        }
+    }
+
+    if (strcmp(path, "/hello") == 0) {
+        // HPACK: dyn table size update (4096), :status 200 (indexed 8),
+        // incremental-indexed content-type: text/plain (Huffman value),
+        // incremental-indexed x-dyn: cached (literal),
+        // literal-without-indexing x-huff: h2-works! (both Huffman),
+        // indexed dyn entry 62 (x-dyn: cached)
+        static const uint8_t hdrs[] = {
+            0x3f, 0xe1, 0x1f,                                           // dyn size update 4096
+            0x88,                                                       // :status: 200
+            0x5f,                                                       // inc idx name 31 (content-type)
+            0x87, 0x49, 0x7c, 0xa5, 0x8a, 0xe8, 0x19, 0xaa,             // huff "text/plain"
+            0x40,                                                       // inc idx literal name
+            0x05, 'x', '-', 'd', 'y', 'n',                              // "x-dyn"
+            0x06, 'c', 'a', 'c', 'h', 'e', 'd',                         // "cached"
+            0x00,                                                       // without idx literal name
+            0x85, 0xf2, 0xb4, 0xf6, 0xcb, 0x2f,                         // huff "x-huff"
+            0x88, 0x9c, 0x4b, 0x78, 0x3d, 0x9d, 0x51, 0xfc, 0x7f,       // huff "h2-works!"
+            0xbe,                                                       // indexed 62 (x-dyn: cached)
+        };
+        if (strcmp(method, "HEAD") == 0) {
+            send_frame(cfd, 1, 0x05, req_sid, hdrs, sizeof(hdrs));
+        } else {
+            send_frame(cfd, 1, 0x04, req_sid, hdrs, sizeof(hdrs));
+            const char *msg = "hello h2\n";
+            send_frame(cfd, 0, 0x01, req_sid, (const uint8_t *)msg, strlen(msg));
+        }
+    } else if (strcmp(path, "/ping") == 0) {
+        // send PING and verify client replies with matching PING ACK
+        const uint8_t ping[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+        send_frame(cfd, 6, 0, 0, ping, 8);
+        int ok = 0;
+        for (int tries = 0; tries < 8; tries++) {
+            uint8_t type, flags;
+            uint32_t sid;
+            size_t len;
+            if (!read_frame(cfd, &type, &flags, &sid, pay, sizeof(pay), &len)) break;
+            if (type == 6 && (flags & 1) && len == 8 && memcmp(pay, ping, 8) == 0) {
+                ok = 1;
+                break;
+            }
+        }
+        uint8_t st = ok ? 0x88 : 0x8e;  // 200 or 500
+        send_frame(cfd, 1, 0x04, req_sid, &st, 1);
+        const char *msg = ok ? "pong\n" : "fail\n";
+        send_frame(cfd, 0, 0x01, req_sid, (const uint8_t *)msg, strlen(msg));
+    } else if (strcmp(path, "/echo") == 0) {
+        uint8_t st = 0x88;
+        send_frame(cfd, 1, 0x04, req_sid, &st, 1);
+        char resp[512];
+        int rlen = snprintf(resp, sizeof(resp), "method=%s x-test=%s body=%s\n", method, xtest, body);
+        send_frame(cfd, 0, 0x01, req_sid, (const uint8_t *)resp, (size_t)rlen);
+    } else if (strcmp(path, "/big") == 0) {
+        // send 300 KiB strictly respecting conn_win and stream_win
+        uint8_t st = 0x88;
+        send_frame(cfd, 1, 0x04, req_sid, &st, 1);
+        size_t total = 300 * 1024;
+        size_t sent = 0;
+        uint8_t chunk[16384];
+        while (sent < total) {
+            while (conn_win <= 0 || stream_win <= 0) {
+                uint8_t type, flags;
+                uint32_t sid;
+                size_t len;
+                if (!read_frame(cfd, &type, &flags, &sid, pay, sizeof(pay), &len)) return;
+                if (type == 8 && len == 4) {
+                    uint32_t inc = (((uint32_t)pay[0] & 0x7f) << 24) | ((uint32_t)pay[1] << 16) |
+                                   ((uint32_t)pay[2] << 8) | pay[3];
+                    if (sid == 0) conn_win += (int)inc;
+                    else if (sid == req_sid) stream_win += (int)inc;
+                } else if (type == 4 && !(flags & 1)) {
+                    send_frame(cfd, 4, 1, 0, NULL, 0);
+                }
+            }
+            size_t left = total - sent;
+            size_t n = left > sizeof(chunk) ? sizeof(chunk) : left;
+            if ((int)n > conn_win) n = (size_t)conn_win;
+            if ((int)n > stream_win) n = (size_t)stream_win;
+            for (size_t i = 0; i < n; i++)
+                chunk[i] = (uint8_t)(((sent + i) * 37 + 13) & 0xff);
+            uint8_t fl = (sent + n == total) ? 0x01 : 0x00;
+            if (!send_frame(cfd, 0, fl, req_sid, chunk, n)) return;
+            sent += n;
+            conn_win -= (int)n;
+            stream_win -= (int)n;
+        }
+    } else if (strcmp(path, "/redir") == 0) {
+        // :status: 302 (literal idx 8), location: /hello (literal idx 46)
+        static const uint8_t hdrs[] = {
+            0x08, 0x03, '3', '0', '2',
+            0x0f, 0x1f, 0x06, '/', 'h', 'e', 'l', 'l', 'o',
+        };
+        send_frame(cfd, 1, 0x05, req_sid, hdrs, sizeof(hdrs));
+    } else {
+        uint8_t st = 0x8d;  // :status: 404
+        send_frame(cfd, 1, 0x04, req_sid, &st, 1);
+        const char *msg = "not found";
+        send_frame(cfd, 0, 0x01, req_sid, (const uint8_t *)msg, strlen(msg));
+    }
+}
+
+int main(int argc, char **argv) {
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) < 0) return 1;
+    if (listen(lfd, 16) < 0) return 1;
+    socklen_t alen = sizeof(addr);
+    if (getsockname(lfd, (struct sockaddr *)&addr, &alen) < 0) return 1;
+    FILE *pf = fopen(argv[1], "w");
+    if (!pf) return 1;
+    fprintf(pf, "%d\n", ntohs(addr.sin_port));
+    fclose(pf);
+
+    for (;;) {
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0) break;
+        handle_client(cfd);
+        shutdown(cfd, SHUT_WR);
+        char drain[256];
+        while (read(cfd, drain, sizeof(drain)) > 0) {}
+        close(cfd);
+    }
+    return 0;
+}
+EOF
+cc -O2 "$d/h2srv.c" -o "$d/h2srv" || exit 1
+
 # prepare test fixtures for FTP and TFTP
 printf 'hello world\n' > "$d/ftp/hello.txt"
 printf 'hello world\n' > "$d/tftp/hello.txt"
 awk 'BEGIN { for (i = 0; i < 24576; i++) printf "%c", (i * 31 + 7) % 256 }' > "$d/ftp/big.bin"
 awk 'BEGIN { for (i = 0; i < 512; i++) printf "%c", (i * 13 + 3) % 256 }' > "$d/tftp/exact512.bin"
 awk 'BEGIN { for (i = 0; i < 1300; i++) printf "%c", (i * 29 + 11) % 256 }' > "$d/tftp/multi.bin"
+awk 'BEGIN { for (i = 0; i < 307200; i++) printf "%c", (i * 37 + 13) % 256 }' > "$d/h2_big.bin"
 
 "$d/srv" "$d/port" &
 PID=$!
@@ -418,10 +718,12 @@ PID=$!
 FPID=$!
 "$d/tftpsrv" "$d/tport" "$d/tftp" &
 TPID=$!
-trap 'kill $PID $FPID $TPID 2>/dev/null; wait $PID $FPID $TPID 2>/dev/null; rm -rf "$d"' EXIT
+"$d/h2srv" "$d/h2port" &
+H2PID=$!
+trap 'kill $PID $FPID $TPID $H2PID 2>/dev/null; wait $PID $FPID $TPID $H2PID 2>/dev/null; rm -rf "$d"' EXIT
 
 i=0
-while [ ! -s "$d/port" ] || [ ! -s "$d/fport" ] || [ ! -s "$d/tport" ]; do
+while [ ! -s "$d/port" ] || [ ! -s "$d/fport" ] || [ ! -s "$d/tport" ] || [ ! -s "$d/h2port" ]; do
     [ $i -ge 50 ] && exit 1
     sleep 0.05
     i=$((i + 1))
@@ -429,10 +731,12 @@ done
 PORT=$(cat "$d/port")
 FPORT=$(cat "$d/fport")
 TPORT=$(cat "$d/tport")
-[ -n "$PORT" ] && [ -n "$FPORT" ] && [ -n "$TPORT" ] || exit 1
+H2PORT=$(cat "$d/h2port")
+[ -n "$PORT" ] && [ -n "$FPORT" ] && [ -n "$TPORT" ] && [ -n "$H2PORT" ] || exit 1
 BASE="http://127.0.0.1:$PORT"
 FBASE="ftp://127.0.0.1:$FPORT"
 TBASE="tftp://127.0.0.1:$TPORT"
+H2BASE="http://127.0.0.1:$H2PORT"
 
 run() {
     label=$1
@@ -456,6 +760,16 @@ cat "$d/saved"
 run "GET -f /404" -f "$BASE/404"
 run "GET -fs /404" -f -s "$BASE/404"
 run "GET -L /redir" -L "$BASE/redir"
+
+# HTTP/2 (h2c) tests
+run "H2 GET -i /hello" --http2-prior-knowledge -i "$H2BASE/hello"
+run "H2 HEAD /hello" --http2-prior-knowledge -I "$H2BASE/hello"
+run "H2 POST /echo" --http2-prior-knowledge -d "a=1&b=2" -H "X-Test: h2ok" "$H2BASE/echo"
+run "H2 PING /ping" --http2-prior-knowledge "$H2BASE/ping"
+run "H2 GET big flow-control" --http2-prior-knowledge -o "$d/h2_big.out" "$H2BASE/big"
+cmp -s "$d/h2_big.bin" "$d/h2_big.out" && echo "cmp ok" || echo "cmp FAIL"
+run "H2 GET -f /404" --http2-prior-knowledge -f "$H2BASE/404"
+run "H2 GET -L /redir" --http2-prior-knowledge -L "$H2BASE/redir"
 
 # FTP tests
 run "FTP RETR /hello.txt" "$FBASE/hello.txt"

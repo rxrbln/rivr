@@ -1,6 +1,6 @@
 // driver: tests/tools/curl.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
-// curl: transfer a URL over HTTP/1.1, HTTPS (TLS 1.2), FTP, or TFTP
+// curl: transfer a URL over HTTP/1.1, HTTP/2, HTTPS (TLS 1.2), FTP, or TFTP
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -9,6 +9,7 @@ import std.args;
 import std.bufio;
 import std.errno;
 import std.fmt;
+import std.http2;
 import std.int;
 import std.net;
 import std.string;
@@ -42,6 +43,7 @@ struct Config {
     *u8 req_method, data, out_path, ua, user_pass, upload_path;
     *Vec<*u8> headers;
     bool head, include, silent, show_error, fail_http, location, insecure, verbose;
+    bool http11, http2, http2_prior;
 
     fn bool quiet() return silent && !show_error;
 }
@@ -1095,6 +1097,7 @@ fn isize run_http(*Url url, *Config cfg) {
         TlsConn tls_conn;
         *TlsConn tls = null;
         if is_tls {
+            tls_conn.alpn_h2 = !cfg.http11;
             if !tls_connect(sock, url.host.view(), &tls_conn) {
                 if (!cfg.quiet())
                     fprintf(2, "curl: TLS handshake failed: %s\n",
@@ -1103,6 +1106,161 @@ fn isize run_http(*Url url, *Config cfg) {
                 return 35;
             }
             tls = &tls_conn;
+            if cfg.verbose && tls_conn.alpn_len > 0 {
+                Str alpn = tls_conn.alpn();
+                fprintf(2, "* ALPN: server accepted %.*s\n", alpn.n, alpn.p);
+            }
+        }
+
+        bool use_h2 = !cfg.http11 && (cfg.http2_prior || (is_tls && tls_conn.is_h2()));
+        if use_h2 {
+            bool default_port = (is_tls && url.port == 443) || (!is_tls && url.port == 80);
+            String auth, cl_hdr;
+            if (default_port)
+                auth.append(url.host.view());
+            else
+                fmt(&auth, "%s:%u", url.host.view(), url.port);
+
+            Vec<*u8> h2_hdrs;
+            for (isize i = 0; i < cfg.headers.len(); i += 1)
+                h2_hdrs.push(cfg.headers.data()[i]);
+            Str mstr(method);
+            bool send_body = body != null && !mstr.eq_c("GET") && !mstr.eq_c("HEAD");
+            isize body_len = if (send_body) strlen(body) as isize else 0;
+            if send_body {
+                if (!has_header(cfg.headers, "Content-Type"))
+                    h2_hdrs.push("Content-Type: application/x-www-form-urlencoded");
+                fmt(&cl_hdr, "Content-Length: %d", body_len as i64);
+                h2_hdrs.push(cl_hdr.c());
+            }
+
+            H2Conn h2;
+            if !h2.init(sock, tls) {
+                if (!cfg.quiet())
+                    fprintf(2, "curl: HTTP/2 init failed: %s\n",
+                        if (h2.err != null) h2.err else "unknown error");
+                close_conn(sock, tls);
+                return 55;
+            }
+            Str scheme(if (is_tls) "https" else "http");
+            Str agent_s(agent);
+            u32 sid = h2.send_request(mstr, scheme, auth.view(), url.path.view(), agent_s, &h2_hdrs,
+                if (send_body) body else null, body_len);
+            if sid == 0 {
+                if (!cfg.quiet())
+                    fprintf(2, "curl: HTTP/2 send failed: %s\n",
+                        if (h2.err != null) h2.err else "unknown error");
+                close_conn(sock, tls);
+                return 55;
+            }
+            if (cfg.verbose)
+                fprintf(2, "> %s %s HTTP/2\n", method, url.path.c());
+
+            H2Response resp;
+            if !h2.read_headers(sid, &resp) {
+                if (!cfg.quiet())
+                    fprintf(2, "curl: HTTP/2 header error: %s\n",
+                        if (h2.err != null) h2.err else "unknown error");
+                close_conn(sock, tls);
+                return 52;
+            }
+            if cfg.verbose {
+                fprintf(2, "< HTTP/2 %d\n", resp.status);
+                for (isize i = 0; i < resp.header_count(); i += 1) {
+                    Str k = resp.header_name(i);
+                    if (k.n > 0 && k.p[0] == ':')
+                        continue;
+                    Str v = resp.header_value(i);
+                    fprintf(2, "< %.*s: %.*s\n", k.n, k.p, v.n, v.p);
+                }
+            }
+
+            i64 status = resp.status;
+            bool is_redir = status == 301 || status == 302 || status == 303 || status == 307 ||
+                status == 308;
+            Str loc_key("location");
+            Str loc = resp.find_header(loc_key);
+            if cfg.location && is_redir && loc.n > 0 {
+                close_conn(sock, tls);
+                if redir == MAX_REDIRECTS {
+                    if (!cfg.quiet())
+                        fprintf(2, "curl: maximum (%d) redirects followed\n", MAX_REDIRECTS as i64);
+                    return 47;
+                }
+                i64 lr = apply_location(loc, url);
+                if lr == -1 {
+                    if (!cfg.quiet())
+                        fprintf(2, "curl: unsupported protocol: %.*s\n", loc.n, loc.p);
+                    return 1;
+                }
+                if lr < 0 {
+                    if (!cfg.quiet())
+                        fprintf(2, "curl: malformed redirect URL: %.*s\n", loc.n, loc.p);
+                    return 3;
+                }
+                if status == 303 || ((status == 301 || status == 302) && body != null) {
+                    method = "GET";
+                    body = null;
+                }
+                continue;
+            }
+
+            if cfg.fail_http && status >= 400 {
+                close_conn(sock, tls);
+                if (!cfg.quiet())
+                    fprintf(2, "curl: (22) The requested URL returned error: %d\n", status);
+                return 22;
+            }
+
+            i64 out_fd = 1;
+            if !open_output(cfg, &out_fd) {
+                close_conn(sock, tls);
+                return 23;
+            }
+
+            {
+                Writer w(out_fd);
+                if cfg.include || cfg.head {
+                    String hdr_out;
+                    fmt(&hdr_out, "HTTP/2 %d\r\n", status);
+                    for (isize i = 0; i < resp.header_count(); i += 1) {
+                        Str k = resp.header_name(i);
+                        if (k.n > 0 && k.p[0] == ':')
+                            continue;
+                        Str v = resp.header_value(i);
+                        fmt(&hdr_out, "%s: %s\r\n", k, v);
+                    }
+                    hdr_out.append("\r\n");
+                    w.put(hdr_out.view());
+                }
+
+                bool no_body = cfg.head || mstr.eq_c("HEAD") || status == 204 || status == 304;
+                if !no_body && !resp.end_stream {
+                    if !h2.read_body(sid, &w) {
+                        if (!cfg.quiet())
+                            fprintf(2, "curl: HTTP/2 recv error: %s\n",
+                                if (h2.err != null) h2.err else "unknown error");
+                        if (out_fd != 1)
+                            close(out_fd);
+                        close_conn(sock, tls);
+                        return 56;
+                    }
+                }
+                w.flush();
+                if w.err != 0 {
+                    if (!cfg.quiet())
+                        fprintf(2, "curl: write error: %s\n", strerror(w.err));
+                    if (out_fd != 1)
+                        close(out_fd);
+                    close_conn(sock, tls);
+                    return 23;
+                }
+            }
+
+            if (out_fd != 1)
+                close(out_fd);
+            close_conn(sock, tls);
+            return 0;
         }
 
         // build and send HTTP/1.1 request
@@ -1320,6 +1478,10 @@ pub fn isize main(isize argc, **u8 argv) {
         "make the operation more talkative" },
         { 'A', "user-agent", "NAME", Kind.Str, { .str = &cfg.ua },
         "send User-Agent NAME to server" },
+        { 0, "http1.1", null, Kind.Flag, { .flag = &cfg.http11 }, "use HTTP/1.1" },
+        { 0, "http2", null, Kind.Flag, { .flag = &cfg.http2 }, "use HTTP/2" },
+        { 0, "http2-prior-knowledge", null, Kind.Flag, { .flag = &cfg.http2_prior },
+        "use HTTP/2 without HTTP/1.1 Upgrade" },
     ];
 
     Args a("curl", "[OPTION]... URL", "Transfer a URL over HTTP, HTTPS, FTP, or TFTP.", &opts[0],

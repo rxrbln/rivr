@@ -28,6 +28,7 @@ const u8 HS_FINISHED = 20;
 const u16 TLS_1_2 = 0x0303;
 const u16 CIPHER_ECDHE_RSA_AES128_GCM_SHA256 = 0xc02f;
 const u16 GROUP_SECP256R1 = 0x0017;
+const u16 EXT_ALPN = 0x0010;
 
 const isize TLS_MAX_PLAIN = 16384;
 const isize TLS_EXPLICIT_NONCE = 8;
@@ -41,8 +42,17 @@ pub struct TlsConn {
     u64 client_seq, server_seq;
     [TLS_MAX_CIPHER]u8 rbuf;
     isize rpos, rlen;
-    bool established, closed;
+    bool established, closed, alpn_h2;
+    [32]u8 alpn_buf;
+    isize alpn_len;
     *u8 err;
+
+    fn Str alpn() {
+        Str s(&alpn_buf[0], alpn_len);
+        s
+    }
+
+    fn bool is_h2() return alpn_len == 2 && alpn_buf[0] == 'h' && alpn_buf[1] == '2';
 }
 
 fn isize rd24(*u8 p) return p[0] as isize << 16 | p[1] as isize << 8 | p[2] as isize;
@@ -219,7 +229,7 @@ struct HsStream {
     }
 }
 
-fn build_client_hello(Str host, *u8 client_random, *Vec<u8> out) {
+fn build_client_hello(Str host, *u8 client_random, bool alpn_h2, *Vec<u8> out) {
     out.clear();
     // 4-byte handshake header placeholder
     push_u8(out, HS_CLIENT_HELLO);
@@ -269,6 +279,16 @@ fn build_client_hello(Str host, *u8 client_random, *Vec<u8> out) {
     push_u16(&exts, 0x0501);  // rsa_pkcs1_sha384
     push_u16(&exts, 0x0804);  // rsa_pss_rsae_sha256
     push_u16(&exts, 0x0403);  // ecdsa_secp256r1_sha256
+    if alpn_h2 {
+        // application_layer_protocol_negotiation (ALPN, RFC 7301): "h2", "http/1.1"
+        push_u16(&exts, EXT_ALPN);
+        push_u16(&exts, 14);
+        push_u16(&exts, 12);
+        push_u8(&exts, 2);
+        push_bytes(&exts, "h2", 2);
+        push_u8(&exts, 8);
+        push_bytes(&exts, "http/1.1", 8);
+    }
 
     push_u16(out, exts.len() as u16);
     push_bytes(out, exts.data(), exts.len());
@@ -285,6 +305,7 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
     c.rlen = 0;
     c.established = false;
     c.closed = false;
+    c.alpn_len = 0;
     c.err = null;
 
     [32]u8 client_random, server_random;
@@ -298,7 +319,7 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
 
     // 1. Send ClientHello
     Vec<u8> ch;
-    build_client_hello(host, &client_random[0], &ch);
+    build_client_hello(host, &client_random[0], c.alpn_h2, &ch);
     transcript.update(ch.data(), ch.len());
     if !send_record_plain(fd, CT_HANDSHAKE, ch.data(), ch.len()) {
         c.err = "failed to send ClientHello";
@@ -340,6 +361,33 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
             if suite != CIPHER_ECDHE_RSA_AES128_GCM_SHA256 || comp != 0 {
                 c.err = "unsupported cipher suite";
                 return false;
+            }
+            off += 3;
+            if off + 2 <= blen {
+                isize exts_len = load_be16(&body[off]) as isize;
+                off += 2;
+                isize end = off + exts_len;
+                if end <= blen {
+                    while off + 4 <= end {
+                        u16 etype = load_be16(&body[off]);
+                        isize elen = load_be16(&body[off + 2]) as isize;
+                        off += 4;
+                        if (off + elen > end)
+                            break;
+                        if etype == EXT_ALPN && elen >= 3 {
+                            isize list_len = load_be16(&body[off]) as isize;
+                            if list_len >= 1 && 2 + list_len <= elen {
+                                isize plen = body[off + 2] as isize;
+                                if plen > 0 && 3 + plen <= elen &&
+                                        plen <= sizeof(c.alpn_buf) as isize {
+                                    mem_copy(&c.alpn_buf[0], &body[off + 3], plen);
+                                    c.alpn_len = plen;
+                                }
+                            }
+                        }
+                        off += elen;
+                    }
+                }
             }
             got_sh = true;
         } else if htype == HS_CERTIFICATE {
