@@ -523,6 +523,33 @@ static const OpCost x64g[OC_COUNT] = {
     {5, 1, 1, X64_P0 | X64_P1},
 };
 
+// ARMv6, the ARM1136JF-S / ARM1176JZF-S: ARM1176JZF-S TRM (ARM DDI 0301H)
+// chapter 16, cycle timings and interlock behavior: single-issue in-order,
+// ALU 1, shifted operand 2, mul 3, umull 4 over 2, loads 3, stores 1; VFP11
+// add 4, double multiply 5 over 2, double divide 29 over 28
+enum { A11_IU = 1,
+       A11_LS = 2,
+       A11_VFP = 4 };
+static const OpCost a11[OC_COUNT] = {
+    {},
+    {1, 1, 1, A11_IU},
+    {2, 1, 1, A11_IU},
+    {3, 1, 1, A11_IU},
+    {4, 2, 1, A11_IU},
+    {},
+    {},
+    {3, 1, 1, A11_LS},
+    {3, 1, 1, A11_LS},
+    {1, 1, 1, A11_LS},
+    {1, 1, 1, A11_IU},
+    {4, 1, 1, A11_VFP},
+    {5, 2, 1, A11_VFP},
+    {29, 28, 1, A11_VFP},
+    {},
+    {},
+    {},
+};
+
 // ARMv7-A, the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1 and
 // NEON MPE TRM (DDI 0409G) tables 3-2 to 3-8 (issue cycles, result cycle);
 // the integer core by the Cortex-A9 TRM (r4p1, ARM 100511) appendix B: ALU
@@ -929,7 +956,8 @@ static const CpuModel models[] = {
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
-    {"armv7", "arm", "", false, 2, 0, false, a9, 0, 0, 0, false, false, 11},
+    {"armv6", "arm", "", false, 1, 0, false, a11, 0, 0, 0, false, false, 0},
+    {"armv7", "arm", "", true, 2, 0, false, a9, 0, 0, 0, false, false, 11},
     // 32-bit sparc runs these as V8+ (their VIS implies it); the UltraSPARC
     // I takes the III's costs (no table of its own)
     {"ultrasparc", "sparc sparc64", "vis", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},

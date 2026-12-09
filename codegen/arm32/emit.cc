@@ -179,6 +179,7 @@ ARM32::ARM32() {
   cc = CC_AAPCS32;
   // no integer division in ARMv7-A (the idiv extension), no fused
   // multiply-add in VFPv3 (vfpv4)
+  schedModel = "armv6";
   shAdd = 0xfffffffe;  // add with a shifted register
   shAddCls = OC_SHIFT;
   features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |

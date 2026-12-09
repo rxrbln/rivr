@@ -264,6 +264,12 @@ struct ARM32 : Target {
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
+  bool reloadCopy(u32 d, u32 s, MInst& m) override {
+    if (ri.cls[d] != ri.cls[s] || isSOdd(d) || isSOdd(s))
+      return false;
+    m = mI(ri.cls[d] == RC_FP ? P_FMV : P_MV, d, s, 0);
+    return true;
+  }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == P_LI || m.op == P_LA || m.op == P_LAF) && m.nd == 1; }
   // constants, addresses, float constants from integer registers
