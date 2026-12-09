@@ -8415,6 +8415,7 @@ fn isize main() {
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |
 | `tests/pa-roundtrip.sh` | PA-RISC encodings checked against GNU objdump and as |
 | `tests/avrrun.cc`, `tests/avr.tests` | The AVR test runner under qemu-system-avr (exit code from USART1), the programs avr runs |
+| `editors/rivr-mode.el` | Emacs major mode for `.rv` files (syntax highlighting, indentation, `rivr --format`, imenu, compilation errors) |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`
 directories; shared core files stay in `comp/`. Includes resolve against the
