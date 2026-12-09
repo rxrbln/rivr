@@ -154,21 +154,195 @@ fn *u8 modifiers(*u8 p) {
     p
 }
 
+// a line and its key (32 bytes, for key-based 3-way radix quicksort)
+struct KeyLine {
+    Str s, k;
+}
+
+inline fn i32 byte_at(Str s, isize d) return if (d < s.n) s.p[d] as i32 else -1;
+
+inline fn i32 cmp_from(Str a, Str b, isize d) {
+    isize la = a.n - d, lb = b.n - d;
+    isize m = min(la, lb);
+    if m > 0 {
+        i32 c = mem_cmp(&a.p[d], &b.p[d], m);
+        if (c != 0)
+            return c;
+    }
+    if (la < lb) -1 else if (la > lb) 1 else 0
+}
+
+inline fn swap_str(*Str a, *Str b) {
+    Str t = *a;
+    *a = *b;
+    *b = t;
+}
+
+// 3-way string quicksort (Bentley & Sedgewick, SODA 1997) for whole lines
+fn qsort3_str(*Str a, isize n, isize d) {
+    while n > 16 {
+        isize mid = n / 2;
+        i32 b0 = byte_at(a[0], d), bm = byte_at(a[mid], d), b1 = byte_at(a[n - 1], d);
+        if ((bm >= b0 && bm <= b1) || (bm >= b1 && bm <= b0))
+            swap_str(&a[0], &a[mid]);
+        else if ((b1 >= b0 && b1 <= bm) || (b1 >= bm && b1 <= b0))
+            swap_str(&a[0], &a[n - 1]);
+        i32 v = byte_at(a[0], d);
+        isize lt = 0, i = 1, gt = n - 1;
+        while i <= gt {
+            i32 t = byte_at(a[i], d);
+            if t < v {
+                swap_str(&a[lt], &a[i]);
+                lt += 1;
+                i += 1;
+            } else if t > v {
+                swap_str(&a[i], &a[gt]);
+                gt -= 1;
+            } else {
+                i += 1;
+            }
+        }
+        isize eq = gt - lt + 1, hi = n - gt - 1;
+        if lt >= eq && lt >= hi {
+            if (v >= 0 && eq > 1)
+                qsort3_str(&a[lt], eq, d + 1);
+            if (hi > 1)
+                qsort3_str(&a[gt + 1], hi, d);
+            n = lt;
+        } else if hi >= eq {
+            if (lt > 1)
+                qsort3_str(a, lt, d);
+            if (v >= 0 && eq > 1)
+                qsort3_str(&a[lt], eq, d + 1);
+            a = &a[gt + 1];
+            n = hi;
+        } else {
+            if (lt > 1)
+                qsort3_str(a, lt, d);
+            if (hi > 1)
+                qsort3_str(&a[gt + 1], hi, d);
+            if (v < 0)
+                return;
+            a = &a[lt];
+            n = eq;
+            d += 1;
+        }
+    }
+    for (isize i = 1; i < n; i += 1) {
+        Str x = a[i];
+        isize j = i;
+        for (; j > 0 && cmp_from(x, a[j - 1], d) < 0; j -= 1)
+            a[j] = a[j - 1];
+        a[j] = x;
+    }
+}
+
+inline fn swap_kl(*KeyLine a, *KeyLine b) {
+    KeyLine t = *a;
+    *a = *b;
+    *b = t;
+}
+
+inline fn Str kl_str(*KeyLine a, bool tie) {
+    if (tie)
+        return a.s;
+    a.k
+}
+
+fn i32 cmp_kl(*KeyLine a, *KeyLine b, isize d, bool tie) {
+    i32 c = cmp_from(kl_str(a, tie), kl_str(b, tie), d);
+    if (c == 0 && !tie)
+        return a.s.cmp(b.s);
+    c
+}
+
+// 3-way string quicksort on .k, tie-breaking equal keys on .s
+fn qsort3_key(*KeyLine a, isize n, isize d, bool tie) {
+    while n > 16 {
+        isize mid = n / 2;
+        i32 b0 = byte_at(kl_str(&a[0], tie), d);
+        i32 bm = byte_at(kl_str(&a[mid], tie), d);
+        i32 b1 = byte_at(kl_str(&a[n - 1], tie), d);
+        if ((bm >= b0 && bm <= b1) || (bm >= b1 && bm <= b0))
+            swap_kl(&a[0], &a[mid]);
+        else if ((b1 >= b0 && b1 <= bm) || (b1 >= bm && b1 <= b0))
+            swap_kl(&a[0], &a[n - 1]);
+        i32 v = byte_at(kl_str(&a[0], tie), d);
+        isize lt = 0, i = 1, gt = n - 1;
+        while i <= gt {
+            i32 t = byte_at(kl_str(&a[i], tie), d);
+            if t < v {
+                swap_kl(&a[lt], &a[i]);
+                lt += 1;
+                i += 1;
+            } else if t > v {
+                swap_kl(&a[i], &a[gt]);
+                gt -= 1;
+            } else {
+                i += 1;
+            }
+        }
+        isize eq = gt - lt + 1, hi = n - gt - 1;
+        if lt >= eq && lt >= hi {
+            if eq > 1 {
+                if (v >= 0)
+                    qsort3_key(&a[lt], eq, d + 1, tie);
+                else if (!tie)
+                    qsort3_key(&a[lt], eq, 0, true);
+            }
+            if (hi > 1)
+                qsort3_key(&a[gt + 1], hi, d, tie);
+            n = lt;
+        } else if hi >= eq {
+            if (lt > 1)
+                qsort3_key(a, lt, d, tie);
+            if eq > 1 {
+                if (v >= 0)
+                    qsort3_key(&a[lt], eq, d + 1, tie);
+                else if (!tie)
+                    qsort3_key(&a[lt], eq, 0, true);
+            }
+            a = &a[gt + 1];
+            n = hi;
+        } else {
+            if (lt > 1)
+                qsort3_key(a, lt, d, tie);
+            if (hi > 1)
+                qsort3_key(&a[gt + 1], hi, d, tie);
+            if v < 0 {
+                if (tie)
+                    return;
+                a = &a[lt];
+                n = eq;
+                d = 0;
+                tie = true;
+            } else {
+                a = &a[lt];
+                n = eq;
+                d += 1;
+            }
+        }
+    }
+    for (isize i = 1; i < n; i += 1) {
+        KeyLine x = a[i];
+        isize j = i;
+        for (; j > 0 && cmp_kl(&x, &a[j - 1], d, tie) < 0; j -= 1)
+            a[j] = a[j - 1];
+        a[j] = x;
+    }
+}
+
 // the lines of fd appended to text; false (after a message) on a read error
 fn bool read_fd(i64 fd, *u8 name, *String text) {
     Reader r(fd);
-    Str line;
-    Str end(&eol, 1);
-    while r.line(eol, &line) {
-        text.append(line);
-        // a last line without its end gets one
-        if (line.n > 0 && line.p[line.n - 1] != eol)
-            text.append(end);
-    }
-    if r.err != 0 {
+    isize start = text.len();
+    if !r.read_all(text) {
         fprintf(2, "sort: %s: %s\n", name, strerror(r.err));
         return false;
     }
+    // a last line without its end gets one
+    if (text.len() > start && text.at(text.len() - 1) != eol)
+        text.push(eol);
     true
 }
 
@@ -228,20 +402,6 @@ fn isize main(isize argc, **u8 argv) {
             status = 2;
     }
 
-    Vec<Line> lines;
-    Str all = text.view();
-    for (isize s = 0; s < all.n;) {
-        isize e = all.find_byte(eol, s);
-        Line l;
-        l.s = all.slice(s, e);
-        l.k = key(l.s);
-        if (numeric)
-            l.v = num(l.k);
-        lines.push(l);
-        s = e + 1;
-    }
-    sort(lines.data(), lines.len(), before);
-
     i64 out = 1;
     if output != null {
         out = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0o666);
@@ -251,12 +411,64 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
     Writer w(out);
-    *Line l = lines.data();
-    for (isize i = 0; i < lines.len(); i += 1) {
-        if (unique && i > 0 && keys(&l[i - 1], &l[i]) == 0)
-            continue;
-        w.put(l[i].s);
-        w.byte(eol);
+    Str all = text.view();
+    Lines it(all, eol);
+    Str ln;
+
+    if !numeric && !fold && !stable && (!unique || key_from == 0) {
+        if key_from == 0 {
+            Vec<Str> raw;
+            while (it.next(&ln))
+                raw.push(ln);
+            isize n = raw.len();
+            *Str p = raw.data();
+            qsort3_str(p, n, 0);
+            if (reverse)
+                for (isize i = 0; i < n / 2; i += 1)
+                    swap_str(&p[i], &p[n - 1 - i]);
+            for (isize i = 0; i < n; i += 1) {
+                if (unique && i > 0 && p[i - 1].eq(p[i]))
+                    continue;
+                w.put(p[i]);
+                w.byte(eol);
+            }
+        } else {
+            Vec<KeyLine> kl;
+            while it.next(&ln) {
+                KeyLine e;
+                e.s = ln;
+                e.k = key(ln);
+                kl.push(e);
+            }
+            isize n = kl.len();
+            *KeyLine p = kl.data();
+            qsort3_key(p, n, 0, false);
+            if (reverse)
+                for (isize i = 0; i < n / 2; i += 1)
+                    swap_kl(&p[i], &p[n - 1 - i]);
+            for (isize i = 0; i < n; i += 1) {
+                w.put(p[i].s);
+                w.byte(eol);
+            }
+        }
+    } else {
+        Vec<Line> lines;
+        while it.next(&ln) {
+            Line l;
+            l.s = ln;
+            l.k = key(ln);
+            if (numeric)
+                l.v = num(l.k);
+            lines.push(l);
+        }
+        sort(lines.data(), lines.len(), before);
+        *Line l = lines.data();
+        for (isize i = 0; i < lines.len(); i += 1) {
+            if (unique && i > 0 && keys(&l[i - 1], &l[i]) == 0)
+                continue;
+            w.put(l[i].s);
+            w.byte(eol);
+        }
     }
     w.flush();
     if w.err != 0 {
