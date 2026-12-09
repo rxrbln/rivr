@@ -174,6 +174,7 @@ IA64::IA64() {
   // DT_PLTGOT, the start of the text as in the code (LS_GP)
   elfRelative = 0x6f;
   dynGp = true;
+  gpSym = "__gp";
   picObjects = false;
   // static scratch registers, the outputs, inputs and locals of the frame;
   // r2 and r3 are address temporaries, r30 and r31 spill scratch
@@ -804,11 +805,22 @@ struct IaEmitter : Emitter {
   Target& T;
   bool gpRel22 = false;
   IaEmitter(MFunc& fn, Obj& ob, Target& t) : Emitter(fn, ob), T(t) {
-    u64 bytes = ob.text.n;
+    u64 bytes = T.object ? 0 : ob.text.n;
     if (ob.ir)
       for (const Global& g : ob.ir->globals)
-        bytes += g.size;
-    gpRel22 = !T.object && bytes < (1ull << 20);
+        if (!T.object || g.sect != Global::RODATA)
+          bytes += g.size;
+    gpRel22 = (!T.object || !T.pic) && bytes < (1ull << 20);
+  }
+  bool useGpRel22(u32 sym) const {
+    if (!gpRel22)
+      return false;
+    if (!T.object)
+      return true;
+    if (!o.ir || sym >= o.ir->globals.n)
+      return false;
+    const Global& g = o.ir->globals[sym];
+    return !g.exported && g.sect != Global::RODATA;
   }
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BRC || m.op == CLOOP; }
@@ -1647,7 +1659,7 @@ struct IaEmitter : Emitter {
       break;
     // gp-relative addl when the image fits in +-2 MiB; else movl (pic: S - gp + gp)
     case P_LA:
-      if (gpRel22 && !(m.flags & MF_HERE)) {
+      if (useGpRel22(m.sym) && !(m.flags & MF_HERE)) {
         Ins& a = add(U_A, addl(d, 0, GP));
         a.r(GP);
         a.w(d);
@@ -2905,7 +2917,7 @@ struct IaEmitter : Emitter {
     case PSHRI:
     case PSHRUI:
     case PSPLAT:
-    case P_LA: return gpRel22 ? 5 : 3;
+    case P_LA: return useGpRel22(m.sym) ? 5 : 3;
     case P_LAF: return 3;
     case MOVI: return fits22(m.imm) ? 5 : 3;
     case FMA:
@@ -4669,8 +4681,8 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     bundle(o.text, 0x01, allocOp(R2, 2, 0), adds(33, 16, SP), adds(SP, -16, SP));
   else
     bundle(o.text, 0x01, allocOp(R2, 1, 0), adds(SP, -16, SP), NOP[U_I]);
-  // gp for gp-relative globals and pic: movl gp = the start of the text
-  if (!object) {
+  // gp for gp-relative globals and pic: movl gp = __gp (or start of text)
+  {
     u64 x, l;
     movl(x, l, GP, 0);
     o.relocs.push(Reloc{o.text.n, REL_IMM64, RS_LAYOUT, LS_GP, 0});
