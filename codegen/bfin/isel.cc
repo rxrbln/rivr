@@ -1,0 +1,681 @@
+// rivr - Analog Devices Blackfin instruction selection
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "bfin.h"
+#include "codegen/isel.h"
+
+namespace bfin {
+
+static bool fits7(i64 v) { return v >= -64 && v <= 63; }
+static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
+
+struct Sel : ISel {
+  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+
+  Vec<u8> inP;  // by instruction id: value lives in RC_ADDR (P0-P5)
+
+  u8 cls(Inst* i) override {
+    if (isVecTy(i->ty))
+      return RC_INT;
+    return i->id < inP.n && inP[i->id] ? RC_ADDR : RC_INT;
+  }
+  u8 rc(u32 r) const { return isVreg(r) ? mf.vregClass(r) : isP(r) ? (u8)RC_ADDR
+                                                                   : (u8)RC_INT; }
+  bool dispOk(i64 d) override { return fits16(d); }
+
+  // Classify values that naturally live in pointer registers P0-P5:
+  // slots, globals, functions, bases of memory accesses, indirect call targets,
+  // and phi webs containing them (when all ops in the web are P-capable).
+  static bool canP(Inst* x) {
+    if (x->ty != IT_W)
+      return false;
+    switch (x->op) {
+    case ::Op::Slot:
+    case ::Op::Global:
+    case ::Op::Func:
+    case ::Op::Add:
+    case ::Op::Sub:
+    case ::Op::Phi:
+    case ::Op::Arg:
+    case ::Op::Call:
+    case ::Op::CallInd:
+    case ::Op::CallRes: return true;
+    case ::Op::Load: return x->size == 4;
+    default: return false;
+    }
+  }
+
+  void classify() {
+    u32 n = f.nextId;
+    inP.resize(n);
+    inP.fill(0);
+    Vec<u8> want;
+    want.resize(n);
+    want.fill(0);
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts) {
+        if (i->op == ::Op::Load || i->op == ::Op::Store) {
+          Addr r = address(i->args[0], i->size);
+          if (r.base)
+            want[r.base->id] = 1;
+        } else if (i->op == ::Op::CallInd) {
+          want[i->args[0]->id] = 1;
+        } else if (i->op == ::Op::Slot || i->op == ::Op::Global || i->op == ::Op::Func) {
+          want[i->id] = 1;
+        }
+      }
+    // Propagate through Phis whose inputs are all P-capable or constants
+    for (bool again = true; again;) {
+      again = false;
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts) {
+          if (!canP(i))
+            continue;
+          if (want[i->id] && !inP[i->id]) {
+            inP[i->id] = 1;
+            again = true;
+          }
+          if (i->op == ::Op::Phi && inP[i->id]) {
+            for (Inst* a : i->args)
+              if (canP(a) && !inP[a->id]) {
+                inP[a->id] = 1;
+                again = true;
+              }
+          }
+        }
+    }
+  }
+
+  u32 toR(Inst* x) {
+    if (isC(x)) {
+      u32 d = newV(RC_INT);
+      put(mLI(d, (i32)x->imm));
+      return d;
+    }
+    u32 r = v(x);
+    if (rc(r) == RC_INT)
+      return r;
+    u32 d = newV(RC_INT);
+    put(mMV(d, r));
+    return d;
+  }
+
+  u32 toP(Inst* x) {
+    if (isC(x)) {
+      u32 d = newV(RC_ADDR);
+      put(mLI(d, (i32)x->imm));
+      return d;
+    }
+    u32 r = v(x);
+    if (rc(r) == RC_ADDR)
+      return r;
+    u32 d = newV(RC_ADDR);
+    put(mMV(d, r));
+    return d;
+  }
+
+  void copyTo(u32 dst, Inst* x) override {
+    if (isC(x)) {
+      put(mLI(dst, (i32)x->imm));
+      return;
+    }
+    put(mMV(dst, v(x)));
+  }
+
+  bool foldsSelect(Inst* c) override { return isCmp(c->op); }
+
+  void entry() override {
+    MInst e = mP(P_ENTRY);
+    for (u32 k = 0; k < f.abi.locs.n; k++)
+      if (!f.abi.locs[k].stack)
+        e.aux |= 1u << f.abi.locs[k].reg;
+    put(e);
+  }
+
+  void emitJump(u32 b) {
+    MInst j = mP(P_J);
+    j.sym = b;
+    put(j);
+  }
+
+  void emitFrameAddr(u32 d, u32 slot, i64 disp, bool inarg = false) {
+    MInst m = mP(LEA);
+    m.nd = 1;
+    m.r[0] = d;
+    m.sym = slot;
+    m.imm = disp;
+    m.flags = inarg ? MF_INARG : MF_FRAME;
+    put(m);
+  }
+
+  void emitLoad(u32 d, const Addr& r, u32 size, bool sgn, bool vol) {
+    Op op = size == 1 ? (sgn ? LD8S : LD8U) : size == 2 ? (sgn ? LD16S : LD16U)
+                                                        : LD32;
+    u32 ldDst = (op != LD32 && rc(d) != RC_INT) ? newV(RC_INT) : d;
+    MInst m;
+    m.op = op;
+    m.nd = 1;
+    m.nu = 1;
+    m.r[0] = ldDst;
+    if (r.slot >= 0) {
+      m.r[1] = SP;
+      m.sym = (u32)r.slot;
+      m.flags = MF_FRAME;
+    } else {
+      m.r[1] = toP(r.base);
+    }
+    m.imm = r.disp;
+    if (vol)
+      m.flags |= MF_VOL;
+    put(m);
+    if (ldDst != d)
+      put(mMV(d, ldDst));
+  }
+
+  void emitStore(const Addr& r, Inst* val, u32 size, bool vol) {
+    Op op = size == 1 ? ST8 : size == 2 ? ST16
+                                        : ST32;
+    u32 vr = op == ST32 ? (isC(val) ? toR(val) : v(val)) : toR(val);
+    MInst m;
+    m.op = op;
+    m.nd = 0;
+    m.nu = 2;
+    if (r.slot >= 0) {
+      m.r[0] = SP;
+      m.sym = (u32)r.slot;
+      m.flags = MF_FRAME;
+    } else {
+      m.r[0] = toP(r.base);
+    }
+    m.r[1] = vr;
+    m.imm = r.disp;
+    if (vol)
+      m.flags |= MF_VOL;
+    put(m);
+  }
+
+  // Emit comparison setting CC; returns sense (1 = IF CC, 0 = IF !CC)
+  u8 emitCmp(Inst* cond) {
+    Inst* a = cond->args[0];
+    Inst* b = cond->args[1];
+    u8 cc = CC_EQ, sense = 1;
+    switch (cond->op) {
+    case ::Op::Eq: cc = CC_EQ; break;
+    case ::Op::Ne:
+      cc = CC_EQ;
+      sense = 0;
+      break;
+    case ::Op::LtS: cc = CC_LT; break;
+    case ::Op::LeS: cc = CC_LE; break;
+    case ::Op::LtU: cc = CC_LTU; break;
+    case ::Op::LeU: cc = CC_LEU; break;
+    default: fatal("internal: bfin cmp");
+    }
+    bool uns = cc == CC_LTU || cc == CC_LEU;
+    if (isC(b)) {
+      i32 k = (i32)b->imm;
+      bool ok = uns ? ((u32)k <= 7) : (k >= -4 && k <= 3);
+      if (ok) {
+        u32 ra = isC(a) ? toR(a) : v(a);
+        MInst m = mP(CMPI);
+        m.nu = 1;
+        m.r[0] = ra;
+        m.aux = cc;
+        m.imm = k;
+        put(m);
+        return sense;
+      }
+    }
+    // Both operands must be in the same register class
+    bool useP = !isC(a) && !isC(b) && rc(v(a)) == RC_ADDR && rc(v(b)) == RC_ADDR;
+    u32 ra = useP ? toP(a) : toR(a);
+    u32 rb = useP ? toP(b) : toR(b);
+    MInst m = mP(CMP);
+    m.nu = 2;
+    m.r[0] = ra;
+    m.r[1] = rb;
+    m.imm = cc;
+    put(m);
+    return sense;
+  }
+
+  u8 emitCond(Inst* c) {
+    if (isCmp(c->op))
+      return emitCmp(c);
+    u32 r = isC(c) ? toR(c) : v(c);
+    MInst m = mP(CMPI);
+    m.nu = 1;
+    m.r[0] = r;
+    m.aux = CC_EQ;
+    m.imm = 0;
+    put(m);
+    return 0;  // IF !CC (i.e. != 0)
+  }
+
+  // Unsigned 32x32 -> high 32-bit product using 16-bit schoolbook multiply
+  void mulhu(Inst* i) {
+    u32 a = toR(i->args[0]), b = toR(i->args[1]);
+    u32 al = newV(), ah = newV(), bl = newV(), bh = newV();
+    put(m2(ZEXTW, al, a));
+    put(mMV(ah, a));
+    put(mI(SHRLI, ah, ah, 16));
+    put(m2(ZEXTW, bl, b));
+    put(mMV(bh, b));
+    put(mI(SHRLI, bh, bh, 16));
+
+    u32 p0 = newV(), p1 = newV(), p2 = newV(), p3 = newV();
+    put(mMV(p0, al));
+    put(m2T(MUL, p0, bl));
+    put(mMV(p1, al));
+    put(m2T(MUL, p1, bh));
+    put(mMV(p2, ah));
+    put(m2T(MUL, p2, bl));
+    put(mMV(p3, ah));
+    put(m2T(MUL, p3, bh));
+
+    u32 p0h = newV(), p1l = newV(), p2l = newV(), mid = newV();
+    put(mMV(p0h, p0));
+    put(mI(SHRLI, p0h, p0h, 16));
+    put(m2(ZEXTW, p1l, p1));
+    put(m2(ZEXTW, p2l, p2));
+    put(mR(ADD, mid, p0h, p1l));
+    put(mR(ADD, mid, mid, p2l));
+    put(mI(SHRLI, mid, mid, 16));
+
+    u32 p1h = newV(), p2h = newV(), t = newV();
+    put(mMV(p1h, p1));
+    put(mI(SHRLI, p1h, p1h, 16));
+    put(mMV(p2h, p2));
+    put(mI(SHRLI, p2h, p2h, 16));
+    put(mR(ADD, t, p3, p1h));
+    put(mR(ADD, t, t, p2h));
+    put(mR(ADD, v(i), t, mid));
+  }
+
+  void addP(u32 d, Inst* a, Inst* b) {
+    if (isC(b) && fits7((i32)b->imm)) {
+      put(mMV(d, toP(a)));
+      if ((i32)b->imm != 0)
+        put(mI(ADDI, d, d, (i32)b->imm));
+      return;
+    }
+    // Check P + (x << 1) or P + (x << 2)
+    auto shAdd = [&](Inst* base, Inst* off) -> bool {
+      if (off->op == ::Op::Shl && isC(off->args[1]) && (off->args[1]->imm == 1 || off->args[1]->imm == 2)) {
+        put(mR(off->args[1]->imm == 1 ? PADD1 : PADD2, d, toP(base), toP(off->args[0])));
+        return true;
+      }
+      return false;
+    };
+    if (shAdd(a, b) || shAdd(b, a))
+      return;
+    put(mR(PADD, d, toP(a), toP(b)));
+  }
+
+  void inst(Inst* i) override {
+    if (i->op == ::Op::Phi || i->op == ::Op::CallRes || i->op == ::Op::SlotEnd)
+      return;
+    if (folded[i->id] == F_COND)
+      return;
+    Inst* a = i->args.n ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    switch (i->op) {
+    case ::Op::Const:
+      break;
+    case ::Op::Arg: {
+      const ArgLoc& l = paramLoc(i);
+      if (l.stack) {
+        MInst m;
+        m.op = LD32;
+        m.nd = 1;
+        m.nu = 1;
+        m.r[0] = v(i);
+        m.r[1] = SP;
+        m.imm = l.off;
+        m.flags = MF_INARG;
+        put(m);
+      } else {
+        put(mMV(v(i), argRegs[l.reg]));
+      }
+      break;
+    }
+    case ::Op::Slot:
+      emitFrameAddr(v(i), (u32)i->imm, 0);
+      break;
+    case ::Op::Global: {
+      MInst m = mP(LA);
+      m.nd = 1;
+      m.r[0] = v(i);
+      m.sym = (u32)i->imm;
+      put(m);
+      break;
+    }
+    case ::Op::Func: {
+      MInst m = mP(LAF);
+      m.nd = 1;
+      m.r[0] = v(i);
+      m.sym = (u32)i->imm == FUNC_HERE ? mf.index : (u32)i->imm;
+      if ((u32)i->imm == FUNC_HERE)
+        m.flags |= MF_HERE;
+      put(m);
+      break;
+    }
+    case ::Op::Add: {
+      u32 d = v(i);
+      if (isVecTy(i->ty)) {
+        put(mR(VADD16, d, toR(a), toR(b)));
+      } else if (rc(d) == RC_ADDR) {
+        addP(d, a, b);
+      } else if (isC(b) && fits7((i32)b->imm)) {
+        put(mMV(d, toR(a)));
+        if ((i32)b->imm != 0)
+          put(mI(ADDI, d, d, (i32)b->imm));
+      } else {
+        put(mR(ADD, d, toR(a), toR(b)));
+      }
+      break;
+    }
+    case ::Op::Sub: {
+      u32 d = v(i);
+      if (isVecTy(i->ty)) {
+        put(mR(VSUB16, d, toR(a), toR(b)));
+      } else if (rc(d) == RC_ADDR) {
+        if (isC(b) && fits7(-(i32)b->imm)) {
+          put(mMV(d, toP(a)));
+          if ((i32)b->imm != 0)
+            put(mI(ADDI, d, d, -(i32)b->imm));
+        } else {
+          put(mMV(d, toP(a)));
+          put(m2T(PSUB, d, toP(b)));
+        }
+      } else if (isC(b) && fits7(-(i32)b->imm)) {
+        put(mMV(d, toR(a)));
+        if ((i32)b->imm != 0)
+          put(mI(ADDI, d, d, -(i32)b->imm));
+      } else {
+        put(mR(SUB, d, toR(a), toR(b)));
+      }
+      break;
+    }
+    case ::Op::Mul: {
+      u32 d = v(i);
+      u32 ra = toR(a), rb = toR(b);
+      put(mMV(d, ra));
+      put(m2T(MUL, d, rb));
+      break;
+    }
+    case ::Op::MulHU:
+      mulhu(i);
+      break;
+    case ::Op::And:
+    case ::Op::Or:
+    case ::Op::Xor: {
+      Op op = i->op == ::Op::And ? AND : i->op == ::Op::Or ? OR
+                                                           : XOR;
+      put(mR(op, v(i), toR(a), toR(b)));
+      break;
+    }
+    case ::Op::Shl:
+    case ::Op::ShrL:
+    case ::Op::ShrA: {
+      u32 d = v(i);
+      put(mMV(d, toR(a)));
+      if (isC(b)) {
+        u32 sh = (u32)b->imm & 31;
+        if (sh) {
+          Op op = i->op == ::Op::Shl ? SHLI : i->op == ::Op::ShrL ? SHRLI
+                                                                  : SHRAI;
+          put(mI(op, d, d, sh));
+        }
+      } else {
+        // Mask count to 0..31 (Blackfin ALU2op shifts saturate at >=32)
+        u32 cnt = newV();
+        u32 m31 = newV();
+        put(mLI(m31, 31));
+        put(mR(AND, cnt, toR(b), m31));
+        Op op = i->op == ::Op::Shl ? SHL : i->op == ::Op::ShrL ? SHRL
+                                                               : SHRA;
+        put(m2T(op, d, cnt));
+      }
+      break;
+    }
+    case ::Op::Neg:
+      if (isVecTy(i->ty)) {
+        u32 z = newV();
+        put(mLI(z, 0));
+        put(mR(VSUB16, v(i), z, toR(a)));
+      } else {
+        put(m2(NEG, v(i), toR(a)));
+      }
+      break;
+    case ::Op::Not:
+      put(m2(NOT, v(i), toR(a)));
+      break;
+    case ::Op::Abs:
+      put(m2(VABS16, v(i), toR(a)));
+      break;
+    case ::Op::SMin:
+      put(mR(VMIN16, v(i), toR(a), toR(b)));
+      break;
+    case ::Op::SMax:
+      put(mR(VMAX16, v(i), toR(a), toR(b)));
+      break;
+    case ::Op::SExt:
+    case ::Op::ZExt: {
+      u32 d = v(i);
+      u32 ra = toR(a);
+      if (i->imm == 8)
+        put(m2(i->op == ::Op::SExt ? SEXTB : ZEXTB, d, ra));
+      else if (i->imm == 16)
+        put(m2(i->op == ::Op::SExt ? SEXTW : ZEXTW, d, ra));
+      else
+        put(mMV(d, ra));
+      break;
+    }
+    case ::Op::Eq:
+    case ::Op::Ne:
+    case ::Op::LtS:
+    case ::Op::LeS:
+    case ::Op::LtU:
+    case ::Op::LeU: {
+      u8 sense = emitCmp(i);
+      if (!sense)
+        put(mP(CCNOT));
+      MInst m = mP(CC2D);
+      m.nd = 1;
+      m.r[0] = v(i);
+      put(m);
+      break;
+    }
+    case ::Op::Select: {
+      u32 d = v(i);
+      u8 sense = emitCond(a);
+      u32 tv = rc(d) == RC_ADDR ? toP(b) : toR(b);
+      u32 fv = rc(d) == RC_ADDR ? toP(i->args[2]) : toR(i->args[2]);
+      put(mMV(d, fv));
+      MInst m = m2T(CCMV, d, tv);
+      m.imm = sense;
+      put(m);
+      break;
+    }
+    case ::Op::Load: {
+      Addr r = address(a, i->size);
+      emitLoad(v(i), r, i->size, i->sign, i->vol);
+      break;
+    }
+    case ::Op::Store: {
+      Addr r = address(a, i->size);
+      emitStore(r, b, i->size, i->vol);
+      break;
+    }
+    case ::Op::Call:
+    case ::Op::CallInd: {
+      const CallSig& sig = callSig(i);
+      bool ind = i->op == ::Op::CallInd;
+      u32 first = ind ? 1 : 0;
+      u32 target = ind ? toP(a) : 0;
+      if (sig.argStack > mf.outArgs)
+        mf.outArgs = sig.argStack;
+      mf.hasCalls = true;
+      u32 mask = 0;
+      // Store stack args first, then copy register args
+      for (u32 k = first; k < i->args.n; k++) {
+        const ArgLoc& l = sig.locs[k - first];
+        if (!l.stack)
+          continue;
+        MInst st;
+        st.op = ST32;
+        st.nu = 2;
+        st.r[0] = SP;
+        st.r[1] = isC(i->args[k]) ? toR(i->args[k]) : v(i->args[k]);
+        st.imm = l.off;
+        put(st);
+      }
+      for (u32 k = first; k < i->args.n; k++) {
+        const ArgLoc& l = sig.locs[k - first];
+        if (l.stack)
+          continue;
+        copyTo(argRegs[l.reg], i->args[k]);
+        mask |= 1u << l.reg;
+      }
+      MInst c = mP(ind ? CALLR : CALL);
+      if (ind) {
+        c.nu = 1;
+        c.r[0] = target;
+      } else {
+        c.sym = (u32)i->imm;
+      }
+      c.aux = mask;
+      put(c);
+      if (i->ty != IT_VOID) {
+        u32 rr = sig.rets.n ? R0 + sig.rets[0].reg : R0;
+        put(mMV(v(i), rr));
+      }
+      for (Inst* u : i->users)
+        if (u->op == ::Op::CallRes && !u->dead) {
+          u32 rr = R0 + sig.rets[u->imm].reg;
+          put(mMV(v(u), rr));
+        }
+      break;
+    }
+    case ::Op::Syscall: {
+      u32 nargs = i->args.n - 1;
+      for (u32 k = 0; k < nargs; k++)
+        copyTo(sysRegs[k], i->args[k + 1]);
+      copyTo(P0, a);
+      MInst m = mP(EXCPT);
+      m.aux = nargs;
+      put(m);
+      if (i->ty != IT_VOID)
+        put(mMV(v(i), R0));
+      break;
+    }
+    case ::Op::Br:
+      emitJump(i->tgt[0]->id);
+      break;
+    case ::Op::CondBr: {
+      u8 sense = emitCond(a);
+      MInst br = mP(BRCC);
+      br.imm = sense;
+      br.sym = i->tgt[0]->id;
+      put(br);
+      emitJump(i->tgt[1]->id);
+      break;
+    }
+    case ::Op::JumpTable: {
+      u32 tb = table(i->bb);
+      u32 pTab = newV(RC_ADDR);
+      MInst la = mP(LAB);
+      la.nd = 1;
+      la.r[0] = pTab;
+      la.sym = tb;
+      put(la);
+      u32 pEntry = newV(RC_ADDR);
+      put(mR(PADD2, pEntry, pTab, toP(a)));
+      u32 pOff = newV(RC_ADDR);
+      MInst ld;
+      ld.op = LD32;
+      ld.nd = 1;
+      ld.nu = 1;
+      ld.r[0] = pOff;
+      ld.r[1] = pEntry;
+      put(ld);
+      u32 pDest = newV(RC_ADDR);
+      put(mR(PADD, pDest, pTab, pOff));
+      MInst j = mP(JMPX);
+      j.nu = 1;
+      j.r[0] = pDest;
+      put(j);
+      break;
+    }
+    case ::Op::CountSet: {
+      MInst m = mP(LC0_SET);
+      m.nu = 1;
+      m.r[0] = toR(a);
+      put(m);
+      break;
+    }
+    case ::Op::CountBr: {
+      MInst br = mP(LC0_BR);
+      br.sym = i->tgt[0]->id;
+      put(br);
+      emitJump(i->tgt[1]->id);
+      break;
+    }
+    case ::Op::Ret: {
+      MInst r = mP(P_RET);
+      for (u32 k = 0; k < i->args.n; k++) {
+        u32 reg = R0 + f.abi.rets[k].reg;
+        copyTo(reg, i->args[k]);
+        r.aux |= 1u << f.abi.rets[k].reg;
+      }
+      put(r);
+      break;
+    }
+    // --- 2x16-bit DSP SIMD (in R0-R7) ---
+    case ::Op::VLoad: {
+      Addr r = address(a, 4);
+      emitLoad(v(i), r, 4, false, i->vol);
+      break;
+    }
+    case ::Op::VStore: {
+      Addr r = address(a, 4);
+      emitStore(r, b, 4, i->vol);
+      break;
+    }
+    case ::Op::VSplat: {
+      u32 s = toR(a);
+      put(mR(VPACKLL, v(i), s, s));
+      break;
+    }
+    case ::Op::VRed: {
+      u32 ra = toR(a), hi = newV(), sum = newV();
+      put(mMV(hi, ra));
+      put(mI(SHRLI, hi, hi, 16));
+      put(mR(ADD, sum, ra, hi));
+      put(m2(i->sign ? SEXTW : ZEXTW, v(i), sum));
+      break;
+    }
+    case ::Op::Sp:
+      put(mMV(v(i), SP));
+      break;
+    case ::Op::DbgValue:
+      dbg(i);
+      break;
+    default:
+      fatal("internal: bfin cannot select op %d", (int)i->op);
+    }
+  }
+
+  void run() {
+    classify();
+    ISel::run();
+  }
+};
+
+void BFIN::isel(IRModule& m, IRFunc& f, MFunc& mf) {
+  Sel s(m, f, mf);
+  s.run();
+}
+
+}  // namespace bfin

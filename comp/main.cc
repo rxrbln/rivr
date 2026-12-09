@@ -50,7 +50,7 @@ static void usage() {
           "                ia64, arm, alpha, mips, mipsel (o32), mips64, mips64el (n64),\n"
           "                sparc, sparc64, m68k, hppa, hppa64 (PA 2.0 wide mode,\n"
           "                untested), sh4, i860, avr (ATmega2560,\n"
-          "                freestanding)\n"
+          "                freestanding), bfin (ADSP-BF5xx)\n"
           "                (default: this host, else rv64)\n"
           "  --image-base A  load address of the executable image\n"
           "  --host-target print the target of this host for --jit\n"

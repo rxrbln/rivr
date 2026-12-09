@@ -84,6 +84,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
 | `i860` | Intel i860XR, little endian, pipelined FP, dual-instruction mode, 2-lane vectors in FP pairs | Linux/i860 (the port's gcc), static ELF32, objects |
 | `avr` | 8-bit AVR, the ATmega2560 (avr6), 16-bit words in register pairs, freestanding (proof of concept) | avr-gcc's, static ELF32 with a startup stub, no floats yet |
+| `bfin` | Analog Devices Blackfin (ADSP-BF5xx), 32-bit little endian DSP, split data (`R0`–`R7`) and pointer (`P0`–`P5`) registers, 16/32-bit encodings, hardware zero-overhead loops (`LSETUP`), 2×16-bit DSP SIMD, IEEE 754 soft-float | Linux Blackfin ABI (`R0`–`R2` + 12-byte home area, `EXCPT 0`), static ELF32, user-mode runner (`tests/bfinrun.cc`) |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite (avr a subset), natively on a
@@ -93,7 +94,7 @@ matching host and otherwise under qemu user-mode emulation.
 
 The bootstrap compiler is about 68900 lines of C++ in its `clang-format`
 layout (48900 before that reformat, which put every statement of an `if`,
-`else` or loop and every block statement on a line of its own), with 14 backend families for 22 targets. Built with `-Os` and stripped, the binary is about
+`else` or loop and every block statement on a line of its own), with 15 backend families for 23 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
 
 The newest target is i386 (`codegen/x86/` in a 32-bit mode, the x87

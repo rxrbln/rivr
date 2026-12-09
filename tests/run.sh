@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.." || exit 1
 RIVR_BIN=${RIVR:-build/rivr}
 # a compile that loops ends after RIVR_TIMEOUT seconds and fails its test
 RIVR="timeout ${RIVR_TIMEOUT:-300} $RIVR_BIN"
-TARGETS=${TARGETS:-"rv64 arm64 x86-64 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr"}
+TARGETS=${TARGETS:-"rv64 arm64 x86-64 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr bfin"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -80,6 +80,7 @@ runner() {
 	i860) m=i860 ;;
 	hppa64) m=parisc64 ;;
 	avr) echo "build/avrrun -t 300"; return ;;
+	bfin) echo "build/bfinrun -t 300"; return ;;
 	esac
 	# "-": compile only, for targets nothing here runs (and those in NORUN)
 	case " $NORUN " in *" $1 "*) echo -; return ;; esac
@@ -119,7 +120,7 @@ runner() {
 # MIPS o32 user space ends at 2 GB, SuperH's at 0x7c000000; hppa64 1 GB,
 # tests/narrow.sh gives it 2 GB of address space
 high_base() {
-	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
+	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386|bfin) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
 	hppa64) echo 0x40000000 ;;
 	mips|mipsel|sh4) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
@@ -272,7 +273,7 @@ obj_ld() {
 	sh4) echo "$SH4_LD" ;;
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-ld" ;;
 	hppa64) echo "${HPPA64_CROSS}ld -e _start --no-dynamic-linker" ;;
-	avr) ;;
+	avr|bfin) ;;
 	*) echo ld.lld ;;
 	esac
 }
@@ -692,8 +693,8 @@ part_obj() {
 # same code with -g, valid DWARF, gdb in the library on the host
 part_shared() {
 	if ! $RIVR --target $TARGET $OPT -shared tests/shared/lib.rv -o $OUT/libshared.so 2> $OUT/shared.cerr; then
-		if grep -q "freestanding, its ABI has no dynamic loader" $OUT/shared.cerr; then
-			echo "$TARGET $OPT shared: not supported (freestanding, no dynamic loader)"
+		if grep -q "freestanding, its ABI has no dynamic loader\|no position-independent code yet" $OUT/shared.cerr; then
+			echo "$TARGET $OPT shared: not supported"
 		else
 			echo "FAIL $TARGET $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; total_fail=$((total_fail+1))
 		fi
@@ -908,6 +909,9 @@ fi
 # from USART1)
 case " $TARGETS " in *" avr "*)
 	[ build/avrrun -nt tests/avrrun.cc ] || ${CXX:-g++} -O2 -Wall -o build/avrrun tests/avrrun.cc || exit 1 ;;
+esac
+case " $TARGETS " in *" bfin "*)
+	[ build/bfinrun -nt tests/bfinrun.cc ] || ${CXX:-g++} -O2 -std=c++17 -Wall -o build/bfinrun tests/bfinrun.cc || exit 1 ;;
 esac
 
 # the jobs in the order of the sequential run; a remote target's in one job,

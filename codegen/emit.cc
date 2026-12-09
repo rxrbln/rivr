@@ -1017,5 +1017,7 @@ Target* targetByName(const std::string& name) {
     return targetHPPA64();
   if (name == "avr")
     return targetAVR();
+  if (name == "bfin")
+    return targetBFIN();
   return nullptr;
 }

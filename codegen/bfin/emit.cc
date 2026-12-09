@@ -1,0 +1,920 @@
+// rivr - Analog Devices Blackfin frame layout, branch relaxation and encoding
+// (after the Analog Devices Blackfin Processor Programming Reference)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "bfin.h"
+#include "codegen/emit.h"
+#include "codegen/frame.h"
+
+namespace bfin {
+
+static const char* names[] = {
+    "add",
+    "sub",
+    "and",
+    "or",
+    "xor",
+    "padd",
+    "padd1",
+    "padd2",
+    "addi",
+    "mul",
+    "shl",
+    "shrl",
+    "shra",
+    "shli",
+    "shrli",
+    "shrai",
+    "psub",
+    "neg",
+    "not",
+    "sextb",
+    "zextb",
+    "sextw",
+    "zextw",
+    "li",
+    "la",
+    "laf",
+    "lab",
+    "lea",
+    "cmp",
+    "cmpi",
+    "cc2d",
+    "ccnot",
+    "ccmv",
+    "brcc",
+    "jmpx",
+    "call",
+    "callr",
+    "excpt",
+    "lc0.set",
+    "lc0.br",
+    "ld8u",
+    "ld8s",
+    "ld16u",
+    "ld16s",
+    "ld32",
+    "st8",
+    "st16",
+    "st32",
+    "push",
+    "pop",
+    "pushm",
+    "popm",
+    "link",
+    "unlink",
+    "spadd",
+    "vadd16",
+    "vsub16",
+    "vmin16",
+    "vmax16",
+    "vabs16",
+    "vpackll",
+    "mv",
+    "j",
+    "rts",
+    "entry",
+    "cfi",
+};
+static_assert(countof(names) == OP_COUNT, "bfin op names");
+
+static bool fits7(i64 v) { return v >= -64 && v <= 63; }
+static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
+
+BFIN::BFIN() {
+  name = "bfin";
+  dwarfSP = SP;
+  dwarfRA = DWARF_RETS;
+  cfaEntry = 0;
+  raOnStack = false;
+  bigEndian = false;
+  is64 = false;
+  elfMachine = 106;  // EM_BLACKFIN
+  pageSize = 4096;
+  baseAddr = 0x10000;
+  elfAbs32 = elfAbsWord = 32;  // R_BFIN_BYTE4_DATA
+  cc = CC_BFIN;
+  softFloat = true;
+  // 32-bit multiply, conditional move (Select), hardware counted loop (LSETUP),
+  // 2x16-bit DSP SIMD in R0-R7. No hardware divider or FPU.
+  features = FT_MUL | FT_SELECT | FT_CLOOP | FT_VEC;
+  cloop = CL_NOCALL | CL_DEC;
+  vec.bytes = 4;
+  vec.align = 4;
+  vec.regs = 4;
+  vec.caps[IT_V16 - IT_V8] = VC_ADD | VC_LOGIC | VC_ABS | VC_SMIN;
+
+  for (u32 r = 0; r < NFILE; r++) {
+    ri.cls[R0 + r] = RC_INT;
+    ri.cls[P0 + r] = RC_ADDR;
+    if (r < 6) {
+      ri.order[RC_INT].push(R0 + r);
+      ri.allocatable.set(R0 + r);
+    }
+    if (r < 4) {
+      ri.order[RC_ADDR].push(P0 + r);
+      ri.allocatable.set(P0 + r);
+    }
+    if (r < 4)
+      ri.callerSaved.set(R0 + r);
+    else
+      ri.calleeSaved.set(R0 + r);
+    if (r < 3)
+      ri.callerSaved.set(P0 + r);
+    else if (r < 6)
+      ri.calleeSaved.set(P0 + r);
+  }
+  ri.scratch[RC_INT][0] = R6;
+  ri.scratch[RC_INT][1] = R7;
+  ri.scratch[RC_ADDR][0] = P4;
+  ri.scratch[RC_ADDR][1] = P5;
+  // R7 and P5 stay reserved for SPADD/large-offset/LC0_BR scratch
+  ri.scratchFree[RC_INT] = 1;
+  ri.scratchFree[RC_ADDR] = 1;
+}
+
+u32 BFIN::constCost(i64 v) const {
+  i32 x = (i32)v;
+  if (fits7(x) || fits16(x) || (u32)x <= 65535)
+    return 1;
+  return 2;
+}
+
+u32 BFIN::immCost(::Op op, i64 v) const {
+  i32 x = (i32)v;
+  if (op == ::Op::Add && fits7(x))
+    return 0;
+  return constCost(v);
+}
+
+void BFIN::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  clobber = false;
+  for (u32 k = 0; k < m.nd; k++)
+    defs.push(m.r[k]);
+  for (u32 k = 0; k < m.nu; k++)
+    uses.push(m.r[m.nd + k]);
+  switch (m.op) {
+  case CALL:
+  case CALLR:
+    for (u32 k = 0; k < 4; k++)
+      if (m.aux >> k & 1)
+        uses.push(argRegs[k]);
+    defs.push(R0);
+    defs.push(R1);
+    defs.push(R2);
+    clobber = true;
+    break;
+  case EXCPT:
+    uses.push(P0);
+    for (u32 k = 0; k < m.aux && k < 6; k++)
+      uses.push(sysRegs[k]);
+    defs.push(R0);
+    break;
+  case P_ENTRY:
+    for (u32 k = 0; k < 4; k++)
+      if (m.aux >> k & 1)
+        defs.push(argRegs[k]);
+    break;
+  case P_RET:
+    for (u32 k = 0; k < 3; k++)
+      if (m.aux >> k & 1)
+        uses.push(R0 + k);
+    break;
+  default: break;
+  }
+}
+
+bool BFIN::addImm(const MInst& m, u32& r, i64& k) {
+  if (m.op != ADDI)
+    return false;
+  r = m.r[0];
+  k = m.imm;
+  return true;
+}
+
+bool BFIN::dispFits(const MInst& m, i64 d) {
+  return (m.op >= LD8U && m.op <= ST32) && fits16(d);
+}
+
+MInst BFIN::spillLoad(u32 reg, u32 slot, u8) {
+  MInst m;
+  m.op = LD32;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = reg;
+  m.r[1] = SP;
+  m.sym = slot;
+  m.flags = MF_FRAME;
+  return m;
+}
+
+MInst BFIN::spillStore(u32 reg, u32 slot, u8) {
+  MInst m;
+  m.op = ST32;
+  m.nd = 0;
+  m.nu = 2;
+  m.r[0] = SP;
+  m.r[1] = reg;
+  m.sym = slot;
+  m.flags = MF_FRAME;
+  return m;
+}
+
+bool BFIN::reloadCopy(u32 d, u32 s, MInst& m) {
+  m = mMV(d, s);
+  return true;
+}
+
+bool BFIN::isCopy(const MInst& m, u32& d, u32& s) {
+  if (m.op != P_MV)
+    return false;
+  d = m.r[0];
+  s = m.r[1];
+  return true;
+}
+
+bool BFIN::remat(const MInst& m) {
+  return m.op == LI || m.op == LA || m.op == LAF || m.op == LEA;
+}
+
+u32 BFIN::rematCost(const MInst& m) {
+  if (m.op == LI)
+    return constCost(m.imm);
+  return 2;
+}
+
+void BFIN::finalize(MFunc& f) {
+  if (f.hasCalls && f.outArgs < 12)
+    f.outArgs = 12;
+
+  i64 localOff = alignUp((i64)f.outArgs, 4);
+  for (MSlot& s : f.slots) {
+    u32 a = s.align ? s.align : 4;
+    if (a > 4)
+      a = 4;
+    localOff = alignUp(localOff, (i64)a);
+    s.offset = localOff;
+    localOff += s.size;
+  }
+  i64 localSize = alignUp(localOff, 4);
+
+  Vec<u32> saved;
+  for (u32 r = R4; r <= R7; r++)
+    if (f.usedRegs.has(r))
+      saved.push(r);
+  for (u32 r = P3; r <= P5; r++)
+    if (f.usedRegs.has(r))
+      saved.push(r);
+
+  i64 saveBytes = (i64)(saved.n + (f.hasCalls ? 1 : 0)) * 4;
+  i64 frameSize = saveBytes + localSize;
+  f.frameSize = frameSize;
+  f.cfaFromSP = frameSize;
+
+  // Resolve MF_FRAME and MF_INARG offsets
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_FRAME) {
+        m.imm += f.slots[m.sym].offset;
+        m.flags &= ~MF_FRAME;
+      } else if (m.flags & MF_INARG) {
+        m.imm += frameSize;
+        m.flags &= ~MF_INARG;
+      }
+    }
+
+  auto emitPrologue = [&](Vec<MInst>& out) {
+    i64 cfa = 0;
+    if (f.hasCalls) {
+      MInst p = mP(PUSH);
+      p.aux = 0x27;  // RETS (grp=4, reg=7)
+      cfa += 4;
+      out.push(cfiDef(p, cfa));
+      out.push(cfiSave(mP(P_CFI), DWARF_RETS, -cfa));
+    }
+    for (u32 r : saved) {
+      MInst p = mP(PUSH);
+      p.aux = (isP(r) ? 8u : 0u) | (r & 7u);
+      cfa += 4;
+      out.push(cfiDef(p, cfa));
+      out.push(cfiSave(mP(P_CFI), r, -cfa));
+    }
+    if (localSize > 0) {
+      MInst a = mP(SPADD);
+      a.imm = -localSize;
+      cfa += localSize;
+      a = cfiDef(a, cfa);
+      out.push(a);
+    }
+  };
+
+  auto emitEpilogue = [&](Vec<MInst>& out, MInst ret) {
+    i64 cfa = frameSize;
+    if (localSize > 0) {
+      MInst a = mP(SPADD);
+      a.imm = localSize;
+      cfa -= localSize;
+      a = cfiDef(a, cfa);
+      out.push(a);
+    }
+    for (i32 k = (i32)saved.n - 1; k >= 0; k--) {
+      u32 r = saved[k];
+      MInst p = mP(POP);
+      p.aux = (isP(r) ? 8u : 0u) | (r & 7u);
+      cfa -= 4;
+      p = cfiDef(p, cfa);
+      p = cfiRestore(p, r);
+      out.push(p);
+    }
+    if (f.hasCalls) {
+      MInst p = mP(POP);
+      p.aux = 0x27;  // RETS
+      cfa -= 4;
+      p = cfiDef(p, cfa);
+      p = cfiRestore(p, DWARF_RETS);
+      out.push(p);
+    }
+    out.push(ret);
+  };
+
+  // Insert prologue at entry and epilogue before every P_RET
+  Vec<MInst> pro;
+  emitPrologue(pro);
+  if (pro.n && f.blocks.n) {
+    Vec<MInst> nb;
+    for (MInst& m : pro)
+      nb.push(m);
+    for (MInst& m : f.blocks[0].insts)
+      nb.push(m);
+    f.blocks[0].insts.clear();
+    for (MInst& m : nb)
+      f.blocks[0].insts.push(m);
+  }
+  for (MBlock& b : f.blocks) {
+    bool hasRet = false;
+    for (MInst& m : b.insts)
+      if (m.op == P_RET)
+        hasRet = true;
+    if (!hasRet)
+      continue;
+    Vec<MInst> nb;
+    for (MInst& m : b.insts) {
+      if (m.op == P_RET) {
+        if (frameSize > 0) {
+          MInst rem = mP(P_CFI);
+          rem.cfi = CFI_REMEMBER;
+          nb.push(rem);
+        }
+        emitEpilogue(nb, m);
+        if (frameSize > 0) {
+          MInst res = mP(P_CFI);
+          res.cfi = CFI_RESTATE;
+          nb.push(res);
+        }
+      } else {
+        nb.push(m);
+      }
+    }
+    b.insts.clear();
+    for (MInst& m : nb)
+      b.insts.push(m);
+  }
+}
+
+struct BfinEmit : Emitter {
+  Vec<u32> loopEndBlock;  // for LC0_SET with aux=1: block containing matching LC0_BR
+
+  BfinEmit(MFunc& fn, Obj& ob) : Emitter(fn, ob, false) {}
+
+  u32 funcAlign() override { return 4; }
+  u32 codeAlign() override { return 2; }
+  void nops(u32 bytes) override {
+    for (u32 k = 0; k < bytes; k += 2)
+      b16(0x0000);
+  }
+
+  void e16(u16 w) { b16(w); }
+  void e32(u16 hw1, u16 hw0) {
+    b16(hw1);
+    b16(hw0);
+  }
+
+  void regmv(u32 gd, u32 d, u32 gs, u32 s) {
+    e16((u16)(0x3000 | (gd << 9) | (gs << 6) | ((d & 7) << 3) | (s & 7)));
+  }
+
+  void li(u32 r, i32 v) {
+    u32 grp = isP(r) ? 1 : 0, rn = r & 7;
+    if (fits7(v)) {
+      e16((u16)((grp ? 0x6800 : 0x6000) | ((v & 0x7F) << 3) | rn));
+    } else if (fits16(v)) {
+      e32((u16)(0xE110 | (grp << 3) | rn), (u16)v);
+    } else if ((u32)v <= 65535) {
+      e32((u16)(0xE140 | (grp << 3) | rn), (u16)v);
+    } else {
+      e32((u16)(0xE100 | (grp << 3) | rn), (u16)(v & 0xFFFF));
+      e32((u16)(0xE120 | (grp << 3) | rn), (u16)((u32)v >> 16));
+    }
+  }
+
+  void spAdd(i32 imm) {
+    if (imm == 0)
+      return;
+    if (fits7(imm)) {
+      e16((u16)(0x6C00 | ((imm & 0x7F) << 3) | (SP & 7)));
+    } else if (fits7(imm / 2) && fits7(imm - imm / 2)) {
+      i32 a = imm / 2, b = imm - a;
+      e16((u16)(0x6C00 | ((a & 0x7F) << 3) | (SP & 7)));
+      e16((u16)(0x6C00 | ((b & 0x7F) << 3) | (SP & 7)));
+    } else {
+      li(P5, imm);
+      // SP = SP + P5 (COMP3op PADD: dst=7, src1=5, src0=7)
+      e16((u16)(0x5000 | (5 << 9) | ((SP & 7) << 6) | ((P5 & 7) << 3) | (SP & 7)));
+    }
+  }
+
+  void loadStore(bool store, u32 sz, u32 Z, u32 base, u32 val, i64 off) {
+    u32 W = store ? 1 : 0;
+    if (off == 0) {
+      e16((u16)(0x9800 | (W << 9) | (sz << 7) | (Z << 6) | ((base & 7) << 3) | (val & 7)));
+      return;
+    }
+    if (sz == 0 && off > 0 && off <= 60 && (off & 3) == 0) {
+      u32 op = Z ? 3 : 0;
+      u32 u4 = (u32)(off >> 2) & 15;
+      e16((u16)(0xA000 | (W << 12) | (op << 10) | (u4 << 6) | ((base & 7) << 3) | (val & 7)));
+      return;
+    }
+    if (sz == 1 && off > 0 && off <= 30 && (off & 1) == 0) {
+      u32 op = store ? 1 : (Z ? 2 : 1);
+      u32 u4 = (u32)(off >> 1) & 15;
+      e16((u16)(0xA000 | (W << 12) | (op << 10) | (u4 << 6) | ((base & 7) << 3) | (val & 7)));
+      return;
+    }
+    if (fits16(off)) {
+      e32((u16)(0xE400 | (W << 9) | (Z << 8) | (sz << 6) | ((base & 7) << 3) | (val & 7)), (u16)off);
+      return;
+    }
+    // Large offset: P5 = off; P5 = base + P5; access [P5]
+    li(P5, (i32)off);
+    e16((u16)(0x5000 | (5 << 9) | ((P5 & 7) << 6) | ((P5 & 7) << 3) | (base & 7)));
+    e16((u16)(0x9800 | (W << 9) | (sz << 7) | (Z << 6) | ((P5 & 7) << 3) | (val & 7)));
+  }
+
+  bool isJump(const MInst& m) override { return m.op == P_J; }
+  bool isCondBr(const MInst& m) override { return m.op == BRCC || m.op == LC0_BR; }
+  bool invertible(const MInst& m) override { return m.op == BRCC; }
+  void invert(MInst& m) override { m.imm ^= 1; }
+
+  // Detect simple contiguous counted loops eligible for zero-overhead LSETUP
+  void prepare() override {
+    loopEndBlock.resize(f.blocks.n);
+    loopEndBlock.fill(~0u);
+    for (u32 b = 0; b + 1 < f.blocks.n; b++) {
+      MBlock& mb = f.blocks[b];
+      if (!mb.insts.n)
+        continue;
+      // Find last non-dbg instruction in block b
+      i32 lastIdx = (i32)mb.insts.n - 1;
+      while (lastIdx >= 0 && (mb.insts[lastIdx].op == OP_DBG || mb.insts[lastIdx].op == P_CFI))
+        lastIdx--;
+      if (lastIdx < 0 || mb.insts[lastIdx].op != LC0_SET)
+        continue;
+      // Search for matching LC0_BR targeting block b+1
+      u32 top = b + 1;
+      i32 brBlk = -1, brIdx = -1;
+      u32 estInsts = 0;
+      bool ok = true;
+      for (u32 k = top; k < f.blocks.n; k++) {
+        for (u32 j = 0; j < f.blocks[k].insts.n; j++) {
+          MInst& x = f.blocks[k].insts[j];
+          if (x.op == OP_DBG || x.op == P_CFI)
+            continue;
+          if (x.op == LC0_BR && x.sym == top) {
+            if (brBlk >= 0) {
+              ok = false;
+              break;
+            }
+            // Must be the last non-dbg instruction in block k (fallthrough to k+1)
+            bool tail = true;
+            for (u32 t = j + 1; t < f.blocks[k].insts.n; t++)
+              if (f.blocks[k].insts[t].op != OP_DBG && f.blocks[k].insts[t].op != P_CFI)
+                tail = false;
+            if (!tail) {
+              ok = false;
+              break;
+            }
+            brBlk = (i32)k;
+            brIdx = (i32)j;
+            break;
+          }
+          if (x.op == LC0_SET || x.op == CALL || x.op == CALLR || x.op == EXCPT) {
+            ok = false;
+            break;
+          }
+          estInsts++;
+        }
+        if (!ok || brBlk >= 0)
+          break;
+      }
+      // Need at least 1 real instruction in the loop body, not ending in a branch,
+      // and small enough to fit 10-bit * 2 eoffset (conservatively <= 200 insts)
+      if (!ok || brBlk < 0 || estInsts == 0 || estInsts > 200)
+        continue;
+      // Find last real instruction before LC0_BR in [top..brBlk]
+      MInst* lastBody = nullptr;
+      for (i32 k = brBlk; k >= (i32)top && !lastBody; k--) {
+        i32 end = k == brBlk ? brIdx - 1 : (i32)f.blocks[k].insts.n - 1;
+        for (i32 j = end; j >= 0; j--) {
+          MInst& x = f.blocks[k].insts[j];
+          if (x.op != OP_DBG && x.op != P_CFI) {
+            lastBody = &x;
+            break;
+          }
+        }
+      }
+      if (!lastBody || lastBody->op == P_J || lastBody->op == BRCC || lastBody->op == JMPX || lastBody->op == P_RET)
+        continue;
+      mb.insts[lastIdx].aux = 1;
+      mb.insts[lastIdx].sym = (u32)brBlk;
+      f.blocks[brBlk].insts[brIdx].aux = 1;
+      loopEndBlock[b] = (u32)brBlk;
+    }
+  }
+
+  u8 relax(const MInst& m, i64 dist) override {
+    if (m.op == P_J)
+      return (dist >= -4096 && dist <= 4094) ? 0 : 1;
+    if (m.op == BRCC)
+      return (dist >= -1024 && dist <= 1022) ? 0 : 1;
+    if (m.op == LC0_BR && !m.aux)
+      return (dist - 8 >= -1024 && dist - 8 <= 1022) ? 0 : 1;
+    return 0;
+  }
+
+  void encode(const MInst& m, u8 st, i64 here) override {
+    switch (m.op) {
+    case ADD:
+    case SUB:
+    case AND:
+    case OR:
+    case XOR:
+    case PADD:
+    case PADD1:
+    case PADD2: {
+      u32 opc = m.op - ADD;
+      e16((u16)(0x5000 | (opc << 9) | ((m.r[0] & 7) << 6) | ((m.r[2] & 7) << 3) | (m.r[1] & 7)));
+      break;
+    }
+    case ADDI: {
+      u32 grp = isP(m.r[0]) ? 1 : 0;
+      e16((u16)((grp ? 0x6C00 : 0x6400) | ((m.imm & 0x7F) << 3) | (m.r[0] & 7)));
+      break;
+    }
+    case MUL:
+      e16((u16)(0x4000 | (3 << 6) | ((m.r[2] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    case SHRA:
+    case SHRL:
+    case SHL: {
+      u32 opc = m.op == SHRA ? 0 : m.op == SHRL ? 1
+                                                : 2;
+      e16((u16)(0x4000 | (opc << 6) | ((m.r[2] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    }
+    case SHRAI:
+    case SHRLI:
+    case SHLI: {
+      u32 opc = m.op == SHRAI ? 5 : m.op == SHRLI ? 6
+                                                  : 7;
+      e16((u16)(0x4800 | (opc << 8) | (((u32)m.imm & 31) << 3) | (m.r[0] & 7)));
+      break;
+    }
+    case PSUB:
+      e16((u16)(0x4400 | ((m.r[2] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    case NEG:
+      e16((u16)(0x4000 | (14 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    case NOT:
+      e16((u16)(0x4000 | (15 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    case SEXTW:
+      e16((u16)(0x4000 | (10 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    case ZEXTW:
+      e16((u16)(0x4000 | (11 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    case SEXTB:
+      e16((u16)(0x4000 | (12 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    case ZEXTB:
+      e16((u16)(0x4000 | (13 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    case LI:
+      li(m.r[0], (i32)m.imm);
+      break;
+    case LA:
+    case LAF: {
+      u32 grp = isP(m.r[0]) ? 1 : 0, rn = m.r[0] & 7;
+      u8 sk = m.op == LA ? RS_DATA : RS_FUNC;
+      i64 add = m.op == LA ? m.imm : 0;
+      reloc(RK_LUIMM16, sk, m.sym, add);
+      e32((u16)(0xE100 | (grp << 3) | rn), 0);
+      reloc(RK_HUIMM16, sk, m.sym, add);
+      e32((u16)(0xE120 | (grp << 3) | rn), 0);
+      break;
+    }
+    case LAB: {
+      u32 grp = isP(m.r[0]) ? 1 : 0, rn = m.r[0] & 7;
+      i64 add = (i64)boff[m.sym];
+      reloc(RK_LUIMM16, RS_FUNC, f.index, add);
+      e32((u16)(0xE100 | (grp << 3) | rn), 0);
+      reloc(RK_HUIMM16, RS_FUNC, f.index, add);
+      e32((u16)(0xE120 | (grp << 3) | rn), 0);
+      break;
+    }
+    case LEA: {
+      i32 off = (i32)m.imm;
+      if (isP(m.r[0])) {
+        if (off == 0) {
+          regmv(1, m.r[0], 1, SP);
+        } else if (fits7(off)) {
+          regmv(1, m.r[0], 1, SP);
+          e16((u16)(0x6C00 | ((off & 0x7F) << 3) | (m.r[0] & 7)));
+        } else {
+          li(m.r[0], off);
+          e16((u16)(0x5000 | (5 << 9) | ((m.r[0] & 7) << 6) | ((m.r[0] & 7) << 3) | (SP & 7)));
+        }
+      } else {
+        // R destination
+        if (off == 0) {
+          regmv(0, m.r[0], 1, SP);
+        } else if (fits7(off)) {
+          regmv(0, m.r[0], 1, SP);
+          e16((u16)(0x6400 | ((off & 0x7F) << 3) | (m.r[0] & 7)));
+        } else {
+          li(P5, off);
+          e16((u16)(0x5000 | (5 << 9) | ((P5 & 7) << 6) | ((P5 & 7) << 3) | (SP & 7)));
+          regmv(0, m.r[0], 1, P5);
+        }
+      }
+      break;
+    }
+    case CMP: {
+      u32 G = isP(m.r[0]) ? 1 : 0;
+      e16((u16)(0x0800 | (((u32)m.imm & 7) << 7) | (G << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    }
+    case CMPI: {
+      u32 G = isP(m.r[0]) ? 1 : 0;
+      e16((u16)(0x0C00 | ((m.aux & 7) << 7) | (G << 6) | (((u32)m.imm & 7) << 3) | (m.r[0] & 7)));
+      break;
+    }
+    case CC2D:
+      e16((u16)(0x0200 | (m.r[0] & 7)));
+      break;
+    case CCNOT:
+      e16(0x0210);
+      break;
+    case CCMV: {
+      u32 T = (u32)m.imm & 1;
+      u32 d = isP(m.r[0]) ? 1 : 0;
+      u32 s = isP(m.r[2]) ? 1 : 0;
+      e16((u16)(0x0600 | (T << 8) | (d << 7) | (s << 6) | ((m.r[0] & 7) << 3) | (m.r[2] & 7)));
+      break;
+    }
+    case BRCC: {
+      i64 dist = dest(m) - here;
+      u32 T = (u32)m.imm & 1;
+      if (st == 0) {
+        e16((u16)(0x1000 | (T << 11) | (((u32)(dist >> 1)) & 0x3FF)));
+      } else {
+        // IF !cond JUMP +6; JUMP.L target
+        e16((u16)(0x1000 | ((T ^ 1) << 11) | 3));
+        u32 off24 = (u32)((dist - 2) >> 1) & 0xFFFFFF;
+        e32((u16)(0xE200 | (off24 >> 16)), (u16)(off24 & 0xFFFF));
+      }
+      break;
+    }
+    case P_J: {
+      i64 dist = dest(m) - here;
+      if (st == 0) {
+        e16((u16)(0x2000 | (((u32)(dist >> 1)) & 0xFFF)));
+      } else {
+        u32 off24 = (u32)(dist >> 1) & 0xFFFFFF;
+        e32((u16)(0xE200 | (off24 >> 16)), (u16)(off24 & 0xFFFF));
+      }
+      break;
+    }
+    case JMPX:
+      e16((u16)(0x0050 | (m.r[0] & 7)));
+      break;
+    case CALL:
+      reloc(RK_PCREL24, RS_FUNC, m.sym, 0);
+      e32(0xE300, 0x0000);
+      break;
+    case CALLR:
+      e16((u16)(0x0060 | (m.r[0] & 7)));
+      break;
+    case EXCPT:
+      e16(0x00A0);
+      break;
+    case LC0_SET: {
+      // LC0 = Rsrc (gd=6, d=0, gs=0, s=r[0])
+      regmv(6, 0, 0, m.r[0]);
+      if (m.aux == 1) {
+        // LSETUP (PC+4, bot) LC0 (rop=0, c=0, soffset=2)
+        // Find the offset of the last real instruction before LC0_BR in block m.sym
+        i64 lsetupPC = here + 2;
+        i64 botPC = lsetupPC + 4;
+        if (list.n && m.sym < boff.n) {
+          u32 endOff = m.sym + 1 < boff.n ? boff[m.sym + 1] : buf->n;
+          for (i32 k = (i32)list.n - 1; k >= 0; k--) {
+            if (off[k] >= (u32)lsetupPC + 4 && off[k] < endOff && size[k] > 0) {
+              botPC = off[k];
+              break;
+            }
+          }
+        }
+        u32 eoff = (u32)((botPC - lsetupPC) >> 1) & 0x3FF;
+        e32(0xE082, (u16)eoff);
+      }
+      break;
+    }
+    case LC0_BR: {
+      if (m.aux == 1)
+        break;  // 0-byte hardware loop end!
+      // Fallback: R7 = LC0; R7 += -1; LC0 = R7; CC = R7 == 0; IF !CC JUMP sym
+      regmv(0, R7, 6, 0);
+      e16((u16)(0x6400 | ((-1 & 0x7F) << 3) | (R7 & 7)));
+      regmv(6, 0, 0, R7);
+      e16((u16)(0x0C00 | (0 << 7) | (0 << 6) | (0 << 3) | (R7 & 7)));  // CC = R7 == 0
+      i64 dist = dest(m) - (here + 8);
+      if (st == 0) {
+        e16((u16)(0x1000 | (((u32)(dist >> 1)) & 0x3FF)));  // IF !CC JUMP
+      } else {
+        e16((u16)(0x1800 | 3));  // IF CC JUMP +6
+        u32 off24 = (u32)((dist - 2) >> 1) & 0xFFFFFF;
+        e32((u16)(0xE200 | (off24 >> 16)), (u16)(off24 & 0xFFFF));
+      }
+      break;
+    }
+    case LD8U: loadStore(false, 2, 0, m.r[1], m.r[0], m.imm); break;
+    case LD8S: loadStore(false, 2, 1, m.r[1], m.r[0], m.imm); break;
+    case LD16U: loadStore(false, 1, 0, m.r[1], m.r[0], m.imm); break;
+    case LD16S: loadStore(false, 1, 1, m.r[1], m.r[0], m.imm); break;
+    case LD32: loadStore(false, 0, isP(m.r[0]) ? 1 : 0, m.r[1], m.r[0], m.imm); break;
+    case ST8: loadStore(true, 2, 0, m.r[0], m.r[1], m.imm); break;
+    case ST16: loadStore(true, 1, 0, m.r[0], m.r[1], m.imm); break;
+    case ST32: loadStore(true, 0, isP(m.r[1]) ? 1 : 0, m.r[0], m.r[1], m.imm); break;
+    case PUSH:
+      e16((u16)(0x0140 | (m.aux & 0x3F)));
+      break;
+    case POP:
+      e16((u16)(0x0100 | (m.aux & 0x3F)));
+      break;
+    case SPADD:
+      spAdd((i32)m.imm);
+      break;
+    case VADD16:
+      e32(0xC400, (u16)(((m.r[0] & 7) << 9) | ((m.r[1] & 7) << 3) | (m.r[2] & 7)));
+      break;
+    case VSUB16:
+      e32(0xC406, (u16)(((m.r[0] & 7) << 9) | ((m.r[1] & 7) << 3) | (m.r[2] & 7)));
+      break;
+    case VMAX16:
+      e32(0xC430, (u16)(((m.r[0] & 7) << 9) | ((m.r[1] & 7) << 3) | (m.r[2] & 7)));
+      break;
+    case VMIN16:
+      e32(0xC438, (u16)(((m.r[0] & 7) << 9) | ((m.r[1] & 7) << 3) | (m.r[2] & 7)));
+      break;
+    case VABS16:
+      e32(0xC440, (u16)(((m.r[0] & 7) << 9) | ((m.r[1] & 7) << 3)));
+      break;
+    case VPACKLL:
+      e32(0xC460, (u16)(((m.r[0] & 7) << 9) | ((m.r[1] & 7) << 3) | (m.r[2] & 7)));
+      break;
+    case P_MV:
+      if (m.r[0] != m.r[1])
+        regmv(isP(m.r[0]) ? 1 : 0, m.r[0], isP(m.r[1]) ? 1 : 0, m.r[1]);
+      break;
+    case P_RET:
+      e16(0x0010);
+      break;
+    case P_ENTRY:
+    case P_CFI:
+      break;
+    default:
+      fatal("internal: bfin encode op %d", m.op);
+    }
+  }
+};
+
+void BFIN::emit(MFunc& f, Obj& o) {
+  BfinEmit e(f, o);
+  e.run();
+}
+
+void BFIN::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
+  while (o.text.n & 3)
+    o.text.push(0);
+  o.startOff = o.text.n;
+  auto e16 = [&](u16 w) { putN(o.text, w, 2, false); };
+  auto e32 = [&](u16 hw1, u16 hw0) {
+    e16(hw1);
+    e16(hw0);
+  };
+  if (args) {
+    // R0 = [SP] (argc)
+    e16((u16)(0x9800 | ((SP & 7) << 3) | (R0 & 7)));
+    // R1 = SP; R1 += 4 (argv)
+    e16((u16)(0x3000 | (0 << 9) | (1 << 6) | ((R1 & 7) << 3) | (SP & 7)));
+    e16((u16)(0x6400 | (4 << 3) | (R1 & 7)));
+  }
+  // SP += -12 (12-byte home area for main)
+  e16((u16)(0x6C00 | ((-12 & 0x7F) << 3) | (SP & 7)));
+  // CALL main
+  o.relocs.push(Reloc{o.text.n, RK_PCREL24, RS_FUNC, mainIdx, 0});
+  e32(0xE300, 0x0000);
+  if (mainTy == IT_VOID)
+    e16((u16)(0x6000 | (R0 & 7)));  // R0 = 0
+  // P0 = 1 (NR_EXIT); EXCPT 0
+  e16((u16)(0x6800 | (1 << 3) | (P0 & 7)));
+  e16(0x00A0);
+  o.startSize = o.text.n - o.startOff;
+}
+
+void BFIN::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  u8* p = o.text.p + r.off;
+  u64 v = S;
+  switch (r.kind) {
+  case RK_PCREL24: {
+    i64 dist = (i64)(v - P);
+    if (dist < -(1 << 24) || dist >= (1 << 24) || (dist & 1))
+      fatal("bfin: PCREL24 relocation out of range (%lld)", (long long)dist);
+    u32 off24 = (u32)(dist >> 1) & 0xFFFFFF;
+    u16 hw1 = (u16)(getN(p, 2, false) & 0xFF00) | (u16)(off24 >> 16);
+    setN(p, hw1, 2, false);
+    setN(p + 2, off24 & 0xFFFF, 2, false);
+    break;
+  }
+  case RK_LUIMM16:
+    setN(p + 2, v & 0xFFFF, 2, false);
+    break;
+  case RK_HUIMM16:
+    setN(p + 2, (v >> 16) & 0xFFFF, 2, false);
+    break;
+  case RK_ABS32:
+    setN(p, v, 4, false);
+    break;
+  default:
+    fatal("internal: bfin reloc %u", r.kind);
+  }
+}
+
+void BFIN::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  // Standard Blackfin ELF32 relocation types
+  switch (r.kind) {
+  case RK_PCREL24: out.push(ElfReloc{r.off, 13, 0, false}); break;      // R_BFIN_PCREL24
+  case RK_LUIMM16: out.push(ElfReloc{r.off + 2, 16, 0, false}); break;  // R_BFIN_LUIMM16
+  case RK_HUIMM16: out.push(ElfReloc{r.off + 2, 17, 0, false}); break;  // R_BFIN_HUIMM16
+  case RK_ABS32: out.push(ElfReloc{r.off, 32, 0, false}); break;        // R_BFIN_BYTE4_DATA
+  default: fatal("internal: bfin elf reloc %u", r.kind);
+  }
+}
+
+const char* BFIN::opName(u16 op) { return op < OP_COUNT ? names[op] : "?"; }
+
+const char* BFIN::regName(u32 r, char* buf) {
+  if (r < 8) {
+    snprintf(buf, REG_NAME_SIZE, "r%u", r);
+    return buf;
+  }
+  if (r == FP)
+    return "fp";
+  if (r == SP)
+    return "sp";
+  if (r < 16) {
+    snprintf(buf, REG_NAME_SIZE, "p%u", r - 8);
+    return buf;
+  }
+  snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
+  return buf;
+}
+
+u8 BFIN::symKind(u16 op) {
+  if (op == P_J || op == BRCC || op == LAB || op == LC0_BR)
+    return SYM_BLOCK;
+  if (op == CALL || op == LAF)
+    return SYM_FUNC;
+  if (op == LA)
+    return SYM_DATA;
+  return SYM_NONE;
+}
+
+u32 BFIN::dwarfReg(u32 r) { return r; }
+
+}  // namespace bfin
+
+Target* targetBFIN() { return new bfin::BFIN(); }

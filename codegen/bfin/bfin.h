@@ -1,0 +1,226 @@
+// rivr - Analog Devices Blackfin (ADSP-BF5xx) target, Linux ELF32 ABI
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+namespace bfin {
+
+// Data registers R0-R7 (RC_INT), pointer registers P0-P5, FP (P6), SP (P7) (RC_ADDR).
+enum Reg : u32 {
+  R0 = 0,
+  R1 = 1,
+  R2 = 2,
+  R3 = 3,
+  R4 = 4,
+  R5 = 5,
+  R6 = 6,
+  R7 = 7,
+  P0 = 8,
+  P1 = 9,
+  P2 = 10,
+  P3 = 11,
+  P4 = 12,
+  P5 = 13,
+  FP = 14,
+  SP = 15,
+};
+constexpr u32 NFILE = 8;
+constexpr u32 DWARF_RETS = 37;
+
+// Linux Blackfin syscall ABI (EXCPT 0): number in P0, args in R0-R5, result in R0
+inline constexpr u32 sysRegs[] = {R0, R1, R2, R3, R4, R5};
+inline constexpr u32 argRegs[] = {R0, R1, R2, P0};
+inline bool isR(u32 r) { return r < 8; }
+inline bool isP(u32 r) { return r >= 8 && r < 16; }
+
+// Condition codes for CCflag (imm)
+enum CcOp : u8 {
+  CC_EQ = 0,   // a == b
+  CC_LT = 1,   // a < b (signed)
+  CC_LE = 2,   // a <= b (signed)
+  CC_LTU = 3,  // a < b (unsigned)
+  CC_LEU = 4,  // a <= b (unsigned)
+};
+
+// Relocations (matching Blackfin ELF32 psABI)
+enum RelKind : u16 {
+  RK_PCREL24 = 1,  // CALL / JUMP.L (R_BFIN_PCREL24 = 13)
+  RK_LUIMM16 = 2,  // reg.L = sym (R_BFIN_LUIMM16 = 16)
+  RK_HUIMM16 = 3,  // reg.H = sym (R_BFIN_HUIMM16 = 17)
+  RK_ABS32 = 4,    // 32-bit absolute word (R_BFIN_RIMM16/BYTE4_DATA = 32)
+};
+
+enum Op : u16 {
+  // 3-address ALU (Rdst = Rsrc0 op Rsrc1)
+  ADD,
+  SUB,
+  AND,
+  OR,
+  XOR,
+  // Pointer 3-address ALU (Pdst = Psrc0 + (Psrc1 << s))
+  PADD,
+  PADD1,
+  PADD2,
+  // 2-address ALU (r[0] = def, r[1] = tied use, r[2] = src)
+  ADDI,  // dst += imm (R or P)
+  MUL,   // Rdst *= Rsrc
+  SHL,
+  SHRL,
+  SHRA,
+  SHLI,
+  SHRLI,
+  SHRAI,
+  PSUB,  // Pdst -= Psrc
+  // Unary (Rdst = op Rsrc)
+  NEG,
+  NOT,
+  SEXTB,
+  ZEXTB,
+  SEXTW,
+  ZEXTW,
+  // Immediate and address materialization
+  LI,   // d = imm
+  LA,   // d = global sym + imm
+  LAF,  // d = func sym
+  LAB,  // d = block sym (within function)
+  LEA,  // d = frame slot sym + imm (MF_FRAME / MF_INARG)
+  // Conditions and conditional move
+  CMP,    // CC = r[0] op r[1] (imm = CcOp)
+  CMPI,   // CC = r[0] op imm3 (aux = CcOp, imm = imm3)
+  CC2D,   // Rdst = CC
+  CCNOT,  // CC = !CC
+  CCMV,   // r[0] = def, r[1] = tied use (false val), r[2] = true val; imm = 1 (IF CC) or 0 (IF !CC)
+  // Branches and calls
+  BRCC,   // IF CC / IF !CC JUMP sym; imm = 1 (IF CC) or 0 (IF !CC)
+  JMPX,   // JUMP (Preg)
+  CALL,   // CALL sym; aux = arg reg mask
+  CALLR,  // CALL (Preg); aux = arg reg mask
+  EXCPT,  // EXCPT 0 (syscall); aux = arg count
+  // Hardware loop (FT_CLOOP)
+  LC0_SET,  // LC0 = Rsrc (+ LSETUP when aux = 1, sym = loop end block)
+  LC0_BR,   // branch to sym while LC0 > 0 (0 bytes when aux = 1)
+  // Memory loads (r[0] = dst, r[1] = base Preg; imm = byte offset)
+  LD8U,
+  LD8S,
+  LD16U,
+  LD16S,
+  LD32,
+  // Memory stores (r[0] = base Preg, r[1] = val; imm = byte offset)
+  ST8,
+  ST16,
+  ST32,
+  // Prologue / epilogue
+  PUSH,
+  POP,
+  PUSHM,  // aux = (D<<7)|(P<<6)|(dr<<3)|pr
+  POPM,
+  LINK,  // imm = frame bytes (multiple of 4)
+  UNLINK,
+  SPADD,  // SP += imm
+  // 2x16-bit DSP SIMD (Rdst = op(Rsrc0, Rsrc1))
+  VADD16,
+  VSUB16,
+  VMIN16,
+  VMAX16,
+  VABS16,
+  VPACKLL,
+  // Pseudos
+  P_MV,
+  P_J,
+  P_RET,
+  P_ENTRY,
+  P_CFI,
+  OP_COUNT
+};
+
+inline MInst mR(Op op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+inline MInst m2(Op op, u32 d, u32 s) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = s;
+  return m;
+}
+inline MInst m2T(Op op, u32 d, u32 s) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = d;
+  m.r[2] = s;
+  return m;
+}
+inline MInst mI(Op op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+inline MInst mLI(u32 d, i64 imm) {
+  MInst m;
+  m.op = LI;
+  m.nd = 1;
+  m.r[0] = d;
+  m.imm = imm;
+  return m;
+}
+inline MInst mMV(u32 d, u32 s) {
+  MInst m;
+  m.op = P_MV;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = s;
+  return m;
+}
+inline MInst mP(Op op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
+
+struct BFIN : Target {
+  BFIN();
+  u32 constCost(i64 v) const override;
+  u32 immCost(::Op op, i64 v) const override;
+  u32 mulHighCost() const override { return 12; }
+  void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  bool addImm(const MInst& m, u32& r, i64& k) override;
+  bool dispFits(const MInst& m, i64 d) override;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
+  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  bool reloadCopy(u32 d, u32 s, MInst& m) override;
+  u32 spillSize(u8 cls) override { return 4; }
+  bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool remat(const MInst& m) override;
+  u32 rematCost(const MInst& m) override;
+  void finalize(MFunc& f) override;
+  void emit(MFunc& f, Obj& o) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
+  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
+  const char* opName(u16 op) override;
+  const char* regName(u32 r, char* buf) override;
+  u8 symKind(u16 op) override;
+  u32 dwarfReg(u32 r) override;
+};
+
+}  // namespace bfin

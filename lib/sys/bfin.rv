@@ -1,0 +1,66 @@
+// rivr - Linux system call numbers of Blackfin (arch/blackfin/include/uapi/
+// asm/unistd.h); mmap is mmap2, whose offset in pages is 0 here as well
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import flags;
+
+pub const i64 NR_EXIT = 1;
+pub const i64 NR_READ = 3;
+pub const i64 NR_WRITE = 4;
+pub const i64 NR_CLOSE = 6;
+pub const i64 NR_EXECVE = 11;
+pub const i64 NR_CHDIR = 12;
+pub const i64 NR_LSEEK = 19;
+pub const i64 NR_GETPID = 20;
+pub const i64 NR_MOUNT = 21;
+pub const i64 NR_SYNC = 36;
+pub const i64 NR_KILL = 37;
+pub const i64 NR_UMOUNT2 = 52;
+pub const i64 NR_IOCTL = 54;
+pub const i64 NR_FCNTL = 55;
+pub const i64 NR_UMASK = 60;
+pub const i64 NR_CHROOT = 61;
+pub const i64 NR_SETHOSTNAME = 74;
+pub const i64 NR_SWAPON = 87;
+pub const i64 NR_MUNMAP = 91;
+pub const i64 NR_TRUNCATE = 92;
+pub const i64 NR_FTRUNCATE = 93;
+pub const i64 NR_STATFS = 99;
+pub const i64 NR_WAIT4 = 114;
+pub const i64 NR_SWAPOFF = 115;
+pub const i64 NR_CLONE = 120;
+pub const i64 NR_UNAME = 122;
+pub const i64 NR_MPROTECT = 125;
+pub const i64 NR_NANOSLEEP = 162;
+pub const i64 NR_RT_SIGACTION = 174;
+pub const i64 NR_GETCWD = 183;
+pub const i64 NR_MMAP = 192;
+pub const i64 NR_PIVOT_ROOT = 217;
+pub const i64 NR_GETDENTS64 = 220;
+pub const i64 NR_CLOCK_GETTIME = 265;
+pub const i64 NR_OPENAT = 295;
+pub const i64 NR_MKDIRAT = 296;
+pub const i64 NR_MKNODAT = 297;
+pub const i64 NR_FCHOWNAT = 298;
+pub const i64 NR_UNLINKAT = 301;
+pub const i64 NR_LINKAT = 303;
+pub const i64 NR_SYMLINKAT = 304;
+pub const i64 NR_READLINKAT = 305;
+pub const i64 NR_FCHMODAT = 306;
+pub const i64 NR_PPOLL = 309;
+pub const i64 NR_UTIMENSAT = 320;
+pub const i64 NR_DUP3 = 330;
+pub const i64 NR_PIPE2 = 331;
+pub const i64 NR_RENAMEAT2 = 353;
+pub const i64 NR_SOCKET = 359;
+pub const i64 NR_BIND = 361;
+pub const i64 NR_CONNECT = 362;
+pub const i64 NR_LISTEN = 363;
+pub const i64 NR_ACCEPT4 = 364;
+pub const i64 NR_SETSOCKOPT = 366;
+pub const i64 NR_GETSOCKNAME = 367;
+pub const i64 NR_SENDTO = 369;
+pub const i64 NR_RECVFROM = 371;
+pub const i64 NR_SHUTDOWN = 373;
+pub const i64 NR_STATX = 383;

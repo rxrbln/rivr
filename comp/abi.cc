@@ -433,6 +433,12 @@ struct Abi {
         st += 4;
       }
       return;
+    case CC_BFIN:
+      for (u32 k = 0; k < (a.size + 3) / 4; k++) {
+        p.pieces.push(piece(IT_W, a.size < 4 ? (u8)a.size : 4, false, 4 * k));
+        bfinWord(g++);
+      }
+      return;
     default:  // CC_PPC32, CC_SPARC32
       indirect(p);
       return;
@@ -446,6 +452,13 @@ struct Abi {
     else
       loc(sig.locs, true, fp, 0, (i32)(8 * dw));
     dw++;
+  }
+  // Blackfin: first 3 words in R0-R2, rest on stack past the 12-byte home area
+  void bfinWord(u32 k) {
+    if (k < 3)
+      loc(sig.locs, false, false, k, 0);
+    else
+      loc(sig.locs, true, false, 0, (i32)(4 * k));
   }
   // AAPCS32 with the VFP variant: the s registers s0-s15 taken so far
   // (d0-d7 their pairs), back-filled; a candidate that finds no room takes
@@ -761,6 +774,17 @@ struct Abi {
         loc(sig.locs, true, fp, 0, (i32)st + 4 * k);
       st += ty == IT_I64 || ty == IT_F64 ? 8 : 4;
       return;
+    case CC_BFIN:
+      if (fp)
+        x.ty = ty == IT_F32 ? (u8)IT_W : (u8)IT_I64;
+      p.pieces.push(x);
+      if (x.ty == IT_I64) {
+        bfinWord(g);
+        bfinWord(g + 1);
+        g += 2;
+      } else
+        bfinWord(g++);
+      return;
     case CC_AVR: {
       p.pieces.push(x);
       u32 s = csize ? csize : ty == IT_I64 || ty == IT_F64 ? 8
@@ -1033,6 +1057,12 @@ struct Abi {
         return false;
       avrImage(a.size, p);
       return true;
+    case CC_BFIN:
+      if (!a.size || a.size > 8)
+        return false;
+      for (u32 k = 0; k < (a.size + 3) / 4; k++)
+        p.pieces.push(piece(IT_W, a.size < 4 ? (u8)a.size : 4, false, 4 * k));
+      return true;
     default:
       return false;
     }
@@ -1046,12 +1076,12 @@ struct Abi {
   // f12, f14); more, or 64-bit integers of 32-bit targets, through memory
   bool retMulti(const AbiArg& a, AbiPart& p) {
     bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, m68k = M.cc == CC_M68K || M.cc == CC_SH4;
-    bool i860 = M.cc == CC_I860, avr = M.cc == CC_AVR, i386 = M.cc == CC_I386;
+    bool i860 = M.cc == CC_I860, avr = M.cc == CC_AVR, i386 = M.cc == CC_I386, bfin = M.cc == CC_BFIN;
     u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 || avr ? 4
                                                                          : sparc                                          ? 6
                                                                          : m68k                                           ? 2
                                                                          : i860                                           ? 12
-                                                                         : i386                                           ? 3
+                                                                         : i386 || bfin                                   ? 3
                                                                                                                           : 8;
     bool vfpOk = true, fits = true;
     for (const AbiLeaf& l : a.leaves) {
@@ -1068,10 +1098,10 @@ struct Abi {
       p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
     }
     vfp = 0;
-    return fits && ni <= maxi && nf <= (m68k ? 2u : i860 ? 4u
-                                                : avr    ? 0u
-                                                : i386   ? 1u
-                                                         : 8u) &&
+    return fits && ni <= maxi && nf <= (m68k ? 2u : i860      ? 4u
+                                                : avr || bfin ? 0u
+                                                : i386        ? 1u
+                                                              : 8u) &&
            vfpOk;
   }
   void run(const Vec<AbiArg>& params, const AbiArg& ret) {
@@ -1099,6 +1129,8 @@ struct Abi {
           loc(sig.locs, false, false, 2, 0);  // r2
         else if (M.cc == CC_PA64)
           loc(sig.locs, false, false, 8, 0);
+        else if (M.cc == CC_BFIN)
+          loc(sig.locs, false, false, 3, 0);  // P0
         else {
           AbiPart tmp;
           scalar(IT_W, tmp);
@@ -1141,6 +1173,8 @@ struct Abi {
     // PA-RISC 64-bit: the whole block, the slots' 64-byte home at least
     else if (M.cc == CC_PA64)
       sig.argStack = (u32)alignUp(8 * (dw > 8 ? dw : 8), 16);
+    else if (M.cc == CC_BFIN)
+      sig.argStack = g > 3 ? 4 * g : 12;
     else
       sig.argStack = st;
     // result words: integers and floats in their result registers; a pair's
@@ -1165,13 +1199,13 @@ struct Abi {
       return;
     }
     for (AbiPiece& x : sig.ret.pieces) {
-      if (x.ty == IT_I64 && M.wordBits == 32) {
+      if ((x.ty == IT_I64 || (M.cc == CC_BFIN && x.ty == IT_F64)) && M.wordBits == 32) {
         loc(sig.rets, false, false, M.bigEndian ? ri + 1 : ri, 0);
         loc(sig.rets, false, false, M.bigEndian ? ri : ri + 1, 0);
         ri += 2;
         continue;
       }
-      bool fp = isFloatTy(x.ty);
+      bool fp = isFloatTy(x.ty) && M.cc != CC_BFIN;
       if (fp && M.cc == CC_AAPCS32) {
         vfpLoc(sig.rets, (u32)vfpAlloc(1, x.size), x.size);
         continue;
