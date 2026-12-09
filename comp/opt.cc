@@ -885,6 +885,7 @@ u64 Opt::rankOf(Inst* x) { return isC(x) ? 0 : x->id < rank.n ? rank[x->id]
 
 Inst* Opt::emit(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc) {
   Inst* a = op2(op, x, y, b, j, loc);
+  a->ty = x->ty;
   rank.resize(f->nextId);
   rank[a->id] = (rankOf(x) > rankOf(y) ? rankOf(x) : rankOf(y)) + 1;
   return a;
@@ -1012,7 +1013,8 @@ bool Opt::reassociateByRank() {
   for (Block* b : f->blocks)
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* r = b->insts[k];
-      if (r->dead || !associative(r->op) || r->ty != IT_W || r->args.n != 2)
+      bool fa = M.assoc && r->op == Op::FAdd && (r->ty == IT_F32 || r->ty == IT_F64);
+      if (r->dead || ((!associative(r->op) || r->ty != IT_W) && !fa) || r->args.n != 2)
         continue;
       Inst* u = nullptr;
       for (Inst* x : r->users)
@@ -1063,7 +1065,7 @@ bool Opt::reassociateByRank() {
       u64 late = 0, h = 0;
       for (Inst* x : ls)
         late = rankOf(x) > late ? rankOf(x) : late;
-      auto at = [&](Inst* x) { return x->op == Op::Phi && fedAt[x->id] == stamp ? late + 1 : rankOf(x); };
+      auto at = [&](Inst* x) { return x->op == Op::Phi && fedAt[x->id] == stamp ? late + ls.n : rankOf(x); };
       u32 lo = 0;
       while (treeAt[b->insts[lo]->id] != tree)
         lo++;
@@ -3787,6 +3789,10 @@ void Opt::run() {
   if (!lean() && replaceArrayRefs()) {
     irCleanup(f);
     fixpoint();
+    if (reassociateByRank()) {
+      irCleanup(f);
+      fixpoint();
+    }
   }
   deadStores();
   for (Block* b : f->blocks) {
