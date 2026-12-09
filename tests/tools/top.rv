@@ -1,0 +1,382 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/map.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/top.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// top: minimal Linux process monitor on /proc, std.fs, std.sys, std.map and std.vector
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct TopOpts {
+    bool batch;
+    i64 iters, pid;
+    *u8 delay_s, sort_s;
+}
+
+TopOpts o;
+
+const []Opt OPTS = [
+    { 'b', "batch", null, Kind.Flag, { .flag = &o.batch }, "batch mode (no screen clear)" },
+    { 'n', "iterations", "N", Kind.Int, { .int = &o.iters }, "exit after N iterations" },
+    { 'd', "delay", "SEC", Kind.Str, { .str = &o.delay_s }, "delay between updates in seconds" },
+    { 'p', "pid", "PID", Kind.Int, { .int = &o.pid }, "monitor only this PID" },
+    { 'o', "sort", "FIELD", Kind.Str, { .str = &o.sort_s }, "sort by cpu, mem, or pid" },
+];
+
+struct Cpu {
+    i64 user, nice, sys, idle, iowait, irq, softirq, steal;
+}
+
+struct Mem {
+    i64 total, free, avail, buffers, cached, swap_total, swap_free;
+}
+
+struct Proc {
+    i64 pid, rss_k, ticks, dcpu;
+    u32 uid;
+    u8 state;
+    [32]u8 comm;
+}
+
+i32 sort_mode;  // 0: cpu, 1: mem, 2: pid
+
+fn bool proc_before(*Proc a, *Proc b) {
+    if (sort_mode == 2)
+        return a.pid < b.pid;
+    if sort_mode == 1 {
+        if (a.rss_k != b.rss_k)
+            return a.rss_k > b.rss_k;
+        return a.pid < b.pid;
+    }
+    if (a.dcpu != b.dcpu)
+        return a.dcpu > b.dcpu;
+    if (a.rss_k != b.rss_k)
+        return a.rss_k > b.rss_k;
+    a.pid < b.pid
+}
+
+fn u64 hash_i64(*i64 k) return hash_u64(k as *u64);
+fn bool eq_i64(*i64 a, *i64 b) return *a == *b;
+
+fn bool read_file_buf(*u8 path, *u8 buf, isize cap, *isize out_n) {
+    i64 fd = open(path, O_RDONLY, 0);
+    if (fd < 0)
+        return false;
+    isize total = 0;
+    while total < cap - 1 {
+        i64 r = read(fd, &buf[total], (cap - 1 - total) as i64);
+        if (r <= 0)
+            break;
+        total += r as isize;
+    }
+    close(fd);
+    buf[total] = 0;
+    *out_n = total;
+    true
+}
+
+fn i64 next_int(Str s, *isize pos) {
+    isize i = *pos;
+    while (i < s.n && (s.p[i] == ' ' || s.p[i] == '\t'))
+        i += 1;
+    bool neg = false;
+    if i < s.n && s.p[i] == '-' {
+        neg = true;
+        i += 1;
+    }
+    i64 v = 0;
+    while i < s.n && s.p[i] >= '0' && s.p[i] <= '9' {
+        v = v * 10 + (s.p[i] - '0') as i64;
+        i += 1;
+    }
+    *pos = i;
+    if (neg) -v else v
+}
+
+fn i64 cpu_total(*Cpu c) return c.user + c.nice + c.sys + c.idle + c.iowait + c.irq + c.softirq +
+    c.steal;
+
+fn bool read_cpu(*Cpu c) {
+    [512]u8 buf;
+    isize n = 0;
+    if (!read_file_buf("/proc/stat", &buf[0], 512, &n))
+        return false;
+    Str s(&buf[0], n);
+    isize nl = s.find_byte('\n', 0);
+    if (nl >= 0)
+        s.n = nl;
+    isize pos = 3;  // skip "cpu"
+    c.user = next_int(s, &pos);
+    c.nice = next_int(s, &pos);
+    c.sys = next_int(s, &pos);
+    c.idle = next_int(s, &pos);
+    c.iowait = next_int(s, &pos);
+    c.irq = next_int(s, &pos);
+    c.softirq = next_int(s, &pos);
+    c.steal = next_int(s, &pos);
+    true
+}
+
+fn bool read_mem(*Mem m) {
+    [4096]u8 buf;
+    isize n = 0;
+    if (!read_file_buf("/proc/meminfo", &buf[0], 4096, &n))
+        return false;
+    Str all(&buf[0], n);
+    Lines lines(all, '\n');
+    Str line;
+    while lines.next(&line) {
+        isize col = line.find_byte(':', 0);
+        if (col < 0)
+            continue;
+        Str key = line.slice(0, col);
+        isize pos = col + 1;
+        i64 v = next_int(line, &pos);
+        if (key.eq_c("MemTotal"))
+            m.total = v;
+        else if (key.eq_c("MemFree"))
+            m.free = v;
+        else if (key.eq_c("MemAvailable"))
+            m.avail = v;
+        else if (key.eq_c("Buffers"))
+            m.buffers = v;
+        else if (key.eq_c("Cached"))
+            m.cached = v;
+        else if (key.eq_c("SwapTotal"))
+            m.swap_total = v;
+        else if (key.eq_c("SwapFree"))
+            m.swap_free = v;
+    }
+    true
+}
+
+fn bool parse_pid_name(*u8 s, *i64 out) {
+    if (s[0] < '0' || s[0] > '9')
+        return false;
+    i64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as i64;
+    }
+    *out = v;
+    true
+}
+
+fn bool read_proc(i64 pid, *Proc pr) {
+    [64]u8 pbuf;
+    snprintf(&pbuf[0], 64, "/proc/%d/stat", pid);
+    [1024]u8 buf;
+    isize n = 0;
+    if (!read_file_buf(&pbuf[0], &buf[0], 1024, &n))
+        return false;
+    Str s(&buf[0], n);
+    isize lp = s.find_byte('(', 0);
+    isize rp = s.rfind_byte(')');
+    if (lp < 0 || rp <= lp || rp + 2 >= s.n)
+        return false;
+    pr.pid = pid;
+    isize clen = min(rp - lp - 1, 31);
+    mem_copy(&pr.comm[0], &s.p[lp + 1], clen);
+    pr.comm[clen] = 0;
+    isize pos = rp + 2;
+    pr.state = s.p[pos];
+    pos += 1;
+    // fields after state: ppid(2)..cmajflt(11), utime(12), stime(13), ... rss(22)
+    for (i32 k = 2; k <= 11; k += 1)
+        next_int(s, &pos);
+    i64 utime = next_int(s, &pos);
+    i64 stime = next_int(s, &pos);
+    for (i32 k = 14; k <= 21; k += 1)
+        next_int(s, &pos);
+    i64 rss_pages = next_int(s, &pos);
+    pr.ticks = utime + stime;
+    pr.rss_k = rss_pages * 4;
+    snprintf(&pbuf[0], 64, "/proc/%d", pid);
+    Stat st;
+    pr.uid = if (stat(&pbuf[0], &st) == 0) st.uid else 0;
+    true
+}
+
+fn bool parse_delay(*u8 s, *i64 sec, *i64 nsec) {
+    if (s[0] == 0)
+        return false;
+    i64 a = 0, frac = 0, scale = 100000000;
+    isize i = 0;
+    bool digits = false;
+    while s[i] >= '0' && s[i] <= '9' {
+        a = a * 10 + (s[i] - '0') as i64;
+        i += 1;
+        digits = true;
+    }
+    if s[i] == '.' {
+        i += 1;
+        while s[i] >= '0' && s[i] <= '9' {
+            if scale > 0 {
+                frac += (s[i] - '0') as i64 * scale;
+                scale /= 10;
+            }
+            i += 1;
+            digits = true;
+        }
+    }
+    if (!digits || s[i] != 0)
+        return false;
+    *sec = a;
+    *nsec = frac;
+    true
+}
+
+fn print_tenths(i64 tenths) {
+    printf("%3d.%d", tenths / 10, tenths % 10);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("top", "[OPTION]...", "Display Linux processes.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands > 0)
+        usage_error("extra operand '%s'", a.operand(0));
+
+    i64 delay_s = 1, delay_ns = 0;
+    if (o.delay_s != null)
+        if (!parse_delay(o.delay_s, &delay_s, &delay_ns))
+            fail("invalid delay '%s'", o.delay_s);
+    if o.sort_s != null {
+        Str sm(o.sort_s);
+        if (sm.eq_c("cpu"))
+            sort_mode = 0;
+        else if (sm.eq_c("mem"))
+            sort_mode = 1;
+        else if (sm.eq_c("pid"))
+            sort_mode = 2;
+        else
+            fail("invalid sort field '%s' (expected cpu, mem, or pid)", o.sort_s);
+    }
+
+    Cpu prev_cpu;
+    bool have_prev = false;
+    Map<i64, i64> prev_ticks(hash_i64, eq_i64);
+    i64 limit = if (o.iters > 0) o.iters else 0;
+    i64 iter = 0;
+
+    while limit == 0 || iter < limit {
+        iter += 1;
+        Cpu cur_cpu;
+        read_cpu(&cur_cpu);
+        Mem mem;
+        read_mem(&mem);
+
+        [128]u8 ubuf, lbuf;
+        isize un = 0, ln = 0;
+        read_file_buf("/proc/uptime", &ubuf[0], 128, &un);
+        read_file_buf("/proc/loadavg", &lbuf[0], 128, &ln);
+        isize upos = 0;
+        Str up(&ubuf[0], un);
+        i64 up_sec = next_int(up, &upos);
+        Str load(&lbuf[0], ln);
+        isize sp = 0;
+        for (i32 k = 0; k < 3; k += 1) {
+            isize nxt = load.find_byte(' ', sp);
+            if (nxt < 0)
+                break;
+            sp = nxt + 1;
+        }
+        if (sp > 0)
+            load.n = sp - 1;
+
+        i64 dtotal = if (have_prev) cpu_total(&cur_cpu) -
+            cpu_total(&prev_cpu) else cpu_total(&cur_cpu);
+        if (dtotal <= 0)
+            dtotal = 1;
+        i64 dus = if (have_prev) cur_cpu.user - prev_cpu.user else cur_cpu.user;
+        i64 dsy = if (have_prev) cur_cpu.sys - prev_cpu.sys else cur_cpu.sys;
+        i64 did = if (have_prev) cur_cpu.idle - prev_cpu.idle else cur_cpu.idle;
+        i64 dwa = if (have_prev) cur_cpu.iowait - prev_cpu.iowait else cur_cpu.iowait;
+
+        Vec<Proc> procs;
+        i64 n_run = 0, n_sleep = 0, n_stop = 0, n_zomb = 0;
+        if o.pid > 0 {
+            Proc pr;
+            if read_proc(o.pid, &pr) {
+                *i64 old = prev_ticks.get(&pr.pid);
+                pr.dcpu = if (have_prev && old != null) max(pr.ticks - *old, 0) else pr.ticks;
+                procs.push(pr);
+            }
+        } else {
+            Dir d("/proc");
+            *u8 name;
+            u8 dtype;
+            while d.next(&name, &dtype) {
+                i64 pid = 0;
+                if (!parse_pid_name(name, &pid))
+                    continue;
+                Proc pr;
+                if (!read_proc(pid, &pr))
+                    continue;
+                *i64 old = prev_ticks.get(&pr.pid);
+                pr.dcpu = if (have_prev && old != null) max(pr.ticks - *old, 0) else pr.ticks;
+                procs.push(pr);
+            }
+        }
+        for (isize i = 0; i < procs.len(); i += 1) {
+            u8 st = procs.at(i).state;
+            if (st == 'R')
+                n_run += 1;
+            else if (st == 'Z')
+                n_zomb += 1;
+            else if (st == 'T' || st == 't')
+                n_stop += 1;
+            else
+                n_sleep += 1;
+        }
+        sort(procs.data(), procs.len(), proc_before);
+
+        if (!o.batch)
+            put("\x1b[H\x1b[2J");
+        printf("top - up %d:%02d, load average: %.*s\n", up_sec / 3600, (up_sec % 3600) / 60,
+            load.n as i32, load.p);
+        printf("Tasks: %d total, %d running, %d sleeping, %d stopped, %d zombie\n", procs.len(),
+            n_run, n_sleep, n_stop, n_zomb);
+        printf("%%Cpu(s):");
+        print_tenths(dus * 1000 / dtotal);
+        printf(" us,");
+        print_tenths(dsy * 1000 / dtotal);
+        printf(" sy,");
+        print_tenths(did * 1000 / dtotal);
+        printf(" id,");
+        print_tenths(dwa * 1000 / dtotal);
+        printf(" wa\n");
+        i64 mem_used = max(mem.total - mem.free - mem.buffers - mem.cached, 0);
+        printf("KiB Mem : %9d total, %9d free, %9d used, %9d buff/cache\n", mem.total, mem.free,
+            mem_used, mem.buffers + mem.cached);
+        printf("KiB Swap: %9d total, %9d free, %9d used, %9d avail Mem\n\n", mem.swap_total,
+            mem.swap_free, max(mem.swap_total - mem.swap_free, 0), mem.avail);
+        printf("%7s %5s %s %5s %5s %8s %8s %s\n", "PID", "UID", "S", "%CPU", "%MEM", "RSS(K)",
+            "TIME+", "COMMAND");
+
+        isize rows = if (o.batch) procs.len() else min(procs.len(), 20);
+        for (isize i = 0; i < rows; i += 1) {
+            *Proc pr = procs.at(i);
+            i64 pcpu = pr.dcpu * 1000 / dtotal;
+            i64 pmem = if (mem.total > 0) pr.rss_k * 1000 / mem.total else 0;
+            i64 mins = pr.ticks / 6000;
+            i64 secs = (pr.ticks / 100) % 60;
+            i64 cs = pr.ticks % 100;
+            printf("%7d %5d %c ", pr.pid, pr.uid as i64, pr.state);
+            print_tenths(pcpu);
+            printf(" ");
+            print_tenths(pmem);
+            printf(" %8d %2d:%02d.%02d %s\n", pr.rss_k, mins, secs, cs, &pr.comm[0]);
+        }
+
+        prev_ticks.clear();
+        for (isize i = 0; i < procs.len(); i += 1) {
+            *Proc pr = procs.at(i);
+            prev_ticks.put(pr.pid, pr.ticks);
+        }
+        prev_cpu = cur_cpu;
+        have_prev = true;
+
+        if ((limit == 0 || iter < limit) && (delay_s > 0 || delay_ns > 0))
+            nanosleep(delay_s, delay_ns);
+    }
+    0
+}

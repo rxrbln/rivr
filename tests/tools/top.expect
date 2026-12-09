@@ -1,0 +1,26 @@
+== batch -n 1
+-- exit 0
+1
+1
+1
+1
+1
+1
+rows=ok
+== filter -p self
+-- exit 0
+n=1 self=1
+== two iterations -o pid
+-- exit 0
+2
+sorted=ok
+== sort -o mem
+-- exit 0
+mem=ok
+== errors
+-- exit 1
+top: invalid sort field 'bogus' (expected cpu, mem, or pid)
+-- exit 1
+top: invalid delay 'nope'
+-- exit 0
+Usage: top [OPTION]...
