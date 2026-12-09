@@ -1,0 +1,360 @@
+// driver: tests/tools/ps.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// ps: report a snapshot of current processes from /proc, on std.proc
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.proc;
+import std.bufio;
+
+enum u8 Col { Pid, Ppid, Uid, Stat, Nice, Vsz, Rss, Tty, Time, Comm, Args }
+
+fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
+
+fn format_time(i64 ticks, *String out) {
+    i64 secs = ticks / 100;
+    i64 h = secs / 3600;
+    i64 m = (secs % 3600) / 60;
+    i64 s = secs % 60;
+    [32]u8 buf;
+    snprintf(&buf[0], sizeof(buf) as isize, "%02d:%02d:%02d", h, m, s);
+    out.clear();
+    out.append(&buf[0]);
+}
+
+fn format_tty(i64 tty_nr, *String out) {
+    out.clear();
+    if tty_nr == 0 {
+        out.append("?");
+        return;
+    }
+    i64 maj = (tty_nr >> 8) & 0xff;
+    i64 min = (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00);
+    [32]u8 buf;
+    if (maj == 136)
+        snprintf(&buf[0], sizeof(buf) as isize, "pts/%d", min);
+    else if (maj == 4)
+        snprintf(&buf[0], sizeof(buf) as isize, "tty%d", min);
+    else
+        snprintf(&buf[0], sizeof(buf) as isize, "%d,%d", maj, min);
+    out.append(&buf[0]);
+}
+
+fn *u8 col_header(Col c) {
+    switch c {
+    case Col.Pid:
+        return "PID";
+    case Col.Ppid:
+        return "PPID";
+    case Col.Uid:
+        return "UID";
+    case Col.Stat:
+        return "STAT";
+    case Col.Nice:
+        return "NI";
+    case Col.Vsz:
+        return "VSZ";
+    case Col.Rss:
+        return "RSS";
+    case Col.Tty:
+        return "TTY";
+    case Col.Time:
+        return "TIME";
+    case Col.Comm:
+        return "COMMAND";
+    case Col.Args:
+        return "COMMAND";
+    }
+    ""
+}
+
+fn bool parse_col(Str name, *Col out) {
+    if name.eq_c("pid") {
+        *out = Col.Pid;
+        return true;
+    }
+    if name.eq_c("ppid") {
+        *out = Col.Ppid;
+        return true;
+    }
+    if name.eq_c("uid") || name.eq_c("user") {
+        *out = Col.Uid;
+        return true;
+    }
+    if name.eq_c("stat") || name.eq_c("state") || name.eq_c("s") {
+        *out = Col.Stat;
+        return true;
+    }
+    if name.eq_c("ni") || name.eq_c("nice") {
+        *out = Col.Nice;
+        return true;
+    }
+    if name.eq_c("vsz") {
+        *out = Col.Vsz;
+        return true;
+    }
+    if name.eq_c("rss") {
+        *out = Col.Rss;
+        return true;
+    }
+    if name.eq_c("tty") || name.eq_c("tt") {
+        *out = Col.Tty;
+        return true;
+    }
+    if name.eq_c("time") {
+        *out = Col.Time;
+        return true;
+    }
+    if name.eq_c("comm") {
+        *out = Col.Comm;
+        return true;
+    }
+    if name.eq_c("args") || name.eq_c("cmd") || name.eq_c("command") {
+        *out = Col.Args;
+        return true;
+    }
+    false
+}
+
+fn bool parse_format(Str spec, *Vec<Col> cols) {
+    isize i = 0;
+    while i < spec.n {
+        while (i < spec.n && (spec.p[i] == ',' || spec.p[i] == ' '))
+            i += 1;
+        if (i >= spec.n)
+            break;
+        isize j = i;
+        while (j < spec.n && spec.p[j] != ',' && spec.p[j] != ' ')
+            j += 1;
+        Col c = Col.Pid;
+        if (!parse_col(spec.slice(i, j), &c))
+            return false;
+        cols.push(c);
+        i = j;
+    }
+    cols.len() > 0
+}
+
+fn print_col(*Writer w, Col c, *ProcInfo p, bool last) {
+    [64]u8 buf;
+    String tmp;
+    switch c {
+    case Col.Pid:
+        snprintf(&buf[0], sizeof(buf) as isize, "%7d", p.pid);
+        w.put(&buf[0]);
+    case Col.Ppid:
+        snprintf(&buf[0], sizeof(buf) as isize, "%7d", p.ppid);
+        w.put(&buf[0]);
+    case Col.Uid:
+        snprintf(&buf[0], sizeof(buf) as isize, "%5d", p.uid as i64);
+        w.put(&buf[0]);
+    case Col.Stat:
+        buf[0] = p.state;
+        buf[1] = 0;
+        snprintf(&buf[0], sizeof(buf) as isize, "%-4c", p.state as i64);
+        w.put(&buf[0]);
+    case Col.Nice:
+        snprintf(&buf[0], sizeof(buf) as isize, "%3d", p.nice);
+        w.put(&buf[0]);
+    case Col.Vsz:
+        snprintf(&buf[0], sizeof(buf) as isize, "%8d", p.vsize / 1024);
+        w.put(&buf[0]);
+    case Col.Rss:
+        snprintf(&buf[0], sizeof(buf) as isize, "%7d", p.rss_k);
+        w.put(&buf[0]);
+    case Col.Tty:
+        format_tty(p.tty_nr, &tmp);
+        snprintf(&buf[0], sizeof(buf) as isize, "%-8s", tmp.c());
+        w.put(&buf[0]);
+    case Col.Time:
+        format_time(p.utime + p.stime, &tmp);
+        snprintf(&buf[0], sizeof(buf) as isize, "%8s", tmp.c());
+        w.put(&buf[0]);
+    case Col.Comm:
+        w.put(&p.comm[0]);
+    case Col.Args:
+        if read_proc_cmdline(p.pid, &tmp) && tmp.len() > 0 {
+            w.put(tmp.c());
+        } else {
+            w.byte('[');
+            w.put(&p.comm[0]);
+            w.byte(']');
+        }
+    }
+    if (!last)
+        w.byte(' ');
+}
+
+fn print_header(*Writer w, *Vec<Col> cols) {
+    [64]u8 buf;
+    for (isize i = 0; i < cols.len(); i += 1) {
+        Col c = *cols.at(i);
+        *u8 h = col_header(c);
+        switch c {
+        case Col.Pid, Col.Ppid, Col.Rss:
+            snprintf(&buf[0], sizeof(buf) as isize, "%7s", h);
+        case Col.Uid:
+            snprintf(&buf[0], sizeof(buf) as isize, "%5s", h);
+        case Col.Stat:
+            snprintf(&buf[0], sizeof(buf) as isize, "%-4s", h);
+        case Col.Nice:
+            snprintf(&buf[0], sizeof(buf) as isize, "%3s", h);
+        case Col.Vsz, Col.Time:
+            snprintf(&buf[0], sizeof(buf) as isize, "%8s", h);
+        case Col.Tty:
+            snprintf(&buf[0], sizeof(buf) as isize, "%-8s", h);
+        case Col.Comm, Col.Args:
+            snprintf(&buf[0], sizeof(buf) as isize, "%s", h);
+        }
+        w.put(&buf[0]);
+        if (i + 1 < cols.len())
+            w.byte(' ');
+    }
+    w.byte('\n');
+}
+
+fn isize main(isize argc, **u8 argv) {
+    bool all = false, full = false, bsd_u = false, no_headers = false;
+    bool has_pid_filter = false;
+    i64 filter_pid = 0;
+    Vec<Col> cols;
+
+    for (isize i = 1; i < argc; i += 1) {
+        Str arg(argv[i]);
+        if arg.eq_c("--help") || arg.eq_c("-h") {
+            printf("Usage: ps [-e|-A] [-f] [-o FORMAT] [-p PID] [aux]\n");
+            return 0;
+        }
+        if arg.eq_c("--no-headers") {
+            no_headers = true;
+            continue;
+        }
+        if arg.n > 1 && arg.p[0] == '-' {
+            for (isize j = 1; j < arg.n; j += 1) {
+                u8 ch = arg.p[j];
+                if ch == 'e' || ch == 'A' {
+                    all = true;
+                } else if ch == 'f' {
+                    full = true;
+                } else if ch == 'a' || ch == 'x' {
+                    all = true;
+                } else if ch == 'u' {
+                    bsd_u = true;
+                } else if ch == 'o' {
+                    Str spec;
+                    if j + 1 < arg.n {
+                        spec = arg.from(j + 1);
+                    } else if i + 1 < argc {
+                        i += 1;
+                        Str sv(argv[i]);
+                        spec = sv;
+                    } else {
+                        fprintf(2, "ps: option '-o' requires an argument\n");
+                        return 1;
+                    }
+                    if !parse_format(spec, &cols) {
+                        fprintf(2, "ps: invalid format '%s'\n", argv[i]);
+                        return 1;
+                    }
+                    break;
+                } else if ch == 'p' {
+                    *u8 ps = null;
+                    if j + 1 < arg.n {
+                        ps = &arg.p[j + 1];
+                    } else if i + 1 < argc {
+                        i += 1;
+                        ps = argv[i];
+                    } else {
+                        fprintf(2, "ps: option '-p' requires an argument\n");
+                        return 1;
+                    }
+                    i64 v = 0;
+                    for (isize k = 0; ps[k] != 0; k += 1) {
+                        if ps[k] < '0' || ps[k] > '9' {
+                            fprintf(2, "ps: invalid pid '%s'\n", ps);
+                            return 1;
+                        }
+                        v = v * 10 + (ps[k] - '0') as i64;
+                    }
+                    has_pid_filter = true;
+                    filter_pid = v;
+                    all = true;
+                    break;
+                } else {
+                    fprintf(2, "ps: invalid option -- '%c'\n", ch as i64);
+                    return 1;
+                }
+            }
+        } else {
+            // BSD-style option cluster (e.g., aux, ax)
+            for (isize j = 0; j < arg.n; j += 1) {
+                u8 ch = arg.p[j];
+                if ch == 'a' || ch == 'x' {
+                    all = true;
+                } else if ch == 'u' {
+                    bsd_u = true;
+                } else if ch == 'f' {
+                    full = true;
+                } else {
+                    fprintf(2, "ps: invalid option '%c'\n", ch as i64);
+                    return 1;
+                }
+            }
+        }
+    }
+
+    if cols.len() == 0 {
+        if bsd_u {
+            cols.push(Col.Uid);
+            cols.push(Col.Pid);
+            cols.push(Col.Stat);
+            cols.push(Col.Vsz);
+            cols.push(Col.Rss);
+            cols.push(Col.Tty);
+            cols.push(Col.Time);
+            cols.push(Col.Args);
+        } else if full {
+            cols.push(Col.Uid);
+            cols.push(Col.Pid);
+            cols.push(Col.Ppid);
+            cols.push(Col.Tty);
+            cols.push(Col.Time);
+            cols.push(Col.Args);
+        } else {
+            cols.push(Col.Pid);
+            cols.push(Col.Tty);
+            cols.push(Col.Time);
+            cols.push(Col.Comm);
+        }
+    }
+
+    ProcInfo self_info;
+    bool have_self = read_proc_info(getpid(), &self_info);
+
+    Vec<ProcInfo> procs;
+    if !list_procs(&procs) {
+        fprintf(2, "ps: cannot open /proc\n");
+        return 1;
+    }
+    sort(procs.data(), procs.len(), proc_pid_less);
+
+    Writer w(1);
+    if (!no_headers)
+        print_header(&w, &cols);
+    for (isize i = 0; i < procs.len(); i += 1) {
+        *ProcInfo p = procs.at(i);
+        if (has_pid_filter && p.pid != filter_pid)
+            continue;
+        if (!all && have_self)
+            if (p.uid != self_info.uid || p.tty_nr != self_info.tty_nr)
+                continue;
+        for (isize j = 0; j < cols.len(); j += 1)
+            print_col(&w, *cols.at(j), p, j + 1 == cols.len());
+        w.byte('\n');
+    }
+    w.flush();
+    if (w.err != 0) 1 else 0
+}

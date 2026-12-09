@@ -1,0 +1,11 @@
+== pkill -n -KILL newest
+1
+-- exit 0
+p2=dead
+== pkill -s TERM remaining
+1
+-- exit 0
+p1=dead
+== pkill no match
+0
+-- exit 1

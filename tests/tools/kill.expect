@@ -1,0 +1,27 @@
+== list signals
+-- exit 0
+list=ok
+== lookup by number and name
+KILL
+TERM
+TERM
+15
+9
+1
+-- exit 0
+== signal 0 on self
+-- exit 0
+== terminate child with default SIGTERM
+-- exit 0
+-- killed=42
+== terminate multiple with -s KILL
+-- exit 0
+p2=dead
+p3=dead
+== errors
+-- exit 1
+kill: not enough arguments
+-- exit 1
+kill: invalid signal '-BOGUS'
+-- exit 1
+kill: invalid pid 'notapid'

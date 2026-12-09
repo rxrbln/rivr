@@ -1,0 +1,223 @@
+// driver: tests/tools/pkill.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// pkill: signal processes based on name and attributes, on std.proc, std.regex and std.signal
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.proc;
+import std.regex;
+import std.signal;
+import std.errno;
+
+fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
+
+fn bool parse_uid(*u8 s, *u32 out) {
+    if (s[0] < '0' || s[0] > '9')
+        return false;
+    u64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as u64;
+    }
+    *out = v as u32;
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    bool full = false, exact = false, icase = false, invert = false;
+    bool count = false, newest = false, oldest = false, has_uid = false;
+    u32 want_uid = 0;
+    i64 sig = SIGTERM;
+    *u8 pat_s = null;
+
+    isize i = 1;
+    bool end_opts = false;
+    while i < argc {
+        Str arg(argv[i]);
+        if !end_opts && arg.eq_c("--") {
+            end_opts = true;
+            i += 1;
+            continue;
+        }
+        if !end_opts && arg.n > 1 && arg.p[0] == '-' {
+            if arg.eq_c("--help") || arg.eq_c("-h") {
+                printf("Usage: pkill [-SIG | -s SIG] [-f] [-x] [-i] [-v] [-c] [-n|-o] [-u UID] PATTERN\n");
+                return 0;
+            }
+            if arg.eq_c("-s") || arg.eq_c("--signal") {
+                i += 1;
+                if i >= argc {
+                    fprintf(2, "pkill: option requires an argument -- 's'\n");
+                    return 2;
+                }
+                Str sv(argv[i]);
+                if !parse_signal(sv, &sig) {
+                    fprintf(2, "pkill: invalid signal '%s'\n", argv[i]);
+                    return 2;
+                }
+                i += 1;
+                continue;
+            }
+            if arg.eq_c("-u") || arg.eq_c("--euid") {
+                i += 1;
+                if i >= argc {
+                    fprintf(2, "pkill: option requires an argument -- 'u'\n");
+                    return 2;
+                }
+                if !parse_uid(argv[i], &want_uid) {
+                    fprintf(2, "pkill: invalid user ID '%s'\n", argv[i]);
+                    return 2;
+                }
+                has_uid = true;
+                i += 1;
+                continue;
+            }
+            // -SIG (e.g., -9, -TERM, -USR1, -HUP)
+            i64 parsed_sig = 0;
+            if parse_signal(arg.from(1), &parsed_sig) {
+                sig = parsed_sig;
+                i += 1;
+                continue;
+            }
+            for (isize j = 1; j < arg.n; j += 1) {
+                u8 ch = arg.p[j];
+                switch ch {
+                case 'f':
+                    full = true;
+                case 'x':
+                    exact = true;
+                case 'i':
+                    icase = true;
+                case 'v':
+                    invert = true;
+                case 'c':
+                    count = true;
+                case 'n':
+                    newest = true;
+                case 'o':
+                    oldest = true;
+                case 'u':
+                    *u8 us = null;
+                    if j + 1 < arg.n {
+                        us = &arg.p[j + 1];
+                    } else if i + 1 < argc {
+                        i += 1;
+                        us = argv[i];
+                    } else {
+                        fprintf(2, "pkill: option requires an argument -- 'u'\n");
+                        return 2;
+                    }
+                    if !parse_uid(us, &want_uid) {
+                        fprintf(2, "pkill: invalid user ID '%s'\n", us);
+                        return 2;
+                    }
+                    has_uid = true;
+                    j = arg.n;
+                default:
+                    fprintf(2, "pkill: invalid option -- '%c'\n", ch as i64);
+                    return 2;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if pat_s != null {
+            fprintf(2, "pkill: only one pattern can be provided\n");
+            return 2;
+        }
+        pat_s = argv[i];
+        i += 1;
+    }
+
+    if newest && oldest {
+        fprintf(2, "pkill: mutually exclusive options -n and -o\n");
+        return 2;
+    }
+    if pat_s == null && !has_uid {
+        fprintf(2, "pkill: no matching criteria specified\n");
+        return 2;
+    }
+
+    ReMode mode = ReMode.Extended;
+    if (icase)
+        mode = mode | ReMode.Icase;
+    Str pat(if (pat_s != null) pat_s else "");
+    Regex re(pat, mode);
+    if pat_s != null && re.error() >= 0 {
+        fprintf(2, "pkill: invalid pattern '%s': %s\n", pat_s, re.message());
+        return 2;
+    }
+
+    Vec<ProcInfo> procs;
+    if !list_procs(&procs) {
+        fprintf(2, "pkill: cannot open /proc\n");
+        return 2;
+    }
+    sort(procs.data(), procs.len(), proc_pid_less);
+
+    i64 self_pid = getpid();
+    Vec<ProcInfo> matched;
+    String cmdline;
+
+    for (isize k = 0; k < procs.len(); k += 1) {
+        *ProcInfo p = procs.at(k);
+        if (p.pid == self_pid)
+            continue;
+        if (has_uid && p.uid != want_uid)
+            continue;
+        bool ok = true;
+        if pat_s != null {
+            Str target(&p.comm[0]);
+            if (full)
+                if (read_proc_cmdline(p.pid, &cmdline) && cmdline.len() > 0)
+                    target = cmdline.view();
+            ok = if (exact) re.matches(target) else re.search(target, 0);
+        }
+        if (invert)
+            ok = !ok;
+        if (ok)
+            matched.push(*p);
+    }
+
+    if matched.len() == 0 {
+        if (count)
+            printf("0\n");
+        return 1;
+    }
+
+    if newest || oldest {
+        isize best = 0;
+        for (isize k = 1; k < matched.len(); k += 1) {
+            *ProcInfo a_p = matched.at(best);
+            *ProcInfo b_p = matched.at(k);
+            bool better = if (newest) (b_p.start_time > a_p.start_time ||
+                (b_p.start_time == a_p.start_time && b_p.pid > a_p.pid)) else (b_p.start_time <
+                a_p.start_time || (b_p.start_time == a_p.start_time && b_p.pid < a_p.pid));
+            if (better)
+                best = k;
+        }
+        ProcInfo pick = *matched.at(best);
+        matched.clear();
+        matched.push(pick);
+    }
+
+    isize signaled = 0;
+    for (isize k = 0; k < matched.len(); k += 1) {
+        *ProcInfo p = matched.at(k);
+        i64 r = kill(p.pid, sig);
+        if r == 0 {
+            signaled += 1;
+        } else if r != -3 {
+            // ignore ESRCH (process exited between scan and kill)
+            fprintf(2, "pkill: killing pid %d failed: %s\n", p.pid, strerror(r));
+        }
+    }
+
+    if (count)
+        printf("%d\n", signaled as i64);
+    if (signaled > 0) 0 else 1
+}

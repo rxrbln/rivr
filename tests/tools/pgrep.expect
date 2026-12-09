@@ -1,0 +1,21 @@
+== match -f count
+2
+-- exit 0
+== match -f -i case-insensitive
+2
+-- exit 0
+== match -f -o oldest and -n newest
+oldest=ok
+newest=ok
+== list -l and -a
+list_l=ok
+list_a=ok
+== uid -u and -x
+2
+-- exit 0
+== no match
+0
+-- exit 1
+== errors
+-- exit 2
+err_no=ok

@@ -1,0 +1,139 @@
+// driver: tests/tools/kill.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// kill: send signals to processes or list signal names, as POSIX kill
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.signal;
+import std.errno;
+
+fn bool parse_pid(*u8 s, *i64 out) {
+    isize i = 0;
+    bool neg = false;
+    if s[i] == '-' {
+        neg = true;
+        i += 1;
+    }
+    if (s[i] < '0' || s[i] > '9')
+        return false;
+    i64 v = 0;
+    while s[i] >= '0' && s[i] <= '9' {
+        v = v * 10 + (s[i] - '0') as i64;
+        i += 1;
+    }
+    if (s[i] != 0)
+        return false;
+    *out = if (neg) -v else v;
+    true
+}
+
+fn isize list_signals(isize argc, **u8 argv, isize idx) {
+    if idx >= argc {
+        isize n = signal_count();
+        for (isize i = 0; i < n; i += 1) {
+            *u8 name = null;
+            signal_at(i, &name);
+            if (i > 0)
+                printf(" ");
+            printf("%s", name);
+        }
+        printf("\n");
+        return 0;
+    }
+    isize status = 0;
+    for (isize i = idx; i < argc; i += 1) {
+        Str s(argv[i]);
+        i64 num = 0;
+        if s.n > 0 && s.p[0] >= '0' && s.p[0] <= '9' {
+            if !parse_pid(argv[i], &num) {
+                fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+                status = 1;
+                continue;
+            }
+            if (num > 128)
+                num -= 128;
+            *u8 name = signal_name(num);
+            if name == null {
+                fprintf(2, "kill: unknown signal %d\n", num);
+                status = 1;
+            } else {
+                printf("%s\n", name);
+            }
+        } else if !parse_signal(s, &num) {
+            fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+            status = 1;
+        } else {
+            printf("%d\n", num);
+        }
+    }
+    status
+}
+
+fn isize main(isize argc, **u8 argv) {
+    i64 sig = SIGTERM;
+    isize i = 1;
+
+    while i < argc && argv[i][0] == '-' && argv[i][1] != 0 {
+        Str arg(argv[i]);
+        if arg.eq_c("--") {
+            i += 1;
+            break;
+        }
+        if arg.eq_c("--help") || arg.eq_c("-h") {
+            printf("Usage: kill [-s SIG | -SIG] PID...\n   or: kill -l [SIG...]\n");
+            return 0;
+        }
+        if (arg.eq_c("-l") || arg.eq_c("--list"))
+            return list_signals(argc, argv, i + 1);
+        if arg.eq_c("-s") || arg.eq_c("--signal") {
+            i += 1;
+            if i >= argc {
+                fprintf(2, "kill: option requires an argument -- 's'\n");
+                return 1;
+            }
+            Str sv(argv[i]);
+            if !parse_signal(sv, &sig) {
+                fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+                return 1;
+            }
+            i += 1;
+            continue;
+        }
+        if arg.n > 2 && arg.p[1] == 's' && arg.p[2] != '-' {
+            if !parse_signal(arg.from(2), &sig) {
+                fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+                return 1;
+            }
+            i += 1;
+            continue;
+        }
+        if !parse_signal(arg.from(1), &sig) {
+            fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+            return 1;
+        }
+        i += 1;
+    }
+
+    if i >= argc {
+        fprintf(2, "kill: not enough arguments\n");
+        return 1;
+    }
+
+    isize status = 0;
+    for (isize j = i; j < argc; j += 1) {
+        i64 pid = 0;
+        if !parse_pid(argv[j], &pid) {
+            fprintf(2, "kill: invalid pid '%s'\n", argv[j]);
+            status = 1;
+            continue;
+        }
+        i64 r = kill(pid, sig);
+        if r < 0 {
+            fprintf(2, "kill: (%d) - %s\n", pid, strerror(r));
+            status = 1;
+        }
+    }
+    status
+}

@@ -4,12 +4,68 @@
 
 import sys;
 import std.sys;
+import std.io;
+import std.fs;
+import std.string;
+import std.vector;
+
+pub const i64 WNOHANG = 1;
+
+// Linux struct rusage (18 isize words on 32- and 64-bit targets)
+pub struct Rusage {
+    isize utime_sec, utime_usec;
+    isize stime_sec, stime_usec;
+    [14]isize rest;
+}
 
 pub fn i64 fork() return syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
 
 pub fn i64 waitpid(i64 pid, *i32 status, i64 opts) return syscall(NR_WAIT4, pid, status, opts, 0);
 
+pub fn i64 wait4(i64 pid, *i32 status, i64 opts, *Rusage ru) return syscall(NR_WAIT4, pid, status,
+    opts, ru);
+
 pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return syscall(NR_EXECVE, path, argv, envp);
+
+// execute cmd, searching PATH in envp when cmd contains no '/'
+pub fn i64 execvp(*u8 cmd, **u8 argv, **u8 envp) {
+    [1]*u8 empty;
+    **u8 ep = if (envp != null) envp else &empty[0];
+    Str name(cmd);
+    if (name.find_byte('/', 0) >= 0)
+        return execve(cmd, argv, ep);
+
+    Str path_val("/usr/local/bin:/usr/bin:/bin");
+    for (isize i = 0; ep[i] != null; i += 1) {
+        Str entry(ep[i]);
+        if entry.n >= 5 && mem_eq(entry.p, "PATH=", 5) {
+            path_val = entry.from(5);
+            break;
+        }
+    }
+
+    i64 last_err = -2;  // ENOENT
+    isize pos = 0;
+    while pos <= path_val.n {
+        isize col = path_val.find_byte(':', pos);
+        isize end = if (col < 0) path_val.n else col;
+        String cand;
+        if (end == pos)
+            cand.append(".");
+        else
+            cand.append(path_val.slice(pos, end));
+        if (cand.len() > 0 && cand.at(cand.len() - 1) != '/')
+            cand.push('/');
+        cand.append(name);
+        i64 r = execve(cand.c(), argv, ep);
+        if (r != -2 && r != -20)
+            last_err = r;
+        if (col < 0)
+            break;
+        pos = col + 1;
+    }
+    last_err
+}
 
 pub fn i64 getpid() return syscall(NR_GETPID);
 
@@ -55,4 +111,168 @@ pub fn i64 run_sh(*u8 cmd, **u8 envp) {
     argv[2] = cmd;
     argv[3] = null;
     spawn("/bin/sh", &argv[0], envp)
+}
+
+// process snapshot parsed from /proc/<pid>/stat and stat(/proc/<pid>)
+pub struct ProcInfo {
+    i64 pid, ppid, pgrp, session, tty_nr, nice, utime, stime, start_time, vsize, rss_k;
+    u32 uid;
+    u8 state;
+    [32]u8 comm;
+}
+
+fn append_dec(*String s, i64 v) {
+    if v == 0 {
+        s.push('0');
+        return;
+    }
+    [24]u8 tmp;
+    isize n = 0;
+    while v > 0 {
+        tmp[n] = ('0' + (v % 10) as u8);
+        v /= 10;
+        n += 1;
+    }
+    while n > 0 {
+        n -= 1;
+        s.push(tmp[n]);
+    }
+}
+
+fn bool proc_read_buf(*u8 path, *u8 buf, isize cap, *isize out_n) {
+    i64 fd = open(path, O_RDONLY, 0);
+    if (fd < 0)
+        return false;
+    isize total = 0;
+    while total < cap - 1 {
+        i64 r = read(fd, &buf[total], (cap - 1 - total) as i64);
+        if (r <= 0)
+            break;
+        total += r as isize;
+    }
+    close(fd);
+    buf[total] = 0;
+    *out_n = total;
+    true
+}
+
+fn i64 proc_next_int(Str s, *isize pos) {
+    isize i = *pos;
+    while (i < s.n && (s.p[i] == ' ' || s.p[i] == '\t'))
+        i += 1;
+    bool neg = false;
+    if i < s.n && s.p[i] == '-' {
+        neg = true;
+        i += 1;
+    }
+    i64 v = 0;
+    while i < s.n && s.p[i] >= '0' && s.p[i] <= '9' {
+        v = v * 10 + (s.p[i] - '0') as i64;
+        i += 1;
+    }
+    *pos = i;
+    if (neg) -v else v
+}
+
+pub fn bool read_proc_info(i64 pid, *ProcInfo out) {
+    String path;
+    path.append("/proc/");
+    append_dec(&path, pid);
+    isize dir_len = path.len();
+    path.append("/stat");
+
+    [1024]u8 buf;
+    isize n = 0;
+    if (!proc_read_buf(path.c(), &buf[0], sizeof(buf) as isize, &n))
+        return false;
+    Str s(&buf[0], n);
+    isize lp = s.find_byte('(', 0);
+    isize rp = s.rfind_byte(')');
+    if (lp < 0 || rp <= lp || rp + 2 >= s.n)
+        return false;
+
+    out.pid = pid;
+    isize clen = min(rp - lp - 1, sizeof(out.comm) as isize - 1);
+    mem_copy(&out.comm[0], &s.p[lp + 1], clen);
+    out.comm[clen] = 0;
+
+    isize pos = rp + 2;
+    out.state = s.p[pos];
+    pos += 1;
+    out.ppid = proc_next_int(s, &pos);
+    out.pgrp = proc_next_int(s, &pos);
+    out.session = proc_next_int(s, &pos);
+    out.tty_nr = proc_next_int(s, &pos);
+    for (i32 k = 8; k <= 13; k += 1)
+        proc_next_int(s, &pos);
+    out.utime = proc_next_int(s, &pos);
+    out.stime = proc_next_int(s, &pos);
+    for (i32 k = 16; k <= 18; k += 1)
+        proc_next_int(s, &pos);
+    out.nice = proc_next_int(s, &pos);
+    proc_next_int(s, &pos);  // num_threads
+    proc_next_int(s, &pos);  // itrealvalue
+    out.start_time = proc_next_int(s, &pos);
+    out.vsize = proc_next_int(s, &pos);
+    out.rss_k = proc_next_int(s, &pos) * 4;
+
+    path.set_len(dir_len);
+    Stat st;
+    out.uid = if (stat(path.c(), &st) == 0) st.uid else 0;
+    true
+}
+
+// read /proc/<pid>/cmdline into out with NUL separators turned into spaces
+pub fn bool read_proc_cmdline(i64 pid, *String out) {
+    out.clear();
+    String path;
+    path.append("/proc/");
+    append_dec(&path, pid);
+    path.append("/cmdline");
+    i64 fd = open(path.c(), O_RDONLY, 0);
+    if (fd < 0)
+        return false;
+    [4096]u8 buf;
+    while true {
+        i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+        if (r <= 0)
+            break;
+        for (isize i = 0; i < r as isize; i += 1)
+            out.push(if (buf[i] == 0) ' ' else buf[i]);
+    }
+    close(fd);
+    while (out.len() > 0 && out.at(out.len() - 1) == ' ')
+        out.set_len(out.len() - 1);
+    true
+}
+
+fn bool parse_pid_str(*u8 s, *i64 out) {
+    if (s[0] < '0' || s[0] > '9')
+        return false;
+    i64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as i64;
+    }
+    *out = v;
+    true
+}
+
+// enumerate all running processes from /proc
+pub fn bool list_procs(*Vec<ProcInfo> out) {
+    Dir d("/proc");
+    if (!d.ok())
+        return false;
+    *u8 name;
+    u8 dtype;
+    while d.next(&name, &dtype) {
+        i64 pid = 0;
+        if (!parse_pid_str(name, &pid))
+            continue;
+        ProcInfo pr;
+        if (read_proc_info(pid, &pr))
+            out.push(pr);
+    }
+    true
 }

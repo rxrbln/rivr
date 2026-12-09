@@ -1,0 +1,19 @@
+== default
+-- exit 0
+PID TTY TIME COMMAND
+== all -e
+-- exit 0
+self=ok
+== full -ef
+-- exit 0
+UID PID PPID TTY TIME COMMAND
+== bsd aux
+-- exit 0
+UID PID STAT VSZ RSS TTY TIME COMMAND
+== custom -o with -p self
+-- exit 0
+PID PPID UID STAT COMMAND COMMAND
+row=ok
+== errors
+-- exit 1
+ps: invalid format 'bogus'

@@ -1,0 +1,157 @@
+// driver: tests/tools/pgrep.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// pgrep: look up processes based on name and attributes, on std.proc and std.regex
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.proc;
+import std.regex;
+import std.args;
+import std.bufio;
+
+struct PgrepOpts {
+    bool full, exact, icase, invert, count, list_name, list_full, newest, oldest;
+    *u8 uid_s;
+}
+
+PgrepOpts o;
+
+const []Opt OPTS = [
+    { 'f', "full", null, Kind.Flag, { .flag = &o.full }, "match against full command line" },
+    { 'x', "exact", null, Kind.Flag, { .flag = &o.exact }, "match exactly with the command name" },
+    { 'i', "ignore-case", null, Kind.Flag, { .flag = &o.icase }, "match case insensitively" },
+    { 'v', "inverse", null, Kind.Flag, { .flag = &o.invert }, "negate the matching" },
+    { 'c', "count", null, Kind.Flag, { .flag = &o.count }, "count of matching processes" },
+    { 'l', "list-name", null, Kind.Flag, { .flag = &o.list_name }, "list PID and process name" },
+    { 'a', "list-full", null, Kind.Flag, { .flag = &o.list_full },
+    "list PID and full command line" },
+    { 'n', "newest", null, Kind.Flag, { .flag = &o.newest }, "select most recently started" },
+    { 'o', "oldest", null, Kind.Flag, { .flag = &o.oldest }, "select least recently started" },
+    { 'u', "euid", "UID", Kind.Str, { .str = &o.uid_s }, "match by effective UID" },
+];
+
+fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
+
+fn bool parse_uid(*u8 s, *u32 out) {
+    if (s[0] < '0' || s[0] > '9')
+        return false;
+    u64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as u64;
+    }
+    *out = v as u32;
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    usage_status = 2;
+    Args a("pgrep", "[OPTION]... PATTERN", "Look up processes based on name and other attributes.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.newest && o.oldest)
+        usage_error("mutually exclusive options -n and -o");
+
+    bool has_uid = false;
+    u32 want_uid = 0;
+    if o.uid_s != null {
+        if (!parse_uid(o.uid_s, &want_uid))
+            usage_error("invalid user ID '%s'", o.uid_s);
+        has_uid = true;
+    }
+
+    if (a.operands > 1)
+        usage_error("only one pattern can be provided");
+    if (a.operands == 0 && !has_uid)
+        usage_error("no matching criteria specified");
+
+    ReMode mode = ReMode.Extended;
+    if (o.icase)
+        mode = mode | ReMode.Icase;
+    Str pat(if (a.operands == 1) a.operand(0) else "");
+    Regex re(pat, mode);
+    if (a.operands == 1 && re.error() >= 0)
+        fail("invalid pattern '%s': %s", a.operand(0), re.message());
+
+    Vec<ProcInfo> procs;
+    if (!list_procs(&procs))
+        fail("cannot open /proc");
+    sort(procs.data(), procs.len(), proc_pid_less);
+
+    i64 self_pid = getpid();
+    Vec<ProcInfo> matched;
+    String cmdline;
+
+    for (isize i = 0; i < procs.len(); i += 1) {
+        *ProcInfo p = procs.at(i);
+        if (p.pid == self_pid)
+            continue;
+        if (has_uid && p.uid != want_uid)
+            continue;
+        bool ok = true;
+        if a.operands == 1 {
+            Str target(&p.comm[0]);
+            if (o.full)
+                if (read_proc_cmdline(p.pid, &cmdline) && cmdline.len() > 0)
+                    target = cmdline.view();
+            ok = if (o.exact) re.matches(target) else re.search(target, 0);
+        }
+        if (o.invert)
+            ok = !ok;
+        if (ok)
+            matched.push(*p);
+    }
+
+    if matched.len() == 0 {
+        if (o.count)
+            printf("0\n");
+        return 1;
+    }
+
+    if o.newest || o.oldest {
+        isize best = 0;
+        for (isize i = 1; i < matched.len(); i += 1) {
+            *ProcInfo a_p = matched.at(best);
+            *ProcInfo b_p = matched.at(i);
+            bool better = if (o.newest) (b_p.start_time > a_p.start_time ||
+                (b_p.start_time == a_p.start_time && b_p.pid > a_p.pid)) else (b_p.start_time <
+                a_p.start_time || (b_p.start_time == a_p.start_time && b_p.pid < a_p.pid));
+            if (better)
+                best = i;
+        }
+        ProcInfo pick = *matched.at(best);
+        matched.clear();
+        matched.push(pick);
+    }
+
+    if o.count {
+        printf("%d\n", matched.len() as i64);
+        return 0;
+    }
+
+    Writer w(1);
+    [32]u8 pbuf;
+    for (isize i = 0; i < matched.len(); i += 1) {
+        *ProcInfo p = matched.at(i);
+        snprintf(&pbuf[0], sizeof(pbuf) as isize, "%d", p.pid);
+        w.put(&pbuf[0]);
+        if o.list_full {
+            w.byte(' ');
+            if (read_proc_cmdline(p.pid, &cmdline) && cmdline.len() > 0)
+                w.put(cmdline.c());
+            else
+                w.put(&p.comm[0]);
+        } else if o.list_name {
+            w.byte(' ');
+            w.put(&p.comm[0]);
+        }
+        w.byte('\n');
+    }
+    w.flush();
+    0
+}
