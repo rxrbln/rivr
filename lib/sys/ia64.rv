@@ -25,6 +25,7 @@ pub const i64 NR_SWAPON = 1094;
 pub const i64 NR_SWAPOFF = 1095;
 pub const i64 NR_TRUNCATE = 1097;
 pub const i64 NR_FTRUNCATE = 1098;
+pub const i64 NR_SETPRIORITY = 1102;
 pub const i64 NR_STATFS = 1103;
 pub const i64 NR_WAIT4 = 1126;
 pub const i64 NR_CLONE = 1128;

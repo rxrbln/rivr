@@ -1,0 +1,12 @@
+== default
+-- exit 0
+1
+== pretty -p
+-- exit 0
+1
+== since -s
+-- exit 0
+1
+== errors
+-- exit 1
+err_extra=ok

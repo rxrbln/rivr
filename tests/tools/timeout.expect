@@ -1,0 +1,17 @@
+== finishes before timeout
+ok
+-- exit 7
+== times out with exit 124
+-- exit 124
+== preserve status on timeout
+-- exit 137
+== kill-after on ignored TERM
+-- exit 137
+== zero disables timeout
+no-limit
+-- exit 0
+== errors
+-- exit 125
+timeout: missing operand
+-- exit 125
+timeout: invalid time interval 'bad'

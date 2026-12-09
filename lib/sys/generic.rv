@@ -40,6 +40,7 @@ pub const i64 NR_NANOSLEEP = 101;
 pub const i64 NR_CLOCK_GETTIME = 113;
 pub const i64 NR_KILL = 129;
 pub const i64 NR_RT_SIGACTION = 134;
+pub const i64 NR_SETPRIORITY = 140;
 pub const i64 NR_UNAME = 160;
 pub const i64 NR_SETHOSTNAME = 161;
 pub const i64 NR_UMASK = 166;

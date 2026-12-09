@@ -37,6 +37,7 @@ pub const i64 NR_GETCWD = 79;
 pub const i64 NR_CHDIR = 80;
 pub const i64 NR_UMASK = 95;
 pub const i64 NR_STATFS = 137;
+pub const i64 NR_SETPRIORITY = 141;
 pub const i64 NR_PIVOT_ROOT = 155;
 pub const i64 NR_CHROOT = 161;
 pub const i64 NR_SYNC = 162;

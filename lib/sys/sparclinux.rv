@@ -26,6 +26,7 @@ pub const i64 NR_MPROTECT = 74;
 pub const i64 NR_SWAPON = 85;
 pub const i64 NR_SETHOSTNAME = 88;
 pub const i64 NR_FCNTL = 92;
+pub const i64 NR_SETPRIORITY = 96;
 pub const i64 NR_SOCKET = 97;
 pub const i64 NR_CONNECT = 98;
 pub const i64 NR_RT_SIGACTION = 102;

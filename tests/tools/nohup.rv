@@ -1,0 +1,80 @@
+// driver: tests/tools/nohup.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// nohup: run a command immune to hangups, as POSIX and GNU nohup
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.io;
+import std.proc;
+import std.signal;
+import std.termios;
+import std.errno;
+
+fn *u8 getenv_val(**u8 envp, *u8 key) {
+    isize klen = strlen(key) as isize;
+    for (isize i = 0; envp[i] != null; i += 1)
+        if (mem_eq(envp[i], key, klen) && envp[i][klen] == '=')
+            return &envp[i][klen + 1];
+    null
+}
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    isize i = 1;
+    if i < argc {
+        Str arg(argv[i]);
+        if arg.eq_c("--help") || arg.eq_c("-h") {
+            printf("Usage: nohup COMMAND [ARG]...\n");
+            return 0;
+        }
+        if (arg.eq_c("--"))
+            i += 1;
+    }
+    if i >= argc {
+        fprintf(2, "nohup: missing operand\n");
+        return 125;
+    }
+
+    signal_ignore(SIGHUP);
+
+    if isatty(0) {
+        i64 devnull = open("/dev/null", O_RDONLY, 0);
+        if devnull >= 0 {
+            dup2(devnull, 0);
+            if (devnull > 2)
+                close(devnull);
+        }
+    }
+
+    if isatty(1) {
+        i64 fd = open("nohup.out", O_WRONLY | O_CREAT | O_APPEND, 0o600);
+        *u8 out_name = "nohup.out";
+        String home_path;
+        if fd < 0 {
+            *u8 home = getenv_val(envp, "HOME");
+            if home != null && home[0] != 0 {
+                home_path.append(home);
+                home_path.append("/nohup.out");
+                fd = open(home_path.c(), O_WRONLY | O_CREAT | O_APPEND, 0o600);
+                out_name = home_path.c();
+            }
+        }
+        if fd < 0 {
+            fprintf(2, "nohup: failed to open '%s': %s\n", out_name, strerror(fd));
+            return 125;
+        }
+        fprintf(2, "nohup: ignoring input and appending output to '%s'\n", out_name);
+        dup2(fd, 1);
+        if (fd > 2)
+            close(fd);
+    }
+
+    if (isatty(2))
+        dup2(1, 2);
+
+    i64 r = execvp(argv[i], &argv[i], envp);
+    fprintf(2, "nohup: failed to run command '%s': %s\n", argv[i], strerror(r));
+    if (r == -2) 127 else 126
+}

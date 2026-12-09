@@ -26,6 +26,7 @@ pub const i64 NR_MMAP = 4090;
 pub const i64 NR_MUNMAP = 4091;
 pub const i64 NR_TRUNCATE = 4092;
 pub const i64 NR_FTRUNCATE = 4093;
+pub const i64 NR_SETPRIORITY = 4097;
 pub const i64 NR_STATFS = 4099;
 pub const i64 NR_WAIT4 = 4114;
 pub const i64 NR_SWAPOFF = 4115;

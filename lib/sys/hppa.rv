@@ -33,6 +33,7 @@ pub const i64 NR_MMAP = 90;
 pub const i64 NR_MUNMAP = 91;
 pub const i64 NR_TRUNCATE = 92;
 pub const i64 NR_FTRUNCATE = 93;
+pub const i64 NR_SETPRIORITY = 97;
 pub const i64 NR_STATFS = 99;
 pub const i64 NR_GETCWD = 110;
 pub const i64 NR_WAIT4 = 114;

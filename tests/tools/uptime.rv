@@ -1,0 +1,151 @@
+// driver: tests/tools/uptime.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// uptime: show how long the system has been running and load averages, on /proc and std.time
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.io;
+import std.time;
+import std.args;
+
+struct UptimeOpts {
+    bool pretty, since;
+}
+
+UptimeOpts o;
+
+const []Opt OPTS = [
+    { 'p', "pretty", null, Kind.Flag, { .flag = &o.pretty }, "show uptime in pretty format" },
+    { 's', "since", null, Kind.Flag, { .flag = &o.since },
+    "system up since, in yyyy-mm-dd HH:MM:SS format" },
+];
+
+fn bool read_small(*u8 path, *u8 buf, isize cap, *isize out_n) {
+    i64 fd = open(path, O_RDONLY, 0);
+    if (fd < 0)
+        return false;
+    isize total = 0;
+    while total < cap - 1 {
+        i64 r = read(fd, &buf[total], (cap - 1 - total) as i64);
+        if (r <= 0)
+            break;
+        total += r as isize;
+    }
+    close(fd);
+    buf[total] = 0;
+    *out_n = total;
+    true
+}
+
+fn i64 parse_leading_int(Str s) {
+    isize i = 0;
+    while (i < s.n && (s.p[i] == ' ' || s.p[i] == '\t'))
+        i += 1;
+    i64 v = 0;
+    while i < s.n && s.p[i] >= '0' && s.p[i] <= '9' {
+        v = v * 10 + (s.p[i] - '0') as i64;
+        i += 1;
+    }
+    v
+}
+
+fn print_pretty(i64 up_sec) {
+    i64 mins = up_sec / 60;
+    i64 weeks = mins / (7 * 24 * 60);
+    mins %= 7 * 24 * 60;
+    i64 days = mins / (24 * 60);
+    mins %= 24 * 60;
+    i64 hours = mins / 60;
+    mins %= 60;
+
+    printf("up");
+    bool any = false;
+    if weeks > 0 {
+        printf(" %d %s", weeks, if (weeks == 1) "week" else "weeks");
+        any = true;
+    }
+    if days > 0 {
+        printf("%s %d %s", if (any) "," else "", days, if (days == 1) "day" else "days");
+        any = true;
+    }
+    if hours > 0 {
+        printf("%s %d %s", if (any) "," else "", hours, if (hours == 1) "hour" else "hours");
+        any = true;
+    }
+    if (mins > 0 || !any)
+        printf("%s %d %s", if (any) "," else "", mins, if (mins == 1) "minute" else "minutes");
+    printf("\n");
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("uptime", "[OPTION]...", "Tell how long the system has been running.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands > 0)
+        usage_error("extra operand '%s'", a.operand(0));
+
+    [128]u8 ubuf, lbuf;
+    isize un = 0, ln = 0;
+    if (!read_small("/proc/uptime", &ubuf[0], sizeof(ubuf) as isize, &un))
+        fail("cannot read /proc/uptime");
+    Str up(&ubuf[0], un);
+    i64 up_sec = parse_leading_int(up);
+
+    i64 now_s = 0, now_ns = 0;
+    clock_gettime(CLOCK_REALTIME, &now_s, &now_ns);
+
+    if o.pretty {
+        print_pretty(up_sec);
+        return 0;
+    }
+    if o.since {
+        CivilDate boot = civil_from_epoch(now_s - up_sec);
+        printf("%04d-%02d-%02d %02d:%02d:%02d\n", boot.year, boot.month, boot.day, boot.hour,
+            boot.min, boot.sec);
+        return 0;
+    }
+
+    if (!read_small("/proc/loadavg", &lbuf[0], sizeof(lbuf) as isize, &ln))
+        fail("cannot read /proc/loadavg");
+    Str load(&lbuf[0], ln);
+    Str l1, l5, l15;
+    isize p = 0;
+    for (i32 k = 0; k < 3; k += 1) {
+        while (p < load.n && load.p[p] == ' ')
+            p += 1;
+        isize q = p;
+        while (q < load.n && load.p[q] != ' ' && load.p[q] != '\n')
+            q += 1;
+        Str tok = load.slice(p, q);
+        if (k == 0)
+            l1 = tok;
+        else if (k == 1)
+            l5 = tok;
+        else
+            l15 = tok;
+        p = q;
+    }
+
+    CivilDate now = civil_from_epoch(now_s);
+    i64 up_mins = up_sec / 60;
+    i64 days = up_mins / (24 * 60);
+    i64 rem_mins = up_mins % (24 * 60);
+    i64 hours = rem_mins / 60;
+    i64 mins = rem_mins % 60;
+
+    printf(" %02d:%02d:%02d up ", now.hour, now.min, now.sec);
+    if (days > 0)
+        printf("%d %s, ", days, if (days == 1) "day" else "days");
+    if (hours > 0)
+        printf("%2d:%02d", hours, mins);
+    else
+        printf("%d min", mins);
+
+    String s1(l1);
+    String s5(l5);
+    String s15(l15);
+    printf(",  load average: %s, %s, %s\n", s1.c(), s5.c(), s15.c());
+    0
+}

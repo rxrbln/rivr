@@ -1,0 +1,14 @@
+== default format
+-- exit 0
+hello
+1
+1
+1
+== posix -p format and exit status
+-- exit 13
+1
+1
+1
+== errors
+-- exit 1
+time: missing command

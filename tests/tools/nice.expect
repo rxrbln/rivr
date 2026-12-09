@@ -1,0 +1,14 @@
+== print current niceness
+-- exit 0
+base=ok
+== default +10 adjustment
+-- exit 0
+adj10=ok
+== explicit -n 5 adjustment
+-- exit 0
+adj5=ok
+== errors
+-- exit 125
+nice: a command must be given with an adjustment
+-- exit 125
+nice: invalid adjustment 'bogus'

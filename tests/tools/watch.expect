@@ -1,0 +1,19 @@
+== single shot with title
+Every 0.01s: echo hello watch
+
+hello watch
+-- exit 0
+== two iterations no title
+tick
+tick
+-- exit 0
+== errexit -e
+fail
+-- exit 9
+== chgexit -g
+val=1
+val=2
+-- exit 0
+== errors
+-- exit 1
+watch: missing command

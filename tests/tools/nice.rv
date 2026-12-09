@@ -1,0 +1,107 @@
+// driver: tests/tools/nice.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// nice: run a program with modified scheduling priority, as POSIX and GNU nice
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.proc;
+import std.errno;
+
+fn bool parse_int(*u8 s, *i64 out) {
+    isize i = 0;
+    bool neg = false;
+    if s[i] == '-' {
+        neg = true;
+        i += 1;
+    } else if s[i] == '+' {
+        i += 1;
+    }
+    if (s[i] < '0' || s[i] > '9')
+        return false;
+    i64 v = 0;
+    while s[i] >= '0' && s[i] <= '9' {
+        v = v * 10 + (s[i] - '0') as i64;
+        i += 1;
+    }
+    if (s[i] != 0)
+        return false;
+    *out = if (neg) -v else v;
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    i64 adj = 10;
+    bool has_adj = false;
+
+    isize i = 1;
+    while i < argc && argv[i][0] == '-' && argv[i][1] != 0 {
+        Str arg(argv[i]);
+        if arg.eq_c("--") {
+            i += 1;
+            break;
+        }
+        if arg.eq_c("--help") || arg.eq_c("-h") {
+            printf("Usage: nice [-n ADJUSTMENT] [COMMAND [ARG]...]\n");
+            return 0;
+        }
+        if arg.eq_c("-n") || arg.eq_c("--adjustment") {
+            i += 1;
+            if i >= argc {
+                fprintf(2, "nice: option requires an argument -- 'n'\n");
+                return 125;
+            }
+            if !parse_int(argv[i], &adj) {
+                fprintf(2, "nice: invalid adjustment '%s'\n", argv[i]);
+                return 125;
+            }
+            has_adj = true;
+            i += 1;
+            continue;
+        }
+        if arg.n > 2 && arg.p[1] == 'n' {
+            if !parse_int(&arg.p[2], &adj) {
+                fprintf(2, "nice: invalid adjustment '%s'\n", &arg.p[2]);
+                return 125;
+            }
+            has_adj = true;
+            i += 1;
+            continue;
+        }
+        // obsolete -NUM form
+        if parse_int(&arg.p[1], &adj) {
+            has_adj = true;
+            i += 1;
+            continue;
+        }
+        fprintf(2, "nice: invalid option '%s'\n", argv[i]);
+        return 125;
+    }
+
+    ProcInfo self_info;
+    i64 cur_nice = if (read_proc_info(getpid(), &self_info)) self_info.nice else 0;
+
+    if i >= argc {
+        if has_adj {
+            fprintf(2, "nice: a command must be given with an adjustment\n");
+            return 125;
+        }
+        printf("%d\n", cur_nice);
+        return 0;
+    }
+
+    i64 target = cur_nice + adj;
+    if (target < -20)
+        target = -20;
+    if (target > 19)
+        target = 19;
+    i64 pr = setpriority(PRIO_PROCESS, 0, target);
+    if (pr < 0)
+        fprintf(2, "nice: cannot set niceness: %s\n", strerror(pr));
+
+    i64 r = execvp(argv[i], &argv[i], envp);
+    fprintf(2, "nice: '%s': %s\n", argv[i], strerror(r));
+    if (r == -2) 127 else 126
+}

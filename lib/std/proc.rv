@@ -69,6 +69,11 @@ pub fn i64 execvp(*u8 cmd, **u8 argv, **u8 envp) {
 
 pub fn i64 getpid() return syscall(NR_GETPID);
 
+pub const i64 PRIO_PROCESS = 0;
+
+pub fn i64 setpriority(i64 which, i64 who, i64 prio) return syscall(NR_SETPRIORITY, which, who,
+    prio);
+
 pub fn bool wifexited(i32 status) return (status & 0x7f) == 0;
 
 pub fn i64 wexitstatus(i32 status) return ((status >> 8) & 0xff) as i64;

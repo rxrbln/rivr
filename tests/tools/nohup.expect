@@ -1,0 +1,13 @@
+== basic command
+hello nohup
+-- exit 0
+== ignores SIGHUP
+survived
+-- exit 0
+== preserves exit status
+-- exit 42
+== errors
+-- exit 125
+nohup: missing operand
+-- exit 127
+err_exec=ok

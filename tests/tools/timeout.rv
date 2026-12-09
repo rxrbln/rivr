@@ -1,0 +1,182 @@
+// driver: tests/tools/timeout.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// timeout: run a command with a time limit, as GNU timeout
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.proc;
+import std.signal;
+import std.errno;
+
+const i64 NSEC = 1000 * 1000 * 1000;
+
+fn bool parse_duration(*u8 s, *i64 sec_out, *i64 nsec_out) {
+    isize i = 0;
+    i64 sec = 0, nsec = 0;
+    bool digits = false;
+    while s[i] >= '0' && s[i] <= '9' {
+        sec = sec * 10 + (s[i] - '0') as i64;
+        digits = true;
+        i += 1;
+    }
+    if s[i] == '.' {
+        i += 1;
+        i64 scale = NSEC / 10;
+        while s[i] >= '0' && s[i] <= '9' {
+            if scale > 0 {
+                nsec += (s[i] - '0') as i64 * scale;
+                scale /= 10;
+            }
+            digits = true;
+            i += 1;
+        }
+    }
+    if (!digits)
+        return false;
+    i64 mult = 1;
+    if s[i] != 0 {
+        if (s[i + 1] != 0)
+            return false;
+        switch s[i] {
+        case 's':
+            mult = 1;
+        case 'm':
+            mult = 60;
+        case 'h':
+            mult = 3600;
+        case 'd':
+            mult = 86400;
+        default:
+            return false;
+        }
+    }
+    i64 ns = nsec * mult;
+    *sec_out = sec * mult + ns / NSEC;
+    *nsec_out = ns % NSEC;
+    true
+}
+
+fn i64 now_ns() {
+    i64 s = 0, ns = 0;
+    clock_gettime(CLOCK_MONOTONIC, &s, &ns);
+    s * NSEC + ns
+}
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    i64 sig = SIGTERM;
+    bool preserve = false, has_kill_after = false;
+    i64 ka_sec = 0, ka_nsec = 0;
+
+    isize i = 1;
+    while i < argc && argv[i][0] == '-' && argv[i][1] != 0 {
+        Str arg(argv[i]);
+        if arg.eq_c("--") {
+            i += 1;
+            break;
+        }
+        if arg.eq_c("--help") || arg.eq_c("-h") {
+            printf("Usage: timeout [-s SIG] [-k DURATION] [--preserve-status] DURATION COMMAND [ARG]...\n");
+            return 0;
+        }
+        if arg.eq_c("--preserve-status") {
+            preserve = true;
+            i += 1;
+            continue;
+        }
+        if arg.eq_c("-s") || arg.eq_c("--signal") {
+            i += 1;
+            if i >= argc {
+                fprintf(2, "timeout: option requires an argument -- 's'\n");
+                return 125;
+            }
+            Str sv(argv[i]);
+            if !parse_signal(sv, &sig) {
+                fprintf(2, "timeout: invalid signal '%s'\n", argv[i]);
+                return 125;
+            }
+            i += 1;
+            continue;
+        }
+        if arg.eq_c("-k") || arg.eq_c("--kill-after") {
+            i += 1;
+            if i >= argc {
+                fprintf(2, "timeout: option requires an argument -- 'k'\n");
+                return 125;
+            }
+            if !parse_duration(argv[i], &ka_sec, &ka_nsec) {
+                fprintf(2, "timeout: invalid time interval '%s'\n", argv[i]);
+                return 125;
+            }
+            has_kill_after = true;
+            i += 1;
+            continue;
+        }
+        fprintf(2, "timeout: invalid option '%s'\n", argv[i]);
+        return 125;
+    }
+
+    if i + 1 >= argc {
+        fprintf(2, "timeout: missing operand\n");
+        return 125;
+    }
+
+    i64 dur_sec = 0, dur_nsec = 0;
+    if !parse_duration(argv[i], &dur_sec, &dur_nsec) {
+        fprintf(2, "timeout: invalid time interval '%s'\n", argv[i]);
+        return 125;
+    }
+    i += 1;
+
+    i64 pid = fork();
+    if pid < 0 {
+        fprintf(2, "timeout: fork: %s\n", strerror(pid));
+        return 125;
+    }
+    if pid == 0 {
+        i64 r = execvp(argv[i], &argv[i], envp);
+        fprintf(2, "timeout: failed to run command '%s': %s\n", argv[i], strerror(r));
+        exit(if (r == -2) 127 else 126);
+    }
+
+    i64 dur_ns = dur_sec * NSEC + dur_nsec;
+    i64 ka_ns = ka_sec * NSEC + ka_nsec;
+    i64 deadline = if (dur_ns > 0) now_ns() + dur_ns else 0;
+    i64 kill_deadline = 0;
+    bool timed_out = false, sent_kill = false;
+    i32 status = 0;
+
+    while true {
+        i64 w = waitpid(pid, &status, WNOHANG);
+        if (w == pid)
+            break;
+        if w < 0 && w != -4 {
+            fprintf(2, "timeout: waitpid: %s\n", strerror(w));
+            return 125;
+        }
+        if deadline > 0 {
+            i64 now = now_ns();
+            if !timed_out && now >= deadline {
+                timed_out = true;
+                kill(pid, sig);
+                if (has_kill_after && ka_ns > 0)
+                    kill_deadline = now + ka_ns;
+            } else if timed_out && !sent_kill && kill_deadline > 0 && now >= kill_deadline {
+                sent_kill = true;
+                kill(pid, SIGKILL);
+            }
+        }
+        nanosleep(0, 5 * 1000 * 1000);
+    }
+
+    if timed_out && !preserve {
+        if (sent_kill)
+            return 137;
+        return 124;
+    }
+    if (wifsignaled(status))
+        return (128 + wtermsig(status)) as isize;
+    wexitstatus(status) as isize
+}
