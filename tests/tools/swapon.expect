@@ -1,0 +1,13 @@
+== -s
+-- exit 0
+match
+== --help
+-- exit 0
+Usage: swapon [OPTION]... [SPECIAL]...
+== nonroot/enoent
+-- exit 1
+err_ok
+== -x
+-- exit 1
+E: swapon: invalid option -- 'x'
+E: Try 'swapon --help' for more information.

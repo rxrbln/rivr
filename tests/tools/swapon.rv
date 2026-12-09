@@ -1,0 +1,65 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/swapon.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// swapon: enable devices and files for paging and swapping
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool discard, summary;
+    i64 prio;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'd', "discard", null, Kind.Flag, { .flag = &o.discard }, "enable swap discards" },
+    { 'p', "priority", "PRIO", Kind.Int, { .int = &o.prio },
+    "specify the priority of the swap device" },
+    { 's', "summary", null, Kind.Flag, { .flag = &o.summary },
+    "display summary about used swap devices" },
+];
+
+const i64 SWAP_FLAG_PREFER = 0x8000;
+const i64 SWAP_FLAG_PRIO_MASK = 0x7fff;
+const i64 SWAP_FLAG_DISCARD = 0x10000;
+
+fn isize show_summary() {
+    i64 fd = open("/proc/swaps", O_RDONLY, 0);
+    if (fd < 0)
+        fail("/proc/swaps: %s", strerror(fd));
+    Reader rd(fd);
+    Writer w(1);
+    Str c;
+    while (rd.chunk(&c))
+        w.put(c);
+    w.flush();
+    close(fd);
+    if (rd.err != 0 || w.err != 0) 1 else 0
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("swapon", "[OPTION]... [SPECIAL]...",
+        "Enable devices and files for paging and swapping.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.summary || a.operands == 0)
+        return show_summary();
+
+    i64 flags = 0;
+    if (a.given("p") > 0)
+        flags |= SWAP_FLAG_PREFER | (o.prio & SWAP_FLAG_PRIO_MASK);
+    if (o.discard)
+        flags |= SWAP_FLAG_DISCARD;
+
+    isize rc = 0;
+    for (isize i = 0; i < a.operands; i += 1) {
+        *u8 path = a.operand(i);
+        i64 r = swapon(path, flags);
+        if r < 0 {
+            fprintf(2, "swapon: %s: %s\n", path, strerror(r));
+            rc = 1;
+        }
+    }
+    rc
+}

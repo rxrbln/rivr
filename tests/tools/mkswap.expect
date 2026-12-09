@@ -1,0 +1,23 @@
+== -L TESTSWAP
+-- exit 0
+Setting up swapspace version 1, size = 60 KiB (61440 bytes)
+LABEL=TESTSWAP
+hdr:  00000001 0000000f 00000000
+lbl: TESTSWAP
+sig: SWAPSPACE2
+== explicit blocks 48
+-- exit 0
+Setting up swapspace version 1, size = 44 KiB (45056 bytes)
+no label
+hdr:  00000001 0000000b 00000000
+== too small
+-- exit 1
+E: mkswap: swap area needs to be at least 40 KiB
+== missing
+-- exit 1
+E: mkswap: missing operand
+E: Try 'mkswap --help' for more information.
+== -x
+-- exit 1
+E: mkswap: invalid option -- 'x'
+E: Try 'mkswap --help' for more information.

@@ -1,0 +1,21 @@
+== --help
+-- exit 0
+Usage: losetup [OPTION]... [LOOPDEV [FILE]]
+== -d missing
+-- exit 1
+E: losetup: missing operand
+E: Try 'losetup --help' for more information.
+== -d enoent
+-- exit 1
+E: losetup: DIR/no_loop: No such file or directory
+== one arg
+-- exit 1
+E: losetup: expected LOOPDEV and FILE
+E: Try 'losetup --help' for more information.
+== attach enoent
+-- exit 1
+E: losetup: DIR/no_file: No such file or directory
+== -x
+-- exit 1
+E: losetup: invalid option -- 'x'
+E: Try 'losetup --help' for more information.

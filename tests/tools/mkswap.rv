@@ -1,0 +1,102 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/fs.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/mkswap.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// mkswap: set up a Linux v1 swap area
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool force;
+    *u8 label;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'f', "force", null, Kind.Flag, { .flag = &o.force },
+    "allow swap size area be larger than device" },
+    { 'L', "label", "LABEL", Kind.Str, { .str = &o.label }, "specify label" },
+];
+
+const isize PAGESIZE = 4096;
+
+fn fill_uuid(*u8 dst) {
+    i64 fd = open("/dev/urandom", O_RDONLY, 0);
+    if fd >= 0 {
+        read(fd, dst, 16);
+        close(fd);
+    } else {
+        for (isize i = 0; i < 16; i += 1)
+            dst[i] = (i * 17 + 31) as u8;
+    }
+    dst[6] = (dst[6] & 0x0f) | 0x40;
+    dst[8] = (dst[8] & 0x3f) | 0x80;
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("mkswap", "[OPTION]... DEVICE [BLOCKS]", "Set up a Linux swap area.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+    if (a.operands > 2)
+        usage_error("extra operand '%s'", a.operand(2));
+
+    *u8 path = a.operand(0);
+    u64 bytes = 0;
+    if a.operands == 2 {
+        Str s(a.operand(1));
+        i64 blks, bool ok = s.to_i64();
+        if (!ok || blks <= 0)
+            fail("invalid block count '%s'", a.operand(1));
+        bytes = blks as u64 * 1024;
+    } else {
+        Stat st;
+        i64 r = stat(path, &st);
+        if (r < 0)
+            fail("cannot stat '%s': %s", path, strerror(r));
+        bytes = st.size;
+    }
+
+    u64 pages = bytes / PAGESIZE as u64;
+    if (pages < 10)
+        fail("swap area needs to be at least %d KiB", PAGESIZE * 10 / 1024);
+
+    i64 fd = open(path, O_RDWR, 0);
+    if (fd < 0)
+        fail("cannot open '%s': %s", path, strerror(fd));
+
+    [PAGESIZE]u8 page;
+    mem_set(&page[0], 0, PAGESIZE);
+    *(&page[1024] as *u32) = 1;
+    *(&page[1028] as *u32) = (pages - 1) as u32;
+    *(&page[1032] as *u32) = 0;
+    fill_uuid(&page[1036]);
+    if o.label != null {
+        isize n = strlen(o.label) as isize;
+        if (n > 15)
+            n = 15;
+        mem_copy(&page[1052], o.label, n);
+    }
+    mem_copy(&page[PAGESIZE - 10], "SWAPSPACE2", 10);
+
+    isize off = 0;
+    while off < PAGESIZE {
+        i64 w = write(fd, &page[off], (PAGESIZE - off) as i64);
+        if w < 0 {
+            close(fd);
+            fail("write '%s': %s", path, strerror(w));
+        }
+        off += w as isize;
+    }
+    close(fd);
+
+    u64 usable = (pages - 1) * PAGESIZE as u64;
+    printf("Setting up swapspace version 1, size = %u KiB (%u bytes)\n", usable / 1024, usable);
+    if (o.label != null)
+        printf("LABEL=%s\n", o.label);
+    else
+        print("no label");
+    0
+}

@@ -1,0 +1,33 @@
+== fifo
+-- exit 0
+is_fifo
+== fifo -m 600
+-- exit 0
+is_fifo
+600
+== exists
+-- exit 1
+E: mknod: DIR/p1: File exists
+== fifo extra
+-- exit 1
+E: mknod: Fifos do not have major and minor device numbers.
+E: Try 'mknod --help' for more information.
+== blk missing maj/min
+-- exit 1
+E: mknod: special files require major and minor device numbers
+E: Try 'mknod --help' for more information.
+== bad type
+-- exit 1
+E: mknod: invalid device type 'q'
+E: Try 'mknod --help' for more information.
+== bad mode
+-- exit 1
+E: mknod: invalid mode '999'
+== missing
+-- exit 1
+E: mknod: missing operand
+E: Try 'mknod --help' for more information.
+== -x
+-- exit 1
+E: mknod: invalid option -- 'x'
+E: Try 'mknod --help' for more information.

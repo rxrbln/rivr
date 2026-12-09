@@ -1,0 +1,91 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/fs.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/mknod.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// mknod: make block or character special files, or FIFOs
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    *u8 mode;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'm', "mode", "MODE", Kind.Str, { .str = &o.mode },
+    "set file permission bits to MODE (octal)" },
+];
+
+const u32 S_IFIFO = 0x1000;
+const u32 S_IFCHR = 0x2000;
+const u32 S_IFBLK = 0x6000;
+
+fn bool parse_octal(*u8 s, *u32 out) {
+    if (s[0] == 0)
+        return false;
+    u32 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '7')
+            return false;
+        v = (v << 3) | (s[i] - '0') as u32;
+    }
+    *out = v & 0xfff;
+    true
+}
+
+fn u64 make_dev(u64 maj, u64 min) {
+    ((maj & 0xfff) << 8) | (min & 0xff) | ((maj & ~0xfff) << 32) | ((min & ~0xff) << 12)
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("mknod", "[OPTION]... NAME TYPE [MAJOR MINOR]",
+        "Create the special file NAME of the given TYPE (b, c, u, or p).", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands < 2)
+        usage_error("missing operand");
+
+    *u8 name = a.operand(0);
+    *u8 typ = a.operand(1);
+    if (typ[0] == 0 || typ[1] != 0)
+        usage_error("invalid device type '%s'", typ);
+
+    u32 mode = 0x1b6;
+    if (o.mode != null && !parse_octal(o.mode, &mode))
+        fail("invalid mode '%s'", o.mode);
+
+    u32 ftype = 0;
+    u64 dev = 0;
+    if typ[0] == 'p' {
+        if (a.operands > 2)
+            usage_error("Fifos do not have major and minor device numbers.");
+        ftype = S_IFIFO;
+    } else if typ[0] == 'b' || typ[0] == 'c' || typ[0] == 'u' {
+        if (a.operands < 4)
+            usage_error("special files require major and minor device numbers");
+        if (a.operands > 4)
+            usage_error("extra operand '%s'", a.operand(4));
+        ftype = if (typ[0] == 'b') S_IFBLK else S_IFCHR;
+        Str smaj(a.operand(2));
+        Str smin(a.operand(3));
+        i64 maj, bool ok1 = smaj.to_i64();
+        i64 min, bool ok2 = smin.to_i64();
+        if (!ok1 || maj < 0)
+            fail("invalid major device number '%s'", a.operand(2));
+        if (!ok2 || min < 0)
+            fail("invalid minor device number '%s'", a.operand(3));
+        dev = make_dev(maj as u64, min as u64);
+    } else {
+        usage_error("invalid device type '%s'", typ);
+    }
+
+    i64 r = mknod(name, ftype | mode, dev);
+    if (r < 0)
+        fail("%s: %s", name, strerror(r));
+    if o.mode != null {
+        r = chmod(name, mode as i64);
+        if (r < 0)
+            fail("chmod '%s': %s", name, strerror(r));
+    }
+    0
+}
