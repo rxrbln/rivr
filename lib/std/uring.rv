@@ -1,0 +1,380 @@
+// rivr - std.uring: Linux io_uring asynchronous I/O ring (linux/io_uring.h)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std.io;
+import std.sys;
+
+// io_uring opcodes (enum io_uring_op)
+pub const u8 IORING_OP_NOP = 0;
+pub const u8 IORING_OP_READV = 1;
+pub const u8 IORING_OP_WRITEV = 2;
+pub const u8 IORING_OP_FSYNC = 3;
+pub const u8 IORING_OP_POLL_ADD = 6;
+pub const u8 IORING_OP_TIMEOUT = 11;
+pub const u8 IORING_OP_ACCEPT = 13;
+pub const u8 IORING_OP_CONNECT = 16;
+pub const u8 IORING_OP_OPENAT = 18;
+pub const u8 IORING_OP_CLOSE = 19;
+pub const u8 IORING_OP_READ = 22;
+pub const u8 IORING_OP_WRITE = 23;
+pub const u8 IORING_OP_SEND = 26;
+pub const u8 IORING_OP_RECV = 27;
+
+// SQE flags (sqe.flags)
+pub const u8 IOSQE_IO_DRAIN = 1 << 1;
+pub const u8 IOSQE_IO_LINK = 1 << 2;
+pub const u8 IOSQE_ASYNC = 1 << 4;
+
+// io_uring_enter flags and io_uring_params feature bits
+pub const u32 IORING_ENTER_GETEVENTS = 1;
+pub const u32 IORING_FEAT_SINGLE_MMAP = 1;
+
+// mmap offsets for the ring buffers
+pub const i64 IORING_OFF_SQ_RING = 0;
+pub const i64 IORING_OFF_CQ_RING = 0x8000000;
+pub const i64 IORING_OFF_SQES = 0x10000000;
+
+pub const i64 AT_FDCWD = -100;
+
+const i64 URING_EINTR = 4;
+
+// struct __kernel_timespec (always 64-bit sec/nsec on every architecture)
+pub struct Timespec {
+    i64 sec, nsec;
+}
+
+// struct io_sqring_offsets (40 bytes)
+pub struct IoSqringOffsets {
+    u32 head, tail, ring_mask, ring_entries, flags, dropped, array, resv1;
+    u64 user_addr;
+}
+
+// struct io_cqring_offsets (40 bytes)
+pub struct IoCqringOffsets {
+    u32 head, tail, ring_mask, ring_entries, overflow, cqes, flags, resv1;
+    u64 user_addr;
+}
+
+// struct io_uring_params (120 bytes)
+pub struct IoUringParams {
+    u32 sq_entries, cq_entries, flags, sq_thread_cpu, sq_thread_idle, features, wq_fd;
+    [3]u32 resv;
+    IoSqringOffsets sq_off;
+    IoCqringOffsets cq_off;
+}
+
+// struct io_uring_sqe (64 bytes)
+pub struct IoUringSqe {
+    u8 opcode, flags;
+    u16 ioprio;
+    i32 fd;
+    u64 off, addr;
+    u32 len, op_flags;
+    u64 user_data;
+    u16 buf_index, personality;
+    i32 splice_fd_in;
+    u64 addr3, pad2;
+}
+
+// struct io_uring_cqe (16 bytes)
+pub struct IoUringCqe {
+    u64 user_data;
+    i32 res;
+    u32 flags;
+}
+
+// mmap a ring region at byte offset off; handles 32-bit mmap2 page offsets
+fn *u8 ring_mmap(i64 n, i64 fd, i64 off, *i64 out_err) {
+    i64 off_arg = if (sizeof(usize) == 4 && (NR_MMAP == 192 || NR_MMAP == 222)) off >> 12 else off;
+    i64 r = syscall(NR_MMAP, 0, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, off_arg);
+    if r < 0 && r > -4096 {
+        *out_err = r;
+        return null;
+    }
+    r as usize as *u8
+}
+
+// RAII io_uring instance: sets up the ring, mmaps SQ/CQ/SQEs, and tears them
+// down on scope exit. Shared ring head/tail pointers are volatile so accesses
+// are not elided or reordered; io_uring_enter provides the syscall barrier.
+pub struct Ring {
+    i64 ring_fd, err, sq_ring_sz, cq_ring_sz, sqes_sz;
+    *u8 sq_ptr, cq_ptr;
+    *IoUringSqe sqes;
+    *volatile u32 sq_head, sq_tail, cq_head, cq_tail;
+    *u32 sq_array;
+    *IoUringCqe cqes;
+    u32 sq_mask, sq_entries, cq_mask, cq_entries, sq_local_tail, features;
+    bool single_mmap;
+
+    Ring(u32 entries) {
+        ring_fd = -1;
+        IoUringParams p;
+        i64 fd = syscall(NR_IO_URING_SETUP, entries as i64, &p);
+        if fd < 0 {
+            err = fd;
+            return;
+        }
+        ring_fd = fd;
+        features = p.features;
+
+        sq_ring_sz = p.sq_off.array as i64 + p.sq_entries as i64 * sizeof(u32) as i64;
+        cq_ring_sz = p.cq_off.cqes as i64 + p.cq_entries as i64 * sizeof(IoUringCqe) as i64;
+        single_mmap = (p.features & IORING_FEAT_SINGLE_MMAP) != 0;
+        if single_mmap {
+            if (cq_ring_sz > sq_ring_sz)
+                sq_ring_sz = cq_ring_sz;
+            cq_ring_sz = sq_ring_sz;
+        }
+
+        sq_ptr = ring_mmap(sq_ring_sz, fd, IORING_OFF_SQ_RING, &err);
+        if sq_ptr == null {
+            cleanup();
+            return;
+        }
+        if single_mmap {
+            cq_ptr = sq_ptr;
+        } else {
+            cq_ptr = ring_mmap(cq_ring_sz, fd, IORING_OFF_CQ_RING, &err);
+            if cq_ptr == null {
+                cleanup();
+                return;
+            }
+        }
+        sqes_sz = p.sq_entries as i64 * sizeof(IoUringSqe) as i64;
+        sqes = ring_mmap(sqes_sz, fd, IORING_OFF_SQES, &err) as *IoUringSqe;
+        if sqes == null {
+            cleanup();
+            return;
+        }
+
+        sq_head = &sq_ptr[p.sq_off.head as isize] as *volatile u32;
+        sq_tail = &sq_ptr[p.sq_off.tail as isize] as *volatile u32;
+        sq_mask = *(&sq_ptr[p.sq_off.ring_mask as isize] as *u32);
+        sq_entries = *(&sq_ptr[p.sq_off.ring_entries as isize] as *u32);
+        sq_array = &sq_ptr[p.sq_off.array as isize] as *u32;
+
+        cq_head = &cq_ptr[p.cq_off.head as isize] as *volatile u32;
+        cq_tail = &cq_ptr[p.cq_off.tail as isize] as *volatile u32;
+        cq_mask = *(&cq_ptr[p.cq_off.ring_mask as isize] as *u32);
+        cq_entries = *(&cq_ptr[p.cq_off.ring_entries as isize] as *u32);
+        cqes = &cq_ptr[p.cq_off.cqes as isize] as *IoUringCqe;
+
+        sq_local_tail = *sq_tail;
+    }
+
+    ~Ring() {
+        cleanup();
+    }
+
+    private fn cleanup() {
+        if sqes != null {
+            unmap(sqes as *u8, sqes_sz);
+            sqes = null;
+        }
+        if cq_ptr != null && !single_mmap {
+            unmap(cq_ptr, cq_ring_sz);
+            cq_ptr = null;
+        }
+        if sq_ptr != null {
+            unmap(sq_ptr, sq_ring_sz);
+            sq_ptr = null;
+            cq_ptr = null;
+        }
+        if ring_fd >= 0 {
+            close(ring_fd);
+            ring_fd = -1;
+        }
+    }
+
+    fn bool ok() return ring_fd >= 0;
+
+    fn u32 pending() return if (ring_fd < 0) 0 else sq_local_tail - *sq_tail;
+
+    fn u32 cq_ready() return if (ring_fd < 0) 0 else *cq_tail - *cq_head;
+
+    // claim the next free 64-byte SQE, zero it, and return null if the SQ is full
+    fn *IoUringSqe get_sqe() {
+        if (ring_fd < 0 || sq_local_tail - *sq_head >= sq_entries)
+            return null;
+        u32 idx = sq_local_tail & sq_mask;
+        sq_array[idx as isize] = idx;
+        sq_local_tail += 1;
+        *IoUringSqe s = &sqes[idx as isize];
+        IoUringSqe zero;
+        *s = zero;
+        s
+    }
+
+    fn *IoUringSqe prep_nop(u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_NOP;
+        s.fd = -1;
+        s.user_data = tag;
+        s
+    }
+
+    fn *IoUringSqe prep_read(i64 fd, *u8 buf, u32 len, u64 off, u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_READ;
+        s.fd = fd as i32;
+        s.addr = buf as usize as u64;
+        s.len = len;
+        s.off = off;
+        s.user_data = tag;
+        s
+    }
+
+    fn *IoUringSqe prep_write(i64 fd, *u8 buf, u32 len, u64 off, u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_WRITE;
+        s.fd = fd as i32;
+        s.addr = buf as usize as u64;
+        s.len = len;
+        s.off = off;
+        s.user_data = tag;
+        s
+    }
+
+    fn *IoUringSqe prep_openat(i64 dfd, *u8 path, i32 flags, u32 mode, u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_OPENAT;
+        s.fd = dfd as i32;
+        s.addr = path as usize as u64;
+        s.len = mode;
+        s.op_flags = flags as u32;
+        s.user_data = tag;
+        s
+    }
+
+    fn *IoUringSqe prep_close(i64 fd, u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_CLOSE;
+        s.fd = fd as i32;
+        s.user_data = tag;
+        s
+    }
+
+    fn *IoUringSqe prep_accept(i64 lfd, *u8 addr, *u32 addrlen, i32 flags, u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_ACCEPT;
+        s.fd = lfd as i32;
+        s.addr = addr as usize as u64;
+        s.off = addrlen as usize as u64;
+        s.op_flags = flags as u32;
+        s.user_data = tag;
+        s
+    }
+
+    fn *IoUringSqe prep_connect(i64 fd, *u8 addr, u32 addrlen, u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_CONNECT;
+        s.fd = fd as i32;
+        s.addr = addr as usize as u64;
+        s.off = addrlen as u64;
+        s.user_data = tag;
+        s
+    }
+
+    fn *IoUringSqe prep_send(i64 fd, *u8 buf, u32 len, i32 flags, u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_SEND;
+        s.fd = fd as i32;
+        s.addr = buf as usize as u64;
+        s.len = len;
+        s.op_flags = flags as u32;
+        s.user_data = tag;
+        s
+    }
+
+    fn *IoUringSqe prep_recv(i64 fd, *u8 buf, u32 len, i32 flags, u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_RECV;
+        s.fd = fd as i32;
+        s.addr = buf as usize as u64;
+        s.len = len;
+        s.op_flags = flags as u32;
+        s.user_data = tag;
+        s
+    }
+
+    fn *IoUringSqe prep_timeout(*Timespec ts, u32 count, u64 tag) {
+        *IoUringSqe s = get_sqe();
+        if (s == null)
+            return null;
+        s.opcode = IORING_OP_TIMEOUT;
+        s.fd = -1;
+        s.addr = ts as usize as u64;
+        s.len = 1;
+        s.off = count as u64;
+        s.user_data = tag;
+        s
+    }
+
+    fn i64 submit() return submit_and_wait(0);
+
+    fn i64 submit_and_wait(u32 wait_nr) {
+        if (ring_fd < 0)
+            return err;
+        u32 to_submit = sq_local_tail - *sq_tail;
+        if (to_submit > 0)
+            *sq_tail = sq_local_tail;
+        if (to_submit == 0 && wait_nr == 0)
+            return 0;
+        u32 flags = if (wait_nr > 0) IORING_ENTER_GETEVENTS else 0;
+        i64 r = 0;
+        while true {
+            r = syscall(NR_IO_URING_ENTER, ring_fd, to_submit as i64, wait_nr as i64, flags as i64,
+                0, SIGSET_SIZE);
+            if (r != -URING_EINTR)
+                break;
+        }
+        r
+    }
+
+    // copy the next ready CQE into out and advance cq_head; false if none ready
+    fn bool peek_cqe(*IoUringCqe out) {
+        if (ring_fd < 0)
+            return false;
+        u32 head = *cq_head;
+        if (head == *cq_tail)
+            return false;
+        *out = cqes[(head & cq_mask) as isize];
+        *cq_head = head + 1;
+        true
+    }
+
+    // copy the next CQE into out and advance cq_head, waiting in the kernel if needed
+    fn bool wait_cqe(*IoUringCqe out) {
+        while (!peek_cqe(out))
+            if (submit_and_wait(1) < 0)
+                return false;
+        true
+    }
+
+    fn i64 register(u32 opcode, *u8 arg, u32 nr_args) {
+        if (ring_fd < 0)
+            return err;
+        syscall(NR_IO_URING_REGISTER, ring_fd, opcode as i64, arg, nr_args as i64)
+    }
+}

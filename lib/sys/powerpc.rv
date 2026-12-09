@@ -64,3 +64,6 @@ pub const i64 NR_SETSOCKOPT = 339;
 pub const i64 NR_ACCEPT4 = 344;
 pub const i64 NR_RENAMEAT2 = 357;
 pub const i64 NR_STATX = 383;
+pub const i64 NR_IO_URING_SETUP = 425;
+pub const i64 NR_IO_URING_ENTER = 426;
+pub const i64 NR_IO_URING_REGISTER = 427;

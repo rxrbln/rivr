@@ -67,6 +67,9 @@ pub const i64 NR_PIPE2 = 359;
 pub const i64 NR_ACCEPT4 = 366;
 pub const i64 NR_RENAMEAT2 = 382;
 pub const i64 NR_STATX = 397;
+pub const i64 NR_IO_URING_SETUP = 425;
+pub const i64 NR_IO_URING_ENTER = 426;
+pub const i64 NR_IO_URING_REGISTER = 427;
 
 // USARTn registers from 0xc0 + 8 n: UCSRnA (UDREn bit 5), UCSRnB (TXENn bit 3), UDRn at + 6
 fn usart(usize n, u8 c) {

@@ -1,0 +1,414 @@
+// rivr - examples/uring_echo: single-threaded async io_uring TCP echo server
+// Usage: uring_echo [PORT] | uring_echo --self-test
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.errno;
+import std.int;
+import std.io;
+import std.net;
+import std.sys;
+import std.uring;
+
+const u16 DEFAULT_PORT = 8080;
+const u32 RING_DEPTH = 128;
+const u32 MAX_CONNS = 64;
+const u32 BUF_SIZE = 4096;
+
+const u64 OP_ACCEPT = 1;
+const u64 OP_RECV = 2;
+const u64 OP_SEND = 3;
+const u64 OP_CLOSE = 4;
+const u64 OP_CLI_CONNECT = 5;
+const u64 OP_CLI_SEND = 6;
+const u64 OP_CLI_RECV = 7;
+
+fn u64 make_tag(u64 op, u32 id) return op << 32 | id as u64;
+
+fn u64 tag_op(u64 tag) return tag >> 32;
+
+fn u32 tag_id(u64 tag) return (tag & 0xffffffff) as u32;
+
+struct Conn {
+    i64 fd;
+    *u8 buf;
+    u32 len, sent;
+    bool active;
+}
+
+fn pack_ipv4_addr(*u8 a, u32 ip, u16 port) {
+    for (isize i = 0; i < 16; i += 1)
+        a[i] = 0;
+    *(a as *u16) = AF_INET as u16;
+    store_be16(&a[2], port);
+    store_be32(&a[4], ip);
+}
+
+fn i64 listen_ipv4(u32 ip, u16 port, *u8 out_addr) {
+    i64 fd = syscall(NR_SOCKET, AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return fd;
+    i32 one = 1;
+    syscall(NR_SETSOCKOPT, fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one) as i64);
+    [16]u8 addr;
+    pack_ipv4_addr(&addr[0], ip, port);
+    i64 r = syscall(NR_BIND, fd, &addr[0], sizeof(addr) as i64);
+    if r < 0 {
+        close(fd);
+        return r;
+    }
+    r = syscall(NR_LISTEN, fd, 64);
+    if r < 0 {
+        close(fd);
+        return r;
+    }
+    if out_addr != null {
+        u32 alen = 16;
+        syscall(NR_GETSOCKNAME, fd, out_addr, &alen);
+    }
+    fd
+}
+
+fn isize find_free_conn(*Conn conns, u32 cap) {
+    for (u32 i = 0; i < cap; i += 1)
+        if (!conns[i as isize].active)
+            return i as isize;
+    -1
+}
+
+fn bool queue_recv(*Ring r, *Conn c, u32 id) {
+    if (r.prep_recv(c.fd, c.buf, BUF_SIZE, 0, make_tag(OP_RECV, id)) != null)
+        return true;
+    r.submit() >= 0 && r.prep_recv(c.fd, c.buf, BUF_SIZE, 0, make_tag(OP_RECV, id)) != null
+}
+
+fn bool queue_send(*Ring r, *Conn c, u32 id) {
+    u32 left = c.len - c.sent;
+    if (r.prep_send(c.fd, &c.buf[c.sent as isize], left, MSG_NOSIGNAL as i32,
+            make_tag(OP_SEND, id)) != null)
+        return true;
+    r.submit() >= 0 && r.prep_send(c.fd, &c.buf[c.sent as isize], left, MSG_NOSIGNAL as i32,
+        make_tag(OP_SEND, id)) != null
+}
+
+fn bool queue_close(*Ring r, i64 fd, u32 id) {
+    if (r.prep_close(fd, make_tag(OP_CLOSE, id)) != null)
+        return true;
+    r.submit() >= 0 && r.prep_close(fd, make_tag(OP_CLOSE, id)) != null
+}
+
+fn bool parse_port(*u8 s, *u16 out) {
+    if (s[0] == 0)
+        return false;
+    u64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as u64;
+        if (v > 65535)
+            return false;
+    }
+    if (v == 0)
+        return false;
+    *out = v as u16;
+    true
+}
+
+fn bool run_server(u16 port) {
+    i64 lfd = listen_ipv4(0, port, null);
+    if lfd < 0 {
+        fprintf(2, "uring_echo: listen on port %u failed: %s\n", port, strerror(lfd));
+        return false;
+    }
+    defer close(lfd);
+
+    Ring ring(RING_DEPTH);
+    if !ring.ok() {
+        fprintf(2, "uring_echo: io_uring_setup failed: %s (%d)\n", strerror(ring.err), ring.err);
+        return false;
+    }
+
+    *Conn conns = alloc(MAX_CONNS as i64 * sizeof(Conn) as i64) as *Conn;
+    *u8 pool = alloc(MAX_CONNS as i64 * BUF_SIZE as i64);
+    if conns == null || pool == null {
+        free(conns as *u8);
+        free(pool);
+        fprintf(2, "uring_echo: out of memory\n");
+        return false;
+    }
+    defer free(conns as *u8);
+    defer free(pool);
+
+    for (u32 i = 0; i < MAX_CONNS; i += 1) {
+        Conn z;
+        z.fd = -1;
+        z.buf = &pool[i as isize * BUF_SIZE as isize];
+        conns[i as isize] = z;
+    }
+
+    [16]u8 peer;
+    u32 plen = sizeof(peer) as u32;
+    if (ring.prep_accept(lfd, &peer[0], &plen, 0, make_tag(OP_ACCEPT, 0)) == null)
+        return false;
+
+    printf("uring_echo: listening on 0.0.0.0:%u\n", port);
+
+    while true {
+        if ring.submit_and_wait(1) < 0 {
+            fprintf(2, "uring_echo: io_uring_enter failed\n");
+            return false;
+        }
+        IoUringCqe c;
+        while ring.peek_cqe(&c) {
+            u64 op = tag_op(c.user_data);
+            u32 id = tag_id(c.user_data);
+            if op == OP_ACCEPT {
+                if c.res >= 0 {
+                    isize slot = find_free_conn(conns, MAX_CONNS);
+                    if slot < 0 {
+                        queue_close(&ring, c.res as i64, MAX_CONNS);
+                    } else {
+                        *Conn cn = &conns[slot];
+                        cn.fd = c.res as i64;
+                        cn.active = true;
+                        queue_recv(&ring, cn, slot as u32);
+                    }
+                }
+                plen = sizeof(peer) as u32;
+                ring.prep_accept(lfd, &peer[0], &plen, 0, make_tag(OP_ACCEPT, 0));
+            } else if op == OP_RECV {
+                *Conn cn = &conns[id as isize];
+                if c.res <= 0 {
+                    queue_close(&ring, cn.fd, id);
+                } else {
+                    cn.len = c.res as u32;
+                    cn.sent = 0;
+                    queue_send(&ring, cn, id);
+                }
+            } else if op == OP_SEND {
+                *Conn cn = &conns[id as isize];
+                if c.res <= 0 {
+                    queue_close(&ring, cn.fd, id);
+                } else {
+                    cn.sent += c.res as u32;
+                    if (cn.sent < cn.len)
+                        queue_send(&ring, cn, id);
+                    else
+                        queue_recv(&ring, cn, id);
+                }
+            } else if op == OP_CLOSE {
+                if id < MAX_CONNS {
+                    conns[id as isize].fd = -1;
+                    conns[id as isize].active = false;
+                }
+            }
+        }
+    }
+    true
+}
+
+struct TestClient {
+    i64 fd;
+    u32 round, recvd;
+    [64]u8 tx, rx;
+    u32 tx_len;
+    bool done;
+}
+
+// run N concurrent loopback clients and the echo server on one io_uring loop
+fn bool run_self_test() {
+    [16]u8 addr;
+    i64 lfd = listen_ipv4(0x7f000001, 0, &addr[0]);
+    if lfd < 0 {
+        fprintf(2, "uring_echo: self-test listen failed: %s\n", strerror(lfd));
+        return false;
+    }
+    defer close(lfd);
+
+    Ring ring(RING_DEPTH);
+    if !ring.ok() {
+        fprintf(2, "uring_echo: io_uring_setup failed: %s (%d)\n", strerror(ring.err), ring.err);
+        return false;
+    }
+
+    const u32 NCLIENTS = 4;
+    const u32 ROUNDS = 3;
+    *Conn conns = alloc(NCLIENTS as i64 * sizeof(Conn) as i64) as *Conn;
+    *u8 pool = alloc(NCLIENTS as i64 * BUF_SIZE as i64);
+    *TestClient clients = alloc(NCLIENTS as i64 * sizeof(TestClient) as i64) as *TestClient;
+    if conns == null || pool == null || clients == null {
+        free(conns as *u8);
+        free(pool);
+        free(clients as *u8);
+        return false;
+    }
+    defer free(conns as *u8);
+    defer free(pool);
+    defer free(clients as *u8);
+
+    for (u32 i = 0; i < NCLIENTS; i += 1) {
+        Conn z;
+        z.fd = -1;
+        z.buf = &pool[i as isize * BUF_SIZE as isize];
+        conns[i as isize] = z;
+
+        TestClient tc;
+        tc.fd = syscall(NR_SOCKET, AF_INET, SOCK_STREAM, 0);
+        if (tc.fd < 0)
+            return false;
+        clients[i as isize] = tc;
+        if (ring.prep_connect(tc.fd, &addr[0], sizeof(addr) as u32, make_tag(OP_CLI_CONNECT, i)) ==
+                null)
+            return false;
+    }
+
+    [16]u8 peer;
+    u32 plen = sizeof(peer) as u32;
+    if (ring.prep_accept(lfd, &peer[0], &plen, 0, make_tag(OP_ACCEPT, 0)) == null)
+        return false;
+
+    u32 accepted = 0, finished = 0, total_msgs = 0;
+    bool ok = true;
+
+    while finished < NCLIENTS && ok {
+        if ring.submit_and_wait(1) < 0 {
+            ok = false;
+            break;
+        }
+        IoUringCqe c;
+        while ring.peek_cqe(&c) {
+            u64 op = tag_op(c.user_data);
+            u32 id = tag_id(c.user_data);
+            if op == OP_ACCEPT {
+                if c.res < 0 {
+                    ok = false;
+                    break;
+                }
+                isize slot = find_free_conn(conns, NCLIENTS);
+                if slot < 0 {
+                    ok = false;
+                    close(c.res as i64);
+                    break;
+                }
+                *Conn cn = &conns[slot];
+                cn.fd = c.res as i64;
+                cn.active = true;
+                queue_recv(&ring, cn, slot as u32);
+                accepted += 1;
+                if accepted < NCLIENTS {
+                    plen = sizeof(peer) as u32;
+                    ring.prep_accept(lfd, &peer[0], &plen, 0, make_tag(OP_ACCEPT, 0));
+                }
+            } else if op == OP_RECV {
+                *Conn cn = &conns[id as isize];
+                if c.res <= 0 {
+                    queue_close(&ring, cn.fd, id);
+                } else {
+                    cn.len = c.res as u32;
+                    cn.sent = 0;
+                    queue_send(&ring, cn, id);
+                }
+            } else if op == OP_SEND {
+                *Conn cn = &conns[id as isize];
+                if c.res <= 0 {
+                    queue_close(&ring, cn.fd, id);
+                } else {
+                    cn.sent += c.res as u32;
+                    if (cn.sent < cn.len)
+                        queue_send(&ring, cn, id);
+                    else
+                        queue_recv(&ring, cn, id);
+                }
+            } else if op == OP_CLOSE {
+                if id < NCLIENTS {
+                    conns[id as isize].fd = -1;
+                    conns[id as isize].active = false;
+                }
+            } else if op == OP_CLI_CONNECT {
+                if c.res < 0 {
+                    ok = false;
+                    break;
+                }
+                *TestClient tc = &clients[id as isize];
+                tc.tx_len = snprintf(&tc.tx[0], sizeof(tc.tx) as isize, "client-%u-round-%u", id,
+                    tc.round) as u32;
+                tc.recvd = 0;
+                ring.prep_send(tc.fd, &tc.tx[0], tc.tx_len, 0, make_tag(OP_CLI_SEND, id));
+                ring.prep_recv(tc.fd, &tc.rx[0], tc.tx_len, 0, make_tag(OP_CLI_RECV, id));
+            } else if op == OP_CLI_SEND {
+                if c.res <= 0 {
+                    ok = false;
+                    break;
+                }
+            } else if op == OP_CLI_RECV {
+                *TestClient tc = &clients[id as isize];
+                if c.res <= 0 {
+                    ok = false;
+                    break;
+                }
+                tc.recvd += c.res as u32;
+                if tc.recvd < tc.tx_len {
+                    ring.prep_recv(tc.fd, &tc.rx[tc.recvd as isize], tc.tx_len - tc.recvd, 0,
+                        make_tag(OP_CLI_RECV, id));
+                } else {
+                    for (u32 k = 0; k < tc.tx_len; k += 1) {
+                        if tc.rx[k as isize] != tc.tx[k as isize] {
+                            fprintf(2, "uring_echo: mismatch on client %u round %u\n", id,
+                                tc.round);
+                            ok = false;
+                            break;
+                        }
+                    }
+                    total_msgs += 1;
+                    tc.round += 1;
+                    if tc.round < ROUNDS && ok {
+                        tc.tx_len = snprintf(&tc.tx[0], sizeof(tc.tx) as isize,
+                            "client-%u-round-%u", id, tc.round) as u32;
+                        tc.recvd = 0;
+                        ring.prep_send(tc.fd, &tc.tx[0], tc.tx_len, 0, make_tag(OP_CLI_SEND, id));
+                        ring.prep_recv(tc.fd, &tc.rx[0], tc.tx_len, 0, make_tag(OP_CLI_RECV, id));
+                    } else {
+                        close(tc.fd);
+                        tc.fd = -1;
+                        tc.done = true;
+                        finished += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    for (u32 i = 0; i < NCLIENTS; i += 1) {
+        if (clients[i as isize].fd >= 0)
+            close(clients[i as isize].fd);
+        if (conns[i as isize].fd >= 0)
+            close(conns[i as isize].fd);
+    }
+
+    if (ok)
+        printf("uring_echo: self-test ok (%u clients, %u echoed messages)\n", NCLIENTS, total_msgs);
+    ok
+}
+
+fn isize main(isize argc, **u8 argv) {
+    if argc == 2 && strcmp(argv[1], "--self-test") == 0 {
+        if (!run_self_test())
+            return 1;
+        return 0;
+    }
+    u16 port = DEFAULT_PORT;
+    if argc == 2 {
+        if !parse_port(argv[1], &port) {
+            fprintf(2, "uring_echo: invalid port '%s'\n", argv[1]);
+            return 1;
+        }
+    } else if argc > 2 {
+        fprintf(2, "usage: uring_echo [PORT] | uring_echo --self-test\n");
+        return 1;
+    }
+    if (!run_server(port))
+        return 1;
+    0
+}

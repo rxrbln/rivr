@@ -8217,7 +8217,13 @@ fn isize main() {
   `get`, `has`, `remove`, `clear`, `reserve`, `len`, `capacity`, and slot
   iteration; `hash_u64`/`eq_u64` helpers). `std.errno`: `strerror(e)`, glibc's
   texts of the errors 1 to 34, the numbers every Linux architecture
-  shares (others are "Unknown error").
+  shares (others are "Unknown error"). `std.uring` (`lib/std/uring.rv`):
+  Linux `io_uring` asynchronous I/O ring (`Ring(entries)` RAII setup/mmap/teardown
+  with `IORING_FEAT_SINGLE_MMAP` and 32-bit `mmap2` page-offset support,
+  `get_sqe`, `prep_nop`/`read`/`write`/`openat`/`close`/`accept`/`connect`/`send`/`recv`/`timeout`,
+  `submit`, `submit_and_wait`, `peek_cqe`, `wait_cqe`, `register`), with
+  examples in `examples/uring_cp.rv` (pipelined async file copy) and
+  `examples/uring_echo.rv` (single-threaded async TCP echo server with `--self-test`).
 - **cut** (`tests/tools/cut.rv`, 282 lines): POSIX and GNU `cut` on that
   library (its options a table of `opt` lines, `--help` generated): `-b`, `-c` (bytes, as GNU cut in the C locale; `std` has no
   UTF-8 decoding), `-f` with `-d` (default TAB; `-d ''` is NUL) and `-s`,

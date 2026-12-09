@@ -1,0 +1,285 @@
+// not-on: avr i860
+// narrow: compile only (io_uring_setup pointer)
+// std.uring: UAPI layout sizes, batched NOPs, timeout, async file I/O, and
+// async loopback TCP accept/connect/send/recv
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.fs;
+import std.int;
+import std.io;
+import std.net;
+import std.uring;
+
+const i64 URING_EPERM = 1;
+const i64 URING_ENOSYS = 38;
+
+fn bool check_sizes() {
+    if sizeof(IoSqringOffsets) != 40 || sizeof(IoCqringOffsets) != 40 ||
+            sizeof(IoUringParams) != 120 || sizeof(IoUringSqe) != 64 || sizeof(IoUringCqe) != 16 ||
+            sizeof(Timespec) != 16 {
+        fprintf(2, "uring: unexpected struct size (%d %d %d %d %d %d)\n", sizeof(IoSqringOffsets),
+            sizeof(IoCqringOffsets), sizeof(IoUringParams), sizeof(IoUringSqe), sizeof(IoUringCqe),
+            sizeof(Timespec));
+        return false;
+    }
+    true
+}
+
+fn bool test_nops(*Ring r) {
+    const u32 N = 8;
+    for (u32 i = 0; i < N; i += 1) {
+        if r.prep_nop(100 + i as u64) == null {
+            fprintf(2, "uring: prep_nop failed\n");
+            return false;
+        }
+    }
+    if r.submit_and_wait(N) < 0 {
+        fprintf(2, "uring: submit_and_wait nops failed\n");
+        return false;
+    }
+    u32 seen = 0;
+    for (u32 i = 0; i < N; i += 1) {
+        IoUringCqe c;
+        if !r.peek_cqe(&c) || c.res != 0 || c.user_data < 100 || c.user_data >= 100 + N as u64 {
+            fprintf(2, "uring: bad nop cqe tag=%u res=%d\n", c.user_data, c.res);
+            return false;
+        }
+        seen |= 1 << (c.user_data - 100) as u32;
+    }
+    if seen != (1 << N) - 1 {
+        fprintf(2, "uring: missing nop tags mask=%x\n", seen);
+        return false;
+    }
+    true
+}
+
+fn bool test_timeout(*Ring r) {
+    Timespec ts = { .sec = 0, .nsec = 1000 * 1000 };
+    if (r.prep_timeout(&ts, 0, 200) == null)
+        return false;
+    if (r.submit_and_wait(1) < 0)
+        return false;
+    IoUringCqe c;
+    if !r.wait_cqe(&c) || c.user_data != 200 || c.res >= 0 {
+        fprintf(2, "uring: bad timeout cqe tag=%u res=%d\n", c.user_data, c.res);
+        return false;
+    }
+    true
+}
+
+fn bool test_file_io(*Ring r) {
+    [64]u8 path;
+    snprintf(&path[0], sizeof(path) as isize, "tmp/uring-test-%d", syscall(NR_GETPID));
+
+    if (r.prep_openat(AT_FDCWD, &path[0], (O_RDWR | O_CREAT | O_TRUNC) as i32, 0x1a4, 300) == null)
+        return false;
+    if (r.submit_and_wait(1) < 0)
+        return false;
+    IoUringCqe c;
+    if !r.wait_cqe(&c) || c.user_data != 300 || c.res < 0 {
+        fprintf(2, "uring: openat failed res=%d\n", c.res);
+        return false;
+    }
+    i64 fd = c.res as i64;
+
+    const u32 CHUNK = 64;
+    const u32 NCHUNKS = 4;
+    [CHUNK * NCHUNKS]u8 wbuf, rbuf;
+    for (isize i = 0; i < sizeof(wbuf) as isize; i += 1)
+        wbuf[i] = ((i * 37 + 13) & 0xff) as u8;
+
+    for (u32 i = 0; i < NCHUNKS; i += 1) {
+        u64 off = (i * CHUNK) as u64;
+        if r.prep_write(fd, &wbuf[off as isize], CHUNK, off, 310 + i as u64) == null {
+            close(fd);
+            unlink(&path[0]);
+            return false;
+        }
+    }
+    if r.submit_and_wait(NCHUNKS) < 0 {
+        close(fd);
+        unlink(&path[0]);
+        return false;
+    }
+    for (u32 i = 0; i < NCHUNKS; i += 1) {
+        if !r.wait_cqe(&c) || c.res != CHUNK as i32 {
+            fprintf(2, "uring: write cqe failed res=%d\n", c.res);
+            close(fd);
+            unlink(&path[0]);
+            return false;
+        }
+    }
+
+    for (u32 i = 0; i < NCHUNKS; i += 1) {
+        u64 off = (i * CHUNK) as u64;
+        if r.prep_read(fd, &rbuf[off as isize], CHUNK, off, 320 + i as u64) == null {
+            close(fd);
+            unlink(&path[0]);
+            return false;
+        }
+    }
+    if r.submit_and_wait(NCHUNKS) < 0 {
+        close(fd);
+        unlink(&path[0]);
+        return false;
+    }
+    for (u32 i = 0; i < NCHUNKS; i += 1) {
+        if !r.wait_cqe(&c) || c.res != CHUNK as i32 {
+            fprintf(2, "uring: read cqe failed res=%d\n", c.res);
+            close(fd);
+            unlink(&path[0]);
+            return false;
+        }
+    }
+
+    bool match = true;
+    for (isize i = 0; i < sizeof(wbuf) as isize; i += 1) {
+        if wbuf[i] != rbuf[i] {
+            fprintf(2, "uring: mismatch at byte %d (%u != %u)\n", i, wbuf[i], rbuf[i]);
+            match = false;
+            break;
+        }
+    }
+
+    bool closed = r.prep_close(fd, 330) != null && r.submit_and_wait(1) >= 0 && r.wait_cqe(&c) &&
+        c.user_data == 330 && c.res == 0;
+    if (!closed)
+        close(fd);
+    unlink(&path[0]);
+    match && closed
+}
+
+fn pack_ipv4_addr(*u8 a, u32 ip, u16 port) {
+    for (isize i = 0; i < 16; i += 1)
+        a[i] = 0;
+    *(a as *u16) = AF_INET as u16;
+    store_be16(&a[2], port);
+    store_be32(&a[4], ip);
+}
+
+fn bool test_tcp_loopback(*Ring r) {
+    i64 lfd = syscall(NR_SOCKET, AF_INET, SOCK_STREAM, 0);
+    if (lfd < 0)
+        return false;
+    i32 one = 1;
+    syscall(NR_SETSOCKOPT, lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one) as i64);
+
+    [16]u8 addr;
+    pack_ipv4_addr(&addr[0], 0x7f000001, 0);
+    if syscall(NR_BIND, lfd, &addr[0], sizeof(addr) as i64) < 0 || syscall(NR_LISTEN, lfd, 4) < 0 {
+        close(lfd);
+        return false;
+    }
+    u32 alen = sizeof(addr) as u32;
+    if syscall(NR_GETSOCKNAME, lfd, &addr[0], &alen) < 0 {
+        close(lfd);
+        return false;
+    }
+
+    i64 cfd = syscall(NR_SOCKET, AF_INET, SOCK_STREAM, 0);
+    if cfd < 0 {
+        close(lfd);
+        return false;
+    }
+
+    [16]u8 peer;
+    u32 plen = sizeof(peer) as u32;
+    if r.prep_accept(lfd, &peer[0], &plen, 0, 400) == null ||
+            r.prep_connect(cfd, &addr[0], sizeof(addr) as u32, 401) == null ||
+            r.submit_and_wait(2) < 0 {
+        close(cfd);
+        close(lfd);
+        return false;
+    }
+
+    i64 sfd = -1;
+    bool conn_ok = false;
+    for (i32 i = 0; i < 2; i += 1) {
+        IoUringCqe c;
+        if (!r.wait_cqe(&c))
+            break;
+        if (c.user_data == 400 && c.res >= 0)
+            sfd = c.res as i64;
+        else if (c.user_data == 401 && c.res == 0)
+            conn_ok = true;
+    }
+    if sfd < 0 || !conn_ok {
+        fprintf(2, "uring: accept/connect failed sfd=%d conn=%d\n", sfd, conn_ok as i64);
+        if (sfd >= 0)
+            close(sfd);
+        close(cfd);
+        close(lfd);
+        return false;
+    }
+
+    *u8 msg = "hello io_uring!";
+    u32 mlen = strlen(msg) as u32;
+    [32]u8 rbuf;
+    if r.prep_send(cfd, msg, mlen, 0, 402) == null ||
+            r.prep_recv(sfd, &rbuf[0], sizeof(rbuf) as u32, 0, 403) == null ||
+            r.submit_and_wait(2) < 0 {
+        close(sfd);
+        close(cfd);
+        close(lfd);
+        return false;
+    }
+
+    i32 sent = -1, recvd = -1;
+    for (i32 i = 0; i < 2; i += 1) {
+        IoUringCqe c;
+        if (!r.wait_cqe(&c))
+            break;
+        if (c.user_data == 402)
+            sent = c.res;
+        else if (c.user_data == 403)
+            recvd = c.res;
+    }
+    bool io_ok = sent == mlen as i32 && recvd == mlen as i32;
+    if io_ok {
+        for (u32 i = 0; i < mlen; i += 1) {
+            if rbuf[i as isize] != msg[i as isize] {
+                io_ok = false;
+                break;
+            }
+        }
+    }
+
+    bool closed = r.prep_close(sfd, 404) != null && r.prep_close(cfd, 405) != null &&
+        r.prep_close(lfd, 406) != null && r.submit_and_wait(3) >= 0;
+    for (i32 i = 0; i < 3 && closed; i += 1) {
+        IoUringCqe c;
+        if (!r.wait_cqe(&c) || c.res != 0)
+            closed = false;
+    }
+    if !closed {
+        close(sfd);
+        close(cfd);
+        close(lfd);
+    }
+    io_ok && closed
+}
+
+fn isize main() {
+    if (!check_sizes())
+        return 1;
+    Ring r(32);
+    if !r.ok() {
+        if (r.err == -URING_ENOSYS || r.err == -URING_EPERM)
+            return 0;
+        fprintf(2, "uring: Ring setup failed err=%d\n", r.err);
+        return 1;
+    }
+    isize status = 0;
+    if (!test_nops(&r))
+        status = 1;
+    if (!test_timeout(&r))
+        status = 1;
+    if (!test_file_io(&r))
+        status = 1;
+    if (!test_tcp_loopback(&r))
+        status = 1;
+    status
+}

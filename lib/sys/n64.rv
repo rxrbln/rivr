@@ -64,3 +64,6 @@ pub const i64 NR_ACCEPT4 = 5293;
 pub const i64 NR_GETDENTS64 = 5308;
 pub const i64 NR_RENAMEAT2 = 5311;
 pub const i64 NR_STATX = 5326;
+pub const i64 NR_IO_URING_SETUP = 5425;
+pub const i64 NR_IO_URING_ENTER = 5426;
+pub const i64 NR_IO_URING_REGISTER = 5427;

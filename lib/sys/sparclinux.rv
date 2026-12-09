@@ -65,3 +65,6 @@ pub const i64 NR_BIND = 353;
 pub const i64 NR_LISTEN = 354;
 pub const i64 NR_SETSOCKOPT = 355;
 pub const i64 NR_STATX = 360;
+pub const i64 NR_IO_URING_SETUP = 425;
+pub const i64 NR_IO_URING_ENTER = 426;
+pub const i64 NR_IO_URING_REGISTER = 427;

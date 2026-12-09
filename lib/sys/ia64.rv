@@ -64,3 +64,6 @@ pub const i64 NR_PIPE2 = 1317;
 pub const i64 NR_ACCEPT4 = 1334;
 pub const i64 NR_RENAMEAT2 = 1338;
 pub const i64 NR_STATX = 1350;
+pub const i64 NR_IO_URING_SETUP = 1449;
+pub const i64 NR_IO_URING_ENTER = 1450;
+pub const i64 NR_IO_URING_REGISTER = 1451;

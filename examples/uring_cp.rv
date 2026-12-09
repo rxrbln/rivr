@@ -1,0 +1,194 @@
+// rivr - examples/uring_cp: pipelined asynchronous file copy using std.uring
+// Usage: uring_cp [-q DEPTH] SRC DST
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.errno;
+import std.fs;
+import std.io;
+import std.sys;
+import std.uring;
+
+const u32 DEFAULT_DEPTH = 32;
+const u32 CHUNK_SIZE = 64 * 1024;
+const u64 TAG_WRITE = 1 << 63;
+
+struct Slot {
+    *u8 buf;
+    u64 off;
+    u32 len, done;
+    bool busy;
+}
+
+fn bool parse_u32(*u8 s, *u32 out) {
+    if (s[0] == 0)
+        return false;
+    u64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as u64;
+        if (v > 4096)
+            return false;
+    }
+    if (v == 0)
+        return false;
+    *out = v as u32;
+    true
+}
+
+fn bool copy_file(*u8 src, *u8 dst, u32 depth) {
+    Stat st;
+    i64 sr = stat(src, &st);
+    if sr < 0 {
+        fprintf(2, "uring_cp: stat %s: %s\n", src, strerror(sr));
+        return false;
+    }
+    u64 total = st.size;
+    u32 mode = st.mode & 0x1ff;
+    if (mode == 0)
+        mode = 0x1a4;
+
+    i64 in_fd = open(src, O_RDONLY, 0);
+    if in_fd < 0 {
+        fprintf(2, "uring_cp: open %s: %s\n", src, strerror(in_fd));
+        return false;
+    }
+    defer close(in_fd);
+
+    i64 out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode as i64);
+    if out_fd < 0 {
+        fprintf(2, "uring_cp: open %s: %s\n", dst, strerror(out_fd));
+        return false;
+    }
+    defer close(out_fd);
+
+    if (total == 0)
+        return true;
+
+    Ring ring(depth * 2);
+    if !ring.ok() {
+        fprintf(2, "uring_cp: io_uring_setup failed: %s (%d)\n", strerror(ring.err), ring.err);
+        return false;
+    }
+
+    *Slot slots = alloc(depth as i64 * sizeof(Slot) as i64) as *Slot;
+    *u8 pool = alloc(depth as i64 * CHUNK_SIZE as i64);
+    if slots == null || pool == null {
+        free(slots as *u8);
+        free(pool);
+        fprintf(2, "uring_cp: out of memory\n");
+        return false;
+    }
+    defer free(slots as *u8);
+    defer free(pool);
+
+    for (u32 i = 0; i < depth; i += 1) {
+        Slot z;
+        z.buf = &pool[i as isize * CHUNK_SIZE as isize];
+        slots[i as isize] = z;
+    }
+
+    u64 read_off = 0;
+    u32 inflight = 0;
+    bool eof = false;
+
+    while inflight > 0 || (!eof && read_off < total) {
+        while inflight < depth && !eof && read_off < total {
+            isize free_i = -1;
+            for (u32 i = 0; i < depth; i += 1) {
+                if !slots[i as isize].busy {
+                    free_i = i as isize;
+                    break;
+                }
+            }
+            if (free_i < 0)
+                break;
+
+            u64 rem = total - read_off;
+            u32 want = if (rem > CHUNK_SIZE as u64) CHUNK_SIZE else rem as u32;
+            *Slot sl = &slots[free_i];
+            if (ring.prep_read(in_fd, sl.buf, want, read_off, free_i as u64) == null)
+                break;
+            sl.off = read_off;
+            sl.len = want;
+            sl.done = 0;
+            sl.busy = true;
+            read_off += want as u64;
+            inflight += 1;
+        }
+
+        if ring.submit_and_wait(1) < 0 {
+            fprintf(2, "uring_cp: io_uring_enter failed\n");
+            return false;
+        }
+
+        IoUringCqe c;
+        while ring.peek_cqe(&c) {
+            bool is_write = (c.user_data & TAG_WRITE) != 0;
+            isize idx = (c.user_data & ~TAG_WRITE) as isize;
+            *Slot sl = &slots[idx];
+            if c.res < 0 {
+                fprintf(2, "uring_cp: %s at offset %u failed: %s (%d)\n",
+                    if (is_write) "write" else "read", sl.off, strerror(c.res as i64), c.res);
+                return false;
+            }
+            if !is_write {
+                if c.res == 0 {
+                    eof = true;
+                    sl.busy = false;
+                    inflight -= 1;
+                } else {
+                    sl.len = c.res as u32;
+                    sl.done = 0;
+                    if ring.prep_write(out_fd, sl.buf, sl.len, sl.off, idx as u64 | TAG_WRITE) ==
+                            null {
+                        if (ring.submit() < 0)
+                            return false;
+                        if (ring.prep_write(out_fd, sl.buf, sl.len, sl.off,
+                                idx as u64 | TAG_WRITE) == null)
+                            return false;
+                    }
+                }
+            } else {
+                sl.done += c.res as u32;
+                if sl.done < sl.len {
+                    u32 left = sl.len - sl.done;
+                    if ring.prep_write(out_fd, &sl.buf[sl.done as isize], left,
+                            sl.off + sl.done as u64, idx as u64 | TAG_WRITE) == null {
+                        if (ring.submit() < 0)
+                            return false;
+                        if (ring.prep_write(out_fd, &sl.buf[sl.done as isize], left,
+                                sl.off + sl.done as u64, idx as u64 | TAG_WRITE) == null)
+                            return false;
+                    }
+                } else {
+                    sl.busy = false;
+                    inflight -= 1;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    u32 depth = DEFAULT_DEPTH;
+    isize argi = 1;
+    if argi + 1 < argc && strcmp(argv[argi], "-q") == 0 {
+        if !parse_u32(argv[argi + 1], &depth) {
+            fprintf(2, "uring_cp: invalid queue depth '%s'\n", argv[argi + 1]);
+            return 1;
+        }
+        argi += 2;
+    }
+    if argi + 2 != argc {
+        fprintf(2, "usage: uring_cp [-q DEPTH] SRC DST\n");
+        return 1;
+    }
+    if (!copy_file(argv[argi], argv[argi + 1], depth))
+        return 1;
+    0
+}

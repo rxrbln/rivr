@@ -63,6 +63,9 @@ pub const i64 NR_PIPE2 = 313;
 pub const i64 NR_ACCEPT4 = 320;
 pub const i64 NR_RENAMEAT2 = 337;
 pub const i64 NR_STATX = 349;
+pub const i64 NR_IO_URING_SETUP = 425;
+pub const i64 NR_IO_URING_ENTER = 426;
+pub const i64 NR_IO_URING_REGISTER = 427;
 
 pub const i64 O_RDONLY = 0;
 pub const i64 O_WRONLY = 1;
@@ -72,6 +75,7 @@ pub const i64 O_TRUNC = 0x200;
 pub const i64 O_APPEND = 0x8;
 pub const i64 O_NONBLOCK = 0x10004;
 
+pub const i64 MAP_SHARED = 0x01;
 pub const i64 MAP_PRIVATE = 0x02;
 pub const i64 MAP_ANONYMOUS = 0x10;
 

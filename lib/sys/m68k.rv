@@ -66,3 +66,6 @@ pub const i64 NR_SENDTO = 366;
 pub const i64 NR_RECVFROM = 368;
 pub const i64 NR_SHUTDOWN = 370;
 pub const i64 NR_STATX = 379;
+pub const i64 NR_IO_URING_SETUP = 425;
+pub const i64 NR_IO_URING_ENTER = 426;
+pub const i64 NR_IO_URING_REGISTER = 427;
