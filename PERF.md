@@ -315,27 +315,37 @@ gcc `-O3` assoc 18919; matmul 25640).
 ### 32-bit ARM
 
 On an Ouya Game Console (NVIDIA Tegra 3, 4× ARM Cortex-A9 at 1.70 GHz,
-`armv7l`, hard-float `gnueabihf`, VFPv3-D32 + NEON, `PIN=1`), master `d64d29f`,
-rivr `-O2` scalar (ARMv7-A + VFPv3 baseline) and `+neon` against gcc 16.2.0
-(default `-O2` is `-march=armv7-a+fp -mfloat-abi=hard`, matching rivr's
-baseline; `-O3 -march=native` enables NEON; gcc lacks `_Float16` for `nn16` on
-`armv7l`):
+`armv7l`, hard-float `gnueabihf`, VFPv3-D32 + NEON, `PIN=1`), master `0aa08e9`
+(GCC 16.2.0 reference rows from `d64d29f` on the same machine), rivr `-O2
+--cpu armv7` scalar and `+neon` against gcc 16.2.0 (default `-O2` is
+`-march=armv7-a+fp -mfloat-abi=hard`, matching rivr's baseline; `-O3
+-march=native` enables NEON; gcc lacks `_Float16` for `nn16` on `armv7l`):
 
 | Ouya Cortex-A9 (`arm`, `armv7l`) | rivr `-O2` scalar | gcc `-O2` (`armv7-a+fp`) | rivr `-O2` `+neon` | gcc `-O3 -march=native` |
 |---|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 37.1 (0.85x) | 43.9 (`-O2`) | — | — |
-| Dhrystone (DMIPS) | 11388 (1.99x) | 5726 (`-O2`) | — | — |
-| UTF-8 ascii / count / lead (MB/s) | 323 / 321 / 270 | 280 / 314 / 263 | 492 / 919 / 352 | 654 / 702 / 351 |
-| UTF-8 latin1 / valid-a / valid-m | 260 / 324 / 112 | 252 / 350 / 128 | 276 / 491 / 89 | 279 / 644 / 98 |
-| Adler-32 bytes / sums (MB/s) | 398 / 290 | 377 / 227 | 406 / 380 | 365 / 398 (zlib 442) |
-| image rgba-y / planar-y / ycbcr / blend | 74 / 107 / 43 / 88 | 74 / 96 / 55 / 100 | 78 / 147 / 43 / 138 | 94 / 221 / 56 / 209 |
-| image adds / thresh / blur / sobel | 225 / 255 / 89 / 60 | 216 / 243 / 102 / 70 | 253 / 297 / 173 / 144 | 256 / 299 / 247 / 228 |
-| LINPACK 100 / 100-u / 500 / 500-u | 216 / 212 / 116 / 116 | 230 / 266 / 112 / 129 | 216 / 211 / 115 / 115 | 229 / 268 / 119 / 129 |
-| SciMark FFT / SOR / MC / sparse / LU | 185 / 323 / 123 / 159 / 216 | 193 / 336 / 129 / 194 / 224 | 185 / 322 / 123 / 159 / 214 | 190 / 344 / 129 / 196 / 222 |
+| SHA-256 (MB/s) | 39.3 (0.90x) | 43.9 (`-O2`) | — | — |
+| Dhrystone (DMIPS) | 11353 (1.98x) | 5726 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 328 / 323 / 272 | 280 / 314 / 263 | 521 / 934 / 338 | 654 / 702 / 351 |
+| UTF-8 latin1 / valid-a / valid-m | 260 / 329 / 113 | 252 / 350 / 128 | 276 / 516 / 106 | 279 / 644 / 98 |
+| Adler-32 bytes / sums (MB/s) | 421 / 297 | 377 / 227 | 422 / 395 | 365 / 398 (zlib 442) |
+| image rgba-y / planar-y / ycbcr / blend | 74 / 107 / 43 / 86 | 74 / 96 / 55 / 100 | 80 / 203 / 43 / 142 | 94 / 221 / 56 / 209 |
+| image adds / thresh / blur / sobel | 217 / 255 / 89 / 60 | 216 / 243 / 102 / 70 | 246 / 297 / 178 / 144 | 256 / 299 / 247 / 228 |
+| LINPACK 100 / 100-u / 500 / 500-u | 213 / 209 / 111 / 111 | 230 / 266 / 112 / 129 | 216 / 211 / 111 / 111 | 229 / 268 / 119 / 129 |
+| SciMark FFT / SOR / MC / sparse / LU | 185 / 322 / 123 / 160 / 214 | 193 / 336 / 129 / 194 / 224 | 185 / 322 / 123 / 159 / 216 | 190 / 344 / 129 / 196 / 222 |
 | SciMark composite (MFLOPS) | 201 (0.93x) | 215 (207 `-O2`) | 201 (0.93x) | 216 |
-| CoreMark workloads (iter/s) | 6061 (0.98x) | 6178 | 6060 (1.01x `-O3`) | 6029 (6167 `-O2`) |
-| Richards (ms, lower is better) | 250.5 (0.78x) | 194.3 | 250.4 (0.79x) | 196.7 (202.4 `-O2`) |
-| nn16 matvec / matmul / relu / gelu / sm | 126 / 128 / 72 / 8 / 7 | — | 126 / 128 / 72 / 8 / 7 | — |
+| CoreMark workloads (iter/s) | 6052 (0.98x) | 6178 | 6054 (1.00x `-O3`) | 6029 (6167 `-O2`) |
+| Richards (ms, lower is better) | 242.6 (0.80x) | 194.3 | 243.3 (0.81x) | 196.7 (202.4 `-O2`) |
+| nn16 matvec / matmul / relu / gelu / sm | 126 / 127 / 72 / 8 / 7 | — | 126 / 127 / 72 / 8 / 7 | — |
+
+Progression from `d64d29f` through `f9a39b1`..`0aa08e9` (`armv6` default
+in-order schedule, `armv7` out-of-order model, `reloadCopy`, barrel-shifter
+`ror #imm` folding, NEON `vshrn`/`vrshrn` and `vmull`/`vmlal`/`vmlsl` fusion,
+NEON `vclt #0`, `CondBr(And/Or)` folding with flag reuse): image `+neon`
+`planar-y` 147 to **203 Mpx/s** (+38.1%, 0.92x gcc `-O3`), SHA-256 37.1 to
+**39.3 MB/s** (+5.9%, 0.90x gcc `-O2`), UTF-8 `+neon` `valid-m` 89 to **106
+MB/s** (+19.1%, 1.08x gcc `-O3`), `ascii` 492 to **521**, `valid-a` 491 to
+**516**, Adler-32 `bytes` 406 to **422** (1.16x gcc `-O3`) and `sums` 380 to
+**395 MB/s** (0.99x gcc `-O3`), Richards 250.5 to **242.6 ms** (-3.2%).
 
 ### RISC-V
 
