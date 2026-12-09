@@ -92,6 +92,9 @@ enum Op : u16 {
   PFADD,
   PFSUB,
   PFMUL,
+  PFAM,
+  PFSM,
+  P_KR,
   FNEG,
   FABS,  // d, a; imm 1 single (the sign bit through r31)
   FCVTSD,
@@ -201,7 +204,7 @@ struct I860 : Target {
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
-  bool earlyDef(const MInst& m) override { return m.op >= PFADD && m.op <= PFMUL; }
+  bool earlyDef(const MInst& m) override { return m.op >= PFADD && m.op <= PFSM; }
   bool branchDef(const MInst& m) override { return m.op == BLA; }
   // pic addresses come from call .+8 (r1)
   bool writesRA(const MInst& m) override { return pic && (m.op == P_LA || m.op == P_LAF || m.op == P_LAB); }

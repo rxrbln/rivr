@@ -52,6 +52,9 @@ static const char* names[] = {
     "pfadd",
     "pfsub",
     "pfmul",
+    "pfam",
+    "pfsm",
+    "loadkr",
     "fneg",
     "fabs",
     "fmov.sd",
@@ -773,6 +776,9 @@ struct I860Emitter : Emitter {
     case PFADD:
     case PFSUB:
     case PFMUL:
+    case PFAM:
+    case PFSM:
+    case P_KR:
     case MUL:
     case FXFR:
     case FXFRH:
@@ -1054,6 +1060,13 @@ struct I860Emitter : Emitter {
       b32(fop(op | (single ? 0u : (u32)F_DD), m.r[1], m.r[2], m.r[0]));
       break;
     }
+    case PFAM:
+    case PFSM:
+      b32(fop(F_PIPE | (m.op == PFSM ? 0x10u : 0u) | (single ? 0u : (u32)F_DD), m.r[1], m.r[2], m.r[0]));
+      break;
+    case P_KR:
+      b32(fop(F_PIPE | 0x01u | (single ? 0u : (u32)F_DD), m.r[0], F0, F0));
+      break;
     case FNEG: sign(m, true); break;
     case FABS: sign(m, false); break;
     case FCVTSD: b32(fop(F_MOVSD, m.r[1], F0, m.r[0])); break;

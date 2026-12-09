@@ -230,6 +230,12 @@ struct Pipeliner {
   Vec<u8> piped;
   Vec<u32> unitOps[U_COUNT];  // pipelined nodes per unit in kernel order
   u32 depth[U_COUNT] = {0, 3, 0};
+  // dual-operation r2p1/r2s1 (PFAM/PFSM): every FMUL(inv, x) fused with its
+  // sole FADD/FSUB(y, prod) consumer, sharing one loop-invariant KR = inv
+  bool dualMode = false, dualSingle = false;
+  u32 dualInv = 0;
+  Vec<i32> dualMul, dualAdd;
+  Vec<u32> dualX, dualY, dualOps;
 
   Vec<u32>& defs(u32 r) { return defsOf[r - VREG0]; }
 
@@ -431,20 +437,152 @@ struct Pipeliner {
     k = q / ops.n;
     return ops[q % ops.n];
   }
+  u32 dualIdx(u32 a) {
+    u32 i = 0;
+    while (dualOps[i] != a)
+      i++;
+    return i;
+  }
+  u32 dualAddConsumer(u32 a, u32& kM) {
+    u32 q = dualIdx(a) + depth[U_MUL];
+    kM = q / dualOps.n;
+    return dualOps[q % dualOps.n];
+  }
+  u32 dualPopper(u32 a, u32& kPop) {
+    u32 q = dualIdx(a) + depth[U_MUL] + depth[U_ADD];
+    kPop = q / dualOps.n;
+    return dualOps[q % dualOps.n];
+  }
+  u32 dualAddOwner(u32 i) {
+    u32 K = dualOps.n;
+    return dualOps[(i + K * depth[U_MUL] - depth[U_MUL]) % K];
+  }
+  u32 dualPopOwner(u32 i) {
+    u32 K = dualOps.n, d = depth[U_MUL] + depth[U_ADD];
+    return dualOps[(i + K * d - d) % K];
+  }
+  bool findDual(bool single) {
+    dualMul.resize(n);
+    dualAdd.resize(n);
+    dualX.resize(n);
+    dualY.resize(n);
+    dualMul.fill(-1);
+    dualAdd.fill(-1);
+    dualInv = 0;
+    dualSingle = single;
+    u32 nm = 0, na = 0;
+    for (u32 j = 0; j < n; j++) {
+      Unit u = unitOf(body[j]);
+      if (!u)
+        continue;
+      if ((bool)(body[j].imm & 1) != single)
+        return false;
+      nm += u == U_MUL;
+      na += u == U_ADD;
+    }
+    if (!nm || nm != na)
+      return false;
+    for (u32 m = 0; m < n; m++) {
+      if (unitOf(body[m]) != U_MUL)
+        continue;
+      u32 rm = body[m].r[0];
+      if (live(x, rm) || defs(rm).n != 1)
+        return false;
+      i32 a = -1;
+      u32 aslot = 0;
+      for (u32 j = 0; j < n; j++)
+        for (const Use& u : uses[j])
+          if (u.reg == rm) {
+            if (a >= 0 || u.dist || unitOf(body[j]) != U_ADD || dualMul[j] >= 0)
+              return false;
+            if (body[j].op == FSUB && u.slot != 2)
+              return false;
+            a = (i32)j;
+            aslot = u.slot;
+          }
+      if (a < 0)
+        return false;
+      u32 invSlot = 0;
+      for (u32 sl = 1; sl <= 2; sl++) {
+        u32 r = body[m].r[sl];
+        if (isVreg(r) && !defs(r).n && (!dualInv || dualInv == r)) {
+          invSlot = sl;
+          break;
+        }
+      }
+      if (!invSlot)
+        return false;
+      dualInv = body[m].r[invSlot];
+      dualX[m] = invSlot == 1 ? 2 : 1;
+      dualY[(u32)a] = aslot == 1 ? 2 : 1;
+      if (body[m].r[dualX[m]] == rm || body[(u32)a].r[dualY[(u32)a]] == rm)
+        return false;
+      dualMul[(u32)a] = (i32)m;
+      dualAdd[m] = a;
+    }
+    return true;
+  }
 
   // stages for kernel positions pos: equalities of the lifetimes, the
   // memory order; Bellman-Ford longest paths, false for a positive cycle
   bool stages() {
-    for (u32 u = U_ADD; u < U_COUNT; u++) {
-      unitOps[u].clear();
+    if (dualMode) {
+      dualOps.clear();
       for (u32 j = 0; j < n; j++)
-        if (piped[j] && unitOf(body[j]) == u)
-          unitOps[u].push(j);
-      msort(unitOps[u], [&](u32 a, u32 b) { return pos[a] < pos[b]; });
+        if (dualMul[j] >= 0)
+          dualOps.push(j);
+      msort(dualOps, [&](u32 a, u32 b) { return pos[a] < pos[b]; });
+    } else {
+      for (u32 u = U_ADD; u < U_COUNT; u++) {
+        unitOps[u].clear();
+        for (u32 j = 0; j < n; j++)
+          if (piped[j] && unitOf(body[j]) == u)
+            unitOps[u].push(j);
+        msort(unitOps[u], [&](u32 a, u32 b) { return pos[a] < pos[b]; });
+      }
     }
     Vec<Edge> es;
     auto eq = [&](u32 from, u32 to, i32 w) { es.push(Edge{from, to, w}); es.push(Edge{to, from, -w}); };
+    if (dualMode) {
+      for (u32 a : dualOps) {
+        u32 m = (u32)dualMul[a], kM;
+        u32 qA = dualAddConsumer(a, kM);
+        eq(m, a, (i32)kM);
+        for (const Use& u : uses[m]) {
+          if (u.slot != dualX[m] || u.def < 0)
+            continue;
+          u32 d = (u32)u.def;
+          if (multiDef(u.reg))
+            return false;
+          if (dualMul[d] >= 0) {
+            u32 dkM, dkP, qP = dualPopper(d, dkP);
+            dualAddConsumer(d, dkM);
+            if (qP == a)
+              return false;
+            eq(d, m, (i32)(dkP - dkM) + (pos[a] > pos[qP] ? 0 : 1) - (i32)u.dist);
+          } else
+            eq(d, m, (pos[a] > pos[d] ? 0 : 1) - (i32)u.dist);
+        }
+        for (const Use& u : uses[a]) {
+          if (u.slot != dualY[a] || u.def < 0)
+            continue;
+          u32 d = (u32)u.def;
+          if (multiDef(u.reg))
+            return false;
+          if (dualMul[d] >= 0) {
+            u32 dkM, dkP, qP = dualPopper(d, dkP);
+            dualAddConsumer(d, dkM);
+            if (qP == qA)
+              return false;
+            eq(d, a, (i32)(dkP - dkM) + (pos[qA] > pos[qP] ? 0 : 1) - (i32)u.dist);
+          } else
+            eq(d, a, (pos[qA] > pos[d] ? 0 : 1) - (i32)u.dist);
+        }
+      }
+    }
     for (u32 j = 0; j < n; j++) {
+      if (dualMode && (dualMul[j] >= 0 || dualAdd[j] >= 0))
+        continue;
       const MInst& m = body[j];
       for (const Use& u : uses[j]) {
         if (u.def < 0)
@@ -453,12 +591,18 @@ struct Pipeliner {
         if (affineBase(j, u.slot))
           continue;
         if (multiDef(u.reg)) {
-          if (piped[d])
+          if (piped[d] || (dualMode && dualMul[d] >= 0))
             return false;
           eq(d, j, 0);
           continue;
         }
-        if (piped[d]) {
+        if (dualMode && dualMul[d] >= 0) {
+          u32 kM, kP, qP = dualPopper(d, kP);
+          dualAddConsumer(d, kM);
+          if (qP == j)
+            return false;
+          eq(d, j, (i32)(kP - kM) + (pos[j] > pos[qP] ? 0 : 1) - (i32)u.dist);
+        } else if (piped[d]) {
           u32 k, q = popper(d, k);
           if (q == j)
             return false;
@@ -563,6 +707,34 @@ struct Pipeliner {
     for (i64 r = 0; r < N + (i64)S - 1; r++) {
       bool drain = r >= N;
       for (u32 j : order) {
+        if (dualMode && dualAdd[j] >= 0)
+          continue;
+        if (dualMode && dualMul[j] >= 0) {
+          u32 di = dualIdx(j), m = (u32)dualMul[j], aOwn = dualAddOwner(di), pOwn = dualPopOwner(di);
+          i64 im = r - (i64)stage[m], ia = r - (i64)stage[aOwn];
+          bool vm = im >= 0 && im < N, va = ia >= 0 && ia < N;
+          if (vm)
+            for (const Use& u : uses[m])
+              if (u.slot == dualX[m] && writer[u.reg - VREG0] != expect(u, im))
+                return false;
+          u32 qm = head[U_MUL];
+          i64 mout = pipe[U_MUL][qm];
+          pipe[U_MUL][qm] = vm ? im * MAXN + m : GARBAGE;
+          head[U_MUL] = (qm + 1) % depth[U_MUL];
+          if (va) {
+            if (mout != ia * MAXN + (i64)dualMul[aOwn])
+              return false;
+            for (const Use& u : uses[aOwn])
+              if (u.slot == dualY[aOwn] && writer[u.reg - VREG0] != expect(u, ia))
+                return false;
+          }
+          u32 qa = head[U_ADD];
+          i64 aout = pipe[U_ADD][qa];
+          pipe[U_ADD][qa] = va ? ia * MAXN + aOwn : GARBAGE;
+          head[U_ADD] = (qa + 1) % depth[U_ADD];
+          writer[body[pOwn].r[0] - VREG0] = aout >= 0 ? aout : GARBAGE;
+          continue;
+        }
         i64 i = r - (i64)stage[j];
         bool valid = i >= 0 && i < N;
         if (!valid && !piped[j])
@@ -599,7 +771,8 @@ struct Pipeliner {
       if (!live(x, r))
         continue;
       i64 w = writer[r - VREG0];
-      if (w < 0 || w / MAXN != N - 1 || (u32)(w % MAXN) != defs(r).back() || piped[defs(r).back()])
+      if (w < 0 || w / MAXN != N - 1 || (u32)(w % MAXN) != defs(r).back() || piped[defs(r).back()] ||
+          (dualMode && (dualMul[defs(r).back()] >= 0 || dualAdd[defs(r).back()] >= 0)))
         return false;
     }
     return true;
@@ -704,6 +877,18 @@ struct Pipeliner {
       ord.push(j);
     msort(ord, [&](u32 a, u32 b) { return pos[a] < pos[b]; });
     for (u32 j : ord) {
+      if (dualMode && dualAdd[j] >= 0)
+        continue;
+      if (dualMode && dualMul[j] >= 0) {
+        u32 di = dualIdx(j), m = (u32)dualMul[j], aOwn = dualAddOwner(di), pOwn = dualPopOwner(di);
+        bool vm = kind == 1 || (kind == 0 ? r >= (i64)stage[m] : r < (i64)stage[m]);
+        bool va = kind == 1 || (kind == 0 ? r >= (i64)stage[aOwn] : r < (i64)stage[aOwn]);
+        MInst mi = mR(body[aOwn].op == FADD ? PFAM : PFSM, body[pOwn].r[0],
+                      va ? body[aOwn].r[dualY[aOwn]] : F0, vm ? body[m].r[dualX[m]] : F0);
+        mi.imm = dualSingle;
+        out.push(mi);
+        continue;
+      }
       bool valid = kind == 1 || (kind == 0 ? r >= (i64)stage[j] : r < (i64)stage[j]);
       if (!valid && !piped[j])
         continue;
@@ -756,6 +941,13 @@ struct Pipeliner {
     u32 cnt2 = f.newVreg(RC_INT), step2 = f.newVreg(RC_INT);
     {
       Vec<MInst> out;
+      if (dualMode) {
+        MInst kr = mP(P_KR);
+        kr.nu = 1;
+        kr.r[0] = dualInv;
+        kr.imm = dualSingle;
+        out.push(kr);
+      }
       for (u32 r = 0; r + 1 < S; r++)
         run(out, r, 0);
       out.push(mI(ADDI, cnt2, cnt, -((i64)S - 1)));
@@ -944,6 +1136,25 @@ struct Pipeliner {
     if (mixed)
       hasM = false;
     depth[U_MUL] = single ? 3 : 2;
+    piped.resize(n);
+    piped.fill(0);
+    // try dual-operation r2p1/r2s1 fusion first (half the FP instructions)
+    if (hasA && hasM && findDual(single)) {
+      dualMode = true;
+      for (u32 ims = 2; ims-- > 0;) {
+        if (!order(ims) || !stages())
+          continue;
+        bool ok = true;
+        for (i64 N : {(i64)S, (i64)S + 1, 2 * (i64)S + 3})
+          ok = ok && simulate(N);
+        if (!ok)
+          continue;
+        generate();
+        dualMode = false;
+        return true;
+      }
+      dualMode = false;
+    }
     u32 masks[3], nm = 0;
     if (hasA && hasM)
       masks[nm++] = 3;
@@ -951,7 +1162,6 @@ struct Pipeliner {
       masks[nm++] = 2;
     if (hasA)
       masks[nm++] = 1;
-    piped.resize(n);
     for (u32 c = 0; c < nm; c++)
       for (u32 ims = 2; ims-- > 0;) {
         for (u32 j = 0; j < n; j++) {
