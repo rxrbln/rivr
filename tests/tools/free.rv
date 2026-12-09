@@ -69,7 +69,7 @@ fn put_val(u64 kib) {
     if (o.bytes)
         v = kib * 1024;
     else if (o.gibi)
-        v = kib / 1048576;
+        v = kib / (1024 * 1024);
     else if (o.mebi)
         v = kib / 1024;
     printf("%12u", v);

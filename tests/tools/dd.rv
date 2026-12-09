@@ -40,13 +40,13 @@ fn u64 parse_size(*u8 s) {
         case "K", "KiB":
             1024
         case "MB":
-            1000000
+            1000 * 1000
         case "M", "MiB":
-            1048576
+            1024 * 1024
         case "GB":
-            1000000000
+            1000 * 1000 * 1000
         case "G", "GiB":
-            1073741824
+            1024 * 1024 * 1024
         default:
             fprintf(2, "dd: invalid number: '%s'\n", s);
             exit(1);

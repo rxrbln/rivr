@@ -92,7 +92,7 @@ fn i64 apply_location(Str loc, *Url u) {
 struct HttpReader {
     i64 fd, err;
     *TlsConn tls;
-    [16384]u8 buf;
+    [16 * 1024]u8 buf;
     isize pos, end;
     bool eof;
 

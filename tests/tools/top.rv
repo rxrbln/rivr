@@ -208,7 +208,7 @@ fn bool read_proc(i64 pid, *Proc pr) {
 fn bool parse_delay(*u8 s, *i64 sec, *i64 nsec) {
     if (s[0] == 0)
         return false;
-    i64 a = 0, frac = 0, scale = 100000000;
+    i64 a = 0, frac = 0, scale = 100 * 1000 * 1000;
     isize i = 0;
     bool digits = false;
     while s[i] >= '0' && s[i] <= '9' {

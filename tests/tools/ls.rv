@@ -164,7 +164,7 @@ fn fmt_time(i64 sec, *u8 out, isize n) {
     i64 diff = now_sec - sec;
     if (diff < 0)
         diff = -diff;
-    if (diff > 15552000)
+    if (diff > 180 * 86400)
         snprintf(out, n, "%s %2d  %4d", MON[(mo - 1) as isize], da, yr);
     else
         snprintf(out, n, "%s %2d %02d:%02d", MON[(mo - 1) as isize], da, hh, mi);

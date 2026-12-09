@@ -113,7 +113,7 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
 
-    const isize CHUNK = 32768;
+    const isize CHUNK = 32 * 1024;
     *u8 b1 = alloc(CHUNK as i64);
     *u8 b2 = alloc(CHUNK as i64);
     defer {

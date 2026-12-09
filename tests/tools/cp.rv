@@ -60,7 +60,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     }
     defer close(dfd);
 
-    const isize BUF = 65536;
+    const isize BUF = 64 * 1024;
     *u8 buf = alloc(BUF as i64);
     defer free(buf);
     bool ok = true;

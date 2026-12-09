@@ -9,7 +9,7 @@ import std.string;
 import std.vector;
 import std.args;
 
-const i64 NSEC = 1000000000;
+const i64 NSEC = 1000 * 1000 * 1000;
 
 fn bool parse_interval(*u8 s, *i64 sec_out, *i64 nsec_out) {
     isize i = 0;

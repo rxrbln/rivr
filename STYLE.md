@@ -117,6 +117,11 @@ The layout of rivr source, as the standard library (`lib/std.rv`,
   hexadecimal values (a table of boundary values, bit patterns compared
   in sequence) all ones stays `0xffffffff` as well, so the block reads
   uniformly: symmetry first.
+- Large sizes, units and powers are written as readable constant
+  expressions rather than long decimal literals: `64 * 1024`,
+  `1024 * 1024` (or `1 << 20`), `1024 * 1024 * 1024` (or `1 << 30`),
+  `1000 * 1000 * 1000`, `180 * 86400`, rather than `65536`, `1048576`,
+  `1073741824`, `1000000000` or `15552000`.
 - A set of bits is a `flags enum` (printf's `Flag`), not integer
   constants; a flags value as a condition needs no `!= 0`.
 - Functions that report success or failure return `bool` (`true` on

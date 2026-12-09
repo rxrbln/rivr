@@ -49,23 +49,26 @@ fn u64, bool parse_count(*u8 s, *u8 kind) {
         i += 1;
     }
     if i < t.n {
-        *u8 suf = &s[i];
-        if (strcmp(suf, "b") == 0)
-            v *= 512;
-        else if (strcmp(suf, "kB") == 0)
-            v *= 1000;
-        else if (strcmp(suf, "K") == 0 || strcmp(suf, "KiB") == 0)
-            v *= 1024;
-        else if (strcmp(suf, "MB") == 0)
-            v *= 1000000;
-        else if (strcmp(suf, "M") == 0 || strcmp(suf, "MiB") == 0)
-            v *= 1048576;
-        else if (strcmp(suf, "GB") == 0)
-            v *= 1000000000;
-        else if (strcmp(suf, "G") == 0 || strcmp(suf, "GiB") == 0)
-            v *= 1073741824;
-        else
+        u64 mult = switch &s[i] {
+        case "b":
+            512
+        case "kB":
+            1000
+        case "K", "KiB":
+            1024
+        case "MB":
+            1000 * 1000
+        case "M", "MiB":
+            1024 * 1024
+        case "GB":
+            1000 * 1000 * 1000
+        case "G", "GiB":
+            1024 * 1024 * 1024
+        default:
             fail("invalid number of %s: '%s'", kind, s);
+            0
+        };
+        v *= mult;
     }
     return v, from_start;
 }
