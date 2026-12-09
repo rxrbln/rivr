@@ -1,0 +1,51 @@
+== ctr exec stdout stderr
+-- exit 0
+hello from ssh
+E: stderr line
+== ctr exit status 42
+-- exit 42
+failing
+== ctr remote flags
+-- exit 0
+CMD:flags -a --long
+== ctr stdin piping
+-- exit 0
+STDIN:line1
+line2
+== gcm exec stdout stderr
+-- exit 0
+hello from ssh
+E: stderr line
+== gcm exit status 42
+-- exit 42
+failing
+== kbd-interactive auth
+-- exit 0
+hello from ssh
+E: stderr line
+== auth failure
+-- exit 255
+E: ssh: Permission denied (password)
+== help
+-- exit 0
+Usage: ssh [-p PORT] [-l USER] [-t] [-T] [-v] [user@]host [command...]
+OpenSSH-compatible SSH-2 client.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -p, --port=PORT   port to connect to (default 22)
+  -l, --login=USER  login username
+  -t                force pseudo-terminal allocation
+  -T                disable pseudo-terminal allocation
+  -v, --verbose     verbose handshake trace
+      --help        display this help and exit
+== missing host
+-- exit 1
+E: ssh: missing destination
+E: Try 'ssh --help' for more information.
+== invalid port
+-- exit 1
+E: ssh: invalid port '0'
+E: Try 'ssh --help' for more information.
+== connection refused
+-- exit 255
+E: ssh: connect to 127.0.0.1 port PORT: Unknown error
