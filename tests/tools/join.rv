@@ -1,0 +1,330 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/join.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// join: join lines of two sorted files on a common field, as POSIX and GNU
+// join (C locale)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct FieldSpec {
+    isize file, field;
+}
+
+struct Join {
+    i64 f1, f2;
+    bool has_tab, unpair1, unpair2, pair, icase;
+    u8 tab, out_sep;
+    *u8 empty_str;
+    Vec<FieldSpec> fmt;
+}
+
+struct Run {
+    String buf;
+    Vec<isize> off, len;
+
+    fn clear() {
+        buf.clear();
+        off.truncate(0);
+        len.truncate(0);
+    }
+
+    fn add(Str s) {
+        off.push(buf.len());
+        len.push(s.n);
+        buf.append(s);
+    }
+
+    fn isize count() return off.len();
+
+    fn Str line(isize i) {
+        isize o = *off.at(i);
+        Str v = buf.view();
+        v.slice(o, o + *len.at(i))
+    }
+}
+
+fn split_fields(Str s, bool has_tab, u8 tab, *Vec<Str> out) {
+    out.truncate(0);
+    if has_tab {
+        if (s.n == 0)
+            return;
+        isize start = 0;
+        for (isize i = 0; i <= s.n; i += 1) {
+            if i == s.n || s.p[i] == tab {
+                out.push(s.slice(start, i));
+                start = i + 1;
+            }
+        }
+        return;
+    }
+    isize i = 0;
+    while i < s.n {
+        while (i < s.n && is_blank(s.p[i]))
+            i += 1;
+        if (i >= s.n)
+            break;
+        isize st = i;
+        while (i < s.n && !is_blank(s.p[i]))
+            i += 1;
+        out.push(s.slice(st, i));
+    }
+}
+
+fn Str get_field(*Vec<Str> fs, isize idx) {
+    if (idx >= 1 && idx <= fs.len())
+        return *fs.at(idx - 1);
+    Str empty;
+    empty
+}
+
+fn Str line_key(Str s, *Join j, isize idx) {
+    Vec<Str> fs;
+    split_fields(s, j.has_tab, j.tab, &fs);
+    get_field(&fs, idx)
+}
+
+fn i32 cmp_key(Str a, Str b, bool icase) return if (icase) a.cmp_icase(b) else a.cmp(b);
+
+struct Stream {
+    *Reader r;
+    String cur_buf;
+    bool has_cur;
+
+    Stream(*Reader rd) {
+        r = rd;
+    }
+
+    fn bool next() {
+        Str raw;
+        has_cur = r.line('\n', &raw);
+        if (has_cur)
+            cur_buf.assign(raw.strip_suffix('\n'));
+        has_cur
+    }
+
+    fn Str cur() return cur_buf.view();
+
+    fn read_run(*Join j, isize field, *Run run, *String key_out) {
+        run.clear();
+        key_out.assign(line_key(cur(), j, field));
+        while has_cur && cmp_key(line_key(cur(), j, field), key_out.view(), j.icase) == 0 {
+            run.add(cur());
+            next();
+        }
+    }
+}
+
+fn parse_filenum(*u8 s, *bool u1, *bool u2) {
+    Str v(s);
+    if (v.eq_c("1"))
+        *u1 = true;
+    else if (v.eq_c("2"))
+        *u2 = true;
+    else
+        fail("invalid file number: '%s'", s);
+}
+
+fn parse_fmt(*u8 s, *Vec<FieldSpec> out) {
+    Str v(s);
+    isize i = 0;
+    while i < v.n {
+        while (i < v.n && (v.p[i] == ',' || v.p[i] == ' ' || v.p[i] == '\t'))
+            i += 1;
+        if (i >= v.n)
+            break;
+        isize st = i;
+        while (i < v.n && v.p[i] != ',' && v.p[i] != ' ' && v.p[i] != '\t')
+            i += 1;
+        Str tok = v.slice(st, i);
+        if tok.eq_c("0") {
+            FieldSpec sp = { 0, 0 };
+            out.push(sp);
+            continue;
+        }
+        if (tok.n < 3 || tok.p[1] != '.' || (tok.p[0] != '1' && tok.p[0] != '2'))
+            fail("invalid field specifier: '%.*s'", tok.n, tok.p);
+        Str num = tok.from(2);
+        i64 fnum, bool ok = num.to_i64();
+        if (!ok || fnum < 1)
+            fail("invalid field number: '%.*s'", tok.n - 2, &tok.p[2]);
+        FieldSpec sp = { (tok.p[0] - '0') as isize, fnum as isize };
+        out.push(sp);
+    }
+}
+
+fn put_val(*Writer w, *Join j, Str v) {
+    if (v.n == 0 && j.empty_str != null)
+        w.cstr(j.empty_str);
+    else
+        w.put(v);
+}
+
+fn emit_line(*Writer w, *Join j, *Vec<Str> fs1, *Vec<Str> fs2, Str key, bool has1, bool has2) {
+    if j.fmt.len() > 0 {
+        for (isize k = 0; k < j.fmt.len(); k += 1) {
+            if (k > 0)
+                w.byte(j.out_sep);
+            FieldSpec sp = *j.fmt.at(k);
+            Str v;
+            if (sp.file == 0)
+                v = key;
+            else if (sp.file == 1 && has1)
+                v = get_field(fs1, sp.field);
+            else if (sp.file == 2 && has2)
+                v = get_field(fs2, sp.field);
+            put_val(w, j, v);
+        }
+        w.byte('\n');
+        return;
+    }
+    w.put(key);
+    if has1 {
+        for (isize i = 0; i < fs1.len(); i += 1) {
+            if i + 1 != j.f1 as isize {
+                w.byte(j.out_sep);
+                w.put(*fs1.at(i));
+            }
+        }
+    }
+    if has2 {
+        for (isize i = 0; i < fs2.len(); i += 1) {
+            if i + 1 != j.f2 as isize {
+                w.byte(j.out_sep);
+                w.put(*fs2.at(i));
+            }
+        }
+    }
+    w.byte('\n');
+}
+
+fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
+
+fn i64 open_in(*u8 name) {
+    if (is_dash(name))
+        return 0;
+    i64 fd = open(name, O_RDONLY, 0);
+    if (fd < 0)
+        fail("%s: %s", name, strerror(fd));
+    fd
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Join j;
+    j.f1 = 1;
+    j.f2 = 1;
+    j.pair = true;
+    j.out_sep = ' ';
+    i64 jboth = 0;
+    *u8 tab_arg = null;
+    Vec<*u8> a_list, v_list, o_list;
+
+    Args a("join", "[OPTION]... FILE1 FILE2",
+        "For each pair of input lines with identical join fields, write a line to\nstandard output.");
+    opt(&a, 'a', "=FILENUM", &a_list, "also print unpairable lines from file FILENUM (1 or 2)");
+    opt(&a, 'e', "=EMPTY", &j.empty_str, "replace missing input fields with EMPTY");
+    opt(&a, 'i', "ignore-case", &j.icase, "ignore differences in case when comparing fields");
+    opt(&a, 'j', "=FIELD", &jboth, "equivalent to '-1 FIELD -2 FIELD'");
+    opt(&a, 'o', "=FORMAT", &o_list, "obey FORMAT while constructing output line");
+    opt(&a, 't', "=CHAR", &tab_arg, "use CHAR as input and output field separator");
+    opt(&a, 'v', "=FILENUM", &v_list, "like -a FILENUM, but suppress joined output lines");
+    opt(&a, '1', "=FIELD", &j.f1, "join on this FIELD of file 1");
+    opt(&a, '2', "=FIELD", &j.f2, "join on this FIELD of file 2");
+    a.parse(argc, argv);
+
+    if jboth != 0 {
+        j.f1 = jboth;
+        j.f2 = jboth;
+    }
+    if (j.f1 < 1 || j.f2 < 1)
+        fail("invalid field number");
+    if tab_arg != null {
+        if (tab_arg[0] != 0 && tab_arg[1] != 0)
+            fail("multi-character tab '%s'", tab_arg);
+        j.has_tab = true;
+        j.tab = tab_arg[0];
+        j.out_sep = tab_arg[0];
+    }
+    for (isize i = 0; i < a_list.len(); i += 1)
+        parse_filenum(*a_list.at(i), &j.unpair1, &j.unpair2);
+    for (isize i = 0; i < v_list.len(); i += 1) {
+        j.pair = false;
+        parse_filenum(*v_list.at(i), &j.unpair1, &j.unpair2);
+    }
+    for (isize i = 0; i < o_list.len(); i += 1)
+        parse_fmt(*o_list.at(i), &j.fmt);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+    if (a.operands == 1)
+        usage_error("missing operand after '%s'", a.operand(0));
+    if (a.operands > 2)
+        usage_error("extra operand '%s'", a.operand(2));
+
+    *u8 n1 = a.operand(0), n2 = a.operand(1);
+    i64 fd1 = open_in(n1), fd2 = open_in(n2);
+    Reader r1(fd1);
+    Reader r2(fd2);
+    Stream s1(&r1);
+    Stream s2(&r2);
+    s1.next();
+    s2.next();
+
+    Writer w(1);
+    Run run1, run2;
+    String key1, key2;
+    Vec<Str> fs1, fs2;
+
+    while s1.has_cur || s2.has_cur {
+        Str k1, k2;
+        if (s1.has_cur)
+            k1 = line_key(s1.cur(), &j, j.f1 as isize);
+        if (s2.has_cur)
+            k2 = line_key(s2.cur(), &j, j.f2 as isize);
+        i32 d = if (!s2.has_cur) -1 else if (!s1.has_cur) 1 else cmp_key(k1, k2, j.icase);
+        if d < 0 {
+            if j.unpair1 {
+                split_fields(s1.cur(), j.has_tab, j.tab, &fs1);
+                emit_line(&w, &j, &fs1, &fs2, k1, true, false);
+            }
+            s1.next();
+        } else if d > 0 {
+            if j.unpair2 {
+                split_fields(s2.cur(), j.has_tab, j.tab, &fs2);
+                emit_line(&w, &j, &fs1, &fs2, k2, false, true);
+            }
+            s2.next();
+        } else {
+            s1.read_run(&j, j.f1 as isize, &run1, &key1);
+            s2.read_run(&j, j.f2 as isize, &run2, &key2);
+            if j.pair {
+                for (isize r1i = 0; r1i < run1.count(); r1i += 1) {
+                    split_fields(run1.line(r1i), j.has_tab, j.tab, &fs1);
+                    for (isize r2i = 0; r2i < run2.count(); r2i += 1) {
+                        split_fields(run2.line(r2i), j.has_tab, j.tab, &fs2);
+                        emit_line(&w, &j, &fs1, &fs2, key1.view(), true, true);
+                    }
+                }
+            }
+        }
+    }
+    w.flush();
+
+    bool ok = true;
+    if s1.r.err != 0 {
+        fprintf(2, "join: %s: %s\n", n1, strerror(s1.r.err));
+        ok = false;
+    }
+    if s2.r.err != 0 {
+        fprintf(2, "join: %s: %s\n", n2, strerror(s2.r.err));
+        ok = false;
+    }
+    if w.err != 0 {
+        fprintf(2, "join: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (!is_dash(n1))
+        close(fd1);
+    if (!is_dash(n2))
+        close(fd2);
+    if (ok) 0 else 1
+}
