@@ -1,13 +1,23 @@
-// rivr - std.crypto.sha: SHA-256 (FIPS 180-4), HMAC-SHA256 (RFC 2104) and
-// TLS 1.2 PRF (RFC 5246 section 5); freestanding (no OS or allocator)
+// rivr - std.crypto.sha: SHA-1 and SHA-2 (FIPS 180-4: SHA-1, SHA-224,
+// SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256), HMAC-SHA256
+// (RFC 2104) and TLS 1.2 PRF (RFC 5246 section 5); freestanding
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.int;
 
+pub const isize SHA1_SIZE = 20;
+pub const isize SHA224_SIZE = 28;
 pub const isize SHA256_SIZE = 32;
+pub const isize SHA384_SIZE = 48;
+pub const isize SHA512_SIZE = 64;
+pub const isize SHA512_224_SIZE = 28;
+pub const isize SHA512_256_SIZE = 32;
 const isize BLOCK = 64;
 const isize ROUNDS = 64;
+const isize SHA1_ROUNDS = 80;
+const isize SHA512_BLOCK = 128;
+const isize SHA512_ROUNDS = 80;
 
 pub fn sha256_init(*u32 h) {
     h[0] = 0x6a09e667;
@@ -173,6 +183,382 @@ pub struct Sha256 {
         for (isize i = 0; i < countof(h); i += 1)
             store_be32(&out[i * sizeof(u32)], h[i]);
     }
+
+    fn init_224() {
+        sha224_init(&h[0]);
+        total = 0;
+        len = 0;
+    }
+
+    fn finish_224(*u8 out) {
+        [SHA256_SIZE]u8 full;
+        finish(&full[0]);
+        copy_bytes(out, &full[0], SHA224_SIZE);
+    }
+}
+
+pub fn sha224_init(*u32 h) {
+    h[0] = 0xc1059ed8;
+    h[1] = 0x367cd507;
+    h[2] = 0x3070dd17;
+    h[3] = 0xf70e5939;
+    h[4] = 0xffc00b31;
+    h[5] = 0x68581511;
+    h[6] = 0x64f98fa7;
+    h[7] = 0xbefa4fa4;
+}
+
+pub fn sha224(*u8 p, isize n, *u8 out) {
+    Sha256 st;
+    st.init_224();
+    st.update(p, n);
+    st.finish_224(out);
+}
+
+// --- SHA-1 (FIPS 180-4) ---
+
+pub fn sha1_init(*u32 h) {
+    h[0] = 0x67452301;
+    h[1] = 0xefcdab89;
+    h[2] = 0x98badcfe;
+    h[3] = 0x10325476;
+    h[4] = 0xc3d2e1f0;
+}
+
+// compresses n BLOCK-byte blocks at p into the SHA-1 state h
+pub fn sha1_blocks(*u32 h, *u8 p, isize n) {
+    [SHA1_ROUNDS]u32 w;
+    while n > 0 {
+        isize i;
+        for (i = 0; i < BLOCK / sizeof(u32); i += 1)
+            w[i] = load_be32(&p[i * sizeof(u32)]);
+        while i < SHA1_ROUNDS {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]) <<< 1;
+            i += 1;
+        }
+        u32 a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (i = 0; i < SHA1_ROUNDS; i += 1) {
+            u32 f, k;
+            if i < 20 {
+                f = (b & c) | (~b & d);
+                k = 0x5a827999;
+            } else if i < 40 {
+                f = b ^ c ^ d;
+                k = 0x6ed9eba1;
+            } else if i < 60 {
+                f = (b & c) | (b & d) | (c & d);
+                k = 0x8f1bbcdc;
+            } else {
+                f = b ^ c ^ d;
+                k = 0xca62c1d6;
+            }
+            const u32 t = (a <<< 5) + f + e + k + w[i];
+            e = d;
+            d = c;
+            c = b <<< 30;
+            b = a;
+            a = t;
+        }
+        h[0] += a;
+        h[1] += b;
+        h[2] += c;
+        h[3] += d;
+        h[4] += e;
+        p = &p[BLOCK];
+        n -= 1;
+    }
+}
+
+pub struct Sha1 {
+    [5]u32 h;
+    [BLOCK]u8 buf;
+    u64 total;
+    isize len;
+
+    fn init() {
+        sha1_init(&h[0]);
+        total = 0;
+        len = 0;
+    }
+
+    fn update(*u8 p, isize n) {
+        total += n as u64;
+        isize off = 0;
+        if len > 0 {
+            isize need = BLOCK - len;
+            isize take = if (n < need) n else need;
+            copy_bytes(&buf[len], p, take);
+            len += take;
+            off += take;
+            if len == BLOCK {
+                sha1_blocks(&h[0], &buf[0], 1);
+                len = 0;
+            }
+        }
+        isize blocks = (n - off) / BLOCK;
+        if blocks > 0 {
+            sha1_blocks(&h[0], &p[off], blocks);
+            off += blocks * BLOCK;
+        }
+        if off < n {
+            copy_bytes(&buf[0], &p[off], n - off);
+            len = n - off;
+        }
+    }
+
+    fn finish(*u8 out) {
+        u64 bits = total * 8;
+        buf[len] = 0x80;
+        len += 1;
+        if len > BLOCK - 8 {
+            zero_bytes(&buf[len], BLOCK - len);
+            sha1_blocks(&h[0], &buf[0], 1);
+            len = 0;
+        }
+        zero_bytes(&buf[len], BLOCK - 8 - len);
+        store_be64(&buf[BLOCK - 8], bits);
+        sha1_blocks(&h[0], &buf[0], 1);
+        for (isize i = 0; i < countof(h); i += 1)
+            store_be32(&out[i * sizeof(u32)], h[i]);
+    }
+}
+
+pub fn sha1(*u8 p, isize n, *u8 out) {
+    Sha1 st;
+    st.init();
+    st.update(p, n);
+    st.finish(out);
+}
+
+// --- SHA-512 family (FIPS 180-4: SHA-512, SHA-384, SHA-512/224, SHA-512/256) ---
+
+pub fn sha512_init(*u64 h) {
+    h[0] = 0x6a09e667f3bcc908;
+    h[1] = 0xbb67ae8584caa73b;
+    h[2] = 0x3c6ef372fe94f82b;
+    h[3] = 0xa54ff53a5f1d36f1;
+    h[4] = 0x510e527fade682d1;
+    h[5] = 0x9b05688c2b3e6c1f;
+    h[6] = 0x1f83d9abfb41bd6b;
+    h[7] = 0x5be0cd19137e2179;
+}
+
+pub fn sha384_init(*u64 h) {
+    h[0] = 0xcbbb9d5dc1059ed8;
+    h[1] = 0x629a292a367cd507;
+    h[2] = 0x9159015a3070dd17;
+    h[3] = 0x152fecd8f70e5939;
+    h[4] = 0x67332667ffc00b31;
+    h[5] = 0x8eb44a8768581511;
+    h[6] = 0xdb0c2e0d64f98fa7;
+    h[7] = 0x47b5481dbefa4fa4;
+}
+
+pub fn sha512_224_init(*u64 h) {
+    h[0] = 0x8c3d37c819544da2;
+    h[1] = 0x73e1996689dcd4d6;
+    h[2] = 0x1dfab7ae32ff9c82;
+    h[3] = 0x679dd514582f9fcf;
+    h[4] = 0x0f6d2b697bd44da8;
+    h[5] = 0x77e36f7304c48942;
+    h[6] = 0x3f9d85a86a1d36c8;
+    h[7] = 0x1112e6ad91d692a1;
+}
+
+pub fn sha512_256_init(*u64 h) {
+    h[0] = 0x22312194fc2bf72c;
+    h[1] = 0x9f555fa3c84c64c2;
+    h[2] = 0x2393b86b6f53b151;
+    h[3] = 0x963877195940eabd;
+    h[4] = 0x96283ee2a88effe3;
+    h[5] = 0xbe5e1e2553863992;
+    h[6] = 0x2b0199fc2c85b8aa;
+    h[7] = 0x0eb72ddc81c52ca2;
+}
+
+const [SHA512_ROUNDS]u64 K512 = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+];
+
+// compresses n SHA512_BLOCK-byte blocks at p into the SHA-512 state h
+pub fn sha512_blocks(*u64 h, *u8 p, isize n) {
+    [SHA512_ROUNDS]u64 w;
+    while n > 0 {
+        isize i;
+        for (i = 0; i < SHA512_BLOCK / sizeof(u64); i += 1)
+            w[i] = load_be64(&p[i * sizeof(u64)]);
+        while i < SHA512_ROUNDS {
+            const u64 x = w[i - 15];
+            const u64 y = w[i - 2];
+            const u64 s0 = (x >>> 1) ^ (x >>> 8) ^ x >> 7;
+            const u64 s1 = (y >>> 19) ^ (y >>> 61) ^ y >> 6;
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+            i += 1;
+        }
+        u64 a = h[0], b = h[1], c = h[2], d = h[3];
+        u64 e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (i = 0; i < SHA512_ROUNDS; i += 1) {
+            const u64 S1 = (e >>> 14) ^ (e >>> 18) ^ (e >>> 41);
+            const u64 t1 = hh + S1 + (e & f ^ ~e & g) + K512[i] + w[i];
+            const u64 S0 = (a >>> 28) ^ (a >>> 34) ^ (a >>> 39);
+            const u64 t2 = S0 + (a & b ^ a & c ^ b & c);
+            hh = g;
+            g = f;
+            f = e;
+            e = d + t1;
+            d = c;
+            c = b;
+            b = a;
+            a = t1 + t2;
+        }
+        h[0] += a;
+        h[1] += b;
+        h[2] += c;
+        h[3] += d;
+        h[4] += e;
+        h[5] += f;
+        h[6] += g;
+        h[7] += hh;
+        p = &p[SHA512_BLOCK];
+        n -= 1;
+    }
+}
+
+pub struct Sha512 {
+    [8]u64 h;
+    [SHA512_BLOCK]u8 buf;
+    u64 total;
+    isize len;
+
+    fn init() {
+        sha512_init(&h[0]);
+        total = 0;
+        len = 0;
+    }
+
+    fn init_384() {
+        sha384_init(&h[0]);
+        total = 0;
+        len = 0;
+    }
+
+    fn init_512_224() {
+        sha512_224_init(&h[0]);
+        total = 0;
+        len = 0;
+    }
+
+    fn init_512_256() {
+        sha512_256_init(&h[0]);
+        total = 0;
+        len = 0;
+    }
+
+    fn update(*u8 p, isize n) {
+        total += n as u64;
+        isize off = 0;
+        if len > 0 {
+            isize need = SHA512_BLOCK - len;
+            isize take = if (n < need) n else need;
+            copy_bytes(&buf[len], p, take);
+            len += take;
+            off += take;
+            if len == SHA512_BLOCK {
+                sha512_blocks(&h[0], &buf[0], 1);
+                len = 0;
+            }
+        }
+        isize blocks = (n - off) / SHA512_BLOCK;
+        if blocks > 0 {
+            sha512_blocks(&h[0], &p[off], blocks);
+            off += blocks * SHA512_BLOCK;
+        }
+        if off < n {
+            copy_bytes(&buf[0], &p[off], n - off);
+            len = n - off;
+        }
+    }
+
+    fn finish(*u8 out) {
+        buf[len] = 0x80;
+        len += 1;
+        if len > SHA512_BLOCK - 16 {
+            zero_bytes(&buf[len], SHA512_BLOCK - len);
+            sha512_blocks(&h[0], &buf[0], 1);
+            len = 0;
+        }
+        zero_bytes(&buf[len], SHA512_BLOCK - 16 - len);
+        store_be64(&buf[SHA512_BLOCK - 16], total >> 61);
+        store_be64(&buf[SHA512_BLOCK - 8], total << 3);
+        sha512_blocks(&h[0], &buf[0], 1);
+        for (isize i = 0; i < countof(h); i += 1)
+            store_be64(&out[i * sizeof(u64)], h[i]);
+    }
+
+    fn finish_384(*u8 out) {
+        [SHA512_SIZE]u8 full;
+        finish(&full[0]);
+        copy_bytes(out, &full[0], SHA384_SIZE);
+    }
+
+    fn finish_512_224(*u8 out) {
+        [SHA512_SIZE]u8 full;
+        finish(&full[0]);
+        copy_bytes(out, &full[0], SHA512_224_SIZE);
+    }
+
+    fn finish_512_256(*u8 out) {
+        [SHA512_SIZE]u8 full;
+        finish(&full[0]);
+        copy_bytes(out, &full[0], SHA512_256_SIZE);
+    }
+}
+
+pub fn sha512(*u8 p, isize n, *u8 out) {
+    Sha512 st;
+    st.init();
+    st.update(p, n);
+    st.finish(out);
+}
+
+pub fn sha384(*u8 p, isize n, *u8 out) {
+    Sha512 st;
+    st.init_384();
+    st.update(p, n);
+    st.finish_384(out);
+}
+
+pub fn sha512_224(*u8 p, isize n, *u8 out) {
+    Sha512 st;
+    st.init_512_224();
+    st.update(p, n);
+    st.finish_512_224(out);
+}
+
+pub fn sha512_256(*u8 p, isize n, *u8 out) {
+    Sha512 st;
+    st.init_512_256();
+    st.update(p, n);
+    st.finish_512_256(out);
 }
 
 // --- HMAC-SHA256 (RFC 2104) & TLS 1.2 PRF (RFC 5246 section 5) ---

@@ -1,0 +1,114 @@
+==  <empty
+-- exit 0
+da39a3ee5e6b4b0d3255bfef95601890afd80709  -
+==  <abc
+-- exit 0
+a9993e364706816aba3e25717850c26c9cd0d89d  -
+== @empty @abc @long <empty
+-- exit 0
+da39a3ee5e6b4b0d3255bfef95601890afd80709  empty
+a9993e364706816aba3e25717850c26c9cd0d89d  abc
+8e7fd677f6da2e2f7ae92f64367dcbf423d7f042  long
+== -b @abc <empty
+-- exit 0
+a9993e364706816aba3e25717850c26c9cd0d89d *abc
+== - @long <abc
+-- exit 0
+a9993e364706816aba3e25717850c26c9cd0d89d  -
+8e7fd677f6da2e2f7ae92f64367dcbf423d7f042  long
+== -a 1 @empty @abc @long <empty
+-- exit 0
+da39a3ee5e6b4b0d3255bfef95601890afd80709  empty
+a9993e364706816aba3e25717850c26c9cd0d89d  abc
+8e7fd677f6da2e2f7ae92f64367dcbf423d7f042  long
+== -a 224 @empty @abc @long <empty
+-- exit 0
+d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f  empty
+23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7  abc
+7e0c4eeb4b0e1dbcb053698b4b3b1a557d844f2ac92d1acb6b60f32f  long
+== -a 256 @empty @abc @long <empty
+-- exit 0
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  empty
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  abc
+ba6ab297dbb2bcbc66d54fb768e01920acb58b5552455834f4563807cbd46efb  long
+== -a 384 @empty @abc @long <empty
+-- exit 0
+38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b  empty
+cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7  abc
+f805c015024cf93cd15e5dcf75cb818016244212369ede62c16dc2202b2ed28fc3ffc280c282b5cf1873c4eb3893c4f5  long
+== -a 512 @empty @abc @long <empty
+-- exit 0
+cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e  empty
+ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f  abc
+0e36f261671f447cf7bc4805250b447013406eeaf2c8ef49b5800c3ad45d28b7d14ebfff3849571784fa1027b4115602690dfd34e2f004cb23c08b16d4e66279  long
+== -a 512224 @empty @abc @long <empty
+-- exit 0
+6ed0dd02806fa89e25de060c19d3ac86cabb87d6a0ddd05c333b84f4  empty
+4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa  abc
+f60d0c2ba7cf2a8ec0dcbf84268ff5dd3c86a8c71c3a220d3c489348  long
+== -a 512256 @empty @abc @long <empty
+-- exit 0
+c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a  empty
+53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23  abc
+84aa4076d062359cb19c2abc781d94c1c250f97848da54c0ef963227edc4b0f7  long
+== -a 512/224 @abc <empty
+-- exit 0
+4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa  abc
+== -a 512/256 @abc <empty
+-- exit 0
+53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23  abc
+== -c @sums.ok <empty
+-- exit 0
+empty: OK
+abc: OK
+long: OK
+abc: OK
+long: OK
+== -c --quiet @sums.ok <empty
+-- exit 0
+== -c --status @sums.ok <empty
+-- exit 0
+== -a 512224 -c @sums.512224 <empty
+-- exit 0
+abc: OK
+== -a 512256 -c @sums.512256 <empty
+-- exit 0
+abc: OK
+== -c @sums.bad <empty
+-- exit 1
+abc: OK
+long: FAILED
+missing: FAILED open or read
+E: shasum: missing: No such file or directory
+E: shasum: WARNING: 1 line is improperly formatted
+E: shasum: WARNING: 1 listed file could not be read
+E: shasum: WARNING: 1 computed checksum did NOT match
+== -c -w @sums.bad <empty
+-- exit 1
+abc: OK
+long: FAILED
+missing: FAILED open or read
+E: shasum: sums.bad: 3: improperly formatted SHA checksum line
+E: shasum: missing: No such file or directory
+E: shasum: WARNING: 1 line is improperly formatted
+E: shasum: WARNING: 1 listed file could not be read
+E: shasum: WARNING: 1 computed checksum did NOT match
+== -c -s @sums.bad <empty
+-- exit 1
+== @missing @abc <empty
+-- exit 1
+a9993e364706816aba3e25717850c26c9cd0d89d  abc
+E: shasum: missing: No such file or directory
+== -a 999 @empty <empty
+-- exit 1
+E: shasum: Unrecognized algorithm '999'
+== sha1sum @abc
+a9993e364706816aba3e25717850c26c9cd0d89d  abc
+== sha224sum @abc
+23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7  abc
+== sha256sum @abc
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  abc
+== sha384sum @abc
+cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7  abc
+== sha512sum @abc
+ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f  abc
