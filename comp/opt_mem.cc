@@ -565,6 +565,21 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
       continue;
     }
     if (i->op == Op::Store || i->op == Op::VStore) {
+      // a store of the exact value already held at the address is a no-op
+      if (i->op == Op::Store) {
+        bool red = false;
+        for (Inst* x : av)
+          if (x->args[0] == i->args[0] && x->size == i->size &&
+              ((x->op == Op::Store && x->args[1] == i->args[1]) || (x->op == Op::Load && x == i->args[1]))) {
+            red = true;
+            break;
+          }
+        if (red) {
+          if (apply)
+            kill(i);
+          continue;
+        }
+      }
       if (av.n) {
         keep.clear();
         for (Inst* x : av)

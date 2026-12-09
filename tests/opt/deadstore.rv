@@ -5,7 +5,7 @@
 // through a pointer that may alias, by a call the address escaped to,
 // overwritten in part or only on some paths, and volatile ones stay. Each
 // function is counted twice, with its copy in main (argc is not known).
-// ir-count: 64 store
+// ir-count: 60 store
 // ir-count: 4 volatile
 struct P {
     i64 a;
@@ -53,8 +53,8 @@ fn i64 called(i64 x) {
     r + sum(&q, x)
 }
 
-// 7 stores: the zeroing of a goes; other may point into q after its
-// address escaped to held, so its load may read a, b and c
+// 5 stores: the zeroing of a goes, and the redundant zero stores of b and c go;
+// other may point into q after its address escaped to held, so its load may read a, b and c
 fn i64 alias(i64 x) {
     P q;
     held = &q;
