@@ -276,8 +276,26 @@ struct SPARC : Target {
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
+  bool addImm(const MInst& m, u32& r, i64& k) override {
+    if (m.op != ADD || m.nu != 1 || m.r[0] != m.r[1] || !m.r[0] || m.flags)
+      return false;
+    r = m.r[0];
+    k = m.imm;
+    return true;
+  }
+  bool dispFits(const MInst& m, i64 d) override {
+    if (m.flags || m.index || !fits13(d))
+      return false;
+    return (m.op >= LDUB && m.op <= STDF) || m.op == PREFETCH;
+  }
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  bool reloadCopy(u32 d, u32 s, MInst& m) override {
+    if (ri.cls[d] != ri.cls[s])
+      return false;
+    m = mI(ri.cls[d] == RC_FP ? P_FMV : P_MV, d, s, 0);
+    return true;
+  }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == MOVI || m.op == SETHI || m.op == FZERO) && m.nd == 1 && m.nu == 0; }
   // li sequences, addresses, float constants (aux 1: a load from the pool)
