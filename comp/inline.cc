@@ -16,6 +16,8 @@ const u32 SMALL = 40;           // callees up to this cost are inlined
 const u32 GROWTH = 4000;        // a caller grows to at most this cost
 const u32 HINT_GROWTH = 20000;  // and for 'inline' hints
 const u32 SIZE_SMALL = 10;      // -Os: about what a call costs (LLVM's -Os threshold is a fifth of -O2's)
+const u32 SPEC_MAX = 400;       // max callee cost for constant function-pointer specialization
+const u32 SPEC_CLONES = 4;      // max specialized clones per callee
 
 u32 cost(IRFunc* f) {
   u32 c = 0;
@@ -39,6 +41,12 @@ u32 cost(IRFunc* f) {
     }
   return c;
 }
+
+struct SpecEntry {
+  static constexpr bool relocatable = true;
+  Vec<std::pair<u32, u32>> spec;
+  IRFunc* fn = nullptr;
+};
 
 struct Inliner {
   IRModule& M;
@@ -333,7 +341,196 @@ struct Inliner {
     return true;
   }
 
+  // clones g with each (paramIdx, funcIdx) in spec replaced by Op::Func(funcIdx)
+  // and direct CallInds on those parameters devirtualized to Op::Call
+  IRFunc* cloneFunc(IRFunc* g, const Vec<std::pair<u32, u32>>& spec, u32 id) {
+    IRFunc* nf = M.A.make<IRFunc>();
+    nf->name = strtab.intern(std::string(strtab.str(g->name)) + "$s" + std::to_string(id));
+    nf->loc = g->loc;
+    nf->index = M.funcs.n;
+    nf->nparams = g->nparams;
+    nf->retVal = g->retVal;
+    nf->retTy = g->retTy;
+    for (u8 t : g->paramTy)
+      nf->paramTy.push(t);
+    for (ArgLoc x : g->abi.locs)
+      nf->abi.locs.push(x);
+    for (ArgLoc x : g->abi.rets)
+      nf->abi.rets.push(x);
+    for (u32 x : g->abi.locFirst)
+      nf->abi.locFirst.push(x);
+    nf->abi.argStack = g->abi.argStack;
+    nf->abi.pop = g->abi.pop;
+    for (DbgVar v : g->dbgVars)
+      nf->dbgVars.push(v);
+    nf->dbgRet = g->dbgRet;
+    for (Slot& s : g->slots)
+      nf->slots.push(s);
+    for (InlineSite s : g->sites)
+      nf->sites.push(s);
+    nf->inlineHint = g->inlineHint;
+    nf->exported = false;
+    nf->sret = g->sret;
+    M.funcs.push(nf);
+
+    auto specOf = [&](u32 p, u32& fnIdx) {
+      for (auto& kv : spec)
+        if (kv.first == p) {
+          fnIdx = kv.second;
+          return true;
+        }
+      return false;
+    };
+
+    Vec<Block*> bm;
+    for (u32 k = 0; k < g->blocks.n; k++) {
+      g->blocks[k]->id = k;
+      Block* nb = block();
+      nb->id = k;
+      bm.push(nb);
+      nf->blocks.push(nb);
+    }
+    Vec<Inst*> im;
+    im.resize(g->nextId);
+    for (Block* gb : g->blocks) {
+      Block* nb = bm[gb->id];
+      for (Inst* i : gb->insts) {
+        if (i->dead)
+          continue;
+        u32 fnIdx = 0;
+        Inst* c = nullptr;
+        if (i->op == Op::Arg && specOf((u32)i->imm, fnIdx)) {
+          c = make(nf, nb, Op::Func, IT_W, i->loc);
+          c->imm = fnIdx;
+        } else if (i->op == Op::CallInd && i->args.n && i->args[0]->op == Op::Arg &&
+                   specOf((u32)i->args[0]->imm, fnIdx)) {
+          c = make(nf, nb, Op::Call, i->ty, i->loc);
+          c->size = i->size;
+          c->sign = i->sign;
+          c->aux = i->aux;
+          c->imm = fnIdx;
+          for (u8 t : i->argTy)
+            c->argTy.push(t);
+        } else {
+          c = make(nf, nb, i->op, i->ty, i->loc);
+          c->size = i->size;
+          c->sign = i->sign;
+          c->vol = i->vol;
+          c->ptr = i->ptr;
+          c->tc = i->tc;
+          c->imm = i->imm;
+          c->aux = i->aux;
+          for (u8 t : i->argTy)
+            c->argTy.push(t);
+          // specialize recursive self-calls that forward the same function-pointer args
+          if (i->op == Op::Call && (u32)i->imm == g->index) {
+            bool same = true;
+            for (auto& kv : spec)
+              same &= kv.first < i->args.n && i->args[kv.first]->op == Op::Arg && (u32)i->args[kv.first]->imm == kv.first;
+            if (same)
+              c->imm = nf->index;
+          }
+          for (u32 t = 0; t < countof(c->tgt); t++)
+            c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
+        }
+        im[i->id] = c;
+        nb->insts.push(c);
+      }
+      for (Block* p : gb->preds)
+        nb->preds.push(bm[p->id]);
+      for (Block* s : gb->succs)
+        nb->succs.push(bm[s->id]);
+    }
+    for (Block* gb : g->blocks)
+      for (Inst* i : gb->insts) {
+        if (i->dead)
+          continue;
+        Inst* c = im[i->id];
+        u32 start = i->op == Op::CallInd && c->op == Op::Call ? 1u : 0u;
+        for (u32 k = start; k < i->args.n; k++)
+          addArg(c, im[i->args[k]->id]);
+      }
+    irCleanup(nf);
+    return nf;
+  }
+
+  // specializes callees whose function-pointer parameters are called via
+  // CallInd when call sites pass a constant Op::Func, exposing direct calls
+  // for the inliner that follows
+  void specializeCalls() {
+    if (M.size || M.level < 2)
+      return;
+    u32 origN = M.funcs.n;
+    Vec<u64> calledMask;
+    calledMask.resize(origN);
+    for (u32 gi = 0; gi < origN; gi++) {
+      IRFunc* g = M.funcs[gi];
+      u32 gc = cost(g);
+      if (gc <= SMALL || gc > SPEC_MAX)
+        continue;
+      u64 mask = 0;
+      bool bsp = false;
+      for (Block* b : g->blocks)
+        for (Inst* i : b->insts) {
+          if (i->dead)
+            continue;
+          if (i->op == Op::Bsp)
+            bsp = true;
+          if (i->op == Op::CallInd && i->args.n && i->args[0]->op == Op::Arg && (u64)i->args[0]->imm < 64)
+            mask |= 1ull << (u32)i->args[0]->imm;
+        }
+      if (!bsp)
+        calledMask[gi] = mask;
+    }
+    Vec<Vec<SpecEntry>> clones;
+    clones.resize(origN);
+    Vec<std::pair<u32, u32>> spec;
+    for (u32 fi = 0; fi < origN; fi++) {
+      IRFunc* f = M.funcs[fi];
+      for (Block* b : f->blocks) {
+        if (b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER)
+          continue;
+        for (Inst* call : b->insts) {
+          if (call->dead || call->op != Op::Call)
+            continue;
+          u32 gi = (u32)call->imm;
+          if (gi >= origN || !calledMask[gi])
+            continue;
+          spec.clear();
+          for (u32 k = 0; k < call->args.n && k < 64; k++)
+            if ((calledMask[gi] >> k & 1) && call->args[k]->op == Op::Func && (u64)call->args[k]->imm < origN)
+              spec.push(std::make_pair(k, (u32)call->args[k]->imm));
+          if (!spec.n)
+            continue;
+          IRFunc* nf = nullptr;
+          for (SpecEntry& e : clones[gi]) {
+            if (e.spec.n != spec.n)
+              continue;
+            bool eq = true;
+            for (u32 j = 0; j < spec.n; j++)
+              eq &= e.spec[j] == spec[j];
+            if (eq) {
+              nf = e.fn;
+              break;
+            }
+          }
+          if (!nf) {
+            if (clones[gi].n >= SPEC_CLONES)
+              continue;
+            nf = cloneFunc(M.funcs[gi], spec, clones[gi].n);
+            SpecEntry& e = clones[gi].add();
+            for (auto& kv : spec)
+              e.spec.push(kv);
+            e.fn = nf;
+          }
+          call->imm = nf->index;
+        }
+      }
+    }
+  }
+
   void run(bool program) {
+    specializeCalls();
     Vec<u32> comp, sites;
     Vec<Vec<u32>> sccs;
     components(comp, sccs);
