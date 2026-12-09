@@ -1109,8 +1109,8 @@ struct Sel : ISel {
       put(mMV(v(i), RAX));
   }
 
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || sseCmp(c) || pairOf(c, pr); }
-  bool foldsSelect(Inst* c) override { return isCmp(c->op) || sseCmp(c) || pairOf(c, pr); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || sseCmp(c) || x87Cmp(c) || pairOf(c, pr); }
+  bool foldsSelect(Inst* c) override { return isCmp(c->op) || sseCmp(c) || ((unit & EXT_CMOV) && x87Cmp(c)) || pairOf(c, pr); }
   // i386: a two-word compare as legalization builds it, hi < || (hi == &&
   // lo < or <=), as the flags of a - b by cmp of the low and sbb of the high
   // words (GCC's and LLVM's i386 forms), its parts F_PART
@@ -1504,6 +1504,25 @@ struct Sel : ISel {
     put(mRR(op, v(i), v(i)));
   }
   bool sseCmp(Inst* c) { return isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64) && sseF(c->args[0]->ty); }
+  bool x87Cmp(Inst* c) { return m32 && isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64) && !sseF(c->args[0]->ty); }
+  // x87 float compare c: flags of fucomi (EXT_CMOV) or fnstsw+ahop, and condition of its result
+  u8 xfcmp(Inst* c) {
+    Inst *a = c->args[0], *b = c->args[1];
+    if (c->op == ::Op::FLt || c->op == ::Op::FLe) {
+      xcmp(b, a);
+      if (!(unit & EXT_CMOV)) {
+        ahop(0, c->op == ::Op::FLt ? 0x41 : 0x01);
+        return CE;
+      }
+      return c->op == ::Op::FLt ? CA : CAE;
+    }
+    xcmp(a, b);
+    if (!(unit & EXT_CMOV)) {
+      ahop(1, 0x44);
+      ahop(2, 0x40);
+    }
+    return c->op == ::Op::FEq ? CE : CNE;
+  }
   // the flags of float compare c (ucomis) and the condition of its result
   u8 fcmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
@@ -1567,9 +1586,10 @@ struct Sel : ISel {
     if (folded[c->id] && c->op == ::Op::VAll) {
       j.imm = allLanes(c, newV());
     } else if (folded[c->id] && isFCmp(c->op)) {
-      // unordered (PF) is false for ==, true for !=
-      j.imm = fcmp(c);
-      if (c->op == ::Op::FEq || c->op == ::Op::FNe) {
+      // unordered (PF) is false for ==, true for != (fnstsw+ahop already checks C2)
+      bool x87 = x87Cmp(c);
+      j.imm = x87 ? xfcmp(c) : fcmp(c);
+      if ((!x87 || (unit & EXT_CMOV)) && (c->op == ::Op::FEq || c->op == ::Op::FNe)) {
         MInst p = mP(JCC);
         p.imm = CP;
         p.sym = t->tgt[c->op == ::Op::FEq ? 1 : 0]->id;
@@ -3022,7 +3042,7 @@ struct Sel : ISel {
       u8 cc = CNE;
       // float equality also tests parity: x unless ZF clear or PF set
       if (folded[a->id] && isFCmp(a->op)) {
-        cc = fcmp(a);
+        cc = x87Cmp(a) ? xfcmp(a) : fcmp(a);
         bool eq = a->op == ::Op::FEq, two = eq || a->op == ::Op::FNe;
         put(mov(v(i), eq ? rx : ry));
         for (u8 c : {two ? (u8)CNE : cc, two ? (u8)CP : (u8)0xff}) {

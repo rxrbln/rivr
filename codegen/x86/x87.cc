@@ -490,7 +490,18 @@ struct Stackifier {
         res.push(m);
         continue;
       }
-      if (!finished && (m.op == JCC || m.op == P_J || m.op == JMPR || m.op == JMPT)) {
+      auto isIntCmp = [](u16 op) {
+        return op == CMP || op == CMPI || op == CMPM || op == CMPMI || op == CMPMR || op == TEST || op == TESTI;
+      };
+      auto nextIsJcc = [&]() {
+        for (u32 j = k + 1; j < mb.insts.n; j++) {
+          if (mb.insts[j].flags & MF_DBG)
+            continue;
+          return mb.insts[j].op == JCC;
+        }
+        return false;
+      };
+      if (!finished && (m.op == JCC || m.op == P_J || m.op == JMPR || m.op == JMPT || (isIntCmp(m.op) && nextIsJcc()))) {
         finishBlock(b);
         finished = true;
       }
