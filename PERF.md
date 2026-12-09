@@ -1517,35 +1517,48 @@ short-window spill-temp reuse, x87 pool-constant `XOPM` folding, 1-byte
 
 `make bench` (`tests/bench/remote.sh`, `EXTS=avx2`, `NATIVE=-march=native`,
 `PIN=0`) on an AMD Ryzen 9 5950X (Zen 3, 16 cores / 32 threads; Linux
-6.17.10-t2), master `e87c933`, gcc 14.2.0 (T2 SDE), best of 2. Levels:
+6.17.10-t2), master `0dbca9f`, gcc 14.2.0 (T2 SDE), best of 2. Levels:
 gcc's default is `-march=nocona -mtune=znver4` (SSE2 + SSE3), rivr's the
 x86-64 baseline (SSE2); the AVX2 rows compare rivr `+avx2` against gcc
 `-O3 -march=native` (AVX2, FMA, BMI/BMI2, F16C; no AVX-512 on Zen 3):
 
 | benchmark | rivr `-O2` (scalar / vec) | gcc `-O2` | vs gcc | rivr `+avx2` | gcc `-O3` native | vs gcc |
 |-----------|--------------------------:|----------:|-------:|-------------:|-----------------:|-------:|
-| SHA-256 (MB/s) | 211.7 | 242.0 | 0.87x | | | |
-| Dhrystone (DMIPS) | 88145 | 42684 | 2.06x | | | |
-| CoreMark workloads (iter/s) | 43058 / 42526 | 38179 | 1.13x | 43158 | 37861 | 1.14x |
-| Richards (ms, lower is better) | 28.7 / 28.6 | 31.0 | 1.08x | 29.5 | 29.9 | 1.01x |
-| SciMark composite (MFLOPS) | 3641 / 4250 | 3583 | 1.19x | 4963 | 4726 | 1.05x |
-| LINPACK 500-u (MFLOPS) | 5915 / 9384 | 6956 | 1.35x | 13486 | 14560 | 0.93x |
-| UTF-8 valid ASCII (MB/s) | 4646 / 32185 | 4657 | 6.91x | 68855 | 2328 | 29.58x |
-| UTF-8 count (MB/s) | 3301 / 89201 | 1875 | 47.57x | 110815 | 5857 | 18.92x |
-| Adler-32 sums (MB/s) | 2839 / 9140 | 2650 | 3.45x | 24431 | 6426 | 3.80x |
-| image rgba-y (Mpixel/s) | 922 / 4275 | 1508 | 2.83x | 9348 | 4414 | 2.12x |
-| image planar-y (Mpixel/s) | 1063 / 8647 | 1515 | 5.71x | 19981 | 9776 | 2.04x |
-| image ycbcr (Mpixel/s) | 462 / 463 | 421 | 1.10x | 3081 | 1329 | 2.32x |
-| image blend (Mpixel/s) | 1252 / 8080 | 1208 | 6.69x | 17770 | 3606 | 4.93x |
-| image adds (Mpixel/s) | 2791 / 45681 | 1927 | 23.71x | 45702 | 16320 | 2.80x |
-| image thresh (Mpixel/s) | 4407 / 52839 | 2686 | 19.67x | 68863 | 58595 | 1.18x |
-| image blur (Mpixel/s) | 736 / 3641 | 789 | 4.61x | 7640 | 4083 | 1.87x |
-| image sobel (Mpixel/s) | 565 / 3215 | 553 | 5.81x | 7175 | 4050 | 1.77x |
-| nn16 matvec (MFLOPS) | 606 / 742 | 244 | 3.04x | 2362 | 3145 | 0.75x |
-| nn16 matmul (MFLOPS) | 390 / 748 | 241 | 3.10x | 2523 | 3601 | 0.70x |
-| nn16 relu (Melem/s) | 308 / 563 | 237 | 2.38x | 1735 | 1514 | 1.15x |
-| nn16 gelu (Melem/s) | 58 / 105 | 23 | 4.57x | 166 | 92 | 1.80x |
-| nn16 softmax (Melem/s) | 48 / 99 | 13 | 7.62x | 151 | 134 | 1.13x |
+| SHA-256 (MB/s) | 401.2 | 373.6 | 1.07x | | | |
+| Dhrystone (DMIPS) | 96880 | 44217 | 2.19x | | | |
+| CoreMark workloads (iter/s) | 44052 / 44188 | 39632 | 1.11x | 44065 | 38302 | 1.15x |
+| Richards (ms, lower is better) | 28.2 / 28.1 | 30.1 | 1.07x | 28.0 | 29.9 | 1.07x |
+| SciMark composite (MFLOPS) | 3752 / 4363 | 3888 | 1.12x | 5262 | 5323 | 0.99x |
+| LINPACK 500-u (MFLOPS) | 6922 / 10153 | 7143 | 1.42x | 14611 | 15115 | 0.97x |
+| UTF-8 valid ASCII (MB/s) | 4723 / 32781 | 2362 | 13.88x | 69227 | 2363 | 29.30x |
+| UTF-8 count (MB/s) | 3346 / 95448 | 1934 | 49.35x | 112134 | 5973 | 18.77x |
+| Adler-32 sums (MB/s) | 2741 / 9557 | 2688 | 3.56x | 24494 | 6527 | 3.75x |
+| image rgba-y (Mpixel/s) | 945 / 4398 | 1539 | 2.86x | 10385 | 4629 | 2.24x |
+| image planar-y (Mpixel/s) | 1090 / 8817 | 1544 | 5.71x | 20220 | 10038 | 2.01x |
+| image ycbcr (Mpixel/s) | 471 / 471 | 429 | 1.10x | 3143 | 1398 | 2.25x |
+| image blend (Mpixel/s) | 1296 / 8261 | 1232 | 6.71x | 17886 | 3741 | 4.78x |
+| image adds (Mpixel/s) | 2772 / 45070 | 1963 | 22.96x | 47049 | 17412 | 2.70x |
+| image thresh (Mpixel/s) | 4654 / 53414 | 2741 | 19.49x | 71199 | 68807 | 1.03x |
+| image blur (Mpixel/s) | 743 / 3729 | 804 | 4.64x | 7760 | 4238 | 1.83x |
+| image sobel (Mpixel/s) | 532 / 3309 | 570 | 5.81x | 7323 | 4178 | 1.75x |
+| nn16 matvec (MFLOPS) | 783 / 784 | 250 | 3.14x | 3294 | 3232 | 1.02x |
+| nn16 matmul (MFLOPS) | 801 / 800 | 248 | 3.23x | 3750 | 3633 | 1.03x |
+| nn16 relu (Melem/s) | 621 / 621 | 245 | 2.53x | 1802 | 1559 | 1.16x |
+| nn16 gelu (Melem/s) | 110 / 111 | 24 | 4.63x | 168 | 94 | 1.79x |
+| nn16 softmax (Melem/s) | 102 / 102 | 13 | 7.85x | 165 | 134 | 1.23x |
+
+Progression from `e87c933` to `0dbca9f` (exact constant-trip unrolling, recurrence
+critical-path reassociation, indexed alias checks, x86 FMA3 memory-operand
+folding and 16-byte loop alignment, scalar FP carried-sum chains, AVX
+`vpinsrw`/`vpextrw` for scalar `f16`):
+- SHA-256 211.7 to **401.2 MB/s** (+89.5%; 0.87x to **1.07x** gcc `-O2`).
+- `nn16` (`+avx2`): `matvec` 2362 to **3294 MFLOPS** (+39.5%, 0.75x to **1.02x**
+  gcc `-O3`), `matmul` 2523 to **3750 MFLOPS** (+48.6%, 0.70x to **1.03x** gcc
+  `-O3`), `relu` 1735 to **1802 Melem/s** (**1.16x**), `softmax` 151 to
+  **165 Melem/s** (**1.23x**).
+- LINPACK 500-u (`+avx2`): 13486 to **14611 MFLOPS** (+8.3%, 0.93x to **0.97x**
+  gcc `-O3`); SciMark composite (`+avx2`) 4963 to **5262 MFLOPS** (LU **13456**
+  vs gcc 12795, **1.05x**).
 
 ### Intel Core Ultra 5 125U
 
