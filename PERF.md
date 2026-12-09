@@ -1225,38 +1225,43 @@ Bulldozer, 214 against 219 on Zen 5).
 
 On an Intel Atom Z550 (Sony VAIO P, 2.00 GHz nominal, 1 core / 2 threads,
 `PIN=0`, unpinned clock — note the Z550 can thermally throttle at 2.00 GHz;
-pinning cpufreq to 1.33 GHz avoids thermal downclocking), master `879ac1c`:
-rivr `-O2` scalar (`i486`/x87) against gcc 15.2.0 `-O2` (default
+pinning cpufreq to 1.33 GHz avoids thermal downclocking), master `4f8f5e3`
+(GCC 15.2.0 reference rows from `879ac1c` on the same machine):
+rivr `-O2` scalar (`i486`/x87) against gcc `-O2` (default
 `-march=i486 -mtune=i686 -mfpmath=387`), and rivr `-O2 --cpu
-+cmov+sse2+sse3` against gcc `-O3 -march=native` (`nn16` skipped: gcc
++cmov+sse2+ssse3` against gcc `-O3 -march=native` (`nn16` skipped: gcc
 `-march=i486` rejects `_Float16` without `-msse2`):
 
-| Intel Atom Z550 (`i386`) | rivr `-O2` scalar | gcc `-O2` (`i486`) | rivr `+cmov+sse2+sse3` | gcc `-O3 -march=native` |
+| Intel Atom Z550 (`i386`) | rivr `-O2` scalar | gcc `-O2` (`i486`) | rivr `+cmov+sse2+ssse3` | gcc `-O3 -march=native` |
 |---|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 36.0 (0.99x) | 36.2 | — | — |
-| Dhrystone (DMIPS) | 17479 (7.13x) | 2451 | — | — |
-| UTF-8 ascii / count / lead (MB/s) | 318 / 349 / 293 | 383 / 242 / 309 | 1785 / 2852 / 538 | 480 / 1862 / 537 |
-| UTF-8 latin1 / valid-a / valid-m | 406 / 275 / 106 | 297 / 383 / 107 | 415 / 1784 / 99 | 414 / 388 / 125 |
-| Adler-32 bytes / sums (MB/s) | 501 / 135 | 473 / 216 | 501 / 471 | 611 / 405 (zlib 446) |
-| image rgba-y / planar-y / ycbcr / blend (Mpx/s) | 77 / 65 / 30 / 64 | 74 / 63 / 40 / 69 | 122 / 365 / 30 / 366 | 350 / 358 / 57 / 364 |
-| image adds / thresh / blur / sobel (Mpx/s) | 238 / 323 / 60 / 31 | 173 / 269 / 75 / 37 | 502 / 735 / 299 / 34 | 511 / 735 / 209 / 183 |
-| LINPACK 100 / 100-u / 500 / 500-u (MFLOPS) | 256 / 244 / 195 / 194 | 242 / 254 / 189 / 195 | 208 / 197 / 178 / 177 | 245 / 258 / 189 / 193 |
-| SciMark FFT / SOR / MC / sparse / LU | 121 / 312 / 61 / 239 / 261 | 145 / 297 / 54 / 277 / 245 | 144 / 369 / 92 / 242 / 215 | 151 / 351 / 70 / 284 / 247 |
-| SciMark composite (MFLOPS) | 199 (0.98x) | 204 | 212 (0.96x) | 221 |
-| CoreMark workloads (iter/s) | 4408 (0.83x) | 5284 | 4607 (0.83x) | 5521 |
-| Richards (ms, lower is better) | 250.8 (0.97x) | 243.6 | 250.8 (1.01x) | 253.8 |
+| SHA-256 (MB/s) | 35.9 (0.98x) | 36.5 | — | — |
+| Dhrystone (DMIPS) | 17490 (7.14x) | 2451 | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 318 / 349 / 294 | 383 / 242 / 309 | 1337 / 2382 / 538 | 480 / 1862 / 537 |
+| UTF-8 latin1 / valid-a / valid-m | 386 / 275 / 106 | 297 / 383 / 107 | 390 / 1332 / 88 | 414 / 388 / 125 |
+| Adler-32 bytes / sums (MB/s) | 501 / 215 | 473 / 216 | 501 / 406 | 611 / 405 (zlib 446) |
+| image rgba-y / planar-y / ycbcr / blend (Mpx/s) | 77 / 65 / 30 / 64 | 74 / 63 / 40 / 69 | 218 / 367 / 90 / 367 | 350 / 358 / 57 / 364 |
+| image adds / thresh / blur / sobel (Mpx/s) | 128 / 238 / 60 / 31 | 173 / 269 / 75 / 37 | 503 / 734 / 285 / 290 | 511 / 735 / 209 / 183 |
+| LINPACK 100 / 100-u / 500 / 500-u (MFLOPS) | 256 / 244 / 192 / 191 | 242 / 254 / 189 / 195 | 207 / 199 / 175 / 176 | 245 / 258 / 189 / 193 |
+| SciMark FFT / SOR / MC / sparse / LU | 130 / 312 / 64 / 239 / 260 | 145 / 297 / 54 / 277 / 245 | 163 / 358 / 92 / 242 / 216 | 151 / 351 / 70 / 284 / 247 |
+| SciMark composite (MFLOPS) | 201 (0.99x) | 204 | 214 (0.97x) | 221 |
+| CoreMark workloads (iter/s) | 4954 (0.94x) | 5284 | 4931 (0.89x) | 5521 |
+| Richards (ms, lower is better) | 251.3 (0.97x) | 243.6 | 251.3 (1.01x) | 253.8 |
 
-After reassociating address `Add` chains by rank (`p + (i + (k + c))`),
-hoisting loop invariants before `reduceIVs()`/`lftr()` in `tidyExpanded()`,
-`a - (x + c) -> (a - x) + (-c)` reuse, `xor`/`shr`/`or` and `0 - x -> neg x`
-simplifications, `Op::Neg` in branchless `Select` expansion, `bestRegs`
-tie-breaking in `reduceIVs()`, and `collapsePhiBlocks()` (Atom Z550, `PIN=0`,
-GCC reference rows unchanged within 0.1%):
-- Adler-32 `sums` scalar: 135 to **199 MB/s** (+47.4%, 0.92x gcc `-O2` 216);
-  `+cmov+sse2+sse3`: 471 to **472 MB/s** (1.17x gcc `-O3 -march=native` 405).
-- CoreMark workloads: scalar 4408 to **4711 iter/s** (+6.9%, 0.89x gcc `-O2`
-  5284); `+cmov+sse2+sse3`: 4607 to **4714 iter/s** (+2.3%, 0.85x gcc `-O3`
-  5515).
+Progression from `879ac1c` (`+cmov+sse2+sse3`) through `0238d3e` (address
+reassociation, pre-IV LICM, `xor`/`neg` folds, `collapsePhiBlocks`), `5773d57`..`6d74eaf`
+(`ssse3`/`sse4.1`, exact live-interval vector pressure, SSE operand commute and
+`VLoad` folding, x87 `DC` forms), and `d3f627e`..`4f8f5e3` (`v16` `pshufb`
+deinterleaving, SSE2 `pmaddwd`, `.Lvconst` pooling, parallel-copy SSA phi
+lowering, `ifConvert`/`unrollRuntime` pressure tuning, complete DFA threading):
+- image `sobel` 34 to **290 Mpx/s** (8.53x; 1.58x gcc `-O3`), `ycbcr` 30 to
+  **90 Mpx/s** (3.00x; 1.58x gcc `-O3`), `rgba-y` 122 to **218 Mpx/s** (+79%).
+- CoreMark scalar 4408 to **4954 iter/s** (+12.4%, 0.94x gcc `-O2` even with
+  gcc's `-foptimize-crc` table), `+ssse3` 4607 to **4931 iter/s** (+7.0%).
+- Adler-32 `sums` scalar 135 to **215 MB/s** (+59.3%, 1.00x gcc `-O2`); SciMark
+  FFT x87 121 to **130**, SSE2 144 to **163 MFLOPS**.
+- Trade-off: gating 1-phi `ifConvert` without `FT_SELECT` (`8b908a5`) reduced
+  scalar (non-SSE2) `adds` (238 to 128) and `thresh` (323 to 238) via branch
+  mispredictions on random pixel data.
 
 ### Intel Core Ultra 5 125U
 
