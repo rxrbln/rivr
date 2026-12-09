@@ -118,8 +118,8 @@ val=0042 hex=ff %
 [hi   ][   ok]
 -- exit 0
 == cd pwd OLDPWD
-/home/ai/src/rivr/tmp/clone-sh/DIR/sub
-/home/ai/src/rivr/tmp/clone-sh
+ROOT/DIR/sub
+ROOT
 -- exit 1
 == read and IFS splitting
 (a)(b)(c)

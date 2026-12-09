@@ -240,8 +240,8 @@ printf "[%-5s][%5s]\n" hi ok
 run "cd pwd OLDPWD" "
 orig=\$(pwd)
 cd $d/sub
-pwd | sed \"s|$d|DIR|\"
-cd - | sed \"s|$d|DIR|\"
+pwd | sed \"s|\$orig/$d|ROOT/DIR|; s|\$orig|ROOT|\"
+cd - | sed \"s|\$orig/$d|ROOT/DIR|; s|\$orig|ROOT|\"
 [ \"\$(pwd)\" = \"\$orig\" ] && echo back-ok
 "
 
