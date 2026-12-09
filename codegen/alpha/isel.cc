@@ -215,6 +215,10 @@ struct Sel : ISel {
   // c as a test of one value x against zero, or of its low bit: the
   // branch on x, 0 for none
   static u16 zeroTest(Inst* c, Inst*& x) {
+    if (c->op == ::Op::And && isC(c->args[1]) && c->args[1]->imm == 1) {
+      x = c->args[0];
+      return BLBS;
+    }
     if (!isCmp(c->op))
       return 0;
     Inst *a = c->args[0], *b = c->args[1];
@@ -541,10 +545,13 @@ struct Sel : ISel {
       put(mMV(v(i), V0));
   }
 
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  bool foldsBranch(Inst* c) override {
+    Inst* x;
+    return isCmp(c->op) || isFCmp(c->op) || zeroTest(c, x) != 0;
+  }
   bool foldsSelect(Inst* c) override {
     Inst* x;
-    return zeroTest(c, x) != 0;
+    return zeroTest(c, x) != 0 || c->op == ::Op::Ne;
   }
   void branch(Inst* t) {
     Inst* c = t->args[0];
@@ -656,9 +663,15 @@ struct Sel : ISel {
         }
         break;
       }
-      if (isC(b) && !fitsLit(b->imm) && fits16(b->imm)) {
-        put(mI(LDA, v(i), reg(a), b->imm));
-        break;
+      if (isC(b) && !fitsLit(b->imm)) {
+        if (fitsLit(-b->imm)) {
+          put(mI(SUBQ, v(i), reg(a), -b->imm));
+          break;
+        }
+        if (fits16(b->imm)) {
+          put(mI(LDA, v(i), reg(a), b->imm));
+          break;
+        }
       }
       if (isC(b) && !(b->imm & 0xffff) && fits16(b->imm >> 16)) {
         put(mI(LDAH, v(i), reg(a), b->imm >> 16));
@@ -673,9 +686,15 @@ struct Sel : ISel {
         rri(a->args[1]->imm == 2 ? S4SUBQ : S8SUBQ, v(i), a->args[0], b, false);
         break;
       }
-      if (isC(b) && !fitsLit(b->imm) && fits16(-b->imm)) {
-        put(mI(LDA, v(i), reg(a), -b->imm));
-        break;
+      if (isC(b) && !fitsLit(b->imm)) {
+        if (fitsLit(-b->imm)) {
+          put(mI(ADDQ, v(i), reg(a), -b->imm));
+          break;
+        }
+        if (fits16(-b->imm)) {
+          put(mI(LDA, v(i), reg(a), -b->imm));
+          break;
+        }
       }
       rri(SUBQ, v(i), a, b, false);
       break;
@@ -687,6 +706,8 @@ struct Sel : ISel {
     }
     case ::Op::MulHU: rri(UMULH, v(i), a, b, true); break;
     case ::Op::And: {
+      if (folded[i->id])
+        break;
       if (logicNot(BIC, i, a, b) || notLit(BIC, i, a, b))
         break;
       i32 bm = byteMask(b);
@@ -774,15 +795,27 @@ struct Sel : ISel {
       u16 op = CMOVNE;
       u32 rc;
       if (folded[a->id]) {
-        op = cmovOf(zeroTest(a, t));
-        // y tested: d = x and the inverse cmov, so d need not copy y (abs)
-        if (t == y && !(isC(x) && fitsLit(x->imm))) {
-          std::swap(x, y);
-          op = (u16)(CMOVEQ + ((op - CMOVEQ) ^ 1));
+        if (u16 br = zeroTest(a, t)) {
+          op = cmovOf(br);
+          // y tested: d = x and the inverse cmov, so d need not copy y (abs)
+          if (t == y && !(isC(x) && fitsLit(x->imm))) {
+            std::swap(x, y);
+            op = (u16)(CMOVEQ + ((op - CMOVEQ) ^ 1));
+          }
+          rc = reg(t);
+        } else {
+          // folded Ne: cmpeq + cmoveq saves the inverting cmpeq 0
+          rc = newV();
+          cmpInto(rc, ::Op::Eq, a->args[0], a->args[1]);
+          op = CMOVEQ;
         }
-        rc = reg(t);
       } else
         rc = reg(a);
+      // prefer an 8-bit literal in the cmov operand (saves materializing y)
+      if (isC(y) && fitsLit(y->imm) && !(isC(x) && fitsLit(x->imm))) {
+        std::swap(x, y);
+        op = (u16)(CMOVEQ + ((op - CMOVEQ) ^ 1));
+      }
       MInst m = mP(op);
       m.nd = 1;
       m.r[0] = v(i);
