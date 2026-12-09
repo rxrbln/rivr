@@ -70,20 +70,33 @@ fn u64 hash_strkey(*StrKey k) {
 
 fn bool eq_strkey(*StrKey a, *StrKey b) return a.n == b.n && mem_eq(a.p, b.p, a.n);
 
+const isize EXPBUF_INLINE = 64;
+
 // growable byte buffer with parallel quote-flag bytes (0=literal, 1=quoted, 2=expanded)
 struct ExpBuf {
     *u8 d, q;
     isize n, cap;
+    [EXPBUF_INLINE]u8 id, iq;
+
+    ExpBuf() {
+        d = &id[0];
+        q = &iq[0];
+        cap = EXPBUF_INLINE - 1;
+        id[0] = 0;
+        iq[0] = 0;
+    }
 
     ~ExpBuf() {
-        free(d);
-        free(q);
+        if d != &id[0] {
+            free(d);
+            free(q);
+        }
     }
 
     fn reserve(isize need) {
         if (need <= cap)
             return;
-        isize c = max(max(need, cap * 2), 32);
+        isize c = max(max(need, cap * 2), 64);
         *u8 nd = xalloc((c + 1) as i64);
         *u8 nq = xalloc((c + 1) as i64);
         if n > 0 {
@@ -92,15 +105,18 @@ struct ExpBuf {
         }
         nd[n] = 0;
         nq[n] = 0;
-        free(d);
-        free(q);
+        if d != &id[0] {
+            free(d);
+            free(q);
+        }
         d = nd;
         q = nq;
         cap = c;
     }
 
     fn push(u8 c, u8 fl) {
-        reserve(n + 1);
+        if (n + 1 > cap)
+            reserve(n + 1);
         d[n] = c;
         q[n] = fl;
         n += 1;
@@ -111,7 +127,8 @@ struct ExpBuf {
     fn append(*u8 s, isize k, u8 fl) {
         if (k <= 0)
             return;
-        reserve(n + k);
+        if (n + k > cap)
+            reserve(n + k);
         mem_copy(&d[n], s, k);
         mem_set(&q[n], fl, k);
         n += k;
@@ -123,10 +140,37 @@ struct ExpBuf {
         append(s, strlen(s) as isize, fl);
     }
 
+    fn append_i64(i64 v, u8 fl) {
+        [24]u8 tmp;
+        isize k = 0;
+        bool neg = v < 0;
+        u64 u = if (neg) (0 - (v as u64)) else v as u64;
+        if u == 0 {
+            tmp[0] = '0';
+            k = 1;
+        } else {
+            while u > 0 {
+                tmp[k] = ('0' as u64 + (u % 10)) as u8;
+                u /= 10;
+                k += 1;
+            }
+            if neg {
+                tmp[k] = '-';
+                k += 1;
+            }
+            for (isize a = 0, b = k - 1; a < b; a += 1) {
+                u8 t = tmp[a];
+                tmp[a] = tmp[b];
+                tmp[b] = t;
+                b -= 1;
+            }
+        }
+        append(&tmp[0], k, fl);
+    }
+
     fn clear() {
         n = 0;
-        if (d != null)
-            d[0] = 0;
+        d[0] = 0;
     }
 
     fn *u8 take_cstr() {
@@ -578,10 +622,14 @@ struct Shell {
         }
     }
 
-    fn *u8 get_var(*u8 name) {
-        StrKey k = strkey(name);
+    fn *u8 get_var_n(*u8 name, isize n) {
+        StrKey k = strkey_n(name, n);
         *Var v = vars.get(&k);
         if (v == null) null else v.val
+    }
+
+    fn *u8 get_var(*u8 name) {
+        get_var_n(name, strlen(name) as isize)
     }
 
     fn bool is_readonly(*u8 name) {
@@ -2051,6 +2099,12 @@ struct Arith {
         n = strlen(src) as isize;
     }
 
+    Arith(*Shell shell, *u8 src, isize len) {
+        sh = shell;
+        s = src;
+        n = len;
+    }
+
     fn skip_ws() {
         while (p < n && is_space(s[p]))
             p += 1;
@@ -2074,12 +2128,34 @@ struct Arith {
         false
     }
 
-    fn i64 eval_var(*u8 name) {
-        *u8 v = sh.get_var(name);
+    fn i64 eval_var_n(*u8 name, isize nlen) {
+        *u8 v = sh.get_var_n(name, nlen);
         if (v == null || v[0] == 0)
             return 0;
+        isize k = 0;
+        bool neg = false;
+        if v[k] == '-' {
+            neg = true;
+            k += 1;
+        }
+        if v[k] >= '1' && v[k] <= '9' {
+            u64 u = (v[k] - '0') as u64;
+            k += 1;
+            while v[k] >= '0' && v[k] <= '9' && k < 18 {
+                u = u * 10 + (v[k] - '0') as u64;
+                k += 1;
+            }
+            if (v[k] == 0)
+                return if (neg) (0 - u) as i64 else u as i64;
+        } else if v[k] == '0' && v[k + 1] == 0 {
+            return 0;
+        }
         Arith sub(sh, v);
         sub.parse_comma()
+    }
+
+    fn i64 eval_var(*u8 name) {
+        eval_var_n(name, strlen(name) as isize)
     }
 
     fn i64 parse_comma() {
@@ -2464,22 +2540,31 @@ struct Arith {
                     match2('-', '-');
                 return 0;
             }
-            *u8 name = dup_bytes(&s[ns], p - ns);
-            i64 v = eval_var(name);
+            isize nlen = p - ns;
+            i64 v = eval_var_n(&s[ns], nlen);
             if match2('+', '+') {
+                *u8 name = dup_bytes(&s[ns], nlen);
                 *u8 vs = i64_to_cstr(v + 1);
                 sh.set_var(name, vs, false, false);
                 free(vs);
+                free(name);
             } else if match2('-', '-') {
+                *u8 name = dup_bytes(&s[ns], nlen);
                 *u8 vs = i64_to_cstr(v - 1);
                 sh.set_var(name, vs, false, false);
                 free(vs);
+                free(name);
             }
-            free(name);
             return v;
         }
         0
     }
+}
+
+fn i64, bool eval_arith_n(*Shell sh, *u8 expr, isize len) {
+    Arith a(sh, expr, len);
+    i64 v = a.parse_comma();
+    return v, !a.err;
 }
 
 fn i64, bool eval_arith(*Shell sh, *u8 expr) {
@@ -2543,43 +2628,65 @@ fn *u8 capture_cmdsub(*Shell sh, *u8 cmd) {
 
 fn *u8 lookup_param(*Shell sh, *u8 name, *bool is_set) {
     *is_set = true;
-    if (strcmp(name, "?") == 0)
-        return i64_to_cstr(sh.last_status);
-    if (strcmp(name, "$") == 0)
-        return i64_to_cstr(syscall(NR_GETPID));
-    if strcmp(name, "!") == 0 {
-        if (sh.last_bg_pid == 0)
+    u8 c0 = name[0];
+    if is_name_start(c0) {
+        *u8 v = sh.get_var(name);
+        if v == null {
+            *is_set = false;
             return dup_cstr("");
-        return i64_to_cstr(sh.last_bg_pid);
-    }
-    if (strcmp(name, "#") == 0)
-        return i64_to_cstr(sh.args.len() as i64);
-    if (strcmp(name, "0") == 0)
-        return dup_cstr(sh.arg0);
-    if strcmp(name, "-") == 0 {
-        String fl;
-        if (sh.opt_e)
-            fl.push('e');
-        if (sh.opt_x)
-            fl.push('x');
-        if (sh.opt_u)
-            fl.push('u');
-        if (sh.opt_f)
-            fl.push('f');
-        return dup_bytes(fl.c(), fl.len());
-    }
-    if strcmp(name, "*") == 0 || strcmp(name, "@") == 0 {
-        *u8 ifs = sh.get_var("IFS");
-        u8 sep = if (ifs == null) ' ' else ifs[0];
-        String s;
-        for (isize i = 0; i < sh.args.len(); i += 1) {
-            if (i > 0 && sep != 0)
-                s.push(sep);
-            s.append_c(*sh.args.at(i));
         }
-        return dup_bytes(s.c(), s.len());
+        return dup_cstr(v);
     }
-    // numeric positional parameter
+    if name[1] == 0 {
+        if c0 >= '1' && c0 <= '9' {
+            isize idx = (c0 - '0') as isize;
+            if (idx <= sh.args.len())
+                return dup_cstr(*sh.args.at(idx - 1));
+            *is_set = false;
+            return dup_cstr("");
+        }
+        switch c0 {
+        case '?':
+            return i64_to_cstr(sh.last_status);
+        case '$':
+            return i64_to_cstr(syscall(NR_GETPID));
+        case '!':
+            if (sh.last_bg_pid == 0)
+                return dup_cstr("");
+            return i64_to_cstr(sh.last_bg_pid);
+        case '#':
+            return i64_to_cstr(sh.args.len() as i64);
+        case '0':
+            return dup_cstr(sh.arg0);
+        case '-':
+            {
+                String fl;
+                if (sh.opt_e)
+                    fl.push('e');
+                if (sh.opt_x)
+                    fl.push('x');
+                if (sh.opt_u)
+                    fl.push('u');
+                if (sh.opt_f)
+                    fl.push('f');
+                return dup_bytes(fl.c(), fl.len());
+            }
+        case '*', '@':
+            {
+                *u8 ifs = sh.get_var("IFS");
+                u8 sep = if (ifs == null) ' ' else ifs[0];
+                String s;
+                for (isize i = 0; i < sh.args.len(); i += 1) {
+                    if (i > 0 && sep != 0)
+                        s.push(sep);
+                    s.append_c(*sh.args.at(i));
+                }
+                return dup_bytes(s.c(), s.len());
+            }
+        default:
+        }
+    }
+    // multi-digit positional parameter
     Str ns(name);
     i64 idx, bool is_num = ns.to_i64();
     if is_num && idx >= 1 {
@@ -2596,10 +2703,63 @@ fn *u8 lookup_param(*Shell sh, *u8 name, *bool is_set) {
     dup_cstr(v)
 }
 
+fn bool pat_is_literal(*u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u8 c = p[i];
+        if (c == '*' || c == '?' || c == '[' || c == '\\')
+            return false;
+    }
+    true
+}
+
 // pattern strip for ${var#pat}, ${var##pat}, ${var%pat}, ${var%%pat}
 fn *u8 strip_pattern(*u8 val, *u8 pat, bool is_prefix, bool longest) {
     isize vn = strlen(val) as isize;
     isize pn = strlen(pat) as isize;
+    if pat_is_literal(pat, pn) {
+        if is_prefix {
+            if (vn >= pn && mem_eq(val, pat, pn))
+                return dup_bytes(&val[pn], vn - pn);
+        } else if vn >= pn && mem_eq(&val[vn - pn], pat, pn) {
+            return dup_bytes(val, vn - pn);
+        }
+        return dup_bytes(val, vn);
+    }
+    if is_prefix && pn > 0 && pat[0] == '*' && pat_is_literal(&pat[1], pn - 1) {
+        *u8 lit = &pat[1];
+        isize ln = pn - 1;
+        if (ln == 0)
+            return if (longest) dup_cstr("") else dup_bytes(val, vn);
+        if vn >= ln {
+            if longest {
+                for (isize i = vn - ln; i >= 0; i -= 1)
+                    if (mem_eq(&val[i], lit, ln))
+                        return dup_bytes(&val[i + ln], vn - (i + ln));
+            } else {
+                for (isize i = 0; i <= vn - ln; i += 1)
+                    if (mem_eq(&val[i], lit, ln))
+                        return dup_bytes(&val[i + ln], vn - (i + ln));
+            }
+        }
+        return dup_bytes(val, vn);
+    }
+    if !is_prefix && pn > 0 && pat[pn - 1] == '*' && pat_is_literal(pat, pn - 1) {
+        isize ln = pn - 1;
+        if (ln == 0)
+            return if (longest) dup_cstr("") else dup_bytes(val, vn);
+        if vn >= ln {
+            if longest {
+                for (isize i = 0; i <= vn - ln; i += 1)
+                    if (mem_eq(&val[i], pat, ln))
+                        return dup_bytes(val, i);
+            } else {
+                for (isize i = vn - ln; i >= 0; i -= 1)
+                    if (mem_eq(&val[i], pat, ln))
+                        return dup_bytes(val, i);
+            }
+        }
+        return dup_bytes(val, vn);
+    }
     if is_prefix {
         if longest {
             for (isize i = vn; i >= 0; i -= 1)
@@ -2619,7 +2779,7 @@ fn *u8 strip_pattern(*u8 val, *u8 pat, bool is_prefix, bool longest) {
             if (glob_match(pat, pn, &val[i], vn - i))
                 return dup_bytes(val, i);
     }
-    dup_cstr(val)
+    dup_bytes(val, vn)
 }
 
 // expand a single word into a single string (no field splitting, no globbing)
@@ -2805,22 +2965,42 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
             j += 1;
         }
         isize end = if (j >= 2 && s[j - 1] == ')' && s[j - 2] == ')') j - 2 else j;
-        *u8 raw = dup_bytes(&s[start], max(0, end - start));
-        bool eerr = false;
-        *u8 expanded = expand_single(sh, raw, &eerr);
-        free(raw);
+        isize elen = max(0, end - start);
         *pi = j;
-        if eerr {
-            free(expanded);
-            return false;
+        bool needs_exp = false;
+        for (isize k = 0; k < elen; k += 1) {
+            u8 ch = s[start + k];
+            if ch == '$' || ch == '`' || ch == '\\' || ch == '\'' || ch == '"' || ch == '~' {
+                needs_exp = true;
+                break;
+            }
         }
-        i64 v, bool ok = eval_arith(sh, expanded);
-        free(expanded);
+        i64 v = 0;
+        bool ok = false;
+        if !needs_exp {
+            v, ok = eval_arith_n(sh, &s[start], elen);
+        } else {
+            [64]u8 sraw;
+            *u8 raw = null;
+            if elen < 64 {
+                if (elen > 0)
+                    mem_copy(&sraw[0], &s[start], elen);
+                sraw[elen] = 0;
+                raw = &sraw[0];
+            } else {
+                raw = dup_bytes(&s[start], elen);
+            }
+            ExpBuf ebuf;
+            bool eok = expand_into_buf(sh, raw, &ebuf, false, null, null);
+            if (raw != &sraw[0])
+                free(raw);
+            if (!eok)
+                return false;
+            v, ok = eval_arith_n(sh, ebuf.d, ebuf.n);
+        }
         if (!ok)
             return false;
-        *u8 vs = i64_to_cstr(v);
-        out.append_c(vs, fl);
-        free(vs);
+        out.append_i64(v, fl);
         return true;
     }
 
@@ -2846,10 +3026,19 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
         // ${#var} length
         if in_n > 1 && inner[0] == '#' {
             *u8 nm = &inner[1];
-            if strcmp(nm, "@") == 0 || strcmp(nm, "*") == 0 {
-                *u8 vs = i64_to_cstr(sh.args.len() as i64);
-                out.append_c(vs, fl);
-                free(vs);
+            if (nm[0] == '@' || nm[0] == '*') && nm[1] == 0 {
+                out.append_i64(sh.args.len() as i64, fl);
+                free(inner);
+                return true;
+            }
+            if is_name_start(nm[0]) {
+                *u8 v = sh.get_var_n(nm, in_n - 1);
+                if v == null && sh.opt_u {
+                    fprintf(2, "sh: %s: parameter not set\n", nm);
+                    free(inner);
+                    return false;
+                }
+                out.append_i64(if (v == null) 0 else strlen(v) as i64, fl);
                 free(inner);
                 return true;
             }
@@ -2861,9 +3050,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
                 free(inner);
                 return false;
             }
-            *u8 vs = i64_to_cstr(strlen(val) as i64);
-            out.append_c(vs, fl);
-            free(vs);
+            out.append_i64(strlen(val) as i64, fl);
             free(val);
             free(inner);
             return true;
@@ -2996,8 +3183,15 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
 
     // $?, $$, $!, $#, $*, $@, $-, $0..$9
     u8 c = s[i];
+    if c >= '1' && c <= '9' {
+        *pi = i + 1;
+        isize idx = (c - '0') as isize;
+        if (idx <= sh.args.len())
+            out.append_c(*sh.args.at(idx - 1), fl);
+        return true;
+    }
     if c == '?' || c == '$' || c == '!' || c == '#' || c == '*' || c == '@' || c == '-' ||
-            is_digit(c) {
+            c == '0' {
         [2]u8 nm;
         nm[0] = c;
         nm[1] = 0;
@@ -3014,19 +3208,18 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
         isize start = i;
         while (i < n && is_name_char(s[i]))
             i += 1;
-        *u8 name = dup_bytes(&s[start], i - start);
         *pi = i;
-        bool is_set = false;
-        *u8 val = lookup_param(sh, name, &is_set);
-        if !is_set && sh.opt_u {
-            fprintf(2, "sh: %s: parameter not set\n", name);
-            free(name);
-            free(val);
-            return false;
+        *u8 val = sh.get_var_n(&s[start], i - start);
+        if val == null {
+            if sh.opt_u {
+                *u8 name = dup_bytes(&s[start], i - start);
+                fprintf(2, "sh: %s: parameter not set\n", name);
+                free(name);
+                return false;
+            }
+            return true;
         }
         out.append_c(val, fl);
-        free(name);
-        free(val);
         return true;
     }
 
@@ -3210,7 +3403,8 @@ fn bool is_ifs_ws(u8 c, *u8 ifs) return (c == ' ' || c == '\t' || c == '\n') && 
 // expand one word with full POSIX splitting + globbing into out
 fn bool expand_word_full(*Shell sh, *u8 word, *Vec<*u8> out) {
     // special case: "$@" with 0 positional args produces 0 fields
-    if (strcmp(word, "\"$@\"") == 0 && sh.args.len() == 0)
+    if (word[0] == '"' && word[1] == '$' && word[2] == '@' && word[3] == '"' && word[4] == 0 &&
+            sh.args.len() == 0)
         return true;
 
     ExpBuf buf;
@@ -3238,12 +3432,27 @@ fn bool expand_word_full(*Shell sh, *u8 word, *Vec<*u8> out) {
             break;
         }
     }
+    if !has_unquoted_exp {
+        glob_expand_buf(&buf, out, sh.opt_f);
+        return true;
+    }
 
     *u8 ifs = sh.get_var("IFS");
     if (ifs == null)
         ifs = " \t\n";
+    if ifs[0] == 0 {
+        glob_expand_buf(&buf, out, sh.opt_f);
+        return true;
+    }
 
-    if !has_unquoted_exp || ifs[0] == 0 {
+    bool has_ifs = false;
+    for (isize i = 0; i < buf.n; i += 1) {
+        if buf.q[i] == 2 && is_ifs_char(buf.d[i], ifs) {
+            has_ifs = true;
+            break;
+        }
+    }
+    if !has_ifs {
         glob_expand_buf(&buf, out, sh.opt_f);
         return true;
     }
@@ -5060,8 +5269,8 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
     }
 
     // alias expansion on command word (one level, if not quoted)
-    if words.len() > 0 && wi == n.nwords && assign_k.len() == 0 && n.nwords > 0 &&
-            strchr_pos(n.words[0], '\'') < 0 && strchr_pos(n.words[0], '"') < 0 &&
+    if sh.aliases.len() > 0 && words.len() > 0 && wi == n.nwords && assign_k.len() == 0 &&
+            n.nwords > 0 && strchr_pos(n.words[0], '\'') < 0 && strchr_pos(n.words[0], '"') < 0 &&
             strchr_pos(n.words[0], '\\') < 0 {
         StrKey ak = strkey(*words.at(0));
         **u8 aval = sh.aliases.get(&ak);
@@ -5136,17 +5345,14 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
         return st;
     }
 
-    // build null-terminated argv
+    // build null-terminated argv in-place using words buffer
     isize argc = words.len();
-    **u8 argv = xalloc((argc + 1) as i64 * sizeof(*u8) as i64) as **u8;
-    for (isize i = 0; i < argc; i += 1)
-        argv[i] = *words.at(i);
-    argv[argc] = null;
+    words.push(null);
+    **u8 argv = words.data();
 
     // special case: exec without command applies redirections permanently
     if strcmp(argv[0], "exec") == 0 && argc == 1 {
         i64 st = run_builtin(sh, argc, argv, n.redirs, &assign_k, &assign_v);
-        free(argv as *u8);
         free_cstr_vec(&assign_k);
         free_cstr_vec(&assign_v);
         free_cstr_vec(&words);
@@ -5157,7 +5363,6 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
     Vec<SavedFd> saved;
     if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
         restore_fds(&saved);
-        free(argv as *u8);
         free_cstr_vec(&assign_k);
         free_cstr_vec(&assign_v);
         free_cstr_vec(&words);
@@ -5166,8 +5371,11 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
     }
 
     i64 st = 0;
-    StrKey fnk = strkey(argv[0]);
-    **Node fnp = sh.funcs.get(&fnk);
+    **Node fnp = null;
+    if sh.funcs.len() > 0 {
+        StrKey fnk = strkey(argv[0]);
+        fnp = sh.funcs.get(&fnk);
+    }
     if fnp != null {
         // temporary env prefix for function call
         sh.push_local_frame();
@@ -5195,7 +5403,6 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
     }
 
     restore_fds(&saved);
-    free(argv as *u8);
     free_cstr_vec(&assign_k);
     free_cstr_vec(&assign_v);
     free_cstr_vec(&words);
