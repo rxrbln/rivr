@@ -77,7 +77,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `mips64` | MIPS 64 big endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `mips64el` | MIPS 64 little endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `sparc` | SPARC V7, 32-bit big endian, register windows, optionally V8's multiply and divide (`--cpu +v8`) or V8+ (V9 instructions, `--cpu +v8plus`, the UltraSPARC models) | SysV SPARC ABI (V8+: SCD 2.4), static ELF32 |
-| `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
+| `sparc64` | SPARC V9 with VIS 1 (32 double FP regs, `BPr`/`MOVR`, `ASI_PRIMARY_LITTLE`, `P_TAIL`), 64-bit big endian, register windows; optionally VIS 2/3, FMAF, CBcond (`--cpu niagara4`) | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 | `hppa` | PA-RISC 1.1, big endian, optionally PA 2.0's fused multiply-add (`--cpu +fma`) and the multimedia halfword lanes MAX-1 and MAX-2 (`+max1`, `+max2`) | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here); tested on a PA-8900 (`REMOTE`) |
 | `hppa64` | PA-RISC 2.0 wide mode, big endian | HP's 64-bit runtime (as hppa64-linux), static ELF64, objects; **not working in wide mode yet**: a PA-8900 with a 64-bit Linux 6.6 kernel starts the executables, but their system calls fail (`write` ENOTDIR, `exit` EFAULT under strace), not analyzed; checked in narrow mode (see below) |

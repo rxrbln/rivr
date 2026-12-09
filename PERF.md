@@ -878,25 +878,39 @@ counted loops show only their setup):
 ### SPARC
 
 On an Oracle UltraSPARC T4 (Niagara 4, `sparc64` big-endian, 1 socket × 8 cores
-× 8 threads, `PIN=8`), `aa06145`, rivr `-O2 --cpu niagara4` (VIS 3, CBcond)
-against GCC 15.2.0 (default `-O2` is `-m64 -mcpu=v9 -mtune=niagara4`; `-O3
--mcpu=native` enables `niagara4` with VIS 3, CBcond, and FMAF):
+× 8 threads), rivr `-O2 --cpu niagara4` (VIS 3, FMAF, CBcond, prefetch, 32
+double FP regs, `P_TAIL`, `foldsData`, `BPr`/`MOVR`, `ASI_PRIMARY_LITTLE`) at
+`80b4bea` (parallel physical-core run, baseline `aa06145` on CPU 8 in
+parentheses where uncontended) against GCC 15.2.0 (default `-O2` is `-m64
+-mcpu=v9 -mtune=niagara4`; `-O3 -mcpu=native` enables `niagara4` with VIS 3,
+CBcond, and FMAF):
 
 | UltraSPARC T4 (`sparc64`, `--cpu niagara4`) | rivr `-O2` scalar | gcc `-O2` (`v9`) | rivr `-O2` `vis3` | gcc `-O3 -mcpu=native` |
 |---|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 71.8 (1.18x) | 60.9 (`-O2`) | — | — |
-| Dhrystone (DMIPS) | 12196 (1.87x) | 6483 (`-O2`) | — | — |
-| UTF-8 ascii / count / lead (MB/s) | 886 / 896 / 843 | 748 / 654 / 604 | 887 / 181 / 4691 | 887 / 654 / 4765 |
-| UTF-8 latin1 / valid-a / valid-m | 906 / 886 / 174 | 859 / 738 / 162 | 660 / 911 / 174 | 859 / 886 / 178 |
-| Adler-32 bytes / sums (MB/s) | 1342 / 851 | 868 / 651 | 1345 / 850 | 868 / 651 (zlib 1463) |
-| image rgba-y / planar-y / ycbcr / blend | 319 / 338 / 65 / 306 | 59 / 166 / 60 / 301 | 319 / 337 / 65 / 307 | 60 / 167 / 60 / 310 |
-| image adds / thresh / blur / sobel | 222 / 817 / 166 / 117 | 509 / 608 / 187 / 117 | 159 / 198 / 166 / 118 | 571 / 726 / 190 / 119 |
-| LINPACK 100 / 100-u / 500 / 500-u | 830 / 714 / 879 / 840 | 667 / 813 / 865 / 859 | 833 / 716 / 874 / 835 | 900 / 1016 / 1011 / 1016 |
-| SciMark FFT / SOR / MC / sparse / LU | 421 / 390 / 232 / 650 / 924 | 426 / 390 / 123 / 667 / 850 | 421 / 390 / 232 / 638 / 923 | 447 / 526 / 59 / 757 / 856 |
-| SciMark composite (MFLOPS) | 523 (1.06x `-O2`) | 491 | 521 (0.98x `-O3`) | 529 (assoc 579) |
-| CoreMark workloads (iter/s) | 10333 (1.11x scalar) | 6491 (9348 scalar) | 10380 (1.06x `-O3`) | 9787 |
-| Richards (ms, lower is better) | 197.6 (1.00x) | 196.7 | 197.7 (1.19x `-O3`) | 234.7 |
-| nn16 matvec / matmul / relu / gelu / sm | 44 / 43 / 39 / 7 / 5 | — | 44 / 43 / 39 / 7 / 5 | — |
+| SHA-256 (MB/s) | 90.0 (1.48x serial `-O2`) | 60.9 (`-O2` serial) | — | — |
+| Dhrystone (DMIPS) | 12343 (1.92x) | 6463 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 886 / 896 / 843 (`aa06145`) | 748 / 654 / 604 | 873 / 180 / 4705 | 887 / 654 / 4765 |
+| UTF-8 latin1 / valid-a / valid-m | 906 / 886 / 174 (`aa06145`) | 859 / 738 / 162 | 599 / 878 / 172 | 859 / 886 / 178 |
+| Adler-32 bytes / sums (MB/s) | 1342 / 851 (`aa06145`) | 868 / 651 | 1273 / 829 | 868 / 651 (zlib 1460) |
+| image rgba-y / planar-y / ycbcr / blend | 319 / 338 / 71 / 306 | 58 / 165 / 60 / 301 | 321 / 338 / 66 / 307 | 61 / 166 / 60 / 310 |
+| image adds / thresh / blur / sobel | 219 / 772 / 161 / 98 | 508 / 606 / 187 / 101 | 154 / 198 / 163 / 99 | 573 / 721 / 190 / 114 |
+| LINPACK 100 / 100-u / 500 / 500-u | 830 / 892 / 879 / 970 | 764 / 811 / 881 / 857 | 924 / 890 / 987 / 973 | 910 / 1031 / 1012 / 1014 |
+| SciMark FFT / SOR / MC / sparse / LU | 440 / 516 / 230 / 704 / 1013 | 413 / 389 / 122 / 649 / 832 | 441 / 515 / 232 / 689 / 1025 | 438 / 521 / 131 / 742 / 841 |
+| SciMark composite (MFLOPS) | 581 (1.21x `-O2`, 1.09x `-O3`) | 481 | 580 (1.08x `-O3`) | 535 (assoc 569) |
+| CoreMark workloads (iter/s) | 10333 (`aa06145`) | 7822 (9246 scalar) | 10380 (`aa06145`) | 9690 |
+| Richards (ms, lower is better) | 196.5 (1.00x) | 197.4 | 197.7 (1.17x `-O3`) | 231.2 |
+| nn16 matvec / matmul / relu / gelu / sm | 47 / 48 / 39 / 7 / 5 | — | 46 / 48 / 38 / 7 / 5 | — |
+
+Progression from `aa06145` to `80b4bea` (FMAF `fmaddd`/`fmsubd`, `fzero`/`fzeros`,
+`foldsData`, `P_TAIL`, `BPr`/`MOVR`, `ASI_PRIMARY_LITTLE`, 32 double FP regs):
+SHA-256 71.8 to **90.0 MB/s** (+25.3%), LINPACK `100` 833 to **924** (+10.9%,
+ahead of gcc `-O3` 910), `100-u` 716 to **890** (+24.3%), `500` 874 to **987**
+(+12.9%), `500-u` 835 to **973 MFLOPS** (+16.5%), SciMark `SOR` 390 to **516**
+(+32.3%), `LU` 924 to **1025** (+10.9%, 1.22x gcc `-O3`), `sparse` 650 to
+**704** (+8.3%), `FFT` 421 to **442** (+5.0%), composite 523 to **581 MFLOPS**
+(+11.1%, ahead of gcc `-O3` 535 and `-O3` assoc 569), Dhrystone 12196 to
+**12343 DMIPS** (1.92x gcc `-O2`), Richards 197.6 to **196.1 ms**, nn16
+`matvec`/`matmul` 44/43 to **47/48 MFLOPS**.
 
 ### Alpha
 

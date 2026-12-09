@@ -87,7 +87,7 @@ tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "${REMOTE_LOCK:+exec 9> $REMOT
 				sleep 0.2
 			done
 			[ -z \"\$c\" ] && c=\${cores[\${#pids[@]}]}
-			(PIN=\$c eval \"\${cmds[\$i]}\") > \$d/out.\$i 2>&1 &
+			taskset -c \$c bash -c \"PIN=\$c \${cmds[\$i]}\" > \$d/out.\$i 2>&1 &
 			pids+=(\$!) slot+=(\$c) c=
 		done
 		for p in \"\${pids[@]}\"; do wait \$p || rc=1; done
