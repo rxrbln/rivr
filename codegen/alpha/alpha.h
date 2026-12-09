@@ -138,6 +138,7 @@ enum Op : u16 {
   P_J,
   P_CALL,
   P_CALLR,  // jsr through $27 (r[0])
+  P_TAIL,   // br to function sym: a sibling call (aux as P_CALL's)
   P_JR,     // jmp through r[0]
   P_LA,
   P_LAF,     // d = address of global / function sym: ldah, lda from gp (r[1])

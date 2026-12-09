@@ -503,6 +503,22 @@ struct Sel : ISel {
       put(mov(v(i), retReg(g.rets[0])));
   }
 
+  bool tailOk(Inst*) override { return true; }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    MInst c = mP(P_TAIL);
+    for (u32 k = 0; k < av.n; k++) {
+      u32 r = argReg(g.locs[k]);
+      put(mov(r, av[k]));
+      c.aux |= 1u << maskBit(r);
+    }
+    c.sym = (u32)i->imm;
+    put(c);
+  }
+
   // number in v0, arguments in a0-a5
   void syscall(Inst* i) {
     Vec<u32> av;

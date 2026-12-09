@@ -112,6 +112,7 @@ const OpInfo info[OP_COUNT] = {
     {"br", F_P, 0, 0},
     {"bsr", F_P, 0, 0},
     {"jsr", F_P, 0, 0},
+    {"br", F_P, 0, 0},
     {"jmp", F_P, 0, 0},
     {"la", F_P, 0, 0},
     {"laf", F_P, 0, 0},
@@ -254,11 +255,14 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       if (m.aux >> k & 1)
         defs.push(maskReg(k));
     break;
+  case P_TAIL:
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
         uses.push(maskReg(k));
+    if (m.op == P_TAIL)
+      break;
     for (u32 k = 0; k < 16; k++)
       if (k != 7)
         defs.push(maskReg(k));
@@ -377,7 +381,7 @@ static bool usesAt(const MInst& m) {
 }
 // instructions that transfer control or contain a branch
 static bool control(u16 op) {
-  return info[op].fmt == F_BR || op == P_J || op == P_CALL || op == P_CALLR || op == P_RET || op == P_JR ||
+  return info[op].fmt == F_BR || op == P_J || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == P_JR ||
          op == P_SYS || op == P_FSET || op == P_UFLOAT || op == P_GP || op == P_LAB;
 }
 
@@ -528,7 +532,7 @@ void Alpha::finalize(MFunc& f) {
       pro.push(cfiSave(mS(STQ, SP, RA, raOff), RA, raOff - F));
     for (auto& s : saved)
       pro.push(cfiSave(mS(fp(s.first) ? STT : STQ, SP, s.first, s.second), s.first, s.second - F));
-    insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
       for (auto& s : saved)
         epi.push(cfiRestore(mI(fp(s.first) ? LDT : LDQ, s.first, SP, s.second), s.first));
       if (raOff >= 0)
@@ -674,6 +678,10 @@ struct AlphaEmitter : Emitter {
         b32(bra(OP_BSR, RA, 0));
         break;
       case P_CALLR: b32(jmp(1, RA, m.r[0], 0)); break;
+      case P_TAIL:
+        reloc(REL_BRADDR, RS_FUNC, m.sym);
+        b32(bra(OP_BR, ZERO, 0));
+        break;
       case P_JR: b32(jmp(0, ZERO, m.r[0], 0)); break;
       case P_LA:
       case P_LAF:
@@ -771,7 +779,7 @@ const char* Alpha::regName(u32 r, char* buf) {
 u8 Alpha::symKind(u16 op) {
   if (op == P_J || op == P_LAB || info[op].fmt == F_BR)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;
