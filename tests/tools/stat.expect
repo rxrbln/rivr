@@ -1,0 +1,26 @@
+== -c format regular file
+a.txt|12|512|81a0|640|-rw-r-----|regular file|1|1700000000|2023-11-14 22:13:20.000000000 +0000|'a.txt'
+-- exit 0
+== -c format empty file
+empty.txt|0|regular empty file
+-- exit 0
+== -c format directory
+sub|755|drwxr-xr-x|directory
+-- exit 0
+== -c format symlink (no -L)
+link.txt|symbolic link|'link.txt' -> 'a.txt'
+-- exit 0
+== -L dereference symlink
+link.txt|12|640|regular file
+-- exit 0
+== -c numeric fields non-empty
+ok
+== -t terse field count
+fields=16
+== default multi-line output
+  File: a.txt
+Access: (0640/-rw-r-----)
+Modify: 2023-11-14 22:13:20.000000000 +0000
+-- exit 0
+== missing file fails
+-- exit 1

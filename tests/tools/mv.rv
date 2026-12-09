@@ -1,0 +1,274 @@
+// driver: tests/tools/mv.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// mv: move (rename) files and directories, as POSIX and GNU mv
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.fs;
+
+const i64 AT_FDCWD = -100;
+const i64 EXDEV = 18;
+
+struct Opts {
+    bool force, no_clobber, verbose;
+    *u8 target_dir;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'f', "force", null, Kind.Flag, { .flag = &o.force }, "do not prompt before overwriting" },
+    { 'n', "no-clobber", null, Kind.Flag, { .flag = &o.no_clobber },
+    "do not overwrite an existing file" },
+    { 't', "target-directory", "DIRECTORY", Kind.Str, { .str = &o.target_dir },
+    "move all SOURCE arguments into DIRECTORY" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "explain what is being done" },
+];
+
+fn i64 rename_path(*u8 oldpath, *u8 newpath) return syscall(NR_RENAMEAT2, AT_FDCWD, oldpath,
+    AT_FDCWD, newpath, 0);
+
+fn Str base_name(*u8 path) {
+    Str s(path);
+    isize end = s.n;
+    while (end > 0 && s.p[end - 1] == '/')
+        end -= 1;
+    isize start = end;
+    while (start > 0 && s.p[start - 1] != '/')
+        start -= 1;
+    s.slice(start, end)
+}
+
+fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
+    i64 sfd = open(src, O_RDONLY, 0);
+    if sfd < 0 {
+        fprintf(2, "mv: cannot open '%s' for reading: %s\n", src, strerror(sfd));
+        return false;
+    }
+    defer close(sfd);
+
+    i64 mode = (st.mode & 0x1ff) as i64;
+    i64 dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if dfd < 0 {
+        unlink(dst);
+        dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    }
+    if dfd < 0 {
+        fprintf(2, "mv: cannot create regular file '%s': %s\n", dst, strerror(dfd));
+        return false;
+    }
+    defer close(dfd);
+
+    const isize BUF = 64 * 1024;
+    *u8 buf = alloc(BUF as i64);
+    defer free(buf);
+    bool ok = true;
+    while true {
+        i64 n = read(sfd, buf, BUF as i64);
+        if n < 0 {
+            fprintf(2, "mv: error reading '%s': %s\n", src, strerror(n));
+            ok = false;
+            break;
+        }
+        if (n == 0)
+            break;
+        i64 werr = 0;
+        if !write_all(dfd, buf, n as isize, &werr) {
+            fprintf(2, "mv: error writing '%s': %s\n", dst, strerror(werr));
+            ok = false;
+            break;
+        }
+    }
+    if ok {
+        chmod(dst, (st.mode & 0xfff) as i64);
+        utimens(dst, st.mtime_sec, st.mtime_nsec as i64, false);
+    }
+    ok
+}
+
+fn bool copy_tree(*u8 src, *u8 dst) {
+    Stat st;
+    i64 sr = lstat(src, &st);
+    if sr < 0 {
+        fprintf(2, "mv: cannot stat '%s': %s\n", src, strerror(sr));
+        return false;
+    }
+    if st.is_link() {
+        [4096]u8 lbuf;
+        i64 ln = readlink(src, &lbuf[0], sizeof(lbuf) as i64 - 1);
+        if ln < 0 {
+            fprintf(2, "mv: cannot read symbolic link '%s': %s\n", src, strerror(ln));
+            return false;
+        }
+        lbuf[ln as isize] = 0;
+        unlink(dst);
+        i64 r = symlink(&lbuf[0], dst);
+        if r < 0 {
+            fprintf(2, "mv: cannot create symbolic link '%s': %s\n", dst, strerror(r));
+            return false;
+        }
+        return true;
+    }
+    if st.is_dir() {
+        i64 mr = mkdir(dst, 0x1ff);
+        if mr < 0 && !(mr == -17 && is_dir(dst)) {
+            fprintf(2, "mv: cannot create directory '%s': %s\n", dst, strerror(mr));
+            return false;
+        }
+        Dir d(src);
+        if !d.ok() {
+            fprintf(2, "mv: cannot open directory '%s': %s\n", src, strerror(d.err));
+            return false;
+        }
+        Vec<*u8> names;
+        *u8 name = null;
+        u8 dtype = 0;
+        while d.next_entry(&name, &dtype) {
+            isize n = strlen(name) as isize;
+            *u8 copy = alloc(n as i64 + 1);
+            mem_copy(copy, name, n + 1);
+            names.push(copy);
+        }
+        bool ok = true;
+        String sc, dc;
+        for (isize i = 0; i < names.len(); i += 1) {
+            *u8 entry = *names.at(i);
+            sc.clear();
+            path_join(&sc, src, entry);
+            dc.clear();
+            path_join(&dc, dst, entry);
+            free(entry);
+            if (!copy_tree(sc.c(), dc.c()))
+                ok = false;
+        }
+        if ok {
+            chmod(dst, (st.mode & 0xfff) as i64);
+            utimens(dst, st.mtime_sec, st.mtime_nsec as i64, false);
+        }
+        return ok;
+    }
+    copy_file(src, dst, &st)
+}
+
+fn bool remove_tree(*u8 path) {
+    Stat st;
+    i64 sr = lstat(path, &st);
+    if sr < 0 {
+        fprintf(2, "mv: cannot remove '%s': %s\n", path, strerror(sr));
+        return false;
+    }
+    if st.is_dir() {
+        Dir d(path);
+        if !d.ok() {
+            fprintf(2, "mv: cannot open directory '%s': %s\n", path, strerror(d.err));
+            return false;
+        }
+        Vec<*u8> names;
+        *u8 name = null;
+        u8 dtype = 0;
+        while d.next_entry(&name, &dtype) {
+            isize n = strlen(name) as isize;
+            *u8 copy = alloc(n as i64 + 1);
+            mem_copy(copy, name, n + 1);
+            names.push(copy);
+        }
+        bool ok = true;
+        String sub;
+        for (isize i = 0; i < names.len(); i += 1) {
+            *u8 entry = *names.at(i);
+            sub.clear();
+            path_join(&sub, path, entry);
+            free(entry);
+            if (!remove_tree(sub.c()))
+                ok = false;
+        }
+        if ok {
+            i64 rr = rmdir(path);
+            if rr < 0 {
+                fprintf(2, "mv: cannot remove '%s': %s\n", path, strerror(rr));
+                return false;
+            }
+        }
+        return ok;
+    }
+    i64 ur = unlink(path);
+    if ur < 0 {
+        fprintf(2, "mv: cannot remove '%s': %s\n", path, strerror(ur));
+        return false;
+    }
+    true
+}
+
+fn bool move_one(*u8 src, *u8 dst) {
+    if o.no_clobber && !o.force {
+        Stat dst_st;
+        if (lstat(dst, &dst_st) == 0)
+            return true;
+    }
+
+    i64 r = rename_path(src, dst);
+    if r == -EXDEV {
+        if (!copy_tree(src, dst))
+            return false;
+        if (!remove_tree(src))
+            return false;
+    } else if r < 0 {
+        fprintf(2, "mv: cannot move '%s' to '%s': %s\n", src, dst, strerror(r));
+        return false;
+    }
+
+    if (o.verbose)
+        printf("renamed '%s' -> '%s'\n", src, dst);
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("mv",
+        "[OPTION]... SOURCE DEST\n  or:  mv [OPTION]... SOURCE... DIRECTORY\n  or:  mv [OPTION]... -t DIRECTORY SOURCE...",
+        "Rename SOURCE to DEST, or move SOURCE(s) to DIRECTORY.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing file operand");
+
+    isize status = 0;
+    if o.target_dir != null {
+        if (!is_dir(o.target_dir))
+            fail("target '%s' is not a directory", o.target_dir);
+        String dst;
+        for (isize i = 0; i < a.operands; i += 1) {
+            *u8 src = a.operand(i);
+            dst.clear();
+            path_join(&dst, o.target_dir, base_name(src));
+            if (!move_one(src, dst.c()))
+                status = 1;
+        }
+        return status;
+    }
+
+    if (a.operands == 1)
+        usage_error("missing destination file operand after '%s'", a.operand(0));
+
+    *u8 last = a.operand(a.operands - 1);
+    if (a.operands == 2 && !is_dir(last))
+        return if (move_one(a.operand(0), last)) 0 else 1;
+    if (!is_dir(last))
+        fail("target '%s' is not a directory", last);
+
+    String dst;
+    for (isize i = 0; i < a.operands - 1; i += 1) {
+        *u8 src = a.operand(i);
+        dst.clear();
+        path_join(&dst, last, base_name(src));
+        if (!move_one(src, dst.c()))
+            status = 1;
+    }
+    status
+}

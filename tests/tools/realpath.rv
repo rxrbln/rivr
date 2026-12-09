@@ -1,0 +1,184 @@
+// driver: tests/tools/realpath.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// realpath: print the resolved path, as GNU realpath
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.fs;
+
+struct Opts {
+    bool exist, missing, no_symlinks, zero;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'e', "canonicalize-existing", null, Kind.Flag, { .flag = &o.exist },
+    "all components of the path must exist" },
+    { 'm', "canonicalize-missing", null, Kind.Flag, { .flag = &o.missing },
+    "no path components need exist or be a directory" },
+    { 's', "no-symlinks", null, Kind.Flag, { .flag = &o.no_symlinks }, "don't expand symlinks" },
+    { 0, "strip", null, Kind.Flag, { .flag = &o.no_symlinks }, "don't expand symlinks" },
+    { 'z', "zero", null, Kind.Flag, { .flag = &o.zero },
+    "end each output line with NUL, not newline" },
+];
+
+fn pop_component(*String out) {
+    if out.len() > 1 {
+        Str ov = out.view();
+        isize sl = ov.rfind_byte('/');
+        isize cut = if (sl == 0) 1 else sl;
+        out.erase(cut, out.len() - cut);
+    }
+}
+
+fn bool resolve_path(*u8 path, *String out, *i64 err) {
+    if path[0] == 0 {
+        *err = 2;
+        return false;
+    }
+
+    out.clear();
+    if path[0] == '/' {
+        out.push('/');
+    } else {
+        [4096]u8 cwd;
+        i64 r = getcwd(&cwd[0], sizeof(cwd));
+        if r < 0 {
+            *err = -r;
+            return false;
+        }
+        out.append(&cwd[0]);
+    }
+
+    String rem;
+    rem.append(path);
+    isize pos = 0, links = 0;
+    bool missing_seen = false;
+    while pos < rem.len() {
+        while (pos < rem.len() && rem.at(pos) == '/')
+            pos += 1;
+        if (pos >= rem.len())
+            break;
+        isize start = pos;
+        while (pos < rem.len() && rem.at(pos) != '/')
+            pos += 1;
+        isize clen = pos - start;
+
+        if (clen == 1 && rem.at(start) == '.')
+            continue;
+        if clen == 2 && rem.at(start) == '.' && rem.at(start + 1) == '.' {
+            pop_component(out);
+            continue;
+        }
+
+        isize prev_n = out.len();
+        if (out.len() > 1)
+            out.push('/');
+        *u8 rp = rem.c();
+        out.append(&rp[start], clen);
+
+        if (o.no_symlinks)
+            continue;
+        if (missing_seen)
+            continue;
+
+        Stat st;
+        i64 sr = lstat(out.c(), &st);
+        if sr < 0 {
+            if o.missing && sr == -2 {
+                missing_seen = true;
+                continue;
+            }
+            if !o.exist && sr == -2 {
+                isize rest = pos;
+                while (rest < rem.len() && rem.at(rest) == '/')
+                    rest += 1;
+                if (rest == rem.len())
+                    return true;
+            }
+            *err = -sr;
+            return false;
+        }
+
+        if st.is_link() {
+            links += 1;
+            if links > 40 {
+                *err = 40;
+                return false;
+            }
+            [4096]u8 lbuf;
+            i64 ln = readlink(out.c(), &lbuf[0], sizeof(lbuf) as i64 - 1);
+            if ln < 0 {
+                *err = -ln;
+                return false;
+            }
+            lbuf[ln as isize] = 0;
+
+            String next_rem;
+            next_rem.append(&lbuf[0], ln as isize);
+            if pos < rem.len() {
+                next_rem.push('/');
+                next_rem.append(&rp[pos], rem.len() - pos);
+            }
+            rem.swap(&next_rem);
+            pos = 0;
+
+            if lbuf[0] == '/' {
+                out.clear();
+                out.push('/');
+            } else {
+                out.erase(prev_n, out.len() - prev_n);
+            }
+        } else if !st.is_dir() {
+            isize rest = pos;
+            while (rest < rem.len() && rem.at(rest) == '/')
+                rest += 1;
+            if rest < rem.len() && !o.missing {
+                *err = 20;
+                return false;
+            }
+        }
+    }
+
+    if o.no_symlinks && o.exist {
+        Stat st;
+        i64 sr = lstat(out.c(), &st);
+        if sr < 0 {
+            *err = -sr;
+            return false;
+        }
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("realpath", "[OPTION]... FILE...", "Print the resolved absolute file name.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+
+    Writer w(1);
+    isize status = 0;
+    String res;
+    for (isize i = 0; i < a.operands; i += 1) {
+        *u8 p = a.operand(i);
+        i64 err = 0;
+        if !resolve_path(p, &res, &err) {
+            fprintf(2, "realpath: %s: %s\n", p, strerror(err));
+            status = 1;
+            continue;
+        }
+        w.put(res.view());
+        w.byte(if (o.zero) 0 else '\n');
+    }
+    w.flush();
+    if (w.err != 0) 1 else status
+}

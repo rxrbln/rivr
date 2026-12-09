@@ -1,0 +1,320 @@
+// driver: tests/tools/stat.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// stat: display file or file system status, as GNU stat
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.fs;
+import std.time;
+
+const i64 AT_FDCWD = -100;
+const i64 AT_SYMLINK_NOFOLLOW = 0x100;
+const i64 STATX_BASIC_STATS = 0x7ff;
+
+const u32 S_IFIFO = 0x1000;
+const u32 S_IFCHR = 0x2000;
+const u32 S_IFBLK = 0x6000;
+const u32 S_IFSOCK = 0xc000;
+
+struct FullStatx {
+    u32 mask, blksize;
+    u64 attributes;
+    u32 nlink, uid, gid;
+    u16 mode, spare0;
+    u64 ino, size, blocks, attr_mask;
+    i64 atime_sec;
+    u32 atime_nsec;
+    i32 atime_pad;
+    i64 btime_sec;
+    u32 btime_nsec;
+    i32 btime_pad;
+    i64 ctime_sec;
+    u32 ctime_nsec;
+    i32 ctime_pad;
+    i64 mtime_sec;
+    u32 mtime_nsec;
+    i32 mtime_pad;
+    u32 rdev_major, rdev_minor, dev_major, dev_minor;
+    [14]u64 tail;
+}
+
+struct Opts {
+    bool deref, terse;
+    *u8 format;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'L', "dereference", null, Kind.Flag, { .flag = &o.deref }, "follow links" },
+    { 'c', "format", "FORMAT", Kind.Str, { .str = &o.format },
+    "use the specified FORMAT instead of the default" },
+    { 't', "terse", null, Kind.Flag, { .flag = &o.terse }, "print the information in terse form" },
+];
+
+fn u64 make_dev(u32 maj, u32 min) {
+    (((maj as u64) & 0xfffff000) << 32) | (((maj as u64) & 0xfff) << 8) |
+        (((min as u64) & 0xffffff00) << 12) | ((min as u64) & 0xff)
+}
+
+fn u8 type_char(u32 mode) {
+    switch mode & S_IFMT {
+    case S_IFDIR:
+        return 'd';
+    case S_IFLNK:
+        return 'l';
+    case S_IFCHR:
+        return 'c';
+    case S_IFBLK:
+        return 'b';
+    case S_IFIFO:
+        return 'p';
+    case S_IFSOCK:
+        return 's';
+    default:
+        return '-';
+    }
+}
+
+fn *u8 type_name(u32 mode, u64 size) {
+    switch mode & S_IFMT {
+    case S_IFREG:
+        return if (size == 0) "regular empty file" else "regular file";
+    case S_IFDIR:
+        return "directory";
+    case S_IFLNK:
+        return "symbolic link";
+    case S_IFCHR:
+        return "character special file";
+    case S_IFBLK:
+        return "block special file";
+    case S_IFIFO:
+        return "fifo";
+    case S_IFSOCK:
+        return "socket";
+    default:
+        return "weird file";
+    }
+}
+
+fn format_mode(u32 mode, *u8 buf) {
+    buf[0] = type_char(mode);
+    buf[1] = if ((mode & 0x100) != 0) 'r' else '-';
+    buf[2] = if ((mode & 0x80) != 0) 'w' else '-';
+    buf[3] = if ((mode & 0x800) != 0) (if ((mode & 0x40) !=
+        0) 's' else 'S') else (if ((mode & 0x40) != 0) 'x' else '-');
+    buf[4] = if ((mode & 0x20) != 0) 'r' else '-';
+    buf[5] = if ((mode & 0x10) != 0) 'w' else '-';
+    buf[6] = if ((mode & 0x400) != 0) (if ((mode & 0x8) !=
+        0) 's' else 'S') else (if ((mode & 0x8) != 0) 'x' else '-');
+    buf[7] = if ((mode & 0x4) != 0) 'r' else '-';
+    buf[8] = if ((mode & 0x2) != 0) 'w' else '-';
+    buf[9] = if ((mode & 0x200) != 0) (if ((mode & 0x1) !=
+        0) 't' else 'T') else (if ((mode & 0x1) != 0) 'x' else '-');
+    buf[10] = 0;
+}
+
+fn format_time(i64 sec, u32 nsec, *u8 buf, isize cap) {
+    CivilDate dt = civil_from_epoch(sec);
+    snprintf(buf, cap, "%04d-%02d-%02d %02d:%02d:%02d.%09u +0000", dt.year, dt.month, dt.day,
+        dt.hour, dt.min, dt.sec, nsec);
+}
+
+fn put_quoted_name(*Writer w, *u8 path, u32 mode) {
+    w.byte('\'');
+    w.put(path);
+    w.byte('\'');
+    if (mode & S_IFMT) == S_IFLNK {
+        [4096]u8 lbuf;
+        i64 ln = readlink(path, &lbuf[0], sizeof(lbuf) as i64 - 1);
+        if ln >= 0 {
+            lbuf[ln as isize] = 0;
+            w.put(" -> '");
+            w.put(&lbuf[0]);
+            w.byte('\'');
+        }
+    }
+}
+
+fn print_format(*Writer w, *u8 fmt, *u8 path, *FullStatx sx) {
+    u32 mode = sx.mode as u32;
+    [64]u8 buf;
+    for (isize i = 0; fmt[i] != 0; i += 1) {
+        if fmt[i] == '\\' && fmt[i + 1] != 0 {
+            i += 1;
+            switch fmt[i] {
+            case 'n':
+                w.byte('\n');
+            case 't':
+                w.byte('\t');
+            case 'r':
+                w.byte('\r');
+            case '\\':
+                w.byte('\\');
+            default:
+                w.byte('\\');
+                w.byte(fmt[i]);
+            }
+            continue;
+        }
+        if fmt[i] != '%' || fmt[i + 1] == 0 {
+            w.byte(fmt[i]);
+            continue;
+        }
+        i += 1;
+        switch fmt[i] {
+        case '%':
+            w.byte('%');
+        case 'n':
+            w.put(path);
+        case 'N':
+            put_quoted_name(w, path, mode);
+        case 's':
+            snprintf(&buf[0], sizeof(buf), "%u", sx.size);
+            w.put(&buf[0]);
+        case 'b':
+            snprintf(&buf[0], sizeof(buf), "%u", sx.blocks);
+            w.put(&buf[0]);
+        case 'B':
+            w.put("512");
+        case 'f':
+            snprintf(&buf[0], sizeof(buf), "%x", mode);
+            w.put(&buf[0]);
+        case 'a':
+            snprintf(&buf[0], sizeof(buf), "%o", mode & 0xfff);
+            w.put(&buf[0]);
+        case 'A':
+            format_mode(mode, &buf[0]);
+            w.put(&buf[0]);
+        case 'F':
+            w.put(type_name(mode, sx.size));
+        case 'u':
+            snprintf(&buf[0], sizeof(buf), "%u", sx.uid);
+            w.put(&buf[0]);
+        case 'g':
+            snprintf(&buf[0], sizeof(buf), "%u", sx.gid);
+            w.put(&buf[0]);
+        case 'h':
+            snprintf(&buf[0], sizeof(buf), "%u", sx.nlink);
+            w.put(&buf[0]);
+        case 'i':
+            snprintf(&buf[0], sizeof(buf), "%u", sx.ino);
+            w.put(&buf[0]);
+        case 'd':
+            snprintf(&buf[0], sizeof(buf), "%u", make_dev(sx.dev_major, sx.dev_minor));
+            w.put(&buf[0]);
+        case 'D':
+            snprintf(&buf[0], sizeof(buf), "%x", make_dev(sx.dev_major, sx.dev_minor));
+            w.put(&buf[0]);
+        case 'o':
+            snprintf(&buf[0], sizeof(buf), "%u", sx.blksize);
+            w.put(&buf[0]);
+        case 't':
+            snprintf(&buf[0], sizeof(buf), "%x", sx.rdev_major);
+            w.put(&buf[0]);
+        case 'T':
+            snprintf(&buf[0], sizeof(buf), "%x", sx.rdev_minor);
+            w.put(&buf[0]);
+        case 'X':
+            snprintf(&buf[0], sizeof(buf), "%d", sx.atime_sec);
+            w.put(&buf[0]);
+        case 'Y':
+            snprintf(&buf[0], sizeof(buf), "%d", sx.mtime_sec);
+            w.put(&buf[0]);
+        case 'Z':
+            snprintf(&buf[0], sizeof(buf), "%d", sx.ctime_sec);
+            w.put(&buf[0]);
+        case 'W':
+            snprintf(&buf[0], sizeof(buf), "%d", sx.btime_sec);
+            w.put(&buf[0]);
+        case 'x':
+            format_time(sx.atime_sec, sx.atime_nsec, &buf[0], sizeof(buf));
+            w.put(&buf[0]);
+        case 'y':
+            format_time(sx.mtime_sec, sx.mtime_nsec, &buf[0], sizeof(buf));
+            w.put(&buf[0]);
+        case 'z':
+            format_time(sx.ctime_sec, sx.ctime_nsec, &buf[0], sizeof(buf));
+            w.put(&buf[0]);
+        default:
+            w.byte('%');
+            w.byte(fmt[i]);
+        }
+    }
+    w.byte('\n');
+}
+
+fn print_default(*Writer w, *u8 path, *FullStatx sx) {
+    u32 mode = sx.mode as u32;
+    [16]u8 mbuf;
+    format_mode(mode, &mbuf[0]);
+    [64]u8 abuf, mtime_buf, cbuf;
+    format_time(sx.atime_sec, sx.atime_nsec, &abuf[0], sizeof(abuf));
+    format_time(sx.mtime_sec, sx.mtime_nsec, &mtime_buf[0], sizeof(mtime_buf));
+    format_time(sx.ctime_sec, sx.ctime_nsec, &cbuf[0], sizeof(cbuf));
+    u64 dev = make_dev(sx.dev_major, sx.dev_minor);
+
+    w.put("  File: ");
+    if ((mode & S_IFMT) == S_IFLNK)
+        put_quoted_name(w, path, mode);
+    else
+        w.put(path);
+    w.byte('\n');
+
+    [256]u8 line;
+    snprintf(&line[0], sizeof(line), "  Size: %-10u\tBlocks: %-10u IO Block: %-6u %s\n", sx.size,
+        sx.blocks, sx.blksize, type_name(mode, sx.size));
+    w.put(&line[0]);
+
+    snprintf(&line[0], sizeof(line), "Device: %xh/%ud\tInode: %-11u Links: %u\n", dev, dev, sx.ino,
+        sx.nlink);
+    w.put(&line[0]);
+
+    snprintf(&line[0], sizeof(line), "Access: (%04o/%s)  Uid: (%5u)   Gid: (%5u)\n", mode & 0xfff,
+        &mbuf[0], sx.uid, sx.gid);
+    w.put(&line[0]);
+
+    snprintf(&line[0], sizeof(line), "Access: %s\nModify: %s\nChange: %s\n", &abuf[0],
+        &mtime_buf[0], &cbuf[0]);
+    w.put(&line[0]);
+}
+
+fn bool stat_one(*Writer w, *u8 path) {
+    FullStatx sx;
+    i64 flags = if (o.deref) 0 else AT_SYMLINK_NOFOLLOW;
+    i64 r = syscall(NR_STATX, AT_FDCWD, path, flags, STATX_BASIC_STATS, &sx);
+    if r < 0 {
+        fprintf(2, "stat: cannot statx '%s': %s\n", path, strerror(r));
+        return false;
+    }
+
+    if (o.format != null)
+        print_format(w, o.format, path, &sx);
+    else if (o.terse)
+        print_format(w, "%n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o", path, &sx);
+    else
+        print_default(w, path, &sx);
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("stat", "[OPTION]... FILE...", "Display file status.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+
+    Writer w(1);
+    isize status = 0;
+    for (isize i = 0; i < a.operands; i += 1)
+        if (!stat_one(&w, a.operand(i)))
+            status = 1;
+    w.flush();
+    if (w.err != 0) 1 else status
+}

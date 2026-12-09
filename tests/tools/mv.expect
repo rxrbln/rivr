@@ -1,0 +1,17 @@
+== simple rename
+-- exit 0 old=no new=alpha
+== -v verbose
+renamed 'a2.txt' -> 'a3.txt'
+-- exit 0 content=alpha
+== -n no-clobber
+-- exit 0 src=yes dst=existing
+== -f overwrite
+-- exit 0 src=no dst=beta
+== multiple into directory
+-- exit 0 a3=alpha c=gamma
+== -t target directory
+-- exit 0 exist=beta keep=keep
+== rename directory
+-- exit 0 old=no deep=deep
+== missing source fails
+-- exit 1

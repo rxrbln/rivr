@@ -59,6 +59,7 @@ pub const i64 NR_UTIMENSAT = 475;
 pub const i64 NR_DUP3 = 487;
 pub const i64 NR_PIPE2 = 488;
 pub const i64 NR_ACCEPT4 = 502;
+pub const i64 NR_RENAMEAT2 = 510;
 pub const i64 NR_STATX = 522;
 
 // open and mmap flags (asm/fcntl.h, asm/mman.h)

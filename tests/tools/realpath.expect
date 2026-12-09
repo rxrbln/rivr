@@ -1,0 +1,25 @@
+== dot and dotdot
+BASE/a/b/file.txt
+-- exit 0
+== symlink chain
+BASE/a/b/file.txt
+-- exit 0
+== -s no-symlinks
+BASE/link2
+-- exit 0
+== default missing final component ok
+BASE/a/b/newfile
+-- exit 0
+== -e missing fails
+-- exit 1
+== -e existing succeeds
+BASE/a/b/file.txt
+-- exit 0
+== -m missing intermediate ok
+BASE/no/dir/file
+-- exit 0
+== -z zero delimiter
+BASE/a/b/file.txt|BASE/a/b/file.txt|
+-- exit 0
+== dangling symlink with -e fails
+-- exit 1

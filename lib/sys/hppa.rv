@@ -60,6 +60,7 @@ pub const i64 NR_UTIMENSAT = 301;
 pub const i64 NR_DUP3 = 312;
 pub const i64 NR_PIPE2 = 313;
 pub const i64 NR_ACCEPT4 = 320;
+pub const i64 NR_RENAMEAT2 = 337;
 pub const i64 NR_STATX = 349;
 
 pub const i64 O_RDONLY = 0;

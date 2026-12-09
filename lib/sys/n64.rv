@@ -61,4 +61,5 @@ pub const i64 NR_DUP3 = 5286;
 pub const i64 NR_PIPE2 = 5287;
 pub const i64 NR_ACCEPT4 = 5293;
 pub const i64 NR_GETDENTS64 = 5308;
+pub const i64 NR_RENAMEAT2 = 5311;
 pub const i64 NR_STATX = 5326;
