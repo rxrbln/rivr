@@ -1,0 +1,507 @@
+// driver: tests/tools/telnet.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// telnet: minimal RFC 854 telnet client
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.args;
+import std.errno;
+import std.io;
+import std.net;
+import std.string;
+import std.termios;
+
+const i64 NR_RT_SIGACTION = 13;
+const i64 NR_PPOLL = 271;
+
+const i64 EINTR = 4;
+const i64 EAGAIN = 11;
+const i64 F_GETFL = 3;
+const i64 F_SETFL = 4;
+const i64 O_NONBLOCK = 0x800;
+const i64 SIGPIPE = 13;
+
+const i16 POLLIN = 0x0001;
+const i16 POLLOUT = 0x0004;
+const i16 POLLERR = 0x0008;
+const i16 POLLHUP = 0x0010;
+const i16 POLLNVAL = 0x0020;
+
+const u32 TERM_ECHO = 0x0008;
+
+const isize IO_BUF = 4 * 1024;
+const isize MAX_QUEUE = 64 * 1024;
+
+// RFC 854 telnet command and option bytes
+const u8 IAC = 255;
+const u8 DONT = 254;
+const u8 DO = 253;
+const u8 WONT = 252;
+const u8 WILL = 251;
+const u8 SB = 250;
+const u8 AYT = 246;
+const u8 BRK = 243;
+const u8 SE = 240;
+
+const u8 OPT_ECHO = 1;
+const u8 OPT_SGA = 3;
+
+struct Opts {
+    *u8 escape;
+}
+
+Opts o = { .escape = "^]" };
+
+const []Opt OPTS = [
+    { 'e', "escape", "CHAR", Kind.Str, { .str = &o.escape },
+    "escape character (default ^], empty disables)" },
+];
+
+struct PollFd {
+    i32 fd;
+    i16 events, revents;
+}
+
+struct KernelSigAction {
+    u64 handler, flags, restorer, mask;
+}
+
+struct Buf {
+    *u8 p;
+    isize n, cap;
+
+    ~Buf() {
+        free(p);
+    }
+
+    fn reserve(isize need) {
+        if (need <= cap)
+            return;
+        isize nc = max(cap * 2, IO_BUF);
+        while (nc < need)
+            nc *= 2;
+        *u8 q = alloc(nc as i64);
+        if (q == null)
+            throw "telnet: out of memory";
+        if (n > 0)
+            mem_copy(q, p, n);
+        free(p);
+        p = q;
+        cap = nc;
+    }
+
+    fn push(u8 b) {
+        reserve(n + 1);
+        p[n] = b;
+        n += 1;
+    }
+
+    fn push3(u8 a, u8 b, u8 c) {
+        reserve(n + 3);
+        p[n] = a;
+        p[n + 1] = b;
+        p[n + 2] = c;
+        n += 3;
+    }
+
+    fn consume(isize k) {
+        if k >= n {
+            n = 0;
+        } else if k > 0 {
+            mem_move(p, &p[k], n - k);
+            n -= k;
+        }
+    }
+}
+
+enum RxState { Data, Cr, Iac, Will, Wont, Do, Dont, Sb, SbIac }
+
+struct Session {
+    i64 sock;
+    i32 esc;
+    bool interactive, remote_echo, stdin_eof, sock_eof, half_closed;
+    RxState state;
+    Buf to_sock, to_out;
+    Tty tty;
+}
+
+fn ignore_sigpipe() {
+    KernelSigAction sa;
+    sa.handler = 1;  // SIG_IGN
+    syscall(NR_RT_SIGACTION, SIGPIPE, &sa, 0, 8);
+}
+
+fn bool set_nonblock(i64 fd) {
+    i64 fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0)
+        return false;
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK) >= 0
+}
+
+fn set_local_echo(*Tty tty, bool on) {
+    if (!tty.active)
+        return;
+    Termios m = tty.orig;
+    cfmakeraw(&m);
+    if (on)
+        m.c_lflag |= TERM_ECHO;
+    tcsetattr(tty.fd, &m);
+}
+
+fn bool parse_escape(*u8 s, *i32 out) {
+    if s[0] == 0 {
+        *out = -1;
+        return true;
+    }
+    if s[0] == '^' && s[1] != 0 && s[2] == 0 {
+        u8 c = s[1];
+        if c == '?' {
+            *out = 0x7f;
+            return true;
+        }
+        if (c >= 'a' && c <= 'z')
+            c -= 32;
+        if c >= '@' && c <= '_' {
+            *out = (c - '@') as i32;
+            return true;
+        }
+        return false;
+    }
+    if s[1] == 0 {
+        *out = s[0] as i32;
+        return true;
+    }
+    false
+}
+
+fn queue_reply(*Session s, u8 cmd, u8 opt) {
+    if (!s.half_closed)
+        s.to_sock.push3(IAC, cmd, opt);
+}
+
+// feed incoming bytes from the socket through the RFC 854 state machine
+fn process_rx(*Session s, *u8 data, isize len) {
+    for (isize i = 0; i < len; i += 1) {
+        u8 b = data[i];
+        switch s.state {
+        case RxState.Data:
+            if b == IAC {
+                s.state = RxState.Iac;
+            } else if b == '\r' {
+                s.to_out.push('\r');
+                s.state = RxState.Cr;
+            } else {
+                s.to_out.push(b);
+            }
+        case RxState.Cr:
+            if b == 0 {
+                s.state = RxState.Data;
+            } else if b == IAC {
+                s.state = RxState.Iac;
+            } else if b == '\r' {
+                s.to_out.push('\r');
+            } else {
+                s.to_out.push(b);
+                s.state = RxState.Data;
+            }
+        case RxState.Iac:
+            switch b {
+            case IAC:
+                s.to_out.push(IAC);
+                s.state = RxState.Data;
+            case WILL:
+                s.state = RxState.Will;
+            case WONT:
+                s.state = RxState.Wont;
+            case DO:
+                s.state = RxState.Do;
+            case DONT:
+                s.state = RxState.Dont;
+            case SB:
+                s.state = RxState.Sb;
+            default:
+                s.state = RxState.Data;
+            }
+        case RxState.Will:
+            if b == OPT_ECHO {
+                queue_reply(s, DO, b);
+                s.remote_echo = true;
+                set_local_echo(&s.tty, false);
+            } else if b == OPT_SGA {
+                queue_reply(s, DO, b);
+            } else {
+                queue_reply(s, DONT, b);
+            }
+            s.state = RxState.Data;
+        case RxState.Wont:
+            if b == OPT_ECHO {
+                s.remote_echo = false;
+                set_local_echo(&s.tty, true);
+            }
+            s.state = RxState.Data;
+        case RxState.Do:
+            if (b == OPT_SGA)
+                queue_reply(s, WILL, b);
+            else
+                queue_reply(s, WONT, b);
+            s.state = RxState.Data;
+        case RxState.Dont:
+            s.state = RxState.Data;
+        case RxState.Sb:
+            if (b == IAC)
+                s.state = RxState.SbIac;
+        case RxState.SbIac:
+            if (b == SE)
+                s.state = RxState.Data;
+            else
+                s.state = RxState.Sb;
+        }
+    }
+}
+
+fn bool flush_out_sync(*Session s) {
+    if (s.to_out.n == 0)
+        return true;
+    bool ok = write_all(1, s.to_out.p, s.to_out.n);
+    s.to_out.n = 0;
+    ok
+}
+
+fn bool read_prompt_line(*String out) {
+    out.clear();
+    while true {
+        u8 ch = 0;
+        i64 r = read(0, &ch, 1);
+        if (r == -EINTR)
+            continue;
+        if (r <= 0)
+            return out.len() > 0;
+        if (ch == '\n')
+            return true;
+        if (ch != '\r')
+            out.push(ch);
+    }
+    false
+}
+
+// interactive escape command prompt; returns false to close the session
+fn bool handle_escape(*Session s) {
+    flush_out_sync(s);
+    if (s.tty.active)
+        tcsetattr(s.tty.fd, &s.tty.orig);
+
+    String line;
+    Str cmd_q("q");
+    Str cmd_quit("quit");
+    Str cmd_c("c");
+    Str cmd_close("close");
+    Str cmd_ayt("send ayt");
+    Str cmd_brk("send brk");
+    while true {
+        put("\ntelnet> ");
+        if (!read_prompt_line(&line))
+            return false;
+        Str raw = line.view();
+        Str cmd = raw.trim();
+        if (cmd.n == 0)
+            break;
+        if (cmd.eq(cmd_q) || cmd.eq(cmd_quit) || cmd.eq(cmd_c) || cmd.eq(cmd_close))
+            return false;
+        if cmd.eq(cmd_ayt) {
+            if !s.half_closed {
+                s.to_sock.push(IAC);
+                s.to_sock.push(AYT);
+            }
+            break;
+        }
+        if cmd.eq(cmd_brk) {
+            if !s.half_closed {
+                s.to_sock.push(IAC);
+                s.to_sock.push(BRK);
+            }
+            break;
+        }
+        print("?Invalid command");
+    }
+
+    set_local_echo(&s.tty, !s.remote_echo);
+    true
+}
+
+// feed bytes read from stdin, escaping IAC and handling the interactive escape key
+fn bool process_tx(*Session s, *u8 data, isize len) {
+    for (isize i = 0; i < len; i += 1) {
+        u8 b = data[i];
+        if s.interactive && s.esc >= 0 && b as i32 == s.esc {
+            if (!handle_escape(s))
+                return false;
+            continue;
+        }
+        if (b == IAC)
+            s.to_sock.push(IAC);
+        s.to_sock.push(b);
+    }
+    true
+}
+
+fn maybe_half_close(*Session s) {
+    if s.stdin_eof && !s.half_closed && s.to_sock.n == 0 {
+        sock_shutdown(s.sock, SHUT_WR);
+        s.half_closed = true;
+    }
+}
+
+fn run_session(*Session s) {
+    [IO_BUF]u8 buf;
+    [3]PollFd pfds;
+
+    while !s.sock_eof || s.to_out.n > 0 {
+        maybe_half_close(s);
+
+        isize nfds = 0;
+        isize sock_idx = -1, in_idx = -1, out_idx = -1;
+
+        if !s.sock_eof {
+            i16 ev = POLLIN;
+            if (s.to_sock.n > 0 && !s.half_closed)
+                ev |= POLLOUT;
+            sock_idx = nfds;
+            pfds[nfds] = { .fd = s.sock as i32, .events = ev };
+            nfds += 1;
+        }
+        if !s.stdin_eof && !s.sock_eof && s.to_sock.n < MAX_QUEUE {
+            in_idx = nfds;
+            pfds[nfds] = { .fd = 0, .events = POLLIN };
+            nfds += 1;
+        }
+        if s.to_out.n > 0 {
+            out_idx = nfds;
+            pfds[nfds] = { .fd = 1, .events = POLLOUT };
+            nfds += 1;
+        }
+        if (nfds == 0)
+            break;
+
+        i64 nr = syscall(NR_PPOLL, &pfds[0], nfds as i64, 0, 0, 8);
+        if nr < 0 {
+            if (nr == -EINTR)
+                continue;
+            break;
+        }
+
+        if out_idx >= 0 {
+            i16 rev = pfds[out_idx].revents;
+            if (rev & (POLLERR | POLLNVAL)) != 0 {
+                s.to_out.n = 0;
+                break;
+            }
+            if (rev & POLLOUT) != 0 {
+                i64 w = write(1, s.to_out.p, s.to_out.n as i64);
+                if (w > 0)
+                    s.to_out.consume(w as isize);
+                else if (w < 0 && w != -EINTR && w != -EAGAIN)
+                    break;
+            }
+        }
+
+        if sock_idx >= 0 {
+            i16 rev = pfds[sock_idx].revents;
+            if (rev & (POLLIN | POLLHUP | POLLERR)) != 0 {
+                i64 r = read(s.sock, &buf[0], sizeof(buf) as i64);
+                if (r > 0)
+                    process_rx(s, &buf[0], r as isize);
+                else if (r == 0 || (r != -EINTR && r != -EAGAIN))
+                    s.sock_eof = true;
+            }
+            if !s.sock_eof && s.to_sock.n > 0 && (rev & POLLOUT) != 0 {
+                i64 w = write(s.sock, s.to_sock.p, s.to_sock.n as i64);
+                if (w > 0)
+                    s.to_sock.consume(w as isize);
+                else if (w < 0 && w != -EINTR && w != -EAGAIN)
+                    s.sock_eof = true;
+            }
+        }
+
+        if in_idx >= 0 && !s.sock_eof {
+            i16 rev = pfds[in_idx].revents;
+            if (rev & (POLLIN | POLLHUP | POLLERR)) != 0 {
+                i64 r = read(0, &buf[0], sizeof(buf) as i64);
+                if r > 0 {
+                    if (!process_tx(s, &buf[0], r as isize))
+                        break;
+                } else if r == 0 || (r != -EINTR && r != -EAGAIN) {
+                    s.stdin_eof = true;
+                }
+            }
+        }
+    }
+
+    flush_out_sync(s);
+}
+
+pub fn isize main(isize argc, **u8 argv) {
+    Args a("telnet", "[OPTION]... HOST [PORT]",
+        "Connect to a remote host using the TELNET protocol.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing host operand");
+    if (a.operands > 2)
+        usage_error("too many operands");
+
+    i32 esc = 0x1d;
+    if (!parse_escape(o.escape, &esc))
+        usage_error("invalid escape character '%s'", o.escape);
+
+    *u8 host = a.operand(0);
+    u16 port = 23;
+    if a.operands == 2 {
+        Str ps(a.operand(1));
+        i64 p, bool ok = ps.to_i64();
+        if (!ok || p < 1 || p > 65535)
+            usage_error("invalid port '%s'", a.operand(1));
+        port = p as u16;
+    }
+
+    u32 ip = 0;
+    Str hs(host);
+    if (!resolve_ipv4(hs, &ip))
+        fail("could not resolve host '%s'", host);
+
+    ignore_sigpipe();
+
+    bool interactive = isatty(0) && isatty(1);
+    if (interactive)
+        printf("Trying %d.%d.%d.%d...\n", (ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff,
+            ip & 0xff);
+
+    i64 sock = tcp_connect(ip, port);
+    if (sock < 0)
+        fail("cannot connect to %s:%d: %s", host, port as i64, strerror(sock));
+    set_nonblock(sock);
+
+    if interactive {
+        printf("Connected to %s.\n", host);
+        if (esc >= 0)
+            printf("Escape character is '%s'.\n", o.escape);
+    }
+
+    Session s;
+    s.sock = sock;
+    s.esc = esc;
+    s.interactive = interactive;
+    if interactive {
+        s.tty.enter_raw();
+        set_local_echo(&s.tty, true);
+    }
+
+    run_session(&s);
+
+    s.tty.restore();
+    close(sock);
+    if (interactive && s.sock_eof)
+        print("Connection closed by foreign host.");
+    0
+}

@@ -1,0 +1,44 @@
+== basic echo and half-close
+-- exit 0
+Welcome to test telnet
+ECHO:hello telnet
+line two
+BYE
+== rfc854 negotiation
+-- exit 0
+NEG:ff fd 01 ff fd 03 ff fe 2a ff fc 63 ff fb 03
+== iac escape and subnegotiation
+-- exit 0
+41 42 ff 43 0d 44 0a 57 49 52 45 3a 35 38 20 66 66 20 66 66 20 35 39 20 30 61 0a
+== disable escape
+-- exit 0
+Welcome to test telnet
+ECHO:plain
+BYE
+== help
+-- exit 0
+Usage: telnet [OPTION]... HOST [PORT]
+Connect to a remote host using the TELNET protocol.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -e, --escape=CHAR  escape character (default ^], empty disables)
+      --help         display this help and exit
+== missing host
+-- exit 1
+E: telnet: missing host operand
+E: Try 'telnet --help' for more information.
+== invalid port zero
+-- exit 1
+E: telnet: invalid port '0'
+E: Try 'telnet --help' for more information.
+== invalid port text
+-- exit 1
+E: telnet: invalid port 'nope'
+E: Try 'telnet --help' for more information.
+== invalid escape
+-- exit 1
+E: telnet: invalid escape character 'xyz'
+E: Try 'telnet --help' for more information.
+== connection refused
+-- exit 1
+E: telnet: cannot connect to 127.0.0.1:PORT: Unknown error
