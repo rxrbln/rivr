@@ -2342,6 +2342,152 @@ struct IaEmitter : Emitter {
     return u == U_L ? 0 : NOP[u];
   }
 
+  static bool pureRegOp(const MInst& m) {
+    switch (m.op) {
+    case ADD:
+    case SUB:
+    case AND:
+    case OR:
+    case XOR:
+    case ANDCM:
+    case ADDS:
+    case SUBI:
+    case ANDI:
+    case ORI:
+    case XORI:
+    case SHLADD:
+    case MOVI:
+    case SHL:
+    case SHR:
+    case SHRU:
+    case DEPZ:
+    case EXTR:
+    case EXTRU:
+    case SHRP:
+    case MUX1REV:
+    case UNPACK4L:
+    case FMIN:
+    case FMAX:
+    case PADD:
+    case PSUB:
+    case PMPY2:
+    case PMPYU16:
+    case PMPY2R:
+    case DEP:
+    case MIX2R:
+    case MUX2:
+    case PSHLI:
+    case PSHRI:
+    case PSHRUI:
+    case PSPLAT:
+    case FPMA:
+    case FPMS:
+    case FPNEG:
+    case FPACK:
+    case FMA:
+    case FMS:
+    case FNMA:
+    case FMERGES:
+    case FMERGENS:
+    case FCVTFX:
+    case FCVTFXU:
+    case FCVTXF:
+    case P_MV:
+    case P_FMV: return true;
+    default: return false;
+    }
+  }
+  // op t <- ...; cmp; sel d <- t, d (with t dead) -> cmp; (p6) op d <- ...
+  void predicateSelect(u32 b) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    if (in.n < 3)
+      return;
+    Vec<u32> us, ds;
+    bool clob;
+    auto isBr = [&](const MInst& m) {
+      return m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP || m.op == P_RET || m.op == P_JR;
+    };
+    RegSet out = retLive;
+    for (u32 s : f.blocks[b].succs)
+      for (u32 w = 0; w < NPHYS / 64; w++)
+        out.w[w] |= liveIn[s].w[w];
+    RegSet live = out;
+    for (u32 k = in.n; k-- > 0;) {
+      MInst& m = in[k];
+      if (m.flags & MF_DBG)
+        continue;
+      if (m.op == SEL && !m.pred && k >= 2) {
+        u32 d = m.r[0], a = m.r[1], b2 = m.r[2];
+        if ((d == b2) != (d == a)) {
+          u32 src = d == b2 ? a : b2;
+          u8 q = d == b2 ? 6 : 7;
+          // find the immediately preceding non-debug instruction (CMP/FCMP)
+          i32 ci = (i32)k - 1;
+          while (ci >= 0 && (in[(u32)ci].flags & MF_DBG))
+            ci--;
+          if (ci >= 1 && !live.has(src) && (in[(u32)ci].op == CMP || in[(u32)ci].op == FCMP) && !in[(u32)ci].pred) {
+            us.clear();
+            ds.clear();
+            T.operands(in[(u32)ci], us, ds, clob);
+            bool used = false;
+            for (u32 u : us)
+              used |= u == src;
+            RegSet written;
+            for (u32 w : ds)
+              if (w < NPHYS)
+                written.set(w);
+            for (i32 j = ci - 1; !used && j >= 0; j--) {
+              MInst& x = in[(u32)j];
+              if (x.flags & MF_DBG)
+                continue;
+              us.clear();
+              ds.clear();
+              T.operands(x, us, ds, clob);
+              bool defsSrc = false;
+              for (u32 w : ds)
+                defsSrc |= w == src;
+              if (defsSrc) {
+                bool ok = pureRegOp(x) && !x.pred && !x.cfi && !x.creg && !(x.flags & MF_VOL) && ds.n == 1 && !clob;
+                for (u32 u : us)
+                  if (u < NPHYS && written.has(u))
+                    ok = false;
+                if (ok) {
+                  MInst op = x;
+                  op.r[0] = d;
+                  op.pred = q;
+                  in[k] = op;
+                  in.erase((u32)j);
+                  k--;
+                }
+                break;
+              }
+              if (clob || isBr(x))
+                break;
+              for (u32 u : us)
+                used |= u == src;
+              for (u32 w : ds)
+                if (w < NPHYS)
+                  written.set(w);
+            }
+          }
+        }
+      }
+      MInst& cur = in[k];
+      if (isBr(cur) && cur.sym < liveIn.n)
+        for (u32 w = 0; w < NPHYS / 64; w++)
+          live.w[w] |= liveIn[cur.sym].w[w];
+      us.clear();
+      ds.clear();
+      T.operands(cur, us, ds, clob);
+      if (!cur.pred)
+        for (u32 w : ds)
+          if (w < NPHYS)
+            live.clr(w);
+      for (u32 u : us)
+        if (u < NPHYS)
+          live.set(u);
+    }
+  }
   // --- if-conversion: a block ending in (p) br C; br B whose sides B (a
   // triangle into C) or B and C (a diamond into D) are small and reached
   // only from it runs them under p / !p instead (Allen, Kennedy, Porterfield
@@ -4125,8 +4271,10 @@ struct IaEmitter : Emitter {
     kernel.fill(0);
     if (f.level) {
       liveness(true);
-      for (u32 b = 0; b < f.blocks.n; b++)
+      for (u32 b = 0; b < f.blocks.n; b++) {
+        predicateSelect(b);
         renameFalse(b);
+      }
       pipelineLoops();
     }
     if (f.level >= 2)
