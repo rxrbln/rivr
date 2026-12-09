@@ -119,6 +119,9 @@ static const char* names[] = {
     "mla.v",
     "mull.v",
     "mlal.v",
+    "addl.v",
+    "addw.v",
+    "uqxtn.v",
     "whilelt",
     "ptrue",
     "cntp",
@@ -583,6 +586,9 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VSHRN:
   case VXTL:
   case VXTN:
+  case VUQXTN:
+  case VADDL:
+  case VADDW:
   case ZADD:
   case ZUQADD:
   case ZSUB:
@@ -1086,6 +1092,16 @@ struct A64Emitter : Emitter {
       b32(0x0E208000u | (u32)(m.imm >> 4 & 1) << 30 | (u32)(m.imm >> 2 & 1) << 29 | (u32)(m.imm & 3) << 22 |
           (u32)(m.imm >> 3 & 1) << 13 | E(m.r[3]) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
       break;
+    case VADDL:
+    case VADDW:
+      b32((m.op == VADDW ? 0x0E201000u : 0x0E200000u) | (u32)(m.imm >> 4 & 1) << 30 | (u32)(m.imm >> 2 & 1) << 29 |
+          (u32)(m.imm & 3) << 22 | (u32)(m.imm >> 3 & 1) << 13 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    case VUQXTN: {
+      u32 q = m.nu == 2;
+      b32(0x2E214800u | q << 30 | (u32)m.imm << 22 | E(m.r[1 + q]) << 5 | E(m.r[0]));
+      break;
+    }
     // SVE, p0 governing
     case WHILELT: b32(0x25201400 | (u32)m.imm << 22 | E(m.r[0]) << 16 | 31u << 5 | m.aux); break;  // aux 1: p1
     case PTRUE: b32(0x2518E3E0 | (u32)m.imm << 22); break;

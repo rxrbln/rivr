@@ -2314,10 +2314,10 @@ struct Vectorizer : VecBase {
       u32 c = U.caps[t - IT_V8], bits = 8 * S;
       bool sg = x->op == Op::SMin || x->op == Op::SMax, mn = x->op == Op::SMin || x->op == Op::UMin;
       Inst* vb = vec(x->args[1]);
-      if (c & (sg ? VC_SMIN : VC_UMIN))
-        return make(b, x->op, t, a, vb);
       if (sg && (c & VC_UMIN) && fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))
         return make(b, mn ? Op::UMin : Op::UMax, t, a, vb);
+      if (c & (sg ? VC_SMIN : VC_UMIN))
+        return make(b, x->op, t, a, vb);
       if (!sg && (c & VC_SMIN) && fits(range(x->args[0]), bits, true) && fits(range(x->args[1]), bits, true))
         return make(b, mn ? Op::SMin : Op::SMax, t, a, vb);
       Inst *p = a, *q = vb;

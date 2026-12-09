@@ -90,9 +90,9 @@ struct Sel : ISel {
   bool sve, sve2;  // SVE instead of NEON, SVE2
   struct Shrn {
     Inst* src = nullptr;
-    u8 shift = 0, round = 0;
+    u8 shift = 0, round = 0, sat = 0;
   };
-  Vec<u8> vnarrow, wmul, vmulFused, vshrnSkip;
+  Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip;
   Vec<Inst*> vmlaMul, vpairLo, vpairHi;
   Vec<u32> vpairReg;
   Vec<Shrn> vshrnInfo;
@@ -138,6 +138,7 @@ struct Sel : ISel {
   void analyzeNeon() {
     vnarrow.resize(f.nextId);
     wmul.resize(f.nextId);
+    wadd.resize(f.nextId);
     vmulFused.resize(f.nextId);
     vshrnSkip.resize(f.nextId);
     vmlaMul.resize(f.nextId);
@@ -145,7 +146,7 @@ struct Sel : ISel {
     vpairHi.resize(f.nextId);
     vpairReg.resize(f.nextId);
     vshrnInfo.resize(f.nextId);
-    // 1. shrn / rshrn: right shift feeding a truncating vector store
+    // 1. shrn / rshrn / uqxtn: right shift or unsigned clamp feeding a truncating vector store
     for (Block* b : f.blocks)
       for (Inst* st : b->insts) {
         if (st->dead || st->op != ::Op::VStore)
@@ -156,6 +157,16 @@ struct Sel : ISel {
           if (isVecFloat(val->ty) || st->size >= laneBytes(val->ty))
             continue;
           u32 L = lg(laneBytes(val->ty)), nb = 4u << L;
+          if (val->op == ::Op::UMin && val->bb == b && realUsers(val) == 1) {
+            u64 lim = (1ull << (8 * st->size)) - 1;
+            for (u32 j = 0; j < 2; j++)
+              if (isSplatConst(val->args[j], 8 * laneBytes(val->ty), lim)) {
+                vshrnSkip[val->id] = 1;
+                vshrnInfo[val->id] = Shrn{val->args[1 - j], 0, 0, 1};
+                break;
+              }
+            continue;
+          }
           if ((val->op != ::Op::ShrL && val->op != ::Op::ShrA) || val->bb != b || realUsers(val) != 1 || !isC(val->args[1]))
             continue;
           i64 sh = val->args[1]->imm;
@@ -174,10 +185,10 @@ struct Sel : ISel {
               }
           }
           vshrnSkip[val->id] = 1;
-          vshrnInfo[val->id] = Shrn{src, (u8)sh, rnd};
+          vshrnInfo[val->id] = Shrn{src, (u8)sh, rnd, 0};
         }
       }
-    // skip splats whose only real users were absorbed into rshrn
+    // skip splats whose only real users were absorbed into rshrn / uqxtn
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
         if (i->dead || i->op != ::Op::VSplat || !realUsers(i))
@@ -189,19 +200,26 @@ struct Sel : ISel {
         if (all)
           vshrnSkip[i->id] = 1;
       }
-    // 2. widening multiplies (umull / smull) on v16 and v32
+    // 2. widening multiplies (umull / smull) on v16/v32 and widening add/sub
+    // (uaddl/saddl/usubl/ssubl/uaddw/saddw/usubw/ssubw) on v16/v32/v64
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
-        if (i->dead || !isVecTy(i->ty) || isVecFloat(i->ty) || (i->ty != IT_V16 && i->ty != IT_V32))
+        if (i->dead || !isVecTy(i->ty) || isVecFloat(i->ty) || laneBytes(i->ty) < 2)
           continue;
-        if (!isNarrowSrc(i) && !(i->op == ::Op::VSplat && isC(i->args[0])))
+        bool ns = isNarrowSrc(i);
+        if (!ns && !(i->op == ::Op::VSplat && isC(i->args[0])))
           continue;
         if (!realUsers(i))
           continue;
         bool ok = true;
-        for (Inst* u : i->users)
-          if (u->op != ::Op::DbgValue && (u->op != ::Op::Mul || u->ty != i->ty))
+        for (Inst* u : i->users) {
+          if (u->op == ::Op::DbgValue)
+            continue;
+          bool mulOk = u->op == ::Op::Mul && u->ty == i->ty && (i->ty == IT_V16 || i->ty == IT_V32);
+          bool addOk = ns && (u->op == ::Op::Add || u->op == ::Op::Sub) && u->ty == i->ty && !vshrnSkip[u->id];
+          if (!mulOk && !addOk)
             ok = false;
+        }
         if (ok)
           vnarrow[i->id] = 1;
       }
@@ -220,26 +238,6 @@ struct Sel : ISel {
         else if (narrowFit(a, L, true) && narrowFit(c, L, true))
           wmul[m->id] = (u8)(2 | q << 2);
       }
-    bool chg = true;
-    while (chg) {
-      chg = false;
-      for (Block* b : f.blocks)
-        for (Inst* i : b->insts) {
-          if (!vnarrow[i->id])
-            continue;
-          bool ok = true;
-          for (Inst* u : i->users)
-            if (u->op != ::Op::DbgValue && !wmul[u->id])
-              ok = false;
-          if (!ok) {
-            vnarrow[i->id] = 0;
-            for (Inst* u : i->users)
-              if (u->op != ::Op::DbgValue)
-                wmul[u->id] = 0;
-            chg = true;
-          }
-        }
-    }
     // 3. integer mla / mls (and umlal / smlal / umlsl / smlsl) on v8, v16, v32
     for (Block* b : f.blocks)
       for (Inst* s : b->insts) {
@@ -260,6 +258,66 @@ struct Sel : ISel {
           vmlaMul[s->id] = pick;
         }
       }
+    auto pickWadd = [&](Inst* s) -> u8 {
+      Inst *a = s->args[0], *c = s->args[1];
+      u32 L = lg(laneBytes(s->ty));
+      bool na = isNarrowSrc(a) && vnarrow[a->id], nc = isNarrowSrc(c) && vnarrow[c->id];
+      if (na && nc && narrowQ(a) == narrowQ(c)) {
+        if (narrowFit(a, L, false) && narrowFit(c, L, false))
+          return (u8)(1 | 4 | narrowQ(a) << 3);
+        if (narrowFit(a, L, true) && narrowFit(c, L, true))
+          return (u8)(1 | narrowQ(a) << 3);
+      }
+      if (nc && a != c) {
+        bool uns = narrowFit(c, L, false);
+        if (uns || narrowFit(c, L, true))
+          return (u8)(2 | (u32)uns << 2 | narrowQ(c) << 3);
+      }
+      if (na && a != c && s->op == ::Op::Add) {
+        bool uns = narrowFit(a, L, false);
+        if (uns || narrowFit(a, L, true))
+          return (u8)(3 | (u32)uns << 2 | narrowQ(a) << 3);
+      }
+      return 0;
+    };
+    for (Block* b : f.blocks)
+      for (Inst* s : b->insts)
+        if (!s->dead && !vshrnSkip[s->id] && !vmlaMul[s->id] && (s->op == ::Op::Add || s->op == ::Op::Sub) &&
+            isVecTy(s->ty) && !isVecFloat(s->ty) && laneBytes(s->ty) >= 2)
+          wadd[s->id] = pickWadd(s);
+    bool chg = true;
+    while (chg) {
+      chg = false;
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts) {
+          if (!vnarrow[i->id])
+            continue;
+          bool ok = true;
+          for (Inst* u : i->users) {
+            if (u->op == ::Op::DbgValue)
+              continue;
+            if (wmul[u->id])
+              continue;
+            u8 wa = wadd[u->id];
+            u32 kind = wa & 3;
+            bool usedNarrow = kind == 1 || (kind == 2 && u->args[1] == i && u->args[0] != i) ||
+                              (kind == 3 && u->args[0] == i && u->args[1] != i);
+            if (!usedNarrow)
+              ok = false;
+          }
+          if (!ok) {
+            vnarrow[i->id] = 0;
+            for (Inst* u : i->users) {
+              if (u->op == ::Op::DbgValue)
+                continue;
+              wmul[u->id] = 0;
+              if (wadd[u->id])
+                wadd[u->id] = pickWadd(u);
+            }
+            chg = true;
+          }
+        }
+    }
     // 4. pair adjacent 8-byte narrowing stores into shrn/shrn2 or xtn/xtn2 + str q
     auto splitOff = [](Inst* a, i64& off) {
       off = 0;
@@ -1035,7 +1093,7 @@ struct Sel : ISel {
   u32 neonNarrow(Inst* val, u32 L, u32 s, u32 dstFinal, bool hi = false) {
     bool f = isVecFloat(val->ty);
     Shrn sh = vshrnInfo.n ? vshrnInfo[val->id] : Shrn{};
-    u32 rv = sh.shift ? reg(sh.src) : reg(val);
+    u32 rv = (sh.shift || sh.sat) ? reg(sh.src) : reg(val);
     for (u32 w = L; w > s; w--) {
       u32 d = w - 1 == s && dstFinal ? dstFinal : newV(RC_VEC);
       bool q = hi && w - 1 == s;
@@ -1045,7 +1103,8 @@ struct Sel : ISel {
         x.aux = (4u << L) | (u32)sh.round << 6;
         put(x);
       } else {
-        u16 op = f ? VFCVTN : VXTN;
+        u16 op = f ? VFCVTN : sh.sat ? VUQXTN
+                                     : VXTN;
         MInst x = q ? mR(op, d, d, rv) : mI(op, d, rv, f ? 0 : (i64)(w - 1));
         x.imm = f ? 0 : (i64)(w - 1);
         put(x);
@@ -1210,6 +1269,14 @@ struct Sel : ISel {
       x.nu = 3;
       x.r[3] = reg(m->args[1]);
       put(x);
+      return;
+    }
+    if (!sve && wadd.n && wadd[i->id]) {
+      u8 wa = wadd[i->id];
+      u32 sz = lg(laneBytes(i->ty)), kind = wa & 3, uns = wa >> 2 & 1, q = wa >> 3 & 1;
+      u32 sub = i->op == ::Op::Sub ? 1u : 0u;
+      u32 rn = reg(kind == 3 ? b : a), rm = reg(kind == 3 ? a : b);
+      put(vm(kind == 1 ? VADDL : VADDW, v(i), rn, rm, (sz - 1) | uns << 2 | sub << 3 | q << 4));
       return;
     }
     if (vecForm(i))
