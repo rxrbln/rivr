@@ -1024,10 +1024,13 @@ Working end to end on all targets:
   block and inverts conditional branches over it.
 - Optimization levels: `-O0` optimizes nothing (debugging: no inlining,
   no IR passes, on IA-64 no if-conversion, pipelining or scheduling);
-  `-O1` runs the optimizer without the transformations that copy code
-  (vectorization, unrolling that grows, loop rotation, scalar promotion
-  with loop versioning, DFA path copies, IA-64 loop versioning, tail
-  duplication); `-O2` (also `-O`) all of them; `-O3` doubles the
+  `-O1` runs fast SSA optimizations without the transformations that copy
+  code (vectorization, unrolling that grows, loop rotation, scalar
+  promotion with loop versioning, DFA path copies, IA-64 loop versioning,
+  tail duplication) or expensive global dataflow and loop-analysis passes
+  (global load elimination, load PRE, dead store elimination, strength
+  reduction, reassociation, IR/machine LICM, IV reduction); `-O2` (also
+  `-O`) all of them; `-O3` doubles the
   budgets of complete unrolling (1200 instructions), inlining (callees up
   to a cost of 80) and IA-64 software pipelining (128 instructions),
   prefetches, and enables the i860's FP pipelining (MAME, without a cycle

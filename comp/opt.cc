@@ -745,7 +745,7 @@ bool Opt::simplifyInst(Inst* i) {
       // (x ^ c) >>u k -> (x >>u k) ^ (c >>u k) when xor has one user: smaller
       // constant and exposes (x >>u k) for CSE
       if (i->op == Op::ShrL && i->ty == IT_W && isC(b) && a->op == Op::Xor && a->ty == IT_W && isC(a->args[1]) &&
-          a->users.n == 1 && b->imm > 0 && b->imm < (i64)M.wordBits) {
+          realUsers(a) == 1 && b->imm > 0 && b->imm < (i64)M.wordBits) {
         u32 W = M.wordBits, sh = (u32)b->imm;
         u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
         Inst* s = insertAt(i->bb, indexOf(i->bb, i), Op::ShrL, IT_W, i->loc);
@@ -3632,6 +3632,11 @@ Block* Opt::newBlock(Block* a) {
 }
 
 void Opt::tidy() {
+  if (M.level < 2) {
+    simplify();
+    irCleanup(f);
+    return;
+  }
   for (u32 round = 0; round < 4; round++) {
     changed = false;
     simplify();
@@ -3646,6 +3651,31 @@ void Opt::tidy() {
 }
 
 void Opt::fixpoint() {
+  if (M.level < 2) {
+    changed = false;
+    sroa();
+    promote();
+    deadSlots();
+    if (changed)
+      irCleanup(f);
+    for (u32 round = 0; round < 8; round++) {
+      changed = false;
+      simplify();
+      foldBranches();
+      mergeBlocks();
+      forward();
+      if (!changed)
+        break;
+      irCleanup(f);
+    }
+    changed = false;
+    cse();
+    if (changed) {
+      simplify();
+      irCleanup(f);
+    }
+    return;
+  }
   for (u32 round = 0; round < 16; round++) {
     changed = false;
     simplify();
@@ -3716,13 +3746,15 @@ void Opt::run() {
       fixpoint();
     }
   }
-  if (strengthReduce()) {
-    irCleanup(f);
-    fixpoint();
-  }
-  if (reassociateByRank()) {
-    irCleanup(f);
-    fixpoint();
+  if (M.level >= 2) {
+    if (strengthReduce()) {
+      irCleanup(f);
+      fixpoint();
+    }
+    if (reassociateByRank()) {
+      irCleanup(f);
+      fixpoint();
+    }
   }
   if (!lean() && dfaThread()) {
     irCleanup(f);
@@ -3739,11 +3771,13 @@ void Opt::run() {
       fixpoint();
     }
   }
-  loads();
-  irCleanup(f);
-  if (loadPRE()) {
+  if (M.level >= 2) {
+    loads();
     irCleanup(f);
-    fixpoint();
+    if (loadPRE()) {
+      irCleanup(f);
+      fixpoint();
+    }
   }
   if (!lean() && replaceArrayRefs()) {
     irCleanup(f);
@@ -3753,14 +3787,15 @@ void Opt::run() {
       fixpoint();
     }
   }
-  deadStores();
+  if (M.level >= 2)
+    deadStores();
   for (Block* b : f->blocks) {
     combineLoads(b);
     combineStores(b);
     combineConstStores(b);
   }
   irCleanup(f);
-  if (narrowCompares() | narrowDivisions()) {
+  if (M.level >= 2 && (narrowCompares() | narrowDivisions())) {
     narrow();
     irCleanup(f);
   }
@@ -3785,32 +3820,34 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   o.expanded = true;
   o.tidy();
   irCleanup(f);
-  o.preheaders();
-  if (o.hoistInvariants())
-    irCleanup(f);
-  if (o.reduceIVs()) {
-    irCleanup(f);
-    o.tidy();
-    irCleanup(f);
+  if (level >= 2) {
+    o.preheaders();
+    if (o.hoistInvariants())
+      irCleanup(f);
+    if (o.reduceIVs()) {
+      irCleanup(f);
+      o.tidy();
+      irCleanup(f);
+    }
+    if ((m.features & FT_CLOOP) && o.countedLoops()) {
+      irCleanup(f);
+      o.tidy();
+      irCleanup(f);
+    }
+    if (o.lftr()) {
+      irCleanup(f);
+      o.tidy();
+      irCleanup(f);
+    }
+    if (m.balance && !m.size && o.balanceSums())
+      irCleanup(f);
+    if (o.placeSteps())
+      irCleanup(f);
+    o.sinkFromLoops();
+    o.preheaders();
+    if (o.hoistInvariants())
+      irCleanup(f);
   }
-  if ((m.features & FT_CLOOP) && o.countedLoops()) {
-    irCleanup(f);
-    o.tidy();
-    irCleanup(f);
-  }
-  if (o.lftr()) {
-    irCleanup(f);
-    o.tidy();
-    irCleanup(f);
-  }
-  if (m.balance && level >= 2 && !m.size && o.balanceSums())
-    irCleanup(f);
-  if (o.placeSteps())
-    irCleanup(f);
-  o.sinkFromLoops();
-  o.preheaders();
-  if (o.hoistInvariants())
-    irCleanup(f);
   // the edge blocks kept for slot ends are bypassed where they are empty now
   Vec<u8> emptied;
   if (colorSlots(f, emptied)) {

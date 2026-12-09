@@ -530,7 +530,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
           m.flags |= MF_HERE;
         }
       }
-    if (opt.optLevel)
+    if (opt.optLevel >= 2)
       hoistInvariants(mf, T);
     if (opt.dumpMir)
       printMFunc(T, M, mf, stdout);
