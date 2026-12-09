@@ -183,4 +183,10 @@ Gp
 echo "-- f19_sh"
 cat "$d/f19_sh"
 
+# 20. PageDown/PageUp/Home/End/Delete escape sequences
+seq 1 40 | awk '{ printf "L%02d abc\n", $1 }' > "$d/f20"
+run "pgdn pgup home end del" "$d/f20" \
+	"${ESC}[6~${ESC}[FrZ${ESC}[H${ESC}[3~${ESC}[5~${ESC}[3~:wq
+"
+
 rm -rf "$d"

@@ -1708,24 +1708,52 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
     isize n = if (raw_cnt > 0) raw_cnt else 1;
     *count = 0;
 
-    // escape sequence for arrow keys
+    // escape sequences for arrows, PageUp/PageDown, Home/End, Delete
     if k == 27 {
         i32 k2 = v.read_key();
-        if k2 == '[' {
+        if k2 == '[' || k2 == 'O' {
             i32 k3 = v.read_key();
-            if (k3 == 'A')
+            if k3 == 'A' {
                 v.row = max(0, v.row - n);
-            else if (k3 == 'B')
+                v.clamp_cursor();
+            } else if k3 == 'B' {
                 v.row = min(max(0, v.lines.len() - 1), v.row + n);
-            else if (k3 == 'C')
+                v.clamp_cursor();
+            } else if k3 == 'C' {
                 v.col += n;
-            else if (k3 == 'D')
+                v.clamp_cursor();
+            } else if k3 == 'D' {
                 v.col = max(0, v.col - n);
-            v.clamp_cursor();
+                v.clamp_cursor();
+            } else if k3 == 'H' {
+                v.col = 0;
+            } else if k3 == 'F' {
+                if (v.lines.len() > 0)
+                    v.col = max(0, v.lines.at(v.row).n - 1);
+            } else if k2 == '[' && k3 >= '1' && k3 <= '8' {
+                i32 k4 = v.read_key();
+                if k4 == '~' {
+                    if k3 == '5' {
+                        isize step = n * max(1, v.rows - 3);
+                        page_scroll(v, -step);
+                    } else if k3 == '6' {
+                        isize step = n * max(1, v.rows - 3);
+                        page_scroll(v, step);
+                    } else if k3 == '1' || k3 == '7' {
+                        v.col = 0;
+                    } else if k3 == '4' || k3 == '8' {
+                        if (v.lines.len() > 0)
+                            v.col = max(0, v.lines.at(v.row).n - 1);
+                    } else if k3 == '3' {
+                        k = 'x';
+                    }
+                }
+            }
         } else if k2 >= 0 {
             v.unget(k2 as u8);
         }
-        return;
+        if (k == 27)
+            return;
     }
 
     switch k {

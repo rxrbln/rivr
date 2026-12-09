@@ -152,3 +152,45 @@ ins1
 ins2
 -- f19_sh
 shell ok
+== pgdn pgup home end del
+-- exit 0
+01 abc
+L02 abc
+L03 abc
+L04 abc
+L05 abc
+L06 abc
+L07 abc
+L08 abc
+L09 abc
+L10 abc
+L11 abc
+L12 abc
+L13 abc
+L14 abc
+L15 abc
+L16 abc
+L17 abc
+L18 abc
+L19 abc
+L20 abc
+L21 abc
+22 abZ
+L23 abc
+L24 abc
+L25 abc
+L26 abc
+L27 abc
+L28 abc
+L29 abc
+L30 abc
+L31 abc
+L32 abc
+L33 abc
+L34 abc
+L35 abc
+L36 abc
+L37 abc
+L38 abc
+L39 abc
+L40 abc
