@@ -156,7 +156,11 @@ const OpInfo info[] = {
     {"vsll.vx", F_V, 0x57, 4, 0x25},
     {"vsrl.vx", F_V, 0x57, 4, 0x28},
     {"vsra.vx", F_V, 0x57, 4, 0x29},
+    {"vadd.vi", F_V, 0x57, 3, 0x00},
+    {"vand.vi", F_V, 0x57, 3, 0x09},
+    {"vor.vi", F_V, 0x57, 3, 0x0a},
     {"vxor.vi", F_V, 0x57, 3, 0x0b},
+    {"vsaddu.vi", F_V, 0x57, 3, 0x20},
     {"vrsub.vi", F_V, 0x57, 3, 0x03},
     {"vsll.vi", F_V, 0x57, 3, 0x25},
     {"vsrl.vi", F_V, 0x57, 3, 0x28},
@@ -166,6 +170,8 @@ const OpInfo info[] = {
     {"vfsub.vv", F_V, 0x57, 1, 0x02},
     {"vfmul.vv", F_V, 0x57, 1, 0x24},
     {"vfdiv.vv", F_V, 0x57, 1, 0x20},
+    {"vfmin.vv", F_V, 0x57, 1, 0x04},
+    {"vfmax.vv", F_V, 0x57, 1, 0x06},
     {"vfsgnjn.vv", F_V, 0x57, 1, 0x09},
     {"vfadd.vf", F_V, 0x57, 5, 0x00},
     {"vfsub.vf", F_V, 0x57, 5, 0x02},
@@ -173,7 +179,10 @@ const OpInfo info[] = {
     {"vfmul.vf", F_V, 0x57, 5, 0x24},
     {"vfdiv.vf", F_V, 0x57, 5, 0x20},
     {"vfrdiv.vf", F_V, 0x57, 5, 0x21},
+    {"vfmin.vf", F_V, 0x57, 5, 0x04},
+    {"vfmax.vf", F_V, 0x57, 5, 0x06},
     {"vfmacc.vv", F_V, 0x57, 1, 0x2C},
+    {"vfmacc.vf", F_V, 0x57, 5, 0x2C},
     {"vmv.v.x", F_VU, 0x57, 4, 0x17},
     {"vfmv.v.f", F_VU, 0x57, 5, 0x17},
     {"vmv1r.v", F_V, 0x57, 3, 0x27},
@@ -206,7 +215,23 @@ const OpInfo info[] = {
     {"vmslt.vx", F_V, 0x57, 4, 0x1B},
     {"vmsle.vv", F_V, 0x57, 0, 0x1D},
     {"vmsle.vx", F_V, 0x57, 4, 0x1D},
+    {"vmsle.vi", F_V, 0x57, 3, 0x1D},
     {"vmsgt.vx", F_V, 0x57, 4, 0x1F},
+    {"vmsgt.vi", F_V, 0x57, 3, 0x1F},
+    {"vmfeq.vv", F_V, 0x57, 1, 0x18},
+    {"vmfeq.vf", F_V, 0x57, 5, 0x18},
+    {"vmfne.vv", F_V, 0x57, 1, 0x1C},
+    {"vmfne.vf", F_V, 0x57, 5, 0x1C},
+    {"vmflt.vv", F_V, 0x57, 1, 0x1B},
+    {"vmflt.vf", F_V, 0x57, 5, 0x1B},
+    {"vmfle.vv", F_V, 0x57, 1, 0x19},
+    {"vmfle.vf", F_V, 0x57, 5, 0x19},
+    {"vmfgt.vf", F_V, 0x57, 5, 0x1D},
+    {"vmfge.vf", F_V, 0x57, 5, 0x1F},
+    {"vfcvt.f.x.v", F_VM, 0x57, 1, 0x12, 3},
+    {"vfcvt.f.xu.v", F_VM, 0x57, 1, 0x12, 2},
+    {"vfcvt.rtz.x.f.v", F_VM, 0x57, 1, 0x12, 7},
+    {"vfcvt.rtz.xu.f.v", F_VM, 0x57, 1, 0x12, 6},
     {"vredsum.vs", F_V, 0x57, 2, 0x00},
     {"vredand.vs", F_V, 0x57, 2, 0x01},
     {"vredor.vs", F_V, 0x57, 2, 0x02},
@@ -358,7 +383,7 @@ bool RISCV::enableExt(std::string_view name) {
     vec.xfer = 32;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
-    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
+    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED | VC_FMIN | VC_CVT | VC_LOGIC | VC_CMP | VC_LT;
   }
   // vector rotates
   if (all || name == "zvbb") {
@@ -377,7 +402,7 @@ bool RISCV::enableExt(std::string_view name) {
   if ((ext & EXT_V) && (ext & EXT_ZVFHMIN))
     vec.caps[4] |= VC_HALF;
   if ((ext & EXT_V) && (ext & EXT_ZVFH))
-    vec.caps[6] = VC_FLOAT | VC_FMA;
+    vec.caps[6] = VC_FLOAT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT;
   // compressed instructions: the emitter shortens what has a 16-bit form
   if (all || name == "c") {
     ext |= EXT_C;
@@ -625,15 +650,34 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case VFADD_VV:
   case VFSUB_VV:
   case VFMUL_VV:
+  case VFMIN_VV:
+  case VFMAX_VV:
   case VFSGNJN_VV:
   case VFADD_VF:
   case VFSUB_VF:
   case VFRSUB_VF:
   case VFMUL_VF:
+  case VFMIN_VF:
+  case VFMAX_VF:
   case VFMACC_VV:
+  case VFMACC_VF:
   case VFMV_V_F:
   case VFWCVT_F_F:
   case VFNCVT_F_F:
+  case VFCVT_F_X:
+  case VFCVT_F_XU:
+  case VFCVT_RTZ_X_F:
+  case VFCVT_RTZ_XU_F:
+  case VMFEQ_VV:
+  case VMFEQ_VF:
+  case VMFNE_VV:
+  case VMFNE_VF:
+  case VMFLT_VV:
+  case VMFLT_VF:
+  case VMFLE_VV:
+  case VMFLE_VF:
+  case VMFGT_VF:
+  case VMFGE_VF:
   case VFMV_F_S: s.cls = OC_VFP; break;
   case VMERGE_VIM:
     s.cls = OC_VALU;
@@ -1127,7 +1171,7 @@ struct RvEmitter : Emitter {
       // vmerge selects by v0 (vm 0); vmv.v.i has no vs2
       u32 vm = m.op == VMERGE_VIM ? 0 : 1u << 25, vs2 = m.op == VMV_V_I ? 0 : m.r[1] & 31, f6 = in.f7;
       // vfmacc, vfnmsac, vfmsac, vfnmacc
-      if (m.op == VFMACC_VV) {
+      if (m.op == VFMACC_VV || m.op == VFMACC_VF) {
         static const u32 form[] = {0, 3, 2, 1};
         vs2 = m.r[3] & 31;
         f6 += form[m.imm & 3];

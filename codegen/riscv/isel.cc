@@ -66,11 +66,11 @@ static const VecForm vecForms[] = {
     {::Op::UMin, VL_INT, VS_BIN, VMINU_VV},
     {::Op::UMax, VL_INT, VS_BIN, VMAXU_VV},
     {::Op::Sub, VL_INT, VS_BIN, VSUB_VV},
-    {::Op::And, VL_INT, VS_BIN, VAND_VV},
-    {::Op::Or, VL_INT, VS_BIN, VOR_VV},
-    {::Op::Xor, VL_INT, VS_BIN, VXOR_VV},
+    {::Op::And, VL_INT | VL_FLOAT | VL_F16, VS_BIN, VAND_VV},
+    {::Op::Or, VL_INT | VL_FLOAT | VL_F16, VS_BIN, VOR_VV},
+    {::Op::Xor, VL_INT | VL_FLOAT | VL_F16, VS_BIN, VXOR_VV},
     {::Op::Mul, VL_INT, VS_BIN, VMUL_VV},
-    {::Op::Not, VL_INT, VS_IMM, VXOR_VI, -1},
+    {::Op::Not, VL_INT | VL_FLOAT | VL_F16, VS_IMM, VXOR_VI, -1},
     {::Op::Neg, VL_INT, VS_IMM, VRSUB_VI, 0},
     {::Op::Shl, VL_INT, VS_SHIFT, VSLL_VI},
     {::Op::ShrL, VL_INT, VS_SHIFT, VSRL_VI},
@@ -81,46 +81,57 @@ static const VecForm vecForms[] = {
     {::Op::FSub, VL_FLOAT | VL_F16, VS_BIN, VFSUB_VV},
     {::Op::FMul, VL_FLOAT | VL_F16, VS_BIN, VFMUL_VV},
     {::Op::FDiv, VL_FLOAT | VL_F16, VS_BIN, VFDIV_VV},
+    {::Op::FMin, VL_FLOAT | VL_F16, VS_BIN, VFMIN_VV},
+    {::Op::FMax, VL_FLOAT | VL_F16, VS_BIN, VFMAX_VV},
     {::Op::FNeg, VL_FLOAT | VL_F16, VS_SELF, VFSGNJN_VV},
 };
 // with the scalar of a splat right operand, and of a left one (commutative or reversed)
 struct VxForm {
   ::Op op;
-  u16 vx, rvx;
-  bool commut;
+  u16 vx, rvx, vi;
+  bool commut, fl;
 };
 static const VxForm vxForms[] = {
-    {::Op::Add, VADD_VX, 0, true},
-    {::Op::UAddSat, VSADDU_VX, 0, true},
-    {::Op::SMin, VMIN_VX, 0, true},
-    {::Op::SMax, VMAX_VX, 0, true},
-    {::Op::UMin, VMINU_VX, 0, true},
-    {::Op::UMax, VMAXU_VX, 0, true},
-    {::Op::Sub, VSUB_VX, VRSUB_VX, false},
-    {::Op::And, VAND_VX, 0, true},
-    {::Op::Or, VOR_VX, 0, true},
-    {::Op::Xor, VXOR_VX, 0, true},
-    {::Op::Mul, VMUL_VX, 0, true},
-    {::Op::FAdd, VFADD_VF, 0, true},
-    {::Op::FSub, VFSUB_VF, VFRSUB_VF, false},
-    {::Op::FMul, VFMUL_VF, 0, true},
-    {::Op::FDiv, VFDIV_VF, VFRDIV_VF, false},
+    {::Op::Add, VADD_VX, 0, VADD_VI, true, false},
+    {::Op::UAddSat, VSADDU_VX, 0, VSADDU_VI, true, false},
+    {::Op::SMin, VMIN_VX, 0, 0, true, false},
+    {::Op::SMax, VMAX_VX, 0, 0, true, false},
+    {::Op::UMin, VMINU_VX, 0, 0, true, false},
+    {::Op::UMax, VMAXU_VX, 0, 0, true, false},
+    {::Op::Sub, VSUB_VX, VRSUB_VX, 0, false, false},
+    {::Op::And, VAND_VX, 0, VAND_VI, true, false},
+    {::Op::Or, VOR_VX, 0, VOR_VI, true, false},
+    {::Op::Xor, VXOR_VX, 0, VXOR_VI, true, false},
+    {::Op::Mul, VMUL_VX, 0, 0, true, false},
+    {::Op::FAdd, VFADD_VF, 0, 0, true, true},
+    {::Op::FSub, VFSUB_VF, VFRSUB_VF, 0, false, true},
+    {::Op::FMul, VFMUL_VF, 0, 0, true, true},
+    {::Op::FDiv, VFDIV_VF, VFRDIV_VF, 0, false, true},
+    {::Op::FMin, VFMIN_VF, 0, 0, true, true},
+    {::Op::FMax, VFMAX_VF, 0, 0, true, true},
 };
+
+static bool fits5(i64 v) { return v >= -16 && v <= 15; }
 
 static bool splatFolded(Inst* s) {
   auto isSplat = [](Inst* x) { return x->op == ::Op::VSplat; };
+  bool sfl = isFloatTy(s->args[0]->ty);
   for (Inst* u : s->users) {
     if (u->op == ::Op::DbgValue)
       continue;
     bool ok = false;
     for (const VxForm& x : vxForms) {
-      if (x.op != u->op)
+      if (x.op != u->op || x.fl != sfl)
         continue;
       if (u->args[1] == s || (u->args[0] == s && !isSplat(u->args[1]) && (x.commut || x.rvx)))
         ok = true;
       break;
     }
-    if (!ok && isVecTy(u->ty) && !isVecFloat(u->ty)) {
+    if (!ok && u->op == ::Op::FMA && isVecTy(u->ty) && sfl)
+      ok = u->args[2] != s && (u->args[0] == s || (u->args[1] == s && !isSplat(u->args[0])));
+    if (!ok && isVecTy(u->ty) && sfl && (u->op == ::Op::FEq || u->op == ::Op::FNe || u->op == ::Op::FLt || u->op == ::Op::FLe))
+      ok = u->args[1] == s || (u->args[0] == s && !isSplat(u->args[1]));
+    if (!ok && isVecTy(u->ty) && !isVecFloat(u->ty) && !sfl) {
       if (u->op == ::Op::Eq) {
         ok = u->args[1] == s || (u->args[0] == s && !isSplat(u->args[1]));
       } else if (u->op == ::Op::LtS) {
@@ -705,19 +716,42 @@ struct Sel : ISel {
                                                                 : 3; }
   static bool splat(Inst* x) { return x->op == ::Op::VSplat; }
 
-  // a binary operation of a splat operand in its vx form
+  // a binary operation of a splat operand in its vi, vx or vf form
   bool vxForm(Inst* i) {
+    bool fl = isVecFloat(i->ty);
     for (const VxForm& x : vxForms) {
-      if (x.op != i->op)
+      if (x.op != i->op || x.fl != fl)
         continue;
       Inst *a = i->args[0], *b = i->args[1];
-      if (splat(b)) {
-        u32 ra = reg(a), rs = reg(b->args[0]);
+      if (splat(b) && isFloatTy(b->args[0]->ty) == fl) {
+        Inst* s = b->args[0];
+        if (!fl && isC(s)) {
+          if (x.vi && (x.vi == VSADDU_VI ? s->imm >= 0 && s->imm <= 15 : fits5(s->imm))) {
+            put(mI(x.vi, v(i), reg(a), s->imm));
+            return true;
+          }
+          if (x.op == ::Op::Sub && fits5(-s->imm)) {
+            put(mI(VADD_VI, v(i), reg(a), -s->imm));
+            return true;
+          }
+        }
+        u32 ra = reg(a), rs = reg(s);
         put(mR(x.vx, v(i), ra, rs));
         return true;
       }
-      if (splat(a) && (x.commut || x.rvx)) {
-        u32 rb = reg(b), rs = reg(a->args[0]);
+      if (splat(a) && isFloatTy(a->args[0]->ty) == fl && (x.commut || x.rvx)) {
+        Inst* s = a->args[0];
+        if (!fl && isC(s)) {
+          if (x.commut && x.vi && (x.vi == VSADDU_VI ? s->imm >= 0 && s->imm <= 15 : fits5(s->imm))) {
+            put(mI(x.vi, v(i), reg(b), s->imm));
+            return true;
+          }
+          if (x.op == ::Op::Sub && fits5(s->imm)) {
+            put(mI(VRSUB_VI, v(i), reg(b), s->imm));
+            return true;
+          }
+        }
+        u32 rb = reg(b), rs = reg(s);
         put(mR(x.commut ? x.vx : x.rvx, v(i), rb, rs));
         return true;
       }
@@ -762,14 +796,26 @@ struct Sel : ISel {
       Inst *a = e->args[0], *b = e->args[1];
       if (e->op == ::Op::LtS) {
         if (nx) {
-          if (splat(b))
-            put(mR(VMSLT_VX, V0, reg(a), reg(b->args[0])));
-          else if (splat(a))
-            put(mR(VMSGT_VX, V0, reg(b), reg(a->args[0])));
-          else
+          if (splat(b)) {
+            Inst* s = b->args[0];
+            if (isC(s) && fits5(s->imm - 1))
+              put(mI(VMSLE_VI, V0, reg(a), s->imm - 1));
+            else
+              put(mR(VMSLT_VX, V0, reg(a), reg(s)));
+          } else if (splat(a)) {
+            Inst* s = a->args[0];
+            if (isC(s) && fits5(s->imm))
+              put(mI(VMSGT_VI, V0, reg(b), s->imm));
+            else
+              put(mR(VMSGT_VX, V0, reg(b), reg(s)));
+          } else
             put(mR(VMSLT_VV, V0, reg(a), reg(b)));
         } else if (splat(a)) {
-          put(mR(VMSLE_VX, V0, reg(b), reg(a->args[0])));
+          Inst* s = a->args[0];
+          if (isC(s) && fits5(s->imm))
+            put(mI(VMSLE_VI, V0, reg(b), s->imm));
+          else
+            put(mR(VMSLE_VX, V0, reg(b), reg(s)));
         } else {
           put(mR(VMSLE_VV, V0, reg(b), reg(a)));
         }
@@ -777,6 +823,10 @@ struct Sel : ISel {
       }
       if (splat(a))
         std::swap(a, b);
+      if (splat(b) && isC(b->args[0]) && fits5(b->args[0]->imm)) {
+        put(mI(nx ? VMSEQ_VI : VMSNE_VI, V0, reg(a), b->args[0]->imm));
+        return;
+      }
       u32 ra = reg(a), rb = reg(splat(b) ? b->args[0] : b);
       put(mR(splat(b) ? (nx ? VMSEQ_VX : VMSNE_VX) : (nx ? VMSEQ_VV : VMSNE_VV), V0, ra, rb));
       return;
@@ -980,11 +1030,19 @@ struct Sel : ISel {
     case ::Op::LtS: {
       if (fusedEq(i))
         break;  // compared again by VAll and VFirst
-      if (splat(b))
-        put(mR(VMSLT_VX, V0, reg(a), reg(b->args[0])));
-      else if (splat(a))
-        put(mR(VMSGT_VX, V0, reg(b), reg(a->args[0])));
-      else
+      if (splat(b)) {
+        Inst* s = b->args[0];
+        if (isC(s) && fits5(s->imm - 1))
+          put(mI(VMSLE_VI, V0, reg(a), s->imm - 1));
+        else
+          put(mR(VMSLT_VX, V0, reg(a), reg(s)));
+      } else if (splat(a)) {
+        Inst* s = a->args[0];
+        if (isC(s) && fits5(s->imm))
+          put(mI(VMSGT_VI, V0, reg(b), s->imm));
+        else
+          put(mR(VMSGT_VX, V0, reg(b), reg(s)));
+      } else
         put(mR(VMSLT_VV, V0, reg(a), reg(b)));
       MInst z = mP(VMV_V_I);
       z.nd = 1;
@@ -997,9 +1055,13 @@ struct Sel : ISel {
       if (fusedEq(i))
         break;  // compared again by VAll and VFirst
       if (splat(b) || splat(a)) {
-        Inst *x = splat(b) ? a : b, *s = splat(b) ? b : a;
-        u32 rx = reg(x), rs = reg(s->args[0]);
-        put(mR(VMSEQ_VX, V0, rx, rs));
+        Inst *x = splat(b) ? a : b, *s = (splat(b) ? b : a)->args[0];
+        if (isC(s) && fits5(s->imm))
+          put(mI(VMSEQ_VI, V0, reg(x), s->imm));
+        else {
+          u32 rx = reg(x), rs = reg(s);
+          put(mR(VMSEQ_VX, V0, rx, rs));
+        }
       } else {
         u32 ra = reg(a), rb = reg(b);
         put(mR(VMSEQ_VV, V0, ra, rb));
@@ -1011,6 +1073,39 @@ struct Sel : ISel {
       put(mI(VMERGE_VIM, v(i), v(i), -1));
       break;
     }
+    case ::Op::FEq:
+    case ::Op::FNe:
+    case ::Op::FLt:
+    case ::Op::FLe: {
+      bool eq = i->op == ::Op::FEq, ne = i->op == ::Op::FNe, lt = i->op == ::Op::FLt;
+      if (splat(b)) {
+        u32 ra = reg(a), rs = reg(b->args[0]);
+        put(mR(eq ? VMFEQ_VF : ne ? VMFNE_VF
+                           : lt   ? VMFLT_VF
+                                  : VMFLE_VF,
+               V0, ra, rs));
+      } else if (splat(a)) {
+        u32 rb = reg(b), rs = reg(a->args[0]);
+        put(mR(eq ? VMFEQ_VF : ne ? VMFNE_VF
+                           : lt   ? VMFGT_VF
+                                  : VMFGE_VF,
+               V0, rb, rs));
+      } else {
+        u32 ra = reg(a), rb = reg(b);
+        put(mR(eq ? VMFEQ_VV : ne ? VMFNE_VV
+                           : lt   ? VMFLT_VV
+                                  : VMFLE_VV,
+               V0, ra, rb));
+      }
+      MInst z = mP(VMV_V_I);
+      z.nd = 1;
+      z.r[0] = v(i);
+      put(z);
+      put(mI(VMERGE_VIM, v(i), v(i), -1));
+      break;
+    }
+    case ::Op::IToF: put(mI(i->sign ? VFCVT_F_X : VFCVT_F_XU, v(i), reg(a), 0)); break;
+    case ::Op::FToI: put(mI(i->sign ? VFCVT_RTZ_X_F : VFCVT_RTZ_XU_F, v(i), reg(a), 0)); break;
     case ::Op::VAll:
       if (!folded[i->id]) {
         u32 n = stopLanes(i);
@@ -1028,9 +1123,14 @@ struct Sel : ISel {
     // the whole register group, whatever vl is
     // the addend copied into d: vfmacc d, a, b (or a negated form)
     case ::Op::FMA: {
-      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+      u32 neg = 0;
+      Inst *fa = fmaArg(i, 0, neg), *fb = fmaArg(i, 1, neg), *fc = fmaArg(i, 2, neg);
+      bool vf = splat(fa) || splat(fb);
+      if (vf && !splat(fa))
+        std::swap(fa, fb);
+      u32 ra = reg(vf ? fa->args[0] : fa), rb = reg(fb), rc = reg(fc);
       put(mI(VMV1R_V, v(i), rc, (1 << lmul) - 1));
-      MInst m = mR(VFMACC_VV, v(i), v(i), ra);
+      MInst m = mR(vf ? VFMACC_VF : VFMACC_VV, v(i), v(i), ra);
       m.nu = 3;
       m.r[3] = rb;
       m.imm = neg;
