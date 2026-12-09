@@ -1,0 +1,24 @@
+== A
+example.test has address 93.184.216.34
+-- exit 0
+== AAAA
+example.test has IPv6 address 2001:db8:0:0:0:0:0:1
+-- exit 0
+== CNAME
+www.example.test is an alias for example.test.
+-- exit 0
+== MX
+example.test mail is handled by 10 mail.example.test.
+-- exit 0
+== NS
+example.test name server ns1.example.test.
+-- exit 0
+== TXT
+example.test descriptive text "v=spf1 -all"
+-- exit 0
+== PTR (reverse IPv4)
+1.0.0.127.in-addr.arpa domain name pointer localhost.
+-- exit 0
+== NXDOMAIN
+Host missing.test not found: 3(NXDOMAIN)
+-- exit 1

@@ -1,0 +1,57 @@
+== A
+Server:		127.0.0.1
+Address:	127.0.0.1#PORT
+
+Non-authoritative answer:
+Name:	example.test
+Address: 93.184.216.34
+-- exit 0
+== AAAA
+Server:		127.0.0.1
+Address:	127.0.0.1#PORT
+
+Non-authoritative answer:
+Name:	example.test
+Address: 2001:db8:0:0:0:0:0:1
+-- exit 0
+== CNAME
+Server:		127.0.0.1
+Address:	127.0.0.1#PORT
+
+Non-authoritative answer:
+www.example.test	canonical name = example.test.
+-- exit 0
+== MX
+Server:		127.0.0.1
+Address:	127.0.0.1#PORT
+
+Non-authoritative answer:
+example.test	mail exchanger = 10 mail.example.test.
+-- exit 0
+== NS
+Server:		127.0.0.1
+Address:	127.0.0.1#PORT
+
+Non-authoritative answer:
+example.test	nameserver = ns1.example.test.
+-- exit 0
+== TXT
+Server:		127.0.0.1
+Address:	127.0.0.1#PORT
+
+Non-authoritative answer:
+example.test	text = "v=spf1 -all"
+-- exit 0
+== PTR (reverse IPv4)
+Server:		127.0.0.1
+Address:	127.0.0.1#PORT
+
+Non-authoritative answer:
+1.0.0.127.in-addr.arpa	name = localhost.
+-- exit 0
+== NXDOMAIN
+Server:		127.0.0.1
+Address:	127.0.0.1#PORT
+
+** server can't find missing.test: NXDOMAIN
+-- exit 1

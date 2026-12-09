@@ -7,6 +7,7 @@ import sys;
 import std.int;
 import std.io;
 import std.string;
+import std.vector;
 
 pub const i64 AF_INET = 2;
 pub const i64 SHUT_RD = 0;
@@ -300,6 +301,49 @@ pub fn u16 sock_local_port(i64 fd) {
 
 pub fn i64 udp_socket() return syscall(NR_SOCKET, AF_INET, SOCK_DGRAM, 0);
 
+pub fn i64 udp_bind(u32 ip, u16 port) {
+    i64 fd = udp_socket();
+    if (fd < 0)
+        return fd;
+    i32 one = 1;
+    syscall(NR_SETSOCKOPT, fd, SOL_SOCKET, SO_REUSEADDR, &one, 4);
+    [16]u8 addr;
+    pack_addr(&addr[0], ip, port);
+    i64 r = syscall(NR_BIND, fd, &addr[0], 16);
+    if r < 0 {
+        close(fd);
+        return r;
+    }
+    fd
+}
+
+pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
+    if (timeout_ms < 0)
+        return tcp_connect(ip, port);
+    i64 fd = syscall(NR_SOCKET, AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return fd;
+    set_nonblock(fd, true);
+    [16]u8 addr;
+    pack_addr(&addr[0], ip, port);
+    i64 r = syscall(NR_CONNECT, fd, &addr[0], 16);
+    if r < 0 {
+        PollFd pfd = { .fd = fd as i32, .events = POLLOUT };
+        i64 pr = poll(&pfd, 1, timeout_ms);
+        if pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 {
+            close(fd);
+            return if (pr == 0) -110 else -111;
+        }
+        i64 r2 = syscall(NR_CONNECT, fd, &addr[0], 16);
+        if r2 < 0 && r2 != -106 {
+            close(fd);
+            return r2;
+        }
+    }
+    set_nonblock(fd, false);
+    fd
+}
+
 pub fn i64 udp_sendto(i64 fd, u32 ip, u16 port, *u8 buf, isize len) {
     [16]u8 addr;
     pack_addr(&addr[0], ip, port);
@@ -317,4 +361,332 @@ pub fn i64 udp_recvfrom(i64 fd, *u8 buf, isize cap, i64 flags, *u32 ip, *u16 por
             *ip = load_be32(&peer[4]);
     }
     r
+}
+
+pub const u16 DNS_A = 1;
+pub const u16 DNS_NS = 2;
+pub const u16 DNS_CNAME = 5;
+pub const u16 DNS_PTR = 12;
+pub const u16 DNS_MX = 15;
+pub const u16 DNS_TXT = 16;
+pub const u16 DNS_AAAA = 28;
+pub const u16 DNS_ANY = 255;
+
+pub struct DnsRecord {
+    u16 rtype, pref;
+    u32 ttl;
+    [256]u8 name;
+    [256]u8 value;
+}
+
+pub fn format_ipv4(u32 ip, *String out) {
+    out.clear();
+    for (i32 i = 0; i < 4; i += 1) {
+        if (i > 0)
+            out.push('.');
+        u32 oct = (ip >> ((3 - i) * 8) as u32) & 0xff;
+        out.append_u64(oct as u64);
+    }
+}
+
+pub fn ipv4_to_arpa(u32 ip, *String out) {
+    out.clear();
+    for (i32 i = 0; i < 4; i += 1) {
+        u32 oct = (ip >> (i * 8) as u32) & 0xff;
+        out.append_u64(oct as u64);
+        out.push('.');
+    }
+    out.append("in-addr.arpa");
+}
+
+pub fn format_ipv6(*u8 b, *String out) {
+    const *u8 HEX = "0123456789abcdef";
+    out.clear();
+    for (isize i = 0; i < 8; i += 1) {
+        if (i > 0)
+            out.push(':');
+        u16 w = load_be16(&b[i * 2]);
+        if w == 0 {
+            out.push('0');
+        } else {
+            bool started = false;
+            for (i32 sh = 12; sh >= 0; sh -= 4) {
+                u16 nib = (w >> sh as u16) & 0xf;
+                if nib != 0 || started {
+                    out.push(HEX[nib as isize]);
+                    started = true;
+                }
+            }
+        }
+    }
+}
+
+pub fn bool parse_dns_type(Str s, *u16 out) {
+    Str a("A");
+    Str ns("NS");
+    Str cname("CNAME");
+    Str ptr("PTR");
+    Str mx("MX");
+    Str txt("TXT");
+    Str aaaa("AAAA");
+    Str any("ANY");
+    if s.cmp_icase(a) == 0 {
+        *out = DNS_A;
+        return true;
+    }
+    if s.cmp_icase(ns) == 0 {
+        *out = DNS_NS;
+        return true;
+    }
+    if s.cmp_icase(cname) == 0 {
+        *out = DNS_CNAME;
+        return true;
+    }
+    if s.cmp_icase(ptr) == 0 {
+        *out = DNS_PTR;
+        return true;
+    }
+    if s.cmp_icase(mx) == 0 {
+        *out = DNS_MX;
+        return true;
+    }
+    if s.cmp_icase(txt) == 0 {
+        *out = DNS_TXT;
+        return true;
+    }
+    if s.cmp_icase(aaaa) == 0 {
+        *out = DNS_AAAA;
+        return true;
+    }
+    if s.cmp_icase(any) == 0 {
+        *out = DNS_ANY;
+        return true;
+    }
+    false
+}
+
+pub fn *u8 dns_type_name(u16 t) {
+    switch t {
+    case DNS_A:
+        return "A";
+    case DNS_NS:
+        return "NS";
+    case DNS_CNAME:
+        return "CNAME";
+    case DNS_PTR:
+        return "PTR";
+    case DNS_MX:
+        return "MX";
+    case DNS_TXT:
+        return "TXT";
+    case DNS_AAAA:
+        return "AAAA";
+    case DNS_ANY:
+        return "ANY";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+pub fn bool default_nameserver(*u32 out) {
+    String text;
+    if (!read_file("/etc/resolv.conf", &text))
+        return false;
+    Str s = text.view();
+    Str key("nameserver");
+    isize pos = 0;
+    while pos < s.n {
+        isize nl = s.find_byte('\n', pos);
+        isize end = if (nl < 0) s.n else nl;
+        Str raw = s.slice(pos, end);
+        Str line = raw.trim();
+        pos = if (nl < 0) s.n else nl + 1;
+        if line.starts_with(key) && line.n > key.n && is_space(line.p[key.n]) {
+            Str after = line.from(key.n);
+            Str rest = after.trim();
+            isize sp = 0;
+            while (sp < rest.n && !is_space(rest.p[sp]))
+                sp += 1;
+            if (parse_ipv4(rest.slice(0, sp), out))
+                return true;
+        }
+    }
+    false
+}
+
+// decode a RFC 1035 wire-format domain name (with compression pointers); returns next offset
+fn isize decode_dns_name(*u8 b, isize n, isize off, *String out) {
+    out.clear();
+    isize cur = off, end_off = -1, hops = 0;
+    while cur < n && hops < 64 {
+        u8 len = b[cur];
+        if len == 0 {
+            if (end_off < 0)
+                end_off = cur + 1;
+            return end_off;
+        }
+        if (len & 0xc0) == 0xc0 {
+            if (cur + 2 > n)
+                return -1;
+            if (end_off < 0)
+                end_off = cur + 2;
+            isize ptr = (((len & 0x3f) as isize) << 8) | b[cur + 1] as isize;
+            if (ptr >= n)
+                return -1;
+            cur = ptr;
+            hops += 1;
+            continue;
+        }
+        cur += 1;
+        if (cur + len as isize > n)
+            return -1;
+        if (out.len() > 0)
+            out.push('.');
+        out.append(&b[cur], len as isize);
+        cur += len as isize;
+    }
+    -1
+}
+
+fn copy_z(*u8 dst, isize cap, Str src) {
+    isize n = min(src.n, cap - 1);
+    if (n > 0)
+        mem_copy(dst, src.p, n);
+    dst[n] = 0;
+}
+
+// query ns_ip:ns_port over UDP for qtype records of host; returns DNS RCODE (0 = ok) or < 0 on error
+pub fn i64 dns_lookup(Str host, u16 qtype, u32 ns_ip, u16 ns_port, i64 timeout_ms,
+        *Vec<DnsRecord> out) {
+    if (host.n == 0 || host.n > 253)
+        return -1;
+    // strip optional trailing dot
+    if (host.n > 1 && host.p[host.n - 1] == '.')
+        host = host.slice(0, host.n - 1);
+
+    [512]u8 q;
+    mem_set(&q[0], 0, 12);
+    q[0] = 0x42;
+    q[1] = 0x24;
+    q[2] = 0x01;  // RD = 1
+    q[5] = 0x01;  // QDCOUNT = 1
+
+    isize qn = 12, i = 0;
+    while i < host.n {
+        isize dot = host.find_byte('.', i);
+        isize end = if (dot < 0) host.n else dot;
+        isize llen = end - i;
+        if (llen <= 0 || llen > 63 || qn + 1 + llen + 5 > sizeof(q) as isize)
+            return -1;
+        q[qn] = llen as u8;
+        qn += 1;
+        mem_copy(&q[qn], &host.p[i], llen);
+        qn += llen;
+        i = if (dot < 0) host.n else dot + 1;
+    }
+    q[qn] = 0;
+    qn += 1;
+    store_be16(&q[qn], qtype);
+    store_be16(&q[qn + 2], 1);  // IN
+    qn += 4;
+
+    i64 fd = udp_socket();
+    if (fd < 0)
+        return fd;
+    i64 sent = udp_sendto(fd, ns_ip, ns_port, &q[0], qn);
+    if sent < 0 {
+        close(fd);
+        return sent;
+    }
+
+    PollFd pfd = { .fd = fd as i32, .events = POLLIN };
+    i64 pr = poll(&pfd, 1, if (timeout_ms > 0) timeout_ms else 5000);
+    if pr <= 0 {
+        close(fd);
+        return if (pr == 0) -110 else pr;
+    }
+
+    [1500]u8 r;
+    i64 rn = udp_recvfrom(fd, &r[0], sizeof(r) as isize, 0, null, null);
+    close(fd);
+    if (rn < 12 || r[0] != 0x42 || r[1] != 0x24 || (r[2] & 0x80) == 0)
+        return -1;
+
+    i64 rcode = (r[3] & 0x0f) as i64;
+    if (rcode != 0)
+        return rcode;
+
+    isize qd = load_be16(&r[4]) as isize;
+    isize an = load_be16(&r[6]) as isize;
+    isize off = 12;
+    for (isize k = 0; k < qd; k += 1) {
+        off = skip_dns_name(&r[0], rn as isize, off);
+        if (off < 0 || off + 4 > rn as isize)
+            return -1;
+        off += 4;
+    }
+
+    String rname, rval;
+    for (isize k = 0; k < an; k += 1) {
+        off = decode_dns_name(&r[0], rn as isize, off, &rname);
+        if (off < 0 || off + 10 > rn as isize)
+            return -1;
+        u16 rtype = load_be16(&r[off]);
+        u16 rclass = load_be16(&r[off + 2]);
+        u32 ttl = load_be32(&r[off + 4]);
+        isize rdlen = load_be16(&r[off + 8]) as isize;
+        off += 10;
+        if (off + rdlen > rn as isize)
+            return -1;
+
+        if rclass == 1 {
+            DnsRecord rec;
+            rec.rtype = rtype;
+            rec.ttl = ttl;
+            copy_z(&rec.name[0], sizeof(rec.name) as isize, rname.view());
+            bool ok = true;
+            switch rtype {
+            case DNS_A:
+                if (rdlen == 4)
+                    format_ipv4(load_be32(&r[off]), &rval);
+                else
+                    ok = false;
+            case DNS_AAAA:
+                if (rdlen == 16)
+                    format_ipv6(&r[off], &rval);
+                else
+                    ok = false;
+            case DNS_CNAME, DNS_NS, DNS_PTR:
+                if (decode_dns_name(&r[0], rn as isize, off, &rval) < 0)
+                    ok = false;
+            case DNS_MX:
+                if rdlen >= 3 {
+                    rec.pref = load_be16(&r[off]);
+                    if (decode_dns_name(&r[0], rn as isize, off + 2, &rval) < 0)
+                        ok = false;
+                } else {
+                    ok = false;
+                }
+            case DNS_TXT:
+                rval.clear();
+                isize p = off, end = off + rdlen;
+                while p < end {
+                    isize tlen = r[p] as isize;
+                    p += 1;
+                    if (p + tlen > end)
+                        break;
+                    rval.append(&r[p], tlen);
+                    p += tlen;
+                }
+            default:
+                ok = false;
+            }
+            if ok {
+                copy_z(&rec.value[0], sizeof(rec.value) as isize, rval.view());
+                out.push(rec);
+            }
+        }
+        off += rdlen;
+    }
+    0
 }

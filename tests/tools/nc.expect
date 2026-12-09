@@ -1,0 +1,16 @@
+== tcp listen and client bidirectional
+-- cli exit 0
+-- srv exit 0
+srv got: client-hello
+cli got: server-reply
+== tcp zero-I/O scan (-z)
+-- open exit 0
+-- closed exit 1
+== udp listen and client
+-- ucli exit 0
+-- usrv exit 0
+usrv got: ping
+ucli got: pong
+== errors
+-- exit 1
+nc: missing host or port

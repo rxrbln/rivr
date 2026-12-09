@@ -1,0 +1,326 @@
+// driver: tests/tools/nc.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// nc: arbitrary TCP and UDP connections and listens, on std.net and std.io
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.io;
+import std.net;
+import std.signal;
+import std.errno;
+
+fn bool parse_u16(*u8 s, *u16 out) {
+    if (s[0] < '0' || s[0] > '9')
+        return false;
+    u64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as u64;
+        if (v > 65535)
+            return false;
+    }
+    *out = v as u16;
+    true
+}
+
+fn bool parse_timeout_ms(*u8 s, *i64 out_ms) {
+    if (s[0] < '0' || s[0] > '9')
+        return false;
+    i64 sec = 0, ms = 0, scale = 100;
+    isize i = 0;
+    while s[i] >= '0' && s[i] <= '9' {
+        sec = sec * 10 + (s[i] - '0') as i64;
+        i += 1;
+    }
+    if s[i] == '.' {
+        i += 1;
+        while s[i] >= '0' && s[i] <= '9' {
+            if scale > 0 {
+                ms += (s[i] - '0') as i64 * scale;
+                scale /= 10;
+            }
+            i += 1;
+        }
+    }
+    if (s[i] != 0)
+        return false;
+    *out_ms = sec * 1000 + ms;
+    true
+}
+
+fn isize tcp_pump(i64 sfd, i64 timeout_ms) {
+    bool sock_open = true, stdin_open = true;
+    [4096]u8 buf;
+    while sock_open || stdin_open {
+        [2]PollFd pfds;
+        isize nfds = 0, sock_idx = -1, in_idx = -1;
+        if sock_open {
+            sock_idx = nfds;
+            pfds[nfds].fd = sfd as i32;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds += 1;
+        }
+        if stdin_open {
+            in_idx = nfds;
+            pfds[nfds].fd = 0;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds += 1;
+        }
+        i64 pr = poll(&pfds[0], nfds, timeout_ms);
+        if (pr == -4)
+            continue;
+        if (pr <= 0)
+            return 0;
+
+        if in_idx >= 0 && (pfds[in_idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+            i64 r = read(0, &buf[0], sizeof(buf) as i64);
+            if r <= 0 {
+                stdin_open = false;
+                sock_shutdown(sfd, SHUT_WR);
+            } else if !write_all(sfd, &buf[0], r as isize) {
+                return 1;
+            }
+        }
+        if sock_idx >= 0 && (pfds[sock_idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+            i64 r = read(sfd, &buf[0], sizeof(buf) as i64);
+            if (r <= 0)
+                sock_open = false;
+            else if (!write_all(1, &buf[0], r as isize))
+                return 1;
+        }
+    }
+    0
+}
+
+fn isize udp_pump(i64 sfd, bool has_peer, u32 peer_ip, u16 peer_port, i64 timeout_ms) {
+    bool stdin_open = true;
+    [4096]u8 buf;
+    while true {
+        [2]PollFd pfds;
+        pfds[0].fd = sfd as i32;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        isize nfds = 1;
+        if stdin_open && has_peer {
+            pfds[1].fd = 0;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            nfds = 2;
+        }
+        i64 pr = poll(&pfds[0], nfds, timeout_ms);
+        if (pr == -4)
+            continue;
+        if (pr <= 0)
+            return 0;
+
+        if (pfds[0].revents & (POLLIN | POLLERR)) != 0 {
+            u32 rip = 0;
+            u16 rport = 0;
+            i64 r = udp_recvfrom(sfd, &buf[0], sizeof(buf) as isize, 0, &rip, &rport);
+            if (r < 0)
+                return 1;
+            if !has_peer {
+                peer_ip = rip;
+                peer_port = rport;
+                has_peer = true;
+            }
+            if (r > 0 && !write_all(1, &buf[0], r as isize))
+                return 1;
+        }
+        if nfds == 2 && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+            i64 r = read(0, &buf[0], sizeof(buf) as i64);
+            if r <= 0 {
+                stdin_open = false;
+                if (timeout_ms < 0)
+                    timeout_ms = 200;
+            } else if udp_sendto(sfd, peer_ip, peer_port, &buf[0], r as isize) < 0 {
+                return 1;
+            }
+        }
+    }
+    0
+}
+
+fn isize main(isize argc, **u8 argv) {
+    bool listen = false, udp = false, zero_io = false, has_port = false;
+    u16 opt_port = 0;
+    i64 timeout_ms = -1;
+    [4]*u8 pos;
+    isize npos = 0;
+
+    for (isize i = 1; i < argc; i += 1) {
+        Str arg(argv[i]);
+        if arg.eq_c("--help") || arg.eq_c("-h") {
+            printf("Usage: nc [-l] [-u] [-z] [-w SEC] [-p PORT] [HOST] [PORT]\n");
+            return 0;
+        }
+        if arg.n > 1 && arg.p[0] == '-' {
+            for (isize j = 1; j < arg.n; j += 1) {
+                u8 ch = arg.p[j];
+                switch ch {
+                case 'l':
+                    listen = true;
+                case 'u':
+                    udp = true;
+                case 'z':
+                    zero_io = true;
+                case 'p':
+                    *u8 ps = null;
+                    if j + 1 < arg.n {
+                        ps = &arg.p[j + 1];
+                    } else if i + 1 < argc {
+                        i += 1;
+                        ps = argv[i];
+                    } else {
+                        fprintf(2, "nc: option '-p' requires an argument\n");
+                        return 1;
+                    }
+                    if !parse_u16(ps, &opt_port) {
+                        fprintf(2, "nc: invalid port '%s'\n", ps);
+                        return 1;
+                    }
+                    has_port = true;
+                    j = arg.n;
+                case 'w':
+                    *u8 ws = null;
+                    if j + 1 < arg.n {
+                        ws = &arg.p[j + 1];
+                    } else if i + 1 < argc {
+                        i += 1;
+                        ws = argv[i];
+                    } else {
+                        fprintf(2, "nc: option '-w' requires an argument\n");
+                        return 1;
+                    }
+                    if !parse_timeout_ms(ws, &timeout_ms) {
+                        fprintf(2, "nc: invalid timeout '%s'\n", ws);
+                        return 1;
+                    }
+                    j = arg.n;
+                default:
+                    fprintf(2, "nc: invalid option -- '%c'\n", ch as i64);
+                    return 1;
+                }
+            }
+        } else if npos < countof(pos) {
+            pos[npos] = argv[i];
+            npos += 1;
+        }
+    }
+
+    signal_ignore(SIGPIPE);
+
+    if listen {
+        u32 ip = 0;  // INADDR_ANY
+        u16 port = opt_port;
+        if npos == 1 {
+            if has_port {
+                Str h(pos[0]);
+                if !resolve_ipv4(h, &ip) {
+                    fprintf(2, "nc: cannot resolve '%s'\n", pos[0]);
+                    return 1;
+                }
+            } else if !parse_u16(pos[0], &port) {
+                fprintf(2, "nc: invalid port '%s'\n", pos[0]);
+                return 1;
+            }
+        } else if npos >= 2 {
+            Str h(pos[0]);
+            if !resolve_ipv4(h, &ip) {
+                fprintf(2, "nc: cannot resolve '%s'\n", pos[0]);
+                return 1;
+            }
+            if !parse_u16(pos[1], &port) {
+                fprintf(2, "nc: invalid port '%s'\n", pos[1]);
+                return 1;
+            }
+        } else if !has_port {
+            fprintf(2, "nc: missing port number\n");
+            return 1;
+        }
+
+        if udp {
+            i64 sfd = udp_bind(ip, port);
+            if sfd < 0 {
+                fprintf(2, "nc: bind: %s\n", strerror(sfd));
+                return 1;
+            }
+            isize rc = udp_pump(sfd, false, 0, 0, timeout_ms);
+            close(sfd);
+            return rc;
+        }
+
+        i64 lfd = tcp_listen(ip, port);
+        if lfd < 0 {
+            fprintf(2, "nc: listen: %s\n", strerror(lfd));
+            return 1;
+        }
+        if timeout_ms >= 0 {
+            PollFd pfd = { .fd = lfd as i32, .events = POLLIN };
+            i64 pr = poll(&pfd, 1, timeout_ms);
+            if pr <= 0 {
+                close(lfd);
+                return 1;
+            }
+        }
+        i64 cfd = tcp_accept(lfd);
+        close(lfd);
+        if cfd < 0 {
+            fprintf(2, "nc: accept: %s\n", strerror(cfd));
+            return 1;
+        }
+        isize rc = tcp_pump(cfd, timeout_ms);
+        close(cfd);
+        return rc;
+    }
+
+    if npos < 2 {
+        fprintf(2, "nc: missing host or port\n");
+        return 1;
+    }
+    u32 ip = 0;
+    u16 port = 0;
+    Str host(pos[0]);
+    if !resolve_ipv4(host, &ip) {
+        fprintf(2, "nc: cannot resolve '%s'\n", pos[0]);
+        return 1;
+    }
+    if !parse_u16(pos[1], &port) {
+        fprintf(2, "nc: invalid port '%s'\n", pos[1]);
+        return 1;
+    }
+
+    if udp {
+        i64 sfd = udp_socket();
+        if sfd < 0 {
+            fprintf(2, "nc: socket: %s\n", strerror(sfd));
+            return 1;
+        }
+        if zero_io {
+            close(sfd);
+            return 0;
+        }
+        isize rc = udp_pump(sfd, true, ip, port, timeout_ms);
+        close(sfd);
+        return rc;
+    }
+
+    i64 sfd = tcp_connect_timeout(ip, port, timeout_ms);
+    if sfd < 0 {
+        if (!zero_io)
+            fprintf(2, "nc: connect: %s\n", strerror(sfd));
+        return 1;
+    }
+    if zero_io {
+        close(sfd);
+        return 0;
+    }
+    isize rc = tcp_pump(sfd, timeout_ms);
+    close(sfd);
+    rc
+}

@@ -1,0 +1,157 @@
+// driver: tests/tools/nslookup.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// nslookup: query DNS name servers for resource records, on std.net
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.net;
+
+fn bool parse_u16(*u8 s, *u16 out) {
+    if (s[0] < '0' || s[0] > '9')
+        return false;
+    u64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as u64;
+        if (v > 65535)
+            return false;
+    }
+    *out = v as u16;
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    u16 qtype = DNS_A;
+    bool explicit_type = false;
+    u16 port = 53;
+    i64 timeout_ms = 5000;
+    *u8 name_s = null, server_s = null;
+
+    for (isize i = 1; i < argc; i += 1) {
+        Str arg(argv[i]);
+        if arg.eq_c("--help") || arg.eq_c("-h") {
+            printf("Usage: nslookup [-type=TYPE] [-port=PORT] NAME [SERVER]\n");
+            return 0;
+        }
+        if arg.n > 6 && mem_eq(arg.p, "-type=", 6) {
+            if !parse_dns_type(arg.from(6), &qtype) {
+                fprintf(2, "nslookup: unknown query type '%s'\n", &arg.p[6]);
+                return 1;
+            }
+            explicit_type = true;
+            continue;
+        }
+        if arg.n > 7 && mem_eq(arg.p, "-query=", 7) {
+            if !parse_dns_type(arg.from(7), &qtype) {
+                fprintf(2, "nslookup: unknown query type '%s'\n", &arg.p[7]);
+                return 1;
+            }
+            explicit_type = true;
+            continue;
+        }
+        if arg.n > 6 && mem_eq(arg.p, "-port=", 6) {
+            if !parse_u16(&arg.p[6], &port) {
+                fprintf(2, "nslookup: invalid port '%s'\n", &arg.p[6]);
+                return 1;
+            }
+            continue;
+        }
+        if arg.n > 9 && mem_eq(arg.p, "-timeout=", 9) {
+            u16 sec = 0;
+            if !parse_u16(&arg.p[9], &sec) {
+                fprintf(2, "nslookup: invalid timeout '%s'\n", &arg.p[9]);
+                return 1;
+            }
+            timeout_ms = sec as i64 * 1000;
+            continue;
+        }
+        if arg.n > 1 && arg.p[0] == '@' {
+            server_s = &arg.p[1];
+            continue;
+        }
+        if name_s == null {
+            name_s = argv[i];
+        } else if server_s == null {
+            server_s = argv[i];
+        } else {
+            fprintf(2, "nslookup: extra argument '%s'\n", argv[i]);
+            return 1;
+        }
+    }
+
+    if name_s == null {
+        fprintf(2, "nslookup: missing host name\n");
+        return 1;
+    }
+
+    u32 ns_ip = 0;
+    if server_s != null {
+        Str sv(server_s);
+        if !resolve_ipv4(sv, &ns_ip) {
+            fprintf(2, "nslookup: cannot resolve server '%s'\n", server_s);
+            return 1;
+        }
+    } else if !default_nameserver(&ns_ip) {
+        fprintf(2, "nslookup: no nameserver found\n");
+        return 1;
+    }
+
+    String ns_str;
+    format_ipv4(ns_ip, &ns_str);
+    printf("Server:\t\t%s\n", ns_str.c());
+    printf("Address:\t%s#%d\n\n", ns_str.c(), port as i64);
+
+    String query_name;
+    Str raw_name(name_s);
+    u32 rev_ip = 0;
+    if !explicit_type && parse_ipv4(raw_name, &rev_ip) {
+        qtype = DNS_PTR;
+        ipv4_to_arpa(rev_ip, &query_name);
+    } else {
+        query_name.append(raw_name);
+    }
+
+    Vec<DnsRecord> recs;
+    i64 rc = dns_lookup(query_name.view(), qtype, ns_ip, port, timeout_ms, &recs);
+    if rc < 0 {
+        fprintf(2, "nslookup: connection timed out; no servers could be reached\n");
+        return 1;
+    }
+    if rc == 3 {
+        printf("** server can't find %s: NXDOMAIN\n", name_s);
+        return 1;
+    }
+    if rc != 0 {
+        printf("** server can't find %s: RCODE %d\n", name_s, rc);
+        return 1;
+    }
+    if recs.len() == 0 {
+        printf("*** Can't find %s: No answer\n", name_s);
+        return 1;
+    }
+
+    printf("Non-authoritative answer:\n");
+    for (isize i = 0; i < recs.len(); i += 1) {
+        *DnsRecord r = recs.at(i);
+        switch r.rtype {
+        case DNS_A, DNS_AAAA:
+            printf("Name:\t%s\nAddress: %s\n", &r.name[0], &r.value[0]);
+        case DNS_CNAME:
+            printf("%s\tcanonical name = %s.\n", &r.name[0], &r.value[0]);
+        case DNS_NS:
+            printf("%s\tnameserver = %s.\n", &r.name[0], &r.value[0]);
+        case DNS_PTR:
+            printf("%s\tname = %s.\n", &r.name[0], &r.value[0]);
+        case DNS_MX:
+            printf("%s\tmail exchanger = %d %s.\n", &r.name[0], r.pref as i64, &r.value[0]);
+        case DNS_TXT:
+            printf("%s\ttext = \"%s\"\n", &r.name[0], &r.value[0]);
+        default:
+        }
+    }
+    0
+}
