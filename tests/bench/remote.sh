@@ -55,6 +55,43 @@ cp tests/bench/sha256.c tests/bench/sha256k.c tests/bench/sha256.sh tests/bench/
 cp tests/dhrystone.expect $D/tests/
 echo "$T on $REMOTE${PIN:+, CPU $PIN}"
 tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "${REMOTE_LOCK:+exec 9> $REMOTE_LOCK && flock 9 &&} d=\$(mktemp -d ~/.rivr-XXXXXX) || exit 1; cd \$d && tar xf - &&
-	CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_OBJ=sha256-rv.o PIN='$PIN' tests/bench/sha256.sh &&
-	CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh &&
-	CC='$CC' CXX='$CXX' BENCH_RUNS='$BENCH_RUNS' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"
+	run_all() {
+		if [ -n '$PIN' ]; then
+			CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_OBJ=sha256-rv.o PIN='$PIN' tests/bench/sha256.sh &&
+			CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh &&
+			CC='$CC' CXX='$CXX' BENCH_RUNS='$BENCH_RUNS' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh $SUITES
+			return \$?
+		fi
+		# One main thread per physical core (skip SMT siblings)
+		cores=(\$(for f in /sys/devices/system/cpu/cpu[0-9]*/topology/thread_siblings_list; do [ -r \"\$f\" ] && cut -d, -f1 \"\$f\" | cut -d- -f1; done | sort -nu))
+		[ \${#cores[@]} -eq 0 ] && cores=(0)
+		cmds=(
+			\"CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_OBJ=sha256-rv.o tests/bench/sha256.sh\"
+			\"CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh\"
+		)
+		for s in $SUITES; do
+			cmds+=(\"CC='$CC' CXX='$CXX' BENCH_RUNS='$BENCH_RUNS' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh \$s\")
+		done
+		nc=\${#cores[@]} pids=() slot=() rc=0
+		for ((i=0; i<\${#cmds[@]}; i++)); do
+			while [ \${#pids[@]} -ge \$nc ]; do
+				for ((k=0; k<\${#pids[@]}; k++)); do
+					if ! kill -0 \${pids[\$k]} 2>/dev/null; then
+						wait \${pids[\$k]} || rc=1
+						c=\${slot[\$k]}
+						unset 'pids[\$k]' 'slot[\$k]'
+						pids=(\"\${pids[@]}\") slot=(\"\${slot[@]}\")
+						break 2
+					fi
+				done
+				sleep 0.2
+			done
+			[ -z \"\$c\" ] && c=\${cores[\${#pids[@]}]}
+			(PIN=\$c eval \"\${cmds[\$i]}\") > \$d/out.\$i 2>&1 &
+			pids+=(\$!) slot+=(\$c) c=
+		done
+		for p in \"\${pids[@]}\"; do wait \$p || rc=1; done
+		for ((i=0; i<\${#cmds[@]}; i++)); do cat \$d/out.\$i; done
+		return \$rc
+	}
+	run_all; r=\$?; cd; rm -rf \$d; exit \$r"
