@@ -1,0 +1,113 @@
+// driver: tests/tools/tac.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// tac: concatenate and print files in reverse, as GNU tac
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Opts {
+    *u8 sep;
+    bool before;
+}
+
+Opts o = { .sep = "\n" };
+
+const []Opt OPTS = [
+    { 'b', "before", null, Kind.Flag, { .flag = &o.before },
+    "attach the separator before instead of after" },
+    { 's', "separator", "STRING", Kind.Str, { .str = &o.sep },
+    "use STRING as the separator instead of newline" },
+];
+
+struct Rec {
+    isize start, len;
+}
+
+fn bool tac_fd(*Writer w, i64 fd, *u8 name, Str sep, bool before) {
+    Reader r(fd);
+    String data;
+    if !r.read_all(&data) {
+        fprintf(2, "tac: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    Str s = data.view();
+    if (s.n == 0)
+        return true;
+
+    Vec<Rec> recs;
+    if sep.n == 0 {
+        // empty separator: NUL-separated records
+        Str nul("\0", 1);
+        sep = nul;
+    }
+
+    if !before {
+        isize pos = 0;
+        while pos < s.n {
+            isize hit = s.find(sep, pos);
+            if hit < 0 {
+                Rec rec = { .start = pos, .len = s.n - pos };
+                recs.push(rec);
+                break;
+            }
+            isize end = hit + sep.n;
+            Rec rec = { .start = pos, .len = end - pos };
+            recs.push(rec);
+            pos = end;
+        }
+    } else {
+        isize pos = 0;
+        while pos < s.n {
+            Str tail = s.from(pos);
+            isize search_from = if (tail.starts_with(sep)) pos + sep.n else pos;
+            isize hit = s.find(sep, search_from);
+            if hit < 0 {
+                Rec rec = { .start = pos, .len = s.n - pos };
+                recs.push(rec);
+                break;
+            }
+            Rec rec = { .start = pos, .len = hit - pos };
+            recs.push(rec);
+            pos = hit;
+        }
+    }
+
+    for (isize i = recs.len() - 1; i >= 0; i -= 1) {
+        *Rec rec = recs.at(i);
+        w.put(&s.p[rec.start], rec.len);
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("tac", "[OPTION]... [FILE]...", "Write each FILE to standard output, last line first.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    Str sep(o.sep);
+    Inputs in(&a, 0);
+    Writer w(1);
+    bool ok = true;
+
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "tac: failed to open '%s' for reading: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        if (!tac_fd(&w, in.fd, in.name, sep, o.before))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "tac: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}

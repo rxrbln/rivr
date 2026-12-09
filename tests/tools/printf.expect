@@ -1,0 +1,46 @@
+== hello %s!\n world
+-- exit 0
+hello world!
+
+== %d %i %u %o %x %X\n -42 42 42 255 255 255
+-- exit 0
+-42 42 42 377 ff FF
+
+== [%10s][%-10s][%.3s][%6.3s]\n abc abc abcdef abcdef
+-- exit 0
+[       abc][abc       ][abc][   abc]
+
+== [%05d][%+d][% d][%-5d]\n 42 42 42 42
+-- exit 0
+[00042][+42][ 42][42   ]
+
+== %.2f %.2e %g %%\n 3.14159 1234.5 0.00012
+-- exit 0
+3.14 1.23e+03 0.00012 %
+
+== %c %d\n X 'A
+-- exit 0
+X 65
+
+== a\tb\nc\x41\102\n
+-- exit 0
+a	b
+cAB
+
+== %b\n hi\tthere\0101\cIGNORED
+-- exit 0
+hi	thereA
+== %s=%d\n a 1 b 2 c 3
+-- exit 0
+a=1
+b=2
+c=3
+
+== %*.*s\n 8 3 hello
+-- exit 0
+     hel
+
+== -- -%s-\n ok
+-- exit 0
+-ok-
+

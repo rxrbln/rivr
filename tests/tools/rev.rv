@@ -1,0 +1,96 @@
+// driver: tests/tools/rev.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// rev: reverse lines characterwise (UTF-8 aware), as util-linux rev
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+
+// UTF-8 sequence length starting at p[i] (1 for ASCII or invalid bytes)
+fn isize utf8_len(*u8 p, isize i, isize n) {
+    u8 b = p[i];
+    if (b < 0x80)
+        return 1;
+    isize need = 1;
+    if ((b & 0xe0) == 0xc0)
+        need = 2;
+    else if ((b & 0xf0) == 0xe0)
+        need = 3;
+    else if ((b & 0xf8) == 0xf0)
+        need = 4;
+    else
+        return 1;
+    if (i + need > n)
+        return 1;
+    for (isize k = 1; k < need; k += 1)
+        if ((p[i + k] & 0xc0) != 0x80)
+            return 1;
+    need
+}
+
+fn rev_line(*Writer w, Str s) {
+    bool has_nl = s.n > 0 && s.p[s.n - 1] == '\n';
+    isize n = if (has_nl) s.n - 1 else s.n;
+
+    isize end = n;
+    while end > 0 {
+        isize start = end - 1;
+        isize back = 0;
+        while start > 0 && back < 3 && (s.p[start] & 0xc0) == 0x80 {
+            start -= 1;
+            back += 1;
+        }
+        isize len = utf8_len(s.p, start, end);
+        if start + len == end {
+            w.put(&s.p[start], len);
+            end = start;
+        } else {
+            // invalid sequence: emit last byte as-is
+            w.byte(s.p[end - 1]);
+            end -= 1;
+        }
+    }
+    if (has_nl)
+        w.byte('\n');
+}
+
+fn bool rev_fd(*Writer w, i64 fd, *u8 name) {
+    Reader r(fd);
+    Str line;
+    while (r.line('\n', &line))
+        rev_line(w, line);
+    if r.err != 0 {
+        fprintf(2, "rev: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("rev", "[OPTION]... [FILE]...", "Reverse lines characterwise.", null, 0);
+    a.parse(argc, argv);
+
+    Inputs in(&a, 0);
+    Writer w(1);
+    bool ok = true;
+
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "rev: cannot open %s: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        if (!rev_fd(&w, in.fd, in.name))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "rev: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}

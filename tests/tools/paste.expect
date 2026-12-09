@@ -1,0 +1,46 @@
+== @a @b <in
+-- exit 0
+a	1
+b	2
+c	3
+	4
+== @a @b @c <in
+-- exit 0
+a	1	x
+b	2	y
+c	3	
+	4	
+== -d ,: @a @b @c <in
+-- exit 0
+a,1:x
+b,2:y
+c,3:
+,4:
+== -d \0 @a @b <in
+-- exit 0
+a1
+b2
+c3
+4
+== -s @a @b <in
+-- exit 0
+a	b	c
+1	2	3	4
+== -s -d ,; @b <in
+-- exit 0
+1,2;3,4
+== - - <in
+-- exit 0
+10	20
+30	40
+== -d \n @a @c <in
+-- exit 0
+a
+x
+b
+y
+c
+
+== @missing <in
+-- exit 1
+E: paste: missing: No such file or directory

@@ -1,0 +1,27 @@
+==  <a
+-- exit 0
+olleh
+dlrow
+54321
+
+==  <nonl
+-- exit 0
+enilwen-on
+==  <empty
+-- exit 0
+
+== @a @nonl <a
+-- exit 0
+olleh
+dlrow
+54321
+enilwen-on
+==  <utf8
+-- exit 0
+éfac
+wons☃
+
+== @missing <a
+-- exit 1
+
+E: rev: cannot open missing: No such file or directory

@@ -1,0 +1,30 @@
+==  <a
+-- exit 0
+three
+two
+one
+
+==  <empty
+-- exit 0
+
+==  <nonl
+-- exit 0
+secondfirst
+
+== @a @nonl <a
+-- exit 0
+three
+two
+one
+secondfirst
+
+== -s :: <sep
+-- exit 0
+gamma::beta::alpha::
+== -b -s : <bef
+-- exit 0
+:c:b:a
+== @missing <a
+-- exit 1
+
+E: tac: failed to open 'missing' for reading: No such file or directory

@@ -1,0 +1,380 @@
+// driver: tests/tools/printf.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// printf: format and print data, as POSIX and GNU printf
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.errno;
+
+fn bool is_oct(u8 c) return c >= '0' && c <= '7';
+
+fn i32 hex_dig(u8 c) {
+    if (c >= '0' && c <= '9')
+        return (c - '0') as i32;
+    if (c >= 'a' && c <= 'f')
+        return (c - 'a' + 10) as i32;
+    if (c >= 'A' && c <= 'F')
+        return (c - 'A' + 10) as i32;
+    -1
+}
+
+// decode one backslash escape at s[i] (after '\'); returns new index and sets
+// *stop = true if \c was seen (only when b_mode is true)
+fn isize decode_escape(*Sink out, *u8 s, isize i, bool b_mode, *bool stop) {
+    u8 c = s[i];
+    if c == 0 {
+        out.byte('\\');
+        return i;
+    }
+    i += 1;
+    switch c {
+    case '\\':
+        out.byte('\\');
+    case '"':
+        out.byte('"');
+    case '\'':
+        out.byte('\'');
+    case 'a':
+        out.byte(7);
+    case 'b':
+        out.byte(8);
+    case 'e':
+        out.byte(27);
+    case 'f':
+        out.byte(12);
+    case 'n':
+        out.byte('\n');
+    case 'r':
+        out.byte('\r');
+    case 't':
+        out.byte('\t');
+    case 'v':
+        out.byte(11);
+    case 'c':
+        if b_mode {
+            *stop = true;
+        } else {
+            out.byte('\\');
+            out.byte('c');
+        }
+    case 'x':
+        i32 d1 = hex_dig(s[i]);
+        if d1 < 0 {
+            out.byte('\\');
+            out.byte('x');
+        } else {
+            i += 1;
+            i32 v = d1;
+            i32 d2 = hex_dig(s[i]);
+            if d2 >= 0 {
+                v = (v << 4) | d2;
+                i += 1;
+            }
+            out.byte(v as u8);
+        }
+    case '0', '1', '2', '3', '4', '5', '6', '7':
+        isize max_dig = 3;
+        i32 v = 0;
+        if b_mode && c == '0' {
+            // in %b, \0NNN takes up to 3 octal digits after the 0
+            for (isize k = 0; k < max_dig && is_oct(s[i]); k += 1) {
+                v = (v << 3) | (s[i] - '0') as i32;
+                i += 1;
+            }
+        } else {
+            v = (c - '0') as i32;
+            for (isize k = 1; k < max_dig && is_oct(s[i]); k += 1) {
+                v = (v << 3) | (s[i] - '0') as i32;
+                i += 1;
+            }
+        }
+        out.byte(v as u8);
+    default:
+        out.byte('\\');
+        out.byte(c);
+    }
+    i
+}
+
+fn i64, bool parse_i64_arg(*u8 s) {
+    if (s == null || s[0] == 0)
+        return 0, true;
+    if ((s[0] == '\'' || s[0] == '"') && s[1] != 0)
+        return s[1] as i64, true;
+    isize i = 0;
+    while (is_space(s[i]))
+        i += 1;
+    bool neg = false;
+    if s[i] == '-' {
+        neg = true;
+        i += 1;
+    } else if s[i] == '+' {
+        i += 1;
+    }
+    if (s[i] == 0)
+        return 0, false;
+    u64 base = 10;
+    if s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X') {
+        base = 16;
+        i += 2;
+    } else if s[i] == '0' && is_oct(s[i + 1]) {
+        base = 8;
+        i += 1;
+    }
+    isize start = i;
+    u64 v = 0;
+    while s[i] != 0 {
+        i32 d = hex_dig(s[i]);
+        if (d < 0 || d as u64 >= base)
+            break;
+        v = v * base + d as u64;
+        i += 1;
+    }
+    bool ok = i > start && s[i] == 0;
+    i64 res = if (neg) (0 - v) as i64 else v as i64;
+    return res, ok;
+}
+
+fn u64, bool parse_u64_arg(*u8 s) {
+    i64 v, bool ok = parse_i64_arg(s);
+    return v as u64, ok;
+}
+
+fn f64, bool parse_f64_arg(*u8 s) {
+    if (s == null || s[0] == 0)
+        return 0.0, true;
+    if ((s[0] == '\'' || s[0] == '"') && s[1] != 0)
+        return s[1] as f64, true;
+    isize i = 0;
+    while (is_space(s[i]))
+        i += 1;
+    bool neg = false;
+    if s[i] == '-' {
+        neg = true;
+        i += 1;
+    } else if s[i] == '+' {
+        i += 1;
+    }
+    f64 val = 0.0;
+    bool has_dig = false;
+    while s[i] >= '0' && s[i] <= '9' {
+        val = val * 10.0 + (s[i] - '0') as f64;
+        has_dig = true;
+        i += 1;
+    }
+    if s[i] == '.' {
+        i += 1;
+        f64 frac = 0.1;
+        while s[i] >= '0' && s[i] <= '9' {
+            val += (s[i] - '0') as f64 * frac;
+            frac *= 0.1;
+            has_dig = true;
+            i += 1;
+        }
+    }
+    if (!has_dig)
+        return 0.0, false;
+    if s[i] == 'e' || s[i] == 'E' {
+        i += 1;
+        bool eneg = false;
+        if s[i] == '-' {
+            eneg = true;
+            i += 1;
+        } else if s[i] == '+' {
+            i += 1;
+        }
+        isize exp = 0;
+        bool edig = false;
+        while s[i] >= '0' && s[i] <= '9' {
+            exp = exp * 10 + (s[i] - '0') as isize;
+            edig = true;
+            i += 1;
+        }
+        if (!edig)
+            return if (neg) -val else val, false;
+        f64 p = 1.0, b = 10.0;
+        while exp > 0 {
+            if ((exp & 1) != 0)
+                p *= b;
+            b *= b;
+            exp >>= 1;
+        }
+        val = if (eneg) val / p else val * p;
+    }
+    if (neg)
+        val = -val;
+    return val, s[i] == 0;
+}
+
+fn *u8 next_arg(isize argc, **u8 argv, *isize idx) {
+    if *idx < argc {
+        *u8 a = argv[*idx];
+        *idx += 1;
+        return a;
+    }
+    ""
+}
+
+fn isize main(isize argc, **u8 argv) {
+    isize pos = 1;
+    if (pos < argc && argv[pos][0] == '-' && argv[pos][1] == '-' && argv[pos][2] == 0)
+        pos += 1;
+    if pos >= argc {
+        fprintf(2, "printf: missing operand\n");
+        return 1;
+    }
+    *u8 fmt = argv[pos];
+    pos += 1;
+
+    [4096]u8 buf;
+    Sink out = { .buf = &buf[0], .cap = sizeof(buf), .fd = 1 };
+    isize status = 0;
+    bool stop = false;
+
+    while !stop {
+        isize start_pos = pos;
+        isize i = 0;
+        while fmt[i] != 0 && !stop {
+            if fmt[i] == '\\' {
+                i = decode_escape(&out, fmt, i + 1, false, &stop);
+                continue;
+            }
+            if fmt[i] != '%' {
+                out.byte(fmt[i]);
+                i += 1;
+                continue;
+            }
+            i += 1;
+            if fmt[i] == '%' {
+                out.byte('%');
+                i += 1;
+                continue;
+            }
+
+            Flag fl = 0;
+            bool alt = false;
+            while true {
+                u8 c = fmt[i];
+                if (c == '-')
+                    fl |= Flag.Left;
+                else if (c == '0')
+                    fl |= Flag.Zero;
+                else if (c == '+')
+                    fl |= Flag.Plus;
+                else if (c == ' ')
+                    fl |= Flag.Space;
+                else if (c == '#')
+                    alt = true;
+                else
+                    break;
+                i += 1;
+            }
+
+            isize w = 0;
+            if fmt[i] == '*' {
+                i += 1;
+                *u8 a = next_arg(argc, argv, &pos);
+                i64 v, bool ok = parse_i64_arg(a);
+                if !ok {
+                    fprintf(2, "printf: '%s': expected a numeric value\n", a);
+                    status = 1;
+                }
+                w = v as isize;
+                if w < 0 {
+                    fl |= Flag.Left;
+                    w = -w;
+                }
+            } else {
+                while fmt[i] >= '0' && fmt[i] <= '9' {
+                    w = w * 10 + (fmt[i] - '0') as isize;
+                    i += 1;
+                }
+            }
+
+            isize pr = -1;
+            if fmt[i] == '.' {
+                i += 1;
+                pr = 0;
+                if fmt[i] == '*' {
+                    i += 1;
+                    *u8 a = next_arg(argc, argv, &pos);
+                    i64 v, bool ok = parse_i64_arg(a);
+                    if !ok {
+                        fprintf(2, "printf: '%s': expected a numeric value\n", a);
+                        status = 1;
+                    }
+                    pr = if (v < 0) -1 else v as isize;
+                } else {
+                    while fmt[i] >= '0' && fmt[i] <= '9' {
+                        pr = pr * 10 + (fmt[i] - '0') as isize;
+                        i += 1;
+                    }
+                }
+            }
+
+            u8 conv = fmt[i];
+            if (conv == 0)
+                break;
+            i += 1;
+
+            *u8 arg = next_arg(argc, argv, &pos);
+            switch conv {
+            case 's':
+                out.str(arg, fl, w, pr);
+            case 'b':
+                isize j = 0;
+                while arg[j] != 0 && !stop {
+                    if arg[j] == '\\' {
+                        j = decode_escape(&out, arg, j + 1, true, &stop);
+                    } else {
+                        out.byte(arg[j]);
+                        j += 1;
+                    }
+                }
+            case 'c':
+                u8 ch = arg[0];
+                out.str_n(&ch, 1, fl, w, -1);
+            case 'd', 'i':
+                i64 v, bool ok = parse_i64_arg(arg);
+                if !ok {
+                    fprintf(2, "printf: '%s': expected a numeric value\n", arg);
+                    status = 1;
+                }
+                out.int_(v as u64, conv, fl | Flag.Signed, w, pr);
+            case 'u', 'o', 'x', 'X':
+                u64 v, bool ok = parse_u64_arg(arg);
+                if !ok {
+                    fprintf(2, "printf: '%s': expected a numeric value\n", arg);
+                    status = 1;
+                }
+                if alt && v != 0 {
+                    if (conv == 'o')
+                        out.byte('0');
+                    else if (conv == 'x')
+                        out.copy("0x", 2, false);
+                    else if (conv == 'X')
+                        out.copy("0X", 2, false);
+                }
+                out.int_(v, conv, fl, w, pr);
+            case 'f', 'F', 'e', 'E', 'g', 'G':
+                f64 v, bool ok = parse_f64_arg(arg);
+                if !ok {
+                    fprintf(2, "printf: '%s': expected a numeric value\n", arg);
+                    status = 1;
+                }
+                out.float_(v, conv, fl, w, pr);
+            default:
+                fprintf(2, "printf: %%%c: invalid conversion specification\n", conv);
+                out.flush();
+                return 1;
+            }
+        }
+        if (pos >= argc || pos == start_pos)
+            break;
+    }
+
+    out.flush();
+    status
+}

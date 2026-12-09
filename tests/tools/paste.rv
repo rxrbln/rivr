@@ -1,0 +1,222 @@
+// driver: tests/tools/paste.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// paste: merge lines of files, as POSIX and GNU paste
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+const isize BUF_SIZE = 16 * 1024;
+const i64 EINTR = 4;
+
+struct Opts {
+    *u8 delims;
+    bool serial;
+}
+
+Opts o = { .delims = "\t" };
+
+const []Opt OPTS = [
+    { 'd', "delimiters", "LIST", Kind.Str, { .str = &o.delims },
+    "reuse characters from LIST instead of TABs" },
+    { 's', "serial", null, Kind.Flag, { .flag = &o.serial },
+    "paste one file at a time instead of in parallel" },
+];
+
+// delimiter byte, or -1 for \0 (empty delimiter)
+fn parse_delims(*u8 s, *Vec<i32> out) {
+    isize i = 0;
+    while s[i] != 0 {
+        if s[i] == '\\' && s[i + 1] != 0 {
+            i += 1;
+            switch s[i] {
+            case 'n':
+                out.push('\n' as i32);
+            case 't':
+                out.push('\t' as i32);
+            case '\\':
+                out.push('\\' as i32);
+            case '0':
+                out.push(-1);
+            default:
+                out.push(s[i] as i32);
+            }
+        } else {
+            out.push(s[i] as i32);
+        }
+        i += 1;
+    }
+    if (out.empty())
+        out.push(-1);
+}
+
+fn emit_delim(*Writer w, *Vec<i32> delims, isize idx) {
+    i32 d = *delims.at(idx % delims.len());
+    if (d >= 0)
+        w.byte(d as u8);
+}
+
+fn bool paste_serial(*Writer w, *Args a, *Vec<i32> delims) {
+    Inputs in(a, 0);
+    bool ok = true;
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "paste: %s: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        Reader r(in.fd);
+        Str line;
+        isize col = 0;
+        bool any = false;
+        while r.line('\n', &line) {
+            if any {
+                emit_delim(w, delims, col);
+                col += 1;
+            }
+            w.put(line.strip_suffix('\n'));
+            any = true;
+        }
+        if r.err != 0 {
+            fprintf(2, "paste: %s: %s\n", in.name, strerror(r.err));
+            ok = false;
+        }
+        if (any)
+            w.byte('\n');
+    }
+    ok
+}
+
+struct Stream {
+    *u8 name, buf;
+    isize pos, end;
+    i64 fd, err;
+    bool is_stdin, eof;
+}
+
+fn bool stream_line(*Stream st, *String dst) {
+    if (st.eof || st.err != 0)
+        return false;
+    bool got = false;
+    while true {
+        if st.pos < st.end {
+            Str v(&st.buf[st.pos], st.end - st.pos);
+            isize nl = v.find_byte('\n', 0);
+            if nl >= 0 {
+                dst.append(&st.buf[st.pos], nl);
+                st.pos += nl + 1;
+                return true;
+            }
+            dst.append(&st.buf[st.pos], st.end - st.pos);
+            st.pos = st.end;
+            got = true;
+        }
+        i64 r = -EINTR;
+        while (r == -EINTR)
+            r = read(st.fd, st.buf, BUF_SIZE as i64);
+        if r < 0 {
+            st.err = r;
+            return false;
+        }
+        if r == 0 {
+            st.eof = true;
+            return got;
+        }
+        st.pos = 0;
+        st.end = r as isize;
+    }
+}
+
+fn bool paste_parallel(*Writer w, *Args a, *Vec<i32> delims) {
+    isize nfiles = if (a.operands == 0) 1 else a.operands;
+    Vec<Stream> streams;
+    Vec<isize> slot_idx;
+    isize stdin_idx = -1;
+    bool ok = true;
+
+    for (isize i = 0; i < nfiles; i += 1) {
+        *u8 name = if (a.operands == 0) "-" else a.operand(i);
+        if is_dash(name) {
+            if stdin_idx < 0 {
+                Stream st = { .name = "-", .buf = alloc(BUF_SIZE as i64), .fd = 0,
+                    .is_stdin = true };
+                stdin_idx = streams.len();
+                streams.push(st);
+            }
+            slot_idx.push(stdin_idx);
+        } else {
+            i64 fd = open(name, O_RDONLY, 0);
+            if fd < 0 {
+                fprintf(2, "paste: %s: %s\n", name, strerror(fd));
+                ok = false;
+                break;
+            }
+            Stream st = { .name = name, .buf = alloc(BUF_SIZE as i64), .fd = fd };
+            slot_idx.push(streams.len());
+            streams.push(st);
+        }
+    }
+
+    if ok {
+        String row;
+        Vec<isize> ends;
+        while true {
+            row.clear();
+            ends.clear();
+            bool any = false;
+            for (isize i = 0; i < nfiles; i += 1) {
+                *Stream st = streams.at(*slot_idx.at(i));
+                if stream_line(st, &row) {
+                    any = true;
+                } else if st.err != 0 {
+                    fprintf(2, "paste: %s: %s\n", st.name, strerror(st.err));
+                    ok = false;
+                }
+                ends.push(row.len());
+            }
+            if (!any)
+                break;
+            isize prev = 0;
+            for (isize i = 0; i < nfiles; i += 1) {
+                if (i > 0)
+                    emit_delim(w, delims, i - 1);
+                isize e = *ends.at(i);
+                w.put(&row.c()[prev], e - prev);
+                prev = e;
+            }
+            w.byte('\n');
+        }
+    }
+
+    for (isize i = 0; i < streams.len(); i += 1) {
+        *Stream st = streams.at(i);
+        free(st.buf);
+        if (!st.is_stdin)
+            close(st.fd);
+    }
+    ok
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("paste", "[OPTION]... [FILE]...",
+        "Write lines consisting of the sequentially corresponding lines from each FILE, separated by TABs, to standard output.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    Vec<i32> delims;
+    parse_delims(o.delims, &delims);
+
+    Writer w(1);
+    bool ok = if (o.serial) paste_serial(&w, &a, &delims) else paste_parallel(&w, &a, &delims);
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "paste: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}
