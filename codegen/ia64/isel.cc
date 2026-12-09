@@ -449,10 +449,105 @@ struct Sel : ISel {
       m.aux |= CMP_NOT;
     put(m);
   }
+  // parallel .or.andcm compare leaf: eq/ne (any operands) or signed compare
+  // against 0 (A7 format), excluding tbit-folded masks/sign bits
+  bool parCmpLeaf(Inst* c) {
+    if (c->op == ::Op::Eq || c->op == ::Op::Ne) {
+      Inst* a = tested(c);
+      return !(a && folded[a->id] == F_AND);
+    }
+    if (c->op == ::Op::LtS || c->op == ::Op::LeS) {
+      Inst* sb = nullptr;
+      bool lt0 = false;
+      if (signBitCmp(c, sb, lt0) && sb->op == ::Op::Load && !isFloatTy(sb->ty) && sb->sign && sb->size < 4 && skipLoadSext(sb))
+        return false;
+      return (isC(c->args[0]) && c->args[0]->imm == 0) || (isC(c->args[1]) && c->args[1]->imm == 0);
+    }
+    return false;
+  }
+  bool parTree(Inst* c, ::Op op, Block* b) {
+    if (c->op != op || c->bb != b || (op != ::Op::Or && op != ::Op::And))
+      return false;
+    for (u32 k = 0; k < 2; k++) {
+      Inst* a = c->args[k];
+      if (a->bb != b || realUsers(a) != 1)
+        return false;
+      if (!parCmpLeaf(a) && !parTree(a, op, b))
+        return false;
+    }
+    return true;
+  }
+  void markParTree(Inst* c, ::Op op) {
+    for (u32 k = 0; k < 2; k++) {
+      Inst* a = c->args[k];
+      folded[a->id] = F_PART;
+      if (a->op == op)
+        markParTree(a, op);
+    }
+  }
+  void emitParLeaf(Inst* c, u32 par, bool inv) {
+    Inst *x = c->args[0], *y = c->args[1];
+    u32 aux = (c->imm == 32 ? (u32)CMP_W32 : 0) | par;
+    bool neg = inv;
+    if (c->op == ::Op::Eq || c->op == ::Op::Ne) {
+      aux |= CMP_EQ;
+      if (c->op == ::Op::Ne)
+        neg = !neg;
+      if (isC(y) && !isC(x))
+        std::swap(x, y);
+      bool w = aux & CMP_W32;
+      bool imm = isC(x) && x->imm && (w ? fits8(x->imm) && x->imm == (i32)x->imm : fits8(x->imm));
+      MInst m = mP(CMP);
+      if (imm) {
+        m.nu = 1;
+        m.r[0] = reg(y);
+        m.imm = x->imm;
+        aux |= CMP_IMM;
+      } else {
+        m.nu = 2;
+        m.r[0] = reg(x);
+        m.r[1] = reg(y);
+      }
+      m.aux = aux | (neg ? (u32)CMP_NOT : 0);
+      put(m);
+      return;
+    }
+    aux |= CMP_LT;
+    if (c->op == ::Op::LeS) {
+      std::swap(x, y);
+      neg = !neg;
+    }
+    MInst m = mP(CMP);
+    m.nu = 2;
+    m.r[0] = reg(x);
+    m.r[1] = reg(y);
+    m.aux = aux | (neg ? (u32)CMP_NOT : 0);
+    put(m);
+  }
+  void emitParTree(Inst* c, ::Op op, u32 par, bool inv) {
+    for (u32 k = 0; k < 2; k++) {
+      Inst* a = c->args[k];
+      if (a->op == op)
+        emitParTree(a, op, par, inv);
+      else
+        emitParLeaf(a, par, inv);
+    }
+  }
   // p6 for the condition c (a value: not equal to 0)
   void cond(Inst* c) {
     if (folded[c->id] && isCmp(c->op)) {
       cmp(c);
+      return;
+    }
+    if (folded[c->id] && (c->op == ::Op::Or || c->op == ::Op::And) && parTree(c, c->op, c->bb)) {
+      bool isAnd = c->op == ::Op::And;
+      MInst init = mP(CMP);
+      init.nu = 2;
+      init.r[0] = R0;
+      init.r[1] = R0;
+      init.aux = CMP_EQ | (isAnd ? 0u : (u32)CMP_NOT);
+      put(init);
+      emitParTree(c, c->op, isAnd ? CMP_PAR_AND : CMP_PAR_OR, isAnd);
       return;
     }
     if (folded[c->id] && c->op == ::Op::And) {
@@ -484,7 +579,9 @@ struct Sel : ISel {
     u64 v = k ? (u64)k->imm : 0;
     return v && !(v & (v - 1));
   }
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || bitMask(c); }
+  bool foldsBranch(Inst* c) override {
+    return isCmp(c->op) || isFCmp(c->op) || bitMask(c) || parTree(c, c->op, c->bb);
+  }
   // a test of one bit (of the compared width) as tbit
   bool testsAnd(Inst* a) override {
     Inst* k = isC(a->args[1]) ? a->args[1] : isC(a->args[0]) ? a->args[0]
@@ -495,7 +592,9 @@ struct Sel : ISel {
       w32 |= c->op != ::Op::DbgValue && c->imm == 32;
     return v && !(v & (v - 1)) && (!w32 || v >> 32 == 0);
   }
-  bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || bitMask(c); }
+  bool foldsSelect(Inst* c) override {
+    return isCmp(c->op) || isFCmp(c->op) || bitMask(c) || parTree(c, c->op, c->bb);
+  }
 
   void branch(Inst* t) {
     cond(t->args[0]);
@@ -872,6 +971,12 @@ struct Sel : ISel {
 
   // pair consecutive 8-byte aligned narrowing u16->u8 vector stores into one pack2.uss + st8
   void prepare(Block* b) override {
+    Inst* t = b->term();
+    if (t && t->op == ::Op::CondBr && folded[t->args[0]->id] && parTree(t->args[0], t->args[0]->op, b))
+      markParTree(t->args[0], t->args[0]->op);
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == ::Op::Select && folded[i->args[0]->id] && parTree(i->args[0], i->args[0]->op, b))
+        markParTree(i->args[0], i->args[0]->op);
     vpSkip.clear();
     vpPair.clear();
     bool any = false;
@@ -1278,7 +1383,11 @@ struct Sel : ISel {
       logic(i, AND, ANDI);
       break;
     }
-    case ::Op::Or: logic(i, OR, ORI); break;
+    case ::Op::Or:
+      if (folded[i->id])
+        break;
+      logic(i, OR, ORI);
+      break;
     case ::Op::Xor: logic(i, XOR, XORI); break;
     case ::Op::Shl:
       if (isC(b)) {

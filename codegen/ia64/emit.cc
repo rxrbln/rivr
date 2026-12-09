@@ -583,6 +583,24 @@ static u64 addl(u32 d, i64 imm, u32 r3 = 0) {
   u64 v = (u64)imm;
   return opc(9) | fld(d, 6, 7) | fld(v, 13, 7) | fld(r3, 20, 2) | fld(v >> 7, 27, 9) | fld(v >> 16, 22, 5) | fld(v >> 21, 36, 1);
 }
+// parallel cmp.or.andcm p1, p2 = a, b (or imm, b): eq/ne (A6/A8) or signed
+// compare against r0 (A7: 0 rel r3)
+static u64 cmpParOp(u32 rel, bool w32, bool imm, bool neg, u32 p1, u32 p2, i64 a, u32 b) {
+  if (rel == CMP_EQ) {
+    u64 x = opc(0xe) | fld((imm ? 2 : 0) + (w32 ? 1 : 0), 34, 2) | fld(1, 33, 1) | fld(neg ? 1 : 0, 12, 1) |
+            fld(p1, 6, 6) | fld(p2, 27, 6) | fld(b, 20, 7);
+    if (imm)
+      return x | fld((u64)a, 13, 7) | fld((u64)a >> 7, 36, 1);
+    return x | fld((u64)a, 13, 7);
+  }
+  // A7: tb=1 (bit 36), x2=w32, 0 > r3 (ta=0,c=0), 0 <= r3 (0,1), 0 >= r3 (1,0), 0 < r3 (1,1)
+  bool zeroA = a == R0;
+  u32 r3 = zeroA ? b : (u32)a;
+  u32 ta = zeroA ? 1 : 0;
+  u32 c = zeroA ? (neg ? 0 : 1) : (neg ? 1 : 0);
+  return opc(0xe) | fld(1, 36, 1) | fld(w32 ? 1 : 0, 34, 2) | fld(ta, 33, 1) | fld(c, 12, 1) |
+         fld(p1, 6, 6) | fld(p2, 27, 6) | fld(r3, 20, 7);
+}
 // cmp p1, p2 = a, b (or imm, b): relation eq, lt, ltu
 static u64 cmpOp(u32 rel, bool w32, bool imm, u32 p1, u32 p2, i64 a, u32 b) {
   static const u32 major[] = {0xe, 0xc, 0xd};
@@ -743,7 +761,7 @@ const u8 SF_LASTG = SF_BARRIER | SF_FIRST;
 
 struct Ins {
   u64 bits = 0, lbits = 0;
-  u8 unit = U_A, qp = 0, flags = 0;
+  u8 unit = U_A, qp = 0, flags = 0, pcmp = 0;
   u8 nr = 0, nw = 0;
   u8 lat = 1;       // cycles until its results can be read
   bool mm = false;  // multimedia or variable shift: 2 cycles to another one
@@ -758,6 +776,7 @@ struct Ins {
   i32 target = -1;     // block of an IP-relative branch
   bool cspec = false;  // ld.sa: may cross side exits (its check stays)
   bool ret = false;    // br.ret
+  bool back = false;   // backward branch (loop backedge)
   i32 rel = -1;        // pending relocation
   u8 cfi = 0;          // CfiFlag events after it, of its MInst
   u16 creg = 0;
@@ -1114,6 +1133,17 @@ struct IaEmitter : Emitter {
     x.lat = 4;
     x.mm = true;
   }
+  bool isBackTarget(u32 sym, u32 q) {
+    if (sym <= q)
+      return true;
+    if (sym >= f.blocks.n)
+      return false;
+    for (const MInst& x : f.blocks[sym].insts)
+      if (!(x.flags & MF_DBG))
+        return x.op == P_J && x.sym <= q;
+    return false;
+  }
+  u32 curBlock = 0;
   void expand(const MInst& m) {
     cur = &m;
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
@@ -1152,7 +1182,22 @@ struct IaEmitter : Emitter {
     case MOVI: movi(d, m.imm); break;
     case CMP: {
       bool imm = m.aux & CMP_IMM, neg = m.aux & CMP_NOT;
-      u32 p1 = neg ? 7 : 6, p2 = neg ? 6 : 7;
+      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
+      u32 par = m.aux & CMP_PAR;
+      if (par) {
+        bool inv = par == CMP_PAR_AND;
+        u32 p1 = inv ? pb + 1 : pb, p2 = inv ? pb : pb + 1;
+        Ins& x = imm ? add(U_A, cmpParOp(m.aux & 3, m.aux & CMP_W32, true, neg, p1, p2, m.imm, m.r[0]))
+                     : add(U_A, cmpParOp(m.aux & 3, m.aux & CMP_W32, false, neg, p1, p2, m.r[0], m.r[1]));
+        x.r(m.r[0]);
+        if (!imm)
+          x.r(m.r[1]);
+        x.w(RES_P + pb);
+        x.w(RES_P + pb + 1);
+        x.pcmp = (u8)(par >> 6);
+        break;
+      }
+      u32 p1 = neg ? pb + 1 : pb, p2 = neg ? pb : pb + 1;
       // tbit.z p1, p2 = r, pos (I16): p1 for a clear bit
       Ins& x = m.aux & CMP_BIT ? add(U_I, opc(5) | fld(p2, 27, 6) | fld(m.r[0], 20, 7) | fld((u64)m.imm, 14, 6) | fld(p1, 6, 6))
                : imm           ? add(U_A, cmpOp(m.aux & 3, m.aux & CMP_W32, true, p1, p2, m.imm, m.r[0]))
@@ -1160,8 +1205,8 @@ struct IaEmitter : Emitter {
       x.r(m.r[0]);
       if (!imm)
         x.r(m.r[1]);
-      x.w(RES_P + 6);
-      x.w(RES_P + 7);
+      x.w(RES_P + pb);
+      x.w(RES_P + pb + 1);
       break;
     }
     case SHL: {
@@ -1363,18 +1408,21 @@ struct IaEmitter : Emitter {
       break;
     }
     case SETP: {
-      Ins& x = add(U_A, addl(d, 1), 6);
+      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
+      Ins& x = add(U_A, addl(d, 1), pb);
       x.w(d);
-      Ins& y = add(U_A, addl(d, 0), 7);
+      Ins& y = add(U_A, addl(d, 0), pb + 1);
       y.w(d);
       break;
     }
-    case SEL:
+    case SEL: {
+      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
       if (d != a)
-        mov(d, a, 6);
+        mov(d, a, pb);
       if (d != b)
-        mov(d, b, 7);
+        mov(d, b, pb + 1);
       break;
+    }
     case LD1:
     case LD2:
     case LD4:
@@ -1473,11 +1521,12 @@ struct IaEmitter : Emitter {
     }
     case FCMP: {
       bool neg = m.aux & CMP_NOT;
-      Ins& x = add(U_F, fcmpOp(m.aux & 3, neg ? 7 : 6, neg ? 6 : 7, m.r[0], m.r[1]));
+      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
+      Ins& x = add(U_F, fcmpOp(m.aux & 3, neg ? pb + 1 : pb, neg ? pb : pb + 1, m.r[0], m.r[1]));
       x.r(m.r[0]);
       x.r(m.r[1]);
-      x.w(RES_P + 6);
-      x.w(RES_P + 7);
+      x.w(RES_P + pb);
+      x.w(RES_P + pb + 1);
       x.lat = 2;
       break;
     }
@@ -1524,6 +1573,7 @@ struct IaEmitter : Emitter {
       u64 wh = m.op == BRC ? (m.aux && m.aux <= 500 ? 3 : 2) : 0;
       Ins& x = add(U_B, brCond() | fld(wh, 33, 2), m.op == BRC ? (u8)m.imm : 0);
       x.target = (i32)m.sym;
+      x.back = isBackTarget(m.sym, curBlock);
       break;
     }
     case FDIVD:
@@ -1624,6 +1674,7 @@ struct IaEmitter : Emitter {
       x.w(RES_PROT);
       x.w(RES_CFM);
       x.target = (i32)m.sym;
+      x.back = true;
       x.flags = SF_SLOT2;
       break;
     }
@@ -1632,6 +1683,7 @@ struct IaEmitter : Emitter {
       x.r(RES_LC);
       x.w(RES_LC);
       x.target = (i32)m.sym;
+      x.back = true;
       x.flags = SF_SLOT2;
       break;
     }
@@ -1868,9 +1920,13 @@ struct IaEmitter : Emitter {
       return false;
     if ((x.flags & SF_LOAD) && !x.cspec)
       return false;
-    for (u32 k = 0; k < x.nw; k++)
-      if (x.wr[k] >= RES_P || L->has(x.wr[k]))
+    for (u32 k = 0; k < x.nw; k++) {
+      u32 r = x.wr[k];
+      if (r >= RES_P + 6 && r < RES_P + 16 && x.unit == U_A && !e.back && !e.ret)
+        continue;
+      if (r >= RES_P || L->has(r))
         return false;
+    }
     return true;
   }
   // speculation only where it shortens the region's schedule (checks
@@ -1999,13 +2055,15 @@ struct IaEmitter : Emitter {
         u32 r = x.wr[k];
         if (lastW[r] >= 0) {
           const Ins& w = ins[R[(u32)lastW[r]]];
-          // a check waits for its advanced load's data
-          dep((u32)lastW[r], j, !k && (x.flags & SF_CHECK) && (w.flags & SF_ADV) ? w.lat : mutex(w.qp, x.qp) ? 0
-                                                                                                             : 1);
+          // a check waits for its advanced load's data; parallel compares of
+          // the same type writing the same predicate pair have no WAW hazard
+          bool parSame = r >= RES_P && r < RES_B && x.pcmp && w.pcmp == x.pcmp && w.qp == x.qp;
+          dep((u32)lastW[r], j, !k && (x.flags & SF_CHECK) && (w.flags & SF_ADV) ? w.lat : (mutex(w.qp, x.qp) || parSame) ? 0
+                                                                                                                          : 1);
         }
         for (u32 q : readers[r])
           if (q != j)
-            dep(q, j, 0);
+            dep(q, j, r >= RES_P && r < RES_B && ins[R[q]].unit == U_B ? 1 : 0);
         if (!readers[r].n && lastW[r] < 0)
           touched.push(r);
         readers[r].clear();
@@ -2124,7 +2182,7 @@ struct IaEmitter : Emitter {
   // resources written in the group, under a predicate, by a unit
   struct Write {
     u16 res;
-    u8 qp, unit;
+    u8 qp, unit, pcmp;
   };
   Vec<Write> group;
 
@@ -2154,7 +2212,7 @@ struct IaEmitter : Emitter {
       }
     for (u32 k = 0; k < x.nw; k++)
       for (Write& g : group)
-        if (g.res == x.wr[k] && !mutex(g.qp, x.qp))
+        if (g.res == x.wr[k] && !mutex(g.qp, x.qp) && !(x.wr[k] >= RES_P && x.wr[k] < RES_B && x.pcmp && g.pcmp == x.pcmp && g.qp == x.qp))
           return true;
     return false;
   }
@@ -2240,7 +2298,7 @@ struct IaEmitter : Emitter {
     if (forceStop && n == SLOTS)
       close(true), start();
     for (u32 k = 0; k < x.nw; k++)
-      group.push(Write{x.wr[k], x.qp, x.unit});
+      group.push(Write{x.wr[k], x.qp, x.unit, x.pcmp});
     if (n == SLOTS)
       close(false), start();
     if (x.flags & SF_CALL) {
@@ -2578,7 +2636,7 @@ struct IaEmitter : Emitter {
           i32 ci = (i32)k - 1;
           while (ci >= 0 && (in[(u32)ci].flags & MF_DBG))
             ci--;
-          if (ci >= 1 && !live.has(src) && (in[(u32)ci].op == CMP || in[(u32)ci].op == FCMP) && !in[(u32)ci].pred) {
+          if (ci >= 1 && !live.has(src) && (in[(u32)ci].op == CMP || in[(u32)ci].op == FCMP) && !in[(u32)ci].pred && !(in[(u32)ci].aux & CMP_PAR)) {
             us.clear();
             ds.clear();
             T.operands(in[(u32)ci], us, ds, clob);
@@ -4551,11 +4609,178 @@ struct IaEmitter : Emitter {
         renameFalse(b);
     }
   }
+  static bool canParCmp(const MInst& m) {
+    if (m.op != CMP || m.pred || (m.aux & (CMP_BIT | CMP_PAR)))
+      return false;
+    u32 rel = m.aux & 3;
+    return rel == CMP_EQ || (rel == CMP_LT && !(m.aux & CMP_IMM) && (m.r[0] == R0 || m.r[1] == R0));
+  }
+  // collapse consecutive fallthrough blocks branching to the same target on
+  // parallel-compatible compares into one cmp.or.andcm group + single branch
+  void parallelCompares() {
+    u32 nb = f.blocks.n;
+    Vec<u32> refs;
+    refs.resize(nb);
+    refs.fill(0);
+    for (MBlock& b : f.blocks)
+      for (const MInst& m : b.insts)
+        if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP || m.op == P_LAB || m.op == OP_TABLE))
+          refs[m.sym]++;
+    auto findTail = [&](u32 b, i32& ci, i32& bi, i32& ji) {
+      const Vec<MInst>& in = f.blocks[b].insts;
+      ci = bi = ji = -1;
+      for (u32 k = in.n; k-- > 0;) {
+        if (in[k].flags & MF_DBG)
+          continue;
+        if (bi < 0 && ji < 0 && in[k].op == P_J && !in[k].pred) {
+          ji = (i32)k;
+          continue;
+        }
+        if (bi < 0) {
+          if (in[k].op != BRC || (in[k].imm != 6 && in[k].imm != 7))
+            return false;
+          bi = (i32)k;
+          continue;
+        }
+        if (ci < 0) {
+          if (!canParCmp(in[k]))
+            return false;
+          ci = (i32)k;
+          return true;
+        }
+      }
+      return false;
+    };
+    for (u32 b = 0; b + 1 < nb; b++) {
+      i32 ci, bi, ji;
+      if (!findTail(b, ci, bi, ji) || ji >= 0)
+        continue;
+      u32 tgt = f.blocks[b].insts[(u32)bi].sym;
+      u32 e = b;
+      i32 lastJi = -1;
+      while (e + 1 < nb && !refs[e + 1]) {
+        i32 c2, b2, j2;
+        if (!findTail(e + 1, c2, b2, j2))
+          break;
+        // intermediate blocks must have no other non-debug instructions
+        bool only = true;
+        for (u32 k = 0; k < (u32)c2; k++)
+          only &= (f.blocks[e + 1].insts[k].flags & MF_DBG) != 0;
+        if (!only || f.blocks[e + 1].insts[(u32)b2].sym != tgt)
+          break;
+        e++;
+        lastJi = j2;
+        if (j2 >= 0)
+          break;
+      }
+      if (e == b)
+        continue;
+      Vec<MInst> cmps;
+      for (u32 q = b; q <= e; q++) {
+        i32 c2, b2, j2;
+        findTail(q, c2, b2, j2);
+        MInst c = f.blocks[q].insts[(u32)c2];
+        c.aux |= CMP_PAR_OR;
+        if (f.blocks[q].insts[(u32)b2].imm == 7)
+          c.aux ^= CMP_NOT;
+        cmps.push(c);
+      }
+      MInst br = f.blocks[b].insts[(u32)bi];
+      br.imm = 6;
+      MInst jmp;
+      bool hasJmp = lastJi >= 0;
+      if (hasJmp)
+        jmp = f.blocks[e].insts[(u32)lastJi];
+      Vec<MInst>& out = f.blocks[b].insts;
+      out.erase((u32)bi);
+      out.erase((u32)ci);
+      MInst init = mP(CMP);
+      init.nu = 2;
+      init.r[0] = R0;
+      init.r[1] = R0;
+      init.aux = CMP_EQ | CMP_NOT;
+      out.push(init);
+      for (const MInst& c : cmps)
+        out.push(c);
+      out.push(br);
+      if (hasJmp)
+        out.push(jmp);
+      f.blocks[b].succs = std::move(f.blocks[e].succs);
+      for (u32 q = b + 1; q <= e; q++) {
+        f.blocks[q].insts.clear();
+        f.blocks[q].succs.clear();
+      }
+      b = e;
+    }
+  }
+  // rotate scratch predicate pairs p6/p7 .. p14/p15 across side-exit
+  // compares in a superblock so consecutive branches schedule in parallel
+  void renamePreds(u32 b, u32 e) {
+    if (b == e)
+      return;
+    u32 pair = 0, nextPair = 0;
+    bool advance = true;
+    for (u32 q = b; q <= e; q++) {
+      for (MInst& m : f.blocks[q].insts) {
+        if ((m.flags & MF_DBG) || m.op == OP_TABLE)
+          continue;
+        if (m.pred == 6 || m.pred == 7)
+          m.pred = (u8)((6 + 2 * pair) | (m.pred & 1));
+        switch (m.op) {
+        case P_CALL:
+        case P_CALLR:
+        case SYSCALL:
+        case FDIVD:
+        case FDIVS:
+        case FSQRTD:
+        case FSQRTS:
+        case IDIVS:
+        case IDIVU:
+        case IREMS:
+        case IREMU:
+          pair = nextPair = 0;
+          advance = true;
+          break;
+        case CMP:
+          if (!m.pred) {
+            if (!(m.aux & CMP_PAR) && advance) {
+              pair = nextPair;
+              nextPair = (nextPair + 1) % 5;
+              advance = false;
+            }
+            m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (pair << CMP_PAIR_SHIFT);
+          }
+          break;
+        case FCMP:
+          if (!m.pred)
+            m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (pair << CMP_PAIR_SHIFT);
+          break;
+        case BRC:
+          if (m.imm == 6 || m.imm == 7)
+            m.imm = (6 + 2 * pair) | (m.imm & 1);
+          if (isBackTarget(m.sym, q))
+            return;
+          advance = true;
+          break;
+        case CLOOP:
+          return;
+        case SETP:
+        case SEL:
+          m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (pair << CMP_PAIR_SHIFT);
+          break;
+        default: break;
+        }
+      }
+      advance = true;
+    }
+  }
   // -O0: no if-conversion, pipelining or scheduling, program order
   void runIa() {
     if (f.level)
       ifConvert();
     fallthrough();
+    if (f.level)
+      parallelCompares();
     kernel.resize(f.blocks.n);
     kernel.fill(0);
     if (f.level) {
@@ -4614,9 +4839,15 @@ struct IaEmitter : Emitter {
         }
       if (any)
         liveness(true);
+      for (u32 b = 0; b < nb; b++)
+        if (!isTable[b] && !kernel[b]) {
+          renamePreds(b, sbEnd[b]);
+          b = sbEnd[b];
+        }
     }
     for (u32 b = 0; b < nb; b++) {
       first[b] = ins.n;
+      curBlock = b;
       for (MInst& m : f.blocks[b].insts)
         if (!(m.flags & MF_DBG) && m.op != OP_TABLE)
           expand(m);

@@ -173,14 +173,21 @@ enum Op : u16 {
 };
 
 // CMP aux: the relation, of the low 32 bits, an immediate first operand,
-// and the predicates exchanged (the negated condition in p6)
+// the predicates exchanged (the negated condition in p6), tbit, parallel
+// .or.andcm mode (bits 6..7: 1 sets (pb,pb+1)=(1,0) on true, 2 sets
+// (pb+1,pb)=(1,0) on true for De Morgan AND), and predicate pair index
+// (bits 8..10: 0..4 for p6/p7 .. p14/p15)
 enum CmpKind : u32 { CMP_EQ = 0,
                      CMP_LT = 1,
                      CMP_LTU = 2,
                      CMP_W32 = 1u << 2,
                      CMP_IMM = 1u << 3,
                      CMP_NOT = 1u << 4,
-                     CMP_BIT = 1u << 5 };
+                     CMP_BIT = 1u << 5,
+                     CMP_PAR_OR = 1u << 6,
+                     CMP_PAR_AND = 2u << 6,
+                     CMP_PAR = 3u << 6,
+                     CMP_PAIR_SHIFT = 8 };
 // FMA precision: the register format (status field 1), single, double
 enum FpPc : u8 { PC_EXT = 0,
                  PC_S = 1,
