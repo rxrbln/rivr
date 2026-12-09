@@ -143,6 +143,7 @@ static const OpCost g2[OC_COUNT] = {
     {},
     {},
     {},
+    {3, 2, 1, G2_IU},
 };
 
 // MPC7400 RISC Microprocessor User's Manual, chapter 6, tables 6-6 to 6-9:
@@ -171,6 +172,7 @@ static const OpCost g4[OC_COUNT] = {
     {1, 1, 1, G4_VALU},
     {3, 1, 1, G4_VALU},
     {4, 1, 1, G4_VALU},
+    {3, 2, 1, G4_IU1},
 };
 
 // POWER8 Processor User's Manual for the Single-Chip Module v1.3, table
