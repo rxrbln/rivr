@@ -151,11 +151,17 @@ enum Op : u16 {
   NMULL,
   NMLAL,
   NMLSL,  // d, a, b [, d]: widening mul/mla/mls of low d halves; imm = size | unsigned << 2
+  NADDL,
+  NADDW,
+  NSUBL,
+  NSUBW,  // d, a, b: widening add/sub (L: d+d, W: q+d); imm = size | unsigned << 2
   NFMLA,
   NFMLS,  // d, a, b, d: d + a * b, d - a * b (f32: the product rounded)
   NMVN,
   NNEG,
+  NABS,
   NFNEG,  // d, a
+  NMIN,   // d, a, b: signed lane min
   NCEQZ,  // d, a: lane masks of a's zero lanes
   NCLTZ,  // d, a: lane masks of a's negative lanes (vclt #0)
   NSHL,
@@ -169,6 +175,7 @@ enum Op : u16 {
             // bytes one d register, of 4 its first word (vld1.32/vst1.32 lane 0)
   NMOVL,    // d, a: vmovl of a's low d register, imm = log2 source lane bytes, aux 1 signed
   NMOVN,    // d, a: d's low d register = vmovn of a, imm = log2 narrowed lane bytes
+  NQMOVUN,  // d, a: d's low d register = vqmovun.s of a, imm = log2 narrowed lane bytes
   NFOLD,    // d, a: d's low d register = a's halves or'ed
   NSHRN,    // d, a: d's low d register = a's halves shifted right by 4, narrowed to bytes
   VMOVRRD,  // lo, hi, a: the core registers of q a's low d register

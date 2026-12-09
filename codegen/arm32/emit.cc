@@ -97,11 +97,17 @@ static const char* names[OP_COUNT] = {
     "vmull",
     "vmlal",
     "vmlsl",
+    "vaddl",
+    "vaddw",
+    "vsubl",
+    "vsubw",
     "vmla.f32",
     "vmls.f32",
     "vmvn",
     "vneg.s",
+    "vabs.s",
     "vneg.f32",
+    "vmin.s",
     "vceq.i0",
     "vclt.s0",
     "vshl.i",
@@ -114,6 +120,7 @@ static const char* names[OP_COUNT] = {
     "vst1.8",
     "vmovl",
     "vmovn",
+    "vqmovun",
     "vorr.d",
     "vshrn.i16",
     "vmov.rrd",
@@ -473,6 +480,10 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case VSQRT: s.cls = OC_FDIV; break;
   case NADD:
   case NSUB:
+  case NADDL:
+  case NADDW:
+  case NSUBL:
+  case NSUBW:
   case NAND:
   case NORR:
   case NEOR:
@@ -480,6 +491,8 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case NCGT:
   case NMVN:
   case NNEG:
+  case NABS:
+  case NMIN:
   case NCEQZ:
   case NCLTZ:
   case NSHL:
@@ -490,6 +503,7 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case NDUPS:
   case NMOVL:
   case NMOVN:
+  case NQMOVUN:
   case NFOLD:
   case NSHRN: s.cls = OC_VALU; break;
   case NMUL:
@@ -1425,11 +1439,22 @@ struct A32Emitter : Emitter {
       b32(base[m.op - NMULL] | uns << 24 | sz << 20 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(b)));
       break;
     }
+    case NADDL:
+    case NADDW:
+    case NSUBL:
+    case NSUBW: {
+      static const u32 base[] = {0xF2800000, 0xF2800100, 0xF2800200, 0xF2800300};
+      u32 sz = (u32)m.imm & 3, uns = (u32)m.imm >> 2 & 1;
+      b32(base[m.op - NADDL] | uns << 24 | sz << 20 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(b)));
+      break;
+    }
     case NFMLA: nq(0xF2000D10, d, a, b); break;
     case NFMLS: nq(0xF2200D10, d, a, b); break;
     case NMVN: nq(0xF3B00580, d, Q0, a); break;
     case NNEG: nq(0xF3B10380 | (u32)m.imm << 18, d, Q0, a); break;
+    case NABS: nq(0xF3B10300 | (u32)m.imm << 18, d, Q0, a); break;
     case NFNEG: nq(0xF3B90780, d, Q0, a); break;
+    case NMIN: nq(0xF2000610 | (u32)m.imm << 20, d, a, b); break;
     case NCEQZ: nq(0xF3B10100 | (u32)m.imm << 18, d, Q0, a); break;
     case NCLTZ: nq(0xF3B10200 | (u32)m.imm << 18, d, Q0, a); break;
     case NSHL: nshift(0xF2800510, d, a, m.aux + (u32)m.imm); break;
@@ -1452,6 +1477,7 @@ struct A32Emitter : Emitter {
       break;
     case NMOVL: b32((m.aux ? 0xF2800A10 : 0xF3800A10) | 1u << (19 + (u32)m.imm) | dd(qLow(d)) | dm(qLow(a))); break;
     case NMOVN: b32(0xF3B20200 | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
+    case NQMOVUN: b32(0xF3B20240 | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
     case NFOLD: b32(0xF2200110 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(a) + 1)); break;
     case NSHRN: {
       u32 es = m.aux & 63, imm6 = 2 * es - (u32)m.imm;
