@@ -89,7 +89,8 @@ enum Op : u16 {
   FADD,
   FSUB,
   FMUL,
-  FDIV,  // d, a, b; imm 1 single
+  FDIV,
+  FMADD,  // d, a, b, c: d = +-a * b +- c; imm: single | (neg << 1) (FMAF)
   FNEG,
   FABS,
   FSQRT,  // d, a; imm 1 single

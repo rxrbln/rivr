@@ -207,7 +207,17 @@ struct Sel : ISel {
     m.aux = 1;
     put(m);
   }
-  void fconst(u32 d, Inst* c) { poolLoad(d, (u64)c->imm, c->ty == IT_F32); }
+  void fconst(u32 d, Inst* c) {
+    if (!c->imm && (M.features & FT_VEC)) {
+      MInst m = mP(FZERO);
+      m.nd = 1;
+      m.r[0] = d;
+      m.imm = c->ty == IT_F32;
+      put(m);
+      return;
+    }
+    poolLoad(d, (u64)c->imm, c->ty == IT_F32);
+  }
 
   u32 reg(Inst* i) {
     switch (i->op) {
@@ -391,6 +401,7 @@ struct Sel : ISel {
   }
 
   // X-form: base + index, without shift or displacement
+  u32 fmaNegs(u8) override { return 3; }
   bool dispOk(i64 d) override { return fits13(d); }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   bool foldsSelect(Inst* c) override { return isa9 && (isCmp(c->op) || isFCmp(c->op)); }
@@ -588,6 +599,15 @@ struct Sel : ISel {
       u32 ra = reg(a), rb = reg(b);
       MInst m = mR(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb);
       m.imm = single;
+      put(m);
+      break;
+    }
+    case ::Op::FMA: {
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+      MInst m = mR(FMADD, v(i), ra, rb);
+      m.nu = 3;
+      m.r[3] = rc;
+      m.imm = single | neg << 1;
       put(m);
       break;
     }
@@ -1211,6 +1231,7 @@ struct Sel : ISel {
     case ::Op::FSub:
     case ::Op::FMul:
     case ::Op::FDiv:
+    case ::Op::FMA:
     case ::Op::FNeg:
     case ::Op::FSqrt:
     case ::Op::FAbs:

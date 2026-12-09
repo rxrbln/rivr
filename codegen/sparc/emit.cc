@@ -62,6 +62,7 @@ static const char* names[] = {
     "fsub",
     "fmul",
     "fdiv",
+    "fmadd",
     "fneg",
     "fabs",
     "fsqrt",
@@ -241,7 +242,7 @@ bool SPARC::enableExt(std::string_view name) {
     features |= FT_PREFETCH;
   if (name == "prefetch")
     return true;
-  bool isa9 = all || v1 || name == "cbcond" || name == "v8plus";
+  bool isa9 = all || v1 || name == "cbcond" || name == "fmaf" || name == "v8plus";
   if (!v9 && isa9 && !v8plus) {
     v8plus = true;
     features |= FT_SELECT | FT_MULDIV64;
@@ -268,6 +269,8 @@ bool SPARC::enableExt(std::string_view name) {
     visUnit();
   if (all || name == "cbcond")
     cbcond = true;
+  if (all || name == "fmaf")
+    features |= FT_FMA;
   if (v2) {
     vis2 = true;
     elfFlags |= 0x800;  // EF_SPARC_SUN_US3
@@ -460,7 +463,8 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   case FDTOS:
   case P_FMV:
   case FMOVRZ: s.cls = OC_FADD; break;
-  case FMUL: s.cls = OC_FMUL; break;
+  case FMUL:
+  case FMADD: s.cls = OC_FMUL; break;
   case FDIV:
   case FSQRT: s.cls = OC_FDIV; break;
   case ALIGNADDR:
@@ -1000,6 +1004,13 @@ struct SparcEmitter : Emitter {
       b32(fpop(0x34, opf[m.op - FADD] + !m.imm, fr(d), fr(a), fr(b)));
       break;
     }
+    // FMAf (Oracle SPARC Architecture 2011): op3 0x37, rs3 (13:9), opf_low (8:5)
+    case FMADD: {
+      u32 neg = (u32)m.imm >> 1, hi = (neg & 1) << 1 | (neg >> 1);
+      u32 opf = hi << 2 | (m.imm & 1 ? 1u : 2u);
+      b32(2u << 30 | fr(d) << 25 | 0x37u << 19 | fr(a) << 14 | fr(m.r[3]) << 9 | opf << 5 | fr(b));
+      break;
+    }
     case FNEG: funary(0x05, m); break;
     case FABS: funary(0x09, m); break;
     case FSQRT: b32(fpop(0x34, m.imm ? 0x29 : 0x2a, fr(d), 0, fr(a))); break;
@@ -1143,8 +1154,9 @@ struct SparcEmitter : Emitter {
     case UMULXHI: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, a, b)); break;
     case BMASK: b32(fpop(0x36, 0x019, G0, d, G0)); break;
     case BSHUFFLE: b32(fpop(0x36, 0x04c, fr(d), fr(a), fr(b))); break;
+    case FZERO: b32(fpop(0x36, 0x060 + (u32)m.imm, fr(d), 0, 0)); break;
     default:
-      b32(fpop(0x36, visOpf[m.op - FPADD16], fr(d), m.op == FZERO ? 0 : fr(a), m.op >= FNOT1 ? 0 : fr(b)));
+      b32(fpop(0x36, visOpf[m.op - FPADD16], fr(d), fr(a), m.op >= FNOT1 ? 0 : fr(b)));
       break;
     }
   }
