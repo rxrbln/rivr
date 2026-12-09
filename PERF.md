@@ -315,7 +315,7 @@ gcc `-O3` assoc 18919; matmul 25640).
 ### 32-bit ARM
 
 On an Ouya Game Console (NVIDIA Tegra 3, 4× ARM Cortex-A9 at 1.70 GHz,
-`armv7l`, hard-float `gnueabihf`, VFPv3-D32 + NEON, `PIN=1`), master `0aa08e9`
+`armv7l`, hard-float `gnueabihf`, VFPv3-D32 + NEON, `PIN=1`), master `919260a`
 (GCC 16.2.0 reference rows from `d64d29f` on the same machine), rivr `-O2
 --cpu armv7` scalar and `+neon` against gcc 16.2.0 (default `-O2` is
 `-march=armv7-a+fp -mfloat-abi=hard`, matching rivr's baseline; `-O3
@@ -323,29 +323,43 @@ On an Ouya Game Console (NVIDIA Tegra 3, 4× ARM Cortex-A9 at 1.70 GHz,
 
 | Ouya Cortex-A9 (`arm`, `armv7l`) | rivr `-O2` scalar | gcc `-O2` (`armv7-a+fp`) | rivr `-O2` `+neon` | gcc `-O3 -march=native` |
 |---|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 39.3 (0.90x) | 43.9 (`-O2`) | — | — |
-| Dhrystone (DMIPS) | 11353 (1.98x) | 5726 (`-O2`) | — | — |
-| UTF-8 ascii / count / lead (MB/s) | 328 / 323 / 272 | 280 / 314 / 263 | 521 / 934 / 338 | 654 / 702 / 351 |
-| UTF-8 latin1 / valid-a / valid-m | 260 / 329 / 113 | 252 / 350 / 128 | 276 / 516 / 106 | 279 / 644 / 98 |
-| Adler-32 bytes / sums (MB/s) | 421 / 297 | 377 / 227 | 422 / 395 | 365 / 398 (zlib 442) |
-| image rgba-y / planar-y / ycbcr / blend | 74 / 107 / 43 / 86 | 74 / 96 / 55 / 100 | 80 / 203 / 43 / 142 | 94 / 221 / 56 / 209 |
-| image adds / thresh / blur / sobel | 217 / 255 / 89 / 60 | 216 / 243 / 102 / 70 | 246 / 297 / 178 / 144 | 256 / 299 / 247 / 228 |
-| LINPACK 100 / 100-u / 500 / 500-u | 213 / 209 / 111 / 111 | 230 / 266 / 112 / 129 | 216 / 211 / 111 / 111 | 229 / 268 / 119 / 129 |
-| SciMark FFT / SOR / MC / sparse / LU | 185 / 322 / 123 / 160 / 214 | 193 / 336 / 129 / 194 / 224 | 185 / 322 / 123 / 159 / 216 | 190 / 344 / 129 / 196 / 222 |
-| SciMark composite (MFLOPS) | 201 (0.93x) | 215 (207 `-O2`) | 201 (0.93x) | 216 |
-| CoreMark workloads (iter/s) | 6052 (0.98x) | 6178 | 6054 (1.00x `-O3`) | 6029 (6167 `-O2`) |
-| Richards (ms, lower is better) | 242.6 (0.80x) | 194.3 | 243.3 (0.81x) | 196.7 (202.4 `-O2`) |
-| nn16 matvec / matmul / relu / gelu / sm | 126 / 127 / 72 / 8 / 7 | — | 126 / 127 / 72 / 8 / 7 | — |
+| SHA-256 (MB/s) | 34.2 (0.78x) | 43.8 (`-O2`) | — | — |
+| Dhrystone (DMIPS) | 11419 (1.99x) | 5726 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 322 / 322 / 274 | 280 / 314 / 263 | 584 / 794 / 344 | 654 / 702 / 351 |
+| UTF-8 latin1 / valid-a / valid-m | 261 / 323 / 113 | 252 / 350 / 128 | 279 / 562 / 107 | 279 / 644 / 98 |
+| Adler-32 bytes / sums (MB/s) | 418 / 296 | 377 / 227 | 417 / 426 | 365 / 398 (zlib 442) |
+| image rgba-y / planar-y / ycbcr / blend | 74 / 107 / 43 / 87 | 74 / 96 / 55 / 100 | 82 / 204 / 43 / 202 | 94 / 221 / 56 / 209 |
+| image adds / thresh / blur / sobel | 226 / 257 / 89 / 69 | 216 / 243 / 102 / 70 | 246 / 296 / 200 / 203 | 256 / 299 / 247 / 228 |
+| LINPACK 100 / 100-u / 500 / 500-u | 266 / 296 / 122 / 129 | 230 / 266 / 112 / 129 | 270 / 298 / 121 / 129 | 229 / 268 / 119 / 129 |
+| SciMark FFT / SOR / MC / sparse / LU | 217 / 324 / 123 / 193 / 285 | 193 / 336 / 129 / 194 / 224 | 216 / 323 / 123 / 195 / 285 | 190 / 344 / 129 / 196 / 222 |
+| SciMark composite (MFLOPS) | 228 (1.06x) | 215 (207 `-O2`) | 229 (1.06x) | 216 |
+| CoreMark workloads (iter/s) | 6109 (0.99x) | 6178 | 6100 (1.01x `-O3`) | 6029 (6167 `-O2`) |
+| Richards (ms, lower is better) | 247.3 (0.79x) | 194.3 | 247.2 (0.80x) | 196.7 (202.4 `-O2`) |
+| nn16 matvec / matmul / relu / gelu / sm | 126 / 128 / 98 / 9 / 7 | — | 126 / 128 / 98 / 9 / 7 | — |
 
 Progression from `d64d29f` through `f9a39b1`..`0aa08e9` (`armv6` default
 in-order schedule, `armv7` out-of-order model, `reloadCopy`, barrel-shifter
 `ror #imm` folding, NEON `vshrn`/`vrshrn` and `vmull`/`vmlal`/`vmlsl` fusion,
-NEON `vclt #0`, `CondBr(And/Or)` folding with flag reuse): image `+neon`
-`planar-y` 147 to **203 Mpx/s** (+38.1%, 0.92x gcc `-O3`), SHA-256 37.1 to
-**39.3 MB/s** (+5.9%, 0.90x gcc `-O2`), UTF-8 `+neon` `valid-m` 89 to **106
-MB/s** (+19.1%, 1.08x gcc `-O3`), `ascii` 492 to **521**, `valid-a` 491 to
-**516**, Adler-32 `bytes` 406 to **422** (1.16x gcc `-O3`) and `sums` 380 to
-**395 MB/s** (0.99x gcc `-O3`), Richards 250.5 to **242.6 ms** (-3.2%).
+NEON `vclt #0`, `CondBr(And/Or)` folding with flag reuse) and
+`df531fd`..`919260a` (4-bit condition-code predication, NEON
+`vaddw`/`vsubw`/`vabs`/`vqmovun`/`vmvn`, `armv7` in-order VFP/NEON register
+spreading via `vecInOrder`, 2× `EarlyExit` unrolling, rotate-tree factoring):
+- LINPACK `100`/`100-u`/`500`/`500-u` 216/211/115/115 to **270/298/121/129
+  MFLOPS** (+25%/+41%/+5%/+12%, beating gcc `-O3` on 100/100-u/500 and tying
+  500-u).
+- SciMark composite 201 to **229 MFLOPS** (+13.9%, **1.06x** gcc `-O3` 216;
+  `FFT` 185 to **216**, `sparse` 159 to **195**, `LU` 214 to **285**, 1.28x
+  gcc).
+- image `+neon`: `planar-y` 147 to **204** (+39%), `blend` 138 to **202**
+  (+46%), `sobel` 144 to **203** (+41%; scalar 60 to **69**), `blur` 173 to
+  **200** (+16%).
+- Adler-32 `+neon` `sums` 380 to **426 MB/s** (+12%, 1.07x gcc `-O3`), `bytes`
+  406 to **417** (1.14x); UTF-8 `+neon` `ascii` 492 to **584**, `valid-a` 491
+  to **562**, `valid-m` 89 to **107** (1.09x gcc `-O3`); nn16 `relu` 72 to
+  **98 Melem/s** (+36%).
+- Trade-off: rotate-tree factoring (`919260a`) dropped SHA-256 from 39.3 back
+  to 34.2 MB/s on Cortex-A9 (2-cycle shifted-operand ALU latency on the serial
+  `Sigma` chain).
 
 ### RISC-V
 
@@ -644,6 +658,28 @@ the runs):
 | SciMark FFT / SOR / MC / sparse / LU | - | 114 / 297 / 78 / 201 / 197 | 158 / 324 / 77 / 292 / 947 | 159 / 324 / 87 / 292 / 948 | 145 / 439 / 92 / 235 / 223 | |
 | CoreMark workloads (iter/s) | 3485 | 4301 | 4287 | 4293 | 4949 | 0.87x |
 | Richards (ms, C++ -O2) | 370 | 346 | 302 | 292 | 178 | 0.59x |
+
+Full run on the same HP rx2660 (Itanium 2 9140M, 1.67 GHz, `PIN=6`, sibling CPU
+7 idle, gcc 16.1.0 `-mtune=itanium2`), master `f112ff8` (after post-increment
+`ld.a` speculation, `pmpy2.r`/half-width `pmpyshr2`, `tbit` + predicated ALU
+folding, `br.cloop` latch folding, shared doubled-word rotates, and inactive
+copy-hinted regalloc preservation):
+
+| HP rx2660 (`ia64`, `f112ff8`) | rivr `-O2` scalar | rivr `-O2` vec | gcc `-O2` | gcc `-O3` native | rivr vs gcc `-O2` |
+|---|---:|---:|---:|---:|---:|
+| SHA-256 (MB/s) | 47.5 | — | 59.4 | — | 0.80x |
+| Dhrystone (DMIPS) | 16818 | — | 6007 | — | 2.80x |
+| UTF-8 ascii / count / lead (MB/s) | 400 / 509 / 308 | 401 / 509 / 2449 | 401 / 270 / 345 | 401 / 270 / 2510 | 1.00x / 1.89x / 7.10x |
+| UTF-8 latin1 / valid-a / valid-m | 344 / 379 / 120 | 353 / 382 / 120 | 347 / 401 / 151 | 1462 / 401 / 147 | 1.02x / 0.95x / 0.79x |
+| Adler-32 bytes / sums (MB/s) | 1315 / 320 | 1315 / 320 | 526 / 180 | 526 / 180 (zlib 1136) | 2.50x / 1.78x |
+| image rgba-y / planar-y / ycbcr / blend | 185 / 309 / 77 / 177 | 186 / 245 / 76 / 161 | 105 / 134 / 71 / 46 | 203 / 527 / 71 / 374 | 1.76x / 2.31x / 1.08x / 3.85x |
+| image adds / thresh / blur / sobel | 316 / 345 / 164 / 91 | 295 / 345 / 164 / 91 | 316 / 270 / 164 / 117 | 557 / 270 / 164 / 117 | 1.00x / 1.28x / 1.00x / 0.78x |
+| LINPACK 100 / 100-u / 500 / 500-u | 550 / 313 / 573 / 330 | 550 / 313 / 573 / 330 | 217 / 255 / 214 / 253 | 218 / 255 / 214 / 253 | 2.53x / 1.23x / 2.68x / 1.30x |
+| SciMark FFT / SOR / MC / sparse / LU | 168 / 435 / 92 / 249 / 575 | 168 / 435 / 92 / 249 / 575 | 136 / 439 / 92 / 242 / 222 | 136 / 478 / 92 / 242 / 222 | 1.24x / 0.99x / 1.00x / 1.03x / 2.59x |
+| SciMark composite (MFLOPS) | 304 | 304 | 226 (213 scalar) | 234 | 1.35x (`-O2`), 1.30x (`-O3`) |
+| CoreMark workloads (iter/s) | 6492 | 6472 | 4952 | 4863 | 1.31x (+51.4% vs `ec03888`) |
+| Richards (ms, lower is better) | 267.3 | 267.6 | 179.0 | 177.8 | 0.67x (-11.5% vs `ec03888`) |
+| nn16 matvec / matmul / relu / gelu / sm | 77 / 76 / 62 / 11 / 7 | 77 / 76 / 62 / 11 / 7 | — | — | — |
 
 LINPACK's rolled `daxpy` and SciMark's LU counted with `i32` (now
 `isize`): as counted loops they pipeline (15 stages, a cycle per element), 4.8x; the
