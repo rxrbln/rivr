@@ -8087,13 +8087,15 @@ fn isize main() {
   and whole-text matches always, its end and groups where no loop
   repeats an empty match. A pattern without operators (escaped ones,
   `\n` and `\t` are its bytes) is not compiled: its bytes, copied, are
-  found by `Str.find` (Two-Way) and compared whole by `Str.eq`, one
+  found by `Finder` (Two-Way, factored once) and compared whole by `Str.eq`, one
   allocation instead of the program and the VM's block; the test checks
-  it against the VM's `(pattern)` on random texts. Not yet: counted repetition `{n,m}`,
-
-  non-capturing groups, `\b`, multi-line anchors, case folding, UTF-8, a
-  DFA cache or literal prefix scan, compiling literal patterns at compile
-  time.
+  it against the VM's `(pattern)` on random texts. Non-anchored compiled
+  patterns reuse `std.string`'s `ByteSet` and `posix_class` and extract
+  either a leading literal prefix (`Finder`, when at least two bytes and
+  not `Icase`) or a conservative first-byte `ByteSet` (when non-empty
+  matches only and not all 256 bytes) to fast-skip non-matching positions
+  before entering the VM. Not yet: non-capturing groups, `\b`, multi-line
+  anchors, UTF-8, a DFA cache, compiling literal patterns at compile time.
 - **Tools' library** (added by the programs that use them, as `std.string`):
   `std.bufio` (`lib/std/bufio.rv`, on `std.string`): `Reader r(fd)`
   reads in 64 KB blocks, `r.line(term, &v)` gives the next record up to

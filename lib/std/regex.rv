@@ -30,88 +30,6 @@ struct Buf<T> {
     }
 }
 
-// a set of bytes: a bit per byte value in words
-struct Set {
-    [256 / (sizeof(u64) * 8)]u64 w;
-
-    fn bool has(u8 c) return (w[c >> 6] >> (c & 63) as u64) & 1 != 0;
-
-    fn add_range(isize lo, isize hi) {
-        for (isize c = lo; c <= hi; c += 1)
-            w[c >> 6] |= (1 as u64) << (c & 63) as u64;
-    }
-
-    fn add(isize c) {
-        add_range(c, c);
-    }
-
-    fn invert() {
-        for (isize i = 0; i < countof(w); i += 1)
-            w[i] = ~w[i];
-    }
-
-    fn join(*Set o) {
-        for (isize i = 0; i < countof(w); i += 1)
-            w[i] |= o.w[i];
-    }
-
-    // both cases of the ASCII letters in it
-    fn fold() {
-        for (isize c = 'a'; c <= 'z'; c += 1) {
-            if has(c as u8) || has((c - 32) as u8) {
-                add(c);
-                add(c - 32);
-            }
-        }
-    }
-}
-
-fn bool named(Str a, *u8 b) {
-    Str t(b);
-    a.eq(t)
-}
-
-// the bytes of the POSIX class [:name:] (C locale) added to s; false for an
-// unknown name
-fn bool posix_class(Str n, *Set s) {
-    bool alpha = named(n, "alpha"), alnum = named(n, "alnum"), upper = named(n, "upper"),
-        lower = named(n, "lower"), digit = named(n, "digit");
-    if (alpha || alnum || upper)
-        s.add_range('A', 'Z');
-    if (alpha || alnum || lower)
-        s.add_range('a', 'z');
-    if (alnum || digit)
-        s.add_range('0', '9');
-    if (alpha || alnum || upper || lower || digit)
-        return true;
-    if named(n, "xdigit") {
-        s.add_range('0', '9');
-        s.add_range('A', 'F');
-        s.add_range('a', 'f');
-    } else if named(n, "space") {
-        s.add_range('\t', '\r');
-        s.add(' ');
-    } else if named(n, "blank") {
-        s.add('\t');
-        s.add(' ');
-    } else if named(n, "punct") {
-        s.add_range('!', '/');
-        s.add_range(':', '@');
-        s.add_range('[', '`');
-        s.add_range('{', '~');
-    } else if named(n, "print") {
-        s.add_range(' ', '~');
-    } else if named(n, "graph") {
-        s.add_range('!', '~');
-    } else if named(n, "cntrl") {
-        s.add_range(0, 31);
-        s.add(127);
-    } else {
-        return false;
-    }
-    true
-}
-
 // a pattern's syntax: Perl-like by default, POSIX basic or extended
 // (IEEE 1003.1, 9.3 and 9.4, without GNU's extensions), Literal: every byte
 // itself; Icase: ASCII letters match both cases
@@ -149,9 +67,9 @@ struct Compiler {
     bool basic, posix, literal, icase;
     Buf<Node> nodes;
     *Buf<Inst> prog;
-    *Buf<Set> sets;
+    *Buf<ByteSet> sets;
 
-    Compiler(*Buf<Inst> pr, *Buf<Set> cs, ReMode m) {
+    Compiler(*Buf<Inst> pr, *Buf<ByteSet> cs, ReMode m) {
         err = -1;
         prog = pr;
         sets = cs;
@@ -178,8 +96,8 @@ struct Compiler {
     fn isize byte(isize b) {
         if (!icase || (b | 32) < 'a' || (b | 32) > 'z')
             return node(Op.Byte, b, 0);
-        Set s;
-        s.add(b);
+        ByteSet s;
+        s.add(b as u8);
         s.fold();
         node(Op.Class, sets.push(s), 0)
     }
@@ -198,7 +116,7 @@ struct Compiler {
     // the byte of the escape after a backslash, or -1 for a class (\d \w
     // \s and their negations) added to s; in the POSIX syntaxes the byte
     // itself
-    fn isize escape(*Set s) {
+    fn isize escape(*ByteSet s) {
         if (i >= re.n)
             return fail(i - 1, "Trailing backslash");
         u8 c = re.p[i];
@@ -208,7 +126,7 @@ struct Compiler {
                 return fail(i - 2, "back-references are not supported");
             return c as isize;
         }
-        Set t;
+        ByteSet t;
         switch c | 32 {
         case 'd':
             t.add_range('0', '9');
@@ -239,7 +157,7 @@ struct Compiler {
     // backslash escapes only in the Perl syntax
     fn isize class() {
         isize start = i - 1;
-        Set s;
+        ByteSet s;
         bool neg = peek('^');
         if (neg)
             i += 1;
@@ -255,7 +173,7 @@ struct Compiler {
                 isize e = re.find(close, i + 1);
                 if (e < 0)
                     return fail(start, "Unmatched [, [^, [:, [., or [=");
-                if (!posix_class(re.slice(i + 1, e), &s))
+                if (!s.add_class(re.slice(i + 1, e)))
                     return fail(i - 1, "Invalid character class name");
                 i = e + 2;
                 continue;
@@ -267,7 +185,7 @@ struct Compiler {
                     continue;
             }
             if !peek('-') || i + 1 >= re.n || re.p[i + 1] == ']' {
-                s.add(lo);
+                s.add(lo as u8);
                 continue;
             }
             i += 1;
@@ -330,7 +248,7 @@ struct Compiler {
         case '\\':
             if (basic && peek('{'))
                 return fail(at, "Invalid preceding regular expression");
-            Set s;
+            ByteSet s;
             isize b = escape(&s);
             if (b >= 0)
                 return byte(b);
@@ -645,14 +563,16 @@ const isize FRAME = 3;
 
 pub struct Regex {
     private Buf<Inst> prog;
-    private Buf<Set> sets;
+    private Buf<ByteSet> sets;
     private isize err, ngroups, nslots;
     private *u8 msg;
     private Str text;
     private List cur, next;
     private *isize mem, mark, stack, scratch, best;
-    private Buf<u8> lit;  // the bytes of a pattern without operators
-    private bool plain;
+    private Buf<u8> lit;  // literal pattern or leading literal prefix
+    private Finder pref;
+    private ByteSet first;
+    private bool plain, use_pref, use_first;
     private isize lstart, lend;
 
     Regex(Str pattern) {
@@ -678,6 +598,10 @@ pub struct Regex {
         if n == 1 && plain_bytes(pats[0], m, &lit) {
             plain = true;
             nslots = 2;
+            if lit.n > 0 {
+                Str l(lit.p, lit.n);
+                pref = finder(l);
+            }
             return;
         }
         lit.n = 0;
@@ -705,6 +629,77 @@ pub struct Regex {
         stack = &mark[n];
         scratch = &stack[FRAME * (2 * n + 1)];
         best = &scratch[nslots];
+        analyze(m);
+    }
+
+    // extract a leading literal prefix (>= 2 bytes) or a conservative set of
+    // starting bytes to skip non-matching positions before entering the VM
+    private fn analyze(ReMode m) {
+        if (m & ReMode.Icase) == 0 {
+            for (isize i = 0; i < prog.n; i += 1)
+                mark[i] = 0;
+            isize pc = 0;
+            while pc >= 0 && pc < prog.n && mark[pc] == 0 {
+                mark[pc] = 1;
+                Inst in = prog.p[pc];
+                if in.op == Op.Save {
+                    pc += 1;
+                } else if in.op == Op.Jmp {
+                    pc = in.x;
+                } else if in.op == Op.Byte {
+                    lit.push(in.x as u8);
+                    pc += 1;
+                } else {
+                    break;
+                }
+            }
+            if lit.n >= 2 {
+                Str l(lit.p, lit.n);
+                pref = finder(l);
+                use_pref = true;
+                return;
+            }
+            lit.n = 0;
+        }
+
+        for (isize i = 0; i < prog.n; i += 1)
+            mark[i] = 0;
+        bool can_empty = false;
+        stack[0] = 0;
+        isize sp = 1;
+        while sp > 0 {
+            sp -= 1;
+            isize pc = stack[sp];
+            if (mark[pc] != 0)
+                continue;
+            mark[pc] = 1;
+            Inst in = prog.p[pc];
+            switch in.op {
+            case Op.Jmp:
+                stack[sp] = in.x;
+                sp += 1;
+            case Op.Split:
+                stack[sp] = in.y;
+                stack[sp + 1] = in.x;
+                sp += 2;
+            case Op.Save, Op.Bol, Op.Eol:
+                stack[sp] = pc + 1;
+                sp += 1;
+            case Op.Byte:
+                first.add(in.x as u8);
+            case Op.Class:
+                first.join(&sets.p[in.x]);
+            case Op.Any:
+                ByteSet any;
+                any.invert();
+                any.w['\n' >> 6] &= ~((1 as u64) << ('\n' & 63) as u64);
+                first.join(&any);
+            case Op.Match:
+                can_empty = true;
+            default:
+            }
+        }
+        use_first = !can_empty && !first.all();
     }
 
     // the position of a syntax error in the pattern, -1 if none; its message
@@ -781,7 +776,8 @@ pub struct Regex {
             return false;
         if plain {
             Str l(lit.p, lit.n);
-            lstart = if full { if (t.eq(l)) 0 else -1 } else t.find(l, from);
+            lstart = if full { if (t.eq(l)) 0 else -1 } else if (l.n == 0) max(0,
+                min(from, t.n)) else pref.find(t, from);
             lend = if (lstart < 0) -1 else lstart + l.n;
             return lstart >= 0;
         }
@@ -796,6 +792,18 @@ pub struct Regex {
         cl.n = 0;
         bool matched = false;
         for (isize pos = from; pos <= t.n; pos += 1) {
+            if cl.n == 0 && !matched && !full {
+                if use_pref {
+                    pos = pref.find(t, pos);
+                    if (pos < 0)
+                        break;
+                } else if use_first {
+                    while (pos < t.n && !first.has(t.p[pos]))
+                        pos += 1;
+                    if (pos >= t.n)
+                        break;
+                }
+            }
             if !matched && (!full || pos == from) {
                 for (isize i = 0; i < nslots; i += 1)
                     scratch[i] = -1;
