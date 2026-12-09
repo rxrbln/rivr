@@ -1,0 +1,108 @@
+== 
+-- exit 1
+== 
+-- exit 1
+== hello
+-- exit 0
+== -z 
+-- exit 0
+== -z hello
+-- exit 1
+== -n 
+-- exit 1
+== -n hello
+-- exit 0
+== abc = abc
+-- exit 0
+== abc = def
+-- exit 1
+== abc != def
+-- exit 0
+== abc != abc
+-- exit 1
+== 42 -eq 42
+-- exit 0
+== 42 -eq 43
+-- exit 1
+== 42 -ne 43
+-- exit 0
+== -5 -lt 3
+-- exit 0
+== 3 -lt 3
+-- exit 1
+== 3 -le 3
+-- exit 0
+== 4 -gt 3
+-- exit 0
+== 3 -ge 3
+-- exit 0
+== 2 -ge 3
+-- exit 1
+== -e @file
+-- exit 0
+== -e @missing
+-- exit 1
+== -f @file
+-- exit 0
+== -f @dir
+-- exit 1
+== -d @dir
+-- exit 0
+== -d @file
+-- exit 1
+== -L @link
+-- exit 0
+== -h @link
+-- exit 0
+== -L @dangling
+-- exit 0
+== -e @dangling
+-- exit 1
+== -L @file
+-- exit 1
+== -s @file
+-- exit 0
+== -s @empty
+-- exit 1
+== -r @ro
+-- exit 0
+== -w @ro
+-- exit 1
+== -x @ro
+-- exit 1
+== -r @exec
+-- exit 0
+== -w @exec
+-- exit 0
+== -x @exec
+-- exit 0
+== -r @none
+-- exit 1
+== -w @none
+-- exit 1
+== -x @none
+-- exit 1
+== ! -f @missing
+-- exit 0
+== ! -f @file
+-- exit 1
+== !
+-- exit 0
+== ! = !
+-- exit 0
+== -f = -f
+-- exit 0
+== -f @file -a -d @dir
+-- exit 0
+== -f @file -a -d @file
+-- exit 1
+== -f @missing -o -d @dir
+-- exit 0
+== -f @missing -o -d @file
+-- exit 1
+== ( -f @file -o -d @file ) -a -s @file
+-- exit 0
+== ( -f @missing -o -d @file ) -a -s @file
+-- exit 1
+== ! ( -f @missing -o -d @file )
+-- exit 0

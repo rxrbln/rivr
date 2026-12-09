@@ -1,0 +1,284 @@
+// flags: lib/std/string.rv lib/std/errno.rv
+// driver: tests/tools/dd.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// dd: convert and copy a file, as POSIX and GNU dd
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+enum Status { Default, None, Noxfer }
+
+fn u64 parse_size(*u8 s) {
+    Str t(s);
+    if t.n == 0 {
+        fprintf(2, "dd: invalid number: '%s'\n", s);
+        exit(1);
+    }
+    u64 v = 0;
+    isize i = 0;
+    while i < t.n && t.p[i] >= '0' && t.p[i] <= '9' {
+        v = v * 10 + (t.p[i] - '0') as u64;
+        i += 1;
+    }
+    if i == 0 {
+        fprintf(2, "dd: invalid number: '%s'\n", s);
+        exit(1);
+    }
+    if i < t.n {
+        *u8 suf = &s[i];
+        if strcmp(suf, "c") == 0 {
+            v *= 1;
+        } else if strcmp(suf, "w") == 0 {
+            v *= 2;
+        } else if strcmp(suf, "b") == 0 {
+            v *= 512;
+        } else if strcmp(suf, "kB") == 0 {
+            v *= 1000;
+        } else if strcmp(suf, "K") == 0 || strcmp(suf, "KiB") == 0 {
+            v *= 1024;
+        } else if strcmp(suf, "MB") == 0 {
+            v *= 1000000;
+        } else if strcmp(suf, "M") == 0 || strcmp(suf, "MiB") == 0 {
+            v *= 1048576;
+        } else if strcmp(suf, "GB") == 0 {
+            v *= 1000000000;
+        } else if strcmp(suf, "G") == 0 || strcmp(suf, "GiB") == 0 {
+            v *= 1073741824;
+        } else {
+            fprintf(2, "dd: invalid number: '%s'\n", s);
+            exit(1);
+        }
+    }
+    v
+}
+
+fn bool write_all(i64 fd, *u8 p, isize n, *u8 name) {
+    isize off = 0;
+    while off < n {
+        i64 r = write(fd, &p[off], (n - off) as i64);
+        if (r == -4)
+            continue;
+        if r < 0 {
+            fprintf(2, "dd: error writing '%s': %s\n", name, strerror(r));
+            return false;
+        }
+        off += r as isize;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    *u8 in_path = null, out_path = null;
+    u64 ibs = 512, obs = 512, count = 0, skip = 0, seek = 0;
+    bool has_bs = false, has_count = false, notrunc = false, sync_pad = false;
+    Status status = Status.Default;
+
+    for (isize i = 1; i < argc; i += 1) {
+        *u8 a = argv[i];
+        isize len = strlen(a) as isize;
+        isize eq = mem_chr(a, '=', len);
+        if eq < 0 {
+            fprintf(2, "dd: unrecognized operand '%s'\n", a);
+            return 1;
+        }
+        Str k(a, eq);
+        *u8 val = &a[eq + 1];
+        if k.n == 2 && mem_eq(k.p, "if", 2) {
+            in_path = val;
+        } else if k.n == 2 && mem_eq(k.p, "of", 2) {
+            out_path = val;
+        } else if k.n == 2 && mem_eq(k.p, "bs", 2) {
+            u64 b = parse_size(val);
+            ibs = b;
+            obs = b;
+            has_bs = true;
+        } else if k.n == 3 && mem_eq(k.p, "ibs", 3) {
+            ibs = parse_size(val);
+        } else if k.n == 3 && mem_eq(k.p, "obs", 3) {
+            obs = parse_size(val);
+        } else if k.n == 5 && mem_eq(k.p, "count", 5) {
+            count = parse_size(val);
+            has_count = true;
+        } else if k.n == 4 && mem_eq(k.p, "skip", 4) {
+            skip = parse_size(val);
+        } else if k.n == 4 && mem_eq(k.p, "seek", 4) {
+            seek = parse_size(val);
+        } else if k.n == 6 && mem_eq(k.p, "status", 6) {
+            if strcmp(val, "none") == 0 {
+                status = Status.None;
+            } else if strcmp(val, "noxfer") == 0 {
+                status = Status.Noxfer;
+            } else {
+                fprintf(2, "dd: invalid status level: '%s'\n", val);
+                return 1;
+            }
+        } else if k.n == 4 && mem_eq(k.p, "conv", 4) {
+            Str cv(val);
+            isize p = 0;
+            while p <= cv.n {
+                isize c = cv.find_byte(',', p);
+                isize e = if (c < 0) cv.n else c;
+                Str item = cv.slice(p, e);
+                if item.n == 7 && mem_eq(item.p, "notrunc", 7) {
+                    notrunc = true;
+                } else if item.n == 4 && mem_eq(item.p, "sync", 4) {
+                    sync_pad = true;
+                } else {
+                    fprintf(2, "dd: invalid conversion: '%.*s'\n", item.n, item.p);
+                    return 1;
+                }
+                if (c < 0)
+                    break;
+                p = c + 1;
+            }
+        } else {
+            fprintf(2, "dd: unrecognized operand '%s'\n", a);
+            return 1;
+        }
+    }
+
+    if ibs == 0 || obs == 0 {
+        fprintf(2, "dd: invalid block size\n");
+        return 1;
+    }
+
+    i64 in_fd = 0;
+    *u8 in_name = "standard input";
+    if in_path != null {
+        in_name = in_path;
+        in_fd = open(in_path, O_RDONLY, 0);
+        if in_fd < 0 {
+            fprintf(2, "dd: failed to open '%s': %s\n", in_path, strerror(in_fd));
+            return 1;
+        }
+    }
+
+    i64 out_fd = 1;
+    *u8 out_name = "standard output";
+    if out_path != null {
+        out_name = out_path;
+        i64 flags = (if (notrunc && seek > 0) O_RDWR else O_WRONLY) | O_CREAT |
+            (if (notrunc) 0 else O_TRUNC);
+        out_fd = open(out_path, flags, 438);
+        if out_fd < 0 {
+            fprintf(2, "dd: failed to open '%s': %s\n", out_path, strerror(out_fd));
+            if (in_path != null)
+                close(in_fd);
+            return 1;
+        }
+    }
+
+    *u8 ibuf = alloc(ibs as i64);
+    *u8 obuf = alloc(obs as i64);
+    defer {
+        free(ibuf);
+        free(obuf);
+        if (in_path != null)
+            close(in_fd);
+        if (out_path != null)
+            close(out_fd);
+    }
+
+    for (u64 s = 0; s < skip; s += 1) {
+        i64 r = -4;
+        while (r == -4)
+            r = read(in_fd, ibuf, ibs as i64);
+        if (r <= 0)
+            break;
+    }
+
+    if seek > 0 {
+        mem_set(obuf, 0, obs as isize);
+        for (u64 s = 0; s < seek; s += 1) {
+            isize left = obs as isize;
+            if notrunc && out_path != null {
+                while left > 0 {
+                    i64 r = read(out_fd, obuf, left as i64);
+                    if (r == -4)
+                        continue;
+                    if (r <= 0)
+                        break;
+                    left -= r as isize;
+                }
+            }
+            if left > 0 {
+                mem_set(obuf, 0, left);
+                if (!write_all(out_fd, obuf, left, out_name))
+                    return 1;
+            }
+        }
+    }
+
+    u64 in_full = 0, in_part = 0, out_full = 0, out_part = 0, total = 0;
+    isize olen = 0;
+    bool ok = true;
+    while !has_count || in_full + in_part < count {
+        i64 r = -4;
+        while (r == -4)
+            r = read(in_fd, ibuf, ibs as i64);
+        if r < 0 {
+            fprintf(2, "dd: error reading '%s': %s\n", in_name, strerror(r));
+            ok = false;
+            break;
+        }
+        if (r == 0)
+            break;
+        if (r as u64 == ibs)
+            in_full += 1;
+        else
+            in_part += 1;
+
+        isize n = r as isize;
+        if sync_pad && n < ibs as isize {
+            mem_set(&ibuf[n], 0, ibs as isize - n);
+            n = ibs as isize;
+        }
+
+        if has_bs {
+            if !write_all(out_fd, ibuf, n, out_name) {
+                ok = false;
+                break;
+            }
+            if (n as u64 == obs)
+                out_full += 1;
+            else
+                out_part += 1;
+            total += n as u64;
+        } else {
+            isize off = 0;
+            while off < n {
+                isize room = obs as isize - olen;
+                isize take = if (n - off < room) n - off else room;
+                mem_copy(&obuf[olen], &ibuf[off], take);
+                olen += take;
+                off += take;
+                if olen == obs as isize {
+                    if !write_all(out_fd, obuf, olen, out_name) {
+                        ok = false;
+                        break;
+                    }
+                    out_full += 1;
+                    total += olen as u64;
+                    olen = 0;
+                }
+            }
+            if (!ok)
+                break;
+        }
+    }
+
+    if ok && !has_bs && olen > 0 {
+        if !write_all(out_fd, obuf, olen, out_name) {
+            ok = false;
+        } else {
+            out_part += 1;
+            total += olen as u64;
+        }
+    }
+
+    if status != Status.None {
+        fprintf(2, "%u+%u records in\n%u+%u records out\n", in_full, in_part, out_full, out_part);
+        if (status == Status.Default)
+            fprintf(2, "%u bytes copied\n", total);
+    }
+    if (ok) 0 else 1
+}

@@ -1,0 +1,164 @@
+// flags: lib/std/string.rv lib/std/fs.rv
+// driver: tests/tools/test.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// test: check file types and compare values, as POSIX test / [
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Parser {
+    **u8 argv;
+    isize pos, end;
+
+    fn syntax(*u8 msg) {
+        fprintf(2, "test: %s\n", msg);
+        exit(2);
+    }
+
+    fn i64 to_int(*u8 s) {
+        Str t(s);
+        i64 v, bool ok = t.to_i64();
+        if !ok {
+            fprintf(2, "test: integer expression expected: '%s'\n", s);
+            exit(2);
+        }
+        v
+    }
+
+    static fn bool is_binop(*u8 s) {
+        strcmp(s, "=") == 0 || strcmp(s, "==") == 0 || strcmp(s, "!=") == 0 ||
+            strcmp(s, "-eq") == 0 || strcmp(s, "-ne") == 0 || strcmp(s, "-lt") == 0 ||
+            strcmp(s, "-le") == 0 || strcmp(s, "-gt") == 0 || strcmp(s, "-ge") == 0
+    }
+
+    static fn bool is_unop(*u8 s) {
+        if (s[0] != '-' || s[1] == 0 || s[2] != 0)
+            return false;
+        u8 c = s[1];
+        c == 'e' || c == 'f' || c == 'd' || c == 'L' || c == 'h' || c == 'r' || c == 'w' ||
+            c == 'x' || c == 's' || c == 'z' || c == 'n'
+    }
+
+    fn bool eval_unop(u8 op, *u8 arg) {
+        if (op == 'z')
+            return arg[0] == 0;
+        if (op == 'n')
+            return arg[0] != 0;
+        Stat st;
+        if (op == 'L' || op == 'h')
+            return lstat(arg, &st) == 0 && st.is_link();
+        if (stat(arg, &st) != 0)
+            return false;
+        switch op {
+        case 'e':
+            return true;
+        case 'f':
+            return st.is_reg();
+        case 'd':
+            return st.is_dir();
+        case 's':
+            return st.size > 0;
+        case 'r':
+            return (st.mode & 0x124) != 0;
+        case 'w':
+            return (st.mode & 0x92) != 0;
+        case 'x':
+            return (st.mode & 0x49) != 0;
+        default:
+            return false;
+        }
+    }
+
+    fn bool eval_binop(*u8 a, *u8 op, *u8 b) {
+        if (strcmp(op, "=") == 0 || strcmp(op, "==") == 0)
+            return strcmp(a, b) == 0;
+        if (strcmp(op, "!=") == 0)
+            return strcmp(a, b) != 0;
+        i64 x = to_int(a), y = to_int(b);
+        if (strcmp(op, "-eq") == 0)
+            return x == y;
+        if (strcmp(op, "-ne") == 0)
+            return x != y;
+        if (strcmp(op, "-lt") == 0)
+            return x < y;
+        if (strcmp(op, "-le") == 0)
+            return x <= y;
+        if (strcmp(op, "-gt") == 0)
+            return x > y;
+        x >= y
+    }
+
+    fn bool parse_or() {
+        bool v = parse_and();
+        while pos < end && strcmp(argv[pos], "-o") == 0 {
+            pos += 1;
+            bool r = parse_and();
+            v = v || r;
+        }
+        v
+    }
+
+    fn bool parse_and() {
+        bool v = parse_not();
+        while pos < end && strcmp(argv[pos], "-a") == 0 {
+            pos += 1;
+            bool r = parse_not();
+            v = v && r;
+        }
+        v
+    }
+
+    fn bool parse_not() {
+        if pos + 1 < end && strcmp(argv[pos], "!") == 0 &&
+                !(pos + 2 < end && is_binop(argv[pos + 1])) {
+            pos += 1;
+            return !parse_not();
+        }
+        parse_primary()
+    }
+
+    fn bool parse_primary() {
+        if (pos >= end)
+            syntax("expected expression");
+        if pos + 2 < end && is_binop(argv[pos + 1]) {
+            *u8 a = argv[pos], op = argv[pos + 1], b = argv[pos + 2];
+            pos += 3;
+            return eval_binop(a, op, b);
+        }
+        if strcmp(argv[pos], "(") == 0 && pos + 1 < end {
+            pos += 1;
+            bool v = parse_or();
+            if (pos >= end || strcmp(argv[pos], ")") != 0)
+                syntax("missing ')'");
+            pos += 1;
+            return v;
+        }
+        if pos + 1 < end && is_unop(argv[pos]) {
+            u8 op = argv[pos][1];
+            *u8 arg = argv[pos + 1];
+            pos += 2;
+            return eval_unop(op, arg);
+        }
+        *u8 s = argv[pos];
+        pos += 1;
+        s[0] != 0
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    isize end = argc;
+    isize n0 = strlen(argv[0]) as isize;
+    if n0 > 0 && argv[0][n0 - 1] == '[' {
+        if end < 2 || strcmp(argv[end - 1], "]") != 0 {
+            fprintf(2, "[: missing ']'\n");
+            return 2;
+        }
+        end -= 1;
+    }
+    if (end <= 1)
+        return 1;
+    Parser p = { .argv = argv, .pos = 1, .end = end };
+    bool res = p.parse_or();
+    if (p.pos != p.end)
+        p.syntax("extra argument");
+    if (res) 0 else 1
+}

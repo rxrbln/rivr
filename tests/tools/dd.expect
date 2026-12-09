@@ -1,0 +1,39 @@
+== copy stdin status=noxfer
+-- exit 0
+0123456789ab
+3+0 records in
+3+0 records out
+== if/of skip/count status=noxfer
+-- exit 0
+456789ab
+2+0 records in
+2+0 records out
+== status=none
+-- exit 0
+0123456789
+== ibs/obs reblock
+-- exit 0
+0123456789abcdefghij
+5+0 records in
+6+1 records out
+== conv=sync
+-- exit 0
+ 30 31 32 33 34 35 36 37 38 39 61 62 63 64 65 66
+ 67 68 69 6a 00 00 00 00
+3+1 records in
+4+0 records out
+== seek conv=notrunc
+-- exit 0
+AAAA0123AA
+2+0 records in
+2+0 records out
+== seek truncate
+-- exit 0
+ 00 00 30 31 32 33
+2+0 records in
+2+0 records out
+== size suffixes
+-- exit 0
+012345
+3+0 records in
+3+0 records out
