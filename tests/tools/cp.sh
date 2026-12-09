@@ -44,4 +44,15 @@ echo "== -rP recursive no-deref"
 $PROG -rP "$d/src" "$d/rec"
 echo "-- exit $? c=$(cat "$d/rec/sub/c.txt") link=$(readlink "$d/rec/link.txt")"
 
+echo "== --reflink=auto and --reflink=never"
+$PROG --reflink=auto "$d/src/a.txt" "$d/ref_auto.txt"
+rc1=$?
+$PROG --reflink=never "$d/src/b.txt" "$d/ref_never.txt"
+rc2=$?
+echo "-- exit $rc1,$rc2 auto=$(cat "$d/ref_auto.txt") never=$(cat "$d/ref_never.txt")"
+
+echo "== --reflink=bogus fails"
+$PROG --reflink=bogus "$d/src/a.txt" "$d/ref_bad.txt" 2>/dev/null
+echo "-- exit $?"
+
 rm -rf "$d"

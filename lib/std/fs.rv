@@ -179,6 +179,20 @@ pub fn i64 statfs(*u8 path, *StatFs out) {
 
 pub fn i64 ioctl(i64 fd, u64 req, *u8 arg) return syscall(NR_IOCTL, fd, req as i64, arg);
 
+// Linux FICLONE ioctl: _IOW(0x94, 9, int) (generic vs PPC/MIPS/SPARC/Alpha)
+const u64 FICLONE_GEN = 0x40049409;
+const u64 FICLONE_ALT = 0x80049409;
+
+pub fn i64 ficlone(i64 dst_fd, i64 src_fd) {
+    i64 r = syscall(NR_IOCTL, dst_fd, FICLONE_GEN as i64, src_fd);
+    if r == -25 || r == -22 {
+        i64 r2 = syscall(NR_IOCTL, dst_fd, FICLONE_ALT as i64, src_fd);
+        if (r2 == 0)
+            return 0;
+    }
+    r
+}
+
 // directory iterator over getdents64; raw is u64-aligned for linux_dirent64
 pub struct Dir {
     i64 fd, err;

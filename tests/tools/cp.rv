@@ -12,8 +12,12 @@ import std.args;
 import std.errno;
 import std.fs;
 
+enum Reflink { Auto, Always, Never }
+
 struct Opts {
     bool archive, force, no_deref, preserve, recursive;
+    *u8 reflink_arg;
+    Reflink reflink;
 }
 
 Opts o;
@@ -27,6 +31,8 @@ const []Opt OPTS = [
     "never follow symbolic links in SOURCE" },
     { 'r', "recursive", null, Kind.Flag, { .flag = &o.recursive }, "copy directories recursively" },
     { 'R', null, null, Kind.Flag, { .flag = &o.recursive }, "copy directories recursively" },
+    { 0, "reflink", "WHEN", Kind.Str, { .str = &o.reflink_arg },
+    "control clone/CoW copies (auto, always, never)" },
 ];
 
 fn Str base_name(*u8 path) {
@@ -60,24 +66,38 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     }
     defer close(dfd);
 
-    const isize BUF = 64 * 1024;
-    *u8 buf = alloc(BUF as i64);
-    defer free(buf);
     bool ok = true;
-    while true {
-        i64 n = read(sfd, buf, BUF as i64);
-        if n < 0 {
-            fprintf(2, "cp: error reading '%s': %s\n", src, strerror(n));
-            ok = false;
-            break;
+    bool cloned = false;
+    if o.reflink != Reflink.Never {
+        i64 cr = ficlone(dfd, sfd);
+        if cr == 0 {
+            cloned = true;
+        } else if o.reflink == Reflink.Always {
+            fprintf(2, "cp: failed to clone '%s' from '%s': %s\n", dst, src, strerror(cr));
+            unlink(dst);
+            return false;
         }
-        if (n == 0)
-            break;
-        i64 werr = 0;
-        if !write_all(dfd, buf, n as isize, &werr) {
-            fprintf(2, "cp: error writing '%s': %s\n", dst, strerror(werr));
-            ok = false;
-            break;
+    }
+
+    if !cloned {
+        const isize BUF = 64 * 1024;
+        *u8 buf = alloc(BUF as i64);
+        defer free(buf);
+        while true {
+            i64 n = read(sfd, buf, BUF as i64);
+            if n < 0 {
+                fprintf(2, "cp: error reading '%s': %s\n", src, strerror(n));
+                ok = false;
+                break;
+            }
+            if (n == 0)
+                break;
+            i64 werr = 0;
+            if !write_all(dfd, buf, n as isize, &werr) {
+                fprintf(2, "cp: error writing '%s': %s\n", dst, strerror(werr));
+                ok = false;
+                break;
+            }
         }
     }
 
@@ -163,9 +183,32 @@ fn bool copy_path(*u8 src, *u8 dst) {
 }
 
 fn isize main(isize argc, **u8 argv) {
+    // bare --reflink means --reflink=always (as GNU cp)
+    Vec<*u8> av;
+    for (isize i = 0; i < argc; i += 1) {
+        if strcmp(argv[i], "--") == 0 {
+            for (isize j = i; j < argc; j += 1)
+                av.push(argv[j]);
+            break;
+        }
+        av.push(if (strcmp(argv[i], "--reflink") == 0) "--reflink=always" else argv[i]);
+    }
     Args a("cp", "[OPTION]... SOURCE DEST\n  or:  cp [OPTION]... SOURCE... DIRECTORY",
         "Copy SOURCE to DEST, or multiple SOURCE(s) to DIRECTORY.", &OPTS[0], countof(OPTS));
-    a.parse(argc, argv);
+    a.parse(av.len(), av.data());
+
+    if (o.reflink_arg != null)
+        o.reflink = switch o.reflink_arg {
+        case "auto":
+            Reflink.Auto
+        case "always":
+            Reflink.Always
+        case "never":
+            Reflink.Never
+        default:
+            usage_error("invalid argument '%s' for '--reflink'", o.reflink_arg);
+            Reflink.Auto
+        };
 
     if o.archive {
         o.recursive = true;

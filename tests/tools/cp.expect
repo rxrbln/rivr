@@ -12,3 +12,7 @@
 -- exit 0 c=nested data mode=750 mtime=1700000000 link=a.txt
 == -rP recursive no-deref
 -- exit 0 c=nested data link=a.txt
+== --reflink=auto and --reflink=never
+-- exit 0,0 auto=hello world never=second file
+== --reflink=bogus fails
+-- exit 1
