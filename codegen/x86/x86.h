@@ -407,6 +407,8 @@ enum Op32 : u16 {
   // position-independent code: d = the PC base, by a call of the thunk
   // __x86.get_pc_thunk.<d>, one per function (isel.cc placePcBase)
   PCBASE,
+  PUSH,
+  POP,
   OP32_END
 };
 enum XKind : u32 { XK_F32,

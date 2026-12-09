@@ -142,6 +142,11 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     if (!m.aux)
       defs.push(RAX);
     break;
+  case PUSH:
+  case POP:
+    uses.push(RSP);
+    defs.push(RSP);
+    break;
   default: break;
   }
   // MMX instructions take the x87 registers: no x87 value lives across them

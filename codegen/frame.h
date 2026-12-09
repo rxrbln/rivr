@@ -213,7 +213,7 @@ void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, u16 tailOp, const Vec<u8>
       if (m.cfi & CFI_REG)
         out.push(CfiEvent{0, CFI_REG, m.creg, m.coff});
       if (m.cfi & CFI_SAVE)
-        out.push(CfiEvent{0, CFI_SAVE, m.creg, m.coff});
+        out.push(CfiEvent{0, CFI_SAVE, m.creg, (m.cfi & CFI_DEF) ? -m.coff : m.coff});
       if (m.cfi & CFI_RESTORE)
         out.push(CfiEvent{0, CFI_RESTORE, m.creg, 0});
     }

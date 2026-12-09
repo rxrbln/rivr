@@ -293,6 +293,8 @@ static const char* names32[OP32_END - OP_COUNT] = {
     "xop.m",
     "int80",
     "pcbase",
+    "push",
+    "pop",
 };
 
 static const char* regNames[] = {
@@ -1430,10 +1432,13 @@ void X86::finalize(MFunc& f) {
     b.insts = std::move(out);
   }
   i64 off = alignUp(f.outArgs, W);
+  u32 maxSlotAlign = W;
   for (MSlot& s : f.slots) {
     off = alignUp(off, s.align);
     s.offset = off;
     off += s.size;
+    if (s.align > maxSlotAlign)
+      maxSlotAlign = s.align;
   }
   off = alignUp(off, W);
   Vec<std::pair<u32, i64>> saved;
@@ -1442,7 +1447,8 @@ void X86::finalize(MFunc& f) {
       saved.push(std::make_pair(r, off));
       off += W;
     }
-  i64 F = (off || f.hasCalls) ? (i64)alignUp(off + W, 16) - W : 0;
+  i64 F = m32 ? ((f.hasCalls || maxSlotAlign > W) ? (i64)alignUp(off + W, 16) - W : off)
+              : ((off || f.hasCalls) ? (i64)alignUp(off + W, 16) - W : 0);
   if (F > INT32_MAX - 0x1000)
     fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
@@ -1465,8 +1471,38 @@ void X86::finalize(MFunc& f) {
     }
   if (!F)
     return;
-  // the CFA is rsp + 8 at entry, above the return address
+  // the CFA is rsp + W at entry, above the return address
   Vec<MInst> pro;
+  if (m32) {
+    i64 local = F - (i64)saved.n * W;
+    i64 cfa = W;
+    for (auto& s : saved) {
+      MInst p = mP(PUSH);
+      p.nu = 1;
+      p.r[0] = s.first;
+      cfa += W;
+      p.cfi = CFI_DEF | CFI_SAVE;
+      p.creg = dwarfReg(s.first);
+      p.coff = cfa;
+      pro.push(p);
+    }
+    if (local)
+      pro.push(cfiDef(m2i(SUBI, RSP, local), F + W));
+    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
+      if (local)
+        epi.push(cfiDef(m2i(ADDI, RSP, local), W + (i64)saved.n * W));
+      for (u32 k = saved.n; k-- > 0;) {
+        MInst p = mP(POP);
+        p.nd = 1;
+        p.r[0] = saved[k].first;
+        p.cfi = CFI_RESTORE | CFI_DEF;
+        p.creg = dwarfReg(saved[k].first);
+        p.coff = W + (i64)k * W;
+        epi.push(p);
+      }
+    });
+    return;
+  }
   pro.push(cfiDef(m2i(SUBI, RSP, F), F + W));
   for (auto& s : saved)
     pro.push(cfiSave(mSt(ST64, RSP, s.first, s.second), dwarfReg(s.first), s.second - F - W));
@@ -2615,6 +2651,8 @@ struct X64Emitter : Emitter {
       break;
     case P_RET: b8(0xC3); break;
     case P_ENTRY: break;
+    case PUSH: b8((u32)(0x50 + (r0 & 7))); break;
+    case POP: b8((u32)(0x58 + (r0 & 7))); break;
     }
   }
 };

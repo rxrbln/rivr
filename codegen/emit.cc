@@ -887,7 +887,7 @@ void Emitter::run() {
     if (m.cfi & CFI_DEF)
       of.cfi.push(CfiEvent{after, CFI_DEF, 0, m.coff});
     if (m.cfi & CFI_SAVE)
-      of.cfi.push(CfiEvent{after, CFI_SAVE, m.creg, m.coff});
+      of.cfi.push(CfiEvent{after, CFI_SAVE, m.creg, (m.cfi & CFI_DEF) ? -m.coff : m.coff});
     if (m.cfi & CFI_RESTORE)
       of.cfi.push(CfiEvent{after, CFI_RESTORE, m.creg, 0});
     if (m.cfi & CFI_RESTATE)
