@@ -157,6 +157,7 @@ enum Op : u16 {
   NNEG,
   NFNEG,  // d, a
   NCEQZ,  // d, a: lane masks of a's zero lanes
+  NCLTZ,  // d, a: lane masks of a's negative lanes (vclt #0)
   NSHL,
   NSHRU,
   NSHRS,  // d, a; imm = count, aux = lane bits

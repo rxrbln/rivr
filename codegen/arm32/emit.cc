@@ -103,6 +103,7 @@ static const char* names[OP_COUNT] = {
     "vneg.s",
     "vneg.f32",
     "vceq.i0",
+    "vclt.s0",
     "vshl.i",
     "vshr.u",
     "vshr.s",
@@ -480,6 +481,7 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case NMVN:
   case NNEG:
   case NCEQZ:
+  case NCLTZ:
   case NSHL:
   case NSHRU:
   case NSHRS:
@@ -1019,6 +1021,7 @@ struct A32Emitter : Emitter {
     case NNEG: nq(0xF3B10380 | (u32)m.imm << 18, d, Q0, a); break;
     case NFNEG: nq(0xF3B90780, d, Q0, a); break;
     case NCEQZ: nq(0xF3B10100 | (u32)m.imm << 18, d, Q0, a); break;
+    case NCLTZ: nq(0xF3B10200 | (u32)m.imm << 18, d, Q0, a); break;
     case NSHL: nshift(0xF2800510, d, a, m.aux + (u32)m.imm); break;
     case NSHRU:
     case NSHRS: nshift(m.op == NSHRU ? 0xF3800010 : 0xF2800010, d, a, 2 * m.aux - (u32)m.imm); break;

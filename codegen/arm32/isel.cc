@@ -51,7 +51,7 @@ struct Shrn {
 struct Sel : ISel {
   ARM32& T;
   Vec<Shrn> vshrn;
-  Vec<u8> vskip, vnarrow, wmul;
+  Vec<u8> vskip, vnarrow, wmul, invMask;
   Sel(IRModule& m, IRFunc& fn, MFunc& out, ARM32& t) : ISel(m, fn, out), T(t) {
     vec = neonForms;
     nvec = countof(neonForms);
@@ -71,6 +71,7 @@ struct Sel : ISel {
     vskip.resize(f.nextId);
     vnarrow.resize(f.nextId);
     wmul.resize(f.nextId);
+    invMask.resize(f.nextId);
     auto splatConst = [](Inst* x, u32 bytes, u64 val) {
       if (x->op != ::Op::VSplat || !isC(x->args[0]))
         return false;
@@ -168,6 +169,55 @@ struct Sel : ISel {
           }
         }
     }
+    // 3. -1 < x (x >= 0) only feeding VAll/VFirst (directly or through Phis):
+    // store the inverted mask x < 0 directly via vclt #0, skipping vdup -1 and vceq #0
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == ::Op::LtS && isVecTy(i->ty) && !isVecFloat(i->ty) && realUsers(i) &&
+            splatConst(i->args[0], laneBytes(i->ty), (1ull << (8 * laneBytes(i->ty))) - 1))
+          invMask[i->id] = 1;
+    for (bool c = true; c;) {
+      c = false;
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == ::Op::Phi && isVecTy(i->ty) && !invMask[i->id] && realUsers(i)) {
+            bool all = true;
+            for (Inst* a : i->args)
+              if (!invMask[a->id])
+                all = false;
+            if (all) {
+              invMask[i->id] = 1;
+              c = true;
+            }
+          }
+    }
+    for (bool c = true; c;) {
+      c = false;
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts)
+          if (invMask[i->id]) {
+            bool ok = true;
+            for (Inst* u : i->users)
+              if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst &&
+                  !(u->op == ::Op::Phi && invMask[u->id]))
+                ok = false;
+            if (!ok) {
+              invMask[i->id] = 0;
+              c = true;
+            }
+          }
+    }
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op != ::Op::VSplat || !realUsers(i))
+          continue;
+        bool all = true;
+        for (Inst* u : i->users)
+          if (u->op != ::Op::DbgValue && !vskip[u->id] && !invMask[u->id])
+            all = false;
+        if (all)
+          vskip[i->id] = 1;
+      }
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : dOf(r) >= D0; }
@@ -789,6 +839,8 @@ struct Sel : ISel {
   u32 zeroLanes(Inst* x) {
     if (notMask(x))
       return reg(x->args[0]);
+    if (invMask.n && invMask[x->id])
+      return reg(x);
     u32 z = newV(RC_VEC);
     put(mI(NCEQZ, z, reg(x), lanes(x->ty)));
     return z;
@@ -858,8 +910,16 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    // a < b as b > a
+    // -1 < b (inverted for VAll/VFirst) or a < 0 as vclt #0; a < b as b > a
     case ::Op::LtS: {
+      if (invMask.n && invMask[i->id]) {
+        put(mI(NCLTZ, v(i), reg(b), lanes(t)));
+        break;
+      }
+      if (b->op == ::Op::VSplat && isC(b->args[0]) && !b->args[0]->imm) {
+        put(mI(NCLTZ, v(i), reg(a), lanes(t)));
+        break;
+      }
       MInst m = mR(NCGT, v(i), reg(b), reg(a));
       m.imm = lanes(t);
       put(m);
