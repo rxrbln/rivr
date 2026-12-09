@@ -1,0 +1,123 @@
+== @f1 @f2 <empty
+-- exit 0
+apple
+		banana
+		cherry
+date
+	elderberry
+	fig
+== -1 @f1 @f2 <empty
+-- exit 0
+	banana
+	cherry
+elderberry
+fig
+== -2 @f1 @f2 <empty
+-- exit 0
+apple
+	banana
+	cherry
+date
+== -3 @f1 @f2 <empty
+-- exit 0
+apple
+date
+	elderberry
+	fig
+== -12 @f1 @f2 <empty
+-- exit 0
+banana
+cherry
+== -13 @f1 @f2 <empty
+-- exit 0
+elderberry
+fig
+== -23 @f1 @f2 <empty
+-- exit 0
+apple
+date
+== -123 @f1 @f2 <empty
+-- exit 0
+== --output-delimiter=, @f1 @f2 <empty
+-- exit 0
+apple
+,,banana
+,,cherry
+date
+,elderberry
+,fig
+== --output-delimiter=:: -1 @f1 @f2 <empty
+-- exit 0
+::banana
+::cherry
+elderberry
+fig
+== --output-delimiter= @f1 @f2 <empty
+-- exit 0
+   a   p   p   l   e  \n  \0  \0   b   a   n   a   n   a  \n  \0
+  \0   c   h   e   r   r   y  \n   d   a   t   e  \n  \0   e   l
+   d   e   r   b   e   r   r   y  \n  \0   f   i   g  \n
+== @d1 @d2 <empty
+-- exit 0
+		a
+a
+		b
+	b
+		c
+== @f1 @empty <empty
+-- exit 0
+apple
+banana
+cherry
+date
+== @empty @f2 <empty
+-- exit 0
+	banana
+	cherry
+	elderberry
+	fig
+== @empty @empty <empty
+-- exit 0
+== @nonl1 @nonl2 <empty
+-- exit 0
+alpha
+		beta
+	gamma
+== - @f2 <f1
+-- exit 0
+apple
+		banana
+		cherry
+date
+	elderberry
+	fig
+== @f1 - <f2
+-- exit 0
+apple
+		banana
+		cherry
+date
+	elderberry
+	fig
+== -z @z1 @z2 <empty
+-- exit 0
+   a  \0  \t  \t   b  \0   c  \0  \t   d  \0
+== @missing @f2 <empty
+-- exit 1
+E: comm: missing: No such file or directory
+==  <empty
+-- exit 1
+E: comm: missing operand
+E: Try 'comm --help' for more information.
+== @f1 <empty
+-- exit 1
+E: comm: missing operand after 'f1'
+E: Try 'comm --help' for more information.
+== @f1 @f2 @f1 <empty
+-- exit 1
+E: comm: extra operand 'f1'
+E: Try 'comm --help' for more information.
+== -x @f1 @f2 <empty
+-- exit 1
+E: comm: invalid option -- 'x'
+E: Try 'comm --help' for more information.
