@@ -446,7 +446,8 @@ void killInst(Inst* i) {
 static void markReachable(IRFunc* f) {
   for (Block* b : f->blocks)
     b->reachable = false;
-  Vec<Block*> work;
+  static Vec<Block*> work;
+  work.clear();
   f->blocks[0]->reachable = true;
   work.push(f->blocks[0]);
   while (work.n) {
@@ -532,8 +533,9 @@ void irCleanup(IRFunc* f) {
   // dead code elimination: live is what effects and terminators read,
   // transitively (mark and sweep), which also removes cycles of phis and
   // their steps (an induction variable a counted loop no longer tests)
-  Vec<Inst*> wl;
-  Vec<u8> live;
+  static Vec<Inst*> wl;
+  wl.clear();
+  static Vec<u8> live;
   live.resize(f->nextId);
   live.fill(0);
   for (Block* b : f->blocks)
@@ -553,7 +555,7 @@ void irCleanup(IRFunc* f) {
   }
   // the end of a slot stays while its address is used
   if (f->slots.n) {
-    Vec<u8> used;
+    static Vec<u8> used;
     used.resize(f->slots.n);
     used.fill(0);
     for (Block* b : f->blocks)
@@ -744,7 +746,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
 
 static void postorder(Block* b, Vec<u8>& seen, Vec<Block*>& out) {
   // explicit stack, deep CFGs must not overflow the native stack
-  Vec<std::pair<Block*, u32>> st;
+  static Vec<std::pair<Block*, u32>> st;
+  st.clear();
   st.push(std::make_pair(b, 0u));
   seen[b->id] = 1;
   while (st.n) {
@@ -762,18 +765,31 @@ static void postorder(Block* b, Vec<u8>& seen, Vec<Block*>& out) {
   }
 }
 
-void reversePostorder(IRFunc* f, Vec<Block*>& rpo) {
+const Vec<Block*>& irRPO(IRFunc* f) {
+  if (f->rpoEpoch == f->cfgEpoch && f->rpoBlocks == f->blocks.n && f->rpo.n)
+    return f->rpo;
   u32 n = 0;
   for (Block* b : f->blocks)
     n = b->id >= n ? b->id + 1 : n;
-  Vec<u8> seen;
+  static Vec<u8> seen;
   seen.resize(n);
   seen.fill(0);
-  Vec<Block*> po;
+  static Vec<Block*> po;
+  po.clear();
   postorder(f->blocks[0], seen, po);
-  rpo.clear();
+  f->rpo.clear();
   for (u32 k = po.n; k-- > 0;)
-    rpo.push(po[k]);
+    f->rpo.push(po[k]);
+  f->rpoEpoch = f->cfgEpoch;
+  f->rpoBlocks = f->blocks.n;
+  return f->rpo;
+}
+
+void reversePostorder(IRFunc* f, Vec<Block*>& rpo) {
+  const Vec<Block*>& cached = irRPO(f);
+  rpo.clear();
+  for (Block* b : cached)
+    rpo.push(b);
 }
 
 // Cooper, Harvey, Kennedy: "A Simple, Fast Dominance Algorithm"
@@ -781,13 +797,10 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
   u32 nb = f->blocks.n;
   for (u32 k = 0; k < nb; k++)
     f->blocks[k]->id = k;
-  Vec<u8> seen;
-  seen.resize(nb);
-  Vec<Block*> po;
-  postorder(f->blocks[0], seen, po);
+  const Vec<Block*>& cached = irRPO(f);
   rpo.clear();
-  for (u32 k = po.n; k-- > 0;)
-    rpo.push(po[k]);
+  for (Block* b : cached)
+    rpo.push(b);
   order.resize(nb);
   order.fill(-1);
   for (u32 k = 0; k < rpo.n; k++)

@@ -137,11 +137,7 @@ bool Opt::foldLoad(Inst* i) {
 }
 
 void Opt::knownWidths() {
-  const Vec<Block*>* po = &rpo;
-  if (domEpoch != f->cfgEpoch || !rpo.n) {
-    reversePostorder(f, scrBlocks);
-    po = &scrBlocks;
-  }
+  const Vec<Block*>& po = irRPO(f);
   wtab.resize(f->nextId);
   wtab.fill(0);
   scrByte.resize(f->nextId);
@@ -156,7 +152,7 @@ void Opt::knownWidths() {
                                                 : W;
     });
   };
-  for (Block* b : *po)
+  for (Block* b : po)
     for (Inst* x : b->insts) {
       if (x->dead || x->ty != IT_W)
         continue;
@@ -214,15 +210,11 @@ void Opt::signWidths() {
   u32 W = M.wordBits;
   if (wEpoch != irEpoch && !(wKeep && wEpoch))
     knownWidths();
-  const Vec<Block*>* po = &rpo;
-  if (domEpoch != f->cfgEpoch || !rpo.n) {
-    reversePostorder(f, scrBlocks);
-    po = &scrBlocks;
-  }
+  const Vec<Block*>& po = irRPO(f);
   stab.resize(f->nextId);
   stab.fill(0);
   auto get = [&](Inst* a) { return a->ty == IT_W && a->id < stab.n && stab[a->id] ? (u32)stab[a->id] : W; };
-  for (Block* b : *po)
+  for (Block* b : po)
     for (Inst* x : b->insts) {
       if (x->dead || x->ty != IT_W)
         continue;

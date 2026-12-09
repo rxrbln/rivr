@@ -382,6 +382,10 @@ struct IRFunc {
   u64 cfgEpoch = 1, cleanCfgEpoch = 0;
   u64 cleanEpoch = 0;
   u32 cleanBlocks = 0, cleanNext = 0;
+  // cached reverse postorder, keyed by cfgEpoch and blocks.n
+  Vec<Block*> rpo;
+  u64 rpoEpoch = 0;
+  u32 rpoBlocks = 0;
   bool inlineHint = false;
   bool exported = false;  // pub (and main): a global symbol, a root of objects
   bool sret = false;      // the result through memory, the first argument its address
@@ -750,6 +754,7 @@ void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>
 // marks i dead and detaches it from its operands' user lists
 void killInst(Inst* i);
 // the reachable blocks in reverse postorder, block ids unchanged
+const Vec<Block*>& irRPO(IRFunc* f);
 void reversePostorder(IRFunc* f, Vec<Block*>& rpo);
 // the integer registers a loop (its blocks marked in by id) takes
 i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed = false);
