@@ -309,8 +309,10 @@ HPPA::HPPA(bool wide) : w64(wide) {
   vec.regs = 12;
   vec.caps[0] = VC_LOGIC;
   // ldwx/flddx unscaled or scaled by the size (,s), 14-bit integer displacements;
-  // PA 1.1 float displacements are 5 bits (PA 2.0 enables 14-bit aligned forms)
+  // PA-RISC has no indexed integer stores; PA 1.1 float displacements are 5 bits
+  // (PA 2.0 enables 14-bit aligned forms)
   addr.index(1, true);
+  addr.noIntStoreIndex = true;
   addr.shifts[4] = addr.shifts[5] = addr.shifts[6] = 1;
   addr.dispLo = -8192;
   addr.dispHi = 8191;
@@ -649,9 +651,12 @@ void HPPA::finalize(MFunc& f) {
   i64 sa = scratchAt(w64), se = sa + (w64 ? 32 : 8);
   bool scratch = false;
   for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts)
-      scratch |= !(m.flags & (MF_FRAME | MF_INARG | MF_DBG)) && m.nd + m.nu >= 2 && m.imm >= sa && m.imm < se &&
-                 (m.r[0] == SP || m.r[1] == SP);
+    for (MInst& m : b.insts) {
+      if ((m.flags & (MF_FRAME | MF_INARG | MF_DBG)) || m.op < LDB || m.op > FSTD || m.index)
+        continue;
+      bool st = (m.op >= STB && m.op <= STD) || m.op == FSTW || m.op == FSTD;
+      scratch |= m.imm >= sa && m.imm < se && m.r[st ? 0 : 1] == SP;
+    }
   if (f.hasCalls || (scratch && x))
     x = alignUp(x, 8) + 48 + alignUp(f.outArgs, w64 ? 16 : 8);
   i64 F = alignUp(x, w64 ? 16 : 64);
@@ -696,13 +701,12 @@ void HPPA::finalize(MFunc& f) {
   });
 }
 
-// one instruction word for a delay slot; call/return slots also exclude
-// rp and r31 (the links of calls)
-static bool oneWord(const MInst& m, bool w64, bool pa20, bool call = false) {
+// one instruction word for a backward branch's target-copy delay slot
+static bool oneWord(const MInst& m, bool w64, bool pa20) {
   if (m.flags & (MF_DBG | MF_DATA))
     return false;
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-    if (m.r[j] == R1 || (call && (m.r[j] == RP || m.r[j] == R31)))
+    if (m.r[j] == R1)
       return false;
   switch (m.op) {
   case ADD:
@@ -769,50 +773,62 @@ static bool oneWord(const MInst& m, bool w64, bool pa20, bool call = false) {
   }
 }
 
-// Delay slots of calls, system calls and returns: the instruction before
-// moves into the slot (it runs before the target's first instruction).
-// For a return it may be the epilogue's last (sp), whose call frame
-// event then precedes the restored body state. imm 1 marks a filled slot.
-static void fillSlots(MFunc& f, bool w64, bool pa20) {
-  for (MBlock& b : f.blocks) {
-    u32 from = 0;  // a filled slot is no candidate for the next one
-    for (u32 k = 0; k < b.insts.n; k++) {
-      MInst& m = b.insts[k];
-      if ((m.op != P_CALL && m.op != P_SC && m.op != P_RET && m.op != P_TAIL) || m.cfi & ~CFI_RESTATE)
-        continue;
-      i32 j = (i32)k - 1;
-      while (j >= 0 && (b.insts[(u32)j].flags & MF_DBG))
-        j--;
-      if (j < (i32)from)
-        continue;
-      MInst p = b.insts[(u32)j];
-      if (!oneWord(p, w64, pa20, true))
-        continue;
-      if (p.cfi && ((m.op != P_RET && m.op != P_TAIL) || (p.cfi & ~(CFI_DEF | CFI_REMEMBER))))
-        continue;
-      if (m.op == P_RET || m.op == P_TAIL) {
-        p.cfi |= m.cfi;
-        m.cfi = 0;
-      }
-      m.imm = 1;
-      b.insts.erase((u32)j);
-      b.insts.insert(k, p);
-      from = k + 1;
-    }
-  }
-}
-
 // GCC's and GDB's numbering: r0..r31, fr4 at 72 in steps of 2 (the 32-bit
 // register halves; hppa64 the same, GDB's hppa64_dwarf_reg_to_regnum)
 u32 HPPA::dwarfReg(u32 r) { return r >= F0 ? 64 + 2 * (r - F0) : r; }
 
 namespace {
 struct HppaEmitter : Emitter {
-  HppaEmitter(MFunc& fn, Obj& ob, bool wide, bool p, bool p20) : Emitter(fn, ob, true), w64(wide), pic(p), pa20(p20) {}
+  HPPA& T;
+  HppaEmitter(HPPA& t, MFunc& fn, Obj& ob, bool wide, bool p, bool p20) : Emitter(fn, ob, true), T(t), w64(wide), pic(p), pa20(p20) {}
   bool w64, pic, pa20;  // pic (32-bit): addresses from the PC of bl .+8; pa20: PA 2.0 instructions
 
+  const RegInfo* regInfo() override { return &T.ri; }
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == CMPB || m.op == CMPIB || m.op == ADDIB || m.op == FBR; }
+  bool xfer(const MInst& m) { return isJump(m) || isCondBr(m) || (m.op >= P_JR && m.op <= P_RET) || m.op == P_SC; }
+  u8 delaySlot(const MInst& m) override {
+    if (m.op == FBR || m.op == P_CALLR)
+      return 0;
+    return xfer(m) ? FILL_BEFORE : 0;
+  }
+  static constexpr u32 CARRY = F0 + 32;  // pseudo-register (< NPHYS) for PSW carry/borrow
+  void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
+    if (m.op == CMPB) {
+      uses.push(m.r[0]);
+      uses.push(m.r[1]);
+    } else if (m.op == CMPIB || m.op == P_JR)
+      uses.push(m.r[0]);
+    else if (m.op == ADDIB) {
+      uses.push(m.r[0]);
+      defs.push(m.r[0]);
+      defs.push(CARRY);
+    } else if (m.op == P_CALL)
+      defs.push(RP);
+    else if (m.op == P_SC)
+      defs.push(R31);
+    else if (m.op == P_RET)
+      uses.push(RP);
+  }
+  void dsInfo(const MInst& m, DsInfo& d) override {
+    bool clob;
+    T.operands(m, d.uses, d.defs, clob);
+    dsEarly(m, d.uses, d.defs);
+    if (m.op == ADDI || m.op == ADDC || m.op == SUB || m.op == SUBI || m.op == SUBB || (m.op == ADD && (m.flags & MF_VOL)) ||
+        m.op == SETC || m.op == SETCI || m.op == SEL || m.op == ABS || m.op == DIVS || m.op == DIVU || m.op == REMS || m.op == REMU)
+      d.defs.push(CARRY);
+    if (m.op == ADDC || m.op == SUBB)
+      d.uses.push(CARRY);
+    d.barrier = clob || xfer(m) || m.op == P_ENTRY || (m.flags & (MF_VOL | MF_HERE));
+    d.load = (m.op >= LDB && m.op <= LDD) || m.op == FLDW || m.op == FLDD;
+    d.store = (m.op >= STB && m.op <= STD) || m.op == FSTW || m.op == FSTD;
+    d.slot = !d.barrier && !(m.flags & MF_DATA) && m.op != PREFETCH && m.op != P_LA && m.op != P_LAF && m.op != P_LAB;
+    if ((m.cfi & ~(CFI_DEF | CFI_REMEMBER)) || ((m.cfi & CFI_DEF) && m.imm > 0))
+      d.slot = false;
+    for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+      if (m.r[j] == R1)
+        d.slot = false;
+  }
   void invert(MInst& m) override {
     if (m.op == FBR)
       m.aux = 30 - m.aux;
@@ -838,6 +854,8 @@ struct HppaEmitter : Emitter {
         fatal("branch out of range in '%s'", S(f.name));
       return 0;
     }
+    if (m.ds & DS_SLOT)
+      return fits12(d - 8) ? 0 : 2;
     if (d >= 8 && fits12(d - 8))
       return 0;
     return fits12(d - 8) ? 1 : 2;
@@ -1257,8 +1275,9 @@ struct HppaEmitter : Emitter {
           b32(m.op == CMPB ? cmpb(c, d, a, disp, n) : cmpib(c, d, m.imm, disp, n));
       };
       u32 inv = m.op == ADDIB ? m.aux ^ 8 : negate(m.aux);
+      bool slot = m.ds & DS_SLOT;
       if (st == 0) {
-        br(m.aux, dd - 8, true);
+        br(m.aux, dd - 8, !slot);
         break;
       }
       // backward: the target's first instruction in the slot, run only
@@ -1275,7 +1294,7 @@ struct HppaEmitter : Emitter {
         break;
       }
       br(inv, 0, true);
-      b32(bl(R0, dd - 12, true));
+      b32(bl(R0, dd - 12, !slot));
       break;
     }
     // post-modify (,ma): the short displacement forms with m set; indexed
@@ -1423,12 +1442,12 @@ struct HppaEmitter : Emitter {
       b32(ldo(R1, d, rsel(off)));
       break;
     }
-    case P_J: b32(bl(R0, dest(m) - (here + 8), true)); break;
-    case P_JR: b32(bv(R0, d, true)); break;
+    case P_J: b32(bl(R0, dest(m) - (here + 8), !(m.ds & DS_SLOT))); break;
+    case P_JR: b32(bv(R0, d, !(m.ds & DS_SLOT))); break;
     case P_CALL:
       reloc(w64 ? REL_PCREL22 : REL_PCREL17, RS_FUNC, m.sym);
       b32(w64 ? bl22(0, false) : bl(RP, 0, false));
-      if (!m.imm)
+      if (!(m.ds & DS_SLOT))
         b32(NOP);
       break;
     // 32-bit: a plabel (bit 30 set) holds the entry and r19 (as $$dyncall);
@@ -1455,12 +1474,12 @@ struct HppaEmitter : Emitter {
       break;
     case P_TAIL:
       reloc(REL_PCREL17, RS_FUNC, m.sym);
-      b32(bl(R0, 0, !m.imm));
+      b32(bl(R0, 0, !(m.ds & DS_SLOT)));
       break;
-    case P_RET: b32(w64 ? bve(RP, !m.imm) : bv(R0, RP, !m.imm)); break;
+    case P_RET: b32(w64 ? bve(RP, !(m.ds & DS_SLOT)) : bv(R0, RP, !(m.ds & DS_SLOT))); break;
     case P_SC:
       b32(ble(R0, 2, 0x100));
-      if (!m.imm)
+      if (!(m.ds & DS_SLOT))
         b32(NOP);
       break;
     case P_ENTRY: break;
@@ -1505,8 +1524,7 @@ void HPPA::emit(MFunc& f, Obj& o) {
   bool pa20 = w64 || (ext & EXT_PA20);
   if (!w64)
     fuseAddBranch(f);
-  fillSlots(f, w64, pa20);
-  HppaEmitter e(f, o, w64, !w64 && pic, pa20);
+  HppaEmitter e(*this, f, o, w64, !w64 && pic, pa20);
   e.run();
 }
 

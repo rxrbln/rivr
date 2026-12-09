@@ -1668,7 +1668,9 @@ void Opt::costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Gr
   bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
   for (Acc& a : g.acc) {
     // prefetches without an index form
-    u32 sh = indexed && a.m->op != Op::Prefetch ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty) : 0;
+    u32 sh = indexed && a.m->op != Op::Prefetch
+                 ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty, a.m->op == Op::Store)
+                 : 0;
     if (!(sh & 1))
       none = true;
     else if (g.s >= 8 || !(sh >> g.s & 1))

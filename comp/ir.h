@@ -554,7 +554,7 @@ const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
 // floats step by their size only, by no register (ARM's vldmia, vldmdb)
 struct AddrModes {
   u8 shifts[7] = {};
-  bool indexDisp = false, fpIndex = false, fpStep = false;
+  bool indexDisp = false, fpIndex = false, fpStep = false, noIntStoreIndex = false;
   i32 dispLo = -32768, dispHi = 32767;
   i32 fpDispLo = 0, fpDispHi = 0;  // float displacement range when narrower (0, 0: same)
   u8 post = 0, pre = 0, postReg = 0, preReg = 0;
@@ -574,7 +574,9 @@ struct AddrModes {
   }
   u32 shiftsOf(u32 size) const { return shifts[log2(size)]; }
   // of a load or store of a value of type ty
-  u32 shiftsOf(u32 size, u8 ty) const { return fpIndex && !isFloatTy(ty) ? 0 : shifts[log2(size)]; }
+  u32 shiftsOf(u32 size, u8 ty, bool store = false) const {
+    return (fpIndex || (store && noIntStoreIndex)) && !isFloatTy(ty) ? 0 : shifts[log2(size)];
+  }
   bool dispFits(i64 d, bool fp = false) const {
     bool narrow = fp && (fpDispLo || fpDispHi);
     return d >= (narrow ? fpDispLo : dispLo) && d <= (narrow ? fpDispHi : dispHi);

@@ -983,9 +983,10 @@ struct Sel : ISel {
         std::swap(a, b);
       u32 lsb, len;
       u64 c = isC(b) ? (u64)b->imm : 0;
+      u64 clr = ~c & (a->zeroAbove && a->zeroAbove < W ? (1ull << a->zeroAbove) - 1 : ~0ull);
       if (isC(b) && field(c, lsb, len) && !lsb)
         put(mI(EXTRU, v(i), reg(a), fieldImm(0, len)));
-      else if (isC(b) && field(~c, lsb, len))
+      else if (isC(b) && field(clr, lsb, len))
         put(mI(DEPI0, v(i), reg(a), fieldImm(lsb, len)));
       else
         rr(AND, i, a, b);
