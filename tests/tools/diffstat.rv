@@ -31,19 +31,14 @@ const []Opt OPTS = [
 ];
 
 struct Entry {
-    *u8 name;
-    isize name_len;
+    isize name_off, name_len;
     i64 ins, del;
     bool binary;
 }
 
-fn *u8 dup_str(Str s, *isize out_len) {
-    *u8 p = alloc(s.n as i64 + 1);
-    if (s.n > 0)
-        mem_copy(p, s.p, s.n);
-    p[s.n] = 0;
-    *out_len = s.n;
-    p
+fn Str entry_name(*String names, *Entry e) {
+    Str v = names.view();
+    v.slice(e.name_off, e.name_off + e.name_len)
 }
 
 fn Str strip_path(Str raw) {
@@ -78,17 +73,17 @@ fn bool is_dev_null(Str s) {
     s.eq(dn)
 }
 
-fn isize add_or_find(*Vec<Entry> files, Str name) {
+fn isize add_or_find(*Vec<Entry> files, *String names, Str name) {
     if o.merge {
         for (isize i = 0; i < files.len(); i += 1) {
-            *Entry e = files.at(i);
-            Str en(e.name, e.name_len);
+            Str en = entry_name(names, files.at(i));
             if (en.eq(name))
                 return i;
         }
     }
-    isize nlen = 0;
-    Entry e = { .name = dup_str(name, &nlen), .name_len = nlen };
+    isize off = names.len();
+    names.append(name);
+    Entry e = { .name_off = off, .name_len = name.n };
     files.push(e);
     files.len() - 1
 }
@@ -137,7 +132,7 @@ fn bool parse_hunk(Str line, *i64 old_rem, *i64 new_rem) {
     true
 }
 
-fn parse_diff(Str text, *Vec<Entry> files) {
+fn parse_diff(Str text, *Vec<Entry> files, *String names) {
     isize pos = 0;
     isize cur = -1;
     i64 old_rem = 0, new_rem = 0;
@@ -205,7 +200,7 @@ fn parse_diff(Str text, *Vec<Entry> files) {
                 Str name = strip_path(rhs);
                 if (is_dev_null(name))
                     name = strip_path(rest.slice(0, idx));
-                cur = add_or_find(files, name);
+                cur = add_or_find(files, names, name);
                 files.at(cur).binary = true;
             }
             have_minus = false;
@@ -222,7 +217,7 @@ fn parse_diff(Str text, *Vec<Entry> files) {
             Str p = strip_path(line.from(p_plus.n));
             if (is_dev_null(p))
                 p = prev_minus.view();
-            cur = add_or_find(files, p);
+            cur = add_or_find(files, names, p);
             have_minus = false;
             continue;
         }
@@ -234,21 +229,12 @@ fn parse_diff(Str text, *Vec<Entry> files) {
     }
 }
 
-fn i64 digits_i64(i64 v) {
-    i64 d = 1;
-    while v >= 10 {
-        v /= 10;
-        d += 1;
-    }
-    d
-}
-
 fn emit_prefix(*Writer w) {
     if (o.comment)
         w.put("#");
 }
 
-fn print_report(*Vec<Entry> files) {
+fn print_report(*Vec<Entry> files, *String names) {
     Writer w(1);
     if o.table {
         emit_prefix(&w);
@@ -260,16 +246,15 @@ fn print_report(*Vec<Entry> files) {
             w.byte(',');
             w.put(e.del);
             w.put(",0,");
-            w.put(e.name, e.name_len);
+            w.put(entry_name(names, e));
             w.byte('\n');
         }
         return;
     }
     if o.list_only {
         for (isize i = 0; i < files.len(); i += 1) {
-            *Entry e = files.at(i);
             emit_prefix(&w);
-            w.put(e.name, e.name_len);
+            w.put(entry_name(names, files.at(i)));
             w.byte('\n');
         }
         return;
@@ -289,11 +274,9 @@ fn print_report(*Vec<Entry> files) {
     }
 
     if !o.summary_only {
-        i64 count_w = digits_i64(max_chg);
-        if (count_w < 1)
-            count_w = 1;
+        isize count_w = digits(max_chg as u64);
         // " <name> | <count> <bar>"
-        i64 overhead = 1 + max_name as i64 + 3 + count_w + 1 + (if (o.comment) 1 else 0);
+        i64 overhead = 1 + max_name as i64 + 3 + count_w as i64 + 1 + (if (o.comment) 1 else 0);
         i64 max_bar = o.width - overhead;
         if (max_bar < 10)
             max_bar = 10;
@@ -302,7 +285,7 @@ fn print_report(*Vec<Entry> files) {
             *Entry e = files.at(i);
             emit_prefix(&w);
             w.byte(' ');
-            w.put(e.name, e.name_len);
+            w.put(entry_name(names, e));
             for (isize p = e.name_len; p < max_name; p += 1)
                 w.byte(' ');
             w.put(" | ");
@@ -311,8 +294,8 @@ fn print_report(*Vec<Entry> files) {
                 continue;
             }
             i64 chg = e.ins + e.del;
-            i64 cw = digits_i64(chg);
-            for (i64 p = cw; p < count_w; p += 1)
+            isize cw = digits(chg as u64);
+            for (isize p = cw; p < count_w; p += 1)
                 w.byte(' ');
             w.put(chg);
             if chg > 0 {
@@ -363,8 +346,7 @@ fn isize main(isize argc, **u8 argv) {
         fail("invalid width: '%d'", o.width);
 
     Vec<Entry> files;
-    defer for (isize i = 0; i < files.len(); i += 1)
-        free(files.at(i).name);
+    String names;
 
     isize rc = 0;
     if a.operands == 0 {
@@ -372,7 +354,7 @@ fn isize main(isize argc, **u8 argv) {
         Reader r(0);
         if (!r.read_all(&buf))
             fail("stdin: %s", strerror(r.err));
-        parse_diff(buf.view(), &files);
+        parse_diff(buf.view(), &files, &names);
     } else {
         for (isize i = 0; i < a.operands; i += 1) {
             *u8 path = a.operand(i);
@@ -393,10 +375,10 @@ fn isize main(isize argc, **u8 argv) {
                 rc = 1;
                 continue;
             }
-            parse_diff(buf.view(), &files);
+            parse_diff(buf.view(), &files, &names);
         }
     }
 
-    print_report(&files);
+    print_report(&files, &names);
     rc
 }

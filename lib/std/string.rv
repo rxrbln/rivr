@@ -736,14 +736,17 @@ pub struct String {
     }
 }
 
-// the number of decimal digits of v
+const []u64 POW10 = [
+    0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000,
+    10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000,
+    1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000,
+    10000000000000000000,
+];
+
+// the number of decimal digits of v (O(1) via log2 approximation + table)
 pub fn isize digits(u64 v) {
-    isize d = 1;
-    while v >= 10 {
-        v /= 10;
-        d += 1;
-    }
-    d
+    isize t = ((64 - clz(v | 1) as isize) * 1233) >> 12;
+    t + (if (v >= POW10[t]) 1 else 0)
 }
 
 // append any mix of strings, views, bytes and integers to s
