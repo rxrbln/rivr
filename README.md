@@ -5145,9 +5145,10 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   the thread pointer (never touched), r1 the return address. Doubles and
   singles in even FP registers (pairs, the low word in the even one);
   odd registers are only calling convention locations, which use and
-  define their pair. f8-f26 caller saved, f4/f6 callee saved (saved as
-  pairs with `fst.d`), f28/f30 spill scratch. f2 stays unused because of
-  a MAME model bug (below).
+  define their pair. f8-f26 caller saved, f4/f6 callee saved (saved
+  together as a 16-byte aligned quad with `fst.q`/`fld.q` when both are
+  used, else `fst.d`/`fld.d`), f28/f30 spill scratch. f2 stays unused
+  because of a MAME model bug (below).
 - Constants and addresses by `orh`/`or` (absolute; `R_860_HIGH`/`LOW0` in
   objects), loads and stores with 16-bit displacements, whose low bits
   encode the size (`ld.l` 4-aligned, `fld.d` 8-aligned; `st.x` split
@@ -5156,7 +5157,8 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   displacement is `orh` of the high half adjusted for the sign of the low
   one (`R_860_HIGHADJ`) into a register and the access at the low half
   (`R_860_LOW0` to `LOW3` keep the field's size bits, `SPLIT0`/`SPLIT1`
-  for `st.x`), for globals aligned to the access. With `--pic`
+  for `st.x`), for globals aligned to the access outside loops (`foldsData`
+  keeps shared or in-loop globals in a register). With `--pic`
   (`-shared`) addresses come from the PC, which the i860 reads only through
   `call`: `call .+8`, `orh` of the adjusted high half of S - r1 in its
   delay slot, `adds` of the low half, `addu r1` (the port's `@pc@ha`/`@pc@l`,
@@ -5165,7 +5167,13 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   accessed through such an address. `ld.x`, `fld` and `fst`
   take base + index registers (`FT_INDEXED` through the shared address
   modes; `st.x` has no register form); the index is unscaled, so scaled
-  ones stay with the strength reduction (`indexUnscaled`). Executed
+  ones stay with the strength reduction (`indexUnscaled`). 4- and 8-byte
+  FP loads and stores (`fld.l`/`fld.d`/`fst.l`/`fst.d`) also use
+  pre-increment auto-update addressing (`A` bit = 1, aligned 16-bit
+  immediate or register step), and direct sibling tail calls (`P_TAIL`)
+  emit `br` after the epilogue. An in-order scalar CPU scheduling model
+  (`i860` in `codegen/cpu.cc`) is enabled by default for non-pipelined
+  code. Executed
   instructions: Dhrystone -15.7%, Richards -10.2%, SciMark -3.3%,
   SHA-256 -2.9%, CoreMark -2.7%, LINPACK -2.7%, Adler-32 -2.0%, image
   -1.5%, UTF-8 -1.0%.
@@ -5217,9 +5225,12 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   (`tests/bench/i860-time.sh`): LINPACK -3.6%, SciMark -3.0%, CoreMark
   +0.05% (loops of 10 iterations: the setup, a count, the sign split, the
   step and the prime, costs what the latch saves), the rest unchanged.
-- Pipelined FP (`codegen/i860/pipe.cc`, `-O3`): `pfadd`, `pfsub` and
-  `pfmul` write to their destination the result their unit took a depth
-  earlier (adder 3, multiplier 2 for double and 3 for single sources;
+- Pipelined FP (`codegen/i860/pipe.cc`, `-O3`): `pfadd`, `pfsub`,
+  `pfmul`, and the dual-operation `pfam`/`pfsm` (`r2p1`/`r2s1` with a
+  prologue `r2pt` KR load, fusing loop-invariant `FMUL` + `FADD`/`FSUB`
+  pairs into one FP instruction) write to their destination the result
+  their unit took a depth earlier (adder 3, multiplier 2 for double and 3
+  for single sources;
   the last stage's precision is its producer's) and start their own. A
   single block `bla` loop is pipelined before register allocation: Rau's
   iterative modulo scheduling (`codegen/modsched.h`, with IA-64) at one
@@ -5285,15 +5296,16 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   own instruction, the high one keeping the low half), single lanes add,
   subtract and multiply by `fadd.ss`, `fsub.ss`, `fmul.ss` per half,
   negate through the sign bits; splats by `ixfr` and `ixfr.h`, or
-  `fiadd.ss` with f0 into both halves. Not lane-wise, so not used:
-  `fiadd.dd`/`fisub.dd` (one 64-bit lane: on a 32-bit target the
+  `fiadd.ss` with f0 into both halves; 4x16-bit and 2x32-bit unsigned
+  minimum (`UMin`) directly by the 3D graphics unit's `fzchks`/`fzchkl`,
+  and unsigned maximum (`UMax`) as `~min(~a, ~b)` via 64-bit `fisub.dd`
+  from `-1`. Not lane-wise, so not used:
+  `fiadd.dd` (one 64-bit lane: on a 32-bit target the
   legalized 64-bit integers never reach the vectorizer), `faddp` and
   `faddz` (a 64-bit sum whose carries cross the pixels, feeding MERGE),
-  `form` (OR with MERGE), `fzchks`/`fzchkl` (the unsigned minimum of
-  16 or 32-bit lanes, which the vector IR does not have, setting PM and
-  clearing MERGE), `pst.d` (stores the pixels PM selects); there are no
+  `form` (OR with MERGE), `pst.d` (stores the pixels PM selects); there are no
   lane-wise logical operations, shifts, products of words or compares,
-  nor any of 8 or 16-bit lanes. Executed instructions of two loops of
+  nor any of 8-bit lanes. Executed instructions of two loops of
   4096 words and singles (add, saxpy): -30%; the vector test -0.08%;
   `tests/vecpair.rv` (lengths 0 to 19, aligned and misaligned) +0.6%, its
   loops too short for the alignment and overlap checks.
@@ -8541,12 +8553,14 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   slot although spilling them frees nothing; a weight per length (as
   LLVM normalizes spill weights) is the next step there.
 - i860, current scope: vectors of two 32-bit lanes (word additions,
-  single arithmetic), the unrolled vector loops not in dual mode (no
+  single arithmetic, unsigned min/max) and four 16-bit lanes (unsigned
+  min/max via `fzchks`), the unrolled vector loops not in dual mode (no
   `bla`); dual-instruction mode only for single block `bla`
-  loops of one-word instructions; the pipelined loops
-  use neither `pfld` (cache bypassing loads, which pay off on arrays
-  beyond the 8 KB cache) nor the dual operations (`pfam`, `pfsm` with KR,
-  KI and T), nor the bypass of a popped result into its consumer; a
+  loops of one-word instructions; the pipelined loops fuse loop-invariant
+  `FMUL` + `FADD`/`FSUB` into dual-operation `pfam`/`pfsm` (`r2p1`/`r2s1`
+  with KR), but do not use `pfld` (bypasses the write-back data cache on
+  i860XR, unsound for dirty arrays), `KI`/`T` dual-op paths, or the bypass
+  of a popped result into its consumer; a
   recurrence through a pipelined unit keeps that unit scalar; loops with
   indexed or non-affine stores stay unpipelined; division and square root are calls
   of correct but long helpers (the `frcp`/`frsqr` estimates could start
