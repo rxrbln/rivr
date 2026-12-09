@@ -28,28 +28,31 @@ fn u64 parse_size(*u8 s) {
     }
     if i < t.n {
         *u8 suf = &s[i];
-        if strcmp(suf, "c") == 0 {
-            v *= 1;
-        } else if strcmp(suf, "w") == 0 {
-            v *= 2;
-        } else if strcmp(suf, "b") == 0 {
-            v *= 512;
-        } else if strcmp(suf, "kB") == 0 {
-            v *= 1000;
-        } else if strcmp(suf, "K") == 0 || strcmp(suf, "KiB") == 0 {
-            v *= 1024;
-        } else if strcmp(suf, "MB") == 0 {
-            v *= 1000000;
-        } else if strcmp(suf, "M") == 0 || strcmp(suf, "MiB") == 0 {
-            v *= 1048576;
-        } else if strcmp(suf, "GB") == 0 {
-            v *= 1000000000;
-        } else if strcmp(suf, "G") == 0 || strcmp(suf, "GiB") == 0 {
-            v *= 1073741824;
-        } else {
+        u64 mult = switch suf {
+        case "c":
+            1
+        case "w":
+            2
+        case "b":
+            512
+        case "kB":
+            1000
+        case "K", "KiB":
+            1024
+        case "MB":
+            1000000
+        case "M", "MiB":
+            1048576
+        case "GB":
+            1000000000
+        case "G", "GiB":
+            1073741824
+        default:
             fprintf(2, "dd: invalid number: '%s'\n", s);
             exit(1);
-        }
+            0
+        };
+        v *= mult;
     }
     v
 }
@@ -79,47 +82,50 @@ fn isize main(isize argc, **u8 argv) {
         }
         Str k(a, eq);
         *u8 val = &a[eq + 1];
-        if k.n == 2 && mem_eq(k.p, "if", 2) {
+        switch k {
+        case "if":
             in_path = val;
-        } else if k.n == 2 && mem_eq(k.p, "of", 2) {
+        case "of":
             out_path = val;
-        } else if k.n == 2 && mem_eq(k.p, "bs", 2) {
+        case "bs":
             u64 b = parse_size(val);
             ibs = b;
             obs = b;
             has_bs = true;
-        } else if k.n == 3 && mem_eq(k.p, "ibs", 3) {
+        case "ibs":
             ibs = parse_size(val);
-        } else if k.n == 3 && mem_eq(k.p, "obs", 3) {
+        case "obs":
             obs = parse_size(val);
-        } else if k.n == 5 && mem_eq(k.p, "count", 5) {
+        case "count":
             count = parse_size(val);
             has_count = true;
-        } else if k.n == 4 && mem_eq(k.p, "skip", 4) {
+        case "skip":
             skip = parse_size(val);
-        } else if k.n == 4 && mem_eq(k.p, "seek", 4) {
+        case "seek":
             seek = parse_size(val);
-        } else if k.n == 6 && mem_eq(k.p, "status", 6) {
-            if strcmp(val, "none") == 0 {
-                status = Status.None;
-            } else if strcmp(val, "noxfer") == 0 {
-                status = Status.Noxfer;
-            } else {
+        case "status":
+            status = switch val {
+            case "none":
+                Status.None
+            case "noxfer":
+                Status.Noxfer
+            default:
                 fprintf(2, "dd: invalid status level: '%s'\n", val);
                 return 1;
-            }
-        } else if k.n == 4 && mem_eq(k.p, "conv", 4) {
+            };
+        case "conv":
             Str cv(val);
             isize p = 0;
             while p <= cv.n {
                 isize c = cv.find_byte(',', p);
                 isize e = if (c < 0) cv.n else c;
                 Str item = cv.slice(p, e);
-                if item.n == 7 && mem_eq(item.p, "notrunc", 7) {
+                switch item {
+                case "notrunc":
                     notrunc = true;
-                } else if item.n == 4 && mem_eq(item.p, "sync", 4) {
+                case "sync":
                     sync_pad = true;
-                } else {
+                default:
                     fprintf(2, "dd: invalid conversion: '%.*s'\n", item.n, item.p);
                     return 1;
                 }
@@ -127,7 +133,7 @@ fn isize main(isize argc, **u8 argv) {
                     break;
                 p = c + 1;
             }
-        } else {
+        default:
             fprintf(2, "dd: unrecognized operand '%s'\n", a);
             return 1;
         }

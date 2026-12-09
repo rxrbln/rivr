@@ -1,7 +1,11 @@
 // switch: no fallthrough, several labels per case, enum and bool labels,
 // break leaves the switch, continue the loop; dense cases become jump
-// tables, sparse ones compare trees, also of 64-bit values on 32-bit targets
+// tables, sparse ones compare trees, also of 64-bit values on 32-bit targets;
+// switch expressions, string switches (*u8 and Str), range cases, exhaustive enum
 // modes: base pic obj jit
+import std;
+import std.string;
+
 enum Op { Add, Sub, Mul, Div, Neg, Nop }
 const i64 TEN = 10;
 
@@ -103,6 +107,193 @@ fn i64 flag(bool b) {
     0
 }
 
+// switch as expression: exhaustive enum (no default), diverging arm, nested, contextual types
+fn i64 eval_expr(Op op, i64 a, i64 b) {
+    switch op {
+    case Op.Add:
+        a + b
+    case Op.Sub:
+        a - b
+    case Op.Mul:
+        a * b
+    case Op.Div:
+        if (b == 0)
+            return -999;
+        a / b
+    case Op.Neg:
+        -a
+    case Op.Nop:
+        0
+    }
+}
+
+fn i64 bool_expr(bool b) {
+    i64 x = switch b {
+    case true:
+        42
+    case false:
+        7
+    };
+    x
+}
+
+fn *i64 ptr_expr(i64 k, *i64 p) {
+    auto r = switch k {
+    case 0:
+        null
+    case 1:
+        p
+    default:
+        null
+    };
+    r
+}
+
+fn u32 bitcast_expr(i64 k, f32 f) {
+    u32 r = switch k {
+    case 0:
+        bitcast(f)
+    default:
+        0
+    };
+    r
+}
+
+// string switch (*u8 and Str) + single evaluation of scrutinee
+i64 evals = 0;
+
+fn *u8 next_cstr(*u8 s) {
+    evals += 1;
+    s
+}
+
+fn u64 unit_mult(*u8 suf) {
+    switch next_cstr(suf) {
+    case "":
+        1
+    case "c":
+        2
+    case "kB":
+        1000
+    case "K", "KiB":
+        1024
+    case "M", "MiB":
+        1048576
+    case "MB":
+        1000000
+    default:
+        0
+    }
+}
+
+fn i64 kw_id(Str s) {
+    switch s {
+    case "":
+        1
+    case "if":
+        2
+    case "of":
+        3
+    case "bs":
+        4
+    case "count":
+        5
+    case "notrunc", "sync":
+        6
+    default:
+        0
+    }
+}
+
+// range cases: char/u8, signed negative i8/i64, unsigned high u32/u64, enum range
+fn i64 classify_char(u8 c) {
+    switch c {
+    case '0'..'9':
+        1
+    case 'a'..'z', 'A'..'Z', '_':
+        2
+    case ' ', '\t', '\n':
+        3
+    case '!'..'/':
+        4
+    default:
+        0
+    }
+}
+
+fn i64 classify_i8(i8 x) {
+    switch x {
+    case -128..-100:
+        1
+    case -10..10:
+        2
+    case 11..15:
+        3
+    case 100..127:
+        4
+    default:
+        0
+    }
+}
+
+fn i64 classify_i64(i64 x) {
+    switch x {
+    case -0x8000000000000000..-1000:
+        1
+    case -5..5:
+        2
+    case 0x100000000..0x100000020:
+        3
+    default:
+        0
+    }
+}
+
+fn i64 classify_u32(u32 x) {
+    switch x {
+    case 0..3:
+        1
+    case 0x7ffffff0..0x80000010:
+        2
+    case 0xfffffff0..0xffffffff:
+        3
+    default:
+        0
+    }
+}
+
+fn i64 op_group(Op op) {
+    switch op {
+    case Op.Add..Op.Mul:
+        1
+    case Op.Div..Op.Nop:
+        2
+    }
+}
+
+fn i64 loop_switch_expr() {
+    i64 sum = 0;
+    outer: for (i64 i = 0; i < 10; i += 1) {
+        i64 v = switch i {
+        case 0..2:
+            i + 1
+        case 3:
+            continue;
+        case 6:
+            break outer;
+        default:
+            switch i % 2 {
+            case 0:
+                10
+            default:
+                20
+            }
+        };
+        sum += v;
+    }
+    sum
+}
+
 fn main() {
     printf("%d\n", eval(Op.Add, 6, 7) + eval(Op.Sub, 6, 7) * 10 + eval(Op.Mul, 6, 7) * 100 +
         eval(Op.Div, 42, 6) * 10000);
@@ -149,4 +340,38 @@ fn main() {
         n += 1000;
     }
     printf("%d\n", n);
+    // switch expressions
+    printf("%d\n", eval_expr(Op.Add, 6, 7) + eval_expr(Op.Sub, 6, 7) * 10 +
+        eval_expr(Op.Div, 1, 0) + eval_expr(Op.Nop, 1, 1));
+    i64 dummy = 55;
+    *i64 p1 = ptr_expr(1, &dummy);
+    *i64 p0 = ptr_expr(0, &dummy);
+    printf("%d %d %u\n", bool_expr(true) * 10 + bool_expr(false),
+        if (p0 == null && p1 == &dummy) *p1 else -1, bitcast_expr(0, 1.0 as f32));
+    // string switches
+    evals = 0;
+    u64 um = unit_mult("") + unit_mult("c") + unit_mult("kB") + unit_mult("K") + unit_mult("KiB") +
+        unit_mult("M") + unit_mult("MiB") + unit_mult("MB") + unit_mult("Ki") + unit_mult("x");
+    printf("%u %d\n", um, evals);
+    Str s0("");
+    Str s1("if");
+    Str s2("of");
+    Str s3("bs");
+    Str s4("count");
+    Str s5("notrunc");
+    Str s6("sync");
+    Str s7("other");
+    Str s8("ifx", 2);
+    printf("%d\n", kw_id(s0) + kw_id(s1) * 10 + kw_id(s2) * 100 + kw_id(s3) * 1000 +
+        kw_id(s4) * 10000 + kw_id(s5) * 100000 + kw_id(s6) * 1000000 + kw_id(s7) * 10000000 +
+        kw_id(s8) * 100000000);
+    // range cases
+    printf("%d %d %d %d %d\n", classify_char('5') * 10000 + classify_char('G') * 1000 +
+        classify_char('_') * 100 + classify_char('\t') * 10 + classify_char('+'),
+        classify_i8(-128) * 10000 + classify_i8(-11) * 1000 + classify_i8(0) * 100 +
+        classify_i8(13) * 10 + classify_i8(127), classify_i64(-0x8000000000000000) * 1000 +
+        classify_i64(-3) * 100 + classify_i64(0x100000010) * 10 + classify_i64(99),
+        classify_u32(2) * 1000 + classify_u32(0x80000000) * 100 + classify_u32(0xffffffff) * 10 +
+        classify_u32(50), op_group(Op.Sub) * 10 + op_group(Op.Neg));
+    printf("%d\n", loop_switch_expr());
 }

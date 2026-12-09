@@ -249,7 +249,7 @@ struct Fmt {
       r = mk(Node::Run, a);
       for (u32 d = 0; t[k].k != T_EOF; k++) {
         Tok z = t[k].k;
-        if (!d && (z == T_RBRACE || (z == T_ELSE && !(t[k].fmt & FM_EXPR))))
+        if (!d && (z == T_RBRACE || z == T_CASE || z == T_DEFAULT || (z == T_ELSE && !(t[k].fmt & FM_EXPR))))
           break;
         if (!d && z == T_SEMI) {
           k++;
@@ -332,6 +332,8 @@ struct Fmt {
     lineHead |= head;
   }
   static bool space(Tok p, u8 pf, Tok c, u8 cf) {
+    if (c == T_DOTDOT || p == T_DOTDOT)
+      return false;
     if (c == T_DOT)
       return p == T_COMMA || p == T_LBRACE;
     if (c == T_RPAREN || c == T_RBRACK || c == T_COMMA || c == T_SEMI || (p == T_LBRACE && c == T_RBRACE))
@@ -409,6 +411,19 @@ struct Fmt {
       }
       if (x == T_IF) {
         k = ifExpr(k, b);
+        continue;
+      }
+      if (x == T_SWITCH && k + 1 < b) {
+        u32 j = k;
+        Node* sw = stmt(j);
+        bool h = head;
+        u32 c = cont;
+        head = false;
+        cont = 0;
+        stmt(sw);
+        cont = c;
+        head = h;
+        k = sw->end - 1;
         continue;
       }
       if (x == T_LBRACE || (x == T_LBRACK && (t[k].fmt & FM_LIT))) {
@@ -574,6 +589,10 @@ struct Fmt {
   static bool valued(Node* x) {
     if (x->k == Node::Block)
       return x->kids.n && valued(x->kids[x->kids.n - 1]);
+    if (x->k == Node::Switch)
+      for (Node* c : x->kids)
+        if (valued(c))
+          return true;
     return x->k == Node::Run ? x->tail : x->k == Node::If && valued(x->body);
   }
   Node* elseIf(Node* e) {

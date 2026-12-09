@@ -1548,7 +1548,8 @@ struct Lower {
     case EK::AddrOf: return addr(e->a);
     case EK::Cast: return cast(e);
     case EK::If:
-    case EK::Block: return valueOf(e->st);
+    case EK::Block:
+    case EK::Switch: return valueOf(e->st);
     // literals are stored into memory, storeLit
     case EK::ArrayLit:
     case EK::StructLit:
@@ -1593,6 +1594,7 @@ struct Lower {
       cur = join;
       return readVar(tv, join);
     }
+    case SK::Switch: return switchStmt(s, true);
     default: fatal("internal: statement has no value");
     }
   }
@@ -1604,6 +1606,10 @@ struct Lower {
   // switches on its high half, then on the low half
   typedef std::pair<i64, Block*> CaseTo;
   void switchTo(Inst* v, Vec<CaseTo>& cs, Block* def) {
+    if (!cs.n) {
+      br(def);
+      return;
+    }
     if (isWideTy(v->ty)) {
       u32 n = intBits(v->ty, M.wordBits), hb = n / 2;
       u8 ht = hb > M.wordBits ? (u8)IT_I32 : (u8)IT_W;
@@ -1638,30 +1644,165 @@ struct Lower {
       edge(cur, cs[k].second);
     }
   }
-  void switchStmt(Stmt* s) {
-    Inst* v = rval(s->e);
+  void cmpStrBytes(Inst* ptr, const char* lit, u32 off, u32 len, bool nul, Block* hit, Block* miss) {
+    u32 end = len + (nul ? 1 : 0);
+    if (off >= end) {
+      br(hit);
+      return;
+    }
+    for (u32 j = off; j < end; j++) {
+      u8 want = j < len ? (u8)lit[j] : 0;
+      Inst* p = j ? bin(Op::Add, ptr, cnst((i64)j)) : ptr;
+      Inst* b = load(p, types.tu8, 0);
+      Inst* ok = bin(Op::Eq, b, cnst((i64)want));
+      if (j + 1 == end)
+        condbr(ok, hit, miss);
+      else {
+        Block* nxt = newBlock(false);
+        condbr(ok, nxt, miss);
+        seal(nxt);
+        cur = nxt;
+      }
+    }
+  }
+  Inst* switchStmt(Stmt* s, bool val = false) {
+    Type* st = s->e->ty->plain();
     Block *join = newBlock(false), *def = join;
     Vec<Block*> bodies;
-    Vec<CaseTo> cs;
+    bool hasDef = false;
     for (Case& c : s->cases) {
       Block* b = newBlock(false);
       bodies.push(b);
-      if (!c.labels.n)
+      if (!c.labels.n) {
         def = b;
-      for (Expr* l : c.labels)
-        cs.push(CaseTo{rval(l)->imm, b});
+        hasDef = true;
+      }
     }
-    switchTo(v, cs, def);
+    u32 skipIdx = UINT32_MAX;
+    if (val && !hasDef && bodies.n) {
+      def = bodies.back();
+      skipIdx = bodies.n - 1;
+    }
+    if (isStrPtr(st) || isStrStruct(st)) {
+      bool isSlice = isStrStruct(st);
+      Inst *ptr = nullptr, *len = nullptr;
+      if (isSlice) {
+        Inst* sa = addr(s->e);
+        Field &fp = st->sd->fields[0], &fn = st->sd->fields[1];
+        ptr = load(fp.off ? bin(Op::Add, sa, cnst((i64)fp.off)) : sa, fp.ty, typeClass(fp.ty));
+        len = load(fn.off ? bin(Op::Add, sa, cnst((i64)fn.off)) : sa, fn.ty, typeClass(fn.ty));
+      } else
+        ptr = rval(s->e);
+      struct StrEnt {
+        Sym sym;
+        Block* tgt;
+        u32 key;
+      };
+      Vec<StrEnt> ents;
+      for (u32 k = 0; k < s->cases.n; k++) {
+        if (k == skipIdx)
+          continue;
+        for (Expr* l : s->cases[k].labels) {
+          u32 slen = strtab.len(l->sym);
+          u32 key = isSlice ? slen : (slen ? (u8)S(l->sym)[0] : 0u);
+          ents.push(StrEnt{l->sym, bodies[k], key});
+        }
+      }
+      if (!ents.n) {
+        br(def);
+      } else {
+        msort(ents, [](const StrEnt& a, const StrEnt& b) { return a.key < b.key; });
+        Inst* disc = isSlice ? len : load(ptr, types.tu8, 0);
+        Vec<CaseTo> outer;
+        Block* from = cur;
+        for (u32 k = 0; k < ents.n;) {
+          u32 key = ents[k].key, start = k;
+          while (k < ents.n && ents[k].key == key)
+            k++;
+          Block* b = newBlock(false);
+          outer.push(CaseTo{(i64)key, b});
+          cur = b;
+          for (u32 m = start; m < k; m++) {
+            Block* miss = m + 1 < k ? newBlock(false) : def;
+            u32 slen = strtab.len(ents[m].sym);
+            cmpStrBytes(ptr, S(ents[m].sym), isSlice ? 0 : 1, slen, !isSlice, ents[m].tgt, miss);
+            if (m + 1 < k) {
+              seal(miss);
+              cur = miss;
+            }
+          }
+        }
+        cur = from;
+        switchTo(disc, outer, def);
+        for (CaseTo& c : outer)
+          seal(c.second);
+      }
+    } else {
+      Inst* v = rval(s->e);
+      Vec<CaseTo> cs;
+      struct RangeTo {
+        i64 lo, hi;
+        Block* tgt;
+      };
+      Vec<RangeTo> ranges;
+      for (u32 k = 0; k < s->cases.n; k++) {
+        if (k == skipIdx)
+          continue;
+        for (Expr* l : s->cases[k].labels) {
+          if (l->k == EK::Binary && l->op == T_DOTDOT) {
+            i64 lo = rval(l->a)->imm, hi = rval(l->b)->imm;
+            u64 span = (u64)hi - (u64)lo;
+            if (span <= 8)
+              for (u64 d = 0; d <= span; d++)
+                cs.push(CaseTo{(i64)((u64)lo + d), bodies[k]});
+            else
+              ranges.push(RangeTo{lo, hi, bodies[k]});
+          } else
+            cs.push(CaseTo{rval(l)->imm, bodies[k]});
+        }
+      }
+      if (!ranges.n) {
+        switchTo(v, cs, def);
+      } else {
+        if (cs.n) {
+          Block* rb = newBlock(false);
+          switchTo(v, cs, rb);
+          seal(rb);
+          cur = rb;
+        }
+        for (u32 k = 0; k < ranges.n; k++) {
+          RangeTo& r = ranges[k];
+          Inst* d = bin(Op::Sub, v, icnst(r.lo, v->ty));
+          Inst* ok = bin(Op::LeU, d, icnst((i64)((u64)r.hi - (u64)r.lo), v->ty));
+          Block* nxt = k + 1 < ranges.n ? newBlock(false) : def;
+          condbr(ok, r.tgt, nxt);
+          if (k + 1 < ranges.n) {
+            seal(nxt);
+            cur = nxt;
+          }
+        }
+      }
+    }
+    u32 tv = val && s->ty ? newTemp(ity(s->ty)) : 0;
     for (u32 k = 0; k < bodies.n; k++) {
       seal(bodies[k]);
       cur = bodies[k];
-      loops.push(LoopCtx{nullptr, join, nullptr, defers.n, scoped.n});
-      stmt(s->cases[k].body);
-      br(join);
-      loops.pop();
+      if (val) {
+        if (Inst* r = valueOf(s->cases[k].body)) {
+          if (s->ty)
+            writeVar(tv, cur, r);
+          br(join);
+        }
+      } else {
+        loops.push(LoopCtx{nullptr, join, nullptr, defers.n, scoped.n});
+        stmt(s->cases[k].body);
+        br(join);
+        loops.pop();
+      }
     }
     seal(join);
     cur = join;
+    return val && s->ty ? readVar(tv, join) : nullptr;
   }
 
   void stmt(Stmt* s) {

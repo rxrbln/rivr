@@ -87,6 +87,7 @@ static const char* names[T_COUNT] = {
     "import",
     "throw",
     "...",
+    "..",
 };
 
 const char* tokName(Tok t) { return t < T_COUNT ? names[t] : "?"; }
@@ -268,6 +269,7 @@ struct Lexer {
         {"<<<", T_ROTL},
         {">>>", T_ROTR},
         {"...", T_ELLIPSIS},
+        {"..", T_DOTDOT},
         {"<<=", T_SHLEQ},
         {">>=", T_SHREQ},
         {"<<", T_SHL},

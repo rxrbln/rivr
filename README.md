@@ -7313,13 +7313,17 @@ fn isize main() {
   unreachable-code warning as after `return`; the path to it is cold (the
   block placement's unreachable heuristic, 1/2^20), its call is never
   inlined, and an inlined callee keeps its `RET_NEVER` returns.
-- **Switch:** `switch x { case 1, 2: stmts  case Color.Red: stmts
-  default: stmts }` on integers, enums and bools. Labels are constant
-  expressions, each value at most once.
+- **Switch:** `switch x { case 1, 2: stmts  case '0'..'9': stmts  case Color.Red: stmts
+  default: stmts }` on integers, enums, bools and strings (`*u8` and `std.string`'s `Str`).
+  Labels are constant expressions, inclusive ranges `lo..hi` (checked for `lo <= hi` and
+  overlaps) or string literals, each value at most once; string switches lower inline
+  (length or first-byte dispatch plus byte compares, no runtime dependency).
   There is no fallthrough: a case runs its statements, in a scope of their
-  own, and the switch ends; `break` leaves the switch early, `continue`
+  own, and the switch ends; `break` leaves a switch statement early, `continue`
   goes to the enclosing loop, running the deferred statements of the
-  scopes it leaves (also those of the loop body). Without `default` no case may match.
+  scopes it leaves (also those of the loop body). `switch` is also an expression
+  whose arms yield the value of their last expression (or diverge); a valued
+  `switch` must be exhaustive (`default:` or all variants of a plain `enum` or `bool`).
 - **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
   or a single statement. A single statement gets its own scope.
 - **Structs:** `struct Node { i64 key; [4]u8 tag; *Node next; }` at the

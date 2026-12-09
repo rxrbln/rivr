@@ -132,6 +132,7 @@ enum class EK : u8 { Int,
                      Cast,
                      If,
                      Block,
+                     Switch,
                      Field,
                      ArrayLit,
                      StructLit,
@@ -194,8 +195,9 @@ struct Stmt {
   SK k = SK::Expr;
   Tok op = T_EOF;  // compound assignment operator
   bool mut = false;
-  bool pub = false;   // a top-level declaration: exported
-  bool tail = false;  // Block: the last statement gives its value; Expr: no ';'
+  bool pub = false;         // a top-level declaration: exported
+  bool tail = false;        // Block: the last statement gives its value; Expr: no ';'
+  bool exhaustive = false;  // Switch: has default or covers all enum/bool values
   Loc loc;
   Sym name = 0;
   Type* ty = nullptr;  // value type of a Block or If used as a value
@@ -266,6 +268,22 @@ struct StructDecl {
   Slice<Type*> genArgs;
   const char* what() const { return isUnion ? "union" : "struct"; }
 };
+
+inline bool isStrPtr(Type* t) {
+  t = t->plain();
+  return t->kind == Type::Ptr && t->elem->plain() == types.tu8;
+}
+inline bool isStrStruct(Type* t) {
+  t = t->plain();
+  if (t->kind != Type::Struct || t->sd->isUnion || t->sd->fields.n != 2)
+    return false;
+  if (std::string_view(S(t->sd->name)) != "Str")
+    return false;
+  Field &p = t->sd->fields[0], &n = t->sd->fields[1];
+  return p.ty && n.ty && std::string_view(S(p.name)) == "p" && isStrPtr(p.ty) &&
+         std::string_view(S(n.name)) == "n" &&
+         (n.ty->plain() == types.tisize || n.ty->plain() == types.tusize);
+}
 
 struct EnumItem {
   Sym name = 0;

@@ -1,10 +1,21 @@
 // error: a case label must be a constant
 // error: more than one 'default'
 // error: duplicate case label
-// error: switch on 'f64', not an integer, enum or bool
+// error: switch on 'f64', not an integer, enum, bool or string
 // error: 'continue' outside of a loop
 // error: mismatched types: expected 'Color', found 'i64'
-enum Color { Red, Green }
+// error: a case label must be a string literal
+// error: string switch does not support range cases
+// error: duplicate case label
+// error: empty case range: lower bound exceeds upper bound
+// error: empty case range: lower bound exceeds upper bound
+// error: overlapping case range
+// error: overlapping case range
+// error: 'switch' used as a value needs a 'default' case
+// error: non-exhaustive 'switch' on 'Color', missing 'Color.Blue'
+// error: mismatched types: expected 'i64', found 'bool'
+// error: cannot 'break' out of a 'switch' expression
+enum Color { Red, Green, Blue }
 
 fn main() {
     i64 x = 1;
@@ -31,4 +42,40 @@ fn main() {
     case Color.Green:
     case 1:
     }
+    *u8 s = "hi";
+    switch s {
+    case "a":
+    case "a":
+    case s:
+    case "a".."z":
+    }
+    switch x {
+    case 10..5:
+    case -1..-5:
+    case 1..10:
+    case 5..15:
+    case 7:
+    }
+    i64 a = switch x {
+    case 1:
+        10
+    };
+    i64 b = switch c {
+    case Color.Red:
+        1
+    case Color.Green:
+        2
+    };
+    auto d = switch x {
+    case 1:
+        x
+    default:
+        true
+    };
+    i64 e = switch x {
+    case 1:
+        break;
+    default:
+        0
+    };
 }

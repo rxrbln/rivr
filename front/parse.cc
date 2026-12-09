@@ -651,6 +651,12 @@ struct Parser {
       e->st = ifExpr();
       return e;
     }
+    case T_SWITCH: {
+      tk.fmt |= FM_EXPR;
+      Expr* e = mk(EK::Switch, l);
+      e->st = switchStmt(l, false);
+      return e;
+    }
     case T_SIZEOF:
     case T_ALIGNOF:
     case T_COUNTOF: {
@@ -793,7 +799,8 @@ struct Parser {
   static bool valued(Stmt* s) {
     switch (s->k) {
     case SK::Expr:
-    case SK::Block: return s->tail;
+    case SK::Block:
+    case SK::Switch: return s->tail;
     case SK::If: return s->then_->tail;
     default: return false;
     }
@@ -1212,18 +1219,31 @@ struct Parser {
           c.types = A.slice(ts);
         } else {
           Vec<Expr*> ls;
-          do
-            ls.push(expr());
-          while (accept(T_COMMA));
+          do {
+            Expr* e = expr();
+            if (is(T_DOTDOT)) {
+              Expr* r = mk(EK::Binary, cur().loc);
+              r->op = T_DOTDOT;
+              i++;
+              r->a = e;
+              r->b = expr();
+              e = r;
+            }
+            ls.push(e);
+          } while (accept(T_COMMA));
           c.labels = A.slice(ls);
         }
       }
       expect(T_COLON);
       Stmt* b = mks(SK::Block, cur().loc);
       Vec<Stmt*> body;
-      while (!is(T_CASE) && !is(T_DEFAULT) && !is(T_RBRACE) && !is(T_EOF) && !panic)
+      while (!is(T_CASE) && !is(T_DEFAULT) && !is(T_RBRACE) && !is(T_EOF) && !panic) {
+        tailEnd = T_CASE;
         addStmt(body, stmtRecover());
+      }
       b->body = A.slice(body);
+      b->tail = body.n && valued(body.back());
+      s->tail |= b->tail;
       b->end = cur().loc;
       c.body = b;
       cs.push(c);
@@ -1306,7 +1326,7 @@ struct Parser {
       s = mks(SK::Expr, l);
       s->e = e;
       // an expression ending its block without ';' is the block's value
-      if (end != T_EOF && is(end)) {
+      if (end != T_EOF && (is(end) || (end == T_CASE && (is(T_DEFAULT) || is(T_RBRACE))))) {
         s->tail = true;
         return s;
       }

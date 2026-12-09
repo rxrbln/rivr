@@ -716,6 +716,7 @@ Type* Sema::expr(Expr* e, Type* ex) {
   }
   case EK::If:
   case EK::Block:
+  case EK::Switch:
     // { x } for a struct: a literal of one value
     if (e->k == EK::Block && ex && ex->plain()->kind == Type::Struct && e->st->body.n == 1 && e->st->tail &&
         e->st->body[0]->k == SK::Expr) {
@@ -1002,6 +1003,7 @@ Type* Sema::valueOf(Stmt* s, Type* ex) {
     t = value(s->e, ex);
     break;
   case SK::Block: t = block(s, true, ex); break;
+  case SK::Switch: t = switchStmt(s, true, ex); break;
   case SK::If: {
     cond(s->e);
     if (!s->else_) {
@@ -1353,19 +1355,25 @@ bool Sema::labelValue(Expr* e, i64& v) {
   return true;
 }
 
-void Sema::switchStmt(Stmt* s) {
+Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
   Type* t = value(s->e, nullptr);
-  if (!bad(t) && !t->isInt() && t->kind != Type::Bool) {
-    errorAt(s->e->loc, "switch on '%s', not an integer, enum or bool", typeName(t));
+  if (!bad(t) && t->kind == Type::Struct)
+    complete(t);
+  bool strSw = !bad(t) && (isStrPtr(t) || isStrStruct(t));
+  if (!bad(t) && !t->isInt() && t->kind != Type::Bool && !strSw) {
+    errorAt(s->e->loc, "switch on '%s', not an integer, enum, bool or string", typeName(t));
     t = types.terr;
   }
+  bool isSigned = !bad(t) && t->isInt() && t->sign;
+  auto ltVal = [&](i64 a, i64 b) { return isSigned ? a < b : (u64)a < (u64)b; };
+  auto leVal = [&](i64 a, i64 b) { return isSigned ? a <= b : (u64)a <= (u64)b; };
   struct Lab {
-    i64 v;
+    i64 lo, hi;
     Expr* e;
   };
   Vec<Lab> labs;
+  Vec<Expr*> strLabs;
   Case* def = nullptr;
-  breaks++;
   for (Case& c : s->cases) {
     if (!c.labels.n) {
       if (def) {
@@ -1375,6 +1383,45 @@ void Sema::switchStmt(Stmt* s) {
       def = &c;
     }
     for (Expr* l : c.labels) {
+      if (strSw) {
+        if (l->k == EK::Binary && l->op == T_DOTDOT) {
+          errorAt(l->loc, "string switch does not support range cases");
+          continue;
+        }
+        u32 mark = errorCount();
+        Type* lt = value(l, types.ptr(types.tu8));
+        if (l->k != EK::Str) {
+          if (!bad(lt) && errorCount() == mark)
+            errorAt(l->loc, "a case label must be a string literal");
+          continue;
+        }
+        strLabs.push(l);
+        continue;
+      }
+      if (l->k == EK::Binary && l->op == T_DOTDOT) {
+        u32 mark = errorCount();
+        Type* at = value(l->a, bad(t) ? nullptr : t);
+        Type* bt = value(l->b, bad(t) ? nullptr : t);
+        if (bad(t) || !same(l->a->loc, at, t) || !same(l->b->loc, bt, t))
+          continue;
+        i64 lo, hi;
+        if (!labelValue(l->a, lo)) {
+          if (!cfail && errorCount() == mark)
+            errorAt(l->a->loc, "a case label must be a constant");
+          continue;
+        }
+        if (!labelValue(l->b, hi)) {
+          if (!cfail && errorCount() == mark)
+            errorAt(l->b->loc, "a case label must be a constant");
+          continue;
+        }
+        if (ltVal(hi, lo)) {
+          errorAt(l->loc, "empty case range: lower bound exceeds upper bound");
+          continue;
+        }
+        labs.push(Lab{lo, hi, l});
+        continue;
+      }
       u32 mark = errorCount();
       Type* lt = value(l, bad(t) ? nullptr : t);
       if (bad(t) || !same(l->loc, lt, t))
@@ -1385,18 +1432,105 @@ void Sema::switchStmt(Stmt* s) {
           errorAt(l->loc, "a case label must be a constant");
         continue;
       }
-      labs.push(Lab{v, l});
+      labs.push(Lab{v, v, l});
     }
-    stmt(c.body);
   }
-  breaks--;
   // stable: of equal labels the first in the source comes first
-  msort(labs, [](const Lab& a, const Lab& b) { return a.v < b.v; });
-  for (u32 k = 1; k < labs.n; k++)
-    if (labs[k].v == labs[k - 1].v) {
-      errorAt(labs[k].e->loc, "duplicate case label");
-      noteAt(labs[k - 1].e->loc, "previous label is here");
+  if (strSw) {
+    msort(strLabs, [](Expr* a, Expr* b) { return a->sym < b->sym; });
+    for (u32 k = 1; k < strLabs.n; k++)
+      if (strLabs[k]->sym == strLabs[k - 1]->sym) {
+        errorAt(strLabs[k]->loc, "duplicate case label");
+        noteAt(strLabs[k - 1]->loc, "previous label is here");
+      }
+  } else {
+    msort(labs, [&](const Lab& a, const Lab& b) { return ltVal(a.lo, b.lo); });
+    u32 prev = 0;
+    for (u32 k = 1; k < labs.n; k++) {
+      if (leVal(labs[k].lo, labs[prev].hi)) {
+        bool single = labs[k].lo == labs[k].hi && labs[prev].lo == labs[prev].hi;
+        errorAt(labs[k].e->loc, single ? "duplicate case label" : "overlapping case range");
+        noteAt(labs[prev].e->loc, "previous label is here");
+      }
+      if (ltVal(labs[prev].hi, labs[k].hi))
+        prev = k;
     }
+  }
+  s->exhaustive = def != nullptr;
+  std::string missing;
+  u32 nmiss = 0;
+  if (!def && !bad(t) && !strSw) {
+    auto covered = [&](i64 v) {
+      for (const Lab& lb : labs)
+        if (leVal(lb.lo, v) && leVal(v, lb.hi))
+          return true;
+      return false;
+    };
+    if (t->ed && !t->ed->flags) {
+      enumValues(t->ed);
+      for (const EnumItem& it : t->ed->items)
+        if (!covered(it.v)) {
+          if (nmiss < 4) {
+            if (nmiss)
+              missing += ", ";
+            missing += '\'';
+            missing += S(t->ed->name);
+            missing += '.';
+            missing += S(it.name);
+            missing += '\'';
+          }
+          nmiss++;
+        }
+      s->exhaustive = nmiss == 0;
+    } else if (t->kind == Type::Bool) {
+      s->exhaustive = covered(0) && covered(1);
+    }
+  }
+  if (!val) {
+    breaks++;
+    for (Case& c : s->cases)
+      stmt(c.body);
+    breaks--;
+    return nullptr;
+  }
+  if (!s->exhaustive && !bad(t)) {
+    if (nmiss) {
+      if (nmiss > 4)
+        missing += ", ...";
+      errorAt(s->loc, "non-exhaustive 'switch' on '%s', missing %s", S(t->ed->name), missing.c_str());
+    } else
+      errorAt(s->loc, "'switch' used as a value needs a 'default' case");
+  }
+  Vec<u8> done;
+  done.resize(s->cases.n);
+  Type *hint = ex, *got = nullptr;
+  auto checkArm = [&](u32 k) {
+    Case& c = s->cases[k];
+    done[k] = 1;
+    Type* at = valueOf(c.body, hint);
+    if (breaksOut(c.body))
+      errorAt(c.loc, "cannot 'break' out of a 'switch' expression");
+    if (!at)
+      return;
+    if (!got) {
+      got = at;
+      if (!hint && !bad(at))
+        hint = at;
+    } else
+      same(tailLoc(c.body), at, got);
+  };
+  breaks++;
+  if (!hint)
+    for (u32 k = 0; k < s->cases.n; k++) {
+      Expr* te = tailExpr(s->cases[k].body);
+      if (!te || !isContextual(te))
+        checkArm(k);
+    }
+  for (u32 k = 0; k < s->cases.n; k++)
+    if (!done[k])
+      checkArm(k);
+  breaks--;
+  return got;
 }
 
 // inline switch e { case T, U: ... }: the first case with a type (or
