@@ -7,6 +7,7 @@
 #include "codegen/emit.h"
 #include "codegen/cpu.h"
 #include "codegen/dwarf.h"
+#include <unistd.h>
 
 static char* dupStr(const char* p, size_t n) {
   char* s = (char*)malloc(n + 1);
@@ -53,7 +54,31 @@ static void parseSource(Module& m, const char* name, const char* text, u32 len, 
 
 // Imports (a prototype: the source of each module, compiled with the rest):
 // 'import a.b;' loads a/b.rv from the importing file's directory, else
-// from the -I directories, each file once by its real path
+// from the -I directories or the compiler's lib/ directory, each file once
+// by its real path; 'import sys;' resolves to sys/<target>.rv
+static std::string defaultLibDir() {
+  auto hasStd = [](const std::string& d) { return access((d + "/std.rv").c_str(), R_OK) == 0; };
+  std::string exe(256, '\0');
+  for (;;) {
+    ssize_t n = readlink("/proc/self/exe", exe.data(), exe.size());
+    if (n < 0)
+      break;
+    if ((size_t)n < exe.size()) {
+      exe.resize((size_t)n);
+      size_t s = exe.rfind('/');
+      if (s != std::string::npos) {
+        std::string dir = exe.substr(0, s);
+        if (hasStd(dir + "/../lib"))
+          return dir + "/../lib";
+        if (hasStd(dir + "/lib"))
+          return dir + "/lib";
+      }
+      break;
+    }
+    exe.resize(exe.size() * 2);
+  }
+  return hasStd("lib") ? "lib" : "";
+}
 static Vec<u8> loadedPath;  // by the interned real path
 static bool loadOnce(Module& m, const char* path) {
   char* real = realpath(path, nullptr);
@@ -71,7 +96,8 @@ static bool loadOnce(Module& m, const char* path) {
   parseSource(m, S(strtab.intern(path)), text, len, true);
   return true;
 }
-static void loadImports(Module& m, const CompileOptions& opt) {
+static void loadImports(Module& m, const CompileOptions& opt, const char* targetName) {
+  std::string libDir = defaultLibDir();
   Vec<Import> ims;
   for (u32 f = 0; f < srcToks.n; f++) {
     const char* from = srcFiles[srcIds[f]].name;
@@ -83,17 +109,20 @@ static void loadImports(Module& m, const CompileOptions& opt) {
     size_t slash = dir.rfind('/');
     dir = slash == std::string_view::npos ? std::string_view() : dir.substr(0, slash + 1);
     for (Import& im : ims) {
-      std::string rel = std::string(S(im.path)) + ".rv";
+      std::string_view p = S(im.path);
+      std::string rel = p == "sys" ? std::string("sys/") + targetName + ".rv" : std::string(p) + ".rv";
       bool found = loadOnce(m, (std::string(dir) + rel).c_str());
       for (u32 k = 0; k < opt.importDirs.n && !found; k++)
         found = loadOnce(m, (std::string(opt.importDirs[k]) + "/" + rel).c_str());
+      if (!found && !libDir.empty())
+        found = loadOnce(m, (libDir + "/" + rel).c_str());
       if (found)
         continue;
-      std::string name = S(im.path);
+      std::string name(p);
       for (char& c : name)
         if (c == '/')
           c = '.';
-      errorAt(im.loc, "cannot find module '%s': no %s next to the importing file or in an -I directory", name.c_str(), rel.c_str());
+      errorAt(im.loc, "cannot find module '%s': no %s next to the importing file, in -I or in lib/", name.c_str(), rel.c_str());
     }
   }
 }
@@ -337,7 +366,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   for (const char* path : inputs)
     if (!loadOnce(m, path))
       fatal("cannot open '%s'", path);
-  loadImports(m, opt);
+  loadImports(m, opt, T.name);
   for (Vec<Token>& t : srcToks)
     markGenerics(t);
   for (Vec<Token>& t : srcToks)

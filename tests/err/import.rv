@@ -1,4 +1,4 @@
-// error: cannot find module 'no.such': no no/such.rv next to the importing file or in an -I directory
+// error: cannot find module 'no.such': no no/such.rv next to the importing file, in -I or in lib/
 import no.such;
 
 fn main() {}

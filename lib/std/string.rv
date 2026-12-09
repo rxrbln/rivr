@@ -5,6 +5,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import std.str;
+import std.sys;
+
 // words of bytes in little-endian order, any alignment: one access where the
 // target has misaligned ones (combined loads and stores), bytes elsewhere
 pub inline fn u64 load64(*u8 p) {

@@ -7857,13 +7857,15 @@ fn isize main() {
 - **Imports** (a prototype): `import a.b;` at the top level adds the
   module `a/b.rv` to the program, looked for next to the importing file,
   then in the `-I DIR` directories (the tests' `import lib.testing;` with
-  `-I .`, the project root). Each file is loaded once, by its real
-  path, however often it is imported, also when it is named on the
-  command line; imports may form cycles. The module's source is compiled
-  with the rest of the program, as if included, and its names follow the
-  visibility rules below (no qualified names yet). Precompiled modules
-  (objects carrying their interface) are to come once the library design
-  settles.
+  `-I .`, the project root), and finally in the compiler's `lib/`
+  directory (found next to the `rivr` binary or `./lib`). `import sys;`
+  resolves to `sys/<target>.rv` for the selected `--target`. Each file is
+  loaded once, by its real path, however often it is imported, also when
+  it is named on the command line; imports may form cycles. The module's
+  source is compiled with the rest of the program, as if included, and its
+  names follow the visibility rules below (no qualified names yet).
+  Precompiled modules (objects carrying their interface) are to come once
+  the library design settles.
 - **Visibility:** each source file is a module. Functions, globals,
   structs, unions and enums are private to their file unless declared
   `pub` (`pub fn u32 adler32_bytes(...)`, `pub struct Random { ... }`,

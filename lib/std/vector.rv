@@ -3,6 +3,8 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import std.sys;
+
 // a view of n values at p (C++'s span); positions are clamped
 pub struct Span<T> {
     *T p;

@@ -14,7 +14,7 @@ static void usage() {
           "                stdout, in place, or the names of files that differ\n"
           "  -o FILE       output executable (default a.out), object or shared object\n"
           "  -I DIR        look for imports (import a.b; is a/b.rv) in DIR, after the\n"
-          "                importing file's directory\n"
+          "                importing file's directory and before the default lib/\n"
           "  -c            relocatable ELF object (default FILE.o of the first input);\n"
           "                all functions are exported, main is optional\n"
           "  -shared       shared object of position-independent code (default FILE.so):\n"

@@ -2,6 +2,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import sys;
+import std.sys;
+
 // run path with argv and envp (null: empty environment); returns the child's
 // exit code, 128 + signal if terminated by a signal, or -errno on error
 pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {

@@ -4,6 +4,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import std.sys;
+import std.string;
+
 // a growable array from alloc, doubling
 struct Buf<T> {
     *T p;
