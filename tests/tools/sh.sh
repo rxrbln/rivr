@@ -323,4 +323,65 @@ $PROG -c 'no_such_cmd_xyz_123' 2>/dev/null
 echo \"notfound=\$?\"
 "
 
+run "assignment cmdsub status" '
+x=$(exit 7); echo "st1=$?"
+false; x=$(true); echo "st2=$?"
+y=$(false); echo "st3=$?"
+false; z=plain; echo "st4=$?"
+a=$(exit 3) b=$(exit 5); echo "st5=$?"
+'
+
+run "arithmetic short-circuit" '
+x=0
+echo $((0 && (x=1))) $((1 || (x=2))) $x
+echo $((0 && (x++))) $((1 || (++x))) $x
+echo $((0 && (1 / 0))) $((1 || (1 / 0)))
+echo $((1 ? 10 : (x=5))) $((0 ? (x=5) : 20)) $((0 ? (1 / 0) : 7)) $x
+'
+
+run "return inside dot source" "
+printf 'x=99; return 4; x=100\n' > $d/ret.sh
+. $d/ret.sh
+echo \"ret=\$?:\$x\"
+"
+
+run "set -f noglob" "
+cd $d/glob
+set -f
+echo *.txt
+set +f
+echo *.txt
+set -o noglob
+echo ?.txt
+set +o noglob
+"
+
+run "ansi-c quoting" '
+printf "[%s]\n" $'\''a\tb\nc'\''
+printf "[%s][%s][%s][%s]\n" $'\''\'\''\"\\'\'' $'\''\041'\'' $'\''\101'\'' $'\''\x42'\''
+set -- $'\''a b'\'' $'\''*.txt'\''
+echo "argc=$# 1=$1 2=$2"
+'
+
+run "trap EXIT and subshells" '
+$PROG -c "trap '\''echo bye:\$?'\'' EXIT; exit 5"
+echo "rc1=$?"
+$PROG -c "trap '\''echo outer'\'' EXIT; (trap '\''echo inner'\'' EXIT; echo sub); echo after"
+$PROG -c "trap '\''echo nope'\'' EXIT; trap - EXIT; echo reset-ok"
+$PROG -c "trap '\''echo nope'\'' 0; trap '\'''\'' 0; echo ignore-ok"
+'
+
+run "getopts" '
+set -- -ab -cval -d sep -- rest1 rest2
+while getopts "abc:d:" o; do
+	echo "o=$o arg=$OPTARG"
+done
+shift $((OPTIND - 1))
+echo "rem=$*"
+OPTIND=1
+while getopts ":a:b" o -b -z -a; do
+	echo "s=$o arg=$OPTARG"
+done
+'
+
 rm -rf $d

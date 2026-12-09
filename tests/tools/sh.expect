@@ -171,3 +171,50 @@ script foo bar argc=2
 from-stdin baz
 notfound=127
 -- exit 0
+== assignment cmdsub status
+st1=7
+st2=0
+st3=1
+st4=0
+st5=5
+-- exit 0
+== arithmetic short-circuit
+0 1 0
+0 1 0
+0 1
+10 20 7 0
+-- exit 0
+== return inside dot source
+ret=4:99
+-- exit 0
+== set -f noglob
+*.txt
+a.txt ab.txt b.txt
+?.txt
+-- exit 0
+== ansi-c quoting
+[a	b
+c]
+['"\][!][A][B]
+argc=2 1=a b 2=*.txt
+-- exit 0
+== trap EXIT and subshells
+bye:5
+rc1=5
+sub
+inner
+after
+outer
+reset-ok
+ignore-ok
+-- exit 0
+== getopts
+o=a arg=
+o=b arg=
+o=c arg=val
+o=d arg=sep
+rem=rest1 rest2
+s=b arg=
+s=? arg=z
+s=: arg=a
+-- exit 0
