@@ -709,24 +709,31 @@ void Emitter::run() {
       // the line placement settles in a few rounds, then stays
       if (inner[b] && round >= 8)
         pad[b] = old;
-      else if (inner[b] && span[b] && fw) {
-        // the least padding to the fewest fetch cycles per iteration, at its host
-        u32 best = ~0u, q = 0;
-        for (u32 p = 0; p < fb; p += codeAlign())
-          if (u32 c = fetchCycles(base + pos + p + from[b], span[b], fw, fb); c < best) {
-            best = c;
-            q = p;
-          }
+      else if (inner[b] && span[b] && (fw || ll)) {
+        u32 q = 0;
+        if (fw) {
+          // the least padding to the fewest fetch cycles per iteration
+          u32 best = ~0u;
+          for (u32 p = 0; p < fb; p += codeAlign())
+            if (u32 c = fetchCycles(base + pos + p + from[b], span[b], fw, fb); c < best) {
+              best = c;
+              q = p;
+            }
+        }
+        // if that placement crosses an ll boundary (e.g. an 8 KiB page),
+        // advance to the next ll boundary (which is also aligned to fb)
+        if (ll && from[b] + span[b] <= ll && (base + pos + q) % ll + from[b] + span[b] > ll)
+          q = ll - (base + pos) % ll;
         if (host[b] == b || host[b] == ~0u)
           pad[b] = q;
         else if (q) {
-          carry[host[b]] = (carry[host[b]] + q) % fb;
+          u32 m = ll > fb ? ll : fb;
+          carry[host[b]] = (carry[host[b]] + q) % m;
           changed = 1;
         }
-      } else if (inner[b] && span[b] && span[b] <= ll && (base + pos) % ll + span[b] > ll)
-        pad[b] = ll - (base + pos) % ll;
+      }
       // a head the code before falls into moves along by padding at its host
-      if (u32 g = host[b]; head[b] && g != b && g != ~0u && !(fw && inner[b])) {
+      if (u32 g = host[b]; head[b] && g != b && g != ~0u && !((fw || ll) && inner[b])) {
         u32 m = ll > la ? ll : la;
         if (round < 8 && pad[b] % m) {
           carry[g] = (carry[g] + pad[b]) % m;
