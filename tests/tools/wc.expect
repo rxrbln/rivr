@@ -1,0 +1,120 @@
+==  <text
+-- exit 0
+ 2  4 20
+== -l <text
+-- exit 0
+2
+== -w <text
+-- exit 0
+4
+== -c <text
+-- exit 0
+20
+== -m <text
+-- exit 0
+20
+== -L <text
+-- exit 0
+11
+== -lw <text
+-- exit 0
+ 2  4
+== -cm <text
+-- exit 0
+20 20
+== -lwmcL <text
+-- exit 0
+ 2  4 20 20 11
+== --lines --words --bytes <text
+-- exit 0
+ 2  4 20
+== @text <text
+-- exit 0
+ 2  4 20 text
+== -l @text <text
+-- exit 0
+2 text
+== -L @text <text
+-- exit 0
+11 text
+== @text @lines <text
+-- exit 0
+ 2  4 20 text
+ 4  4 19 lines
+ 6  8 39 total
+== -l @text @lines <text
+-- exit 0
+ 2 text
+ 4 lines
+ 6 total
+== -w @text @lines <text
+-- exit 0
+ 4 text
+ 4 lines
+ 8 total
+== -c @text @lines <text
+-- exit 0
+20 text
+19 lines
+39 total
+== -L @text @lines <text
+-- exit 0
+11 text
+ 5 lines
+11 total
+== - @text <text
+-- exit 0
+ 2  4 20 -
+ 2  4 20 text
+ 4  8 40 total
+== @text - @nonl <text
+-- exit 0
+ 2  4 20 text
+ 2  4 20 -
+ 0  4 25 nonl
+ 4 12 65 total
+==  <nonl
+-- exit 0
+ 0  4 25
+== -l <nonl
+-- exit 0
+0
+== -L <nonl
+-- exit 0
+25
+== -lwcL <ctrl
+-- exit 0
+ 6  7 24  9
+== -lwcL <ws
+-- exit 0
+ 1  7 13  9
+==  <empty
+-- exit 0
+0 0 0
+== @empty <empty
+-- exit 0
+0 0 0 empty
+== @empty @empty <empty
+-- exit 0
+0 0 0 empty
+0 0 0 empty
+0 0 0 total
+==  <long
+-- exit 0
+    1 15001 78898
+== -L <long
+-- exit 0
+78897
+== @missing @text <text
+-- exit 1
+ 2  4 20 text
+ 2  4 20 total
+E: wc: missing: No such file or directory
+== @dir <text
+-- exit 1
+      0       0       0 dir
+E: wc: dir: Is a directory
+== -x <text
+-- exit 1
+E: wc: invalid option -- 'x'
+E: Try 'wc --help' for more information.
