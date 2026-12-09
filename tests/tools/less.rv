@@ -1,0 +1,545 @@
+// driver: tests/tools/less.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// less: opposite of more (minimal interactive pager)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.bufio;
+import std.errno;
+import std.fmt;
+import std.string;
+import std.termios;
+import std.vector;
+
+struct Line {
+    isize off, len;
+}
+
+struct Doc {
+    String buf;
+    Vec<Line> lines;
+    *u8 name;
+}
+
+fn bool load_fd(i64 fd, *String buf) {
+    [16384]u8 chunk;
+    while true {
+        i64 r = read(fd, &chunk[0], sizeof(chunk) as i64);
+        if (r == 0)
+            break;
+        if (r < 0)
+            return false;
+        buf.append(&chunk[0], r as isize);
+    }
+    true
+}
+
+fn split_lines(*String buf, bool squeeze, *Vec<Line> lines) {
+    lines.clear();
+    *u8 p = buf.c();
+    isize n = buf.len(), i = 0;
+    bool prev_blank = false;
+    while i < n {
+        isize start = i;
+        while (i < n && p[i] != '\n')
+            i += 1;
+        isize len = i - start;
+        if (i < n && p[i] == '\n')
+            i += 1;
+        bool blank = len == 0;
+        if (squeeze && blank && prev_blank)
+            continue;
+        prev_blank = blank;
+        Line ln = { .off = start, .len = len };
+        lines.push(ln);
+    }
+}
+
+fn bool parse_plus_line(*u8 s, *isize out) {
+    if (s[0] != '+' || s[1] == 0)
+        return false;
+    isize v = 0;
+    for (isize i = 1; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as isize;
+    }
+    *out = if (v > 0) v - 1 else 0;
+    true
+}
+
+fn bool pat_has_upper(Str pat) {
+    for (isize i = 0; i < pat.n; i += 1)
+        if (is_upper(pat.p[i]))
+            return true;
+    false
+}
+
+fn isize find_in_line(Str line, Str pat, isize from, bool icase) {
+    if (pat.n == 0 || from + pat.n > line.n)
+        return -1;
+    if (!icase)
+        return line.find(pat, from);
+    for (isize i = from; i <= line.n - pat.n; i += 1) {
+        bool ok = true;
+        for (isize j = 0; j < pat.n; j += 1) {
+            u8 a = line.p[i + j], b = pat.p[j];
+            if (a >= 'A' && a <= 'Z')
+                a += 32;
+            if (b >= 'A' && b <= 'Z')
+                b += 32;
+            if a != b {
+                ok = false;
+                break;
+            }
+        }
+        if (ok)
+            return i;
+    }
+    -1
+}
+
+fn isize search_lines(*Doc d, isize from, Str pat, bool forward, bool icase) {
+    if (pat.n == 0 || d.lines.len() == 0)
+        return -1;
+    *u8 p = d.buf.c();
+    if forward {
+        for (isize i = from; i < d.lines.len(); i += 1) {
+            Line ln = d.lines.data()[i];
+            Str s(&p[ln.off], ln.len);
+            if (find_in_line(s, pat, 0, icase) >= 0)
+                return i;
+        }
+    } else {
+        for (isize i = from; i >= 0; i -= 1) {
+            Line ln = d.lines.data()[i];
+            Str s(&p[ln.off], ln.len);
+            if (find_in_line(s, pat, 0, icase) >= 0)
+                return i;
+        }
+    }
+    -1
+}
+
+fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool line_nums, bool chop,
+        Str pat, bool icase, *u8 status_msg) {
+    String out;
+    out.reserve(rows * cols + 256);
+    out.append("\x1b[H");
+    *u8 p = d.buf.c();
+    isize body_rows = if (rows > 1) rows - 1 else 1;
+    isize total = d.lines.len();
+
+    for (isize r = 0; r < body_rows; r += 1) {
+        isize idx = top + r;
+        out.append("\x1b[2K");
+        if idx >= total {
+            out.append("~\r\n");
+            continue;
+        }
+        isize avail = cols;
+        if line_nums {
+            fmt(&out, "%6d ", (idx + 1) as i64);
+            avail -= 7;
+            if (avail < 1)
+                avail = 1;
+        }
+        Line ln = d.lines.data()[idx];
+        isize start = if (chop && hscroll > 0) hscroll else 0;
+        if start < ln.len {
+            isize show = ln.len - start;
+            if (show > avail)
+                show = avail;
+            Str s(&p[ln.off + start], show);
+            if pat.n > 0 {
+                isize cur = 0;
+                while cur < s.n {
+                    isize hit = find_in_line(s, pat, cur, icase);
+                    if hit < 0 {
+                        out.append(s.from(cur));
+                        break;
+                    }
+                    if (hit > cur)
+                        out.append(s.slice(cur, hit));
+                    out.append("\x1b[7m");
+                    out.append(s.slice(hit, hit + pat.n));
+                    out.append("\x1b[0m");
+                    cur = hit + pat.n;
+                }
+            } else {
+                out.append(s);
+            }
+        }
+        out.append("\r\n");
+    }
+
+    // status bar
+    out.append("\x1b[2K\x1b[7m");
+    if status_msg != null && status_msg[0] != 0 {
+        out.append(status_msg);
+    } else if top + body_rows >= total {
+        if (d.name != null && d.name[0] != 0)
+            fmt(&out, "%s (END)", d.name);
+        else
+            out.append("(END)");
+    } else {
+        isize pct = if (total > 0) (top + body_rows) * 100 / total else 100;
+        if (d.name != null && d.name[0] != 0)
+            fmt(&out, "%s lines %d-%d/%d (%d%%)", d.name, (top + 1) as i64,
+                (top + body_rows) as i64, total as i64, pct as i64);
+        else
+            fmt(&out, ":lines %d-%d/%d (%d%%)", (top + 1) as i64, (top + body_rows) as i64,
+                total as i64, pct as i64);
+    }
+    out.append("\x1b[0m");
+    write(1, out.c(), out.len() as i64);
+}
+
+fn bool read_search(i64 tty, u8 prefix, *String out) {
+    out.clear();
+    String p;
+    p.append("\r\x1b[2K");
+    p.append(prefix);
+    write(1, p.c(), p.len() as i64);
+    u8 ch = 0;
+    while read(tty, &ch, 1) == 1 {
+        if (ch == '\r' || ch == '\n')
+            return true;
+        if ch == 27 || ch == 3 {
+            out.clear();
+            return false;
+        }
+        if ch == 127 || ch == 8 {
+            if out.len() > 0 {
+                out.erase(out.len() - 1, 1);
+                write(1, "\x08 \x08", 3);
+            }
+            continue;
+        }
+        out.append(ch);
+        write(1, &ch, 1);
+    }
+    false
+}
+
+fn dump_plain(*Doc d, isize start_line, bool line_nums, bool chop, isize cols) {
+    Writer bw(1);
+    *u8 p = d.buf.c();
+    isize total = d.lines.len();
+    isize from = if (start_line < total) start_line else total;
+    for (isize i = from; i < total; i += 1) {
+        if line_nums {
+            String num;
+            fmt(&num, "%6d ", (i + 1) as i64);
+            bw.bytes(num.c(), num.len());
+        }
+        Line ln = d.lines.data()[i];
+        isize show = ln.len;
+        if (chop && show > cols)
+            show = cols;
+        bw.bytes(&p[ln.off], show);
+        bw.byte('\n');
+    }
+    bw.flush();
+}
+
+pub fn isize main(isize argc, **u8 argv) {
+    bool line_nums = false, chop = false, ignore_case = false, squeeze = false, quit_eof = false,
+        quit_one = false, no_init = false;
+    i64 num_lines = 0;
+    *u8 init_pat = null;
+
+    []Opt opts = [
+        { 'N', "LINE-NUMBERS", null, Kind.Flag, { .flag = &line_nums }, "display line numbers" },
+        { 'S', "chop-long-lines", null, Kind.Flag, { .flag = &chop },
+        "chop long lines instead of wrapping" },
+        { 'i', "ignore-case", null, Kind.Flag, { .flag = &ignore_case },
+        "ignore case in searches that do not contain uppercase" },
+        { 's', "squeeze-blank-lines", null, Kind.Flag, { .flag = &squeeze },
+        "squeeze multiple blank lines into one" },
+        { 'E', "QUIT-AT-EOF", null, Kind.Flag, { .flag = &quit_eof },
+        "quit automatically at end of file" },
+        { 'F', "quit-if-one-screen", null, Kind.Flag, { .flag = &quit_one },
+        "quit if entire file fits on first screen" },
+        { 'X', "no-init", null, Kind.Flag, { .flag = &no_init },
+        "do not use alternate screen buffer" },
+        { 'n', "lines", "NUM", Kind.Int, { .int = &num_lines }, "number of lines per screen" },
+        { 'p', "pattern", "PAT", Kind.Str, { .str = &init_pat },
+        "start at first line matching PAT" },
+    ];
+
+    Args a("less", "[OPTION]... [+LINE] [FILE]...", "Opposite of more (minimal interactive pager).",
+        &opts[0], countof(opts));
+    a.parse(argc, argv);
+
+    isize rows = 24, cols = 80;
+    Winsize ws;
+    if winsize(1, &ws) {
+        if (ws.ws_row > 1)
+            rows = ws.ws_row as isize;
+        if (ws.ws_col > 1)
+            cols = ws.ws_col as isize;
+    }
+    if (num_lines > 0)
+        rows = num_lines as isize;
+
+    isize start_line = 0;
+    Vec<*u8> files;
+    for (isize i = 0; i < a.operands; i += 1) {
+        *u8 op = a.operand(i);
+        isize sl = 0;
+        if files.len() == 0 && parse_plus_line(op, &sl) {
+            start_line = sl;
+            continue;
+        }
+        files.push(op);
+    }
+
+    String search_pat;
+    if (init_pat != null)
+        search_pat.append(init_pat);
+    bool search_fwd = true;
+
+    bool interactive = isatty(1);
+    i64 tty = -1;
+    bool close_tty = false;
+    Termios orig;
+    bool raw_on = false;
+    if interactive {
+        if isatty(0) {
+            tty = 0;
+        } else {
+            tty = open("/dev/tty", O_RDONLY, 0);
+            close_tty = tty >= 0;
+        }
+        if tty >= 0 && tcgetattr(tty, &orig) == 0 {
+            Termios raw = orig;
+            cfmakeraw(&raw);
+            tcsetattr(tty, &raw);
+            raw_on = true;
+        } else {
+            interactive = false;
+        }
+    }
+
+    // non-interactive (piped stdout): dump files straight through
+    if !interactive {
+        isize rc = 0;
+        if files.len() == 0 {
+            Doc d;
+            d.name = "";
+            load_fd(0, &d.buf);
+            split_lines(&d.buf, squeeze, &d.lines);
+            isize sl = start_line;
+            if search_pat.len() > 0 {
+                bool ic = ignore_case && !pat_has_upper(search_pat.view());
+                isize hit = search_lines(&d, sl, search_pat.view(), true, ic);
+                if (hit >= 0)
+                    sl = hit;
+            }
+            dump_plain(&d, sl, line_nums, chop, cols);
+        } else {
+            for (isize i = 0; i < files.len(); i += 1) {
+                *u8 path = files.data()[i];
+                i64 fd = open(path, O_RDONLY, 0);
+                if fd < 0 {
+                    fprintf(2, "less: cannot open %s: %s\n", path, strerror(fd));
+                    rc = 1;
+                    continue;
+                }
+                Doc d;
+                d.name = path;
+                load_fd(fd, &d.buf);
+                close(fd);
+                split_lines(&d.buf, squeeze, &d.lines);
+                isize sl = if (i == 0) start_line else 0;
+                if search_pat.len() > 0 {
+                    bool ic = ignore_case && !pat_has_upper(search_pat.view());
+                    isize hit = search_lines(&d, sl, search_pat.view(), true, ic);
+                    if (hit >= 0)
+                        sl = hit;
+                }
+                dump_plain(&d, sl, line_nums, chop, cols);
+            }
+        }
+        return rc;
+    }
+
+    // interactive TTY loop (supports multiple files via :n / :p)
+    isize file_idx = 0;
+    isize nfiles = if (files.len() > 0) files.len() else 1;
+    Doc doc;
+    bool loaded = false;
+    isize rc = 0;
+
+    if (!no_init)
+        write(1, "\x1b[?1049h\x1b[?25l", 14);
+    else
+        write(1, "\x1b[?25l", 6);
+
+    isize top = start_line, hscroll = 0;
+    *u8 status_msg = null;
+    bool running = true;
+
+    while running {
+        if !loaded {
+            doc.buf.clear();
+            doc.lines.clear();
+            if files.len() == 0 {
+                doc.name = "";
+                load_fd(0, &doc.buf);
+            } else {
+                *u8 path = files.data()[file_idx];
+                doc.name = path;
+                i64 fd = open(path, O_RDONLY, 0);
+                if fd < 0 {
+                    fprintf(2, "less: cannot open %s: %s\n", path, strerror(fd));
+                    rc = 1;
+                    break;
+                }
+                load_fd(fd, &doc.buf);
+                close(fd);
+            }
+            split_lines(&doc.buf, squeeze, &doc.lines);
+            top = if (file_idx == 0) start_line else 0;
+            hscroll = 0;
+            if search_pat.len() > 0 {
+                bool ic = ignore_case && !pat_has_upper(search_pat.view());
+                isize hit = search_lines(&doc, top, search_pat.view(), true, ic);
+                if (hit >= 0)
+                    top = hit;
+            }
+            loaded = true;
+            if quit_one && doc.lines.len() < rows {
+                if (!no_init)
+                    write(1, "\x1b[?1049l", 8);
+                write(1, "\x1b[?25h", 6);
+                if (raw_on)
+                    tcsetattr(tty, &orig);
+                dump_plain(&doc, top, line_nums, chop, cols);
+                if (close_tty)
+                    close(tty);
+                return rc;
+            }
+        }
+
+        isize body_rows = if (rows > 1) rows - 1 else 1;
+        isize max_top = if (doc.lines.len() > body_rows) doc.lines.len() - body_rows else 0;
+        if (top < 0)
+            top = 0;
+        if (top > max_top)
+            top = max_top;
+
+        bool ic = ignore_case && !pat_has_upper(search_pat.view());
+        draw_screen(&doc, top, hscroll, rows, cols, line_nums, chop, search_pat.view(), ic,
+            status_msg);
+        status_msg = null;
+
+        u8 ch = 0;
+        if (read(tty, &ch, 1) != 1)
+            break;
+
+        if ch == 'q' || ch == 'Q' || ch == 3 {
+            break;
+        } else if ch == 'j' || ch == '\r' || ch == '\n' {
+            if (quit_eof && top >= max_top)
+                break;
+            top += 1;
+        } else if ch == 'k' {
+            top -= 1;
+        } else if ch == ' ' || ch == 'f' {
+            if (quit_eof && top >= max_top)
+                break;
+            top += body_rows;
+        } else if ch == 'b' {
+            top -= body_rows;
+        } else if ch == 'd' || ch == 4 {
+            top += if (body_rows > 1) body_rows / 2 else 1;
+        } else if ch == 'u' || ch == 21 {
+            top -= if (body_rows > 1) body_rows / 2 else 1;
+        } else if ch == 'g' || ch == '<' {
+            top = 0;
+        } else if ch == 'G' || ch == '>' {
+            top = max_top;
+        } else if ch == 'l' && chop {
+            hscroll += 8;
+        } else if ch == 'h' && chop {
+            hscroll -= 8;
+            if (hscroll < 0)
+                hscroll = 0;
+        } else if ch == '/' || ch == '?' {
+            String pat;
+            if read_search(tty, ch, &pat) && pat.len() > 0 {
+                search_pat.assign(pat.view());
+                search_fwd = ch == '/';
+                bool ic2 = ignore_case && !pat_has_upper(search_pat.view());
+                isize from = if (search_fwd) top else top - 1;
+                isize hit = search_lines(&doc, from, search_pat.view(), search_fwd, ic2);
+                if (hit >= 0)
+                    top = hit;
+                else
+                    status_msg = "Pattern not found";
+            }
+        } else if (ch == 'n' || ch == 'N') && search_pat.len() > 0 {
+            bool fwd = if (ch == 'n') search_fwd else !search_fwd;
+            isize from = if (fwd) top + 1 else top - 1;
+            isize hit = search_lines(&doc, from, search_pat.view(), fwd, ic);
+            if (hit >= 0)
+                top = hit;
+            else
+                status_msg = "Pattern not found";
+        } else if ch == ':' {
+            u8 cmd = 0;
+            if read(tty, &cmd, 1) == 1 {
+                if cmd == 'n' && file_idx + 1 < nfiles {
+                    file_idx += 1;
+                    loaded = false;
+                } else if cmd == 'p' && file_idx > 0 {
+                    file_idx -= 1;
+                    loaded = false;
+                } else if cmd == 'q' {
+                    break;
+                }
+            }
+        } else if ch == 27 {
+            [2]u8 seq;
+            if read(tty, &seq[0], 1) == 1 && seq[0] == '[' && read(tty, &seq[1], 1) == 1 {
+                if seq[1] == 'A' {
+                    top -= 1;
+                } else if seq[1] == 'B' {
+                    top += 1;
+                } else if seq[1] == 'C' && chop {
+                    hscroll += 8;
+                } else if seq[1] == 'D' && chop {
+                    hscroll -= 8;
+                    if (hscroll < 0)
+                        hscroll = 0;
+                } else if seq[1] == 'H' {
+                    top = 0;
+                } else if seq[1] == 'F' {
+                    top = max_top;
+                } else if seq[1] == '5' || seq[1] == '6' {
+                    u8 tilde = 0;
+                    read(tty, &tilde, 1);
+                    if (seq[1] == '5')
+                        top -= body_rows;
+                    else
+                        top += body_rows;
+                }
+            }
+        }
+    }
+
+    if (!no_init)
+        write(1, "\x1b[?1049l", 8);
+    else
+        write(1, "\r\x1b[2K", 5);
+    write(1, "\x1b[?25h", 6);
+    if (raw_on)
+        tcsetattr(tty, &orig);
+    if (close_tty)
+        close(tty);
+    rc
+}

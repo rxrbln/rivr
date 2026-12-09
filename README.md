@@ -8386,11 +8386,11 @@ fn isize main() {
   `Transfer-Encoding: chunked`, EOF-terminated bodies, and redirect
   following; tested offline against a loopback HTTP/1.1 server in
   `tests/tools/curl.sh`.
-- **Coreutils & initrd tools** (`tests/tools/`, 47 minimal tools on `std.fs`,
-  `std.sys`, `std.proc`, `std.bufio`, `std.args`): text/CLI (`true`, `false`,
-  `yes`, `echo`, `basename`, `dirname`, `clear`, `printenv`, `cat`, `cmp`,
-  `head`, `tail`, `tee`, `dd`, `test`), filesystem (`pwd`, `mkdir`, `rmdir`,
-  `rm`, `cp`, `ln`, `readlink`, `chmod`, `chown`, `chgrp`, `touch`, `truncate`,
+- **Coreutils & initrd tools** (`tests/tools/`, 50 minimal tools on `std.fs`,
+  `std.sys`, `std.proc`, `std.bufio`, `std.args`, `std.termios`): text/CLI
+  (`true`, `false`, `yes`, `echo`, `basename`, `dirname`, `clear`, `reset`,
+  `more`, `less`, `printenv`, `cat`, `cmp`, `head`, `tail`, `tee`, `dd`,
+  `test`), filesystem (`pwd`, `mkdir`, `rmdir`, `rm`, `cp`, `ln`, `readlink`,
   `mktemp`, `ls`, `du`, `df`), and system/initrd (`uname`, `hostname`, `date`,
   `sleep`, `sync`, `free`, `top`, `mkswap`, `mknod`, `losetup`, `swapon`,
   `chroot`, `mount`, `umount`, `pivot_root`, `switch_root`).

@@ -1,0 +1,39 @@
+== stdin
+hello
+world
+-- exit 0
+== line numbers and squeeze -N -s
+     1 one
+     2 
+     3 two
+     4 Three
+     5 four
+-- exit 0
+== start +4
+two
+Three
+four
+-- exit 0
+== search -i -p three
+Three
+four
+-- exit 0
+== chop -S
+01234567890123456789012345678901234567890123456789012345678901234567890123456789
+-- exit 0
+== multiple files
+one
+
+
+two
+Three
+four
+alpha
+beta
+-- exit 0
+== missing file
+-- exit 1
+less: cannot open nope: No such file or directory
+== help
+Usage: less [OPTION]... [+LINE] [FILE]...
+-- exit 0

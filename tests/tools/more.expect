@@ -1,0 +1,38 @@
+== stdin
+hello
+world
+-- exit 0
+== squeeze -s
+one
+
+two
+three
+four
+-- exit 0
+== start +4
+two
+three
+four
+-- exit 0
+== multiple files
+::::::::::::::
+a
+::::::::::::::
+one
+
+
+two
+three
+four
+::::::::::::::
+b
+::::::::::::::
+alpha
+beta
+-- exit 0
+== missing file
+-- exit 1
+more: cannot open nope: No such file or directory
+== help
+Usage: more [OPTION]... [+LINE] [FILE]...
+-- exit 0

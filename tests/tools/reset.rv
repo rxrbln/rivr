@@ -1,0 +1,22 @@
+// driver: tests/tools/reset.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// reset: reinitialize the terminal (restore sane termios and emit VT100 RIS)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.termios;
+
+fn isize main(isize argc, **u8 argv) {
+    Termios t;
+    for (i64 fd = 0; fd <= 2; fd += 1) {
+        if tcgetattr(fd, &t) == 0 {
+            cfmakesane(&t);
+            tcsetattr(fd, &t);
+            break;
+        }
+    }
+    // VT100 RIS (Reset to Initial State)
+    put("\x1bc");
+    0
+}

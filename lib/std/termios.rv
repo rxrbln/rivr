@@ -77,6 +77,21 @@ pub fn cfmakeraw(*Termios t) {
     t.c_cc[5] = 0;
 }
 
+// restore cooked canonical mode with echo, signals and CR->NL translation
+pub fn cfmakesane(*Termios t) {
+    if t.ppc {
+        t.c_iflag |= PPC_ICRNL | PPC_IXON;
+        t.c_oflag |= PPC_OPOST;
+        t.c_lflag |= PPC_ISIG | PPC_ICANON | PPC_ECHO | PPC_IEXTEN;
+    } else {
+        t.c_iflag |= GEN_ICRNL | GEN_IXON;
+        t.c_oflag |= GEN_OPOST;
+        t.c_lflag |= GEN_ISIG | GEN_ICANON | GEN_ECHO | GEN_IEXTEN;
+    }
+    t.c_cc[6] = 1;
+    t.c_cc[5] = 0;
+}
+
 pub fn bool isatty(i64 fd) {
     Termios t;
     tcgetattr(fd, &t) == 0
