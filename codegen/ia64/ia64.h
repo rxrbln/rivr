@@ -184,7 +184,8 @@ enum FpPc : u8 { PC_EXT = 0,
 
 enum RelKind : u16 { REL_IMM64,
                      REL_PCREL21B,
-                     REL_GPREL64 };  // REL_PCREL21B | slot << 4
+                     REL_GPREL64,
+                     REL_GPREL22 };  // REL_PCREL21B, REL_GPREL22 | slot << 4
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
   MInst m;

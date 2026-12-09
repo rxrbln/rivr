@@ -35,7 +35,8 @@ static const VecForm vecForms[] = {
 };
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
+  bool saveGp;
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool gp) : ISel(m, fn, out), saveGp(gp) {
     vec = vecForms;
     nvec = countof(vecForms);
   }
@@ -320,12 +321,13 @@ struct Sel : ISel {
       c.r[0] = tgt;
     } else
       c.sym = (u32)i->imm;
-    // the callee's descriptor sets gp, the caller's comes back after
-    u32 gp = first ? newV() : 0;
-    if (first)
+    // the callee's descriptor sets gp in pic/object code; static images share one gp
+    bool gpSave = first && saveGp;
+    u32 gp = gpSave ? newV() : 0;
+    if (gpSave)
       put(mov(gp, GP));
     put(c);
-    if (first)
+    if (gpSave)
       put(mov(GP, gp));
     mf.hasCalls = true;
     if (i->ty != IT_VOID && i->users.n)
@@ -1173,7 +1175,7 @@ struct Sel : ISel {
 };
 
 void IA64::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf);
+  Sel s(m, f, mf, pic || object);
   s.run();
 }
 

@@ -655,7 +655,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     padTo(o.relro, alignUp(o.relro.n, 16));
     o.fdesc[sym] = (i64)o.relro.n;
     o.dataRelocs.push(DataReloc{Global::RELRO, o.relro.n + T.fdescEntry, RS_FUNC, sym, 0});
-    if (T.pic)
+    if (T.pic || T.dynGp)
       o.dataRelocs.push(DataReloc{Global::RELRO, o.relro.n + T.fdescEntry + 8, RS_LAYOUT, LS_GP, 0});
     padTo(o.relro, o.relro.n + T.fdescEntry + 16);
   };

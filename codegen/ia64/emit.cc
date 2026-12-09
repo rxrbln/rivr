@@ -571,9 +571,9 @@ static u64 adds(u32 d, i64 imm, u32 a) {
   u64 v = (u64)imm;
   return opc(8) | fld(2, 34, 2) | fld(d, 6, 7) | fld(v, 13, 7) | fld(v >> 7, 27, 6) | fld(v >> 13, 36, 1) | fld(a, 20, 7);
 }
-static u64 addl(u32 d, i64 imm) {
+static u64 addl(u32 d, i64 imm, u32 r3 = 0) {
   u64 v = (u64)imm;
-  return opc(9) | fld(d, 6, 7) | fld(v, 13, 7) | fld(v >> 7, 27, 9) | fld(v >> 16, 22, 5) | fld(v >> 21, 36, 1);
+  return opc(9) | fld(d, 6, 7) | fld(v, 13, 7) | fld(r3, 20, 2) | fld(v >> 7, 27, 9) | fld(v >> 16, 22, 5) | fld(v >> 21, 36, 1);
 }
 // cmp p1, p2 = a, b (or imm, b): relation eq, lt, ltu
 static u64 cmpOp(u32 rel, bool w32, bool imm, u32 p1, u32 p2, i64 a, u32 b) {
@@ -654,17 +654,17 @@ struct Tmpl {
   u8 stops;
 };
 static const Tmpl tmpls[] = {
+    {0x08, {U_M, U_M, U_I}, 0},
+    {0x0a, {U_M, U_M, U_I}, 1},
     {0x00, {U_M, U_I, U_I}, 0},
     {0x02, {U_M, U_I, U_I}, 2},
     {0x04, {U_M, U_L, U_L}, 0},
-    {0x08, {U_M, U_M, U_I}, 0},
-    {0x0a, {U_M, U_M, U_I}, 1},
     {0x0c, {U_M, U_F, U_I}, 0},
     {0x0e, {U_M, U_M, U_F}, 0},
+    {0x18, {U_M, U_M, U_B}, 0},
     {0x10, {U_M, U_I, U_B}, 0},
     {0x12, {U_M, U_B, U_B}, 0},
     {0x16, {U_B, U_B, U_B}, 0},
-    {0x18, {U_M, U_M, U_B}, 0},
     {0x1c, {U_M, U_F, U_B}, 0},
 };
 const u32 NT = countof(tmpls);
@@ -795,7 +795,14 @@ struct Bundle {
 
 struct IaEmitter : Emitter {
   Target& T;
-  IaEmitter(MFunc& fn, Obj& ob, Target& t) : Emitter(fn, ob), T(t) {}
+  bool gpRel22 = false;
+  IaEmitter(MFunc& fn, Obj& ob, Target& t) : Emitter(fn, ob), T(t) {
+    u64 bytes = ob.text.n;
+    if (ob.ir)
+      for (const Global& g : ob.ir->globals)
+        bytes += g.size;
+    gpRel22 = !T.object && bytes < (1ull << 20);
+  }
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BRC || m.op == CLOOP; }
   void invert(MInst& m) override {
@@ -1619,8 +1626,16 @@ struct IaEmitter : Emitter {
       if (d != a)
         fmov(d, a);
       break;
-    // pic: movl of S - gp, add gp (gp the start of the text)
+    // gp-relative addl when the image fits in +-2 MiB; else movl (pic: S - gp + gp)
     case P_LA:
+      if (gpRel22 && !(m.flags & MF_HERE)) {
+        Ins& a = add(U_A, addl(d, 0, GP));
+        a.r(GP);
+        a.w(d);
+        reloc(a, REL_GPREL22, RS_DATA, m.sym, 0);
+        break;
+      }
+      [[fallthrough]];
     case P_LAF:
     case P_LAB: {
       u64 x, l;
@@ -1659,17 +1674,19 @@ struct IaEmitter : Emitter {
       reloc(x, REL_PCREL21B, RS_FUNC, m.sym, 0);
       break;
     }
-    // through the descriptor at d: the entry, and the callee's gp
+    // through the descriptor at d: the entry, and the callee's gp (pic/objects)
     case P_CALLR: {
       Ins& l = add(U_M, ldOp(3, R2, d));
       l.r(d);
       l.w(R2);
-      Ins& a = add(U_A, adds(R3, 8, d));
-      a.r(d);
-      a.w(R3);
-      Ins& g = add(U_M, ldOp(3, GP, R3));
-      g.r(R3);
-      g.w(GP);
+      if (T.pic || T.object) {
+        Ins& a = add(U_A, adds(R3, 8, d));
+        a.r(d);
+        a.w(R3);
+        Ins& g = add(U_M, ldOp(3, GP, R3));
+        g.r(R3);
+        g.w(GP);
+      }
       Ins& x = add(U_I, movToB(6, R2));
       x.r(R2);
       x.w(RES_B + 6);
@@ -2791,7 +2808,7 @@ struct IaEmitter : Emitter {
   }
   // the unit of m: 0 load, 1 store, 2 other M, 3 I, 4 F, 5 A
   static const u32 SWP_CLASSES = 6;
-  static u32 swpUnit(const MInst& m) {
+  u32 swpUnit(const MInst& m) {
     switch (m.op) {
     case LD1:
     case LD2:
@@ -2835,7 +2852,7 @@ struct IaEmitter : Emitter {
     case PSHRI:
     case PSHRUI:
     case PSPLAT:
-    case P_LA:
+    case P_LA: return gpRel22 ? 5 : 3;
     case P_LAF: return 3;
     case MOVI: return fits22(m.imm) ? 5 : 3;
     case FMA:
@@ -4522,7 +4539,7 @@ struct IaEmitter : Emitter {
           PendingRel& p = prel[(u32)x.rel];
           i64 add = p.block >= 0 ? (i64)boff[(u32)p.block] : p.block == HERE ? 16 * bi
                                                                              : p.addend;
-          o.relocs.push(Reloc{here, (u16)(p.kind | (p.kind == REL_PCREL21B ? k << 4 : 0)), p.skind, p.sym, add});
+          o.relocs.push(Reloc{here, (u16)(p.kind | (p.kind == REL_PCREL21B || p.kind == REL_GPREL22 ? k << 4 : 0)), p.skind, p.sym, add});
         }
         if (x.line && (x.line != lastLine || x.file != lastFile)) {
           o.lines.push(LineRow{here + k, x.file, x.line});
@@ -4581,8 +4598,8 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     bundle(o.text, 0x01, allocOp(R2, 2, 0), adds(33, 16, SP), adds(SP, -16, SP));
   else
     bundle(o.text, 0x01, allocOp(R2, 1, 0), adds(SP, -16, SP), NOP[U_I]);
-  // pic: gp for the code, movl gp = the start of the text
-  if (pic) {
+  // gp for gp-relative globals and pic: movl gp = the start of the text
+  if (!object) {
     u64 x, l;
     movl(x, l, GP, 0);
     o.relocs.push(Reloc{o.text.n, REL_IMM64, RS_LAYOUT, LS_GP, 0});
@@ -4630,6 +4647,15 @@ void IA64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setSlot(p, 2, x | (getSlot(p, 2) & 63));
     return;
   }
+  if ((r.kind & 15) == REL_GPREL22) {
+    u32 k = r.kind >> 4;
+    i64 diff = (i64)(S - (P - r.off));
+    if (!fits22(diff))
+      fatal("gprel22 relocation out of range");
+    u64 s = getSlot(p, k);
+    setSlot(p, k, addl((u32)(s >> 6) & 127, diff, (u32)(s >> 20) & 3) | (s & 63));
+    return;
+  }
   u32 k = r.kind >> 4;
   i64 d = ((i64)S - (i64)P) / 16;
   if (d < -(1 << 20) || d >= (1 << 20))
@@ -4647,6 +4673,10 @@ void IA64::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   }
   if ((r.kind & 15) == REL_GPREL64) {
     out.push(ElfReloc{r.off + 1, 0x2b, 0, false});
+    return;
+  }
+  if ((r.kind & 15) == REL_GPREL22) {
+    out.push(ElfReloc{r.off + (r.kind >> 4), 0x2a, 0, false});
     return;
   }
   out.push(ElfReloc{r.off + (r.kind >> 4), 0x49, 0, false});
