@@ -1193,3 +1193,39 @@ void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& re
   Abi a(M, sig);
   a.run(params, ret);
 }
+
+void i386Regparm(IRModule& M) {
+  Vec<u8> esc;
+  esc.resize(M.funcs.n);
+  for (const Global& g : M.globals)
+    for (const GlobalRef& r : g.refs)
+      if (r.func && r.index < M.funcs.n)
+        esc[r.index] = 1;
+  for (IRFunc* fn : M.funcs)
+    for (Block* b : fn->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Func && (u32)i->imm < M.funcs.n)
+          esc[(u32)i->imm] = 1;
+  for (IRFunc* f : M.funcs) {
+    if (f->exported || !f->blocks.n || (M.hasMain && f->index == M.mainIdx) || esc[f->index] || f->sret || f->abi.pop || !f->abi.locs.n)
+      continue;
+    CallSig& sig = f->abi;
+    Vec<u32> sz;
+    for (u32 k = 0; k < sig.locs.n; k++)
+      sz.push((k + 1 < sig.locs.n ? (u32)sig.locs[k + 1].off : sig.argStack) - (u32)sig.locs[k].off);
+    u32 reg = 0, st = 0;
+    for (u32 k = 0; k < sig.locs.n; k++) {
+      ArgLoc& l = sig.locs[k];
+      if (!l.fp && sz[k] == 4 && reg < 3) {
+        l.stack = false;
+        l.reg = reg++;
+        l.off = 0;
+      } else {
+        l.stack = true;
+        l.off = (i32)st;
+        st += sz[k];
+      }
+    }
+    sig.argStack = st;
+  }
+}

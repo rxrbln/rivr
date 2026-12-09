@@ -2,11 +2,11 @@
 // i386 sibling calls take their stack arguments over the function's own
 // incoming ones: ping and pong recurse through each other 100000 deep with
 // three arguments, rot passes its arguments rotated (all read before the
-// first is written), half one word fewer; not few's call (more argument
-// words than its own), nor frame's (the address of its frame escapes),
+// first is written), half one word fewer, few's call to regparm ping (no
+// stack arguments); not frame's (the address of its frame escapes),
 // mean's (an x87 result) or wide's (a result of two words); the tables
 // keep the functions main inlines
-// asm-count: 4 tail
+// asm-count: 5 tail
 fn i32 ping(i32 n, i32 acc, i32 k) {
     if (n == 0)
         return acc;

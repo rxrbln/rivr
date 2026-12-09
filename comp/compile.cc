@@ -1,6 +1,7 @@
 // rivr - shared compilation pipeline of the static and the JIT mode
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include "comp/abi.h"
 #include "comp/compile.h"
 #include "front/ast.h"
 #include "codegen/emit.h"
@@ -467,6 +468,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   if (opt.dumpIr)
     irPrint(M, stdout, &done);
   reach(M, lib, false, live);
+  if (M.cc == CC_I386 && opt.optLevel)
+    i386Regparm(M);
 
   o.ir = &M;
   o.funcs.resize(M.funcs.n);

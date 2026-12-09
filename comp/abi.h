@@ -63,3 +63,5 @@ struct AbiSig {
 };
 
 void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig);
+// internal non-escaping i386 functions: up to 3 integer words in eax, edx, ecx
+void i386Regparm(IRModule& M);

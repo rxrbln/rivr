@@ -83,8 +83,19 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
     uses.push(m.r[j]);
   switch (m.op) {
+  case P_ENTRY:
+    for (u32 k = 0; k < countof(retRegs32); k++)
+      if (m.aux >> k & 1)
+        defs.push(retRegs32[k]);
+    break;
+  case P_TAIL:
   case P_CALL:
   case P_CALLR:
+    for (u32 k = 0; k < countof(retRegs32); k++)
+      if (m.aux >> k & 1)
+        uses.push(retRegs32[k]);
+    if (m.op == P_TAIL)
+      break;
     for (u32 r : retRegs32)
       defs.push(r);
     if (m.aux & RET_X87)

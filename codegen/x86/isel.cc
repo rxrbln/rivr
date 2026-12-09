@@ -145,7 +145,13 @@ struct Sel : ISel {
     return x;
   }
 
-  static u32 argBit(u32 r) {
+  u32 argBit(u32 r) {
+    if (m32) {
+      for (u32 k = 0; k < countof(retRegs32); k++)
+        if (retRegs32[k] == r)
+          return 1u << k;
+      return 0;
+    }
     if (r >= XMM0)
       return 1u << (8 + r - XMM0);
     for (u32 k = 0; k < countof(argRegs); k++)
@@ -153,7 +159,8 @@ struct Sel : ISel {
         return 1u << k;
     return 0;
   }
-  static u32 argReg(const ArgLoc& l) { return l.fp ? XMM0 + l.reg : argRegs[l.reg]; }
+  u32 argReg(const ArgLoc& l) { return l.fp ? XMM0 + l.reg : m32 ? retRegs32[l.reg]
+                                                                 : argRegs[l.reg]; }
   // results in rax, rdx and xmm0, xmm1; P_RET and P_CALL aux bits 1, 4 and 2, 8
   u32 retReg(const ArgLoc& l) {
     if (m32)
