@@ -79,6 +79,7 @@ static const char* names[] = {
     "bri",
     "call",
     "calli",
+    "tail",
     "ret",
     "entry",
     "cfi",
@@ -190,6 +191,7 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
       defs.push(F8 + k);
     clobber = true;
     break;
+  case P_TAIL: regs(uses); break;
   case P_RET: regs(uses); break;
   // the kernel keeps every register but r16 (and r28 for a restart)
   case SYSCALL:
@@ -292,7 +294,7 @@ void I860::finalize(MFunc& f) {
     if (fpr)
       odd(pro, s.first, s.second, true);
   }
-  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     if (raOff >= 0)
       epi.push(cfiRestore(mI(LDL, R1, SP, raOff), dwarfReg(R1)));
     for (auto& s : saved) {
@@ -1090,6 +1092,11 @@ struct I860Emitter : Emitter {
       b32(O_CALLI | d << 11);
       slotNop(m);
       break;
+    case P_TAIL:
+      reloc(REL_PC26, RS_FUNC, m.sym);
+      b32(O_BR);
+      slotNop(m);
+      break;
     case P_RET:
       b32(O_BRI | R1 << 11);
       slotNop(m);
@@ -1207,7 +1214,7 @@ const char* I860::regName(u32 r, char* buf) {
 u8 I860::symKind(u16 op) {
   if (op == P_J || op == P_LAB || op == CMPBR || op == BLA)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
   if (op == P_LA || op == P_HA)
     return SYM_DATA;

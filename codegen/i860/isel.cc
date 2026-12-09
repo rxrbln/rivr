@@ -22,6 +22,8 @@ struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool p) : ISel(m, fn, out), pic(p) {
     vec = vecForms;
     nvec = countof(vecForms);
+    foldsData = !pic;
+    findLoops();
   }
   u32 cnt = 0, step = 0;  // bla's registers of the counted loops (CountSet, CountBr)
   bool prime = false;     // LCC to prime before the block's terminator
@@ -82,12 +84,15 @@ struct Sel : ISel {
     }
     case ::Op::Global:
     case ::Op::Func: {
+      if (u32 s = dataReg(i))
+        return s;
       u32 t = newV();
       MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
       m.nd = 1;
       m.r[0] = t;
       m.sym = (u32)i->imm;
       put(m);
+      dataDef(i, t);
       return t;
     }
     default: return v(i);
@@ -212,6 +217,10 @@ struct Sel : ISel {
   // access at the low half ---
 
   bool dispOk(i64 d) override { return fits16(d); }
+  bool dataFold(Inst* g, i64 d, u32 size) override {
+    return !pic && !curInLoop() && M.globals[(u32)g->imm].align >= size && !(d & (size - 1));
+  }
+  bool dataNear(i64 d, u32 size) override { return fits16(d) && !(d & (size - 1)); }
   bool intStore = false;
   u32 indexShifts(u32 size) override { return intStore ? 0 : ISel::indexShifts(size); }
   void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
@@ -228,7 +237,7 @@ struct Sel : ISel {
       m.r[bi] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
-    } else if (!pic && r.base->op == ::Op::Global && M.globals[(u32)r.base->imm].align >= size && !(r.disp & (size - 1))) {
+    } else if (r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
       MInst h = mP(P_HA);
       h.nd = 1;
       h.r[0] = m.r[bi] = newV();
@@ -304,6 +313,20 @@ struct Sel : ISel {
     mf.hasCalls = true;
     if (i->ty != IT_VOID && i->users.n)
       put(mov(v(i), resReg(g.rets[0]), i->ty == IT_F32));
+  }
+  bool tailOk(Inst*) override { return true; }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    MInst c = mP(P_TAIL);
+    for (u32 k = 0; k < av.n; k++) {
+      put(mov(argReg(g.locs[k]), av[k], i->args[k]->ty == IT_F32));
+      c.aux |= argBit(g.locs[k]);
+    }
+    c.sym = (u32)i->imm;
+    put(c);
   }
 
   // trap with the number in r28, arguments in r16-r21, the result in r16;
