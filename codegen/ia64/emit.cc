@@ -4219,9 +4219,10 @@ struct IaEmitter : Emitter {
         refs += m.r[j] == d;
       refs += postInc(m) && m.r[m.nd - 1] == d;
       bool one = m.nd && refs == 1 && ds.n == m.nd && us.n == m.nu && !clob && !m.pred && !m.cfi && !m.creg && !(m.flags & MF_VOL) && m.op != ALLOC;
-      bool ok = false, redef = false;
-      for (u32 r : pool)
-        ok |= one && r == d && tick[d] >= 0;
+      bool rot = kernel.n && kernel[b];
+      bool ok = one && tick[d] >= 0 && d >= 8 && d != SP && d != TP && d != R30 && d != R31 && d < F0 + 128 && d != F0 && d != F1 &&
+                (!rot || ((d < 32 || d >= F0) && d < F0 + 32));
+      bool redef = false;
       // its readers up to the next definition, all in the block
       i32 last = -1;
       for (u32 j = k + 1; ok && j < n; j++) {
