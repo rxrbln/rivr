@@ -8159,7 +8159,12 @@ fn isize main() {
   5.2.4): stable, O(n log n) comparisons, runs of up to 16 by insertion, a
   run already in order merged by one comparison, a buffer of n / 2 values
   (the heapsort before took 1.6x the cycles in `sort`), plus
-  `lower_bound`, `upper_bound`, and `dedup`. `std.errno`: `strerror(e)`, glibc's
+  `lower_bound`, `upper_bound`, and `dedup`. `std.map`
+  (`lib/std/map.rv`): generic open-addressing hash map `Map<K, V>`
+  (power-of-2 capacity, linear probing, backward-shift deletion per Knuth
+  TAOCP vol. 3 6.4 Algorithm R, taking hash and equality functions; `put`,
+  `get`, `has`, `remove`, `clear`, `reserve`, `len`, `capacity`, and slot
+  iteration; `hash_u64`/`eq_u64` helpers). `std.errno`: `strerror(e)`, glibc's
   texts of the errors 1 to 34, the numbers every Linux architecture
   shares (others are "Unknown error").
 - **cut** (`tests/tools/cut.rv`, 282 lines): POSIX and GNU `cut` on that
@@ -8345,7 +8350,7 @@ fn isize main() {
 | `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
 | `codegen/avr/` | AVR (ATmega2560) instruction selection on register pairs, Y frames, encoding, startup stub |
 | `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
-| `lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/str.rv`, `std/unwind.rv` (throw's runtime); `std/string.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
+| `lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/str.rv`, `std/unwind.rv` (throw's runtime); `std/string.rv`, `std/vector.rv`, `std/map.rv`, `std/bufio.rv`, `std/args.rv`, `std/errno.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 | `tests/libm/` | The math library's errors in ulps against the host's libm (`ulp.sh`, `ulp.cc`; `make ulp`) |
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |

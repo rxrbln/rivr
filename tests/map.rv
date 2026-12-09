@@ -1,0 +1,158 @@
+// flags: lib/std/string.rv lib/std/map.rv
+// std.map: insert, lookup, update, delete, rehash/growth, hash collisions,
+// Str keys, iteration, and destructor cleanup
+// modes: base pic obj jit
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn u64 bad_hash(*u64 k) return *k & 3;
+fn u64 str_hash(*Str k) return k.hash();
+fn bool str_eq(*Str a, *Str b) return a.eq(*b);
+
+fn isize test_basic() {
+    Map<u64, i64> m(hash_u64, eq_u64);
+    if (m.len() != 0 || m.capacity() != 0)
+        return 1;
+    u64 k = 42;
+    if (m.get(&k) != null || m.has(&k) || m.remove(&k))
+        return 2;
+
+    if (!m.put(42, 100) || m.len() != 1)
+        return 3;
+    *i64 v = m.get(&k);
+    if (v == null || *v != 100)
+        return 4;
+
+    // update existing key
+    if (m.put(42, 200) || m.len() != 1)
+        return 5;
+    v = m.get(&k);
+    if (v == null || *v != 200)
+        return 6;
+
+    // delete and re-insert
+    if (!m.remove(&k) || m.len() != 0 || m.has(&k) || m.remove(&k))
+        return 7;
+    if (!m.put(42, 300) || *m.get(&k) != 300)
+        return 8;
+
+    m.clear();
+    if (m.len() != 0 || m.has(&k))
+        return 9;
+    0
+}
+
+fn isize test_growth_and_delete() {
+    Map<u64, i64> m(hash_u64, eq_u64);
+    for (u64 i = 0; i < 500; i += 1)
+        if (!m.put(i, (i * 3 + 1) as i64))
+            return 10;
+    if (m.len() != 500)
+        return 11;
+
+    // verify all 500
+    for (u64 i = 0; i < 500; i += 1) {
+        *i64 v = m.get(&i);
+        if (v == null || *v != (i * 3 + 1) as i64)
+            return 12;
+    }
+
+    // delete evens, verify odds remain and evens are gone
+    for (u64 i = 0; i < 500; i += 2)
+        if (!m.remove(&i))
+            return 13;
+    if (m.len() != 250)
+        return 14;
+    for (u64 i = 0; i < 500; i += 1) {
+        *i64 v = m.get(&i);
+        if (i & 1) == 0 {
+            if (v != null)
+                return 15;
+        } else if v == null || *v != (i * 3 + 1) as i64 {
+            return 16;
+        }
+    }
+
+    // iteration sum of remaining values
+    i64 sum = 0;
+    isize count = 0;
+    for (isize s = 0; s < m.capacity(); s += 1) {
+        if m.occupied(s) {
+            sum += *m.val_at(s);
+            count += 1;
+        }
+    }
+    if (count != 250)
+        return 17;
+    i64 expected = 0;
+    for (u64 i = 1; i < 500; i += 2)
+        expected += (i * 3 + 1) as i64;
+    if (sum != expected)
+        return 18;
+    0
+}
+
+fn isize test_collisions() {
+    // adversarial hash forcing long probe chains and wrap-around
+    Map<u64, i64> m(bad_hash, eq_u64);
+    m.reserve(10);
+    for (u64 i = 0; i < 100; i += 1)
+        if (!m.put(i, (i * 7) as i64))
+            return 20;
+    // delete in varying orders to stress backward-shift across wrap-around
+    for (u64 i = 0; i < 100; i += 3)
+        if (!m.remove(&i))
+            return 21;
+    for (u64 i = 0; i < 100; i += 1) {
+        *i64 v = m.get(&i);
+        if i % 3 == 0 {
+            if (v != null)
+                return 22;
+        } else if v == null || *v != (i * 7) as i64 {
+            return 23;
+        }
+    }
+    // re-insert deleted keys
+    for (u64 i = 0; i < 100; i += 3)
+        if (!m.put(i, (i * 11) as i64))
+            return 24;
+    if (m.len() != 100)
+        return 25;
+    for (u64 i = 0; i < 100; i += 1) {
+        *i64 v = m.get(&i);
+        i64 want = if (i % 3 == 0) (i * 11) as i64 else (i * 7) as i64;
+        if (v == null || *v != want)
+            return 26;
+    }
+    0
+}
+
+fn isize test_str_keys() {
+    Map<Str, i64> m(str_hash, str_eq);
+    Str a("alpha");
+    Str b("beta");
+    Str c("gamma");
+    Str d("delta");
+    m.put(a, 1);
+    m.put(b, 2);
+    m.put(c, 3);
+    if (m.len() != 3 || *m.get(&a) != 1 || *m.get(&b) != 2 || *m.get(&c) != 3 || m.has(&d))
+        return 30;
+    m.remove(&b);
+    if (m.has(&b) || *m.get(&a) != 1 || *m.get(&c) != 3)
+        return 31;
+    0
+}
+
+fn isize main() {
+    isize r = test_basic();
+    if (r != 0)
+        return r;
+    r = test_growth_and_delete();
+    if (r != 0)
+        return r;
+    r = test_collisions();
+    if (r != 0)
+        return r;
+    test_str_keys()
+}

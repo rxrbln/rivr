@@ -1,0 +1,145 @@
+// rivr - std.map: open-addressing hash map with linear probing and
+// backward-shift deletion (Knuth, TAOCP vol. 3, 6.4 Algorithm R),
+// on std.sys (alloc, free)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Slot<K, V> {
+    K key;
+    V val;
+    bool used;
+}
+
+// SplitMix64 finalizer for integer keys
+pub fn u64 hash_u64(*u64 k) {
+    u64 x = *k;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb;
+    x ^ (x >> 31)
+}
+
+pub fn bool eq_u64(*u64 a, *u64 b) return *a == *b;
+
+// open-addressing hash map: power-of-2 capacity, linear probing,
+// backward-shift deletion; an empty Map allocates nothing
+pub struct Map<K, V> {
+    private *Slot<K, V> tab;
+    private isize n, cap;
+    private fn u64(*K) hash_fn;
+    private fn bool(*K, *K) eq_fn;
+
+    Map(fn u64(*K) h, fn bool(*K, *K) e) {
+        hash_fn = h;
+        eq_fn = e;
+    }
+
+    ~Map() {
+        free(tab as *u8);
+    }
+
+    fn isize len() return n;
+    fn isize capacity() return cap;
+    fn bool occupied(isize i) return tab[i].used;
+    fn *K key_at(isize i) return &tab[i].key;
+    fn *V val_at(isize i) return &tab[i].val;
+
+    fn clear() {
+        for (isize i = 0; i < cap; i += 1)
+            tab[i].used = false;
+        n = 0;
+    }
+
+    // pointer to value for key, or null if absent
+    fn *V get(*K key) {
+        if (n == 0)
+            return null;
+        isize mask = cap - 1;
+        isize i = (hash_fn(key) & mask as u64) as isize;
+        while tab[i].used {
+            if (eq_fn(&tab[i].key, key))
+                return &tab[i].val;
+            i = (i + 1) & mask;
+        }
+        null
+    }
+
+    fn bool has(*K key) return get(key) != null;
+
+    // insert or update key with val; true if newly inserted
+    fn bool put(K key, V val) {
+        if 10 * (n + 1) > cap * 7 {
+            isize next = if (cap == 0) 16 else cap * 2;
+            rehash(next);
+        }
+        isize mask = cap - 1;
+        isize i = (hash_fn(&key) & mask as u64) as isize;
+        while tab[i].used {
+            if eq_fn(&tab[i].key, &key) {
+                tab[i].val = val;
+                return false;
+            }
+            i = (i + 1) & mask;
+        }
+        tab[i].key = key;
+        tab[i].val = val;
+        tab[i].used = true;
+        n += 1;
+        true
+    }
+
+    // remove key; true if present (backward-shift deletion, Knuth 6.4R)
+    fn bool remove(*K key) {
+        if (n == 0)
+            return false;
+        isize mask = cap - 1;
+        isize i = (hash_fn(key) & mask as u64) as isize;
+        while tab[i].used {
+            if eq_fn(&tab[i].key, key) {
+                n -= 1;
+                isize j = i;
+                while true {
+                    j = (j + 1) & mask;
+                    if (!tab[j].used)
+                        break;
+                    isize h = (hash_fn(&tab[j].key) & mask as u64) as isize;
+                    if ((i - h) & mask) < ((j - h) & mask) {
+                        tab[i] = tab[j];
+                        i = j;
+                    }
+                }
+                tab[i].used = false;
+                return true;
+            }
+            i = (i + 1) & mask;
+        }
+        false
+    }
+
+    fn reserve(isize need) {
+        isize c = if (cap == 0) 16 else cap;
+        while (need * 10 > c * 7)
+            c *= 2;
+        if (c > cap)
+            rehash(c);
+    }
+
+    private fn rehash(isize new_cap) {
+        *Slot<K, V> q = alloc(new_cap as i64 * sizeof(Slot<K, V>) as i64) as *Slot<K, V>;
+        if (q == null)
+            throw "std.map: out of memory";
+        for (isize i = 0; i < new_cap; i += 1)
+            q[i].used = false;
+        isize mask = new_cap - 1;
+        for (isize i = 0; i < cap; i += 1) {
+            if (!tab[i].used)
+                continue;
+            isize j = (hash_fn(&tab[i].key) & mask as u64) as isize;
+            while (q[j].used)
+                j = (j + 1) & mask;
+            q[j] = tab[i];
+        }
+        free(tab as *u8);
+        tab = q;
+        cap = new_cap;
+    }
+}
