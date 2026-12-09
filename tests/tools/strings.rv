@@ -1,0 +1,120 @@
+// driver: tests/tools/strings.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// strings: print the sequences of printable characters in files, as POSIX/GNU strings
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+
+const i64 ENOENT = 2;
+
+struct Opts {
+    i64 min_len;
+    *u8 radix;
+    bool print_name;
+}
+
+Opts o = { .min_len = 4 };
+
+const []Opt OPTS = [
+    { 'f', "print-file-name", null, Kind.Flag, { .flag = &o.print_name },
+    "Print the name of the file before each string" },
+    { 'n', "bytes", "MIN", Kind.Int, { .int = &o.min_len },
+    "Locate & print any sequence of at least MIN printable characters (default 4)" },
+    { 't', "radix", "RADIX", Kind.Str, { .str = &o.radix },
+    "Print the location of the string in base 8, 10 or 16 (o, d, x)" },
+];
+
+fn bool is_str_char(u8 c) return (c >= 0x20 && c <= 0x7e) || c == '\t';
+
+fn put_offset(*Writer w, u64 off, u8 radix) {
+    [32]u8 b;
+    Sink s = { .buf = &b[0], .cap = sizeof(b), .fd = -1 };
+    s.int_(off, radix, 0, 7, -1);
+    w.put(&b[0], s.n);
+    w.byte(' ');
+}
+
+fn emit_run(*Writer w, *u8 label, u64 start, *String run, u8 radix, bool show_name) {
+    if show_name {
+        w.put(label);
+        w.put(": ");
+    }
+    if (radix != 0)
+        put_offset(w, start, radix);
+    w.put(run.view());
+    w.byte('\n');
+}
+
+fn bool strings_fd(*Writer w, i64 fd, *u8 name, isize min_len, u8 radix, bool show_name) {
+    Reader r(fd);
+    Str blk;
+    String run;
+    u64 off = 0, run_start = 0;
+    *u8 label = if (is_dash(name)) "{standard input}" else name;
+
+    while r.chunk(&blk) {
+        for (isize i = 0; i < blk.n; i += 1) {
+            u8 c = blk.p[i];
+            if is_str_char(c) {
+                if (run.len() == 0)
+                    run_start = off;
+                run.push(c);
+            } else {
+                if (run.len() >= min_len)
+                    emit_run(w, label, run_start, &run, radix, show_name);
+                run.clear();
+            }
+            off += 1;
+        }
+    }
+    if (run.len() >= min_len)
+        emit_run(w, label, run_start, &run, radix, show_name);
+    if r.err != 0 {
+        fprintf(2, "strings: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("strings", "[OPTION]... [FILE]...",
+        "Display printable strings in [FILE(s)] (stdin by default).", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.min_len <= 0)
+        fail("invalid minimum string length %d", o.min_len);
+
+    u8 radix = 0;
+    if o.radix != null {
+        u8 c = o.radix[0];
+        if ((c != 'd' && c != 'o' && c != 'x') || o.radix[1] != 0)
+            fail("invalid radix: '%s'", o.radix);
+        radix = c;
+    }
+
+    Inputs in(&a, 0);
+    Writer w(1);
+    bool ok = true;
+
+    while in.next() {
+        if in.fd < 0 {
+            *u8 msg = if (in.fd == -ENOENT) "No such file" else strerror(in.fd);
+            fprintf(2, "strings: '%s': %s\n", in.name, msg);
+            ok = false;
+            continue;
+        }
+        if (!strings_fd(&w, in.fd, in.name, o.min_len as isize, radix, o.print_name))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "strings: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}

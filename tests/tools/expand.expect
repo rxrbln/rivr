@@ -1,0 +1,32 @@
+==  <a
+-- exit 0
+        a       b
+        c               d
+1234567 x
+== -t 4 <a
+-- exit 0
+    a   b
+    c       d
+1234567 x
+== -i <a
+-- exit 0
+        a	b
+        c		d
+1234567	x
+== -i -t 4 <a
+-- exit 0
+    a	b
+    c		d
+1234567	x
+== -t 3,8,12 <b
+-- exit 0
+a  b    c   d
+== @a @b <a
+-- exit 0
+        a       b
+        c               d
+1234567 x
+a       b       c       d
+== @missing <a
+-- exit 1
+E: expand: missing: No such file or directory

@@ -1,0 +1,46 @@
+== -w 15 <a
+-- exit 0
+The quick brown
+ fox jumps over
+ the lazy dog.
+
+== -s -w 15 <a
+-- exit 0
+The quick 
+brown fox 
+jumps over the 
+lazy dog.
+
+== -w 10 <num
+-- exit 0
+1234567890
+1234567890
+12345
+
+== -w 10 <tab
+-- exit 0
+a	b
+	c
+	d
+
+== -b -w 4 <tab
+-- exit 0
+a	b	
+c	d
+
+== -w 3 <nonl
+-- exit 0
+sho
+rt
+== -w 20 @a @num <a
+-- exit 0
+The quick brown fox 
+jumps over the lazy 
+dog.
+12345678901234567890
+12345
+
+== @missing <a
+-- exit 1
+
+E: fold: missing: No such file or directory

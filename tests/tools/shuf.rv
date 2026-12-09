@@ -1,0 +1,233 @@
+// driver: tests/tools/shuf.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// shuf: generate random permutations, as GNU shuf
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Opts {
+    bool echo_args, repeat, zero_term;
+    *u8 range_str, rand_src;
+    i64 head_count;
+}
+
+Opts o = { .head_count = -1 };
+
+const []Opt OPTS = [
+    { 'e', "echo", null, Kind.Flag, { .flag = &o.echo_args }, "treat each ARG as an input line" },
+    { 'i', "input-range", "LO-HI", Kind.Str, { .str = &o.range_str },
+    "treat each number LO through HI as an input line" },
+    { 'n', "head-count", "COUNT", Kind.Int, { .int = &o.head_count },
+    "output at most COUNT lines" },
+    { 'r', "repeat", null, Kind.Flag, { .flag = &o.repeat }, "output lines can be repeated" },
+    { 'z', "zero-terminated", null, Kind.Flag, { .flag = &o.zero_term },
+    "line delimiter is NUL, not newline" },
+    { 0, "random-source", "FILE", Kind.Str, { .str = &o.rand_src }, "get random bytes from FILE" },
+];
+
+// xoshiro256** seeded from /dev/urandom or --random-source=FILE
+struct Rng {
+    [4]u64 s;
+    i64 src_fd;
+    bool use_file;
+
+    fn bool init(*u8 src) {
+        *u8 path = if (src != null) src else "/dev/urandom";
+        i64 fd = open(path, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "shuf: %s: %s\n", path, strerror(fd));
+            return false;
+        }
+        [32]u8 seed;
+        isize got = 0;
+        while got < sizeof(seed) {
+            i64 r = read(fd, &seed[got], (sizeof(seed) - got) as i64);
+            if r <= 0 {
+                if src != null {
+                    // deterministic wrap-fill if random-source file is shorter than 32 bytes
+                    for (isize k = got; k < sizeof(seed); k += 1)
+                        seed[k] = if (got > 0) seed[k % got] else (k as u8);
+                    break;
+                }
+                close(fd);
+                fprintf(2, "shuf: %s: end of file\n", path);
+                return false;
+            }
+            got += r as isize;
+        }
+        close(fd);
+        for (isize i = 0; i < 4; i += 1) {
+            u64 v = 0;
+            for (isize b = 0; b < 8; b += 1)
+                v = (v << 8) | seed[i * 8 + b] as u64;
+            s[i] = v;
+        }
+        if (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+            s[0] = 0x9e3779b97f4a7c15;
+        true
+    }
+
+    fn u64 next() {
+        u64 res = ((s[1] * 5) <<< 7) * 9;
+        u64 t = s[1] << 17;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = s[3] <<< 45;
+        res
+    }
+
+    // uniform in [0, bound)
+    fn u64 below(u64 bound) {
+        if (bound <= 1)
+            return 0;
+        u64 threshold = (0 - bound) % bound;
+        while true {
+            u64 r = next();
+            if (r >= threshold)
+                return r % bound;
+        }
+    }
+}
+
+struct Line {
+    isize start, len;
+}
+
+fn bool parse_range(*u8 s, *i64 lo, *i64 hi) {
+    Str v(s);
+    isize dash = v.find_byte('-', 0);
+    if (dash <= 0 || dash + 1 >= v.n)
+        return false;
+    Str s_lo = v.slice(0, dash);
+    Str s_hi = v.from(dash + 1);
+    i64 a, bool oka = s_lo.to_i64();
+    i64 b, bool okb = s_hi.to_i64();
+    if (!oka || !okb || a < 0 || b < 0 || a > b)
+        return false;
+    *lo = a;
+    *hi = b;
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("shuf", "[OPTION]... [FILE]",
+        "Write a random permutation of the input lines to standard output.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.echo_args && o.range_str != null)
+        fail("cannot combine -e and -i options");
+    if (a.given("n") > 0 && o.head_count < 0)
+        fail("invalid line count: '%d'", o.head_count);
+
+    Rng rng;
+    if (!rng.init(o.rand_src))
+        return 1;
+
+    u8 delim = if (o.zero_term) 0 else '\n';
+    String buf;
+    Vec<Line> lines;
+
+    if o.echo_args {
+        for (isize i = 0; i < a.operands; i += 1) {
+            isize st = buf.len();
+            buf.append(a.operand(i));
+            Line l = { .start = st, .len = buf.len() - st };
+            lines.push(l);
+        }
+    } else if o.range_str != null {
+        if (a.operands > 0)
+            usage_error("extra operand '%s'", a.operand(0));
+        i64 lo = 0, hi = 0;
+        if (!parse_range(o.range_str, &lo, &hi))
+            fail("invalid input range: '%s'", o.range_str);
+        for (i64 v = lo; v <= hi; v += 1) {
+            isize st = buf.len();
+            buf.append(v);
+            Line l = { .start = st, .len = buf.len() - st };
+            lines.push(l);
+        }
+    } else {
+        if (a.operands > 1)
+            usage_error("extra operand '%s'", a.operand(1));
+        *u8 name = if (a.operands == 1) a.operand(0) else "-";
+        bool is_in = is_dash(name);
+        i64 fd = if (is_in) 0 else open(name, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "shuf: %s: %s\n", name, strerror(fd));
+            return 1;
+        }
+        Reader r(fd);
+        bool rok = r.read_all(&buf);
+        if (!is_in)
+            close(fd);
+        if !rok {
+            fprintf(2, "shuf: %s: %s\n", name, strerror(r.err));
+            return 1;
+        }
+        Str v = buf.view();
+        isize pos = 0;
+        while pos < v.n {
+            isize hit = v.find_byte(delim, pos);
+            if hit < 0 {
+                Line l = { .start = pos, .len = v.n - pos };
+                lines.push(l);
+                break;
+            }
+            Line l = { .start = pos, .len = hit - pos };
+            lines.push(l);
+            pos = hit + 1;
+        }
+    }
+
+    isize n = lines.len();
+    Writer w(1);
+    if n == 0 {
+        if o.repeat && (o.head_count < 0 || o.head_count > 0) {
+            fprintf(2, "shuf: no lines to repeat\n");
+            return 1;
+        }
+        return 0;
+    }
+
+    if o.repeat {
+        if (o.head_count == 0)
+            return 0;
+        i64 count = if (o.head_count > 0) o.head_count else n as i64;
+        for (i64 i = 0; i < count; i += 1) {
+            isize idx = rng.below(n as u64) as isize;
+            *Line l = lines.at(idx);
+            w.put(&buf.c()[l.start], l.len);
+            w.byte(delim);
+        }
+    } else {
+        isize out_n = if (o.head_count >= 0 && o.head_count <
+            n as i64) o.head_count as isize else n;
+        // Fisher-Yates partial shuffle
+        for (isize i = 0; i < out_n; i += 1) {
+            isize j = i + rng.below((n - i) as u64) as isize;
+            Line tmp = *lines.at(i);
+            *lines.at(i) = *lines.at(j);
+            *lines.at(j) = tmp;
+            *Line l = lines.at(i);
+            w.put(&buf.c()[l.start], l.len);
+            w.byte(delim);
+        }
+    }
+
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "shuf: write error: %s\n", strerror(w.err));
+        return 1;
+    }
+    0
+}

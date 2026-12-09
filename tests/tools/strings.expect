@@ -1,0 +1,40 @@
+==  <bin
+-- exit 0
+hello world
+bar	baz
+test1234
+== -n 3 <bin
+-- exit 0
+hello world
+foo
+bar	baz
+test1234
+== -t d @bin <bin
+-- exit 0
+      5 hello world
+     23 bar	baz
+     32 test1234
+== -t o @bin <bin
+-- exit 0
+      5 hello world
+     27 bar	baz
+     40 test1234
+== -t x @bin <bin
+-- exit 0
+      5 hello world
+     17 bar	baz
+     20 test1234
+== -f @bin @small <bin
+-- exit 0
+bin: hello world
+bin: bar	baz
+bin: test1234
+small: defg
+== -f <bin
+-- exit 0
+{standard input}: hello world
+{standard input}: bar	baz
+{standard input}: test1234
+== @missing <bin
+-- exit 1
+E: strings: 'missing': No such file

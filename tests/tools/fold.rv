@@ -1,0 +1,132 @@
+// driver: tests/tools/fold.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// fold: wrap each input line to fit in specified width, as POSIX and GNU fold
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Opts {
+    bool bytes, spaces;
+    i64 width;
+}
+
+Opts o = { .width = 80 };
+
+const []Opt OPTS = [
+    { 'b', "bytes", null, Kind.Flag, { .flag = &o.bytes }, "count bytes rather than columns" },
+    { 's', "spaces", null, Kind.Flag, { .flag = &o.spaces }, "break at spaces" },
+    { 'w', "width", "WIDTH", Kind.Int, { .int = &o.width }, "use WIDTH columns instead of 80" },
+];
+
+fn isize adjust_col(isize col, u8 c, bool bytes) {
+    if (bytes)
+        return col + 1;
+    if (c == 8)
+        return if (col > 0) col - 1 else 0;
+    if (c == '\r')
+        return 0;
+    if (c == '\t')
+        return col + (8 - (col & 7));
+    col + 1
+}
+
+fn isize recompute_col(Str s, bool bytes) {
+    isize col = 0;
+    for (isize i = 0; i < s.n; i += 1)
+        col = adjust_col(col, s.p[i], bytes);
+    col
+}
+
+fn bool fold_fd(*Writer w, i64 fd, *u8 name, isize width, bool bytes, bool spaces) {
+    Reader r(fd);
+    Str blk;
+    String buf;
+    isize col = 0;
+
+    while r.chunk(&blk) {
+        for (isize i = 0; i < blk.n; i += 1) {
+            u8 c = blk.p[i];
+            if c == '\n' {
+                w.put(buf.view());
+                w.byte('\n');
+                buf.clear();
+                col = 0;
+                continue;
+            }
+
+            isize next_col = adjust_col(col, c, bytes);
+            if next_col > width && buf.len() > 0 {
+                if spaces {
+                    isize sp = -1;
+                    Str v = buf.view();
+                    for (isize j = v.n - 1; j >= 0; j -= 1) {
+                        if v.p[j] == ' ' || v.p[j] == '\t' {
+                            sp = j;
+                            break;
+                        }
+                    }
+                    if sp >= 0 {
+                        w.put(v.slice(0, sp + 1));
+                        w.byte('\n');
+                        buf.erase(0, sp + 1);
+                        col = recompute_col(buf.view(), bytes);
+                    } else {
+                        w.put(v);
+                        w.byte('\n');
+                        buf.clear();
+                        col = 0;
+                    }
+                } else {
+                    w.put(buf.view());
+                    w.byte('\n');
+                    buf.clear();
+                    col = 0;
+                }
+                next_col = adjust_col(col, c, bytes);
+            }
+            buf.push(c);
+            col = next_col;
+        }
+    }
+    if (buf.len() > 0)
+        w.put(buf.view());
+    if r.err != 0 {
+        fprintf(2, "fold: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("fold", "[OPTION]... [FILE]...",
+        "Wrap input lines in each FILE, writing to standard output.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.width <= 0)
+        fail("invalid number of columns: '%d'", o.width);
+
+    Inputs in(&a, 0);
+    Writer w(1);
+    bool ok = true;
+
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "fold: %s: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        if (!fold_fd(&w, in.fd, in.name, o.width as isize, o.bytes, o.spaces))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "fold: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}

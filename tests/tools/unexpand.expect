@@ -1,0 +1,30 @@
+==  <a
+-- exit 0
+<TAB>a        b
+    c    d
+1234567 a
+123456  a
+== -a <a
+-- exit 0
+<TAB>a<TAB> b
+    c<TAB> d
+1234567 a
+123456<TAB>a
+== -t 4 <a
+-- exit 0
+<TAB><TAB>a<TAB><TAB> b
+<TAB>c<TAB> d
+1234567 a
+123456<TAB>a
+== -t 4 --first-only <a
+-- exit 0
+<TAB><TAB>a        b
+<TAB>c    d
+1234567 a
+123456  a
+== -t 3,9,13 <b
+-- exit 0
+<TAB>a<TAB>b<TAB>c
+== @missing <a
+-- exit 1
+E: unexpand: missing: No such file or directory

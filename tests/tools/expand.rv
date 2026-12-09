@@ -1,0 +1,138 @@
+// driver: tests/tools/expand.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// expand: convert tabs to spaces, as POSIX and GNU expand
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Opts {
+    bool initial;
+    *u8 tabs;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'i', "initial", null, Kind.Flag, { .flag = &o.initial },
+    "do not convert tabs after non blanks" },
+    { 't', "tabs", "LIST", Kind.Str, { .str = &o.tabs },
+    "have tabs N characters apart, or comma separated list of explicit tab positions" },
+];
+
+fn bool parse_tabs(*u8 s, *Vec<isize> stops) {
+    if s == null {
+        stops.push(8);
+        return true;
+    }
+    isize i = 0;
+    while s[i] != 0 {
+        while (s[i] == ',' || s[i] == ' ')
+            i += 1;
+        if (s[i] == 0)
+            break;
+        isize start = i;
+        while (s[i] != 0 && s[i] != ',' && s[i] != ' ')
+            i += 1;
+        Str tok(&s[start], i - start);
+        i64 v, bool ok = tok.to_i64();
+        if !ok || v <= 0 {
+            fprintf(2, "expand: tab size contains invalid character(s): '%s'\n", s);
+            return false;
+        }
+        if !stops.empty() && v as isize <= *stops.at(stops.len() - 1) {
+            fprintf(2, "expand: tab sizes must be ascending\n");
+            return false;
+        }
+        stops.push(v as isize);
+    }
+    if (stops.empty())
+        stops.push(8);
+    true
+}
+
+fn isize next_tab_col(isize col, *Vec<isize> stops) {
+    if stops.len() == 1 {
+        isize t = *stops.at(0);
+        return col + (t - col % t);
+    }
+    for (isize i = 0; i < stops.len(); i += 1) {
+        isize t = *stops.at(i);
+        if (t > col)
+            return t;
+    }
+    col + 1
+}
+
+fn bool expand_fd(*Writer w, i64 fd, *u8 name, *Vec<isize> stops, bool initial) {
+    Reader r(fd);
+    Str blk;
+    isize col = 0;
+    bool leading = true;
+
+    while r.chunk(&blk) {
+        for (isize i = 0; i < blk.n; i += 1) {
+            u8 c = blk.p[i];
+            if c == '\t' && (!initial || leading) {
+                isize next = next_tab_col(col, stops);
+                for (isize k = col; k < next; k += 1)
+                    w.byte(' ');
+                col = next;
+            } else {
+                w.byte(c);
+                if c == '\n' {
+                    col = 0;
+                    leading = true;
+                } else if c == 8 {
+                    if (col > 0)
+                        col -= 1;
+                } else {
+                    col += 1;
+                    if (c != ' ' && c != '\t')
+                        leading = false;
+                }
+            }
+        }
+    }
+    if r.err != 0 {
+        fprintf(2, "expand: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("expand", "[OPTION]... [FILE]...",
+        "Convert tabs in each FILE to spaces, writing to standard output.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    Vec<isize> stops;
+    if (!parse_tabs(o.tabs, &stops))
+        return 1;
+
+    Inputs in(&a, 0);
+    Writer w(1);
+    bool ok = true;
+
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "expand: %s: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        if (!expand_fd(&w, in.fd, in.name, &stops, o.initial))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "expand: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}

@@ -1,0 +1,176 @@
+// driver: tests/tools/unexpand.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// unexpand: convert spaces to tabs, as POSIX and GNU unexpand
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Opts {
+    bool all, first_only;
+    *u8 tabs;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'a', "all", null, Kind.Flag, { .flag = &o.all },
+    "convert all blanks, instead of just initial blanks" },
+    { 0, "first-only", null, Kind.Flag, { .flag = &o.first_only },
+    "convert only leading sequences of blanks (overrides -a)" },
+    { 't', "tabs", "LIST", Kind.Str, { .str = &o.tabs },
+    "have tabs N characters apart, or comma separated list of explicit tab positions" },
+];
+
+fn bool parse_tabs(*u8 s, *Vec<isize> stops) {
+    if s == null {
+        stops.push(8);
+        return true;
+    }
+    isize i = 0;
+    while s[i] != 0 {
+        while (s[i] == ',' || s[i] == ' ')
+            i += 1;
+        if (s[i] == 0)
+            break;
+        isize start = i;
+        while (s[i] != 0 && s[i] != ',' && s[i] != ' ')
+            i += 1;
+        Str tok(&s[start], i - start);
+        i64 v, bool ok = tok.to_i64();
+        if !ok || v <= 0 {
+            fprintf(2, "unexpand: tab size contains invalid character(s): '%s'\n", s);
+            return false;
+        }
+        if !stops.empty() && v as isize <= *stops.at(stops.len() - 1) {
+            fprintf(2, "unexpand: tab sizes must be ascending\n");
+            return false;
+        }
+        stops.push(v as isize);
+    }
+    if (stops.empty())
+        stops.push(8);
+    true
+}
+
+// next tab stop > col, or -1 if beyond explicit tab list
+fn isize next_tab_col(isize col, *Vec<isize> stops) {
+    if stops.len() == 1 {
+        isize t = *stops.at(0);
+        return col + (t - col % t);
+    }
+    for (isize i = 0; i < stops.len(); i += 1) {
+        isize t = *stops.at(i);
+        if (t > col)
+            return t;
+    }
+    -1
+}
+
+fn flush_blanks(*Writer w, *String blanks, isize start_col, isize end_col, *Vec<isize> stops) {
+    if (blanks.len() == 0)
+        return;
+    if blanks.len() == 1 && blanks.at(0) == ' ' {
+        w.byte(' ');
+        blanks.clear();
+        return;
+    }
+    isize cur = start_col;
+    while cur < end_col {
+        isize nt = next_tab_col(cur, stops);
+        if nt > cur && nt <= end_col {
+            w.byte('\t');
+            cur = nt;
+        } else {
+            w.byte(' ');
+            cur += 1;
+        }
+    }
+    blanks.clear();
+}
+
+fn bool unexpand_fd(*Writer w, i64 fd, *u8 name, *Vec<isize> stops, bool convert_all) {
+    Reader r(fd);
+    Str blk;
+    String blanks;
+    isize col = 0, bstart = 0;
+    bool convert = true;
+
+    while r.chunk(&blk) {
+        for (isize i = 0; i < blk.n; i += 1) {
+            u8 c = blk.p[i];
+            if convert && (c == ' ' || c == '\t') {
+                if (blanks.len() == 0)
+                    bstart = col;
+                blanks.push(c);
+                if c == ' ' {
+                    col += 1;
+                } else {
+                    isize nt = next_tab_col(col, stops);
+                    col = if (nt > col) nt else col + 1;
+                }
+                continue;
+            }
+            if (blanks.len() > 0)
+                flush_blanks(w, &blanks, bstart, col, stops);
+            w.byte(c);
+            if c == '\n' {
+                col = 0;
+                convert = true;
+            } else if c == 8 {
+                if (col > 0)
+                    col -= 1;
+                if (!convert_all)
+                    convert = false;
+            } else {
+                col += 1;
+                if (!convert_all)
+                    convert = false;
+            }
+        }
+    }
+    if (blanks.len() > 0)
+        flush_blanks(w, &blanks, bstart, col, stops);
+    if r.err != 0 {
+        fprintf(2, "unexpand: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("unexpand", "[OPTION]... [FILE]...",
+        "Convert blanks in each FILE to tabs, writing to standard output.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    Vec<isize> stops;
+    if (!parse_tabs(o.tabs, &stops))
+        return 1;
+
+    bool convert_all = (o.all || o.tabs != null) && !o.first_only;
+    Inputs in(&a, 0);
+    Writer w(1);
+    bool ok = true;
+
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "unexpand: %s: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        if (!unexpand_fd(&w, in.fd, in.name, &stops, convert_all))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "unexpand: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}
