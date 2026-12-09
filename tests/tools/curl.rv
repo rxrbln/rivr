@@ -1,0 +1,487 @@
+// driver: tests/tools/curl.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// curl: transfer a URL over HTTP/1.1
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.bufio;
+import std.errno;
+import std.net;
+import std.string;
+import std.vector;
+
+const i64 EINTR = 4;
+const isize MAX_REDIRECTS = 10;
+
+struct Url {
+    String host, path;
+    u16 port;
+}
+
+// parse http://host[:port][/path] into u; returns 0 on success, -1 on
+// unsupported https://, -2 on malformed URL
+fn i64 parse_url(Str raw, *Url u) {
+    Str https("https://");
+    Str http("http://");
+    if (raw.starts_with(https))
+        return -1;
+    if (!raw.starts_with(http))
+        return -2;
+    Str rest = raw.from(http.n);
+    isize slash = rest.find_byte('/', 0);
+    Str auth = rest;
+    Str path("/");
+    if slash >= 0 {
+        auth = rest.slice(0, slash);
+        path = rest.from(slash);
+    }
+
+    isize colon = auth.find_byte(':', 0);
+    Str host = auth;
+    if (colon >= 0)
+        host = auth.slice(0, colon);
+    if (host.n == 0)
+        return -2;
+    u16 port = 80;
+    if colon >= 0 {
+        Str ps = auth.from(colon + 1);
+        i64 p = 0;
+        bool ok = false;
+        p, ok = ps.to_i64();
+        if (!ok || p < 1 || p > 65535)
+            return -2;
+        port = p as u16;
+    }
+
+    u.host.clear();
+    u.host.append(host);
+    u.path.clear();
+    u.path.append(path);
+    u.port = port;
+    0
+}
+
+// resolve a redirect Location against the current URL
+fn i64 apply_location(Str loc, *Url u) {
+    Str http("http://");
+    Str https("https://");
+    if (loc.starts_with(http) || loc.starts_with(https))
+        return parse_url(loc, u);
+    u.path.clear();
+    if (loc.n == 0 || loc.p[0] != '/')
+        u.path.push('/');
+    u.path.append(loc);
+    0
+}
+
+// buffered socket reader supporting exact byte counts and line reading
+struct HttpReader {
+    i64 fd, err;
+    [16384]u8 buf;
+    isize pos, end;
+    bool eof;
+
+    HttpReader(i64 f) {
+        fd = f;
+    }
+
+    fn bool fill() {
+        pos = 0;
+        end = 0;
+        while true {
+            i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+            if r > 0 {
+                end = r as isize;
+                return true;
+            }
+            if r == 0 {
+                eof = true;
+                return false;
+            }
+            if r != -EINTR {
+                err = r;
+                return false;
+            }
+        }
+        false
+    }
+
+    fn bool read_line(*String out) {
+        out.clear();
+        while true {
+            if pos < end {
+                Str v(&buf[pos], end - pos);
+                isize nl = v.find_byte('\n', 0);
+                if nl >= 0 {
+                    Str part(&buf[pos], nl + 1);
+                    out.append(part);
+                    pos += nl + 1;
+                    return true;
+                }
+                out.append(v);
+                pos = end;
+            }
+            if (!fill())
+                return out.len() > 0;
+        }
+        false
+    }
+
+    fn bool read_exact(i64 n, *Writer out) {
+        i64 left = n;
+        while left > 0 {
+            if (pos == end && !fill())
+                return false;
+            isize avail = end - pos;
+            isize take = if (left < avail as i64) left as isize else avail;
+            out.bytes(&buf[pos], take);
+            pos += take;
+            left -= take as i64;
+        }
+        true
+    }
+
+    fn copy_to_eof(*Writer out) {
+        while true {
+            if pos < end {
+                out.bytes(&buf[pos], end - pos);
+                pos = end;
+            }
+            if (!fill())
+                break;
+        }
+    }
+}
+
+fn Str strip_crlf(Str s) {
+    Str a = s.strip_suffix('\n');
+    a.strip_suffix('\r')
+}
+
+fn bool parse_hex(Str s, *i64 out) {
+    isize i = 0;
+    while (i < s.n && is_space(s.p[i]))
+        i += 1;
+    if (i >= s.n)
+        return false;
+    i64 v = 0;
+    isize digits = 0;
+    while i < s.n {
+        u8 c = s.p[i];
+        i64 d = -1;
+        if (c >= '0' && c <= '9')
+            d = (c - '0') as i64;
+        else if (c >= 'a' && c <= 'f')
+            d = (c - 'a' + 10) as i64;
+        else if (c >= 'A' && c <= 'F')
+            d = (c - 'A' + 10) as i64;
+        else
+            break;
+        v = v * 16 + d;
+        digits += 1;
+        i += 1;
+    }
+    if (digits == 0)
+        return false;
+    *out = v;
+    true
+}
+
+fn bool has_header(*Vec<*u8> headers, *u8 name) {
+    Str target(name);
+    for (isize i = 0; i < headers.len(); i += 1) {
+        Str h(headers.data()[i]);
+        isize col = h.find_byte(':', 0);
+        if col > 0 {
+            Str k = h.slice(0, col);
+            Str kt = k.trim();
+            if (kt.cmp_icase(target) == 0)
+                return true;
+        }
+    }
+    false
+}
+
+fn bool contains_icase(Str hay, Str needle) {
+    if (needle.n == 0)
+        return true;
+    for (isize i = 0; i + needle.n <= hay.n; i += 1) {
+        Str sub = hay.slice(i, i + needle.n);
+        if (sub.cmp_icase(needle) == 0)
+            return true;
+    }
+    false
+}
+
+fn i64 parse_status(Str line) {
+    isize sp = line.find_byte(' ', 0);
+    if (sp < 0)
+        return -1;
+    while (sp < line.n && line.p[sp] == ' ')
+        sp += 1;
+    if (sp + 3 > line.n)
+        return -1;
+    Str code = line.slice(sp, sp + 3);
+    i64 v = 0;
+    bool ok = false;
+    v, ok = code.to_i64();
+    if (ok) v else -1
+}
+
+pub fn isize main(isize argc, **u8 argv) {
+    *u8 req_method = null, data = null, out_path = null, ua = null;
+    bool head = false, include = false, silent = false, fail_http = false, location = false;
+    Vec<*u8> headers;
+
+    []Opt opts = [
+        { 'X', "request", "METHOD", Kind.Str, { .str = &req_method },
+        "specify request method to use" },
+        { 'H', "header", "HEADER", Kind.List, { .list = &headers },
+        "pass custom header to server" },
+        { 'd', "data", "DATA", Kind.Str, { .str = &data }, "HTTP POST data" },
+        { 'I', "head", null, Kind.Flag, { .flag = &head }, "show document info only" },
+        { 'i', "include", null, Kind.Flag, { .flag = &include },
+        "include response headers in the output" },
+        { 'o', "output", "FILE", Kind.Str, { .str = &out_path },
+        "write output to FILE instead of stdout" },
+        { 's', "silent", null, Kind.Flag, { .flag = &silent }, "silent mode" },
+        { 'f', "fail", null, Kind.Flag, { .flag = &fail_http },
+        "fail with exit code 22 on HTTP errors (>= 400)" },
+        { 'L', "location", null, Kind.Flag, { .flag = &location }, "follow redirects" },
+        { 'A', "user-agent", "NAME", Kind.Str, { .str = &ua }, "send User-Agent NAME to server" },
+    ];
+
+    Args a("curl", "[OPTION]... URL", "Transfer a URL over HTTP/1.1.", &opts[0],
+        sizeof(opts) / sizeof(Opt));
+    a.parse(argc, argv);
+
+    if (a.operands < 1)
+        usage_error("no URL specified");
+
+    Url url;
+    Str raw_url(a.operand(0));
+    i64 pr = parse_url(raw_url, &url);
+    if pr == -1 {
+        fprintf(2, "curl: unsupported protocol: https\n");
+        return 1;
+    }
+    if pr < 0 {
+        fprintf(2, "curl: malformed URL: %s\n", a.operand(0));
+        return 3;
+    }
+
+    *u8 method = if (req_method != null) req_method else if (head) "HEAD" else if (data !=
+        null) "POST" else "GET";
+    *u8 body = data;
+    *u8 agent = if (ua != null) ua else "rivr-curl/0.1";
+
+    for (isize redir = 0; redir <= MAX_REDIRECTS; redir += 1) {
+        u32 ip = 0;
+        if !resolve_ipv4(url.host.view(), &ip) {
+            if (!silent)
+                fprintf(2, "curl: could not resolve host: %s\n", url.host.c());
+            return 6;
+        }
+        i64 sock = tcp_connect(ip, url.port);
+        if sock < 0 {
+            if (!silent)
+                fprintf(2, "curl: failed to connect to %s:%d: %s\n", url.host.c(), url.port as i64,
+                    strerror(sock));
+            return 7;
+        }
+
+        // build and send HTTP/1.1 request
+        {
+            Writer req(sock);
+            req.cstr(method);
+            req.byte(' ');
+            req.put(url.path.view());
+            req.cstr(" HTTP/1.1\r\nHost: ");
+            req.put(url.host.view());
+            if url.port != 80 {
+                req.byte(':');
+                req.u64(url.port as u64);
+            }
+            req.cstr("\r\nUser-Agent: ");
+            req.cstr(agent);
+            req.cstr("\r\nAccept: */*\r\nConnection: close\r\n");
+            for (isize i = 0; i < headers.len(); i += 1) {
+                req.cstr(headers.data()[i]);
+                req.cstr("\r\n");
+            }
+            Str mstr(method);
+            bool send_body = body != null && !mstr.eq_c("GET") && !mstr.eq_c("HEAD");
+            if send_body {
+                if (!has_header(&headers, "Content-Type"))
+                    req.cstr("Content-Type: application/x-www-form-urlencoded\r\n");
+                req.cstr("Content-Length: ");
+                req.u64(strlen(body) as u64);
+                req.cstr("\r\n");
+            }
+            req.cstr("\r\n");
+            if (send_body)
+                req.cstr(body);
+            req.flush();
+            if req.err != 0 {
+                if (!silent)
+                    fprintf(2, "curl: send failed: %s\n", strerror(req.err));
+                close(sock);
+                return 55;
+            }
+        }
+
+        // read status line and headers
+        HttpReader hr(sock);
+        String line, hdr_buf, loc_hdr;
+        if !hr.read_line(&line) {
+            if (!silent)
+                fprintf(2, "curl: empty reply from server\n");
+            close(sock);
+            return 52;
+        }
+        hdr_buf.append(line.view());
+        i64 status = parse_status(strip_crlf(line.view()));
+        if status < 0 {
+            if (!silent)
+                fprintf(2, "curl: malformed HTTP response\n");
+            close(sock);
+            return 1;
+        }
+
+        bool has_cl = false, chunked = false;
+        i64 content_len = 0;
+        Str cl_key("Content-Length");
+        Str te_key("Transfer-Encoding");
+        Str loc_key("Location");
+        Str chunked_kw("chunked");
+
+        while hr.read_line(&line) {
+            hdr_buf.append(line.view());
+            Str stripped = strip_crlf(line.view());
+            if (stripped.n == 0)
+                break;
+            isize col = stripped.find_byte(':', 0);
+            if col > 0 {
+                Str kraw = stripped.slice(0, col);
+                Str k = kraw.trim();
+                Str vraw = stripped.from(col + 1);
+                Str v = vraw.trim();
+                if k.cmp_icase(cl_key) == 0 {
+                    i64 n = 0;
+                    bool ok = false;
+                    n, ok = v.to_i64();
+                    if ok && n >= 0 {
+                        has_cl = true;
+                        content_len = n;
+                    }
+                } else if k.cmp_icase(te_key) == 0 {
+                    if (contains_icase(v, chunked_kw))
+                        chunked = true;
+                } else if k.cmp_icase(loc_key) == 0 {
+                    loc_hdr.clear();
+                    loc_hdr.append(v);
+                }
+            }
+        }
+
+        bool is_redir = status == 301 || status == 302 || status == 303 || status == 307 ||
+            status == 308;
+        if location && is_redir && loc_hdr.len() > 0 {
+            close(sock);
+            if redir == MAX_REDIRECTS {
+                if (!silent)
+                    fprintf(2, "curl: maximum (%d) redirects followed\n", MAX_REDIRECTS as i64);
+                return 47;
+            }
+            i64 lr = apply_location(loc_hdr.view(), &url);
+            if lr == -1 {
+                if (!silent)
+                    fprintf(2, "curl: unsupported protocol: https\n");
+                return 1;
+            }
+            if lr < 0 {
+                if (!silent)
+                    fprintf(2, "curl: malformed redirect URL: %s\n", loc_hdr.c());
+                return 3;
+            }
+            if status == 303 || ((status == 301 || status == 302) && body != null) {
+                method = "GET";
+                body = null;
+            }
+            continue;
+        }
+
+        if fail_http && status >= 400 {
+            close(sock);
+            if (!silent)
+                fprintf(2, "curl: (22) The requested URL returned error: %d\n", status);
+            return 22;
+        }
+
+        i64 out_fd = 1;
+        if out_path != null {
+            out_fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+            if out_fd < 0 {
+                if (!silent)
+                    fprintf(2, "curl: %s: %s\n", out_path, strerror(out_fd));
+                close(sock);
+                return 23;
+            }
+        }
+
+        {
+            Writer w(out_fd);
+            if (include || head)
+                w.put(hdr_buf.view());
+
+            Str mstr(method);
+            bool no_body = head || mstr.eq_c("HEAD") || status == 204 || status == 304;
+            if !no_body {
+                if chunked {
+                    while hr.read_line(&line) {
+                        Str s = strip_crlf(line.view());
+                        isize semi = s.find_byte(';', 0);
+                        if (semi >= 0)
+                            s = s.slice(0, semi);
+                        i64 sz = 0;
+                        if (!parse_hex(s, &sz))
+                            break;
+                        if sz == 0 {
+                            while hr.read_line(&line) {
+                                Str tr = strip_crlf(line.view());
+                                if (tr.n == 0)
+                                    break;
+                            }
+                            break;
+                        }
+                        if (!hr.read_exact(sz, &w))
+                            break;
+                        hr.read_line(&line);
+                    }
+                } else if has_cl {
+                    hr.read_exact(content_len, &w);
+                } else {
+                    hr.copy_to_eof(&w);
+                }
+            }
+            w.flush();
+            if w.err != 0 {
+                if (!silent)
+                    fprintf(2, "curl: write error: %s\n", strerror(w.err));
+                if (out_fd != 1)
+                    close(out_fd);
+                close(sock);
+                return 23;
+            }
+        }
+
+        if (out_fd != 1)
+            close(out_fd);
+        close(sock);
+        return 0;
+    }
+
+    0
+}

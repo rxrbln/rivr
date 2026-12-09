@@ -1,0 +1,63 @@
+== GET /hello
+-- exit 0
+hello world
+== GET /chunked
+-- exit 0
+hello chunk
+== GET /eof
+-- exit 0
+eof body
+== POST /echo
+-- exit 0
+method=POST x-test=ok body=a=1&b=2
+== HEAD /hello
+-- exit 0
+HTTP/1.1 200 OK
+Content-Type: text/plain
+Content-Length: 12
+Connection: close
+
+== GET -i /hello
+-- exit 0
+HTTP/1.1 200 OK
+Content-Type: text/plain
+Content-Length: 12
+Connection: close
+
+hello world
+== GET -o /hello
+-- exit 0
+== saved
+hello world
+== GET -f /404
+-- exit 22
+E: curl: (22) The requested URL returned error: 404
+== GET -fs /404
+-- exit 22
+== GET -L /redir
+-- exit 0
+hello world
+== help
+-- exit 0
+Usage: curl [OPTION]... URL
+Transfer a URL over HTTP/1.1.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -X, --request=METHOD   specify request method to use
+  -H, --header=HEADER    pass custom header to server
+  -d, --data=DATA        HTTP POST data
+  -I, --head             show document info only
+  -i, --include          include response headers in the output
+  -o, --output=FILE      write output to FILE instead of stdout
+  -s, --silent           silent mode
+  -f, --fail             fail with exit code 22 on HTTP errors (>= 400)
+  -L, --location         follow redirects
+  -A, --user-agent=NAME  send User-Agent NAME to server
+      --help             display this help and exit
+== https error
+-- exit 1
+E: curl: unsupported protocol: https
+== missing url
+-- exit 1
+E: curl: no URL specified
+E: Try 'curl --help' for more information.
