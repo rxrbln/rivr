@@ -1,0 +1,122 @@
+== orig
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3256035513 11
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== create newc -ov -H newc -F -D
+src
+src/empty
+src/hello.txt
+src/link.txt
+src/run-link
+src/sub
+src/sub/deep
+src/sub/deep/big.txt
+src/sub/run.sh
+-- exit 0
+== prog -t on newc
+src
+src/empty
+src/hello.txt
+src/link.txt
+src/run-link
+src/sub
+src/sub/deep
+src/sub/deep/big.txt
+src/sub/run.sh
+-- exit 0
+== gnu -t on rivr.newc
+src
+src/empty
+src/hello.txt
+src/link.txt
+src/run-link
+src/sub
+src/sub/deep
+src/sub/deep/big.txt
+src/sub/run.sh
+-- exit 0
+== gnu -id on rivr.newc
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3256035513 11
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== gnu newc -> prog -id
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3256035513 11
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== create odc -o -H odc -F -D
+-- exit 0
+== gnu -id on rivr.odc
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3256035513 11
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== gnu odc -> prog -id
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3256035513 11
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== pipe -o | -idv
+src
+src/empty
+src/hello.txt
+src/link.txt
+src/run-link
+src/sub
+src/sub/deep
+src/sub/deep/big.txt
+src/sub/run.sh
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 3256035513 11
+L src/link.txt -> hello.txt
+L src/run-link -> sub/run.sh
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== -u overwrite
+modified
+hello cpio
+== errors: bad magic
+-- exit 1
+== errors: truncated
+-- exit 1
+== errors: missing archive
+-- exit 1
+== errors: bad format
+-- exit 1
+== errors: bad flag
+-- exit 1

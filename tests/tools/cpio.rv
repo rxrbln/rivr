@@ -1,0 +1,590 @@
+// driver: tests/tools/cpio.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// cpio: POSIX/Linux SVR4 newc (070701) and odc (070707) archiver
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.fs;
+
+const isize NEWC_HDR = 110;
+const isize ODC_HDR = 76;
+const isize BLOCK = 512;
+const isize IO_BUF = 8 * 1024;
+const isize LINK_MAX = 4096;
+const i64 MODE_DIR = 0x1ed;   // 0755
+const i64 MODE_FILE = 0x1a4;  // 0644
+
+enum Format { Newc, Odc }
+
+fn put_hex(*u8 dst, isize n, u64 val) {
+    *u8 hex = "0123456789abcdef";
+    for (isize i = n - 1; i >= 0; i -= 1) {
+        dst[i] = hex[(val & 0xf) as isize];
+        val >>= 4;
+    }
+}
+
+fn put_oct(*u8 dst, isize n, u64 val) {
+    for (isize i = n - 1; i >= 0; i -= 1) {
+        dst[i] = ('0' as u64 + (val & 7)) as u8;
+        val >>= 3;
+    }
+}
+
+fn bool parse_hex(*u8 src, isize n, *u64 out) {
+    u64 v = 0;
+    for (isize i = 0; i < n; i += 1) {
+        u8 c = src[i];
+        u64 d = 0;
+        if (c >= '0' && c <= '9')
+            d = (c - '0') as u64;
+        else if (c >= 'a' && c <= 'f')
+            d = (c - 'a' + 10) as u64;
+        else if (c >= 'A' && c <= 'F')
+            d = (c - 'A' + 10) as u64;
+        else
+            return false;
+        v = (v << 4) | d;
+    }
+    *out = v;
+    true
+}
+
+fn bool parse_oct(*u8 src, isize n, *u64 out) {
+    u64 v = 0;
+    for (isize i = 0; i < n; i += 1) {
+        u8 c = src[i];
+        if (c < '0' || c > '7')
+            return false;
+        v = (v << 3) | (c - '0') as u64;
+    }
+    *out = v;
+    true
+}
+
+fn i64 read_exact(i64 fd, *u8 buf, isize n) {
+    isize got = 0;
+    while got < n {
+        i64 r = read(fd, &buf[got], (n - got) as i64);
+        if (r == -4)
+            continue;
+        if (r < 0)
+            return r;
+        if (r == 0)
+            break;
+        got += r as isize;
+    }
+    got as i64
+}
+
+fn bool skip_bytes(i64 fd, u64 n) {
+    [IO_BUF]u8 buf;
+    while n > 0 {
+        isize want = if (n > sizeof(buf) as u64) sizeof(buf) as isize else n as isize;
+        if (read_exact(fd, &buf[0], want) != want as i64)
+            return false;
+        n -= want as u64;
+    }
+    true
+}
+
+fn bool write_pad(i64 fd, isize n, *u64 written) {
+    if (n <= 0)
+        return true;
+    [BLOCK]u8 zeros;
+    isize left = n;
+    while left > 0 {
+        isize chunk = min(left, sizeof(zeros) as isize);
+        if (!write_all(fd, &zeros[0], chunk))
+            return false;
+        *written += chunk as u64;
+        left -= chunk;
+    }
+    true
+}
+
+fn bool write_counted(i64 fd, *u8 p, isize n, *u64 written) {
+    if (!write_all(fd, p, n))
+        return false;
+    *written += n as u64;
+    true
+}
+
+fn bool write_entry_hdr(i64 fd, Format fmt, u64 ino, u64 mode, u64 uid, u64 gid, u64 nlink,
+        u64 mtime, u64 fsize, *u8 name, isize nlen, *u64 written) {
+    isize namesize = nlen + 1;
+    if fmt == Format.Newc {
+        [NEWC_HDR]u8 h;
+        mem_copy(&h[0], "070701", 6);
+        put_hex(&h[6], 8, ino);
+        put_hex(&h[14], 8, mode);
+        put_hex(&h[22], 8, uid);
+        put_hex(&h[30], 8, gid);
+        put_hex(&h[38], 8, nlink);
+        put_hex(&h[46], 8, mtime);
+        put_hex(&h[54], 8, fsize);
+        put_hex(&h[62], 8, 0);
+        put_hex(&h[70], 8, 0);
+        put_hex(&h[78], 8, 0);
+        put_hex(&h[86], 8, 0);
+        put_hex(&h[94], 8, namesize as u64);
+        put_hex(&h[102], 8, 0);
+        if (!write_counted(fd, &h[0], NEWC_HDR, written))
+            return false;
+        if (!write_counted(fd, name, namesize, written))
+            return false;
+        isize pad = (4 - ((NEWC_HDR + namesize) & 3)) & 3;
+        return write_pad(fd, pad, written);
+    }
+    [ODC_HDR]u8 h;
+    mem_copy(&h[0], "070707", 6);
+    put_oct(&h[6], 6, 0);
+    put_oct(&h[12], 6, ino);
+    put_oct(&h[18], 6, mode);
+    put_oct(&h[24], 6, uid);
+    put_oct(&h[30], 6, gid);
+    put_oct(&h[36], 6, nlink);
+    put_oct(&h[42], 6, 0);
+    put_oct(&h[48], 11, mtime);
+    put_oct(&h[59], 6, namesize as u64);
+    put_oct(&h[65], 11, fsize);
+    if (!write_counted(fd, &h[0], ODC_HDR, written))
+        return false;
+    write_counted(fd, name, namesize, written)
+}
+
+fn bool archive_file(i64 out_fd, Format fmt, *u8 path, bool verbose, *u64 written) {
+    Stat st;
+    i64 sr = lstat(path, &st);
+    if sr < 0 {
+        fprintf(2, "cpio: %s: %s\n", path, strerror(-sr));
+        return false;
+    }
+    bool is_dir = st.is_dir(), is_link = st.is_link(), is_reg = st.is_reg();
+    if !is_dir && !is_link && !is_reg {
+        fprintf(2, "cpio: %s: unsupported file type\n", path);
+        return false;
+    }
+
+    String target;
+    u64 fsize = 0;
+    if is_reg {
+        fsize = st.size;
+    } else if is_link {
+        [LINK_MAX]u8 lbuf;
+        i64 rn = readlink(path, &lbuf[0], sizeof(lbuf) as i64);
+        if rn < 0 {
+            fprintf(2, "cpio: %s: %s\n", path, strerror(-rn));
+            return false;
+        }
+        target.append(&lbuf[0], rn as isize);
+        fsize = rn as u64;
+    }
+
+    u64 mtime = if (st.mtime_sec > 0) st.mtime_sec as u64 else 0;
+    isize nlen = strlen(path) as isize;
+    if !write_entry_hdr(out_fd, fmt, st.ino, st.mode as u64, st.uid as u64, st.gid as u64,
+            st.nlink as u64, mtime, fsize, path, nlen, written) {
+        fprintf(2, "cpio: write error\n");
+        return false;
+    }
+
+    if is_reg && fsize > 0 {
+        i64 fd = open(path, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "cpio: %s: %s\n", path, strerror(-fd));
+            return false;
+        }
+        defer close(fd);
+        [IO_BUF]u8 buf;
+        u64 left = fsize;
+        while left > 0 {
+            isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
+            i64 r = read_exact(fd, &buf[0], want);
+            if r != want as i64 {
+                fprintf(2, "cpio: %s: short read\n", path);
+                return false;
+            }
+            if !write_counted(out_fd, &buf[0], want, written) {
+                fprintf(2, "cpio: write error\n");
+                return false;
+            }
+            left -= want as u64;
+        }
+    } else if is_link && fsize > 0 {
+        if !write_counted(out_fd, target.c(), target.len(), written) {
+            fprintf(2, "cpio: write error\n");
+            return false;
+        }
+    }
+
+    if fmt == Format.Newc {
+        isize pad = ((4 - (fsize & 3)) & 3) as isize;
+        if !write_pad(out_fd, pad, written) {
+            fprintf(2, "cpio: write error\n");
+            return false;
+        }
+    }
+    if (verbose)
+        fprintf(2, "%s\n", path);
+    true
+}
+
+fn bool do_create(i64 out_fd, Format fmt, bool verbose) {
+    Reader r(0);
+    Str line;
+    u64 written = 0;
+    bool ok = true;
+    while r.line('\n', &line) {
+        while (line.n > 0 && (line.p[line.n - 1] == '\n' || line.p[line.n - 1] == '\r'))
+            line.n -= 1;
+        if (line.n == 0)
+            continue;
+        String path;
+        path.append(line);
+        if (!archive_file(out_fd, fmt, path.c(), verbose, &written))
+            ok = false;
+    }
+    if r.err != 0 {
+        fprintf(2, "cpio: stdin: %s\n", strerror(r.err));
+        return false;
+    }
+    *u8 trailer = "TRAILER!!!";
+    if !write_entry_hdr(out_fd, fmt, 0, 0, 0, 0, 1, 0, 0, trailer, strlen(trailer) as isize,
+            &written) {
+        fprintf(2, "cpio: write error\n");
+        return false;
+    }
+    isize tail_pad = ((BLOCK as u64 - (written % BLOCK as u64)) % BLOCK as u64) as isize;
+    if !write_pad(out_fd, tail_pad, &written) {
+        fprintf(2, "cpio: write error\n");
+        return false;
+    }
+    ok
+}
+
+fn mkdir_p(*u8 path, i64 mode) {
+    String cur;
+    isize n = strlen(path) as isize;
+    for (isize i = 0; i < n; i += 1) {
+        if (i > 0 && path[i] == '/')
+            mkdir(cur.c(), mode);
+        cur.push(path[i]);
+    }
+    if (cur.len() > 0)
+        mkdir(cur.c(), mode);
+}
+
+fn mkdir_parents(*u8 path) {
+    isize n = strlen(path) as isize;
+    isize last = -1;
+    for (isize i = 0; i < n; i += 1)
+        if (path[i] == '/')
+            last = i;
+    if last > 0 {
+        String p;
+        p.append(path, last);
+        mkdir_p(p.c(), MODE_DIR);
+    }
+}
+
+// sanitize archive entry path: strip leading '/' and reject '..' components
+fn bool safe_path(*u8 raw, *String out) {
+    out.clear();
+    isize i = 0;
+    while (raw[i] == '/')
+        i += 1;
+    isize n = strlen(raw) as isize;
+    if (i >= n)
+        return false;
+    isize seg = i;
+    for (isize k = i; k <= n; k += 1) {
+        if k == n || raw[k] == '/' {
+            isize slen = k - seg;
+            if (slen == 2 && raw[seg] == '.' && raw[seg + 1] == '.')
+                return false;
+            seg = k + 1;
+        }
+    }
+    out.append(&raw[i], n - i);
+    while (out.len() > 1 && out.at(out.len() - 1) == '/')
+        out.set_len(out.len() - 1);
+    out.len() > 0
+}
+
+fn format_mode(u64 mode, *u8 out) {
+    u32 ftype = mode as u32 & S_IFMT;
+    out[0] = if (ftype == S_IFDIR) 'd' else if (ftype == S_IFLNK) 'l' else '-';
+    *u8 bits = "rwxrwxrwx";
+    for (isize i = 0; i < 9; i += 1)
+        out[1 + i] = if ((mode >> (8 - i) as u64) & 1 != 0) bits[i] else '-';
+    out[10] = 0;
+}
+
+struct Entry {
+    Format fmt;
+    u64 mode, uid, gid, nlink, mtime, fsize, namesize;
+}
+
+fn bool read_hdr(i64 fd, *Entry e) {
+    [6]u8 magic;
+    i64 r = read_exact(fd, &magic[0], 6);
+    if (r != 6)
+        return false;
+    if mem_eq(&magic[0], "070701", 6) || mem_eq(&magic[0], "070702", 6) {
+        e.fmt = Format.Newc;
+        [NEWC_HDR - 6]u8 rest;
+        if (read_exact(fd, &rest[0], sizeof(rest) as isize) != sizeof(rest) as i64)
+            return false;
+        u64 dummy = 0;
+        return parse_hex(&rest[0], 8, &dummy) && parse_hex(&rest[8], 8, &e.mode) &&
+            parse_hex(&rest[16], 8, &e.uid) && parse_hex(&rest[24], 8, &e.gid) &&
+            parse_hex(&rest[32], 8, &e.nlink) && parse_hex(&rest[40], 8, &e.mtime) &&
+            parse_hex(&rest[48], 8, &e.fsize) && parse_hex(&rest[88], 8, &e.namesize);
+    }
+    if mem_eq(&magic[0], "070707", 6) {
+        e.fmt = Format.Odc;
+        [ODC_HDR - 6]u8 rest;
+        if (read_exact(fd, &rest[0], sizeof(rest) as isize) != sizeof(rest) as i64)
+            return false;
+        u64 dummy = 0;
+        return parse_oct(&rest[0], 6, &dummy) && parse_oct(&rest[6], 6, &dummy) &&
+            parse_oct(&rest[12], 6, &e.mode) && parse_oct(&rest[18], 6, &e.uid) &&
+            parse_oct(&rest[24], 6, &e.gid) && parse_oct(&rest[30], 6, &e.nlink) &&
+            parse_oct(&rest[36], 6, &dummy) && parse_oct(&rest[42], 11, &e.mtime) &&
+            parse_oct(&rest[53], 6, &e.namesize) && parse_oct(&rest[59], 11, &e.fsize);
+    }
+    false
+}
+
+fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unconditional) {
+    while true {
+        Entry e;
+        if !read_hdr(in_fd, &e) {
+            fprintf(2, "cpio: invalid or truncated header\n");
+            return false;
+        }
+        if e.namesize == 0 || e.namesize > 64 * 1024 {
+            fprintf(2, "cpio: invalid name length\n");
+            return false;
+        }
+
+        String name;
+        name.reserve(e.namesize as isize);
+        [IO_BUF]u8 nbuf;
+        u64 nleft = e.namesize;
+        while nleft > 0 {
+            isize want = if (nleft > sizeof(nbuf) as u64) sizeof(nbuf) as isize else nleft as isize;
+            if read_exact(in_fd, &nbuf[0], want) != want as i64 {
+                fprintf(2, "cpio: unexpected EOF reading name\n");
+                return false;
+            }
+            name.append(&nbuf[0], want);
+            nleft -= want as u64;
+        }
+        while (name.len() > 0 && name.at(name.len() - 1) == 0)
+            name.set_len(name.len() - 1);
+
+        if e.fmt == Format.Newc {
+            isize npad = (4 - ((NEWC_HDR + e.namesize as isize) & 3)) & 3;
+            if !skip_bytes(in_fd, npad as u64) {
+                fprintf(2, "cpio: unexpected EOF\n");
+                return false;
+            }
+        }
+
+        if (strcmp(name.c(), "TRAILER!!!") == 0)
+            return true;
+
+        u64 dpad = if (e.fmt == Format.Newc) (4 - (e.fsize & 3)) & 3 else 0;
+        u32 ftype = e.mode as u32 & S_IFMT;
+
+        if !extract {
+            if verbose {
+                [11]u8 ms;
+                format_mode(e.mode, &ms[0]);
+                if ftype == S_IFLNK && e.fsize <= LINK_MAX as u64 {
+                    [LINK_MAX]u8 lbuf;
+                    if read_exact(in_fd, &lbuf[0], e.fsize as isize) != e.fsize as i64 {
+                        fprintf(2, "cpio: unexpected EOF\n");
+                        return false;
+                    }
+                    String target;
+                    target.append(&lbuf[0], e.fsize as isize);
+                    printf("%s %u %u %u %u %s -> %s\n", &ms[0], e.nlink, e.uid, e.gid, e.fsize,
+                        name.c(), target.c());
+                    if (!skip_bytes(in_fd, dpad))
+                        return false;
+                } else {
+                    printf("%s %u %u %u %u %s\n", &ms[0], e.nlink, e.uid, e.gid, e.fsize, name.c());
+                    if (!skip_bytes(in_fd, e.fsize + dpad))
+                        return false;
+                }
+            } else {
+                printf("%s\n", name.c());
+                if (!skip_bytes(in_fd, e.fsize + dpad))
+                    return false;
+            }
+            continue;
+        }
+
+        String path;
+        if !safe_path(name.c(), &path) {
+            fprintf(2, "cpio: skipping unsafe path: %s\n", name.c());
+            if (!skip_bytes(in_fd, e.fsize + dpad))
+                return false;
+            continue;
+        }
+
+        if (verbose)
+            fprintf(2, "%s\n", path.c());
+
+        if ftype == S_IFDIR {
+            if (make_dirs)
+                mkdir_p(path.c(), MODE_DIR);
+            else
+                mkdir(path.c(), MODE_DIR);
+            if (e.mode & 0xfff != 0)
+                chmod(path.c(), (e.mode & 0xfff) as i64);
+            if (!skip_bytes(in_fd, e.fsize + dpad))
+                return false;
+        } else if ftype == S_IFLNK {
+            if (make_dirs)
+                mkdir_parents(path.c());
+            String target;
+            [IO_BUF]u8 buf;
+            u64 left = e.fsize;
+            while left > 0 {
+                isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
+                if read_exact(in_fd, &buf[0], want) != want as i64 {
+                    fprintf(2, "cpio: unexpected EOF\n");
+                    return false;
+                }
+                target.append(&buf[0], want);
+                left -= want as u64;
+            }
+            if (!skip_bytes(in_fd, dpad))
+                return false;
+            Stat existing;
+            if lstat(path.c(), &existing) == 0 {
+                if (!unconditional)
+                    continue;
+                unlink(path.c());
+            }
+            i64 sr = symlink(target.c(), path.c());
+            if sr < 0 {
+                fprintf(2, "cpio: %s: %s\n", path.c(), strerror(-sr));
+                return false;
+            }
+        } else if ftype == S_IFREG {
+            if (make_dirs)
+                mkdir_parents(path.c());
+            Stat existing;
+            if lstat(path.c(), &existing) == 0 {
+                if !unconditional && existing.mtime_sec >= e.mtime as i64 {
+                    if (!skip_bytes(in_fd, e.fsize + dpad))
+                        return false;
+                    continue;
+                }
+                unlink(path.c());
+            }
+            i64 fd = open(path.c(), O_WRONLY | O_CREAT | O_TRUNC, MODE_FILE);
+            if fd < 0 {
+                fprintf(2, "cpio: %s: %s\n", path.c(), strerror(-fd));
+                return false;
+            }
+            defer close(fd);
+            [IO_BUF]u8 buf;
+            u64 left = e.fsize;
+            while left > 0 {
+                isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
+                if read_exact(in_fd, &buf[0], want) != want as i64 {
+                    fprintf(2, "cpio: unexpected EOF\n");
+                    return false;
+                }
+                if !write_all(fd, &buf[0], want) {
+                    fprintf(2, "cpio: %s: write error\n", path.c());
+                    return false;
+                }
+                left -= want as u64;
+            }
+            if (e.mode & 0xfff != 0)
+                chmod(path.c(), (e.mode & 0xfff) as i64);
+            if (!skip_bytes(in_fd, dpad))
+                return false;
+        } else if !skip_bytes(in_fd, e.fsize + dpad) {
+            return false;
+        }
+    }
+    true
+}
+
+bool opt_create, opt_extract, opt_list, opt_dirs, opt_verbose, opt_uncond, opt_quiet;
+*u8 opt_format, opt_file, opt_dir;
+
+const []Opt OPTS = [
+    { 'o', "create", null, Kind.Flag, { .flag = &opt_create }, "create archive from stdin list" },
+    { 'i', "extract", null, Kind.Flag, { .flag = &opt_extract }, "extract files from archive" },
+    { 't', "list", null, Kind.Flag, { .flag = &opt_list }, "print table of contents" },
+    { 'd', "make-directories", null, Kind.Flag, { .flag = &opt_dirs },
+    "create leading directories" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &opt_verbose }, "list files processed" },
+    { 'u', "unconditional", null, Kind.Flag, { .flag = &opt_uncond }, "overwrite existing files" },
+    { 'H', "format", "FORMAT", Kind.Str, { .str = &opt_format }, "archive format (newc, odc)" },
+    { 'F', "file", "FILE", Kind.Str, { .str = &opt_file }, "archive file name" },
+    { 'D', "directory", "DIR", Kind.Str, { .str = &opt_dir }, "change to directory DIR" },
+    { 0, "quiet", null, Kind.Flag, { .flag = &opt_quiet }, "suppress block count" },
+];
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("cpio", "[OPTION]...", "Copy files to and from SVR4 newc and POSIX odc cpio archives.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (!opt_create && !opt_extract && !opt_list)
+        usage_error("one of -o, -i, or -t is required");
+    if (opt_create && (opt_extract || opt_list))
+        usage_error("-o cannot be combined with -i or -t");
+
+    Format fmt = Format.Newc;
+    if opt_format != null {
+        if (strcmp(opt_format, "newc") == 0)
+            fmt = Format.Newc;
+        else if (strcmp(opt_format, "odc") == 0)
+            fmt = Format.Odc;
+        else
+            usage_error("unsupported format (use newc or odc)");
+    }
+
+    // open archive file before -D changes the working directory
+    i64 arch_fd = if (opt_create) 1 else 0;
+    bool close_arch = false;
+    if opt_file != null && !is_dash(opt_file) {
+        i64 flags = if (opt_create) O_WRONLY | O_CREAT | O_TRUNC else O_RDONLY;
+        arch_fd = open(opt_file, flags, MODE_FILE);
+        if arch_fd < 0 {
+            fprintf(2, "cpio: %s: %s\n", opt_file, strerror(-arch_fd));
+            return 1;
+        }
+        close_arch = true;
+    }
+    defer if (close_arch)
+        close(arch_fd);
+
+    if opt_dir != null {
+        i64 cr = chdir(opt_dir);
+        if cr < 0 {
+            fprintf(2, "cpio: %s: %s\n", opt_dir, strerror(-cr));
+            return 1;
+        }
+    }
+
+    bool ok = if (opt_create) do_create(arch_fd, fmt, opt_verbose) else do_read(arch_fd, !opt_list,
+        opt_dirs, opt_verbose, opt_uncond);
+    if (ok) 0 else 1
+}
