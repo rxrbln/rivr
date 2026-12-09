@@ -322,10 +322,15 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
   };
   Vec<std::pair<u32, u32>> tm;  // vreg, its temporary in this instruction
   Vec<MInst> post;
+  Vec<u32> lastT, lastP, us, ds;
+  lastT.resize(nv);
+  lastP.resize(nv);
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     Vec<MInst> o;
     o.reserve(mb.insts.n);
+    lastT.fill(0);
+    u32 pos = 0;
     for (MInst m : mb.insts) {
       u32 cd, cs;
       if (!(m.flags & MF_DBG))
@@ -341,20 +346,42 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         continue;
       else if (T.isCopy(m, cd, cs) && in(cd) && in(cs) && !remat[cs - VREG0] && sp.home[cd - VREG0] == sp.home[cs - VREG0])
         continue;
-      else if (T.isCopy(m, cd, cs) && in(cd) != in(cs) && ri.classOf(f, cd) == ri.classOf(f, cs))
+      else if (T.isCopy(m, cd, cs) && in(cd) != in(cs) && ri.classOf(f, cd) == ri.classOf(f, cs)) {
+        if (in(cd))
+          lastT[cd - VREG0] = 0;
         o.push(in(cs) ? load(cd, cs, m) : access(f, T, false, cs, (u32)sp.home[cd - VREG0], m, f.vregClass(cd)));
-      else {
+        pos++;
+      } else {
+        pos++;
+        bool clob = false;
+        us.clear();
+        ds.clear();
+        T.operands(m, us, ds, clob);
         tm.clear();
         post.clear();
-        auto tempOf = [&](u32 r, bool& fresh) {
+        auto tempOf = [&](u32 r, bool& fresh, bool isDef) {
           for (auto& p : tm)
             if (p.first == r) {
               fresh = false;
               return p.second;
             }
-          u32 t = f.newVreg(f.vclass[r - VREG0]);
-          if (r - VREG0 < f.vsub.n && f.vsub[r - VREG0])
-            f.restrict(t, f.vsub[r - VREG0]);
+          u32 x = r - VREG0;
+          // reuse a recent temporary in the same block across a short gap
+          // (no intervening call, not already a spill temporary, not a def)
+          if (!isDef && !sp.temp[x] && lastT[x] && pos - lastP[x] <= 3) {
+            bool defSame = false;
+            for (u32 j = 0; j < m.nd; j++)
+              defSame |= m.r[j] == r;
+            if (!defSame) {
+              lastP[x] = pos;
+              tm.push(std::make_pair(r, lastT[x]));
+              fresh = false;
+              return lastT[x];
+            }
+          }
+          u32 t = f.newVreg(f.vclass[x]);
+          if (x < f.vsub.n && f.vsub[x])
+            f.restrict(t, f.vsub[x]);
           while (sp.temp.n <= t - VREG0)
             sp.temp.push((u8)0);
           sp.temp[t - VREG0] = 1;
@@ -362,26 +389,40 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
           fresh = true;
           return t;
         };
+        for (u32 j = 0; j < m.nd; j++)
+          if (in(m.r[j]))
+            lastT[m.r[j] - VREG0] = 0;
         foldUse(
             f, T, m, [&](u32 r) { return in(r) && !remat[r - VREG0] ? sp.home[r - VREG0] : -1; },
             [&](u32 r) -> i64 { return in(r) && remat[r - VREG0] && (rdef[r - VREG0].flags & MF_INARG) ? rdef[r - VREG0].imm : -1; });
         bool fresh;
         for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
           if (in(m.r[j])) {
-            u32 t = tempOf(m.r[j], fresh);
-            if (fresh)
-              o.push(load(t, m.r[j], m));
+            u32 r = m.r[j], t = tempOf(r, fresh, false);
+            if (fresh) {
+              o.push(load(t, r, m));
+              if (!sp.temp[r - VREG0]) {
+                lastT[r - VREG0] = t;
+                lastP[r - VREG0] = pos;
+              }
+            }
             m.r[j] = t;
           }
         for (u32 j = 0; j < m.nd; j++)
           if (in(m.r[j])) {
-            u32 t = tempOf(m.r[j], fresh);
-            post.push(access(f, T, false, t, (u32)sp.home[m.r[j] - VREG0], m, f.vregClass(t)));
+            u32 r = m.r[j], t = tempOf(r, fresh, true);
+            post.push(access(f, T, false, t, (u32)sp.home[r - VREG0], m, f.vregClass(t)));
+            if (!sp.temp[r - VREG0]) {
+              lastT[r - VREG0] = t;
+              lastP[r - VREG0] = pos;
+            }
             m.r[j] = t;
           }
         o.push(m);
         for (MInst& s : post)
           o.push(s);
+        if (clob)
+          lastT.fill(0);
       }
     }
     mb.insts = std::move(o);
