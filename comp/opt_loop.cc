@@ -130,7 +130,8 @@ Inst* Opt::mulAt(Block* D, Inst* v, Inst* s, i64 c) {
   return m;
 }
 
-void Opt::strengthReduce() {
+bool Opt::strengthReduce() {
+  bool any = false;
   dominators();
   Vec<u8>& body = scrByte;
   Vec<Block*>&work = scrBlocks, &latches = scrBlocks2;
@@ -244,9 +245,11 @@ void Opt::strengthReduce() {
           addArg(x, cv);
           replace(u, x);
         }
+        any = true;
       }
     }
   }
+  return any;
 }
 
 // --- loop rotation ---
@@ -1083,11 +1086,11 @@ bool Opt::separateNested(Block* H) {
   return false;
 }
 
-void Opt::rotateLoops() {
+bool Opt::rotateLoops() {
   Vec<Block*> heads;
   for (Block* b : f->blocks)
     heads.push(b);
-  bool fresh = false;
+  bool fresh = false, any = false;
   for (Block* h : heads) {
     if (!fresh) {
       dominators();
@@ -1095,11 +1098,16 @@ void Opt::rotateLoops() {
     }
     if (order[h->id] < 0)
       continue;
-    if (separateNested(h))
+    if (separateNested(h)) {
       dominators();
-    if (rotate(h))
+      any = true;
+    }
+    if (rotate(h)) {
       fresh = false;
+      any = true;
+    }
   }
+  return any;
 }
 
 // --- address induction variables: strength reduction (Allen, Cocke and

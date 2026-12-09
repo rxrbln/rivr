@@ -585,6 +585,7 @@ void irCleanup(IRFunc* f) {
     }
 
   // compact and renumber
+  bool changed = false;
   u32 id = 0, bid = 0;
   for (Block* b : f->blocks) {
     if (!cfgSame)
@@ -592,13 +593,23 @@ void irCleanup(IRFunc* f) {
     u32 k = 0;
     for (Inst* i : b->insts)
       if (!i->dead) {
-        i->id = id++;
+        if (i->id != id) {
+          i->id = id;
+          changed = true;
+        }
+        id++;
         b->insts[k++] = i;
+      } else {
+        changed = true;
       }
     b->insts.resize(k);
   }
-  f->nextId = id;
-  irEpoch++;
+  if (f->nextId != id) {
+    f->nextId = id;
+    changed = true;
+  }
+  if (changed)
+    irEpoch++;
   f->cleanEpoch = irEpoch;
   f->cleanCfgEpoch = f->cfgEpoch;
   f->cleanBlocks = f->blocks.n;

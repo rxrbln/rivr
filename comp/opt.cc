@@ -3658,21 +3658,24 @@ void Opt::fixpoint() {
 // scalar remainders), unrolling that grows, rotation, DFA path copies
 void Opt::run() {
   fixpoint();
-  if (!lean())
-    vectorize(M, f);
+  bool dirty = !lean() && vectorize(M, f);
   // unrolled code simplified may decide further loops (-Os: those that
   // shrink, unroll())
   for (u32 round = 0; round < 4; round++) {
     bool any = unrollLoops();
+    if (!any && !dirty)
+      break;
+    dirty = false;
     irCleanup(f);
     fixpoint();
     if (!any)
       break;
   }
   if (!lean()) {
-    rotateLoops();
-    irCleanup(f);
-    fixpoint();
+    if (rotateLoops()) {
+      irCleanup(f);
+      fixpoint();
+    }
     if (promoteLoops()) {
       irCleanup(f);
       fixpoint();
@@ -3686,9 +3689,10 @@ void Opt::run() {
       fixpoint();
     }
   }
-  strengthReduce();
-  irCleanup(f);
-  fixpoint();
+  if (strengthReduce()) {
+    irCleanup(f);
+    fixpoint();
+  }
   if (reassociateByRank()) {
     irCleanup(f);
     fixpoint();

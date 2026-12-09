@@ -507,7 +507,7 @@ struct Opt {
     i64 c;
   };
   Inst* mulAt(Block* D, Inst* v, Inst* s, i64 c);
-  void strengthReduce();
+  bool strengthReduce();
 
   // --- DFA jump threading ---
 
@@ -679,7 +679,7 @@ struct Opt {
   void splitCritical();
   static bool passes(Inst* v, Inst* x, u32 depth = 0);
   bool separateNested(Block* H);
-  void rotateLoops();
+  bool rotateLoops();
   u32 needs(Inst* u, u32 k, u32 du);
   // signed widths cached in stab (signWidths)
   void narrow();

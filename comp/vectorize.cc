@@ -4202,9 +4202,9 @@ struct EarlyExit : VecBase {
 
 }  // namespace
 
-void vectorize(IRModule& m, IRFunc* f) {
+bool vectorize(IRModule& m, IRFunc* f) {
   if (!(m.features & FT_VEC) || !m.vec.regs)
-    return;
+    return false;
   Vec<Block*> heads;
   for (Block* b : f->blocks)
     heads.push(b);
@@ -4246,4 +4246,5 @@ void vectorize(IRModule& m, IRFunc* f) {
   }
   if (any)
     irCleanup(f);
+  return any;
 }

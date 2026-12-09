@@ -775,7 +775,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only = nullptr);
 void irVerify(const IRModule& m, IRFunc* f, const char* stage);
 void legalize(IRModule& m, IRFunc* f);
 // element-wise loops to scalable vector loops (-O1, FT_VEC)
-void vectorize(IRModule& m, IRFunc* f);
+bool vectorize(IRModule& m, IRFunc* f);
 // small counted loops of unknown trip counts unrolled with a remainder loop (comp/unroll.cc)
 bool unrollRuntime(IRModule& m, IRFunc* f);
 // a loop unrolled by hand at header loop (comp/reroll.cc): its rolled copy at
