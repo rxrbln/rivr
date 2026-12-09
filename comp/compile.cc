@@ -509,6 +509,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       continue;
     splitCriticalEdges(M, f);
     MFunc mf;
+    mf.size = opt.optSize;
+    mf.level = (u8)opt.optLevel;
     // Pc: the backends' address of a function, of this one at the
     // instruction computing it (MF_HERE)
     for (Block* b : f->blocks)
@@ -551,8 +553,6 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       duplicateTails(mf, T);
     if (opt.dumpAsm)
       printMFunc(T, M, mf, stdout);
-    mf.size = opt.optSize;
-    mf.level = (u8)opt.optLevel;
     if (opt.cpu) {
       mf.loopAlign = opt.cpu->loopAlign;
       mf.loopPad = opt.cpu->loopPad;

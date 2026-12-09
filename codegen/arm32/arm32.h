@@ -284,6 +284,7 @@ struct ARM32 : Target {
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 3 : 1; }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool enableExt(std::string_view name) override;
+  void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
