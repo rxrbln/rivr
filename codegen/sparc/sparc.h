@@ -138,6 +138,9 @@ enum Op : u16 {
   ALIGNADDR,
   FALIGNDATA,
   FMOVRZ,
+  WRGSR,    // wr %g0, imm, %gsr (GSR.scale_factor for fpack16)
+  FEXPAND,  // d (double), a (single; imm: 1 odd half)
+  FPACK16,  // d (single; imm: 1 odd half, merges into d), a (double)
   // VIS 3 (UltraSPARC T4): lane shifts d, a by the counts in b's lanes;
   // MOVXTOD, MOVWTOS d (an FPR), x; MOVDTOX, MOVSTOUW d, f; LZCNT d, a;
   // UMULXHI d, a, b

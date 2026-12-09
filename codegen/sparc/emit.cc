@@ -107,6 +107,9 @@ static const char* names[] = {
     "alignaddr",
     "faligndata",
     "fmovrz",
+    "wrgsr",
+    "fexpand",
+    "fpack16",
     "fsll16",
     "fsrl16",
     "fsra16",
@@ -230,7 +233,7 @@ void SPARC::visUnit() {
   vec.regs = v9 ? 24 : 12;
   vec.align = 8;
   vec.realign = true;
-  vec.caps[0] = VC_LOGIC;
+  vec.caps[0] = VC_LOGIC | VC_USAT;
   vec.caps[1] = vec.caps[2] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
   vec.cmpCost = 10;  // fpcmp (FP->INT) + sllx + table lddf
 }
@@ -330,6 +333,10 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   switch (m.op) {
   case P_FMV:
     if (m.imm & FMV_MERGE)
+      uses.push(m.r[0]);
+    break;
+  case FPACK16:
+    if (m.imm)
       uses.push(m.r[0]);
     break;
   case P_ENTRY:
@@ -482,11 +489,13 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   case FSQRT: s.cls = OC_FDIV; break;
   case ALIGNADDR:
   case BMASK:
+  case WRGSR:
     s.cls = OC_ALU;
     s.defs.push(GSRR);
     break;
   case FALIGNDATA:
   case BSHUFFLE:
+  case FPACK16:
     s.cls = OC_VALU;
     s.uses.push(GSRR);
     break;
@@ -683,11 +692,11 @@ struct SparcEmitter : Emitter {
       d.defs.push(YREG);
     if (m.op == ADDX || m.op == SUBX || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC)
       d.uses.push(CC);
-    if (m.op == ALIGNADDR || m.op == BMASK)
+    if (m.op == ALIGNADDR || m.op == BMASK || m.op == WRGSR)
       d.defs.push(GSR);
-    if (m.op == FALIGNDATA || m.op == BSHUFFLE)
+    if (m.op == FALIGNDATA || m.op == BSHUFFLE || m.op == FPACK16)
       d.uses.push(GSR);
-    d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY;
+    d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY || m.op == WRGSR;
     d.load = (m.op >= LDUB && m.op <= LDX) || m.op == LDF || m.op == LDDF;
     d.store = (m.op >= STB && m.op <= STX) || m.op == STF || m.op == STDF;
     d.slot = !d.barrier;
@@ -1271,6 +1280,9 @@ struct SparcEmitter : Emitter {
       b32(fpop(0x35, 1u << 5 | 6, fd, k, fy));
       break;
     }
+    case WRGSR: b32(f3i(2, 19, 0x30, G0, m.imm)); break;
+    case FEXPAND: b32(fpop(0x36, 0x04d, fr(d), 0, fr(a, m.imm != 0))); break;
+    case FPACK16: b32(fpop(0x36, 0x03b, fr(d, m.imm != 0), 0, fr(a))); break;
     case FSLL16:
     case FSRL16:
     case FSRA16:

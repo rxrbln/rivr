@@ -13,6 +13,7 @@
 // ir: vstore
 // ir: vsplat
 // ir: vrealign
+// ir: :v8 = uaddsat8
 // modes: ext
 
 fn add16(*u16 c, *u16 a, *u16 b, isize n) {

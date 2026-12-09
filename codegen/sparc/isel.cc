@@ -1268,6 +1268,23 @@ struct Sel : ISel {
         return;
       }
       break;
+    // VIS 1: 8-bit unsigned saturating add via fexpand (u8 << 4), fpadd16,
+    // and fpack16 with GSR.scale_factor = 3 ((s16 << 3) >> 7 clamped to [0, 255])
+    case ::Op::UAddSat: {
+      if (laneBytes(i->ty) != 1)
+        fatal("internal: no VIS form of vector UAddSat");
+      u32 ra = reg(a), rb = reg(b), d = v(i);
+      u32 t0 = newV(RC_FP), t1 = newV(RC_FP), t2 = newV(RC_FP), t3 = newV(RC_FP);
+      put(mI(FEXPAND, t0, ra, 0));
+      put(mI(FEXPAND, t1, rb, 0));
+      put(mR(FPADD16, t0, t0, t1));
+      put(mI(FEXPAND, t2, ra, 1));
+      put(mI(FEXPAND, t3, rb, 1));
+      put(mR(FPADD16, t2, t2, t3));
+      put(mI(FPACK16, d, t0, 0));
+      put(mI(FPACK16, d, t2, 1));
+      return;
+    }
     default: break;
     }
     if (vecForm(i))
@@ -1684,10 +1701,12 @@ void SPARC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         switch (mi.op) {
         case LDF:
         case FDTOS:
-        case MOVWTOS: single(mi.r[0]); break;
+        case MOVWTOS:
+        case FPACK16: single(mi.r[0]); break;
         case STF:
         case FSTOD:
-        case MOVSTOUW: single(mi.r[1]); break;
+        case MOVSTOUW:
+        case FEXPAND: single(mi.r[1]); break;
         case FITO:
           single(mi.r[1]);
           if (mi.imm & 1)
@@ -1748,6 +1767,24 @@ void SPARC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       mf.order[RC_INT].push(L0 + r);
     for (u32 r = 0; r < 6; r++)
       mf.order[RC_INT].push(O0 + r);
+  }
+  // set GSR.scale_factor = 3 once at entry and after calls (alignaddr and
+  // bmask leave scale_factor unchanged)
+  bool hasPack = false;
+  for (MBlock& b : mf.blocks)
+    for (MInst& mi : b.insts)
+      if (!(mi.flags & MF_DBG) && mi.op == FPACK16) {
+        hasPack = true;
+        break;
+      }
+  if (hasPack) {
+    MInst w = mP(WRGSR);
+    w.imm = 3 << 3;
+    mf.blocks[0].insts.insert(1, w);
+    for (MBlock& b : mf.blocks)
+      for (u32 k = 0; k < b.insts.n; k++)
+        if (!(b.insts[k].flags & MF_DBG) && (b.insts[k].op == P_CALL || b.insts[k].op == P_CALLR))
+          b.insts.insert(++k, w);
   }
 }
 
