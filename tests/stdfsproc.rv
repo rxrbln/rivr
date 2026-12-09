@@ -12,26 +12,49 @@ fn main(isize argc, **u8 argv) {
     snprintf(&dir[0], sizeof(dir) as isize, "tmp/stdfsproc-%d", syscall(NR_GETPID));
     printf("mkdir=%d\n", mkdir(&dir[0], 0x1ed));  // 0755
 
-    [96]u8 file, link, sub;
+    [96]u8 file, linkp, hard, sub;
     snprintf(&file[0], sizeof(file) as isize, "%s/hello", &dir[0]);
-    snprintf(&link[0], sizeof(link) as isize, "%s/sym", &dir[0]);
+    snprintf(&linkp[0], sizeof(linkp) as isize, "%s/sym", &dir[0]);
+    snprintf(&hard[0], sizeof(hard) as isize, "%s/hard", &dir[0]);
     snprintf(&sub[0], sizeof(sub) as isize, "%s/sub", &dir[0]);
 
     i64 fd = open(&file[0], O_WRONLY | O_CREAT | O_TRUNC, 0x1a4);  // 0644
     write(fd, "hello", 5);
     close(fd);
     printf("chmod=%d\n", chmod(&file[0], 0x1ed));  // 0755
-    printf("symlink=%d\n", symlink("hello", &link[0]));
+    printf("symlink=%d\n", symlink("hello", &linkp[0]));
+    printf("link=%d\n", link(&file[0], &hard[0]));
     printf("sub=%d\n", mkdir(&sub[0], 0x1ed));
 
     Stat st;
     printf("stat=%d reg=%d size=%u mode=%o\n", stat(&file[0], &st), st.is_reg() as i64, st.size,
         st.mode & 0x1ff);
-    printf("lstat=%d link=%d\n", lstat(&link[0], &st), st.is_link() as i64);
+    printf("lstat=%d link=%d\n", lstat(&linkp[0], &st), st.is_link() as i64);
     printf("dstat=%d dir=%d\n", stat(&sub[0], &st), st.is_dir() as i64);
 
+    printf("trunc=%d ", truncate_file(&file[0], 3));
+    printf("hsize=%u\n", if (stat(&hard[0], &st) == 0) st.size else 0);
+    printf("utimens=%d ", utimens(&file[0], 1700000000, 0, false));
+    printf("mtime=%d now=%d\n", if (stat(&file[0], &st) == 0) st.mtime_sec else 0,
+        utimens(&file[0], 0, UTIME_NOW, false));
+
+    [256]u8 cwd;
+    i64 cwdr = getcwd(&cwd[0], sizeof(cwd) as isize);
+    printf("getcwd=%d\n", (cwdr > 0 && cwd[0] == '/') as i64);
+
+    StatFs sf;
+    printf("statfs=%d ok=%d\n", statfs(".", &sf), (sf.f_bsize > 0 && sf.f_blocks > 0) as i64);
+
+    Utsname u;
+    printf("uname=%d linux=%d\n", uname(&u), (strcmp(&u.sysname[0], "Linux") == 0) as i64);
+
+    i64 sec = 0, nsec = 0;
+    printf("clock=%d ok=%d\n", clock_gettime(CLOCK_REALTIME, &sec, &nsec),
+        (sec > 1700000000 && nsec >= 0 && nsec < 1000000000) as i64);
+    printf("sleep=%d\n", nanosleep(0, 1000));
+
     [32]u8 target;
-    i64 rn = readlink(&link[0], &target[0], sizeof(target) as i64 - 1);
+    i64 rn = readlink(&linkp[0], &target[0], sizeof(target) as i64 - 1);
     if (rn >= 0)
         target[rn as isize] = 0;
     printf("readlink=%d %s\n", rn, &target[0]);
@@ -48,5 +71,6 @@ fn main(isize argc, **u8 argv) {
     printf("sh0=%d\n", run_sh("exit 0", envp));
     printf("sh7=%d\n", run_sh("exit 7", envp));
 
-    printf("rm=%d,%d,%d,%d\n", unlink(&file[0]), unlink(&link[0]), rmdir(&sub[0]), rmdir(&dir[0]));
+    printf("rm=%d,%d,%d,%d,%d\n", unlink(&file[0]), unlink(&hard[0]), unlink(&linkp[0]),
+        rmdir(&sub[0]), rmdir(&dir[0]));
 }

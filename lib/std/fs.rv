@@ -18,6 +18,9 @@ pub const u8 DT_DIR = 4;
 pub const u8 DT_REG = 8;
 pub const u8 DT_LNK = 10;
 
+pub const i64 UTIME_NOW = 0x3fffffff;
+pub const i64 UTIME_OMIT = 0x3ffffffe;
+
 // Linux UAPI struct statx (256 bytes, identical across all architectures)
 struct Statx {
     u32 mask, blksize;
@@ -83,6 +86,67 @@ pub fn i64 unlink(*u8 path) return syscall(NR_UNLINKAT, AT_FDCWD, path, 0);
 pub fn i64 rmdir(*u8 path) return syscall(NR_UNLINKAT, AT_FDCWD, path, AT_REMOVEDIR);
 
 pub fn i64 chdir(*u8 path) return syscall(NR_CHDIR, path);
+
+pub fn i64 getcwd(*u8 buf, isize n) return syscall(NR_GETCWD, buf, n);
+
+pub fn i64 link(*u8 oldpath, *u8 newpath) return syscall(NR_LINKAT, AT_FDCWD, oldpath, AT_FDCWD,
+    newpath, 0);
+
+pub fn i64 chown(*u8 path, u32 uid, u32 gid) return syscall(NR_FCHOWNAT, AT_FDCWD, path, uid as i64,
+    gid as i64, 0);
+
+pub fn i64 lchown(*u8 path, u32 uid, u32 gid) return syscall(NR_FCHOWNAT, AT_FDCWD, path,
+    uid as i64, gid as i64, AT_SYMLINK_NOFOLLOW);
+
+struct FsTimespec {
+    isize sec, nsec;
+}
+
+pub fn i64 utimens(*u8 path, i64 sec, i64 nsec, bool nofollow) {
+    [2]FsTimespec ts;
+    ts[0].sec = sec as isize;
+    ts[0].nsec = nsec as isize;
+    ts[1].sec = sec as isize;
+    ts[1].nsec = nsec as isize;
+    i64 flags = if (nofollow) AT_SYMLINK_NOFOLLOW else 0;
+    syscall(NR_UTIMENSAT, AT_FDCWD, path, &ts[0], flags)
+}
+
+pub fn i64 truncate_file(*u8 path, i64 len) return syscall(NR_TRUNCATE, path, len);
+
+pub fn i64 ftruncate(i64 fd, i64 len) return syscall(NR_FTRUNCATE, fd, len);
+
+pub fn i64 mknod(*u8 path, u32 mode, u64 dev) return syscall(NR_MKNODAT, AT_FDCWD, path,
+    mode as i64, dev as i64);
+
+// Linux UAPI struct statfs (isize/usize words on 32- and 64-bit)
+struct RawStatFs {
+    usize f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    [2]i32 f_fsid;
+    usize f_namelen, f_frsize, f_flags;
+    [4]usize f_spare;
+}
+
+pub struct StatFs {
+    u64 f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+}
+
+pub fn i64 statfs(*u8 path, *StatFs out) {
+    RawStatFs raw;
+    i64 r = syscall(NR_STATFS, path, &raw);
+    if (r < 0)
+        return r;
+    out.f_type = raw.f_type as u64;
+    out.f_bsize = raw.f_bsize as u64;
+    out.f_blocks = raw.f_blocks as u64;
+    out.f_bfree = raw.f_bfree as u64;
+    out.f_bavail = raw.f_bavail as u64;
+    out.f_files = raw.f_files as u64;
+    out.f_ffree = raw.f_ffree as u64;
+    0
+}
+
+pub fn i64 ioctl(i64 fd, u64 req, *u8 arg) return syscall(NR_IOCTL, fd, req as i64, arg);
 
 // directory iterator over getdents64; raw is u64-aligned for linux_dirent64
 pub struct Dir {
