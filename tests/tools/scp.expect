@@ -1,0 +1,69 @@
+== upload small
+-- exit 0
+cmp upload small: ok
+== download small
+-- exit 0
+cmp download small: ok
+== upload big 300k
+-- exit 0
+cmp upload big: ok
+== download big 300k
+-- exit 0
+cmp download big: ok
+== local colon path
+-- exit 0
+cmp colon: ok
+== multi upload
+-- exit 0
+cmp multi: ok
+== upload recursive
+-- exit 0
+cmp upload tree: ok
+== download recursive
+-- exit 0
+cmp download tree: ok
+== upload preserve
+-- exit 0
+remote pres: 751 1700000000
+== download preserve
+-- exit 0
+down pres: 751 1700000000
+== remote missing file
+-- exit 1
+E: scp: TMP/remote/no-such-file: No such file or directory
+== path traversal blocked
+-- exit 1
+E: scp: invalid file name
+no traversal file: ok
+== dir without -r
+-- exit 1
+E: scp: TMP/local/tree: not a regular file
+== help
+-- exit 0
+Usage: scp [-P PORT] [-r] [-p] [-q] [-v] SOURCE... TARGET
+OpenSSH-compatible SCP client.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -P, --port=PORT  port to connect to (default 22)
+  -r, --recursive  recursively copy entire directories
+  -p, --preserve   preserve modification times and modes
+  -q, --quiet      quiet mode
+  -v, --verbose    verbose mode
+      --help       display this help and exit
+== missing operand
+-- exit 1
+E: scp: need source and target
+E: Try 'scp --help' for more information.
+== invalid port
+-- exit 1
+E: scp: invalid port '0'
+E: Try 'scp --help' for more information.
+== local to local
+-- exit 1
+E: scp: local-to-local copy not supported
+== remote to remote
+-- exit 1
+E: scp: remote-to-remote copy not supported
+== connection refused
+-- exit 1
+E: scp: connect to 127.0.0.1 port PORT: Unknown error

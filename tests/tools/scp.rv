@@ -1,0 +1,662 @@
+// driver: tests/tools/scp.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// scp: OpenSSH-compatible SCP client over std.ssh
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.errno;
+import std.fs;
+import std.io;
+import std.ssh;
+import std.string;
+
+const i64 EINTR = 4;
+const i64 EEXIST = 17;
+
+const isize SCP_CHUNK = 32 * 1024;
+const isize MAX_LINE = 4 * 1024;
+const isize MAX_DEPTH = 128;
+
+struct Opts {
+    i64 port;
+    bool recursive, preserve, quiet, verbose;
+}
+
+Opts o = { .port = 22 };
+
+const []Opt OPTS = [
+    { 'P', "port", "PORT", Kind.Int, { .int = &o.port }, "port to connect to (default 22)" },
+    { 'r', "recursive", null, Kind.Flag, { .flag = &o.recursive },
+    "recursively copy entire directories" },
+    { 'p', "preserve", null, Kind.Flag, { .flag = &o.preserve },
+    "preserve modification times and modes" },
+    { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet }, "quiet mode" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "verbose mode" },
+];
+
+struct Spec {
+    bool remote;
+    Str user, host, path;
+}
+
+fn Spec parse_spec(*u8 arg, *u8 default_user) {
+    Spec sp;
+    Str s(arg);
+    isize colon = s.find_byte(':', 0);
+    isize slash = s.find_byte('/', 0);
+    if colon <= 0 || (slash >= 0 && slash < colon) {
+        sp.remote = false;
+        sp.path = s;
+        return sp;
+    }
+
+    sp.remote = true;
+    Str target = s.slice(0, colon);
+    Str p = s.from(colon + 1);
+    if p.n == 0 {
+        Str dot(".");
+        p = dot;
+    }
+    sp.path = p;
+
+    isize at = target.find_byte('@', 0);
+    if at >= 0 {
+        sp.user = target.slice(0, at);
+        sp.host = target.from(at + 1);
+    } else {
+        Str u(default_user);
+        sp.user = u;
+        sp.host = target;
+    }
+    sp
+}
+
+fn bool is_safe_shell_char(u8 c) return is_alnum(c) || c == '/' || c == '.' || c == '_' ||
+    c == '-' || c == '@' || c == '+';
+
+fn append_shell_arg(*String out, Str arg) {
+    bool safe = arg.n > 0;
+    for (isize i = 0; i < arg.n && safe; i += 1)
+        if (!is_safe_shell_char(arg.at(i)))
+            safe = false;
+    if safe {
+        out.append(arg);
+        return;
+    }
+    out.push('\'');
+    for (isize i = 0; i < arg.n; i += 1) {
+        u8 c = arg.at(i);
+        if (c == '\'')
+            out.append("'\\''");
+        else
+            out.push(c);
+    }
+    out.push('\'');
+}
+
+fn append_mode4(*String out, u32 mode) {
+    u32 m = mode & 0xfff;
+    out.push(('0' + ((m >> 9) & 7)) as u8);
+    out.push(('0' + ((m >> 6) & 7)) as u8);
+    out.push(('0' + ((m >> 3) & 7)) as u8);
+    out.push(('0' + (m & 7)) as u8);
+}
+
+fn bool parse_octal(Str s, *u32 out) {
+    if (s.n == 0 || s.n > 6)
+        return false;
+    u32 v = 0;
+    for (isize i = 0; i < s.n; i += 1) {
+        u8 c = s.at(i);
+        if (c < '0' || c > '7')
+            return false;
+        v = (v << 3) | ((c - '0') as u32);
+    }
+    *out = v;
+    true
+}
+
+fn bool parse_u64(Str s, *u64 out) {
+    if (s.n == 0)
+        return false;
+    u64 v = 0;
+    for (isize i = 0; i < s.n; i += 1) {
+        u8 c = s.at(i);
+        if (c < '0' || c > '9')
+            return false;
+        u64 d = (c - '0') as u64;
+        if (v > ((~0 as u64) - d) / 10)
+            return false;
+        v = v * 10 + d;
+    }
+    *out = v;
+    true
+}
+
+fn bool parse_i64(Str s, *i64 out) {
+    if (s.n == 0)
+        return false;
+    isize i = 0;
+    bool neg = false;
+    if s.at(0) == '-' {
+        neg = true;
+        i = 1;
+        if (s.n == 1)
+            return false;
+    }
+    u64 mag = 0;
+    if (!parse_u64(s.from(i), &mag))
+        return false;
+    *out = if (neg) -(mag as i64) else (mag as i64);
+    true
+}
+
+fn bool is_safe_basename(Str name) {
+    if (name.n == 0 || name.eq_c(".") || name.eq_c(".."))
+        return false;
+    if (name.find_byte('/', 0) >= 0 || name.find_byte(0, 0) >= 0)
+        return false;
+    true
+}
+
+fn Str path_basename(Str path) {
+    isize end = path.n;
+    while (end > 0 && path.at(end - 1) == '/')
+        end -= 1;
+    if (end == 0)
+        return path.slice(0, 0);
+    Str trimmed = path.slice(0, end);
+    isize slash = trimmed.rfind_byte('/');
+    if (slash < 0)
+        return trimmed;
+    trimmed.from(slash + 1)
+}
+
+fn bool send_ack(*SshChannel ch) {
+    u8 z = 0;
+    ch.send_data(&z, 1)
+}
+
+fn bool send_err(*SshChannel ch, u8 code, *u8 msg) {
+    String out;
+    out.push(code);
+    out.append(msg);
+    out.push('\n');
+    ch.send_data(out.c(), out.len())
+}
+
+// read SCP ack byte: 0 = ok, 1 = warning/error, 2 = fatal error
+fn bool read_ack(*SshChannel ch) {
+    u8 b = 0;
+    if (!ch.read_byte(&b))
+        return false;
+    if (b == 0)
+        return true;
+    if b == 1 || b == 2 {
+        String msg;
+        if (ch.read_line(&msg, MAX_LINE) && msg.len() > 0)
+            fprintf(2, "%s\n", msg.c());
+        else
+            fprintf(2, "scp: remote error\n");
+        return false;
+    }
+    fprintf(2, "scp: protocol error: unexpected response 0x%02x\n", b as u64);
+    false
+}
+
+fn bool send_time(*SshChannel ch, i64 mtime_sec) {
+    String hdr;
+    hdr.push('T');
+    hdr.append_i64(mtime_sec);
+    hdr.append(" 0 ");
+    hdr.append_i64(mtime_sec);
+    hdr.append(" 0\n");
+    if (!ch.send_data(hdr.c(), hdr.len()))
+        return false;
+    read_ack(ch)
+}
+
+fn bool upload_entry(*SshChannel ch, *u8 local_path, *u8 buf, isize depth) {
+    if depth > MAX_DEPTH {
+        fprintf(2, "scp: %s: directory nesting too deep\n", local_path);
+        return false;
+    }
+
+    Stat st;
+    i64 sr = stat(local_path, &st);
+    if sr < 0 {
+        fprintf(2, "scp: %s: %s\n", local_path, strerror(-sr));
+        return false;
+    }
+
+    Str lp(local_path);
+    Str base = path_basename(lp);
+    if !is_safe_basename(base) {
+        fprintf(2, "scp: %s: invalid filename\n", local_path);
+        return false;
+    }
+
+    if st.is_dir() {
+        if !o.recursive {
+            fprintf(2, "scp: %s: not a regular file\n", local_path);
+            return false;
+        }
+        if (o.preserve && !send_time(ch, st.mtime_sec))
+            return false;
+
+        String hdr;
+        hdr.push('D');
+        append_mode4(&hdr, st.mode);
+        hdr.append(" 0 ");
+        hdr.append(base);
+        hdr.push('\n');
+        if (!ch.send_data(hdr.c(), hdr.len()) || !read_ack(ch))
+            return false;
+
+        Dir dir(local_path);
+        if !dir.ok() {
+            fprintf(2, "scp: %s: %s\n", local_path, strerror(dir.err));
+            return false;
+        }
+        *u8 name = null;
+        u8 dtype = 0;
+        bool ok = true;
+        while dir.next_entry(&name, &dtype) {
+            String child;
+            path_join(&child, local_path, name);
+            if !upload_entry(ch, child.c(), buf, depth + 1) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok)
+            return false;
+        if (!ch.send_data("E\n", 2) || !read_ack(ch))
+            return false;
+        return true;
+    }
+
+    if !st.is_reg() {
+        fprintf(2, "scp: %s: not a regular file\n", local_path);
+        return false;
+    }
+
+    i64 fd = open(local_path, O_RDONLY, 0);
+    if fd < 0 {
+        fprintf(2, "scp: %s: %s\n", local_path, strerror(-fd));
+        return false;
+    }
+
+    if o.preserve && !send_time(ch, st.mtime_sec) {
+        close(fd);
+        return false;
+    }
+
+    String hdr;
+    hdr.push('C');
+    append_mode4(&hdr, st.mode);
+    hdr.push(' ');
+    hdr.append_u64(st.size);
+    hdr.push(' ');
+    hdr.append(base);
+    hdr.push('\n');
+    if !ch.send_data(hdr.c(), hdr.len()) || !read_ack(ch) {
+        close(fd);
+        return false;
+    }
+
+    u64 rem = st.size;
+    bool io_err = false;
+    while rem > 0 {
+        isize want = if (rem > SCP_CHUNK as u64) SCP_CHUNK else (rem as isize);
+        i64 nr = read(fd, buf, want as i64);
+        if nr > 0 {
+            if !ch.send_data(buf, nr as isize) {
+                close(fd);
+                return false;
+            }
+            rem -= nr as u64;
+        } else if nr == -EINTR {
+            continue;
+        } else {
+            io_err = true;
+            mem_set(buf, 0, want);
+            if !ch.send_data(buf, want) {
+                close(fd);
+                return false;
+            }
+            rem -= want as u64;
+        }
+    }
+    close(fd);
+
+    if io_err {
+        send_err(ch, 1, "scp: local read error");
+        read_ack(ch);
+        return false;
+    }
+
+    if (!send_ack(ch) || !read_ack(ch))
+        return false;
+    true
+}
+
+fn bool do_upload(Spec dst, isize nsrc, **u8 srcs, *u8 env_pass) {
+    SshConn conn;
+    conn.prog = "scp";
+    conn.verbose = o.verbose;
+    if (!conn.connect(dst.host, o.port as u16, dst.user, env_pass))
+        return false;
+
+    SshChannel ch;
+    if (!conn.open_session(&ch))
+        return false;
+
+    String cmd;
+    cmd.append("scp");
+    if (o.recursive)
+        cmd.append(" -r");
+    if (o.preserve)
+        cmd.append(" -p");
+    if (nsrc > 1)
+        cmd.append(" -d");
+    cmd.append(" -t ");
+    append_shell_arg(&cmd, dst.path);
+
+    if (!ch.exec(cmd.view()))
+        return false;
+    if (!read_ack(&ch))
+        return false;
+
+    [SCP_CHUNK]u8 buf;
+    bool ok = true;
+    for (isize i = 0; i < nsrc; i += 1) {
+        if !upload_entry(&ch, srcs[i], &buf[0], 0) {
+            ok = false;
+            break;
+        }
+    }
+
+    ch.send_eof();
+    ch.wait_close();
+    ok && ch.exit_status == 0
+}
+
+fn bool parse_time_line(Str line, *i64 mtime, *i64 atime) {
+    isize s1 = line.find_byte(' ', 0);
+    if (s1 <= 0)
+        return false;
+    isize s2 = line.find_byte(' ', s1 + 1);
+    if (s2 <= s1 + 1)
+        return false;
+    isize s3 = line.find_byte(' ', s2 + 1);
+    if (s3 <= s2 + 1)
+        return false;
+    parse_i64(line.slice(0, s1), mtime) && parse_i64(line.slice(s2 + 1, s3), atime)
+}
+
+fn bool parse_cd_line(Str line, *u32 mode, *u64 size, *Str name) {
+    isize s1 = line.find_byte(' ', 0);
+    if (s1 <= 0)
+        return false;
+    isize s2 = line.find_byte(' ', s1 + 1);
+    if (s2 <= s1 + 1)
+        return false;
+    if (!parse_octal(line.slice(0, s1), mode) || !parse_u64(line.slice(s1 + 1, s2), size))
+        return false;
+    *name = line.from(s2 + 1);
+    true
+}
+
+fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize depth) {
+    if depth > MAX_DEPTH {
+        send_err(ch, 2, "scp: directory nesting too deep");
+        return false;
+    }
+
+    bool has_time = false;
+    i64 mtime = 0, atime = 0;
+
+    while true {
+        u8 code = 0;
+        isize r = ch.read_data(&code, 1);
+        if (r < 0)
+            return false;
+        if r == 0 {
+            if depth > 0 {
+                fprintf(2, "scp: unexpected EOF inside directory\n");
+                return false;
+            }
+            return true;
+        }
+
+        if code == 1 || code == 2 {
+            String msg;
+            if (ch.read_line(&msg, MAX_LINE) && msg.len() > 0)
+                fprintf(2, "%s\n", msg.c());
+            else
+                fprintf(2, "scp: remote error\n");
+            return false;
+        }
+
+        String line;
+        if !ch.read_line(&line, MAX_LINE) {
+            fprintf(2, "scp: protocol error: truncated header\n");
+            return false;
+        }
+
+        switch code {
+        case 'T':
+            if !parse_time_line(line.view(), &mtime, &atime) {
+                send_err(ch, 2, "scp: invalid time header");
+                return false;
+            }
+            has_time = true;
+            if (!send_ack(ch))
+                return false;
+        case 'E':
+            if depth == 0 {
+                send_err(ch, 2, "scp: unexpected end of directory");
+                return false;
+            }
+            if (!send_ack(ch))
+                return false;
+            return true;
+        case 'D':
+            u32 mode = 0;
+            u64 sz = 0;
+            Str name;
+            if !parse_cd_line(line.view(), &mode, &sz, &name) || !is_safe_basename(name) {
+                fprintf(2, "scp: invalid directory name\n");
+                send_err(ch, 2, "scp: invalid directory name");
+                return false;
+            }
+            if !o.recursive {
+                fprintf(2, "scp: received directory without -r\n");
+                send_err(ch, 2, "scp: received directory without -r");
+                return false;
+            }
+
+            String dest;
+            if (target_is_dir)
+                path_join(&dest, target, name);
+            else
+                dest.append(target);
+
+            i64 mr = mkdir(dest.c(), (mode & 0xfff) as i64);
+            if mr < 0 && !(mr == -EEXIST && is_dir(dest.c())) {
+                fprintf(2, "scp: %s: %s\n", dest.c(), strerror(-mr));
+                send_err(ch, 1, "scp: mkdir failed");
+                return false;
+            }
+
+            bool dir_has_time = has_time;
+            i64 dir_mtime = mtime;
+            has_time = false;
+
+            if (!send_ack(ch))
+                return false;
+            if (!sink_loop(ch, dest.c(), true, buf, depth + 1))
+                return false;
+
+            if o.preserve {
+                chmod(dest.c(), (mode & 0xfff) as i64);
+                if (dir_has_time)
+                    utimens(dest.c(), dir_mtime, 0, false);
+            }
+        case 'C':
+            u32 mode = 0;
+            u64 sz = 0;
+            Str name;
+            if !parse_cd_line(line.view(), &mode, &sz, &name) || !is_safe_basename(name) {
+                fprintf(2, "scp: invalid file name\n");
+                send_err(ch, 2, "scp: invalid file name");
+                return false;
+            }
+
+            String dest;
+            if (target_is_dir)
+                path_join(&dest, target, name);
+            else
+                dest.append(target);
+
+            i64 fd = open(dest.c(), O_WRONLY | O_CREAT | O_TRUNC, (mode & 0xfff) as i64);
+            if fd < 0 {
+                fprintf(2, "scp: %s: %s\n", dest.c(), strerror(-fd));
+                send_err(ch, 1, "scp: open failed");
+                return false;
+            }
+            if !send_ack(ch) {
+                close(fd);
+                return false;
+            }
+
+            u64 rem = sz;
+            bool wr_err = false;
+            while rem > 0 {
+                isize want = if (rem > SCP_CHUNK as u64) SCP_CHUNK else (rem as isize);
+                isize got = ch.read_data(buf, want);
+                if got <= 0 {
+                    close(fd);
+                    fprintf(2, "scp: unexpected EOF reading file data\n");
+                    return false;
+                }
+                if (!wr_err && !write_all(fd, buf, got))
+                    wr_err = true;
+                rem -= got as u64;
+            }
+            close(fd);
+
+            if (!read_ack(ch))
+                return false;
+            if wr_err {
+                fprintf(2, "scp: %s: write error\n", dest.c());
+                send_err(ch, 1, "scp: write error");
+                return false;
+            }
+
+            if o.preserve {
+                chmod(dest.c(), (mode & 0xfff) as i64);
+                if (has_time)
+                    utimens(dest.c(), mtime, 0, false);
+            }
+            has_time = false;
+
+            if (!send_ack(ch))
+                return false;
+        default:
+            fprintf(2, "scp: protocol error: unexpected directive '%c'\n", code as i64);
+            send_err(ch, 2, "scp: protocol error");
+            return false;
+        }
+    }
+    true
+}
+
+fn bool do_download(Spec src, *u8 local_target, bool target_is_dir, *u8 env_pass) {
+    SshConn conn;
+    conn.prog = "scp";
+    conn.verbose = o.verbose;
+    if (!conn.connect(src.host, o.port as u16, src.user, env_pass))
+        return false;
+
+    SshChannel ch;
+    if (!conn.open_session(&ch))
+        return false;
+
+    String cmd;
+    cmd.append("scp");
+    if (o.recursive)
+        cmd.append(" -r");
+    if (o.preserve)
+        cmd.append(" -p");
+    cmd.append(" -f ");
+    append_shell_arg(&cmd, src.path);
+
+    if (!ch.exec(cmd.view()))
+        return false;
+    if (!send_ack(&ch))
+        return false;
+
+    [SCP_CHUNK]u8 buf;
+    bool ok = sink_loop(&ch, local_target, target_is_dir, &buf[0], 0);
+    ch.send_eof();
+    ch.wait_close();
+    ok && ch.exit_status == 0
+}
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+
+    Args a("scp", "[-P PORT] [-r] [-p] [-q] [-v] SOURCE... TARGET",
+        "OpenSSH-compatible SCP client.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.port < 1 || o.port > 65535)
+        usage_error("invalid port '%d'", o.port);
+    if (a.operands < 2)
+        usage_error("need source and target");
+
+    *u8 env_user = ssh_getenv(envp, "USER");
+    *u8 def_user = if (env_user != null && env_user[0] != 0) env_user else "root";
+    *u8 env_pass = ssh_getenv(envp, "SSHPASS");
+
+    isize nsrc = a.operands - 1;
+    **u8 srcs = &argv[1];
+    Spec dst = parse_spec(a.operand(a.operands - 1), def_user);
+
+    if dst.remote {
+        if (dst.host.n == 0)
+            usage_error("missing host");
+        for (isize i = 0; i < nsrc; i += 1) {
+            Spec s = parse_spec(srcs[i], def_user);
+            if s.remote {
+                fprintf(2, "scp: remote-to-remote copy not supported\n");
+                return 1;
+            }
+        }
+        return if (do_upload(dst, nsrc, srcs, env_pass)) 0 else 1;
+    }
+
+    bool target_is_dir = is_dir(dst.path.p);
+    if nsrc > 1 && !target_is_dir {
+        fprintf(2, "scp: %s: not a directory\n", dst.path.p);
+        return 1;
+    }
+
+    bool all_ok = true;
+    for (isize i = 0; i < nsrc; i += 1) {
+        Spec s = parse_spec(srcs[i], def_user);
+        if !s.remote {
+            fprintf(2, "scp: local-to-local copy not supported\n");
+            return 1;
+        }
+        if (s.host.n == 0)
+            usage_error("missing host");
+        if (!do_download(s, dst.path.p, target_is_dir, env_pass))
+            all_ok = false;
+    }
+    if (all_ok) 0 else 1
+}
