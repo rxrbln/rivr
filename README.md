@@ -8343,6 +8343,14 @@ fn isize main() {
   lookup, `$@`/`$<`/`$^`/`$*`, `.PHONY`, `@`/`-`, `statx` mtime checks, cycle
   detection, `/bin/sh -c` via `std.proc`), verified byte-exact against GNU
   Make 4.4.1.
+- **Coreutils & initrd tools** (`tests/tools/`, 46 minimal tools on `std.fs`,
+  `std.sys`, `std.proc`, `std.bufio`, `std.args`): text/CLI (`true`, `false`,
+  `yes`, `echo`, `basename`, `dirname`, `clear`, `printenv`, `cat`, `cmp`,
+  `head`, `tail`, `tee`, `dd`, `test`), filesystem (`pwd`, `mkdir`, `rmdir`,
+  `rm`, `cp`, `ln`, `readlink`, `chmod`, `chown`, `chgrp`, `touch`, `truncate`,
+  `mktemp`, `ls`, `du`, `df`), and system/initrd (`uname`, `hostname`, `date`,
+  `sleep`, `sync`, `free`, `mkswap`, `mknod`, `losetup`, `swapon`, `chroot`,
+  `mount`, `umount`, `pivot_root`, `switch_root`).
 - The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for
   the host, each driver's output against GNU's, gzip's against its own
   with the differences marked), not in `make test`.
