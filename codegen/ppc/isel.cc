@@ -107,7 +107,7 @@ struct Sel : ISel {
       : ISel(m, fn, out), w32(t.w32), be(t.bigEndian), pic(p), ext(t.ext), T(t), sx(t.slowSextLoad), sr(t.slowRecord) {
     vec = vsx() ? vecForms : vecForms + NVSXF;
     nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
-    foldsData = !w32;
+    foldsData = true;
     // POWER8 little endian: lane order matters to extending loads, truncating
     // stores, VFirst and byte permutes, lanes in memory order then (lxvd2x and
     // xxswapd, as GCC)
@@ -566,7 +566,7 @@ struct Sel : ISel {
   bool dispOk(i64 d) override { return fits16(d); }
   // 64-bit: addis of r2 and the access at the low part, DS-form (ld, std,
   // lwa) where it is a multiple of 4
-  bool dataFold(Inst* g, i64 d, u32 size) override { return size < 4 || (M.globals[(u32)g->imm].align >= 4 && !(d & 3)); }
+  bool dataFold(Inst* g, i64 d, u32 size) override { return !w32 && (size < 4 || (M.globals[(u32)g->imm].align >= 4 && !(d & 3))); }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);

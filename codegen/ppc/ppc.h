@@ -407,6 +407,7 @@ struct PPC : Target {
   // 64-bit addresses are TOC-relative
   bool writesRA(const MInst& m) override { return w32 && (m.op == P_LAB || (pic && (m.op == P_LA || m.op == P_LAF))); }
   bool remat(const MInst& m) override { return (m.op == LI || m.op == LIS || (m.op == P_LA && !w32)) && m.nd == 1 && m.nu == 0; }
+  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 2 : 1; }
   // li sequences, addresses, float constants (aux 1: a load from the pool),
   // vector splats of immediates
   bool invariant(const MInst& m) override {
