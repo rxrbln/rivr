@@ -109,12 +109,12 @@ struct Sel : ISel {
     nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
     foldsData = true;
     // POWER8 little endian: lane order matters to extending loads, truncating
-    // or partial stores, VFirst and byte permutes, lanes in memory order then
+    // or partial stores, unpacks and byte permutes, lanes in memory order then
     // (lxvd2x and xxswapd, as GCC)
     for (Block* b : f.blocks)
       for (Inst* i : b->insts)
         swapLE |= vsx() && !be &&
-                  (i->op == ::Op::VFirst || i->op == ::Op::VPerm || narrow(i) ||
+                  (i->op == ::Op::VPerm || i->op == ::Op::VUnpack || narrow(i) ||
                    (i->op == ::Op::VStore && i->aux == 4 && i->size < 16));
   }
   bool swapLE = false;
@@ -484,15 +484,17 @@ struct Sel : ISel {
     put(m);
   }
 
-  // r from an andi. of this block with cr0 unchanged since: its cr0 (of a
-  // value 0 to 0xffff) stands for any compare of r with 0, kept (record
-  // forms, PowerPC Compiler Writer's Guide 3.1.1.3)
-  bool recorded(u32 r) {
+  // r from an andi. (or vector compare when vec) of this block with CR
+  // unchanged since: its CR stands for the compare (PowerPC Compiler Writer's
+  // Guide 3.1.1.3)
+  bool recorded(u32 r, bool vec = false) {
     for (u32 k = cb->insts.n; k-- > 0;) {
       MInst& m = cb->insts[k];
       if (m.flags & MF_DBG)
         continue;
-      if (m.op == ANDI && m.r[0] == r) {
+      if (vec ? (m.op >= VCMPEQUB && m.op <= VCMPGTUD && m.r[0] == r) : (m.op == ANDI && m.r[0] == r)) {
+        if (vec)
+          m.aux = 1;
         m.flags |= MF_VOL;
         return true;
       }
@@ -503,6 +505,10 @@ struct Sel : ISel {
       for (u32 d : si.defs)
         if (d == RES0)
           return false;
+      if (vec)
+        for (u32 u : si.uses)
+          if (u == RES0)
+            return false;
       for (u32 j = 0; j < m.nd; j++)
         if (m.r[j] == r)
           return false;
@@ -533,9 +539,15 @@ struct Sel : ISel {
   }
   // d = a & the run of len ones from bit n: rlwinm in the low word, rldicl or rldicr
   static MInst maskRot(u32 d, u32 a, u32 n, u32 len) {
-    if (n + len <= 32)
-      return mI(RLWINM, d, a, (32 - n - len) | (31 - n) << 8);
+    if (n + len <= 32 || (n && n + len != 64))
+      return mI(RLWINM, d, a, ((32 - n - len) & 31) | ((31 - n) & 31) << 8);
     return n ? mI(CLRRDI, d, a, n) : mI(CLRLDI, d, a, 64 - len);
+  }
+  static bool cmpZeroInBlock(Inst* i) {
+    for (Inst* u : i->users)
+      if (u->bb == i->bb && isCmp(u->op) && (isK0(u->args[0]) || isK0(u->args[1])))
+        return true;
+    return false;
   }
 
   // cr0 bit and whether it must be set for the condition to hold
@@ -606,6 +618,9 @@ struct Sel : ISel {
     if (!f && m->size == 8 && (c & 3))
       return false;
     if (!f && !st && !w32 && m->sign && m->size == 4 && isC(u->args[1]))
+      return false;
+    if (st ? m->args[1]->op == ::Op::Bswap && !swapLoad(m->args[1]) && swapStores(m->args[1])
+           : realUsers(m) == 1 && realUser(m)->op == ::Op::Bswap && swapLoad(realUser(m)))
       return false;
     return ISel::updateOk(m, u, c, pre);
   }
@@ -1095,10 +1110,10 @@ struct Sel : ISel {
                                                                 : 3; }
   void vmem(MInst& m, Inst* a, u32 baseIdx) {
     Addr r = address(a, 16);
-    if (r.base && r.index && !r.disp) {
+    if (r.slot < 0 && r.base && !(r.index && r.disp) && (r.index || r.disp)) {
       m.r[baseIdx] = reg(r.base);
       u32 x = m.nd + m.nu++;
-      m.r[x] = reg(r.index);
+      m.r[x] = r.index ? reg(r.index) : kreg(r.disp);
       m.base = (u8)baseIdx;
       m.index = (u8)x;
     } else {
@@ -1194,7 +1209,10 @@ struct Sel : ISel {
       vcmp(m, newV(RC_VEC), true);
       return CR_6 | CR_LT;
     }
-    u32 z = vsplti(2, 0), rm = reg(m);
+    u32 rm = reg(m);
+    if (recorded(rm, true))
+      return CR_6 | CR_LT;
+    u32 z = vsplti(2, 0);
     MInst e = mR((u16)(VCMPEQUB + lg(laneBytes(m->ty))), newV(RC_VEC), rm, z);
     e.aux = 1;
     e.flags |= MF_VOL;
@@ -1278,12 +1296,14 @@ struct Sel : ISel {
   // permutes the aligned vectors of the first and the last byte (one if
   // aligned to n) by lvsl (lvsr little endian)
   void extLoad(Inst* i, Inst* a) {
-    u32 L = lg(laneBytes(i->ty)), s = lg(i->size), n = 16u >> (L - s), x = newV(RC_VEC), ra = reg(a);
+    u32 L = lg(laneBytes(i->ty)), s = lg(i->size), n = 16u >> (L - s), x = newV(RC_VEC);
     if (vsx()) {
       u32 g = newV();
-      put(mI(n == 8 ? LD : n == 4 ? LWZ
-                                  : LHZ,
-             g, ra, 0));
+      MInst m = mI(n == 8 ? LD : n == 4 ? LWZ
+                                        : LHZ,
+                   g, 0, 0);
+      addrMode(a, m, 1, n);
+      put(m);
       if (be && n < 8) {
         u32 h = newV();
         put(mI(SLDI, h, g, 64 - 8 * n));
@@ -1291,7 +1311,7 @@ struct Sel : ISel {
       }
       put(mI(MTVSRD, x, g, 0));
     } else {
-      u32 lo = newV(RC_VEC), hi = lo, c = newV(RC_VEC);
+      u32 ra = reg(a), lo = newV(RC_VEC), hi = lo, c = newV(RC_VEC);
       put(mI(LVX, lo, ra, 0));
       if (!(i->aux & 2)) {
         u32 e = newV();
@@ -1311,7 +1331,7 @@ struct Sel : ISel {
   // repeat their n bytes over the vector, stored from a general register
   // (POWER8) or as the words at the address aligned to n (AltiVec stvewx)
   void truncStore(Inst* i, Inst* a, Inst* b) {
-    u32 L = lg(laneBytes(b->ty)), s = lg(i->size), n = 16u >> (L - s), x = reg(b), ra = reg(a);
+    u32 L = lg(laneBytes(b->ty)), s = lg(i->size), n = 16u >> (L - s), x = reg(b);
     for (u32 w = L; w > s; w--) {
       u32 t = newV(RC_VEC);
       put(mR((u16)(VPKUHUM + w - 1), t, x, x));
@@ -1320,11 +1340,14 @@ struct Sel : ISel {
     if (vsx()) {
       u32 g = newV();
       put(mI(MFVSRD, g, x, 0));
-      put(mS(n == 8 ? STD : n == 4 ? STW
-                                   : STH,
-             ra, g, 0));
+      MInst m = mS(n == 8 ? STD : n == 4 ? STW
+                                         : STH,
+                   0, g, 0);
+      addrMode(a, m, 0, n);
+      put(m);
       return;
     }
+    u32 ra = reg(a);
     if (!(i->aux & 2))
       fatal("internal: AltiVec truncating store not aligned to its bytes");
     for (u32 o = 0; o < n; o += 4) {
@@ -1492,8 +1515,10 @@ struct Sel : ISel {
       u32 z = kreg(0), c = newV(RC_VEC), p = newV(RC_VEC), n = newV(RC_VEC), g = newV(RC_VEC), r = newV(), q = newV(), ra = reg(a);
       put(mI(LVSL, c, z, 0));
       if (!be) {
-        u32 f = vsplti(0, 15), d = newV(RC_VEC);
-        put(mR(VSUBUBM, d, f, c));
+        u32 f = vsplti(0, swapLE ? 15 : d64 ? 7
+                                            : 3),
+            d = newV(RC_VEC);
+        put(mR(VXOR, d, c, f));
         c = d;
       }
       put(mR(VSLB, p, c, vsplti(0, 3)));
@@ -1809,12 +1834,16 @@ struct Sel : ISel {
         break;
       if (isC(a))
         std::swap(a, b);
-      if (isC(b) && fitsU16(b->imm) && !sr) {
+      if (isC(b) && fitsU16(b->imm) && !sr && cmpZeroInBlock(i)) {
         put(mI(ANDI, v(i), reg(a), b->imm));
         break;
       }
-      if (u32 n, len; isC(b) && maskRun((u64)b->imm, w32, n, len)) {
+      if (u32 n, len; isC(b) && maskRun((u64)b->imm, w32 || (i->lowBits && i->lowBits <= 32), n, len)) {
         put(maskRot(v(i), reg(a), n, len));
+        break;
+      }
+      if (isC(b) && fitsU16(b->imm) && !sr) {
+        put(mI(ANDI, v(i), reg(a), b->imm));
         break;
       }
       rr(AND, i, a, b);
@@ -1826,11 +1855,21 @@ struct Sel : ISel {
         std::swap(a, b);
       if (isC(b) && fitsU16(b->imm))
         put(mI(ORI, v(i), reg(a), b->imm));
+      else if (isC(b) && fitsU16Sh(b->imm, w32))
+        put(mI(ORIS, v(i), reg(a), ((u64)b->imm >> 16) & 0xffff));
       else
         rr(OR, i, a, b);
       break;
     case ::Op::Xor:
-      if (!notOperand(i))
+      if (notOperand(i))
+        break;
+      if (isC(a))
+        std::swap(a, b);
+      if (isC(b) && fitsU16(b->imm))
+        put(mI(XORI, v(i), reg(a), b->imm));
+      else if (isC(b) && fitsU16Sh(b->imm, w32))
+        put(mI(XORIS, v(i), reg(a), ((u64)b->imm >> 16) & 0xffff));
+      else
         rr(XOR, i, a, b);
       break;
     case ::Op::Shl:
@@ -1847,7 +1886,7 @@ struct Sel : ISel {
       } else {
         // shift amounts are taken modulo the word size like on the other targets
         u32 ra = reg(a), rb = reg(b), t = newV();
-        put(sr ? maskRot(t, rb, 0, w32 ? 5 : 6) : mI(ANDI, t, rb, bits - 1));
+        put(maskRot(t, rb, 0, w32 ? 5 : 6));
         put(mR((u16)((w32 ? SLW : SLD) + k), v(i), ra, t));
       }
       break;
@@ -1951,9 +1990,11 @@ struct Sel : ISel {
         put(mI(LWBRX, y, p4, 0));
         put(mI(SLDI, h, be ? y : x, 32));
         put(mR(OR, v(i), h, be ? x : y));
-      } else if (swapLoad(i))
-        put(mI((u16)(LHBRX + k), v(i), reg(a->args[0]), 0));
-      else if (!swapStores(i))
+      } else if (swapLoad(i)) {
+        MInst m = mI((u16)(LHBRX + k), v(i), 0, 0);
+        vmem(m, a->args[0], 1);
+        put(m);
+      } else if (!swapStores(i))
         fatal("internal: byte swap outside of a load or store");
       break;
     }
@@ -1967,8 +2008,9 @@ struct Sel : ISel {
       } else if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b)) {
         u32 k = i->size == 2 ? 0 : i->size == 4 ? 1
                                                 : 2;
-        u32 ra = reg(a), rv = reg(b->args[0]);
-        put(mS((u16)(STHBRX + k), ra, rv, 0));
+        MInst m = mS((u16)(STHBRX + k), 0, reg(b->args[0]), 0);
+        vmem(m, a, 0);
+        put(m);
       } else {
         store(i);
       }

@@ -768,7 +768,7 @@ bool PPC::enableExt(std::string_view name) {
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
     // vperm of 16 bytes, misaligned loads (lxvd2x) of the blocks
     vec.perm = 16;
-    vec.permPart = true;
+    vec.permPart = vec.unpack = true;
     return true;
   }
   vec.align = 16;
@@ -1203,7 +1203,7 @@ struct PpcEmitter : Emitter {
     case LWBRX:
     case LDBRX: {
       static const u32 xo[] = {790, 534, 532};
-      b32(xform(d, 0, a, xo[m.op - LHBRX]));
+      b32(xform(d, m.index ? a : 0, m.index ? m.r[m.index] : a, xo[m.op - LHBRX]));
       break;
     }
     // VMX: VX-form 4 | d | a | b | xo on v registers
@@ -1404,7 +1404,7 @@ struct PpcEmitter : Emitter {
     case STWBRX:
     case STDBRX: {
       static const u32 xo[] = {918, 662, 660};
-      b32(xform(a, 0, d, xo[m.op - STHBRX]));
+      b32(xform(a, m.index ? d : 0, m.index ? m.r[m.index] : d, xo[m.op - STHBRX]));
       break;
     }
     case CMPW: b32(xform(0, d, a, 0)); break;  // L=0, cr0

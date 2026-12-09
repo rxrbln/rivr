@@ -347,15 +347,30 @@ inline MInst mP(u16 op) {
 constexpr u32 ARG_GPRS = 8, ARG_FPRS = 13, RET_GPRS = 8, RET_FPRS = 8;
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
-// c a run of ones (c >> n has len trailing ones and nothing above) that one
-// rotate and mask selects: rlwinm within the low word, rldicl or rldicr
-// from either end of a doubleword
+// c a run of ones (or on 32 bits, a wrap-around run whose complement is one)
+// that one rotate and mask selects: rlwinm, rldicl or rldicr
 inline bool maskRun(u64 c, bool w32, u32& n, u32& len) {
   if (w32)
     c &= 0xffffffffull;
-  n = c ? (u32)__builtin_ctzll(c) : 0;
-  len = (u32)__builtin_popcountll(c);
-  return c && ((c >> n) & ((c >> n) + 1)) == 0 && (n + len <= 32 || !n || n + len == 64);
+  if (!c)
+    return false;
+  auto run = [](u64 x, u32& a, u32& b) {
+    a = (u32)__builtin_ctzll(x);
+    b = (u32)__builtin_popcountll(x);
+    return ((x >> a) & ((x >> a) + 1)) == 0;
+  };
+  if (run(c, n, len) && (n + len <= 32 || !n || n + len == 64))
+    return true;
+  if (w32 && run((u32)~c, n, len)) {
+    n += len;
+    len = 32 - len;
+    return true;
+  }
+  return false;
+}
+inline bool fitsU16Sh(i64 v, bool w32) {
+  u64 u = w32 ? (u32)v : (u64)v;
+  return u && !(u & ~0xffff0000ull);
 }
 
 // optional ISA extensions (Target::ext); the 64-bit baseline is 64-bit
@@ -380,7 +395,10 @@ struct PPC : Target {
   }
   u32 immCost(::Op op, i64 v) const override {
     u32 n, len;
-    bool imm = op == ::Op::Add ? v >= -32768 && v <= 32767 : (v >= 0 && v <= 0xffff && op != ::Op::Xor) || (op == ::Op::And && maskRun((u64)v, w32, n, len));
+    bool imm = op == ::Op::Add                     ? v >= -32768 && v <= 32767
+               : op == ::Op::And                   ? (v >= 0 && v <= 0xffff) || maskRun((u64)v, w32, n, len)
+               : op == ::Op::Or || op == ::Op::Xor ? (v >= 0 && v <= 0xffff) || fitsU16Sh(v, w32)
+                                                   : v >= 0 && v <= 0xffff;
     return imm ? 0 : constCost(v);
   }
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? 16 : cls == RC_INT && w32 ? 4
