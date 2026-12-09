@@ -4380,9 +4380,16 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   -3.0%/-3.0%, SHA-256 -2.1%/-2.6%, Dhrystone -2.1%/-1.7%.
 - UltraSPARC T4 (`--cpu niagara4`): any taken branch (`CBcond`, `BICC`,
   `BPr`) crossing an 8 KiB page boundary mispredicts (~26 cycles).
-  `SparcEmitter::loopLine()` returns 8192 when `cbcond` is enabled and
-  `Obj::textAlign` preserves 8 KiB `.text` alignment in `.o` files so
-  innermost loops stay inside a single 8 KiB page.
+  `SparcEmitter::loopLine()` returns 8192 when `cbcond` is enabled,
+  `Obj::textAlign` preserves 8 KiB `.text` alignment in `.o` files, and
+  `niagara4` composes 32-byte fetch-line placement (`fetch = 16`,
+  `fetchBlock = 32`) with `loopLine` so innermost loops neither cross an
+  8 KiB page nor needlessly cross 32-byte fetch lines.
+- VIS 1 8-bit saturating add (`VC_USAT` on 8-bit lanes) uses `fexpand` +
+  `fpadd16` + `fpack16` with `GSR.scale_factor = 3` set once at function
+  entry and after calls; 8-to-16-bit widening loads use VIS 1 `fpmerge`
+  with hoisted `fzeros` (`FZERO` in `SPARC::invariant`) instead of
+  serializing `bmask` + `bshuffle`.
 - Addresses: V8 `sethi %hi`/`or %lo` (`R_SPARC_HI22`/`LO10`), wrapping in
   32 bits; V9 absolute in the 64-bit ABI's code models for the load
   address (SPARC Compliance Definition 2.4.1, 3P-29 to 3P-31, figure

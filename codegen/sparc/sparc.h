@@ -141,6 +141,7 @@ enum Op : u16 {
   WRGSR,    // wr %g0, imm, %gsr (GSR.scale_factor for fpack16)
   FEXPAND,  // d (double), a (single; imm: 1 odd half)
   FPACK16,  // d (single; imm: 1 odd half, merges into d), a (double)
+  FPMERGE,  // d (double), a (single), b (single): interleave bytes of a and b
   // VIS 3 (UltraSPARC T4): lane shifts d, a by the counts in b's lanes;
   // MOVXTOD, MOVWTOS d (an FPR), x; MOVDTOX, MOVSTOUW d, f; LZCNT d, a;
   // UMULXHI d, a, b
@@ -321,7 +322,8 @@ struct SPARC : Target {
     case XOR:
     case SLLX:
     case P_LA:
-    case P_LAF: return true;
+    case P_LAF:
+    case FZERO: return true;
     case ADD: return m.flags & MF_FRAME;
     case LDF:
     case LDDF: return m.aux == 1;

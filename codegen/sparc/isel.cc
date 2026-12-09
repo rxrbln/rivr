@@ -1165,11 +1165,20 @@ struct Sel : ISel {
     MInst l = mI(LDF, x, 0, 0);
     addrMode(i->args[0], l, 1, 4);
     put(l);
-    for (u32 j = 0; j < 8; j++) {
-      u32 p = j % L;
-      m = m << 4 | (p < L - s ? 8 : j / L * s + p - (L - s));
+    if (L == 2 && s == 1) {
+      MInst z0 = mP(FZERO);
+      z0.nd = 1;
+      z0.r[0] = newV(RC_FP);
+      z0.imm = 1;
+      put(z0);
+      put(mR(FPMERGE, z, z0.r[0], x));
+    } else {
+      for (u32 j = 0; j < 8; j++) {
+        u32 p = j % L;
+        m = m << 4 | (p < L - s ? 8 : j / L * s + p - (L - s));
+      }
+      shuffle(z, x, vecZero(), m);
     }
-    shuffle(z, x, vecZero(), m);
     if (!i->sign)
       return;
     u64 h = 1ull << (8 * s - 1);
@@ -1707,6 +1716,10 @@ void SPARC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         case FSTOD:
         case MOVSTOUW:
         case FEXPAND: single(mi.r[1]); break;
+        case FPMERGE:
+          single(mi.r[1]);
+          single(mi.r[2]);
+          break;
         case FITO:
           single(mi.r[1]);
           if (mi.imm & 1)

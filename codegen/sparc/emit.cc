@@ -110,6 +110,7 @@ static const char* names[] = {
     "wrgsr",
     "fexpand",
     "fpack16",
+    "fpmerge",
     "fsll16",
     "fsrl16",
     "fsra16",
@@ -1283,6 +1284,7 @@ struct SparcEmitter : Emitter {
     case WRGSR: b32(f3i(2, 19, 0x30, G0, m.imm)); break;
     case FEXPAND: b32(fpop(0x36, 0x04d, fr(d), 0, fr(a, m.imm != 0))); break;
     case FPACK16: b32(fpop(0x36, 0x03b, fr(d, m.imm != 0), 0, fr(a))); break;
+    case FPMERGE: b32(fpop(0x36, 0x04b, fr(d), fr(a), fr(b))); break;
     case FSLL16:
     case FSRL16:
     case FSRA16:
