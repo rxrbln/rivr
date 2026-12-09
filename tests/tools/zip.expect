@@ -1,0 +1,60 @@
+== orig
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 1943228634 10
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== zip -r (DEFLATE)
+-- exit 0
+-- host unzip -t exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 1943228634 10
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+-- rivr unzip -t exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 1943228634 10
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== zip -0r (STORE)
+-- exit 0
+-- host unzip -t exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 1943228634 10
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+-- rivr unzip -t exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 1943228634 10
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== zip -j (junk paths)
+-- exit 0
+hello.txt
+run.sh
+hello zip
+== zip update existing archive
+-- exit 0
+-- host unzip -t exit 0
+updated hello
+extra file
+== errors: missing input
+-- exit 1
+== errors: missing operands
+-- exit 1
+== errors: bad flag
+-- exit 1

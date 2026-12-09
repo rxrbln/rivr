@@ -1,0 +1,59 @@
+== orig
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 2694421215 12
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== -l (names and lengths)
+0 src/
+0 src/empty
+0 src/sub/
+0 src/sub/deep/
+12 src/hello.txt
+18 src/sub/run.sh
+44000 src/sub/deep/big.txt
+-- exit 0
+== -t deflate.zip
+-- exit 0
+== -t store.zip
+-- exit 0
+== extract deflate.zip -q -d
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 2694421215 12
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== extract store.zip -q -d
+-- exit 0
+D src 755
+F src/empty 600 4294967295 0
+F src/hello.txt 644 2694421215 12
+D src/sub 755
+D src/sub/deep 755
+F src/sub/deep/big.txt 644 1068605951 44000
+F src/sub/run.sh 755 3783648674 18
+== -p single file to stdout
+hello unzip
+-- exit 0
+3783648674 18
+-- exit 0
+== -o overwrite behavior
+changed
+hello unzip
+== CRC corruption check
+-- test exit 1
+-- extract exit 1
+== path traversal protection
+-- exit 1
+safe
+== errors: invalid archive
+-- exit 1
+== errors: missing archive
+-- exit 1
+== errors: bad flag
+-- exit 1

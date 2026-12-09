@@ -1,0 +1,437 @@
+// driver: tests/tools/zip.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// zip: PKZIP archiver supporting STORE (-0) and DEFLATE (default), -r, -q, -j
+// and updating existing archives, using std.deflate
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.args;
+import std.errno;
+import std.fs;
+import std.time;
+import std.deflate;
+
+const u32 SIG_LOCAL = 0x04034b50;
+const u32 SIG_CENTRAL = 0x02014b50;
+const u32 SIG_EOCD = 0x06054b50;
+const u16 METHOD_STORE = 0;
+const u16 METHOD_DEFLATE = 8;
+const u16 VER_UNIX_20 = 3 << 8 | 20;
+const isize LOCAL_HDR = 30;
+const isize CENTRAL_HDR = 46;
+const isize EOCD_HDR = 22;
+const isize IO_BUF = 16 * 1024;
+const i64 MODE_FILE = 0x1a4;  // 0644
+
+fn store_le16(*u8 p, u16 v) {
+    p[0] = (v & 0xff) as u8;
+    p[1] = (v >> 8 & 0xff) as u8;
+}
+
+fn u16 load_le16(*u8 p) return p[0] as u16 | (p[1] as u16 << 8);
+
+fn dos_datetime(i64 mtime_sec, *u16 out_time, *u16 out_date) {
+    CivilDate dt = civil_from_epoch(mtime_sec);
+    if dt.year < 1980 {
+        *out_time = 0;
+        *out_date = 1 << 5 | 1;
+        return;
+    }
+    i64 y = min(dt.year - 1980, 127);
+    *out_time = ((dt.hour as u16) << 11) | ((dt.min as u16) << 5) | ((dt.sec >> 1) as u16);
+    *out_date = ((y as u16) << 9) | ((dt.month as u16) << 5) | (dt.day as u16);
+}
+
+fn bool read_file_all(*u8 path, *String out) {
+    i64 fd = open(path, O_RDONLY, 0);
+    if fd < 0 {
+        fprintf(2, "zip: %s: %s\n", path, strerror(-fd));
+        return false;
+    }
+    defer close(fd);
+    [IO_BUF]u8 buf;
+    while true {
+        i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+        if (r == -4)
+            continue;
+        if r < 0 {
+            fprintf(2, "zip: %s: %s\n", path, strerror(-r));
+            return false;
+        }
+        if (r == 0)
+            break;
+        out.append(&buf[0], r as isize);
+    }
+    true
+}
+
+struct ZipEntry {
+    isize name_off, name_len;
+    isize data_off, comp_len;
+    u32 crc, uncomp_len, ext_attr, local_off;
+    u16 method, dos_time, dos_date, ver_need;
+    bool updated;
+}
+
+struct Archive {
+    String names;
+    String payloads;
+    Vec<ZipEntry> entries;
+
+    fn isize find_name(*u8 name, isize len) {
+        for (isize i = 0; i < entries.len(); i += 1) {
+            *ZipEntry e = entries.at(i);
+            if (e.name_len == len && mem_eq(&names.c()[e.name_off], name, len))
+                return i;
+        }
+        -1
+    }
+
+    // load an existing archive so new entries can update or append to it
+    fn bool load_existing(*u8 path) {
+        Stat st;
+        if (stat(path, &st) < 0)
+            return true;
+        String raw;
+        if (!read_file_all(path, &raw))
+            return false;
+        isize n = raw.len();
+        if (n < EOCD_HDR)
+            return true;
+        *u8 p = raw.c();
+        isize eocd = -1;
+        isize min_pos = max(0, n - EOCD_HDR - 65535);
+        for (isize pos = n - EOCD_HDR; pos >= min_pos; pos -= 1) {
+            if load_le32(&p[pos]) == SIG_EOCD {
+                isize clen = load_le16(&p[pos + 20]) as isize;
+                if pos + EOCD_HDR + clen == n {
+                    eocd = pos;
+                    break;
+                }
+            }
+        }
+        if (eocd < 0)
+            return true;
+
+        isize cd_count = load_le16(&p[eocd + 10]) as isize;
+        isize cd_off = load_le32(&p[eocd + 16]) as isize;
+        isize pos = cd_off;
+        for (isize i = 0; i < cd_count; i += 1) {
+            if (pos + CENTRAL_HDR > n || load_le32(&p[pos]) != SIG_CENTRAL)
+                return false;
+            u16 method = load_le16(&p[pos + 10]);
+            u16 dtime = load_le16(&p[pos + 12]);
+            u16 ddate = load_le16(&p[pos + 14]);
+            u32 crc = load_le32(&p[pos + 16]);
+            u32 csize = load_le32(&p[pos + 20]);
+            u32 usize = load_le32(&p[pos + 24]);
+            isize nlen = load_le16(&p[pos + 28]) as isize;
+            isize elen = load_le16(&p[pos + 30]) as isize;
+            isize clen = load_le16(&p[pos + 32]) as isize;
+            u32 ext_attr = load_le32(&p[pos + 38]);
+            isize loff = load_le32(&p[pos + 42]) as isize;
+            if (pos + CENTRAL_HDR + nlen + elen + clen > n)
+                return false;
+            if (loff + LOCAL_HDR > n || load_le32(&p[loff]) != SIG_LOCAL)
+                return false;
+            isize lnlen = load_le16(&p[loff + 26]) as isize;
+            isize lelen = load_le16(&p[loff + 28]) as isize;
+            isize doff = loff + LOCAL_HDR + lnlen + lelen;
+            if (doff + csize as isize > n)
+                return false;
+
+            ZipEntry e = {
+                .name_off = names.len(),
+                .name_len = nlen,
+                .data_off = payloads.len(),
+                .comp_len = csize as isize,
+                .crc = crc,
+                .uncomp_len = usize,
+                .ext_attr = ext_attr,
+                .method = method,
+                .dos_time = dtime,
+                .dos_date = ddate,
+                .ver_need = if (method == METHOD_DEFLATE) 20 else 10,
+            };
+            names.append(&p[pos + CENTRAL_HDR], nlen);
+            payloads.append(&p[doff], csize as isize);
+            entries.push(e);
+            pos += CENTRAL_HDR + nlen + elen + clen;
+        }
+        true
+    }
+
+    fn bool add_entry(*u8 arc_name, isize arc_len, *u8 data, isize data_len, u32 mode,
+            i64 mtime_sec, bool is_dir, bool store_only, bool quiet) {
+        u32 crc = if (is_dir) 0 else crc32(data, data_len);
+        u16 method = METHOD_STORE;
+        String comp;
+        *u8 out_ptr = data;
+        isize out_len = data_len;
+        if !is_dir && !store_only && data_len > 0 {
+            if !deflate(data, data_len, &comp) {
+                fprintf(2, "zip: out of memory\n");
+                return false;
+            }
+            if comp.len() < data_len {
+                method = METHOD_DEFLATE;
+                out_ptr = comp.c();
+                out_len = comp.len();
+            }
+        }
+
+        u16 dtime = 0, ddate = 0;
+        dos_datetime(mtime_sec, &dtime, &ddate);
+        u32 ext_attr = ((mode & 0xffff) << 16) | (if (is_dir) 0x10 else 0);
+
+        isize existing = find_name(arc_name, arc_len);
+        isize data_off = payloads.len();
+        if (out_len > 0)
+            payloads.append(out_ptr, out_len);
+
+        if existing >= 0 {
+            *ZipEntry e = entries.at(existing);
+            e.data_off = data_off;
+            e.comp_len = out_len;
+            e.crc = crc;
+            e.uncomp_len = data_len as u32;
+            e.ext_attr = ext_attr;
+            e.method = method;
+            e.dos_time = dtime;
+            e.dos_date = ddate;
+            e.ver_need = if (method == METHOD_DEFLATE) 20 else 10;
+            e.updated = true;
+        } else {
+            ZipEntry e = {
+                .name_off = names.len(),
+                .name_len = arc_len,
+                .data_off = data_off,
+                .comp_len = out_len,
+                .crc = crc,
+                .uncomp_len = data_len as u32,
+                .ext_attr = ext_attr,
+                .method = method,
+                .dos_time = dtime,
+                .dos_date = ddate,
+                .ver_need = if (method == METHOD_DEFLATE) 20 else 10,
+            };
+            names.append(arc_name, arc_len);
+            entries.push(e);
+        }
+
+        if !quiet {
+            String shown;
+            shown.append(arc_name, arc_len);
+            *u8 verb = if (existing >= 0) "updating" else "adding";
+            if method == METHOD_STORE {
+                printf("  %s: %s (stored 0%%)\n", verb, shown.c());
+            } else {
+                isize pct = if (data_len > 0) (data_len - out_len) * 100 / data_len else 0;
+                printf("  %s: %s (deflated %d%%)\n", verb, shown.c(), pct);
+            }
+        }
+        true
+    }
+
+    fn bool write_archive(*u8 path) {
+        i64 fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, MODE_FILE);
+        if fd < 0 {
+            fprintf(2, "zip: %s: %s\n", path, strerror(-fd));
+            return false;
+        }
+        defer close(fd);
+
+        u32 offset = 0;
+        for (isize i = 0; i < entries.len(); i += 1) {
+            *ZipEntry e = entries.at(i);
+            e.local_off = offset;
+            [LOCAL_HDR]u8 lh;
+            store_le32(&lh[0], SIG_LOCAL);
+            store_le16(&lh[4], e.ver_need);
+            store_le16(&lh[6], 0);
+            store_le16(&lh[8], e.method);
+            store_le16(&lh[10], e.dos_time);
+            store_le16(&lh[12], e.dos_date);
+            store_le32(&lh[14], e.crc);
+            store_le32(&lh[18], e.comp_len as u32);
+            store_le32(&lh[22], e.uncomp_len);
+            store_le16(&lh[26], e.name_len as u16);
+            store_le16(&lh[28], 0);
+            if (!write_all(fd, &lh[0], LOCAL_HDR))
+                return false;
+            if (!write_all(fd, &names.c()[e.name_off], e.name_len))
+                return false;
+            if (e.comp_len > 0 && !write_all(fd, &payloads.c()[e.data_off], e.comp_len))
+                return false;
+            offset += (LOCAL_HDR + e.name_len + e.comp_len) as u32;
+        }
+
+        u32 cd_off = offset;
+        u32 cd_size = 0;
+        for (isize i = 0; i < entries.len(); i += 1) {
+            *ZipEntry e = entries.at(i);
+            [CENTRAL_HDR]u8 ch;
+            store_le32(&ch[0], SIG_CENTRAL);
+            store_le16(&ch[4], VER_UNIX_20);
+            store_le16(&ch[6], e.ver_need);
+            store_le16(&ch[8], 0);
+            store_le16(&ch[10], e.method);
+            store_le16(&ch[12], e.dos_time);
+            store_le16(&ch[14], e.dos_date);
+            store_le32(&ch[16], e.crc);
+            store_le32(&ch[20], e.comp_len as u32);
+            store_le32(&ch[24], e.uncomp_len);
+            store_le16(&ch[28], e.name_len as u16);
+            store_le16(&ch[30], 0);
+            store_le16(&ch[32], 0);
+            store_le16(&ch[34], 0);
+            store_le16(&ch[36], 0);
+            store_le32(&ch[38], e.ext_attr);
+            store_le32(&ch[42], e.local_off);
+            if (!write_all(fd, &ch[0], CENTRAL_HDR))
+                return false;
+            if (!write_all(fd, &names.c()[e.name_off], e.name_len))
+                return false;
+            cd_size += (CENTRAL_HDR + e.name_len) as u32;
+        }
+
+        [EOCD_HDR]u8 eocd;
+        store_le32(&eocd[0], SIG_EOCD);
+        store_le16(&eocd[4], 0);
+        store_le16(&eocd[6], 0);
+        store_le16(&eocd[8], entries.len() as u16);
+        store_le16(&eocd[10], entries.len() as u16);
+        store_le32(&eocd[12], cd_size);
+        store_le32(&eocd[16], cd_off);
+        store_le16(&eocd[20], 0);
+        write_all(fd, &eocd[0], EOCD_HDR)
+    }
+}
+
+fn bool str_less(*Str a, *Str b) return a.cmp(*b) < 0;
+
+// build the archive entry name from path (strip leading '/', optionally junk dir)
+fn make_arc_name(*u8 path, bool is_dir, bool junk, *String out) {
+    out.clear();
+    isize i = 0;
+    while (path[i] == '/')
+        i += 1;
+    while (path[i] == '.' && path[i + 1] == '/')
+        i += 2;
+    if junk {
+        Str s(&path[i]);
+        isize slash = s.rfind_byte('/');
+        if (slash >= 0)
+            i += slash + 1;
+    }
+    out.append(&path[i]);
+    if (is_dir && out.len() > 0 && out.at(out.len() - 1) != '/')
+        out.push('/');
+}
+
+fn bool add_path(*Archive arc, *u8 path, bool recurse, bool store_only, bool quiet, bool junk) {
+    Stat st;
+    i64 sr = stat(path, &st);
+    if sr < 0 {
+        fprintf(2, "zip: %s: %s\n", path, strerror(-sr));
+        return false;
+    }
+    if st.is_dir() {
+        if !junk {
+            String aname;
+            make_arc_name(path, true, false, &aname);
+            if (aname.len() > 0)
+                if (!arc.add_entry(aname.c(), aname.len(), null, 0, st.mode, st.mtime_sec, true,
+                        true, quiet))
+                    return false;
+        }
+        if (!recurse)
+            return true;
+        Dir d(path);
+        if !d.ok() {
+            fprintf(2, "zip: %s: %s\n", path, strerror(d.err));
+            return false;
+        }
+        String pool;
+        Vec<isize> offs, lens;
+        *u8 name = null;
+        u8 dtype = 0;
+        while d.next_entry(&name, &dtype) {
+            isize off = pool.len(), nlen = strlen(name) as isize;
+            pool.append(name, nlen);
+            pool.push(0);
+            offs.push(off);
+            lens.push(nlen);
+        }
+        Vec<Str> ents;
+        for (isize i = 0; i < offs.len(); i += 1) {
+            Str s(&pool.c()[*offs.at(i)], *lens.at(i));
+            ents.push(s);
+        }
+        sort<Str>(ents.data(), ents.len(), str_less);
+
+        bool ok = true;
+        for (isize i = 0; i < ents.len(); i += 1) {
+            String child;
+            path_join(&child, path, *ents.at(i));
+            if (!add_path(arc, child.c(), recurse, store_only, quiet, junk))
+                ok = false;
+        }
+        return ok;
+    }
+    if !st.is_reg() {
+        fprintf(2, "zip: %s: unsupported file type\n", path);
+        return false;
+    }
+
+    String data;
+    if (!read_file_all(path, &data))
+        return false;
+    String aname;
+    make_arc_name(path, false, junk, &aname);
+    arc.add_entry(aname.c(), aname.len(), data.c(), data.len(), st.mode, st.mtime_sec, false,
+        store_only, quiet)
+}
+
+bool opt_store, opt_recurse, opt_quiet, opt_junk;
+bool opt_lvl;
+
+const []Opt OPTS = [
+    { '0', null, null, Kind.Flag, { .flag = &opt_store }, "store only (no compression)" },
+    { '1', null, null, Kind.Flag, { .flag = &opt_lvl }, "compress faster" },
+    { '6', null, null, Kind.Flag, { .flag = &opt_lvl }, "default compression" },
+    { '9', null, null, Kind.Flag, { .flag = &opt_lvl }, "compress better" },
+    { 'r', "recurse-paths", null, Kind.Flag, { .flag = &opt_recurse },
+    "travel the directory structure recursively" },
+    { 'q', "quiet", null, Kind.Flag, { .flag = &opt_quiet }, "quiet operation" },
+    { 'j', "junk-paths", null, Kind.Flag, { .flag = &opt_junk },
+    "junk (do not record) directory names" },
+];
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("zip", "[OPTION]... ARCHIVE FILE...", "Package and compress files into a PKZIP archive.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands < 2)
+        usage_error("ARCHIVE and at least one FILE are required");
+
+    *u8 archive_path = a.operand(0);
+    Archive arc;
+    if !arc.load_existing(archive_path) {
+        fprintf(2, "zip: %s: invalid existing archive\n", archive_path);
+        return 1;
+    }
+
+    isize status = 0;
+    for (isize i = 1; i < a.operands; i += 1)
+        if (!add_path(&arc, a.operand(i), opt_recurse, opt_store, opt_quiet, opt_junk))
+            status = 1;
+    if !arc.write_archive(archive_path) {
+        fprintf(2, "zip: %s: write error\n", archive_path);
+        return 1;
+    }
+    status
+}

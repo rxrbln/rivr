@@ -1,0 +1,363 @@
+// driver: tests/tools/unzip.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// unzip: PKZIP archive lister, tester and extractor supporting STORE and
+// DEFLATE, -l, -d, -p, -q, -o, -t and path traversal protection
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.args;
+import std.errno;
+import std.fs;
+import std.deflate;
+
+const u32 SIG_LOCAL = 0x04034b50;
+const u32 SIG_CENTRAL = 0x02014b50;
+const u32 SIG_EOCD = 0x06054b50;
+const u16 METHOD_STORE = 0;
+const u16 METHOD_DEFLATE = 8;
+const isize LOCAL_HDR = 30;
+const isize CENTRAL_HDR = 46;
+const isize EOCD_HDR = 22;
+const isize IO_BUF = 16 * 1024;
+const i64 MODE_DIR = 0x1ed;   // 0755
+const i64 MODE_FILE = 0x1a4;  // 0644
+
+fn u16 load_le16(*u8 p) return p[0] as u16 | (p[1] as u16 << 8);
+
+fn bool read_file_all(*u8 path, *String out) {
+    i64 fd = open(path, O_RDONLY, 0);
+    if fd < 0 {
+        fprintf(2, "unzip: %s: %s\n", path, strerror(-fd));
+        return false;
+    }
+    defer close(fd);
+    [IO_BUF]u8 buf;
+    while true {
+        i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+        if (r == -4)
+            continue;
+        if r < 0 {
+            fprintf(2, "unzip: %s: %s\n", path, strerror(-r));
+            return false;
+        }
+        if (r == 0)
+            break;
+        out.append(&buf[0], r as isize);
+    }
+    true
+}
+
+fn mkdir_p(*u8 path, i64 mode) {
+    String cur;
+    isize n = strlen(path) as isize;
+    for (isize i = 0; i < n; i += 1) {
+        if (i > 0 && path[i] == '/')
+            mkdir(cur.c(), mode);
+        cur.push(path[i]);
+    }
+    if (cur.len() > 0)
+        mkdir(cur.c(), mode);
+}
+
+fn mkdir_parents(*u8 path) {
+    isize n = strlen(path) as isize;
+    isize last = -1;
+    for (isize i = 0; i < n; i += 1)
+        if (path[i] == '/')
+            last = i;
+    if last > 0 {
+        String p;
+        p.append(path, last);
+        mkdir_p(p.c(), MODE_DIR);
+    }
+}
+
+// sanitize archive entry path: strip leading '/' and reject '..' components
+fn bool safe_path(*u8 raw, *String out) {
+    out.clear();
+    isize i = 0;
+    while (raw[i] == '/')
+        i += 1;
+    isize n = strlen(raw) as isize;
+    if (i >= n)
+        return false;
+    isize seg = i;
+    for (isize k = i; k <= n; k += 1) {
+        if k == n || raw[k] == '/' {
+            isize slen = k - seg;
+            if (slen == 2 && raw[seg] == '.' && raw[seg + 1] == '.')
+                return false;
+            seg = k + 1;
+        }
+    }
+    out.append(&raw[i], n - i);
+    while (out.len() > 1 && out.at(out.len() - 1) == '/')
+        out.set_len(out.len() - 1);
+    out.len() > 0
+}
+
+struct CdEntry {
+    isize name_off, name_len;
+    isize local_off;
+    u32 crc, comp_size, uncomp_size, ext_attr;
+    u16 ver_made, method, dos_time, dos_date;
+}
+
+fn bool parse_zip(*u8 p, isize n, *Vec<CdEntry> out) {
+    if (n < EOCD_HDR)
+        return false;
+    isize eocd = -1;
+    isize min_pos = max(0, n - EOCD_HDR - 65535);
+    for (isize pos = n - EOCD_HDR; pos >= min_pos; pos -= 1) {
+        if load_le32(&p[pos]) == SIG_EOCD {
+            isize clen = load_le16(&p[pos + 20]) as isize;
+            if pos + EOCD_HDR + clen == n {
+                eocd = pos;
+                break;
+            }
+        }
+    }
+    if (eocd < 0)
+        return false;
+
+    isize cd_count = load_le16(&p[eocd + 10]) as isize;
+    isize cd_off = load_le32(&p[eocd + 16]) as isize;
+    isize pos = cd_off;
+    for (isize i = 0; i < cd_count; i += 1) {
+        if (pos + CENTRAL_HDR > n || load_le32(&p[pos]) != SIG_CENTRAL)
+            return false;
+        isize nlen = load_le16(&p[pos + 28]) as isize;
+        isize elen = load_le16(&p[pos + 30]) as isize;
+        isize clen = load_le16(&p[pos + 32]) as isize;
+        if (pos + CENTRAL_HDR + nlen + elen + clen > n)
+            return false;
+        CdEntry e = {
+            .name_off = pos + CENTRAL_HDR,
+            .name_len = nlen,
+            .local_off = load_le32(&p[pos + 42]) as isize,
+            .crc = load_le32(&p[pos + 16]),
+            .comp_size = load_le32(&p[pos + 20]),
+            .uncomp_size = load_le32(&p[pos + 24]),
+            .ext_attr = load_le32(&p[pos + 38]),
+            .ver_made = load_le16(&p[pos + 4]),
+            .method = load_le16(&p[pos + 10]),
+            .dos_time = load_le16(&p[pos + 12]),
+            .dos_date = load_le16(&p[pos + 14]),
+        };
+        out.push(e);
+        pos += CENTRAL_HDR + nlen + elen + clen;
+    }
+    true
+}
+
+fn bool matches_filter(*Args a, *u8 name) {
+    if (a.operands <= 1)
+        return true;
+    for (isize i = 1; i < a.operands; i += 1)
+        if (strcmp(a.operand(i), name) == 0)
+            return true;
+    false
+}
+
+fn bool decompress_entry(*u8 p, isize n, *CdEntry e, *String out) {
+    if (e.local_off + LOCAL_HDR > n || load_le32(&p[e.local_off]) != SIG_LOCAL)
+        return false;
+    isize lnlen = load_le16(&p[e.local_off + 26]) as isize;
+    isize lelen = load_le16(&p[e.local_off + 28]) as isize;
+    isize doff = e.local_off + LOCAL_HDR + lnlen + lelen;
+    if (doff + e.comp_size as isize > n)
+        return false;
+
+    out.clear();
+    if e.method == METHOD_STORE {
+        if (e.comp_size != e.uncomp_size)
+            return false;
+        if (e.comp_size > 0)
+            out.append(&p[doff], e.comp_size as isize);
+    } else if e.method == METHOD_DEFLATE {
+        if (!inflate(&p[doff], e.comp_size as isize, out))
+            return false;
+    } else {
+        return false;
+    }
+    if (out.len() as u32 != e.uncomp_size)
+        return false;
+    u32 got = crc32(out.c(), out.len());
+    got == e.crc
+}
+
+bool opt_list, opt_pipe, opt_quiet, opt_overwrite, opt_test;
+*u8 opt_dir;
+
+const []Opt OPTS = [
+    { 'l', null, null, Kind.Flag, { .flag = &opt_list }, "list files (short format)" },
+    { 'd', null, "DIR", Kind.Str, { .str = &opt_dir }, "extract files into DIR" },
+    { 'p', null, null, Kind.Flag, { .flag = &opt_pipe }, "extract files to pipe (stdout)" },
+    { 'q', null, null, Kind.Flag, { .flag = &opt_quiet }, "quiet mode" },
+    { 'o', null, null, Kind.Flag, { .flag = &opt_overwrite }, "overwrite existing files" },
+    { 't', null, null, Kind.Flag, { .flag = &opt_test }, "test compressed archive data" },
+];
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("unzip", "[OPTION]... ARCHIVE [FILE]...",
+        "List, test and extract compressed files in a PKZIP archive.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands < 1)
+        usage_error("ARCHIVE is required");
+
+    *u8 archive_path = a.operand(0);
+    String raw;
+    if (!read_file_all(archive_path, &raw))
+        return 1;
+
+    Vec<CdEntry> entries;
+    if !parse_zip(raw.c(), raw.len(), &entries) {
+        fprintf(2, "unzip: %s: invalid or corrupt zip archive\n", archive_path);
+        return 1;
+    }
+
+    if opt_list {
+        if !opt_quiet {
+            printf("Archive:  %s\n", archive_path);
+            printf("  Length      Date    Time    Name\n");
+            printf("---------  ---------- -----   ----\n");
+        }
+        u64 total_size = 0;
+        isize count = 0;
+        for (isize i = 0; i < entries.len(); i += 1) {
+            *CdEntry e = entries.at(i);
+            String name;
+            name.append(&raw.c()[e.name_off], e.name_len);
+            if (!matches_filter(&a, name.c()))
+                continue;
+            u32 year = ((e.dos_date >> 9) & 0x7f) as u32 + 1980;
+            u32 month = ((e.dos_date >> 5) & 0x0f) as u32;
+            u32 day = (e.dos_date & 0x1f) as u32;
+            u32 hour = ((e.dos_time >> 11) & 0x1f) as u32;
+            u32 min = ((e.dos_time >> 5) & 0x3f) as u32;
+            printf("%9u  %04u-%02u-%02u %02u:%02u   %s\n", e.uncomp_size, year, month, day, hour,
+                min, name.c());
+            total_size += e.uncomp_size as u64;
+            count += 1;
+        }
+        if !opt_quiet {
+            printf("---------                     -------\n");
+            printf("%9u                     %d files\n", total_size, count);
+        }
+        return 0;
+    }
+
+    if (opt_dir != null && !opt_test && !opt_pipe)
+        mkdir_p(opt_dir, MODE_DIR);
+
+    isize status = 0;
+    if (!opt_quiet && !opt_pipe)
+        printf("Archive:  %s\n", archive_path);
+
+    for (isize i = 0; i < entries.len(); i += 1) {
+        *CdEntry e = entries.at(i);
+        String name;
+        name.append(&raw.c()[e.name_off], e.name_len);
+        if (!matches_filter(&a, name.c()))
+            continue;
+
+        bool is_dir = name.len() > 0 && name.at(name.len() - 1) == '/';
+
+        if opt_test {
+            String data;
+            bool ok = decompress_entry(raw.c(), raw.len(), e, &data);
+            if !ok {
+                if (!opt_quiet)
+                    printf("    testing: %-24s bad CRC\n", name.c());
+                status = 1;
+            } else if !opt_quiet {
+                printf("    testing: %-24s OK\n", name.c());
+            }
+            continue;
+        }
+
+        if opt_pipe {
+            if (is_dir)
+                continue;
+            String data;
+            if !decompress_entry(raw.c(), raw.len(), e, &data) {
+                fprintf(2, "unzip: %s: corrupt entry\n", name.c());
+                status = 1;
+                continue;
+            }
+            if data.len() > 0 && !write_all(1, data.c(), data.len()) {
+                fprintf(2, "unzip: stdout: write error\n");
+                return 1;
+            }
+            continue;
+        }
+
+        String rel;
+        if !safe_path(name.c(), &rel) {
+            fprintf(2, "unzip: skipping unsafe path: %s\n", name.c());
+            status = 1;
+            continue;
+        }
+        String out_path;
+        if (opt_dir != null)
+            path_join(&out_path, opt_dir, rel.c());
+        else
+            out_path.append(rel.view());
+
+        u32 mode = if ((e.ver_made >> 8) == 3) (e.ext_attr >> 16) & 0xfff else 0;
+
+        if is_dir {
+            if (!opt_quiet)
+                printf("   creating: %s/\n", out_path.c());
+            mkdir_p(out_path.c(), MODE_DIR);
+            if (mode != 0)
+                chmod(out_path.c(), mode as i64);
+            continue;
+        }
+
+        Stat existing;
+        if lstat(out_path.c(), &existing) == 0 && !opt_overwrite {
+            if (!opt_quiet)
+                fprintf(2, "unzip: %s: file exists (use -o to overwrite)\n", out_path.c());
+            continue;
+        }
+
+        String data;
+        if !decompress_entry(raw.c(), raw.len(), e, &data) {
+            fprintf(2, "unzip: %s: bad CRC or corrupt data\n", name.c());
+            status = 1;
+            continue;
+        }
+
+        mkdir_parents(out_path.c());
+        if (!opt_quiet)
+            printf("  %s: %s\n", if (e.method == METHOD_STORE) "extracting" else " inflating",
+                out_path.c());
+        i64 fd = open(out_path.c(), O_WRONLY | O_CREAT | O_TRUNC, MODE_FILE);
+        if fd < 0 {
+            fprintf(2, "unzip: %s: %s\n", out_path.c(), strerror(-fd));
+            status = 1;
+            continue;
+        }
+        bool wok = data.len() == 0 || write_all(fd, data.c(), data.len());
+        close(fd);
+        if !wok {
+            fprintf(2, "unzip: %s: write error\n", out_path.c());
+            status = 1;
+            continue;
+        }
+        if (mode != 0)
+            chmod(out_path.c(), mode as i64);
+    }
+
+    if opt_test && !opt_quiet {
+        if (status == 0)
+            printf("No errors detected in compressed data of %s.\n", archive_path);
+        else
+            printf("At least one error was detected in %s.\n", archive_path);
+    }
+    status
+}
