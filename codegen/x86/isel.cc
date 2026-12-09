@@ -1534,6 +1534,8 @@ struct Sel : ISel {
       }
       return c->op == ::Op::FLt ? CA : CAE;
     }
+    if (dies(b, c) && !dies(a, c))
+      std::swap(a, b);
     xcmp(a, b);
     if (!(unit & EXT_CMOV)) {
       ahop(1, 0x44);
@@ -3270,6 +3272,25 @@ struct Sel : ISel {
       put(m);
       return;
     }
+    auto poolC = [&](Inst* x) {
+      if (!x || !isC(x) || (x->ty != IT_F32 && x->ty != IT_F64))
+        return false;
+      u64 k = (u64)x->imm, one = x->ty == IT_F32 ? 0x3f800000ull : 0x3ff0000000000000ull;
+      return k != 0 && k != one;
+    };
+    bool pa = poolC(a) && (b || rb), pb = !pa && poolC(b) && (a || ra);
+    if (pa || pb) {
+      Inst* c = pa ? a : b;
+      u32 sz = c->ty == IT_F32 ? 4 : 8;
+      MInst m = mRR(XOPM, d, pa ? (b ? reg(b) : rb) : (a ? reg(a) : ra));
+      m.flags = MF_DATA;
+      m.sym = T->poolEntry(M, (u64)c->imm, sz);
+      m.aux = op | (pa ? (u32)XA_REV : 0u) | (sz == 4 ? XK_F32 : XK_F64) << 4;
+      if (T->pic)
+        poolBase(m);
+      put(m);
+      return;
+    }
     MInst m = mRR(XOP, d, a ? reg(a) : ra);
     m.nu = 2;
     m.r[2] = b ? reg(b) : rb;
@@ -3659,6 +3680,8 @@ struct Sel : ISel {
       break;
     case ::Op::FEq:
     case ::Op::FNe: {
+      if (dies(b, i) && !dies(a, i))
+        std::swap(a, b);
       xcmp(a, b);
       bool eq = i->op == ::Op::FEq;
       if (!(unit & EXT_CMOV)) {
