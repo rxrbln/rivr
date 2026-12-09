@@ -464,30 +464,71 @@ struct Sel : ISel {
     put(mI(GETFSIG, v(i), fd, 0));
   }
 
-  // a * b mod 2^32 from 16-bit products in general registers (pmpyshr2,
-  // as IA-32 EL translates imul), not 15 cycles through setf/xma/getf:
+  static bool fitsS16(Inst* x) {
+    switch (x->op) {
+    case ::Op::Const: return x->imm >= -32768 && x->imm <= 32767;
+    case ::Op::SExt: return x->imm <= 16;
+    case ::Op::ZExt: return x->imm <= 8;
+    case ::Op::Load: return !isFloatTy(x->ty) && (x->size == 1 || (x->size == 2 && x->sign));
+    case ::Op::And:
+      return (isC(x->args[0]) && (u64)x->args[0]->imm <= 0x7fff) ||
+             (isC(x->args[1]) && (u64)x->args[1]->imm <= 0x7fff);
+    case ::Op::ShrL: return isC(x->args[1]) && (x->args[1]->imm & 63) >= 49;
+    case ::Op::ShrA: return isC(x->args[1]) && (x->args[1]->imm & 63) >= 48;
+    default: return false;
+    }
+  }
+  static bool fitsU16(Inst* x) {
+    switch (x->op) {
+    case ::Op::Const: return (u64)x->imm <= 0xffff;
+    case ::Op::ZExt: return x->imm <= 16;
+    case ::Op::Load: return !isFloatTy(x->ty) && !x->sign && x->size <= 2;
+    case ::Op::And:
+      return (isC(x->args[0]) && (u64)x->args[0]->imm <= 0xffff) ||
+             (isC(x->args[1]) && (u64)x->args[1]->imm <= 0xffff);
+    case ::Op::ShrL: return isC(x->args[1]) && (x->args[1]->imm & 63) >= 48;
+    default: return false;
+    }
+  }
+
+  // a * b mod 2^32 from 16-bit products in general registers (pmpy2.r for
+  // signed 16-bit operands, else pmpyshr2 as IA-32 EL translates imul), not
+  // 15 cycles through setf/xma/getf:
   // lo16(al bl) + (hi16(al bl) + lo16(al bh) + lo16(ah bl) << 16)
   void mul32(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
-    if (isC(a))
+    if (fitsS16(a) && fitsS16(b)) {
+      u32 ra = reg(a), rb = reg(b);
+      put(mR(PMPY2R, v(i), ra, rb));
+      return;
+    }
+    if (isC(a) || (!isC(b) && fitsU16(a) && !fitsU16(b)))
       std::swap(a, b);
-    u32 ra = reg(a), bh = newV(), bb = newV();
+    bool u16 = fitsU16(b);
+    u32 ra = reg(a), bh = u16 ? 0 : newV(), bb = newV();
     if (isC(b)) {
       u64 c = (u64)b->imm & 0xffff;
-      li(bh, (i64)(((u64)b->imm >> 16) & 0xffff));
+      if (!u16)
+        li(bh, (i64)(((u64)b->imm >> 16) & 0xffff));
       li(bb, (i64)(c | c << 16));
     } else {
       u32 rb = reg(b);
-      put(mI(EXTRU, bh, rb, 16 | 16 << 8));
+      if (!u16)
+        put(mI(EXTRU, bh, rb, 16 | 16 << 8));
       MInst m = mR(DEP, bb, rb, rb);
       m.imm = 16 | 16 << 8;
       put(m);
     }
-    u32 hi = newV(), cr = newV(), lo = newV(), s = newV(), sh = newV();
+    u32 hi = newV(), lo = newV(), sh = newV();
     put(mR(PMPYU16, hi, ra, bb));
-    put(mR(PMPY2, cr, ra, bh));
     put(mR(PMPY2, lo, ra, bb));
-    put(mR(ADD, s, hi, cr));
+    u32 s = hi;
+    if (!u16) {
+      u32 cr = newV();
+      s = newV();
+      put(mR(PMPY2, cr, ra, bh));
+      put(mR(ADD, s, hi, cr));
+    }
     put(mI(DEPZ, sh, s, 16 | 16 << 8));
     put(mR(ADD, v(i), sh, lo));
   }

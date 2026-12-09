@@ -80,6 +80,7 @@ enum Op : u16 {
   PSUB,     // d, a, b
   PMPY2,    // d, a, b: 16-bit lanes' low products
   PMPYU16,  // d, a, b: their high halves, unsigned
+  PMPY2R,   // d, a, b: signed 16-bit lanes' 32-bit products (pmpy2.r)
   DEP,      // d, a, b, imm = pos | len << 8: a's low bits into b
   MIX2R,    // d, a, b: even 16-bit lanes of a above those of b
   MUX2,     // d, a, imm: 16-bit lanes permuted (mux2)

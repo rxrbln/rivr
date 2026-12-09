@@ -46,6 +46,7 @@ static const char* names[OP_COUNT] = {
     "psub",
     "pmpyshr2",
     "pmpyshr2.u",
+    "pmpy2.r",
     "dep",
     "mix2.r",
     "mux2",
@@ -1204,6 +1205,14 @@ struct IaEmitter : Emitter {
     case PMPYU16: {
       u64 sh = m.op == PMPYU16 ? fld(1, 28, 2) | fld(3, 30, 2) : fld(3, 28, 2);
       Ins& x = add(U_I, opc(7) | fld(1, 33, 1) | sh | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+      x.r(a);
+      x.r(b);
+      x.w(d);
+      multimedia(x);
+      break;
+    }
+    case PMPY2R: {
+      Ins& x = add(U_I, opc(7) | fld(5, 33, 3) | fld(0x1a, 27, 6) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
       x.r(a);
       x.r(b);
       x.w(d);
@@ -2506,6 +2515,7 @@ struct IaEmitter : Emitter {
     case UNPACK4L:
     case PMPY2:
     case PMPYU16:
+    case PMPY2R:
     case MIX2R:
     case MUX2:
     case PSHLI:
@@ -2526,6 +2536,7 @@ struct IaEmitter : Emitter {
     case UNPACK4L:
     case PMPY2:
     case PMPYU16:
+    case PMPY2R:
     case MIX2R:
     case MUX2:
     case PSHLI:
@@ -2578,6 +2589,7 @@ struct IaEmitter : Emitter {
     case UNPACK4L:
     case PMPY2:
     case PMPYU16:
+    case PMPY2R:
     case DEP:
     case MIX2R:
     case MUX2:
@@ -2639,6 +2651,7 @@ struct IaEmitter : Emitter {
     case PSUB:
     case PMPY2:
     case PMPYU16:
+    case PMPY2R:
     case DEP:
     case MIX2R:
     case MUX2:
