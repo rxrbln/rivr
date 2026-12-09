@@ -3905,10 +3905,12 @@ struct EarlyExit : VecBase {
           fatal("internal: early exit bound on false");
         Inst* nv = inv(c->args[1]);
         Inst* lt = make(cur, c->op, IT_W, vi, nv);
+        lt->imm = c->imm;
+        check(lt);
         Inst* rem = make(cur, Op::Sub, IT_W, nv, vi);
         Inst* ge = make(cur, Op::LeU, IT_W, k(cur, lanes), rem);
-        lt->imm = ge->imm = c->imm;
-        check(make(cur, Op::And, IT_W, lt, ge));
+        ge->imm = c->imm;
+        check(ge);
       }
       for (u32 j = 0; j < mem.n; j++) {
         // the first lane of a load in H is what the scalar loop loads next
@@ -3929,20 +3931,24 @@ struct EarlyExit : VecBase {
       Inst* got = nullptr;
       Inst* all = body(VB, vi, got);
       Inst* go = make(VB, Op::VAll, IT_W, all);
-      Inst* vn = make(VB, Op::Add, IT_W, vi, got ? got : k(VB, lanes));
-      // down to the aligned index (at least one element on)
-      if (al >= 0 && !aligned) {
-        Inst* m = misalign(VB, vn);
-        vn = make(VB, Op::Sub, IT_W, vn, S == 1 ? m : make(VB, Op::ShrL, IT_W, m, k(VB, S == 2 ? 1 : S == 4 ? 2
+      // down to the aligned index (at least one element on) only when continuing
+      Block* VC = al >= 0 && !aligned ? blockAfter(VB) : nullptr;
+      Block* VNext = VC ? VC : VB;
+      Inst* vn = make(VNext, Op::Add, IT_W, vi, got ? got : k(VNext, lanes));
+      if (VC) {
+        Inst* m = misalign(VC, vn);
+        vn = make(VC, Op::Sub, IT_W, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, S == 2 ? 1 : S == 4 ? 2
                                                                                                             : 3)));
+        Inst* j = make(VC, Op::Br, IT_VOID);
+        j->tgt[0] = back;
+        edge(VC, back);
       }
       addArg(x, vn);
       // a lane that stops: the scalar step at its index leaves the loop, as
-      // every lane before it continues on all conditions (no stores); the
-      // mask is computed again there, vector values stay in their block
-      Block* VX = blockAfter(VB);
-      condbr(VB, go, back, VX);
-      Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, body(VX, vi, got)));
+      // every lane before it continues on all conditions (no stores)
+      Block* VX = blockAfter(VC ? VC : VB);
+      condbr(VB, go, VC ? VC : back, VX);
+      Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, ff ? body(VX, vi, got) : all));
       Inst* j = make(VX, Op::Br, IT_VOID);
       j->tgt[0] = H;
       edge(VX, H);
