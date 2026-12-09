@@ -1,0 +1,559 @@
+// rivr - std.tls: minimal TLS 1.2 client (RFC 5246, RFC 5289, RFC 8422)
+// implementing TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 (0xC02F) over NIST P-256
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.crypto;
+import std.io;
+import std.net;
+import std.string;
+import std.vector;
+
+const i64 EINTR = 4;
+
+const u8 CT_CCS = 20;
+const u8 CT_ALERT = 21;
+const u8 CT_HANDSHAKE = 22;
+const u8 CT_APPDATA = 23;
+
+const u8 HS_CLIENT_HELLO = 1;
+const u8 HS_SERVER_HELLO = 2;
+const u8 HS_CERTIFICATE = 11;
+const u8 HS_SERVER_KEY_EXCHANGE = 12;
+const u8 HS_SERVER_HELLO_DONE = 14;
+const u8 HS_CLIENT_KEY_EXCHANGE = 16;
+const u8 HS_FINISHED = 20;
+
+const u16 TLS_1_2 = 0x0303;
+const u16 CIPHER_ECDHE_RSA_AES128_GCM_SHA256 = 0xc02f;
+const u16 GROUP_SECP256R1 = 0x0017;
+
+const isize TLS_MAX_PLAIN = 16384;
+const isize TLS_EXPLICIT_NONCE = 8;
+const isize TLS_RECORD_HDR = 5;
+const isize TLS_MAX_CIPHER = TLS_MAX_PLAIN + TLS_EXPLICIT_NONCE + GCM_TAG_SIZE + 256;
+
+pub struct TlsConn {
+    i64 fd;
+    [AES128_KEY_SIZE]u8 client_key, server_key;
+    [4]u8 client_iv, server_iv;
+    u64 client_seq, server_seq;
+    [TLS_MAX_CIPHER]u8 rbuf;
+    isize rpos, rlen;
+    bool established, closed;
+    *u8 err;
+}
+
+fn u16 rd16(*u8 p) return p[0] as u16 << 8 | p[1] as u16;
+
+fn isize rd24(*u8 p) return p[0] as isize << 16 | p[1] as isize << 8 | p[2] as isize;
+
+fn wr16(*u8 p, u16 v) {
+    p[0] = (v >> 8) as u8;
+    p[1] = v as u8;
+}
+
+fn wr24(*u8 p, isize v) {
+    p[0] = (v >> 16) as u8;
+    p[1] = (v >> 8) as u8;
+    p[2] = v as u8;
+}
+
+fn wr64(*u8 p, u64 v) {
+    for (isize i = 0; i < 8; i += 1)
+        p[i] = (v >> (56 - i * 8) as u64) as u8;
+}
+
+fn bool write_all(i64 fd, *u8 p, isize n) {
+    isize off = 0;
+    while off < n {
+        i64 r = write(fd, &p[off], (n - off) as i64);
+        if (r > 0)
+            off += r as isize;
+        else if (r != -EINTR)
+            return false;
+    }
+    true
+}
+
+// read exactly n bytes; returns 1 on success, 0 on clean EOF at start, -1 on error/short read
+fn i64 read_exact(i64 fd, *u8 p, isize n) {
+    isize off = 0;
+    while off < n {
+        i64 r = read(fd, &p[off], (n - off) as i64);
+        if (r > 0)
+            off += r as isize;
+        else if (r == 0)
+            return if (off == 0) 0 else -1;
+        else if (r != -EINTR)
+            return -1;
+    }
+    1
+}
+
+fn bool send_record_plain(i64 fd, u8 ctype, *u8 payload, isize len) {
+    [TLS_RECORD_HDR]u8 hdr;
+    hdr[0] = ctype;
+    wr16(&hdr[1], TLS_1_2);
+    wr16(&hdr[3], len as u16);
+    if (!write_all(fd, &hdr[0], TLS_RECORD_HDR))
+        return false;
+    if (len > 0 && !write_all(fd, payload, len))
+        return false;
+    true
+}
+
+fn bool send_record_enc(*TlsConn c, u8 ctype, *u8 pt, isize pt_len) {
+    if (pt_len < 0 || pt_len > TLS_MAX_PLAIN)
+        return false;
+    [GCM_IV_SIZE]u8 nonce;
+    mem_copy(&nonce[0], &c.client_iv[0], 4);
+    wr64(&nonce[4], c.client_seq);
+
+    [13]u8 aad;
+    wr64(&aad[0], c.client_seq);
+    aad[8] = ctype;
+    wr16(&aad[9], TLS_1_2);
+    wr16(&aad[11], pt_len as u16);
+
+    isize frag_len = TLS_EXPLICIT_NONCE + pt_len + GCM_TAG_SIZE;
+    [TLS_RECORD_HDR + TLS_EXPLICIT_NONCE]u8 prefix;
+    prefix[0] = ctype;
+    wr16(&prefix[1], TLS_1_2);
+    wr16(&prefix[3], frag_len as u16);
+    mem_copy(&prefix[TLS_RECORD_HDR], &nonce[4], TLS_EXPLICIT_NONCE);
+
+    [TLS_MAX_PLAIN + GCM_TAG_SIZE]u8 out;
+    aes128_gcm_seal(&c.client_key[0], &nonce[0], &aad[0], sizeof(aad), pt, pt_len, &out[0],
+        &out[pt_len]);
+    c.client_seq += 1;
+
+    if (!write_all(c.fd, &prefix[0], sizeof(prefix)))
+        return false;
+    write_all(c.fd, &out[0], pt_len + GCM_TAG_SIZE)
+}
+
+// read one raw TLS record into buf; returns 1 on success, 0 on clean EOF, -1 on error
+fn i64 recv_record_raw(i64 fd, *u8 ctype_out, *u8 buf, isize cap, *isize len_out) {
+    [TLS_RECORD_HDR]u8 hdr;
+    i64 r = read_exact(fd, &hdr[0], TLS_RECORD_HDR);
+    if (r <= 0)
+        return r;
+    if (hdr[1] != 0x03)
+        return -1;
+    isize rlen = rd16(&hdr[3]) as isize;
+    if (rlen > cap)
+        return -1;
+    if (rlen > 0 && read_exact(fd, buf, rlen) != 1)
+        return -1;
+    *ctype_out = hdr[0];
+    *len_out = rlen;
+    1
+}
+
+// read and decrypt one TLS 1.2 AES-128-GCM record into out
+fn i64 recv_record_enc(*TlsConn c, *u8 ctype_out, *u8 out, *isize pt_len_out) {
+    isize frag_len = 0;
+    u8 ctype = 0;
+    i64 r = recv_record_raw(c.fd, &ctype, out, TLS_MAX_CIPHER, &frag_len);
+    if (r <= 0)
+        return r;
+    if (frag_len < TLS_EXPLICIT_NONCE + GCM_TAG_SIZE)
+        return -1;
+    isize pt_len = frag_len - TLS_EXPLICIT_NONCE - GCM_TAG_SIZE;
+    if (pt_len > TLS_MAX_PLAIN)
+        return -1;
+
+    [GCM_IV_SIZE]u8 nonce;
+    mem_copy(&nonce[0], &c.server_iv[0], 4);
+    mem_copy(&nonce[4], out, TLS_EXPLICIT_NONCE);
+
+    [13]u8 aad;
+    wr64(&aad[0], c.server_seq);
+    aad[8] = ctype;
+    wr16(&aad[9], TLS_1_2);
+    wr16(&aad[11], pt_len as u16);
+
+    if (!aes128_gcm_open(&c.server_key[0], &nonce[0], &aad[0], sizeof(aad),
+            &out[TLS_EXPLICIT_NONCE], pt_len, &out[TLS_EXPLICIT_NONCE + pt_len], out))
+        return -1;
+    c.server_seq += 1;
+    *ctype_out = ctype;
+    *pt_len_out = pt_len;
+    1
+}
+
+fn push_u8(*Vec<u8> v, u8 b) {
+    v.push(b);
+}
+
+fn push_u16(*Vec<u8> v, u16 x) {
+    v.push((x >> 8) as u8);
+    v.push(x as u8);
+}
+
+fn push_bytes(*Vec<u8> v, *u8 p, isize n) {
+    v.reserve(v.len() + n);
+    for (isize i = 0; i < n; i += 1)
+        v.push(p[i]);
+}
+
+// handshake message reassembler across fragmented/coalesced TLS records
+struct HsStream {
+    i64 fd;
+    Vec<u8> buf;
+    isize pos;
+
+    fn bool fill() {
+        if pos > 0 {
+            isize rem = buf.len() - pos;
+            if (rem > 0)
+                mem_copy(buf.data(), &buf.data()[pos], rem);
+            buf.truncate(rem);
+            pos = 0;
+        }
+        [TLS_MAX_CIPHER]u8 rec;
+        u8 ctype = 0;
+        isize rlen = 0;
+        if (recv_record_raw(fd, &ctype, &rec[0], sizeof(rec), &rlen) != 1)
+            return false;
+        if (ctype != CT_HANDSHAKE || rlen == 0)
+            return false;
+        push_bytes(&buf, &rec[0], rlen);
+        true
+    }
+
+    fn bool next_msg(*u8 htype, *Vec<u8> msg) {
+        while (buf.len() - pos < 4)
+            if (!fill())
+                return false;
+        isize body_len = rd24(&buf.data()[pos + 1]);
+        if (body_len < 0 || body_len > 262144)
+            return false;
+        isize total = 4 + body_len;
+        while (buf.len() - pos < total)
+            if (!fill())
+                return false;
+        *htype = buf.data()[pos];
+        msg.clear();
+        push_bytes(msg, &buf.data()[pos], total);
+        pos += total;
+        true
+    }
+}
+
+fn build_client_hello(Str host, *u8 client_random, *Vec<u8> out) {
+    out.clear();
+    // 4-byte handshake header placeholder
+    push_u8(out, HS_CLIENT_HELLO);
+    push_u8(out, 0);
+    push_u8(out, 0);
+    push_u8(out, 0);
+
+    push_u16(out, TLS_1_2);
+    push_bytes(out, client_random, 32);
+    push_u8(out, 0);  // session_id length = 0
+
+    // cipher suites: TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+    push_u16(out, 2);
+    push_u16(out, CIPHER_ECDHE_RSA_AES128_GCM_SHA256);
+
+    // compression methods: null
+    push_u8(out, 1);
+    push_u8(out, 0);
+
+    // extensions
+    Vec<u8> exts;
+    u32 tmp_ip = 0;
+    if host.n > 0 && !parse_ipv4(host, &tmp_ip) {
+        // server_name (SNI, RFC 6066)
+        push_u16(&exts, 0x0000);
+        push_u16(&exts, (host.n + 5) as u16);
+        push_u16(&exts, (host.n + 3) as u16);
+        push_u8(&exts, 0x00);  // host_name
+        push_u16(&exts, host.n as u16);
+        push_bytes(&exts, host.p, host.n);
+    }
+    // supported_groups: secp256r1 (0x0017)
+    push_u16(&exts, 0x000a);
+    push_u16(&exts, 4);
+    push_u16(&exts, 2);
+    push_u16(&exts, GROUP_SECP256R1);
+    // ec_point_formats: uncompressed (0x00)
+    push_u16(&exts, 0x000b);
+    push_u16(&exts, 2);
+    push_u8(&exts, 1);
+    push_u8(&exts, 0);
+    // signature_algorithms
+    push_u16(&exts, 0x000d);
+    push_u16(&exts, 10);
+    push_u16(&exts, 8);
+    push_u16(&exts, 0x0401);  // rsa_pkcs1_sha256
+    push_u16(&exts, 0x0501);  // rsa_pkcs1_sha384
+    push_u16(&exts, 0x0804);  // rsa_pss_rsae_sha256
+    push_u16(&exts, 0x0403);  // ecdsa_secp256r1_sha256
+
+    push_u16(out, exts.len() as u16);
+    push_bytes(out, exts.data(), exts.len());
+
+    wr24(&out.data()[1], out.len() - 4);
+}
+
+// perform TLS 1.2 client handshake on connected TCP socket fd
+pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
+    c.fd = fd;
+    c.client_seq = 0;
+    c.server_seq = 0;
+    c.rpos = 0;
+    c.rlen = 0;
+    c.established = false;
+    c.closed = false;
+    c.err = null;
+
+    [32]u8 client_random, server_random;
+    if !rand_bytes(&client_random[0], sizeof(client_random)) {
+        c.err = "failed to read /dev/urandom";
+        return false;
+    }
+
+    Sha256 transcript;
+    transcript.init();
+
+    // 1. Send ClientHello
+    Vec<u8> ch;
+    build_client_hello(host, &client_random[0], &ch);
+    transcript.update(ch.data(), ch.len());
+    if !send_record_plain(fd, CT_HANDSHAKE, ch.data(), ch.len()) {
+        c.err = "failed to send ClientHello";
+        return false;
+    }
+
+    // 2. Receive ServerHello .. ServerHelloDone
+    HsStream hs;
+    hs.fd = fd;
+    hs.pos = 0;
+
+    bool got_sh = false, got_ske = false, got_shd = false;
+    [P256_PUB_SIZE]u8 srv_pub;
+    Vec<u8> msg;
+    while !got_shd {
+        u8 htype = 0;
+        if !hs.next_msg(&htype, &msg) {
+            c.err = "handshake read failed";
+            return false;
+        }
+        transcript.update(msg.data(), msg.len());
+        *u8 body = &msg.data()[4];
+        isize blen = msg.len() - 4;
+
+        if htype == HS_SERVER_HELLO {
+            if blen < 38 || rd16(body) != TLS_1_2 {
+                c.err = "unsupported TLS version in ServerHello";
+                return false;
+            }
+            mem_copy(&server_random[0], &body[2], 32);
+            isize sid_len = body[34] as isize;
+            isize off = 35 + sid_len;
+            if off + 3 > blen {
+                c.err = "malformed ServerHello";
+                return false;
+            }
+            u16 suite = rd16(&body[off]);
+            u8 comp = body[off + 2];
+            if suite != CIPHER_ECDHE_RSA_AES128_GCM_SHA256 || comp != 0 {
+                c.err = "unsupported cipher suite";
+                return false;
+            }
+            got_sh = true;
+        } else if htype == HS_CERTIFICATE {
+            if blen < 3 {
+                c.err = "malformed Certificate";
+                return false;
+            }
+        } else if htype == HS_SERVER_KEY_EXCHANGE {
+            if blen < 4 + P256_PUB_SIZE || body[0] != 3 || rd16(&body[1]) != GROUP_SECP256R1 ||
+                    body[3] as isize != P256_PUB_SIZE {
+                c.err = "unsupported ECDHE parameters";
+                return false;
+            }
+            mem_copy(&srv_pub[0], &body[4], P256_PUB_SIZE);
+            got_ske = true;
+        } else if htype == HS_SERVER_HELLO_DONE {
+            if blen != 0 {
+                c.err = "malformed ServerHelloDone";
+                return false;
+            }
+            got_shd = true;
+        }
+    }
+    if !got_sh || !got_ske {
+        c.err = "incomplete server handshake";
+        return false;
+    }
+
+    // 3. ECDHE key exchange and TLS 1.2 key derivation
+    [P256_SIZE]u8 cli_priv, pre_master;
+    [P256_PUB_SIZE]u8 cli_pub;
+    if !p256_keygen(&cli_priv[0], &cli_pub[0]) {
+        c.err = "P-256 keygen failed";
+        return false;
+    }
+    if !p256_ecdh(&cli_priv[0], &srv_pub[0], &pre_master[0]) {
+        c.err = "P-256 ECDH failed";
+        return false;
+    }
+
+    [64]u8 seed, kseed;
+    mem_copy(&seed[0], &client_random[0], 32);
+    mem_copy(&seed[32], &server_random[0], 32);
+    [48]u8 master;
+    tls12_prf_sha256(&pre_master[0], sizeof(pre_master), "master secret", 13, &seed[0],
+        sizeof(seed), &master[0], sizeof(master));
+
+    mem_copy(&kseed[0], &server_random[0], 32);
+    mem_copy(&kseed[32], &client_random[0], 32);
+    [40]u8 key_block;
+    tls12_prf_sha256(&master[0], sizeof(master), "key expansion", 13, &kseed[0], sizeof(kseed),
+        &key_block[0], sizeof(key_block));
+    mem_copy(&c.client_key[0], &key_block[0], AES128_KEY_SIZE);
+    mem_copy(&c.server_key[0], &key_block[16], AES128_KEY_SIZE);
+    mem_copy(&c.client_iv[0], &key_block[32], 4);
+    mem_copy(&c.server_iv[0], &key_block[36], 4);
+
+    // 4. Send ClientKeyExchange, ChangeCipherSpec, and encrypted Finished
+    [4 + 1 + P256_PUB_SIZE]u8 cke;
+    cke[0] = HS_CLIENT_KEY_EXCHANGE;
+    wr24(&cke[1], 1 + P256_PUB_SIZE);
+    cke[4] = P256_PUB_SIZE as u8;
+    mem_copy(&cke[5], &cli_pub[0], P256_PUB_SIZE);
+    transcript.update(&cke[0], sizeof(cke));
+    if !send_record_plain(fd, CT_HANDSHAKE, &cke[0], sizeof(cke)) {
+        c.err = "failed to send ClientKeyExchange";
+        return false;
+    }
+
+    [1]u8 ccs = [1];
+    if !send_record_plain(fd, CT_CCS, &ccs[0], 1) {
+        c.err = "failed to send ChangeCipherSpec";
+        return false;
+    }
+
+    [SHA256_SIZE]u8 thash;
+    Sha256 snap = transcript;
+    snap.finish(&thash[0]);
+    [16]u8 cfin;
+    cfin[0] = HS_FINISHED;
+    wr24(&cfin[1], 12);
+    tls12_prf_sha256(&master[0], sizeof(master), "client finished", 15, &thash[0], sizeof(thash),
+        &cfin[4], 12);
+    transcript.update(&cfin[0], sizeof(cfin));
+    if !send_record_enc(c, CT_HANDSHAKE, &cfin[0], sizeof(cfin)) {
+        c.err = "failed to send Finished";
+        return false;
+    }
+
+    // 5. Receive server ChangeCipherSpec and verify encrypted server Finished
+    u8 ctype = 0;
+    isize rlen = 0;
+    if recv_record_raw(fd, &ctype, &c.rbuf[0], sizeof(c.rbuf), &rlen) != 1 || ctype != CT_CCS ||
+            rlen != 1 || c.rbuf[0] != 1 {
+        c.err = "expected server ChangeCipherSpec";
+        return false;
+    }
+
+    isize pt_len = 0;
+    if recv_record_enc(c, &ctype, &c.rbuf[0], &pt_len) != 1 || ctype != CT_HANDSHAKE ||
+            pt_len != 16 || c.rbuf[0] != HS_FINISHED || rd24(&c.rbuf[1]) != 12 {
+        c.err = "invalid server Finished";
+        return false;
+    }
+
+    [SHA256_SIZE]u8 thash2;
+    [12]u8 exp_verify;
+    transcript.finish(&thash2[0]);
+    tls12_prf_sha256(&master[0], sizeof(master), "server finished", 15, &thash2[0], sizeof(thash2),
+        &exp_verify[0], sizeof(exp_verify));
+    if !ct_eq(&c.rbuf[4], &exp_verify[0], sizeof(exp_verify)) {
+        c.err = "server Finished verify_data mismatch";
+        return false;
+    }
+
+    c.established = true;
+    true
+}
+
+// write n plaintext bytes over an established TLS connection
+pub fn i64 tls_write(*TlsConn c, *u8 buf, isize n) {
+    if (!c.established || c.closed)
+        return -1;
+    isize off = 0;
+    while off < n {
+        isize left = n - off;
+        isize chunk = if (left > TLS_MAX_PLAIN) TLS_MAX_PLAIN else left;
+        if !send_record_enc(c, CT_APPDATA, &buf[off], chunk) {
+            c.err = "TLS write failed";
+            return -1;
+        }
+        off += chunk;
+    }
+    off as i64
+}
+
+// read up to n plaintext bytes; returns >0 bytes, 0 on EOF/close_notify, -1 on error
+pub fn i64 tls_read(*TlsConn c, *u8 buf, isize n) {
+    if (!c.established || n <= 0)
+        return if (c.closed) 0 else -1;
+    if c.rpos < c.rlen {
+        isize avail = c.rlen - c.rpos;
+        isize take = if (n < avail) n else avail;
+        mem_copy(buf, &c.rbuf[c.rpos], take);
+        c.rpos += take;
+        return take as i64;
+    }
+    if (c.closed)
+        return 0;
+
+    while true {
+        u8 ctype = 0;
+        isize pt_len = 0;
+        i64 r = recv_record_enc(c, &ctype, &c.rbuf[0], &pt_len);
+        if r == 0 {
+            c.closed = true;
+            return 0;
+        }
+        if r < 0 {
+            c.err = "TLS record decrypt failed";
+            return -1;
+        }
+        if ctype == CT_APPDATA {
+            if (pt_len == 0)
+                continue;
+            isize take = if (n < pt_len) n else pt_len;
+            mem_copy(buf, &c.rbuf[0], take);
+            c.rpos = take;
+            c.rlen = pt_len;
+            return take as i64;
+        }
+        if ctype == CT_ALERT {
+            if pt_len >= 2 && c.rbuf[1] == 0 {
+                c.closed = true;
+                return 0;
+            }
+            c.err = "TLS alert received";
+            c.closed = true;
+            return -1;
+        }
+        c.err = "unexpected TLS record type";
+        return -1;
+    }
+    -1
+}
+
+// send close_notify alert
+pub fn tls_close(*TlsConn c) {
+    if c.established && !c.closed {
+        [2]u8 alert = [1, 0];  // warning, close_notify
+        send_record_enc(c, CT_ALERT, &alert[0], sizeof(alert));
+    }
+    c.closed = true;
+}
