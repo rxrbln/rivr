@@ -242,8 +242,20 @@ fn bool expbuf_has_glob(*ExpBuf b) {
     for (isize i = 0; i < b.n; i += 1) {
         if b.q[i] != 1 {
             u8 c = b.d[i];
-            if (c == '*' || c == '?' || c == '[')
+            if (c == '*' || c == '?')
                 return true;
+            if c == '[' {
+                isize j = i + 1;
+                if (j < b.n && (b.d[j] == '!' || b.d[j] == '^'))
+                    j += 1;
+                if (j < b.n && b.d[j] != '/')
+                    j += 1;
+                while j < b.n && b.d[j] != '/' {
+                    if (b.d[j] == ']')
+                        return true;
+                    j += 1;
+                }
+            }
         }
     }
     false
@@ -265,9 +277,29 @@ fn glob_dir_recurse(*u8 dir, *u8 pat, isize pn, *Vec<*u8> out) {
             i += 1;
             continue;
         }
-        if seg[i] == '*' || seg[i] == '?' || seg[i] == '[' {
+        if seg[i] == '*' || seg[i] == '?' {
             has_meta = true;
             break;
+        }
+        if seg[i] == '[' {
+            isize j = i + 1;
+            if (j < segn && (seg[j] == '!' || seg[j] == '^'))
+                j += 1;
+            if (j < segn)
+                j += 1;
+            while j < segn {
+                if seg[j] == '\\' && j + 1 < segn {
+                    j += 2;
+                    continue;
+                }
+                if seg[j] == ']' {
+                    has_meta = true;
+                    break;
+                }
+                j += 1;
+            }
+            if (has_meta)
+                break;
         }
     }
 
