@@ -103,3 +103,5 @@ pub fn i64 pivot_root(*u8 new_root, *u8 put_old) return syscall(NR_PIVOT_ROOT, n
 pub fn i64 swapon(*u8 path, i64 flags) return syscall(NR_SWAPON, path, flags);
 
 pub fn i64 swapoff(*u8 path) return syscall(NR_SWAPOFF, path);
+
+pub fn i64 umask(i64 mask) return syscall(NR_UMASK, mask);

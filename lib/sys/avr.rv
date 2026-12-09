@@ -19,6 +19,8 @@ pub const i64 NR_SYNC = 36;
 pub const i64 NR_KILL = 37;
 pub const i64 NR_UMOUNT2 = 52;
 pub const i64 NR_IOCTL = 54;
+pub const i64 NR_FCNTL = 55;
+pub const i64 NR_UMASK = 60;
 pub const i64 NR_CHROOT = 61;
 pub const i64 NR_SETHOSTNAME = 74;
 pub const i64 NR_SWAPON = 87;
@@ -47,6 +49,8 @@ pub const i64 NR_SYMLINKAT = 331;
 pub const i64 NR_READLINKAT = 332;
 pub const i64 NR_FCHMODAT = 333;
 pub const i64 NR_UTIMENSAT = 348;
+pub const i64 NR_DUP3 = 358;
+pub const i64 NR_PIPE2 = 359;
 pub const i64 NR_STATX = 397;
 
 // USARTn registers from 0xc0 + 8 n: UCSRnA (UDREn bit 5), UCSRnB (TXENn bit 3), UDRn at + 6

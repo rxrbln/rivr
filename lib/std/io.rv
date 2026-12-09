@@ -17,3 +17,15 @@ pub fn i64 close(i64 fd) return syscall(NR_CLOSE, fd);
 pub fn i64 read(i64 fd, *u8 p, i64 n) return syscall(NR_READ, fd, p, n);
 
 pub fn i64 write(i64 fd, *u8 p, i64 n) return syscall(NR_WRITE, fd, p, n);
+
+pub const i64 F_DUPFD = 0;
+
+pub fn i64 pipe(*i32 fds) return syscall(NR_PIPE2, fds, 0);
+
+pub fn i64 dup2(i64 oldfd, i64 newfd) {
+    if (oldfd == newfd)
+        return newfd;
+    syscall(NR_DUP3, oldfd, newfd, 0)
+}
+
+pub fn i64 fcntl(i64 fd, i64 cmd, i64 arg) return syscall(NR_FCNTL, fd, cmd, arg);

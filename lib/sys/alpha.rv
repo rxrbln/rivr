@@ -13,11 +13,13 @@ pub const i64 NR_SYNC = 36;
 pub const i64 NR_KILL = 37;
 pub const i64 NR_IOCTL = 54;
 pub const i64 NR_EXECVE = 59;
+pub const i64 NR_UMASK = 60;
 pub const i64 NR_CHROOT = 61;
 pub const i64 NR_MMAP = 71;
 pub const i64 NR_MUNMAP = 73;
 pub const i64 NR_MPROTECT = 74;
 pub const i64 NR_SETHOSTNAME = 88;
+pub const i64 NR_FCNTL = 92;
 pub const i64 NR_TRUNCATE = 129;
 pub const i64 NR_FTRUNCATE = 130;
 pub const i64 NR_MOUNT = 302;
@@ -42,6 +44,8 @@ pub const i64 NR_SYMLINKAT = 459;
 pub const i64 NR_READLINKAT = 460;
 pub const i64 NR_FCHMODAT = 461;
 pub const i64 NR_UTIMENSAT = 475;
+pub const i64 NR_DUP3 = 487;
+pub const i64 NR_PIPE2 = 488;
 pub const i64 NR_STATX = 522;
 
 // open and mmap flags (asm/fcntl.h, asm/mman.h)

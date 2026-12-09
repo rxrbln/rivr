@@ -6,6 +6,8 @@
 import flags;
 
 pub const i64 NR_GETCWD = 17;
+pub const i64 NR_DUP3 = 24;
+pub const i64 NR_FCNTL = 25;
 pub const i64 NR_IOCTL = 29;
 pub const i64 NR_MKNODAT = 33;
 pub const i64 NR_MKDIRAT = 34;
@@ -24,6 +26,7 @@ pub const i64 NR_FCHMODAT = 53;
 pub const i64 NR_FCHOWNAT = 54;
 pub const i64 NR_OPENAT = 56;
 pub const i64 NR_CLOSE = 57;
+pub const i64 NR_PIPE2 = 59;
 pub const i64 NR_GETDENTS64 = 61;
 pub const i64 NR_READ = 63;
 pub const i64 NR_WRITE = 64;
@@ -36,6 +39,7 @@ pub const i64 NR_CLOCK_GETTIME = 113;
 pub const i64 NR_KILL = 129;
 pub const i64 NR_UNAME = 160;
 pub const i64 NR_SETHOSTNAME = 161;
+pub const i64 NR_UMASK = 166;
 pub const i64 NR_GETPID = 172;
 pub const i64 NR_MUNMAP = 215;
 pub const i64 NR_CLONE = 220;
