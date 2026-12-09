@@ -322,6 +322,26 @@ struct Sel : ISel {
             }
           }
     }
+    // defer vclt #0 past And trees: (a < 0) | (b < 0) == (a | b) < 0
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts)
+        if (invMask[i->id] == 1 && (i->op == ::Op::LtS || i->op == ::Op::And))
+          invMask[i->id] = 2;
+    for (bool c = true; c;) {
+      c = false;
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts)
+          if (invMask[i->id] == 2) {
+            bool ok = i->op != ::Op::And || (invMask[i->args[0]->id] == 2 && invMask[i->args[1]->id] == 2);
+            for (Inst* u : i->users)
+              if (u->op == ::Op::Phi || (u->op == ::Op::And && invMask[u->id] != 2))
+                ok = false;
+            if (!ok) {
+              invMask[i->id] = 1;
+              c = true;
+            }
+          }
+    }
     Vec<u8> vkept;
     vkept.resize(f.nextId);
     for (Block* b : f.blocks)
@@ -1049,12 +1069,18 @@ struct Sel : ISel {
     Inst* u = realUser(x);
     return (u->op == ::Op::VAll || u->op == ::Op::VFirst) && u->bb == x->bb;
   }
+  u32 invReg(Inst* x) { return invMask.n && invMask[x->id] == 2 && x->op == ::Op::LtS ? reg(x->args[1]) : reg(x); }
   // the lane masks of x's zero lanes
   u32 zeroLanes(Inst* x) {
     if (notMask(x))
       return reg(x->args[0]);
-    if (invMask.n && invMask[x->id])
-      return reg(x);
+    if (invMask.n && invMask[x->id]) {
+      if (invMask[x->id] == 1)
+        return reg(x);
+      u32 z = newV(RC_VEC);
+      put(mI(NCLTZ, z, invReg(x), lanes(x->ty)));
+      return z;
+    }
     u32 z = newV(RC_VEC);
     put(mI(NCEQZ, z, reg(x), lanes(x->ty)));
     return z;
@@ -1114,7 +1140,7 @@ struct Sel : ISel {
       return;
     }
     if (invMask.n && invMask[i->id] && i->op == ::Op::And) {
-      put(mR(NORR, v(i), reg(i->args[0]), reg(i->args[1])));
+      put(mR(NORR, v(i), invReg(i->args[0]), invReg(i->args[1])));
       return;
     }
     if (vecForm(i))
@@ -1167,7 +1193,8 @@ struct Sel : ISel {
     // -1 < b (inverted for VAll/VFirst) or a < 0 as vclt #0; a < b as b > a
     case ::Op::LtS: {
       if (invMask.n && invMask[i->id]) {
-        put(mI(NCLTZ, v(i), reg(b), lanes(t)));
+        if (invMask[i->id] == 1)
+          put(mI(NCLTZ, v(i), reg(b), lanes(t)));
         break;
       }
       if (b->op == ::Op::VSplat && isC(b->args[0]) && !b->args[0]->imm) {

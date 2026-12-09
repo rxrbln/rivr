@@ -3932,9 +3932,9 @@ struct EarlyExit : VecBase {
     auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
     // the loop from block B at index vi, continuing to phi x of block back
     auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x, bool knownLt = false) {
-      // amortize expensive vector-to-core transfers (vecXfer) across two vectors
-      bool unroll2 = U.xfer && !ff && !M.size && M.level >= 2 && (al < 0 || aligned);
-      u32 step = unroll2 ? 2 * lanes : lanes;
+      // amortize expensive vector-to-core transfers (vecXfer) across 4 vectors
+      u32 unroll = U.xfer && !ff && !M.size && M.level >= 2 && (al < 0 || aligned) ? 4 : 1;
+      u32 step = unroll * lanes;
       // a branch per check: bounds i < n of all lanes, then every array's
       // vector within the page of the previous element, else the scalar step
       Block* cur = B;
@@ -3967,7 +3967,7 @@ struct EarlyExit : VecBase {
         if (ff && mem[j].op->bb == H)
           continue;
         const Mem& a = mem[aligned ? (u32)al : j];
-        bool seen = aligned && !unroll2 && a.base == mem[j].base && (mem[j].disp - a.disp) % (i64)U.bytes == 0;
+        bool seen = aligned && unroll == 1 && a.base == mem[j].base && (mem[j].disp - a.disp) % (i64)U.bytes == 0;
         for (u32 e = 0; e < j; e++)
           seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
         if (seen)
@@ -3979,9 +3979,13 @@ struct EarlyExit : VecBase {
       // the body continues in the last check's block
       Block* VB = cur;
       Inst* got = nullptr;
-      Inst* all0 = body(VB, vi, got);
-      Inst* all1 = unroll2 ? body(VB, make(VB, Op::Add, IT_W, vi, k(VB, lanes)), got) : nullptr;
-      Inst* all = unroll2 ? make(VB, Op::And, all0->ty, all0, all1) : all0;
+      Inst* all = body(VB, vi, got);
+      if (unroll == 4) {
+        Inst* a1 = body(VB, make(VB, Op::Add, IT_W, vi, k(VB, lanes)), got);
+        Inst* a2 = body(VB, make(VB, Op::Add, IT_W, vi, k(VB, 2 * lanes)), got);
+        Inst* a3 = body(VB, make(VB, Op::Add, IT_W, vi, k(VB, 3 * lanes)), got);
+        all = make(VB, Op::And, all->ty, make(VB, Op::And, all->ty, all, a1), make(VB, Op::And, all->ty, a2, a3));
+      }
       Inst* go = make(VB, Op::VAll, IT_W, all);
       // down to the aligned index (at least one element on) only when continuing
       Block* VC = al >= 0 && !aligned ? blockAfter(VB) : nullptr;
@@ -4000,18 +4004,22 @@ struct EarlyExit : VecBase {
       // every lane before it continues on all conditions (no stores)
       Block* VX = blockAfter(VC ? VC : VB);
       condbr(VB, go, VC ? VC : back, VX);
-      if (unroll2) {
-        Block *VX0 = blockAfter(VX), *VX1 = blockAfter(VX0);
-        condbr(VX, make(VX, Op::VAll, IT_W, all0), VX1, VX0);
-        auto exitAt = [&](Block* b, Inst* base, Inst* mask) {
-          Inst* at = make(b, Op::Add, IT_W, base, make(b, Op::VFirst, IT_W, mask));
-          Inst* j = make(b, Op::Br, IT_VOID);
+      if (unroll > 1) {
+        Block* curX = VX;
+        for (u32 u = 0; u < unroll; u++) {
+          Inst* base = u ? make(curX, Op::Add, IT_W, vi, k(curX, u * lanes)) : vi;
+          Inst* m = body(curX, base, got);
+          Block* hit = u + 1 < unroll ? blockAfter(curX) : curX;
+          Block* nxt = u + 1 < unroll ? blockAfter(hit) : nullptr;
+          if (nxt)
+            condbr(curX, make(curX, Op::VAll, IT_W, m), nxt, hit);
+          Inst* at = make(hit, Op::Add, IT_W, base, make(hit, Op::VFirst, IT_W, m));
+          Inst* j = make(hit, Op::Br, IT_VOID);
           j->tgt[0] = H;
-          edge(b, H);
+          edge(hit, H);
           addArg(iv, at);
-        };
-        exitAt(VX0, vi, all0);
-        exitAt(VX1, make(VX1, Op::Add, IT_W, vi, k(VX1, lanes)), all1);
+          curX = nxt;
+        }
       } else {
         Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, ff ? body(VX, vi, got) : all));
         Inst* j = make(VX, Op::Br, IT_VOID);
