@@ -771,6 +771,63 @@ pub inline fn cat<>(*String s, ...args) {
     }
 }
 
+// duplicate a byte slice, Str, or NUL-terminated string on the heap
+pub fn *u8 str_dup(*u8 s, isize n) {
+    *u8 p = alloc(n as i64 + 1);
+    if (n > 0)
+        mem_copy(p, s, n);
+    p[n] = 0;
+    p
+}
+
+pub fn *u8 str_dup(Str s) return str_dup(s.p, s.n);
+
+pub fn *u8 str_dup(*u8 s) return str_dup(s, strlen(s) as isize);
+
+// chunked bump-allocating string arena (O(1) dup, bulk free on scope exit)
+const isize STR_ARENA_CHUNK = 16 * 1024;
+
+struct StrChunk {
+    *StrChunk next;
+}
+
+pub struct StrArena {
+    private *StrChunk head;
+    private *u8 cur, end;
+
+    ~StrArena() {
+        *StrChunk c = head;
+        while c != null {
+            *StrChunk nxt = c.next;
+            free(c as *u8);
+            c = nxt;
+        }
+    }
+
+    fn *u8 dup(*u8 s, isize n) {
+        isize need = n + 1;
+        if cur == null || (end as usize - cur as usize) < need as usize {
+            isize cap = if (need > STR_ARENA_CHUNK) need else STR_ARENA_CHUNK;
+            *u8 raw = alloc(sizeof(StrChunk) as i64 + cap as i64);
+            *StrChunk c = raw as *StrChunk;
+            c.next = head;
+            head = c;
+            cur = &raw[sizeof(StrChunk)];
+            end = &cur[cap];
+        }
+        *u8 p = cur;
+        cur = &cur[need];
+        if (n > 0)
+            mem_copy(p, s, n);
+        p[n] = 0;
+        p
+    }
+
+    fn *u8 dup(Str s) return dup(s.p, s.n);
+
+    fn *u8 dup(*u8 s) return dup(s, strlen(s) as isize);
+}
+
 // a needle searched for many times: its two-way factorization computed once
 pub struct Finder {
     *u8 nd;

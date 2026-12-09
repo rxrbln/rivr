@@ -27,13 +27,6 @@ fn bool starts_with(*u8 s, *u8 pfx) {
     strlen(s) as isize >= n && mem_eq(s, pfx, n)
 }
 
-fn *u8 dup_str(*u8 s) {
-    isize n = strlen(s) as isize;
-    *u8 p = alloc(n as i64 + 1);
-    mem_copy(p, s, n + 1);
-    p
-}
-
 fn *u8 find_env(*u8 key) {
     isize klen = strlen(key) as isize;
     for (isize i = 0; g_envp[i] != null; i += 1) {
@@ -146,14 +139,14 @@ fn tokenize_delim(*String data, u8 delim, *Vec<*u8> items) {
         if p[i] == delim {
             String tok;
             tok.append(&p[start], i - start);
-            items.push(dup_str(tok.c()));
+            items.push(str_dup(tok.c()));
             start = i + 1;
         }
     }
     if start < n {
         String tok;
         tok.append(&p[start], n - start);
-        items.push(dup_str(tok.c()));
+        items.push(str_dup(tok.c()));
     }
 }
 
@@ -173,7 +166,7 @@ fn tokenize_lines_replace(*String data, *Vec<*u8> items) {
         if end > start {
             String tok;
             tok.append(&p[start], end - start);
-            items.push(dup_str(tok.c()));
+            items.push(str_dup(tok.c()));
         }
     }
 }
@@ -207,14 +200,14 @@ fn tokenize_whitespace(*String data, *Vec<*u8> items) {
                 i += 1;
             }
         }
-        items.push(dup_str(tok.c()));
+        items.push(str_dup(tok.c()));
     }
 }
 
 fn *u8 replace_all(*u8 s, *u8 needle, *u8 repl) {
     isize nlen = strlen(needle) as isize;
     if (nlen == 0)
-        return dup_str(s);
+        return str_dup(s);
     String out;
     isize slen = strlen(s) as isize;
     isize i = 0;
@@ -227,7 +220,7 @@ fn *u8 replace_all(*u8 s, *u8 needle, *u8 repl) {
             i += 1;
         }
     }
-    dup_str(out.c())
+    str_dup(out.c())
 }
 
 fn isize main(isize argc, **u8 argv) {

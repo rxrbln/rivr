@@ -13,26 +13,6 @@ import std.errno;
 import std.fs;
 import std.proc;
 
-struct Arena {
-    Vec<*u8> ptrs;
-
-    ~Arena() {
-        for (isize i = 0; i < ptrs.len(); i += 1)
-            free(*ptrs.at(i));
-    }
-
-    fn *u8 dup(*u8 s, isize n) {
-        *u8 p = alloc(n as i64 + 1);
-        mem_copy(p, s, n);
-        p[n] = 0;
-        ptrs.push(p);
-        p
-    }
-
-    fn *u8 dup_str(Str s) return dup(s.p, s.n);
-    fn *u8 dup_c(*u8 s) return dup(s, strlen(s) as isize);
-}
-
 struct Var {
     *u8 name, val;
     bool simple, cli;
@@ -54,7 +34,7 @@ struct AutoVars {
 }
 
 struct Make {
-    Arena arena;
+    StrArena arena;
     Vec<Var> vars;
     Vec<Rule> rules;
     Vec<Item> prereqs, recipes;
@@ -86,14 +66,13 @@ struct Make {
             *Var v = vars.at(idx);
             if (v.cli && !cli)
                 return;
-            v.val = arena.dup_c(val);
+            v.val = arena.dup(val);
             v.simple = simple;
             if (cli)
                 v.cli = true;
             return;
         }
-        Var v = { .name = arena.dup_c(name), .val = arena.dup_c(val), .simple = simple,
-            .cli = cli };
+        Var v = { .name = arena.dup(name), .val = arena.dup(val), .simple = simple, .cli = cli };
         vars.push(v);
     }
 
@@ -101,7 +80,7 @@ struct Make {
         for (isize i = 0; i < rules.len(); i += 1)
             if (strcmp(rules.at(i).name, name) == 0)
                 return i;
-        Rule r = { .name = arena.dup_c(name) };
+        Rule r = { .name = arena.dup(name) };
         rules.push(r);
         rules.len() - 1
     }
@@ -210,7 +189,7 @@ struct Make {
     fn *u8 expand(*u8 s, *AutoVars av) {
         String out;
         expand_into(s, av, 0, &out);
-        arena.dup_str(out.view())
+        arena.dup(out.view())
     }
 
     fn bool parse(*u8 path) {
@@ -253,7 +232,7 @@ struct Make {
                     }
                 }
                 if cur_targets.len() > 0 {
-                    *u8 rec = arena.dup_str(line.view());
+                    *u8 rec = arena.dup(line.view());
                     for (isize i = 0; i < cur_targets.len(); i += 1) {
                         Item it = { .rule = *cur_targets.at(i), .text = rec };
                         recipes.push(it);
@@ -369,7 +348,7 @@ struct Make {
                             joined.append(expand(vbuf.c(), null));
                         else
                             joined.append(vbuf.view());
-                        v.val = arena.dup_str(joined.view());
+                        v.val = arena.dup(joined.view());
                     }
                 }
                 continue;
@@ -404,7 +383,7 @@ struct Make {
                 if tok.eq_c(".PHONY") {
                     is_phony_decl = true;
                 } else {
-                    isize ri = get_rule(arena.dup_str(tok));
+                    isize ri = get_rule(arena.dup(tok));
                     rules.at(ri).has_rule = true;
                     cur_targets.push(ri);
                 }
@@ -413,7 +392,7 @@ struct Make {
             Str pstr(pexp, strlen(pexp) as isize);
             Words pw(pstr);
             while pw.next(&tok) {
-                *u8 pname = arena.dup_str(tok);
+                *u8 pname = arena.dup(tok);
                 if is_phony_decl {
                     isize ri = get_rule(pname);
                     rules.at(ri).phony = true;
@@ -426,7 +405,7 @@ struct Make {
             }
 
             if icmd.n > 0 && cur_targets.len() > 0 {
-                *u8 rec = arena.dup_str(icmd);
+                *u8 rec = arena.dup(icmd);
                 for (isize i = 0; i < cur_targets.len(); i += 1) {
                     clear_recipes(*cur_targets.at(i));
                     Item it = { .rule = *cur_targets.at(i), .text = rec };

@@ -207,13 +207,6 @@ fn bool is_dir_empty(*u8 path) {
     !d.next_entry(&name, &dtype)
 }
 
-fn *u8 dup_str(*u8 s) {
-    isize n = strlen(s) as isize;
-    *u8 p = alloc(n as i64 + 1);
-    mem_copy(p, s, n + 1);
-    p
-}
-
 fn bool eval_node(*Node n, *u8 path, *Stat st) {
     switch n.kind {
     case NodeKind.And:
@@ -287,7 +280,7 @@ fn bool eval_node(*Node n, *u8 path, *Stat st) {
                     }
                 }
                 if changed {
-                    *u8 copy = dup_str(repl.c());
+                    *u8 copy = str_dup(repl.c());
                     owned.push(copy);
                     argv.push(copy);
                 } else {
@@ -301,7 +294,7 @@ fn bool eval_node(*Node n, *u8 path, *Stat st) {
             free(*owned.at(i));
         return rc == 0;
     case NodeKind.ExecPlus:
-        n.batch.push(dup_str(path));
+        n.batch.push(str_dup(path));
         if (n.batch.len() >= 1024)
             flush_exec_plus(n);
         return true;
@@ -579,7 +572,7 @@ fn walk(*u8 path, i64 depth, *Node expr) {
             *u8 name = null;
             u8 dtype = 0;
             while (d.next_entry(&name, &dtype))
-                names.push(dup_str(name));
+                names.push(str_dup(name));
             String child;
             for (isize i = 0; i < names.len(); i += 1) {
                 *u8 entry = *names.at(i);

@@ -234,13 +234,6 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
     }
 }
 
-fn *u8 dup_str(*u8 s) {
-    isize n = strlen(s) as isize;
-    *u8 p = alloc(n as i64 + 1);
-    mem_copy(p, s, n + 1);
-    p
-}
-
 fn bool list_dir(*Writer w, *u8 path) {
     Dir d(path);
     if !d.ok() {
@@ -262,8 +255,8 @@ fn bool list_dir(*Writer w, *u8 path) {
         full.clear();
         path_join(&full, path, name);
         Entry e;
-        e.name = dup_str(name);
-        e.path = dup_str(full.c());
+        e.name = str_dup(name);
+        e.path = str_dup(full.c());
         if (need_stat && lstat(e.path, &e.st) == 0)
             e.has_stat = true;
         ents.push(e);
