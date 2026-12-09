@@ -154,7 +154,7 @@ enum RelKind : u16 { REL_PC26,
                      REL_PC_HL };
 
 inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
-const u32 AUX_D = 1u << 30;
+const u32 AUX_D = 1u << 30, AUX_UPD = 1u << 29, AUX_UREG = 1u << 28;
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
   MInst m;

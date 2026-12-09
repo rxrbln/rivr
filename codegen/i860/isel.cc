@@ -251,13 +251,31 @@ struct Sel : ISel {
     }
     m.imm = r.disp;
   }
+  bool updateOk(Inst* m, Inst* u, i64 c, bool pre) override {
+    bool st = m->op == ::Op::Store;
+    if (!pre || !isFloatTy(st ? m->args[1]->ty : m->ty))
+      return false;
+    if (isC(u->args[1]) && (c & (m->size - 1)))
+      return false;
+    return ISel::updateOk(m, u, c, pre);
+  }
+  bool updateForm(MInst& m, Inst* i, bool store) {
+    Update up = update(i);
+    if (!up.u)
+      return false;
+    updateRegs(m, up, store);
+    m.imm = up.c;
+    m.aux |= AUX_UPD | (up.s ? AUX_UREG : 0);
+    return true;
+  }
   void load(Inst* i) {
     u16 op = i->size == 1 ? (i->sign ? LDB : LDBU) : i->size == 2 ? (i->sign ? LDS : LDSU)
                                                                   : LDL;
     if (isFloatTy(i->ty))
       op = i->size == 4 ? FLDL : FLDD;
     MInst m = mI(op, v(i), 0, 0);
-    addrMode(i->args[0], m, 1, i->size);
+    if (!updateForm(m, i, false))
+      addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
   void store(Inst* i) {
@@ -269,7 +287,8 @@ struct Sel : ISel {
       op = i->size == 4 ? FSTL : FSTD;
     MInst m = mS(op, 0, reg(x), 0);
     intStore = !f;
-    addrMode(i->args[0], m, 0, i->size);
+    if (!updateForm(m, i, true))
+      addrMode(i->args[0], m, 0, i->size);
     intStore = false;
     put(m);
   }

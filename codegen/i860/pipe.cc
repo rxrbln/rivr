@@ -880,9 +880,22 @@ struct Pipeliner {
       if (x == h || x == l)
         return false;
       body.clear();
-      for (u32 k = 0; k < (u32)kb; k++)
-        if (!(hi[k].flags & MF_DBG))
-          body.push(hi[k]);
+      for (u32 k = 0; k < (u32)kb; k++) {
+        if (hi[k].flags & MF_DBG)
+          continue;
+        const MInst& m = hi[k];
+        if ((m.aux & AUX_UPD) && !(m.aux & AUX_UREG) && (isLoad(m.op) || isStore(m.op))) {
+          if (isLoad(m.op)) {
+            body.push(mI(ADDI, m.r[1], m.r[2], m.imm));
+            body.push(mI(m.op, m.r[0], m.r[1], 0));
+          } else {
+            body.push(mI(ADDI, m.r[0], m.r[1], m.imm));
+            body.push(mS(m.op, m.r[0], m.r[2], 0));
+          }
+          continue;
+        }
+        body.push(m);
+      }
     }
     if (l != h) {
       Vec<MInst>& li = f.blocks[l].insts;

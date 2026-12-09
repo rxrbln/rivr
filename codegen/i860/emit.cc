@@ -115,8 +115,11 @@ I860::I860() {
   vec.caps[4] = VC_FADD | VC_FMUL;
   // bla's LCC: count >= 1 as a signed word, one flag that calls change
   cloop = CL_SIGNED | CL_NOCALL;
-  // ld.x, fld and fst add an index register, unscaled
+  // ld.x, fld and fst add an index register, unscaled; fld and fst pre-increment
   addr.index(1);
+  addr.pre = addr.preReg = 0xcc;
+  addr.updLo = -32768;
+  addr.updHi = 32767;
   mulDigits = 4;
   // r16-r27 caller saved, then r3-r15 callee saved; r28 and r29 spill
   // scratch, r1 the return address, r30 the thread pointer, r31 the encoder's
@@ -415,7 +418,7 @@ struct I860Emitter : Emitter {
     d.store = m.op >= STB && m.op <= FSTD;
     d.slot = !d.barrier;
     // FP arithmetic traps on special operands; frame loads cannot
-    d.spec = d.slot && !d.store && !(m.op >= MUL && m.op <= FTRUNC) && (!d.load || m.r[1] == SP);
+    d.spec = d.slot && !d.store && !(m.op >= MUL && m.op <= FTRUNC) && (!d.load || (!(m.aux & AUX_UPD) && m.r[1] == SP));
   }
   // what a transfer reads and writes before its slot runs: the compare's
   // operands, the target register, r1 (calli sets it before the slot),
@@ -509,6 +512,14 @@ struct I860Emitter : Emitter {
   // + displacement: the 16-bit field holds it with the size bits (al - 1
   // low bits); st.x splits it around src1
   void mem(const MInst& m, u32 op, u32 r, u32 base, u32 al, u32 bits, bool split) {
+    if (m.aux & AUX_UREG) {
+      b32(op | gr(base) << 21 | r << 16 | gr(m.r[m.nd + m.nu - 1]) << 11 | bits | 1);
+      return;
+    }
+    if (m.aux & AUX_UPD) {
+      b32(op | 0x04000000 | gr(base) << 21 | r << 16 | ((u32)m.imm & 0xffff) | bits | 1);
+      return;
+    }
     if (m.index) {
       b32(op | gr(base) << 21 | r << 16 | gr(m.r[m.index]) << 11 | bits);
       return;
@@ -763,10 +774,10 @@ struct I860Emitter : Emitter {
       return;
     if (in[real[0]].op == OP_TABLE)
       return;
-    // other transfers reach the block at its start only
+    // other transfers reach the block and its fall-through at their start only
     for (u32 q = 0; q < f.blocks.n; q++)
       for (const MInst& m : f.blocks[q].insts)
-        if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym == b && (m.ds & DS_SKIP) && !(q == b && m.op == BLA))
+        if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && (m.sym == b || m.sym == b + 1) && (m.ds & DS_SKIP) && !(q == b && m.op == BLA))
           return;
     bool hasSlot = ib + 1 < real.n;
     MInst slot = hasSlot ? in[real.back()] : mP(P_NOP);
@@ -937,8 +948,8 @@ struct I860Emitter : Emitter {
     case STB: mem(m, O_STB, a, d, 1, 0, true); break;
     case STS: mem(m, O_STS, a, d, 2, 0, true); break;
     case STL: mem(m, O_STL, a, d, 4, 1, true); break;
-    case FSTL: mem(m, O_FSTL, fr(m.r[1]), d, 4, 2, false); break;
-    case FSTD: mem(m, O_FSTD, fr(m.r[1]), d, 8, 0, false); break;
+    case FSTL: mem(m, O_FSTL, fr(m.aux & AUX_UPD ? m.r[2] : m.r[1]), d, 4, 2, false); break;
+    case FSTD: mem(m, O_FSTD, fr(m.aux & AUX_UPD ? m.r[2] : m.r[1]), d, 8, 0, false); break;
     case MUL: b32(fop(F_MLOW, m.r[1], m.r[2], m.r[0])); break;
     case IXFR: b32(O_IXFR | a << 11 | fr(m.r[0]) << 16); break;
     case IXFRH: b32(O_IXFR | a << 11 | fr(m.r[0] + 1) << 16); break;
