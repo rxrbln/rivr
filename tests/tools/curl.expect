@@ -40,7 +40,7 @@ hello world
 == help
 -- exit 0
 Usage: curl [OPTION]... URL
-Transfer a URL over HTTP/1.1.
+Transfer a URL over HTTP/1.1 or HTTPS.
 
 Mandatory arguments to long options are mandatory for short options too.
   -X, --request=METHOD   specify request method to use
@@ -52,11 +52,12 @@ Mandatory arguments to long options are mandatory for short options too.
   -s, --silent           silent mode
   -f, --fail             fail with exit code 22 on HTTP errors (>= 400)
   -L, --location         follow redirects
+  -k, --insecure         allow insecure server connections
   -A, --user-agent=NAME  send User-Agent NAME to server
       --help             display this help and exit
-== https error
+== unsupported protocol
 -- exit 1
-E: curl: unsupported protocol: https
+E: curl: unsupported protocol: ftp://example.com/
 == missing url
 -- exit 1
 E: curl: no URL specified

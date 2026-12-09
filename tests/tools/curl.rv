@@ -1,6 +1,6 @@
 // driver: tests/tools/curl.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
-// curl: transfer a URL over HTTP/1.1
+// curl: transfer a URL over HTTP/1.1 or HTTPS (TLS 1.2)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -10,6 +10,7 @@ import std.bufio;
 import std.errno;
 import std.net;
 import std.string;
+import std.tls;
 import std.vector;
 
 const i64 EINTR = 4;
@@ -18,18 +19,27 @@ const isize MAX_REDIRECTS = 10;
 struct Url {
     String host, path;
     u16 port;
+    bool tls;
 }
 
-// parse http://host[:port][/path] into u; returns 0 on success, -1 on
-// unsupported https://, -2 on malformed URL
+// parse http:// or https:// URL into u; returns 0 on success, -1 on
+// unsupported scheme, -2 on malformed URL
 fn i64 parse_url(Str raw, *Url u) {
     Str https("https://");
     Str http("http://");
-    if (raw.starts_with(https))
-        return -1;
-    if (!raw.starts_with(http))
+    bool is_tls = false;
+    Str rest;
+    if raw.starts_with(https) {
+        is_tls = true;
+        rest = raw.from(https.n);
+    } else if raw.starts_with(http) {
+        rest = raw.from(http.n);
+    } else {
+        isize sep = raw.find_byte(':', 0);
+        if (sep > 0 && sep + 2 < raw.n && raw.p[sep + 1] == '/' && raw.p[sep + 2] == '/')
+            return -1;
         return -2;
-    Str rest = raw.from(http.n);
+    }
     isize slash = rest.find_byte('/', 0);
     Str auth = rest;
     Str path("/");
@@ -44,7 +54,7 @@ fn i64 parse_url(Str raw, *Url u) {
         host = auth.slice(0, colon);
     if (host.n == 0)
         return -2;
-    u16 port = 80;
+    u16 port = if (is_tls) 443 else 80;
     if colon >= 0 {
         Str ps = auth.from(colon + 1);
         i64 p = 0;
@@ -60,6 +70,7 @@ fn i64 parse_url(Str raw, *Url u) {
     u.path.clear();
     u.path.append(path);
     u.port = port;
+    u.tls = is_tls;
     0
 }
 
@@ -76,22 +87,25 @@ fn i64 apply_location(Str loc, *Url u) {
     0
 }
 
-// buffered socket reader supporting exact byte counts and line reading
+// buffered socket/TLS reader supporting exact byte counts and line reading
 struct HttpReader {
     i64 fd, err;
+    *TlsConn tls;
     [16384]u8 buf;
     isize pos, end;
     bool eof;
 
-    HttpReader(i64 f) {
+    HttpReader(i64 f, *TlsConn t) {
         fd = f;
+        tls = t;
     }
 
     fn bool fill() {
         pos = 0;
         end = 0;
         while true {
-            i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+            i64 r = if (tls != null) tls_read(tls, &buf[0], sizeof(buf)) else read(fd, &buf[0],
+                sizeof(buf) as i64);
             if r > 0 {
                 end = r as isize;
                 return true;
@@ -100,7 +114,7 @@ struct HttpReader {
                 eof = true;
                 return false;
             }
-            if r != -EINTR {
+            if tls != null || r != -EINTR {
                 err = r;
                 return false;
             }
@@ -230,9 +244,51 @@ fn i64 parse_status(Str line) {
     if (ok) v else -1
 }
 
+fn bool send_request(i64 sock, *TlsConn tls, *u8 data, isize len, *i64 err_out) {
+    if tls != null {
+        if tls_write(tls, data, len) < 0 {
+            *err_out = -1;
+            return false;
+        }
+        return true;
+    }
+    isize off = 0;
+    while off < len {
+        i64 r = write(sock, &data[off], (len - off) as i64);
+        if r > 0 {
+            off += r as isize;
+        } else if r != -EINTR {
+            *err_out = r;
+            return false;
+        }
+    }
+    true
+}
+
+fn close_conn(i64 sock, *TlsConn tls) {
+    if (tls != null)
+        tls_close(tls);
+    close(sock);
+}
+
+fn append_c(*String s, *u8 p) {
+    Str v(p);
+    s.append(v);
+}
+
+fn append_u64(*String s, u64 v) {
+    [24]u8 tmp;
+    isize n = snprintf(&tmp[0], sizeof(tmp), "%u", v) as isize;
+    if n > 0 {
+        Str sv(&tmp[0], n);
+        s.append(sv);
+    }
+}
+
 pub fn isize main(isize argc, **u8 argv) {
     *u8 req_method = null, data = null, out_path = null, ua = null;
-    bool head = false, include = false, silent = false, fail_http = false, location = false;
+    bool head = false, include = false, silent = false, fail_http = false, location = false,
+        insecure = false;
     Vec<*u8> headers;
 
     []Opt opts = [
@@ -250,10 +306,13 @@ pub fn isize main(isize argc, **u8 argv) {
         { 'f', "fail", null, Kind.Flag, { .flag = &fail_http },
         "fail with exit code 22 on HTTP errors (>= 400)" },
         { 'L', "location", null, Kind.Flag, { .flag = &location }, "follow redirects" },
+        { 'k', "insecure", null, Kind.Flag, { .flag = &insecure },
+        "allow insecure server connections" },
         { 'A', "user-agent", "NAME", Kind.Str, { .str = &ua }, "send User-Agent NAME to server" },
     ];
 
-    Args a("curl", "[OPTION]... URL", "Transfer a URL over HTTP/1.1.", &opts[0], countof(opts));
+    Args a("curl", "[OPTION]... URL", "Transfer a URL over HTTP/1.1 or HTTPS.", &opts[0],
+        countof(opts));
     a.parse(argc, argv);
 
     if (a.operands < 1)
@@ -263,7 +322,7 @@ pub fn isize main(isize argc, **u8 argv) {
     Str raw_url(a.operand(0));
     i64 pr = parse_url(raw_url, &url);
     if pr == -1 {
-        fprintf(2, "curl: unsupported protocol: https\n");
+        fprintf(2, "curl: unsupported protocol: %s\n", a.operand(0));
         return 1;
     }
     if pr < 0 {
@@ -291,53 +350,68 @@ pub fn isize main(isize argc, **u8 argv) {
             return 7;
         }
 
+        TlsConn tls_conn;
+        *TlsConn tls = null;
+        if url.tls {
+            if !tls_connect(sock, url.host.view(), &tls_conn) {
+                if (!silent)
+                    fprintf(2, "curl: TLS handshake failed: %s\n",
+                        if (tls_conn.err != null) tls_conn.err else "unknown error");
+                close(sock);
+                return 35;
+            }
+            tls = &tls_conn;
+        }
+
         // build and send HTTP/1.1 request
         {
-            Writer req(sock);
-            req.cstr(method);
-            req.byte(' ');
-            req.put(url.path.view());
-            req.cstr(" HTTP/1.1\r\nHost: ");
-            req.put(url.host.view());
-            if url.port != 80 {
-                req.byte(':');
-                req.u64(url.port as u64);
+            String req;
+            append_c(&req, method);
+            req.push(' ');
+            req.append(url.path.view());
+            append_c(&req, " HTTP/1.1\r\nHost: ");
+            req.append(url.host.view());
+            bool default_port = (url.tls && url.port == 443) || (!url.tls && url.port == 80);
+            if !default_port {
+                req.push(':');
+                append_u64(&req, url.port as u64);
             }
-            req.cstr("\r\nUser-Agent: ");
-            req.cstr(agent);
-            req.cstr("\r\nAccept: */*\r\nConnection: close\r\n");
+            append_c(&req, "\r\nUser-Agent: ");
+            append_c(&req, agent);
+            append_c(&req, "\r\nAccept: */*\r\nConnection: close\r\n");
             for (isize i = 0; i < headers.len(); i += 1) {
-                req.cstr(headers.data()[i]);
-                req.cstr("\r\n");
+                append_c(&req, headers.data()[i]);
+                append_c(&req, "\r\n");
             }
             Str mstr(method);
             bool send_body = body != null && !mstr.eq_c("GET") && !mstr.eq_c("HEAD");
             if send_body {
                 if (!has_header(&headers, "Content-Type"))
-                    req.cstr("Content-Type: application/x-www-form-urlencoded\r\n");
-                req.cstr("Content-Length: ");
-                req.u64(strlen(body) as u64);
-                req.cstr("\r\n");
+                    append_c(&req, "Content-Type: application/x-www-form-urlencoded\r\n");
+                append_c(&req, "Content-Length: ");
+                append_u64(&req, strlen(body) as u64);
+                append_c(&req, "\r\n");
             }
-            req.cstr("\r\n");
+            append_c(&req, "\r\n");
             if (send_body)
-                req.cstr(body);
-            req.flush();
-            if req.err != 0 {
+                append_c(&req, body);
+            i64 serr = 0;
+            if !send_request(sock, tls, req.c(), req.len(), &serr) {
                 if (!silent)
-                    fprintf(2, "curl: send failed: %s\n", strerror(req.err));
-                close(sock);
+                    fprintf(2, "curl: send failed: %s\n", if (tls !=
+                        null) "TLS write error" else strerror(serr));
+                close_conn(sock, tls);
                 return 55;
             }
         }
 
         // read status line and headers
-        HttpReader hr(sock);
+        HttpReader hr(sock, tls);
         String line, hdr_buf, loc_hdr;
         if !hr.read_line(&line) {
             if (!silent)
                 fprintf(2, "curl: empty reply from server\n");
-            close(sock);
+            close_conn(sock, tls);
             return 52;
         }
         hdr_buf.append(line.view());
@@ -345,7 +419,7 @@ pub fn isize main(isize argc, **u8 argv) {
         if status < 0 {
             if (!silent)
                 fprintf(2, "curl: malformed HTTP response\n");
-            close(sock);
+            close_conn(sock, tls);
             return 1;
         }
 
@@ -388,7 +462,7 @@ pub fn isize main(isize argc, **u8 argv) {
         bool is_redir = status == 301 || status == 302 || status == 303 || status == 307 ||
             status == 308;
         if location && is_redir && loc_hdr.len() > 0 {
-            close(sock);
+            close_conn(sock, tls);
             if redir == MAX_REDIRECTS {
                 if (!silent)
                     fprintf(2, "curl: maximum (%d) redirects followed\n", MAX_REDIRECTS as i64);
@@ -397,7 +471,7 @@ pub fn isize main(isize argc, **u8 argv) {
             i64 lr = apply_location(loc_hdr.view(), &url);
             if lr == -1 {
                 if (!silent)
-                    fprintf(2, "curl: unsupported protocol: https\n");
+                    fprintf(2, "curl: unsupported protocol: %s\n", loc_hdr.c());
                 return 1;
             }
             if lr < 0 {
@@ -413,7 +487,7 @@ pub fn isize main(isize argc, **u8 argv) {
         }
 
         if fail_http && status >= 400 {
-            close(sock);
+            close_conn(sock, tls);
             if (!silent)
                 fprintf(2, "curl: (22) The requested URL returned error: %d\n", status);
             return 22;
@@ -425,7 +499,7 @@ pub fn isize main(isize argc, **u8 argv) {
             if out_fd < 0 {
                 if (!silent)
                     fprintf(2, "curl: %s: %s\n", out_path, strerror(out_fd));
-                close(sock);
+                close_conn(sock, tls);
                 return 23;
             }
         }
@@ -471,14 +545,14 @@ pub fn isize main(isize argc, **u8 argv) {
                     fprintf(2, "curl: write error: %s\n", strerror(w.err));
                 if (out_fd != 1)
                     close(out_fd);
-                close(sock);
+                close_conn(sock, tls);
                 return 23;
             }
         }
 
         if (out_fd != 1)
             close(out_fd);
-        close(sock);
+        close_conn(sock, tls);
         return 0;
     }
 

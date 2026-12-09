@@ -151,5 +151,5 @@ run "GET -f /404" -f "$BASE/404"
 run "GET -fs /404" -f -s "$BASE/404"
 run "GET -L /redir" -L "$BASE/redir"
 run "help" --help
-run "https error" "https://example.com/"
+run "unsupported protocol" "ftp://example.com/"
 run "missing url"
