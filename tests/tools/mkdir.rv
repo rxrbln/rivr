@@ -1,0 +1,115 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/mkdir.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// mkdir: make directories, as POSIX and GNU mkdir
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool parents;
+    *u8 mode;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'm', "mode", "MODE", Kind.Str, { .str = &o.mode },
+    "set file mode (as in chmod), not a=rwx - umask" },
+    { 'p', "parents", null, Kind.Flag, { .flag = &o.parents },
+    "no error if existing, make parent directories as needed" },
+];
+
+fn i64, bool parse_octal(*u8 s) {
+    if (s[0] == 0)
+        return 0, false;
+    i64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '7')
+            return 0, false;
+        v = v * 8 + (s[i] - '0') as i64;
+    }
+    return v, true;
+}
+
+fn bool make_dir(*u8 path, bool has_mode, i64 mode) {
+    if !o.parents {
+        i64 r = mkdir(path, if (has_mode) mode else 0x1ff);
+        if r < 0 {
+            fprintf(2, "mkdir: cannot create directory '%s': %s\n", path, strerror(r));
+            return false;
+        }
+        if has_mode {
+            i64 c = chmod(path, mode);
+            if c < 0 {
+                fprintf(2, "mkdir: cannot change permissions of '%s': %s\n", path, strerror(c));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    String cur;
+    cur.append_c(path);
+    while (cur.len() > 1 && cur.at(cur.len() - 1) == '/')
+        cur.erase(cur.len() - 1, 1);
+
+    isize i = if (cur.len() > 0 && cur.at(0) == '/') 1 else 0;
+    while i <= cur.len() {
+        if i == cur.len() || cur.at(i) == '/' {
+            *u8 p = cur.c();
+            u8 saved = p[i];
+            p[i] = 0;
+            bool last = i == cur.len();
+            i64 r = mkdir(p, if (last && has_mode) mode else 0x1ff);
+            if r < 0 {
+                Stat st;
+                if r == -17 && stat(p, &st) == 0 && st.is_dir() {
+                    p[i] = saved;
+                    i += 1;
+                    while (i < cur.len() && cur.at(i) == '/')
+                        i += 1;
+                    continue;
+                }
+                fprintf(2, "mkdir: cannot create directory '%s': %s\n", p, strerror(r));
+                return false;
+            }
+            if last && has_mode {
+                i64 c = chmod(p, mode);
+                if c < 0 {
+                    fprintf(2, "mkdir: cannot change permissions of '%s': %s\n", p, strerror(c));
+                    return false;
+                }
+            }
+            p[i] = saved;
+            while (i < cur.len() && cur.at(i) == '/')
+                i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("mkdir", "[OPTION]... DIRECTORY...",
+        "Create the DIRECTORY(ies), if they do not already exist.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+
+    bool has_mode = o.mode != null;
+    i64 mode = 0x1ff;
+    if has_mode {
+        bool ok;
+        mode, ok = parse_octal(o.mode);
+        if (!ok)
+            fail("invalid mode '%s'", o.mode);
+    }
+
+    isize rc = 0;
+    for (isize i = 0; i < a.operands; i += 1)
+        if (!make_dir(a.operand(i), has_mode, mode))
+            rc = 1;
+    rc
+}

@@ -1,0 +1,12 @@
+== hard link
+-- exit 0 same=yes
+== symlink
+-- exit 0 target=a.txt
+== existing fails without -f
+-- exit 1 target=a.txt
+== -sf replaces existing
+-- exit 0 target=b.txt
+== multiple into dir
+-- exit 0 a=yes b=yes
+== missing operand
+-- exit 1

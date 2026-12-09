@@ -1,0 +1,14 @@
+== single
+-- exit 0 dir=yes
+== multiple
+-- exit 0 b=yes c=yes
+== existing fails
+-- exit 1
+== -p nested and existing
+-- exit 0 r=yes
+== -m 0700
+-- exit 0 mode=700
+== -p -m 0750
+-- exit 0 y=755 z=750
+== missing operand
+-- exit 1

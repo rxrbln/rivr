@@ -1,0 +1,15 @@
+== default
+DIR/real/sub
+-- exit 0
+== -P via symlink
+DIR/real/sub
+-- exit 0
+== -L via symlink
+DIR/sym/sub
+-- exit 0
+== -L invalid PWD falls back
+DIR/real/sub
+-- exit 0
+== -L dotdot PWD falls back
+DIR/real/sub
+-- exit 0

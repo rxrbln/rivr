@@ -1,0 +1,14 @@
+== files
+-- exit 0 f1=no
+== missing without -f
+-- exit 1
+== missing with -f
+-- exit 0
+== -f no args
+-- exit 0
+== dir without -r
+-- exit 1 exists=yes
+== -r recursive (does not follow symlinked dir)
+-- exit 0 tree=no keep=yes
+== -Rf missing
+-- exit 0

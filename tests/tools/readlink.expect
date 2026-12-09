@@ -1,0 +1,21 @@
+== direct symlink
+sub/deep/file.txt
+-- exit 0
+== chained symlink (direct)
+l1
+-- exit 0
+== -n no newline
+[sub/deep/file.txt]
+== non-symlink fails silently
+-- exit 1 out=[]
+== -f canonicalize chain
+DIR/sub/deep/file.txt
+-- exit 0
+== -f with .. and dir symlink
+DIR/sub/deep/file.txt
+-- exit 0
+== -f missing leaf allowed
+DIR/sub/deep/newfile.txt
+-- exit 0
+== -f missing intermediate fails
+-- exit 1

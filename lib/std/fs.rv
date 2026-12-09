@@ -44,8 +44,8 @@ struct Statx {
 }
 
 pub struct Stat {
-    u32 mode, uid, gid;
-    u64 size;
+    u32 mode, nlink, uid, gid;
+    u64 ino, size, blocks;
     i64 mtime_sec;
     u32 mtime_nsec;
 
@@ -60,9 +60,12 @@ fn i64 do_stat(*u8 path, i64 flags, *Stat st) {
     if (r < 0)
         return r;
     st.mode = sx.mode as u32;
+    st.nlink = sx.nlink;
     st.uid = sx.uid;
     st.gid = sx.gid;
+    st.ino = sx.ino;
     st.size = sx.size;
+    st.blocks = sx.blocks;
     st.mtime_sec = sx.mtime_sec;
     st.mtime_nsec = sx.mtime_nsec;
     0

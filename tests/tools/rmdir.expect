@@ -1,0 +1,8 @@
+== single and multiple
+-- exit 0 a=no c=no
+== nonempty fails
+-- exit 1 exists=yes
+== missing fails
+-- exit 1
+== -p parents
+-- exit 0 p=no

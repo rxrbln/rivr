@@ -1,0 +1,140 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/readlink.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// readlink: print resolved symbolic links or canonical file names, as GNU readlink
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool canonicalize, no_newline;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'f', "canonicalize", null, Kind.Flag, { .flag = &o.canonicalize },
+    "canonicalize by following every symlink in every component" },
+    { 'n', "no-newline", null, Kind.Flag, { .flag = &o.no_newline },
+    "do not output the trailing delimiter" },
+];
+
+fn bool canonicalize(*u8 path, *String out) {
+    out.clear();
+    if path[0] == '/' {
+        out.push('/');
+    } else {
+        [4096]u8 cwd;
+        if (getcwd(&cwd[0], sizeof(cwd)) < 0)
+            return false;
+        out.append_c(&cwd[0]);
+    }
+
+    String rem;
+    rem.append_c(path);
+    isize pos = 0, links = 0;
+    while pos < rem.len() {
+        while (pos < rem.len() && rem.at(pos) == '/')
+            pos += 1;
+        if (pos >= rem.len())
+            break;
+        isize start = pos;
+        while (pos < rem.len() && rem.at(pos) != '/')
+            pos += 1;
+        isize clen = pos - start;
+
+        if (clen == 1 && rem.at(start) == '.')
+            continue;
+        if clen == 2 && rem.at(start) == '.' && rem.at(start + 1) == '.' {
+            if out.len() > 1 {
+                Str ov = out.view();
+                isize sl = ov.rfind_byte('/');
+                isize cut = if (sl == 0) 1 else sl;
+                out.erase(cut, out.len() - cut);
+            }
+            continue;
+        }
+
+        isize prev_n = out.len();
+        if (out.len() > 1)
+            out.push('/');
+        *u8 rp = rem.c();
+        out.append_bytes(&rp[start], clen);
+
+        Stat st;
+        i64 sr = lstat(out.c(), &st);
+        if sr < 0 {
+            // missing final component is allowed by readlink -f
+            isize rest = pos;
+            while (rest < rem.len() && rem.at(rest) == '/')
+                rest += 1;
+            if (sr == -2 && rest == rem.len())
+                return true;
+            return false;
+        }
+
+        if st.is_link() {
+            links += 1;
+            if (links > 40)
+                return false;
+            [4096]u8 lbuf;
+            i64 ln = readlink(out.c(), &lbuf[0], sizeof(lbuf) as i64 - 1);
+            if (ln < 0)
+                return false;
+            lbuf[ln as isize] = 0;
+
+            String next_rem;
+            next_rem.append_bytes(&lbuf[0], ln as isize);
+            if pos < rem.len() {
+                next_rem.push('/');
+                next_rem.append_bytes(&rp[pos], rem.len() - pos);
+            }
+            rem.swap(&next_rem);
+            pos = 0;
+
+            if lbuf[0] == '/' {
+                out.clear();
+                out.push('/');
+            } else {
+                out.erase(prev_n, out.len() - prev_n);
+            }
+        }
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("readlink", "[OPTION]... FILE...",
+        "Print value of a symbolic link or canonical file name.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+
+    Writer w(1);
+    isize rc = 0;
+    for (isize i = 0; i < a.operands; i += 1) {
+        if o.canonicalize {
+            String res;
+            if !canonicalize(a.operand(i), &res) {
+                rc = 1;
+                continue;
+            }
+            w.put(res.view());
+            if (!o.no_newline || a.operands > 1)
+                w.byte('\n');
+        } else {
+            [4096]u8 buf;
+            i64 n = readlink(a.operand(i), &buf[0], sizeof(buf) as i64);
+            if n < 0 {
+                rc = 1;
+                continue;
+            }
+            Str v(&buf[0], n as isize);
+            w.put(v);
+            if (!o.no_newline || a.operands > 1)
+                w.byte('\n');
+        }
+    }
+    w.flush();
+    if (w.err != 0) 1 else rc
+}

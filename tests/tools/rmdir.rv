@@ -1,0 +1,64 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/rmdir.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// rmdir: remove empty directories, as POSIX and GNU rmdir
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool parents;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'p', "parents", null, Kind.Flag, { .flag = &o.parents },
+    "remove DIRECTORY and its ancestors" },
+];
+
+fn bool remove_one(*u8 path) {
+    i64 r = rmdir(path);
+    if r < 0 {
+        fprintf(2, "rmdir: failed to remove '%s': %s\n", path, strerror(r));
+        return false;
+    }
+    if (!o.parents)
+        return true;
+
+    String cur;
+    cur.append_c(path);
+    while true {
+        while (cur.len() > 1 && cur.at(cur.len() - 1) == '/')
+            cur.erase(cur.len() - 1, 1);
+        Str v = cur.view();
+        isize sl = v.rfind_byte('/');
+        if (sl <= 0)
+            break;
+        while (sl > 0 && cur.at(sl - 1) == '/')
+            sl -= 1;
+        if (sl == 0)
+            break;
+        cur.erase(sl, cur.len() - sl);
+        i64 pr = rmdir(cur.c());
+        if pr < 0 {
+            fprintf(2, "rmdir: failed to remove directory '%s': %s\n", cur.c(), strerror(pr));
+            return false;
+        }
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("rmdir", "[OPTION]... DIRECTORY...", "Remove the DIRECTORY(ies), if they are empty.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+
+    isize rc = 0;
+    for (isize i = 0; i < a.operands; i += 1)
+        if (!remove_one(a.operand(i)))
+            rc = 1;
+    rc
+}

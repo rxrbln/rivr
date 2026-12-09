@@ -1,0 +1,106 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/rm.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// rm: remove files or directories, as POSIX and GNU rm
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool force, recursive;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'f', "force", null, Kind.Flag, { .flag = &o.force },
+    "ignore nonexistent files and arguments, never prompt" },
+    { 'r', "recursive", null, Kind.Flag, { .flag = &o.recursive },
+    "remove directories and their contents recursively" },
+    { 'R', null, null, Kind.Flag, { .flag = &o.recursive }, "equivalent to -r" },
+];
+
+fn bool is_dots(*u8 name) {
+    name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))
+}
+
+fn bool remove_path(*u8 path) {
+    Stat st;
+    i64 sr = lstat(path, &st);
+    if sr < 0 {
+        if (o.force && sr == -2)
+            return true;
+        fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(sr));
+        return false;
+    }
+
+    if !st.is_dir() {
+        i64 r = unlink(path);
+        if r < 0 {
+            if (o.force && r == -2)
+                return true;
+            fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(r));
+            return false;
+        }
+        return true;
+    }
+
+    if !o.recursive {
+        fprintf(2, "rm: cannot remove '%s': Is a directory\n", path);
+        return false;
+    }
+
+    bool ok = true;
+    Dir d(path);
+    if !d.ok() {
+        fprintf(2, "rm: cannot open directory '%s': %s\n", path, strerror(d.err));
+        return false;
+    }
+    Vec<*u8> names;
+    *u8 name = null;
+    u8 dtype = 0;
+    while d.next(&name, &dtype) {
+        if (is_dots(name))
+            continue;
+        isize n = strlen(name) as isize;
+        *u8 copy = alloc(n as i64 + 1);
+        mem_copy(copy, name, n + 1);
+        names.push(copy);
+    }
+
+    String child;
+    for (isize i = 0; i < names.len(); i += 1) {
+        *u8 entry = *names.at(i);
+        child.clear();
+        child.append_c(path);
+        if (child.len() > 0 && child.at(child.len() - 1) != '/')
+            child.push('/');
+        child.append_c(entry);
+        free(entry);
+        if (!remove_path(child.c()))
+            ok = false;
+    }
+
+    i64 r = rmdir(path);
+    if r < 0 {
+        fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(r));
+        return false;
+    }
+    ok
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("rm", "[OPTION]... [FILE]...", "Remove (unlink) the FILE(s).", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if a.operands == 0 {
+        if (o.force)
+            return 0;
+        usage_error("missing operand");
+    }
+
+    isize rc = 0;
+    for (isize i = 0; i < a.operands; i += 1)
+        if (!remove_path(a.operand(i)))
+            rc = 1;
+    rc
+}
