@@ -97,8 +97,8 @@ struct Sel : ISel {
     u32 regs[4] = {};
     u32 tmp[4] = {};
   };
-  Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip, vstoreGpos, vstoreGlen;
-  Vec<Inst*> vmlaMul;
+  Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip, vstoreGpos, vstoreGlen, vqSkip;
+  Vec<Inst*> vmlaMul, vqPair;
   Vec<u32> vstoreGid;
   Vec<StoreGrp> vstoreGrps;
   Vec<Shrn> vshrnInfo;
@@ -151,6 +151,8 @@ struct Sel : ISel {
     vstoreGid.resize(f.nextId);
     vstoreGpos.resize(f.nextId);
     vstoreGlen.resize(f.nextId);
+    vqSkip.resize(f.nextId);
+    vqPair.resize(f.nextId);
     vshrnInfo.resize(f.nextId);
     // 1. shrn / rshrn / uqxtn: right shift or unsigned clamp feeding a truncating vector store
     for (Block* b : f.blocks)
@@ -402,6 +404,59 @@ struct Sel : ISel {
         } else if (i->op == ::Op::Load || i->op == ::Op::Store || i->op == ::Op::Call ||
                    i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
           open.clear();
+        }
+      }
+    }
+    // 5. pair full 16-byte NEON VLoad/VStore from the same base at [off, off+16] into ldp/stp q
+    struct QOpen {
+      Inst *base, *inst;
+      i64 off;
+      bool st;
+    };
+    for (Block* b : f.blocks) {
+      Vec<QOpen> qopen;
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        bool isLd = i->op == ::Op::VLoad && i->imm < 2 && i->size == laneBytes(i->ty) && realUsers(i) > 0;
+        bool isSt = i->op == ::Op::VStore && i->imm < 2 && i->size == laneBytes(i->args[1]->ty);
+        if (isLd || isSt) {
+          i64 off;
+          Inst* base = splitOff(i->args[0], off);
+          // invalidate open stores overlapped by this load, or open loads whose second half [off+16, off+32) is overlapped by this store
+          for (u32 k = qopen.n; k-- > 0;) {
+            QOpen& o = qopen[k];
+            i64 lo = o.st ? o.off : o.off + 16;
+            if (o.base == base && o.st != isSt && off < lo + 16 && off + 16 > lo)
+              qopen[k] = qopen[--qopen.n];
+          }
+          if (base->op != ::Op::Slot && base->op != ::Op::Global) {
+            bool matched = false;
+            for (u32 k = 0; k < qopen.n; k++) {
+              QOpen& o = qopen[k];
+              if (o.base == base && o.st == isSt) {
+                if (off == o.off + 16 && !(o.off & 15) && o.off >= -1024 && o.off <= 1008) {
+                  if (isSt) {
+                    vqSkip[o.inst->id] = 1;
+                    vqPair[i->id] = o.inst;
+                  } else {
+                    vqPair[o.inst->id] = i;
+                    vqSkip[i->id] = 1;
+                  }
+                  qopen[k] = qopen[--qopen.n];
+                  matched = true;
+                } else {
+                  qopen[k] = qopen[--qopen.n];
+                }
+                break;
+              }
+            }
+            if (!matched && !(off & 15) && off >= -1024 && off <= 1008)
+              qopen.push(QOpen{base, i, off, isSt});
+          }
+        } else if (i->op == ::Op::VLoad || i->op == ::Op::VStore || i->op == ::Op::Load || i->op == ::Op::Store ||
+                   i->op == ::Op::Call || i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
+          qopen.clear();
         }
       }
     }
@@ -1479,6 +1534,23 @@ struct Sel : ISel {
         put(m);
       } else if (i->size < laneBytes(t)) {
         neonExtLoad(i, a, sz);
+      } else if (vqSkip.n && vqSkip[i->id]) {
+        break;
+      } else if (vqPair.n && vqPair[i->id]) {
+        i64 off = 0;
+        Inst* base = a;
+        while (base->op == ::Op::Add && isC(base->args[1])) {
+          off += base->args[1]->imm;
+          base = base->args[0];
+        }
+        MInst m = mP(LDPQ);
+        m.nd = 2;
+        m.nu = 1;
+        m.r[0] = v(i);
+        m.r[1] = v(vqPair[i->id]);
+        m.r[2] = regN(base);
+        m.imm = off;
+        put(m);
       } else {
         MInst m = mI(LDRQ, v(i), 0, 0);
         addrMode(a, m, 1, 16);
@@ -1492,6 +1564,25 @@ struct Sel : ISel {
       }
       if (!sve && i->size < laneBytes(t)) {
         neonTruncStore(i, a, b, sz);
+        break;
+      }
+      if (!sve && vqSkip.n && vqSkip[i->id])
+        break;
+      if (!sve && vqPair.n && vqPair[i->id]) {
+        Inst* lo = vqPair[i->id];
+        i64 off = 0;
+        Inst* base = lo->args[0];
+        while (base->op == ::Op::Add && isC(base->args[1])) {
+          off += base->args[1]->imm;
+          base = base->args[0];
+        }
+        MInst m = mP(STPQ);
+        m.nu = 3;
+        m.r[0] = regN(base);
+        m.r[1] = reg(lo->args[1]);
+        m.r[2] = reg(b);
+        m.imm = off;
+        put(m);
         break;
       }
       u32 rv = reg(b);

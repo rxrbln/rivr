@@ -64,6 +64,8 @@ static const char* names[] = {
     "strd",
     "ldrq",
     "strq",
+    "ldpq",
+    "stpq",
     "ldrhf",
     "strhf",
     "fadd",
@@ -250,13 +252,15 @@ static const struct {
     {0xFD000000, 8},
     {0x3DC00000, 16},
     {0x3D800000, 16},
+    {0xAD400000, 32},
+    {0xAD000000, 32},
     {0x7D400000, 2},
     {0x7D000000, 2},
 };
 
 // 5-bit register field: XZR and SP are 31, v0..v31 live at 64..95
 static u32 E(u32 r) { return r == XZR ? 31 : r & 31; }
-static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ || op == STRHF; }
+static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ || op == STPQ || op == STRHF; }
 
 ARM::ARM() {
   name = "arm64";
@@ -485,6 +489,13 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case LDRS: mem(OC_FLOAD, false, 4, m.aux & 3); break;
   case LDRD: mem(OC_FLOAD, false, 8, m.aux & 3); break;
   case LDRQ: mem(OC_FLOAD, false, 16, m.aux & 3); break;
+  case LDPQ:
+    s.cls = OC_FLOAD;
+    s.load = true;
+    s.bytes = 32;
+    s.base = 2;
+    s.addr = 1 << 2;
+    break;
   case ZLDR: mem(OC_FLOAD, false, 0); break;
   case STRB: mem(OC_STORE, true, 1, m.aux & 3); break;
   case STRH:
@@ -494,6 +505,13 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case STRX:
   case STRD: mem(OC_STORE, true, 8, m.aux & 3); break;
   case STRQ: mem(OC_STORE, true, 16, m.aux & 3); break;
+  case STPQ:
+    s.cls = OC_STORE;
+    s.store = true;
+    s.bytes = 32;
+    s.base = 0;
+    s.addr = 1;
+    break;
   case ZSTR: mem(OC_STORE, true, 0); break;
   case VLDN: mem(OC_FLOAD, false, (u8)m.aux); break;
   case VSTN: mem(OC_STORE, true, (u8)m.aux); break;
@@ -797,6 +815,48 @@ void ARM::finalize(MFunc& f) {
     }
     b.insts = std::move(out);
   }
+  // pair adjacent 16-byte NEON loads/stores from the same base into ldp/stp q
+  for (MBlock& b : f.blocks) {
+    Vec<MInst> out;
+    out.reserve(b.insts.n);
+    for (u32 j = 0; j < b.insts.n; j++) {
+      const MInst& a = b.insts[j];
+      if (j + 1 < b.insts.n && (a.op == LDRQ || a.op == STRQ) && b.insts[j + 1].op == a.op) {
+        const MInst& c = b.insts[j + 1];
+        bool ok = !a.index && !c.index && !(a.aux & 3) && !(c.aux & 3) && !((a.flags | c.flags) & MF_DATA);
+        bool st = a.op == STRQ;
+        u32 ba = st ? a.r[0] : a.r[1], bc = st ? c.r[0] : c.r[1];
+        u32 ra = st ? a.r[1] : a.r[0], rc = st ? c.r[1] : c.r[0];
+        i64 lo = a.imm < c.imm ? a.imm : c.imm;
+        if (ok && ba == bc && (a.imm - c.imm == 16 || c.imm - a.imm == 16) && !(lo & 15) && lo >= -1024 && lo <= 1008 &&
+            (st || E(ra) != E(rc))) {
+          u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
+          MInst p = mP(st ? STPQ : LDPQ);
+          if (st) {
+            p.nu = 3;
+            p.r[0] = ba;
+            p.r[1] = r1;
+            p.r[2] = r2;
+          } else {
+            p.nd = 2;
+            p.nu = 1;
+            p.r[0] = r1;
+            p.r[1] = r2;
+            p.r[2] = ba;
+          }
+          p.imm = lo;
+          p.line = a.line;
+          p.file = a.file;
+          p.site = a.site;
+          out.push(p);
+          j++;
+          continue;
+        }
+      }
+      out.push(a);
+    }
+    b.insts = std::move(out);
+  }
   if (!F && !nVec)
     return;
   Vec<MInst> pro;
@@ -1029,6 +1089,12 @@ struct A64Emitter : Emitter {
     case LDRHF:
     case STRHF:
       ldst(m);
+      break;
+    case LDPQ:
+      b32(0xAD400000u | (((u32)(m.imm >> 4)) & 0x7fu) << 15 | E(m.r[1]) << 10 | E(m.r[2]) << 5 | E(m.r[0]));
+      break;
+    case STPQ:
+      b32(0xAD000000u | (((u32)(m.imm >> 4)) & 0x7fu) << 15 | E(m.r[2]) << 10 | E(m.r[0]) << 5 | E(m.r[1]));
       break;
     // NEON, Q = 1
     case VADD:
