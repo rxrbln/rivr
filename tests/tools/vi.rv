@@ -1,7 +1,7 @@
 // driver: tests/tools/vi.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // vi: minimal visual screen editor on std.termios, std.regex, std.bufio,
-// std.vector and std.args
+// std.vector, std.proc and std.args
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -14,6 +14,7 @@ import std.errno;
 import std.fs;
 import std.termios;
 import std.regex;
+import std.proc;
 
 struct ViOpts {
     bool silent;
@@ -25,13 +26,26 @@ const []Opt OPTS = [
     { 's', "silent", null, Kind.Flag, { .flag = &o.silent }, "batch mode (no screen output)" },
 ];
 
-enum u8 Mode { Normal, Insert, Ex, Search }
+enum u8 Mode { Normal, Insert, Replace, Ex, Search }
 
 // heap-allocated mutable line without trailing newline; POD for Vec<Line>
 struct Line {
     *u8 p;
     isize n, cap;
 }
+
+struct UndoSnap {
+    *Line lines;
+    isize n, row, col;
+    bool dirty;
+}
+
+struct Mark {
+    isize row, col;
+    bool set;
+}
+
+const isize MAX_UNDO = 256;
 
 fn Line line_make(Str s) {
     Line ln;
@@ -100,31 +114,46 @@ fn clear_lines(*Vec<Line> v) {
     v.clear();
 }
 
-fn clone_lines(*Vec<Line> dst, *Vec<Line> src) {
-    clear_lines(dst);
-    dst.reserve(src.len());
-    for (isize i = 0; i < src.len(); i += 1)
-        dst.push(line_make(line_view(src.at(i))));
+fn snap_free(*UndoSnap s) {
+    if s.lines != null {
+        for (isize i = 0; i < s.n; i += 1)
+            line_free(&s.lines[i]);
+        free(s.lines as *u8);
+    }
+    s.lines = null;
+    s.n = 0;
+}
+
+fn clear_undo(*Vec<UndoSnap> st) {
+    for (isize i = 0; i < st.len(); i += 1)
+        snap_free(st.at(i));
+    st.clear();
 }
 
 struct Vi {
-    Vec<Line> lines, undo_lines, yank_lines;
+    Vec<Line> lines, yank_lines;
+    Vec<UndoSnap> undo_stack;
     isize row, col, top_row, rows, cols;
-    isize undo_row, undo_col;
-    bool dirty, undo_dirty, has_undo, yank_is_line;
+    bool dirty, yank_is_line, search_bwd, last_search_bwd;
     bool show_number, is_tty, raw_active, quit_flag;
     Mode mode;
     isize exit_code;
     Termios orig_term;
+    **u8 envp;
     String filename, cmd_buf, status_msg, last_search, last_sub_pat, last_sub_rep;
-    u8 unget_ch;
+    u8 last_find_ch, last_find_kind, unget_ch;
     bool has_unget;
+    [26]Mark marks;
+    Mark prev_jump;
+    String rec_buf, last_change, replay_buf;
+    isize rec_cnt, last_change_cnt, replay_pos;
+    bool recording, replaying;
 
     ~Vi() {
         restore_tty();
         clear_lines(&lines);
-        clear_lines(&undo_lines);
         clear_lines(&yank_lines);
+        clear_undo(&undo_stack);
     }
 
     fn init_tty() {
@@ -166,11 +195,24 @@ struct Vi {
             has_unget = false;
             return unget_ch as i32;
         }
+        if replaying {
+            if replay_pos < replay_buf.len() {
+                u8 rc = replay_buf.view().p[replay_pos];
+                replay_pos += 1;
+                return rc as i32;
+            }
+            replaying = false;
+            replay_buf.clear();
+            replay_pos = 0;
+        }
         u8 c = 0;
         while true {
             i64 r = read(0, &c, 1);
-            if (r == 1)
+            if r == 1 {
+                if (recording && !replaying)
+                    rec_buf.push(c);
                 return c as i32;
+            }
             if (r == 0)
                 return -1;
             if (r != -4)
@@ -183,35 +225,81 @@ struct Vi {
         has_unget = true;
     }
 
+    fn start_record(u8 k, isize cnt) {
+        if (replaying)
+            return;
+        recording = true;
+        rec_buf.clear();
+        rec_buf.push(k);
+        rec_cnt = cnt;
+    }
+
+    fn finish_record() {
+        if (!recording)
+            return;
+        recording = false;
+        if !replaying && rec_buf.len() > 0 {
+            last_change.assign(rec_buf.view());
+            last_change_cnt = rec_cnt;
+        }
+        rec_buf.clear();
+    }
+
+    fn cancel_record() {
+        recording = false;
+        rec_buf.clear();
+    }
+
+    fn save_jump() {
+        prev_jump.row = row;
+        prev_jump.col = col;
+        prev_jump.set = true;
+    }
+
     fn save_undo() {
-        clone_lines(&undo_lines, &lines);
-        undo_row = row;
-        undo_col = col;
-        undo_dirty = dirty;
-        has_undo = true;
+        if undo_stack.len() >= MAX_UNDO {
+            snap_free(undo_stack.at(0));
+            *UndoSnap p = undo_stack.data();
+            isize n = undo_stack.len();
+            for (isize i = 1; i < n; i += 1)
+                p[i - 1] = p[i];
+            undo_stack.truncate(n - 1);
+        }
+        UndoSnap snap;
+        isize n = lines.len();
+        if n > 0 {
+            *Line arr = alloc((n * sizeof(Line)) as i64) as *Line;
+            if (arr == null)
+                throw "vi: out of memory";
+            for (isize i = 0; i < n; i += 1)
+                arr[i] = line_make(line_view(lines.at(i)));
+            snap.lines = arr;
+            snap.n = n;
+        }
+        snap.row = row;
+        snap.col = col;
+        snap.dirty = dirty;
+        undo_stack.push(snap);
     }
 
     fn do_undo() {
-        if (!has_undo)
+        isize slen = undo_stack.len();
+        if slen == 0 {
+            set_status("Already at oldest change");
             return;
-        Vec<Line> cur;
-        clone_lines(&cur, &lines);
-        isize cr = row, cc = col;
-        bool cd = dirty;
-
-        clone_lines(&lines, &undo_lines);
-        row = undo_row;
-        col = undo_col;
-        dirty = undo_dirty;
-
-        clear_lines(&undo_lines);
-        undo_lines.reserve(cur.len());
-        for (isize i = 0; i < cur.len(); i += 1)
-            undo_lines.push(*cur.at(i));
-        cur.clear();
-        undo_row = cr;
-        undo_col = cc;
-        undo_dirty = cd;
+        }
+        UndoSnap snap = *undo_stack.at(slen - 1);
+        undo_stack.truncate(slen - 1);
+        clear_lines(&lines);
+        if snap.n > 0 {
+            lines.reserve(snap.n);
+            for (isize i = 0; i < snap.n; i += 1)
+                lines.push(snap.lines[i]);
+            free(snap.lines as *u8);
+        }
+        row = snap.row;
+        col = snap.col;
+        dirty = snap.dirty;
         clamp_cursor();
     }
 
@@ -224,7 +312,7 @@ struct Vi {
         }
         row = max(0, min(row, n - 1));
         isize len = lines.at(row).n;
-        if (mode == Mode.Insert)
+        if (mode == Mode.Insert || mode == Mode.Replace)
             col = max(0, min(col, len));
         else if (len == 0)
             col = 0;
@@ -294,8 +382,10 @@ fn bool load_file(*Vi v, *u8 path) {
     for (isize i = 0; i < loaded.len(); i += 1)
         v.lines.push(*loaded.at(i));
     loaded.clear();
-    clear_lines(&v.undo_lines);
-    v.has_undo = false;
+    clear_undo(&v.undo_stack);
+    for (isize i = 0; i < countof(v.marks); i += 1)
+        v.marks[i].set = false;
+    v.prev_jump.set = false;
     v.row = 0;
     v.col = 0;
     v.top_row = 0;
@@ -322,7 +412,7 @@ fn bool save_file(*Vi v, *u8 path) {
 }
 
 fn render_screen(*Vi v) {
-    if (!v.is_tty)
+    if (!v.is_tty || v.replaying)
         return;
     isize text_rows = max(1, v.rows - 1);
     if (v.row < v.top_row)
@@ -357,7 +447,8 @@ fn render_screen(*Vi v) {
 
     // status or command line
     if v.mode == Mode.Ex || v.mode == Mode.Search {
-        w.byte(if (v.mode == Mode.Ex) ':' else '/');
+        u8 prompt = if (v.mode == Mode.Ex) ':' else if (v.search_bwd) '?' else '/';
+        w.byte(prompt);
         w.put(v.cmd_buf.view());
         w.put("\x1b[K");
         isize ccol = min(v.cols, v.cmd_buf.len() + 2);
@@ -370,6 +461,8 @@ fn render_screen(*Vi v) {
         w.put("\x1b[7m");
         if (v.mode == Mode.Insert)
             w.put("-- INSERT -- ");
+        else if (v.mode == Mode.Replace)
+            w.put("-- REPLACE -- ");
         if (v.filename.len() > 0)
             w.put(v.filename.view());
         else
@@ -403,36 +496,40 @@ fn isize first_non_blank(Str s) {
     if (i >= s.n && s.n > 0) s.n - 1 else i
 }
 
-fn i32 char_class(u8 c) {
+fn i32 word_class(u8 c, bool big) {
     if (c == ' ' || c == '\t')
         return 0;
-    if (is_alnum(c) || c == '_')
+    if (big || is_alnum(c) || c == '_')
         return 1;
     2
 }
 
-fn move_word_fwd(*Vi v) {
+fn move_word_fwd(*Vi v, bool big, bool stop_eol) {
     if (v.lines.len() == 0)
         return;
     Str s = line_view(v.lines.at(v.row));
     isize c = v.col;
     if c < s.n {
-        i32 cls = char_class(s.p[c]);
+        i32 cls = word_class(s.p[c], big);
         if (cls != 0)
-            while (c < s.n && char_class(s.p[c]) == cls)
+            while (c < s.n && word_class(s.p[c], big) == cls)
                 c += 1;
-        while (c < s.n && char_class(s.p[c]) == 0)
+        while (c < s.n && word_class(s.p[c], big) == 0)
             c += 1;
     }
     if c < s.n {
         v.col = c;
         return;
     }
+    if stop_eol {
+        v.col = s.n;
+        return;
+    }
     while v.row + 1 < v.lines.len() {
         v.row += 1;
         Str ns = line_view(v.lines.at(v.row));
         isize nc = 0;
-        while (nc < ns.n && char_class(ns.p[nc]) == 0)
+        while (nc < ns.n && word_class(ns.p[nc], big) == 0)
             nc += 1;
         if nc < ns.n || ns.n == 0 {
             v.col = nc;
@@ -442,7 +539,7 @@ fn move_word_fwd(*Vi v) {
     v.clamp_cursor();
 }
 
-fn move_word_bwd(*Vi v) {
+fn move_word_bwd(*Vi v, bool big) {
     if (v.lines.len() == 0)
         return;
     isize r = v.row, c = v.col;
@@ -456,11 +553,11 @@ fn move_word_bwd(*Vi v) {
     }
     while true {
         Str s = line_view(v.lines.at(r));
-        while (c > 0 && c < s.n && char_class(s.p[c]) == 0)
+        while (c > 0 && c < s.n && word_class(s.p[c], big) == 0)
             c -= 1;
-        if s.n > 0 && char_class(s.p[c]) != 0 {
-            i32 cls = char_class(s.p[c]);
-            while (c > 0 && char_class(s.p[c - 1]) == cls)
+        if s.n > 0 && word_class(s.p[c], big) != 0 {
+            i32 cls = word_class(s.p[c], big);
+            while (c > 0 && word_class(s.p[c - 1], big) == cls)
                 c -= 1;
             v.row = r;
             v.col = c;
@@ -474,6 +571,155 @@ fn move_word_bwd(*Vi v) {
         r -= 1;
         c = max(0, v.lines.at(r).n - 1);
     }
+}
+
+fn move_word_end(*Vi v, bool big) {
+    if (v.lines.len() == 0)
+        return;
+    isize r = v.row, c = v.col + 1;
+    while true {
+        Str s = line_view(v.lines.at(r));
+        while (c < s.n && word_class(s.p[c], big) == 0)
+            c += 1;
+        if c < s.n {
+            i32 cls = word_class(s.p[c], big);
+            while (c + 1 < s.n && word_class(s.p[c + 1], big) == cls)
+                c += 1;
+            v.row = r;
+            v.col = c;
+            return;
+        }
+        if r + 1 >= v.lines.len() {
+            v.row = r;
+            v.col = max(0, s.n - 1);
+            return;
+        }
+        r += 1;
+        c = 0;
+    }
+}
+
+fn isize find_char_on_line(Str s, isize col, u8 kind, u8 ch, isize cnt, bool rep) {
+    if (s.n == 0 || ch == 0)
+        return -1;
+    if kind == 'f' || kind == 't' {
+        isize start = col + 1;
+        if (kind == 't' && rep && start < s.n && s.p[start] == ch)
+            start += 1;
+        isize left = cnt;
+        for (isize i = start; i < s.n; i += 1) {
+            if s.p[i] == ch {
+                left -= 1;
+                if (left == 0)
+                    return if (kind == 't') i - 1 else i;
+            }
+        }
+    } else if kind == 'F' || kind == 'T' {
+        isize start = col - 1;
+        if (kind == 'T' && rep && start >= 0 && s.p[start] == ch)
+            start -= 1;
+        isize left = cnt;
+        for (isize i = start; i >= 0; i -= 1) {
+            if s.p[i] == ch {
+                left -= 1;
+                if (left == 0)
+                    return if (kind == 'T') i + 1 else i;
+            }
+        }
+    }
+    -1
+}
+
+fn u8 rev_find_kind(u8 kind) {
+    if (kind == 'f')
+        return 'F';
+    if (kind == 'F')
+        return 'f';
+    if (kind == 't')
+        return 'T';
+    if (kind == 'T')
+        return 't';
+    0
+}
+
+fn bool bracket_info(u8 c, *u8 pair, *isize dir) {
+    switch c {
+    case '(':
+        *pair = ')';
+        *dir = 1;
+        return true;
+    case '[':
+        *pair = ']';
+        *dir = 1;
+        return true;
+    case '{':
+        *pair = '}';
+        *dir = 1;
+        return true;
+    case ')':
+        *pair = '(';
+        *dir = -1;
+        return true;
+    case ']':
+        *pair = '[';
+        *dir = -1;
+        return true;
+    case '}':
+        *pair = '{';
+        *dir = -1;
+        return true;
+    default:
+    }
+    false
+}
+
+fn bool match_bracket(*Vi v, *isize out_r, *isize out_c) {
+    if (v.lines.len() == 0)
+        return false;
+    Str s = line_view(v.lines.at(v.row));
+    isize c = v.col;
+    u8 open = 0, close = 0;
+    isize dir = 0;
+    while c < s.n {
+        if bracket_info(s.p[c], &close, &dir) {
+            open = s.p[c];
+            break;
+        }
+        c += 1;
+    }
+    if (open == 0)
+        return false;
+
+    isize r = v.row, depth = 1;
+    while true {
+        c += dir;
+        if dir > 0 {
+            while c >= v.lines.at(r).n {
+                r += 1;
+                if (r >= v.lines.len())
+                    return false;
+                c = 0;
+            }
+        } else {
+            while c < 0 {
+                r -= 1;
+                if (r < 0)
+                    return false;
+                c = v.lines.at(r).n - 1;
+            }
+        }
+        u8 ch = v.lines.at(r).p[c];
+        if (ch == open)
+            depth += 1;
+        else if (ch == close)
+            depth -= 1;
+        if depth == 0 {
+            *out_r = r;
+            *out_c = c;
+            return true;
+        }
+    }
+    false
 }
 
 fn bool search_forward(*Vi v, Str pat) {
@@ -495,6 +741,70 @@ fn bool search_forward(*Vi v, Str pat) {
         }
     }
     false
+}
+
+fn bool search_backward(*Vi v, Str pat) {
+    if (v.lines.len() == 0 || pat.n == 0)
+        return false;
+    Regex re(pat, ReMode.Basic);
+    if (re.error() >= 0)
+        return false;
+    isize n = v.lines.len();
+    for (isize step = 0; step <= n; step += 1) {
+        isize idx = (v.row - (step % n) + n) % n;
+        Str s = line_view(v.lines.at(idx));
+        isize limit = if (step == 0) v.col else s.n + 1;
+        isize pos = 0, best = -1;
+        while pos <= s.n && pos < limit && re.search(s, pos) {
+            isize ms = re.start(0);
+            if (ms >= limit)
+                break;
+            best = ms;
+            pos = max(pos + 1, ms + 1);
+        }
+        if best >= 0 {
+            v.row = idx;
+            v.col = best;
+            v.clamp_cursor();
+            return true;
+        }
+    }
+    false
+}
+
+fn bool do_search(*Vi v, Str pat, bool bwd) {
+    if (bwd)
+        return search_backward(v, pat);
+    search_forward(v, pat)
+}
+
+fn bool resolve_mark(*Vi v, i32 ch, *isize out_r, *isize out_c) {
+    if ch == '\'' || ch == '`' {
+        if (!v.prev_jump.set)
+            return false;
+        *out_r = v.prev_jump.row;
+        *out_c = v.prev_jump.col;
+        return true;
+    }
+    if ch >= 'a' && ch <= 'z' {
+        Mark m = v.marks[(ch - 'a') as isize];
+        if (!m.set)
+            return false;
+        *out_r = m.row;
+        *out_c = m.col;
+        return true;
+    }
+    false
+}
+
+fn page_scroll(*Vi v, isize delta) {
+    if (v.lines.len() == 0)
+        return;
+    isize max_r = v.lines.len() - 1;
+    v.row = max(0, min(max_r, v.row + delta));
+    v.top_row = max(0, min(max_r, v.top_row + delta));
+    v.col = first_non_blank(line_view(v.lines.at(v.row)));
+    v.clamp_cursor();
 }
 
 fn do_join(*Vi v, isize cnt) {
@@ -533,16 +843,370 @@ fn do_put(*Vi v, bool after) {
             v.insert_line_at(at + i, line_make(line_view(v.yank_lines.at(i))));
         v.row = at;
         v.col = 0;
-    } else {
+    } else if v.yank_lines.len() == 1 {
         v.ensure_line();
         Str y = line_view(v.yank_lines.at(0));
         isize len = v.lines.at(v.row).n;
         isize at = if (after && len > 0) min(v.col + 1, len) else v.col;
         line_insert_bytes(v.lines.at(v.row), at, y.p, y.n);
         v.col = if (y.n > 0) at + y.n - 1 else at;
+    } else {
+        v.ensure_line();
+        isize len = v.lines.at(v.row).n;
+        isize at = if (after && len > 0) min(v.col + 1, len) else v.col;
+        Str cur = line_view(v.lines.at(v.row));
+        Line tail = line_make(cur.from(at));
+        line_erase(v.lines.at(v.row), at, cur.n - at);
+        Str first = line_view(v.yank_lines.at(0));
+        line_insert_bytes(v.lines.at(v.row), at, first.p, first.n);
+        isize yn = v.yank_lines.len();
+        for (isize i = 1; i < yn - 1; i += 1)
+            v.insert_line_at(v.row + i, line_make(line_view(v.yank_lines.at(i))));
+        Str last = line_view(v.yank_lines.at(yn - 1));
+        line_insert_bytes(&tail, 0, last.p, last.n);
+        v.insert_line_at(v.row + yn - 1, tail);
+        v.col = at;
     }
     v.dirty = true;
     v.clamp_cursor();
+}
+
+fn apply_line_op(*Vi v, u8 op, isize r1, isize r2) {
+    if v.lines.len() == 0 {
+        if op == 'c' {
+            v.save_undo();
+            v.ensure_line();
+            v.mode = Mode.Insert;
+        }
+        return;
+    }
+    r1 = max(0, min(r1, v.lines.len() - 1));
+    r2 = max(r1, min(r2, v.lines.len() - 1));
+    isize cnt = r2 - r1 + 1;
+
+    if op == 'y' {
+        clear_lines(&v.yank_lines);
+        for (isize i = r1; i <= r2; i += 1)
+            v.yank_lines.push(line_make(line_view(v.lines.at(i))));
+        v.yank_is_line = true;
+        return;
+    }
+    if op == 'd' {
+        v.save_undo();
+        clear_lines(&v.yank_lines);
+        for (isize i = r1; i <= r2; i += 1)
+            v.yank_lines.push(line_make(line_view(v.lines.at(i))));
+        v.yank_is_line = true;
+        v.delete_lines_at(r1, cnt);
+        v.row = r1;
+        v.col = 0;
+        v.dirty = true;
+        v.clamp_cursor();
+        return;
+    }
+    if op == 'c' {
+        v.save_undo();
+        clear_lines(&v.yank_lines);
+        for (isize i = r1; i <= r2; i += 1)
+            v.yank_lines.push(line_make(line_view(v.lines.at(i))));
+        v.yank_is_line = true;
+        if (cnt > 1)
+            v.delete_lines_at(r1 + 1, cnt - 1);
+        line_erase(v.lines.at(r1), 0, v.lines.at(r1).n);
+        v.row = r1;
+        v.col = 0;
+        v.dirty = true;
+        v.mode = Mode.Insert;
+        return;
+    }
+    if op == '>' {
+        v.save_undo();
+        Str pad("    ");
+        for (isize i = r1; i <= r2; i += 1)
+            if (v.lines.at(i).n > 0)
+                line_insert_bytes(v.lines.at(i), 0, pad.p, pad.n);
+        v.row = r1;
+        v.col = first_non_blank(line_view(v.lines.at(r1)));
+        v.dirty = true;
+        v.clamp_cursor();
+        return;
+    }
+    if op == '<' {
+        v.save_undo();
+        for (isize i = r1; i <= r2; i += 1) {
+            *Line ln = v.lines.at(i);
+            if ln.n > 0 {
+                if ln.p[0] == '\t' {
+                    line_erase(ln, 0, 1);
+                } else {
+                    isize sp = 0;
+                    while (sp < 4 && sp < ln.n && ln.p[sp] == ' ')
+                        sp += 1;
+                    line_erase(ln, 0, sp);
+                }
+            }
+        }
+        v.row = r1;
+        v.col = first_non_blank(line_view(v.lines.at(r1)));
+        v.dirty = true;
+        v.clamp_cursor();
+    }
+}
+
+fn apply_char_op(*Vi v, u8 op, isize r1, isize c1, isize r2, isize c2, bool incl) {
+    if v.lines.len() == 0 {
+        if op == 'c' {
+            v.save_undo();
+            v.ensure_line();
+            v.mode = Mode.Insert;
+        }
+        return;
+    }
+    if r2 < r1 || (r2 == r1 && c2 < c1) {
+        isize tr = r1, tc = c1;
+        r1 = r2;
+        c1 = c2;
+        r2 = tr;
+        c2 = tc;
+    }
+    if (incl && r2 < v.lines.len() && c2 < v.lines.at(r2).n)
+        c2 += 1;
+    if r1 == r2 && c1 >= c2 {
+        if op == 'c' {
+            v.save_undo();
+            v.row = r1;
+            v.col = c1;
+            v.mode = Mode.Insert;
+        }
+        return;
+    }
+
+    clear_lines(&v.yank_lines);
+    v.yank_is_line = false;
+    if r1 == r2 {
+        Str s = line_view(v.lines.at(r1));
+        v.yank_lines.push(line_make(s.slice(c1, min(c2, s.n))));
+    } else {
+        Str s1 = line_view(v.lines.at(r1));
+        v.yank_lines.push(line_make(s1.from(c1)));
+        for (isize i = r1 + 1; i < r2; i += 1)
+            v.yank_lines.push(line_make(line_view(v.lines.at(i))));
+        Str s2 = line_view(v.lines.at(r2));
+        v.yank_lines.push(line_make(s2.slice(0, min(c2, s2.n))));
+    }
+
+    if (op == 'y')
+        return;
+
+    v.save_undo();
+    if r1 == r2 {
+        line_erase(v.lines.at(r1), c1, c2 - c1);
+    } else {
+        Str s1 = line_view(v.lines.at(r1));
+        line_erase(v.lines.at(r1), c1, s1.n - c1);
+        Str s2 = line_view(v.lines.at(r2));
+        if (c2 < s2.n)
+            line_insert_bytes(v.lines.at(r1), c1, &s2.p[c2], s2.n - c2);
+        v.delete_lines_at(r1 + 1, r2 - r1);
+    }
+    v.row = r1;
+    v.col = c1;
+    v.dirty = true;
+    if (op == 'c')
+        v.mode = Mode.Insert;
+    v.clamp_cursor();
+}
+
+fn bool resolve_op_motion(*Vi v, u8 op, i32 mk, isize n, isize raw_cnt, *isize er, *isize ec,
+        *bool linewise, *bool incl) {
+    isize sr = v.row, sc = v.col;
+    *er = sr;
+    *ec = sc;
+    *linewise = false;
+    *incl = false;
+    if (v.lines.len() == 0)
+        return false;
+
+    switch mk {
+    case 'h':
+        *ec = max(0, sc - n);
+        return true;
+    case 'l':
+        *ec = min(v.lines.at(sr).n, sc + n);
+        return true;
+    case 'j':
+        *er = min(v.lines.len() - 1, sr + n);
+        *linewise = true;
+        return true;
+    case 'k':
+        *er = max(0, sr - n);
+        *linewise = true;
+        return true;
+    case '0':
+        *ec = 0;
+        return true;
+    case '^':
+        *ec = first_non_blank(line_view(v.lines.at(sr)));
+        return true;
+    case '$':
+        *er = min(v.lines.len() - 1, sr + n - 1);
+        *ec = max(0, v.lines.at(*er).n - 1);
+        *incl = true;
+        return true;
+    case 'w', 'W':
+        bool big = mk == 'W';
+        Str s = line_view(v.lines.at(sr));
+        if op == 'c' && sc < s.n && word_class(s.p[sc], big) != 0 {
+            i32 cls = word_class(s.p[sc], big);
+            isize c = sc;
+            while (c + 1 < s.n && word_class(s.p[c + 1], big) == cls)
+                c += 1;
+            v.col = c;
+            for (isize i = 1; i < n; i += 1)
+                move_word_end(v, big);
+            *er = v.row;
+            *ec = v.col;
+            *incl = true;
+        } else {
+            for (isize i = 0; i < n; i += 1)
+                move_word_fwd(v, big, i == n - 1);
+            *er = v.row;
+            *ec = v.col;
+        }
+        v.row = sr;
+        v.col = sc;
+        return true;
+    case 'e', 'E':
+        for (isize i = 0; i < n; i += 1)
+            move_word_end(v, mk == 'E');
+        *er = v.row;
+        *ec = v.col;
+        *incl = true;
+        v.row = sr;
+        v.col = sc;
+        return true;
+    case 'b', 'B':
+        for (isize i = 0; i < n; i += 1)
+            move_word_bwd(v, mk == 'B');
+        *er = v.row;
+        *ec = v.col;
+        v.row = sr;
+        v.col = sc;
+        return true;
+    case 'G':
+        *er = if (raw_cnt > 0) max(0, min(raw_cnt - 1, v.lines.len() - 1)) else v.lines.len() - 1;
+        *linewise = true;
+        return true;
+    case 'g':
+        if v.read_key() == 'g' {
+            *er = if (raw_cnt > 0) max(0, min(raw_cnt - 1, v.lines.len() - 1)) else 0;
+            *linewise = true;
+            return true;
+        }
+        return false;
+    case 'H', 'M', 'L':
+        isize text_rows = max(1, v.rows - 1);
+        isize vis_end = min(v.lines.len() - 1, v.top_row + text_rows - 1);
+        if (mk == 'H')
+            *er = min(vis_end, v.top_row + (if (raw_cnt > 0) raw_cnt - 1 else 0));
+        else if (mk == 'M')
+            *er = (v.top_row + vis_end) / 2;
+        else
+            *er = max(v.top_row, vis_end - (if (raw_cnt > 0) raw_cnt - 1 else 0));
+        *linewise = true;
+        return true;
+    case 'f', 'F', 't', 'T':
+        i32 ch = v.read_key();
+        if (ch < 32 || ch >= 127)
+            return false;
+        v.last_find_kind = mk as u8;
+        v.last_find_ch = ch as u8;
+        isize nc = find_char_on_line(line_view(v.lines.at(sr)), sc, mk as u8, ch as u8, n, false);
+        if (nc < 0)
+            return false;
+        *ec = nc;
+        *incl = mk == 'f' || mk == 't';
+        return true;
+    case ';', ',':
+        u8 kind = if (mk == ';') v.last_find_kind else rev_find_kind(v.last_find_kind);
+        isize nc = find_char_on_line(line_view(v.lines.at(sr)), sc, kind, v.last_find_ch, n, true);
+        if (nc < 0)
+            return false;
+        *ec = nc;
+        *incl = kind == 'f' || kind == 't';
+        return true;
+    case '%':
+        if (!match_bracket(v, er, ec))
+            return false;
+        *incl = true;
+        return true;
+    case '\'', '`':
+        i32 mch = v.read_key();
+        if (!resolve_mark(v, mch, er, ec))
+            return false;
+        *linewise = mk == '\'';
+        return true;
+    case '/', '?':
+        String pat;
+        while true {
+            i32 ck = v.read_key();
+            if (ck < 0 || ck == 27)
+                return false;
+            if (ck == '\r' || ck == '\n')
+                break;
+            if ck == 127 || ck == 8 {
+                if (pat.len() > 0)
+                    pat.erase(pat.len() - 1, 1);
+            } else if ck >= 32 && ck < 127 {
+                pat.push(ck as u8);
+            }
+        }
+        bool bwd = mk == '?';
+        if (pat.len() > 0)
+            v.last_search.assign(pat.view());
+        v.last_search_bwd = bwd;
+        bool ok = do_search(v, v.last_search.view(), bwd);
+        *er = v.row;
+        *ec = v.col;
+        v.row = sr;
+        v.col = sc;
+        return ok;
+    default:
+    }
+    false
+}
+
+fn handle_operator(*Vi v, u8 op, isize cnt1) {
+    isize cnt2 = 0;
+    i32 mk = v.read_key();
+    while (mk >= '1' && mk <= '9') || (mk == '0' && cnt2 > 0) {
+        cnt2 = cnt2 * 10 + (mk - '0') as isize;
+        mk = v.read_key();
+    }
+    if mk < 0 || mk == 27 {
+        v.cancel_record();
+        return;
+    }
+
+    isize raw_cnt = if (cnt2 > 0) cnt2 else cnt1;
+    isize n = (if (cnt1 > 0) cnt1 else 1) * (if (cnt2 > 0) cnt2 else 1);
+
+    if mk == op as i32 {
+        apply_line_op(v, op, v.row, v.row + n - 1);
+        return;
+    }
+
+    isize er = 0, ec = 0;
+    bool linewise = false, incl = false;
+    if !resolve_op_motion(v, op, mk, n, raw_cnt, &er, &ec, &linewise, &incl) {
+        v.cancel_record();
+        return;
+    }
+
+    if (linewise || op == '>' || op == '<')
+        apply_line_op(v, op, min(v.row, er), max(v.row, er));
+    else
+        apply_char_op(v, op, v.row, v.col, er, ec, incl);
 }
 
 fn bool parse_delim(Str s, *isize pos, u8 delim, *String out) {
@@ -689,57 +1353,198 @@ fn Str trim_ws(Str s) {
     s.slice(a, b)
 }
 
+fn bool parse_ex_addr(*Vi v, Str s, *isize pos, *isize out) {
+    isize p = *pos;
+    if (p >= s.n)
+        return false;
+    isize val = 0;
+    u8 c = s.p[p];
+    if c == '.' {
+        val = v.row;
+        p += 1;
+    } else if c == '$' {
+        val = max(0, v.lines.len() - 1);
+        p += 1;
+    } else if is_digit(c) {
+        val = parse_num(s, &p) - 1;
+    } else if c == '\'' && p + 1 < s.n {
+        isize mr = 0, mc = 0;
+        if (!resolve_mark(v, s.p[p + 1] as i32, &mr, &mc))
+            return false;
+        val = mr;
+        p += 2;
+    } else {
+        return false;
+    }
+    while p < s.n && (s.p[p] == '+' || s.p[p] == '-') {
+        isize sign = if (s.p[p] == '+') 1 else -1;
+        p += 1;
+        isize off = if (p < s.n && is_digit(s.p[p])) parse_num(s, &p) else 1;
+        val += sign * off;
+    }
+    *pos = p;
+    *out = val;
+    true
+}
+
+fn ex_read_file(*Vi v, isize after_row, Str path_s) {
+    if path_s.n == 0 {
+        v.set_status("No file name");
+        return;
+    }
+    String path(path_s.p, path_s.n);
+    i64 fd = open(path.c(), O_RDONLY, 0);
+    if fd < 0 {
+        v.set_status("Read failed");
+        return;
+    }
+    Vec<Line> ins;
+    Reader r(fd);
+    Str ln;
+    while r.line('\n', &ln) {
+        Str text = ln.strip_suffix('\n');
+        ins.push(line_make(text));
+    }
+    i64 err = r.err;
+    close(fd);
+    if err != 0 {
+        clear_lines(&ins);
+        v.set_status("Read failed");
+        return;
+    }
+    if (ins.len() == 0)
+        return;
+    v.save_undo();
+    isize at = if (after_row < 0) 0 else min(v.lines.len(), after_row + 1);
+    for (isize i = 0; i < ins.len(); i += 1)
+        v.insert_line_at(at + i, *ins.at(i));
+    ins.clear();
+    v.row = at;
+    v.col = 0;
+    v.dirty = true;
+    v.clamp_cursor();
+}
+
+fn ex_shell(*Vi v, Str cmd_s) {
+    if (cmd_s.n == 0)
+        return;
+    String cmd(cmd_s.p, cmd_s.n);
+    bool was_raw = v.raw_active;
+    if was_raw {
+        tcsetattr(0, &v.orig_term);
+        v.raw_active = false;
+        Writer w(1);
+        w.put("\r\n");
+        w.flush();
+    }
+    i64 st = run_sh(cmd.c(), v.envp);
+    if was_raw {
+        Termios raw = v.orig_term;
+        cfmakeraw(&raw);
+        if (tcsetattr(0, &raw) == 0)
+            v.raw_active = true;
+    }
+    if (st != 0)
+        v.set_status("Shell command failed");
+}
+
+fn ex_file_info(*Vi v) {
+    String msg;
+    msg.push('"');
+    if (v.filename.len() > 0)
+        msg.append(v.filename.view());
+    else
+        msg.append("[No Name]");
+    msg.push('"');
+    if (v.dirty)
+        msg.append(" [Modified]");
+    msg.push(' ');
+    msg.append(v.lines.len() as i64);
+    msg.append(" lines");
+    if v.lines.len() > 0 {
+        isize pct = ((v.row + 1) * 100) / v.lines.len();
+        msg.append(" --");
+        msg.append(pct as i64);
+        msg.append("%--");
+    }
+    v.status_msg.assign(msg.view());
+    if !v.is_tty {
+        Writer w(1);
+        w.put(msg.view());
+        w.byte('\n');
+        w.flush();
+    }
+}
+
 fn exec_ex(*Vi v, Str raw) {
     Str s = trim_ws(raw);
     if (s.n == 0)
         return;
 
-    // pure line number :N
-    if is_digit(s.p[0]) {
-        isize p = 0;
-        isize n1 = parse_num(s, &p);
-        if p == s.n {
-            if v.lines.len() > 0 {
-                v.row = max(0, min(n1 - 1, v.lines.len() - 1));
-                v.col = 0;
-                v.clamp_cursor();
-            }
-            return;
-        }
-        if p < s.n && s.p[p] == ',' {
-            p += 1;
-            isize n2 = v.lines.len();
-            if (p < s.n && s.p[p] == '$')
-                p += 1;
-            else if (p < s.n && is_digit(s.p[p]))
-                n2 = parse_num(s, &p);
-            if p < s.n && s.p[p] == 's' {
-                if (!ex_subst(v, n1 - 1, n2 - 1, s.from(p + 1)))
-                    v.set_status("Pattern not found");
-                return;
-            }
-        }
-    }
-
-    if s.p[0] == '%' && s.n > 1 && s.p[1] == 's' {
-        if (!ex_subst(v, 0, max(0, v.lines.len() - 1), s.from(2)))
-            v.set_status("Pattern not found");
+    // :!CMD shell escape
+    if s.p[0] == '!' {
+        ex_shell(v, trim_ws(s.from(1)));
         return;
     }
-    if s.p[0] == 's' && s.n > 1 && !is_alpha(s.p[1]) {
-        if (!ex_subst(v, v.row, v.row, s.from(1)))
+
+    // parse optional address range
+    isize p = 0, a1 = v.row, a2 = v.row;
+    bool has_addr = false;
+    if s.p[0] == '%' {
+        a1 = 0;
+        a2 = max(0, v.lines.len() - 1);
+        p = 1;
+        has_addr = true;
+    } else if parse_ex_addr(v, s, &p, &a1) {
+        a2 = a1;
+        has_addr = true;
+        if p < s.n && (s.p[p] == ',' || s.p[p] == ';') {
+            p += 1;
+            parse_ex_addr(v, s, &p, &a2);
+        }
+    }
+    while (p < s.n && (s.p[p] == ' ' || s.p[p] == '\t'))
+        p += 1;
+
+    // pure address jump (:N, :$, :.)
+    if has_addr && p == s.n {
+        if v.lines.len() > 0 {
+            v.save_jump();
+            v.row = max(0, min(a2, v.lines.len() - 1));
+            v.col = 0;
+            v.clamp_cursor();
+        }
+        return;
+    }
+
+    Str rest = s.from(p);
+    if (rest.n == 0)
+        return;
+
+    // :[range]s/pat/rep/[g]
+    if rest.p[0] == 's' && rest.n > 1 && !is_alpha(rest.p[1]) {
+        if (!ex_subst(v, a1, a2, rest.from(1)))
             v.set_status("Pattern not found");
         return;
     }
 
     // split command word and argument
     isize sp = 0;
-    while (sp < s.n && s.p[sp] != ' ' && s.p[sp] != '\t')
+    while (sp < rest.n && rest.p[sp] != ' ' && rest.p[sp] != '\t')
         sp += 1;
-    Str cmd = s.slice(0, sp);
-    Str arg = trim_ws(s.from(sp));
+    Str cmd = rest.slice(0, sp);
+    Str arg = trim_ws(rest.from(sp));
 
-    if cmd.eq_c("q") {
+    if cmd.eq_c("d") {
+        apply_line_op(v, 'd', a1, a2);
+    } else if cmd.eq_c("y") {
+        apply_line_op(v, 'y', a1, a2);
+    } else if cmd.eq_c("r") {
+        isize after = if (has_addr) a2 else v.row;
+        ex_read_file(v, after, arg);
+    } else if cmd.eq_c("f") {
+        ex_file_info(v);
+    } else if cmd.eq_c("q") {
         if (v.dirty)
             v.set_status("No write since last change (use :q! to override)");
         else
@@ -782,6 +1587,7 @@ fn exec_ex(*Vi v, Str raw) {
         }
         if !load_file(v, target.c()) {
             clear_lines(&v.lines);
+            clear_undo(&v.undo_stack);
             v.row = 0;
             v.col = 0;
             v.dirty = false;
@@ -803,6 +1609,7 @@ fn handle_insert(*Vi v, i32 k) {
         if (v.col > 0)
             v.col -= 1;
         v.clamp_cursor();
+        v.finish_record();
         return;
     }
     v.ensure_line();
@@ -817,6 +1624,11 @@ fn handle_insert(*Vi v, i32 k) {
         return;
     }
     if k == 127 || k == 8 {
+        if v.mode == Mode.Replace {
+            if (v.col > 0)
+                v.col -= 1;
+            return;
+        }
         if v.col > 0 {
             line_erase(v.lines.at(v.row), v.col - 1, 1);
             v.col -= 1;
@@ -834,7 +1646,11 @@ fn handle_insert(*Vi v, i32 k) {
     }
     if (k >= 32 && k < 127) || k == '\t' {
         u8 ch = k as u8;
-        line_insert_bytes(v.lines.at(v.row), v.col, &ch, 1);
+        *Line ln = v.lines.at(v.row);
+        if (v.mode == Mode.Replace && v.col < ln.n)
+            ln.p[v.col] = ch;
+        else
+            line_insert_bytes(ln, v.col, &ch, 1);
         v.col += 1;
         v.dirty = true;
     }
@@ -856,8 +1672,15 @@ fn handle_cmdline(*Vi v, i32 k) {
         } else {
             if (cmd.len() > 0)
                 v.last_search.assign(cmd.view());
-            if (!search_forward(v, v.last_search.view()))
+            v.last_search_bwd = v.search_bwd;
+            isize sr = v.row, sc = v.col;
+            if do_search(v, v.last_search.view(), v.last_search_bwd) {
+                v.prev_jump.row = sr;
+                v.prev_jump.col = sc;
+                v.prev_jump.set = true;
+            } else {
                 v.set_status("Pattern not found");
+            }
         }
         return;
     }
@@ -926,14 +1749,70 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
     case '^':
         if (v.lines.len() > 0)
             v.col = first_non_blank(line_view(v.lines.at(v.row)));
-    case 'w':
+    case 'w', 'W':
         for (isize i = 0; i < n; i += 1)
-            move_word_fwd(v);
-    case 'b':
+            move_word_fwd(v, k == 'W', false);
+    case 'b', 'B':
         for (isize i = 0; i < n; i += 1)
-            move_word_bwd(v);
+            move_word_bwd(v, k == 'B');
+    case 'e', 'E':
+        for (isize i = 0; i < n; i += 1)
+            move_word_end(v, k == 'E');
+    case 'f', 'F', 't', 'T':
+        i32 ch = v.read_key();
+        if ch >= 32 && ch < 127 && v.lines.len() > 0 {
+            v.last_find_kind = k as u8;
+            v.last_find_ch = ch as u8;
+            isize nc = find_char_on_line(line_view(v.lines.at(v.row)), v.col, k as u8, ch as u8, n,
+                false);
+            if (nc >= 0)
+                v.col = nc;
+        }
+    case ';', ',':
+        if v.lines.len() > 0 && v.last_find_kind != 0 {
+            u8 kind = if (k == ';') v.last_find_kind else rev_find_kind(v.last_find_kind);
+            isize nc = find_char_on_line(line_view(v.lines.at(v.row)), v.col, kind, v.last_find_ch,
+                n, true);
+            if (nc >= 0)
+                v.col = nc;
+        }
+    case '%':
+        isize mr = 0, mc = 0;
+        if match_bracket(v, &mr, &mc) {
+            v.save_jump();
+            v.row = mr;
+            v.col = mc;
+            v.clamp_cursor();
+        }
+    case 'H', 'M', 'L':
+        if v.lines.len() > 0 {
+            v.save_jump();
+            isize text_rows = max(1, v.rows - 1);
+            isize vis_end = min(v.lines.len() - 1, v.top_row + text_rows - 1);
+            if (k == 'H')
+                v.row = min(vis_end, v.top_row + (if (raw_cnt > 0) raw_cnt - 1 else 0));
+            else if (k == 'M')
+                v.row = (v.top_row + vis_end) / 2;
+            else
+                v.row = max(v.top_row, vis_end - (if (raw_cnt > 0) raw_cnt - 1 else 0));
+            v.col = first_non_blank(line_view(v.lines.at(v.row)));
+            v.clamp_cursor();
+        }
+    case 6:  // Ctrl-F
+        isize step = n * max(1, v.rows - 3);
+        page_scroll(v, step);
+    case 2:  // Ctrl-B
+        isize step = n * max(1, v.rows - 3);
+        page_scroll(v, -step);
+    case 4:  // Ctrl-D
+        isize step = if (raw_cnt > 0) raw_cnt else max(1, (v.rows - 1) / 2);
+        page_scroll(v, step);
+    case 21:  // Ctrl-U
+        isize step = if (raw_cnt > 0) raw_cnt else max(1, (v.rows - 1) / 2);
+        page_scroll(v, -step);
     case 'G':
         if v.lines.len() > 0 {
+            v.save_jump();
             v.row = if (raw_cnt > 0) max(0, min(raw_cnt - 1,
                 v.lines.len() - 1)) else v.lines.len() - 1;
             v.col = 0;
@@ -941,15 +1820,35 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
         }
     case 'g':
         if v.read_key() == 'g' && v.lines.len() > 0 {
+            v.save_jump();
             v.row = if (raw_cnt > 0) max(0, min(raw_cnt - 1, v.lines.len() - 1)) else 0;
             v.col = 0;
             v.clamp_cursor();
         }
+    case 'm':
+        i32 mch = v.read_key();
+        if mch >= 'a' && mch <= 'z' {
+            isize idx = (mch - 'a') as isize;
+            v.marks[idx].row = v.row;
+            v.marks[idx].col = v.col;
+            v.marks[idx].set = true;
+        }
+    case '\'', '`':
+        i32 mch = v.read_key();
+        isize mr = 0, mc = 0;
+        if resolve_mark(v, mch, &mr, &mc) && v.lines.len() > 0 {
+            v.save_jump();
+            v.row = max(0, min(mr, v.lines.len() - 1));
+            v.col = if (k == '\'') first_non_blank(line_view(v.lines.at(v.row))) else mc;
+            v.clamp_cursor();
+        }
     case 'i':
+        v.start_record('i', raw_cnt);
         v.save_undo();
         v.ensure_line();
         v.mode = Mode.Insert;
     case 'I':
+        v.start_record('I', raw_cnt);
         v.save_undo();
         v.ensure_line();
         v.col = first_non_blank(line_view(v.lines.at(v.row)));
@@ -957,17 +1856,20 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
             v.col = 0;
         v.mode = Mode.Insert;
     case 'a':
+        v.start_record('a', raw_cnt);
         v.save_undo();
         v.ensure_line();
         if (v.lines.at(v.row).n > 0)
             v.col = min(v.col + 1, v.lines.at(v.row).n);
         v.mode = Mode.Insert;
     case 'A':
+        v.start_record('A', raw_cnt);
         v.save_undo();
         v.ensure_line();
         v.col = v.lines.at(v.row).n;
         v.mode = Mode.Insert;
     case 'o':
+        v.start_record('o', raw_cnt);
         v.save_undo();
         Line empty;
         if v.lines.len() == 0 {
@@ -981,14 +1883,21 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
         v.dirty = true;
         v.mode = Mode.Insert;
     case 'O':
+        v.start_record('O', raw_cnt);
         v.save_undo();
         Line empty;
         v.insert_line_at(v.row, empty);
         v.col = 0;
         v.dirty = true;
         v.mode = Mode.Insert;
+    case 'R':
+        v.start_record('R', raw_cnt);
+        v.save_undo();
+        v.ensure_line();
+        v.mode = Mode.Replace;
     case 'x':
         if v.lines.len() > 0 && v.lines.at(v.row).n > 0 {
+            v.start_record('x', raw_cnt);
             v.save_undo();
             Str s = line_view(v.lines.at(v.row));
             isize del = min(n, s.n - v.col);
@@ -1001,6 +1910,7 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
         }
     case 'X':
         if v.lines.len() > 0 && v.col > 0 {
+            v.start_record('X', raw_cnt);
             v.save_undo();
             Str s = line_view(v.lines.at(v.row));
             isize del = min(n, v.col);
@@ -1013,39 +1923,88 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
             v.dirty = true;
             v.clamp_cursor();
         }
-    case 'd':
-        if v.read_key() == 'd' && v.lines.len() > 0 {
+    case 'd', 'c', '>', '<':
+        v.start_record(k as u8, raw_cnt);
+        handle_operator(v, k as u8, raw_cnt);
+    case 'y':
+        handle_operator(v, 'y', raw_cnt);
+    case 'D':
+        v.start_record('D', raw_cnt);
+        if v.lines.len() > 0 {
+            isize er = min(v.lines.len() - 1, v.row + n - 1);
+            isize ec = max(0, v.lines.at(er).n - 1);
+            apply_char_op(v, 'd', v.row, v.col, er, ec, true);
+        }
+    case 'C':
+        v.start_record('C', raw_cnt);
+        if v.lines.len() > 0 {
+            isize er = min(v.lines.len() - 1, v.row + n - 1);
+            isize ec = max(0, v.lines.at(er).n - 1);
+            apply_char_op(v, 'c', v.row, v.col, er, ec, true);
+        } else {
             v.save_undo();
-            isize del = min(n, v.lines.len() - v.row);
-            clear_lines(&v.yank_lines);
-            for (isize i = 0; i < del; i += 1)
-                v.yank_lines.push(line_make(line_view(v.lines.at(v.row + i))));
-            v.yank_is_line = true;
-            v.delete_lines_at(v.row, del);
+            v.ensure_line();
+            v.mode = Mode.Insert;
+        }
+    case 's':
+        v.start_record('s', raw_cnt);
+        if v.lines.len() > 0 {
+            isize ec = min(v.lines.at(v.row).n, v.col + n);
+            apply_char_op(v, 'c', v.row, v.col, v.row, ec, false);
+        } else {
+            v.save_undo();
+            v.ensure_line();
+            v.mode = Mode.Insert;
+        }
+    case 'S':
+        v.start_record('S', raw_cnt);
+        apply_line_op(v, 'c', v.row, v.row + n - 1);
+    case '~':
+        if v.lines.len() > 0 && v.col < v.lines.at(v.row).n {
+            v.start_record('~', raw_cnt);
+            v.save_undo();
+            *Line ln = v.lines.at(v.row);
+            isize end = min(ln.n, v.col + n);
+            for (isize i = v.col; i < end; i += 1) {
+                u8 c = ln.p[i];
+                if (c >= 'a' && c <= 'z')
+                    ln.p[i] = c - 32;
+                else if (c >= 'A' && c <= 'Z')
+                    ln.p[i] = c + 32;
+            }
+            v.col = end;
             v.dirty = true;
             v.clamp_cursor();
         }
-    case 'y':
-        if v.read_key() == 'y' && v.lines.len() > 0 {
-            isize cnt = min(n, v.lines.len() - v.row);
-            clear_lines(&v.yank_lines);
-            for (isize i = 0; i < cnt; i += 1)
-                v.yank_lines.push(line_make(line_view(v.lines.at(v.row + i))));
-            v.yank_is_line = true;
-        }
     case 'p':
+        v.start_record('p', raw_cnt);
         do_put(v, true);
     case 'P':
+        v.start_record('P', raw_cnt);
         do_put(v, false);
     case 'r':
+        v.start_record('r', raw_cnt);
         i32 ch = v.read_key();
         if ch >= 32 && ch < 127 && v.lines.len() > 0 && v.col < v.lines.at(v.row).n {
             v.save_undo();
             v.lines.at(v.row).p[v.col] = ch as u8;
             v.dirty = true;
+        } else {
+            v.cancel_record();
         }
     case 'J':
+        v.start_record('J', raw_cnt);
         do_join(v, raw_cnt);
+    case '.':
+        if v.last_change.len() > 0 && !v.replaying {
+            isize use_cnt = if (raw_cnt > 0) raw_cnt else v.last_change_cnt;
+            v.replay_buf.clear();
+            if (use_cnt > 0)
+                v.replay_buf.append(use_cnt as i64);
+            v.replay_buf.append(v.last_change.view());
+            v.replay_pos = 0;
+            v.replaying = true;
+        }
     case 'u':
         v.do_undo();
     case 'Z':
@@ -1059,17 +2018,28 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
                 v.set_status("No file name");
             }
         }
-    case '/':
+    case '/', '?':
         v.cmd_buf.clear();
+        v.search_bwd = k == '?';
         v.mode = Mode.Search;
-    case 'n':
-        if (!search_forward(v, v.last_search.view()))
+    case 'n', 'N':
+        bool bwd = if (k == 'n') v.last_search_bwd else !v.last_search_bwd;
+        isize sr = v.row, sc = v.col;
+        if do_search(v, v.last_search.view(), bwd) {
+            v.prev_jump.row = sr;
+            v.prev_jump.col = sc;
+            v.prev_jump.set = true;
+        } else {
             v.set_status("Pattern not found");
+        }
     case ':':
         v.cmd_buf.clear();
         v.mode = Mode.Ex;
     default:
     }
+
+    if (v.recording && v.mode == Mode.Normal)
+        v.finish_record();
 }
 
 pub fn isize main(isize argc, **u8 argv) {
@@ -1080,6 +2050,7 @@ pub fn isize main(isize argc, **u8 argv) {
 
     Vi v;
     v.mode = Mode.Normal;
+    v.envp = &argv[argc + 1];
     if a.operands == 1 {
         *u8 path = a.operand(0);
         Str fp(path);
@@ -1097,7 +2068,7 @@ pub fn isize main(isize argc, **u8 argv) {
             break;
         if (v.mode == Mode.Normal)
             handle_normal(&v, k, &count);
-        else if (v.mode == Mode.Insert)
+        else if (v.mode == Mode.Insert || v.mode == Mode.Replace)
             handle_insert(&v, k);
         else
             handle_cmdline(&v, k);

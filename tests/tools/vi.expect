@@ -41,3 +41,114 @@ untouched
 == ex edit and write new
 -- exit 0
 source line edited
+== word and WORD motions
+-- exit 0
+fo1.bar-baz 4ux_3 5+b c
+== find till repeat
+-- exit 0
+5_6_2_4_7
+== bracket match
+-- exit 0
+call(a, [1, 2]@)!
+if {$
+  inner(x)
+}#
+== screen HML and paging
+-- exit 0
+  How01
+  row02
+  row03
+  row04
+  row05
+  row06
+  row07
+  row08
+  row09
+  row10
+  row11
+  eow12
+  row13
+  row14
+  row15
+  row16
+  row17
+  row18
+  Uow19
+  row20
+  row21
+  row22
+  Low23
+  row24
+  row25
+  row26
+  row27
+  row28
+  row29
+  Dow30
+  row31
+  row32
+  row33
+  row34
+  row35
+  row36
+  row37
+  row38
+  row39
+  Fow40
+== backward search and N
+-- exit 0
+alpha 5ne
+beta two
+alpha 2hree
+gamma four
+alpha 3ive
+== operator and motion
+-- exit 0
+four five
+done beta gamma
+keep 
+copy this end | this end
+d
+suffix
+    ind1
+ind2
+ind3
+new line
+== shortcuts D C s S tilde R
+-- exit 0
+hello 
+change NEW
+aXYcd
+FRESH
+aBcDEf
+129876Z
+== dot repeat
+-- exit 0
+e f
+OK OK baz
+hellO WoRLD
+        xx yy zz
+== marks and jump back
+-- exit 0
+  line one here
+  CinA two here
+  Dine three here
+  line four here
+== multi-level undo
+-- exit 0
+orig
+-- f18_u1
+orig 1 2
+-- f18_u2
+orig 1
+== ex ranges read shell fileinfo
+-- exit 0
+"<dir>/f19" 6 lines --16%--
+"<dir>/f19" [Modified] 5 lines --100%--
+top
+a foo
+b BAR
+ins1
+ins2
+-- f19_sh
+shell ok

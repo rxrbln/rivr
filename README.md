@@ -8359,13 +8359,17 @@ fn isize main() {
   and `/pat/`/`?pat?` addressing, `a`/`i`/`c`/`d`/`p`/`n`/`l`/`=`/`j`/`m`/`t`/
   `s`/`g`/`v`/`w`/`wq`/`e`/`E`/`r`/`f`/`P`/`q`/`Q` on `std.regex`), verified
   byte-exact against GNU ed 1.22.6.
-- **vi** (`tests/tools/vi.rv`, 1106 lines): minimal visual screen editor
+- **vi** (`tests/tools/vi.rv`, 2077 lines): minimal visual screen editor
   (`std.termios` raw mode / window size and ANSI/VT100 rendering on a
   TTY, deterministic batch/piped stdin mode, normal motions
-  `h`/`j`/`k`/`l`/`0`/`$`/`^`/`w`/`b`/`G`/`gg`/counts/arrows, editing
-  `i`/`I`/`a`/`A`/`o`/`O`/`x`/`X`/`dd`/`yy`/`p`/`P`/`r`/`J`/`u`/`ZZ`,
-  `/`/`n` regex search, and ex `:w`/`:q`/`:q!`/`:wq`/`:x`/`:N`/`:s`/`:%s`/
-  `:e`/`:set number`).
+  `h`/`j`/`k`/`l`/`0`/`$`/`^`/`w`/`W`/`b`/`B`/`e`/`E`/`f`/`F`/`t`/`T`/
+  `;`/`,`/`%`/`H`/`M`/`L`/`Ctrl-F`/`Ctrl-B`/`Ctrl-D`/`Ctrl-U`/`G`/`gg`/
+  counts/arrows, marks `m`/`'`/`` ` ``/`''`/`` `` ``, operators
+  `d`/`c`/`y`/`>`/`<` with motions and doubled forms, shortcuts
+  `D`/`C`/`s`/`S`/`~`/`R`, dot repeat `.`, editing
+  `i`/`I`/`a`/`A`/`o`/`O`/`x`/`X`/`p`/`P`/`r`/`J`/`ZZ`, multi-level undo
+  `u`, `/`/`?`/`n`/`N` regex search, and ex `:w`/`:q`/`:q!`/`:wq`/`:x`/
+  `:N`/`:N,Md`/`:N,My`/`:s`/`:%s`/`:r`/`:!`/`:f`/`:e`/`:set number`).
 - **sh** (`tests/tools/sh.rv`, 5093 lines): minimal Bourne/POSIX/mksh-class
   command shell (`-c`, `-s`, `-e`, `-x`, `-u`, script and TTY interactive
   modes on `std.termios`, `std.io` `pipe2`/`dup3`/`fcntl`, `std.fs`,
