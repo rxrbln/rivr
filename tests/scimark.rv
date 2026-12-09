@@ -1,4 +1,4 @@
-// flags: lib/math.rv lib/scimark.rv -ffp-contract=off
+// flags: lib/math.rv lib/scimark.rv -ffp-contract=off -fno-associative-math
 // flags-i386: -mieee
 // SciMark 2.0's kernels on its default (small) problems, data from its
 // generator in its order: the bits of every result equal those of the C

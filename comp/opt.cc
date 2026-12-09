@@ -1102,6 +1102,8 @@ bool Opt::reassociateByRank() {
       bool rec = false;
       for (Inst* x : ls)
         rec |= x->op == Op::Phi && fedAt[x->id] == stamp;
+      if (fa && !rec)
+        continue;
       if (!factored && !rec && M.addr.intRegs < 24 &&
           liveLeaves(sorted, b, lo, k, true) > liveLeaves(ls, b, lo, k, false))
         continue;
