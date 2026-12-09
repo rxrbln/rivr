@@ -833,11 +833,19 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           pick = r;
       }
       // an unrestricted vreg overlapping restricted ones leaves them their
-      // subset where another register is free
+      // subset where another register is free; also leave registers held by
+      // inactive copy-hinted intervals so their partners can coalesce into them
       bool avoid = false;
       if (!(x < f.vsub.n && f.vsub[x]))
         for (u32 k = 0; k < restricted.n && !avoid; k++)
           avoid = ix.intersect(live[restricted[k]]) != NONE;
+      RegSet inact;
+      bool hasInact = false;
+      for (u32 y : inactive)
+        if (f.vclass[y] == c && hintAt[y] < hintAt[y + 1]) {
+          inact.set((u32)assign[y]);
+          hasInact = true;
+        }
       // classes of Target::spreadRegs: the least recently used of those that
       // need no save (no callee saved or scratch register not in use yet), so
       // scheduling and in-order units meet fewer anti and output dependences; copy
@@ -848,12 +856,12 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       for (u32 h = hintAt[x]; h < hintAt[x + 1] && spread; h++)
         spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
                  blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
-      for (u32 pass = avoid ? 0 : 1; pass < 2 && pick < 0; pass++) {
+      for (u32 pass = avoid || hasInact ? 0 : 1; pass < 2 && pick < 0; pass++) {
         i32 lru = -1;
         u32 at = 0;
         bool lruPref = false;
         for (u32 r : ord(c)) {
-          if (freeUntil[r] > end && allowed(x, r) && (pass || !inSub(r))) {
+          if (freeUntil[r] > end && allowed(x, r) && (pass || ((!avoid || !inSub(r)) && !inact.has(r)))) {
             if (!spread) {
               pick = (i32)r;
               break;
