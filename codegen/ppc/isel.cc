@@ -115,15 +115,115 @@ struct Sel : ISel {
     vec = vsx() ? vecForms : vecForms + NVSXF;
     nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
     foldsData = true;
-    // POWER8 little endian: lane order matters to extending loads, truncating
-    // or partial stores, unpacks and byte permutes, lanes in memory order then
-    // (lxvd2x and xxswapd, as GCC)
-    for (Block* b : f.blocks)
-      for (Inst* i : b->insts)
-        swapLE |= vsx() && !isa3() && !be &&
-                  (i->op == ::Op::VPerm || i->op == ::Op::VUnpack || narrow(i) ||
-                   (i->op == ::Op::VStore && i->aux == 4 && i->size < 16));
+    // combine adjacent VSX truncating stores (2x 8B or 4x 4B) into a single
+    // 16-byte vector pack + store, and keep POWER8 LE doubleword-unswapped when
+    // only VUnpack and paired packs are used
+    vstoreGid.resize(f.nextId);
+    vstoreGpos.resize(f.nextId);
+    vstoreGlen.resize(f.nextId);
+    if (vsx()) {
+      auto splitOff = [](Inst* a, i64& off) {
+        off = 0;
+        while (a->op == ::Op::Add && isC(a->args[1])) {
+          off += a->args[1]->imm;
+          a = a->args[0];
+        }
+        return a;
+      };
+      struct Open {
+        Inst* base;
+        i64 off0;
+        u32 size, L, want;
+        Inst* st[4];
+        u8 cnt;
+      };
+      for (Block* b : f.blocks) {
+        Vec<Open> open;
+        for (Inst* i : b->insts) {
+          if (i->dead)
+            continue;
+          if (i->op == ::Op::VStore && i->aux != 4 && narrow(i) && !isVecFloat(i->args[1]->ty)) {
+            u32 L = lg(laneBytes(i->args[1]->ty)), s = lg(i->size);
+            if (L == s + 1 || L == s + 2) {
+              u32 want = L == s + 1 ? 2u : 4u, step = 16u / want;
+              i64 off;
+              Inst* base = splitOff(i->args[0], off);
+              bool matched = false;
+              for (u32 k = 0; k < open.n; k++) {
+                Open& o = open[k];
+                if (o.base != base)
+                  continue;
+                if (o.size == i->size && o.L == L && o.st[0]->args[1]->ty == i->args[1]->ty &&
+                    off == o.off0 + (i64)o.cnt * (i64)step) {
+                  o.st[o.cnt++] = i;
+                  if (o.cnt == o.want) {
+                    u32 gid = vstoreGrps.n + 1;
+                    vstoreGrps.push(StoreGrp{o.st[0], {}});
+                    for (u32 m = 0; m < o.want; m++) {
+                      vstoreGid[o.st[m]->id] = gid;
+                      vstoreGpos[o.st[m]->id] = (u8)m;
+                      vstoreGlen[o.st[m]->id] = (u8)o.want;
+                    }
+                    open[k] = open[--open.n];
+                  }
+                  matched = true;
+                } else {
+                  open[k] = open[--open.n];
+                }
+                break;
+              }
+              if (!matched)
+                open.push(Open{base, off, i->size, L, want, {i, nullptr, nullptr, nullptr}, 1});
+              continue;
+            }
+            open.clear();
+          } else if (i->op == ::Op::VLoad) {
+            i64 loff;
+            Inst* lbase = splitOff(i->args[0], loff);
+            i64 lbytes = (i64)(16u >> (lg(laneBytes(i->ty)) - lg(i->size)));
+            for (u32 k = open.n; k-- > 0;) {
+              Open& o = open[k];
+              if (o.base == lbase && loff < o.off0 + 16 && loff + lbytes > o.off0)
+                open[k] = open[--open.n];
+            }
+          } else if (i->op == ::Op::VStore || i->op == ::Op::Load || i->op == ::Op::Store ||
+                     i->op == ::Op::Call || i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
+            open.clear();
+          }
+        }
+      }
+    }
+    // POWER8 little endian: lane order matters to byte permutes, partial stores,
+    // and when narrow accesses mix with full-vector loads (not feeding VUnpack),
+    // full-vector stores or VFirst; lanes in memory order then (lxvd2x + xxswapd)
+    if (vsx() && !isa3() && !be) {
+      bool hasNarrow = false, hasFull = false;
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts) {
+          if (i->dead)
+            continue;
+          if (i->op == ::Op::VPerm || (i->op == ::Op::VStore && i->aux == 4 && i->size < 16))
+            swapLE = true;
+          if (i->op == ::Op::VUnpack || narrow(i))
+            hasNarrow = true;
+          if ((i->op == ::Op::VStore && !narrow(i) && i->aux != 4) || i->op == ::Op::VFirst)
+            hasFull = true;
+          if (i->op == ::Op::VLoad && !narrow(i))
+            for (Inst* u : i->users)
+              if (u->op != ::Op::DbgValue && u->op != ::Op::VUnpack)
+                hasFull = true;
+        }
+      if (hasNarrow && hasFull)
+        swapLE = true;
+    }
   }
+  struct StoreGrp {
+    Inst* st0;
+    u32 vals[4];
+  };
+  Vec<u32> vstoreGid;
+  Vec<u8> vstoreGpos, vstoreGlen;
+  Vec<StoreGrp> vstoreGrps;
   bool swapLE = false;
   static bool narrow(Inst* i) {
     return (i->op == ::Op::VLoad || i->op == ::Op::VStore) &&
@@ -985,6 +1085,9 @@ struct Sel : ISel {
     u32 r = reg(x);
     if (x->zeroAbove && x->zeroAbove <= (uns ? 32 : 31))
       return r;
+    if (!uns && ((isC(x) && x->imm == (i32)x->imm) || (x->op == ::Op::SExt && x->imm <= 32) ||
+                 (x->op == ::Op::Load && x->sign && x->size <= 4)))
+      return r;
     u32 e = newV();
     put(uns ? mI(CLRLDI, e, r, 32) : mI(EXTSW, e, r, 0));
     return e;
@@ -1003,14 +1106,18 @@ struct Sel : ISel {
   bool foldsUse(Inst* c, Inst* u) override {
     if (u->ty != IT_W || carryUser(u))
       return false;
+    bool neg = u->op == ::Op::Neg || (u->op == ::Op::Sub && u->args[1] == c && isK0(u->args[0]));
     if (signForm(c)) {
+      if (M.features & FT_SELECT)
+        return neg;
       bool lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
-      bool neg = u->op == ::Op::Neg || (u->op == ::Op::Sub && u->args[1] == c && isK0(u->args[0]));
       return neg || (lt && ((u->op == ::Op::Add && u->args[0] != u->args[1]) || (u->op == ::Op::Sub && u->args[1] == c && u->args[0] != c)));
     }
     if (!carryForm(c))
       return false;
-    return (u->op == ::Op::Add && u->args[0] != u->args[1]) || u->op == ::Op::Neg ||
+    if (M.features & FT_SELECT)
+      return neg;
+    return (u->op == ::Op::Add && u->args[0] != u->args[1]) || neg ||
            (u->op == ::Op::Sub && u->args[1] == c && u->args[0] != c && c->op == ::Op::LtU);
   }
   // d = x + c, x - c (sub), -c (no x): CA is !c for a < b, c for a <= b
@@ -1212,10 +1319,36 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  // a lane compare that only its block's VAll tests, in the record form there
+  // a lane compare that only its block's VAll tests, in the record form there;
+  // an And tree of (-1 < x) (all lanes non-negative) folds to a vor tree + one vcmpgts.
+  static bool isNonNeg(Inst* c) {
+    return c->op == ::Op::LtS && !isVecFloat(c->ty) && c->args[0]->op == ::Op::VSplat &&
+           isC(c->args[0]->args[0]) && c->args[0]->args[0]->imm == -1;
+  }
+  bool allNonNeg(Inst* x, Block* bb) {
+    return x->bb == bb && realUsers(x) == 1 &&
+           (isNonNeg(x) || (x->op == ::Op::And && allNonNeg(x->args[0], bb) && allNonNeg(x->args[1], bb)));
+  }
   bool allFused(Inst* c) {
     Inst* u = realUser(c);
-    return (c->op == ::Op::Eq || c->op == ::Op::LtS) && realUsers(c) == 1 && u->op == ::Op::VAll && u->bb == c->bb;
+    if ((c->op == ::Op::Eq || c->op == ::Op::LtS) && realUsers(c) == 1 && u->op == ::Op::VAll && u->bb == c->bb)
+      return true;
+    if (!(c->op == ::Op::And || isNonNeg(c)))
+      return false;
+    Inst* top = c;
+    while (realUsers(top) == 1 && (u = realUser(top))->op == ::Op::And && u->bb == c->bb)
+      top = u;
+    return top->op == ::Op::And && realUsers(top) == 1 && (u = realUser(top))->op == ::Op::VAll &&
+           u->bb == c->bb && allNonNeg(top, c->bb);
+  }
+  u32 emitOrTree(Inst* x, Inst*& negOne) {
+    if (isNonNeg(x)) {
+      negOne = x->args[0];
+      return reg(x->args[1]);
+    }
+    u32 a = emitOrTree(x->args[0], negOne), b = emitOrTree(x->args[1], negOne), d = newV(RC_VEC);
+    put(mR(VOR, d, a, b));
+    return d;
   }
   // vcmpequ, vcmpgts with the operands swapped, vcmpgtu of unflipped ones
   void vcmp(Inst* c, u32 d, bool rec) {
@@ -1236,6 +1369,15 @@ struct Sel : ISel {
   // the mask's lanes equal to zero (MF_VOL: the record kept for cr6 alone)
   u32 allLanes(Inst* c) {
     Inst* m = c->args[0];
+    if (m->op == ::Op::And && allNonNeg(m, c->bb)) {
+      Inst* negOne = nullptr;
+      u32 o = emitOrTree(m, negOne);
+      MInst e = mR((u16)(VCMPGTSB + lg(laneBytes(m->ty))), newV(RC_VEC), o, reg(negOne));
+      e.aux = 1;
+      e.flags |= MF_VOL;
+      put(e);
+      return CR_6 | CR_LT;
+    }
     if (allFused(m)) {
       vcmp(m, newV(RC_VEC), true);
       return CR_6 | CR_LT;
@@ -1313,7 +1455,8 @@ struct Sel : ISel {
   void unpack(Inst* i, u32 x) {
     u32 L = lg(laneBytes(i->ty)), s = lg(i->size), z = i->sign ? 0 : vsplti(2, 0);
     for (u32 l = s; l < L; l++) {
-      bool bit = (u64)i->imm >> (L - 1 - l) & 1, hi = be != bit;
+      bool bit = (u64)i->imm >> (L - 1 - l) & 1;
+      bool hi = (be != bit) ^ (!be && !isa3() && !swapLE && l == s);
       u32 t = l + 1 == L ? v(i) : newV(RC_VEC);
       if (i->sign)
         put(mI((u16)((hi ? VUPKHSB : VUPKLSB) + l), t, x, 0));
@@ -1472,7 +1615,6 @@ struct Sel : ISel {
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty
                                                                                         : i->ty;
     u32 k = lg(laneBytes(t)), bits = 8 * laneBytes(t);
-    bool d64 = laneBytes(t) == 8;
     switch (i->op) {
     case ::Op::VLoad: {
       if (narrow(i)) {
@@ -1493,9 +1635,8 @@ struct Sel : ISel {
         put(mR(VNOR, v(i), c, c));
         break;
       }
-      MInst m = mI(!vsx() ? LVX : isa3()      ? LXV
-                              : swapLE || d64 ? LXVD2X
-                                              : LXVW4X,
+      MInst m = mI(!vsx() ? LVX : isa3() ? LXV
+                                         : LXVD2X,
                    swapLE ? newV(RC_VEC) : v(i), 0, 0);
       vmem(m, a, 1);
       put(m);
@@ -1507,6 +1648,35 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VStore: {
+      if (vstoreGid[i->id]) {
+        StoreGrp& g = vstoreGrps[vstoreGid[i->id] - 1];
+        u32 pos = vstoreGpos[i->id], len = vstoreGlen[i->id];
+        g.vals[pos] = reg(b);
+        if (pos + 1 < len)
+          break;
+        u32 s = lg(i->size);
+        bool firstHi = be || (!isa3() && !swapLE);
+        u32 x = newV(RC_VEC);
+        if (len == 2) {
+          put(mR((u16)(VPKUHUM + s), x, firstHi ? g.vals[0] : g.vals[1], firstHi ? g.vals[1] : g.vals[0]));
+        } else {
+          u32 q01 = newV(RC_VEC), q23 = newV(RC_VEC);
+          put(mR((u16)(VPKUHUM + s + 1), q01, be ? g.vals[0] : g.vals[1], be ? g.vals[1] : g.vals[0]));
+          put(mR((u16)(VPKUHUM + s + 1), q23, be ? g.vals[2] : g.vals[3], be ? g.vals[3] : g.vals[2]));
+          put(mR((u16)(VPKUHUM + s), x, firstHi ? q01 : q23, firstHi ? q23 : q01));
+        }
+        if (swapLE) {
+          u32 sw = newV(RC_VEC);
+          MInst p = mR(XXPERMDI, sw, x, x);
+          p.imm = 2;
+          put(p);
+          x = sw;
+        }
+        MInst m = mS(isa3() ? STXV : STXVD2X, 0, x, 0);
+        vmem(m, g.st0->args[0], 0);
+        put(m);
+        break;
+      }
       if (narrow(i)) {
         truncStore(i, a, b);
         break;
@@ -1523,9 +1693,8 @@ struct Sel : ISel {
         put(p);
         x = s;
       }
-      MInst m = mS(!vsx() ? STVX : isa3()      ? STXV
-                               : swapLE || d64 ? STXVD2X
-                                               : STXVW4X,
+      MInst m = mS(!vsx() ? STVX : isa3() ? STXV
+                                          : STXVD2X,
                    0, x, 0);
       vmem(m, a, 0);
       put(m);
@@ -1550,9 +1719,7 @@ struct Sel : ISel {
       u32 z = kreg(0), c = newV(RC_VEC), p = newV(RC_VEC), n = newV(RC_VEC), g = newV(RC_VEC), r = newV(), q = newV(), ra = reg(a);
       put(mI(LVSL, c, z, 0));
       if (!be) {
-        u32 f = vsplti(0, (swapLE || isa3()) ? 15 : d64 ? 7
-                                                        : 3),
-            d = newV(RC_VEC);
+        u32 f = vsplti(0, (swapLE || isa3()) ? 15 : 7), d = newV(RC_VEC);
         put(mR(VXOR, d, c, f));
         c = d;
       }

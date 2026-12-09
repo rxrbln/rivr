@@ -3957,8 +3957,8 @@ struct EarlyExit : VecBase {
     auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
     // the loop from block B at index vi, continuing to phi x of block back
     auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x, bool knownLt = false) {
-      // amortize expensive vector-to-core transfers (vecXfer) across 4 vectors
-      u32 unroll = U.xfer && !ff && !M.size && M.level >= 2 && (al < 0 || aligned) ? 4 : 1;
+      // amortize vector-to-core transfers and loop checks across 4 vectors
+      u32 unroll = (U.xfer || U.earlyUnroll) && !ff && !M.size && M.level >= 2 && (al < 0 || aligned) ? 4 : 1;
       u32 step = unroll * lanes;
       // a branch per check: bounds i < n of all lanes, then every array's
       // vector within the page of the previous element, else the scalar step

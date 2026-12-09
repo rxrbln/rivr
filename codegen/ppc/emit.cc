@@ -786,7 +786,7 @@ bool PPC::enableExt(std::string_view name) {
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
     // vperm of 16 bytes, misaligned loads (lxvd2x) of the blocks
     vec.perm = 16;
-    vec.permPart = vec.unpack = true;
+    vec.permPart = vec.unpack = vec.earlyUnroll = true;
     return true;
   }
   vec.align = 16;
@@ -1479,18 +1479,21 @@ struct PpcEmitter : Emitter {
     case MTCTR: b32(0x7C0903A6 | d << 21); break;
     case MTLR: b32(0x7C0803A6 | d << 21); break;
     case P_MV: b32(xform(a, d, a, 444)); break;
-    // ELFv2: the callee may set up its TOC from r12 and change r2
+    // ELFv2: the callee may set up its TOC from r12 and change r2 (in objects/PIC)
     case P_CALLR:
       if (w32) {
         b32(0x7C0903A6 | d << 21);
         b32(0x4E800421);
         break;
       }  // mtctr, bctrl
-      b32(xform(d, R12, d, 444));                 // mr r12, d
-      b32(0x7C0903A6 | R12 << 21);                // mtctr r12
-      b32(62u << 26 | R2 << 21 | R1 << 16 | 24);  // std r2, 24(r1)
-      b32(0x4E800421);                            // bctrl
-      b32(58u << 26 | R2 << 21 | R1 << 16 | 24);  // ld r2, 24(r1)
+      if (d != R12)
+        b32(xform(d, R12, d, 444));  // mr r12, d
+      b32(0x7C0903A6 | R12 << 21);   // mtctr r12
+      if (obj || pic)
+        b32(62u << 26 | R2 << 21 | R1 << 16 | 24);  // std r2, 24(r1)
+      b32(0x4E800421);                              // bctrl
+      if (obj || pic)
+        b32(58u << 26 | R2 << 21 | R1 << 16 | 24);  // ld r2, 24(r1)
       break;
     case P_LA:
     case P_LAF:

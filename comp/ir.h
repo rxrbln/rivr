@@ -616,6 +616,7 @@ struct VecUnit {
   u8 perm = 0;               // byte permutes within blocks of perm bytes (VPerm, VLoad and VStore aux 4)
   bool permPart = false;     // VStore aux 4 of fewer bytes than a block
   bool permMem = false;      // VPerm reads a constant control from memory (no register)
+  bool earlyUnroll = false;  // unroll fixed-width EarlyExit loops 4x
 };
 
 // costs of a target's instructions that the generic passes weigh (codegen's

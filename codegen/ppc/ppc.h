@@ -451,7 +451,10 @@ struct PPC : Target {
     case VSPLTISB:
     case VSPLTISH:
     case VSPLTISW:
-    case XXSPLTIB: return true;
+    case XXSPLTIB:
+    case FNEG:
+    case XVNEGSP:
+    case XVNEGDP: return true;
     case ADDI: return m.flags & MF_FRAME;
     case LFS:
     case LFD: return m.aux == 1;
