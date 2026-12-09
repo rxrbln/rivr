@@ -68,7 +68,8 @@ enum Op : u16 {
   ADDX,
   SUBX,    // d, a, b|imm: with the carry of icc
   SETCC,   // d, imm = condition (see cc below)
-  MOVCC,   // d, x, y, imm = condition: d = cond ? x : y (V9)
+  MOVCC,   // d, x, y, imm = condition (MOV_IMM: d, y, aux = simm11) (V9)
+  MOVR,    // d, rs1, y [, x], imm = rcond | MOV_IMM (aux = simm10) (V9)
   FMOVCC,  // d, x, y, imm = condition | single << 8 (V9)
   LDUB,
   LDSB,
@@ -86,6 +87,7 @@ enum Op : u16 {
   STF,
   STDF,  // like the integer loads and stores
   BICC,  // imm = condition, sym = block
+  BPR,   // rs1, imm = rcond, sym = block (V9)
   FADD,
   FSUB,
   FMUL,
@@ -181,10 +183,17 @@ enum FCond : u8 { FC_NE = 1,
                   FC_E = 9,
                   FC_GE = 11,
                   FC_LE = 13 };
+enum RCond : u8 { RC_Z = 1,
+                  RC_LEZ = 2,
+                  RC_LZ = 3,
+                  RC_NZ = 5,
+                  RC_GZ = 6,
+                  RC_GEZ = 7 };
+const u32 MOV_IMM = 0x100;
 // P_FMV flags
 const u32 FMV_SINGLE = 1, FMV_ODDSRC = 2, FMV_ODDDST = 4, FMV_MERGE = 8;
 // P_RET and P_ENTRY flags
-const u32 RET_LEAF = 1, RET_AGG = 2;
+const u32 RET_LEAF = 1, RET_AGG = 2, RET_MV = 4, RET_IMM = 8;
 const i64 BIAS64 = 2047;
 
 enum RelKind : u16 { REL_WDISP30,
@@ -238,6 +247,8 @@ inline MInst mP(u16 op) {
   return m;
 }
 inline bool fits13(i64 v) { return v >= -4096 && v <= 4095; }
+inline bool fits11(i64 v) { return v >= -1024 && v <= 1023; }
+inline bool fits10(i64 v) { return v >= -512 && v <= 511; }
 
 struct SPARC : Target {
   explicit SPARC(bool v9);
@@ -284,7 +295,7 @@ struct SPARC : Target {
     return true;
   }
   bool dispFits(const MInst& m, i64 d) override {
-    if (m.flags || m.index || !fits13(d))
+    if (m.flags || m.index || m.aux == 0x88 || !fits13(d))
       return false;
     return (m.op >= LDUB && m.op <= STDF) || m.op == PREFETCH;
   }

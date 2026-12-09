@@ -340,6 +340,46 @@ struct Sel : ISel {
     cmpOp(reg(a), b);
     return cond | (v9 && c->imm != 32 ? CC_X : 0);
   }
+  static u32 rcondOf(u32 c) {
+    switch (c) {
+    case C_E: return RC_Z;
+    case C_NE: return RC_NZ;
+    case C_L: return RC_LZ;
+    case C_LE: return RC_LEZ;
+    case C_G: return RC_GZ;
+    case C_GE: return RC_GEZ;
+    default: return 0;
+    }
+  }
+  // V9 64-bit register comparison against zero (for BPr and MOVR)
+  Inst* zeroCmp(Inst* c, u32& rc) {
+    if (!v9)
+      return nullptr;
+    if (!folded[c->id]) {
+      rc = RC_NZ;
+      return c;
+    }
+    if (!isCmp(c->op) || c->imm == 32)
+      return nullptr;
+    u32 cond;
+    switch (c->op) {
+    case ::Op::Eq: cond = C_E; break;
+    case ::Op::Ne: cond = C_NE; break;
+    case ::Op::LtS: cond = C_L; break;
+    case ::Op::LeS: cond = C_LE; break;
+    default: return nullptr;
+    }
+    Inst *a = c->args[0], *b = c->args[1];
+    if (isK0(b)) {
+      rc = rcondOf(cond);
+      return a;
+    }
+    if (isK0(a)) {
+      rc = rcondOf(swapped(cond));
+      return b;
+    }
+    return nullptr;
+  }
   // a value tested against zero
   u32 testZero(Inst* a) {
     MInst m = mP(CMP);
@@ -442,7 +482,20 @@ struct Sel : ISel {
     m.index = (u8)x;
   }
 
-  void load(Inst* i) {
+  void asiAddr(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+    Addr r = address(a, size);
+    if (r.slot < 0 && !r.disp && r.index) {
+      m.r[baseIdx] = reg(r.base);
+      u32 x = m.nd + m.nu++;
+      m.r[x] = reg(r.index);
+      m.base = (u8)baseIdx;
+      m.index = (u8)x;
+      return;
+    }
+    m.r[baseIdx] = reg(a);
+  }
+
+  void load(Inst* i, u32 dst = 0, bool rev = false) {
     u16 op;
     if (isFloatTy(i->ty))
       op = i->size == 4 ? LDF : LDDF;
@@ -454,20 +507,29 @@ struct Sel : ISel {
       op = v9 && i->sign ? LDSW : LDUW;
     else
       op = LDX;
-    MInst m = mI(op, v(i), 0, 0);
-    addrMode(i->args[0], m, 1, i->size);
+    MInst m = mI(op, dst ? dst : v(i), 0, 0);
+    if (rev) {
+      m.aux = 0x88;
+      asiAddr(i->args[0], m, 1, i->size);
+    } else
+      addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
 
-  void store(Inst* i) {
-    bool f = isFloatTy(i->args[1]->ty);
+  void store(Inst* i, bool rev = false) {
+    Inst* val = rev ? i->args[1]->args[0] : i->args[1];
+    bool f = !rev && isFloatTy(val->ty);
     u16 op = f ? (i->size == 4 ? STF : STDF) : i->size == 1 ? STB
                                            : i->size == 2   ? STH
                                            : i->size == 4   ? STW
                                                             : STX;
     MInst m = mS(op, 0, 0, 0);
-    m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0, i->size);
+    m.r[1] = reg(val);
+    if (rev) {
+      m.aux = 0x88;
+      asiAddr(i->args[0], m, 0, i->size);
+    } else
+      addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
 
@@ -768,6 +830,20 @@ struct Sel : ISel {
 
   void branch(Inst* t) {
     Inst* c = t->args[0];
+    u32 rc = 0;
+    if (!T.cbcond)
+      if (Inst* z = zeroCmp(c, rc)) {
+        MInst b = mP(BPR);
+        b.nu = 1;
+        b.r[0] = reg(z);
+        b.imm = rc;
+        b.sym = t->tgt[0]->id;
+        put(b);
+        MInst j = mP(P_J);
+        j.sym = t->tgt[1]->id;
+        put(j);
+        return;
+      }
     MInst b = mP(BICC);
     b.sym = t->tgt[0]->id;
     b.imm = folded[c->id] ? compare(c) : testZero(c);
@@ -1392,11 +1468,46 @@ struct Sel : ISel {
         setcc(i);
       break;
     case ::Op::Select: {
-      u32 rx = reg(b), ry = reg(i->args[2]);
+      Inst *x = b, *y = i->args[2];
+      u32 rc = 0;
+      if (Inst* z = zeroCmp(a, rc)) {
+        if (!isC(x) && isC(y) && fits10(y->imm)) {
+          std::swap(x, y);
+          rc ^= 4;
+        }
+        u32 rz = reg(z), ry = reg(y);
+        if (isC(x) && fits10(x->imm)) {
+          MInst m = mR(MOVR, v(i), rz, ry);
+          m.imm = rc | MOV_IMM;
+          m.aux = (u32)x->imm;
+          put(m);
+        } else {
+          u32 rx = reg(x);
+          MInst m = mR(MOVR, v(i), rz, ry);
+          m.nu = 3;
+          m.r[3] = rx;
+          m.imm = rc;
+          put(m);
+        }
+        break;
+      }
+      bool sw = !isC(x) && isC(y) && fits11(y->imm);
+      if (sw)
+        std::swap(x, y);
+      bool imm = isC(x) && fits11(x->imm);
+      u32 rx = imm ? 0 : reg(x), ry = reg(y);
       u32 cond = folded[a->id] ? compare(a) : testZero(a);
-      MInst m = mR(MOVCC, v(i), rx, ry);
-      m.imm = cond;
-      put(m);
+      if (sw)
+        cond ^= 8;
+      if (imm) {
+        MInst m = mI(MOVCC, v(i), ry, cond | MOV_IMM);
+        m.aux = (u32)x->imm;
+        put(m);
+      } else {
+        MInst m = mR(MOVCC, v(i), rx, ry);
+        m.imm = cond;
+        put(m);
+      }
       break;
     }
     case ::Op::SExt: {
@@ -1425,8 +1536,20 @@ struct Sel : ISel {
       put(mI(v9 ? SRLX : SRL, v(i), t, sh));
       break;
     }
-    case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    case ::Op::Load:
+      if (Inst* u = realUser(i); !(u && u->op == ::Op::Bswap && swapLoad(u)))
+        load(i);
+      break;
+    case ::Op::Bswap:
+      if (swapLoad(i))
+        load(a, v(i), true);
+      break;
+    case ::Op::Store:
+      if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b))
+        store(i, true);
+      else
+        store(i);
+      break;
     case ::Op::Prefetch: {
       MInst m = mS(PREFETCH, 0, 0, 0);
       m.nu = 1;

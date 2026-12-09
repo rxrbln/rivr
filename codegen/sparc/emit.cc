@@ -41,6 +41,7 @@ static const char* names[] = {
     "subx",
     "setcc",
     "movcc",
+    "movr",
     "fmovcc",
     "ldub",
     "ldsb",
@@ -58,6 +59,7 @@ static const char* names[] = {
     "stf",
     "stdf",
     "bcc",
+    "bpr",
     "fadd",
     "fsub",
     "fmul",
@@ -171,7 +173,7 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   addr.dispLo = -4096;
   addr.dispHi = 4095;
   if (v9) {
-    features |= FT_SELECT | FT_CMP32;
+    features |= FT_SELECT | FT_CMP32 | FT_BSWAP_MEM;
     visUnit();
   }
   // outs and globals are caller saved; the locals and ins belong to the
@@ -350,6 +352,8 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   case FLUSHW: clobber = true; break;
   case P_TAIL:
   case P_RET:
+    if (m.op == P_RET && (m.imm & RET_MV))
+      uses.push(m.r[0]);
     for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
       if (m.aux >> k & 1)
         uses.push(k < ARG_GPRS ? base + k : F0 + k - ARG_GPRS);
@@ -382,6 +386,7 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   case MOVI:
   case SETHI:
   case P_MV:
+  case MOVR:
   case LZCNT: s.cls = OC_ALU; break;
   case P_LA:
   case P_LAF:
@@ -580,6 +585,26 @@ void SPARC::finalize(MFunc& f) {
     }
   if (leaf)
     return;
+  // fold a return-value move or simm13 into a windowed return's restore
+  for (MBlock& b : f.blocks) {
+    MInst* prev = nullptr;
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_DBG)
+        continue;
+      if (m.op == P_RET && prev) {
+        if (prev->op == P_MV && prev->r[0] == I0 && prev->r[1] != I0) {
+          m.imm |= RET_MV;
+          m.r[0] = prev->r[1];
+          *prev = mP(P_ENTRY);
+        } else if (prev->op == MOVI && prev->r[0] == I0 && fits13(prev->imm)) {
+          m.imm |= RET_IMM;
+          m.coff = (i32)prev->imm;
+          *prev = mP(P_ENTRY);
+        }
+      }
+      prev = &m;
+    }
+  }
   MInst s = mP(SAVE);
   s.imm = -F;
   s.line = f.line;
@@ -615,15 +640,15 @@ struct SparcEmitter : Emitter {
   u32 hazardWindow() override { return WRY_DELAY; }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
-  bool isCondBr(const MInst& m) override { return m.op == BICC || m.op == CBCOND; }
+  bool isCondBr(const MInst& m) override { return m.op == BICC || m.op == BPR || m.op == CBCOND; }
   // Delay slots: branches also from their target (b<cc>,a) and the
   // fall-through; jumps are ba,a otherwise. Not for a V8 call with unimp
   // after its slot, nor a return with its restore there; CBcond has none.
-  bool xfer(const MInst& m) { return m.op == BICC || m.op == CBCOND || (m.op >= P_J && m.op <= P_RET); }
+  bool xfer(const MInst& m) { return m.op == BICC || m.op == BPR || m.op == CBCOND || (m.op >= P_J && m.op <= P_RET); }
   u8 delaySlot(const MInst& m) override {
     if (m.op == CBCOND)
       return 0;
-    if (m.op == BICC)
+    if (m.op == BICC || m.op == BPR)
       return FILL_BEFORE | FILL_TARGET | FILL_FALL;
     if ((m.op == P_CALL || m.op == P_CALLR) && (m.imm & CALL_AGG))
       return 0;
@@ -660,7 +685,7 @@ struct SparcEmitter : Emitter {
   void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
     if (m.op == BICC)
       uses.push(CC);
-    if (m.op == P_JR || m.op == P_CALLR)
+    if (m.op == BPR || m.op == P_JR || m.op == P_CALLR)
       uses.push(m.r[0]);
     if (m.op == P_CALL || m.op == P_CALLR)
       defs.push(O7);
@@ -671,7 +696,7 @@ struct SparcEmitter : Emitter {
     if (!(m.ds & DS_SLOT))
       b32(NOP);
   }
-  void invert(MInst& m) override { m.imm ^= 8; }
+  void invert(MInst& m) override { m.imm ^= m.op == BPR ? 4 : 8; }
   static bool fitsDisp(i64 d, u32 bits) { return d >= -(1ll << (bits + 1)) && d < (1ll << (bits + 1)); }
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == P_J) {
@@ -679,6 +704,8 @@ struct SparcEmitter : Emitter {
         fatal("branch out of range in '%s'", S(f.name));
       return 0;
     }
+    if (m.op == BPR)
+      return fitsDisp(d, 16) ? 0 : 1;
     // CBcond reaches +-2 KB, beyond that cmp and b<cc> (1), an inverted
     // one over ba (2)
     if (m.op == CBCOND)
@@ -693,6 +720,7 @@ struct SparcEmitter : Emitter {
   bool cti(const MInst& m) {
     switch (m.op) {
     case BICC:
+    case BPR:
     case CBCOND:
     case TA: return true;
     case P_LA:
@@ -739,6 +767,10 @@ struct SparcEmitter : Emitter {
       b32(a | cond | 1u << 22 | 2u << 20 | 1u << 19 | ((u32)(d >> 2) & 0x7ffff));
     else
       b32(a | cond | 2u << 22 | ((u32)(d >> 2) & 0x3fffff));
+  }
+  void bpr(u32 rc, u32 rs1, i64 d, bool annul = false) {
+    u32 w = (u32)(d >> 2) & 0xffff;
+    b32((annul ? 1u << 29 : 0) | (rc & 7) << 25 | 3u << 22 | (w >> 14) << 20 | 1u << 19 | rs1 << 14 | (w & 0x3fff));
   }
   void ba(i64 d, bool annul) { br(C_ALWAYS, d, annul); }
   // a temporary for large offsets: %o7 is free in a window, %g1 in a leaf
@@ -799,6 +831,10 @@ struct SparcEmitter : Emitter {
       b32(f3i(3, rd, op3, t, 0));
       return;
     }
+    if (m.aux == 0x88) {
+      b32(f3(3, rd, op3 | 0x10, base, m.index ? m.r[m.index] : G0) | 0x88u << 5);
+      return;
+    }
     if (m.index) {
       b32(f3(3, rd, op3, base, m.r[m.index]));
       return;
@@ -818,6 +854,9 @@ struct SparcEmitter : Emitter {
   void movcc(u32 d, u32 c, u32 rs2, bool imm) {
     u32 s = ccSel(c);
     b32(f3(2, d, 0x2c, 0, 0) | (s >> 2) << 18 | (c & 15) << 14 | (imm ? 1u << 13 : 0) | (s & 3) << 11 | (rs2 & (imm ? 0x7ff : 31)));
+  }
+  void movr(u32 d, u32 rc, u32 rs1, u32 rs2, bool imm) {
+    b32(f3(2, d, 0x2f, rs1, 0) | (imm ? 1u << 13 : 0) | (rc & 7) << 10 | (rs2 & (imm ? 0x3ff : 31)));
   }
   void fmovcc(u32 d, u32 c, u32 rs2, bool single) {
     b32(f3(2, d, 0x35, 0, rs2) | (c & 15) << 14 | ccSel(c) << 11 | (single ? 1u : 2u) << 5);
@@ -925,7 +964,13 @@ struct SparcEmitter : Emitter {
       break;
     }
     case MOVCC: {
-      u32 c = (u32)m.imm;
+      u32 c = (u32)m.imm & 0xff;
+      if (m.imm & MOV_IMM) {
+        if (d != a)
+          b32(f3(2, d, 0x02, G0, a));
+        movcc(d, c, m.aux, true);
+        break;
+      }
       if (d == a && d == b)
         break;
       if (d == a) {
@@ -935,6 +980,36 @@ struct SparcEmitter : Emitter {
       if (d != b)
         b32(f3(2, d, 0x02, G0, b));
       movcc(d, c, a, false);
+      break;
+    }
+    case MOVR: {
+      u32 rc = (u32)m.imm & 7, rz = a, ry = b;
+      if (m.imm & MOV_IMM) {
+        if (d != ry) {
+          if (d == rz) {
+            b32(f3(2, tmp(), 0x02, G0, rz));
+            rz = tmp();
+          }
+          b32(f3(2, d, 0x02, G0, ry));
+        }
+        movr(d, rc, rz, m.aux, true);
+        break;
+      }
+      u32 rx = m.r[3];
+      if (d == rx && d == ry)
+        break;
+      if (d == rx) {
+        movr(d, rc ^ 4, rz, ry, false);
+        break;
+      }
+      if (d != ry) {
+        if (d == rz) {
+          b32(f3(2, tmp(), 0x02, G0, rz));
+          rz = tmp();
+        }
+        b32(f3(2, d, 0x02, G0, ry));
+      }
+      movr(d, rc, rz, rx, false);
       break;
     }
     case FMOVCC: {
@@ -989,6 +1064,18 @@ struct SparcEmitter : Emitter {
       br(((u32)m.imm & (15 | CC_X)) ^ 8, 12);
       b32(NOP);
       ba(dd - 12, true);
+      break;
+    }
+    case BPR: {
+      i64 dd = dest(m) - here;
+      if (st == 0) {
+        bpr((u32)m.imm, d, dd, m.ds & DS_ANNUL);
+        slotNop(m);
+        break;
+      }
+      bpr((u32)m.imm ^ 4, d, m.ds & DS_ANNUL ? 16 : 12);
+      b32(NOP);
+      ba(dd - 8, !(m.ds & DS_SLOT));
       break;
     }
     case BICC: {
@@ -1054,7 +1141,10 @@ struct SparcEmitter : Emitter {
       b32(f3(2, G1, 0x04, G0, G1));
       b32(f3(2, SP, 0x3c, SP, G1));
       break;
-    case P_MV: b32(f3(2, d, 0x02, G0, a)); break;
+    case P_MV:
+      if (d != a)
+        b32(f3(2, d, 0x02, G0, a));
+      break;
     case P_FMV: {
       u32 fd = fr(d, m.imm & FMV_ODDDST), fa = fr(a, m.imm & FMV_ODDSRC);
       fmov(fd, fa, m.imm & FMV_SINGLE);
@@ -1137,7 +1227,12 @@ struct SparcEmitter : Emitter {
         break;
       }
       b32(f3i(2, G0, 0x38, I7, to));
-      b32(f3(2, G0, 0x3d, G0, G0));  // restore
+      if (m.imm & RET_MV)
+        b32(f3(2, O0, 0x3d, G0, m.r[0]));
+      else if (m.imm & RET_IMM)
+        b32(f3i(2, O0, 0x3d, G0, m.coff));
+      else
+        b32(f3(2, G0, 0x3d, G0, G0));  // restore
       break;
     }
     case P_ENTRY: break;
@@ -1286,7 +1381,7 @@ const char* SPARC::regName(u32 r, char* buf) {
 }
 
 u8 SPARC::symKind(u16 op) {
-  if (op == P_J || op == BICC || op == CBCOND || op == P_LAB)
+  if (op == P_J || op == BICC || op == BPR || op == CBCOND || op == P_LAB)
     return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
