@@ -8316,6 +8316,27 @@ fn isize main() {
   (`-C`, default 16-bit hex, `-b`, `-c`, `-x`, `-n`, `-s`, `-v`, duplicate-line
   `*` squeezing, multiple files and stdin), verified byte-exact against
   util-linux `hexdump`.
+- **diff** (`tests/tools/diff.rv`, 418 lines): POSIX and GNU `diff` in the C
+  locale using Myers O(ND) with `std.map` line interning (normal and unified
+  `-u`/`-U`, `-q`, `-s`, `-i`, `-b`, `-w`, stdin `-`), verified byte-exact
+  against GNU diffutils 3.12.
+- **patch** (`tests/tools/patch.rv`, 550 lines): POSIX and GNU `patch`
+  (unified and normal diffs, `-p N`, `-R`, `-i`, `-o`, `-r`, `-s`, `-N`, hunk
+  offset search), verified against GNU patch 2.8.
+- **jq** (`tests/tools/jq.rv`, 1487 lines): minimal `jq` JSON parser,
+  arena-backed evaluator, and 2-space pretty-printer (`-c`, `-r`, `-e`, `-S`,
+  `-n`, field/index/slice/iterator access, `|`, `,`, `map`, `select`, `keys`,
+  `length`, `type`, `has`, arithmetic/comparisons, array/object constructors),
+  verified byte-exact against jq 1.8.2.
+- **tar** (`tests/tools/tar.rv`, 530 lines): POSIX ustar archiver (`-c`, `-x`,
+  `-t`, `-f`, `-v`, `-C`, regular files, directories, symlinks, modes, ustar
+  `prefix`/`name` split, GNU `'L'` / PAX `'x'`), round-trip verified against
+  GNU tar 1.35 on `std.fs` (`statx`, `getdents64`).
+- **make** (`tests/tools/make.rv`, 664 lines): minimal POSIX `make` (`-f`,
+  `-C`, `-n`, `-s`, `-B`, `=`/`:=`/`?=`/`+=` variables, CLI overrides, env
+  lookup, `$@`/`$<`/`$^`/`$*`, `.PHONY`, `@`/`-`, `statx` mtime checks, cycle
+  detection, `/bin/sh -c` via `std.proc`), verified byte-exact against GNU
+  Make 4.4.1.
 - The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for
   the host, each driver's output against GNU's, gzip's against its own
   with the differences marked), not in `make test`.
@@ -8374,7 +8395,7 @@ fn isize main() {
 | `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
 | `codegen/avr/` | AVR (ATmega2560) instruction selection on register pairs, Y frames, encoding, startup stub |
 | `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
-| `lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/str.rv`, `std/unwind.rv` (throw's runtime); `std/string.rv`, `std/vector.rv`, `std/map.rv`, `std/bufio.rv`, `std/args.rv`, `std/errno.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
+| `lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/str.rv`, `std/unwind.rv` (throw's runtime); `std/string.rv`, `std/vector.rv`, `std/map.rv`, `std/bufio.rv`, `std/args.rv`, `std/errno.rv`, `std/fs.rv`, `std/proc.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 | `tests/libm/` | The math library's errors in ulps against the host's libm (`ulp.sh`, `ulp.cc`; `make ulp`) |
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |
