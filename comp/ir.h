@@ -750,7 +750,7 @@ void killInst(Inst* i);
 // the reachable blocks in reverse postorder, block ids unchanged
 void reversePostorder(IRFunc* f, Vec<Block*>& rpo);
 // the integer registers a loop (its blocks marked in by id) takes
-i32 loopValues(IRFunc* f, const Vec<u8>& in);
+i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed = false);
 // removes one CFG edge and the matching phi operands
 void removeEdge(Block* from, Block* to);
 // moves one edge p -> from to p -> to at the same successor position (a

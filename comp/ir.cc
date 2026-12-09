@@ -907,7 +907,7 @@ void removeEdge(Block* from, Block* to) {
 // loop live at once in one block (a value of another block from the
 // block's start, one used in another block to its end)
 static bool intVal(Inst* i) { return i->ty != IT_VOID && !isFloatTy(i->ty) && !isVecTy(i->ty) && i->op != Op::Const; }
-i32 loopValues(IRFunc* f, const Vec<u8>& in) {
+i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed) {
   Vec<u8> seen;
   Vec<i32> from, to, delta;
   Vec<Inst*> vals;
@@ -915,6 +915,19 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in) {
   seen.fill(0);
   from.resize(f->nextId);
   to.resize(f->nextId);
+  auto foldedAddr = [&](Inst* x, Block* b) {
+    if (!indexed || x->op != Op::Add || x->bb != b || x->ty != IT_W)
+      return false;
+    bool any = false;
+    for (Inst* u : x->users) {
+      if (u->dead || u->op == Op::DbgValue)
+        continue;
+      if (u->bb != b || u->args[0] != x || (u->op != Op::Load && (u->op != Op::Store || u->args[1] == x)))
+        return false;
+      any = true;
+    }
+    return any;
+  };
   i32 inv = 0, most = 0;
   for (Block* b : f->blocks) {
     if (!in[b->id])
@@ -931,24 +944,31 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in) {
       from[v->id] = s < from[v->id] ? s : from[v->id];
       to[v->id] = e > to[v->id] ? e : to[v->id];
     };
+    auto use = [&](Inst* a, i32 k) {
+      if (!intVal(a))
+        return;
+      if (!in[a->bb->id])
+        inv += !seen[a->id] ? (seen[a->id] = 1) : 0;
+      else
+        touch(a, a->bb == b ? k : 0, k);
+    };
     for (i32 k = 0; k < n; k++) {
       Inst* i = b->insts[(u32)k];
-      if (i->dead || i->op == Op::DbgValue)
+      if (i->dead || i->op == Op::DbgValue || foldedAddr(i, b))
         continue;
       if (i->op != Op::Phi)
         for (Inst* a : i->args) {
-          if (!intVal(a))
-            continue;
-          if (!in[a->bb->id])
-            inv += !seen[a->id] ? (seen[a->id] = 1) : 0;
+          if (foldedAddr(a, b))
+            for (Inst* s : a->args)
+              use(s, k);
           else
-            touch(a, a->bb == b ? k : 0, k);
+            use(a, k);
         }
       if (!intVal(i))
         continue;
       bool out = false;
       for (Inst* u : i->users)
-        out |= !u->dead && (u->bb != b || u->op == Op::Phi);
+        out |= !u->dead && u->op != Op::DbgValue && (u->bb != b || u->op == Op::Phi);
       touch(i, k, out ? n : k);
     }
     delta.resize((u32)n + 2);
@@ -956,7 +976,7 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in) {
     for (Inst* v : vals) {
       seen[v->id] = 0;
       delta[(u32)from[v->id]]++;
-      delta[(u32)to[v->id] + 1]--;
+      delta[(u32)(to[v->id] > from[v->id] ? to[v->id] : to[v->id] + 1)]--;
     }
     i32 live = 0;
     for (i32 k = 0; k <= n; k++) {

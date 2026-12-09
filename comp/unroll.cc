@@ -550,7 +550,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
     u32 K = m.unroll;
     while (K > 2 && K * u.ops > UNROLL_OPS)
       K /= 2;
-    i32 room = (i32)m.addr.intRegs - loopValues(f, u.in);
+    i32 room = (i32)m.addr.intRegs - loopValues(f, u.in, (m.features & FT_INDEXED) != 0);
     if (u32 rs = u.streams()) {
       while (K >= 2 && (i32)((K - 1) * rs) > room)
         K /= 2;
