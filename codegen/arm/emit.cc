@@ -100,6 +100,12 @@ static const char* names[] = {
     "fsub.v",
     "fmul.v",
     "fdiv.v",
+    "fmax.v",
+    "fmin.v",
+    "faddp.v",
+    "fcmeq.v",
+    "fcmgt.v",
+    "fcmge.v",
     "uqadd.v",
     "abs.v",
     "smin.v",
@@ -109,6 +115,8 @@ static const char* names[] = {
     "not.v",
     "neg.v",
     "fneg.v",
+    "fabs.v",
+    "fsqrt.v",
     "shl.v",
     "ushr.v",
     "sshr.v",
@@ -290,7 +298,7 @@ ARM::ARM() {
   vec.unpack = true;
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | (k ? (u32)VC_WIDEN : 0u);
-  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
+  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   vec.caps[4] |= VC_HALF;  // fcvtl, fcvtn (ARMv8.0)
   elfAbs32 = 258;          // R_AARCH64_ABS32
   elfAbsWord = 257;        // R_AARCH64_ABS64
@@ -579,7 +587,8 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case FMADD: s.cls = OC_FMUL; break;
   case FDIV:
   case FSQRT:
-  case VFDIV: s.cls = OC_FDIV; break;
+  case VFDIV:
+  case VFSQRT: s.cls = OC_FDIV; break;
   case VADD:
   case VUQADD:
   case VABS:
@@ -633,7 +642,14 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VFADD:
   case VFSUB:
   case VFMUL:
+  case VFMAX:
+  case VFMIN:
+  case VFADDP:
+  case VFCMEQ:
+  case VFCMGT:
+  case VFCMGE:
   case VFNEG:
+  case VFABS:
   case VFMLA:
   case VFCVTL:
   case VFCVTN:
@@ -723,7 +739,8 @@ bool ARM::enableExt(std::string_view name) {
   // with it the FP16 vector forms (f16 lanes of NEON; SVE has them anyway)
   if (name == "all" || name == "fp16") {
     features |= FT_F16;
-    vec.caps[6] = VC_FLOAT | VC_FMA;
+    ext |= EXT_FP16;
+    vec.caps[6] = VC_FLOAT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   }
   if (name == "fp16")
     return true;
@@ -1108,11 +1125,19 @@ struct A64Emitter : Emitter {
     case VFADD:
     case VFSUB:
     case VFMUL:
-    case VFDIV: {
+    case VFDIV:
+    case VFMAX:
+    case VFMIN:
+    case VFADDP:
+    case VFCMEQ:
+    case VFCMGT:
+    case VFCMGE: {
       static const u32 base[] = {0x4E208400, 0x6E208400, 0x4E209C00, 0x4E201C00, 0x4EA01C00, 0x6E201C00,
-                                 0x4E20D400, 0x4EA0D400, 0x6E20DC00, 0x6E20FC00};
+                                 0x4E20D400, 0x4EA0D400, 0x6E20DC00, 0x6E20FC00, 0x4E20F400, 0x4EA0F400,
+                                 0x6E20D400, 0x4E20E400, 0x6EA0E400, 0x6E20E400};
       // imm 3: the FP16 forms (FEAT_FP16, "three same (FP16)")
-      static const u32 half[] = {0x4E401400, 0x4EC01400, 0x6E401C00, 0x6E403C00};
+      static const u32 half[] = {0x4E401400, 0x4EC01400, 0x6E401C00, 0x6E403C00, 0x4E403400,
+                                 0x4EC03400, 0x6E401400, 0x4E402400, 0x6EC02400, 0x6E402400};
       u32 k = m.op - VADD, sz = k >= 3 && k <= 5 ? 0 : (u32)m.imm << 22;
       b32((k >= 6 && m.imm == 3 ? half[k - 6] : base[k] | sz) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
@@ -1130,6 +1155,8 @@ struct A64Emitter : Emitter {
     case VNOT: b32(0x6E205800 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VNEG: b32(0x6E20B800 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VFNEG: b32((m.imm == 3 ? 0x6EF8F800 : 0x6EA0F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VFABS: b32((m.imm == 3 ? 0x4EF8F800 : 0x4EA0F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VFSQRT: b32((m.imm == 3 ? 0x6EF9F800 : 0x6EA1F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
     // immh:immb is lane bits + count left, 2 * lane bits - count right
     case VSHL: b32(0x4F005400 | (m.aux + (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUSHR: b32(0x6F000400 | (2 * m.aux - (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;

@@ -125,6 +125,12 @@ enum Op : u16 {
   VFSUB,
   VFMUL,
   VFDIV,  // d, n, m
+  VFMAX,
+  VFMIN,
+  VFADDP,  // d, n, m: pairwise float add (reduction)
+  VFCMEQ,
+  VFCMGT,
+  VFCMGE,  // d, n, m: float lane compares
   VUQADD,
   VABS,
   VSMIN,
@@ -134,6 +140,8 @@ enum Op : u16 {
   VNOT,
   VNEG,
   VFNEG,  // d, n
+  VFABS,
+  VFSQRT,
   VSHL,
   VUSHR,
   VSSHR,  // d, n; imm = count, aux = lane bits
@@ -250,7 +258,8 @@ enum Op : u16 {
 };
 
 enum Ext : u32 { EXT_SVE = 1u << 0,
-                 EXT_SVE2 = 1u << 1 };
+                 EXT_SVE2 = 1u << 1,
+                 EXT_FP16 = 1u << 2 };
 
 enum Cond : u8 { EQ = 0,
                  NE = 1,

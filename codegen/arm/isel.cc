@@ -47,16 +47,20 @@ static const VecForm neonForms[] = {
     {::Op::UMax, VL_8 | VL_16 | VL_32, VS_BIN, VUMAX},
     {::Op::Sub, VL_INT, VS_BIN, VSUB},
     {::Op::Mul, VL_8 | VL_16 | VL_32, VS_BIN, VMUL},
-    {::Op::And, VL_INT, VS_BIN, VAND},
-    {::Op::Or, VL_INT, VS_BIN, VORR},
-    {::Op::Xor, VL_INT, VS_BIN, VEOR},
+    {::Op::And, VL_INT | VL_FLOAT | VL_F16, VS_BIN, VAND},
+    {::Op::Or, VL_INT | VL_FLOAT | VL_F16, VS_BIN, VORR},
+    {::Op::Xor, VL_INT | VL_FLOAT | VL_F16, VS_BIN, VEOR},
     {::Op::FAdd, VL_FLOAT | VL_F16, VS_BIN, VFADD},
     {::Op::FSub, VL_FLOAT | VL_F16, VS_BIN, VFSUB},
     {::Op::FMul, VL_FLOAT | VL_F16, VS_BIN, VFMUL},
     {::Op::FDiv, VL_FLOAT | VL_F16, VS_BIN, VFDIV},
-    {::Op::Not, VL_INT, VS_UN, VNOT},
+    {::Op::FMax, VL_FLOAT | VL_F16, VS_BIN, VFMAX},
+    {::Op::FMin, VL_FLOAT | VL_F16, VS_BIN, VFMIN},
+    {::Op::Not, VL_INT | VL_FLOAT | VL_F16, VS_UN, VNOT},
     {::Op::Neg, VL_INT, VS_UN, VNEG},
     {::Op::FNeg, VL_FLOAT | VL_F16, VS_UN, VFNEG},
+    {::Op::FAbs, VL_FLOAT | VL_F16, VS_UN, VFABS},
+    {::Op::FSqrt, VL_FLOAT | VL_F16, VS_UN, VFSQRT},
     {::Op::Shl, VL_INT, VS_SHIFT, VSHL},
     {::Op::ShrL, VL_INT, VS_SHIFT, VUSHR},
     {::Op::ShrA, VL_INT, VS_SHIFT, VSSHR},
@@ -1025,7 +1029,7 @@ struct Sel : ISel {
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || scalarFCmp(c) || c->op == ::Op::VAll; }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || scalarFCmp(c); }
-  bool scalarFCmp(Inst* c) { return isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64); }
+  bool scalarFCmp(Inst* c) { return isFCmp(c->op) && !isVecTy(c->args[0]->ty); }
   bool testsAnd(Inst* a) override {
     Inst* k = isC(a->args[1]) ? a->args[1] : isC(a->args[0]) ? a->args[0]
                                                              : nullptr;
@@ -1663,8 +1667,35 @@ struct Sel : ISel {
       put(vm(sve ? ZCMPGT : VCMGT, v(i), rb, ra, sz));
       break;
     }
-    // SVE: the active lanes reduced into a SIMD register, then moved
+    case ::Op::FEq:
+    case ::Op::FNe:
+    case ::Op::FLt:
+    case ::Op::FLe: {
+      u32 ra = reg(a), rb = reg(b);
+      if (i->op == ::Op::FEq) {
+        put(vm(VFCMEQ, v(i), ra, rb, fsz));
+      } else if (i->op == ::Op::FNe) {
+        u32 eq = newV(RC_VEC);
+        put(vm(VFCMEQ, eq, ra, rb, fsz));
+        put(vu(VNOT, v(i), eq, 0));
+      } else {
+        put(vm(i->op == ::Op::FLt ? VFCMGT : VFCMGE, v(i), rb, ra, fsz));
+      }
+      break;
+    }
+    // SVE: the active lanes reduced into a SIMD register, then moved;
+    // NEON: pairwise faddp for float sum reductions (1x 2d, 2x 4s, 3x 8h)
     case ::Op::VRed: {
+      if (!sve && isVecFloat(t)) {
+        u32 cur = reg(a), steps = t == IT_VF64 ? 1 : t == IT_VF32 ? 2
+                                                                  : 3;
+        for (u32 k = 0; k < steps; k++) {
+          u32 d = k + 1 == steps ? v(i) : newV(RC_VEC);
+          put(vm(VFADDP, d, cur, cur, fsz));
+          cur = d;
+        }
+        break;
+      }
       if (isVecFloat(t)) {
         put(mI(ZFADDV, v(i), reg(a), sz));
         break;
