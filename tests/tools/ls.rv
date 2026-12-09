@@ -11,6 +11,7 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
+import std.time;
 
 struct Opts {
     bool all, almost_all, long_fmt, one_col, dir_only, reverse, sort_size, sort_time, classify;
@@ -135,39 +136,18 @@ fn fmt_mode(u32 mode, *u8 out) {
     out[10] = 0;
 }
 
-// UTC calendar date from Unix seconds (Howard Hinnant's civil-from-days)
 fn fmt_time(i64 sec, *u8 out, isize n) {
-    i64 days = sec / 86400;
-    i64 rem = sec % 86400;
-    if rem < 0 {
-        rem += 86400;
-        days -= 1;
-    }
-    i64 z = days + 719468;
-    i64 era = (if (z >= 0) z else z - 146096) / 146097;
-    i64 doe = z - era * 146097;
-    i64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    i64 yr = yoe + era * 400;
-    i64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    i64 mp = (5 * doy + 2) / 153;
-    i64 da = doy - (153 * mp + 2) / 5 + 1;
-    i64 mo = mp + if (mp < 10) 3 else -9;
-    if (mo <= 2)
-        yr += 1;
-    i64 hh = rem / 3600;
-    i64 mi = (rem % 3600) / 60;
-
+    CivilDate dt = civil_from_epoch(sec);
     const [12]*u8 MON = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     i64 diff = now_sec - sec;
     if (diff < 0)
         diff = -diff;
-    if (diff > 180 * 86400)
-        snprintf(out, n, "%s %2d  %4d", MON[(mo - 1) as isize], da, yr);
+    if (diff > 180 * SECONDS_PER_DAY)
+        snprintf(out, n, "%s %2d  %4d", MON[(dt.month - 1) as isize], dt.day, dt.year);
     else
-        snprintf(out, n, "%s %2d %02d:%02d", MON[(mo - 1) as isize], da, hh, mi);
+        snprintf(out, n, "%s %2d %02d:%02d", MON[(dt.month - 1) as isize], dt.day, dt.hour, dt.min);
 }
 
 fn u8 classify_char(*Stat st) {

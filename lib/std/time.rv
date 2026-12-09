@@ -1,0 +1,67 @@
+// rivr - std.time: UTC civil calendar date and Unix epoch conversions
+// (Howard Hinnant, chrono-Compatible Low-Level Date Algorithms)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub const i64 SECONDS_PER_DAY = 24 * 3600;
+
+const [12]i64 MONTH_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+
+pub struct CivilDate {
+    i64 year, month, day, hour, min, sec, wday, yday;
+}
+
+pub fn bool is_leap_year(i64 y) return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+
+// days since 1970-01-01
+pub fn i64 days_from_civil(i64 y, i64 m, i64 d) {
+    if (m <= 2)
+        y -= 1;
+    i64 era = (if (y >= 0) y else y - 399) / 400;
+    i64 yoe = y - era * 400;
+    i64 doy = (153 * (m + if (m > 2) -3 else 9) + 2) / 5 + d - 1;
+    i64 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+pub fn i64 epoch_from_civil(i64 y, i64 m, i64 d, i64 hh, i64 mm, i64 ss) {
+    days_from_civil(y, m, d) * SECONDS_PER_DAY + hh * 3600 + mm * 60 + ss
+}
+
+// UTC calendar date and time from Unix epoch seconds
+pub fn CivilDate civil_from_epoch(i64 sec) {
+    i64 days = sec / SECONDS_PER_DAY;
+    i64 rem = sec % SECONDS_PER_DAY;
+    if rem < 0 {
+        rem += SECONDS_PER_DAY;
+        days -= 1;
+    }
+    i64 wday = (days + 4) % 7;
+    if (wday < 0)
+        wday += 7;
+
+    i64 z = days + 719468;
+    i64 era = (if (z >= 0) z else z - 146096) / 146097;
+    i64 doe = z - era * 146097;
+    i64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    i64 y = yoe + era * 400;
+    i64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    i64 mp = (5 * doy + 2) / 153;
+    i64 d = doy - (153 * mp + 2) / 5 + 1;
+    i64 m = mp + (if (mp < 10) 3 else -9);
+    if (m <= 2)
+        y += 1;
+
+    i64 yday = MONTH_DAYS[(m - 1) as isize] + d + (if (m > 2 && is_leap_year(y)) 1 else 0);
+    CivilDate dt = {
+        .year = y,
+        .month = m,
+        .day = d,
+        .hour = rem / 3600,
+        .min = rem % 3600 / 60,
+        .sec = rem % 60,
+        .wday = wday,
+        .yday = yday,
+    };
+    dt
+}

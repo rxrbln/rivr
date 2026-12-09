@@ -10,6 +10,7 @@ import std.vector;
 import std.bufio;
 import std.errno;
 import std.args;
+import std.time;
 
 struct Opts {
     bool utc;
@@ -29,8 +30,6 @@ const [7]*u8 WDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const [12]*u8 MONTHS = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-
-const [12]i64 MDAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
 
 fn pad_int(*Writer w, i64 v, isize width, u8 fill) {
     [32]u8 buf;
@@ -70,34 +69,7 @@ fn isize main(isize argc, **u8 argv) {
             fail("clock_gettime: %s", strerror(r));
     }
 
-    // civil_from_days (Howard Hinnant, chrono-Compatible Low-Level Date Algorithms)
-    i64 days = sec / 86400;
-    i64 rem = sec % 86400;
-    if rem < 0 {
-        rem += 86400;
-        days -= 1;
-    }
-    i64 hour = rem / 3600;
-    i64 min = rem % 3600 / 60;
-    i64 s = rem % 60;
-    i64 wday = (days + 4) % 7;
-    if (wday < 0)
-        wday += 7;
-
-    i64 z = days + 719468;
-    i64 era = (if (z >= 0) z else z - 146096) / 146097;
-    i64 doe = z - era * 146097;
-    i64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    i64 y = yoe + era * 400;
-    i64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    i64 mp = (5 * doy + 2) / 153;
-    i64 d = doy - (153 * mp + 2) / 5 + 1;
-    i64 m = mp + (if (mp < 10) 3 else -9);
-    if (m <= 2)
-        y += 1;
-
-    bool leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    i64 yday = MDAYS[(m - 1) as isize] + d + (if (m > 2 && leap) 1 else 0);
+    CivilDate dt = civil_from_epoch(sec);
 
     Writer w(1);
     for (isize i = 0; fmt[i] != 0; i += 1) {
@@ -110,41 +82,41 @@ fn isize main(isize argc, **u8 argv) {
         case '%':
             w.byte('%');
         case 'Y':
-            pad_int(&w, y, 4, '0');
+            pad_int(&w, dt.year, 4, '0');
         case 'm':
-            pad_int(&w, m, 2, '0');
+            pad_int(&w, dt.month, 2, '0');
         case 'd':
-            pad_int(&w, d, 2, '0');
+            pad_int(&w, dt.day, 2, '0');
         case 'e':
-            pad_int(&w, d, 2, ' ');
+            pad_int(&w, dt.day, 2, ' ');
         case 'H':
-            pad_int(&w, hour, 2, '0');
+            pad_int(&w, dt.hour, 2, '0');
         case 'M':
-            pad_int(&w, min, 2, '0');
+            pad_int(&w, dt.min, 2, '0');
         case 'S':
-            pad_int(&w, s, 2, '0');
+            pad_int(&w, dt.sec, 2, '0');
         case 's':
             w.put(sec);
         case 'F':
-            pad_int(&w, y, 4, '0');
+            pad_int(&w, dt.year, 4, '0');
             w.byte('-');
-            pad_int(&w, m, 2, '0');
+            pad_int(&w, dt.month, 2, '0');
             w.byte('-');
-            pad_int(&w, d, 2, '0');
+            pad_int(&w, dt.day, 2, '0');
         case 'T':
-            pad_int(&w, hour, 2, '0');
+            pad_int(&w, dt.hour, 2, '0');
             w.byte(':');
-            pad_int(&w, min, 2, '0');
+            pad_int(&w, dt.min, 2, '0');
             w.byte(':');
-            pad_int(&w, s, 2, '0');
+            pad_int(&w, dt.sec, 2, '0');
         case 'a':
-            w.put(WDAYS[wday as isize]);
+            w.put(WDAYS[dt.wday as isize]);
         case 'b':
-            w.put(MONTHS[(m - 1) as isize]);
+            w.put(MONTHS[(dt.month - 1) as isize]);
         case 'w':
-            w.put(wday);
+            w.put(dt.wday);
         case 'j':
-            pad_int(&w, yday, 3, '0');
+            pad_int(&w, dt.yday, 3, '0');
         case 'Z':
             w.put("UTC");
         default:
