@@ -148,6 +148,9 @@ enum Op : u16 {
   NFMUL,  // d, a, b: f32 lanes
   NMLA,
   NMLS,
+  NMULL,
+  NMLAL,
+  NMLSL,  // d, a, b [, d]: widening mul/mla/mls of low d halves; imm = size | unsigned << 2
   NFMLA,
   NFMLS,  // d, a, b, d: d + a * b, d - a * b (f32: the product rounded)
   NMVN,

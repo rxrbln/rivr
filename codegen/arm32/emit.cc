@@ -94,6 +94,9 @@ static const char* names[OP_COUNT] = {
     "vmul.f32",
     "vmla.i",
     "vmls.i",
+    "vmull",
+    "vmlal",
+    "vmlsl",
     "vmla.f32",
     "vmls.f32",
     "vmvn",
@@ -489,7 +492,10 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case NSHRN: s.cls = OC_VALU; break;
   case NMUL:
   case NMLA:
-  case NMLS: s.cls = OC_VMUL; break;
+  case NMLS:
+  case NMULL:
+  case NMLAL:
+  case NMLSL: s.cls = OC_VMUL; break;
   case NFADD:
   case NFSUB:
   case NFMUL:
@@ -999,6 +1005,14 @@ struct A32Emitter : Emitter {
     case NFMUL: nq(0xF3000D10, d, a, b); break;
     case NMLA:
     case NMLS: nq((m.op == NMLA ? 0xF2000900 : 0xF3000900) | (u32)m.imm << 20, d, a, b); break;
+    case NMULL:
+    case NMLAL:
+    case NMLSL: {
+      static const u32 base[] = {0xF2800C00, 0xF2800800, 0xF2800A00};
+      u32 sz = (u32)m.imm & 3, uns = (u32)m.imm >> 2 & 1;
+      b32(base[m.op - NMULL] | uns << 24 | sz << 20 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(b)));
+      break;
+    }
     case NFMLA: nq(0xF2000D10, d, a, b); break;
     case NFMLS: nq(0xF2200D10, d, a, b); break;
     case NMVN: nq(0xF3B00580, d, Q0, a); break;
@@ -1026,7 +1040,11 @@ struct A32Emitter : Emitter {
     case NMOVL: b32((m.aux ? 0xF2800A10 : 0xF3800A10) | 1u << (19 + (u32)m.imm) | dd(qLow(d)) | dm(qLow(a))); break;
     case NMOVN: b32(0xF3B20200 | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
     case NFOLD: b32(0xF2200110 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(a) + 1)); break;
-    case NSHRN: b32(0xF2800810 | 12u << 16 | dd(qLow(d)) | dm(qLow(a))); break;
+    case NSHRN: {
+      u32 es = m.aux & 63, imm6 = 2 * es - (u32)m.imm;
+      b32((m.aux & 64 ? 0xF2800850 : 0xF2800810) | imm6 << 16 | dd(qLow(d)) | dm(qLow(a)));
+      break;
+    }
     case VMOVRRD: w(AL, 0x0C500B10 | m.r[1] << 16 | d << 12 | dm(qLow(m.r[2]))); break;
     case CLZ: w(AL, 0x016F0F10 | d << 12 | a); break;
     case RBIT: w(AL, 0x06FF0F30 | d << 12 | a); break;
