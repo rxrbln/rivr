@@ -2977,7 +2977,27 @@ bool Opt::narrowCompares() {
       Inst *a = i->args[0], *b = i->args[1];
       bool s = extendedFrom(a, 32, true) && extendedFrom(b, 32, true);
       bool z = !s && extendedFrom(a, 32, false) && extendedFrom(b, 32, false);
-      if (!s && !z)
+      // range check (x + c) <u k or <=u k (or swapped) where x is 32-bit
+      // extended and [lo, hi] fits in its 32-bit range: 32-bit compare matches
+      auto range32 = [&](Inst* sum, Inst* kc, bool strict) {
+        if (sum->op != Op::Add || !isC(kc) || kc->imm < (strict ? 1 : 0))
+          return false;
+        Inst* x = isC(sum->args[1]) ? sum->args[0] : isC(sum->args[0]) ? sum->args[1]
+                                                                       : nullptr;
+        if (!x)
+          return false;
+        i64 c = (x == sum->args[0] ? sum->args[1] : sum->args[0])->imm;
+        u64 span = (u64)(strict ? kc->imm - 1 : kc->imm);
+        if (span > 0xffffffffull)
+          return false;
+        if (extendedFrom(x, 32, true) && c >= -0x7fffffffll && c <= 0x80000000ll && -c + (i64)span <= 0x7fffffffll)
+          return true;
+        u64 lo = 0ull - (u64)c;
+        return extendedFrom(x, 32, false) && lo <= 0xffffffffull && lo + span <= 0xffffffffull;
+      };
+      if (!s && !z &&
+          !((i->op == Op::LeU || i->op == Op::LtU) &&
+            (range32(a, b, i->op == Op::LtU) || range32(b, a, i->op == Op::LeU))))
         continue;
       if (z && i->op == Op::LtS)
         i->op = Op::LtU;
