@@ -1,0 +1,1487 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/jq.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// jq: lightweight JSON processor, as jq
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+enum ValKind { VNull, VBool, VNum, VStr, VArr, VObj }
+
+struct Pair {
+    i32 key, val;
+}
+
+struct Val {
+    ValKind kind;
+    bool b;
+    f64 num;
+    isize off, len;
+}
+
+struct Store {
+    Vec<Val> vals;
+    String strs;
+    Vec<i32> elems;
+    Vec<Pair> pairs;
+
+    fn i32 add_null() {
+        Val v = { .kind = ValKind.VNull };
+        vals.push(v);
+        (vals.len() - 1) as i32
+    }
+
+    fn i32 add_bool(bool b) {
+        Val v = { .kind = ValKind.VBool, .b = b };
+        vals.push(v);
+        (vals.len() - 1) as i32
+    }
+
+    fn i32 add_num(f64 x) {
+        Val v = { .kind = ValKind.VNum, .num = x };
+        vals.push(v);
+        (vals.len() - 1) as i32
+    }
+
+    fn i32 add_num_raw(f64 x, Str raw) {
+        isize off = strs.len();
+        strs.append(raw);
+        Val v = { .kind = ValKind.VNum, .num = x, .off = off, .len = raw.n };
+        vals.push(v);
+        (vals.len() - 1) as i32
+    }
+
+    fn i32 add_str(Str s) {
+        isize off = strs.len();
+        strs.append(s);
+        Val v = { .kind = ValKind.VStr, .off = off, .len = s.n };
+        vals.push(v);
+        (vals.len() - 1) as i32
+    }
+
+    fn i32 add_arr(*Vec<i32> items) {
+        isize off = elems.len();
+        for (isize i = 0; i < items.len(); i += 1)
+            elems.push(*items.at(i));
+        Val v = { .kind = ValKind.VArr, .off = off, .len = items.len() };
+        vals.push(v);
+        (vals.len() - 1) as i32
+    }
+
+    fn i32 add_obj(*Vec<Pair> ps) {
+        isize off = pairs.len();
+        for (isize i = 0; i < ps.len(); i += 1)
+            pairs.push(*ps.at(i));
+        Val v = { .kind = ValKind.VObj, .off = off, .len = ps.len() };
+        vals.push(v);
+        (vals.len() - 1) as i32
+    }
+
+    fn Str str_of(i32 id) {
+        *Val v = vals.at(id as isize);
+        Str s(&strs.c()[v.off], v.len);
+        s
+    }
+
+    fn bool str_eq(i32 id, Str o) {
+        Str s = str_of(id);
+        s.eq(o)
+    }
+
+    fn i32 str_cmp(i32 a, i32 b) {
+        Str sa = str_of(a), sb = str_of(b);
+        sa.cmp(sb)
+    }
+}
+
+// --- JSON parser (RFC 8259) ---
+
+struct JParser {
+    *u8 p;
+    isize n, i;
+    *Store st;
+
+    fn skip_ws() {
+        while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r' || p[i] == '\n'))
+            i += 1;
+    }
+
+    fn bool eof() {
+        skip_ws();
+        i >= n
+    }
+
+    fn i32 parse_val() {
+        skip_ws();
+        if (i >= n)
+            fail("parse error: unexpected end of input");
+        u8 c = p[i];
+        if (c == 'n')
+            return parse_lit("null", st.add_null());
+        if (c == 't')
+            return parse_lit("true", st.add_bool(true));
+        if (c == 'f')
+            return parse_lit("false", st.add_bool(false));
+        if (c == '"')
+            return parse_str();
+        if (c == '[')
+            return parse_arr();
+        if (c == '{')
+            return parse_obj();
+        if (c == '-' || is_digit(c))
+            return parse_num();
+        fail("parse error: unexpected character '%c'", c);
+        0
+    }
+
+    fn i32 parse_lit(*u8 lit, i32 id) {
+        isize k = strlen(lit) as isize;
+        if (i + k > n || !mem_eq(&p[i], lit, k))
+            fail("parse error: invalid literal");
+        i += k;
+        id
+    }
+
+    fn i32 hex4() {
+        if (i + 4 > n)
+            fail("parse error: truncated \\u escape");
+        i32 v = 0;
+        for (isize k = 0; k < 4; k += 1) {
+            u8 c = p[i + k];
+            i32 d = -1;
+            if (c >= '0' && c <= '9')
+                d = (c - '0') as i32;
+            else if (c >= 'a' && c <= 'f')
+                d = (c - 'a' + 10) as i32;
+            else if (c >= 'A' && c <= 'F')
+                d = (c - 'A' + 10) as i32;
+            if (d < 0)
+                fail("parse error: invalid \\u hex digit");
+            v = (v << 4) | d;
+        }
+        i += 4;
+        v
+    }
+
+    static fn push_utf8(*String out, i32 cp) {
+        if cp < 0x80 {
+            out.push(cp as u8);
+        } else if cp < 0x800 {
+            out.push((0xc0 | (cp >> 6)) as u8);
+            out.push((0x80 | (cp & 0x3f)) as u8);
+        } else if cp < 0x10000 {
+            out.push((0xe0 | (cp >> 12)) as u8);
+            out.push((0x80 | ((cp >> 6) & 0x3f)) as u8);
+            out.push((0x80 | (cp & 0x3f)) as u8);
+        } else {
+            out.push((0xf0 | (cp >> 18)) as u8);
+            out.push((0x80 | ((cp >> 12) & 0x3f)) as u8);
+            out.push((0x80 | ((cp >> 6) & 0x3f)) as u8);
+            out.push((0x80 | (cp & 0x3f)) as u8);
+        }
+    }
+
+    fn i32 parse_str() {
+        i += 1;  // '"'
+        String s;
+        while i < n {
+            u8 c = p[i];
+            i += 1;
+            if (c == '"')
+                return st.add_str(s.view());
+            if (c < 0x20)
+                fail("parse error: unescaped control character in string");
+            if c != '\\' {
+                s.push(c);
+                continue;
+            }
+            if (i >= n)
+                fail("parse error: unterminated escape");
+            u8 e = p[i];
+            i += 1;
+            if e == '"' || e == '\\' || e == '/' {
+                s.push(e);
+            } else if e == 'b' {
+                s.push(8);
+            } else if e == 'f' {
+                s.push(12);
+            } else if e == 'n' {
+                s.push('\n');
+            } else if e == 'r' {
+                s.push('\r');
+            } else if e == 't' {
+                s.push('\t');
+            } else if e == 'u' {
+                i32 cp = hex4();
+                if cp >= 0xd800 && cp <= 0xdbff {
+                    if i + 2 <= n && p[i] == '\\' && p[i + 1] == 'u' {
+                        i += 2;
+                        i32 lo = hex4();
+                        if (lo >= 0xdc00 && lo <= 0xdfff)
+                            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                    }
+                }
+                push_utf8(&s, cp);
+            } else {
+                fail("parse error: invalid escape '\\%c'", e);
+            }
+        }
+        fail("parse error: unterminated string");
+        0
+    }
+
+    fn i32 parse_num() {
+        isize st_pos = i;
+        bool neg = false;
+        if p[i] == '-' {
+            neg = true;
+            i += 1;
+        }
+        if (i >= n || !is_digit(p[i]))
+            fail("parse error: invalid number");
+        f64 v = 0.0;
+        if p[i] == '0' {
+            i += 1;
+        } else {
+            while i < n && is_digit(p[i]) {
+                v = v * 10.0 + (p[i] - '0') as f64;
+                i += 1;
+            }
+        }
+        if i < n && p[i] == '.' {
+            i += 1;
+            if (i >= n || !is_digit(p[i]))
+                fail("parse error: invalid fraction");
+            f64 scale = 0.1;
+            while i < n && is_digit(p[i]) {
+                v += (p[i] - '0') as f64 * scale;
+                scale *= 0.1;
+                i += 1;
+            }
+        }
+        bool has_exp = false;
+        if i < n && (p[i] == 'e' || p[i] == 'E') {
+            has_exp = true;
+            i += 1;
+            bool eneg = false;
+            if i < n && (p[i] == '+' || p[i] == '-') {
+                eneg = p[i] == '-';
+                i += 1;
+            }
+            if (i >= n || !is_digit(p[i]))
+                fail("parse error: invalid exponent");
+            i32 exp = 0;
+            while i < n && is_digit(p[i]) {
+                if (exp < 1000)
+                    exp = exp * 10 + (p[i] - '0') as i32;
+                i += 1;
+            }
+            f64 p10 = 1.0, base = 10.0;
+            i32 e = exp;
+            while e > 0 {
+                if ((e & 1) != 0)
+                    p10 *= base;
+                base *= base;
+                e >>= 1;
+            }
+            v = if (eneg) v / p10 else v * p10;
+        }
+        if (neg)
+            v = -v;
+        if has_exp {
+            // preserve exact text unless simple exponent; jq normalizes exponents
+            return st.add_num(v);
+        }
+        Str raw(&p[st_pos], i - st_pos);
+        st.add_num_raw(v, raw)
+    }
+
+    fn i32 parse_arr() {
+        i += 1;  // '['
+        skip_ws();
+        Vec<i32> items;
+        if i < n && p[i] == ']' {
+            i += 1;
+            return st.add_arr(&items);
+        }
+        while true {
+            items.push(parse_val());
+            skip_ws();
+            if i < n && p[i] == ',' {
+                i += 1;
+                continue;
+            }
+            if i < n && p[i] == ']' {
+                i += 1;
+                return st.add_arr(&items);
+            }
+            fail("parse error: expected ',' or ']'");
+        }
+        0
+    }
+
+    fn i32 parse_obj() {
+        i += 1;  // '{'
+        skip_ws();
+        Vec<Pair> ps;
+        if i < n && p[i] == '}' {
+            i += 1;
+            return st.add_obj(&ps);
+        }
+        while true {
+            skip_ws();
+            if (i >= n || p[i] != '"')
+                fail("parse error: expected string key");
+            i32 k = parse_str();
+            skip_ws();
+            if (i >= n || p[i] != ':')
+                fail("parse error: expected ':'");
+            i += 1;
+            i32 v = parse_val();
+            Str ks = st.str_of(k);
+            bool dup = false;
+            for (isize j = 0; j < ps.len(); j += 1) {
+                if st.str_eq(ps.at(j).key, ks) {
+                    ps.at(j).val = v;
+                    dup = true;
+                    break;
+                }
+            }
+            if !dup {
+                Pair pr = { .key = k, .val = v };
+                ps.push(pr);
+            }
+            skip_ws();
+            if i < n && p[i] == ',' {
+                i += 1;
+                continue;
+            }
+            if i < n && p[i] == '}' {
+                i += 1;
+                return st.add_obj(&ps);
+            }
+            fail("parse error: expected ',' or '}'");
+        }
+        0
+    }
+}
+
+// --- Filter AST & parser ---
+
+enum EKind { EId, ELit, EField, EIndex, ESlice, EIter, EPipe, EComma, EArr, EObj, ECall, EBin, EUn }
+
+enum BinOp { OpOr, OpAnd, OpEq, OpNe, OpLt, OpLe, OpGt, OpGe, OpAdd, OpSub, OpMul, OpDiv }
+
+enum Builtin { BKeys, BKeysUnsorted, BLength, BType, BEmpty, BNot, BMap, BSelect, BHas }
+
+struct ObjEntry {
+    i32 key_expr, val_expr;
+    i32 key_val;  // static VStr ID when key_expr < 0
+}
+
+struct Expr {
+    EKind kind;
+    i32 a, b, c;
+    BinOp op;
+    Builtin fn_id;
+    isize off, len;
+}
+
+struct Prog {
+    Vec<Expr> exprs;
+    Vec<ObjEntry> entries;
+
+    fn i32 push(Expr e) {
+        exprs.push(e);
+        (exprs.len() - 1) as i32
+    }
+}
+
+fn bool is_ident_start(u8 c) return is_alpha(c) || c == '_';
+fn bool is_ident_char(u8 c) return is_alnum(c) || c == '_';
+
+struct FParser {
+    *u8 p;
+    isize n, i;
+    *Store st;
+    *Prog pr;
+
+    fn skip_ws() {
+        while (i < n && is_space(p[i]))
+            i += 1;
+    }
+
+    fn bool peek_kw(*u8 kw) {
+        skip_ws();
+        isize k = strlen(kw) as isize;
+        if (i + k > n || !mem_eq(&p[i], kw, k))
+            return false;
+        i + k == n || !is_ident_char(p[i + k])
+    }
+
+    fn bool eat_kw(*u8 kw) {
+        if (!peek_kw(kw))
+            return false;
+        i += strlen(kw) as isize;
+        true
+    }
+
+    fn bool eat_str(*u8 s) {
+        skip_ws();
+        isize k = strlen(s) as isize;
+        if (i + k > n || !mem_eq(&p[i], s, k))
+            return false;
+        i += k;
+        true
+    }
+
+    fn bool eat_ch(u8 c) {
+        skip_ws();
+        if i < n && p[i] == c {
+            i += 1;
+            return true;
+        }
+        false
+    }
+
+    fn i32 parse_pipe() {
+        i32 lhs = parse_comma();
+        while eat_ch('|') {
+            i32 rhs = parse_comma();
+            Expr e = { .kind = EKind.EPipe, .a = lhs, .b = rhs };
+            lhs = pr.push(e);
+        }
+        lhs
+    }
+
+    fn i32 parse_comma() {
+        i32 lhs = parse_or();
+        while eat_ch(',') {
+            i32 rhs = parse_or();
+            Expr e = { .kind = EKind.EComma, .a = lhs, .b = rhs };
+            lhs = pr.push(e);
+        }
+        lhs
+    }
+
+    fn i32 parse_or() {
+        i32 lhs = parse_and();
+        while eat_kw("or") {
+            i32 rhs = parse_and();
+            Expr e = { .kind = EKind.EBin, .a = lhs, .b = rhs, .op = BinOp.OpOr };
+            lhs = pr.push(e);
+        }
+        lhs
+    }
+
+    fn i32 parse_and() {
+        i32 lhs = parse_cmp();
+        while eat_kw("and") {
+            i32 rhs = parse_cmp();
+            Expr e = { .kind = EKind.EBin, .a = lhs, .b = rhs, .op = BinOp.OpAnd };
+            lhs = pr.push(e);
+        }
+        lhs
+    }
+
+    fn i32 parse_cmp() {
+        i32 lhs = parse_add();
+        while true {
+            BinOp op = BinOp.OpEq;
+            if (eat_str("=="))
+                op = BinOp.OpEq;
+            else if (eat_str("!="))
+                op = BinOp.OpNe;
+            else if (eat_str("<="))
+                op = BinOp.OpLe;
+            else if (eat_str(">="))
+                op = BinOp.OpGe;
+            else if (eat_ch('<'))
+                op = BinOp.OpLt;
+            else if (eat_ch('>'))
+                op = BinOp.OpGt;
+            else
+                break;
+            i32 rhs = parse_add();
+            Expr e = { .kind = EKind.EBin, .a = lhs, .b = rhs, .op = op };
+            lhs = pr.push(e);
+        }
+        lhs
+    }
+
+    fn i32 parse_add() {
+        i32 lhs = parse_mul();
+        while true {
+            BinOp op = BinOp.OpAdd;
+            if (eat_ch('+'))
+                op = BinOp.OpAdd;
+            else if (eat_ch('-'))
+                op = BinOp.OpSub;
+            else
+                break;
+            i32 rhs = parse_mul();
+            Expr e = { .kind = EKind.EBin, .a = lhs, .b = rhs, .op = op };
+            lhs = pr.push(e);
+        }
+        lhs
+    }
+
+    fn i32 parse_mul() {
+        i32 lhs = parse_unary();
+        while true {
+            BinOp op = BinOp.OpMul;
+            if (eat_ch('*'))
+                op = BinOp.OpMul;
+            else if (eat_ch('/'))
+                op = BinOp.OpDiv;
+            else
+                break;
+            i32 rhs = parse_unary();
+            Expr e = { .kind = EKind.EBin, .a = lhs, .b = rhs, .op = op };
+            lhs = pr.push(e);
+        }
+        lhs
+    }
+
+    fn i32 parse_unary() {
+        if eat_ch('-') {
+            i32 x = parse_unary();
+            Expr e = { .kind = EKind.EUn, .a = x };
+            return pr.push(e);
+        }
+        parse_postfix()
+    }
+
+    fn i32 parse_str_lit() {
+        JParser jp = { .p = p, .n = n, .i = i, .st = st };
+        i32 id = jp.parse_str();
+        i = jp.i;
+        id
+    }
+
+    fn i32 parse_num_lit() {
+        JParser jp = { .p = p, .n = n, .i = i, .st = st };
+        i32 id = jp.parse_num();
+        i = jp.i;
+        id
+    }
+
+    fn i32 parse_field_name() {
+        if (i < n && p[i] == '"')
+            return parse_str_lit();
+        if (i >= n || !is_ident_start(p[i]))
+            fail("compile error: expected field name");
+        isize st_pos = i;
+        while (i < n && is_ident_char(p[i]))
+            i += 1;
+        Str name(&p[st_pos], i - st_pos);
+        st.add_str(name)
+    }
+
+    fn i32 parse_bracket(i32 base) {
+        i += 1;  // '['
+        skip_ws();
+        if i < n && p[i] == ']' {
+            i += 1;
+            Expr e = { .kind = EKind.EIter, .a = base };
+            return pr.push(e);
+        }
+        if i < n && p[i] == ':' {
+            i += 1;
+            skip_ws();
+            i32 end_e = -1;
+            if (i < n && p[i] != ']')
+                end_e = parse_pipe();
+            if (!eat_ch(']'))
+                fail("compile error: expected ']'");
+            Expr e = { .kind = EKind.ESlice, .a = base, .b = -1, .c = end_e };
+            return pr.push(e);
+        }
+        i32 first = parse_pipe();
+        if eat_ch(':') {
+            skip_ws();
+            i32 end_e = -1;
+            if (i < n && p[i] != ']')
+                end_e = parse_pipe();
+            if (!eat_ch(']'))
+                fail("compile error: expected ']'");
+            Expr e = { .kind = EKind.ESlice, .a = base, .b = first, .c = end_e };
+            return pr.push(e);
+        }
+        if (!eat_ch(']'))
+            fail("compile error: expected ']'");
+        Expr e = { .kind = EKind.EIndex, .a = base, .b = first };
+        pr.push(e)
+    }
+
+    fn i32 parse_postfix() {
+        i32 base = parse_primary();
+        while true {
+            skip_ws();
+            if i < n && p[i] == '.' {
+                i += 1;
+                i32 key_id = parse_field_name();
+                Expr e = { .kind = EKind.EField, .a = base, .b = key_id };
+                base = pr.push(e);
+            } else if i < n && p[i] == '[' {
+                base = parse_bracket(base);
+            } else {
+                break;
+            }
+        }
+        base
+    }
+
+    fn i32 parse_obj_expr() {
+        i += 1;  // '{'
+        skip_ws();
+        Vec<ObjEntry> local;
+        if i < n && p[i] == '}' {
+            i += 1;
+            Expr e = { .kind = EKind.EObj, .off = pr.entries.len(), .len = 0 };
+            return pr.push(e);
+        }
+        while true {
+            skip_ws();
+            ObjEntry ent = { .key_expr = -1, .val_expr = -1, .key_val = -1 };
+            if i < n && p[i] == '(' {
+                i += 1;
+                ent.key_expr = parse_pipe();
+                if (!eat_ch(')'))
+                    fail("compile error: expected ')'");
+                if (!eat_ch(':'))
+                    fail("compile error: expected ':'");
+                ent.val_expr = parse_or();
+            } else if i < n && p[i] == '"' {
+                ent.key_val = parse_str_lit();
+                if eat_ch(':') {
+                    ent.val_expr = parse_or();
+                } else {
+                    Expr id_e = { .kind = EKind.EId };
+                    i32 id_idx = pr.push(id_e);
+                    Expr f_e = { .kind = EKind.EField, .a = id_idx, .b = ent.key_val };
+                    ent.val_expr = pr.push(f_e);
+                }
+            } else if i < n && is_ident_start(p[i]) {
+                ent.key_val = parse_field_name();
+                if eat_ch(':') {
+                    ent.val_expr = parse_or();
+                } else {
+                    Expr id_e = { .kind = EKind.EId };
+                    i32 id_idx = pr.push(id_e);
+                    Expr f_e = { .kind = EKind.EField, .a = id_idx, .b = ent.key_val };
+                    ent.val_expr = pr.push(f_e);
+                }
+            } else {
+                fail("compile error: invalid object key");
+            }
+            local.push(ent);
+            if (eat_ch(','))
+                continue;
+            if (eat_ch('}'))
+                break;
+            fail("compile error: expected ',' or '}'");
+        }
+        isize off = pr.entries.len();
+        for (isize j = 0; j < local.len(); j += 1)
+            pr.entries.push(*local.at(j));
+        Expr e = { .kind = EKind.EObj, .off = off, .len = local.len() };
+        pr.push(e)
+    }
+
+    fn i32 parse_primary() {
+        skip_ws();
+        if (i >= n)
+            fail("compile error: unexpected end of filter");
+        u8 c = p[i];
+        if c == '.' {
+            i += 1;
+            Expr id_e = { .kind = EKind.EId };
+            i32 base = pr.push(id_e);
+            if i < n && (is_ident_start(p[i]) || p[i] == '"') {
+                i32 key_id = parse_field_name();
+                Expr fe = { .kind = EKind.EField, .a = base, .b = key_id };
+                return pr.push(fe);
+            }
+            return base;
+        }
+        if c == '(' {
+            i += 1;
+            i32 inner = parse_pipe();
+            if (!eat_ch(')'))
+                fail("compile error: expected ')'");
+            return inner;
+        }
+        if c == '[' {
+            i += 1;
+            skip_ws();
+            if i < n && p[i] == ']' {
+                i += 1;
+                Expr e = { .kind = EKind.EArr, .a = -1 };
+                return pr.push(e);
+            }
+            i32 inner = parse_pipe();
+            if (!eat_ch(']'))
+                fail("compile error: expected ']'");
+            Expr e = { .kind = EKind.EArr, .a = inner };
+            return pr.push(e);
+        }
+        if (c == '{')
+            return parse_obj_expr();
+        if c == '"' {
+            Expr e = { .kind = EKind.ELit, .a = parse_str_lit() };
+            return pr.push(e);
+        }
+        if is_digit(c) {
+            Expr e = { .kind = EKind.ELit, .a = parse_num_lit() };
+            return pr.push(e);
+        }
+        if eat_kw("null") {
+            Expr e = { .kind = EKind.ELit, .a = st.add_null() };
+            return pr.push(e);
+        }
+        if eat_kw("true") {
+            Expr e = { .kind = EKind.ELit, .a = st.add_bool(true) };
+            return pr.push(e);
+        }
+        if eat_kw("false") {
+            Expr e = { .kind = EKind.ELit, .a = st.add_bool(false) };
+            return pr.push(e);
+        }
+        if is_ident_start(c) {
+            isize st_pos = i;
+            while (i < n && is_ident_char(p[i]))
+                i += 1;
+            Str name(&p[st_pos], i - st_pos);
+            if name.eq_c("keys") {
+                Expr e = { .kind = EKind.ECall, .fn_id = Builtin.BKeys };
+                return pr.push(e);
+            }
+            if name.eq_c("keys_unsorted") {
+                Expr e = { .kind = EKind.ECall, .fn_id = Builtin.BKeysUnsorted };
+                return pr.push(e);
+            }
+            if name.eq_c("length") {
+                Expr e = { .kind = EKind.ECall, .fn_id = Builtin.BLength };
+                return pr.push(e);
+            }
+            if name.eq_c("type") {
+                Expr e = { .kind = EKind.ECall, .fn_id = Builtin.BType };
+                return pr.push(e);
+            }
+            if name.eq_c("empty") {
+                Expr e = { .kind = EKind.ECall, .fn_id = Builtin.BEmpty };
+                return pr.push(e);
+            }
+            if name.eq_c("not") {
+                Expr e = { .kind = EKind.ECall, .fn_id = Builtin.BNot };
+                return pr.push(e);
+            }
+            if name.eq_c("map") || name.eq_c("select") || name.eq_c("has") {
+                if (!eat_ch('('))
+                    fail("compile error: expected '(' after '%.*s'", name.n, name.p);
+                i32 arg = parse_pipe();
+                if (!eat_ch(')'))
+                    fail("compile error: expected ')'");
+                Builtin b = Builtin.BMap;
+                if (name.eq_c("select"))
+                    b = Builtin.BSelect;
+                else if (name.eq_c("has"))
+                    b = Builtin.BHas;
+                Expr e = { .kind = EKind.ECall, .a = arg, .fn_id = b };
+                return pr.push(e);
+            }
+            fail("compile error: unknown function '%.*s'", name.n, name.p);
+        }
+        fail("compile error: unexpected token '%c'", c);
+        0
+    }
+}
+
+// --- Comparison & sorting ---
+
+*Store sort_st;
+
+fn bool less_str_id(*i32 a, *i32 b) {
+    sort_st.str_cmp(*a, *b) < 0
+}
+
+fn bool less_pair_key(*Pair a, *Pair b) {
+    sort_st.str_cmp(a.key, b.key) < 0
+}
+
+fn i32 val_rank(*Store st, i32 id) {
+    *Val v = st.vals.at(id as isize);
+    switch v.kind {
+    case ValKind.VNull:
+        return 0;
+    case ValKind.VBool:
+        return if (v.b) 2 else 1;
+    case ValKind.VNum:
+        return 3;
+    case ValKind.VStr:
+        return 4;
+    case ValKind.VArr:
+        return 5;
+    case ValKind.VObj:
+        return 6;
+    }
+    0
+}
+
+fn i32 val_cmp(*Store st, i32 a, i32 b) {
+    i32 ra = val_rank(st, a), rb = val_rank(st, b);
+    if (ra != rb)
+        return if (ra < rb) -1 else 1;
+    *Val va = st.vals.at(a as isize);
+    *Val vb = st.vals.at(b as isize);
+    switch va.kind {
+    case ValKind.VNull, ValKind.VBool:
+        return 0;
+    case ValKind.VNum:
+        return if (va.num < vb.num) -1 else if (va.num > vb.num) 1 else 0;
+    case ValKind.VStr:
+        return st.str_cmp(a, b);
+    case ValKind.VArr:
+        isize k = min(va.len, vb.len);
+        for (isize i = 0; i < k; i += 1) {
+            i32 d = val_cmp(st, *st.elems.at(va.off + i), *st.elems.at(vb.off + i));
+            if (d != 0)
+                return d;
+        }
+        return if (va.len < vb.len) -1 else if (va.len > vb.len) 1 else 0;
+    case ValKind.VObj:
+        Vec<Pair> pa, pb;
+        for (isize i = 0; i < va.len; i += 1)
+            pa.push(*st.pairs.at(va.off + i));
+        for (isize i = 0; i < vb.len; i += 1)
+            pb.push(*st.pairs.at(vb.off + i));
+        sort_st = st;
+        sort(pa.data(), pa.len(), less_pair_key);
+        sort(pb.data(), pb.len(), less_pair_key);
+        isize k = min(pa.len(), pb.len());
+        for (isize i = 0; i < k; i += 1) {
+            i32 d = st.str_cmp(pa.at(i).key, pb.at(i).key);
+            if (d != 0)
+                return d;
+        }
+        if (pa.len() != pb.len())
+            return if (pa.len() < pb.len()) -1 else 1;
+        for (isize i = 0; i < k; i += 1) {
+            i32 d = val_cmp(st, pa.at(i).val, pb.at(i).val);
+            if (d != 0)
+                return d;
+        }
+        return 0;
+    }
+    0
+}
+
+fn bool is_truthy(*Store st, i32 id) {
+    *Val v = st.vals.at(id as isize);
+    if (v.kind == ValKind.VNull)
+        return false;
+    if (v.kind == ValKind.VBool)
+        return v.b;
+    true
+}
+
+// --- Evaluator ---
+
+fn i32 obj_get(*Store st, i32 obj_id, Str key) {
+    *Val v = st.vals.at(obj_id as isize);
+    if (v.kind == ValKind.VNull)
+        return st.add_null();
+    if (v.kind != ValKind.VObj)
+        fail("Cannot index non-object with string");
+    for (isize i = 0; i < v.len; i += 1) {
+        *Pair pr = st.pairs.at(v.off + i);
+        if (st.str_eq(pr.key, key))
+            return pr.val;
+    }
+    st.add_null()
+}
+
+fn i32 arr_get(*Store st, i32 arr_id, i64 idx) {
+    *Val v = st.vals.at(arr_id as isize);
+    if (v.kind == ValKind.VNull)
+        return st.add_null();
+    if (v.kind != ValKind.VArr)
+        fail("Cannot index non-array with number");
+    isize i = idx as isize;
+    if (i < 0)
+        i += v.len;
+    if (i < 0 || i >= v.len)
+        return st.add_null();
+    *st.elems.at(v.off + i)
+}
+
+fn i32 val_slice(*Store st, i32 id, i32 s_id, i32 e_id) {
+    *Val v = st.vals.at(id as isize);
+    if (v.kind == ValKind.VNull)
+        return st.add_null();
+    if (v.kind != ValKind.VArr && v.kind != ValKind.VStr)
+        fail("Cannot slice non-array/string");
+    isize len = v.len;
+    isize lo = 0, hi = len;
+    if s_id >= 0 && st.vals.at(s_id as isize).kind != ValKind.VNull {
+        lo = st.vals.at(s_id as isize).num as isize;
+        if (lo < 0)
+            lo += len;
+    }
+    if e_id >= 0 && st.vals.at(e_id as isize).kind != ValKind.VNull {
+        hi = st.vals.at(e_id as isize).num as isize;
+        if (hi < 0)
+            hi += len;
+    }
+    lo = max(0, min(lo, len));
+    hi = max(lo, min(hi, len));
+    if v.kind == ValKind.VStr {
+        Str s = st.str_of(id);
+        return st.add_str(s.slice(lo, hi));
+    }
+    Vec<i32> items;
+    for (isize i = lo; i < hi; i += 1)
+        items.push(*st.elems.at(v.off + i));
+    st.add_arr(&items)
+}
+
+fn i32 eval_bin(*Store st, BinOp op, i32 a, i32 b) {
+    switch op {
+    case BinOp.OpOr:
+        return st.add_bool(is_truthy(st, a) || is_truthy(st, b));
+    case BinOp.OpAnd:
+        return st.add_bool(is_truthy(st, a) && is_truthy(st, b));
+    case BinOp.OpEq:
+        return st.add_bool(val_cmp(st, a, b) == 0);
+    case BinOp.OpNe:
+        return st.add_bool(val_cmp(st, a, b) != 0);
+    case BinOp.OpLt:
+        return st.add_bool(val_cmp(st, a, b) < 0);
+    case BinOp.OpLe:
+        return st.add_bool(val_cmp(st, a, b) <= 0);
+    case BinOp.OpGt:
+        return st.add_bool(val_cmp(st, a, b) > 0);
+    case BinOp.OpGe:
+        return st.add_bool(val_cmp(st, a, b) >= 0);
+    case BinOp.OpAdd:
+        Val va = *st.vals.at(a as isize), vb = *st.vals.at(b as isize);
+        if (va.kind == ValKind.VNull)
+            return b;
+        if (vb.kind == ValKind.VNull)
+            return a;
+        if (va.kind == ValKind.VNum && vb.kind == ValKind.VNum)
+            return st.add_num(va.num + vb.num);
+        if va.kind == ValKind.VStr && vb.kind == ValKind.VStr {
+            String s;
+            s.append(st.str_of(a));
+            s.append(st.str_of(b));
+            return st.add_str(s.view());
+        }
+        if va.kind == ValKind.VArr && vb.kind == ValKind.VArr {
+            Vec<i32> items;
+            for (isize i = 0; i < va.len; i += 1)
+                items.push(*st.elems.at(va.off + i));
+            for (isize i = 0; i < vb.len; i += 1)
+                items.push(*st.elems.at(vb.off + i));
+            return st.add_arr(&items);
+        }
+        if va.kind == ValKind.VObj && vb.kind == ValKind.VObj {
+            Vec<Pair> ps;
+            for (isize i = 0; i < va.len; i += 1)
+                ps.push(*st.pairs.at(va.off + i));
+            for (isize i = 0; i < vb.len; i += 1) {
+                Pair bp = *st.pairs.at(vb.off + i);
+                Str bk = st.str_of(bp.key);
+                bool found = false;
+                for (isize j = 0; j < ps.len(); j += 1) {
+                    if st.str_eq(ps.at(j).key, bk) {
+                        ps.at(j).val = bp.val;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                    ps.push(bp);
+            }
+            return st.add_obj(&ps);
+        }
+        fail("cannot add values of incompatible types");
+    case BinOp.OpSub:
+        Val va = *st.vals.at(a as isize), vb = *st.vals.at(b as isize);
+        if (va.kind == ValKind.VNum && vb.kind == ValKind.VNum)
+            return st.add_num(va.num - vb.num);
+        if va.kind == ValKind.VArr && vb.kind == ValKind.VArr {
+            Vec<i32> items;
+            for (isize i = 0; i < va.len; i += 1) {
+                i32 x = *st.elems.at(va.off + i);
+                bool rm = false;
+                for (isize j = 0; j < vb.len; j += 1) {
+                    if val_cmp(st, x, *st.elems.at(vb.off + j)) == 0 {
+                        rm = true;
+                        break;
+                    }
+                }
+                if (!rm)
+                    items.push(x);
+            }
+            return st.add_arr(&items);
+        }
+        fail("cannot subtract values of incompatible types");
+    case BinOp.OpMul:
+        Val va = *st.vals.at(a as isize), vb = *st.vals.at(b as isize);
+        if (va.kind == ValKind.VNum && vb.kind == ValKind.VNum)
+            return st.add_num(va.num * vb.num);
+        fail("cannot multiply values of incompatible types");
+    case BinOp.OpDiv:
+        Val va = *st.vals.at(a as isize), vb = *st.vals.at(b as isize);
+        if va.kind == ValKind.VNum && vb.kind == ValKind.VNum {
+            if (vb.num == 0.0)
+                fail("number cannot be divided because the divisor is zero");
+            return st.add_num(va.num / vb.num);
+        }
+        fail("cannot divide values of incompatible types");
+    }
+    0
+}
+
+fn eval_obj(*Store st, *Prog pr, isize off, isize len, isize idx, i32 cur, *Vec<Pair> acc,
+        *Vec<i32> out) {
+    if idx == len {
+        out.push(st.add_obj(acc));
+        return;
+    }
+    ObjEntry ent = *pr.entries.at(off + idx);
+    Vec<i32> keys, vals;
+    if (ent.key_expr >= 0)
+        eval(st, pr, ent.key_expr, cur, &keys);
+    else
+        keys.push(ent.key_val);
+    eval(st, pr, ent.val_expr, cur, &vals);
+    for (isize ki = 0; ki < keys.len(); ki += 1) {
+        i32 k = *keys.at(ki);
+        if (st.vals.at(k as isize).kind != ValKind.VStr)
+            fail("Cannot use non-string as object key");
+        for (isize vi = 0; vi < vals.len(); vi += 1) {
+            isize saved = acc.len();
+            Str ks = st.str_of(k);
+            isize dup = -1;
+            i32 prev_v = 0;
+            for (isize j = 0; j < saved; j += 1) {
+                if st.str_eq(acc.at(j).key, ks) {
+                    dup = j;
+                    prev_v = acc.at(j).val;
+                    acc.at(j).val = *vals.at(vi);
+                    break;
+                }
+            }
+            if dup < 0 {
+                Pair pr_item = { .key = k, .val = *vals.at(vi) };
+                acc.push(pr_item);
+            }
+            eval_obj(st, pr, off, len, idx + 1, cur, acc, out);
+            if (dup >= 0)
+                acc.at(dup).val = prev_v;
+            else
+                acc.truncate(saved);
+        }
+    }
+}
+
+fn eval(*Store st, *Prog pr, i32 eid, i32 cur, *Vec<i32> out) {
+    Expr e = *pr.exprs.at(eid as isize);
+    switch e.kind {
+    case EKind.EId:
+        out.push(cur);
+    case EKind.ELit:
+        out.push(e.a);
+    case EKind.EPipe:
+        Vec<i32> mid;
+        eval(st, pr, e.a, cur, &mid);
+        for (isize i = 0; i < mid.len(); i += 1)
+            eval(st, pr, e.b, *mid.at(i), out);
+    case EKind.EComma:
+        eval(st, pr, e.a, cur, out);
+        eval(st, pr, e.b, cur, out);
+    case EKind.EField:
+        Vec<i32> bases;
+        eval(st, pr, e.a, cur, &bases);
+        Str key = st.str_of(e.b);
+        for (isize i = 0; i < bases.len(); i += 1)
+            out.push(obj_get(st, *bases.at(i), key));
+    case EKind.EIndex:
+        Vec<i32> bases, idxs;
+        eval(st, pr, e.a, cur, &bases);
+        eval(st, pr, e.b, cur, &idxs);
+        for (isize bi = 0; bi < bases.len(); bi += 1) {
+            for (isize ii = 0; ii < idxs.len(); ii += 1) {
+                i32 iv = *idxs.at(ii);
+                Val kv = *st.vals.at(iv as isize);
+                if (kv.kind == ValKind.VStr)
+                    out.push(obj_get(st, *bases.at(bi), st.str_of(iv)));
+                else if (kv.kind == ValKind.VNum)
+                    out.push(arr_get(st, *bases.at(bi), kv.num as i64));
+                else
+                    fail("Cannot index with given key type");
+            }
+        }
+    case EKind.ESlice:
+        Vec<i32> bases, ss, es;
+        eval(st, pr, e.a, cur, &bases);
+        if (e.b >= 0)
+            eval(st, pr, e.b, cur, &ss);
+        else
+            ss.push(-1);
+        if (e.c >= 0)
+            eval(st, pr, e.c, cur, &es);
+        else
+            es.push(-1);
+        for (isize bi = 0; bi < bases.len(); bi += 1)
+            for (isize si = 0; si < ss.len(); si += 1)
+                for (isize ei = 0; ei < es.len(); ei += 1)
+                    out.push(val_slice(st, *bases.at(bi), *ss.at(si), *es.at(ei)));
+    case EKind.EIter:
+        Vec<i32> bases;
+        eval(st, pr, e.a, cur, &bases);
+        for (isize bi = 0; bi < bases.len(); bi += 1) {
+            Val v = *st.vals.at(*bases.at(bi) as isize);
+            if (v.kind == ValKind.VArr)
+                for (isize i = 0; i < v.len; i += 1)
+                    out.push(*st.elems.at(v.off + i));
+            else if (v.kind == ValKind.VObj)
+                for (isize i = 0; i < v.len; i += 1)
+                    out.push(st.pairs.at(v.off + i).val);
+            else
+                fail("Cannot iterate over scalar value");
+        }
+    case EKind.EArr:
+        Vec<i32> items;
+        if (e.a >= 0)
+            eval(st, pr, e.a, cur, &items);
+        out.push(st.add_arr(&items));
+    case EKind.EObj:
+        Vec<Pair> acc;
+        eval_obj(st, pr, e.off, e.len, 0, cur, &acc, out);
+    case EKind.EUn:
+        Vec<i32> xs;
+        eval(st, pr, e.a, cur, &xs);
+        for (isize i = 0; i < xs.len(); i += 1) {
+            Val v = *st.vals.at(*xs.at(i) as isize);
+            if (v.kind != ValKind.VNum)
+                fail("Cannot negate non-number");
+            out.push(st.add_num(-v.num));
+        }
+    case EKind.EBin:
+        Vec<i32> la, lb;
+        eval(st, pr, e.a, cur, &la);
+        eval(st, pr, e.b, cur, &lb);
+        for (isize j = 0; j < lb.len(); j += 1)
+            for (isize i = 0; i < la.len(); i += 1)
+                out.push(eval_bin(st, e.op, *la.at(i), *lb.at(j)));
+    case EKind.ECall:
+        eval_call(st, pr, e.fn_id, e.a, cur, out);
+    }
+}
+
+fn eval_call(*Store st, *Prog pr, Builtin b, i32 arg, i32 cur, *Vec<i32> out) {
+    Val v = *st.vals.at(cur as isize);
+    switch b {
+    case Builtin.BEmpty:
+        return;
+    case Builtin.BNot:
+        out.push(st.add_bool(!is_truthy(st, cur)));
+    case Builtin.BType:
+        *u8 t = "null";
+        if (v.kind == ValKind.VBool)
+            t = "boolean";
+        else if (v.kind == ValKind.VNum)
+            t = "number";
+        else if (v.kind == ValKind.VStr)
+            t = "string";
+        else if (v.kind == ValKind.VArr)
+            t = "array";
+        else if (v.kind == ValKind.VObj)
+            t = "object";
+        Str ts(t);
+        out.push(st.add_str(ts));
+    case Builtin.BLength:
+        if v.kind == ValKind.VNull {
+            out.push(st.add_num(0.0));
+        } else if v.kind == ValKind.VNum {
+            out.push(st.add_num(if (v.num < 0.0) -v.num else v.num));
+        } else if v.kind == ValKind.VArr || v.kind == ValKind.VObj {
+            out.push(st.add_num(v.len as f64));
+        } else if v.kind == ValKind.VStr {
+            // count UTF-8 code points
+            Str s = st.str_of(cur);
+            isize cp = 0;
+            for (isize i = 0; i < s.n; i += 1)
+                if ((s.p[i] & 0xc0) != 0x80)
+                    cp += 1;
+            out.push(st.add_num(cp as f64));
+        } else {
+            fail("boolean has no length");
+        }
+    case Builtin.BKeys, Builtin.BKeysUnsorted:
+        Vec<i32> ks;
+        if v.kind == ValKind.VArr {
+            for (isize i = 0; i < v.len; i += 1)
+                ks.push(st.add_num(i as f64));
+        } else if v.kind == ValKind.VObj {
+            for (isize i = 0; i < v.len; i += 1)
+                ks.push(st.pairs.at(v.off + i).key);
+            if b == Builtin.BKeys {
+                sort_st = st;
+                sort(ks.data(), ks.len(), less_str_id);
+            }
+        } else {
+            fail("Cannot get keys of scalar value");
+        }
+        out.push(st.add_arr(&ks));
+    case Builtin.BMap:
+        Vec<i32> items;
+        if (v.kind == ValKind.VArr)
+            for (isize i = 0; i < v.len; i += 1)
+                eval(st, pr, arg, *st.elems.at(v.off + i), &items);
+        else if (v.kind == ValKind.VObj)
+            for (isize i = 0; i < v.len; i += 1)
+                eval(st, pr, arg, st.pairs.at(v.off + i).val, &items);
+        else
+            fail("Cannot iterate over scalar value");
+        out.push(st.add_arr(&items));
+    case Builtin.BSelect:
+        Vec<i32> conds;
+        eval(st, pr, arg, cur, &conds);
+        for (isize i = 0; i < conds.len(); i += 1)
+            if (is_truthy(st, *conds.at(i)))
+                out.push(cur);
+    case Builtin.BHas:
+        Vec<i32> ks;
+        eval(st, pr, arg, cur, &ks);
+        for (isize ki = 0; ki < ks.len(); ki += 1) {
+            i32 kid = *ks.at(ki);
+            Val kv = *st.vals.at(kid as isize);
+            bool found = false;
+            if v.kind == ValKind.VObj && kv.kind == ValKind.VStr {
+                Str kstr = st.str_of(kid);
+                for (isize i = 0; i < v.len; i += 1) {
+                    if st.str_eq(st.pairs.at(v.off + i).key, kstr) {
+                        found = true;
+                        break;
+                    }
+                }
+            } else if v.kind == ValKind.VArr && kv.kind == ValKind.VNum {
+                isize idx = kv.num as isize;
+                found = idx >= 0 && idx < v.len;
+            } else {
+                fail("Cannot check whether value has given key");
+            }
+            out.push(st.add_bool(found));
+        }
+    }
+}
+
+// --- Pretty-printer ---
+
+struct PrintOpts {
+    bool compact, raw, sort_keys;
+}
+
+fn emit_indent(*Writer w, isize depth) {
+    for (isize i = 0; i < depth; i += 1)
+        w.cstr("  ");
+}
+
+fn emit_json_str(*Writer w, Str s) {
+    w.byte('"');
+    for (isize i = 0; i < s.n; i += 1) {
+        u8 c = s.p[i];
+        if c == '"' {
+            w.cstr("\\\"");
+        } else if c == '\\' {
+            w.cstr("\\\\");
+        } else if c == 8 {
+            w.cstr("\\b");
+        } else if c == 12 {
+            w.cstr("\\f");
+        } else if c == '\n' {
+            w.cstr("\\n");
+        } else if c == '\r' {
+            w.cstr("\\r");
+        } else if c == '\t' {
+            w.cstr("\\t");
+        } else if c < 0x20 {
+            *u8 hex = "0123456789abcdef";
+            w.cstr("\\u00");
+            w.byte(hex[(c >> 4) as isize]);
+            w.byte(hex[(c & 15) as isize]);
+        } else {
+            w.byte(c);
+        }
+    }
+    w.byte('"');
+}
+
+fn emit_num(*Writer w, *Store st, *Val v) {
+    if v.len > 0 {
+        w.bytes(&st.strs.c()[v.off], v.len);
+        return;
+    }
+    f64 x = v.num;
+    if x == 0.0 {
+        w.byte('0');
+        return;
+    }
+    i64 iv = x as i64;
+    if iv as f64 == x && x >= -9007199254740992.0 && x <= 9007199254740992.0 {
+        w.i64(iv);
+        return;
+    }
+    [64]u8 buf;
+    isize n = snprintf(&buf[0], sizeof(buf), "%.17g", x);
+    w.bytes(&buf[0], n);
+}
+
+fn emit_val(*Writer w, *Store st, i32 id, *PrintOpts po, isize depth) {
+    Val v = *st.vals.at(id as isize);
+    switch v.kind {
+    case ValKind.VNull:
+        w.cstr("null");
+    case ValKind.VBool:
+        w.cstr(if (v.b) "true" else "false");
+    case ValKind.VNum:
+        emit_num(w, st, &v);
+    case ValKind.VStr:
+        emit_json_str(w, st.str_of(id));
+    case ValKind.VArr:
+        if v.len == 0 {
+            w.cstr("[]");
+            return;
+        }
+        w.byte('[');
+        if (!po.compact)
+            w.byte('\n');
+        for (isize i = 0; i < v.len; i += 1) {
+            if (!po.compact)
+                emit_indent(w, depth + 1);
+            emit_val(w, st, *st.elems.at(v.off + i), po, depth + 1);
+            if (i + 1 < v.len)
+                w.byte(',');
+            if (!po.compact)
+                w.byte('\n');
+        }
+        if (!po.compact)
+            emit_indent(w, depth);
+        w.byte(']');
+    case ValKind.VObj:
+        if v.len == 0 {
+            w.cstr("{}");
+            return;
+        }
+        Vec<Pair> ps;
+        for (isize i = 0; i < v.len; i += 1)
+            ps.push(*st.pairs.at(v.off + i));
+        if po.sort_keys {
+            sort_st = st;
+            sort(ps.data(), ps.len(), less_pair_key);
+        }
+        w.byte('{');
+        if (!po.compact)
+            w.byte('\n');
+        for (isize i = 0; i < ps.len(); i += 1) {
+            if (!po.compact)
+                emit_indent(w, depth + 1);
+            emit_json_str(w, st.str_of(ps.at(i).key));
+            w.cstr(if (po.compact) ":" else ": ");
+            emit_val(w, st, ps.at(i).val, po, depth + 1);
+            if (i + 1 < ps.len())
+                w.byte(',');
+            if (!po.compact)
+                w.byte('\n');
+        }
+        if (!po.compact)
+            emit_indent(w, depth);
+        w.byte('}');
+    }
+}
+
+fn emit_top(*Writer w, *Store st, i32 id, *PrintOpts po) {
+    Val v = *st.vals.at(id as isize);
+    if po.raw && v.kind == ValKind.VStr {
+        w.put(st.str_of(id));
+        w.byte('\n');
+        return;
+    }
+    emit_val(w, st, id, po, 0);
+    w.byte('\n');
+}
+
+fn isize main(isize argc, **u8 argv) {
+    usage_status = 2;
+    PrintOpts po;
+    bool exit_status = false, null_input = false;
+    Args a("jq", "[OPTION]... FILTER [FILE]...", "Command-line JSON processor.");
+    opt(&a, 'c', "compact-output", &po.compact, "compact instead of pretty-printed output");
+    opt(&a, 'r', "raw-output", &po.raw, "output raw strings, not JSON texts");
+    opt(&a, 'e', "exit-status", &exit_status, "set exit status code based on output");
+    opt(&a, 'S', "sort-keys", &po.sort_keys, "sort keys of objects on output");
+    opt(&a, 'n', "null-input", &null_input, "use 'null' as the single input value");
+    a.parse(argc, argv);
+
+    *u8 filt = if (a.operands >= 1) a.operand(0) else ".";
+    isize first_file = if (a.operands >= 1) 1 else 0;
+
+    Store st;
+    Prog pr;
+    FParser fp = { .p = filt, .n = strlen(filt) as isize, .st = &st, .pr = &pr };
+    i32 root = fp.parse_pipe();
+    fp.skip_ws();
+    if (fp.i < fp.n)
+        fail("compile error: unexpected trailing '%s'", &fp.p[fp.i]);
+
+    Writer w(1);
+    bool has_out = false, last_truthy = false;
+
+    if null_input {
+        i32 nv = st.add_null();
+        Vec<i32> out;
+        eval(&st, &pr, root, nv, &out);
+        for (isize i = 0; i < out.len(); i += 1) {
+            i32 id = *out.at(i);
+            emit_top(&w, &st, id, &po);
+            has_out = true;
+            last_truthy = is_truthy(&st, id);
+        }
+    } else {
+        Inputs in(&a, first_file);
+        while in.next() {
+            if (in.fd < 0)
+                fail("Could not open file %s: %s", in.name, strerror(in.fd));
+            Reader r(in.fd);
+            String buf;
+            if (!r.read_all(&buf))
+                fail("%s: %s", in.name, strerror(r.err));
+            JParser jp = { .p = buf.c(), .n = buf.len(), .st = &st };
+            while !jp.eof() {
+                i32 val = jp.parse_val();
+                Vec<i32> out;
+                eval(&st, &pr, root, val, &out);
+                for (isize i = 0; i < out.len(); i += 1) {
+                    i32 id = *out.at(i);
+                    emit_top(&w, &st, id, &po);
+                    has_out = true;
+                    last_truthy = is_truthy(&st, id);
+                }
+            }
+        }
+    }
+    w.flush();
+    if (w.err != 0)
+        return 2;
+    if exit_status {
+        if (!has_out)
+            return 4;
+        if (!last_truthy)
+            return 1;
+    }
+    0
+}

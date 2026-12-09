@@ -1,0 +1,190 @@
+== . <obj.json
+-- exit 0
+{
+  "z": 1,
+  "a": [
+    10,
+    20,
+    30
+  ],
+  "nested": {
+    "k": "hello\n\"world\"\t\\",
+    "empty_arr": [],
+    "empty_obj": {}
+  },
+  "flag": true,
+  "nil": null,
+  "neg": -42,
+  "pi": 3.14
+}
+== -c . <obj.json
+-- exit 0
+{"z":1,"a":[10,20,30],"nested":{"k":"hello\n\"world\"\t\\","empty_arr":[],"empty_obj":{}},"flag":true,"nil":null,"neg":-42,"pi":3.14}
+== -S . <obj.json
+-- exit 0
+{
+  "a": [
+    10,
+    20,
+    30
+  ],
+  "flag": true,
+  "neg": -42,
+  "nested": {
+    "empty_arr": [],
+    "empty_obj": {},
+    "k": "hello\n\"world\"\t\\"
+  },
+  "nil": null,
+  "pi": 3.14,
+  "z": 1
+}
+== -c -S . <obj.json
+-- exit 0
+{"a":[10,20,30],"flag":true,"neg":-42,"nested":{"empty_arr":[],"empty_obj":{},"k":"hello\n\"world\"\t\\"},"nil":null,"pi":3.14,"z":1}
+== -c . <esc.json
+-- exit 0
+{"u":"Aé☃😀","ctrl":"\b\f\r\u0001"}
+== -r .u <esc.json
+-- exit 0
+Aé☃😀
+== .nested.k <obj.json
+-- exit 0
+"hello\n\"world\"\t\\"
+== -r .nested.k <obj.json
+-- exit 0
+hello
+"world"	\
+== ."z", .missing, .nil.sub <obj.json
+-- exit 0
+1
+null
+null
+== -c .a[0], .a[-1], .a[5] <obj.json
+-- exit 0
+10
+30
+null
+== -c .a[1:3], .a[:2], .a[1:], .a[-2:] <obj.json
+-- exit 0
+[20,30]
+[10,20]
+[20,30]
+[20,30]
+== -c .nested.k[0:5], .nested.k[-2:] <obj.json
+-- exit 0
+"hello"
+"\t\\"
+== .a[] <obj.json
+-- exit 0
+10
+20
+30
+== -c keys, keys_unsorted <obj.json
+-- exit 0
+["a","flag","neg","nested","nil","pi","z"]
+["z","a","nested","flag","nil","neg","pi"]
+== -c length, (.a | length), (.nested.k | length), (.nil | length), (.neg | length) <obj.json
+-- exit 0
+7
+3
+15
+0
+42
+== -c .[] | type <obj.json
+-- exit 0
+"number"
+"array"
+"object"
+"boolean"
+"null"
+"number"
+"number"
+== -c empty <obj.json
+-- exit 0
+== -c (.flag | not), (.nil | not), (false | not), (0 | not) <obj.json
+-- exit 0
+false
+true
+true
+false
+== -c has("a"), has("missing"), (.a | has(1)), (.a | has(9)) <obj.json
+-- exit 0
+true
+false
+true
+false
+== -n -c 1 + 2, 10 - 3, 4 * 5, 5 / 2, 6 / 2, -7 <empty
+-- exit 0
+3
+7
+20
+2.5
+3
+-7
+== -n -c "foo" + "bar", [1,2] + [3,4], [1,2,3] - [2], {"a":1} + {"b":2,"a":3} <empty
+-- exit 0
+"foobar"
+[1,2,3,4]
+[1,3]
+{"a":3,"b":2}
+== -n -c 1 == 1, 1 != 2, 1 < 2, 2 <= 2, 3 > 2, 3 >= 4 <empty
+-- exit 0
+true
+true
+true
+true
+true
+false
+== -n -c null < false, false < true, true < 0, 0 < "a", "a" < [], [] < {} <empty
+-- exit 0
+true
+true
+true
+true
+true
+true
+== -n -c true and false, false or true, null or 42 <empty
+-- exit 0
+false
+true
+true
+== -c map(.name) <users.json
+-- exit 0
+["alice","bob","carol"]
+== -c [.[] | select(.active) | .name] <users.json
+-- exit 0
+["alice","carol"]
+== -c map(select(.age >= 30) | {name, senior: (.age > 30)}) <users.json
+-- exit 0
+[{"name":"alice","senior":false},{"name":"carol","senior":true}]
+== -c .[] | {(.name): .age} <users.json
+-- exit 0
+{"alice":30}
+{"bob":25}
+{"carol":35}
+== -n -c [], {}, [1, 2, 3] <empty
+-- exit 0
+[]
+{}
+[1,2,3]
+== -n -e true <empty
+-- exit 0
+true
+== -n -e false <empty
+-- exit 1
+false
+== -n -e null <empty
+-- exit 1
+null
+== -n -e empty <empty
+-- exit 4
+== -c . * 10 <stream.json
+-- exit 0
+10
+20
+30
+== -c .a @f1.json @f2.json <empty
+-- exit 0
+1
+2
