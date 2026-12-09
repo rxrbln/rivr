@@ -1,0 +1,47 @@
+== /usr/bin/sort
+-- exit 0
+/usr/bin
+== /usr/bin/
+-- exit 0
+/usr
+== /usr/bin///
+-- exit 0
+/usr
+== /usr
+-- exit 0
+/
+== /
+-- exit 0
+/
+== ///
+-- exit 0
+/
+== a/b/c
+-- exit 0
+a/b
+== a///b
+-- exit 0
+a
+== stdio.h
+-- exit 0
+.
+== 
+-- exit 0
+.
+== /a/b /c/d plain /
+-- exit 0
+/a
+/c
+.
+/
+== -z /a/b /c/d
+-- exit 0
+/a@/c@
+== 
+-- exit 1
+E: dirname: missing operand
+E: Try 'dirname --help' for more information.
+== -x foo
+-- exit 1
+E: dirname: invalid option -- 'x'
+E: Try 'dirname --help' for more information.

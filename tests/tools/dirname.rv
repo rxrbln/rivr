@@ -1,0 +1,57 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv
+// driver: tests/tools/dirname.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// dirname: strip last component from file name, as POSIX and GNU dirname
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool zero;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'z', "zero", null, Kind.Flag, { .flag = &o.zero },
+    "end each output line with NUL, not newline" },
+];
+
+fn emit_dir(*Writer w, *u8 path, u8 term) {
+    Str s(path);
+    isize end = s.n;
+    while (end > 0 && s.p[end - 1] == '/')
+        end -= 1;
+    if end == 0 {
+        w.byte(if (s.n > 0) '/' else '.');
+        w.byte(term);
+        return;
+    }
+    while (end > 0 && s.p[end - 1] != '/')
+        end -= 1;
+    if end == 0 {
+        w.byte('.');
+        w.byte(term);
+        return;
+    }
+    while (end > 1 && s.p[end - 1] == '/')
+        end -= 1;
+    w.put(s.slice(0, end));
+    w.byte(term);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("dirname", "[OPTION] NAME...",
+        "Output each NAME with its last non-slash component and trailing slashes removed.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+
+    u8 term = if (o.zero) 0 else '\n';
+    Writer w(1);
+    for (isize i = 0; i < a.operands; i += 1)
+        emit_dir(&w, a.operand(i), term);
+    w.flush();
+    if (w.err != 0) 1 else 0
+}

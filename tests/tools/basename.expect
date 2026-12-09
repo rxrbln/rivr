@@ -1,0 +1,57 @@
+== /usr/bin/sort
+-- exit 0
+sort
+== /usr/bin/sort/
+-- exit 0
+sort
+== /usr/bin/sort///
+-- exit 0
+sort
+== include/stdio.h .h
+-- exit 0
+stdio
+== foo.h foo.h
+-- exit 0
+foo.h
+== foo.h .c
+-- exit 0
+foo.h
+== /
+-- exit 0
+/
+== ///
+-- exit 0
+/
+== 
+-- exit 0
+
+== plain
+-- exit 0
+plain
+== -a /a/b /c/d.txt
+-- exit 0
+b
+d.txt
+== -s .h include/stdio.h /usr/include/stdlib.h .h
+-- exit 0
+stdio
+stdlib
+.h
+== -z /a/b
+-- exit 0
+b@
+== -a -z /a/b /c/d
+-- exit 0
+b@d@
+== 
+-- exit 1
+E: basename: missing operand
+E: Try 'basename --help' for more information.
+== a b c
+-- exit 1
+E: basename: extra operand 'c'
+E: Try 'basename --help' for more information.
+== -x foo
+-- exit 1
+E: basename: invalid option -- 'x'
+E: Try 'basename --help' for more information.

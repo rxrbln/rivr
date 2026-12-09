@@ -1,0 +1,56 @@
+== 
+-- exit 0
+
+== hello
+-- exit 0
+hello
+== hello world
+-- exit 0
+hello world
+== -n hello world
+-- exit 0
+hello world== -n
+-- exit 0
+== -E a\nb\tc
+-- exit 0
+a\nb\tc
+== -e a\nb\tc\r\e\\
+-- exit 0
+a
+b	c\
+== -ne one\ntwo
+-- exit 0
+one
+two== -eE a\nb
+-- exit 0
+a\nb
+== -Ee a\nb
+-- exit 0
+a
+b
+== -e before\cafter ignored
+-- exit 0
+before== -e \0101\0102\0103
+-- exit 0
+ABC
+== -e \x41\x42\x61
+-- exit 0
+ABa
+== -e \x4\xzz\q
+-- exit 0
+\xzz\q
+== -x hello
+-- exit 0
+-x hello
+== - hello
+-- exit 0
+- hello
+== -- hello
+-- exit 0
+-- hello
+== -nx hello
+-- exit 0
+-nx hello
+== hex -e \a\b\f\v\0\0101\x00\x7f
+-- exit 0
+ 07 08 0c 0b 00 41 00 7f 0a

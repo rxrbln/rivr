@@ -1,0 +1,20 @@
+== -n 5 
+y
+y
+y
+y
+y
+-- exit 0
+== -n 3 hello
+hello
+hello
+hello
+-- exit 0
+== -n 2 a b c
+a b c
+a b c
+-- exit 0
+== -n 2 -- -n
+-n
+-n
+-- exit 0

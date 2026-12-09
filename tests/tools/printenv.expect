@@ -1,0 +1,32 @@
+== 
+-- exit 0
+FOO=bar
+BAZ=qux
+EMPTY=
+== FOO
+-- exit 0
+bar
+== FOO BAZ
+-- exit 0
+bar
+qux
+== EMPTY
+-- exit 0
+
+== MULTI
+-- exit 0
+a=b
+== MISSING
+-- exit 1
+== FOO MISSING BAZ
+-- exit 1
+bar
+qux
+== FOO=bar
+-- exit 1
+== -0
+-- exit 0
+FOO=bar@BAZ=qux@
+== -0 FOO BAZ
+-- exit 0
+bar@qux@

@@ -1,0 +1,123 @@
+// flags: lib/std/string.rv lib/std/bufio.rv
+// driver: tests/tools/echo.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// echo: display a line of text, as GNU echo (-n, -e, -E)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn i32 hex_val(u8 c) {
+    if (c >= '0' && c <= '9')
+        return (c - '0') as i32;
+    if (c >= 'a' && c <= 'f')
+        return (c - 'a' + 10) as i32;
+    if (c >= 'A' && c <= 'F')
+        return (c - 'A' + 10) as i32;
+    -1
+}
+
+fn bool emit_escaped(*Writer w, *u8 s) {
+    for (isize i = 0; s[i] != 0; i += 1) {
+        u8 c = s[i];
+        if c != '\\' || s[i + 1] == 0 {
+            w.byte(c);
+            continue;
+        }
+        i += 1;
+        u8 e = s[i];
+        switch e {
+        case '\\':
+            w.byte('\\');
+        case 'a':
+            w.byte(7);
+        case 'b':
+            w.byte(8);
+        case 'c':
+            return true;
+        case 'e':
+            w.byte(27);
+        case 'f':
+            w.byte(12);
+        case 'n':
+            w.byte('\n');
+        case 'r':
+            w.byte('\r');
+        case 't':
+            w.byte('\t');
+        case 'v':
+            w.byte(11);
+        case '0':
+            u32 v = 0;
+            for (isize k = 0; k < 3 && s[i + 1] >= '0' && s[i + 1] <= '7'; k += 1) {
+                i += 1;
+                v = v * 8 + (s[i] - '0') as u32;
+            }
+            w.byte(v as u8);
+        case 'x':
+            i32 h1 = hex_val(s[i + 1]);
+            if h1 < 0 {
+                w.byte('\\');
+                w.byte('x');
+            } else {
+                i += 1;
+                i32 v = h1;
+                i32 h2 = hex_val(s[i + 1]);
+                if h2 >= 0 {
+                    i += 1;
+                    v = v * 16 + h2;
+                }
+                w.byte(v as u8);
+            }
+        default:
+            w.byte('\\');
+            w.byte(e);
+        }
+    }
+    false
+}
+
+fn isize main(isize argc, **u8 argv) {
+    bool no_nl = false, esc = false;
+    isize i = 1;
+    while i < argc {
+        *u8 a = argv[i];
+        if (a[0] != '-' || a[1] == 0)
+            break;
+        bool valid = true;
+        for (isize j = 1; a[j] != 0; j += 1) {
+            u8 c = a[j];
+            if c != 'n' && c != 'e' && c != 'E' {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid)
+            break;
+        for (isize j = 1; a[j] != 0; j += 1) {
+            if (a[j] == 'n')
+                no_nl = true;
+            else if (a[j] == 'e')
+                esc = true;
+            else
+                esc = false;
+        }
+        i += 1;
+    }
+
+    Writer w(1);
+    for (isize j = i; j < argc; j += 1) {
+        if (j > i)
+            w.byte(' ');
+        if esc {
+            if emit_escaped(&w, argv[j]) {
+                w.flush();
+                return 0;
+            }
+        } else {
+            w.cstr(argv[j]);
+        }
+    }
+    if (!no_nl)
+        w.byte('\n');
+    w.flush();
+    if (w.err != 0) 1 else 0
+}

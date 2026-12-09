@@ -1,0 +1,6 @@
+== 
+-- exit 1
+== a b c
+-- exit 1
+== --ignored
+-- exit 1

@@ -1,0 +1,45 @@
+// flags: lib/std/string.rv
+// driver: tests/tools/yes.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// yes: output a string repeatedly until killed or write fails
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn isize main(isize argc, **u8 argv) {
+    isize start = 1;
+    if (start < argc && strcmp(argv[start], "--") == 0)
+        start += 1;
+
+    String line;
+    if start >= argc {
+        line.append_c("y\n");
+    } else {
+        for (isize i = start; i < argc; i += 1) {
+            if (i > start)
+                line.push(' ');
+            line.append_c(argv[i]);
+        }
+        line.push('\n');
+    }
+
+    String blk;
+    Str s = line.view();
+    blk.append(s);
+    while (blk.len() < 4096 && blk.len() + s.n <= 8192)
+        blk.append(s);
+
+    Str out = blk.view();
+    while true {
+        isize off = 0;
+        while off < out.n {
+            i64 r = write(1, &out.p[off], (out.n - off) as i64);
+            if r <= 0 {
+                if (r == -4)
+                    continue;
+                return 0;
+            }
+            off += r as isize;
+        }
+    }
+    0
+}

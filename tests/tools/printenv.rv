@@ -1,0 +1,56 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv
+// driver: tests/tools/printenv.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// printenv: print all or part of environment, as GNU printenv
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool zero;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { '0', "null", null, Kind.Flag, { .flag = &o.zero },
+    "end each output line with NUL, not newline" },
+];
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    Args a("printenv", "[OPTION]... [VARIABLE]...",
+        "Print the values of the specified environment VARIABLE(s).\nIf no VARIABLE is specified, print name and value pairs for them all.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    u8 term = if (o.zero) 0 else '\n';
+    Writer w(1);
+    bool ok = true;
+    if a.operands == 0 {
+        for (isize i = 0; envp[i] != null; i += 1) {
+            w.cstr(envp[i]);
+            w.byte(term);
+        }
+    } else {
+        for (isize j = 0; j < a.operands; j += 1) {
+            *u8 name = a.operand(j);
+            isize nlen = strlen(name) as isize;
+            bool found = false;
+            if mem_chr(name, '=', nlen) < 0 {
+                for (isize i = 0; envp[i] != null; i += 1) {
+                    *u8 e = envp[i];
+                    if mem_eq(e, name, nlen) && e[nlen] == '=' {
+                        w.cstr(&e[nlen + 1]);
+                        w.byte(term);
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found)
+                ok = false;
+        }
+    }
+    w.flush();
+    if (w.err != 0 || !ok) 1 else 0
+}

@@ -1,0 +1,70 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv
+// driver: tests/tools/basename.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// basename: strip directory and suffix from filenames, as POSIX and GNU basename
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool multi, zero;
+    *u8 suffix;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'a', "multiple", null, Kind.Flag, { .flag = &o.multi },
+    "support multiple arguments and treat each as a NAME" },
+    { 's', "suffix", "SUFFIX", Kind.Str, { .str = &o.suffix },
+    "remove a trailing SUFFIX; implies -a" },
+    { 'z', "zero", null, Kind.Flag, { .flag = &o.zero },
+    "end each output line with NUL, not newline" },
+];
+
+fn emit_base(*Writer w, *u8 path, *u8 suf, u8 term) {
+    Str s(path);
+    isize end = s.n;
+    while (end > 0 && s.p[end - 1] == '/')
+        end -= 1;
+    if end == 0 {
+        if (s.n > 0)
+            w.byte('/');
+        w.byte(term);
+        return;
+    }
+    isize start = end;
+    while (start > 0 && s.p[start - 1] != '/')
+        start -= 1;
+    Str b = s.slice(start, end);
+    if suf != null {
+        Str sf(suf);
+        if (b.n > sf.n && b.ends_with(sf))
+            b.n -= sf.n;
+    }
+    w.put(b);
+    w.byte(term);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("basename", "NAME [SUFFIX]\n  or:  basename OPTION... NAME...",
+        "Print NAME with any leading directory components removed.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+    bool multi = o.multi || o.suffix != null;
+    if (!multi && a.operands > 2)
+        usage_error("extra operand '%s'", a.operand(2));
+
+    u8 term = if (o.zero) 0 else '\n';
+    Writer w(1);
+    if !multi {
+        *u8 suf = if (a.operands == 2) a.operand(1) else null;
+        emit_base(&w, a.operand(0), suf, term);
+    } else {
+        for (isize i = 0; i < a.operands; i += 1)
+            emit_base(&w, a.operand(i), o.suffix, term);
+    }
+    w.flush();
+    if (w.err != 0) 1 else 0
+}
