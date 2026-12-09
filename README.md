@@ -8350,8 +8350,8 @@ fn isize main() {
   and `/pat/`/`?pat?` addressing, `a`/`i`/`c`/`d`/`p`/`n`/`l`/`=`/`j`/`m`/`t`/
   `s`/`g`/`v`/`w`/`wq`/`e`/`E`/`r`/`f`/`P`/`q`/`Q` on `std.regex`), verified
   byte-exact against GNU ed 1.22.6.
-- **vi** (`tests/tools/vi.rv`, 1165 lines): minimal visual screen editor
-  (Linux `TCGETS`/`TCSETS`/`TIOCGWINSZ` raw mode and ANSI/VT100 rendering on a
+- **vi** (`tests/tools/vi.rv`, 1106 lines): minimal visual screen editor
+  (`std.termios` raw mode / window size and ANSI/VT100 rendering on a
   TTY, deterministic batch/piped stdin mode, normal motions
   `h`/`j`/`k`/`l`/`0`/`$`/`^`/`w`/`b`/`G`/`gg`/counts/arrows, editing
   `i`/`I`/`a`/`A`/`o`/`O`/`x`/`X`/`dd`/`yy`/`p`/`P`/`r`/`J`/`u`/`ZZ`,

@@ -1,6 +1,6 @@
 // driver: tests/tools/vi.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
-// vi: minimal visual screen editor on std.fs (ioctl), std.regex, std.bufio,
+// vi: minimal visual screen editor on std.termios, std.regex, std.bufio,
 // std.vector and std.args
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
@@ -12,6 +12,7 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
+import std.termios;
 import std.regex;
 
 struct ViOpts {
@@ -23,44 +24,6 @@ ViOpts o;
 const []Opt OPTS = [
     { 's', "silent", null, Kind.Flag, { .flag = &o.silent }, "batch mode (no screen output)" },
 ];
-
-// Linux termios/winsize ioctl requests: generic (x86/arm/rv64) and PowerPC
-const u64 TCGETS_GEN = 0x5401;
-const u64 TCSETS_GEN = 0x5402;
-const u64 TIOCGWINSZ_GEN = 0x5413;
-const u64 TCGETS_PPC = 0x402c7413;
-const u64 TCSETS_PPC = 0x802c7414;
-const u64 TIOCGWINSZ_PPC = 0x40087468;
-
-// generic Linux termios flag bits (x86-64, i386, arm, arm64, rv64)
-const u32 GEN_ICRNL = 0x0100;
-const u32 GEN_IXON = 0x0400;
-const u32 GEN_OPOST = 0x0001;
-const u32 GEN_ISIG = 0x0001;
-const u32 GEN_ICANON = 0x0002;
-const u32 GEN_ECHO = 0x0008;
-const u32 GEN_IEXTEN = 0x8000;
-
-// PowerPC Linux termios flag bits
-const u32 PPC_ICRNL = 0x0100;
-const u32 PPC_IXON = 0x0200;
-const u32 PPC_OPOST = 0x0001;
-const u32 PPC_ISIG = 0x0080;
-const u32 PPC_ICANON = 0x0100;
-const u32 PPC_ECHO = 0x0008;
-const u32 PPC_IEXTEN = 0x0400;
-
-struct Termios {
-    u32 c_iflag, c_oflag, c_cflag, c_lflag;
-    u8 c_line;
-    [32]u8 c_cc;
-    u32 c_ispeed, c_ospeed;
-    [16]u8 pad;
-}
-
-struct Winsize {
-    u16 ws_row, ws_col, ws_xpixel, ws_ypixel;
-}
 
 enum u8 Mode { Normal, Insert, Ex, Search }
 
@@ -149,7 +112,7 @@ struct Vi {
     isize row, col, top_row, rows, cols;
     isize undo_row, undo_col;
     bool dirty, undo_dirty, has_undo, yank_is_line;
-    bool show_number, is_tty, ppc_tty, raw_active, quit_flag;
+    bool show_number, is_tty, raw_active, quit_flag;
     Mode mode;
     i64 exit_code;
     Termios orig_term;
@@ -169,41 +132,20 @@ struct Vi {
         cols = 80;
         if (o.silent)
             return;
-        if ioctl(0, TCGETS_GEN, &orig_term as *u8) == 0 {
-            is_tty = true;
-            ppc_tty = false;
-        } else if ioctl(0, TCGETS_PPC, &orig_term as *u8) == 0 {
-            is_tty = true;
-            ppc_tty = true;
-        }
-        if (!is_tty)
+        if (tcgetattr(0, &orig_term) != 0)
             return;
+        is_tty = true;
         Termios raw = orig_term;
-        if ppc_tty {
-            raw.c_iflag &= ~(PPC_ICRNL | PPC_IXON);
-            raw.c_oflag &= ~PPC_OPOST;
-            raw.c_lflag &= ~(PPC_ISIG | PPC_ICANON | PPC_ECHO | PPC_IEXTEN);
-            raw.c_cc[6] = 1;
-            raw.c_cc[5] = 0;
-            if (ioctl(0, TCSETS_PPC, &raw as *u8) == 0)
-                raw_active = true;
-        } else {
-            raw.c_iflag &= ~(GEN_ICRNL | GEN_IXON);
-            raw.c_oflag &= ~GEN_OPOST;
-            raw.c_lflag &= ~(GEN_ISIG | GEN_ICANON | GEN_ECHO | GEN_IEXTEN);
-            raw.c_cc[6] = 1;
-            raw.c_cc[5] = 0;
-            if (ioctl(0, TCSETS_GEN, &raw as *u8) == 0)
-                raw_active = true;
-        }
+        cfmakeraw(&raw);
+        if (tcsetattr(0, &raw) == 0)
+            raw_active = true;
         query_winsize();
     }
 
     fn restore_tty() {
         if (!raw_active)
             return;
-        u64 req = if (ppc_tty) TCSETS_PPC else TCSETS_GEN;
-        ioctl(0, req, &orig_term as *u8);
+        tcsetattr(0, &orig_term);
         raw_active = false;
         // clear screen and show cursor on exit
         Writer w(1);
@@ -213,8 +155,7 @@ struct Vi {
 
     fn query_winsize() {
         Winsize ws;
-        u64 req = if (ppc_tty) TIOCGWINSZ_PPC else TIOCGWINSZ_GEN;
-        if ioctl(1, req, &ws as *u8) == 0 && ws.ws_row > 1 && ws.ws_col > 1 {
+        if winsize(1, &ws) && ws.ws_row > 1 && ws.ws_col > 1 {
             rows = ws.ws_row as isize;
             cols = ws.ws_col as isize;
         }
