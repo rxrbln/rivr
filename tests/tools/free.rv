@@ -1,0 +1,132 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/free.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// free: display amount of free and used memory in the system
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool bytes, kibi, mebi, gibi, human;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'b', "bytes", null, Kind.Flag, { .flag = &o.bytes }, "show output in bytes" },
+    { 'k', "kibi", null, Kind.Flag, { .flag = &o.kibi }, "show output in kibibytes (default)" },
+    { 'm', "mebi", null, Kind.Flag, { .flag = &o.mebi }, "show output in mebibytes" },
+    { 'g', "gibi", null, Kind.Flag, { .flag = &o.gibi }, "show output in gibibytes" },
+    { 'h', "human", null, Kind.Flag, { .flag = &o.human }, "show human-readable output" },
+];
+
+const [5]*u8 UNITS = ["B", "Ki", "Mi", "Gi", "Ti"];
+
+fn bool has_key(Str line, *u8 key) {
+    Str k(key);
+    line.starts_with(k)
+}
+
+fn u64 parse_kb(Str line) {
+    isize i = line.find_byte(':', 0);
+    if (i < 0)
+        return 0;
+    i += 1;
+    while (i < line.n && (line.p[i] == ' ' || line.p[i] == '\t'))
+        i += 1;
+    u64 v = 0;
+    while i < line.n && line.p[i] >= '0' && line.p[i] <= '9' {
+        v = v * 10 + (line.p[i] - '0') as u64;
+        i += 1;
+    }
+    v
+}
+
+fn put_val(u64 kib) {
+    if o.human {
+        u64 b = kib * 1024;
+        isize u = 0;
+        u64 rem = 0;
+        while b >= 1024 && u < 4 {
+            rem = b % 1024;
+            b /= 1024;
+            u += 1;
+        }
+        [32]u8 buf;
+        if (u == 0 || b >= 10)
+            snprintf(&buf[0], sizeof(buf), "%u%s", b, UNITS[u]);
+        else
+            snprintf(&buf[0], sizeof(buf), "%u.%u%s", b, rem * 10 / 1024, UNITS[u]);
+        printf("%12s", &buf[0]);
+        return;
+    }
+    u64 v = kib;
+    if (o.bytes)
+        v = kib * 1024;
+    else if (o.gibi)
+        v = kib / 1048576;
+    else if (o.mebi)
+        v = kib / 1024;
+    printf("%12u", v);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("free", "[OPTION]...", "Display amount of free and used memory in the system.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands > 0)
+        usage_error("extra operand '%s'", a.operand(0));
+
+    i64 fd = open("/proc/meminfo", O_RDONLY, 0);
+    if (fd < 0)
+        fail("/proc/meminfo: %s", strerror(fd));
+
+    u64 mem_total = 0, mem_free = 0, mem_avail = 0;
+    u64 buffers = 0, cached = 0, sreclaim = 0, shmem = 0;
+    u64 swap_total = 0, swap_free = 0;
+
+    Reader rd(fd);
+    Str line;
+    while rd.line('\n', &line) {
+        if (has_key(line, "MemTotal:"))
+            mem_total = parse_kb(line);
+        else if (has_key(line, "MemFree:"))
+            mem_free = parse_kb(line);
+        else if (has_key(line, "MemAvailable:"))
+            mem_avail = parse_kb(line);
+        else if (has_key(line, "Buffers:"))
+            buffers = parse_kb(line);
+        else if (has_key(line, "Cached:"))
+            cached = parse_kb(line);
+        else if (has_key(line, "SReclaimable:"))
+            sreclaim = parse_kb(line);
+        else if (has_key(line, "Shmem:"))
+            shmem = parse_kb(line);
+        else if (has_key(line, "SwapTotal:"))
+            swap_total = parse_kb(line);
+        else if (has_key(line, "SwapFree:"))
+            swap_free = parse_kb(line);
+    }
+    close(fd);
+
+    u64 buff_cache = buffers + cached + sreclaim;
+    u64 used = if (mem_total > mem_free + buff_cache) mem_total - mem_free - buff_cache else 0;
+    u64 swap_used = if (swap_total > swap_free) swap_total - swap_free else 0;
+
+    printf("%-8s%12s%12s%12s%12s%12s%12s\n", "", "total", "used", "free", "shared", "buff/cache",
+        "available");
+    printf("%-8s", "Mem:");
+    put_val(mem_total);
+    put_val(used);
+    put_val(mem_free);
+    put_val(shmem);
+    put_val(buff_cache);
+    put_val(mem_avail);
+    putc('\n');
+
+    printf("%-8s", "Swap:");
+    put_val(swap_total);
+    put_val(swap_used);
+    put_val(swap_free);
+    putc('\n');
+    0
+}

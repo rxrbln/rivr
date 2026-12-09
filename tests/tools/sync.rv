@@ -1,0 +1,13 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/args.rv
+// driver: tests/tools/sync.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// sync: synchronize cached writes to persistent storage
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("sync", "[OPTION]", "Synchronize cached writes to persistent storage.", null, 0);
+    a.parse(argc, argv);
+    sync();
+    0
+}

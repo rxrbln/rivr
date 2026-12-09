@@ -1,0 +1,38 @@
+== 
+-- exit 0
+hdr: total used free shared buff/cache available
+mem: Mem: 7 nonzero
+swap: Swap: 4
+== -b
+-- exit 0
+hdr: total used free shared buff/cache available
+mem: Mem: 7 nonzero
+swap: Swap: 4
+== -k
+-- exit 0
+hdr: total used free shared buff/cache available
+mem: Mem: 7 nonzero
+swap: Swap: 4
+== -m
+-- exit 0
+hdr: total used free shared buff/cache available
+mem: Mem: 7 nonzero
+swap: Swap: 4
+== -g
+-- exit 0
+hdr: total used free shared buff/cache available
+mem: Mem: 7 nonzero
+swap: Swap: 4
+== -h
+-- exit 0
+hdr: total used free shared buff/cache available
+mem: Mem: 7 nonzero
+swap: Swap: 4
+== extra
+-- exit 1
+E: free: extra operand 'foo'
+E: Try 'free --help' for more information.
+== -x
+-- exit 1
+E: free: invalid option -- 'x'
+E: Try 'free --help' for more information.

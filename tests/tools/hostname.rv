@@ -1,0 +1,28 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/hostname.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// hostname: show or set the system's host name
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("hostname", "[NAME]", "Show or set the system's host name.", null, 0);
+    a.parse(argc, argv);
+    if (a.operands > 1)
+        usage_error("extra operand '%s'", a.operand(1));
+
+    if a.operands == 0 {
+        Utsname u;
+        i64 r = uname(&u);
+        if (r < 0)
+            fail("uname: %s", strerror(r));
+        print(&u.nodename[0]);
+        return 0;
+    }
+
+    *u8 name = a.operand(0);
+    i64 r = sethostname(name, strlen(name) as isize);
+    if (r < 0)
+        fail("cannot set name to '%s': %s", name, strerror(r));
+    0
+}

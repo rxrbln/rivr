@@ -1,0 +1,28 @@
+== 0
+-- exit 0
+== 0.01
+-- exit 0
+== 0.005s 0.005
+-- exit 0
+== 0m
+-- exit 0
+== 0h
+-- exit 0
+== 0d
+-- exit 0
+== 
+-- exit 1
+E: sleep: missing operand
+E: Try 'sleep --help' for more information.
+== abc
+-- exit 1
+E: sleep: invalid time interval 'abc'
+E: Try 'sleep --help' for more information.
+== 1x
+-- exit 1
+E: sleep: invalid time interval '1x'
+E: Try 'sleep --help' for more information.
+== -x
+-- exit 1
+E: sleep: invalid option -- 'x'
+E: Try 'sleep --help' for more information.

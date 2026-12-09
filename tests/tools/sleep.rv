@@ -1,0 +1,79 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/args.rv
+// driver: tests/tools/sleep.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// sleep: delay for a specified amount of time, as POSIX and GNU sleep
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+const i64 NSEC = 1000000000;
+
+fn bool parse_interval(*u8 s, *i64 sec_out, *i64 nsec_out) {
+    isize i = 0;
+    i64 sec = 0, nsec = 0;
+    bool digits = false;
+    while s[i] >= '0' && s[i] <= '9' {
+        sec = sec * 10 + (s[i] - '0') as i64;
+        digits = true;
+        i += 1;
+    }
+    if s[i] == '.' {
+        i += 1;
+        i64 scale = NSEC / 10;
+        while s[i] >= '0' && s[i] <= '9' {
+            if scale > 0 {
+                nsec += (s[i] - '0') as i64 * scale;
+                scale /= 10;
+            }
+            digits = true;
+            i += 1;
+        }
+    }
+    if (!digits)
+        return false;
+
+    i64 mult = 1;
+    if s[i] != 0 {
+        if (s[i + 1] != 0)
+            return false;
+        switch s[i] {
+        case 's':
+            mult = 1;
+        case 'm':
+            mult = 60;
+        case 'h':
+            mult = 3600;
+        case 'd':
+            mult = 86400;
+        default:
+            return false;
+        }
+    }
+    i64 ns = nsec * mult;
+    *sec_out = sec * mult + ns / NSEC;
+    *nsec_out = ns % NSEC;
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("sleep", "NUMBER[SUFFIX]...",
+        "Pause for NUMBER seconds. SUFFIX may be 's', 'm', 'h', or 'd'.", null, 0);
+    a.parse(argc, argv);
+    if (a.operands == 0)
+        usage_error("missing operand");
+
+    i64 total_sec = 0, total_nsec = 0;
+    for (isize i = 0; i < a.operands; i += 1) {
+        i64 s = 0, ns = 0;
+        if (!parse_interval(a.operand(i), &s, &ns))
+            usage_error("invalid time interval '%s'", a.operand(i));
+        total_sec += s;
+        total_nsec += ns;
+        if total_nsec >= NSEC {
+            total_sec += 1;
+            total_nsec -= NSEC;
+        }
+    }
+    if (total_sec > 0 || total_nsec > 0)
+        nanosleep(total_sec, total_nsec);
+    0
+}

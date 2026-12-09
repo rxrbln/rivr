@@ -1,0 +1,68 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/uname.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// uname: print system information, as POSIX and GNU uname
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool all, sys, node, rel, ver, mach, os;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'a', "all", null, Kind.Flag, { .flag = &o.all }, "print all information" },
+    { 's', "kernel-name", null, Kind.Flag, { .flag = &o.sys }, "print the kernel name" },
+    { 'n', "nodename", null, Kind.Flag, { .flag = &o.node }, "print the network node hostname" },
+    { 'r', "kernel-release", null, Kind.Flag, { .flag = &o.rel }, "print the kernel release" },
+    { 'v', "kernel-version", null, Kind.Flag, { .flag = &o.ver }, "print the kernel version" },
+    { 'm', "machine", null, Kind.Flag, { .flag = &o.mach }, "print the machine hardware name" },
+    { 'o', "operating-system", null, Kind.Flag, { .flag = &o.os }, "print the operating system" },
+];
+
+fn field(*bool first, *u8 s) {
+    if (!*first)
+        putc(' ');
+    *first = false;
+    put(s);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("uname", "[OPTION]...", "Print certain system information.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands > 0)
+        usage_error("extra operand '%s'", a.operand(0));
+
+    Utsname u;
+    i64 r = uname(&u);
+    if (r < 0)
+        fail("uname: %s", strerror(r));
+
+    if (!o.all && !o.sys && !o.node && !o.rel && !o.ver && !o.mach && !o.os)
+        o.sys = true;
+    if o.all {
+        o.sys = true;
+        o.node = true;
+        o.rel = true;
+        o.ver = true;
+        o.mach = true;
+        o.os = true;
+    }
+
+    bool first = true;
+    if (o.sys)
+        field(&first, &u.sysname[0]);
+    if (o.node)
+        field(&first, &u.nodename[0]);
+    if (o.rel)
+        field(&first, &u.release[0]);
+    if (o.ver)
+        field(&first, &u.version[0]);
+    if (o.mach)
+        field(&first, &u.machine[0]);
+    if (o.os)
+        field(&first, "GNU/Linux");
+    putc('\n');
+    0
+}

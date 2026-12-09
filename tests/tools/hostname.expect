@@ -1,0 +1,14 @@
+== default
+-- exit 0
+match
+== --help
+-- exit 0
+Usage: hostname [NAME]
+== extra
+-- exit 1
+E: hostname: extra operand 'b'
+E: Try 'hostname --help' for more information.
+== -x
+-- exit 1
+E: hostname: invalid option -- 'x'
+E: Try 'hostname --help' for more information.

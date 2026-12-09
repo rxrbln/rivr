@@ -1,0 +1,9 @@
+== 
+-- exit 0
+== --help
+-- exit 0
+Usage: sync [OPTION]
+== -x
+-- exit 1
+E: sync: invalid option -- 'x'
+E: Try 'sync --help' for more information.

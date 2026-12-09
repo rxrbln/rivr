@@ -1,0 +1,35 @@
+== 
+-- exit 0
+match
+== -s
+-- exit 0
+match
+== -n
+-- exit 0
+match
+== -r
+-- exit 0
+match
+== -v
+-- exit 0
+match
+== -m
+-- exit 0
+match
+== -o
+-- exit 0
+match
+== -a
+-- exit 0
+match
+== -srm
+-- exit 0
+match
+== extra
+-- exit 1
+E: uname: extra operand 'extra'
+E: Try 'uname --help' for more information.
+== -x
+-- exit 1
+E: uname: invalid option -- 'x'
+E: Try 'uname --help' for more information.

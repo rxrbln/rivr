@@ -1,0 +1,152 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/date.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// date: print the system date and time, as POSIX and GNU date
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool utc;
+    *u8 date_str;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'd', "date", "STRING", Kind.Str, { .str = &o.date_str },
+    "display time described by STRING (e.g. @EPOCH)" },
+    { 'u', "utc", null, Kind.Flag, { .flag = &o.utc }, "print Coordinated Universal Time (UTC)" },
+];
+
+const [7]*u8 WDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+const [12]*u8 MONTHS = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+const [12]i64 MDAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+
+fn pad_int(*Writer w, i64 v, isize width, u8 fill) {
+    [32]u8 buf;
+    isize n = snprintf(&buf[0], sizeof(buf), "%d", v);
+    for (isize i = n; i < width; i += 1)
+        w.byte(fill);
+    w.bytes(&buf[0], n);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("date", "[OPTION]... [+FORMAT]", "Display the current time in the given FORMAT.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands > 1)
+        usage_error("extra operand '%s'", a.operand(1));
+    *u8 fmt = "%a %b %e %H:%M:%S UTC %Y";
+    if a.operands == 1 {
+        *u8 op = a.operand(0);
+        if (op[0] != '+')
+            fail("invalid date '%s'", op);
+        fmt = &op[1];
+    }
+
+    i64 sec = 0, nsec = 0;
+    if o.date_str != null {
+        if (o.date_str[0] != '@')
+            fail("invalid date '%s'", o.date_str);
+        Str s(&o.date_str[1]);
+        i64 v, bool ok = s.to_i64();
+        if (!ok)
+            fail("invalid date '%s'", o.date_str);
+        sec = v;
+    } else {
+        i64 r = clock_gettime(CLOCK_REALTIME, &sec, &nsec);
+        if (r < 0)
+            fail("clock_gettime: %s", strerror(r));
+    }
+
+    // civil_from_days (Howard Hinnant, chrono-Compatible Low-Level Date Algorithms)
+    i64 days = sec / 86400;
+    i64 rem = sec % 86400;
+    if rem < 0 {
+        rem += 86400;
+        days -= 1;
+    }
+    i64 hour = rem / 3600;
+    i64 min = rem % 3600 / 60;
+    i64 s = rem % 60;
+    i64 wday = (days + 4) % 7;
+    if (wday < 0)
+        wday += 7;
+
+    i64 z = days + 719468;
+    i64 era = (if (z >= 0) z else z - 146096) / 146097;
+    i64 doe = z - era * 146097;
+    i64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    i64 y = yoe + era * 400;
+    i64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    i64 mp = (5 * doy + 2) / 153;
+    i64 d = doy - (153 * mp + 2) / 5 + 1;
+    i64 m = mp + (if (mp < 10) 3 else -9);
+    if (m <= 2)
+        y += 1;
+
+    bool leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    i64 yday = MDAYS[(m - 1) as isize] + d + (if (m > 2 && leap) 1 else 0);
+
+    Writer w(1);
+    for (isize i = 0; fmt[i] != 0; i += 1) {
+        if fmt[i] != '%' || fmt[i + 1] == 0 {
+            w.byte(fmt[i]);
+            continue;
+        }
+        i += 1;
+        switch fmt[i] {
+        case '%':
+            w.byte('%');
+        case 'Y':
+            pad_int(&w, y, 4, '0');
+        case 'm':
+            pad_int(&w, m, 2, '0');
+        case 'd':
+            pad_int(&w, d, 2, '0');
+        case 'e':
+            pad_int(&w, d, 2, ' ');
+        case 'H':
+            pad_int(&w, hour, 2, '0');
+        case 'M':
+            pad_int(&w, min, 2, '0');
+        case 'S':
+            pad_int(&w, s, 2, '0');
+        case 's':
+            w.i64(sec);
+        case 'F':
+            pad_int(&w, y, 4, '0');
+            w.byte('-');
+            pad_int(&w, m, 2, '0');
+            w.byte('-');
+            pad_int(&w, d, 2, '0');
+        case 'T':
+            pad_int(&w, hour, 2, '0');
+            w.byte(':');
+            pad_int(&w, min, 2, '0');
+            w.byte(':');
+            pad_int(&w, s, 2, '0');
+        case 'a':
+            w.cstr(WDAYS[wday as isize]);
+        case 'b':
+            w.cstr(MONTHS[(m - 1) as isize]);
+        case 'w':
+            w.i64(wday);
+        case 'j':
+            pad_int(&w, yday, 3, '0');
+        case 'Z':
+            w.cstr("UTC");
+        default:
+            w.byte('%');
+            w.byte(fmt[i]);
+        }
+    }
+    w.byte('\n');
+    w.flush();
+    if (w.err != 0) 1 else 0
+}
