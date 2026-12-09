@@ -23,29 +23,58 @@ fn prefix(*Writer w, *u8 name, bool show) {
 // the selected lines of fd, or their count or its name; false on a read error
 fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
     Reader r(fd);
-    Str line;
     i64 n, selected;
-    while r.line('\n', &line) {
-        n += 1;
-        Str text = line.strip_suffix('\n');
-        bool m = if (g.whole) g.re.matches(text) else g.re.search(text, 0);
-        if (m == g.invert)
-            continue;
-        g.any = true;
-        selected += 1;
-        if (g.quiet)
-            exit(0);
-        if (g.list)
-            break;
-        if (g.count)
-            continue;
-        prefix(w, name, g.name);
-        if g.number {
-            w.i64(n);
-            w.byte(':');
+    if !g.whole && !g.invert && !g.number && g.re.can_block_scan() {
+        Str blk;
+        while r.lines_block('\n', &blk) {
+            isize pos = 0;
+            while pos < blk.n && g.re.search(blk, pos) {
+                isize m = g.re.start(0);
+                g.any = true;
+                selected += 1;
+                if (g.quiet)
+                    exit(0);
+                if (g.list)
+                    break;
+                isize le = blk.find_byte('\n', m);
+                if (le < 0)
+                    le = blk.n;
+                if !g.count {
+                    Str head = blk.slice(0, m);
+                    isize ls = head.rfind_byte('\n') + 1;
+                    prefix(w, name, g.name);
+                    w.put(blk.slice(ls, le));
+                    w.byte('\n');
+                }
+                pos = if (le < blk.n) le + 1 else blk.n;
+            }
+            if (g.list && selected > 0)
+                break;
         }
-        w.put(text);
-        w.byte('\n');
+    } else {
+        Str line;
+        while r.line('\n', &line) {
+            n += 1;
+            Str text = line.strip_suffix('\n');
+            bool m = if (g.whole) g.re.matches(text) else g.re.search(text, 0);
+            if (m == g.invert)
+                continue;
+            g.any = true;
+            selected += 1;
+            if (g.quiet)
+                exit(0);
+            if (g.list)
+                break;
+            if (g.count)
+                continue;
+            prefix(w, name, g.name);
+            if g.number {
+                w.i64(n);
+                w.byte(':');
+            }
+            w.put(text);
+            w.byte('\n');
+        }
     }
     if r.err != 0 {
         if (!g.silent)
@@ -100,14 +129,13 @@ fn isize main(isize argc, **u8 argv) {
     }
     // the patterns: each line of each -e or of the first operand
     Vec<Str> pats;
+    Str nl("\n");
     for (isize k = 0; k < exprs.len(); k += 1) {
         Str e(exprs.data()[k]);
-        isize at = 0;
-        for (isize nl = e.find_byte('\n', 0); nl >= 0; nl = e.find_byte('\n', at)) {
-            pats.push(e.slice(at, nl));
-            at = nl + 1;
-        }
-        pats.push(e.from(at));
+        Split sp(e, nl);
+        Str pat;
+        while (sp.next(&pat))
+            pats.push(pat);
     }
     ReMode m = if (ext) ReMode.Extended else if (fixed) ReMode.Literal else ReMode.Basic;
     if (icase)

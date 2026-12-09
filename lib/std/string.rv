@@ -173,11 +173,10 @@ inline fn isize two_way_at(*u8 h, isize hn, *u8 nd, isize l, isize ms, isize p, 
     isize pos = from;
     while pos + l <= hn {
         if !rev && mem == 0 {
-            u8 c = nd[0];
-            while (pos + l <= hn && h[pos] != c)
-                pos += 1;
-            if (pos + l > hn)
+            isize i = mem_chr(&h[pos], nd[0], hn - l + 1 - pos);
+            if (i < 0)
                 return -1;
+            pos += i;
         }
         isize k = max(ms + 1, mem);
         while (k < l && byte(nd, l, rev, k) == byte(h, hn, rev, pos + k))
@@ -729,6 +728,8 @@ pub struct Finder {
         from = max(0, min(from, h.n));
         if (l == 0)
             return from;
+        if (l == 1)
+            return h.find_byte(nd[0], from);
         two_way_at(h.p, h.n, nd, l, ms, p, mem0, from, false)
     }
 }

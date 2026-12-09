@@ -555,6 +555,14 @@ fn bool plain_bytes(Str p, ReMode m, *Buf<u8> out) {
     true
 }
 
+// the first position of a or b in n bytes at p, -1 if none (vectorizes)
+fn isize find_byte2(*u8 p, isize n, u8 a, u8 b) {
+    for (isize i = 0; i < n; i += 1)
+        if (p[i] == a || p[i] == b)
+            return i;
+    -1
+}
+
 // a compiled pattern, run by the Pike VM (R. Cox, "Regular Expression Matching: the Virtual
 // Machine Approach", 2009) on Thompson's NFA (K. Thompson, CACM 11(6), 1968): O(text * program)
 // an entry of add's stack: an instruction, or a slot (>= 0) and the value
@@ -572,7 +580,8 @@ pub struct Regex {
     private Buf<u8> lit;  // literal pattern or leading literal prefix
     private Finder pref;
     private ByteSet first;
-    private bool plain, use_pref, use_first;
+    private u8 first0, first1;
+    private bool plain, use_pref, use_first, use_first2, block_safe;
     private isize lstart, lend;
 
     Regex(Str pattern) {
@@ -598,6 +607,10 @@ pub struct Regex {
         if n == 1 && plain_bytes(pats[0], m, &lit) {
             plain = true;
             nslots = 2;
+            block_safe = lit.n > 0;
+            for (isize i = 0; i < lit.n; i += 1)
+                if (lit.p[i] == '\n')
+                    block_safe = false;
             if lit.n > 0 {
                 Str l(lit.p, lit.n);
                 pref = finder(l);
@@ -632,9 +645,18 @@ pub struct Regex {
         analyze(m);
     }
 
-    // extract a leading literal prefix (>= 2 bytes) or a conservative set of
-    // starting bytes to skip non-matching positions before entering the VM
+    // extract a leading literal prefix or a conservative set of starting
+    // bytes to skip non-matching positions before entering the VM, and check
+    // whether the pattern is safe for multi-line block scanning (no anchors,
+    // cannot match '\n' or empty)
     private fn analyze(ReMode m) {
+        bool has_nl_or_anchor = false;
+        for (isize i = 0; i < prog.n; i += 1) {
+            Inst in = prog.p[i];
+            if (in.op == Op.Bol || in.op == Op.Eol || (in.op == Op.Byte && in.x == '\n') ||
+                    (in.op == Op.Class && sets.p[in.x].has('\n')))
+                has_nl_or_anchor = true;
+        }
         if (m & ReMode.Icase) == 0 {
             for (isize i = 0; i < prog.n; i += 1)
                 mark[i] = 0;
@@ -653,10 +675,11 @@ pub struct Regex {
                     break;
                 }
             }
-            if lit.n >= 2 {
+            if lit.n >= 1 {
                 Str l(lit.p, lit.n);
                 pref = finder(l);
                 use_pref = true;
+                block_safe = !has_nl_or_anchor;
                 return;
             }
             lit.n = 0;
@@ -700,12 +723,34 @@ pub struct Regex {
             }
         }
         use_first = !can_empty && !first.all();
+        if use_first {
+            isize cnt = 0;
+            for (isize c = 0; c < 256; c += 1) {
+                if first.has(c as u8) {
+                    if (cnt == 0)
+                        first0 = c as u8;
+                    else if (cnt == 1)
+                        first1 = c as u8;
+                    cnt += 1;
+                    if (cnt > 2)
+                        break;
+                }
+            }
+            if cnt == 1 {
+                first1 = first0;
+                use_first2 = true;
+            } else if cnt == 2 {
+                use_first2 = true;
+            }
+        }
+        block_safe = !has_nl_or_anchor && !can_empty;
     }
 
     // the position of a syntax error in the pattern, -1 if none; its message
     fn isize error() return err;
     fn *u8 message() return msg;
     fn isize groups() return ngroups;
+    fn bool can_block_scan() return block_safe;
 
     private fn isize slot(isize i) {
         if (plain)
@@ -797,6 +842,11 @@ pub struct Regex {
                     pos = pref.find(t, pos);
                     if (pos < 0)
                         break;
+                } else if use_first2 {
+                    isize i = find_byte2(&t.p[pos], t.n - pos, first0, first1);
+                    if (i < 0)
+                        break;
+                    pos += i;
                 } else if use_first {
                     while (pos < t.n && !first.has(t.p[pos]))
                         pos += 1;
