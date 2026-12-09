@@ -2397,6 +2397,98 @@ struct IaEmitter : Emitter {
     default: return false;
     }
   }
+  // fold a phi-copy latch block L (br.cloop L ... L: copies; br H) into H
+  // when L's defs are dead at the loop exit: removes a taken branch per
+  // iteration and exposes the self-loop to software pipelining
+  bool foldLoopLatch() {
+    u32 nb = f.blocks.n;
+    Vec<u32> refs, preds;
+    refs.resize(nb);
+    refs.fill(0);
+    preds.resize(nb);
+    preds.fill(0);
+    for (MBlock& b : f.blocks) {
+      for (MInst& m : b.insts)
+        if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP || m.op == OP_TABLE || m.op == P_LAB))
+          refs[m.sym]++;
+      for (u32 s : b.succs)
+        if (s < nb)
+          preds[s]++;
+    }
+    auto hasCode = [&](u32 b) {
+      for (MInst& m : f.blocks[b].insts)
+        if (!(m.flags & MF_DBG))
+          return true;
+      return false;
+    };
+    Vec<u32> us, ds;
+    bool clob, any = false;
+    for (u32 h = 0; h < nb; h++) {
+      Vec<MInst>& in = f.blocks[h].insts;
+      i32 cl = -1;
+      for (u32 k = 0; k < in.n; k++)
+        if (!(in[k].flags & MF_DBG) && in[k].op == CLOOP)
+          cl = (i32)k;
+      if (cl < 0)
+        continue;
+      u32 L = in[(u32)cl].sym;
+      if (L == h || !L || L >= nb || refs[L] != 1 || preds[L] != 1)
+        continue;
+      Vec<MInst>& li = f.blocks[L].insts;
+      if (!li.n || f.blocks[L].succs.n != 1 || f.blocks[L].succs[0] != h)
+        continue;
+      bool hasJ = li.back().op == P_J;
+      if (hasJ && li.back().sym != h)
+        continue;
+      u32 end = hasJ ? li.n - 1 : li.n;
+      if (!end)
+        continue;
+      // find exit block X
+      u32 nx = (u32)cl + 1;
+      while (nx < in.n && (in[nx].flags & MF_DBG))
+        nx++;
+      u32 X = nb;
+      if (nx < in.n && in[nx].op == P_J)
+        X = in[nx].sym;
+      else if (nx == in.n) {
+        X = h + 1;
+        while (X < nb && !hasCode(X))
+          X++;
+      }
+      if (X >= nb || L == X)
+        continue;
+      bool ok = true;
+      for (u32 k = 0; k < end && ok; k++) {
+        MInst& m = li[k];
+        if (m.flags & MF_DBG)
+          continue;
+        if (!pureRegOp(m) || m.pred || m.cfi || m.creg || (m.flags & MF_VOL)) {
+          ok = false;
+          break;
+        }
+        us.clear();
+        ds.clear();
+        T.operands(m, us, ds, clob);
+        if (clob)
+          ok = false;
+        for (u32 d : ds)
+          if (d < NPHYS && liveIn[X].has(d))
+            ok = false;
+      }
+      if (!ok)
+        continue;
+      for (u32 k = 0; k < end; k++)
+        in.insert((u32)cl + k, li[k]);
+      in[(u32)cl + end].sym = h;
+      for (u32& s : f.blocks[h].succs)
+        if (s == L)
+          s = h;
+      li.clear();
+      f.blocks[L].succs.clear();
+      any = true;
+    }
+    return any;
+  }
   // op t <- ...; cmp; sel d <- t, d (with t dead) -> cmp; (p6) op d <- ...
   void predicateSelect(u32 b) {
     Vec<MInst>& in = f.blocks[b].insts;
@@ -4271,6 +4363,8 @@ struct IaEmitter : Emitter {
     kernel.fill(0);
     if (f.level) {
       liveness(true);
+      if (foldLoopLatch())
+        liveness(true);
       for (u32 b = 0; b < f.blocks.n; b++) {
         predicateSelect(b);
         renameFalse(b);
