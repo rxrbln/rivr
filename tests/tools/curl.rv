@@ -253,8 +253,7 @@ pub fn isize main(isize argc, **u8 argv) {
         { 'A', "user-agent", "NAME", Kind.Str, { .str = &ua }, "send User-Agent NAME to server" },
     ];
 
-    Args a("curl", "[OPTION]... URL", "Transfer a URL over HTTP/1.1.", &opts[0],
-        sizeof(opts) / sizeof(Opt));
+    Args a("curl", "[OPTION]... URL", "Transfer a URL over HTTP/1.1.", &opts[0], countof(opts));
     a.parse(argc, argv);
 
     if (a.operands < 1)
