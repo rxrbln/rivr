@@ -205,7 +205,7 @@ struct Lower {
           any |= p == b;
         if (!any)
           break;
-        removeEdge(b, s);
+        removeEdge(f, b, s);
       }
     for (Inst* a : t->args)
       removeUser(a, t);
@@ -226,6 +226,7 @@ struct Lower {
       at++;
     for (u32 x = 0; x < made.n; x++)
       f->blocks.insert(at + 1 + x, made[x]);
+    f->cfgEpoch++;
   }
 };
 

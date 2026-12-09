@@ -1736,6 +1736,7 @@ struct Vectorizer : VecBase {
     b->id = f->blocks.n;
     b->sealed = b->reachable = true;
     f->blocks.push(b);
+    f->cfgEpoch++;
     return b;
   }
   void br(Block* a, Block* t) { emitBr(a, t, loc); }
@@ -3414,7 +3415,7 @@ struct Vectorizer : VecBase {
       G->succs.push(start);
       start->preds.push(G);
     } else {
-      removeEdge(G, H);
+      removeEdge(f, G, H);
       br(G, start);
     }
     // the scalar remainder continues from the vector loops' index and
@@ -3863,6 +3864,7 @@ struct EarlyExit : VecBase {
     while (f->blocks[at] != after)
       at++;
     f->blocks.insert(at + 1, b);
+    f->cfgEpoch++;
     return b;
   }
   void condbr(Block* a, Inst* c, Block* t, Block* e) { emitCondBr(a, c, t, e, H->term()->loc); }
@@ -3922,7 +3924,7 @@ struct EarlyExit : VecBase {
     made.clear();
     // the latch goes to the vector loop: after a vector's exit or a failed
     // check one scalar step, from the preheader the probe's (probe())
-    removeEdge(L, H);
+    removeEdge(f, L, H);
     L->term()->tgt[0] = E;
     edge(L, E);
     Inst* ei = make(E, Op::Phi, IT_W);
@@ -4035,7 +4037,7 @@ struct EarlyExit : VecBase {
     }
     // X: where the copy would leave, the original step at the same index
     Block* X = copy.back();
-    moveEdge(P, H, copy[0]);
+    moveEdge(f, P, H, copy[0]);
     Inst* j = make(copy[0], Op::Phi, IT_W, j0);
     Vec<Inst*> map;
     map.resize(f->nextId);
@@ -4224,7 +4226,7 @@ void vectorize(IRModule& m, IRFunc* f) {
     if (w.analyze(r.head) && w.feasible() && w.profitable())
       w.transform();
     else
-      unreroll(r);
+      unreroll(f, r);
   }
   // search loops on units with integer lane compares
   bool cmp = false;

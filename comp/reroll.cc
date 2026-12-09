@@ -248,6 +248,7 @@ struct Reroller {
     b->id = f->blocks.n;
     b->sealed = b->reachable = true;
     f->blocks.push(b);
+    f->cfgEpoch++;
     return b;
   }
   // a branch to t, or to t and e on c; e's edge is the caller's
@@ -381,15 +382,15 @@ bool reroll(IRModule& m, IRFunc* f, Block* h, Rerolled& out) {
   return true;
 }
 
-void unreroll(Rerolled& r) {
+void unreroll(IRFunc* f, Rerolled& r) {
   Inst* t = r.guard->term();
   Block* RH = t->tgt[0];
   Block* RB = RH->term()->tgt[0];
   Block* Z = RH->term()->tgt[1];
-  removeEdge(r.guard, RH);
-  removeEdge(RH, Z);
-  removeEdge(RH, RB);
-  removeEdge(RB, RH);
+  removeEdge(f, r.guard, RH);
+  removeEdge(f, RH, Z);
+  removeEdge(f, RH, RB);
+  removeEdge(f, RB, RH);
   for (Block* b : {RH, RB}) {
     b->reachable = false;
     for (Inst* i : b->insts)

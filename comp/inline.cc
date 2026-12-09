@@ -228,6 +228,7 @@ struct Inliner {
       blocks.push(cont);
     }
     f->blocks = std::move(blocks);
+    f->cfgEpoch++;
     for (u32 k = 0; k < f->blocks.n; k++)
       f->blocks[k]->id = k;
     if (!rets.n)

@@ -257,6 +257,7 @@ struct Unroller {
     b->id = f->blocks.n;
     b->sealed = b->reachable = true;
     f->blocks.insert(at++, b);
+    f->cfgEpoch++;
     return b;
   }
   void edge(Block* a, Block* b) {

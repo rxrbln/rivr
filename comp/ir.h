@@ -378,7 +378,8 @@ struct IRFunc {
   Vec<Block*> blocks;
   Vec<Slot> slots;
   u32 nextId = 0;
-  // irCleanup's state at its end: the IR epoch, blocks and ids
+  // irCleanup's state at its end: the IR epoch, CFG epoch, blocks and ids
+  u64 cfgEpoch = 1, cleanCfgEpoch = 0;
   u64 cleanEpoch = 0;
   u32 cleanBlocks = 0, cleanNext = 0;
   bool inlineHint = false;
@@ -753,11 +754,11 @@ void reversePostorder(IRFunc* f, Vec<Block*>& rpo);
 // the integer registers a loop (its blocks marked in by id) takes
 i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed = false);
 // removes one CFG edge and the matching phi operands
-void removeEdge(Block* from, Block* to);
+void removeEdge(IRFunc* f, Block* from, Block* to);
 // moves one edge p -> from to p -> to at the same successor position (a
 // Switch keeps its order); from loses the edge's phi operands, to's phis
 // are the caller's
-void moveEdge(Block* p, Block* from, Block* to);
+void moveEdge(IRFunc* f, Block* p, Block* from, Block* to);
 // the target of terminator t when its condition (Switch: value) is v
 Block* decided(Inst* t, i64 v);
 // Switch terminators become compare trees and jump tables (comp/switch.cc)
@@ -784,7 +785,7 @@ struct Rerolled {
   u32 copies;
 };
 bool reroll(IRModule& m, IRFunc* f, Block* h, Rerolled& out);
-void unreroll(Rerolled& r);
+void unreroll(IRFunc* f, Rerolled& r);
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
 // binary16 operations the target lacks: in f32, rounded back (comp/half.cc)

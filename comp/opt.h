@@ -208,8 +208,7 @@ struct Opt {
   Vec<Block*> rpo;
   Vec<i32> order, idom;   // by block id
   Vec<Vec<Block*>> kids;  // dominator tree
-  u64 domHash = 0;
-  u64 cfgHash() const;
+  u64 domEpoch = 0;
   void dominators();
 
   // chained hash table, scopes undo their insertions in LIFO order

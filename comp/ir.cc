@@ -360,6 +360,7 @@ void replaceAllUses(Inst* old, Inst* nw) {
 }
 
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc) {
+  f->cfgEpoch++;
   Block* d = M.A.make<Block>();
   d->id = f->blocks.n;
   d->sealed = d->reachable = true;
@@ -464,7 +465,7 @@ void cutUnreachable(IRFunc* f) {
   for (Block* b : f->blocks)
     if (!b->reachable)
       while (b->succs.n)
-        removeEdge(b, b->succs[0]);
+        removeEdge(f, b, b->succs[0]);
 }
 
 void irCleanup(IRFunc* f) {
@@ -491,7 +492,10 @@ void irCleanup(IRFunc* f) {
   for (Block* b : f->blocks)
     if (b->reachable)
       f->blocks[nb++] = b;
-  f->blocks.resize(nb);
+  if (nb != f->blocks.n) {
+    f->blocks.resize(nb);
+    f->cfgEpoch++;
+  }
 
   // phis made trivial by removed predecessors
   for (bool changed = true; changed;) {
@@ -588,6 +592,7 @@ void irCleanup(IRFunc* f) {
   }
   f->nextId = id;
   f->cleanEpoch = irEpoch;
+  f->cleanCfgEpoch = f->cfgEpoch;
   f->cleanBlocks = f->blocks.n;
   f->cleanNext = f->nextId;
 }
@@ -840,8 +845,9 @@ void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>
   }
 }
 
-void moveEdge(Block* p, Block* from, Block* to) {
+void moveEdge(IRFunc* f, Block* p, Block* from, Block* to) {
   irEpoch++;
+  f->cfgEpoch++;
   for (u32 k = 0; k < from->preds.n; k++) {
     if (from->preds[k] != p)
       continue;
@@ -882,8 +888,9 @@ Block* decided(Inst* t, i64 v) {
   return t->tgt[0];
 }
 
-void removeEdge(Block* from, Block* to) {
+void removeEdge(IRFunc* f, Block* from, Block* to) {
   irEpoch++;
+  f->cfgEpoch++;
   for (u32 k = 0; k < to->preds.n; k++) {
     if (to->preds[k] != from)
       continue;

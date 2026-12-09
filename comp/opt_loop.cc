@@ -278,6 +278,7 @@ Block* Opt::blockAfter(Block* after) {
   while (f->blocks[at] != after)
     at++;
   f->blocks.insert(at + 1, b);
+  f->cfgEpoch++;
   return b;
 }
 
@@ -750,7 +751,7 @@ bool Opt::unroll(Block* H) {
       }
       // the jump from the previous copy
       if (prev == P) {
-        moveEdge(P, H, nb);
+        moveEdge(f, P, H, nb);
       } else {
         prev->term()->tgt[0] = nb;
         prev->succs.push(nb);
@@ -787,7 +788,7 @@ bool Opt::unroll(Block* H) {
       for (Block* x : loop)
         inside |= x == t;
       if (!inside)
-        removeEdge(b, t);
+        removeEdge(f, b, t);
     }
   cutUnreachable(f);
   for (u32 k = 0; k < outsideUsed.n; k++) {
@@ -932,7 +933,7 @@ bool Opt::rotate(Block* H) {
     H2->succs.push(s);
   }
   // the latch continues at H2
-  moveEdge(L, H, H2);
+  moveEdge(f, L, H, H2);
   for (Inst* i : H->insts) {
     if (i->dead || i == t || i->op == Op::DbgValue || shared[i->id])
       continue;
@@ -968,6 +969,7 @@ Block* Opt::splitEdge(Block* S, u32 k) {
     at++;
   f->blocks.insert(at, E);
   E->id = f->blocks.n - 1;
+  f->cfgEpoch++;
   Inst* j = M.A.make<Inst>();
   j->op = Op::Br;
   j->ty = IT_VOID;

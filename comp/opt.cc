@@ -1138,7 +1138,7 @@ void Opt::foldBranches() {
       drop = c->imm ? t->tgt[1] : t->tgt[0];
     } else
       continue;
-    removeEdge(b, drop);
+    removeEdge(f, b, drop);
     removeUser(c, t);
     t->args.clear();
     t->op = Op::Br;
@@ -1171,7 +1171,7 @@ void Opt::foldSwitch(Block* b, Inst* t) {
       kept = true;
       continue;
     }
-    removeEdge(b, s);
+    removeEdge(f, b, s);
   }
   for (Inst* a : t->args)
     removeUser(a, t);
@@ -1273,11 +1273,11 @@ void Opt::ifConvert() {
     }
     // B jumps to J, the sides are left unreachable
     if (h0)
-      removeEdge(s0, J);
+      removeEdge(f, s0, J);
     if (h1)
-      removeEdge(s1, J);
+      removeEdge(f, s1, J);
     while (B->succs.n)
-      removeEdge(B, B->succs[0]);
+      removeEdge(f, B, B->succs[0]);
     removeUser(c, t);
     t->args.clear();
     t->op = Op::Br;
@@ -1611,12 +1611,12 @@ void Opt::mergeConditions() {
           if (!i->dead && i->op == Op::DbgValue)
             kill(i);
       for (u32 k = 0; k < n; k++)
-        removeEdge(chain[k], O);
-      removeEdge(last, F);
+        removeEdge(f, chain[k], O);
+      removeEdge(f, last, F);
       for (u32 k = n; k-- > 1;)
-        removeEdge(chain[k - 1], chain[k]);
-      removeEdge(A, chain[0]);
-      removeEdge(A, O);
+        removeEdge(f, chain[k - 1], chain[k]);
+      removeEdge(f, A, chain[0]);
+      removeEdge(f, A, O);
       removeUser(ta->args[0], ta);
       ta->args.clear();
       // a block per test: to T where it holds, else on to the next, the
@@ -1692,6 +1692,7 @@ void Opt::mergeBlocks() {
       }
       s->succs.clear();
       s->preds.clear();
+      f->cfgEpoch++;
       changed = true;
     }
   }
@@ -1749,6 +1750,7 @@ void Opt::forward(const Vec<u8>* only) {
         }
       X->preds.erase(k);
       S->preds.push(p);
+      f->cfgEpoch++;
       for (Inst* i : S->insts)
         if (!i->dead && i->op == Op::Phi)
           addArg(i, i->args[xs]);
@@ -1832,6 +1834,7 @@ void Opt::collapsePhiBlocks() {
         p->succs[0] = S;
         X->preds.erase(k);
         S->preds.push(p);
+        f->cfgEpoch++;
         for (Inst* i : S->insts)
           if (!i->dead && i->op == Op::Phi) {
             Inst* v = i->args[xs];
@@ -1859,6 +1862,7 @@ void Opt::collapsePhiBlocks() {
         S->preds.erase(xs);
         X->succs.clear();
         t->dead = true;
+        f->cfgEpoch++;
         for (Inst* px : X->insts)
           if (!px->dead && px->op == Op::Phi)
             kill(px);
@@ -1867,26 +1871,8 @@ void Opt::collapsePhiBlocks() {
   }
 }
 
-u64 Opt::cfgHash() const {
-  u64 h = 0x9E3779B97F4A7C15ull ^ f->blocks.n;
-  auto mix = [&](u64 v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull; };
-  for (u32 k = 0; k < f->blocks.n; k++) {
-    Block* b = f->blocks[k];
-    mix((u64)(uintptr_t)b);
-    mix(b->id == k ? k : ~0ull);
-    mix(b->preds.n);
-    for (Block* p : b->preds)
-      mix((u64)(uintptr_t)p);
-    mix(b->succs.n);
-    for (Block* s : b->succs)
-      mix((u64)(uintptr_t)s);
-  }
-  return h ? h : 1;
-}
-
 void Opt::dominators() {
-  u64 h = cfgHash();
-  if (h == domHash && rpo.n && idom.n == f->blocks.n && kids.n == f->blocks.n)
+  if (domEpoch == f->cfgEpoch && rpo.n && idom.n == f->blocks.n && kids.n == f->blocks.n)
     return;
   dominatorTree(f, rpo, order, idom);
   u32 nb = f->blocks.n;
@@ -1895,7 +1881,7 @@ void Opt::dominators() {
   for (Block* b : rpo)
     if (b->id && idom[b->id] >= 0)
       kids[idom[b->id]].push(b);
-  domHash = cfgHash();
+  domEpoch = f->cfgEpoch;
 }
 
 bool Opt::samePhi(Inst* x, Inst* y) {
@@ -2392,7 +2378,7 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
   S->preds.push(Tp);
   Tp->succs.push(S);
   // p's edge moves from T to Tp
-  moveEdge(p, T, Tp);
+  moveEdge(f, p, T, Tp);
   u32 at = 0;
   while (f->blocks[at] != p)
     at++;
@@ -2626,7 +2612,7 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
     f->blocks.insert(at + 1 + i, cl[i]);
     dfaMade.push(cl[i]);
   }
-  moveEdge(P, d.blocks[0], cl[0]);
+  moveEdge(f, P, d.blocks[0], cl[0]);
   // the path's values now also come from the copies
   for (u32 i = 0; i < n; i++)
     for (Inst* x : d.blocks[i]->insts) {
@@ -3664,6 +3650,7 @@ void Opt::layout() {
     f->blocks[k] = out[k];
     out[k]->id = k;
   }
+  f->cfgEpoch++;
 }
 
 // an empty block after block a in the layout
@@ -3675,6 +3662,7 @@ Block* Opt::newBlock(Block* a) {
     at++;
   f->blocks.insert(at + 1, B);
   B->id = f->blocks.n - 1;
+  f->cfgEpoch++;
   return B;
 }
 
