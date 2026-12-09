@@ -1816,9 +1816,9 @@ struct Sel : ISel {
     default: return false;
     }
   }
-  // 32-bit lane products without SSE4.1's pmulld: single pmaddwd when one
-  // operand is in [0, 32767] (high word 0, low word non-negative) and the
-  // other in [-32768, 32767]; else pmuludq of even and odd lanes
+  // 32-bit lane products via pmaddwd (faster than pmulld even with SSE4.1/AVX2)
+  // when one operand is in [0, 32767] (high word 0, low word non-negative) and
+  // the other in [-32768, 32767]; else pmuludq of even and odd lanes (pre-SSE4.1)
   bool mul16(Inst* i, Inst* a, Inst* b) const {
     return (i->aux & 1) || (isU15(a) && isS16(b)) || (isU15(b) && isS16(a));
   }
@@ -1929,7 +1929,7 @@ struct Sel : ISel {
         return false;
       if (u->op == ::Op::And && (andNot(a) || andNot(b)))
         return false;
-      if (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) {
+      if (u->op == ::Op::Mul && u->ty == IT_V32 && !evex() && !mmx() && (!sse41() || mul16(u, a, b))) {
         if (!mul16(u, a, b))
           return false;
         if (x == a && splatPoolOk(b))
@@ -2362,7 +2362,7 @@ struct Sel : ISel {
                                  : laneBytes(t) == 2   ? 1
                                  : laneBytes(t) == 4   ? 2
                                                        : 3;
-    if (i->op == ::Op::Mul && k == 2 && !sse41() && !evex() && !mmx()) {
+    if (i->op == ::Op::Mul && k == 2 && !evex() && !mmx() && (!sse41() || mul16(i, a, b))) {
       mul32(i, a, b);
       return;
     }
