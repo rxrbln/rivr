@@ -566,7 +566,7 @@ void SPARC::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += bias;
-      m.flags &= MF_HERE | MF_DBG;
+      m.flags &= MF_HERE | MF_DBG | MF_DATA;
       if (!leaf)
         continue;
       u32 n = m.flags & MF_DBG ? dbgPieces(m) : (u32)m.nd + m.nu;
@@ -790,6 +790,13 @@ struct SparcEmitter : Emitter {
   }
   // rd the data register, the address base + index or + imm
   void mem(u32 op3, u32 rd, u32 base, const MInst& m) {
+    if (m.flags & MF_DATA) {
+      u32 t = m.op >= LDUB && m.op <= LDX ? rd : tmp();
+      reloc(REL_HI22_LO10, RS_DATA, m.sym, m.imm);
+      b32(t << 25 | 4u << 22);
+      b32(f3i(3, rd, op3, t, 0));
+      return;
+    }
     if (m.index) {
       b32(f3(3, rd, op3, base, m.r[m.index]));
       return;

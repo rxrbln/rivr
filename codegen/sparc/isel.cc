@@ -44,6 +44,7 @@ struct Sel : ISel {
   bool v9, isa9;
   i64 bias;
   Sel(IRModule& m, IRFunc& fn, MFunc& out, SPARC& t) : ISel(m, fn, out), T(t), v9(t.v9), isa9(t.isa9()), bias(t.v9 ? BIAS64 : 0) {
+    foldsData = !t.pic && t.addrModel() == AM_LOW;
     vec = vecForms;
     nvec = countof(vecForms);
   }
@@ -201,8 +202,17 @@ struct Sel : ISel {
     put(m);
   }
   void poolLoad(u32 d, u64 bits, bool single) {
+    u32 sym = poolEntry(bits, single ? 4 : 8);
+    if (foldsData) {
+      MInst m = mI(single ? LDF : LDDF, d, G0, 0);
+      m.flags = MF_DATA;
+      m.sym = sym;
+      m.aux = 1;
+      put(m);
+      return;
+    }
     u32 t = newV();
-    la(t, poolEntry(bits, single ? 4 : 8));
+    la(t, sym);
     MInst m = mI(single ? LDF : LDDF, d, t, 0);
     m.aux = 1;
     put(m);
@@ -243,8 +253,11 @@ struct Sel : ISel {
     }
     case ::Op::Global:
     case ::Op::Func: {
+      if (u32 s = dataReg(i))
+        return s;
       u32 t = newV();
       la(t, (u32)i->imm, i->op == ::Op::Func);
+      dataDef(i, t);
       return t;
     }
     default: return v(i);
@@ -402,6 +415,7 @@ struct Sel : ISel {
 
   // X-form: base + index, without shift or displacement
   u32 fmaNegs(u8) override { return 3; }
+  bool dataFold(Inst*, i64, u32) override { return foldsData; }
   bool dispOk(i64 d) override { return fits13(d); }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   bool foldsSelect(Inst* c) override { return isa9 && (isCmp(c->op) || isFCmp(c->op)); }
@@ -412,6 +426,10 @@ struct Sel : ISel {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
+    } else if (!r.index && r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
+      m.r[baseIdx] = G0;
+      m.flags = MF_DATA;
+      m.sym = (u32)r.base->imm;
     } else {
       m.r[baseIdx] = reg(r.base);
     }
