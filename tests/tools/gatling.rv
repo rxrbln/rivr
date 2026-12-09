@@ -16,9 +16,6 @@ import std.signal;
 import std.string;
 import std.vector;
 
-const i64 EINTR = 4;
-const i64 EAGAIN = 11;
-
 const isize CHUNK_SIZE = 64 * 1024;
 const isize MAX_REQ_HDR = 64 * 1024;
 const isize MAX_FTP_LINE = 4 * 1024;

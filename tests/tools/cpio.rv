@@ -71,7 +71,7 @@ fn i64 read_exact(i64 fd, *u8 buf, isize n) {
     isize got = 0;
     while got < n {
         i64 r = read(fd, &buf[got], (n - got) as i64);
-        if (r == -4)
+        if (r == -EINTR)
             continue;
         if (r < 0)
             return r;

@@ -16,8 +16,6 @@ import std.string;
 import std.tls;
 import std.vector;
 
-const i64 EINTR = 4;
-const i64 EAGAIN = 11;
 const i64 EWOULDBLOCK_ALT = 35;
 const isize MAX_REDIRECTS = 10;
 

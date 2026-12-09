@@ -45,7 +45,7 @@ fn isize read_fill(i64 fd, *u8 buf, isize want, *i64 err) {
     isize got = 0;
     while got < want {
         i64 r = read(fd, &buf[got], (want - got) as i64);
-        if (r == -4)
+        if (r == -EINTR)
             continue;
         if r < 0 {
             *err = r;

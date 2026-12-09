@@ -72,7 +72,7 @@ fn isize tcp_pump(i64 sfd, i64 timeout_ms) {
             nfds += 1;
         }
         i64 pr = poll(&pfds[0], nfds, timeout_ms);
-        if (pr == -4)
+        if (pr == -EINTR)
             continue;
         if (pr <= 0)
             return 0;
@@ -113,7 +113,7 @@ fn isize udp_pump(i64 sfd, bool has_peer, u32 peer_ip, u16 peer_port, i64 timeou
             nfds = 2;
         }
         i64 pr = poll(&pfds[0], nfds, timeout_ms);
-        if (pr == -4)
+        if (pr == -EINTR)
             continue;
         if (pr <= 0)
             return 0;

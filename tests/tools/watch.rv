@@ -82,7 +82,7 @@ fn i64 capture_cmd(*u8 cmd, **u8 envp, *String out) {
     [4096]u8 buf;
     while true {
         i64 r = read(pfd[0] as i64, &buf[0], sizeof(buf) as i64);
-        if (r == -4)
+        if (r == -EINTR)
             continue;
         if (r <= 0)
             break;
@@ -92,7 +92,7 @@ fn i64 capture_cmd(*u8 cmd, **u8 envp, *String out) {
     i32 status = 0;
     while true {
         i64 r = waitpid(pid, &status, 0);
-        if (r == -4)
+        if (r == -EINTR)
             continue;
         break;
     }

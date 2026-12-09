@@ -140,7 +140,7 @@ fn bool copy_path(*u8 src, *u8 dst) {
             return false;
         }
         i64 mr = mkdir(dst, 0x1ff);
-        if mr < 0 && !(mr == -17 && is_dir(dst)) {
+        if mr < 0 && !(mr == -EEXIST && is_dir(dst)) {
             fprintf(2, "cp: cannot create directory '%s': %s\n", dst, strerror(mr));
             return false;
         }

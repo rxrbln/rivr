@@ -10,8 +10,6 @@ import std.bufio;
 import std.args;
 import std.errno;
 
-const i64 ENOENT = 2;
-
 struct Opts {
     i64 min_len;
     *u8 radix;

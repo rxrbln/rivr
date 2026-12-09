@@ -37,7 +37,7 @@ fn bool read_file_all(*u8 path, *String out) {
     [IO_BUF]u8 buf;
     while true {
         i64 r = read(fd, &buf[0], sizeof(buf) as i64);
-        if (r == -4)
+        if (r == -EINTR)
             continue;
         if r < 0 {
             fprintf(2, "unzip: %s: %s\n", path, strerror(-r));

@@ -30,7 +30,7 @@ fn bool remove_path(*u8 path) {
     Stat st;
     i64 sr = lstat(path, &st);
     if sr < 0 {
-        if (o.force && sr == -2)
+        if (o.force && sr == -ENOENT)
             return true;
         fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(sr));
         return false;
@@ -39,7 +39,7 @@ fn bool remove_path(*u8 path) {
     if !st.is_dir() {
         i64 r = unlink(path);
         if r < 0 {
-            if (o.force && r == -2)
+            if (o.force && r == -ENOENT)
                 return true;
             fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(r));
             return false;

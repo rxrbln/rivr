@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.errno;
 import std.string;
 
 fn isize main(isize argc, **u8 argv) {
@@ -36,7 +37,7 @@ fn isize main(isize argc, **u8 argv) {
         while off < out.n {
             i64 r = write(1, &out.p[off], (out.n - off) as i64);
             if r <= 0 {
-                if (r == -4)
+                if (r == -EINTR)
                     continue;
                 return 0;
             }

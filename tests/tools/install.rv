@@ -177,7 +177,7 @@ fn bool mkdir_parents(*u8 path, u32 mode, bool verbose) {
         cur.append(&path[start], i - start);
         if !is_dir(cur.c()) {
             i64 r = mkdir(cur.c(), 0x1ff);
-            if r < 0 && !(r == -17 && is_dir(cur.c())) {
+            if r < 0 && !(r == -EEXIST && is_dir(cur.c())) {
                 fprintf(2, "install: cannot create directory '%s': %s\n", cur.c(), strerror(r));
                 return false;
             }

@@ -4,7 +4,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import sys;
 import std;
 import std.string;
 import std.bufio;
@@ -13,36 +12,10 @@ import std.errno;
 import std.fs;
 import std.time;
 
-const i64 AT_FDCWD = -100;
-const i64 AT_SYMLINK_NOFOLLOW = 0x100;
-const i64 STATX_BASIC_STATS = 0x7ff;
-
 const u32 S_IFIFO = 0x1000;
 const u32 S_IFCHR = 0x2000;
 const u32 S_IFBLK = 0x6000;
 const u32 S_IFSOCK = 0xc000;
-
-struct FullStatx {
-    u32 mask, blksize;
-    u64 attributes;
-    u32 nlink, uid, gid;
-    u16 mode, spare0;
-    u64 ino, size, blocks, attr_mask;
-    i64 atime_sec;
-    u32 atime_nsec;
-    i32 atime_pad;
-    i64 btime_sec;
-    u32 btime_nsec;
-    i32 btime_pad;
-    i64 ctime_sec;
-    u32 ctime_nsec;
-    i32 ctime_pad;
-    i64 mtime_sec;
-    u32 mtime_nsec;
-    i32 mtime_pad;
-    u32 rdev_major, rdev_minor, dev_major, dev_minor;
-    [14]u64 tail;
-}
 
 struct Opts {
     bool deref, terse;
@@ -142,7 +115,7 @@ fn put_quoted_name(*Writer w, *u8 path, u32 mode) {
     }
 }
 
-fn print_format(*Writer w, *u8 fmt, *u8 path, *FullStatx sx) {
+fn print_format(*Writer w, *u8 fmt, *u8 path, *Statx sx) {
     u32 mode = sx.mode as u32;
     [64]u8 buf;
     for (isize i = 0; fmt[i] != 0; i += 1) {
@@ -250,7 +223,7 @@ fn print_format(*Writer w, *u8 fmt, *u8 path, *FullStatx sx) {
     w.byte('\n');
 }
 
-fn print_default(*Writer w, *u8 path, *FullStatx sx) {
+fn print_default(*Writer w, *u8 path, *Statx sx) {
     u32 mode = sx.mode as u32;
     [16]u8 mbuf;
     format_mode(mode, &mbuf[0]);
@@ -286,9 +259,8 @@ fn print_default(*Writer w, *u8 path, *FullStatx sx) {
 }
 
 fn bool stat_one(*Writer w, *u8 path) {
-    FullStatx sx;
-    i64 flags = if (o.deref) 0 else AT_SYMLINK_NOFOLLOW;
-    i64 r = syscall(NR_STATX, AT_FDCWD, path, flags, STATX_BASIC_STATS, &sx);
+    Statx sx;
+    i64 r = statx(path, !o.deref, &sx);
     if r < 0 {
         fprintf(2, "stat: cannot statx '%s': %s\n", path, strerror(r));
         return false;

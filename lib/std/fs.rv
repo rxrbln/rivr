@@ -26,7 +26,7 @@ pub const i64 UTIME_NOW = 0x3fffffff;
 pub const i64 UTIME_OMIT = 0x3ffffffe;
 
 // Linux UAPI struct statx (256 bytes, identical across all architectures)
-struct Statx {
+pub struct Statx {
     u32 mask, blksize;
     u64 attributes;
     u32 nlink, uid, gid;
@@ -44,7 +44,8 @@ struct Statx {
     i64 mtime_sec;
     u32 mtime_nsec;
     i32 mtime_pad;
-    [16]u64 tail;
+    u32 rdev_major, rdev_minor, dev_major, dev_minor;
+    [14]u64 tail;
 }
 
 pub struct Stat {
@@ -58,9 +59,14 @@ pub struct Stat {
     fn bool is_link() return (mode & S_IFMT) == S_IFLNK;
 }
 
-fn i64 do_stat(*u8 path, i64 flags, *Stat st) {
+pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
+    i64 flags = if (nofollow) AT_SYMLINK_NOFOLLOW else 0;
+    syscall(NR_STATX, AT_FDCWD, path, flags, STATX_BASIC_STATS, sx)
+}
+
+fn i64 do_stat(*u8 path, bool nofollow, *Stat st) {
     Statx sx;
-    i64 r = syscall(NR_STATX, AT_FDCWD, path, flags, STATX_BASIC_STATS, &sx);
+    i64 r = statx(path, nofollow, &sx);
     if (r < 0)
         return r;
     st.mode = sx.mode as u32;
@@ -75,9 +81,9 @@ fn i64 do_stat(*u8 path, i64 flags, *Stat st) {
     0
 }
 
-pub fn i64 stat(*u8 path, *Stat st) return do_stat(path, 0, st);
+pub fn i64 stat(*u8 path, *Stat st) return do_stat(path, false, st);
 
-pub fn i64 lstat(*u8 path, *Stat st) return do_stat(path, AT_SYMLINK_NOFOLLOW, st);
+pub fn i64 lstat(*u8 path, *Stat st) return do_stat(path, true, st);
 
 pub fn bool is_dir(*u8 path) {
     Stat st;
@@ -122,6 +128,9 @@ pub fn i64 getcwd(*u8 buf, isize n) return syscall(NR_GETCWD, buf, n);
 
 pub fn i64 link(*u8 oldpath, *u8 newpath) return syscall(NR_LINKAT, AT_FDCWD, oldpath, AT_FDCWD,
     newpath, 0);
+
+pub fn i64 rename(*u8 oldpath, *u8 newpath) return syscall(NR_RENAMEAT2, AT_FDCWD, oldpath,
+    AT_FDCWD, newpath, 0);
 
 pub fn i64 chown(*u8 path, u32 uid, u32 gid) return syscall(NR_FCHOWNAT, AT_FDCWD, path, uid as i64,
     gid as i64, 0);

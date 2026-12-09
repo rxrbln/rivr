@@ -69,14 +69,14 @@ fn isize main(isize argc, **u8 argv) {
     if pid == 0 {
         i64 r = execvp(argv[i], &argv[i], envp);
         fprintf(2, "time: '%s': %s\n", argv[i], strerror(r));
-        exit(if (r == -2) 127 else 126);
+        exit(if (r == -ENOENT) 127 else 126);
     }
 
     i32 status = 0;
     Rusage ru;
     while true {
         i64 r = wait4(pid, &status, 0, &ru);
-        if (r == -4)
+        if (r == -EINTR)
             continue;
         if r < 0 {
             fprintf(2, "time: wait4: %s\n", strerror(r));

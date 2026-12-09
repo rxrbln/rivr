@@ -38,7 +38,7 @@ fn Str base_name(*u8 path) {
 fn bool make_link(*u8 src, *u8 dst) {
     if o.force {
         i64 u = unlink(dst);
-        if u < 0 && u != -2 {
+        if u < 0 && u != -ENOENT {
             fprintf(2, "ln: cannot remove '%s': %s\n", dst, strerror(u));
             return false;
         }

@@ -78,7 +78,7 @@ fn isize main(isize argc, **u8 argv) {
         }
         i64 r = utimens(path, sec, nsec, false);
         if r < 0 {
-            if (o.no_create && r == -2)
+            if (o.no_create && r == -ENOENT)
                 continue;
             fprintf(2, "touch: setting times of '%s': %s\n", path, strerror(r));
             rc = 1;

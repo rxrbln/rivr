@@ -12,7 +12,6 @@ import std.args;
 import std.errno;
 
 const isize BUF_SIZE = 16 * 1024;
-const i64 EINTR = 4;
 
 struct Opts {
     *u8 delims;

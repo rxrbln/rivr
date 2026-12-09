@@ -4,7 +4,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import sys;
 import std;
 import std.string;
 import std.vector;
@@ -12,9 +11,6 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
-
-const i64 AT_FDCWD = -100;
-const i64 EXDEV = 18;
 
 struct Opts {
     bool force, no_clobber, verbose;
@@ -31,9 +27,6 @@ const []Opt OPTS = [
     "move all SOURCE arguments into DIRECTORY" },
     { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "explain what is being done" },
 ];
-
-fn i64 rename_path(*u8 oldpath, *u8 newpath) return syscall(NR_RENAMEAT2, AT_FDCWD, oldpath,
-    AT_FDCWD, newpath, 0);
 
 fn Str base_name(*u8 path) {
     Str s(path);
@@ -118,7 +111,7 @@ fn bool copy_tree(*u8 src, *u8 dst) {
     }
     if st.is_dir() {
         i64 mr = mkdir(dst, 0x1ff);
-        if mr < 0 && !(mr == -17 && is_dir(dst)) {
+        if mr < 0 && !(mr == -EEXIST && is_dir(dst)) {
             fprintf(2, "mv: cannot create directory '%s': %s\n", dst, strerror(mr));
             return false;
         }
@@ -213,7 +206,7 @@ fn bool move_one(*u8 src, *u8 dst) {
             return true;
     }
 
-    i64 r = rename_path(src, dst);
+    i64 r = rename(src, dst);
     if r == -EXDEV {
         if (!copy_tree(src, dst))
             return false;

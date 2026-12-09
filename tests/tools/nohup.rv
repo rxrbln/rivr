@@ -76,5 +76,5 @@ fn isize main(isize argc, **u8 argv) {
 
     i64 r = execvp(argv[i], &argv[i], envp);
     fprintf(2, "nohup: failed to run command '%s': %s\n", argv[i], strerror(r));
-    if (r == -2) 127 else 126
+    if (r == -ENOENT) 127 else 126
 }

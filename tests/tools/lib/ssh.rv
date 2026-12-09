@@ -16,9 +16,6 @@ import std.signal;
 import std.string;
 import std.termios;
 
-const i64 EINTR = 4;
-const u32 TERM_ECHO = 0x0008;
-
 const isize IO_BUF = 16 * 1024;
 const isize MAX_PACKET = 256 * 1024;
 pub const u32 SSH_INIT_WINDOW = 256 * 1024;

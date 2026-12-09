@@ -13,11 +13,6 @@ import std.signal;
 import std.string;
 import std.termios;
 
-const i64 EINTR = 4;
-const i64 EAGAIN = 11;
-
-const u32 TERM_ECHO = 0x0008;
-
 const isize IO_BUF = 4 * 1024;
 const isize MAX_QUEUE = 64 * 1024;
 

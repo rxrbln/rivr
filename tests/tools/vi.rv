@@ -213,7 +213,7 @@ struct Vi {
             }
             if (r == 0)
                 return -1;
-            if (r != -4)
+            if (r != -EINTR)
                 return -1;
         }
     }

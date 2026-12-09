@@ -1,79 +1,115 @@
-// rivr - std.errno: the texts of system call errors, as glibc's strerror
+// rivr - std.errno: Linux architecture-independent errno constants (1..34)
+// and texts of system call errors, as glibc's strerror
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+pub const i64 EPERM = 1;
+pub const i64 ENOENT = 2;
+pub const i64 ESRCH = 3;
+pub const i64 EINTR = 4;
+pub const i64 EIO = 5;
+pub const i64 ENXIO = 6;
+pub const i64 E2BIG = 7;
+pub const i64 ENOEXEC = 8;
+pub const i64 EBADF = 9;
+pub const i64 ECHILD = 10;
+pub const i64 EAGAIN = 11;
+pub const i64 ENOMEM = 12;
+pub const i64 EACCES = 13;
+pub const i64 EFAULT = 14;
+pub const i64 ENOTBLK = 15;
+pub const i64 EBUSY = 16;
+pub const i64 EEXIST = 17;
+pub const i64 EXDEV = 18;
+pub const i64 ENODEV = 19;
+pub const i64 ENOTDIR = 20;
+pub const i64 EISDIR = 21;
+pub const i64 EINVAL = 22;
+pub const i64 ENFILE = 23;
+pub const i64 EMFILE = 24;
+pub const i64 ENOTTY = 25;
+pub const i64 ETXTBSY = 26;
+pub const i64 EFBIG = 27;
+pub const i64 ENOSPC = 28;
+pub const i64 ESPIPE = 29;
+pub const i64 EROFS = 30;
+pub const i64 EMLINK = 31;
+pub const i64 EPIPE = 32;
+pub const i64 EDOM = 33;
+pub const i64 ERANGE = 34;
 
 // the text of errno e (or of -e, as the system calls return it); the
 // numbers 1 to 34 are those of every Linux architecture, others are
 // "Unknown error" (their numbers differ between architectures)
 pub fn *u8 strerror(i64 e) {
     switch abs(e) {
-    case 1:
+    case EPERM:
         return "Operation not permitted";
-    case 2:
+    case ENOENT:
         return "No such file or directory";
-    case 3:
+    case ESRCH:
         return "No such process";
-    case 4:
+    case EINTR:
         return "Interrupted system call";
-    case 5:
+    case EIO:
         return "Input/output error";
-    case 6:
+    case ENXIO:
         return "No such device or address";
-    case 7:
+    case E2BIG:
         return "Argument list too long";
-    case 8:
+    case ENOEXEC:
         return "Exec format error";
-    case 9:
+    case EBADF:
         return "Bad file descriptor";
-    case 10:
+    case ECHILD:
         return "No child processes";
-    case 11:
+    case EAGAIN:
         return "Resource temporarily unavailable";
-    case 12:
+    case ENOMEM:
         return "Cannot allocate memory";
-    case 13:
+    case EACCES:
         return "Permission denied";
-    case 14:
+    case EFAULT:
         return "Bad address";
-    case 15:
+    case ENOTBLK:
         return "Block device required";
-    case 16:
+    case EBUSY:
         return "Device or resource busy";
-    case 17:
+    case EEXIST:
         return "File exists";
-    case 18:
+    case EXDEV:
         return "Invalid cross-device link";
-    case 19:
+    case ENODEV:
         return "No such device";
-    case 20:
+    case ENOTDIR:
         return "Not a directory";
-    case 21:
+    case EISDIR:
         return "Is a directory";
-    case 22:
+    case EINVAL:
         return "Invalid argument";
-    case 23:
+    case ENFILE:
         return "Too many open files in system";
-    case 24:
+    case EMFILE:
         return "Too many open files";
-    case 25:
+    case ENOTTY:
         return "Inappropriate ioctl for device";
-    case 26:
+    case ETXTBSY:
         return "Text file busy";
-    case 27:
+    case EFBIG:
         return "File too large";
-    case 28:
+    case ENOSPC:
         return "No space left on device";
-    case 29:
+    case ESPIPE:
         return "Illegal seek";
-    case 30:
+    case EROFS:
         return "Read-only file system";
-    case 31:
+    case EMLINK:
         return "Too many links";
-    case 32:
+    case EPIPE:
         return "Broken pipe";
-    case 33:
+    case EDOM:
         return "Numerical argument out of domain";
-    case 34:
+    case ERANGE:
         return "Numerical result out of range";
     default:
         return "Unknown error";

@@ -74,7 +74,7 @@ fn bool canonicalize(*u8 path, *String out) {
             isize rest = pos;
             while (rest < rem.len() && rem.at(rest) == '/')
                 rest += 1;
-            if (sr == -2 && rest == rem.len())
+            if (sr == -ENOENT && rest == rem.len())
                 return true;
             return false;
         }

@@ -33,6 +33,9 @@ const u32 PPC_ICANON = 0x0100;
 const u32 PPC_ECHO = 0x0008;
 const u32 PPC_IEXTEN = 0x0400;
 
+// echo flag bit in Termios.c_lflag (0x0008 on generic Linux and PowerPC)
+pub const u32 TERM_ECHO = GEN_ECHO;
+
 // ANSI/VT100 terminal control sequences
 pub const *u8 TERM_RIS = "\x1bc";
 pub const *u8 TERM_HOME = "\x1b[H";

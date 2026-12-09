@@ -13,8 +13,6 @@ import std.errno;
 import std.fs;
 import std.crypto;
 
-const i64 O_EXCL = 0x80;
-
 struct Opts {
     bool dir, dry_run, quiet;
     *u8 tmpdir;
@@ -93,7 +91,7 @@ fn isize main(isize argc, **u8 argv) {
 
         if o.dry_run {
             Stat st;
-            if lstat(p, &st) == -2 {
+            if lstat(p, &st) == -ENOENT {
                 print(p);
                 return 0;
             }
@@ -105,7 +103,7 @@ fn isize main(isize argc, **u8 argv) {
                 print(p);
                 return 0;
             }
-            if (r == -17)
+            if (r == -EEXIST)
                 continue;
             if (!o.quiet)
                 fprintf(2, "mktemp: failed to create directory via template '%s': %s\n", p,
@@ -118,7 +116,7 @@ fn isize main(isize argc, **u8 argv) {
             print(p);
             return 0;
         }
-        if (fd == -17)
+        if (fd == -EEXIST)
             continue;
         if (!o.quiet)
             fprintf(2, "mktemp: failed to create file via template '%s': %s\n", p, strerror(fd));

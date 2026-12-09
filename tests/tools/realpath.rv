@@ -91,11 +91,11 @@ fn bool resolve_path(*u8 path, *String out, *i64 err) {
         Stat st;
         i64 sr = lstat(out.c(), &st);
         if sr < 0 {
-            if o.missing && sr == -2 {
+            if o.missing && sr == -ENOENT {
                 missing_seen = true;
                 continue;
             }
-            if !o.exist && sr == -2 {
+            if !o.exist && sr == -ENOENT {
                 isize rest = pos;
                 while (rest < rem.len() && rem.at(rest) == '/')
                     rest += 1;

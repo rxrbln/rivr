@@ -12,9 +12,6 @@ import std.fs;
 import std.io;
 import std.string;
 
-const i64 EINTR = 4;
-const i64 EEXIST = 17;
-
 const isize SCP_CHUNK = 32 * 1024;
 const isize MAX_LINE = 4 * 1024;
 const isize MAX_DEPTH = 128;

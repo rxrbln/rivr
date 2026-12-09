@@ -183,7 +183,7 @@ fn isize main(isize argc, **u8 argv) {
 
     for (u64 s = 0; s < skip; s += 1) {
         i64 r = -4;
-        while (r == -4)
+        while (r == -EINTR)
             r = read(in_fd, ibuf, ibs as i64);
         if (r <= 0)
             break;
@@ -196,7 +196,7 @@ fn isize main(isize argc, **u8 argv) {
             if notrunc && out_path != null {
                 while left > 0 {
                     i64 r = read(out_fd, obuf, left as i64);
-                    if (r == -4)
+                    if (r == -EINTR)
                         continue;
                     if (r <= 0)
                         break;
@@ -216,7 +216,7 @@ fn isize main(isize argc, **u8 argv) {
     bool ok = true;
     while !has_count || in_full + in_part < count {
         i64 r = -4;
-        while (r == -4)
+        while (r == -EINTR)
             r = read(in_fd, ibuf, ibs as i64);
         if r < 0 {
             fprintf(2, "dd: error reading '%s': %s\n", in_name, strerror(r));
