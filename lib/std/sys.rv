@@ -25,27 +25,62 @@ pub fn i64 protect(*u8 p, i64 n, i64 prot) return syscall(NR_MPROTECT, p, n, pro
 
 pub fn i64 unmap(*u8 p, i64 n) return syscall(NR_MUNMAP, p, n);
 
-// the header before alloc's bytes: the length of their pages, padded to
-// the bytes' alignment
+// slab allocator: HEAD-byte aligned header storing i64 tag (class 0..NCLASSES-1
+// for 32..4096-byte slots from 64 KiB demand-paged slabs, or total bytes >= 4097
+// for large direct mmap blocks)
 const i64 HEAD = 16;
+const i64 MIN_SLOT = 32;
+const i64 NCLASSES = 8;
+const i64 MAX_SMALL = (MIN_SLOT << (NCLASSES - 1)) - HEAD;
+const i64 SLAB_BYTES = 65536;
 
-// n bytes of memory, HEAD-byte aligned, null when there is none: pages of
-// their own whose length precedes the bytes, so free returns them
+[NCLASSES]*u8 free_head, slab_cur, slab_end;
+
+// n bytes of memory, HEAD-byte aligned, null on overflow or OOM
 pub fn *u8 alloc(i64 n) {
-    if (n < 0)
+    if (n < 0 || n > (1 << 60))
         return null;
-    *u8 p = map(n + HEAD, PROT_READ | PROT_WRITE);
+    if n <= MAX_SMALL {
+        i64 need = n + HEAD, slot = MIN_SLOT, c = 0;
+        while slot < need {
+            slot <<= 1;
+            c += 1;
+        }
+        *u8 blk = free_head[c];
+        if blk != null {
+            free_head[c] = *(blk as **u8);
+        } else if slab_cur[c] != slab_end[c] {
+            blk = slab_cur[c];
+            slab_cur[c] = &blk[slot];
+        } else {
+            blk = map(SLAB_BYTES, PROT_READ | PROT_WRITE);
+            if (blk == null)
+                return null;
+            slab_cur[c] = &blk[slot];
+            slab_end[c] = &blk[SLAB_BYTES];
+        }
+        *(blk as *i64) = c;
+        return &blk[HEAD];
+    }
+    i64 total = n + HEAD;
+    *u8 p = map(total, PROT_READ | PROT_WRITE);
     if (p == null)
         return null;
-    *(p as *i64) = n + HEAD;
+    *(p as *i64) = total;
     &p[HEAD]
 }
 
 pub fn free(*u8 p) {
     if (p == null)
         return;
-    *u8 b = &p[-HEAD];
-    unmap(b, *(b as *i64));
+    *u8 blk = &p[-HEAD];
+    i64 tag = *(blk as *i64);
+    if tag >= 0 && tag < NCLASSES {
+        *(blk as **u8) = free_head[tag];
+        free_head[tag] = blk;
+    } else {
+        unmap(blk, tag);
+    }
 }
 
 // the end of the process as C's abort: SIGABRT (6 on every Linux), exit

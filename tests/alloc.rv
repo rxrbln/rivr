@@ -1,0 +1,78 @@
+// exit: 0
+// std.sys slab allocator: size classes, alignment, edge sizes, freelist reuse,
+// slab refill and large direct mmap/unmap
+// modes: base pic obj jit
+
+fn fail(i64 code) {
+    exit(code);
+}
+
+fn check_fill(*u8 p, i64 n, u8 seed) {
+    for (i64 i = 0; i < n; i += 1)
+        p[i] = (seed + (i & 63) as u8) as u8;
+    for (i64 i = 0; i < n; i += 1)
+        if (p[i] != (seed + (i & 63) as u8) as u8)
+            fail(10);
+}
+
+pub fn isize main() {
+    if (alloc(-1) != null || alloc((1 << 60) + 1) != null)
+        fail(1);
+    free(null);
+
+    [14]i64 sizes = [0, 1, 16, 17, 48, 49, 112, 240, 496, 1008, 2032, 4080, 4081, 100000];
+    for (isize i = 0; i < countof(sizes) as isize; i += 1) {
+        i64 n = sizes[i];
+        *u8 a = alloc(n);
+        *u8 b = alloc(n);
+        if (a == null || b == null || a == b)
+            fail(2);
+        if (((a as usize) & 15) != 0 || ((b as usize) & 15) != 0)
+            fail(3);
+        check_fill(a, n, (i + 1) as u8);
+        check_fill(b, n, (i + 33) as u8);
+        for (i64 j = 0; j < n; j += 1)
+            if (a[j] != ((i + 1) as u8 + (j & 63) as u8) as u8)
+                fail(4);
+        free(a);
+        free(b);
+    }
+
+    // LIFO freelist reuse for small classes
+    [6]i64 small = [0, 1, 16, 17, 48, 4080];
+    for (isize i = 0; i < countof(small) as isize; i += 1) {
+        i64 n = small[i];
+        *u8 p1 = alloc(n);
+        if (p1 == null || ((p1 as usize) & 15) != 0)
+            fail(5);
+        free(p1);
+        *u8 p2 = alloc(n);
+        if (p2 != p1)
+            fail(6);
+        free(p2);
+    }
+
+    // refill past one 64 KiB slab of 32-byte slots (2048 slots)
+    const isize MANY = 2100;
+    [MANY]*u8 ptrs;
+    for (isize i = 0; i < MANY; i += 1) {
+        *u8 p = alloc(16);
+        if (p == null || ((p as usize) & 15) != 0)
+            fail(7);
+        p[0] = (i & 255) as u8;
+        p[15] = ((i >> 4) & 255) as u8;
+        ptrs[i] = p;
+    }
+    for (isize i = 0; i < MANY; i += 1) {
+        *u8 p = ptrs[i];
+        if (p[0] != (i & 255) as u8 || p[15] != ((i >> 4) & 255) as u8)
+            fail(8);
+        free(p);
+    }
+    *u8 reused = alloc(16);
+    if (reused != ptrs[MANY - 1])
+        fail(9);
+    free(reused);
+
+    0
+}

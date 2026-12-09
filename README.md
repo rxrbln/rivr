@@ -3231,8 +3231,9 @@ Working end to end on all targets:
   runtime in `lib/std.rv` is written in rivr: printing (`print`, a
   string and a newline; `put` without it; `putc`; `printf`, `fprintf` and
   `snprintf`, see "Formatted output") on `std.io`
-  (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `abort`, `alloc`, `free`, and pages: `map`,
-  `protect`, `unmap`), `std.str` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `lib/std/`; `std.string`
+  (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `abort`, `alloc`/`free`
+  over 64 KiB demand-paged size-class slabs for 16..4080-byte blocks and direct
+  `map`/`unmap` above, and pages: `map`, `protect`, `unmap`), `std.str` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `lib/std/`; `std.string`
   (`lib/std/string.rv`, see Strings below), `std.fmt` (`lib/std/fmt.rv`,
   printf into a `String`, see "Formatting into strings"), `std.regex` (`lib/std/regex.rv`, see
   "Regular expressions"), `std.bufio`, `std.args`, `std.vector` and `std.errno`
@@ -8022,8 +8023,9 @@ fn isize main() {
     first). No small-string optimization: inline bytes make `p` point
     into the object itself (fixed up on every swap) or cost a branch per
     access, and what they save, an allocation per short string, is the
-    job of a heap allocator with size classes (`alloc` maps pages for
-    each block so far). Out of memory throws (`std.string: out of memory`).
+    job of `std.sys`'s size-class slab allocator (8 power-of-2 slot classes
+    from 32 to 4096 bytes over 64 KiB demand-paged slabs, direct `map`/`unmap`
+    above). Out of memory throws (`std.string: out of memory`).
   - Language gaps: no constructor expressions and no member calls on
     temporaries (`Str v("x"); s.append(v);`, `Str t = s.view();` first);
     no overloading (constructors only by argument count, so `append`,
