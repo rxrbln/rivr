@@ -120,6 +120,7 @@ I860::I860() {
   addr.pre = addr.preReg = 0xcc;
   addr.updLo = -32768;
   addr.updHi = 32767;
+  schedModel = "i860";
   mulDigits = 4;
   // r16-r27 caller saved, then r3-r15 callee saved; r28 and r29 spill
   // scratch, r1 the return address, r30 the thread pointer, r31 the encoder's
@@ -204,6 +205,91 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     defs.push(R16);
     defs.push(R28);
     break;
+  default: break;
+  }
+}
+
+void I860::schedInfo(const MInst& m, SchedInfo& s) {
+  auto mem = [&](u8 cls, bool st, u8 bytes) {
+    s.cls = cls;
+    s.load = !st;
+    s.store = st;
+    s.bytes = bytes;
+    if (m.aux & AUX_UPD) {
+      s.base = st ? 1 : 2;
+      s.addr = (u8)(1u << s.base | (m.aux & AUX_UREG ? 1u << 3 : 0));
+      if (!st)
+        s.defCls.push(OC_NONE);
+      s.defCls.push(OC_ALU);
+    } else {
+      s.base = st ? 0 : 1;
+      s.addr = (u8)(1u << s.base | (m.index ? 1u << m.index : 0));
+    }
+  };
+  switch (m.op) {
+  case LDB:
+  case LDBU: mem(OC_LOAD, false, 1); break;
+  case LDS:
+  case LDSU: mem(OC_LOAD, false, 2); break;
+  case LDL: mem(OC_LOAD, false, 4); break;
+  case LDLX:
+    mem(OC_LOAD, false, 4);
+    s.addr |= 1u << 2;
+    break;
+  case FLDL: mem(OC_FLOAD, false, 4); break;
+  case FLDD: mem(OC_FLOAD, false, 8); break;
+  case STB: mem(OC_STORE, true, 1); break;
+  case STS: mem(OC_STORE, true, 2); break;
+  case STL: mem(OC_STORE, true, 4); break;
+  case FSTL: mem(OC_FSTORE, true, 4); break;
+  case FSTD: mem(OC_FSTORE, true, 8); break;
+  case SHL:
+  case SHR:
+  case SHRA:
+  case SHLI:
+  case SHRI:
+  case SHRAI:
+  case ROTRI:
+  case ROTR: s.cls = OC_SHIFT; break;
+  case MUL: s.cls = OC_MUL; break;
+  case FADD:
+  case FSUB:
+  case FCVTSD:
+  case FCVTDS:
+  case FTRUNC: s.cls = OC_FADD; break;
+  case FMUL: s.cls = OC_FMUL; break;
+  case VADD32:
+  case VSUB32:
+  case VSPLATF:
+  case P_FMV: s.cls = OC_VALU; break;
+  case VFADD:
+  case VFSUB:
+  case VFMUL: s.cls = OC_VFP; break;
+  case ADDU:
+  case SUBU:
+  case AND:
+  case OR:
+  case XOR:
+  case ANDNOT:
+  case ADDI:
+  case ANDI:
+  case ORI:
+  case XORI:
+  case SUBFI:
+  case LI:
+  case IXFR:
+  case FXFR:
+  case IXFRH:
+  case FXFRH:
+  case FNEG:
+  case FABS:
+  case VFNEG:
+  case SETCC:
+  case P_MV:
+  case P_LA:
+  case P_LAF:
+  case P_LAB:
+  case P_HA: s.cls = OC_ALU; break;
   default: break;
   }
 }

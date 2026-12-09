@@ -196,6 +196,7 @@ struct I860 : Target {
   const char* helpers() override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  void schedInfo(const MInst& m, SchedInfo& s) override;
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }

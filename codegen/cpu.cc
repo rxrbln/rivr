@@ -843,6 +843,36 @@ static const OpCost pa8k[OC_COUNT] = {
     {},
 };
 
+// Intel i860XR (1989, 240329-002), chapters 4, 5 and appendix A: single-issue
+// in-order core (dual-instruction loops are paired in emit.cc); integer ALU
+// and shifts 1, loads and FP loads 2, stores 1; scalar fadd/fsub 3, fmul and
+// fmlow 3 (non-pipelined, holding the FP unit); graphics unit fiadd/fisub 1
+enum { I86_CORE = 1,
+       I86_FA = 2,
+       I86_FM = 4 };
+static const OpCost i860c[OC_COUNT] = {
+    {},
+    {1, 1, 1, I86_CORE},
+    {1, 1, 1, I86_CORE},
+    {3, 3, 1, I86_FM},
+    {3, 3, 1, I86_FM},
+    {},
+    {},
+    {2, 1, 1, I86_CORE},
+    {2, 1, 1, I86_CORE},
+    {1, 1, 1, I86_CORE},
+    {1, 1, 1, I86_CORE},
+    {3, 3, 1, I86_FA},
+    {3, 3, 1, I86_FM},
+    {},
+    {1, 1, 1, I86_FA},
+    {},
+    {3, 3, 1, I86_FA},
+    {},
+    {},
+    {1, 1, 1, I86_CORE},
+};
+
 // Loop alignment only where the model's documentation gives it: the
 // Pentium Pro's loop entries at 16 bytes when less than 8 bytes away
 // (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1);
@@ -970,6 +1000,7 @@ static const CpuModel models[] = {
     {"armv8.2", "arm64", "fp16", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
     {"armv9", "arm64", "fp16,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
     {"pa8000", "hppa hppa64", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},
+    {"i860", "i860", "", false, 1, 0, false, i860c, 0, 0, 0, false, false, 0},
 };
 
 static bool inList(std::string_view list, std::string_view w) {
