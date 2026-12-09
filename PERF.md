@@ -1583,6 +1583,40 @@ folding and 16-byte loop alignment, scalar FP carried-sum chains, AVX
   gcc `-O3`); SciMark composite (`+avx2`) 4963 to **5262 MFLOPS** (LU **13456**
   vs gcc 12795, **1.05x**).
 
+### AMD Custom APU 0405 (Steam Deck)
+
+`make bench` (`tests/bench/remote.sh`, `EXTS=avx2`, `NATIVE=-march=native`,
+`PIN=0`) on an AMD Custom APU 0405 (Aerith / Zen 2, 4 cores / 8 threads, up to
+2.8 GHz; Linux 7.2.10-t2), master `0dbca9f`, gcc 16.1.0 (T2), best of 2. Levels:
+gcc's default is `-march=nocona` (SSE2 + SSE3), rivr's the x86-64 baseline
+(SSE2); the AVX2 rows compare rivr `+avx2` against gcc `-O3 -march=native`
+(AVX2, FMA, BMI/BMI2, F16C; no AVX-512 on Zen 2):
+
+| benchmark | rivr `-O2` (scalar / vec) | gcc `-O2` | vs gcc | rivr `+avx2` | gcc `-O3` native | vs gcc |
+|-----------|--------------------------:|----------:|-------:|-------------:|-----------------:|-------:|
+| SHA-256 (MB/s) | 219.4 | 211.0 | 1.04x | | | |
+| Dhrystone (DMIPS) | 51461 | 25807 | 1.99x | | | |
+| CoreMark workloads (iter/s) | 23617 / 24008 | 22236 | 1.08x | 23436 | 21598 | 1.09x |
+| Richards (ms, lower is better) | 52.4 / 50.9 | 48.4 | 0.95x | 49.6 | 47.7 | 0.96x |
+| SciMark composite (MFLOPS) | 2023 / 2386 | 1924 | 1.24x | 2948 | 2874 | 1.03x |
+| LINPACK 500-u (MFLOPS) | 2973 / 4702 | 3576 | 1.31x | 7273 | 6562 | 1.11x |
+| UTF-8 valid ASCII (MB/s) | 2886 / 21389 | 3001 | 7.13x | 39902 | 55559 | 0.72x |
+| UTF-8 count (MB/s) | 2006 / 47425 | 4096 | 11.58x | 65824 | 3860 | 17.05x |
+| Adler-32 sums (MB/s) | 2140 / 5091 | 1984 | 2.57x | 11706 | 3839 | 3.05x |
+| image rgba-y (Mpixel/s) | 763 / 1466 | 815 | 1.80x | 2110 | 1815 | 1.16x |
+| image planar-y (Mpixel/s) | 840 / 3563 | 751 | 4.74x | 3919 | 3892 | 1.01x |
+| image ycbcr (Mpixel/s) | 343 / 338 | 345 | 0.99x | 1263 | 688 | 1.84x |
+| image blend (Mpixel/s) | 760 / 3478 | 837 | 4.16x | 4463 | 2123 | 2.10x |
+| image adds (Mpixel/s) | 1730 / 5252 | 1265 | 4.15x | 5200 | 4298 | 1.21x |
+| image thresh (Mpixel/s) | 2317 / 11485 | 1532 | 7.50x | 9235 | 11458 | 0.81x |
+| image blur (Mpixel/s) | 355 / 1958 | 441 | 4.44x | 4226 | 2454 | 1.72x |
+| image sobel (Mpixel/s) | 359 / 1808 | 332 | 5.45x | 4190 | 2627 | 1.59x |
+| nn16 matvec (MFLOPS) | 507 / 513 | 149 | 3.44x | 2075 | 2003 | 1.04x |
+| nn16 matmul (MFLOPS) | 465 / 495 | 147 | 3.37x | 2313 | 2323 | 1.00x |
+| nn16 relu (Melem/s) | 322 / 343 | 106 | 3.24x | 959 | 685 | 1.40x |
+| nn16 gelu (Melem/s) | 55 / 57 | 24 | 2.38x | 65 | 70 | 0.93x |
+| nn16 softmax (Melem/s) | 39 / 39 | 8 | 4.88x | 88 | 72 | 1.22x |
+
 ### Intel Core Ultra 5 125U
 
 `make bench` (`tests/bench/remote.sh`, `EXTS=avx2`) on a ThinkPad with an
