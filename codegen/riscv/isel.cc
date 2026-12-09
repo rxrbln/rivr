@@ -107,6 +107,52 @@ static const VxForm vxForms[] = {
     {::Op::FDiv, VFDIV_VF, VFRDIV_VF, false},
 };
 
+static bool splatFolded(Inst* s) {
+  auto isSplat = [](Inst* x) { return x->op == ::Op::VSplat; };
+  for (Inst* u : s->users) {
+    if (u->op == ::Op::DbgValue)
+      continue;
+    bool ok = false;
+    for (const VxForm& x : vxForms) {
+      if (x.op != u->op)
+        continue;
+      if (u->args[1] == s || (u->args[0] == s && !isSplat(u->args[1]) && (x.commut || x.rvx)))
+        ok = true;
+      break;
+    }
+    if (!ok && isVecTy(u->ty) && !isVecFloat(u->ty)) {
+      if (u->op == ::Op::Eq) {
+        ok = u->args[1] == s || (u->args[0] == s && !isSplat(u->args[1]));
+      } else if (u->op == ::Op::LtS) {
+        if (u->args[0] == s && !isSplat(u->args[1])) {
+          ok = true;
+        } else if (u->args[1] == s) {
+          // stopMask without Not only folds args[0] (VMSLE_VX), not args[1]
+          bool allNot = true, fused = true;
+          for (Inst* uu : u->users) {
+            if (uu->op == ::Op::DbgValue)
+              continue;
+            if (uu->op != ::Op::Not)
+              allNot = false;
+            if (uu->op != ::Op::VAll && uu->op != ::Op::VFirst) {
+              if (uu->op != ::Op::Not)
+                fused = false;
+              else
+                for (Inst* nu : uu->users)
+                  if (nu->op != ::Op::DbgValue && nu->op != ::Op::VAll && nu->op != ::Op::VFirst)
+                    fused = false;
+            }
+          }
+          ok = !fused || allNot;
+        }
+      }
+    }
+    if (!ok)
+      return false;
+  }
+  return true;
+}
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e) : ISel(m, fn, out), exts(e) {
     vec = vecForms;
@@ -1320,17 +1366,230 @@ struct Sel : ISel {
   }
 };
 
+// maximum simultaneously live RVV register groups across f, accounting for
+// folded splats/compares, segment fields, narrowing/widening temps and phis
+static u32 vecMaxLive(IRFunc& f) {
+  auto isVecVal = [](Inst* i) {
+    if (!isVecTy(i->ty))
+      return false;
+    if (i->op == ::Op::VLoad && i->imm >= 2)
+      return false;
+    if (i->op == ::Op::VSplat && splatFolded(i))
+      return false;
+    if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
+      return false;
+    if ((i->op == ::Op::Eq || i->op == ::Op::LtS) && Sel::fusedEq(i))
+      return false;
+    return true;
+  };
+  Vec<i32> vid;
+  vid.resize(f.nextId);
+  vid.fill(-1);
+  u32 nv = 0;
+  for (Block* b : f.blocks)
+    for (Inst* i : b->insts)
+      if (isVecVal(i))
+        vid[i->id] = (i32)nv++;
+  if (!nv)
+    return 0;
+
+  u32 nb = f.blocks.n, W = (nv + 63) / 64;
+  auto setBit = [&](Vec<u64>& v, u32 row, u32 bit) { v[row * W + bit / 64] |= 1ull << (bit % 64); };
+  auto vecDefs = [&](Inst* i, auto&& fn) {
+    if (i->op == ::Op::VLoad && i->imm >= 2) {
+      for (Inst* u : i->users)
+        if (u->op == ::Op::VField && vid[u->id] >= 0)
+          fn((u32)vid[u->id]);
+    } else if (i->op != ::Op::VField && vid[i->id] >= 0) {
+      fn((u32)vid[i->id]);
+    }
+  };
+  auto vecUses = [&](Inst* i, auto&& fn) {
+    if (i->op == ::Op::DbgValue || i->op == ::Op::Phi || i->op == ::Op::VField)
+      return;
+    if (i->op == ::Op::VSplat && splatFolded(i))
+      return;
+    if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
+      return;
+    if ((i->op == ::Op::Eq || i->op == ::Op::LtS) && Sel::fusedEq(i))
+      return;
+    auto addArg = [&](Inst* a) {
+      if (vid[a->id] >= 0)
+        fn((u32)vid[a->id]);
+    };
+    auto stopUses = [&](Inst* x) {
+      bool nx = x->op == ::Op::Not;
+      Inst* e = nx ? x->args[0] : x;
+      if (Sel::fusedEq(e)) {
+        addArg(e->args[0]);
+        addArg(e->args[1]);
+      } else {
+        addArg(e);
+      }
+    };
+    if (i->op == ::Op::VAll || i->op == ::Op::VFirst) {
+      stopUses(i->args[0]);
+      return;
+    }
+    if (i->op == ::Op::CondBr && i->args[0]->op == ::Op::VAll) {
+      stopUses(i->args[0]->args[0]);
+      return;
+    }
+    for (Inst* a : i->args)
+      addArg(a);
+  };
+
+  Vec<u64> use, def, phiDef, liveIn, liveOut;
+  use.resize(nb * W);
+  def.resize(nb * W);
+  phiDef.resize(nb * W);
+  liveIn.resize(nb * W);
+  liveOut.resize(nb * W);
+  use.fill(0);
+  def.fill(0);
+  phiDef.fill(0);
+  liveIn.fill(0);
+  liveOut.fill(0);
+  for (Block* b : f.blocks) {
+    u32 bi = b->id;
+    for (Inst* i : b->insts) {
+      if (i->op == ::Op::Phi) {
+        if (vid[i->id] >= 0) {
+          setBit(def, bi, (u32)vid[i->id]);
+          setBit(phiDef, bi, (u32)vid[i->id]);
+        }
+        continue;
+      }
+      vecUses(i, [&](u32 k) {
+        if (!(def[bi * W + k / 64] >> (k % 64) & 1))
+          setBit(use, bi, k);
+      });
+      vecDefs(i, [&](u32 k) { setBit(def, bi, k); });
+    }
+  }
+
+  for (bool ch = true; ch;) {
+    ch = false;
+    for (u32 bi = nb; bi-- > 0;) {
+      Block* b = f.blocks[bi];
+      for (Block* s : b->succs) {
+        u32 si = s->id;
+        for (u32 w = 0; w < W; w++) {
+          u64 v = liveIn[si * W + w] & ~phiDef[si * W + w];
+          if ((liveOut[bi * W + w] | v) != liveOut[bi * W + w]) {
+            liveOut[bi * W + w] |= v;
+            ch = true;
+          }
+        }
+        for (Inst* p : s->insts) {
+          if (p->op != ::Op::Phi)
+            break;
+          if (vid[p->id] < 0)
+            continue;
+          for (u32 k = 0; k < s->preds.n && k < p->args.n; k++)
+            if (s->preds[k] == b && vid[p->args[k]->id] >= 0) {
+              u32 idx = (u32)vid[p->args[k]->id];
+              u64 bit = 1ull << (idx % 64);
+              if (!(liveOut[bi * W + idx / 64] & bit)) {
+                liveOut[bi * W + idx / 64] |= bit;
+                ch = true;
+              }
+            }
+        }
+      }
+      for (u32 w = 0; w < W; w++) {
+        u64 v = use[bi * W + w] | (liveOut[bi * W + w] & ~def[bi * W + w]);
+        if (v != liveIn[bi * W + w]) {
+          liveIn[bi * W + w] = v;
+          ch = true;
+        }
+      }
+    }
+  }
+
+  auto pop = [&](const Vec<u64>& v) {
+    u32 n = 0;
+    for (u64 w : v)
+      n += (u32)__builtin_popcountll(w);
+    return n;
+  };
+  u32 best = 0;
+  Vec<u64> live, dmask, umask, tmp;
+  live.resize(W);
+  dmask.resize(W);
+  umask.resize(W);
+  tmp.resize(W);
+  for (Block* b : f.blocks) {
+    u32 bi = b->id;
+    for (u32 w = 0; w < W; w++)
+      live[w] = liveOut[bi * W + w];
+    u32 phiTmp = 0;
+    for (Block* s : b->succs) {
+      u32 k = 0;
+      for (Inst* p : s->insts) {
+        if (p->op != ::Op::Phi)
+          break;
+        if (vid[p->id] >= 0)
+          k++;
+      }
+      if (k > phiTmp)
+        phiTmp = k;
+    }
+    u32 exitLive = pop(live) + phiTmp;
+    if (exitLive > best)
+      best = exitLive;
+    for (u32 j = b->insts.n; j-- > 0;) {
+      Inst* i = b->insts[j];
+      if (i->op == ::Op::Phi)
+        break;
+      dmask.fill(0);
+      umask.fill(0);
+      vecDefs(i, [&](u32 k) { dmask[k / 64] |= 1ull << (k % 64); });
+      vecUses(i, [&](u32 k) { umask[k / 64] |= 1ull << (k % 64); });
+      u32 extra = 0;
+      if (i->op == ::Op::VLoad) {
+        if (Sel::lg(laneBytes(i->ty)) > Sel::lg(i->size))
+          extra = 1;
+      } else if (i->op == ::Op::VStore) {
+        u32 L = Sel::lg(laneBytes(i->args[1]->ty)), s = Sel::lg(i->size);
+        if (L > s)
+          extra = i->imm >= 2 ? (u32)i->imm + (L - s > 1 ? 1u : 0u) : (L - s > 1 ? 2u : 1u);
+      } else if (i->op == ::Op::VRed) {
+        extra = i->aux == 1 && laneBytes(i->args[0]->ty) < 8 ? (laneBytes(i->args[0]->ty) == 1 ? 3u : 1u) : 2u;
+      } else if (i->op == ::Op::VFirst) {
+        extra = 1;
+      } else if (i->op == ::Op::VIota && !(i->args[0]->op == ::Op::Const && i->args[0]->imm == 0)) {
+        extra = 1;
+      }
+      bool overlap = i->op == ::Op::FMA || (i->op == ::Op::VLoad && i->imm >= 2);
+      u32 cur = 0;
+      if (overlap) {
+        for (u32 w = 0; w < W; w++)
+          tmp[w] = live[w] | dmask[w] | umask[w];
+        cur = pop(tmp);
+      } else {
+        for (u32 w = 0; w < W; w++)
+          tmp[w] = live[w] | dmask[w];
+        u32 after = pop(tmp);
+        for (u32 w = 0; w < W; w++)
+          tmp[w] = (live[w] & ~dmask[w]) | umask[w];
+        u32 before = pop(tmp);
+        cur = after > before ? after : before;
+      }
+      if (cur + extra > best)
+        best = cur + extra;
+      for (u32 w = 0; w < W; w++)
+        live[w] = (live[w] & ~dmask[w]) | umask[w];
+    }
+  }
+  return best;
+}
+
 void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, ext);
-  // the largest register groups the function's vector values fit in
-  u32 need = 2, sum = 0;
-  for (Block* b : f.blocks)
-    for (Inst* i : b->insts) {
-      need += isVecTy(i->ty);
-      sum = i->op == ::Op::VRed && i->aux == 1 ? 3 : sum;  // exactSum's temporaries
-    }
-  need += sum;
-  if (need > 2) {
+  // the largest register groups the function's simultaneous live vector values fit in
+  u32 need = vecMaxLive(f);
+  if (need) {
     static const u32 groups[] = {31, 15, 7, 3};
     u32 l = countof(groups) - 1;
     while (l && groups[l] < need)
