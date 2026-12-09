@@ -631,6 +631,39 @@ cost, inactive copy-hinted regalloc preservation): Adler-32 `sums` `+altivec`
 **55** (1.00x), SciMark `sparse` 140 to **158**, `SOR` 232 to **240**, `FFT`
 135 to **145**, composite 161 to **169**, Richards 549.3 to **537.3 ms**.
 
+On an IBM POWER8 (raw rev 2.0, `ppc64le`, ELFv2, 10 cores × 8 threads, `PIN=8`,
+GCC 15.1.0 default `-mcpu=power8 -mtune=power8 -maltivec -mvsx`, matching rivr
+`--cpu power8`), `bcbc4df` (after `cedc3d5`..`bcbc4df`: `LI` use count and
+`*brx` `updateOk` fixes, VSX `vec.unpack`, `extLoad`/`truncStore` `addrMode`,
+multi-user record-form `vcmp`, unswapped `VFirst` on LE, `xori`/`xoris`/`oris`,
+`maskRot` over `andi.`, indexed `*brx`, and hoisted `vmem` displacements):
+
+| IBM POWER8 (`ppc64le`, `--cpu power8`) | rivr `-O2` scalar | gcc `-O2` | rivr `-O2` vec | gcc `-O3 -march=native` |
+|---|---:|---:|---:|---:|
+| SHA-256 (MB/s) | 74.4 (1.01x) | 73.6 (`-O2`) | — | — |
+| Dhrystone (DMIPS) | 25665 (2.34x) | 10986 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 669 / 924 / 1338 | 688 / 2254 / 984 | 5422 / 14211 / 13273 | 8080 / 2253 / 12493 |
+| UTF-8 latin1 / valid-a / valid-m | 1835 / 669 / 146 | 1025 / 687 / 152 | 7346 / 5372 / 141 | 7552 / 8083 / 131 |
+| Adler-32 bytes / sums (MB/s) | 756 / 899 | 753 / 1753 | 756 / 2185 | 753 / 1754 (zlib 778) |
+| image rgba-y / planar-y / ycbcr / blend | 317 / 317 / 145 / 285 | 370 / 360 / 152 / 321 | 1069 / 1653 / 338 / 1472 | 1366 / 1908 / 183 / 1189 |
+| image adds / thresh / blur / sobel | 800 / 1065 / 147 / 109 | 466 / 628 / 169 / 106 | 10598 / 13946 / 825 / 745 | 4701 / 13886 / 962 / 740 |
+| LINPACK 100 / 100-u / 500 / 500-u | 1537 / 1371 / 1704 / 1675 | 1421 / 1611 / 1535 / 1792 | 1044 / 1709 / 1142 / 2533 | 914 / 1958 / 1008 / 2345 |
+| SciMark FFT / SOR / MC / sparse / LU | 597 / 705 / 160 / 634 / 1592 | 646 / 708 / 82 / 619 / 1162 | 603 / 705 / 164 / 620 / 1133 | 653 / 707 / 81 / 619 / 1431 |
+| SciMark composite (MFLOPS) | 738 (1.15x `-O2`, 1.06x `-O3`) | 643 | 645 (0.92x) | 698 |
+| CoreMark workloads (iter/s) | 7981 (0.93x) | 8594 | 7951 (0.92x) | 8640 |
+| Richards (ms, lower is better) | 141.0 (0.88x) | 123.8 | 142.3 (0.88x) | 125.4 |
+| nn16 matvec / matmul / relu / gelu / sm | 159 / 161 / 139 / 14 / 12 | — | 159 / 161 / 138 / 14 / 12 | — |
+
+Progression from `cedc3d5` (HEAD + bugfixes) to `bcbc4df`: UTF-8 `lead` 9721 to
+**13273 MB/s** (+36.5%, 1.06x gcc `-O3`), `latin1` 5730 to **7346** (+28.2%),
+`count` 13014 to **14211** (6.31x gcc `-O3`), Adler-32 `sums` 1881 to
+**2185 MB/s** (+16.2%, 1.25x gcc `-O3`), image `planar-y` 1263 to **1653**
+(+30.9%), `blend` 1172 to **1472** (+25.6%, 1.24x gcc `-O3`), `blur` 611 to
+**825** (+35.0%), `sobel` 571 to **745** (+30.5%, 1.01x gcc `-O3`), `adds`
+**10598** (2.25x gcc `-O3`), LINPACK `100-u` 1485 to **1709** (+15.1%) and
+`500-u` 2134 to **2533 MFLOPS** (+18.7%, 1.08x gcc `-O3`), SHA-256 73.6 to
+**74.4 MB/s** (1.01x gcc `-O2`).
+
 ### IA-64
 
 On an HP rx2660 (Itanium 2 9140M, 1.67 GHz, CPU 6, gcc 16.1 `-O2`),
