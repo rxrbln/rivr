@@ -1,0 +1,88 @@
+// driver: tests/tools/cksum.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// cksum: POSIX CRC-32 checksum and byte count, as POSIX and GNU cksum
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+
+// POSIX CRC-32 polynomial (IEEE 802.3, MSB-first)
+const u32 POLY = 0x04c11db7;
+
+[256]u32 crc_tab;
+
+fn init_crc_tab() {
+    for (u32 i = 0; i < countof(crc_tab); i += 1) {
+        u32 c = i << 24;
+        for (isize b = 0; b < 8; b += 1)
+            c = if ((c & (1 << 31)) != 0) (c << 1) ^ POLY else c << 1;
+        crc_tab[i] = c;
+    }
+}
+
+fn bool cksum_fd(*Writer w, i64 fd, *u8 name, bool show_name) {
+    Reader r(fd);
+    Str blk;
+    u32 crc = 0;
+    u64 bytes = 0;
+
+    while r.chunk(&blk) {
+        bytes += blk.n as u64;
+        for (isize i = 0; i < blk.n; i += 1)
+            crc = (crc << 8) ^ crc_tab[((crc >> 24) ^ blk.p[i] as u32) & 0xff];
+    }
+    if r.err != 0 {
+        fprintf(2, "cksum: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+
+    // POSIX appends the octet count, least-significant octet first
+    u64 len = bytes;
+    while len != 0 {
+        crc = (crc << 8) ^ crc_tab[((crc >> 24) ^ (len as u32 & 0xff)) & 0xff];
+        len >>= 8;
+    }
+    crc = ~crc;
+
+    w.put(crc as u64);
+    w.byte(' ');
+    w.put(bytes);
+    if show_name {
+        w.byte(' ');
+        w.put(name);
+    }
+    w.byte('\n');
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("cksum", "[OPTION]... [FILE]...", "Print CRC checksum and byte counts of each FILE.",
+        null, 0);
+    a.parse(argc, argv);
+
+    init_crc_tab();
+    Inputs in(&a, 0);
+    Writer w(1);
+    bool show_name = a.operands > 0;
+    bool ok = true;
+
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "cksum: %s: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        if (!cksum_fd(&w, in.fd, in.name, show_name))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "cksum: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}

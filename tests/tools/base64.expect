@@ -1,0 +1,47 @@
+==  <empty
+-- exit 0
+==  <one
+-- exit 0
+YQ==
+==  <two
+-- exit 0
+YWI=
+==  <three
+-- exit 0
+YWJj
+==  <hello
+-- exit 0
+aGVsbG8gd29ybGQK
+==  <long
+-- exit 0
+VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gMDEyMzQ1Njc4OSFA
+IyQlXiYqKClfK1tde318OzosLjw+Pwo=
+== -w 0 <long
+-- exit 0
+VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gMDEyMzQ1Njc4OSFAIyQlXiYqKClfK1tde318OzosLjw+Pwo=== -w 16 <long
+-- exit 0
+VGhlIHF1aWNrIGJy
+b3duIGZveCBqdW1w
+cyBvdmVyIHRoZSBs
+YXp5IGRvZy4gMDEy
+MzQ1Njc4OSFAIyQl
+XiYqKClfK1tde318
+OzosLjw+Pwo=
+== @hello <empty
+-- exit 0
+aGVsbG8gd29ybGQK
+== -d @enc <empty
+-- exit 0
+hello world
+== -d @enc_wrap <empty
+-- exit 0
+hello world
+== -di @garbage <empty
+-- exit 0
+hello world
+== -d @bad <empty
+-- exit 1
+E: base64: invalid input
+== @missing <empty
+-- exit 1
+E: base64: missing: No such file or directory

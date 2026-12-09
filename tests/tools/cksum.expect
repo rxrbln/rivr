@@ -1,0 +1,23 @@
+==  <empty
+-- exit 0
+4294967295 0
+==  <a
+-- exit 0
+3015617425 6
+==  <digits
+-- exit 0
+930766865 9
+== @empty @a @digits @fox <empty
+-- exit 0
+4294967295 0 empty
+3015617425 6 a
+930766865 9 digits
+2382472371 44 fox
+== - @digits <a
+-- exit 0
+3015617425 6 -
+930766865 9 digits
+== @missing @a <empty
+-- exit 1
+3015617425 6 a
+E: cksum: missing: No such file or directory

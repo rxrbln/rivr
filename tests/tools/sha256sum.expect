@@ -1,0 +1,38 @@
+==  <empty
+-- exit 0
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  -
+==  <a
+-- exit 0
+5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  -
+== @empty @a @b <empty
+-- exit 0
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  empty
+5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  a
+d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592  b
+== -b @a <empty
+-- exit 0
+5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03 *a
+== - @b <a
+-- exit 0
+5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  -
+d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592  b
+== -c @sums.ok <empty
+-- exit 0
+empty: OK
+a: OK
+b: OK
+== -c --quiet @sums.ok <empty
+-- exit 0
+== -c --status @sums.ok <empty
+-- exit 0
+== -c @sums.bad <empty
+-- exit 1
+a: OK
+b: FAILED
+E: sha256sum: WARNING: 1 computed checksum did NOT match
+== -c --status @sums.bad <empty
+-- exit 1
+== @missing @a <empty
+-- exit 1
+5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  a
+E: sha256sum: missing: No such file or directory
