@@ -20,6 +20,7 @@ const OpInfo info[OP_COUNT] = {
     {"ldwu", F_MEM, 0x0C, 0},
     {"ldl", F_MEM, 0x28, 0},
     {"ldq", F_MEM, 0x29, 0},
+    {"ldq_u", F_MEM, 0x0B, 0},
     {"lds", F_MEM, 0x22, 0},
     {"ldt", F_MEM, 0x23, 0},
     {"stb", F_MEM, 0x0E, 0},
@@ -55,6 +56,8 @@ const OpInfo info[OP_COUNT] = {
     {"srl", F_OPR, 0x12, 0x34},
     {"sra", F_OPR, 0x12, 0x3C},
     {"zapnot", F_OPR, 0x12, 0x31},
+    {"extql", F_OPR, 0x12, 0x36},
+    {"extqh", F_OPR, 0x12, 0x7A},
     {"mull", F_OPR, 0x13, 0x00},
     {"mulq", F_OPR, 0x13, 0x20},
     {"umulh", F_OPR, 0x13, 0x30},
@@ -63,6 +66,14 @@ const OpInfo info[OP_COUNT] = {
     {"ftoit", F_OPR, 0x1C, 0x70},
     {"ftois", F_OPR, 0x1C, 0x78},
     {"ctlz", F_OPR, 0x1C, 0x32},
+    {"minsb8", F_OPR, 0x1C, 0x38},
+    {"minsw4", F_OPR, 0x1C, 0x39},
+    {"minub8", F_OPR, 0x1C, 0x3A},
+    {"minuw4", F_OPR, 0x1C, 0x3B},
+    {"maxub8", F_OPR, 0x1C, 0x3C},
+    {"maxuw4", F_OPR, 0x1C, 0x3D},
+    {"maxsb8", F_OPR, 0x1C, 0x3E},
+    {"maxsw4", F_OPR, 0x1C, 0x3F},
     {"cmoveq", F_CMOV, 0x11, 0x24},
     {"cmovne", F_CMOV, 0x11, 0x26},
     {"cmovlt", F_CMOV, 0x11, 0x44},
@@ -173,8 +184,16 @@ bool Alpha::enableExt(std::string_view name) {
     ext |= EXT_CIX;
     features |= FT_CLZ;
   }
-  if (all || name == "mvi")
+  if (all || name == "mvi") {
     ext |= EXT_MVI;
+    features |= FT_VEC;
+    vec.bytes = vec.align = 8;
+    vec.realign = true;
+    vec.regs = 16;
+    vec.caps[0] = VC_LOGIC | VC_SMIN | VC_UMIN | VC_USAT;
+    vec.caps[1] = VC_LOGIC | VC_SMIN | VC_UMIN | VC_USAT;
+    vec.caps[2] = VC_LOGIC;
+  }
   // loads to $31 and $f31 as prefetches (the 21164 on) for the -O3 prefetching
   if (all || name == "prefetch")
     features |= FT_PREFETCH;
@@ -305,7 +324,8 @@ void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
   case LDBU: mem(OC_LOAD, false, 1); break;
   case LDWU: mem(OC_LOAD, false, 2); break;
   case LDL: mem(OC_LOAD, false, 4); break;
-  case LDQ: mem(OC_LOAD, false, 8); break;
+  case LDQ:
+  case LDQ_U: mem(OC_LOAD, false, 8); break;
   case LDS: mem(OC_FLOAD, false, 4); break;
   case LDT: mem(OC_FLOAD, false, 8); break;
   case STB: mem(OC_STORE, true, 1); break;
@@ -318,6 +338,8 @@ void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
   case SRL:
   case SRA:
   case ZAPNOT:
+  case EXTQL:
+  case EXTQH:
   case SEXTB:
   case SEXTW: s.cls = OC_SHIFT; break;
   case MULL: s.cls = OC_MUL; break;
@@ -329,6 +351,14 @@ void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
   case DIVT:
   case SQRTS:
   case SQRTT: s.cls = OC_FDIV; break;
+  case MINSB8:
+  case MINSW4:
+  case MINUB8:
+  case MINUW4:
+  case MAXUB8:
+  case MAXUW4:
+  case MAXSB8:
+  case MAXSW4: s.cls = OC_VALU; break;
   case P_MV:
   case P_LA:
   case P_LAF: s.cls = OC_ALU; break;

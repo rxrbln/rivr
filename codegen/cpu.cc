@@ -671,7 +671,7 @@ static const OpCost ev5[OC_COUNT] = {
     {4, 1, 1, EV5_FA},
     {4, 1, 1, EV5_FM},
     {22, 22, 1, EV5_FDIV},
-    {},
+    {2, 1, 1, EV5_E0},
     {},
     {},
 };
@@ -702,7 +702,7 @@ static const OpCost ev6[OC_COUNT] = {
     {4, 1, 1, EV6_FA},
     {4, 1, 1, EV6_FM},
     {15, 12, 1, EV6_FA},
-    {},
+    {3, 1, 1, EV6_U0},
     {},
     {},
 };

@@ -32,8 +32,26 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
     out.push(mI(LDA, rd, rd, lo));
 }
 
+// MVI byte/halfword min/max and 64-bit GPR bitwise logic
+static const VecForm vecForms[] = {
+    {::Op::And, VL_INT, VS_BIN, AND},
+    {::Op::Or, VL_INT, VS_BIN, BIS},
+    {::Op::Xor, VL_INT, VS_BIN, XOR},
+    {::Op::Not, VL_INT, VS_NEG, ORNOT},
+    {::Op::SMin, VL_8, VS_BIN, MINSB8},
+    {::Op::SMax, VL_8, VS_BIN, MAXSB8},
+    {::Op::UMin, VL_8, VS_BIN, MINUB8},
+    {::Op::UMax, VL_8, VS_BIN, MAXUB8},
+    {::Op::SMin, VL_16, VS_BIN, MINSW4},
+    {::Op::SMax, VL_16, VS_BIN, MAXSW4},
+    {::Op::UMin, VL_16, VS_BIN, MINUW4},
+    {::Op::UMax, VL_16, VS_BIN, MAXUW4},
+};
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e, bool i) : ISel(m, fn, out), exts(e), ieee(i) {
+    vec = vecForms;
+    nvec = countof(vecForms);
     foldsData = true;
     findLoops();
   }
@@ -591,7 +609,86 @@ struct Sel : ISel {
     }
   }
 
+  // MVI vectors live in 64-bit integer registers
+  u8 cls(Inst* i) override { return isFloatTy(i->ty) ? RC_FP : RC_INT; }
+  u32 vecZero() override { return ZERO; }
+
+  void vinst(Inst* i) {
+    if (vecForm(i))
+      return;
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    switch (i->op) {
+    case ::Op::VLoad: {
+      MInst m = mI(i->aux == 3 ? LDQ_U : LDQ, v(i), 0, 0);
+      addrMode(a, m, 1, 8);
+      put(m);
+      break;
+    }
+    case ::Op::VStore: {
+      MInst m = mS(STQ, 0, reg(i->args[1]), 0);
+      addrMode(a, m, 0, 8);
+      put(m);
+      break;
+    }
+    case ::Op::VSplat: {
+      u32 sz = laneBytes(i->ty), d = v(i);
+      if (isC(a)) {
+        u64 m = sz == 1 ? 0x0101010101010101ull : sz == 2 ? 0x0001000100010001ull
+                                                          : 0x0000000100000001ull;
+        u64 mask = sz == 1 ? 0xff : sz == 2 ? 0xffff
+                                            : 0xffffffff;
+        liv(d, (i64)(((u64)a->imm & mask) * m));
+        break;
+      }
+      u32 s = reg(a), t = newV();
+      put(sz == 1 ? mI(AND, t, s, 255) : mI(ZAPNOT, t, s, sz == 2 ? 3 : 15));
+      if (sz == 1) {
+        u32 u = newV(), w = newV();
+        put(mI(SLL, u, t, 8));
+        put(mR(BIS, w, t, u));
+        t = w;
+      }
+      if (sz <= 2) {
+        u32 u = newV(), w = newV();
+        put(mI(SLL, u, t, 16));
+        put(mR(BIS, w, t, u));
+        t = w;
+      }
+      u32 u = newV();
+      put(mI(SLL, u, t, 32));
+      put(mR(BIS, d, t, u));
+      break;
+    }
+    // saturating unsigned add: b + min(a, ~b) never carries across lanes
+    case ::Op::UAddSat: {
+      u32 ra = v(a), rb = v(i->args[1]), t1 = newV(), t2 = newV();
+      put(mR(ORNOT, t1, ZERO, rb));
+      put(mR(i->ty == IT_V8 ? MINUB8 : MINUW4, t2, ra, t1));
+      put(mR(ADDQ, v(i), rb, t2));
+      break;
+    }
+    // realignment control: address mod 8; when 0, lo is the previous quadword so take hi
+    case ::Op::VAlignCtl: put(mI(AND, v(i), reg(a), 7)); break;
+    case ::Op::VRealign: {
+      u32 lo = reg(a), hi = reg(i->args[1]), c = reg(i->args[2]), t1 = newV(), t2 = newV();
+      put(mR(EXTQL, t1, lo, c));
+      put(mR(EXTQH, t2, hi, c));
+      put(mR(BIS, v(i), t1, t2));
+      MInst m = mR(CMOVEQ, v(i), c, hi);
+      m.nu = 3;
+      m.r[3] = v(i);
+      put(m);
+      break;
+    }
+    default: fatal("internal: no Alpha form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore) {
+      vinst(i);
+      return;
+    }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {

@@ -4042,8 +4042,12 @@ Alpha backend (`codegen/alpha/`):
   `sqrtt`/`sqrts` (`FT_FSQRT`) and the moves between the register files
   `itoft`, `ftoit`, `itofs`, `ftois` (`FT_FMOVE`); `cix` adds `ctlz` for
   `Clz` (`FT_CLZ`; for narrower widths of the zero-extended operand, less
-  the bits above them), its `ctpop` and `cttz` and `mvi` wait for IR
-  operations that use them. There is
+  the bits above them), its `ctpop` and `cttz` wait for IR
+  operations that use them; `mvi` enables 8-byte integer vectorization in
+  64-bit integer registers (`minsb8`, `maxsb8`, `minub8`, `maxub8`,
+  `minsw4`, `maxsw4`, `minuw4`, `maxuw4`, bitwise logic, unsigned
+  saturating add as `b + min(a, ~b)`, and misaligned load realignment via
+  `ldq_u`/`extql`/`extqh`). There is
   no integer division: the generic expansion multiplies (`umulh`) for
   constant divisors and otherwise calls the helpers, which divide by the
   reciprocal (about 100 instructions, `mulq` and `umulh`, no loop; with
@@ -4061,14 +4065,17 @@ Alpha backend (`codegen/alpha/`):
   temporaries; gp (`$29`) is never allocated.
 - Addresses: a function that needs one computes gp at its entry (`br` for
   the PC, `ldah`/`lda` of gp minus it: `R_ALPHA_GPDISP`). An address is an
-  `ldah`/`lda` pair of S - gp (`GPRELHIGH`, `GPRELLOW`); loads and stores of
-  globals plus constants put the `lda` part into the access, like float
-  constants and integer constants of more than three instructions from
-  read-only data. In rivr's executables and the JIT, gp is the start of the
+  `ldah`/`lda` pair of S - gp (`GPRELHIGH`, `GPRELLOW`); outside loops,
+  single and paired loads and stores of globals plus constants put the `lda`
+  part into the access, while stretches of three or more share one base
+  register (`foldsData`), and loop accesses use `P_LA` so machine LICM
+  hoists the address (like float constants and integer constants of more
+  than three instructions from read-only data). In rivr's executables and the JIT, gp is the start of the
   text, so everything within 2 GB of it is reachable at any image base; the
   system linker places its own gp for objects. gp is the same wherever it
   is computed, so the allocator recomputes it instead of spilling. Calls
-  are `bsr` (4 MB, `R_ALPHA_BRADDR`), indirect ones `jsr` through pv
+  are `bsr` (4 MB, `R_ALPHA_BRADDR`), sibling tail calls `br $31, target`
+  after the epilogue (`P_TAIL`), indirect ones `jsr` through pv
   (`$27`) as the Alpha calling standard has it.
 - Calling convention: six argument slots, word k in `$16+k` or `$f16+k` by
   its class, the rest at 0(sp); aggregates by value as words in the slots,
@@ -4093,8 +4100,12 @@ Alpha backend (`codegen/alpha/`):
   1 to 3 are `addq x, x`, `s4addq x, zero` and `s8addq x, zero` as GCC's
   `ashldi3`: the 21164 issues shifts only to its E0 pipe, adds to E0 or E1
   (21164 HRM table 2-8), and E0 also takes the stores and byte operations. A
-  select whose tested value is its false operand (`abs`) moves the other
-  one under the inverse condition, so its result needs no copy.
+  select whose tested value is its false operand (`abs`) or whose false
+  operand is an 8-bit literal moves the other one under the inverse
+  condition, so its result needs no copy or constant materialization;
+  `And(x, 1)` folds directly into `blbs`/`cmovlbs`, `Ne` in selects into
+  `cmpeq` + `cmoveq`, and additions/subtractions of `-255..-1` emit
+  `subq`/`addq` so `w32()` folds `SExt32` into `subl`/`addl`.
 - IEEE: as GCC, by default float operations carry no trap qualifiers and
   need no trap shadows (`adds`, `cvttq/c`), and infinities, NaNs and
   subnormal operands trap (SIGFPE). `-mieee` (GCC's option, a target option
