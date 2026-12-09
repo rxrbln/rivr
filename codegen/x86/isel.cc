@@ -1817,7 +1817,7 @@ struct Sel : ISel {
     default: return false;
     }
   }
-  bool sse2Legacy() const { return !mmx() && !avx() && !evex() && (!m32 || (T->ext & EXT_SSE2)); }
+  bool sse2Legacy() const { return !mmx() && !vex() && !evex() && (!m32 || (T->ext & EXT_SSE2)); }
   bool splatZero(Inst* x) const {
     if (x->op != ::Op::VSplat || x->args[0]->op != ::Op::Const)
       return false;
