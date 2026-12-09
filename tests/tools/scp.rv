@@ -1,15 +1,15 @@
 // driver: tests/tools/scp.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
-// scp: OpenSSH-compatible SCP client over std.ssh
+// scp: OpenSSH-compatible SCP client over lib.ssh
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import lib.ssh;
 import std;
 import std.args;
 import std.errno;
 import std.fs;
 import std.io;
-import std.ssh;
 import std.string;
 
 const i64 EINTR = 4;

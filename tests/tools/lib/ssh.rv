@@ -1,4 +1,4 @@
-// rivr - std.ssh: minimal RFC 4251-4254/5656 OpenSSH-compatible SSH-2 client
+// rivr - lib.ssh: minimal RFC 4251-4254/5656 OpenSSH-compatible SSH-2 client
 // transport (ecdh-sha2-nistp256, aes128-ctr + hmac-sha2-256, aes128-gcm@openssh.com),
 // authentication (none, password, keyboard-interactive) and session channels
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
