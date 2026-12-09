@@ -443,7 +443,7 @@ bool Opt::writes(Inst* i, bool slot, u32 obj, i64& off) {
     return !slot;
   if (i->op != Op::Store && i->op != Op::VStore)
     return false;
-  Inst* o = addrObject(i->args[0]);
+  Inst* o = addrObj(i->args[0]);
   if (!o || o->op != (slot ? Op::Slot : Op::Global) || (u32)o->imm != obj)
     return false;
   i64 d;

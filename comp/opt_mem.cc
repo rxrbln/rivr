@@ -386,7 +386,25 @@ void Opt::narrowLoads() {
     }
 }
 
+Inst* Opt::addrObj(Inst* a) {
+  if (aoEpoch != irEpoch) {
+    aoSet.resize(f->nextId);
+    aoSet.fill(0);
+    aoVal.resize(f->nextId);
+    aoEpoch = irEpoch;
+  }
+  if (a->id >= aoSet.n)
+    return addrObject(a);
+  if (!aoSet[a->id]) {
+    aoVal[a->id] = addrObject(a);
+    aoSet[a->id] = 1;
+  }
+  return aoVal[a->id];
+}
+
 void Opt::slotEscapeAnalysis() {
+  if (escEpoch == irEpoch && escCfgEpoch == f->cfgEpoch)
+    return;
   u32 ns = f->slots.n, nb = f->blocks.n;
   for (u32 k = 0; k < nb; k++)
     f->blocks[k]->id = k;
@@ -426,6 +444,8 @@ void Opt::slotEscapeAnalysis() {
         }
     }
   }
+  escEpoch = irEpoch;
+  escCfgEpoch = f->cfgEpoch;
 }
 
 // no escaping use of slot s leads to block b: its address is not out yet
@@ -446,10 +466,21 @@ bool Opt::privateObject(Inst* obj) {
 // bytes a load of m bytes at address l reads
 // at: the store's block, for slots private only before their escape
 bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
-  Inst* ol = addrObject(l);
-  if (at && !addrObject(s) && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at))
+  Inst *os = addrObj(s), *ol = addrObj(l);
+  if (readOnlyObject(M, ol))
     return false;
-  return ::mayAlias(M, s, n, l, m, [&](Inst* o) { return privateObject(o); }, cs, cl);
+  if (os && ol && (os->op != ol->op || os->imm != ol->imm))
+    return false;
+  if (at && !os && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at))
+    return false;
+  if ((!os && ol && privateObject(ol)) || (!ol && os && privateObject(os)))
+    return false;
+  i64 ds, dl;
+  Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
+  bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
+  if (same)
+    return !n || !m || (ds < dl + (i64)m && dl < ds + (i64)n);
+  return classesAlias(M, cs, cl);
 }
 
 // the value a load of l's size reads where store s wrote v: v itself for
@@ -513,9 +544,11 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
     // calls write globals by name, but no slot whose address stays here;
     // volatile accesses order those of memory other hands may reach
     if (isCall(i->op) || i->op == Op::Syscall || i->vol) {
+      if (!av.n)
+        continue;
       keep.clear();
       for (Inst* x : av) {
-        Inst* o = addrObject(x->args[0]);
+        Inst* o = addrObj(x->args[0]);
         if (readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b)) || (i->vol && o && o->op == Op::Global && privateObject(o)))
           keep.push(x);
       }
@@ -523,11 +556,13 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
       continue;
     }
     if (i->op == Op::Store || i->op == Op::VStore) {
-      keep.clear();
-      for (Inst* x : av)
-        if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b, i->tc, x->tc))
-          keep.push(x);
-      std::swap(av, keep);
+      if (av.n) {
+        keep.clear();
+        for (Inst* x : av)
+          if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b, i->tc, x->tc))
+            keep.push(x);
+        std::swap(av, keep);
+      }
       if (i->op == Op::Store && av.n < CAP)
         av.push(i);
       continue;
@@ -594,8 +629,18 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   out.clear();
   in.resize(nb);
   out.resize(nb);
-  Vec<u8> done;
+  Vec<u8> done, dirty, hasMem;
   done.resize(nb);
+  dirty.resize(nb);
+  dirty.fill(1);
+  hasMem.resize(nb);
+  for (Block* b : rpo)
+    for (Inst* i : b->insts)
+      if (!i->dead && (i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore ||
+                       isCall(i->op) || i->op == Op::Syscall || i->vol)) {
+        hasMem[b->id] = 1;
+        break;
+      }
   Vec<u32> seen;
   seen.resize(f->nextId);
   u32 gen = 0;
@@ -631,8 +676,12 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   for (u32 pass = 0; pass < 16 && !stable; pass++) {
     stable = true;
     for (Block* b : rpo) {
+      if (!dirty[b->id])
+        continue;
+      dirty[b->id] = 0;
       meet(b, false);
-      transferLoads(b, av, keep, false);
+      if (hasMem[b->id])
+        transferLoads(b, av, keep, false);
       bool same = done[b->id] && av.n == out[b->id].n;
       for (u32 k = 0; same && k < av.n; k++)
         same = av[k] == out[b->id][k];
@@ -642,6 +691,8 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         for (Inst* x : av)
           out[b->id].push(x);
         done[b->id] = 1;
+        for (Block* s : b->succs)
+          dirty[s->id] = 1;
       }
     }
   }
@@ -653,7 +704,8 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
     for (Inst* x : av)
       in[b->id].push(x);
     if (!stable) {
-      transferLoads(b, av, keep, false);
+      if (hasMem[b->id])
+        transferLoads(b, av, keep, false);
       out[b->id].clear();
       for (Inst* x : av)
         out[b->id].push(x);
@@ -775,7 +827,7 @@ bool Opt::sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w) {
 
 // the object of access i (null if unknown), exact when at a constant offset
 Inst* Opt::accessAt(Inst* i, u32& key, i64& off, bool& exact) {
-  Inst* o = addrObject(i->args[0]);
+  Inst* o = addrObj(i->args[0]);
   if (!o)
     return nullptr;
   key = (u32)o->imm * 2 + (o->op == Op::Global);

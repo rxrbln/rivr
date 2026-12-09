@@ -695,6 +695,11 @@ struct Opt {
   // its address escapes here now (transformations merge addresses in phis)
   Vec<u8> slotEscapes, globalEscapes;
   Vec<Vec<u8>> slotReach;
+  u64 escEpoch = 0, escCfgEpoch = 0;
+  Vec<Inst*> aoVal;
+  Vec<u8> aoSet;
+  u64 aoEpoch = 0;
+  Inst* addrObj(Inst* a);
   void slotEscapeAnalysis();
   bool slotPrivateAt(u32 s, Block* b);
   bool privateObject(Inst* obj);
