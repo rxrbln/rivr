@@ -40,6 +40,7 @@ static const char* names[OP_COUNT] = {
     "shrp",
     "mux1.rev",
     "unpack.l",
+    "unpack.h",
     "fmin",
     "fmax",
     "padd",
@@ -223,6 +224,7 @@ IA64::IA64() {
   vec.bytes = 8;
   vec.align = 8;
   vec.regs = 16;
+  vec.unpack = true;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
   vec.caps[1] = VC_INT | VC_MUL | VC_WIDEN | VC_USAT;
   vec.caps[2] = VC_INT | VC_MUL;
@@ -1196,9 +1198,10 @@ struct IaEmitter : Emitter {
       multimedia(x);
       break;
     }
-    case UNPACKL: {
+    case UNPACKL:
+    case UNPACKH: {
       u32 k = (u32)m.imm;
-      Ins& x = add(U_I, opc(7) | fld(k == 2, 36, 1) | fld(2, 34, 2) | fld(k == 1, 33, 1) | fld(1, 30, 2) | fld(2, 28, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+      Ins& x = add(U_I, opc(7) | fld(k == 2, 36, 1) | fld(2, 34, 2) | fld(k == 1, 33, 1) | fld(1, 30, 2) | fld(m.op == UNPACKL ? 2 : 0, 28, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
       x.r(a);
       x.r(b);
       x.w(d);
@@ -2407,6 +2410,7 @@ struct IaEmitter : Emitter {
     case SHRP:
     case MUX1REV:
     case UNPACKL:
+    case UNPACKH:
     case FMIN:
     case FMAX:
     case PADD:
@@ -2809,6 +2813,7 @@ struct IaEmitter : Emitter {
     case P_FMV: return 4;
     case MUX1REV:
     case UNPACKL:
+    case UNPACKH:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
@@ -2832,6 +2837,7 @@ struct IaEmitter : Emitter {
     switch (m.op) {
     case MUX1REV:
     case UNPACKL:
+    case UNPACKH:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
@@ -2887,6 +2893,7 @@ struct IaEmitter : Emitter {
     case SHRP:
     case MUX1REV:
     case UNPACKL:
+    case UNPACKH:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
@@ -2946,6 +2953,7 @@ struct IaEmitter : Emitter {
     case SHRP:
     case MUX1REV:
     case UNPACKL:
+    case UNPACKH:
     case FMIN:
     case FMAX:
     case PADD:
@@ -3507,6 +3515,8 @@ struct IaEmitter : Emitter {
         // possible overlap; d 0 only for b after a
         i32 dmin = -1;
         bool same = x.kind == y.kind;
+        if ((body[a].aux & 16) && (body[b].aux & 16) && (!same || (x.kind == MK_BASE && x.base != y.base)))
+          continue;
         if (x.kind == MK_ANY || y.kind == MK_ANY)
           dmin = 0;
         else if (same && x.kind == MK_BASE && related(x.base, y.base)) {

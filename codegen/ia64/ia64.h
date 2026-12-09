@@ -72,6 +72,7 @@ enum Op : u16 {
   SHRP,     // d, a, b, imm: (a:b) >> imm
   MUX1REV,  // d, a: byte reversal
   UNPACKL,  // d, a, b, imm: unpack{1,2,4}.l (k = 0, 1, 2)
+  UNPACKH,  // d, a, b, imm: unpack{1,2,4}.h (k = 0, 1, 2)
   FMIN,
   FMAX,  // d, a, b: a < b ? a : b, a > b ? a : b
   // vectors of 8 bytes: integer lanes in general registers (imm: lane

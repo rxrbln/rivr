@@ -854,8 +854,78 @@ struct Sel : ISel {
     put(mI(SETFSIG, o, t, 0));
     return o;
   }
+  Vec<u8> vpSkip;
+  Vec<Inst*> vpPair;
+
+  static Inst* splitAddr(Inst* a, i64& off) {
+    off = 0;
+    while (a->op == ::Op::Add && isC(a->args[1])) {
+      off += a->args[1]->imm;
+      a = a->args[0];
+    }
+    return a;
+  }
+
+  // pair consecutive 8-byte aligned narrowing u16->u8 vector stores into one pack2.uss + st8
+  void prepare(Block* b) override {
+    vpSkip.clear();
+    vpPair.clear();
+    bool any = false;
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == ::Op::VStore && i->size == 1 && !isVecFloat(i->args[1]->ty) && laneBytes(i->args[1]->ty) == 2 && i->aux)
+        any = true;
+    if (!any)
+      return;
+    vpSkip.resize(f.nextId);
+    vpSkip.fill(0);
+    vpPair.resize(f.nextId);
+    vpPair.fill(nullptr);
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* s1 = b->insts[k];
+      if (s1->dead || s1->op != ::Op::VStore || s1->size != 1 || isVecFloat(s1->args[1]->ty) || laneBytes(s1->args[1]->ty) != 2 || !s1->aux || vpSkip[s1->id])
+        continue;
+      i64 o1 = 0;
+      Inst* b1 = splitAddr(s1->args[0], o1);
+      if (o1 & 7)
+        continue;
+      for (u32 j = k + 1; j < b->insts.n; j++) {
+        Inst* s2 = b->insts[j];
+        if (s2->dead)
+          continue;
+        if (isCall(s2) || s2->op == ::Op::Syscall || s2->vol || s2->op == ::Op::Load || s2->op == ::Op::Store)
+          break;
+        if (s2->op == ::Op::VLoad) {
+          i64 o2 = 0;
+          if (splitAddr(s2->args[0], o2) == b1)
+            break;
+          continue;
+        }
+        if (s2->op != ::Op::VStore)
+          continue;
+        i64 o2 = 0;
+        Inst* b2 = splitAddr(s2->args[0], o2);
+        if (b2 == b1) {
+          if (s2->size == 1 && !isVecFloat(s2->args[1]->ty) && laneBytes(s2->args[1]->ty) == 2 && o2 == o1 + 4) {
+            vpSkip[s1->id] = 1;
+            vpPair[s2->id] = s1;
+          }
+          break;
+        }
+      }
+    }
+  }
+
   void vmem(MInst& m, Inst* a, u32 baseIdx) { addrMode(a, m, baseIdx, 8); }
   u32 vecZero() override { return R0; }
+  u32 packU8Src(Inst* x) {
+    u32 val = reg(x);
+    if (x->op == ::Op::ShrL && isC(x->args[1]) && (x->args[1]->imm & 15) >= 8)
+      return val;
+    u32 mask = newV(), src = newV();
+    li(mask, 0x00ff00ff00ff00ffll);
+    put(mR(AND, src, val, mask));
+    return src;
+  }
   void vinst(Inst* i) {
     if (vecForm(i))
       return;
@@ -865,6 +935,47 @@ struct Sel : ISel {
     u32 k = lg(laneBytes(t));
     bool fl = isVecFloat(t);
     switch (i->op) {
+    case ::Op::VUnpack: {
+      u32 lb = laneBytes(i->ty), sz = i->size, part = (u32)i->imm, src = reg(a);
+      auto unp = [&](u32 dst, u32 hi, u32 uk, u32 s) {
+        if (!i->sign) {
+          MInst u = mR(hi ? UNPACKH : UNPACKL, dst, R0, s);
+          u.imm = uk;
+          put(u);
+        } else {
+          u32 u2 = newV();
+          MInst u = mR(hi ? UNPACKH : UNPACKL, u2, s, R0);
+          u.imm = uk;
+          put(u);
+          put(mI(PSHRI, dst, u2, (8 << uk) | (uk + 1) << 8));
+        }
+      };
+      if (sz == 1 && lb == 2) {
+        unp(v(i), part & 1, 0, src);
+      } else if (sz == 2 && lb == 4) {
+        unp(v(i), part & 1, 1, src);
+      } else {
+        u32 t1 = newV();
+        if (!i->sign) {
+          MInst u1 = mR((part >> 1) & 1 ? UNPACKH : UNPACKL, t1, R0, src);
+          u1.imm = 0;
+          put(u1);
+          MInst u2 = mR(part & 1 ? UNPACKH : UNPACKL, v(i), R0, t1);
+          u2.imm = 1;
+          put(u2);
+        } else {
+          u32 t2 = newV();
+          MInst u1 = mR((part >> 1) & 1 ? UNPACKH : UNPACKL, t1, src, R0);
+          u1.imm = 0;
+          put(u1);
+          MInst u2 = mR(part & 1 ? UNPACKH : UNPACKL, t2, t1, R0);
+          u2.imm = 1;
+          put(u2);
+          put(mI(PSHRI, v(i), t2, 24 | 2 << 8));
+        }
+      }
+      break;
+    }
     case ::Op::VLoad: {
       u32 lb = laneBytes(i->ty), sz = i->size;
       if (!fl && sz && sz < lb) {
@@ -926,32 +1037,36 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VStore: {
+      if (vpSkip.n && vpSkip[i->id])
+        break;
+      if (vpPair.n && vpPair[i->id]) {
+        Inst* lo = vpPair[i->id];
+        u32 slo = packU8Src(lo->args[1]), shi = packU8Src(b), p = newV();
+        put(mR(PACK2USS, p, slo, shi));
+        MInst st = mS(ST8, 0, p, 0);
+        addrMode(lo->args[0], st, 0, 8);
+        st.aux |= 16;
+        put(st);
+        break;
+      }
       u32 lb = laneBytes(b->ty), sz = i->size;
       if (!fl && sz && sz < lb) {
-        u32 val = reg(b);
         if (sz == 1 && lb == 2) {
-          u32 src = val, p = newV();
-          // a logical right shift by >= 8 leaves each u16 lane in 0..255
-          if (!(b->op == ::Op::ShrL && isC(b->args[1]) && (b->args[1]->imm & 15) >= 8)) {
-            u32 mask = newV();
-            src = newV();
-            li(mask, 0x00ff00ff00ff00ffll);
-            put(mR(AND, src, val, mask));
-          }
+          u32 src = packU8Src(b), p = newV();
           put(mR(PACK2USS, p, src, R0));
           MInst st = mS(ST4, 0, p, 0);
           addrMode(a, st, 0, 4);
           st.aux |= 16;
           put(st);
         } else if (sz == 2 && lb == 4) {
-          u32 p = newV();
+          u32 val = reg(b), p = newV();
           put(mI(MUX2, p, val, 0x08));
           MInst st = mS(ST4, 0, p, 0);
           addrMode(a, st, 0, 4);
           st.aux |= 16;
           put(st);
         } else {
-          u32 mask = newV(), m1 = newV(), m2 = newV(), p = newV();
+          u32 val = reg(b), mask = newV(), m1 = newV(), m2 = newV(), p = newV();
           put(mI(MUX2, m1, val, 0x08));
           li(mask, 0x00ff00ffll);
           put(mR(AND, m2, m1, mask));
