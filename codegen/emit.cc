@@ -76,12 +76,24 @@ void Emitter::fallthrough() {
     i32 prev = last - 1;
     while (prev >= 0 && (in[(u32)prev].flags & MF_DBG))
       prev--;
-    if (prev >= 0 && cond(in[(u32)prev]) && invertible(in[(u32)prev]) &&
-        (in[(u32)prev].sym == nx || in[(u32)prev].sym == b + 1)) {
+    if (prev >= 0 && cond(in[(u32)prev]) && invertible(in[(u32)prev])) {
       MInst& br = in[(u32)prev];
-      invert(br);
-      br.sym = in[(u32)last].sym;
-      in.erase((u32)last);
+      if (br.sym == nx || br.sym == b + 1) {
+        invert(br);
+        br.sym = in[(u32)last].sym;
+        in.erase((u32)last);
+      } else {
+        // neither target follows: take the likelier branch on the conditional
+        const MBlock& B = f.blocks[b];
+        if (B.succs.n == 2 && B.weight.n == 2) {
+          u32 s0 = final(B.succs[0]), s1 = final(B.succs[1]);
+          if (s0 != s1 && ((br.sym == s0 && B.weight[1] > B.weight[0]) ||
+                           (br.sym == s1 && B.weight[0] > B.weight[1]))) {
+            invert(br);
+            std::swap(br.sym, in[(u32)last].sym);
+          }
+        }
+      }
     }
   }
 }

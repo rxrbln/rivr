@@ -1654,13 +1654,13 @@ struct Sel : ISel {
     switch (m.op) {
     case ADD:
     case ADDI:
+    case OR:
       if (m.aux > 1)
         return false;
       m.aux = 1;
       return true;
     case SUB:
     case AND:
-    case OR:
     case XOR:
     case IMUL:
     case SUBI:
@@ -3005,8 +3005,10 @@ struct Sel : ISel {
                           : wb == 32 && !m32 ? 1
                                              : 0;
       bool w32 = wb <= 32 && !m32;
-      if (m32 && wb == 8)
+      if (m32 && wb == 8) {
         mf.restrict(t, 1);
+        mf.restrict(d, 1);
+      }
       bool imm = isC(b) && (wb == 8 || wb == 16 || fits32(b->imm));
       u32 ra = reg(a), rb = imm ? 0 : reg(b);
       if (!imm && m32 && wb == 8) {
@@ -3024,7 +3026,7 @@ struct Sel : ISel {
       sb.aux = w32;
       put(sb);
       MInst o = m2(OR, d, t);
-      o.aux = w32;
+      o.aux = aux;
       put(o);
       if (wb < 32 && (!i->lowBits || i->lowBits > wb))
         put(mRR(wb == 8 ? MOVZX8R : MOVZX16R, d, d));

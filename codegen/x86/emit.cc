@@ -2056,7 +2056,7 @@ struct X64Emitter : Emitter {
     case ADD: rr(m.aux == 3 ? 0x66 : 0, !m.aux, {(u8)(m.aux == 2 ? 0x02 : 0x03)}, r0, r2, m.aux == 2); break;
     case SUB: rr(0, !m.aux, {0x2B}, r0, r2); break;
     case AND: rr(0, !m.aux, {0x23}, r0, r2); break;
-    case OR: rr(0, !m.aux, {0x0B}, r0, r2); break;
+    case OR: rr(m.aux == 3 ? 0x66 : 0, !m.aux, {(u8)(m.aux == 2 ? 0x0A : 0x0B)}, r0, r2, m.aux == 2); break;
     case XOR: rr(0, !m.aux, {0x33}, r0, r2); break;
     case IMUL: rr(0, !m.aux, {0x0F, 0xAF}, r0, r2); break;
     case ADDI:
