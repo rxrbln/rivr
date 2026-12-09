@@ -8116,27 +8116,31 @@ fn isize main() {
   directly), writes partial writes on, keeps the first error in `w.err`
   and flushes in `flush()` and its destructor. `std.args`
   (`lib/std/args.rv`, on `std.string` and `std.vector`): a program
-  declares each option once, with the place of its value and its help
-  (as Go's `flag` package), and gets parsing, values, messages and
-  `--help`:
+  declares its options once in a static `Opt` table (typically a
+  `const [N]Opt` in `.data.rel.ro`, or a stack array when binding a
+  local `Vec<*u8>`), each entry naming the short and long option, the
+  value's metavariable, kind, target place and help text, with zero heap
+  allocations in `Args`:
 
   ```
-  Args a("cut", "OPTION... [FILE]...", "Print selected parts of lines ...");
-  opt(&a, 'b', "bytes=LIST", &list, "select only these bytes");
-  opt(&a, 0, "complement", &complemented, "complement the set of ...");
-  opt(&a, 'n', null, &ignored, "(ignored)");
+  const [3]Opt OPTS = [
+      { 'b', "bytes", "LIST", Kind.Str, { .str = &list }, "select only these bytes" },
+      { 0, "complement", null, Kind.Flag, { .flag = &complemented }, "complement the set of ..." },
+      { 'n', null, null, Kind.Flag, { .flag = &ignored }, "(ignored)" },
+  ];
+  Args a("cut", "OPTION... [FILE]...", "Print selected parts of lines ...", &OPTS[0], countof(OPTS));
   a.parse(argc, argv);
   if (a.given("bcf") > 1)
       usage_error("only one list may be specified");
   ```
 
-  `opt(&a, short, spec, place, help)` takes a short name (0 for none),
-  the long name with the value's name for `--help` (`"name"`,
-  `"name=VALUE"`, `"=VALUE"` for a short one only, or `null`), and the
-  place, whose type gives the kind (an `inline switch` in the generic):
-  a flag `*bool`, a string `**u8`, a decimal integer `*i64` (else
-  `invalid argument 'x' for '--count'`) or a list `*Vec<*u8>` that each
-  occurrence appends to. `a.parse(argc, argv)` parses as GNU
+  Each `Opt` entry specifies a short name (`0` for none), long name
+  (`null` for none), metavariable for `--help` (`null` defaults to
+  `"ARG"`), `Kind` (`Flag`, `Str`, `Int`, `List`), `Place` union
+  (`{ .flag = &b }`, `{ .str = &s }`, `{ .int = &n }` for decimal
+  integers — else `invalid argument 'x' for '--count'`, or
+  `{ .list = &v }` appending each occurrence to a `Vec<*u8>`), and help
+  text. `a.parse(argc, argv)` parses as GNU
   `getopt_long`: clustered short options (`-sd:`) with attached or
   separate values (`-f2`, `-f 2`), long ones exact or by a unique prefix
   with `=VALUE` or a separate argument (prefixes of aliases, options of
@@ -8151,12 +8155,14 @@ fn isize main() {
   `usage_error(fmt, ...)`, and `fail(fmt, ...)` prints the message and
   exits with `usage_status`. `Inputs in(&a, first)` iterates the file
   operands from `first` (defaulting to `"-"` for stdin), opening each
-  and closing the previous one automatically via RAII. `--help` (and `--version` when `a.version` is
-  set) are added: the usage line, the description, the options with
-  their help aligned (from the widest names up to 30 columns; continuation
-  lines of a help text indented to the column), `a.epilog`.
+  and closing the previous one automatically via RAII. Static
+  `HELP_OPT` (`--help`) and `VERSION_OPT` (`--version` when `a.version`
+  is set) are checked alongside the user table: the usage line, the
+  description, the options with their help aligned (from the widest
+  names up to 30 columns; continuation lines of a help text indented to
+  the column), `a.epilog`.
   `a.given("bcf")` counts how often the options of these short names
-  were given. `tests/options.rv` (its driver `tests/options.sh`) checks
+  were given via a `[128]u32` counter table in `Args`. `tests/options.rv` (its driver `tests/options.sh`) checks
   the kinds, clusters, abbreviations, aliases, `--`, every message and
   the generated help; its messages are those of glibc's `getopt_long`
   on the same table. `std.vector` (`lib/std/vector.rv`): `Vec<T>`

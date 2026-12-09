@@ -124,15 +124,21 @@ fn bool count_fd(*Opts o, i64 fd, *u8 name, *Counts c, *bool non_reg) {
     true
 }
 
+Opts o;
+
+const [5]Opt OPTS = [
+    { 'c', "bytes", null, Kind.Flag, { .flag = &o.bytes }, "print the byte counts" },
+    { 'm', "chars", null, Kind.Flag, { .flag = &o.chars }, "print the character counts" },
+    { 'l', "lines", null, Kind.Flag, { .flag = &o.lines }, "print the newline counts" },
+    { 'L', "max-line-length", null, Kind.Flag, { .flag = &o.max_line },
+    "print the maximum display width" },
+    { 'w', "words", null, Kind.Flag, { .flag = &o.words }, "print the word counts" },
+];
+
 fn isize main(isize argc, **u8 argv) {
-    Opts o;
     Args a("wc", "[OPTION]... [FILE]...",
-        "Print newline, word, and byte counts for each FILE, and a total line if\nmore than one FILE is specified.");
-    opt(&a, 'c', "bytes", &o.bytes, "print the byte counts");
-    opt(&a, 'm', "chars", &o.chars, "print the character counts");
-    opt(&a, 'l', "lines", &o.lines, "print the newline counts");
-    opt(&a, 'L', "max-line-length", &o.max_line, "print the maximum display width");
-    opt(&a, 'w', "words", &o.words, "print the word counts");
+        "Print newline, word, and byte counts for each FILE, and a total line if\nmore than one FILE is specified.",
+        &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
     if !o.lines && !o.words && !o.chars && !o.bytes && !o.max_line {

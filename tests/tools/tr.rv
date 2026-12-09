@@ -81,16 +81,24 @@ fn expand(Str s, *Vec<u8> out) {
     }
 }
 
+bool complement, delete, squeeze, truncate;
+
+const [4]Opt OPTS = [
+    { 'c', "complement", null, Kind.Flag, { .flag = &complement },
+    "use the complement of STRING1" },
+    { 'd', "delete", null, Kind.Flag, { .flag = &delete },
+    "delete characters in STRING1, do not translate" },
+    { 's', "squeeze-repeats", null, Kind.Flag, { .flag = &squeeze },
+    "replace each sequence of a repeated character\n  listed in the last specified STRING with a single one" },
+    { 't', "truncate-set1", null, Kind.Flag, { .flag = &truncate },
+    "first truncate STRING1 to length of STRING2" },
+];
+
 fn isize main(isize argc, **u8 argv) {
-    bool complement, delete, squeeze, truncate;
     Args a("tr", "[OPTION]... STRING1 [STRING2]",
-        "Translate, squeeze, and/or delete characters from standard input,\nwriting to standard output.");
+        "Translate, squeeze, and/or delete characters from standard input,\nwriting to standard output.",
+        &OPTS[0], countof(OPTS));
     a.epilog = "STRINGs are bytes, ranges CHAR1-CHAR2, classes [:alnum:] [:alpha:] [:blank:]\n[:digit:] [:lower:] [:space:] [:upper:], and escapes \\NNN \\\\ \\a \\b \\f \\n \\r \\t \\v.";
-    opt(&a, 'c', "complement", &complement, "use the complement of STRING1");
-    opt(&a, 'd', "delete", &delete, "delete characters in STRING1, do not translate");
-    opt(&a, 's', "squeeze-repeats", &squeeze,
-        "replace each sequence of a repeated character\n  listed in the last specified STRING with a single one");
-    opt(&a, 't', "truncate-set1", &truncate, "first truncate STRING1 to length of STRING2");
     a.parse(argc, argv);
 
     // translating takes two strings, -d one, -ds two, -s one or two

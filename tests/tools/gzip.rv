@@ -276,19 +276,19 @@ const isize LTAB = (1 << LROOT) + (L_SYMS << (MAX_BITS - LROOT));
 const isize DTAB = (1 << DROOT) + (D_SYMS << (MAX_BITS - DROOT));
 const isize CTAB = 1 << MAX_BL_BITS;
 
-enum Kind { Codes, Lens, Dists }
+enum TableKind { Codes, Lens, Dists }
 
 fn u32 entry(u32 val, u32 op, u32 bits) return val << 16 | op << 8 | bits;
 
-fn u32 sym_entry(Kind k, isize s, u32 bits) {
-    if (k == Kind.Codes || (k == Kind.Lens && s < LITERALS))
+fn u32 sym_entry(TableKind k, isize s, u32 bits) {
+    if (k == TableKind.Codes || (k == TableKind.Lens && s < LITERALS))
         return entry(s as u32, OP_LIT, bits);
-    if (k == Kind.Lens && s == END_BLOCK)
+    if (k == TableKind.Lens && s == END_BLOCK)
         return entry(0, OP_END, bits);
-    if (k == Kind.Lens && s - END_BLOCK - 1 < LEN_CODES)
+    if (k == TableKind.Lens && s - END_BLOCK - 1 < LEN_CODES)
         return entry(lbase[s - END_BLOCK - 1] as u32, OP_BASE | LEXT[s - END_BLOCK - 1] as u32,
             bits);
-    if (k == Kind.Dists && s < D_CODES)
+    if (k == TableKind.Dists && s < D_CODES)
         return entry(dbase[s] as u32, OP_BASE | DEXT[s] as u32, bits);
     entry(0, OP_BAD, bits)
 }
@@ -297,7 +297,7 @@ fn u32 sym_entry(Kind k, isize s, u32 bits) {
 // primary table of root bits, subtables for longer codes, as zlib's
 // inflate_table (M. Adler); false for an over-subscribed or incomplete code
 // (but a single code of one bit, RFC 1951 3.2.7); no codes: all invalid
-fn bool build(*u32 t, isize cap, *u8 lens, isize n, u32 root, Kind kind) {
+fn bool build(*u32 t, isize cap, *u8 lens, isize n, u32 root, TableKind kind) {
     [MAX_BITS + 1]i32 count, rem;
     [MAX_BITS + 1]u32 next;
     [MAX_BITS + 2]isize offs;
@@ -321,7 +321,7 @@ fn bool build(*u32 t, isize cap, *u8 lens, isize n, u32 root, Kind kind) {
         if (left < 0)
             return false;
     }
-    if (left > 0 && (kind == Kind.Codes || max != 1))
+    if (left > 0 && (kind == TableKind.Codes || max != 1))
         return false;
     if (left > 0)
         for (isize j = 0; j < size; j += 1)
@@ -702,7 +702,7 @@ struct Inflate {
             cl[BL_ORDER[i] as isize] = bits(3) as u8;
         if (err != Err.None)
             return;
-        if !build(&ct[0], countof(ct), &cl[0], BL_CODES, MAX_BL_BITS, Kind.Codes) {
+        if !build(&ct[0], countof(ct), &cl[0], BL_CODES, MAX_BL_BITS, TableKind.Codes) {
             err = Err.Data;
             return;
         }
@@ -742,8 +742,9 @@ struct Inflate {
         }
         if (err != Err.None)
             return;
-        if (lens[END_BLOCK] == 0 || !build(&lt[0], countof(lt), &lens[0], nlen, LROOT, Kind.Lens) ||
-                !build(&dt[0], countof(dt), &lens[nlen], ndist, DROOT, Kind.Dists))
+        if (lens[END_BLOCK] == 0 || !build(&lt[0], countof(lt), &lens[0], nlen, LROOT,
+                TableKind.Lens) || !build(&dt[0], countof(dt), &lens[nlen], ndist, DROOT,
+                TableKind.Dists))
             err = Err.Data;
     }
 
@@ -1414,12 +1415,18 @@ fn *u8 need(isize n) {
     p
 }
 
+bool to_stdout, decompress;
+
+const [2]Opt OPTS = [
+    { 'c', "stdout", null, Kind.Flag, { .flag = &to_stdout },
+    "write on standard output (required with FILEs)" },
+    { 'd', "decompress", null, Kind.Flag, { .flag = &decompress }, "decompress" },
+];
+
 fn isize main(isize argc, **u8 argv) {
-    bool to_stdout, decompress;
     Args a("gzip", "[OPTION]... [FILE]...",
-        "Compress or decompress FILEs (by default, compress) in the gzip format to\nstandard output.\n\nWith no FILE, or when FILE is -, read standard input.");
-    opt(&a, 'c', "stdout", &to_stdout, "write on standard output (required with FILEs)");
-    opt(&a, 'd', "decompress", &decompress, "decompress");
+        "Compress or decompress FILEs (by default, compress) in the gzip format to\nstandard output.\n\nWith no FILE, or when FILE is -, read standard input.",
+        &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
     if (a.operands > 0 && !to_stdout)
         usage_error("FILEs are written to standard output only (-c)");
@@ -1431,8 +1438,8 @@ fn isize main(isize argc, **u8 argv) {
         z = need(sizeof(Inflate)) as *Inflate;
         z.in = need(INBUF + SLACK);
         z.out = need(OUTBUF + SLACK);
-        build(&z.flt[0], countof(z.flt), &fixed_llen[0], L_SYMS, LROOT, Kind.Lens);
-        build(&z.fdt[0], countof(z.fdt), &fixed_dlen[0], D_SYMS, DROOT, Kind.Dists);
+        build(&z.flt[0], countof(z.flt), &fixed_llen[0], L_SYMS, LROOT, TableKind.Lens);
+        build(&z.fdt[0], countof(z.fdt), &fixed_dlen[0], D_SYMS, DROOT, TableKind.Dists);
     } else {
         d = need(sizeof(Deflate)) as *Deflate;
         d.out.buf = need(OBUF + SLACK);

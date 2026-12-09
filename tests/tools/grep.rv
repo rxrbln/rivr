@@ -98,23 +98,35 @@ fn isize main(isize argc, **u8 argv) {
     bool ext, fixed, basic, icase, noname, withname;
     Vec<*u8> exprs;
     usage_status = 2;
+    [15]Opt opts = [
+        { 'E', "extended-regexp", null, Kind.Flag, { .flag = &ext },
+        "PATTERNS are extended regular expressions" },
+        { 'F', "fixed-strings", null, Kind.Flag, { .flag = &fixed }, "PATTERNS are strings" },
+        { 'G', "basic-regexp", null, Kind.Flag, { .flag = &basic },
+        "PATTERNS are basic regular expressions" },
+        { 'e', "regexp", "PATTERNS", Kind.List, { .list = &exprs }, "use PATTERNS for matching" },
+        { 'i', "ignore-case", null, Kind.Flag, { .flag = &icase },
+        "ignore case distinctions in patterns and data" },
+        { 'x', "line-regexp", null, Kind.Flag, { .flag = &g.whole }, "match only whole lines" },
+        { 's', "no-messages", null, Kind.Flag, { .flag = &g.silent }, "suppress error messages" },
+        { 'v', "invert-match", null, Kind.Flag, { .flag = &g.invert },
+        "select non-matching lines" },
+        { 'n', "line-number", null, Kind.Flag, { .flag = &g.number },
+        "print line number with output lines" },
+        { 'H', "with-filename", null, Kind.Flag, { .flag = &withname },
+        "print file name with output lines" },
+        { 'h', "no-filename", null, Kind.Flag, { .flag = &noname },
+        "suppress the file name prefix on output" },
+        { 'q', "quiet", null, Kind.Flag, { .flag = &g.quiet }, "suppress all normal output" },
+        { 0, "silent", null, Kind.Flag, { .flag = &g.quiet }, "likewise" },
+        { 'l', "files-with-matches", null, Kind.Flag, { .flag = &g.list },
+        "print only names of FILEs with selected lines" },
+        { 'c', "count", null, Kind.Flag, { .flag = &g.count },
+        "print only a count of selected lines per FILE" },
+    ];
     Args a("grep", "[OPTION]... PATTERNS [FILE]...",
-        "Search for PATTERNS in each FILE.\nPATTERNS can contain multiple patterns separated by newlines.");
-    opt(&a, 'E', "extended-regexp", &ext, "PATTERNS are extended regular expressions");
-    opt(&a, 'F', "fixed-strings", &fixed, "PATTERNS are strings");
-    opt(&a, 'G', "basic-regexp", &basic, "PATTERNS are basic regular expressions");
-    opt(&a, 'e', "regexp=PATTERNS", &exprs, "use PATTERNS for matching");
-    opt(&a, 'i', "ignore-case", &icase, "ignore case distinctions in patterns and data");
-    opt(&a, 'x', "line-regexp", &g.whole, "match only whole lines");
-    opt(&a, 's', "no-messages", &g.silent, "suppress error messages");
-    opt(&a, 'v', "invert-match", &g.invert, "select non-matching lines");
-    opt(&a, 'n', "line-number", &g.number, "print line number with output lines");
-    opt(&a, 'H', "with-filename", &withname, "print file name with output lines");
-    opt(&a, 'h', "no-filename", &noname, "suppress the file name prefix on output");
-    opt(&a, 'q', "quiet", &g.quiet, "suppress all normal output");
-    opt(&a, 0, "silent", &g.quiet, "likewise");
-    opt(&a, 'l', "files-with-matches", &g.list, "print only names of FILEs with selected lines");
-    opt(&a, 'c', "count", &g.count, "print only a count of selected lines per FILE");
+        "Search for PATTERNS in each FILE.\nPATTERNS can contain multiple patterns separated by newlines.",
+        &opts[0], countof(opts));
     a.epilog = "When FILE is '-', read standard input.  If no FILE is given, read standard\ninput.  With fewer than two FILEs, assume -h.  Exit status is 0 if any line is\nselected, 1 otherwise; if any error occurs and -q is not given, the exit status\nis 2.";
     a.parse(argc, argv);
 

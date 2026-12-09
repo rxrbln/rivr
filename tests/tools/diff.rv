@@ -342,17 +342,26 @@ fn emit_unified(*Writer w, *u8 n1, *u8 n2, *File fa, *File fb, *Vec<Edit> edits,
     }
 }
 
+Opts o = { .context = -1 };
+
+const [7]Opt OPTS = [
+    { 'u', "unified", null, Kind.Flag, { .flag = &o.unified },
+    "output 3 lines of unified context" },
+    { 'U', null, "NUM", Kind.Int, { .int = &o.context }, "output NUM lines of unified context" },
+    { 'q', "brief", null, Kind.Flag, { .flag = &o.brief }, "report only when files differ" },
+    { 's', "report-identical-files", null, Kind.Flag, { .flag = &o.report_same },
+    "report when two files are the same" },
+    { 'i', "ignore-case", null, Kind.Flag, { .flag = &o.icase },
+    "ignore case differences in file contents" },
+    { 'b', "ignore-space-change", null, Kind.Flag, { .flag = &o.bspace },
+    "ignore changes in the amount of white space" },
+    { 'w', "ignore-all-space", null, Kind.Flag, { .flag = &o.wspace }, "ignore all white space" },
+];
+
 fn isize main(isize argc, **u8 argv) {
     usage_status = 2;
-    Opts o = { .context = -1 };
-    Args a("diff", "[OPTION]... FILE1 FILE2", "Compare files line by line.");
-    opt(&a, 'u', "unified", &o.unified, "output 3 lines of unified context");
-    opt(&a, 'U', "=NUM", &o.context, "output NUM lines of unified context");
-    opt(&a, 'q', "brief", &o.brief, "report only when files differ");
-    opt(&a, 's', "report-identical-files", &o.report_same, "report when two files are the same");
-    opt(&a, 'i', "ignore-case", &o.icase, "ignore case differences in file contents");
-    opt(&a, 'b', "ignore-space-change", &o.bspace, "ignore changes in the amount of white space");
-    opt(&a, 'w', "ignore-all-space", &o.wspace, "ignore all white space");
+    Args a("diff", "[OPTION]... FILE1 FILE2", "Compare files line by line.", &OPTS[0],
+        countof(OPTS));
     a.parse(argc, argv);
 
     if (o.context >= 0)

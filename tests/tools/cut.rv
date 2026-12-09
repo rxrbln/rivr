@@ -197,24 +197,37 @@ fn bool cut_fd(*Cut c, i64 fd, *u8 name, *Writer w) {
     true
 }
 
+*u8 list, delim, od;
+bool complemented, ignored, suppress, zero;
+
+const [9]Opt OPTS = [
+    { 'b', "bytes", "LIST", Kind.Str, { .str = &list }, "select only these bytes" },
+    { 'c', "characters", "LIST", Kind.Str, { .str = &list },
+    "select only these characters (bytes)" },
+    { 0, "complement", null, Kind.Flag, { .flag = &complemented },
+    "complement the set of selected bytes or fields" },
+    { 'd', "delimiter", "DELIM", Kind.Str, { .str = &delim },
+    "use DELIM instead of TAB for field delimiter" },
+    { 'f', "fields", "LIST", Kind.Str, { .str = &list },
+    "select only these fields; also print any line\n  that contains no delimiter, unless -s is given" },
+    { 'n', "no-partial", null, Kind.Flag, { .flag = &ignored }, "(ignored)" },
+    { 'O', "output-delimiter", "STRING", Kind.Str, { .str = &od },
+    "use STRING as the output delimiter" },
+    { 's', "only-delimited", null, Kind.Flag, { .flag = &suppress },
+    "do not print lines not containing delimiters" },
+    { 'z', "zero-terminated", null, Kind.Flag, { .flag = &zero },
+    "line delimiter is NUL, not newline" },
+];
+
 fn isize main(isize argc, **u8 argv) {
-    Cut c;
-    *u8 list, delim, od;
-    bool complemented, ignored, zero;
     Args a("cut", "OPTION... [FILE]...",
-        "Print selected parts of lines from each FILE to standard output.\n\nWith no FILE, or when FILE is -, read standard input.");
+        "Print selected parts of lines from each FILE to standard output.\n\nWith no FILE, or when FILE is -, read standard input.",
+        &OPTS[0], countof(OPTS));
     a.epilog = "Each LIST is made up of ranges separated by commas: N, N-M, N- or -M.";
-    opt(&a, 'b', "bytes=LIST", &list, "select only these bytes");
-    opt(&a, 'c', "characters=LIST", &list, "select only these characters (bytes)");
-    opt(&a, 0, "complement", &complemented, "complement the set of selected bytes or fields");
-    opt(&a, 'd', "delimiter=DELIM", &delim, "use DELIM instead of TAB for field delimiter");
-    opt(&a, 'f', "fields=LIST", &list,
-        "select only these fields; also print any line\n  that contains no delimiter, unless -s is given");
-    opt(&a, 'n', "no-partial", &ignored, "(ignored)");
-    opt(&a, 'O', "output-delimiter=STRING", &od, "use STRING as the output delimiter");
-    opt(&a, 's', "only-delimited", &c.suppress, "do not print lines not containing delimiters");
-    opt(&a, 'z', "zero-terminated", &zero, "line delimiter is NUL, not newline");
     a.parse(argc, argv);
+
+    Cut c;
+    c.suppress = suppress;
 
     if (a.given("bcf") > 1)
         usage_error("only one list may be specified");

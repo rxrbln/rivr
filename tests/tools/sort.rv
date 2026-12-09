@@ -346,21 +346,33 @@ fn bool read_fd(i64 fd, *u8 name, *String text) {
     true
 }
 
+*u8 keydef, tab, output;
+bool zero;
+
+const [9]Opt OPTS = [
+    { 'f', "ignore-case", null, Kind.Flag, { .flag = &fold },
+    "fold lower case to upper case characters" },
+    { 'k', "key", "KEYDEF", Kind.Str, { .str = &keydef }, "sort via a key; KEYDEF gives location" },
+    { 'n', "numeric-sort", null, Kind.Flag, { .flag = &numeric },
+    "compare according to string numerical value" },
+    { 'o', "output", "FILE", Kind.Str, { .str = &output },
+    "write result to FILE instead of standard output" },
+    { 'r', "reverse", null, Kind.Flag, { .flag = &reverse }, "reverse the result of comparisons" },
+    { 's', "stable", null, Kind.Flag, { .flag = &stable },
+    "stabilize sort by disabling last-resort comparison" },
+    { 't', "field-separator", "SEP", Kind.Str, { .str = &tab },
+    "use SEP instead of non-blank to blank transition" },
+    { 'u', "unique", null, Kind.Flag, { .flag = &unique },
+    "output only the first of an equal run" },
+    { 'z', "zero-terminated", null, Kind.Flag, { .flag = &zero },
+    "line delimiter is NUL, not newline" },
+];
+
 fn isize main(isize argc, **u8 argv) {
-    *u8 keydef, tab, output;
-    bool zero;
     Args a("sort", "[OPTION]... [FILE]...",
-        "Write sorted concatenation of all FILE(s) to standard output.\n\nWith no FILE, or when FILE is -, read standard input.");
+        "Write sorted concatenation of all FILE(s) to standard output.\n\nWith no FILE, or when FILE is -, read standard input.",
+        &OPTS[0], countof(OPTS));
     a.epilog = "KEYDEF is F[,F2]: fields F to F2 (the line's end if F2 is omitted), from 1.";
-    opt(&a, 'f', "ignore-case", &fold, "fold lower case to upper case characters");
-    opt(&a, 'k', "key=KEYDEF", &keydef, "sort via a key; KEYDEF gives location");
-    opt(&a, 'n', "numeric-sort", &numeric, "compare according to string numerical value");
-    opt(&a, 'o', "output=FILE", &output, "write result to FILE instead of standard output");
-    opt(&a, 'r', "reverse", &reverse, "reverse the result of comparisons");
-    opt(&a, 's', "stable", &stable, "stabilize sort by disabling last-resort comparison");
-    opt(&a, 't', "field-separator=SEP", &tab, "use SEP instead of non-blank to blank transition");
-    opt(&a, 'u', "unique", &unique, "output only the first of an equal run");
-    opt(&a, 'z', "zero-terminated", &zero, "line delimiter is NUL, not newline");
     usage_status = 2;
     a.parse(argc, argv);
 

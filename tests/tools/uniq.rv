@@ -60,18 +60,29 @@ fn emit(*Writer w, *Uniq u, Str line, u64 cnt) {
 
 fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
 
+Uniq u = { .eol = '\n' };
+bool zero;
+
+const [7]Opt OPTS = [
+    { 'c', "count", null, Kind.Flag, { .flag = &u.count },
+    "prefix lines by the number of occurrences" },
+    { 'd', "repeated", null, Kind.Flag, { .flag = &u.repeated },
+    "only print duplicate lines, one for each group" },
+    { 'f', "skip-fields", "N", Kind.Int, { .int = &u.fields },
+    "avoid comparing the first N fields" },
+    { 'i', "ignore-case", null, Kind.Flag, { .flag = &u.icase },
+    "ignore differences in case when comparing" },
+    { 's', "skip-chars", "N", Kind.Int, { .int = &u.chars },
+    "avoid comparing the first N characters" },
+    { 'u', "unique", null, Kind.Flag, { .flag = &u.unique }, "only print unique lines" },
+    { 'z', "zero-terminated", null, Kind.Flag, { .flag = &zero },
+    "line delimiter is NUL, not newline" },
+];
+
 fn isize main(isize argc, **u8 argv) {
-    Uniq u = { .eol = '\n' };
-    bool zero = false;
     Args a("uniq", "[OPTION]... [INPUT [OUTPUT]]",
-        "Filter adjacent matching lines from INPUT (or standard input),\nwriting to OUTPUT (or standard output).");
-    opt(&a, 'c', "count", &u.count, "prefix lines by the number of occurrences");
-    opt(&a, 'd', "repeated", &u.repeated, "only print duplicate lines, one for each group");
-    opt(&a, 'f', "skip-fields=N", &u.fields, "avoid comparing the first N fields");
-    opt(&a, 'i', "ignore-case", &u.icase, "ignore differences in case when comparing");
-    opt(&a, 's', "skip-chars=N", &u.chars, "avoid comparing the first N characters");
-    opt(&a, 'u', "unique", &u.unique, "only print unique lines");
-    opt(&a, 'z', "zero-terminated", &zero, "line delimiter is NUL, not newline");
+        "Filter adjacent matching lines from INPUT (or standard input),\nwriting to OUTPUT (or standard output).",
+        &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
     if (zero)

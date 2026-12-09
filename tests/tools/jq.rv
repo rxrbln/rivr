@@ -1415,16 +1415,26 @@ fn emit_top(*Writer w, *Store st, i32 id, *PrintOpts po) {
     w.byte('\n');
 }
 
+PrintOpts po;
+bool exit_status, null_input;
+
+const [5]Opt OPTS = [
+    { 'c', "compact-output", null, Kind.Flag, { .flag = &po.compact },
+    "compact instead of pretty-printed output" },
+    { 'r', "raw-output", null, Kind.Flag, { .flag = &po.raw },
+    "output raw strings, not JSON texts" },
+    { 'e', "exit-status", null, Kind.Flag, { .flag = &exit_status },
+    "set exit status code based on output" },
+    { 'S', "sort-keys", null, Kind.Flag, { .flag = &po.sort_keys },
+    "sort keys of objects on output" },
+    { 'n', "null-input", null, Kind.Flag, { .flag = &null_input },
+    "use 'null' as the single input value" },
+];
+
 fn isize main(isize argc, **u8 argv) {
     usage_status = 2;
-    PrintOpts po;
-    bool exit_status = false, null_input = false;
-    Args a("jq", "[OPTION]... FILTER [FILE]...", "Command-line JSON processor.");
-    opt(&a, 'c', "compact-output", &po.compact, "compact instead of pretty-printed output");
-    opt(&a, 'r', "raw-output", &po.raw, "output raw strings, not JSON texts");
-    opt(&a, 'e', "exit-status", &exit_status, "set exit status code based on output");
-    opt(&a, 'S', "sort-keys", &po.sort_keys, "sort keys of objects on output");
-    opt(&a, 'n', "null-input", &null_input, "use 'null' as the single input value");
+    Args a("jq", "[OPTION]... FILTER [FILE]...", "Command-line JSON processor.", &OPTS[0],
+        countof(OPTS));
     a.parse(argc, argv);
 
     *u8 filt = if (a.operands >= 1) a.operand(0) else ".";

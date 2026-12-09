@@ -475,21 +475,31 @@ fn i64 apply_file(*PatchData pd, *FilePatch fp, *u8 target_name, *Opts o) {
     if (failed > 0) 1 else 0
 }
 
+Opts o = { .strip = -1 };
+
+const [9]Opt OPTS = [
+    { 'p', "strip", "NUM", Kind.Int, { .int = &o.strip },
+    "strip NUM leading components from file names" },
+    { 'R', "reverse", null, Kind.Flag, { .flag = &o.reverse },
+    "assume patches were created with old and new files swapped" },
+    { 'i', "input", "PATCHFILE", Kind.Str, { .str = &o.input },
+    "read patch from PATCHFILE instead of stdin" },
+    { 'o', "output", "FILE", Kind.Str, { .str = &o.output }, "output patched files to FILE" },
+    { 'r', "reject-file", "FILE", Kind.Str, { .str = &o.reject }, "output rejects to FILE" },
+    { 's', "silent", null, Kind.Flag, { .flag = &o.silent },
+    "work silently unless an error occurs" },
+    { 'N', "forward", null, Kind.Flag, { .flag = &o.forward },
+    "ignore patches that seem to be reversed or already applied" },
+    { 'u', "unified", null, Kind.Flag, { .flag = &o.unified },
+    "interpret the patch as a unified difference" },
+    { 'n', "normal", null, Kind.Flag, { .flag = &o.normal },
+    "interpret the patch as a normal difference" },
+];
+
 fn isize main(isize argc, **u8 argv) {
     usage_status = 2;
-    Opts o = { .strip = -1 };
-    Args a("patch", "[OPTION]... [ORIGFILE [PATCHFILE]]", "Apply a diff file to an original.");
-    opt(&a, 'p', "strip=NUM", &o.strip, "strip NUM leading components from file names");
-    opt(&a, 'R', "reverse", &o.reverse,
-        "assume patches were created with old and new files swapped");
-    opt(&a, 'i', "input=PATCHFILE", &o.input, "read patch from PATCHFILE instead of stdin");
-    opt(&a, 'o', "output=FILE", &o.output, "output patched files to FILE");
-    opt(&a, 'r', "reject-file=FILE", &o.reject, "output rejects to FILE");
-    opt(&a, 's', "silent", &o.silent, "work silently unless an error occurs");
-    opt(&a, 'N', "forward", &o.forward,
-        "ignore patches that seem to be reversed or already applied");
-    opt(&a, 'u', "unified", &o.unified, "interpret the patch as a unified difference");
-    opt(&a, 'n', "normal", &o.normal, "interpret the patch as a normal difference");
+    Args a("patch", "[OPTION]... [ORIGFILE [PATCHFILE]]", "Apply a diff file to an original.",
+        &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
     *u8 target_arg = if (a.operands >= 1) a.operand(0) else null;

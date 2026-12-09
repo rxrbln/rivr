@@ -10,19 +10,24 @@ fn isize main(isize argc, **u8 argv) {
     *u8 output;
     i64 count = -1, jobs, columns;
     Vec<*u8> patterns;
-    Args a("opts", "[OPTION]... [FILE]...", "Show the options and operands given.");
+    [10]Opt opts = [
+        { 'v', "verbose", null, Kind.Flag, { .flag = &verbose }, "say more" },
+        { 'o', "output", "FILE", Kind.Str, { .str = &output }, "write to FILE" },
+        { 'n', "count", "N", Kind.Int, { .int = &count }, "repeat N times" },
+        { 'e', "regexp", "PATTERN", Kind.List, { .list = &patterns },
+        "match PATTERN;\ngiven again, any of them" },
+        { 0, "color", null, Kind.Flag, { .flag = &color }, "colorize the output" },
+        { 0, "colour", null, Kind.Flag, { .flag = &color }, "the same" },
+        { 0, "columns", "N", Kind.Int, { .int = &columns }, "use N columns" },
+        { 'x', null, null, Kind.Flag, { .flag = &x }, "a short flag" },
+        { 'j', null, "N", Kind.Int, { .int = &jobs }, "run N jobs" },
+        { 0, "a-very-long-option-name", "VALUE", Kind.Str, { .str = &output },
+        "a name wider than the column" },
+    ];
+    Args a("opts", "[OPTION]... [FILE]...", "Show the options and operands given.", &opts[0],
+        countof(opts));
     a.epilog = "Report bugs to nobody.";
     a.version = "opts 1.0";
-    opt(&a, 'v', "verbose", &verbose, "say more");
-    opt(&a, 'o', "output=FILE", &output, "write to FILE");
-    opt(&a, 'n', "count=N", &count, "repeat N times");
-    opt(&a, 'e', "regexp=PATTERN", &patterns, "match PATTERN;\ngiven again, any of them");
-    opt(&a, 0, "color", &color, "colorize the output");
-    opt(&a, 0, "colour", &color, "the same");
-    opt(&a, 0, "columns=N", &columns, "use N columns");
-    opt(&a, 'x', null, &x, "a short flag");
-    opt(&a, 'j', "=N", &jobs, "run N jobs");
-    opt(&a, 0, "a-very-long-option-name=VALUE", &output, "a name wider than the column");
     a.parse(argc, argv);
 
     printf("verbose %d color %d x %d given(vx) %d\n", verbose as i32, color as i32, x as i32,

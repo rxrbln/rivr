@@ -148,19 +148,24 @@ fn u64, bool parse_num(*u8 s) {
     return v, true;
 }
 
-fn isize main(isize argc, **u8 argv) {
-    bool f_oct, f_chr, f_can, f_hex, verbose;
-    *u8 len_arg = null, skip_arg = null;
+bool f_oct, f_chr, f_can, f_hex, verbose;
+*u8 len_arg, skip_arg;
 
+const [7]Opt OPTS = [
+    { 'b', "one-byte-octal", null, Kind.Flag, { .flag = &f_oct }, "one-byte octal display" },
+    { 'c', "one-byte-char", null, Kind.Flag, { .flag = &f_chr }, "one-byte character display" },
+    { 'C', "canonical", null, Kind.Flag, { .flag = &f_can }, "canonical hex+ASCII display" },
+    { 'n', "length", "LENGTH", Kind.Str, { .str = &len_arg },
+    "interpret only LENGTH bytes of input" },
+    { 's', "skip", "OFFSET", Kind.Str, { .str = &skip_arg },
+    "skip OFFSET bytes from the beginning" },
+    { 'v', "no-squeezing", null, Kind.Flag, { .flag = &verbose }, "output identical lines" },
+    { 'x', "two-bytes-hex", null, Kind.Flag, { .flag = &f_hex }, "two-byte hexadecimal display" },
+];
+
+fn isize main(isize argc, **u8 argv) {
     Args a("hexdump", "[OPTION]... [FILE]...",
-        "Display file contents in hexadecimal, decimal, octal, or ascii.");
-    opt(&a, 'b', "one-byte-octal", &f_oct, "one-byte octal display");
-    opt(&a, 'c', "one-byte-char", &f_chr, "one-byte character display");
-    opt(&a, 'C', "canonical", &f_can, "canonical hex+ASCII display");
-    opt(&a, 'n', "length=LENGTH", &len_arg, "interpret only LENGTH bytes of input");
-    opt(&a, 's', "skip=OFFSET", &skip_arg, "skip OFFSET bytes from the beginning");
-    opt(&a, 'v', "no-squeezing", &verbose, "output identical lines");
-    opt(&a, 'x', "two-bytes-hex", &f_hex, "two-byte hexadecimal display");
+        "Display file contents in hexadecimal, decimal, octal, or ascii.", &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
     Mode mode = Mode.Default;

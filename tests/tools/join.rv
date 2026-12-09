@@ -247,17 +247,26 @@ fn isize main(isize argc, **u8 argv) {
     *u8 tab_arg = null;
     Vec<*u8> a_list, v_list, o_list;
 
+    [9]Opt opts = [
+        { 'a', null, "FILENUM", Kind.List, { .list = &a_list },
+        "also print unpairable lines from file FILENUM (1 or 2)" },
+        { 'e', null, "EMPTY", Kind.Str, { .str = &j.empty_str },
+        "replace missing input fields with EMPTY" },
+        { 'i', "ignore-case", null, Kind.Flag, { .flag = &j.icase },
+        "ignore differences in case when comparing fields" },
+        { 'j', null, "FIELD", Kind.Int, { .int = &jboth }, "equivalent to '-1 FIELD -2 FIELD'" },
+        { 'o', null, "FORMAT", Kind.List, { .list = &o_list },
+        "obey FORMAT while constructing output line" },
+        { 't', null, "CHAR", Kind.Str, { .str = &tab_arg },
+        "use CHAR as input and output field separator" },
+        { 'v', null, "FILENUM", Kind.List, { .list = &v_list },
+        "like -a FILENUM, but suppress joined output lines" },
+        { '1', null, "FIELD", Kind.Int, { .int = &j.f1 }, "join on this FIELD of file 1" },
+        { '2', null, "FIELD", Kind.Int, { .int = &j.f2 }, "join on this FIELD of file 2" },
+    ];
     Args a("join", "[OPTION]... FILE1 FILE2",
-        "For each pair of input lines with identical join fields, write a line to\nstandard output.");
-    opt(&a, 'a', "=FILENUM", &a_list, "also print unpairable lines from file FILENUM (1 or 2)");
-    opt(&a, 'e', "=EMPTY", &j.empty_str, "replace missing input fields with EMPTY");
-    opt(&a, 'i', "ignore-case", &j.icase, "ignore differences in case when comparing fields");
-    opt(&a, 'j', "=FIELD", &jboth, "equivalent to '-1 FIELD -2 FIELD'");
-    opt(&a, 'o', "=FORMAT", &o_list, "obey FORMAT while constructing output line");
-    opt(&a, 't', "=CHAR", &tab_arg, "use CHAR as input and output field separator");
-    opt(&a, 'v', "=FILENUM", &v_list, "like -a FILENUM, but suppress joined output lines");
-    opt(&a, '1', "=FIELD", &j.f1, "join on this FIELD of file 1");
-    opt(&a, '2', "=FIELD", &j.f2, "join on this FIELD of file 2");
+        "For each pair of input lines with identical join fields, write a line to\nstandard output.",
+        &opts[0], countof(opts));
     a.parse(argc, argv);
 
     if jboth != 0 {

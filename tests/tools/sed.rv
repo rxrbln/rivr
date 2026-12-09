@@ -1461,16 +1461,21 @@ fn isize main(isize argc, **u8 argv) {
     hold = &d.hold;
     sb = &d.sb;
     Vec<*u8> exprs, sfiles;
+    [5]Opt opts = [
+        { 'n', "quiet", null, Kind.Flag, { .flag = &quiet },
+        "suppress automatic printing of pattern space" },
+        { 0, "silent", null, Kind.Flag, { .flag = &quiet }, "the same as --quiet" },
+        { 'e', "expression", "script", Kind.List, { .list = &exprs },
+        "add the script to the commands to be executed" },
+        { 'f', "file", "script-file", Kind.List, { .list = &sfiles },
+        "add the contents of script-file to the commands to be executed" },
+        { 's', "separate", null, Kind.Flag, { .flag = &separate },
+        "consider files as separate rather than as a single\n  continuous long stream" },
+    ];
     Args a("sed", "[OPTION]... {script-only-if-no-other-script} [input-file]...",
-        "Edit the input files (standard input when none or -) by the script,\nto standard output.");
+        "Edit the input files (standard input when none or -) by the script,\nto standard output.",
+        &opts[0], countof(opts));
     a.epilog = "If no -e or -f is given, the first operand is the script.";
-    opt(&a, 'n', "quiet", &quiet, "suppress automatic printing of pattern space");
-    opt(&a, 0, "silent", &quiet, "the same as --quiet");
-    opt(&a, 'e', "expression=script", &exprs, "add the script to the commands to be executed");
-    opt(&a, 'f', "file=script-file", &sfiles,
-        "add the contents of script-file to the commands to be executed");
-    opt(&a, 's', "separate", &separate,
-        "consider files as separate rather than as a single\n  continuous long stream");
     a.parse(argc, argv);
 
     // -e and -f in the order given: their arguments' strings lie in argv's order

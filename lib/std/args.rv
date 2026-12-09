@@ -1,6 +1,6 @@
-// rivr - std.args: a program's options declared once, each with the place
-// of its value and its help (as Go's flag package), parsed as GNU
-// getopt_long with its messages, --help generated; on std.string and std.vector
+// rivr - std.args: a program's options in a static Opt table, each with the
+// place of its value and its help, parsed as GNU getopt_long with its
+// messages, --help generated; on std.string and std.vector
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -14,35 +14,31 @@ pub union Place {
     *Vec<*u8> list;
 }
 
-// an option: -s, --name or both; spec "name=VALUE" names the value in --help
+// an option: -s, --name or both; meta names the value in --help (null: "ARG")
 pub struct Opt {
     u8 short;
-    *u8 name, meta, help;  // meta: the value's name, null if none
-    isize len;             // the long name's length, 0 for none
+    *u8 name, meta;
     Kind kind;
     Place to;
-    isize seen;  // the times it was given
+    *u8 help;
 
     fn bool takes() return kind == Kind.Str || kind == Kind.Int || kind == Kind.List;
 
+    fn isize name_len() return if (name == null) 0 else strlen(name) as isize;
+
     // whether the n bytes at s begin the long name
-    fn bool abbrev(*u8 s, isize n) return len > 0 && n <= len && mem_eq(s, name, n);
+    fn bool abbrev(*u8 s, isize n) {
+        isize l = name_len();
+        l > 0 && n <= l && mem_eq(s, name, n)
+    }
 
     // an alias: its long names' prefixes are not ambiguous (getopt_long's rule)
     fn bool same(*Opt o) return kind == o.kind && to.flag == o.to.flag && short == o.short;
 }
 
-// an option of the names short and spec (see opt) and help
-fn Opt option(u8 short, *u8 spec, *u8 help) {
-    Opt o = { .short = short, .name = spec, .help = help };
-    if (spec == null)
-        return o;
-    while (spec[o.len] != 0 && spec[o.len] != '=')
-        o.len += 1;
-    if (spec[o.len] == '=')
-        o.meta = &spec[o.len + 1];
-    o
-}
+const Opt HELP_OPT = { 0, "help", null, Kind.Help, {}, "display this help and exit" };
+const Opt VERSION_OPT = { 0, "version", null, Kind.Version, {},
+    "output version information and exit" };
 
 // the program's name in messages
 *u8 program;
@@ -76,36 +72,35 @@ pub fn usage_error<>(*u8 fmt, ...args) {
     try_help();
 }
 
-// the options and operands of a program: Args a(name, usage, about), its
-// options by opt(&a, ...), a.parse(argc, argv); the operands in operand(i)
+// the options and operands of a program: Args a(name, usage, about, opts, n),
+// a.parse(argc, argv); the operands in operand(i)
 pub struct Args {
     *u8 name, usage, about;
     *u8 epilog, version;  // after the options in --help; --version's text, null for none
     isize operands;
-    private Vec<Opt> opts;
+    private *Opt opts;
+    private isize nopts;
+    private [128]u32 seen;
     private **u8 argv;
     private isize argc, next;  // next: the index of the next argument
 
-    Args(*u8 prog, *u8 use, *u8 text) {
+    Args(*u8 prog, *u8 use, *u8 text, *Opt table, isize n) {
         name = prog;
         usage = use;
         about = text;
+        opts = table;
+        nopts = n;
         program = prog;
     }
 
     fn *u8 operand(isize j) return argv[1 + j];
 
-    fn add(Opt o) {
-        opts.push(o);
-    }
-
     // the times the options of these short names were given
     fn isize given(*u8 shorts) {
-        Str s(shorts);
         isize n = 0;
-        for (isize j = 0; j < opts.len(); j += 1)
-            if (opts.at(j).short != 0 && s.find_byte(opts.at(j).short, 0) >= 0)
-                n += opts.at(j).seen;
+        for (isize j = 0; shorts[j] != 0; j += 1)
+            if (shorts[j] < 128)
+                n += seen[shorts[j] as isize] as isize;
         n
     }
 
@@ -114,15 +109,6 @@ pub struct Args {
     fn parse(isize c, **u8 v) {
         argc = c;
         argv = v;
-        Opt h = option(0, "help", "display this help and exit");
-        h.kind = Kind.Help;
-        add(h);
-        if version != null {
-            Opt ver = option(0, "version", "output version information and exit");
-            ver.kind = Kind.Version;
-            add(ver);
-        }
-
         next = 1;
         while next < argc {
             *u8 s = argv[next];
@@ -137,6 +123,16 @@ pub struct Args {
                 for (; next < argc; next += 1)
                     keep(argv[next]);
         }
+    }
+
+    private fn isize total() return nopts + if (version != null) 2 else 1;
+
+    private fn *Opt opt_at(isize j) {
+        if (j < nopts)
+            return &opts[j];
+        if (j == nopts)
+            return &HELP_OPT;
+        &VERSION_OPT
     }
 
     private fn keep(*u8 s) {
@@ -167,9 +163,9 @@ pub struct Args {
     }
 
     private fn *Opt find_short(u8 c) {
-        for (isize j = 0; j < opts.len(); j += 1)
-            if (opts.at(j).short == c)
-                return opts.at(j);
+        for (isize j = 0; j < nopts; j += 1)
+            if (opts[j].short == c)
+                return &opts[j];
         null
     }
 
@@ -182,11 +178,12 @@ pub struct Args {
             n += 1;
         *Opt found = null;
         bool ambiguous = false;
-        for (isize j = 0; j < opts.len(); j += 1) {
-            *Opt o = opts.at(j);
+        isize tot = total();
+        for (isize j = 0; j < tot; j += 1) {
+            *Opt o = opt_at(j);
             if (!o.abbrev(s, n))
                 continue;
-            if n == o.len {
+            if n == o.name_len() {
                 found = o;
                 ambiguous = false;
                 break;
@@ -201,17 +198,17 @@ pub struct Args {
             usage_error("unrecognized option '%s'", whole);
         if ambiguous {
             fprintf(2, "%s: option '%s' is ambiguous; possibilities:", program, whole);
-            for (isize j = 0; j < opts.len(); j += 1) {
-                *Opt o = opts.at(j);
+            for (isize j = 0; j < tot; j += 1) {
+                *Opt o = opt_at(j);
                 if (o.abbrev(s, n) && (o == found || !o.same(found)))
-                    fprintf(2, " '--%.*s'", o.len, o.name);
+                    fprintf(2, " '--%s'", o.name);
             }
             fprintf(2, "\n");
             try_help();
         }
         if s[n] == '=' {
             if (!found.takes())
-                usage_error("option '--%.*s' doesn't allow an argument", found.len, found.name);
+                usage_error("option '--%s' doesn't allow an argument", found.name);
             set(found, &s[n + 1], true);
         } else if !found.takes() {
             set(found, null, true);
@@ -219,13 +216,14 @@ pub struct Args {
             set(found, argv[next], true);
             next += 1;
         } else {
-            usage_error("option '--%.*s' requires an argument", found.len, found.name);
+            usage_error("option '--%s' requires an argument", found.name);
         }
     }
 
     // the option given (by its long name if long) with value v
     private fn set(*Opt o, *u8 v, bool long) {
-        o.seen += 1;
+        if (o.short != 0 && o.short < 128)
+            seen[o.short as isize] += 1;
         switch o.kind {
         case Kind.Flag:
             *o.to.flag = true;
@@ -235,7 +233,7 @@ pub struct Args {
             Str t(v);
             i64 x, bool ok = t.to_i64();
             if (!ok && long)
-                usage_error("invalid argument '%s' for '--%.*s'", v, o.len, o.name);
+                usage_error("invalid argument '%s' for '--%s'", v, o.name);
             if (!ok)
                 usage_error("invalid argument '%s' for '-%c'", v, o.short);
             *o.to.int = x;
@@ -257,26 +255,27 @@ pub struct Args {
             print(about);
         print("");
 
-        isize col = 0;
+        isize col = 0, tot = total();
         bool mandatory = false;
-        for (isize j = 0; j < opts.len(); j += 1) {
-            *Opt o = opts.at(j);
+        for (isize j = 0; j < tot; j += 1) {
+            *Opt o = opt_at(j);
             isize w = width(o);
             if (w <= HELP_COLUMN)
                 col = max(col, w + 2);
-            mandatory = mandatory || (o.takes() && o.short != 0 && o.len > 0);
+            mandatory = mandatory || (o.takes() && o.short != 0 && o.name_len() > 0);
         }
         if (mandatory)
             print("Mandatory arguments to long options are mandatory for short options too.");
-        for (isize j = 0; j < opts.len(); j += 1)
-            show(opts.at(j), col);
+        for (isize j = 0; j < tot; j += 1)
+            show(opt_at(j), col);
         if (epilog != null)
             printf("\n%s\n", epilog);
     }
 
     // "  -b, --bytes=LIST", "      --complement", "  -n N"
     static fn isize width(*Opt o) {
-        isize w = if (o.len > 0) 8 + o.len else 4;
+        isize l = o.name_len();
+        isize w = if (l > 0) 8 + l else 4;
         if (o.takes())
             w += 1 + strlen(meta(o)) as isize;
         w
@@ -286,14 +285,15 @@ pub struct Args {
 
     // o's names, then its help from column col, its lines indented to col
     static fn show(*Opt o, isize col) {
+        bool has_long = o.name_len() > 0;
         if (o.short == 0)
             put("      ");
         else
-            printf("  -%c%s", o.short, if (o.len > 0) ", " else "");
-        if (o.len > 0)
-            printf("--%.*s", o.len, o.name);
+            printf("  -%c%s", o.short, if (has_long) ", " else "");
+        if (has_long)
+            printf("--%s", o.name);
         if (o.takes())
-            printf("%c%s", if (o.len > 0) '=' else ' ', meta(o));
+            printf("%c%s", if (has_long) '=' else ' ', meta(o));
         printf("%*s", max(col - width(o), 2), "");
 
         Str h(o.help);
@@ -304,28 +304,6 @@ pub struct Args {
         }
         printf("%s\n", &h.p[at]);
     }
-}
-
-// an option of a: short name (0 for none), spec "name", "name=VALUE",
-// "=VALUE" or null, the place of its value, whose type gives the kind (a
-// flag *bool, a string **u8, an integer *i64, a list *Vec<*u8>), help
-pub fn opt<T>(*Args a, u8 short, *u8 spec, T to, *u8 help) {
-    Opt o = option(short, spec, help);
-    inline switch to {
-    case *bool:
-        o.kind = Kind.Flag;
-        o.to.flag = to;
-    case **u8:
-        o.kind = Kind.Str;
-        o.to.str = to;
-    case *i64:
-        o.kind = Kind.Int;
-        o.to.int = to;
-    case *Vec<*u8>:
-        o.kind = Kind.List;
-        o.to.list = to;
-    }
-    a.add(o);
 }
 
 // input files from Args operands[first..], defaulting to "-" (stdin) when
