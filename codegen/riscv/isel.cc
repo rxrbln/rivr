@@ -424,6 +424,13 @@ struct Sel : ISel {
     }
     return n;
   }
+  static Inst* zext32Of(Inst* x) {
+    if (x->op == ::Op::ZExt && x->imm == 32)
+      return x->args[0];
+    if (x->op == ::Op::And && lowOnes(x->args[1]) == 32)
+      return x->args[0];
+    return nullptr;
+  }
   void zext32(u32 rd, u32 ra) {
     if (zba()) {
       put(mR(ADDUW, rd, ra, ZERO));
@@ -1252,11 +1259,16 @@ struct Sel : ISel {
       }
       break;
     case ::Op::Add: {
-      // Zba: (x << 1, 2 or 3) + y
+      // Zba: (x << 1, 2 or 3) + y, .uw forms for zero-extended 32-bit x
       Inst *x = b->op == ::Op::Shl ? b : a, *y = x == b ? a : b;
       if (zba() && x->op == ::Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 1 && x->args[1]->imm <= 3) {
-        u32 rx = reg(x->args[0]), ry = reg(y);
-        put(mR((u16)(SH1ADD + x->args[1]->imm - 1), v(i), rx, ry));
+        Inst* zx = zext32Of(x->args[0]);
+        u32 rx = reg(zx ? zx : x->args[0]), ry = reg(y);
+        put(mR((u16)((zx ? SH1ADDUW : SH1ADD) + x->args[1]->imm - 1), v(i), rx, ry));
+      } else if (zba() && !cImm(a) && !cImm(b) && (zext32Of(a) || zext32Of(b))) {
+        Inst *zx = zext32Of(a) ? zext32Of(a) : zext32Of(b), *o = zext32Of(a) ? b : a;
+        u32 rx = reg(zx), ro = reg(o);
+        put(mR(ADDUW, v(i), rx, ro));
       } else {
         rri(ADD, ADDI, i, a, b, true);
       }
@@ -1312,8 +1324,12 @@ struct Sel : ISel {
     case ::Op::And: {
       if (bitExt(i, a, b) || bitOp(i, a, b, BCLR, BCLRI, true) || logicNot(ANDN, i, a, b))
         break;
-      // a low mask beyond andi's immediate: zero extension by shifts
+      // a low mask beyond andi's immediate: zero extension by zext.h / add.uw / shifts
       u32 lo = lowOnes(b);
+      if (lo == 16 && zbb()) {
+        put(mI(ZEXTH, v(i), reg(a), 0));
+        break;
+      }
       if (lo == 32) {
         zext32(v(i), reg(a));
         break;
@@ -1363,6 +1379,33 @@ struct Sel : ISel {
         put(mI(SRLI, v(i), t, 64 - i->imm));
       break;
     }
+    case ::Op::Clz: {
+      u32 n = (u32)i->imm, ra = reg(a);
+      if (n == 64 || n == 32) {
+        put(mI(n == 64 ? CLZ : CLZW, v(i), ra, 0));
+      } else {
+        u32 t = newV(), c = newV();
+        put(n == 8 ? mI(ANDI, t, ra, 255) : mI(ZEXTH, t, ra, 0));
+        put(mI(CLZW, c, t, 0));
+        put(mI(ADDI, v(i), c, -(i64)(32 - n)));
+      }
+      break;
+    }
+    case ::Op::Abs: {
+      u32 ra = reg(a), t = newV();
+      put(mR(SUB, t, ZERO, ra));
+      put(mR(MAX, v(i), ra, t));
+      break;
+    }
+    case ::Op::SMin:
+    case ::Op::SMax:
+    case ::Op::UMin:
+    case ::Op::UMax: {
+      static const u16 ops[] = {MIN, MAX, MINU, MAXU};
+      u32 ra = reg(a), rb = reg(b);
+      put(mR(ops[(u32)i->op - (u32)::Op::SMin], v(i), ra, rb));
+      break;
+    }
     case ::Op::Shl:
     case ::Op::ShrL:
     case ::Op::ShrA: {
@@ -1383,6 +1426,12 @@ struct Sel : ISel {
           break;
         }
       }
+      if (i->op == ::Op::Shl && zba() && isC(b)) {
+        if (Inst* zx = zext32Of(a)) {
+          put(mI(SLLIUW, v(i), reg(zx), b->imm & 63));
+          break;
+        }
+      }
       if (isC(b))
         put(mI(ri[k], v(i), reg(a), b->imm & 63));
       else {
@@ -1392,7 +1441,14 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Neg: put(mR(SUB, v(i), ZERO, reg(a))); break;
-    case ::Op::Not: put(mI(XORI, v(i), reg(a), -1)); break;
+    case ::Op::Not:
+      if (zbb() && a->op == ::Op::Xor) {
+        u32 ra = reg(a->args[0]), rb = reg(a->args[1]);
+        put(mR(XNOR, v(i), ra, rb));
+      } else {
+        put(mI(XORI, v(i), reg(a), -1));
+      }
+      break;
     case ::Op::Eq:
     case ::Op::Ne:
     case ::Op::LtS:

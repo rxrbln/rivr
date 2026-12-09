@@ -132,11 +132,21 @@ enum Op : u16 {
   SEXTB,
   SEXTH,
   ZEXTH,
-  // Zba: add.uw (zext.w with zero), rd = (rs1 << n) + rs2
+  CLZ,
+  CLZW,
+  MIN,
+  MINU,
+  MAX,
+  MAXU,
+  // Zba: add.uw (zext.w with zero), rd = (rs1 << n) + rs2, .uw forms
   ADDUW,
   SH1ADD,
   SH2ADD,
   SH3ADD,
+  SH1ADDUW,
+  SH2ADDUW,
+  SH3ADDUW,
+  SLLIUW,
   // Zbs: rd = rs1 with bit rs2 & 63 (imm) set, cleared, inverted / rd = that bit
   BSET,
   BCLR,

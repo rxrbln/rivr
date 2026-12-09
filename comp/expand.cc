@@ -716,7 +716,7 @@ struct Expander {
     case Op::SMax:
     case Op::UMin:
     case Op::UMax: {
-      if (i->ty != IT_W)
+      if (i->ty != IT_W || has(FT_MINMAX))
         return nullptr;
       Op cmpOp = i->op == Op::SMin || i->op == Op::SMax ? Op::LtS : Op::LtU;
       bool isMin = i->op == Op::SMin || i->op == Op::UMin;

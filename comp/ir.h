@@ -465,13 +465,14 @@ enum Feature : u64 {
   FT_FCVT64 = 1ull << 27,
   FT_UADDSAT = 1ull << 28,  // scalar unsigned saturating add (UAddSat)
   FT_ABS = 1ull << 29,      // scalar integer absolute value (Abs)
-  FT_ALL = (1ull << 30) - 1,
+  FT_MINMAX = 1ull << 30,   // scalar integer min and max (SMin, SMax, UMin, UMax)
+  FT_ALL = (1ull << 31) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1ull << 30,
+  FT_FDIV = 1ull << 31,
   // with FT_DIV: the divide gives the remainder itself (x86 edx, MIPS hi,
   // RISC-V rem), not by a product and difference after it
-  FT_REM = 1ull << 31,
+  FT_REM = 1ull << 32,
 };
 // a fused multiply-add instruction for float type ty
 inline bool hasFMA(u64 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }

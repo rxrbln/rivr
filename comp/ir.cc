@@ -142,6 +142,7 @@ const char* featureName(u64 bit) {
   case FT_FCVT64: return "fcvt64";
   case FT_UADDSAT: return "uaddsat";
   case FT_ABS: return "abs";
+  case FT_MINMAX: return "minmax";
   case FT_FDIV: return "fdiv";
   case FT_REM: return "rem";
   default: return "?";

@@ -107,10 +107,20 @@ const OpInfo info[] = {
     {"sext.b", F_R1, 0x13, 1, 0x30, 0x04},
     {"sext.h", F_R1, 0x13, 1, 0x30, 0x05},
     {"zext.h", F_R1, 0x3b, 4, 0x04, 0},
+    {"clz", F_R1, 0x13, 1, 0x30, 0x00},
+    {"clzw", F_R1, 0x1b, 1, 0x30, 0x00},
+    {"min", F_R, 0x33, 4, 0x05},
+    {"minu", F_R, 0x33, 5, 0x05},
+    {"max", F_R, 0x33, 6, 0x05},
+    {"maxu", F_R, 0x33, 7, 0x05},
     {"add.uw", F_R, 0x3b, 0, 0x04},
     {"sh1add", F_R, 0x33, 2, 0x10},
     {"sh2add", F_R, 0x33, 4, 0x10},
     {"sh3add", F_R, 0x33, 6, 0x10},
+    {"sh1add.uw", F_R, 0x3b, 2, 0x10},
+    {"sh2add.uw", F_R, 0x3b, 4, 0x10},
+    {"sh3add.uw", F_R, 0x3b, 6, 0x10},
+    {"slli.uw", F_SH, 0x1b, 1, 0x02},
     // Zbs (Bit-Manipulation ISA-extensions 1.0.0): f7 is funct6 in the immediate forms
     {"bset", F_R, 0x33, 1, 0x14},
     {"bclr", F_R, 0x33, 1, 0x24},
@@ -342,7 +352,7 @@ bool RISCV::enableExt(std::string_view name) {
   }
   if (all || name == "zbb") {
     ext |= EXT_ZBB;
-    features |= FT_ROT32 | FT_ROT64 | FT_BSWAP;
+    features |= FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_MINMAX | FT_ABS;
   }
   if (all || name == "zbs")
     ext |= EXT_ZBS;
@@ -568,7 +578,8 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case SRLI:
   case SRAI:
   case SLLIW:
-  case SRLIW: s.cls = OC_SHIFT; break;
+  case SRLIW:
+  case SLLIUW: s.cls = OC_SHIFT; break;
   case ADD:
   case SUB:
   case SLT:
