@@ -1,0 +1,52 @@
+// flags: lib/std/fs.rv lib/std/proc.rv
+// not-on: avr i860
+// narrow: compile only (execve and statx pointers)
+// std.fs and std.proc: stat, lstat, mkdir, chmod, symlink, readlink, unlink,
+// rmdir, chdir, Dir (getdents64), and run_sh (clone, execve, wait4)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    [64]u8 dir;
+    snprintf(&dir[0], sizeof(dir) as isize, "tmp/stdfsproc-%d", syscall(NR_GETPID));
+    printf("mkdir=%d\n", mkdir(&dir[0], 0x1ed));  // 0755
+
+    [96]u8 file, link, sub;
+    snprintf(&file[0], sizeof(file) as isize, "%s/hello", &dir[0]);
+    snprintf(&link[0], sizeof(link) as isize, "%s/sym", &dir[0]);
+    snprintf(&sub[0], sizeof(sub) as isize, "%s/sub", &dir[0]);
+
+    i64 fd = open(&file[0], O_WRONLY | O_CREAT | O_TRUNC, 0x1a4);  // 0644
+    write(fd, "hello", 5);
+    close(fd);
+    printf("chmod=%d\n", chmod(&file[0], 0x1ed));  // 0755
+    printf("symlink=%d\n", symlink("hello", &link[0]));
+    printf("sub=%d\n", mkdir(&sub[0], 0x1ed));
+
+    Stat st;
+    printf("stat=%d reg=%d size=%u mode=%o\n", stat(&file[0], &st), st.is_reg() as i64, st.size,
+        st.mode & 0x1ff);
+    printf("lstat=%d link=%d\n", lstat(&link[0], &st), st.is_link() as i64);
+    printf("dstat=%d dir=%d\n", stat(&sub[0], &st), st.is_dir() as i64);
+
+    [32]u8 target;
+    i64 rn = readlink(&link[0], &target[0], sizeof(target) as i64 - 1);
+    if (rn >= 0)
+        target[rn as isize] = 0;
+    printf("readlink=%d %s\n", rn, &target[0]);
+
+    i64 count = 0;
+    Dir d(&dir[0]);
+    *u8 name = null;
+    u8 dtype = 0;
+    while (d.next(&name, &dtype))
+        if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0)
+            count += 1;
+    printf("entries=%d ok=%d\n", count, d.ok() as i64);
+
+    printf("sh0=%d\n", run_sh("exit 0", envp));
+    printf("sh7=%d\n", run_sh("exit 7", envp));
+
+    printf("rm=%d,%d,%d,%d\n", unlink(&file[0]), unlink(&link[0]), rmdir(&sub[0]), rmdir(&dir[0]));
+}

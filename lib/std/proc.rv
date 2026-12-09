@@ -1,0 +1,40 @@
+// rivr - std.proc: spawning child processes on Linux clone, execve and wait4
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// run path with argv and envp (null: empty environment); returns the child's
+// exit code, 128 + signal if terminated by a signal, or -errno on error
+pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
+    i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+    if (pid < 0)
+        return pid;
+    if pid == 0 {
+        [1]*u8 empty;
+        **u8 ep = if (envp != null) envp else &empty[0];
+        syscall(NR_EXECVE, path, argv, ep);
+        exit(127);
+    }
+    i32 status = 0;
+    while true {
+        i64 r = syscall(NR_WAIT4, pid, &status, 0, 0);
+        if (r == -4)
+            continue;
+        if (r < 0)
+            return r;
+        break;
+    }
+    i64 sig = (status & 0x7f) as i64;
+    if (sig != 0)
+        return 128 + sig;
+    ((status >> 8) & 0xff) as i64
+}
+
+// run cmd through /bin/sh -c
+pub fn i64 run_sh(*u8 cmd, **u8 envp) {
+    [4]*u8 argv;
+    argv[0] = "/bin/sh";
+    argv[1] = "-c";
+    argv[2] = cmd;
+    argv[3] = null;
+    spawn("/bin/sh", &argv[0], envp)
+}

@@ -1,0 +1,12 @@
+mkdir=0
+chmod=0
+symlink=0
+sub=0
+stat=0 reg=1 size=5 mode=755
+lstat=0 link=1
+dstat=0 dir=1
+readlink=5 hello
+entries=3 ok=1
+sh0=0
+sh7=7
+rm=0,0,0,0

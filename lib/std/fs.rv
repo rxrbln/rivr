@@ -1,0 +1,129 @@
+// rivr - std.fs: file metadata, directories and links on Linux's
+// architecture-independent statx, getdents64 and *at system calls
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+const i64 AT_FDCWD = -100;
+const i64 AT_SYMLINK_NOFOLLOW = 0x100;
+const i64 AT_REMOVEDIR = 0x200;
+const i64 STATX_BASIC_STATS = 0x7ff;
+
+pub const u32 S_IFMT = 0xf000;
+pub const u32 S_IFDIR = 0x4000;
+pub const u32 S_IFREG = 0x8000;
+pub const u32 S_IFLNK = 0xa000;
+
+pub const u8 DT_UNKNOWN = 0;
+pub const u8 DT_DIR = 4;
+pub const u8 DT_REG = 8;
+pub const u8 DT_LNK = 10;
+
+// Linux UAPI struct statx (256 bytes, identical across all architectures)
+struct Statx {
+    u32 mask, blksize;
+    u64 attributes;
+    u32 nlink, uid, gid;
+    u16 mode, spare0;
+    u64 ino, size, blocks, attr_mask;
+    i64 atime_sec;
+    u32 atime_nsec;
+    i32 atime_pad;
+    i64 btime_sec;
+    u32 btime_nsec;
+    i32 btime_pad;
+    i64 ctime_sec;
+    u32 ctime_nsec;
+    i32 ctime_pad;
+    i64 mtime_sec;
+    u32 mtime_nsec;
+    i32 mtime_pad;
+    [16]u64 tail;
+}
+
+pub struct Stat {
+    u32 mode, uid, gid;
+    u64 size;
+    i64 mtime_sec;
+    u32 mtime_nsec;
+
+    fn bool is_dir() return (mode & S_IFMT) == S_IFDIR;
+    fn bool is_reg() return (mode & S_IFMT) == S_IFREG;
+    fn bool is_link() return (mode & S_IFMT) == S_IFLNK;
+}
+
+fn i64 do_stat(*u8 path, i64 flags, *Stat st) {
+    Statx sx;
+    i64 r = syscall(NR_STATX, AT_FDCWD, path, flags, STATX_BASIC_STATS, &sx);
+    if (r < 0)
+        return r;
+    st.mode = sx.mode as u32;
+    st.uid = sx.uid;
+    st.gid = sx.gid;
+    st.size = sx.size;
+    st.mtime_sec = sx.mtime_sec;
+    st.mtime_nsec = sx.mtime_nsec;
+    0
+}
+
+pub fn i64 stat(*u8 path, *Stat st) return do_stat(path, 0, st);
+
+pub fn i64 lstat(*u8 path, *Stat st) return do_stat(path, AT_SYMLINK_NOFOLLOW, st);
+
+pub fn i64 mkdir(*u8 path, i64 mode) return syscall(NR_MKDIRAT, AT_FDCWD, path, mode);
+
+pub fn i64 chmod(*u8 path, i64 mode) return syscall(NR_FCHMODAT, AT_FDCWD, path, mode, 0);
+
+pub fn i64 symlink(*u8 target, *u8 linkpath) return syscall(NR_SYMLINKAT, target, AT_FDCWD,
+    linkpath);
+
+pub fn i64 readlink(*u8 path, *u8 buf, i64 n) return syscall(NR_READLINKAT, AT_FDCWD, path, buf, n);
+
+pub fn i64 unlink(*u8 path) return syscall(NR_UNLINKAT, AT_FDCWD, path, 0);
+
+pub fn i64 rmdir(*u8 path) return syscall(NR_UNLINKAT, AT_FDCWD, path, AT_REMOVEDIR);
+
+pub fn i64 chdir(*u8 path) return syscall(NR_CHDIR, path);
+
+// directory iterator over getdents64; raw is u64-aligned for linux_dirent64
+pub struct Dir {
+    i64 fd, err;
+    private [512]u64 raw;
+    private isize pos, len;
+
+    Dir(*u8 path) {
+        fd = open(path, O_RDONLY, 0);
+        if fd < 0 {
+            err = -fd;
+            fd = -1;
+        }
+    }
+
+    ~Dir() {
+        if (fd >= 0)
+            close(fd);
+    }
+
+    fn bool ok() return fd >= 0;
+
+    fn bool next(**u8 name, *u8 dtype) {
+        if (fd < 0)
+            return false;
+        *u8 buf = &raw[0] as *u8;
+        if pos >= len {
+            i64 n = syscall(NR_GETDENTS64, fd, buf, sizeof(raw) as i64);
+            if n <= 0 {
+                if (n < 0)
+                    err = -n;
+                return false;
+            }
+            pos = 0;
+            len = n as isize;
+        }
+        *u8 e = &buf[pos];
+        u16 reclen = *(&e[16] as *u16);
+        *dtype = e[18];
+        *name = &e[19];
+        pos += reclen as isize;
+        true
+    }
+}
