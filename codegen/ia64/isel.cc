@@ -336,6 +336,23 @@ struct Sel : ISel {
       put(mov(v(i), retReg(g.rets[0])));
   }
 
+  // direct sibling branch: same gp (static image or local function),
+  // arguments in in0..in7 (r32..), f8..f15, r8
+  bool tailOk(Inst* i) override { return !saveGp || !M.funcs[(u32)i->imm]->exported; }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    MInst c = mP(P_TAIL);
+    for (u32 k = 0; k < av.n; k++) {
+      put(mov(argReg(g.locs[k], false), av[k]));
+      c.aux |= argBit(g.locs[k]);
+    }
+    c.sym = (u32)i->imm;
+    put(c);
+  }
+
   // the relation cond = not ^ (x rel y), x an imm8 or a register
   void cmp(Inst* c) {
     Inst* sb = nullptr;

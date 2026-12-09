@@ -165,6 +165,7 @@ enum Op : u16 {
   P_JR,
   P_CALL,
   P_CALLR,
+  P_TAIL,
   P_RET,
   P_ENTRY,
   OP_COUNT
