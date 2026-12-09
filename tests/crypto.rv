@@ -3,6 +3,7 @@
 // modes: base pic obj soft
 import lib.testing;
 import std.crypto;
+import std.string;
 
 fn main() {
     // 1. SHA-256 ("abc", one-shot and streaming)

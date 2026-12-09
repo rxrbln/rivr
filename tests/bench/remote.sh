@@ -30,7 +30,7 @@ fi
 D=build/bench/remote/${REMOTE#*@}
 rm -rf $D
 mkdir -p $D/tests/bench
-$RIVR --target $T -c $OPT lib/sha256.rv -o $D/sha256-rv.o || exit 1
+$RIVR --target $T -c $OPT lib/std/crypto/sha.rv -o $D/sha256-rv.o || exit 1
 sed "s/^const isize RUNS = .*/const isize RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
 $RIVR --target $T $OPT lib/sys/$T.rv lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
 case $T in x86-64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; mips64*) EXTS=${EXTS-pref} ;; sparc) EXTS=${EXTS-v8$([ "$(tests/remote.sh -m)" = sparc64 ] && echo " v8plus vis2")} ;; sparc64) EXTS=${EXTS-$(tests/remote.sh -c | tr , "\n" | grep -x -E "vis[23]" | tail -1)} ;; *) EXTS=${EXTS-} ;; esac

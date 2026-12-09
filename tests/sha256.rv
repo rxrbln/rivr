@@ -1,8 +1,8 @@
-// flags: lib/sha256.rv
 // SHA-256 test vectors of FIPS 180-2: empty, one block, the 56-byte message
 // whose padding takes a second block, two blocks
 // modes: base pic obj soft cpu
 import lib.testing;
+import std.crypto.sha;
 
 fn main() {
     [32]u8 d;

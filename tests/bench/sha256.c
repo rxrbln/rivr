@@ -1,4 +1,4 @@
-// rivr - SHA-256 benchmark: lib/sha256.rv as an object against the
+// rivr - SHA-256 benchmark: lib/std/crypto/sha.rv as an object against the
 // same algorithm in C (sha256k.c by cc -O2 and, with BENCH_TCC, tcc);
 // checks first that all digests agree with the C reference; argv[1] MiB of
 // data (64), argv[2] the best of so many passes (BENCH_RUNS, 2)
