@@ -9,8 +9,12 @@ pub const i64 NR_WRITE = 4;
 pub const i64 NR_CLOSE = 6;
 pub const i64 NR_EXECVE = 11;
 pub const i64 NR_CHDIR = 12;
+pub const i64 NR_SOCKET = 17;
 pub const i64 NR_GETPID = 20;
 pub const i64 NR_MOUNT = 21;
+pub const i64 NR_BIND = 22;
+pub const i64 NR_CONNECT = 31;
+pub const i64 NR_LISTEN = 32;
 pub const i64 NR_SYNC = 36;
 pub const i64 NR_KILL = 37;
 pub const i64 NR_UMOUNT2 = 52;
@@ -21,6 +25,7 @@ pub const i64 NR_UMASK = 60;
 pub const i64 NR_CHROOT = 61;
 pub const i64 NR_PIVOT_ROOT = 67;
 pub const i64 NR_SETHOSTNAME = 74;
+pub const i64 NR_SENDTO = 82;
 pub const i64 NR_SWAPON = 87;
 pub const i64 NR_MMAP = 90;
 pub const i64 NR_MUNMAP = 91;
@@ -30,9 +35,12 @@ pub const i64 NR_STATFS = 99;
 pub const i64 NR_GETCWD = 110;
 pub const i64 NR_WAIT4 = 114;
 pub const i64 NR_SWAPOFF = 115;
+pub const i64 NR_SHUTDOWN = 117;
 pub const i64 NR_CLONE = 120;
+pub const i64 NR_RECVFROM = 123;
 pub const i64 NR_MPROTECT = 125;
 pub const i64 NR_NANOSLEEP = 162;
+pub const i64 NR_SETSOCKOPT = 181;
 pub const i64 NR_GETDENTS64 = 201;
 pub const i64 NR_CLOCK_GETTIME = 256;
 pub const i64 NR_OPENAT = 275;
@@ -47,6 +55,7 @@ pub const i64 NR_FCHMODAT = 286;
 pub const i64 NR_UTIMENSAT = 301;
 pub const i64 NR_DUP3 = 312;
 pub const i64 NR_PIPE2 = 313;
+pub const i64 NR_ACCEPT4 = 320;
 pub const i64 NR_STATX = 349;
 
 pub const i64 O_RDONLY = 0;
@@ -59,6 +68,11 @@ pub const i64 O_APPEND = 0x8;
 pub const i64 MAP_PRIVATE = 0x02;
 pub const i64 MAP_ANONYMOUS = 0x10;
 pub const i64 SIGCHLD = 18;
+
+pub const i64 SOCK_STREAM = 1;
+pub const i64 SOCK_DGRAM = 2;
+pub const i64 SOL_SOCKET = 0xffff;
+pub const i64 SO_REUSEADDR = 0x0004;
 
 // the bits of a return address that are not part of it: the privilege
 // level in the two low bits of the instruction address offset queue, which

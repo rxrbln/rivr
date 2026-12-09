@@ -20,8 +20,16 @@ pub const i64 NR_MUNMAP = 73;
 pub const i64 NR_MPROTECT = 74;
 pub const i64 NR_SETHOSTNAME = 88;
 pub const i64 NR_FCNTL = 92;
+pub const i64 NR_SOCKET = 97;
+pub const i64 NR_CONNECT = 98;
+pub const i64 NR_BIND = 104;
+pub const i64 NR_SETSOCKOPT = 105;
+pub const i64 NR_LISTEN = 106;
+pub const i64 NR_RECVFROM = 125;
 pub const i64 NR_TRUNCATE = 129;
 pub const i64 NR_FTRUNCATE = 130;
+pub const i64 NR_SENDTO = 133;
+pub const i64 NR_SHUTDOWN = 134;
 pub const i64 NR_MOUNT = 302;
 pub const i64 NR_SWAPOFF = 304;
 pub const i64 NR_CLONE = 312;
@@ -46,6 +54,7 @@ pub const i64 NR_FCHMODAT = 461;
 pub const i64 NR_UTIMENSAT = 475;
 pub const i64 NR_DUP3 = 487;
 pub const i64 NR_PIPE2 = 488;
+pub const i64 NR_ACCEPT4 = 502;
 pub const i64 NR_STATX = 522;
 
 // open and mmap flags (asm/fcntl.h, asm/mman.h)
@@ -59,6 +68,11 @@ pub const i64 O_APPEND = 0x8;
 pub const i64 MAP_PRIVATE = 0x02;
 pub const i64 MAP_ANONYMOUS = 0x10;
 pub const i64 SIGCHLD = 20;
+
+pub const i64 SOCK_STREAM = 1;
+pub const i64 SOCK_DGRAM = 2;
+pub const i64 SOL_SOCKET = 0xffff;
+pub const i64 SO_REUSEADDR = 0x0004;
 
 // the bits of a return address that are not part of it
 pub const usize RA_FLAGS = 0;

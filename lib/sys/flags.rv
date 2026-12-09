@@ -16,5 +16,10 @@ pub const i64 MAP_PRIVATE = 0x02;
 pub const i64 MAP_ANONYMOUS = 0x20;
 pub const i64 SIGCHLD = 17;
 
+pub const i64 SOCK_STREAM = 1;
+pub const i64 SOCK_DGRAM = 2;
+pub const i64 SOL_SOCKET = 1;
+pub const i64 SO_REUSEADDR = 2;
+
 // the bits of a return address that are not part of it
 pub const usize RA_FLAGS = 0;

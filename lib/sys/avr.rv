@@ -39,6 +39,14 @@ pub const i64 NR_MMAP = 192;
 pub const i64 NR_GETDENTS64 = 217;
 pub const i64 NR_PIVOT_ROOT = 218;
 pub const i64 NR_CLOCK_GETTIME = 263;
+pub const i64 NR_SOCKET = 281;
+pub const i64 NR_BIND = 282;
+pub const i64 NR_CONNECT = 283;
+pub const i64 NR_LISTEN = 284;
+pub const i64 NR_SENDTO = 290;
+pub const i64 NR_RECVFROM = 292;
+pub const i64 NR_SHUTDOWN = 293;
+pub const i64 NR_SETSOCKOPT = 294;
 pub const i64 NR_OPENAT = 322;
 pub const i64 NR_MKDIRAT = 323;
 pub const i64 NR_MKNODAT = 324;
@@ -51,6 +59,7 @@ pub const i64 NR_FCHMODAT = 333;
 pub const i64 NR_UTIMENSAT = 348;
 pub const i64 NR_DUP3 = 358;
 pub const i64 NR_PIPE2 = 359;
+pub const i64 NR_ACCEPT4 = 366;
 pub const i64 NR_STATX = 397;
 
 // USARTn registers from 0xc0 + 8 n: UCSRnA (UDREn bit 5), UCSRnB (TXENn bit 3), UDRn at + 6

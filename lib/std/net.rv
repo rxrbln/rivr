@@ -1,0 +1,281 @@
+// rivr - std.net: IPv4 TCP/UDP sockets, /etc/hosts and minimal RFC 1035 DNS
+// resolver, on Linux system calls (lib/sys/TARGET.rv)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std.io;
+import std.string;
+
+pub const i64 AF_INET = 2;
+pub const i64 SHUT_RD = 0;
+pub const i64 SHUT_WR = 1;
+pub const i64 SHUT_RDWR = 2;
+
+// pack an IPv4 sockaddr_in (16 bytes): host-endian sin_family, big-endian port and address
+fn pack_addr(*u8 a, u32 ip, u16 port) {
+    mem_set(a, 0, 16);
+    *(a as *u16) = AF_INET as u16;
+    a[2] = (port >> 8) as u8;
+    a[3] = port as u8;
+    a[4] = (ip >> 24) as u8;
+    a[5] = (ip >> 16) as u8;
+    a[6] = (ip >> 8) as u8;
+    a[7] = ip as u8;
+}
+
+// dotted-quad IPv4 ("a.b.c.d") into host-order u32
+pub fn bool parse_ipv4(Str s, *u32 out) {
+    u32 ip = 0;
+    isize i = 0;
+    for (isize part = 0; part < 4; part += 1) {
+        if part > 0 {
+            if (i >= s.n || s.p[i] != '.')
+                return false;
+            i += 1;
+        }
+        if (i >= s.n || !is_digit(s.p[i]))
+            return false;
+        u32 v = 0;
+        isize digits = 0;
+        while i < s.n && is_digit(s.p[i]) {
+            v = v * 10 + (s.p[i] - '0') as u32;
+            if (v > 255)
+                return false;
+            i += 1;
+            digits += 1;
+        }
+        if (digits > 3)
+            return false;
+        ip = ip << 8 | v;
+    }
+    if (i != s.n)
+        return false;
+    *out = ip;
+    true
+}
+
+// read a small config file into out
+fn bool read_file(*u8 path, *String out) {
+    i64 fd = open(path, O_RDONLY, 0);
+    if (fd < 0)
+        return false;
+    [4096]u8 buf;
+    while true {
+        i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+        if (r <= 0)
+            break;
+        Str chunk(&buf[0], r as isize);
+        out.append(chunk);
+    }
+    close(fd);
+    true
+}
+
+fn bool lookup_hosts(Str host, *u32 out) {
+    String text;
+    if (!read_file("/etc/hosts", &text))
+        return false;
+    Str s = text.view();
+    isize pos = 0;
+    while pos < s.n {
+        isize nl = s.find_byte('\n', pos);
+        isize end = if (nl < 0) s.n else nl;
+        Str line = s.slice(pos, end);
+        pos = if (nl < 0) s.n else nl + 1;
+        isize hash = line.find_byte('#', 0);
+        if (hash >= 0)
+            line = line.slice(0, hash);
+        isize i = 0;
+        while (i < line.n && is_space(line.p[i]))
+            i += 1;
+        isize j = i;
+        while (j < line.n && !is_space(line.p[j]))
+            j += 1;
+        u32 ip = 0;
+        if (j == i || !parse_ipv4(line.slice(i, j), &ip))
+            continue;
+        while j < line.n {
+            while (j < line.n && is_space(line.p[j]))
+                j += 1;
+            isize k = j;
+            while (k < line.n && !is_space(line.p[k]))
+                k += 1;
+            if k > j {
+                Str tok = line.slice(j, k);
+                if tok.cmp_icase(host) == 0 {
+                    *out = ip;
+                    return true;
+                }
+            }
+            j = k;
+        }
+    }
+    false
+}
+
+// advance past a DNS wire-format name (RFC 1035), handling compression pointers
+fn isize skip_dns_name(*u8 b, isize n, isize off) {
+    while off < n {
+        u8 len = b[off];
+        if (len == 0)
+            return off + 1;
+        if (len & 0xc0) == 0xc0 {
+            if (off + 2 > n)
+                return -1;
+            return off + 2;
+        }
+        off += 1 + len as isize;
+    }
+    -1
+}
+
+fn bool dns_query(Str host, u32 ns_ip, *u32 out) {
+    if (host.n == 0 || host.n > 253)
+        return false;
+    [512]u8 q;
+    mem_set(&q[0], 0, 12);
+    q[0] = 0x12;
+    q[1] = 0x34;
+    q[2] = 0x01;  // RD = 1
+    q[5] = 0x01;  // QDCOUNT = 1
+
+    isize qn = 12, i = 0;
+    while i < host.n {
+        isize dot = host.find_byte('.', i);
+        isize end = if (dot < 0) host.n else dot;
+        isize llen = end - i;
+        if (llen <= 0 || llen > 63 || qn + 1 + llen + 5 > sizeof(q) as isize)
+            return false;
+        q[qn] = llen as u8;
+        qn += 1;
+        mem_copy(&q[qn], &host.p[i], llen);
+        qn += llen;
+        i = if (dot < 0) host.n else dot + 1;
+    }
+    q[qn] = 0;
+    q[qn + 1] = 0;
+    q[qn + 2] = 1;  // QTYPE = A
+    q[qn + 3] = 0;
+    q[qn + 4] = 1;  // QCLASS = IN
+    qn += 5;
+
+    i64 fd = syscall(NR_SOCKET, AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return false;
+    [16]u8 addr;
+    pack_addr(&addr[0], ns_ip, 53);
+    i64 sent = syscall(NR_SENDTO, fd, &q[0], qn as i64, 0, &addr[0], 16);
+    if sent < 0 {
+        close(fd);
+        return false;
+    }
+    [512]u8 r;
+    i64 rn = syscall(NR_RECVFROM, fd, &r[0], sizeof(r) as i64, 0, 0, 0);
+    close(fd);
+    if (rn < 12 || r[0] != 0x12 || r[1] != 0x34 || (r[2] & 0x80) == 0 || (r[3] & 0x0f) != 0)
+        return false;
+
+    isize qd = r[4] as isize << 8 | r[5] as isize;
+    isize an = r[6] as isize << 8 | r[7] as isize;
+    isize off = 12;
+    for (isize k = 0; k < qd; k += 1) {
+        off = skip_dns_name(&r[0], rn as isize, off);
+        if (off < 0 || off + 4 > rn as isize)
+            return false;
+        off += 4;
+    }
+    for (isize k = 0; k < an; k += 1) {
+        off = skip_dns_name(&r[0], rn as isize, off);
+        if (off < 0 || off + 10 > rn as isize)
+            return false;
+        u16 rtype = r[off] as u16 << 8 | r[off + 1] as u16;
+        u16 rclass = r[off + 2] as u16 << 8 | r[off + 3] as u16;
+        isize rdlen = r[off + 8] as isize << 8 | r[off + 9] as isize;
+        off += 10;
+        if (off + rdlen > rn as isize)
+            return false;
+        if rtype == 1 && rclass == 1 && rdlen == 4 {
+            *out = r[off] as u32 << 24 | r[off + 1] as u32 << 16 | r[off + 2] as u32 << 8 |
+                r[off + 3] as u32;
+            return true;
+        }
+        off += rdlen;
+    }
+    false
+}
+
+fn bool lookup_dns(Str host, *u32 out) {
+    String text;
+    if (!read_file("/etc/resolv.conf", &text))
+        return false;
+    Str s = text.view();
+    Str key("nameserver");
+    isize pos = 0;
+    while pos < s.n {
+        isize nl = s.find_byte('\n', pos);
+        isize end = if (nl < 0) s.n else nl;
+        Str raw = s.slice(pos, end);
+        Str line = raw.trim();
+        pos = if (nl < 0) s.n else nl + 1;
+        if line.starts_with(key) && line.n > key.n && is_space(line.p[key.n]) {
+            Str after = line.from(key.n);
+            Str rest = after.trim();
+            isize sp = 0;
+            while (sp < rest.n && !is_space(rest.p[sp]))
+                sp += 1;
+            u32 ns_ip = 0;
+            if (parse_ipv4(rest.slice(0, sp), &ns_ip) && dns_query(host, ns_ip, out))
+                return true;
+        }
+    }
+    false
+}
+
+// resolve host: dotted-quad IPv4, /etc/hosts, then /etc/resolv.conf DNS A record
+pub fn bool resolve_ipv4(Str host, *u32 out) {
+    if (parse_ipv4(host, out))
+        return true;
+    if (lookup_hosts(host, out))
+        return true;
+    lookup_dns(host, out)
+}
+
+pub fn i64 tcp_connect(u32 ip, u16 port) {
+    i64 fd = syscall(NR_SOCKET, AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return fd;
+    [16]u8 addr;
+    pack_addr(&addr[0], ip, port);
+    i64 r = syscall(NR_CONNECT, fd, &addr[0], 16);
+    if r < 0 {
+        close(fd);
+        return r;
+    }
+    fd
+}
+
+pub fn i64 tcp_listen(u32 ip, u16 port) {
+    i64 fd = syscall(NR_SOCKET, AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return fd;
+    i32 one = 1;
+    syscall(NR_SETSOCKOPT, fd, SOL_SOCKET, SO_REUSEADDR, &one, 4);
+    [16]u8 addr;
+    pack_addr(&addr[0], ip, port);
+    i64 r = syscall(NR_BIND, fd, &addr[0], 16);
+    if r < 0 {
+        close(fd);
+        return r;
+    }
+    r = syscall(NR_LISTEN, fd, 16);
+    if r < 0 {
+        close(fd);
+        return r;
+    }
+    fd
+}
+
+pub fn i64 tcp_accept(i64 lfd) return syscall(NR_ACCEPT4, lfd, 0, 0, 0);
+
+pub fn i64 sock_shutdown(i64 fd, i64 how) return syscall(NR_SHUTDOWN, fd, how);
