@@ -109,18 +109,70 @@ struct Opt {
     default: return isCmp(x->op) || isFCmp(x->op) ? 1 : W;
     }
   }
-  // known widths of the words of f for simplify(), wtab by id: an
-  // optimistic fixpoint over reverse postorder, phis widened to W where
-  // they grow after their first evaluation (Cousot and Cousot, POPL 1977)
-  Vec<u8> wtab;
-  u8 wState = 0;  // 1: wanted for this round of simplify(), 2: computed
+  // an upper bound on the signed bit width of word x (bits [n-1, W-1] equal
+  // bit n-1) from its operands' (arg(k)) and unsigned width u
+  template <class Arg>
+  u32 signWidthOf(Inst* x, Arg arg, u32 u) {
+    u32 W = M.wordBits;
+    auto max = [](u32 a, u32 b) { return a > b ? a : b; };
+    u32 a = x->args.n ? arg(0) : W, c = x->args.n > 1 ? arg(1) : W, n = W;
+    i64 sh = x->args.n > 1 && isC(x->args[1]) && (u64)x->args[1]->imm < W ? x->args[1]->imm : -1;
+    switch (x->op) {
+    case Op::Const: {
+      u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
+      n = 1;
+      for (; v; v >>= 1)
+        n++;
+      break;
+    }
+    case Op::SExt: n = a < x->imm ? a : (u32)x->imm; break;
+    case Op::Load:
+    case Op::Arg:
+      if (x->size && x->size * 8u < W)
+        n = x->size * 8u + !x->sign;
+      break;
+    case Op::Add:
+    case Op::Sub: n = max(a, c) + 1; break;
+    case Op::Neg:
+    case Op::Abs: n = a + 1; break;
+    case Op::Not: n = a; break;
+    case Op::Mul: n = a + c; break;
+    case Op::And:
+    case Op::Or:
+    case Op::Xor:
+    case Op::SMin:
+    case Op::SMax:
+    case Op::UMin:
+    case Op::UMax: n = max(a, c); break;
+    case Op::Shl: n = sh >= 0 ? a + (u32)sh : W; break;
+    case Op::ShrA:
+      n = sh < 0 ? W : a > sh ? a - (u32)sh
+                              : 1;
+      break;
+    case Op::Select: n = max(arg(1), arg(2)); break;
+    case Op::Phi:
+      n = 0;
+      for (u32 k = 0; k < x->args.n; k++)
+        if (x->args[k] != x)
+          n = max(n, arg(k));
+      break;
+    default: break;
+    }
+    if (u < W && u + 1 < n)
+      n = u + 1;
+    return n < W ? n : W;
+  }
+  // known unsigned and signed widths of the words of f, cached by irEpoch
+  // (optimistic fixpoint over RPO for wtab, single RPO pass for stab)
+  Vec<u8> wtab, stab;
+  u64 wEpoch = 0, sEpoch = 0;
+  bool wKeep = false;  // inside simplify(): value-preserving rules keep widths sound
   void knownWidths();
-  // the width of x depth limited like LLVM's computeKnownBits; in simplify()
-  // from the table where that limit is reached
-  bool wDeep = false;
+  void signWidths();
   u32 width(Inst* x);
   u32 widthTo(Inst* x, u32 depth);
   static u64 lowMask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
+  u32 signWidth(Inst* x);
   u32 signWidthTo(Inst* x, u32 depth);
   bool foldMaskedCmp(Inst* i);
   bool knownBits(Inst* i);
@@ -629,7 +681,7 @@ struct Opt {
   bool separateNested(Block* H);
   void rotateLoops();
   u32 needs(Inst* u, u32 k, u32 du);
-  void signWidths(Vec<u8>& sw);
+  // signed widths cached in stab (signWidths)
   void narrow();
   void splitPhis(const Vec<u8>& dem);
   bool narrowCompares();

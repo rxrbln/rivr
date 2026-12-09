@@ -591,6 +591,7 @@ void irCleanup(IRFunc* f) {
     b->insts.resize(k);
   }
   f->nextId = id;
+  irEpoch++;
   f->cleanEpoch = irEpoch;
   f->cleanCfgEpoch = f->cfgEpoch;
   f->cleanBlocks = f->blocks.n;

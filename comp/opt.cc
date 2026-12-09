@@ -137,8 +137,12 @@ bool Opt::foldLoad(Inst* i) {
 }
 
 void Opt::knownWidths() {
-  Vec<Block*> order;
-  reversePostorder(f, order);
+  Vec<Block*> ord;
+  const Vec<Block*>* po = &rpo;
+  if (domEpoch != f->cfgEpoch || !rpo.n) {
+    reversePostorder(f, ord);
+    po = &ord;
+  }
   wtab.resize(f->nextId);
   wtab.fill(0);
   Vec<u8> seen;
@@ -147,7 +151,7 @@ void Opt::knownWidths() {
   u32 W = M.wordBits;
   for (bool grew = true; grew;) {
     grew = false;
-    for (Block* b : order)
+    for (Block* b : *po)
       for (Inst* x : b->insts) {
         if (x->dead || x->ty != IT_W)
           continue;
@@ -161,82 +165,70 @@ void Opt::knownWidths() {
         }
       }
   }
-  wState = 2;
+  wEpoch = irEpoch;
 }
 
 u32 Opt::width(Inst* x) {
-  if (wState == 2 && x->id < wtab.n)
-    return x->ty != IT_W ? M.wordBits : wtab[x->id];
-  wDeep = false;
-  u32 w = widthTo(x, 6);
-  if (!wDeep || wState != 1)
-    return w;
-  knownWidths();
-  return width(x);
+  if (x->ty != IT_W)
+    return M.wordBits;
+  if (wEpoch != irEpoch && !(wKeep && wEpoch))
+    knownWidths();
+  if (x->id < wtab.n)
+    return wtab[x->id];
+  return widthTo(x, 4);
 }
 
 u32 Opt::widthTo(Inst* x, u32 depth) {
   if (x->ty != IT_W)
     return M.wordBits;
-  if (wState == 2 && x->id < wtab.n)
+  if (wEpoch && x->id < wtab.n)
     return wtab[x->id];
-  if (!depth) {
-    wDeep = true;
+  if (!depth)
     return M.wordBits;
-  }
   return widthOf(x, [&](u32 k) { return widthTo(x->args[k], depth - 1); });
 }
 
-// an upper bound on the signed bit width of word x (bits [n-1, W-1] equal
-// bit n-1), depth limited like widthTo
-u32 Opt::signWidthTo(Inst* x, u32 depth) {
+void Opt::signWidths() {
   u32 W = M.wordBits;
-  if (x->ty != IT_W || !depth)
-    return W;
-  auto cap = [&](u32 n) { return n < W ? n : W; };
-  switch (x->op) {
-  case Op::Const: {
-    u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
-    u32 n = 1;
-    for (; v; v >>= 1)
-      n++;
-    return cap(n);
+  if (wEpoch != irEpoch && !(wKeep && wEpoch))
+    knownWidths();
+  Vec<Block*> ord;
+  const Vec<Block*>* po = &rpo;
+  if (domEpoch != f->cfgEpoch || !rpo.n) {
+    reversePostorder(f, ord);
+    po = &ord;
   }
-  case Op::SExt: {
-    u32 a = signWidthTo(x->args[0], depth - 1);
-    return cap(a < x->imm ? a : (u32)x->imm);
-  }
-  case Op::ZExt: {
-    u32 a = widthTo(x->args[0], depth - 1);
-    u32 w = a < x->imm ? a : (u32)x->imm;
-    return cap(w + 1);
-  }
-  case Op::Load:
-  case Op::Arg:
-    if (x->size && x->size * 8u < W)
-      return cap(x->size * 8u + !x->sign);
-    return W;
-  case Op::And:
-  case Op::Or:
-  case Op::Xor: {
-    u32 a = signWidthTo(x->args[0], depth - 1), b = signWidthTo(x->args[1], depth - 1);
-    return a > b ? a : b;
-  }
-  case Op::ShrA:
-    if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
-      u32 a = signWidthTo(x->args[0], depth - 1), c = (u32)x->args[1]->imm;
-      return a > c ? a - c : 1;
+  stab.resize(f->nextId);
+  stab.fill(0);
+  auto get = [&](Inst* a) { return a->ty == IT_W && a->id < stab.n && stab[a->id] ? (u32)stab[a->id] : W; };
+  for (Block* b : *po)
+    for (Inst* x : b->insts) {
+      if (x->dead || x->ty != IT_W)
+        continue;
+      u32 u = x->id < wtab.n ? (u32)wtab[x->id] : W;
+      stab[x->id] = (u8)signWidthOf(x, [&](u32 k) { return get(x->args[k]); }, u);
     }
-    return W;
-  case Op::Select: {
-    u32 a = signWidthTo(x->args[1], depth - 1), b = signWidthTo(x->args[2], depth - 1);
-    return a > b ? a : b;
-  }
-  default: {
-    u32 u = widthTo(x, depth);
-    return u < W ? u + 1 : W;
-  }
-  }
+  sEpoch = irEpoch;
+}
+
+u32 Opt::signWidth(Inst* x) {
+  if (x->ty != IT_W)
+    return M.wordBits;
+  if (sEpoch != irEpoch && !(wKeep && sEpoch))
+    signWidths();
+  if (x->id < stab.n)
+    return stab[x->id] ? stab[x->id] : M.wordBits;
+  return signWidthTo(x, 4);
+}
+
+u32 Opt::signWidthTo(Inst* x, u32 depth) {
+  if (x->ty != IT_W)
+    return M.wordBits;
+  if (sEpoch && x->id < stab.n)
+    return stab[x->id] ? stab[x->id] : M.wordBits;
+  if (!depth)
+    return M.wordBits;
+  return signWidthOf(x, [&](u32 k) { return signWidthTo(x->args[k], depth - 1); }, width(x));
 }
 
 // masked compare (x & m) == c (or !=) as a range compare when the matching
@@ -297,7 +289,7 @@ bool Opt::foldMaskedCmp(Inst* i) {
     return false;
   };
   // x already sign-extended from sw bits (including full-width words)
-  u32 sw = signWidthTo(x, 6);
+  u32 sw = signWidth(x);
   if (sw < W && !(m & lowMask(sw - 1))) {
     if (c == 0)
       return eq ? rewrite(Op::LeS, k(0), x) : rewrite(Op::LtS, x, k(0));
@@ -867,7 +859,11 @@ bool Opt::simplifyInst(Inst* i) {
 
 // the known widths stay true while the rules keep every value
 void Opt::simplify() {
-  wState = 1;
+  if (wEpoch != irEpoch)
+    wEpoch = 0;
+  if (sEpoch != irEpoch)
+    sEpoch = 0;
+  wKeep = true;
   for (bool again = true; again;) {
     again = false;
     for (Block* b : f->blocks)
@@ -877,7 +873,7 @@ void Opt::simplify() {
           again = true;
       }
   }
-  wState = 0;
+  wKeep = false;
 }
 
 u64 Opt::rankOf(Inst* x) { return isC(x) ? 0 : x->id < rank.n ? rank[x->id]
@@ -2699,69 +2695,6 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
   }
 }
 
-// by instruction id the fewest low bits whose sign extension is the value,
-// from its operands' (LLVM's ComputeNumSignBits) and its known zero bits:
-// in reverse postorder, operands not yet seen (back edges) unknown, 0
-void Opt::signWidths(Vec<u8>& sw) {
-  u32 W = M.wordBits;
-  sw.resize(f->nextId);
-  sw.fill(0);
-  dominators();
-  auto get = [&](Inst* a) { return a->ty == IT_W && sw[a->id] ? (u32)sw[a->id] : W; };
-  auto max = [](u32 a, u32 b) { return a > b ? a : b; };
-  for (Block* b : rpo)
-    for (Inst* x : b->insts) {
-      if (x->dead || x->ty != IT_W)
-        continue;
-      u32 a = x->args.n ? get(x->args[0]) : W, c = x->args.n > 1 ? get(x->args[1]) : W, n = W;
-      i64 sh = x->args.n > 1 && isC(x->args[1]) && (u64)x->args[1]->imm < W ? x->args[1]->imm : -1;
-      switch (x->op) {
-      case Op::Const: {
-        u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
-        n = 1;
-        for (; v; v >>= 1)
-          n++;
-        break;
-      }
-      case Op::SExt: n = a < x->imm ? a : (u32)x->imm; break;
-      case Op::Load:
-      case Op::Arg:
-        if (x->size && x->size * 8u < W)
-          n = x->size * 8u + !x->sign;
-        break;
-      case Op::Add:
-      case Op::Sub: n = max(a, c) + 1; break;
-      case Op::Neg:
-      case Op::Abs: n = a + 1; break;
-      case Op::Not: n = a; break;
-      case Op::Mul: n = a + c; break;
-      case Op::And:
-      case Op::Or:
-      case Op::Xor:
-      case Op::SMin:
-      case Op::SMax:
-      case Op::UMin:
-      case Op::UMax: n = max(a, c); break;
-      case Op::Shl: n = sh >= 0 ? a + (u32)sh : W; break;
-      case Op::ShrA:
-        n = sh < 0 ? W : a > sh ? a - (u32)sh
-                                : 1;
-        break;
-      case Op::Select: n = max(get(x->args[1]), get(x->args[2])); break;
-      case Op::Phi:
-        n = 0;
-        for (Inst* p : x->args)
-          n = max(n, p == x ? 0 : get(p));
-        break;
-      default: break;
-      }
-      u32 u = width(x);
-      if (u < W && u + 1 < n)
-        n = u + 1;
-      sw[x->id] = (u8)(n < W ? n : W);
-    }
-}
-
 // Narrow values are kept sign or zero extended in registers. An extension
 // whose users only read the bits it keeps is removed, so narrow arithmetic
 // runs at word width and is extended where a full value is needed.
@@ -2831,9 +2764,11 @@ void Opt::narrow() {
         }
       }
     }
-  Vec<u8> sw, ub;
-  signWidths(sw);
-  // unsigned bit widths in RPO, using signWidths for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
+  dominators();
+  if (sEpoch != irEpoch)
+    signWidths();
+  Vec<u8> ub;
+  // unsigned bit widths in RPO, using stab for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
   ub.resize(f->nextId);
   ub.fill((u8)M.wordBits);
   for (Block* bb : rpo)
@@ -2844,8 +2779,8 @@ void Opt::narrow() {
         Inst* a = i->args[k];
         return a->ty == IT_W && a->id < ub.n ? (u32)ub[a->id] : M.wordBits;
       });
-      if (i->op == Op::Abs && i->args[0]->ty == IT_W && sw[i->args[0]->id] && sw[i->args[0]->id] < wd)
-        wd = sw[i->args[0]->id];
+      if (i->op == Op::Abs && i->args[0]->ty == IT_W && i->args[0]->id < stab.n && stab[i->args[0]->id] && stab[i->args[0]->id] < wd)
+        wd = stab[i->args[0]->id];
       ub[i->id] = (u8)(wd < M.wordBits ? wd : M.wordBits);
     }
   for (Block* bb : f->blocks)
@@ -2859,8 +2794,8 @@ void Opt::narrow() {
         replace(i, i->args[0]);
       // a value that is the sign extension of its low bits already (of
       // loads: loadExtends, so narrowLoads keeps their sign)
-      else if (i->op == Op::SExt && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load && sw[i->args[0]->id] &&
-               sw[i->args[0]->id] <= i->imm)
+      else if (i->op == Op::SExt && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load && i->args[0]->id < stab.n && stab[i->args[0]->id] &&
+               stab[i->args[0]->id] <= i->imm)
         replace(i, i->args[0]);
       // a mask that keeps every bit the users read (LLVM's SimplifyDemandedBits)
       else if (i->op == Op::And && dem[i->id] < M.wordBits)
