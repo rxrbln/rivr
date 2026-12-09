@@ -365,6 +365,7 @@ void Opt::narrowLoads() {
         }
         i->size = (u8)n;
         i->sign = false;
+        irEpoch++;
         changed = true;
       }
       if (i->sign && i->lowBits <= i->size * 8u) {
@@ -373,6 +374,7 @@ void Opt::narrowLoads() {
           ext |= !u->dead && loadExtends(u);
         if (!ext) {
           i->sign = false;
+          irEpoch++;
           changed = true;
         }
       } else if (!i->sign && !i->vol && i->size * 8u < M.wordBits && i->lowBits <= i->size * 8u) {
@@ -386,6 +388,7 @@ void Opt::narrowLoads() {
         if (sext && !zext) {
           i->sign = true;
           i->zeroAbove = 0;
+          irEpoch++;
           changed = true;
         }
       }

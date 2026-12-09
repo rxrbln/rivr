@@ -166,6 +166,7 @@ struct Opt {
   // (optimistic fixpoint over RPO for wtab, single RPO pass for stab)
   Vec<u8> wtab, stab;
   u64 wEpoch = 0, sEpoch = 0;
+  u64 narrowEpoch = 0, narrowCfgEpoch = 0;
   bool wKeep = false;  // inside simplify(): value-preserving rules keep widths sound
   void knownWidths();
   void signWidths();
@@ -1018,7 +1019,7 @@ struct Opt {
   Vec<i16> scrI16;
   Vec<u64> scrU64;
   Vec<Block*> scrBlocks, scrBlocks2;
-  Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrAv, scrKeep;
+  Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrAv, scrKeep, scrWl;
   Vec<Fact> scrFacts;
   Vec<HEnt> scrHEnts;
   Vec<Bytes> scrBytes, scrBytes2;

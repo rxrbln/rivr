@@ -146,22 +146,46 @@ void Opt::knownWidths() {
   wtab.fill(0);
   scrByte.resize(f->nextId);
   scrByte.fill(0);
+  Vec<Inst*>& wl = scrWl;
+  wl.clear();
   u32 W = M.wordBits;
-  for (bool grew = true; grew;) {
-    grew = false;
-    for (Block* b : *po)
-      for (Inst* x : b->insts) {
-        if (x->dead || x->ty != IT_W)
-          continue;
-        u32 w = widthOf(x, [&](u32 k) { Inst* a = x->args[k]; return a->ty != IT_W ? W : a->id < wtab.n ? (u32)wtab[a->id] : W; });
-        if (x->op == Op::Phi && scrByte[x->id] && w > wtab[x->id])
-          w = W;
-        scrByte[x->id] = 1;
-        if (w != wtab[x->id]) {
-          wtab[x->id] = (u8)w;
-          grew = true;
-        }
+  auto eval = [&](Inst* x) {
+    return widthOf(x, [&](u32 k) {
+      Inst* a = x->args[k];
+      return a->ty != IT_W ? W : a->id < wtab.n ? (u32)wtab[a->id]
+                                                : W;
+    });
+  };
+  for (Block* b : *po)
+    for (Inst* x : b->insts) {
+      if (x->dead || x->ty != IT_W)
+        continue;
+      u32 w = eval(x);
+      scrByte[x->id] = 1;
+      if (w != wtab[x->id]) {
+        wtab[x->id] = (u8)w;
+        for (Inst* u : x->users)
+          if (!u->dead && u->ty == IT_W && u->id < wtab.n && scrByte[u->id] == 1) {
+            scrByte[u->id] = 2;
+            wl.push(u);
+          }
       }
+    }
+  while (wl.n) {
+    Inst* x = wl.back();
+    wl.pop();
+    scrByte[x->id] = 1;
+    u32 w = eval(x);
+    if (x->op == Op::Phi && w > wtab[x->id])
+      w = W;
+    if (w != wtab[x->id]) {
+      wtab[x->id] = (u8)w;
+      for (Inst* u : x->users)
+        if (!u->dead && u->ty == IT_W && u->id < wtab.n && scrByte[u->id] == 1) {
+          scrByte[u->id] = 2;
+          wl.push(u);
+        }
+    }
   }
   wEpoch = irEpoch;
 }
@@ -2700,6 +2724,9 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
 // whose users only read the bits it keeps is removed, so narrow arithmetic
 // runs at word width and is extended where a full value is needed.
 void Opt::narrow() {
+  if (narrowEpoch == irEpoch && narrowCfgEpoch == f->cfgEpoch)
+    return;
+  u64 e0 = irEpoch, c0 = f->cfgEpoch;
   Vec<u8>& dem = scrDem;
   dem.resize(f->nextId);
   dem.fill(0);
@@ -2810,6 +2837,10 @@ void Opt::narrow() {
         }
     }
   splitPhis(dem);
+  if (irEpoch == e0 && f->cfgEpoch == c0) {
+    narrowEpoch = irEpoch;
+    narrowCfgEpoch = f->cfgEpoch;
+  }
 }
 
 // A loop header's phi of b-bit extended values, some of them extensions,
@@ -2963,6 +2994,8 @@ bool Opt::narrowCompares() {
       i->imm = 32;
       any = true;
     }
+  if (any)
+    irEpoch++;
   return any;
 }
 
@@ -2990,6 +3023,8 @@ bool Opt::narrowDivisions() {
       i->imm = 32;
       any = true;
     }
+  if (any)
+    irEpoch++;
   return any;
 }
 
