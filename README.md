@@ -8031,11 +8031,12 @@ fn isize main() {
     above). Out of memory throws (`std.string: out of memory`).
   - Language gaps: no constructor expressions and no member calls on
     temporaries (`Str v("x"); s.append(v);`, `Str t = s.view();` first);
-    no overloading (constructors only by argument count, so `append`,
-    `append_c` and `append_bytes`); a `String` cannot be returned or
-    copied (no move semantics); a literal's length is not known as a
-    constant, so `Str v("x")` calls `strlen` (the vectorizer turns the
-    loop into a vector search before complete unrolling could fold it).
+    a `String` cannot be returned or copied (no move semantics); a
+    literal's length is not known as a constant, so `Str v("x")` calls
+    `strlen` (the vectorizer turns the loop into a vector search before
+    complete unrolling could fold it). Function, member function and
+    constructor overloading by parameter types is supported (`String.append`
+    accepts `Str`, `*u8`, `(*u8, isize)`, `*String`, `u8`, `i64` and `u64`).
 - **Regular expressions** (`std.regex`, `lib/std/regex.rv`, on
   `std.string`; added by the programs that use it, a first engine for
   drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the

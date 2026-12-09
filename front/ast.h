@@ -153,10 +153,11 @@ struct Expr {
   TypeExpr* te = nullptr;
   Var* var = nullptr;
   Func* fn = nullptr;
-  Stmt* st = nullptr;      // If and Block: the statement giving the value
-  bool multiOk = false;    // Call: may give several results (taken apart)
-  Slice<TypeExpr*> targs;  // Name: type arguments of a generic
-  Slice<Sym> names;        // StructLit
+  StructDecl* ctorBase = nullptr;  // deferred base-constructor overload call
+  Stmt* st = nullptr;              // If and Block: the statement giving the value
+  bool multiOk = false;            // Call: may give several results (taken apart)
+  Slice<TypeExpr*> targs;          // Name: type arguments of a generic
+  Slice<Sym> names;                // StructLit
 };
 
 enum class SK : u8 { Let,

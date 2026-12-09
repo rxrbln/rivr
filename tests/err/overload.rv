@@ -1,0 +1,19 @@
+// flags: --error-limit 0
+// error: redefinition of 'dup'
+// error: ambiguous call to 'amb'
+// error: no matching overload for 'amb'
+// error: no overload of 'amb' takes 2 arguments
+// error: ambiguous reference to overloaded function 'amb'
+fn dup(i32 x) {}
+
+fn dup(i32 y) {}
+
+fn i64 amb(i32 x) return x as i64;
+fn i64 amb(u32 x) return x as i64;
+
+fn main() {
+    i64 a = amb(1);
+    i64 b = amb("no");
+    i64 c = amb(1, 2);
+    auto fp = amb;
+}

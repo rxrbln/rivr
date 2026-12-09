@@ -1235,6 +1235,183 @@ Type* Sema::structLit(Expr* e, Type* ex) {
   return st;
 }
 
+void Sema::visibleFns(Sym s, Vec<Func*>& out) {
+  out.clear();
+  for (Func* x = s < fnBySym.n ? fnBySym[s] : nullptr; x; x = x->nextSame)
+    if (x->loc.file == curFile)
+      out.push(x);
+  u32 nlocal = out.n;
+  for (Func* x = s < fnBySym.n ? fnBySym[s] : nullptr; x; x = x->nextSame) {
+    if (x->loc.file == curFile || !x->pub)
+      continue;
+    bool shadowed = false;
+    for (u32 k = 0; k < nlocal; k++) {
+      signature(out[k]);
+      signature(x);
+      if (sameParams(out[k], x)) {
+        shadowed = true;
+        break;
+      }
+    }
+    if (!shadowed)
+      out.push(x);
+  }
+}
+
+bool Sema::sameParams(Func* a, Func* b) {
+  u32 sa = a->member && a->member != MK_STATIC ? 1 : 0;
+  u32 sb = b->member && b->member != MK_STATIC ? 1 : 0;
+  if (a->params.n - sa != b->params.n - sb)
+    return false;
+  for (u32 k = 0; k < a->params.n - sa; k++) {
+    Type* ta = a->params[k + sa].var ? a->params[k + sa].var->ty->plain() : types.terr;
+    Type* tb = b->params[k + sb].var ? b->params[k + sb].var->ty->plain() : types.terr;
+    if (ta != tb)
+      return false;
+  }
+  return true;
+}
+
+void Sema::mangleType(Type* t, std::string& out) {
+  t = t->plain();
+  switch (t->kind) {
+  case Type::Void: out += "void"; break;
+  case Type::Bool: out += "bool"; break;
+  case Type::Int:
+    if (t->ed)
+      out += S(t->ed->name);
+    else if (t == types.tisize || t == types.tusize)
+      out += t->sign ? "isize" : "usize";
+    else {
+      out += t->sign ? 'i' : 'u';
+      out += std::to_string(t->bits);
+    }
+    break;
+  case Type::Float:
+    out += 'f';
+    out += std::to_string(t->bits);
+    break;
+  case Type::Ptr:
+    out += 'p';
+    mangleType(t->elem, out);
+    break;
+  case Type::Array:
+    out += 'a';
+    out += std::to_string(t->len);
+    out += '_';
+    mangleType(t->elem, out);
+    break;
+  case Type::Struct:
+    out += S(t->sd->name);
+    break;
+  case Type::Fn:
+    out += "fn";
+    for (Type* p : t->params) {
+      out += '_';
+      mangleType(p, out);
+    }
+    out += '_';
+    mangleType(t->elem, out);
+    break;
+  default: out += "err"; break;
+  }
+}
+
+void Sema::mangleOverloads(Vec<Func*>& group) {
+  if (group.n <= 1)
+    return;
+  for (Func* f : group) {
+    u32 self = f->member && f->member != MK_STATIC ? 1 : 0;
+    std::string nm(S(f->name));
+    nm += '$';
+    if (f->params.n == self)
+      nm += "void";
+    for (u32 k = self; k < f->params.n; k++) {
+      if (k > self)
+        nm += '_';
+      mangleType(f->params[k].var ? f->params[k].var->ty : types.terr, nm);
+    }
+    f->name = strtab.intern(nm.c_str());
+  }
+}
+
+void Sema::checkStructOverloads(StructDecl* d) {
+  for (u32 k = 0; k < d->funcs.n; k++) {
+    Func* f = d->funcs[k];
+    if (f->member == MK_DTOR)
+      continue;
+    for (u32 j = 0; j < k; j++) {
+      Func* prev = d->funcs[j];
+      if (f->member == MK_CTOR) {
+        if (prev->member == MK_CTOR && sameParams(f, prev)) {
+          errorAt(f->loc, "duplicate constructor of '%s'", S(d->name));
+          noteAt(prev->loc, "the other constructor is here");
+          break;
+        }
+      } else if ((prev->member == MK_METHOD || prev->member == MK_STATIC) && prev->mname == f->mname && sameParams(f, prev)) {
+        errorAt(f->loc, "duplicate member function '%s'", S(f->mname));
+        noteAt(prev->loc, "previous definition is here");
+        break;
+      }
+    }
+  }
+  // mangle overloaded member functions and same-arity constructors
+  Vec<bool> done;
+  done.resize(d->funcs.n);
+  done.fill(false);
+  for (u32 k = 0; k < d->funcs.n; k++) {
+    if (done[k] || d->funcs[k]->member == MK_DTOR)
+      continue;
+    Vec<Func*> group;
+    Sym nm = d->funcs[k]->name;
+    for (u32 j = k; j < d->funcs.n; j++)
+      if (!done[j] && d->funcs[j]->name == nm) {
+        done[j] = true;
+        group.push(d->funcs[j]);
+      }
+    mangleOverloads(group);
+  }
+}
+
+void Sema::checkOverloads() {
+  for (StructDecl* d : m.structs)
+    if (d->ty)
+      checkStructOverloads(d);
+  // free functions: reject identical signatures in the same file or both pub
+  for (u32 k = 0; k < m.funcs.n; k++) {
+    Func* f = m.funcs[k];
+    if (f->owner)
+      continue;
+    Func* prev = nullptr;
+    for (Func* p = fnBySym[f->name]; p; p = p->nextSame)
+      if (p->index < f->index && (p->loc.file == f->loc.file || (p->pub && f->pub)) && sameParams(f, p))
+        if (!prev || p->index < prev->index)
+          prev = p;
+    if (prev)
+      redefined(f, prev, nullptr);
+  }
+  // mangle overloaded free functions (those sharing a name in the same file or pub)
+  Vec<bool> seen;
+  seen.resize(fnBySym.n);
+  seen.fill(false);
+  for (u32 k = 0; k < m.funcs.n; k++) {
+    Func* f = m.funcs[k];
+    if (f->owner || f->name >= seen.n || seen[f->name])
+      continue;
+    seen[f->name] = true;
+    Vec<Func*> group;
+    for (Func* p = fnBySym[f->name]; p; p = p->nextSame)
+      group.push(p);
+    bool over = false;
+    for (u32 i = 0; i < group.n && !over; i++)
+      for (u32 j = i + 1; j < group.n && !over; j++)
+        if (group[i]->loc.file == group[j]->loc.file || (group[i]->pub && group[j]->pub))
+          over = true;
+    if (over)
+      mangleOverloads(group);
+  }
+}
+
 void Sema::unused(Var* v) {
   if (S(v->name)[0] == '_' || v->read)
     return;
@@ -1342,8 +1519,8 @@ void Sema::run() {
       continue;
     if (f->name == symMain)
       f->pub = true;
-    if (Func* prev = declare(fnBySym, f->name, f))
-      redefined(f, prev, nullptr);
+    f->nextSame = fnBySym[f->name];
+    fnBySym[f->name] = f;
   }
   for (Generic* g : m.generics)
     for (Func* f = g->name < fnBySym.n ? fnBySym[g->name] : nullptr; f; f = f->nextSame)
@@ -1355,6 +1532,7 @@ void Sema::run() {
   // instances append functions and globals (vtables) while these run
   for (u32 k = 0; k < m.funcs.n; k++)
     signature(m.funcs[k]);
+  checkOverloads();
   phase = 1;
   for (StructDecl* d : m.structs)
     if (d->ty)

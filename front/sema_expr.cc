@@ -177,9 +177,145 @@ Type* Sema::callThrough(Expr* e, Type* ft) {
   return ft->elem;
 }
 
+bool Sema::isContextual(Expr* e) {
+  return isLit(e) || e->k == EK::StructLit || (e->k == EK::Call && !e->a && e->sym == symBuiltin[BI_BITCAST]);
+}
+
+bool Sema::litFits(Expr* e, Type* t) {
+  t = t->plain();
+  if (e->k == EK::Null)
+    return t->kind == Type::Ptr || t->kind == Type::Fn;
+  if (e->k == EK::StructLit)
+    return t->kind == Type::Struct && !t->sd->multi;
+  if (e->k == EK::Call && !e->a && e->sym == symBuiltin[BI_BITCAST])
+    return t->isNum();
+  if (hasFloatLit(e))
+    return t->isFloat();
+  if (t->isFloat())
+    return true;
+  if (isFlags(t) && isZero(e))
+    return true;
+  if (!t->isArith())
+    return false;
+  if (e->k == EK::Int) {
+    u64 v = e->ival;
+    if (t->sign) {
+      u64 lim = 1ull << (t->bits - 1);
+      if (e->neg ? v > lim : v >= lim)
+        return false;
+    } else {
+      if (e->neg && v)
+        return false;
+      if (t->bits < 64 && (v >> t->bits))
+        return false;
+    }
+  }
+  return true;
+}
+
+bool Sema::litDefaultMatches(Expr* e, Type* t) {
+  t = t->plain();
+  if (hasFloatLit(e))
+    return t == types.tf64;
+  if (e->k == EK::Int || e->k == EK::SizeOf || (isLit(e) && e->k != EK::Null))
+    return t == types.ti64;
+  return false;
+}
+
+Func* Sema::resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, Loc loc, const char* name) {
+  if (cands.n == 1)
+    return cands[0];
+  Vec<Func*> byArity;
+  for (Func* c : cands) {
+    signature(c);
+    u32 self = c->member && c->member != MK_STATIC ? 1 : 0;
+    if (c->params.n - self == args.n)
+      byArity.push(c);
+  }
+  if (byArity.n == 1)
+    return byArity[0];
+  if (!byArity.n) {
+    for (Expr* a : args)
+      expr(a, nullptr);
+    errorAt(loc, "no overload of '%s' takes %u argument%s", name, args.n, args.n == 1 ? "" : "s");
+    for (Func* c : cands)
+      noteAt(c->loc, "candidate '%s' declared here", name);
+    return nullptr;
+  }
+  Vec<Type*> argTys;
+  argTys.resize(args.n);
+  bool anyErr = false;
+  for (u32 k = 0; k < args.n; k++) {
+    if (isContextual(args[k]))
+      argTys[k] = nullptr;
+    else {
+      argTys[k] = value(args[k], nullptr);
+      anyErr |= bad(argTys[k]);
+    }
+  }
+  if (anyErr)
+    return nullptr;
+  Vec<Func*> matches;
+  for (Func* c : byArity) {
+    u32 self = c->member && c->member != MK_STATIC ? 1 : 0;
+    bool ok = true;
+    for (u32 k = 0; k < args.n && ok; k++) {
+      Type* pt = c->params[k + self].var ? c->params[k + self].var->ty->plain() : types.terr;
+      if (argTys[k])
+        ok = convertible(argTys[k], pt);
+      else
+        ok = litFits(args[k], pt);
+    }
+    if (ok)
+      matches.push(c);
+  }
+  if (matches.n == 1)
+    return matches[0];
+  // if multiple candidates match only via untyped literals, prefer exact default literal types (i64 / f64)
+  if (matches.n > 1) {
+    Vec<Func*> best;
+    for (Func* c : matches) {
+      u32 self = c->member && c->member != MK_STATIC ? 1 : 0;
+      bool allDef = true;
+      for (u32 k = 0; k < args.n && allDef; k++)
+        if (!argTys[k]) {
+          Type* pt = c->params[k + self].var ? c->params[k + self].var->ty->plain() : types.terr;
+          allDef = litDefaultMatches(args[k], pt);
+        }
+      if (allDef)
+        best.push(c);
+    }
+    if (best.n == 1)
+      return best[0];
+    errorAt(loc, "ambiguous call to '%s'", name);
+    for (Func* c : matches)
+      noteAt(c->loc, "candidate '%s' declared here", name);
+    return nullptr;
+  }
+  for (u32 k = 0; k < args.n; k++)
+    if (!argTys[k])
+      expr(args[k], nullptr);
+  errorAt(loc, "no matching overload for '%s'", name);
+  for (Func* c : byArity)
+    noteAt(c->loc, "candidate '%s' declared here", name);
+  return nullptr;
+}
+
 Type* Sema::call(Expr* e, Type* ex) {
   if (!e->a && e->fn)
     return resolvedCall(e, 0);
+  if (!e->a && e->ctorBase) {
+    Vec<Func*> cs;
+    ctorsOf(e->ctorBase, cs);
+    Slice<Expr*> uargs{e->args.p + 1, e->args.n - 1};
+    Func* c = resolveOverload(cs, uargs, e->loc, S(e->ctorBase->name));
+    if (!c)
+      return types.tvoid;
+    if (!c->mpub)
+      errorAt(e->loc, "the constructor of '%s' is private", S(e->ctorBase->name));
+    e->fn = c;
+    return resolvedCall(e, 0);
+  }
   if (!e->a && e->targs.n) {
     e->fn = instFn(e->sym, e->targs, e->loc);
     if (e->fn)
@@ -194,10 +330,10 @@ Type* Sema::call(Expr* e, Type* ex) {
     return callValue(e);
   // in a member function its struct's member functions come first
   if (fn && fn->owner && !lookupLocal(e->sym))
-    if (Func* mf = memberFn(fn->owner, e->sym)) {
+    if (memberFn(fn->owner, e->sym)) {
       Expr* fe = mkExpr(EK::Field, e->loc);
       fe->sym = e->sym;
-      if (mf->member == MK_STATIC || fn->member == MK_STATIC) {
+      if (fn->member == MK_STATIC) {
         fe->a = mkExpr(EK::Name, e->loc);
         fe->a->sym = fn->owner->name;
       } else {
@@ -252,17 +388,21 @@ Type* Sema::call(Expr* e, Type* ex) {
   for (u32 k = BI_SQRT; k <= BI_FROUND; k++)
     if (e->sym == symBuiltin[k] && !defined(e->sym))
       return builtin(e, (Builtin)k);
-  Func* f = findFn(e->sym);
-  if (!f)
+  Vec<Func*> cands;
+  visibleFns(e->sym, cands);
+  if (!cands.n)
     if (Generic* g = visible(genBySym, e->sym))
       if (!g->isStruct)
         return inferredCall(e, g);
-  if (!f) {
+  if (!cands.n) {
     errorAt(e->loc, "undefined function '%s'", S(e->sym));
     for (Expr* a : e->args)
       expr(a, nullptr);
     return types.terr;
   }
+  Func* f = resolveOverload(cands, e->args, e->loc, S(e->sym));
+  if (!f)
+    return types.terr;
   signature(f);
   if (f != fn)
     f->used = true;
@@ -490,7 +630,26 @@ Type* Sema::expr(Expr* e, Type* ex) {
     }
     // a function as a value is its address
     if (!lookup(e->sym) && findFn(e->sym)) {
-      e->fn = findFn(e->sym);
+      Vec<Func*> cands;
+      visibleFns(e->sym, cands);
+      Func* f = cands.n == 1 ? cands[0] : nullptr;
+      if (!f && ex && ex->plain()->kind == Type::Fn) {
+        Type* want = ex->plain();
+        for (Func* c : cands) {
+          signature(c);
+          if (c->ty == want) {
+            f = c;
+            break;
+          }
+        }
+      }
+      if (!f) {
+        errorAt(e->loc, "ambiguous reference to overloaded function '%s'", S(e->sym));
+        for (Func* c : cands)
+          noteAt(c->loc, "candidate '%s' declared here", S(e->sym));
+        break;
+      }
+      e->fn = f;
       signature(e->fn);
       if (e->fn != fn)
         e->fn->used = true;
@@ -1127,12 +1286,16 @@ void Sema::lifetime(Stmt* s, Type* t) {
   self->a->ty = t;
   self->ty = types.ptr(t);
   if (hasCtors(d) && !s->e) {
-    Func* c = ctorFor(d, s->cargs.n);
-    if (!c) {
+    Vec<Func*> cs;
+    for (Func* cf : d->funcs)
+      if (cf->member == MK_CTOR && cf->params.n == s->cargs.n + 1)
+        cs.push(cf);
+    Func* c = cs.n ? resolveOverload(cs, s->cargs, s->loc, S(d->name)) : nullptr;
+    if (!cs.n) {
       errorAt(s->loc, "'%s' has no constructor with %u argument%s", S(d->name), s->cargs.n, s->cargs.n == 1 ? "" : "s");
       for (Expr* a : s->cargs)
         expr(a, nullptr);
-    } else {
+    } else if (c) {
       if (!access(d, c->mpub))
         denied(s->loc, d, "constructor", d->name);
       Expr* call = mkExpr(EK::Call, s->loc);

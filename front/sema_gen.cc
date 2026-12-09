@@ -27,6 +27,17 @@ Func* Sema::memberFn(StructDecl* d, Sym s) {
   return nullptr;
 }
 
+void Sema::memberFns(StructDecl* d, Sym s, Vec<Func*>& out) {
+  out.clear();
+  for (; d; d = d->base) {
+    for (Func* f : d->funcs)
+      if ((f->member == MK_METHOD || f->member == MK_STATIC) && f->mname == s)
+        out.push(f);
+    if (out.n)
+      return;
+  }
+}
+
 Field* Sema::fieldIn(StructDecl* d, Sym s) {
   for (; d; d = d->base)
     if (Field* f = fieldOf(d, s))
@@ -131,21 +142,34 @@ void Sema::vtable(StructDecl* d) {
     if (f->member != MK_METHOD)
       continue;
     bool over = false;
+    Func* badBase = nullptr;
     for (u32 k = 0; k < d->slots.n && !over; k++) {
       Func* b = d->slots[k];
       if (b->mname != f->mname || b->owner == d)
         continue;
+      if (!sameParams(b, f)) {
+        if (!badBase)
+          badBase = b;
+        continue;
+      }
       over = true;
-      bool same = b->params.n == f->params.n && b->ret == f->ret;
-      for (u32 j = 1; same && j < f->params.n; j++)
-        same = b->params[j].var->ty->plain() == f->params[j].var->ty->plain();
-      if (!same) {
+      if (b->ret != f->ret) {
         errorAt(f->loc, "'%s' overrides '%s' with another signature", S(f->name), S(b->name));
         noteAt(b->loc, "the virtual member function is here");
       }
       f->isVirtual = true;
       f->slot = k;
       d->slots[k] = f;
+    }
+    if (!over && badBase) {
+      bool anyMatch = false;
+      for (Func* g : d->funcs)
+        if (g->member == MK_METHOD && g->mname == f->mname && sameParams(badBase, g))
+          anyMatch = true;
+      if (!anyMatch) {
+        errorAt(f->loc, "'%s' overrides '%s' with another signature", S(f->name), S(badBase->name));
+        noteAt(badBase->loc, "the virtual member function is here");
+      }
     }
     if (!over && f->isVirtual) {
       f->slot = d->slots.n;
@@ -186,6 +210,13 @@ Func* Sema::ctorFor(StructDecl* d, u32 nargs) {
     if (f->member == MK_CTOR && f->params.n == nargs + 1)
       return f;
   return nullptr;
+}
+
+void Sema::ctorsOf(StructDecl* d, Vec<Func*>& out) {
+  out.clear();
+  for (Func* f : d->funcs)
+    if (f->member == MK_CTOR)
+      out.push(f);
 }
 
 void Sema::denied(Loc l, StructDecl* d, const char* what, Sym name) {
@@ -235,7 +266,8 @@ Type* Sema::resolvedCall(Expr* e, u32 from) {
       continue;
     }
     Type* pt = f->params[k].var ? f->params[k].var->ty : types.terr;
-    same(e->args[k]->loc, value(e->args[k], pt), pt);
+    Type* at = e->args[k]->ty ? e->args[k]->ty->plain() : value(e->args[k], pt);
+    same(e->args[k]->loc, at, pt);
   }
   return f->ret;
 }
@@ -256,29 +288,45 @@ Type* Sema::memberCall(Expr* e) {
   }
   if (b->k == EK::Name && b->sym != symThis && !lookup(b->sym))
     if (StructDecl* d = visible(structBySym, b->sym)) {
-      Func* f = memberFn(d, fe->sym);
+      Vec<Func*> all, cands;
+      memberFns(d, fe->sym, all);
+      bool canBase = fn && fn->owner && fn->member != MK_STATIC && derives(fn->owner, d);
       // Base.f(args) in a member function of a derived struct: Base's f
       // for this, not dispatched
-      if (f && f->member == MK_METHOD && fn && fn->owner && fn->member != MK_STATIC && derives(fn->owner, d)) {
-        if (!access(f->owner, f->mpub))
-          denied(fe->loc, f->owner, "member function", fe->sym);
-        Vec<Expr*> args;
-        Expr* t = mkExpr(EK::Name, fe->loc);
-        t->sym = symThis;
-        args.push(t);
-        for (Expr* a : e->args)
-          args.push(a);
-        e->args = m.A.slice(args);
-        e->a = nullptr;
-        e->fn = f;
-        return resolvedCall(e, 0);
+      if (canBase) {
+        for (Func* c : all)
+          if (c->member == MK_METHOD)
+            cands.push(c);
+        if (cands.n) {
+          Func* f = resolveOverload(cands, e->args, fe->loc, S(fe->sym));
+          if (!f)
+            return types.terr;
+          if (!access(f->owner, f->mpub))
+            denied(fe->loc, f->owner, "member function", fe->sym);
+          Vec<Expr*> args;
+          Expr* t = mkExpr(EK::Name, fe->loc);
+          t->sym = symThis;
+          args.push(t);
+          for (Expr* a : e->args)
+            args.push(a);
+          e->args = m.A.slice(args);
+          e->a = nullptr;
+          e->fn = f;
+          return resolvedCall(e, 0);
+        }
       }
-      if (!f || f->member != MK_STATIC) {
+      for (Func* c : all)
+        if (c->member == MK_STATIC)
+          cands.push(c);
+      if (!cands.n) {
         errorAt(fe->loc, "'%s' has no static member function '%s'", S(d->name), S(fe->sym));
         for (Expr* a : e->args)
           expr(a, nullptr);
         return types.terr;
       }
+      Func* f = resolveOverload(cands, e->args, fe->loc, S(fe->sym));
+      if (!f)
+        return types.terr;
       if (!access(f->owner, f->mpub))
         denied(fe->loc, f->owner, "member function", fe->sym);
       e->a = nullptr;
@@ -287,12 +335,17 @@ Type* Sema::memberCall(Expr* e) {
     }
   Type* bt = expr(b, nullptr);
   Type* st = bt->kind == Type::Ptr ? bt->elem->plain() : bt->plain();
-  Func* f = st->kind == Type::Struct ? memberFn(st->sd, fe->sym) : nullptr;
+  Vec<Func*> cands;
+  if (st->kind == Type::Struct)
+    memberFns(st->sd, fe->sym, cands);
   // a field of a function type is called through
-  if (!f) {
+  if (!cands.n) {
     fe->ty = field(fe, bt);
     return callThrough(e, bad(fe->ty) ? fe->ty : fe->ty->plain());
   }
+  Func* f = resolveOverload(cands, e->args, fe->loc, S(fe->sym));
+  if (!f)
+    return types.terr;
   if (!access(f->owner, f->mpub))
     denied(fe->loc, f->owner, "member function", fe->sym);
   // through a pointer a virtual one is called through the vtable:
@@ -375,7 +428,8 @@ Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
       continue;
     }
     Type* pt = f->params[j].var ? f->params[j].var->ty : types.terr;
-    same(args[j]->loc, value(args[j], pt), pt);
+    Type* at = args[j]->ty ? args[j]->ty->plain() : value(args[j], pt);
+    same(args[j]->loc, at, pt);
   }
   e->args = m.A.slice(args);
   e->a = c;
@@ -492,18 +546,7 @@ void Sema::members(StructDecl* d) {
     if (f->member == MK_METHOD || f->member == MK_STATIC) {
       if (fieldOf(d, f->mname))
         errorAt(f->loc, "'%s' is a field and a member function of '%s'", S(f->mname), S(d->name));
-      for (u32 j = 0; j < k; j++)
-        if ((d->funcs[j]->member == MK_METHOD || d->funcs[j]->member == MK_STATIC) && d->funcs[j]->mname == f->mname) {
-          errorAt(f->loc, "duplicate member function '%s'", S(f->mname));
-          noteAt(d->funcs[j]->loc, "previous definition is here");
-        }
     }
-    if (f->member == MK_CTOR)
-      for (u32 j = 0; j < k; j++)
-        if (d->funcs[j]->member == MK_CTOR && d->funcs[j]->params.n == f->params.n) {
-          errorAt(f->loc, "constructors of '%s' need different numbers of parameters", S(d->name));
-          noteAt(d->funcs[j]->loc, "the other constructor is here");
-        }
   }
   struct Init {
     Func* c;
@@ -590,15 +633,24 @@ void Sema::members(StructDecl* d) {
       Vec<Stmt*> v;
       if (baseCtor) {
         u32 n = f->baseCall ? f->baseArgs.n : 0;
-        Func* c = ctorFor(d->base, n);
-        if (!c)
+        u32 matches = 0;
+        Func* c = nullptr;
+        for (Func* bc : d->base->funcs)
+          if (bc->member == MK_CTOR && bc->params.n == n + 1) {
+            c = bc;
+            matches++;
+          }
+        if (!matches)
           errorAt(f->loc, "'%s' has no constructor with %u argument%s", S(d->base->name), n, n == 1 ? "" : "s");
         else {
-          if (!c->mpub)
+          if (matches == 1 && !c->mpub)
             errorAt(f->loc, "the constructor of '%s' is private", S(d->base->name));
           Stmt* s = mkStmt(SK::Expr, f->loc);
           Expr* call = mkExpr(EK::Call, f->loc);
-          call->fn = c;
+          if (matches == 1)
+            call->fn = c;
+          else
+            call->ctorBase = d->base;
           Vec<Expr*> args;
           Expr* t = mkExpr(EK::Name, f->loc);
           t->sym = symThis;
@@ -724,6 +776,7 @@ StructDecl* Sema::instStruct(Sym s, Slice<TypeExpr*> targs, Loc l) {
   members(d);
   for (Func* f : d->funcs)
     instFunc(f, g, l);
+  checkStructOverloads(d);
   if (phase >= 2)
     vtable(d);
   if (errorCount() > mark)

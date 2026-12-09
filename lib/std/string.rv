@@ -512,6 +512,11 @@ pub struct String {
         append_bytes(s, strlen(s) as isize);
     }
 
+    String(Str v) {
+        p = "";
+        append_bytes(v.p, v.n);
+    }
+
     String(*u8 s, isize len) {
         p = "";
         append_bytes(s, len);
@@ -578,6 +583,30 @@ pub struct String {
 
     fn append(Str v) {
         append_bytes(v.p, v.n);
+    }
+
+    fn append(*u8 s) {
+        append_bytes(s, strlen(s) as isize);
+    }
+
+    fn append(*u8 s, isize k) {
+        append_bytes(s, k);
+    }
+
+    fn append(*String o) {
+        append_bytes(o.p, o.n);
+    }
+
+    fn append(u8 c) {
+        push(c);
+    }
+
+    fn append(i64 v) {
+        append_i64(v);
+    }
+
+    fn append(u64 v) {
+        append_u64(v);
     }
 
     fn append_c(*u8 s) {

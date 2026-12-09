@@ -1,0 +1,77 @@
+// function, member function, constructor and virtual method overloading
+// modes: base pic obj
+import std.string;
+
+fn i64 pick(i32 x) return x as i64 + 10;
+fn i64 pick(i64 x) return x + 20;
+fn i64 pick(f64 x) return x as i64 + 30;
+fn i64 pick(i32 a, i32 b) return (a + b) as i64 + 40;
+
+struct Base {
+    i64 tag;
+
+    Base(i32 x) {
+        tag = x as i64 + 100;
+    }
+
+    Base(f64 x) {
+        tag = x as i64 + 200;
+    }
+
+    virtual fn i64 act(i32 x) return x as i64 + 1;
+    virtual fn i64 act(i64 x) return x + 2;
+}
+
+struct Der : Base {
+    Der(i32 x) : Base(x) {}
+    Der(f64 x) : Base(x) {}
+
+    fn i64 act(i32 x) return x as i64 + 11;
+    fn i64 act(i64 x) return x + 22;
+
+    fn i64 base_act(i32 x) return Base.act(x);
+}
+
+struct Math {
+    static fn i64 dbl(i32 x) return (x * 2) as i64;
+    static fn i64 dbl(i64 x) return x * 3;
+}
+
+fn main() {
+    // free function overloads: typed args, arity, default literal (i64 / f64)
+    i32 a32 = 5;
+    i64 a64 = 5;
+    printf("%d %d %d %d %d %d\n", pick(a32), pick(a64), pick(5), pick(5.0), pick(2, 3),
+        pick(a32, 3));
+
+    // function pointer disambiguation from expected type
+    fn i64(i32) p32 = pick;
+    fn i64(i64) p64 = pick;
+    printf("%d %d\n", p32(7), p64(7));
+
+    // overloaded constructors (same arity, different types) + base ctor forwarding
+    Der d1(3 as i32);
+    Der d2(4.0);
+    printf("%d %d\n", d1.tag, d2.tag);
+
+    // overloaded virtual dispatch + Base.f qualification
+    *Base bp = &d1;
+    printf("%d %d %d\n", bp.act(a32), bp.act(a64), d1.base_act(a32));
+
+    // overloaded static member functions
+    printf("%d %d\n", Math.dbl(a32), Math.dbl(a64));
+
+    // overloaded String.append and String(Str) constructor
+    Str view("hi");
+    String s(view);
+    String extra("!");
+    u64 u = 99;
+    s.append(", ");
+    s.append("world_trim", 5);
+    s.append(':' as u8);
+    s.append(-42);
+    s.append('/' as u8);
+    s.append(u);
+    s.append(&extra);
+    print(s.c());
+}

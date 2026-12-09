@@ -110,6 +110,16 @@ struct Sema {
     ~FileScope() { f = saved; }
   };
   Func* findFn(Sym s) { return visible(fnBySym, s); }
+  void visibleFns(Sym s, Vec<Func*>& out);
+  static bool sameParams(Func* a, Func* b);
+  static void mangleType(Type* t, std::string& out);
+  void mangleOverloads(Vec<Func*>& group);
+  void checkStructOverloads(StructDecl* d);
+  void checkOverloads();
+  bool isContextual(Expr* e);
+  bool litFits(Expr* e, Type* t);
+  bool litDefaultMatches(Expr* e, Type* t);
+  Func* resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, Loc loc, const char* name);
   bool defined(Sym s);
   Vec<Var*> globalBySym;
   // module-level checks (lazy globals, enum values) see no locals below it
@@ -174,6 +184,7 @@ struct Sema {
   Expr* mkExpr(EK k, Loc l);
   static Field* fieldOf(StructDecl* d, Sym s);
   static Func* memberFn(StructDecl* d, Sym s);
+  static void memberFns(StructDecl* d, Sym s, Vec<Func*>& out);
   static Field* fieldIn(StructDecl* d, Sym s);
   static bool derives(StructDecl* d, StructDecl* b);
   bool polymorphic(StructDecl* d);
@@ -184,6 +195,7 @@ struct Sema {
   void vtable(StructDecl* d);
   static bool hasCtors(StructDecl* d);
   static Func* ctorFor(StructDecl* d, u32 nargs);
+  static void ctorsOf(StructDecl* d, Vec<Func*>& out);
   // private members are for the struct's own member functions
   bool access(StructDecl* d, bool pub) { return pub || (fn && fn->owner == d); }
   void denied(Loc l, StructDecl* d, const char* what, Sym name);

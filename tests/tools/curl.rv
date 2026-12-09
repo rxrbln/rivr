@@ -360,20 +360,20 @@ pub fn isize main(isize argc, **u8 argv) {
             else
                 fmt(&req, "Host: %s:%u\r\n", url.host.view(), url.port);
             fmt(&req, "User-Agent: %s\r\n", agent);
-            req.append_c("Accept: */*\r\n");
-            req.append_c("Connection: close\r\n");
+            req.append("Accept: */*\r\n");
+            req.append("Connection: close\r\n");
             for (isize i = 0; i < headers.len(); i += 1)
                 fmt(&req, "%s\r\n", headers.data()[i]);
             Str mstr(method);
             bool send_body = body != null && !mstr.eq_c("GET") && !mstr.eq_c("HEAD");
             if send_body {
                 if (!has_header(&headers, "Content-Type"))
-                    req.append_c("Content-Type: application/x-www-form-urlencoded\r\n");
+                    req.append("Content-Type: application/x-www-form-urlencoded\r\n");
                 fmt(&req, "Content-Length: %d\r\n", strlen(body));
             }
-            req.append_c("\r\n");
+            req.append("\r\n");
             if (send_body)
-                req.append_c(body);
+                req.append(body);
             i64 serr = 0;
             if !send_request(sock, tls, req.c(), req.len(), &serr) {
                 if (!silent)
