@@ -730,11 +730,19 @@ struct Sel : ISel {
   bool memSource(Inst* u, Inst* l) override {
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (l->op == ::Op::VLoad) {
-      if (l->aux == 4 || l->size != laneBytes(l->ty) || !isC(l->args[1]) ||
+      if (l->aux == 4 || l->size != laneBytes(l->ty) || !isC(l->args[1]) || l->args.n > 2 ||
           (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
           (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) ||
           (u->op == ::Op::And && (andNot(a) || andNot(b))))
         return false;
+      if (u->op == ::Op::FMA) {
+        if (!(M.features & FT_FMA) || (!vex() && !evex()) || (u->ty != IT_VF32 && u->ty != IT_VF64))
+          return false;
+        u32 n = 0;
+        for (Inst* x : u->args)
+          n += x == l;
+        return n == 1;
+      }
       const VecForm* f = vecOf(u->op, u->ty);
       if (!f || f->shape != VS_BIN || !X86::vecFold(f->mop))
         return false;
@@ -768,6 +776,14 @@ struct Sel : ISel {
       case ::Op::FMax: return b == l;
       case ::Op::FLt:
       case ::Op::FLe: return a == l;  // ucomis b, a
+      case ::Op::FMA: {
+        if (!(M.features & FT_FMA) || u->ty != l->ty)
+          return false;
+        u32 n = 0;
+        for (Inst* x : u->args)
+          n += x == l;
+        return n == 1;
+      }
       default: return false;
       }
     }
@@ -1832,23 +1848,35 @@ struct Sel : ISel {
     put(vm(mRRi(PSHUFD, t, r, 0xf5)));
     return t;
   }
-  // d = c; vfmadd231 d, a, b (vfmsub, vfnmadd, vfnmsub by imm); aux: X_W
-  // for doubles, a vector unit's bits
+  // d = c; vfmadd231 d, a, b/[b], or d = b; vfmadd213 d, a, [c]
+  // (vfmsub, vfnmadd, vfnmsub by X_FMA); aux: X_W for doubles, a vector unit's bits
   u32 fmaNegs(u8 ty) override { return 3; }
   void fma(Inst* i, u32 aux) {
-    u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+    u32 neg = 0;
+    Inst *a = fmaArg(i, 0, neg), *b = fmaArg(i, 1, neg), *c = fmaArg(i, 2, neg);
+    Inst* ld = memLoad(a) ? a : memLoad(b) ? b
+                            : memLoad(c)   ? c
+                                           : nullptr;
+    bool f213 = ld && ld == c;
+    if (ld == a)
+      std::swap(a, b);
+    u32 ra = reg(a), rd = reg(f213 ? b : c);
     if (isVecTy(i->ty))
-      vcopy(v(i), rc);
+      vcopy(v(i), rd);
     else
-      put(mov(v(i), rc));
+      put(mov(v(i), rd));
     MInst m = mP(VFMADD);
     m.nd = 1;
     m.nu = 3;
     m.r[0] = m.r[1] = v(i);
     m.r[2] = ra;
-    m.r[3] = rb;
-    m.aux = aux;
-    m.imm = neg;
+    m.aux = aux | (neg << X_FMA) | (f213 ? (u32)X_FMA213 : 0u);
+    if (ld) {
+      m.aux |= X_MEM;
+      addrMode(ld->args[0], m, 3, isVecTy(i->ty) ? 16 : ld->size);
+    } else {
+      m.r[3] = reg(b);
+    }
     put(m);
   }
   static bool vecCommut(::Op op) {

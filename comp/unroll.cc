@@ -549,6 +549,20 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
     if (!h->reachable || !u.analyze(h) || u.ops > UNROLL_BODY)
       continue;
     u32 K = m.unroll;
+    if (Inst* i0 = u.iv->args[u.pk]; i0->op == Op::Const && i0->imm == 0) {
+      i64 bound = -1;
+      if ((u.n->op == Op::RemS || u.n->op == Op::RemU) && u.n->args[1]->op == Op::Const && u.n->args[1]->imm > 0)
+        bound = u.n->args[1]->imm - 1;
+      else if (u.n->op == Op::And && u.n->args[1]->op == Op::Const && u.n->args[1]->imm >= 0)
+        bound = u.n->args[1]->imm;
+      if (bound >= 0) {
+        u64 trips = bound ? ((u64)bound + (u64)u.step - 1) / (u64)u.step : 0;
+        while (K >= 2 && trips < 2 * (u64)K)
+          K /= 2;
+        if (K < 2)
+          continue;
+      }
+    }
     while (K > 2 && K * u.ops > UNROLL_OPS)
       K /= 2;
     i32 room = (i32)m.addr.intRegs - loopValues(f, u.in, (m.features & FT_INDEXED) != 0);

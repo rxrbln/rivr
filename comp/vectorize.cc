@@ -3010,7 +3010,8 @@ struct Vectorizer : VecBase {
     u32 lanes = U.bytes / S;
     bool whole = copies && !U.bytes;
     u32 step = copies * lanes;
-    bool counted = copies && U.bytes && !(step & (step - 1)) && step >= 2;
+    bool fixed = copies && U.bytes && !(step & (step - 1)) && step >= 2;
+    bool counted = fixed && (M.features & FT_CLOOP);
     Inst* lv = whole ? vlen(cur) : nullptr;
     // with exact lengths the step is a whole vector: the index does not
     // wait for the length of the previous step (with a tail the scalar loop
@@ -3021,16 +3022,20 @@ struct Vectorizer : VecBase {
       adv->imm = S;
     }
     // realigned loads: the first aligned vector before the loop, only where it runs
-    Block *b = block(), *exit = block(), *pre = streams.n || counted ? block() : b;
+    Block *b = block(), *exit = block(), *pre = streams.n || fixed ? block() : b;
     condbr(cur, whole ? fitsV(cur, i, lv) : fits(cur, i, step), pre, exit);
-    Inst *trips = nullptr, *zero = nullptr, *ki = nullptr, *ki1 = nullptr;
-    if (counted) {
+    Inst *trips = nullptr, *zero = nullptr, *ki = nullptr, *ki1 = nullptr, *end = nullptr;
+    if (fixed) {
       Inst* rem = make(pre, Op::Sub, IT_W, use(n, pre), i);
       if (tail)
         rem = make(pre, Op::Sub, IT_W, rem, k(pre, tail));
-      trips = make(pre, Op::ShrL, IT_W, rem, k(pre, __builtin_ctz(step)));
-      zero = k(pre, 0);
-      ki = make(b, Op::Phi, IT_W);
+      if (counted) {
+        trips = make(pre, Op::ShrL, IT_W, rem, k(pre, __builtin_ctz(step)));
+        zero = k(pre, 0);
+        ki = make(b, Op::Phi, IT_W);
+      } else {
+        end = make(pre, Op::Add, IT_W, i, make(pre, Op::And, IT_W, rem, k(pre, -(i64)step)));
+      }
     }
     Inst* vi = make(b, Op::Phi, IT_W);
     curCopies = copies;
@@ -3145,7 +3150,9 @@ struct Vectorizer : VecBase {
       condbr(latch, make(latch, Op::LtU, IT_W, ki1, trips), b, exit);
       addArg(ki, zero);
       addArg(ki, ki1);
-    } else
+    } else if (end)
+      condbr(latch, make(latch, Op::Ne, IT_W, vi1, end), b, exit);
+    else
       condbr(latch, whole ? fitsV(latch, vi1, vl) : fits(latch, vi1, step), b, exit);
     addArg(vi, i);
     addArg(vi, vi1);

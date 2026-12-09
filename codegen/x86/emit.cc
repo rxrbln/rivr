@@ -641,8 +641,13 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case CVTTF2SI:
   case CVTF2F:
   case ROUNDS: s.cls = OC_FADD; break;
-  case FMUL:
-  case VFMADD: s.cls = OC_FMUL; break;
+  case FMUL: s.cls = OC_FMUL; break;
+  case VFMADD:
+    if (m.aux & X_MEM)
+      mem(OC_FMUL, true, false, 3, m.aux & (X_VEX | X_EVEX) ? 0 : (m.aux & X_W ? 8 : 4));
+    else
+      s.cls = OC_FMUL;
+    break;
   case FDIV:
   case FSQRT:
   case DIVPS:
@@ -1550,6 +1555,8 @@ struct X64Emitter : Emitter {
   u32 codeAlign() override { return 1; }
   // a short loop in one 64-byte line: LINPACK's daxpy loop took twice
   // the time where its 36 bytes crossed one (Zen 5)
+  u32 loopAlign() override { return 16; }
+  u32 loopPad() override { return 15; }
   u32 loopLine() override { return 64; }
   // the SDM's recommended multi-byte nops
   void nops(u32 bytes) override {
@@ -2282,15 +2289,16 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     }
-    // VEX.LIG.66.0F38 B9 (vfmsub231 BB, vfnmadd231 BD, vfnmsub231 BF), W1 for
-    // doubles; packed B8 to BE in a vector unit's VEX.256 or EVEX.512
+    // VEX.LIG.66.0F38 B9 (vfmsub231 BB, vfnmadd231 BD, vfnmsub231 BF; 213: A9..AF),
+    // W1 for doubles; packed B8..BE / A8..AE in a vector unit's VEX.256 or EVEX.512
     case VFMADD: {
       static const u8 form[] = {0, 4, 2, 6};
       MInst e = m;
-      bool packed = m.aux & (X_VEX | X_EVEX);
+      bool packed = m.aux & (X_VEX | X_EVEX), mem = m.aux & X_MEM;
       if (!packed)
-        e.aux = X_VEX | X_V128 | (m.aux & X_W);
-      vx(e, 0x66, 2, (u8)((packed ? 0xB8 : 0xB9) + form[m.imm & 3]), r0, r2, m.r[3], false);
+        e.aux = X_VEX | X_V128 | (m.aux & (X_W | X_MEM));
+      u8 base = m.aux & X_FMA213 ? (packed ? 0xA8 : 0xA9) : (packed ? 0xB8 : 0xB9);
+      vx(e, 0x66, 2, (u8)(base + form[m.aux >> X_FMA & 3]), r0, r2, m.r[3], mem, m.imm);
       break;
     }
     case FAND:

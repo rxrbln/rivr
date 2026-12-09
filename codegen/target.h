@@ -134,7 +134,7 @@ struct VecForm {
 };
 
 // the register operands of a machine instruction (defs, then uses)
-constexpr u32 MI_OPS = 4;
+constexpr u32 MI_OPS = 5;
 
 struct MInst {
   u16 op = 0;

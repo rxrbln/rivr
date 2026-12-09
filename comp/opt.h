@@ -827,7 +827,7 @@ struct Opt {
   Inst* make(Op op, Inst* a, Inst* b, Block* bb, Loc loc);
   static void putAt(Block* b, u32 j, Inst* x) { b->insts.insert(j, x); }
   static u32 indexOf(Block* b, Inst* x);
-  static bool addressOnly(Inst* a, bool fp = false);
+  static bool addressOnly(Inst* a, bool fp = false, bool vec = false);
   Inst* addK(Inst* x, i64 k, Block* b, u32& j, Loc loc);
   Inst* op2(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc);
   static u32 realUsers(Inst* x);

@@ -1138,14 +1138,21 @@ u32 Opt::indexOf(Block* b, Inst* x) {
 
 // only addresses of accesses (fp: of floats) and prefetches, or of
 // constant offsets from it
-bool Opt::addressOnly(Inst* a, bool fp) {
+bool Opt::addressOnly(Inst* a, bool fp, bool vec) {
   for (Inst* u : a->users) {
     if (u->op == Op::DbgValue || u->op == Op::Prefetch)
       continue;
     bool fl = isFloatTy((u->op == Op::Store ? u->args[1] : u)->ty);
     if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a) && (fl || !fp))
       continue;
-    if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u, fp))
+    if (vec && (u->op == Op::VLoad || u->op == Op::VStore) && u->args[0] == a && !fp) {
+      bool other = false;
+      for (u32 k = 1; k < u->args.n; k++)
+        other |= u->args[k] == a;
+      if (!other)
+        continue;
+    }
+    if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u, fp, vec))
       continue;
     return false;
   }
@@ -3138,7 +3145,7 @@ bool Opt::foldOp(Inst* u, Inst* v) {
       any |= s >> u->args[1]->imm & 1;
     return any;
   }
-  return u->op == Op::Add && addressOnly(u, M.addr.fpIndex);
+  return u->op == Op::Add && addressOnly(u, M.addr.fpIndex, true);
 }
 
 void Opt::endUses(Inst* v, Inst* stop, Vec<Inst*>& out) {
