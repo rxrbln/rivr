@@ -200,11 +200,15 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   ri.callerSaved.set(O7);
   ri.scratch[RC_INT][0] = G1;
   ri.scratch[RC_INT][1] = G4;
-  // all FPRs are caller saved; %d28 and %d30 are spill scratch
-  for (u32 k = 0; k < 16; k++) {
+  // all FPRs are caller saved; %d28 and %d30 are spill scratch; V9 adds
+  // %d32-%d62 (doubles and VIS only; single-precision vregs stay in ri.sub[1])
+  u32 nfpr = v9 ? 32 : 16;
+  for (u32 k = 0; k < nfpr; k++) {
     ri.cls[F0 + k] = RC_FP;
     ri.callerSaved.set(F0 + k);
-    if (k < 14) {
+    if (v9 && k < 16)
+      ri.sub[1].set(F0 + k);
+    if (k != 14 && k != 15) {
       ri.order[RC_FP].push(F0 + k);
       ri.allocatable.set(F0 + k);
     }
@@ -223,7 +227,7 @@ void SPARC::visUnit() {
   features |= FT_VEC;
   elfFlags |= 0x200;  // EF_SPARC_SUN_US1
   vec.bytes = 8;
-  vec.regs = 12;
+  vec.regs = v9 ? 24 : 12;
   vec.align = 8;
   vec.realign = true;
   vec.caps[0] = VC_LOGIC;
@@ -615,14 +619,21 @@ void SPARC::finalize(MFunc& f) {
   f.blocks[0].insts.insert(1, s);
 }
 
-// %r0-%r31 are 0-31, %f0-%f31 32-63
-u32 SPARC::dwarfReg(u32 r) { return r >= F0 ? 32 + 2 * (r - F0) : r; }
+// %r0-%r31 are 0-31, %f0-%f31 32-63, V9 %d32-%d62 72-87
+u32 SPARC::dwarfReg(u32 r) {
+  if (r >= F0 + 16)
+    return 72 + (r - F0 - 16);
+  return r >= F0 ? 32 + 2 * (r - F0) : r;
+}
 
 static u32 f3(u32 op, u32 rd, u32 op3, u32 rs1, u32 rs2) { return op << 30 | rd << 25 | op3 << 19 | rs1 << 14 | rs2; }
 static u32 f3i(u32 op, u32 rd, u32 op3, u32 rs1, i64 imm) { return op << 30 | rd << 25 | op3 << 19 | rs1 << 14 | 1u << 13 | ((u32)imm & 0x1fff); }
 static u32 fpop(u32 op3, u32 opf, u32 rd, u32 rs1, u32 rs2) { return 2u << 30 | rd << 25 | op3 << 19 | rs1 << 14 | opf << 5 | rs2; }
-// the hardware number of a single: the even half of a double, or its odd one
-static u32 fr(u32 r, bool odd = false) { return 2 * (r - F0) + odd; }
+// the 5-bit FP register field: %f0-%f30 even (or odd half), V9 %d32-%d62 with bit 0 set
+static u32 fr(u32 r, bool odd = false) {
+  u32 k = r - F0;
+  return k >= 16 ? 2 * (k - 16) + 1 : 2 * k + odd;
+}
 
 namespace {
 struct SparcEmitter : Emitter {
@@ -1371,7 +1382,7 @@ void SPARC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 const char* SPARC::opName(u16 op) { return names[op]; }
 
 const char* SPARC::regName(u32 r, char* buf) {
-  if (r >= F0 && r < F0 + 16)
+  if (r >= F0 && r < F0 + 32)
     snprintf(buf, REG_NAME_SIZE, "%%f%u", 2 * (r - F0));
   else if (r < 32)
     snprintf(buf, REG_NAME_SIZE, "%%%c%u", "goli"[r / 8], r % 8);

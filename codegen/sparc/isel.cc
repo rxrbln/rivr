@@ -1602,6 +1602,70 @@ struct Sel : ISel {
 void SPARC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, *this);
   s.run();
+  // V9 single-precision instructions address only %f0-%f31 (ri.sub[1])
+  if (v9) {
+    auto single = [&](u32 r) {
+      if (isVreg(r) && mf.vregClass(r) == RC_FP)
+        mf.restrict(r, 1);
+    };
+    for (MBlock& b : mf.blocks)
+      for (MInst& mi : b.insts) {
+        if (mi.flags & MF_DBG)
+          continue;
+        switch (mi.op) {
+        case LDF:
+        case FDTOS:
+        case MOVWTOS: single(mi.r[0]); break;
+        case STF:
+        case FSTOD:
+        case MOVSTOUW: single(mi.r[1]); break;
+        case FITO:
+          single(mi.r[1]);
+          if (mi.imm & 1)
+            single(mi.r[0]);
+          break;
+        case FXTO:
+        case FZERO:
+          if (mi.imm & 1)
+            single(mi.r[0]);
+          break;
+        case FTOI:
+          single(mi.r[0]);
+          if (mi.imm & 1)
+            single(mi.r[1]);
+          break;
+        case FTOX:
+          if (mi.imm & 1)
+            single(mi.r[1]);
+          break;
+        case FADD:
+        case FSUB:
+        case FMUL:
+        case FDIV:
+        case FMADD:
+        case FNEG:
+        case FABS:
+        case FSQRT:
+        case FCMP:
+          if (mi.imm & 1)
+            for (u32 j = 0; j < (u32)mi.nd + mi.nu; j++)
+              single(mi.r[j]);
+          break;
+        case FMOVCC:
+          if (mi.imm & 0x100)
+            for (u32 j = 0; j < (u32)mi.nd + mi.nu; j++)
+              single(mi.r[j]);
+          break;
+        case P_FMV:
+          if (mi.imm & FMV_SINGLE) {
+            single(mi.r[0]);
+            single(mi.r[1]);
+          }
+          break;
+        default: break;
+        }
+      }
+  }
   // without calls the leaf registers first: the ins (the caller's outs
   // when no window is saved) and globals, then those that need a window
   if (!mf.hasCalls) {
