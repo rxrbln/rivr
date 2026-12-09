@@ -59,6 +59,14 @@ fn try_help() {
     exit(usage_status);
 }
 
+// a fatal error: the message after the program's name, exit status usage_status
+pub fn fail<>(*u8 fmt, ...args) {
+    fprintf(2, "%s: ", program);
+    fprintf(2, fmt, ...args);
+    fprintf(2, "\n");
+    exit(usage_status);
+}
+
 // a usage error as GNU's: the message after the program's name, the hint
 // to --help, exit status usage_status
 pub fn usage_error<>(*u8 fmt, ...args) {
@@ -318,4 +326,51 @@ pub fn opt<T>(*Args a, u8 short, *u8 spec, T to, *u8 help) {
         o.to.list = to;
     }
     a.add(o);
+}
+
+// input files from Args operands[first..], defaulting to "-" (stdin) when
+// empty; next() closes the previous file and opens the next (fd < 0 is -errno)
+pub struct Inputs {
+    private *Args args;
+    private isize i, count;
+    *u8 name;
+    i64 fd;
+    bool is_stdin;
+
+    Inputs(*Args a, isize first) {
+        args = a;
+        i = first;
+        count = a.operands - first;
+        fd = -1;
+    }
+
+    ~Inputs() {
+        close_cur();
+    }
+
+    private fn close_cur() {
+        if !is_stdin && fd >= 0 {
+            close(fd);
+            fd = -1;
+        }
+    }
+
+    fn isize files() return count;
+
+    fn bool next() {
+        close_cur();
+        if count == 0 {
+            if (name != null)
+                return false;
+            name = "-";
+        } else {
+            if (i >= args.operands)
+                return false;
+            name = args.operand(i);
+            i += 1;
+        }
+        is_stdin = name[0] == '-' && name[1] == 0;
+        fd = if (is_stdin) 0 else open(name, O_RDONLY, 0);
+        true
+    }
 }

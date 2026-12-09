@@ -60,6 +60,28 @@ pub struct Reader {
         }
     }
 
+    // the next buffered block as out, valid until the next call; false at
+    // the end or on a read error (err)
+    fn bool chunk(*Str out) {
+        while pos == end {
+            if (eof || err != 0)
+                return false;
+            fill();
+        }
+        out.p = &buf[pos];
+        out.n = end - pos;
+        pos = end;
+        true
+    }
+
+    // all remaining bytes appended to out; false on a read error (err)
+    fn bool read_all(*String out) {
+        Str c;
+        while (chunk(&c))
+            out.append(c);
+        err == 0
+    }
+
     // more bytes after the record so far, which moves to the start
     private fn fill() {
         if pos > 0 {
@@ -133,6 +155,30 @@ pub struct Writer {
 
     fn put(Str s) {
         bytes(s.p, s.n);
+    }
+
+    fn cstr(*u8 s) {
+        bytes(s, strlen(s) as isize);
+    }
+
+    fn u64(u64 v) {
+        // fewer than 2.5 decimal digits per byte
+        [sizeof(u64) * 5 / 2]u8 b;
+        isize end = sizeof(b), i = end;
+        while true {
+            i -= 1;
+            b[i] = (v % 10) as u8 + '0';
+            v /= 10;
+            if (v == 0)
+                break;
+        }
+        bytes(&b[i], end - i);
+    }
+
+    fn i64(i64 v) {
+        if (v < 0)
+            byte('-');
+        u64(if (v < 0) 0 - v as u64 else v as u64);
     }
 
     // the buffer allocated (first use) or else written

@@ -8099,8 +8099,11 @@ fn isize main() {
   reads in 64 KB blocks, `r.line(term, &v)` gives the next record up to
   and including the byte `term` (the last may lack it, as POSIX
   `getdelim`) as a `Str` into its buffer, which grows to the longest
-  record (no line length limit), `r.err` the read error (-errno);
-  `Writer w(fd)` buffers `byte`, `bytes` and `put(Str)` (larger writes go
+  record (no line length limit), `r.chunk(&v)` yields each buffered block
+  without copying, `r.read_all(&s)` appends all remaining bytes to a
+  `String`, `r.err` the read error (-errno);
+  `Writer w(fd)` buffers `byte`, `bytes`, `put(Str)`, `cstr(*u8)`,
+  `i64` and `u64` (larger writes go
   directly), writes partial writes on, keeps the first error in `w.err`
   and flushes in `flush()` and its destructor. `std.args`
   (`lib/std/args.rv`, on `std.string` and `std.vector`): a program
@@ -8136,7 +8139,10 @@ fn isize main() {
   possibilities: '--characters' '--complement'`, `doesn't allow an
   argument`), then `Try 'cut --help' for more information.`, and exit
   with 1; the program's own usage errors do the same through
-  `usage_error(fmt, ...)`. `--help` (and `--version` when `a.version` is
+  `usage_error(fmt, ...)`, and `fail(fmt, ...)` prints the message and
+  exits with `usage_status`. `Inputs in(&a, first)` iterates the file
+  operands from `first` (defaulting to `"-"` for stdin), opening each
+  and closing the previous one automatically via RAII. `--help` (and `--version` when `a.version` is
   set) are added: the usage line, the description, the options with
   their help aligned (from the widest names up to 30 columns; continuation
   lines of a help text indented to the column), `a.epilog`.
