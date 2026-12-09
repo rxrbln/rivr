@@ -1,0 +1,206 @@
+== @a @a <empty
+-- exit 0
+== @a @b <empty
+-- exit 1
+2c2
+< beta
+---
+> BETA
+4c4
+< delta
+---
+> zeta
+5a6
+> eta
+== -u @a @b <empty
+-- exit 1
+--- a
++++ b
+@@ -1,5 +1,6 @@
+ alpha
+-beta
++BETA
+ gamma
+-delta
++zeta
+ epsilon
++eta
+== -U 1 @m1 @m2 <empty
+-- exit 1
+--- m1
++++ m2
+@@ -1,3 +1,3 @@
+ one
+-two
++TWO
+ three
+@@ -8,3 +8,3 @@
+ eight
+-nine
++NINE
+ ten
+== -U 0 @m1 @m2 <empty
+-- exit 1
+--- m1
++++ m2
+@@ -2 +2 @@
+-two
++TWO
+@@ -9 +9 @@
+-nine
++NINE
+== -u @m1 @m2 <empty
+-- exit 1
+--- m1
++++ m2
+@@ -1,10 +1,10 @@
+ one
+-two
++TWO
+ three
+ four
+ five
+ six
+ seven
+ eight
+-nine
++NINE
+ ten
+== -u @empty @a <empty
+-- exit 1
+--- empty
++++ a
+@@ -0,0 +1,5 @@
++alpha
++beta
++gamma
++delta
++epsilon
+== -u @a @empty <empty
+-- exit 1
+--- a
++++ empty
+@@ -1,5 +0,0 @@
+-alpha
+-beta
+-gamma
+-delta
+-epsilon
+== @empty @a <empty
+-- exit 1
+0a1,5
+> alpha
+> beta
+> gamma
+> delta
+> epsilon
+== @a @empty <empty
+-- exit 1
+1,5d0
+< alpha
+< beta
+< gamma
+< delta
+< epsilon
+== @empty @empty <empty
+-- exit 0
+== -u @one @two <empty
+-- exit 1
+--- one
++++ two
+@@ -1 +1 @@
+-x
++y
+== @nonl1 @nonl2 <empty
+-- exit 1
+2c2
+< line2
+\ No newline at end of file
+---
+> line2
+== -u @nonl1 @nonl2 <empty
+-- exit 1
+--- nonl1
++++ nonl2
+@@ -1,2 +1,2 @@
+ line1
+-line2
+\ No newline at end of file
++line2
+== -q @a @b <empty
+-- exit 1
+Files a and b differ
+== -q @a @a <empty
+-- exit 0
+== -s @a @a <empty
+-- exit 0
+Files a and a are identical
+== -s @a @b <empty
+-- exit 1
+2c2
+< beta
+---
+> BETA
+4c4
+< delta
+---
+> zeta
+5a6
+> eta
+== -q -s @a @a <empty
+-- exit 0
+Files a and a are identical
+== -i @m1 @m2 <empty
+-- exit 0
+== -i @a @b <empty
+-- exit 1
+4c4
+< delta
+---
+> zeta
+5a6
+> eta
+== -b @sp1 @sp2 <empty
+-- exit 0
+== -b @sp2 @sp3 <empty
+-- exit 1
+1,2c1,2
+< foo	bar
+< hello   world  
+---
+> foobar
+> helloworld
+== -w @sp1 @sp3 <empty
+-- exit 0
+== -ib @sp1 @sp2 <empty
+-- exit 0
+== - @b <a
+-- exit 1
+2c2
+< beta
+---
+> BETA
+4c4
+< delta
+---
+> zeta
+5a6
+> eta
+== -u @a - <b
+-- exit 1
+--- a
++++ -
+@@ -1,5 +1,6 @@
+ alpha
+-beta
++BETA
+ gamma
+-delta
++zeta
+ epsilon
++eta
+== - - <empty
+-- exit 0
+== @missing @a <empty
+-- exit 2
+E: diff: missing: No such file or directory

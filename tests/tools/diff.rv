@@ -1,0 +1,418 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/map.rv
+// driver: tests/tools/diff.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// diff: compare two files line by line, as POSIX and GNU diff (C locale)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Line {
+    isize off, len;
+    bool has_nl;
+    i32 id;
+}
+
+struct File {
+    String buf;
+    Vec<Line> lines;
+}
+
+struct Edit {
+    isize a0, a1, b0, b1;
+}
+
+struct Key {
+    isize off, len;
+}
+
+*u8 key_base;
+
+fn u64 hash_key(*Key k) {
+    Str s(&key_base[k.off], k.len);
+    s.hash()
+}
+
+fn bool eq_key(*Key a, *Key b) {
+    a.len == b.len && mem_eq(&key_base[a.off], &key_base[b.off], a.len)
+}
+
+struct Opts {
+    bool unified, brief, report_same, icase, bspace, wspace;
+    i64 context;
+}
+
+fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
+
+fn read_file(*u8 name, *File f) {
+    i64 fd = if (is_dash(name)) 0 else open(name, O_RDONLY, 0);
+    if (fd < 0)
+        fail("%s: %s", name, strerror(fd));
+    Reader r(fd);
+    if (!r.read_all(&f.buf))
+        fail("%s: %s", name, strerror(r.err));
+    if (!is_dash(name))
+        close(fd);
+
+    *u8 p = f.buf.c();
+    isize n = f.buf.len(), i = 0;
+    while i < n {
+        isize st = i;
+        while (i < n && p[i] != '\n')
+            i += 1;
+        bool nl = i < n && p[i] == '\n';
+        Line ln = { .off = st, .len = i - st, .has_nl = nl };
+        f.lines.push(ln);
+        if (nl)
+            i += 1;
+    }
+}
+
+fn intern_file(*File f, *Opts o, *String arena, *Map<Key, i32> ids, *i32 next_id) {
+    *u8 p = f.buf.c();
+    for (isize i = 0; i < f.lines.len(); i += 1) {
+        *Line ln = f.lines.at(i);
+        isize off = arena.len();
+        isize end = ln.off + ln.len;
+        if o.wspace {
+            for (isize j = ln.off; j < end; j += 1) {
+                u8 c = p[j];
+                if (is_space(c))
+                    continue;
+                if (o.icase && c >= 'A' && c <= 'Z')
+                    c += 32;
+                arena.push(c);
+            }
+        } else if o.bspace {
+            while (end > ln.off && is_blank(p[end - 1]))
+                end -= 1;
+            bool in_sp = false;
+            for (isize j = ln.off; j < end; j += 1) {
+                u8 c = p[j];
+                if is_blank(c) {
+                    if (!in_sp)
+                        arena.push(' ');
+                    in_sp = true;
+                    continue;
+                }
+                in_sp = false;
+                if (o.icase && c >= 'A' && c <= 'Z')
+                    c += 32;
+                arena.push(c);
+            }
+        } else if o.icase {
+            for (isize j = ln.off; j < end; j += 1) {
+                u8 c = p[j];
+                if (c >= 'A' && c <= 'Z')
+                    c += 32;
+                arena.push(c);
+            }
+        } else {
+            arena.append_bytes(&p[ln.off], ln.len);
+        }
+        if (ln.has_nl)
+            arena.push('\n');
+
+        Key k = { .off = off, .len = arena.len() - off };
+        key_base = arena.c();
+        *i32 found = ids.get(&k);
+        if found != null {
+            ln.id = *found;
+            arena.set_len(off);
+        } else {
+            i32 id = *next_id;
+            *next_id = id + 1;
+            ids.put(k, id);
+            ln.id = id;
+        }
+    }
+}
+
+// Myers O(ND) shortest edit script (Myers, Algorithmica 1(2), 1986)
+fn myers(*File fa, *File fb, *Vec<Edit> edits) {
+    isize n = fa.lines.len(), m = fb.lines.len();
+    isize pre = 0;
+    while (pre < n && pre < m && fa.lines.at(pre).id == fb.lines.at(pre).id)
+        pre += 1;
+    isize ea = n, eb = m;
+    while ea > pre && eb > pre && fa.lines.at(ea - 1).id == fb.lines.at(eb - 1).id {
+        ea -= 1;
+        eb -= 1;
+    }
+
+    isize na = ea - pre, nb = eb - pre;
+    if (na == 0 && nb == 0)
+        return;
+    if na == 0 || nb == 0 {
+        Edit e = { .a0 = pre, .a1 = ea, .b0 = pre, .b1 = eb };
+        edits.push(e);
+        return;
+    }
+
+    isize max_d = na + nb;
+    isize vlen = 2 * max_d + 1;
+    Vec<i32> v;
+    v.reserve(vlen);
+    for (isize i = 0; i < vlen; i += 1)
+        v.push(0);
+
+    // store active diagonals of step d-1 (j = -(d-1), ..., d-1) before step d
+    Vec<i32> trace;
+    Vec<isize> trace_off;
+    isize best_d = -1;
+    for (isize d = 0; d <= max_d; d += 1) {
+        trace_off.push(trace.len());
+        if (d > 0)
+            for (isize j = -(d - 1); j <= d - 1; j += 2)
+                trace.push(*v.at(j + max_d));
+
+        for (isize k = -d; k <= d; k += 2) {
+            isize x = 0;
+            if (k == -d || (k != d && *v.at(k - 1 + max_d) < *v.at(k + 1 + max_d)))
+                x = *v.at(k + 1 + max_d) as isize;
+            else
+                x = *v.at(k - 1 + max_d) as isize + 1;
+            isize y = x - k;
+            while x < na && y < nb && fa.lines.at(pre + x).id == fb.lines.at(pre + y).id {
+                x += 1;
+                y += 1;
+            }
+            *v.at(k + max_d) = x as i32;
+            if x >= na && y >= nb {
+                best_d = d;
+                break;
+            }
+        }
+        if (best_d >= 0)
+            break;
+    }
+
+    Vec<u8> del_a, ins_b;
+    del_a.reserve(na);
+    for (isize i = 0; i < na; i += 1)
+        del_a.push(0);
+    ins_b.reserve(nb);
+    for (isize i = 0; i < nb; i += 1)
+        ins_b.push(0);
+
+    isize x = na, y = nb;
+    for (isize d = best_d; d > 0; d -= 1) {
+        isize k = x - y;
+        isize base = *trace_off.at(d);
+        isize prev_k = 0;
+        if k == -d {
+            prev_k = k + 1;
+        } else if k == d {
+            prev_k = k - 1;
+        } else {
+            i32 v_lo = *trace.at(base + (k + d - 2) / 2);
+            i32 v_hi = *trace.at(base + (k + d) / 2);
+            prev_k = if (v_lo < v_hi) k + 1 else k - 1;
+        }
+        isize prev_x = *trace.at(base + (prev_k + d - 1) / 2) as isize;
+        isize prev_y = prev_x - prev_k;
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+        }
+        if (x > prev_x)
+            *del_a.at(prev_x) = 1;
+        else if (y > prev_y)
+            *ins_b.at(prev_y) = 1;
+        x = prev_x;
+        y = prev_y;
+    }
+
+    isize i = 0, j = 0;
+    while i < na || j < nb {
+        if i < na && j < nb && *del_a.at(i) == 0 && *ins_b.at(j) == 0 {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        isize a0 = i, b0 = j;
+        while (i < na && *del_a.at(i) != 0)
+            i += 1;
+        while (j < nb && *ins_b.at(j) != 0)
+            j += 1;
+        Edit e = { .a0 = pre + a0, .a1 = pre + i, .b0 = pre + b0, .b1 = pre + j };
+        edits.push(e);
+    }
+}
+
+fn emit_line(*Writer w, u8 pfx, bool space, *File f, isize idx) {
+    *Line ln = f.lines.at(idx);
+    w.byte(pfx);
+    if (space)
+        w.byte(' ');
+    w.bytes(&f.buf.c()[ln.off], ln.len);
+    w.byte('\n');
+    if (!ln.has_nl)
+        w.cstr("\\ No newline at end of file\n");
+}
+
+fn emit_range(*Writer w, isize s, isize e) {
+    w.i64(s as i64);
+    if e > s {
+        w.byte(',');
+        w.i64(e as i64);
+    }
+}
+
+fn emit_normal(*Writer w, *File fa, *File fb, *Vec<Edit> edits) {
+    for (isize k = 0; k < edits.len(); k += 1) {
+        *Edit e = edits.at(k);
+        isize na = e.a1 - e.a0, nb = e.b1 - e.b0;
+        if na == 0 {
+            w.i64(e.a0 as i64);
+            w.byte('a');
+            emit_range(w, e.b0 + 1, e.b1);
+            w.byte('\n');
+            for (isize j = e.b0; j < e.b1; j += 1)
+                emit_line(w, '>', true, fb, j);
+        } else if nb == 0 {
+            emit_range(w, e.a0 + 1, e.a1);
+            w.byte('d');
+            w.i64(e.b0 as i64);
+            w.byte('\n');
+            for (isize i = e.a0; i < e.a1; i += 1)
+                emit_line(w, '<', true, fa, i);
+        } else {
+            emit_range(w, e.a0 + 1, e.a1);
+            w.byte('c');
+            emit_range(w, e.b0 + 1, e.b1);
+            w.byte('\n');
+            for (isize i = e.a0; i < e.a1; i += 1)
+                emit_line(w, '<', true, fa, i);
+            w.cstr("---\n");
+            for (isize j = e.b0; j < e.b1; j += 1)
+                emit_line(w, '>', true, fb, j);
+        }
+    }
+}
+
+fn emit_urange(*Writer w, isize s, isize e) {
+    isize cnt = e - s;
+    isize start = if (cnt == 0) s else s + 1;
+    w.i64(start as i64);
+    if cnt != 1 {
+        w.byte(',');
+        w.i64(cnt as i64);
+    }
+}
+
+fn emit_unified(*Writer w, *u8 n1, *u8 n2, *File fa, *File fb, *Vec<Edit> edits, isize ctx) {
+    w.cstr("--- ");
+    w.cstr(n1);
+    w.byte('\n');
+    w.cstr("+++ ");
+    w.cstr(n2);
+    w.byte('\n');
+
+    isize k = 0;
+    while k < edits.len() {
+        isize last = k;
+        while (last + 1 < edits.len() && edits.at(last + 1).a0 - edits.at(last).a1 <= 2 * ctx)
+            last += 1;
+
+        isize ha0 = max(0, edits.at(k).a0 - ctx);
+        isize ha1 = min(fa.lines.len(), edits.at(last).a1 + ctx);
+        isize hb0 = max(0, edits.at(k).b0 - ctx);
+        isize hb1 = min(fb.lines.len(), edits.at(last).b1 + ctx);
+
+        w.cstr("@@ -");
+        emit_urange(w, ha0, ha1);
+        w.cstr(" +");
+        emit_urange(w, hb0, hb1);
+        w.cstr(" @@\n");
+
+        isize ai = ha0;
+        for (isize t = k; t <= last; t += 1) {
+            *Edit e = edits.at(t);
+            for (; ai < e.a0; ai += 1)
+                emit_line(w, ' ', false, fa, ai);
+            for (isize i = e.a0; i < e.a1; i += 1)
+                emit_line(w, '-', false, fa, i);
+            for (isize j = e.b0; j < e.b1; j += 1)
+                emit_line(w, '+', false, fb, j);
+            ai = e.a1;
+        }
+        for (; ai < ha1; ai += 1)
+            emit_line(w, ' ', false, fa, ai);
+
+        k = last + 1;
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    usage_status = 2;
+    Opts o = { .context = -1 };
+    Args a("diff", "[OPTION]... FILE1 FILE2", "Compare files line by line.");
+    opt(&a, 'u', "unified", &o.unified, "output 3 lines of unified context");
+    opt(&a, 'U', "=NUM", &o.context, "output NUM lines of unified context");
+    opt(&a, 'q', "brief", &o.brief, "report only when files differ");
+    opt(&a, 's', "report-identical-files", &o.report_same, "report when two files are the same");
+    opt(&a, 'i', "ignore-case", &o.icase, "ignore case differences in file contents");
+    opt(&a, 'b', "ignore-space-change", &o.bspace, "ignore changes in the amount of white space");
+    opt(&a, 'w', "ignore-all-space", &o.wspace, "ignore all white space");
+    a.parse(argc, argv);
+
+    if (o.context >= 0)
+        o.unified = true;
+    else
+        o.context = 3;
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+    if (a.operands == 1)
+        usage_error("missing operand after '%s'", a.operand(0));
+    if (a.operands > 2)
+        usage_error("extra operand '%s'", a.operand(2));
+
+    *u8 n1 = a.operand(0), n2 = a.operand(1);
+    Writer w(1);
+    if is_dash(n1) && is_dash(n2) {
+        if o.report_same {
+            w.cstr("Files - and - are identical\n");
+            w.flush();
+        }
+        return 0;
+    }
+
+    File fa, fb;
+    read_file(n1, &fa);
+    read_file(n2, &fb);
+
+    String arena;
+    Map<Key, i32> ids(hash_key, eq_key);
+    i32 next_id = 0;
+    intern_file(&fa, &o, &arena, &ids, &next_id);
+    intern_file(&fb, &o, &arena, &ids, &next_id);
+
+    Vec<Edit> edits;
+    myers(&fa, &fb, &edits);
+
+    if edits.empty() {
+        if o.report_same {
+            w.cstr("Files ");
+            w.cstr(n1);
+            w.cstr(" and ");
+            w.cstr(n2);
+            w.cstr(" are identical\n");
+        }
+        w.flush();
+        return if (w.err != 0) 2 else 0;
+    }
+
+    if o.brief {
+        w.cstr("Files ");
+        w.cstr(n1);
+        w.cstr(" and ");
+        w.cstr(n2);
+        w.cstr(" differ\n");
+    } else if o.unified {
+        emit_unified(&w, n1, n2, &fa, &fb, &edits, o.context as isize);
+    } else {
+        emit_normal(&w, &fa, &fb, &edits);
+    }
+    w.flush();
+    if (w.err != 0) 2 else 1
+}
