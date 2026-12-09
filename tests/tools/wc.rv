@@ -73,9 +73,22 @@ fn bool count_fd(*Opts o, i64 fd, *u8 name, *Counts c, *bool non_reg) {
         if (!o.lines && !o.words && !o.max_line)
             continue;
         if !o.words && !o.max_line {
-            for (isize i = 0; i < blk.n; i += 1)
-                if (blk.p[i] == '\n')
-                    c.lines += 1;
+            c.lines += blk.count_byte('\n') as u64;
+            continue;
+        }
+        if !o.max_line {
+            *u8 p = blk.p;
+            isize n = blk.n;
+            u64 lines = c.lines, words = c.words;
+            for (isize i = 0; i < n; i += 1) {
+                u8 b = p[i];
+                lines += (b == '\n') as u64;
+                bool sp = b == ' ' || (b - 9) as u8 <= 4;
+                words += (!sp && !in_word) as u64;
+                in_word = !sp;
+            }
+            c.lines = lines;
+            c.words = words;
             continue;
         }
         for (isize i = 0; i < blk.n; i += 1) {

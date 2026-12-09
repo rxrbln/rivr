@@ -24,8 +24,8 @@ struct Run {
 
     fn clear() {
         buf.clear();
-        off.truncate(0);
-        len.truncate(0);
+        off.clear();
+        len.clear();
     }
 
     fn add(Str s) {
@@ -44,18 +44,20 @@ struct Run {
 }
 
 fn split_fields(Str s, bool has_tab, u8 tab, *Vec<Str> out) {
-    out.truncate(0);
+    out.clear();
     if has_tab {
         if (s.n == 0)
             return;
         isize start = 0;
-        for (isize i = 0; i <= s.n; i += 1) {
-            if i == s.n || s.p[i] == tab {
-                out.push(s.slice(start, i));
-                start = i + 1;
+        while true {
+            isize d = s.find_byte(tab, start);
+            if d < 0 {
+                out.push(s.from(start));
+                return;
             }
+            out.push(s.slice(start, d));
+            start = d + 1;
         }
-        return;
     }
     isize i = 0;
     while i < s.n {
@@ -78,9 +80,33 @@ fn Str get_field(*Vec<Str> fs, isize idx) {
 }
 
 fn Str line_key(Str s, *Join j, isize idx) {
-    Vec<Str> fs;
-    split_fields(s, j.has_tab, j.tab, &fs);
-    get_field(&fs, idx)
+    Str empty;
+    if j.has_tab {
+        if (s.n == 0)
+            return empty;
+        isize start = 0;
+        for (isize k = 1; k < idx; k += 1) {
+            isize d = s.find_byte(j.tab, start);
+            if (d < 0)
+                return empty;
+            start = d + 1;
+        }
+        isize end = s.find_byte(j.tab, start);
+        return s.slice(start, if (end < 0) s.n else end);
+    }
+    isize i = 0;
+    for (isize k = 1; k <= idx; k += 1) {
+        while (i < s.n && is_blank(s.p[i]))
+            i += 1;
+        if (i >= s.n)
+            return empty;
+        isize st = i;
+        while (i < s.n && !is_blank(s.p[i]))
+            i += 1;
+        if (k == idx)
+            return s.slice(st, i);
+    }
+    empty
 }
 
 fn i32 cmp_key(Str a, Str b, bool icase) return if (icase) a.cmp_icase(b) else a.cmp(b);
@@ -88,17 +114,20 @@ fn i32 cmp_key(Str a, Str b, bool icase) return if (icase) a.cmp_icase(b) else a
 struct Stream {
     *Reader r;
     String cur_buf;
+    Str cur_key;
     bool has_cur;
 
     Stream(*Reader rd) {
         r = rd;
     }
 
-    fn bool next() {
+    fn bool next(*Join j, isize field) {
         Str raw;
         has_cur = r.line('\n', &raw);
-        if (has_cur)
+        if has_cur {
             cur_buf.assign(raw.strip_suffix('\n'));
+            cur_key = line_key(cur_buf.view(), j, field);
+        }
         has_cur
     }
 
@@ -106,10 +135,10 @@ struct Stream {
 
     fn read_run(*Join j, isize field, *Run run, *String key_out) {
         run.clear();
-        key_out.assign(line_key(cur(), j, field));
-        while has_cur && cmp_key(line_key(cur(), j, field), key_out.view(), j.icase) == 0 {
+        key_out.assign(cur_key);
+        while has_cur && cmp_key(cur_key, key_out.view(), j.icase) == 0 {
             run.add(cur());
-            next();
+            next(j, field);
         }
     }
 }
@@ -266,8 +295,9 @@ fn isize main(isize argc, **u8 argv) {
     Reader r2(fd2);
     Stream s1(&r1);
     Stream s2(&r2);
-    s1.next();
-    s2.next();
+    isize f1 = j.f1 as isize, f2 = j.f2 as isize;
+    s1.next(&j, f1);
+    s2.next(&j, f2);
 
     Writer w(1);
     Run run1, run2;
@@ -275,27 +305,23 @@ fn isize main(isize argc, **u8 argv) {
     Vec<Str> fs1, fs2;
 
     while s1.has_cur || s2.has_cur {
-        Str k1, k2;
-        if (s1.has_cur)
-            k1 = line_key(s1.cur(), &j, j.f1 as isize);
-        if (s2.has_cur)
-            k2 = line_key(s2.cur(), &j, j.f2 as isize);
-        i32 d = if (!s2.has_cur) -1 else if (!s1.has_cur) 1 else cmp_key(k1, k2, j.icase);
+        i32 d = if (!s2.has_cur) -1 else if (!s1.has_cur) 1 else cmp_key(s1.cur_key, s2.cur_key,
+            j.icase);
         if d < 0 {
             if j.unpair1 {
                 split_fields(s1.cur(), j.has_tab, j.tab, &fs1);
-                emit_line(&w, &j, &fs1, &fs2, k1, true, false);
+                emit_line(&w, &j, &fs1, &fs2, s1.cur_key, true, false);
             }
-            s1.next();
+            s1.next(&j, f1);
         } else if d > 0 {
             if j.unpair2 {
                 split_fields(s2.cur(), j.has_tab, j.tab, &fs2);
-                emit_line(&w, &j, &fs1, &fs2, k2, false, true);
+                emit_line(&w, &j, &fs1, &fs2, s2.cur_key, false, true);
             }
-            s2.next();
+            s2.next(&j, f2);
         } else {
-            s1.read_run(&j, j.f1 as isize, &run1, &key1);
-            s2.read_run(&j, j.f2 as isize, &run2, &key2);
+            s1.read_run(&j, f1, &run1, &key1);
+            s2.read_run(&j, f2, &run2, &key2);
             if j.pair {
                 for (isize r1i = 0; r1i < run1.count(); r1i += 1) {
                     split_fields(run1.line(r1i), j.has_tab, j.tab, &fs1);
