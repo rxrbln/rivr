@@ -173,7 +173,7 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   addr.dispLo = -4096;
   addr.dispHi = 4095;
   if (v9) {
-    features |= FT_SELECT | FT_CMP32 | FT_BSWAP_MEM;
+    features |= FT_SELECT | FT_CMP32 | FT_BSWAP_MEM | FT_UADDSAT;
     visUnit();
   }
   // outs and globals are caller saved; the locals and ins belong to the
@@ -253,7 +253,7 @@ bool SPARC::enableExt(std::string_view name) {
   bool isa9 = all || v1 || name == "cbcond" || name == "fmaf" || name == "v8plus";
   if (!v9 && isa9 && !v8plus) {
     v8plus = true;
-    features |= FT_SELECT | FT_MULDIV64;
+    features |= FT_SELECT | FT_MULDIV64 | FT_UADDSAT;
     // 64-bit values only in %g and %o: Linux keeps their upper halves for
     // 32-bit tasks (signal32.c), window spills store words (ttable.h)
     for (u32 r = 0; r < 6; r++)

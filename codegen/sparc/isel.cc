@@ -1380,6 +1380,66 @@ struct Sel : ISel {
       fop(i);
       break;
     case ::Op::Add: alu(carryUser(i) ? ADDCC : ADD, v(i), a, b, true, carryUser(i)); break;
+    case ::Op::UAddSat: {
+      u32 wb = (u32)i->imm, W = v9 ? 64 : 32;
+      if (wb >= W) {
+        u32 s = newV();
+        alu(ADDCC, s, a, b, true, true);
+        if (v9) {
+          MInst m = mI(MOVCC, v(i), s, C_CS | CC_X | MOV_IMM);
+          m.aux = (u32)-1;
+          put(m);
+        } else {
+          u32 t = newV();
+          put(mR(SUBX, t, G0, G0));
+          put(mR(OR, v(i), s, t));
+        }
+        break;
+      }
+      u64 m = (1ull << wb) - 1;
+      auto maskLow = [&](u32 d, u32 r) {
+        if (wb == 32)
+          put(mI(SRL, d, r, 0));
+        else if (fits13((i64)m))
+          put(mI(AND, d, r, (i64)m));
+        else {
+          u32 k = newV();
+          li(k, (i64)m);
+          put(mR(AND, d, r, k));
+        }
+      };
+      auto maskIn = [&](Inst* x) -> u32 {
+        u32 r = reg(x);
+        if ((x->zeroAbove && x->zeroAbove <= wb) || (x->op == ::Op::ZExt && (u32)x->imm <= wb) ||
+            ((x->op == ::Op::Load || x->op == ::Op::Arg) && !x->sign && x->size && x->size * 8u <= wb) ||
+            (isC(x) && ((u64)x->imm & ~m) == 0))
+          return r;
+        u32 t = newV();
+        maskLow(t, r);
+        return t;
+      };
+      u32 ra = maskIn(a), rb = maskIn(b), s = newV(), t = newV();
+      put(mR(ADD, s, ra, rb));
+      put(mI(v9 ? SRLX : SRL, t, s, wb));
+      put(mR(SUB, t, G0, t));
+      bool truncOnly = true;
+      for (Inst* u : i->users)
+        if (u->op != ::Op::DbgValue &&
+            !((u->op == ::Op::Store && u->args[1] == i && u->args[0] != i && u->size * 8u <= wb) ||
+              (u->op == ::Op::ZExt && (u32)u->imm <= wb) ||
+              (u->op == ::Op::And && isC(u->args[1]) && ((u64)u->args[1]->imm & ~m) == 0))) {
+          truncOnly = false;
+          break;
+        }
+      if (truncOnly) {
+        put(mR(OR, v(i), s, t));
+      } else {
+        u32 o = newV();
+        put(mR(OR, o, s, t));
+        maskLow(v(i), o);
+      }
+      break;
+    }
     case ::Op::Sub:
       if (carryUser(i))
         alu(SUBCC, v(i), a, b, false, true);

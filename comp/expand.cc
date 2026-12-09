@@ -692,12 +692,13 @@ struct Expander {
         Inst* ov = w(Op::LtU, s, x);
         return w(Op::Or, s, w(Op::Neg, ov));
       }
-      Inst *m = k((i64)mask(wb)), *ov = w(Op::LtU, m, s);
+      Inst* m = k((i64)mask(wb));
       if (has(FT_SELECT)) {
-        Inst* sel = raw(Op::Select, ov, m);
+        Inst* sel = raw(Op::Select, w(Op::LtU, m, s), m);
         addArg(sel, s);
         return sel;
       }
+      Inst* ov = w(Op::ShrL, s, k((i64)wb));
       return w(Op::And, w(Op::Or, s, w(Op::Neg, ov)), m);
     }
     case Op::Abs: {
