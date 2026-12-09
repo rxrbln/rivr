@@ -687,13 +687,83 @@ struct Sel : ISel {
       put(mI(P_MV, v(i), R0, 0));
   }
 
+  // fold condbr of And/Or trees of integer compares (including 64-bit
+  // legalized Or(c1, And(c2, c3))) into sequential cmp + b.cc
+  bool isIntCmp(Inst* c, Block* b) {
+    return isCmp(c->op) && c->bb == b && !isVecTy(c->args[0]->ty) && realUsers(c) == 1 && !folded[c->id];
+  }
+  bool canFoldBool(Inst* c, Block* b, u32 depth = 0) {
+    if (isIntCmp(c, b))
+      return true;
+    if (depth >= 2 || (c->op != ::Op::And && c->op != ::Op::Or) || c->bb != b || isVecTy(c->ty) || realUsers(c) != 1 || folded[c->id])
+      return false;
+    Inst *c1 = c->args[0], *c2 = c->args[1];
+    if (c1 == c2)
+      return false;
+    return (isIntCmp(c1, b) && canFoldBool(c2, b, depth + 1)) ||
+           (isIntCmp(c2, b) && canFoldBool(c1, b, depth + 1));
+  }
+  void markFoldBool(Inst* c) {
+    folded[c->id] = F_COND;
+    if (c->op == ::Op::And || c->op == ::Op::Or) {
+      markFoldBool(c->args[0]);
+      markFoldBool(c->args[1]);
+    }
+  }
+  void prepare(Block* b) override {
+    Inst* t = b->term();
+    if (t && t->op == ::Op::CondBr) {
+      Inst* c = t->args[0];
+      if ((c->op == ::Op::And || c->op == ::Op::Or) && canFoldBool(c, b))
+        markFoldBool(c);
+    }
+  }
+
+  static bool sameCmp(Inst* x, Inst* y) {
+    if (!x || isFCmp(x->op) || isFCmp(y->op))
+      return false;
+    Inst *xa = x->args[0], *xb = x->args[1], *ya = y->args[0], *yb = y->args[1];
+    if (isC(xa) && !isC(xb))
+      std::swap(xa, xb);
+    if (isC(ya) && !isC(yb))
+      std::swap(ya, yb);
+    return xa == ya && (xb == yb || (isC(xb) && isC(yb) && (u32)xb->imm == (u32)yb->imm));
+  }
+  Cond emitCmp(Inst* c, Inst*& last) {
+    if (sameCmp(last, c))
+      return cond(c->op, isC(c->args[0]) && !isC(c->args[1]));
+    last = c;
+    return cmp(c);
+  }
   void branch(Inst* t) {
-    MInst b = mP(BCC);
-    b.imm = test(t->args[0]);
-    b.sym = t->tgt[0]->id;
-    put(b);
+    Inst* c = t->args[0];
+    u32 tBlk = t->tgt[0]->id, fBlk = t->tgt[1]->id;
+    if (folded[c->id] && (c->op == ::Op::And || c->op == ::Op::Or)) {
+      Inst* last = nullptr;
+      while (c->op == ::Op::And || c->op == ::Op::Or) {
+        bool isOr = c->op == ::Op::Or;
+        Inst *c1 = c->args[0], *c2 = c->args[1];
+        if (!isCmp(c1->op))
+          std::swap(c1, c2);
+        Cond cc = emitCmp(c1, last);
+        MInst b1 = mP(BCC);
+        b1.imm = isOr ? cc : (Cond)(cc ^ 1);
+        b1.sym = isOr ? tBlk : fBlk;
+        put(b1);
+        c = c2;
+      }
+      MInst b = mP(BCC);
+      b.imm = emitCmp(c, last);
+      b.sym = tBlk;
+      put(b);
+    } else {
+      MInst b = mP(BCC);
+      b.imm = test(c);
+      b.sym = tBlk;
+      put(b);
+    }
     MInst j = mP(P_J);
-    j.sym = t->tgt[1]->id;
+    j.sym = fBlk;
     put(j);
   }
 
@@ -1152,6 +1222,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::And: {
+      if (folded[i->id])
+        break;
       if (isC(a))
         std::swap(a, b);
       u32 c = isC(b) ? (u32)b->imm : 0;
@@ -1196,7 +1268,10 @@ struct Sel : ISel {
       comm(ANDR, ANDI, i, a, b);
       break;
     }
-    case ::Op::Or: comm(ORRR, ORRI, i, a, b); break;
+    case ::Op::Or:
+      if (!folded[i->id])
+        comm(ORRR, ORRI, i, a, b);
+      break;
     case ::Op::Xor: comm(EORR, EORI, i, a, b); break;
     case ::Op::Shl:
     case ::Op::ShrL:
