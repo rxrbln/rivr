@@ -1794,8 +1794,11 @@ struct Sel : ISel {
   // 32-bit lane products without SSE4.1's pmulld: single pmaddwd when one
   // operand is in [0, 32767] (high word 0, low word non-negative) and the
   // other in [-32768, 32767]; else pmuludq of even and odd lanes
+  bool mul16(Inst* i, Inst* a, Inst* b) const {
+    return (i->aux & 1) || (isU15(a) && isS16(b)) || (isU15(b) && isS16(a));
+  }
   void mul32(Inst* i, Inst* a, Inst* b) {
-    if ((isU15(a) && isS16(b)) || (isU15(b) && isS16(a))) {
+    if (mul16(i, a, b)) {
       bool ma = memLoad(a), mb = !ma && memLoad(b);
       MInst m = mRR(PMADDWD, v(i), ma ? 0 : reg(a));
       m.nu = 2;
@@ -1890,7 +1893,7 @@ struct Sel : ISel {
       if (u->op == ::Op::And && (andNot(a) || andNot(b)))
         return false;
       if (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) {
-        if (!((isU15(a) && isS16(b)) || (isU15(b) && isS16(a))))
+        if (!mul16(u, a, b))
           return false;
         if (x == a && splatPoolOk(b))
           return false;
@@ -2129,7 +2132,7 @@ struct Sel : ISel {
       put(mRR(MOVQ_XG, d, g));
     } else {
       MInst l = mLd(LDF, d, 0, 0);
-      l.aux = bytes == 8;
+      l.aux = (bytes == 8) | X_FLT;
       addrMode(a, l, 1, bytes);
       put(l);
     }

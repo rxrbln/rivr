@@ -2302,7 +2302,14 @@ struct X64Emitter : Emitter {
     case CVTF2F: sx(m, sse(m), 0x5A, r0, r1, r1, false); break;  // prefix of the source
     case MOVQ_FX: sx(m, 0x66, 0x6E, r0, 0, r1, true); break;
     case MOVQ_XF: sx(m, 0x66, 0x7E, r1, 0, r0, !m.imm); break;  // imm 1: movd
-    case LDF: sx(m, sse(m), 0x10, r0, 0, r1, false, true, m.imm); break;
+    case LDF:
+      if (m.aux & X_FLT) {
+        MInst e = m;
+        e.aux = 0;
+        vx(e, m.aux & 1 ? 0xF3 : 0x66, 1, m.aux & 1 ? 0x7E : 0x6E, r0, 0, r1, true, m.imm);
+      } else
+        sx(m, sse(m), 0x10, r0, 0, r1, false, true, m.imm);
+      break;
     case STF: sx(m, sse(m), 0x11, r1, 0, r0, false, true, m.imm); break;
     case P_FMV: sx(m, 0, 0x28, r0, 0, r1, false); break;  // movaps
     case PADDB:

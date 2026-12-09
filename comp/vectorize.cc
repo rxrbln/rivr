@@ -436,6 +436,36 @@ struct Vectorizer : VecBase {
     }
     return r;
   }
+  bool upperBound(Inst* x, u32 depth, i64& hi) {
+    Range r = range(x, depth);
+    if (r.ok) {
+      hi = r.hi;
+      return true;
+    }
+    if (!depth)
+      return false;
+    if (x->op == Op::SMin) {
+      for (u32 k = 0; k < 2; k++)
+        if (x->args[k]->op == Op::Const) {
+          hi = x->args[k]->imm;
+          return true;
+        }
+    }
+    if (x->op == Op::Select) {
+      Inst *c = x->args[0], *t = x->args[1], *f = x->args[2];
+      if ((c->op == Op::LtS || c->op == Op::LeS) && !c->imm) {
+        if (c->args[0] == t && c->args[1] == f && f->op == Op::Const) {
+          hi = f->imm;
+          return true;
+        }
+        if (c->args[0] == f && c->args[1] == t && t->op == Op::Const) {
+          hi = t->imm;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
   Range rangeOf(Inst* x, u32 depth) {
     u32 W = M.wordBits;
     i64 wmin = W >= 64 ? INT64_MIN : -(1ll << (W - 1)), wmax = W >= 64 ? INT64_MAX : (1ll << (W - 1)) - 1;
@@ -471,6 +501,13 @@ struct Vectorizer : VecBase {
     case Op::Add:
     case Op::Sub:
     case Op::Mul: {
+      // n - iv inside a loop with i0 <= iv < n: 1 <= n - iv <= hi(n) - i0
+      if (x->op == Op::Sub && x->args[0] == n && x->args[1] == iv && cmp->op == Op::LtS && !cmp->imm) {
+        Range a = initRange(depth - 1);
+        i64 hi = 0;
+        if (a.ok && a.lo >= 0 && upperBound(n, depth - 1, hi) && hi >= a.lo + 1)
+          return mk(1, hi - a.lo);
+      }
       // a - ((a + t) & -2^k), a remainder's expansion: ((a + t) mod 2^k) - t
       Inst* m = x->args[1];
       if (x->op == Op::Sub && m->op == Op::And && m->args[1]->op == Op::Const) {
@@ -2309,6 +2346,12 @@ struct Vectorizer : VecBase {
     v->imm = x->imm;
     if (x->op == Op::IToF || x->op == Op::FToI)
       v->sign = x->sign;
+    // 32-bit lane product where one operand fits in u15 and the other in s16
+    if (x->op == Op::Mul && t == IT_V32) {
+      Range r0 = range(x->args[0]), r1 = range(x->args[1]);
+      if ((fits(r0, 15, false) && fits(r1, 16, true)) || (fits(r1, 15, false) && fits(r0, 16, true)))
+        v->aux |= 1;
+    }
     return v;
   }
 
