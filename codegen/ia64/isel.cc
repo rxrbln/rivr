@@ -206,6 +206,40 @@ struct Sel : ISel {
     m.imm = up.c;
     m.aux = 1;
   }
+  // signed narrow load (< 4 bytes) tested only for its sign bit: tbit skips extr
+  static bool signBitCmp(Inst* c, Inst*& s, bool& lt0) {
+    if (c->op != ::Op::LtS && c->op != ::Op::LeS)
+      return false;
+    Inst *a = c->args[0], *b = c->args[1];
+    if (isC(b) && (c->op == ::Op::LtS ? b->imm == 0 : b->imm == -1)) {
+      s = a;
+      lt0 = true;
+      return true;
+    }
+    if (isC(a) && (c->op == ::Op::LeS ? a->imm == 0 : a->imm == -1)) {
+      s = b;
+      lt0 = false;
+      return true;
+    }
+    return false;
+  }
+  static bool skipLoadSext(Inst* i) {
+    if (i->lowBits && i->lowBits <= 8 * i->size)
+      return true;
+    if (i->size >= 4)
+      return false;
+    bool any = false;
+    for (Inst* u : i->users) {
+      if (u->dead || u->op == ::Op::DbgValue)
+        continue;
+      Inst* s = nullptr;
+      bool lt0 = false;
+      if (!signBitCmp(u, s, lt0) || s != i)
+        return false;
+      any = true;
+    }
+    return any;
+  }
   void load(Inst* i) {
     static const u16 ops[] = {LD1, LD2, LD4, LD8};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
@@ -219,7 +253,7 @@ struct Sel : ISel {
     else
       addrMode(i->args[0], m, 1, i->size);
     put(m);
-    if (!f && i->sign && k < 3)
+    if (!f && i->sign && k < 3 && !skipLoadSext(i))
       put(mI(EXTR, v(i), v(i), (i64)(8 * i->size) << 8));
   }
 
@@ -300,6 +334,17 @@ struct Sel : ISel {
 
   // the relation cond = not ^ (x rel y), x an imm8 or a register
   void cmp(Inst* c) {
+    Inst* sb = nullptr;
+    bool lt0 = false;
+    if (signBitCmp(c, sb, lt0) && sb->op == ::Op::Load && !isFloatTy(sb->ty) && sb->sign && sb->size < 4 && skipLoadSext(sb)) {
+      MInst m = mP(CMP);
+      m.nu = 1;
+      m.r[0] = reg(sb);
+      m.imm = 8 * sb->size - 1;
+      m.aux = CMP_BIT | CMP_IMM | (lt0 ? (u32)CMP_NOT : 0);
+      put(m);
+      return;
+    }
     Inst *x = c->args[0], *y = c->args[1];
     u32 aux = c->imm == 32 ? (u32)CMP_W32 : 0;
     bool neg = false;

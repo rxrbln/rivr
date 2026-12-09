@@ -181,8 +181,8 @@ IA64::IA64() {
     ri.order[RC_INT].push(OUT0 + r);
   for (u32 r = 0; r < NIN; r++)
     ri.order[RC_INT].push(IN0 + r);
-  // two locals stay for ar.pfs and b0
-  for (u32 r = 0; r < NLOC - 2; r++)
+  // four locals stay for ar.pfs, b0, ar.lc and pr
+  for (u32 r = 0; r < NLOC - 4; r++)
     ri.order[RC_INT].push(LOC0 + r);
   for (u32 r : ri.order[RC_INT])
     ri.allocatable.set(r);
