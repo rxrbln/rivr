@@ -1,0 +1,423 @@
+// driver: tests/tools/xargs.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// xargs: build and execute command lines from standard input, as POSIX and GNU xargs
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.errno;
+import std.fs;
+import std.proc;
+
+struct Opts {
+    bool nul, no_run_empty, trace, has_delim;
+    u8 delim;
+    i64 max_args;
+    *u8 replace;
+}
+
+Opts o;
+**u8 g_envp;
+
+fn bool starts_with(*u8 s, *u8 pfx) {
+    isize n = strlen(pfx) as isize;
+    strlen(s) as isize >= n && mem_eq(s, pfx, n)
+}
+
+fn *u8 dup_str(*u8 s) {
+    isize n = strlen(s) as isize;
+    *u8 p = alloc(n as i64 + 1);
+    mem_copy(p, s, n + 1);
+    p
+}
+
+fn *u8 find_env(*u8 key) {
+    isize klen = strlen(key) as isize;
+    for (isize i = 0; g_envp[i] != null; i += 1) {
+        *u8 e = g_envp[i];
+        if (mem_eq(e, key, klen) && e[klen] == '=')
+            return &e[klen + 1];
+    }
+    null
+}
+
+fn bool resolve_cmd(*u8 cmd, *String out) {
+    out.clear();
+    for (isize i = 0; cmd[i] != 0; i += 1) {
+        if cmd[i] == '/' {
+            out.append(cmd);
+            return true;
+        }
+    }
+    *u8 path = find_env("PATH");
+    if (path == null)
+        path = "/usr/local/bin:/usr/bin:/bin";
+    isize i = 0;
+    while true {
+        isize start = i;
+        while (path[i] != 0 && path[i] != ':')
+            i += 1;
+        out.clear();
+        if (i == start)
+            out.push('.');
+        else
+            out.append(&path[start], i - start);
+        if (out.len() > 0 && out.at(out.len() - 1) != '/')
+            out.push('/');
+        out.append(cmd);
+        Stat st;
+        if (stat(out.c(), &st) == 0 && !st.is_dir() && (st.mode & 0x49) != 0)
+            return true;
+        if (path[i] == 0)
+            break;
+        i += 1;
+    }
+    false
+}
+
+fn u8, bool parse_delim(*u8 s) {
+    if (s[0] == 0)
+        return 0, false;
+    if (s[1] == 0)
+        return s[0], true;
+    if s[0] == '\\' && s[2] == 0 {
+        switch s[1] {
+        case 'n':
+            return '\n', true;
+        case 't':
+            return '\t', true;
+        case 'r':
+            return '\r', true;
+        case '0':
+            return 0, true;
+        case '\\':
+            return '\\', true;
+        default:
+            return 0, false;
+        }
+    }
+    return 0, false;
+}
+
+fn i64 run_cmd(*Vec<*u8> args) {
+    if o.trace {
+        for (isize i = 0; i < args.len(); i += 1) {
+            if (i > 0)
+                fprintf(2, " ");
+            fprintf(2, "%s", *args.at(i));
+        }
+        fprintf(2, "\n");
+    }
+    String bin;
+    if !resolve_cmd(*args.at(0), &bin) {
+        fprintf(2, "xargs: %s: No such file or directory\n", *args.at(0));
+        return 127;
+    }
+    args.push(null);
+    i64 rc = spawn(bin.c(), args.at(0), g_envp);
+    args.pop();
+    if (rc < 0)
+        return 126;
+    rc
+}
+
+fn read_all_stdin(*String out) {
+    const isize BUF = 64 * 1024;
+    *u8 buf = alloc(BUF as i64);
+    defer free(buf);
+    while true {
+        i64 n = read(0, buf, BUF as i64);
+        if (n <= 0)
+            break;
+        out.append(buf, n as isize);
+    }
+}
+
+fn bool is_space(u8 c) return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+
+fn tokenize_delim(*String data, u8 delim, *Vec<*u8> items) {
+    *u8 p = data.c();
+    isize n = data.len();
+    isize start = 0;
+    for (isize i = 0; i < n; i += 1) {
+        if p[i] == delim {
+            String tok;
+            tok.append(&p[start], i - start);
+            items.push(dup_str(tok.c()));
+            start = i + 1;
+        }
+    }
+    if start < n {
+        String tok;
+        tok.append(&p[start], n - start);
+        items.push(dup_str(tok.c()));
+    }
+}
+
+fn tokenize_lines_replace(*String data, *Vec<*u8> items) {
+    *u8 p = data.c();
+    isize n = data.len();
+    isize i = 0;
+    while i < n {
+        while (i < n && (p[i] == ' ' || p[i] == '\t'))
+            i += 1;
+        isize start = i;
+        while (i < n && p[i] != '\n')
+            i += 1;
+        isize end = i;
+        if (i < n && p[i] == '\n')
+            i += 1;
+        if end > start {
+            String tok;
+            tok.append(&p[start], end - start);
+            items.push(dup_str(tok.c()));
+        }
+    }
+}
+
+fn tokenize_whitespace(*String data, *Vec<*u8> items) {
+    *u8 p = data.c();
+    isize n = data.len();
+    isize i = 0;
+    while i < n {
+        while (i < n && is_space(p[i]))
+            i += 1;
+        if (i >= n)
+            break;
+        String tok;
+        while i < n && !is_space(p[i]) {
+            if p[i] == '\'' || p[i] == '"' {
+                u8 q = p[i];
+                i += 1;
+                while i < n && p[i] != q {
+                    tok.push(p[i]);
+                    i += 1;
+                }
+                if (i < n)
+                    i += 1;
+            } else if p[i] == '\\' && i + 1 < n {
+                i += 1;
+                tok.push(p[i]);
+                i += 1;
+            } else {
+                tok.push(p[i]);
+                i += 1;
+            }
+        }
+        items.push(dup_str(tok.c()));
+    }
+}
+
+fn *u8 replace_all(*u8 s, *u8 needle, *u8 repl) {
+    isize nlen = strlen(needle) as isize;
+    if (nlen == 0)
+        return dup_str(s);
+    String out;
+    isize slen = strlen(s) as isize;
+    isize i = 0;
+    while i < slen {
+        if i + nlen <= slen && mem_eq(&s[i], needle, nlen) {
+            out.append(repl);
+            i += nlen;
+        } else {
+            out.push(s[i]);
+            i += 1;
+        }
+    }
+    dup_str(out.c())
+}
+
+fn isize main(isize argc, **u8 argv) {
+    g_envp = &argv[argc + 1];
+
+    isize i = 1;
+    while i < argc {
+        *u8 a = argv[i];
+        if (a[0] != '-' || a[1] == 0)
+            break;
+        if strcmp(a, "--") == 0 {
+            i += 1;
+            break;
+        }
+        if strcmp(a, "--help") == 0 {
+            printf("Usage: xargs [OPTION]... [COMMAND [INITIAL-ARGS]]\n");
+            return 0;
+        }
+        if strcmp(a, "-0") == 0 || strcmp(a, "--null") == 0 {
+            o.nul = true;
+            i += 1;
+            continue;
+        }
+        if strcmp(a, "-r") == 0 || strcmp(a, "--no-run-if-empty") == 0 {
+            o.no_run_empty = true;
+            i += 1;
+            continue;
+        }
+        if strcmp(a, "-t") == 0 || strcmp(a, "--verbose") == 0 {
+            o.trace = true;
+            i += 1;
+            continue;
+        }
+        if strcmp(a, "-n") == 0 || starts_with(a, "--max-args=") || (a[1] == 'n' && a[2] != 0) {
+            *u8 val = null;
+            if strcmp(a, "-n") == 0 {
+                i += 1;
+                if i >= argc {
+                    fprintf(2, "xargs: option requires an argument -- 'n'\n");
+                    return 1;
+                }
+                val = argv[i];
+            } else if a[1] == '-' {
+                val = &a[11];
+            } else {
+                val = &a[2];
+            }
+            Str sv(val);
+            i64 n, bool ok = sv.to_i64();
+            if !ok || n <= 0 {
+                fprintf(2, "xargs: invalid number '%s' for -n\n", val);
+                return 1;
+            }
+            o.max_args = n;
+            i += 1;
+            continue;
+        }
+        if strcmp(a, "-I") == 0 || starts_with(a, "--replace=") || (a[1] == 'I' && a[2] != 0) {
+            if strcmp(a, "-I") == 0 {
+                i += 1;
+                if i >= argc {
+                    fprintf(2, "xargs: option requires an argument -- 'I'\n");
+                    return 1;
+                }
+                o.replace = argv[i];
+            } else if a[1] == '-' {
+                o.replace = &a[10];
+            } else {
+                o.replace = &a[2];
+            }
+            i += 1;
+            continue;
+        }
+        if strcmp(a, "-d") == 0 || starts_with(a, "--delimiter=") || (a[1] == 'd' && a[2] != 0) {
+            *u8 val = null;
+            if strcmp(a, "-d") == 0 {
+                i += 1;
+                if i >= argc {
+                    fprintf(2, "xargs: option requires an argument -- 'd'\n");
+                    return 1;
+                }
+                val = argv[i];
+            } else if a[1] == '-' {
+                val = &a[12];
+            } else {
+                val = &a[2];
+            }
+            u8 d, bool ok = parse_delim(val);
+            if !ok {
+                fprintf(2, "xargs: invalid delimiter '%s'\n", val);
+                return 1;
+            }
+            o.delim = d;
+            o.has_delim = true;
+            i += 1;
+            continue;
+        }
+        // combined short flags like -0rt
+        if a[1] != '-' && a[2] != 0 {
+            bool ok = true;
+            for (isize j = 1; a[j] != 0; j += 1) {
+                switch a[j] {
+                case '0':
+                    o.nul = true;
+                case 'r':
+                    o.no_run_empty = true;
+                case 't':
+                    o.trace = true;
+                default:
+                    ok = false;
+                }
+            }
+            if ok {
+                i += 1;
+                continue;
+            }
+        }
+        fprintf(2, "xargs: unrecognized option '%s'\n", a);
+        return 1;
+    }
+
+    Vec<*u8> base_cmd;
+    if i < argc {
+        while i < argc {
+            base_cmd.push(argv[i]);
+            i += 1;
+        }
+    } else {
+        base_cmd.push("echo");
+    }
+
+    String data;
+    read_all_stdin(&data);
+
+    Vec<*u8> items;
+    if (o.nul)
+        tokenize_delim(&data, 0, &items);
+    else if (o.has_delim)
+        tokenize_delim(&data, o.delim, &items);
+    else if (o.replace != null)
+        tokenize_lines_replace(&data, &items);
+    else
+        tokenize_whitespace(&data, &items);
+
+    isize status = 0;
+    if items.len() == 0 {
+        if !o.no_run_empty && o.replace == null {
+            i64 rc = run_cmd(&base_cmd);
+            if (rc != 0)
+                status = if (rc == 126 || rc == 127) rc as isize else 123;
+        }
+        return status;
+    }
+
+    if o.replace != null {
+        for (isize k = 0; k < items.len(); k += 1) {
+            *u8 item = *items.at(k);
+            Vec<*u8> args;
+            Vec<*u8> owned;
+            for (isize j = 0; j < base_cmd.len(); j += 1) {
+                *u8 r = replace_all(*base_cmd.at(j), o.replace, item);
+                owned.push(r);
+                args.push(r);
+            }
+            i64 rc = run_cmd(&args);
+            for (isize j = 0; j < owned.len(); j += 1)
+                free(*owned.at(j));
+            if (rc != 0)
+                status = if (rc == 126 || rc == 127) rc as isize else 123;
+        }
+    } else {
+        isize batch_max = if (o.max_args > 0) o.max_args as isize else 1024;
+        isize idx = 0;
+        while idx < items.len() {
+            Vec<*u8> args;
+            for (isize j = 0; j < base_cmd.len(); j += 1)
+                args.push(*base_cmd.at(j));
+            isize end = idx + batch_max;
+            if (end > items.len())
+                end = items.len();
+            for (isize j = idx; j < end; j += 1)
+                args.push(*items.at(j));
+            i64 rc = run_cmd(&args);
+            if (rc != 0)
+                status = if (rc == 126 || rc == 127) rc as isize else 123;
+            idx = end;
+        }
+    }
+
+    for (isize k = 0; k < items.len(); k += 1)
+        free(*items.at(k));
+    status
+}

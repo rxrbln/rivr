@@ -1,0 +1,654 @@
+// driver: tests/tools/find.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// find: search for files in a directory hierarchy, as POSIX and GNU find
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.errno;
+import std.fs;
+import std.proc;
+
+enum NodeKind {
+    And, Or, Not, Name, IName, Type, Size, Empty, Print, Print0, Delete, Exec, ExecPlus
+}
+
+struct Node {
+    NodeKind kind;
+    *Node left, right;
+    *u8 pattern;
+    u8 file_type;
+    i8 size_cmp;  // -1: <, 0: ==, 1: >
+    i64 size_val, size_unit;
+    Vec<*u8> cmd;
+    isize plus_pos;
+    Vec<*u8> batch;
+}
+
+i64 max_depth = -1;
+i64 min_depth = 0;
+bool depth_first;
+bool has_action;
+isize g_status;
+**u8 g_envp;
+*Writer g_out;
+*Vec<*Node> g_plus;
+
+fn *u8 base_name_ptr(*u8 path) {
+    isize n = strlen(path) as isize;
+    while (n > 1 && path[n - 1] == '/')
+        n -= 1;
+    isize i = n;
+    while (i > 0 && path[i - 1] != '/')
+        i -= 1;
+    &path[i]
+}
+
+fn u8 to_lower(u8 c) return if (c >= 'A' && c <= 'Z') c + ('a' - 'A') else c;
+
+fn bool glob_match(*u8 pat, *u8 s, bool icase) {
+    isize pi = 0, si = 0, star_p = -1, star_s = 0;
+    while s[si] != 0 {
+        u8 pc = pat[pi];
+        if pc == '*' {
+            star_p = pi;
+            star_s = si;
+            pi += 1;
+            continue;
+        }
+        if pc == '?' {
+            pi += 1;
+            si += 1;
+            continue;
+        }
+        if pc == '[' {
+            isize j = pi + 1;
+            bool neg = false;
+            if pat[j] == '!' || pat[j] == '^' {
+                neg = true;
+                j += 1;
+            }
+            bool matched = false;
+            u8 sc = if (icase) to_lower(s[si]) else s[si];
+            bool first = true;
+            while pat[j] != 0 && (pat[j] != ']' || first) {
+                first = false;
+                u8 lo = if (icase) to_lower(pat[j]) else pat[j];
+                if pat[j + 1] == '-' && pat[j + 2] != 0 && pat[j + 2] != ']' {
+                    u8 hi = if (icase) to_lower(pat[j + 2]) else pat[j + 2];
+                    if (sc >= lo && sc <= hi)
+                        matched = true;
+                    j += 3;
+                } else {
+                    if (sc == lo)
+                        matched = true;
+                    j += 1;
+                }
+            }
+            if pat[j] == ']' {
+                if (neg)
+                    matched = !matched;
+                if matched {
+                    pi = j + 1;
+                    si += 1;
+                    continue;
+                }
+            }
+        } else {
+            if pc == '\\' && pat[pi + 1] != 0 {
+                pi += 1;
+                pc = pat[pi];
+            }
+            u8 a = if (icase) to_lower(pc) else pc;
+            u8 b = if (icase) to_lower(s[si]) else s[si];
+            if pc != 0 && a == b {
+                pi += 1;
+                si += 1;
+                continue;
+            }
+        }
+        if star_p >= 0 {
+            pi = star_p + 1;
+            star_s += 1;
+            si = star_s;
+            continue;
+        }
+        return false;
+    }
+    while (pat[pi] == '*')
+        pi += 1;
+    pat[pi] == 0
+}
+
+fn *u8 find_env(*u8 key) {
+    isize klen = strlen(key) as isize;
+    for (isize i = 0; g_envp[i] != null; i += 1) {
+        *u8 e = g_envp[i];
+        if (mem_eq(e, key, klen) && e[klen] == '=')
+            return &e[klen + 1];
+    }
+    null
+}
+
+fn bool resolve_cmd(*u8 cmd, *String out) {
+    out.clear();
+    for (isize i = 0; cmd[i] != 0; i += 1) {
+        if cmd[i] == '/' {
+            out.append(cmd);
+            return true;
+        }
+    }
+    *u8 path = find_env("PATH");
+    if (path == null)
+        path = "/usr/local/bin:/usr/bin:/bin";
+    isize i = 0;
+    while true {
+        isize start = i;
+        while (path[i] != 0 && path[i] != ':')
+            i += 1;
+        out.clear();
+        if (i == start)
+            out.push('.');
+        else
+            out.append(&path[start], i - start);
+        if (out.len() > 0 && out.at(out.len() - 1) != '/')
+            out.push('/');
+        out.append(cmd);
+        Stat st;
+        if (stat(out.c(), &st) == 0 && !st.is_dir() && (st.mode & 0x49) != 0)
+            return true;
+        if (path[i] == 0)
+            break;
+        i += 1;
+    }
+    false
+}
+
+fn i64 run_argv(*Vec<*u8> args) {
+    String bin;
+    if !resolve_cmd(*args.at(0), &bin) {
+        fprintf(2, "find: '%s': No such file or directory\n", *args.at(0));
+        return 127;
+    }
+    args.push(null);
+    i64 rc = spawn(bin.c(), args.at(0), g_envp);
+    args.pop();
+    rc
+}
+
+fn bool flush_exec_plus(*Node n) {
+    if (n.batch.len() == 0)
+        return true;
+    Vec<*u8> argv;
+    for (isize i = 0; i < n.plus_pos; i += 1)
+        argv.push(*n.cmd.at(i));
+    for (isize i = 0; i < n.batch.len(); i += 1)
+        argv.push(*n.batch.at(i));
+    i64 rc = run_argv(&argv);
+    for (isize i = 0; i < n.batch.len(); i += 1)
+        free(*n.batch.at(i));
+    n.batch.clear();
+    if rc != 0 {
+        g_status = 1;
+        return false;
+    }
+    true
+}
+
+fn bool is_dir_empty(*u8 path) {
+    Dir d(path);
+    if (!d.ok())
+        return false;
+    *u8 name = null;
+    u8 dtype = 0;
+    !d.next_entry(&name, &dtype)
+}
+
+fn *u8 dup_str(*u8 s) {
+    isize n = strlen(s) as isize;
+    *u8 p = alloc(n as i64 + 1);
+    mem_copy(p, s, n + 1);
+    p
+}
+
+fn bool eval_node(*Node n, *u8 path, *Stat st) {
+    switch n.kind {
+    case NodeKind.And:
+        return eval_node(n.left, path, st) && eval_node(n.right, path, st);
+    case NodeKind.Or:
+        return eval_node(n.left, path, st) || eval_node(n.right, path, st);
+    case NodeKind.Not:
+        return !eval_node(n.left, path, st);
+    case NodeKind.Name:
+        return glob_match(n.pattern, base_name_ptr(path), false);
+    case NodeKind.IName:
+        return glob_match(n.pattern, base_name_ptr(path), true);
+    case NodeKind.Type:
+        switch n.file_type {
+        case 'f':
+            return st.is_reg();
+        case 'd':
+            return st.is_dir();
+        case 'l':
+            return st.is_link();
+        default:
+            return false;
+        }
+    case NodeKind.Size:
+        i64 sz = st.size as i64;
+        i64 units = (sz + n.size_unit - 1) / n.size_unit;
+        if (n.size_cmp < 0)
+            return units < n.size_val;
+        if (n.size_cmp > 0)
+            return units > n.size_val;
+        return units == n.size_val;
+    case NodeKind.Empty:
+        if (st.is_reg())
+            return st.size == 0;
+        if (st.is_dir())
+            return is_dir_empty(path);
+        return false;
+    case NodeKind.Print:
+        g_out.put(path);
+        g_out.byte('\n');
+        return true;
+    case NodeKind.Print0:
+        g_out.put(path);
+        g_out.byte(0);
+        return true;
+    case NodeKind.Delete:
+        i64 r = if (st.is_dir()) rmdir(path) else unlink(path);
+        if r < 0 {
+            fprintf(2, "find: cannot delete '%s': %s\n", path, strerror(r));
+            g_status = 1;
+            return false;
+        }
+        return true;
+    case NodeKind.Exec:
+        Vec<*u8> argv;
+        Vec<*u8> owned;
+        for (isize i = 0; i < n.cmd.len(); i += 1) {
+            *u8 arg = *n.cmd.at(i);
+            if strcmp(arg, "{}") == 0 {
+                argv.push(path);
+            } else {
+                String repl;
+                bool changed = false;
+                for (isize j = 0; arg[j] != 0; j += 1) {
+                    if arg[j] == '{' && arg[j + 1] == '}' {
+                        repl.append(path);
+                        j += 1;
+                        changed = true;
+                    } else {
+                        repl.push(arg[j]);
+                    }
+                }
+                if changed {
+                    *u8 copy = dup_str(repl.c());
+                    owned.push(copy);
+                    argv.push(copy);
+                } else {
+                    argv.push(arg);
+                }
+            }
+        }
+        g_out.flush();
+        i64 rc = run_argv(&argv);
+        for (isize i = 0; i < owned.len(); i += 1)
+            free(*owned.at(i));
+        return rc == 0;
+    case NodeKind.ExecPlus:
+        n.batch.push(dup_str(path));
+        if (n.batch.len() >= 1024)
+            flush_exec_plus(n);
+        return true;
+    }
+    true
+}
+
+fn *Node new_node(NodeKind k) {
+    *Node n = alloc(sizeof(Node) as i64) as *Node;
+    mem_set(n as *u8, 0, sizeof(Node));
+    n.kind = k;
+    n
+}
+
+struct Parser {
+    **u8 argv;
+    isize argc, pos;
+
+    fn bool at_end() return pos >= argc;
+
+    fn *u8 peek() return if (pos < argc) argv[pos] else null;
+
+    fn *u8 next() {
+        *u8 s = argv[pos];
+        pos += 1;
+        s
+    }
+
+    fn bool parse_size_arg(*u8 s, *Node n) {
+        isize i = 0;
+        n.size_cmp = 0;
+        if s[i] == '+' {
+            n.size_cmp = 1;
+            i += 1;
+        } else if s[i] == '-' {
+            n.size_cmp = -1;
+            i += 1;
+        }
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        i64 v = 0;
+        while s[i] >= '0' && s[i] <= '9' {
+            v = v * 10 + (s[i] - '0') as i64;
+            i += 1;
+        }
+        n.size_val = v;
+        if s[i] == 0 {
+            n.size_unit = 512;
+            return true;
+        }
+        if (s[i + 1] != 0)
+            return false;
+        switch s[i] {
+        case 'c':
+            n.size_unit = 1;
+        case 'w':
+            n.size_unit = 2;
+        case 'b':
+            n.size_unit = 512;
+        case 'k':
+            n.size_unit = 1024;
+        case 'M':
+            n.size_unit = 1024 * 1024;
+        case 'G':
+            n.size_unit = 1024 * 1024 * 1024;
+        default:
+            return false;
+        }
+        true
+    }
+
+    fn *Node parse_primary() {
+        if (at_end())
+            return null;
+        *u8 tok = peek();
+        if strcmp(tok, "(") == 0 {
+            next();
+            *Node e = parse_or();
+            if at_end() || strcmp(peek(), ")") != 0 {
+                fprintf(2, "find: missing closing ')'\n");
+                exit(1);
+            }
+            next();
+            return e;
+        }
+        if strcmp(tok, "-name") == 0 || strcmp(tok, "-iname") == 0 {
+            bool ic = tok[1] == 'i';
+            next();
+            if at_end() {
+                fprintf(2, "find: missing argument to '%s'\n", tok);
+                exit(1);
+            }
+            *Node n = new_node(if (ic) NodeKind.IName else NodeKind.Name);
+            n.pattern = next();
+            return n;
+        }
+        if strcmp(tok, "-type") == 0 {
+            next();
+            if at_end() {
+                fprintf(2, "find: missing argument to '-type'\n");
+                exit(1);
+            }
+            *u8 t = next();
+            if t[1] != 0 || (t[0] != 'f' && t[0] != 'd' && t[0] != 'l') {
+                fprintf(2, "find: unknown argument to -type: %s\n", t);
+                exit(1);
+            }
+            *Node n = new_node(NodeKind.Type);
+            n.file_type = t[0];
+            return n;
+        }
+        if strcmp(tok, "-size") == 0 {
+            next();
+            if at_end() {
+                fprintf(2, "find: missing argument to '-size'\n");
+                exit(1);
+            }
+            *u8 s = next();
+            *Node n = new_node(NodeKind.Size);
+            if !parse_size_arg(s, n) {
+                fprintf(2, "find: invalid argument '%s' to '-size'\n", s);
+                exit(1);
+            }
+            return n;
+        }
+        if strcmp(tok, "-empty") == 0 {
+            next();
+            return new_node(NodeKind.Empty);
+        }
+        if strcmp(tok, "-print") == 0 {
+            next();
+            has_action = true;
+            return new_node(NodeKind.Print);
+        }
+        if strcmp(tok, "-print0") == 0 {
+            next();
+            has_action = true;
+            return new_node(NodeKind.Print0);
+        }
+        if strcmp(tok, "-delete") == 0 {
+            next();
+            has_action = true;
+            depth_first = true;
+            return new_node(NodeKind.Delete);
+        }
+        if strcmp(tok, "-maxdepth") == 0 || strcmp(tok, "-mindepth") == 0 {
+            bool is_max = tok[2] == 'a';
+            next();
+            if at_end() {
+                fprintf(2, "find: missing argument to '%s'\n", tok);
+                exit(1);
+            }
+            *u8 s = next();
+            Str sv(s);
+            i64 v, bool ok = sv.to_i64();
+            if !ok || v < 0 {
+                fprintf(2, "find: invalid argument '%s' to '%s'\n", s, tok);
+                exit(1);
+            }
+            if (is_max)
+                max_depth = v;
+            else
+                min_depth = v;
+            return null;
+        }
+        if strcmp(tok, "-exec") == 0 {
+            next();
+            has_action = true;
+            *Node n = new_node(NodeKind.Exec);
+            while !at_end() {
+                *u8 a = next();
+                if strcmp(a, ";") == 0 {
+                    if n.cmd.len() == 0 {
+                        fprintf(2, "find: missing argument to '-exec'\n");
+                        exit(1);
+                    }
+                    return n;
+                }
+                if strcmp(a, "+") == 0 && n.cmd.len() > 0 &&
+                        strcmp(*n.cmd.at(n.cmd.len() - 1), "{}") == 0 {
+                    n.kind = NodeKind.ExecPlus;
+                    n.cmd.pop();
+                    n.plus_pos = n.cmd.len();
+                    g_plus.push(n);
+                    return n;
+                }
+                n.cmd.push(a);
+            }
+            fprintf(2, "find: missing argument to '-exec'\n");
+            exit(1);
+        }
+        fprintf(2, "find: unknown predicate '%s'\n", tok);
+        exit(1);
+        null
+    }
+
+    fn *Node parse_not() {
+        if !at_end() && (strcmp(peek(), "!") == 0 || strcmp(peek(), "-not") == 0) {
+            next();
+            *Node n = new_node(NodeKind.Not);
+            n.left = parse_not();
+            return n;
+        }
+        parse_primary()
+    }
+
+    fn bool starts_primary(*u8 tok) {
+        if (tok == null)
+            return false;
+        if (strcmp(tok, ")") == 0 || strcmp(tok, "-o") == 0 || strcmp(tok, "-or") == 0)
+            return false;
+        true
+    }
+
+    fn *Node parse_and() {
+        *Node lhs = null;
+        while !at_end() && starts_primary(peek()) {
+            if strcmp(peek(), "-a") == 0 || strcmp(peek(), "-and") == 0 {
+                next();
+                if (at_end())
+                    break;
+            }
+            *Node rhs = parse_not();
+            if (rhs == null)
+                continue;
+            if lhs == null {
+                lhs = rhs;
+            } else {
+                *Node a = new_node(NodeKind.And);
+                a.left = lhs;
+                a.right = rhs;
+                lhs = a;
+            }
+        }
+        lhs
+    }
+
+    fn *Node parse_or() {
+        *Node lhs = parse_and();
+        while !at_end() && (strcmp(peek(), "-o") == 0 || strcmp(peek(), "-or") == 0) {
+            next();
+            *Node rhs = parse_and();
+            if lhs == null {
+                lhs = rhs;
+            } else if rhs != null {
+                *Node o = new_node(NodeKind.Or);
+                o.left = lhs;
+                o.right = rhs;
+                lhs = o;
+            }
+        }
+        lhs
+    }
+}
+
+fn walk(*u8 path, i64 depth, *Node expr) {
+    Stat st;
+    i64 sr = lstat(path, &st);
+    if sr < 0 {
+        fprintf(2, "find: '%s': %s\n", path, strerror(sr));
+        g_status = 1;
+        return;
+    }
+
+    if (!depth_first && depth >= min_depth)
+        eval_node(expr, path, &st);
+
+    if st.is_dir() && (max_depth < 0 || depth < max_depth) {
+        Dir d(path);
+        if !d.ok() {
+            fprintf(2, "find: '%s': %s\n", path, strerror(d.err));
+            g_status = 1;
+        } else {
+            Vec<*u8> names;
+            *u8 name = null;
+            u8 dtype = 0;
+            while (d.next_entry(&name, &dtype))
+                names.push(dup_str(name));
+            String child;
+            for (isize i = 0; i < names.len(); i += 1) {
+                *u8 entry = *names.at(i);
+                child.clear();
+                path_join(&child, path, entry);
+                free(entry);
+                walk(child.c(), depth + 1, expr);
+            }
+        }
+    }
+
+    if (depth_first && depth >= min_depth)
+        eval_node(expr, path, &st);
+}
+
+fn bool is_expr_start(*u8 s) {
+    if (s[0] == '-' && s[1] != 0)
+        return true;
+    strcmp(s, "!") == 0 || strcmp(s, "(") == 0 || strcmp(s, ")") == 0
+}
+
+fn isize main(isize argc, **u8 argv) {
+    g_envp = &argv[argc + 1];
+
+    if argc > 1 && strcmp(argv[1], "--help") == 0 {
+        printf("Usage: find [PATH...] [EXPRESSION]\n");
+        return 0;
+    }
+
+    Vec<*u8> roots;
+    isize pos = 1;
+    while pos < argc && !is_expr_start(argv[pos]) {
+        roots.push(argv[pos]);
+        pos += 1;
+    }
+    if (roots.len() == 0)
+        roots.push(".");
+
+    Vec<*Node> plus_nodes;
+    g_plus = &plus_nodes;
+    Parser p = { .argv = argv, .argc = argc, .pos = pos };
+    *Node expr = p.parse_or();
+    if !p.at_end() {
+        fprintf(2, "find: unexpected token '%s'\n", p.peek());
+        return 1;
+    }
+
+    if !has_action {
+        *Node pr = new_node(NodeKind.Print);
+        if expr == null {
+            expr = pr;
+        } else {
+            *Node a = new_node(NodeKind.And);
+            a.left = expr;
+            a.right = pr;
+            expr = a;
+        }
+    } else if expr == null {
+        expr = new_node(NodeKind.Print);
+    }
+
+    Writer w(1);
+    g_out = &w;
+    for (isize i = 0; i < roots.len(); i += 1)
+        walk(*roots.at(i), 0, expr);
+
+    w.flush();
+    for (isize i = 0; i < plus_nodes.len(); i += 1)
+        flush_exec_plus(*plus_nodes.at(i));
+
+    if (w.err != 0) 1 else g_status
+}

@@ -1,0 +1,37 @@
+== default echo
+one two three
+-- exit 0
+== -n 2 batching
+a b
+c d
+e
+-- exit 0
+== -0 nul-delimited
+[hello world]
+[foo bar]
+[baz]
+-- exit 0
+== -d custom delimiter
+red green
+blue
+-- exit 0
+== -I replace
+item=alpha done=alpha
+item=beta done=beta
+-- exit 0
+== -r no-run-if-empty
+-- exit 0
+== empty without -r runs once
+RAN_ONCE
+-- exit 0
+== -t trace to stderr
+echo x
+x
+echo y
+y
+-- exit 0
+== quotes and escapes in default mode
+<hello world>
+<single quoted>
+<back space>
+-- exit 0

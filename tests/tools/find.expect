@@ -1,0 +1,55 @@
+== default print with -maxdepth 1
+.
+./a
+./del
+./empty_dir
+-- exit 0
+== -mindepth 2 -type f
+./a/TWO.TXT
+./a/b/big.bin
+./a/empty.txt
+./a/one.txt
+./del/x.tmp
+./del/y.tmp
+./del/z.txt
+-- exit 0
+== -name and -iname
+a/empty.txt
+a/link.txt
+a/one.txt
+-- iname
+a/TWO.TXT
+a/empty.txt
+a/link.txt
+a/one.txt
+== -type l and -type d
+a/link.txt
+.
+./a
+./a/b
+./del
+./empty_dir
+== -empty
+./a/empty.txt
+./empty_dir
+== -size +1k and -size 0c
+./a/b/big.bin
+./a/empty.txt
+== boolean -o, -a, !, ( )
+a/b/big.bin
+a/link.txt
+a/one.txt
+== -print0
+a/empty.txt
+a/link.txt
+a/one.txt
+== -exec ... ;
+got:a/empty.txt
+got:a/one.txt
+== -exec ... +
+a/empty.txt
+a/one.txt
+== -delete
+-- exit 0
+del
+del/z.txt
