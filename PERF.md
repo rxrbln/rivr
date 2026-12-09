@@ -1701,6 +1701,41 @@ AVX-512):
 | nn16 gelu (Melem/s) | 104 / 104 | 34 | 3.06x | 165 | 144 | 1.15x |
 | nn16 softmax (Melem/s) | 67 / 68 | 12 | 5.67x | 155 | 120 | 1.29x |
 
+### Intel Celeron J1800
+
+`make bench` (`tests/bench/remote.sh`, `EXTS=sse4.1`, `NATIVE=-march=native`,
+`PIN=0`) on an Intel Celeron J1800 (Silvermont / Bay Trail, 2 cores / 2
+threads, 2.41–2.58 GHz, SSE4.2, no AVX; Linux 6.5.9-t2), master `a40db02`, gcc
+6.3.0, best of 2. Levels: gcc's default is `-march=x86-64` (SSE2), matching
+rivr's x86-64 baseline; the extension columns compare rivr `+sse4.1` against
+gcc `-O3 -march=native` (SSE4.2, POPCNT; `nn16` C side skipped because gcc
+6.3 lacks `_Float16`):
+
+| benchmark | rivr `-O2` (scalar / vec) | gcc `-O2` | vs gcc | rivr `+sse4.1` | gcc `-O3` native | vs gcc |
+|-----------|--------------------------:|----------:|-------:|---------------:|-----------------:|-------:|
+| SHA-256 (MB/s) | 69.6 | 60.6 | 1.15x | | | |
+| Dhrystone (DMIPS) | 27100 | 7834 | 3.46x | | | |
+| CoreMark workloads (iter/s) | 9345 / 9335 | 9228 | 1.01x | 9327 | 9387 | 0.99x |
+| Richards (ms, lower is better) | 138.7 / 139.1 | 144.2 | 1.04x | 139.0 | 135.6 | 0.98x |
+| SciMark composite (MFLOPS) | 517 / 569 | 510 | 1.12x | 569 | 607 | 0.94x |
+| LINPACK 500-u (MFLOPS) | 460 / 600 | 468 | 1.28x | 600 | 708 | 0.85x |
+| UTF-8 valid ASCII (MB/s) | 946 / 5037 | 824 | 6.11x | 5005 | 818 | 6.12x |
+| UTF-8 count (MB/s) | 694 / 9688 | 467 | 20.75x | 10058 | 806 | 12.48x |
+| Adler-32 sums (MB/s) | 746 / 986 | 618 | 1.60x | 479 | 358 | 1.34x |
+| image rgba-y (Mpixel/s) | 258 / 461 | 277 | 1.66x | 316 | 399 | 0.79x |
+| image planar-y (Mpixel/s) | 301 / 859 | 280 | 3.07x | 922 | 527 | 1.75x |
+| image ycbcr (Mpixel/s) | 137 / 138 | 139 | 0.99x | 77 | 176 | 0.44x |
+| image blend (Mpixel/s) | 233 / 918 | 236 | 3.89x | 842 | 351 | 2.40x |
+| image adds (Mpixel/s) | 529 / 1618 | 468 | 3.46x | 1593 | 1280 | 1.24x |
+| image thresh (Mpixel/s) | 743 / 2230 | 528 | 4.22x | 2226 | 2179 | 1.02x |
+| image blur (Mpixel/s) | 151 / 574 | 212 | 2.71x | 359 | 256 | 1.40x |
+| image sobel (Mpixel/s) | 135 / 517 | 123 | 4.20x | 432 | 253 | 1.71x |
+
+Note: on Silvermont, SSE4.1 `pmulld` has 10-cycle latency / 5-cycle throughput,
+so both rivr `+sse4.1` and gcc `-O3 -march=native` slow down on 32-bit integer
+multiplies (`adler32 sums` drops from 986 to 479 MB/s in rivr and 618 to 358 in
+gcc; `image` `rgba-y`/`ycbcr`/`blur` are faster with SSE2 `vec`).
+
 ### Intel Core Ultra 5 125U
 
 `make bench` (`tests/bench/remote.sh`, `EXTS=avx2`) on a ThinkPad with an
