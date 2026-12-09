@@ -269,6 +269,9 @@ struct Alpha : Target {
   bool remat(const MInst& m) override {
     return m.nd == 1 && ((m.nu == 1 && (m.op == LDA || m.op == LDAH) && m.r[1] == ZERO) || (m.op == P_GP && !m.nu));
   }
+  u32 rematCost(const MInst& m) override {
+    return m.op == P_LA || m.op == P_LAF || (m.flags & MF_DATA) ? 2 : 1;
+  }
   // li sequences, addresses, constants (aux 1: a load from the pool)
   bool invariant(const MInst& m) override {
     switch (m.op) {

@@ -33,7 +33,10 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
 }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e, bool i) : ISel(m, fn, out), exts(e), ieee(i) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e, bool i) : ISel(m, fn, out), exts(e), ieee(i) {
+    foldsData = true;
+    findLoops();
+  }
 
   u32 exts;     // Ext bits
   bool ieee;    // -mieee: software completion
@@ -152,10 +155,13 @@ struct Sel : ISel {
     }
     case ::Op::Global:
     case ::Op::Func: {
+      if (u32 s = dataReg(i))
+        return s;
       u32 t = newV();
       MInst m = mI(i->op == ::Op::Func ? P_LAF : P_LA, t, gp(), 0);
       m.sym = (u32)i->imm;
       put(m);
+      dataDef(i, t);
       return t;
     }
     default: return v(i);
@@ -413,8 +419,9 @@ struct Sel : ISel {
     return x->op == ::Op::Shl && isC(x->args[1]) && (x->args[1]->imm == 2 || x->args[1]->imm == 3);
   }
 
-  // base + 16-bit displacement, no indexed mode
+  // base + 16-bit displacement, no indexed mode; gp-relative ldah + access for globals outside loops
   bool dispOk(i64 d) override { return fits16(d); }
+  bool dataFold(Inst*, i64, u32) override { return !curInLoop(); }
 
   // a global's data plus a constant from gp in one ldah and the access (MF_DATA)
   void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
@@ -423,7 +430,7 @@ struct Sel : ISel {
       m.r[bi] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
-    } else if (r.base->op == ::Op::Global) {
+    } else if (r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
       m.r[bi] = gp();
       m.flags = MF_DATA;
       m.sym = (u32)r.base->imm;

@@ -625,6 +625,50 @@ Inst* ISel::peelData(Inst* a, i64& d, bool top) {
   return x;
 }
 
+void ISel::findLoops() {
+  u32 nb = f.blocks.n;
+  inLoop.resize(nb);
+  if (!nb)
+    return;
+  Vec<u8> st;
+  st.resize(nb);
+  Vec<u32> stk, cur, work;
+  stk.push(0);
+  cur.push(0);
+  st[0] = 1;
+  while (stk.n) {
+    u32 u = stk.back();
+    Vec<Block*>& succs = f.blocks[u]->succs;
+    if (cur.back() < succs.n) {
+      u32 v = succs[cur.back()++]->id;
+      if (!st[v]) {
+        st[v] = 1;
+        stk.push(v);
+        cur.push(0);
+      } else if (st[v] == 1) {
+        inLoop[v] = 1;
+        if (u != v && !inLoop[u]) {
+          inLoop[u] = 1;
+          work.push(u);
+        }
+        while (work.n) {
+          u32 w = work.back();
+          work.pop();
+          for (Block* p : f.blocks[w]->preds)
+            if (p->id != v && (p->id != 0 || v == 0) && !inLoop[p->id]) {
+              inLoop[p->id] = 1;
+              work.push(p->id);
+            }
+        }
+      }
+    } else {
+      st[u] = 2;
+      stk.pop();
+      cur.pop();
+    }
+  }
+}
+
 void ISel::dataUse(Inst* g, u32 c) {
   u32 k = (u32)g->imm;
   if (gMark[k] != stretch) {

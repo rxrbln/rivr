@@ -38,51 +38,6 @@ struct Sel : ISel {
   bool w64;
   u32 ext;  // Ext
   u32 W;    // word bits
-  Vec<u8> inLoop;
-
-  void findLoops() {
-    u32 nb = f.blocks.n;
-    inLoop.resize(nb);
-    if (!nb)
-      return;
-    Vec<u8> st;
-    st.resize(nb);
-    Vec<u32> stk, cur, work;
-    stk.push(0);
-    cur.push(0);
-    st[0] = 1;
-    while (stk.n) {
-      u32 u = stk.back();
-      Vec<Block*>& succs = f.blocks[u]->succs;
-      if (cur.back() < succs.n) {
-        u32 v = succs[cur.back()++]->id;
-        if (!st[v]) {
-          st[v] = 1;
-          stk.push(v);
-          cur.push(0);
-        } else if (st[v] == 1) {
-          inLoop[v] = 1;
-          if (u != v && !inLoop[u]) {
-            inLoop[u] = 1;
-            work.push(u);
-          }
-          while (work.n) {
-            u32 w = work.back();
-            work.pop();
-            for (Block* p : f.blocks[w]->preds)
-              if (p->id != v && (p->id != 0 || v == 0) && !inLoop[p->id]) {
-                inLoop[p->id] = 1;
-                work.push(p->id);
-              }
-          }
-        }
-      } else {
-        st[u] = 2;
-        stk.pop();
-        cur.pop();
-      }
-    }
-  }
 
   u32 count = 0;  // the register of the counted loops (CountSet, CountBr)
   u32 counter() {
@@ -269,7 +224,7 @@ struct Sel : ISel {
   bool intStore = false;
   u32 indexShifts(u32 size) override { return intStore ? 0 : ISel::indexShifts(size); }
   // fold single/pair global accesses outside loops into ldil + memop (1..4 byte int only)
-  bool dataFold(Inst*, i64, u32 size) override { return !inLoop[(u32)(cb - &mf.blocks[0])] && size <= 4; }
+  bool dataFold(Inst*, i64, u32 size) override { return !curInLoop() && size <= 4; }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);

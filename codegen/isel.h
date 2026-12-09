@@ -239,6 +239,9 @@ struct ISel {
   virtual bool dataFold(Inst* g, i64 d, u32 size) { return false; }
   virtual bool dataNear(i64 d, u32 size) { return dispOk(d); }
   Vec<u32> gMark, gCost, gReg;  // by global: its stretch, cost, shared register
+  Vec<u8> inLoop;               // by block: inside a loop (populated by findLoops)
+  void findLoops();
+  bool curInLoop() const { return inLoop[(u32)(cb - &mf.blocks[0])] != 0; }
   u32 stretch = 0;
   // constant terms down to a global, taken whole
   Inst* peelData(Inst* a, i64& d, bool top);
