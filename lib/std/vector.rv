@@ -1,4 +1,4 @@
-// rivr - std.vec: a growable array of values (C++'s vector) and an in-place
+// rivr - std.vector: a growable array of values (C++'s vector) and an in-place
 // sort of arrays, on std.sys (alloc, free)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
@@ -30,7 +30,7 @@ pub struct Vec<T> {
             return;
         *T q = alloc(c as i64 * sizeof(T) as i64) as *T;
         if (q == null)
-            throw "std.vec: out of memory";
+            throw "std.vector: out of memory";
         for (isize i = 0; i < n; i += 1)
             q[i] = p[i];
         free(p as *u8);

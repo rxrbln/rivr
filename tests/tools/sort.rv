@@ -1,4 +1,4 @@
-// flags: lib/std/string.rv lib/std/vec.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
 
 // driver: tests/tools/sort.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)

@@ -3235,7 +3235,7 @@ Working end to end on all targets:
   `protect`, `unmap`), `std.str` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `lib/std/`; `std.string`
   (`lib/std/string.rv`, see Strings below), `std.fmt` (`lib/std/fmt.rv`,
   printf into a `String`, see "Formatting into strings"), `std.regex` (`lib/std/regex.rv`, see
-  "Regular expressions"), `std.bufio`, `std.args`, `std.vec` and `std.errno`
+  "Regular expressions"), `std.bufio`, `std.args`, `std.vector` and `std.errno`
   (see "Tools' library") are added by the programs that use them. Those use the
   target's Linux system call numbers from `lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
@@ -8095,7 +8095,7 @@ fn isize main() {
   `Writer w(fd)` buffers `byte`, `bytes` and `put(Str)` (larger writes go
   directly), writes partial writes on, keeps the first error in `w.err`
   and flushes in `flush()` and its destructor. `std.args`
-  (`lib/std/args.rv`, on `std.string` and `std.vec`): a program
+  (`lib/std/args.rv`, on `std.string` and `std.vector`): a program
   declares each option once, with the place of its value and its help
   (as Go's `flag` package), and gets parsing, values, messages and
   `--help`:
@@ -8136,7 +8136,7 @@ fn isize main() {
   were given. `tests/options.rv` (its driver `tests/options.sh`) checks
   the kinds, clusters, abbreviations, aliases, `--`, every message and
   the generated help; its messages are those of glibc's `getopt_long`
-  on the same table. `std.vec` (`lib/std/vec.rv`): `Vec<T>`
+  on the same table. `std.vector` (`lib/std/vector.rv`): `Vec<T>`
   (`push`, `at`, `data`, `len`, `reserve`, `truncate`; doubling) and
   `sort(a, n, less)`, merge sort (von Neumann 1945; Knuth, TAOCP vol. 3,
   5.2.4): stable, O(n log n) comparisons, runs of up to 16 by insertion, a
@@ -8168,7 +8168,7 @@ fn isize main() {
   `strnumcmp`), `-f`, `-u` (the first of an equal run), `-s`, `-z`,
   `-t SEP`, `-k F[,F2]` with the key letters `n`, `r`, `f`, `-o FILE`;
   the last resort a byte comparison of whole lines (not with `-s`, `-u`).
-  Each line's key (and number) is found once; `std.vec`'s merge sort.
+  Each line's key (and number) is found once; `std.vector`'s merge sort.
   44 cases match GNU sort's output (coreutils 9.12), messages and exit
   status 2. Not yet: character positions in keys, `-b`, `-g`, `-M`,
   `-h`, `-V`, merging (`-m`), external sorting.
