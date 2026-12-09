@@ -471,6 +471,29 @@ bool Opt::privateObject(Inst* obj) {
   return globalPrivate((u32)obj->imm);
 }
 
+// decomposes base + ((idx + c) << sh) + d for relative-offset alias checks
+static bool addrIndexed(Inst* a, Inst*& base, Inst*& idx, u32& sh, i64& off) {
+  a = addrBase(a, off);
+  if (a->op != Op::Add)
+    return false;
+  u32 s = a->args[0]->op == Op::Shl && a->args[1]->op != Op::Shl ? 1 : 0;
+  Inst *b = a->args[s], *ix = a->args[1 - s];
+  u32 k = 0;
+  if (ix->op == Op::Shl && ix->args[1]->op == Op::Const && ix->args[1]->imm >= 0 && ix->args[1]->imm <= 8) {
+    k = (u32)ix->args[1]->imm;
+    ix = ix->args[0];
+  }
+  i64 c = 0;
+  ix = addrBase(ix, c);
+  if (c < -(1ll << 20) || c > (1ll << 20) || off < -(1ll << 28) || off > (1ll << 28))
+    return false;
+  base = b;
+  idx = ix;
+  sh = k;
+  off += c << k;
+  return true;
+}
+
 // whether a store of n bytes at address s (n 0: unknown) may write the
 // bytes a load of m bytes at address l reads
 // at: the store's block, for slots private only before their escape
@@ -489,6 +512,12 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
   bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
   if (same)
     return !n || !m || (ds < dl + (i64)m && dl < ds + (i64)n);
+  Inst *b1, *b2, *i1, *i2;
+  u32 s1, s2;
+  i64 o1, o2;
+  if (addrIndexed(s, b1, i1, s1, o1) && addrIndexed(l, b2, i2, s2, o2) && i1 == i2 && s1 == s2 &&
+      (b1 == b2 || (b1->op == b2->op && (b1->op == Op::Slot || b1->op == Op::Global) && b1->imm == b2->imm)))
+    return !n || !m || (o1 < o2 + (i64)m && o2 < o1 + (i64)n);
   return classesAlias(M, cs, cl);
 }
 

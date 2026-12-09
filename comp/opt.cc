@@ -1068,16 +1068,28 @@ bool Opt::reassociateByRank() {
         std::swap(ls[p], ls[q]);
       if (ls.n < 2 || (ls.n == 2 && !distributes(ls[0]->op, r->op)))
         continue;
-      bool phi = false;
+      bool phi = false, hasPhi = !fa && b->insts.n && b->insts[0]->op == Op::Phi;
       for (Inst* x : ls)
         phi |= x->op == Op::Phi;
-      if (phi)
+      if (phi || hasPhi)
         feeds(r, st);
-      // leaves complete at their rank, a recurrence's phi the latest; the tree's height
+      // leaves complete at their rank, values fed by a recurrence's phis later
+      // in order of their depth from those phis; the tree's height
+      auto depFed = [&](auto& self, Inst* x, u32 dep) -> bool {
+        if (x->op == Op::Phi)
+          return x->id < fedAt.n && fedAt[x->id] == stamp;
+        if (x->bb != b || x->op == Op::Load || !isPure(x) || dep > 16)
+          return false;
+        for (Inst* a : x->args)
+          if (self(self, a, dep + 1))
+            return true;
+        return false;
+      };
       u64 late = 0, h = 0;
       for (Inst* x : ls)
         late = rankOf(x) > late ? rankOf(x) : late;
-      auto at = [&](Inst* x) { return x->op == Op::Phi && fedAt[x->id] == stamp ? late + ls.n : rankOf(x); };
+      auto isFed = [&](Inst* x) { return (phi || hasPhi) && depFed(depFed, x, 0); };
+      auto at = [&](Inst* x) { return isFed(x) ? late + ls.n + (rankOf(x) & 0xffffffffu) : rankOf(x); };
       u32 lo = 0;
       while (treeAt[b->insts[lo]->id] != tree)
         lo++;
@@ -1097,8 +1109,8 @@ bool Opt::reassociateByRank() {
       bool factored = factor(r->op, ls, b, j, r->loc);
       key.resize(f->nextId);
       for (Inst* x : ls)
-        key[x->id] = isC(x) ? ~0ull : x->op == Op::Phi && fedAt[x->id] == stamp ? ~0ull - 1
-                                                                                : rankOf(x);
+        key[x->id] = isC(x) ? ~0ull : isFed(x) ? (1ull << 62) | rankOf(x)
+                                               : rankOf(x);
       sorted.clear();
       for (Inst* x : ls)
         sorted.push(x);
@@ -1111,12 +1123,21 @@ bool Opt::reassociateByRank() {
         continue;
       // a recurrence's or with registers to spare; else not more leaves live
       // at once (a factored tree is already rewritten in place)
-      bool rec = false;
+      bool rec = false, loopRec = false;
       for (Inst* x : ls)
         rec |= x->op == Op::Phi && fedAt[x->id] == stamp;
+      if (hasPhi && !rec)
+        for (Inst* p : b->insts) {
+          if (p->op != Op::Phi)
+            break;
+          if (!p->dead && fedAt[p->id] == stamp) {
+            loopRec = true;
+            break;
+          }
+        }
       if (fa && !rec)
         continue;
-      if (!factored && !rec && M.addr.intRegs < 24 &&
+      if (!factored && !rec && !loopRec && M.addr.intRegs < 24 &&
           liveLeaves(sorted, b, lo, k, true) > liveLeaves(ls, b, lo, k, false))
         continue;
       Inst* acc = sorted[0];

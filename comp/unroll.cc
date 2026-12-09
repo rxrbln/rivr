@@ -192,9 +192,22 @@ struct Unroller {
         return false;
     return true;
   }
+  // exact trip count when both bounds are constants and i0 < n, else 0
+  u64 constTrips() {
+    Inst* i0 = iv->args[pk];
+    i64 ok = 0;
+    if (i0->op != Op::Const || n->op != Op::Const || !foldBinary(lt, IT_W, i0->imm, n->imm, M.wordBits, ok) || !ok)
+      return 0;
+    u64 mask = M.wordBits >= 64 ? ~0ull : (1ull << M.wordBits) - 1;
+    u64 d = ((u64)n->imm - (u64)i0->imm) & mask;
+    return ((d - 1) >> log2u((u64)step)) + 1;
+  }
+
   // i0 < n holds on entry: a branch on it into H or a dominator of P, the
   // blocks between entered only from their dominator or over back edges
   bool guarded(Inst* i0) {
+    if (constTrips())
+      return true;
     for (Block *c = H, *d = P;; c = d, d = f->blocks[(u32)idom[d->id]]) {
       Inst* t = d->term();
       if (c != H && !onlyFrom(c, d))
@@ -524,14 +537,161 @@ struct Unroller {
     for (Block* b : body)
       b->rem = true;
   }
+
+  // exact in-place unrolling when the trip count is a known multiple of K:
+  // no entry guard, remainder loop, or extra counter
+  void transformExact(u32 K) {
+    loc = L->term()->loc;
+    for (Block* b : body)
+      for (u32 k = 0; k < b->insts.n;) {
+        Inst* c = b->insts[k];
+        if (c->dead || c->op != Op::Const) {
+          k++;
+          continue;
+        }
+        b->insts.erase(k);
+        c->bb = P;
+        P->insts.insert(P->insts.n - 1, c);
+      }
+    Vec<Inst*> outs;
+    Vec<Vec<Inst*>> outUsers;
+    for (Block* b : body)
+      for (Inst* v : b->insts) {
+        if (v->dead || v == b->term())
+          continue;
+        Vec<Inst*> users;
+        for (Inst* u : v->users)
+          if (!inLoop(u)) {
+            bool seen = false;
+            for (Inst* w : users)
+              seen |= w == u;
+            if (!seen)
+              users.push(u);
+          }
+        if (users.n) {
+          outs.push(v);
+          outUsers.add() = std::move(users);
+        }
+      }
+    u32 at = 0;
+    while (f->blocks[at] != L)
+      at++;
+    at++;
+    Vec<u32> idx;
+    idx.resize(f->blocks.n);
+    for (u32 q = 0; q < body.n; q++)
+      idx[body[q]->id] = q;
+    Vec<Inst*> map, hv;
+    map.resize(f->nextId);
+    for (Block* b : body)
+      for (Inst* x : b->insts)
+        if (!x->dead)
+          map[x->id] = x;
+    auto mapped = [&](Inst* a) { return inLoop(a) && a->id < map.n && map[a->id] ? map[a->id] : a; };
+    Inst* lt0 = L->term();
+    removeUser(lt0->args[0], lt0);
+    lt0->args.clear();
+    lt0->dead = true;
+    L->insts.pop();
+    L->succs.clear();
+    Block *prevL = L, *firstCb = nullptr;
+    Vec<Block*> cb;
+    for (u32 j = 1; j < K; j++) {
+      hv.clear();
+      for (Inst* x : H->insts)
+        if (!x->dead && x->op == Op::Phi)
+          hv.push(mapped(x->args[lk]));
+      cb.clear();
+      for (u32 q = 0; q < body.n; q++) {
+        Block* nb = block(at);
+        nb->rem = true;
+        cb.push(nb);
+      }
+      u32 q = 0;
+      for (Inst* x : H->insts)
+        if (!x->dead && x->op == Op::Phi) {
+          map.resize(f->nextId);
+          map[x->id] = hv[q++];
+        }
+      for (u32 b = 0; b < body.n; b++)
+        for (Inst* x : body[b]->insts) {
+          if (x->dead || (body[b] == H && x->op == Op::Phi))
+            continue;
+          Inst* c = clone(x, cb[b]);
+          map.resize(f->nextId);
+          map[x->id] = c;
+        }
+      for (u32 b = 0; b < body.n; b++) {
+        Block* o = body[b];
+        for (Inst* x : o->insts) {
+          if (x->dead || (o == H && x->op == Op::Phi))
+            continue;
+          Inst* c = map[x->id];
+          for (Inst* a : x->args)
+            addArg(c, mapped(a));
+          for (u32 t = 0; t < countof(c->tgt); t++)
+            if (c->tgt[t])
+              c->tgt[t] = cb[idx[c->tgt[t]->id]];
+        }
+        if (o != H)
+          for (Block* p : o->preds)
+            cb[b]->preds.push(cb[idx[p->id]]);
+        if (o != L)
+          for (Block* s : o->succs)
+            cb[b]->succs.push(cb[idx[s->id]]);
+      }
+      if (prevL == L)
+        firstCb = cb[0];
+      else
+        br(prevL, cb[0]);
+      prevL = cb[idx[L->id]];
+    }
+    br(L, firstCb);
+    Inst* nt = make(prevL, Op::CondBr, IT_VOID, mapped(cmp));
+    nt->tgt[0] = cont ? H : X;
+    nt->tgt[1] = cont ? X : H;
+    prevL->succs.push(nt->tgt[0]);
+    prevL->succs.push(nt->tgt[1]);
+    replace(H->preds, L, prevL);
+    replace(X->preds, L, prevL);
+    for (Inst* x : H->insts) {
+      if (x->dead || x->op != Op::Phi)
+        continue;
+      Inst *old = x->args[lk], *nv = mapped(old);
+      if (nv != old) {
+        removeUser(old, x);
+        x->args[lk] = nv;
+        nv->users.push(x);
+      }
+    }
+    for (u32 q = 0; q < outs.n; q++) {
+      Inst *v = outs[q], *nv = mapped(v);
+      if (nv == v)
+        continue;
+      for (Inst* u : outUsers[q]) {
+        for (Inst*& a : u->args)
+          if (a == v) {
+            a = nv;
+            nv->users.push(u);
+          }
+        for (u32 k = v->users.n; k-- > 0;)
+          if (v->users[k] == u)
+            v->users.erase(k);
+      }
+    }
+    for (Block* b : body)
+      b->rem = true;
+  }
 };
 
 }  // namespace
 
 // loops of at most UNROLL_BODY operations, by the factor halved while the
 // copies exceed UNROLL_OPS operations or their pointers the registers left
-// (Davidson and Jinturkar: unrolling bounded by register pressure)
-const u32 UNROLL_BODY = 16, UNROLL_OPS = 64;
+// (Davidson and Jinturkar: unrolling bounded by register pressure); loops of
+// a known constant trip count divisible by K need no remainder and allow a
+// larger body
+const u32 UNROLL_BODY = 16, UNROLL_OPS = 64, UNROLL_CONST_BODY = 48, UNROLL_CONST_OPS = 192;
 
 bool unrollRuntime(IRModule& m, IRFunc* f) {
   if (m.unroll < 2 || m.size || m.level < 2)
@@ -546,25 +706,43 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
       dominatorTree(f, u.rpo, u.order, u.idom);
       stale = false;
     }
-    if (!h->reachable || !u.analyze(h) || u.ops > UNROLL_BODY)
+    if (!h->reachable || !u.analyze(h))
       continue;
+    u64 ctc = u.constTrips();
+    bool exact = ctc >= 2 && u.ops <= UNROLL_CONST_BODY;
+    if (!exact && u.ops > UNROLL_BODY)
+      continue;
+    u32 maxOps = exact ? UNROLL_CONST_OPS : UNROLL_OPS;
     u32 K = m.unroll;
-    if (Inst* i0 = u.iv->args[u.pk]; i0->op == Op::Const && i0->imm == 0) {
-      i64 bound = -1;
-      if ((u.n->op == Op::RemS || u.n->op == Op::RemU) && u.n->args[1]->op == Op::Const && u.n->args[1]->imm > 0)
-        bound = u.n->args[1]->imm - 1;
-      else if (u.n->op == Op::And && u.n->args[1]->op == Op::Const && u.n->args[1]->imm >= 0)
-        bound = u.n->args[1]->imm;
-      if (bound >= 0) {
-        u64 trips = bound ? ((u64)bound + (u64)u.step - 1) / (u64)u.step : 0;
-        while (K >= 2 && trips < 2 * (u64)K)
-          K /= 2;
-        if (K < 2)
+    if (!exact)
+      if (Inst* i0 = u.iv->args[u.pk]; i0->op == Op::Const && i0->imm == 0) {
+        i64 bound = -1;
+        if ((u.n->op == Op::RemS || u.n->op == Op::RemU) && u.n->args[1]->op == Op::Const && u.n->args[1]->imm > 0)
+          bound = u.n->args[1]->imm - 1;
+        else if (u.n->op == Op::And && u.n->args[1]->op == Op::Const && u.n->args[1]->imm >= 0)
+          bound = u.n->args[1]->imm;
+        if (bound >= 0) {
+          u64 trips = bound ? ((u64)bound + (u64)u.step - 1) / (u64)u.step : 0;
+          while (K >= 2 && trips < 2 * (u64)K)
+            K /= 2;
+          if (K < 2)
+            continue;
+        }
+      }
+    while (K > 2 && K * u.ops > maxOps)
+      K /= 2;
+    if (exact) {
+      while (K >= 2 && (ctc < K || (ctc % K) != 0))
+        K /= 2;
+      if (K < 2) {
+        if (u.ops > UNROLL_BODY)
           continue;
+        exact = false;
+        K = m.unroll;
+        while (K > 2 && K * u.ops > UNROLL_OPS)
+          K /= 2;
       }
     }
-    while (K > 2 && K * u.ops > UNROLL_OPS)
-      K /= 2;
     i32 room = (i32)m.addr.intRegs - loopValues(f, u.in, (m.features & FT_INDEXED) != 0);
     if (u32 rs = u.streams()) {
       while (K >= 2 && (i32)((K - 1) * rs) > room)
@@ -574,7 +752,12 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
     } else if (room < -2) {
       continue;
     }
-    u.transform(K);
+    if (exact && ctc >= K && !(ctc % K))
+      u.transformExact(K);
+    else if (u.ops <= UNROLL_BODY)
+      u.transform(K);
+    else
+      continue;
     any = stale = true;
   }
   return any;
