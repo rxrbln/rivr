@@ -1,0 +1,5093 @@
+// driver: tests/tools/sh.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// sh: minimal Bourne/POSIX/mksh-compatible command shell
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.io;
+import std.sys;
+import std.fs;
+import std.str;
+import std.string;
+import std.vector;
+import std.map;
+import std.termios;
+
+// --- string and dynamic buffer helpers (POD, safe inside Vec/Map) ---
+
+fn *u8 xalloc(i64 n) {
+    *u8 p = alloc(if (n > 0) n else 1);
+    if (p == null)
+        throw "sh: out of memory";
+    p
+}
+
+fn *u8 xalloc0(i64 n) {
+    *u8 p = xalloc(n);
+    mem_set(p, 0, n as isize);
+    p
+}
+
+fn *u8 dup_bytes(*u8 s, isize n) {
+    *u8 p = xalloc((n + 1) as i64);
+    if (n > 0)
+        mem_copy(p, s, n);
+    p[n] = 0;
+    p
+}
+
+fn *u8 dup_cstr(*u8 s) return dup_bytes(s, strlen(s) as isize);
+
+fn *u8 i64_to_cstr(i64 v) {
+    [32]u8 tmp;
+    snprintf(&tmp[0], sizeof(tmp) as isize, "%d", v);
+    dup_cstr(&tmp[0])
+}
+
+struct StrKey {
+    *u8 p;
+    isize n;
+}
+
+fn StrKey strkey(*u8 s) {
+    StrKey k = { .p = s, .n = strlen(s) as isize };
+    k
+}
+
+fn StrKey strkey_n(*u8 s, isize n) {
+    StrKey k = { .p = s, .n = n };
+    k
+}
+
+fn u64 hash_strkey(*StrKey k) {
+    u64 h = 14695981039346656037;
+    for (isize i = 0; i < k.n; i += 1)
+        h = (h ^ k.p[i] as u64) * 1099511628211;
+    h
+}
+
+fn bool eq_strkey(*StrKey a, *StrKey b) return a.n == b.n && mem_eq(a.p, b.p, a.n);
+
+// growable byte buffer with parallel quote-flag bytes (0=literal, 1=quoted, 2=expanded)
+struct ExpBuf {
+    *u8 d, q;
+    isize n, cap;
+
+    ~ExpBuf() {
+        free(d);
+        free(q);
+    }
+
+    fn reserve(isize need) {
+        if (need <= cap)
+            return;
+        isize c = max(max(need, cap * 2), 32);
+        *u8 nd = xalloc((c + 1) as i64);
+        *u8 nq = xalloc((c + 1) as i64);
+        if n > 0 {
+            mem_copy(nd, d, n);
+            mem_copy(nq, q, n);
+        }
+        nd[n] = 0;
+        nq[n] = 0;
+        free(d);
+        free(q);
+        d = nd;
+        q = nq;
+        cap = c;
+    }
+
+    fn push(u8 c, u8 fl) {
+        reserve(n + 1);
+        d[n] = c;
+        q[n] = fl;
+        n += 1;
+        d[n] = 0;
+        q[n] = 0;
+    }
+
+    fn append(*u8 s, isize k, u8 fl) {
+        if (k <= 0)
+            return;
+        reserve(n + k);
+        mem_copy(&d[n], s, k);
+        mem_set(&q[n], fl, k);
+        n += k;
+        d[n] = 0;
+        q[n] = 0;
+    }
+
+    fn append_c(*u8 s, u8 fl) {
+        append(s, strlen(s) as isize, fl);
+    }
+
+    fn clear() {
+        n = 0;
+        if (d != null)
+            d[0] = 0;
+    }
+
+    fn *u8 take_cstr() {
+        if (n == 0)
+            return dup_cstr("");
+        dup_bytes(d, n)
+    }
+}
+
+fn free_cstr_vec(*Vec<*u8> v) {
+    for (isize i = 0; i < v.len(); i += 1)
+        free(*v.at(i));
+    v.clear();
+}
+
+fn bool cstr_less(**u8 a, **u8 b) return strcmp(*a, *b) < 0;
+
+fn bool is_name_start(u8 c) return is_alpha(c) || c == '_';
+fn bool is_name_char(u8 c) return is_alnum(c) || c == '_';
+
+fn bool is_valid_name(*u8 s, isize n) {
+    if (n <= 0 || !is_name_start(s[0]))
+        return false;
+    for (isize i = 1; i < n; i += 1)
+        if (!is_name_char(s[i]))
+            return false;
+    true
+}
+
+// --- shell glob pattern matching (*, ?, [...]) ---
+
+fn bool glob_match(*u8 pat, isize pn, *u8 str, isize sn) {
+    isize pi = 0, si = 0, star_p = -1, star_s = 0;
+    while si < sn {
+        if pi < pn && pat[pi] == '\\' && pi + 1 < pn {
+            if pat[pi + 1] == str[si] {
+                pi += 2;
+                si += 1;
+                continue;
+            }
+        } else if pi < pn && pat[pi] == '?' {
+            pi += 1;
+            si += 1;
+            continue;
+        } else if pi < pn && pat[pi] == '*' {
+            star_p = pi;
+            star_s = si;
+            pi += 1;
+            continue;
+        } else if pi < pn && pat[pi] == '[' {
+            isize j = pi + 1;
+            bool neg = false;
+            if j < pn && (pat[j] == '!' || pat[j] == '^') {
+                neg = true;
+                j += 1;
+            }
+            bool matched = false;
+            bool first = true;
+            u8 c = str[si];
+            while j < pn && (pat[j] != ']' || first) {
+                first = false;
+                u8 lo = pat[j];
+                if lo == '\\' && j + 1 < pn {
+                    j += 1;
+                    lo = pat[j];
+                }
+                if j + 2 < pn && pat[j + 1] == '-' && pat[j + 2] != ']' {
+                    u8 hi = pat[j + 2];
+                    j += 3;
+                    if (c >= lo && c <= hi)
+                        matched = true;
+                } else {
+                    if (c == lo)
+                        matched = true;
+                    j += 1;
+                }
+            }
+            if j < pn && pat[j] == ']' {
+                if matched != neg {
+                    pi = j + 1;
+                    si += 1;
+                    continue;
+                }
+            } else if pat[pi] == str[si] {
+                pi += 1;
+                si += 1;
+                continue;
+            }
+        } else if pi < pn && pat[pi] == str[si] {
+            pi += 1;
+            si += 1;
+            continue;
+        }
+        if star_p >= 0 {
+            pi = star_p + 1;
+            star_s += 1;
+            si = star_s;
+            continue;
+        }
+        return false;
+    }
+    while (pi < pn && pat[pi] == '*')
+        pi += 1;
+    pi == pn
+}
+
+fn bool glob_match_cstr(*u8 pat, *u8 str) {
+    glob_match(pat, strlen(pat) as isize, str, strlen(str) as isize)
+}
+
+// build a glob pattern string from ExpBuf (escaping quoted metacharacters)
+fn bool expbuf_has_glob(*ExpBuf b) {
+    for (isize i = 0; i < b.n; i += 1) {
+        if b.q[i] != 1 {
+            u8 c = b.d[i];
+            if (c == '*' || c == '?' || c == '[')
+                return true;
+        }
+    }
+    false
+}
+
+fn glob_dir_recurse(*u8 dir, *u8 pat, isize pn, *Vec<*u8> out) {
+    // find next '/' segment in pat
+    isize sl = 0;
+    while (sl < pn && pat[sl] != '/')
+        sl += 1;
+    bool has_more = sl < pn;
+    *u8 seg = pat;
+    isize segn = sl;
+
+    // check if this segment has any unescaped glob characters
+    bool has_meta = false;
+    for (isize i = 0; i < segn; i += 1) {
+        if seg[i] == '\\' && i + 1 < segn {
+            i += 1;
+            continue;
+        }
+        if seg[i] == '*' || seg[i] == '?' || seg[i] == '[' {
+            has_meta = true;
+            break;
+        }
+    }
+
+    if !has_meta {
+        String lit;
+        for (isize i = 0; i < segn; i += 1) {
+            if (seg[i] == '\\' && i + 1 < segn)
+                i += 1;
+            lit.push(seg[i]);
+        }
+        String next;
+        if (dir[0] != 0)
+            next.append_c(dir);
+        next.append_bytes(lit.c(), lit.len());
+        if has_more {
+            next.push('/');
+            isize rest_start = sl + 1;
+            while rest_start < pn && pat[rest_start] == '/' {
+                next.push('/');
+                rest_start += 1;
+            }
+            if rest_start >= pn {
+                Stat st;
+                if (stat(next.c(), &st) == 0 && st.is_dir())
+                    out.push(dup_bytes(next.c(), next.len()));
+            } else {
+                glob_dir_recurse(next.c(), &pat[rest_start], pn - rest_start, out);
+            }
+        } else {
+            Stat st;
+            if (lstat(next.c(), &st) == 0)
+                out.push(dup_bytes(next.c(), next.len()));
+        }
+        return;
+    }
+
+    *u8 open_dir = if (dir[0] != 0) dir else ".";
+    Dir d(open_dir);
+    if (!d.ok())
+        return;
+    Vec<*u8> names;
+    *u8 name = null;
+    u8 dtype = 0;
+    while d.next(&name, &dtype) {
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+            continue;
+        if (name[0] == '.' && seg[0] != '.')
+            continue;
+        if (glob_match(seg, segn, name, strlen(name) as isize))
+            names.push(dup_cstr(name));
+    }
+    sort(names.data(), names.len(), cstr_less);
+
+    for (isize i = 0; i < names.len(); i += 1) {
+        String next;
+        if (dir[0] != 0)
+            next.append_c(dir);
+        next.append_c(*names.at(i));
+        if has_more {
+            next.push('/');
+            isize rest_start = sl + 1;
+            while rest_start < pn && pat[rest_start] == '/' {
+                next.push('/');
+                rest_start += 1;
+            }
+            Stat st;
+            if stat(next.c(), &st) == 0 && st.is_dir() {
+                if (rest_start >= pn)
+                    out.push(dup_bytes(next.c(), next.len()));
+                else
+                    glob_dir_recurse(next.c(), &pat[rest_start], pn - rest_start, out);
+            }
+        } else {
+            out.push(dup_bytes(next.c(), next.len()));
+        }
+        free(*names.at(i));
+    }
+}
+
+fn glob_expand_buf(*ExpBuf b, *Vec<*u8> out) {
+    if !expbuf_has_glob(b) {
+        out.push(b.take_cstr());
+        return;
+    }
+    String pat;
+    for (isize i = 0; i < b.n; i += 1) {
+        u8 c = b.d[i];
+        if (b.q[i] == 1 && (c == '*' || c == '?' || c == '[' || c == '\\'))
+            pat.push('\\');
+        pat.push(c);
+    }
+    Vec<*u8> matches;
+    if pat.len() > 0 && pat.at(0) == '/' {
+        isize s = 0;
+        while (s < pat.len() && pat.at(s) == '/')
+            s += 1;
+        String root;
+        for (isize i = 0; i < s; i += 1)
+            root.push('/');
+        if (s < pat.len())
+            glob_dir_recurse(root.c(), &pat.c()[s], pat.len() - s, &matches);
+    } else {
+        glob_dir_recurse("", pat.c(), pat.len(), &matches);
+    }
+    if (matches.len() == 0)
+        out.push(b.take_cstr());
+    else
+        for (isize i = 0; i < matches.len(); i += 1)
+            out.push(*matches.at(i));
+}
+
+// --- AST definitions ---
+
+enum u8 RedirKind {
+    In,       // <
+    Out,      // >
+    Append,   // >>
+    Clobber,  // >|
+    DupOut,   // >&
+    DupIn,    // <&
+    HereDoc,  // << / <<-
+    HereStr,  // <<<
+    BothOut,  // &>
+}
+
+struct Redir {
+    RedirKind kind;
+    i64 fd;
+    *u8 word;        // target word or heredoc body
+    bool quoted;     // heredoc delimiter was quoted (no expansion)
+    bool strip_tab;  // <<-
+    *Redir next;
+}
+
+enum u8 NodeKind {
+    Simple,
+    Pipeline,
+    And,
+    Or,
+    Seq,
+    Bg,
+    Subshell,
+    Brace,
+    If,
+    While,
+    Until,
+    For,
+    Case,
+    FuncDef,
+    Cond,
+}
+
+struct CaseItem {
+    **u8 pats;
+    isize npats;
+    *Node body;
+    *CaseItem next;
+}
+
+struct Node {
+    NodeKind kind;
+    *Node left, right, third;  // Seq/And/Or/Bg; If(cond, then, else); While/Until(cond, body)
+    **u8 words;                // Simple words, For words, Cond tokens
+    isize nwords;
+    *u8 name;     // For var name, FuncDef name, Case word
+    bool negate;  // Pipeline !
+    *Node next;   // Pipeline stages chain
+    *Redir redirs;
+    *CaseItem cases;
+    bool keep;  // owned by function table
+}
+
+fn *Node new_node(NodeKind k) {
+    *Node n = xalloc0(sizeof(Node) as i64) as *Node;
+    n.kind = k;
+    n
+}
+
+fn free_redirs(*Redir r) {
+    while r != null {
+        *Redir nx = r.next;
+        free(r.word);
+        free(r as *u8);
+        r = nx;
+    }
+}
+
+fn free_node(*Node n) {
+    if (n == null || n.keep)
+        return;
+    free_node(n.left);
+    free_node(n.right);
+    free_node(n.third);
+    free_node(n.next);
+    if n.words != null {
+        for (isize i = 0; i < n.nwords; i += 1)
+            free(n.words[i]);
+        free(n.words as *u8);
+    }
+    free(n.name);
+    free_redirs(n.redirs);
+    *CaseItem ci = n.cases;
+    while ci != null {
+        *CaseItem nx = ci.next;
+        if ci.pats != null {
+            for (isize i = 0; i < ci.npats; i += 1)
+                free(ci.pats[i]);
+            free(ci.pats as *u8);
+        }
+        free_node(ci.body);
+        free(ci as *u8);
+        ci = nx;
+    }
+    free(n as *u8);
+}
+
+// --- Shell state ---
+
+struct Var {
+    *u8 val;
+    bool exported, readonly;
+}
+
+struct SavedVar {
+    *u8 name;
+    bool had_prev;
+    *u8 prev_val;
+    bool prev_exported, prev_readonly;
+}
+
+struct LocalFrame {
+    *SavedVar items;
+    isize n, cap;
+}
+
+struct SavedFd {
+    i64 orig_fd, saved_fd;
+}
+
+struct Shell {
+    *Map<StrKey, Var> vars;
+    *Map<StrKey, *Node> funcs;
+    *Map<StrKey, *u8> aliases;
+    Vec<*u8> args;  // positional parameters $1..$N
+    Vec<LocalFrame> locals;
+    Vec<i64> bg_pids;
+    *u8 arg0;
+    i64 last_status, last_bg_pid;
+    i64 loop_depth, fn_depth;
+    i64 break_n, cont_n;
+    bool returning, exiting;
+    bool opt_e, opt_x, opt_u;
+    bool interactive;
+
+    Shell(*Map<StrKey, Var> v, *Map<StrKey, *Node> f, *Map<StrKey, *u8> a) {
+        vars = v;
+        funcs = f;
+        aliases = a;
+        arg0 = dup_cstr("sh");
+    }
+
+    fn *u8 get_var(*u8 name) {
+        StrKey k = strkey(name);
+        *Var v = vars.get(&k);
+        if (v == null) null else v.val
+    }
+
+    fn bool is_readonly(*u8 name) {
+        StrKey k = strkey(name);
+        *Var v = vars.get(&k);
+        v != null && v.readonly
+    }
+
+    fn record_local(*u8 name) {
+        if (locals.len() == 0)
+            return;
+        *LocalFrame f = locals.at(locals.len() - 1);
+        for (isize i = 0; i < f.n; i += 1)
+            if (strcmp(f.items[i].name, name) == 0)
+                return;
+        if f.n == f.cap {
+            isize nc = max(f.cap * 2, 8);
+            *SavedVar q = xalloc(nc as i64 * sizeof(SavedVar) as i64) as *SavedVar;
+            if (f.n > 0)
+                mem_copy(q as *u8, f.items as *u8, f.n * sizeof(SavedVar) as isize);
+            free(f.items as *u8);
+            f.items = q;
+            f.cap = nc;
+        }
+        *SavedVar sv = &f.items[f.n];
+        sv.name = dup_cstr(name);
+        StrKey k = strkey(name);
+        *Var v = vars.get(&k);
+        if v != null {
+            sv.had_prev = true;
+            sv.prev_val = dup_cstr(v.val);
+            sv.prev_exported = v.exported;
+            sv.prev_readonly = v.readonly;
+        } else {
+            sv.had_prev = false;
+            sv.prev_val = null;
+            sv.prev_exported = false;
+            sv.prev_readonly = false;
+        }
+        f.n += 1;
+    }
+
+    fn bool set_var(*u8 name, *u8 val, bool do_export, bool do_ro) {
+        StrKey k = strkey(name);
+        *Var existing = vars.get(&k);
+        if existing != null {
+            if existing.readonly {
+                fprintf(2, "sh: %s: is read only\n", name);
+                return false;
+            }
+            if val != null {
+                free(existing.val);
+                existing.val = dup_cstr(val);
+            }
+            if (do_export)
+                existing.exported = true;
+            if (do_ro)
+                existing.readonly = true;
+            return true;
+        }
+        *u8 nk = dup_cstr(name);
+        Var nv = {
+            .val = dup_cstr(if (val != null) val else ""),
+            .exported = do_export,
+            .readonly = do_ro,
+        };
+        vars.put(strkey(nk), nv);
+        true
+    }
+
+    fn bool unset_var(*u8 name) {
+        StrKey k = strkey(name);
+        *Var v = vars.get(&k);
+        if (v == null)
+            return true;
+        if v.readonly {
+            fprintf(2, "sh: %s: is read only\n", name);
+            return false;
+        }
+        // find key pointer to free it
+        *u8 kp = null;
+        for (isize i = 0; i < vars.capacity(); i += 1) {
+            if vars.occupied(i) && eq_strkey(vars.key_at(i), &k) {
+                kp = vars.key_at(i).p;
+                break;
+            }
+        }
+        free(v.val);
+        vars.remove(&k);
+        free(kp);
+        true
+    }
+
+    fn set_func(*u8 name, *Node body) {
+        StrKey k = strkey(name);
+        **Node old = funcs.get(&k);
+        if old != null {
+            *Node on = *old;
+            if on != null {
+                on.keep = false;
+                free_node(on);
+            }
+            *old = body;
+            body.keep = true;
+            return;
+        }
+        *u8 nk = dup_cstr(name);
+        body.keep = true;
+        funcs.put(strkey(nk), body);
+    }
+
+    fn unset_func(*u8 name) {
+        StrKey k = strkey(name);
+        **Node old = funcs.get(&k);
+        if (old == null)
+            return;
+        *u8 kp = null;
+        for (isize i = 0; i < funcs.capacity(); i += 1) {
+            if funcs.occupied(i) && eq_strkey(funcs.key_at(i), &k) {
+                kp = funcs.key_at(i).p;
+                break;
+            }
+        }
+        *Node on = *old;
+        funcs.remove(&k);
+        if on != null {
+            on.keep = false;
+            free_node(on);
+        }
+        free(kp);
+    }
+
+    fn set_alias(*u8 name, *u8 val) {
+        StrKey k = strkey(name);
+        **u8 old = aliases.get(&k);
+        if old != null {
+            free(*old);
+            *old = dup_cstr(val);
+            return;
+        }
+        *u8 nk = dup_cstr(name);
+        aliases.put(strkey(nk), dup_cstr(val));
+    }
+
+    fn bool unset_alias(*u8 name) {
+        StrKey k = strkey(name);
+        **u8 old = aliases.get(&k);
+        if (old == null)
+            return false;
+        *u8 kp = null;
+        for (isize i = 0; i < aliases.capacity(); i += 1) {
+            if aliases.occupied(i) && eq_strkey(aliases.key_at(i), &k) {
+                kp = aliases.key_at(i).p;
+                break;
+            }
+        }
+        free(*old);
+        aliases.remove(&k);
+        free(kp);
+        true
+    }
+
+    fn push_local_frame() {
+        LocalFrame f;
+        locals.push(f);
+    }
+
+    fn pop_local_frame() {
+        if (locals.len() == 0)
+            return;
+        LocalFrame f = locals.pop();
+        for (isize i = f.n - 1; i >= 0; i -= 1) {
+            *SavedVar sv = &f.items[i];
+            StrKey k = strkey(sv.name);
+            *Var cur = vars.get(&k);
+            if sv.had_prev {
+                if cur != null {
+                    free(cur.val);
+                    cur.val = sv.prev_val;
+                    cur.exported = sv.prev_exported;
+                    cur.readonly = sv.prev_readonly;
+                } else {
+                    Var nv = {
+                        .val = sv.prev_val,
+                        .exported = sv.prev_exported,
+                        .readonly = sv.prev_readonly,
+                    };
+                    vars.put(strkey(dup_cstr(sv.name)), nv);
+                }
+            } else if cur != null {
+                cur.readonly = false;
+                unset_var(sv.name);
+            }
+            free(sv.name);
+        }
+        free(f.items as *u8);
+    }
+
+    fn load_env(**u8 envp) {
+        if (envp == null)
+            return;
+        for (isize i = 0; envp[i] != null; i += 1) {
+            *u8 e = envp[i];
+            isize eq = 0;
+            while (e[eq] != 0 && e[eq] != '=')
+                eq += 1;
+            if e[eq] == '=' && eq > 0 {
+                *u8 k = dup_bytes(e, eq);
+                set_var(k, &e[eq + 1], true, false);
+                free(k);
+            }
+        }
+        if (get_var("IFS") == null)
+            set_var("IFS", " \t\n", false, false);
+        if get_var("PWD") == null {
+            [4096]u8 cwd;
+            if (getcwd(&cwd[0], sizeof(cwd) as isize) > 0)
+                set_var("PWD", &cwd[0], true, false);
+        }
+    }
+
+    fn **u8 build_envp(*Vec<*u8> extra_k, *Vec<*u8> extra_v) {
+        Vec<*u8> entries;
+        for (isize i = 0; i < vars.capacity(); i += 1) {
+            if (!vars.occupied(i))
+                continue;
+            *Var v = vars.val_at(i);
+            if (!v.exported)
+                continue;
+            *StrKey k = vars.key_at(i);
+            bool overridden = false;
+            if extra_k != null {
+                for (isize j = 0; j < extra_k.len(); j += 1) {
+                    if strcmp(*extra_k.at(j), k.p) == 0 {
+                        overridden = true;
+                        break;
+                    }
+                }
+            }
+            if (overridden)
+                continue;
+            String s;
+            s.append_bytes(k.p, k.n);
+            s.push('=');
+            s.append_c(v.val);
+            entries.push(dup_bytes(s.c(), s.len()));
+        }
+        if extra_k != null {
+            for (isize j = 0; j < extra_k.len(); j += 1) {
+                String s;
+                s.append_c(*extra_k.at(j));
+                s.push('=');
+                s.append_c(*extra_v.at(j));
+                entries.push(dup_bytes(s.c(), s.len()));
+            }
+        }
+        **u8 ep = xalloc((entries.len() + 1) as i64 * sizeof(*u8) as i64) as **u8;
+        for (isize i = 0; i < entries.len(); i += 1)
+            ep[i] = *entries.at(i);
+        ep[entries.len()] = null;
+        ep
+    }
+}
+
+fn free_envp(**u8 ep) {
+    if (ep == null)
+        return;
+    for (isize i = 0; ep[i] != null; i += 1)
+        free(ep[i]);
+    free(ep as *u8);
+}
+
+// --- Lexer ---
+
+enum u8 TokKind {
+    Eof,
+    Newline,
+    Word,
+    IoNum,
+    Semi,       // ;
+    DSemi,      // ;;
+    Amp,        // &
+    AndIf,      // &&
+    Pipe,       // |
+    OrIf,       // ||
+    LParen,     // (
+    RParen,     // )
+    Less,       // <
+    Great,      // >
+    DGreat,     // >>
+    Clobber,    // >|
+    DLess,      // <<
+    DLessDash,  // <<-
+    TLess,      // <<<
+    LessAnd,    // <&
+    GreatAnd,   // >&
+    AndGreat,   // &>
+}
+
+struct Tok {
+    TokKind kind;
+    *u8 text;
+}
+
+struct PendingHere {
+    *Redir redir;
+    *u8 delim;
+    bool strip_tab;
+}
+
+struct Lexer {
+    *u8 src;
+    isize pos, len;
+    Vec<PendingHere> heres;
+    bool has_peek;
+    Tok cur;
+    bool err;
+
+    Lexer(*u8 s, isize n) {
+        src = s;
+        len = n;
+    }
+
+    ~Lexer() {
+        if (has_peek)
+            free(cur.text);
+        for (isize i = 0; i < heres.len(); i += 1)
+            free(heres.at(i).delim);
+    }
+
+    fn u8 ch() return if (pos < len) src[pos] else 0;
+    fn u8 ch2(isize off) return if (pos + off < len) src[pos + off] else 0;
+
+    fn read_heredocs() {
+        for (isize i = 0; i < heres.len(); i += 1) {
+            *PendingHere ph = heres.at(i);
+            String body;
+            while pos < len {
+                isize ls = pos;
+                while (pos < len && src[pos] != '\n')
+                    pos += 1;
+                isize le = pos;
+                if (pos < len && src[pos] == '\n')
+                    pos += 1;
+                isize ts = ls;
+                if (ph.strip_tab)
+                    while (ts < le && src[ts] == '\t')
+                        ts += 1;
+                isize dlen = strlen(ph.delim) as isize;
+                if (le - ts == dlen && mem_eq(&src[ts], ph.delim, dlen))
+                    break;
+                body.append_bytes(&src[ts], le - ts);
+                body.push('\n');
+            }
+            ph.redir.word = dup_bytes(body.c(), body.len());
+            free(ph.delim);
+        }
+        heres.clear();
+    }
+
+    // scan $(...) or $((...)) starting at pos pointing to '('
+    fn scan_paren_sub(*String out) {
+        if pos + 1 < len && src[pos] == '(' && src[pos + 1] == '(' {
+            out.append_bytes("((", 2);
+            pos += 2;
+            isize depth = 2;
+            while pos < len && depth > 0 {
+                u8 c = src[pos];
+                if c == '\\' && pos + 1 < len {
+                    out.push(c);
+                    out.push(src[pos + 1]);
+                    pos += 2;
+                } else if c == '\'' {
+                    out.push(c);
+                    pos += 1;
+                    while pos < len && src[pos] != '\'' {
+                        out.push(src[pos]);
+                        pos += 1;
+                    }
+                    if pos < len {
+                        out.push('\'');
+                        pos += 1;
+                    }
+                } else if c == '"' {
+                    scan_dquote(out);
+                } else if c == '(' {
+                    depth += 1;
+                    out.push(c);
+                    pos += 1;
+                } else if c == ')' {
+                    depth -= 1;
+                    out.push(c);
+                    pos += 1;
+                } else {
+                    out.push(c);
+                    pos += 1;
+                }
+            }
+            return;
+        }
+        out.push('(');
+        pos += 1;
+        isize depth = 1;
+        while pos < len && depth > 0 {
+            u8 c = src[pos];
+            if c == '\\' && pos + 1 < len {
+                out.push(c);
+                out.push(src[pos + 1]);
+                pos += 2;
+            } else if c == '\'' {
+                out.push(c);
+                pos += 1;
+                while pos < len && src[pos] != '\'' {
+                    out.push(src[pos]);
+                    pos += 1;
+                }
+                if pos < len {
+                    out.push('\'');
+                    pos += 1;
+                }
+            } else if c == '"' {
+                scan_dquote(out);
+            } else if c == '#' && (pos == 0 || src[pos - 1] == ' ' || src[pos - 1] == '\t' ||
+                    src[pos - 1] == '\n' || src[pos - 1] == ';' || src[pos - 1] == '(') {
+                while (pos < len && src[pos] != '\n')
+                    pos += 1;
+            } else if c == '(' {
+                depth += 1;
+                out.push(c);
+                pos += 1;
+            } else if c == ')' {
+                depth -= 1;
+                out.push(c);
+                pos += 1;
+            } else {
+                out.push(c);
+                pos += 1;
+            }
+        }
+    }
+
+    // scan ${...} starting at pos pointing to '{'
+    fn scan_brace_sub(*String out) {
+        out.push('{');
+        pos += 1;
+        isize depth = 1;
+        while pos < len && depth > 0 {
+            u8 c = src[pos];
+            if c == '\\' && pos + 1 < len {
+                out.push(c);
+                out.push(src[pos + 1]);
+                pos += 2;
+            } else if c == '\'' {
+                out.push(c);
+                pos += 1;
+                while pos < len && src[pos] != '\'' {
+                    out.push(src[pos]);
+                    pos += 1;
+                }
+                if pos < len {
+                    out.push('\'');
+                    pos += 1;
+                }
+            } else if c == '"' {
+                scan_dquote(out);
+            } else if c == '$' && pos + 1 < len && src[pos + 1] == '(' {
+                out.push('$');
+                pos += 1;
+                scan_paren_sub(out);
+            } else if c == '{' {
+                depth += 1;
+                out.push(c);
+                pos += 1;
+            } else if c == '}' {
+                depth -= 1;
+                out.push(c);
+                pos += 1;
+            } else {
+                out.push(c);
+                pos += 1;
+            }
+        }
+    }
+
+    // scan "..." starting at pos pointing to '"'
+    fn scan_dquote(*String out) {
+        out.push('"');
+        pos += 1;
+        while pos < len && src[pos] != '"' {
+            u8 c = src[pos];
+            if c == '\\' && pos + 1 < len {
+                if src[pos + 1] == '\n' {
+                    pos += 2;
+                    continue;
+                }
+                out.push(c);
+                out.push(src[pos + 1]);
+                pos += 2;
+            } else if c == '$' && pos + 1 < len && src[pos + 1] == '(' {
+                out.push('$');
+                pos += 1;
+                scan_paren_sub(out);
+            } else if c == '$' && pos + 1 < len && src[pos + 1] == '{' {
+                out.push('$');
+                pos += 1;
+                scan_brace_sub(out);
+            } else if c == '`' {
+                scan_backtick(out);
+            } else {
+                out.push(c);
+                pos += 1;
+            }
+        }
+        if pos < len && src[pos] == '"' {
+            out.push('"');
+            pos += 1;
+        }
+    }
+
+    // scan `...` starting at pos pointing to '`'
+    fn scan_backtick(*String out) {
+        out.push('`');
+        pos += 1;
+        while pos < len && src[pos] != '`' {
+            u8 c = src[pos];
+            if c == '\\' && pos + 1 < len {
+                out.push(c);
+                out.push(src[pos + 1]);
+                pos += 2;
+            } else {
+                out.push(c);
+                pos += 1;
+            }
+        }
+        if pos < len && src[pos] == '`' {
+            out.push('`');
+            pos += 1;
+        }
+    }
+
+    fn Tok lex_one() {
+        // skip horizontal whitespace, line continuations, and comments
+        while pos < len {
+            u8 c = src[pos];
+            if (c == ' ' || c == '\t' || c == '\r')
+                pos += 1;
+            else if (c == '\\' && pos + 1 < len && src[pos + 1] == '\n')
+                pos += 2;
+            else if (c == '#')
+                while (pos < len && src[pos] != '\n')
+                    pos += 1;
+            else
+                break;
+        }
+
+        if pos >= len {
+            Tok t = { .kind = TokKind.Eof, .text = null };
+            return t;
+        }
+
+        u8 c = src[pos];
+        if c == '\n' {
+            pos += 1;
+            if (heres.len() > 0)
+                read_heredocs();
+            Tok t = { .kind = TokKind.Newline, .text = null };
+            return t;
+        }
+
+        // operators
+        if c == ';' {
+            if ch2(1) == ';' {
+                pos += 2;
+                Tok t = { .kind = TokKind.DSemi };
+                return t;
+            }
+            pos += 1;
+            Tok t = { .kind = TokKind.Semi };
+            return t;
+        }
+        if c == '&' {
+            if ch2(1) == '&' {
+                pos += 2;
+                Tok t = { .kind = TokKind.AndIf };
+                return t;
+            }
+            if ch2(1) == '>' {
+                pos += 2;
+                Tok t = { .kind = TokKind.AndGreat };
+                return t;
+            }
+            pos += 1;
+            Tok t = { .kind = TokKind.Amp };
+            return t;
+        }
+        if c == '|' {
+            if ch2(1) == '|' {
+                pos += 2;
+                Tok t = { .kind = TokKind.OrIf };
+                return t;
+            }
+            pos += 1;
+            Tok t = { .kind = TokKind.Pipe };
+            return t;
+        }
+        if c == '(' {
+            pos += 1;
+            Tok t = { .kind = TokKind.LParen };
+            return t;
+        }
+        if c == ')' {
+            pos += 1;
+            Tok t = { .kind = TokKind.RParen };
+            return t;
+        }
+        if c == '<' {
+            if ch2(1) == '<' {
+                if ch2(2) == '<' {
+                    pos += 3;
+                    Tok t = { .kind = TokKind.TLess };
+                    return t;
+                }
+                if ch2(2) == '-' {
+                    pos += 3;
+                    Tok t = { .kind = TokKind.DLessDash };
+                    return t;
+                }
+                pos += 2;
+                Tok t = { .kind = TokKind.DLess };
+                return t;
+            }
+            if ch2(1) == '&' {
+                pos += 2;
+                Tok t = { .kind = TokKind.LessAnd };
+                return t;
+            }
+            pos += 1;
+            Tok t = { .kind = TokKind.Less };
+            return t;
+        }
+        if c == '>' {
+            if ch2(1) == '>' {
+                pos += 2;
+                Tok t = { .kind = TokKind.DGreat };
+                return t;
+            }
+            if ch2(1) == '&' {
+                pos += 2;
+                Tok t = { .kind = TokKind.GreatAnd };
+                return t;
+            }
+            if ch2(1) == '|' {
+                pos += 2;
+                Tok t = { .kind = TokKind.Clobber };
+                return t;
+            }
+            pos += 1;
+            Tok t = { .kind = TokKind.Great };
+            return t;
+        }
+
+        // word or IO_NUMBER
+        isize start = pos;
+        String w;
+        bool all_digits = true;
+        while pos < len {
+            u8 x = src[pos];
+            if (x == ' ' || x == '\t' || x == '\r' || x == '\n' || x == ';' || x == '&' ||
+                    x == '|' || x == '(' || x == ')' || x == '<' || x == '>')
+                break;
+            if x == '\\' && pos + 1 < len {
+                if src[pos + 1] == '\n' {
+                    pos += 2;
+                    continue;
+                }
+                all_digits = false;
+                w.push(x);
+                w.push(src[pos + 1]);
+                pos += 2;
+            } else if x == '\'' {
+                all_digits = false;
+                w.push(x);
+                pos += 1;
+                while pos < len && src[pos] != '\'' {
+                    w.push(src[pos]);
+                    pos += 1;
+                }
+                if pos < len {
+                    w.push('\'');
+                    pos += 1;
+                }
+            } else if x == '"' {
+                all_digits = false;
+                scan_dquote(&w);
+            } else if x == '`' {
+                all_digits = false;
+                scan_backtick(&w);
+            } else if x == '$' && pos + 1 < len && src[pos + 1] == '(' {
+                all_digits = false;
+                w.push('$');
+                pos += 1;
+                scan_paren_sub(&w);
+            } else if x == '$' && pos + 1 < len && src[pos + 1] == '{' {
+                all_digits = false;
+                w.push('$');
+                pos += 1;
+                scan_brace_sub(&w);
+            } else {
+                if (x < '0' || x > '9')
+                    all_digits = false;
+                w.push(x);
+                pos += 1;
+            }
+        }
+        if all_digits && pos > start && pos < len && (src[pos] == '<' || src[pos] == '>') {
+            Tok t = { .kind = TokKind.IoNum, .text = dup_bytes(w.c(), w.len()) };
+            return t;
+        }
+        Tok t = { .kind = TokKind.Word, .text = dup_bytes(w.c(), w.len()) };
+        t
+    }
+
+    fn *Tok peek() {
+        if !has_peek {
+            cur = lex_one();
+            has_peek = true;
+        }
+        &cur
+    }
+
+    fn Tok next() {
+        if has_peek {
+            has_peek = false;
+            return cur;
+        }
+        lex_one()
+    }
+
+    fn skip_newlines() {
+        while peek().kind == TokKind.Newline {
+            Tok t = next();
+            free(t.text);
+        }
+    }
+}
+
+// --- Parser ---
+
+fn bool is_redir_tok(TokKind k) {
+    k == TokKind.IoNum || k == TokKind.Less || k == TokKind.Great || k == TokKind.DGreat ||
+        k == TokKind.Clobber || k == TokKind.DLess || k == TokKind.DLessDash ||
+        k == TokKind.TLess || k == TokKind.LessAnd || k == TokKind.GreatAnd || k == TokKind.AndGreat
+}
+
+fn bool is_word_eq(*Tok t, *u8 s) return t.kind == TokKind.Word && strcmp(t.text, s) == 0;
+
+// strip quotes from a heredoc delimiter; returns whether any quote was present
+fn *u8 strip_heredoc_delim(*u8 raw, *bool quoted) {
+    String out;
+    *quoted = false;
+    isize i = 0;
+    while raw[i] != 0 {
+        u8 c = raw[i];
+        if c == '\'' {
+            *quoted = true;
+            i += 1;
+            while raw[i] != 0 && raw[i] != '\'' {
+                out.push(raw[i]);
+                i += 1;
+            }
+            if (raw[i] == '\'')
+                i += 1;
+        } else if c == '"' {
+            *quoted = true;
+            i += 1;
+            while raw[i] != 0 && raw[i] != '"' {
+                if (raw[i] == '\\' && raw[i + 1] != 0)
+                    i += 1;
+                out.push(raw[i]);
+                i += 1;
+            }
+            if (raw[i] == '"')
+                i += 1;
+        } else if c == '\\' && raw[i + 1] != 0 {
+            *quoted = true;
+            out.push(raw[i + 1]);
+            i += 2;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    dup_bytes(out.c(), out.len())
+}
+
+struct Parser {
+    *Lexer lex;
+    *Shell sh;
+    bool err;
+
+    Parser(*Lexer l, *Shell s) {
+        lex = l;
+        sh = s;
+    }
+
+    fn syntax_err(*u8 msg) {
+        if !err {
+            fprintf(2, "sh: syntax error: %s\n", msg);
+            err = true;
+        }
+    }
+
+    fn append_redir(**Redir head, *Redir r) {
+        if *head == null {
+            *head = r;
+            return;
+        }
+        *Redir p = *head;
+        while (p.next != null)
+            p = p.next;
+        p.next = r;
+    }
+
+    fn *Redir parse_redir() {
+        i64 fd = -1;
+        if lex.peek().kind == TokKind.IoNum {
+            Tok nt = lex.next();
+            Str s(nt.text);
+            i64 v, bool ok = s.to_i64();
+            if (ok)
+                fd = v;
+            free(nt.text);
+        }
+        Tok op = lex.next();
+        *Redir r = xalloc0(sizeof(Redir) as i64) as *Redir;
+        switch op.kind {
+        case TokKind.Less:
+            r.kind = RedirKind.In;
+            r.fd = if (fd >= 0) fd else 0;
+        case TokKind.Great:
+            r.kind = RedirKind.Out;
+            r.fd = if (fd >= 0) fd else 1;
+        case TokKind.DGreat:
+            r.kind = RedirKind.Append;
+            r.fd = if (fd >= 0) fd else 1;
+        case TokKind.Clobber:
+            r.kind = RedirKind.Clobber;
+            r.fd = if (fd >= 0) fd else 1;
+        case TokKind.GreatAnd:
+            r.kind = RedirKind.DupOut;
+            r.fd = if (fd >= 0) fd else 1;
+        case TokKind.LessAnd:
+            r.kind = RedirKind.DupIn;
+            r.fd = if (fd >= 0) fd else 0;
+        case TokKind.DLess:
+            r.kind = RedirKind.HereDoc;
+            r.fd = if (fd >= 0) fd else 0;
+        case TokKind.DLessDash:
+            r.kind = RedirKind.HereDoc;
+            r.fd = if (fd >= 0) fd else 0;
+            r.strip_tab = true;
+        case TokKind.TLess:
+            r.kind = RedirKind.HereStr;
+            r.fd = if (fd >= 0) fd else 0;
+        case TokKind.AndGreat:
+            r.kind = RedirKind.BothOut;
+            r.fd = 1;
+        default:
+            free(r as *u8);
+            return null;
+        }
+        Tok wt = lex.next();
+        if wt.kind != TokKind.Word {
+            free(wt.text);
+            free(r as *u8);
+            syntax_err("expected redirection target");
+            return null;
+        }
+        if r.kind == RedirKind.HereDoc {
+            bool q = false;
+            *u8 delim = strip_heredoc_delim(wt.text, &q);
+            free(wt.text);
+            r.quoted = q;
+            PendingHere ph = { .redir = r, .delim = delim, .strip_tab = r.strip_tab };
+            lex.heres.push(ph);
+        } else {
+            r.word = wt.text;
+        }
+        r
+    }
+
+    fn parse_trailing_redirs(*Node n) {
+        while is_redir_tok(lex.peek().kind) {
+            *Redir r = parse_redir();
+            if (r == null)
+                break;
+            append_redir(&n.redirs, r);
+        }
+    }
+
+    fn *Node parse_list(bool stop_on_end) {
+        lex.skip_newlines();
+        *Node left = parse_and_or();
+        if (left == null || err)
+            return left;
+        while !err {
+            TokKind k = lex.peek().kind;
+            if k == TokKind.Semi || k == TokKind.Amp || k == TokKind.Newline {
+                Tok sep = lex.next();
+                free(sep.text);
+                if k == TokKind.Amp {
+                    *Node bg = new_node(NodeKind.Bg);
+                    bg.left = left;
+                    left = bg;
+                }
+                lex.skip_newlines();
+                // check if next token terminates the enclosing block
+                *Tok pk = lex.peek();
+                if (pk.kind == TokKind.Eof || pk.kind == TokKind.RParen || pk.kind == TokKind.DSemi)
+                    break;
+                if (stop_on_end && pk.kind == TokKind.Word)
+                    if (strcmp(pk.text, "then") == 0 || strcmp(pk.text, "elif") == 0 ||
+                            strcmp(pk.text, "else") == 0 || strcmp(pk.text, "fi") == 0 ||
+                            strcmp(pk.text, "do") == 0 || strcmp(pk.text, "done") == 0 ||
+                            strcmp(pk.text, "esac") == 0 || strcmp(pk.text, "}") == 0)
+                        break;
+                *Node right = parse_and_or();
+                if (right == null)
+                    break;
+                *Node seq = new_node(NodeKind.Seq);
+                seq.left = left;
+                seq.right = right;
+                left = seq;
+            } else {
+                break;
+            }
+        }
+        left
+    }
+
+    fn *Node parse_and_or() {
+        *Node left = parse_pipeline();
+        if (left == null || err)
+            return left;
+        while !err {
+            TokKind k = lex.peek().kind;
+            if k == TokKind.AndIf || k == TokKind.OrIf {
+                Tok op = lex.next();
+                free(op.text);
+                lex.skip_newlines();
+                *Node right = parse_pipeline();
+                if right == null {
+                    syntax_err("expected command after && or ||");
+                    free_node(left);
+                    return null;
+                }
+                *Node n = new_node(if (k == TokKind.AndIf) NodeKind.And else NodeKind.Or);
+                n.left = left;
+                n.right = right;
+                left = n;
+            } else {
+                break;
+            }
+        }
+        left
+    }
+
+    fn *Node parse_pipeline() {
+        bool neg = false;
+        while is_word_eq(lex.peek(), "!") {
+            Tok t = lex.next();
+            free(t.text);
+            neg = !neg;
+        }
+        *Node first = parse_command();
+        if (first == null || err)
+            return first;
+        if (lex.peek().kind != TokKind.Pipe && !neg)
+            return first;
+        *Node pipe_node = new_node(NodeKind.Pipeline);
+        pipe_node.negate = neg;
+        pipe_node.left = first;
+        *Node tail = first;
+        while !err && lex.peek().kind == TokKind.Pipe {
+            Tok t = lex.next();
+            free(t.text);
+            lex.skip_newlines();
+            *Node stage = parse_command();
+            if stage == null {
+                syntax_err("expected command after '|'");
+                free_node(pipe_node);
+                return null;
+            }
+            tail.next = stage;
+            tail = stage;
+        }
+        pipe_node
+    }
+
+    fn *Node parse_command() {
+        *Tok pk = lex.peek();
+        if (pk.kind == TokKind.Eof || pk.kind == TokKind.RParen || pk.kind == TokKind.DSemi)
+            return null;
+        if pk.kind == TokKind.LParen {
+            Tok t = lex.next();
+            free(t.text);
+            *Node body = parse_list(true);
+            if lex.peek().kind != TokKind.RParen {
+                syntax_err("expected ')'");
+                free_node(body);
+                return null;
+            }
+            Tok rp = lex.next();
+            free(rp.text);
+            *Node n = new_node(NodeKind.Subshell);
+            n.left = body;
+            parse_trailing_redirs(n);
+            return n;
+        }
+        if is_word_eq(pk, "{") {
+            Tok t = lex.next();
+            free(t.text);
+            *Node body = parse_list(true);
+            if !is_word_eq(lex.peek(), "}") {
+                syntax_err("expected '}'");
+                free_node(body);
+                return null;
+            }
+            Tok rb = lex.next();
+            free(rb.text);
+            *Node n = new_node(NodeKind.Brace);
+            n.left = body;
+            parse_trailing_redirs(n);
+            return n;
+        }
+        if (is_word_eq(pk, "if"))
+            return parse_if();
+        if (is_word_eq(pk, "while") || is_word_eq(pk, "until"))
+            return parse_while();
+        if (is_word_eq(pk, "for"))
+            return parse_for();
+        if (is_word_eq(pk, "case"))
+            return parse_case();
+        if (is_word_eq(pk, "function"))
+            return parse_ksh_func();
+        if (is_word_eq(pk, "[["))
+            return parse_cond();
+        parse_simple_or_func()
+    }
+
+    fn *Node parse_if() {
+        Tok kw = lex.next();
+        free(kw.text);
+        *Node cond = parse_list(true);
+        if !is_word_eq(lex.peek(), "then") {
+            syntax_err("expected 'then'");
+            free_node(cond);
+            return null;
+        }
+        Tok th = lex.next();
+        free(th.text);
+        *Node then_b = parse_list(true);
+        *Node root = new_node(NodeKind.If);
+        root.left = cond;
+        root.right = then_b;
+        *Node cur = root;
+        while !err && is_word_eq(lex.peek(), "elif") {
+            Tok el = lex.next();
+            free(el.text);
+            *Node ec = parse_list(true);
+            if !is_word_eq(lex.peek(), "then") {
+                syntax_err("expected 'then' after 'elif'");
+                free_node(ec);
+                free_node(root);
+                return null;
+            }
+            Tok eth = lex.next();
+            free(eth.text);
+            *Node eb = parse_list(true);
+            *Node en = new_node(NodeKind.If);
+            en.left = ec;
+            en.right = eb;
+            cur.third = en;
+            cur = en;
+        }
+        if !err && is_word_eq(lex.peek(), "else") {
+            Tok els = lex.next();
+            free(els.text);
+            cur.third = parse_list(true);
+        }
+        if !err && !is_word_eq(lex.peek(), "fi") {
+            syntax_err("expected 'fi'");
+            free_node(root);
+            return null;
+        }
+        if !err {
+            Tok fi = lex.next();
+            free(fi.text);
+            parse_trailing_redirs(root);
+        }
+        root
+    }
+
+    fn *Node parse_while() {
+        Tok kw = lex.next();
+        bool is_until = strcmp(kw.text, "until") == 0;
+        free(kw.text);
+        *Node cond = parse_list(true);
+        if !is_word_eq(lex.peek(), "do") {
+            syntax_err("expected 'do'");
+            free_node(cond);
+            return null;
+        }
+        Tok dot = lex.next();
+        free(dot.text);
+        *Node body = parse_list(true);
+        if !is_word_eq(lex.peek(), "done") {
+            syntax_err("expected 'done'");
+            free_node(cond);
+            free_node(body);
+            return null;
+        }
+        Tok dn = lex.next();
+        free(dn.text);
+        *Node n = new_node(if (is_until) NodeKind.Until else NodeKind.While);
+        n.left = cond;
+        n.right = body;
+        parse_trailing_redirs(n);
+        n
+    }
+
+    fn *Node parse_for() {
+        Tok kw = lex.next();
+        free(kw.text);
+        Tok nt = lex.next();
+        if nt.kind != TokKind.Word {
+            free(nt.text);
+            syntax_err("expected variable name after 'for'");
+            return null;
+        }
+        *Node n = new_node(NodeKind.For);
+        n.name = nt.text;
+        n.nwords = -1;  // -1 means iterate over "$@"
+        lex.skip_newlines();
+        if is_word_eq(lex.peek(), "in") {
+            Tok intok = lex.next();
+            free(intok.text);
+            Vec<*u8> ws;
+            while lex.peek().kind == TokKind.Word {
+                Tok wt = lex.next();
+                ws.push(wt.text);
+            }
+            n.nwords = ws.len();
+            if ws.len() > 0 {
+                n.words = xalloc(ws.len() as i64 * sizeof(*u8) as i64) as **u8;
+                for (isize i = 0; i < ws.len(); i += 1)
+                    n.words[i] = *ws.at(i);
+            }
+        }
+        if lex.peek().kind == TokKind.Semi {
+            Tok st = lex.next();
+            free(st.text);
+        }
+        lex.skip_newlines();
+        if !is_word_eq(lex.peek(), "do") {
+            syntax_err("expected 'do' in 'for'");
+            free_node(n);
+            return null;
+        }
+        Tok dot = lex.next();
+        free(dot.text);
+        n.left = parse_list(true);
+        if !is_word_eq(lex.peek(), "done") {
+            syntax_err("expected 'done' in 'for'");
+            free_node(n);
+            return null;
+        }
+        Tok dn = lex.next();
+        free(dn.text);
+        parse_trailing_redirs(n);
+        n
+    }
+
+    fn *Node parse_case() {
+        Tok kw = lex.next();
+        free(kw.text);
+        Tok wt = lex.next();
+        if wt.kind != TokKind.Word {
+            free(wt.text);
+            syntax_err("expected word after 'case'");
+            return null;
+        }
+        *Node n = new_node(NodeKind.Case);
+        n.name = wt.text;
+        lex.skip_newlines();
+        if !is_word_eq(lex.peek(), "in") {
+            syntax_err("expected 'in' in 'case'");
+            free_node(n);
+            return null;
+        }
+        Tok intok = lex.next();
+        free(intok.text);
+        lex.skip_newlines();
+
+        *CaseItem tail = null;
+        while !err && !is_word_eq(lex.peek(), "esac") && lex.peek().kind != TokKind.Eof {
+            if lex.peek().kind == TokKind.LParen {
+                Tok lp = lex.next();
+                free(lp.text);
+            }
+            Vec<*u8> pats;
+            while true {
+                Tok pt = lex.next();
+                if pt.kind != TokKind.Word {
+                    free(pt.text);
+                    free_cstr_vec(&pats);
+                    syntax_err("expected pattern in 'case'");
+                    free_node(n);
+                    return null;
+                }
+                pats.push(pt.text);
+                if lex.peek().kind == TokKind.Pipe {
+                    Tok bar = lex.next();
+                    free(bar.text);
+                } else {
+                    break;
+                }
+            }
+            if lex.peek().kind != TokKind.RParen {
+                free_cstr_vec(&pats);
+                syntax_err("expected ')' after case pattern");
+                free_node(n);
+                return null;
+            }
+            Tok rp = lex.next();
+            free(rp.text);
+            lex.skip_newlines();
+            *Node body = null;
+            if (lex.peek().kind != TokKind.DSemi && !is_word_eq(lex.peek(), "esac"))
+                body = parse_list(true);
+            if lex.peek().kind == TokKind.DSemi {
+                Tok ds = lex.next();
+                free(ds.text);
+            }
+            lex.skip_newlines();
+            *CaseItem ci = xalloc0(sizeof(CaseItem) as i64) as *CaseItem;
+            ci.npats = pats.len();
+            ci.pats = xalloc(pats.len() as i64 * sizeof(*u8) as i64) as **u8;
+            for (isize i = 0; i < pats.len(); i += 1)
+                ci.pats[i] = *pats.at(i);
+            ci.body = body;
+            if tail == null {
+                n.cases = ci;
+                tail = ci;
+            } else {
+                tail.next = ci;
+                tail = ci;
+            }
+        }
+        if !err && !is_word_eq(lex.peek(), "esac") {
+            syntax_err("expected 'esac'");
+            free_node(n);
+            return null;
+        }
+        if !err {
+            Tok es = lex.next();
+            free(es.text);
+            parse_trailing_redirs(n);
+        }
+        n
+    }
+
+    fn *Node parse_ksh_func() {
+        Tok kw = lex.next();
+        free(kw.text);
+        Tok nt = lex.next();
+        if nt.kind != TokKind.Word {
+            free(nt.text);
+            syntax_err("expected function name");
+            return null;
+        }
+        if lex.peek().kind == TokKind.LParen {
+            Tok lp = lex.next();
+            free(lp.text);
+            if lex.peek().kind != TokKind.RParen {
+                free(nt.text);
+                syntax_err("expected ')' in function definition");
+                return null;
+            }
+            Tok rp = lex.next();
+            free(rp.text);
+        }
+        lex.skip_newlines();
+        *Node body = parse_command();
+        if body == null {
+            free(nt.text);
+            syntax_err("expected function body");
+            return null;
+        }
+        *Node fn_node = new_node(NodeKind.FuncDef);
+        fn_node.name = nt.text;
+        fn_node.left = body;
+        fn_node
+    }
+
+    // parse [[ ... ]] ksh extended conditional expression
+    fn *Node parse_cond() {
+        Tok open = lex.next();
+        free(open.text);
+        Vec<*u8> toks;
+        while !err {
+            *Tok pk = lex.peek();
+            if pk.kind == TokKind.Eof {
+                free_cstr_vec(&toks);
+                syntax_err("expected ']]'");
+                return null;
+            }
+            if is_word_eq(pk, "]]") {
+                Tok cl = lex.next();
+                free(cl.text);
+                break;
+            }
+            Tok t = lex.next();
+            switch t.kind {
+            case TokKind.Word:
+                toks.push(t.text);
+            case TokKind.AndIf:
+                toks.push(dup_cstr("&&"));
+            case TokKind.OrIf:
+                toks.push(dup_cstr("||"));
+            case TokKind.LParen:
+                toks.push(dup_cstr("("));
+            case TokKind.RParen:
+                toks.push(dup_cstr(")"));
+            case TokKind.Less:
+                toks.push(dup_cstr("<"));
+            case TokKind.Great:
+                toks.push(dup_cstr(">"));
+            case TokKind.Newline:
+                continue;
+            default:
+                free(t.text);
+                free_cstr_vec(&toks);
+                syntax_err("unexpected token in [[ ]]");
+                return null;
+            }
+        }
+        *Node n = new_node(NodeKind.Cond);
+        n.nwords = toks.len();
+        if toks.len() > 0 {
+            n.words = xalloc(toks.len() as i64 * sizeof(*u8) as i64) as **u8;
+            for (isize i = 0; i < toks.len(); i += 1)
+                n.words[i] = *toks.at(i);
+        }
+        parse_trailing_redirs(n);
+        n
+    }
+
+    fn *Node parse_simple_or_func() {
+        Vec<*u8> words;
+        *Redir redirs = null;
+        while !err {
+            *Tok pk = lex.peek();
+            if is_redir_tok(pk.kind) {
+                *Redir r = parse_redir();
+                if (r == null)
+                    break;
+                append_redir(&redirs, r);
+            } else if pk.kind == TokKind.Word {
+                // check for POSIX function definition: name() compound_cmd
+                if words.len() == 0 && redirs == null {
+                    Tok w = lex.next();
+                    if lex.peek().kind == TokKind.LParen {
+                        Tok lp = lex.next();
+                        free(lp.text);
+                        if lex.peek().kind != TokKind.RParen {
+                            free(w.text);
+                            syntax_err("expected ')' in function definition");
+                            return null;
+                        }
+                        Tok rp = lex.next();
+                        free(rp.text);
+                        lex.skip_newlines();
+                        *Node body = parse_command();
+                        if body == null {
+                            free(w.text);
+                            syntax_err("expected function body");
+                            return null;
+                        }
+                        *Node fn_node = new_node(NodeKind.FuncDef);
+                        fn_node.name = w.text;
+                        fn_node.left = body;
+                        return fn_node;
+                    }
+                    words.push(w.text);
+                } else {
+                    Tok w = lex.next();
+                    words.push(w.text);
+                }
+            } else {
+                break;
+            }
+        }
+        if (words.len() == 0 && redirs == null)
+            return null;
+        *Node n = new_node(NodeKind.Simple);
+        n.redirs = redirs;
+        n.nwords = words.len();
+        if words.len() > 0 {
+            n.words = xalloc(words.len() as i64 * sizeof(*u8) as i64) as **u8;
+            for (isize i = 0; i < words.len(); i += 1)
+                n.words[i] = *words.at(i);
+        }
+        n
+    }
+}
+
+// --- 64-bit Arithmetic Evaluator ($((...)) and let) ---
+
+struct Arith {
+    *Shell sh;
+    *u8 s;
+    isize p, n;
+    bool err;
+
+    Arith(*Shell shell, *u8 src) {
+        sh = shell;
+        s = src;
+        n = strlen(src) as isize;
+    }
+
+    fn skip_ws() {
+        while (p < n && is_space(s[p]))
+            p += 1;
+    }
+
+    fn bool match2(u8 a, u8 b) {
+        skip_ws();
+        if p + 1 < n && s[p] == a && s[p + 1] == b {
+            p += 2;
+            return true;
+        }
+        false
+    }
+
+    fn bool match1(u8 a) {
+        skip_ws();
+        if p < n && s[p] == a {
+            p += 1;
+            return true;
+        }
+        false
+    }
+
+    fn i64 eval_var(*u8 name) {
+        *u8 v = sh.get_var(name);
+        if (v == null || v[0] == 0)
+            return 0;
+        Arith sub(sh, v);
+        sub.parse_comma()
+    }
+
+    fn i64 parse_comma() {
+        i64 v = parse_assign();
+        while (!err && match1(','))
+            v = parse_assign();
+        v
+    }
+
+    fn i64 parse_assign() {
+        skip_ws();
+        isize save = p;
+        // check for identifier followed by assignment operator
+        if p < n && is_name_start(s[p]) {
+            isize ns = p;
+            while (p < n && is_name_char(s[p]))
+                p += 1;
+            isize ne = p;
+            skip_ws();
+            i32 op = 0;  // 1:= 2:+= 3:-= 4:*= 5:/= 6:%= 7:<<= 8:>>= 9:&= 10:^= 11:|=
+            if p + 2 < n && s[p] == '<' && s[p + 1] == '<' && s[p + 2] == '=' {
+                op = 7;
+                p += 3;
+            } else if p + 2 < n && s[p] == '>' && s[p + 1] == '>' && s[p + 2] == '=' {
+                op = 8;
+                p += 3;
+            } else if p + 1 < n && s[p + 1] == '=' && s[p] != '=' && s[p] != '!' && s[p] != '<' &&
+                    s[p] != '>' {
+                if (s[p] == '+')
+                    op = 2;
+                else if (s[p] == '-')
+                    op = 3;
+                else if (s[p] == '*')
+                    op = 4;
+                else if (s[p] == '/')
+                    op = 5;
+                else if (s[p] == '%')
+                    op = 6;
+                else if (s[p] == '&')
+                    op = 9;
+                else if (s[p] == '^')
+                    op = 10;
+                else if (s[p] == '|')
+                    op = 11;
+                if (op != 0)
+                    p += 2;
+            } else if p < n && s[p] == '=' && (p + 1 >= n || s[p + 1] != '=') {
+                op = 1;
+                p += 1;
+            }
+            if op != 0 {
+                *u8 name = dup_bytes(&s[ns], ne - ns);
+                i64 rhs = parse_assign();
+                i64 cur = if (op == 1) 0 else eval_var(name);
+                i64 res = rhs;
+                switch op {
+                case 2:
+                    res = cur + rhs;
+                case 3:
+                    res = cur - rhs;
+                case 4:
+                    res = cur * rhs;
+                case 5:
+                    if rhs == 0 {
+                        fprintf(2, "sh: division by zero\n");
+                        err = true;
+                        res = 0;
+                    } else {
+                        res = cur / rhs;
+                    }
+                case 6:
+                    if rhs == 0 {
+                        fprintf(2, "sh: division by zero\n");
+                        err = true;
+                        res = 0;
+                    } else {
+                        res = cur % rhs;
+                    }
+                case 7:
+                    res = cur << (rhs as u64 & 63);
+                case 8:
+                    res = cur >> (rhs as u64 & 63);
+                case 9:
+                    res = cur & rhs;
+                case 10:
+                    res = cur ^ rhs;
+                case 11:
+                    res = cur | rhs;
+                default:
+                    res = rhs;
+                }
+                if !err {
+                    *u8 vs = i64_to_cstr(res);
+                    sh.set_var(name, vs, false, false);
+                    free(vs);
+                }
+                free(name);
+                return res;
+            }
+            p = save;
+        }
+        parse_ternary()
+    }
+
+    fn i64 parse_ternary() {
+        i64 c = parse_lor();
+        if !err && match1('?') {
+            i64 t = parse_comma();
+            if (!match1(':'))
+                err = true;
+            i64 f = parse_ternary();
+            return if (c != 0) t else f;
+        }
+        c
+    }
+
+    fn i64 parse_lor() {
+        i64 v = parse_land();
+        while !err && match2('|', '|') {
+            i64 r = parse_land();
+            v = if (v != 0 || r != 0) 1 else 0;
+        }
+        v
+    }
+
+    fn i64 parse_land() {
+        i64 v = parse_bor();
+        while !err && match2('&', '&') {
+            i64 r = parse_bor();
+            v = if (v != 0 && r != 0) 1 else 0;
+        }
+        v
+    }
+
+    fn i64 parse_bor() {
+        i64 v = parse_bxor();
+        while !err {
+            skip_ws();
+            if p < n && s[p] == '|' && (p + 1 >= n || s[p + 1] != '|') &&
+                    (p + 1 >= n || s[p + 1] != '=') {
+                p += 1;
+                v |= parse_bxor();
+            } else {
+                break;
+            }
+        }
+        v
+    }
+
+    fn i64 parse_bxor() {
+        i64 v = parse_band();
+        while !err {
+            skip_ws();
+            if p < n && s[p] == '^' && (p + 1 >= n || s[p + 1] != '=') {
+                p += 1;
+                v ^= parse_band();
+            } else {
+                break;
+            }
+        }
+        v
+    }
+
+    fn i64 parse_band() {
+        i64 v = parse_eq();
+        while !err {
+            skip_ws();
+            if p < n && s[p] == '&' && (p + 1 >= n || s[p + 1] != '&') &&
+                    (p + 1 >= n || s[p + 1] != '=') {
+                p += 1;
+                v &= parse_eq();
+            } else {
+                break;
+            }
+        }
+        v
+    }
+
+    fn i64 parse_eq() {
+        i64 v = parse_rel();
+        while !err {
+            if (match2('=', '='))
+                v = (v == parse_rel()) as i64;
+            else if (match2('!', '='))
+                v = (v != parse_rel()) as i64;
+            else
+                break;
+        }
+        v
+    }
+
+    fn i64 parse_rel() {
+        i64 v = parse_shift();
+        while !err {
+            if match2('<', '=') {
+                v = (v <= parse_shift()) as i64;
+            } else if match2('>', '=') {
+                v = (v >= parse_shift()) as i64;
+            } else {
+                skip_ws();
+                if p < n && s[p] == '<' && (p + 1 >= n || s[p + 1] != '<') {
+                    p += 1;
+                    v = (v < parse_shift()) as i64;
+                } else if p < n && s[p] == '>' && (p + 1 >= n || s[p + 1] != '>') {
+                    p += 1;
+                    v = (v > parse_shift()) as i64;
+                } else {
+                    break;
+                }
+            }
+        }
+        v
+    }
+
+    fn i64 parse_shift() {
+        i64 v = parse_add();
+        while !err {
+            if (match2('<', '<'))
+                v = v << (parse_add() as u64 & 63);
+            else if (match2('>', '>'))
+                v = v >> (parse_add() as u64 & 63);
+            else
+                break;
+        }
+        v
+    }
+
+    fn i64 parse_add() {
+        i64 v = parse_mul();
+        while !err {
+            skip_ws();
+            if p < n && s[p] == '+' && (p + 1 >= n || (s[p + 1] != '+' && s[p + 1] != '=')) {
+                p += 1;
+                v += parse_mul();
+            } else if p < n && s[p] == '-' && (p + 1 >= n || (s[p + 1] != '-' && s[p + 1] != '=')) {
+                p += 1;
+                v -= parse_mul();
+            } else {
+                break;
+            }
+        }
+        v
+    }
+
+    fn i64 parse_mul() {
+        i64 v = parse_unary();
+        while !err {
+            skip_ws();
+            if p < n && s[p] == '*' && (p + 1 >= n || s[p + 1] != '=') {
+                p += 1;
+                v *= parse_unary();
+            } else if p < n && s[p] == '/' && (p + 1 >= n || s[p + 1] != '=') {
+                p += 1;
+                i64 r = parse_unary();
+                if r == 0 {
+                    fprintf(2, "sh: division by zero\n");
+                    err = true;
+                    return 0;
+                }
+                v /= r;
+            } else if p < n && s[p] == '%' && (p + 1 >= n || s[p + 1] != '=') {
+                p += 1;
+                i64 r = parse_unary();
+                if r == 0 {
+                    fprintf(2, "sh: division by zero\n");
+                    err = true;
+                    return 0;
+                }
+                v %= r;
+            } else {
+                break;
+            }
+        }
+        v
+    }
+
+    fn i64 parse_unary() {
+        skip_ws();
+        if match2('+', '+') {
+            skip_ws();
+            isize ns = p;
+            while (p < n && is_name_char(s[p]))
+                p += 1;
+            *u8 name = dup_bytes(&s[ns], p - ns);
+            i64 v = eval_var(name) + 1;
+            *u8 vs = i64_to_cstr(v);
+            sh.set_var(name, vs, false, false);
+            free(vs);
+            free(name);
+            return v;
+        }
+        if match2('-', '-') {
+            skip_ws();
+            isize ns = p;
+            while (p < n && is_name_char(s[p]))
+                p += 1;
+            *u8 name = dup_bytes(&s[ns], p - ns);
+            i64 v = eval_var(name) - 1;
+            *u8 vs = i64_to_cstr(v);
+            sh.set_var(name, vs, false, false);
+            free(vs);
+            free(name);
+            return v;
+        }
+        if (match1('+'))
+            return parse_unary();
+        if (match1('-'))
+            return -parse_unary();
+        if (match1('~'))
+            return ~parse_unary();
+        if (match1('!'))
+            return (parse_unary() == 0) as i64;
+        parse_primary()
+    }
+
+    fn i64 parse_primary() {
+        skip_ws();
+        if match1('(') {
+            i64 v = parse_comma();
+            if (!match1(')'))
+                err = true;
+            return v;
+        }
+        if p < n && is_digit(s[p]) {
+            u64 v = 0;
+            if s[p] == '0' && p + 1 < n && (s[p + 1] == 'x' || s[p + 1] == 'X') {
+                p += 2;
+                while p < n && is_xdigit(s[p]) {
+                    u8 c = s[p];
+                    u64 d = if (c >= '0' && c <= '9') (c - '0') as u64 else if (c >= 'a' &&
+                        c <= 'f') (c - 'a' + 10) as u64 else (c - 'A' + 10) as u64;
+                    v = v * 16 + d;
+                    p += 1;
+                }
+            } else if s[p] == '0' {
+                p += 1;
+                while p < n && s[p] >= '0' && s[p] <= '7' {
+                    v = v * 8 + (s[p] - '0') as u64;
+                    p += 1;
+                }
+            } else {
+                while p < n && is_digit(s[p]) {
+                    v = v * 10 + (s[p] - '0') as u64;
+                    p += 1;
+                }
+            }
+            return v as i64;
+        }
+        if p < n && is_name_start(s[p]) {
+            isize ns = p;
+            while (p < n && is_name_char(s[p]))
+                p += 1;
+            *u8 name = dup_bytes(&s[ns], p - ns);
+            i64 v = eval_var(name);
+            if match2('+', '+') {
+                *u8 vs = i64_to_cstr(v + 1);
+                sh.set_var(name, vs, false, false);
+                free(vs);
+            } else if match2('-', '-') {
+                *u8 vs = i64_to_cstr(v - 1);
+                sh.set_var(name, vs, false, false);
+                free(vs);
+            }
+            free(name);
+            return v;
+        }
+        0
+    }
+}
+
+fn i64, bool eval_arith(*Shell sh, *u8 expr) {
+    Arith a(sh, expr);
+    i64 v = a.parse_comma();
+    return v, !a.err;
+}
+
+// --- Expansion ---
+
+// expand command substitution by forking and capturing stdout
+fn *u8 capture_cmdsub(*Shell sh, *u8 cmd) {
+    [2]i32 pfd;
+    if (pipe(&pfd[0]) < 0)
+        return dup_cstr("");
+    i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+    if pid < 0 {
+        close(pfd[0] as i64);
+        close(pfd[1] as i64);
+        return dup_cstr("");
+    }
+    if pid == 0 {
+        close(pfd[0] as i64);
+        dup2(pfd[1] as i64, 1);
+        close(pfd[1] as i64);
+        sh.interactive = false;
+        i64 st = eval_string(sh, cmd);
+        exit(st);
+    }
+    close(pfd[1] as i64);
+    String out;
+    [4096]u8 buf;
+    while true {
+        i64 r = read(pfd[0] as i64, &buf[0], sizeof(buf) as i64);
+        if (r == -4)
+            continue;
+        if (r <= 0)
+            break;
+        out.append_bytes(&buf[0], r as isize);
+    }
+    close(pfd[0] as i64);
+    i32 status = 0;
+    while true {
+        i64 w = syscall(NR_WAIT4, pid, &status, 0, 0);
+        if (w == -4)
+            continue;
+        break;
+    }
+    i64 sig = (status & 0x7f) as i64;
+    sh.last_status = if (sig != 0) 128 + sig else ((status >> 8) & 0xff) as i64;
+    // strip trailing newlines
+    isize n = out.len();
+    while (n > 0 && out.at(n - 1) == '\n')
+        n -= 1;
+    dup_bytes(out.c(), n)
+}
+
+fn *u8 lookup_param(*Shell sh, *u8 name, *bool is_set) {
+    *is_set = true;
+    if (strcmp(name, "?") == 0)
+        return i64_to_cstr(sh.last_status);
+    if (strcmp(name, "$") == 0)
+        return i64_to_cstr(syscall(NR_GETPID));
+    if strcmp(name, "!") == 0 {
+        if (sh.last_bg_pid == 0)
+            return dup_cstr("");
+        return i64_to_cstr(sh.last_bg_pid);
+    }
+    if (strcmp(name, "#") == 0)
+        return i64_to_cstr(sh.args.len() as i64);
+    if (strcmp(name, "0") == 0)
+        return dup_cstr(sh.arg0);
+    if strcmp(name, "-") == 0 {
+        String fl;
+        if (sh.opt_e)
+            fl.push('e');
+        if (sh.opt_x)
+            fl.push('x');
+        if (sh.opt_u)
+            fl.push('u');
+        return dup_bytes(fl.c(), fl.len());
+    }
+    if strcmp(name, "*") == 0 || strcmp(name, "@") == 0 {
+        *u8 ifs = sh.get_var("IFS");
+        u8 sep = if (ifs == null) ' ' else ifs[0];
+        String s;
+        for (isize i = 0; i < sh.args.len(); i += 1) {
+            if (i > 0 && sep != 0)
+                s.push(sep);
+            s.append_c(*sh.args.at(i));
+        }
+        return dup_bytes(s.c(), s.len());
+    }
+    // numeric positional parameter
+    Str ns(name);
+    i64 idx, bool is_num = ns.to_i64();
+    if is_num && idx >= 1 {
+        if ((idx as isize) <= sh.args.len())
+            return dup_cstr(*sh.args.at(idx as isize - 1));
+        *is_set = false;
+        return dup_cstr("");
+    }
+    *u8 v = sh.get_var(name);
+    if v == null {
+        *is_set = false;
+        return dup_cstr("");
+    }
+    dup_cstr(v)
+}
+
+// pattern strip for ${var#pat}, ${var##pat}, ${var%pat}, ${var%%pat}
+fn *u8 strip_pattern(*u8 val, *u8 pat, bool is_prefix, bool longest) {
+    isize vn = strlen(val) as isize;
+    isize pn = strlen(pat) as isize;
+    if is_prefix {
+        if longest {
+            for (isize i = vn; i >= 0; i -= 1)
+                if (glob_match(pat, pn, val, i))
+                    return dup_bytes(&val[i], vn - i);
+        } else {
+            for (isize i = 0; i <= vn; i += 1)
+                if (glob_match(pat, pn, val, i))
+                    return dup_bytes(&val[i], vn - i);
+        }
+    } else if longest {
+        for (isize i = 0; i <= vn; i += 1)
+            if (glob_match(pat, pn, &val[i], vn - i))
+                return dup_bytes(val, i);
+    } else {
+        for (isize i = vn; i >= 0; i -= 1)
+            if (glob_match(pat, pn, &val[i], vn - i))
+                return dup_bytes(val, i);
+    }
+    dup_cstr(val)
+}
+
+// expand a single word into a single string (no field splitting, no globbing)
+fn *u8 expand_single(*Shell sh, *u8 word, *bool err_out) {
+    ExpBuf buf;
+    bool ok = expand_into_buf(sh, word, &buf, false, null, null);
+    if (!ok && err_out != null)
+        *err_out = true;
+    buf.take_cstr()
+}
+
+// expand a heredoc body (only $, `, \$, \`, \\, \<nl> are special)
+fn *u8 expand_heredoc(*Shell sh, *u8 body) {
+    ExpBuf buf;
+    isize i = 0, n = strlen(body) as isize;
+    while i < n {
+        u8 c = body[i];
+        if c == '\\' && i + 1 < n {
+            u8 nx = body[i + 1];
+            if nx == '\n' {
+                i += 2;
+                continue;
+            }
+            if nx == '$' || nx == '`' || nx == '\\' {
+                buf.push(nx, 1);
+                i += 2;
+                continue;
+            }
+            buf.push(c, 1);
+            i += 1;
+        } else if c == '$' {
+            bool ok = expand_dollar(sh, body, n, &i, &buf, true);
+            if (!ok)
+                break;
+        } else if c == '`' {
+            expand_backtick(sh, body, n, &i, &buf, true);
+        } else {
+            buf.push(c, 1);
+            i += 1;
+        }
+    }
+    buf.take_cstr()
+}
+
+fn expand_backtick(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in_dq) {
+    isize i = *pi + 1;
+    String sub;
+    while i < n && s[i] != '`' {
+        if s[i] == '\\' && i + 1 < n && (s[i + 1] == '$' || s[i + 1] == '`' || s[i + 1] == '\\' ||
+                (in_dq && s[i + 1] == '"')) {
+            sub.push(s[i + 1]);
+            i += 2;
+        } else {
+            sub.push(s[i]);
+            i += 1;
+        }
+    }
+    if (i < n && s[i] == '`')
+        i += 1;
+    *pi = i;
+    *u8 res = capture_cmdsub(sh, sub.c());
+    out.append_c(res, if (in_dq) 1 else 2);
+    free(res);
+}
+
+// find matching ')' for $(...) starting at i pointing to '('
+fn isize find_matching_paren(*u8 s, isize n, isize i) {
+    isize depth = 1;
+    i += 1;
+    while i < n && depth > 0 {
+        u8 c = s[i];
+        if c == '\\' && i + 1 < n {
+            i += 2;
+        } else if c == '\'' {
+            i += 1;
+            while (i < n && s[i] != '\'')
+                i += 1;
+            if (i < n)
+                i += 1;
+        } else if c == '"' {
+            i += 1;
+            while i < n && s[i] != '"' {
+                if (s[i] == '\\' && i + 1 < n)
+                    i += 2;
+                else
+                    i += 1;
+            }
+            if (i < n)
+                i += 1;
+        } else if c == '(' {
+            depth += 1;
+            i += 1;
+        } else if c == ')' {
+            depth -= 1;
+            if (depth == 0)
+                return i;
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    n
+}
+
+// find matching '}' for ${...} starting at i pointing to '{'
+fn isize find_matching_brace(*u8 s, isize n, isize i) {
+    isize depth = 1;
+    i += 1;
+    while i < n && depth > 0 {
+        u8 c = s[i];
+        if c == '\\' && i + 1 < n {
+            i += 2;
+        } else if c == '\'' {
+            i += 1;
+            while (i < n && s[i] != '\'')
+                i += 1;
+            if (i < n)
+                i += 1;
+        } else if c == '"' {
+            i += 1;
+            while i < n && s[i] != '"' {
+                if (s[i] == '\\' && i + 1 < n)
+                    i += 2;
+                else
+                    i += 1;
+            }
+            if (i < n)
+                i += 1;
+        } else if c == '{' {
+            depth += 1;
+            i += 1;
+        } else if c == '}' {
+            depth -= 1;
+            if (depth == 0)
+                return i;
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    n
+}
+
+fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in_dq) {
+    isize i = *pi + 1;
+    u8 fl = if (in_dq) 1 else 2;
+    if i >= n {
+        out.push('$', if (in_dq) 1 else 0);
+        *pi = i;
+        return true;
+    }
+
+    // $(( expr )) arithmetic expansion
+    if s[i] == '(' && i + 1 < n && s[i + 1] == '(' {
+        isize start = i + 2;
+        isize depth = 2;
+        isize j = start;
+        while j < n && depth > 0 {
+            if (s[j] == '(')
+                depth += 1;
+            else if (s[j] == ')')
+                depth -= 1;
+            j += 1;
+        }
+        isize end = if (j >= 2 && s[j - 1] == ')' && s[j - 2] == ')') j - 2 else j;
+        *u8 raw = dup_bytes(&s[start], max(0, end - start));
+        bool eerr = false;
+        *u8 expanded = expand_single(sh, raw, &eerr);
+        free(raw);
+        *pi = j;
+        if eerr {
+            free(expanded);
+            return false;
+        }
+        i64 v, bool ok = eval_arith(sh, expanded);
+        free(expanded);
+        if (!ok)
+            return false;
+        *u8 vs = i64_to_cstr(v);
+        out.append_c(vs, fl);
+        free(vs);
+        return true;
+    }
+
+    // $( cmd ) command substitution
+    if s[i] == '(' {
+        isize end = find_matching_paren(s, n, i);
+        *u8 cmd = dup_bytes(&s[i + 1], max(0, end - (i + 1)));
+        *pi = if (end < n) end + 1 else n;
+        *u8 res = capture_cmdsub(sh, cmd);
+        free(cmd);
+        out.append_c(res, fl);
+        free(res);
+        return true;
+    }
+
+    // ${ ... } braced parameter expansion
+    if s[i] == '{' {
+        isize end = find_matching_brace(s, n, i);
+        *u8 inner = dup_bytes(&s[i + 1], max(0, end - (i + 1)));
+        isize in_n = strlen(inner) as isize;
+        *pi = if (end < n) end + 1 else n;
+
+        // ${#var} length
+        if in_n > 1 && inner[0] == '#' {
+            *u8 nm = &inner[1];
+            if strcmp(nm, "@") == 0 || strcmp(nm, "*") == 0 {
+                *u8 vs = i64_to_cstr(sh.args.len() as i64);
+                out.append_c(vs, fl);
+                free(vs);
+                free(inner);
+                return true;
+            }
+            bool is_set = false;
+            *u8 val = lookup_param(sh, nm, &is_set);
+            if !is_set && sh.opt_u {
+                fprintf(2, "sh: %s: parameter not set\n", nm);
+                free(val);
+                free(inner);
+                return false;
+            }
+            *u8 vs = i64_to_cstr(strlen(val) as i64);
+            out.append_c(vs, fl);
+            free(vs);
+            free(val);
+            free(inner);
+            return true;
+        }
+
+        // parse variable name inside ${...}
+        isize np = 0;
+        if (in_n > 0 && (inner[0] == '?' || inner[0] == '$' || inner[0] == '!' || inner[0] == '#' ||
+                inner[0] == '*' || inner[0] == '@' || inner[0] == '-'))
+            np = 1;
+        else if (in_n > 0 && is_digit(inner[0]))
+            while (np < in_n && is_digit(inner[np]))
+                np += 1;
+        else
+            while (np < in_n && is_name_char(inner[np]))
+                np += 1;
+        *u8 name = dup_bytes(inner, np);
+        bool is_set = false;
+        *u8 val = lookup_param(sh, name, &is_set);
+
+        if np == in_n {
+            if !is_set && sh.opt_u {
+                fprintf(2, "sh: %s: parameter not set\n", name);
+                free(name);
+                free(val);
+                free(inner);
+                return false;
+            }
+            out.append_c(val, fl);
+            free(name);
+            free(val);
+            free(inner);
+            return true;
+        }
+
+        // operators: :- - := = :+ + :? ? # ## % %%
+        bool colon = false;
+        if inner[np] == ':' {
+            colon = true;
+            np += 1;
+        }
+        u8 op = if (np < in_n) inner[np] else 0;
+        if op == '-' || op == '=' || op == '+' || op == '?' {
+            *u8 arg_raw = &inner[np + 1];
+            bool empty_or_unset = !is_set || (colon && val[0] == 0);
+            if op == '-' {
+                if empty_or_unset {
+                    bool eerr = false;
+                    *u8 w = expand_single(sh, arg_raw, &eerr);
+                    out.append_c(w, fl);
+                    free(w);
+                    free(name);
+                    free(val);
+                    free(inner);
+                    return !eerr;
+                }
+                out.append_c(val, fl);
+            } else if op == '=' {
+                if empty_or_unset {
+                    bool eerr = false;
+                    *u8 w = expand_single(sh, arg_raw, &eerr);
+                    if (!eerr)
+                        sh.set_var(name, w, false, false);
+                    out.append_c(w, fl);
+                    free(w);
+                    free(name);
+                    free(val);
+                    free(inner);
+                    return !eerr;
+                }
+                out.append_c(val, fl);
+            } else if op == '+' {
+                if !empty_or_unset {
+                    bool eerr = false;
+                    *u8 w = expand_single(sh, arg_raw, &eerr);
+                    out.append_c(w, fl);
+                    free(w);
+                    free(name);
+                    free(val);
+                    free(inner);
+                    return !eerr;
+                }
+            } else if op == '?' {
+                if empty_or_unset {
+                    bool eerr = false;
+                    *u8 msg = expand_single(sh, arg_raw, &eerr);
+                    if (msg[0] != 0)
+                        fprintf(2, "sh: %s: %s\n", name, msg);
+                    else
+                        fprintf(2, "sh: %s: parameter null or not set\n", name);
+                    free(msg);
+                    free(name);
+                    free(val);
+                    free(inner);
+                    return false;
+                }
+                out.append_c(val, fl);
+            }
+            free(name);
+            free(val);
+            free(inner);
+            return true;
+        }
+        if !colon && (op == '#' || op == '%') {
+            bool is_prefix = op == '#';
+            bool longest = false;
+            np += 1;
+            if np < in_n && inner[np] == op {
+                longest = true;
+                np += 1;
+            }
+            bool eerr = false;
+            *u8 pat = expand_single(sh, &inner[np], &eerr);
+            *u8 res = strip_pattern(val, pat, is_prefix, longest);
+            out.append_c(res, fl);
+            free(pat);
+            free(res);
+            free(name);
+            free(val);
+            free(inner);
+            return !eerr;
+        }
+
+        out.append_c(val, fl);
+        free(name);
+        free(val);
+        free(inner);
+        return true;
+    }
+
+    // $?, $$, $!, $#, $*, $@, $-, $0..$9
+    u8 c = s[i];
+    if c == '?' || c == '$' || c == '!' || c == '#' || c == '*' || c == '@' || c == '-' ||
+            is_digit(c) {
+        [2]u8 nm;
+        nm[0] = c;
+        nm[1] = 0;
+        *pi = i + 1;
+        bool is_set = false;
+        *u8 val = lookup_param(sh, &nm[0], &is_set);
+        out.append_c(val, fl);
+        free(val);
+        return true;
+    }
+
+    // $name
+    if is_name_start(c) {
+        isize start = i;
+        while (i < n && is_name_char(s[i]))
+            i += 1;
+        *u8 name = dup_bytes(&s[start], i - start);
+        *pi = i;
+        bool is_set = false;
+        *u8 val = lookup_param(sh, name, &is_set);
+        if !is_set && sh.opt_u {
+            fprintf(2, "sh: %s: parameter not set\n", name);
+            free(name);
+            free(val);
+            return false;
+        }
+        out.append_c(val, fl);
+        free(name);
+        free(val);
+        return true;
+    }
+
+    // literal $
+    out.push('$', if (in_dq) 1 else 0);
+    *pi = i;
+    true
+}
+
+// expand word into out (or split "$@" into multi_out when inside double quotes)
+fn bool expand_into_buf(*Shell sh, *u8 word, *ExpBuf out, bool allow_at_split, *Vec<*u8> at_out,
+        *bool had_quote) {
+    isize n = strlen(word) as isize;
+    isize i = 0;
+
+    // tilde expansion at start of word
+    if n > 0 && word[0] == '~' {
+        if n == 1 || word[1] == '/' {
+            *u8 home = sh.get_var("HOME");
+            if home != null {
+                out.append_c(home, 1);
+                i = 1;
+            }
+        }
+    }
+
+    while i < n {
+        u8 c = word[i];
+        if c == '\'' {
+            if (had_quote != null)
+                *had_quote = true;
+            i += 1;
+            while i < n && word[i] != '\'' {
+                out.push(word[i], 1);
+                i += 1;
+            }
+            if (i < n)
+                i += 1;
+        } else if c == '"' {
+            if (had_quote != null)
+                *had_quote = true;
+            i += 1;
+            while i < n && word[i] != '"' {
+                u8 x = word[i];
+                if x == '\\' && i + 1 < n {
+                    u8 nx = word[i + 1];
+                    if nx == '$' || nx == '`' || nx == '"' || nx == '\\' {
+                        out.push(nx, 1);
+                        i += 2;
+                    } else if nx == '\n' {
+                        i += 2;
+                    } else {
+                        out.push(x, 1);
+                        i += 1;
+                    }
+                } else if x == '$' && allow_at_split && at_out != null && i + 1 < n &&
+                        word[i + 1] == '@' {
+                    i += 2;
+                    if sh.args.len() == 0 {
+                        // "$@" with 0 args: if word is strictly "$@", emit nothing
+                        continue;
+                    }
+                    out.append_c(*sh.args.at(0), 1);
+                    for (isize a = 1; a < sh.args.len(); a += 1) {
+                        at_out.push(out.take_cstr());
+                        out.clear();
+                        out.append_c(*sh.args.at(a), 1);
+                    }
+                } else if x == '$' {
+                    if (!expand_dollar(sh, word, n, &i, out, true))
+                        return false;
+                } else if x == '`' {
+                    expand_backtick(sh, word, n, &i, out, true);
+                } else {
+                    out.push(x, 1);
+                    i += 1;
+                }
+            }
+            if (i < n)
+                i += 1;
+        } else if c == '\\' && i + 1 < n {
+            if (had_quote != null)
+                *had_quote = true;
+            if word[i + 1] == '\n' {
+                i += 2;
+                continue;
+            }
+            out.push(word[i + 1], 1);
+            i += 2;
+        } else if c == '$' {
+            if (!expand_dollar(sh, word, n, &i, out, false))
+                return false;
+        } else if c == '`' {
+            expand_backtick(sh, word, n, &i, out, false);
+        } else {
+            out.push(c, 0);
+            i += 1;
+        }
+    }
+    true
+}
+
+fn bool is_ifs_char(u8 c, *u8 ifs) {
+    for (isize i = 0; ifs[i] != 0; i += 1)
+        if (ifs[i] == c)
+            return true;
+    false
+}
+
+fn bool is_ifs_ws(u8 c, *u8 ifs) return (c == ' ' || c == '\t' || c == '\n') && is_ifs_char(c, ifs);
+
+// expand one word with full POSIX splitting + globbing into out
+fn bool expand_word_full(*Shell sh, *u8 word, *Vec<*u8> out) {
+    // special case: "$@" with 0 positional args produces 0 fields
+    if (strcmp(word, "\"$@\"") == 0 && sh.args.len() == 0)
+        return true;
+
+    ExpBuf buf;
+    Vec<*u8> pre_fields;
+    bool had_quote = false;
+    if !expand_into_buf(sh, word, &buf, true, &pre_fields, &had_quote) {
+        free_cstr_vec(&pre_fields);
+        return false;
+    }
+
+    for (isize i = 0; i < pre_fields.len(); i += 1)
+        out.push(*pre_fields.at(i));
+
+    if buf.n == 0 {
+        if (had_quote || pre_fields.len() > 0)
+            out.push(dup_cstr(""));
+        return true;
+    }
+
+    // check if any expanded (q == 2) characters exist for IFS splitting
+    bool has_unquoted_exp = false;
+    for (isize i = 0; i < buf.n; i += 1) {
+        if buf.q[i] == 2 {
+            has_unquoted_exp = true;
+            break;
+        }
+    }
+
+    *u8 ifs = sh.get_var("IFS");
+    if (ifs == null)
+        ifs = " \t\n";
+
+    if !has_unquoted_exp || ifs[0] == 0 {
+        glob_expand_buf(&buf, out);
+        return true;
+    }
+
+    // IFS word splitting on bytes where q == 2
+    ExpBuf cur;
+    bool cur_has_content = false;
+    isize i = 0;
+    while i < buf.n {
+        if buf.q[i] == 2 && is_ifs_char(buf.d[i], ifs) {
+            if is_ifs_ws(buf.d[i], ifs) {
+                while (i < buf.n && buf.q[i] == 2 && is_ifs_ws(buf.d[i], ifs))
+                    i += 1;
+                if cur_has_content {
+                    glob_expand_buf(&cur, out);
+                    cur.clear();
+                    cur_has_content = false;
+                }
+                if i < buf.n && buf.q[i] == 2 && is_ifs_char(buf.d[i], ifs) &&
+                        !is_ifs_ws(buf.d[i], ifs) {
+                    i += 1;
+                    while (i < buf.n && buf.q[i] == 2 && is_ifs_ws(buf.d[i], ifs))
+                        i += 1;
+                }
+            } else {
+                // non-whitespace IFS delimiter
+                glob_expand_buf(&cur, out);
+                cur.clear();
+                cur_has_content = false;
+                i += 1;
+                while (i < buf.n && buf.q[i] == 2 && is_ifs_ws(buf.d[i], ifs))
+                    i += 1;
+            }
+        } else {
+            cur.push(buf.d[i], buf.q[i]);
+            cur_has_content = true;
+            i += 1;
+        }
+    }
+    if (cur_has_content || (had_quote && out.len() == pre_fields.len()))
+        glob_expand_buf(&cur, out);
+    true
+}
+
+// --- Redirections ---
+
+fn bool save_fd(*Vec<SavedFd> saved, i64 fd) {
+    for (isize i = 0; i < saved.len(); i += 1)
+        if (saved.at(i).orig_fd == fd)
+            return true;
+    i64 dup = fcntl(fd, F_DUPFD, 10);
+    SavedFd sf = { .orig_fd = fd, .saved_fd = dup };
+    saved.push(sf);
+    true
+}
+
+fn restore_fds(*Vec<SavedFd> saved) {
+    for (isize i = saved.len() - 1; i >= 0; i -= 1) {
+        *SavedFd sf = saved.at(i);
+        if sf.saved_fd >= 0 {
+            dup2(sf.saved_fd, sf.orig_fd);
+            close(sf.saved_fd);
+        } else {
+            close(sf.orig_fd);
+        }
+    }
+    saved.clear();
+}
+
+fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
+    for (*Redir r = list; r != null; r = r.next) {
+        if (saved != null)
+            save_fd(saved, r.fd);
+        if r.kind == RedirKind.BothOut {
+            if (saved != null)
+                save_fd(saved, 2);
+            bool eerr = false;
+            *u8 path = expand_single(sh, r.word, &eerr);
+            if eerr {
+                free(path);
+                return false;
+            }
+            i64 fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0x1b6);
+            if fd < 0 {
+                fprintf(2, "sh: cannot open %s\n", path);
+                free(path);
+                return false;
+            }
+            free(path);
+            dup2(fd, 1);
+            dup2(fd, 2);
+            if (fd != 1 && fd != 2)
+                close(fd);
+            continue;
+        }
+        if r.kind == RedirKind.HereDoc || r.kind == RedirKind.HereStr {
+            *u8 data = null;
+            if r.kind == RedirKind.HereDoc {
+                *u8 raw = if (r.word != null) r.word else "";
+                data = if (r.quoted) dup_cstr(raw) else expand_heredoc(sh, raw);
+            } else {
+                bool eerr = false;
+                *u8 s = expand_single(sh, r.word, &eerr);
+                if eerr {
+                    free(s);
+                    return false;
+                }
+                String hs;
+                hs.append_c(s);
+                hs.push('\n');
+                free(s);
+                data = dup_bytes(hs.c(), hs.len());
+            }
+            [2]i32 pfd;
+            if pipe(&pfd[0]) < 0 {
+                free(data);
+                return false;
+            }
+            isize dn = strlen(data) as isize;
+            if dn > 0 {
+                // for small heredocs (< 60 KiB) write directly; for large ones fork writer
+                if dn <= 60000 {
+                    write(pfd[1] as i64, data, dn as i64);
+                } else {
+                    i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+                    if pid == 0 {
+                        close(pfd[0] as i64);
+                        isize off = 0;
+                        while off < dn {
+                            i64 w = write(pfd[1] as i64, &data[off], (dn - off) as i64);
+                            if (w <= 0)
+                                break;
+                            off += w as isize;
+                        }
+                        close(pfd[1] as i64);
+                        exit(0);
+                    }
+                }
+            }
+            free(data);
+            close(pfd[1] as i64);
+            dup2(pfd[0] as i64, r.fd);
+            if (pfd[0] as i64 != r.fd)
+                close(pfd[0] as i64);
+            continue;
+        }
+        bool eerr = false;
+        *u8 target = expand_single(sh, r.word, &eerr);
+        if eerr {
+            free(target);
+            return false;
+        }
+        if r.kind == RedirKind.DupOut || r.kind == RedirKind.DupIn {
+            if strcmp(target, "-") == 0 {
+                close(r.fd);
+            } else {
+                Str ts(target);
+                i64 tfd, bool ok = ts.to_i64();
+                if !ok || tfd < 0 {
+                    fprintf(2, "sh: invalid fd: %s\n", target);
+                    free(target);
+                    return false;
+                }
+                if dup2(tfd, r.fd) < 0 {
+                    fprintf(2, "sh: bad file descriptor: %s\n", target);
+                    free(target);
+                    return false;
+                }
+            }
+            free(target);
+            continue;
+        }
+        i64 flags = O_RDONLY;
+        if (r.kind == RedirKind.Out || r.kind == RedirKind.Clobber)
+            flags = O_WRONLY | O_CREAT | O_TRUNC;
+        else if (r.kind == RedirKind.Append)
+            flags = O_WRONLY | O_CREAT | O_APPEND;
+        i64 fd = open(target, flags, 0x1b6);
+        if fd < 0 {
+            fprintf(2, "sh: cannot open %s\n", target);
+            free(target);
+            return false;
+        }
+        free(target);
+        dup2(fd, r.fd);
+        if (fd != r.fd)
+            close(fd);
+    }
+    true
+}
+
+// --- Builtins ---
+
+fn bool is_builtin(*u8 name) {
+    strcmp(name, ":") == 0 || strcmp(name, "true") == 0 || strcmp(name, "false") == 0 ||
+        strcmp(name, "echo") == 0 || strcmp(name, "printf") == 0 || strcmp(name, "test") == 0 ||
+        strcmp(name, "[") == 0 || strcmp(name, "cd") == 0 || strcmp(name, "pwd") == 0 ||
+        strcmp(name, "export") == 0 || strcmp(name, "unset") == 0 ||
+        strcmp(name, "readonly") == 0 || strcmp(name, "local") == 0 || strcmp(name, "set") == 0 ||
+        strcmp(name, "shift") == 0 || strcmp(name, "read") == 0 || strcmp(name, "eval") == 0 ||
+        strcmp(name, "exec") == 0 || strcmp(name, "exit") == 0 || strcmp(name, "return") == 0 ||
+        strcmp(name, "break") == 0 || strcmp(name, "continue") == 0 || strcmp(name, ".") == 0 ||
+        strcmp(name, "source") == 0 || strcmp(name, "type") == 0 || strcmp(name, "command") == 0 ||
+        strcmp(name, "wait") == 0 || strcmp(name, "umask") == 0 || strcmp(name, "let") == 0 ||
+        strcmp(name, "alias") == 0 || strcmp(name, "unalias") == 0
+}
+
+// write a string interpreting backslash escapes (for echo -e and printf)
+fn bool write_escaped(*String out, *u8 s, bool stop_on_c) {
+    isize i = 0;
+    while s[i] != 0 {
+        if s[i] == '\\' && s[i + 1] != 0 {
+            i += 1;
+            u8 c = s[i];
+            i += 1;
+            switch c {
+            case 'n':
+                out.push('\n');
+            case 't':
+                out.push('\t');
+            case 'r':
+                out.push('\r');
+            case 'a':
+                out.push(7);
+            case 'b':
+                out.push(8);
+            case 'f':
+                out.push(12);
+            case 'v':
+                out.push(11);
+            case '\\':
+                out.push('\\');
+            case '"':
+                out.push('"');
+            case '\'':
+                out.push('\'');
+            case 'c':
+                if (stop_on_c)
+                    return true;
+            case '0':
+                u8 v = 0;
+                for (isize k = 0; k < 3 && s[i] >= '0' && s[i] <= '7'; k += 1) {
+                    v = v * 8 + (s[i] - '0');
+                    i += 1;
+                }
+                out.push(v);
+            case 'x':
+                u8 v = 0;
+                for (isize k = 0; k < 2 && is_xdigit(s[i]); k += 1) {
+                    u8 ch = s[i];
+                    u8 d = if (ch >= '0' && ch <= '9') ch - '0' else if (ch >= 'a' &&
+                        ch <= 'f') ch - 'a' + 10 else ch - 'A' + 10;
+                    v = v * 16 + d;
+                    i += 1;
+                }
+                out.push(v);
+            default:
+                out.push('\\');
+                out.push(c);
+            }
+        } else {
+            out.push(s[i]);
+            i += 1;
+        }
+    }
+    false
+}
+
+fn i64 bi_echo(isize argc, **u8 argv) {
+    bool no_nl = false, interp = false;
+    isize i = 1;
+    while i < argc && argv[i][0] == '-' && argv[i][1] != 0 {
+        *u8 a = argv[i];
+        bool ok = true;
+        for (isize j = 1; a[j] != 0; j += 1) {
+            if a[j] != 'n' && a[j] != 'e' && a[j] != 'E' {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok)
+            break;
+        for (isize j = 1; a[j] != 0; j += 1) {
+            if (a[j] == 'n')
+                no_nl = true;
+            else if (a[j] == 'e')
+                interp = true;
+            else if (a[j] == 'E')
+                interp = false;
+        }
+        i += 1;
+    }
+    String out;
+    bool stopped = false;
+    for (isize k = i; k < argc; k += 1) {
+        if (k > i)
+            out.push(' ');
+        if interp {
+            if write_escaped(&out, argv[k], true) {
+                stopped = true;
+                break;
+            }
+        } else {
+            out.append_c(argv[k]);
+        }
+    }
+    if (!no_nl && !stopped)
+        out.push('\n');
+    if (out.len() > 0)
+        write(1, out.c(), out.len() as i64);
+    0
+}
+
+fn i64 bi_printf(isize argc, **u8 argv) {
+    if (argc < 2)
+        return 1;
+    *u8 fmt = argv[1];
+    isize argi = 2;
+    String out;
+    while true {
+        isize start_argi = argi;
+        isize i = 0;
+        while fmt[i] != 0 {
+            if fmt[i] == '\\' && fmt[i + 1] != 0 {
+                [3]u8 tmp;
+                tmp[0] = '\\';
+                tmp[1] = fmt[i + 1];
+                tmp[2] = 0;
+                if fmt[i + 1] >= '0' && fmt[i + 1] <= '7' {
+                    i += 1;
+                    u8 v = 0;
+                    for (isize k = 0; k < 3 && fmt[i] >= '0' && fmt[i] <= '7'; k += 1) {
+                        v = v * 8 + (fmt[i] - '0');
+                        i += 1;
+                    }
+                    out.push(v);
+                    continue;
+                }
+                if write_escaped(&out, &tmp[0], true) {
+                    write(1, out.c(), out.len() as i64);
+                    return 0;
+                }
+                i += 2;
+                continue;
+            }
+            if fmt[i] != '%' {
+                out.push(fmt[i]);
+                i += 1;
+                continue;
+            }
+            i += 1;
+            if fmt[i] == '%' {
+                out.push('%');
+                i += 1;
+                continue;
+            }
+            // parse flags, width, precision
+            bool left = false, zero = false;
+            while fmt[i] == '-' || fmt[i] == '0' || fmt[i] == '+' || fmt[i] == ' ' {
+                if (fmt[i] == '-')
+                    left = true;
+                else if (fmt[i] == '0')
+                    zero = true;
+                i += 1;
+            }
+            isize width = 0, prec = -1;
+            while is_digit(fmt[i]) {
+                width = width * 10 + (fmt[i] - '0') as isize;
+                i += 1;
+            }
+            if fmt[i] == '.' {
+                i += 1;
+                prec = 0;
+                while is_digit(fmt[i]) {
+                    prec = prec * 10 + (fmt[i] - '0') as isize;
+                    i += 1;
+                }
+            }
+            u8 conv = fmt[i];
+            if (conv == 0)
+                break;
+            i += 1;
+            *u8 a = if (argi < argc) argv[argi] else "";
+            if (argi < argc)
+                argi += 1;
+            [64]u8 numbuf;
+            *u8 piece = a;
+            isize plen = strlen(a) as isize;
+            if conv == 's' {
+                if (prec >= 0 && prec < plen)
+                    plen = prec;
+            } else if conv == 'c' {
+                numbuf[0] = a[0];
+                numbuf[1] = 0;
+                piece = &numbuf[0];
+                plen = if (a[0] != 0) 1 else 0;
+            } else if conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' ||
+                    conv == 'o' {
+                i64 v = 0;
+                if a[0] != 0 {
+                    Str s(a);
+                    i64 pv, bool ok = s.to_i64();
+                    if (ok)
+                        v = pv;
+                }
+                if (conv == 'd' || conv == 'i')
+                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%d", v);
+                else if (conv == 'u')
+                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%u", v as u64);
+                else if (conv == 'x')
+                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%x", v as u64);
+                else if (conv == 'X')
+                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%X", v as u64);
+                else
+                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%o", v as u64);
+                piece = &numbuf[0];
+                plen = strlen(piece) as isize;
+            }
+            isize pad = max(0, width - plen);
+            u8 pc = if (zero && !left) '0' else ' ';
+            if (!left)
+                for (isize k = 0; k < pad; k += 1)
+                    out.push(pc);
+            out.append_bytes(piece, plen);
+            if (left)
+                for (isize k = 0; k < pad; k += 1)
+                    out.push(' ');
+        }
+        if (argi >= argc || argi == start_argi)
+            break;
+    }
+    if (out.len() > 0)
+        write(1, out.c(), out.len() as i64);
+    0
+}
+
+// --- test / [ evaluator ---
+
+struct TestEval {
+    **u8 argv;
+    isize pos, end;
+    bool err;
+
+    fn i64 to_int(*u8 s) {
+        Str t(s);
+        i64 v, bool ok = t.to_i64();
+        if !ok {
+            fprintf(2, "sh: test: integer expression expected: %s\n", s);
+            err = true;
+            return 0;
+        }
+        v
+    }
+
+    static fn bool is_unop(*u8 s) {
+        if (s[0] != '-' || s[1] == 0 || s[2] != 0)
+            return false;
+        u8 c = s[1];
+        c == 'e' || c == 'f' || c == 'd' || c == 'L' || c == 'h' || c == 'r' || c == 'w' ||
+            c == 'x' || c == 's' || c == 'z' || c == 'n'
+    }
+
+    static fn bool is_binop(*u8 s) {
+        strcmp(s, "=") == 0 || strcmp(s, "==") == 0 || strcmp(s, "!=") == 0 ||
+            strcmp(s, "-eq") == 0 || strcmp(s, "-ne") == 0 || strcmp(s, "-lt") == 0 ||
+            strcmp(s, "-le") == 0 || strcmp(s, "-gt") == 0 || strcmp(s, "-ge") == 0
+    }
+
+    static fn bool eval_unop(u8 op, *u8 arg) {
+        if (op == 'z')
+            return arg[0] == 0;
+        if (op == 'n')
+            return arg[0] != 0;
+        Stat st;
+        if (op == 'L' || op == 'h')
+            return lstat(arg, &st) == 0 && st.is_link();
+        if (stat(arg, &st) != 0)
+            return false;
+        switch op {
+        case 'e':
+            return true;
+        case 'f':
+            return st.is_reg();
+        case 'd':
+            return st.is_dir();
+        case 's':
+            return st.size > 0;
+        case 'r':
+            return (st.mode & 0x124) != 0;
+        case 'w':
+            return (st.mode & 0x92) != 0;
+        case 'x':
+            return (st.mode & 0x49) != 0;
+        default:
+            return false;
+        }
+    }
+
+    fn bool eval_binop(*u8 a, *u8 op, *u8 b) {
+        if (strcmp(op, "=") == 0 || strcmp(op, "==") == 0)
+            return strcmp(a, b) == 0;
+        if (strcmp(op, "!=") == 0)
+            return strcmp(a, b) != 0;
+        i64 x = to_int(a), y = to_int(b);
+        if (strcmp(op, "-eq") == 0)
+            return x == y;
+        if (strcmp(op, "-ne") == 0)
+            return x != y;
+        if (strcmp(op, "-lt") == 0)
+            return x < y;
+        if (strcmp(op, "-le") == 0)
+            return x <= y;
+        if (strcmp(op, "-gt") == 0)
+            return x > y;
+        x >= y
+    }
+
+    fn bool parse_or() {
+        bool v = parse_and();
+        while !err && pos < end && strcmp(argv[pos], "-o") == 0 {
+            pos += 1;
+            bool r = parse_and();
+            v = v || r;
+        }
+        v
+    }
+
+    fn bool parse_and() {
+        bool v = parse_not();
+        while !err && pos < end && strcmp(argv[pos], "-a") == 0 {
+            pos += 1;
+            bool r = parse_not();
+            v = v && r;
+        }
+        v
+    }
+
+    fn bool parse_not() {
+        if pos < end && strcmp(argv[pos], "!") == 0 {
+            pos += 1;
+            return !parse_not();
+        }
+        parse_primary()
+    }
+
+    fn bool parse_primary() {
+        if (pos >= end)
+            return false;
+        if strcmp(argv[pos], "(") == 0 {
+            pos += 1;
+            bool v = parse_or();
+            if pos >= end || strcmp(argv[pos], ")") != 0 {
+                fprintf(2, "sh: test: expected ')'\n");
+                err = true;
+                return false;
+            }
+            pos += 1;
+            return v;
+        }
+        if pos + 2 < end && is_binop(argv[pos + 1]) {
+            bool v = eval_binop(argv[pos], argv[pos + 1], argv[pos + 2]);
+            pos += 3;
+            return v;
+        }
+        if pos + 1 < end && is_unop(argv[pos]) {
+            bool v = eval_unop(argv[pos][1], argv[pos + 1]);
+            pos += 2;
+            return v;
+        }
+        bool v = argv[pos][0] != 0;
+        pos += 1;
+        v
+    }
+}
+
+fn i64 bi_test(isize argc, **u8 argv) {
+    isize end = argc;
+    if strcmp(argv[0], "[") == 0 {
+        if end < 2 || strcmp(argv[end - 1], "]") != 0 {
+            fprintf(2, "sh: [: missing ']'\n");
+            return 2;
+        }
+        end -= 1;
+    }
+    if (end <= 1)
+        return 1;
+    TestEval te = { .argv = argv, .pos = 1, .end = end };
+    bool res = te.parse_or();
+    if (te.err || te.pos < te.end)
+        return 2;
+    if (res) 0 else 1
+}
+
+// --- [[ ... ]] ksh extended test evaluator ---
+
+struct CondEval {
+    *Shell sh;
+    **u8 toks;
+    isize pos, end;
+    bool err;
+
+    fn *u8 exp(*u8 raw) {
+        bool e = false;
+        *u8 s = expand_single(sh, raw, &e);
+        if (e)
+            err = true;
+        s
+    }
+
+    fn bool parse_or() {
+        bool v = parse_and();
+        while !err && pos < end && strcmp(toks[pos], "||") == 0 {
+            pos += 1;
+            bool r = parse_and();
+            v = v || r;
+        }
+        v
+    }
+
+    fn bool parse_and() {
+        bool v = parse_not();
+        while !err && pos < end && strcmp(toks[pos], "&&") == 0 {
+            pos += 1;
+            bool r = parse_not();
+            v = v && r;
+        }
+        v
+    }
+
+    fn bool parse_not() {
+        if pos < end && strcmp(toks[pos], "!") == 0 {
+            pos += 1;
+            return !parse_not();
+        }
+        parse_primary()
+    }
+
+    fn bool parse_primary() {
+        if (pos >= end)
+            return false;
+        if strcmp(toks[pos], "(") == 0 {
+            pos += 1;
+            bool v = parse_or();
+            if pos >= end || strcmp(toks[pos], ")") != 0 {
+                err = true;
+                return false;
+            }
+            pos += 1;
+            return v;
+        }
+        if pos + 2 < end {
+            *u8 op = toks[pos + 1];
+            if strcmp(op, "==") == 0 || strcmp(op, "=") == 0 || strcmp(op, "!=") == 0 {
+                *u8 a = exp(toks[pos]);
+                // RHS of == / != in [[ ]]: unquoted globs match, quoted chars are literal
+                ExpBuf pb;
+                expand_into_buf(sh, toks[pos + 2], &pb, false, null, null);
+                String pat;
+                for (isize i = 0; i < pb.n; i += 1) {
+                    u8 c = pb.d[i];
+                    if (pb.q[i] == 1 && (c == '*' || c == '?' || c == '[' || c == '\\'))
+                        pat.push('\\');
+                    pat.push(c);
+                }
+                bool m = glob_match(pat.c(), pat.len(), a, strlen(a) as isize);
+                free(a);
+                pos += 3;
+                return if (strcmp(op, "!=") == 0) !m else m;
+            }
+            if strcmp(op, "<") == 0 || strcmp(op, ">") == 0 {
+                *u8 a = exp(toks[pos]);
+                *u8 b = exp(toks[pos + 2]);
+                i32 d = strcmp(a, b);
+                free(a);
+                free(b);
+                pos += 3;
+                return if (op[0] == '<') d < 0 else d > 0;
+            }
+            if TestEval.is_binop(op) {
+                *u8 a = exp(toks[pos]);
+                *u8 b = exp(toks[pos + 2]);
+                TestEval te;
+                bool r = te.eval_binop(a, op, b);
+                if (te.err)
+                    err = true;
+                free(a);
+                free(b);
+                pos += 3;
+                return r;
+            }
+        }
+        if pos + 1 < end && TestEval.is_unop(toks[pos]) {
+            *u8 arg = exp(toks[pos + 1]);
+            bool r = TestEval.eval_unop(toks[pos][1], arg);
+            free(arg);
+            pos += 2;
+            return r;
+        }
+        *u8 a = exp(toks[pos]);
+        bool r = a[0] != 0;
+        free(a);
+        pos += 1;
+        r
+    }
+}
+
+fn i64 bi_cd(*Shell sh, isize argc, **u8 argv) {
+    isize i = 1;
+    bool phys = false;
+    while i < argc && argv[i][0] == '-' && argv[i][1] != 0 {
+        if strcmp(argv[i], "--") == 0 {
+            i += 1;
+            break;
+        }
+        if strcmp(argv[i], "-P") == 0 {
+            phys = true;
+            i += 1;
+        } else if strcmp(argv[i], "-L") == 0 {
+            phys = false;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    *u8 target = null;
+    bool print_dir = false;
+    if i >= argc {
+        target = sh.get_var("HOME");
+        if target == null {
+            fprintf(2, "sh: cd: HOME not set\n");
+            return 1;
+        }
+    } else if strcmp(argv[i], "-") == 0 {
+        target = sh.get_var("OLDPWD");
+        if target == null {
+            fprintf(2, "sh: cd: OLDPWD not set\n");
+            return 1;
+        }
+        print_dir = true;
+    } else {
+        target = argv[i];
+    }
+    *u8 old_pwd = sh.get_var("PWD");
+    *u8 old_copy = if (old_pwd != null) dup_cstr(old_pwd) else null;
+    if chdir(target) < 0 {
+        fprintf(2, "sh: cd: %s: cannot change directory\n", target);
+        free(old_copy);
+        return 1;
+    }
+    if old_copy != null {
+        sh.set_var("OLDPWD", old_copy, true, false);
+        free(old_copy);
+    }
+    [4096]u8 cwd;
+    if getcwd(&cwd[0], sizeof(cwd) as isize) > 0 {
+        sh.set_var("PWD", &cwd[0], true, false);
+        if (print_dir)
+            print(&cwd[0]);
+    }
+    if (phys)
+        return 0;
+    0
+}
+
+fn i64 bi_pwd(*Shell sh, isize argc, **u8 argv) {
+    bool phys = false;
+    for (isize i = 1; i < argc; i += 1) {
+        if (strcmp(argv[i], "-P") == 0)
+            phys = true;
+        else if (strcmp(argv[i], "-L") == 0)
+            phys = false;
+    }
+    if !phys {
+        *u8 p = sh.get_var("PWD");
+        if p != null && p[0] == '/' {
+            print(p);
+            return 0;
+        }
+    }
+    [4096]u8 cwd;
+    if getcwd(&cwd[0], sizeof(cwd) as isize) > 0 {
+        print(&cwd[0]);
+        return 0;
+    }
+    1
+}
+
+fn i64 bi_var_attr(*Shell sh, isize argc, **u8 argv, bool do_export, bool do_ro, bool do_local) {
+    if argc == 1 || (argc == 2 && strcmp(argv[1], "-p") == 0) {
+        if (do_local)
+            return 0;
+        *u8 kw = if (do_export) "export" else "readonly";
+        for (isize i = 0; i < sh.vars.capacity(); i += 1) {
+            if (!sh.vars.occupied(i))
+                continue;
+            *Var v = sh.vars.val_at(i);
+            if ((do_export && v.exported) || (do_ro && v.readonly))
+                printf("%s %s='%s'\n", kw, sh.vars.key_at(i).p, v.val);
+        }
+        return 0;
+    }
+    i64 st = 0;
+    for (isize i = 1; i < argc; i += 1) {
+        *u8 a = argv[i];
+        if (i == 1 && strcmp(a, "-p") == 0)
+            continue;
+        isize eq = 0;
+        while (a[eq] != 0 && a[eq] != '=')
+            eq += 1;
+        if !is_valid_name(a, eq) {
+            fprintf(2, "sh: invalid identifier: %s\n", a);
+            st = 1;
+            continue;
+        }
+        *u8 name = dup_bytes(a, eq);
+        if (do_local)
+            sh.record_local(name);
+        if a[eq] == '=' {
+            if (!sh.set_var(name, &a[eq + 1], do_export, do_ro))
+                st = 1;
+        } else if do_local {
+            if (sh.get_var(name) == null)
+                sh.set_var(name, "", false, false);
+        } else if !sh.set_var(name, null, do_export, do_ro) {
+            st = 1;
+        }
+        free(name);
+    }
+    st
+}
+
+fn i64 bi_unset(*Shell sh, isize argc, **u8 argv) {
+    bool is_fn = false;
+    isize i = 1;
+    if i < argc && strcmp(argv[i], "-f") == 0 {
+        is_fn = true;
+        i += 1;
+    } else if i < argc && strcmp(argv[i], "-v") == 0 {
+        i += 1;
+    }
+    i64 st = 0;
+    for (; i < argc; i += 1) {
+        if (is_fn)
+            sh.unset_func(argv[i]);
+        else if (!sh.unset_var(argv[i]))
+            st = 1;
+    }
+    st
+}
+
+fn i64 bi_set(*Shell sh, isize argc, **u8 argv) {
+    if argc == 1 {
+        for (isize i = 0; i < sh.vars.capacity(); i += 1) {
+            if (!sh.vars.occupied(i))
+                continue;
+            printf("%s=%s\n", sh.vars.key_at(i).p, sh.vars.val_at(i).val);
+        }
+        return 0;
+    }
+    isize i = 1;
+    bool set_args = false;
+    while i < argc {
+        *u8 a = argv[i];
+        if strcmp(a, "--") == 0 {
+            i += 1;
+            set_args = true;
+            break;
+        }
+        if (a[0] != '-' && a[0] != '+') || a[1] == 0 {
+            set_args = true;
+            break;
+        }
+        bool on = a[0] == '-';
+        if a[1] == 'o' && a[2] == 0 && i + 1 < argc {
+            i += 1;
+            if (strcmp(argv[i], "errexit") == 0)
+                sh.opt_e = on;
+            else if (strcmp(argv[i], "xtrace") == 0)
+                sh.opt_x = on;
+            else if (strcmp(argv[i], "nounset") == 0)
+                sh.opt_u = on;
+            i += 1;
+            continue;
+        }
+        for (isize j = 1; a[j] != 0; j += 1) {
+            if (a[j] == 'e')
+                sh.opt_e = on;
+            else if (a[j] == 'x')
+                sh.opt_x = on;
+            else if (a[j] == 'u')
+                sh.opt_u = on;
+        }
+        i += 1;
+    }
+    if set_args {
+        free_cstr_vec(&sh.args);
+        for (; i < argc; i += 1)
+            sh.args.push(dup_cstr(argv[i]));
+    }
+    0
+}
+
+fn i64 bi_shift(*Shell sh, isize argc, **u8 argv) {
+    i64 n = 1;
+    if argc > 1 {
+        Str s(argv[1]);
+        i64 v, bool ok = s.to_i64();
+        if !ok || v < 0 {
+            fprintf(2, "sh: shift: invalid count: %s\n", argv[1]);
+            return 1;
+        }
+        n = v;
+    }
+    if ((n as isize) > sh.args.len())
+        return 1;
+    for (isize i = 0; i < n as isize; i += 1)
+        free(*sh.args.at(i));
+    isize rem = sh.args.len() - n as isize;
+    for (isize i = 0; i < rem; i += 1)
+        *sh.args.at(i) = *sh.args.at(i + n as isize);
+    sh.args.truncate(rem);
+    0
+}
+
+fn i64 bi_read(*Shell sh, isize argc, **u8 argv) {
+    bool raw = false;
+    isize i = 1;
+    while i < argc && argv[i][0] == '-' && argv[i][1] != 0 {
+        if strcmp(argv[i], "--") == 0 {
+            i += 1;
+            break;
+        }
+        if strcmp(argv[i], "-r") == 0 {
+            raw = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    String line;
+    bool got_any = false;
+    [1]u8 ch;
+    while true {
+        i64 r = read(0, &ch[0], 1);
+        if (r == -4)
+            continue;
+        if (r <= 0)
+            break;
+        got_any = true;
+        if (ch[0] == '\n')
+            break;
+        if !raw && ch[0] == '\\' {
+            i64 r2 = read(0, &ch[0], 1);
+            if (r2 <= 0)
+                break;
+            if (ch[0] == '\n')
+                continue;
+            line.push(ch[0]);
+            continue;
+        }
+        line.push(ch[0]);
+    }
+    *u8 ifs = sh.get_var("IFS");
+    if (ifs == null)
+        ifs = " \t\n";
+    isize nvars = argc - i;
+    if nvars <= 0 {
+        sh.set_var("REPLY", line.c(), false, false);
+        return if (got_any) 0 else 1;
+    }
+    isize p = 0, ln = line.len();
+    *u8 s = line.c();
+    for (isize v = 0; v < nvars; v += 1) {
+        while (p < ln && is_ifs_ws(s[p], ifs))
+            p += 1;
+        if v == nvars - 1 {
+            // trim trailing IFS whitespace from last variable
+            isize e = ln;
+            while (e > p && is_ifs_ws(s[e - 1], ifs))
+                e -= 1;
+            *u8 val = dup_bytes(&s[p], e - p);
+            sh.set_var(argv[i + v], val, false, false);
+            free(val);
+            p = ln;
+        } else {
+            isize st = p;
+            while (p < ln && !is_ifs_char(s[p], ifs))
+                p += 1;
+            *u8 val = dup_bytes(&s[st], p - st);
+            sh.set_var(argv[i + v], val, false, false);
+            free(val);
+            while (p < ln && is_ifs_ws(s[p], ifs))
+                p += 1;
+            if (p < ln && is_ifs_char(s[p], ifs) && !is_ifs_ws(s[p], ifs))
+                p += 1;
+        }
+    }
+    if (got_any) 0 else 1
+}
+
+fn *u8 find_in_path(*Shell sh, *u8 cmd) {
+    if strchr_pos(cmd, '/') >= 0 {
+        Stat st;
+        if (stat(cmd, &st) == 0 && !st.is_dir())
+            return dup_cstr(cmd);
+        return null;
+    }
+    *u8 path = sh.get_var("PATH");
+    if (path == null)
+        path = "/usr/local/bin:/usr/bin:/bin";
+    isize i = 0, n = strlen(path) as isize;
+    while i <= n {
+        isize st = i;
+        while (i < n && path[i] != ':')
+            i += 1;
+        String cand;
+        if (i == st)
+            cand.push('.');
+        else
+            cand.append_bytes(&path[st], i - st);
+        cand.push('/');
+        cand.append_c(cmd);
+        Stat sb;
+        if (stat(cand.c(), &sb) == 0 && !sb.is_dir() && (sb.mode & 0x49) != 0)
+            return dup_bytes(cand.c(), cand.len());
+        i += 1;
+    }
+    null
+}
+
+fn isize strchr_pos(*u8 s, u8 c) {
+    for (isize i = 0; s[i] != 0; i += 1)
+        if (s[i] == c)
+            return i;
+    -1
+}
+
+fn i64 bi_source(*Shell sh, isize argc, **u8 argv) {
+    if argc < 2 {
+        fprintf(2, "sh: .: filename argument required\n");
+        return 1;
+    }
+    *u8 path = argv[1];
+    *u8 resolved = null;
+    if strchr_pos(path, '/') >= 0 {
+        resolved = dup_cstr(path);
+    } else {
+        resolved = find_in_path(sh, path);
+        if (resolved == null)
+            resolved = dup_cstr(path);
+    }
+    i64 fd = open(resolved, O_RDONLY, 0);
+    if fd < 0 {
+        fprintf(2, "sh: .: cannot open %s\n", path);
+        free(resolved);
+        return 1;
+    }
+    free(resolved);
+    String src;
+    [4096]u8 buf;
+    while true {
+        i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+        if (r <= 0)
+            break;
+        src.append_bytes(&buf[0], r as isize);
+    }
+    close(fd);
+    eval_string(sh, src.c())
+}
+
+fn i64 bi_type(*Shell sh, isize argc, **u8 argv, bool cmd_v) {
+    isize i = 1;
+    if (cmd_v)
+        if (i < argc && strcmp(argv[i], "-v") == 0)
+            i += 1;
+    i64 st = 0;
+    for (; i < argc; i += 1) {
+        *u8 name = argv[i];
+        StrKey k = strkey(name);
+        if sh.aliases.has(&k) {
+            if (cmd_v)
+                printf("alias %s='%s'\n", name, *sh.aliases.get(&k));
+            else
+                printf("%s is an alias for %s\n", name, *sh.aliases.get(&k));
+        } else if sh.funcs.has(&k) {
+            if (cmd_v)
+                printf("%s\n", name);
+            else
+                printf("%s is a function\n", name);
+        } else if is_builtin(name) {
+            if (cmd_v)
+                printf("%s\n", name);
+            else
+                printf("%s is a shell builtin\n", name);
+        } else {
+            *u8 p = find_in_path(sh, name);
+            if p != null {
+                if (cmd_v)
+                    printf("%s\n", p);
+                else
+                    printf("%s is %s\n", name, p);
+                free(p);
+            } else {
+                if (!cmd_v)
+                    fprintf(2, "sh: type: %s: not found\n", name);
+                st = 1;
+            }
+        }
+    }
+    st
+}
+
+fn i64 bi_wait(*Shell sh, isize argc, **u8 argv) {
+    if argc > 1 {
+        i64 last = 0;
+        for (isize i = 1; i < argc; i += 1) {
+            Str s(argv[i]);
+            i64 pid, bool ok = s.to_i64();
+            if (!ok)
+                continue;
+            i32 status = 0;
+            while true {
+                i64 w = syscall(NR_WAIT4, pid, &status, 0, 0);
+                if (w == -4)
+                    continue;
+                if w < 0 {
+                    last = 127;
+                    break;
+                }
+                i64 sig = (status & 0x7f) as i64;
+                last = if (sig != 0) 128 + sig else ((status >> 8) & 0xff) as i64;
+                break;
+            }
+        }
+        return last;
+    }
+    for (isize i = 0; i < sh.bg_pids.len(); i += 1) {
+        i32 status = 0;
+        while true {
+            i64 w = syscall(NR_WAIT4, *sh.bg_pids.at(i), &status, 0, 0);
+            if (w == -4)
+                continue;
+            break;
+        }
+    }
+    sh.bg_pids.clear();
+    0
+}
+
+fn i64 bi_umask(isize argc, **u8 argv) {
+    if argc < 2 {
+        i64 cur = umask(0);
+        umask(cur);
+        printf("%04o\n", cur as u64);
+        return 0;
+    }
+    *u8 s = argv[1];
+    i64 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if s[i] < '0' || s[i] > '7' {
+            fprintf(2, "sh: umask: invalid mode: %s\n", s);
+            return 1;
+        }
+        v = v * 8 + (s[i] - '0') as i64;
+    }
+    umask(v & 0x1ff);
+    0
+}
+
+fn i64 bi_let(*Shell sh, isize argc, **u8 argv) {
+    if (argc < 2)
+        return 1;
+    i64 last = 0;
+    for (isize i = 1; i < argc; i += 1) {
+        i64 v, bool ok = eval_arith(sh, argv[i]);
+        if (!ok)
+            return 1;
+        last = v;
+    }
+    if (last != 0) 0 else 1
+}
+
+fn i64 bi_alias(*Shell sh, isize argc, **u8 argv) {
+    if argc == 1 {
+        for (isize i = 0; i < sh.aliases.capacity(); i += 1) {
+            if (!sh.aliases.occupied(i))
+                continue;
+            printf("%s='%s'\n", sh.aliases.key_at(i).p, *sh.aliases.val_at(i));
+        }
+        return 0;
+    }
+    i64 st = 0;
+    for (isize i = 1; i < argc; i += 1) {
+        *u8 a = argv[i];
+        isize eq = strchr_pos(a, '=');
+        if eq > 0 {
+            *u8 nm = dup_bytes(a, eq);
+            sh.set_alias(nm, &a[eq + 1]);
+            free(nm);
+        } else {
+            StrKey k = strkey(a);
+            **u8 v = sh.aliases.get(&k);
+            if (v != null)
+                printf("%s='%s'\n", a, *v);
+            else
+                st = 1;
+        }
+    }
+    st
+}
+
+fn i64 bi_unalias(*Shell sh, isize argc, **u8 argv) {
+    if argc >= 2 && strcmp(argv[1], "-a") == 0 {
+        for (isize i = 0; i < sh.aliases.capacity(); i += 1) {
+            if (!sh.aliases.occupied(i))
+                continue;
+            free(*sh.aliases.val_at(i));
+            free(sh.aliases.key_at(i).p);
+        }
+        sh.aliases.clear();
+        return 0;
+    }
+    i64 st = 0;
+    for (isize i = 1; i < argc; i += 1)
+        if (!sh.unset_alias(argv[i]))
+            st = 1;
+    st
+}
+
+fn i64 run_builtin(*Shell sh, isize argc, **u8 argv, *Redir redirs, *Vec<*u8> env_k,
+        *Vec<*u8> env_v) {
+    *u8 cmd = argv[0];
+    if (strcmp(cmd, ":") == 0 || strcmp(cmd, "true") == 0)
+        return 0;
+    if (strcmp(cmd, "false") == 0)
+        return 1;
+    if (strcmp(cmd, "echo") == 0)
+        return bi_echo(argc, argv);
+    if (strcmp(cmd, "printf") == 0)
+        return bi_printf(argc, argv);
+    if (strcmp(cmd, "test") == 0 || strcmp(cmd, "[") == 0)
+        return bi_test(argc, argv);
+    if (strcmp(cmd, "cd") == 0)
+        return bi_cd(sh, argc, argv);
+    if (strcmp(cmd, "pwd") == 0)
+        return bi_pwd(sh, argc, argv);
+    if (strcmp(cmd, "export") == 0)
+        return bi_var_attr(sh, argc, argv, true, false, false);
+    if (strcmp(cmd, "readonly") == 0)
+        return bi_var_attr(sh, argc, argv, false, true, false);
+    if (strcmp(cmd, "local") == 0)
+        return bi_var_attr(sh, argc, argv, false, false, true);
+    if (strcmp(cmd, "unset") == 0)
+        return bi_unset(sh, argc, argv);
+    if (strcmp(cmd, "set") == 0)
+        return bi_set(sh, argc, argv);
+    if (strcmp(cmd, "shift") == 0)
+        return bi_shift(sh, argc, argv);
+    if (strcmp(cmd, "read") == 0)
+        return bi_read(sh, argc, argv);
+    if strcmp(cmd, "eval") == 0 {
+        String joined;
+        for (isize i = 1; i < argc; i += 1) {
+            if (i > 1)
+                joined.push(' ');
+            joined.append_c(argv[i]);
+        }
+        return eval_string(sh, joined.c());
+    }
+    if strcmp(cmd, "exec") == 0 {
+        if argc <= 1 {
+            // permanent redirections on current shell
+            if (!apply_redirs(sh, redirs, null))
+                return 1;
+            return 0;
+        }
+        *u8 path = find_in_path(sh, argv[1]);
+        if path == null {
+            fprintf(2, "sh: %s: not found\n", argv[1]);
+            exit(127);
+        }
+        **u8 ep = sh.build_envp(env_k, env_v);
+        i64 r = syscall(NR_EXECVE, path, &argv[1], ep);
+        fprintf(2, "sh: %s: exec failed\n", argv[1]);
+        exit(if (r == -2) 127 else 126);
+    }
+    if strcmp(cmd, "exit") == 0 {
+        i64 code = sh.last_status;
+        if argc > 1 {
+            Str s(argv[1]);
+            i64 v, bool ok = s.to_i64();
+            code = if (ok) v & 0xff else 2;
+        }
+        sh.last_status = code;
+        sh.exiting = true;
+        return code;
+    }
+    if strcmp(cmd, "return") == 0 {
+        i64 code = sh.last_status;
+        if argc > 1 {
+            Str s(argv[1]);
+            i64 v, bool ok = s.to_i64();
+            code = if (ok) v & 0xff else 2;
+        }
+        sh.last_status = code;
+        sh.returning = true;
+        return code;
+    }
+    if strcmp(cmd, "break") == 0 {
+        i64 n = 1;
+        if argc > 1 {
+            Str s(argv[1]);
+            i64 v, bool ok = s.to_i64();
+            if (ok && v > 0)
+                n = v;
+        }
+        if (sh.loop_depth > 0)
+            sh.break_n = n;
+        return 0;
+    }
+    if strcmp(cmd, "continue") == 0 {
+        i64 n = 1;
+        if argc > 1 {
+            Str s(argv[1]);
+            i64 v, bool ok = s.to_i64();
+            if (ok && v > 0)
+                n = v;
+        }
+        if (sh.loop_depth > 0)
+            sh.cont_n = n;
+        return 0;
+    }
+    if (strcmp(cmd, ".") == 0 || strcmp(cmd, "source") == 0)
+        return bi_source(sh, argc, argv);
+    if (strcmp(cmd, "type") == 0)
+        return bi_type(sh, argc, argv, false);
+    if strcmp(cmd, "command") == 0 {
+        if (argc >= 2 && strcmp(argv[1], "-v") == 0)
+            return bi_type(sh, argc, argv, true);
+        if (argc < 2)
+            return 0;
+        if (is_builtin(argv[1]))
+            return run_builtin(sh, argc - 1, &argv[1], redirs, env_k, env_v);
+        return exec_external(sh, argc - 1, &argv[1], env_k, env_v);
+    }
+    if (strcmp(cmd, "wait") == 0)
+        return bi_wait(sh, argc, argv);
+    if (strcmp(cmd, "umask") == 0)
+        return bi_umask(argc, argv);
+    if (strcmp(cmd, "let") == 0)
+        return bi_let(sh, argc, argv);
+    if (strcmp(cmd, "alias") == 0)
+        return bi_alias(sh, argc, argv);
+    if (strcmp(cmd, "unalias") == 0)
+        return bi_unalias(sh, argc, argv);
+    127
+}
+
+// --- Executor ---
+
+fn bool sh_interrupted(*Shell sh) {
+    sh.exiting || sh.returning || sh.break_n > 0 || sh.cont_n > 0
+}
+
+fn i64 exec_external(*Shell sh, isize argc, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v) {
+    *u8 path = find_in_path(sh, argv[0]);
+    if path == null {
+        if strchr_pos(argv[0], '/') >= 0 {
+            Stat st;
+            if stat(argv[0], &st) == 0 {
+                fprintf(2, "sh: %s: permission denied\n", argv[0]);
+                return 126;
+            }
+        }
+        fprintf(2, "sh: %s: not found\n", argv[0]);
+        return 127;
+    }
+    **u8 ep = sh.build_envp(env_k, env_v);
+    i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+    if pid < 0 {
+        free(path);
+        free_envp(ep);
+        return 1;
+    }
+    if pid == 0 {
+        i64 r = syscall(NR_EXECVE, path, argv, ep);
+        fprintf(2, "sh: %s: cannot execute\n", argv[0]);
+        exit(if (r == -2) 127 else 126);
+    }
+    free(path);
+    free_envp(ep);
+    i32 status = 0;
+    while true {
+        i64 w = syscall(NR_WAIT4, pid, &status, 0, 0);
+        if (w == -4)
+            continue;
+        if (w < 0)
+            return 1;
+        break;
+    }
+    i64 sig = (status & 0x7f) as i64;
+    if (sig != 0)
+        return 128 + sig;
+    ((status >> 8) & 0xff) as i64
+}
+
+// check if raw word is a variable assignment NAME=VALUE (unquoted NAME)
+fn isize assignment_eq(*u8 w) {
+    if (!is_name_start(w[0]))
+        return -1;
+    isize i = 1;
+    while (is_name_char(w[i]))
+        i += 1;
+    if (w[i] == '=') i else -1
+}
+
+fn i64 exec_func(*Shell sh, *Node body, isize argc, **u8 argv) {
+    // save outer positional parameters
+    Vec<*u8> saved_args;
+    for (isize i = 0; i < sh.args.len(); i += 1)
+        saved_args.push(*sh.args.at(i));
+    sh.args.clear();
+    for (isize i = 1; i < argc; i += 1)
+        sh.args.push(dup_cstr(argv[i]));
+
+    sh.push_local_frame();
+    sh.fn_depth += 1;
+    i64 st = exec_node(sh, body, false);
+    sh.fn_depth -= 1;
+    if sh.returning {
+        st = sh.last_status;
+        sh.returning = false;
+    }
+    sh.pop_local_frame();
+
+    free_cstr_vec(&sh.args);
+    for (isize i = 0; i < saved_args.len(); i += 1)
+        sh.args.push(*saved_args.at(i));
+    st
+}
+
+fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
+    Vec<*u8> assign_k, assign_v;
+    Vec<*u8> words;
+    isize wi = 0;
+
+    // leading assignments before command name
+    while wi < n.nwords {
+        isize eq = assignment_eq(n.words[wi]);
+        if (eq < 0)
+            break;
+        *u8 k = dup_bytes(n.words[wi], eq);
+        bool eerr = false;
+        *u8 v = expand_single(sh, &n.words[wi][eq + 1], &eerr);
+        if eerr {
+            free(k);
+            free(v);
+            free_cstr_vec(&assign_k);
+            free_cstr_vec(&assign_v);
+            sh.last_status = 1;
+            return 1;
+        }
+        assign_k.push(k);
+        assign_v.push(v);
+        wi += 1;
+    }
+
+    // expand remaining words
+    for (; wi < n.nwords; wi += 1) {
+        if !expand_word_full(sh, n.words[wi], &words) {
+            free_cstr_vec(&assign_k);
+            free_cstr_vec(&assign_v);
+            free_cstr_vec(&words);
+            sh.last_status = 1;
+            if (!no_errexit && sh.opt_u)
+                sh.exiting = true;
+            return 1;
+        }
+    }
+
+    // alias expansion on command word (one level, if not quoted)
+    if words.len() > 0 && wi == n.nwords && assign_k.len() == 0 && n.nwords > 0 &&
+            strchr_pos(n.words[0], '\'') < 0 && strchr_pos(n.words[0], '"') < 0 &&
+            strchr_pos(n.words[0], '\\') < 0 {
+        StrKey ak = strkey(*words.at(0));
+        **u8 aval = sh.aliases.get(&ak);
+        if aval != null {
+            String expanded;
+            expanded.append_c(*aval);
+            for (isize i = 1; i < words.len(); i += 1) {
+                expanded.push(' ');
+                expanded.push('\'');
+                *u8 a = *words.at(i);
+                for (isize j = 0; a[j] != 0; j += 1) {
+                    if (a[j] == '\'')
+                        expanded.append_c("'\\''");
+                    else
+                        expanded.push(a[j]);
+                }
+                expanded.push('\'');
+            }
+            *u8 al_name = dup_cstr(*words.at(0));
+            *u8 saved_al = dup_cstr(*aval);
+            free_cstr_vec(&assign_k);
+            free_cstr_vec(&assign_v);
+            free_cstr_vec(&words);
+            Vec<SavedFd> saved;
+            if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
+                restore_fds(&saved);
+                free(al_name);
+                free(saved_al);
+                sh.last_status = 1;
+                return 1;
+            }
+            // temporarily hide alias to prevent infinite recursion
+            sh.unset_alias(al_name);
+            i64 st = eval_string(sh, expanded.c());
+            sh.set_alias(al_name, saved_al);
+            free(al_name);
+            free(saved_al);
+            restore_fds(&saved);
+            return st;
+        }
+    }
+
+    if sh.opt_x && (assign_k.len() > 0 || words.len() > 0) {
+        fprintf(2, "+");
+        for (isize i = 0; i < assign_k.len(); i += 1)
+            fprintf(2, " %s=%s", *assign_k.at(i), *assign_v.at(i));
+        for (isize i = 0; i < words.len(); i += 1)
+            fprintf(2, " %s", *words.at(i));
+        fprintf(2, "\n");
+    }
+
+    // assignments only (no command)
+    if words.len() == 0 {
+        Vec<SavedFd> saved;
+        if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
+            restore_fds(&saved);
+            free_cstr_vec(&assign_k);
+            free_cstr_vec(&assign_v);
+            sh.last_status = 1;
+            return 1;
+        }
+        i64 st = 0;
+        for (isize i = 0; i < assign_k.len(); i += 1)
+            if (!sh.set_var(*assign_k.at(i), *assign_v.at(i), false, false))
+                st = 1;
+        restore_fds(&saved);
+        free_cstr_vec(&assign_k);
+        free_cstr_vec(&assign_v);
+        sh.last_status = st;
+        return st;
+    }
+
+    // build null-terminated argv
+    isize argc = words.len();
+    **u8 argv = xalloc((argc + 1) as i64 * sizeof(*u8) as i64) as **u8;
+    for (isize i = 0; i < argc; i += 1)
+        argv[i] = *words.at(i);
+    argv[argc] = null;
+
+    // special case: exec without command applies redirections permanently
+    if strcmp(argv[0], "exec") == 0 && argc == 1 {
+        i64 st = run_builtin(sh, argc, argv, n.redirs, &assign_k, &assign_v);
+        free(argv as *u8);
+        free_cstr_vec(&assign_k);
+        free_cstr_vec(&assign_v);
+        free_cstr_vec(&words);
+        sh.last_status = st;
+        return st;
+    }
+
+    Vec<SavedFd> saved;
+    if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
+        restore_fds(&saved);
+        free(argv as *u8);
+        free_cstr_vec(&assign_k);
+        free_cstr_vec(&assign_v);
+        free_cstr_vec(&words);
+        sh.last_status = 1;
+        return 1;
+    }
+
+    i64 st = 0;
+    StrKey fnk = strkey(argv[0]);
+    **Node fnp = sh.funcs.get(&fnk);
+    if fnp != null {
+        // temporary env prefix for function call
+        sh.push_local_frame();
+        for (isize i = 0; i < assign_k.len(); i += 1) {
+            sh.record_local(*assign_k.at(i));
+            sh.set_var(*assign_k.at(i), *assign_v.at(i), true, false);
+        }
+        st = exec_func(sh, *fnp, argc, argv);
+        sh.pop_local_frame();
+    } else if is_builtin(argv[0]) {
+        // temporary env prefix for builtin
+        bool has_env = assign_k.len() > 0;
+        if has_env {
+            sh.push_local_frame();
+            for (isize i = 0; i < assign_k.len(); i += 1) {
+                sh.record_local(*assign_k.at(i));
+                sh.set_var(*assign_k.at(i), *assign_v.at(i), true, false);
+            }
+        }
+        st = run_builtin(sh, argc, argv, n.redirs, &assign_k, &assign_v);
+        if (has_env)
+            sh.pop_local_frame();
+    } else {
+        st = exec_external(sh, argc, argv, &assign_k, &assign_v);
+    }
+
+    restore_fds(&saved);
+    free(argv as *u8);
+    free_cstr_vec(&assign_k);
+    free_cstr_vec(&assign_v);
+    free_cstr_vec(&words);
+    sh.last_status = st;
+    if (!no_errexit && sh.opt_e && st != 0 && !sh.exiting)
+        sh.exiting = true;
+    st
+}
+
+fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
+    // single stage with optional negation
+    if n.left.next == null {
+        i64 st = exec_node(sh, n.left, no_errexit || n.negate);
+        if n.negate {
+            st = if (st == 0) 1 else 0;
+            sh.last_status = st;
+        }
+        return st;
+    }
+
+    Vec<i64> pids;
+    i64 prev_read = -1;
+    for (*Node s = n.left; s != null; s = s.next) {
+        [2]i32 pfd;
+        pfd[0] = -1;
+        pfd[1] = -1;
+        if s.next != null {
+            if pipe(&pfd[0]) < 0 {
+                if (prev_read >= 0)
+                    close(prev_read);
+                return 1;
+            }
+        }
+        i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+        if pid == 0 {
+            if prev_read >= 0 {
+                dup2(prev_read, 0);
+                close(prev_read);
+            }
+            if pfd[1] >= 0 {
+                dup2(pfd[1] as i64, 1);
+                close(pfd[1] as i64);
+                close(pfd[0] as i64);
+            }
+            sh.interactive = false;
+            i64 st = exec_node(sh, s, true);
+            exit(st);
+        }
+        if (prev_read >= 0)
+            close(prev_read);
+        if (pfd[1] >= 0)
+            close(pfd[1] as i64);
+        prev_read = pfd[0] as i64;
+        if (pid > 0)
+            pids.push(pid);
+    }
+
+    i64 last_st = 0;
+    for (isize i = 0; i < pids.len(); i += 1) {
+        i32 status = 0;
+        while true {
+            i64 w = syscall(NR_WAIT4, *pids.at(i), &status, 0, 0);
+            if (w == -4)
+                continue;
+            break;
+        }
+        if i == pids.len() - 1 {
+            i64 sig = (status & 0x7f) as i64;
+            last_st = if (sig != 0) 128 + sig else ((status >> 8) & 0xff) as i64;
+        }
+    }
+    if (n.negate)
+        last_st = if (last_st == 0) 1 else 0;
+    sh.last_status = last_st;
+    if (!no_errexit && !n.negate && sh.opt_e && last_st != 0)
+        sh.exiting = true;
+    last_st
+}
+
+fn i64 exec_node(*Shell sh, *Node n, bool no_errexit) {
+    if (n == null || sh_interrupted(sh))
+        return sh.last_status;
+
+    switch n.kind {
+    case NodeKind.Simple:
+        return exec_simple(sh, n, no_errexit);
+    case NodeKind.Pipeline:
+        return exec_pipeline(sh, n, no_errexit);
+    case NodeKind.Seq:
+        exec_node(sh, n.left, no_errexit);
+        if (sh_interrupted(sh))
+            return sh.last_status;
+        return exec_node(sh, n.right, no_errexit);
+    case NodeKind.And:
+        i64 st = exec_node(sh, n.left, true);
+        if (st == 0 && !sh_interrupted(sh))
+            return exec_node(sh, n.right, no_errexit);
+        return st;
+    case NodeKind.Or:
+        i64 st = exec_node(sh, n.left, true);
+        if (st != 0 && !sh_interrupted(sh))
+            return exec_node(sh, n.right, no_errexit);
+        return st;
+    case NodeKind.Bg:
+        i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+        if pid == 0 {
+            sh.interactive = false;
+            i64 st = exec_node(sh, n.left, false);
+            exit(st);
+        }
+        if pid > 0 {
+            sh.last_bg_pid = pid;
+            sh.bg_pids.push(pid);
+        }
+        sh.last_status = 0;
+        return 0;
+    case NodeKind.Subshell:
+        i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+        if pid < 0 {
+            sh.last_status = 1;
+            return 1;
+        }
+        if pid == 0 {
+            sh.interactive = false;
+            if (n.redirs != null && !apply_redirs(sh, n.redirs, null))
+                exit(1);
+            i64 st = exec_node(sh, n.left, no_errexit);
+            exit(st);
+        }
+        i32 status = 0;
+        while true {
+            i64 w = syscall(NR_WAIT4, pid, &status, 0, 0);
+            if (w == -4)
+                continue;
+            break;
+        }
+        i64 sig = (status & 0x7f) as i64;
+        i64 st = if (sig != 0) 128 + sig else ((status >> 8) & 0xff) as i64;
+        sh.last_status = st;
+        if (!no_errexit && sh.opt_e && st != 0)
+            sh.exiting = true;
+        return st;
+    case NodeKind.Brace:
+        Vec<SavedFd> saved;
+        if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
+            restore_fds(&saved);
+            sh.last_status = 1;
+            return 1;
+        }
+        i64 st = exec_node(sh, n.left, no_errexit);
+        restore_fds(&saved);
+        return st;
+    case NodeKind.If:
+        Vec<SavedFd> saved;
+        if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
+            restore_fds(&saved);
+            sh.last_status = 1;
+            return 1;
+        }
+        i64 st = 0;
+        if exec_node(sh, n.left, true) == 0 {
+            st = exec_node(sh, n.right, no_errexit);
+        } else if n.third != null {
+            st = exec_node(sh, n.third, no_errexit);
+        } else {
+            sh.last_status = 0;
+            st = 0;
+        }
+        restore_fds(&saved);
+        return st;
+    case NodeKind.While, NodeKind.Until:
+        Vec<SavedFd> saved;
+        if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
+            restore_fds(&saved);
+            sh.last_status = 1;
+            return 1;
+        }
+        bool is_until = n.kind == NodeKind.Until;
+        i64 st = 0;
+        sh.loop_depth += 1;
+        while !sh.exiting && !sh.returning {
+            i64 cs = exec_node(sh, n.left, true);
+            if (sh.exiting || sh.returning)
+                break;
+            if ((!is_until && cs != 0) || (is_until && cs == 0))
+                break;
+            st = exec_node(sh, n.right, no_errexit);
+            if sh.break_n > 0 {
+                sh.break_n -= 1;
+                break;
+            }
+            if sh.cont_n > 0 {
+                sh.cont_n -= 1;
+                if (sh.cont_n > 0)
+                    break;
+            }
+        }
+        sh.loop_depth -= 1;
+        restore_fds(&saved);
+        sh.last_status = st;
+        return st;
+    case NodeKind.For:
+        Vec<SavedFd> saved;
+        if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
+            restore_fds(&saved);
+            sh.last_status = 1;
+            return 1;
+        }
+        Vec<*u8> items;
+        if (n.nwords < 0)
+            for (isize i = 0; i < sh.args.len(); i += 1)
+                items.push(dup_cstr(*sh.args.at(i)));
+        else
+            for (isize i = 0; i < n.nwords; i += 1)
+                expand_word_full(sh, n.words[i], &items);
+        i64 st = 0;
+        sh.loop_depth += 1;
+        for (isize i = 0; i < items.len() && !sh.exiting && !sh.returning; i += 1) {
+            sh.set_var(n.name, *items.at(i), false, false);
+            st = exec_node(sh, n.left, no_errexit);
+            if sh.break_n > 0 {
+                sh.break_n -= 1;
+                break;
+            }
+            if sh.cont_n > 0 {
+                sh.cont_n -= 1;
+                if (sh.cont_n > 0)
+                    break;
+            }
+        }
+        sh.loop_depth -= 1;
+        free_cstr_vec(&items);
+        restore_fds(&saved);
+        sh.last_status = st;
+        return st;
+    case NodeKind.Case:
+        Vec<SavedFd> saved;
+        if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
+            restore_fds(&saved);
+            sh.last_status = 1;
+            return 1;
+        }
+        bool eerr = false;
+        *u8 val = expand_single(sh, n.name, &eerr);
+        i64 st = 0;
+        if !eerr {
+            bool matched = false;
+            for (*CaseItem ci = n.cases; ci != null && !matched; ci = ci.next) {
+                for (isize i = 0; i < ci.npats; i += 1) {
+                    ExpBuf pb;
+                    expand_into_buf(sh, ci.pats[i], &pb, false, null, null);
+                    String pat;
+                    for (isize j = 0; j < pb.n; j += 1) {
+                        u8 c = pb.d[j];
+                        if (pb.q[j] == 1 && (c == '*' || c == '?' || c == '[' || c == '\\'))
+                            pat.push('\\');
+                        pat.push(c);
+                    }
+                    if glob_match(pat.c(), pat.len(), val, strlen(val) as isize) {
+                        matched = true;
+                        if (ci.body != null)
+                            st = exec_node(sh, ci.body, no_errexit);
+                        break;
+                    }
+                }
+            }
+        } else {
+            st = 1;
+        }
+        free(val);
+        restore_fds(&saved);
+        sh.last_status = st;
+        return st;
+    case NodeKind.FuncDef:
+        *Node body = n.left;
+        n.left = null;
+        sh.set_func(n.name, body);
+        sh.last_status = 0;
+        return 0;
+    case NodeKind.Cond:
+        Vec<SavedFd> saved;
+        if n.redirs != null && !apply_redirs(sh, n.redirs, &saved) {
+            restore_fds(&saved);
+            sh.last_status = 1;
+            return 1;
+        }
+        CondEval ce = { .sh = sh, .toks = n.words, .pos = 0, .end = n.nwords };
+        bool r = ce.parse_or();
+        i64 st = if (ce.err) 2 else if (r) 0 else 1;
+        restore_fds(&saved);
+        sh.last_status = st;
+        if (!no_errexit && sh.opt_e && st != 0)
+            sh.exiting = true;
+        return st;
+    default:
+        return 0;
+    }
+}
+
+fn i64 eval_string(*Shell sh, *u8 src) {
+    Lexer lex(src, strlen(src) as isize);
+    Parser p(&lex, sh);
+    while !sh.exiting && !sh.returning && !p.err {
+        lex.skip_newlines();
+        if (lex.peek().kind == TokKind.Eof)
+            break;
+        *Node ast = p.parse_list(false);
+        if p.err {
+            free_node(ast);
+            sh.last_status = 2;
+            return 2;
+        }
+        if ast != null {
+            exec_node(sh, ast, false);
+            free_node(ast);
+        }
+    }
+    sh.last_status
+}
+
+// --- main ---
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    Map<StrKey, Var> vars(hash_strkey, eq_strkey);
+    Map<StrKey, *Node> funcs(hash_strkey, eq_strkey);
+    Map<StrKey, *u8> aliases(hash_strkey, eq_strkey);
+    Shell sh(&vars, &funcs, &aliases);
+    sh.load_env(envp);
+    if argc > 0 {
+        free(sh.arg0);
+        sh.arg0 = dup_cstr(argv[0]);
+    }
+
+    *u8 cmd_str = null;
+    bool read_stdin = false;
+    isize i = 1;
+    while i < argc && argv[i][0] == '-' && argv[i][1] != 0 {
+        *u8 a = argv[i];
+        if strcmp(a, "--") == 0 {
+            i += 1;
+            break;
+        }
+        i += 1;
+        for (isize j = 1; a[j] != 0; j += 1) {
+            switch a[j] {
+            case 'c':
+                if i >= argc {
+                    fprintf(2, "sh: -c: option requires an argument\n");
+                    return 2;
+                }
+                cmd_str = argv[i];
+                i += 1;
+            case 's':
+                read_stdin = true;
+            case 'e':
+                sh.opt_e = true;
+            case 'x':
+                sh.opt_x = true;
+            case 'u':
+                sh.opt_u = true;
+            default:
+                fprintf(2, "sh: unknown option: -%c\n", a[j]);
+                return 2;
+            }
+        }
+    }
+
+    if cmd_str != null {
+        if i < argc {
+            free(sh.arg0);
+            sh.arg0 = dup_cstr(argv[i]);
+            i += 1;
+            for (; i < argc; i += 1)
+                sh.args.push(dup_cstr(argv[i]));
+        }
+        return eval_string(&sh, cmd_str) as isize;
+    }
+
+    if !read_stdin && i < argc {
+        *u8 script = argv[i];
+        free(sh.arg0);
+        sh.arg0 = dup_cstr(script);
+        i += 1;
+        for (; i < argc; i += 1)
+            sh.args.push(dup_cstr(argv[i]));
+        i64 fd = open(script, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "sh: cannot open %s\n", script);
+            return 127;
+        }
+        String src;
+        [4096]u8 buf;
+        while true {
+            i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+            if (r <= 0)
+                break;
+            src.append_bytes(&buf[0], r as isize);
+        }
+        close(fd);
+        return eval_string(&sh, src.c()) as isize;
+    }
+
+    for (; i < argc; i += 1)
+        sh.args.push(dup_cstr(argv[i]));
+
+    if isatty(0) {
+        sh.interactive = true;
+        if (sh.get_var("PS1") == null)
+            sh.set_var("PS1", "$ ", false, false);
+        while !sh.exiting {
+            *u8 ps1 = sh.get_var("PS1");
+            if (ps1 != null)
+                write(2, ps1, strlen(ps1));
+            String line;
+            bool got = false;
+            [1]u8 ch;
+            while true {
+                i64 r = read(0, &ch[0], 1);
+                if (r == -4)
+                    continue;
+                if (r <= 0)
+                    break;
+                got = true;
+                line.push(ch[0]);
+                if (ch[0] == '\n')
+                    break;
+            }
+            if (!got)
+                break;
+            eval_string(&sh, line.c());
+        }
+        return sh.last_status as isize;
+    }
+
+    // non-interactive stdin
+    String src;
+    [4096]u8 buf;
+    while true {
+        i64 r = read(0, &buf[0], sizeof(buf) as i64);
+        if (r <= 0)
+            break;
+        src.append_bytes(&buf[0], r as isize);
+    }
+    eval_string(&sh, src.c()) as isize
+}

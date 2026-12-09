@@ -8357,6 +8357,21 @@ fn isize main() {
   `i`/`I`/`a`/`A`/`o`/`O`/`x`/`X`/`dd`/`yy`/`p`/`P`/`r`/`J`/`u`/`ZZ`,
   `/`/`n` regex search, and ex `:w`/`:q`/`:q!`/`:wq`/`:x`/`:N`/`:s`/`:%s`/
   `:e`/`:set number`).
+- **sh** (`tests/tools/sh.rv`, 5093 lines): minimal Bourne/POSIX/mksh-class
+  command shell (`-c`, `-s`, `-e`, `-x`, `-u`, script and TTY interactive
+  modes on `std.termios`, `std.io` `pipe2`/`dup3`/`fcntl`, `std.fs`,
+  `std.map`, `std.vector`): recursive-descent AST parser, quoting, comments,
+  lists (`;`/`&`/`&&`/`||`/`!`), multi-stage pipelines, redirections
+  (`<`/`>`/`>>`/`>|`/`<<`/`<<-`/`<<<`/`N>&M`/`N<&M`/`N>&-`/`&>`), compound
+  commands (`if`/`elif`/`else`, `while`/`until`, `for`, `case` with globs,
+  `{ }`, `( )` subshells, `[[ ]]` extended test, functions with `local` and
+  `return`), POSIX expansions (tilde, `${#var}`/`:-`/`-`/`:=`/`=`/`:+`/`+`/
+  `:?`/`#`/`##`/`%`/`%%`, nested `$(...)` and backticks, 64-bit `$((...))`
+  arithmetic, `IFS` splitting, pathname globbing), `PATH` search, and 30
+  builtins (`:`, `true`, `false`, `echo`, `printf`, `test`/`[`, `cd`, `pwd`,
+  `export`, `unset`, `readonly`, `local`, `set`, `shift`, `read`, `eval`,
+  `exec`, `exit`, `return`, `break`, `continue`, `.`/`source`, `type`,
+  `command`, `wait`, `umask`, `let`, `alias`, `unalias`).
 - **Coreutils & initrd tools** (`tests/tools/`, 47 minimal tools on `std.fs`,
   `std.sys`, `std.proc`, `std.bufio`, `std.args`): text/CLI (`true`, `false`,
   `yes`, `echo`, `basename`, `dirname`, `clear`, `printenv`, `cat`, `cmp`,
