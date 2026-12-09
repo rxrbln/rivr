@@ -1,0 +1,117 @@
+== create and write
+-- exit 0
+17
+-- f1
+alpha
+beta
+gamma
+== print n l = addressing
+-- exit 0
+1	alpha
+2	beta
+3	gamma
+3
+1
+beta
+alpha
+beta
+gamma
+alpha
+beta
+gamma
+== list escaping
+-- exit 0
+foo\tbar\\baz\$end$
+== insert change delete
+-- exit 0
+1	zero
+2	ONE
+3	gamma
+== search forward and backward
+-- exit 0
+apple
+cherry
+apple
+elderberry
+banana
+banana
+banana
+== substitute
+-- exit 0
+FOO bar foo
+FOO bar BAR
+[123] abc [456]
+HI world
+HI THERE
+FOO_bar_BAR
+[123]_abc_[456]
+HI_THERE
+== join move transfer
+-- exit 0
+ab
+c
+d
+e
+c
+d
+e
+ab
+1	d
+2	e
+3	c
+4	d
+5	e
+6	ab
+== global g and v
+-- exit 0
+keep 1
+keep 3
+keep 5
+KEEP 1
+keep 3
+KEEP 5
+== undo
+-- exit 0
+alpha
+gamma
+alpha
+beta
+gamma
+alpha
+gamma
+== read edit filename
+-- exit 0
+17
+f1
+14
+alpha
+extra1
+extra2
+beta
+gamma
+31
+f1
+14
+extra1
+extra2
+-- f2
+alpha
+extra1
+extra2
+beta
+gamma
+== prompt
+-- exit 0
+> extra1
+> extra2
+> == error out of range
+-- exit 1
+?
+== error invalid cmd
+-- exit 1
+?
+== dirty quit warning
+-- exit 1
+?
+== dirty force quit
+-- exit 0

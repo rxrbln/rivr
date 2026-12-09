@@ -8345,6 +8345,11 @@ fn isize main() {
   lookup, `$@`/`$<`/`$^`/`$*`, `.PHONY`, `@`/`-`, `statx` mtime checks, cycle
   detection, `/bin/sh -c` via `std.proc`), verified byte-exact against GNU
   Make 4.4.1.
+- **ed** (`tests/tools/ed.rv`, 1094 lines): minimal POSIX line editor (`-s`,
+  `-p`, dynamic line buffer, 1-level undo `u`, `.`/`$`/`N`/`%`/`,`/`;`/relative
+  and `/pat/`/`?pat?` addressing, `a`/`i`/`c`/`d`/`p`/`n`/`l`/`=`/`j`/`m`/`t`/
+  `s`/`g`/`v`/`w`/`wq`/`e`/`E`/`r`/`f`/`P`/`q`/`Q` on `std.regex`), verified
+  byte-exact against GNU ed 1.22.6.
 - **Coreutils & initrd tools** (`tests/tools/`, 47 minimal tools on `std.fs`,
   `std.sys`, `std.proc`, `std.bufio`, `std.args`): text/CLI (`true`, `false`,
   `yes`, `echo`, `basename`, `dirname`, `clear`, `printenv`, `cat`, `cmp`,

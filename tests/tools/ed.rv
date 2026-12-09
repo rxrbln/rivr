@@ -1,0 +1,1094 @@
+// driver: tests/tools/ed.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// ed: minimal POSIX line editor on std.regex, std.bufio, std.vector and std.args
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.regex;
+
+struct EdOpts {
+    bool silent;
+    *u8 prompt;
+}
+
+EdOpts o;
+
+const []Opt OPTS = [
+    { 's', "silent", null, Kind.Flag, { .flag = &o.silent },
+    "suppress diagnostics and byte counts" },
+    { 'p', "prompt", "STRING", Kind.Str, { .str = &o.prompt },
+    "use STRING as an interactive prompt" },
+];
+
+// a heap-allocated line without trailing newline; POD so Vec<Line> can move it
+struct Line {
+    *u8 p;
+    isize n, cap;
+    bool mark;
+}
+
+fn Line line_make(Str s) {
+    Line ln;
+    if s.n > 0 {
+        *u8 buf = alloc(s.n as i64);
+        if (buf == null)
+            throw "ed: out of memory";
+        mem_copy(buf, s.p, s.n);
+        ln.p = buf;
+        ln.n = s.n;
+        ln.cap = s.n;
+    }
+    ln
+}
+
+fn line_free(*Line ln) {
+    if (ln.p != null)
+        free(ln.p);
+    ln.p = null;
+    ln.n = 0;
+    ln.cap = 0;
+}
+
+fn Str line_view(*Line ln) {
+    Str s(if (ln.p != null) ln.p else "", ln.n);
+    s
+}
+
+fn clear_lines(*Vec<Line> v) {
+    for (isize i = 0; i < v.len(); i += 1)
+        line_free(v.at(i));
+    v.clear();
+}
+
+fn clone_lines(*Vec<Line> dst, *Vec<Line> src) {
+    clear_lines(dst);
+    dst.reserve(src.len());
+    for (isize i = 0; i < src.len(); i += 1)
+        dst.push(line_make(line_view(src.at(i))));
+}
+
+struct Ed {
+    Vec<Line> lines;
+    Vec<Line> undo_lines;
+    isize dot, undo_dot;
+    bool dirty, undo_dirty, has_undo, warned;
+    bool silent, show_prompt, quit_flag, in_global;
+    i64 exit_code;
+    String filename, prompt_str, last_pat, last_rep;
+
+    ~Ed() {
+        clear_lines(&lines);
+        clear_lines(&undo_lines);
+    }
+
+    fn isize last() return lines.len();
+
+    fn save_undo() {
+        if (in_global)
+            return;
+        clone_lines(&undo_lines, &lines);
+        undo_dot = dot;
+        undo_dirty = dirty;
+        has_undo = true;
+    }
+
+    fn err(*Writer w) {
+        w.cstr("?\n");
+        w.flush();
+        exit_code = 1;
+    }
+
+    fn insert_at(isize pos, *Vec<Line> ins) {
+        isize k = ins.len();
+        if (k == 0)
+            return;
+        isize old_n = lines.len();
+        lines.reserve(old_n + k);
+        Line zero;
+        for (isize i = 0; i < k; i += 1)
+            lines.push(zero);
+        *Line p = lines.data();
+        for (isize i = old_n - 1; i >= pos; i -= 1)
+            p[i + k] = p[i];
+        for (isize i = 0; i < k; i += 1)
+            p[pos + i] = *ins.at(i);
+        ins.clear();
+    }
+
+    fn delete_range(isize a1, isize a2) {
+        isize n = lines.len();
+        *Line p = lines.data();
+        for (isize i = a1 - 1; i < a2; i += 1)
+            line_free(&p[i]);
+        isize k = a2 - a1 + 1;
+        for (isize i = a2; i < n; i += 1)
+            p[i - k] = p[i];
+        lines.truncate(n - k);
+    }
+}
+
+fn print_escaped(*Writer w, Str s) {
+    for (isize i = 0; i < s.n; i += 1) {
+        u8 c = s.p[i];
+        switch c {
+        case '\\':
+            w.cstr("\\\\");
+        case '$':
+            w.cstr("\\$");
+        case 7:
+            w.cstr("\\a");
+        case 8:
+            w.cstr("\\b");
+        case 12:
+            w.cstr("\\f");
+        case '\r':
+            w.cstr("\\r");
+        case '\t':
+            w.cstr("\\t");
+        case 11:
+            w.cstr("\\v");
+        default:
+            if c >= 32 && c < 127 {
+                w.byte(c);
+            } else {
+                w.byte('\\');
+                w.byte('0' + ((c >> 6) & 7));
+                w.byte('0' + ((c >> 3) & 7));
+                w.byte('0' + (c & 7));
+            }
+        }
+    }
+    w.cstr("$\n");
+}
+
+fn print_lines(*Ed ed, *Writer w, isize a1, isize a2, u8 mode) {
+    for (isize i = a1; i <= a2; i += 1) {
+        Str s = line_view(ed.lines.at(i - 1));
+        if mode == 'n' {
+            w.i64(i as i64);
+            w.byte('\t');
+            w.put(s);
+            w.byte('\n');
+        } else if mode == 'l' {
+            print_escaped(w, s);
+        } else {
+            w.put(s);
+            w.byte('\n');
+        }
+    }
+    ed.dot = a2;
+}
+
+fn skip_space(Str s, *isize pos) {
+    while (*pos < s.n && (s.p[*pos] == ' ' || s.p[*pos] == '\t'))
+        *pos += 1;
+}
+
+fn isize parse_uint(Str s, *isize pos) {
+    isize i = *pos;
+    isize v = 0;
+    while i < s.n && is_digit(s.p[i]) {
+        v = v * 10 + (s.p[i] - '0') as isize;
+        i += 1;
+    }
+    *pos = i;
+    v
+}
+
+// extract a delimiter-terminated pattern (with backslash escapes) into out
+fn bool parse_delim(Str s, *isize pos, u8 delim, *String out) {
+    out.clear();
+    isize i = *pos;
+    while i < s.n {
+        u8 c = s.p[i];
+        if c == '\\' && i + 1 < s.n {
+            u8 nx = s.p[i + 1];
+            if nx == delim {
+                out.push(delim);
+            } else {
+                out.push('\\');
+                out.push(nx);
+            }
+            i += 2;
+            continue;
+        }
+        if c == delim {
+            *pos = i + 1;
+            return true;
+        }
+        out.push(c);
+        i += 1;
+    }
+    *pos = i;
+    false
+}
+
+fn isize search_lines(*Ed ed, Str pat, bool forward) {
+    isize n = ed.last();
+    if (n == 0)
+        return -1;
+    String use_pat;
+    if pat.n == 0 {
+        if (ed.last_pat.len() == 0)
+            return -1;
+        use_pat.assign(ed.last_pat.view());
+    } else {
+        use_pat.assign(pat);
+        ed.last_pat.assign(pat);
+    }
+    Regex re(use_pat.view(), ReMode.Basic);
+    if (re.error() >= 0)
+        return -1;
+    isize cur = ed.dot;
+    for (isize step = 0; step < n; step += 1) {
+        if forward {
+            cur += 1;
+            if (cur > n)
+                cur = 1;
+        } else {
+            cur -= 1;
+            if (cur < 1)
+                cur = n;
+        }
+        if (re.search(line_view(ed.lines.at(cur - 1)), 0))
+            return cur;
+    }
+    -1
+}
+
+// parse a single address; returns (addr, found, ok)
+fn isize, bool, bool parse_one_addr(*Ed ed, Str s, *isize pos) {
+    skip_space(s, pos);
+    isize i = *pos;
+    if (i >= s.n)
+        return 0, false, true;
+
+    isize val = 0;
+    bool has_base = false;
+    u8 c = s.p[i];
+    if c == '.' {
+        val = ed.dot;
+        has_base = true;
+        i += 1;
+    } else if c == '$' {
+        val = ed.last();
+        has_base = true;
+        i += 1;
+    } else if is_digit(c) {
+        val = parse_uint(s, &i);
+        has_base = true;
+    } else if c == '/' || c == '?' {
+        i += 1;
+        String pat;
+        parse_delim(s, &i, c, &pat);
+        isize found = search_lines(ed, pat.view(), c == '/');
+        if (found < 0)
+            return 0, true, false;
+        val = found;
+        has_base = true;
+    } else if c == '+' || c == '-' {
+        val = ed.dot;
+        has_base = true;
+    }
+
+    if (!has_base)
+        return 0, false, true;
+
+    while i < s.n {
+        skip_space(s, &i);
+        if (i >= s.n)
+            break;
+        u8 op = s.p[i];
+        if op == '+' || op == '-' {
+            i += 1;
+            skip_space(s, &i);
+            isize delta = 1;
+            if (i < s.n && is_digit(s.p[i]))
+                delta = parse_uint(s, &i);
+            if (op == '+')
+                val += delta;
+            else
+                val -= delta;
+        } else {
+            break;
+        }
+    }
+    *pos = i;
+    return val, true, true;
+}
+
+// parse optional address range; returns (a1, a2, count, ok)
+fn isize, isize, isize, bool parse_addrs(*Ed ed, Str s, *isize pos) {
+    isize a1 = 0, a2 = 0, count = 0;
+    while true {
+        skip_space(s, pos);
+        if (*pos >= s.n)
+            break;
+        u8 c = s.p[*pos];
+        if count == 0 && (c == '%' || c == ',') {
+            *pos += 1;
+            a1 = 1;
+            a2 = ed.last();
+            count = 2;
+            break;
+        }
+        if count == 0 && c == ';' {
+            *pos += 1;
+            a1 = ed.dot;
+            a2 = ed.last();
+            count = 2;
+            break;
+        }
+        isize v;
+        bool found, ok;
+        v, found, ok = parse_one_addr(ed, s, pos);
+        if (!ok)
+            return 0, 0, 0, false;
+        if found {
+            if count == 0 {
+                a1 = v;
+                a2 = v;
+                count = 1;
+            } else {
+                a1 = a2;
+                a2 = v;
+                count = 2;
+            }
+        }
+        skip_space(s, pos);
+        if *pos < s.n && (s.p[*pos] == ',' || s.p[*pos] == ';') {
+            u8 sep = s.p[*pos];
+            *pos += 1;
+            if count == 0 {
+                a1 = 1;
+                a2 = ed.last();
+                count = 2;
+            } else if sep == ';' {
+                if (a2 < 0 || a2 > ed.last())
+                    return 0, 0, 0, false;
+                ed.dot = a2;
+            }
+            // allow trailing separator with second address omitted
+            skip_space(s, pos);
+            isize peek = *pos;
+            if (peek < s.n && (s.p[peek] == '.' || s.p[peek] == '$' || is_digit(s.p[peek]) ||
+                    s.p[peek] == '+' || s.p[peek] == '-' || s.p[peek] == '/' || s.p[peek] == '?'))
+                continue;
+            if sep == ',' && count == 1 {
+                a1 = a2;
+                a2 = ed.last();
+                count = 2;
+            }
+            break;
+        }
+        break;
+    }
+    return a1, a2, count, true;
+}
+
+fn i64, bool read_file_lines(*u8 path, *Vec<Line> out) {
+    i64 fd = open(path, O_RDONLY, 0);
+    if (fd < 0)
+        return fd, false;
+    Reader r(fd);
+    Str ln;
+    i64 total = 0;
+    while r.line('\n', &ln) {
+        total += ln.n as i64;
+        Str text = ln.strip_suffix('\n');
+        out.push(line_make(text));
+    }
+    i64 err = r.err;
+    close(fd);
+    if (err != 0)
+        return err, false;
+    return total, true;
+}
+
+fn i64, bool write_file_lines(*Ed ed, *u8 path, isize a1, isize a2) {
+    i64 fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+    if (fd < 0)
+        return fd, false;
+    Writer fw(fd);
+    i64 total = 0;
+    if ed.last() > 0 && a1 >= 1 && a2 >= a1 {
+        for (isize i = a1; i <= a2; i += 1) {
+            Str s = line_view(ed.lines.at(i - 1));
+            fw.put(s);
+            fw.byte('\n');
+            total += s.n as i64 + 1;
+        }
+    }
+    fw.flush();
+    i64 err = fw.err;
+    close(fd);
+    if (err != 0)
+        return err, false;
+    return total, true;
+}
+
+fn bool check_range(*Ed ed, isize a1, isize a2, bool allow_zero) {
+    isize lo = if (allow_zero) 0 else 1;
+    a1 >= lo && a2 >= a1 && a2 <= ed.last()
+}
+
+fn read_input_lines(*Reader in, *Vec<Line> out) {
+    Str ln;
+    while in.line('\n', &ln) {
+        Str text = ln.strip_suffix('\n');
+        if (text.n == 1 && text.p[0] == '.')
+            break;
+        out.push(line_make(text));
+    }
+}
+
+fn append_replacement(*String out, Str rep, Str src, *Regex re) {
+    for (isize i = 0; i < rep.n; i += 1) {
+        u8 c = rep.p[i];
+        if c == '&' {
+            isize s0 = re.start(0), e0 = re.end(0);
+            if (s0 >= 0 && e0 >= s0)
+                out.append(src.slice(s0, e0));
+        } else if c == '\\' && i + 1 < rep.n {
+            i += 1;
+            u8 nx = rep.p[i];
+            if nx >= '1' && nx <= '9' {
+                isize g = (nx - '0') as isize;
+                isize sg = re.start(g), eg = re.end(g);
+                if (sg >= 0 && eg >= sg)
+                    out.append(src.slice(sg, eg));
+            } else {
+                out.push(nx);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+fn bool do_subst(*Ed ed, *Writer w, isize a1, isize a2, Str rest) {
+    if (!check_range(ed, a1, a2, false))
+        return false;
+    if (rest.n == 0 || rest.p[0] == ' ' || rest.p[0] == '\t')
+        return false;
+
+    u8 delim = rest.p[0];
+    isize pos = 1;
+    String pat, rep;
+    if (!parse_delim(rest, &pos, delim, &pat))
+        return false;
+    parse_delim(rest, &pos, delim, &rep);
+
+    bool glob = false;
+    isize nth = 0;
+    u8 pmode = 0;
+    while pos < rest.n {
+        u8 fc = rest.p[pos];
+        if fc == 'g' {
+            glob = true;
+            pos += 1;
+        } else if fc == 'p' || fc == 'n' || fc == 'l' {
+            pmode = fc;
+            pos += 1;
+        } else if is_digit(fc) {
+            isize v = parse_uint(rest, &pos);
+            if (v <= 0)
+                return false;
+            nth = v;
+        } else if fc == ' ' || fc == '\t' {
+            pos += 1;
+        } else {
+            return false;
+        }
+    }
+
+    if pat.len() == 0 {
+        if (ed.last_pat.len() == 0)
+            return false;
+        pat.assign(ed.last_pat.view());
+    } else {
+        ed.last_pat.assign(pat.view());
+    }
+    if (rep.len() == 1 && rep.at(0) == '%')
+        rep.assign(ed.last_rep.view());
+    else
+        ed.last_rep.assign(rep.view());
+
+    Regex re(pat.view(), ReMode.Basic);
+    if (re.error() >= 0)
+        return false;
+
+    isize target_n = if (nth > 0) nth else 1;
+    bool any_sub = false;
+    isize last_mod = ed.dot;
+    bool saved = false;
+
+    for (isize i = a1; i <= a2; i += 1) {
+        Str src = line_view(ed.lines.at(i - 1));
+        String dst;
+        isize cur = 0, match_no = 0;
+        bool line_mod = false;
+
+        while cur <= src.n && re.search(src, cur) {
+            isize ms = re.start(0), me = re.end(0);
+            match_no += 1;
+            if glob || match_no == target_n {
+                dst.append(src.slice(cur, ms));
+                append_replacement(&dst, rep.view(), src, &re);
+                line_mod = true;
+                if !glob {
+                    cur = me;
+                    break;
+                }
+                if me == ms {
+                    if (me < src.n)
+                        dst.push(src.p[me]);
+                    cur = me + 1;
+                } else {
+                    cur = me;
+                }
+            } else {
+                isize next_p = if (me > ms) me else ms + 1;
+                dst.append(src.slice(cur, min(next_p, src.n)));
+                cur = next_p;
+            }
+        }
+        if line_mod {
+            if !saved {
+                ed.save_undo();
+                saved = true;
+            }
+            if (cur < src.n)
+                dst.append(src.from(cur));
+            Line nl = line_make(dst.view());
+            nl.mark = ed.lines.at(i - 1).mark;
+            line_free(ed.lines.at(i - 1));
+            *ed.lines.at(i - 1) = nl;
+            any_sub = true;
+            last_mod = i;
+        }
+    }
+
+    if (!any_sub)
+        return false;
+    ed.dot = last_mod;
+    ed.dirty = true;
+    if (pmode != 0)
+        print_lines(ed, w, ed.dot, ed.dot, pmode);
+    true
+}
+
+fn bool check_suffix(Str rest, *u8 pmode) {
+    isize i = 0;
+    skip_space(rest, &i);
+    if i < rest.n && (rest.p[i] == 'p' || rest.p[i] == 'n' || rest.p[i] == 'l') {
+        *pmode = rest.p[i];
+        i += 1;
+        skip_space(rest, &i);
+    }
+    i == rest.n
+}
+
+fn Str trim_arg(Str rest) {
+    isize i = 0;
+    skip_space(rest, &i);
+    isize end = rest.n;
+    while (end > i && (rest.p[end - 1] == ' ' || rest.p[end - 1] == '\t'))
+        end -= 1;
+    rest.slice(i, end)
+}
+
+fn bool do_global(*Ed ed, *Reader in, *Writer w, isize a1, isize a2, Str rest, bool invert) {
+    if (ed.in_global || !check_range(ed, a1, a2, false))
+        return false;
+    if (rest.n == 0 || rest.p[0] == ' ' || rest.p[0] == '\t')
+        return false;
+    u8 delim = rest.p[0];
+    isize pos = 1;
+    String pat;
+    parse_delim(rest, &pos, delim, &pat);
+    if pat.len() == 0 {
+        if (ed.last_pat.len() == 0)
+            return false;
+        pat.assign(ed.last_pat.view());
+    } else {
+        ed.last_pat.assign(pat.view());
+    }
+    Regex re(pat.view(), ReMode.Basic);
+    if (re.error() >= 0)
+        return false;
+
+    Str subcmd = rest.from(pos);
+    if subcmd.n == 0 {
+        Str pcmd("p");
+        subcmd = pcmd;
+    }
+
+    for (isize i = 0; i < ed.last(); i += 1)
+        ed.lines.at(i).mark = false;
+    for (isize i = a1; i <= a2; i += 1) {
+        bool m = re.search(line_view(ed.lines.at(i - 1)), 0);
+        if (m != invert)
+            ed.lines.at(i - 1).mark = true;
+    }
+
+    ed.save_undo();
+    ed.in_global = true;
+    while !ed.quit_flag {
+        isize found = -1;
+        for (isize i = 0; i < ed.last(); i += 1) {
+            if ed.lines.at(i).mark {
+                found = i + 1;
+                ed.lines.at(i).mark = false;
+                break;
+            }
+        }
+        if (found < 0)
+            break;
+        ed.dot = found;
+        if !exec_cmd(ed, in, w, subcmd) {
+            ed.in_global = false;
+            return false;
+        }
+    }
+    ed.in_global = false;
+    true
+}
+
+fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
+    isize pos = 0;
+    isize a1, a2, cnt;
+    bool ok;
+    a1, a2, cnt, ok = parse_addrs(ed, line, &pos);
+    if (!ok)
+        return false;
+    skip_space(line, &pos);
+
+    if pos >= line.n {
+        ed.warned = false;
+        if cnt == 0 {
+            if (ed.dot + 1 > ed.last())
+                return false;
+            ed.dot += 1;
+            print_lines(ed, w, ed.dot, ed.dot, 'p');
+            return true;
+        }
+        if (!check_range(ed, a2, a2, false))
+            return false;
+        print_lines(ed, w, a2, a2, 'p');
+        return true;
+    }
+
+    u8 cmd = line.p[pos];
+    Str rest = line.from(pos + 1);
+    if (cmd != 'q' && cmd != 'e')
+        ed.warned = false;
+
+    if cmd == 'p' || cmd == 'n' || cmd == 'l' {
+        if cnt == 0 {
+            a1 = ed.dot;
+            a2 = ed.dot;
+        }
+        if (!check_range(ed, a1, a2, false) || trim_arg(rest).n != 0)
+            return false;
+        print_lines(ed, w, a1, a2, cmd);
+        return true;
+    }
+
+    if cmd == '=' {
+        isize target = if (cnt == 0) ed.last() else a2;
+        if (target < 0 || target > ed.last() || trim_arg(rest).n != 0)
+            return false;
+        w.i64(target as i64);
+        w.byte('\n');
+        return true;
+    }
+
+    if cmd == 'a' || cmd == 'i' {
+        isize target = if (cnt == 0) ed.dot else a2;
+        if (target < 0 || target > ed.last() || trim_arg(rest).n != 0)
+            return false;
+        Vec<Line> ins;
+        read_input_lines(in, &ins);
+        ed.save_undo();
+        isize k = ins.len();
+        isize at = if (cmd == 'a') target else if (target == 0) 0 else target - 1;
+        ed.insert_at(at, &ins);
+        if k > 0 {
+            ed.dot = at + k;
+            ed.dirty = true;
+        } else {
+            ed.dot = target;
+        }
+        return true;
+    }
+
+    if cmd == 'c' {
+        if cnt == 0 {
+            a1 = ed.dot;
+            a2 = ed.dot;
+        }
+        if (!check_range(ed, a1, a2, false) || trim_arg(rest).n != 0)
+            return false;
+        Vec<Line> ins;
+        read_input_lines(in, &ins);
+        ed.save_undo();
+        ed.delete_range(a1, a2);
+        isize k = ins.len();
+        ed.insert_at(a1 - 1, &ins);
+        ed.dirty = true;
+        if (k > 0)
+            ed.dot = a1 - 1 + k;
+        else
+            ed.dot = min(a1, ed.last());
+        return true;
+    }
+
+    if cmd == 'd' {
+        u8 pmode = 0;
+        if (!check_suffix(rest, &pmode))
+            return false;
+        if cnt == 0 {
+            a1 = ed.dot;
+            a2 = ed.dot;
+        }
+        if (!check_range(ed, a1, a2, false))
+            return false;
+        ed.save_undo();
+        ed.delete_range(a1, a2);
+        ed.dirty = true;
+        ed.dot = if (a1 <= ed.last()) a1 else ed.last();
+        if (pmode != 0 && ed.dot > 0)
+            print_lines(ed, w, ed.dot, ed.dot, pmode);
+        return true;
+    }
+
+    if cmd == 'j' {
+        u8 pmode = 0;
+        if (!check_suffix(rest, &pmode))
+            return false;
+        if cnt == 0 {
+            a1 = ed.dot;
+            a2 = ed.dot + 1;
+        }
+        if (!check_range(ed, a1, a2, false))
+            return false;
+        if a2 > a1 {
+            ed.save_undo();
+            String joined;
+            for (isize i = a1; i <= a2; i += 1)
+                joined.append(line_view(ed.lines.at(i - 1)));
+            Line nl = line_make(joined.view());
+            line_free(ed.lines.at(a1 - 1));
+            *ed.lines.at(a1 - 1) = nl;
+            ed.delete_range(a1 + 1, a2);
+            ed.dirty = true;
+        }
+        ed.dot = a1;
+        if (pmode != 0)
+            print_lines(ed, w, ed.dot, ed.dot, pmode);
+        return true;
+    }
+
+    if cmd == 'm' || cmd == 't' {
+        if cnt == 0 {
+            a1 = ed.dot;
+            a2 = ed.dot;
+        }
+        if (!check_range(ed, a1, a2, false))
+            return false;
+        isize dpos = 0, dest = ed.dot;
+        isize dv;
+        bool dfound, dok;
+        dv, dfound, dok = parse_one_addr(ed, rest, &dpos);
+        if (!dok)
+            return false;
+        if (dfound)
+            dest = dv;
+        u8 pmode = 0;
+        if (!check_suffix(rest.from(dpos), &pmode))
+            return false;
+        if (dest < 0 || dest > ed.last())
+            return false;
+        if (cmd == 'm' && dest >= a1 && dest <= a2)
+            return false;
+
+        ed.save_undo();
+        Vec<Line> tmp;
+        isize k = a2 - a1 + 1;
+        for (isize i = a1; i <= a2; i += 1)
+            tmp.push(line_make(line_view(ed.lines.at(i - 1))));
+        if cmd == 'm' {
+            if dest < a1 {
+                ed.delete_range(a1, a2);
+                ed.insert_at(dest, &tmp);
+                ed.dot = dest + k;
+            } else {
+                ed.insert_at(dest, &tmp);
+                ed.delete_range(a1, a2);
+                ed.dot = dest;
+            }
+        } else {
+            ed.insert_at(dest, &tmp);
+            ed.dot = dest + k;
+        }
+        ed.dirty = true;
+        if (pmode != 0)
+            print_lines(ed, w, ed.dot, ed.dot, pmode);
+        return true;
+    }
+
+    if cmd == 's' {
+        if cnt == 0 {
+            a1 = ed.dot;
+            a2 = ed.dot;
+        }
+        return do_subst(ed, w, a1, a2, rest);
+    }
+
+    if cmd == 'g' || cmd == 'v' {
+        if cnt == 0 {
+            a1 = 1;
+            a2 = ed.last();
+        }
+        return do_global(ed, in, w, a1, a2, rest, cmd == 'v');
+    }
+
+    if cmd == 'w' {
+        bool and_quit = false;
+        if rest.n > 0 && rest.p[0] == 'q' && (rest.n == 1 || rest.p[1] == ' ' ||
+                rest.p[1] == '\t') {
+            and_quit = true;
+            rest = rest.from(1);
+        }
+        Str arg = trim_arg(rest);
+        String target;
+        if arg.n > 0 {
+            target.assign(arg);
+            if (ed.filename.len() == 0)
+                ed.filename.assign(arg);
+        } else {
+            if (ed.filename.len() == 0)
+                return false;
+            target.assign(ed.filename.view());
+        }
+        if cnt == 0 {
+            a1 = 1;
+            a2 = ed.last();
+        } else if ed.last() > 0 && !check_range(ed, a1, a2, false) {
+            return false;
+        }
+        i64 nb;
+        bool wok;
+        nb, wok = write_file_lines(ed, target.c(), a1, a2);
+        if (!wok)
+            return false;
+        if !ed.silent {
+            w.i64(nb);
+            w.byte('\n');
+        }
+        if (cnt == 0 || (a1 == 1 && a2 == ed.last()))
+            ed.dirty = false;
+        if (and_quit)
+            ed.quit_flag = true;
+        return true;
+    }
+
+    if cmd == 'e' || cmd == 'E' {
+        if (cnt != 0)
+            return false;
+        if cmd == 'e' && ed.dirty && !ed.warned {
+            ed.warned = true;
+            return false;
+        }
+        ed.warned = false;
+        Str arg = trim_arg(rest);
+        String target;
+        if arg.n > 0 {
+            target.assign(arg);
+            ed.filename.assign(arg);
+        } else {
+            if (ed.filename.len() == 0)
+                return false;
+            target.assign(ed.filename.view());
+        }
+        Vec<Line> loaded;
+        i64 nb;
+        bool rok;
+        nb, rok = read_file_lines(target.c(), &loaded);
+        if !rok {
+            clear_lines(&loaded);
+            return false;
+        }
+        clear_lines(&ed.lines);
+        ed.insert_at(0, &loaded);
+        clear_lines(&ed.undo_lines);
+        ed.has_undo = false;
+        ed.dot = ed.last();
+        ed.dirty = false;
+        if !ed.silent {
+            w.i64(nb);
+            w.byte('\n');
+        }
+        return true;
+    }
+
+    if cmd == 'r' {
+        isize target_ln = if (cnt == 0) ed.last() else a2;
+        if (target_ln < 0 || target_ln > ed.last())
+            return false;
+        Str arg = trim_arg(rest);
+        String target;
+        if arg.n > 0 {
+            target.assign(arg);
+            if (ed.filename.len() == 0)
+                ed.filename.assign(arg);
+        } else {
+            if (ed.filename.len() == 0)
+                return false;
+            target.assign(ed.filename.view());
+        }
+        Vec<Line> loaded;
+        i64 nb;
+        bool rok;
+        nb, rok = read_file_lines(target.c(), &loaded);
+        if !rok {
+            clear_lines(&loaded);
+            return false;
+        }
+        ed.save_undo();
+        isize k = loaded.len();
+        ed.insert_at(target_ln, &loaded);
+        if k > 0 {
+            ed.dot = target_ln + k;
+            ed.dirty = true;
+        }
+        if !ed.silent {
+            w.i64(nb);
+            w.byte('\n');
+        }
+        return true;
+    }
+
+    if cmd == 'f' {
+        if (cnt != 0)
+            return false;
+        Str arg = trim_arg(rest);
+        if (arg.n > 0)
+            ed.filename.assign(arg);
+        if (ed.filename.len() == 0)
+            return false;
+        w.put(ed.filename.view());
+        w.byte('\n');
+        return true;
+    }
+
+    if cmd == 'u' {
+        u8 pmode = 0;
+        if (cnt != 0 || !check_suffix(rest, &pmode) || !ed.has_undo)
+            return false;
+        Vec<Line> cur_copy;
+        clone_lines(&cur_copy, &ed.lines);
+        isize cur_dot = ed.dot;
+        bool cur_dirty = ed.dirty;
+
+        clone_lines(&ed.lines, &ed.undo_lines);
+        ed.dot = ed.undo_dot;
+        ed.dirty = ed.undo_dirty;
+
+        clear_lines(&ed.undo_lines);
+        ed.undo_lines.reserve(cur_copy.len());
+        for (isize i = 0; i < cur_copy.len(); i += 1)
+            ed.undo_lines.push(*cur_copy.at(i));
+        cur_copy.clear();
+        ed.undo_dot = cur_dot;
+        ed.undo_dirty = cur_dirty;
+        if (pmode != 0 && ed.dot > 0)
+            print_lines(ed, w, ed.dot, ed.dot, pmode);
+        return true;
+    }
+
+    if cmd == 'q' || cmd == 'Q' {
+        if (cnt != 0 || trim_arg(rest).n != 0)
+            return false;
+        if cmd == 'q' && ed.dirty && !ed.warned {
+            ed.warned = true;
+            return false;
+        }
+        ed.quit_flag = true;
+        return true;
+    }
+
+    if cmd == 'P' {
+        if (cnt != 0 || trim_arg(rest).n != 0)
+            return false;
+        ed.show_prompt = !ed.show_prompt;
+        if ed.prompt_str.len() == 0 {
+            Str star("*");
+            ed.prompt_str.assign(star);
+        }
+        return true;
+    }
+
+    false
+}
+
+pub fn isize main(isize argc, **u8 argv) {
+    Args a("ed", "[OPTION]... [FILE]", "Line-oriented text editor.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands > 1)
+        usage_error("extra operand '%s'", a.operand(1));
+
+    Ed ed;
+    ed.silent = o.silent;
+    if o.prompt != null {
+        ed.show_prompt = true;
+        Str ps(o.prompt);
+        ed.prompt_str.assign(ps);
+    }
+
+    Writer w(1);
+    if a.operands == 1 {
+        *u8 path = a.operand(0);
+        Str fp(path);
+        ed.filename.assign(fp);
+        Vec<Line> loaded;
+        i64 nb;
+        bool rok;
+        nb, rok = read_file_lines(path, &loaded);
+        if rok {
+            ed.insert_at(0, &loaded);
+            ed.dot = ed.last();
+            if !ed.silent {
+                w.i64(nb);
+                w.byte('\n');
+                w.flush();
+            }
+        } else {
+            clear_lines(&loaded);
+            fprintf(2, "%s: %s\n", path, strerror(nb));
+        }
+    }
+
+    Reader in(0);
+    Str line;
+    while !ed.quit_flag {
+        if ed.show_prompt {
+            w.put(ed.prompt_str.view());
+            w.flush();
+        }
+        if (!in.line('\n', &line))
+            break;
+        Str cmd = line.strip_suffix('\n');
+        if (!exec_cmd(&ed, &in, &w, cmd))
+            ed.err(&w);
+        w.flush();
+    }
+    ed.exit_code as isize
+}
