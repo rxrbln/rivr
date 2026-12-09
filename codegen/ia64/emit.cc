@@ -1744,11 +1744,11 @@ struct IaEmitter : Emitter {
       if (ins[x].flags & (SF_LOAD | SF_STORE)) {
         ver[j] = ins[x].mk == MK_BASE ? lw[ins[x].mbase] : 0;
         u64 major = ins[x].bits >> 37, x6 = ins[x].bits >> 30 & 63;
-        bool plain = (ins[x].flags & SF_LOAD) && (major == 4 || major == 6) && x6 != 0x1b && ins[x].mk != MK_ANY && !ins[x].qp;
+        bool post = major == 5 || major == 7;
+        bool plain = (ins[x].flags & SF_LOAD) && (major >= 4 && major <= 7) && x6 != 0x1b && ins[x].mk != MK_ANY && !ins[x].qp;
         // the check reads the address the load would overwrite
         for (u32 k = 0; k < ins[x].nr; k++)
-          for (u32 w = 0; w < ins[x].nw; w++)
-            plain &= ins[x].rd[k] != ins[x].wr[w];
+          plain &= ins[x].rd[k] != ins[x].wr[0];
         bool may = false, must = false;
         for (u32 i : mems) {
           if (!(ins[R0[i]].flags & SF_STORE))
@@ -1761,11 +1761,14 @@ struct IaEmitter : Emitter {
         // after a side exit whose target does not read its result: ld.sa,
         // above the exit too (a deferred fault or a store leaves no ALAT
         // entry, the check loads again where the load was: no recovery)
-        bool ctl = exitL && !ins[x].qp;
-        for (u32 w = 0; w < ins[x].nw && ctl; w++)
-          ctl &= ins[x].wr[w] < RES_P && !exitL->has(ins[x].wr[w]);
+        u32 nw0 = ins[x].nw;
+        bool ctl = exitL && !ins[x].qp && ins[x].wr[0] < RES_P && !exitL->has(ins[x].wr[0]);
         if (plain && !must && (may || ctl)) {
           Ins c = ins[x];
+          if (post) {
+            ins[x].bits = (ins[x].bits & ~(opc(15) | fld(0x7f, 13, 7) | fld(1, 27, 1) | fld(1, 36, 1))) | opc(major - 1);
+            ins[x].nw = 1;
+          }
           ins[x].bits = (ins[x].bits & ~fld(63, 30, 6)) | fld(x6 + (ctl ? 0x0c : 8), 30, 6);
           ins[x].flags |= SF_ADV;
           ins[x].cspec = ctl;
@@ -1777,9 +1780,12 @@ struct IaEmitter : Emitter {
           where.push(0);
           R.push(ins.n - 1);
         }
+        for (u32 k = 0; k < nw0; k++)
+          lw[ins[x].wr[k]] = (i32)j;
+      } else {
+        for (u32 k = 0; k < ins[x].nw; k++)
+          lw[ins[x].wr[k]] = (i32)j;
       }
-      for (u32 k = 0; k < ins[x].nw; k++)
-        lw[ins[x].wr[k]] = (i32)j;
       if (ins[x].unit == U_B)
         exitL = exitLive(ins[x]);
     }
@@ -1820,14 +1826,15 @@ struct IaEmitter : Emitter {
     Vec<u32> plain, pmeta;
     u32 c0 = listSchedule(R0, plain, pmeta);
     Vec<u64> bits;
-    Vec<u8> flags;
+    Vec<u8> flags, nws;
     for (u32 k : R0) {
       bits.push(ins[k].bits);
       flags.push(ins[k].flags);
+      nws.push(ins[k].nw);
     }
     Vec<u32> R = speculate(R0);
     auto take = [&](const Vec<u32>& s, const Vec<u32>& m) { for (u32 k = 0; k < s.n; k++) { seq.push(s[k]); meta.push(m[k]); } };
-    auto unspec = [&]() { for (u32 k = 0; k < R0.n; k++) { ins[R0[k]].bits = bits[k]; ins[R0[k]].flags = flags[k]; ins[R0[k]].cspec = false; } };
+    auto unspec = [&]() { for (u32 k = 0; k < R0.n; k++) { ins[R0[k]].bits = bits[k]; ins[R0[k]].flags = flags[k]; ins[R0[k]].nw = nws[k]; ins[R0[k]].cspec = false; } };
     if (R.n > R0.n) {
       Vec<u32> spec, smeta;
       if (listSchedule(R, spec, smeta) < c0) {
@@ -1844,11 +1851,11 @@ struct IaEmitter : Emitter {
         u32 cs = issueCycles(from);
         restore(mid);
         Vec<u64> sbits;
-        Vec<u8> sflags;
-        Vec<u8> scs;
+        Vec<u8> sflags, snws, scs;
         for (u32 k : R0) {
           sbits.push(ins[k].bits);
           sflags.push(ins[k].flags);
+          snws.push(ins[k].nw);
           scs.push(ins[k].cspec);
         }
         unspec();
@@ -1860,6 +1867,7 @@ struct IaEmitter : Emitter {
           for (u32 k = 0; k < R0.n; k++) {
             ins[R0[k]].bits = sbits[k];
             ins[R0[k]].flags = sflags[k];
+            ins[R0[k]].nw = snws[k];
             ins[R0[k]].cspec = scs[k];
           }
           take(spec, smeta);
@@ -1925,8 +1933,8 @@ struct IaEmitter : Emitter {
         if (lastW[r] >= 0) {
           const Ins& w = ins[R[(u32)lastW[r]]];
           // a check waits for its advanced load's data
-          dep((u32)lastW[r], j, (x.flags & SF_CHECK) && (w.flags & SF_ADV) ? w.lat : mutex(w.qp, x.qp) ? 0
-                                                                                                       : 1);
+          dep((u32)lastW[r], j, !k && (x.flags & SF_CHECK) && (w.flags & SF_ADV) ? w.lat : mutex(w.qp, x.qp) ? 0
+                                                                                                             : 1);
         }
         for (u32 q : readers[r])
           if (q != j)
