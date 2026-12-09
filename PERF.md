@@ -292,6 +292,31 @@ rgba-y / planar-y / blend / ycbcr 12605 / 24953 / 12102 / 2661 Mpixel/s (gcc
 matvec / matmul / relu / gelu / softmax 2497 / 3695 / 2280 / 196 / 261 (gcc
 `-O3` 2464 / 3445 / 1468 / 204 / 199, assoc 18895 / 33509).
 
+### 32-bit ARM
+
+On an Ouya Game Console (NVIDIA Tegra 3, 4× ARM Cortex-A9 at 1.70 GHz,
+`armv7l`, hard-float `gnueabihf`, VFPv3-D32 + NEON, `PIN=1`), master `d64d29f`,
+rivr `-O2` scalar (ARMv7-A + VFPv3 baseline) and `+neon` against gcc 16.2.0
+(default `-O2` is `-march=armv7-a+fp -mfloat-abi=hard`, matching rivr's
+baseline; `-O3 -march=native` enables NEON; gcc lacks `_Float16` for `nn16` on
+`armv7l`):
+
+| Ouya Cortex-A9 (`arm`, `armv7l`) | rivr `-O2` scalar | gcc `-O2` (`armv7-a+fp`) | rivr `-O2` `+neon` | gcc `-O3 -march=native` |
+|---|---:|---:|---:|---:|
+| SHA-256 (MB/s) | 37.1 (0.85x) | 43.9 (`-O2`) | — | — |
+| Dhrystone (DMIPS) | 11388 (1.99x) | 5726 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 323 / 321 / 270 | 280 / 314 / 263 | 492 / 919 / 352 | 654 / 702 / 351 |
+| UTF-8 latin1 / valid-a / valid-m | 260 / 324 / 112 | 252 / 350 / 128 | 276 / 491 / 89 | 279 / 644 / 98 |
+| Adler-32 bytes / sums (MB/s) | 398 / 290 | 377 / 227 | 406 / 380 | 365 / 398 (zlib 442) |
+| image rgba-y / planar-y / ycbcr / blend | 74 / 107 / 43 / 88 | 74 / 96 / 55 / 100 | 78 / 147 / 43 / 138 | 94 / 221 / 56 / 209 |
+| image adds / thresh / blur / sobel | 225 / 255 / 89 / 60 | 216 / 243 / 102 / 70 | 253 / 297 / 173 / 144 | 256 / 299 / 247 / 228 |
+| LINPACK 100 / 100-u / 500 / 500-u | 216 / 212 / 116 / 116 | 230 / 266 / 112 / 129 | 216 / 211 / 115 / 115 | 229 / 268 / 119 / 129 |
+| SciMark FFT / SOR / MC / sparse / LU | 185 / 323 / 123 / 159 / 216 | 193 / 336 / 129 / 194 / 224 | 185 / 322 / 123 / 159 / 214 | 190 / 344 / 129 / 196 / 222 |
+| SciMark composite (MFLOPS) | 201 (0.93x) | 215 (207 `-O2`) | 201 (0.93x) | 216 |
+| CoreMark workloads (iter/s) | 6061 (0.98x) | 6178 | 6060 (1.01x `-O3`) | 6029 (6167 `-O2`) |
+| Richards (ms, lower is better) | 250.5 (0.78x) | 194.3 | 250.4 (0.79x) | 196.7 (202.4 `-O2`) |
+| nn16 matvec / matmul / relu / gelu / sm | 126 / 128 / 72 / 8 / 7 | — | 126 / 128 / 72 / 8 / 7 | — |
+
 ### RISC-V
 
 On a SpacemiT K3 (an X100 core at 2.0 GHz, pinned; RV64GCV with Zba, Zbb,
