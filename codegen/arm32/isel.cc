@@ -522,82 +522,26 @@ struct Sel : ISel {
     return true;
   }
 
-  // a constant rotate or a single-use bitwise tree of constant rotates in bb:
-  // rotR(a, k1) op rotR(b, k2) == rotR(a op rotR(b, k2 - k1), k1)
-  bool rotTree(Inst* b, Block* bb, u32& amt, u32 depth = 0) {
-    if (depth > 6 || b->ty != IT_W || b->bb != bb || realUsers(b) != 1)
-      return false;
-    if ((b->op == ::Op::RotL || b->op == ::Op::RotR) && isC(b->args[1])) {
-      u32 s = (u32)b->args[1]->imm & 31;
-      if (!s)
-        return false;
-      amt = b->op == ::Op::RotL ? (32 - s) & 31 : s;
-      return true;
-    }
-    if (depth < 6 && (b->op == ::Op::Xor || b->op == ::Op::Or || b->op == ::Op::And)) {
-      u32 a0 = 0, a1 = 0;
-      if (rotTree(b->args[0], bb, a0, depth + 1) && rotTree(b->args[1], bb, a1, depth + 1)) {
-        amt = a0;
-        return true;
-      }
-    }
-    return false;
-  }
-  u32 emitRotTree(Inst* b, u32 k) {
-    auto rotAmt = [](Inst* r) {
-      u32 s = (u32)r->args[1]->imm & 31;
-      return r->op == ::Op::RotL ? (32 - s) & 31 : s;
-    };
-    if (b->op == ::Op::RotL || b->op == ::Op::RotR) {
-      u32 rel = (rotAmt(b) - k) & 31;
-      if (!rel)
-        return reg(b->args[0]);
-      u32 t = newV();
-      put(mI(RORI, t, reg(b->args[0]), rel));
-      return t;
-    }
-    u16 op = b->op == ::Op::Xor ? EORR : b->op == ::Op::Or ? ORRR
-                                                           : ANDR;
-    Inst *la = b->args[0], *lb = b->args[1];
-    if ((la->op == ::Op::RotL || la->op == ::Op::RotR) && lb->op != ::Op::RotL && lb->op != ::Op::RotR)
-      std::swap(la, lb);
-    u32 ra = emitRotTree(la, k), rb = 0, sh = 0;
-    if (lb->op == ::Op::RotL || lb->op == ::Op::RotR) {
-      u32 rel = (rotAmt(lb) - k) & 31;
-      rb = reg(lb->args[0]);
-      sh = rel ? (ROR | rel << 2) : 0;
-    } else
-      rb = emitRotTree(lb, k);
-    u32 d = newV();
-    MInst m = mR(op, d, ra, rb);
-    m.imm = sh;
-    put(m);
-    return d;
-  }
-  // a shift, rotate, or rotate tree only x uses: x takes it as its shifted
-  // register operand (the original instruction(s) are then dead)
+  // a shift or rotate by a constant only x uses: x takes it as its shifted
+  // register operand (the shift's own instruction is then dead)
   bool shifted(Inst* b, Inst* x) {
-    u32 k = 0;
-    if (rotTree(b, x->bb, k) && realUser(b) == x)
-      return true;
-    if (b->op != ::Op::Shl && b->op != ::Op::ShrL && b->op != ::Op::ShrA)
+    if (b->op != ::Op::Shl && b->op != ::Op::ShrL && b->op != ::Op::ShrA &&
+        b->op != ::Op::RotL && b->op != ::Op::RotR)
       return false;
     return isC(b->args[1]) && ((u32)b->args[1]->imm & 31) && realUsers(b) == 1 && realUser(b) == x && b->bb == x->bb;
   }
   // the register and shift of operand b of x
   u32 operand(Inst* b, Inst* x, i64& sh) {
-    u32 k = 0;
-    if (rotTree(b, x->bb, k) && realUser(b) == x) {
-      sh = ROR | k << 2;
-      return emitRotTree(b, k);
-    }
     if (!shifted(b, x)) {
       sh = 0;
       return reg(b);
     }
     u32 amt = (u32)b->args[1]->imm & 31;
+    if (b->op == ::Op::RotL)
+      amt = 32 - amt;
     sh = (b->op == ::Op::Shl ? LSL : b->op == ::Op::ShrL ? LSR
-                                                         : ASR) |
+                                 : b->op == ::Op::ShrA   ? ASR
+                                                         : ROR) |
          amt << 2;
     return reg(b->args[0]);
   }
@@ -628,12 +572,9 @@ struct Sel : ISel {
       m.flags |= MF_VOL;
     put(m);
   }
-  // commutative: a constant or a shifted operand (preferring a rotate tree) second
+  // commutative: a constant or a shifted operand second
   void comm(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
-    u32 ka = 0, kb = 0;
-    bool ra = rotTree(a, i->bb, ka) && realUser(a) == i && a->op != ::Op::RotL && a->op != ::Op::RotR;
-    bool rb = rotTree(b, i->bb, kb) && realUser(b) == i && b->op != ::Op::RotL && b->op != ::Op::RotR;
-    if (isC(a) || (!isC(b) && ((!shifted(b, i) && shifted(a, i)) || (ra && !rb))))
+    if (isC(a) || (!isC(b) && !shifted(b, i) && shifted(a, i)))
       std::swap(a, b);
     alu(rop, iop, i, a, b);
   }
