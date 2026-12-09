@@ -275,6 +275,23 @@ kernels on the same Qualcomm Oryon (`PIN=1`, rivr `-O2` NEON vs gcc 16.1.0
 3305), `blur` 4529 to 4969 (0.59x gcc 8427), `sobel` 4222 to 4268 (0.62x gcc
 6892), `adds` 38011 (1.01x gcc 37748) and `thresh` 58005 (1.00x gcc 57941).
 
+Full run on master `d64d29f` (same Qualcomm Oryon, `PIN=1`, rivr `-O2` NEON
+and `+fp16` vs gcc 16.1.0 `-O2` / `-O3 -march=native`): SHA-256 348.1 MB/s
+(1.72x gcc 202.4), Dhrystone 118299 DMIPS (2.02x gcc 58604), UTF-8 ascii /
+count / lead / latin1 / valid-a / valid-m 37314 / 64776 / 56689 / 37495 /
+37280 / 538 MB/s (gcc `-O3` 30380 / 3796 / 56322 / 37442 / 30376 / 454),
+Adler-32 bytes / sums 3598 / 13243 MB/s (+32.5% from 9993; 1.54x gcc `-O3`
+8616), image adds / thresh / blur / sobel 37958 / 57920 / 4966 / 4262 and
+rgba-y / planar-y / blend / ycbcr 12605 / 24953 / 12102 / 2661 Mpixel/s (gcc
+`-O3` 37342 / 57690 / 8411 / 6882 and 14390 / 25743 / 11969 / 3304), LINPACK
+100 / 100-u / 500 / 500-u 10951 / 10489 / 10689 / 11433 MFLOPS (gcc `-O3`
+9416 / 15046 / 9740 / 11883), SciMark composite 5168 MFLOPS (1.31x gcc `-O2`
+3938, 1.10x gcc `-O3` 4685; FFT 3684, SOR 3881, MC 1301, sparse 5304, LU
+11673), CoreMark 46253 iter/s (+3.6% from 44665; 1.04x gcc `-O2` 44663, gcc
+`-O3` 49768), Richards 30.4 ms (gcc `-O2` 31.0, `-O3` 31.4), nn16 `+fp16`
+matvec / matmul / relu / gelu / softmax 2497 / 3695 / 2280 / 196 / 261 (gcc
+`-O3` 2464 / 3445 / 1468 / 204 / 199, assoc 18895 / 33509).
+
 ### RISC-V
 
 On a SpacemiT K3 (an X100 core at 2.0 GHz, pinned; RV64GCV with Zba, Zbb,
