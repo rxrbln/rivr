@@ -1,0 +1,43 @@
+== create and insert
+-- exit 0
+hello world
+second line joined
+== motions and edits
+-- exit 0
+header
+  >> Alpha Beta gammX <<
+one wt!o three
+four esix
+seven eight nine
+footer
+== delete yank put join
+-- exit 0
+line1 line4
+line5
+line2
+line3
+line1
+== undo
+-- exit 0
+first
+second
+third
+-- f4_after_dd
+first
+third
+== search and n
+-- exit 0
+cat Dog
+bird Xog fish
+dog end
+== ex substitute and goto
+-- exit 0
+ALL bar ALL
+ONE baz ALL
+keep me
+== dirty q and q!
+-- exit 0
+untouched
+== ex edit and write new
+-- exit 0
+source line edited

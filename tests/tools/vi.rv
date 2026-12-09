@@ -1,0 +1,1165 @@
+// driver: tests/tools/vi.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// vi: minimal visual screen editor on std.fs (ioctl), std.regex, std.bufio,
+// std.vector and std.args
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.fs;
+import std.regex;
+
+struct ViOpts {
+    bool silent;
+}
+
+ViOpts o;
+
+const []Opt OPTS = [
+    { 's', "silent", null, Kind.Flag, { .flag = &o.silent }, "batch mode (no screen output)" },
+];
+
+// Linux termios/winsize ioctl requests: generic (x86/arm/rv64) and PowerPC
+const u64 TCGETS_GEN = 0x5401;
+const u64 TCSETS_GEN = 0x5402;
+const u64 TIOCGWINSZ_GEN = 0x5413;
+const u64 TCGETS_PPC = 0x402c7413;
+const u64 TCSETS_PPC = 0x802c7414;
+const u64 TIOCGWINSZ_PPC = 0x40087468;
+
+// generic Linux termios flag bits (x86-64, i386, arm, arm64, rv64)
+const u32 GEN_ICRNL = 0x0100;
+const u32 GEN_IXON = 0x0400;
+const u32 GEN_OPOST = 0x0001;
+const u32 GEN_ISIG = 0x0001;
+const u32 GEN_ICANON = 0x0002;
+const u32 GEN_ECHO = 0x0008;
+const u32 GEN_IEXTEN = 0x8000;
+
+// PowerPC Linux termios flag bits
+const u32 PPC_ICRNL = 0x0100;
+const u32 PPC_IXON = 0x0200;
+const u32 PPC_OPOST = 0x0001;
+const u32 PPC_ISIG = 0x0080;
+const u32 PPC_ICANON = 0x0100;
+const u32 PPC_ECHO = 0x0008;
+const u32 PPC_IEXTEN = 0x0400;
+
+struct Termios {
+    u32 c_iflag, c_oflag, c_cflag, c_lflag;
+    u8 c_line;
+    [32]u8 c_cc;
+    u32 c_ispeed, c_ospeed;
+    [16]u8 pad;
+}
+
+struct Winsize {
+    u16 ws_row, ws_col, ws_xpixel, ws_ypixel;
+}
+
+enum u8 Mode { Normal, Insert, Ex, Search }
+
+// heap-allocated mutable line without trailing newline; POD for Vec<Line>
+struct Line {
+    *u8 p;
+    isize n, cap;
+}
+
+fn Line line_make(Str s) {
+    Line ln;
+    if s.n > 0 {
+        *u8 buf = alloc(s.n as i64);
+        if (buf == null)
+            throw "vi: out of memory";
+        mem_copy(buf, s.p, s.n);
+        ln.p = buf;
+        ln.n = s.n;
+        ln.cap = s.n;
+    }
+    ln
+}
+
+fn line_free(*Line ln) {
+    if (ln.p != null)
+        free(ln.p);
+    ln.p = null;
+    ln.n = 0;
+    ln.cap = 0;
+}
+
+fn Str line_view(*Line ln) {
+    Str s(if (ln.p != null) ln.p else "", ln.n);
+    s
+}
+
+fn line_reserve(*Line ln, isize need) {
+    if (need <= ln.cap)
+        return;
+    isize c = max(max(need, ln.cap * 2), 16);
+    *u8 q = alloc(c as i64);
+    if (q == null)
+        throw "vi: out of memory";
+    if (ln.n > 0)
+        mem_copy(q, ln.p, ln.n);
+    if (ln.p != null)
+        free(ln.p);
+    ln.p = q;
+    ln.cap = c;
+}
+
+fn line_insert_bytes(*Line ln, isize pos, *u8 src, isize k) {
+    if (k <= 0)
+        return;
+    pos = max(0, min(pos, ln.n));
+    line_reserve(ln, ln.n + k);
+    mem_move(&ln.p[pos + k], &ln.p[pos], ln.n - pos);
+    mem_copy(&ln.p[pos], src, k);
+    ln.n += k;
+}
+
+fn line_erase(*Line ln, isize pos, isize k) {
+    pos = max(0, min(pos, ln.n));
+    k = max(0, min(k, ln.n - pos));
+    if (k == 0)
+        return;
+    mem_move(&ln.p[pos], &ln.p[pos + k], ln.n - pos - k);
+    ln.n -= k;
+}
+
+fn clear_lines(*Vec<Line> v) {
+    for (isize i = 0; i < v.len(); i += 1)
+        line_free(v.at(i));
+    v.clear();
+}
+
+fn clone_lines(*Vec<Line> dst, *Vec<Line> src) {
+    clear_lines(dst);
+    dst.reserve(src.len());
+    for (isize i = 0; i < src.len(); i += 1)
+        dst.push(line_make(line_view(src.at(i))));
+}
+
+struct Vi {
+    Vec<Line> lines, undo_lines, yank_lines;
+    isize row, col, top_row, rows, cols;
+    isize undo_row, undo_col;
+    bool dirty, undo_dirty, has_undo, yank_is_line;
+    bool show_number, is_tty, ppc_tty, raw_active, quit_flag;
+    Mode mode;
+    i64 exit_code;
+    Termios orig_term;
+    String filename, cmd_buf, status_msg, last_search, last_sub_pat, last_sub_rep;
+    u8 unget_ch;
+    bool has_unget;
+
+    ~Vi() {
+        restore_tty();
+        clear_lines(&lines);
+        clear_lines(&undo_lines);
+        clear_lines(&yank_lines);
+    }
+
+    fn init_tty() {
+        rows = 24;
+        cols = 80;
+        if (o.silent)
+            return;
+        if ioctl(0, TCGETS_GEN, &orig_term as *u8) == 0 {
+            is_tty = true;
+            ppc_tty = false;
+        } else if ioctl(0, TCGETS_PPC, &orig_term as *u8) == 0 {
+            is_tty = true;
+            ppc_tty = true;
+        }
+        if (!is_tty)
+            return;
+        Termios raw = orig_term;
+        if ppc_tty {
+            raw.c_iflag &= ~(PPC_ICRNL | PPC_IXON);
+            raw.c_oflag &= ~PPC_OPOST;
+            raw.c_lflag &= ~(PPC_ISIG | PPC_ICANON | PPC_ECHO | PPC_IEXTEN);
+            raw.c_cc[6] = 1;
+            raw.c_cc[5] = 0;
+            if (ioctl(0, TCSETS_PPC, &raw as *u8) == 0)
+                raw_active = true;
+        } else {
+            raw.c_iflag &= ~(GEN_ICRNL | GEN_IXON);
+            raw.c_oflag &= ~GEN_OPOST;
+            raw.c_lflag &= ~(GEN_ISIG | GEN_ICANON | GEN_ECHO | GEN_IEXTEN);
+            raw.c_cc[6] = 1;
+            raw.c_cc[5] = 0;
+            if (ioctl(0, TCSETS_GEN, &raw as *u8) == 0)
+                raw_active = true;
+        }
+        query_winsize();
+    }
+
+    fn restore_tty() {
+        if (!raw_active)
+            return;
+        u64 req = if (ppc_tty) TCSETS_PPC else TCSETS_GEN;
+        ioctl(0, req, &orig_term as *u8);
+        raw_active = false;
+        // clear screen and show cursor on exit
+        Writer w(1);
+        w.cstr("\x1b[?25h\x1b[2J\x1b[H");
+        w.flush();
+    }
+
+    fn query_winsize() {
+        Winsize ws;
+        u64 req = if (ppc_tty) TIOCGWINSZ_PPC else TIOCGWINSZ_GEN;
+        if ioctl(1, req, &ws as *u8) == 0 && ws.ws_row > 1 && ws.ws_col > 1 {
+            rows = ws.ws_row as isize;
+            cols = ws.ws_col as isize;
+        }
+    }
+
+    fn i32 read_key() {
+        if has_unget {
+            has_unget = false;
+            return unget_ch as i32;
+        }
+        u8 c = 0;
+        while true {
+            i64 r = read(0, &c, 1);
+            if (r == 1)
+                return c as i32;
+            if (r == 0)
+                return -1;
+            if (r != -4)
+                return -1;
+        }
+    }
+
+    fn unget(u8 c) {
+        unget_ch = c;
+        has_unget = true;
+    }
+
+    fn save_undo() {
+        clone_lines(&undo_lines, &lines);
+        undo_row = row;
+        undo_col = col;
+        undo_dirty = dirty;
+        has_undo = true;
+    }
+
+    fn do_undo() {
+        if (!has_undo)
+            return;
+        Vec<Line> cur;
+        clone_lines(&cur, &lines);
+        isize cr = row, cc = col;
+        bool cd = dirty;
+
+        clone_lines(&lines, &undo_lines);
+        row = undo_row;
+        col = undo_col;
+        dirty = undo_dirty;
+
+        clear_lines(&undo_lines);
+        undo_lines.reserve(cur.len());
+        for (isize i = 0; i < cur.len(); i += 1)
+            undo_lines.push(*cur.at(i));
+        cur.clear();
+        undo_row = cr;
+        undo_col = cc;
+        undo_dirty = cd;
+        clamp_cursor();
+    }
+
+    fn clamp_cursor() {
+        isize n = lines.len();
+        if n == 0 {
+            row = 0;
+            col = 0;
+            return;
+        }
+        row = max(0, min(row, n - 1));
+        isize len = lines.at(row).n;
+        if (mode == Mode.Insert)
+            col = max(0, min(col, len));
+        else if (len == 0)
+            col = 0;
+        else
+            col = max(0, min(col, len - 1));
+    }
+
+    fn insert_line_at(isize pos, Line ln) {
+        isize old_n = lines.len();
+        pos = max(0, min(pos, old_n));
+        Line zero;
+        lines.push(zero);
+        *Line p = lines.data();
+        for (isize i = old_n - 1; i >= pos; i -= 1)
+            p[i + 1] = p[i];
+        p[pos] = ln;
+    }
+
+    fn delete_lines_at(isize pos, isize count) {
+        isize n = lines.len();
+        if (pos < 0 || pos >= n || count <= 0)
+            return;
+        isize end = min(n, pos + count);
+        isize k = end - pos;
+        *Line p = lines.data();
+        for (isize i = pos; i < end; i += 1)
+            line_free(&p[i]);
+        for (isize i = end; i < n; i += 1)
+            p[i - k] = p[i];
+        lines.truncate(n - k);
+    }
+
+    fn ensure_line() {
+        if lines.len() == 0 {
+            Line empty;
+            lines.push(empty);
+            row = 0;
+            col = 0;
+        }
+    }
+
+    fn set_status(*u8 msg) {
+        Str s(msg);
+        status_msg.assign(s);
+    }
+}
+
+fn bool load_file(*Vi v, *u8 path) {
+    i64 fd = open(path, O_RDONLY, 0);
+    if (fd < 0)
+        return false;
+    Vec<Line> loaded;
+    Reader r(fd);
+    Str ln;
+    while r.line('\n', &ln) {
+        Str text = ln.strip_suffix('\n');
+        loaded.push(line_make(text));
+    }
+    i64 err = r.err;
+    close(fd);
+    if err != 0 {
+        clear_lines(&loaded);
+        return false;
+    }
+    clear_lines(&v.lines);
+    v.lines.reserve(loaded.len());
+    for (isize i = 0; i < loaded.len(); i += 1)
+        v.lines.push(*loaded.at(i));
+    loaded.clear();
+    clear_lines(&v.undo_lines);
+    v.has_undo = false;
+    v.row = 0;
+    v.col = 0;
+    v.top_row = 0;
+    v.dirty = false;
+    true
+}
+
+fn bool save_file(*Vi v, *u8 path) {
+    i64 fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+    if (fd < 0)
+        return false;
+    Writer fw(fd);
+    for (isize i = 0; i < v.lines.len(); i += 1) {
+        fw.put(line_view(v.lines.at(i)));
+        fw.byte('\n');
+    }
+    fw.flush();
+    i64 err = fw.err;
+    close(fd);
+    if (err != 0)
+        return false;
+    v.dirty = false;
+    true
+}
+
+fn render_screen(*Vi v) {
+    if (!v.is_tty)
+        return;
+    isize text_rows = max(1, v.rows - 1);
+    if (v.row < v.top_row)
+        v.top_row = v.row;
+    if (v.row >= v.top_row + text_rows)
+        v.top_row = v.row - text_rows + 1;
+
+    Writer w(1);
+    w.cstr("\x1b[?25l\x1b[H");
+    isize gutter = if (v.show_number) 6 else 0;
+    isize max_text = max(1, v.cols - gutter);
+
+    for (isize r = 0; r < text_rows; r += 1) {
+        isize idx = v.top_row + r;
+        if idx < v.lines.len() {
+            if v.show_number {
+                String num;
+                num.append_i64((idx + 1) as i64);
+                for (isize sp = num.len(); sp < 5; sp += 1)
+                    w.byte(' ');
+                w.put(num.view());
+                w.byte(' ');
+            }
+            Str s = line_view(v.lines.at(idx));
+            isize show_n = min(s.n, max_text);
+            w.bytes(s.p, show_n);
+        } else {
+            w.byte('~');
+        }
+        w.cstr("\x1b[K\r\n");
+    }
+
+    // status or command line
+    if v.mode == Mode.Ex || v.mode == Mode.Search {
+        w.byte(if (v.mode == Mode.Ex) ':' else '/');
+        w.put(v.cmd_buf.view());
+        w.cstr("\x1b[K");
+        isize ccol = min(v.cols, v.cmd_buf.len() + 2);
+        w.cstr("\x1b[");
+        w.i64(v.rows as i64);
+        w.byte(';');
+        w.i64(ccol as i64);
+        w.cstr("H\x1b[?25h");
+    } else {
+        w.cstr("\x1b[7m");
+        if (v.mode == Mode.Insert)
+            w.cstr("-- INSERT -- ");
+        if (v.filename.len() > 0)
+            w.put(v.filename.view());
+        else
+            w.cstr("[No Name]");
+        if (v.dirty)
+            w.cstr(" [+]");
+        if v.status_msg.len() > 0 {
+            w.cstr("  ");
+            w.put(v.status_msg.view());
+        }
+        w.cstr("  ");
+        w.i64((v.row + 1) as i64);
+        w.byte(',');
+        w.i64((v.col + 1) as i64);
+        w.cstr("\x1b[m\x1b[K");
+        isize crow = v.row - v.top_row + 1;
+        isize ccol = min(v.cols, gutter + v.col + 1);
+        w.cstr("\x1b[");
+        w.i64(crow as i64);
+        w.byte(';');
+        w.i64(ccol as i64);
+        w.cstr("H\x1b[?25h");
+    }
+    w.flush();
+}
+
+fn isize first_non_blank(Str s) {
+    isize i = 0;
+    while (i < s.n && (s.p[i] == ' ' || s.p[i] == '\t'))
+        i += 1;
+    if (i >= s.n && s.n > 0) s.n - 1 else i
+}
+
+fn i32 char_class(u8 c) {
+    if (c == ' ' || c == '\t')
+        return 0;
+    if (is_alnum(c) || c == '_')
+        return 1;
+    2
+}
+
+fn move_word_fwd(*Vi v) {
+    if (v.lines.len() == 0)
+        return;
+    Str s = line_view(v.lines.at(v.row));
+    isize c = v.col;
+    if c < s.n {
+        i32 cls = char_class(s.p[c]);
+        if (cls != 0)
+            while (c < s.n && char_class(s.p[c]) == cls)
+                c += 1;
+        while (c < s.n && char_class(s.p[c]) == 0)
+            c += 1;
+    }
+    if c < s.n {
+        v.col = c;
+        return;
+    }
+    while v.row + 1 < v.lines.len() {
+        v.row += 1;
+        Str ns = line_view(v.lines.at(v.row));
+        isize nc = 0;
+        while (nc < ns.n && char_class(ns.p[nc]) == 0)
+            nc += 1;
+        if nc < ns.n || ns.n == 0 {
+            v.col = nc;
+            return;
+        }
+    }
+    v.clamp_cursor();
+}
+
+fn move_word_bwd(*Vi v) {
+    if (v.lines.len() == 0)
+        return;
+    isize r = v.row, c = v.col;
+    if c > 0 {
+        c -= 1;
+    } else if r > 0 {
+        r -= 1;
+        c = max(0, v.lines.at(r).n - 1);
+    } else {
+        return;
+    }
+    while true {
+        Str s = line_view(v.lines.at(r));
+        while (c > 0 && c < s.n && char_class(s.p[c]) == 0)
+            c -= 1;
+        if s.n > 0 && char_class(s.p[c]) != 0 {
+            i32 cls = char_class(s.p[c]);
+            while (c > 0 && char_class(s.p[c - 1]) == cls)
+                c -= 1;
+            v.row = r;
+            v.col = c;
+            return;
+        }
+        if r == 0 {
+            v.row = 0;
+            v.col = 0;
+            return;
+        }
+        r -= 1;
+        c = max(0, v.lines.at(r).n - 1);
+    }
+}
+
+fn bool search_forward(*Vi v, Str pat) {
+    if (v.lines.len() == 0 || pat.n == 0)
+        return false;
+    Regex re(pat, ReMode.Basic);
+    if (re.error() >= 0)
+        return false;
+    isize n = v.lines.len();
+    for (isize step = 0; step <= n; step += 1) {
+        isize idx = (v.row + step) % n;
+        Str s = line_view(v.lines.at(idx));
+        isize from = if (step == 0) v.col + 1 else 0;
+        if from <= s.n && re.search(s, from) {
+            v.row = idx;
+            v.col = re.start(0);
+            v.clamp_cursor();
+            return true;
+        }
+    }
+    false
+}
+
+fn do_join(*Vi v, isize cnt) {
+    isize joins = if (cnt > 1) cnt - 1 else 1;
+    if (v.lines.len() <= 1 || v.row >= v.lines.len() - 1)
+        return;
+    v.save_undo();
+    for (isize k = 0; k < joins && v.row + 1 < v.lines.len(); k += 1) {
+        Str a = line_view(v.lines.at(v.row));
+        Str b = line_view(v.lines.at(v.row + 1));
+        isize skip = 0;
+        while (skip < b.n && (b.p[skip] == ' ' || b.p[skip] == '\t'))
+            skip += 1;
+        Str tail = b.from(skip);
+        isize join_col = a.n;
+        if a.n > 0 && tail.n > 0 && a.p[a.n - 1] != ' ' {
+            u8 sp = ' ';
+            line_insert_bytes(v.lines.at(v.row), a.n, &sp, 1);
+        }
+        if (tail.n > 0)
+            line_insert_bytes(v.lines.at(v.row), v.lines.at(v.row).n, tail.p, tail.n);
+        v.delete_lines_at(v.row + 1, 1);
+        v.col = join_col;
+        v.dirty = true;
+    }
+    v.clamp_cursor();
+}
+
+fn do_put(*Vi v, bool after) {
+    if (v.yank_lines.len() == 0)
+        return;
+    v.save_undo();
+    if v.yank_is_line {
+        isize at = if (v.lines.len() == 0) 0 else if (after) v.row + 1 else v.row;
+        for (isize i = 0; i < v.yank_lines.len(); i += 1)
+            v.insert_line_at(at + i, line_make(line_view(v.yank_lines.at(i))));
+        v.row = at;
+        v.col = 0;
+    } else {
+        v.ensure_line();
+        Str y = line_view(v.yank_lines.at(0));
+        isize len = v.lines.at(v.row).n;
+        isize at = if (after && len > 0) min(v.col + 1, len) else v.col;
+        line_insert_bytes(v.lines.at(v.row), at, y.p, y.n);
+        v.col = if (y.n > 0) at + y.n - 1 else at;
+    }
+    v.dirty = true;
+    v.clamp_cursor();
+}
+
+fn bool parse_delim(Str s, *isize pos, u8 delim, *String out) {
+    out.clear();
+    isize i = *pos;
+    while i < s.n {
+        u8 c = s.p[i];
+        if c == '\\' && i + 1 < s.n {
+            u8 nx = s.p[i + 1];
+            if nx == delim {
+                out.push(delim);
+            } else {
+                out.push('\\');
+                out.push(nx);
+            }
+            i += 2;
+            continue;
+        }
+        if c == delim {
+            *pos = i + 1;
+            return true;
+        }
+        out.push(c);
+        i += 1;
+    }
+    *pos = i;
+    false
+}
+
+fn append_rep(*String out, Str rep, Str src, *Regex re) {
+    for (isize i = 0; i < rep.n; i += 1) {
+        u8 c = rep.p[i];
+        if c == '&' {
+            isize s0 = re.start(0), e0 = re.end(0);
+            if (s0 >= 0 && e0 >= s0)
+                out.append(src.slice(s0, e0));
+        } else if c == '\\' && i + 1 < rep.n {
+            i += 1;
+            u8 nx = rep.p[i];
+            if nx >= '1' && nx <= '9' {
+                isize g = (nx - '0') as isize;
+                isize sg = re.start(g), eg = re.end(g);
+                if (sg >= 0 && eg >= sg)
+                    out.append(src.slice(sg, eg));
+            } else {
+                out.push(nx);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+fn bool ex_subst(*Vi v, isize a1, isize a2, Str rest) {
+    if (v.lines.len() == 0 || rest.n == 0)
+        return false;
+    u8 delim = rest.p[0];
+    isize pos = 1;
+    String pat, rep;
+    if (!parse_delim(rest, &pos, delim, &pat))
+        return false;
+    parse_delim(rest, &pos, delim, &rep);
+
+    bool glob = false;
+    while pos < rest.n {
+        if (rest.p[pos] == 'g')
+            glob = true;
+        pos += 1;
+    }
+    if pat.len() == 0 {
+        if (v.last_sub_pat.len() == 0)
+            return false;
+        pat.assign(v.last_sub_pat.view());
+    } else {
+        v.last_sub_pat.assign(pat.view());
+    }
+    v.last_sub_rep.assign(rep.view());
+
+    Regex re(pat.view(), ReMode.Basic);
+    if (re.error() >= 0)
+        return false;
+
+    a1 = max(0, min(a1, v.lines.len() - 1));
+    a2 = max(a1, min(a2, v.lines.len() - 1));
+    bool any = false, saved = false;
+    for (isize i = a1; i <= a2; i += 1) {
+        Str src = line_view(v.lines.at(i));
+        String dst;
+        isize cur = 0;
+        bool lmod = false;
+        while cur <= src.n && re.search(src, cur) {
+            isize ms = re.start(0), me = re.end(0);
+            dst.append(src.slice(cur, ms));
+            append_rep(&dst, rep.view(), src, &re);
+            lmod = true;
+            if !glob {
+                cur = me;
+                break;
+            }
+            if me == ms {
+                if (me < src.n)
+                    dst.push(src.p[me]);
+                cur = me + 1;
+            } else {
+                cur = me;
+            }
+        }
+        if lmod {
+            if !saved {
+                v.save_undo();
+                saved = true;
+            }
+            if (cur < src.n)
+                dst.append(src.from(cur));
+            line_free(v.lines.at(i));
+            *v.lines.at(i) = line_make(dst.view());
+            any = true;
+            v.row = i;
+        }
+    }
+    if any {
+        v.dirty = true;
+        v.clamp_cursor();
+    }
+    any
+}
+
+fn isize parse_num(Str s, *isize pos) {
+    isize i = *pos, val = 0;
+    while i < s.n && is_digit(s.p[i]) {
+        val = val * 10 + (s.p[i] - '0') as isize;
+        i += 1;
+    }
+    *pos = i;
+    val
+}
+
+fn Str trim_ws(Str s) {
+    isize a = 0, b = s.n;
+    while (a < b && (s.p[a] == ' ' || s.p[a] == '\t'))
+        a += 1;
+    while (b > a && (s.p[b - 1] == ' ' || s.p[b - 1] == '\t'))
+        b -= 1;
+    s.slice(a, b)
+}
+
+fn exec_ex(*Vi v, Str raw) {
+    Str s = trim_ws(raw);
+    if (s.n == 0)
+        return;
+
+    // pure line number :N
+    if is_digit(s.p[0]) {
+        isize p = 0;
+        isize n1 = parse_num(s, &p);
+        if p == s.n {
+            if v.lines.len() > 0 {
+                v.row = max(0, min(n1 - 1, v.lines.len() - 1));
+                v.col = 0;
+                v.clamp_cursor();
+            }
+            return;
+        }
+        if p < s.n && s.p[p] == ',' {
+            p += 1;
+            isize n2 = v.lines.len();
+            if (p < s.n && s.p[p] == '$')
+                p += 1;
+            else if (p < s.n && is_digit(s.p[p]))
+                n2 = parse_num(s, &p);
+            if p < s.n && s.p[p] == 's' {
+                if (!ex_subst(v, n1 - 1, n2 - 1, s.from(p + 1)))
+                    v.set_status("Pattern not found");
+                return;
+            }
+        }
+    }
+
+    if s.p[0] == '%' && s.n > 1 && s.p[1] == 's' {
+        if (!ex_subst(v, 0, max(0, v.lines.len() - 1), s.from(2)))
+            v.set_status("Pattern not found");
+        return;
+    }
+    if s.p[0] == 's' && s.n > 1 && !is_alpha(s.p[1]) {
+        if (!ex_subst(v, v.row, v.row, s.from(1)))
+            v.set_status("Pattern not found");
+        return;
+    }
+
+    // split command word and argument
+    isize sp = 0;
+    while (sp < s.n && s.p[sp] != ' ' && s.p[sp] != '\t')
+        sp += 1;
+    Str cmd = s.slice(0, sp);
+    Str arg = trim_ws(s.from(sp));
+
+    if cmd.eq_c("q") {
+        if (v.dirty)
+            v.set_status("No write since last change (use :q! to override)");
+        else
+            v.quit_flag = true;
+    } else if cmd.eq_c("q!") {
+        v.quit_flag = true;
+    } else if cmd.eq_c("w") || cmd.eq_c("wq") || cmd.eq_c("x") {
+        String target;
+        if arg.n > 0 {
+            target.assign(arg);
+            if (v.filename.len() == 0)
+                v.filename.assign(arg);
+        } else if v.filename.len() > 0 {
+            target.assign(v.filename.view());
+        } else {
+            v.set_status("No file name");
+            return;
+        }
+        if save_file(v, target.c()) {
+            v.set_status("Written");
+            if (cmd.eq_c("wq") || cmd.eq_c("x"))
+                v.quit_flag = true;
+        } else {
+            v.set_status("Write failed");
+        }
+    } else if cmd.eq_c("e") || cmd.eq_c("e!") {
+        if cmd.eq_c("e") && v.dirty {
+            v.set_status("No write since last change");
+            return;
+        }
+        String target;
+        if arg.n > 0 {
+            target.assign(arg);
+            v.filename.assign(arg);
+        } else if v.filename.len() > 0 {
+            target.assign(v.filename.view());
+        } else {
+            v.set_status("No file name");
+            return;
+        }
+        if !load_file(v, target.c()) {
+            clear_lines(&v.lines);
+            v.row = 0;
+            v.col = 0;
+            v.dirty = false;
+            v.set_status("[New File]");
+        }
+    } else if cmd.eq_c("set") {
+        if (arg.eq_c("number") || arg.eq_c("nu"))
+            v.show_number = true;
+        else if (arg.eq_c("nonumber") || arg.eq_c("nonu"))
+            v.show_number = false;
+    } else {
+        v.set_status("Unknown command");
+    }
+}
+
+fn handle_insert(*Vi v, i32 k) {
+    if k == 27 {
+        v.mode = Mode.Normal;
+        if (v.col > 0)
+            v.col -= 1;
+        v.clamp_cursor();
+        return;
+    }
+    v.ensure_line();
+    if k == '\r' || k == '\n' {
+        Str cur = line_view(v.lines.at(v.row));
+        Line tail = line_make(cur.from(v.col));
+        line_erase(v.lines.at(v.row), v.col, cur.n - v.col);
+        v.insert_line_at(v.row + 1, tail);
+        v.row += 1;
+        v.col = 0;
+        v.dirty = true;
+        return;
+    }
+    if k == 127 || k == 8 {
+        if v.col > 0 {
+            line_erase(v.lines.at(v.row), v.col - 1, 1);
+            v.col -= 1;
+            v.dirty = true;
+        } else if v.row > 0 {
+            Str cur = line_view(v.lines.at(v.row));
+            isize prev_len = v.lines.at(v.row - 1).n;
+            line_insert_bytes(v.lines.at(v.row - 1), prev_len, cur.p, cur.n);
+            v.delete_lines_at(v.row, 1);
+            v.row -= 1;
+            v.col = prev_len;
+            v.dirty = true;
+        }
+        return;
+    }
+    if (k >= 32 && k < 127) || k == '\t' {
+        u8 ch = k as u8;
+        line_insert_bytes(v.lines.at(v.row), v.col, &ch, 1);
+        v.col += 1;
+        v.dirty = true;
+    }
+}
+
+fn handle_cmdline(*Vi v, i32 k) {
+    if k == 27 {
+        v.cmd_buf.clear();
+        v.mode = Mode.Normal;
+        return;
+    }
+    if k == '\r' || k == '\n' {
+        Mode m = v.mode;
+        String cmd(v.cmd_buf.c(), v.cmd_buf.len());
+        v.cmd_buf.clear();
+        v.mode = Mode.Normal;
+        if m == Mode.Ex {
+            exec_ex(v, cmd.view());
+        } else {
+            if (cmd.len() > 0)
+                v.last_search.assign(cmd.view());
+            if (!search_forward(v, v.last_search.view()))
+                v.set_status("Pattern not found");
+        }
+        return;
+    }
+    if k == 127 || k == 8 {
+        if (v.cmd_buf.len() > 0)
+            v.cmd_buf.erase(v.cmd_buf.len() - 1, 1);
+        else
+            v.mode = Mode.Normal;
+        return;
+    }
+    if (k >= 32 && k < 127)
+        v.cmd_buf.push(k as u8);
+}
+
+fn handle_normal(*Vi v, i32 k, *isize count) {
+    v.status_msg.clear();
+
+    // accumulate count prefix
+    if (k >= '1' && k <= '9') || (k == '0' && *count > 0) {
+        *count = *count * 10 + (k - '0') as isize;
+        return;
+    }
+
+    isize raw_cnt = *count;
+    isize n = if (raw_cnt > 0) raw_cnt else 1;
+    *count = 0;
+
+    // escape sequence for arrow keys
+    if k == 27 {
+        i32 k2 = v.read_key();
+        if k2 == '[' {
+            i32 k3 = v.read_key();
+            if (k3 == 'A')
+                v.row = max(0, v.row - n);
+            else if (k3 == 'B')
+                v.row = min(max(0, v.lines.len() - 1), v.row + n);
+            else if (k3 == 'C')
+                v.col += n;
+            else if (k3 == 'D')
+                v.col = max(0, v.col - n);
+            v.clamp_cursor();
+        } else if k2 >= 0 {
+            v.unget(k2 as u8);
+        }
+        return;
+    }
+
+    switch k {
+    case 'h':
+        v.col = max(0, v.col - n);
+        v.clamp_cursor();
+    case 'l':
+        v.col += n;
+        v.clamp_cursor();
+    case 'j':
+        v.row = min(max(0, v.lines.len() - 1), v.row + n);
+        v.clamp_cursor();
+    case 'k':
+        v.row = max(0, v.row - n);
+        v.clamp_cursor();
+    case '0':
+        v.col = 0;
+    case '$':
+        if (v.lines.len() > 0)
+            v.col = max(0, v.lines.at(v.row).n - 1);
+    case '^':
+        if (v.lines.len() > 0)
+            v.col = first_non_blank(line_view(v.lines.at(v.row)));
+    case 'w':
+        for (isize i = 0; i < n; i += 1)
+            move_word_fwd(v);
+    case 'b':
+        for (isize i = 0; i < n; i += 1)
+            move_word_bwd(v);
+    case 'G':
+        if v.lines.len() > 0 {
+            v.row = if (raw_cnt > 0) max(0, min(raw_cnt - 1,
+                v.lines.len() - 1)) else v.lines.len() - 1;
+            v.col = 0;
+            v.clamp_cursor();
+        }
+    case 'g':
+        if v.read_key() == 'g' && v.lines.len() > 0 {
+            v.row = if (raw_cnt > 0) max(0, min(raw_cnt - 1, v.lines.len() - 1)) else 0;
+            v.col = 0;
+            v.clamp_cursor();
+        }
+    case 'i':
+        v.save_undo();
+        v.ensure_line();
+        v.mode = Mode.Insert;
+    case 'I':
+        v.save_undo();
+        v.ensure_line();
+        v.col = first_non_blank(line_view(v.lines.at(v.row)));
+        if (v.lines.at(v.row).n == 0)
+            v.col = 0;
+        v.mode = Mode.Insert;
+    case 'a':
+        v.save_undo();
+        v.ensure_line();
+        if (v.lines.at(v.row).n > 0)
+            v.col = min(v.col + 1, v.lines.at(v.row).n);
+        v.mode = Mode.Insert;
+    case 'A':
+        v.save_undo();
+        v.ensure_line();
+        v.col = v.lines.at(v.row).n;
+        v.mode = Mode.Insert;
+    case 'o':
+        v.save_undo();
+        Line empty;
+        if v.lines.len() == 0 {
+            v.lines.push(empty);
+            v.row = 0;
+        } else {
+            v.insert_line_at(v.row + 1, empty);
+            v.row += 1;
+        }
+        v.col = 0;
+        v.dirty = true;
+        v.mode = Mode.Insert;
+    case 'O':
+        v.save_undo();
+        Line empty;
+        v.insert_line_at(v.row, empty);
+        v.col = 0;
+        v.dirty = true;
+        v.mode = Mode.Insert;
+    case 'x':
+        if v.lines.len() > 0 && v.lines.at(v.row).n > 0 {
+            v.save_undo();
+            Str s = line_view(v.lines.at(v.row));
+            isize del = min(n, s.n - v.col);
+            clear_lines(&v.yank_lines);
+            v.yank_lines.push(line_make(s.slice(v.col, v.col + del)));
+            v.yank_is_line = false;
+            line_erase(v.lines.at(v.row), v.col, del);
+            v.dirty = true;
+            v.clamp_cursor();
+        }
+    case 'X':
+        if v.lines.len() > 0 && v.col > 0 {
+            v.save_undo();
+            Str s = line_view(v.lines.at(v.row));
+            isize del = min(n, v.col);
+            isize st = v.col - del;
+            clear_lines(&v.yank_lines);
+            v.yank_lines.push(line_make(s.slice(st, v.col)));
+            v.yank_is_line = false;
+            line_erase(v.lines.at(v.row), st, del);
+            v.col = st;
+            v.dirty = true;
+            v.clamp_cursor();
+        }
+    case 'd':
+        if v.read_key() == 'd' && v.lines.len() > 0 {
+            v.save_undo();
+            isize del = min(n, v.lines.len() - v.row);
+            clear_lines(&v.yank_lines);
+            for (isize i = 0; i < del; i += 1)
+                v.yank_lines.push(line_make(line_view(v.lines.at(v.row + i))));
+            v.yank_is_line = true;
+            v.delete_lines_at(v.row, del);
+            v.dirty = true;
+            v.clamp_cursor();
+        }
+    case 'y':
+        if v.read_key() == 'y' && v.lines.len() > 0 {
+            isize cnt = min(n, v.lines.len() - v.row);
+            clear_lines(&v.yank_lines);
+            for (isize i = 0; i < cnt; i += 1)
+                v.yank_lines.push(line_make(line_view(v.lines.at(v.row + i))));
+            v.yank_is_line = true;
+        }
+    case 'p':
+        do_put(v, true);
+    case 'P':
+        do_put(v, false);
+    case 'r':
+        i32 ch = v.read_key();
+        if ch >= 32 && ch < 127 && v.lines.len() > 0 && v.col < v.lines.at(v.row).n {
+            v.save_undo();
+            v.lines.at(v.row).p[v.col] = ch as u8;
+            v.dirty = true;
+        }
+    case 'J':
+        do_join(v, raw_cnt);
+    case 'u':
+        v.do_undo();
+    case 'Z':
+        if v.read_key() == 'Z' {
+            if v.filename.len() > 0 {
+                if (save_file(v, v.filename.c()))
+                    v.quit_flag = true;
+                else
+                    v.set_status("Write failed");
+            } else {
+                v.set_status("No file name");
+            }
+        }
+    case '/':
+        v.cmd_buf.clear();
+        v.mode = Mode.Search;
+    case 'n':
+        if (!search_forward(v, v.last_search.view()))
+            v.set_status("Pattern not found");
+    case ':':
+        v.cmd_buf.clear();
+        v.mode = Mode.Ex;
+    default:
+    }
+}
+
+pub fn isize main(isize argc, **u8 argv) {
+    Args a("vi", "[OPTION]... [FILE]", "Minimal visual screen editor.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands > 1)
+        usage_error("extra operand '%s'", a.operand(1));
+
+    Vi v;
+    v.mode = Mode.Normal;
+    if a.operands == 1 {
+        *u8 path = a.operand(0);
+        Str fp(path);
+        v.filename.assign(fp);
+        if (!load_file(&v, path))
+            v.set_status("[New File]");
+    }
+    v.init_tty();
+
+    isize count = 0;
+    while !v.quit_flag {
+        render_screen(&v);
+        i32 k = v.read_key();
+        if (k < 0)
+            break;
+        if (v.mode == Mode.Normal)
+            handle_normal(&v, k, &count);
+        else if (v.mode == Mode.Insert)
+            handle_insert(&v, k);
+        else
+            handle_cmdline(&v, k);
+    }
+    v.exit_code as isize
+}
