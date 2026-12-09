@@ -257,12 +257,20 @@ bool isAccess(MFunc& f, Target& T, const MInst& m) {
 
 // one spilled use of m read from its slot by a memory operand form of the
 // instruction (Appel and George 2001: spilling for CISC machines)
-template <class Slot>
-void foldUse(const MFunc& f, Target& T, MInst& m, Slot slot) {
+template <class Slot, class InArg>
+void foldUse(const MFunc& f, Target& T, MInst& m, Slot slot, InArg inArg) {
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
-    i32 s = slot(m.r[j]);
+    u32 r = m.r[j];
+    i32 s = slot(r);
     if (s >= 0 && T.foldSpill(f, m, j, (u32)s))
       return;
+    i64 off = inArg(r);
+    if (off >= 0 && (!m.nd || m.r[0] != r) && T.foldSpill(f, m, j, 0)) {
+      m.flags = (m.flags & ~(u32)MF_FRAME) | MF_INARG;
+      m.sym = 0;
+      m.imm += off;
+      return;
+    }
   }
 }
 
@@ -354,7 +362,9 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
           fresh = true;
           return t;
         };
-        foldUse(f, T, m, [&](u32 r) { return in(r) && !remat[r - VREG0] ? sp.home[r - VREG0] : -1; });
+        foldUse(
+            f, T, m, [&](u32 r) { return in(r) && !remat[r - VREG0] ? sp.home[r - VREG0] : -1; },
+            [&](u32 r) -> i64 { return in(r) && remat[r - VREG0] && (rdef[r - VREG0].flags & MF_INARG) ? rdef[r - VREG0].imm : -1; });
         bool fresh;
         for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
           if (in(m.r[j])) {
@@ -390,7 +400,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       sp.within[t - VREG0] = (i32)h;
       Vec<MInst>& pi = f.blocks[P].insts;
       u32 jt = (u32)Loops::jumpAt(f, T, P, h);
-      pi.insert(jt, access(f, T, true, t, (u32)sp.home[x], pi[jt], f.vclass[x]));
+      pi.insert(jt, load(t, VREG0 + x, pi[jt]));
     }
 }
 
@@ -453,6 +463,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           return true;
     return false;
   };
+  bool hasInArgStore = false;
+  for (const MBlock& mb : f.blocks)
+    for (const MInst& m : mb.insts)
+      if (!(m.flags & MF_DBG) && (m.flags & MF_INARG) && !m.nd)
+        hasInArgStore = true;
   Vec<u32> openEnd, opened;
   openEnd.resize(nv);
   openEnd.fill(NONE);
@@ -494,7 +509,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           u32 x = d - VREG0;
           weight[x] += freq;
           pinned[x] |= T.branchDef(m);
-          if (!ndefs[x]++ && !(m.flags & MF_HERE) && T.remat(m) && m.r[0] == d) {
+          if (!ndefs[x]++ && !(m.flags & MF_HERE) && T.remat(m) && m.r[0] == d &&
+              (!(m.flags & MF_INARG) || !hasInArgStore)) {
             rdef[x] = m;
             rok[x] = 1;
           }
@@ -544,7 +560,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   for (u32 x = 0; x < nv; x++) {
     remat[x] = rok[x] && ndefs[x] == 1;
     if (remat[x])
-      weight[x] *= 0.25;
+      weight[x] *= (rdef[x].flags & MF_INARG) ? 0.85 : 0.25;
   }
   // weights per instruction covered, plus 25 so short intervals count by
   // their uses (LLVM's normalizeSpillWeight; Chaitin's cost / degree)
@@ -962,7 +978,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     while (sp.within.n < nv)
       sp.within.push(-1);
     for (u32 x = 0; x < nv; x++)
-      if (split[x] && !remat[x] && !sp.temp[x] && useAt[x].n)
+      if (split[x] && (!remat[x] || (rdef[x].flags & MF_INARG)) && !sp.temp[x] && useAt[x].n)
         cand.push(x);
     msort(cand, [&](u32 a, u32 b) { return weight[a] > weight[b]; });
     auto freq = [&](u32 b) {
@@ -1165,7 +1181,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           k[RC_INT] = 1;
         }
       }
-      foldUse(f, T, m, [&](u32 r) { return spilled(r) && !remat[r - VREG0] ? spill[r - VREG0] : -1; });
+      foldUse(
+          f, T, m, [&](u32 r) { return spilled(r) && !remat[r - VREG0] ? spill[r - VREG0] : -1; },
+          [&](u32 r) -> i64 { return spilled(r) && remat[r - VREG0] && (rdef[r - VREG0].flags & MF_INARG) ? rdef[r - VREG0].imm : -1; });
       const MInst orig = m;
       // more spilled uses of a class than scratch registers (fused multiply-
       // adds): another register of the class, saved around the instruction

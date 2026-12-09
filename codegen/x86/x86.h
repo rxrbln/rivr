@@ -560,6 +560,8 @@ struct X86 : Target {
       return true;
     if (m32 && m.nd == 1 && !m.nu && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF))
       return true;
+    if (m32 && (m.flags & MF_INARG) && m.nd == 1 && m.nu == 1 && m.r[1] == RSP && (m.op == LD32U || m.op == LDF || m.op == XLD))
+      return true;
     return m.op == MOVRI && m.nd == 1 && m.nu == 0;
   }
   // immediates, addresses, float constants from integer registers or the
