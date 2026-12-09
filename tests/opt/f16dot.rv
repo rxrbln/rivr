@@ -1,0 +1,47 @@
+// exit: 0
+// unrolled scalar f16 dot product on x86-64 +avx2: stays unfused (add latency
+// shorter than fma on carried chain) and loads/stores f16 directly via xmm
+// ir-target: x86-64
+// ir-flags: --cpu +avx2
+// ir-not: :f32 = fma
+// asm: vpinsrw
+// asm: vpextrw
+// asm: fadd
+// asm-not: fmadd
+// modes: ext
+
+pub fn dot(*f16 y, *f16 a, *f16 b, isize n) {
+    f32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] as f32 * b[i] as f32;
+    y[0] = s as f16;
+}
+
+fn f32 wide(f16 x) {
+    return x as f32;
+}
+
+fn f16 half(f32 x) {
+    return x as f16;
+}
+
+fn isize main() {
+    const isize N = 67;
+    fn f32(f16) cw = wide;
+    fn f16(f32) ch = half;
+    [N]f16 a, b;
+    [1]f16 y;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = ch(((i * 13 % 29) - 12) as f32 * 0.125);
+        b[i] = ch(((i * 7 % 19) + 1) as f32 * 0.25);
+    }
+    isize bad = 0;
+    for (isize n = 0; n < N; n += 7) {
+        f32 s = 0;
+        for (isize i = 0; i < n; i += 1)
+            s += cw(a[i]) * cw(b[i]);
+        dot(&y[0], &a[0], &b[0], n);
+        bad += (cw(y[0]) != cw(ch(s))) as isize;
+    }
+    bad
+}

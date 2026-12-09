@@ -404,12 +404,13 @@ struct Target : TargetCost {
   u32 elfFlags = 0;
   u64 pageSize = 4096;
   bool bigEndian = false;
-  bool slowSextLoad = false;  // CpuModel::slowSextLoad
-  bool slowRecord = false;    // CpuModel::slowRecord
-  bool slowBitOps = false;    // CpuModel::slowBitOps
-  bool incDec = false;        // CpuModel::incDec
-  bool leaAgu = false;        // CpuModel::leaAgu
-  u8 spreadRegs = 0;          // by RegClass bit: the allocator picks the least recently used register (code scheduled after allocation: in order, dispatch groups)
+  bool slowSextLoad = false;    // CpuModel::slowSextLoad
+  bool slowRecord = false;      // CpuModel::slowRecord
+  bool slowBitOps = false;      // CpuModel::slowBitOps
+  bool incDec = false;          // CpuModel::incDec
+  bool leaAgu = false;          // CpuModel::leaAgu
+  u16 latFAdd = 0, latFMA = 0;  // default latencies without --cpu (for contraction)
+  u8 spreadRegs = 0;            // by RegClass bit: the allocator picks the least recently used register (code scheduled after allocation: in order, dispatch groups)
   // the CPU model whose costs schedule code without --cpu (codegen/cpu.cc;
   // its extensions not implied), null: none
   const char* schedModel = nullptr;

@@ -857,13 +857,24 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
-    // f16 (F16C): its bits through a general register
+    // f16 (F16C, implies AVX): 16 bits directly into lane 0 of a zeroed xmm
     if (i->ty == IT_F16) {
-      u32 g = newV();
-      MInst l = mLd(LD16U, g, 0, 0);
-      addrMode(i->args[0], l, 1, 2);
+      u32 z = newV(RC_FP);
+      MInst vz = mP(VZERO);
+      vz.nd = 1;
+      vz.r[0] = z;
+      vz.aux = X_VEX | X_V128;
+      put(vz);
+      MInst l = {};
+      l.op = VPINSRW;
+      l.nd = 1;
+      l.nu = 2;
+      l.r[0] = v(i);
+      l.r[1] = z;
+      l.aux = X_VEX | X_V128;
+      l.msize = 2;
+      addrMode(i->args[0], l, 2, 2);
       put(l);
-      put(mRR(MOVQ_FX, v(i), g));
       return;
     }
     MInst m = mLd(ops[i->sign][k], v(i), 0, 0);
@@ -895,13 +906,11 @@ struct Sel : ISel {
       return;
     }
     if (val->ty == IT_F16 && !isC(val)) {
-      u32 g = newV();
-      MInst mv = mRR(MOVQ_XF, g, reg(val));
-      mv.imm = 1;
-      put(mv);
-      m.r[1] = g;
-      addrMode(i->args[0], m, 0, 2);
-      put(m);
+      MInst st = mSt(VPEXTRW, 0, reg(val), 0);
+      st.aux = X_VEX | X_V128;
+      st.msize = 2;
+      addrMode(i->args[0], st, 0, 2);
+      put(st);
       return;
     }
     bool f = isFloatTy(val->ty) && val->ty != IT_F16;

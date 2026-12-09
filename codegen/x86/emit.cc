@@ -185,6 +185,8 @@ static const char* names[] = {
     "pshufb.m",
     "vcvtph2ps",
     "vcvtps2ph",
+    "vpinsrw",
+    "vpextrw",
     "pcmpgtb",
     "pcmpgtw",
     "pcmpgtq",
@@ -328,6 +330,8 @@ X86::X86(bool i386) {
     return;
   }
   name = "x86-64";
+  latFAdd = 4;
+  latFMA = 5;
   dwarfSP = 7;
   dwarfRA = 16;
   cfaEntry = 8;
@@ -766,6 +770,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     else
       mem(OC_STORE, false, true, 0, 0);
     break;
+  case VPINSRW: mem(OC_FLOAD, true, false, 2, 2); break;
+  case VPEXTRW: mem(OC_STORE, false, true, 0, 2); break;
   case MOVDQU_LD:
   case PMOVX:
     if (!(m.aux & X_MASK))
@@ -2548,6 +2554,16 @@ struct X64Emitter : Emitter {
         b8(4);
       break;
     }
+    case VPINSRW:
+      tail = 1;
+      vx(m, 0x66, 1, 0xC4, r0, r1, r2, true, m.imm);
+      b8(0);
+      break;
+    case VPEXTRW:
+      tail = 1;
+      vx(m, 0x66, 3, 0x15, r1, 0, r0, true, m.imm);
+      b8(0);
+      break;
     // k2 is register 2 in the reg or r/m field
     case KCMPEQ:
     case KCMPGT:

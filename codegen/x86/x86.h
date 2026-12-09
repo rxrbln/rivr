@@ -254,7 +254,8 @@ enum Op : u16 {
   // block), VINSERTI128 d, a, base, disp, VEXTRACTM base, s, disp;
   // PSHUFBM d, a, mem (a global's control)
   // F16C: VCVTPH2PS d, s / d, base, disp (halves to singles, msize 1),
-  // VCVTPS2PH d, s / base, val, disp (msize 1; rounded by MXCSR.RC)
+  // VCVTPS2PH d, s / base, val, disp (msize 1; rounded by MXCSR.RC);
+  // VPINSRW d, z, base, disp / VPEXTRW base, s, disp (16-bit lane 0 mem ops)
   PMOVX,
   VPMOVT,
   PACKSSDW,
@@ -270,6 +271,8 @@ enum Op : u16 {
   PSHUFBM,
   VCVTPH2PS,
   VCVTPS2PH,
+  VPINSRW,
+  VPEXTRW,
   PCMPGTB,
   PCMPGTW,
   PCMPGTQ,  // like PCMPGTD (PCMPGTQ: AVX2)

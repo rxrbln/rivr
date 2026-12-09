@@ -1386,15 +1386,46 @@ Inst* Opt::negate(Inst* x, Block* b, u32& k) {
   return n;
 }
 
-// a scalar accumulator s = s + x * y, i the phi's value from the latch,
-// stays unfused where the CPU model's multiply-add is slower than its add:
-// the loop waits on the add, the product runs ahead (GCC's avoid-fma-max-bits)
+// a scalar accumulator s = s + x * y (including unrolled chains back to a
+// loop phi) stays unfused where the CPU model's multiply-add is slower than
+// its add: the loop waits on the add, the product runs ahead (GCC's
+// avoid-fma-max-bits)
 bool Opt::carried(Inst* i, Inst* c) {
-  if (M.latFMA <= M.latFAdd || isVecTy(i->ty) || c->op != Op::Phi)
+  if (M.latFMA <= M.latFAdd || isVecTy(i->ty))
     return false;
-  for (Inst* a : c->args)
-    if (a == i)
-      return true;
+  auto chainOp = [](Op op) { return op == Op::FAdd || op == Op::FSub || op == Op::FMA; };
+  Inst* p = c;
+  for (u32 step = 0; step < 32 && p->op != Op::Phi; step++) {
+    if (p->bb != i->bb || !chainOp(p->op))
+      return false;
+    if (p->op == Op::FMA) {
+      p = p->args[2];
+    } else {
+      Inst *a = p->args[0], *b = p->args[1];
+      bool aok = a->op == Op::Phi || (a->bb == i->bb && chainOp(a->op));
+      bool bok = b->op == Op::Phi || (b->bb == i->bb && chainOp(b->op));
+      if (!aok && !bok)
+        return false;
+      p = aok ? a : b;
+    }
+  }
+  if (p->op != Op::Phi)
+    return false;
+  Inst* cur = i;
+  for (u32 step = 0; step < 32; step++) {
+    for (Inst* a : p->args)
+      if (a == cur)
+        return true;
+    Inst* next = nullptr;
+    for (Inst* u : cur->users)
+      if (!u->dead && u->bb == i->bb && chainOp(u->op)) {
+        next = u;
+        break;
+      }
+    if (!next)
+      return false;
+    cur = next;
+  }
   return false;
 }
 

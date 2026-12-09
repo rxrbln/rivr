@@ -420,6 +420,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.shSub = T.shSub;
   M.balance = T.balance;
   M.cost = &T;
+  M.latFAdd = T.latFAdd;
+  M.latFMA = T.latFMA;
   if (opt.cpu && opt.cpu->cost) {
     const CpuModel& c = *opt.cpu;
     M.latAlu = c.of(OC_ALU).lat;
