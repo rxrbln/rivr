@@ -2638,21 +2638,29 @@ struct IaEmitter : Emitter {
     default: return !m.pred;
     }
   }
-  // a side: one predecessor, at most MAXSIDE instructions (an epilogue
-  // aside), then a jump (to) or a return (ret)
+  // a side: one predecessor (or a bare return), at most MAXSIDE instructions,
+  // then a jump (to) or a return (ret)
   static const u32 MAXSIDE = 8;
-  bool side(u32 b, const Vec<u32>& refs, u32& to, bool& ret) {
+  bool side(u32 b, const Vec<u32>& refs, u32& to, bool& ret, u32 prob) {
     Vec<MInst>& in = f.blocks[b].insts;
-    if (!b || refs[b] != 1 || !in.n || (in.back().op != P_J && in.back().op != P_RET))
+    if (!b || !refs[b] || !in.n || (in.back().op != P_J && in.back().op != P_RET))
       return false;
     ret = in.back().op == P_RET;
-    u32 n = 0;
+    u32 n = 0, total = 0;
     for (u32 k = 0; k + 1 < in.n; k++) {
       if (!predicable(in[k]))
         return false;
       bool epi = in[k].op == MOVTPFS || in[k].op == MOVTB0 || in[k].op == MOVTLC || (in[k].op == ADDS && in[k].r[0] == SP) || in[k].op == LDFF;
-      n += !(in[k].flags & MF_DBG) && !(ret && epi);
+      if (!(in[k].flags & MF_DBG)) {
+        total++;
+        n += !(ret && epi);
+      }
     }
+    if (refs[b] != 1 && !(ret && !total))
+      return false;
+    // cold returns with a body/epilogue cost cycles on the hot fallthrough
+    if (ret && total && prob && prob < 300)
+      return false;
     to = ret ? 0 : in.back().sym;
     return n <= MAXSIDE;
   }
@@ -2665,59 +2673,65 @@ struct IaEmitter : Emitter {
       for (MInst& m : b.insts)
         if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == OP_TABLE || m.op == P_LAB))
           refs[m.sym]++;
-    for (u32 a = 0; a < nb; a++) {
-      Vec<MInst>& in = f.blocks[a].insts;
-      if (in.n < 2 || in.back().op != P_J || in[in.n - 2].op != BRC)
-        continue;
-      MInst br = in[in.n - 2], j = in.back();
-      u32 t = br.sym, e = j.sym, p = (u32)br.imm, tt = 0, et = 0;
-      bool tr = false, er = false;
-      bool ts = t != a && side(t, refs, tt, tr), es = e != a && side(e, refs, et, er);
-      // the sides' code under its predicate (a return side's return too),
-      // then the jump to the join or the other side
-      auto take = [&](u32 b, u32 q, bool ret) {
-        Vec<MInst>& s = f.blocks[b].insts;
-        for (u32 k = 0; k + 1 < s.n + ret; k++) {
-          MInst m = s[k];
-          if (!(m.flags & MF_DBG))
-            m.pred = (u8)q;
-          in.push(m);
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      for (u32 a = 0; a < nb; a++) {
+        Vec<MInst>& in = f.blocks[a].insts;
+        if (in.n < 2 || in.back().op != P_J || in[in.n - 2].op != BRC)
+          continue;
+        MInst br = in[in.n - 2], j = in.back();
+        u32 t = br.sym, e = j.sym, p = (u32)br.imm, tt = 0, et = 0;
+        u32 tp = br.aux ? br.aux : 0, ep = br.aux ? 1002 - br.aux : 0;
+        bool tr = false, er = false;
+        bool ts = t != a && side(t, refs, tt, tr, tp), es = e != a && side(e, refs, et, er, ep);
+        // the sides' code under its predicate (a return side's return too),
+        // then the jump to the join or the other side
+        auto take = [&](u32 b, u32 q, bool ret) {
+          Vec<MInst>& s = f.blocks[b].insts;
+          for (u32 k = 0; k + 1 < s.n + ret; k++) {
+            MInst m = s[k];
+            if (!(m.flags & MF_DBG))
+              m.pred = (u8)q;
+            in.push(m);
+          }
+          if (!--refs[b])
+            s.clear();
+        };
+        u32 join;
+        in.pop();
+        in.pop();
+        if (ts && es && !tr && !er && tt == et) {
+          take(e, p ^ 1, false);
+          take(t, p, false);
+          refs[tt]--;
+          join = tt;
+        } else if (es && !er && et == t) {
+          take(e, p ^ 1, false);
+          refs[t]--;
+          join = t;
+        } else if (ts && !tr && tt == e) {
+          take(t, p, false);
+          refs[e]--;
+          join = e;
+        } else if (ts && tr) {
+          take(t, p, true);
+          join = e;
+        } else if (es && er) {
+          take(e, p ^ 1, true);
+          join = t;
+        } else {
+          in.push(br);
+          in.push(j);
+          continue;
         }
-        s.clear();
-        refs[b] = 0;
-      };
-      u32 join;
-      in.pop();
-      in.pop();
-      if (ts && es && !tr && !er && tt == et) {
-        take(e, p ^ 1, false);
-        take(t, p, false);
-        refs[tt]--;
-        join = tt;
-      } else if (es && !er && et == t) {
-        take(e, p ^ 1, false);
-        refs[t]--;
-        join = t;
-      } else if (ts && !tr && tt == e) {
-        take(t, p, false);
-        refs[e]--;
-        join = e;
-      } else if (ts && tr) {
-        take(t, p, true);
-        join = e;
-      } else if (es && er) {
-        take(e, p ^ 1, true);
-        join = t;
-      } else {
-        in.push(br);
-        in.push(j);
-        continue;
+        MInst jj = j;
+        jj.sym = join;
+        in.push(jj);
+        f.blocks[a].succs.clear();
+        f.blocks[a].succs.push(join);
+        changed = true;
       }
-      MInst jj = j;
-      jj.sym = join;
-      in.push(jj);
-      f.blocks[a].succs.clear();
-      f.blocks[a].succs.push(join);
     }
   }
 
