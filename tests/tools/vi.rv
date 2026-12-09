@@ -114,7 +114,7 @@ struct Vi {
     bool dirty, undo_dirty, has_undo, yank_is_line;
     bool show_number, is_tty, raw_active, quit_flag;
     Mode mode;
-    i64 exit_code;
+    isize exit_code;
     Termios orig_term;
     String filename, cmd_buf, status_msg, last_search, last_sub_pat, last_sub_rep;
     u8 unget_ch;
@@ -1102,5 +1102,5 @@ pub fn isize main(isize argc, **u8 argv) {
         else
             handle_cmdline(&v, k);
     }
-    v.exit_code as isize
+    v.exit_code
 }
