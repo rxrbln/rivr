@@ -5,6 +5,7 @@
 
 import sys;
 import std.io;
+import std.string;
 
 const i64 AT_FDCWD = -100;
 const i64 AT_SYMLINK_NOFOLLOW = 0x100;
@@ -77,6 +78,23 @@ fn i64 do_stat(*u8 path, i64 flags, *Stat st) {
 pub fn i64 stat(*u8 path, *Stat st) return do_stat(path, 0, st);
 
 pub fn i64 lstat(*u8 path, *Stat st) return do_stat(path, AT_SYMLINK_NOFOLLOW, st);
+
+pub fn bool is_dir(*u8 path) {
+    Stat st;
+    stat(path, &st) == 0 && st.is_dir()
+}
+
+// whether a directory entry name is "." or ".."
+pub fn bool is_dots(*u8 name) return name[0] == '.' &&
+    (name[1] == 0 || (name[1] == '.' && name[2] == 0));
+
+// append dir, "/" if needed, and name to out
+pub fn path_join(*String out, *u8 dir, *u8 name) {
+    out.append(dir);
+    if (out.len() > 0 && out.at(out.len() - 1) != '/')
+        out.push('/');
+    out.append(name);
+}
 
 pub fn i64 mkdir(*u8 path, i64 mode) return syscall(NR_MKDIRAT, AT_FDCWD, path, mode);
 
@@ -195,5 +213,13 @@ pub struct Dir {
         *name = &e[19];
         pos += reclen as isize;
         true
+    }
+
+    // the next entry other than "." and ".."
+    fn bool next_entry(**u8 name, *u8 dtype) {
+        while (next(name, dtype))
+            if (!is_dots(*name))
+                return true;
+        false
     }
 }

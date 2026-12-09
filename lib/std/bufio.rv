@@ -10,6 +10,9 @@ import std.string;
 const isize BLOCK = 65536;
 const i64 EINTR = 4;
 
+// whether s is "-" (standard input or output)
+pub fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
+
 // a file descriptor read in blocks into a buffer that grows to hold the
 // longest record
 pub struct Reader {
@@ -187,6 +190,26 @@ pub struct Writer {
         bytes(s.p, s.n);
     }
 
+    fn put(*u8 s) {
+        cstr(s);
+    }
+
+    fn put(*u8 p, isize k) {
+        bytes(p, k);
+    }
+
+    fn put(u8 c) {
+        byte(c);
+    }
+
+    fn put(i64 v) {
+        i64(v);
+    }
+
+    fn put(u64 v) {
+        u64(v);
+    }
+
     fn cstr(*u8 s) {
         bytes(s, strlen(s) as isize);
     }
@@ -225,13 +248,7 @@ pub struct Writer {
 
     // k bytes of p written, partial writes continued
     private fn out(*u8 p, isize k) {
-        isize i = 0;
-        while i < k && err == 0 {
-            i64 r = write(fd, &p[i], (k - i) as i64);
-            if (r >= 0)
-                i += r as isize;
-            else if (r != -EINTR)
-                err = r;
-        }
+        if (err == 0 && k > 0)
+            write_all(fd, p, k, &err);
     }
 }

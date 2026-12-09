@@ -736,6 +736,16 @@ pub struct String {
     }
 }
 
+// the number of decimal digits of v
+pub fn isize digits(u64 v) {
+    isize d = 1;
+    while v >= 10 {
+        v /= 10;
+        d += 1;
+    }
+    d
+}
+
 // append any mix of strings, views, bytes and integers to s
 pub inline fn cat<>(*String s, ...args) {
     inline for (auto a : args) {

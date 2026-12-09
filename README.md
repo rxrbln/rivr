@@ -8119,10 +8119,13 @@ fn isize main() {
   `term`-terminated records in the buffer without copying (refilling if none,
   handling a final unterminated record at EOF), `r.read_all(&s)` appends all remaining bytes to a
   `String`, `r.err` the read error (-errno);
-  `Writer w(fd)` buffers `byte`, `bytes`, `put(Str)`, `cstr(*u8)`,
-  `i64` and `u64` (larger writes go
-  directly), writes partial writes on, keeps the first error in `w.err`
-  and flushes in `flush()` and its destructor. `std.args`
+  `Writer w(fd)` buffers `byte`, `bytes`, `cstr(*u8)`,
+  `i64`, `u64`, and overloaded `put` (`Str`, `*u8`, `(*u8, isize)`, `u8`,
+  `i64`, `u64`; larger writes go
+  directly), writes partial writes on (via `std.io`'s `write_all`), keeps the first error in `w.err`
+  and flushes in `flush()` and its destructor; `is_dash(*u8)` tests for `"-"`.
+  `std.fs` (`lib/std/fs.rv`) adds `is_dir`, `is_dots`, `path_join` and
+  `Dir.next_entry` (skipping `.` and `..`), and `std.string` adds `digits(u64)`. `std.args`
   (`lib/std/args.rv`, on `std.string` and `std.vector`): a program
   declares its options once in a static `Opt` table (typically a
   `const []Opt` in `.data.rel.ro`, or a stack array when binding a

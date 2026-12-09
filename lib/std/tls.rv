@@ -53,18 +53,6 @@ fn wr24(*u8 p, isize v) {
     p[2] = v as u8;
 }
 
-fn bool write_all(i64 fd, *u8 p, isize n) {
-    isize off = 0;
-    while off < n {
-        i64 r = write(fd, &p[off], (n - off) as i64);
-        if (r > 0)
-            off += r as isize;
-        else if (r != -EINTR)
-            return false;
-    }
-    true
-}
-
 // read exactly n bytes; returns 1 on success, 0 on clean EOF at start, -1 on error/short read
 fn i64 read_exact(i64 fd, *u8 p, isize n) {
     isize off = 0;
