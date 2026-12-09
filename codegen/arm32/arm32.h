@@ -208,6 +208,7 @@ enum Op : u16 {
   P_CALLR,  // a: bx, blx
   P_J,
   P_CALL,
+  P_TAIL,
   P_RET,
   P_ENTRY,  // P_RET imm 1: the epilogue's pop returned
   P_CFI,    // no code, call frame information only
@@ -219,7 +220,9 @@ const u32 DWARF_D0 = 256;
 // UREG: by the register of the last use, [rn], rm and [rn, rm]!
 const u32 AUX_POST = 1u << 30, AUX_PRE = 1u << 29, AUX_UREG = 1u << 28;
 enum RelKind : u16 { REL_CALL,
-                     REL_MOVWT };
+                     REL_JUMP,
+                     REL_MOVWT,
+                     REL_MOVWT_ABS };
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
   MInst m;
@@ -287,8 +290,8 @@ struct ARM32 : Target {
   bool invariant(const MInst& m) override {
     return remat(m) || m.op == VMOVI || m.op == VMOVSR || m.op == VMOVDRR || (m.op == ADDI && (m.flags & MF_FRAME));
   }
-  // movw, movt, add pc
-  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 3 : 1; }
+  // movw, movt (plus add pc when PIC)
+  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? (pic ? 3 : 2) : 1; }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool enableExt(std::string_view name) override;
   void afterAlloc(MFunc& f) override;

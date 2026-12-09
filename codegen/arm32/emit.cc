@@ -153,6 +153,7 @@ static const char* names[OP_COUNT] = {
     "blx",
     "b",
     "bl",
+    "tail",
     "ret",
     "entry",
     "cfi",
@@ -314,6 +315,7 @@ void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     uses.push(R7);
     defs.push(R0);
     break;
+  case P_TAIL:
   case P_RET: args(uses); break;
   default: break;
   }
@@ -804,7 +806,7 @@ void ARM32::afterAlloc(MFunc& f) {
     }
   solveLiveness(f, W, gen, kill, liveIn, &liveOut);
   auto isBr = [](const MInst& m) {
-    return m.op == BCC || m.op == P_J || m.op == P_JR || m.op == P_RET || m.op == SVC;
+    return m.op == BCC || m.op == P_J || m.op == P_JR || m.op == P_TAIL || m.op == P_RET || m.op == SVC;
   };
   for (u32 b = 0; b < nb; b++) {
     Vec<MInst>& in = f.blocks[b].insts;
@@ -994,7 +996,7 @@ void ARM32::finalize(MFunc& f) {
     }
     if (L)
       pro.push(cfiDef(mI(SUBI, SP, SP, L), F));
-    insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
       if (L)
         epi.push(cfiDef(mI(ADDI, SP, SP, L), P + V));
       i64 at = P + V;
@@ -1146,7 +1148,8 @@ static u32 dm(u32 r) {
 
 namespace {
 struct A32Emitter : Emitter {
-  A32Emitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+  bool pic;
+  A32Emitter(MFunc& fn, Obj& ob, bool p) : Emitter(fn, ob), pic(p) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC; }
@@ -1543,13 +1546,14 @@ struct A32Emitter : Emitter {
       break;
     case P_FMV: fmov(d, a, m.imm || isSOdd(d) || isSOdd(a), cc); break;
     case P_LI: li(d, (u32)m.imm, cc); break;
-    // PC-relative: pc reads 8 ahead of the add, 16 past the movw
+    // absolute movw/movt unless PIC, where pc reads 8 ahead of add (16 past movw)
     case P_LA:
     case P_LAF:
-      reloc(REL_MOVWT, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
+      reloc(pic ? REL_MOVWT : REL_MOVWT_ABS, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
       movw(d, 0, cc);
       movt(d, 0, cc);
-      dpr(DP_ADD, d, PC, d, 0, cc);
+      if (pic)
+        dpr(DP_ADD, d, PC, d, 0, cc);
       break;
     case P_LAB: {
       u32 off = (u32)(dest(m) - (here + 16));
@@ -1563,6 +1567,10 @@ struct A32Emitter : Emitter {
     case P_CALL:
       reloc(REL_CALL, RS_FUNC, m.sym);
       w(AL, 0x0B000000);
+      break;
+    case P_TAIL:
+      reloc(REL_JUMP, RS_FUNC, m.sym);
+      w(AL, 0x0A000000);
       break;
     case P_RET:
       if (!m.imm)
@@ -1605,7 +1613,7 @@ void ARM32::emit(MFunc& f, Obj& o) {
       live |= u;
     }
   }
-  A32Emitter e(f, o);
+  A32Emitter e(f, o, pic);
   e.run();
 }
 
@@ -1626,15 +1634,15 @@ void ARM32::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 
 void ARM32::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a = (u32)getN(&o.text[r.off], 4, false);
-  if (r.kind == REL_CALL) {
+  if (r.kind == REL_CALL || r.kind == REL_JUMP) {
     i64 d = (i64)(S - P) - 8;
     if (d < -(1 << 25) || d >= (1 << 25))
       fatal("call relocation out of range");
     setN(&o.text[r.off], (a & 0xff000000) | ((u32)(d >> 2) & 0xffffff), 4, false);
     return;
   }
-  // movw and movt of S - (P + 16), the add's pc
-  u32 v = (u32)(S - (P + 16)), b = (u32)getN(&o.text[r.off + 4], 4, false);
+  // movw and movt of S (absolute) or S - (P + 16), the add's pc (PIC)
+  u32 v = (u32)(r.kind == REL_MOVWT_ABS ? S : S - (P + 16)), b = (u32)getN(&o.text[r.off + 4], 4, false);
   setN(&o.text[r.off], (a & 0xfff0f000) | (v >> 12 & 15) << 16 | (v & 0xfff), 4, false);
   setN(&o.text[r.off + 4], (b & 0xfff0f000) | (v >> 28) << 16 | (v >> 16 & 0xfff), 4, false);
 }
@@ -1642,8 +1650,13 @@ void ARM32::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 // R_ARM_CALL from the pc 8 ahead, R_ARM_MOVW_PREL_NC and R_ARM_MOVT_PREL
 // of the add's pc, 16 past the movw
 void ARM32::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_CALL) {
-    out.push(ElfReloc{r.off, 28, -8, false});
+  if (r.kind == REL_CALL || r.kind == REL_JUMP) {
+    out.push(ElfReloc{r.off, r.kind == REL_CALL ? 28u : 29u, -8, false});
+    return;
+  }
+  if (r.kind == REL_MOVWT_ABS) {
+    out.push(ElfReloc{r.off, 43, 0, false});
+    out.push(ElfReloc{r.off + 4, 44, 0, false});
     return;
   }
   out.push(ElfReloc{r.off, 45, -16, false});
@@ -1654,9 +1667,9 @@ void ARM32::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 // movw's and movt's 16 bits as imm4:imm12 (movt's signed); data words as is
 void ARM32::relAddend(u32 type, u8* p, i64 addend, u32 size) {
   u32 a = (u32)getN(p, 4, false), v = (u32)addend;
-  if (type == 28)
+  if (type == 28 || type == 29)
     a = (a & 0xff000000) | (v >> 2 & 0xffffff);
-  else if (type == 45 || type == 46)
+  else if (type >= 43 && type <= 46)
     a = (a & 0xfff0f000) | (v >> 12 & 15) << 16 | (v & 0xfff);
   else
     a = v;
@@ -1688,7 +1701,7 @@ const char* ARM32::regName(u32 r, char* buf) {
 u8 ARM32::symKind(u16 op) {
   if (op == P_J || op == BCC || op == P_LAB)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_TAIL || op == P_LAF)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;
