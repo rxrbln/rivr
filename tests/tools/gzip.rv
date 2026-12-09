@@ -8,41 +8,9 @@
 
 import std;
 import std.string;
-import std.vector;
 import std.args;
 import std.errno;
-
-// the format's bounds (RFC 1951)
-const isize WSIZE = 1 << 15;  // the window, the farthest distance
-const isize MIN_MATCH = 3;
-const isize MAX_MATCH = 258;
-const u32 MAX_BITS = 15;    // the longest code
-const u32 MAX_BL_BITS = 7;  // the longest code of the code length code
-const isize LITERALS = 256;
-const isize END_BLOCK = 256;
-const isize LEN_CODES = 29;
-const isize L_CODES = LITERALS + 1 + LEN_CODES;
-const isize L_SYMS = 288;  // the fixed code's literal/length symbols
-const isize D_CODES = 30;
-const isize D_SYMS = 32;  // the fixed code's distance symbols
-const isize BL_CODES = 19;
-const isize STORED_MAX = 65535;
-const u32 STORED = 0;
-const u32 FIXED = 1;
-const u32 DYNAMIC = 2;
-
-const [LEN_CODES]u8 LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4,
-    5, 5, 5, 5, 0];
-const [D_CODES]u8 DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
-    11, 11, 12, 12, 13, 13];
-const [BL_CODES]u8 BL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
-
-// the code length code's repeats: of the previous length 3-6 times, of
-// zeros 3-10 and 11-138 times
-const isize REP_3_6 = 16;
-const isize REPZ_3_10 = 17;
-const isize REPZ_11_138 = 18;
-const [BL_CODES]u8 BLEXT = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7];
+import std.deflate;
 
 // RFC 1952: the magic, deflate, the header flags, Unix
 const u32 ID1 = 0x1f;
@@ -55,825 +23,137 @@ const u32 FCOMMENT = 16;
 const u32 FRESERVED = 0xe0;
 const u8 OS_UNIX = 3;
 
-const isize BYTES = 256;
-const isize CRC_SLICES = 8;
-const u32 CRC_POLY = 0xedb88320;  // x^32 + x^26 + ... + 1, reflected
-const i64 EINTR = 4;
-const isize SLACK = sizeof(u64);  // room after a buffer for word accesses
+enum GzipErr { None, Done, Eof, NotGzip, Method, Flags, HeaderCrc, Data, Crc, Length, Garbage }
 
-// --- shared tables ---
-
-// slicing-by-8 CRC-32 (M. Kounavis, F. Berry, "A Systematic Approach to
-// Building High Performance Software-Based CRC Generators", 2005)
-[CRC_SLICES][BYTES]u32 crc_tab;
-
-// the bases of the length and distance codes (RFC 1951 3.2.5)
-[LEN_CODES]u16 lbase;
-[D_CODES]u16 dbase;
-
-// the length code of each length - MIN_MATCH, the distance code of
-// distances - 1 below 256 and of (distance - 1) >> 7 above (zlib's tables)
-[MAX_MATCH - MIN_MATCH + 1]u8 length_code;
-[2 * BYTES]u8 dist_code;
-
-// the fixed code (RFC 1951 3.2.6)
-[L_SYMS]u8 fixed_llen;
-[L_SYMS]u16 fixed_lcode;
-[D_SYMS]u8 fixed_dlen;
-[D_SYMS]u16 fixed_dcode;
-
-// n bytes from s to d forward in words: d may lie up to SLACK - 1 bytes past
-// the end, and from 8 bytes after s on (a repeating pattern)
-inline fn copy_words(*u8 d, *u8 s, isize n) {
-    for (isize k = 0; k < n; k += sizeof(u64))
-        store_le64(&d[k], load_le64(&s[k]));
+struct GzipState {
+    u32 hcrc, want, got, method, flags;
 }
 
-fn u32 reverse(u32 code, u32 len) {
-    u32 r = 0;
-    for (u32 k = 0; k < len; k += 1) {
-        r = r << 1 | code & 1;
-        code >>= 1;
-    }
-    r
+fn u32 hbyte(*Inflate z, *GzipState g) {
+    u8 c = z.bits(8) as u8;
+    g.hcrc = crc32_update(g.hcrc, &c, 1);
+    c as u32
 }
 
-fn init_tables() {
-    for (isize n = 0; n < BYTES; n += 1) {
-        u32 c = n as u32;
-        for (isize k = 0; k < 8; k += 1)
-            c = if (c & 1 != 0) CRC_POLY ^ c >> 1 else c >> 1;
-        crc_tab[0][n] = c;
+fn GzipErr map_err(InflateErr e) {
+    switch e {
+    case InflateErr.None:
+        return GzipErr.None;
+    case InflateErr.Eof:
+        return GzipErr.Eof;
+    default:
+        return GzipErr.Data;
     }
-    for (isize s = 1; s < CRC_SLICES; s += 1) {
-        for (isize n = 0; n < BYTES; n += 1) {
-            u32 c = crc_tab[s - 1][n];
-            crc_tab[s][n] = c >> 8 ^ crc_tab[0][(c & 0xff) as isize];
+}
+
+// the rest of the input after a member: none, zeros, or garbage
+fn GzipErr trailing(*Inflate z, u32 first) {
+    u32 c = first;
+    while true {
+        if (c != 0)
+            return GzipErr.Garbage;
+        c = z.bits(8);
+        if z.err != InflateErr.None {
+            z.err = InflateErr.None;
+            return GzipErr.Done;
         }
     }
-
-    isize len = MIN_MATCH;
-    for (isize c = 0; c < LEN_CODES; c += 1) {
-        lbase[c] = len as u16;
-        for (isize k = 0; k < 1 << LEXT[c]; k += 1)
-            if (len + k <= MAX_MATCH)
-                length_code[len + k - MIN_MATCH] = c as u8;
-        len += 1 << LEXT[c];
-    }
-    // 258 has a code of its own, though 284's extra bits reach it
-    lbase[LEN_CODES - 1] = MAX_MATCH as u16;
-    length_code[MAX_MATCH - MIN_MATCH] = (LEN_CODES - 1) as u8;
-    isize dist = 1;
-    for (isize c = 0; c < D_CODES; c += 1) {
-        dbase[c] = dist as u16;
-        for (isize k = 0; k < 1 << DEXT[c]; k += 1) {
-            isize d = dist - 1 + k;
-            if (d < BYTES)
-                dist_code[d] = c as u8;
-            else
-                dist_code[BYTES + (d >> 7)] = c as u8;
-        }
-        dist += 1 << DEXT[c];
-    }
-
-    for (isize s = 0; s < L_SYMS; s += 1)
-        fixed_llen[s] = if (s < 144) 8 else if (s < 256) 9 else if (s < 280) 7 else 8;
-    for (isize s = 0; s < D_SYMS; s += 1)
-        fixed_dlen[s] = 5;
-    canonical(&fixed_llen[0], L_SYMS, &fixed_lcode[0]);
-    canonical(&fixed_dlen[0], D_SYMS, &fixed_dcode[0]);
+    GzipErr.Done
 }
 
-// crc continued over n bytes at p (0 to start)
-fn u32 crc32(u32 crc, *u8 p, isize n) {
-    u32 c = ~crc;
-    isize i = 0;
-    for (; i + CRC_SLICES <= n; i += CRC_SLICES) {
-        u32 a = c ^ load_le32(&p[i]), b = load_le32(&p[i + sizeof(u32)]);
-        c = crc_tab[7][(a & 0xff) as isize] ^ crc_tab[6][(a >> 8 & 0xff) as isize] ^
-            crc_tab[5][(a >> 16 & 0xff) as isize] ^ crc_tab[4][(a >> 24) as isize] ^
-            crc_tab[3][(b & 0xff) as isize] ^ crc_tab[2][(b >> 8 & 0xff) as isize] ^
-            crc_tab[1][(b >> 16 & 0xff) as isize] ^ crc_tab[0][(b >> 24) as isize];
+// a member's header (RFC 1952 2.3); Done after the last member
+fn GzipErr gzip_header(*Inflate z, *GzipState g, bool first) {
+    g.hcrc = 0;
+    if (!first && z.bc == 0 && !z.pull())
+        return GzipErr.Done;
+    u32 id1 = hbyte(z, g);
+    if (!first && id1 != ID1)
+        return trailing(z, id1);
+    u32 id2 = hbyte(z, g);
+    if (z.err != InflateErr.None)
+        return map_err(z.err);
+    if (id1 != ID1 || id2 != ID2)
+        return if (first) GzipErr.NotGzip else GzipErr.Garbage;
+    g.method = hbyte(z, g);
+    g.flags = hbyte(z, g);
+    for (isize k = 0; k < 6; k += 1)
+        hbyte(z, g);  // the time, extra flags and system
+    if (z.err != InflateErr.None)
+        return map_err(z.err);
+    if (g.method != CM_DEFLATE)
+        return GzipErr.Method;
+    if (g.flags & FRESERVED != 0)
+        return GzipErr.Flags;
+    if g.flags & FEXTRA != 0 {
+        u32 n = hbyte(z, g);
+        n |= hbyte(z, g) << 8;
+        for (u32 k = 0; k < n && z.err == InflateErr.None; k += 1)
+            hbyte(z, g);
     }
-    for (; i < n; i += 1)
-        c = crc_tab[0][((c ^ p[i] as u32) & 0xff) as isize] ^ c >> 8;
-    ~c
+    if g.flags & FNAME != 0 {
+        while hbyte(z, g) != 0 && z.err == InflateErr.None {}
+    }
+    if g.flags & FCOMMENT != 0 {
+        while hbyte(z, g) != 0 && z.err == InflateErr.None {}
+    }
+    if g.flags & FHCRC != 0 {
+        g.got = g.hcrc & 0xffff;
+        g.want = z.bits(8);
+        g.want |= z.bits(8) << 8;
+        if (z.err == InflateErr.None && g.want != g.got)
+            return GzipErr.HeaderCrc;
+    }
+    map_err(z.err)
 }
 
-// the canonical codes of the lengths len[0..n) (RFC 1951 3.2.2), bit
-// reversed for the stream's order
-fn canonical(*u8 len, isize n, *u16 code) {
-    [MAX_BITS + 1]u32 count, next;
-    for (isize s = 0; s < n; s += 1)
-        count[len[s] as isize] += 1;
-    count[0] = 0;
-    u32 c = 0;
-    for (isize b = 1; b < countof(next); b += 1) {
-        c = (c + count[b - 1]) << 1;
-        next[b] = c;
-    }
-    for (isize s = 0; s < n; s += 1) {
-        u32 l = len[s] as u32;
-        if l != 0 {
-            code[s] = reverse(next[l as isize], l) as u16;
-            next[l as isize] += 1;
-        }
-    }
-}
-
-// --- output ---
-
-fn write_out(*u8 p, isize n) {
-    i64 err = 0;
-    if !write_all(1, p, n, &err) {
-        fprintf(2, "gzip: stdout: %s\n", strerror(err));
+// a member's blocks and trailer after its header
+fn GzipErr gzip_member(*Inflate z) {
+    InflateErr ie = z.inflate_stream();
+    if ie == InflateErr.Write {
+        fprintf(2, "gzip: stdout: %s\n", strerror(z.werr));
         exit(1);
     }
-}
+    if (ie != InflateErr.None)
+        return map_err(ie);
 
-// a buffer of bits for standard output, least significant first
-const isize OBUF = 1 << 16;
-
-struct Bits {
-    *u8 buf;
-    isize n;
-    u64 bits;
-    u32 cnt;
-
-    inline fn send(u32 v, u32 len) {
-        bits |= v as u64 << cnt;
-        cnt += len;
-        if cnt >= 32 {
-            store_le32(&buf[n], bits as u32);
-            n += sizeof(u32);
-            bits >>= 32;
-            cnt -= 32;
-            if (n >= OBUF)
-                flush();
-        }
-    }
-
-    // the bits so far padded to a byte
-    fn align() {
-        while cnt > 0 {
-            buf[n] = bits as u8;
-            n += 1;
-            bits >>= 8;
-            cnt = if (cnt > 8) cnt - 8 else 0;
-        }
-        bits = 0;
-    }
-
-    // a byte after align
-    fn byte(u8 c) {
-        buf[n] = c;
-        n += 1;
-        if (n >= OBUF)
-            flush();
-    }
-
-    fn le32(u32 v) {
-        for (isize k = 0; k < sizeof(u32); k += 1)
-            byte((v >> 8 * k) as u8);
-    }
-
-    // k bytes of p after align; p readable SLACK - 1 bytes past them
-    fn bytes(*u8 p, isize k) {
-        while k > 0 {
-            isize m = min(k, OBUF - n);
-            copy_words(&buf[n], p, m);
-            n += m;
-            p = &p[m];
-            k -= m;
-            if (n >= OBUF)
-                flush();
-        }
-    }
-
-    fn flush() {
-        write_out(buf, n);
-        n = 0;
-    }
-}
-
-// --- inflate ---
-
-// a decoding table entry: a value (16 bits), an operation (8) and the bits
-// of its code (8): a literal; a base with extra bits (lengths, distances); a
-// link to a subtable of op & 15 index bits (its offset the value); the end
-// of the block; an invalid code
-const u32 OP_LIT = 0;
-const u32 OP_BASE = 16;
-const u32 OP_LINK = 32;
-const u32 OP_END = 64;
-const u32 OP_BAD = 128;
-
-// the primary tables' index bits; the room of the tables: the primary one
-// and at most a subtable per code longer than its bits
-const u32 LROOT = 10;
-const u32 DROOT = 8;
-const isize LTAB = (1 << LROOT) + (L_SYMS << (MAX_BITS - LROOT));
-const isize DTAB = (1 << DROOT) + (D_SYMS << (MAX_BITS - DROOT));
-const isize CTAB = 1 << MAX_BL_BITS;
-
-enum TableKind { Codes, Lens, Dists }
-
-fn u32 entry(u32 val, u32 op, u32 bits) return val << 16 | op << 8 | bits;
-
-fn u32 sym_entry(TableKind k, isize s, u32 bits) {
-    if (k == TableKind.Codes || (k == TableKind.Lens && s < LITERALS))
-        return entry(s as u32, OP_LIT, bits);
-    if (k == TableKind.Lens && s == END_BLOCK)
-        return entry(0, OP_END, bits);
-    if (k == TableKind.Lens && s - END_BLOCK - 1 < LEN_CODES)
-        return entry(lbase[s - END_BLOCK - 1] as u32, OP_BASE | LEXT[s - END_BLOCK - 1] as u32,
-            bits);
-    if (k == TableKind.Dists && s < D_CODES)
-        return entry(dbase[s] as u32, OP_BASE | DEXT[s] as u32, bits);
-    entry(0, OP_BAD, bits)
-}
-
-// the decoding table of the code lengths lens[0..n) in t (cap entries): a
-// primary table of root bits, subtables for longer codes, as zlib's
-// inflate_table (M. Adler); false for an over-subscribed or incomplete code
-// (but a single code of one bit, RFC 1951 3.2.7); no codes: all invalid
-fn bool build(*u32 t, isize cap, *u8 lens, isize n, u32 root, TableKind kind) {
-    [MAX_BITS + 1]i32 count, rem;
-    [MAX_BITS + 1]u32 next;
-    [MAX_BITS + 2]isize offs;
-    [L_SYMS]u16 sorted;
-    for (isize s = 0; s < n; s += 1)
-        count[lens[s] as isize] += 1;
-    count[0] = 0;
-    u32 max = MAX_BITS;
-    while (max > 0 && count[max as isize] == 0)
-        max -= 1;
-    isize size = 1 << root;
-    if max == 0 {
-        for (isize j = 0; j < size; j += 1)
-            t[j] = entry(0, OP_BAD, root);
-        return true;
-    }
-
-    i32 left = 1;
-    for (isize l = 1; l < countof(count); l += 1) {
-        left = left * 2 - count[l];
-        if (left < 0)
-            return false;
-    }
-    if (left > 0 && (kind == TableKind.Codes || max != 1))
-        return false;
-    if (left > 0)
-        for (isize j = 0; j < size; j += 1)
-            t[j] = entry(0, OP_BAD, root);
-
-    // the symbols in canonical order: by length, then value
-    u32 c = 0;
-    for (isize l = 1; l < countof(count); l += 1) {
-        c = (c + count[l - 1] as u32) << 1;
-        next[l] = c;
-        offs[l + 1] = offs[l] + count[l] as isize;
-        rem[l] = count[l];
-    }
-    for (isize s = 0; s < n; s += 1) {
-        if lens[s] != 0 {
-            sorted[offs[lens[s] as isize]] = s as u16;
-            offs[lens[s] as isize] += 1;
-        }
-    }
-
-    u32 mask = (1 << root) - 1, low = ~0, sub_bits = 0;
-    isize used = size, sub = 0;
-    for (isize i = 0; i < offs[MAX_BITS as isize]; i += 1) {
-        isize s = sorted[i] as isize;
-        u32 len = lens[s] as u32;
-        u32 rev = reverse(next[len as isize], len);
-        next[len as isize] += 1;
-        if len <= root {
-            u32 e = sym_entry(kind, s, len);
-            for (isize j = rev as isize; j < size; j += 1 << len)
-                t[j] = e;
-        } else {
-            if rev & mask != low {
-                // a subtable for the codes of this prefix: wide enough for the
-                // ones left of this length and longer
-                u32 curr = len - root;
-                i32 room = 1 << curr;
-                while curr + root < max {
-                    room -= rem[(curr + root) as isize];
-                    if (room <= 0)
-                        break;
-                    curr += 1;
-                    room <<= 1;
-                }
-                sub = used;
-                used += 1 << curr;
-                if (used > cap)
-                    return false;
-                low = rev & mask;
-                sub_bits = curr;
-                t[low as isize] = entry(sub as u32, OP_LINK | curr, root);
-            }
-            u32 e = sym_entry(kind, s, len - root);
-            for (isize j = (rev >> root) as isize; j < 1 << sub_bits; j += 1 << (len - root))
-                t[sub + j] = e;
-        }
-        rem[len as isize] -= 1;
-    }
-    true
-}
-
-enum Err { None, Done, Eof, NotGzip, Method, Flags, HeaderCrc, Data, Crc, Length, Garbage }
-
-// the input and output buffers' sizes
-const isize INBUF = 1 << 20;
-const isize OUTBUF = 1 << 20;
-
-// a decompressor of gzip members from a file descriptor to standard output:
-// the output buffer keeps the window of the last WSIZE bytes before op
-struct Inflate {
-    *u8 in, out;
-    isize ip, iend;          // the input's next byte and its end
-    isize op, olo, flushed;  // olo: the member's first byte, distances reach no further
-    u64 bb;                  // the bit buffer, the next bits of the input least significant
-    u32 bc;                  // its count; the bits above it are the input's next too
-    i64 fd, rerr;            // rerr: the read error (-errno)
-    bool eof;
-    Err err;
-    u32 crc, size, hcrc;  // of the output; hcrc: of the header
-    u32 want, got;        // of a header checksum mismatch
-    u32 method, flags;    // an unknown method or flags
-    [LTAB]u32 lt, flt;
-    [DTAB]u32 dt, fdt;
-    [CTAB]u32 ct;
-    [L_SYMS + D_SYMS]u8 lens;
-
-    // the next input read from file descriptor f
-    fn start(i64 f) {
-        fd = f;
-        rerr = 0;
-        eof = false;
-        ip = 0;
-        iend = 0;
-        bb = 0;
-        bc = 0;
-        op = 0;
-        olo = 0;
-        flushed = 0;
-        err = Err.None;
-    }
-
-    // the input after the unread bytes read to the buffer's end
-    fn fill() {
-        if (eof)
-            return;
-        isize k = iend - ip;
-        mem_move(in, &in[ip], k);
-        ip = 0;
-        iend = k;
-        while iend < INBUF {
-            i64 r = read(fd, &in[iend], (INBUF - iend) as i64);
-            if (r == -EINTR)
-                continue;
-            if r <= 0 {
-                if (r < 0)
-                    rerr = r;
-                eof = true;
-                return;
-            }
-            iend += r as isize;
-        }
-    }
-
-    // another input byte into the bit buffer; false at the input's end
-    fn bool pull() {
-        if ip == iend {
-            fill();
-            if (ip == iend)
-                return false;
-        }
-        bb |= in[ip] as u64 << bc;
-        ip += 1;
-        bc += 8;
-        true
-    }
-
-    // the next n (at most 16) bits; at the input's end 0 and err Eof
-    fn u32 bits(u32 n) {
-        while bc < n {
-            if !pull() {
-                err = Err.Eof;
-                return 0;
-            }
-        }
-        u32 v = (bb & ((1 << n) - 1)) as u32;
-        bb >>= n;
-        bc -= n;
-        v
-    }
-
-    fn u32 hbyte() {
-        u8 c = bits(8) as u8;
-        hcrc = crc32(hcrc, &c, 1);
-        c as u32
-    }
-
-    // the bits to the next byte boundary dropped
-    fn align() {
-        u32 k = bc & 7;
-        bb >>= k;
-        bc -= k;
-    }
-
-    // the output so far written, checksummed and counted
-    fn flush() {
-        isize n = op - flushed;
-        crc = crc32(crc, &out[flushed], n);
-        size += n as u32;
-        write_out(&out[flushed], n);
-        flushed = op;
-    }
-
-    // the output written and its last WSIZE bytes moved to the start
-    fn slide() {
-        flush();
-        isize shift = op - WSIZE;
-        if (shift <= 0)
-            return;
-        copy_words(out, &out[shift], WSIZE);
-        op = WSIZE;
-        flushed = op;
-        olo = max(olo - shift, 0);
-    }
-
-    // a symbol of the code in t bit by bit, for the input's end
-    fn u32 decode(*u32 t, u32 root) {
-        while true {
-            u32 e = t[(bb & ((1 << root) - 1)) as isize];
-            u32 n = e & 0xff;
-            if e >> 8 & OP_LINK != 0 {
-                e = t[(e >> 16) as isize + (bb >> root & ((1 << (e >> 8 & 15)) - 1)) as isize];
-                n = root + (e & 0xff);
-            }
-            if bc >= n {
-                bb >>= n;
-                bc -= n;
-                return e;
-            }
-            if !pull() {
-                err = Err.Eof;
-                return entry(0, OP_BAD, 0);
-            }
-        }
-        0
-    }
-
-    // the symbols of a block while the input has words and the output room,
-    // as zlib's inflate_fast (M. Adler): true at the block's end or an error
-    fn bool fast(*u32 lt, *u32 dt) {
-        *u8 src = in, dst = out;
-        u64 b = bb;
-        u32 c = bc;
-        isize i = ip, o = op, lo = olo;
-        isize ilim = iend - SLACK, olim = OUTBUF - MAX_MATCH;
-        bool done = false;
-        while i <= ilim && o <= olim {
-            // at least 56 bits, enough for a length and a distance with their
-            // extra bits (F. Giesen, "Reading bits in far too many ways", 2018)
-            b |= load_le64(&src[i]) << c;
-            i += ((63 - c) >> 3) as isize;
-            c |= 56;
-            u32 e = lt[(b & ((1 << LROOT) - 1)) as isize];
-            if e >> 8 & OP_LINK != 0 {
-                b >>= LROOT;
-                c -= LROOT;
-                e = lt[(e >> 16) as isize + (b & ((1 << (e >> 8 & 15)) - 1)) as isize];
-            }
-            b >>= e & 0xff;
-            c -= e & 0xff;
-            u32 opc = e >> 8 & 0xff;
-            if opc == OP_LIT {
-                dst[o] = (e >> 16) as u8;
-                o += 1;
-                continue;
-            }
-            if opc & OP_BASE == 0 {
-                done = true;
-                if (opc != OP_END)
-                    err = Err.Data;
-                break;
-            }
-
-            u32 x = opc & 15;
-            isize len = (e >> 16) as isize + (b & ((1 << x) - 1)) as isize;
-            b >>= x;
-            c -= x;
-            u32 d = dt[(b & ((1 << DROOT) - 1)) as isize];
-            if d >> 8 & OP_LINK != 0 {
-                b >>= DROOT;
-                c -= DROOT;
-                d = dt[(d >> 16) as isize + (b & ((1 << (d >> 8 & 15)) - 1)) as isize];
-            }
-            b >>= d & 0xff;
-            c -= d & 0xff;
-            u32 dop = d >> 8 & 0xff;
-            u32 y = dop & 15;
-            isize dist = (d >> 16) as isize + (b & ((1 << y) - 1)) as isize;
-            b >>= y;
-            c -= y;
-            if dop & OP_BASE == 0 || dist > o - lo {
-                err = Err.Data;
-                done = true;
-                break;
-            }
-            if (dist >= sizeof(u64))
-                copy_words(&dst[o], &dst[o - dist], len);
-            else
-                for (isize k = 0; k < len; k += 1)
-                    dst[o + k] = dst[o - dist + k];
-            o += len;
-        }
-        bb = b;
-        bc = c;
-        ip = i;
-        op = o;
-        done
-    }
-
-    // one symbol bit by bit (the input's last words): true at the block's
-    // end or an error
-    fn bool slow(*u32 lt, *u32 dt) {
-        u32 e = decode(lt, LROOT);
-        u32 opc = e >> 8 & 0xff;
-        if (err != Err.None)
-            return true;
-        if opc == OP_LIT {
-            out[op] = (e >> 16) as u8;
-            op += 1;
-            return false;
-        }
-        if (opc == OP_END)
-            return true;
-        if opc & OP_BASE == 0 {
-            err = Err.Data;
-            return true;
-        }
-        isize len = (e >> 16) as isize + bits(opc & 15) as isize;
-        u32 d = decode(dt, DROOT);
-        if (err != Err.None)
-            return true;
-        isize dist = (d >> 16) as isize + bits(d >> 8 & 15) as isize;
-        if (err != Err.None)
-            return true;
-        if d >> 8 & OP_BASE == 0 || dist > op - olo {
-            err = Err.Data;
-            return true;
-        }
-        for (isize k = 0; k < len; k += 1)
-            out[op + k] = out[op - dist + k];
-        op += len;
-        false
-    }
-
-    // a block of the codes lt and dt
-    fn codes(*u32 l, *u32 d) {
-        while true {
-            if (iend - ip < SLACK)
-                fill();
-            if (OUTBUF - op < MAX_MATCH)
-                slide();
-            if iend - ip >= SLACK {
-                if (fast(l, d))
-                    return;
-            } else if slow(l, d) {
-                return;
-            }
-        }
-    }
-
-    fn stored() {
-        align();
-        u32 len = bits(16), nlen = bits(16);
-        if (err != Err.None)
-            return;
-        if len != ~nlen & 0xffff {
-            err = Err.Data;
-            return;
-        }
-        if (OUTBUF - op < MAX_MATCH)
-            slide();
-        while len > 0 && bc >= 8 {
-            out[op] = bits(8) as u8;
-            op += 1;
-            len -= 1;
-        }
-        // the rest from the input directly; the bits above none are stale then
-        bb = 0;
-        while len > 0 {
-            if (OUTBUF - op < MAX_MATCH)
-                slide();
-            if ip == iend {
-                fill();
-                if ip == iend {
-                    err = Err.Eof;
-                    return;
-                }
-            }
-            isize k = min(min(len as isize, iend - ip), OUTBUF - op);
-            copy_words(&out[op], &in[ip], k);
-            ip += k;
-            op += k;
-            len -= k as u32;
-        }
-    }
-
-    // the code lengths of a dynamic block (RFC 1951 3.2.7) into lt and dt
-    fn dynamic() {
-        isize nlen = bits(5) as isize + END_BLOCK + 1, ndist = bits(5) as isize + 1;
-        isize ncode = bits(4) as isize + 4;
-        if (err != Err.None)
-            return;
-        if nlen > L_CODES || ndist > D_CODES {
-            err = Err.Data;
-            return;
-        }
-        [BL_CODES]u8 cl;
-        for (isize i = 0; i < ncode; i += 1)
-            cl[BL_ORDER[i] as isize] = bits(3) as u8;
-        if (err != Err.None)
-            return;
-        if !build(&ct[0], countof(ct), &cl[0], BL_CODES, MAX_BL_BITS, TableKind.Codes) {
-            err = Err.Data;
-            return;
-        }
-
-        isize n = nlen + ndist;
-        isize i = 0;
-        while i < n {
-            isize sym = (decode(&ct[0], MAX_BL_BITS) >> 16) as isize;
-            if (err != Err.None)
-                return;
-            if sym < REP_3_6 {
-                lens[i] = sym as u8;
-                i += 1;
-                continue;
-            }
-            u8 v = 0;
-            isize rep = 0;
-            if sym == REP_3_6 {
-                if i == 0 {
-                    err = Err.Data;
-                    return;
-                }
-                v = lens[i - 1];
-                rep = 3 + bits(2) as isize;
-            } else if sym == REPZ_3_10 {
-                rep = 3 + bits(3) as isize;
-            } else {
-                rep = 11 + bits(7) as isize;
-            }
-            if i + rep > n {
-                err = Err.Data;
-                return;
-            }
-            for (isize k = 0; k < rep; k += 1)
-                lens[i + k] = v;
-            i += rep;
-        }
-        if (err != Err.None)
-            return;
-        if (lens[END_BLOCK] == 0 || !build(&lt[0], countof(lt), &lens[0], nlen, LROOT,
-                TableKind.Lens) || !build(&dt[0], countof(dt), &lens[nlen], ndist, DROOT,
-                TableKind.Dists))
-            err = Err.Data;
-    }
-
-    // the rest of the input after a member: none, zeros, or garbage
-    fn Err trailing(u32 first) {
-        u32 c = first;
-        while true {
-            if (c != 0)
-                return Err.Garbage;
-            c = bits(8);
-            if err != Err.None {
-                err = Err.None;
-                return Err.Done;
-            }
-        }
-        Err.Done
-    }
-
-    // a member's header (RFC 1952 2.3); Done after the last member
-    fn Err header(bool first) {
-        hcrc = 0;
-        if (!first && bc == 0 && !pull())
-            return Err.Done;
-        u32 id1 = hbyte();
-        if (!first && id1 != ID1)
-            return trailing(id1);
-        u32 id2 = hbyte();
-        if (err != Err.None)
-            return err;
-        if (id1 != ID1 || id2 != ID2)
-            return if (first) Err.NotGzip else Err.Garbage;
-        method = hbyte();
-        flags = hbyte();
-        for (isize k = 0; k < 6; k += 1)
-            hbyte();  // the time, extra flags and system
-        if (err != Err.None)
-            return err;
-        if (method != CM_DEFLATE)
-            return Err.Method;
-        if (flags & FRESERVED != 0)
-            return Err.Flags;
-        if flags & FEXTRA != 0 {
-            u32 n = hbyte();
-            n |= hbyte() << 8;
-            for (u32 k = 0; k < n && err == Err.None; k += 1)
-                hbyte();
-        }
-        if flags & FNAME != 0 {
-            while hbyte() != 0 && err == Err.None {}
-        }
-        if flags & FCOMMENT != 0 {
-            while hbyte() != 0 && err == Err.None {}
-        }
-        if flags & FHCRC != 0 {
-            got = hcrc & 0xffff;
-            want = bits(8);
-            want |= bits(8) << 8;
-            if (err == Err.None && want != got)
-                return Err.HeaderCrc;
-        }
-        err
-    }
-
-    // a member's blocks and trailer after its header
-    fn Err member() {
-        crc = 0;
-        size = 0;
-        olo = op;
-        bool last = false;
-        while !last && err == Err.None {
-            last = bits(1) == 1;
-            u32 type = bits(2);
-            if (err != Err.None)
-                break;
-            if type == STORED {
-                stored();
-            } else if type == FIXED {
-                codes(&flt[0], &fdt[0]);
-            } else if type == DYNAMIC {
-                dynamic();
-                if (err == Err.None)
-                    codes(&lt[0], &dt[0]);
-            } else {
-                err = Err.Data;
-            }
-        }
-        flush();
-        if (err != Err.None)
-            return err;
-
-        align();
-        u32 want_crc = 0, want_size = 0;
-        for (u32 k = 0; k < 32; k += 8)
-            want_crc |= bits(8) << k;
-        for (u32 k = 0; k < 32; k += 8)
-            want_size |= bits(8) << k;
-        if (err != Err.None)
-            return err;
-        if (want_crc != crc)
-            return Err.Crc;
-        if (want_size != size)
-            return Err.Length;
-        Err.None
-    }
+    z.align();
+    u32 want_crc = 0, want_size = 0;
+    for (u32 k = 0; k < 32; k += 8)
+        want_crc |= z.bits(8) << k;
+    for (u32 k = 0; k < 32; k += 8)
+        want_size |= z.bits(8) << k;
+    if (z.err != InflateErr.None)
+        return map_err(z.err);
+    if (want_crc != z.crc)
+        return GzipErr.Crc;
+    if (want_size != z.size)
+        return GzipErr.Length;
+    GzipErr.None
 }
 
 // the message of error e decompressing file name
-fn report(*Inflate z, Err e, *u8 name) {
-    if e == Err.Eof && z.rerr != 0 {
+fn report(*Inflate z, *GzipState g, GzipErr e, *u8 name) {
+    if e == GzipErr.Eof && z.rerr != 0 {
         fprintf(2, "gzip: %s: %s\n", name, strerror(z.rerr));
         return;
     }
     fprintf(2, "gzip: %s: ", name);
     switch e {
-    case Err.Eof:
+    case GzipErr.Eof:
         fprintf(2, "unexpected end of file\n");
-    case Err.NotGzip:
+    case GzipErr.NotGzip:
         fprintf(2, "not in gzip format\n");
-    case Err.Method:
-        fprintf(2, "unknown method %u -- not supported\n", z.method);
-    case Err.Flags:
-        fprintf(2, "has flags 0x%x -- not supported\n", z.flags);
-    case Err.HeaderCrc:
-        fprintf(2, "header checksum 0x%04x != computed checksum 0x%04x\n", z.want, z.got);
-    case Err.Crc:
+    case GzipErr.Method:
+        fprintf(2, "unknown method %u -- not supported\n", g.method);
+    case GzipErr.Flags:
+        fprintf(2, "has flags 0x%x -- not supported\n", g.flags);
+    case GzipErr.HeaderCrc:
+        fprintf(2, "header checksum 0x%04x != computed checksum 0x%04x\n", g.want, g.got);
+    case GzipErr.Crc:
         fprintf(2, "invalid compressed data--crc error\n");
-    case Err.Length:
+    case GzipErr.Length:
         fprintf(2, "invalid compressed data--length error\n");
-    case Err.Garbage:
+    case GzipErr.Garbage:
         fprintf(2, "decompression OK, trailing garbage ignored\n");
     default:
         fprintf(2, "invalid compressed data--format violated\n");
@@ -882,497 +162,37 @@ fn report(*Inflate z, Err e, *u8 name) {
 
 // a file's members decompressed to standard output: 0, 1 after an error,
 // 2 after trailing garbage
-fn isize unzip(*Inflate z, i64 fd, *u8 name) {
-    z.start(fd);
+fn isize gunzip_file(*Inflate z, i64 fd, *u8 name) {
+    GzipState g;
+    z.start_fd(fd, 1);
     bool first = true;
     while true {
-        Err e = z.header(first);
-        if (e == Err.Done)
+        GzipErr e = gzip_header(z, &g, first);
+        if (e == GzipErr.Done)
             return 0;
-        if (e == Err.None)
-            e = z.member();
-        if e != Err.None {
-            report(z, e, name);
-            return if (e == Err.Garbage) 2 else 1;
+        if (e == GzipErr.None)
+            e = gzip_member(z);
+        if e != GzipErr.None {
+            report(z, &g, e, name);
+            return if (e == GzipErr.Garbage) 2 else 1;
         }
         first = false;
     }
     0
 }
 
-// --- deflate ---
-
-// zlib's level 6 (deflate.c's configuration_table), lazy matching
-const isize GOOD_LENGTH = 8;    // a match this long cuts the next search to a quarter
-const isize MAX_LAZY = 16;      // no lazy search after a match this long
-const isize NICE_LENGTH = 128;  // a match this long ends the search
-const u32 MAX_CHAIN = 128;      // the most matches tried
-const isize TOO_FAR = 4096;     // a match of 3 from farther is a literal
-const isize MIN_LOOKAHEAD = MAX_MATCH + MIN_MATCH + 1;
-const isize MAX_DIST = WSIZE - MIN_LOOKAHEAD;
-const u32 HASH_BITS = 15;
-const isize HASH_SIZE = 1 << HASH_BITS;
-const u32 HASH_SHIFT = (HASH_BITS + MIN_MATCH as u32 - 1) / MIN_MATCH as u32;
-const isize LIT_BUFSIZE = 1 << 14;  // the symbols of a block (zlib's memLevel 8)
-
-fn bool less64(*u64 a, *u64 b) return *a < *b;
-
-// the lengths (at most maxbits) of a Huffman code (D. Huffman, 1952) of the
-// frequencies freq[0..n) into len: two queues, of the leaves sorted and of the
-// merged nodes (J. van Leeuwen, 1976); too long codes shortened by the
-// adjustment of ITU-T T.81 (JPEG) Annex K.3; the largest symbol coded returned
-fn isize huffman(*u32 freq, isize n, u32 maxbits, *u8 len) {
-    [L_CODES]u64 leaf;  // weight << 16 | symbol
-    [2 * L_CODES]u32 w;
-    [2 * L_CODES]u16 parent, depth;
-    [L_CODES]i32 count;  // leaves per depth
-    isize m = 0, max_code = -1;
-    for (isize s = 0; s < n; s += 1) {
-        len[s] = 0;
-        if freq[s] != 0 {
-            leaf[m] = freq[s] as u64 << 16 | s as u64;
-            m += 1;
-            max_code = s;
-        }
-    }
-    // two codes at least, as zlib: one symbol takes a bit
-    while m < 2 {
-        isize s = if (max_code < 2) max_code + 1 else 0;
-        leaf[m] = 1 << 16 | s as u64;
-        m += 1;
-        max_code = max(max_code, s);
-    }
-    sort(&leaf[0], m, less64);
-
-    for (isize i = 0; i < m; i += 1)
-        w[i] = (leaf[i] >> 16) as u32;
-    isize a = 0, b = m;
-    for (isize k = m; k < 2 * m - 1; k += 1) {
-        isize x, y;
-        if a < m && (b == k || w[a] <= w[b]) {
-            x = a;
-            a += 1;
-        } else {
-            x = b;
-            b += 1;
-        }
-        if a < m && (b == k || w[a] <= w[b]) {
-            y = a;
-            a += 1;
-        } else {
-            y = b;
-            b += 1;
-        }
-        w[k] = w[x] + w[y];
-        parent[x] = k as u16;
-        parent[y] = k as u16;
-    }
-    isize maxd = 0;
-    depth[2 * m - 2] = 0;
-    for (isize k = 2 * m - 3; k >= 0; k -= 1) {
-        depth[k] = depth[parent[k] as isize] + 1;
-        if k < m {
-            count[depth[k] as isize] += 1;
-            maxd = max(maxd, depth[k] as isize);
-        }
-    }
-
-    // two leaves of the deepest level: one replaces their parent, the other
-    // becomes the sibling of a shallower leaf, which moves down
-    for (isize i = maxd; i > maxbits as isize; i -= 1) {
-        while count[i] > 0 {
-            isize j = i - 2;
-            while (j > 1 && count[j] == 0)
-                j -= 1;
-            count[i] -= 2;
-            count[i - 1] += 1;
-            count[j + 1] += 2;
-            count[j] -= 1;
-        }
-    }
-    // the longest codes to the rarest symbols
-    isize k = 0;
-    for (isize d = min(maxd, maxbits as isize); d > 0; d -= 1) {
-        for (i32 c = 0; c < count[d]; c += 1) {
-            len[(leaf[k] & 0xffff) as isize] = d as u8;
-            k += 1;
-        }
-    }
-    max_code
-}
-
-fn isize ctz(u64 x) return (63 - clz(x & (~x + 1))) as isize;
-
-// a compressor into gzip members on standard output: deflate.c's
-// deflate_slow of zlib (J. Gailly, M. Adler) at level 6, LZ77 (J. Ziv, A.
-// Lempel, 1977) over hash chains of 3-byte strings with lazy matching
-struct Deflate {
-    [2 * WSIZE + SLACK]u8 window;
-    [WSIZE]u16 prev;      // the previous string of the same hash
-    [HASH_SIZE]u16 head;  // the last string of each hash; 0: none
-    isize strstart, lookahead, block_start;
-    isize match_start, match_length, prev_match, prev_length;
-    bool match_available, eof;
-    u32 ins_h, crc, size;
-    i64 fd, rerr;
-    isize nsym;  // the block's symbols: literals, lengths - 3 and distances (0: a literal)
-    [LIT_BUFSIZE]u8 lbuf;
-    [LIT_BUFSIZE]u16 dbuf;
-    [L_CODES]u32 lfreq;
-    [D_CODES]u32 dfreq;
-    [BL_CODES]u32 blfreq;
-    [L_CODES]u8 llen;
-    [L_CODES]u16 lcode;
-    [D_CODES]u8 dlen;
-    [D_CODES]u16 dcode;
-    [BL_CODES]u8 bllen;
-    [BL_CODES]u16 blcode;
-    Bits out;
-
-    fn start(i64 f) {
-        fd = f;
-        rerr = 0;
-        eof = false;
-        strstart = 0;
-        lookahead = 0;
-        block_start = 0;
-        match_start = 0;
-        match_length = MIN_MATCH - 1;
-        prev_length = MIN_MATCH - 1;
-        match_available = false;
-        crc = 0;
-        size = 0;
-        nsym = 0;
-        for (isize i = 0; i < HASH_SIZE; i += 1)
-            head[i] = 0;
-    }
-
-    // the window filled to MIN_LOOKAHEAD bytes or the input's end, slid down by
-    // WSIZE when strstart nears its end
-    fn fill_window() {
-        while true {
-            isize more = countof(window) - SLACK - lookahead - strstart;
-            if strstart >= WSIZE + MAX_DIST {
-                copy_words(&window[0], &window[WSIZE], WSIZE);
-                match_start -= WSIZE;
-                strstart -= WSIZE;
-                block_start -= WSIZE;
-                for (isize i = 0; i < HASH_SIZE; i += 1)
-                    head[i] = if (head[i] as isize >= WSIZE) head[i] - WSIZE as u16 else 0;
-                for (isize i = 0; i < WSIZE; i += 1)
-                    prev[i] = if (prev[i] as isize >= WSIZE) prev[i] - WSIZE as u16 else 0;
-                more += WSIZE;
-            }
-            if (eof)
-                return;
-            *u8 p = &window[strstart + lookahead];
-            i64 r = read(fd, p, more as i64);
-            if (r == -EINTR)
-                continue;
-            if r <= 0 {
-                if (r < 0)
-                    rerr = r;
-                eof = true;
-                return;
-            }
-            crc = crc32(crc, p, r as isize);
-            size += r as u32;
-            lookahead += r as isize;
-            if (lookahead >= MIN_LOOKAHEAD)
-                return;
-        }
-    }
-
-    // the string at s into its hash chain, the chain's previous head returned
-    inline fn isize insert(isize s) {
-        ins_h = (ins_h << HASH_SHIFT ^ window[s + MIN_MATCH - 1] as u32) & (HASH_SIZE - 1) as u32;
-        isize h = head[ins_h as isize] as isize;
-        prev[s & (WSIZE - 1)] = h as u16;
-        head[ins_h as isize] = s as u16;
-        h
-    }
-
-    // the longest match at strstart along the chain from cur (zlib's
-    // longest_match), compared a word at a time
-    fn isize longest_match(isize cur) {
-        *u8 w = &window[0];
-        u32 chain = MAX_CHAIN;
-        isize scan = strstart, best = prev_length, nice = min(NICE_LENGTH, lookahead);
-        isize limit = if (strstart > MAX_DIST) strstart - MAX_DIST else 0;
-        if (prev_length >= GOOD_LENGTH)
-            chain >>= 2;
-        u8 end1 = w[scan + best - 1], end0 = w[scan + best];
-        while true {
-            *u8 m = &w[cur];
-            // the hashes equal, equal first two bytes make the third equal
-            if m[best] == end0 && m[best - 1] == end1 && m[0] == w[scan] && m[1] == w[scan + 1] {
-                isize len = MIN_MATCH - 1;
-                while len < MAX_MATCH {
-                    u64 x = load_le64(&m[len]) ^ load_le64(&w[scan + len]);
-                    if x != 0 {
-                        len += ctz(x) >> 3;
-                        break;
-                    }
-                    len += sizeof(u64);
-                }
-                len = min(len, MAX_MATCH);
-                if len > best {
-                    match_start = cur;
-                    best = len;
-                    if (len >= nice)
-                        break;
-                    end1 = w[scan + best - 1];
-                    end0 = w[scan + best];
-                }
-            }
-            cur = prev[cur & (WSIZE - 1)] as isize;
-            chain -= 1;
-            if (cur <= limit || chain == 0)
-                break;
-        }
-        min(best, lookahead)
-    }
-
-    // a literal or a match into the block, true when the block is full
-    inline fn bool literal(u8 c) {
-        lbuf[nsym] = c;
-        dbuf[nsym] = 0;
-        nsym += 1;
-        lfreq[c as isize] += 1;
-        nsym == LIT_BUFSIZE - 1
-    }
-
-    inline fn bool match(isize dist, isize len) {
-        lbuf[nsym] = (len - MIN_MATCH) as u8;
-        dbuf[nsym] = dist as u16;
-        nsym += 1;
-        lfreq[length_code[len - MIN_MATCH] as isize + LITERALS + 1] += 1;
-        dfreq[dist_index(dist - 1)] += 1;
-        nsym == LIT_BUFSIZE - 1
-    }
-
-    static fn isize dist_index(isize d) {
-        if (d < BYTES) dist_code[d] as isize else dist_code[BYTES + (d >> 7)] as isize
-    }
-
-    fn bl(isize sym, bool emit) {
-        if (emit)
-            out.send(blcode[sym] as u32, bllen[sym] as u32);
-        else
-            blfreq[sym] += 1;
-    }
-
-    // the lengths len[0..=max] in the code length code, counted or sent, as
-    // zlib's scan_tree and send_tree: runs of a length or of zeros as repeats
-    fn runs(*u8 len, isize max, bool emit) {
-        i32 prevlen = -1;
-        u32 next = len[0] as u32;
-        isize count = 0, max_count = 7, min_count = 4;
-        if next == 0 {
-            max_count = 138;
-            min_count = 3;
-        }
-        for (isize n = 0; n <= max; n += 1) {
-            u32 cur = next;
-            next = if (n < max) len[n + 1] as u32 else MAX_BITS + 1;
-            count += 1;
-            if (count < max_count && cur == next)
-                continue;
-            if count < min_count {
-                for (isize k = 0; k < count; k += 1)
-                    bl(cur as isize, emit);
-            } else if cur != 0 {
-                if cur as i32 != prevlen {
-                    bl(cur as isize, emit);
-                    count -= 1;
-                }
-                bl(REP_3_6, emit);
-                if (emit)
-                    out.send((count - 3) as u32, 2);
-            } else if count <= 10 {
-                bl(REPZ_3_10, emit);
-                if (emit)
-                    out.send((count - 3) as u32, 3);
-            } else {
-                bl(REPZ_11_138, emit);
-                if (emit)
-                    out.send((count - 11) as u32, 7);
-            }
-            count = 0;
-            prevlen = cur as i32;
-            if next == 0 {
-                max_count = 138;
-                min_count = 3;
-            } else if cur == next {
-                max_count = 6;
-                min_count = 3;
-            } else {
-                max_count = 7;
-                min_count = 4;
-            }
-        }
-    }
-
-    // the block's symbols in the codes lc, dc of the lengths ll, dl
-    fn symbols(*u16 lc, *u8 ll, *u16 dc, *u8 dl) {
-        for (isize i = 0; i < nsym; i += 1) {
-            isize dist = dbuf[i] as isize;
-            isize c = lbuf[i] as isize;
-            if dist == 0 {
-                out.send(lc[c] as u32, ll[c] as u32);
-                continue;
-            }
-            isize code = length_code[c] as isize;
-            out.send(lc[code + LITERALS + 1] as u32, ll[code + LITERALS + 1] as u32);
-            u32 x = LEXT[code] as u32;
-            if (x != 0)
-                out.send((c + MIN_MATCH - lbase[code] as isize) as u32, x);
-            code = dist_index(dist - 1);
-            out.send(dc[code] as u32, dl[code] as u32);
-            x = DEXT[code] as u32;
-            if (x != 0)
-                out.send((dist - dbase[code] as isize) as u32, x);
-        }
-        out.send(lc[END_BLOCK] as u32, ll[END_BLOCK] as u32);
-    }
-
-    // the block of the symbols since block_start as the smallest of a stored,
-    // a fixed and a dynamic block (zlib's _tr_flush_block)
-    fn flush_block(bool last) {
-        isize stored_len = strstart - block_start;
-        lfreq[END_BLOCK] += 1;
-        isize lmax = huffman(&lfreq[0], L_CODES, MAX_BITS, &llen[0]);
-        isize dmax = huffman(&dfreq[0], D_CODES, MAX_BITS, &dlen[0]);
-        for (isize s = 0; s < BL_CODES; s += 1)
-            blfreq[s] = 0;
-        runs(&llen[0], lmax, false);
-        runs(&dlen[0], dmax, false);
-        huffman(&blfreq[0], BL_CODES, MAX_BL_BITS, &bllen[0]);
-        isize nbl = BL_CODES;
-        while (nbl > 4 && bllen[BL_ORDER[nbl - 1] as isize] == 0)
-            nbl -= 1;
-
-        // the sizes in bits, each with the block's 3-bit header
-        u64 dyn = 3 + 5 + 5 + 4 + 3 * nbl as u64, fix = 3;
-        for (isize s = 0; s < L_CODES; s += 1) {
-            u64 x = if (s > END_BLOCK) LEXT[s - END_BLOCK - 1] as u64 else 0;
-            dyn += lfreq[s] as u64 * (llen[s] as u64 + x);
-            fix += lfreq[s] as u64 * (fixed_llen[s] as u64 + x);
-        }
-        for (isize s = 0; s < D_CODES; s += 1) {
-            dyn += dfreq[s] as u64 * (dlen[s] as u64 + DEXT[s] as u64);
-            fix += dfreq[s] as u64 * (fixed_dlen[s] as u64 + DEXT[s] as u64);
-        }
-        for (isize s = 0; s < BL_CODES; s += 1)
-            dyn += blfreq[s] as u64 * (bllen[s] as u64 + BLEXT[s] as u64);
-        u64 dyn_bytes = (dyn + 7) >> 3, fix_bytes = (fix + 7) >> 3;
-
-        u32 fin = last as u32;
-        if block_start >= 0 && stored_len as u64 + 4 <= min(dyn_bytes, fix_bytes) {
-            // the bytes, still in the window
-            isize at = block_start;
-            while true {
-                isize k = min(stored_len, STORED_MAX);
-                stored_len -= k;
-                out.send(STORED << 1 | (if (stored_len == 0) fin else 0), 3);
-                out.align();
-                out.byte(k as u8);
-                out.byte((k >> 8) as u8);
-                out.byte(~k as u8);
-                out.byte((~k >> 8) as u8);
-                out.bytes(&window[at], k);
-                at += k;
-                if (stored_len == 0)
-                    break;
-            }
-        } else if fix_bytes <= dyn_bytes {
-            out.send(FIXED << 1 | fin, 3);
-            symbols(&fixed_lcode[0], &fixed_llen[0], &fixed_dcode[0], &fixed_dlen[0]);
-        } else {
-            canonical(&llen[0], L_CODES, &lcode[0]);
-            canonical(&dlen[0], D_CODES, &dcode[0]);
-            canonical(&bllen[0], BL_CODES, &blcode[0]);
-            out.send(DYNAMIC << 1 | fin, 3);
-            out.send((lmax - END_BLOCK) as u32, 5);
-            out.send(dmax as u32, 5);
-            out.send((nbl - 4) as u32, 4);
-            for (isize i = 0; i < nbl; i += 1)
-                out.send(bllen[BL_ORDER[i] as isize] as u32, 3);
-            runs(&llen[0], lmax, true);
-            runs(&dlen[0], dmax, true);
-            symbols(&lcode[0], &llen[0], &dcode[0], &dlen[0]);
-        }
-
-        for (isize s = 0; s < L_CODES; s += 1)
-            lfreq[s] = 0;
-        for (isize s = 0; s < D_CODES; s += 1)
-            dfreq[s] = 0;
-        nsym = 0;
-        block_start = strstart;
-    }
-
-    // the input compressed: zlib's deflate_slow, a match taken only when
-    // the next position has none longer; the window filled first
-    fn run() {
-        ins_h = (window[0] as u32 << HASH_SHIFT ^ window[1] as u32) & (HASH_SIZE - 1) as u32;
-        while true {
-            if lookahead < MIN_LOOKAHEAD {
-                fill_window();
-                if (lookahead == 0)
-                    break;
-            }
-            isize hash_head = 0;
-            if (lookahead >= MIN_MATCH)
-                hash_head = insert(strstart);
-
-            prev_length = match_length;
-            prev_match = match_start;
-            match_length = MIN_MATCH - 1;
-            if hash_head != 0 && prev_length < MAX_LAZY && strstart - hash_head <= MAX_DIST {
-                match_length = longest_match(hash_head);
-                if (match_length == MIN_MATCH && strstart - match_start > TOO_FAR)
-                    match_length = MIN_MATCH - 1;
-            }
-
-            if prev_length >= MIN_MATCH && match_length <= prev_length {
-                // the previous match, its strings into the chains
-                isize max_insert = strstart + lookahead - MIN_MATCH;
-                bool full = match(strstart - 1 - prev_match, prev_length);
-                lookahead -= prev_length - 1;
-                for (isize k = prev_length - 2; k > 0; k -= 1) {
-                    strstart += 1;
-                    if (strstart <= max_insert)
-                        insert(strstart);
-                }
-                match_available = false;
-                match_length = MIN_MATCH - 1;
-                strstart += 1;
-                if (full)
-                    flush_block(false);
-            } else if match_available {
-                if (literal(window[strstart - 1]))
-                    flush_block(false);
-                strstart += 1;
-                lookahead -= 1;
-            } else {
-                match_available = true;
-                strstart += 1;
-                lookahead -= 1;
-            }
-        }
-        if match_available {
-            literal(window[strstart - 1]);
-            match_available = false;
-        }
-        flush_block(true);
+fn check_out_err(*Bits o) {
+    if o.werr != 0 {
+        fprintf(2, "gzip: stdout: %s\n", strerror(o.werr));
+        exit(1);
     }
 }
 
 // a file compressed into a member on standard output, with its name (base
 // name) unless null; 0, or 1 after a read error
-fn isize zip(*Deflate d, i64 fd, *u8 name, *u8 shown) {
+fn isize gzip_file(*Deflate d, i64 fd, *u8 name, *u8 shown) {
     // no member of an unreadable file (a directory)
-    d.start(fd);
+    d.start_fd(fd, 1);
     d.fill_window();
     if d.rerr != 0 && d.lookahead == 0 {
         fprintf(2, "gzip: %s: %s\n", shown, strerror(d.rerr));
@@ -1394,11 +214,14 @@ fn isize zip(*Deflate d, i64 fd, *u8 name, *u8 shown) {
         for (isize k = slash + 1; k <= s.n; k += 1)
             o.byte(s.p[k]);
     }
+    check_out_err(o);
 
     d.run();
+    check_out_err(o);
     o.align();
     o.le32(d.crc);
     o.le32(d.size);
+    check_out_err(o);
     if d.rerr != 0 {
         fprintf(2, "gzip: %s: %s\n", shown, strerror(d.rerr));
         return 1;
@@ -1438,8 +261,7 @@ fn isize main(isize argc, **u8 argv) {
         z = need(sizeof(Inflate)) as *Inflate;
         z.in = need(INBUF + SLACK);
         z.out = need(OUTBUF + SLACK);
-        build(&z.flt[0], countof(z.flt), &fixed_llen[0], L_SYMS, LROOT, TableKind.Lens);
-        build(&z.fdt[0], countof(z.fdt), &fixed_dlen[0], D_SYMS, DROOT, TableKind.Dists);
+        z.init_fixed();
     } else {
         d = need(sizeof(Deflate)) as *Deflate;
         d.out.buf = need(OBUF + SLACK);
@@ -1455,11 +277,14 @@ fn isize main(isize argc, **u8 argv) {
             continue;
         }
         *u8 stored = if (in.is_stdin) null else in.name;
-        isize s = if (decompress) unzip(z, in.fd, shown) else zip(d, in.fd, stored, shown);
+        isize s = if (decompress) gunzip_file(z, in.fd, shown) else gzip_file(d, in.fd, stored,
+            shown);
         if (s == 1 || status == 0)
             status = s;
     }
-    if (d != null)
+    if d != null {
         d.out.flush();
+        check_out_err(&d.out);
+    }
     status
 }
