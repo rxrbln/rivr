@@ -2330,8 +2330,9 @@ struct Sel : ISel {
       return;
     // a partial vector (AVX-512): accesses under k1
     bool part = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !isC(i->args[i->op == ::Op::VLoad ? 1 : 2]);
-    // movdqa (movaps) for 16-byte vectors known aligned
-    u32 al = i->aux & 2 && !part && !evex() && !avx() && !mmx() ? (u32)X_ALIGN : 0u;
+    // movdqa/movaps/movapd for 16-byte vectors known aligned; float vectors in FP domain
+    u32 al = (i->aux & 2 && !part && !evex() && !avx() && !mmx() ? (u32)X_ALIGN : 0u) |
+             (fl && !mmx() ? (u32)X_FLT : 0u);
     switch (i->op) {
     case ::Op::VLoad: {
       // f16 elements (F16C): vcvtph2ps from memory

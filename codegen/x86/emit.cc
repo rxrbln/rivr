@@ -2390,20 +2390,24 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     }
-    // EVEX vmovdqu8/16 (F2), 32/64 (F3), W for 16 and 64
+    // EVEX vmovdqu8/16 (F2), 32/64 (F3), W for 16 and 64; float vectors in FP domain
     case MOVDQU_LD:
     case MOVDQU_ST: {
       u32 lg = m.aux >> X_LANE & 3;
       MInst e = m;
       if (m.aux & X_EVEX)
         e.aux = (e.aux & ~X_W) | (lg & 1);
+      bool ld = m.op == MOVDQU_LD;
+      if ((m.aux & X_FLT) && !(m.aux & X_MMX)) {
+        u32 pp = lg == 3 ? 0x66 : 0;
+        u8 op = (u8)((m.aux & X_ALIGN ? 0x28 : 0x10) + !ld);
+        vx(e, pp, 1, op, ld ? r0 : r1, 0, ld ? r1 : r0, true, m.imm);
+        break;
+      }
       u32 pp = m.aux & X_MMX ? 0 : m.aux & X_ALIGN         ? 0x66
                                : m.aux & X_EVEX && lg <= 1 ? 0xF2
                                                            : 0xF3;
-      if (m.op == MOVDQU_LD)
-        vx(e, pp, 1, 0x6F, r0, 0, r1, true, m.imm);
-      else
-        vx(e, pp, 1, 0x7F, r1, 0, r0, true, m.imm);
+      vx(e, pp, 1, ld ? 0x6F : 0x7F, ld ? r0 : r1, 0, ld ? r1 : r0, true, m.imm);
       break;
     }
     case MOVDQA: vx(m, 0x66, 1, 0x6F, r0, 0, r1, false); break;
