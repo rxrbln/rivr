@@ -344,7 +344,7 @@ fn emit_unified(*Writer w, *u8 n1, *u8 n2, *File fa, *File fb, *Vec<Edit> edits,
 
 Opts o = { .context = -1 };
 
-const [7]Opt OPTS = [
+const []Opt OPTS = [
     { 'u', "unified", null, Kind.Flag, { .flag = &o.unified },
     "output 3 lines of unified context" },
     { 'U', null, "NUM", Kind.Int, { .int = &o.context }, "output NUM lines of unified context" },

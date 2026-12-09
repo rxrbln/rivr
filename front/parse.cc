@@ -314,11 +314,10 @@ struct Parser {
       expect(T_RPAREN);
       te->params = A.slice(ps);
     } else if (accept(T_LBRACK)) {
-      // [N]T: the lengths of nested arrays in indexing order
+      // [N]T: the lengths of nested arrays in indexing order; []T infers N from its initializer
       te->k = TypeExpr::Array;
-      if (is(T_RBRACK))
-        err(cur().loc, "an array type needs its length, '[N]T'");
-      te->lenExpr = expr();
+      if (!is(T_RBRACK))
+        te->lenExpr = expr();
       expect(T_RBRACK);
       te->elem = type(cast);
     } else {

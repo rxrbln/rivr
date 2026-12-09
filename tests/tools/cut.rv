@@ -200,7 +200,7 @@ fn bool cut_fd(*Cut c, i64 fd, *u8 name, *Writer w) {
 *u8 list, delim, od;
 bool complemented, ignored, suppress, zero;
 
-const [9]Opt OPTS = [
+const []Opt OPTS = [
     { 'b', "bytes", "LIST", Kind.Str, { .str = &list }, "select only these bytes" },
     { 'c', "characters", "LIST", Kind.Str, { .str = &list },
     "select only these characters (bytes)" },

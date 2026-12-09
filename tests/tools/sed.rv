@@ -1461,7 +1461,7 @@ fn isize main(isize argc, **u8 argv) {
     hold = &d.hold;
     sb = &d.sb;
     Vec<*u8> exprs, sfiles;
-    [5]Opt opts = [
+    []Opt opts = [
         { 'n', "quiet", null, Kind.Flag, { .flag = &quiet },
         "suppress automatic printing of pattern space" },
         { 0, "silent", null, Kind.Flag, { .flag = &quiet }, "the same as --quiet" },

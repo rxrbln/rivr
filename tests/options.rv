@@ -10,7 +10,7 @@ fn isize main(isize argc, **u8 argv) {
     *u8 output;
     i64 count = -1, jobs, columns;
     Vec<*u8> patterns;
-    [10]Opt opts = [
+    []Opt opts = [
         { 'v', "verbose", null, Kind.Flag, { .flag = &verbose }, "say more" },
         { 'o', "output", "FILE", Kind.Str, { .str = &output }, "write to FILE" },
         { 'n', "count", "N", Kind.Int, { .int = &count }, "repeat N times" },

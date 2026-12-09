@@ -63,7 +63,7 @@ fn bool is_dash(*u8 s) return s[0] == '-' && s[1] == 0;
 Uniq u = { .eol = '\n' };
 bool zero;
 
-const [7]Opt OPTS = [
+const []Opt OPTS = [
     { 'c', "count", null, Kind.Flag, { .flag = &u.count },
     "prefix lines by the number of occurrences" },
     { 'd', "repeated", null, Kind.Flag, { .flag = &u.repeated },

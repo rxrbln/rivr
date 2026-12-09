@@ -83,7 +83,7 @@ fn expand(Str s, *Vec<u8> out) {
 
 bool complement, delete, squeeze, truncate;
 
-const [4]Opt OPTS = [
+const []Opt OPTS = [
     { 'c', "complement", null, Kind.Flag, { .flag = &complement },
     "use the complement of STRING1" },
     { 'd', "delete", null, Kind.Flag, { .flag = &delete },

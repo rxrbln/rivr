@@ -272,7 +272,7 @@ void Sema::global(Var* v) {
   u32 base = scopeBase;
   fn = nullptr;
   scopeBase = scope.n;
-  Type* t = s->te ? resolve(s->te) : nullptr;
+  Type* t = s->te ? resolveDecl(s->te, s->e) : nullptr;
   if (t)
     v->ty = t;
   if (s->e) {
@@ -698,22 +698,51 @@ Type* Sema::resolve(TypeExpr* te) {
     return types.multi(rs);
   }
   case TypeExpr::Array: {
+    if (!te->lenExpr) {
+      errorAt(te->loc, "an array type needs its length, '[N]T'");
+      return types.terr;
+    }
     Type* e = resolve(te->elem);
     if (bad(e))
       return e;
     if (!arrayLen(te))
       return types.terr;
-    complete(e);
-    constexpr u64 MAX_SIZE = 1ull << 30;
-    u64 es = e->size();
-    if (te->len > MAX_SIZE || (es && te->len > MAX_SIZE / es)) {
-      errorAt(te->loc, "array too large");
-      return types.terr;
-    }
-    return types.array(e, te->len);
+    return arrayType(e, te->len, te->loc);
   }
   }
   return types.terr;
+}
+
+Type* Sema::arrayType(Type* e, u64 len, Loc l) {
+  if (bad(e))
+    return e;
+  if (!len) {
+    errorAt(l, "array length must be positive");
+    return types.terr;
+  }
+  complete(e);
+  constexpr u64 MAX_SIZE = 1ull << 30;
+  u64 es = e->size();
+  if (len > MAX_SIZE || (es && len > MAX_SIZE / es)) {
+    errorAt(l, "array too large");
+    return types.terr;
+  }
+  return types.array(e, len);
+}
+
+Type* Sema::resolveDecl(TypeExpr* te, Expr* e) {
+  if (te->k == TypeExpr::Volatile) {
+    Type* t = resolveDecl(te->elem, e);
+    return bad(t) ? t : types.volat(t);
+  }
+  if (te->k == TypeExpr::Array && !te->lenExpr) {
+    if (!e || e->k != EK::ArrayLit) {
+      errorAt(te->loc, "an array type needs its length, '[N]T'");
+      return types.terr;
+    }
+    return arrayType(resolve(te->elem), e->args.n, te->loc);
+  }
+  return resolve(te);
 }
 
 // a name in e of a variable without a constant value

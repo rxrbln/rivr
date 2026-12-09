@@ -620,7 +620,8 @@ Type* Sema::expr(Expr* e, Type* ex) {
   case EK::Addr: t = e->ty; break;
   case EK::ArrayLit:
     if (!ex || ex->kind != Type::Array) {
-      errorAt(e->loc, "an array literal needs an array type from its declaration");
+      if (!ex || !bad(ex))
+        errorAt(e->loc, "an array literal needs an array type from its declaration");
       for (Expr* x : e->args)
         expr(x, nullptr);
       break;
@@ -872,7 +873,7 @@ Type* Sema::valueOf(Stmt* s, Type* ex) {
 
 // a declaration of one name; typed: its initializer's type, checked already
 void Sema::let(Stmt* s, Type* typed) {
-  Type* t = s->te ? resolve(s->te) : nullptr;
+  Type* t = s->te ? resolveDecl(s->te, s->e) : nullptr;
   u32 mark = errorCount();
   if (s->e) {
     Type* it = typed ? typed : init(s->e, t);

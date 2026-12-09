@@ -98,7 +98,7 @@ fn isize main(isize argc, **u8 argv) {
     bool ext, fixed, basic, icase, noname, withname;
     Vec<*u8> exprs;
     usage_status = 2;
-    [15]Opt opts = [
+    []Opt opts = [
         { 'E', "extended-regexp", null, Kind.Flag, { .flag = &ext },
         "PATTERNS are extended regular expressions" },
         { 'F', "fixed-strings", null, Kind.Flag, { .flag = &fixed }, "PATTERNS are strings" },

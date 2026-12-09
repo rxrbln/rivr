@@ -477,7 +477,7 @@ fn i64 apply_file(*PatchData pd, *FilePatch fp, *u8 target_name, *Opts o) {
 
 Opts o = { .strip = -1 };
 
-const [9]Opt OPTS = [
+const []Opt OPTS = [
     { 'p', "strip", "NUM", Kind.Int, { .int = &o.strip },
     "strip NUM leading components from file names" },
     { 'R', "reverse", null, Kind.Flag, { .flag = &o.reverse },

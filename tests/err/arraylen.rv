@@ -5,6 +5,9 @@
 // error: array too large
 // error: division by zero in a constant expression
 // error: an array length must be an integer constant
+// error: an array type needs its length, '[N]T'
+// error: array length must be positive
+// error: an array type needs its length, '[N]T'
 [0]u8 z;
 [2 - 3]u8 n;
 [1.5]u8 f;
@@ -17,4 +20,7 @@ fn main() {
     i64 k = 3;
     [k]u8 l;
     l[0] = 1;
+    []u8 uninit;
+    []u8 empty = [];
+    *[]u8 ptr;
 }

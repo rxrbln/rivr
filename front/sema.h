@@ -143,6 +143,8 @@ struct Sema {
   Type* init(Expr* e, Type* t);
   Type* named(Sym s);
   Type* resolve(TypeExpr* te);
+  Type* arrayType(Type* e, u64 len, Loc l);
+  Type* resolveDecl(TypeExpr* te, Expr* e);
   static Expr* varIn(Expr* e);
   bool arrayLen(TypeExpr* te);
   static bool convertible(Type* got, Type* want);

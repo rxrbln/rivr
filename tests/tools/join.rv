@@ -247,7 +247,7 @@ fn isize main(isize argc, **u8 argv) {
     *u8 tab_arg = null;
     Vec<*u8> a_list, v_list, o_list;
 
-    [9]Opt opts = [
+    []Opt opts = [
         { 'a', null, "FILENUM", Kind.List, { .list = &a_list },
         "also print unpairable lines from file FILENUM (1 or 2)" },
         { 'e', null, "EMPTY", Kind.Str, { .str = &j.empty_str },

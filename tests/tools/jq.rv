@@ -1418,7 +1418,7 @@ fn emit_top(*Writer w, *Store st, i32 id, *PrintOpts po) {
 PrintOpts po;
 bool exit_status, null_input;
 
-const [5]Opt OPTS = [
+const []Opt OPTS = [
     { 'c', "compact-output", null, Kind.Flag, { .flag = &po.compact },
     "compact instead of pretty-printed output" },
     { 'r', "raw-output", null, Kind.Flag, { .flag = &po.raw },

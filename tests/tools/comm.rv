@@ -36,7 +36,7 @@ fn i64 open_in(*u8 name) {
 bool s1, s2, s3, zero;
 *u8 delim_arg;
 
-const [5]Opt OPTS = [
+const []Opt OPTS = [
     { '1', null, null, Kind.Flag, { .flag = &s1 }, "suppress column 1 (lines unique to FILE1)" },
     { '2', null, null, Kind.Flag, { .flag = &s2 }, "suppress column 2 (lines unique to FILE2)" },
     { '3', null, null, Kind.Flag, { .flag = &s3 },

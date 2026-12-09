@@ -349,7 +349,7 @@ fn bool read_fd(i64 fd, *u8 name, *String text) {
 *u8 keydef, tab, output;
 bool zero;
 
-const [9]Opt OPTS = [
+const []Opt OPTS = [
     { 'f', "ignore-case", null, Kind.Flag, { .flag = &fold },
     "fold lower case to upper case characters" },
     { 'k', "key", "KEYDEF", Kind.Str, { .str = &keydef }, "sort via a key; KEYDEF gives location" },

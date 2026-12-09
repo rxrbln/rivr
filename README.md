@@ -8117,13 +8117,13 @@ fn isize main() {
   and flushes in `flush()` and its destructor. `std.args`
   (`lib/std/args.rv`, on `std.string` and `std.vector`): a program
   declares its options once in a static `Opt` table (typically a
-  `const [N]Opt` in `.data.rel.ro`, or a stack array when binding a
+  `const []Opt` in `.data.rel.ro`, or a stack array when binding a
   local `Vec<*u8>`), each entry naming the short and long option, the
   value's metavariable, kind, target place and help text, with zero heap
   allocations in `Args`:
 
   ```
-  const [3]Opt OPTS = [
+  const []Opt OPTS = [
       { 'b', "bytes", "LIST", Kind.Str, { .str = &list }, "select only these bytes" },
       { 0, "complement", null, Kind.Flag, { .flag = &complemented }, "complement the set of ..." },
       { 'n', null, null, Kind.Flag, { .flag = &ignored }, "(ignored)" },

@@ -151,7 +151,7 @@ fn u64, bool parse_num(*u8 s) {
 bool f_oct, f_chr, f_can, f_hex, verbose;
 *u8 len_arg, skip_arg;
 
-const [7]Opt OPTS = [
+const []Opt OPTS = [
     { 'b', "one-byte-octal", null, Kind.Flag, { .flag = &f_oct }, "one-byte octal display" },
     { 'c', "one-byte-char", null, Kind.Flag, { .flag = &f_chr }, "one-byte character display" },
     { 'C', "canonical", null, Kind.Flag, { .flag = &f_can }, "canonical hex+ASCII display" },

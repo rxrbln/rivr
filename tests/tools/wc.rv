@@ -126,7 +126,7 @@ fn bool count_fd(*Opts o, i64 fd, *u8 name, *Counts c, *bool non_reg) {
 
 Opts o;
 
-const [5]Opt OPTS = [
+const []Opt OPTS = [
     { 'c', "bytes", null, Kind.Flag, { .flag = &o.bytes }, "print the byte counts" },
     { 'm', "chars", null, Kind.Flag, { .flag = &o.chars }, "print the character counts" },
     { 'l', "lines", null, Kind.Flag, { .flag = &o.lines }, "print the newline counts" },

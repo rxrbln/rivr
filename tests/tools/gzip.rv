@@ -1417,7 +1417,7 @@ fn *u8 need(isize n) {
 
 bool to_stdout, decompress;
 
-const [2]Opt OPTS = [
+const []Opt OPTS = [
     { 'c', "stdout", null, Kind.Flag, { .flag = &to_stdout },
     "write on standard output (required with FILEs)" },
     { 'd', "decompress", null, Kind.Flag, { .flag = &decompress }, "decompress" },
