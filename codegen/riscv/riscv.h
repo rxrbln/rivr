@@ -222,8 +222,9 @@ enum Op : u16 {
   VFRDIV_VF,
   VFMIN_VF,
   VFMAX_VF,
-  VFMACC_VV,  // d, d, a, b: d += a * b; imm: negated product (1), addend (2)
-  VFMACC_VF,  // d, d, rs1 (fp), vs2: d += rs1 * vs2; imm: same
+  VFMACC_VV,   // d, d, a, b: d += a * b; imm: negated product (1), addend (2)
+  VFMACC_VF,   // d, d, rs1 (fp), vs2: d += rs1 * vs2; imm: same
+  VFWMACC_VV,  // Zvfh widening f16->f32: d, d, a, b under SEW 16; imm: same
   VMV_V_X,
   VFMV_V_F,  // d, scalar
   VMV1R_V,   // d, s; imm = registers - 1 (whole group, any vl)

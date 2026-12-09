@@ -197,6 +197,7 @@ const OpInfo info[] = {
     {"vfmax.vf", F_V, 0x57, 5, 0x06},
     {"vfmacc.vv", F_V, 0x57, 1, 0x2C},
     {"vfmacc.vf", F_V, 0x57, 5, 0x2C},
+    {"vfwmacc.vv", F_V, 0x57, 1, 0x3C},
     {"vmv.v.x", F_VU, 0x57, 4, 0x17},
     {"vfmv.v.f", F_VU, 0x57, 5, 0x17},
     {"vmv1r.v", F_V, 0x57, 3, 0x27},
@@ -689,6 +690,7 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case VFMAX_VF:
   case VFMACC_VV:
   case VFMACC_VF:
+  case VFWMACC_VV:
   case VFMV_V_F:
   case VFWCVT_F_F:
   case VFNCVT_F_F:
@@ -1208,8 +1210,8 @@ struct RvEmitter : Emitter {
       u32 hi = m.op == VROR_VI ? (u32)((m.imm >> 5) & 1) << 26 : 0;
       // vmerge selects by v0 (vm 0); vmv.v.i has no vs2
       u32 vm = m.op == VMERGE_VIM ? 0 : 1u << 25, vs2 = m.op == VMV_V_I ? 0 : m.r[1] & 31, f6 = in.f7;
-      // vfmacc, vfnmsac, vfmsac, vfnmacc
-      if (m.op == VFMACC_VV || m.op == VFMACC_VF) {
+      // vfmacc, vfnmsac, vfmsac, vfnmacc (and widening vfwmacc..vfwnmacc)
+      if (m.op == VFMACC_VV || m.op == VFMACC_VF || m.op == VFWMACC_VV) {
         static const u32 form[] = {0, 3, 2, 1};
         vs2 = m.r[3] & 31;
         f6 += form[m.imm & 3];

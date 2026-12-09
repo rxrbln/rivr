@@ -871,6 +871,20 @@ struct Sel : ISel {
         return true;
     return false;
   }
+  // Zvfh widening f16 -> f32 FMA: both factors are f16 loads in this block
+  // whose only user is this FMA
+  bool isF16Load(Inst* x) {
+    return x->op == ::Op::VLoad && x->ty == IT_VF32 && x->size == 2 && x->imm < 2;
+  }
+  bool widenFma(Inst* fma) {
+    if (!(exts & EXT_ZVFH) || fma->op != ::Op::FMA || fma->ty != IT_VF32)
+      return false;
+    u32 neg = 0;
+    Inst *fa = fmaArg(fma, 0, neg), *fb = fmaArg(fma, 1, neg);
+    return isF16Load(fa) && isF16Load(fb) && fa->bb == fma->bb && fb->bb == fma->bb &&
+           (fa == fb ? fa->users.n == 2 && fa->users[0] == fma && fa->users[1] == fma
+                     : fa->users.n == 1 && fb->users.n == 1);
+  }
   // vtype ta, ma of SEW 8 << sew and LMUL 2^l (fractions mf2, mf4, mf8 below 0)
   static i64 vtype(u32 sew, i32 l) { return 0xc0 | sew << 3 | (u32)(l >= 0 ? l : 8 + l); }
   // VLoaded only taken by a VLen of the same lanes: vl is already that
@@ -997,9 +1011,10 @@ struct Sel : ISel {
         segLoad(i);
         break;
       }
-      // narrower elements (EEW of the load, EMUL a fraction) extended
+      // narrower elements (EEW of the load, EMUL a fraction) extended;
+      // f16 loads feeding Zvfh vfwmacc.vv stay narrow
       u32 L = lg(laneBytes(i->ty)), s = lg(i->size);
-      if (s == L) {
+      if (s == L || (isF16Load(i) && i->users.n > 0 && widenFma(i->users[0]))) {
         put(mI((u16)((i->aux == 1 ? VLE8FF : VLE8) + s), v(i), reg(a), 0));
         break;
       }
@@ -1147,6 +1162,18 @@ struct Sel : ISel {
     case ::Op::FMA: {
       u32 neg = 0;
       Inst *fa = fmaArg(i, 0, neg), *fb = fmaArg(i, 1, neg), *fc = fmaArg(i, 2, neg);
+      if (widenFma(i)) {
+        u32 ra = reg(fa), rb = reg(fb), rc = reg(fc);
+        put(mI(VMV1R_V, v(i), rc, (1 << lmul) - 1));
+        put(mI(VSETVLI, ZERO, ZERO, vtype(1, (i32)lmul - 1)));
+        MInst m = mR(VFWMACC_VV, v(i), v(i), ra);
+        m.nu = 3;
+        m.r[3] = rb;
+        m.imm = neg;
+        put(m);
+        put(mI(VSETVLI, ZERO, ZERO, vtype(2, (i32)lmul)));
+        break;
+      }
       bool vf = splat(fa) || splat(fb);
       if (vf && !splat(fa))
         std::swap(fa, fb);
@@ -1813,6 +1840,22 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     u32 l = countof(groups) - 1;
     while (l && groups[l] < need)
       l--;
+    // cap LMUL where high register-group width hurts non-renamed RVV pipes:
+    // narrow strided loads/stores (m2) and 64-bit float loops (m4)
+    u32 cap = l;
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        if ((i->op == ::Op::VLoad || i->op == ::Op::VStore) && i->imm >= 2) {
+          u8 vt = i->op == ::Op::VLoad ? i->ty : i->args[1]->ty;
+          if (laneBytes(vt) <= 2 && cap > 1)
+            cap = 1;
+        }
+        if (i->ty == IT_VF64 && cap > 2)
+          cap = 2;
+      }
+    l = cap;
     s.lmul = l;
     for (u32 r = 1u << l; r < 32; r += 1u << l)
       mf.order[RC_VEC].push(V0 + r);
