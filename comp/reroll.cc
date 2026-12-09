@@ -275,12 +275,19 @@ struct Reroller {
     bool sign = cmp->op == Op::LtS;
     Op lt = cmp->op, le = sign ? Op::LeS : Op::LeU;
     // n' = i0 + K * (q + (r != 0)), q and r of (n - i0) / K; i0 < n and n <= n'
-    Inst* kk = k(G, K);
     Inst* d = make(G, Op::Sub, IT_W, n, i0);
-    Inst* q = make(G, Op::DivU, IT_W, d, kk);
-    Inst* r = make(G, Op::Sub, IT_W, d, make(G, Op::Mul, IT_W, q, kk));
-    Inst* up = make(G, Op::Add, IT_W, q, make(G, Op::Ne, IT_W, r, k(G, 0)));
-    Inst* end = make(G, Op::Add, IT_W, i0, make(G, Op::Mul, IT_W, up, kk));
+    Inst* end;
+    if ((K & (K - 1)) == 0) {
+      Inst* m1 = make(G, Op::Sub, IT_W, d, k(G, 1));
+      Inst* hi = make(G, Op::Or, IT_W, m1, k(G, K - 1));
+      end = make(G, Op::Add, IT_W, i0, make(G, Op::Add, IT_W, hi, k(G, 1)));
+    } else {
+      Inst* kk = k(G, K);
+      Inst* q = make(G, Op::DivU, IT_W, d, kk);
+      Inst* r = make(G, Op::Sub, IT_W, d, make(G, Op::Mul, IT_W, q, kk));
+      Inst* up = make(G, Op::Add, IT_W, q, make(G, Op::Ne, IT_W, r, k(G, 0)));
+      end = make(G, Op::Add, IT_W, i0, make(G, Op::Mul, IT_W, up, kk));
+    }
     Inst* ok = make(G, Op::And, IT_W, make(G, lt, IT_W, i0, n), make(G, le, IT_W, n, end));
     Block *RH = block(), *RB = block();
     Inst* gb = make(G, Op::CondBr, IT_VOID, ok);

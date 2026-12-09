@@ -8,6 +8,7 @@
 // in a program, and for 'inline' hints. Recursion is never inlined. The
 // copy keeps its source positions under a new inline site and its
 // variables, so debug information describes inlined frames.
+#include "fold.h"
 #include "ir.h"
 
 namespace {
@@ -19,26 +20,104 @@ const u32 SIZE_SMALL = 10;      // -Os: about what a call costs (LLVM's -Os thre
 const u32 SPEC_MAX = 400;       // max callee cost for constant function-pointer specialization
 const u32 SPEC_CLONES = 4;      // max specialized clones per callee
 
+u32 instCost(Inst* i) {
+  switch (i->op) {
+  case Op::DbgValue:
+  case Op::Const:
+  case Op::Arg:
+  case Op::Slot:
+  case Op::SlotEnd:
+  case Op::Global:
+  case Op::Br:
+  case Op::Phi: return 0;
+  case Op::Call:
+  case Op::CallInd: return 1 + i->args.n;
+  default: return 1;
+  }
+}
+
 u32 cost(IRFunc* f) {
   u32 c = 0;
   for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead)
+        c += instCost(i);
+  return c;
+}
+
+// cost of g's blocks reachable under call's constant arguments
+u32 callCost(IRModule& M, IRFunc* g, Inst* call, u32 full) {
+  if (g->blocks.n <= 1 || full <= SIZE_SMALL || full > 8 * SMALL)
+    return full;
+  bool hasConst = false;
+  for (Inst* a : call->args)
+    if (a->op == Op::Const) {
+      hasConst = true;
+      break;
+    }
+  if (!hasConst)
+    return full;
+  for (u32 k = 0; k < g->blocks.n; k++)
+    g->blocks[k]->id = k;
+  Vec<u8> seen, known;
+  Vec<i64> val;
+  seen.resize(g->blocks.n);
+  known.resize(g->nextId);
+  val.resize(g->nextId);
+  Vec<Block*> work;
+  auto push = [&](Block* b) {
+    if (b && !seen[b->id]) {
+      seen[b->id] = 1;
+      work.push(b);
+    }
+  };
+  push(g->blocks[0]);
+  u32 c = 0;
+  for (u32 wi = 0; wi < work.n; wi++) {
+    Block* b = work[wi];
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      switch (i->op) {
-      case Op::DbgValue:
-      case Op::Const:
-      case Op::Arg:
-      case Op::Slot:
-      case Op::SlotEnd:
-      case Op::Global:
-      case Op::Br:
-      case Op::Phi: break;
-      case Op::Call:
-      case Op::CallInd: c += 1 + i->args.n; break;
-      default: c++;
+      c += instCost(i);
+      if (i->op == Op::Const) {
+        known[i->id] = 1;
+        val[i->id] = i->imm;
+      } else if (i->op == Op::Arg && (u64)i->imm < call->args.n && call->args[(u32)i->imm]->op == Op::Const) {
+        known[i->id] = 1;
+        val[i->id] = call->args[(u32)i->imm]->imm;
+      } else if (i->args.n == 1 && known[i->args[0]->id]) {
+        i64 r;
+        if (foldUnary(i->op, i->ty, i->args[0]->ty, val[i->args[0]->id], i->imm, i->sign, M.wordBits, r)) {
+          known[i->id] = 1;
+          val[i->id] = r;
+        }
+      } else if (i->args.n == 2 && known[i->args[0]->id] && known[i->args[1]->id]) {
+        i64 r;
+        if (foldBinary(i->op, i->args[0]->ty, val[i->args[0]->id], val[i->args[1]->id], M.wordBits, r, (u32)i->imm)) {
+          known[i->id] = 1;
+          val[i->id] = r;
+        }
       }
     }
+    Inst* t = b->term();
+    if (!t)
+      continue;
+    if (t->op == Op::CondBr && known[t->args[0]->id]) {
+      push(t->tgt[val[t->args[0]->id] ? 0 : 1]);
+    } else if (t->op == Op::Switch && known[t->args[0]->id] && b->succs.n) {
+      i64 v = val[t->args[0]->id];
+      Block* dst = b->succs[0];
+      for (u32 k = 1; k < t->args.n && k < b->succs.n; k++)
+        if (t->args[k]->op == Op::Const && t->args[k]->imm == v) {
+          dst = b->succs[k];
+          break;
+        }
+      push(dst);
+    } else {
+      for (Block* s : b->succs)
+        push(s);
+    }
+  }
   return c;
 }
 
@@ -572,7 +651,7 @@ struct Inliner {
           IRFunc* g = M.funcs[(u32)call->imm];
           if (own[g->index])
             continue;
-          u32 gc = costs[g->index];
+          u32 gc = callCost(M, g, call, costs[g->index]);
           // once: its body moves, unless into an inline function, whose copies would each take one
           bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint && !(M.hasMain && g->index == M.mainIdx);
           // a leaf called in a loop: the -O3 budget (its call is all the overhead)
