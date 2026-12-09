@@ -79,7 +79,7 @@ struct Ed {
     isize dot, undo_dot;
     bool dirty, undo_dirty, has_undo, warned;
     bool silent, show_prompt, quit_flag, in_global;
-    i64 exit_code;
+    isize exit_code;
     String filename, prompt_str, last_pat, last_rep;
 
     ~Ed() {
@@ -1090,5 +1090,5 @@ pub fn isize main(isize argc, **u8 argv) {
             ed.err(&w);
         w.flush();
     }
-    ed.exit_code as isize
+    ed.exit_code
 }

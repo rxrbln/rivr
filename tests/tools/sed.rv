@@ -1032,7 +1032,7 @@ bool reading, separate, has_la, la_nl, chomped;
 *String la;  // the line after the current one, without its newline
 isize la_file;
 i64 lineno;
-i32 status;
+isize status;
 
 // the next line into la, through the files in turn
 fn fill() {
@@ -1567,5 +1567,5 @@ fn isize main(isize argc, **u8 argv) {
     }
     if (code != 0)
         return code as isize;
-    status as isize
+    status
 }

@@ -448,7 +448,7 @@ struct Make {
         a.mtime_sec > b.mtime_sec || (a.mtime_sec == b.mtime_sec && a.mtime_nsec > b.mtime_nsec)
     }
 
-    fn i32 build(*u8 name, bool top) {
+    fn isize build(*u8 name, bool top) {
         isize ri = find_rule(name);
         if ri < 0 {
             Stat st;
@@ -496,7 +496,7 @@ struct Make {
                 fprintf(2, "make: Circular %s <- %s dependency dropped.\n", name, p);
                 continue;
             }
-            i32 rc = build(p, false);
+            isize rc = build(p, false);
             if (rc != 0)
                 return rc;
             if pri >= 0 && (rules.at(pri).rebuilt || rules.at(pri).phony) {
@@ -662,9 +662,9 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     for (isize i = 0; i < goals.len(); i += 1) {
-        i32 rc = mk.build(*goals.at(i), true);
+        isize rc = mk.build(*goals.at(i), true);
         if (rc != 0)
-            return rc as isize;
+            return rc;
     }
     0
 }

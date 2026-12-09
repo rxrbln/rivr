@@ -271,7 +271,7 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     Writer w(1);
-    i32 status = 0;
+    isize status = 0;
     Inputs in(&a, 0);
     while in.next() {
         if in.fd < 0 {
@@ -287,5 +287,5 @@ fn isize main(isize argc, **u8 argv) {
         fprintf(2, "cut: write error: %s\n", strerror(w.err));
         status = 1;
     }
-    status as isize
+    status
 }

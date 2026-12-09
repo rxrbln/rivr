@@ -391,7 +391,7 @@ fn isize find_hunk(*String tbuf, *String pbuf, *Vec<Line> target, isize want, is
     -1
 }
 
-fn i64 apply_file(*PatchData pd, *FilePatch fp, *u8 target_name, *Opts o) {
+fn bool apply_file(*PatchData pd, *FilePatch fp, *u8 target_name, *Opts o) {
     String tbuf;
     read_file_buf(target_name, &tbuf, true);
     Vec<Line> orig;
@@ -450,7 +450,7 @@ fn i64 apply_file(*PatchData pd, *FilePatch fp, *u8 target_name, *Opts o) {
         printf("Reversed (or previously applied) patch detected!  Skipping patch.\n");
         printf("%d out of %d %s ignored\n", fp.hunk_len, fp.hunk_len,
             if (fp.hunk_len == 1) "hunk" else "hunks");
-        return 1;
+        return false;
     }
 
     while src_pos < orig.len() {
@@ -478,7 +478,7 @@ fn i64 apply_file(*PatchData pd, *FilePatch fp, *u8 target_name, *Opts o) {
     if (w.err != 0)
         fail("**** write error on %s : %s", out_name, strerror(w.err));
 
-    if (failed > 0) 1 else 0
+    failed == 0
 }
 
 Opts o = { .strip = -1 };
@@ -540,7 +540,7 @@ fn isize main(isize argc, **u8 argv) {
         return 0;
     }
 
-    i64 status = 0;
+    isize status = 0;
     *u8 pbase = pd.buf.c();
     for (isize fi = 0; fi < pd.files.len(); fi += 1) {
         *FilePatch fp = pd.files.at(fi);
@@ -558,9 +558,8 @@ fn isize main(isize argc, **u8 argv) {
         }
         if (tname == null || tname[0] == 0)
             fail("**** can't find file to patch");
-        i64 r = apply_file(&pd, fp, tname, &o);
-        if (r > status)
-            status = r;
+        if (!apply_file(&pd, fp, tname, &o))
+            status = 1;
     }
-    status as isize
+    status
 }

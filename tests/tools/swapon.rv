@@ -30,7 +30,7 @@ const i64 SWAP_FLAG_PREFER = 0x8000;
 const i64 SWAP_FLAG_PRIO_MASK = 0x7fff;
 const i64 SWAP_FLAG_DISCARD = 0x10000;
 
-fn isize show_summary() {
+fn bool show_summary() {
     i64 fd = open("/proc/swaps", O_RDONLY, 0);
     if (fd < 0)
         fail("/proc/swaps: %s", strerror(fd));
@@ -41,7 +41,7 @@ fn isize show_summary() {
         w.put(c);
     w.flush();
     close(fd);
-    if (rd.err != 0 || w.err != 0) 1 else 0
+    rd.err == 0 && w.err == 0
 }
 
 fn isize main(isize argc, **u8 argv) {
@@ -50,7 +50,7 @@ fn isize main(isize argc, **u8 argv) {
     a.parse(argc, argv);
 
     if (o.summary || a.operands == 0)
-        return show_summary();
+        return if (show_summary()) 0 else 1;
 
     i64 flags = 0;
     if (a.given("p") > 0)

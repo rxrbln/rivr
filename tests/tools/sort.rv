@@ -408,7 +408,7 @@ fn isize main(isize argc, **u8 argv) {
     eol = if (zero) 0 else '\n';
 
     String text;
-    i32 status = 0;
+    isize status = 0;
     Inputs in(&a, 0);
     while in.next() {
         if in.fd < 0 {
@@ -494,5 +494,5 @@ fn isize main(isize argc, **u8 argv) {
     }
     if (out != 1)
         close(out);
-    status as isize
+    status
 }

@@ -41,7 +41,7 @@ struct LoopInfo64 {
     [2]u64 lo_init;
 }
 
-fn i64 list_all() {
+fn list_all() {
     Dir d("/sys/block");
     if (!d.ok())
         fail("/sys/block: %s", strerror(d.err));
@@ -67,7 +67,6 @@ fn i64 list_all() {
             printf("/dev/%s: %s\n", name, &buf[0]);
         }
     }
-    0
 }
 
 fn isize main(isize argc, **u8 argv) {
@@ -78,7 +77,8 @@ fn isize main(isize argc, **u8 argv) {
     if o.all {
         if (a.operands > 0)
             usage_error("extra operand '%s'", a.operand(0));
-        return list_all() as isize;
+        list_all();
+        return 0;
     }
 
     if o.find {
@@ -117,8 +117,10 @@ fn isize main(isize argc, **u8 argv) {
         return rc;
     }
 
-    if (a.operands == 0)
-        return list_all() as isize;
+    if a.operands == 0 {
+        list_all();
+        return 0;
+    }
     if (a.operands != 2)
         usage_error("expected LOOPDEV and FILE");
 

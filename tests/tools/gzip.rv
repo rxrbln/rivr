@@ -887,7 +887,7 @@ fn report(*Inflate z, Err e, *u8 name) {
 
 // a file's members decompressed to standard output: 0, 1 after an error,
 // 2 after trailing garbage
-fn i64 unzip(*Inflate z, i64 fd, *u8 name) {
+fn isize unzip(*Inflate z, i64 fd, *u8 name) {
     z.start(fd);
     bool first = true;
     while true {
@@ -1375,7 +1375,7 @@ struct Deflate {
 
 // a file compressed into a member on standard output, with its name (base
 // name) unless null; 0, or 1 after a read error
-fn i64 zip(*Deflate d, i64 fd, *u8 name, *u8 shown) {
+fn isize zip(*Deflate d, i64 fd, *u8 name, *u8 shown) {
     // no member of an unreadable file (a directory)
     d.start(fd);
     d.fill_window();
@@ -1450,7 +1450,7 @@ fn isize main(isize argc, **u8 argv) {
         d.out.buf = need(OBUF + SLACK);
     }
 
-    i64 status = 0;
+    isize status = 0;
     Inputs in(&a, 0);
     while in.next() {
         *u8 shown = if (in.is_stdin) "stdin" else in.name;
@@ -1460,11 +1460,11 @@ fn isize main(isize argc, **u8 argv) {
             continue;
         }
         *u8 stored = if (in.is_stdin) null else in.name;
-        i64 s = if (decompress) unzip(z, in.fd, shown) else zip(d, in.fd, stored, shown);
+        isize s = if (decompress) unzip(z, in.fd, shown) else zip(d, in.fd, stored, shown);
         if (s == 1 || status == 0)
             status = s;
     }
     if (d != null)
         d.out.flush();
-    status as isize
+    status
 }

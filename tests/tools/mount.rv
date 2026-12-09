@@ -93,7 +93,7 @@ fn parse_opts(*u8 opt_str, *u64 flags, *String data) {
     }
 }
 
-fn isize list_mounts() {
+fn bool list_mounts() {
     i64 fd = open("/proc/mounts", O_RDONLY, 0);
     if (fd < 0)
         fail("/proc/mounts: %s", strerror(fd));
@@ -126,7 +126,7 @@ fn isize list_mounts() {
     }
     w.flush();
     close(fd);
-    if (rd.err != 0 || w.err != 0) 1 else 0
+    rd.err == 0 && w.err == 0
 }
 
 fn isize main(isize argc, **u8 argv) {
@@ -135,7 +135,7 @@ fn isize main(isize argc, **u8 argv) {
     a.parse(argc, argv);
 
     if (a.operands == 0 && o.fstype == null && o.opts == null && !o.ro && !o.bind)
-        return list_mounts();
+        return if (list_mounts()) 0 else 1;
     if (a.operands != 2)
         usage_error("expected SOURCE and TARGET");
 

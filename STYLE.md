@@ -119,6 +119,10 @@ The layout of rivr source, as the standard library (`lib/std.rv`,
   uniformly: symmetry first.
 - A set of bits is a `flags enum` (printf's `Flag`), not integer
   constants; a flags value as a condition needs no `!= 0`.
+- Functions that report success or failure return `bool` (`true` on
+  success, `false` on failure), not `0`/`1` integers; `main` tracks its
+  exit code in `isize status = 0;` (`if (!step(...)) status = 1;`) and
+  returns `status` directly without `as isize` casts.
 
 ## Names
 
