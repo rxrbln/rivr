@@ -3932,6 +3932,9 @@ struct EarlyExit : VecBase {
     auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
     // the loop from block B at index vi, continuing to phi x of block back
     auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x, bool knownLt = false) {
+      // amortize expensive vector-to-core transfers (vecXfer) across two vectors
+      bool unroll2 = U.xfer && !ff && !M.size && M.level >= 2 && (al < 0 || aligned);
+      u32 step = unroll2 ? 2 * lanes : lanes;
       // a branch per check: bounds i < n of all lanes, then every array's
       // vector within the page of the previous element, else the scalar step
       Block* cur = B;
@@ -3955,7 +3958,7 @@ struct EarlyExit : VecBase {
           check(lt);
         }
         Inst* rem = make(cur, Op::Sub, IT_W, nv, vi);
-        Inst* ge = make(cur, Op::LeU, IT_W, k(cur, lanes), rem);
+        Inst* ge = make(cur, Op::LeU, IT_W, k(cur, step), rem);
         ge->imm = c->imm;
         check(ge);
       }
@@ -3964,24 +3967,26 @@ struct EarlyExit : VecBase {
         if (ff && mem[j].op->bb == H)
           continue;
         const Mem& a = mem[aligned ? (u32)al : j];
-        bool seen = aligned && a.base == mem[j].base && (mem[j].disp - a.disp) % (i64)U.bytes == 0;
+        bool seen = aligned && !unroll2 && a.base == mem[j].base && (mem[j].disp - a.disp) % (i64)U.bytes == 0;
         for (u32 e = 0; e < j; e++)
           seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
         if (seen)
           continue;
         Inst* prev = make(cur, Op::Sub, IT_W, vi, k(cur, 1));
         Inst* low = make(cur, Op::And, IT_W, elem(cur, mem[j], prev), k(cur, PAGE - 1));
-        check(make(cur, Op::LeU, IT_W, low, k(cur, (i64)PAGE - (i64)(lanes + 1) * S)));
+        check(make(cur, Op::LeU, IT_W, low, k(cur, (i64)PAGE - (i64)(step + 1) * S)));
       }
       // the body continues in the last check's block
       Block* VB = cur;
       Inst* got = nullptr;
-      Inst* all = body(VB, vi, got);
+      Inst* all0 = body(VB, vi, got);
+      Inst* all1 = unroll2 ? body(VB, make(VB, Op::Add, IT_W, vi, k(VB, lanes)), got) : nullptr;
+      Inst* all = unroll2 ? make(VB, Op::And, all0->ty, all0, all1) : all0;
       Inst* go = make(VB, Op::VAll, IT_W, all);
       // down to the aligned index (at least one element on) only when continuing
       Block* VC = al >= 0 && !aligned ? blockAfter(VB) : nullptr;
       Block* VNext = VC ? VC : VB;
-      Inst* vn = make(VNext, Op::Add, IT_W, vi, got ? got : k(VNext, lanes));
+      Inst* vn = make(VNext, Op::Add, IT_W, vi, got ? got : k(VNext, step));
       if (VC) {
         Inst* m = misalign(VC, vn);
         vn = make(VC, Op::Sub, IT_W, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, S == 2 ? 1 : S == 4 ? 2
@@ -3995,11 +4000,25 @@ struct EarlyExit : VecBase {
       // every lane before it continues on all conditions (no stores)
       Block* VX = blockAfter(VC ? VC : VB);
       condbr(VB, go, VC ? VC : back, VX);
-      Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, ff ? body(VX, vi, got) : all));
-      Inst* j = make(VX, Op::Br, IT_VOID);
-      j->tgt[0] = H;
-      edge(VX, H);
-      addArg(iv, at);
+      if (unroll2) {
+        Block *VX0 = blockAfter(VX), *VX1 = blockAfter(VX0);
+        condbr(VX, make(VX, Op::VAll, IT_W, all0), VX1, VX0);
+        auto exitAt = [&](Block* b, Inst* base, Inst* mask) {
+          Inst* at = make(b, Op::Add, IT_W, base, make(b, Op::VFirst, IT_W, mask));
+          Inst* j = make(b, Op::Br, IT_VOID);
+          j->tgt[0] = H;
+          edge(b, H);
+          addArg(iv, at);
+        };
+        exitAt(VX0, vi, all0);
+        exitAt(VX1, make(VX1, Op::Add, IT_W, vi, k(VX1, lanes)), all1);
+      } else {
+        Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, ff ? body(VX, vi, got) : all));
+        Inst* j = make(VX, Op::Br, IT_VOID);
+        j->tgt[0] = H;
+        edge(VX, H);
+        addArg(iv, at);
+      }
     };
     if (al < 0) {
       loop(E, ei, false, E, ei);

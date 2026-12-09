@@ -285,7 +285,7 @@ struct Sel : ISel {
       c = false;
       for (Block* b : f.blocks)
         for (Inst* i : b->insts)
-          if (!i->dead && i->op == ::Op::Phi && isVecTy(i->ty) && !invMask[i->id] && realUsers(i)) {
+          if (!i->dead && (i->op == ::Op::Phi || i->op == ::Op::And) && isVecTy(i->ty) && !invMask[i->id] && realUsers(i)) {
             bool all = true;
             for (Inst* a : i->args)
               if (!invMask[a->id])
@@ -304,7 +304,7 @@ struct Sel : ISel {
             bool ok = true;
             for (Inst* u : i->users)
               if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst &&
-                  !(u->op == ::Op::Phi && invMask[u->id]))
+                  !((u->op == ::Op::Phi || u->op == ::Op::And) && invMask[u->id]))
                 ok = false;
             if (!ok) {
               invMask[i->id] = 0;
@@ -1080,6 +1080,10 @@ struct Sel : ISel {
       MInst x = mR(sub ? (wide ? NSUBW : NSUBL) : (wide ? NADDW : NADDL), v(i), reg(la), reg(lb));
       x.imm = (lanes(i->ty) - 1) | uns << 2;
       put(x);
+      return;
+    }
+    if (invMask.n && invMask[i->id] && i->op == ::Op::And) {
+      put(mR(NORR, v(i), reg(i->args[0]), reg(i->args[1])));
       return;
     }
     if (vecForm(i))
