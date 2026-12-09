@@ -176,20 +176,14 @@ fn bool cut_fd(*Cut c, i64 fd, *u8 name, *Writer w) {
     if c.fields && c.delim == c.eol {
         // the delimiter ends lines: the input is one line, its last end no delimiter
         String all;
-        bool some = false;
-        while r.line(c.eol, &line) {
-            all.append(line);
-            some = true;
+        r.read_all(&all);
+        if all.len() > 0 {
+            Str v = all.view();
+            cut_fields(c, v.strip_suffix(c.eol), w);
         }
-        Str v = all.view();
-        if (v.n > 0 && v.p[v.n - 1] == c.eol)
-            v.n -= 1;
-        if (some)
-            cut_fields(c, v, w);
     } else {
         while r.line(c.eol, &line) {
-            if (line.n > 0 && line.p[line.n - 1] == c.eol)
-                line.n -= 1;
+            line = line.strip_suffix(c.eol);
             if (c.fields)
                 cut_fields(c, line, w);
             else
@@ -259,19 +253,15 @@ fn isize main(isize argc, **u8 argv) {
 
     Writer w(1);
     i32 status = 0;
-    for (isize i = 0; i < a.operands || (i == 0 && a.operands == 0); i += 1) {
-        *u8 name = if (a.operands == 0) "-" else a.operand(i);
-        bool stdin = name[0] == '-' && name[1] == 0;
-        i64 fd = if (stdin) 0 else open(name, O_RDONLY, 0);
-        if fd < 0 {
-            fprintf(2, "cut: %s: %s\n", name, strerror(fd));
+    Inputs in(&a, 0);
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "cut: %s: %s\n", in.name, strerror(in.fd));
             status = 1;
             continue;
         }
-        if (!cut_fd(&c, fd, name, &w))
+        if (!cut_fd(&c, in.fd, in.name, &w))
             status = 1;
-        if (!stdin)
-            close(fd);
     }
     w.flush();
     if w.err != 0 {

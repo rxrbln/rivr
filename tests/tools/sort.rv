@@ -19,8 +19,6 @@ i64 key_from, key_to;  // fields from 1, 0: the whole line, the line's end
 u8 sep, eol;
 bool has_sep;
 
-fn bool blank(u8 c) return c == ' ' || c == '\t';
-
 // the start of field f (from 1) of s: separated by sep, or else each field
 // is blanks then non-blanks (GNU: the blanks belong to the field)
 fn isize field_at(Str s, i64 f) {
@@ -32,9 +30,9 @@ fn isize field_at(Str s, i64 f) {
                 return s.n;
             i = d + 1;
         } else {
-            while (i < s.n && blank(s.p[i]))
+            while (i < s.n && is_blank(s.p[i]))
                 i += 1;
-            while (i < s.n && !blank(s.p[i]))
+            while (i < s.n && !is_blank(s.p[i]))
                 i += 1;
         }
     }
@@ -48,9 +46,9 @@ fn isize field_end(Str s, i64 f) {
         isize d = s.find_byte(sep, i);
         return if (d < 0) s.n else d;
     }
-    while (i < s.n && blank(s.p[i]))
+    while (i < s.n && is_blank(s.p[i]))
         i += 1;
-    while (i < s.n && !blank(s.p[i]))
+    while (i < s.n && !is_blank(s.p[i]))
         i += 1;
     i
 }
@@ -64,18 +62,6 @@ fn Str key(Str s) {
     s.slice(a, max(e, a))
 }
 
-fn u8 folded(u8 c) return if (fold && c >= 'a' && c <= 'z') c - 32 else c;
-
-fn i32 bytes(Str a, Str b) {
-    isize n = min(a.n, b.n);
-    for (isize i = 0; i < n; i += 1) {
-        u8 x = folded(a.p[i]), y = folded(b.p[i]);
-        if (x != y)
-            return x as i32 - y as i32;
-    }
-    if (a.n < b.n) -1 else (a.n > b.n) as i32
-}
-
 // a number's parts: its sign, integer digits without leading zeros, fraction
 struct Num {
     bool neg;
@@ -85,7 +71,7 @@ struct Num {
 fn Num num(Str s) {
     Num r;
     isize i = 0;
-    while (i < s.n && blank(s.p[i]))
+    while (i < s.n && is_blank(s.p[i]))
         i += 1;
     if i < s.n && s.p[i] == '-' {
         r.neg = true;
@@ -126,7 +112,8 @@ fn i32 numbers(*Num x, *Num y) {
     if (x.neg) -c else c
 }
 
-fn i32 keys(*Line a, *Line b) return if (numeric) numbers(&a.v, &b.v) else bytes(a.k, b.k);
+fn i32 keys(*Line a, *Line b) return if (numeric) numbers(&a.v,
+    &b.v) else if (fold) a.k.cmp_icase(b.k) else a.k.cmp(b.k);
 
 // keys, then (unless -s or -u) whole lines byte by byte, reversed by -r
 fn i32 order(*Line a, *Line b) {
@@ -137,14 +124,6 @@ fn i32 order(*Line a, *Line b) {
 }
 
 fn bool before(*Line a, *Line b) return order(a, b) < 0;
-
-// an error as GNU sort's: the message after the program's name, exit status 2
-fn fail<>(*u8 fmt, ...args) {
-    fprintf(2, "sort: ");
-    fprintf(2, fmt, ...args);
-    fprintf(2, "\n");
-    exit(2);
-}
 
 // the decimal number at p into v, the bytes after it; null without digits
 fn *u8 number(*u8 p, *i64 v) {
@@ -239,18 +218,14 @@ fn isize main(isize argc, **u8 argv) {
 
     String text;
     i32 status = 0;
-    for (isize i = 0; i < a.operands || (i == 0 && a.operands == 0); i += 1) {
-        *u8 name = if (a.operands == 0) "-" else a.operand(i);
-        bool stdin = name[0] == '-' && name[1] == 0;
-        i64 fd = if (stdin) 0 else open(name, O_RDONLY, 0);
-        if fd < 0 {
-            fprintf(2, "sort: cannot read: %s: %s\n", name, strerror(fd));
+    Inputs in(&a, 0);
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "sort: cannot read: %s: %s\n", in.name, strerror(in.fd));
             return 2;
         }
-        if (!read_fd(fd, name, &text))
+        if (!read_fd(in.fd, in.name, &text))
             status = 2;
-        if (!stdin)
-            close(fd);
     }
 
     Vec<Line> lines;

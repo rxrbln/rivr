@@ -6,11 +6,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn bool is(Str name, *u8 s) {
-    Str t(s);
-    name.eq(t)
-}
-
 // --- basic regular expressions, matched by backtracking ---
 
 enum u8 Op { Char, Any, Set, Bol, Eol, Open, Close, Back, Rep, Loop, Next, End }
@@ -27,17 +22,6 @@ struct Node {
 // the byte values
 const isize BYTES = 256;
 
-// a set of bytes: a bit for each byte value in words
-struct Set {
-    [BYTES / (sizeof(u64) * 8)]u64 w;
-
-    fn bool has(u8 c) return (w[c >> 6] >> (c & 63) as u64) & 1 != 0;
-
-    fn add(isize c) {
-        w[c >> 6] |= (1 as u64) << (c & 63) as u64;
-    }
-}
-
 // a compiled pattern: its first node, groups, the bytes every match starts
 // with (lits[lit..lit + nlit]); bol: anchored, exact: only those bytes,
 // ambiguous: repetitions, so the longest match takes a search
@@ -48,7 +32,7 @@ struct Re {
 }
 
 *Vec<Node> nodes;
-*Vec<Set> sets;
+*Vec<ByteSet> sets;
 *Vec<Re> res;
 *Vec<u8> lits;
 isize nloops, maxgroups;
@@ -78,7 +62,7 @@ struct Bre {
 
     // a bracket expression's end point at i: a byte, [.c.] or [=c=]; -1
     // after a class [:name:] added to st
-    fn isize point(*Set st) {
+    fn isize point(*ByteSet st) {
         u8 c = s.p[i];
         if c == '[' && i + 1 < s.n && (s.p[i + 1] == ':' || s.p[i + 1] == '.' ||
                 s.p[i + 1] == '=') {
@@ -95,7 +79,7 @@ struct Bre {
                     return fail("Invalid collation character");
                 return name.p[0] as isize;
             }
-            if (!class(name, st))
+            if (!st.add_class(name))
                 return fail("Invalid character class name");
             return -1;
         }
@@ -107,46 +91,9 @@ struct Bre {
         c as isize
     }
 
-    static fn bool class(Str name, *Set st) {
-        for (isize c = 0; c < BYTES; c += 1) {
-            bool up = c >= 'A' && c <= 'Z', low = c >= 'a' && c <= 'z', dig = c >= '0' && c <= '9';
-            bool graph = c > 32 && c < 127;
-            bool in = false;
-            if (is(name, "alpha"))
-                in = up || low;
-            else if (is(name, "digit"))
-                in = dig;
-            else if (is(name, "alnum"))
-                in = up || low || dig;
-            else if (is(name, "upper"))
-                in = up;
-            else if (is(name, "lower"))
-                in = low;
-            else if (is(name, "space"))
-                in = c == ' ' || (c >= '\t' && c <= '\r');
-            else if (is(name, "blank"))
-                in = c == ' ' || c == '\t';
-            else if (is(name, "punct"))
-                in = graph && !up && !low && !dig;
-            else if (is(name, "print"))
-                in = c >= 32 && c < 127;
-            else if (is(name, "graph"))
-                in = graph;
-            else if (is(name, "cntrl"))
-                in = c < 32 || c == 127;
-            else if (is(name, "xdigit"))
-                in = dig || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-            else
-                return false;
-            if (in)
-                st.add(c);
-        }
-        true
-    }
-
     // a bracket expression after its [
     fn isize bracket() {
-        Set st;
+        ByteSet st;
         bool neg = at('^');
         if (neg)
             i += 1;
@@ -163,7 +110,7 @@ struct Bre {
             if (lo < 0)
                 continue;
             if !at('-') || i + 1 >= s.n || s.p[i + 1] == ']' {
-                st.add(lo);
+                st.add(lo as u8);
                 continue;
             }
             i += 1;
@@ -172,13 +119,11 @@ struct Bre {
                 return -1;
             if (hi < lo)
                 return fail("Invalid range end");
-            for (isize c = lo; c <= hi; c += 1)
-                st.add(c);
+            st.add_range(lo, hi);
         }
         i += 1;
         if (neg)
-            for (isize k = 0; k < 4; k += 1)
-                st.w[k] = ~st.w[k];
+            st.invert();
         sets.push(st);
         node(Op.Set, sets.len() - 1)
     }
@@ -401,7 +346,7 @@ fn isize, *u8 compile_re(Str p) {
 // the matcher's state: the text, the nodes, group bounds (caps while
 // trying, best of the match found), loop counters and their iterations' starts
 *Node nd;
-*Set st;
+*ByteSet st;
 *u8 tp;
 isize tn, bend, ngroups;
 *Vec<isize> caps, best, cnt, from;
@@ -796,10 +741,10 @@ fn isize output(Span s) {
     for (isize j = 0; j < outs.len(); j += 1)
         if (outs.at(j).name.n > 0 && same(outs.at(j).name, s))
             return j;
-    if (is(n, "/dev/stdout"))
+    if (n.eq_c("/dev/stdout"))
         return 0;
     pool.push(0);
-    i64 fd = if (is(n, "/dev/stderr")) 2 else open(&pool.c()[s.at], O_WRONLY | O_CREAT | O_TRUNC,
+    i64 fd = if (n.eq_c("/dev/stderr")) 2 else open(&pool.c()[s.at], O_WRONLY | O_CREAT | O_TRUNC,
         0o666);
     if fd < 0 {
         fprintf(2, "sed: couldn't open file %s: %s\n", &pool.c()[s.at], strerror(fd));
@@ -1480,7 +1425,7 @@ fn add_chunk(Str s, isize expr, *u8 file) {
 // destructors are not supported yet)
 struct Store {
     Vec<Node> nodes;
-    Vec<Set> sets;
+    Vec<ByteSet> sets;
     Vec<Re> res;
     Vec<u8> lits;
     Vec<isize> caps, best, cnt, from;
@@ -1564,9 +1509,7 @@ fn isize main(isize argc, **u8 argv) {
         }
         Reader r(fd);
         String t;
-        Str l;
-        while (r.line('\n', &l))
-            t.append(l);
+        r.read_all(&t);
         close(fd);
         add_chunk(t.view(), 0, s.p);
     }

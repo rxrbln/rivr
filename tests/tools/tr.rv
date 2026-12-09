@@ -6,52 +6,8 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-// the byte values, and the size of reads
+// the byte values
 const u32 BYTES = 256;
-const i64 BLOCK = 1 << 16;
-
-// an error as GNU tr's, exit status 1
-fn fail<>(*u8 fmt, ...args) {
-    fprintf(2, "tr: ");
-    fprintf(2, fmt, ...args);
-    fprintf(2, "\n");
-    exit(1);
-}
-
-fn bool is(Str name, *u8 s) {
-    Str t(s);
-    name.eq(t)
-}
-
-fn bool in_class(Str name, u8 c) {
-    bool upper = c >= 'A' && c <= 'Z', lower = c >= 'a' && c <= 'z', digit = c >= '0' && c <= '9';
-    if (is(name, "alpha"))
-        return upper || lower;
-    if (is(name, "alnum"))
-        return upper || lower || digit;
-    if (is(name, "digit"))
-        return digit;
-    if (is(name, "upper"))
-        return upper;
-    if (is(name, "lower"))
-        return lower;
-    if (is(name, "space"))
-        return c == ' ' || (c >= '\t' && c <= '\r');
-    if (is(name, "blank"))
-        return c == ' ' || c == '\t';
-    if (is(name, "cntrl"))
-        return c < 32 || c == 127;
-    if (is(name, "print"))
-        return c >= 32 && c < 127;
-    if (is(name, "graph"))
-        return c > 32 && c < 127;
-    if (is(name, "punct"))
-        return c > 32 && c < 127 && !upper && !lower && !digit;
-    if (is(name, "xdigit"))
-        return digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-    fail("invalid character class '%.*s'", name.n as i32, name.p);
-    false
-}
 
 // the byte at s[i] with backslash escapes (\\, \a, \b, \f, \n, \r, \t, \v and
 // one to three octal digits), the position after it
@@ -96,8 +52,11 @@ fn expand(Str s, *Vec<u8> out) {
             isize e = rest.find_byte(':', 0);
             if e >= 0 && e + 1 < rest.n && rest.p[e + 1] == ']' {
                 Str name = rest.slice(0, e);
+                u16 mask = posix_class(name);
+                if (mask == 0)
+                    fail("invalid character class '%.*s'", name.n as i32, name.p);
                 for (u32 c = 0; c < BYTES; c += 1)
-                    if (in_class(name, c as u8))
+                    if ((ascii_class(c as u8) & mask) != 0)
                         out.push(c as u8);
                 i += e + 4;
                 continue;
@@ -163,12 +122,12 @@ fn isize main(isize argc, **u8 argv) {
     }
     // the complement: every byte not in STRING1, in increasing order
     if complement {
-        [BYTES]bool in;
+        ByteSet in;
         for (isize i = 0; i < s1.len(); i += 1)
-            in[s1.data()[i] as isize] = true;
+            in.add(s1.data()[i]);
         s1.truncate(0);
         for (u32 c = 0; c < BYTES; c += 1)
-            if (!in[c as isize])
+            if (!in.has(c as u8))
                 s1.push(c as u8);
     }
 
@@ -193,36 +152,39 @@ fn isize main(isize argc, **u8 argv) {
             sq[q.data()[i] as isize] = true;
     }
 
+    Reader r(0);
     Writer w(1);
-    *u8 buf = alloc(BLOCK), out = alloc(BLOCK);
+    *u8 out = null;
+    isize out_cap = 0;
     i32 last = -1;
-    while true {
-        i64 k = read(0, buf, BLOCK);
-        if k < 0 {
-            fprintf(2, "tr: read error: %s\n", strerror(k));
-            return 1;
-        }
-        if (k == 0)
-            break;
+    Str ch;
+    while r.chunk(&ch) {
+        *u8 buf = ch.p;
+        isize k = ch.n;
         // the block in place: the bytes kept, translated, then one write
         if !delete && !squeeze {
-            for (i64 i = 0; i < k; i += 1)
+            for (isize i = 0; i < k; i += 1)
                 buf[i] = map[buf[i] as isize];
-            w.bytes(buf, k as isize);
+            w.bytes(buf, k);
             continue;
         }
         isize o = 0;
         if !squeeze {
+            if k > out_cap {
+                free(out);
+                out = alloc(k as i64);
+                out_cap = k;
+            }
             // into a buffer of its own: stores behind the loads of buf would
             // wait for them; no branch on the data
-            for (i64 i = 0; i < k; i += 1) {
+            for (isize i = 0; i < k; i += 1) {
                 out[o] = buf[i];
                 o += !del[buf[i] as isize] as isize;
             }
             w.bytes(out, o);
             continue;
         }
-        for (i64 i = 0; i < k; i += 1) {
+        for (isize i = 0; i < k; i += 1) {
             u8 c = buf[i];
             if (del[c as isize])
                 continue;
@@ -234,6 +196,11 @@ fn isize main(isize argc, **u8 argv) {
             last = c as i32;
         }
         w.bytes(buf, o);
+    }
+    free(out);
+    if r.err != 0 {
+        fprintf(2, "tr: read error: %s\n", strerror(r.err));
+        return 1;
     }
     w.flush();
     if w.err != 0 {

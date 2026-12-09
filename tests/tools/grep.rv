@@ -7,37 +7,16 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-// an error as GNU grep's, exit status 2
-fn fail<>(*u8 fmt, ...args) {
-    fprintf(2, "grep: ");
-    fprintf(2, fmt, ...args);
-    fprintf(2, "\n");
-    exit(2);
-}
-
 struct Grep {
     *Regex re;
     bool invert, whole, count, list, number, quiet, silent, name;
     bool any;  // a line was selected
 }
 
-fn num(*Writer w, i64 v) {
-    // fewer than 2.5 decimal digits per byte
-    [sizeof(i64) * 5 / 2]u8 d;
-    isize end = sizeof(d) as isize, at = end;
-    while at == end || v != 0 {
-        at -= 1;
-        d[at] = '0' + (v % 10) as u8;
-        v /= 10;
-    }
-    w.bytes(&d[at], end - at);
-}
-
 fn prefix(*Writer w, *u8 name, bool show) {
     if (!show)
         return;
-    Str s(name);
-    w.put(s);
+    w.cstr(name);
     w.byte(':');
 }
 
@@ -48,9 +27,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
     i64 n, selected;
     while r.line('\n', &line) {
         n += 1;
-        Str text = line;
-        if (text.n > 0 && text.p[text.n - 1] == '\n')
-            text.n -= 1;
+        Str text = line.strip_suffix('\n');
         bool m = if (g.whole) g.re.matches(text) else g.re.search(text, 0);
         if (m == g.invert)
             continue;
@@ -64,7 +41,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
             continue;
         prefix(w, name, g.name);
         if g.number {
-            num(w, n);
+            w.i64(n);
             w.byte(':');
         }
         w.put(text);
@@ -77,12 +54,11 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
     }
     if g.count && !g.list {
         prefix(w, name, g.name);
-        num(w, selected);
+        w.i64(selected);
         w.byte('\n');
     }
     if g.list && selected > 0 {
-        Str s(name);
-        w.put(s);
+        w.cstr(name);
         w.byte('\n');
     }
     true
@@ -141,25 +117,20 @@ fn isize main(isize argc, **u8 argv) {
         fail("%s", re.message());
     g.re = &re;
 
-    isize files = a.operands - first;
-    g.name = (files > 1 || withname) && !noname;
+    Inputs in(&a, first);
+    g.name = (in.files() > 1 || withname) && !noname;
     Writer w(1);
     bool error = false;
-    for (isize i = first; i < a.operands || (i == first && files == 0); i += 1) {
-        *u8 name = if (files == 0) "-" else a.operand(i);
-        bool stdin = name[0] == '-' && name[1] == 0;
-        *u8 shown = if (stdin) "(standard input)" else name;
-        i64 fd = if (stdin) 0 else open(name, O_RDONLY, 0);
-        if fd < 0 {
+    while in.next() {
+        *u8 shown = if (in.is_stdin) "(standard input)" else in.name;
+        if in.fd < 0 {
             if (!g.silent)
-                fprintf(2, "grep: %s: %s\n", name, strerror(fd));
+                fprintf(2, "grep: %s: %s\n", in.name, strerror(in.fd));
             error = true;
             continue;
         }
-        if (!grep_fd(&g, fd, shown, &w))
+        if (!grep_fd(&g, in.fd, shown, &w))
             error = true;
-        if (!stdin)
-            close(fd);
     }
     w.flush();
     if w.err != 0 {

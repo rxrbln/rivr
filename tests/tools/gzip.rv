@@ -77,24 +77,6 @@ const isize SLACK = sizeof(u64);  // room after a buffer for word accesses
 [D_SYMS]u8 fixed_dlen;
 [D_SYMS]u16 fixed_dcode;
 
-inline fn u64 load64(*u8 p) {
-    p[0] as u64 | p[1] as u64 << 8 | p[2] as u64 << 16 | p[3] as u64 << 24 | p[4] as u64 << 32 |
-        p[5] as u64 << 40 | p[6] as u64 << 48 | p[7] as u64 << 56
-}
-
-inline fn store64(*u8 p, u64 v) {
-    for (isize k = 0; k < sizeof(u64); k += 1)
-        p[k] = (v >> 8 * k) as u8;
-}
-
-inline fn u32 load32(*u8 p) return p[0] as u32 | p[1] as u32 << 8 | p[2] as u32 << 16 |
-    p[3] as u32 << 24;
-
-inline fn store32(*u8 p, u32 v) {
-    for (isize k = 0; k < sizeof(u32); k += 1)
-        p[k] = (v >> 8 * k) as u8;
-}
-
 // n bytes from s to d forward in words: d may lie up to SLACK - 1 bytes past
 // the end, and from 8 bytes after s on (a repeating pattern)
 inline fn copy_words(*u8 d, *u8 s, isize n) {
@@ -1457,22 +1439,18 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     i64 status = 0;
-    for (isize i = 0; i < a.operands || (i == 0 && a.operands == 0); i += 1) {
-        *u8 name = if (a.operands == 0) "-" else a.operand(i);
-        bool stdin = name[0] == '-' && name[1] == 0;
-        *u8 shown = if (stdin) "stdin" else name;
-        i64 fd = if (stdin) 0 else open(name, O_RDONLY, 0);
-        if fd < 0 {
-            fprintf(2, "gzip: %s: %s\n", name, strerror(fd));
+    Inputs in(&a, 0);
+    while in.next() {
+        *u8 shown = if (in.is_stdin) "stdin" else in.name;
+        if in.fd < 0 {
+            fprintf(2, "gzip: %s: %s\n", in.name, strerror(in.fd));
             status = 1;
             continue;
         }
-        *u8 stored = if (stdin) null else name;
-        i64 s = if (decompress) unzip(z, fd, shown) else zip(d, fd, stored, shown);
+        *u8 stored = if (in.is_stdin) null else in.name;
+        i64 s = if (decompress) unzip(z, in.fd, shown) else zip(d, in.fd, stored, shown);
         if (s == 1 || status == 0)
             status = s;
-        if (!stdin)
-            close(fd);
     }
     if (d != null)
         d.out.flush();
