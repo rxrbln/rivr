@@ -1,0 +1,22 @@
+== --help
+-- exit 0
+Usage: pivot_root NEW_ROOT PUT_OLD
+== missing 0
+-- exit 1
+E: pivot_root: missing operand
+E: Try 'pivot_root --help' for more information.
+== missing 1
+-- exit 1
+E: pivot_root: missing operand
+E: Try 'pivot_root --help' for more information.
+== extra
+-- exit 1
+E: pivot_root: extra operand 'c'
+E: Try 'pivot_root --help' for more information.
+== unpriv
+-- exit 1
+err_ok
+== -x
+-- exit 1
+E: pivot_root: invalid option -- 'x'
+E: Try 'pivot_root --help' for more information.

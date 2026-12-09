@@ -1,0 +1,24 @@
+== --help
+-- exit 0
+Usage: switch_root [-c /dev/console] NEWROOT INIT [ARGS...]
+== missing 0
+-- exit 1
+E: switch_root: missing operand
+E: Try 'switch_root --help' for more information.
+== missing 1
+-- exit 1
+E: switch_root: missing operand
+E: Try 'switch_root --help' for more information.
+== bad console
+-- exit 1
+E: switch_root: cannot open console 'DIR/no_con': No such file or directory
+== bad newroot
+-- exit 1
+E: switch_root: cannot chdir to 'DIR/no_root': No such file or directory
+== unpriv move
+-- exit 1
+err_ok
+== -x
+-- exit 1
+E: switch_root: invalid option -- 'x'
+E: Try 'switch_root --help' for more information.

@@ -1,0 +1,48 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/umount.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// umount: unmount file systems
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool force, lazy, nomtab;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'f', "force", null, Kind.Flag, { .flag = &o.force },
+    "force unmount (in case of an unreachable NFS system)" },
+    { 'l', "lazy", null, Kind.Flag, { .flag = &o.lazy },
+    "detach the filesystem now, clean up later" },
+    { 'n', "no-mtab", null, Kind.Flag, { .flag = &o.nomtab }, "don't write to /etc/mtab" },
+];
+
+const i64 MNT_FORCE = 1;
+const i64 MNT_DETACH = 2;
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("umount", "[OPTION]... TARGET...", "Unmount file systems.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+
+    i64 flags = 0;
+    if (o.force)
+        flags |= MNT_FORCE;
+    if (o.lazy)
+        flags |= MNT_DETACH;
+
+    isize rc = 0;
+    for (isize i = 0; i < a.operands; i += 1) {
+        *u8 tgt = a.operand(i);
+        i64 r = umount2(tgt, flags);
+        if r < 0 {
+            fprintf(2, "umount: %s: %s\n", tgt, strerror(r));
+            rc = 1;
+        }
+    }
+    rc
+}

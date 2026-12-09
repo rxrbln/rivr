@@ -1,0 +1,152 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/mount.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// mount: mount a filesystem or list mounted filesystems
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool ro, bind;
+    *u8 fstype, opts;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'B', "bind", null, Kind.Flag, { .flag = &o.bind }, "mount a subtree somewhere else" },
+    { 'o', "options", "OPTS", Kind.Str, { .str = &o.opts },
+    "comma-separated list of mount options" },
+    { 'r', "read-only", null, Kind.Flag, { .flag = &o.ro }, "mount the filesystem read-only" },
+    { 't', "types", "TYPE", Kind.Str, { .str = &o.fstype }, "limit the set of filesystem types" },
+];
+
+const u64 MS_RDONLY = 1;
+const u64 MS_NOSUID = 2;
+const u64 MS_NODEV = 4;
+const u64 MS_NOEXEC = 8;
+const u64 MS_SYNCHRONOUS = 16;
+const u64 MS_REMOUNT = 32;
+const u64 MS_NOATIME = 1024;
+const u64 MS_BIND = 4096;
+const u64 MS_MOVE = 8192;
+
+fn bool tok_eq(Str t, *u8 s) {
+    Str k(s);
+    t.eq(k)
+}
+
+fn parse_opts(*u8 opt_str, *u64 flags, *String data) {
+    if (opt_str == null)
+        return;
+    Str s(opt_str);
+    isize pos = 0;
+    while pos <= s.n {
+        isize sep = s.find_byte(',', pos);
+        isize end = if (sep < 0) s.n else sep;
+        Str t = s.slice(pos, end);
+        if t.n > 0 {
+            if tok_eq(t, "ro") {
+                *flags |= MS_RDONLY;
+            } else if tok_eq(t, "rw") {
+                *flags &= ~MS_RDONLY;
+            } else if tok_eq(t, "nosuid") {
+                *flags |= MS_NOSUID;
+            } else if tok_eq(t, "suid") {
+                *flags &= ~MS_NOSUID;
+            } else if tok_eq(t, "nodev") {
+                *flags |= MS_NODEV;
+            } else if tok_eq(t, "dev") {
+                *flags &= ~MS_NODEV;
+            } else if tok_eq(t, "noexec") {
+                *flags |= MS_NOEXEC;
+            } else if tok_eq(t, "exec") {
+                *flags &= ~MS_NOEXEC;
+            } else if tok_eq(t, "sync") {
+                *flags |= MS_SYNCHRONOUS;
+            } else if tok_eq(t, "async") {
+                *flags &= ~MS_SYNCHRONOUS;
+            } else if tok_eq(t, "remount") {
+                *flags |= MS_REMOUNT;
+            } else if tok_eq(t, "noatime") {
+                *flags |= MS_NOATIME;
+            } else if tok_eq(t, "atime") {
+                *flags &= ~MS_NOATIME;
+            } else if tok_eq(t, "bind") {
+                *flags |= MS_BIND;
+            } else if tok_eq(t, "move") {
+                *flags |= MS_MOVE;
+            } else if !tok_eq(t, "defaults") {
+                if (data.len() > 0)
+                    data.push(',');
+                data.append(t);
+            }
+        }
+        if (sep < 0)
+            break;
+        pos = sep + 1;
+    }
+}
+
+fn isize list_mounts() {
+    i64 fd = open("/proc/mounts", O_RDONLY, 0);
+    if (fd < 0)
+        fail("/proc/mounts: %s", strerror(fd));
+    Reader rd(fd);
+    Writer w(1);
+    Str line;
+    while rd.line('\n', &line) {
+        if (line.n > 0 && line.p[line.n - 1] == '\n')
+            line.n -= 1;
+        isize s1 = line.find_byte(' ', 0);
+        if (s1 < 0)
+            continue;
+        isize s2 = line.find_byte(' ', s1 + 1);
+        if (s2 < 0)
+            continue;
+        isize s3 = line.find_byte(' ', s2 + 1);
+        if (s3 < 0)
+            continue;
+        isize s4 = line.find_byte(' ', s3 + 1);
+        if (s4 < 0)
+            s4 = line.n;
+        w.put(line.slice(0, s1));
+        w.cstr(" on ");
+        w.put(line.slice(s1 + 1, s2));
+        w.cstr(" type ");
+        w.put(line.slice(s2 + 1, s3));
+        w.cstr(" (");
+        w.put(line.slice(s3 + 1, s4));
+        w.cstr(")\n");
+    }
+    w.flush();
+    close(fd);
+    if (rd.err != 0 || w.err != 0) 1 else 0
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("mount", "[OPTION]... [SOURCE TARGET]",
+        "Mount a filesystem or list mounted filesystems.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0 && o.fstype == null && o.opts == null && !o.ro && !o.bind)
+        return list_mounts();
+    if (a.operands != 2)
+        usage_error("expected SOURCE and TARGET");
+
+    u64 flags = 0;
+    if (o.ro)
+        flags |= MS_RDONLY;
+    if (o.bind)
+        flags |= MS_BIND;
+    String data;
+    parse_opts(o.opts, &flags, &data);
+
+    *u8 src = a.operand(0), tgt = a.operand(1);
+    *u8 dp = null;
+    if (data.len() > 0)
+        dp = data.c();
+    i64 r = mount(src, tgt, o.fstype, flags, dp);
+    if (r < 0)
+        fail("mounting %s on %s failed: %s", src, tgt, strerror(r));
+    0
+}

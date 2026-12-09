@@ -1,0 +1,47 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/fs.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/chroot.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// chroot: run command or interactive shell with special root directory
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    Args a("chroot", "[OPTION] NEWROOT [COMMAND [ARG]...]",
+        "Run COMMAND with root directory set to NEWROOT.", null, 0);
+
+    isize opt_end = 1;
+    while opt_end < argc && argv[opt_end][0] == '-' && argv[opt_end][1] != 0 {
+        if argv[opt_end][1] == '-' && argv[opt_end][2] == 0 {
+            opt_end += 1;
+            break;
+        }
+        opt_end += 1;
+    }
+    a.parse(opt_end, argv);
+
+    if (opt_end >= argc)
+        usage_error("missing operand");
+
+    *u8 newroot = argv[opt_end];
+    i64 r = chroot(newroot);
+    if (r < 0)
+        fail("cannot change root directory to '%s': %s", newroot, strerror(r));
+    r = chdir("/");
+    if (r < 0)
+        fail("cannot chdir to root directory: %s", strerror(r));
+
+    if opt_end + 1 >= argc {
+        [3]*u8 sh_argv;
+        sh_argv[0] = "/bin/sh";
+        sh_argv[1] = "-i";
+        sh_argv[2] = null;
+        r = syscall(NR_EXECVE, sh_argv[0], &sh_argv[0], envp);
+        fail("failed to run command '%s': %s", sh_argv[0], strerror(r));
+    }
+
+    *u8 cmd = argv[opt_end + 1];
+    r = syscall(NR_EXECVE, cmd, &argv[opt_end + 1], envp);
+    fail("failed to run command '%s': %s", cmd, strerror(r));
+    126
+}

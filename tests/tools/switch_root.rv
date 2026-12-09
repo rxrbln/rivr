@@ -1,0 +1,66 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/fs.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/switch_root.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// switch_root: switch to another filesystem as the root of the mount tree
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    *u8 console;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'c', "console", "DEV", Kind.Str, { .str = &o.console }, "console device" },
+];
+
+const u64 MS_MOVE = 8192;
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    Args a("switch_root", "[-c /dev/console] NEWROOT INIT [ARGS...]",
+        "Switch to another filesystem as the root of the mount tree.", &OPTS[0], countof(OPTS));
+
+    isize opt_end = 1;
+    while opt_end < argc && argv[opt_end][0] == '-' && argv[opt_end][1] != 0 {
+        if argv[opt_end][1] == '-' && argv[opt_end][2] == 0 {
+            opt_end += 1;
+            break;
+        }
+        bool takes = (argv[opt_end][1] == 'c' && argv[opt_end][2] == 0) ||
+            strcmp(argv[opt_end], "--console") == 0;
+        opt_end += 1;
+        if (takes && opt_end < argc)
+            opt_end += 1;
+    }
+    a.parse(opt_end, argv);
+
+    if (argc - opt_end < 2)
+        usage_error("missing operand");
+
+    *u8 newroot = argv[opt_end], init = argv[opt_end + 1];
+    if o.console != null {
+        i64 cfd = open(o.console, O_RDWR, 0);
+        if (cfd < 0)
+            fail("cannot open console '%s': %s", o.console, strerror(cfd));
+        close(cfd);
+    }
+
+    i64 r = chdir(newroot);
+    if (r < 0)
+        fail("cannot chdir to '%s': %s", newroot, strerror(r));
+    r = mount(".", "/", null, MS_MOVE, null);
+    if (r < 0)
+        fail("cannot move '%s' to '/': %s", newroot, strerror(r));
+    r = chroot(".");
+    if (r < 0)
+        fail("cannot chroot to '%s': %s", newroot, strerror(r));
+    r = chdir("/");
+    if (r < 0)
+        fail("cannot chdir to '/': %s", strerror(r));
+
+    r = syscall(NR_EXECVE, init, &argv[opt_end + 1], envp);
+    fail("failed to execute '%s': %s", init, strerror(r));
+    126
+}

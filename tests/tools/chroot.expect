@@ -1,0 +1,17 @@
+== --help
+-- exit 0
+Usage: chroot [OPTION] NEWROOT [COMMAND [ARG]...]
+== missing
+-- exit 1
+E: chroot: missing operand
+E: Try 'chroot --help' for more information.
+== enoent
+-- exit 1
+err_ok
+== eperm
+-- exit 1
+err_ok
+== -x
+-- exit 1
+E: chroot: invalid option -- 'x'
+E: Try 'chroot --help' for more information.

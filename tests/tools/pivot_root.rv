@@ -1,0 +1,22 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/errno.rv lib/std/args.rv
+// driver: tests/tools/pivot_root.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// pivot_root: change the root filesystem
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("pivot_root", "NEW_ROOT PUT_OLD", "Change the root filesystem.", null, 0);
+    a.parse(argc, argv);
+
+    if (a.operands < 2)
+        usage_error("missing operand");
+    if (a.operands > 2)
+        usage_error("extra operand '%s'", a.operand(2));
+
+    *u8 new_root = a.operand(0), put_old = a.operand(1);
+    i64 r = pivot_root(new_root, put_old);
+    if (r < 0)
+        fail("failed to change root from '%s' to '%s': %s", new_root, put_old, strerror(r));
+    0
+}

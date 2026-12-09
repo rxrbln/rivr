@@ -1,0 +1,14 @@
+== --help
+-- exit 0
+Usage: umount [OPTION]... TARGET...
+== missing
+-- exit 1
+E: umount: missing operand
+E: Try 'umount --help' for more information.
+== unpriv/enoent
+-- exit 1
+err_ok
+== -x
+-- exit 1
+E: umount: invalid option -- 'x'
+E: Try 'umount --help' for more information.

@@ -1,0 +1,17 @@
+== list
+-- exit 0
+match
+== --help
+-- exit 0
+Usage: mount [OPTION]... [SOURCE TARGET]
+== one arg
+-- exit 1
+E: mount: expected SOURCE and TARGET
+E: Try 'mount --help' for more information.
+== unpriv mount
+-- exit 1
+err_ok
+== -x
+-- exit 1
+E: mount: invalid option -- 'x'
+E: Try 'mount --help' for more information.
