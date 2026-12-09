@@ -221,30 +221,34 @@ fn page_file(*String buf, *Vec<Line> lines, *u8 label, bool multi, isize rows, i
     }
 }
 
+struct Opts {
+    bool prompt_help, clear_page, squeeze;
+    i64 num_lines;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'd', "silent", null, Kind.Flag, { .flag = &o.prompt_help },
+    "display help instead of ringing bell" },
+    { 'c', "clean-print", null, Kind.Flag, { .flag = &o.clear_page },
+    "clear screen before each page" },
+    { 's', "squeeze", null, Kind.Flag, { .flag = &o.squeeze },
+    "squeeze multiple blank lines into one" },
+    { 'n', "lines", "NUM", Kind.Int, { .int = &o.num_lines }, "number of lines per screenful" },
+];
+
 pub fn isize main(isize argc, **u8 argv) {
-    bool prompt_help = false, clear_page = false, squeeze = false;
-    i64 num_lines = 0;
-
-    []Opt opts = [
-        { 'd', "silent", null, Kind.Flag, { .flag = &prompt_help },
-        "display help instead of ringing bell" },
-        { 'c', "clean-print", null, Kind.Flag, { .flag = &clear_page },
-        "clear screen before each page" },
-        { 's', "squeeze", null, Kind.Flag, { .flag = &squeeze },
-        "squeeze multiple blank lines into one" },
-        { 'n', "lines", "NUM", Kind.Int, { .int = &num_lines }, "number of lines per screenful" },
-    ];
-
     Args a("more", "[OPTION]... [+LINE] [FILE]...", "File perusal filter for crt viewing.",
-        &opts[0], countof(opts));
+        &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
     isize rows = 24;
     Winsize ws;
     if (winsize(1, &ws) && ws.ws_row > 1)
         rows = ws.ws_row as isize;
-    if (num_lines > 0)
-        rows = num_lines as isize;
+    if (o.num_lines > 0)
+        rows = o.num_lines as isize;
 
     isize start_line = 0;
     Vec<*u8> files;
@@ -285,8 +289,8 @@ pub fn isize main(isize argc, **u8 argv) {
         String buf;
         Vec<Line> lines;
         load_fd(0, &buf);
-        split_lines(&buf, squeeze, &lines);
-        page_file(&buf, &lines, "", false, rows, start_line, prompt_help, clear_page, tty,
+        split_lines(&buf, o.squeeze, &lines);
+        page_file(&buf, &lines, "", false, rows, start_line, o.prompt_help, o.clear_page, tty,
             interactive);
     } else {
         bool multi = files.len() > 1;
@@ -302,9 +306,9 @@ pub fn isize main(isize argc, **u8 argv) {
             Vec<Line> lines;
             load_fd(fd, &buf);
             close(fd);
-            split_lines(&buf, squeeze, &lines);
-            page_file(&buf, &lines, path, multi, rows, if (i == 0) start_line else 0, prompt_help,
-                clear_page, tty, interactive);
+            split_lines(&buf, o.squeeze, &lines);
+            page_file(&buf, &lines, path, multi, rows, if (i == 0) start_line else 0, o.prompt_help,
+                o.clear_page, tty, interactive);
         }
     }
 

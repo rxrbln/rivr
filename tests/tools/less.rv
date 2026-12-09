@@ -245,33 +245,35 @@ fn dump_plain(*Doc d, isize start_line, bool line_nums, bool chop, isize cols) {
     bw.flush();
 }
 
+struct Opts {
+    bool line_nums, chop, ignore_case, squeeze, quit_eof, quit_one, no_init;
+    i64 num_lines;
+    *u8 init_pat;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'N', "LINE-NUMBERS", null, Kind.Flag, { .flag = &o.line_nums }, "display line numbers" },
+    { 'S', "chop-long-lines", null, Kind.Flag, { .flag = &o.chop },
+    "chop long lines instead of wrapping" },
+    { 'i', "ignore-case", null, Kind.Flag, { .flag = &o.ignore_case },
+    "ignore case in searches that do not contain uppercase" },
+    { 's', "squeeze-blank-lines", null, Kind.Flag, { .flag = &o.squeeze },
+    "squeeze multiple blank lines into one" },
+    { 'E', "QUIT-AT-EOF", null, Kind.Flag, { .flag = &o.quit_eof },
+    "quit automatically at end of file" },
+    { 'F', "quit-if-one-screen", null, Kind.Flag, { .flag = &o.quit_one },
+    "quit if entire file fits on first screen" },
+    { 'X', "no-init", null, Kind.Flag, { .flag = &o.no_init },
+    "do not use alternate screen buffer" },
+    { 'n', "lines", "NUM", Kind.Int, { .int = &o.num_lines }, "number of lines per screen" },
+    { 'p', "pattern", "PAT", Kind.Str, { .str = &o.init_pat }, "start at first line matching PAT" },
+];
+
 pub fn isize main(isize argc, **u8 argv) {
-    bool line_nums = false, chop = false, ignore_case = false, squeeze = false, quit_eof = false,
-        quit_one = false, no_init = false;
-    i64 num_lines = 0;
-    *u8 init_pat = null;
-
-    []Opt opts = [
-        { 'N', "LINE-NUMBERS", null, Kind.Flag, { .flag = &line_nums }, "display line numbers" },
-        { 'S', "chop-long-lines", null, Kind.Flag, { .flag = &chop },
-        "chop long lines instead of wrapping" },
-        { 'i', "ignore-case", null, Kind.Flag, { .flag = &ignore_case },
-        "ignore case in searches that do not contain uppercase" },
-        { 's', "squeeze-blank-lines", null, Kind.Flag, { .flag = &squeeze },
-        "squeeze multiple blank lines into one" },
-        { 'E', "QUIT-AT-EOF", null, Kind.Flag, { .flag = &quit_eof },
-        "quit automatically at end of file" },
-        { 'F', "quit-if-one-screen", null, Kind.Flag, { .flag = &quit_one },
-        "quit if entire file fits on first screen" },
-        { 'X', "no-init", null, Kind.Flag, { .flag = &no_init },
-        "do not use alternate screen buffer" },
-        { 'n', "lines", "NUM", Kind.Int, { .int = &num_lines }, "number of lines per screen" },
-        { 'p', "pattern", "PAT", Kind.Str, { .str = &init_pat },
-        "start at first line matching PAT" },
-    ];
-
     Args a("less", "[OPTION]... [+LINE] [FILE]...", "Opposite of more (minimal interactive pager).",
-        &opts[0], countof(opts));
+        &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
     isize rows = 24, cols = 80;
@@ -282,8 +284,8 @@ pub fn isize main(isize argc, **u8 argv) {
         if (ws.ws_col > 1)
             cols = ws.ws_col as isize;
     }
-    if (num_lines > 0)
-        rows = num_lines as isize;
+    if (o.num_lines > 0)
+        rows = o.num_lines as isize;
 
     isize start_line = 0;
     Vec<*u8> files;
@@ -298,8 +300,8 @@ pub fn isize main(isize argc, **u8 argv) {
     }
 
     String search_pat;
-    if (init_pat != null)
-        search_pat.append(init_pat);
+    if (o.init_pat != null)
+        search_pat.append(o.init_pat);
     bool search_fwd = true;
 
     bool interactive = isatty(1);
@@ -331,15 +333,15 @@ pub fn isize main(isize argc, **u8 argv) {
             Doc d;
             d.name = "";
             load_fd(0, &d.buf);
-            split_lines(&d.buf, squeeze, &d.lines);
+            split_lines(&d.buf, o.squeeze, &d.lines);
             isize sl = start_line;
             if search_pat.len() > 0 {
-                bool ic = ignore_case && !pat_has_upper(search_pat.view());
+                bool ic = o.ignore_case && !pat_has_upper(search_pat.view());
                 isize hit = search_lines(&d, sl, search_pat.view(), true, ic);
                 if (hit >= 0)
                     sl = hit;
             }
-            dump_plain(&d, sl, line_nums, chop, cols);
+            dump_plain(&d, sl, o.line_nums, o.chop, cols);
         } else {
             for (isize i = 0; i < files.len(); i += 1) {
                 *u8 path = files.data()[i];
@@ -353,15 +355,15 @@ pub fn isize main(isize argc, **u8 argv) {
                 d.name = path;
                 load_fd(fd, &d.buf);
                 close(fd);
-                split_lines(&d.buf, squeeze, &d.lines);
+                split_lines(&d.buf, o.squeeze, &d.lines);
                 isize sl = if (i == 0) start_line else 0;
                 if search_pat.len() > 0 {
-                    bool ic = ignore_case && !pat_has_upper(search_pat.view());
+                    bool ic = o.ignore_case && !pat_has_upper(search_pat.view());
                     isize hit = search_lines(&d, sl, search_pat.view(), true, ic);
                     if (hit >= 0)
                         sl = hit;
                 }
-                dump_plain(&d, sl, line_nums, chop, cols);
+                dump_plain(&d, sl, o.line_nums, o.chop, cols);
             }
         }
         return rc;
@@ -374,7 +376,7 @@ pub fn isize main(isize argc, **u8 argv) {
     bool loaded = false;
     isize rc = 0;
 
-    if (!no_init)
+    if (!o.no_init)
         write(1, "\x1b[?1049h\x1b[?25l", 14);
     else
         write(1, "\x1b[?25l", 6);
@@ -402,23 +404,23 @@ pub fn isize main(isize argc, **u8 argv) {
                 load_fd(fd, &doc.buf);
                 close(fd);
             }
-            split_lines(&doc.buf, squeeze, &doc.lines);
+            split_lines(&doc.buf, o.squeeze, &doc.lines);
             top = if (file_idx == 0) start_line else 0;
             hscroll = 0;
             if search_pat.len() > 0 {
-                bool ic = ignore_case && !pat_has_upper(search_pat.view());
+                bool ic = o.ignore_case && !pat_has_upper(search_pat.view());
                 isize hit = search_lines(&doc, top, search_pat.view(), true, ic);
                 if (hit >= 0)
                     top = hit;
             }
             loaded = true;
-            if quit_one && doc.lines.len() < rows {
-                if (!no_init)
+            if o.quit_one && doc.lines.len() < rows {
+                if (!o.no_init)
                     write(1, "\x1b[?1049l", 8);
                 write(1, "\x1b[?25h", 6);
                 if (raw_on)
                     tcsetattr(tty, &orig);
-                dump_plain(&doc, top, line_nums, chop, cols);
+                dump_plain(&doc, top, o.line_nums, o.chop, cols);
                 if (close_tty)
                     close(tty);
                 return rc;
@@ -432,8 +434,8 @@ pub fn isize main(isize argc, **u8 argv) {
         if (top > max_top)
             top = max_top;
 
-        bool ic = ignore_case && !pat_has_upper(search_pat.view());
-        draw_screen(&doc, top, hscroll, rows, cols, line_nums, chop, search_pat.view(), ic,
+        bool ic = o.ignore_case && !pat_has_upper(search_pat.view());
+        draw_screen(&doc, top, hscroll, rows, cols, o.line_nums, o.chop, search_pat.view(), ic,
             status_msg);
         status_msg = null;
 
@@ -444,13 +446,13 @@ pub fn isize main(isize argc, **u8 argv) {
         if ch == 'q' || ch == 'Q' || ch == 3 {
             break;
         } else if ch == 'j' || ch == '\r' || ch == '\n' {
-            if (quit_eof && top >= max_top)
+            if (o.quit_eof && top >= max_top)
                 break;
             top += 1;
         } else if ch == 'k' {
             top -= 1;
         } else if ch == ' ' || ch == 'f' {
-            if (quit_eof && top >= max_top)
+            if (o.quit_eof && top >= max_top)
                 break;
             top += body_rows;
         } else if ch == 'b' {
@@ -463,9 +465,9 @@ pub fn isize main(isize argc, **u8 argv) {
             top = 0;
         } else if ch == 'G' || ch == '>' {
             top = max_top;
-        } else if ch == 'l' && chop {
+        } else if ch == 'l' && o.chop {
             hscroll += 8;
-        } else if ch == 'h' && chop {
+        } else if ch == 'h' && o.chop {
             hscroll -= 8;
             if (hscroll < 0)
                 hscroll = 0;
@@ -474,7 +476,7 @@ pub fn isize main(isize argc, **u8 argv) {
             if read_search(tty, ch, &pat) && pat.len() > 0 {
                 search_pat.assign(pat.view());
                 search_fwd = ch == '/';
-                bool ic2 = ignore_case && !pat_has_upper(search_pat.view());
+                bool ic2 = o.ignore_case && !pat_has_upper(search_pat.view());
                 isize from = if (search_fwd) top else top - 1;
                 isize hit = search_lines(&doc, from, search_pat.view(), search_fwd, ic2);
                 if (hit >= 0)
@@ -510,9 +512,9 @@ pub fn isize main(isize argc, **u8 argv) {
                     top -= 1;
                 } else if seq[1] == 'B' {
                     top += 1;
-                } else if seq[1] == 'C' && chop {
+                } else if seq[1] == 'C' && o.chop {
                     hscroll += 8;
-                } else if seq[1] == 'D' && chop {
+                } else if seq[1] == 'D' && o.chop {
                     hscroll -= 8;
                     if (hscroll < 0)
                         hscroll = 0;
@@ -532,7 +534,7 @@ pub fn isize main(isize argc, **u8 argv) {
         }
     }
 
-    if (!no_init)
+    if (!o.no_init)
         write(1, "\x1b[?1049l", 8);
     else
         write(1, "\r\x1b[2K", 5);
