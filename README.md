@@ -7998,6 +7998,11 @@ fn isize main() {
     `invert`, `clear`, `join`, `fold`, `all`, `empty`).
   - `Split s(text, sep)`: `while s.next(&field)` gives the fields between
     the separators, empty ones too (n separators, n + 1 fields).
+  - `Lines it(text)` / `Lines it(text, term)`: `while it.next(&line)` yields
+    each line without its trailing terminator (empty text yields nothing).
+  - `Words it(text)`: `while it.next(&word)` yields whitespace-delimited
+    tokens (`is_space`) without copying.
+  - `Str.count_byte(c)`: vectorizable count of byte `c` in the view.
   - `String` (`p`, `n`, `cap`, private): an owned buffer of `cap + 1`
     bytes from `alloc`, the bytes always followed by a 0, so `c()` is a C
     string with no copy. The empty `String` points to a literal `""` and
@@ -8102,7 +8107,9 @@ fn isize main() {
   and including the byte `term` (the last may lack it, as POSIX
   `getdelim`) as a `Str` into its buffer, which grows to the longest
   record (no line length limit), `r.chunk(&v)` yields each buffered block
-  without copying, `r.read_all(&s)` appends all remaining bytes to a
+  without copying, `r.lines_block(term, &v)` yields all complete
+  `term`-terminated records in the buffer without copying (refilling if none,
+  handling a final unterminated record at EOF), `r.read_all(&s)` appends all remaining bytes to a
   `String`, `r.err` the read error (-errno);
   `Writer w(fd)` buffers `byte`, `bytes`, `put(Str)`, `cstr(*u8)`,
   `i64` and `u64` (larger writes go
@@ -8153,8 +8160,8 @@ fn isize main() {
   the kinds, clusters, abbreviations, aliases, `--`, every message and
   the generated help; its messages are those of glibc's `getopt_long`
   on the same table. `std.vector` (`lib/std/vector.rv`): `Vec<T>`
-  (`push`, `at`, `data`, `len`, `reserve`, `truncate`; doubling),
-  `Span<T>` (`len`, `data`, `at`, `slice`, `from`), `sort(a, n, less)`,
+  (`push`, `pop`, `clear`, `empty`, `span`, `at`, `data`, `len`, `reserve`, `truncate`; doubling),
+  `Span<T>` (`len`, `empty`, `data`, `at`, `first`, `last`, `slice`, `from`), `sort(a, n, less)`,
   merge sort (von Neumann 1945; Knuth, TAOCP vol. 3,
   5.2.4): stable, O(n log n) comparisons, runs of up to 16 by insertion, a
   run already in order merged by one comparison, a buffer of n / 2 values

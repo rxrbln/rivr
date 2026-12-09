@@ -3,6 +3,36 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+// a view of n values at p (C++'s span); positions are clamped
+pub struct Span<T> {
+    *T p;
+    isize n;
+
+    Span() {
+        p = null;
+    }
+
+    Span(*T ptr, isize len) {
+        p = ptr;
+        n = len;
+    }
+
+    fn isize len() return n;
+    fn bool empty() return n == 0;
+    fn *T data() return p;
+    fn *T at(isize i) return &p[i];
+    fn *T first() return &p[0];
+    fn *T last() return &p[n - 1];
+
+    fn Span<T> slice(isize i, isize j) {
+        i = max(0, min(i, n));
+        Span<T> r(&p[i], max(i, min(j, n)) - i);
+        r
+    }
+
+    fn Span<T> from(isize i) return slice(i, n);
+}
+
 // n values in a buffer of cap from alloc; growth doubles (amortized
 // constant pushes), the empty Vec allocates nothing
 pub struct Vec<T> {
@@ -14,14 +44,29 @@ pub struct Vec<T> {
     }
 
     fn isize len() return n;
+    fn bool empty() return n == 0;
     fn *T data() return p;
     fn *T at(isize i) return &p[i];
+
+    fn Span<T> span() {
+        Span<T> s(p, n);
+        s
+    }
 
     fn push(T x) {
         if (n == cap)
             reserve(max(cap * 2, 8));
         p[n] = x;
         n += 1;
+    }
+
+    fn T pop() {
+        n -= 1;
+        p[n]
+    }
+
+    fn clear() {
+        n = 0;
     }
 
     // room for c values
@@ -43,33 +88,6 @@ pub struct Vec<T> {
         if (k >= 0 && k < n)
             n = k;
     }
-}
-
-// a view of n values at p (C++'s span); positions are clamped
-pub struct Span<T> {
-    *T p;
-    isize n;
-
-    Span() {
-        p = null;
-    }
-
-    Span(*T ptr, isize len) {
-        p = ptr;
-        n = len;
-    }
-
-    fn isize len() return n;
-    fn *T data() return p;
-    fn *T at(isize i) return &p[i];
-
-    fn Span<T> slice(isize i, isize j) {
-        i = max(0, min(i, n));
-        Span<T> r(&p[i], max(i, min(j, n)) - i);
-        r
-    }
-
-    fn Span<T> from(isize i) return slice(i, n);
 }
 
 // a[0..n) in order by less, t room for n / 2 values: runs of up to 16 by

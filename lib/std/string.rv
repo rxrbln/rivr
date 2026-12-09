@@ -345,6 +345,14 @@ pub struct Str {
         -1
     }
 
+    // occurrences of byte c
+    fn isize count_byte(u8 c) {
+        isize k = 0;
+        for (isize i = 0; i < n; i += 1)
+            k += (p[i] == c) as isize;
+        k
+    }
+
     // the first position of o from `from` on, -1 if none; the empty o is
     // at `from` (clamped)
     fn isize find(Str o, isize from) {
@@ -444,6 +452,62 @@ pub struct Split {
             *f = rest.slice(0, i);
             rest = rest.from(i + sep.n);
         }
+        true
+    }
+}
+
+// the lines of s separated by term (default '\n'), each without the trailing
+// term; empty s yields nothing, a final trailing term adds no empty line
+pub struct Lines {
+    Str rest;
+    u8 term;
+
+    Lines(Str s) {
+        rest = s;
+        term = '\n';
+    }
+
+    Lines(Str s, u8 t) {
+        rest = s;
+        term = t;
+    }
+
+    fn bool next(*Str out) {
+        if (rest.n == 0)
+            return false;
+        isize i = rest.find_byte(term, 0);
+        if i < 0 {
+            *out = rest;
+            rest = rest.from(rest.n);
+        } else {
+            *out = rest.slice(0, i);
+            rest = rest.from(i + 1);
+        }
+        true
+    }
+}
+
+// the whitespace-delimited words of s (using is_space), zero-copy
+pub struct Words {
+    Str rest;
+
+    Words(Str s) {
+        rest = s;
+    }
+
+    fn bool next(*Str out) {
+        isize i = 0;
+        while (i < rest.n && is_space(rest.p[i]))
+            i += 1;
+        if i >= rest.n {
+            rest = rest.from(rest.n);
+            return false;
+        }
+        isize st = i;
+        while (i < rest.n && !is_space(rest.p[i]))
+            i += 1;
+        *out = rest.slice(st, i);
+        rest = rest.from(i);
         true
     }
 }

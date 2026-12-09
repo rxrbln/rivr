@@ -74,6 +74,33 @@ pub struct Reader {
         true
     }
 
+    // all complete term-terminated records currently in the buffer as out
+    // (refilling if none, returning any final unterminated record at EOF),
+    // valid until the next call; false at the end or on a read error (err)
+    fn bool lines_block(u8 term, *Str out) {
+        while true {
+            if pos < end {
+                Str v(&buf[pos], end - pos);
+                isize i = v.rfind_byte(term);
+                if i >= 0 {
+                    out.p = &buf[pos];
+                    out.n = i + 1;
+                    pos += i + 1;
+                    return true;
+                }
+            }
+            if eof || err != 0 {
+                if (pos == end || err != 0)
+                    return false;
+                out.p = &buf[pos];
+                out.n = end - pos;
+                pos = end;
+                return true;
+            }
+            fill();
+        }
+    }
+
     // all remaining bytes appended to out; false on a read error (err)
     fn bool read_all(*String out) {
         Str c;

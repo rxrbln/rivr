@@ -431,6 +431,73 @@ fn mem_and_class() {
     s.join(&t);
     if (!s.all())
         bad += 1;
+
+    // count_byte
+    Str cb("a\nb\n\nc");
+    if (cb.count_byte('\n') != 3 || cb.count_byte('a') != 1 || cb.count_byte('z') != 0)
+        bad += 1;
+    Str empty_s;
+    if (empty_s.count_byte('\n') != 0)
+        bad += 1;
+    // Lines iterator (default '\n' and custom term)
+    Lines li(cb);
+    Str line;
+    isize lc = 0;
+    while li.next(&line) {
+        if (lc == 0 && !line.eq_c("a"))
+            bad += 1;
+        if (lc == 1 && !line.eq_c("b"))
+            bad += 1;
+        if (lc == 2 && line.n != 0)
+            bad += 1;
+        if (lc == 3 && !line.eq_c("c"))
+            bad += 1;
+        lc += 1;
+    }
+    if (lc != 4)
+        bad += 1;
+    Str trailing("x\ny\n");
+    Lines li2(trailing);
+    lc = 0;
+    while (li2.next(&line))
+        lc += 1;
+    if (lc != 2)
+        bad += 1;
+    Lines li_empty(empty_s);
+    if (li_empty.next(&line))
+        bad += 1;
+    Str nul_lines("p\0q\0", 4);
+    Lines li_nul(nul_lines, 0);
+    lc = 0;
+    while li_nul.next(&line) {
+        if (lc == 0 && !line.eq_c("p"))
+            bad += 1;
+        if (lc == 1 && !line.eq_c("q"))
+            bad += 1;
+        lc += 1;
+    }
+    if (lc != 2)
+        bad += 1;
+    // Words iterator
+    Str ws("  alpha\t\nbeta   gamma ");
+    Words wi(ws);
+    Str word;
+    isize wc = 0;
+    while wi.next(&word) {
+        if (wc == 0 && !word.eq_c("alpha"))
+            bad += 1;
+        if (wc == 1 && !word.eq_c("beta"))
+            bad += 1;
+        if (wc == 2 && !word.eq_c("gamma"))
+            bad += 1;
+        wc += 1;
+    }
+    if (wc != 3)
+        bad += 1;
+    Str only_sp(" \t\r\n");
+    Words wi_empty(only_sp);
+    if (wi_empty.next(&word))
+        bad += 1;
 }
 
 fn vec_algos() {
@@ -445,7 +512,27 @@ fn vec_algos() {
     if (tail.len() != 2 || *tail.at(1) != 9)
         bad += 1;
     Span<i64> empty = sp.slice(99, 100);
-    if (empty.len() != 0)
+    if (empty.len() != 0 || !empty.empty() || sp.empty())
+        bad += 1;
+    if (*sp.first() != 1 || *sp.last() != 9 || *sub.first() != 2 || *sub.last() != 7)
+        bad += 1;
+
+    Vec<i64> v;
+    Span<i64> esp = v.span();
+    if (!v.empty() || !esp.empty())
+        bad += 1;
+    v.push(10);
+    v.push(20);
+    v.push(30);
+    if (v.empty() || v.len() != 3)
+        bad += 1;
+    Span<i64> vsp = v.span();
+    if (vsp.len() != 3 || *vsp.first() != 10 || *vsp.last() != 30)
+        bad += 1;
+    if (v.pop() != 30 || v.len() != 2)
+        bad += 1;
+    v.clear();
+    if (!v.empty() || v.len() != 0)
         bad += 1;
 
     i64 k = 2;
