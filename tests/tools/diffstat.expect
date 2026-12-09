@@ -1,0 +1,42 @@
+== default
+ src/foo.c | 3 ++-
+ README.md | 3 +++
+ old.txt   | 2 --
+ img.png   | binary
+ 4 files changed, 5 insertions(+), 3 deletions(-)
+-- exit 0
+== -p 0
+ b/src/foo.c | 3 ++-
+ b/README.md | 3 +++
+ a/old.txt   | 2 --
+ b/img.png   | binary
+ 4 files changed, 5 insertions(+), 3 deletions(-)
+-- exit 0
+== -s summary
+ 4 files changed, 5 insertions(+), 3 deletions(-)
+-- exit 0
+== -l list
+src/foo.c
+README.md
+old.txt
+img.png
+-- exit 0
+== -t table
+INSERTED,DELETED,MODIFIED,FILENAME
+2,1,0,src/foo.c
+3,0,0,README.md
+0,2,0,old.txt
+0,0,0,img.png
+-- exit 0
+== -c comment
+# 4 files changed, 5 insertions(+), 3 deletions(-)
+-- exit 0
+== -m merge duplicates
+ src/foo.c | 6 ++++--
+ README.md | 6 ++++++
+ old.txt   | 4 ----
+ img.png   | binary
+ 4 files changed, 10 insertions(+), 6 deletions(-)
+-- exit 0
+== empty -q
+-- exit 0

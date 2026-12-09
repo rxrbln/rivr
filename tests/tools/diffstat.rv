@@ -1,0 +1,402 @@
+// driver: tests/tools/diffstat.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// diffstat: histogram of changes from a diff, as Thomas Dickey's diffstat
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Opts {
+    i64 strip, width;
+    bool summary_only, list_only, table, merge, comment, quiet;
+}
+
+Opts o = { .strip = -1, .width = 80 };
+
+const []Opt OPTS = [
+    { 'c', null, null, Kind.Flag, { .flag = &o.comment }, "prefix each line of output with '#'" },
+    { 'l', null, null, Kind.Flag, { .flag = &o.list_only }, "list only the filenames" },
+    { 'm', null, null, Kind.Flag, { .flag = &o.merge }, "merge insert/delete counts per file" },
+    { 'p', null, "NUM", Kind.Int, { .int = &o.strip },
+    "strip NUM leading path components (default: auto a/ b/)" },
+    { 'q', null, null, Kind.Flag, { .flag = &o.quiet }, "suppress summary when no changes found" },
+    { 's', null, null, Kind.Flag, { .flag = &o.summary_only }, "show only the summary line" },
+    { 't', null, null, Kind.Flag, { .flag = &o.table }, "print comma-separated counts table" },
+    { 'w', null, "WIDTH", Kind.Int, { .int = &o.width }, "maximum output width (default 80)" },
+];
+
+struct Entry {
+    *u8 name;
+    isize name_len;
+    i64 ins, del;
+    bool binary;
+}
+
+fn *u8 dup_str(Str s, *isize out_len) {
+    *u8 p = alloc(s.n as i64 + 1);
+    if (s.n > 0)
+        mem_copy(p, s.p, s.n);
+    p[s.n] = 0;
+    *out_len = s.n;
+    p
+}
+
+fn Str strip_path(Str raw) {
+    // trim trailing timestamp after tab (or two spaces)
+    isize end = raw.find_byte('\t', 0);
+    Str s = raw;
+    if (end >= 0)
+        s = raw.slice(0, end);
+    while (s.n > 0 && (s.p[s.n - 1] == ' ' || s.p[s.n - 1] == '\r'))
+        s = s.slice(0, s.n - 1);
+    if (s.n >= 2 && s.p[0] == '"' && s.p[s.n - 1] == '"')
+        s = s.slice(1, s.n - 1);
+    if o.strip >= 0 {
+        i64 left = o.strip;
+        isize pos = 0;
+        while left > 0 && pos < s.n {
+            isize sl = s.find_byte('/', pos);
+            if (sl < 0)
+                break;
+            pos = sl + 1;
+            left -= 1;
+        }
+        return s.from(pos);
+    }
+    if (s.n > 2 && (s.p[0] == 'a' || s.p[0] == 'b') && s.p[1] == '/')
+        return s.from(2);
+    s
+}
+
+fn bool is_dev_null(Str s) {
+    Str dn("/dev/null");
+    s.eq(dn)
+}
+
+fn isize add_or_find(*Vec<Entry> files, Str name) {
+    if o.merge {
+        for (isize i = 0; i < files.len(); i += 1) {
+            *Entry e = files.at(i);
+            Str en(e.name, e.name_len);
+            if (en.eq(name))
+                return i;
+        }
+    }
+    isize nlen = 0;
+    Entry e = { .name = dup_str(name, &nlen), .name_len = nlen };
+    files.push(e);
+    files.len() - 1
+}
+
+fn bool parse_u64_prefix(Str s, *i64 out) {
+    if (s.n == 0 || !is_digit(s.p[0]))
+        return false;
+    i64 v = 0;
+    isize i = 0;
+    while i < s.n && is_digit(s.p[i]) {
+        v = v * 10 + (s.p[i] - '0') as i64;
+        i += 1;
+    }
+    *out = v;
+    true
+}
+
+// parse unified hunk header "@@ -a[,b] +c[,d] @@" -> old_rem, new_rem
+fn bool parse_hunk(Str line, *i64 old_rem, *i64 new_rem) {
+    isize m = line.find_byte('-', 2);
+    if (m < 0)
+        return false;
+    isize sp = line.find_byte(' ', m);
+    if (sp < 0)
+        return false;
+    Str old_part = line.slice(m + 1, sp);
+    i64 oc = 1;
+    isize comma = old_part.find_byte(',', 0);
+    if (comma >= 0)
+        parse_u64_prefix(old_part.from(comma + 1), &oc);
+
+    isize pl = line.find_byte('+', sp);
+    if (pl < 0)
+        return false;
+    isize sp2 = line.find_byte(' ', pl);
+    Str new_part = line.from(pl + 1);
+    if (sp2 >= 0)
+        new_part = line.slice(pl + 1, sp2);
+    i64 nc = 1;
+    isize comma2 = new_part.find_byte(',', 0);
+    if (comma2 >= 0)
+        parse_u64_prefix(new_part.from(comma2 + 1), &nc);
+
+    *old_rem = oc;
+    *new_rem = nc;
+    true
+}
+
+fn parse_diff(Str text, *Vec<Entry> files) {
+    isize pos = 0;
+    isize cur = -1;
+    i64 old_rem = 0, new_rem = 0;
+    bool in_hunk = false;
+    String prev_minus;
+    bool have_minus = false;
+
+    Str p_git("diff --git ");
+    Str p_bin("Binary files ");
+    Str p_minus("--- ");
+    Str p_plus("+++ ");
+    Str p_hunk("@@ ");
+
+    while pos < text.n {
+        isize nl = text.find_byte('\n', pos);
+        isize end = if (nl < 0) text.n else nl;
+        Str line = text.slice(pos, end);
+        pos = if (nl < 0) text.n else nl + 1;
+        if (line.n > 0 && line.p[line.n - 1] == '\r')
+            line = line.slice(0, line.n - 1);
+
+        if in_hunk && cur >= 0 {
+            if line.n > 0 && line.p[0] == '+' {
+                files.at(cur).ins += 1;
+                new_rem -= 1;
+                if (old_rem <= 0 && new_rem <= 0)
+                    in_hunk = false;
+                continue;
+            }
+            if line.n > 0 && line.p[0] == '-' {
+                files.at(cur).del += 1;
+                old_rem -= 1;
+                if (old_rem <= 0 && new_rem <= 0)
+                    in_hunk = false;
+                continue;
+            }
+            if line.n == 0 || line.p[0] == ' ' {
+                old_rem -= 1;
+                new_rem -= 1;
+                if (old_rem <= 0 && new_rem <= 0)
+                    in_hunk = false;
+                continue;
+            }
+            if (line.n > 0 && line.p[0] == '\\')
+                continue;
+            in_hunk = false;
+        }
+
+        if line.starts_with(p_git) {
+            have_minus = false;
+            in_hunk = false;
+            cur = -1;
+            continue;
+        }
+        if line.starts_with(p_bin) {
+            // "Binary files a/foo and b/bar differ"
+            Str rest = line.from(p_bin.n);
+            Str and_s(" and ");
+            isize idx = rest.find(and_s, 0);
+            if idx >= 0 {
+                Str rhs = rest.from(idx + and_s.n);
+                Str dif_s(" differ");
+                if (rhs.ends_with(dif_s))
+                    rhs = rhs.slice(0, rhs.n - dif_s.n);
+                Str name = strip_path(rhs);
+                if (is_dev_null(name))
+                    name = strip_path(rest.slice(0, idx));
+                cur = add_or_find(files, name);
+                files.at(cur).binary = true;
+            }
+            have_minus = false;
+            continue;
+        }
+        if line.starts_with(p_minus) {
+            prev_minus.clear();
+            Str p = strip_path(line.from(p_minus.n));
+            prev_minus.append(p);
+            have_minus = true;
+            continue;
+        }
+        if line.starts_with(p_plus) && have_minus {
+            Str p = strip_path(line.from(p_plus.n));
+            if (is_dev_null(p))
+                p = prev_minus.view();
+            cur = add_or_find(files, p);
+            have_minus = false;
+            continue;
+        }
+        if line.starts_with(p_hunk) && cur >= 0 {
+            if (parse_hunk(line, &old_rem, &new_rem))
+                in_hunk = old_rem > 0 || new_rem > 0;
+            continue;
+        }
+    }
+}
+
+fn i64 digits_i64(i64 v) {
+    i64 d = 1;
+    while v >= 10 {
+        v /= 10;
+        d += 1;
+    }
+    d
+}
+
+fn emit_prefix(*Writer w) {
+    if (o.comment)
+        w.put("#");
+}
+
+fn print_report(*Vec<Entry> files) {
+    Writer w(1);
+    if o.table {
+        emit_prefix(&w);
+        w.put("INSERTED,DELETED,MODIFIED,FILENAME\n");
+        for (isize i = 0; i < files.len(); i += 1) {
+            *Entry e = files.at(i);
+            emit_prefix(&w);
+            w.put(e.ins);
+            w.byte(',');
+            w.put(e.del);
+            w.put(",0,");
+            w.put(e.name, e.name_len);
+            w.byte('\n');
+        }
+        return;
+    }
+    if o.list_only {
+        for (isize i = 0; i < files.len(); i += 1) {
+            *Entry e = files.at(i);
+            emit_prefix(&w);
+            w.put(e.name, e.name_len);
+            w.byte('\n');
+        }
+        return;
+    }
+
+    i64 total_ins = 0, total_del = 0, max_chg = 0;
+    isize max_name = 0;
+    for (isize i = 0; i < files.len(); i += 1) {
+        *Entry e = files.at(i);
+        total_ins += e.ins;
+        total_del += e.del;
+        if (e.name_len > max_name)
+            max_name = e.name_len;
+        i64 chg = e.ins + e.del;
+        if (chg > max_chg)
+            max_chg = chg;
+    }
+
+    if !o.summary_only {
+        i64 count_w = digits_i64(max_chg);
+        if (count_w < 1)
+            count_w = 1;
+        // " <name> | <count> <bar>"
+        i64 overhead = 1 + max_name as i64 + 3 + count_w + 1 + (if (o.comment) 1 else 0);
+        i64 max_bar = o.width - overhead;
+        if (max_bar < 10)
+            max_bar = 10;
+
+        for (isize i = 0; i < files.len(); i += 1) {
+            *Entry e = files.at(i);
+            emit_prefix(&w);
+            w.byte(' ');
+            w.put(e.name, e.name_len);
+            for (isize p = e.name_len; p < max_name; p += 1)
+                w.byte(' ');
+            w.put(" | ");
+            if e.binary {
+                w.put("binary\n");
+                continue;
+            }
+            i64 chg = e.ins + e.del;
+            i64 cw = digits_i64(chg);
+            for (i64 p = cw; p < count_w; p += 1)
+                w.byte(' ');
+            w.put(chg);
+            if chg > 0 {
+                w.byte(' ');
+                i64 plus_n = e.ins, minus_n = e.del;
+                if max_chg > max_bar {
+                    plus_n = (e.ins * max_bar) / max_chg;
+                    minus_n = (e.del * max_bar) / max_chg;
+                    if (e.ins > 0 && plus_n == 0)
+                        plus_n = 1;
+                    if (e.del > 0 && minus_n == 0)
+                        minus_n = 1;
+                }
+                for (i64 k = 0; k < plus_n; k += 1)
+                    w.byte('+');
+                for (i64 k = 0; k < minus_n; k += 1)
+                    w.byte('-');
+            }
+            w.byte('\n');
+        }
+    }
+
+    if (files.len() == 0 && o.quiet)
+        return;
+    emit_prefix(&w);
+    w.byte(' ');
+    w.put(files.len() as i64);
+    w.put(if (files.len() == 1) " file changed" else " files changed");
+    if total_ins > 0 {
+        w.put(", ");
+        w.put(total_ins);
+        w.put(if (total_ins == 1) " insertion(+)" else " insertions(+)");
+    }
+    if total_del > 0 {
+        w.put(", ");
+        w.put(total_del);
+        w.put(if (total_del == 1) " deletion(-)" else " deletions(-)");
+    }
+    w.byte('\n');
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("diffstat", "[OPTION]... [FILE]...", "Make histogram from diff-output.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.width < 10)
+        fail("invalid width: '%d'", o.width);
+
+    Vec<Entry> files;
+    defer for (isize i = 0; i < files.len(); i += 1)
+        free(files.at(i).name);
+
+    isize rc = 0;
+    if a.operands == 0 {
+        String buf;
+        Reader r(0);
+        if (!r.read_all(&buf))
+            fail("stdin: %s", strerror(r.err));
+        parse_diff(buf.view(), &files);
+    } else {
+        for (isize i = 0; i < a.operands; i += 1) {
+            *u8 path = a.operand(i);
+            bool is_in = is_dash(path);
+            i64 fd = if (is_in) 0 else open(path, O_RDONLY, 0);
+            if fd < 0 {
+                fprintf(2, "diffstat: %s: %s\n", path, strerror(fd));
+                rc = 1;
+                continue;
+            }
+            String buf;
+            Reader r(fd);
+            bool ok = r.read_all(&buf);
+            if (!is_in)
+                close(fd);
+            if !ok {
+                fprintf(2, "diffstat: %s: %s\n", path, strerror(r.err));
+                rc = 1;
+                continue;
+            }
+            parse_diff(buf.view(), &files);
+        }
+    }
+
+    print_report(&files);
+    rc
+}
