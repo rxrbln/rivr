@@ -11,6 +11,8 @@ static const VecForm vecForms[] = {
     {::Op::Add, VL_32, VS_BIN, VADD32},
     {::Op::Sub, VL_32, VS_BIN, VSUB32},
     {::Op::Neg, VL_32, VS_NEG, VSUB32},
+    {::Op::UMin, VL_16, VS_BIN, FZCHKS},
+    {::Op::UMin, VL_32, VS_BIN, FZCHKL},
     {::Op::FAdd, VL_F32, VS_BIN, VFADD},
     {::Op::FSub, VL_F32, VS_BIN, VFSUB},
     {::Op::FMul, VL_F32, VS_BIN, VFMUL},
@@ -491,7 +493,7 @@ struct Sel : ISel {
   }
   u32 vecZero() override { return F0; }
   void vecPut(MInst m, const VecForm& f, Inst* i) override {
-    if (f.shape == VS_UN)
+    if (f.shape == VS_UN || m.op == FZCHKS || m.op == FZCHKL)
       put(m);
     else
       halves(m.op, m.r[0], m.r[1], m.r[2]);
@@ -515,6 +517,18 @@ struct Sel : ISel {
       put(m);
       break;
     }
+    case ::Op::UMax: {
+      // max_u(a, b) = ~min_u(~a, ~b), with ~x = -1 - x (fisub.dd)
+      u32 ra = reg(a), rb = reg(b), all1 = newV(RC_FP), w = word(~0u);
+      put(mI(IXFR, all1, w, 0));
+      put(mR(IXFRH, all1, w, all1));
+      u32 na = newV(RC_FP), nb = newV(RC_FP), mn = newV(RC_FP);
+      put(mR(FISUB64, na, all1, ra));
+      put(mR(FISUB64, nb, all1, rb));
+      put(mR(i->ty == IT_V16 ? FZCHKS : FZCHKL, mn, na, nb));
+      put(mR(FISUB64, v(i), all1, mn));
+      break;
+    }
     case ::Op::VSplat: {
       u32 x = reg(a);
       if (fl) {
@@ -523,6 +537,10 @@ struct Sel : ISel {
         hi.imm = 1;
         put(hi);
         break;
+      }
+      if (i->ty == IT_V16) {
+        u32 lo = imm(ANDI, x, 0xffff);
+        x = bin(OR, lo, imm(SHLI, lo, 16));
       }
       put(mI(IXFR, v(i), x, 0));
       put(mR(IXFRH, v(i), x, v(i)));

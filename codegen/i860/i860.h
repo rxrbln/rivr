@@ -111,6 +111,9 @@ enum Op : u16 {
   VFMUL,    // d, a, b
   VSPLATF,  // d, a: a single into the half
   VFNEG,    // d, a: both lanes negated
+  FZCHKS,   // d, a, b: 4x16-bit unsigned min (graphics unit)
+  FZCHKL,   // d, a, b: 2x32-bit unsigned min (graphics unit)
+  FISUB64,  // d, a, b: 64-bit integer sub (fisub.dd)
   FTRUNC,   // d (pair), a; imm 1 single: the integer in d's low word
   // compare and branch to sym: a, b (or imm with nu 1), imm2 = aux:
   // CmpKind | branch when CC set << 4 | single << 5

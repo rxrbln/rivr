@@ -68,6 +68,9 @@ static const char* names[] = {
     "vfmul",
     "vsplatf",
     "vfneg",
+    "fzchks",
+    "fzchkl",
+    "fisub.dd",
     "ftrunc",
     "cmpbr",
     "bla",
@@ -116,7 +119,8 @@ I860::I860() {
   vec.bytes = 8;
   vec.align = 8;
   vec.regs = 8;
-  vec.caps[2] = VC_ADD;
+  vec.caps[1] = VC_UMIN;
+  vec.caps[2] = VC_ADD | VC_UMIN;
   vec.caps[4] = VC_FADD | VC_FMUL;
   // bla's LCC: count >= 1 as a signed word, one flag that calls change
   cloop = CL_SIGNED | CL_NOCALL;
@@ -270,6 +274,9 @@ void I860::schedInfo(const MInst& m, SchedInfo& s) {
   case VADD32:
   case VSUB32:
   case VSPLATF:
+  case FZCHKS:
+  case FZCHKL:
+  case FISUB64:
   case P_FMV: s.cls = OC_VALU; break;
   case VFADD:
   case VFSUB:
@@ -487,6 +494,9 @@ enum : u32 {
   F_MOVSD = 0xb3,
   F_MOVDS = 0x133,
   F_IADD = 0x49,
+  F_ISUBD = F_DD | 0x4d,
+  F_ZCHKL = F_DD | 0x57,
+  F_ZCHKS = F_DD | 0x5f,
   F_XFR = 0x40,
   F_PFGT = 0x434,
   F_PFEQ = 0x435,
@@ -817,7 +827,10 @@ struct I860Emitter : Emitter {
     case VFADD:
     case VFSUB:
     case VFMUL:
-    case VSPLATF: return true;
+    case VSPLATF:
+    case FZCHKS:
+    case FZCHKL:
+    case FISUB64: return true;
     default: return false;
     }
   }
@@ -1116,6 +1129,9 @@ struct I860Emitter : Emitter {
       }
       break;
     case VSPLATF: b32(fop(F_IADD, m.r[1], F0, m.r[0] + (u32)m.imm)); break;
+    case FZCHKS: b32(fop(F_ZCHKS, m.r[1], m.r[2], m.r[0])); break;
+    case FZCHKL: b32(fop(F_ZCHKL, m.r[1], m.r[2], m.r[0])); break;
+    case FISUB64: b32(fop(F_ISUBD, m.r[1], m.r[2], m.r[0])); break;
     case FCVTDS: b32(fop(F_MOVDS, m.r[1], F0, m.r[0])); break;
     case FTRUNC: b32(fop(F_TRUNCSD | (single ? 0 : 0x100), m.r[1], F0, m.r[0])); break;
     case CMPBR: {
