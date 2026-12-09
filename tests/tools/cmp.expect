@@ -1,0 +1,50 @@
+== @a @a2 <a
+-- exit 0
+== @a @b <a
+-- exit 1
+a b differ: char 6, line 2
+== -s @a @a2 <a
+-- exit 0
+== -s @a @b <a
+-- exit 1
+== -l @a @b <a
+-- exit 1
+ 6 145 130
+== -l @long1 @long2 <a
+-- exit 1
+11 141 101
+16 146 106
+== -n 5 @a @b <a
+-- exit 0
+== -n 6 @a @b <a
+-- exit 1
+a b differ: char 6, line 2
+== -l -n 12 @long1 @long2 <a
+-- exit 1
+11 141 101
+== @a @short <a
+-- exit 1
+E: cmp: EOF on 'short' after byte 4, line 1
+== -l @a @short <a
+-- exit 1
+E: cmp: EOF on 'short' after byte 4
+== @a @nonl <a
+-- exit 1
+E: cmp: EOF on 'nonl' after byte 7, in line 2
+== @a @empty <a
+-- exit 1
+E: cmp: EOF on 'empty' which is empty
+== @empty @empty <a
+-- exit 0
+== @a - <a
+-- exit 0
+== @a - <b
+-- exit 1
+a - differ: char 6, line 2
+== - - <a
+-- exit 0
+== @missing @a <a
+-- exit 2
+E: cmp: missing: No such file or directory
+== -s @missing @a <a
+-- exit 2

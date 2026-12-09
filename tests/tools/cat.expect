@@ -1,0 +1,96 @@
+==  <a
+-- exit 0
+one
+two
+three
+== @a @b <a
+-- exit 0
+one
+two
+three
+alpha	beta
+
+
+
+gamma
+== @nonl @a <a
+-- exit 0
+no-newlineone
+two
+three
+== -n @b <a
+-- exit 0
+     1	alpha	beta
+     2	
+     3	
+     4	
+     5	gamma
+== -b @b <a
+-- exit 0
+     1	alpha	beta
+
+
+
+     2	gamma
+== -bn @b <a
+-- exit 0
+     1	alpha	beta
+
+
+
+     2	gamma
+== -s @b <a
+-- exit 0
+alpha	beta
+
+gamma
+== -ns @b <a
+-- exit 0
+     1	alpha	beta
+     2	
+     3	gamma
+== -bs @b <a
+-- exit 0
+     1	alpha	beta
+
+     2	gamma
+== -E @b <a
+-- exit 0
+alpha	beta$
+$
+$
+$
+gamma$
+== -T @b <a
+-- exit 0
+alpha^Ibeta
+
+
+
+gamma
+== -nETs @b <a
+-- exit 0
+     1	alpha^Ibeta$
+     2	$
+     3	gamma$
+== -n @nonl @a <a
+-- exit 0
+     1	no-newlineone
+     2	two
+     3	three
+== - @a <a
+-- exit 0
+one
+two
+three
+one
+two
+three
+==  <empty
+-- exit 0
+== @missing @a <a
+-- exit 1
+one
+two
+three
+E: cat: missing: No such file or directory

@@ -1,0 +1,168 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/tail.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// tail: output the last part of files, as POSIX and GNU tail
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    *u8 lines_s, bytes_s;
+    bool quiet, verbose, zero;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'c', "bytes", "[+]NUM", Kind.Str, { .str = &o.bytes_s },
+    "output the last NUM bytes; or use -c +NUM to output starting with byte NUM" },
+    { 'n', "lines", "[+]NUM", Kind.Str, { .str = &o.lines_s },
+    "output the last NUM lines, instead of the last 10" },
+    { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet },
+    "never output headers giving file names" },
+    { 'q', "silent", null, Kind.Flag, { .flag = &o.quiet },
+    "never output headers giving file names" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose },
+    "always output headers giving file names" },
+    { 'z', "zero-terminated", null, Kind.Flag, { .flag = &o.zero },
+    "line delimiter is NUL, not newline" },
+];
+
+fn u64, bool parse_count(*u8 s, *u8 kind) {
+    Str t(s);
+    isize i = 0;
+    bool from_start = false;
+    if i < t.n && (t.p[i] == '+' || t.p[i] == '-') {
+        from_start = t.p[i] == '+';
+        i += 1;
+    }
+    if (i >= t.n)
+        fail("invalid number of %s: '%s'", kind, s);
+    u64 v = 0;
+    while i < t.n && t.p[i] >= '0' && t.p[i] <= '9' {
+        v = v * 10 + (t.p[i] - '0') as u64;
+        i += 1;
+    }
+    if i < t.n {
+        *u8 suf = &s[i];
+        if (strcmp(suf, "b") == 0)
+            v *= 512;
+        else if (strcmp(suf, "kB") == 0)
+            v *= 1000;
+        else if (strcmp(suf, "K") == 0 || strcmp(suf, "KiB") == 0)
+            v *= 1024;
+        else if (strcmp(suf, "MB") == 0)
+            v *= 1000000;
+        else if (strcmp(suf, "M") == 0 || strcmp(suf, "MiB") == 0)
+            v *= 1048576;
+        else if (strcmp(suf, "GB") == 0)
+            v *= 1000000000;
+        else if (strcmp(suf, "G") == 0 || strcmp(suf, "GiB") == 0)
+            v *= 1073741824;
+        else
+            fail("invalid number of %s: '%s'", kind, s);
+    }
+    return v, from_start;
+}
+
+fn isize lines_start(Str s, u64 keep, u8 term) {
+    isize end = s.n;
+    if (end == 0 || keep == 0)
+        return end;
+    if (s.p[end - 1] == term)
+        end -= 1;
+    while true {
+        while (end > 0 && s.p[end - 1] != term)
+            end -= 1;
+        keep -= 1;
+        if (keep == 0 || end == 0)
+            break;
+        end -= 1;
+    }
+    end
+}
+
+fn bool tail_fd(*Writer w, i64 fd, *u8 name, bool by_bytes, u64 count, bool from_start, u8 term) {
+    Reader r(fd);
+    if from_start {
+        u64 skip = if (count > 0) count - 1 else 0;
+        if by_bytes {
+            Str blk;
+            while r.chunk(&blk) {
+                if skip >= blk.n as u64 {
+                    skip -= blk.n as u64;
+                } else {
+                    isize off = skip as isize;
+                    skip = 0;
+                    w.bytes(&blk.p[off], blk.n - off);
+                }
+            }
+        } else {
+            Str ln;
+            while r.line(term, &ln) {
+                if (skip > 0)
+                    skip -= 1;
+                else
+                    w.put(ln);
+            }
+        }
+    } else if count > 0 {
+        String all;
+        if r.read_all(&all) {
+            Str s = all.view();
+            isize pos = if by_bytes { if (count >= s.n as u64) 0 else s.n -
+                count as isize } else { lines_start(s, count, term) };
+            if (pos < s.n)
+                w.bytes(&s.p[pos], s.n - pos);
+        }
+    }
+    if r.err != 0 {
+        fprintf(2, "tail: error reading '%s': %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("tail", "[OPTION]... [FILE]...",
+        "Print the last 10 lines of each FILE to standard output.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    bool by_bytes = false, from_start = false;
+    u64 count = 10;
+    if o.bytes_s != null {
+        by_bytes = true;
+        count, from_start = parse_count(o.bytes_s, "bytes");
+    } else if o.lines_s != null {
+        count, from_start = parse_count(o.lines_s, "lines");
+    }
+
+    u8 term = if (o.zero) 0 else '\n';
+    Inputs in(&a, 0);
+    bool headers = o.verbose || (!o.quiet && in.files() > 1);
+    Writer w(1);
+    bool ok = true, shown = false;
+    while in.next() {
+        *u8 label = if (in.is_stdin) "standard input" else in.name;
+        if in.fd < 0 {
+            fprintf(2, "tail: cannot open '%s' for reading: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        if headers {
+            if (shown)
+                w.byte('\n');
+            w.cstr("==> ");
+            w.cstr(if (in.is_stdin) "'standard input'" else in.name);
+            w.cstr(" <==\n");
+            shown = true;
+        }
+        if (!tail_fd(&w, in.fd, label, by_bytes, count, from_start, term))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "tail: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}

@@ -1,0 +1,169 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/head.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// head: output the first part of files, as POSIX and GNU head
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    *u8 lines_s, bytes_s;
+    bool quiet, verbose, zero;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'c', "bytes", "[-]NUM", Kind.Str, { .str = &o.bytes_s },
+    "print the first NUM bytes of each file" },
+    { 'n', "lines", "[-]NUM", Kind.Str, { .str = &o.lines_s },
+    "print the first NUM lines instead of the first 10" },
+    { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet },
+    "never print headers giving file names" },
+    { 'q', "silent", null, Kind.Flag, { .flag = &o.quiet },
+    "never print headers giving file names" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose },
+    "always print headers giving file names" },
+    { 'z', "zero-terminated", null, Kind.Flag, { .flag = &o.zero },
+    "line delimiter is NUL, not newline" },
+];
+
+fn u64, bool parse_count(*u8 s, *u8 kind) {
+    Str t(s);
+    isize i = 0;
+    bool neg = false;
+    if i < t.n && (t.p[i] == '-' || t.p[i] == '+') {
+        neg = t.p[i] == '-';
+        i += 1;
+    }
+    if (i >= t.n)
+        fail("invalid number of %s: '%s'", kind, s);
+    u64 v = 0;
+    while i < t.n && t.p[i] >= '0' && t.p[i] <= '9' {
+        v = v * 10 + (t.p[i] - '0') as u64;
+        i += 1;
+    }
+    if i < t.n {
+        *u8 suf = &s[i];
+        if (strcmp(suf, "b") == 0)
+            v *= 512;
+        else if (strcmp(suf, "kB") == 0)
+            v *= 1000;
+        else if (strcmp(suf, "K") == 0 || strcmp(suf, "KiB") == 0)
+            v *= 1024;
+        else if (strcmp(suf, "MB") == 0)
+            v *= 1000000;
+        else if (strcmp(suf, "M") == 0 || strcmp(suf, "MiB") == 0)
+            v *= 1048576;
+        else if (strcmp(suf, "GB") == 0)
+            v *= 1000000000;
+        else if (strcmp(suf, "G") == 0 || strcmp(suf, "GiB") == 0)
+            v *= 1073741824;
+        else
+            fail("invalid number of %s: '%s'", kind, s);
+    }
+    return v, neg;
+}
+
+fn isize lines_from_end(Str s, u64 drop, u8 term) {
+    isize end = s.n;
+    if (end == 0 || drop == 0)
+        return end;
+    if (s.p[end - 1] == term)
+        end -= 1;
+    while true {
+        while (end > 0 && s.p[end - 1] != term)
+            end -= 1;
+        drop -= 1;
+        if (drop == 0 || end == 0)
+            break;
+        end -= 1;
+    }
+    end
+}
+
+fn bool head_fd(*Writer w, i64 fd, *u8 name, bool by_bytes, u64 count, bool neg, u8 term) {
+    Reader r(fd);
+    if !neg {
+        if (count == 0)
+            return true;
+        if by_bytes {
+            Str blk;
+            u64 rem = count;
+            while rem > 0 && r.chunk(&blk) {
+                isize take = if (rem < blk.n as u64) rem as isize else blk.n;
+                w.bytes(blk.p, take);
+                rem -= take as u64;
+            }
+        } else {
+            Str ln;
+            u64 rem = count;
+            while rem > 0 && r.line(term, &ln) {
+                w.put(ln);
+                rem -= 1;
+            }
+        }
+    } else if count == 0 {
+        Str blk;
+        while (r.chunk(&blk))
+            w.put(blk);
+    } else {
+        String all;
+        if r.read_all(&all) {
+            Str s = all.view();
+            isize cut = if by_bytes { if (count >= s.n as u64) 0 else s.n -
+                count as isize } else { lines_from_end(s, count, term) };
+            if (cut > 0)
+                w.bytes(s.p, cut);
+        }
+    }
+    if r.err != 0 {
+        fprintf(2, "head: error reading '%s': %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("head", "[OPTION]... [FILE]...",
+        "Print the first 10 lines of each FILE to standard output.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    bool by_bytes = false, neg = false;
+    u64 count = 10;
+    if o.bytes_s != null {
+        by_bytes = true;
+        count, neg = parse_count(o.bytes_s, "bytes");
+    } else if o.lines_s != null {
+        count, neg = parse_count(o.lines_s, "lines");
+    }
+
+    u8 term = if (o.zero) 0 else '\n';
+    Inputs in(&a, 0);
+    bool headers = o.verbose || (!o.quiet && in.files() > 1);
+    Writer w(1);
+    bool ok = true, shown = false;
+    while in.next() {
+        *u8 label = if (in.is_stdin) "standard input" else in.name;
+        if in.fd < 0 {
+            fprintf(2, "head: cannot open '%s' for reading: %s\n", in.name, strerror(in.fd));
+            ok = false;
+            continue;
+        }
+        if headers {
+            if (shown)
+                w.byte('\n');
+            w.cstr("==> ");
+            w.cstr(if (in.is_stdin) "'standard input'" else in.name);
+            w.cstr(" <==\n");
+            shown = true;
+        }
+        if (!head_fd(&w, in.fd, label, by_bytes, count, neg, term))
+            ok = false;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "head: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}

@@ -1,0 +1,84 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/tee.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// tee: read from standard input and write to standard output and files
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool append;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'a', "append", null, Kind.Flag, { .flag = &o.append },
+    "append to the given FILEs, do not overwrite" },
+];
+
+fn bool write_all(i64 fd, *u8 p, isize n, *i64 err) {
+    isize off = 0;
+    while off < n {
+        i64 r = write(fd, &p[off], (n - off) as i64);
+        if (r == -4)
+            continue;
+        if r < 0 {
+            *err = r;
+            return false;
+        }
+        off += r as isize;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("tee", "[OPTION]... [FILE]...",
+        "Copy standard input to each FILE, and also to standard output.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    i64 flags = O_WRONLY | O_CREAT | (if (o.append) O_APPEND else O_TRUNC);
+    Vec<i64> fds;
+    Vec<*u8> names;
+    fds.push(1);
+    names.push("standard output");
+
+    bool ok = true;
+    for (isize i = 0; i < a.operands; i += 1) {
+        *u8 name = a.operand(i);
+        i64 fd = open(name, flags, 438);
+        if fd < 0 {
+            fprintf(2, "tee: %s: %s\n", name, strerror(fd));
+            ok = false;
+            continue;
+        }
+        fds.push(fd);
+        names.push(name);
+    }
+
+    Reader r(0);
+    Str blk;
+    while r.chunk(&blk) {
+        for (isize i = 0; i < fds.len(); i += 1) {
+            i64 fd = *fds.at(i);
+            if (fd < 0)
+                continue;
+            i64 err = 0;
+            if !write_all(fd, blk.p, blk.n, &err) {
+                fprintf(2, "tee: %s: %s\n", *names.at(i), strerror(err));
+                *fds.at(i) = -1;
+                ok = false;
+            }
+        }
+    }
+    if r.err != 0 {
+        fprintf(2, "tee: standard input: %s\n", strerror(r.err));
+        ok = false;
+    }
+
+    for (isize i = 1; i < fds.len(); i += 1) {
+        i64 fd = *fds.at(i);
+        if (fd >= 0)
+            close(fd);
+    }
+    if (ok) 0 else 1
+}

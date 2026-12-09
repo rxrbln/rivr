@@ -1,0 +1,95 @@
+==  <f1
+-- exit 0
+line 6
+line 7
+line 8
+line 9
+line 10
+line 11
+line 12
+line 13
+line 14
+line 15
+== -n 3 @f1 <f1
+-- exit 0
+line 13
+line 14
+line 15
+== -n 0 @f1 <f1
+-- exit 0
+== -n +13 @f1 <f1
+-- exit 0
+line 13
+line 14
+line 15
+== -n +1 @f2 <f1
+-- exit 0
+alpha
+beta
+gamma
+== -n +0 @f2 <f1
+-- exit 0
+alpha
+beta
+gamma
+== -n 2 @nonl <f1
+-- exit 0
+two
+three== -n 10 @f2 <f1
+-- exit 0
+alpha
+beta
+gamma
+== -c 10 @f1 <f1
+-- exit 0
+4
+line 15
+== -c +7 @f2 <f1
+-- exit 0
+beta
+gamma
+== -c 0 @f1 <f1
+-- exit 0
+== -n 2 @f1 @f2 <f1
+-- exit 0
+==> f1 <==
+line 14
+line 15
+
+==> f2 <==
+beta
+gamma
+== -q -n 2 @f1 @f2 <f1
+-- exit 0
+line 14
+line 15
+beta
+gamma
+== -v -n 2 @f2 <f1
+-- exit 0
+==> f2 <==
+beta
+gamma
+== -n 2 - @f2 <f2
+-- exit 0
+==> 'standard input' <==
+beta
+gamma
+
+==> f2 <==
+beta
+gamma
+== -n 5 <empty
+-- exit 0
+== -z -n 2 @nul <nul
+-- exit 0
+c@d@
+== -z -n +3 @nul <nul
+-- exit 0
+c@d@
+== -n 2 @missing @f2 <f1
+-- exit 1
+==> f2 <==
+beta
+gamma
+E: tail: cannot open 'missing' for reading: No such file or directory

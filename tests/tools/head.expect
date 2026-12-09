@@ -1,0 +1,87 @@
+==  <f1
+-- exit 0
+line 1
+line 2
+line 3
+line 4
+line 5
+line 6
+line 7
+line 8
+line 9
+line 10
+== -n 3 @f1 <f1
+-- exit 0
+line 1
+line 2
+line 3
+== -n 0 @f1 <f1
+-- exit 0
+== -n -12 @f1 <f1
+-- exit 0
+line 1
+line 2
+line 3
+== -n -1 @nonl <f1
+-- exit 0
+one
+two
+== -n -5 @f2 <f1
+-- exit 0
+== -n -0 @f2 <f1
+-- exit 0
+alpha
+beta
+gamma
+== -c 10 @f1 <f1
+-- exit 0
+line 1
+lin== -c -6 @f2 <f1
+-- exit 0
+alpha
+beta
+== -c 0 @f1 <f1
+-- exit 0
+== -n 2 @f1 @f2 <f1
+-- exit 0
+==> f1 <==
+line 1
+line 2
+
+==> f2 <==
+alpha
+beta
+== -q -n 2 @f1 @f2 <f1
+-- exit 0
+line 1
+line 2
+alpha
+beta
+== -v -n 2 @f2 <f1
+-- exit 0
+==> f2 <==
+alpha
+beta
+== -n 2 - @f2 <f2
+-- exit 0
+==> 'standard input' <==
+alpha
+beta
+
+==> f2 <==
+alpha
+beta
+== -n 5 <empty
+-- exit 0
+== -z -n 2 @nul <nul
+-- exit 0
+a@b@
+== -z -n -1 @nul <nul
+-- exit 0
+a@b@c@
+== -n 2 @missing @f2 <f1
+-- exit 1
+==> f2 <==
+alpha
+beta
+E: head: cannot open 'missing' for reading: No such file or directory
