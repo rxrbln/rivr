@@ -1,0 +1,174 @@
+== HTTP GET /index.html
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 40
+Accept-Ranges: bytes
+Connection: close
+
+<html><body>hello gatling</body></html>
+== HTTP GET /
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 40
+Accept-Ranges: bytes
+Connection: close
+
+<html><body>hello gatling</body></html>
+== HTTP GET /sub
+HTTP/1.1 301 Moved Permanently
+Content-Type: text/plain; charset=utf-8
+Content-Length: 22
+Location: /sub/
+Connection: close
+
+301 Moved Permanently
+== HTTP GET /sub/
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 201
+Connection: close
+
+<!doctype html><html><head><title>Index of /sub/</title></head><body><h1>Index of /sub/</h1><ul>
+<li><a href="../">../</a></li>
+<li><a href="hello.txt">hello.txt</a> (9 bytes)</li>
+</ul></body></html>
+== HTTP HEAD /data.txt
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 17
+Accept-Ranges: bytes
+Connection: close
+
+== HTTP Range 2-5
+HTTP/1.1 206 Partial Content
+Content-Range: bytes 2-5/17
+Content-Type: text/plain; charset=utf-8
+Content-Length: 4
+Accept-Ranges: bytes
+Connection: close
+
+2345
+== HTTP Range -5
+HTTP/1.1 206 Partial Content
+Content-Range: bytes 12-16/17
+Content-Type: text/plain; charset=utf-8
+Content-Length: 5
+Accept-Ranges: bytes
+Connection: close
+
+cdef
+== HTTP Range 416
+HTTP/1.1 416 Range Not Satisfiable
+Content-Type: text/plain; charset=utf-8
+Content-Length: 26
+Content-Range: bytes */17
+Connection: close
+
+416 Range Not Satisfiable
+== HTTP GET /missing
+HTTP/1.1 404 Not Found
+Content-Type: text/plain; charset=utf-8
+Content-Length: 14
+Connection: close
+
+404 Not Found
+== HTTP GET /../etc/passwd
+HTTP/1.1 403 Forbidden
+Content-Type: text/plain; charset=utf-8
+Content-Length: 14
+Connection: close
+
+403 Forbidden
+== HTTP GET /%64%61%74%61.txt
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 17
+Accept-Ranges: bytes
+Connection: close
+
+0123456789abcdef
+== HTTP POST /index.html
+HTTP/1.1 405 Method Not Allowed
+Content-Type: text/plain; charset=utf-8
+Content-Length: 23
+Allow: GET, HEAD
+Connection: close
+
+405 Method Not Allowed
+== HTTP Bad Request
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+Content-Length: 16
+Connection: close
+
+400 Bad Request
+== HTTP keep-alive
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 17
+Accept-Ranges: bytes
+Connection: keep-alive
+
+0123456789abcdef
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 9
+Accept-Ranges: bytes
+Connection: close
+
+from sub
+== HTTP GET /big.bin
+big.bin body=140000 match=1 csum=3450836848
+== FTP session
+220 gatling FTP ready
+331 Password required.
+230 Login successful.
+215 UNIX Type: L8
+211-Features:
+ PASV
+ EPSV
+ SIZE
+211 End
+200 OK
+257 "/"
+250 Directory successfully changed.
+257 "/sub"
+250 Directory successfully changed.
+257 "/"
+200 Type set.
+213 17
+227 Entering Passive Mode (127,0,0,1,P1,P2).
+150 Here comes the directory listing.
+-- LIST data:
+-rw-r--r-- 1 ftp ftp 140000 Jan 01 00:00 big.bin
+-rw-r--r-- 1 ftp ftp 17 Jan 01 00:00 data.txt
+-rw-r--r-- 1 ftp ftp 40 Jan 01 00:00 index.html
+drwxr-xr-x 1 ftp ftp DIR Jan 01 00:00 sub
+226 Transfer complete.
+227 Entering Passive Mode (127,0,0,1,P1,P2).
+150 Opening data connection.
+-- RETR data.txt:
+0123456789abcdef
+226 Transfer complete.
+229 Entering Extended Passive Mode (|||PORT|).
+150 Opening data connection.
+-- RETR sub/hello.txt:
+from sub
+226 Transfer complete.
+550 Failed to change directory.
+250 Directory successfully changed.
+257 "/"
+502 Command not implemented.
+221 Goodbye.
+== help
+Usage: gatling [OPTION]... [DIR]
+Event-driven HTTP/1.1 and anonymous FTP server.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -i, --ip=IP          bind IPv4 address (default 0.0.0.0)
+  -p, --port=PORT      HTTP port (default 8000, 0 disables)
+  -f, --ftp-port=PORT  FTP port (default 2121, 0 disables)
+  -F, --no-ftp         disable FTP server
+  -c, --dir=DIR        root directory to serve (default .)
+  -v, --verbose        log requests to stderr
+      --help           display this help and exit
