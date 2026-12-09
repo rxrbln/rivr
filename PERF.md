@@ -292,6 +292,26 @@ rgba-y / planar-y / blend / ycbcr 12605 / 24953 / 12102 / 2661 Mpixel/s (gcc
 matvec / matmul / relu / gelu / softmax 2497 / 3695 / 2280 / 196 / 261 (gcc
 `-O3` 2464 / 3445 / 1468 / 204 / 199, assoc 18895 / 33509).
 
+With NEON widening add/sub (`uaddl`/`usubl`/`uaddw`/`usubw`) and unsigned
+saturating narrow (`uqxtn`), 4-way and interleaved `st3`/`st4` narrowing
+stores, paired 16-byte `ldp`/`stp q`, NEON `umaxv`+`tbz` and single-bound
+EarlyExit loops, and 8-lane NEON `f16` (`+fp16` `fmax`/`fmin`/`fabs`/`fsqrt`/
+`fcmp`/`faddp`) (same Qualcomm Oryon, `PIN=1`, rivr `-O2` NEON and `+fp16`
+vs gcc 16.1.0 `-O2` / `-O3 -march=native`): SHA-256 348.0 MB/s (1.71x gcc
+203.5), Dhrystone 117481 DMIPS (2.01x gcc 58807), UTF-8 ascii / count / lead
+/ latin1 / valid-a / valid-m 48541 / 66964 / 57078 / 37495 / 48516 / 542 MB/s
+(+30.1% on ascii/valid-a, 1.60x gcc `-O3` 30385), Adler-32 bytes / sums 3595
+/ 13243 MB/s (1.54x gcc `-O3` 8615), image adds / thresh / blur / sobel 38125
+/ 58144 / 5850 / 5142 (+17.8% blur, +20.6% sobel) and rgba-y / planar-y /
+blend / ycbcr 12603 / 25188 / 14574 / 2870 Mpixel/s (+20.4% blend, 1.22x gcc
+`-O3` 11964; +7.9% ycbcr), LINPACK 100 / 100-u / 500 / 500-u 11100 / 10589 /
+10731 / 11484 MFLOPS, SciMark composite 5216 MFLOPS (1.33x gcc `-O2` 3921,
+1.12x gcc `-O3` 4674; LU 11930), CoreMark 46275 iter/s, Richards 30.4 ms,
+nn16 `-O2 +fp16` matvec / matmul / relu / gelu / softmax 2483 / 3630 / 39421
+/ 195 / 261 (relu 17.3x from 2280, 26.7x gcc `-O3` 1474); nn16 `-O3 +fp16`
+matvec / matmul / relu 26992 / 24835 / 35442 (`-O3` NEON matvec 27970, 1.48x
+gcc `-O3` assoc 18919; matmul 25640).
+
 ### 32-bit ARM
 
 On an Ouya Game Console (NVIDIA Tegra 3, 4× ARM Cortex-A9 at 1.70 GHz,
