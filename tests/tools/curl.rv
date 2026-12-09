@@ -14,12 +14,10 @@ import std.net;
 import std.string;
 import std.tls;
 import std.vector;
-import sys;
 
 const i64 EINTR = 4;
 const i64 EAGAIN = 11;
 const i64 EWOULDBLOCK_ALT = 35;
-const i64 MSG_DONTWAIT = 0x40;
 const isize MAX_REDIRECTS = 10;
 
 const u16 TFTP_RRQ = 1;
@@ -763,40 +761,18 @@ fn isize run_ftp(*Url url, *Config cfg) {
 
 // --- TFTP (RFC 1350) ---
 
-fn pack_sockaddr(*u8 a, u32 ip, u16 port) {
-    mem_set(a, 0, 16);
-    *(a as *u16) = AF_INET as u16;
-    store_be16(&a[2], port);
-    store_be32(&a[4], ip);
-}
-
-fn unpack_sockaddr(*u8 a, *u32 ip, *u16 port) {
-    *port = load_be16(&a[2]);
-    *ip = load_be32(&a[4]);
-}
-
 fn i64 now_ms() {
     i64 sec = 0, nsec = 0;
     clock_gettime(CLOCK_MONOTONIC, &sec, &nsec);
     sec * 1000 + nsec / (1000 * 1000)
 }
 
-fn i64 udp_send(i64 fd, *u8 buf, isize len, u32 ip, u16 port) {
-    [16]u8 addr;
-    pack_sockaddr(&addr[0], ip, port);
-    syscall(NR_SENDTO, fd, buf, len as i64, 0, &addr[0], 16)
-}
-
 fn i64 udp_recv_timeout(i64 fd, *u8 buf, isize cap, i64 timeout_ms, *u32 from_ip, *u16 from_port) {
     i64 deadline = now_ms() + timeout_ms;
     while true {
-        [16]u8 peer;
-        u32 plen = 16;
-        i64 r = syscall(NR_RECVFROM, fd, buf, cap as i64, MSG_DONTWAIT, &peer[0], &plen);
-        if r >= 0 {
-            unpack_sockaddr(&peer[0], from_ip, from_port);
+        i64 r = udp_recvfrom(fd, buf, cap, MSG_DONTWAIT, from_ip, from_port);
+        if (r >= 0)
             return r;
-        }
         if (r != -EINTR && r != -EAGAIN && r != -EWOULDBLOCK_ALT)
             return r;
         if (now_ms() >= deadline)
@@ -841,7 +817,7 @@ fn isize tftp_download(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
 
     if (cfg.verbose)
         fprintf(2, "> TFTP RRQ %.*s (octet)\n", path.n, path.p);
-    if udp_send(fd, &last_pkt[0], last_len, ip, port) < 0 {
+    if udp_sendto(fd, ip, port, &last_pkt[0], last_len) < 0 {
         if (!cfg.quiet())
             fprintf(2, "curl: TFTP send failed\n");
         return 55;
@@ -868,8 +844,8 @@ fn isize tftp_download(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
                         close(out_fd);
                     return 28;
                 }
-                udp_send(fd, &last_pkt[0], last_len, if (have_tid) srv_ip else ip,
-                    if (have_tid) srv_tid else port);
+                udp_sendto(fd, if (have_tid) srv_ip else ip, if (have_tid) srv_tid else port,
+                    &last_pkt[0], last_len);
                 continue;
             }
             if r < 4 {
@@ -919,13 +895,13 @@ fn isize tftp_download(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
                 store_be16(&last_pkt[0], TFTP_ACK);
                 store_be16(&last_pkt[2], blk);
                 last_len = 4;
-                udp_send(fd, &last_pkt[0], last_len, srv_ip, srv_tid);
+                udp_sendto(fd, srv_ip, srv_tid, &last_pkt[0], last_len);
                 expected += 1;
                 if (dlen < TFTP_BLKSIZE)
                     done = true;
                 break;
             } else if blk == expected - 1 {
-                udp_send(fd, &last_pkt[0], last_len, srv_ip, srv_tid);
+                udp_sendto(fd, srv_ip, srv_tid, &last_pkt[0], last_len);
             }
         }
     }
@@ -970,7 +946,7 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
 
     if (cfg.verbose)
         fprintf(2, "> TFTP WRQ %.*s (octet)\n", path.n, path.p);
-    if udp_send(fd, &pkt[0], pkt_len, ip, port) < 0 {
+    if udp_sendto(fd, ip, port, &pkt[0], pkt_len) < 0 {
         if (!cfg.quiet())
             fprintf(2, "curl: TFTP send failed\n");
         close(in_fd);
@@ -994,7 +970,7 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
                 close(in_fd);
                 return 28;
             }
-            udp_send(fd, &pkt[0], pkt_len, ip, port);
+            udp_sendto(fd, ip, port, &pkt[0], pkt_len);
             continue;
         }
         if (r < 4 || from_ip != ip)
@@ -1024,7 +1000,7 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
         store_be16(&pkt[0], TFTP_DATA);
         store_be16(&pkt[2], blk);
         pkt_len = 4 + dlen;
-        if udp_send(fd, &pkt[0], pkt_len, srv_ip, srv_tid) < 0 {
+        if udp_sendto(fd, srv_ip, srv_tid, &pkt[0], pkt_len) < 0 {
             if (!cfg.quiet())
                 fprintf(2, "curl: TFTP send failed\n");
             close(in_fd);
@@ -1045,7 +1021,7 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
                     close(in_fd);
                     return 28;
                 }
-                udp_send(fd, &pkt[0], pkt_len, srv_ip, srv_tid);
+                udp_sendto(fd, srv_ip, srv_tid, &pkt[0], pkt_len);
                 continue;
             }
             if (r < 4 || from_ip != srv_ip || from_port != srv_tid)
@@ -1075,7 +1051,7 @@ fn isize run_tftp(*Url url, *Config cfg) {
             fprintf(2, "curl: could not resolve host: %s\n", url.host.c());
         return 6;
     }
-    i64 fd = syscall(NR_SOCKET, AF_INET, SOCK_DGRAM, 0);
+    i64 fd = udp_socket();
     if fd < 0 {
         if (!cfg.quiet())
             fprintf(2, "curl: socket failed: %s\n", strerror(fd));

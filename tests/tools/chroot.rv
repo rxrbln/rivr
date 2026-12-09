@@ -8,6 +8,7 @@ import std;
 import std.string;
 import std.vector;
 import std.fs;
+import std.proc;
 import std.errno;
 import std.args;
 
@@ -42,12 +43,12 @@ fn isize main(isize argc, **u8 argv) {
         sh_argv[0] = "/bin/sh";
         sh_argv[1] = "-i";
         sh_argv[2] = null;
-        r = syscall(NR_EXECVE, sh_argv[0], &sh_argv[0], envp);
+        r = execve(sh_argv[0], &sh_argv[0], envp);
         fail("failed to run command '%s': %s", sh_argv[0], strerror(r));
     }
 
     *u8 cmd = argv[opt_end + 1];
-    r = syscall(NR_EXECVE, cmd, &argv[opt_end + 1], envp);
+    r = execve(cmd, &argv[opt_end + 1], envp);
     fail("failed to run command '%s': %s", cmd, strerror(r));
     126
 }

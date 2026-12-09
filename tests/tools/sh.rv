@@ -4,11 +4,11 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import sys;
 import std;
 import std.io;
 import std.sys;
 import std.fs;
+import std.proc;
 import std.str;
 import std.string;
 import std.vector;
@@ -2547,7 +2547,7 @@ fn *u8 capture_cmdsub(*Shell sh, *u8 cmd) {
     [2]i32 pfd;
     if (pipe(&pfd[0]) < 0)
         return dup_cstr("");
-    i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+    i64 pid = fork();
     if pid < 0 {
         close(pfd[0] as i64);
         close(pfd[1] as i64);
@@ -2576,7 +2576,7 @@ fn *u8 capture_cmdsub(*Shell sh, *u8 cmd) {
     close(pfd[0] as i64);
     i32 status = 0;
     while true {
-        i64 w = syscall(NR_WAIT4, pid, &status, 0, 0);
+        i64 w = waitpid(pid, &status, 0);
         if (w == -4)
             continue;
         break;
@@ -2616,7 +2616,7 @@ fn *u8 lookup_param(*Shell sh, *u8 name, *bool is_set) {
         case '?':
             return i64_to_cstr(sh.last_status);
         case '$':
-            return i64_to_cstr(syscall(NR_GETPID));
+            return i64_to_cstr(getpid());
         case '!':
             if (sh.last_bg_pid == 0)
                 return dup_cstr("");
@@ -3544,7 +3544,7 @@ fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
                 if dn <= 60000 {
                     write(pfd[1] as i64, data, dn as i64);
                 } else {
-                    i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+                    i64 pid = fork();
                     if pid == 0 {
                         close(pfd[0] as i64);
                         isize off = 0;
@@ -4554,7 +4554,7 @@ fn i64 bi_wait(*Shell sh, isize argc, **u8 argv) {
                 continue;
             i32 status = 0;
             while true {
-                i64 w = syscall(NR_WAIT4, pid, &status, 0, 0);
+                i64 w = waitpid(pid, &status, 0);
                 if (w == -4)
                     continue;
                 if w < 0 {
@@ -4571,7 +4571,7 @@ fn i64 bi_wait(*Shell sh, isize argc, **u8 argv) {
     for (isize i = 0; i < sh.bg_pids.len(); i += 1) {
         i32 status = 0;
         while true {
-            i64 w = syscall(NR_WAIT4, *sh.bg_pids.at(i), &status, 0, 0);
+            i64 w = waitpid(*sh.bg_pids.at(i), &status, 0);
             if (w == -4)
                 continue;
             break;
@@ -5032,7 +5032,7 @@ fn i64 run_builtin(*Shell sh, isize argc, **u8 argv, *Redir redirs, *Vec<*u8> en
             exit(127);
         }
         **u8 ep = sh.build_envp(env_k, env_v);
-        i64 r = syscall(NR_EXECVE, path, &argv[1], ep);
+        i64 r = execve(path, &argv[1], ep);
         fprintf(2, "sh: %s: exec failed\n", argv[1]);
         exit(if (r == -2) 127 else 126);
     }
@@ -5132,14 +5132,14 @@ fn i64 exec_external(*Shell sh, isize argc, **u8 argv, *Vec<*u8> env_k, *Vec<*u8
         return 127;
     }
     **u8 ep = sh.build_envp(env_k, env_v);
-    i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+    i64 pid = fork();
     if pid < 0 {
         free(path);
         free_envp(ep);
         return 1;
     }
     if pid == 0 {
-        i64 r = syscall(NR_EXECVE, path, argv, ep);
+        i64 r = execve(path, argv, ep);
         fprintf(2, "sh: %s: cannot execute\n", argv[0]);
         exit(if (r == -2) 127 else 126);
     }
@@ -5147,7 +5147,7 @@ fn i64 exec_external(*Shell sh, isize argc, **u8 argv, *Vec<*u8> env_k, *Vec<*u8
     free_envp(ep);
     i32 status = 0;
     while true {
-        i64 w = syscall(NR_WAIT4, pid, &status, 0, 0);
+        i64 w = waitpid(pid, &status, 0);
         if (w == -4)
             continue;
         if (w < 0)
@@ -5403,7 +5403,7 @@ fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
                 return 1;
             }
         }
-        i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+        i64 pid = fork();
         if pid == 0 {
             if prev_read >= 0 {
                 dup2(prev_read, 0);
@@ -5432,7 +5432,7 @@ fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
     for (isize i = 0; i < pids.len(); i += 1) {
         i32 status = 0;
         while true {
-            i64 w = syscall(NR_WAIT4, *pids.at(i), &status, 0, 0);
+            i64 w = waitpid(*pids.at(i), &status, 0);
             if (w == -4)
                 continue;
             break;
@@ -5475,7 +5475,7 @@ fn i64 exec_node(*Shell sh, *Node n, bool no_errexit) {
             return exec_node(sh, n.right, no_errexit);
         return st;
     case NodeKind.Bg:
-        i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+        i64 pid = fork();
         if pid == 0 {
             sh.interactive = false;
             sh.clear_traps();
@@ -5489,7 +5489,7 @@ fn i64 exec_node(*Shell sh, *Node n, bool no_errexit) {
         sh.last_status = 0;
         return 0;
     case NodeKind.Subshell:
-        i64 pid = syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
+        i64 pid = fork();
         if pid < 0 {
             sh.last_status = 1;
             return 1;
@@ -5504,7 +5504,7 @@ fn i64 exec_node(*Shell sh, *Node n, bool no_errexit) {
         }
         i32 status = 0;
         while true {
-            i64 w = syscall(NR_WAIT4, pid, &status, 0, 0);
+            i64 w = waitpid(pid, &status, 0);
             if (w == -4)
                 continue;
             break;

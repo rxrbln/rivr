@@ -40,7 +40,15 @@ pub fn bool write_all(i64 fd, *u8 p, isize n, *i64 err) {
     true
 }
 
+pub const i64 SEEK_SET = 0;
+pub const i64 SEEK_CUR = 1;
+pub const i64 SEEK_END = 2;
+
+pub fn i64 lseek(i64 fd, i64 off, i64 whence) return syscall(NR_LSEEK, fd, off, whence);
+
 pub const i64 F_DUPFD = 0;
+pub const i64 F_GETFL = 3;
+pub const i64 F_SETFL = 4;
 
 pub fn i64 pipe(*i32 fds) return syscall(NR_PIPE2, fds, 0);
 
@@ -51,3 +59,37 @@ pub fn i64 dup2(i64 oldfd, i64 newfd) {
 }
 
 pub fn i64 fcntl(i64 fd, i64 cmd, i64 arg) return syscall(NR_FCNTL, fd, cmd, arg);
+
+pub fn bool set_nonblock(i64 fd, bool on) {
+    i64 fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0)
+        return false;
+    i64 nfl = if (on) fl | O_NONBLOCK else fl & ~O_NONBLOCK;
+    fcntl(fd, F_SETFL, nfl) >= 0
+}
+
+pub const i16 POLLIN = 0x0001;
+pub const i16 POLLOUT = 0x0004;
+pub const i16 POLLERR = 0x0008;
+pub const i16 POLLHUP = 0x0010;
+pub const i16 POLLNVAL = 0x0020;
+
+pub struct PollFd {
+    i32 fd;
+    i16 events, revents;
+}
+
+struct PollTimespec {
+    isize sec, nsec;
+}
+
+// wait for events on fds; timeout_ms < 0 waits indefinitely
+pub fn i64 poll(*PollFd fds, isize nfds, i64 timeout_ms) {
+    if (timeout_ms < 0)
+        return syscall(NR_PPOLL, fds, nfds as i64, 0, 0, SIGSET_SIZE);
+    PollTimespec ts = {
+        .sec = (timeout_ms / 1000) as isize,
+        .nsec = ((timeout_ms % 1000) * 1000 * 1000) as isize,
+    };
+    syscall(NR_PPOLL, fds, nfds as i64, &ts, 0, SIGSET_SIZE)
+}

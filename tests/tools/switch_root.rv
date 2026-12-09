@@ -8,6 +8,7 @@ import std;
 import std.string;
 import std.vector;
 import std.fs;
+import std.proc;
 import std.errno;
 import std.args;
 
@@ -66,7 +67,7 @@ fn isize main(isize argc, **u8 argv) {
     if (r < 0)
         fail("cannot chdir to '/': %s", strerror(r));
 
-    r = syscall(NR_EXECVE, init, &argv[opt_end + 1], envp);
+    r = execve(init, &argv[opt_end + 1], envp);
     fail("failed to execute '%s': %s", init, strerror(r));
     126
 }

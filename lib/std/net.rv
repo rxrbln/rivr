@@ -12,6 +12,8 @@ pub const i64 AF_INET = 2;
 pub const i64 SHUT_RD = 0;
 pub const i64 SHUT_WR = 1;
 pub const i64 SHUT_RDWR = 2;
+pub const i64 MSG_DONTWAIT = 0x40;
+pub const i64 MSG_NOSIGNAL = 0x4000;
 
 // pack an IPv4 sockaddr_in (16 bytes): host-endian sin_family, big-endian port and address
 fn pack_addr(*u8 a, u32 ip, u16 port) {
@@ -157,18 +159,16 @@ fn bool dns_query(Str host, u32 ns_ip, *u32 out) {
     q[qn + 4] = 1;  // QCLASS = IN
     qn += 5;
 
-    i64 fd = syscall(NR_SOCKET, AF_INET, SOCK_DGRAM, 0);
+    i64 fd = udp_socket();
     if (fd < 0)
         return false;
-    [16]u8 addr;
-    pack_addr(&addr[0], ns_ip, 53);
-    i64 sent = syscall(NR_SENDTO, fd, &q[0], qn as i64, 0, &addr[0], 16);
+    i64 sent = udp_sendto(fd, ns_ip, 53, &q[0], qn);
     if sent < 0 {
         close(fd);
         return false;
     }
     [512]u8 r;
-    i64 rn = syscall(NR_RECVFROM, fd, &r[0], sizeof(r) as i64, 0, 0, 0);
+    i64 rn = udp_recvfrom(fd, &r[0], sizeof(r) as isize, 0, null, null);
     close(fd);
     if (rn < 12 || r[0] != 0x12 || r[1] != 0x34 || (r[2] & 0x80) == 0 || (r[3] & 0x0f) != 0)
         return false;
@@ -275,3 +275,46 @@ pub fn i64 tcp_listen(u32 ip, u16 port) {
 pub fn i64 tcp_accept(i64 lfd) return syscall(NR_ACCEPT4, lfd, 0, 0, 0);
 
 pub fn i64 sock_shutdown(i64 fd, i64 how) return syscall(NR_SHUTDOWN, fd, how);
+
+pub fn i64 sock_send(i64 fd, *u8 buf, isize len, i64 flags) return syscall(NR_SENDTO, fd, buf,
+    len as i64, flags, 0, 0);
+
+pub fn bool sock_local_addr(i64 fd, *u32 ip, *u16 port) {
+    [16]u8 addr;
+    i32 alen = sizeof(addr) as i32;
+    if (syscall(NR_GETSOCKNAME, fd, &addr[0], &alen) < 0)
+        return false;
+    if (port != null)
+        *port = load_be16(&addr[2]);
+    if (ip != null)
+        *ip = load_be32(&addr[4]);
+    true
+}
+
+pub fn u16 sock_local_port(i64 fd) {
+    u16 port = 0;
+    if (!sock_local_addr(fd, null, &port))
+        return 0;
+    port
+}
+
+pub fn i64 udp_socket() return syscall(NR_SOCKET, AF_INET, SOCK_DGRAM, 0);
+
+pub fn i64 udp_sendto(i64 fd, u32 ip, u16 port, *u8 buf, isize len) {
+    [16]u8 addr;
+    pack_addr(&addr[0], ip, port);
+    syscall(NR_SENDTO, fd, buf, len as i64, 0, &addr[0], sizeof(addr) as i64)
+}
+
+pub fn i64 udp_recvfrom(i64 fd, *u8 buf, isize cap, i64 flags, *u32 ip, *u16 port) {
+    [16]u8 peer;
+    i32 plen = sizeof(peer) as i32;
+    i64 r = syscall(NR_RECVFROM, fd, buf, cap as i64, flags, &peer[0], &plen);
+    if r >= 0 {
+        if (port != null)
+            *port = load_be16(&peer[2]);
+        if (ip != null)
+            *ip = load_be32(&peer[4]);
+    }
+    r
+}

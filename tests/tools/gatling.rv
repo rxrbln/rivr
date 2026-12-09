@@ -4,7 +4,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import sys;
 import std;
 import std.args;
 import std.errno;
@@ -17,23 +16,8 @@ import std.signal;
 import std.string;
 import std.vector;
 
-const i64 NR_LSEEK = 8;
-const i64 NR_GETSOCKNAME = 51;
-const i64 NR_PPOLL = 271;
-
 const i64 EINTR = 4;
 const i64 EAGAIN = 11;
-const i64 F_GETFL = 3;
-const i64 F_SETFL = 4;
-const i64 O_NONBLOCK = 0x800;
-const i64 SEEK_SET = 0;
-const i64 MSG_NOSIGNAL = 0x4000;
-
-const i16 POLLIN = 0x0001;
-const i16 POLLOUT = 0x0004;
-const i16 POLLERR = 0x0008;
-const i16 POLLHUP = 0x0010;
-const i16 POLLNVAL = 0x0020;
 
 const isize CHUNK_SIZE = 64 * 1024;
 const isize MAX_REQ_HDR = 64 * 1024;
@@ -56,11 +40,6 @@ const []Opt OPTS = [
     { 'c', "dir", "DIR", Kind.Str, { .str = &o.dir }, "root directory to serve (default .)" },
     { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "log requests to stderr" },
 ];
-
-struct PollFd {
-    i32 fd;
-    i16 events, revents;
-}
 
 // POD growable byte buffer so Conn stays trivially movable/allocatable
 struct Buf {
@@ -145,18 +124,11 @@ struct DirEnt {
 u32 g_bind_ip;
 *Vec<*Conn> g_conns;
 
-fn bool set_nonblock(i64 fd) {
-    i64 fl = fcntl(fd, F_GETFL, 0);
-    if (fl < 0)
-        return false;
-    fcntl(fd, F_SETFL, fl | O_NONBLOCK) >= 0
-}
-
 fn i64 tcp_listen_nb(u32 ip, u16 port) {
     i64 fd = tcp_listen(ip, port);
     if (fd < 0)
         return fd;
-    if !set_nonblock(fd) {
+    if !set_nonblock(fd, true) {
         close(fd);
         return -1;
     }
@@ -167,25 +139,14 @@ fn i64 accept_nb(i64 lfd) {
     i64 fd = tcp_accept(lfd);
     if (fd < 0)
         return fd;
-    if !set_nonblock(fd) {
+    if !set_nonblock(fd, true) {
         close(fd);
         return -1;
     }
     fd
 }
 
-fn bool sock_local_addr(i64 fd, *u32 ip, *u16 port) {
-    [16]u8 addr;
-    i32 alen = sizeof(addr) as i32;
-    if (syscall(NR_GETSOCKNAME, fd, &addr[0], &alen) < 0)
-        return false;
-    *port = load_be16(&addr[2]);
-    *ip = load_be32(&addr[4]);
-    true
-}
-
-fn i64 send_nosig(i64 fd, *u8 buf, isize len) return syscall(NR_SENDTO, fd, buf, len as i64,
-    MSG_NOSIGNAL, 0, 0);
+fn i64 send_nosig(i64 fd, *u8 buf, isize len) return sock_send(fd, buf, len, MSG_NOSIGNAL);
 
 fn *Conn conn_new(ConnKind kind, i64 fd) {
     *Conn c = alloc(sizeof(Conn) as i64) as *Conn;
@@ -478,7 +439,7 @@ fn http_serve_file(*Conn c, *u8 fs_path, Str vpath, *Stat st, Str range_hdr, boo
     i64 send_len = size;
     if rr == 1 {
         send_len = r_end - r_start + 1;
-        syscall(NR_LSEEK, fd, r_start, SEEK_SET);
+        lseek(fd, r_start, SEEK_SET);
         fmt(&hdr, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes %d-%d/%d\r\n", r_start,
             r_end, size);
     } else {
@@ -1174,7 +1135,7 @@ pub fn isize main(isize argc, **u8 argv) {
             pconns.push(c);
         }
 
-        i64 nr = syscall(NR_PPOLL, pfds.data(), pfds.len() as i64, 0, 0, 8);
+        i64 nr = poll(pfds.data(), pfds.len(), -1);
         if nr < 0 {
             if (nr == -EINTR)
                 continue;

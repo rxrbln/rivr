@@ -11,6 +11,7 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
+import std.proc;
 
 const i64 O_EXCL = 0x80;
 
@@ -85,7 +86,7 @@ fn isize main(isize argc, **u8 argv) {
 
     i64 sec = 0, nsec = 0;
     clock_gettime(CLOCK_REALTIME, &sec, &nsec);
-    u64 seed = (sec as u64 << 32) ^ nsec as u64 ^ (syscall(NR_GETPID) as u64 * 0x9e3779b9);
+    u64 seed = (sec as u64 << 32) ^ nsec as u64 ^ (getpid() as u64 * 0x9e3779b9);
     *u8 chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
     for (isize attempt = 0; attempt < 100; attempt += 1) {
