@@ -230,10 +230,11 @@ struct Sel : ISel {
     return true;
   }
 
-  // a shift by a constant only x uses: x takes it as its shifted register
-  // operand (the shift's own instruction is then dead)
+  // a shift or rotate by a constant only x uses: x takes it as its shifted
+  // register operand (the shift's own instruction is then dead)
   bool shifted(Inst* b, Inst* x) {
-    if (b->op != ::Op::Shl && b->op != ::Op::ShrL && b->op != ::Op::ShrA)
+    if (b->op != ::Op::Shl && b->op != ::Op::ShrL && b->op != ::Op::ShrA &&
+        b->op != ::Op::RotL && b->op != ::Op::RotR)
       return false;
     return isC(b->args[1]) && ((u32)b->args[1]->imm & 31) && realUsers(b) == 1 && realUser(b) == x && b->bb == x->bb;
   }
@@ -243,9 +244,13 @@ struct Sel : ISel {
       sh = 0;
       return reg(b);
     }
+    u32 amt = (u32)b->args[1]->imm & 31;
+    if (b->op == ::Op::RotL)
+      amt = 32 - amt;
     sh = (b->op == ::Op::Shl ? LSL : b->op == ::Op::ShrL ? LSR
-                                                         : ASR) |
-         ((u32)b->args[1]->imm & 31) << 2;
+                                 : b->op == ::Op::ShrA   ? ASR
+                                                         : ROR) |
+         amt << 2;
     return reg(b->args[0]);
   }
   // d = a op b, b an immediate, a shifted or a plain register
