@@ -140,7 +140,24 @@ struct Sel : ISel {
   // conversion of a block, so the scheduler may overlap them
   Vec<u32> cvtSlots;
   u32 cvtNext = 0;
-  void prepare(Block*) override { cvtNext = 0; }
+  void prepare(Block* b) override {
+    cvtNext = 0;
+    // fold condbr of two integer compares (c1 & c2, c1 | c2) into two branches
+    Inst* t = b->term();
+    if (t && t->op == ::Op::CondBr) {
+      Inst* c = t->args[0];
+      if ((c->op == ::Op::And || c->op == ::Op::Or) && c->bb == b && !isVecTy(c->ty) && realUsers(c) == 1) {
+        Inst *c1 = c->args[0], *c2 = c->args[1];
+        if (c1 != c2 && isCmp(c1->op) && isCmp(c2->op) && c1->bb == b && c2->bb == b &&
+            !isVecTy(c1->args[0]->ty) && !isVecTy(c2->args[0]->ty) &&
+            realUsers(c1) == 1 && realUsers(c2) == 1) {
+          folded[c->id] = F_COND;
+          folded[c1->id] = F_COND;
+          folded[c2->id] = F_COND;
+        }
+      }
+    }
+  }
 
   // POWER8 moves between the register files, else they go through memory
   bool fmove() const { return !w32 && (M.features & FT_FMOVE); }
@@ -1029,6 +1046,23 @@ struct Sel : ISel {
         put(u);
       }
       b.imm = bit | (tr ? 0x10 : 0);
+    } else if (folded[c->id] && (c->op == ::Op::And || c->op == ::Op::Or)) {
+      bool isOr = c->op == ::Op::Or;
+      u32 bit;
+      bool tr, uns;
+      for (u32 k = 0; k < 2; k++) {
+        Inst* ck = c->args[k];
+        cond(ck->op, bit, tr, uns);
+        cmp(ck, uns, &bit);
+        if (!k) {
+          MInst b1 = mP(BC);
+          b1.sym = t->tgt[isOr ? 0 : 1]->id;
+          b1.imm = bit | ((tr == isOr) ? 0x10 : 0);
+          put(b1);
+        } else {
+          b.imm = bit | (tr ? 0x10 : 0);
+        }
+      }
     } else if (folded[c->id]) {
       u32 bit;
       bool tr, uns;
@@ -1473,6 +1507,29 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VSplat: {
+      if (isC(a) && t != IT_VF32 && t != IT_VF64) {
+        i64 c = k == 0 ? (i8)a->imm : k == 1 ? (i16)a->imm
+                                  : k == 2   ? (i32)a->imm
+                                             : a->imm;
+        if (k < 3 && c >= -16 && c <= 15) {
+          MInst m = mI((u16)(VSPLTISB + k), v(i), 0, c);
+          m.nu = 0;
+          put(m);
+          break;
+        }
+        if (k == 3 && (c == 0 || c == -1)) {
+          MInst m = mI(VSPLTISW, v(i), 0, c);
+          m.nu = 0;
+          put(m);
+          break;
+        }
+      }
+      if ((t == IT_VF32 || t == IT_VF64) && a->op == ::Op::Const && a->imm == 0) {
+        MInst m = mI(VSPLTISW, v(i), 0, 0);
+        m.nu = 0;
+        put(m);
+        break;
+      }
       u32 x = reg(a), tv = newV(RC_VEC);
       if (!vsx()) {
         // AltiVec: through an aligned stack slot, the word or single in
@@ -1747,7 +1804,7 @@ struct Sel : ISel {
     }
     case ::Op::MulHU: rr(w32 ? MULHWU : MULHDU, i, a, b); break;
     case ::Op::And:
-      if (notOperand(i))
+      if (folded[i->id] == F_COND || notOperand(i))
         break;
       if (isC(a))
         std::swap(a, b);
@@ -1762,7 +1819,7 @@ struct Sel : ISel {
       rr(AND, i, a, b);
       break;
     case ::Op::Or:
-      if (notOperand(i))
+      if (folded[i->id] == F_COND || notOperand(i))
         break;
       if (isC(a))
         std::swap(a, b);
