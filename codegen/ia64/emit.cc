@@ -228,7 +228,7 @@ IA64::IA64() {
   vec.unpack = true;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
   vec.caps[1] = VC_INT | VC_MUL | VC_WIDEN | VC_USAT;
-  vec.caps[2] = VC_INT | VC_MUL;
+  vec.caps[2] = VC_INT | VC_MUL | VC_WIDEN;
   vec.caps[4] = VC_FADD | VC_FMUL;
 }
 

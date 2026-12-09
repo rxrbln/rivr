@@ -3778,10 +3778,13 @@ IA-64 backend:
   the in-order groups and the pipelined values stay short.
 - Vectors for the loop vectorizer: 8 aligned bytes in general registers
   for byte, half and word lanes (`padd`, `psub`, `pmpyshr2` for half
-  products, word products from the three 16-bit products of each lane's
+  products, `pmpy2.r` for word products whose operands fit in signed 16
+  bits, otherwise word products from the three 16-bit products of each lane's
   halves, the cross ones of `b`'s halves swapped by `mux2`, summed into
   the high half and merged by `mix2.r`, `pshl`/`pshr` by constants for halves and words, splats by
-  `mux1 @brcst`, `mux2`, `unpack4.l`) and in float registers for f32 pairs
+  `mux1 @brcst`, `mux2`, `unpack4.l`, widening/narrowing on both 16- and
+  32-bit lanes with paired `pack2.uss` + `st8` / `mux2` + `unpack4.l` +
+  `pack2.uss` + `st4` stores) and in float registers for f32 pairs
   (`ldf8`/`stf8`, `fpma`/`fpms` with a pair of ones, `fpack` splats,
   `fpmerge.ns`); `ISel::cls` puts vector values in those classes.
 - Division has no instructions: the target's own helpers `__rv_fdiv`,
@@ -3802,7 +3805,15 @@ IA-64 backend:
   Conditional branches carry dynamic hints from block placement's static
   probabilities (`dptk` when taken at least half the time, else `dpnt`;
   CondBr `aux`), moves into branch registers for indirect calls, jumps
-  and returns are scheduled three cycles ahead of their branch.
+  and returns are scheduled six cycles ahead of their branch (Itanium 2's
+  BTA preparation distance), and straight-line unconditional jumps to
+  small loop-internal traces are fused into their predecessor so indirect
+  calls' descriptor loads and `mov b6` overlap with preceding work.
+  Compound `And`/`Or` compare trees and consecutive same-target
+  fallthrough branches emit parallel `cmp.or.andcm` compares (no WAW
+  stop bits in the same group), and superblocks rotate scratch predicate
+  pairs `p6/p7`..`p14/p15` across side-exit compares so independent
+  branches issue in parallel.
 - If-conversion after register allocation: a block ending in a branch
   whose side (a triangle) or two sides (a diamond) of at most 8
   instructions are reached only from it runs them under the branch's

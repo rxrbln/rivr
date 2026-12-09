@@ -969,7 +969,7 @@ struct Sel : ISel {
     return a;
   }
 
-  // pair consecutive 8-byte aligned narrowing u16->u8 vector stores into one pack2.uss + st8
+  // pair consecutive aligned narrowing u16->u8 (st8) and u32->u8 (st4) vector stores
   void prepare(Block* b) override {
     Inst* t = b->term();
     if (t && t->op == ::Op::CondBr && folded[t->args[0]->id] && parTree(t->args[0], t->args[0]->op, b))
@@ -979,9 +979,15 @@ struct Sel : ISel {
         markParTree(i->args[0], i->args[0]->op);
     vpSkip.clear();
     vpPair.clear();
+    auto pairable = [](Inst* s) {
+      if (s->dead || s->op != ::Op::VStore || s->size != 1 || isVecFloat(s->args[1]->ty) || !s->aux)
+        return false;
+      u32 lb = laneBytes(s->args[1]->ty);
+      return lb == 2 || lb == 4;
+    };
     bool any = false;
     for (Inst* i : b->insts)
-      if (!i->dead && i->op == ::Op::VStore && i->size == 1 && !isVecFloat(i->args[1]->ty) && laneBytes(i->args[1]->ty) == 2 && i->aux)
+      if (pairable(i))
         any = true;
     if (!any)
       return;
@@ -991,11 +997,12 @@ struct Sel : ISel {
     vpPair.fill(nullptr);
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* s1 = b->insts[k];
-      if (s1->dead || s1->op != ::Op::VStore || s1->size != 1 || isVecFloat(s1->args[1]->ty) || laneBytes(s1->args[1]->ty) != 2 || !s1->aux || vpSkip[s1->id])
+      if (!pairable(s1) || vpSkip[s1->id])
         continue;
+      u32 lb = laneBytes(s1->args[1]->ty), step = 8 / lb;
       i64 o1 = 0;
       Inst* b1 = splitAddr(s1->args[0], o1);
-      if (o1 & 7)
+      if (o1 & (2 * step - 1))
         continue;
       for (u32 j = k + 1; j < b->insts.n; j++) {
         Inst* s2 = b->insts[j];
@@ -1014,7 +1021,7 @@ struct Sel : ISel {
         i64 o2 = 0;
         Inst* b2 = splitAddr(s2->args[0], o2);
         if (b2 == b1) {
-          if (s2->size == 1 && !isVecFloat(s2->args[1]->ty) && laneBytes(s2->args[1]->ty) == 2 && o2 == o1 + 4) {
+          if (s2->size == 1 && !isVecFloat(s2->args[1]->ty) && laneBytes(s2->args[1]->ty) == lb && o2 == o1 + (i64)step) {
             vpSkip[s1->id] = 1;
             vpPair[s2->id] = s1;
           }
@@ -1150,6 +1157,23 @@ struct Sel : ISel {
         break;
       if (vpPair.n && vpPair[i->id]) {
         Inst* lo = vpPair[i->id];
+        if (laneBytes(b->ty) == 4) {
+          u32 v1 = reg(lo->args[1]), v2 = reg(b);
+          u32 m1 = newV(), m2 = newV(), c = newV(), mask = newV(), cm = newV(), p = newV();
+          put(mI(MUX2, m1, v1, 0x08));
+          put(mI(MUX2, m2, v2, 0x08));
+          MInst u = mR(UNPACKL, c, m2, m1);
+          u.imm = 2;
+          put(u);
+          li(mask, 0x00ff00ff00ff00ffll);
+          put(mR(AND, cm, c, mask));
+          put(mR(PACK2USS, p, cm, R0));
+          MInst st = mS(ST4, 0, p, 0);
+          addrMode(lo->args[0], st, 0, 4);
+          st.aux |= 16;
+          put(st);
+          break;
+        }
         u32 slo = packU8Src(lo->args[1]), shi = packU8Src(b), p = newV();
         put(mR(PACK2USS, p, slo, shi));
         MInst st = mS(ST8, 0, p, 0);
@@ -1204,6 +1228,23 @@ struct Sel : ISel {
     }
     case ::Op::Mul: {
       u32 ra = reg(a), rb = reg(b);
+      auto vecFitsS16 = [](Inst* x) {
+        switch (x->op) {
+        case ::Op::VSplat: return fitsS16(x->args[0]);
+        case ::Op::VLoad: return !isVecFloat(x->ty) && (x->size == 1 || (x->size == 2 && x->sign));
+        case ::Op::VUnpack: return x->size == 1 || (x->size == 2 && x->sign);
+        case ::Op::And:
+          return (x->args[0]->op == ::Op::VSplat && isC(x->args[0]->args[0]) && (u64)x->args[0]->args[0]->imm <= 0x7fff) ||
+                 (x->args[1]->op == ::Op::VSplat && isC(x->args[1]->args[0]) && (u64)x->args[1]->args[0]->imm <= 0x7fff);
+        case ::Op::ShrL: return isC(x->args[1]) && (x->args[1]->imm & 31) >= 17;
+        case ::Op::ShrA: return isC(x->args[1]) && (x->args[1]->imm & 31) >= 16;
+        default: return false;
+        }
+      };
+      if (vecFitsS16(a) && vecFitsS16(b)) {
+        put(mR(PMPY2R, v(i), ra, rb));
+        break;
+      }
       // word lanes: the low product's halves, the cross products of the
       // halves swapped, their sum into the high half by mix2.r
       u32 bs = newV(), lo = newV(), hi = newV(), cr = newV(), cd = newV(), s = newV(), t = newV();
