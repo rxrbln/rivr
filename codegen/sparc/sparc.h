@@ -114,6 +114,7 @@ enum Op : u16 {
   P_JR,  // jump to block sym / to register r[0]
   P_CALL,
   P_CALLR,  // call function sym / register r[0]; imm: V8 result size (unimp)
+  P_TAIL,   // sibling tail call to function sym; imm: RET_LEAF
   P_RET,
   P_ENTRY,  // imm: 1 leaf (no window), 2 V8 aggregate result (return + 12)
   // VIS 1 (V9): d, a, b of doubles; FNOT1 d, a; FZERO d; FPCMP d (an

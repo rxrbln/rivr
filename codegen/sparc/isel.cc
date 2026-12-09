@@ -498,15 +498,9 @@ struct Sel : ISel {
     return mI(P_FMV, d, fpReg(l), (ty == IT_F32 ? FMV_SINGLE : 0) | (l.reg & 1 ? FMV_ODDSRC : 0));
   }
 
-  void call(Inst* i) {
-    if (wideCall(i))
-      return;
-    const CallSig& g = callSig(i);
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
+  void packArgs(Inst* i, u32 first, Vec<u32>& av, Vec<u8>& aty) {
     // a value per location: V8 helper calls after the lowering pass floats
     // as their words (a double's low word location first)
-    Vec<u32> av;
-    Vec<u8> aty;
     for (u32 k = first; k < i->args.n; k++) {
       Inst* x = i->args[k];
       u32 r = reg(x);
@@ -527,6 +521,44 @@ struct Sel : ISel {
       av.push(hi);
       aty.push(IT_W);
     }
+  }
+  bool tailOk(Inst* i) override {
+    if (!v9 && f.sret)
+      return false;
+    if (M.features & FT_MULDIV64) {
+      std::string_view n = S(M.funcs[(u32)i->imm]->name);
+      if (n == "__muldi3" || n == "__divdi3" || n == "__moddi3" || n == "__udivdi3" || n == "__umoddi3")
+        return false;
+    }
+    return true;
+  }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    Vec<u8> aty;
+    packArgs(i, 0, av, aty);
+    MInst c = mP(P_TAIL);
+    c.sym = (u32)i->imm;
+    u32 written = 0;
+    for (u32 k = 0; k < av.n; k++) {
+      const ArgLoc& l = g.locs[k];
+      if (l.fp)
+        toFp(l, av[k], aty[k], written);
+      else
+        put(mI(P_MV, I0 + l.reg, av[k], 0));
+      c.aux |= locBit(l);
+    }
+    put(c);
+  }
+
+  void call(Inst* i) {
+    if (wideCall(i))
+      return;
+    const CallSig& g = callSig(i);
+    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
+    Vec<u32> av;
+    Vec<u8> aty;
+    packArgs(i, first, av, aty);
     const Vec<ArgLoc>& al = g.locs;
     if (g.argStack > mf.outArgs)
       mf.outArgs = g.argStack;

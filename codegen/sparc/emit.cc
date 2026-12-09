@@ -86,6 +86,7 @@ static const char* names[] = {
     "jmp",
     "call",
     "callr",
+    "tail",
     "ret",
     "entry",
     "fpadd16",
@@ -347,6 +348,7 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     clobber = true;
     break;
   case FLUSHW: clobber = true; break;
+  case P_TAIL:
   case P_RET:
     for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
       if (m.aux >> k & 1)
@@ -573,7 +575,7 @@ void SPARC::finalize(MFunc& f) {
       for (u32 j = 0; j < n; j++)
         if (m.r[j] >= I0 && m.r[j] <= I7 && (!(m.flags & MF_DBG) || dbgKind(m, j) == DK_REG))
           m.r[j] -= I0 - O0;
-      if (m.op == P_ENTRY || m.op == P_RET)
+      if (m.op == P_ENTRY || m.op == P_RET || m.op == P_TAIL)
         m.imm |= RET_LEAF;
     }
   if (leaf)
@@ -625,7 +627,7 @@ struct SparcEmitter : Emitter {
       return FILL_BEFORE | FILL_TARGET | FILL_FALL;
     if ((m.op == P_CALL || m.op == P_CALLR) && (m.imm & CALL_AGG))
       return 0;
-    if (m.op == P_RET && !(m.imm & RET_LEAF))
+    if (m.op == P_TAIL || (m.op == P_RET && !(m.imm & RET_LEAF)))
       return 0;
     return xfer(m) ? FILL_BEFORE : 0;
   }
@@ -1120,6 +1122,13 @@ struct SparcEmitter : Emitter {
       if (m.imm & CALL_AGG)
         b32((u32)m.imm & 0xfff);
       break;
+    case P_TAIL:
+      if (m.imm & RET_LEAF)
+        b32(f3(2, G1, 0x02, G0, O7));
+      reloc(REL_WDISP30, RS_FUNC, m.sym);
+      b32(1u << 30);
+      b32(m.imm & RET_LEAF ? f3(2, O7, 0x02, G0, G1) : f3(2, G0, 0x3d, G0, G0));
+      break;
     case P_RET: {
       i64 to = m.imm & RET_AGG ? 12 : 8;
       if (m.imm & RET_LEAF) {
@@ -1279,7 +1288,7 @@ const char* SPARC::regName(u32 r, char* buf) {
 u8 SPARC::symKind(u16 op) {
   if (op == P_J || op == BICC || op == CBCOND || op == P_LAB)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;
