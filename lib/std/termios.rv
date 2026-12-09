@@ -77,6 +77,16 @@ pub fn cfmakeraw(*Termios t) {
     t.c_cc[5] = 0;
 }
 
+// disable canonical input and echo while keeping OPOST and signals (pagers)
+pub fn cfmakecbreak(*Termios t) {
+    if (t.ppc)
+        t.c_lflag &= ~(PPC_ICANON | PPC_ECHO);
+    else
+        t.c_lflag &= ~(GEN_ICANON | GEN_ECHO);
+    t.c_cc[6] = 1;
+    t.c_cc[5] = 0;
+}
+
 // restore cooked canonical mode with echo, signals and CR->NL translation
 pub fn cfmakesane(*Termios t) {
     if t.ppc {

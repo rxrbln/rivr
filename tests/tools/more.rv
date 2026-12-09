@@ -17,19 +17,51 @@ struct Line {
     isize off, len;
 }
 
-fn split_lines(*String buf, bool squeeze, *Vec<Line> lines) {
-    lines.clear();
-    Lines it(buf.view());
-    Str s;
-    bool prev_blank = false;
-    while it.next(&s) {
-        bool blank = s.n == 0;
-        if (squeeze && blank && prev_blank)
-            continue;
-        prev_blank = blank;
-        Line ln = { .off = (s.p as usize - buf.c() as usize) as isize, .len = s.n };
-        lines.push(ln);
+struct Stream {
+    *Reader rd;
+    String buf;
+    Vec<Line> lines;
+    bool squeeze, prev_blank, eof;
+
+    fn bool read_one() {
+        if (eof)
+            return false;
+        Str ln;
+        while rd.line('\n', &ln) {
+            if (ln.n > 0 && ln.p[ln.n - 1] == '\n')
+                ln.n -= 1;
+            bool blank = ln.n == 0;
+            if (squeeze && blank && prev_blank)
+                continue;
+            prev_blank = blank;
+            isize off = buf.len();
+            buf.append(ln);
+            Line ent = { .off = off, .len = ln.n };
+            lines.push(ent);
+            return true;
+        }
+        eof = true;
+        false
     }
+
+    fn bool ensure(isize want) {
+        while lines.len() < want && read_one() {}
+        lines.len() >= want
+    }
+}
+
+fn isize visual_rows(*u8 p, isize len, isize cols) {
+    if (len <= 0 || cols <= 0)
+        return 1;
+    isize col = 0;
+    for (isize i = 0; i < len; i += 1) {
+        u8 c = p[i];
+        if (c == '\t')
+            col = (col + 8) & ~7;
+        else if (c != '\r')
+            col += 1;
+    }
+    if (col == 0) 1 else (col + cols - 1) / cols
 }
 
 fn bool parse_plus_line(*u8 s, *isize out) {
@@ -45,15 +77,16 @@ fn bool parse_plus_line(*u8 s, *isize out) {
     true
 }
 
-fn isize find_line(*String buf, *Vec<Line> lines, isize from, Str pat) {
+fn isize find_line(*Stream st, isize from, Str pat) {
     if (pat.n == 0)
         return -1;
-    *u8 p = buf.c();
-    for (isize i = from; i < lines.len(); i += 1) {
-        Line ln = lines.data()[i];
-        Str s(&p[ln.off], ln.len);
+    isize i = from;
+    while st.ensure(i + 1) {
+        Line ln = st.lines.data()[i];
+        Str s(&st.buf.c()[ln.off], ln.len);
         if (s.find(pat, 0) >= 0)
             return i;
+        i += 1;
     }
     -1
 }
@@ -81,12 +114,10 @@ fn bool read_prompt_line(i64 tty, *String out) {
     false
 }
 
-fn page_file(*String buf, *Vec<Line> lines, *u8 label, bool multi, isize rows, isize start_line,
-        bool prompt_help, bool clear_page, i64 tty, bool interactive) {
+fn page_stream(i64 fd, *u8 label, bool multi, isize rows, isize cols, isize start_line,
+        bool squeeze, bool prompt_help, bool clear_page, i64 tty, bool interactive) {
+    Reader rd(fd);
     Writer bw(1);
-    *u8 p = buf.c();
-    isize total = lines.len();
-    isize pos = if (start_line < total) start_line else total;
 
     if !interactive {
         if multi {
@@ -94,16 +125,36 @@ fn page_file(*String buf, *Vec<Line> lines, *u8 label, bool multi, isize rows, i
             bw.put(label);
             bw.put("\n::::::::::::::\n");
         }
-        for (isize i = pos; i < total; i += 1) {
-            Line ln = lines.data()[i];
-            bw.put(&p[ln.off], ln.len);
-            bw.byte('\n');
+        Str ln;
+        isize idx = 0;
+        bool prev_blank = false;
+        while rd.line('\n', &ln) {
+            if (ln.n > 0 && ln.p[ln.n - 1] == '\n')
+                ln.n -= 1;
+            bool blank = ln.n == 0;
+            if (squeeze && blank && prev_blank)
+                continue;
+            prev_blank = blank;
+            if idx >= start_line {
+                bw.put(ln);
+                bw.byte('\n');
+            }
+            idx += 1;
         }
         bw.flush();
         return;
     }
 
+    Stream st;
+    st.rd = &rd;
+    st.squeeze = squeeze;
+
     isize page = if (rows > 2) rows - 1 else 1;
+    isize pos = start_line;
+    st.ensure(pos + 1);
+    if (pos > st.lines.len())
+        pos = st.lines.len();
+
     String last_pat;
     if multi {
         bw.put("::::::::::::::\n");
@@ -113,30 +164,41 @@ fn page_file(*String buf, *Vec<Line> lines, *u8 label, bool multi, isize rows, i
     }
 
     isize step = page;
-    while pos < total {
+    while st.ensure(pos + 1) {
         if (clear_page)
             bw.put("\x1b[H\x1b[2J");
-        isize end = pos + step;
-        if (end > total)
-            end = total;
-        for (isize i = pos; i < end; i += 1) {
-            Line ln = lines.data()[i];
-            bw.put(&p[ln.off], ln.len);
+        isize drawn = 0;
+        while st.ensure(pos + 1) {
+            Line ln = st.lines.data()[pos];
+            isize vr = visual_rows(&st.buf.c()[ln.off], ln.len, cols);
+            if (drawn > 0 && drawn + vr > step)
+                break;
+            bw.put(&st.buf.c()[ln.off], ln.len);
             bw.byte('\n');
+            pos += 1;
+            drawn += vr;
+            if (drawn >= step)
+                break;
         }
-        pos = end;
         bw.flush();
-        if (pos >= total)
+        if (!st.ensure(pos + 1))
             break;
 
         while true {
-            isize pct = if (total > 0) pos * 100 / total else 100;
             String prompt;
-            if (prompt_help)
-                fmt(&prompt, "\x1b[7m--More--(%d%%) [Press space to continue, 'q' to quit.]\x1b[0m",
-                    pct as i64);
-            else
-                fmt(&prompt, "\x1b[7m--More--(%d%%)\x1b[0m", pct as i64);
+            if st.eof && st.lines.len() > 0 {
+                isize pct = pos * 100 / st.lines.len();
+                if (prompt_help)
+                    fmt(&prompt,
+                        "\x1b[7m--More--(%d%%) [Press space to continue, 'q' to quit.]\x1b[0m",
+                        pct as i64);
+                else
+                    fmt(&prompt, "\x1b[7m--More--(%d%%)\x1b[0m", pct as i64);
+            } else if prompt_help {
+                prompt.append("\x1b[7m--More-- [Press space to continue, 'q' to quit.]\x1b[0m");
+            } else {
+                prompt.append("\x1b[7m--More--\x1b[0m");
+            }
             write(1, prompt.c(), prompt.len() as i64);
 
             u8 ch = 0;
@@ -174,7 +236,7 @@ fn page_file(*String buf, *Vec<Line> lines, *u8 label, bool multi, isize rows, i
                 String pat;
                 if read_prompt_line(tty, &pat) && pat.len() > 0 {
                     last_pat.assign(pat.view());
-                    isize hit = find_line(buf, lines, pos, last_pat.view());
+                    isize hit = find_line(&st, pos, last_pat.view());
                     put("\r\x1b[K");
                     if hit >= 0 {
                         pos = if (hit > 2) hit - 2 else 0;
@@ -188,7 +250,7 @@ fn page_file(*String buf, *Vec<Line> lines, *u8 label, bool multi, isize rows, i
                     put("\r\x1b[K");
                 }
             } else if ch == 'n' && last_pat.len() > 0 {
-                isize hit = find_line(buf, lines, pos, last_pat.view());
+                isize hit = find_line(&st, pos, last_pat.view());
                 if hit >= 0 {
                     pos = if (hit > 2) hit - 2 else 0;
                     step = page;
@@ -224,10 +286,14 @@ pub fn isize main(isize argc, **u8 argv) {
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
-    isize rows = 24;
+    isize rows = 24, cols = 80;
     Winsize ws;
-    if (winsize(1, &ws) && ws.ws_row > 1)
-        rows = ws.ws_row as isize;
+    if winsize(1, &ws) {
+        if (ws.ws_row > 1)
+            rows = ws.ws_row as isize;
+        if (ws.ws_col > 1)
+            cols = ws.ws_col as isize;
+    }
     if (o.num_lines > 0)
         rows = o.num_lines as isize;
 
@@ -256,9 +322,9 @@ pub fn isize main(isize argc, **u8 argv) {
             close_tty = tty >= 0;
         }
         if tty >= 0 && tcgetattr(tty, &orig) == 0 {
-            Termios raw = orig;
-            cfmakeraw(&raw);
-            tcsetattr(tty, &raw);
+            Termios cbreak = orig;
+            cfmakecbreak(&cbreak);
+            tcsetattr(tty, &cbreak);
             raw_on = true;
         } else {
             interactive = false;
@@ -273,13 +339,8 @@ pub fn isize main(isize argc, **u8 argv) {
 
     isize rc = 0;
     if files.len() == 0 {
-        String buf;
-        Vec<Line> lines;
-        Reader rd(0);
-        rd.read_all(&buf);
-        split_lines(&buf, o.squeeze, &lines);
-        page_file(&buf, &lines, "", false, rows, start_line, o.prompt_help, o.clear_page, tty,
-            interactive);
+        page_stream(0, "", false, rows, cols, start_line, o.squeeze, o.prompt_help, o.clear_page,
+            tty, interactive);
     } else {
         bool multi = files.len() > 1;
         for (isize i = 0; i < files.len(); i += 1) {
@@ -290,14 +351,9 @@ pub fn isize main(isize argc, **u8 argv) {
                 rc = 1;
                 continue;
             }
-            String buf;
-            Vec<Line> lines;
-            Reader rd(fd);
-            rd.read_all(&buf);
-            close(fd);
-            split_lines(&buf, o.squeeze, &lines);
-            page_file(&buf, &lines, path, multi, rows, if (i == 0) start_line else 0, o.prompt_help,
-                o.clear_page, tty, interactive);
+            defer close(fd);
+            page_stream(fd, path, multi, rows, cols, if (i == 0) start_line else 0, o.squeeze,
+                o.prompt_help, o.clear_page, tty, interactive);
         }
     }
     rc
