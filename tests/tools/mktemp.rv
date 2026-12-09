@@ -1,0 +1,131 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/mktemp.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// mktemp: create a temporary file or directory, as GNU mktemp
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+const i64 O_EXCL = 0x80;
+
+struct Opts {
+    bool dir, dry_run, quiet;
+    *u8 tmpdir;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'd', "directory", null, Kind.Flag, { .flag = &o.dir }, "create a directory, not a file" },
+    { 'p', "tmpdir", "DIR", Kind.Str, { .str = &o.tmpdir }, "interpret TEMPLATE relative to DIR" },
+    { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet },
+    "suppress diagnostics about file/dir-creation failure" },
+    { 'u', "dry-run", null, Kind.Flag, { .flag = &o.dry_run },
+    "do not create anything; merely print a name (unsafe)" },
+];
+
+fn *u8 find_env(**u8 envp, *u8 key) {
+    isize n = strlen(key) as isize;
+    for (isize i = 0; envp[i] != null; i += 1) {
+        *u8 e = envp[i];
+        if (mem_eq(e, key, n) && e[n] == '=')
+            return &e[n + 1];
+    }
+    null
+}
+
+fn u64 next_rand(*u64 state) {
+    u64 x = *state + 0x9e3779b97f4a7c15;
+    *state = x;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb;
+    x ^ (x >> 31)
+}
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    Args a("mktemp", "[OPTION]... [TEMPLATE]",
+        "Create a temporary file or directory, safely, and print its name.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands > 1)
+        usage_error("too many templates");
+
+    String path;
+    if a.operands == 0 {
+        *u8 dir = o.tmpdir;
+        if (dir == null)
+            dir = find_env(envp, "TMPDIR");
+        if (dir == null || dir[0] == 0)
+            dir = "/tmp";
+        path.append_c(dir);
+        if (path.len() > 0 && path.at(path.len() - 1) != '/')
+            path.push('/');
+        path.append_c("tmp.XXXXXXXXXX");
+    } else {
+        *u8 tmpl = a.operand(0);
+        if o.tmpdir != null && tmpl[0] != '/' {
+            path.append_c(o.tmpdir);
+            if (path.len() > 0 && path.at(path.len() - 1) != '/')
+                path.push('/');
+        }
+        path.append_c(tmpl);
+    }
+
+    isize xend = path.len(), xstart = xend;
+    while (xstart > 0 && path.at(xstart - 1) == 'X')
+        xstart -= 1;
+    if xend - xstart < 3 {
+        if (!o.quiet)
+            fprintf(2, "mktemp: too few X's in template '%s'\n", path.c());
+        return 1;
+    }
+
+    i64 sec = 0, nsec = 0;
+    clock_gettime(CLOCK_REALTIME, &sec, &nsec);
+    u64 seed = (sec as u64 << 32) ^ nsec as u64 ^ (syscall(NR_GETPID) as u64 * 0x9e3779b9);
+    *u8 chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+    for (isize attempt = 0; attempt < 100; attempt += 1) {
+        *u8 p = path.c();
+        for (isize i = xstart; i < xend; i += 1)
+            p[i] = chars[(next_rand(&seed) % 62) as isize];
+
+        if o.dry_run {
+            Stat st;
+            if lstat(p, &st) == -2 {
+                print(p);
+                return 0;
+            }
+            continue;
+        }
+        if o.dir {
+            i64 r = mkdir(p, 0x1c0);
+            if r == 0 {
+                print(p);
+                return 0;
+            }
+            if (r == -17)
+                continue;
+            if (!o.quiet)
+                fprintf(2, "mktemp: failed to create directory via template '%s': %s\n", p,
+                    strerror(r));
+            return 1;
+        }
+        i64 fd = open(p, O_RDWR | O_CREAT | O_EXCL, 0x180);
+        if fd >= 0 {
+            close(fd);
+            print(p);
+            return 0;
+        }
+        if (fd == -17)
+            continue;
+        if (!o.quiet)
+            fprintf(2, "mktemp: failed to create file via template '%s': %s\n", p, strerror(fd));
+        return 1;
+    }
+
+    if (!o.quiet)
+        fprintf(2, "mktemp: failed to create unique name\n");
+    1
+}

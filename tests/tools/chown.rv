@@ -1,0 +1,157 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/chown.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// chown: change file owner and group, as POSIX and GNU chown
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool recursive, no_deref;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'h', "no-dereference", null, Kind.Flag, { .flag = &o.no_deref },
+    "affect symbolic links instead of any referenced file" },
+    { 'R', "recursive", null, Kind.Flag, { .flag = &o.recursive },
+    "operate on files and directories recursively" },
+];
+
+fn u32, bool parse_u32(Str s) {
+    if (s.n == 0)
+        return 0, false;
+    u32 v = 0;
+    for (isize i = 0; i < s.n; i += 1) {
+        if (s.p[i] < '0' || s.p[i] > '9')
+            return 0, false;
+        v = v * 10 + (s.p[i] - '0') as u32;
+    }
+    return v, true;
+}
+
+// look up name in colon-delimited /etc/passwd or /etc/group (field 2 is id)
+fn u32, bool lookup_etc(*u8 file, Str name) {
+    i64 fd = open(file, O_RDONLY, 0);
+    if (fd < 0)
+        return 0, false;
+    Reader r(fd);
+    Str line;
+    while r.line('\n', &line) {
+        isize c1 = line.find_byte(':', 0);
+        if (c1 < 0)
+            continue;
+        Str field0 = line.slice(0, c1);
+        if (!field0.eq(name))
+            continue;
+        isize c2 = line.find_byte(':', c1 + 1);
+        if (c2 < 0)
+            continue;
+        isize c3 = line.find_byte(':', c2 + 1);
+        if (c3 < 0)
+            c3 = line.n;
+        u32 id, bool ok = parse_u32(line.slice(c2 + 1, c3));
+        close(fd);
+        return id, ok;
+    }
+    close(fd);
+    return 0, false;
+}
+
+fn u32, bool resolve_id(*u8 file, Str s) {
+    u32 id, bool ok = parse_u32(s);
+    if (ok)
+        return id, true;
+    lookup_etc(file, s)
+}
+
+fn bool is_dots(*u8 name) {
+    name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))
+}
+
+fn bool chown_path(*u8 path, u32 uid, u32 gid, bool top) {
+    bool nofollow = o.no_deref || !top;
+    i64 r = if (nofollow) lchown(path, uid, gid) else chown(path, uid, gid);
+    if r < 0 {
+        fprintf(2, "chown: changing ownership of '%s': %s\n", path, strerror(r));
+        return false;
+    }
+    if (!o.recursive)
+        return true;
+
+    Stat st;
+    i64 sr = if (o.no_deref || !top) lstat(path, &st) else stat(path, &st);
+    if (sr < 0 || !st.is_dir())
+        return true;
+
+    bool ok = true;
+    Dir d(path);
+    if !d.ok() {
+        fprintf(2, "chown: cannot open directory '%s': %s\n", path, strerror(d.err));
+        return false;
+    }
+    Vec<*u8> names;
+    *u8 name = null;
+    u8 dtype = 0;
+    while d.next(&name, &dtype) {
+        if (is_dots(name))
+            continue;
+        isize n = strlen(name) as isize;
+        *u8 copy = alloc(n as i64 + 1);
+        mem_copy(copy, name, n + 1);
+        names.push(copy);
+    }
+    String child;
+    for (isize i = 0; i < names.len(); i += 1) {
+        *u8 entry = *names.at(i);
+        child.clear();
+        child.append_c(path);
+        if (child.len() > 0 && child.at(child.len() - 1) != '/')
+            child.push('/');
+        child.append_c(entry);
+        free(entry);
+        if (!chown_path(child.c(), uid, gid, false))
+            ok = false;
+    }
+    ok
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("chown", "[OPTION]... [OWNER][:[GROUP]] FILE...",
+        "Change the owner and/or group of each FILE to OWNER and/or GROUP.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing operand");
+    if (a.operands == 1)
+        usage_error("missing operand after '%s'", a.operand(0));
+
+    Str spec(a.operand(0));
+    u32 uid = ~0 as u32, gid = ~0 as u32;
+    isize col = spec.find_byte(':', 0);
+    Str ustr = spec;
+    Str gstr("", 0);
+    if col >= 0 {
+        ustr = spec.slice(0, col);
+        gstr = spec.from(col + 1);
+    }
+    if ustr.n > 0 {
+        bool ok;
+        uid, ok = resolve_id("/etc/passwd", ustr);
+        if (!ok)
+            fail("invalid user: '%s'", a.operand(0));
+    }
+    if gstr.n > 0 {
+        bool ok;
+        gid, ok = resolve_id("/etc/group", gstr);
+        if (!ok)
+            fail("invalid group: '%s'", a.operand(0));
+    }
+
+    isize rc = 0;
+    for (isize i = 1; i < a.operands; i += 1)
+        if (!chown_path(a.operand(i), uid, gid, true))
+            rc = 1;
+    rc
+}

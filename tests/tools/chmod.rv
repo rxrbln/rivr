@@ -1,0 +1,204 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/fs.rv
+// driver: tests/tools/chmod.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// chmod: change file mode bits, as POSIX and GNU chmod
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Opts {
+    bool recursive;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'R', "recursive", null, Kind.Flag, { .flag = &o.recursive },
+    "change files and directories recursively" },
+];
+
+fn u32, bool parse_octal(*u8 s) {
+    if (s[0] == 0)
+        return 0, false;
+    u32 v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '7')
+            return 0, false;
+        v = v * 8 + (s[i] - '0') as u32;
+    }
+    return v, true;
+}
+
+// apply octal or comma-separated symbolic mode spec ([ugoa]*[+-=][rwxX]+)
+fn u32, bool apply_mode(*u8 spec, u32 cur, bool is_dir) {
+    u32 oct, bool is_oct = parse_octal(spec);
+    if (is_oct)
+        return oct, true;
+
+    u32 mode = cur & 0xfff;
+    isize i = 0;
+    while true {
+        u32 who = 0;
+        while true {
+            u8 c = spec[i];
+            if (c == 'u')
+                who |= 0x1c0;
+            else if (c == 'g')
+                who |= 0x38;
+            else if (c == 'o')
+                who |= 0x7;
+            else if (c == 'a')
+                who |= 0x1ff;
+            else
+                break;
+            i += 1;
+        }
+        if (who == 0)
+            who = 0x1ff;
+
+        bool had_op = false;
+        while spec[i] == '+' || spec[i] == '-' || spec[i] == '=' {
+            had_op = true;
+            u8 op = spec[i];
+            i += 1;
+            u32 perm = 0;
+            while true {
+                u8 c = spec[i];
+                if c == 'r' {
+                    perm |= 0x124;
+                } else if c == 'w' {
+                    perm |= 0x92;
+                } else if c == 'x' {
+                    perm |= 0x49;
+                } else if c == 'X' {
+                    if (is_dir || (cur & 0x49) != 0)
+                        perm |= 0x49;
+                } else {
+                    break;
+                }
+                i += 1;
+            }
+            if (op == '+')
+                mode |= perm & who;
+            else if (op == '-')
+                mode &= ~(perm & who);
+            else
+                mode = (mode & ~who) | (perm & who);
+        }
+        if (!had_op)
+            return 0, false;
+        if (spec[i] == 0)
+            break;
+        if (spec[i] != ',')
+            return 0, false;
+        i += 1;
+    }
+    return mode, true;
+}
+
+fn bool is_dots(*u8 name) {
+    name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))
+}
+
+fn bool chmod_path(*u8 path, *u8 spec, bool top) {
+    Stat st;
+    i64 sr = if (top) stat(path, &st) else lstat(path, &st);
+    if sr < 0 {
+        fprintf(2, "chmod: cannot access '%s': %s\n", path, strerror(sr));
+        return false;
+    }
+    if (!top && st.is_link())
+        return true;
+
+    u32 nm, bool ok_m = apply_mode(spec, st.mode, st.is_dir());
+    if (!ok_m)
+        fail("invalid mode: '%s'", spec);
+
+    bool ok = true;
+    i64 r = chmod(path, nm as i64);
+    if r < 0 {
+        fprintf(2, "chmod: changing permissions of '%s': %s\n", path, strerror(r));
+        ok = false;
+    }
+
+    if o.recursive && st.is_dir() {
+        Dir d(path);
+        if !d.ok() {
+            fprintf(2, "chmod: cannot open directory '%s': %s\n", path, strerror(d.err));
+            return false;
+        }
+        Vec<*u8> names;
+        *u8 name = null;
+        u8 dtype = 0;
+        while d.next(&name, &dtype) {
+            if (is_dots(name))
+                continue;
+            isize n = strlen(name) as isize;
+            *u8 copy = alloc(n as i64 + 1);
+            mem_copy(copy, name, n + 1);
+            names.push(copy);
+        }
+        String child;
+        for (isize i = 0; i < names.len(); i += 1) {
+            *u8 entry = *names.at(i);
+            child.clear();
+            child.append_c(path);
+            if (child.len() > 0 && child.at(child.len() - 1) != '/')
+                child.push('/');
+            child.append_c(entry);
+            free(entry);
+            if (!chmod_path(child.c(), spec, false))
+                ok = false;
+        }
+    }
+    ok
+}
+
+fn bool is_neg_mode(*u8 s) {
+    if (s[0] != '-' || s[1] == 0)
+        return false;
+    for (isize i = 1; s[i] != 0; i += 1) {
+        u8 c = s[i];
+        if (c != 'r' && c != 'w' && c != 'x' && c != 'X')
+            return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    // stop option parsing before a bare symbolic mode such as "-x"
+    isize opt_end = argc;
+    for (isize i = 1; i < argc; i += 1) {
+        if (argv[i][0] == '-' && argv[i][1] == '-' && argv[i][2] == 0)
+            break;
+        if is_neg_mode(argv[i]) {
+            opt_end = i;
+            break;
+        }
+    }
+
+    Args a("chmod", "[OPTION]... MODE[,MODE]... FILE...", "Change the mode of each FILE to MODE.",
+        &OPTS[0], countof(OPTS));
+    a.parse(opt_end, argv);
+
+    Vec<*u8> ops;
+    for (isize i = 0; i < a.operands; i += 1)
+        ops.push(a.operand(i));
+    for (isize i = opt_end; i < argc; i += 1)
+        ops.push(argv[i]);
+
+    if (ops.len() == 0)
+        usage_error("missing operand");
+    if (ops.len() == 1)
+        usage_error("missing operand after '%s'", *ops.at(0));
+
+    *u8 spec = *ops.at(0);
+    u32 check, bool valid = apply_mode(spec, 0, false);
+    if (!valid || check > 0xffff)
+        fail("invalid mode: '%s'", spec);
+
+    isize rc = 0;
+    for (isize i = 1; i < ops.len(); i += 1)
+        if (!chmod_path(*ops.at(i), spec, true))
+            rc = 1;
+    rc
+}

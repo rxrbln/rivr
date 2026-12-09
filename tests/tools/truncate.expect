@@ -1,0 +1,14 @@
+== shrink to 4
+-- exit 0 size=4 content=0123
+== extend +6
+-- exit 0 size=10
+== shrink -3
+-- exit 0 size=7
+== suffix 2K
+-- exit 0 size=2048
+== -c missing
+-- exit 0 exists=no
+== -r reference
+-- exit 0 size=6
+== missing size/ref
+-- exit 1

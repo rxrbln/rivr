@@ -1,0 +1,12 @@
+== create new file
+-- exit 0 exists=yes
+== -c does not create
+-- exit 0 exists=no
+== -d @epoch
+-- exit 0 mtime=1700000000
+== -r reference
+-- exit 0 mtime=1700000000
+== -t stamp
+-- exit 0 mtime=1704164645
+== missing operand
+-- exit 1

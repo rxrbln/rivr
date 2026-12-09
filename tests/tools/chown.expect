@@ -1,0 +1,12 @@
+== numeric uid:gid
+-- exit 0 same=yes
+== numeric :gid
+-- exit 0 same=yes
+== name user:group
+-- exit 0 same=yes
+== -h symlink
+-- exit 0 same=yes
+== -R recursive
+-- exit 0 same=yes
+== missing file fails
+-- exit 1

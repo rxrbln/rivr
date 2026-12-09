@@ -1,0 +1,10 @@
+== file in -p DIR
+-- exit 0 file=yes mode=600 base=tmp.OK
+== -d dir with template
+-- exit 0 dir=yes mode=700 len=10
+== -u dry run
+-- exit 0 exists=no len=11
+== missing parent fails quietly (-q)
+-- exit 1 out=[]
+== too few X fails
+-- exit 1

@@ -1,0 +1,16 @@
+== octal 0755
+-- exit 0 mode=755
+== octal 640
+-- exit 0 mode=640
+== symbolic u+x,g+w,o=r
+-- exit 0 mode=764
+== symbolic a-w
+-- exit 0 mode=544
+== bare -x
+-- exit 0 mode=444
+== -R recursive with u+X
+-- exit 0 tree=750 sub=750 a=640 b=640
+== invalid mode fails
+-- exit 1
+== missing file fails
+-- exit 1
