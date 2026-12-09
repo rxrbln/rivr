@@ -206,9 +206,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
         Vec<isize> offs, lens;
         *u8 name = null;
         u8 dtype = 0;
-        while d.next(&name, &dtype) {
-            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-                continue;
+        while d.next_entry(&name, &dtype) {
             isize off = pool.len(), nlen = strlen(name) as isize;
             pool.append_bytes(name, nlen);
             pool.push(0);

@@ -387,9 +387,7 @@ fn glob_dir_recurse(*u8 dir, *u8 pat, isize pn, *Vec<*u8> out) {
     Vec<*u8> names;
     *u8 name = null;
     u8 dtype = 0;
-    while d.next(&name, &dtype) {
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-            continue;
+    while d.next_entry(&name, &dtype) {
         if (name[0] == '.' && seg[0] != '.')
             continue;
         if (glob_match(seg, segn, name, strlen(name) as isize))
@@ -409,8 +407,7 @@ fn glob_dir_recurse(*u8 dir, *u8 pat, isize pn, *Vec<*u8> out) {
                 next.push('/');
                 rest_start += 1;
             }
-            Stat st;
-            if stat(next.c(), &st) == 0 && st.is_dir() {
+            if is_dir(next.c()) {
                 if (rest_start >= pn)
                     out.push(dup_bytes(next.c(), next.len()));
                 else

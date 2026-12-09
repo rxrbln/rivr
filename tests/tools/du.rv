@@ -69,10 +69,6 @@ fn emit_size(*Writer w, u64 units, *u8 path) {
     w.byte('\n');
 }
 
-fn bool is_dots(*u8 name) {
-    name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))
-}
-
 fn u64, bool walk(*Writer w, *u8 path, isize depth) {
     Stat st;
     i64 sr = lstat(path, &st);
@@ -92,9 +88,7 @@ fn u64, bool walk(*Writer w, *u8 path, isize depth) {
             Vec<*u8> names;
             *u8 name = null;
             u8 dtype = 0;
-            while d.next(&name, &dtype) {
-                if (is_dots(name))
-                    continue;
+            while d.next_entry(&name, &dtype) {
                 isize n = strlen(name) as isize;
                 *u8 copy = alloc(n as i64 + 1);
                 mem_copy(copy, name, n + 1);
@@ -104,10 +98,7 @@ fn u64, bool walk(*Writer w, *u8 path, isize depth) {
             for (isize i = 0; i < names.len(); i += 1) {
                 *u8 entry = *names.at(i);
                 child.clear();
-                child.append_c(path);
-                if (child.len() > 0 && child.at(child.len() - 1) != '/')
-                    child.push('/');
-                child.append_c(entry);
+                path_join(&child, path, entry);
                 free(entry);
                 u64 sub, bool sub_ok = walk(w, child.c(), depth + 1);
                 sum += sub;

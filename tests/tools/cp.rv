@@ -40,15 +40,6 @@ fn Str base_name(*u8 path) {
     s.slice(start, end)
 }
 
-fn bool is_dots(*u8 name) {
-    name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))
-}
-
-fn bool is_dir(*u8 path) {
-    Stat st;
-    stat(path, &st) == 0 && st.is_dir()
-}
-
 fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     i64 sfd = open(src, O_RDONLY, 0);
     if sfd < 0 {
@@ -149,9 +140,7 @@ fn bool copy_path(*u8 src, *u8 dst) {
         Vec<*u8> names;
         *u8 name = null;
         u8 dtype = 0;
-        while d.next(&name, &dtype) {
-            if (is_dots(name))
-                continue;
+        while d.next_entry(&name, &dtype) {
             isize n = strlen(name) as isize;
             *u8 copy = alloc(n as i64 + 1);
             mem_copy(copy, name, n + 1);
@@ -163,15 +152,9 @@ fn bool copy_path(*u8 src, *u8 dst) {
         for (isize i = 0; i < names.len(); i += 1) {
             *u8 entry = *names.at(i);
             sc.clear();
-            sc.append_c(src);
-            if (sc.len() > 0 && sc.at(sc.len() - 1) != '/')
-                sc.push('/');
-            sc.append_c(entry);
+            path_join(&sc, src, entry);
             dc.clear();
-            dc.append_c(dst);
-            if (dc.len() > 0 && dc.at(dc.len() - 1) != '/')
-                dc.push('/');
-            dc.append_c(entry);
+            path_join(&dc, dst, entry);
             free(entry);
             if (!copy_path(sc.c(), dc.c()))
                 ok = false;
@@ -213,10 +196,7 @@ fn isize main(isize argc, **u8 argv) {
     for (isize i = 0; i < a.operands - 1; i += 1) {
         *u8 src = a.operand(i);
         dst.clear();
-        dst.append_c(last);
-        if (dst.len() > 0 && dst.at(dst.len() - 1) != '/')
-            dst.push('/');
-        dst.append(base_name(src));
+        path_join(&dst, last, base_name(src));
         if (!copy_path(src, dst.c()))
             rc = 1;
     }

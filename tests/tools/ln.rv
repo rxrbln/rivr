@@ -35,11 +35,6 @@ fn Str base_name(*u8 path) {
     s.slice(start, end)
 }
 
-fn bool is_dir(*u8 path) {
-    Stat st;
-    stat(path, &st) == 0 && st.is_dir()
-}
-
 fn bool make_link(*u8 src, *u8 dst) {
     if o.force {
         i64 u = unlink(dst);
@@ -82,10 +77,7 @@ fn isize main(isize argc, **u8 argv) {
     for (isize i = 0; i < a.operands - 1; i += 1) {
         *u8 src = a.operand(i);
         dst.clear();
-        dst.append_c(last);
-        if (dst.len() > 0 && dst.at(dst.len() - 1) != '/')
-            dst.push('/');
-        dst.append(base_name(src));
+        path_join(&dst, last, base_name(src));
         if (!make_link(src, dst.c()))
             rc = 1;
     }

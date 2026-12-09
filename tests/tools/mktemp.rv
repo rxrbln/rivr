@@ -65,18 +65,13 @@ fn isize main(isize argc, **u8 argv) {
             dir = find_env(envp, "TMPDIR");
         if (dir == null || dir[0] == 0)
             dir = "/tmp";
-        path.append_c(dir);
-        if (path.len() > 0 && path.at(path.len() - 1) != '/')
-            path.push('/');
-        path.append_c("tmp.XXXXXXXXXX");
+        path_join(&path, dir, "tmp.XXXXXXXXXX");
     } else {
         *u8 tmpl = a.operand(0);
-        if o.tmpdir != null && tmpl[0] != '/' {
-            path.append_c(o.tmpdir);
-            if (path.len() > 0 && path.at(path.len() - 1) != '/')
-                path.push('/');
-        }
-        path.append_c(tmpl);
+        if (o.tmpdir != null && tmpl[0] != '/')
+            path_join(&path, o.tmpdir, tmpl);
+        else
+            path.append(tmpl);
     }
 
     isize xend = path.len(), xstart = xend;

@@ -254,10 +254,6 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
     }
 }
 
-fn bool is_dots(*u8 name) {
-    name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))
-}
-
 fn *u8 dup_str(*u8 s) {
     isize n = strlen(s) as isize;
     *u8 p = alloc(n as i64 + 1);
@@ -284,10 +280,7 @@ fn bool list_dir(*Writer w, *u8 path) {
                 continue;
         }
         full.clear();
-        full.append_c(path);
-        if (full.len() > 0 && full.at(full.len() - 1) != '/')
-            full.push('/');
-        full.append_c(name);
+        path_join(&full, path, name);
         Entry e;
         e.name = dup_str(name);
         e.path = dup_str(full.c());

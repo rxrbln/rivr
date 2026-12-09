@@ -96,6 +96,13 @@ pub fn path_join(*String out, *u8 dir, *u8 name) {
     out.append(name);
 }
 
+pub fn path_join(*String out, *u8 dir, Str name) {
+    out.append(dir);
+    if (out.len() > 0 && out.at(out.len() - 1) != '/')
+        out.push('/');
+    out.append(name);
+}
+
 pub fn i64 mkdir(*u8 path, i64 mode) return syscall(NR_MKDIRAT, AT_FDCWD, path, mode);
 
 pub fn i64 chmod(*u8 path, i64 mode) return syscall(NR_FCHMODAT, AT_FDCWD, path, mode, 0);
