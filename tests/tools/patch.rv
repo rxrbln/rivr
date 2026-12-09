@@ -1,0 +1,550 @@
+// flags: lib/std/string.rv lib/std/vector.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/patch.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// patch: apply a unified or normal diff to a file, as POSIX and GNU patch
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Line {
+    isize off, len;
+    bool has_nl, from_patch;
+}
+
+struct Hunk {
+    isize old_start, old_count, new_start, new_count;
+    isize old_off, old_len, new_off, new_len;
+}
+
+struct FilePatch {
+    isize old_off, old_len, new_off, new_len;
+    isize hunk_off, hunk_len;
+}
+
+struct PatchData {
+    String buf;
+    Vec<Line> lines;
+    Vec<Line> old_lines, new_lines;
+    Vec<Hunk> hunks;
+    Vec<FilePatch> files;
+}
+
+struct Opts {
+    i64 strip;
+    bool reverse, silent, forward, unified, normal;
+    *u8 input, output, reject;
+}
+
+fn bool is_dash(*u8 s) return s != null && s[0] == '-' && s[1] == 0;
+
+fn Str line_str(*String target_buf, *String patch_buf, *Line ln) {
+    *u8 base = if (ln.from_patch) patch_buf.c() else target_buf.c();
+    Str s(&base[ln.off], ln.len);
+    s
+}
+
+fn bool line_eq(*String tbuf, *String pbuf, *Line a, *Line b) {
+    Str sa = line_str(tbuf, pbuf, a), sb = line_str(tbuf, pbuf, b);
+    sa.eq(sb)
+}
+
+fn split_lines(*String buf, bool from_patch, *Vec<Line> out) {
+    *u8 p = buf.c();
+    isize n = buf.len(), i = 0;
+    while i < n {
+        isize st = i;
+        while (i < n && p[i] != '\n')
+            i += 1;
+        bool nl = i < n && p[i] == '\n';
+        Line ln = { .off = st, .len = i - st, .has_nl = nl, .from_patch = from_patch };
+        out.push(ln);
+        if (nl)
+            i += 1;
+    }
+}
+
+fn bool read_file_buf(*u8 name, *String buf, bool allow_missing) {
+    i64 fd = if (is_dash(name)) 0 else open(name, O_RDONLY, 0);
+    if fd < 0 {
+        if (allow_missing)
+            return false;
+        fail("**** Can't open file %s : %s", name, strerror(fd));
+    }
+    Reader r(fd);
+    if (!r.read_all(buf))
+        fail("**** Can't read file %s : %s", name, strerror(r.err));
+    if (!is_dash(name))
+        close(fd);
+    true
+}
+
+// parse unsigned integer starting at s[i], advancing *pos; false if no digit
+fn i64, bool parse_num(Str s, *isize pos) {
+    isize i = *pos;
+    if (i >= s.n || !is_digit(s.p[i]))
+        return 0, false;
+    i64 v = 0;
+    while i < s.n && is_digit(s.p[i]) {
+        v = v * 10 + (s.p[i] - '0') as i64;
+        i += 1;
+    }
+    *pos = i;
+    return v, true;
+}
+
+// parse unified hunk header: @@ -old_s[,old_c] +new_s[,new_c] @@
+fn bool parse_unified_hdr(Str s, *Hunk h) {
+    Str pre("@@ -");
+    if (!s.starts_with(pre))
+        return false;
+    isize pos = 4;
+    i64 os, bool ok = parse_num(s, &pos);
+    if (!ok)
+        return false;
+    i64 oc = 1;
+    if pos < s.n && s.p[pos] == ',' {
+        pos += 1;
+        oc, ok = parse_num(s, &pos);
+        if (!ok)
+            return false;
+    }
+    if (pos + 2 > s.n || s.p[pos] != ' ' || s.p[pos + 1] != '+')
+        return false;
+    pos += 2;
+    i64 ns, ok = parse_num(s, &pos);
+    if (!ok)
+        return false;
+    i64 nc = 1;
+    if pos < s.n && s.p[pos] == ',' {
+        pos += 1;
+        nc, ok = parse_num(s, &pos);
+        if (!ok)
+            return false;
+    }
+    if (pos + 3 > s.n || s.p[pos] != ' ' || s.p[pos + 1] != '@' || s.p[pos + 2] != '@')
+        return false;
+    h.old_start = os as isize;
+    h.old_count = oc as isize;
+    h.new_start = ns as isize;
+    h.new_count = nc as isize;
+    true
+}
+
+// parse normal diff header: s1[,e1](a|c|d)s2[,e2]
+fn bool parse_normal_hdr(Str s, *u8 cmd, *isize s1, *isize e1, *isize s2, *isize e2) {
+    isize pos = 0;
+    i64 a0, bool ok = parse_num(s, &pos);
+    if (!ok)
+        return false;
+    i64 a1 = a0;
+    if pos < s.n && s.p[pos] == ',' {
+        pos += 1;
+        a1, ok = parse_num(s, &pos);
+        if (!ok)
+            return false;
+    }
+    if (pos >= s.n)
+        return false;
+    u8 c = s.p[pos];
+    if (c != 'a' && c != 'c' && c != 'd')
+        return false;
+    pos += 1;
+    i64 b0, ok = parse_num(s, &pos);
+    if (!ok)
+        return false;
+    i64 b1 = b0;
+    if pos < s.n && s.p[pos] == ',' {
+        pos += 1;
+        b1, ok = parse_num(s, &pos);
+        if (!ok)
+            return false;
+    }
+    if (pos != s.n)
+        return false;
+    *cmd = c;
+    *s1 = a0 as isize;
+    *e1 = a1 as isize;
+    *s2 = b0 as isize;
+    *e2 = b1 as isize;
+    true
+}
+
+fn Str header_name(Str s) {
+    Str t = s.from(4);
+    isize tab = t.find_byte('\t', 0);
+    if (tab >= 0)
+        t = t.slice(0, tab);
+    t
+}
+
+fn parse_patch(*PatchData pd) {
+    split_lines(&pd.buf, true, &pd.lines);
+    isize n = pd.lines.len(), i = 0;
+    *u8 base = pd.buf.c();
+
+    while i < n {
+        *Line ln = pd.lines.at(i);
+        Str s(&base[ln.off], ln.len);
+
+        // unified file header: --- old / +++ new
+        Str p_old("--- ");
+        Str p_new("+++ ");
+        if s.starts_with(p_old) && i + 1 < n {
+            *Line ln2 = pd.lines.at(i + 1);
+            Str s2(&base[ln2.off], ln2.len);
+            if s2.starts_with(p_new) {
+                Str oname = header_name(s), nname = header_name(s2);
+                FilePatch fp = {
+                    .old_off = (oname.p as usize - base as usize) as isize,
+                    .old_len = oname.n,
+                    .new_off = (nname.p as usize - base as usize) as isize,
+                    .new_len = nname.n,
+                    .hunk_off = pd.hunks.len(),
+                };
+                i += 2;
+                while i < n {
+                    *Line hl = pd.lines.at(i);
+                    Str hs(&base[hl.off], hl.len);
+                    Hunk h;
+                    if (!parse_unified_hdr(hs, &h))
+                        break;
+                    i += 1;
+                    h.old_off = pd.old_lines.len();
+                    h.new_off = pd.new_lines.len();
+                    isize rem_old = h.old_count, rem_new = h.new_count;
+                    u8 last_tag = 0;
+                    while i < n && (rem_old > 0 || rem_new > 0) {
+                        *Line bl = pd.lines.at(i);
+                        Str bs(&base[bl.off], bl.len);
+                        u8 tag = if (bs.n > 0) bs.p[0] else ' ';
+                        if tag == '\\' {
+                            if ((last_tag == ' ' || last_tag == '-') &&
+                                    pd.old_lines.len() > h.old_off)
+                                pd.old_lines.at(pd.old_lines.len() - 1).has_nl = false;
+                            if ((last_tag == ' ' || last_tag == '+') &&
+                                    pd.new_lines.len() > h.new_off)
+                                pd.new_lines.at(pd.new_lines.len() - 1).has_nl = false;
+                            i += 1;
+                            continue;
+                        }
+                        if (tag != ' ' && tag != '-' && tag != '+')
+                            break;
+                        isize off = if (bs.n > 0) bl.off + 1 else bl.off;
+                        isize len = if (bs.n > 0) bl.len - 1 else 0;
+                        Line item = { .off = off, .len = len, .has_nl = true, .from_patch = true };
+                        if tag == ' ' {
+                            pd.old_lines.push(item);
+                            pd.new_lines.push(item);
+                            rem_old -= 1;
+                            rem_new -= 1;
+                        } else if tag == '-' {
+                            pd.old_lines.push(item);
+                            rem_old -= 1;
+                        } else {
+                            pd.new_lines.push(item);
+                            rem_new -= 1;
+                        }
+                        last_tag = tag;
+                        i += 1;
+                    }
+                    // trailing "\ No newline at end of file" after last hunk line
+                    if i < n {
+                        *Line tl = pd.lines.at(i);
+                        if tl.len > 0 && base[tl.off] == '\\' {
+                            if ((last_tag == ' ' || last_tag == '-') &&
+                                    pd.old_lines.len() > h.old_off)
+                                pd.old_lines.at(pd.old_lines.len() - 1).has_nl = false;
+                            if ((last_tag == ' ' || last_tag == '+') &&
+                                    pd.new_lines.len() > h.new_off)
+                                pd.new_lines.at(pd.new_lines.len() - 1).has_nl = false;
+                            i += 1;
+                        }
+                    }
+                    h.old_len = pd.old_lines.len() - h.old_off;
+                    h.new_len = pd.new_lines.len() - h.new_off;
+                    pd.hunks.push(h);
+                }
+                fp.hunk_len = pd.hunks.len() - fp.hunk_off;
+                if (fp.hunk_len > 0)
+                    pd.files.push(fp);
+                continue;
+            }
+        }
+
+        // normal diff hunks
+        u8 cmd = 0;
+        isize s1 = 0, e1 = 0, s2 = 0, e2 = 0;
+        if parse_normal_hdr(s, &cmd, &s1, &e1, &s2, &e2) {
+            FilePatch fp = { .hunk_off = pd.hunks.len() };
+            while i < n {
+                *Line hl = pd.lines.at(i);
+                Str hs(&base[hl.off], hl.len);
+                if (!parse_normal_hdr(hs, &cmd, &s1, &e1, &s2, &e2))
+                    break;
+                i += 1;
+                Hunk h = {
+                    .old_start = s1,
+                    .old_count = if (cmd == 'a') 0 else e1 - s1 + 1,
+                    .new_start = s2,
+                    .new_count = if (cmd == 'd') 0 else e2 - s2 + 1,
+                    .old_off = pd.old_lines.len(),
+                    .new_off = pd.new_lines.len(),
+                };
+                if cmd == 'd' || cmd == 'c' {
+                    for (isize k = 0; k < h.old_count && i < n; k += 1) {
+                        *Line bl = pd.lines.at(i);
+                        isize skip = if (bl.len >= 2 && base[bl.off] == '<' &&
+                            base[bl.off + 1] == ' ') 2 else 0;
+                        Line item = { .off = bl.off + skip, .len = bl.len - skip, .has_nl = true,
+                            .from_patch = true };
+                        pd.old_lines.push(item);
+                        i += 1;
+                    }
+                    if i < n && pd.lines.at(i).len > 0 && base[pd.lines.at(i).off] == '\\' {
+                        if (pd.old_lines.len() > h.old_off)
+                            pd.old_lines.at(pd.old_lines.len() - 1).has_nl = false;
+                        i += 1;
+                    }
+                }
+                if cmd == 'c' && i < n {
+                    *Line sep = pd.lines.at(i);
+                    Str ss(&base[sep.off], sep.len);
+                    if (ss.eq_c("---"))
+                        i += 1;
+                }
+                if cmd == 'a' || cmd == 'c' {
+                    for (isize k = 0; k < h.new_count && i < n; k += 1) {
+                        *Line bl = pd.lines.at(i);
+                        isize skip = if (bl.len >= 2 && base[bl.off] == '>' &&
+                            base[bl.off + 1] == ' ') 2 else 0;
+                        Line item = { .off = bl.off + skip, .len = bl.len - skip, .has_nl = true,
+                            .from_patch = true };
+                        pd.new_lines.push(item);
+                        i += 1;
+                    }
+                    if i < n && pd.lines.at(i).len > 0 && base[pd.lines.at(i).off] == '\\' {
+                        if (pd.new_lines.len() > h.new_off)
+                            pd.new_lines.at(pd.new_lines.len() - 1).has_nl = false;
+                        i += 1;
+                    }
+                }
+                h.old_len = pd.old_lines.len() - h.old_off;
+                h.new_len = pd.new_lines.len() - h.new_off;
+                pd.hunks.push(h);
+            }
+            fp.hunk_len = pd.hunks.len() - fp.hunk_off;
+            if (fp.hunk_len > 0)
+                pd.files.push(fp);
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn Str strip_path(Str p, i64 strip) {
+    if strip < 0 {
+        isize sl = p.rfind_byte('/');
+        if (sl >= 0)
+            return p.from(sl + 1);
+        return p;
+    }
+    isize i = 0;
+    for (i64 k = 0; k < strip && i < p.n; k += 1) {
+        while (i < p.n && p.p[i] != '/')
+            i += 1;
+        while (i < p.n && p.p[i] == '/')
+            i += 1;
+    }
+    p.from(i)
+}
+
+fn bool match_at(*String tbuf, *String pbuf, *Vec<Line> target, isize pos, *Vec<Line> pat,
+        isize poff, isize plen) {
+    if (pos < 0 || pos + plen > target.len())
+        return false;
+    for (isize i = 0; i < plen; i += 1)
+        if (!line_eq(tbuf, pbuf, target.at(pos + i), pat.at(poff + i)))
+            return false;
+    true
+}
+
+fn isize find_hunk(*String tbuf, *String pbuf, *Vec<Line> target, isize want, isize min_pos,
+        *Vec<Line> pat, isize poff, isize plen) {
+    if plen == 0 {
+        isize p = max(min_pos, min(want, target.len()));
+        return p;
+    }
+    if (want >= min_pos && match_at(tbuf, pbuf, target, want, pat, poff, plen))
+        return want;
+    isize limit = target.len();
+    for (isize d = 1; d <= limit; d += 1) {
+        if (want + d >= min_pos && match_at(tbuf, pbuf, target, want + d, pat, poff, plen))
+            return want + d;
+        if (want - d >= min_pos && match_at(tbuf, pbuf, target, want - d, pat, poff, plen))
+            return want - d;
+    }
+    -1
+}
+
+fn i64 apply_file(*PatchData pd, *FilePatch fp, *u8 target_name, *Opts o) {
+    String tbuf;
+    read_file_buf(target_name, &tbuf, true);
+    Vec<Line> orig;
+    split_lines(&tbuf, false, &orig);
+
+    *u8 out_name = if (o.output != null) o.output else target_name;
+    if !o.silent && !is_dash(out_name) {
+        if (o.output != null)
+            printf("patching file %s (read from %s)\n", out_name, target_name);
+        else
+            printf("patching file %s\n", target_name);
+    }
+
+    Vec<Line> out;
+    isize src_pos = 0, shift = 0, failed = 0;
+    bool skipped_reversed = false;
+
+    for (isize hi = 0; hi < fp.hunk_len; hi += 1) {
+        *Hunk h = pd.hunks.at(fp.hunk_off + hi);
+        *Vec<Line> pat = if (o.reverse) &pd.new_lines else &pd.old_lines;
+        *Vec<Line> rep = if (o.reverse) &pd.old_lines else &pd.new_lines;
+        isize poff = if (o.reverse) h.new_off else h.old_off;
+        isize plen = if (o.reverse) h.new_len else h.old_len;
+        isize roff = if (o.reverse) h.old_off else h.new_off;
+        isize rlen = if (o.reverse) h.old_len else h.new_len;
+        isize ostart = if (o.reverse) h.new_start else h.old_start;
+
+        isize base_want = if (plen == 0) ostart else max(0, ostart - 1);
+        isize want = max(0, base_want + shift);
+        isize pos = find_hunk(&tbuf, &pd.buf, &orig, want, src_pos, pat, poff, plen);
+
+        if pos < 0 {
+            if o.forward && hi == 0 {
+                isize rstart = if (o.reverse) h.old_start else h.new_start;
+                isize rwant = if (rlen == 0) rstart else max(0, rstart - 1);
+                if find_hunk(&tbuf, &pd.buf, &orig, rwant, src_pos, rep, roff, rlen) >= 0 {
+                    skipped_reversed = true;
+                    break;
+                }
+            }
+            failed += 1;
+            continue;
+        }
+
+        while src_pos < pos {
+            out.push(*orig.at(src_pos));
+            src_pos += 1;
+        }
+        for (isize k = 0; k < rlen; k += 1)
+            out.push(*rep.at(roff + k));
+        src_pos = pos + plen;
+        shift = pos - base_want;
+    }
+
+    if skipped_reversed {
+        printf("Reversed (or previously applied) patch detected!  Skipping patch.\n");
+        printf("%d out of %d %s ignored\n", fp.hunk_len, fp.hunk_len,
+            if (fp.hunk_len == 1) "hunk" else "hunks");
+        return 1;
+    }
+
+    while src_pos < orig.len() {
+        out.push(*orig.at(src_pos));
+        src_pos += 1;
+    }
+
+    if (failed > 0)
+        printf("%d out of %d %s FAILED\n", failed, fp.hunk_len,
+            if (fp.hunk_len == 1) "hunk" else "hunks");
+
+    i64 wfd = if (is_dash(out_name)) 1 else open(out_name, O_WRONLY | O_CREAT | O_TRUNC, 0x1a4);
+    if (wfd < 0)
+        fail("**** Can't create file %s : %s", out_name, strerror(wfd));
+    Writer w(wfd);
+    for (isize i = 0; i < out.len(); i += 1) {
+        *Line ln = out.at(i);
+        w.put(line_str(&tbuf, &pd.buf, ln));
+        if (ln.has_nl)
+            w.byte('\n');
+    }
+    w.flush();
+    if (!is_dash(out_name))
+        close(wfd);
+    if (w.err != 0)
+        fail("**** write error on %s : %s", out_name, strerror(w.err));
+
+    if (failed > 0) 1 else 0
+}
+
+fn isize main(isize argc, **u8 argv) {
+    usage_status = 2;
+    Opts o = { .strip = -1 };
+    Args a("patch", "[OPTION]... [ORIGFILE [PATCHFILE]]", "Apply a diff file to an original.");
+    opt(&a, 'p', "strip=NUM", &o.strip, "strip NUM leading components from file names");
+    opt(&a, 'R', "reverse", &o.reverse,
+        "assume patches were created with old and new files swapped");
+    opt(&a, 'i', "input=PATCHFILE", &o.input, "read patch from PATCHFILE instead of stdin");
+    opt(&a, 'o', "output=FILE", &o.output, "output patched files to FILE");
+    opt(&a, 'r', "reject-file=FILE", &o.reject, "output rejects to FILE");
+    opt(&a, 's', "silent", &o.silent, "work silently unless an error occurs");
+    opt(&a, 'N', "forward", &o.forward,
+        "ignore patches that seem to be reversed or already applied");
+    opt(&a, 'u', "unified", &o.unified, "interpret the patch as a unified difference");
+    opt(&a, 'n', "normal", &o.normal, "interpret the patch as a normal difference");
+    a.parse(argc, argv);
+
+    *u8 target_arg = if (a.operands >= 1) a.operand(0) else null;
+    *u8 patch_arg = if (o.input != null) o.input else if (a.operands >= 2) a.operand(1) else "-";
+
+    PatchData pd;
+    i64 pfd = if (is_dash(patch_arg)) 0 else open(patch_arg, O_RDONLY, 0);
+    if (pfd < 0)
+        fail("**** Can't open patch file %s : %s", patch_arg, strerror(pfd));
+    Reader pr(pfd);
+    if (!pr.read_all(&pd.buf))
+        fail("**** Can't read patch file %s : %s", patch_arg, strerror(pr.err));
+    if (!is_dash(patch_arg))
+        close(pfd);
+
+    parse_patch(&pd);
+    if pd.files.empty() {
+        // empty patch: if explicit target + output, copy target unchanged
+        if target_arg != null && o.output != null {
+            String tbuf;
+            read_file_buf(target_arg, &tbuf, false);
+            i64 wfd = if (is_dash(o.output)) 1 else open(o.output, O_WRONLY | O_CREAT | O_TRUNC,
+                0x1a4);
+            if (wfd < 0)
+                fail("**** Can't create file %s : %s", o.output, strerror(wfd));
+            Writer w(wfd);
+            w.put(tbuf.view());
+            w.flush();
+            if (!is_dash(o.output))
+                close(wfd);
+        }
+        return 0;
+    }
+
+    i64 status = 0;
+    *u8 pbase = pd.buf.c();
+    for (isize fi = 0; fi < pd.files.len(); fi += 1) {
+        *FilePatch fp = pd.files.at(fi);
+        String resolved;
+        *u8 tname = target_arg;
+        if tname == null {
+            Str oname(&pbase[fp.old_off], fp.old_len);
+            Str nname(&pbase[fp.new_off], fp.new_len);
+            Str pick = oname;
+            if (oname.n == 0 || oname.eq_c("/dev/null"))
+                pick = nname;
+            Str stripped = strip_path(pick, o.strip);
+            resolved.assign(stripped);
+            tname = resolved.c();
+        }
+        if (tname == null || tname[0] == 0)
+            fail("**** can't find file to patch");
+        i64 r = apply_file(&pd, fp, tname, &o);
+        if (r > status)
+            status = r;
+    }
+    status as isize
+}

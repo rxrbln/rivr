@@ -1,0 +1,142 @@
+== -s @orig -o - <u.patch
+-- exit 0
+one
+TWO
+three
+four
+five
+six
+seven
+eight
+NINE
+ten
+eleven
+== -s @orig -i @u.patch -o - <empty
+-- exit 0
+one
+TWO
+three
+four
+five
+six
+seven
+eight
+NINE
+ten
+eleven
+== -s @orig -o - <n.patch
+-- exit 0
+one
+TWO
+three
+four
+five
+six
+seven
+eight
+NINE
+ten
+eleven
+== -s @orig -i @n.patch -o - <empty
+-- exit 0
+one
+TWO
+three
+four
+five
+six
+seven
+eight
+NINE
+ten
+eleven
+== -s -R @mod -o - <u.patch
+-- exit 0
+one
+two
+three
+four
+five
+six
+seven
+eight
+nine
+ten
+== -s -R @mod -o - <n.patch
+-- exit 0
+one
+two
+three
+four
+five
+six
+seven
+eight
+nine
+ten
+== -s @shifted -o - <u.patch
+-- exit 0
+0
+00
+one
+TWO
+three
+four
+five
+six
+seven
+eight
+NINE
+ten
+eleven
+== -s @nonl1 -o - <nonl.patch
+-- exit 0
+alpha
+BETA
+== -s -R @nonl2 -o - <nonl.patch
+-- exit 0
+alpha
+beta== -s @empty -o - <add.patch
+-- exit 0
+x
+y
+z
+== -s -R @bad -o - <add.patch
+-- exit 0
+== @orig -o @out1 <u.patch
+-- exit 0
+patching file out1 (read from orig)
+one
+TWO
+three
+four
+five
+six
+seven
+eight
+NINE
+ten
+eleven
+== -s -p1 <p1.patch
+-- exit 0
+one
+TWO
+three
+four
+five
+six
+seven
+eight
+NINE
+ten
+eleven
+== -s -N -r - @mod -o @out2 <u.patch
+-- exit 1
+Reversed (or previously applied) patch detected!  Skipping patch.
+1 out of 1 hunk ignored
+== -s -r - @bad -o @out3 <u.patch
+-- exit 1
+1 out of 1 hunk FAILED
+== -s @orig -i @missing <empty
+-- exit 2
+E: patch: **** Can't open patch file missing : No such file or directory
