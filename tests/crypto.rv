@@ -1,0 +1,114 @@
+// std.crypto test vectors: SHA-256, HMAC-SHA256 (RFC 4231), TLS 1.2 PRF,
+// AES-128 (FIPS 197), AES-128-GCM (NIST SP 800-38D), NIST P-256 ECDH (RFC 5903)
+// modes: base pic obj soft
+import lib.testing;
+import std.crypto;
+
+fn main() {
+    // 1. SHA-256 ("abc", one-shot and streaming)
+    [SHA256_SIZE]u8 dig, dig2;
+    sha256_sum("abc", 3, &dig[0]);
+    print_hex(&dig[0], sizeof(dig));
+    Sha256 st;
+    st.init();
+    st.update("a", 1);
+    st.update("bc", 2);
+    st.finish(&dig2[0]);
+    printf("sha256_stream=%d\n", ct_eq(&dig[0], &dig2[0], SHA256_SIZE) as i64);
+
+    // 2. HMAC-SHA256 (RFC 4231 Test Cases 1 and 2)
+    [20]u8 k1;
+    mem_set(&k1[0], 0x0b, sizeof(k1));
+    [SHA256_SIZE]u8 mac;
+    hmac_sha256(&k1[0], sizeof(k1), "Hi There", 8, &mac[0]);
+    print_hex(&mac[0], sizeof(mac));
+    hmac_sha256("Jefe", 4, "what do ya want for nothing?", 28, &mac[0]);
+    print_hex(&mac[0], sizeof(mac));
+
+    // 3. TLS 1.2 PRF (P_SHA256)
+    [16]u8 prf_sec = [
+        0x9b, 0xbe, 0x43, 0x6b, 0xa9, 0x40, 0xf0, 0x17, 0xb1, 0x76, 0x52, 0x84, 0x9a, 0x71, 0xdb,
+        0x35,
+    ];
+    [16]u8 prf_seed = [
+        0xa0, 0xba, 0x9f, 0x93, 0x6c, 0xda, 0x31, 0x18, 0x27, 0xa6, 0xf7, 0x96, 0xff, 0xd5, 0x19,
+        0x8c,
+    ];
+    [48]u8 prf_out;
+    tls12_prf_sha256(&prf_sec[0], sizeof(prf_sec), "test label", 10, &prf_seed[0], sizeof(prf_seed),
+        &prf_out[0], sizeof(prf_out));
+    print_hex(&prf_out[0], sizeof(prf_out));
+
+    // 4. AES-128 block (FIPS 197 Appendix B)
+    [16]u8 aes_key = [
+        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f,
+        0x3c,
+    ];
+    [16]u8 aes_pt = [
+        0x32, 0x43, 0xf6, 0xa8, 0x88, 0x5a, 0x30, 0x8d, 0x31, 0x31, 0x98, 0xa2, 0xe0, 0x37, 0x07,
+        0x34,
+    ];
+    [16]u8 aes_ct;
+    aes128_encrypt_block(&aes_key[0], &aes_pt[0], &aes_ct[0]);
+    print_hex(&aes_ct[0], sizeof(aes_ct));
+
+    // 5. AES-128-GCM (NIST SP 800-38D Test Case 4)
+    [16]u8 gcm_key = [
+        0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c, 0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83,
+        0x08,
+    ];
+    [12]u8 gcm_iv = [0xca, 0xfe, 0xba, 0xbe, 0xfa, 0xce, 0xdb, 0xad, 0xde, 0xca, 0xf8, 0x88];
+    [60]u8 gcm_pt = [
+        0xd9, 0x31, 0x32, 0x25, 0xf8, 0x84, 0x06, 0xe5, 0xa5, 0x59, 0x09, 0xc5, 0xaf, 0xf5, 0x26,
+        0x9a, 0x86, 0xa7, 0xa9, 0x53, 0x15, 0x34, 0xf7, 0xda, 0x2e, 0x4c, 0x30, 0x3d, 0x8a, 0x31,
+        0x8a, 0x72, 0x1c, 0x3c, 0x0c, 0x95, 0x95, 0x68, 0x09, 0x53, 0x2f, 0xcf, 0x0e, 0x24, 0x49,
+        0xa6, 0xb5, 0x25, 0xb1, 0x6a, 0xed, 0xf5, 0xaa, 0x0d, 0xe6, 0x57, 0xba, 0x63, 0x7b, 0x39,
+    ];
+    [20]u8 gcm_aad = [
+        0xfe, 0xed, 0xfa, 0xce, 0xde, 0xad, 0xbe, 0xef, 0xfe, 0xed, 0xfa, 0xce, 0xde, 0xad, 0xbe,
+        0xef, 0xab, 0xad, 0xda, 0xd2,
+    ];
+    [60]u8 gcm_ct, gcm_dec;
+    [16]u8 gcm_tag;
+    aes128_gcm_seal(&gcm_key[0], &gcm_iv[0], &gcm_aad[0], sizeof(gcm_aad), &gcm_pt[0],
+        sizeof(gcm_pt), &gcm_ct[0], &gcm_tag[0]);
+    print_hex(&gcm_ct[0], sizeof(gcm_ct));
+    print_hex(&gcm_tag[0], sizeof(gcm_tag));
+    bool ok_open = aes128_gcm_open(&gcm_key[0], &gcm_iv[0], &gcm_aad[0], sizeof(gcm_aad),
+        &gcm_ct[0], sizeof(gcm_ct), &gcm_tag[0], &gcm_dec[0]);
+    bool ok_pt = ct_eq(&gcm_dec[0], &gcm_pt[0], sizeof(gcm_pt));
+    gcm_ct[0] ^= 1;
+    bool bad_ct = aes128_gcm_open(&gcm_key[0], &gcm_iv[0], &gcm_aad[0], sizeof(gcm_aad), &gcm_ct[0],
+        sizeof(gcm_ct), &gcm_tag[0], &gcm_dec[0]);
+    gcm_ct[0] ^= 1;
+    gcm_tag[15] ^= 1;
+    bool bad_tag = aes128_gcm_open(&gcm_key[0], &gcm_iv[0], &gcm_aad[0], sizeof(gcm_aad),
+        &gcm_ct[0], sizeof(gcm_ct), &gcm_tag[0], &gcm_dec[0]);
+    printf("gcm_open=%d gcm_pt=%d bad_ct=%d bad_tag=%d\n", ok_open as i64, ok_pt as i64,
+        bad_ct as i64, bad_tag as i64);
+
+    // 6. NIST P-256 ECDH (RFC 5903 section 8.1)
+    [P256_SIZE]u8 da = [
+        0xc8, 0x8f, 0x01, 0xf5, 0x10, 0xd9, 0xac, 0x3f, 0x70, 0xa2, 0x92, 0xda, 0xa2, 0x31, 0x6d,
+        0xe5, 0x44, 0xe9, 0xaa, 0xb8, 0xaf, 0xe8, 0x40, 0x49, 0xc6, 0x2a, 0x9c, 0x57, 0x86, 0x2d,
+        0x14, 0x33,
+    ];
+    [P256_SIZE]u8 db = [
+        0xc6, 0xef, 0x9c, 0x5d, 0x78, 0xae, 0x01, 0x2a, 0x01, 0x11, 0x64, 0xac, 0xb3, 0x97, 0xce,
+        0x20, 0x88, 0x68, 0x5d, 0x8f, 0x06, 0xbf, 0x9b, 0xe0, 0xb2, 0x83, 0xab, 0x46, 0x47, 0x6b,
+        0xee, 0x53,
+    ];
+    [P256_PUB_SIZE]u8 qa, qb;
+    [P256_SIZE]u8 zab, zba;
+    bool ok_qa = p256_base_mul(&da[0], &qa[0]);
+    bool ok_qb = p256_base_mul(&db[0], &qb[0]);
+    bool ok_ab = p256_ecdh(&da[0], &qb[0], &zab[0]);
+    bool ok_ba = p256_ecdh(&db[0], &qa[0], &zba[0]);
+    print_hex(&qa[0], sizeof(qa));
+    print_hex(&qb[0], sizeof(qb));
+    print_hex(&zab[0], sizeof(zab));
+    qb[64] ^= 1;
+    bool bad_pt = p256_ecdh(&da[0], &qb[0], &zba[0]);
+    printf("p256=%d%d%d%d eq=%d bad_pt=%d\n", ok_qa as i64, ok_qb as i64, ok_ab as i64,
+        ok_ba as i64, ct_eq(&zab[0], &zba[0], P256_SIZE) as i64, bad_pt as i64);
+}
