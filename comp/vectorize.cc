@@ -3009,6 +3009,8 @@ struct Vectorizer : VecBase {
   void loop(Block*& cur, Inst*& i, u32 copies) {
     u32 lanes = U.bytes / S;
     bool whole = copies && !U.bytes;
+    u32 step = copies * lanes;
+    bool counted = copies && U.bytes && !(step & (step - 1)) && step >= 2;
     Inst* lv = whole ? vlen(cur) : nullptr;
     // with exact lengths the step is a whole vector: the index does not
     // wait for the length of the previous step (with a tail the scalar loop
@@ -3019,8 +3021,17 @@ struct Vectorizer : VecBase {
       adv->imm = S;
     }
     // realigned loads: the first aligned vector before the loop, only where it runs
-    Block *b = block(), *exit = block(), *pre = streams.n ? block() : b;
-    condbr(cur, whole ? fitsV(cur, i, lv) : fits(cur, i, copies * lanes), pre, exit);
+    Block *b = block(), *exit = block(), *pre = streams.n || counted ? block() : b;
+    condbr(cur, whole ? fitsV(cur, i, lv) : fits(cur, i, step), pre, exit);
+    Inst *trips = nullptr, *zero = nullptr, *ki = nullptr, *ki1 = nullptr;
+    if (counted) {
+      Inst* rem = make(pre, Op::Sub, IT_W, use(n, pre), i);
+      if (tail)
+        rem = make(pre, Op::Sub, IT_W, rem, k(pre, tail));
+      trips = make(pre, Op::ShrL, IT_W, rem, k(pre, __builtin_ctz(step)));
+      zero = k(pre, 0);
+      ki = make(b, Op::Phi, IT_W);
+    }
     Inst* vi = make(b, Op::Phi, IT_W);
     curCopies = copies;
     for (Stream& s : streams) {
@@ -3098,9 +3109,11 @@ struct Vectorizer : VecBase {
       for (u32 q = 0; q < reds.n; q++)
         acc[q] = reds[q].acc;
     }
-    Inst* vi1 = make(b, Op::Add, IT_W, vi, whole ? vl : copies ? k(b, copies * lanes)
+    Inst* vi1 = make(b, Op::Add, IT_W, vi, whole ? vl : copies ? k(b, step)
                                                     : adv      ? adv
                                                                : vl);
+    if (counted)
+      ki1 = make(b, Op::Add, IT_W, ki, k(b, 1));
     // flushes: each accumulator's lanes added to its word, then the identity
     Block* latch = b;
     Vec<Inst*> wend;
@@ -3128,7 +3141,12 @@ struct Vectorizer : VecBase {
       addArg(cnt, make(J, Op::Phi, IT_W, c1, k(G, steps)));
       latch = J;
     }
-    condbr(latch, whole ? fitsV(latch, vi1, vl) : fits(latch, vi1, copies * lanes), b, exit);
+    if (counted) {
+      condbr(latch, make(latch, Op::LtU, IT_W, ki1, trips), b, exit);
+      addArg(ki, zero);
+      addArg(ki, ki1);
+    } else
+      condbr(latch, whole ? fitsV(latch, vi1, vl) : fits(latch, vi1, step), b, exit);
     addArg(vi, i);
     addArg(vi, vi1);
     for (Stream& s : streams)
