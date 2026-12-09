@@ -1,0 +1,44 @@
+// rivr - std.signal: POSIX signal numbers and actions on Linux rt_sigaction
+// and kill (target-varying signals and SA_RESTART come from lib/sys/TARGET.rv)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+
+pub const i64 SIGHUP = 1;
+pub const i64 SIGINT = 2;
+pub const i64 SIGQUIT = 3;
+pub const i64 SIGILL = 4;
+pub const i64 SIGTRAP = 5;
+pub const i64 SIGABRT = 6;
+pub const i64 SIGFPE = 8;
+pub const i64 SIGKILL = 9;
+pub const i64 SIGSEGV = 11;
+pub const i64 SIGPIPE = 13;
+pub const i64 SIGALRM = 14;
+pub const i64 SIGTERM = 15;
+
+pub const usize SIG_DFL = 0;
+pub const usize SIG_IGN = 1;
+
+// Linux kernel_sigaction layout for rt_sigaction (usize words match both 32-
+// and 64-bit targets; zero restorer and mask also fit targets without restorer)
+pub struct SigAction {
+    usize handler, flags, restorer;
+    [2]u64 mask;
+}
+
+pub fn i64 sigaction(i64 sig, *SigAction act, *SigAction old) return syscall(NR_RT_SIGACTION, sig,
+    act, old, SIGSET_SIZE);
+
+pub fn i64 signal_ignore(i64 sig) {
+    SigAction sa = { .handler = SIG_IGN };
+    sigaction(sig, &sa, null)
+}
+
+pub fn i64 signal_default(i64 sig) {
+    SigAction sa = { .handler = SIG_DFL };
+    sigaction(sig, &sa, null)
+}
+
+pub fn i64 kill(i64 pid, i64 sig) return syscall(NR_KILL, pid, sig);

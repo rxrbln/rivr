@@ -11,10 +11,17 @@ pub const i64 O_RDWR = 2;
 pub const i64 O_CREAT = 0x40;
 pub const i64 O_TRUNC = 0x200;
 pub const i64 O_APPEND = 0x400;
+pub const i64 O_NONBLOCK = 0x800;
 
 pub const i64 MAP_PRIVATE = 0x02;
 pub const i64 MAP_ANONYMOUS = 0x20;
+
+pub const i64 SIGUSR1 = 10;
+pub const i64 SIGUSR2 = 12;
 pub const i64 SIGCHLD = 17;
+pub const i64 SIGWINCH = 28;
+pub const i64 SA_RESTART = 0x10000000;
+pub const i64 SIGSET_SIZE = 8;
 
 pub const i64 SOCK_STREAM = 1;
 pub const i64 SOCK_DGRAM = 2;

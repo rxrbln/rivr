@@ -10,10 +10,10 @@ import std.args;
 import std.errno;
 import std.io;
 import std.net;
+import std.signal;
 import std.string;
 import std.termios;
 
-const i64 NR_RT_SIGACTION = 13;
 const i64 NR_PPOLL = 271;
 
 const i64 EINTR = 4;
@@ -21,7 +21,6 @@ const i64 EAGAIN = 11;
 const i64 F_GETFL = 3;
 const i64 F_SETFL = 4;
 const i64 O_NONBLOCK = 0x800;
-const i64 SIGPIPE = 13;
 
 const i16 POLLIN = 0x0001;
 const i16 POLLOUT = 0x0004;
@@ -62,10 +61,6 @@ const []Opt OPTS = [
 struct PollFd {
     i32 fd;
     i16 events, revents;
-}
-
-struct KernelSigAction {
-    u64 handler, flags, restorer, mask;
 }
 
 struct Buf {
@@ -125,12 +120,6 @@ struct Session {
     RxState state;
     Buf to_sock, to_out;
     Tty tty;
-}
-
-fn ignore_sigpipe() {
-    KernelSigAction sa;
-    sa.handler = 1;  // SIG_IGN
-    syscall(NR_RT_SIGACTION, SIGPIPE, &sa, 0, 8);
 }
 
 fn bool set_nonblock(i64 fd) {
@@ -470,7 +459,7 @@ pub fn isize main(isize argc, **u8 argv) {
     if (!resolve_ipv4(hs, &ip))
         fail("could not resolve host '%s'", host);
 
-    ignore_sigpipe();
+    signal_ignore(SIGPIPE);
 
     bool interactive = isatty(0) && isatty(1);
     if (interactive)

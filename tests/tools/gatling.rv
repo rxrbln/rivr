@@ -13,11 +13,11 @@ import std.fs;
 import std.int;
 import std.io;
 import std.net;
+import std.signal;
 import std.string;
 import std.vector;
 
 const i64 NR_LSEEK = 8;
-const i64 NR_RT_SIGACTION = 13;
 const i64 NR_GETSOCKNAME = 51;
 const i64 NR_PPOLL = 271;
 
@@ -28,7 +28,6 @@ const i64 F_SETFL = 4;
 const i64 O_NONBLOCK = 0x800;
 const i64 SEEK_SET = 0;
 const i64 MSG_NOSIGNAL = 0x4000;
-const i64 SIGPIPE = 13;
 
 const i16 POLLIN = 0x0001;
 const i16 POLLOUT = 0x0004;
@@ -61,10 +60,6 @@ const []Opt OPTS = [
 struct PollFd {
     i32 fd;
     i16 events, revents;
-}
-
-struct KernelSigAction {
-    u64 handler, flags, restorer, mask;
 }
 
 // POD growable byte buffer so Conn stays trivially movable/allocatable
@@ -149,12 +144,6 @@ struct DirEnt {
 *u8 g_root;
 u32 g_bind_ip;
 *Vec<*Conn> g_conns;
-
-fn ignore_sigpipe() {
-    KernelSigAction sa;
-    sa.handler = 1;  // SIG_IGN
-    syscall(NR_RT_SIGACTION, SIGPIPE, &sa, 0, 8);
-}
 
 fn bool set_nonblock(i64 fd) {
     i64 fl = fcntl(fd, F_GETFL, 0);
@@ -1132,7 +1121,7 @@ pub fn isize main(isize argc, **u8 argv) {
     Vec<*Conn> conns;
     g_conns = &conns;
 
-    ignore_sigpipe();
+    signal_ignore(SIGPIPE);
 
     i64 http_lfd = -1, ftp_lfd = -1;
     if o.port > 0 {
