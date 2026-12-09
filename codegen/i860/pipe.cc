@@ -39,7 +39,7 @@ Unit unitOf(const MInst& m) { return m.op == FADD || m.op == FSUB ? U_ADD : m.op
                                                                                          : U_NONE; }
 
 bool isLoad(u16 op) { return op >= LDB && op <= LDLX; }
-bool isStore(u16 op) { return op >= STB && op <= FSTD; }
+bool isStore(u16 op) { return op >= STB && op <= FSTQ; }
 u32 accessSize(u16 op) {
   switch (op) {
   case LDB:

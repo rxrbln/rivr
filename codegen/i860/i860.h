@@ -73,12 +73,14 @@ enum Op : u16 {
   LDSU,
   FLDL,
   FLDD,
+  FLDQ,
   LDLX,
   STB,
   STS,
   STL,
   FSTL,
-  FSTD,  // base, value, imm (FP: or index)
+  FSTD,
+  FSTQ,  // base, value, imm (FP: or index)
   MUL,   // d (FP pair), a, b: fmlow.dd of the low words
   IXFR,
   FXFR,   // d, a: a word between the register files

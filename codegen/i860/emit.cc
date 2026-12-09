@@ -35,12 +35,14 @@ static const char* names[] = {
     "ld.su",
     "fld.l",
     "fld.d",
+    "fld.q",
     "ld.l",
     "st.b",
     "st.s",
     "st.l",
     "fst.l",
     "fst.d",
+    "fst.q",
     "fmlow.dd",
     "ixfr",
     "fxfr",
@@ -200,6 +202,8 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     break;
   case P_TAIL: regs(uses); break;
   case P_RET: regs(uses); break;
+  case FLDQ: defs.push(m.r[0] + 2); break;
+  case FSTQ: uses.push(m.r[1] + 2); break;
   // the kernel keeps every register but r16 (and r28 for a restart)
   case SYSCALL:
     for (u32 k = 0; k < m.aux; k++)
@@ -241,11 +245,13 @@ void I860::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   case FLDL: mem(OC_FLOAD, false, 4); break;
   case FLDD: mem(OC_FLOAD, false, 8); break;
+  case FLDQ: mem(OC_FLOAD, false, 16); break;
   case STB: mem(OC_STORE, true, 1); break;
   case STS: mem(OC_STORE, true, 2); break;
   case STL: mem(OC_STORE, true, 4); break;
   case FSTL: mem(OC_FSTORE, true, 4); break;
   case FSTD: mem(OC_FSTORE, true, 8); break;
+  case FSTQ: mem(OC_FSTORE, true, 16); break;
   case SHL:
   case SHR:
   case SHRA:
@@ -336,11 +342,13 @@ void I860::finalize(MFunc& f) {
     off += s.size;
   }
   Vec<std::pair<u32, i64>> saved;
+  bool fpQuad = f.usedRegs.has(F0 + 4) && f.usedRegs.has(F0 + 6);
   for (u32 r = 0; r < NPHYS; r++) {
     if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
       continue;
     u32 sz = ri.cls[r] == RC_FP ? 8 : 4;
-    off = alignUp(off, sz);
+    u32 al = fpQuad && r == F0 + 4 ? 16 : sz;
+    off = alignUp(off, al);
     saved.push(std::make_pair(r, off));
     off += sz;
   }
@@ -371,29 +379,44 @@ void I860::finalize(MFunc& f) {
     }
   if (!F)
     return;
-  // a pair's odd register holds the high word, 4 bytes up
-  auto odd = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
+  auto cfiReg = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
     MInst c = mP(P_CFI);
-    out.push(save ? cfiSave(c, dwarfReg(r) + 1, at + 4 - F) : cfiRestore(c, dwarfReg(r) + 1));
+    out.push(save ? cfiSave(c, dwarfReg(r), at - F) : cfiRestore(c, dwarfReg(r)));
   };
   Vec<MInst> pro;
   pro.push(cfiDef(mI(ADDI, SP, SP, -F), F));
   if (raOff >= 0)
     pro.push(cfiSave(mS(STL, SP, R1, raOff), dwarfReg(R1), raOff - F));
-  for (auto& s : saved) {
+  for (u32 k = 0; k < saved.n; k++) {
+    auto& s = saved[k];
+    if (fpQuad && s.first == F0 + 4) {
+      pro.push(cfiSave(mS(FSTQ, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
+      for (u32 j = 1; j < 4; j++)
+        cfiReg(pro, s.first + j, s.second + 4 * (i64)j, true);
+      k++;
+      continue;
+    }
     bool fpr = ri.cls[s.first] == RC_FP;
     pro.push(cfiSave(mS(fpr ? FSTD : STL, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
     if (fpr)
-      odd(pro, s.first, s.second, true);
+      cfiReg(pro, s.first + 1, s.second + 4, true);
   }
   insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     if (raOff >= 0)
       epi.push(cfiRestore(mI(LDL, R1, SP, raOff), dwarfReg(R1)));
-    for (auto& s : saved) {
+    for (u32 k = 0; k < saved.n; k++) {
+      auto& s = saved[k];
+      if (fpQuad && s.first == F0 + 4) {
+        epi.push(cfiRestore(mI(FLDQ, s.first, SP, s.second), dwarfReg(s.first)));
+        for (u32 j = 1; j < 4; j++)
+          cfiReg(epi, s.first + j, s.second + 4 * (i64)j, false);
+        k++;
+        continue;
+      }
       bool fpr = ri.cls[s.first] == RC_FP;
       epi.push(cfiRestore(mI(fpr ? FLDD : LDL, s.first, SP, s.second), dwarfReg(s.first)));
       if (fpr)
-        odd(epi, s.first, s.second, false);
+        cfiReg(epi, s.first + 1, s.second + 4, false);
     }
     epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
   });
@@ -413,8 +436,10 @@ enum : u32 {
   O_IXFR = 0x08000000,
   O_FLDL = 0x20000002,
   O_FLDD = 0x20000000,
+  O_FLDQ = 0x20000004,
   O_FSTL = 0x28000002,
   O_FSTD = 0x28000000,
+  O_FSTQ = 0x28000004,
   O_STB = 0x0c000000,
   O_STS = 0x1c000000,
   O_STL = 0x1c000001,
@@ -504,7 +529,7 @@ struct I860Emitter : Emitter {
     dsEarly(m, d.uses, d.defs);
     d.barrier = clob || xfer(m) || m.op == CMPBR || m.op == P_ENTRY || m.op == SYSCALL;
     d.load = m.op >= LDB && m.op <= LDLX;
-    d.store = m.op >= STB && m.op <= FSTD;
+    d.store = m.op >= STB && m.op <= FSTQ;
     d.slot = !d.barrier;
     // FP arithmetic traps on special operands; frame loads cannot
     d.spec = d.slot && !d.store && !(m.op >= MUL && m.op <= FTRUNC) && (!d.load || (!(m.aux & AUX_UPD) && m.r[1] == SP));
@@ -819,7 +844,7 @@ struct I860Emitter : Emitter {
     a.uses.clear();
     a.defs.clear();
     T.operands(m, a.uses, a.defs, clob);
-    a.store = m.op >= STB && m.op <= FSTD;
+    a.store = m.op >= STB && m.op <= FSTQ;
     a.mem = a.store || (m.op >= LDB && m.op <= LDLX);
   }
   static bool conflict(const Acc& x, const Acc& y) {
@@ -1036,12 +1061,14 @@ struct I860Emitter : Emitter {
     case LDL: mem(m, O_LDL, d, a, 4, 1, false); break;
     case FLDL: mem(m, O_FLDL, fr(m.r[0]), a, 4, 2, false); break;
     case FLDD: mem(m, O_FLDD, fr(m.r[0]), a, 8, 0, false); break;
+    case FLDQ: mem(m, O_FLDQ, fr(m.r[0]), a, 16, 4, false); break;
     case LDLX: b32(rrr(O_LDL, b, a, d)); break;
     case STB: mem(m, O_STB, a, d, 1, 0, true); break;
     case STS: mem(m, O_STS, a, d, 2, 0, true); break;
     case STL: mem(m, O_STL, a, d, 4, 1, true); break;
     case FSTL: mem(m, O_FSTL, fr(m.aux & AUX_UPD ? m.r[2] : m.r[1]), d, 4, 2, false); break;
     case FSTD: mem(m, O_FSTD, fr(m.aux & AUX_UPD ? m.r[2] : m.r[1]), d, 8, 0, false); break;
+    case FSTQ: mem(m, O_FSTQ, fr(m.r[1]), d, 16, 4, false); break;
     case MUL: b32(fop(F_MLOW, m.r[1], m.r[2], m.r[0])); break;
     case IXFR: b32(O_IXFR | a << 11 | fr(m.r[0]) << 16); break;
     case IXFRH: b32(O_IXFR | a << 11 | fr(m.r[0] + 1) << 16); break;
