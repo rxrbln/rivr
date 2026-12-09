@@ -255,6 +255,8 @@ struct Sel : ISel {
       postForm(m, up, false);
     else
       addrMode(i->args[0], m, 1, i->size);
+    if (M.strictAlias && i->tc)
+      m.aux |= (u32)i->tc << 8;
     put(m);
     if (!f && i->sign && k < 3 && !skipLoadSext(i))
       put(mI(EXTR, v(i), v(i), (i64)(8 * i->size) << 8));
@@ -273,6 +275,8 @@ struct Sel : ISel {
       postForm(m, up, true);
     else
       addrMode(i->args[0], m, 0, i->size);
+    if (M.strictAlias && i->tc)
+      m.aux |= (u32)i->tc << 8;
     put(m);
   }
 

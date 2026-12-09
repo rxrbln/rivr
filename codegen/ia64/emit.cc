@@ -749,7 +749,7 @@ struct Ins {
   bool mm = false;  // multimedia or variable shift: 2 cycles to another one
   // a memory access: its alias class, bytes and offset; of a frame slot
   // whose address is taken, of global mobj, at base register mbase
-  u8 mk = 0, msz = 0;
+  u8 mk = 0, msz = 0, mtc = 0;
   bool mtaken = false, mvec = false;
   u16 mbase = 0;
   u32 mobj = 0;
@@ -870,6 +870,7 @@ struct IaEmitter : Emitter {
   // the alias class of access m at base register base
   void memInfo(Ins& x, const MInst& m, u32 base, u32 size) {
     x.msz = (u8)size;
+    x.mtc = (u8)(m.aux >> 8);
     x.mvec = (m.aux & 16) != 0;
     i64 disp = (m.aux & 8) ? m.coff : m.imm;
     if (m.flags & MF_VOL) {
@@ -1782,10 +1783,11 @@ struct IaEmitter : Emitter {
         return apart() ? 0 : 2;
       if (a.mk == MK_GLOBAL)
         return a.mobj != b.mobj || apart() ? 0 : 2;
-      if (a.mbase != b.mbase || va != vb)
-        return 1;
-      return apart() ? 0 : 2;
+      if (a.mbase == b.mbase && va == vb)
+        return apart() ? 0 : 2;
     }
+    if (a.mtc && b.mtc && a.mtc != b.mtc)
+      return 0;
     if (a.mk == MK_FRAME)
       return b.mk == MK_BASE && a.mtaken;
     if (b.mk == MK_FRAME)
