@@ -301,6 +301,52 @@ Func* Sema::resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, Loc loc, const
   return nullptr;
 }
 
+Func* Sema::resolveCtor(StructDecl* d, Slice<Expr*> args, Loc loc) {
+  Vec<Func*> cs;
+  for (Func* cf : d->funcs)
+    if (cf->member == MK_CTOR && cf->params.n == args.n + 1)
+      cs.push(cf);
+  if (!cs.n) {
+    errorAt(loc, "'%s' has no constructor with %u argument%s", S(d->name), args.n, args.n == 1 ? "" : "s");
+    for (Expr* a : args)
+      expr(a, nullptr);
+    return nullptr;
+  }
+  Func* c = resolveOverload(cs, args, loc, S(d->name));
+  if (c && !access(d, c->mpub))
+    denied(loc, d, "constructor", d->name);
+  return c;
+}
+
+Type* Sema::ctorCall(Expr* e, StructDecl* d) {
+  complete(d->ty);
+  if (!hasCtors(d)) {
+    errorAt(e->loc, "'%s' has no constructor", S(d->name));
+    for (Expr* a : e->args)
+      expr(a, nullptr);
+    return types.terr;
+  }
+  Func* c = resolveCtor(d, e->args, e->loc);
+  if (!c)
+    return types.terr;
+  if (needsDtor(d)) {
+    if (!access(d, d->dtor->mpub))
+      denied(e->loc, d, "destructor", d->name);
+    d->dtor->used = true;
+  }
+  signature(c);
+  if (c != fn)
+    c->used = true;
+  for (u32 k = 0; k < e->args.n; k++) {
+    Type* pt = c->params[k + 1].var ? c->params[k + 1].var->ty : types.terr;
+    Type* at = e->args[k]->ty ? e->args[k]->ty->plain() : value(e->args[k], pt);
+    same(e->args[k]->loc, at, pt);
+  }
+  e->k = EK::Ctor;
+  e->fn = c;
+  return d->ty;
+}
+
 Type* Sema::call(Expr* e, Type* ex) {
   if (!e->a && e->fn)
     return resolvedCall(e, 0);
@@ -317,6 +363,16 @@ Type* Sema::call(Expr* e, Type* ex) {
     return resolvedCall(e, 0);
   }
   if (!e->a && e->targs.n) {
+    if (Generic* g = visible(genBySym, e->sym))
+      if (g->isStruct) {
+        StructDecl* d = instStruct(e->sym, e->targs, e->loc);
+        if (!d) {
+          for (Expr* a : e->args)
+            expr(a, nullptr);
+          return types.terr;
+        }
+        return ctorCall(e, d);
+      }
     e->fn = instFn(e->sym, e->targs, e->loc);
     if (e->fn)
       return resolvedCall(e, 0);
@@ -390,10 +446,13 @@ Type* Sema::call(Expr* e, Type* ex) {
       return builtin(e, (Builtin)k);
   Vec<Func*> cands;
   visibleFns(e->sym, cands);
-  if (!cands.n)
+  if (!cands.n) {
+    if (StructDecl* d = visible(structBySym, e->sym))
+      return ctorCall(e, d);
     if (Generic* g = visible(genBySym, e->sym))
       if (!g->isStruct)
         return inferredCall(e, g);
+  }
   if (!cands.n) {
     errorAt(e->loc, "undefined function '%s'", S(e->sym));
     for (Expr* a : e->args)
@@ -793,6 +852,7 @@ Type* Sema::expr(Expr* e, Type* ex) {
     t = ex;
     break;
   case EK::StructLit: t = structLit(e, ex); break;
+  case EK::Ctor: t = e->ty; break;
   }
   e->ty = t;
   return t;
@@ -1042,7 +1102,7 @@ void Sema::let(Stmt* s, Type* typed) {
       same(s->e->loc, it, t);
     else
       t = it;
-    if (noCopy(t) && !bad(it))
+    if (noCopy(t) && !bad(it) && s->e->k != EK::Ctor)
       copied(s->e->loc, t);
   } else {
     if (!s->ctor && !s->mut)
@@ -1288,18 +1348,7 @@ void Sema::lifetime(Stmt* s, Type* t) {
   self->a->ty = t;
   self->ty = types.ptr(t);
   if (hasCtors(d) && !s->e) {
-    Vec<Func*> cs;
-    for (Func* cf : d->funcs)
-      if (cf->member == MK_CTOR && cf->params.n == s->cargs.n + 1)
-        cs.push(cf);
-    Func* c = cs.n ? resolveOverload(cs, s->cargs, s->loc, S(d->name)) : nullptr;
-    if (!cs.n) {
-      errorAt(s->loc, "'%s' has no constructor with %u argument%s", S(d->name), s->cargs.n, s->cargs.n == 1 ? "" : "s");
-      for (Expr* a : s->cargs)
-        expr(a, nullptr);
-    } else if (c) {
-      if (!access(d, c->mpub))
-        denied(s->loc, d, "constructor", d->name);
+    if (Func* c = resolveCtor(d, s->cargs, s->loc)) {
       Expr* call = mkExpr(EK::Call, s->loc);
       call->fn = c;
       Vec<Expr*> args;

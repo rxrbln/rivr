@@ -37,8 +37,7 @@ struct Entry {
 }
 
 fn Str entry_name(*String names, *Entry e) {
-    Str v = names.view();
-    v.slice(e.name_off, e.name_off + e.name_len)
+    names.view().slice(e.name_off, e.name_off + e.name_len)
 }
 
 fn Str strip_path(Str raw) {
@@ -67,18 +66,14 @@ fn Str strip_path(Str raw) {
 }
 
 fn bool is_dev_null(Str s) {
-    Str dn("/dev/null");
-    s.eq(dn)
+    s.eq(Str("/dev/null"))
 }
 
 fn isize add_or_find(*Vec<Entry> files, *String names, Str name) {
-    if o.merge {
-        for (isize i = 0; i < files.len(); i += 1) {
-            Str en = entry_name(names, files.at(i));
-            if (en.eq(name))
+    if (o.merge)
+        for (isize i = 0; i < files.len(); i += 1)
+            if (entry_name(names, files.at(i)).eq(name))
                 return i;
-        }
-    }
     isize off = names.len();
     names.append(name);
     Entry e = { .name_off = off, .name_len = name.n };

@@ -7420,8 +7420,13 @@ fn isize main() {
   parameter `this` (`*Counter`); `x.add(1)` calls it with `&x` (or the
   pointer `x`), inside member functions fields and member functions are
   found by their names first (`n`, `add(1)`, or `this.n`). `T x(args);`
-  calls the constructor with that many arguments, `T x;` the one without
-  (structs with constructors are always constructed); a destructor runs
+  calls the matching constructor, `T x;` the one without arguments
+  (structs with constructors are always constructed), and `T(args)` /
+  `T<U>(args)` constructs a value directly in an expression (in place into a
+  destination slot when initializing a local or passing/returning a struct;
+  otherwise in a temporary slot whose destructor runs at the end of the
+  enclosing full expression); member functions may also be called on
+  temporary struct values (`names.view().slice(a, b)`). A destructor runs
   when the variable's block is left, as a `defer` placed after the
   declaration, so on every way out, the last constructed first. Fields of
   types with constructors are constructed by their constructor without
@@ -8080,14 +8085,14 @@ fn isize main() {
     job of `std.sys`'s size-class slab allocator (8 power-of-2 slot classes
     from 32 to 4096 bytes over 64 KiB demand-paged slabs, direct `map`/`unmap`
     above). Out of memory throws (`std.string: out of memory`).
-  - Language gaps: no constructor expressions and no member calls on
-    temporaries (`Str v("x"); s.append(v);`, `Str t = s.view();` first);
-    a `String` cannot be returned or copied (no move semantics); a
-    literal's length is not known as a constant, so `Str v("x")` calls
-    `strlen` (the vectorizer turns the loop into a vector search before
+  - Language gaps: a `String` cannot be returned or copied (no move
+    semantics); a literal's length is not known as a constant, so `Str("x")`
+    calls `strlen` (the vectorizer turns the loop into a vector search before
     complete unrolling could fold it). Function, member function and
-    constructor overloading by parameter types is supported (`String.append`
-    accepts `Str`, `*u8`, `(*u8, isize)`, `*String`, `u8`, `i64` and `u64`).
+    constructor overloading by parameter types, constructor expressions
+    (`s.append(Str("x"))`) and member calls on temporaries
+    (`s.view().slice(a, b)`) are supported (`String.append` accepts `Str`,
+    `*u8`, `(*u8, isize)`, `*String`, `u8`, `i64` and `u64`).
 - **Regular expressions** (`std.regex`, `lib/std/regex.rv`, on
   `std.string`; added by the programs that use it, a first engine for
   drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the

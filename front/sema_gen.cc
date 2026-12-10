@@ -356,9 +356,7 @@ Type* Sema::memberCall(Expr* e) {
   if (f->member != MK_STATIC) {
     Expr* self = b;
     if (bt->kind != Type::Ptr) {
-      if (!isPlace(b))
-        errorAt(b->loc, "member function call on a temporary, store it in a variable first");
-      else if (b->k == EK::Name && b->var)
+      if (b->k == EK::Name && b->var)
         b->var->mem = true;
       self = mkExpr(EK::AddrOf, b->loc);
       self->a = b;

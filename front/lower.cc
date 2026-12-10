@@ -31,6 +31,28 @@ struct Lower {
   Vec<LoopCtx> loops;
   // deferred statements of the enclosing blocks, innermost last
   Vec<Stmt*> defers;
+  // destructors of anonymous temporaries created in the current full expression
+  struct TempDtor {
+    Func* dtor;
+    Inst* ptr;
+  };
+  Vec<TempDtor> tempDtors;
+  void emitDtor(const TempDtor& td) {
+    if (!cur->term()) {
+      Inst* c = emit(Op::Call, td.ptr);
+      c->imm = td.dtor->index;
+      c->ty = IT_VOID;
+      memSync();
+      mem.clear();
+    }
+  }
+  void runTempDtors(u32 to) {
+    while (tempDtors.n > to) {
+      TempDtor td = tempDtors.back();
+      tempDtors.pop();
+      emitDtor(td);
+    }
+  }
   // the deferred statements above 'to', the last first (they stay pending
   // for the other ways out)
   void runDefers(u32 to) {
@@ -808,9 +830,9 @@ struct Lower {
       return;
     }
     // a copy: by reference, or loaded in pieces within its padded slot
-    Inst* src = addr(e);
-    Inst* tmp = slotAt(newSlot(t));
-    copyMem(tmp, src, t, e->ty);
+    u32 sl = newSlot(t);
+    Inst* tmp = slotAt(sl);
+    storeStruct(tmp, e, t, f->slots[sl].align);
     if (p.indirect) {
       out.push(tmp);
       return;
@@ -838,8 +860,10 @@ struct Lower {
   bool retCall(Expr* e) {
     if (!e || e->k != EK::Call || !e->ty->sd->multi || sigOf(fn).sret)
       return false;
+    u32 tm = tempDtors.n;
     Vec<Inst*> vs;
     call(e, &vs);
+    runTempDtors(tm);
     runDefers(0);
     Inst* r = emit(Op::Ret);
     r->ty = IT_VOID;
@@ -1239,7 +1263,10 @@ struct Lower {
       branch(e->a, el, t);
       return;
     }
-    condbr(rval(e), t, el);
+    u32 tm = tempDtors.n;
+    Inst* v = rval(e);
+    runTempDtors(tm);
+    condbr(v, t, el);
   }
 
   Inst* logic(Expr* e) {
@@ -1253,7 +1280,9 @@ struct Lower {
       condbr(a, join, rhs);
     seal(rhs);
     cur = rhs;
+    u32 tm = tempDtors.n;
     Inst* b = rval(e->b);
+    runTempDtors(tm);
     writeVar(tv, cur, b);
     br(join);
     seal(join);
@@ -1474,6 +1503,25 @@ struct Lower {
     return off == 0 && t->size() == n ? typeClass(t) : (u8)TC_ANY;
   }
 
+  // zero dst and invoke constructor e->fn on it
+  void constructAt(Inst* dst, Expr* e) {
+    Func* cf = e->fn;
+    Type* ft = cf->ty;
+    AbiSig& s = sigOf(cf);
+    Vec<Inst*> av;
+    av.push(dst);
+    for (u32 k = 0; k < e->args.n; k++)
+      argPieces(e->args[k], ft->params[k + 1], s.params[k + 1], av);
+    zeroMem(dst, e->ty->size(), e->ty->anyVol());
+    Inst* c = emit(Op::Call);
+    for (Inst* a : av)
+      addArg(c, a);
+    c->imm = cf->index;
+    c->ty = IT_VOID;
+    memSync();
+    mem.clear();
+  }
+
   Inst* addr(Expr* e) {
     switch (e->k) {
     case EK::Name: return slotAddr(e->var);
@@ -1497,6 +1545,14 @@ struct Lower {
       u32 sl = newSlot(e->ty);
       Inst* a = slotAt(sl);
       storeLit(a, e, e->ty, f->slots[sl].align);
+      return a;
+    }
+    case EK::Ctor: {
+      u32 sl = newSlot(e->ty);
+      Inst* a = slotAt(sl);
+      constructAt(a, e);
+      if (e->ty->sd->dtor)
+        tempDtors.push(TempDtor{e->ty->sd->dtor, a});
       return a;
     }
     case EK::If:
@@ -1558,6 +1614,7 @@ struct Lower {
     case EK::If:
     case EK::Block:
     case EK::Switch: return e->ty->kind == Type::Struct ? addr(e) : valueOf(e->st);
+    case EK::Ctor: return addr(e);
     // literals are stored into memory, storeLit
     case EK::ArrayLit:
     case EK::StructLit:
@@ -1569,7 +1626,13 @@ struct Lower {
   // value of a valued Block, If or tail expression; null if it diverges
   Inst* valueOf(Stmt* s) {
     switch (s->k) {
-    case SK::Expr: curLoc = s->loc; return rval(s->e);
+    case SK::Expr: {
+      curLoc = s->loc;
+      u32 tm = tempDtors.n;
+      Inst* v = rval(s->e);
+      runTempDtors(tm);
+      return v;
+    }
     case SK::Block: {
       Inst* v = nullptr;
       u32 smark = scoped.n, mark = defers.n;
@@ -1611,6 +1674,8 @@ struct Lower {
   void storeStruct(Inst* dst, Expr* e, Type* t, u32 al) {
     if (e->k == EK::StructLit)
       storeLit(dst, e, t, al);
+    else if (e->k == EK::Ctor)
+      constructAt(dst, e);
     else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
       storeStmt(dst, e->st, t, al);
     else
@@ -1619,10 +1684,13 @@ struct Lower {
   // store the struct result of a valued Block, If, Switch or tail Expr into dst
   void storeStmt(Inst* dst, Stmt* s, Type* t, u32 al) {
     switch (s->k) {
-    case SK::Expr:
+    case SK::Expr: {
       curLoc = s->loc;
+      u32 tm = tempDtors.n;
       storeStruct(dst, s->e, t, al);
+      runTempDtors(tm);
       break;
+    }
     case SK::Block: {
       u32 smark = scoped.n, mark = defers.n;
       for (u32 k = 0; k < s->body.n; k++)
@@ -1745,9 +1813,12 @@ struct Lower {
       def = bodies.back();
       skipIdx = bodies.n - 1;
     }
+    Vec<TempDtor> swTemps;
+    Block* swDef = nullptr;
     if (isStrPtr(st) || isStrStruct(st)) {
       bool isSlice = isStrStruct(st);
       Inst *ptr = nullptr, *len = nullptr;
+      u32 tm = tempDtors.n;
       if (isSlice) {
         Inst* sa = addr(s->e);
         Field &fp = st->sd->fields[0], &fn = st->sd->fields[1];
@@ -1755,6 +1826,14 @@ struct Lower {
         len = load(fn.off ? bin(Op::Add, sa, cnst((i64)fn.off)) : sa, fn.ty, typeClass(fn.ty));
       } else
         ptr = rval(s->e);
+      while (tempDtors.n > tm) {
+        swTemps.push(tempDtors.back());
+        tempDtors.pop();
+      }
+      if (swTemps.n && def == join) {
+        swDef = newBlock(false);
+        def = swDef;
+      }
       struct StrEnt {
         Sym sym;
         Block* tgt;
@@ -1800,7 +1879,9 @@ struct Lower {
           seal(c.second);
       }
     } else {
+      u32 tm = tempDtors.n;
       Inst* v = rval(s->e);
+      runTempDtors(tm);
       Vec<CaseTo> cs;
       struct RangeTo {
         i64 lo, hi;
@@ -1849,6 +1930,8 @@ struct Lower {
     for (u32 k = 0; k < bodies.n; k++) {
       seal(bodies[k]);
       cur = bodies[k];
+      for (const TempDtor& td : swTemps)
+        emitDtor(td);
       if (dst) {
         if (s->cases[k].body->ty) {
           storeStmt(dst, s->cases[k].body, dstTy, dstAl);
@@ -1868,6 +1951,13 @@ struct Lower {
         br(join);
         loops.pop();
       }
+    }
+    if (swDef) {
+      seal(swDef);
+      cur = swDef;
+      for (const TempDtor& td : swTemps)
+        emitDtor(td);
+      br(join);
     }
     seal(join);
     cur = join;
@@ -1895,13 +1985,16 @@ struct Lower {
       if (s->body.n) {
         // several from a call: its results in registers or its slot's
         // fields, '_' left out
+        u32 tm = tempDtors.n;
         Vec<Inst*> vs;
         Inst* src = call(s->e, &vs);
         for (u32 k = 0; k < s->body.n; k++)
           if (Var* v = s->body[k]->var)
             bind(v, vs.n ? vs[k] : result(src, s->e->ty, k));
+        runTempDtors(tm);
         break;
       }
+      u32 tm = tempDtors.n;
       Var* v = s->var;
       if (v->mem) {
         varSlot(v);
@@ -1931,9 +2024,11 @@ struct Lower {
         rval(s->lhs);
       if (s->else_)
         defers.push(s->else_);
+      runTempDtors(tm);
       break;
     }
     case SK::Assign: {
+      u32 tm = tempDtors.n;
       if (s->list.n) {
         // the call first, then the targets in order; '_' (unchecked) discards
         Vec<Inst*> vs;
@@ -1949,6 +2044,7 @@ struct Lower {
           } else
             store(addr(t), val, (u32)t->ty->size(), t->ty->vol, lvClass(t));
         }
+        runTempDtors(tm);
         break;
       }
       Expr* l = s->lhs;
@@ -1978,9 +2074,15 @@ struct Lower {
         }
         store(a, val, (u32)l->ty->size(), l->ty->vol, lvClass(l));
       }
+      runTempDtors(tm);
       break;
     }
-    case SK::Expr: rval(s->e); break;
+    case SK::Expr: {
+      u32 tm = tempDtors.n;
+      rval(s->e);
+      runTempDtors(tm);
+      break;
+    }
     case SK::If: {
       Block *th = newBlock(false), *el = s->else_ ? newBlock(false) : nullptr, *join = newBlock(false);
       branch(s->e, th, el ? el : join);
@@ -2046,12 +2148,14 @@ struct Lower {
     }
     // the result first, then the deferred statements
     case SK::Return: {
+      u32 tm = tempDtors.n;
       // return a, b;: in their registers (a piece each), else into their
       // struct, returned like one
       if (s->list.n && !sigOf(fn).sret) {
         Vec<Inst*> vs;
         for (Expr* x : s->list)
           vs.push(rval(x));
+        runTempDtors(tm);
         runDefers(0);
         Inst* r = emit(Op::Ret);
         r->ty = IT_VOID;
@@ -2067,6 +2171,7 @@ struct Lower {
           Inst* v = rval(s->list[k]);
           store(fl.off ? bin(Op::Add, tmp, cnst((i64)fl.off)) : tmp, v, (u32)fl.ty->size(), false, typeClass(fl.ty));
         }
+        runTempDtors(tm);
         runDefers(0);
         retPieces(tmp, fn->ret, fn->ret);
         deadBlock();
@@ -2078,10 +2183,11 @@ struct Lower {
       }
       if (s->e && fn->ret->kind == Type::Struct) {
         Inst* src = addr(s->e);
-        if (defers.n) {
+        if (defers.n || tempDtors.n > tm) {
           Inst* tmp = slotAt(newSlot(fn->ret));
           copyMem(tmp, src, fn->ret, s->e->ty);
           src = tmp;
+          runTempDtors(tm);
           runDefers(0);
         }
         retPieces(src, fn->ret, s->e->ty);
@@ -2090,6 +2196,7 @@ struct Lower {
       }
       Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0)
                                                              : nullptr;
+      runTempDtors(tm);
       runDefers(0);
       Inst* r = emit(Op::Ret, v);
       r->ty = IT_VOID;
@@ -2124,7 +2231,9 @@ struct Lower {
     case SK::Defer: defers.push(s->then_); break;
     // the runtime's call, which does not return
     case SK::Throw: {
+      u32 tm = tempDtors.n;
       rval(s->e);
+      tempDtors.resize(tm);
       Inst* r = emit(Op::Ret);
       r->ty = IT_VOID;
       r->imm = RET_NEVER;
@@ -2168,6 +2277,7 @@ struct Lower {
     slotOf.resize(nvars);
     loops.clear();
     defers.clear();
+    tempDtors.clear();
     vnReset();
     mem.clear();
     memBlock = nullptr;
@@ -2251,6 +2361,7 @@ struct Lower {
           retPieces(tmp, fn->ret, fn->ret);
       }
       defers.clear();
+      tempDtors.clear();
     } else if (fn->ret->kind != Type::Void && fn->body->tail) {
       tail = valueOf(fn->body);
     } else {

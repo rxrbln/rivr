@@ -203,6 +203,8 @@ struct Sema {
   bool noCopy(Type* t);
   void copied(Loc l, Type* t) { errorAt(l, "'%s' has a destructor and cannot be copied, pass a pointer", typeName(t)); }
   Type* resolvedCall(Expr* e, u32 from);
+  Func* resolveCtor(StructDecl* d, Slice<Expr*> args, Loc loc);
+  Type* ctorCall(Expr* e, StructDecl* d);
   Type* memberCall(Expr* e);
   static bool pure(Expr* x);
   Type* virtualCall(Expr* e, Expr* b, Type* bt, Func* f);

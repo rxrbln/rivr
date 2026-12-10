@@ -1,0 +1,363 @@
+// method calls on temporaries and anonymous struct constructor expressions
+// modes: base pic obj
+import std;
+import std.string;
+
+struct Pair<T> {
+    T a, b;
+
+    Pair(T x, T y) {
+        a = x;
+        b = y;
+    }
+
+    Pair(T x) {
+        a = x;
+        b = x;
+    }
+
+    Pair() {
+        a = 0;
+        b = 0;
+    }
+
+    fn T sum() {
+        a + b
+    }
+
+    fn Pair<T> add(T d) {
+        Pair(a + d, b + d)
+    }
+
+    fn Pair<T> swap() {
+        Pair<T>(b, a)
+    }
+}
+
+struct Big {
+    [8]i64 d;
+    i64 tag;
+
+    Big(i64 t, i64 v) {
+        tag = t;
+        for (i64 i = 0; i < 8; i += 1)
+            d[i] = v + i;
+    }
+
+    fn i64 total() {
+        i64 s = tag;
+        for (i64 i = 0; i < 8; i += 1)
+            s += d[i];
+        s
+    }
+
+    fn Big bumped(i64 k) {
+        Big(tag + k, d[0] + k)
+    }
+}
+
+struct Holder {
+    Str s;
+    i64 tag;
+
+    Holder(Str sv, i64 t) {
+        s = sv;
+        tag = t;
+    }
+}
+
+// --- event log for destructor lifetime verification ---
+[64]i64 log_ev;
+i64 log_n = 0;
+
+fn ev(i64 v) {
+    log_ev[log_n] = v;
+    log_n += 1;
+}
+
+fn reset_log() {
+    log_n = 0;
+}
+
+struct Guard {
+    i64 id;
+    [8]u8 buf;
+
+    Guard(i64 i) {
+        id = i;
+        buf[0] = 'g';
+        buf[1] = ('0' + (i % 10)) as u8;
+        buf[2] = 0;
+        ev(i);
+    }
+
+    ~Guard() {
+        ev(-id);
+    }
+
+    fn i64 val() {
+        ev(100 + id);
+        id * 10
+    }
+
+    fn bool ok() {
+        ev(100 + id);
+        id > 0
+    }
+
+    fn Str view() {
+        Str(&buf[0], 2)
+    }
+}
+
+struct Inner {
+    i64 v;
+
+    Inner() {
+        v = 40;
+        ev(40);
+    }
+
+    ~Inner() {
+        ev(-40);
+    }
+}
+
+struct Wrap {
+    Inner in;
+    i64 extra;
+
+    Wrap(i64 e) {
+        extra = e;
+    }
+
+    fn i64 get() {
+        in.v + extra
+    }
+}
+
+fn Pair<i64> make_pair(i64 a, i64 b) {
+    Pair<i64>(a, b)
+}
+
+fn Pair<i64> make_pair_ret(i64 a, i64 b, bool flag) {
+    if (flag)
+        return Pair<i64>(a, b);
+    Pair<i64>(a + b)
+}
+
+fn Big make_big(i64 t, i64 v) {
+    return Big(t, v);
+}
+
+fn i64 take_pair(Pair<i64> p) {
+    p.sum()
+}
+
+fn isize take_str(Str s) {
+    s.n
+}
+
+fn i64 take_two(i64 a, i64 b) {
+    ev(900);
+    a + b
+}
+
+fn i64 ret_with_local_and_temp() {
+    Guard loc(1);
+    return Guard(2).val();
+}
+
+fn i64 test_switch_str(i64 id) {
+    i64 res = 0;
+    switch Guard(id).view() {
+    case "g1":
+        ev(501);
+        res = 1;
+    case "g2":
+        ev(502);
+        res = 2;
+    }
+    res
+}
+
+fn isize main() {
+    // 1. Chained method calls on temporaries
+    if (make_pair(3, 4).sum() != 7)
+        return 1;
+    if (make_pair(3, 4).add(10).swap().sum() != 27)
+        return 2;
+    if (make_big(5, 1).bumped(2).total() != 5 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10)
+        return 3;
+
+    // 2. Method calls on if/switch/block struct temporaries
+    Pair<i64> p1 = Pair<i64>(10, 20);
+    Pair<i64> p2 = Pair<i64>(1, 2);
+    if ((if (true) p1 else p2).sum() != 30)
+        return 4;
+    if ((if (false) p1 else p2).add(5).sum() != 13)
+        return 5;
+    i64 sel = 1;
+    if ((switch sel {
+    case 0:
+        p1
+    default:
+        Pair<i64>(7, 8)
+    }).sum() != 15)
+        return 6;
+    if (({
+        i64 k = 4;
+        Pair<i64>(k, k + 1)
+    }).sum() != 9)
+        return 7;
+
+    // 3. Str constructor expressions, chaining, String.view().slice(...)
+    String names;
+    names.append(Str("alpha:beta:gamma"));
+    if (!names.view().slice(6, 10).eq(Str("beta")))
+        return 8;
+    if (!Str("hello world").slice(0, 5).eq(Str("hello", 5)))
+        return 9;
+    if (take_str(Str("abcdef", 4)) != 4)
+        return 10;
+    if (take_pair(Pair<i64>(11, 22)) != 33)
+        return 11;
+    if (make_pair_ret(3, 4, true).sum() != 7)
+        return 12;
+    if (make_pair_ret(3, 4, false).sum() != 14)
+        return 13;
+
+    // Overloaded constructors + auto + struct literal field + self-referential assign
+    auto z = Pair<i64>();
+    auto s1 = Pair<i64>(9);
+    if (z.sum() != 0 || s1.sum() != 18)
+        return 14;
+    Holder h = Holder(Str("xyz", 3), 7);
+    if (!h.s.eq(Str("xyz")) || h.tag != 7)
+        return 15;
+    Str cur = Str("abcdef");
+    cur = Str(&cur.p[1], cur.n - 2);
+    if (!cur.eq(Str("bcde")))
+        return 16;
+
+    // 4. Destructor lifetime: basic temporary expression and statement
+    reset_log();
+    i64 v = Guard(1).val();
+    if (v != 10)
+        return 20;
+    // expect: +1, 101, -1
+    if (log_n != 3 || log_ev[0] != 1 || log_ev[1] != 101 || log_ev[2] != -1)
+        return 21;
+
+    // Standalone constructor statement
+    reset_log();
+    Guard(2);
+    if (log_n != 2 || log_ev[0] != 2 || log_ev[1] != -2)
+        return 22;
+
+    // Two temporaries in one call: both live during call, destroyed in reverse order
+    reset_log();
+    i64 sum2 = take_two(Guard(3).val(), Guard(4).val());
+    if (sum2 != 70)
+        return 23;
+    // expect: +3, 103, +4, 104, 900, -4, -3
+    if (log_n != 7 || log_ev[0] != 3 || log_ev[1] != 103 || log_ev[2] != 4 || log_ev[3] != 104 ||
+            log_ev[4] != 900 || log_ev[5] != -4 || log_ev[6] != -3)
+        return 24;
+
+    // In-place construction into auto / typed local: NOT destroyed until scope exit
+    reset_log();
+    {
+        auto g1 = Guard(5);
+        Guard g2 = Guard(6);
+        ev(500);
+        if (g1.id != 5 || g2.id != 6)
+            return 25;
+    }
+    // expect: +5, +6, 500, -6, -5
+    if (log_n != 5 || log_ev[0] != 5 || log_ev[1] != 6 || log_ev[2] != 500 || log_ev[3] != -6 ||
+            log_ev[4] != -5)
+        return 26;
+
+    // Nested temporary argument in local constructor
+    reset_log();
+    {
+        Guard outer(Guard(7).val() / 10 + 1);
+        ev(500);
+    }
+    // expect: +7, 107, +8, -7, 500, -8
+    if (log_n != 6 || log_ev[0] != 7 || log_ev[1] != 107 || log_ev[2] != 8 || log_ev[3] != -7 ||
+            log_ev[4] != 500 || log_ev[5] != -8)
+        return 27;
+
+    // Short-circuit && / || in if condition and value expression
+    reset_log();
+    if (false && Guard(9).ok())
+        return 28;
+    if (true || Guard(9).ok())
+        ev(500);
+    bool b1 = false && Guard(9).ok();
+    bool b2 = true || Guard(9).ok();
+    if (b1 || !b2)
+        return 29;
+    // Guard(9) must never have been constructed!
+    if (log_n != 1 || log_ev[0] != 500)
+        return 30;
+
+    reset_log();
+    if (Guard(1).ok() && Guard(2).ok())
+        ev(500);
+    // expect: +1, 101, -1, +2, 102, -2, 500
+    if (log_n != 7 || log_ev[0] != 1 || log_ev[1] != 101 || log_ev[2] != -1 || log_ev[3] != 2 ||
+            log_ev[4] != 102 || log_ev[5] != -2 || log_ev[6] != 500)
+        return 31;
+
+    // While condition temporary: constructed and destroyed each iteration
+    reset_log();
+    i64 w = 2;
+    while Guard(w).ok() {
+        ev(600 + w);
+        w -= 1;
+    }
+    // iter 1 (w=2): +2, 102, -2, 602
+    // iter 2 (w=1): +1, 101, -1, 601
+    // iter 3 (w=0): +0, 100, -0 (0)
+    if (log_n != 11 || log_ev[0] != 2 || log_ev[2] != -2 || log_ev[3] != 602 || log_ev[4] != 1 ||
+            log_ev[6] != -1 || log_ev[7] != 601 || log_ev[8] != 0 || log_ev[10] != 0)
+        return 32;
+
+    // Return with local + temp: temp destroyed BEFORE local
+    reset_log();
+    if (ret_with_local_and_temp() != 20)
+        return 33;
+    // expect: +1, +2, 102, -2, -1
+    if (log_n != 5 || log_ev[0] != 1 || log_ev[1] != 2 || log_ev[2] != 102 || log_ev[3] != -2 ||
+            log_ev[4] != -1)
+        return 34;
+
+    // Switch on Str from temporary Guard: alive during comparison, destroyed before case body
+    reset_log();
+    if (test_switch_str(2) != 2)
+        return 35;
+    // expect: +2, -2, 502
+    if (log_n != 3 || log_ev[0] != 2 || log_ev[1] != -2 || log_ev[2] != 502)
+        return 36;
+
+    // Switch on Str with no matching case (default path still destroys temporary)
+    reset_log();
+    if (test_switch_str(9) != 0)
+        return 37;
+    // expect: +9, -9
+    if (log_n != 2 || log_ev[0] != 9 || log_ev[1] != -9)
+        return 38;
+
+    // Temporary struct with implicit destructor (member has destructor)
+    reset_log();
+    if (Wrap(2).get() != 42)
+        return 39;
+    // expect: +40, -40
+    if (log_n != 2 || log_ev[0] != 40 || log_ev[1] != -40)
+        return 40;
+
+    0
+}

@@ -3,7 +3,7 @@
 // error: 'Pair' takes 1 type argument, given 2
 // error: generic 'Pair' needs type arguments, 'Pair<...>'
 // error: generic function 'larger' is not a type
-// error: generic struct 'Pair' is not a function
+// error: 'Pair<i64>' has no constructor
 // error: mismatched types: expected 'Box<i64>', found 'Box<i32>'
 // error: type parameter 'T' of 'larger' is 'i32' by an earlier argument, here 'i64'
 // error: cannot infer type parameter 'T' of 'zero' from the arguments, give it: 'zero<...>(...)'

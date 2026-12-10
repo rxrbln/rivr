@@ -136,6 +136,7 @@ enum class EK : u8 { Int,
                      Field,
                      ArrayLit,
                      StructLit,
+                     Ctor,
                      SizeOf,
                      Addr,
                      Null };

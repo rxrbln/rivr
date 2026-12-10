@@ -18,9 +18,12 @@
 // error: destructor 'Locked' of 'Locked' is private
 // error: arrays of 'File', which has a constructor or destructor, are not supported yet
 // error: member function 'get' of 'File' is called, not used as a value
-// error: member function call on a temporary, store it in a variable first
 // error: 'File' has a destructor and cannot be copied, pass a pointer
 // error: 'File' has a destructor and cannot be copied, pass a pointer
+// error: 'File' has no constructor with 2 arguments
+// error: 'Plain' has no constructor
+// error: constructor 'Locked' of 'Locked' is private
+// error: destructor 'Locked' of 'Locked' is private
 struct File {
     private i64 fd;
     File(i64 f) {
@@ -87,7 +90,9 @@ fn main() {
     Locked l;
     [2]File arr;
     auto m = a.get;
-    i64 t = mk().get();
     File u = if (true) a else c;
     (if (true) a else c);
+    File(1, 2);
+    Plain(1);
+    Locked();
 }
