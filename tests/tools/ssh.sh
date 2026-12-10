@@ -424,6 +424,14 @@ static void handle_client(int fd, int mode) {
             if (ulen == 5 && memcmp(usr, "alice", 5) == 0 &&
                 pwlen == 6 && memcmp(pw, "s3cr3t", 6) == 0) {
                 authed = 1;
+            } else if (ulen == 10 && memcmp(usr, "banneruser", 10) == 0 &&
+                pwlen == 6 && memcmp(pw, "s3cr3t", 6) == 0) {
+                Buf bn = {0};
+                b_u8(&bn, 53);
+                b_cstr(&bn, "Welcome banner\n");
+                b_cstr(&bn, "");
+                if (!send_pkt(&c, bn.b, bn.n)) goto done;
+                authed = 1;
             } else if (ulen == 7 && memcmp(usr, "kbduser", 7) == 0) {
                 Buf fail = {0};
                 b_u8(&fail, 51);
@@ -693,6 +701,8 @@ sed "s/^/E: /" "$d/err"
 SSHPASS=s3cr3t run "gcm exec stdout stderr" -p "$GCM_PORT" alice@127.0.0.1 hello
 SSHPASS=s3cr3t run "gcm exit status 42" -p "$GCM_PORT" alice@127.0.0.1 fail42
 SSHPASS=s3cr3t run "kbd-interactive auth" -p "$GCM_PORT" kbduser@127.0.0.1 hello
+SSHPASS=s3cr3t run "banner without -q" -p "$CTR_PORT" banneruser@127.0.0.1 hello
+SSHPASS=s3cr3t run "banner suppressed with -q" -q -p "$CTR_PORT" banneruser@127.0.0.1 hello
 SSHPASS=wrong run "auth failure" -p "$CTR_PORT" alice@127.0.0.1 hello
 
 run "help" --help

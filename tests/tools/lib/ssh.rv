@@ -396,7 +396,7 @@ fn bool prompt_password(Str user, Str host, *String out) {
 
 pub struct SshConn {
     i64 fd;
-    bool verbose;
+    bool verbose, quiet;
     *u8 prog;
     CipherState tx, rx;
     [SHA256_SIZE]u8 session_id;
@@ -767,7 +767,7 @@ pub struct SshConn {
             if msg == SSH_MSG_USERAUTH_BANNER {
                 SshReader r(&rx_pkt.p[1], rx_pkt.n - 1);
                 Str banner;
-                if (r.get_s(&banner) && banner.n > 0)
+                if (!quiet && r.get_s(&banner) && banner.n > 0)
                     write_all(2, banner.p, banner.n);
                 continue;
             }

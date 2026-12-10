@@ -37,6 +37,19 @@ E: curl: (22) The requested URL returned error: 404
 == GET -L /redir
 -- exit 0
 hello world
+== GET -O /hello
+-- exit 0
+hello world
+== GET --compressed /gzip
+-- exit 0
+hello gzip compressed!
+== GET -C 10 /range
+-- exit 0
+abcdef
+== GET -C - -o /range
+-- exit 0
+== resumed
+0123456789abcdef
 == H2 GET -i /hello
 -- exit 0
 HTTP/2 200
@@ -141,6 +154,9 @@ Mandatory arguments to long options are mandatory for short options too.
   -I, --head                   show document info only
   -i, --include                include response headers in the output
   -o, --output=FILE            write output to FILE instead of stdout
+  -O, --remote-name            write output to a file named as the remote file
+  -C, --continue-at=OFFSET     resumed transfer offset
+      --compressed             request compressed response
   -s, --silent                 silent mode
   -S, --show-error             show error even when -s is used
   -f, --fail                   fail with exit code 22 on HTTP errors (>= 400)

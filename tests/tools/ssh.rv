@@ -14,7 +14,7 @@ import std.termios;
 struct Opts {
     i64 port;
     *u8 user;
-    bool force_pty, no_pty, verbose;
+    bool force_pty, no_pty, quiet, verbose;
 }
 
 Opts o = { .port = 22 };
@@ -22,6 +22,8 @@ Opts o = { .port = 22 };
 const []Opt OPTS = [
     { 'p', "port", "PORT", Kind.Int, { .int = &o.port }, "port to connect to (default 22)" },
     { 'l', "login", "USER", Kind.Str, { .str = &o.user }, "login username" },
+    { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet },
+    "quiet mode (suppress banner and warning messages)" },
     { 't', null, null, Kind.Flag, { .flag = &o.force_pty }, "force pseudo-terminal allocation" },
     { 'T', null, null, Kind.Flag, { .flag = &o.no_pty }, "disable pseudo-terminal allocation" },
     { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "verbose handshake trace" },
@@ -82,7 +84,7 @@ fn isize main(isize argc, **u8 argv) {
     **u8 envp = &argv[argc + 1];
     isize opt_end = find_opt_end(argc, argv);
 
-    Args a("ssh", "[-p PORT] [-l USER] [-t] [-T] [-v] [user@]host [command...]",
+    Args a("ssh", "[-p PORT] [-l USER] [-q] [-t] [-T] [-v] [user@]host [command...]",
         "OpenSSH-compatible SSH-2 client.", &OPTS[0], countof(OPTS));
     a.parse(opt_end, argv);
 
@@ -119,7 +121,8 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     SshConn conn;
-    conn.verbose = o.verbose;
+    conn.verbose = o.verbose && !o.quiet;
+    conn.quiet = o.quiet;
     if (!conn.connect(host, o.port as u16, user, getenv(envp, "SSHPASS")))
         return 255;
 

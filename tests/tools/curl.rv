@@ -7,8 +7,10 @@
 import std;
 import std.args;
 import std.bufio;
+import std.deflate;
 import std.errno;
 import std.fmt;
+import std.fs;
 import std.http2;
 import std.int;
 import std.net;
@@ -38,10 +40,11 @@ struct Url {
 }
 
 struct Config {
-    *u8 req_method, data, out_path, ua, user_pass, upload_path;
+    *u8 req_method, data, out_path, ua, user_pass, upload_path, continue_at;
     *Vec<*u8> headers;
+    i64 resume_offset;
     bool head, include, silent, show_error, fail_http, location, insecure, verbose;
-    bool http11, http2, http2_prior;
+    bool http11, http2, http2_prior, remote_name, compressed;
 
     fn bool quiet() return silent && !show_error;
 }
@@ -228,6 +231,98 @@ struct SockReader {
                 break;
         }
     }
+    fn bool read_exact_str(i64 n, *String out) {
+        i64 left = n;
+        while left > 0 {
+            if (pos == end && !fill())
+                return false;
+            isize avail = end - pos;
+            isize take = if (left < avail as i64) left as isize else avail;
+            out.append(&buf[pos], take);
+            pos += take;
+            left -= take as i64;
+        }
+        true
+    }
+
+    fn copy_to_eof_str(*String out) {
+        while true {
+            if pos < end {
+                out.append(&buf[pos], end - pos);
+                pos = end;
+            }
+            if (!fill())
+                break;
+        }
+    }
+}
+
+fn bool gunzip_mem(*u8 data, isize len, *String out) {
+    init_tables();
+    *Inflate z = alloc(sizeof(Inflate) as i64) as *Inflate;
+    if (z == null)
+        return false;
+    defer free(z as *u8);
+    z.in = alloc((INBUF + SLACK) as i64);
+    z.out = alloc((OUTBUF + SLACK) as i64);
+    if z.in == null || z.out == null {
+        if (z.in != null)
+            free(z.in);
+        if (z.out != null)
+            free(z.out);
+        return false;
+    }
+    defer free(z.in);
+    defer free(z.out);
+    z.init_fixed();
+    z.start_mem(data, len, out);
+
+    bool first = true;
+    while true {
+        if (!first && z.bc == 0 && !z.pull())
+            return true;
+        u32 id1 = z.bits(8);
+        if (!first && id1 != 0x1f)
+            return true;
+        u32 id2 = z.bits(8);
+        if (z.err != InflateErr.None || id1 != 0x1f || id2 != 0x8b)
+            return false;
+        u32 cm = z.bits(8);
+        u32 flg = z.bits(8);
+        for (isize k = 0; k < 6; k += 1)
+            z.bits(8);
+        if (z.err != InflateErr.None || cm != 8 || (flg & 0xe0) != 0)
+            return false;
+        if (flg & 4) != 0 {
+            u32 xlen = z.bits(8) | (z.bits(8) << 8);
+            for (u32 k = 0; k < xlen && z.err == InflateErr.None; k += 1)
+                z.bits(8);
+        }
+        if (flg & 8) != 0 {
+            while z.bits(8) != 0 && z.err == InflateErr.None {}
+        }
+        if (flg & 16) != 0 {
+            while z.bits(8) != 0 && z.err == InflateErr.None {}
+        }
+        if (flg & 2) != 0 {
+            z.bits(8);
+            z.bits(8);
+        }
+        if (z.err != InflateErr.None)
+            return false;
+        if (z.inflate_stream() != InflateErr.None)
+            return false;
+        z.align();
+        u32 want_crc = 0, want_size = 0;
+        for (u32 k = 0; k < 32; k += 8)
+            want_crc |= z.bits(8) << k;
+        for (u32 k = 0; k < 32; k += 8)
+            want_size |= z.bits(8) << k;
+        if (z.err != InflateErr.None || want_crc != z.crc || want_size != z.size)
+            return false;
+        first = false;
+    }
+    true
 }
 
 fn Str strip_crlf(Str s) {
@@ -235,12 +330,13 @@ fn Str strip_crlf(Str s) {
     a.strip_suffix('\r')
 }
 
-fn bool open_output(*Config cfg, *i64 out_fd) {
+fn bool open_output(*Config cfg, *i64 out_fd, bool append) {
     if cfg.out_path == null {
         *out_fd = 1;
         return true;
     }
-    i64 fd = open(cfg.out_path, O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+    i64 flags = O_WRONLY | O_CREAT | (if (append) O_APPEND else O_TRUNC);
+    i64 fd = open(cfg.out_path, flags, 0o666);
     if fd < 0 {
         if (!cfg.quiet())
             fprintf(2, "curl: %s: %s\n", cfg.out_path, strerror(fd));
@@ -561,7 +657,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
         code = ftp_read_reply(&ctrl, &reply, cfg.verbose);
         if code == 213 {
             i64 out_fd = 1;
-            if !open_output(cfg, &out_fd) {
+            if !open_output(cfg, &out_fd, false) {
                 ftp_quit(sock, &ctrl, cfg.verbose);
                 close(sock);
                 return 23;
@@ -720,7 +816,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
     }
 
     i64 out_fd = 1;
-    if !open_output(cfg, &out_fd) {
+    if !open_output(cfg, &out_fd, false) {
         close(data_fd);
         ftp_quit(sock, &ctrl, cfg.verbose);
         close(sock);
@@ -882,7 +978,7 @@ fn isize tftp_download(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
             isize dlen = r as isize - 4;
             if blk == expected {
                 if (out_fd < 0)
-                    if (!open_output(cfg, &out_fd))
+                    if (!open_output(cfg, &out_fd, false))
                         return 23;
                 i64 werr = 0;
                 if dlen > 0 && !write_all(out_fd, &rbuf[4], dlen, &werr) {
@@ -1113,7 +1209,7 @@ fn isize run_http(*Url url, *Config cfg) {
         bool use_h2 = !cfg.http11 && (cfg.http2_prior || (is_tls && tls_conn.is_h2()));
         if use_h2 {
             bool default_port = (is_tls && url.port == 443) || (!is_tls && url.port == 80);
-            String auth, cl_hdr;
+            String auth, cl_hdr, range_hdr;
             if (default_port)
                 auth.append(url.host.view());
             else
@@ -1122,6 +1218,12 @@ fn isize run_http(*Url url, *Config cfg) {
             Vec<*u8> h2_hdrs;
             for (isize i = 0; i < cfg.headers.len(); i += 1)
                 h2_hdrs.push(cfg.headers.data()[i]);
+            if (cfg.compressed && !has_header(cfg.headers, "Accept-Encoding"))
+                h2_hdrs.push("Accept-Encoding: gzip");
+            if cfg.resume_offset > 0 && !has_header(cfg.headers, "Range") {
+                fmt(&range_hdr, "Range: bytes=%d-", cfg.resume_offset);
+                h2_hdrs.push(range_hdr.c());
+            }
             Str mstr(method);
             bool send_body = body != null && !mstr.eq_c("GET") && !mstr.eq_c("HEAD");
             isize body_len = if (send_body) strlen(body) as isize else 0;
@@ -1211,7 +1313,7 @@ fn isize run_http(*Url url, *Config cfg) {
             }
 
             i64 out_fd = 1;
-            if !open_output(cfg, &out_fd) {
+            if !open_output(cfg, &out_fd, cfg.resume_offset > 0 && status == 206) {
                 close_conn(sock, tls);
                 return 23;
             }
@@ -1272,6 +1374,10 @@ fn isize run_http(*Url url, *Config cfg) {
                 fmt(&req, "Host: %s:%u\r\n", url.host.view(), url.port);
             fmt(&req, "User-Agent: %s\r\n", agent);
             req.append("Accept: */*\r\n");
+            if (cfg.compressed && !has_header(cfg.headers, "Accept-Encoding"))
+                req.append("Accept-Encoding: gzip\r\n");
+            if (cfg.resume_offset > 0 && !has_header(cfg.headers, "Range"))
+                fmt(&req, "Range: bytes=%d-\r\n", cfg.resume_offset);
             req.append("Connection: close\r\n");
             for (isize i = 0; i < cfg.headers.len(); i += 1)
                 fmt(&req, "%s\r\n", cfg.headers.data()[i]);
@@ -1313,12 +1419,14 @@ fn isize run_http(*Url url, *Config cfg) {
             return 1;
         }
 
-        bool has_cl = false, chunked = false;
+        bool has_cl = false, chunked = false, is_gzip = false;
         i64 content_len = 0;
         Str cl_key("Content-Length");
         Str te_key("Transfer-Encoding");
+        Str ce_key("Content-Encoding");
         Str loc_key("Location");
         Str chunked_kw("chunked");
+        Str gzip_kw("gzip");
 
         while hr.read_line(&line) {
             hdr_buf.append(line.view());
@@ -1342,6 +1450,9 @@ fn isize run_http(*Url url, *Config cfg) {
                 } else if k.cmp_icase(te_key) == 0 {
                     if (contains_icase(v, chunked_kw))
                         chunked = true;
+                } else if k.cmp_icase(ce_key) == 0 {
+                    if (contains_icase(v, gzip_kw))
+                        is_gzip = true;
                 } else if k.cmp_icase(loc_key) == 0 {
                     loc_hdr.clear();
                     loc_hdr.append(v);
@@ -1384,7 +1495,7 @@ fn isize run_http(*Url url, *Config cfg) {
         }
 
         i64 out_fd = 1;
-        if !open_output(cfg, &out_fd) {
+        if !open_output(cfg, &out_fd, cfg.resume_offset > 0 && status == 206) {
             close_conn(sock, tls);
             return 23;
         }
@@ -1397,7 +1508,45 @@ fn isize run_http(*Url url, *Config cfg) {
             Str mstr(method);
             bool no_body = cfg.head || mstr.eq_c("HEAD") || status == 204 || status == 304;
             if !no_body {
-                if chunked {
+                if cfg.compressed && is_gzip {
+                    String raw_body;
+                    if chunked {
+                        while hr.read_line(&line) {
+                            Str s = strip_crlf(line.view());
+                            isize semi = s.find_byte(';', 0);
+                            if (semi >= 0)
+                                s = s.slice(0, semi);
+                            i64 sz = 0;
+                            if (!parse_hex(s, &sz))
+                                break;
+                            if sz == 0 {
+                                while hr.read_line(&line) {
+                                    Str tr = strip_crlf(line.view());
+                                    if (tr.n == 0)
+                                        break;
+                                }
+                                break;
+                            }
+                            if (!hr.read_exact_str(sz, &raw_body))
+                                break;
+                            hr.read_line(&line);
+                        }
+                    } else if has_cl {
+                        hr.read_exact_str(content_len, &raw_body);
+                    } else {
+                        hr.copy_to_eof_str(&raw_body);
+                    }
+                    String plain;
+                    if !gunzip_mem(raw_body.c(), raw_body.len(), &plain) {
+                        if (!cfg.quiet())
+                            fprintf(2, "curl: error decoding gzip response\n");
+                        if (out_fd != 1)
+                            close(out_fd);
+                        close_conn(sock, tls);
+                        return 61;
+                    }
+                    w.put(plain.view());
+                } else if chunked {
                     while hr.read_line(&line) {
                         Str s = strip_crlf(line.view());
                         isize semi = s.find_byte(';', 0);
@@ -1446,6 +1595,7 @@ fn isize run_http(*Url url, *Config cfg) {
 
 pub fn isize main(isize argc, **u8 argv) {
     Config cfg;
+    cfg.resume_offset = -1;
     Vec<*u8> headers;
     cfg.headers = &headers;
 
@@ -1464,6 +1614,12 @@ pub fn isize main(isize argc, **u8 argv) {
         "include response headers in the output" },
         { 'o', "output", "FILE", Kind.Str, { .str = &cfg.out_path },
         "write output to FILE instead of stdout" },
+        { 'O', "remote-name", null, Kind.Flag, { .flag = &cfg.remote_name },
+        "write output to a file named as the remote file" },
+        { 'C', "continue-at", "OFFSET", Kind.Str, { .str = &cfg.continue_at },
+        "resumed transfer offset" },
+        { 0, "compressed", null, Kind.Flag, { .flag = &cfg.compressed },
+        "request compressed response" },
         { 's', "silent", null, Kind.Flag, { .flag = &cfg.silent }, "silent mode" },
         { 'S', "show-error", null, Kind.Flag, { .flag = &cfg.show_error },
         "show error even when -s is used" },
@@ -1499,6 +1655,45 @@ pub fn isize main(isize argc, **u8 argv) {
     if pr < 0 {
         fprintf(2, "curl: malformed URL: %s\n", a.operand(0));
         return 3;
+    }
+
+    String remote_out;
+    if cfg.remote_name && cfg.out_path == null {
+        Str p = url.path.view();
+        isize q = p.find_byte('?', 0);
+        if (q >= 0)
+            p = p.slice(0, q);
+        isize h = p.find_byte('#', 0);
+        if (h >= 0)
+            p = p.slice(0, h);
+        isize slash = p.rfind_byte('/');
+        Str base = p;
+        if (slash >= 0)
+            base = p.from(slash + 1);
+        if base.n == 0 {
+            if (!cfg.quiet())
+                fprintf(2, "curl: Remote file name has no length\n");
+            return 23;
+        }
+        remote_out.append(base);
+        cfg.out_path = remote_out.c();
+    }
+
+    if cfg.continue_at != null {
+        if strcmp(cfg.continue_at, "-") == 0 {
+            cfg.resume_offset = 0;
+            if cfg.out_path != null {
+                Stat st;
+                if (stat(cfg.out_path, &st) == 0)
+                    cfg.resume_offset = st.size as i64;
+            }
+        } else {
+            Str cs(cfg.continue_at);
+            i64 off, bool ok = cs.to_i64();
+            if (!ok || off < 0)
+                usage_error("invalid argument '%s' for '-C'", cfg.continue_at);
+            cfg.resume_offset = off;
+        }
     }
 
     switch url.proto {

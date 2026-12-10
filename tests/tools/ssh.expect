@@ -23,17 +23,27 @@ failing
 -- exit 0
 hello from ssh
 E: stderr line
+== banner without -q
+-- exit 0
+hello from ssh
+E: Welcome banner
+E: stderr line
+== banner suppressed with -q
+-- exit 0
+hello from ssh
+E: stderr line
 == auth failure
 -- exit 255
 E: ssh: Permission denied (password)
 == help
 -- exit 0
-Usage: ssh [-p PORT] [-l USER] [-t] [-T] [-v] [user@]host [command...]
+Usage: ssh [-p PORT] [-l USER] [-q] [-t] [-T] [-v] [user@]host [command...]
 OpenSSH-compatible SSH-2 client.
 
 Mandatory arguments to long options are mandatory for short options too.
   -p, --port=PORT   port to connect to (default 22)
   -l, --login=USER  login username
+  -q, --quiet       quiet mode (suppress banner and warning messages)
   -t                force pseudo-terminal allocation
   -T                disable pseudo-terminal allocation
   -v, --verbose     verbose handshake trace

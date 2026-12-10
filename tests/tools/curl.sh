@@ -103,6 +103,41 @@ int main(int argc, char **argv) {
         } else if (strcmp(path, "/redir") == 0) {
             rlen = snprintf(resp, sizeof(resp),
                 "HTTP/1.1 302 Found\r\nLocation: /hello\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        } else if (strcmp(path, "/gzip") == 0 && argc > 2) {
+            if (strstr(req, "Accept-Encoding: gzip") != NULL) {
+                FILE *gf = fopen(argv[2], "rb");
+                unsigned char gbuf[1024];
+                size_t gn = gf ? fread(gbuf, 1, sizeof(gbuf), gf) : 0;
+                if (gf) fclose(gf);
+                rlen = snprintf(resp, sizeof(resp),
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", gn);
+                send_all(cfd, resp, (size_t)rlen);
+                send_all(cfd, (const char *)gbuf, gn);
+                close(cfd);
+                continue;
+            }
+            rlen = snprintf(resp, sizeof(resp),
+                "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nplain\n");
+        } else if (strcmp(path, "/range") == 0) {
+            const char *full = "0123456789abcdef\n";
+            size_t flen = strlen(full);
+            char *rp = strstr(req, "Range: bytes=");
+            if (rp && rp < hdr_end) {
+                long off = strtol(rp + 13, NULL, 10);
+                if (off < 0) off = 0;
+                if ((size_t)off < flen) {
+                    size_t rem = flen - (size_t)off;
+                    rlen = snprintf(resp, sizeof(resp),
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes %ld-%zu/%zu\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                        off, flen - 1, flen, rem, full + off);
+                } else {
+                    rlen = snprintf(resp, sizeof(resp),
+                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            } else {
+                rlen = snprintf(resp, sizeof(resp),
+                    "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s", flen, full);
+            }
         } else {
             rlen = snprintf(resp, sizeof(resp),
                 "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found");
@@ -712,7 +747,8 @@ awk 'BEGIN { for (i = 0; i < 512; i++) printf "%c", (i * 13 + 3) % 256 }' > "$d/
 awk 'BEGIN { for (i = 0; i < 1300; i++) printf "%c", (i * 29 + 11) % 256 }' > "$d/tftp/multi.bin"
 awk 'BEGIN { for (i = 0; i < 307200; i++) printf "%c", (i * 37 + 13) % 256 }' > "$d/h2_big.bin"
 
-"$d/srv" "$d/port" &
+printf 'hello gzip compressed!\n' | gzip -c > "$d/gz.bin"
+"$d/srv" "$d/port" "$d/gz.bin" &
 PID=$!
 "$d/ftpsrv" "$d/fport" "$d/ftp" &
 FPID=$!
@@ -760,6 +796,17 @@ cat "$d/saved"
 run "GET -f /404" -f "$BASE/404"
 run "GET -fs /404" -f -s "$BASE/404"
 run "GET -L /redir" -L "$BASE/redir"
+
+printf '== GET -O /hello\n'
+(cd "$d" && $PROG -O "$BASE/hello") > "$d/out" 2> "$d/err"
+echo "-- exit $?"
+cat "$d/hello"
+run "GET --compressed /gzip" --compressed "$BASE/gzip"
+run "GET -C 10 /range" -C 10 "$BASE/range"
+printf '0123456789' > "$d/resumed"
+run "GET -C - -o /range" -C - -o "$d/resumed" "$BASE/range"
+printf '== resumed\n'
+cat "$d/resumed"
 
 # HTTP/2 (h2c) tests
 run "H2 GET -i /hello" --http2-prior-knowledge -i "$H2BASE/hello"
