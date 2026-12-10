@@ -385,7 +385,13 @@ bool RISCV::enableExt(std::string_view name) {
     features |= FT_MISALIGNED;
   // scalable vectors: integer lanes of 8 to 64 bits, f32 and f64; lane
   // compares into v0 and fault-only-first loads for search loops
-  if (all || name == "v" || name == "zvbb") {
+  if (all || name == "v" || name == "zvbb" || name == "xtheadvector") {
+    if (name == "xtheadvector") {
+      ext = (ext & ~(EXT_ZVBB | EXT_ZVFHMIN | EXT_ZVFH)) | EXT_XTHEADVECTOR;
+      vec.caps[6] = 0;
+    } else {
+      ext &= ~EXT_XTHEADVECTOR;
+    }
     ext |= EXT_V;
     features |= FT_VEC;
     vec.partial = true;
@@ -398,7 +404,8 @@ bool RISCV::enableExt(std::string_view name) {
     vec.xfer = 32;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
-    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED | VC_FMIN | VC_CVT | VC_LOGIC | VC_CMP | VC_LT;
+    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT |
+                                (ext & EXT_XTHEADVECTOR ? 0u : (u32)VC_CVT);
   }
   // vector rotates
   if (all || name == "zvbb") {
@@ -414,9 +421,9 @@ bool RISCV::enableExt(std::string_view name) {
     ext |= EXT_ZVFH;
     features |= FT_F16CVT;
   }
-  if ((ext & EXT_V) && (ext & EXT_ZVFHMIN))
+  if ((ext & EXT_V) && !(ext & EXT_XTHEADVECTOR) && (ext & EXT_ZVFHMIN))
     vec.caps[4] |= VC_HALF;
-  if ((ext & EXT_V) && (ext & EXT_ZVFH))
+  if ((ext & EXT_V) && !(ext & EXT_XTHEADVECTOR) && (ext & EXT_ZVFH))
     vec.caps[6] = VC_FLOAT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT;
   // compressed instructions: the emitter shortens what has a 16-bit form
   if (all || name == "c") {
@@ -439,7 +446,7 @@ bool RISCV::enableExt(std::string_view name) {
     }
   }
   return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zfa" || name == "zicclsm" || name == "v" || name == "zvbb" ||
-         name == "c" || name == "zfh" || name == "zfhmin" || name == "zvfhmin" || name == "zvfh";
+         name == "xtheadvector" || name == "c" || name == "zfh" || name == "zfhmin" || name == "zvfhmin" || name == "zvfh";
 }
 
 RISCV::RISCV() {
@@ -559,7 +566,7 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
     s.bytes = bytes;
     s.addr = (u8)(1 << s.base);
   };
-  if (m.op >= VSETVLI && m.op <= VSSE64 && m.op != VMV1R_V)
+  if (m.op >= VSETVLI && m.op <= VSSE64 && (m.op != VMV1R_V || (ext & EXT_XTHEADVECTOR)))
     s.uses.push(VL);
   switch (m.op) {
   case LB:
@@ -761,7 +768,8 @@ void RISCV::afterAlloc(MFunc& f) {
   if (!any)
     return;
 
-  auto readsVtype = [](u16 op) { return op >= VLE8 && op <= VSSE64 && op != VMV1R_V && op != CSRR_VL; };
+  bool xth = ext & EXT_XTHEADVECTOR;
+  auto readsVtype = [xth](u16 op) { return op >= VLE8 && op <= VSSE64 && (op != VMV1R_V || xth) && op != CSRR_VL; };
   auto killsVtype = [](u16 op) { return op == VSETVLI || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == ECALL; };
 
   // forward per-block: drop vsetvli when vtype (and vl = VLMAX) already match
@@ -1106,8 +1114,9 @@ static u32 compress(u32 w) {
 
 namespace {
 struct RvEmitter : Emitter {
-  RvEmitter(MFunc& fn, Obj& ob, bool compressed, bool pic_, bool smallText_) : Emitter(fn, ob), c(compressed), pic(pic_), smallText(smallText_) {}
+  RvEmitter(MFunc& fn, Obj& ob, bool compressed, bool xthead_, bool pic_, bool smallText_) : Emitter(fn, ob), c(compressed), xthead(xthead_), pic(pic_), smallText(smallText_) {}
   bool c;          // C: 16-bit forms where they exist
+  bool xthead;     // XTheadVector (RVV 0.7.1) encodings
   bool pic;        // -fPIC / shared library: exported calls go through PLT
   bool smallText;  // module text guaranteed within +-1 MiB for 4-byte jal
   bool jalCall(u32 sym) const {
@@ -1198,13 +1207,18 @@ struct RvEmitter : Emitter {
     case F_R: b32(encR(in, m.r[0], m.r[1], m.r[2])); break;
     case F_R1: b32(encR(in, m.r[0], m.r[1], in.rs2)); break;
     case F_VSET: b32((u32)(m.imm & 0x7ff) << 20 | (m.r[1] & 31) << 15 | 7u << 12 | (m.r[0] & 31) << 7 | 0x57); break;
-    // unit stride, unmasked
-    case F_VL: b32(1u << 25 | (u32)in.rs2 << 20 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | in.opc); break;
+    // unit stride, unmasked (XTheadVector: bit 28 signs narrower loads)
+    case F_VL: b32((m.imm ? 1u << 28 : 0u) | 1u << 25 | (u32)in.rs2 << 20 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | in.opc); break;
     case F_VS: b32(1u << 25 | (m.r[0] & 31) << 15 | (u32)in.f3 << 12 | (m.r[1] & 31) << 7 | in.opc); break;
-    // mop 2: strided by rs2
-    case F_VLS: b32(1u << 27 | 1u << 25 | (m.r[2] & 31) << 20 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | in.opc); break;
+    // mop 2: strided by rs2 (XTheadVector: bit 28 signs narrower loads)
+    case F_VLS: b32((m.imm ? 1u << 28 : 0u) | 1u << 27 | 1u << 25 | (m.r[2] & 31) << 20 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | in.opc); break;
     case F_VSS: b32(1u << 27 | 1u << 25 | (m.r[2] & 31) << 20 | (m.r[0] & 31) << 15 | (u32)in.f3 << 12 | (m.r[1] & 31) << 7 | in.opc); break;
     case F_V: {
+      // XTheadVector has no vmv<n>r.v: emit th.vmv.v.v vd, vs1
+      if (xthead && m.op == VMV1R_V) {
+        b32(0x17u << 26 | 1u << 25 | (m.r[1] & 31) << 15 | (m.r[0] & 31) << 7 | 0x57);
+        break;
+      }
       // vi forms take a 5-bit immediate, vror.vi bit 5 of its count in bit 26
       u32 src = in.f3 == 3 ? (u32)(m.imm & 31) : (m.r[2] & 31);
       u32 hi = m.op == VROR_VI ? (u32)((m.imm >> 5) & 1) << 26 : 0;
@@ -1219,8 +1233,26 @@ struct RvEmitter : Emitter {
       b32(f6 << 26 | hi | vm | vs2 << 20 | src << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57);
       break;
     }
-    case F_VM: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 20 | (u32)in.rs2 << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
-    case F_VU: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
+    case F_VM: {
+      u32 f6 = in.f7, rs1 = in.rs2;
+      if (xthead) {
+        if (m.op == VCPOP_M) {
+          f6 = 0x14;
+          rs1 = 0;
+        } else if (m.op == VMSBF_M || m.op == VID_V) {
+          f6 = 0x16;
+        } else if (m.op == VMV_X_S || m.op == VFMV_F_S) {
+          f6 = 0x0C;
+        }
+      }
+      b32(f6 << 26 | 1u << 25 | (m.r[1] & 31) << 20 | rs1 << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57);
+      break;
+    }
+    case F_VU: {
+      u32 f6 = xthead && m.op == VMV_S_X ? 0x0Du : (u32)in.f7;
+      b32(f6 << 26 | 1u << 25 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57);
+      break;
+    }
     case F_I:
     case F_LD:
       // auipc of the global (into an integer destination, else t2), the access at its low part
@@ -1381,7 +1413,7 @@ void RISCV::emit(MFunc& f, Obj& o) {
         for (Inst* i : b->insts)
           if (!i->dead && i->op != ::Op::DbgValue)
             est += 16;
-  RvEmitter e(f, o, ext & EXT_C, pic, est < (1u << 19));
+  RvEmitter e(f, o, ext & EXT_C, ext & EXT_XTHEADVECTOR, pic, est < (1u << 19));
   e.run();
 }
 

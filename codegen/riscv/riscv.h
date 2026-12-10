@@ -358,7 +358,8 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_ZICBOP = 1u << 7,
                  EXT_ZFA = 1u << 8,
                  EXT_ZVFHMIN = 1u << 9,
-                 EXT_ZVFH = 1u << 10 };
+                 EXT_ZVFH = 1u << 10,
+                 EXT_XTHEADVECTOR = 1u << 11 };
 
 struct OpInfo {
   const char* name;

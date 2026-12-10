@@ -176,6 +176,7 @@ struct Sel : ISel {
   bool zba() const { return exts & EXT_ZBA; }
   bool zbb() const { return exts & EXT_ZBB; }
   bool zbs() const { return exts & EXT_ZBS; }
+  bool xthead() const { return exts & EXT_XTHEADVECTOR; }
 
   static bool cImm(Inst* i) { return isC(i) && !isFloatTy(i->ty) && fits12(i->imm); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0 && r < V0; }
@@ -885,8 +886,12 @@ struct Sel : ISel {
            (fa == fb ? fa->users.n == 2 && fa->users[0] == fma && fa->users[1] == fma
                      : fa->users.n == 1 && fb->users.n == 1);
   }
-  // vtype ta, ma of SEW 8 << sew and LMUL 2^l (fractions mf2, mf4, mf8 below 0)
-  static i64 vtype(u32 sew, i32 l) { return 0xc0 | sew << 3 | (u32)(l >= 0 ? l : 8 + l); }
+  // vtype of SEW 8 << sew and LMUL 2^l (RVV 1.0: ta/ma and fractional LMUL; 0.7.1: vsew[4:2] | vlmul[1:0])
+  i64 vtype(u32 sew, i32 l, bool ta = true) const {
+    if (xthead())
+      return (i64)(sew << 2 | (u32)l);
+    return (i64)((ta ? 0xc0u : 0x80u) | sew << 3 | (u32)(l >= 0 ? l : 8 + l));
+  }
   // VLoaded only taken by a VLen of the same lanes: vl is already that
   static bool loadedLen(Inst* x) {
     return x->op == ::Op::VLoaded && x->users.n == 1 && x->users[0]->op == ::Op::VLen && x->users[0]->imm == x->imm &&
@@ -913,7 +918,15 @@ struct Sel : ISel {
     for (Inst* f : i->users) {
       if (f->op != ::Op::VField)
         continue;
-      u32 a = segField(i, (u32)f->imm, stride), t = s == L ? v(f) : newV(RC_VEC);
+      u32 a = segField(i, (u32)f->imm, stride);
+      if (xthead()) {
+        MInst m = mR((u16)(VLSE8 + s), v(f), a, stride);
+        if (s < L && f->sign)
+          m.imm = 1;
+        put(m);
+        continue;
+      }
+      u32 t = s == L ? v(f) : newV(RC_VEC);
       put(mR((u16)(VLSE8 + s), t, a, stride));
       if (s < L)
         put(mI((u16)((f->sign ? VSEXT_VF2 : VZEXT_VF2) + L - s - 1), v(f), t, 0));
@@ -924,12 +937,14 @@ struct Sel : ISel {
     Vec<u32> rv;
     for (u32 k = 0; k < n; k++)
       rv.push(reg(i->args[1 + k]));
-    for (u32 w = L; w > s; w--) {
-      put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
-      for (u32 k = 0; k < n; k++) {
-        u32 t = newV(RC_VEC);
-        put(mI(VNSRL_WI, t, rv[k], 0));
-        rv[k] = t;
+    if (!xthead()) {
+      for (u32 w = L; w > s; w--) {
+        put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
+        for (u32 k = 0; k < n; k++) {
+          u32 t = newV(RC_VEC);
+          put(mI(VNSRL_WI, t, rv[k], 0));
+          rv[k] = t;
+        }
       }
     }
     for (u32 k = 0; k < n; k++) {
@@ -939,7 +954,7 @@ struct Sel : ISel {
       m.r[2] = stride;
       put(m);
     }
-    if (L > s)
+    if (!xthead() && L > s)
       put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
   }
 
@@ -960,7 +975,7 @@ struct Sel : ISel {
       u32 p = newV(RC_VEC), h = newV(RC_VEC), m = newV();
       put(mI(VSETVLI, T1, ZERO, vtype(0, (i32)lmul)));
       zero(p);
-      put(mI(VSETVLI, ZERO, vl, vtype(0, (i32)lmul) & ~0x40));
+      put(mI(VSETVLI, ZERO, vl, vtype(0, (i32)lmul, false)));
       put(mR(VADD_VV, p, p, x));
       put(mI(VSETVLI, T1, ZERO, vtype(1, (i32)lmul)));
       put(mI(VSRL_VI, h, p, 8));
@@ -1002,7 +1017,7 @@ struct Sel : ISel {
           read |= u->op != ::Op::VLoad && u->op != ::Op::VStore && u->op != ::Op::VLoaded;
         // AVL of at least 2 * VLMAX: rs1 zero, VLMAX (RVV 1.0 6.3)
         u32 avl = a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : reg(a);
-        put(mI(VSETVLI, read ? v(i) : T1, avl, 0xc0 | lg((u32)i->imm) << 3 | lmul));  // ta, ma
+        put(mI(VSETVLI, read ? v(i) : T1, avl, vtype(lg((u32)i->imm), (i32)lmul)));
         break;
       }
     case ::Op::VField: break;  // by its VLoad
@@ -1016,6 +1031,10 @@ struct Sel : ISel {
       u32 L = lg(laneBytes(i->ty)), s = lg(i->size);
       if (s == L || (isF16Load(i) && i->users.n > 0 && widenFma(i->users[0]))) {
         put(mI((u16)((i->aux == 1 ? VLE8FF : VLE8) + s), v(i), reg(a), 0));
+        break;
+      }
+      if (xthead()) {
+        put(mI((u16)(VLE8 + s), v(i), reg(a), i->sign ? 1 : 0));
         break;
       }
       u32 t = newV(RC_VEC);
@@ -1192,16 +1211,18 @@ struct Sel : ISel {
         break;
       }
       u32 ra = reg(a), rv = reg(b), L = lg(laneBytes(b->ty)), s = lg(i->size);
-      // narrower elements: vnsrl.wi by 0 under vtypes of half the SEW and
-      // LMUL (vsetvli x0, x0 keeps vl), the lanes' vtype again after
-      for (u32 w = L; w > s; w--) {
-        put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
-        u32 t = newV(RC_VEC);
-        put(isVecFloat(b->ty) ? mI(VFNCVT_F_F, t, rv, 0) : mI(VNSRL_WI, t, rv, 0));
-        rv = t;
+      // narrower elements: RVV 0.7.1 truncates in the store; 1.0 narrows by
+      // vnsrl.wi under half the SEW and LMUL (vsetvli x0, x0 keeps vl)
+      if (!xthead()) {
+        for (u32 w = L; w > s; w--) {
+          put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
+          u32 t = newV(RC_VEC);
+          put(isVecFloat(b->ty) ? mI(VFNCVT_F_F, t, rv, 0) : mI(VNSRL_WI, t, rv, 0));
+          rv = t;
+        }
       }
       put(mS((u16)(VSE8 + s), ra, rv, 0));
-      if (L > s)
+      if (!xthead() && L > s)
         put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
       break;
     }
@@ -1225,7 +1246,7 @@ struct Sel : ISel {
       if (splatFolded(i))
         break;
       u32 rs = reg(a);
-      put(mI(VSETVLI, T1, ZERO, 0xc0 | lg(laneBytes(t)) << 3 | lmul));
+      put(mI(VSETVLI, T1, ZERO, vtype(lg(laneBytes(t)), (i32)lmul)));
       put(mI(isVecFloat(t) ? VFMV_V_F : VMV_V_X, v(i), rs, 0));
       break;
     }
