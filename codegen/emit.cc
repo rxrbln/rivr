@@ -69,13 +69,31 @@ void Emitter::fallthrough() {
     if (last < 0 || !jump(in[(u32)last]))
       continue;
     u32 nx = next(b);
-    if (in[(u32)last].sym == nx || in[(u32)last].sym == b + 1) {
-      in.erase((u32)last);
-      continue;
-    }
     i32 prev = last - 1;
     while (prev >= 0 && (in[(u32)prev].flags & MF_DBG))
       prev--;
+    if (in[(u32)last].sym == nx || in[(u32)last].sym == b + 1) {
+      u32 t = in[(u32)last].sym;
+      in.erase((u32)last);
+      if (refs[t])
+        refs[t]--;
+      // merge a single-predecessor fall-through block into b so delay-slot
+      // filling can reach across the elided jump
+      if (t == b + 1 && nx == b + 1 && !refs[nx] && !blockAlign(nx) && (prev < 0 || !cond(in[(u32)prev]))) {
+        Vec<MInst>& ni = f.blocks[nx].insts;
+        bool hasTab = false;
+        for (const MInst& m : ni)
+          hasTab |= m.op == OP_TABLE;
+        if (!hasTab) {
+          for (const MInst& m : ni)
+            in.push(m);
+          ni.clear();
+          f.blocks[b].succs = std::move(f.blocks[nx].succs);
+          b--;
+        }
+      }
+      continue;
+    }
     if (prev >= 0 && cond(in[(u32)prev]) && invertible(in[(u32)prev])) {
       MInst& br = in[(u32)prev];
       if (br.sym == nx || br.sym == b + 1) {

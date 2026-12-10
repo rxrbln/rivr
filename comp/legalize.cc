@@ -236,6 +236,22 @@ struct Legalizer {
     Op op = i->op;
     bool ar = op == Op::ShrA;
     if (amt->op == Op::Const) {
+      u32 s = (u32)amt->imm & (2 * H - 1);
+      if (op != Op::Shl && s > 0 && s < H && i->users.n) {
+        bool narrow = true;
+        u64 lim = 1ull << (H - s);
+        for (Inst* u : i->users)
+          if (!u->dead && u->op != Op::DbgValue &&
+              !(u->op == Op::And && u->args[1]->op == Op::Const && (u64)u->args[1]->imm < lim) &&
+              !(u->op == Op::ZExt && (u32)u->imm + s <= H)) {
+            narrow = false;
+            break;
+          }
+        if (narrow) {
+          setPair(i, h(Op::ShrL, a.lo, kw(s)), kh(0));
+          return;
+        }
+      }
       Pair r = shiftK(op, a, (u32)amt->imm);
       setPair(i, r.lo, r.hi);
       return;
