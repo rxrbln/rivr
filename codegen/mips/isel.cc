@@ -49,6 +49,8 @@ struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool n64, bool bigEndian, bool rev1, bool rev2, bool p)
       : ISel(m, fn, out), w64(n64), be(bigEndian), r1(rev1), r2(rev2), pic(p) {
     foldsData = !w64 && !pic;
+    if (foldsData)
+      findLoops();
   }
   // the address operand of pic addresses and calls
   void addBase(MInst& m) {
@@ -509,7 +511,7 @@ struct Sel : ISel {
   }
 
   // base + signed 16-bit displacement; n64/r2 float accesses also base + index
-  bool dataFold(Inst*, i64, u32) override { return foldsData; }
+  bool dataFold(Inst*, i64, u32) override { return foldsData && !curInLoop(); }
   bool dispOk(i64 d) override { return fits16(d); }
   bool fpMem = false;
   u32 indexShifts(u32 size) override { return fpMem && (M.features & FT_INDEXED) ? ISel::indexShifts(size) : 0; }

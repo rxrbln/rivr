@@ -969,8 +969,8 @@ MIPS II; `--cpu mips32` / `+r1` adds `mul`, `clz`, `movz`/`movn`/`movf`/`movt`,
 
 | benchmark | rivr `mips32` | rivr `mips32r2` | gcc `-O2` | gcc `-O3` native | `mips32r2` vs gcc `-O2` |
 |---|---:|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 17.1 | 19.7 (blocks 19.5) | 15.5 | — | 1.27x |
-| Dhrystone (DMIPS) | 5261 | 5421 | 1652 | — | 3.28x |
+| SHA-256 (MB/s) | 17.1 | 20.1 (blocks 20.2) | 15.9 | — | 1.27x |
+| Dhrystone (DMIPS) | 5261 | 5349 | 1652 | — | 3.24x |
 | UTF-8 ascii / count / lead (MB/s) | 113 / 250 / 101 | 113 / 243 / 101 | 116 / 116 / 89 | 116 / 116 / 183 | 0.97x / 2.09x / 1.13x |
 | UTF-8 latin1 / valid-a / valid-m (MB/s) | 119 / 113 / 60 | 121 / 115 / 59 | 99 / 116 / 65 | 100 / 116 / 68 | 1.22x / 0.99x / 0.91x |
 | Adler-32 bytes / sums (MB/s) | 238 / 143 | 227 / 168 | 144 / 116 | 144 / 116 | 1.58x / 1.45x |
@@ -981,26 +981,26 @@ MIPS II; `--cpu mips32` / `+r1` adds `mul`, `clz`, `movz`/`movn`/`movf`/`movt`,
 | LINPACK 500 / 500-u (MFLOPS) | 48 / 48 | 47 / 47 | 45 / 46 | 45 / 46 | 1.04x / 1.02x |
 | SciMark composite (MFLOPS) | 51 | 51 | 47 | 47 | 1.09x |
 | SciMark FFT / SOR / MC / sparse / LU | 41 / 85 / 35 / 44 / 52 | 39 / 84 / 34 / 45 / 50 | 38 / 78 / 29 / 41 / 48 | 38 / 81 / 28 / 41 / 48 | |
-| CoreMark workloads (iter/s) | 2466 | 2454 | 2543 | 2568 | 0.97x |
-| Richards (ms, C++ `-O2`, lower is better) | 623.2 | 620.2 | 528.1 | 526.0 | 0.85x |
+| CoreMark workloads (iter/s) | 2466 | 2524 | 2543 | 2568 | 0.99x |
+| Richards (ms, C++ `-O2`, lower is better) | 623.2 | 612.2 | 528.1 | 526.0 | 0.86x |
 | nn16 mv / mm / relu / gelu / softmax | 36 / 39 / 29 / 2 / 2 | 38 / 40 / 29 / 2 / 2 | n/a (no `_Float16`) | — | — |
 
 Enabling the full MIPS32r1/r2 instruction set (`mul`, `clz`, `movz`/`movn`,
 `movf`/`movt`, `ext`/`ins`, FP `madd`/`msub`, indexed FP loads, and removing
 MIPS II FPU hazard `nop`s), adding the 24K-class `m32` cost table (`mulDigits = 2`
-for pipelined 3-register `mul`), folding o32 global `%lo(sym)` offsets
-(`MF_DATA`), breaking in-loop anti-dependences in `codegen/regalloc.cc` for
-scheduled in-order targets, and filling delay slots (`FILL_TARGET | FILL_ALWAYS`
-and base-`addiu` displacement adjustment in `codegen/delay.cc`) over the earlier
-`+r2` baseline (`e9513e9`): SHA-256 17.8 to **19.7 MB/s** (+10.7%, 1.27x gcc),
-Dhrystone 5203 to **5421 DMIPS** (+4.2%, 3.28x gcc), UTF-8 count 160 to
-**243 MB/s** (+51.9%, 2.09x gcc), Adler-32 sums 81 to **168 MB/s** (+107.4%,
-1.45x gcc), image rgba-y 32 to **41** (1.14x gcc), planar-y 27 to **39**
-(+44.4%, 1.08x gcc), ycbcr 13 to **22** (+69.2%, 1.16x gcc), blend 28 to **38**
-(+35.7%, 1.03x gcc), blur 20 to **33** (+65.0%, 0.92x gcc), sobel 19 to **25**
-(+31.6%, 0.93x gcc), SciMark composite 47 to **51 MFLOPS** (+8.5%, 1.09x gcc),
-CoreMark 2155 to **2454 iter/s** (+13.9%, 0.97x gcc), Richards 633.5 to
-**620.2 ms** (0.85x gcc).
+for pipelined 3-register `mul`), folding o32 global `%lo(sym)` offsets outside
+loops (`MF_DATA`, hoisting `P_LA` inside loops), breaking in-loop
+anti-dependences in `codegen/regalloc.cc` for scheduled in-order targets, and
+filling delay slots (`FILL_TARGET | FILL_ALWAYS` and base-`addiu` displacement
+adjustment in `codegen/delay.cc`) over the earlier `+r2` baseline (`e9513e9`):
+SHA-256 17.8 to **20.1 MB/s** (+12.9%, 1.27x gcc), Dhrystone 5203 to
+**5349 DMIPS** (3.24x gcc), UTF-8 count 160 to **243 MB/s** (+51.9%, 2.09x
+gcc), Adler-32 sums 81 to **168 MB/s** (+107.4%, 1.45x gcc), image rgba-y 32
+to **41** (1.14x gcc), planar-y 27 to **39** (+44.4%, 1.08x gcc), ycbcr 13 to
+**22** (+69.2%, 1.16x gcc), blend 28 to **38** (+35.7%, 1.03x gcc), blur 20 to
+**33** (+65.0%, 0.92x gcc), sobel 19 to **25** (+31.6%, 0.93x gcc), SciMark
+composite 47 to **51 MFLOPS** (+8.5%, 1.09x gcc), CoreMark 2155 to **2524
+iter/s** (+17.1%, 0.99x gcc), Richards 633.5 to **612.2 ms** (0.86x gcc).
 
 ### i386
 
