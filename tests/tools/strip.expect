@@ -1,0 +1,31 @@
+== orig64
+symtab=yes debug_info=yes
+stripped-ok
+== strip -g -o (ELF64 LE)
+-- exit 0
+symtab=yes debug_info=no
+smaller=yes
+stripped-ok
+== strip -s -o (ELF64 LE)
+-- exit 0
+symtab=no debug_info=no
+smaller=yes
+stripped-ok
+== strip in-place (ELF64 LE)
+-- exit 0
+symtab=no debug_info=no
+exec=yes
+stripped-ok
+== strip -g and -s (ELF32 BE)
+orig: symtab=yes debug_info=yes
+-- -g exit 0
+after -g: symtab=yes debug_info=no
+smaller=yes
+-- -s exit 0
+after -s: symtab=no debug_info=no
+smaller=yes
+== errors
+-- bad exit 1
+E: strip: bad: file format not recognized
+-- missing exit 1
+E: strip: missing: No such file or directory

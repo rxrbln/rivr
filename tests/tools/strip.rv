@@ -1,0 +1,454 @@
+// driver: tests/tools/strip.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// strip: discard symbols and debug sections from ELF32 and ELF64 binaries
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.int;
+import std.io;
+import std.fs;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Opts {
+    bool strip_all, strip_debug;
+    *u8 out_file;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 's', "strip-all", null, Kind.Flag, { .flag = &o.strip_all },
+    "remove all symbol and relocation information (default)" },
+    { 'g', "strip-debug", null, Kind.Flag, { .flag = &o.strip_debug },
+    "remove all debugging symbols and sections" },
+    { 'o', null, "FILE", Kind.Str, { .str = &o.out_file }, "put stripped output into FILE" },
+];
+
+const u8 ELFCLASS32 = 1;
+const u8 ELFCLASS64 = 2;
+const u8 ELFDATA2LSB = 1;
+const u8 ELFDATA2MSB = 2;
+
+const u32 SHT_NULL = 0;
+const u32 SHT_SYMTAB = 2;
+const u32 SHT_STRTAB = 3;
+const u32 SHT_RELA = 4;
+const u32 SHT_NOBITS = 8;
+const u32 SHT_REL = 9;
+const u32 SHT_SYMTAB_SHNDX = 18;
+
+const u64 SHF_ALLOC = 2;
+const u64 SHF_INFO_LINK = 0x40;
+
+const u64 EHDR32_SIZE = 52;
+const u64 EHDR64_SIZE = 64;
+const u64 PHDR32_SIZE = 32;
+const u64 PHDR64_SIZE = 56;
+const u64 SHDR32_SIZE = 40;
+const u64 SHDR64_SIZE = 64;
+
+struct Phdr {
+    u64 offset, filesz;
+}
+
+struct Shdr {
+    u32 name, type, link, info;
+    u64 flags, addr, offset, size, addralign, entsize;
+    u64 new_offset;
+    bool keep, in_seg;
+}
+
+fn u16 rd16(*u8 p, bool be) return if (be) load_be16(p) else load_le16(p);
+
+fn u32 rd32(*u8 p, bool be) return if (be) load_be32(p) else load_le32(p);
+
+fn u64 rd64(*u8 p, bool be) return if (be) load_be64(p) else load_le64(p);
+
+fn wr16(*u8 p, u16 v, bool be) {
+    if (be)
+        store_be16(p, v);
+    else
+        store_le16(p, v);
+}
+
+fn wr32(*u8 p, u32 v, bool be) {
+    if (be)
+        store_be32(p, v);
+    else
+        store_le32(p, v);
+}
+
+fn wr64(*u8 p, u64 v, bool be) {
+    if (be)
+        store_be64(p, v);
+    else
+        store_le64(p, v);
+}
+
+fn u64 align_up(u64 v, u64 align) {
+    if (align <= 1)
+        return v;
+    u64 rem = v % align;
+    if (rem == 0) v else v + (align - rem)
+}
+
+fn bool is_debug_name(*u8 name) {
+    Str s(name);
+    Str p1(".debug_");
+    Str p2(".zdebug_");
+    Str p3(".gdb_index");
+    s.starts_with(p1) || s.starts_with(p2) || s.eq(p3)
+}
+
+fn *u8 sec_name(*u8 buf, u64 fsize, *Shdr shstr, u32 off) {
+    if (shstr == null || shstr.offset >= fsize || off as u64 >= shstr.size)
+        return "";
+    u64 pos = shstr.offset + off as u64;
+    if (pos >= fsize)
+        return "";
+    &buf[pos]
+}
+
+fn bool write_output(*u8 dst, *u8 data, isize len, i64 mode) {
+    i64 fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if fd < 0 {
+        fprintf(2, "strip: %s: %s\n", dst, strerror(-fd));
+        return false;
+    }
+    i64 err = 0;
+    bool ok = write_all(fd, data, len, &err);
+    i64 cr = close(fd);
+    if !ok {
+        fprintf(2, "strip: %s: %s\n", dst, strerror(-err));
+        return false;
+    }
+    if cr < 0 {
+        fprintf(2, "strip: %s: %s\n", dst, strerror(-cr));
+        return false;
+    }
+    chmod(dst, mode);
+    true
+}
+
+fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
+    Stat st;
+    i64 sr = stat(src_path, &st);
+    if sr < 0 {
+        fprintf(2, "strip: %s: %s\n", src_path, strerror(-sr));
+        return false;
+    }
+    i64 mode = (st.mode & 0xfff) as i64;
+
+    i64 fd = open(src_path, O_RDONLY, 0);
+    if fd < 0 {
+        fprintf(2, "strip: %s: %s\n", src_path, strerror(-fd));
+        return false;
+    }
+    Reader r(fd);
+    String data;
+    bool rok = r.read_all(&data);
+    close(fd);
+    if !rok {
+        fprintf(2, "strip: %s: %s\n", src_path, strerror(r.err));
+        return false;
+    }
+
+    *u8 buf = data.c();
+    u64 fsize = data.len() as u64;
+    if fsize < EHDR32_SIZE || buf[0] != 0x7f || buf[1] != 'E' || buf[2] != 'L' || buf[3] != 'F' {
+        fprintf(2, "strip: %s: file format not recognized\n", src_path);
+        return false;
+    }
+
+    u8 cls = buf[4];
+    u8 enc = buf[5];
+    if (cls != ELFCLASS32 && cls != ELFCLASS64) || (enc != ELFDATA2LSB && enc != ELFDATA2MSB) {
+        fprintf(2, "strip: %s: unsupported ELF class or endianness\n", src_path);
+        return false;
+    }
+    bool is64 = cls == ELFCLASS64;
+    bool be = enc == ELFDATA2MSB;
+    u64 ehdr_size = if (is64) EHDR64_SIZE else EHDR32_SIZE;
+    if fsize < ehdr_size {
+        fprintf(2, "strip: %s: truncated ELF header\n", src_path);
+        return false;
+    }
+
+    u64 phoff = if (is64) rd64(&buf[32], be) else rd32(&buf[28], be) as u64;
+    u64 shoff = if (is64) rd64(&buf[40], be) else rd32(&buf[32], be) as u64;
+    u16 phentsize = rd16(&buf[if (is64) 54 else 42], be);
+    u16 phnum = rd16(&buf[if (is64) 56 else 44], be);
+    u16 shentsize = rd16(&buf[if (is64) 58 else 46], be);
+    u16 shnum = rd16(&buf[if (is64) 60 else 48], be);
+    u16 shstrndx = rd16(&buf[if (is64) 62 else 50], be);
+
+    // already has no section table
+    if shoff == 0 || shnum == 0 {
+        if (dst_path != null)
+            return write_output(dst_path, buf, data.len(), mode);
+        return true;
+    }
+
+    u64 min_shent = if (is64) SHDR64_SIZE else SHDR32_SIZE;
+    if shentsize as u64 < min_shent || shoff + shnum as u64 * shentsize as u64 > fsize {
+        fprintf(2, "strip: %s: invalid section header table\n", src_path);
+        return false;
+    }
+
+    // parse program headers to protect all segment-covered ranges
+    Vec<Phdr> phdrs;
+    u64 base_end = ehdr_size;
+    u64 min_phent = if (is64) PHDR64_SIZE else PHDR32_SIZE;
+    if phnum > 0 && phoff > 0 && phentsize as u64 >= min_phent &&
+            phoff + phnum as u64 * phentsize as u64 <= fsize {
+        u64 phend = phoff + phnum as u64 * phentsize as u64;
+        if (phend > base_end)
+            base_end = phend;
+        for (isize i = 0; i < phnum as isize; i += 1) {
+            *u8 p = &buf[phoff + i as u64 * phentsize as u64];
+            Phdr ph;
+            if is64 {
+                ph.offset = rd64(&p[8], be);
+                ph.filesz = rd64(&p[32], be);
+            } else {
+                ph.offset = rd32(&p[4], be) as u64;
+                ph.filesz = rd32(&p[16], be) as u64;
+            }
+            if (ph.filesz > 0 && ph.offset + ph.filesz <= fsize)
+                if (ph.offset + ph.filesz > base_end)
+                    base_end = ph.offset + ph.filesz;
+            phdrs.push(ph);
+        }
+    }
+
+    // parse section headers
+    Vec<Shdr> secs;
+    for (isize i = 0; i < shnum as isize; i += 1) {
+        *u8 p = &buf[shoff + i as u64 * shentsize as u64];
+        Shdr s;
+        s.name = rd32(&p[0], be);
+        s.type = rd32(&p[4], be);
+        if is64 {
+            s.flags = rd64(&p[8], be);
+            s.addr = rd64(&p[16], be);
+            s.offset = rd64(&p[24], be);
+            s.size = rd64(&p[32], be);
+            s.link = rd32(&p[40], be);
+            s.info = rd32(&p[44], be);
+            s.addralign = rd64(&p[48], be);
+            s.entsize = rd64(&p[56], be);
+        } else {
+            s.flags = rd32(&p[8], be) as u64;
+            s.addr = rd32(&p[12], be) as u64;
+            s.offset = rd32(&p[16], be) as u64;
+            s.size = rd32(&p[20], be) as u64;
+            s.link = rd32(&p[24], be);
+            s.info = rd32(&p[28], be);
+            s.addralign = rd32(&p[32], be) as u64;
+            s.entsize = rd32(&p[36], be) as u64;
+        }
+        s.keep = true;
+        s.in_seg = false;
+        if s.type != SHT_NOBITS && s.size > 0 {
+            for (isize j = 0; j < phdrs.len(); j += 1) {
+                Phdr ph = *phdrs.at(j);
+                if ph.filesz > 0 && s.offset < ph.offset + ph.filesz &&
+                        s.offset + s.size > ph.offset {
+                    s.in_seg = true;
+                    break;
+                }
+            }
+        }
+        secs.push(s);
+    }
+
+    *Shdr shstr = if ((shstrndx as isize) < secs.len()) secs.at(shstrndx as isize) else null;
+
+    // mark sections to drop
+    for (isize i = 1; i < secs.len(); i += 1) {
+        if (i == shstrndx as isize)
+            continue;
+        *Shdr s = secs.at(i);
+        if ((s.flags & SHF_ALLOC) != 0 || s.in_seg)
+            continue;
+        *u8 nm = sec_name(buf, fsize, shstr, s.name);
+        Str nms(nm);
+        if is_debug_name(nm) {
+            s.keep = false;
+        } else if !debug_only {
+            if (s.type == SHT_SYMTAB || s.type == SHT_SYMTAB_SHNDX)
+                s.keep = false;
+            else if (s.type == SHT_STRTAB && nms.eq_c(".strtab"))
+                s.keep = false;
+        }
+    }
+
+    // drop strtabs linked only by dropped symtabs, and relocs targeting dropped sections
+    if !debug_only {
+        for (isize i = 1; i < secs.len(); i += 1) {
+            *Shdr s = secs.at(i);
+            if !s.keep && s.type == SHT_SYMTAB && (s.link as isize) < secs.len() {
+                *Shdr str = secs.at(s.link as isize);
+                if (s.link != shstrndx as u32 && (str.flags & SHF_ALLOC) == 0 && !str.in_seg)
+                    str.keep = false;
+            }
+        }
+    }
+    for (isize i = 1; i < secs.len(); i += 1) {
+        *Shdr s = secs.at(i);
+        if (s.keep && (s.flags & SHF_ALLOC) == 0 && !s.in_seg &&
+                (s.type == SHT_REL || s.type == SHT_RELA))
+            if ((s.info as isize) < secs.len() && !secs.at(s.info as isize).keep)
+                s.keep = false;
+    }
+
+    // protect any section referenced via sh_link by a kept section
+    for (isize i = 1; i < secs.len(); i += 1) {
+        *Shdr s = secs.at(i);
+        if (s.keep && s.link > 0 && (s.link as isize) < secs.len())
+            secs.at(s.link as isize).keep = true;
+    }
+
+    // extend base_end to cover all kept allocated/segment sections
+    for (isize i = 1; i < secs.len(); i += 1) {
+        *Shdr s = secs.at(i);
+        if (s.keep && ((s.flags & SHF_ALLOC) != 0 || s.in_seg) && s.type != SHT_NOBITS &&
+                s.size > 0)
+            if (s.offset + s.size <= fsize && s.offset + s.size > base_end)
+                base_end = s.offset + s.size;
+    }
+
+    // build old->new section index map
+    Vec<u32> idx_map;
+    u16 new_shnum = 0;
+    for (isize i = 0; i < secs.len(); i += 1) {
+        if secs.at(i).keep {
+            idx_map.push(new_shnum as u32);
+            new_shnum += 1;
+        } else {
+            idx_map.push(0);
+        }
+    }
+
+    // assemble output image
+    String out;
+    out.append_bytes(buf, base_end as isize);
+    u64 cursor = base_end;
+
+    for (isize i = 0; i < secs.len(); i += 1) {
+        *Shdr s = secs.at(i);
+        if (!s.keep)
+            continue;
+        if s.type == SHT_NOBITS || s.offset < base_end {
+            s.new_offset = s.offset;
+        } else if s.size == 0 {
+            s.new_offset = cursor;
+        } else {
+            u64 aligned = align_up(cursor, s.addralign);
+            while cursor < aligned {
+                out.push(0);
+                cursor += 1;
+            }
+            s.new_offset = cursor;
+            if s.offset + s.size <= fsize {
+                out.append_bytes(&buf[s.offset], s.size as isize);
+                cursor += s.size;
+            }
+        }
+    }
+
+    u64 sh_align = if (is64) 8 else 4;
+    u64 new_shoff = align_up(cursor, sh_align);
+    while cursor < new_shoff {
+        out.push(0);
+        cursor += 1;
+    }
+
+    // emit compacted section header table
+    [SHDR64_SIZE]u8 shbuf;
+    for (isize i = 0; i < secs.len(); i += 1) {
+        *Shdr s = secs.at(i);
+        if (!s.keep)
+            continue;
+        for (isize k = 0; k < SHDR64_SIZE as isize; k += 1)
+            shbuf[k] = 0;
+        u32 new_link = if ((s.link as isize) <
+            idx_map.len()) *idx_map.at(s.link as isize) else s.link;
+        u32 new_info = s.info;
+        if ((s.flags & SHF_INFO_LINK) != 0 || s.type == SHT_REL || s.type == SHT_RELA)
+            if ((s.info as isize) < idx_map.len())
+                new_info = *idx_map.at(s.info as isize);
+        wr32(&shbuf[0], s.name, be);
+        wr32(&shbuf[4], s.type, be);
+        if is64 {
+            wr64(&shbuf[8], s.flags, be);
+            wr64(&shbuf[16], s.addr, be);
+            wr64(&shbuf[24], s.new_offset, be);
+            wr64(&shbuf[32], s.size, be);
+            wr32(&shbuf[40], new_link, be);
+            wr32(&shbuf[44], new_info, be);
+            wr64(&shbuf[48], s.addralign, be);
+            wr64(&shbuf[56], s.entsize, be);
+        } else {
+            wr32(&shbuf[8], s.flags as u32, be);
+            wr32(&shbuf[12], s.addr as u32, be);
+            wr32(&shbuf[16], s.new_offset as u32, be);
+            wr32(&shbuf[20], s.size as u32, be);
+            wr32(&shbuf[24], new_link, be);
+            wr32(&shbuf[28], new_info, be);
+            wr32(&shbuf[32], s.addralign as u32, be);
+            wr32(&shbuf[36], s.entsize as u32, be);
+        }
+        out.append_bytes(&shbuf[0], shentsize as isize);
+    }
+
+    // patch ELF header
+    *u8 obuf = out.c();
+    if (is64)
+        wr64(&obuf[40], new_shoff, be);
+    else
+        wr32(&obuf[32], new_shoff as u32, be);
+    wr16(&obuf[if (is64) 60 else 48], new_shnum, be);
+    u16 new_shstr = if ((shstrndx as isize) <
+        idx_map.len()) (*idx_map.at(shstrndx as isize)) as u16 else shstrndx;
+    wr16(&obuf[if (is64) 62 else 50], new_shstr, be);
+
+    if (dst_path != null)
+        return write_output(dst_path, obuf, out.len(), mode);
+
+    // atomic in-place replacement via temporary file + rename
+    String tmp(src_path);
+    tmp.append(".strip.tmp");
+    if (!write_output(tmp.c(), obuf, out.len(), mode))
+        return false;
+    i64 rr = rename(tmp.c(), src_path);
+    if rr < 0 {
+        fprintf(2, "strip: %s: %s\n", src_path, strerror(-rr));
+        unlink(tmp.c());
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("strip", "[OPTION]... FILE...", "Discard symbols and debug sections from ELF binaries.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing file operand");
+    if (o.out_file != null && a.operands > 1)
+        usage_error("-o cannot be used with multiple input files");
+
+    bool debug_only = o.strip_debug && !o.strip_all;
+    isize status = 0;
+    for (isize i = 0; i < a.operands; i += 1)
+        if (!strip_elf(a.operand(i), o.out_file, debug_only))
+            status = 1;
+    status
+}
