@@ -1,0 +1,17 @@
+== stdout and exit 0
+-- exit 0
+hello-from-sshd
+== stderr and non-zero exit
+-- exit 42
+O: out-line
+E: err-line
+== stdin piping
+-- exit 0
+ALPHA
+BETA
+GAMMA
+== wrong password rejected
+-- exit 255
+== none auth (no password)
+-- exit 0
+none-auth-ok

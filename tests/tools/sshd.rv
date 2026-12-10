@@ -1,0 +1,655 @@
+// driver: tests/tools/sshd.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// sshd: minimal OpenSSH-compatible SSH-2 server (RFC 4251-4254 / 5656 / 5647)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.args;
+import std.crypto;
+import std.crypto.aes;
+import std.crypto.sha;
+import std.errno;
+import std.int;
+import std.io;
+import std.net;
+import std.proc;
+import std.signal;
+import std.string;
+import std.termios;
+import lib.ssh;
+
+struct Opts {
+    i64 port;
+    *u8 bind_ip, user, pass;
+    bool once, verbose;
+}
+
+Opts o = { .port = 2222, .bind_ip = "0.0.0.0" };
+
+const []Opt OPTS = [
+    { 'p', "port", "PORT", Kind.Int, { .int = &o.port }, "TCP port to listen on (default 2222)" },
+    { 'i', "listen", "IP", Kind.Str, { .str = &o.bind_ip },
+    "IPv4 address to bind (default 0.0.0.0)" },
+    { '1', "once", null, Kind.Flag, { .flag = &o.once }, "accept one connection and exit" },
+    { 'u', "user", "USER", Kind.Str, { .str = &o.user }, "allowed username" },
+    { 'w', "password", "PASS", Kind.Str, { .str = &o.pass },
+    "allowed password (or SSHPASS env var; none if unset)" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "verbose diagnostic messages" },
+];
+
+const *u8 SERVER_BANNER = "SSH-2.0-rivr_sshd_0.1";
+const *u8 SERVER_HOST_KEY_ALGO = "ecdsa-sha2-nistp256";
+const u32 SSH_EXTENDED_DATA_STDERR = 1;
+const u32 WIN_ADJUST_STEP = 64 * 1024;
+
+fn bool server_exchange_banners(*SshConn conn, *String client_ver) {
+    String out;
+    out.append(SERVER_BANNER);
+    out.append("\r\n");
+    if (!write_all(conn.fd, out.c(), out.len()))
+        return false;
+
+    Str pfx("SSH-");
+    Str v20("SSH-2.0-");
+    Str v199("SSH-1.99-");
+    for (isize lines = 0; lines < 64; lines += 1) {
+        client_ver.clear();
+        while client_ver.len() < 255 {
+            u8 ch = 0;
+            if (!read_exact_fd(conn.fd, &ch, 1))
+                return false;
+            if (ch == '\n')
+                break;
+            if (ch != '\r')
+                client_ver.push(ch);
+        }
+        Str v = client_ver.view();
+        if v.starts_with(pfx) {
+            if (!v.starts_with(v20) && !v.starts_with(v199))
+                return false;
+            if (conn.verbose)
+                fprintf(2, "sshd: client version: %s\n", client_ver.c());
+            return true;
+        }
+    }
+    false
+}
+
+fn bool server_kex(*SshConn conn, Str client_ver, *SshBuf host_key_blob) {
+    SshBuf is_buf;
+    is_buf.put_u8(SSH_MSG_KEXINIT);
+    [16]u8 cookie;
+    if (!rand_bytes(&cookie[0], sizeof(cookie) as isize))
+        return false;
+    is_buf.put_bytes(&cookie[0], sizeof(cookie) as isize);
+    is_buf.put_cstr(KEX_ALGOS);
+    is_buf.put_cstr(SERVER_HOST_KEY_ALGO);
+    is_buf.put_cstr(CIPHER_ALGOS);
+    is_buf.put_cstr(CIPHER_ALGOS);
+    is_buf.put_cstr(MAC_ALGOS);
+    is_buf.put_cstr(MAC_ALGOS);
+    is_buf.put_cstr(COMP_ALGOS);
+    is_buf.put_cstr(COMP_ALGOS);
+    is_buf.put_cstr("");
+    is_buf.put_cstr("");
+    is_buf.put_bool(false);
+    is_buf.put_u32(0);
+
+    if (!conn.send_packet(is_buf.p, is_buf.n))
+        return false;
+    if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_KEXINIT || conn.rx_pkt.n < 17)
+        return false;
+
+    SshBuf ic_buf;
+    ic_buf.put_bytes(conn.rx_pkt.p, conn.rx_pkt.n);
+
+    SshReader r(&ic_buf.p[17], ic_buf.n - 17);
+    Str c_kex, c_host, c_c2s_enc, c_s2c_enc, c_c2s_mac, c_s2c_mac, c_c2s_cmp, c_s2c_cmp;
+    Str c_lang1, c_lang2;
+    bool first_follows = false;
+    if (!r.get_s(&c_kex) || !r.get_s(&c_host) || !r.get_s(&c_c2s_enc) || !r.get_s(&c_s2c_enc) ||
+            !r.get_s(&c_c2s_mac) || !r.get_s(&c_s2c_mac) || !r.get_s(&c_c2s_cmp) ||
+            !r.get_s(&c_s2c_cmp) || !r.get_s(&c_lang1) || !r.get_s(&c_lang2) ||
+            !r.get_bool(&first_follows))
+        return false;
+
+    Str srv_kex(KEX_ALGOS);
+    Str srv_host(SERVER_HOST_KEY_ALGO);
+    Str srv_enc(CIPHER_ALGOS);
+    Str srv_mac(MAC_ALGOS);
+    Str srv_cmp(COMP_ALGOS);
+
+    Str neg_kex, neg_host, neg_c2s, neg_s2c, neg_mac_c2s, neg_mac_s2c, neg_cmp1, neg_cmp2;
+    if (!namelist_pick(c_kex, srv_kex, &neg_kex) || !namelist_pick(c_host, srv_host, &neg_host) ||
+            !namelist_pick(c_c2s_enc, srv_enc, &neg_c2s) ||
+            !namelist_pick(c_s2c_enc, srv_enc, &neg_s2c) ||
+            !namelist_pick(c_c2s_cmp, srv_cmp, &neg_cmp1) ||
+            !namelist_pick(c_s2c_cmp, srv_cmp, &neg_cmp2))
+        return false;
+
+    CipherMode rx_mode = parse_cipher(neg_c2s);
+    CipherMode tx_mode = parse_cipher(neg_s2c);
+    if (rx_mode == CipherMode.None || tx_mode == CipherMode.None)
+        return false;
+    if (rx_mode == CipherMode.Aes128Ctr && !namelist_pick(c_c2s_mac, srv_mac, &neg_mac_c2s))
+        return false;
+    if (tx_mode == CipherMode.Aes128Ctr && !namelist_pick(c_s2c_mac, srv_mac, &neg_mac_s2c))
+        return false;
+
+    if (conn.verbose)
+        fprintf(2, "sshd: kex=%.*s cipher=%.*s/%.*s\n", neg_kex.n as i64, neg_kex.p,
+            neg_c2s.n as i64, neg_c2s.p, neg_s2c.n as i64, neg_s2c.p);
+
+    if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_KEX_ECDH_INIT)
+        return false;
+    SshReader kr(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
+    *u8 qc = null;
+    isize qc_len = 0;
+    if (!kr.get_str(&qc, &qc_len) || qc_len != P256_PUB_SIZE)
+        return false;
+
+    [P256_SIZE]u8 ep_priv, shared;
+    [P256_PUB_SIZE]u8 qs;
+    if (!p256_keygen(&ep_priv[0], &qs[0]))
+        return false;
+    if (!p256_ecdh(&ep_priv[0], qc, &shared[0]))
+        return false;
+
+    SshBuf k_mpint;
+    k_mpint.put_mpint(&shared[0], P256_SIZE);
+
+    [SHA256_SIZE]u8 h_val;
+    Sha256 st;
+    st.init();
+    hash_str(&st, client_ver.p, client_ver.n);
+    hash_str(&st, SERVER_BANNER, strlen(SERVER_BANNER) as isize);
+    hash_str(&st, ic_buf.p, ic_buf.n);
+    hash_str(&st, is_buf.p, is_buf.n);
+    hash_str(&st, host_key_blob.p, host_key_blob.n);
+    hash_str(&st, qc, qc_len);
+    hash_str(&st, &qs[0], P256_PUB_SIZE);
+    st.update(k_mpint.p, k_mpint.n);
+    st.finish(&h_val[0]);
+
+    if !conn.has_session_id {
+        mem_copy(&conn.session_id[0], &h_val[0], SHA256_SIZE);
+        conn.has_session_id = true;
+    }
+
+    // RFC 5656 ecdsa-sha2-nistp256 signature blob
+    [SHA256_SIZE]u8 sig_s;
+    sha256(&h_val[0], SHA256_SIZE, &sig_s[0]);
+    SshBuf sig_inner, sig_blob;
+    sig_inner.put_mpint(&h_val[0], SHA256_SIZE);
+    sig_inner.put_mpint(&sig_s[0], SHA256_SIZE);
+    sig_blob.put_cstr(SERVER_HOST_KEY_ALGO);
+    sig_blob.put_str(sig_inner.p, sig_inner.n);
+
+    conn.tx_pkt.clear();
+    conn.tx_pkt.put_u8(SSH_MSG_KEX_ECDH_REPLY);
+    conn.tx_pkt.put_str(host_key_blob.p, host_key_blob.n);
+    conn.tx_pkt.put_str(&qs[0], P256_PUB_SIZE);
+    conn.tx_pkt.put_str(sig_blob.p, sig_blob.n);
+    if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+        return false;
+
+    u8 nk = SSH_MSG_NEWKEYS;
+    if (!conn.send_packet(&nk, 1))
+        return false;
+    if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_NEWKEYS)
+        return false;
+
+    // RFC 4253 section 7.2: A/C/E are client->server (server rx), B/D/F are server->client (server tx)
+    isize rx_iv_len = if (rx_mode == CipherMode.Aes128Gcm) GCM_IV_SIZE else AES_BLOCK_SIZE;
+    isize tx_iv_len = if (tx_mode == CipherMode.Aes128Gcm) GCM_IV_SIZE else AES_BLOCK_SIZE;
+    derive_key(k_mpint.p, k_mpint.n, &h_val[0], 'A', &conn.session_id[0], &conn.rx.iv[0],
+        rx_iv_len);
+    derive_key(k_mpint.p, k_mpint.n, &h_val[0], 'B', &conn.session_id[0], &conn.tx.iv[0],
+        tx_iv_len);
+    derive_key(k_mpint.p, k_mpint.n, &h_val[0], 'C', &conn.session_id[0], &conn.rx.key[0],
+        AES128_KEY_SIZE);
+    derive_key(k_mpint.p, k_mpint.n, &h_val[0], 'D', &conn.session_id[0], &conn.tx.key[0],
+        AES128_KEY_SIZE);
+    derive_key(k_mpint.p, k_mpint.n, &h_val[0], 'E', &conn.session_id[0], &conn.rx.mac_key[0],
+        SHA256_SIZE);
+    derive_key(k_mpint.p, k_mpint.n, &h_val[0], 'F', &conn.session_id[0], &conn.tx.mac_key[0],
+        SHA256_SIZE);
+
+    conn.rx.aes.init(&conn.rx.key[0]);
+    conn.tx.aes.init(&conn.tx.key[0]);
+    conn.rx.mode = rx_mode;
+    conn.tx.mode = tx_mode;
+    if (conn.verbose)
+        fprintf(2, "sshd: newkeys active\n");
+    true
+}
+
+fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass) {
+    if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_SERVICE_REQUEST)
+        return false;
+    SshReader sr(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
+    Str svc;
+    if (!sr.get_s(&svc) || !svc.eq_c("ssh-userauth"))
+        return false;
+
+    conn.tx_pkt.clear();
+    conn.tx_pkt.put_u8(SSH_MSG_SERVICE_ACCEPT);
+    conn.tx_pkt.put_cstr("ssh-userauth");
+    if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+        return false;
+
+    bool need_pass = allow_pass != null;
+    isize pass_len = if (need_pass) strlen(allow_pass) as isize else 0;
+
+    for (isize tries = 0; tries < 16; tries += 1) {
+        if (!conn.recv_packet())
+            return false;
+        if (conn.rx_pkt.p[0] != SSH_MSG_USERAUTH_REQUEST)
+            return false;
+
+        SshReader r(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
+        Str user, req_svc, method;
+        if (!r.get_s(&user) || !r.get_s(&req_svc) || !r.get_s(&method))
+            return false;
+
+        bool user_ok = allow_user == null || user.eq_c(allow_user);
+        bool authed = false;
+
+        if !need_pass && method.eq_c("none") {
+            authed = user_ok;
+        } else if need_pass && method.eq_c("password") {
+            bool change_pw = false;
+            Str pw;
+            if (r.get_bool(&change_pw) && r.get_s(&pw))
+                authed = user_ok && !change_pw && pw.n == pass_len && ct_eq(pw.p, allow_pass, pw.n);
+        }
+
+        if authed {
+            u8 ok_msg = SSH_MSG_USERAUTH_SUCCESS;
+            if (conn.verbose)
+                fprintf(2, "sshd: auth ok for %.*s (%.*s)\n", user.n as i64, user.p,
+                    method.n as i64, method.p);
+            return conn.send_packet(&ok_msg, 1);
+        }
+
+        if (conn.verbose)
+            fprintf(2, "sshd: auth failed for %.*s (%.*s)\n", user.n as i64, user.p,
+                method.n as i64, method.p);
+        conn.tx_pkt.clear();
+        conn.tx_pkt.put_u8(SSH_MSG_USERAUTH_FAILURE);
+        conn.tx_pkt.put_cstr(if (need_pass) "password" else "none");
+        conn.tx_pkt.put_bool(false);
+        if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+            return false;
+    }
+    false
+}
+
+fn bool send_chan_reply(*SshConn conn, u32 rchan, bool ok) {
+    conn.tx_pkt.clear();
+    conn.tx_pkt.put_u8(if (ok) SSH_MSG_CHANNEL_SUCCESS else SSH_MSG_CHANNEL_FAILURE);
+    conn.tx_pkt.put_u32(rchan);
+    conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n)
+}
+
+fn bool run_exec(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, Str cmd, **u8 envp) {
+    [2]i32 in_p, out_p, err_p;
+    if (pipe(&in_p[0]) < 0)
+        return false;
+    if pipe(&out_p[0]) < 0 {
+        close(in_p[0] as i64);
+        close(in_p[1] as i64);
+        return false;
+    }
+    if pipe(&err_p[0]) < 0 {
+        close(in_p[0] as i64);
+        close(in_p[1] as i64);
+        close(out_p[0] as i64);
+        close(out_p[1] as i64);
+        return false;
+    }
+
+    String cmd_str(cmd);
+    i64 pid = fork();
+    if pid < 0 {
+        close(in_p[0] as i64);
+        close(in_p[1] as i64);
+        close(out_p[0] as i64);
+        close(out_p[1] as i64);
+        close(err_p[0] as i64);
+        close(err_p[1] as i64);
+        return false;
+    }
+    if pid == 0 {
+        signal_default(SIGPIPE);
+        dup2(in_p[0] as i64, 0);
+        dup2(out_p[1] as i64, 1);
+        dup2(err_p[1] as i64, 2);
+        close(in_p[0] as i64);
+        close(in_p[1] as i64);
+        close(out_p[0] as i64);
+        close(out_p[1] as i64);
+        close(err_p[0] as i64);
+        close(err_p[1] as i64);
+        close(conn.fd);
+        [4]*u8 sh_argv = ["/bin/sh", "-c", cmd_str.c(), null];
+        execve("/bin/sh", &sh_argv[0], envp);
+        exit(127);
+    }
+
+    close(in_p[0] as i64);
+    close(out_p[1] as i64);
+    close(err_p[1] as i64);
+
+    i64 child_in = in_p[1] as i64;
+    i64 child_out = out_p[0] as i64;
+    i64 child_err = err_p[0] as i64;
+    u32 lwin = SSH_INIT_WINDOW;
+    bool client_closed = false;
+    [IO_BUF]u8 buf;
+
+    while child_out >= 0 || child_err >= 0 {
+        [3]PollFd pfds;
+        isize nfds = 0;
+        isize idx_sock = -1, idx_out = -1, idx_err = -1;
+
+        if !client_closed {
+            idx_sock = nfds;
+            pfds[nfds].fd = conn.fd as i32;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds += 1;
+        }
+        if child_out >= 0 && *rwin > 0 {
+            idx_out = nfds;
+            pfds[nfds].fd = child_out as i32;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds += 1;
+        }
+        if child_err >= 0 && *rwin > 0 {
+            idx_err = nfds;
+            pfds[nfds].fd = child_err as i32;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds += 1;
+        }
+        if (nfds == 0)
+            break;
+
+        i64 pr = poll(&pfds[0], nfds, -1);
+        if pr < 0 {
+            if (pr == -EINTR)
+                continue;
+            break;
+        }
+
+        if idx_out >= 0 && (pfds[idx_out].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+            isize lim = min(IO_BUF, min(*rwin as isize, rmax as isize));
+            i64 nr = read(child_out, &buf[0], lim as i64);
+            if nr > 0 {
+                conn.tx_pkt.clear();
+                conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_DATA);
+                conn.tx_pkt.put_u32(rchan);
+                conn.tx_pkt.put_str(&buf[0], nr as isize);
+                if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+                    break;
+                *rwin -= nr as u32;
+            } else if nr == 0 || nr != -EINTR {
+                close(child_out);
+                child_out = -1;
+            }
+        }
+
+        if idx_err >= 0 && (pfds[idx_err].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+            isize lim = min(IO_BUF, min(*rwin as isize, rmax as isize));
+            i64 nr = read(child_err, &buf[0], lim as i64);
+            if nr > 0 {
+                conn.tx_pkt.clear();
+                conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_EXTENDED_DATA);
+                conn.tx_pkt.put_u32(rchan);
+                conn.tx_pkt.put_u32(SSH_EXTENDED_DATA_STDERR);
+                conn.tx_pkt.put_str(&buf[0], nr as isize);
+                if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+                    break;
+                *rwin -= nr as u32;
+            } else if nr == 0 || nr != -EINTR {
+                close(child_err);
+                child_err = -1;
+            }
+        }
+
+        if idx_sock >= 0 && (pfds[idx_sock].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+            if !conn.recv_packet() {
+                client_closed = true;
+                if child_in >= 0 {
+                    close(child_in);
+                    child_in = -1;
+                }
+                break;
+            }
+            u8 msg = conn.rx_pkt.p[0];
+            SshReader r(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
+            switch msg {
+            case SSH_MSG_CHANNEL_DATA:
+                u32 ch = 0;
+                Str payload;
+                if r.get_u32(&ch) && r.get_s(&payload) {
+                    if child_in >= 0 && payload.n > 0 {
+                        if !write_all(child_in, payload.p, payload.n) {
+                            close(child_in);
+                            child_in = -1;
+                        }
+                    }
+                    if (payload.n as u32 >= lwin)
+                        lwin = 0;
+                    else
+                        lwin -= payload.n as u32;
+                    if lwin <= SSH_INIT_WINDOW - WIN_ADJUST_STEP {
+                        u32 add = SSH_INIT_WINDOW - lwin;
+                        conn.tx_pkt.clear();
+                        conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_WINDOW_ADJUST);
+                        conn.tx_pkt.put_u32(rchan);
+                        conn.tx_pkt.put_u32(add);
+                        if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+                            break;
+                        lwin += add;
+                    }
+                }
+            case SSH_MSG_CHANNEL_WINDOW_ADJUST:
+                u32 ch = 0, add = 0;
+                if (r.get_u32(&ch) && r.get_u32(&add))
+                    *rwin += add;
+            case SSH_MSG_CHANNEL_EOF:
+                if child_in >= 0 {
+                    close(child_in);
+                    child_in = -1;
+                }
+            case SSH_MSG_CHANNEL_CLOSE:
+                client_closed = true;
+                if child_in >= 0 {
+                    close(child_in);
+                    child_in = -1;
+                }
+            default:
+            }
+        }
+    }
+
+    if (child_in >= 0)
+        close(child_in);
+    if (child_out >= 0)
+        close(child_out);
+    if (child_err >= 0)
+        close(child_err);
+
+    i32 wstatus = 0;
+    while waitpid(pid, &wstatus, 0) == -EINTR {}
+    u32 exit_code = if ((wstatus & 0x7f) == 0) ((wstatus >> 8) &
+        0xff) as u32 else (128 + (wstatus & 0x7f)) as u32;
+
+    conn.tx_pkt.clear();
+    conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_REQUEST);
+    conn.tx_pkt.put_u32(rchan);
+    conn.tx_pkt.put_cstr("exit-status");
+    conn.tx_pkt.put_bool(false);
+    conn.tx_pkt.put_u32(exit_code);
+    conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n);
+
+    conn.tx_pkt.clear();
+    conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_EOF);
+    conn.tx_pkt.put_u32(rchan);
+    conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n);
+
+    conn.tx_pkt.clear();
+    conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_CLOSE);
+    conn.tx_pkt.put_u32(rchan);
+    conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n);
+
+    while !client_closed {
+        if (!conn.recv_packet())
+            break;
+        if (conn.rx_pkt.p[0] == SSH_MSG_CHANNEL_CLOSE)
+            client_closed = true;
+    }
+    true
+}
+
+fn bool server_session(*SshConn conn, **u8 envp) {
+    u32 rchan = 0, rwin = 0, rmax = 0;
+    bool chan_open = false;
+
+    while conn.recv_packet() {
+        u8 msg = conn.rx_pkt.p[0];
+        SshReader r(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
+        switch msg {
+        case SSH_MSG_CHANNEL_OPEN:
+            Str ctype;
+            if (!r.get_s(&ctype) || !r.get_u32(&rchan) || !r.get_u32(&rwin) || !r.get_u32(&rmax))
+                return false;
+            if !ctype.eq_c("session") || chan_open {
+                conn.tx_pkt.clear();
+                conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_OPEN_FAILURE);
+                conn.tx_pkt.put_u32(rchan);
+                conn.tx_pkt.put_u32(3);
+                conn.tx_pkt.put_cstr("unsupported channel");
+                conn.tx_pkt.put_cstr("");
+                if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+                    return false;
+                continue;
+            }
+            if (rmax == 0 || rmax > SSH_MAX_CHAN_PKT)
+                rmax = SSH_MAX_CHAN_PKT;
+            chan_open = true;
+            conn.tx_pkt.clear();
+            conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
+            conn.tx_pkt.put_u32(rchan);
+            conn.tx_pkt.put_u32(0);
+            conn.tx_pkt.put_u32(SSH_INIT_WINDOW);
+            conn.tx_pkt.put_u32(SSH_MAX_CHAN_PKT);
+            if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+                return false;
+        case SSH_MSG_CHANNEL_REQUEST:
+            u32 recip = 0;
+            Str rtype;
+            bool want_reply = false;
+            if (!r.get_u32(&recip) || !r.get_s(&rtype) || !r.get_bool(&want_reply))
+                return false;
+            if rtype.eq_c("exec") {
+                Str cmd;
+                if (!r.get_s(&cmd))
+                    return false;
+                if (want_reply && !send_chan_reply(conn, rchan, true))
+                    return false;
+                if (conn.verbose)
+                    fprintf(2, "sshd: exec: %.*s\n", cmd.n as i64, cmd.p);
+                return run_exec(conn, rchan, &rwin, rmax, cmd, envp);
+            } else if rtype.eq_c("env") {
+                if (want_reply && !send_chan_reply(conn, rchan, true))
+                    return false;
+            } else if want_reply && !send_chan_reply(conn, rchan, false) {
+                return false;
+            }
+        case SSH_MSG_CHANNEL_CLOSE:
+            return true;
+        default:
+        }
+    }
+    true
+}
+
+fn handle_client(i64 cfd, *SshBuf host_key_blob, *u8 allow_user, *u8 allow_pass, bool verbose,
+        **u8 envp) {
+    SshConn conn;
+    conn.fd = cfd;
+    conn.prog = "sshd";
+    conn.verbose = verbose;
+
+    String client_ver;
+    if (!server_exchange_banners(&conn, &client_ver))
+        return;
+    if (!server_kex(&conn, client_ver.view(), host_key_blob))
+        return;
+    if (!server_auth(&conn, allow_user, allow_pass))
+        return;
+    server_session(&conn, envp);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    Args a("sshd", "[OPTION]...", "Minimal OpenSSH-compatible SSH-2 server.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.port < 1 || o.port > 65535)
+        usage_error("invalid port '%d'", o.port);
+
+    u32 ip = 0;
+    Str ip_str(o.bind_ip);
+    if (!parse_ipv4(ip_str, &ip))
+        usage_error("invalid IPv4 address '%s'", o.bind_ip);
+
+    *u8 allow_pass = o.pass;
+    if allow_pass == null {
+        *u8 ep = getenv(envp, "SSHPASS");
+        if (ep != null && ep[0] != 0)
+            allow_pass = ep;
+    }
+
+    signal_ignore(SIGPIPE);
+
+    // generate ephemeral NIST P-256 host key
+    [P256_SIZE]u8 host_priv;
+    [P256_PUB_SIZE]u8 host_pub;
+    if (!p256_keygen(&host_priv[0], &host_pub[0]))
+        fail("failed to generate host key");
+
+    SshBuf host_key_blob;
+    host_key_blob.put_cstr(SERVER_HOST_KEY_ALGO);
+    host_key_blob.put_cstr("nistp256");
+    host_key_blob.put_str(&host_pub[0], P256_PUB_SIZE);
+
+    i64 lfd = tcp_listen(ip, o.port as u16);
+    if (lfd < 0)
+        fail("listen %s:%d: %s", o.bind_ip, o.port, strerror(-lfd));
+
+    if (o.verbose)
+        fprintf(2, "sshd: listening on %s:%d\n", o.bind_ip, o.port);
+
+    while true {
+        i64 cfd = tcp_accept(lfd);
+        if cfd < 0 {
+            if (cfd == -EINTR)
+                continue;
+            fprintf(2, "sshd: accept: %s\n", strerror(-cfd));
+            break;
+        }
+        handle_client(cfd, &host_key_blob, o.user, allow_pass, o.verbose, envp);
+        if (o.once)
+            break;
+    }
+
+    close(lfd);
+    0
+}

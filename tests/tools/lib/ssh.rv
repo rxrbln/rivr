@@ -16,52 +16,52 @@ import std.signal;
 import std.string;
 import std.termios;
 
-const isize IO_BUF = 16 * 1024;
+pub const isize IO_BUF = 16 * 1024;
 const isize MAX_PACKET = 256 * 1024;
 pub const u32 SSH_INIT_WINDOW = 256 * 1024;
 pub const u32 SSH_MAX_CHAN_PKT = 32 * 1024;
 const u32 WIN_ADJUST_THRESH = 64 * 1024;
 
 const *u8 CLIENT_BANNER = "SSH-2.0-rivr_0.1";
-const *u8 KEX_ALGOS = "ecdh-sha2-nistp256";
+pub const *u8 KEX_ALGOS = "ecdh-sha2-nistp256";
 const *u8 HOST_KEY_ALGOS = "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-256,rsa-sha2-512,ssh-rsa";
-const *u8 CIPHER_ALGOS = "aes128-ctr,aes128-gcm@openssh.com";
-const *u8 MAC_ALGOS = "hmac-sha2-256";
-const *u8 COMP_ALGOS = "none";
+pub const *u8 CIPHER_ALGOS = "aes128-ctr,aes128-gcm@openssh.com";
+pub const *u8 MAC_ALGOS = "hmac-sha2-256";
+pub const *u8 COMP_ALGOS = "none";
 
 // RFC 4253 / 4252 / 4254 / 5656 / 8308 SSH-2 message numbers
-const u8 SSH_MSG_DISCONNECT = 1;
-const u8 SSH_MSG_IGNORE = 2;
-const u8 SSH_MSG_UNIMPLEMENTED = 3;
-const u8 SSH_MSG_DEBUG = 4;
-const u8 SSH_MSG_SERVICE_REQUEST = 5;
-const u8 SSH_MSG_SERVICE_ACCEPT = 6;
-const u8 SSH_MSG_EXT_INFO = 7;
-const u8 SSH_MSG_KEXINIT = 20;
-const u8 SSH_MSG_NEWKEYS = 21;
-const u8 SSH_MSG_KEX_ECDH_INIT = 30;
-const u8 SSH_MSG_KEX_ECDH_REPLY = 31;
-const u8 SSH_MSG_USERAUTH_REQUEST = 50;
-const u8 SSH_MSG_USERAUTH_FAILURE = 51;
-const u8 SSH_MSG_USERAUTH_SUCCESS = 52;
-const u8 SSH_MSG_USERAUTH_BANNER = 53;
-const u8 SSH_MSG_USERAUTH_INFO_REQUEST = 60;
-const u8 SSH_MSG_USERAUTH_INFO_RESPONSE = 61;
-const u8 SSH_MSG_GLOBAL_REQUEST = 80;
-const u8 SSH_MSG_REQUEST_FAILURE = 82;
-const u8 SSH_MSG_CHANNEL_OPEN = 90;
-const u8 SSH_MSG_CHANNEL_OPEN_CONFIRMATION = 91;
-const u8 SSH_MSG_CHANNEL_OPEN_FAILURE = 92;
-const u8 SSH_MSG_CHANNEL_WINDOW_ADJUST = 93;
-const u8 SSH_MSG_CHANNEL_DATA = 94;
-const u8 SSH_MSG_CHANNEL_EXTENDED_DATA = 95;
-const u8 SSH_MSG_CHANNEL_EOF = 96;
-const u8 SSH_MSG_CHANNEL_CLOSE = 97;
-const u8 SSH_MSG_CHANNEL_REQUEST = 98;
-const u8 SSH_MSG_CHANNEL_SUCCESS = 99;
-const u8 SSH_MSG_CHANNEL_FAILURE = 100;
+pub const u8 SSH_MSG_DISCONNECT = 1;
+pub const u8 SSH_MSG_IGNORE = 2;
+pub const u8 SSH_MSG_UNIMPLEMENTED = 3;
+pub const u8 SSH_MSG_DEBUG = 4;
+pub const u8 SSH_MSG_SERVICE_REQUEST = 5;
+pub const u8 SSH_MSG_SERVICE_ACCEPT = 6;
+pub const u8 SSH_MSG_EXT_INFO = 7;
+pub const u8 SSH_MSG_KEXINIT = 20;
+pub const u8 SSH_MSG_NEWKEYS = 21;
+pub const u8 SSH_MSG_KEX_ECDH_INIT = 30;
+pub const u8 SSH_MSG_KEX_ECDH_REPLY = 31;
+pub const u8 SSH_MSG_USERAUTH_REQUEST = 50;
+pub const u8 SSH_MSG_USERAUTH_FAILURE = 51;
+pub const u8 SSH_MSG_USERAUTH_SUCCESS = 52;
+pub const u8 SSH_MSG_USERAUTH_BANNER = 53;
+pub const u8 SSH_MSG_USERAUTH_INFO_REQUEST = 60;
+pub const u8 SSH_MSG_USERAUTH_INFO_RESPONSE = 61;
+pub const u8 SSH_MSG_GLOBAL_REQUEST = 80;
+pub const u8 SSH_MSG_REQUEST_FAILURE = 82;
+pub const u8 SSH_MSG_CHANNEL_OPEN = 90;
+pub const u8 SSH_MSG_CHANNEL_OPEN_CONFIRMATION = 91;
+pub const u8 SSH_MSG_CHANNEL_OPEN_FAILURE = 92;
+pub const u8 SSH_MSG_CHANNEL_WINDOW_ADJUST = 93;
+pub const u8 SSH_MSG_CHANNEL_DATA = 94;
+pub const u8 SSH_MSG_CHANNEL_EXTENDED_DATA = 95;
+pub const u8 SSH_MSG_CHANNEL_EOF = 96;
+pub const u8 SSH_MSG_CHANNEL_CLOSE = 97;
+pub const u8 SSH_MSG_CHANNEL_REQUEST = 98;
+pub const u8 SSH_MSG_CHANNEL_SUCCESS = 99;
+pub const u8 SSH_MSG_CHANNEL_FAILURE = 100;
 
-struct SshBuf {
+pub struct SshBuf {
     *u8 p;
     isize n, cap;
 
@@ -149,7 +149,7 @@ struct SshBuf {
     }
 }
 
-struct SshReader {
+pub struct SshReader {
     *u8 p;
     isize n, pos;
 
@@ -213,9 +213,9 @@ struct SshReader {
     }
 }
 
-enum CipherMode { None, Aes128Ctr, Aes128Gcm }
+pub enum CipherMode { None, Aes128Ctr, Aes128Gcm }
 
-struct CipherState {
+pub struct CipherState {
     CipherMode mode;
     Aes128 aes;
     [AES128_KEY_SIZE]u8 key;
@@ -224,7 +224,7 @@ struct CipherState {
     u32 seq;
 }
 
-fn bool read_exact_fd(i64 fd, *u8 dst, isize n) {
+pub fn bool read_exact_fd(i64 fd, *u8 dst, isize n) {
     isize got = 0;
     while got < n {
         i64 r = read(fd, &dst[got], (n - got) as i64);
@@ -262,7 +262,7 @@ fn gcm_iv_inc(*u8 iv) {
     store_be64(&iv[4], inv);
 }
 
-fn bool namelist_has(Str list, Str want) {
+pub fn bool namelist_has(Str list, Str want) {
     isize pos = 0;
     while pos <= list.n {
         isize comma = list.find_byte(',', pos);
@@ -277,7 +277,7 @@ fn bool namelist_has(Str list, Str want) {
     false
 }
 
-fn bool namelist_pick(Str client_list, Str server_list, *Str out) {
+pub fn bool namelist_pick(Str client_list, Str server_list, *Str out) {
     isize pos = 0;
     while pos <= client_list.n {
         isize comma = client_list.find_byte(',', pos);
@@ -294,17 +294,17 @@ fn bool namelist_pick(Str client_list, Str server_list, *Str out) {
     false
 }
 
-fn bool namelist_has_c(Str list, *u8 want) {
+pub fn bool namelist_has_c(Str list, *u8 want) {
     Str w(want);
     namelist_has(list, w)
 }
 
-fn bool namelist_pick_c(*u8 client_list, Str server_list, *Str out) {
+pub fn bool namelist_pick_c(*u8 client_list, Str server_list, *Str out) {
     Str cl(client_list);
     namelist_pick(cl, server_list, out)
 }
 
-fn CipherMode parse_cipher(Str name) {
+pub fn CipherMode parse_cipher(Str name) {
     if (name.eq_c("aes128-ctr"))
         return CipherMode.Aes128Ctr;
     if (name.eq_c("aes128-gcm@openssh.com"))
@@ -312,7 +312,7 @@ fn CipherMode parse_cipher(Str name) {
     CipherMode.None
 }
 
-fn hash_str(*Sha256 h, *u8 s, isize len) {
+pub fn hash_str(*Sha256 h, *u8 s, isize len) {
     [4]u8 b;
     store_be32(&b[0], len as u32);
     h.update(&b[0], 4);
@@ -321,7 +321,7 @@ fn hash_str(*Sha256 h, *u8 s, isize len) {
 }
 
 // RFC 4253 section 7.2 key derivation
-fn derive_key(*u8 k_mpint, isize k_len, *u8 h_val, u8 letter, *u8 sid, *u8 out, isize need) {
+pub fn derive_key(*u8 k_mpint, isize k_len, *u8 h_val, u8 letter, *u8 sid, *u8 out, isize need) {
     [SHA256_SIZE]u8 blk;
     Sha256 st;
     st.init();
