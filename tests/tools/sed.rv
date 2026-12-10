@@ -1648,8 +1648,7 @@ fn isize main(isize argc, **u8 argv) {
             files.truncate(0);
             files.push(fname);
             fi = 1;
-            rfile = 0;
-            cur_file = 0;
+            rfile = cur_file = 0;
             lineno = 0;
             hold.clear();
             apps.truncate(0);

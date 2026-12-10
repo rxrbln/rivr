@@ -129,8 +129,7 @@ inline fn isize, isize, isize factor(*u8 nd, isize l, bool rev) {
             } else {
                 ip = jp;
                 jp += 1;
-                k = 1;
-                p = 1;
+                k = p = 1;
             }
         }
         if pass == 0 {

@@ -2029,6 +2029,26 @@ struct Lower {
     }
     case SK::Assign: {
       u32 tm = tempDtors.n;
+      if (s->list.n && s->op == T_ASSIGN) {
+        if (s->e->ty->kind == Type::Struct) {
+          Inst* src = addr(s->e);
+          for (u32 k = s->list.n; k--;)
+            copyMem(addr(s->list[k]), src, s->list[k]->ty, s->e->ty);
+        } else {
+          Inst* val = rval(s->e);
+          for (u32 k = s->list.n; k--;) {
+            Expr* l = s->list[k];
+            if (l->k == EK::Name && !l->var->mem) {
+              writeVar(l->var->id, cur, val);
+              dbgValue(l->var->id, val);
+            } else {
+              store(addr(l), val, (u32)l->ty->size(), l->ty->vol, lvClass(l));
+            }
+          }
+        }
+        runTempDtors(tm);
+        break;
+      }
       if (s->list.n) {
         // the call first, then the targets in order; '_' (unchecked) discards
         Vec<Inst*> vs;

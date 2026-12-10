@@ -420,8 +420,7 @@ struct Parser {
             return new_node(NodeKind.Print0);
         case "-delete":
             next();
-            has_action = true;
-            depth_first = true;
+            has_action = depth_first = true;
             return new_node(NodeKind.Delete);
         case "-maxdepth", "-mindepth":
             bool is_max = tok[2] == 'a';

@@ -222,11 +222,8 @@ fn isize main(isize argc, **u8 argv) {
             Reflink.Auto
         };
 
-    if o.archive {
-        o.recursive = true;
-        o.preserve = true;
-        o.no_deref = true;
-    }
+    if (o.archive)
+        o.recursive = o.preserve = o.no_deref = true;
 
     if (a.operands == 0)
         usage_error("missing file operand");

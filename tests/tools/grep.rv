@@ -144,8 +144,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
                 if after_left > 0 && !g.count && !g.list && !g.list_no && !g.quiet {
                     print_line(w, g, name, n, text, '-');
                     last_printed = n;
-                    file_printed = true;
-                    g.printed_any = true;
+                    file_printed = g.printed_any = true;
                     after_left -= 1;
                     if (stopped && after_left == 0)
                         break;
@@ -177,8 +176,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
                                 first_m = false;
                                 print_line(w, g, name, n, text.slice(ms, me), ':');
                                 last_printed = n;
-                                file_printed = true;
-                                g.printed_any = true;
+                                file_printed = g.printed_any = true;
                                 pos = me;
                             } else {
                                 pos = ms + 1;
@@ -203,15 +201,13 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
                             Str rt(rl.p, rl.n);
                             print_line(w, g, name, rl.lineno, rt, '-');
                             last_printed = rl.lineno;
-                            file_printed = true;
-                            g.printed_any = true;
+                            file_printed = g.printed_any = true;
                         }
                     }
                     rlen = 0;
                     print_line(w, g, name, n, text, ':');
                     last_printed = n;
-                    file_printed = true;
-                    g.printed_any = true;
+                    file_printed = g.printed_any = true;
                     after_left = g.after;
                 }
             }

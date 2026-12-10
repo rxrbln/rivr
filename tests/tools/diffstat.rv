@@ -167,8 +167,7 @@ fn parse_diff(Str text, *Vec<Entry> files, *String names) {
         }
 
         if line.starts_with(Str("diff --git ")) {
-            have_minus = false;
-            in_hunk = false;
+            have_minus = in_hunk = false;
             cur = -1;
             continue;
         }

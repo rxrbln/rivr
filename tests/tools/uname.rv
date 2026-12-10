@@ -46,14 +46,8 @@ fn isize main(isize argc, **u8 argv) {
 
     if (!o.all && !o.sys && !o.node && !o.rel && !o.ver && !o.mach && !o.os)
         o.sys = true;
-    if o.all {
-        o.sys = true;
-        o.node = true;
-        o.rel = true;
-        o.ver = true;
-        o.mach = true;
-        o.os = true;
-    }
+    if (o.all)
+        o.sys = o.node = o.rel = o.ver = o.mach = o.os = true;
 
     bool first = true;
     if (o.sys)

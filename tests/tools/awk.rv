@@ -2194,8 +2194,7 @@ fn isize main(isize argc, **u8 argv) {
                         fire = eval_pat(&e, rl.pat1_start);
                     } else if !rl.in_range {
                         if eval_pat(&e, rl.pat1_start) {
-                            rl.in_range = true;
-                            fire = true;
+                            rl.in_range = fire = true;
                             if (eval_pat(&e, rl.pat2_start))
                                 rl.in_range = false;
                         }

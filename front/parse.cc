@@ -1317,11 +1317,27 @@ struct Parser {
       return s;
     }
     if (is(T_ASSIGN) || op != T_EOF) {
-      s = mks(SK::Assign, cur().loc);
+      Loc al = cur().loc;
       i++;
-      s->op = op;
-      s->lhs = e;
-      s->e = expr();
+      Expr* r = expr();
+      if (op == T_EOF && is(T_ASSIGN)) {
+        Vec<Expr*> ts;
+        ts.push(e);
+        ts.push(r);
+        while (accept(T_ASSIGN))
+          ts.push(expr());
+        r = ts[ts.n - 1];
+        ts.n--;
+        s = mks(SK::Assign, al);
+        s->op = T_ASSIGN;
+        s->list = A.slice(ts);
+        s->e = r;
+      } else {
+        s = mks(SK::Assign, al);
+        s->op = op;
+        s->lhs = e;
+        s->e = r;
+      }
     } else {
       s = mks(SK::Expr, l);
       s->e = e;

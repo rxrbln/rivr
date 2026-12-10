@@ -180,8 +180,7 @@ pub struct Ring {
         }
         if sq_ptr != null {
             unmap(sq_ptr, sq_ring_sz);
-            sq_ptr = null;
-            cq_ptr = null;
+            sq_ptr = cq_ptr = null;
         }
         if ring_fd >= 0 {
             close(ring_fd);

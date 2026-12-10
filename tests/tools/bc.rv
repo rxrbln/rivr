@@ -1196,8 +1196,7 @@ fn isize main(isize argc, **u8 argv) {
     Writer w(1);
     Env e;
     e.g_scale = if (o.mathlib) 20 else 0;
-    e.g_ibase = 10;
-    e.g_obase = 10;
+    e.g_ibase = e.g_obase = 10;
     e.mathlib = o.mathlib;
     e.out = &w;
 

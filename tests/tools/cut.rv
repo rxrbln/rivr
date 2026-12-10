@@ -87,8 +87,7 @@ fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
             if (c == 0)
                 break;
             value = 0;
-            lhs = false;
-            rhs = false;
+            lhs = rhs = false;
         } else {
             usage_error("%s '%s'",
                 if (pos) "invalid byte/character position" else "invalid field value", &s[i]);

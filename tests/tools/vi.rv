@@ -65,8 +65,7 @@ fn line_free(*Line ln) {
     if (ln.p != null)
         free(ln.p);
     ln.p = null;
-    ln.n = 0;
-    ln.cap = 0;
+    ln.n = ln.cap = 0;
 }
 
 fn Str line_view(*Line ln) {
@@ -304,8 +303,7 @@ struct Vi {
     fn clamp_cursor() {
         isize n = lines.len();
         if n == 0 {
-            row = 0;
-            col = 0;
+            row = col = 0;
             return;
         }
         row = max(0, min(row, n - 1));
@@ -347,8 +345,7 @@ struct Vi {
         if lines.len() == 0 {
             Line empty;
             lines.push(empty);
-            row = 0;
-            col = 0;
+            row = col = 0;
         }
     }
 
@@ -384,9 +381,7 @@ fn bool load_file(*Vi v, *u8 path) {
     for (isize i = 0; i < countof(v.marks); i += 1)
         v.marks[i].set = false;
     v.prev_jump.set = false;
-    v.row = 0;
-    v.col = 0;
-    v.top_row = 0;
+    v.row = v.col = v.top_row = 0;
     v.dirty = false;
     true
 }
@@ -567,8 +562,7 @@ fn move_word_bwd(*Vi v, bool big) {
             return;
         }
         if r == 0 {
-            v.row = 0;
-            v.col = 0;
+            v.row = v.col = 0;
             return;
         }
         r -= 1;
@@ -1591,8 +1585,7 @@ fn exec_ex(*Vi v, Str raw) {
         if !load_file(v, target.c()) {
             clear_lines(&v.lines);
             clear_undo(&v.undo_stack);
-            v.row = 0;
-            v.col = 0;
+            v.row = v.col = 0;
             v.dirty = false;
             v.set_status("[New File]");
         }

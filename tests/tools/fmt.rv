@@ -92,8 +92,7 @@ fn flush_para(*Writer w, *Para p, isize width, bool uniform) {
     w.byte('\n');
     p.text.clear();
     p.words.clear();
-    p.open = false;
-    p.has_cont = false;
+    p.open = p.has_cont = false;
 }
 
 fn start_para(*Para p, Str indent, isize cols) {

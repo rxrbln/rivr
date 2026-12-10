@@ -235,8 +235,7 @@ fn bool decode_fd(*Writer w, i64 fd, *u8 name, bool ignore_garbage) {
                         out[opos] = (v >> 8) as u8;
                         opos += 1;
                     }
-                    qlen = 0;
-                    pad = 0;
+                    qlen = pad = 0;
                     ended = true;
                 }
                 continue;

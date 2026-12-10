@@ -138,8 +138,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
         h[157 + rn as isize] = 0;
     }
     mem_copy(&h[257], "ustar", 6);
-    h[263] = '0';
-    h[264] = '0';
+    h[263] = h[264] = '0';
     put_oct(&h[329], 8, 0);
     put_oct(&h[337], 8, 0);
     u64 sum = hdr_chksum(&h[0]);

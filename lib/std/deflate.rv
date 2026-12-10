@@ -405,25 +405,17 @@ pub struct Inflate {
     }
 
     fn reset() {
-        rerr = 0;
-        werr = 0;
+        rerr = werr = 0;
         eof = false;
-        ip = 0;
-        iend = 0;
+        ip = iend = op = olo = flushed = 0;
         bb = 0;
-        bc = 0;
-        op = 0;
-        olo = 0;
-        flushed = 0;
-        crc = 0;
-        size = 0;
+        bc = crc = size = 0;
         err = InflateErr.None;
     }
 
     fn start_fd(i64 in_f, i64 out_f) {
         src = null;
-        src_pos = 0;
-        src_len = 0;
+        src_pos = src_len = 0;
         dst = null;
         fd = in_f;
         out_fd = out_f;
@@ -435,8 +427,7 @@ pub struct Inflate {
         src_pos = 0;
         src_len = len;
         dst = out_s;
-        fd = -1;
-        out_fd = -1;
+        fd = out_fd = -1;
         reset();
     }
 
@@ -788,8 +779,7 @@ pub struct Inflate {
 
     // decompress one raw DEFLATE stream
     fn InflateErr inflate_stream() {
-        crc = 0;
-        size = 0;
+        crc = size = 0;
         olo = op;
         bool last = false;
         while !last && err == InflateErr.None {
@@ -949,15 +939,11 @@ pub struct Deflate {
         init_tables();
         rerr = 0;
         eof = false;
-        strstart = 0;
-        lookahead = 0;
-        block_start = 0;
-        match_start = 0;
+        strstart = lookahead = block_start = match_start = 0;
         match_length = MIN_MATCH - 1;
         prev_length = MIN_MATCH - 1;
         match_available = false;
-        crc = 0;
-        size = 0;
+        crc = size = 0;
         nsym = 0;
         for (isize i = 0; i < HASH_SIZE; i += 1)
             head[i] = 0;
@@ -969,8 +955,7 @@ pub struct Deflate {
 
     fn start_fd(i64 in_f, i64 out_f) {
         src = null;
-        src_pos = 0;
-        src_len = 0;
+        src_pos = src_len = 0;
         fd = in_f;
         out.fd = out_f;
         out.out_str = null;
@@ -981,8 +966,7 @@ pub struct Deflate {
         src = data;
         src_pos = 0;
         src_len = len;
-        fd = -1;
-        out.fd = -1;
+        fd = out.fd = -1;
         out.out_str = out_s;
         out.n = 0;
         out.bits = 0;

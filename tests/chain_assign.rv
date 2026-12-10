@@ -1,0 +1,75 @@
+// expect: 0
+import std.io;
+
+struct Opts {
+    bool a, b, c;
+    i64 x, y;
+}
+
+struct Pair {
+    i64 a, b;
+}
+
+i64 calls = 0;
+
+fn i64 next_val() {
+    calls += 1;
+    40 + calls
+}
+
+fn Pair make_pair() {
+    calls += 1;
+    Pair p = { .a = calls, .b = calls * 10 };
+    p
+}
+
+fn isize main() {
+    // scalars and untyped literals
+    i64 a = 0, b = 0, c = 0;
+    a = b = c = 7;
+    if (a != 7 || b != 7 || c != 7)
+        return 1;
+
+    // rhs evaluated once
+    a = b = c = next_val();
+    if (calls != 1 || a != 41 || b != 41 || c != 41)
+        return 2;
+
+    // struct fields
+    Opts o = {};
+    o.a = o.b = o.c = true;
+    o.x = o.y = 99;
+    if (!o.a || !o.b || !o.c || o.x != 99 || o.y != 99)
+        return 3;
+
+    // pointers and null
+    *i64 p = &a, q = &b;
+    p = q = null;
+    if (p != null || q != null)
+        return 4;
+
+    // array elements
+    [4]i64 arr = [0, 0, 0, 0];
+    arr[0] = arr[2] = arr[3] = 123;
+    if (arr[0] != 123 || arr[1] != 0 || arr[2] != 123 || arr[3] != 123)
+        return 5;
+
+    // struct copy and struct literal (rhs evaluated once)
+    Pair p1 = {}, p2 = {}, p3 = {};
+    p1 = p2 = make_pair();
+    if (calls != 2 || p1.a != 2 || p1.b != 20 || p2.a != 2 || p2.b != 20)
+        return 6;
+
+    p1 = p2 = p3 = { .a = 5, .b = 6 };
+    if (p1.a != 5 || p1.b != 6 || p2.a != 5 || p2.b != 6 || p3.a != 5 || p3.b != 6)
+        return 7;
+
+    // in for-loop init
+    i64 i = 9, j = 9;
+    for (i = j = 0; i < 3; i += 1)
+        j += 2;
+    if (i != 3 || j != 6)
+        return 8;
+
+    0
+}

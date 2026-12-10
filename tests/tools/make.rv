@@ -472,8 +472,7 @@ struct Make {
             if (rc != 0)
                 return rc;
             if pri >= 0 && (rules.at(pri).rebuilt || rules.at(pri).phony) {
-                need = true;
-                any_prereq_rebuilt = true;
+                need = any_prereq_rebuilt = true;
             } else if exists {
                 Stat pst;
                 if (stat(p, &pst) == 0 && is_newer(&pst, &tst))

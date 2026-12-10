@@ -727,12 +727,8 @@ fn isize main(isize argc, **u8 argv) {
         countof(OPTS));
     a.parse(argc, argv);
 
-    if o.archive {
-        o.recursive = true;
-        o.links = true;
-        o.perms = true;
-        o.times = true;
-    }
+    if (o.archive)
+        o.recursive = o.links = o.perms = o.times = true;
 
     if (o.block_size < MIN_BLOCK_SIZE as i64 || o.block_size > MAX_BLOCK_SIZE as i64)
         usage_error("invalid block size '%d' (expected %d..%d)", o.block_size, MIN_BLOCK_SIZE,

@@ -51,8 +51,7 @@ fn line_free(*Line ln) {
     if (ln.p != null)
         free(ln.p);
     ln.p = null;
-    ln.n = 0;
-    ln.cap = 0;
+    ln.n = ln.cap = 0;
 }
 
 fn Str line_view(*Line ln) return Str(if (ln.p != null) ln.p else "", ln.n);

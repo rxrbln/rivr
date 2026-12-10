@@ -138,11 +138,8 @@ fn isize main(isize argc, **u8 argv) {
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
-    if !o.lines && !o.words && !o.chars && !o.bytes && !o.max_line {
-        o.lines = true;
-        o.words = true;
-        o.bytes = true;
-    }
+    if (!o.lines && !o.words && !o.chars && !o.bytes && !o.max_line)
+        o.lines = o.words = o.bytes = true;
 
     isize ncols = (if (o.lines) 1 else 0) + (if (o.words) 1 else 0) + (if (o.chars) 1 else 0) +
         (if (o.bytes) 1 else 0) + (if (o.max_line) 1 else 0);

@@ -250,8 +250,7 @@ pub fn richards(i64 n, *i64 out) {
     for (i32 i = 0; i < countof(tasktab); i += 1)
         tasktab[i] = null;
     tasklist = null;
-    qpktcount = 0;
-    holdcount = 0;
+    qpktcount = holdcount = 0;
     [8]Packet pk;
     IdleTask idle(n);
     *Packet q = mkpkt(&pk[0], null, 0, K_WORK);

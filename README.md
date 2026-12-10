@@ -8095,7 +8095,9 @@ fn isize main() {
     `*u8`, `(*u8, isize)`, `*String`, `u8`, `i64` and `u64`). Trailing default
     parameter values (`fn i64 open(*u8 path, i64 flags = O_RDONLY, i64 mode = 0)`)
     work on free functions, member/virtual/static functions, constructors and
-    generics as a call-site overlay.
+    generics as a call-site overlay. Chained assignments (`a = b = c = val;`)
+    evaluate the right-hand side once and assign right-to-left across targets
+    of the same type.
 - **Regular expressions** (`std.regex`, `lib/std/regex.rv`, on
   `std.string`; added by the programs that use it, a first engine for
   drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the

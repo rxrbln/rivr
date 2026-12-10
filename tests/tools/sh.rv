@@ -77,8 +77,7 @@ struct ExpBuf {
         d = &id[0];
         q = &iq[0];
         cap = EXPBUF_INLINE - 1;
-        id[0] = 0;
-        iq[0] = 0;
+        id[0] = iq[0] = 0;
     }
 
     ~ExpBuf() {
@@ -98,8 +97,7 @@ struct ExpBuf {
             mem_copy(nd, d, n);
             mem_copy(nq, q, n);
         }
-        nd[n] = 0;
-        nq[n] = 0;
+        nd[n] = nq[n] = 0;
         if d != &id[0] {
             free(d);
             free(q);
@@ -115,8 +113,7 @@ struct ExpBuf {
         d[n] = c;
         q[n] = fl;
         n += 1;
-        d[n] = 0;
-        q[n] = 0;
+        d[n] = q[n] = 0;
     }
 
     fn append(*u8 s, isize k, u8 fl) {
@@ -127,8 +124,7 @@ struct ExpBuf {
         mem_copy(&d[n], s, k);
         mem_set(&q[n], fl, k);
         n += k;
-        d[n] = 0;
-        q[n] = 0;
+        d[n] = q[n] = 0;
     }
 
     fn append_c(*u8 s, u8 fl) {
@@ -648,8 +644,7 @@ struct Shell {
         } else {
             sv.had_prev = false;
             sv.prev_val = null;
-            sv.prev_exported = false;
-            sv.prev_readonly = false;
+            sv.prev_exported = sv.prev_readonly = false;
         }
         f.n += 1;
     }
@@ -4733,8 +4728,7 @@ fn i64 run_exit_trap(*Shell sh) {
         *u8 cmd = sh.traps[0];
         sh.traps[0] = null;
         if cmd[0] != 0 {
-            sh.exiting = false;
-            sh.returning = false;
+            sh.exiting = sh.returning = false;
             sh.last_status = saved_status;
             eval_string(sh, cmd);
             if (sh.exiting)
@@ -5384,8 +5378,7 @@ fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
     i64 prev_read = -1;
     for (*Node s = n.left; s != null; s = s.next) {
         [2]i32 pfd;
-        pfd[0] = -1;
-        pfd[1] = -1;
+        pfd[0] = pfd[1] = -1;
         if s.next != null {
             if pipe(&pfd[0]) < 0 {
                 if (prev_read >= 0)
@@ -5523,14 +5516,12 @@ fn i64 exec_node(*Shell sh, *Node n, bool no_errexit) {
             return 1;
         }
         i64 st = 0;
-        if exec_node(sh, n.left, true) == 0 {
+        if (exec_node(sh, n.left, true) == 0)
             st = exec_node(sh, n.right, no_errexit);
-        } else if n.third != null {
+        else if (n.third != null)
             st = exec_node(sh, n.third, no_errexit);
-        } else {
-            sh.last_status = 0;
-            st = 0;
-        }
+        else
+            sh.last_status = st = 0;
         restore_fds(&saved);
         return st;
     case NodeKind.While, NodeKind.Until:

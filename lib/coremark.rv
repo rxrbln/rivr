@@ -655,10 +655,7 @@ fn *ListHead core_list_init(u32 blksize, *ListHead memblock, i16 seed) {
 
 fn iterate(*CoreResults res) {
     u32 iterations = res.iterations;
-    res.crc = 0;
-    res.crclist = 0;
-    res.crcmatrix = 0;
-    res.crcstate = 0;
+    res.crc = res.crclist = res.crcmatrix = res.crcstate = 0;
     for (u32 i = 0; i < iterations; i += 1) {
         u16 crc = core_bench_list(res, 1);
         res.crc = crcu16(crc, res.crc);

@@ -1210,7 +1210,26 @@ void Sema::stmt(Stmt* s) {
     let(s, nullptr);
     break;
   case SK::Assign:
-    if (s->list.n) {
+    if (s->list.n && s->op == T_ASSIGN) {
+      Type* last = nullptr;
+      for (u32 k = 0; k < s->list.n; k++) {
+        Expr* l = s->list[k];
+        Type* lt = lvalue(l);
+        assignable(l);
+        if (lt->kind == Type::Array) {
+          errorAt(l->loc, "cannot assign whole arrays");
+          lt = types.terr;
+        }
+        if (noCopy(lt))
+          copied(l->loc, lt);
+        last = lt;
+      }
+      Type* rt = value(s->e, last && !bad(last) ? last : nullptr);
+      for (u32 k = 0; k < s->list.n; k++)
+        if (s->list[k]->ty->kind != Type::Array)
+          same(s->list[k]->loc, rt, s->list[k]->ty);
+      break;
+    } else if (s->list.n) {
       Type* rt = results(s->e, s->list.n);
       for (u32 k = 0; k < s->list.n; k++) {
         Expr* l = s->list[k];

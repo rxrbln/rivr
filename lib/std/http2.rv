@@ -661,8 +661,7 @@ pub struct H2Conn {
         peer_max_frame = H2_DEFAULT_FRAME;
         peer_init_win = H2_DEFAULT_WINDOW;
         conn_send_win = H2_DEFAULT_WINDOW;
-        conn_unacked = 0;
-        stream_unacked = 0;
+        conn_unacked = stream_unacked = 0;
         goaway = false;
         err = null;
 

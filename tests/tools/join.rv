@@ -243,8 +243,7 @@ fn i64 open_in(*u8 name) {
 
 fn isize main(isize argc, **u8 argv) {
     Join j;
-    j.f1 = 1;
-    j.f2 = 1;
+    j.f1 = j.f2 = 1;
     j.pair = true;
     j.out_sep = ' ';
     i64 jboth = 0;

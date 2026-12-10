@@ -91,8 +91,7 @@ struct Buf {
     fn destroy() {
         free(p);
         p = null;
-        n = 0;
-        cap = 0;
+        n = cap = 0;
     }
 
     fn Str view() {

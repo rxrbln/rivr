@@ -299,12 +299,9 @@ fn build_client_hello(Str host, *u8 client_random, bool alpn_h2, *Vec<u8> out) {
 // perform TLS 1.2 client handshake on connected TCP socket fd
 pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
     c.fd = fd;
-    c.client_seq = 0;
-    c.server_seq = 0;
-    c.rpos = 0;
-    c.rlen = 0;
-    c.established = false;
-    c.closed = false;
+    c.client_seq = c.server_seq = 0;
+    c.rpos = c.rlen = 0;
+    c.established = c.closed = false;
     c.alpn_len = 0;
     c.err = null;
 

@@ -67,9 +67,11 @@ The layout of rivr source, as the standard library (`lib/std.rv`,
 - A block-bodied function gives its result as its last expression,
   without `return` and `;`; `return` is for early exits and for several
   results (`return q, r;`).
-- One statement per line. `switch` and `inline switch` put their `case`
-  and `default` labels at the level of the `switch`, the statements
-  below them one level deeper.
+- One statement per line. Consecutive assignments of the same value to
+  targets of the same type are chained on one line:
+  `o.recursive = o.preserve = o.no_deref = true;`. `switch` and `inline switch`
+  put their `case` and `default` labels at the level of the `switch`, the
+  statements below them one level deeper.
 
 ## Spacing
 

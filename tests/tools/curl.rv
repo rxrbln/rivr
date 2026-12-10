@@ -157,8 +157,7 @@ struct SockReader {
     }
 
     fn bool fill() {
-        pos = 0;
-        end = 0;
+        pos = end = 0;
         while true {
             i64 r = if (tls != null) tls_read(tls, &buf[0], sizeof(buf)) else read(fd, &buf[0],
                 sizeof(buf) as i64);

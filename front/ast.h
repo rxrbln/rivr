@@ -194,7 +194,7 @@ struct Case {
 // Throw: e, after sema the runtime's call that ends the program
 struct Stmt {
   SK k = SK::Expr;
-  Tok op = T_EOF;  // compound assignment operator
+  Tok op = T_EOF;  // compound assignment operator; T_ASSIGN with list for chained assignment
   bool mut = false;
   bool pub = false;         // a top-level declaration: exported
   bool tail = false;        // Block: the last statement gives its value; Expr: no ';'
