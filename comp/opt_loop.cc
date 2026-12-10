@@ -1325,7 +1325,8 @@ bool Opt::loopAt(Block* H, Loop& L) {
 // a spilled invariant costs a reload, less than recomputing it.
 bool Opt::invariantOp(const Loop& L, Inst* x) {
   Op o = x->op;
-  if (!numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU))
+  bool vecInv = !M.vec.partial && (o == Op::VSplat || o == Op::VPack);
+  if ((!numberable(x) && !vecInv) || !x->args.n || (isVecTy(x->ty) && !vecInv) || (o >= Op::DivS && o <= Op::RemU))
     return false;
   for (Inst* a : x->args)
     if (L.in[a->bb->id] && !isC(a))
@@ -1663,7 +1664,7 @@ bool Opt::sameSym(const Vec<Sym>& a, const Vec<Sym>& b) {
 
 void Opt::accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out) {
   for (Inst* u : a->users)
-    if (u->op == Op::Load || u->op == Op::Store || u->op == Op::Prefetch)
+    if (u->op == Op::Load || u->op == Op::Store || u->op == Op::VLoad || u->op == Op::VStore || u->op == Op::Prefetch)
       out.push(Acc{u, d, plain});
     else if (u->op == Op::Add)
       accessesAt(u, d + u->args[1]->imm, false, out);
@@ -1676,8 +1677,10 @@ void Opt::costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Gr
   bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
   for (Acc& a : g.acc) {
     // prefetches without an index form
+    bool isSt = a.m->op == Op::Store || a.m->op == Op::VStore;
+    u32 sz = (a.m->op == Op::VLoad || a.m->op == Op::VStore) ? 16 : a.m->size;
     u32 sh = indexed && a.m->op != Op::Prefetch
-                 ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty, a.m->op == Op::Store)
+                 ? am.shiftsOf(sz, (isSt ? a.m->args[1] : a.m)->ty, isSt)
                  : 0;
     if (!(sh & 1))
       none = true;
@@ -1709,7 +1712,7 @@ void Opt::costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Gr
   for (u32 k = 0; k < g.acc.n; k++) {
     Inst* m = g.acc[k].m;
     inX &= m->bb == X;
-    if (m->bb != X || m->op == Op::Prefetch)
+    if (m->bb != X || m->op == Op::Prefetch || m->op == Op::VLoad || m->op == Op::VStore)
       continue;
     u32 j = indexOf(X, m);
     bool st = m->op == Op::Store, fp = isFloatTy((st ? m->args[1] : m)->ty);
@@ -1853,7 +1856,7 @@ bool Opt::reduceIVs() {
         if (!L.in[b->id])
           continue;
         for (Inst* a : b->insts) {
-          if (a->dead || a->op != Op::Add || a->ty != IT_W || !addressOnly(a))
+          if (a->dead || a->op != Op::Add || a->ty != IT_W || !addressOnly(a, false, true))
             continue;
           for (u32 k = 0; k < 2; k++) {
             Inst* base = a->args[1 - k];

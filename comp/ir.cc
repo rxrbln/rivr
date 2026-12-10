@@ -95,6 +95,8 @@ static const char* opNames[] = {
     "vrealign",
     "vunpack",
     "vperm",
+    "vpack",
+    "vswap",
     "prefetch",
     "vfield",
     "build_error",

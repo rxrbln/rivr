@@ -4319,3 +4319,556 @@ bool vectorize(IRModule& m, IRFunc* f) {
     irCleanup(f);
   return any;
 }
+
+namespace {
+
+// Bottom-up 2-wide f64 SLP vectorizer (Larsen & Amarasinghe, PLDI 2000):
+// seeds from adjacent f64 store pairs in a basic block, builds isomorphic
+// 2-lane trees (handling splats, adjacent/swapped loads, and opposite-sign
+// FAdd/FSub pairs over FMul), and emits VLoad/VStore/VSplat/VPack/VSwap
+// when the cost model shows net savings.
+struct SLP {
+  IRModule& M;
+  IRFunc* f;
+  Block* B = nullptr;
+  Vec<u32> pos;
+
+  struct Addr {
+    Inst* base = nullptr;
+    Inst* idx = nullptr;
+    u32 sh = 0;
+    i64 off = 0;
+  };
+
+  struct Pair {
+    Inst* v0;
+    Inst* v1;
+    Inst* vec;
+  };
+  Vec<Pair> pairMap;
+
+  enum NKind : u8 { N_REUSE,
+                    N_REUSE_SWAP,
+                    N_SPLAT,
+                    N_LOAD,
+                    N_LOAD_SWAP,
+                    N_OP,
+                    N_ADDSUB,
+                    N_PACK };
+  struct Node {
+    NKind k;
+    Inst* v0;
+    Inst* v1;
+    Op op = Op::Const;
+    i32 left = -1, right = -1;
+    Inst* reused = nullptr;
+    Inst* negSrc = nullptr;
+    bool sub0 = false;
+    Inst* emitted = nullptr;
+  };
+  Vec<Node> nodes;
+
+  SLP(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+
+  static bool isC(Inst* x) { return x->op == Op::Const; }
+  static bool sameObj(Inst* a, Inst* b) {
+    return a == b || (a && b && a->op == b->op && (a->op == Op::Slot || a->op == Op::Global) && a->imm == b->imm);
+  }
+  static bool isObj(Inst* x) { return x && (x->op == Op::Slot || x->op == Op::Global); }
+
+  void reindex() {
+    pos.resize(f->nextId);
+    for (u32 k = 0; k < B->insts.n; k++)
+      pos[B->insts[k]->id] = k;
+  }
+
+  static Inst* peelConst(Inst* x, i64& off) {
+    for (u32 d = 0; d < 8 && x->op == Op::Add; d++)
+      if (isC(x->args[1])) {
+        off += x->args[1]->imm;
+        x = x->args[0];
+      } else if (isC(x->args[0])) {
+        off += x->args[0]->imm;
+        x = x->args[1];
+      } else
+        break;
+    return x;
+  }
+
+  static Addr decomp(Inst* a) {
+    Addr r;
+    a = peelConst(a, r.off);
+    if (a->op == Op::Add) {
+      u32 s = a->args[0]->op == Op::Shl && a->args[1]->op != Op::Shl ? 1 : 0;
+      Inst *b = a->args[s], *ix = a->args[1 - s];
+      u32 sh = 0;
+      i64 extra = 0;
+      for (u32 d = 0; d < 4; d++)
+        if (ix->op == Op::Shl && isC(ix->args[1]) && ix->args[1]->imm >= 0 && sh + ix->args[1]->imm <= 8) {
+          sh += (u32)ix->args[1]->imm;
+          i64 c = 0;
+          ix = peelConst(ix->args[0], c);
+          extra += c << sh;
+        } else
+          break;
+      if (sh) {
+        r.base = b;
+        r.idx = ix;
+        r.sh = sh;
+        r.off += extra;
+        return r;
+      }
+    }
+    r.base = a;
+    return r;
+  }
+
+  static bool adjacent(const Addr& a, const Addr& b) {
+    return sameObj(a.base, b.base) && a.idx == b.idx && a.sh == b.sh && b.off - a.off == 8;
+  }
+
+  // largest power-of-2 factor (up to 64) known to divide x
+  static u64 pow2Align(Inst* x, u32 depth = 4) {
+    if (!depth)
+      return 1;
+    if (isC(x)) {
+      u64 v = (u64)x->imm;
+      return v ? (v & -v) : 64;
+    }
+    if (x->op == Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 0 && x->args[1]->imm < 64) {
+      u64 s = (u32)x->args[1]->imm >= 6 ? 64 : (1ull << (u32)x->args[1]->imm);
+      u64 sub = pow2Align(x->args[0], depth - 1);
+      u64 p = s * sub;
+      return p > 64 ? 64 : p;
+    }
+    if (x->op == Op::Mul) {
+      u64 p = pow2Align(x->args[0], depth - 1) * pow2Align(x->args[1], depth - 1);
+      return p > 64 ? 64 : p;
+    }
+    if (x->op == Op::Add || x->op == Op::Sub) {
+      u64 a = pow2Align(x->args[0], depth - 1), b = pow2Align(x->args[1], depth - 1);
+      return a < b ? a : b;
+    }
+    return 1;
+  }
+
+  // decompose p = root + align * K + modOff (mod align) for GCD non-aliasing
+  void modInfo(Inst* p, Inst*& root, i64& modOff, u64& align, u32 depth = 6) const {
+    if (!depth) {
+      root = p;
+      return;
+    }
+    p = peelConst(p, modOff);
+    if (p->op == Op::Add) {
+      u64 a0 = pow2Align(p->args[0]), a1 = pow2Align(p->args[1]);
+      if (a1 >= 16) {
+        if (a1 < align)
+          align = a1;
+        modInfo(p->args[0], root, modOff, align, depth - 1);
+        return;
+      }
+      if (a0 >= 16) {
+        if (a0 < align)
+          align = a0;
+        modInfo(p->args[1], root, modOff, align, depth - 1);
+        return;
+      }
+      // handle Add(base, Shl(Add(x, c), k)) where total alignment is >= 16
+      Addr ad = decomp(p);
+      if (ad.sh && ad.idx) {
+        u64 g = (1ull << ad.sh) * pow2Align(ad.idx);
+        if (g >= 16) {
+          if (g < align)
+            align = g;
+          modOff += ad.off;
+          modInfo(ad.base, root, modOff, align, depth - 1);
+          return;
+        }
+      }
+    }
+    if (p->op == Op::Phi && p->bb == B && p->args.n == 2) {
+      for (u32 k = 0; k < 2; k++) {
+        Inst* arg = p->args[k];
+        if (arg->op == Op::Add && (arg->args[0] == p || arg->args[1] == p)) {
+          Inst* st = arg->args[0] == p ? arg->args[1] : arg->args[0];
+          u64 g = pow2Align(st);
+          if (g >= 16) {
+            if (g < align)
+              align = g;
+            modInfo(p->args[1 - k], root, modOff, align, depth - 1);
+            return;
+          }
+        }
+      }
+    }
+    root = p;
+  }
+
+  bool mayAlias(Inst* a, u32 szA, u8 tcA, Inst* b, u32 szB, u8 tcB) const {
+    if (M.strictAlias && tcA && tcB && tcA != tcB)
+      return false;
+    Addr da = decomp(a), db = decomp(b);
+    if (sameObj(da.base, db.base) && da.idx == db.idx && da.sh == db.sh)
+      return !szA || !szB || (da.off < db.off + (i64)szB && db.off < da.off + (i64)szA);
+    Inst *ra = nullptr, *rb = nullptr;
+    i64 oa = 0, ob = 0;
+    u64 ga = 64, gb = 64;
+    modInfo(a, ra, oa, ga);
+    modInfo(b, rb, ob, gb);
+    if (isObj(ra) && isObj(rb) && !sameObj(ra, rb))
+      return false;
+    u64 g = ga < gb ? ga : gb;
+    if (sameObj(ra, rb) && szA && szB && g >= (u64)szA + szB) {
+      u64 d = (u64)(oa - ob) & (g - 1);
+      if (d >= szB && d <= g - szA)
+        return false;
+    }
+    return true;
+  }
+
+  static u32 accessBytes(Inst* m) {
+    if (m->op == Op::Load || m->op == Op::Store)
+      return m->size;
+    if (m->op == Op::VLoad)
+      return isC(m->args[1]) ? (u32)m->args[1]->imm * laneBytes(m->ty) : 0;
+    if (m->op == Op::VStore)
+      return isC(m->args[2]) ? (u32)m->args[2]->imm * laneBytes(m->args[1]->ty) : 0;
+    return 0;
+  }
+
+  // whether any instruction strictly between lo and hi blocks moving acc across it
+  bool memBlocked(u32 lo, u32 hi, Inst* acc, bool accIsStore) const {
+    for (u32 k = lo + 1; k < hi; k++) {
+      Inst* m = B->insts[k];
+      if (m->dead)
+        continue;
+      if (isCall(m->op) || m->op == Op::Syscall || m->vol)
+        return true;
+      bool isSt = m->op == Op::Store || m->op == Op::VStore;
+      bool isLd = m->op == Op::Load || m->op == Op::VLoad;
+      if (isSt || (accIsStore && isLd)) {
+        u32 msz = accessBytes(m);
+        if (!msz || mayAlias(acc->args[0], acc->size, acc->tc, m->args[0], msz, m->tc))
+          return true;
+      }
+    }
+    return false;
+  }
+
+  bool canPairLoads(Inst* l0, Inst* l1) const {
+    if (l0 == l1 || l0->op != Op::Load || l1->op != Op::Load || l0->dead || l1->dead || l0->vol || l1->vol ||
+        l0->ty != IT_F64 || l1->ty != IT_F64 || l0->size != 8 || l1->size != 8 || l0->bb != B || l1->bb != B)
+      return false;
+    if (!adjacent(decomp(l0->args[0]), decomp(l1->args[0])))
+      return false;
+    u32 p0 = pos[l0->id], p1 = pos[l1->id];
+    if (p0 < p1)
+      return !memBlocked(p0, p1, l1, false);
+    if (l0->args[0]->bb == B && pos[l0->args[0]->id] >= p1)
+      return false;
+    return !memBlocked(p1, p0, l0, false);
+  }
+
+  bool canPairStores(Inst* s0, Inst* s1) const {
+    if (s0 == s1 || s0->op != Op::Store || s1->op != Op::Store || s0->dead || s1->dead || s0->vol || s1->vol ||
+        s0->size != 8 || s1->size != 8 || s0->args[1]->ty != IT_F64 || s1->args[1]->ty != IT_F64)
+      return false;
+    if (!adjacent(decomp(s0->args[0]), decomp(s1->args[0])))
+      return false;
+    u32 p0 = pos[s0->id], p1 = pos[s1->id];
+    return !memBlocked(p0 < p1 ? p0 : p1, p0 < p1 ? p1 : p0, p0 < p1 ? s0 : s1, true);
+  }
+
+  Inst* findPair(Inst* v0, Inst* v1) const {
+    for (const Pair& p : pairMap)
+      if (p.v0 == v0 && p.v1 == v1)
+        return p.vec;
+    return nullptr;
+  }
+
+  static bool pairableOp(Op o) { return o == Op::FAdd || o == Op::FSub || o == Op::FMul || o == Op::FNeg; }
+
+  i32 build(Inst* v0, Inst* v1, u32 depth, i32& sc, i32& vc) {
+    if (Inst* r = findPair(v0, v1)) {
+      Node n{N_REUSE, v0, v1};
+      n.reused = r;
+      nodes.push(n);
+      return (i32)nodes.n - 1;
+    }
+    if (Inst* r = findPair(v1, v0)) {
+      Node n{N_REUSE_SWAP, v0, v1};
+      n.reused = r;
+      vc += 1;
+      nodes.push(n);
+      return (i32)nodes.n - 1;
+    }
+    for (u32 k = 0; k < nodes.n; k++)
+      if (nodes[k].v0 == v0 && nodes[k].v1 == v1)
+        return (i32)k;
+    if (v0 == v1) {
+      vc += v0->bb == B ? 1 : 0;
+      nodes.push(Node{N_SPLAT, v0, v1});
+      return (i32)nodes.n - 1;
+    }
+    if (canPairLoads(v0, v1)) {
+      sc += 2;
+      vc += 1;
+      nodes.push(Node{N_LOAD, v0, v1});
+      return (i32)nodes.n - 1;
+    }
+    if (canPairLoads(v1, v0)) {
+      i32 ld = build(v1, v0, depth, sc, vc);
+      Node n{N_LOAD_SWAP, v0, v1};
+      n.left = ld;
+      vc += 1;
+      nodes.push(n);
+      return (i32)nodes.n - 1;
+    }
+    if (depth && v0->bb == B && v1->bb == B) {
+      if (v0->op == v1->op && pairableOp(v0->op)) {
+        if (v0->op == Op::FNeg) {
+          i32 l = build(v0->args[0], v1->args[0], depth - 1, sc, vc);
+          sc += 2;
+          vc += 1;
+          Node n{N_OP, v0, v1, v0->op, l, -1};
+          nodes.push(n);
+          return (i32)nodes.n - 1;
+        }
+        Inst *a0 = v0->args[0], *b0 = v0->args[1];
+        Inst *a1 = v1->args[0], *b1 = v1->args[1];
+        if (v0->op == Op::FAdd || v0->op == Op::FMul) {
+          auto score = [&](Inst* x0, Inst* x1, Inst* y0, Inst* y1) {
+            i32 s = 0;
+            s += (x0 == x1) * 3 + (y0 == y1) * 3;
+            s += (canPairLoads(x0, x1) || canPairLoads(x1, x0)) * 2;
+            s += (canPairLoads(y0, y1) || canPairLoads(y1, y0)) * 2;
+            return s;
+          };
+          if (score(a0, b1, b0, a1) > score(a0, a1, b0, b1))
+            std::swap(a1, b1);
+        }
+        i32 l = build(a0, a1, depth - 1, sc, vc);
+        i32 r = build(b0, b1, depth - 1, sc, vc);
+        sc += 2;
+        vc += 1;
+        Node n{N_OP, v0, v1, v0->op, l, r};
+        nodes.push(n);
+        return (i32)nodes.n - 1;
+      }
+      // opposite-sign FAdd/FSub over FMul with a shared factor (complex multiply)
+      if ((v0->op == Op::FSub && v1->op == Op::FAdd) || (v0->op == Op::FAdd && v1->op == Op::FSub)) {
+        bool sub0 = v0->op == Op::FSub;
+        Inst *a0 = v0->args[0], *b0 = v0->args[1];
+        Inst *a1 = v1->args[0], *b1 = v1->args[1];
+        // try both commutations of the FAdd lane
+        for (u32 flip = 0; flip < 2; flip++) {
+          if (flip) {
+            if (sub0)
+              std::swap(a1, b1);
+            else
+              std::swap(a0, b0);
+          }
+          if (b0->op == Op::FMul && b1->op == Op::FMul && b0->bb == B && b1->bb == B) {
+            Inst *c = nullptr, *z0 = nullptr, *z1 = nullptr;
+            for (u32 i = 0; i < 2 && !c; i++)
+              for (u32 j = 0; j < 2 && !c; j++)
+                if (b0->args[i] == b1->args[j]) {
+                  c = b0->args[i];
+                  z0 = b0->args[1 - i];
+                  z1 = b1->args[1 - j];
+                }
+            if (c) {
+              i32 l = build(a0, a1, depth - 1, sc, vc);
+              i32 r = build(z0, z1, depth - 1, sc, vc);
+              sc += 4;
+              vc += 2 + (c->bb == B ? 2 : 0);
+              Node n{N_ADDSUB, v0, v1, Op::FAdd, l, r};
+              n.negSrc = c;
+              n.sub0 = sub0;
+              nodes.push(n);
+              return (i32)nodes.n - 1;
+            }
+          }
+        }
+      }
+    }
+    vc += (v0->bb == B || v1->bb == B) ? 1 : 0;
+    nodes.push(Node{N_PACK, v0, v1});
+    return (i32)nodes.n - 1;
+  }
+
+  u32 indexOf(Inst* x) const {
+    for (u32 k = 0; k < B->insts.n; k++)
+      if (B->insts[k] == x)
+        return k;
+    return 0;
+  }
+
+  Inst* newInst(Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) {
+    Inst* i = M.A.make<Inst>();
+    i->op = op;
+    i->ty = ty;
+    i->id = f->nextId++;
+    i->bb = B;
+    i->loc = loc;
+    for (Inst* x : {a, b, c})
+      if (x)
+        addArg(i, x);
+    return i;
+  }
+
+  void insertAfter(Inst* after, Inst* x) {
+    u32 idx = 0;
+    while (idx < B->insts.n && B->insts[idx]->op == Op::Phi)
+      idx++;
+    if (after && after->bb == B) {
+      u32 p = indexOf(after) + 1;
+      if (p > idx)
+        idx = p;
+    }
+    B->insts.insert(idx, x);
+  }
+
+  void insertBefore(Inst* before, Inst* x) { B->insts.insert(indexOf(before), x); }
+
+  Inst* latest(Inst* a, Inst* b) const {
+    bool inA = a && a->bb == B, inB = b && b->bb == B;
+    if (!inA)
+      return inB ? b : nullptr;
+    if (!inB)
+      return a;
+    return indexOf(a) >= indexOf(b) ? a : b;
+  }
+
+  Inst* emit(i32 idx) {
+    Node& n = nodes[(u32)idx];
+    if (n.emitted)
+      return n.emitted;
+    Loc loc = n.v0->loc;
+    Inst* res = nullptr;
+    switch (n.k) {
+    case N_REUSE: res = n.reused; break;
+    case N_REUSE_SWAP:
+      res = newInst(Op::VSwap, IT_VF64, loc, n.reused);
+      insertAfter(n.reused, res);
+      break;
+    case N_SPLAT:
+      res = newInst(Op::VSplat, IT_VF64, loc, n.v0);
+      insertAfter(n.v0->bb == B ? n.v0 : nullptr, res);
+      break;
+    case N_LOAD: {
+      Inst* first = indexOf(n.v0) < indexOf(n.v1) ? n.v0 : n.v1;
+      Inst* c2 = newInst(Op::Const, IT_W, loc);
+      c2->imm = 2;
+      res = newInst(Op::VLoad, IT_VF64, loc, n.v0->args[0], c2);
+      res->size = 8;
+      res->tc = n.v0->tc;
+      insertBefore(first, c2);
+      insertBefore(first, res);
+      break;
+    }
+    case N_LOAD_SWAP: {
+      Inst* ld = emit(n.left);
+      res = newInst(Op::VSwap, IT_VF64, loc, ld);
+      insertAfter(ld, res);
+      break;
+    }
+    case N_OP: {
+      Inst* l = emit(n.left);
+      Inst* r = n.right >= 0 ? emit(n.right) : nullptr;
+      res = newInst(n.op, IT_VF64, loc, l, r);
+      insertAfter(latest(l, r), res);
+      break;
+    }
+    case N_ADDSUB: {
+      Inst* l = emit(n.left);
+      Inst* r = emit(n.right);
+      Inst* negC = newInst(Op::FNeg, IT_F64, loc, n.negSrc);
+      insertAfter(n.negSrc->bb == B ? n.negSrc : nullptr, negC);
+      Inst* vc = newInst(Op::VPack, IT_VF64, loc, n.sub0 ? negC : n.negSrc, n.sub0 ? n.negSrc : negC);
+      insertAfter(negC, vc);
+      Inst* prod = newInst(Op::FMul, IT_VF64, loc, vc, r);
+      insertAfter(latest(vc, r), prod);
+      res = newInst(Op::FAdd, IT_VF64, loc, l, prod);
+      insertAfter(latest(l, prod), res);
+      break;
+    }
+    case N_PACK:
+      res = newInst(Op::VPack, IT_VF64, loc, n.v0, n.v1);
+      insertAfter(latest(n.v0, n.v1), res);
+      break;
+    }
+    nodes[(u32)idx].emitted = res;
+    if (!findPair(n.v0, n.v1))
+      pairMap.push(Pair{n.v0, n.v1, res});
+    return res;
+  }
+
+  bool runBlock(Block* b) {
+    B = b;
+    pairMap.clear();
+    bool any = false;
+    for (;;) {
+      reindex();
+      bool progress = false;
+      for (u32 i = 0; i < B->insts.n && !progress; i++) {
+        Inst* a = B->insts[i];
+        if (a->dead || a->op != Op::Store || a->vol || a->size != 8 || a->args[1]->ty != IT_F64)
+          continue;
+        for (u32 j = i + 1; j < B->insts.n; j++) {
+          Inst* c = B->insts[j];
+          if (c->dead || c->op != Op::Store || c->vol || c->size != 8 || c->args[1]->ty != IT_F64)
+            continue;
+          Inst *s0 = nullptr, *s1 = nullptr;
+          if (canPairStores(a, c)) {
+            s0 = a;
+            s1 = c;
+          } else if (canPairStores(c, a)) {
+            s0 = c;
+            s1 = a;
+          }
+          if (!s0)
+            continue;
+          nodes.clear();
+          i32 sc = 2, vc = 1;  // 2 scalar stores -> 1 vector store
+          i32 root = build(s0->args[1], s1->args[1], 12, sc, vc);
+          if (vc >= sc)
+            continue;
+          Inst* v = emit(root);
+          Inst* last = indexOf(s0) > indexOf(s1) ? s0 : s1;
+          Inst* c2 = newInst(Op::Const, IT_W, s0->loc);
+          c2->imm = 2;
+          Inst* vst = newInst(Op::VStore, IT_VOID, s0->loc, s0->args[0], v, c2);
+          vst->size = 8;
+          vst->tc = s0->tc;
+          insertBefore(last, c2);
+          insertBefore(last, vst);
+          for (Inst* s : {s0, s1}) {
+            for (Inst* arg : s->args)
+              removeUser(arg, s);
+            s->args.clear();
+            s->dead = true;
+          }
+          any = progress = true;
+          break;
+        }
+      }
+      if (!progress)
+        break;
+    }
+    return any;
+  }
+};
+
+}  // namespace
+
+bool slpVectorize(IRModule& m, IRFunc* f) {
+  if (!(m.features & FT_VEC) || !m.vec.slp ||
+      (m.vec.caps[IT_VF64 - IT_V8] & (VC_FADD | VC_FMUL)) != (VC_FADD | VC_FMUL))
+    return false;
+  SLP slp(m, f);
+  bool any = false;
+  for (Block* b : f->blocks)
+    any |= slp.runBlock(b);
+  return any;
+}

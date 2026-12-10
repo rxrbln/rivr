@@ -155,6 +155,10 @@ enum class Op : u8 {
   VRealign,
   VUnpack,
   VPerm,
+  // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
+  // VSwap(v): swaps lanes 0 and 1 of v
+  VPack,
+  VSwap,
   // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);
   // it never faults
   Prefetch,
@@ -618,6 +622,7 @@ struct VecUnit {
   u8 cvtBits = 0;            // VC_CVT: IToF rounds correctly only integers of these signed bits (0 all)
   u8 perm = 0;               // byte permutes within blocks of perm bytes (VPerm, VLoad and VStore aux 4)
   bool permPart = false;     // VStore aux 4 of fewer bytes than a block
+  bool slp = false;          // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;      // VPerm reads a constant control from memory (no register)
   bool earlyUnroll = false;  // unroll fixed-width EarlyExit loops 4x
 };
@@ -787,6 +792,7 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage);
 void legalize(IRModule& m, IRFunc* f);
 // element-wise loops to scalable vector loops (-O1, FT_VEC)
 bool vectorize(IRModule& m, IRFunc* f);
+bool slpVectorize(IRModule& m, IRFunc* f);
 // small counted loops of unknown trip counts unrolled with a remainder loop (comp/unroll.cc)
 bool unrollRuntime(IRModule& m, IRFunc* f);
 // a loop unrolled by hand at header loop (comp/reroll.cc): its rolled copy at

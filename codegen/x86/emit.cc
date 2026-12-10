@@ -350,6 +350,7 @@ X86::X86(bool i386) {
   // the register file: its spill scratch pair is allocated where nothing spills
   vec.regs = 16;
   vec.splatLocal = true;
+  vec.slp = true;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT | VC_UMIN;
   vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT | VC_SMIN;
   vec.caps[2] = VC_INT | VC_MUL | VC_CMP;
@@ -924,7 +925,8 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   // vector operations d = a op s: s from the slot (whole vectors; 16-byte
   // slots hold legacy SSE's aligned operands), not SSE without SSE2's ps forms
   if (vecFold(m.op)) {
-    if (j != 2 || m.nu != 2 || (m.aux & (X_MASK | X_MEM)) || (m32 && !(ext & EXT_SSE2) && !(m.aux & X_MMX)))
+    if (j != 2 || m.nu != 2 || m.r[j] >= f.vclass.n || f.vclass[m.r[j]] != RC_VEC ||
+        (m.aux & (X_MASK | X_MEM)) || (m32 && !(ext & EXT_SSE2) && !(m.aux & X_MMX)))
       return false;
     m.r[2] = RSP;
     m.aux |= X_MEM;
@@ -1109,6 +1111,7 @@ bool X86::enableExt64(std::string_view name) {
     ext = (ext & EXT_SCALAR) | EXT_AVX512;
     vec.bytes = 64;
     vec.partial = true;
+    vec.slp = false;
     vec.regs = 32;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN;
@@ -1144,6 +1147,7 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[5] = 0;
     vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
     vec.perm = 0;
+    vec.slp = false;
     return true;
   }
   return false;

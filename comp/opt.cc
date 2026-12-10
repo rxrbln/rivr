@@ -3858,6 +3858,8 @@ void Opt::run() {
   }
   if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops())
     irCleanup(f);
+  if (!lean() && slpVectorize(M, f))
+    irCleanup(f);
   // as GCC, from -O2 on (its widening_mul pass)
   if (M.contract && M.level >= 2) {
     contract();

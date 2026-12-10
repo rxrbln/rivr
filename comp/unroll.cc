@@ -93,7 +93,7 @@ struct Unroller {
         case Op::BuildError: return false;
         default: break;
         }
-        if (isVecTy(x->ty) || (x->op >= Op::VLen && x->op <= Op::VPerm) || x->op == Op::VField)
+        if (isVecTy(x->ty) || (x->op >= Op::VLen && x->op <= Op::VSwap) || x->op == Op::VField)
           return false;
         ops += x->op != Op::Phi && x->op != Op::DbgValue && x->op != Op::Const;
       }

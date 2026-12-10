@@ -739,6 +739,7 @@ struct Sel : ISel {
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (l->op == ::Op::VLoad) {
       if (l->aux == 4 || l->size != laneBytes(l->ty) || !isC(l->args[1]) || l->args.n > 2 ||
+          (u64)l->args[1]->imm * laneBytes(l->ty) < M.vec.bytes ||
           (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
           (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) ||
           (u->op == ::Op::And && (andNot(a) || andNot(b))))
@@ -2378,6 +2379,10 @@ struct Sel : ISel {
       return;
     // a partial vector (AVX-512): accesses under k1
     bool part = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !isC(i->args[i->op == ::Op::VLoad ? 1 : 2]);
+    // 128-bit SLP access on a wider VEX unit (AVX2): VEX.128 movupd
+    bool sub128 = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !part && M.vec.bytes > 16 &&
+                  isC(i->args[i->op == ::Op::VLoad ? 1 : 2]) &&
+                  (u64)i->args[i->op == ::Op::VLoad ? 1 : 2]->imm * laneBytes(t) == 16;
     // movdqa/movaps/movapd for 16-byte vectors known aligned; float vectors in FP domain
     u32 al = (i->aux & 2 && !part && !evex() && !avx() && !mmx() ? (u32)X_ALIGN : 0u) |
              (fl && !mmx() ? (u32)X_FLT : 0u);
@@ -2404,6 +2409,8 @@ struct Sel : ISel {
       }
       MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
       m.aux |= al;
+      if (sub128)
+        m.aux = x128() | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
       if (part)
         m.aux |= X_MASK;
       addrMode(a, m, 1, 16);
@@ -2429,6 +2436,8 @@ struct Sel : ISel {
       }
       MInst m = vm(mSt(MOVDQU_ST, 0, reg(b), 0));
       m.aux |= al;
+      if (sub128)
+        m.aux = x128() | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
       if (part)
         m.aux |= X_MASK;
       addrMode(a, m, 0, 16);
@@ -2454,6 +2463,25 @@ struct Sel : ISel {
       }
       if (i->args.n > 2)
         vbin(POR, v(i), d, reg(i->args[2]));
+      break;
+    }
+    case ::Op::VPack: {
+      if (vex()) {
+        MInst m = mRR(PUNPCKLQDQ, v(i), reg(a));
+        m.nu = 2;
+        m.r[2] = reg(b);
+        m.aux = x128();
+        put(m);
+      } else {
+        vcopy(v(i), reg(a));
+        put(m2(PUNPCKLQDQ, v(i), reg(b)));
+      }
+      break;
+    }
+    case ::Op::VSwap: {
+      MInst m = mRRi(PSHUFD, v(i), reg(a), 0x4e);
+      m.aux = x128();
+      put(m);
       break;
     }
     case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u)); break;

@@ -561,7 +561,13 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
         break;
     Inst* diff = nullptr;
     i64 da = os, db = ol;
-    u32 na = n, nb = m;
+    u32 na = n, nb = m, sh = 0;
+    if (ps->op == Op::Shl && pl->op == Op::Shl && isC(ps->args[1]) && isC(pl->args[1]) &&
+        ps->args[1]->imm == pl->args[1]->imm && ps->args[1]->imm > 0 && ps->args[1]->imm < 32) {
+      sh = (u32)ps->args[1]->imm;
+      ps = ps->args[0];
+      pl = pl->args[0];
+    }
     if (ps->op == Op::Add && (ps->args[0] == pl || ps->args[1] == pl))
       diff = ps->args[0] == pl ? ps->args[1] : ps->args[0];
     else if (pl->op == Op::Add && (pl->args[0] == ps || pl->args[1] == ps)) {
@@ -572,7 +578,10 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
     if (diff) {
       Inst* k = nullptr;
       u64 stride = 0;
-      if (diff->op == Op::Shl && isC(diff->args[1]) && diff->args[1]->imm > 0 && diff->args[1]->imm < 32) {
+      if (sh) {
+        k = diff;
+        stride = 1ull << sh;
+      } else if (diff->op == Op::Shl && isC(diff->args[1]) && diff->args[1]->imm > 0 && diff->args[1]->imm < 32) {
         k = diff->args[0];
         stride = 1ull << (u32)diff->args[1]->imm;
       } else if (diff->op == Op::Mul && isC(diff->args[1]) && diff->args[1]->imm > 0 && diff->args[1]->imm < (1ll << 32)) {
@@ -595,8 +604,8 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
             if (onTrue && ((c->op == Op::LtS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 0) ||
                            (c->op == Op::LeS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 1)))
               pos = true;
-            else if (onFalse && ((c->op == Op::LeS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm <= 0) ||
-                                 (c->op == Op::LtS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm <= 1)))
+            else if (onFalse && ((c->op == Op::LeS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 0) ||
+                                 (c->op == Op::LtS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 1)))
               pos = true;
           }
           cur = p;
