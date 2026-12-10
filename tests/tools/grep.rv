@@ -13,25 +13,92 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.regex;
+import std.fs;
 
 struct Grep {
     *Regex re;
-    bool invert, whole, count, list, number, quiet, silent, name;
-    bool any;  // a line was selected
+    bool no_pats, invert, whole, word, only, count, list, list_no, number, quiet, silent, name;
+    bool recursive, deref_rec;
+    bool any, printed_any;  // a line was selected / any output line was printed
+    i64 before, after, max_count;
 }
 
-fn prefix(*Writer w, *u8 name, bool show) {
+struct RingLine {
+    *u8 p;
+    isize n, cap;
+    i64 lineno;
+}
+
+struct Span {
+    isize at, n;
+}
+
+fn prefix(*Writer w, *u8 name, bool show, u8 sep) {
     if (!show)
         return;
     w.put(name);
-    w.byte(':');
+    w.byte(sep);
+}
+
+fn print_line(*Writer w, *Grep g, *u8 name, i64 lineno, Str text, u8 sep) {
+    prefix(w, name, g.name, sep);
+    if g.number {
+        w.put(lineno);
+        w.byte(sep);
+    }
+    w.put(text);
+    w.byte('\n');
+}
+
+fn bool is_word(u8 c) return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+    (c >= '0' && c <= '9') || c == '_';
+
+fn bool match_at(*Grep g, Str text, isize from) {
+    if (g.no_pats)
+        return false;
+    if g.whole {
+        if (from > 0)
+            return false;
+        return g.re.matches(text);
+    }
+    if (!g.word)
+        return g.re.search(text, from);
+    isize pos = from;
+    while pos <= text.n {
+        if (!g.re.search(text, pos))
+            return false;
+        isize s = g.re.start(0), e = g.re.end(0);
+        bool lok = s == 0 || !is_word(text.p[s - 1]);
+        bool rok = e == text.n || !is_word(text.p[e]);
+        if (lok && rok)
+            return true;
+        pos = s + 1;
+    }
+    false
+}
+
+fn ring_save(*RingLine slot, Str text, i64 lineno) {
+    if text.n > slot.cap {
+        isize ncap = max(text.n, 64);
+        free(slot.p);
+        slot.p = alloc(ncap as i64);
+        slot.cap = ncap;
+    }
+    if (text.n > 0)
+        mem_copy(slot.p, text.p, text.n);
+    slot.n = text.n;
+    slot.lineno = lineno;
 }
 
 // the selected lines of fd, or their count or its name; false on a read error
 fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
+    if (g.max_count == 0)
+        return true;
     Reader r(fd);
-    i64 n, selected;
-    if !g.whole && !g.invert && !g.number && g.re.can_block_scan() {
+    i64 n = 0, selected = 0;
+    bool fast = !g.no_pats && !g.whole && !g.word && !g.only && !g.invert && !g.number &&
+        !g.list_no && g.before == 0 && g.after == 0 && g.max_count < 0 && g.re.can_block_scan();
+    if fast {
         Str blk;
         while r.lines_block('\n', &blk) {
             isize pos = 0;
@@ -49,7 +116,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
                 if !g.count {
                     Str head = blk.slice(0, m);
                     isize ls = head.rfind_byte('\n') + 1;
-                    prefix(w, name, g.name);
+                    prefix(w, name, g.name, ':');
                     w.put(blk.slice(ls, le));
                     w.byte('\n');
                 }
@@ -59,28 +126,105 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
                 break;
         }
     } else {
+        bool ctx = g.before > 0 || g.after > 0;
+        *RingLine ring = null;
+        isize rcap = g.before as isize, rlen = 0, rpos = 0;
+        if rcap > 0 {
+            ring = alloc((rcap * sizeof(RingLine)) as i64) as *RingLine;
+            mem_set(ring as *u8, 0, rcap * sizeof(RingLine));
+        }
+        i64 after_left = 0, last_printed = 0;
+        bool file_printed = false, stopped = false;
         Str line;
         while r.line('\n', &line) {
             n += 1;
             Str text = line.strip_suffix('\n');
-            bool m = if (g.whole) g.re.matches(text) else g.re.search(text, 0);
-            if (m == g.invert)
+            bool m = if (stopped) false else match_at(g, text, 0);
+            if stopped || m == g.invert {
+                if after_left > 0 && !g.count && !g.list && !g.list_no && !g.quiet {
+                    print_line(w, g, name, n, text, '-');
+                    last_printed = n;
+                    file_printed = true;
+                    g.printed_any = true;
+                    after_left -= 1;
+                    if (stopped && after_left == 0)
+                        break;
+                } else if rcap > 0 && !g.count && !g.list && !g.list_no && !g.quiet {
+                    ring_save(&ring[rpos], text, n);
+                    rpos = (rpos + 1) % rcap;
+                    if (rlen < rcap)
+                        rlen += 1;
+                }
                 continue;
+            }
             g.any = true;
             selected += 1;
             if (g.quiet)
                 exit(0);
-            if (g.list)
+            if (g.list || g.list_no)
                 break;
-            if (g.count)
-                continue;
-            prefix(w, name, g.name);
-            if g.number {
-                w.put(n);
-                w.byte(':');
+            if !g.count {
+                if g.only {
+                    if !g.invert {
+                        isize pos = 0;
+                        bool first_m = true;
+                        while pos <= text.n && match_at(g, text, pos) {
+                            isize ms = g.re.start(0), me = g.re.end(0);
+                            if me > ms {
+                                if (first_m && ctx && g.printed_any &&
+                                        (!file_printed || n > last_printed + 1))
+                                    w.put("--\n");
+                                first_m = false;
+                                print_line(w, g, name, n, text.slice(ms, me), ':');
+                                last_printed = n;
+                                file_printed = true;
+                                g.printed_any = true;
+                                pos = me;
+                            } else {
+                                pos = ms + 1;
+                            }
+                        }
+                    }
+                } else {
+                    isize first_idx = if (rcap > 0) (rpos - rlen + rcap) % rcap else 0;
+                    i64 first_ln = n;
+                    for (isize k = 0; k < rlen; k += 1) {
+                        *RingLine rl = &ring[(first_idx + k) % rcap];
+                        if rl.lineno > last_printed {
+                            first_ln = rl.lineno;
+                            break;
+                        }
+                    }
+                    if (ctx && g.printed_any && (!file_printed || first_ln > last_printed + 1))
+                        w.put("--\n");
+                    for (isize k = 0; k < rlen; k += 1) {
+                        *RingLine rl = &ring[(first_idx + k) % rcap];
+                        if rl.lineno > last_printed {
+                            Str rt(rl.p, rl.n);
+                            print_line(w, g, name, rl.lineno, rt, '-');
+                            last_printed = rl.lineno;
+                            file_printed = true;
+                            g.printed_any = true;
+                        }
+                    }
+                    rlen = 0;
+                    print_line(w, g, name, n, text, ':');
+                    last_printed = n;
+                    file_printed = true;
+                    g.printed_any = true;
+                    after_left = g.after;
+                }
             }
-            w.put(text);
-            w.byte('\n');
+            if g.max_count > 0 && selected >= g.max_count {
+                if (after_left == 0 || g.count)
+                    break;
+                stopped = true;
+            }
+        }
+        if ring != null {
+            for (isize k = 0; k < rcap; k += 1)
+                free(ring[k].p);
+            free(ring as *u8);
         }
     }
     if r.err != 0 {
@@ -88,8 +232,8 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
             fprintf(2, "grep: %s: %s\n", name, strerror(r.err));
         return false;
     }
-    if g.count && !g.list {
-        prefix(w, name, g.name);
+    if g.count && !g.list && !g.list_no {
+        prefix(w, name, g.name, ':');
         w.put(selected);
         w.byte('\n');
     }
@@ -97,13 +241,75 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
         w.put(name);
         w.byte('\n');
     }
+    if g.list_no && selected == 0 {
+        w.put(name);
+        w.byte('\n');
+    }
     true
+}
+
+fn bool cmp_cstr(**u8 a, **u8 b) return strcmp(*a, *b) < 0;
+
+fn bool grep_path(*Grep g, *u8 path, bool top, *Writer w) {
+    if (is_dash(path))
+        return grep_fd(g, 0, "(standard input)", w);
+    if g.recursive || g.deref_rec {
+        Stat st;
+        i64 sr = if (top || g.deref_rec) stat(path, &st) else lstat(path, &st);
+        if sr < 0 {
+            if (!g.silent)
+                fprintf(2, "grep: %s: %s\n", path, strerror(sr));
+            return false;
+        }
+        if (!top && !g.deref_rec && st.is_link())
+            return true;
+        if st.is_dir() {
+            Vec<*u8> names;
+            bool ok = true;
+            {
+                Dir d(path);
+                if !d.ok() {
+                    if (!g.silent)
+                        fprintf(2, "grep: %s: %s\n", path, strerror(-d.err));
+                    return false;
+                }
+                *u8 ename;
+                u8 dtype;
+                while d.next_entry(&ename, &dtype) {
+                    isize elen = strlen(ename) as isize;
+                    *u8 cp = alloc(elen as i64 + 1);
+                    mem_copy(cp, ename, elen + 1);
+                    names.push(cp);
+                }
+            }
+            sort(names.data(), names.len(), cmp_cstr);
+            for (isize k = 0; k < names.len(); k += 1) {
+                String child;
+                path_join(&child, path, *names.at(k));
+                if (!grep_path(g, child.c(), false, w))
+                    ok = false;
+                free(*names.at(k));
+            }
+            return ok;
+        }
+    }
+    i64 fd = open(path, O_RDONLY, 0);
+    if fd < 0 {
+        if (!g.silent)
+            fprintf(2, "grep: %s: %s\n", path, strerror(fd));
+        return false;
+    }
+    bool ok = grep_fd(g, fd, path, w);
+    close(fd);
+    ok
 }
 
 fn isize main(isize argc, **u8 argv) {
     Grep g;
+    g.max_count = -1;
+    i64 after = -1, before = -1, context = -1;
     bool ext, fixed, basic, icase, noname, withname;
-    Vec<*u8> exprs;
+    Vec<*u8> exprs, patfiles;
     usage_status = 2;
     []Opt opts = [
         { 'E', "extended-regexp", null, Kind.Flag, { .flag = &ext },
@@ -112,24 +318,41 @@ fn isize main(isize argc, **u8 argv) {
         { 'G', "basic-regexp", null, Kind.Flag, { .flag = &basic },
         "PATTERNS are basic regular expressions" },
         { 'e', "regexp", "PATTERNS", Kind.List, { .list = &exprs }, "use PATTERNS for matching" },
+        { 'f', "file", "FILE", Kind.List, { .list = &patfiles }, "take PATTERNS from FILE" },
         { 'i', "ignore-case", null, Kind.Flag, { .flag = &icase },
         "ignore case distinctions in patterns and data" },
+        { 'w', "word-regexp", null, Kind.Flag, { .flag = &g.word }, "match only whole words" },
         { 'x', "line-regexp", null, Kind.Flag, { .flag = &g.whole }, "match only whole lines" },
         { 's', "no-messages", null, Kind.Flag, { .flag = &g.silent }, "suppress error messages" },
         { 'v', "invert-match", null, Kind.Flag, { .flag = &g.invert },
         "select non-matching lines" },
+        { 'm', "max-count", "NUM", Kind.Int, { .int = &g.max_count },
+        "stop after NUM selected lines" },
         { 'n', "line-number", null, Kind.Flag, { .flag = &g.number },
         "print line number with output lines" },
         { 'H', "with-filename", null, Kind.Flag, { .flag = &withname },
         "print file name with output lines" },
         { 'h', "no-filename", null, Kind.Flag, { .flag = &noname },
         "suppress the file name prefix on output" },
+        { 'o', "only-matching", null, Kind.Flag, { .flag = &g.only },
+        "show only nonempty parts of lines that match" },
         { 'q', "quiet", null, Kind.Flag, { .flag = &g.quiet }, "suppress all normal output" },
         { 0, "silent", null, Kind.Flag, { .flag = &g.quiet }, "likewise" },
+        { 'r', "recursive", null, Kind.Flag, { .flag = &g.recursive }, "recurse into directories" },
+        { 'R', "dereference-recursive", null, Kind.Flag, { .flag = &g.deref_rec },
+        "likewise, but follow all symlinks" },
+        { 'L', "files-without-match", null, Kind.Flag, { .flag = &g.list_no },
+        "print only names of FILEs with no selected lines" },
         { 'l', "files-with-matches", null, Kind.Flag, { .flag = &g.list },
         "print only names of FILEs with selected lines" },
         { 'c', "count", null, Kind.Flag, { .flag = &g.count },
         "print only a count of selected lines per FILE" },
+        { 'A', "after-context", "NUM", Kind.Int, { .int = &after },
+        "print NUM lines of trailing context" },
+        { 'B', "before-context", "NUM", Kind.Int, { .int = &before },
+        "print NUM lines of leading context" },
+        { 'C', "context", "NUM", Kind.Int, { .int = &context },
+        "print NUM lines of output context" },
     ];
     Args a("grep", "[OPTION]... PATTERNS [FILE]...",
         "Search for PATTERNS in each FILE.\nPATTERNS can contain multiple patterns separated by newlines.",
@@ -139,14 +362,31 @@ fn isize main(isize argc, **u8 argv) {
 
     if ((ext as i32) + (fixed as i32) + (basic as i32) > 1)
         fail("conflicting matchers specified");
+    if (a.given("A") > 0 && after < 0)
+        fail("invalid context length argument");
+    if (a.given("B") > 0 && before < 0)
+        fail("invalid context length argument");
+    if (a.given("C") > 0 && context < 0)
+        fail("invalid context length argument");
+    if (a.given("m") > 0 && g.max_count < 0)
+        fail("invalid max count");
+    if context >= 0 {
+        if (after < 0)
+            after = context;
+        if (before < 0)
+            before = context;
+    }
+    g.after = if (after < 0) 0 else after;
+    g.before = if (before < 0) 0 else before;
+
     isize first = 0;
-    if exprs.len() == 0 {
+    if exprs.len() == 0 && patfiles.len() == 0 {
         if (a.operands == 0)
             usage_error("no pattern given");
         exprs.push(a.operand(0));
         first = 1;
     }
-    // the patterns: each line of each -e or of the first operand
+    // the patterns: each line of each -e, -f or of the first operand
     Vec<Str> pats;
     Str nl("\n");
     for (isize k = 0; k < exprs.len(); k += 1) {
@@ -156,28 +396,57 @@ fn isize main(isize argc, **u8 argv) {
         while (sp.next(&pat))
             pats.push(pat);
     }
+    String pat_buf;
+    Vec<Span> fspans;
+    for (isize k = 0; k < patfiles.len(); k += 1) {
+        *u8 pf = *patfiles.at(k);
+        i64 fd = if (is_dash(pf)) 0 else open(pf, O_RDONLY, 0);
+        if (fd < 0)
+            fail("%s: %s", pf, strerror(fd));
+        Reader pr(fd);
+        Str line;
+        while pr.line('\n', &line) {
+            Str p = line.strip_suffix('\n');
+            Span sp = { .at = pat_buf.len(), .n = p.n };
+            pat_buf.append(p);
+            fspans.push(sp);
+        }
+        if (fd != 0)
+            close(fd);
+        if (pr.err != 0)
+            fail("%s: %s", pf, strerror(pr.err));
+    }
+    for (isize k = 0; k < fspans.len(); k += 1) {
+        *Span sp = fspans.at(k);
+        Str p(&pat_buf.c()[sp.at], sp.n);
+        pats.push(p);
+    }
     ReMode m = if (ext) ReMode.Extended else if (fixed) ReMode.Literal else ReMode.Basic;
     if (icase)
         m = m | ReMode.Icase;
-    Regex re(pats.data(), pats.len(), m);
-    if (re.error() >= 0)
+    g.no_pats = pats.len() == 0;
+    Str dummy("");
+    Regex re(if (g.no_pats) &dummy else pats.data(), if (g.no_pats) 1 else pats.len(), m);
+    if (!g.no_pats && re.error() >= 0)
         fail("%s", re.message());
     g.re = &re;
 
-    Inputs in(&a, first);
-    g.name = (in.files() > 1 || withname) && !noname;
+    isize nfiles = a.operands - first;
+    bool rec = g.recursive || g.deref_rec;
+    g.name = (nfiles > 1 || withname || rec) && !noname;
     Writer w(1);
     bool error = false;
-    while in.next() {
-        *u8 shown = if (in.is_stdin) "(standard input)" else in.name;
-        if in.fd < 0 {
-            if (!g.silent)
-                fprintf(2, "grep: %s: %s\n", in.name, strerror(in.fd));
+    if nfiles == 0 {
+        if rec {
+            if (!grep_path(&g, ".", true, &w))
+                error = true;
+        } else if !grep_fd(&g, 0, "(standard input)", &w) {
             error = true;
-            continue;
         }
-        if (!grep_fd(&g, in.fd, shown, &w))
-            error = true;
+    } else {
+        for (isize k = first; k < a.operands; k += 1)
+            if (!grep_path(&g, a.operand(k), true, &w))
+                error = true;
     }
     w.flush();
     if w.err != 0 {

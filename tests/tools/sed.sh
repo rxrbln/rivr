@@ -128,3 +128,17 @@ case_ text -f badscript
 case_ text -e p -e 'k'
 case_ text '/x'
 case_ text '1#c'
+case_ text -E 's/(foo|bar)/[\1]/g'
+case_ text -E 's/o+/0/g'
+case_ text -E 's/fo?/X/g'
+case_ text -E 's/o{2}/00/'
+case_ text -r 's/^([a-z]+) ([a-z]+)/\2:\1/'
+case_ misc -E 's/\((..)\)/[\1]/g'
+case_ text -E -n '/foo|four/p'
+printf 'alpha 1\nbeta 2\n' > $d/ip1
+chmod 755 $d/ip1
+printf 'gamma 3\ndelta 4\n' > $d/ip2
+case_ empty -i -E 's/([a-z]+) ([0-9]+)/\2=\1/' ip1 ip2
+cat $d/ip1
+cat $d/ip2
+stat -c %a $d/ip1

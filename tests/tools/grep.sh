@@ -15,6 +15,15 @@ printf 'last line without newline' > $d/nonl
 printf '\001\377x\n\200abc\n' > $d/bin
 : > $d/empty
 mkdir -p $d/dir
+mkdir -p $d/tree/sub
+printf 'alpha\nbeta gamma\n' > $d/tree/a.txt
+printf 'delta alpha\n' > $d/tree/b.txt
+printf 'alpha_1\nalpha\n' > $d/tree/sub/c.txt
+ln -s ../a.txt $d/tree/sub/link.txt
+printf 'foo foobar barfoo foo_bar\nbar foo\n' > $d/words
+printf 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n' > $d/ctx
+printf 'two\nfive\n' > $d/pats
+: > $d/emptypats
 # a line longer than the reader's block (64 KB)
 awk 'BEGIN { for (i = 1; i <= 15000; i++) printf "%d,", i; print "end"; print "short" }' > $d/long
 
@@ -123,6 +132,25 @@ case_ nums 'a\{2,1\}'
 case_ nums -E 'a{1,x}'
 case_ nums -E 'a{32768}'
 case_ nums -E -F a
+case_ words -o 'foo'
+case_ words -o -n 'foo'
+case_ words -w 'foo'
+case_ words -w -o 'foo'
+case_ ctx -A 1 'two'
+case_ ctx -B 1 'five'
+case_ ctx -C 1 -e 'two' -e 'six'
+case_ ctx -n -C 1 -e 'two' -e 'four'
+case_ ctx -A 1 -B 1 'two' @ctx @nums
+case_ ctx -f @pats
+case_ ctx -f @emptypats
+case_ ctx -m 2 'e'
+case_ ctx -m 1 -A 1 'two'
+case_ ctx -m 0 'two'
+case_ nums -L 'o' @text @empty @nums
+case_ nums -L 'zzz' @text @nums
+case_ nums -r 'alpha' @tree
+case_ nums -R 'alpha' @tree
+case_ nums -r -h -c 'alpha' @tree
 to=/dev/full
 case_ nums o
 rm -rf $d

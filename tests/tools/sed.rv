@@ -11,10 +11,12 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.fs;
+import std.proc;
 
-// --- basic regular expressions, matched by backtracking ---
+// --- basic and extended regular expressions, matched by backtracking ---
 
-enum u8 Op { Char, Any, Set, Bol, Eol, Open, Close, Back, Rep, Loop, Next, End }
+enum u8 Op { Char, Any, Set, Bol, Eol, Open, Close, Back, Rep, Loop, Next, Alt, Nop, End }
 
 // a node of a pattern's chain: a byte, set, group, the repeated node (Rep)
 // or body (Loop, Next: its Loop) in a; repetitions from lo to hi (-1: no
@@ -42,13 +44,14 @@ struct Re {
 *Vec<Re> res;
 *Vec<u8> lits;
 isize nloops, maxgroups;
+bool extended;
 
 // the parser of a pattern into nodes; msg the first error (regcomp's texts)
 struct Bre {
     Str s;
     isize i, groups;
     *u8 msg;
-    bool reps;
+    bool reps, ere;
     Vec<bool> closed;
 
     fn isize fail(*u8 m) {
@@ -65,6 +68,8 @@ struct Bre {
 
     fn bool at(u8 c) return i < s.n && s.p[i] == c;
     fn bool esc(u8 c) return i + 1 < s.n && s.p[i] == '\\' && s.p[i + 1] == c;
+    fn bool op(u8 c) return if (ere) at(c) else esc(c);
+    fn isize oplen() return if (ere) 1 else 2;
 
     // a bracket expression's end point at i: a byte, [.c.] or [=c=]; -1
     // after a class [:name:] added to st
@@ -134,19 +139,19 @@ struct Bre {
         node(Op.Set, sets.len() - 1)
     }
 
-    // a repetition after an atom: *, \+, \?, \{m,n\}; false if none
+    // a repetition after an atom: *, +, ?, {m,n} (escaped in BRE); false if none
     fn i64, i64, bool quant() {
         if at('*') {
             i += 1;
             return 0, -1, true;
         }
-        if esc('+') || esc('?') {
-            i += 2;
+        if op('+') || op('?') {
+            i += oplen();
             return (s.p[i - 1] == '+') as i64, if (s.p[i - 1] == '+') -1 else 1, true;
         }
-        if (!esc('{'))
+        if (!op('{'))
             return 0, 0, false;
-        i += 2;
+        i += oplen();
         i64 lo = 0, hi = -1;
         bool some = false;
         while i < s.n && s.p[i] >= '0' && s.p[i] <= '9' {
@@ -168,12 +173,12 @@ struct Bre {
             fail(if (i >= s.n) "Unmatched \\{" else "Invalid content of \\{\\}");
             return 0, 0, false;
         }
-        if !esc('}') {
-            fail(if (i >= s.n || (i + 1 >= s.n && s.p[i] ==
-                '\\')) "Unmatched \\{" else "Invalid content of \\{\\}");
+        if !op('}') {
+            fail(if (i >= s.n || (!ere && i + 1 >= s.n &&
+                s.p[i] == '\\')) "Unmatched \\{" else "Invalid content of \\{\\}");
             return 0, 0, false;
         }
-        i += 2;
+        i += oplen();
         if hi >= 0 && hi < lo {
             fail("Invalid content of \\{\\}");
             return 0, 0, false;
@@ -183,6 +188,27 @@ struct Bre {
             return 0, 0, false;
         }
         return lo, hi, true;
+    }
+
+    fn isize, isize, bool group() {
+        groups += 1;
+        isize g = groups;
+        closed.push(false);
+        isize o = node(Op.Open, g);
+        isize h, isize t = alt(true);
+        if (msg != null)
+            return -1, -1, false;
+        if !op(')') {
+            fail("Unmatched ( or \\(");
+            return -1, -1, false;
+        }
+        i += oplen();
+        isize cl = node(Op.Close, g);
+        nodes.at(o).next = if (h < 0) cl else h;
+        if (t >= 0)
+            nodes.at(t).next = cl;
+        *closed.at(g - 1) = true;
+        return o, cl, false;
     }
 
     // an atom's first and last node; single: one node of one byte
@@ -196,11 +222,19 @@ struct Bre {
         case '[':
             isize k = bracket();
             return k, k, true;
+        case '^':
+            if ere {
+                isize k = node(Op.Bol, 0);
+                return k, k, false;
+            }
         case '$':
-            if i == s.n || esc(')') {
+            if ere || i == s.n || esc(')') {
                 isize k = node(Op.Eol, 0);
                 return k, k, false;
             }
+        case '(':
+            if (ere)
+                return group();
         case '\\':
             if i == s.n {
                 fail("Trailing backslash");
@@ -208,27 +242,9 @@ struct Bre {
             }
             u8 d = s.p[i];
             i += 1;
-            if d == '(' {
-                groups += 1;
-                isize g = groups;
-                closed.push(false);
-                isize o = node(Op.Open, g);
-                isize h, isize t = seq(true);
-                if (msg != null)
-                    return -1, -1, false;
-                if !esc(')') {
-                    fail("Unmatched ( or \\(");
-                    return -1, -1, false;
-                }
-                i += 2;
-                isize cl = node(Op.Close, g);
-                nodes.at(o).next = if (h < 0) cl else h;
-                if (t >= 0)
-                    nodes.at(t).next = cl;
-                *closed.at(g - 1) = true;
-                return o, cl, false;
-            }
-            if d == ')' {
+            if (!ere && d == '(')
+                return group();
+            if !ere && d == ')' {
                 fail("Unmatched ) or \\)");
                 return -1, -1, false;
             }
@@ -254,12 +270,12 @@ struct Bre {
         return k, k, true;
     }
 
-    // a sequence up to the end or (inner) \): its first and last node, -1 if empty
+    // a sequence up to the end, (inner) closing paren, or (ere) |: its first and last node
     fn isize, isize seq(bool inner) {
         isize head = -1, tail = -1;
         bool lead = true;
-        while i < s.n && !(inner && esc(')')) {
-            if lead && at('^') {
+        while i < s.n && !(inner && op(')')) && !(ere && at('|')) {
+            if !ere && lead && at('^') {
                 i += 1;
                 isize k = node(Op.Bol, 0);
                 if (head < 0)
@@ -269,11 +285,11 @@ struct Bre {
                 tail = k;
                 continue;
             }
-            if (!inner && esc(')'))
+            if (!inner && !ere && esc(')'))
                 return fail("Unmatched ) or \\)"), -1;
             isize h, t;
             bool single;
-            if lead && at('*') {
+            if !ere && lead && at('*') {
                 i += 1;
                 h = node(Op.Char, '*');
                 t = h;
@@ -319,13 +335,40 @@ struct Bre {
         }
         return head, tail;
     }
+
+    // alternation (ERE |) of sequences
+    fn isize, isize alt(bool inner) {
+        isize h, isize t = seq(inner);
+        if (msg != null || !ere || !at('|'))
+            return h, t;
+        reps = true;
+        isize join = node(Op.Nop, 0);
+        isize first = if (h < 0) join else h;
+        if (t >= 0)
+            nodes.at(t).next = join;
+        isize cur = first;
+        while at('|') {
+            i += 1;
+            isize bh, isize bt = seq(inner);
+            if (msg != null)
+                return -1, -1;
+            isize branch = if (bh < 0) join else bh;
+            if (bt >= 0)
+                nodes.at(bt).next = join;
+            isize a = node(Op.Alt, cur);
+            nodes.at(a).id = branch;
+            cur = a;
+        }
+        return cur, join;
+    }
 }
 
 // the pattern p compiled into res; its index, or -1 and the error
 fn isize, *u8 compile_re(Str p) {
     Bre b;
     b.s = p;
-    isize h, isize t = b.seq(false);
+    b.ere = extended;
+    isize h, isize t = b.alt(false);
     if (b.msg != null)
         return -1, b.msg;
     isize e = Bre.node(Op.End, 0);
@@ -445,6 +488,12 @@ fn bool walk(isize k, isize pos) {
             bool ok = c as i64 >= l.lo && walk(l.next, pos);
             *cnt.at(l.id) = c - 1;
             return ok;
+        case Op.Alt:
+            if (walk(d.a, pos))
+                return true;
+            k = d.id;
+            continue;
+        case Op.Nop:
         case Op.End:
             if pos > bend {
                 bend = pos;
@@ -1466,6 +1515,7 @@ fn isize main(isize argc, **u8 argv) {
     ps = &d.ps;
     hold = &d.hold;
     sb = &d.sb;
+    bool in_place;
     Vec<*u8> exprs, sfiles;
     []Opt opts = [
         { 'n', "quiet", null, Kind.Flag, { .flag = &quiet },
@@ -1475,6 +1525,10 @@ fn isize main(isize argc, **u8 argv) {
         "add the script to the commands to be executed" },
         { 'f', "file", "script-file", Kind.List, { .list = &sfiles },
         "add the contents of script-file to the commands to be executed" },
+        { 'i', "in-place", null, Kind.Flag, { .flag = &in_place }, "edit files in place" },
+        { 'E', "regexp-extended", null, Kind.Flag, { .flag = &extended },
+        "use extended regular expressions in the script" },
+        { 'r', null, null, Kind.Flag, { .flag = &extended }, "likewise" },
         { 's', "separate", null, Kind.Flag, { .flag = &separate },
         "consider files as separate rather than as a single\n  continuous long stream" },
     ];
@@ -1547,16 +1601,95 @@ fn isize main(isize argc, **u8 argv) {
         res.at(j).fd = finder(lit);
     }
 
-    for (isize j = first; j < a.operands; j += 1)
-        files.push(a.operand(j));
-    if (files.len() == 0)
-        files.push("-");
     Reader r(0);
     rd = &r;
-    cur_file = -1;
-    fill();
-    cur_file = la_file;
-    i64 code = run();
+    i64 code = 0;
+    if in_place {
+        separate = true;
+        if (first >= a.operands)
+            fail("no input files");
+        i64 pid = getpid();
+        for (isize j = first; j < a.operands; j += 1) {
+            *u8 fname = a.operand(j);
+            Stat st;
+            i64 sr = stat(fname, &st);
+            if sr < 0 {
+                fprintf(2, "sed: can't read %s: %s\n", fname, strerror(sr));
+                status = 2;
+                continue;
+            }
+            i64 ifd = open(fname, O_RDONLY, 0);
+            if ifd < 0 {
+                fprintf(2, "sed: can't read %s: %s\n", fname, strerror(ifd));
+                status = 2;
+                continue;
+            }
+            // sibling temp file in the same directory for atomic rename
+            String tmp;
+            Str fn_s(fname);
+            isize slash = fn_s.rfind_byte('/');
+            if (slash >= 0)
+                tmp.append(fn_s.slice(0, slash + 1));
+            tmp.append(".sed.tmp.");
+            tmp.append(pid);
+            tmp.push('.');
+            tmp.append(j as i64);
+            i64 tfd = open(tmp.c(), O_WRONLY | O_CREAT | O_EXCL, 0o600);
+            if tfd < 0 {
+                close(ifd);
+                fprintf(2, "sed: couldn't open temporary file %s: %s\n", tmp.c(), strerror(tfd));
+                return 4;
+            }
+            Writer tw(tfd);
+            outs.at(0).w = &tw;
+            outs.at(0).missing = false;
+            files.truncate(0);
+            files.push(fname);
+            fi = 1;
+            rfile = 0;
+            cur_file = 0;
+            lineno = 0;
+            hold.clear();
+            apps.truncate(0);
+            for (isize k = 0; k < cmds.len(); k += 1)
+                cmds.at(k).active = false;
+            rd.reset(ifd);
+            reading = true;
+            fill();
+            code = run();
+            if reading {
+                close(rd.fd);
+                reading = false;
+            }
+            tw.flush();
+            i64 werr = tw.err;
+            close(tfd);
+            if werr != 0 {
+                unlink(tmp.c());
+                fprintf(2, "sed: couldn't flush %s: %s\n", tmp.c(), strerror(werr));
+                return 4;
+            }
+            chmod(tmp.c(), (st.mode & 0o7777) as i64);
+            i64 rr = rename(tmp.c(), fname);
+            if rr < 0 {
+                unlink(tmp.c());
+                fprintf(2, "sed: cannot rename %s: %s\n", tmp.c(), strerror(rr));
+                return 4;
+            }
+            if (code != 0)
+                break;
+        }
+        outs.at(0).w = &w;
+    } else {
+        for (isize j = first; j < a.operands; j += 1)
+            files.push(a.operand(j));
+        if (files.len() == 0)
+            files.push("-");
+        cur_file = -1;
+        fill();
+        cur_file = la_file;
+        code = run();
+    }
     for (isize j = 0; j < outs.len(); j += 1) {
         outs.at(j).w.flush();
         if outs.at(j).w.err != 0 {

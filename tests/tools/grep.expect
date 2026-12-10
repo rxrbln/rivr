@@ -307,6 +307,102 @@ E: grep: Regular expression too big
 == -E -F a <nums
 -- exit 2
 E: grep: conflicting matchers specified
+== -o foo <words
+-- exit 0
+foo
+foo
+foo
+foo
+foo
+== -o -n foo <words
+-- exit 0
+1:foo
+1:foo
+1:foo
+1:foo
+2:foo
+== -w foo <words
+-- exit 0
+foo foobar barfoo foo_bar
+bar foo
+== -w -o foo <words
+-- exit 0
+foo
+foo
+== -A 1 two <ctx
+-- exit 0
+two
+three
+== -B 1 five <ctx
+-- exit 0
+four
+five
+== -C 1 -e two -e six <ctx
+-- exit 0
+one
+two
+three
+--
+five
+six
+seven
+== -n -C 1 -e two -e four <ctx
+-- exit 0
+1-one
+2:two
+3-three
+4:four
+5-five
+== -A 1 -B 1 two @ctx @nums <ctx
+-- exit 0
+ctx-one
+ctx:two
+ctx-three
+--
+nums-one
+nums:two
+nums-three
+== -f @pats <ctx
+-- exit 0
+two
+five
+== -f @emptypats <ctx
+-- exit 1
+== -m 2 e <ctx
+-- exit 0
+one
+three
+== -m 1 -A 1 two <ctx
+-- exit 0
+two
+three
+== -m 0 two <ctx
+-- exit 1
+== -L o @text @empty @nums <nums
+-- exit 0
+empty
+== -L zzz @text @nums <nums
+-- exit 1
+text
+nums
+== -r alpha @tree <nums
+-- exit 0
+tree/a.txt:alpha
+tree/b.txt:delta alpha
+tree/sub/c.txt:alpha_1
+tree/sub/c.txt:alpha
+== -R alpha @tree <nums
+-- exit 0
+tree/a.txt:alpha
+tree/b.txt:delta alpha
+tree/sub/c.txt:alpha_1
+tree/sub/c.txt:alpha
+tree/sub/link.txt:alpha
+== -r -h -c alpha @tree <nums
+-- exit 0
+1
+1
+2
 == o <nums
 -- exit 2
 E: grep: write error: No space left on device
