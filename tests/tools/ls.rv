@@ -12,23 +12,34 @@ import std.args;
 import std.errno;
 import std.fs;
 import std.time;
+import std.termios;
 
 struct Opts {
     bool all, almost_all, long_fmt, one_col, dir_only, reverse, sort_size, sort_time, classify;
+    bool human, recursive, inode;
+    *u8 color;
 }
 
 Opts o;
+bool use_color;
 
 const []Opt OPTS = [
     { 'a', "all", null, Kind.Flag, { .flag = &o.all }, "do not ignore entries starting with ." },
     { 'A', "almost-all", null, Kind.Flag, { .flag = &o.almost_all },
     "do not list implied . and .." },
+    { 0, "color", "WHEN", Kind.Str, { .str = &o.color },
+    "colorize the output; WHEN can be 'always', 'auto', or 'never'" },
     { 'd', "directory", null, Kind.Flag, { .flag = &o.dir_only },
     "list directories themselves, not their contents" },
     { 'F', "classify", null, Kind.Flag, { .flag = &o.classify },
     "append indicator (one of */@) to entries" },
+    { 'h', "human-readable", null, Kind.Flag, { .flag = &o.human },
+    "with -l, print sizes like 1K 234M 2G etc." },
+    { 'i', "inode", null, Kind.Flag, { .flag = &o.inode }, "print the index number of each file" },
     { 'l', null, null, Kind.Flag, { .flag = &o.long_fmt }, "use a long listing format" },
     { 'r', "reverse", null, Kind.Flag, { .flag = &o.reverse }, "reverse order while sorting" },
+    { 'R', "recursive", null, Kind.Flag, { .flag = &o.recursive },
+    "list subdirectories recursively" },
     { 'S', null, null, Kind.Flag, { .flag = &o.sort_size }, "sort by file size, largest first" },
     { 't', null, null, Kind.Flag, { .flag = &o.sort_time }, "sort by time, newest first" },
     { '1', null, null, Kind.Flag, { .flag = &o.one_col }, "list one file per line" },
@@ -169,12 +180,62 @@ fn isize u64_width(u64 v) {
     w
 }
 
+fn fmt_human(u64 bytes, *u8 buf, isize n) {
+    if bytes < 1024 {
+        snprintf(buf, n, "%u", bytes);
+        return;
+    }
+    const [4]u8 SUF = ['K', 'M', 'G', 'T'];
+    u64 unit = 1024;
+    isize idx = 0;
+    while idx < countof(SUF) - 1 && bytes >= unit * 1024 {
+        unit *= 1024;
+        idx += 1;
+    }
+    u64 tenths = (bytes * 10 + unit - 1) / unit;
+    if tenths < 100 {
+        snprintf(buf, n, "%u.%u%c", tenths / 10, tenths % 10, SUF[idx]);
+    } else {
+        u64 whole = (bytes + unit - 1) / unit;
+        snprintf(buf, n, "%u%c", whole, SUF[idx]);
+    }
+}
+
+fn *u8 color_code(*Stat st) {
+    if (st.is_dir())
+        return "\x1b[01;34m";
+    if (st.is_link())
+        return "\x1b[01;36m";
+    if (st.is_reg() && (st.mode & 0x49) != 0)
+        return "\x1b[01;32m";
+    null
+}
+
+fn put_name(*Writer w, *Entry e) {
+    *u8 col = if (use_color && e.has_stat) color_code(&e.st) else null;
+    if (col != null)
+        w.put(col);
+    w.put(e.name);
+    if (col != null)
+        w.put("\x1b[0m");
+}
+
 fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
     sort(ents.data(), ents.len(), cmp_entry);
+    isize wino = 1;
+    if (o.inode)
+        for (isize i = 0; i < ents.len(); i += 1)
+            wino = max(wino, u64_width(ents.at(i).st.ino));
+
+    [64]u8 ibuf;
     if !o.long_fmt {
         for (isize i = 0; i < ents.len(); i += 1) {
             *Entry e = ents.at(i);
-            w.put(e.name);
+            if o.inode {
+                snprintf(&ibuf[0], sizeof(ibuf), "%*u ", wino, e.st.ino);
+                w.put(&ibuf[0]);
+            }
+            put_name(w, e);
             if o.classify && e.has_stat {
                 u8 c = classify_char(&e.st);
                 if (c != 0)
@@ -187,7 +248,7 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
 
     u64 total_blocks = 0;
     isize wnlink = 1, wuser = 1, wgroup = 1, wsize = 1;
-    [32]u8 ubuf, gbuf;
+    [32]u8 ubuf, gbuf, sbuf;
     for (isize i = 0; i < ents.len(); i += 1) {
         *Entry e = ents.at(i);
         total_blocks += e.st.blocks;
@@ -196,12 +257,22 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
         *u8 gn = id_to_name(g_groups, e.st.gid, &gbuf[0], sizeof(gbuf));
         wuser = max(wuser, strlen(un) as isize);
         wgroup = max(wgroup, strlen(gn) as isize);
-        wsize = max(wsize, u64_width(e.st.size));
+        if o.human {
+            fmt_human(e.st.size, &sbuf[0], sizeof(sbuf));
+            wsize = max(wsize, strlen(&sbuf[0]) as isize);
+        } else {
+            wsize = max(wsize, u64_width(e.st.size));
+        }
     }
 
     [256]u8 line;
     if show_total {
-        snprintf(&line[0], sizeof(line), "total %u\n", (total_blocks + 1) / 2);
+        if o.human {
+            fmt_human(total_blocks * 512, &sbuf[0], sizeof(sbuf));
+            snprintf(&line[0], sizeof(line), "total %s\n", &sbuf[0]);
+        } else {
+            snprintf(&line[0], sizeof(line), "total %u\n", (total_blocks + 1) / 2);
+        }
         w.put(&line[0]);
     }
 
@@ -210,14 +281,24 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
     [4096]u8 lbuf;
     for (isize i = 0; i < ents.len(); i += 1) {
         *Entry e = ents.at(i);
+        if o.inode {
+            snprintf(&ibuf[0], sizeof(ibuf), "%*u ", wino, e.st.ino);
+            w.put(&ibuf[0]);
+        }
         fmt_mode(e.st.mode, &mbuf[0]);
         *u8 un = id_to_name(g_users, e.st.uid, &ubuf[0], sizeof(ubuf));
         *u8 gn = id_to_name(g_groups, e.st.gid, &gbuf[0], sizeof(gbuf));
         fmt_time(e.st.mtime_sec, &tbuf[0], sizeof(tbuf));
-        snprintf(&line[0], sizeof(line), "%s %*u %-*s %-*s %*u %s ", &mbuf[0], wnlink, e.st.nlink,
-            wuser, un, wgroup, gn, wsize, e.st.size, &tbuf[0]);
+        if o.human {
+            fmt_human(e.st.size, &sbuf[0], sizeof(sbuf));
+            snprintf(&line[0], sizeof(line), "%s %*u %-*s %-*s %*s %s ", &mbuf[0], wnlink,
+                e.st.nlink, wuser, un, wgroup, gn, wsize, &sbuf[0], &tbuf[0]);
+        } else {
+            snprintf(&line[0], sizeof(line), "%s %*u %-*s %-*s %*u %s ", &mbuf[0], wnlink,
+                e.st.nlink, wuser, un, wgroup, gn, wsize, e.st.size, &tbuf[0]);
+        }
         w.put(&line[0]);
-        w.put(e.name);
+        put_name(w, e);
         if e.st.is_link() {
             i64 ln = readlink(e.path, &lbuf[0], sizeof(lbuf) as i64 - 1);
             if ln >= 0 {
@@ -240,7 +321,8 @@ fn bool list_dir(*Writer w, *u8 path) {
         fprintf(2, "ls: cannot open directory '%s': %s\n", path, strerror(d.err));
         return false;
     }
-    bool need_stat = o.long_fmt || o.sort_size || o.sort_time || o.classify;
+    bool need_stat = o.long_fmt || o.sort_size || o.sort_time || o.classify || o.inode ||
+        o.recursive || use_color;
     Vec<Entry> ents;
     *u8 name = null;
     u8 dtype = 0;
@@ -262,17 +344,47 @@ fn bool list_dir(*Writer w, *u8 path) {
         ents.push(e);
     }
     print_entries(w, &ents, true);
+    bool ok = true;
+    if o.recursive {
+        for (isize i = 0; i < ents.len(); i += 1) {
+            *Entry e = ents.at(i);
+            if e.has_stat && e.st.is_dir() && !is_dots(e.name) {
+                w.byte('\n');
+                w.put(e.path);
+                w.put(":\n");
+                if (!list_dir(w, e.path))
+                    ok = false;
+            }
+        }
+    }
     for (isize i = 0; i < ents.len(); i += 1) {
         free(ents.at(i).name);
         free(ents.at(i).path);
     }
-    true
+    ok
 }
 
 fn isize main(isize argc, **u8 argv) {
+    for (isize i = 1; i < argc; i += 1) {
+        if (strcmp(argv[i], "--") == 0)
+            break;
+        if (strcmp(argv[i], "--color") == 0)
+            argv[i] = "--color=always";
+    }
     Args a("ls", "[OPTION]... [FILE]...", "List information about the FILEs.", &OPTS[0],
         countof(OPTS));
     a.parse(argc, argv);
+
+    if o.color != null {
+        if (strcmp(o.color, "always") == 0)
+            use_color = true;
+        else if (strcmp(o.color, "auto") == 0)
+            use_color = isatty(1);
+        else if (strcmp(o.color, "never") == 0)
+            use_color = false;
+        else
+            usage_error("invalid argument '%s' for '--color'", o.color);
+    }
 
     Vec<IdName> users, groups;
     g_users = &users;
@@ -293,9 +405,13 @@ fn isize main(isize argc, **u8 argv) {
                 e.has_stat = true;
             ents.push(e);
             print_entries(&w, &ents, false);
-        } else if !list_dir(&w, ".") {
-            w.flush();
-            return 2;
+        } else {
+            if (o.recursive)
+                w.put(".:\n");
+            if !list_dir(&w, ".") {
+                w.flush();
+                return 2;
+            }
         }
         w.flush();
         return if (w.err != 0) 1 else 0;
@@ -319,7 +435,7 @@ fn isize main(isize argc, **u8 argv) {
             files.push(e);
     }
 
-    bool header = a.operands > 1;
+    bool header = a.operands > 1 || o.recursive;
     bool printed = false;
     if files.len() > 0 {
         print_entries(&w, &files, false);

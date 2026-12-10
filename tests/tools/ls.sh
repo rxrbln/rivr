@@ -6,16 +6,18 @@ d=$1
 rm -rf "$d"
 umask 022
 mkdir -p "$d/dir/sub" || exit 1
+printf 'nested\n' > "$d/dir/sub/leaf"
 printf 'small' > "$d/dir/beta"
 printf '0123456789abcdef0123456789abcdef' > "$d/dir/alpha"
 printf '#!/bin/sh\n' > "$d/dir/run"
 printf 'secret' > "$d/dir/.hidden"
-chmod 644 "$d/dir/alpha" "$d/dir/beta" "$d/dir/.hidden"
+chmod 644 "$d/dir/alpha" "$d/dir/beta" "$d/dir/.hidden" "$d/dir/sub/leaf"
 chmod 755 "$d/dir/run" "$d/dir/sub"
 ln -s beta "$d/dir/link"
 touch -d @1700000100 "$d/dir/alpha"
 touch -d @1700000300 "$d/dir/beta"
 touch -d @1700000200 "$d/dir/run"
+touch -d @1700000060 "$d/dir/sub/leaf"
 touch -d @1700000050 "$d/dir/sub"
 touch -d @1700000000 "$d/dir/.hidden"
 touch -h -d @1700000250 "$d/dir/link"
@@ -47,6 +49,33 @@ $PROG -d "$d/dir" | sed "s|$d|DIR|g"
 
 echo "== -l files"
 $PROG -l "$d/dir/alpha" "$d/dir/beta" "$d/dir/run" "$d/dir/link" | sed "s|$d|DIR|g"
+
+echo "== -lh"
+dd if=/dev/zero of="$d/big" bs=1024 count=2 2>/dev/null
+chmod 644 "$d/big"
+touch -d @1700000100 "$d/big"
+$PROG -lh "$d/dir/beta" "$d/big" | awk '{print $1, $5, $9}' | sed "s|$d|DIR|g"
+
+echo "== -R"
+$PROG -R "$d/dir" | sed "s|$d|DIR|g"
+
+echo "== -i"
+ino_a=$(stat -c %i "$d/dir/alpha")
+$PROG -i "$d/dir/alpha" | sed "s|$ino_a|INO|; s|$d|DIR|g"
+$PROG -li "$d/dir/alpha" | awk '{print $1, $2, $10}' | sed "s|$ino_a|INO|; s|$d|DIR|g"
+
+echo "== --color=always"
+ESC=$(printf '\033')
+$PROG --color=always "$d/dir" | sed "s|${ESC}|<ESC>|g"
+
+echo "== --color (bare -> always)"
+$PROG --color "$d/dir" | sed "s|${ESC}|<ESC>|g"
+
+echo "== --color=auto (non-tty)"
+$PROG --color=auto "$d/dir" | sed "s|${ESC}|<ESC>|g"
+
+echo "== --color=never"
+$PROG --color=never "$d/dir" | sed "s|${ESC}|<ESC>|g"
 
 echo "== missing fails"
 $PROG "$d/nope" 2>/dev/null

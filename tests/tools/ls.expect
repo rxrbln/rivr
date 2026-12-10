@@ -49,5 +49,45 @@ DIR/dir
 -rw-r--r-- 1 ai usertest  5 Nov 14  2023 DIR/dir/beta
 lrwxrwxrwx 1 ai usertest  4 Nov 14  2023 DIR/dir/link -> beta
 -rwxr-xr-x 1 ai usertest 10 Nov 14  2023 DIR/dir/run
+== -lh
+-rw-r--r-- 2.0K DIR/big
+-rw-r--r-- 5 DIR/dir/beta
+== -R
+DIR/dir:
+alpha
+beta
+link
+run
+sub
+
+DIR/dir/sub:
+leaf
+== -i
+INO DIR/dir/alpha
+INO -rw-r--r-- DIR/dir/alpha
+== --color=always
+alpha
+beta
+<ESC>[01;36mlink<ESC>[0m
+<ESC>[01;32mrun<ESC>[0m
+<ESC>[01;34msub<ESC>[0m
+== --color (bare -> always)
+alpha
+beta
+<ESC>[01;36mlink<ESC>[0m
+<ESC>[01;32mrun<ESC>[0m
+<ESC>[01;34msub<ESC>[0m
+== --color=auto (non-tty)
+alpha
+beta
+link
+run
+sub
+== --color=never
+alpha
+beta
+link
+run
+sub
 == missing fails
 -- exit 2

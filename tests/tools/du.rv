@@ -14,6 +14,7 @@ import std.fs;
 
 struct Opts {
     bool all, bytes, human, kbytes, summary, total;
+    i64 max_depth;
 }
 
 Opts o;
@@ -24,6 +25,8 @@ const []Opt OPTS = [
     { 'b', "bytes", null, Kind.Flag, { .flag = &o.bytes },
     "equivalent to '--apparent-size --block-size=1'" },
     { 'c', "total", null, Kind.Flag, { .flag = &o.total }, "produce a grand total" },
+    { 'd', "max-depth", "N", Kind.Int, { .int = &o.max_depth },
+    "print the total for a directory only if it is N or fewer levels below the argument" },
     { 'h', "human-readable", null, Kind.Flag, { .flag = &o.human },
     "print sizes in human readable format" },
     { 'k', null, null, Kind.Flag, { .flag = &o.kbytes }, "like --block-size=1K" },
@@ -69,6 +72,14 @@ fn emit_size(*Writer w, u64 units, *u8 path) {
     w.byte('\n');
 }
 
+fn bool show_depth(isize depth) {
+    if (depth == 0)
+        return true;
+    if (o.summary)
+        return false;
+    o.max_depth < 0 || depth <= o.max_depth as isize
+}
+
 fn u64, bool walk(*Writer w, *u8 path, isize depth) {
     Stat st;
     i64 sr = lstat(path, &st);
@@ -106,18 +117,21 @@ fn u64, bool walk(*Writer w, *u8 path, isize depth) {
                     ok = false;
             }
         }
-        if (depth == 0 || !o.summary)
+        if (show_depth(depth))
             emit_size(w, sum, path);
-    } else if depth == 0 || (o.all && !o.summary) {
+    } else if depth == 0 || (o.all && show_depth(depth)) {
         emit_size(w, sum, path);
     }
     return sum, ok;
 }
 
 fn isize main(isize argc, **u8 argv) {
+    o.max_depth = -1;
     Args a("du", "[OPTION]... [FILE]...", "Summarize device usage of the set of FILEs.", &OPTS[0],
         countof(OPTS));
     a.parse(argc, argv);
+    if (a.given("d") > 0 && o.max_depth < 0)
+        usage_error("invalid maximum depth '%d'", o.max_depth);
 
     Writer w(1);
     u64 grand = 0;

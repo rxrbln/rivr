@@ -22,5 +22,12 @@
 4	DIR/tree/small
 8	DIR/tree/sub
 8	DIR/tree/sub/eightk
+== -d / --max-depth
+DIR/depth
+DIR/depth
+DIR/depth/a
+DIR/depth
+DIR/depth/a
+DIR/depth/a/b
 == missing fails
 -- exit 1

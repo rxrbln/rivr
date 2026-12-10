@@ -260,7 +260,26 @@ fn isize strnlen_c(*u8 p, isize max_n) {
     i
 }
 
-fn bool read_archive(i64 in_fd, bool extract, bool verbose) {
+// strip n leading path components; returns false if nothing remains
+fn bool strip_path(Str in, i64 n, *String out) {
+    isize i = 0;
+    while (i < in.n && in.p[i] == '/')
+        i += 1;
+    for (i64 k = 0; k < n; k += 1) {
+        while (i < in.n && in.p[i] != '/')
+            i += 1;
+        if (i >= in.n)
+            return false;
+        while (i < in.n && in.p[i] == '/')
+            i += 1;
+        if (i >= in.n)
+            return false;
+    }
+    out.append(&in.p[i], in.n - i);
+    true
+}
+
+fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components) {
     [BLOCK]u8 h;
     String long_name;
     while true {
@@ -347,12 +366,21 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose) {
             continue;
         }
 
+        String path;
+        if strip_components > 0 {
+            if !strip_path(name.view(), strip_components, &path) {
+                if (!skip_bytes(in_fd, size + pad))
+                    return false;
+                continue;
+            }
+        } else {
+            path.append(name.view());
+        }
+
         if (verbose)
-            printf("%s\n", name.c());
+            printf("%s\n", path.c());
 
         // strip trailing slashes for filesystem calls
-        String path;
-        path.append(name.view());
         while (path.len() > 1 && path.at(path.len() - 1) == '/')
             path.set_len(path.len() - 1);
 
@@ -412,6 +440,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose) {
 fn isize main(isize argc, **u8 argv) {
     u8 mode = 0;
     bool verbose = false;
+    i64 strip_components = 0;
     *u8 archive = "-", dir = null;
     Vec<*u8> files;
 
@@ -421,6 +450,30 @@ fn isize main(isize argc, **u8 argv) {
         if !opts_done && a[0] == '-' && a[1] != 0 {
             if a[1] == '-' && a[2] == 0 {
                 opts_done = true;
+                continue;
+            }
+            if a[1] == '-' {
+                *u8 val = null;
+                if strlen(a) >= 19 && mem_eq(a, "--strip-components=", 19) {
+                    val = &a[19];
+                } else if strcmp(a, "--strip-components") == 0 {
+                    if i + 1 >= argc {
+                        fprintf(2, "tar: option '--strip-components' requires an argument\n");
+                        return 2;
+                    }
+                    i += 1;
+                    val = argv[i];
+                } else {
+                    fprintf(2, "tar: unrecognized option '%s'\n", a);
+                    return 2;
+                }
+                Str sv(val);
+                i64 n, bool ok = sv.to_i64();
+                if !ok || n < 0 {
+                    fprintf(2, "tar: invalid number of elements: '%s'\n", val);
+                    return 2;
+                }
+                strip_components = n;
                 continue;
             }
             for (isize j = 1; a[j] != 0; j += 1) {
@@ -509,7 +562,7 @@ fn isize main(isize argc, **u8 argv) {
         if (!write_all(fd, &end_blocks[0], sizeof(end_blocks) as isize))
             ok = false;
     } else {
-        ok = read_archive(fd, mode == 'x', verbose);
+        ok = read_archive(fd, mode == 'x', verbose, strip_components);
     }
 
     if (close_fd)

@@ -76,6 +76,18 @@ echo "== prog -tvf modes"
 $PROG -tvf $d/rivr.tar | awk '{ print $1, ($NF == "->" ? "" : $NF) }' | sort
 echo "-- exit $?"
 
+echo "== --strip-components=1"
+mkdir -p $d/strip1
+$PROG -xf $d/rivr.tar --strip-components=1 -C $d/strip1
+echo "-- exit $?"
+(cd $d/strip1 && find . | sort)
+
+echo "== --strip-components=2"
+mkdir -p $d/strip2
+$PROG -xf $d/rivr.tar --strip-components 2 -C $d/strip2
+echo "-- exit $?"
+(cd $d/strip2 && find . | sort)
+
 echo "== errors: bad checksum"
 cp $d/rivr.tar $d/bad.tar
 printf 'XXXX' | dd of=$d/bad.tar bs=1 seek=148 count=4 conv=notrunc 2>/dev/null

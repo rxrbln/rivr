@@ -29,6 +29,13 @@ $PROG -s "$d/tree" | sed "s|$d|DIR|g"
 echo "== -a dir (sorted)"
 $PROG -a "$d/tree" | sed "s|$d|DIR|g" | sort
 
+echo "== -d / --max-depth"
+mkdir -p "$d/depth/a/b" || exit 1
+printf 'x\n' > "$d/depth/a/b/f"
+$PROG -b -d 0 "$d/depth" | awk '{print $2}' | sed "s|$d|DIR|g"
+$PROG -b -d 1 "$d/depth" | awk '{print $2}' | sed "s|$d|DIR|g" | sort
+$PROG -b --max-depth=2 "$d/depth" | awk '{print $2}' | sed "s|$d|DIR|g" | sort
+
 echo "== missing fails"
 $PROG "$d/nope" 2>/dev/null
 echo "-- exit $?"
