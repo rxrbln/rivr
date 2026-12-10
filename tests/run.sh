@@ -199,8 +199,8 @@ cpu_models() {
 	ppc) echo "603/603 7400/7400" ;;
 	ppc64) echo "power4/ e5500/ e6500/ cell/ power8/power8 power10/power10" ;;
 	ppc64be) echo "power4/power5+ 970/970 power6/power7 e5500/ e6500/e6500 cell/970 power8/power8 power10/power10" ;;
-	mips|mipsel) echo "r4000/ mips32/ mips32r2/ r10000/" ;;
-	mips64|mips64el) echo "r10000/" ;;
+	mips|mipsel) echo "r4000/ r5000/ mips32/ mips32r2/ r10000/" ;;
+	mips64|mips64el) echo "r5000/ r10000/" ;;
 	rv64) echo "rva23/" ;;
 	arm64) echo "armv8.2/cortex-a76 armv9/neoverse-n2" ;;
 	arm) echo "armv7/cortex-a9" ;;

@@ -431,6 +431,58 @@ static const OpCost r4k[OC_COUNT] = {
     {},
 };
 
+// MIPS R5000 Microprocessor User's Manual (1996), chapter 1, tables 1-1 and
+// 1-2: dual-issue in-order (one integer, one FP), 1-cycle load delay, 5/9
+// cycle mult/dmult, pipelined FPU (fadd 4, fmuld 5 every 2, fdivd 36)
+enum { R5_IU = 1,
+       R5_MD = 2,
+       R5_FP = 4 };
+static const OpCost r5k[OC_COUNT] = {
+    {},
+    {1, 1, 1, R5_IU},
+    {1, 1, 1, R5_IU},
+    {5, 5, 1, R5_MD},
+    {9, 9, 1, R5_MD},
+    {36, 36, 1, R5_MD},
+    {68, 68, 1, R5_MD},
+    {2, 1, 1, R5_IU},
+    {2, 1, 1, R5_IU},
+    {1, 1, 1, R5_IU},
+    {1, 1, 1, R5_IU},
+    {4, 1, 1, R5_FP},
+    {5, 2, 1, R5_FP},
+    {36, 35, 1, R5_FP},
+    {},
+    {},
+    {},
+};
+
+// MIPS32 24K/24Kf Processor Core Family Software User's Manual (MD00355),
+// tables 11-1 and 11-2 (fast MDU): single-issue in-order 8-stage pipeline,
+// 2-cycle load-use, pipelined 3-register mul (5 cycles, repeat 2), 24Kf FPU
+enum { M32_IU = 1,
+       M32_MD = 2,
+       M32_FP = 4 };
+static const OpCost m32[OC_COUNT] = {
+    {},
+    {1, 1, 1, M32_IU},
+    {1, 1, 1, M32_IU},
+    {5, 2, 1, M32_MD},
+    {10, 4, 1, M32_MD},
+    {35, 35, 1, M32_MD},
+    {},
+    {2, 1, 1, M32_IU},
+    {2, 1, 1, M32_IU},
+    {1, 1, 1, M32_IU},
+    {1, 1, 1, M32_IU},
+    {4, 1, 1, M32_FP},
+    {5, 2, 1, M32_FP},
+    {32, 31, 1, M32_FP},
+    {},
+    {},
+    {},
+};
+
 // MIPS R10000 Microprocessor User's Manual v1.1, table 1-2 (latency and
 // repeat rate of user instructions)
 enum { R10_ALU1 = 1,
@@ -984,8 +1036,9 @@ static const CpuModel models[] = {
     {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd", true, 8, 0, true, p8, 0, 0, 0, false, false, 0},
     {"power10", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd,isa3", true, 8, 0, false, p10, 0, 0, 0, false, false, 0},
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
-    {"mips32", "mips mipsel", "r1,pref", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
-    {"mips32r2", "mips mipsel", "r2,pref", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
+    {"r5000", "mips mipsel mips64 mips64el", "", false, 2, 0, false, r5k, 0, 0, 0, false, false, 0},
+    {"mips32", "mips mipsel", "r1,pref", false, 1, 0, false, m32, 0, 0, 0, false, false, 0},
+    {"mips32r2", "mips mipsel", "r2,pref", false, 1, 0, false, m32, 0, 0, 0, false, false, 0},
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"armv6", "arm", "", false, 1, 0, false, a11, 0, 0, 0, false, false, 0},

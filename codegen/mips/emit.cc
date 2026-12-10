@@ -218,6 +218,7 @@ bool MIPS::enableExt(std::string_view n) {
   if (n == "r1") {
     ext |= EXT_R1;
     features |= FT_SELECT | FT_CLZ;
+    mulDigits = 2;
     if (!(ext & EXT_R2))
       elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x60000000u : 0x50000000u);  // EF_MIPS_ARCH_64, 32
     return true;
@@ -226,6 +227,7 @@ bool MIPS::enableExt(std::string_view n) {
     return false;
   ext |= EXT_R1 | EXT_R2;
   features |= FT_ROT32 | FT_BSWAP | FT_SELECT | FT_CLZ | FT_MADD | FT_INDEXED | (w64 ? (u32)FT_ROT64 : 0u);
+  mulDigits = 2;
   addr.index(1);
   addr.fpIndex = true;
   elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x80000000u : 0x70000000u);  // EF_MIPS_ARCH_64R2, 32R2
