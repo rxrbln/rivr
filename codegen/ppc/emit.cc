@@ -786,7 +786,7 @@ bool PPC::enableExt(std::string_view name) {
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
     // vperm of 16 bytes, misaligned loads (lxvd2x) of the blocks
     vec.perm = 16;
-    vec.permPart = vec.unpack = vec.earlyUnroll = true;
+    vec.permPart = vec.unpack = vec.earlyUnroll = vec.slp = true;
     return true;
   }
   vec.align = 16;

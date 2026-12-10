@@ -1802,6 +1802,19 @@ struct Sel : ISel {
                                                               : 1));
       break;
     }
+    case ::Op::VPack: {
+      bool firstHi = be || (!isa3() && !swapLE);
+      u32 ra = reg(a), rb = reg(b);
+      put(mR(XXPERMDI, v(i), firstHi ? ra : rb, firstHi ? rb : ra));
+      break;
+    }
+    case ::Op::VSwap: {
+      u32 x = reg(a);
+      MInst m = mR(XXPERMDI, v(i), x, x);
+      m.imm = 2;
+      put(m);
+      break;
+    }
     // realignment by -a (lvsr or lvsl and vperm, AltiVec PEM 3.1.6): an
     // aligned a takes all of hi;
     // little endian reverses the bytes, the control and the operands

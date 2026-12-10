@@ -1632,6 +1632,12 @@ struct Sel : ISel {
       put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : dsz));
       break;
     }
+    case ::Op::VPack: put(vm(VZIP1, v(i), reg(a), reg(b), sz)); break;
+    case ::Op::VSwap: {
+      u32 ra = reg(a);
+      put(vm(VEXT, v(i), ra, ra, 8));
+      break;
+    }
     case ::Op::VIota: put(vu(ZINDEX, v(i), reg(a), sz)); break;
     case ::Op::VLanes: {
       MInst m = mP(CNTV);

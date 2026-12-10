@@ -123,6 +123,8 @@ static const char* names[] = {
     "sri.v",
     "dup.v",
     "dup.ve",
+    "zip1.v",
+    "ext.v",
     "cmeq.v",
     "uminv.v",
     "umaxv.v",
@@ -296,6 +298,7 @@ ARM::ARM() {
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
   vec.splatLocal = true;
   vec.unpack = true;
+  vec.slp = true;
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
@@ -608,6 +611,8 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VSRI:
   case VDUPR:
   case VDUPE:
+  case VZIP1:
+  case VEXT:
   case VCMEQ:
   case VCMGT:
   case VUMINV:
@@ -750,6 +755,7 @@ bool ARM::enableExt(std::string_view name) {
   ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
   vec.bytes = 0;
   vec.unpack = false;
+  vec.slp = false;
   vec.partial = true;
   vec.ff = true;
   vec.exact = true;
@@ -1169,6 +1175,8 @@ struct A64Emitter : Emitter {
                            << 16 |
           E(m.r[1]) << 5 | E(m.r[0]));
       break;
+    case VZIP1: b32(0x4E003800u | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VEXT: b32(0x6E000000u | E(m.r[2]) << 16 | ((u32)m.imm & 15) << 11 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VCMEQ: b32(0x6E208C00 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMINV: b32(0x6E31A800 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMAXV: b32(0x6E30A800 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
