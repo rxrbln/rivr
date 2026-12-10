@@ -29,6 +29,7 @@ enum TokKind {
 struct Tok {
     TokKind kind;
     isize off, len;
+    f64 num;
 }
 
 fn bool can_end_expr(TokKind k) {
@@ -124,7 +125,8 @@ fn lex(Str src, *Vec<Tok> out) {
                 while (i < n && src.p[i] >= '0' && src.p[i] <= '9')
                     i += 1;
             }
-            Tok t = { .kind = TokKind.Num, .off = st, .len = i - st };
+            f64 nv, bool _ = parse_lead_num(src.slice(st, i));
+            Tok t = { .kind = TokKind.Num, .off = st, .len = i - st, .num = nv };
             out.push(t);
             prev = TokKind.Num;
             continue;
@@ -287,7 +289,7 @@ fn lex(Str src, *Vec<Tok> out) {
 struct Val {
     isize off, len;
     f64 num;
-    bool is_num, has_str;
+    bool is_num, has_str, in_rec;
 }
 
 struct Var {
@@ -328,6 +330,16 @@ fn Val v_empty() {
 }
 
 fn f64, bool parse_lead_num(Str s) {
+    if s.n > 0 && s.p[0] >= '0' && s.p[0] <= '9' {
+        isize i = 0;
+        i64 iv = 0;
+        while i < s.n && s.p[i] >= '0' && s.p[i] <= '9' && i < 15 {
+            iv = iv * 10 + (s.p[i] - '0') as i64;
+            i += 1;
+        }
+        if (i == s.n)
+            return iv as f64, true;
+    }
     isize i = 0;
     while (i < s.n && is_space(s.p[i]))
         i += 1;
@@ -398,7 +410,7 @@ struct Env {
     Str src;
     Vec<Tok> toks;
     isize pos;
-    String pool;
+    String pool, rec_buf;
     Vec<Var> vars;
     Vec<ArrItem> arrs;
     Vec<Val> fields;
@@ -420,9 +432,16 @@ struct Env {
         return { .off = intern(s), .len = s.n, .has_str = true };
     }
 
-    fn Str get_str(Val v) {
+    fn Val persist(Val v) {
+        if (!v.has_str || !v.in_rec)
+            return v;
+        isize off = intern(Str(&rec_buf.c()[v.off], v.len));
+        { .off = off, .len = v.len, .num = v.num, .is_num = v.is_num, .has_str = true }
+    }
+
+    fn Val to_str_val(Val v) {
         if (v.has_str)
-            return Str(&pool.c()[v.off], v.len);
+            return v;
         [64]u8 b;
         Sink snk = { .buf = &b[0], .cap = sizeof(b), .fd = -1 };
         f64 t = m_trunc(v.num);
@@ -431,8 +450,16 @@ struct Env {
         else
             snk.float_(v.num, 'g', 0, 0, 6);
         isize off = intern(Str(&b[0], snk.n));
-        Str(&pool.c()[off], snk.n)
+        { .off = off, .len = snk.n, .num = v.num, .is_num = v.is_num, .has_str = true }
     }
+
+    fn Str view_str(Val v) {
+        if (v.in_rec)
+            return Str(&rec_buf.c()[v.off], v.len);
+        Str(&pool.c()[v.off], v.len)
+    }
+
+    fn Str get_str(Val v) return view_str(to_str_val(v));
 
     fn f64 get_num(Val v) {
         if (v.is_num)
@@ -461,8 +488,8 @@ struct Env {
             f64 x = get_num(a), y = get_num(b);
             return if (x < y) -1 else if (x > y) 1 else 0;
         }
-        Str sa = get_str(a), sb = get_str(b);
-        sa.cmp(sb)
+        Val va = to_str_val(a), vb = to_str_val(b);
+        view_str(va).cmp(view_str(vb))
     }
 
     fn bool name_eq(isize off, isize len, Str s) {
@@ -470,23 +497,44 @@ struct Env {
         a.eq(s)
     }
 
+    static fn bool is_builtin_var(Str name) {
+        if (name.n < 2 || name.p[0] < 'F' || name.p[0] > 'S')
+            return false;
+        name.eq_c("NR") || name.eq_c("FNR") || name.eq_c("NF") || name.eq_c("FS") ||
+            name.eq_c("OFS") || name.eq_c("ORS") || name.eq_c("FILENAME") || name.eq_c("SUBSEP")
+    }
+
+    fn *Val var_slot(Str name) {
+        for (isize i = 0; i < vars.len(); i += 1) {
+            *Var vr = vars.at(i);
+            if (name_eq(vr.name_off, vr.name_len, name))
+                return &vr.val;
+        }
+        isize off = intern(name);
+        Var nv = { .name_off = off, .name_len = name.n, .val = v_empty() };
+        vars.push(nv);
+        &vars.at(vars.len() - 1).val
+    }
+
     fn Val get_var(Str name) {
-        if (name.eq_c("NR"))
-            return v_num(nr as f64);
-        if (name.eq_c("FNR"))
-            return v_num(fnr as f64);
-        if (name.eq_c("NF"))
-            return v_num(nf as f64);
-        if (name.eq_c("FS"))
-            return fs;
-        if (name.eq_c("OFS"))
-            return ofs;
-        if (name.eq_c("ORS"))
-            return ors;
-        if (name.eq_c("FILENAME"))
-            return filename;
-        if (name.eq_c("SUBSEP"))
-            return subsep;
+        if name.n >= 2 && name.p[0] >= 'F' && name.p[0] <= 'S' {
+            if (name.eq_c("NR"))
+                return v_num(nr as f64);
+            if (name.eq_c("FNR"))
+                return v_num(fnr as f64);
+            if (name.eq_c("NF"))
+                return v_num(nf as f64);
+            if (name.eq_c("FS"))
+                return fs;
+            if (name.eq_c("OFS"))
+                return ofs;
+            if (name.eq_c("ORS"))
+                return ors;
+            if (name.eq_c("FILENAME"))
+                return filename;
+            if (name.eq_c("SUBSEP"))
+                return subsep;
+        }
         for (isize i = 0; i < vars.len(); i += 1) {
             *Var vr = vars.at(i);
             if (name_eq(vr.name_off, vr.name_len, name))
@@ -496,48 +544,42 @@ struct Env {
     }
 
     fn set_var(Str name, Val val) {
-        if name.eq_c("NR") {
-            nr = m_trunc(get_num(val)) as i64;
-            return;
-        }
-        if name.eq_c("FNR") {
-            fnr = m_trunc(get_num(val)) as i64;
-            return;
-        }
-        if name.eq_c("NF") {
-            nf = max(0, m_trunc(get_num(val)) as i64);
-            return;
-        }
-        if name.eq_c("FS") {
-            fs = val;
-            return;
-        }
-        if name.eq_c("OFS") {
-            ofs = val;
-            return;
-        }
-        if name.eq_c("ORS") {
-            ors = val;
-            return;
-        }
-        if name.eq_c("FILENAME") {
-            filename = val;
-            return;
-        }
-        if name.eq_c("SUBSEP") {
-            subsep = val;
-            return;
-        }
-        for (isize i = 0; i < vars.len(); i += 1) {
-            *Var vr = vars.at(i);
-            if name_eq(vr.name_off, vr.name_len, name) {
-                vr.val = val;
+        val = persist(val);
+        if name.n >= 2 && name.p[0] >= 'F' && name.p[0] <= 'S' {
+            if name.eq_c("NR") {
+                nr = m_trunc(get_num(val)) as i64;
+                return;
+            }
+            if name.eq_c("FNR") {
+                fnr = m_trunc(get_num(val)) as i64;
+                return;
+            }
+            if name.eq_c("NF") {
+                nf = max(0, m_trunc(get_num(val)) as i64);
+                return;
+            }
+            if name.eq_c("FS") {
+                fs = val;
+                return;
+            }
+            if name.eq_c("OFS") {
+                ofs = val;
+                return;
+            }
+            if name.eq_c("ORS") {
+                ors = val;
+                return;
+            }
+            if name.eq_c("FILENAME") {
+                filename = val;
+                return;
+            }
+            if name.eq_c("SUBSEP") {
+                subsep = val;
                 return;
             }
         }
-        isize off = intern(name);
-        Var nv = { .name_off = off, .name_len = name.n, .val = val };
-        vars.push(nv);
+        *var_slot(name) = val;
     }
 
     fn Val get_arr(Str arr, Str key) {
@@ -561,6 +603,7 @@ struct Env {
     }
 
     fn set_arr(Str arr, Str key, Val val) {
+        val = persist(val);
         for (isize i = 0; i < arrs.len(); i += 1) {
             *ArrItem it = arrs.at(i);
             if it.alive && name_eq(it.arr_off, it.arr_len, arr) &&
@@ -595,18 +638,24 @@ struct Env {
     }
 
     fn set_record(Str line) {
-        rec = v_str(line);
+        rec_buf.clear();
+        rec_buf.append(line);
+        rec = { .off = 0, .len = rec_buf.len(), .has_str = true, .in_rec = true };
         split_fields();
     }
 
     fn split_fields() {
         fields.clear();
-        Str s = get_str(rec);
-        Str fsv = get_str(fs);
+        rec = to_str_val(rec);
+        fs = to_str_val(fs);
+        Str s = view_str(rec);
+        Str fsv = view_str(fs);
         if s.n == 0 {
             nf = 0;
             return;
         }
+        isize base = rec.off;
+        bool in_r = rec.in_rec;
         if fsv.n == 1 && fsv.p[0] == ' ' {
             isize i = 0;
             while i < s.n {
@@ -617,7 +666,8 @@ struct Env {
                 isize st = i;
                 while (i < s.n && s.p[i] != ' ' && s.p[i] != '\t')
                     i += 1;
-                fields.push(v_str(s.slice(st, i)));
+                Val fv = { .off = base + st, .len = i - st, .has_str = true, .in_rec = in_r };
+                fields.push(fv);
             }
         } else if fsv.n == 1 {
             u8 sep = fsv.p[0];
@@ -625,32 +675,42 @@ struct Env {
             while true {
                 isize hit = s.find_byte(sep, pos0);
                 if hit < 0 {
-                    fields.push(v_str(s.from(pos0)));
+                    Val fv = { .off = base + pos0, .len = s.n - pos0, .has_str = true,
+                        .in_rec = in_r };
+                    fields.push(fv);
                     break;
                 }
-                fields.push(v_str(s.slice(pos0, hit)));
+                Val fv = { .off = base + pos0, .len = hit - pos0, .has_str = true, .in_rec = in_r };
+                fields.push(fv);
                 pos0 = hit + 1;
             }
         } else if fsv.n > 1 {
             Regex re(fsv, ReMode.Extended);
             if re.error() >= 0 {
-                fields.push(v_str(s));
+                Val fv = { .off = base, .len = s.n, .has_str = true, .in_rec = in_r };
+                fields.push(fv);
             } else {
                 isize pos0 = 0;
                 while pos0 <= s.n {
                     if !re.search(s, pos0) {
-                        fields.push(v_str(s.from(pos0)));
+                        Val fv = { .off = base + pos0, .len = s.n - pos0, .has_str = true,
+                            .in_rec = in_r };
+                        fields.push(fv);
                         break;
                     }
                     isize ms = re.start(0), me = re.end(0);
-                    fields.push(v_str(s.slice(pos0, ms)));
+                    Val fv = { .off = base + pos0, .len = ms - pos0, .has_str = true,
+                        .in_rec = in_r };
+                    fields.push(fv);
                     pos0 = if (me > ms) me else me + 1;
                 }
             }
         } else {
             // empty FS: split into individual bytes
-            for (isize i = 0; i < s.n; i += 1)
-                fields.push(v_str(s.slice(i, i + 1)));
+            for (isize i = 0; i < s.n; i += 1) {
+                Val fv = { .off = base + i, .len = 1, .has_str = true, .in_rec = in_r };
+                fields.push(fv);
+            }
         }
         nf = fields.len() as i64;
     }
@@ -674,10 +734,10 @@ struct Env {
         *fields.at(idx - 1) = val;
         nf = fields.len() as i64;
         String rebuilt;
-        Str ofsv = get_str(ofs);
+        String ofsv(get_str(ofs));
         for (isize i = 0; i < fields.len(); i += 1) {
             if (i > 0)
-                rebuilt.append(ofsv);
+                rebuilt.append(ofsv.view());
             rebuilt.append(get_str(*fields.at(i)));
         }
         rec = v_str(rebuilt.view());
@@ -696,8 +756,8 @@ struct Env {
             fprintf(2, "awk: cannot open '%s': %s\n", ps.c(), strerror(fd));
             return -1;
         }
-        isize po = intern(path);
-        RedirFile nr = { .path_off = po, .path_len = path.n, .fd = fd };
+        isize po = intern(ps.view());
+        RedirFile nr = { .path_off = po, .path_len = ps.len(), .fd = fd };
         redirs.push(nr);
         fd
     }
@@ -705,6 +765,12 @@ struct Env {
     fn close_redirs() {
         for (isize i = 0; i < redirs.len(); i += 1)
             close(redirs.at(i).fd);
+    }
+
+    fn TokKind peek_kind() {
+        if (pos < toks.len())
+            return toks.at(pos).kind;
+        TokKind.Eof
     }
 
     fn Tok peek() {
@@ -724,7 +790,7 @@ struct Env {
     fn Str tok_str(Tok t) return src.slice(t.off, t.off + t.len);
 
     fn bool eat(TokKind k) {
-        if peek().kind == k {
+        if peek_kind() == k {
             pos += 1;
             return true;
         }
@@ -732,12 +798,12 @@ struct Env {
     }
 
     fn skip_nl() {
-        while (peek().kind == TokKind.Nl)
+        while (peek_kind() == TokKind.Nl)
             pos += 1;
     }
 
     fn skip_sep() {
-        while (peek().kind == TokKind.Nl || peek().kind == TokKind.Semi)
+        while (peek_kind() == TokKind.Nl || peek_kind() == TokKind.Semi)
             pos += 1;
     }
 }
@@ -945,19 +1011,23 @@ fn Val call_builtin(*Env e, Str name) {
         Tok atok = e.peek();
         Str aname = e.tok_str(atok);
         e.pos += 1;
-        Str fsv = e.get_str(e.fs);
+        String fsv_buf(e.get_str(e.fs));
         if e.eat(TokKind.Comma) {
             Tok ft = e.peek();
             if ft.kind == TokKind.Regex {
-                fsv = e.tok_str(ft);
+                fsv_buf.clear();
+                fsv_buf.append(e.tok_str(ft));
                 e.pos += 1;
             } else {
-                fsv = e.get_str(eval_expr(e));
+                Val fv = eval_expr(e);
+                fsv_buf.clear();
+                fsv_buf.append(e.get_str(fv));
             }
         }
         e.eat(TokKind.RParen);
         e.del_arr_all(aname);
-        Str s = e.get_str(sv);
+        String s_buf(e.get_str(sv));
+        Str s = s_buf.view(), fsv = fsv_buf.view();
         if (s.n == 0)
             return v_num(0.0);
         isize cnt = 0;
@@ -1012,22 +1082,24 @@ fn Val call_builtin(*Env e, Str name) {
 
     if name.eq_c("sub") || name.eq_c("gsub") {
         bool global = name.eq_c("gsub");
-        Str pat;
+        String pat_buf;
         if e.peek().kind == TokKind.Regex {
-            pat = e.tok_str(e.peek());
+            pat_buf.append(e.tok_str(e.peek()));
             e.pos += 1;
         } else {
-            pat = e.get_str(eval_expr(e));
+            pat_buf.append(e.get_str(eval_expr(e)));
         }
         e.eat(TokKind.Comma);
-        Str repl = e.get_str(eval_expr(e));
+        String repl_buf(e.get_str(eval_expr(e)));
+        Str pat = pat_buf.view(), repl = repl_buf.view();
         isize cnt = 0;
         if e.eat(TokKind.Comma) {
             Tok tt = e.peek();
             if tt.kind == TokKind.Dollar {
                 e.pos += 1;
                 isize fidx = m_trunc(e.get_num(eval_unary(e))) as isize;
-                Val nv = do_sub(e, pat, repl, e.get_str(e.get_field(fidx)), global, &cnt);
+                String tgt_buf(e.get_str(e.get_field(fidx)));
+                Val nv = do_sub(e, pat, repl, tgt_buf.view(), global, &cnt);
                 e.set_field(fidx, nv);
             } else if tt.kind == TokKind.Ident {
                 Str vname = e.tok_str(tt);
@@ -1036,16 +1108,18 @@ fn Val call_builtin(*Env e, Str name) {
                     String k;
                     eval_subscript(e, &k);
                     e.eat(TokKind.RBrack);
-                    Val nv = do_sub(e, pat, repl, e.get_str(e.get_arr(vname, k.view())), global,
-                        &cnt);
+                    String tgt_buf(e.get_str(e.get_arr(vname, k.view())));
+                    Val nv = do_sub(e, pat, repl, tgt_buf.view(), global, &cnt);
                     e.set_arr(vname, k.view(), nv);
                 } else {
-                    Val nv = do_sub(e, pat, repl, e.get_str(e.get_var(vname)), global, &cnt);
+                    String tgt_buf(e.get_str(e.get_var(vname)));
+                    Val nv = do_sub(e, pat, repl, tgt_buf.view(), global, &cnt);
                     e.set_var(vname, nv);
                 }
             }
         } else {
-            Val nv = do_sub(e, pat, repl, e.get_str(e.rec), global, &cnt);
+            String tgt_buf(e.get_str(e.rec));
+            Val nv = do_sub(e, pat, repl, tgt_buf.view(), global, &cnt);
             e.set_field(0, nv);
         }
         e.eat(TokKind.RParen);
@@ -1071,23 +1145,23 @@ fn Val call_builtin(*Env e, Str name) {
     if name.eq_c("substr") {
         if (args.len() < 2)
             return v_empty();
-        Str s = e.get_str(*args.at(0));
+        Val sv = e.to_str_val(*args.at(0));
         isize st = m_trunc(e.get_num(*args.at(1))) as isize - 1;
         if (st < 0)
             st = 0;
-        if (st >= s.n)
+        if (st >= sv.len)
             return v_empty();
-        isize len = if (args.len() >= 3) m_trunc(e.get_num(*args.at(2))) as isize else s.n - st;
+        isize len = if (args.len() >= 3) m_trunc(e.get_num(*args.at(2))) as isize else sv.len - st;
         if (len <= 0)
             return v_empty();
-        return e.v_str(s.slice(st, min(s.n, st + len)));
+        return { .off = sv.off + st, .len = min(sv.len - st, len), .has_str = true,
+            .in_rec = sv.in_rec };
     }
     if name.eq_c("index") {
         if (args.len() < 2)
             return v_num(0.0);
-        Str s = e.get_str(*args.at(0));
-        Str t = e.get_str(*args.at(1));
-        isize hit = s.find(t, 0);
+        Val vs = e.to_str_val(*args.at(0)), vt = e.to_str_val(*args.at(1));
+        isize hit = e.view_str(vs).find(e.view_str(vt), 0);
         return v_num(if (hit < 0) 0.0 else (hit + 1) as f64);
     }
     if name.eq_c("tolower") {
@@ -1107,8 +1181,9 @@ fn Val call_builtin(*Env e, Str name) {
     if name.eq_c("sprintf") {
         if (args.empty())
             return v_empty();
+        String fmt_buf(e.get_str(*args.at(0)));
         String out;
-        format_printf(e, e.get_str(*args.at(0)), &args, 1, &out);
+        format_printf(e, fmt_buf.view(), &args, 1, &out);
         return e.v_str(out.view());
     }
     if name.eq_c("int") {
@@ -1147,11 +1222,10 @@ fn Val call_builtin(*Env e, Str name) {
 
 fn eval_subscript(*Env e, *String key) {
     key.clear();
-    Str sub = e.get_str(e.subsep);
     bool first = true;
     while true {
         if (!first)
-            key.append(sub);
+            key.append(e.get_str(e.subsep));
         first = false;
         key.append(e.get_str(eval_expr(e)));
         if (!e.eat(TokKind.Comma))
@@ -1190,8 +1264,7 @@ fn Val eval_primary(*Env e) {
     Tok t = e.peek();
     if t.kind == TokKind.Num {
         e.pos += 1;
-        f64 x, bool _ = parse_lead_num(e.tok_str(t));
-        return v_num(x);
+        return v_num(t.num);
     }
     if t.kind == TokKind.Str {
         e.pos += 1;
@@ -1211,8 +1284,12 @@ fn Val eval_primary(*Env e) {
     }
     if t.kind == TokKind.Dollar {
         e.pos += 1;
-        isize idx = m_trunc(e.get_num(eval_unary(e))) as isize;
-        TokKind op = e.peek().kind;
+        isize idx = if e.peek_kind() == TokKind.Num {
+            f64 x = e.peek().num;
+            e.pos += 1;
+            m_trunc(x) as isize
+        } else { m_trunc(e.get_num(eval_unary(e))) as isize };
+        TokKind op = e.peek_kind();
         if op == TokKind.PlusPlus || op == TokKind.MinusMinus {
             e.pos += 1;
             Val cur = e.get_field(idx);
@@ -1264,17 +1341,30 @@ fn Val eval_primary(*Env e) {
             return e.get_arr(name, k.view());
         }
         e.pos += 1;
-        TokKind op = e.peek().kind;
+        TokKind op = e.peek_kind();
         if op == TokKind.PlusPlus || op == TokKind.MinusMinus {
             e.pos += 1;
+            f64 delta = if (op == TokKind.PlusPlus) 1.0 else -1.0;
+            if !e.is_builtin_var(name) {
+                *Val slot = e.var_slot(name);
+                f64 cn = e.get_num(*slot);
+                *slot = v_num(cn + delta);
+                return v_num(cn);
+            }
             Val cur = e.get_var(name);
             f64 cn = e.get_num(cur);
-            e.set_var(name, v_num(cn + if (op == TokKind.PlusPlus) 1.0 else -1.0));
+            e.set_var(name, v_num(cn + delta));
             return v_num(cn);
         }
         if is_assign_op(op) {
             e.pos += 1;
             Val rhs = eval_expr(e);
+            if !e.is_builtin_var(name) {
+                *Val slot = e.var_slot(name);
+                Val nv = e.persist(apply_assign(e, op, *slot, rhs));
+                *slot = nv;
+                return nv;
+            }
             Val nv = apply_assign(e, op, e.get_var(name), rhs);
             e.set_var(name, nv);
             return nv;
@@ -1285,7 +1375,7 @@ fn Val eval_primary(*Env e) {
 }
 
 fn Val eval_unary(*Env e) {
-    TokKind k = e.peek().kind;
+    TokKind k = e.peek_kind();
     if k == TokKind.Minus {
         e.pos += 1;
         return v_num(-e.get_num(eval_unary(e)));
@@ -1333,7 +1423,7 @@ fn Val eval_pow(*Env e) {
 fn Val eval_mul(*Env e) {
     Val lhs = eval_pow(e);
     while true {
-        TokKind k = e.peek().kind;
+        TokKind k = e.peek_kind();
         if (k != TokKind.Star && k != TokKind.Slash && k != TokKind.Percent)
             break;
         e.pos += 1;
@@ -1352,7 +1442,7 @@ fn Val eval_mul(*Env e) {
 fn Val eval_add(*Env e) {
     Val lhs = eval_mul(e);
     while true {
-        TokKind k = e.peek().kind;
+        TokKind k = e.peek_kind();
         if (k != TokKind.Plus && k != TokKind.Minus)
             break;
         e.pos += 1;
@@ -1370,7 +1460,7 @@ fn bool starts_concat(TokKind k) {
 
 fn Val eval_concat(*Env e) {
     Val lhs = eval_add(e);
-    while starts_concat(e.peek().kind) {
+    while starts_concat(e.peek_kind()) {
         Val rhs = eval_add(e);
         String s;
         s.append(e.get_str(lhs));
@@ -1382,7 +1472,7 @@ fn Val eval_concat(*Env e) {
 
 fn Val eval_cmp(*Env e, bool allow_gt) {
     Val lhs = eval_concat(e);
-    TokKind k = e.peek().kind;
+    TokKind k = e.peek_kind();
     if k == TokKind.EqEq || k == TokKind.BangEq || k == TokKind.Lt || k == TokKind.Le ||
             k == TokKind.Ge || (allow_gt && k == TokKind.Gt) {
         e.pos += 1;
@@ -1406,14 +1496,14 @@ fn Val eval_cmp(*Env e, bool allow_gt) {
     }
     if k == TokKind.Tilde || k == TokKind.BangTilde {
         e.pos += 1;
-        Str pat;
+        String pat_buf;
         if e.peek().kind == TokKind.Regex {
-            pat = e.tok_str(e.peek());
+            pat_buf.append(e.tok_str(e.peek()));
             e.pos += 1;
         } else {
-            pat = e.get_str(eval_concat(e));
+            pat_buf.append(e.get_str(eval_concat(e)));
         }
-        bool m = regex_match(e.get_str(lhs), pat);
+        bool m = regex_match(e.get_str(lhs), pat_buf.view());
         if (k == TokKind.BangTilde)
             m = !m;
         return v_num(if (m) 1.0 else 0.0);
@@ -1673,11 +1763,10 @@ fn exec_stmt(*Env e) {
                 nk == TokKind.Gt || nk == TokKind.Append {
             line.append(e.get_str(e.rec));
         } else {
-            Str ofsv = e.get_str(e.ofs);
             bool first = true;
             while true {
                 if (!first)
-                    line.append(ofsv);
+                    line.append(e.get_str(e.ofs));
                 first = false;
                 line.append(e.get_str(eval_print_expr(e)));
                 if (!e.eat(TokKind.Comma))
@@ -1700,8 +1789,9 @@ fn exec_stmt(*Env e) {
         }
         i64 rfd = parse_redir(e);
         if !args.empty() {
+            String fmt_buf(e.get_str(*args.at(0)));
             String out;
-            format_printf(e, e.get_str(*args.at(0)), &args, 1, &out);
+            format_printf(e, fmt_buf.view(), &args, 1, &out);
             write_out(e, rfd, out.view());
         }
         return;
