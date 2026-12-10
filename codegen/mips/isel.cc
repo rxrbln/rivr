@@ -43,11 +43,11 @@ void li(Vec<MInst>& out, u32 rd, i64 v, bool w64) {
 }
 
 struct Sel : ISel {
-  bool w64, be, r2;
+  bool w64, be, r1, r2;
   bool pic;
   u32 base = 0;  // pic: the function's address, t9 at its entry
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool n64, bool bigEndian, bool rev2, bool p)
-      : ISel(m, fn, out), w64(n64), be(bigEndian), r2(rev2), pic(p) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool n64, bool bigEndian, bool rev1, bool rev2, bool p)
+      : ISel(m, fn, out), w64(n64), be(bigEndian), r1(rev1), r2(rev2), pic(p) {}
   // the address operand of pic addresses and calls
   void addBase(MInst& m) {
     if (!pic)
@@ -211,6 +211,8 @@ struct Sel : ISel {
       const MInst& m = cb->insts[k];
       if (m.flags & MF_DBG)
         continue;
+      if (m.op == MUL)
+        return false;
       if (m.op >= MULT && m.op <= DIVU) {
         bool mul = op <= MULTU && m.op <= MULTU;
         bool same = (m.r[2] == a && m.r[3] == b) || (mul && m.r[2] == b && m.r[3] == a);
@@ -262,7 +264,7 @@ struct Sel : ISel {
       put(mMV(d, a));
       return;
     }
-    if (r2 && w64 && n <= 32) {
+    if (r2 && n <= 32 && (w64 || n > 16)) {
       put(mI(DEXT, d, a, n << 8));
       return;
     }
@@ -391,10 +393,10 @@ struct Sel : ISel {
     put(m);
   }
 
-  // n64 (FT_MADD): msub takes a negated addend, nmadd and nmsub negate the
-  // rounded sum, which signed zeros (c - a * b) do not permit for a negated product
-  u32 fmaNegs(u8 ty) override { return w64 ? 2 : 0; }
-  bool fmaNegSum(u8 ty) override { return w64; }
+  // MIPS IV / MIPS32r2 (FT_MADD): msub takes a negated addend, nmadd and nmsub
+  // negate the rounded sum, which signed zeros (c - a * b) do not permit for a negated product
+  u32 fmaNegs(u8 ty) override { return w64 || r2 ? 2 : 0; }
+  bool fmaNegSum(u8 ty) override { return w64 || r2; }
   void madd(Inst* d, Inst* f, bool negSum) {
     u32 neg = 0, ra = reg(fmaArg(f, 0, neg)), rb = reg(fmaArg(f, 1, neg)), rc = reg(fmaArg(f, 2, neg));
     MInst m = mR((u16)(FMADD + (negSum ? 2 : 0) + (neg >> 1)), v(d), ra, rb);
@@ -405,7 +407,23 @@ struct Sel : ISel {
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
-  bool foldsSelect(Inst* c) override { return w64 && isCmp(c->op); }
+  bool foldsSelect(Inst* c) override { return (w64 || r1) && isCmp(c->op); }
+  bool insertOk(const Insert& r) override {
+    return r2 && r.bits == W() && (r.y || !r.k) && (!r.off || (r.off < 32 && r.width <= 32 && r.off + r.width <= W()));
+  }
+  void insert(Inst* i, const Insert& r) {
+    u32 s = r.y ? reg(r.y) : ZERO;
+    if (r.off) {
+      u32 t = newV();
+      put(mI(DEXT, t, s, r.off | r.width << 8));
+      s = t;
+    }
+    u32 d = v(i);
+    put(mMV(d, reg(r.x)));
+    MInst m = mR(DINS, d, s, d);
+    m.imm = r.lsb | r.width << 8;
+    put(m);
+  }
   MInst br2(u16 op, u32 a, u32 b, u32 blk) {
     MInst m = mP(op);
     m.nu = 2;
@@ -810,8 +828,18 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst *a = i->args.n > 0 ? i->args[0] : nullptr, *x;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u32 lsb, bw;
+    bool sgn;
+    if (r2 && bitField(i, W(), x, lsb, bw, sgn) && !sgn && lsb < 32 && bw <= 32 && lsb + bw <= W()) {
+      put(mI(DEXT, v(i), reg(x), lsb | bw << 8));
+      return;
+    }
+    if (const Insert* r = insertAt(i)) {
+      insert(i, *r);
+      return;
+    }
     switch (i->op) {
     case ::Op::Const:
     case ::Op::Slot:
@@ -874,6 +902,12 @@ struct Sel : ISel {
       }
       break;
     case ::Op::Mul:
+      if (r1 && (!w64 || mul32(i))) {
+        bool w = mul32(i);
+        put(mR(MUL, v(i), w ? sext32(a) : reg(a), w ? sext32(b) : reg(b)));
+        break;
+      }
+      [[fallthrough]];
     case ::Op::DivS:
     case ::Op::DivU:
     case ::Op::RemS:
@@ -940,6 +974,22 @@ struct Sel : ISel {
     case ::Op::RotL:
     case ::Op::RotR: rotate(i); break;
     case ::Op::Bswap: bswap(i); break;
+    case ::Op::Clz: {
+      u32 n = (u32)i->imm, ra = reg(a);
+      if (n == W() || (w64 && n == 32)) {
+        MInst m = mI(CLZ, v(i), w64 && n == 32 ? sext32(a) : ra, 0);
+        m.aux = n == 32;
+        put(m);
+      } else {
+        u32 t = newV(), c = newV();
+        put(mI(ANDI, t, ra, (1ll << n) - 1));
+        MInst m = mI(CLZ, c, t, 0);
+        m.aux = 1;
+        put(m);
+        put(mI(ADDIU, v(i), c, -(i64)(32 - n)));
+      }
+      break;
+    }
     case ::Op::Neg: put(mR(SUBU, v(i), ZERO, reg(a))); break;
     case ::Op::Not: put(mR(NOR, v(i), reg(a), ZERO)); break;
     case ::Op::Eq:
@@ -1043,7 +1093,7 @@ struct Sel : ISel {
 void MIPS::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // pic long jumps keep ra in t8
   ri.scratchFree[RC_INT] = pic ? 2 : 3;
-  Sel s(m, f, mf, w64, bigEndian, ext & EXT_R2, pic);
+  Sel s(m, f, mf, w64, bigEndian, ext & EXT_R1, ext & EXT_R2, pic);
   s.run();
   // pic: the function's address from t9, which calls set (the MIPS ABI's
   // convention), after P_ENTRY

@@ -72,8 +72,8 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
 | `arm` | 32-bit ARM, ARMv7-A (A32) with VFPv3-D16, little endian, optionally idiv, VFPv4 and NEON | AAPCS-VFP (`gnueabihf`), static ELF32, shared objects, JIT |
 | `alpha` | DEC Alpha, EV56 with BWX, optionally EV6's FIX, CIX, MVI | Linux Alpha (OSF/1 calling standard), static ELF, JIT |
-| `mips` | MIPS big endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
-| `mipsel` | MIPS little endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
+| `mips` | MIPS big endian, MIPS II with FPU, optionally MIPS32 / MIPS32r2 | o32, static ELF32, JIT |
+| `mipsel` | MIPS little endian, MIPS II with FPU, optionally MIPS32 / MIPS32r2 | o32, static ELF32, JIT |
 | `mips64` | MIPS 64 big endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `mips64el` | MIPS 64 little endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `sparc` | SPARC V7, 32-bit big endian, register windows, optionally V8's multiply and divide (`--cpu +v8`) or V8+ (V9 instructions, `--cpu +v8plus`, the UltraSPARC models) | SysV SPARC ABI (V8+: SCD 2.4), static ELF32 |

@@ -984,6 +984,8 @@ static const CpuModel models[] = {
     {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd", true, 8, 0, true, p8, 0, 0, 0, false, false, 0},
     {"power10", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd,isa3", true, 8, 0, false, p10, 0, 0, 0, false, false, 0},
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
+    {"mips32", "mips mipsel", "r1,pref", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
+    {"mips32r2", "mips mipsel", "r2,pref", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"armv6", "arm", "", false, 1, 0, false, a11, 0, 0, 0, false, false, 0},

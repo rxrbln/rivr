@@ -89,6 +89,8 @@ static const char* names[] = {
     "movt",
     "syscall",
     "pref",
+    "mul",
+    "clz",
     "rotr",
     "rotrv",
     "rotr32",
@@ -99,6 +101,7 @@ static const char* names[] = {
     "dsbh",
     "dshd",
     "dext",
+    "dins",
     "move",
     "mov.d",
     "la",
@@ -204,18 +207,27 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
 }
 
-// MIPS32r2 and MIPS64r2: rotates, byte swaps within halfwords, sign
-// extension of bytes and halfwords, bit field extraction; on n64 MIPS IV's
-// pref for the -O3 prefetching (the R10000 model's)
+// MIPS32r1/r2 and MIPS64r1/r2: r1 adds 3-register mul, clz, conditional moves
+// and hardware FPU interlocks; r2 adds rotates, byte swaps, seb/seh, ext/ins,
+// FP madd and indexed FP loads; pref enables -O3 prefetching
 bool MIPS::enableExt(std::string_view n) {
-  if (w64 && (n == "all" || n == "pref"))
+  if (n == "all" || n == "pref")
     features |= FT_PREFETCH;
   if (n == "pref")
-    return w64;
+    return true;
+  if (n == "r1") {
+    ext |= EXT_R1;
+    features |= FT_SELECT | FT_CLZ;
+    if (!(ext & EXT_R2))
+      elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x60000000u : 0x50000000u);  // EF_MIPS_ARCH_64, 32
+    return true;
+  }
   if (n != "all" && n != "r2")
     return false;
-  ext |= EXT_R2;
-  features |= FT_ROT32 | FT_BSWAP | (w64 ? (u32)FT_ROT64 : 0u);
+  ext |= EXT_R1 | EXT_R2;
+  features |= FT_ROT32 | FT_BSWAP | FT_SELECT | FT_CLZ | FT_MADD | FT_INDEXED | (w64 ? (u32)FT_ROT64 : 0u);
+  addr.index(1);
+  addr.fpIndex = true;
   elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x80000000u : 0x70000000u);  // EF_MIPS_ARCH_64R2, 32R2
   return true;
 }
@@ -304,6 +316,8 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
   case DSBH:
   case DSHD:
   case DEXT:
+  case DINS:
+  case CLZ:
   case MFHI:
   case MFLO:
   case MTC1:
@@ -328,6 +342,7 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
   case ROTRV32:
     s.cls = OC_SHIFT;
     break;
+  case MUL: s.cls = OC_MUL; break;
   case MULT:
   case MULTU: s.cls = w64 && !m.aux ? OC_MUL64 : OC_MUL; break;
   case DIV:
@@ -511,7 +526,7 @@ const u32 FCC = NPHYS - 1;  // FCC0 as a register of the delay slot filler
 u32 MIPS::hazard(const MInst* a, const MInst* b) {
   if ((!a || a->op == MFHI || a->op == MFLO) && (!b || hiloW(*b)))
     return 2;
-  if (w64)
+  if (w64 || (ext & EXT_R1))
     return 0;
   if (!b)
     return a->op == MFC1 || a->op == MTC1 || a->op == FCMP ? 1 : 0;
@@ -602,7 +617,7 @@ struct MipsEmitter : Emitter {
   bool xfer(const MInst& m) { return isJump(m) || isCondBr(m) || (m.op >= P_JR && m.op <= P_RET); }
   u8 delaySlot(const MInst& m) override {
     if (isCondBr(m))
-      return FILL_BEFORE | FILL_FALL | (T.ext & EXT_R2 ? 0 : FILL_TARGET | FILL_TAKEN);
+      return FILL_BEFORE | FILL_FALL | (T.ext & EXT_R1 ? 0 : FILL_TARGET | FILL_TAKEN);
     if (isJump(m))
       return FILL_BEFORE | FILL_TARGET;
     return xfer(m) ? FILL_BEFORE : 0;
@@ -842,7 +857,7 @@ struct MipsEmitter : Emitter {
       bool inv = im & 0x20;
       fcmp(m, m.r[1], m.r[2]);
       b32(itype(9, 0, d, 1));
-      if (w64) {
+      if (w64 || (T.ext & EXT_R1)) {
         b32(rtype(0, inv ? 1 : 0, d, 0, 0x01));
         break;
       }
@@ -875,6 +890,8 @@ struct MipsEmitter : Emitter {
       nop();
       b32(rtype(0, V0, V0, 0, w64 ? 0x2f : 0x23));
       break;
+    case MUL: b32(28u << 26 | a << 21 | b << 16 | d << 11 | 2); break;
+    case CLZ: b32(28u << 26 | a << 21 | d << 16 | d << 11 | (w64 && !m.aux ? 0x24 : 0x20)); break;
     case ROTR: {
       u32 s = (u32)im;
       if (!w64)
@@ -895,6 +912,17 @@ struct MipsEmitter : Emitter {
     case DEXT: {
       u32 pos = (u32)im & 0xff, size = (u32)(im >> 8) & 0xff;
       b32(31u << 26 | a << 21 | d << 16 | (size - 1) << 11 | pos << 6 | (w64 ? 3 : 0));
+      break;
+    }
+    // ins / dins / dinsm / dinsu rt, rs, pos, size: msb = pos + size - 1
+    case DINS: {
+      u32 pos = (u32)im & 0xff, size = (u32)(im >> 8) & 0xff, msb = pos + size - 1;
+      if (!w64)
+        b32(31u << 26 | a << 21 | d << 16 | msb << 11 | pos << 6 | 4);
+      else if (pos >= 32)
+        b32(31u << 26 | a << 21 | d << 16 | (msb - 32) << 11 | (pos - 32) << 6 | 6);
+      else
+        b32(31u << 26 | a << 21 | d << 16 | (msb >= 32 ? (msb - 32) << 11 | pos << 6 | 5 : msb << 11 | pos << 6 | 7));
       break;
     }
     case P_MV: b32(rtype(a, 0, d, 0, 0x25)); break;

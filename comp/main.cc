@@ -70,7 +70,7 @@ static void usage() {
           "                list scheduling for them: i386 i486, i586, i686, k6, atom, bulldozer;\n"
           "                x86-64 atom, bulldozer, x86-64-v2, x86-64-v3, x86-64-v4; arm64 armv8.2,\n"
           "                armv9; ppc 603, 7400; ppc64* power4, 970, power6, e5500, e6500, cell,\n"
-          "                power8, power10; mips, mipsel r4000; mips* r10000; rv64 generic, rva23;\n"
+          "                power8, power10; mips, mipsel r4000, mips32, mips32r2; mips* r10000; rv64 generic, rva23;\n"
           "                arm armv7; sparc ultrasparc, ultrasparc3; sparc64 ultrasparc,\n"
           "                ultrasparc3, niagara4; alpha ev5, ev6; hppa* pa8000.\n"
           "                Without --cpu sparc and sparc64 are scheduled for ultrasparc3,\n"

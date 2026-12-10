@@ -959,36 +959,44 @@ them, on every 64-bit target (RISC-V's `addiw` likewise).
 ### MIPS
 
 On a Creator CI20 (Ingenic JZ4780, dual-core XBurst V4.15 MIPS32r2, 1.2 GHz,
-64 KiB L1i/L1d per core, 256 KiB L2, `mipsel` o32, Linux 7.3.5-t2), master
-`e9513e9`, `gcc (T2) 16.2.0`, `REMOTE=user@192.168.1.248 BENCH_OPT="-O2 --cpu +r2" RUNS=20000000 make bench`
-(best of 2; `linpack` best of 5 on CPU 0). Levels: gcc's default is
-`-mabi=32 -march=mips32r2 -mel -mhard-float`, matched by rivr `--target mipsel -O2 --cpu +r2`
-(rivr's o32 baseline is MIPS II; `--cpu +r2` currently adds `rotr`/`rotrv`, `wsbh`, `seb`/`seh`):
+64 KiB L1i/L1d per core, 256 KiB L2, `mipsel` o32, Linux 7.3.5-t2), `gcc (T2) 16.2.0`,
+`REMOTE=user@192.168.1.248 RUNS=20000000 make bench` (best of 2; `linpack` best
+of 5). Levels: gcc's default is `-mabi=32 -march=mips32r2 -mel -mhard-float`,
+matched by rivr `--target mipsel -O2 --cpu mips32r2` (rivr's o32 baseline is
+MIPS II; `--cpu mips32` / `+r1` adds `mul`, `clz`, `movz`/`movn`/`movf`/`movt`,
+`pref` and hardware FPU interlocks; `--cpu mips32r2` / `+r2` adds `rotr`/`rotrv`,
+`wsbh`, `seb`/`seh`, `ext`/`ins`, FP `madd`/`msub` and indexed FP loads/stores):
 
-| benchmark | rivr `-O2 --cpu +r2` | gcc `-O2` | gcc `-O3` native | vs gcc `-O2` |
-|---|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 17.8 (blocks 18.2) | 16.0 | — | 1.11x (1.14x) |
-| Dhrystone (DMIPS) | 5203 | 1652 | — | 3.15x |
-| UTF-8 ascii / count / lead (MB/s) | 116 / 160 / 101 | 116 / 116 / 89 | 116 / 116 / 183 | 1.00x / 1.38x / 1.13x |
-| UTF-8 latin1 / valid-a / valid-m (MB/s) | 121 / 116 / 60 | 99 / 116 / 65 | 100 / 116 / 68 | 1.22x / 1.00x / 0.92x |
-| Adler-32 bytes / sums (MB/s) | 158 / 81 | 144 / 116 | 144 / 116 | 1.10x / 0.70x |
-| image rgba-y / planar-y / ycbcr (Mpixel/s) | 32 / 27 / 13 | 36 / 36 / 19 | 36 / 36 / 19 | 0.89x / 0.75x / 0.68x |
-| image blend / adds / thresh (Mpixel/s) | 28 / 61 / 93 | 37 / 56 / 94 | 37 / 56 / 93 | 0.76x / 1.09x / 0.99x |
-| image blur / sobel (Mpixel/s) | 20 / 19 | 36 / 27 | 38 / 26 | 0.56x / 0.70x |
-| LINPACK 100 / 100-u (MFLOPS) | 54 / 54 | 51 / 53 | 51 / 53 | 1.06x / 1.02x |
-| LINPACK 500 / 500-u (MFLOPS) | 48 / 48 | 45 / 46 | 45 / 46 | 1.07x / 1.04x |
-| SciMark composite (MFLOPS) | 47 | 47 | 47 | 1.00x |
-| SciMark FFT / SOR / MC / sparse / LU | 37 / 81 / 28 / 40 / 49 | 38 / 78 / 29 / 41 / 48 | 38 / 81 / 28 / 41 / 48 | |
-| CoreMark workloads (iter/s) | 2155 | 2543 | 2568 | 0.85x |
-| Richards (ms, C++ `-O2`, lower is better) | 633.5 | 528.1 | 526.0 | 0.83x |
-| nn16 mv / mm / relu / gelu / softmax | 38 / 39 / 27 / 2 / 2 | n/a (no `_Float16`) | — | — |
+| benchmark | rivr `mips32` | rivr `mips32r2` | gcc `-O2` | gcc `-O3` native | `mips32r2` vs gcc `-O2` |
+|---|---:|---:|---:|---:|---:|
+| SHA-256 (MB/s) | 17.1 | 19.6 (blocks 19.3) | 15.5 | — | 1.27x |
+| Dhrystone (DMIPS) | 5261 | 5290 | 1652 | — | 3.20x |
+| UTF-8 ascii / count / lead (MB/s) | 113 / 250 / 101 | 114 / 255 / 99 | 116 / 116 / 89 | 116 / 116 / 183 | 0.98x / 2.20x / 1.11x |
+| UTF-8 latin1 / valid-a / valid-m (MB/s) | 119 / 113 / 60 | 121 / 114 / 58 | 99 / 116 / 65 | 100 / 116 / 68 | 1.22x / 0.98x / 0.89x |
+| Adler-32 bytes / sums (MB/s) | 238 / 143 | 240 / 143 | 144 / 116 | 144 / 116 | 1.67x / 1.23x |
+| image rgba-y / planar-y / ycbcr (Mpixel/s) | 33 / 31 / 19 | 33 / 30 / 19 | 36 / 36 / 19 | 36 / 36 / 19 | 0.92x / 0.83x / 1.00x |
+| image blend / adds / thresh (Mpixel/s) | 38 / 66 / 95 | 37 / 67 / 94 | 37 / 56 / 94 | 37 / 56 / 93 | 1.00x / 1.20x / 1.00x |
+| image blur / sobel (Mpixel/s) | 21 / 25 | 21 / 25 | 36 / 27 | 38 / 26 | 0.58x / 0.93x |
+| LINPACK 100 / 100-u (MFLOPS) | 53 / 53 | 52 / 51 | 51 / 53 | 51 / 53 | 1.02x / 0.96x |
+| LINPACK 500 / 500-u (MFLOPS) | 48 / 48 | 46 / 47 | 45 / 46 | 45 / 46 | 1.02x / 1.02x |
+| SciMark composite (MFLOPS) | 51 | 51 | 47 | 47 | 1.09x |
+| SciMark FFT / SOR / MC / sparse / LU | 41 / 85 / 35 / 44 / 52 | 39 / 84 / 34 / 45 / 50 | 38 / 78 / 29 / 41 / 48 | 38 / 81 / 28 / 41 / 48 | |
+| CoreMark workloads (iter/s) | 2466 | 2474 | 2543 | 2568 | 0.97x |
+| Richards (ms, C++ `-O2`, lower is better) | 623.2 | 624.9 | 528.1 | 526.0 | 0.85x |
+| nn16 mv / mm / relu / gelu / softmax | 36 / 39 / 29 / 2 / 2 | 37 / 39 / 29 / 2 / 2 | n/a (no `_Float16`) | — | — |
 
-Remaining gaps on o32 `+r2` (image, CoreMark, Richards) come from MIPS32r1/r2
-instructions not yet enabled on o32 (`mul rd, rs, rt` instead of `mult`+`mflo`,
-`movz`/`movn` conditional moves currently gated on n64, `clz`/`ext`/`pref`),
-unfolded global `%lo(sym)` offsets (`lui`+`addiu`+`lw 0($r)`), unfilled branch
-delay-slot `nop`s (4.6% in CoreMark, 6.2% in Richards), and `i64` counters in
-`lib/richards.rv` vs 32-bit `long` in `tests/bench/richardsk.cpp`.
+Enabling the full MIPS32r1/r2 instruction set (`mul`, `clz`, `movz`/`movn`,
+`movf`/`movt`, `ext`/`ins`, FP `madd`/`msub`, indexed FP loads, and removing
+MIPS II FPU hazard `nop`s) and the `mips32` / `mips32r2` models over the
+earlier `+r2` baseline (`e9513e9`): SHA-256 17.8 to **19.6 MB/s** (+10.1%,
+1.27x gcc), UTF-8 count 160 to **255 MB/s** (+59.4%, 2.20x gcc), Adler-32
+bytes / sums 158 / 81 to **240 / 143 MB/s** (+51.9% / +76.5%, 1.67x / 1.23x
+gcc), image ycbcr 13 to **19** (+46.2%), blend 28 to **37–38** (+32–36%),
+sobel 19 to **25** (+31.6%), SciMark composite 47 to **51 MFLOPS** (+8.5%,
+1.09x gcc), CoreMark 2155 to **2474 iter/s** (+14.8%, 0.97x gcc). Remaining
+gaps on Richards and blur are unfolded global `%lo(sym)` offsets
+(`lui`+`addiu`+`lw 0($r)`), unfilled branch delay-slot `nop`s, and `i64`
+counters in `lib/richards.rv` vs 32-bit `long` in `tests/bench/richardsk.cpp`.
 
 ### i386
 

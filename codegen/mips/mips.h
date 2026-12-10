@@ -109,6 +109,8 @@ enum Op : u16 {
   SYSCALL,  // aux = arguments; -errno on errors
   PREF,     // base, imm; aux = hint (MIPS IV: 0 load, 1 store)
   // MIPS32r2 / MIPS64r2 (--cpu +r2)
+  MUL,  // d, a, b: 32-bit GPR product (no HI/LO)
+  CLZ,  // d, a; aux = 1 for 32-bit clz on n64
   ROTR,
   ROTRV,
   ROTR32,
@@ -119,6 +121,7 @@ enum Op : u16 {
   DSBH,
   DSHD,  // d, a
   DEXT,  // d, a, imm = pos | size << 8 (n64; ext on o32)
+  DINS,  // d, a, d, imm = pos | size << 8 (n64; ins on o32)
   P_MV,
   P_FMV,
   P_LA,
@@ -146,7 +149,8 @@ enum Cond : u8 { C_EQ = 2,
 enum RelKind : u16 { REL_26,
                      REL_ABS,
                      REL_PCHL };  // jal; the address by lui, addiu (n64: 6 instructions)
-enum Ext : u32 { EXT_R2 = 1u << 0 };
+enum Ext : u32 { EXT_R1 = 1u << 0,
+                 EXT_R2 = 1u << 1 };
 
 inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 inline bool fitsU16(i64 v) { return v >= 0 && v <= 0xffff; }
