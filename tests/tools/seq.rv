@@ -160,6 +160,105 @@ fn isize measure_float(f64 x, isize prec) {
     s.n
 }
 
+const isize OUT_CAP = 65536;
+const isize NUM_CAP = 32;
+
+fn seq_fast_inc1(i64 first, i64 last, *u8 sep, isize sep_len, bool equal_width) {
+    [OUT_CAP]u8 out;
+    [NUM_CAP]u8 num;
+    isize start = NUM_CAP;
+    u64 u = first as u64;
+    if u == 0 {
+        start -= 1;
+        num[start] = '0';
+    } else {
+        while u > 0 {
+            start -= 1;
+            num[start] = ('0' as u64 + u % 10) as u8;
+            u /= 10;
+        }
+    }
+    if equal_width {
+        isize target = NUM_CAP - int_width(last);
+        while start > target {
+            start -= 1;
+            num[start] = '0';
+        }
+    }
+    isize len = NUM_CAP - start;
+    isize opos = 0;
+    isize limit = OUT_CAP - NUM_CAP - sep_len - 2;
+    i64 werr = 0;
+
+    if sep_len == 1 {
+        u8 s0 = sep[0];
+        for (i64 v = first;; v += 1) {
+            for (isize k = 0; k < len; k += 1)
+                out[opos + k] = num[start + k];
+            opos += len;
+            if v == last {
+                out[opos] = '\n';
+                opos += 1;
+                break;
+            }
+            out[opos] = s0;
+            opos += 1;
+            if opos >= limit {
+                write_all(1, &out[0], opos, &werr);
+                opos = 0;
+            }
+            if num[NUM_CAP - 1] < '9' {
+                num[NUM_CAP - 1] += 1;
+            } else {
+                isize d = NUM_CAP - 1;
+                while d >= start && num[d] == '9' {
+                    num[d] = '0';
+                    d -= 1;
+                }
+                if d < start {
+                    start -= 1;
+                    num[start] = '1';
+                    len += 1;
+                } else {
+                    num[d] += 1;
+                }
+            }
+        }
+    } else {
+        for (i64 v = first;; v += 1) {
+            for (isize k = 0; k < len; k += 1)
+                out[opos + k] = num[start + k];
+            opos += len;
+            if v == last {
+                out[opos] = '\n';
+                opos += 1;
+                break;
+            }
+            for (isize k = 0; k < sep_len; k += 1)
+                out[opos + k] = sep[k];
+            opos += sep_len;
+            if opos >= limit {
+                write_all(1, &out[0], opos, &werr);
+                opos = 0;
+            }
+            isize d = NUM_CAP - 1;
+            while d >= start && num[d] == '9' {
+                num[d] = '0';
+                d -= 1;
+            }
+            if d < start {
+                start -= 1;
+                num[start] = '1';
+                len += 1;
+            } else {
+                num[d] += 1;
+            }
+        }
+    }
+    if (opos > 0)
+        write_all(1, &out[0], opos, &werr);
+}
+
 fn isize main(isize argc, **u8 argv) {
     *u8 sep = "\n";
     *u8 fmt = null;
@@ -283,6 +382,10 @@ fn isize main(isize argc, **u8 argv) {
     if int_first && int_incr && int_last && fmt == null {
         if ((i_incr > 0 && i_first > i_last) || (i_incr < 0 && i_first < i_last))
             return 0;
+        if i_incr == 1 && i_first >= 0 && sep_len <= 1024 {
+            seq_fast_inc1(i_first, i_last, sep, sep_len, equal_width);
+            return 0;
+        }
         isize w = 0;
         if equal_width {
             i64 steps = (i_last - i_first) / i_incr;

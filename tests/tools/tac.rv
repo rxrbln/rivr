@@ -29,7 +29,101 @@ struct Rec {
     isize start, len;
 }
 
+const isize CHUNK = 65536;
+
+fn bool read_full(i64 fd, *u8 dst, isize n, *i64 err) {
+    isize got = 0;
+    while got < n {
+        i64 r = read(fd, &dst[got], (n - got) as i64);
+        if r < 0 {
+            if (r == -4)
+                continue;
+            *err = r;
+            return false;
+        }
+        if (r == 0)
+            break;
+        got += r as isize;
+    }
+    true
+}
+
+fn bool tac_seekable(*Writer w, i64 fd, *u8 name, i64 fsize) {
+    if (fsize == 0)
+        return true;
+    [CHUNK]u8 buf;
+    String carry;
+    i64 pos = fsize;
+    bool first_chunk = true;
+
+    while pos > 0 {
+        isize n = if (pos > CHUNK as i64) CHUNK else pos as isize;
+        pos -= n as i64;
+        if lseek(fd, pos, SEEK_SET) < 0 {
+            fprintf(2, "tac: %s: seek error\n", name);
+            return false;
+        }
+        i64 rerr = 0;
+        if !read_full(fd, &buf[0], n, &rerr) {
+            fprintf(2, "tac: %s: %s\n", name, strerror(rerr));
+            return false;
+        }
+
+        isize end = n;
+        isize scan = n - 1;
+        if first_chunk {
+            first_chunk = false;
+            if (n > 0 && buf[n - 1] == '\n')
+                scan = n - 2;
+        }
+
+        while scan >= 0 {
+            Str prefix(&buf[0], scan + 1);
+            isize nl = prefix.rfind_byte('\n');
+            if (nl < 0)
+                break;
+            isize rec_start = nl + 1;
+            if (end > rec_start)
+                w.put(&buf[rec_start], end - rec_start);
+            if carry.len() > 0 {
+                w.put(carry.view());
+                carry.clear();
+            }
+            end = rec_start;
+            scan = nl - 1;
+        }
+
+        if pos == 0 {
+            if (end > 0)
+                w.put(&buf[0], end);
+            if carry.len() > 0 {
+                w.put(carry.view());
+                carry.clear();
+            }
+        } else if end > 0 {
+            if carry.len() == 0 {
+                carry.append(&buf[0], end);
+            } else {
+                String merged;
+                merged.append(&buf[0], end);
+                merged.append(carry.view());
+                carry.clear();
+                carry.append(merged.view());
+            }
+        }
+    }
+    true
+}
+
 fn bool tac_fd(*Writer w, i64 fd, *u8 name, Str sep, bool before) {
+    if !before && sep.n == 1 && sep.p[0] == '\n' {
+        i64 cur = lseek(fd, 0, SEEK_CUR);
+        if cur == 0 {
+            i64 fsize = lseek(fd, 0, SEEK_END);
+            if (fsize >= 0)
+                return tac_seekable(w, fd, name, fsize);
+        }
+    }
     Reader r(fd);
     String data;
     if !r.read_all(&data) {

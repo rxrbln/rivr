@@ -13,15 +13,25 @@ import std.errno;
 // POSIX CRC-32 polynomial (IEEE 802.3, MSB-first)
 const u32 POLY = 0x04c11db7;
 
-[256]u32 crc_tab;
+[8][256]u32 crc_tab;
 
 fn init_crc_tab() {
-    for (u32 i = 0; i < countof(crc_tab); i += 1) {
+    for (u32 i = 0; i < countof(crc_tab[0]); i += 1) {
         u32 c = i << 24;
         for (isize b = 0; b < 8; b += 1)
             c = if ((c & (1 << 31)) != 0) (c << 1) ^ POLY else c << 1;
-        crc_tab[i] = c;
+        crc_tab[0][i] = c;
     }
+    for (isize t = 1; t < countof(crc_tab); t += 1) {
+        for (isize i = 0; i < countof(crc_tab[0]); i += 1) {
+            u32 prev = crc_tab[t - 1][i];
+            crc_tab[t][i] = (prev << 8) ^ crc_tab[0][prev >> 24];
+        }
+    }
+}
+
+fn u32 load_be32(*u8 p) {
+    (p[0] as u32 << 24) | (p[1] as u32 << 16) | (p[2] as u32 << 8) | p[3] as u32
 }
 
 fn bool cksum_fd(*Writer w, i64 fd, *u8 name, bool show_name) {
@@ -32,8 +42,20 @@ fn bool cksum_fd(*Writer w, i64 fd, *u8 name, bool show_name) {
 
     while r.chunk(&blk) {
         bytes += blk.n as u64;
-        for (isize i = 0; i < blk.n; i += 1)
-            crc = (crc << 8) ^ crc_tab[((crc >> 24) ^ blk.p[i] as u32) & 0xff];
+        isize i = 0;
+        while i + 8 <= blk.n {
+            u32 w0 = load_be32(&blk.p[i]) ^ crc;
+            u32 w1 = load_be32(&blk.p[i + 4]);
+            crc = crc_tab[7][w0 >> 24] ^ crc_tab[6][(w0 >> 16) & 0xff] ^
+                crc_tab[5][(w0 >> 8) & 0xff] ^ crc_tab[4][w0 & 0xff] ^ crc_tab[3][w1 >> 24] ^
+                crc_tab[2][(w1 >> 16) & 0xff] ^ crc_tab[1][(w1 >> 8) & 0xff] ^
+                crc_tab[0][w1 & 0xff];
+            i += 8;
+        }
+        while i < blk.n {
+            crc = (crc << 8) ^ crc_tab[0][((crc >> 24) ^ blk.p[i] as u32) & 0xff];
+            i += 1;
+        }
     }
     if r.err != 0 {
         fprintf(2, "cksum: %s: %s\n", name, strerror(r.err));
@@ -43,7 +65,7 @@ fn bool cksum_fd(*Writer w, i64 fd, *u8 name, bool show_name) {
     // POSIX appends the octet count, least-significant octet first
     u64 len = bytes;
     while len != 0 {
-        crc = (crc << 8) ^ crc_tab[((crc >> 24) ^ (len as u32 & 0xff)) & 0xff];
+        crc = (crc << 8) ^ crc_tab[0][((crc >> 24) ^ (len as u32 & 0xff)) & 0xff];
         len >>= 8;
     }
     crc = ~crc;

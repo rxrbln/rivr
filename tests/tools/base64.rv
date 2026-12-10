@@ -27,27 +27,40 @@ const []Opt OPTS = [
     "wrap encoded lines after COLS character (default 76).\nUse 0 to disable line wrapping" },
 ];
 
-fn i32 dec_val(u8 c) {
-    if (c >= 'A' && c <= 'Z')
-        return (c - 'A') as i32;
-    if (c >= 'a' && c <= 'z')
-        return (c - 'a' + 26) as i32;
-    if (c >= '0' && c <= '9')
-        return (c - '0' + 52) as i32;
-    if (c == '+')
-        return 62;
-    if (c == '/')
-        return 63;
-    -1
+const isize OUT_CAP = 65536;
+
+[256]u8 dec_tab;
+
+fn init_dec_tab() {
+    for (isize i = 0; i < countof(dec_tab); i += 1)
+        dec_tab[i] = 66;
+    for (isize i = 0; i < 64; i += 1)
+        dec_tab[B64_ENC[i]] = i as u8;
+    dec_tab['\n'] = 64;
+    dec_tab['='] = 65;
 }
 
-fn emit_enc(*Writer w, u8 c, *isize col, isize wrap) {
-    w.byte(c);
-    if wrap > 0 {
-        *col += 1;
-        if *col >= wrap {
-            w.byte('\n');
-            *col = 0;
+fn flush_buf(*Writer w, *u8 buf, *isize pos) {
+    if *pos > 0 {
+        w.put(buf, *pos);
+        *pos = 0;
+    }
+}
+
+fn emit_quad(*Writer w, *u8 out, *isize opos, u8 c0, u8 c1, u8 c2, u8 c3, *isize col, isize wrap) {
+    if (*opos + 8 > OUT_CAP)
+        flush_buf(w, out, opos);
+    [4]u8 q = [c0, c1, c2, c3];
+    for (isize k = 0; k < 4; k += 1) {
+        out[*opos] = q[k];
+        *opos += 1;
+        if wrap > 0 {
+            *col += 1;
+            if *col >= wrap {
+                out[*opos] = '\n';
+                *opos += 1;
+                *col = 0;
+            }
         }
     }
 }
@@ -55,8 +68,11 @@ fn emit_enc(*Writer w, u8 c, *isize col, isize wrap) {
 fn bool encode_fd(*Writer w, i64 fd, *u8 name, isize wrap) {
     Reader r(fd);
     Str blk;
+    [OUT_CAP]u8 out;
     [3]u8 rem;
-    isize rlen = 0, col = 0;
+    isize opos = 0, rlen = 0, col = 0;
+    bool fast_lines = wrap > 0 && (wrap & 3) == 0 && wrap < sizeof(out);
+    isize line_in = if (fast_lines) (wrap >> 2) * 3 else 0;
 
     while r.chunk(&blk) {
         isize i = 0;
@@ -68,20 +84,60 @@ fn bool encode_fd(*Writer w, i64 fd, *u8 name, isize wrap) {
             }
             if rlen == 3 {
                 u32 v = (rem[0] as u32 << 16) | (rem[1] as u32 << 8) | rem[2] as u32;
-                emit_enc(w, B64_ENC[(v >> 18) & 63], &col, wrap);
-                emit_enc(w, B64_ENC[(v >> 12) & 63], &col, wrap);
-                emit_enc(w, B64_ENC[(v >> 6) & 63], &col, wrap);
-                emit_enc(w, B64_ENC[v & 63], &col, wrap);
+                emit_quad(w, &out[0], &opos, B64_ENC[(v >> 18) & 63], B64_ENC[(v >> 12) & 63],
+                    B64_ENC[(v >> 6) & 63], B64_ENC[v & 63], &col, wrap);
                 rlen = 0;
             }
         }
-        while i + 3 <= blk.n {
-            u32 v = (blk.p[i] as u32 << 16) | (blk.p[i + 1] as u32 << 8) | blk.p[i + 2] as u32;
-            emit_enc(w, B64_ENC[(v >> 18) & 63], &col, wrap);
-            emit_enc(w, B64_ENC[(v >> 12) & 63], &col, wrap);
-            emit_enc(w, B64_ENC[(v >> 6) & 63], &col, wrap);
-            emit_enc(w, B64_ENC[v & 63], &col, wrap);
-            i += 3;
+        if wrap == 0 {
+            while i + 3 <= blk.n {
+                if (opos + 4 > sizeof(out))
+                    flush_buf(w, &out[0], &opos);
+                isize n3 = min((blk.n - i) / 3, (sizeof(out) - opos) >> 2);
+                isize end = i + n3 * 3;
+                while i < end {
+                    u32 v = (blk.p[i] as u32 << 16) | (blk.p[i + 1] as u32 << 8) |
+                        blk.p[i + 2] as u32;
+                    out[opos] = B64_ENC[(v >> 18) & 63];
+                    out[opos + 1] = B64_ENC[(v >> 12) & 63];
+                    out[opos + 2] = B64_ENC[(v >> 6) & 63];
+                    out[opos + 3] = B64_ENC[v & 63];
+                    opos += 4;
+                    i += 3;
+                }
+            }
+        } else if fast_lines {
+            while i + 3 <= blk.n {
+                if col == 0 && i + line_in <= blk.n {
+                    if (opos + wrap + 1 > sizeof(out))
+                        flush_buf(w, &out[0], &opos);
+                    isize end = i + line_in;
+                    while i < end {
+                        u32 v = (blk.p[i] as u32 << 16) | (blk.p[i + 1] as u32 << 8) |
+                            blk.p[i + 2] as u32;
+                        out[opos] = B64_ENC[(v >> 18) & 63];
+                        out[opos + 1] = B64_ENC[(v >> 12) & 63];
+                        out[opos + 2] = B64_ENC[(v >> 6) & 63];
+                        out[opos + 3] = B64_ENC[v & 63];
+                        opos += 4;
+                        i += 3;
+                    }
+                    out[opos] = '\n';
+                    opos += 1;
+                    continue;
+                }
+                u32 v = (blk.p[i] as u32 << 16) | (blk.p[i + 1] as u32 << 8) | blk.p[i + 2] as u32;
+                emit_quad(w, &out[0], &opos, B64_ENC[(v >> 18) & 63], B64_ENC[(v >> 12) & 63],
+                    B64_ENC[(v >> 6) & 63], B64_ENC[v & 63], &col, wrap);
+                i += 3;
+            }
+        } else {
+            while i + 3 <= blk.n {
+                u32 v = (blk.p[i] as u32 << 16) | (blk.p[i + 1] as u32 << 8) | blk.p[i + 2] as u32;
+                emit_quad(w, &out[0], &opos, B64_ENC[(v >> 18) & 63], B64_ENC[(v >> 12) & 63],
+                    B64_ENC[(v >> 6) & 63], B64_ENC[v & 63], &col, wrap);
+                i += 3;
+            }
         }
         while i < blk.n {
             rem[rlen] = blk.p[i];
@@ -90,44 +146,79 @@ fn bool encode_fd(*Writer w, i64 fd, *u8 name, isize wrap) {
         }
     }
     if r.err != 0 {
+        flush_buf(w, &out[0], &opos);
         fprintf(2, "base64: %s: %s\n", name, strerror(r.err));
         return false;
     }
 
     if rlen == 1 {
         u32 v = rem[0] as u32 << 16;
-        emit_enc(w, B64_ENC[(v >> 18) & 63], &col, wrap);
-        emit_enc(w, B64_ENC[(v >> 12) & 63], &col, wrap);
-        emit_enc(w, '=', &col, wrap);
-        emit_enc(w, '=', &col, wrap);
+        emit_quad(w, &out[0], &opos, B64_ENC[(v >> 18) & 63], B64_ENC[(v >> 12) & 63], '=', '=',
+            &col, wrap);
     } else if rlen == 2 {
         u32 v = (rem[0] as u32 << 16) | (rem[1] as u32 << 8);
-        emit_enc(w, B64_ENC[(v >> 18) & 63], &col, wrap);
-        emit_enc(w, B64_ENC[(v >> 12) & 63], &col, wrap);
-        emit_enc(w, B64_ENC[(v >> 6) & 63], &col, wrap);
-        emit_enc(w, '=', &col, wrap);
+        emit_quad(w, &out[0], &opos, B64_ENC[(v >> 18) & 63], B64_ENC[(v >> 12) & 63],
+            B64_ENC[(v >> 6) & 63], '=', &col, wrap);
     }
-    if (wrap > 0 && col > 0)
-        w.byte('\n');
+    if wrap > 0 && col > 0 {
+        if (opos >= sizeof(out))
+            flush_buf(w, &out[0], &opos);
+        out[opos] = '\n';
+        opos += 1;
+    }
+    flush_buf(w, &out[0], &opos);
     true
 }
 
 fn bool decode_fd(*Writer w, i64 fd, *u8 name, bool ignore_garbage) {
+    init_dec_tab();
     Reader r(fd);
     Str blk;
-    [4]i32 quad;
-    isize qlen = 0, pad = 0;
+    [OUT_CAP]u8 out;
+    [4]u32 quad;
+    isize opos = 0, qlen = 0, pad = 0;
     bool ended = false;
 
     while r.chunk(&blk) {
-        for (isize i = 0; i < blk.n; i += 1) {
-            u8 c = blk.p[i];
-            if (c == '\n')
+        isize i = 0;
+        while i < blk.n {
+            if qlen == 0 && !ended {
+                while i + 4 <= blk.n {
+                    if (opos + 3 > sizeof(out))
+                        flush_buf(w, &out[0], &opos);
+                    while i + 4 <= blk.n && opos + 3 <= sizeof(out) {
+                        u8 d0 = dec_tab[blk.p[i]];
+                        u8 d1 = dec_tab[blk.p[i + 1]];
+                        u8 d2 = dec_tab[blk.p[i + 2]];
+                        u8 d3 = dec_tab[blk.p[i + 3]];
+                        if ((d0 | d1 | d2 | d3) >= 64)
+                            break;
+                        u32 v = (d0 as u32 << 18) | (d1 as u32 << 12) | (d2 as u32 << 6) |
+                            d3 as u32;
+                        out[opos] = (v >> 16) as u8;
+                        out[opos + 1] = (v >> 8) as u8;
+                        out[opos + 2] = v as u8;
+                        opos += 3;
+                        i += 4;
+                    }
+                    if i < blk.n && dec_tab[blk.p[i]] == 64 {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if (i >= blk.n)
+                    break;
+            }
+            u8 d = dec_tab[blk.p[i]];
+            i += 1;
+            if (d == 64)
                 continue;
-            if c == '=' {
+            if d == 65 {
                 if qlen < 2 || ended {
                     if (ignore_garbage)
                         continue;
+                    flush_buf(w, &out[0], &opos);
                     fprintf(2, "base64: invalid input\n");
                     return false;
                 }
@@ -135,54 +226,57 @@ fn bool decode_fd(*Writer w, i64 fd, *u8 name, bool ignore_garbage) {
                 qlen += 1;
                 pad += 1;
                 if qlen == 4 {
-                    u32 v = (quad[0] as u32 << 18) | (quad[1] as u32 << 12) |
-                        (quad[2] as u32 << 6) | quad[3] as u32;
-                    w.byte((v >> 16) as u8);
-                    if (pad == 1)
-                        w.byte((v >> 8) as u8);
+                    if (opos + 2 > sizeof(out))
+                        flush_buf(w, &out[0], &opos);
+                    u32 v = (quad[0] << 18) | (quad[1] << 12) | (quad[2] << 6) | quad[3];
+                    out[opos] = (v >> 16) as u8;
+                    opos += 1;
+                    if pad == 1 {
+                        out[opos] = (v >> 8) as u8;
+                        opos += 1;
+                    }
                     qlen = 0;
                     pad = 0;
                     ended = true;
                 }
                 continue;
             }
-            i32 d = dec_val(c);
-            if d < 0 {
+            if d >= 66 || ended || pad > 0 {
                 if (ignore_garbage)
                     continue;
+                flush_buf(w, &out[0], &opos);
                 fprintf(2, "base64: invalid input\n");
                 return false;
             }
-            if ended || pad > 0 {
-                if (ignore_garbage)
-                    continue;
-                fprintf(2, "base64: invalid input\n");
-                return false;
-            }
-            quad[qlen] = d;
+            quad[qlen] = d as u32;
             qlen += 1;
             if qlen == 4 {
-                u32 v = (quad[0] as u32 << 18) | (quad[1] as u32 << 12) | (quad[2] as u32 << 6) |
-                    quad[3] as u32;
-                w.byte((v >> 16) as u8);
-                w.byte((v >> 8) as u8);
-                w.byte(v as u8);
+                if (opos + 3 > sizeof(out))
+                    flush_buf(w, &out[0], &opos);
+                u32 v = (quad[0] << 18) | (quad[1] << 12) | (quad[2] << 6) | quad[3];
+                out[opos] = (v >> 16) as u8;
+                out[opos + 1] = (v >> 8) as u8;
+                out[opos + 2] = v as u8;
+                opos += 3;
                 qlen = 0;
             }
         }
     }
     if r.err != 0 {
+        flush_buf(w, &out[0], &opos);
         fprintf(2, "base64: %s: %s\n", name, strerror(r.err));
         return false;
     }
     if qlen != 0 {
         if pad > 0 || qlen == 1 {
             if !ignore_garbage {
+                flush_buf(w, &out[0], &opos);
                 fprintf(2, "base64: invalid input\n");
                 return false;
             }
         } else {
             if !ignore_garbage {
+                flush_buf(w, &out[0], &opos);
                 fprintf(2, "base64: invalid input\n");
                 return false;
             }
@@ -191,13 +285,18 @@ fn bool decode_fd(*Writer w, i64 fd, *u8 name, bool ignore_garbage) {
                 qlen += 1;
                 pad += 1;
             }
-            u32 v = (quad[0] as u32 << 18) | (quad[1] as u32 << 12) | (quad[2] as u32 << 6) |
-                quad[3] as u32;
-            w.byte((v >> 16) as u8);
-            if (pad == 1)
-                w.byte((v >> 8) as u8);
+            if (opos + 2 > sizeof(out))
+                flush_buf(w, &out[0], &opos);
+            u32 v = (quad[0] << 18) | (quad[1] << 12) | (quad[2] << 6) | quad[3];
+            out[opos] = (v >> 16) as u8;
+            opos += 1;
+            if pad == 1 {
+                out[opos] = (v >> 8) as u8;
+                opos += 1;
+            }
         }
     }
+    flush_buf(w, &out[0], &opos);
     true
 }
 
