@@ -1,0 +1,62 @@
+== @sub @empty @ascii.txt @utf8.txt @sh.script @py.script @raw.bin @link @pipe
+-- exit 0
+sub: directory
+empty: empty
+ascii.txt: ASCII text
+utf8.txt: UTF-8 text
+sh.script: sh script, ASCII text executable
+py.script: python3 script, ASCII text executable
+raw.bin: data
+link: symbolic link to ascii.txt
+pipe: fifo (named pipe)
+== -L @link
+-- exit 0
+link: ASCII text
+== -b @elf64_x86 @elf32_ppc @elf64_arm64 @elf64_rv
+-- exit 0
+ELF 64-bit LSB executable, x86-64
+ELF 32-bit MSB relocatable, PowerPC
+ELF 64-bit LSB shared object, AArch64
+ELF 64-bit LSB executable, RISC-V
+== -b @test.gz @test.zip @test.tar @test.cpio @test.bz2 @test.xz @test.zst @test.a
+-- exit 0
+gzip compressed data
+Zip archive data
+POSIX tar archive
+ASCII cpio archive (SVR4 with no CRC)
+bzip2 compressed data
+XZ compressed data
+Zstandard compressed data
+current ar archive
+== -b @test.png @test.jpg @test.gif @test.bmp @test.webp @test.pdf @test.sqlite @test.wasm @test.class @test.macho @test.exe
+-- exit 0
+PNG image data, 320 x 240
+JPEG image data
+GIF image data, version 89a, 16 x 16
+PC bitmap
+RIFF (little-endian) data, Web/P image
+PDF document
+SQLite 3.x database
+WebAssembly (wasm) binary module
+compiled Java class data
+Mach-O 64-bit little-endian
+DOS executable (MZ)
+== -i @sub @empty @ascii.txt @sh.script @raw.bin @link @elf64_x86 @test.png @test.gz @test.pdf
+-- exit 0
+sub: inode/directory
+empty: inode/x-empty
+ascii.txt: text/plain
+sh.script: text/x-shellscript
+raw.bin: application/octet-stream
+link: inode/symlink
+elf64_x86: application/x-executable
+test.png: image/png
+test.gz: application/gzip
+test.pdf: application/pdf
+== -b /dev/null
+-- exit 0
+character special (1/3)
+ASCII text
+== @missing
+-- exit 1
+missing: cannot open `missing' (No such file or directory)

@@ -1,0 +1,506 @@
+// driver: tests/tools/file.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// file: determine file type
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.int;
+import std.io;
+import std.fs;
+import std.string;
+import std.bufio;
+import std.fmt;
+import std.args;
+import std.errno;
+
+const u32 S_IFIFO = 0x1000;
+const u32 S_IFCHR = 0x2000;
+const u32 S_IFBLK = 0x6000;
+const u32 S_IFSOCK = 0xc000;
+
+const isize PROBE_SIZE = 4096;
+
+struct Opts {
+    bool brief, mime, deref;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'b', "brief", null, Kind.Flag, { .flag = &o.brief },
+    "do not prepend filenames to output lines" },
+    { 'i', "mime", null, Kind.Flag, { .flag = &o.mime }, "output MIME type strings" },
+    { 'L', "dereference", null, Kind.Flag, { .flag = &o.deref }, "follow symlinks" },
+];
+
+fn bool has_magic(*u8 b, isize n, *u8 m, isize mlen) return n >= mlen && mem_eq(b, m, mlen);
+
+fn *u8 elf_machine_name(u16 m) {
+    switch m {
+    case 2:
+        return "SPARC";
+    case 3:
+        return "Intel 80386";
+    case 4:
+        return "m68k";
+    case 8:
+        return "MIPS";
+    case 15:
+        return "PA-RISC";
+    case 18:
+        return "SPARC32PLUS";
+    case 20:
+        return "PowerPC";
+    case 21:
+        return "PowerPC64";
+    case 40:
+        return "ARM";
+    case 42:
+        return "SH";
+    case 43:
+        return "SPARC V9";
+    case 50:
+        return "IA-64";
+    case 62:
+        return "x86-64";
+    case 83:
+        return "AVR";
+    case 183:
+        return "AArch64";
+    case 243:
+        return "RISC-V";
+    case 0x9026:
+        return "Alpha";
+    default:
+        return "unknown machine";
+    }
+}
+
+fn *u8 elf_type_name(u16 t) {
+    switch t {
+    case 1:
+        return "relocatable";
+    case 2:
+        return "executable";
+    case 3:
+        return "shared object";
+    case 4:
+        return "core file";
+    default:
+        return "unknown type";
+    }
+}
+
+fn *u8 elf_mime(u16 t) {
+    switch t {
+    case 1:
+        return "application/x-object";
+    case 2:
+        return "application/x-executable";
+    case 3:
+        return "application/x-sharedlib";
+    case 4:
+        return "application/x-coredump";
+    default:
+        return "application/octet-stream";
+    }
+}
+
+fn bool identify_elf(*u8 b, isize n, bool mime, *String out) {
+    if (n < 20 || b[0] != 0x7f || b[1] != 'E' || b[2] != 'L' || b[3] != 'F')
+        return false;
+    u8 cls = b[4];
+    u8 data = b[5];
+    bool be = data == 2;
+    u16 etype = if (be) load_be16(&b[16]) else load_le16(&b[16]);
+    u16 emach = if (be) load_be16(&b[18]) else load_le16(&b[18]);
+    if mime {
+        out.append(elf_mime(etype));
+        return true;
+    }
+    *u8 bits = if (cls == 1) "32-bit" else if (cls == 2) "64-bit" else "unknown-class";
+    *u8 end = if (data == 1) "LSB" else if (data == 2) "MSB" else "unknown-endian";
+    fmt(out, "ELF %s %s %s, %s", bits, end, elf_type_name(etype), elf_machine_name(emach));
+    true
+}
+
+fn bool identify_magic(*u8 b, isize n, bool mime, *String out) {
+    if (identify_elf(b, n, mime, out))
+        return true;
+
+    // gzip
+    if n >= 2 && b[0] == 0x1f && b[1] == 0x8b {
+        out.append(if (mime) "application/gzip" else "gzip compressed data");
+        return true;
+    }
+    // ZIP
+    if n >= 4 && b[0] == 'P' && b[1] == 'K' && ((b[2] == 3 && b[3] == 4) ||
+            (b[2] == 5 && b[3] == 6) || (b[2] == 7 && b[3] == 8)) {
+        out.append(if (mime) "application/zip" else "Zip archive data");
+        return true;
+    }
+    // POSIX tar (ustar at offset 257)
+    if n >= 263 && mem_eq(&b[257], "ustar", 5) && (b[262] == 0 || b[262] == ' ') {
+        out.append(if (mime) "application/x-tar" else "POSIX tar archive");
+        return true;
+    }
+    // cpio (newc / crc / odc)
+    if has_magic(b, n, "070701", 6) {
+        out.append(if (mime) "application/x-cpio" else "ASCII cpio archive (SVR4 with no CRC)");
+        return true;
+    }
+    if has_magic(b, n, "070702", 6) {
+        out.append(if (mime) "application/x-cpio" else "ASCII cpio archive (SVR4 with CRC)");
+        return true;
+    }
+    if has_magic(b, n, "070707", 6) {
+        out.append(if (mime) "application/x-cpio" else "ASCII cpio archive (pre-SVR4 or odc)");
+        return true;
+    }
+    // bzip2
+    if n >= 4 && b[0] == 'B' && b[1] == 'Z' && b[2] == 'h' && b[3] >= '1' && b[3] <= '9' {
+        out.append(if (mime) "application/x-bzip2" else "bzip2 compressed data");
+        return true;
+    }
+    // xz
+    if n >= 6 && b[0] == 0xfd && b[1] == '7' && b[2] == 'z' && b[3] == 'X' && b[4] == 'Z' &&
+            b[5] == 0 {
+        out.append(if (mime) "application/x-xz" else "XZ compressed data");
+        return true;
+    }
+    // zstd
+    if n >= 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd {
+        out.append(if (mime) "application/zstd" else "Zstandard compressed data");
+        return true;
+    }
+    // ar archive
+    if has_magic(b, n, "!<arch>\n", 8) {
+        out.append(if (mime) "application/x-archive" else "current ar archive");
+        return true;
+    }
+    // PNG
+    if n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' && b[4] == '\r' &&
+            b[5] == '\n' && b[6] == 0x1a && b[7] == '\n' {
+        if mime {
+            out.append("image/png");
+        } else if n >= 24 && mem_eq(&b[12], "IHDR", 4) {
+            u32 w = load_be32(&b[16]);
+            u32 h = load_be32(&b[20]);
+            fmt(out, "PNG image data, %u x %u", w, h);
+        } else {
+            out.append("PNG image data");
+        }
+        return true;
+    }
+    // JPEG
+    if n >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff {
+        out.append(if (mime) "image/jpeg" else "JPEG image data");
+        return true;
+    }
+    // GIF
+    if has_magic(b, n, "GIF87a", 6) || has_magic(b, n, "GIF89a", 6) {
+        if mime {
+            out.append("image/gif");
+        } else {
+            *u8 ver = if (b[4] == '7') "87a" else "89a";
+            if n >= 10 {
+                u16 w = load_le16(&b[6]);
+                u16 h = load_le16(&b[8]);
+                fmt(out, "GIF image data, version %s, %u x %u", ver, w, h);
+            } else {
+                fmt(out, "GIF image data, version %s", ver);
+            }
+        }
+        return true;
+    }
+    // BMP
+    if n >= 26 && b[0] == 'B' && b[1] == 'M' {
+        u32 dib = load_le32(&b[14]);
+        if dib == 12 || dib == 40 || dib == 52 || dib == 56 || dib == 108 || dib == 124 {
+            out.append(if (mime) "image/bmp" else "PC bitmap");
+            return true;
+        }
+    }
+    // WebP
+    if n >= 12 && mem_eq(b, "RIFF", 4) && mem_eq(&b[8], "WEBP", 4) {
+        out.append(if (mime) "image/webp" else "RIFF (little-endian) data, Web/P image");
+        return true;
+    }
+    // PDF
+    if has_magic(b, n, "%PDF-", 5) {
+        out.append(if (mime) "application/pdf" else "PDF document");
+        return true;
+    }
+    // SQLite 3
+    if has_magic(b, n, "SQLite format 3\0", 16) {
+        out.append(if (mime) "application/vnd.sqlite3" else "SQLite 3.x database");
+        return true;
+    }
+    // WebAssembly
+    if n >= 8 && b[0] == 0 && b[1] == 'a' && b[2] == 's' && b[3] == 'm' {
+        out.append(if (mime) "application/wasm" else "WebAssembly (wasm) binary module");
+        return true;
+    }
+    // Java class vs Mach-O universal (both 0xcafebabe)
+    if n >= 8 && b[0] == 0xca && b[1] == 0xfe && b[2] == 0xba && b[3] == 0xbe {
+        u32 second = load_be32(&b[4]);
+        if (second >= 45)
+            out.append(if (mime) "application/java-vm" else "compiled Java class data");
+        else
+            out.append(if (mime) "application/x-mach-binary" else "Mach-O universal binary");
+        return true;
+    }
+    // Mach-O 32/64 LE/BE
+    if n >= 4 {
+        u32 m = load_be32(b);
+        if m == 0xfeedface || m == 0xcefaedfe || m == 0xfeedfacf || m == 0xcffaedfe {
+            if (mime)
+                out.append("application/x-mach-binary");
+            else if (m == 0xfeedface)
+                out.append("Mach-O 32-bit big-endian");
+            else if (m == 0xcefaedfe)
+                out.append("Mach-O 32-bit little-endian");
+            else if (m == 0xfeedfacf)
+                out.append("Mach-O 64-bit big-endian");
+            else
+                out.append("Mach-O 64-bit little-endian");
+            return true;
+        }
+    }
+    // PE / DOS executable
+    if n >= 2 && b[0] == 'M' && b[1] == 'Z' {
+        if mime {
+            out.append("application/x-dosexec");
+            return true;
+        }
+        if n >= 64 {
+            u32 pe_off = load_le32(&b[60]);
+            if pe_off + 6 <= n as u32 && mem_eq(&b[pe_off as isize], "PE\0\0", 4) {
+                out.append("PE executable");
+                return true;
+            }
+        }
+        out.append("DOS executable (MZ)");
+        return true;
+    }
+    false
+}
+
+// returns: 0 = binary, 1 = ASCII text, 2 = UTF-8 text
+fn i32 classify_text(*u8 b, isize n) {
+    bool has_utf8 = false;
+    isize i = 0;
+    while i < n {
+        u8 c = b[i];
+        if (c >= 0x20 && c <= 0x7e) || c == '\t' || c == '\n' || c == '\r' || c == 0x0c ||
+                c == 0x08 || c == 0x1b {
+            i += 1;
+            continue;
+        }
+        if (c < 0x80)
+            return 0;
+        // UTF-8 multibyte sequence
+        isize need = 0;
+        if (c >= 0xc2 && c <= 0xdf)
+            need = 1;
+        else if (c >= 0xe0 && c <= 0xef)
+            need = 2;
+        else if (c >= 0xf0 && c <= 0xf4)
+            need = 3;
+        else
+            return 0;
+        if (i + need >= n)
+            break;  // truncated at probe boundary
+        for (isize k = 1; k <= need; k += 1)
+            if ((b[i + k] & 0xc0) != 0x80)
+                return 0;
+        has_utf8 = true;
+        i += need + 1;
+    }
+    if (has_utf8) 2 else 1
+}
+
+fn identify_shebang(*u8 b, isize n, i32 text_kind, bool mime, *String out) {
+    if mime {
+        out.append("text/x-shellscript");
+        return;
+    }
+    // parse #! [spaces] interp [spaces arg]
+    isize i = 2;
+    while (i < n && (b[i] == ' ' || b[i] == '\t'))
+        i += 1;
+    isize start = i;
+    while (i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\n' && b[i] != '\r')
+        i += 1;
+    Str raw(&b[start], i - start);
+    Str interp = base_name(raw);
+
+    if interp.eq_c("env") {
+        while (i < n && (b[i] == ' ' || b[i] == '\t'))
+            i += 1;
+        isize astart = i;
+        while (i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\n' && b[i] != '\r')
+            i += 1;
+        if i > astart {
+            Str arg(&b[astart], i - astart);
+            interp = base_name(arg);
+        }
+    }
+
+    *u8 enc = if (text_kind == 2) "UTF-8" else "ASCII";
+    if (interp.n > 0)
+        fmt(out, "%s script, %s text executable", interp, enc);
+    else
+        fmt(out, "script, %s text executable", enc);
+}
+
+fn identify_bytes(*u8 b, isize n, bool mime, *String out) {
+    if n == 0 {
+        out.append(if (mime) "inode/x-empty" else "empty");
+        return;
+    }
+    if (identify_magic(b, n, mime, out))
+        return;
+    i32 tk = classify_text(b, n);
+    if tk == 0 {
+        out.append(if (mime) "application/octet-stream" else "data");
+        return;
+    }
+    if n >= 2 && b[0] == '#' && b[1] == '!' {
+        identify_shebang(b, n, tk, mime, out);
+        return;
+    }
+    if (mime)
+        out.append("text/plain");
+    else if (tk == 2)
+        out.append("UTF-8 text");
+    else
+        out.append("ASCII text");
+}
+
+fn bool inspect_path(*Writer w, *u8 path) {
+    String desc;
+    if is_dash(path) {
+        [PROBE_SIZE]u8 buf;
+        isize got = 0;
+        while got < PROBE_SIZE {
+            i64 r = read(0, &buf[got], (PROBE_SIZE - got) as i64);
+            if (r < 0 && r == -EINTR)
+                continue;
+            if (r <= 0)
+                break;
+            got += r as isize;
+        }
+        identify_bytes(&buf[0], got, o.mime, &desc);
+        if (!o.brief)
+            w.put("/dev/stdin: ");
+        w.put(desc.view());
+        w.byte('\n');
+        return true;
+    }
+
+    Statx sx;
+    i64 sr = statx(path, !o.deref, &sx);
+    if sr < 0 {
+        if !o.brief {
+            w.put(path);
+            w.put(": ");
+        }
+        fmt(&desc, "cannot open `%s' (%s)", path, strerror(sr));
+        w.put(desc.view());
+        w.byte('\n');
+        return false;
+    }
+
+    u32 ftype = sx.mode as u32 & S_IFMT;
+    if ftype == S_IFDIR {
+        desc.append(if (o.mime) "inode/directory" else "directory");
+    } else if ftype == S_IFLNK {
+        if o.mime {
+            desc.append("inode/symlink");
+        } else {
+            [4096]u8 target;
+            i64 ln = readlink(path, &target[0], sizeof(target) as i64 - 1);
+            if ln >= 0 {
+                target[ln as isize] = 0;
+                fmt(&desc, "symbolic link to %s", &target[0]);
+            } else {
+                desc.append("symbolic link");
+            }
+        }
+    } else if ftype == S_IFIFO {
+        desc.append(if (o.mime) "inode/fifo" else "fifo (named pipe)");
+    } else if ftype == S_IFSOCK {
+        desc.append(if (o.mime) "inode/socket" else "socket");
+    } else if ftype == S_IFBLK {
+        if (o.mime)
+            desc.append("inode/blockdevice");
+        else
+            fmt(&desc, "block special (%u/%u)", sx.rdev_major, sx.rdev_minor);
+    } else if ftype == S_IFCHR {
+        if (o.mime)
+            desc.append("inode/chardevice");
+        else
+            fmt(&desc, "character special (%u/%u)", sx.rdev_major, sx.rdev_minor);
+    } else if ftype == S_IFREG {
+        if sx.size == 0 {
+            desc.append(if (o.mime) "inode/x-empty" else "empty");
+        } else {
+            i64 fd = open(path, O_RDONLY, 0);
+            if fd < 0 {
+                if !o.brief {
+                    w.put(path);
+                    w.put(": ");
+                }
+                fmt(&desc, "cannot open `%s' (%s)", path, strerror(fd));
+                w.put(desc.view());
+                w.byte('\n');
+                return false;
+            }
+            defer close(fd);
+            [PROBE_SIZE]u8 buf;
+            isize got = 0;
+            while got < PROBE_SIZE {
+                i64 r = read(fd, &buf[got], (PROBE_SIZE - got) as i64);
+                if (r < 0 && r == -EINTR)
+                    continue;
+                if (r <= 0)
+                    break;
+                got += r as isize;
+            }
+            identify_bytes(&buf[0], got, o.mime, &desc);
+        }
+    } else {
+        desc.append(if (o.mime) "application/octet-stream" else "data");
+    }
+
+    if !o.brief {
+        w.put(path);
+        w.put(": ");
+    }
+    w.put(desc.view());
+    w.byte('\n');
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("file", "[OPTION]... FILE...", "Determine file type.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing file operand");
+
+    Writer w(1);
+    isize status = 0;
+    for (isize i = 0; i < a.operands; i += 1)
+        if (!inspect_path(&w, a.operand(i)))
+            status = 1;
+
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "file: write error: %s\n", strerror(w.err));
+        status = 1;
+    }
+    status
+}

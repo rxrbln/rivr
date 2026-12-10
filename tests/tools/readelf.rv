@@ -1,0 +1,920 @@
+// driver: tests/tools/readelf.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// readelf: display information about ELF files (ELF32 and ELF64, LE and BE)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.int;
+import std.io;
+import std.string;
+import std.bufio;
+import std.fmt;
+import std.args;
+import std.errno;
+
+// Section header types
+const u32 SHT_NULL = 0;
+const u32 SHT_PROGBITS = 1;
+const u32 SHT_SYMTAB = 2;
+const u32 SHT_STRTAB = 3;
+const u32 SHT_RELA = 4;
+const u32 SHT_HASH = 5;
+const u32 SHT_DYNAMIC = 6;
+const u32 SHT_NOTE = 7;
+const u32 SHT_NOBITS = 8;
+const u32 SHT_REL = 9;
+const u32 SHT_DYNSYM = 11;
+const u32 SHT_INIT_ARRAY = 14;
+const u32 SHT_FINI_ARRAY = 15;
+const u32 SHT_GNU_HASH = 0x6ffffff6;
+const u32 SHT_VERSYM = 0x6fffffff;
+const u32 SHT_VERNEED = 0x6ffffffe;
+
+// Dynamic tags
+const i64 DT_NULL = 0;
+const i64 DT_NEEDED = 1;
+const i64 DT_PLTRELSZ = 2;
+const i64 DT_PLTGOT = 3;
+const i64 DT_HASH = 4;
+const i64 DT_STRTAB = 5;
+const i64 DT_SYMTAB = 6;
+const i64 DT_RELA = 7;
+const i64 DT_RELASZ = 8;
+const i64 DT_RELAENT = 9;
+const i64 DT_STRSZ = 10;
+const i64 DT_SYMENT = 11;
+const i64 DT_INIT = 12;
+const i64 DT_FINI = 13;
+const i64 DT_SONAME = 14;
+const i64 DT_RPATH = 15;
+const i64 DT_SYMBOLIC = 16;
+const i64 DT_REL = 17;
+const i64 DT_RELSZ = 18;
+const i64 DT_RELENT = 19;
+const i64 DT_PLTREL = 20;
+const i64 DT_DEBUG = 21;
+const i64 DT_TEXTREL = 22;
+const i64 DT_JMPREL = 23;
+const i64 DT_BIND_NOW = 24;
+const i64 DT_INIT_ARRAY = 25;
+const i64 DT_FINI_ARRAY = 26;
+const i64 DT_INIT_ARRAYSZ = 27;
+const i64 DT_FINI_ARRAYSZ = 28;
+const i64 DT_RUNPATH = 29;
+const i64 DT_FLAGS = 30;
+const i64 DT_GNU_HASH = 0x6ffffef5;
+const i64 DT_FLAGS_1 = 0x6ffffffb;
+
+struct Opts {
+    bool all, file_hdr, prog_hdr, sec_hdr, syms, relocs, dyn;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'a', "all", null, Kind.Flag, { .flag = &o.all }, "Equivalent to: -h -l -S -s -r -d" },
+    { 'h', "file-header", null, Kind.Flag, { .flag = &o.file_hdr }, "Display the ELF file header" },
+    { 'l', "program-headers", null, Kind.Flag, { .flag = &o.prog_hdr },
+    "Display the program headers" },
+    { 'S', "section-headers", null, Kind.Flag, { .flag = &o.sec_hdr },
+    "Display the sections' header" },
+    { 's', "syms", null, Kind.Flag, { .flag = &o.syms }, "Display the symbol table" },
+    { 'r', "relocs", null, Kind.Flag, { .flag = &o.relocs },
+    "Display the relocations (if present)" },
+    { 'd', "dynamic", null, Kind.Flag, { .flag = &o.dyn },
+    "Display the dynamic section (if present)" },
+];
+
+struct Phdr {
+    u32 p_type, p_flags;
+    u64 p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align;
+}
+
+struct Shdr {
+    u32 sh_name, sh_type, sh_link, sh_info;
+    u64 sh_flags, sh_addr, sh_offset, sh_size, sh_addralign, sh_entsize;
+}
+
+struct Sym {
+    u32 st_name;
+    u8 st_info, st_other;
+    u16 st_shndx;
+    u64 st_value, st_size;
+}
+
+struct Elf {
+    *u8 data;
+    isize len;
+    bool is64, is_be;
+    u8 ei_class, ei_data, ei_version, ei_osabi, ei_abiver;
+    u16 e_type, e_machine, e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
+    u32 e_version, e_flags;
+    u64 e_entry, e_phoff, e_shoff;
+
+    fn bool in_bounds(u64 off, u64 sz) return off <= len as u64 && sz <= len as u64 - off;
+
+    fn u16 r16(isize off) return if (is_be) load_be16(&data[off]) else load_le16(&data[off]);
+
+    fn u32 r32(isize off) return if (is_be) load_be32(&data[off]) else load_le32(&data[off]);
+
+    fn u64 r64(isize off) return if (is_be) load_be64(&data[off]) else load_le64(&data[off]);
+
+    fn bool parse(*u8 buf, isize n) {
+        data = buf;
+        len = n;
+        if (n < 52 || buf[0] != 0x7f || buf[1] != 'E' || buf[2] != 'L' || buf[3] != 'F')
+            return false;
+        ei_class = buf[4];
+        ei_data = buf[5];
+        ei_version = buf[6];
+        ei_osabi = buf[7];
+        ei_abiver = buf[8];
+        if ((ei_class != 1 && ei_class != 2) || (ei_data != 1 && ei_data != 2))
+            return false;
+        is64 = ei_class == 2;
+        is_be = ei_data == 2;
+        if (is64 && n < 64)
+            return false;
+
+        e_type = r16(16);
+        e_machine = r16(18);
+        e_version = r32(20);
+        if is64 {
+            e_entry = r64(24);
+            e_phoff = r64(32);
+            e_shoff = r64(40);
+            e_flags = r32(48);
+            e_ehsize = r16(52);
+            e_phentsize = r16(54);
+            e_phnum = r16(56);
+            e_shentsize = r16(58);
+            e_shnum = r16(60);
+            e_shstrndx = r16(62);
+        } else {
+            e_entry = r32(24) as u64;
+            e_phoff = r32(28) as u64;
+            e_shoff = r32(32) as u64;
+            e_flags = r32(36);
+            e_ehsize = r16(40);
+            e_phentsize = r16(42);
+            e_phnum = r16(44);
+            e_shentsize = r16(46);
+            e_shnum = r16(48);
+            e_shstrndx = r16(50);
+        }
+        true
+    }
+
+    fn bool get_phdr(isize idx, *Phdr p) {
+        u64 esz = e_phentsize as u64;
+        u64 need = if (is64) 56 else 32;
+        if (idx < 0 || idx >= e_phnum as isize || esz < need)
+            return false;
+        u64 off = e_phoff + idx as u64 * esz;
+        if (!in_bounds(off, need))
+            return false;
+        isize o = off as isize;
+        if is64 {
+            p.p_type = r32(o);
+            p.p_flags = r32(o + 4);
+            p.p_offset = r64(o + 8);
+            p.p_vaddr = r64(o + 16);
+            p.p_paddr = r64(o + 24);
+            p.p_filesz = r64(o + 32);
+            p.p_memsz = r64(o + 40);
+            p.p_align = r64(o + 48);
+        } else {
+            p.p_type = r32(o);
+            p.p_offset = r32(o + 4) as u64;
+            p.p_vaddr = r32(o + 8) as u64;
+            p.p_paddr = r32(o + 12) as u64;
+            p.p_filesz = r32(o + 16) as u64;
+            p.p_memsz = r32(o + 20) as u64;
+            p.p_flags = r32(o + 24);
+            p.p_align = r32(o + 28) as u64;
+        }
+        true
+    }
+
+    fn bool get_shdr(isize idx, *Shdr s) {
+        u64 esz = e_shentsize as u64;
+        u64 need = if (is64) 64 else 40;
+        if (idx < 0 || idx >= e_shnum as isize || esz < need)
+            return false;
+        u64 off = e_shoff + idx as u64 * esz;
+        if (!in_bounds(off, need))
+            return false;
+        isize o = off as isize;
+        if is64 {
+            s.sh_name = r32(o);
+            s.sh_type = r32(o + 4);
+            s.sh_flags = r64(o + 8);
+            s.sh_addr = r64(o + 16);
+            s.sh_offset = r64(o + 24);
+            s.sh_size = r64(o + 32);
+            s.sh_link = r32(o + 40);
+            s.sh_info = r32(o + 44);
+            s.sh_addralign = r64(o + 48);
+            s.sh_entsize = r64(o + 56);
+        } else {
+            s.sh_name = r32(o);
+            s.sh_type = r32(o + 4);
+            s.sh_flags = r32(o + 8) as u64;
+            s.sh_addr = r32(o + 12) as u64;
+            s.sh_offset = r32(o + 16) as u64;
+            s.sh_size = r32(o + 20) as u64;
+            s.sh_link = r32(o + 24);
+            s.sh_info = r32(o + 28);
+            s.sh_addralign = r32(o + 32) as u64;
+            s.sh_entsize = r32(o + 36) as u64;
+        }
+        true
+    }
+
+    fn bool get_sym(*Shdr sh, isize idx, *Sym sym) {
+        u64 need = if (is64) 24 else 16;
+        u64 esz = if (sh.sh_entsize >= need) sh.sh_entsize else need;
+        u64 off = sh.sh_offset + idx as u64 * esz;
+        if (idx < 0 || (idx as u64 + 1) * esz > sh.sh_size || !in_bounds(off, need))
+            return false;
+        isize o = off as isize;
+        if is64 {
+            sym.st_name = r32(o);
+            sym.st_info = data[o + 4];
+            sym.st_other = data[o + 5];
+            sym.st_shndx = r16(o + 6);
+            sym.st_value = r64(o + 8);
+            sym.st_size = r64(o + 16);
+        } else {
+            sym.st_name = r32(o);
+            sym.st_value = r32(o + 4) as u64;
+            sym.st_size = r32(o + 8) as u64;
+            sym.st_info = data[o + 12];
+            sym.st_other = data[o + 13];
+            sym.st_shndx = r16(o + 14);
+        }
+        true
+    }
+
+    fn Str str_at(u64 tab_off, u64 tab_sz, u64 idx) {
+        Str empty;
+        if (idx >= tab_sz || !in_bounds(tab_off, tab_sz))
+            return empty;
+        isize start = (tab_off + idx) as isize;
+        isize end = (tab_off + tab_sz) as isize;
+        isize p = start;
+        while (p < end && data[p] != 0)
+            p += 1;
+        Str res(&data[start], p - start);
+        res
+    }
+
+    fn Str shstr(u32 idx) {
+        Str empty;
+        Shdr st;
+        if (!get_shdr(e_shstrndx as isize, &st))
+            return empty;
+        str_at(st.sh_offset, st.sh_size, idx as u64)
+    }
+
+    fn Str sec_str(u32 str_shndx, u32 idx) {
+        Str empty;
+        Shdr st;
+        if (!get_shdr(str_shndx as isize, &st))
+            return empty;
+        str_at(st.sh_offset, st.sh_size, idx as u64)
+    }
+}
+
+fn *u8 osabi_name(u8 v) {
+    switch v {
+    case 0:
+        return "UNIX - System V";
+    case 1:
+        return "UNIX - HP-UX";
+    case 2:
+        return "UNIX - NetBSD";
+    case 3:
+        return "UNIX - GNU";
+    case 6:
+        return "UNIX - Solaris";
+    case 9:
+        return "UNIX - FreeBSD";
+    case 12:
+        return "UNIX - OpenBSD";
+    case 255:
+        return "Standalone App";
+    default:
+        return "Unknown";
+    }
+}
+
+fn *u8 type_name(u16 t) {
+    switch t {
+    case 0:
+        return "NONE (None)";
+    case 1:
+        return "REL (Relocatable file)";
+    case 2:
+        return "EXEC (Executable file)";
+    case 3:
+        return "DYN (Shared object file)";
+    case 4:
+        return "CORE (Core file)";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+fn *u8 machine_name(u16 m) {
+    switch m {
+    case 0:
+        return "None";
+    case 2:
+        return "Sparc";
+    case 3:
+        return "Intel 80386";
+    case 4:
+        return "MC68000";
+    case 8:
+        return "MIPS R3000";
+    case 15:
+        return "HPPA";
+    case 18:
+        return "Sparc v8+";
+    case 20:
+        return "PowerPC";
+    case 21:
+        return "PowerPC64";
+    case 40:
+        return "ARM";
+    case 42:
+        return "Renesas / SuperH SH";
+    case 43:
+        return "Sparc v9";
+    case 50:
+        return "Intel IA-64";
+    case 62:
+        return "Advanced Micro Devices X86-64";
+    case 83:
+        return "Atmel AVR 8-bit microcontroller";
+    case 183:
+        return "AArch64";
+    case 243:
+        return "RISC-V";
+    case 0x9026:
+        return "Alpha";
+    default:
+        return "Unknown";
+    }
+}
+
+fn *u8 ph_type_name(u32 t) {
+    switch t {
+    case 0:
+        return "NULL";
+    case 1:
+        return "LOAD";
+    case 2:
+        return "DYNAMIC";
+    case 3:
+        return "INTERP";
+    case 4:
+        return "NOTE";
+    case 5:
+        return "SHLIB";
+    case 6:
+        return "PHDR";
+    case 7:
+        return "TLS";
+    case 0x6474e550:
+        return "GNU_EH_FRAME";
+    case 0x6474e551:
+        return "GNU_STACK";
+    case 0x6474e552:
+        return "GNU_RELRO";
+    case 0x6474e553:
+        return "GNU_PROPERTY";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+fn *u8 sh_type_name(u32 t) {
+    switch t {
+    case SHT_NULL:
+        return "NULL";
+    case SHT_PROGBITS:
+        return "PROGBITS";
+    case SHT_SYMTAB:
+        return "SYMTAB";
+    case SHT_STRTAB:
+        return "STRTAB";
+    case SHT_RELA:
+        return "RELA";
+    case SHT_HASH:
+        return "HASH";
+    case SHT_DYNAMIC:
+        return "DYNAMIC";
+    case SHT_NOTE:
+        return "NOTE";
+    case SHT_NOBITS:
+        return "NOBITS";
+    case SHT_REL:
+        return "REL";
+    case SHT_DYNSYM:
+        return "DYNSYM";
+    case SHT_INIT_ARRAY:
+        return "INIT_ARRAY";
+    case SHT_FINI_ARRAY:
+        return "FINI_ARRAY";
+    case SHT_GNU_HASH:
+        return "GNU_HASH";
+    case SHT_VERSYM:
+        return "VERSYM";
+    case SHT_VERNEED:
+        return "VERNEED";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+fn *u8 sym_type_name(u8 t) {
+    switch t {
+    case 0:
+        return "NOTYPE";
+    case 1:
+        return "OBJECT";
+    case 2:
+        return "FUNC";
+    case 3:
+        return "SECTION";
+    case 4:
+        return "FILE";
+    case 5:
+        return "COMMON";
+    case 6:
+        return "TLS";
+    case 10:
+        return "IFUNC";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+fn *u8 sym_bind_name(u8 b) {
+    switch b {
+    case 0:
+        return "LOCAL";
+    case 1:
+        return "GLOBAL";
+    case 2:
+        return "WEAK";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+fn *u8 sym_vis_name(u8 v) {
+    switch v & 3 {
+    case 0:
+        return "DEFAULT";
+    case 1:
+        return "INTERNAL";
+    case 2:
+        return "HIDDEN";
+    case 3:
+        return "PROTECTED";
+    default:
+        return "DEFAULT";
+    }
+}
+
+fn *u8 dyn_tag_name(i64 tag) {
+    switch tag {
+    case DT_NULL:
+        return "NULL";
+    case DT_NEEDED:
+        return "NEEDED";
+    case DT_PLTRELSZ:
+        return "PLTRELSZ";
+    case DT_PLTGOT:
+        return "PLTGOT";
+    case DT_HASH:
+        return "HASH";
+    case DT_STRTAB:
+        return "STRTAB";
+    case DT_SYMTAB:
+        return "SYMTAB";
+    case DT_RELA:
+        return "RELA";
+    case DT_RELASZ:
+        return "RELASZ";
+    case DT_RELAENT:
+        return "RELAENT";
+    case DT_STRSZ:
+        return "STRSZ";
+    case DT_SYMENT:
+        return "SYMENT";
+    case DT_INIT:
+        return "INIT";
+    case DT_FINI:
+        return "FINI";
+    case DT_SONAME:
+        return "SONAME";
+    case DT_RPATH:
+        return "RPATH";
+    case DT_SYMBOLIC:
+        return "SYMBOLIC";
+    case DT_REL:
+        return "REL";
+    case DT_RELSZ:
+        return "RELSZ";
+    case DT_RELENT:
+        return "RELENT";
+    case DT_PLTREL:
+        return "PLTREL";
+    case DT_DEBUG:
+        return "DEBUG";
+    case DT_TEXTREL:
+        return "TEXTREL";
+    case DT_JMPREL:
+        return "JMPREL";
+    case DT_BIND_NOW:
+        return "BIND_NOW";
+    case DT_INIT_ARRAY:
+        return "INIT_ARRAY";
+    case DT_FINI_ARRAY:
+        return "FINI_ARRAY";
+    case DT_INIT_ARRAYSZ:
+        return "INIT_ARRAYSZ";
+    case DT_FINI_ARRAYSZ:
+        return "FINI_ARRAYSZ";
+    case DT_RUNPATH:
+        return "RUNPATH";
+    case DT_FLAGS:
+        return "FLAGS";
+    case DT_GNU_HASH:
+        return "GNU_HASH";
+    case DT_FLAGS_1:
+        return "FLAGS_1";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+fn format_sh_flags(u64 fl, *String out) {
+    if ((fl & 0x1) != 0)
+        out.push('W');
+    if ((fl & 0x2) != 0)
+        out.push('A');
+    if ((fl & 0x4) != 0)
+        out.push('X');
+    if ((fl & 0x10) != 0)
+        out.push('M');
+    if ((fl & 0x20) != 0)
+        out.push('S');
+    if ((fl & 0x40) != 0)
+        out.push('I');
+    if ((fl & 0x80) != 0)
+        out.push('L');
+    if ((fl & 0x200) != 0)
+        out.push('G');
+    if ((fl & 0x400) != 0)
+        out.push('T');
+}
+
+fn dump_file_header(*Elf e, *String out) {
+    out.append("ELF Header:\n  Magic:  ");
+    for (isize i = 0; i < 16; i += 1)
+        fmt(out, " %02x", e.data[i]);
+    out.push('\n');
+    fmt(out, "  Class:                             %s\n", if (e.is64) "ELF64" else "ELF32");
+    fmt(out, "  Data:                              %s\n",
+        if (e.is_be) "2's complement, big endian" else "2's complement, little endian");
+    fmt(out, "  Version:                           %u%s\n", e.ei_version,
+        if (e.ei_version == 1) " (current)" else "");
+    fmt(out, "  OS/ABI:                            %s\n", osabi_name(e.ei_osabi));
+    fmt(out, "  ABI Version:                       %u\n", e.ei_abiver);
+    fmt(out, "  Type:                              %s\n", type_name(e.e_type));
+    fmt(out, "  Machine:                           %s\n", machine_name(e.e_machine));
+    fmt(out, "  Version:                           0x%x\n", e.e_version);
+    fmt(out, "  Entry point address:               0x%x\n", e.e_entry);
+    fmt(out, "  Start of program headers:          %u (bytes into file)\n", e.e_phoff);
+    fmt(out, "  Start of section headers:          %u (bytes into file)\n", e.e_shoff);
+    fmt(out, "  Flags:                             0x%x\n", e.e_flags);
+    fmt(out, "  Size of this header:               %u (bytes)\n", e.e_ehsize);
+    fmt(out, "  Size of program headers:           %u (bytes)\n", e.e_phentsize);
+    fmt(out, "  Number of program headers:         %u\n", e.e_phnum);
+    fmt(out, "  Size of section headers:           %u (bytes)\n", e.e_shentsize);
+    fmt(out, "  Number of section headers:         %u\n", e.e_shnum);
+    fmt(out, "  Section header string table index: %u\n", e.e_shstrndx);
+}
+
+fn dump_program_headers(*Elf e, *String out) {
+    if e.e_phnum == 0 {
+        out.append("\nThere are no program headers in this file.\n");
+        return;
+    }
+    fmt(out, "\nProgram Headers:\n");
+    if (e.is64)
+        out.append("  Type           Offset             VirtAddr           PhysAddr           FileSiz            MemSiz             Flg Align\n");
+    else
+        out.append("  Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align\n");
+
+    for (isize i = 0; i < e.e_phnum as isize; i += 1) {
+        Phdr p;
+        if (!e.get_phdr(i, &p))
+            break;
+        [4]u8 fl;
+        fl[0] = if ((p.p_flags & 4) != 0) 'R' else ' ';
+        fl[1] = if ((p.p_flags & 2) != 0) 'W' else ' ';
+        fl[2] = if ((p.p_flags & 1) != 0) 'E' else ' ';
+        fl[3] = 0;
+        if (e.is64)
+            fmt(out, "  %-14s 0x%016x 0x%016x 0x%016x 0x%016x 0x%016x %s 0x%x\n",
+                ph_type_name(p.p_type), p.p_offset, p.p_vaddr, p.p_paddr, p.p_filesz, p.p_memsz,
+                &fl[0], p.p_align);
+        else
+            fmt(out, "  %-14s 0x%06x 0x%08x 0x%08x 0x%05x 0x%05x %s 0x%x\n", ph_type_name(p.p_type),
+                p.p_offset, p.p_vaddr, p.p_paddr, p.p_filesz, p.p_memsz, &fl[0], p.p_align);
+    }
+}
+
+fn dump_section_headers(*Elf e, *String out) {
+    if e.e_shnum == 0 {
+        out.append("\nThere are no sections in this file.\n");
+        return;
+    }
+    fmt(out, "\nSection Headers:\n");
+    if (e.is64)
+        out.append("  [Nr] Name              Type             Address           Offset   Size     ES Flg Lk Inf Al\n");
+    else
+        out.append("  [Nr] Name              Type            Addr     Off    Size   ES Flg Lk Inf Al\n");
+
+    for (isize i = 0; i < e.e_shnum as isize; i += 1) {
+        Shdr s;
+        if (!e.get_shdr(i, &s))
+            break;
+        Str name = e.shstr(s.sh_name);
+        String fl;
+        format_sh_flags(s.sh_flags, &fl);
+        if (e.is64)
+            fmt(out, "  [%2d] %-17s %-16s %016x  %08x %08x %02x %3s %2u %3u %2u\n", i, name,
+                sh_type_name(s.sh_type), s.sh_addr, s.sh_offset, s.sh_size, s.sh_entsize, &fl,
+                s.sh_link, s.sh_info, s.sh_addralign);
+        else
+            fmt(out, "  [%2d] %-17s %-15s %08x %06x %06x %02x %3s %2u %3u %2u\n", i, name,
+                sh_type_name(s.sh_type), s.sh_addr, s.sh_offset, s.sh_size, s.sh_entsize, &fl,
+                s.sh_link, s.sh_info, s.sh_addralign);
+    }
+}
+
+fn dump_symbols(*Elf e, *String out) {
+    bool found = false;
+    u64 esz_min = if (e.is64) 24 else 16;
+
+    for (isize i = 0; i < e.e_shnum as isize; i += 1) {
+        Shdr sh;
+        if (!e.get_shdr(i, &sh))
+            break;
+        if (sh.sh_type != SHT_SYMTAB && sh.sh_type != SHT_DYNSYM)
+            continue;
+        found = true;
+        u64 esz = if (sh.sh_entsize >= esz_min) sh.sh_entsize else esz_min;
+        isize count = (sh.sh_size / esz) as isize;
+        Str secname = e.shstr(sh.sh_name);
+        fmt(out, "\nSymbol table '%s' contains %d entries:\n", secname, count);
+        if (e.is64)
+            out.append("   Num:    Value          Size Type    Bind   Vis      Ndx Name\n");
+        else
+            out.append("   Num:    Value  Size Type    Bind   Vis      Ndx Name\n");
+
+        for (isize j = 0; j < count; j += 1) {
+            Sym sym;
+            if (!e.get_sym(&sh, j, &sym))
+                break;
+            u8 bind = sym.st_info >> 4;
+            u8 stype = sym.st_info & 0xf;
+            Str sname = e.sec_str(sh.sh_link, sym.st_name);
+            String ndx;
+            if (sym.st_shndx == 0)
+                ndx.append("UND");
+            else if (sym.st_shndx == 0xfff1)
+                ndx.append("ABS");
+            else if (sym.st_shndx == 0xfff2)
+                ndx.append("COM");
+            else
+                fmt(&ndx, "%u", sym.st_shndx);
+
+            if (e.is64)
+                fmt(out, "  %4d: %016x %5u %-7s %-6s %-8s %3s %s\n", j, sym.st_value, sym.st_size,
+                    sym_type_name(stype), sym_bind_name(bind), sym_vis_name(sym.st_other), &ndx,
+                    sname);
+            else
+                fmt(out, "  %4d: %08x %5u %-7s %-6s %-8s %3s %s\n", j, sym.st_value, sym.st_size,
+                    sym_type_name(stype), sym_bind_name(bind), sym_vis_name(sym.st_other), &ndx,
+                    sname);
+        }
+    }
+    if (!found)
+        out.append("\nThere are no symbol tables in this file.\n");
+}
+
+fn dump_relocs(*Elf e, *String out) {
+    bool found = false;
+
+    for (isize i = 0; i < e.e_shnum as isize; i += 1) {
+        Shdr sh;
+        if (!e.get_shdr(i, &sh))
+            break;
+        if (sh.sh_type != SHT_RELA && sh.sh_type != SHT_REL)
+            continue;
+        found = true;
+        bool is_rela = sh.sh_type == SHT_RELA;
+        u64 need = if (e.is64) (if (is_rela) 24 else 16) else (if (is_rela) 12 else 8);
+        u64 esz = if (sh.sh_entsize >= need) sh.sh_entsize else need;
+        isize count = (sh.sh_size / esz) as isize;
+        Str secname = e.shstr(sh.sh_name);
+        fmt(out, "\nRelocation section '%s' at offset 0x%x contains %d entries:\n", secname,
+            sh.sh_offset, count);
+        if (e.is64)
+            out.append("  Offset           Info             Type   Sym. Value       Sym. Name + Addend\n");
+        else
+            out.append(" Offset   Info     Type   Sym.Value Sym. Name + Addend\n");
+
+        Shdr symtab;
+        bool has_symtab = e.get_shdr(sh.sh_link as isize, &symtab);
+
+        for (isize j = 0; j < count; j += 1) {
+            u64 off = sh.sh_offset + j as u64 * esz;
+            if (!e.in_bounds(off, need))
+                break;
+            isize o = off as isize;
+            u64 r_off, r_info;
+            i64 r_add = 0;
+            u32 r_sym, r_type;
+            if e.is64 {
+                r_off = e.r64(o);
+                r_info = e.r64(o + 8);
+                if (is_rela)
+                    r_add = e.r64(o + 16) as i64;
+                r_sym = (r_info >> 32) as u32;
+                r_type = (r_info & 0xffffffff) as u32;
+            } else {
+                r_off = e.r32(o) as u64;
+                r_info = e.r32(o + 4) as u64;
+                if (is_rela)
+                    r_add = e.r32(o + 8) as i32 as i64;
+                r_sym = (r_info >> 8) as u32;
+                r_type = (r_info & 0xff) as u32;
+            }
+
+            u64 sym_val = 0;
+            Str sym_name;
+            if has_symtab {
+                Sym sym;
+                if e.get_sym(&symtab, r_sym as isize, &sym) {
+                    sym_val = sym.st_value;
+                    sym_name = e.sec_str(symtab.sh_link, sym.st_name);
+                }
+            }
+
+            if (e.is64)
+                fmt(out, "  %016x %016x %6u %016x %s", r_off, r_info, r_type, sym_val, sym_name);
+            else
+                fmt(out, " %08x %08x %6u %08x %s", r_off, r_info, r_type, sym_val, sym_name);
+            if is_rela {
+                if (r_add >= 0)
+                    fmt(out, " + %x", r_add as u64);
+                else
+                    fmt(out, " - %x", (0 - r_add as u64));
+            }
+            out.push('\n');
+        }
+    }
+    if (!found)
+        out.append("\nThere are no relocations in this file.\n");
+}
+
+fn dump_dynamic(*Elf e, *String out) {
+    Shdr dyn_sh;
+    bool found = false;
+    for (isize i = 0; i < e.e_shnum as isize; i += 1) {
+        if e.get_shdr(i, &dyn_sh) && dyn_sh.sh_type == SHT_DYNAMIC {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        out.append("\nThere is no dynamic section in this file.\n");
+        return;
+    }
+
+    u64 esz = if (e.is64) 16 else 8;
+    isize max_n = (dyn_sh.sh_size / esz) as isize;
+    isize count = 0;
+    for (isize j = 0; j < max_n; j += 1) {
+        u64 off = dyn_sh.sh_offset + j as u64 * esz;
+        if (!e.in_bounds(off, esz))
+            break;
+        i64 tag = if (e.is64) e.r64(off as isize) as i64 else e.r32(off as isize) as i32 as i64;
+        count += 1;
+        if (tag == DT_NULL)
+            break;
+    }
+
+    fmt(out, "\nDynamic section at offset 0x%x contains %d entries:\n", dyn_sh.sh_offset, count);
+    if (e.is64)
+        out.append("  Tag                Type                 Name/Value\n");
+    else
+        out.append("  Tag        Type                 Name/Value\n");
+
+    for (isize j = 0; j < count; j += 1) {
+        u64 off = dyn_sh.sh_offset + j as u64 * esz;
+        i64 tag = if (e.is64) e.r64(off as isize) as i64 else e.r32(off as isize) as i32 as i64;
+        u64 val = if (e.is64) e.r64(off as isize + 8) else e.r32(off as isize + 4) as u64;
+
+        if (e.is64)
+            fmt(out, " 0x%016x (%s)", tag as u64, dyn_tag_name(tag));
+        else
+            fmt(out, " 0x%08x (%s)", tag as u32, dyn_tag_name(tag));
+
+        if tag == DT_NEEDED || tag == DT_SONAME || tag == DT_RPATH || tag == DT_RUNPATH {
+            Str s = e.sec_str(dyn_sh.sh_link, val as u32);
+            *u8 label = if (tag == DT_NEEDED) "Shared library" else if (tag ==
+                DT_SONAME) "Library soname" else if (tag ==
+                DT_RPATH) "Library rpath" else "Library runpath";
+            fmt(out, " %s: [%s]\n", label, s);
+        } else {
+            fmt(out, " 0x%x\n", val);
+        }
+    }
+}
+
+fn bool inspect_file(*Writer w, *u8 path, bool multi) {
+    i64 fd = open(path, O_RDONLY, 0);
+    if fd < 0 {
+        fprintf(2, "readelf: Error: '%s': %s\n", path, strerror(fd));
+        return false;
+    }
+    defer close(fd);
+
+    Reader r(fd);
+    String buf;
+    if !r.read_all(&buf) {
+        fprintf(2, "readelf: Error: '%s': %s\n", path, strerror(r.err));
+        return false;
+    }
+
+    Elf e;
+    if !e.parse(buf.c(), buf.len()) {
+        fprintf(2, "readelf: Error: '%s': Not an ELF file\n", path);
+        return false;
+    }
+
+    String out;
+    if (multi)
+        fmt(&out, "\nFile: %s\n", path);
+    if (o.file_hdr || o.all)
+        dump_file_header(&e, &out);
+    if (o.prog_hdr || o.all)
+        dump_program_headers(&e, &out);
+    if (o.sec_hdr || o.all)
+        dump_section_headers(&e, &out);
+    if (o.syms || o.all)
+        dump_symbols(&e, &out);
+    if (o.relocs || o.all)
+        dump_relocs(&e, &out);
+    if (o.dyn || o.all)
+        dump_dynamic(&e, &out);
+
+    w.put(out.view());
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("readelf", "[OPTION]... ELF-FILE...",
+        "Display information about the contents of ELF format files.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing ELF file operand");
+    if (!o.all && !o.file_hdr && !o.prog_hdr && !o.sec_hdr && !o.syms && !o.relocs && !o.dyn)
+        usage_error("at least one display option (-a, -h, -l, -S, -s, -r, -d) is required");
+
+    Writer w(1);
+    isize status = 0;
+    bool multi = a.operands > 1;
+    for (isize i = 0; i < a.operands; i += 1)
+        if (!inspect_file(&w, a.operand(i), multi))
+            status = 1;
+
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "readelf: write error: %s\n", strerror(w.err));
+        status = 1;
+    }
+    status
+}

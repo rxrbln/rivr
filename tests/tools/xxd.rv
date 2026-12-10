@@ -1,0 +1,486 @@
+// driver: tests/tools/xxd.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// xxd: make a hexdump or do the reverse
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.io;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Opts {
+    bool bits, include, plain, reverse, upper;
+    i64 cols, group, len;
+    *u8 seek;
+}
+
+Opts o = { .cols = -1, .group = -1, .len = -1 };
+
+const []Opt OPTS = [
+    { 'b', "bits", null, Kind.Flag, { .flag = &o.bits },
+    "binary digit dump (incompatible with -p, -i, -r)" },
+    { 'c', "cols", "COLS", Kind.Int, { .int = &o.cols },
+    "format COLS octets per line (default 16; -i: 12, -p: 30, -b: 6)" },
+    { 'g', "groupsize", "BYTES", Kind.Int, { .int = &o.group },
+    "separate output of every BYTES bytes by whitespace (default 2; -b: 1)" },
+    { 'i', "include", null, Kind.Flag, { .flag = &o.include }, "output in C include file style" },
+    { 'l', "len", "LEN", Kind.Int, { .int = &o.len }, "stop after LEN octets" },
+    { 'p', "plain", null, Kind.Flag, { .flag = &o.plain },
+    "output in postscript continuous hexdump style" },
+    { 'r', "revert", null, Kind.Flag, { .flag = &o.reverse },
+    "reverse operation: convert hexdump into binary" },
+    { 's', "seek", "OFFSET", Kind.Str, { .str = &o.seek },
+    "start at OFFSET bytes absolute (or +: relative) infile offset" },
+    { 'u', "uppercase", null, Kind.Flag, { .flag = &o.upper }, "use upper case hex letters" },
+];
+
+const *u8 HEX_LO = "0123456789abcdef";
+const *u8 HEX_HI = "0123456789ABCDEF";
+
+fn i32 hex_val(u8 c) {
+    if (c >= '0' && c <= '9')
+        return (c - '0') as i32;
+    if (c >= 'a' && c <= 'f')
+        return (c - 'a' + 10) as i32;
+    if (c >= 'A' && c <= 'F')
+        return (c - 'A' + 10) as i32;
+    -1
+}
+
+fn i64, bool parse_offset(*u8 s) {
+    bool neg = false;
+    isize i = 0;
+    if s[i] == '+' {
+        i += 1;
+    } else if s[i] == '-' {
+        neg = true;
+        i += 1;
+    }
+    if (s[i] == 0)
+        return 0, false;
+
+    u64 v = 0;
+    if s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X') {
+        i += 2;
+        if (s[i] == 0)
+            return 0, false;
+        while s[i] != 0 {
+            i32 d = hex_val(s[i]);
+            if (d < 0)
+                return 0, false;
+            v = v * 16 + d as u64;
+            i += 1;
+        }
+    } else {
+        while s[i] != 0 {
+            if (s[i] < '0' || s[i] > '9')
+                return 0, false;
+            v = v * 10 + (s[i] - '0') as u64;
+            i += 1;
+        }
+    }
+    i64 res = if (neg) -(v as i64) else v as i64;
+    return res, true;
+}
+
+fn put_hex_byte(*Writer w, u8 b, *u8 hex) {
+    w.byte(hex[(b >> 4) as isize]);
+    w.byte(hex[(b & 0xf) as isize]);
+}
+
+fn put_addr(*Writer w, u64 off) {
+    [20]u8 buf;
+    isize i = sizeof(buf);
+    u64 v = off;
+    while true {
+        i -= 1;
+        buf[i] = HEX_LO[(v & 0xf) as isize];
+        v >>= 4;
+        if (v == 0 && sizeof(buf) - i >= 8)
+            break;
+    }
+    w.put(&buf[i], sizeof(buf) - i);
+    w.put(": ");
+}
+
+fn put_bits_byte(*Writer w, u8 b) {
+    for (isize k = 7; k >= 0; k -= 1)
+        w.byte(if (((b >> k as u8) & 1) != 0) '1' else '0');
+}
+
+fn put_c_ident(*Writer w, *u8 name) {
+    for (isize i = 0; name[i] != 0; i += 1) {
+        u8 c = name[i];
+        bool ok = is_alnum(c) || c == '_';
+        w.byte(if (ok) c else '_');
+    }
+}
+
+fn bool skip_input(i64 fd, i64 off, *u64 cur_off) {
+    if off < 0 {
+        i64 r = lseek(fd, off, SEEK_END);
+        if (r < 0)
+            return false;
+        *cur_off = r as u64;
+        return true;
+    }
+    if (off == 0)
+        return true;
+    i64 r = lseek(fd, off, SEEK_SET);
+    if r >= 0 {
+        *cur_off = r as u64;
+        return true;
+    }
+    // non-seekable input: read and discard
+    [4096]u8 tmp;
+    i64 rem = off;
+    while rem > 0 {
+        i64 want = if (rem > sizeof(tmp) as i64) sizeof(tmp) as i64 else rem;
+        i64 n = read(fd, &tmp[0], want);
+        if (n < 0)
+            return false;
+        if (n == 0)
+            break;
+        rem -= n;
+        *cur_off += n as u64;
+    }
+    true
+}
+
+fn emit_line(*Writer w, u64 off, *u8 line, isize n, isize cols, isize group, bool bits, *u8 hex) {
+    put_addr(w, off);
+    for (isize j = 0; j < cols; j += 1) {
+        if j < n {
+            if (bits)
+                put_bits_byte(w, line[j]);
+            else
+                put_hex_byte(w, line[j], hex);
+        } else {
+            w.put(if (bits) "        " else "  ");
+        }
+        if (group > 0 && ((j + 1) % group == 0 || j + 1 == cols))
+            w.byte(' ');
+    }
+    if (group == 0)
+        w.byte(' ');
+    w.byte(' ');
+    for (isize j = 0; j < n; j += 1) {
+        u8 c = line[j];
+        w.byte(if (c >= 0x20 && c <= 0x7e) c else '.');
+    }
+    w.byte('\n');
+}
+
+fn bool dump_canonical(i64 in_fd, *Writer w, u64 start_off, isize cols, isize group, i64 max_len,
+        bool bits, *u8 hex) {
+    Reader r(in_fd);
+    *u8 line = alloc(cols as i64);
+    if (line == null)
+        fail("out of memory");
+    defer free(line);
+
+    isize fill = 0;
+    u64 off = start_off;
+    i64 total = 0;
+    Str blk;
+    bool stop = false;
+
+    while !stop && r.chunk(&blk) {
+        for (isize i = 0; i < blk.n; i += 1) {
+            if max_len >= 0 && total >= max_len {
+                stop = true;
+                break;
+            }
+            line[fill] = blk.p[i];
+            fill += 1;
+            total += 1;
+            if fill == cols {
+                emit_line(w, off, line, fill, cols, group, bits, hex);
+                off += fill as u64;
+                fill = 0;
+            }
+        }
+    }
+    if (fill > 0)
+        emit_line(w, off, line, fill, cols, group, bits, hex);
+    if r.err != 0 {
+        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn bool dump_plain(i64 in_fd, *Writer w, isize cols, i64 max_len, *u8 hex) {
+    Reader r(in_fd);
+    Str blk;
+    isize col = 0;
+    i64 total = 0;
+    bool stop = false;
+
+    while !stop && r.chunk(&blk) {
+        for (isize i = 0; i < blk.n; i += 1) {
+            if max_len >= 0 && total >= max_len {
+                stop = true;
+                break;
+            }
+            put_hex_byte(w, blk.p[i], hex);
+            total += 1;
+            col += 1;
+            if cols > 0 && col == cols {
+                w.byte('\n');
+                col = 0;
+            }
+        }
+    }
+    if (col > 0)
+        w.byte('\n');
+    if r.err != 0 {
+        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn bool dump_include(i64 in_fd, *Writer w, *u8 name, isize cols, i64 max_len, *u8 hex) {
+    bool named = name != null && !is_dash(name);
+    if named {
+        w.put("unsigned char ");
+        put_c_ident(w, name);
+        w.put("[] = {\n");
+    }
+
+    Reader r(in_fd);
+    Str blk;
+    isize col = 0;
+    i64 total = 0;
+    bool stop = false;
+
+    while !stop && r.chunk(&blk) {
+        for (isize i = 0; i < blk.n; i += 1) {
+            if max_len >= 0 && total >= max_len {
+                stop = true;
+                break;
+            }
+            if (total > 0)
+                w.byte(',');
+            if col == 0 {
+                if (total > 0)
+                    w.byte('\n');
+                w.put("  ");
+            } else {
+                w.byte(' ');
+            }
+            w.put("0x");
+            put_hex_byte(w, blk.p[i], hex);
+            total += 1;
+            col += 1;
+            if (cols > 0 && col == cols)
+                col = 0;
+        }
+    }
+    if (total > 0)
+        w.byte('\n');
+    if named {
+        w.put("};\nunsigned int ");
+        put_c_ident(w, name);
+        w.put("_len = ");
+        w.u64(total as u64);
+        w.put(";\n");
+    }
+    if r.err != 0 {
+        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn bool reverse_plain(i64 in_fd, *Writer w) {
+    Reader r(in_fd);
+    Str blk;
+    i32 hi = -1;
+
+    while r.chunk(&blk) {
+        for (isize i = 0; i < blk.n; i += 1) {
+            i32 d = hex_val(blk.p[i]);
+            if (d < 0)
+                continue;
+            if hi < 0 {
+                hi = d;
+            } else {
+                w.byte(((hi << 4) | d) as u8);
+                hi = -1;
+            }
+        }
+    }
+    if r.err != 0 {
+        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn bool reverse_canonical(i64 in_fd, *Writer w, i64 seek_off) {
+    Reader r(in_fd);
+    Str line;
+    u64 cur_pos = 0;
+
+    while r.line('\n', &line) {
+        isize i = 0;
+        while (i < line.n && (line.p[i] == ' ' || line.p[i] == '\t'))
+            i += 1;
+        if (i >= line.n || line.p[i] == '\n' || line.p[i] == '\r')
+            continue;
+
+        // parse optional hex offset followed by ':'
+        isize colon = -1;
+        u64 addr = 0;
+        isize k = i;
+        while k < line.n {
+            u8 c = line.p[k];
+            if c == ':' {
+                colon = k;
+                break;
+            }
+            i32 d = hex_val(c);
+            if (d < 0)
+                break;
+            addr = (addr << 4) | d as u64;
+            k += 1;
+        }
+        if colon > i {
+            i = colon + 1;
+            while (i < line.n && (line.p[i] == ' ' || line.p[i] == '\t'))
+                i += 1;
+            i64 target = addr as i64 + seek_off;
+            if target >= 0 && target as u64 > cur_pos {
+                u64 pad = target as u64 - cur_pos;
+                for (u64 z = 0; z < pad; z += 1)
+                    w.byte(0);
+                cur_pos = target as u64;
+            }
+        }
+
+        // read hex pairs until two consecutive spaces or non-hex
+        isize spaces = 0;
+        i32 hi = -1;
+        while i < line.n {
+            u8 c = line.p[i];
+            i += 1;
+            if c == ' ' || c == '\t' {
+                if (hi >= 0)
+                    break;
+                spaces += 1;
+                if (spaces >= 2)
+                    break;
+                continue;
+            }
+            if (c == '\n' || c == '\r')
+                break;
+            i32 d = hex_val(c);
+            if (d < 0)
+                break;
+            spaces = 0;
+            if hi < 0 {
+                hi = d;
+            } else {
+                w.byte(((hi << 4) | d) as u8);
+                cur_pos += 1;
+                hi = -1;
+            }
+        }
+    }
+    if r.err != 0 {
+        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("xxd", "[OPTION]... [INFILE [OUTFILE]]", "Make a hexdump or do the reverse.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands > 2)
+        usage_error("too many arguments");
+
+    i64 seek_off = 0;
+    if o.seek != null {
+        i64 v, bool ok = parse_offset(o.seek);
+        if (!ok)
+            fail("invalid seek offset '%s'", o.seek);
+        seek_off = v;
+    }
+
+    isize cols = o.cols as isize;
+    if cols < 0 {
+        if (o.plain)
+            cols = 30;
+        else if (o.include)
+            cols = 12;
+        else if (o.bits)
+            cols = 6;
+        else
+            cols = 16;
+    }
+    isize group = o.group as isize;
+    if (group < 0)
+        group = if (o.bits) 1 else 2;
+    if (!o.plain && !o.include && !o.reverse && cols <= 0)
+        fail("invalid column count %d", o.cols);
+
+    *u8 in_name = if (a.operands >= 1) a.operand(0) else null;
+    *u8 out_name = if (a.operands >= 2) a.operand(1) else null;
+
+    i64 in_fd = 0;
+    bool close_in = false;
+    if in_name != null && !is_dash(in_name) {
+        in_fd = open(in_name, O_RDONLY, 0);
+        if (in_fd < 0)
+            fail("%s: %s", in_name, strerror(in_fd));
+        close_in = true;
+    }
+    defer if (close_in)
+        close(in_fd);
+
+    i64 out_fd = 1;
+    bool close_out = false;
+    if out_name != null && !is_dash(out_name) {
+        out_fd = open(out_name, O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+        if (out_fd < 0)
+            fail("%s: %s", out_name, strerror(out_fd));
+        close_out = true;
+    }
+    defer if (close_out)
+        close(out_fd);
+
+    Writer w(out_fd);
+    *u8 hex = if (o.upper) HEX_HI else HEX_LO;
+    bool ok = true;
+
+    if o.reverse {
+        ok = if (o.plain) reverse_plain(in_fd, &w) else reverse_canonical(in_fd, &w, seek_off);
+    } else {
+        u64 start_off = 0;
+        if seek_off != 0 && !skip_input(in_fd, seek_off, &start_off) {
+            fprintf(2, "xxd: seek failed\n");
+            return 1;
+        }
+        if (o.plain)
+            ok = dump_plain(in_fd, &w, cols, o.len, hex);
+        else if (o.include)
+            ok = dump_include(in_fd, &w, in_name, cols, o.len, hex);
+        else
+            ok = dump_canonical(in_fd, &w, start_off, cols, group, o.len, o.bits, hex);
+    }
+
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "xxd: write error: %s\n", strerror(w.err));
+        ok = false;
+    }
+    if (ok) 0 else 1
+}
