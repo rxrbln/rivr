@@ -734,8 +734,8 @@ Type* Sema::expr(Expr* e, Type* ex) {
       errorAt(e->loc, "expression never produces a value");
       t = types.terr;
     }
-    if (t->kind == Type::Struct) {
-      errorAt(e->loc, "struct values of blocks and 'if' are not supported yet");
+    if (noCopy(t)) {
+      copied(e->loc, t);
       t = types.terr;
     }
     break;
@@ -1014,7 +1014,7 @@ Type* Sema::valueOf(Stmt* s, Type* ex) {
     // an untyped literal branch takes the type of the other one
     Expr *te = tailExpr(s->then_), *ee = tailExpr(s->else_);
     Type *tt, *et;
-    if (te && isLit(te) && !(ee && isLit(ee))) {
+    if (te && isContextual(te) && !(ee && isContextual(ee))) {
       et = valueOf(s->else_, ex);
       tt = valueOf(s->then_, et ? et : ex);
     } else {
@@ -1042,7 +1042,7 @@ void Sema::let(Stmt* s, Type* typed) {
       same(s->e->loc, it, t);
     else
       t = it;
-    if (noCopy(t))
+    if (noCopy(t) && !bad(it))
       copied(s->e->loc, t);
   } else {
     if (!s->ctor && !s->mut)

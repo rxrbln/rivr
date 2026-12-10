@@ -44,9 +44,7 @@ fn Str entry_name(*String names, *Entry e) {
 fn Str strip_path(Str raw) {
     // trim trailing timestamp after tab (or two spaces)
     isize end = raw.find_byte('\t', 0);
-    Str s = raw;
-    if (end >= 0)
-        s = raw.slice(0, end);
+    Str s = if (end >= 0) raw.slice(0, end) else raw;
     while (s.n > 0 && (s.p[s.n - 1] == ' ' || s.p[s.n - 1] == '\r'))
         s = s.slice(0, s.n - 1);
     if (s.n >= 2 && s.p[0] == '"' && s.p[s.n - 1] == '"')
@@ -119,9 +117,7 @@ fn bool parse_hunk(Str line, *i64 old_rem, *i64 new_rem) {
     if (pl < 0)
         return false;
     isize sp2 = line.find_byte(' ', pl);
-    Str new_part = line.from(pl + 1);
-    if (sp2 >= 0)
-        new_part = line.slice(pl + 1, sp2);
+    Str new_part = if (sp2 >= 0) line.slice(pl + 1, sp2) else line.from(pl + 1);
     i64 nc = 1;
     isize comma2 = new_part.find_byte(',', 0);
     if (comma2 >= 0)

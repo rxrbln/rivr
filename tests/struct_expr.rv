@@ -1,0 +1,220 @@
+// struct values from if, switch and block expressions
+// modes: base pic obj
+import std;
+import std.string;
+
+struct Pair {
+    i64 a, b;
+}
+
+struct Mid {
+    i64 x, y, z, w, v;
+}
+
+struct Big {
+    [10]i64 d;
+    i64 tag;
+}
+
+struct Outer {
+    Pair p;
+    i64 tag;
+}
+
+enum u8 Kind {
+    Zero,
+    One,
+    Two,
+}
+
+fn Pair make_pair(i64 a, i64 b) {
+    { a, b }
+}
+
+fn i64 sum_pair(Pair p) {
+    p.a + p.b
+}
+
+fn i64 sum_mid(Mid m) {
+    m.x + m.y + m.z + m.w + m.v
+}
+
+fn i64 sum_big(Big b) {
+    i64 s = b.tag;
+    for (i64 i = 0; i < 10; i += 1)
+        s += b.d[i];
+    s
+}
+
+fn Pair tail_if(bool c, Pair a, Pair b) {
+    if (c) a else b
+}
+
+fn Pair tail_if_defer(bool c) {
+    Pair loc = { 10, 20 };
+    defer {
+        loc.a = 999;
+        loc.b = 999;
+    }
+    if (c) loc else { 30, 40 }
+}
+
+fn Big tail_switch_big(Kind k) {
+    switch k {
+    case Kind.Zero:
+        { .d = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], .tag = 100 }
+    case Kind.One:
+        { .d = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], .tag = 200 }
+    case Kind.Two:
+        {
+            Big b = { .tag = 300 };
+            for (i64 i = 0; i < 10; i += 1)
+                b.d[i] = i * 2;
+            b
+        }
+    }
+}
+
+fn Pair ret_if_diverge(i64 k) {
+    Pair p = if (k < 0) {
+        return { -1, -2 };
+    } else if (k == 0) { .a = 0, .b = 1 } else make_pair(k, k * 2);
+    return if (k == 5) { p.b, p.a } else p;
+}
+
+fn Pair switch_diverge(i64 k) {
+    Pair p = switch k {
+    case 0:
+        return { 77, 88 };
+    case 1:
+        { 1, 2 }
+    default:
+        { .a = k, .b = k + 1 }
+    };
+    p
+}
+
+fn Big make_big_if(bool c, i64 base) {
+    if c {
+        Big b = { .tag = base };
+        for (i64 i = 0; i < 10; i += 1)
+            b.d[i] = base + i;
+        b
+    } else {
+        { .d = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2], .tag = 5 }
+    }
+}
+
+fn isize main() {
+    Pair a = { 3, 4 }, b = { 10, 20 };
+
+    // basic if / else if / else
+    Pair p1 = if (true) a else b;
+    Pair p2 = if (false) a else b;
+    if (p1.a != 3 || p1.b != 4 || p2.a != 10 || p2.b != 20)
+        return 1;
+
+    // contextual struct literals (designated, positional, empty) and auto inference
+    Pair p3 = if (true) { .a = 7, .b = 8 } else { .a = 1, .b = 2 };
+    Pair p4 = if (false) { 7, 8 } else {};
+    auto p5 = if (true) { .a = 11, .b = 12 } else a;
+    if (p3.a != 7 || p3.b != 8 || p4.a != 0 || p4.b != 0 || p5.a != 11 || p5.b != 12)
+        return 2;
+
+    // Str (small 2-word struct)
+    Str raw("hello\tworld");
+    isize tab = raw.find_byte('\t', 0);
+    Str s1 = if (tab >= 0) raw.slice(0, tab) else raw;
+    Str s2 = if (tab < 0) raw.slice(0, 1) else raw;
+    if (s1.n != 5 || s1.p[0] != 'h' || s2.n != 11)
+        return 3;
+
+    // block expression with local and defer
+    Pair p6 = {
+        Pair t = { 41, 42 };
+        defer {
+            t.a = 0;
+            t.b = 0;
+        }
+        t
+    };
+    if (p6.a != 41 || p6.b != 42)
+        return 4;
+
+    // nested if / switch / block
+    i64 mode = 2;
+    Pair p7 = if (mode > 0) switch mode {
+    case 1:
+        { 1, 1 }
+    case 2:
+        {
+            i64 v = 5;
+            if (v > 3) { .a = v, .b = v * 3 } else { .a = 0, .b = 0 }
+        }
+    default:
+        { 9, 9 }
+    } else { 0, 0 };
+    if (p7.a != 5 || p7.b != 15)
+        return 5;
+
+    // self-aliasing assignment
+    Pair p8 = { 100, 200 };
+    p8 = if (p8.a == 100) { .a = p8.b, .b = p8.a } else p8;
+    if (p8.a != 200 || p8.b != 100)
+        return 6;
+
+    // passing directly as function arguments (small, mid > 32B, big > 64B)
+    if (sum_pair(if (true) { 6, 7 } else { 1, 2 }) != 13)
+        return 7;
+    Mid m1 = { 1, 2, 3, 4, 5 }, m2 = { 10, 20, 30, 40, 50 };
+    if (sum_mid(if (false) m1 else m2) != 150)
+        return 8;
+    if (sum_big(make_big_if(true, 1)) != 56 || sum_big(make_big_if(false, 1)) != 25)
+        return 9;
+
+    // tail return of if, defer, and large switch
+    Pair t1 = tail_if(true, a, b), t2 = tail_if_defer(true), t3 = tail_if_defer(false);
+    if (t1.a != 3 || t2.a != 10 || t2.b != 20 || t3.a != 30 || t3.b != 40)
+        return 10;
+    if (sum_big(tail_switch_big(Kind.Zero)) != 155 || sum_big(tail_switch_big(Kind.One)) != 750 ||
+            sum_big(tail_switch_big(Kind.Two)) != 390)
+        return 11;
+
+    // diverging branches in if and switch
+    Pair d1 = ret_if_diverge(-3), d2 = ret_if_diverge(0), d3 = ret_if_diverge(5);
+    if (d1.a != -1 || d1.b != -2 || d2.a != 0 || d2.b != 1 || d3.a != 10 || d3.b != 5)
+        return 12;
+    Pair d4 = switch_diverge(0), d5 = switch_diverge(1), d6 = switch_diverge(4);
+    if (d4.a != 77 || d4.b != 88 || d5.a != 1 || d5.b != 2 || d6.a != 4 || d6.b != 5)
+        return 13;
+
+    // member access on struct if/switch expressions
+    if ((if (true) a else b).b != 4 || (if (false) a else b).a != 10)
+        return 14;
+    if ((switch mode {
+    case 2:
+        b
+    default:
+        a
+    }).b != 20)
+        return 15;
+
+    // inside struct literal and array literal
+    Outer o = { .p = if (true) { 21, 22 } else { 0, 0 }, .tag = 7 };
+    [2]Pair arr = [if (false) a else b, { 9, 10 }];
+    if (o.p.a != 21 || o.p.b != 22 || o.tag != 7 || arr[0].a != 10 || arr[1].b != 10)
+        return 16;
+
+    // loop break in diverging arm
+    Pair found = { 0, 0 };
+    for (i64 i = 0; i < 5; i += 1) {
+        Pair cur = if (i == 3) {
+            break;
+        } else { i, i * 10 };
+        found = cur;
+    }
+    if (found.a != 2 || found.b != 20)
+        return 17;
+
+    0
+}

@@ -985,7 +985,7 @@ struct Lower {
       return;
     }
     if (p->kind == Type::Struct) {
-      copyMem(a, addr(e), t, e->ty);
+      storeStruct(a, e, t, al);
       return;
     }
     store(a, rval(e), (u32)t->size(), t->vol);
@@ -1499,6 +1499,14 @@ struct Lower {
       storeLit(a, e, e->ty, f->slots[sl].align);
       return a;
     }
+    case EK::If:
+    case EK::Block:
+    case EK::Switch: {
+      u32 sl = newSlot(e->ty);
+      Inst* a = slotAt(sl);
+      storeStmt(a, e->st, e->ty, f->slots[sl].align);
+      return a;
+    }
     default: fatal("internal: expression is not addressable");
     }
   }
@@ -1549,7 +1557,7 @@ struct Lower {
     case EK::Cast: return cast(e);
     case EK::If:
     case EK::Block:
-    case EK::Switch: return valueOf(e->st);
+    case EK::Switch: return e->ty->kind == Type::Struct ? addr(e) : valueOf(e->st);
     // literals are stored into memory, storeLit
     case EK::ArrayLit:
     case EK::StructLit:
@@ -1595,6 +1603,60 @@ struct Lower {
       return readVar(tv, join);
     }
     case SK::Switch: return switchStmt(s, true);
+    default: fatal("internal: statement has no value");
+    }
+  }
+
+  // store a struct expression into an unaliased destination at dst (aligned to al)
+  void storeStruct(Inst* dst, Expr* e, Type* t, u32 al) {
+    if (e->k == EK::StructLit)
+      storeLit(dst, e, t, al);
+    else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
+      storeStmt(dst, e->st, t, al);
+    else
+      copyMem(dst, addr(e), t, e->ty);
+  }
+  // store the struct result of a valued Block, If, Switch or tail Expr into dst
+  void storeStmt(Inst* dst, Stmt* s, Type* t, u32 al) {
+    switch (s->k) {
+    case SK::Expr:
+      curLoc = s->loc;
+      storeStruct(dst, s->e, t, al);
+      break;
+    case SK::Block: {
+      u32 smark = scoped.n, mark = defers.n;
+      for (u32 k = 0; k < s->body.n; k++)
+        if (k + 1 == s->body.n && s->tail && s->body[k]->ty)
+          storeStmt(dst, s->body[k], t, al);
+        else
+          stmt(s->body[k]);
+      runDefers(mark);
+      defers.resize(mark);
+      endSlots(smark, false);
+      scoped.resize(smark);
+      break;
+    }
+    case SK::If: {
+      curLoc = s->loc;
+      Block *th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
+      branch(s->e, th, el);
+      seal(th);
+      seal(el);
+      for (int k = 0; k < 2; k++) {
+        cur = k ? el : th;
+        Stmt* arm = k ? s->else_ : s->then_;
+        if (arm->ty) {
+          storeStmt(dst, arm, t, al);
+          br(join);
+        } else {
+          stmt(arm);
+        }
+      }
+      seal(join);
+      cur = join;
+      break;
+    }
+    case SK::Switch: switchStmt(s, true, dst, t, al); break;
     default: fatal("internal: statement has no value");
     }
   }
@@ -1665,7 +1727,7 @@ struct Lower {
       }
     }
   }
-  Inst* switchStmt(Stmt* s, bool val = false) {
+  Inst* switchStmt(Stmt* s, bool val = false, Inst* dst = nullptr, Type* dstTy = nullptr, u32 dstAl = 0) {
     Type* st = s->e->ty->plain();
     Block *join = newBlock(false), *def = join;
     Vec<Block*> bodies;
@@ -1783,11 +1845,18 @@ struct Lower {
         }
       }
     }
-    u32 tv = val && s->ty ? newTemp(ity(s->ty)) : 0;
+    u32 tv = val && !dst && s->ty ? newTemp(ity(s->ty)) : 0;
     for (u32 k = 0; k < bodies.n; k++) {
       seal(bodies[k]);
       cur = bodies[k];
-      if (val) {
+      if (dst) {
+        if (s->cases[k].body->ty) {
+          storeStmt(dst, s->cases[k].body, dstTy, dstAl);
+          br(join);
+        } else {
+          stmt(s->cases[k].body);
+        }
+      } else if (val) {
         if (Inst* r = valueOf(s->cases[k].body)) {
           if (s->ty)
             writeVar(tv, cur, r);
@@ -1802,7 +1871,7 @@ struct Lower {
     }
     seal(join);
     cur = join;
-    return val && s->ty ? readVar(tv, join) : nullptr;
+    return val && !dst && s->ty ? readVar(tv, join) : nullptr;
   }
 
   void stmt(Stmt* s) {
@@ -1839,8 +1908,7 @@ struct Lower {
         if (s->e && (s->e->k == EK::ArrayLit || s->e->k == EK::StructLit)) {
           storeLit(slotAddr(v), s->e, v->ty, f->slots[slotOf[v->id]].align);
         } else if (s->e && v->ty->kind == Type::Struct) {
-          Inst* src = addr(s->e);
-          copyMem(slotAddr(v), src, v->ty, s->e->ty);
+          storeStruct(slotAddr(v), s->e, v->ty, f->slots[slotOf[v->id]].align);
         } else if (s->e) {
           Inst* val = rval(s->e);
           Inst* a = slotAddr(v);
@@ -2168,21 +2236,19 @@ struct Lower {
     if (fn->ret->kind == Type::Struct && fn->body->tail) {
       // an aggregate ending the body is returned like with return
       Stmt* b = fn->body;
-      Expr* e = b->k == SK::Block ? nullptr : b->e;
-      if (b->k == SK::Block) {
-        for (u32 k = 0; k + 1 < b->body.n; k++)
-          stmt(b->body[k]);
-        e = b->body[b->body.n - 1]->e;
-      }
-      if (!cur->term() && !retCall(e)) {
-        Inst* src = addr(e);
-        if (defers.n) {
-          Inst* tmp = slotAt(newSlot(fn->ret));
-          copyMem(tmp, src, fn->ret, e->ty);
-          src = tmp;
-          runDefers(0);
-        }
-        retPieces(src, fn->ret, e->ty);
+      Stmt* last = b->k == SK::Block ? b->body[b->body.n - 1] : b;
+      if (last->k == SK::Expr && last->e->k == EK::Call && last->e->ty->sd->multi && !sigOf(fn).sret) {
+        if (b->k == SK::Block)
+          for (u32 k = 0; k + 1 < b->body.n; k++)
+            stmt(b->body[k]);
+        if (!cur->term())
+          retCall(last->e);
+      } else {
+        u32 sl = newSlot(fn->ret);
+        Inst* tmp = slotAt(sl);
+        storeStmt(tmp, b, fn->ret, f->slots[sl].align);
+        if (!cur->term())
+          retPieces(tmp, fn->ret, fn->ret);
       }
       defers.clear();
     } else if (fn->ret->kind != Type::Void && fn->body->tail) {

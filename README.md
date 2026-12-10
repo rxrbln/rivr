@@ -7955,8 +7955,7 @@ fn isize main() {
   The values of one literal are all designated or all positional (C99
   mixes them, rivr does not); no nested designators (`.pos.x`) or array
   designators. A block of one expression, `{ x }`, is a positional literal
-  of one value where a struct is expected (struct values of blocks are not
-  supported). A literal needs its type from the context (an error with
+  of one value where a struct is expected. A literal needs its type from the context (an error with
   `auto`, a pack or a generic parameter, where `show<Pair<i64>>({1, 2})`
   names it); an unknown or repeated field, more values than fields, a
   value of another type and a private field outside the struct's member
@@ -8689,7 +8688,6 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   their legalized words make large functions (a `main` of 50 KB at `-O1`);
   under qemu the data image and jump tables must lie below 64 KB (its
   RAMPZ bug, see the backend). Not yet run on hardware.
-- Not yet implemented: struct values of blocks and `if`.
 
 ## Open questions
 

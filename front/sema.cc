@@ -1556,13 +1556,7 @@ void Sema::run() {
     scope.clear();
     for (Param& p : f->params)
       scope.push(ScopeEnt{p.name, p.var});
-    // the value ending the body of a function with a result is returned;
-    // a struct by an expression of its own
-    if (f->ret->kind == Type::Struct && f->body->tail) {
-      Stmt* last = f->body->k == SK::Block ? f->body->body[f->body->body.n - 1] : f->body;
-      if (last->k != SK::Expr)
-        errorAt(last->loc, "a struct result ends the body only as an expression, else use 'return'");
-    }
+    // the value ending the body of a function with a result is returned
     if (f->ret->kind != Type::Void && f->body->tail) {
       if (Type* t = valueOf(f->body, f->ret))
         same(tailLoc(f->body), t, f->ret);

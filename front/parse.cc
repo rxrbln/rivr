@@ -867,7 +867,7 @@ struct Parser {
   // block or single statement, the latter gets its own scope; a single
   // expression followed by end gives the value without ';'
   Stmt* body(Tok end = T_EOF) {
-    if (is(T_LBRACE))
+    if (is(T_LBRACE) && !(end != T_EOF && at(i + 1).k != T_RBRACE && structLitAhead()))
       return block();
     tailEnd = end;
     return wrap(stmt());
@@ -885,7 +885,7 @@ struct Parser {
 
   // if as a value: each branch is a block or a single expression
   Stmt* exprBody() {
-    if (is(T_LBRACE)) {
+    if (is(T_LBRACE) && at(i + 1).k != T_RBRACE && !structLitAhead()) {
       cur().fmt |= FM_EXPR;
       return block();
     }

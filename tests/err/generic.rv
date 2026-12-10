@@ -7,7 +7,6 @@
 // error: mismatched types: expected 'Box<i64>', found 'Box<i32>'
 // error: type parameter 'T' of 'larger' is 'i32' by an earlier argument, here 'i64'
 // error: cannot infer type parameter 'T' of 'zero' from the arguments, give it: 'zero<...>(...)'
-// error: a struct result ends the body only as an expression
 // error: cannot compare values of type 'Plain'
 // error: instances of 'deep' nested more than 64 deep
 struct Pair<T> {
