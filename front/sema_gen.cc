@@ -207,7 +207,7 @@ bool Sema::hasCtors(StructDecl* d) {
 
 Func* Sema::ctorFor(StructDecl* d, u32 nargs) {
   for (Func* f : d->funcs)
-    if (f->member == MK_CTOR && f->params.n == nargs + 1)
+    if (f->member == MK_CTOR && nargs + 1 >= reqParams(f) && nargs + 1 <= f->params.n)
       return f;
   return nullptr;
 }
@@ -254,12 +254,8 @@ Type* Sema::resolvedCall(Expr* e, u32 from) {
   if (f != fn)
     f->used = true;
   u32 self = f->member && f->member != MK_STATIC ? 1 : 0;
-  if (e->args.n != f->params.n) {
-    const char* nm = f->member ? S(f->mname) : S(f->name);
-    errorAt(e->loc, "'%s' takes %u argument%s, %u given", nm, f->params.n - self, f->params.n - self == 1 ? "" : "s",
-            e->args.n - self);
-    noteAt(f->loc, "'%s' declared here", nm);
-  }
+  const char* nm = f->member ? S(f->mname) : S(f->name);
+  checkArity(e->loc, nm, f, e->args.n - self, self);
   for (u32 k = from; k < e->args.n; k++) {
     if (k >= f->params.n) {
       expr(e->args[k], nullptr);
@@ -269,6 +265,7 @@ Type* Sema::resolvedCall(Expr* e, u32 from) {
     Type* at = e->args[k]->ty ? e->args[k]->ty->plain() : value(e->args[k], pt);
     same(e->args[k]->loc, at, pt);
   }
+  padDefaults(f, e->args);
   return f->ret;
 }
 
@@ -416,10 +413,7 @@ Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
   args.push(b);
   for (Expr* a : e->args)
     args.push(a);
-  if (args.n != f->params.n) {
-    errorAt(e->loc, "'%s' takes %u argument%s, %u given", S(f->mname), f->params.n - 1, f->params.n == 2 ? "" : "s", args.n - 1);
-    noteAt(f->loc, "'%s' declared here", S(f->mname));
-  }
+  checkArity(e->loc, S(f->mname), f, args.n - 1, 1);
   for (u32 j = 1; j < args.n; j++) {
     if (j >= f->params.n) {
       expr(args[j], nullptr);
@@ -429,6 +423,9 @@ Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
     Type* at = args[j]->ty ? args[j]->ty->plain() : value(args[j], pt);
     same(args[j]->loc, at, pt);
   }
+  if (args.n >= reqParams(f) && args.n < f->params.n)
+    for (u32 j = args.n; j < f->params.n; j++)
+      args.push(f->params[j].def);
   e->args = m.A.slice(args);
   e->a = c;
   e->fn = nullptr;
@@ -634,7 +631,7 @@ void Sema::members(StructDecl* d) {
         u32 matches = 0;
         Func* c = nullptr;
         for (Func* bc : d->base->funcs)
-          if (bc->member == MK_CTOR && bc->params.n == n + 1) {
+          if (bc->member == MK_CTOR && n + 1 >= reqParams(bc) && n + 1 <= bc->params.n) {
             c = bc;
             matches++;
           }
@@ -910,10 +907,7 @@ Type* Sema::inferredCall(Expr* e, Generic* g) {
   e->fn = f;
   if (f != fn)
     f->used = true;
-  if (e->args.n != f->params.n) {
-    errorAt(e->loc, "'%s' takes %u argument%s, %u given", S(g->name), f->params.n, f->params.n == 1 ? "" : "s", e->args.n);
-    noteAt(g->loc, "'%s' declared here", S(g->name));
-  }
+  checkArity(e->loc, S(g->name), f, e->args.n, 0);
   for (u32 k = 0; k < e->args.n; k++) {
     Type* pt = k < f->params.n ? f->params[k].var->ty : nullptr;
     if (typed[k]) {
@@ -924,5 +918,6 @@ Type* Sema::inferredCall(Expr* e, Generic* g) {
     else
       expr(e->args[k], nullptr);
   }
+  padDefaults(f, e->args);
   return f->ret;
 }

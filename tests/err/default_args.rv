@@ -1,0 +1,25 @@
+// flags: --error-limit 0
+// error: default argument missing for parameter 'b'
+// error: mismatched types: expected 'i64', found '*u8'
+// error: 'f' takes 1 to 2 arguments, 0 given
+// error: 'f' takes 1 to 2 arguments, 3 given
+// error: ambiguous call to 'ov'
+// error: variadic generic cannot have default arguments
+
+fn bad_order(i64 a = 1, i64 b) {}
+
+fn bad_type(i64 a = "nope") {}
+
+fn i64 f(i64 a, i64 b = 2) return a + b;
+
+fn i64 ov(i64 a) return a;
+fn i64 ov(i64 a, i64 b = 1) return a + b;
+
+fn vbad<>(i64 a = 1, ...args) {}
+
+fn main() {
+    f();
+    f(1, 2, 3);
+    ov(1);
+    vbad(1, 2);
+}

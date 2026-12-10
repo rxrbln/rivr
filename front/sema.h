@@ -261,6 +261,14 @@ struct Sema {
   bool deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, Loc l, bool soft = false);
   Type* inferredCall(Expr* e, Generic* g);
   void signature(Func* f);
+  static u32 reqParams(const Func* f) {
+    u32 n = f->params.n;
+    while (n > 0 && f->params[n - 1].def)
+      n--;
+    return n;
+  }
+  void checkArity(Loc loc, const char* nm, const Func* f, u32 given, u32 self);
+  void padDefaults(Func* f, Slice<Expr*>& args);
   void checkShift(Expr* amount, Type* t);
   void checkDivisor(Tok op, Expr* d);
   void checkTautology(Expr* e, Type* t);

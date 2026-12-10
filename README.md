@@ -8092,7 +8092,10 @@ fn isize main() {
     constructor overloading by parameter types, constructor expressions
     (`s.append(Str("x"))`) and member calls on temporaries
     (`s.view().slice(a, b)`) are supported (`String.append` accepts `Str`,
-    `*u8`, `(*u8, isize)`, `*String`, `u8`, `i64` and `u64`).
+    `*u8`, `(*u8, isize)`, `*String`, `u8`, `i64` and `u64`). Trailing default
+    parameter values (`fn i64 open(*u8 path, i64 flags = O_RDONLY, i64 mode = 0)`)
+    work on free functions, member/virtual/static functions, constructors and
+    generics as a call-site overlay.
 - **Regular expressions** (`std.regex`, `lib/std/regex.rv`, on
   `std.string`; added by the programs that use it, a first engine for
   drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the

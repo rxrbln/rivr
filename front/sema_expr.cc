@@ -47,8 +47,47 @@ void Sema::signature(Func* f) {
   f->ty = types.fn(f->ret->plain(), pts);
   scope.resize(mark);
   scopeBase = base;
-  fn = outer;
   f->sigState = 2;
+  bool seenDef = false;
+  u32 self = f->member && f->member != MK_STATIC ? 1 : 0;
+  fn = nullptr;
+  for (u32 k = self; k < f->params.n; k++) {
+    Param& p = f->params[k];
+    if (p.def) {
+      if (f->pack) {
+        errorAt(p.def->loc, "variadic generic cannot have default arguments");
+        continue;
+      }
+      seenDef = true;
+      if (!bad(p.var->ty))
+        same(p.def->loc, value(p.def, p.var->ty), p.var->ty);
+    } else if (seenDef) {
+      errorAt(p.loc, "default argument missing for parameter '%s'", S(p.name));
+    }
+  }
+  fn = outer;
+}
+
+void Sema::checkArity(Loc loc, const char* nm, const Func* f, u32 given, u32 self) {
+  u32 req = reqParams(f) - self, mx = f->params.n - self;
+  if (given >= req && given <= mx)
+    return;
+  if (req == mx)
+    errorAt(loc, "'%s' takes %u argument%s, %u given", nm, mx, mx == 1 ? "" : "s", given);
+  else
+    errorAt(loc, "'%s' takes %u to %u arguments, %u given", nm, req, mx, given);
+  noteAt(f->loc, "'%s' declared here", nm);
+}
+
+void Sema::padDefaults(Func* f, Slice<Expr*>& args) {
+  if (args.n >= f->params.n || args.n < reqParams(f))
+    return;
+  Vec<Expr*> v;
+  for (Expr* a : args)
+    v.push(a);
+  for (u32 k = args.n; k < f->params.n; k++)
+    v.push(f->params[k].def);
+  args = m.A.slice(v);
 }
 
 void Sema::checkShift(Expr* amount, Type* t) {
@@ -229,7 +268,8 @@ Func* Sema::resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, Loc loc, const
   for (Func* c : cands) {
     signature(c);
     u32 self = c->member && c->member != MK_STATIC ? 1 : 0;
-    if (c->params.n - self == args.n)
+    u32 req = reqParams(c) - self, mx = c->params.n - self;
+    if (args.n >= req && args.n <= mx)
       byArity.push(c);
   }
   if (byArity.n == 1)
@@ -304,8 +344,11 @@ Func* Sema::resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, Loc loc, const
 Func* Sema::resolveCtor(StructDecl* d, Slice<Expr*> args, Loc loc) {
   Vec<Func*> cs;
   for (Func* cf : d->funcs)
-    if (cf->member == MK_CTOR && cf->params.n == args.n + 1)
-      cs.push(cf);
+    if (cf->member == MK_CTOR) {
+      signature(cf);
+      if (args.n + 1 >= reqParams(cf) && args.n + 1 <= cf->params.n)
+        cs.push(cf);
+    }
   if (!cs.n) {
     errorAt(loc, "'%s' has no constructor with %u argument%s", S(d->name), args.n, args.n == 1 ? "" : "s");
     for (Expr* a : args)
@@ -465,11 +508,7 @@ Type* Sema::call(Expr* e, Type* ex) {
   signature(f);
   if (f != fn)
     f->used = true;
-  if (e->args.n != f->params.n) {
-    errorAt(e->loc, "'%s' takes %u argument%s, %u given", S(f->name), f->params.n,
-            f->params.n == 1 ? "" : "s", e->args.n);
-    noteAt(f->loc, "'%s' declared here", S(f->name));
-  }
+  checkArity(e->loc, S(f->name), f, e->args.n, 0);
   for (u32 i = 0; i < e->args.n; i++) {
     if (i >= f->params.n) {
       expr(e->args[i], nullptr);
@@ -478,6 +517,7 @@ Type* Sema::call(Expr* e, Type* ex) {
     Type* pt = f->params[i].var ? f->params[i].var->ty : types.terr;
     same(e->args[i]->loc, value(e->args[i], pt), pt);
   }
+  padDefaults(f, e->args);
   e->fn = f;
   return f->ret;
 }

@@ -1,0 +1,55 @@
+// default parameter values: free functions, expressions, methods, ctors,
+// virtual methods, generics, and std.io open()
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+
+const i64 BASE = 100;
+i64 counter = 0;
+
+fn i64 next_val() {
+    counter += 1;
+    counter
+}
+
+fn i64 add3(i64 a, i64 b = 10, i64 c = BASE) return a + b + c;
+
+fn i64 bump(i64 x = next_val()) return x;
+
+fn T scale<T>(T x, T factor = 2) return x * factor;
+
+struct Box {
+    i64 v, w;
+    Box(i64 a = 1, i64 b = 2) {
+        v = a;
+        w = b;
+    }
+    fn i64 sum(i64 extra = 5) return v + w + extra;
+    static fn i64 make_sum(i64 a, i64 b = 7) return a + b;
+    virtual fn i64 virt(i64 k = 3) return v * k;
+}
+
+struct Sub : Box {
+    Sub(i64 a) : Box(a) {}
+    fn i64 virt(i64 k = 4) return v * k + 1;
+}
+
+fn isize main() {
+    printf("%d %d %d\n", add3(1), add3(1, 2), add3(1, 2, 3));
+    printf("%d %d %d\n", bump(), bump(), bump(42));
+    printf("%d %d\n", scale(5), scale(5, 3));
+    Box b0();
+    Box b1(10);
+    Box b2(10, 20);
+    printf("%d %d %d\n", b0.sum(), b1.sum(), b2.sum(100));
+    printf("%d %d\n", Box.make_sum(3), Box.make_sum(3, 4));
+    Sub s(6);
+    *Box bp = &s;
+    printf("%d %d %d\n", bp.virt(), bp.virt(10), s.virt());
+    i64 fd = open("/dev/null");
+    printf("%d\n", if (fd >= 0) 1 else 0);
+    if (fd >= 0)
+        close(fd);
+    0
+}

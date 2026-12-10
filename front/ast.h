@@ -329,6 +329,7 @@ struct Param {
   Loc loc;
   bool mut = false;
   TypeExpr* te = nullptr;
+  Expr* def = nullptr;
   Var* var = nullptr;
 };
 

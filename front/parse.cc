@@ -1421,6 +1421,8 @@ struct Parser {
         p.te = type();
         p.loc = cur().loc;
         p.name = expect(T_IDENT).sym;
+        if (accept(T_ASSIGN))
+          p.def = expr();
         ps.push(p);
       } while (accept(T_COMMA));
     }
