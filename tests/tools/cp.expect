@@ -16,3 +16,11 @@
 -- exit 0,0 auto=hello world never=second file
 == --reflink=bogus fails
 -- exit 1
+== -v verbose
+'DIR/src/a.txt' -> 'DIR/verb.txt'
+-- exit 0
+== -n no-clobber
+-- exit 0 content=keepme
+== -u update
+-- skip newer exit 0 content=newer
+-- overwrite older exit 0 content=hello world

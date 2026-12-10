@@ -10,11 +10,12 @@ import std.vector;
 import std.bufio;
 import std.errno;
 import std.args;
+import std.fs;
 import std.time;
 
 struct Opts {
-    bool utc;
-    *u8 date_str;
+    bool utc, iso, rfc2822;
+    *u8 date_str, ref_file;
 }
 
 Opts o;
@@ -22,6 +23,11 @@ Opts o;
 const []Opt OPTS = [
     { 'd', "date", "STRING", Kind.Str, { .str = &o.date_str },
     "display time described by STRING (e.g. @EPOCH)" },
+    { 'I', "iso-8601", null, Kind.Flag, { .flag = &o.iso }, "output date in ISO 8601 format" },
+    { 'r', "reference", "FILE", Kind.Str, { .str = &o.ref_file },
+    "display the last modification time of FILE" },
+    { 'R', "rfc-email", null, Kind.Flag, { .flag = &o.rfc2822 },
+    "output date and time in RFC 5322/2822 format" },
     { 'u', "utc", null, Kind.Flag, { .flag = &o.utc }, "print Coordinated Universal Time (UTC)" },
 ];
 
@@ -46,8 +52,15 @@ fn isize main(isize argc, **u8 argv) {
 
     if (a.operands > 1)
         usage_error("extra operand '%s'", a.operand(1));
+    isize fmts = (if (o.iso) 1 else 0) + (if (o.rfc2822) 1 else 0) + a.operands;
+    if (fmts > 1)
+        fail("multiple output formats specified");
     *u8 fmt = "%a %b %e %H:%M:%S UTC %Y";
-    if a.operands == 1 {
+    if o.iso {
+        fmt = "%Y-%m-%d";
+    } else if o.rfc2822 {
+        fmt = "%a, %d %b %Y %H:%M:%S +0000";
+    } else if a.operands == 1 {
         *u8 op = a.operand(0);
         if (op[0] != '+')
             fail("invalid date '%s'", op);
@@ -60,6 +73,12 @@ fn isize main(isize argc, **u8 argv) {
         if (!ok)
             fail("invalid date '%s'", o.date_str);
         sec = v;
+    } else if o.ref_file != null {
+        Stat st;
+        i64 r = stat(o.ref_file, &st);
+        if (r < 0)
+            fail("%s: %s", o.ref_file, strerror(r));
+        sec = st.mtime_sec;
     } else {
         i64 r = clock_gettime(CLOCK_REALTIME, &sec, &nsec);
         if (r < 0)

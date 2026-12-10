@@ -13,16 +13,25 @@ import std.errno;
 import std.fs;
 
 struct Opts {
-    bool symbolic, force;
+    bool symbolic, force, no_deref;
 }
 
 Opts o;
 
 const []Opt OPTS = [
     { 'f', "force", null, Kind.Flag, { .flag = &o.force }, "remove existing destination files" },
+    { 'n', "no-dereference", null, Kind.Flag, { .flag = &o.no_deref },
+    "treat LINK_NAME as a normal file if it is a symbolic link to a directory" },
     { 's', "symbolic", null, Kind.Flag, { .flag = &o.symbolic },
     "make symbolic links instead of hard links" },
 ];
+
+fn bool target_is_dir(*u8 path) {
+    if (!o.no_deref)
+        return is_dir(path);
+    Stat st;
+    lstat(path, &st) == 0 && st.is_dir()
+}
 
 fn bool make_link(*u8 src, *u8 dst) {
     if o.force {
@@ -56,9 +65,9 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     *u8 last = a.operand(a.operands - 1);
-    if (a.operands == 2 && !is_dir(last))
+    if (a.operands == 2 && !target_is_dir(last))
         return if (make_link(a.operand(0), last)) 0 else 1;
-    if (!is_dir(last))
+    if (!target_is_dir(last))
         fail("target '%s' is not a directory", last);
 
     isize rc = 0;

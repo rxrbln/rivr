@@ -15,7 +15,7 @@ import std.fs;
 enum Reflink { Auto, Always, Never }
 
 struct Opts {
-    bool archive, force, no_deref, preserve, recursive;
+    bool archive, force, no_clobber, no_deref, preserve, recursive, update, verbose;
     *u8 reflink_arg;
     Reflink reflink;
 }
@@ -26,14 +26,31 @@ const []Opt OPTS = [
     { 'a', "archive", null, Kind.Flag, { .flag = &o.archive }, "same as -r -p -P" },
     { 'f', "force", null, Kind.Flag, { .flag = &o.force },
     "if an existing destination file cannot be opened, remove it and try again" },
+    { 'n', "no-clobber", null, Kind.Flag, { .flag = &o.no_clobber },
+    "do not overwrite an existing file" },
     { 'p', null, null, Kind.Flag, { .flag = &o.preserve }, "preserve mode and timestamps" },
     { 'P', "no-dereference", null, Kind.Flag, { .flag = &o.no_deref },
     "never follow symbolic links in SOURCE" },
     { 'r', "recursive", null, Kind.Flag, { .flag = &o.recursive }, "copy directories recursively" },
     { 'R', null, null, Kind.Flag, { .flag = &o.recursive }, "copy directories recursively" },
+    { 'u', "update", null, Kind.Flag, { .flag = &o.update },
+    "copy only when the SOURCE file is newer than the destination file or when the destination file is missing" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "explain what is being done" },
     { 0, "reflink", "WHEN", Kind.Str, { .str = &o.reflink_arg },
     "control clone/CoW copies (auto, always, never)" },
 ];
+
+fn bool skip_existing(*u8 dst, *Stat src_st) {
+    if (!o.no_clobber && !o.update)
+        return false;
+    Stat dst_st;
+    if (lstat(dst, &dst_st) != 0)
+        return false;
+    if (o.no_clobber)
+        return true;
+    src_st.mtime_sec < dst_st.mtime_sec || (src_st.mtime_sec == dst_st.mtime_sec &&
+        src_st.mtime_nsec <= dst_st.mtime_nsec)
+}
 
 fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     i64 sfd = open(src, O_RDONLY, 0);
@@ -94,6 +111,8 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
         chmod(dst, (st.mode & 0xfff) as i64);
         utimens(dst, st.mtime_sec, st.mtime_nsec as i64, false);
     }
+    if (ok && o.verbose)
+        printf("'%s' -> '%s'\n", src, dst);
     ok
 }
 
@@ -106,6 +125,8 @@ fn bool copy_path(*u8 src, *u8 dst) {
     }
 
     if st.is_link() {
+        if (skip_existing(dst, &st))
+            return true;
         [4096]u8 lbuf;
         i64 ln = readlink(src, &lbuf[0], sizeof(lbuf) as i64 - 1);
         if ln < 0 {
@@ -120,6 +141,8 @@ fn bool copy_path(*u8 src, *u8 dst) {
             fprintf(2, "cp: cannot create symbolic link '%s': %s\n", dst, strerror(r));
             return false;
         }
+        if (o.verbose)
+            printf("'%s' -> '%s'\n", src, dst);
         return true;
     }
 
@@ -133,6 +156,8 @@ fn bool copy_path(*u8 src, *u8 dst) {
             fprintf(2, "cp: cannot create directory '%s': %s\n", dst, strerror(mr));
             return false;
         }
+        if (mr == 0 && o.verbose)
+            printf("'%s' -> '%s'\n", src, dst);
 
         Dir d(src);
         if !d.ok() {
@@ -168,6 +193,8 @@ fn bool copy_path(*u8 src, *u8 dst) {
         return ok;
     }
 
+    if (skip_existing(dst, &st))
+        return true;
     copy_file(src, dst, &st)
 }
 

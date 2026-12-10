@@ -36,4 +36,9 @@ echo "== missing operand"
 $PROG 2>/dev/null
 echo "-- exit $?"
 
+echo "== -v verbose"
+$PROG -v "$d/v1" | sed "s|$d|DIR|g"
+$PROG -pv "$d/v1/v2/v3" | sed "s|$d|DIR|g"
+echo "-- exit $?"
+
 rm -rf "$d"

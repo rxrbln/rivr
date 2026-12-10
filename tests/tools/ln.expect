@@ -10,3 +10,5 @@
 -- exit 0 a=yes b=yes
 == missing operand
 -- exit 1
+== -sfn replaces symlink to dir
+-- exit 0 target=DIR/d2 inside_d1=no

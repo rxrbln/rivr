@@ -12,3 +12,7 @@
 -- exit 0 tree=no keep=yes
 == -Rf missing
 -- exit 0
+== -v verbose
+removed 'DIR/vdir/f'
+removed directory 'DIR/vdir'
+-- exit 0

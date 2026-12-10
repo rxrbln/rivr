@@ -25,4 +25,11 @@ run -u -d @31536000 '+%F %j'
 run -u -d bad
 run -u nope
 run -u -x
+run -u -I -d @1700000000
+run -u -R -d @0
+run -u -R -d @1700000000
+touch -d @1700000000 "$d/ref"
+printf '== -u -r ref -I\n'
+$PROG -u -r "$d/ref" -I
+echo "-- exit $?"
 rm -rf $d

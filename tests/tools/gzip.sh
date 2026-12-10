@@ -134,6 +134,35 @@ case_ empty -c @dir
 case_ empty @one
 # (GNU: "Try `gzip --help' ...")
 case_ empty -x
+
+echo "== -k / -f / -d in-place"
+printf 'hello gzip file\n' > $d/kf
+$PROG -k $d/kf
+echo "-- -k exit $? orig=$(test -f $d/kf && echo yes) gz=$(test -f $d/kf.gz && echo yes)"
+$PROG -k $d/kf 2>/dev/null
+echo "-- existing without -f exit $?"
+$PROG -kf $d/kf
+echo "-- -kf exit $?"
+rm -f $d/kf
+$PROG -d $d/kf.gz
+echo "-- -d exit $? orig=$(test -f $d/kf && echo yes) gz=$(test -f $d/kf.gz && echo yes) content=$(cat $d/kf)"
+
+echo "== -t"
+$PROG -t $d/t6.gz
+echo "-- -t valid exit $?"
+$PROG -t $d/crc.gz 2>/dev/null
+echo "-- -t crc exit $?"
+$PROG -t $d/trunc.gz 2>/dev/null
+echo "-- -t trunc exit $?"
+
+echo "== -l"
+$PROG -l $d/aaaa.gz | sed "s|$d/|DIR/|g"
+echo "-- -l exit $?"
+
+echo "== -1 and -9"
+case_z text -1 -c
+case_z text -9 -c
+
 to=/dev/full
 case_ text -c
 case_ t6.gz -dc

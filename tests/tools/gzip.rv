@@ -10,6 +10,7 @@ import std;
 import std.string;
 import std.args;
 import std.errno;
+import std.fs;
 import std.deflate;
 
 // RFC 1952: the magic, deflate, the header flags, Unix
@@ -160,11 +161,11 @@ fn report(*Inflate z, *GzipState g, GzipErr e, *u8 name) {
     }
 }
 
-// a file's members decompressed to standard output: 0, 1 after an error,
+// a file's members decompressed to out_fd: 0, 1 after an error,
 // 2 after trailing garbage
-fn isize gunzip_file(*Inflate z, i64 fd, *u8 name) {
+fn isize gunzip_file(*Inflate z, i64 fd, i64 out_fd, *u8 name, *u64 total_out) {
     GzipState g;
-    z.start_fd(fd, 1);
+    z.start_fd(fd, out_fd);
     bool first = true;
     while true {
         GzipErr e = gzip_header(z, &g, first);
@@ -176,6 +177,8 @@ fn isize gunzip_file(*Inflate z, i64 fd, *u8 name) {
             report(z, &g, e, name);
             return if (e == GzipErr.Garbage) 2 else 1;
         }
+        if (total_out != null)
+            *total_out += z.size as u64;
         first = false;
     }
     0
@@ -188,11 +191,11 @@ fn check_out_err(*Bits o) {
     }
 }
 
-// a file compressed into a member on standard output, with its name (base
+// a file compressed into a member on out_fd, with its name (base
 // name) unless null; 0, or 1 after a read error
-fn isize gzip_file(*Deflate d, i64 fd, *u8 name, *u8 shown) {
+fn isize gzip_file(*Deflate d, i64 fd, i64 out_fd, *u8 name, *u8 shown) {
     // no member of an unreadable file (a directory)
-    d.start_fd(fd, 1);
+    d.start_fd(fd, out_fd);
     d.fill_window();
     if d.rerr != 0 && d.lookahead == 0 {
         fprintf(2, "gzip: %s: %s\n", shown, strerror(d.rerr));
@@ -238,26 +241,60 @@ fn *u8 need(isize n) {
     p
 }
 
-bool to_stdout, decompress;
+bool to_stdout, decompress, keep, force, test_mode, list_mode;
+bool lvl1, lvl2, lvl3, lvl4, lvl5, lvl6, lvl7, lvl8, lvl9;
 
 const []Opt OPTS = [
-    { 'c', "stdout", null, Kind.Flag, { .flag = &to_stdout },
-    "write on standard output (required with FILEs)" },
+    { 'c', "stdout", null, Kind.Flag, { .flag = &to_stdout }, "write on standard output" },
     { 'd', "decompress", null, Kind.Flag, { .flag = &decompress }, "decompress" },
+    { 'f', "force", null, Kind.Flag, { .flag = &force }, "force overwrite of output file" },
+    { 'k', "keep", null, Kind.Flag, { .flag = &keep }, "keep (don't delete) input files" },
+    { 'l', "list", null, Kind.Flag, { .flag = &list_mode }, "list compressed file contents" },
+    { 't', "test", null, Kind.Flag, { .flag = &test_mode }, "test compressed file integrity" },
+    { '1', "fast", null, Kind.Flag, { .flag = &lvl1 }, "compress faster" },
+    { '2', null, null, Kind.Flag, { .flag = &lvl2 }, "compression level 2" },
+    { '3', null, null, Kind.Flag, { .flag = &lvl3 }, "compression level 3" },
+    { '4', null, null, Kind.Flag, { .flag = &lvl4 }, "compression level 4" },
+    { '5', null, null, Kind.Flag, { .flag = &lvl5 }, "compression level 5" },
+    { '6', null, null, Kind.Flag, { .flag = &lvl6 }, "compression level 6" },
+    { '7', null, null, Kind.Flag, { .flag = &lvl7 }, "compression level 7" },
+    { '8', null, null, Kind.Flag, { .flag = &lvl8 }, "compression level 8" },
+    { '9', "best", null, Kind.Flag, { .flag = &lvl9 }, "compress better" },
 ];
+
+fn bool ends_with_gz(*u8 name) {
+    isize n = strlen(name) as isize;
+    n >= 3 && name[n - 3] == '.' && (name[n - 2] == 'g' || name[n - 2] == 'G') &&
+        (name[n - 1] == 'z' || name[n - 1] == 'Z')
+}
+
+fn print_list_row(u64 comp, u64 uncomp, *u8 name) {
+    [16]u8 rbuf;
+    if uncomp == 0 {
+        snprintf(&rbuf[0], sizeof(rbuf), "0.0%%");
+    } else {
+        i64 diff = (uncomp as i64) - (comp as i64);
+        i64 tenths = (diff * 1000) / (uncomp as i64);
+        bool neg = tenths < 0;
+        if (neg)
+            tenths = -tenths;
+        snprintf(&rbuf[0], sizeof(rbuf), "%s%d.%d%%", if (neg) "-" else "", tenths / 10,
+            tenths % 10);
+    }
+    printf("%19u %19u %6s %s\n", comp, uncomp, &rbuf[0], name);
+}
 
 fn isize main(isize argc, **u8 argv) {
     Args a("gzip", "[OPTION]... [FILE]...",
-        "Compress or decompress FILEs (by default, compress) in the gzip format to\nstandard output.\n\nWith no FILE, or when FILE is -, read standard input.",
+        "Compress or decompress FILEs (by default, compress) in the gzip format.\n\nWith no FILE, or when FILE is -, read standard input.",
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
-    if (a.operands > 0 && !to_stdout)
-        usage_error("FILEs are written to standard output only (-c)");
 
+    bool need_inflate = decompress || test_mode || list_mode;
     init_tables();
     *Inflate z = null;
     *Deflate d = null;
-    if decompress {
+    if need_inflate {
         z = need(sizeof(Inflate)) as *Inflate;
         z.in = need(INBUF + SLACK);
         z.out = need(OUTBUF + SLACK);
@@ -266,6 +303,21 @@ fn isize main(isize argc, **u8 argv) {
         d = need(sizeof(Deflate)) as *Deflate;
         d.out.buf = need(OBUF + SLACK);
     }
+
+    i64 devnull = -1;
+    if test_mode || list_mode {
+        devnull = open("/dev/null", O_WRONLY, 0);
+        if devnull < 0 {
+            fprintf(2, "gzip: /dev/null: %s\n", strerror(devnull));
+            return 1;
+        }
+    }
+    defer if (devnull >= 0)
+        close(devnull);
+
+    bool list_hdr = false;
+    u64 tot_comp = 0, tot_uncomp = 0;
+    isize list_cnt = 0;
 
     isize status = 0;
     Inputs in(&a, 0);
@@ -276,13 +328,100 @@ fn isize main(isize argc, **u8 argv) {
             status = 1;
             continue;
         }
-        *u8 stored = if (in.is_stdin) null else in.name;
-        isize s = if (decompress) gunzip_file(z, in.fd, shown) else gzip_file(d, in.fd, stored,
-            shown);
-        if (s == 1 || status == 0)
-            status = s;
+
+        if list_mode {
+            u64 uncomp = 0;
+            isize s = gunzip_file(z, in.fd, devnull, shown, &uncomp);
+            if s == 1 {
+                status = 1;
+                continue;
+            }
+            if (s == 2 && status == 0)
+                status = 2;
+            u64 comp = 0;
+            if !in.is_stdin {
+                Stat st;
+                if (stat(in.name, &st) == 0)
+                    comp = st.size;
+            }
+            String uname;
+            if (in.is_stdin)
+                uname.append("stdout");
+            else if (ends_with_gz(in.name))
+                uname.append(in.name, strlen(in.name) as isize - 3);
+            else
+                uname.append(in.name);
+            if !list_hdr {
+                printf("%19s %19s %6s %s\n", "compressed", "uncompressed", "ratio",
+                    "uncompressed_name");
+                list_hdr = true;
+            }
+            print_list_row(comp, uncomp, uname.c());
+            tot_comp += comp;
+            tot_uncomp += uncomp;
+            list_cnt += 1;
+            continue;
+        }
+
+        if test_mode {
+            isize s = gunzip_file(z, in.fd, devnull, shown, null);
+            if (s == 1 || status == 0)
+                status = s;
+            continue;
+        }
+
+        if to_stdout || in.is_stdin {
+            *u8 stored = if (in.is_stdin) null else in.name;
+            isize s = if (decompress) gunzip_file(z, in.fd, 1, shown, null) else gzip_file(d, in.fd,
+                1, stored, shown);
+            if (s == 1 || status == 0)
+                status = s;
+            continue;
+        }
+
+        // file-to-file mode
+        String out_name;
+        if decompress {
+            if !ends_with_gz(in.name) {
+                fprintf(2, "gzip: %s: unknown suffix -- ignored\n", in.name);
+                status = 1;
+                continue;
+            }
+            out_name.append(in.name, strlen(in.name) as isize - 3);
+        } else {
+            out_name.append(in.name);
+            out_name.append(".gz");
+        }
+        i64 oflags = O_WRONLY | O_CREAT | (if (force) O_TRUNC else O_EXCL);
+        i64 ofd = open(out_name.c(), oflags, 0x1a4);  // 0644
+        if ofd < 0 {
+            fprintf(2, "gzip: %s: %s\n", out_name.c(), strerror(ofd));
+            status = 1;
+            continue;
+        }
+        isize s = if (decompress) gunzip_file(z, in.fd, ofd, shown, null) else gzip_file(d, in.fd,
+            ofd, in.name, shown);
+        if d != null {
+            d.out.flush();
+            if d.out.werr != 0 {
+                fprintf(2, "gzip: %s: %s\n", out_name.c(), strerror(d.out.werr));
+                s = 1;
+            }
+        }
+        close(ofd);
+        if s == 1 {
+            unlink(out_name.c());
+            status = 1;
+        } else {
+            if (s != 0 && status == 0)
+                status = s;
+            if (!keep)
+                unlink(in.name);
+        }
     }
-    if d != null {
+    if (list_mode && list_cnt > 1)
+        print_list_row(tot_comp, tot_uncomp, "(totals)");
+    if d != null && (to_stdout || a.operands == 0) {
         d.out.flush();
         check_out_err(&d.out);
     }

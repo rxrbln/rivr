@@ -174,15 +174,35 @@ E: gzip: missing: No such file or directory
 4294967295 0
 E: gzip: dir: Is a directory
 == @one <empty
--- exit 1
+-- exit 0
 4294967295 0
-E: gzip: FILEs are written to standard output only (-c)
-E: Try 'gzip --help' for more information.
 == -x <empty
 -- exit 1
 4294967295 0
 E: gzip: invalid option -- 'x'
 E: Try 'gzip --help' for more information.
+== -k / -f / -d in-place
+-- -k exit 0 orig=yes gz=yes
+-- existing without -f exit 1
+-- -kf exit 0
+-- -d exit 0 orig=yes gz= content=hello gzip file
+== -t
+-- -t valid exit 0
+-- -t crc exit 1
+-- -t trunc exit 1
+== -l
+         compressed        uncompressed  ratio uncompressed_name
+                 22                   4 -450.0% DIR/aaaa
+-- -l exit 0
+== -1 and -9
+== -1 -c <text
+-- exit 0
+1842152319 1536151
+1842152319 1536151
+== -9 -c <text
+-- exit 0
+1842152319 1536151
+1842152319 1536151
 == -c <text
 -- exit 1
 4294967295 0

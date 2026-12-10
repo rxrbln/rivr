@@ -13,7 +13,7 @@ import std.errno;
 import std.fs;
 
 struct Opts {
-    bool force, recursive;
+    bool force, recursive, verbose;
 }
 
 Opts o;
@@ -24,6 +24,7 @@ const []Opt OPTS = [
     { 'r', "recursive", null, Kind.Flag, { .flag = &o.recursive },
     "remove directories and their contents recursively" },
     { 'R', null, null, Kind.Flag, { .flag = &o.recursive }, "equivalent to -r" },
+    { 'v', "verbose", null, Kind.Flag, { .flag = &o.verbose }, "explain what is being done" },
 ];
 
 fn bool remove_path(*u8 path) {
@@ -44,6 +45,8 @@ fn bool remove_path(*u8 path) {
             fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(r));
             return false;
         }
+        if (o.verbose)
+            printf("removed '%s'\n", path);
         return true;
     }
 
@@ -83,6 +86,8 @@ fn bool remove_path(*u8 path) {
         fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(r));
         return false;
     }
+    if (o.verbose)
+        printf("removed directory '%s'\n", path);
     ok
 }
 

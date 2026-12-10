@@ -55,4 +55,22 @@ echo "== --reflink=bogus fails"
 $PROG --reflink=bogus "$d/src/a.txt" "$d/ref_bad.txt" 2>/dev/null
 echo "-- exit $?"
 
+echo "== -v verbose"
+$PROG -v "$d/src/a.txt" "$d/verb.txt" | sed "s|$d|DIR|g"
+echo "-- exit $?"
+
+echo "== -n no-clobber"
+printf 'keepme\n' > "$d/noclob.txt"
+$PROG -n "$d/src/a.txt" "$d/noclob.txt"
+echo "-- exit $? content=$(cat "$d/noclob.txt")"
+
+echo "== -u update"
+printf 'newer\n' > "$d/upd.txt"
+touch -d @1800000000 "$d/upd.txt"
+$PROG -u "$d/src/a.txt" "$d/upd.txt"
+echo "-- skip newer exit $? content=$(cat "$d/upd.txt")"
+touch -d @1600000000 "$d/upd.txt"
+$PROG -u "$d/src/a.txt" "$d/upd.txt"
+echo "-- overwrite older exit $? content=$(cat "$d/upd.txt")"
+
 rm -rf "$d"

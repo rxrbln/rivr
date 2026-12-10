@@ -32,3 +32,15 @@ E: date: invalid date 'nope'
 -- exit 1
 E: date: invalid option -- 'x'
 E: Try 'date --help' for more information.
+== -u -I -d @1700000000
+-- exit 0
+2023-11-14
+== -u -R -d @0
+-- exit 0
+Thu, 01 Jan 1970 00:00:00 +0000
+== -u -R -d @1700000000
+-- exit 0
+Tue, 14 Nov 2023 22:13:20 +0000
+== -u -r ref -I
+2023-11-14
+-- exit 0

@@ -33,4 +33,10 @@ echo "== missing operand"
 $PROG 2>/dev/null
 echo "-- exit $?"
 
+echo "== -sfn replaces symlink to dir"
+mkdir -p "$d/d1" "$d/d2"
+$PROG -s "$d/d1" "$d/dlink"
+$PROG -sfn "$d/d2" "$d/dlink"
+echo "-- exit $? target=$(readlink "$d/dlink" | sed "s|$d|DIR|g") inside_d1=$(test -e "$d/d1/d2" && echo yes || echo no)"
+
 rm -rf "$d"

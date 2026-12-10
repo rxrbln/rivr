@@ -41,4 +41,10 @@ echo "== -Rf missing"
 $PROG -Rf "$d/nope"
 echo "-- exit $?"
 
+echo "== -v verbose"
+mkdir -p "$d/vdir"
+echo x > "$d/vdir/f"
+$PROG -rv "$d/vdir" | sed "s|$d|DIR|g"
+echo "-- exit $?"
+
 rm -rf "$d"
