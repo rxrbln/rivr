@@ -1,0 +1,66 @@
+== -w 35 <para
+-- exit 0
+The quick brown fox jumps over the
+lazy dog in the middle of a sunny
+afternoon.
+
+Second paragraph starts here and
+continues on another line.
+== -w 30 <indent
+-- exit 0
+    indented line one indented
+    line two that is somewhat
+    longer than thirty columns
+  different indent starts a
+  new paragraph here
+== -w 40 <spaces
+-- exit 0
+alpha   beta    gamma delta  epsilon
+== -u -w 40 <spaces
+-- exit 0
+alpha beta gamma delta epsilon
+== -s -w 25 <split
+-- exit 0
+short one
+short two
+this is a much longer
+line that should be split
+at the requested column
+width
+== -p // -w 35 <prefix
+-- exit 0
+int x = 1;
+// this is a comment that spans
+// multiple short lines and should
+// be wrapped together
+//
+// second comment paragraph
+int y = 2;
+== -t -w 30 <tagged
+-- exit 0
+* item one begins here and has
+    continuation lines that
+    stay indented by four
+    spaces when wrapped
+* item two also indented
+    nicely
+== -w 15 <longword
+-- exit 0
+a
+supercalifragilisticexpialidocious
+word
+== -w 40 @spaces - <para
+-- exit 0
+alpha   beta    gamma delta  epsilon
+The quick brown fox jumps over the lazy
+dog in the middle of a sunny afternoon.
+
+Second paragraph starts here and
+continues on another line.
+== @missing <para
+-- exit 1
+E: fmt: missing: No such file or directory
+== -w 0 <para
+-- exit 1
+E: fmt: invalid width: 0
+E: Try 'fmt --help' for more information.

@@ -1,0 +1,234 @@
+// driver: tests/tools/fmt.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// fmt: simple optimal text formatter, as POSIX and GNU fmt
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+const i64 DEFAULT_WIDTH = 75;
+const isize TAB_WIDTH = 8;
+
+struct Opts {
+    i64 width;
+    bool split_only, uniform, tagged;
+    *u8 prefix;
+}
+
+Opts o = { .width = DEFAULT_WIDTH };
+
+const []Opt OPTS = [
+    { 'p', "prefix", "STRING", Kind.Str, { .str = &o.prefix },
+    "reformat only lines beginning with STRING" },
+    { 's', "split-only", null, Kind.Flag, { .flag = &o.split_only },
+    "split long lines, but do not refill" },
+    { 't', "tagged-paragraph", null, Kind.Flag, { .flag = &o.tagged },
+    "indentation of first line different from second" },
+    { 'u', "uniform-spacing", null, Kind.Flag, { .flag = &o.uniform }, "one space between words" },
+    { 'w', "width", "WIDTH", Kind.Int, { .int = &o.width },
+    "maximum line width (default of 75 columns)" },
+];
+
+struct Word {
+    isize off, len, spaces;
+}
+
+struct Para {
+    String text, first_indent, cont_indent;
+    Vec<Word> words;
+    isize first_cols, cont_cols;
+    bool open, has_cont;
+}
+
+fn bool is_blank(u8 c) return c == ' ' || c == '\t';
+
+fn isize display_cols(Str s) {
+    isize col = 0;
+    for (isize i = 0; i < s.n; i += 1) {
+        if (s.p[i] == '\t')
+            col += TAB_WIDTH - col % TAB_WIDTH;
+        else
+            col += 1;
+    }
+    col
+}
+
+fn flush_para(*Writer w, *Para p, isize width, bool uniform) {
+    if (!p.open)
+        return;
+    w.put(p.first_indent.view());
+    Str tv = p.text.view();
+    isize col = p.first_cols, line_words = 0, prev_sp = 1;
+    for (isize i = 0; i < p.words.len(); i += 1) {
+        *Word wd = p.words.at(i);
+        Str s = tv.slice(wd.off, wd.off + wd.len);
+        if line_words == 0 {
+            w.put(s);
+            col += wd.len;
+            line_words = 1;
+        } else {
+            isize sp = if (uniform) 1 else max(prev_sp, 1);
+            if col + sp + wd.len <= width {
+                for (isize k = 0; k < sp; k += 1)
+                    w.byte(' ');
+                w.put(s);
+                col += sp + wd.len;
+                line_words += 1;
+            } else {
+                w.byte('\n');
+                w.put(p.cont_indent.view());
+                w.put(s);
+                col = p.cont_cols + wd.len;
+                line_words = 1;
+            }
+        }
+        prev_sp = wd.spaces;
+    }
+    w.byte('\n');
+    p.text.clear();
+    p.words.clear();
+    p.open = false;
+    p.has_cont = false;
+}
+
+fn start_para(*Para p, Str indent, isize cols) {
+    p.first_indent.assign(indent);
+    p.cont_indent.assign(indent);
+    p.first_cols = cols;
+    p.cont_cols = cols;
+    p.open = true;
+    p.has_cont = false;
+}
+
+fn add_words(*Para p, Str rest) {
+    isize i = 0;
+    while i < rest.n {
+        while (i < rest.n && is_blank(rest.p[i]))
+            i += 1;
+        if (i >= rest.n)
+            break;
+        isize start = i;
+        while (i < rest.n && !is_blank(rest.p[i]))
+            i += 1;
+        isize off = p.text.len(), len = i - start;
+        p.text.append(&rest.p[start], len);
+
+        isize sp = 0;
+        while i < rest.n && is_blank(rest.p[i]) {
+            sp += 1;
+            i += 1;
+        }
+        if (i >= rest.n || sp == 0)
+            sp = 1;
+        Word wd = { .off = off, .len = len, .spaces = sp };
+        p.words.push(wd);
+    }
+}
+
+fn bool fmt_fd(*Writer w, i64 fd, *u8 name, isize width) {
+    Reader r(fd);
+    Para p;
+    Str line;
+    bool has_prefix = o.prefix != null && o.prefix[0] != 0;
+    Str pfx(if (has_prefix) o.prefix else "");
+
+    while r.line('\n', &line) {
+        Str raw = line.strip_suffix('\n');
+        raw = raw.strip_suffix('\r');
+
+        isize i = 0;
+        while (i < raw.n && is_blank(raw.p[i]))
+            i += 1;
+
+        if has_prefix {
+            Str after = raw.from(i);
+            if !after.starts_with(pfx) {
+                flush_para(w, &p, width, o.uniform);
+                w.put(raw);
+                w.byte('\n');
+                continue;
+            }
+            i += pfx.n;
+            while (i < raw.n && is_blank(raw.p[i]))
+                i += 1;
+        }
+
+        if i >= raw.n {
+            flush_para(w, &p, width, o.uniform);
+            w.put(raw);
+            w.byte('\n');
+            continue;
+        }
+
+        Str cur_indent = raw.slice(0, i);
+        Str rest = raw.from(i);
+        isize cur_cols = display_cols(cur_indent);
+
+        if !p.open {
+            start_para(&p, cur_indent, cur_cols);
+        } else if o.split_only {
+            flush_para(w, &p, width, o.uniform);
+            start_para(&p, cur_indent, cur_cols);
+        } else if o.tagged {
+            if !p.has_cont {
+                if !cur_indent.eq(p.first_indent.view()) {
+                    p.cont_indent.assign(cur_indent);
+                    p.cont_cols = cur_cols;
+                }
+                p.has_cont = true;
+            } else if !cur_indent.eq(p.cont_indent.view()) {
+                flush_para(w, &p, width, o.uniform);
+                start_para(&p, cur_indent, cur_cols);
+            }
+        } else if !cur_indent.eq(p.first_indent.view()) {
+            flush_para(w, &p, width, o.uniform);
+            start_para(&p, cur_indent, cur_cols);
+        }
+
+        add_words(&p, rest);
+        if (o.split_only)
+            flush_para(w, &p, width, o.uniform);
+    }
+
+    flush_para(w, &p, width, o.uniform);
+    if r.err != 0 {
+        fprintf(2, "fmt: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("fmt", "[OPTION]... [FILE]...",
+        "Reformat each paragraph in the FILE(s), writing to standard output.", &OPTS[0],
+        countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.width <= 0)
+        usage_error("invalid width: %d", o.width);
+
+    Inputs in(&a, 0);
+    Writer w(1);
+    isize status = 0;
+
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "fmt: %s: %s\n", in.name, strerror(in.fd));
+            status = 1;
+            continue;
+        }
+        if (!fmt_fd(&w, in.fd, in.name, o.width as isize))
+            status = 1;
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "fmt: write error: %s\n", strerror(w.err));
+        status = 1;
+    }
+    status
+}
