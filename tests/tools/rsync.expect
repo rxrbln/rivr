@@ -1,0 +1,61 @@
+== single file
+-- exit 0 content=hello world
+== -a archive with trailing slash (src/ -> dst1/)
+a.txt
+b.txt
+link.txt -> a.txt
+sub/c.txt
+-- exit 0 a=hello world c=nested data mode=750 mtime=1700000000 link=a.txt
+== -a archive without trailing slash (src -> dst2/)
+src/a.txt
+src/b.txt
+src/link.txt -> a.txt
+src/sub/c.txt
+-- exit 0 a=hello world c=nested data link=a.txt
+== quick-check idempotence
+files transferred: 0
+literal bytes: 0
+matched bytes: 0
+-- exit 0
+== -c checksum detects same-size same-mtime change
+files transferred: 0
+literal bytes: 0
+matched bytes: 0
+-- without -c dst1/a.txt=hello world
+a.txt
+files transferred: 1
+literal bytes: 12
+matched bytes: 0
+-- exit 0 with -c dst1/a.txt=HELLO world
+== -n dry-run makes no changes
+deleting stale.txt
+deleting stale_dir/old.txt
+deleting stale_dir/
+new.txt
+-- exit 0 new_exists=no stale_exists=yes dir_exists=yes
+== --delete removes extraneous file and subdir
+deleting stale.txt
+deleting stale_dir/old.txt
+deleting stale_dir/
+new.txt
+-- exit 0 new=extra stale_exists=no dir_exists=no
+== rolling-checksum delta sync (128 KiB, 37-byte insert + 16-byte edit)
+files transferred: 1
+literal bytes: 131072
+matched bytes: 0
+files transferred: 1
+literal bytes: 4133
+matched bytes: 126976
+-- exit 0 cmp=0 matched_gt_100k=yes literal_lt_8k=yes
+== -B 4096 custom block size delta sync
+files transferred: 1
+literal bytes: 8229
+matched bytes: 122880
+-- exit 0 cmp=0
+== -W whole-file disables delta
+files transferred: 1
+literal bytes: 131109
+matched bytes: 0
+-- exit 0 cmp=0
+== CLI error cases
+-- exits 1,1,1,1,1,0 nodir_exists=no
