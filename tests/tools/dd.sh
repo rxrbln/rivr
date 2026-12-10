@@ -58,4 +58,10 @@ echo "-- exit $?"
 cat $d/out; echo
 cat $d/err
 
+printf '== status=progress\n'
+$PROG if=$d/in of=$d/o5 bs=4 count=3 status=progress 2> $d/err
+echo "-- exit $?"
+cat $d/o5; echo
+sed 's/copied, .*$/copied/' $d/err
+
 rm -rf $d

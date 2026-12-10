@@ -37,3 +37,9 @@ AAAA0123AA
 012345
 3+0 records in
 3+0 records out
+== status=progress
+-- exit 0
+0123456789ab
+3+0 records in
+3+0 records out
+12 bytes copied
