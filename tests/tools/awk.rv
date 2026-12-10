@@ -447,7 +447,7 @@ struct Env {
         x
     }
 
-    fn bool is_truthy(Val v) {
+    static fn bool is_truthy(Val v) {
         if (v.is_num)
             return v.num != 0.0;
         v.len > 0

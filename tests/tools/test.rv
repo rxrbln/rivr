@@ -12,12 +12,12 @@ struct Parser {
     **u8 argv;
     isize pos, end;
 
-    fn syntax(*u8 msg) {
+    static fn syntax(*u8 msg) {
         fprintf(2, "test: %s\n", msg);
         exit(2);
     }
 
-    fn i64 to_int(*u8 s) {
+    static fn i64 to_int(*u8 s) {
         Str t(s);
         i64 v, bool ok = t.to_i64();
         if !ok {
@@ -41,7 +41,7 @@ struct Parser {
             c == 'x' || c == 's' || c == 'z' || c == 'n'
     }
 
-    fn bool eval_unop(u8 op, *u8 arg) {
+    static fn bool eval_unop(u8 op, *u8 arg) {
         if (op == 'z')
             return arg[0] == 0;
         if (op == 'n')
@@ -71,7 +71,7 @@ struct Parser {
         }
     }
 
-    fn bool eval_binop(*u8 a, *u8 op, *u8 b) {
+    static fn bool eval_binop(*u8 a, *u8 op, *u8 b) {
         if (strcmp(op, "=") == 0 || strcmp(op, "==") == 0)
             return strcmp(a, b) == 0;
         if (strcmp(op, "!=") == 0)

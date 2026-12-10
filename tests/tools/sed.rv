@@ -212,7 +212,7 @@ struct Bre {
     }
 
     // an atom's first and last node; single: one node of one byte
-    fn isize, isize, bool atom(bool lead) {
+    fn isize, isize, bool atom() {
         u8 c = s.p[i];
         i += 1;
         switch c {
@@ -295,7 +295,7 @@ struct Bre {
                 t = h;
                 single = true;
             } else {
-                h, t, single = atom(lead);
+                h, t, single = atom();
                 if (msg != null)
                     return -1, -1;
             }
@@ -881,10 +881,10 @@ fn subst(*Cmd c) {
                 bad("number option to 's' command may not be zero");
             n = true;
         } else if f == 'w' {
-            Span n = name(false);
-            if (n.n == 0)
+            Span w = name(false);
+            if (w.n == 0)
                 bad("missing filename in r/R/w/W commands");
-            c.arg = output(n);
+            c.arg = output(w);
             break;
         } else if f == '}' || f == '#' {
             unget(f);

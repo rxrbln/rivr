@@ -114,7 +114,8 @@ fn bool parse_unified_hdr(Str s, *Hunk h) {
     if (pos + 2 > s.n || s.p[pos] != ' ' || s.p[pos + 1] != '+')
         return false;
     pos += 2;
-    i64 ns, ok = parse_num(s, &pos);
+    i64 ns;
+    ns, ok = parse_num(s, &pos);
     if (!ok)
         return false;
     i64 nc = 1;
@@ -152,7 +153,8 @@ fn bool parse_normal_hdr(Str s, *u8 cmd, *isize s1, *isize e1, *isize s2, *isize
     if (c != 'a' && c != 'c' && c != 'd')
         return false;
     pos += 1;
-    i64 b0, ok = parse_num(s, &pos);
+    i64 b0;
+    b0, ok = parse_num(s, &pos);
     if (!ok)
         return false;
     i64 b1 = b0;

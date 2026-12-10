@@ -313,7 +313,7 @@ struct Parser {
         s
     }
 
-    fn bool parse_size_arg(*u8 s, *Node n) {
+    static fn bool parse_size_arg(*u8 s, *Node n) {
         isize i = 0;
         n.size_cmp = 0;
         if s[i] == '+' {
@@ -491,7 +491,7 @@ struct Parser {
         parse_primary()
     }
 
-    fn bool starts_primary(*u8 tok) {
+    static fn bool starts_primary(*u8 tok) {
         if (tok == null)
             return false;
         if (strcmp(tok, ")") == 0 || strcmp(tok, "-o") == 0 || strcmp(tok, "-or") == 0)

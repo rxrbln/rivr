@@ -631,18 +631,18 @@ pub struct Regex {
 
         // the lists, marks, the stack of add (at most 2 pushes per
         // instruction) and two sets of slots in one block
-        isize n = prog.n;
+        isize pn = prog.n;
         nslots = 2 * (ngroups + 1);
-        isize size = 2 * n + 2 * n * nslots + n + FRAME * (2 * n + 1) + 2 * nslots;
+        isize size = 2 * pn + 2 * pn * nslots + pn + FRAME * (2 * pn + 1) + 2 * nslots;
         mem = alloc((size * sizeof(isize)) as i64) as *isize;
         if (mem == null)
             throw "std.regex: out of memory";
         cur.pc = mem;
-        next.pc = &cur.pc[n];
-        cur.caps = &next.pc[n];
-        next.caps = &cur.caps[n * nslots];
-        mark = &next.caps[n * nslots];
-        stack = &mark[n];
+        next.pc = &cur.pc[pn];
+        cur.caps = &next.pc[pn];
+        next.caps = &cur.caps[pn * nslots];
+        mark = &next.caps[pn * nslots];
+        stack = &mark[pn];
         scratch = &stack[FRAME * (2 * n + 1)];
         best = &scratch[nslots];
         analyze(m);

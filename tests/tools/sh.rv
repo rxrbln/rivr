@@ -272,10 +272,6 @@ fn bool glob_match(*u8 pat, isize pn, *u8 str, isize sn) {
     pi == pn
 }
 
-fn bool glob_match_cstr(*u8 pat, *u8 str) {
-    glob_match(pat, strlen(pat) as isize, str, strlen(str) as isize)
-}
-
 // build a glob pattern string from ExpBuf (escaping quoted metacharacters)
 fn bool expbuf_has_glob(*ExpBuf b) {
     for (isize i = 0; i < b.n; i += 1) {
@@ -624,12 +620,6 @@ struct Shell {
         get_var_n(name, strlen(name) as isize)
     }
 
-    fn bool is_readonly(*u8 name) {
-        StrKey k = strkey(name);
-        *Var v = vars.get(&k);
-        v != null && v.readonly
-    }
-
     fn record_local(*u8 name) {
         if (locals.len() == 0)
             return;
@@ -953,7 +943,6 @@ struct Lexer {
             free(heres.at(i).delim);
     }
 
-    fn u8 ch() return if (pos < len) src[pos] else 0;
     fn u8 ch2(isize off) return if (pos + off < len) src[pos + off] else 0;
 
     fn read_heredocs() {
@@ -1448,7 +1437,7 @@ struct Parser {
         }
     }
 
-    fn append_redir(**Redir head, *Redir r) {
+    static fn append_redir(**Redir head, *Redir r) {
         if *head == null {
             *head = r;
             return;
@@ -5094,7 +5083,7 @@ fn i64 run_builtin(*Shell sh, isize argc, **u8 argv, *Redir redirs, *Vec<*u8> en
             return 0;
         if (is_builtin(argv[1]))
             return run_builtin(sh, argc - 1, &argv[1], redirs, env_k, env_v);
-        return exec_external(sh, argc - 1, &argv[1], env_k, env_v);
+        return exec_external(sh, &argv[1], env_k, env_v);
     }
     if (strcmp(cmd, "wait") == 0)
         return bi_wait(sh, argc, argv);
@@ -5119,7 +5108,7 @@ fn bool sh_interrupted(*Shell sh) {
     sh.exiting || sh.returning || sh.break_n > 0 || sh.cont_n > 0
 }
 
-fn i64 exec_external(*Shell sh, isize argc, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v) {
+fn i64 exec_external(*Shell sh, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v) {
     *u8 path = find_in_path(sh, argv[0]);
     if path == null {
         if strchr_pos(argv[0], '/') >= 0 {
@@ -5367,7 +5356,7 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
         if (has_env)
             sh.pop_local_frame();
     } else {
-        st = exec_external(sh, argc, argv, &assign_k, &assign_v);
+        st = exec_external(sh, argv, &assign_k, &assign_v);
     }
 
     restore_fds(&saved);
