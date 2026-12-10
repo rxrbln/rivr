@@ -1,0 +1,38 @@
+==  <chain
+-- exit 0
+a
+b
+c
+d
+==  <dag
+-- exit 0
+a
+e
+c
+b
+d
+== @dag <dag
+-- exit 0
+a
+e
+c
+b
+d
+==  <loop
+-- exit 1
+a
+b
+c
+d
+E: tsort: -: input contains a loop:
+E: tsort: a
+E: tsort: b
+E: tsort: c
+==  <odd
+-- exit 1
+E: tsort: -: input contains an odd number of tokens
+==  <empty
+-- exit 0
+== @missing <empty
+-- exit 1
+E: tsort: missing: No such file or directory

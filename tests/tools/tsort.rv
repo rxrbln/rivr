@@ -1,0 +1,223 @@
+// driver: tests/tools/tsort.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// tsort: topological sort (Kahn's algorithm with cycle detection)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.map;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Node {
+    Str name;
+    isize indeg, head;
+    bool done;
+}
+
+struct Edge {
+    isize to, next;
+}
+
+fn u64 hash_str(*Str s) {
+    // FNV-1a 64-bit
+    u64 h = 0xcbf29ce484222325;
+    for (isize i = 0; i < s.n; i += 1) {
+        h ^= s.p[i] as u64;
+        h *= 0x100000001b3;
+    }
+    h
+}
+
+fn bool eq_str(*Str a, *Str b) return a.eq(*b);
+
+fn isize intern(*Map<Str, isize> ids, *Vec<Node> nodes, Str tok) {
+    *isize existing = ids.get(&tok);
+    if (existing != null)
+        return *existing;
+    isize id = nodes.len();
+    Node n;
+    n.name = tok;
+    n.head = -1;
+    nodes.push(n);
+    ids.put(tok, id);
+    id
+}
+
+fn bool is_ws(u8 c) return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12;
+
+fn bool next_token(*u8 p, isize len, *isize pos, *Str out) {
+    isize i = *pos;
+    while (i < len && is_ws(p[i]))
+        i += 1;
+    if i >= len {
+        *pos = i;
+        return false;
+    }
+    isize start = i;
+    while (i < len && !is_ws(p[i]))
+        i += 1;
+    out.p = &p[start];
+    out.n = i - start;
+    *pos = i;
+    true
+}
+
+// find a directed cycle among unfinished nodes via DFS
+fn isize find_cycle_dfs(isize u, *Vec<Node> nodes, *Vec<Edge> edges, *Vec<u8> color,
+        *Vec<isize> stack, *Vec<isize> cycle) {
+    *color.at(u) = 1;
+    stack.push(u);
+    isize e = nodes.at(u).head;
+    while e >= 0 {
+        isize v = edges.at(e).to;
+        if !nodes.at(v).done {
+            u8 c = *color.at(v);
+            if c == 1 {
+                isize k = stack.len() - 1;
+                while (k >= 0 && *stack.at(k) != v)
+                    k -= 1;
+                for (isize i = k; i < stack.len(); i += 1)
+                    cycle.push(*stack.at(i));
+                return v;
+            }
+            if c == 0 {
+                isize r = find_cycle_dfs(v, nodes, edges, color, stack, cycle);
+                if (r >= 0)
+                    return r;
+            }
+        }
+        e = edges.at(e).next;
+    }
+    stack.pop();
+    *color.at(u) = 2;
+    -1
+}
+
+fn bool tsort_fd(i64 fd, *u8 name) {
+    Reader r(fd);
+    String buf;
+    if !r.read_all(&buf) {
+        fprintf(2, "tsort: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+
+    Map<Str, isize> ids(hash_str, eq_str);
+    Vec<Node> nodes;
+    Vec<Edge> edges;
+
+    *u8 p = buf.c();
+    isize len = buf.len();
+    isize pos = 0;
+    Str u_tok, v_tok;
+    while next_token(p, len, &pos, &u_tok) {
+        if !next_token(p, len, &pos, &v_tok) {
+            fprintf(2, "tsort: %s: input contains an odd number of tokens\n", name);
+            return false;
+        }
+        isize u = intern(&ids, &nodes, u_tok);
+        isize v = intern(&ids, &nodes, v_tok);
+        if u != v {
+            Edge e = { v, nodes.at(u).head };
+            nodes.at(u).head = edges.len();
+            edges.push(e);
+            nodes.at(v).indeg += 1;
+        }
+    }
+
+    isize n = nodes.len();
+    Vec<isize> q;
+    for (isize i = 0; i < n; i += 1)
+        if (nodes.at(i).indeg == 0)
+            q.push(i);
+
+    Writer w(1);
+    isize qhead = 0, emitted = 0;
+    bool ok = true;
+
+    while emitted < n {
+        while qhead < q.len() {
+            isize u = *q.at(qhead);
+            qhead += 1;
+            if (nodes.at(u).done)
+                continue;
+            nodes.at(u).done = true;
+            emitted += 1;
+            Str nm = nodes.at(u).name;
+            w.bytes(nm.p, nm.n);
+            w.byte('\n');
+
+            isize e = nodes.at(u).head;
+            while e >= 0 {
+                isize v = edges.at(e).to;
+                nodes.at(v).indeg -= 1;
+                if (nodes.at(v).indeg == 0 && !nodes.at(v).done)
+                    q.push(v);
+                e = edges.at(e).next;
+            }
+        }
+        if (emitted >= n)
+            break;
+
+        ok = false;
+        Vec<u8> color;
+        for (isize i = 0; i < n; i += 1)
+            color.push(0);
+        Vec<isize> stack, cycle;
+        isize break_node = -1;
+        for (isize i = 0; i < n; i += 1) {
+            if !nodes.at(i).done && *color.at(i) == 0 {
+                break_node = find_cycle_dfs(i, &nodes, &edges, &color, &stack, &cycle);
+                if (break_node >= 0)
+                    break;
+            }
+        }
+        fprintf(2, "tsort: %s: input contains a loop:\n", name);
+        for (isize i = 0; i < cycle.len(); i += 1) {
+            Str nm = nodes.at(*cycle.at(i)).name;
+            fprintf(2, "tsort: %.*s\n", nm.n, nm.p);
+        }
+        if break_node < 0 {
+            for (isize i = 0; i < n; i += 1) {
+                if !nodes.at(i).done {
+                    break_node = i;
+                    break;
+                }
+            }
+        }
+        nodes.at(break_node).indeg = 0;
+        q.push(break_node);
+    }
+
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "tsort: write error: %s\n", strerror(w.err));
+        return false;
+    }
+    ok
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("tsort", "[OPTION] [FILE]",
+        "Write totally ordered list consistent with the partial ordering in FILE.", null, 0);
+    a.parse(argc, argv);
+
+    if (a.operands > 1)
+        usage_error("extra operand '%s'", a.operand(1));
+
+    if (a.operands == 0 || is_dash(a.operand(0)))
+        return if (tsort_fd(0, "-")) 0 else 1;
+
+    *u8 path = a.operand(0);
+    i64 fd = open(path, O_RDONLY, 0);
+    if fd < 0 {
+        fprintf(2, "tsort: %s: %s\n", path, strerror(-fd));
+        return 1;
+    }
+    bool ok = tsort_fd(fd, path);
+    close(fd);
+    if (ok) 0 else 1
+}
