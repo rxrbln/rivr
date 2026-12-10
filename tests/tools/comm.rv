@@ -122,15 +122,15 @@ fn isize main(isize argc, **u8 argv) {
 
     bool ok = true;
     if r1.err != 0 {
-        fprintf(2, "comm: %s: %s\n", n1, strerror(r1.err));
+        fprintf(stderr, "comm: %s: %s\n", n1, strerror(r1.err));
         ok = false;
     }
     if r2.err != 0 {
-        fprintf(2, "comm: %s: %s\n", n2, strerror(r2.err));
+        fprintf(stderr, "comm: %s: %s\n", n2, strerror(r2.err));
         ok = false;
     }
     if w.err != 0 {
-        fprintf(2, "comm: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "comm: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (!is_dash(n1))

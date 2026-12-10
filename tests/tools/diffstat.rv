@@ -344,7 +344,7 @@ fn isize main(isize argc, **u8 argv) {
             bool is_in = is_dash(path);
             i64 fd = if (is_in) 0 else open(path, O_RDONLY, 0);
             if fd < 0 {
-                fprintf(2, "diffstat: %s: %s\n", path, strerror(fd));
+                fprintf(stderr, "diffstat: %s: %s\n", path, strerror(fd));
                 rc = 1;
                 continue;
             }
@@ -354,7 +354,7 @@ fn isize main(isize argc, **u8 argv) {
             if (!is_in)
                 close(fd);
             if !ok {
-                fprintf(2, "diffstat: %s: %s\n", path, strerror(r.err));
+                fprintf(stderr, "diffstat: %s: %s\n", path, strerror(r.err));
                 rc = 1;
                 continue;
             }

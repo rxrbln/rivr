@@ -690,7 +690,7 @@ fn Num eval_primary(*Env e, *bool was_assign) {
                 if (e.name_eq(fd.name_off, fd.name_len, name))
                     return call_user(e, fd, &args);
             }
-            fprintf(2, "bc: undefined function '%.*s'\n", name.n, name.p);
+            fprintf(stderr, "bc: undefined function '%.*s'\n", name.n, name.p);
             return num(0.0, 0);
         }
 
@@ -830,13 +830,13 @@ fn Num eval_mul(*Env e, *bool was_assign) {
             lhs = num(m_trunc_scale(lhs.v * rhs.v, sc), sc);
         } else if k == TokKind.Slash {
             if rhs.v == 0.0 {
-                fprintf(2, "Runtime error: Divide by zero\n");
+                fprintf(stderr, "Runtime error: Divide by zero\n");
                 lhs = num(0.0, 0);
             } else {
                 lhs = num(m_trunc_scale(lhs.v / rhs.v, e.g_scale), e.g_scale);
             }
         } else if rhs.v == 0.0 {
-            fprintf(2, "Runtime error: Modulo by zero\n");
+            fprintf(stderr, "Runtime error: Modulo by zero\n");
             lhs = num(0.0, 0);
         } else {
             f64 q = m_trunc_scale(lhs.v / rhs.v, e.g_scale);
@@ -1173,7 +1173,7 @@ fn bool run_fd(*Env e, i64 fd, *u8 name) {
     Reader r(fd);
     String data;
     if !r.read_all(&data) {
-        fprintf(2, "bc: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "bc: %s: %s\n", name, strerror(r.err));
         return false;
     }
     e.src = data.view();
@@ -1205,7 +1205,7 @@ fn isize main(isize argc, **u8 argv) {
     bool ok = true;
     while in.next() && !e.halted {
         if in.fd < 0 {
-            fprintf(2, "bc: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "bc: %s: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -1214,7 +1214,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "bc: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "bc: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

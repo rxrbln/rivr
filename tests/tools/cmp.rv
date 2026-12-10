@@ -90,13 +90,13 @@ fn isize main(isize argc, **u8 argv) {
     i64 fd1 = if (s1) 0 else open(f1, O_RDONLY, 0);
     if fd1 < 0 {
         if (!o.quiet)
-            fprintf(2, "cmp: %s: %s\n", f1, strerror(fd1));
+            fprintf(stderr, "cmp: %s: %s\n", f1, strerror(fd1));
         return 2;
     }
     i64 fd2 = if (s2) 0 else open(f2, O_RDONLY, 0);
     if fd2 < 0 {
         if (!o.quiet)
-            fprintf(2, "cmp: %s: %s\n", f2, strerror(fd2));
+            fprintf(stderr, "cmp: %s: %s\n", f2, strerror(fd2));
         if (!s1)
             close(fd1);
         return 2;
@@ -141,9 +141,9 @@ fn isize main(isize argc, **u8 argv) {
         if e1 != 0 || e2 != 0 {
             if !o.quiet {
                 if (e1 != 0)
-                    fprintf(2, "cmp: %s: %s\n", f1, strerror(e1));
+                    fprintf(stderr, "cmp: %s: %s\n", f1, strerror(e1));
                 else
-                    fprintf(2, "cmp: %s: %s\n", f2, strerror(e2));
+                    fprintf(stderr, "cmp: %s: %s\n", f2, strerror(e2));
             }
             return 2;
         }
@@ -179,15 +179,15 @@ fn isize main(isize argc, **u8 argv) {
             if !o.quiet {
                 *u8 eof_name = if (n1 < n2) f1 else f2;
                 if (compared == 0)
-                    fprintf(2, "cmp: EOF on '%s' which is empty\n", eof_name);
+                    fprintf(stderr, "cmp: EOF on '%s' which is empty\n", eof_name);
                 else if (o.verbose)
-                    fprintf(2, "cmp: EOF on '%s' after byte %u\n", eof_name, compared);
+                    fprintf(stderr, "cmp: EOF on '%s' after byte %u\n", eof_name, compared);
                 else if (last_byte == '\n')
-                    fprintf(2, "cmp: EOF on '%s' after byte %u, line %u\n", eof_name, compared,
+                    fprintf(stderr, "cmp: EOF on '%s' after byte %u, line %u\n", eof_name, compared,
                         line_no - 1);
                 else
-                    fprintf(2, "cmp: EOF on '%s' after byte %u, in line %u\n", eof_name, compared,
-                        line_no);
+                    fprintf(stderr, "cmp: EOF on '%s' after byte %u, in line %u\n", eof_name,
+                        compared, line_no);
             }
             return 1;
         }

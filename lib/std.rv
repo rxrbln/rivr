@@ -11,7 +11,7 @@ import std.sys;
 import std.unwind;
 
 pub fn put(*u8 s) {
-    write(1, s, strlen(s));
+    write(stdout, s, strlen(s));
 }
 
 // s and a newline
@@ -23,7 +23,7 @@ pub fn print(*u8 s) {
 pub fn putc(u8 c) {
     [1]u8 b;
     b[0] = c;
-    write(1, &b[0], sizeof(b));
+    write(stdout, &b[0], sizeof(b));
 }
 
 // --- formatted output ---
@@ -678,7 +678,7 @@ pub inline fn fprintf<>(i64 fd, *u8 f, ...args) {
 }
 
 pub inline fn printf<>(*u8 f, ...args) {
-    fprintf(1, f, ...args);
+    fprintf(stdout, f, ...args);
 }
 
 // the formatted length; buf (of n bytes) holds as much as fits and a 0

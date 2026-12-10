@@ -222,14 +222,14 @@ fn isize main(isize argc, **u8 argv) {
     if (pos < argc && argv[pos][0] == '-' && argv[pos][1] == '-' && argv[pos][2] == 0)
         pos += 1;
     if pos >= argc {
-        fprintf(2, "printf: missing operand\n");
+        fprintf(stderr, "printf: missing operand\n");
         return 1;
     }
     *u8 fmt = argv[pos];
     pos += 1;
 
     [4096]u8 buf;
-    Sink out = { .buf = &buf[0], .cap = sizeof(buf), .fd = 1 };
+    Sink out = { .buf = &buf[0], .cap = sizeof(buf), .fd = stdout };
     isize status = 0;
     bool stop = false;
 
@@ -278,7 +278,7 @@ fn isize main(isize argc, **u8 argv) {
                 *u8 a = next_arg(argc, argv, &pos);
                 i64 v, bool ok = parse_i64_arg(a);
                 if !ok {
-                    fprintf(2, "printf: '%s': expected a numeric value\n", a);
+                    fprintf(stderr, "printf: '%s': expected a numeric value\n", a);
                     status = 1;
                 }
                 w = v as isize;
@@ -302,7 +302,7 @@ fn isize main(isize argc, **u8 argv) {
                     *u8 a = next_arg(argc, argv, &pos);
                     i64 v, bool ok = parse_i64_arg(a);
                     if !ok {
-                        fprintf(2, "printf: '%s': expected a numeric value\n", a);
+                        fprintf(stderr, "printf: '%s': expected a numeric value\n", a);
                         status = 1;
                     }
                     pr = if (v < 0) -1 else v as isize;
@@ -339,14 +339,14 @@ fn isize main(isize argc, **u8 argv) {
             case 'd', 'i':
                 i64 v, bool ok = parse_i64_arg(arg);
                 if !ok {
-                    fprintf(2, "printf: '%s': expected a numeric value\n", arg);
+                    fprintf(stderr, "printf: '%s': expected a numeric value\n", arg);
                     status = 1;
                 }
                 out.int_(v as u64, conv, fl | Flag.Signed, w, pr);
             case 'u', 'o', 'x', 'X':
                 u64 v, bool ok = parse_u64_arg(arg);
                 if !ok {
-                    fprintf(2, "printf: '%s': expected a numeric value\n", arg);
+                    fprintf(stderr, "printf: '%s': expected a numeric value\n", arg);
                     status = 1;
                 }
                 if alt && v != 0 {
@@ -361,12 +361,12 @@ fn isize main(isize argc, **u8 argv) {
             case 'f', 'F', 'e', 'E', 'g', 'G':
                 f64 v, bool ok = parse_f64_arg(arg);
                 if !ok {
-                    fprintf(2, "printf: '%s': expected a numeric value\n", arg);
+                    fprintf(stderr, "printf: '%s': expected a numeric value\n", arg);
                     status = 1;
                 }
                 out.float_(v, conv, fl, w, pr);
             default:
-                fprintf(2, "printf: %%%c: invalid conversion specification\n", conv);
+                fprintf(stderr, "printf: %%%c: invalid conversion specification\n", conv);
                 out.flush();
                 return 1;
             }

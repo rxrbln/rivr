@@ -6,6 +6,8 @@
 
 import sys;
 
+pub const i64 stdin = 0, stdout = 1, stderr = 2;
+
 // open's flags (O_RDONLY, O_CREAT, ...) are the target's, from
 // lib/sys/TARGET.rv
 

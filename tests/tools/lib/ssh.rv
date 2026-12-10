@@ -349,10 +349,10 @@ pub fn derive_key(*u8 k_mpint, isize k_len, *u8 h_val, u8 letter, *u8 sid, *u8 o
 fn print_host_fingerprint(*u8 prog, *u8 ks, isize ks_len) {
     [SHA256_SIZE]u8 fp;
     sha256(ks, ks_len, &fp[0]);
-    fprintf(2, "%s: host key SHA256:", prog);
+    fprintf(stderr, "%s: host key SHA256:", prog);
     for (isize i = 0; i < SHA256_SIZE; i += 1)
-        fprintf(2, "%02x", fp[i] as u64);
-    fprintf(2, "\n");
+        fprintf(stderr, "%02x", fp[i] as u64);
+    fprintf(stderr, "\n");
 }
 
 fn bool prompt_password(Str user, Str host, *String out) {
@@ -360,7 +360,7 @@ fn bool prompt_password(Str user, Str host, *String out) {
     bool owned = fd >= 0;
     i64 out_fd = if (owned) fd else 2;
     if (!owned)
-        fd = 0;
+        fd = stdin;
 
     String msg;
     msg.append(user);
@@ -562,7 +562,7 @@ pub struct SshConn {
                     bool disp = false;
                     Str text;
                     if (r.get_bool(&disp) && r.get_s(&text))
-                        fprintf(2, "%s: debug: %.*s\n", prog_name(), text.n as i64, text.p);
+                        fprintf(stderr, "%s: debug: %.*s\n", prog_name(), text.n as i64, text.p);
                 }
                 continue;
             case SSH_MSG_GLOBAL_REQUEST:
@@ -580,7 +580,7 @@ pub struct SshConn {
                     u32 code = 0;
                     Str desc;
                     if (r.get_u32(&code) && r.get_s(&desc))
-                        fprintf(2, "%s: disconnect (%u): %.*s\n", prog_name(), code as u64,
+                        fprintf(stderr, "%s: disconnect (%u): %.*s\n", prog_name(), code as u64,
                             desc.n as i64, desc.p);
                 }
                 return false;
@@ -617,7 +617,7 @@ pub struct SshConn {
                 if (!v.starts_with(v20) && !v.starts_with(v199))
                     return false;
                 if (verbose)
-                    fprintf(2, "%s: remote version: %s\n", prog_name(), server_ver.c());
+                    fprintf(stderr, "%s: remote version: %s\n", prog_name(), server_ver.c());
                 return true;
             }
         }
@@ -681,8 +681,8 @@ pub struct SshConn {
             return false;
 
         if (verbose)
-            fprintf(2, "%s: kex=%.*s cipher=%.*s/%.*s\n", prog_name(), neg_kex.n as i64, neg_kex.p,
-                neg_c2s.n as i64, neg_c2s.p, neg_s2c.n as i64, neg_s2c.p);
+            fprintf(stderr, "%s: kex=%.*s cipher=%.*s/%.*s\n", prog_name(), neg_kex.n as i64,
+                neg_kex.p, neg_c2s.n as i64, neg_c2s.p, neg_s2c.n as i64, neg_s2c.p);
 
         // ephemeral NIST P-256 ECDH (RFC 5656)
         [P256_SIZE]u8 priv, shared;
@@ -755,7 +755,7 @@ pub struct SshConn {
         tx.mode = tx_mode;
         rx.mode = rx_mode;
         if (verbose)
-            fprintf(2, "%s: newkeys active\n", prog_name());
+            fprintf(stderr, "%s: newkeys active\n", prog_name());
         true
     }
 
@@ -768,7 +768,7 @@ pub struct SshConn {
                 SshReader r(&rx_pkt.p[1], rx_pkt.n - 1);
                 Str banner;
                 if (!quiet && r.get_s(&banner) && banner.n > 0)
-                    write_all(2, banner.p, banner.n);
+                    write_all(stderr, banner.p, banner.n);
                 continue;
             }
             if msg == SSH_MSG_USERAUTH_SUCCESS {
@@ -861,7 +861,7 @@ pub struct SshConn {
                 if (ok)
                     return true;
             }
-            fprintf(2, "%s: Permission denied (password)\n", prog_name());
+            fprintf(stderr, "%s: Permission denied (password)\n", prog_name());
             return false;
         }
 
@@ -891,7 +891,7 @@ pub struct SshConn {
             if (ok)
                 return true;
         }
-        fprintf(2, "%s: Permission denied\n", prog_name());
+        fprintf(stderr, "%s: Permission denied\n", prog_name());
         false
     }
 
@@ -899,7 +899,8 @@ pub struct SshConn {
     fn bool connect(Str host, u16 port, Str user, *u8 env_pass) {
         u32 ip = 0;
         if !resolve_ipv4(host, &ip) {
-            fprintf(2, "%s: could not resolve hostname %.*s\n", prog_name(), host.n as i64, host.p);
+            fprintf(stderr, "%s: could not resolve hostname %.*s\n", prog_name(), host.n as i64,
+                host.p);
             return false;
         }
 
@@ -907,7 +908,7 @@ pub struct SshConn {
 
         i64 sock = tcp_connect(ip, port);
         if sock < 0 {
-            fprintf(2, "%s: connect to %.*s port %d: %s\n", prog_name(), host.n as i64, host.p,
+            fprintf(stderr, "%s: connect to %.*s port %d: %s\n", prog_name(), host.n as i64, host.p,
                 port as i64, strerror(-sock));
             return false;
         }
@@ -915,12 +916,12 @@ pub struct SshConn {
 
         String server_ver;
         if !exchange_banners(&server_ver) {
-            fprintf(2, "%s: banner exchange failed\n", prog_name());
+            fprintf(stderr, "%s: banner exchange failed\n", prog_name());
             close_conn();
             return false;
         }
         if !do_kex(server_ver.view()) {
-            fprintf(2, "%s: key exchange failed\n", prog_name());
+            fprintf(stderr, "%s: key exchange failed\n", prog_name());
             close_conn();
             return false;
         }
@@ -942,7 +943,7 @@ pub struct SshConn {
             return false;
 
         if !recv_packet() || rx_pkt.p[0] != SSH_MSG_CHANNEL_OPEN_CONFIRMATION {
-            fprintf(2, "%s: channel open failed\n", prog_name());
+            fprintf(stderr, "%s: channel open failed\n", prog_name());
             return false;
         }
         SshReader cr(&rx_pkt.p[1], rx_pkt.n - 1);
@@ -1023,7 +1024,7 @@ pub struct SshChannel {
         if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
             return false;
         if !conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_CHANNEL_SUCCESS {
-            fprintf(2, "%s: pty allocation failed\n", conn.prog_name());
+            fprintf(stderr, "%s: pty allocation failed\n", conn.prog_name());
             return false;
         }
         true
@@ -1041,7 +1042,7 @@ pub struct SshChannel {
             if r.get_u32(&ch) && r.get_str(&data, &dlen) {
                 if dlen > 0 {
                     if (print_stdout)
-                        write_all(1, data, dlen);
+                        write_all(stdout, data, dlen);
                     else
                         rbuf.put_bytes(data, dlen);
                 }
@@ -1058,7 +1059,7 @@ pub struct SshChannel {
             isize dlen = 0;
             if r.get_u32(&ch) && r.get_u32(&dtype) && r.get_str(&data, &dlen) {
                 if (dtype == 1 && dlen > 0 && print_stderr)
-                    write_all(2, data, dlen);
+                    write_all(stderr, data, dlen);
                 consumed += dlen as u32;
                 if consumed >= WIN_ADJUST_THRESH {
                     send_window_adjust(consumed);
@@ -1119,7 +1120,7 @@ pub struct SshChannel {
             if (r > 0)
                 return true;
             if r < 0 {
-                fprintf(2, "%s: channel request failed\n", conn.prog_name());
+                fprintf(stderr, "%s: channel request failed\n", conn.prog_name());
                 exit_status = 1;
                 closed = true;
                 return false;
@@ -1236,7 +1237,7 @@ pub struct SshChannel {
     // interactive / piped session loop forwarding stdin/stdout/stderr until channel close
     fn bool run_interactive(bool want_pty) {
         if rpos < rbuf.n {
-            write_all(1, &rbuf.p[rpos], rbuf.n - rpos);
+            write_all(stdout, &rbuf.p[rpos], rbuf.n - rpos);
             rbuf.clear();
             rpos = 0;
         }
@@ -1251,7 +1252,7 @@ pub struct SshChannel {
             pfds[0].revents = 0;
             isize nfds = 1;
             if !stdin_eof && rwin > 0 {
-                pfds[1].fd = 0;
+                pfds[1].fd = stdin as i32;
                 pfds[1].events = POLLIN;
                 pfds[1].revents = 0;
                 nfds = 2;
@@ -1269,7 +1270,7 @@ pub struct SshChannel {
                     break;
                 i64 dr = dispatch_packet(true, true);
                 if dr < 0 {
-                    fprintf(2, "%s: channel request failed\n", conn.prog_name());
+                    fprintf(stderr, "%s: channel request failed\n", conn.prog_name());
                     exit_status = 1;
                     closed = true;
                 }
@@ -1277,7 +1278,7 @@ pub struct SshChannel {
 
             if !closed && nfds == 2 && (pfds[1].revents & (POLLIN | POLLHUP)) != 0 {
                 isize lim = min(IO_BUF, min(rwin as isize, rmax as isize));
-                i64 nr = read(0, &ibuf[0], lim as i64);
+                i64 nr = read(stdin, &ibuf[0], lim as i64);
                 if nr > 0 {
                     conn.tx_pkt.clear();
                     conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_DATA);

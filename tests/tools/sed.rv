@@ -610,15 +610,15 @@ bool quiet;
 fn bad<>(*u8 fmt, ...args) {
     *Chunk k = chunks.at(chunk);
     if k.file == null {
-        fprintf(2, "sed: -e expression #%d, char %d: ", k.expr, ci - k.at);
+        fprintf(stderr, "sed: -e expression #%d, char %d: ", k.expr, ci - k.at);
     } else {
         isize line = 1;
         for (isize j = k.at; j < ci; j += 1)
             line += (script.c()[j] == '\n') as isize;
-        fprintf(2, "sed: file %s line %d: ", k.file, line);
+        fprintf(stderr, "sed: file %s line %d: ", k.file, line);
     }
-    fprintf(2, fmt, ...args);
-    fprintf(2, "\n");
+    fprintf(stderr, fmt, ...args);
+    fprintf(stderr, "\n");
     exit(1);
 }
 
@@ -802,7 +802,7 @@ fn isize output(Span s) {
     i64 fd = if (n.eq_c("/dev/stderr")) 2 else open(&pool.c()[s.at], O_WRONLY | O_CREAT | O_TRUNC,
         0o666);
     if fd < 0 {
-        fprintf(2, "sed: couldn't open file %s: %s\n", &pool.c()[s.at], strerror(fd));
+        fprintf(stderr, "sed: couldn't open file %s: %s\n", &pool.c()[s.at], strerror(fd));
         exit(4);
     }
     *Writer w = alloc(sizeof(Writer) as i64) as *Writer;
@@ -1065,7 +1065,8 @@ fn compile_script() {
         while (k < labels.len() && !same(labels.at(k).name, c.txt))
             k += 1;
         if k == labels.len() {
-            fprintf(2, "sed: can't find label for jump to '%.*s'\n", c.txt.n, &pool.c()[c.txt.at]);
+            fprintf(stderr, "sed: can't find label for jump to '%.*s'\n", c.txt.n,
+                &pool.c()[c.txt.at]);
             exit(4);
         }
         c.arg = labels.at(k).at;
@@ -1094,7 +1095,7 @@ fn fill() {
             fi += 1;
             i64 fd = if (is_dash(name)) 0 else open(name, O_RDONLY, 0);
             if fd < 0 {
-                fprintf(2, "sed: can't read %s: %s\n", name, strerror(fd));
+                fprintf(stderr, "sed: can't read %s: %s\n", name, strerror(fd));
                 status = 2;
                 continue;
             }
@@ -1113,7 +1114,7 @@ fn fill() {
             return;
         }
         if rd.err != 0 {
-            fprintf(2, "sed: read error on %s: %s\n", *files.at(rfile), strerror(rd.err));
+            fprintf(stderr, "sed: read error on %s: %s\n", *files.at(rfile), strerror(rd.err));
             status = 2;
         }
         if (rd.fd != 0)
@@ -1180,7 +1181,7 @@ fn *Re regex_of(isize r) {
     if (r >= 0)
         last_re = r;
     if last_re < 0 {
-        fprintf(2, "sed: -e expression #1, char 0: no previous regular expression\n");
+        fprintf(stderr, "sed: -e expression #1, char 0: no previous regular expression\n");
         exit(1);
     }
     res.at(last_re)
@@ -1569,7 +1570,7 @@ fn isize main(isize argc, **u8 argv) {
         }
         i64 fd = open(s.p, O_RDONLY, 0);
         if fd < 0 {
-            fprintf(2, "sed: couldn't open file %s: %s\n", s.p, strerror(fd));
+            fprintf(stderr, "sed: couldn't open file %s: %s\n", s.p, strerror(fd));
             return 1;
         }
         Reader r(fd);
@@ -1614,13 +1615,13 @@ fn isize main(isize argc, **u8 argv) {
             Stat st;
             i64 sr = stat(fname, &st);
             if sr < 0 {
-                fprintf(2, "sed: can't read %s: %s\n", fname, strerror(sr));
+                fprintf(stderr, "sed: can't read %s: %s\n", fname, strerror(sr));
                 status = 2;
                 continue;
             }
             i64 ifd = open(fname, O_RDONLY, 0);
             if ifd < 0 {
-                fprintf(2, "sed: can't read %s: %s\n", fname, strerror(ifd));
+                fprintf(stderr, "sed: can't read %s: %s\n", fname, strerror(ifd));
                 status = 2;
                 continue;
             }
@@ -1637,7 +1638,8 @@ fn isize main(isize argc, **u8 argv) {
             i64 tfd = open(tmp.c(), O_WRONLY | O_CREAT | O_EXCL, 0o600);
             if tfd < 0 {
                 close(ifd);
-                fprintf(2, "sed: couldn't open temporary file %s: %s\n", tmp.c(), strerror(tfd));
+                fprintf(stderr, "sed: couldn't open temporary file %s: %s\n", tmp.c(),
+                    strerror(tfd));
                 return 4;
             }
             Writer tw(tfd);
@@ -1666,14 +1668,14 @@ fn isize main(isize argc, **u8 argv) {
             close(tfd);
             if werr != 0 {
                 unlink(tmp.c());
-                fprintf(2, "sed: couldn't flush %s: %s\n", tmp.c(), strerror(werr));
+                fprintf(stderr, "sed: couldn't flush %s: %s\n", tmp.c(), strerror(werr));
                 return 4;
             }
             chmod(tmp.c(), (st.mode & 0o7777) as i64);
             i64 rr = rename(tmp.c(), fname);
             if rr < 0 {
                 unlink(tmp.c());
-                fprintf(2, "sed: cannot rename %s: %s\n", tmp.c(), strerror(rr));
+                fprintf(stderr, "sed: cannot rename %s: %s\n", tmp.c(), strerror(rr));
                 return 4;
             }
             if (code != 0)
@@ -1693,8 +1695,9 @@ fn isize main(isize argc, **u8 argv) {
     for (isize j = 0; j < outs.len(); j += 1) {
         outs.at(j).w.flush();
         if outs.at(j).w.err != 0 {
-            fprintf(2, "sed: couldn't flush %s: %s\n", if (j ==
-                0) "stdout" else &pool.c()[outs.at(j).name.at], strerror(outs.at(j).w.err));
+            fprintf(stderr, "sed: couldn't flush %s: %s\n",
+                if (j == 0) "stdout" else &pool.c()[outs.at(j).name.at],
+                strerror(outs.at(j).w.err));
             return 4;
         }
     }

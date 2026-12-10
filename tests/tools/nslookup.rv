@@ -39,7 +39,7 @@ fn isize main(isize argc, **u8 argv) {
         }
         if arg.n > 6 && mem_eq(arg.p, "-type=", 6) {
             if !parse_dns_type(arg.from(6), &qtype) {
-                fprintf(2, "nslookup: unknown query type '%s'\n", &arg.p[6]);
+                fprintf(stderr, "nslookup: unknown query type '%s'\n", &arg.p[6]);
                 return 1;
             }
             explicit_type = true;
@@ -47,7 +47,7 @@ fn isize main(isize argc, **u8 argv) {
         }
         if arg.n > 7 && mem_eq(arg.p, "-query=", 7) {
             if !parse_dns_type(arg.from(7), &qtype) {
-                fprintf(2, "nslookup: unknown query type '%s'\n", &arg.p[7]);
+                fprintf(stderr, "nslookup: unknown query type '%s'\n", &arg.p[7]);
                 return 1;
             }
             explicit_type = true;
@@ -55,7 +55,7 @@ fn isize main(isize argc, **u8 argv) {
         }
         if arg.n > 6 && mem_eq(arg.p, "-port=", 6) {
             if !parse_u16(&arg.p[6], &port) {
-                fprintf(2, "nslookup: invalid port '%s'\n", &arg.p[6]);
+                fprintf(stderr, "nslookup: invalid port '%s'\n", &arg.p[6]);
                 return 1;
             }
             continue;
@@ -63,7 +63,7 @@ fn isize main(isize argc, **u8 argv) {
         if arg.n > 9 && mem_eq(arg.p, "-timeout=", 9) {
             u16 sec = 0;
             if !parse_u16(&arg.p[9], &sec) {
-                fprintf(2, "nslookup: invalid timeout '%s'\n", &arg.p[9]);
+                fprintf(stderr, "nslookup: invalid timeout '%s'\n", &arg.p[9]);
                 return 1;
             }
             timeout_ms = sec as i64 * 1000;
@@ -78,13 +78,13 @@ fn isize main(isize argc, **u8 argv) {
         } else if server_s == null {
             server_s = argv[i];
         } else {
-            fprintf(2, "nslookup: extra argument '%s'\n", argv[i]);
+            fprintf(stderr, "nslookup: extra argument '%s'\n", argv[i]);
             return 1;
         }
     }
 
     if name_s == null {
-        fprintf(2, "nslookup: missing host name\n");
+        fprintf(stderr, "nslookup: missing host name\n");
         return 1;
     }
 
@@ -92,11 +92,11 @@ fn isize main(isize argc, **u8 argv) {
     if server_s != null {
         Str sv(server_s);
         if !resolve_ipv4(sv, &ns_ip) {
-            fprintf(2, "nslookup: cannot resolve server '%s'\n", server_s);
+            fprintf(stderr, "nslookup: cannot resolve server '%s'\n", server_s);
             return 1;
         }
     } else if !default_nameserver(&ns_ip) {
-        fprintf(2, "nslookup: no nameserver found\n");
+        fprintf(stderr, "nslookup: no nameserver found\n");
         return 1;
     }
 
@@ -118,7 +118,7 @@ fn isize main(isize argc, **u8 argv) {
     Vec<DnsRecord> recs;
     i64 rc = dns_lookup(query_name.view(), qtype, ns_ip, port, timeout_ms, &recs);
     if rc < 0 {
-        fprintf(2, "nslookup: connection timed out; no servers could be reached\n");
+        fprintf(stderr, "nslookup: connection timed out; no servers could be reached\n");
         return 1;
     }
     if rc == 3 {

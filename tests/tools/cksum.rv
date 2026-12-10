@@ -58,7 +58,7 @@ fn bool cksum_fd(*Writer w, i64 fd, *u8 name, bool show_name) {
         }
     }
     if r.err != 0 {
-        fprintf(2, "cksum: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "cksum: %s: %s\n", name, strerror(r.err));
         return false;
     }
 
@@ -94,7 +94,7 @@ fn isize main(isize argc, **u8 argv) {
 
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "cksum: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "cksum: %s: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -103,7 +103,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "cksum: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "cksum: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

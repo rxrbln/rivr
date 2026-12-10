@@ -147,7 +147,7 @@ fn bool encode_fd(*Writer w, i64 fd, *u8 name, isize wrap) {
     }
     if r.err != 0 {
         flush_buf(w, &out[0], &opos);
-        fprintf(2, "base64: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "base64: %s: %s\n", name, strerror(r.err));
         return false;
     }
 
@@ -219,7 +219,7 @@ fn bool decode_fd(*Writer w, i64 fd, *u8 name, bool ignore_garbage) {
                     if (ignore_garbage)
                         continue;
                     flush_buf(w, &out[0], &opos);
-                    fprintf(2, "base64: invalid input\n");
+                    fprintf(stderr, "base64: invalid input\n");
                     return false;
                 }
                 quad[qlen] = 0;
@@ -245,7 +245,7 @@ fn bool decode_fd(*Writer w, i64 fd, *u8 name, bool ignore_garbage) {
                 if (ignore_garbage)
                     continue;
                 flush_buf(w, &out[0], &opos);
-                fprintf(2, "base64: invalid input\n");
+                fprintf(stderr, "base64: invalid input\n");
                 return false;
             }
             quad[qlen] = d as u32;
@@ -264,20 +264,20 @@ fn bool decode_fd(*Writer w, i64 fd, *u8 name, bool ignore_garbage) {
     }
     if r.err != 0 {
         flush_buf(w, &out[0], &opos);
-        fprintf(2, "base64: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "base64: %s: %s\n", name, strerror(r.err));
         return false;
     }
     if qlen != 0 {
         if pad > 0 || qlen == 1 {
             if !ignore_garbage {
                 flush_buf(w, &out[0], &opos);
-                fprintf(2, "base64: invalid input\n");
+                fprintf(stderr, "base64: invalid input\n");
                 return false;
             }
         } else {
             if !ignore_garbage {
                 flush_buf(w, &out[0], &opos);
-                fprintf(2, "base64: invalid input\n");
+                fprintf(stderr, "base64: invalid input\n");
                 return false;
             }
             while qlen < 4 {
@@ -313,9 +313,9 @@ fn isize main(isize argc, **u8 argv) {
 
     *u8 name = if (a.operands == 1) a.operand(0) else "-";
     bool is_stdin = is_dash(name);
-    i64 fd = if (is_stdin) 0 else open(name, O_RDONLY, 0);
+    i64 fd = if (is_stdin) stdin else open(name, O_RDONLY, 0);
     if fd < 0 {
-        fprintf(2, "base64: %s: %s\n", name, strerror(fd));
+        fprintf(stderr, "base64: %s: %s\n", name, strerror(fd));
         return 1;
     }
 
@@ -327,7 +327,7 @@ fn isize main(isize argc, **u8 argv) {
 
     w.flush();
     if w.err != 0 {
-        fprintf(2, "base64: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "base64: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

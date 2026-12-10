@@ -424,7 +424,7 @@ fn bool read_fd(i64 fd, *u8 name, *String text) {
     Reader r(fd);
     isize start = text.len();
     if !r.read_all(text) {
-        fprintf(2, "sort: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "sort: %s: %s\n", name, strerror(r.err));
         return false;
     }
     // a last line without its end gets one
@@ -501,7 +501,7 @@ fn isize main(isize argc, **u8 argv) {
     while in.next() {
         check_name = if (in.is_stdin) "-" else in.name;
         if in.fd < 0 {
-            fprintf(2, "sort: cannot read: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "sort: cannot read: %s: %s\n", in.name, strerror(in.fd));
             return 2;
         }
         if (!read_fd(in.fd, in.name, &text))
@@ -527,7 +527,8 @@ fn isize main(isize argc, **u8 argv) {
             if has_prev {
                 i32 c = order(&prev, &cur);
                 if c > 0 || (unique && keys(&prev, &cur) == 0) {
-                    fprintf(2, "sort: %s:%d: disorder: %.*s\n", check_name, lno, cur.s.n, cur.s.p);
+                    fprintf(stderr, "sort: %s:%d: disorder: %.*s\n", check_name, lno, cur.s.n,
+                        cur.s.p);
                     return 1;
                 }
             }
@@ -541,7 +542,7 @@ fn isize main(isize argc, **u8 argv) {
     if output != null {
         out = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0o666);
         if out < 0 {
-            fprintf(2, "sort: open failed: %s: %s\n", output, strerror(out));
+            fprintf(stderr, "sort: open failed: %s: %s\n", output, strerror(out));
             return 2;
         }
     }
@@ -607,7 +608,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "sort: write failed: %s\n", strerror(w.err));
+        fprintf(stderr, "sort: write failed: %s\n", strerror(w.err));
         status = 2;
     }
     if (out != 1)

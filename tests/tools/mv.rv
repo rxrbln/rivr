@@ -31,7 +31,7 @@ const []Opt OPTS = [
 fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     i64 sfd = open(src, O_RDONLY, 0);
     if sfd < 0 {
-        fprintf(2, "mv: cannot open '%s' for reading: %s\n", src, strerror(sfd));
+        fprintf(stderr, "mv: cannot open '%s' for reading: %s\n", src, strerror(sfd));
         return false;
     }
     defer close(sfd);
@@ -43,7 +43,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
         dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
     }
     if dfd < 0 {
-        fprintf(2, "mv: cannot create regular file '%s': %s\n", dst, strerror(dfd));
+        fprintf(stderr, "mv: cannot create regular file '%s': %s\n", dst, strerror(dfd));
         return false;
     }
     defer close(dfd);
@@ -55,7 +55,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     while true {
         i64 n = read(sfd, buf, BUF as i64);
         if n < 0 {
-            fprintf(2, "mv: error reading '%s': %s\n", src, strerror(n));
+            fprintf(stderr, "mv: error reading '%s': %s\n", src, strerror(n));
             ok = false;
             break;
         }
@@ -63,7 +63,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
             break;
         i64 werr = 0;
         if !write_all(dfd, buf, n as isize, &werr) {
-            fprintf(2, "mv: error writing '%s': %s\n", dst, strerror(werr));
+            fprintf(stderr, "mv: error writing '%s': %s\n", dst, strerror(werr));
             ok = false;
             break;
         }
@@ -79,21 +79,21 @@ fn bool copy_tree(*u8 src, *u8 dst) {
     Stat st;
     i64 sr = lstat(src, &st);
     if sr < 0 {
-        fprintf(2, "mv: cannot stat '%s': %s\n", src, strerror(sr));
+        fprintf(stderr, "mv: cannot stat '%s': %s\n", src, strerror(sr));
         return false;
     }
     if st.is_link() {
         [4096]u8 lbuf;
         i64 ln = readlink(src, &lbuf[0], sizeof(lbuf) as i64 - 1);
         if ln < 0 {
-            fprintf(2, "mv: cannot read symbolic link '%s': %s\n", src, strerror(ln));
+            fprintf(stderr, "mv: cannot read symbolic link '%s': %s\n", src, strerror(ln));
             return false;
         }
         lbuf[ln as isize] = 0;
         unlink(dst);
         i64 r = symlink(&lbuf[0], dst);
         if r < 0 {
-            fprintf(2, "mv: cannot create symbolic link '%s': %s\n", dst, strerror(r));
+            fprintf(stderr, "mv: cannot create symbolic link '%s': %s\n", dst, strerror(r));
             return false;
         }
         return true;
@@ -101,12 +101,12 @@ fn bool copy_tree(*u8 src, *u8 dst) {
     if st.is_dir() {
         i64 mr = mkdir(dst, 0x1ff);
         if mr < 0 && !(mr == -EEXIST && is_dir(dst)) {
-            fprintf(2, "mv: cannot create directory '%s': %s\n", dst, strerror(mr));
+            fprintf(stderr, "mv: cannot create directory '%s': %s\n", dst, strerror(mr));
             return false;
         }
         Dir d(src);
         if !d.ok() {
-            fprintf(2, "mv: cannot open directory '%s': %s\n", src, strerror(d.err));
+            fprintf(stderr, "mv: cannot open directory '%s': %s\n", src, strerror(d.err));
             return false;
         }
         StrArena arena;
@@ -139,13 +139,13 @@ fn bool remove_tree(*u8 path) {
     Stat st;
     i64 sr = lstat(path, &st);
     if sr < 0 {
-        fprintf(2, "mv: cannot remove '%s': %s\n", path, strerror(sr));
+        fprintf(stderr, "mv: cannot remove '%s': %s\n", path, strerror(sr));
         return false;
     }
     if st.is_dir() {
         Dir d(path);
         if !d.ok() {
-            fprintf(2, "mv: cannot open directory '%s': %s\n", path, strerror(d.err));
+            fprintf(stderr, "mv: cannot open directory '%s': %s\n", path, strerror(d.err));
             return false;
         }
         StrArena arena;
@@ -165,7 +165,7 @@ fn bool remove_tree(*u8 path) {
         if ok {
             i64 rr = rmdir(path);
             if rr < 0 {
-                fprintf(2, "mv: cannot remove '%s': %s\n", path, strerror(rr));
+                fprintf(stderr, "mv: cannot remove '%s': %s\n", path, strerror(rr));
                 return false;
             }
         }
@@ -173,7 +173,7 @@ fn bool remove_tree(*u8 path) {
     }
     i64 ur = unlink(path);
     if ur < 0 {
-        fprintf(2, "mv: cannot remove '%s': %s\n", path, strerror(ur));
+        fprintf(stderr, "mv: cannot remove '%s': %s\n", path, strerror(ur));
         return false;
     }
     true
@@ -193,7 +193,7 @@ fn bool move_one(*u8 src, *u8 dst) {
         if (!remove_tree(src))
             return false;
     } else if r < 0 {
-        fprintf(2, "mv: cannot move '%s' to '%s': %s\n", src, dst, strerror(r));
+        fprintf(stderr, "mv: cannot move '%s' to '%s': %s\n", src, dst, strerror(r));
         return false;
     }
 

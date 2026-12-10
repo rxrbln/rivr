@@ -71,7 +71,7 @@ fn isize main(isize argc, **u8 argv) {
             if fd >= 0 {
                 close(fd);
             } else if fd != -21 {
-                fprintf(2, "touch: cannot touch '%s': %s\n", path, strerror(fd));
+                fprintf(stderr, "touch: cannot touch '%s': %s\n", path, strerror(fd));
                 rc = 1;
                 continue;
             }
@@ -80,7 +80,7 @@ fn isize main(isize argc, **u8 argv) {
         if r < 0 {
             if (o.no_create && r == -ENOENT)
                 continue;
-            fprintf(2, "touch: setting times of '%s': %s\n", path, strerror(r));
+            fprintf(stderr, "touch: setting times of '%s': %s\n", path, strerror(r));
             rc = 1;
         }
     }

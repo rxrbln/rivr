@@ -69,7 +69,7 @@ fn bool chown_path(*u8 path, u32 uid, u32 gid, bool top) {
     bool nofollow = o.no_deref || !top;
     i64 r = if (nofollow) lchown(path, uid, gid) else chown(path, uid, gid);
     if r < 0 {
-        fprintf(2, "chown: changing ownership of '%s': %s\n", path, strerror(r));
+        fprintf(stderr, "chown: changing ownership of '%s': %s\n", path, strerror(r));
         return false;
     }
     if (!o.recursive)
@@ -83,7 +83,7 @@ fn bool chown_path(*u8 path, u32 uid, u32 gid, bool top) {
     bool ok = true;
     Dir d(path);
     if !d.ok() {
-        fprintf(2, "chown: cannot open directory '%s': %s\n", path, strerror(d.err));
+        fprintf(stderr, "chown: cannot open directory '%s': %s\n", path, strerror(d.err));
         return false;
     }
     StrArena arena;

@@ -162,12 +162,12 @@ fn bool archive_file(i64 out_fd, Format fmt, *u8 path, bool verbose, *u64 writte
     Stat st;
     i64 sr = lstat(path, &st);
     if sr < 0 {
-        fprintf(2, "cpio: %s: %s\n", path, strerror(-sr));
+        fprintf(stderr, "cpio: %s: %s\n", path, strerror(-sr));
         return false;
     }
     bool is_dir = st.is_dir(), is_link = st.is_link(), is_reg = st.is_reg();
     if !is_dir && !is_link && !is_reg {
-        fprintf(2, "cpio: %s: unsupported file type\n", path);
+        fprintf(stderr, "cpio: %s: unsupported file type\n", path);
         return false;
     }
 
@@ -179,7 +179,7 @@ fn bool archive_file(i64 out_fd, Format fmt, *u8 path, bool verbose, *u64 writte
         [LINK_MAX]u8 lbuf;
         i64 rn = readlink(path, &lbuf[0], sizeof(lbuf) as i64);
         if rn < 0 {
-            fprintf(2, "cpio: %s: %s\n", path, strerror(-rn));
+            fprintf(stderr, "cpio: %s: %s\n", path, strerror(-rn));
             return false;
         }
         target.append(&lbuf[0], rn as isize);
@@ -190,14 +190,14 @@ fn bool archive_file(i64 out_fd, Format fmt, *u8 path, bool verbose, *u64 writte
     isize nlen = strlen(path) as isize;
     if !write_entry_hdr(out_fd, fmt, st.ino, st.mode as u64, st.uid as u64, st.gid as u64,
             st.nlink as u64, mtime, fsize, path, nlen, written) {
-        fprintf(2, "cpio: write error\n");
+        fprintf(stderr, "cpio: write error\n");
         return false;
     }
 
     if is_reg && fsize > 0 {
         i64 fd = open(path, O_RDONLY, 0);
         if fd < 0 {
-            fprintf(2, "cpio: %s: %s\n", path, strerror(-fd));
+            fprintf(stderr, "cpio: %s: %s\n", path, strerror(-fd));
             return false;
         }
         defer close(fd);
@@ -207,18 +207,18 @@ fn bool archive_file(i64 out_fd, Format fmt, *u8 path, bool verbose, *u64 writte
             isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
             i64 r = read_exact(fd, &buf[0], want);
             if r != want as i64 {
-                fprintf(2, "cpio: %s: short read\n", path);
+                fprintf(stderr, "cpio: %s: short read\n", path);
                 return false;
             }
             if !write_counted(out_fd, &buf[0], want, written) {
-                fprintf(2, "cpio: write error\n");
+                fprintf(stderr, "cpio: write error\n");
                 return false;
             }
             left -= want as u64;
         }
     } else if is_link && fsize > 0 {
         if !write_counted(out_fd, target.c(), target.len(), written) {
-            fprintf(2, "cpio: write error\n");
+            fprintf(stderr, "cpio: write error\n");
             return false;
         }
     }
@@ -226,12 +226,12 @@ fn bool archive_file(i64 out_fd, Format fmt, *u8 path, bool verbose, *u64 writte
     if fmt == Format.Newc {
         isize pad = ((4 - (fsize & 3)) & 3) as isize;
         if !write_pad(out_fd, pad, written) {
-            fprintf(2, "cpio: write error\n");
+            fprintf(stderr, "cpio: write error\n");
             return false;
         }
     }
     if (verbose)
-        fprintf(2, "%s\n", path);
+        fprintf(stderr, "%s\n", path);
     true
 }
 
@@ -251,18 +251,18 @@ fn bool do_create(i64 out_fd, Format fmt, bool verbose) {
             ok = false;
     }
     if r.err != 0 {
-        fprintf(2, "cpio: stdin: %s\n", strerror(r.err));
+        fprintf(stderr, "cpio: stdin: %s\n", strerror(r.err));
         return false;
     }
     *u8 trailer = "TRAILER!!!";
     if !write_entry_hdr(out_fd, fmt, 0, 0, 0, 0, 1, 0, 0, trailer, strlen(trailer) as isize,
             &written) {
-        fprintf(2, "cpio: write error\n");
+        fprintf(stderr, "cpio: write error\n");
         return false;
     }
     isize tail_pad = ((BLOCK as u64 - (written % BLOCK as u64)) % BLOCK as u64) as isize;
     if !write_pad(out_fd, tail_pad, &written) {
-        fprintf(2, "cpio: write error\n");
+        fprintf(stderr, "cpio: write error\n");
         return false;
     }
     ok
@@ -366,11 +366,11 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
     while true {
         Entry e;
         if !read_hdr(in_fd, &e) {
-            fprintf(2, "cpio: invalid or truncated header\n");
+            fprintf(stderr, "cpio: invalid or truncated header\n");
             return false;
         }
         if e.namesize == 0 || e.namesize > 64 * 1024 {
-            fprintf(2, "cpio: invalid name length\n");
+            fprintf(stderr, "cpio: invalid name length\n");
             return false;
         }
 
@@ -381,7 +381,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
         while nleft > 0 {
             isize want = if (nleft > sizeof(nbuf) as u64) sizeof(nbuf) as isize else nleft as isize;
             if read_exact(in_fd, &nbuf[0], want) != want as i64 {
-                fprintf(2, "cpio: unexpected EOF reading name\n");
+                fprintf(stderr, "cpio: unexpected EOF reading name\n");
                 return false;
             }
             name.append(&nbuf[0], want);
@@ -393,7 +393,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
         if e.fmt == Format.Newc {
             isize npad = (4 - ((NEWC_HDR + e.namesize as isize) & 3)) & 3;
             if !skip_bytes(in_fd, npad as u64) {
-                fprintf(2, "cpio: unexpected EOF\n");
+                fprintf(stderr, "cpio: unexpected EOF\n");
                 return false;
             }
         }
@@ -411,7 +411,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
                 if ftype == S_IFLNK && e.fsize <= LINK_MAX as u64 {
                     [LINK_MAX]u8 lbuf;
                     if read_exact(in_fd, &lbuf[0], e.fsize as isize) != e.fsize as i64 {
-                        fprintf(2, "cpio: unexpected EOF\n");
+                        fprintf(stderr, "cpio: unexpected EOF\n");
                         return false;
                     }
                     String target;
@@ -435,14 +435,14 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
 
         String path;
         if !safe_path(name.c(), &path) {
-            fprintf(2, "cpio: skipping unsafe path: %s\n", name.c());
+            fprintf(stderr, "cpio: skipping unsafe path: %s\n", name.c());
             if (!skip_bytes(in_fd, e.fsize + dpad))
                 return false;
             continue;
         }
 
         if (verbose)
-            fprintf(2, "%s\n", path.c());
+            fprintf(stderr, "%s\n", path.c());
 
         if ftype == S_IFDIR {
             if (make_dirs)
@@ -462,7 +462,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
             while left > 0 {
                 isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
                 if read_exact(in_fd, &buf[0], want) != want as i64 {
-                    fprintf(2, "cpio: unexpected EOF\n");
+                    fprintf(stderr, "cpio: unexpected EOF\n");
                     return false;
                 }
                 target.append(&buf[0], want);
@@ -478,7 +478,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
             }
             i64 sr = symlink(target.c(), path.c());
             if sr < 0 {
-                fprintf(2, "cpio: %s: %s\n", path.c(), strerror(-sr));
+                fprintf(stderr, "cpio: %s: %s\n", path.c(), strerror(-sr));
                 return false;
             }
         } else if ftype == S_IFREG {
@@ -495,7 +495,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
             }
             i64 fd = open(path.c(), O_WRONLY | O_CREAT | O_TRUNC, MODE_FILE);
             if fd < 0 {
-                fprintf(2, "cpio: %s: %s\n", path.c(), strerror(-fd));
+                fprintf(stderr, "cpio: %s: %s\n", path.c(), strerror(-fd));
                 return false;
             }
             defer close(fd);
@@ -504,11 +504,11 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
             while left > 0 {
                 isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
                 if read_exact(in_fd, &buf[0], want) != want as i64 {
-                    fprintf(2, "cpio: unexpected EOF\n");
+                    fprintf(stderr, "cpio: unexpected EOF\n");
                     return false;
                 }
                 if !write_all(fd, &buf[0], want) {
-                    fprintf(2, "cpio: %s: write error\n", path.c());
+                    fprintf(stderr, "cpio: %s: write error\n", path.c());
                     return false;
                 }
                 left -= want as u64;
@@ -570,7 +570,7 @@ fn isize main(isize argc, **u8 argv) {
         i64 flags = if (opt_create) O_WRONLY | O_CREAT | O_TRUNC else O_RDONLY;
         arch_fd = open(opt_file, flags, MODE_FILE);
         if arch_fd < 0 {
-            fprintf(2, "cpio: %s: %s\n", opt_file, strerror(-arch_fd));
+            fprintf(stderr, "cpio: %s: %s\n", opt_file, strerror(-arch_fd));
             return 1;
         }
         close_arch = true;
@@ -581,7 +581,7 @@ fn isize main(isize argc, **u8 argv) {
     if opt_dir != null {
         i64 cr = chdir(opt_dir);
         if cr < 0 {
-            fprintf(2, "cpio: %s: %s\n", opt_dir, strerror(-cr));
+            fprintf(stderr, "cpio: %s: %s\n", opt_dir, strerror(-cr));
             return 1;
         }
     }

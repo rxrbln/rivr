@@ -51,13 +51,13 @@ fn bool make_name(*String out, *u8 prefix, i64 idx) {
 fn i64 open_piece(*u8 prefix, *i64 idx) {
     String name;
     if !make_name(&name, prefix, *idx) {
-        fprintf(2, "split: output file suffixes exhausted\n");
+        fprintf(stderr, "split: output file suffixes exhausted\n");
         return -1;
     }
     *idx += 1;
     i64 fd = open(name.c(), O_WRONLY | O_CREAT | O_TRUNC, 0x1b6);
     if fd < 0 {
-        fprintf(2, "split: cannot open '%s' for writing: %s\n", name.c(), strerror(fd));
+        fprintf(stderr, "split: cannot open '%s' for writing: %s\n", name.c(), strerror(fd));
         return -1;
     }
     fd
@@ -74,7 +74,7 @@ fn bool split_bytes(i64 infd, *u8 prefix, i64 limit) {
         if n < 0 {
             if (outfd >= 0)
                 close(outfd);
-            fprintf(2, "split: read error: %s\n", strerror(n));
+            fprintf(stderr, "split: read error: %s\n", strerror(n));
             return false;
         }
         if (n == 0)
@@ -95,7 +95,7 @@ fn bool split_bytes(i64 infd, *u8 prefix, i64 limit) {
             i64 werr = 0;
             if !write_all(outfd, &buf[off], chunk as isize, &werr) {
                 close(outfd);
-                fprintf(2, "split: write error: %s\n", strerror(werr));
+                fprintf(stderr, "split: write error: %s\n", strerror(werr));
                 return false;
             }
             off += chunk as isize;
@@ -123,7 +123,7 @@ fn bool split_lines(i64 infd, *u8 prefix, i64 limit) {
         i64 werr = 0;
         if !write_all(outfd, line.p, line.n, &werr) {
             close(outfd);
-            fprintf(2, "split: write error: %s\n", strerror(werr));
+            fprintf(stderr, "split: write error: %s\n", strerror(werr));
             return false;
         }
         count += 1;
@@ -131,7 +131,7 @@ fn bool split_lines(i64 infd, *u8 prefix, i64 limit) {
     if (outfd >= 0)
         close(outfd);
     if r.err != 0 {
-        fprintf(2, "split: read error: %s\n", strerror(r.err));
+        fprintf(stderr, "split: read error: %s\n", strerror(r.err));
         return false;
     }
     true

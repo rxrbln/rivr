@@ -73,7 +73,7 @@ fn bool strings_fd(*Writer w, i64 fd, *u8 name, isize min_len, u8 radix, bool sh
     if (run.len() >= min_len)
         emit_run(w, label, run_start, &run, radix, show_name);
     if r.err != 0 {
-        fprintf(2, "strings: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "strings: %s: %s\n", name, strerror(r.err));
         return false;
     }
     true
@@ -102,7 +102,7 @@ fn isize main(isize argc, **u8 argv) {
     while in.next() {
         if in.fd < 0 {
             *u8 msg = if (in.fd == -ENOENT) "No such file" else strerror(in.fd);
-            fprintf(2, "strings: '%s': %s\n", in.name, msg);
+            fprintf(stderr, "strings: '%s': %s\n", in.name, msg);
             ok = false;
             continue;
         }
@@ -111,7 +111,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "strings: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "strings: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

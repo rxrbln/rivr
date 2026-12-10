@@ -29,7 +29,7 @@ const i64 MODE_FILE = 0x1a4;  // 0644
 fn bool read_file_all(*u8 path, *String out) {
     i64 fd = open(path, O_RDONLY, 0);
     if fd < 0 {
-        fprintf(2, "unzip: %s: %s\n", path, strerror(-fd));
+        fprintf(stderr, "unzip: %s: %s\n", path, strerror(-fd));
         return false;
     }
     defer close(fd);
@@ -39,7 +39,7 @@ fn bool read_file_all(*u8 path, *String out) {
         if (r == -EINTR)
             continue;
         if r < 0 {
-            fprintf(2, "unzip: %s: %s\n", path, strerror(-r));
+            fprintf(stderr, "unzip: %s: %s\n", path, strerror(-r));
             return false;
         }
         if (r == 0)
@@ -214,7 +214,7 @@ fn isize main(isize argc, **u8 argv) {
 
     Vec<CdEntry> entries;
     if !parse_zip(raw.c(), raw.len(), &entries) {
-        fprintf(2, "unzip: %s: invalid or corrupt zip archive\n", archive_path);
+        fprintf(stderr, "unzip: %s: invalid or corrupt zip archive\n", archive_path);
         return 1;
     }
 
@@ -283,12 +283,12 @@ fn isize main(isize argc, **u8 argv) {
                 continue;
             String data;
             if !decompress_entry(raw.c(), raw.len(), e, &data) {
-                fprintf(2, "unzip: %s: corrupt entry\n", name.c());
+                fprintf(stderr, "unzip: %s: corrupt entry\n", name.c());
                 status = 1;
                 continue;
             }
-            if data.len() > 0 && !write_all(1, data.c(), data.len()) {
-                fprintf(2, "unzip: stdout: write error\n");
+            if data.len() > 0 && !write_all(stdout, data.c(), data.len()) {
+                fprintf(stderr, "unzip: stdout: write error\n");
                 return 1;
             }
             continue;
@@ -296,7 +296,7 @@ fn isize main(isize argc, **u8 argv) {
 
         String rel;
         if !safe_path(name.c(), &rel) {
-            fprintf(2, "unzip: skipping unsafe path: %s\n", name.c());
+            fprintf(stderr, "unzip: skipping unsafe path: %s\n", name.c());
             status = 1;
             continue;
         }
@@ -320,13 +320,13 @@ fn isize main(isize argc, **u8 argv) {
         Stat existing;
         if lstat(out_path.c(), &existing) == 0 && !opt_overwrite {
             if (!opt_quiet)
-                fprintf(2, "unzip: %s: file exists (use -o to overwrite)\n", out_path.c());
+                fprintf(stderr, "unzip: %s: file exists (use -o to overwrite)\n", out_path.c());
             continue;
         }
 
         String data;
         if !decompress_entry(raw.c(), raw.len(), e, &data) {
-            fprintf(2, "unzip: %s: bad CRC or corrupt data\n", name.c());
+            fprintf(stderr, "unzip: %s: bad CRC or corrupt data\n", name.c());
             status = 1;
             continue;
         }
@@ -337,14 +337,14 @@ fn isize main(isize argc, **u8 argv) {
                 out_path.c());
         i64 fd = open(out_path.c(), O_WRONLY | O_CREAT | O_TRUNC, MODE_FILE);
         if fd < 0 {
-            fprintf(2, "unzip: %s: %s\n", out_path.c(), strerror(-fd));
+            fprintf(stderr, "unzip: %s: %s\n", out_path.c(), strerror(-fd));
             status = 1;
             continue;
         }
         bool wok = data.len() == 0 || write_all(fd, data.c(), data.len());
         close(fd);
         if !wok {
-            fprintf(2, "unzip: %s: write error\n", out_path.c());
+            fprintf(stderr, "unzip: %s: write error\n", out_path.c());
             status = 1;
             continue;
         }

@@ -161,12 +161,12 @@ struct Vi {
         cols = 80;
         if (o.silent)
             return;
-        if (tcgetattr(0, &orig_term) != 0)
+        if (tcgetattr(stdin, &orig_term) != 0)
             return;
         is_tty = true;
         Termios raw = orig_term;
         cfmakeraw(&raw);
-        if (tcsetattr(0, &raw) == 0)
+        if (tcsetattr(stdin, &raw) == 0)
             raw_active = true;
         query_winsize();
     }
@@ -174,7 +174,7 @@ struct Vi {
     fn restore_tty() {
         if (!raw_active)
             return;
-        tcsetattr(0, &orig_term);
+        tcsetattr(stdin, &orig_term);
         raw_active = false;
         // clear screen and show cursor on exit
         Writer w(1);
@@ -185,7 +185,7 @@ struct Vi {
     }
 
     fn query_winsize() {
-        rows, cols = term_size(1, 24, 80);
+        rows, cols = term_size(stdout, 24, 80);
     }
 
     fn i32 read_key() {
@@ -205,7 +205,7 @@ struct Vi {
         }
         u8 c = 0;
         while true {
-            i64 r = read(0, &c, 1);
+            i64 r = read(stdin, &c, 1);
             if r == 1 {
                 if (recording && !replaying)
                     rec_buf.push(c);
@@ -1434,7 +1434,7 @@ fn ex_shell(*Vi v, Str cmd_s) {
     String cmd(cmd_s.p, cmd_s.n);
     bool was_raw = v.raw_active;
     if was_raw {
-        tcsetattr(0, &v.orig_term);
+        tcsetattr(stdin, &v.orig_term);
         v.raw_active = false;
         Writer w(1);
         w.put("\r\n");
@@ -1444,7 +1444,7 @@ fn ex_shell(*Vi v, Str cmd_s) {
     if was_raw {
         Termios raw = v.orig_term;
         cfmakeraw(&raw);
-        if (tcsetattr(0, &raw) == 0)
+        if (tcsetattr(stdin, &raw) == 0)
             v.raw_active = true;
     }
     if (st != 0)

@@ -11,7 +11,7 @@ fn main() {
     [4]u8 b;
     printf("%d\n", read(-1, &b[0], sizeof(b)));
     printf("%d\n", write(-1, &b[0], sizeof(b)));
-    printf("%d\n", write(1, "ok\n", 3));
+    printf("%d\n", write(stdout, "ok\n", 3));
     i64 z = open("/dev/zero", O_RDONLY, 0);
     b[2] = 7;
     printf("%d\n", if (z >= 0) read(z, &b[0], sizeof(b)) + b[2] as i64 else z);

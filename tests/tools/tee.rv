@@ -38,7 +38,7 @@ fn isize main(isize argc, **u8 argv) {
         *u8 name = a.operand(i);
         i64 fd = open(name, flags, 438);
         if fd < 0 {
-            fprintf(2, "tee: %s: %s\n", name, strerror(fd));
+            fprintf(stderr, "tee: %s: %s\n", name, strerror(fd));
             ok = false;
             continue;
         }
@@ -55,14 +55,14 @@ fn isize main(isize argc, **u8 argv) {
                 continue;
             i64 err = 0;
             if !write_all(fd, blk.p, blk.n, &err) {
-                fprintf(2, "tee: %s: %s\n", *names.at(i), strerror(err));
+                fprintf(stderr, "tee: %s: %s\n", *names.at(i), strerror(err));
                 *fds.at(i) = -1;
                 ok = false;
             }
         }
     }
     if r.err != 0 {
-        fprintf(2, "tee: standard input: %s\n", strerror(r.err));
+        fprintf(stderr, "tee: standard input: %s\n", strerror(r.err));
         ok = false;
     }
 

@@ -157,7 +157,7 @@ fn bool hash_fd(Alg alg, i64 fd, *u8 name, *u8 digest) {
     }
     if r.err != 0 {
         if (!o.status)
-            fprintf(2, "%s: %s: %s\n", prog, name, strerror(r.err));
+            fprintf(stderr, "%s: %s: %s\n", prog, name, strerror(r.err));
         return false;
     }
     switch alg {
@@ -217,8 +217,8 @@ fn bool check_file(*Writer w, Alg alg, i64 fd, *u8 list_name) {
         if !fmt_ok {
             bad_fmt += 1;
             if (o.warn && !o.status)
-                fprintf(2, "%s: %s: %d: improperly formatted SHA checksum line\n", prog, list_name,
-                    lineno);
+                fprintf(stderr, "%s: %s: %d: improperly formatted SHA checksum line\n", prog,
+                    list_name, lineno);
             continue;
         }
         isize dlen = hex_len / 2;
@@ -231,11 +231,11 @@ fn bool check_file(*Writer w, Alg alg, i64 fd, *u8 list_name) {
         valid += 1;
         String fname(s.from(hex_len + 2));
         bool is_stdin = is_dash(fname.c());
-        i64 tfd = if (is_stdin) 0 else open(fname.c(), O_RDONLY, 0);
+        i64 tfd = if (is_stdin) stdin else open(fname.c(), O_RDONLY, 0);
         if tfd < 0 {
             read_fail += 1;
             if !o.status {
-                fprintf(2, "%s: %s: %s\n", prog, fname.c(), strerror(tfd));
+                fprintf(stderr, "%s: %s: %s\n", prog, fname.c(), strerror(tfd));
                 w.put(fname.view());
                 w.put(": FAILED open or read\n");
             }
@@ -267,24 +267,25 @@ fn bool check_file(*Writer w, Alg alg, i64 fd, *u8 list_name) {
         }
     }
     if r.err != 0 {
-        fprintf(2, "%s: %s: %s\n", prog, list_name, strerror(r.err));
+        fprintf(stderr, "%s: %s: %s\n", prog, list_name, strerror(r.err));
         return false;
     }
     w.flush();
     if valid == 0 {
         if (!o.status)
-            fprintf(2, "%s: %s: no properly formatted SHA checksum lines found\n", prog, list_name);
+            fprintf(stderr, "%s: %s: no properly formatted SHA checksum lines found\n", prog,
+                list_name);
         return false;
     }
     if !o.status {
         if (bad_fmt > 0)
-            fprintf(2, "%s: WARNING: %d line%s improperly formatted\n", prog, bad_fmt,
+            fprintf(stderr, "%s: WARNING: %d line%s improperly formatted\n", prog, bad_fmt,
                 if (bad_fmt == 1) " is" else "s are");
         if (read_fail > 0)
-            fprintf(2, "%s: WARNING: %d listed file%s could not be read\n", prog, read_fail,
+            fprintf(stderr, "%s: WARNING: %d listed file%s could not be read\n", prog, read_fail,
                 if (read_fail == 1) "" else "s");
         if (mismatch > 0)
-            fprintf(2, "%s: WARNING: %d computed checksum%s did NOT match\n", prog, mismatch,
+            fprintf(stderr, "%s: WARNING: %d computed checksum%s did NOT match\n", prog, mismatch,
                 if (mismatch == 1) "" else "s");
     }
     read_fail == 0 && mismatch == 0
@@ -308,7 +309,7 @@ fn isize main(isize argc, **u8 argv) {
 
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "%s: %s: %s\n", prog, in.name, strerror(in.fd));
+            fprintf(stderr, "%s: %s: %s\n", prog, in.name, strerror(in.fd));
             status = 1;
             continue;
         }
@@ -332,7 +333,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "%s: write error: %s\n", prog, strerror(w.err));
+        fprintf(stderr, "%s: write error: %s\n", prog, strerror(w.err));
         status = 1;
     }
     status

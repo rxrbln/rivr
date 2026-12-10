@@ -50,11 +50,11 @@ fn isize main(isize argc, **u8 argv) {
         if arg.eq_c("-n") || arg.eq_c("--adjustment") {
             i += 1;
             if i >= argc {
-                fprintf(2, "nice: option requires an argument -- 'n'\n");
+                fprintf(stderr, "nice: option requires an argument -- 'n'\n");
                 return 125;
             }
             if !parse_int(argv[i], &adj) {
-                fprintf(2, "nice: invalid adjustment '%s'\n", argv[i]);
+                fprintf(stderr, "nice: invalid adjustment '%s'\n", argv[i]);
                 return 125;
             }
             has_adj = true;
@@ -63,7 +63,7 @@ fn isize main(isize argc, **u8 argv) {
         }
         if arg.n > 2 && arg.p[1] == 'n' {
             if !parse_int(&arg.p[2], &adj) {
-                fprintf(2, "nice: invalid adjustment '%s'\n", &arg.p[2]);
+                fprintf(stderr, "nice: invalid adjustment '%s'\n", &arg.p[2]);
                 return 125;
             }
             has_adj = true;
@@ -76,7 +76,7 @@ fn isize main(isize argc, **u8 argv) {
             i += 1;
             continue;
         }
-        fprintf(2, "nice: invalid option '%s'\n", argv[i]);
+        fprintf(stderr, "nice: invalid option '%s'\n", argv[i]);
         return 125;
     }
 
@@ -85,7 +85,7 @@ fn isize main(isize argc, **u8 argv) {
 
     if i >= argc {
         if has_adj {
-            fprintf(2, "nice: a command must be given with an adjustment\n");
+            fprintf(stderr, "nice: a command must be given with an adjustment\n");
             return 125;
         }
         printf("%d\n", cur_nice);
@@ -99,9 +99,9 @@ fn isize main(isize argc, **u8 argv) {
         target = 19;
     i64 pr = setpriority(PRIO_PROCESS, 0, target);
     if (pr < 0)
-        fprintf(2, "nice: cannot set niceness: %s\n", strerror(pr));
+        fprintf(stderr, "nice: cannot set niceness: %s\n", strerror(pr));
 
     i64 r = execvp(argv[i], &argv[i], envp);
-    fprintf(2, "nice: '%s': %s\n", argv[i], strerror(r));
+    fprintf(stderr, "nice: '%s': %s\n", argv[i], strerror(r));
     if (r == -ENOENT) 127 else 126
 }

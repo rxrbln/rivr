@@ -856,7 +856,7 @@ fn dump_dynamic(*Elf e, *String out) {
 fn bool inspect_file(*Writer w, *u8 path, bool multi) {
     i64 fd = open(path, O_RDONLY, 0);
     if fd < 0 {
-        fprintf(2, "readelf: Error: '%s': %s\n", path, strerror(fd));
+        fprintf(stderr, "readelf: Error: '%s': %s\n", path, strerror(fd));
         return false;
     }
     defer close(fd);
@@ -864,13 +864,13 @@ fn bool inspect_file(*Writer w, *u8 path, bool multi) {
     Reader r(fd);
     String buf;
     if !r.read_all(&buf) {
-        fprintf(2, "readelf: Error: '%s': %s\n", path, strerror(r.err));
+        fprintf(stderr, "readelf: Error: '%s': %s\n", path, strerror(r.err));
         return false;
     }
 
     Elf e;
     if !e.parse(buf.c(), buf.len()) {
-        fprintf(2, "readelf: Error: '%s': Not an ELF file\n", path);
+        fprintf(stderr, "readelf: Error: '%s': Not an ELF file\n", path);
         return false;
     }
 
@@ -913,7 +913,7 @@ fn isize main(isize argc, **u8 argv) {
 
     w.flush();
     if w.err != 0 {
-        fprintf(2, "readelf: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "readelf: write error: %s\n", strerror(w.err));
         status = 1;
     }
     status

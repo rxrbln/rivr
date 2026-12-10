@@ -176,7 +176,7 @@ fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool li
                 total as i64, pct as i64);
     }
     out.append(TERM_SGR_RESET);
-    write(1, out.c(), out.len() as i64);
+    write(stdout, out.c(), out.len() as i64);
 }
 
 fn bool read_search(i64 tty, u8 prefix, *String out) {
@@ -185,7 +185,7 @@ fn bool read_search(i64 tty, u8 prefix, *String out) {
     p.append('\r' as u8);
     p.append(TERM_CLEAR_LINE);
     p.append(prefix);
-    write(1, p.c(), p.len() as i64);
+    write(stdout, p.c(), p.len() as i64);
     u8 ch = 0;
     while read(tty, &ch, 1) == 1 {
         if (ch == '\r' || ch == '\n')
@@ -197,12 +197,12 @@ fn bool read_search(i64 tty, u8 prefix, *String out) {
         if ch == KEY_DEL_BS as u8 || ch == KEY_BS as u8 {
             if out.len() > 0 {
                 out.erase(out.len() - 1, 1);
-                write(1, "\x08 \x08", 3);
+                write(stdout, "\x08 \x08", 3);
             }
             continue;
         }
         out.append(ch);
-        write(1, &ch, 1);
+        write(stdout, &ch, 1);
     }
     false
 }
@@ -259,7 +259,7 @@ pub fn isize main(isize argc, **u8 argv) {
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
-    isize rows, isize cols = term_size(1, 24, 80);
+    isize rows, isize cols = term_size(stdout, 24, 80);
     if (o.num_lines > 0)
         rows = o.num_lines as isize;
 
@@ -305,7 +305,7 @@ pub fn isize main(isize argc, **u8 argv) {
                 *u8 path = files.data()[i];
                 i64 fd = open(path, O_RDONLY, 0);
                 if fd < 0 {
-                    fprintf(2, "less: cannot open %s: %s\n", path, strerror(fd));
+                    fprintf(stderr, "less: cannot open %s: %s\n", path, strerror(fd));
                     rc = 1;
                     continue;
                 }
@@ -356,7 +356,7 @@ pub fn isize main(isize argc, **u8 argv) {
                 doc.name = path;
                 i64 fd = open(path, O_RDONLY, 0);
                 if fd < 0 {
-                    fprintf(2, "less: cannot open %s: %s\n", path, strerror(fd));
+                    fprintf(stderr, "less: cannot open %s: %s\n", path, strerror(fd));
                     rc = 1;
                     break;
                 }

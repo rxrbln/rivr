@@ -237,10 +237,10 @@ pub struct Tty {
     }
 
     fn bool open_mode(bool raw) {
-        if (!isatty(1))
+        if (!isatty(stdout))
             return false;
-        if isatty(0) {
-            fd = 0;
+        if isatty(stdin) {
+            fd = stdin;
         } else {
             fd = open("/dev/tty", O_RDONLY, 0);
             owned = fd >= 0;

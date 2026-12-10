@@ -80,7 +80,7 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
     u32 ip = 0;
     Str hstr(host);
     if !resolve_ipv4(hstr, &ip) {
-        fprintf(2, "ntpdate: %s: cannot resolve host\n", host);
+        fprintf(stderr, "ntpdate: %s: cannot resolve host\n", host);
         return false;
     }
 
@@ -91,7 +91,7 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
 
     i64 fd = udp_socket();
     if fd < 0 {
-        fprintf(2, "ntpdate: socket: %s\n", strerror(fd));
+        fprintf(stderr, "ntpdate: socket: %s\n", strerror(fd));
         return false;
     }
 
@@ -99,7 +99,7 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
     i64 cr = clock_gettime(CLOCK_REALTIME, &t1.sec, &t1.nsec);
     if cr < 0 {
         close(fd);
-        fprintf(2, "ntpdate: clock_gettime: %s\n", strerror(cr));
+        fprintf(stderr, "ntpdate: clock_gettime: %s\n", strerror(cr));
         return false;
     }
 
@@ -111,7 +111,7 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
     i64 sr = udp_sendto(fd, ip, port, &req[0], sizeof(req) as isize);
     if sr < 0 {
         close(fd);
-        fprintf(2, "ntpdate: %s: send: %s\n", host, strerror(sr));
+        fprintf(stderr, "ntpdate: %s: send: %s\n", host, strerror(sr));
         return false;
     }
 
@@ -119,12 +119,12 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
     i64 pr = poll(&pfd, 1, timeout_ms);
     if pr == 0 {
         close(fd);
-        fprintf(2, "ntpdate: %s: timed out\n", host);
+        fprintf(stderr, "ntpdate: %s: timed out\n", host);
         return false;
     }
     if pr < 0 {
         close(fd);
-        fprintf(2, "ntpdate: %s: poll: %s\n", host, strerror(pr));
+        fprintf(stderr, "ntpdate: %s: poll: %s\n", host, strerror(pr));
         return false;
     }
 
@@ -135,7 +135,7 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
     close(fd);
 
     if rn < NTP_PACKET_SIZE as i64 {
-        fprintf(2, "ntpdate: %s: short reply (%d bytes)\n", host, rn);
+        fprintf(stderr, "ntpdate: %s: short reply (%d bytes)\n", host, rn);
         return false;
     }
 
@@ -144,7 +144,7 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
     u8 mode = resp[0] & 7;
     u8 stratum = resp[1];
     if mode != NTP_MODE_SERVER {
-        fprintf(2, "ntpdate: %s: unexpected mode %u\n", host, mode);
+        fprintf(stderr, "ntpdate: %s: unexpected mode %u\n", host, mode);
         return false;
     }
     if stratum == 0 {
@@ -153,13 +153,13 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
             if (resp[i] < 0x20 || resp[i] > 0x7e)
                 ascii = false;
         if (ascii)
-            fprintf(2, "ntpdate: %s: kiss-o'-death (%.*s)\n", host, 4, &resp[12]);
+            fprintf(stderr, "ntpdate: %s: kiss-o'-death (%.*s)\n", host, 4, &resp[12]);
         else
-            fprintf(2, "ntpdate: %s: kiss-o'-death (stratum 0)\n", host);
+            fprintf(stderr, "ntpdate: %s: kiss-o'-death (stratum 0)\n", host);
         return false;
     }
     if stratum > NTP_MAX_STRATUM {
-        fprintf(2, "ntpdate: %s: unsynchronized (stratum %u)\n", host, stratum);
+        fprintf(stderr, "ntpdate: %s: unsynchronized (stratum %u)\n", host, stratum);
         return false;
     }
 
@@ -194,7 +194,7 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
 
     i64 setr = clock_settime(CLOCK_REALTIME, target.sec, target.nsec);
     if setr < 0 {
-        fprintf(2, "ntpdate: clock_settime: %s\n", strerror(setr));
+        fprintf(stderr, "ntpdate: clock_settime: %s\n", strerror(setr));
         return false;
     }
     printf("step time server %s offset %s sec\n", ip_str.c(), off_str.c());

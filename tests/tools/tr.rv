@@ -213,12 +213,12 @@ fn isize main(isize argc, **u8 argv) {
     }
     free(out);
     if r.err != 0 {
-        fprintf(2, "tr: read error: %s\n", strerror(r.err));
+        fprintf(stderr, "tr: read error: %s\n", strerror(r.err));
         return 1;
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "tr: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "tr: write error: %s\n", strerror(w.err));
         return 1;
     }
     0

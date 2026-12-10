@@ -1069,7 +1069,7 @@ pub fn isize main(isize argc, **u8 argv) {
             }
         } else {
             clear_lines(&loaded);
-            fprintf(2, "%s: %s\n", path, strerror(nb));
+            fprintf(stderr, "%s: %s\n", path, strerror(nb));
         }
     }
 

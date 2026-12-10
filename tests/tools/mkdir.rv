@@ -44,13 +44,14 @@ fn bool make_dir(*u8 path, bool has_mode, i64 mode) {
     if !o.parents {
         i64 r = mkdir(path, if (has_mode) mode else 0x1ff);
         if r < 0 {
-            fprintf(2, "mkdir: cannot create directory '%s': %s\n", path, strerror(r));
+            fprintf(stderr, "mkdir: cannot create directory '%s': %s\n", path, strerror(r));
             return false;
         }
         if has_mode {
             i64 c = chmod(path, mode);
             if c < 0 {
-                fprintf(2, "mkdir: cannot change permissions of '%s': %s\n", path, strerror(c));
+                fprintf(stderr, "mkdir: cannot change permissions of '%s': %s\n", path,
+                    strerror(c));
                 return false;
             }
         }
@@ -81,13 +82,14 @@ fn bool make_dir(*u8 path, bool has_mode, i64 mode) {
                         i += 1;
                     continue;
                 }
-                fprintf(2, "mkdir: cannot create directory '%s': %s\n", p, strerror(r));
+                fprintf(stderr, "mkdir: cannot create directory '%s': %s\n", p, strerror(r));
                 return false;
             }
             if last && has_mode {
                 i64 c = chmod(p, mode);
                 if c < 0 {
-                    fprintf(2, "mkdir: cannot change permissions of '%s': %s\n", p, strerror(c));
+                    fprintf(stderr, "mkdir: cannot change permissions of '%s': %s\n", p,
+                        strerror(c));
                     return false;
                 }
             }

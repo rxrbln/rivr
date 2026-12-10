@@ -114,7 +114,7 @@ fn bool count_fd(*Opts o, i64 fd, *u8 name, *Counts c, *bool non_reg) {
     if (col > c.max_line)
         c.max_line = col;
     if r.err != 0 {
-        fprintf(2, "wc: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "wc: %s: %s\n", name, strerror(r.err));
         *non_reg = true;
         return false;
     }
@@ -154,7 +154,7 @@ fn isize main(isize argc, **u8 argv) {
     while in.next() {
         Counts c = { .name = if (in.files() > 0) in.name else null };
         if in.fd < 0 {
-            fprintf(2, "wc: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "wc: %s: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -184,7 +184,7 @@ fn isize main(isize argc, **u8 argv) {
         show_row(&w, &o, &total, width);
     w.flush();
     if w.err != 0 {
-        fprintf(2, "wc: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "wc: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

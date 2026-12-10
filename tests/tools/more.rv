@@ -200,7 +200,7 @@ fn page_stream(i64 fd, *u8 label, bool multi, isize rows, isize cols, isize star
                 prompt.append("--More--");
             }
             prompt.append(TERM_SGR_RESET);
-            write(1, prompt.c(), prompt.len() as i64);
+            write(stdout, prompt.c(), prompt.len() as i64);
 
             i32 ch = read_key_fd(tty);
             putc('\r');
@@ -225,7 +225,7 @@ fn page_stream(i64 fd, *u8 label, bool multi, isize rows, isize cols, isize star
             } else if ch == '=' {
                 String msg;
                 fmt(&msg, "%d", pos as i64);
-                write(1, msg.c(), msg.len() as i64);
+                write(stdout, msg.c(), msg.len() as i64);
                 read_key_fd(tty);
                 putc('\r');
                 put(TERM_CLEAR_EOL);
@@ -292,7 +292,7 @@ pub fn isize main(isize argc, **u8 argv) {
         &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
 
-    isize rows, isize cols = term_size(1, 24, 80);
+    isize rows, isize cols = term_size(stdout, 24, 80);
     if (o.num_lines > 0)
         rows = o.num_lines as isize;
 
@@ -321,7 +321,7 @@ pub fn isize main(isize argc, **u8 argv) {
             *u8 path = files.data()[i];
             i64 fd = open(path, O_RDONLY, 0);
             if fd < 0 {
-                fprintf(2, "more: cannot open %s: %s\n", path, strerror(fd));
+                fprintf(stderr, "more: cannot open %s: %s\n", path, strerror(fd));
                 rc = 1;
                 continue;
             }

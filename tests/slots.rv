@@ -15,7 +15,7 @@ inline fn put3(i64 v) {
     *u8 p = &b[0] as *u8;
     p[0] = 'a';
     p[1] = (v as u8) + '0';
-    write(1, p, 2);
+    write(stdout, p, 2);
 }
 
 inline fn i64 block(u8 c) {

@@ -560,7 +560,7 @@ fn http_handle_request(*Conn c, Str raw) {
     }
 
     if (o.verbose)
-        fprintf(2, "http %.*s %.*s\n", method.n, method.p, target.n, target.p);
+        fprintf(stderr, "http %.*s %.*s\n", method.n, method.p, target.n, target.p);
 
     bool head = method.eq_c("HEAD");
     if !method.eq_c("GET") && !head {
@@ -859,7 +859,7 @@ fn ftp_handle_line(*Conn c, Str line) {
     Str cmd = ucmd.view();
 
     if (o.verbose)
-        fprintf(2, "ftp %.*s %.*s\n", cmd.n, cmd.p, arg.n, arg.p);
+        fprintf(stderr, "ftp %.*s %.*s\n", cmd.n, cmd.p, arg.n, arg.p);
 
     switch cmd {
     case "USER":

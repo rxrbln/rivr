@@ -65,7 +65,7 @@ fn isize run_session(*SshConn conn, Str cmd, bool want_pty, *u8 term_name) {
     Tty tty;
     if want_pty {
         isize rows, cols;
-        rows, cols = term_size(0, 24, 80);
+        rows, cols = term_size(stdin, 24, 80);
         if (!ch.pty_req(term_name, rows, cols))
             return 255;
         tty.enter_raw();
@@ -127,6 +127,6 @@ fn isize main(isize argc, **u8 argv) {
         return 255;
 
     bool want_pty = if (o.force_pty) true else if (o.no_pty) false else (cmd.len() == 0 &&
-        isatty(0));
+        isatty(stdin));
     run_session(&conn, cmd.view(), want_pty, getenv(envp, "TERM"))
 }

@@ -101,14 +101,14 @@ fn isize main(isize argc, **u8 argv) {
             *u8 dev = a.operand(i);
             i64 fd = open(dev, O_RDONLY, 0);
             if fd < 0 {
-                fprintf(2, "losetup: %s: %s\n", dev, strerror(fd));
+                fprintf(stderr, "losetup: %s: %s\n", dev, strerror(fd));
                 rc = 1;
                 continue;
             }
             i64 r = ioctl(fd, LOOP_CLR_FD, null);
             close(fd);
             if r < 0 {
-                fprintf(2, "losetup: %s: %s\n", dev, strerror(r));
+                fprintf(stderr, "losetup: %s: %s\n", dev, strerror(r));
                 rc = 1;
             }
         }

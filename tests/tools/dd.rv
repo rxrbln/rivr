@@ -33,9 +33,9 @@ fn print_xfer(u64 total, i64 elapsed_ns, bool cr) {
         unit = "kB/s";
     }
     if (cr)
-        fprintf(2, "\r%u bytes copied, %.3f s, %.1f %s", total, secs, r, unit);
+        fprintf(stderr, "\r%u bytes copied, %.3f s, %.1f %s", total, secs, r, unit);
     else
-        fprintf(2, "%u bytes copied, %.3f s, %.1f %s\n", total, secs, r, unit);
+        fprintf(stderr, "%u bytes copied, %.3f s, %.1f %s\n", total, secs, r, unit);
 }
 
 fn u64 parse_dd_size(*u8 s) {
@@ -56,7 +56,7 @@ fn u64 parse_dd_size(*u8 s) {
         if (digits)
             return if (t.p[t.n - 1] == 'w') n * 2 else n;
     }
-    fprintf(2, "dd: invalid number: '%s'\n", s);
+    fprintf(stderr, "dd: invalid number: '%s'\n", s);
     exit(1);
     0
 }
@@ -64,7 +64,7 @@ fn u64 parse_dd_size(*u8 s) {
 fn bool write_out(i64 fd, *u8 p, isize n, *u8 name) {
     i64 err = 0;
     if !write_all(fd, p, n, &err) {
-        fprintf(2, "dd: error writing '%s': %s\n", name, strerror(err));
+        fprintf(stderr, "dd: error writing '%s': %s\n", name, strerror(err));
         return false;
     }
     true
@@ -81,7 +81,7 @@ fn isize main(isize argc, **u8 argv) {
         isize len = strlen(a) as isize;
         isize eq = mem_chr(a, '=', len);
         if eq < 0 {
-            fprintf(2, "dd: unrecognized operand '%s'\n", a);
+            fprintf(stderr, "dd: unrecognized operand '%s'\n", a);
             return 1;
         }
         Str k(a, eq);
@@ -116,7 +116,7 @@ fn isize main(isize argc, **u8 argv) {
             case "progress":
                 Status.Progress
             default:
-                fprintf(2, "dd: invalid status level: '%s'\n", val);
+                fprintf(stderr, "dd: invalid status level: '%s'\n", val);
                 return 1;
             };
         case "conv":
@@ -132,7 +132,7 @@ fn isize main(isize argc, **u8 argv) {
                 case "sync":
                     sync_pad = true;
                 default:
-                    fprintf(2, "dd: invalid conversion: '%.*s'\n", item.n, item.p);
+                    fprintf(stderr, "dd: invalid conversion: '%.*s'\n", item.n, item.p);
                     return 1;
                 }
                 if (c < 0)
@@ -140,13 +140,13 @@ fn isize main(isize argc, **u8 argv) {
                 p = c + 1;
             }
         default:
-            fprintf(2, "dd: unrecognized operand '%s'\n", a);
+            fprintf(stderr, "dd: unrecognized operand '%s'\n", a);
             return 1;
         }
     }
 
     if ibs == 0 || obs == 0 {
-        fprintf(2, "dd: invalid block size\n");
+        fprintf(stderr, "dd: invalid block size\n");
         return 1;
     }
 
@@ -156,7 +156,7 @@ fn isize main(isize argc, **u8 argv) {
         in_name = in_path;
         in_fd = open(in_path, O_RDONLY, 0);
         if in_fd < 0 {
-            fprintf(2, "dd: failed to open '%s': %s\n", in_path, strerror(in_fd));
+            fprintf(stderr, "dd: failed to open '%s': %s\n", in_path, strerror(in_fd));
             return 1;
         }
     }
@@ -169,7 +169,7 @@ fn isize main(isize argc, **u8 argv) {
             (if (notrunc) 0 else O_TRUNC);
         out_fd = open(out_path, flags, 438);
         if out_fd < 0 {
-            fprintf(2, "dd: failed to open '%s': %s\n", out_path, strerror(out_fd));
+            fprintf(stderr, "dd: failed to open '%s': %s\n", out_path, strerror(out_fd));
             if (in_path != null)
                 close(in_fd);
             return 1;
@@ -226,7 +226,7 @@ fn isize main(isize argc, **u8 argv) {
         while (r == -EINTR)
             r = read(in_fd, ibuf, ibs as i64);
         if r < 0 {
-            fprintf(2, "dd: error reading '%s': %s\n", in_name, strerror(r));
+            fprintf(stderr, "dd: error reading '%s': %s\n", in_name, strerror(r));
             ok = false;
             break;
         }
@@ -295,8 +295,9 @@ fn isize main(isize argc, **u8 argv) {
 
     if status != Status.None {
         if (shown_progress)
-            fprintf(2, "\n");
-        fprintf(2, "%u+%u records in\n%u+%u records out\n", in_full, in_part, out_full, out_part);
+            fprintf(stderr, "\n");
+        fprintf(stderr, "%u+%u records in\n%u+%u records out\n", in_full, in_part, out_full,
+            out_part);
         if (status == Status.Default || status == Status.Progress)
             print_xfer(total, now_ns() - t_start, false);
     }

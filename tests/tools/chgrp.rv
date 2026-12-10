@@ -62,7 +62,7 @@ fn bool chgrp_path(*u8 path, u32 gid, bool top) {
     bool nofollow = o.no_deref || !top;
     i64 r = if (nofollow) lchown(path, uid, gid) else chown(path, uid, gid);
     if r < 0 {
-        fprintf(2, "chgrp: changing group of '%s': %s\n", path, strerror(r));
+        fprintf(stderr, "chgrp: changing group of '%s': %s\n", path, strerror(r));
         return false;
     }
     if (!o.recursive)
@@ -76,7 +76,7 @@ fn bool chgrp_path(*u8 path, u32 gid, bool top) {
     bool ok = true;
     Dir d(path);
     if !d.ok() {
-        fprintf(2, "chgrp: cannot open directory '%s': %s\n", path, strerror(d.err));
+        fprintf(stderr, "chgrp: cannot open directory '%s': %s\n", path, strerror(d.err));
         return false;
     }
     StrArena arena;

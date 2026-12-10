@@ -89,14 +89,14 @@ fn i64 run_cmd(*Vec<*u8> args) {
     if o.trace {
         for (isize i = 0; i < args.len(); i += 1) {
             if (i > 0)
-                fprintf(2, " ");
-            fprintf(2, "%s", *args.at(i));
+                fprintf(stderr, " ");
+            fprintf(stderr, "%s", *args.at(i));
         }
-        fprintf(2, "\n");
+        fprintf(stderr, "\n");
     }
     String bin;
     if !resolve_cmd(*args.at(0), &bin) {
-        fprintf(2, "xargs: %s: No such file or directory\n", *args.at(0));
+        fprintf(stderr, "xargs: %s: No such file or directory\n", *args.at(0));
         return 127;
     }
     args.push(null);
@@ -112,7 +112,7 @@ fn read_all_stdin(*String out) {
     *u8 buf = alloc(BUF as i64);
     defer free(buf);
     while true {
-        i64 n = read(0, buf, BUF as i64);
+        i64 n = read(stdin, buf, BUF as i64);
         if (n <= 0)
             break;
         out.append(buf, n as isize);
@@ -249,7 +249,7 @@ fn isize main(isize argc, **u8 argv) {
             if strcmp(a, "-n") == 0 {
                 i += 1;
                 if i >= argc {
-                    fprintf(2, "xargs: option requires an argument -- 'n'\n");
+                    fprintf(stderr, "xargs: option requires an argument -- 'n'\n");
                     return 1;
                 }
                 val = argv[i];
@@ -261,7 +261,7 @@ fn isize main(isize argc, **u8 argv) {
             Str sv(val);
             i64 n, bool ok = sv.to_i64();
             if !ok || n <= 0 {
-                fprintf(2, "xargs: invalid number '%s' for -n\n", val);
+                fprintf(stderr, "xargs: invalid number '%s' for -n\n", val);
                 return 1;
             }
             o.max_args = n;
@@ -272,7 +272,7 @@ fn isize main(isize argc, **u8 argv) {
             if strcmp(a, "-I") == 0 {
                 i += 1;
                 if i >= argc {
-                    fprintf(2, "xargs: option requires an argument -- 'I'\n");
+                    fprintf(stderr, "xargs: option requires an argument -- 'I'\n");
                     return 1;
                 }
                 o.replace = argv[i];
@@ -289,7 +289,7 @@ fn isize main(isize argc, **u8 argv) {
             if strcmp(a, "-d") == 0 {
                 i += 1;
                 if i >= argc {
-                    fprintf(2, "xargs: option requires an argument -- 'd'\n");
+                    fprintf(stderr, "xargs: option requires an argument -- 'd'\n");
                     return 1;
                 }
                 val = argv[i];
@@ -300,7 +300,7 @@ fn isize main(isize argc, **u8 argv) {
             }
             u8 d, bool ok = parse_delim(val);
             if !ok {
-                fprintf(2, "xargs: invalid delimiter '%s'\n", val);
+                fprintf(stderr, "xargs: invalid delimiter '%s'\n", val);
                 return 1;
             }
             o.delim = d;
@@ -328,7 +328,7 @@ fn isize main(isize argc, **u8 argv) {
                 continue;
             }
         }
-        fprintf(2, "xargs: unrecognized option '%s'\n", a);
+        fprintf(stderr, "xargs: unrecognized option '%s'\n", a);
         return 1;
     }
 

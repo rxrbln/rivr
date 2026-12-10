@@ -753,7 +753,7 @@ struct Env {
         i64 flags = O_WRONLY | O_CREAT | (if (append) O_APPEND else O_TRUNC);
         i64 fd = open(ps.c(), flags, 420);  // 0644
         if fd < 0 {
-            fprintf(2, "awk: cannot open '%s': %s\n", ps.c(), strerror(fd));
+            fprintf(stderr, "awk: cannot open '%s': %s\n", ps.c(), strerror(fd));
             return -1;
         }
         isize po = intern(ps.view());
@@ -2063,7 +2063,7 @@ fn isize main(isize argc, **u8 argv) {
                     i += 1;
                     fs_opt = argv[i];
                 } else {
-                    fprintf(2, "awk: option requires an argument -- 'F'\n");
+                    fprintf(stderr, "awk: option requires an argument -- 'F'\n");
                     return 2;
                 }
                 i += 1;
@@ -2077,7 +2077,7 @@ fn isize main(isize argc, **u8 argv) {
                     i += 1;
                     va = argv[i];
                 } else {
-                    fprintf(2, "awk: option requires an argument -- 'v'\n");
+                    fprintf(stderr, "awk: option requires an argument -- 'v'\n");
                     return 2;
                 }
                 v_assigns.push(va);
@@ -2092,12 +2092,12 @@ fn isize main(isize argc, **u8 argv) {
                     i += 1;
                     pf = argv[i];
                 } else {
-                    fprintf(2, "awk: option requires an argument -- 'f'\n");
+                    fprintf(stderr, "awk: option requires an argument -- 'f'\n");
                     return 2;
                 }
                 i64 fd = open(pf, O_RDONLY, 0);
                 if fd < 0 {
-                    fprintf(2, "awk: cannot open '%s': %s\n", pf, strerror(fd));
+                    fprintf(stderr, "awk: cannot open '%s': %s\n", pf, strerror(fd));
                     return 2;
                 }
                 Reader r(fd);
@@ -2108,7 +2108,7 @@ fn isize main(isize argc, **u8 argv) {
                 i += 1;
                 continue;
             }
-            fprintf(2, "awk: invalid option '%s'\n", a);
+            fprintf(stderr, "awk: invalid option '%s'\n", a);
             return 2;
         }
         break;
@@ -2116,7 +2116,7 @@ fn isize main(isize argc, **u8 argv) {
 
     if !has_prog_file {
         if i >= argc {
-            fprintf(2, "awk: missing program\n");
+            fprintf(stderr, "awk: missing program\n");
             return 2;
         }
         prog.append(argv[i]);
@@ -2169,7 +2169,7 @@ fn isize main(isize argc, **u8 argv) {
             bool is_in = is_dash(fname);
             i64 fd = if (is_in) 0 else open(fname, O_RDONLY, 0);
             if fd < 0 {
-                fprintf(2, "awk: cannot open '%s': %s\n", fname, strerror(fd));
+                fprintf(stderr, "awk: cannot open '%s': %s\n", fname, strerror(fd));
                 e.close_redirs();
                 w.flush();
                 return 2;

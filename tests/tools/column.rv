@@ -64,7 +64,7 @@ fn bool read_lines(i64 fd, *u8 name, *String pool, *Vec<Slice> lines) {
         lines.push(s);
     }
     if r.err != 0 {
-        fprintf(2, "column: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "column: %s: %s\n", name, strerror(r.err));
         return false;
     }
     true
@@ -193,7 +193,7 @@ fn isize main(isize argc, **u8 argv) {
     Inputs in(&a, 0);
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "column: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "column: %s: %s\n", in.name, strerror(in.fd));
             status = 1;
             continue;
         }
@@ -208,7 +208,7 @@ fn isize main(isize argc, **u8 argv) {
         emit_fill(&w, &pool, &lines, osep, osep_len, o.width as isize);
     w.flush();
     if w.err != 0 {
-        fprintf(2, "column: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "column: write error: %s\n", strerror(w.err));
         status = 1;
     }
     status

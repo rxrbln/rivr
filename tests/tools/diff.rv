@@ -53,7 +53,7 @@ fn bool read_file(*u8 name, *File f, bool fatal) {
     if fd < 0 {
         if (fatal)
             fail("%s: %s", name, strerror(fd));
-        fprintf(2, "diff: %s: %s\n", name, strerror(fd));
+        fprintf(stderr, "diff: %s: %s\n", name, strerror(fd));
         return false;
     }
     defer if (!is_dash(name))
@@ -62,7 +62,7 @@ fn bool read_file(*u8 name, *File f, bool fatal) {
     if !r.read_all(&f.buf) {
         if (fatal)
             fail("%s: %s", name, strerror(r.err));
-        fprintf(2, "diff: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "diff: %s: %s\n", name, strerror(r.err));
         return false;
     }
 
@@ -435,7 +435,7 @@ fn isize diff_pair(*Writer w, *u8 n1, *u8 n2, bool empty1, bool empty2, bool in_
 fn bool read_dir_sorted(*u8 path, *StrArena arena, *Vec<*u8> out) {
     Dir d(path);
     if !d.ok() {
-        fprintf(2, "diff: %s: %s\n", path, strerror(-d.err));
+        fprintf(stderr, "diff: %s: %s\n", path, strerror(-d.err));
         return false;
     }
     *u8 ename;
@@ -519,12 +519,12 @@ fn isize diff_dirs(*Writer w, *u8 d1, *u8 d2, bool has1, bool has2) {
             Stat s1, s2;
             i64 r1 = stat(p1.c(), &s1), r2 = stat(p2.c(), &s2);
             if r1 < 0 {
-                fprintf(2, "diff: %s: %s\n", p1.c(), strerror(r1));
+                fprintf(stderr, "diff: %s: %s\n", p1.c(), strerror(r1));
                 st = 2;
                 continue;
             }
             if r2 < 0 {
-                fprintf(2, "diff: %s: %s\n", p2.c(), strerror(r2));
+                fprintf(stderr, "diff: %s: %s\n", p2.c(), strerror(r2));
                 st = 2;
                 continue;
             }

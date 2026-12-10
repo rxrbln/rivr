@@ -164,7 +164,7 @@ fn apply_meta(*u8 path, *Stat st, bool nofollow) {
 fn bool read_dir_sorted(*u8 path, *Vec<*u8> out) {
     Dir d(path);
     if !d.ok() {
-        fprintf(2, "rsync: cannot open directory '%s': %s\n", path, strerror(d.err));
+        fprintf(stderr, "rsync: cannot open directory '%s': %s\n", path, strerror(d.err));
         return false;
     }
     *u8 name = null;
@@ -192,14 +192,14 @@ fn bool ensure_dir(*u8 path) {
     if lstat(path, &st) == 0 {
         if (st.is_dir())
             return true;
-        fprintf(2, "rsync: '%s' exists and is not a directory\n", path);
+        fprintf(stderr, "rsync: '%s' exists and is not a directory\n", path);
         return false;
     }
     if (o.dry_run)
         return true;
     i64 r = mkdir(path, 0x1ff);
     if r < 0 && !(r == -EEXIST && is_dir(path)) {
-        fprintf(2, "rsync: cannot create directory '%s': %s\n", path, strerror(r));
+        fprintf(stderr, "rsync: cannot create directory '%s': %s\n", path, strerror(r));
         return false;
     }
     true
@@ -209,7 +209,7 @@ fn bool remove_tree(*u8 path, *u8 rel) {
     Stat st;
     i64 sr = lstat(path, &st);
     if sr < 0 {
-        fprintf(2, "rsync: cannot stat '%s': %s\n", path, strerror(sr));
+        fprintf(stderr, "rsync: cannot stat '%s': %s\n", path, strerror(sr));
         return false;
     }
 
@@ -235,7 +235,7 @@ fn bool remove_tree(*u8 path, *u8 rel) {
         if !o.dry_run {
             i64 r = rmdir(path);
             if r < 0 {
-                fprintf(2, "rsync: cannot remove directory '%s': %s\n", path, strerror(r));
+                fprintf(stderr, "rsync: cannot remove directory '%s': %s\n", path, strerror(r));
                 return false;
             }
         }
@@ -247,7 +247,7 @@ fn bool remove_tree(*u8 path, *u8 rel) {
     if !o.dry_run {
         i64 r = unlink(path);
         if r < 0 {
-            fprintf(2, "rsync: cannot remove '%s': %s\n", path, strerror(r));
+            fprintf(stderr, "rsync: cannot remove '%s': %s\n", path, strerror(r));
             return false;
         }
     }
@@ -274,7 +274,7 @@ fn isize hash_weak(u32 weak, isize mask) return (((weak ^ (weak >> 16)) * HASH_M
 fn bool sync_file_whole(*u8 src, *u8 dst, *Stat src_st) {
     i64 sfd = open(src, O_RDONLY, 0);
     if sfd < 0 {
-        fprintf(2, "rsync: cannot open '%s': %s\n", src, strerror(sfd));
+        fprintf(stderr, "rsync: cannot open '%s': %s\n", src, strerror(sfd));
         return false;
     }
     defer close(sfd);
@@ -284,7 +284,7 @@ fn bool sync_file_whole(*u8 src, *u8 dst, *Stat src_st) {
     i64 mode = (src_st.mode & 0x1ff) as i64;
     i64 tfd = open(tmp.c(), O_WRONLY | O_CREAT | O_EXCL | O_TRUNC, mode);
     if tfd < 0 {
-        fprintf(2, "rsync: cannot create temp file '%s': %s\n", tmp.c(), strerror(tfd));
+        fprintf(stderr, "rsync: cannot create temp file '%s': %s\n", tmp.c(), strerror(tfd));
         return false;
     }
 
@@ -303,7 +303,7 @@ fn bool sync_file_whole(*u8 src, *u8 dst, *Stat src_st) {
         if n < 0 {
             if (n == -EINTR)
                 continue;
-            fprintf(2, "rsync: error reading '%s': %s\n", src, strerror(n));
+            fprintf(stderr, "rsync: error reading '%s': %s\n", src, strerror(n));
             ok = false;
             break;
         }
@@ -311,7 +311,7 @@ fn bool sync_file_whole(*u8 src, *u8 dst, *Stat src_st) {
             break;
         i64 werr = 0;
         if !write_all(tfd, buf, n as isize, &werr) {
-            fprintf(2, "rsync: error writing '%s': %s\n", tmp.c(), strerror(werr));
+            fprintf(stderr, "rsync: error writing '%s': %s\n", tmp.c(), strerror(werr));
             ok = false;
             break;
         }
@@ -325,7 +325,7 @@ fn bool sync_file_whole(*u8 src, *u8 dst, *Stat src_st) {
     }
     i64 rr = rename(tmp.c(), dst);
     if rr < 0 {
-        fprintf(2, "rsync: cannot rename '%s' to '%s': %s\n", tmp.c(), dst, strerror(rr));
+        fprintf(stderr, "rsync: cannot rename '%s' to '%s': %s\n", tmp.c(), dst, strerror(rr));
         unlink(tmp.c());
         return false;
     }
@@ -388,7 +388,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
 
     i64 sfd = open(src, O_RDONLY, 0);
     if sfd < 0 {
-        fprintf(2, "rsync: cannot open '%s': %s\n", src, strerror(sfd));
+        fprintf(stderr, "rsync: cannot open '%s': %s\n", src, strerror(sfd));
         return false;
     }
     defer close(sfd);
@@ -398,7 +398,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
     i64 mode = (src_st.mode & 0x1ff) as i64;
     i64 tfd = open(tmp.c(), O_WRONLY | O_CREAT | O_EXCL | O_TRUNC, mode);
     if tfd < 0 {
-        fprintf(2, "rsync: cannot create temp file '%s': %s\n", tmp.c(), strerror(tfd));
+        fprintf(stderr, "rsync: cannot create temp file '%s': %s\n", tmp.c(), strerror(tfd));
         return false;
     }
 
@@ -430,7 +430,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
                 if r < 0 {
                     if (r == -EINTR)
                         continue;
-                    fprintf(2, "rsync: error reading '%s': %s\n", src, strerror(r));
+                    fprintf(stderr, "rsync: error reading '%s': %s\n", src, strerror(r));
                     ok = false;
                     break;
                 }
@@ -472,7 +472,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
             if match_off >= 0 {
                 if bfd_pos != match_off {
                     if lseek(bfd, match_off, SEEK_SET) < 0 {
-                        fprintf(2, "rsync: error seeking '%s'\n", dst);
+                        fprintf(stderr, "rsync: error seeking '%s'\n", dst);
                         ok = false;
                         break;
                     }
@@ -481,7 +481,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
                 isize got = 0;
                 i64 rerr = 0;
                 if !read_exact(bfd, bblk, bsize, &got, &rerr) || got != bsize {
-                    fprintf(2, "rsync: error reading basis '%s'\n", dst);
+                    fprintf(stderr, "rsync: error reading basis '%s'\n", dst);
                     ok = false;
                     break;
                 }
@@ -505,7 +505,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
             }
 
             if out.err != 0 {
-                fprintf(2, "rsync: error writing '%s': %s\n", tmp.c(), strerror(out.err));
+                fprintf(stderr, "rsync: error writing '%s': %s\n", tmp.c(), strerror(out.err));
                 ok = false;
                 break;
             }
@@ -518,7 +518,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
         }
         out.flush();
         if ok && out.err != 0 {
-            fprintf(2, "rsync: error writing '%s': %s\n", tmp.c(), strerror(out.err));
+            fprintf(stderr, "rsync: error writing '%s': %s\n", tmp.c(), strerror(out.err));
             ok = false;
         }
     }
@@ -530,7 +530,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
     }
     i64 rr = rename(tmp.c(), dst);
     if rr < 0 {
-        fprintf(2, "rsync: cannot rename '%s' to '%s': %s\n", tmp.c(), dst, strerror(rr));
+        fprintf(stderr, "rsync: cannot rename '%s' to '%s': %s\n", tmp.c(), dst, strerror(rr));
         unlink(tmp.c());
         return false;
     }
@@ -545,7 +545,8 @@ fn bool sync_file(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
     Stat dst_st;
     bool dst_ok = lstat(dst, &dst_st) == 0;
     if dst_ok && dst_st.is_dir() {
-        fprintf(2, "rsync: cannot overwrite directory '%s' with non-directory '%s'\n", dst, src);
+        fprintf(stderr, "rsync: cannot overwrite directory '%s' with non-directory '%s'\n", dst,
+            src);
         return false;
     }
 
@@ -585,7 +586,7 @@ fn bool sync_symlink(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
     [4096]u8 lbuf;
     i64 ln = readlink(src, &lbuf[0], sizeof(lbuf) as i64 - 1);
     if ln < 0 {
-        fprintf(2, "rsync: cannot read symbolic link '%s': %s\n", src, strerror(ln));
+        fprintf(stderr, "rsync: cannot read symbolic link '%s': %s\n", src, strerror(ln));
         return false;
     }
     lbuf[ln as isize] = 0;
@@ -613,7 +614,7 @@ fn bool sync_symlink(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
         }
         i64 r = symlink(&lbuf[0], dst);
         if r < 0 {
-            fprintf(2, "rsync: cannot create symbolic link '%s': %s\n", dst, strerror(r));
+            fprintf(stderr, "rsync: cannot create symbolic link '%s': %s\n", dst, strerror(r));
             return false;
         }
         if (o.times)
@@ -629,7 +630,7 @@ fn bool sync_path(*u8 src, *u8 dst, *u8 rel) {
     Stat st;
     i64 sr = if (o.links) lstat(src, &st) else stat(src, &st);
     if sr < 0 {
-        fprintf(2, "rsync: cannot stat '%s': %s\n", src, strerror(sr));
+        fprintf(stderr, "rsync: cannot stat '%s': %s\n", src, strerror(sr));
         return false;
     }
 
@@ -638,7 +639,7 @@ fn bool sync_path(*u8 src, *u8 dst, *u8 rel) {
 
     if st.is_dir() {
         if !o.recursive {
-            fprintf(2, "rsync: skipping directory '%s'\n", src);
+            fprintf(stderr, "rsync: skipping directory '%s'\n", src);
             return true;
         }
         return sync_dir(src, dst, rel, &st);
@@ -654,7 +655,7 @@ fn bool sync_dir(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
         if !o.dry_run {
             i64 ur = unlink(dst);
             if ur < 0 {
-                fprintf(2, "rsync: cannot remove '%s': %s\n", dst, strerror(ur));
+                fprintf(stderr, "rsync: cannot remove '%s': %s\n", dst, strerror(ur));
                 return false;
             }
         }
@@ -663,7 +664,7 @@ fn bool sync_dir(*u8 src, *u8 dst, *u8 rel, *Stat src_st) {
     if !dst_exists && !o.dry_run {
         i64 mr = mkdir(dst, 0x1ff);
         if mr < 0 && !(mr == -EEXIST && is_dir(dst)) {
-            fprintf(2, "rsync: cannot create directory '%s': %s\n", dst, strerror(mr));
+            fprintf(stderr, "rsync: cannot create directory '%s': %s\n", dst, strerror(mr));
             return false;
         }
     }
@@ -770,14 +771,14 @@ fn isize main(isize argc, **u8 argv) {
         Stat st;
         i64 sr = if (src_slash || !o.links) stat(src_clean.c(), &st) else lstat(src_clean.c(), &st);
         if sr < 0 {
-            fprintf(2, "rsync: cannot stat '%s': %s\n", raw_src, strerror(sr));
+            fprintf(stderr, "rsync: cannot stat '%s': %s\n", raw_src, strerror(sr));
             status = 1;
             continue;
         }
 
         if st.is_dir() {
             if !o.recursive {
-                fprintf(2, "rsync: skipping directory '%s'\n", raw_src);
+                fprintf(stderr, "rsync: skipping directory '%s'\n", raw_src);
                 continue;
             }
             if src_slash {

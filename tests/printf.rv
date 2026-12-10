@@ -69,6 +69,6 @@ fn main() {
     printf("%d [%s]\n", n, &buf[0]);
     n = snprintf(&buf[0], 0, "%d", 123);
     printf("%d\n", n);
-    fprintf(1, "fd %d %s\n", 1, "out");
-    fprintf(2, "");
+    fprintf(stdout, "fd %d %s\n", 1, "out");
+    fprintf(stderr, "");
 }

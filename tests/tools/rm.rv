@@ -33,7 +33,7 @@ fn bool remove_path(*u8 path) {
     if sr < 0 {
         if (o.force && sr == -ENOENT)
             return true;
-        fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(sr));
+        fprintf(stderr, "rm: cannot remove '%s': %s\n", path, strerror(sr));
         return false;
     }
 
@@ -42,7 +42,7 @@ fn bool remove_path(*u8 path) {
         if r < 0 {
             if (o.force && r == -ENOENT)
                 return true;
-            fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(r));
+            fprintf(stderr, "rm: cannot remove '%s': %s\n", path, strerror(r));
             return false;
         }
         if (o.verbose)
@@ -51,14 +51,14 @@ fn bool remove_path(*u8 path) {
     }
 
     if !o.recursive {
-        fprintf(2, "rm: cannot remove '%s': Is a directory\n", path);
+        fprintf(stderr, "rm: cannot remove '%s': Is a directory\n", path);
         return false;
     }
 
     bool ok = true;
     Dir d(path);
     if !d.ok() {
-        fprintf(2, "rm: cannot open directory '%s': %s\n", path, strerror(d.err));
+        fprintf(stderr, "rm: cannot open directory '%s': %s\n", path, strerror(d.err));
         return false;
     }
     StrArena arena;
@@ -78,7 +78,7 @@ fn bool remove_path(*u8 path) {
 
     i64 r = rmdir(path);
     if r < 0 {
-        fprintf(2, "rm: cannot remove '%s': %s\n", path, strerror(r));
+        fprintf(stderr, "rm: cannot remove '%s': %s\n", path, strerror(r));
         return false;
     }
     if (o.verbose)

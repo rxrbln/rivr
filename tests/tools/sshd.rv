@@ -66,7 +66,7 @@ fn bool server_exchange_banners(*SshConn conn, *String client_ver) {
             if (!v.starts_with(Str("SSH-2.0-")) && !v.starts_with(Str("SSH-1.99-")))
                 return false;
             if (conn.verbose)
-                fprintf(2, "sshd: client version: %s\n", client_ver.c());
+                fprintf(stderr, "sshd: client version: %s\n", client_ver.c());
             return true;
         }
     }
@@ -135,7 +135,7 @@ fn bool server_kex(*SshConn conn, Str client_ver, *SshBuf host_key_blob) {
         return false;
 
     if (conn.verbose)
-        fprintf(2, "sshd: kex=%.*s cipher=%.*s/%.*s\n", neg_kex.n as i64, neg_kex.p,
+        fprintf(stderr, "sshd: kex=%.*s cipher=%.*s/%.*s\n", neg_kex.n as i64, neg_kex.p,
             neg_c2s.n as i64, neg_c2s.p, neg_s2c.n as i64, neg_s2c.p);
 
     if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_KEX_ECDH_INIT)
@@ -218,7 +218,7 @@ fn bool server_kex(*SshConn conn, Str client_ver, *SshBuf host_key_blob) {
     conn.rx.mode = rx_mode;
     conn.tx.mode = tx_mode;
     if (conn.verbose)
-        fprintf(2, "sshd: newkeys active\n");
+        fprintf(stderr, "sshd: newkeys active\n");
     true
 }
 
@@ -265,13 +265,13 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass) {
         if authed {
             u8 ok_msg = SSH_MSG_USERAUTH_SUCCESS;
             if (conn.verbose)
-                fprintf(2, "sshd: auth ok for %.*s (%.*s)\n", user.n as i64, user.p,
+                fprintf(stderr, "sshd: auth ok for %.*s (%.*s)\n", user.n as i64, user.p,
                     method.n as i64, method.p);
             return conn.send_packet(&ok_msg, 1);
         }
 
         if (conn.verbose)
-            fprintf(2, "sshd: auth failed for %.*s (%.*s)\n", user.n as i64, user.p,
+            fprintf(stderr, "sshd: auth failed for %.*s (%.*s)\n", user.n as i64, user.p,
                 method.n as i64, method.p);
         conn.tx_pkt.clear();
         conn.tx_pkt.put_u8(SSH_MSG_USERAUTH_FAILURE);
@@ -320,9 +320,9 @@ fn bool run_exec(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, Str cmd, **u8 en
     }
     if pid == 0 {
         signal_default(SIGPIPE);
-        dup2(in_p[0] as i64, 0);
-        dup2(out_p[1] as i64, 1);
-        dup2(err_p[1] as i64, 2);
+        dup2(in_p[0] as i64, stdin);
+        dup2(out_p[1] as i64, stdout);
+        dup2(err_p[1] as i64, stderr);
         close(in_p[0] as i64);
         close(in_p[1] as i64);
         close(out_p[0] as i64);
@@ -560,7 +560,7 @@ fn bool server_session(*SshConn conn, **u8 envp) {
                 if (want_reply && !send_chan_reply(conn, rchan, true))
                     return false;
                 if (conn.verbose)
-                    fprintf(2, "sshd: exec: %.*s\n", cmd.n as i64, cmd.p);
+                    fprintf(stderr, "sshd: exec: %.*s\n", cmd.n as i64, cmd.p);
                 return run_exec(conn, rchan, &rwin, rmax, cmd, envp);
             } else if rtype.eq_c("env") {
                 if (want_reply && !send_chan_reply(conn, rchan, true))
@@ -632,14 +632,14 @@ fn isize main(isize argc, **u8 argv) {
         fail("listen %s:%d: %s", o.bind_ip, o.port, strerror(-lfd));
 
     if (o.verbose)
-        fprintf(2, "sshd: listening on %s:%d\n", o.bind_ip, o.port);
+        fprintf(stderr, "sshd: listening on %s:%d\n", o.bind_ip, o.port);
 
     while true {
         i64 cfd = tcp_accept(lfd);
         if cfd < 0 {
             if (cfd == -EINTR)
                 continue;
-            fprintf(2, "sshd: accept: %s\n", strerror(-cfd));
+            fprintf(stderr, "sshd: accept: %s\n", strerror(-cfd));
             break;
         }
         handle_client(cfd, &host_key_blob, o.user, allow_pass, o.verbose, envp);

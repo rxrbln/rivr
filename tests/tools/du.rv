@@ -84,7 +84,7 @@ fn u64, bool walk(*Writer w, *u8 path, isize depth) {
     Stat st;
     i64 sr = lstat(path, &st);
     if sr < 0 {
-        fprintf(2, "du: cannot access '%s': %s\n", path, strerror(sr));
+        fprintf(stderr, "du: cannot access '%s': %s\n", path, strerror(sr));
         return 0, false;
     }
 
@@ -93,7 +93,7 @@ fn u64, bool walk(*Writer w, *u8 path, isize depth) {
     if st.is_dir() {
         Dir d(path);
         if !d.ok() {
-            fprintf(2, "du: cannot read directory '%s': %s\n", path, strerror(d.err));
+            fprintf(stderr, "du: cannot read directory '%s': %s\n", path, strerror(d.err));
             ok = false;
         } else {
             StrArena arena;

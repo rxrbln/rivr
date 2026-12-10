@@ -88,12 +88,12 @@ fn isize main(isize argc, **u8 argv) {
         if arg.eq_c("-s") || arg.eq_c("--signal") {
             i += 1;
             if i >= argc {
-                fprintf(2, "timeout: option requires an argument -- 's'\n");
+                fprintf(stderr, "timeout: option requires an argument -- 's'\n");
                 return 125;
             }
             Str sv(argv[i]);
             if !parse_signal(sv, &sig) {
-                fprintf(2, "timeout: invalid signal '%s'\n", argv[i]);
+                fprintf(stderr, "timeout: invalid signal '%s'\n", argv[i]);
                 return 125;
             }
             i += 1;
@@ -102,41 +102,41 @@ fn isize main(isize argc, **u8 argv) {
         if arg.eq_c("-k") || arg.eq_c("--kill-after") {
             i += 1;
             if i >= argc {
-                fprintf(2, "timeout: option requires an argument -- 'k'\n");
+                fprintf(stderr, "timeout: option requires an argument -- 'k'\n");
                 return 125;
             }
             if !parse_duration(argv[i], &ka_sec, &ka_nsec) {
-                fprintf(2, "timeout: invalid time interval '%s'\n", argv[i]);
+                fprintf(stderr, "timeout: invalid time interval '%s'\n", argv[i]);
                 return 125;
             }
             has_kill_after = true;
             i += 1;
             continue;
         }
-        fprintf(2, "timeout: invalid option '%s'\n", argv[i]);
+        fprintf(stderr, "timeout: invalid option '%s'\n", argv[i]);
         return 125;
     }
 
     if i + 1 >= argc {
-        fprintf(2, "timeout: missing operand\n");
+        fprintf(stderr, "timeout: missing operand\n");
         return 125;
     }
 
     i64 dur_sec = 0, dur_nsec = 0;
     if !parse_duration(argv[i], &dur_sec, &dur_nsec) {
-        fprintf(2, "timeout: invalid time interval '%s'\n", argv[i]);
+        fprintf(stderr, "timeout: invalid time interval '%s'\n", argv[i]);
         return 125;
     }
     i += 1;
 
     i64 pid = fork();
     if pid < 0 {
-        fprintf(2, "timeout: fork: %s\n", strerror(pid));
+        fprintf(stderr, "timeout: fork: %s\n", strerror(pid));
         return 125;
     }
     if pid == 0 {
         i64 r = execvp(argv[i], &argv[i], envp);
-        fprintf(2, "timeout: failed to run command '%s': %s\n", argv[i], strerror(r));
+        fprintf(stderr, "timeout: failed to run command '%s': %s\n", argv[i], strerror(r));
         exit(if (r == -ENOENT) 127 else 126);
     }
 
@@ -152,7 +152,7 @@ fn isize main(isize argc, **u8 argv) {
         if (w == pid)
             break;
         if w < 0 && w != -EINTR {
-            fprintf(2, "timeout: waitpid: %s\n", strerror(w));
+            fprintf(stderr, "timeout: waitpid: %s\n", strerror(w));
             return 125;
         }
         if deadline > 0 {

@@ -106,7 +106,7 @@ fn bool tail_fd(*Writer w, i64 fd, *u8 name, bool by_bytes, u64 count, bool from
         }
     }
     if r.err != 0 {
-        fprintf(2, "tail: error reading '%s': %s\n", name, strerror(r.err));
+        fprintf(stderr, "tail: error reading '%s': %s\n", name, strerror(r.err));
         return false;
     }
     true
@@ -139,7 +139,7 @@ fn isize main(isize argc, **u8 argv) {
             i64 fd = if (sin) 0 else open(nm, O_RDONLY, 0);
             *u8 label = if (sin) "standard input" else nm;
             if fd < 0 {
-                fprintf(2, "tail: cannot open '%s' for reading: %s\n", nm, strerror(fd));
+                fprintf(stderr, "tail: cannot open '%s' for reading: %s\n", nm, strerror(fd));
                 ok = false;
                 continue;
             }
@@ -158,7 +158,7 @@ fn isize main(isize argc, **u8 argv) {
         }
         w.flush();
         if w.err != 0 {
-            fprintf(2, "tail: write error: %s\n", strerror(w.err));
+            fprintf(stderr, "tail: write error: %s\n", strerror(w.err));
             return 1;
         }
         if fvec.len() > 0 {
@@ -184,7 +184,7 @@ fn isize main(isize argc, **u8 argv) {
                 if got {
                     w.flush();
                     if w.err != 0 {
-                        fprintf(2, "tail: write error: %s\n", strerror(w.err));
+                        fprintf(stderr, "tail: write error: %s\n", strerror(w.err));
                         return 1;
                     }
                 } else {
@@ -200,7 +200,7 @@ fn isize main(isize argc, **u8 argv) {
     while in.next() {
         *u8 label = if (in.is_stdin) "standard input" else in.name;
         if in.fd < 0 {
-            fprintf(2, "tail: cannot open '%s' for reading: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "tail: cannot open '%s' for reading: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -217,7 +217,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "tail: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "tail: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

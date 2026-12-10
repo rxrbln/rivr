@@ -44,11 +44,11 @@ fn bool parse_tabs(*u8 s, *Vec<isize> stops) {
         Str tok(&s[start], i - start);
         i64 v, bool ok = tok.to_i64();
         if !ok || v <= 0 {
-            fprintf(2, "unexpand: tab size contains invalid character(s): '%s'\n", s);
+            fprintf(stderr, "unexpand: tab size contains invalid character(s): '%s'\n", s);
             return false;
         }
         if !stops.empty() && v as isize <= *stops.at(stops.len() - 1) {
-            fprintf(2, "unexpand: tab sizes must be ascending\n");
+            fprintf(stderr, "unexpand: tab sizes must be ascending\n");
             return false;
         }
         stops.push(v as isize);
@@ -137,7 +137,7 @@ fn bool unexpand_fd(*Writer w, i64 fd, *u8 name, *Vec<isize> stops, bool convert
     if (blanks.len() > 0)
         flush_blanks(w, &blanks, bstart, col, stops);
     if r.err != 0 {
-        fprintf(2, "unexpand: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "unexpand: %s: %s\n", name, strerror(r.err));
         return false;
     }
     true
@@ -160,7 +160,7 @@ fn isize main(isize argc, **u8 argv) {
 
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "unexpand: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "unexpand: %s: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -169,7 +169,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "unexpand: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "unexpand: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

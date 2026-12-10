@@ -197,7 +197,7 @@ fn bool fmt_fd(*Writer w, i64 fd, *u8 name, isize width) {
 
     flush_para(w, &p, width, o.uniform);
     if r.err != 0 {
-        fprintf(2, "fmt: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "fmt: %s: %s\n", name, strerror(r.err));
         return false;
     }
     true
@@ -218,7 +218,7 @@ fn isize main(isize argc, **u8 argv) {
 
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "fmt: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "fmt: %s: %s\n", in.name, strerror(in.fd));
             status = 1;
             continue;
         }
@@ -227,7 +227,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "fmt: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "fmt: write error: %s\n", strerror(w.err));
         status = 1;
     }
     status

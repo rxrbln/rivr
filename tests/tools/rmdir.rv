@@ -26,7 +26,7 @@ const []Opt OPTS = [
 fn bool remove_one(*u8 path) {
     i64 r = rmdir(path);
     if r < 0 {
-        fprintf(2, "rmdir: failed to remove '%s': %s\n", path, strerror(r));
+        fprintf(stderr, "rmdir: failed to remove '%s': %s\n", path, strerror(r));
         return false;
     }
     if (!o.parents)
@@ -48,7 +48,7 @@ fn bool remove_one(*u8 path) {
         cur.erase(sl, cur.len() - sl);
         i64 pr = rmdir(cur.c());
         if pr < 0 {
-            fprintf(2, "rmdir: failed to remove directory '%s': %s\n", cur.c(), strerror(pr));
+            fprintf(stderr, "rmdir: failed to remove directory '%s': %s\n", cur.c(), strerror(pr));
             return false;
         }
     }

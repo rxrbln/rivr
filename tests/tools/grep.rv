@@ -229,7 +229,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
     }
     if r.err != 0 {
         if (!g.silent)
-            fprintf(2, "grep: %s: %s\n", name, strerror(r.err));
+            fprintf(stderr, "grep: %s: %s\n", name, strerror(r.err));
         return false;
     }
     if g.count && !g.list && !g.list_no {
@@ -258,7 +258,7 @@ fn bool grep_path(*Grep g, *u8 path, bool top, *Writer w) {
         i64 sr = if (top || g.deref_rec) stat(path, &st) else lstat(path, &st);
         if sr < 0 {
             if (!g.silent)
-                fprintf(2, "grep: %s: %s\n", path, strerror(sr));
+                fprintf(stderr, "grep: %s: %s\n", path, strerror(sr));
             return false;
         }
         if (!top && !g.deref_rec && st.is_link())
@@ -271,7 +271,7 @@ fn bool grep_path(*Grep g, *u8 path, bool top, *Writer w) {
                 Dir d(path);
                 if !d.ok() {
                     if (!g.silent)
-                        fprintf(2, "grep: %s: %s\n", path, strerror(-d.err));
+                        fprintf(stderr, "grep: %s: %s\n", path, strerror(-d.err));
                     return false;
                 }
                 *u8 ename;
@@ -293,7 +293,7 @@ fn bool grep_path(*Grep g, *u8 path, bool top, *Writer w) {
     i64 fd = open(path, O_RDONLY, 0);
     if fd < 0 {
         if (!g.silent)
-            fprintf(2, "grep: %s: %s\n", path, strerror(fd));
+            fprintf(stderr, "grep: %s: %s\n", path, strerror(fd));
         return false;
     }
     bool ok = grep_fd(g, fd, path, w);
@@ -447,7 +447,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "grep: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "grep: write error: %s\n", strerror(w.err));
         return 2;
     }
     if (error)

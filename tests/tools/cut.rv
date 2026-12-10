@@ -197,7 +197,7 @@ fn bool cut_fd(*Cut c, i64 fd, *u8 name, *Writer w) {
         }
     }
     if r.err != 0 {
-        fprintf(2, "cut: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "cut: %s: %s\n", name, strerror(r.err));
         return false;
     }
     true
@@ -275,7 +275,7 @@ fn isize main(isize argc, **u8 argv) {
     Inputs in(&a, 0);
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "cut: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "cut: %s: %s\n", in.name, strerror(in.fd));
             status = 1;
             continue;
         }
@@ -284,7 +284,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "cut: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "cut: write error: %s\n", strerror(w.err));
         status = 1;
     }
     status

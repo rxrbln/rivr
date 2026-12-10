@@ -160,7 +160,7 @@ fn bool resolve_cmd(*u8 cmd, *String out) {
 fn i64 run_argv(*Vec<*u8> args) {
     String bin;
     if !resolve_cmd(*args.at(0), &bin) {
-        fprintf(2, "find: '%s': No such file or directory\n", *args.at(0));
+        fprintf(stderr, "find: '%s': No such file or directory\n", *args.at(0));
         return 127;
     }
     args.push(null);
@@ -245,7 +245,7 @@ fn bool eval_node(*Node n, *u8 path, *Stat st) {
     case NodeKind.Delete:
         i64 r = if (st.is_dir()) rmdir(path) else unlink(path);
         if r < 0 {
-            fprintf(2, "find: cannot delete '%s': %s\n", path, strerror(r));
+            fprintf(stderr, "find: cannot delete '%s': %s\n", path, strerror(r));
             g_status = 1;
             return false;
         }
@@ -365,7 +365,7 @@ struct Parser {
             next();
             *Node e = parse_or();
             if at_end() || strcmp(peek(), ")") != 0 {
-                fprintf(2, "find: missing closing ')'\n");
+                fprintf(stderr, "find: missing closing ')'\n");
                 exit(1);
             }
             next();
@@ -374,7 +374,7 @@ struct Parser {
             bool ic = tok[1] == 'i';
             next();
             if at_end() {
-                fprintf(2, "find: missing argument to '%s'\n", tok);
+                fprintf(stderr, "find: missing argument to '%s'\n", tok);
                 exit(1);
             }
             *Node n = new_node(if (ic) NodeKind.IName else NodeKind.Name);
@@ -383,12 +383,12 @@ struct Parser {
         case "-type":
             next();
             if at_end() {
-                fprintf(2, "find: missing argument to '-type'\n");
+                fprintf(stderr, "find: missing argument to '-type'\n");
                 exit(1);
             }
             *u8 t = next();
             if t[1] != 0 || (t[0] != 'f' && t[0] != 'd' && t[0] != 'l') {
-                fprintf(2, "find: unknown argument to -type: %s\n", t);
+                fprintf(stderr, "find: unknown argument to -type: %s\n", t);
                 exit(1);
             }
             *Node n = new_node(NodeKind.Type);
@@ -397,13 +397,13 @@ struct Parser {
         case "-size":
             next();
             if at_end() {
-                fprintf(2, "find: missing argument to '-size'\n");
+                fprintf(stderr, "find: missing argument to '-size'\n");
                 exit(1);
             }
             *u8 s = next();
             *Node n = new_node(NodeKind.Size);
             if !parse_size_arg(s, n) {
-                fprintf(2, "find: invalid argument '%s' to '-size'\n", s);
+                fprintf(stderr, "find: invalid argument '%s' to '-size'\n", s);
                 exit(1);
             }
             return n;
@@ -427,13 +427,13 @@ struct Parser {
             bool is_max = tok[2] == 'a';
             next();
             if at_end() {
-                fprintf(2, "find: missing argument to '%s'\n", tok);
+                fprintf(stderr, "find: missing argument to '%s'\n", tok);
                 exit(1);
             }
             *u8 s = next();
             i64 v, bool ok = Str(s).to_i64();
             if !ok || v < 0 {
-                fprintf(2, "find: invalid argument '%s' to '%s'\n", s, tok);
+                fprintf(stderr, "find: invalid argument '%s' to '%s'\n", s, tok);
                 exit(1);
             }
             if (is_max)
@@ -449,7 +449,7 @@ struct Parser {
                 *u8 a = next();
                 if strcmp(a, ";") == 0 {
                     if n.cmd.len() == 0 {
-                        fprintf(2, "find: missing argument to '-exec'\n");
+                        fprintf(stderr, "find: missing argument to '-exec'\n");
                         exit(1);
                     }
                     return n;
@@ -464,10 +464,10 @@ struct Parser {
                 }
                 n.cmd.push(a);
             }
-            fprintf(2, "find: missing argument to '-exec'\n");
+            fprintf(stderr, "find: missing argument to '-exec'\n");
             exit(1);
         default:
-            fprintf(2, "find: unknown predicate '%s'\n", tok);
+            fprintf(stderr, "find: unknown predicate '%s'\n", tok);
             exit(1);
         }
         null
@@ -539,7 +539,7 @@ fn walk(*u8 path, i64 depth, *Node expr) {
     Stat st;
     i64 sr = lstat(path, &st);
     if sr < 0 {
-        fprintf(2, "find: '%s': %s\n", path, strerror(sr));
+        fprintf(stderr, "find: '%s': %s\n", path, strerror(sr));
         g_status = 1;
         return;
     }
@@ -550,7 +550,7 @@ fn walk(*u8 path, i64 depth, *Node expr) {
     if st.is_dir() && (max_depth < 0 || depth < max_depth) {
         Dir d(path);
         if !d.ok() {
-            fprintf(2, "find: '%s': %s\n", path, strerror(d.err));
+            fprintf(stderr, "find: '%s': %s\n", path, strerror(d.err));
             g_status = 1;
         } else {
             Vec<*u8> names;
@@ -601,7 +601,7 @@ fn isize main(isize argc, **u8 argv) {
     Parser p = { .argv = argv, .argc = argc, .pos = pos };
     *Node expr = p.parse_or();
     if !p.at_end() {
-        fprintf(2, "find: unexpected token '%s'\n", p.peek());
+        fprintf(stderr, "find: unexpected token '%s'\n", p.peek());
         return 1;
     }
 

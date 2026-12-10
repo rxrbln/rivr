@@ -16,7 +16,7 @@ fn print_posix(*u8 label, i64 sec, i64 usec) {
         sec += 1;
         centi -= 100;
     }
-    fprintf(2, "%s %d.%02d\n", label, sec, centi);
+    fprintf(stderr, "%s %d.%02d\n", label, sec, centi);
 }
 
 fn print_default(*u8 label, i64 sec, i64 usec) {
@@ -27,7 +27,7 @@ fn print_default(*u8 label, i64 sec, i64 usec) {
     }
     i64 mins = sec / 60;
     i64 rem = sec % 60;
-    fprintf(2, "%s\t%dm%d.%03ds\n", label, mins, rem, ms);
+    fprintf(stderr, "%s\t%dm%d.%03ds\n", label, mins, rem, ms);
 }
 
 fn isize main(isize argc, **u8 argv) {
@@ -49,11 +49,11 @@ fn isize main(isize argc, **u8 argv) {
             i += 1;
             continue;
         }
-        fprintf(2, "time: invalid option '%s'\n", argv[i]);
+        fprintf(stderr, "time: invalid option '%s'\n", argv[i]);
         return 1;
     }
     if i >= argc {
-        fprintf(2, "time: missing command\n");
+        fprintf(stderr, "time: missing command\n");
         return 1;
     }
 
@@ -62,12 +62,12 @@ fn isize main(isize argc, **u8 argv) {
 
     i64 pid = fork();
     if pid < 0 {
-        fprintf(2, "time: fork: %s\n", strerror(pid));
+        fprintf(stderr, "time: fork: %s\n", strerror(pid));
         return 1;
     }
     if pid == 0 {
         i64 r = execvp(argv[i], &argv[i], envp);
-        fprintf(2, "time: '%s': %s\n", argv[i], strerror(r));
+        fprintf(stderr, "time: '%s': %s\n", argv[i], strerror(r));
         exit(if (r == -ENOENT) 127 else 126);
     }
 
@@ -78,7 +78,7 @@ fn isize main(isize argc, **u8 argv) {
         if (r == -EINTR)
             continue;
         if r < 0 {
-            fprintf(2, "time: wait4: %s\n", strerror(r));
+            fprintf(stderr, "time: wait4: %s\n", strerror(r));
             return 1;
         }
         break;
@@ -96,7 +96,7 @@ fn isize main(isize argc, **u8 argv) {
         print_posix("user", ru.utime_sec as i64, ru.utime_usec as i64);
         print_posix("sys", ru.stime_sec as i64, ru.stime_usec as i64);
     } else {
-        fprintf(2, "\n");
+        fprintf(stderr, "\n");
         print_default("real", real_s, real_us);
         print_default("user", ru.utime_sec as i64, ru.utime_usec as i64);
         print_default("sys", ru.stime_sec as i64, ru.stime_usec as i64);

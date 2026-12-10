@@ -210,7 +210,7 @@ fn bool dump_canonical(i64 in_fd, *Writer w, u64 start_off, isize cols, isize gr
     if (fill > 0)
         emit_line(w, off, line, fill, cols, group, bits, hex);
     if r.err != 0 {
-        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        fprintf(stderr, "xxd: read error: %s\n", strerror(r.err));
         return false;
     }
     true
@@ -241,7 +241,7 @@ fn bool dump_plain(i64 in_fd, *Writer w, isize cols, i64 max_len, *u8 hex) {
     if (col > 0)
         w.byte('\n');
     if r.err != 0 {
-        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        fprintf(stderr, "xxd: read error: %s\n", strerror(r.err));
         return false;
     }
     true
@@ -294,7 +294,7 @@ fn bool dump_include(i64 in_fd, *Writer w, *u8 name, isize cols, i64 max_len, *u
         w.put(";\n");
     }
     if r.err != 0 {
-        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        fprintf(stderr, "xxd: read error: %s\n", strerror(r.err));
         return false;
     }
     true
@@ -319,7 +319,7 @@ fn bool reverse_plain(i64 in_fd, *Writer w) {
         }
     }
     if r.err != 0 {
-        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        fprintf(stderr, "xxd: read error: %s\n", strerror(r.err));
         return false;
     }
     true
@@ -396,7 +396,7 @@ fn bool reverse_canonical(i64 in_fd, *Writer w, i64 seek_off) {
         }
     }
     if r.err != 0 {
-        fprintf(2, "xxd: read error: %s\n", strerror(r.err));
+        fprintf(stderr, "xxd: read error: %s\n", strerror(r.err));
         return false;
     }
     true
@@ -469,7 +469,7 @@ fn isize main(isize argc, **u8 argv) {
     } else {
         u64 start_off = 0;
         if seek_off != 0 && !skip_input(in_fd, seek_off, &start_off) {
-            fprintf(2, "xxd: seek failed\n");
+            fprintf(stderr, "xxd: seek failed\n");
             return 1;
         }
         if (o.plain)
@@ -482,7 +482,7 @@ fn isize main(isize argc, **u8 argv) {
 
     w.flush();
     if w.err != 0 {
-        fprintf(2, "xxd: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "xxd: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

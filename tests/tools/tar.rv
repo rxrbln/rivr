@@ -98,12 +98,12 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
     Stat st;
     i64 sr = lstat(path, &st);
     if sr < 0 {
-        fprintf(2, "tar: %s: %s\n", path, strerror(-sr));
+        fprintf(stderr, "tar: %s: %s\n", path, strerror(-sr));
         return false;
     }
     bool is_dir = st.is_dir(), is_link = st.is_link(), is_reg = st.is_reg();
     if !is_dir && !is_link && !is_reg {
-        fprintf(2, "tar: %s: unsupported file type\n", path);
+        fprintf(stderr, "tar: %s: unsupported file type\n", path);
         return false;
     }
 
@@ -114,7 +114,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
 
     [BLOCK]u8 h;
     if !set_hdr_name(&h[0], hname.c(), hname.len()) {
-        fprintf(2, "tar: %s: file name too long\n", path);
+        fprintf(stderr, "tar: %s: file name too long\n", path);
         return false;
     }
     put_oct(&h[100], 8, (st.mode & 0xfff) as u64);
@@ -128,11 +128,11 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
     if is_link {
         i64 rn = readlink(path, &h[157], 100);
         if rn < 0 {
-            fprintf(2, "tar: %s: %s\n", path, strerror(-rn));
+            fprintf(stderr, "tar: %s: %s\n", path, strerror(-rn));
             return false;
         }
         if rn == 100 {
-            fprintf(2, "tar: %s: link name too long\n", path);
+            fprintf(stderr, "tar: %s: link name too long\n", path);
             return false;
         }
         h[157 + rn as isize] = 0;
@@ -147,7 +147,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
     h[155] = ' ';
 
     if !write_all(out_fd, &h[0], BLOCK) {
-        fprintf(2, "tar: write error\n");
+        fprintf(stderr, "tar: write error\n");
         return false;
     }
     if (verbose)
@@ -156,7 +156,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
     if is_reg && size > 0 {
         i64 fd = open(path, O_RDONLY, 0);
         if fd < 0 {
-            fprintf(2, "tar: %s: %s\n", path, strerror(-fd));
+            fprintf(stderr, "tar: %s: %s\n", path, strerror(-fd));
             return false;
         }
         defer close(fd);
@@ -166,11 +166,11 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
             isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
             i64 r = read_exact(fd, &buf[0], want);
             if r != want as i64 {
-                fprintf(2, "tar: %s: short read\n", path);
+                fprintf(stderr, "tar: %s: short read\n", path);
                 return false;
             }
             if !write_all(out_fd, &buf[0], want) {
-                fprintf(2, "tar: write error\n");
+                fprintf(stderr, "tar: write error\n");
                 return false;
             }
             left -= want as u64;
@@ -186,7 +186,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
     if is_dir {
         Dir d(path);
         if !d.ok() {
-            fprintf(2, "tar: %s: %s\n", path, strerror(d.err));
+            fprintf(stderr, "tar: %s: %s\n", path, strerror(d.err));
             return false;
         }
         String pool;
@@ -287,7 +287,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
         if (r == 0)
             break;
         if r < BLOCK as i64 {
-            fprintf(2, "tar: unexpected EOF in archive\n");
+            fprintf(stderr, "tar: unexpected EOF in archive\n");
             return false;
         }
         if (is_zero_block(&h[0]))
@@ -296,7 +296,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
         u64 want = parse_oct(&h[148], 8);
         u64 got = hdr_chksum(&h[0]);
         if want != got {
-            fprintf(2, "tar: invalid header checksum\n");
+            fprintf(stderr, "tar: invalid header checksum\n");
             return false;
         }
 
@@ -360,7 +360,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
                 printf("%s\n", name.c());
             }
             if !skip_bytes(in_fd, size + pad) {
-                fprintf(2, "tar: unexpected EOF in archive\n");
+                fprintf(stderr, "tar: unexpected EOF in archive\n");
                 return false;
             }
             continue;
@@ -395,7 +395,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
             unlink(path.c());
             i64 sr = symlink(link.c(), path.c());
             if sr < 0 {
-                fprintf(2, "tar: %s: %s\n", path.c(), strerror(-sr));
+                fprintf(stderr, "tar: %s: %s\n", path.c(), strerror(-sr));
                 return false;
             }
             if (!skip_bytes(in_fd, size + pad))
@@ -405,7 +405,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
             unlink(path.c());
             i64 fd = open(path.c(), O_WRONLY | O_CREAT | O_TRUNC, 0x1a4);  // 0644
             if fd < 0 {
-                fprintf(2, "tar: %s: %s\n", path.c(), strerror(-fd));
+                fprintf(stderr, "tar: %s: %s\n", path.c(), strerror(-fd));
                 return false;
             }
             defer close(fd);
@@ -416,18 +416,18 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
                     sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
                 i64 n = read_exact(in_fd, &buf[0], want_b);
                 if n != want_b as i64 {
-                    fprintf(2, "tar: unexpected EOF in archive\n");
+                    fprintf(stderr, "tar: unexpected EOF in archive\n");
                     return false;
                 }
                 if !write_all(fd, &buf[0], want_b) {
-                    fprintf(2, "tar: %s: write error\n", path.c());
+                    fprintf(stderr, "tar: %s: write error\n", path.c());
                     return false;
                 }
                 left -= want_b as u64;
             }
             chmod(path.c(), mode as i64);
             if !skip_bytes(in_fd, pad) {
-                fprintf(2, "tar: unexpected EOF in archive\n");
+                fprintf(stderr, "tar: unexpected EOF in archive\n");
                 return false;
             }
         } else if !skip_bytes(in_fd, size + pad) {
@@ -458,19 +458,19 @@ fn isize main(isize argc, **u8 argv) {
                     val = &a[19];
                 } else if strcmp(a, "--strip-components") == 0 {
                     if i + 1 >= argc {
-                        fprintf(2, "tar: option '--strip-components' requires an argument\n");
+                        fprintf(stderr, "tar: option '--strip-components' requires an argument\n");
                         return 2;
                     }
                     i += 1;
                     val = argv[i];
                 } else {
-                    fprintf(2, "tar: unrecognized option '%s'\n", a);
+                    fprintf(stderr, "tar: unrecognized option '%s'\n", a);
                     return 2;
                 }
                 Str sv(val);
                 i64 n, bool ok = sv.to_i64();
                 if !ok || n < 0 {
-                    fprintf(2, "tar: invalid number of elements: '%s'\n", val);
+                    fprintf(stderr, "tar: invalid number of elements: '%s'\n", val);
                     return 2;
                 }
                 strip_components = n;
@@ -480,7 +480,7 @@ fn isize main(isize argc, **u8 argv) {
                 u8 c = a[j];
                 if c == 'c' || c == 'x' || c == 't' {
                     if mode != 0 && mode != c {
-                        fprintf(2, "tar: specify only one of -c, -x, -t\n");
+                        fprintf(stderr, "tar: specify only one of -c, -x, -t\n");
                         return 2;
                     }
                     mode = c;
@@ -493,7 +493,7 @@ fn isize main(isize argc, **u8 argv) {
                         i += 1;
                         archive = argv[i];
                     } else {
-                        fprintf(2, "tar: option -f requires an argument\n");
+                        fprintf(stderr, "tar: option -f requires an argument\n");
                         return 2;
                     }
                     break;
@@ -504,12 +504,12 @@ fn isize main(isize argc, **u8 argv) {
                         i += 1;
                         dir = argv[i];
                     } else {
-                        fprintf(2, "tar: option -C requires an argument\n");
+                        fprintf(stderr, "tar: option -C requires an argument\n");
                         return 2;
                     }
                     break;
                 } else {
-                    fprintf(2, "tar: invalid option -- '%c'\n", c);
+                    fprintf(stderr, "tar: invalid option -- '%c'\n", c);
                     return 2;
                 }
             }
@@ -519,7 +519,7 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     if mode == 0 {
-        fprintf(2, "tar: must specify one of -c, -x, -t\n");
+        fprintf(stderr, "tar: must specify one of -c, -x, -t\n");
         return 2;
     }
 
@@ -530,14 +530,14 @@ fn isize main(isize argc, **u8 argv) {
     } else if mode == 'c' {
         fd = open(archive, O_WRONLY | O_CREAT | O_TRUNC, 0x1a4);  // 0644
         if fd < 0 {
-            fprintf(2, "tar: %s: %s\n", archive, strerror(-fd));
+            fprintf(stderr, "tar: %s: %s\n", archive, strerror(-fd));
             return 2;
         }
         close_fd = true;
     } else {
         fd = open(archive, O_RDONLY, 0);
         if fd < 0 {
-            fprintf(2, "tar: %s: %s\n", archive, strerror(-fd));
+            fprintf(stderr, "tar: %s: %s\n", archive, strerror(-fd));
             return 2;
         }
         close_fd = true;
@@ -546,7 +546,7 @@ fn isize main(isize argc, **u8 argv) {
     if dir != null {
         i64 cr = chdir(dir);
         if cr < 0 {
-            fprintf(2, "tar: %s: %s\n", dir, strerror(-cr));
+            fprintf(stderr, "tar: %s: %s\n", dir, strerror(-cr));
             if (close_fd)
                 close(fd);
             return 2;

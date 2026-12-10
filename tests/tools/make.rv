@@ -195,7 +195,7 @@ struct Make {
     fn bool parse(*u8 path) {
         i64 fd = if (strcmp(path, "-") == 0) 0 else open(path, O_RDONLY, 0);
         if fd < 0 {
-            fprintf(2, "make: %s: %s\n", path, strerror(-fd));
+            fprintf(stderr, "make: %s: %s\n", path, strerror(-fd));
             return false;
         }
         defer if (fd != 0)
@@ -203,7 +203,7 @@ struct Make {
         String content;
         Reader rd(fd);
         if !rd.read_all(&content) {
-            fprintf(2, "make: %s: %s\n", path, strerror(-rd.err));
+            fprintf(stderr, "make: %s: %s\n", path, strerror(-rd.err));
             return false;
         }
 
@@ -355,7 +355,7 @@ struct Make {
             }
 
             if col_pos < 0 {
-                fprintf(2, "make: %s: missing separator\n", path);
+                fprintf(stderr, "make: %s: missing separator\n", path);
                 return false;
             }
 
@@ -426,13 +426,13 @@ struct Make {
             Stat st;
             if (stat(name, &st) == 0)
                 return 0;
-            fprintf(2, "make: *** No rule to make target '%s'.  Stop.\n", name);
+            fprintf(stderr, "make: *** No rule to make target '%s'.  Stop.\n", name);
             return 2;
         }
         if (rules.at(ri).state == 2)
             return 0;
         if rules.at(ri).state == 1 {
-            fprintf(2, "make: Circular %s <- %s dependency dropped.\n", name, name);
+            fprintf(stderr, "make: Circular %s <- %s dependency dropped.\n", name, name);
             return 0;
         }
         rules.at(ri).state = 1;
@@ -465,7 +465,7 @@ struct Make {
 
             isize pri = find_rule(p);
             if pri >= 0 && rules.at(pri).state == 1 {
-                fprintf(2, "make: Circular %s <- %s dependency dropped.\n", name, p);
+                fprintf(stderr, "make: Circular %s <- %s dependency dropped.\n", name, p);
                 continue;
             }
             isize rc = build(p, false);
@@ -518,7 +518,7 @@ struct Make {
                 if !dry_run {
                     i64 st = run_sh(run, envp);
                     if st != 0 && !ignore_err {
-                        fprintf(2, "make: *** [%s] Error %d\n", name, st);
+                        fprintf(stderr, "make: *** [%s] Error %d\n", name, st);
                         return 2;
                     }
                 }
@@ -565,7 +565,7 @@ fn isize main(isize argc, **u8 argv) {
                         i += 1;
                         makefile = argv[i];
                     } else {
-                        fprintf(2, "make: option -f requires an argument\n");
+                        fprintf(stderr, "make: option -f requires an argument\n");
                         return 2;
                     }
                     break;
@@ -576,12 +576,12 @@ fn isize main(isize argc, **u8 argv) {
                         i += 1;
                         dir = argv[i];
                     } else {
-                        fprintf(2, "make: option -C requires an argument\n");
+                        fprintf(stderr, "make: option -C requires an argument\n");
                         return 2;
                     }
                     break;
                 } else {
-                    fprintf(2, "make: invalid option -- '%c'\n", c);
+                    fprintf(stderr, "make: invalid option -- '%c'\n", c);
                     return 2;
                 }
             }
@@ -599,7 +599,7 @@ fn isize main(isize argc, **u8 argv) {
     if dir != null {
         i64 cr = chdir(dir);
         if cr < 0 {
-            fprintf(2, "make: *** %s: %s.  Stop.\n", dir, strerror(-cr));
+            fprintf(stderr, "make: *** %s: %s.  Stop.\n", dir, strerror(-cr));
             return 2;
         }
     }
@@ -611,7 +611,7 @@ fn isize main(isize argc, **u8 argv) {
         } else if stat("Makefile", &st) == 0 {
             makefile = "Makefile";
         } else {
-            fprintf(2, "make: *** No targets specified and no makefile found.  Stop.\n");
+            fprintf(stderr, "make: *** No targets specified and no makefile found.  Stop.\n");
             return 2;
         }
     }
@@ -628,7 +628,7 @@ fn isize main(isize argc, **u8 argv) {
             }
         }
         if goals.len() == 0 {
-            fprintf(2, "make: *** No targets.  Stop.\n");
+            fprintf(stderr, "make: *** No targets.  Stop.\n");
             return 2;
         }
     }

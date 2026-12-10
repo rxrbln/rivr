@@ -252,11 +252,11 @@ fn isize main(isize argc, **u8 argv) {
                         Str sv(argv[i]);
                         spec = sv;
                     } else {
-                        fprintf(2, "ps: option '-o' requires an argument\n");
+                        fprintf(stderr, "ps: option '-o' requires an argument\n");
                         return 1;
                     }
                     if !parse_format(spec, &cols) {
-                        fprintf(2, "ps: invalid format '%s'\n", argv[i]);
+                        fprintf(stderr, "ps: invalid format '%s'\n", argv[i]);
                         return 1;
                     }
                     break;
@@ -268,13 +268,13 @@ fn isize main(isize argc, **u8 argv) {
                         i += 1;
                         ps = argv[i];
                     } else {
-                        fprintf(2, "ps: option '-p' requires an argument\n");
+                        fprintf(stderr, "ps: option '-p' requires an argument\n");
                         return 1;
                     }
                     i64 v = 0;
                     for (isize k = 0; ps[k] != 0; k += 1) {
                         if ps[k] < '0' || ps[k] > '9' {
-                            fprintf(2, "ps: invalid pid '%s'\n", ps);
+                            fprintf(stderr, "ps: invalid pid '%s'\n", ps);
                             return 1;
                         }
                         v = v * 10 + (ps[k] - '0') as i64;
@@ -284,7 +284,7 @@ fn isize main(isize argc, **u8 argv) {
                     all = true;
                     break;
                 } else {
-                    fprintf(2, "ps: invalid option -- '%c'\n", ch as i64);
+                    fprintf(stderr, "ps: invalid option -- '%c'\n", ch as i64);
                     return 1;
                 }
             }
@@ -299,7 +299,7 @@ fn isize main(isize argc, **u8 argv) {
                 } else if ch == 'f' {
                     full = true;
                 } else {
-                    fprintf(2, "ps: invalid option '%c'\n", ch as i64);
+                    fprintf(stderr, "ps: invalid option '%c'\n", ch as i64);
                     return 1;
                 }
             }
@@ -336,7 +336,7 @@ fn isize main(isize argc, **u8 argv) {
 
     Vec<ProcInfo> procs;
     if !list_procs(&procs) {
-        fprintf(2, "ps: cannot open /proc\n");
+        fprintf(stderr, "ps: cannot open /proc\n");
         return 1;
     }
     sort(procs.data(), procs.len(), proc_pid_less);

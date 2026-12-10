@@ -43,7 +43,7 @@ fn bool copy_file(*u8 src, *u8 dst, u32 depth) {
     Stat st;
     i64 sr = stat(src, &st);
     if sr < 0 {
-        fprintf(2, "uring_cp: stat %s: %s\n", src, strerror(sr));
+        fprintf(stderr, "uring_cp: stat %s: %s\n", src, strerror(sr));
         return false;
     }
     u64 total = st.size;
@@ -53,14 +53,14 @@ fn bool copy_file(*u8 src, *u8 dst, u32 depth) {
 
     i64 in_fd = open(src, O_RDONLY, 0);
     if in_fd < 0 {
-        fprintf(2, "uring_cp: open %s: %s\n", src, strerror(in_fd));
+        fprintf(stderr, "uring_cp: open %s: %s\n", src, strerror(in_fd));
         return false;
     }
     defer close(in_fd);
 
     i64 out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode as i64);
     if out_fd < 0 {
-        fprintf(2, "uring_cp: open %s: %s\n", dst, strerror(out_fd));
+        fprintf(stderr, "uring_cp: open %s: %s\n", dst, strerror(out_fd));
         return false;
     }
     defer close(out_fd);
@@ -70,7 +70,7 @@ fn bool copy_file(*u8 src, *u8 dst, u32 depth) {
 
     Ring ring(depth * 2);
     if !ring.ok() {
-        fprintf(2, "uring_cp: io_uring_setup failed: %s (%d)\n", strerror(ring.err), ring.err);
+        fprintf(stderr, "uring_cp: io_uring_setup failed: %s (%d)\n", strerror(ring.err), ring.err);
         return false;
     }
 
@@ -79,7 +79,7 @@ fn bool copy_file(*u8 src, *u8 dst, u32 depth) {
     if slots == null || pool == null {
         free(slots as *u8);
         free(pool);
-        fprintf(2, "uring_cp: out of memory\n");
+        fprintf(stderr, "uring_cp: out of memory\n");
         return false;
     }
     defer free(slots as *u8);
@@ -121,7 +121,7 @@ fn bool copy_file(*u8 src, *u8 dst, u32 depth) {
         }
 
         if ring.submit_and_wait(1) < 0 {
-            fprintf(2, "uring_cp: io_uring_enter failed\n");
+            fprintf(stderr, "uring_cp: io_uring_enter failed\n");
             return false;
         }
 
@@ -131,7 +131,7 @@ fn bool copy_file(*u8 src, *u8 dst, u32 depth) {
             isize idx = (c.user_data & ~TAG_WRITE) as isize;
             *Slot sl = &slots[idx];
             if c.res < 0 {
-                fprintf(2, "uring_cp: %s at offset %u failed: %s (%d)\n",
+                fprintf(stderr, "uring_cp: %s at offset %u failed: %s (%d)\n",
                     if (is_write) "write" else "read", sl.off, strerror(c.res as i64), c.res);
                 return false;
             }
@@ -179,13 +179,13 @@ fn isize main(isize argc, **u8 argv) {
     isize argi = 1;
     if argi + 1 < argc && strcmp(argv[argi], "-q") == 0 {
         if !parse_u32(argv[argi + 1], &depth) {
-            fprintf(2, "uring_cp: invalid queue depth '%s'\n", argv[argi + 1]);
+            fprintf(stderr, "uring_cp: invalid queue depth '%s'\n", argv[argi + 1]);
             return 1;
         }
         argi += 2;
     }
     if argi + 2 != argc {
-        fprintf(2, "usage: uring_cp [-q DEPTH] SRC DST\n");
+        fprintf(stderr, "usage: uring_cp [-q DEPTH] SRC DST\n");
         return 1;
     }
     if (!copy_file(argv[argi], argv[argi + 1], depth))

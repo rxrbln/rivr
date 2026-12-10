@@ -95,7 +95,7 @@ fn isize main(isize argc, **u8 argv) {
         if !o.no_create {
             i64 fd = open(path, O_WRONLY | O_CREAT, 0x1b6);
             if fd < 0 {
-                fprintf(2, "truncate: cannot open '%s' for writing: %s\n", path, strerror(fd));
+                fprintf(stderr, "truncate: cannot open '%s' for writing: %s\n", path, strerror(fd));
                 rc = 1;
                 continue;
             }
@@ -109,7 +109,7 @@ fn isize main(isize argc, **u8 argv) {
             if sr < 0 {
                 if (o.no_create && sr == -ENOENT)
                     continue;
-                fprintf(2, "truncate: cannot stat '%s': %s\n", path, strerror(sr));
+                fprintf(stderr, "truncate: cannot stat '%s': %s\n", path, strerror(sr));
                 rc = 1;
                 continue;
             }
@@ -120,7 +120,7 @@ fn isize main(isize argc, **u8 argv) {
         if r < 0 {
             if (o.no_create && r == -ENOENT)
                 continue;
-            fprintf(2, "truncate: failed to truncate '%s' at %d bytes: %s\n", path, target,
+            fprintf(stderr, "truncate: failed to truncate '%s' at %d bytes: %s\n", path, target,
                 strerror(r));
             rc = 1;
         }

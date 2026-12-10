@@ -228,7 +228,7 @@ fn isize main(isize argc, **u8 argv) {
 
     w.flush();
     if w.err != 0 {
-        fprintf(2, "cal: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "cal: write error: %s\n", strerror(w.err));
         return 1;
     }
     0

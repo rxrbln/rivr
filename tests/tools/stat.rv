@@ -262,7 +262,7 @@ fn bool stat_one(*Writer w, *u8 path) {
     Statx sx;
     i64 r = statx(path, !o.deref, &sx);
     if r < 0 {
-        fprintf(2, "stat: cannot statx '%s': %s\n", path, strerror(r));
+        fprintf(stderr, "stat: cannot statx '%s': %s\n", path, strerror(r));
         return false;
     }
 

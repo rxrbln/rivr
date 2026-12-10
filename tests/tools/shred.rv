@@ -36,7 +36,7 @@ Rng rng;
 
 fn bool write_pass(i64 fd, *u8 path, i64 total, bool zeros, *u8 buf, isize buf_cap) {
     if lseek(fd, 0, SEEK_SET) < 0 {
-        fprintf(2, "shred: %s: cannot seek to beginning\n", path);
+        fprintf(stderr, "shred: %s: cannot seek to beginning\n", path);
         return false;
     }
     if (zeros)
@@ -48,7 +48,7 @@ fn bool write_pass(i64 fd, *u8 path, i64 total, bool zeros, *u8 buf, isize buf_c
             rng.fill(buf, chunk);
         i64 werr = 0;
         if !write_all(fd, buf, chunk, &werr) {
-            fprintf(2, "shred: %s: error writing: %s\n", path, strerror(werr));
+            fprintf(stderr, "shred: %s: error writing: %s\n", path, strerror(werr));
             return false;
         }
         rem -= chunk as i64;
@@ -60,12 +60,12 @@ fn bool shred_one(*u8 path, i64 opt_size) {
     Stat st;
     i64 sr = stat(path, &st);
     if sr < 0 {
-        fprintf(2, "shred: %s: failed to open for writing: %s\n", path, strerror(sr));
+        fprintf(stderr, "shred: %s: failed to open for writing: %s\n", path, strerror(sr));
         return false;
     }
     i64 fd = open(path, O_WRONLY, 0);
     if fd < 0 {
-        fprintf(2, "shred: %s: failed to open for writing: %s\n", path, strerror(fd));
+        fprintf(stderr, "shred: %s: failed to open for writing: %s\n", path, strerror(fd));
         return false;
     }
 
@@ -79,7 +79,7 @@ fn bool shred_one(*u8 path, i64 opt_size) {
     bool ok = true;
     for (i64 p = 1; p <= o.iterations; p += 1) {
         if (o.verbose)
-            fprintf(2, "shred: %s: pass %d/%d (random)...\n", path, p, total_passes);
+            fprintf(stderr, "shred: %s: pass %d/%d (random)...\n", path, p, total_passes);
         if !write_pass(fd, path, size, false, buf, BUF) {
             ok = false;
             break;
@@ -87,7 +87,8 @@ fn bool shred_one(*u8 path, i64 opt_size) {
     }
     if ok && o.zero {
         if (o.verbose)
-            fprintf(2, "shred: %s: pass %d/%d (000000)...\n", path, total_passes, total_passes);
+            fprintf(stderr, "shred: %s: pass %d/%d (000000)...\n", path, total_passes,
+                total_passes);
         if (!write_pass(fd, path, size, true, buf, BUF))
             ok = false;
     }
@@ -97,11 +98,11 @@ fn bool shred_one(*u8 path, i64 opt_size) {
         close(fd);
         i64 ur = unlink(path);
         if ur < 0 {
-            fprintf(2, "shred: %s: failed to remove: %s\n", path, strerror(ur));
+            fprintf(stderr, "shred: %s: failed to remove: %s\n", path, strerror(ur));
             return false;
         }
         if (o.verbose)
-            fprintf(2, "shred: %s: removed\n", path);
+            fprintf(stderr, "shred: %s: removed\n", path);
         return true;
     }
     close(fd);

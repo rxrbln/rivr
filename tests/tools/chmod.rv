@@ -106,7 +106,7 @@ fn bool chmod_path(*u8 path, *u8 spec, bool top) {
     Stat st;
     i64 sr = if (top) stat(path, &st) else lstat(path, &st);
     if sr < 0 {
-        fprintf(2, "chmod: cannot access '%s': %s\n", path, strerror(sr));
+        fprintf(stderr, "chmod: cannot access '%s': %s\n", path, strerror(sr));
         return false;
     }
     if (!top && st.is_link())
@@ -119,14 +119,14 @@ fn bool chmod_path(*u8 path, *u8 spec, bool top) {
     bool ok = true;
     i64 r = chmod(path, nm as i64);
     if r < 0 {
-        fprintf(2, "chmod: changing permissions of '%s': %s\n", path, strerror(r));
+        fprintf(stderr, "chmod: changing permissions of '%s': %s\n", path, strerror(r));
         ok = false;
     }
 
     if o.recursive && st.is_dir() {
         Dir d(path);
         if !d.ok() {
-            fprintf(2, "chmod: cannot open directory '%s': %s\n", path, strerror(d.err));
+            fprintf(stderr, "chmod: cannot open directory '%s': %s\n", path, strerror(d.err));
             return false;
         }
         StrArena arena;

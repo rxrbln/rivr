@@ -172,7 +172,7 @@ fn isize main(isize argc, **u8 argv) {
         *u8 p = a.operand(i);
         i64 err = 0;
         if !resolve_path(p, &res, &err) {
-            fprintf(2, "realpath: %s: %s\n", p, strerror(err));
+            fprintf(stderr, "realpath: %s: %s\n", p, strerror(err));
             status = 1;
             continue;
         }

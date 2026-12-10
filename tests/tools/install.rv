@@ -167,7 +167,8 @@ fn bool mkdir_parents(*u8 path, u32 mode, bool verbose) {
         if !is_dir(cur.c()) {
             i64 r = mkdir(cur.c(), 0x1ff);
             if r < 0 && !(r == -EEXIST && is_dir(cur.c())) {
-                fprintf(2, "install: cannot create directory '%s': %s\n", cur.c(), strerror(r));
+                fprintf(stderr, "install: cannot create directory '%s': %s\n", cur.c(),
+                    strerror(r));
                 return false;
             }
             if (verbose)
@@ -193,17 +194,17 @@ fn bool install_file(*u8 src, *u8 dst, u32 mode, u32 uid, u32 gid) {
     Stat st;
     i64 sr = stat(src, &st);
     if sr < 0 {
-        fprintf(2, "install: cannot stat '%s': %s\n", src, strerror(sr));
+        fprintf(stderr, "install: cannot stat '%s': %s\n", src, strerror(sr));
         return false;
     }
     if st.is_dir() {
-        fprintf(2, "install: omitting directory '%s'\n", src);
+        fprintf(stderr, "install: omitting directory '%s'\n", src);
         return false;
     }
 
     i64 sfd = open(src, O_RDONLY, 0);
     if sfd < 0 {
-        fprintf(2, "install: cannot open '%s' for reading: %s\n", src, strerror(sfd));
+        fprintf(stderr, "install: cannot open '%s' for reading: %s\n", src, strerror(sfd));
         return false;
     }
     defer close(sfd);
@@ -211,7 +212,7 @@ fn bool install_file(*u8 src, *u8 dst, u32 mode, u32 uid, u32 gid) {
     unlink(dst);
     i64 dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0x180);
     if dfd < 0 {
-        fprintf(2, "install: cannot create regular file '%s': %s\n", dst, strerror(dfd));
+        fprintf(stderr, "install: cannot create regular file '%s': %s\n", dst, strerror(dfd));
         return false;
     }
     defer close(dfd);
@@ -222,27 +223,27 @@ fn bool install_file(*u8 src, *u8 dst, u32 mode, u32 uid, u32 gid) {
     while true {
         i64 n = read(sfd, buf, BUF as i64);
         if n < 0 {
-            fprintf(2, "install: error reading '%s': %s\n", src, strerror(n));
+            fprintf(stderr, "install: error reading '%s': %s\n", src, strerror(n));
             return false;
         }
         if (n == 0)
             break;
         i64 werr = 0;
         if !write_all(dfd, buf, n as isize, &werr) {
-            fprintf(2, "install: error writing '%s': %s\n", dst, strerror(werr));
+            fprintf(stderr, "install: error writing '%s': %s\n", dst, strerror(werr));
             return false;
         }
     }
 
     i64 cr = chmod(dst, mode as i64);
     if cr < 0 {
-        fprintf(2, "install: cannot change permissions of '%s': %s\n", dst, strerror(cr));
+        fprintf(stderr, "install: cannot change permissions of '%s': %s\n", dst, strerror(cr));
         return false;
     }
     if uid != ~0 || gid != ~0 {
         i64 or = chown(dst, uid, gid);
         if or < 0 {
-            fprintf(2, "install: cannot change ownership of '%s': %s\n", dst, strerror(or));
+            fprintf(stderr, "install: cannot change ownership of '%s': %s\n", dst, strerror(or));
             return false;
         }
     }
@@ -295,7 +296,8 @@ fn isize main(isize argc, **u8 argv) {
             if uid != ~0 || gid != ~0 {
                 i64 or = chown(dir, uid, gid);
                 if or < 0 {
-                    fprintf(2, "install: cannot change ownership of '%s': %s\n", dir, strerror(or));
+                    fprintf(stderr, "install: cannot change ownership of '%s': %s\n", dir,
+                        strerror(or));
                     status = 1;
                 }
             }

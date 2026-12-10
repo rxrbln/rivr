@@ -35,7 +35,7 @@ fn isize main(isize argc, **u8 argv) {
     while true {
         isize off = 0;
         while off < out.n {
-            i64 r = write(1, &out.p[off], (out.n - off) as i64);
+            i64 r = write(stdout, &out.p[off], (out.n - off) as i64);
             if r <= 0 {
                 if (r == -EINTR)
                     continue;

@@ -37,14 +37,14 @@ fn bool make_link(*u8 src, *u8 dst) {
     if o.force {
         i64 u = unlink(dst);
         if u < 0 && u != -ENOENT {
-            fprintf(2, "ln: cannot remove '%s': %s\n", dst, strerror(u));
+            fprintf(stderr, "ln: cannot remove '%s': %s\n", dst, strerror(u));
             return false;
         }
     }
     i64 r = if (o.symbolic) symlink(src, dst) else link(src, dst);
     if r < 0 {
         *u8 kind = if (o.symbolic) "symbolic" else "hard";
-        fprintf(2, "ln: failed to create %s link '%s': %s\n", kind, dst, strerror(r));
+        fprintf(stderr, "ln: failed to create %s link '%s': %s\n", kind, dst, strerror(r));
         return false;
     }
     true

@@ -318,7 +318,7 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
 fn bool list_dir(*Writer w, *u8 path) {
     Dir d(path);
     if !d.ok() {
-        fprintf(2, "ls: cannot open directory '%s': %s\n", path, strerror(d.err));
+        fprintf(stderr, "ls: cannot open directory '%s': %s\n", path, strerror(d.err));
         return false;
     }
     bool need_stat = o.long_fmt || o.sort_size || o.sort_time || o.classify || o.inode ||
@@ -380,7 +380,7 @@ fn isize main(isize argc, **u8 argv) {
         case "always":
             use_color = true;
         case "auto":
-            use_color = isatty(1);
+            use_color = isatty(stdout);
         case "never":
             use_color = false;
         default:
@@ -426,7 +426,7 @@ fn isize main(isize argc, **u8 argv) {
         Stat st;
         i64 sr = if (o.long_fmt || o.classify || o.dir_only) lstat(p, &st) else stat(p, &st);
         if sr < 0 {
-            fprintf(2, "ls: cannot access '%s': %s\n", p, strerror(sr));
+            fprintf(stderr, "ls: cannot access '%s': %s\n", p, strerror(sr));
             rc = 2;
             continue;
         }

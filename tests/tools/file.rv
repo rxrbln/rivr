@@ -385,7 +385,7 @@ fn bool inspect_path(*Writer w, *u8 path) {
         [PROBE_SIZE]u8 buf;
         isize got = 0;
         while got < PROBE_SIZE {
-            i64 r = read(0, &buf[got], (PROBE_SIZE - got) as i64);
+            i64 r = read(stdin, &buf[got], (PROBE_SIZE - got) as i64);
             if (r < 0 && r == -EINTR)
                 continue;
             if (r <= 0)
@@ -499,7 +499,7 @@ fn isize main(isize argc, **u8 argv) {
 
     w.flush();
     if w.err != 0 {
-        fprintf(2, "file: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "file: write error: %s\n", strerror(w.err));
         status = 1;
     }
     status

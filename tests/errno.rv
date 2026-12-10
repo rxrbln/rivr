@@ -2,5 +2,5 @@
 // modes: jit
 fn main() {
     printf("%d\n", write(99, "x", 1));
-    printf("%d\n", write(1, "ok\n", 3));
+    printf("%d\n", write(stdout, "ok\n", 3));
 }

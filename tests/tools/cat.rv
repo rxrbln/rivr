@@ -94,7 +94,7 @@ fn bool cat_fd(*Writer w, *Opts opt, *State st, i64 fd, *u8 name, bool plain) {
         }
     }
     if r.err != 0 {
-        fprintf(2, "cat: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "cat: %s: %s\n", name, strerror(r.err));
         return false;
     }
     true
@@ -112,7 +112,7 @@ fn isize main(isize argc, **u8 argv) {
     bool ok = true;
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "cat: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "cat: %s: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -121,7 +121,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "cat: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "cat: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

@@ -60,12 +60,12 @@ fn bool tac_seekable(*Writer w, i64 fd, *u8 name, i64 fsize) {
         isize n = if (pos > CHUNK as i64) CHUNK else pos as isize;
         pos -= n as i64;
         if lseek(fd, pos, SEEK_SET) < 0 {
-            fprintf(2, "tac: %s: seek error\n", name);
+            fprintf(stderr, "tac: %s: seek error\n", name);
             return false;
         }
         i64 rerr = 0;
         if !read_full(fd, &buf[0], n, &rerr) {
-            fprintf(2, "tac: %s: %s\n", name, strerror(rerr));
+            fprintf(stderr, "tac: %s: %s\n", name, strerror(rerr));
             return false;
         }
 
@@ -127,7 +127,7 @@ fn bool tac_fd(*Writer w, i64 fd, *u8 name, Str sep, bool before) {
     Reader r(fd);
     String data;
     if !r.read_all(&data) {
-        fprintf(2, "tac: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "tac: %s: %s\n", name, strerror(r.err));
         return false;
     }
     Str s = data.view();
@@ -189,7 +189,7 @@ fn isize main(isize argc, **u8 argv) {
 
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "tac: failed to open '%s' for reading: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "tac: failed to open '%s' for reading: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -198,7 +198,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "tac: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "tac: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

@@ -9,7 +9,7 @@ i64 bad = 0;
 
 fn show(Str v) {
     putc('[');
-    write(1, v.p, v.n as i64);
+    write(stdout, v.p, v.n as i64);
     putc(']');
     putc('\n');
 }

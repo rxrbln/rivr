@@ -35,14 +35,14 @@ const []Opt OPTS = [
 fn bool seed_rng(*Rng rng, *u8 src) {
     if src == null {
         if !rng.seed_os() {
-            fprintf(2, "shuf: /dev/urandom: failed to read random bytes\n");
+            fprintf(stderr, "shuf: /dev/urandom: failed to read random bytes\n");
             return false;
         }
         return true;
     }
     i64 fd = open(src, O_RDONLY, 0);
     if fd < 0 {
-        fprintf(2, "shuf: %s: %s\n", src, strerror(fd));
+        fprintf(stderr, "shuf: %s: %s\n", src, strerror(fd));
         return false;
     }
     [32]u8 seed;
@@ -123,7 +123,7 @@ fn isize main(isize argc, **u8 argv) {
         bool is_in = is_dash(name);
         i64 fd = if (is_in) 0 else open(name, O_RDONLY, 0);
         if fd < 0 {
-            fprintf(2, "shuf: %s: %s\n", name, strerror(fd));
+            fprintf(stderr, "shuf: %s: %s\n", name, strerror(fd));
             return 1;
         }
         Reader r(fd);
@@ -131,7 +131,7 @@ fn isize main(isize argc, **u8 argv) {
         if (!is_in)
             close(fd);
         if !rok {
-            fprintf(2, "shuf: %s: %s\n", name, strerror(r.err));
+            fprintf(stderr, "shuf: %s: %s\n", name, strerror(r.err));
             return 1;
         }
         Str v = buf.view();
@@ -153,7 +153,7 @@ fn isize main(isize argc, **u8 argv) {
     Writer w(1);
     if n == 0 {
         if o.repeat && (o.head_count < 0 || o.head_count > 0) {
-            fprintf(2, "shuf: no lines to repeat\n");
+            fprintf(stderr, "shuf: no lines to repeat\n");
             return 1;
         }
         return 0;
@@ -186,7 +186,7 @@ fn isize main(isize argc, **u8 argv) {
 
     w.flush();
     if w.err != 0 {
-        fprintf(2, "shuf: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "shuf: write error: %s\n", strerror(w.err));
         return 1;
     }
     0

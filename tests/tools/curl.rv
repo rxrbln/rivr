@@ -331,7 +331,7 @@ fn bool open_output(*Config cfg, *i64 out_fd, bool append) {
     i64 fd = open(cfg.out_path, flags, 0o666);
     if fd < 0 {
         if (!cfg.quiet())
-            fprintf(2, "curl: %s: %s\n", cfg.out_path, strerror(fd));
+            fprintf(stderr, "curl: %s: %s\n", cfg.out_path, strerror(fd));
         return false;
     }
     *out_fd = fd;
@@ -431,9 +431,9 @@ fn bool ftp_send_cmd(i64 sock, Str cmd, bool verbose, *i64 err_out) {
     if verbose {
         Str pass_pfx("PASS ");
         if (cmd.starts_with(pass_pfx))
-            fprintf(2, "> PASS ***\n");
+            fprintf(stderr, "> PASS ***\n");
         else
-            fprintf(2, "> %.*s\n", cmd.n, cmd.p);
+            fprintf(stderr, "> %.*s\n", cmd.n, cmd.p);
     }
     String wire;
     wire.append(cmd);
@@ -448,7 +448,7 @@ fn i64 ftp_read_reply(*SockReader r, *String last, bool verbose) {
         return -1;
     Str s = strip_crlf(line.view());
     if (verbose)
-        fprintf(2, "< %.*s\n", s.n, s.p);
+        fprintf(stderr, "< %.*s\n", s.n, s.p);
     if (s.n < 3 || !is_digit(s.p[0]) || !is_digit(s.p[1]) || !is_digit(s.p[2]))
         return -1;
     i64 code = (s.p[0] - '0') as i64 * 100 + (s.p[1] - '0') as i64 * 10 + (s.p[2] - '0') as i64;
@@ -458,7 +458,7 @@ fn i64 ftp_read_reply(*SockReader r, *String last, bool verbose) {
         while r.read_line(&line) {
             Str cur = strip_crlf(line.view());
             if (verbose)
-                fprintf(2, "< %.*s\n", cur.n, cur.p);
+                fprintf(stderr, "< %.*s\n", cur.n, cur.p);
             last.clear();
             last.append(cur);
             if (cur.n >= 4 && cur.p[0] == s.p[0] && cur.p[1] == s.p[1] && cur.p[2] == s.p[2] &&
@@ -550,13 +550,13 @@ fn isize run_ftp(*Url url, *Config cfg) {
     u32 ip = 0;
     if !resolve_ipv4(url.host.view(), &ip) {
         if (!cfg.quiet())
-            fprintf(2, "curl: could not resolve host: %s\n", url.host.c());
+            fprintf(stderr, "curl: could not resolve host: %s\n", url.host.c());
         return 6;
     }
     i64 sock = tcp_connect(ip, url.port);
     if sock < 0 {
         if (!cfg.quiet())
-            fprintf(2, "curl: failed to connect to %s:%d: %s\n", url.host.c(), url.port as i64,
+            fprintf(stderr, "curl: failed to connect to %s:%d: %s\n", url.host.c(), url.port as i64,
                 strerror(sock));
         return 7;
     }
@@ -568,7 +568,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
     i64 code = ftp_read_reply(&ctrl, &reply, cfg.verbose);
     if code != 220 {
         if (!cfg.quiet())
-            fprintf(2, "curl: unexpected FTP greeting: %s\n", reply.c());
+            fprintf(stderr, "curl: unexpected FTP greeting: %s\n", reply.c());
         close(sock);
         return 7;
     }
@@ -596,7 +596,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
     fmt(&cmd, "USER %s", user.view());
     if !ftp_send_cmd(sock, cmd.view(), cfg.verbose, &err) {
         if (!cfg.quiet())
-            fprintf(2, "curl: send failed: %s\n", strerror(err));
+            fprintf(stderr, "curl: send failed: %s\n", strerror(err));
         close(sock);
         return 55;
     }
@@ -606,7 +606,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
         fmt(&cmd, "PASS %s", pass.view());
         if !ftp_send_cmd(sock, cmd.view(), cfg.verbose, &err) {
             if (!cfg.quiet())
-                fprintf(2, "curl: send failed: %s\n", strerror(err));
+                fprintf(stderr, "curl: send failed: %s\n", strerror(err));
             close(sock);
             return 55;
         }
@@ -614,7 +614,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
     }
     if code != 230 && code != 202 {
         if (!cfg.quiet())
-            fprintf(2, "curl: FTP login failed: %s\n", reply.c());
+            fprintf(stderr, "curl: FTP login failed: %s\n", reply.c());
         ftp_quit(sock, &ctrl, cfg.verbose);
         close(sock);
         return 67;
@@ -624,7 +624,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
     if !ftp_send_cmd(sock, type_i, cfg.verbose, &err) ||
             ftp_read_reply(&ctrl, &reply, cfg.verbose) != 200 {
         if (!cfg.quiet())
-            fprintf(2, "curl: FTP TYPE I failed: %s\n", reply.c());
+            fprintf(stderr, "curl: FTP TYPE I failed: %s\n", reply.c());
         ftp_quit(sock, &ctrl, cfg.verbose);
         close(sock);
         return 19;
@@ -665,7 +665,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
             return 0;
         }
         if (!cfg.quiet())
-            fprintf(2, "curl: FTP SIZE failed: %s\n", reply.c());
+            fprintf(stderr, "curl: FTP SIZE failed: %s\n", reply.c());
         ftp_quit(sock, &ctrl, cfg.verbose);
         close(sock);
         return if (code == 550) 78 else 19;
@@ -676,7 +676,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
         i64 in_fd = open(cfg.upload_path, O_RDONLY, 0);
         if in_fd < 0 {
             if (!cfg.quiet())
-                fprintf(2, "curl: %s: %s\n", cfg.upload_path, strerror(in_fd));
+                fprintf(stderr, "curl: %s: %s\n", cfg.upload_path, strerror(in_fd));
             ftp_quit(sock, &ctrl, cfg.verbose);
             close(sock);
             return 26;
@@ -686,7 +686,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
         u16 data_port = 0;
         if !ftp_enter_passive(sock, &ctrl, ip, &data_ip, &data_port, cfg.verbose, &reply) {
             if (!cfg.quiet())
-                fprintf(2, "curl: FTP PASV failed: %s\n", reply.c());
+                fprintf(stderr, "curl: FTP PASV failed: %s\n", reply.c());
             close(in_fd);
             ftp_quit(sock, &ctrl, cfg.verbose);
             close(sock);
@@ -695,7 +695,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
         i64 data_fd = tcp_connect(data_ip, data_port);
         if data_fd < 0 {
             if (!cfg.quiet())
-                fprintf(2, "curl: FTP data connect failed: %s\n", strerror(data_fd));
+                fprintf(stderr, "curl: FTP data connect failed: %s\n", strerror(data_fd));
             close(in_fd);
             ftp_quit(sock, &ctrl, cfg.verbose);
             close(sock);
@@ -713,7 +713,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
         code = ftp_read_reply(&ctrl, &reply, cfg.verbose);
         if code != 150 && code != 125 {
             if (!cfg.quiet())
-                fprintf(2, "curl: FTP STOR failed: %s\n", reply.c());
+                fprintf(stderr, "curl: FTP STOR failed: %s\n", reply.c());
             close(data_fd);
             close(in_fd);
             ftp_quit(sock, &ctrl, cfg.verbose);
@@ -727,7 +727,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
             if r > 0 {
                 if !write_all(data_fd, &ubuf[0], r as isize, &err) {
                     if (!cfg.quiet())
-                        fprintf(2, "curl: FTP upload write failed: %s\n", strerror(err));
+                        fprintf(stderr, "curl: FTP upload write failed: %s\n", strerror(err));
                     close(data_fd);
                     close(in_fd);
                     close(sock);
@@ -737,7 +737,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
                 break;
             } else if r != -EINTR {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: %s: %s\n", cfg.upload_path, strerror(r));
+                    fprintf(stderr, "curl: %s: %s\n", cfg.upload_path, strerror(r));
                 close(data_fd);
                 close(in_fd);
                 close(sock);
@@ -750,7 +750,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
         code = ftp_read_reply(&ctrl, &reply, cfg.verbose);
         if code != 226 && code != 250 {
             if (!cfg.quiet())
-                fprintf(2, "curl: FTP upload failed: %s\n", reply.c());
+                fprintf(stderr, "curl: FTP upload failed: %s\n", reply.c());
             ftp_quit(sock, &ctrl, cfg.verbose);
             close(sock);
             return 25;
@@ -766,7 +766,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
     u16 data_port = 0;
     if !ftp_enter_passive(sock, &ctrl, ip, &data_ip, &data_port, cfg.verbose, &reply) {
         if (!cfg.quiet())
-            fprintf(2, "curl: FTP PASV failed: %s\n", reply.c());
+            fprintf(stderr, "curl: FTP PASV failed: %s\n", reply.c());
         ftp_quit(sock, &ctrl, cfg.verbose);
         close(sock);
         return 13;
@@ -774,7 +774,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
     i64 data_fd = tcp_connect(data_ip, data_port);
     if data_fd < 0 {
         if (!cfg.quiet())
-            fprintf(2, "curl: FTP data connect failed: %s\n", strerror(data_fd));
+            fprintf(stderr, "curl: FTP data connect failed: %s\n", strerror(data_fd));
         ftp_quit(sock, &ctrl, cfg.verbose);
         close(sock);
         return 7;
@@ -797,7 +797,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
     code = ftp_read_reply(&ctrl, &reply, cfg.verbose);
     if code != 150 && code != 125 {
         if (!cfg.quiet())
-            fprintf(2, "curl: FTP error: %s\n", reply.c());
+            fprintf(stderr, "curl: FTP error: %s\n", reply.c());
         close(data_fd);
         ftp_quit(sock, &ctrl, cfg.verbose);
         close(sock);
@@ -819,7 +819,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
         w.flush();
         if w.err != 0 {
             if (!cfg.quiet())
-                fprintf(2, "curl: write error: %s\n", strerror(w.err));
+                fprintf(stderr, "curl: write error: %s\n", strerror(w.err));
             if (out_fd != 1)
                 close(out_fd);
             close(data_fd);
@@ -834,7 +834,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
     code = ftp_read_reply(&ctrl, &reply, cfg.verbose);
     if code != 226 && code != 250 {
         if (!cfg.quiet())
-            fprintf(2, "curl: FTP transfer incomplete: %s\n", reply.c());
+            fprintf(stderr, "curl: FTP transfer incomplete: %s\n", reply.c());
         ftp_quit(sock, &ctrl, cfg.verbose);
         close(sock);
         return 18;
@@ -886,7 +886,7 @@ fn isize tftp_report_error(*u8 pkt, isize len, *Config cfg) {
         isize mlen = 0;
         while (4 + mlen < len && pkt[4 + mlen] != 0)
             mlen += 1;
-        fprintf(2, "curl: TFTP error (%d): %.*s\n", ecode as i64, mlen, &pkt[4]);
+        fprintf(stderr, "curl: TFTP error (%d): %.*s\n", ecode as i64, mlen, &pkt[4]);
     }
     if (ecode == 1) 68 else 69
 }
@@ -896,15 +896,15 @@ fn isize tftp_download(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
     isize last_len = tftp_build_req(&last_pkt[0], sizeof(last_pkt) as isize, TFTP_RRQ, path);
     if last_len < 0 {
         if (!cfg.quiet())
-            fprintf(2, "curl: TFTP path too long\n");
+            fprintf(stderr, "curl: TFTP path too long\n");
         return 3;
     }
 
     if (cfg.verbose)
-        fprintf(2, "> TFTP RRQ %.*s (octet)\n", path.n, path.p);
+        fprintf(stderr, "> TFTP RRQ %.*s (octet)\n", path.n, path.p);
     if udp_sendto(fd, ip, port, &last_pkt[0], last_len) < 0 {
         if (!cfg.quiet())
-            fprintf(2, "curl: TFTP send failed\n");
+            fprintf(stderr, "curl: TFTP send failed\n");
         return 55;
     }
 
@@ -924,7 +924,7 @@ fn isize tftp_download(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
                 retries += 1;
                 if retries > TFTP_MAX_RETRIES {
                     if (!cfg.quiet())
-                        fprintf(2, "curl: TFTP transfer timed out\n");
+                        fprintf(stderr, "curl: TFTP transfer timed out\n");
                     if (out_fd > 1)
                         close(out_fd);
                     return 28;
@@ -936,7 +936,7 @@ fn isize tftp_download(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
             if r < 4 {
                 if r < 0 {
                     if (!cfg.quiet())
-                        fprintf(2, "curl: TFTP recv failed: %s\n", strerror(r));
+                        fprintf(stderr, "curl: TFTP recv failed: %s\n", strerror(r));
                     if (out_fd > 1)
                         close(out_fd);
                     return 56;
@@ -972,7 +972,7 @@ fn isize tftp_download(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
                 i64 werr = 0;
                 if dlen > 0 && !write_all(out_fd, &rbuf[4], dlen, &werr) {
                     if (!cfg.quiet())
-                        fprintf(2, "curl: write error: %s\n", strerror(werr));
+                        fprintf(stderr, "curl: write error: %s\n", strerror(werr));
                     if (out_fd != 1)
                         close(out_fd);
                     return 23;
@@ -1016,7 +1016,7 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
     i64 in_fd = open(cfg.upload_path, O_RDONLY, 0);
     if in_fd < 0 {
         if (!cfg.quiet())
-            fprintf(2, "curl: %s: %s\n", cfg.upload_path, strerror(in_fd));
+            fprintf(stderr, "curl: %s: %s\n", cfg.upload_path, strerror(in_fd));
         return 26;
     }
 
@@ -1024,16 +1024,16 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
     isize pkt_len = tftp_build_req(&pkt[0], sizeof(pkt) as isize, TFTP_WRQ, path);
     if pkt_len < 0 {
         if (!cfg.quiet())
-            fprintf(2, "curl: TFTP path too long\n");
+            fprintf(stderr, "curl: TFTP path too long\n");
         close(in_fd);
         return 3;
     }
 
     if (cfg.verbose)
-        fprintf(2, "> TFTP WRQ %.*s (octet)\n", path.n, path.p);
+        fprintf(stderr, "> TFTP WRQ %.*s (octet)\n", path.n, path.p);
     if udp_sendto(fd, ip, port, &pkt[0], pkt_len) < 0 {
         if (!cfg.quiet())
-            fprintf(2, "curl: TFTP send failed\n");
+            fprintf(stderr, "curl: TFTP send failed\n");
         close(in_fd);
         return 55;
     }
@@ -1051,7 +1051,7 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
             retries += 1;
             if retries > TFTP_MAX_RETRIES {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: TFTP transfer timed out\n");
+                    fprintf(stderr, "curl: TFTP transfer timed out\n");
                 close(in_fd);
                 return 28;
             }
@@ -1078,7 +1078,7 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
         isize dlen = read_block(in_fd, &pkt[4], TFTP_BLKSIZE, &rerr);
         if dlen < 0 {
             if (!cfg.quiet())
-                fprintf(2, "curl: %s: %s\n", cfg.upload_path, strerror(rerr));
+                fprintf(stderr, "curl: %s: %s\n", cfg.upload_path, strerror(rerr));
             close(in_fd);
             return 26;
         }
@@ -1087,7 +1087,7 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
         pkt_len = 4 + dlen;
         if udp_sendto(fd, srv_ip, srv_tid, &pkt[0], pkt_len) < 0 {
             if (!cfg.quiet())
-                fprintf(2, "curl: TFTP send failed\n");
+                fprintf(stderr, "curl: TFTP send failed\n");
             close(in_fd);
             return 55;
         }
@@ -1102,7 +1102,7 @@ fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
                 retries += 1;
                 if retries > TFTP_MAX_RETRIES {
                     if (!cfg.quiet())
-                        fprintf(2, "curl: TFTP transfer timed out\n");
+                        fprintf(stderr, "curl: TFTP transfer timed out\n");
                     close(in_fd);
                     return 28;
                 }
@@ -1133,13 +1133,13 @@ fn isize run_tftp(*Url url, *Config cfg) {
     u32 ip = 0;
     if !resolve_ipv4(url.host.view(), &ip) {
         if (!cfg.quiet())
-            fprintf(2, "curl: could not resolve host: %s\n", url.host.c());
+            fprintf(stderr, "curl: could not resolve host: %s\n", url.host.c());
         return 6;
     }
     i64 fd = udp_socket();
     if fd < 0 {
         if (!cfg.quiet())
-            fprintf(2, "curl: socket failed: %s\n", strerror(fd));
+            fprintf(stderr, "curl: socket failed: %s\n", strerror(fd));
         return 7;
     }
 
@@ -1166,14 +1166,14 @@ fn isize run_http(*Url url, *Config cfg) {
         u32 ip = 0;
         if !resolve_ipv4(url.host.view(), &ip) {
             if (!cfg.quiet())
-                fprintf(2, "curl: could not resolve host: %s\n", url.host.c());
+                fprintf(stderr, "curl: could not resolve host: %s\n", url.host.c());
             return 6;
         }
         i64 sock = tcp_connect(ip, url.port);
         if sock < 0 {
             if (!cfg.quiet())
-                fprintf(2, "curl: failed to connect to %s:%d: %s\n", url.host.c(), url.port as i64,
-                    strerror(sock));
+                fprintf(stderr, "curl: failed to connect to %s:%d: %s\n", url.host.c(),
+                    url.port as i64, strerror(sock));
             return 7;
         }
 
@@ -1183,7 +1183,7 @@ fn isize run_http(*Url url, *Config cfg) {
             tls_conn.alpn_h2 = !cfg.http11;
             if !tls_connect(sock, url.host.view(), &tls_conn) {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: TLS handshake failed: %s\n",
+                    fprintf(stderr, "curl: TLS handshake failed: %s\n",
                         if (tls_conn.err != null) tls_conn.err else "unknown error");
                 close(sock);
                 return 35;
@@ -1191,7 +1191,7 @@ fn isize run_http(*Url url, *Config cfg) {
             tls = &tls_conn;
             if cfg.verbose && tls_conn.alpn_len > 0 {
                 Str alpn = tls_conn.alpn();
-                fprintf(2, "* ALPN: server accepted %.*s\n", alpn.n, alpn.p);
+                fprintf(stderr, "* ALPN: server accepted %.*s\n", alpn.n, alpn.p);
             }
         }
 
@@ -1226,7 +1226,7 @@ fn isize run_http(*Url url, *Config cfg) {
             H2Conn h2;
             if !h2.init(sock, tls) {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: HTTP/2 init failed: %s\n",
+                    fprintf(stderr, "curl: HTTP/2 init failed: %s\n",
                         if (h2.err != null) h2.err else "unknown error");
                 close_conn(sock, tls);
                 return 55;
@@ -1237,30 +1237,30 @@ fn isize run_http(*Url url, *Config cfg) {
                 if (send_body) body else null, body_len);
             if sid == 0 {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: HTTP/2 send failed: %s\n",
+                    fprintf(stderr, "curl: HTTP/2 send failed: %s\n",
                         if (h2.err != null) h2.err else "unknown error");
                 close_conn(sock, tls);
                 return 55;
             }
             if (cfg.verbose)
-                fprintf(2, "> %s %s HTTP/2\n", method, url.path.c());
+                fprintf(stderr, "> %s %s HTTP/2\n", method, url.path.c());
 
             H2Response resp;
             if !h2.read_headers(sid, &resp) {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: HTTP/2 header error: %s\n",
+                    fprintf(stderr, "curl: HTTP/2 header error: %s\n",
                         if (h2.err != null) h2.err else "unknown error");
                 close_conn(sock, tls);
                 return 52;
             }
             if cfg.verbose {
-                fprintf(2, "< HTTP/2 %d\n", resp.status);
+                fprintf(stderr, "< HTTP/2 %d\n", resp.status);
                 for (isize i = 0; i < resp.header_count(); i += 1) {
                     Str k = resp.header_name(i);
                     if (k.n > 0 && k.p[0] == ':')
                         continue;
                     Str v = resp.header_value(i);
-                    fprintf(2, "< %.*s: %.*s\n", k.n, k.p, v.n, v.p);
+                    fprintf(stderr, "< %.*s: %.*s\n", k.n, k.p, v.n, v.p);
                 }
             }
 
@@ -1273,18 +1273,19 @@ fn isize run_http(*Url url, *Config cfg) {
                 close_conn(sock, tls);
                 if redir == MAX_REDIRECTS {
                     if (!cfg.quiet())
-                        fprintf(2, "curl: maximum (%d) redirects followed\n", MAX_REDIRECTS as i64);
+                        fprintf(stderr, "curl: maximum (%d) redirects followed\n",
+                            MAX_REDIRECTS as i64);
                     return 47;
                 }
                 i64 lr = apply_location(loc, url);
                 if lr == -1 {
                     if (!cfg.quiet())
-                        fprintf(2, "curl: unsupported protocol: %.*s\n", loc.n, loc.p);
+                        fprintf(stderr, "curl: unsupported protocol: %.*s\n", loc.n, loc.p);
                     return 1;
                 }
                 if lr < 0 {
                     if (!cfg.quiet())
-                        fprintf(2, "curl: malformed redirect URL: %.*s\n", loc.n, loc.p);
+                        fprintf(stderr, "curl: malformed redirect URL: %.*s\n", loc.n, loc.p);
                     return 3;
                 }
                 if status == 303 || ((status == 301 || status == 302) && body != null) {
@@ -1297,7 +1298,7 @@ fn isize run_http(*Url url, *Config cfg) {
             if cfg.fail_http && status >= 400 {
                 close_conn(sock, tls);
                 if (!cfg.quiet())
-                    fprintf(2, "curl: (22) The requested URL returned error: %d\n", status);
+                    fprintf(stderr, "curl: (22) The requested URL returned error: %d\n", status);
                 return 22;
             }
 
@@ -1327,7 +1328,7 @@ fn isize run_http(*Url url, *Config cfg) {
                 if !no_body && !resp.end_stream {
                     if !h2.read_body(sid, &w) {
                         if (!cfg.quiet())
-                            fprintf(2, "curl: HTTP/2 recv error: %s\n",
+                            fprintf(stderr, "curl: HTTP/2 recv error: %s\n",
                                 if (h2.err != null) h2.err else "unknown error");
                         if (out_fd != 1)
                             close(out_fd);
@@ -1338,7 +1339,7 @@ fn isize run_http(*Url url, *Config cfg) {
                 w.flush();
                 if w.err != 0 {
                     if (!cfg.quiet())
-                        fprintf(2, "curl: write error: %s\n", strerror(w.err));
+                        fprintf(stderr, "curl: write error: %s\n", strerror(w.err));
                     if (out_fd != 1)
                         close(out_fd);
                     close_conn(sock, tls);
@@ -1383,8 +1384,8 @@ fn isize run_http(*Url url, *Config cfg) {
             i64 serr = 0;
             if !send_request(sock, tls, req.c(), req.len(), &serr) {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: send failed: %s\n", if (tls !=
-                        null) "TLS write error" else strerror(serr));
+                    fprintf(stderr, "curl: send failed: %s\n",
+                        if (tls != null) "TLS write error" else strerror(serr));
                 close_conn(sock, tls);
                 return 55;
             }
@@ -1395,7 +1396,7 @@ fn isize run_http(*Url url, *Config cfg) {
         String line, hdr_buf, loc_hdr;
         if !hr.read_line(&line) {
             if (!cfg.quiet())
-                fprintf(2, "curl: empty reply from server\n");
+                fprintf(stderr, "curl: empty reply from server\n");
             close_conn(sock, tls);
             return 52;
         }
@@ -1403,7 +1404,7 @@ fn isize run_http(*Url url, *Config cfg) {
         i64 status = parse_status(strip_crlf(line.view()));
         if status < 0 {
             if (!cfg.quiet())
-                fprintf(2, "curl: malformed HTTP response\n");
+                fprintf(stderr, "curl: malformed HTTP response\n");
             close_conn(sock, tls);
             return 1;
         }
@@ -1445,18 +1446,19 @@ fn isize run_http(*Url url, *Config cfg) {
             close_conn(sock, tls);
             if redir == MAX_REDIRECTS {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: maximum (%d) redirects followed\n", MAX_REDIRECTS as i64);
+                    fprintf(stderr, "curl: maximum (%d) redirects followed\n",
+                        MAX_REDIRECTS as i64);
                 return 47;
             }
             i64 lr = apply_location(loc_hdr.view(), url);
             if lr == -1 {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: unsupported protocol: %s\n", loc_hdr.c());
+                    fprintf(stderr, "curl: unsupported protocol: %s\n", loc_hdr.c());
                 return 1;
             }
             if lr < 0 {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: malformed redirect URL: %s\n", loc_hdr.c());
+                    fprintf(stderr, "curl: malformed redirect URL: %s\n", loc_hdr.c());
                 return 3;
             }
             if status == 303 || ((status == 301 || status == 302) && body != null) {
@@ -1469,7 +1471,7 @@ fn isize run_http(*Url url, *Config cfg) {
         if cfg.fail_http && status >= 400 {
             close_conn(sock, tls);
             if (!cfg.quiet())
-                fprintf(2, "curl: (22) The requested URL returned error: %d\n", status);
+                fprintf(stderr, "curl: (22) The requested URL returned error: %d\n", status);
             return 22;
         }
 
@@ -1518,7 +1520,7 @@ fn isize run_http(*Url url, *Config cfg) {
                     String plain;
                     if !gunzip_mem(raw_body.c(), raw_body.len(), &plain) {
                         if (!cfg.quiet())
-                            fprintf(2, "curl: error decoding gzip response\n");
+                            fprintf(stderr, "curl: error decoding gzip response\n");
                         if (out_fd != 1)
                             close(out_fd);
                         close_conn(sock, tls);
@@ -1555,7 +1557,7 @@ fn isize run_http(*Url url, *Config cfg) {
             w.flush();
             if w.err != 0 {
                 if (!cfg.quiet())
-                    fprintf(2, "curl: write error: %s\n", strerror(w.err));
+                    fprintf(stderr, "curl: write error: %s\n", strerror(w.err));
                 if (out_fd != 1)
                     close(out_fd);
                 close_conn(sock, tls);
@@ -1628,11 +1630,11 @@ pub fn isize main(isize argc, **u8 argv) {
     Str raw_url(a.operand(0));
     i64 pr = parse_url(raw_url, &url);
     if pr == -1 {
-        fprintf(2, "curl: unsupported protocol: %s\n", a.operand(0));
+        fprintf(stderr, "curl: unsupported protocol: %s\n", a.operand(0));
         return 1;
     }
     if pr < 0 {
-        fprintf(2, "curl: malformed URL: %s\n", a.operand(0));
+        fprintf(stderr, "curl: malformed URL: %s\n", a.operand(0));
         return 3;
     }
 
@@ -1651,7 +1653,7 @@ pub fn isize main(isize argc, **u8 argv) {
             base = p.from(slash + 1);
         if base.n == 0 {
             if (!cfg.quiet())
-                fprintf(2, "curl: Remote file name has no length\n");
+                fprintf(stderr, "curl: Remote file name has no length\n");
             return 23;
         }
         remote_out.append(base);

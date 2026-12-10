@@ -20,9 +20,9 @@ fn bool check_sizes() {
     if sizeof(IoSqringOffsets) != 40 || sizeof(IoCqringOffsets) != 40 ||
             sizeof(IoUringParams) != 120 || sizeof(IoUringSqe) != 64 || sizeof(IoUringCqe) != 16 ||
             sizeof(Timespec) != 16 {
-        fprintf(2, "uring: unexpected struct size (%d %d %d %d %d %d)\n", sizeof(IoSqringOffsets),
-            sizeof(IoCqringOffsets), sizeof(IoUringParams), sizeof(IoUringSqe), sizeof(IoUringCqe),
-            sizeof(Timespec));
+        fprintf(stderr, "uring: unexpected struct size (%d %d %d %d %d %d)\n",
+            sizeof(IoSqringOffsets), sizeof(IoCqringOffsets), sizeof(IoUringParams),
+            sizeof(IoUringSqe), sizeof(IoUringCqe), sizeof(Timespec));
         return false;
     }
     true
@@ -32,25 +32,25 @@ fn bool test_nops(*Ring r) {
     const u32 N = 8;
     for (u32 i = 0; i < N; i += 1) {
         if r.prep_nop(100 + i as u64) == null {
-            fprintf(2, "uring: prep_nop failed\n");
+            fprintf(stderr, "uring: prep_nop failed\n");
             return false;
         }
     }
     if r.submit_and_wait(N) < 0 {
-        fprintf(2, "uring: submit_and_wait nops failed\n");
+        fprintf(stderr, "uring: submit_and_wait nops failed\n");
         return false;
     }
     u32 seen = 0;
     for (u32 i = 0; i < N; i += 1) {
         IoUringCqe c;
         if !r.peek_cqe(&c) || c.res != 0 || c.user_data < 100 || c.user_data >= 100 + N as u64 {
-            fprintf(2, "uring: bad nop cqe tag=%u res=%d\n", c.user_data, c.res);
+            fprintf(stderr, "uring: bad nop cqe tag=%u res=%d\n", c.user_data, c.res);
             return false;
         }
         seen |= 1 << (c.user_data - 100) as u32;
     }
     if seen != (1 << N) - 1 {
-        fprintf(2, "uring: missing nop tags mask=%x\n", seen);
+        fprintf(stderr, "uring: missing nop tags mask=%x\n", seen);
         return false;
     }
     true
@@ -64,7 +64,7 @@ fn bool test_timeout(*Ring r) {
         return false;
     IoUringCqe c;
     if !r.wait_cqe(&c) || c.user_data != 200 || c.res >= 0 {
-        fprintf(2, "uring: bad timeout cqe tag=%u res=%d\n", c.user_data, c.res);
+        fprintf(stderr, "uring: bad timeout cqe tag=%u res=%d\n", c.user_data, c.res);
         return false;
     }
     true
@@ -80,7 +80,7 @@ fn bool test_file_io(*Ring r) {
         return false;
     IoUringCqe c;
     if !r.wait_cqe(&c) || c.user_data != 300 || c.res < 0 {
-        fprintf(2, "uring: openat failed res=%d\n", c.res);
+        fprintf(stderr, "uring: openat failed res=%d\n", c.res);
         return false;
     }
     i64 fd = c.res as i64;
@@ -106,7 +106,7 @@ fn bool test_file_io(*Ring r) {
     }
     for (u32 i = 0; i < NCHUNKS; i += 1) {
         if !r.wait_cqe(&c) || c.res != CHUNK as i32 {
-            fprintf(2, "uring: write cqe failed res=%d\n", c.res);
+            fprintf(stderr, "uring: write cqe failed res=%d\n", c.res);
             close(fd);
             unlink(&path[0]);
             return false;
@@ -128,7 +128,7 @@ fn bool test_file_io(*Ring r) {
     }
     for (u32 i = 0; i < NCHUNKS; i += 1) {
         if !r.wait_cqe(&c) || c.res != CHUNK as i32 {
-            fprintf(2, "uring: read cqe failed res=%d\n", c.res);
+            fprintf(stderr, "uring: read cqe failed res=%d\n", c.res);
             close(fd);
             unlink(&path[0]);
             return false;
@@ -138,7 +138,7 @@ fn bool test_file_io(*Ring r) {
     bool match = true;
     for (isize i = 0; i < sizeof(wbuf) as isize; i += 1) {
         if wbuf[i] != rbuf[i] {
-            fprintf(2, "uring: mismatch at byte %d (%u != %u)\n", i, wbuf[i], rbuf[i]);
+            fprintf(stderr, "uring: mismatch at byte %d (%u != %u)\n", i, wbuf[i], rbuf[i]);
             match = false;
             break;
         }
@@ -207,7 +207,7 @@ fn bool test_tcp_loopback(*Ring r) {
             conn_ok = true;
     }
     if sfd < 0 || !conn_ok {
-        fprintf(2, "uring: accept/connect failed sfd=%d conn=%d\n", sfd, conn_ok as i64);
+        fprintf(stderr, "uring: accept/connect failed sfd=%d conn=%d\n", sfd, conn_ok as i64);
         if (sfd >= 0)
             close(sfd);
         close(cfd);
@@ -269,7 +269,7 @@ fn isize main() {
     if !r.ok() {
         if (r.err == -URING_ENOSYS || r.err == -URING_EPERM)
             return 0;
-        fprintf(2, "uring: Ring setup failed err=%d\n", r.err);
+        fprintf(stderr, "uring: Ring setup failed err=%d\n", r.err);
         return 1;
     }
     isize status = 0;

@@ -61,7 +61,7 @@ fn isize main(isize argc, **u8 argv) {
         xstart -= 1;
     if xend - xstart < 3 {
         if (!o.quiet)
-            fprintf(2, "mktemp: too few X's in template '%s'\n", path.c());
+            fprintf(stderr, "mktemp: too few X's in template '%s'\n", path.c());
         return 1;
     }
 
@@ -73,7 +73,7 @@ fn isize main(isize argc, **u8 argv) {
     for (isize attempt = 0; attempt < 100; attempt += 1) {
         if !rand_bytes(rbuf, xlen) {
             if (!o.quiet)
-                fprintf(2, "mktemp: failed to read random bytes\n");
+                fprintf(stderr, "mktemp: failed to read random bytes\n");
             return 1;
         }
         *u8 p = path.c();
@@ -97,7 +97,7 @@ fn isize main(isize argc, **u8 argv) {
             if (r == -EEXIST)
                 continue;
             if (!o.quiet)
-                fprintf(2, "mktemp: failed to create directory via template '%s': %s\n", p,
+                fprintf(stderr, "mktemp: failed to create directory via template '%s': %s\n", p,
                     strerror(r));
             return 1;
         }
@@ -110,11 +110,12 @@ fn isize main(isize argc, **u8 argv) {
         if (fd == -EEXIST)
             continue;
         if (!o.quiet)
-            fprintf(2, "mktemp: failed to create file via template '%s': %s\n", p, strerror(fd));
+            fprintf(stderr, "mktemp: failed to create file via template '%s': %s\n", p,
+                strerror(fd));
         return 1;
     }
 
     if (!o.quiet)
-        fprintf(2, "mktemp: failed to create unique name\n");
+        fprintf(stderr, "mktemp: failed to create unique name\n");
     1
 }

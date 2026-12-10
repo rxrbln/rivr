@@ -25,22 +25,22 @@ fn isize main(isize argc, **u8 argv) {
             i += 1;
     }
     if i >= argc {
-        fprintf(2, "nohup: missing operand\n");
+        fprintf(stderr, "nohup: missing operand\n");
         return 125;
     }
 
     signal_ignore(SIGHUP);
 
-    if isatty(0) {
+    if isatty(stdin) {
         i64 devnull = open("/dev/null", O_RDONLY, 0);
         if devnull >= 0 {
-            dup2(devnull, 0);
+            dup2(devnull, stdin);
             if (devnull > 2)
                 close(devnull);
         }
     }
 
-    if isatty(1) {
+    if isatty(stdout) {
         i64 fd = open("nohup.out", O_WRONLY | O_CREAT | O_APPEND, 0o600);
         *u8 out_name = "nohup.out";
         String home_path;
@@ -54,19 +54,19 @@ fn isize main(isize argc, **u8 argv) {
             }
         }
         if fd < 0 {
-            fprintf(2, "nohup: failed to open '%s': %s\n", out_name, strerror(fd));
+            fprintf(stderr, "nohup: failed to open '%s': %s\n", out_name, strerror(fd));
             return 125;
         }
-        fprintf(2, "nohup: ignoring input and appending output to '%s'\n", out_name);
-        dup2(fd, 1);
+        fprintf(stderr, "nohup: ignoring input and appending output to '%s'\n", out_name);
+        dup2(fd, stdout);
         if (fd > 2)
             close(fd);
     }
 
-    if (isatty(2))
-        dup2(1, 2);
+    if (isatty(stderr))
+        dup2(stdout, stderr);
 
     i64 r = execvp(argv[i], &argv[i], envp);
-    fprintf(2, "nohup: failed to run command '%s': %s\n", argv[i], strerror(r));
+    fprintf(stderr, "nohup: failed to run command '%s': %s\n", argv[i], strerror(r));
     if (r == -ENOENT) 127 else 126
 }

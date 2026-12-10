@@ -63,7 +63,7 @@ fn isize main(isize argc, **u8 argv) {
         *u8 path = a.operand(i);
         i64 r = swapon(path, flags);
         if r < 0 {
-            fprintf(2, "swapon: %s: %s\n", path, strerror(r));
+            fprintf(stderr, "swapon: %s: %s\n", path, strerror(r));
             rc = 1;
         }
     }

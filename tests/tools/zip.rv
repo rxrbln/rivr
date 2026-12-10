@@ -42,7 +42,7 @@ fn dos_datetime(i64 mtime_sec, *u16 out_time, *u16 out_date) {
 fn bool read_file_all(*u8 path, *String out) {
     i64 fd = open(path, O_RDONLY, 0);
     if fd < 0 {
-        fprintf(2, "zip: %s: %s\n", path, strerror(-fd));
+        fprintf(stderr, "zip: %s: %s\n", path, strerror(-fd));
         return false;
     }
     defer close(fd);
@@ -52,7 +52,7 @@ fn bool read_file_all(*u8 path, *String out) {
         if (r == -EINTR)
             continue;
         if r < 0 {
-            fprintf(2, "zip: %s: %s\n", path, strerror(-r));
+            fprintf(stderr, "zip: %s: %s\n", path, strerror(-r));
             return false;
         }
         if (r == 0)
@@ -167,7 +167,7 @@ struct Archive {
         isize out_len = data_len;
         if !is_dir && !store_only && data_len > 0 {
             if !deflate(data, data_len, &comp) {
-                fprintf(2, "zip: out of memory\n");
+                fprintf(stderr, "zip: out of memory\n");
                 return false;
             }
             if comp.len() < data_len {
@@ -233,7 +233,7 @@ struct Archive {
     fn bool write_archive(*u8 path) {
         i64 fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, MODE_FILE);
         if fd < 0 {
-            fprintf(2, "zip: %s: %s\n", path, strerror(-fd));
+            fprintf(stderr, "zip: %s: %s\n", path, strerror(-fd));
             return false;
         }
         defer close(fd);
@@ -330,7 +330,7 @@ fn bool add_path(*Archive arc, *u8 path, bool recurse, bool store_only, bool qui
     Stat st;
     i64 sr = stat(path, &st);
     if sr < 0 {
-        fprintf(2, "zip: %s: %s\n", path, strerror(-sr));
+        fprintf(stderr, "zip: %s: %s\n", path, strerror(-sr));
         return false;
     }
     if st.is_dir() {
@@ -346,7 +346,7 @@ fn bool add_path(*Archive arc, *u8 path, bool recurse, bool store_only, bool qui
             return true;
         Dir d(path);
         if !d.ok() {
-            fprintf(2, "zip: %s: %s\n", path, strerror(d.err));
+            fprintf(stderr, "zip: %s: %s\n", path, strerror(d.err));
             return false;
         }
         String pool;
@@ -377,7 +377,7 @@ fn bool add_path(*Archive arc, *u8 path, bool recurse, bool store_only, bool qui
         return ok;
     }
     if !st.is_reg() {
-        fprintf(2, "zip: %s: unsupported file type\n", path);
+        fprintf(stderr, "zip: %s: unsupported file type\n", path);
         return false;
     }
 
@@ -415,7 +415,7 @@ fn isize main(isize argc, **u8 argv) {
     *u8 archive_path = a.operand(0);
     Archive arc;
     if !arc.load_existing(archive_path) {
-        fprintf(2, "zip: %s: invalid existing archive\n", archive_path);
+        fprintf(stderr, "zip: %s: invalid existing archive\n", archive_path);
         return 1;
     }
 
@@ -424,7 +424,7 @@ fn isize main(isize argc, **u8 argv) {
         if (!add_path(&arc, a.operand(i), opt_recurse, opt_store, opt_quiet, opt_junk))
             status = 1;
     if !arc.write_archive(archive_path) {
-        fprintf(2, "zip: %s: write error\n", archive_path);
+        fprintf(stderr, "zip: %s: write error\n", archive_path);
         return 1;
     }
     status

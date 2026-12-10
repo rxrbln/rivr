@@ -293,14 +293,14 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
     bool bcast = server_ip == IPV4_BROADCAST;
     i64 fd = udp_bind(0, if (bcast) DHCP_CLIENT_PORT else 0);
     if fd < 0 {
-        fprintf(2, "dhclient: bind: %s\n", strerror(fd));
+        fprintf(stderr, "dhclient: bind: %s\n", strerror(fd));
         return false;
     }
     if bcast {
         i64 br = sock_set_broadcast(fd, true);
         if br < 0 {
             close(fd);
-            fprintf(2, "dhclient: SO_BROADCAST: %s\n", strerror(br));
+            fprintf(stderr, "dhclient: SO_BROADCAST: %s\n", strerror(br));
             return false;
         }
     }
@@ -308,7 +308,7 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
     [4]u8 xbuf;
     if !rand_bytes(&xbuf[0], sizeof(xbuf) as isize) {
         close(fd);
-        fprintf(2, "dhclient: failed to generate transaction id\n");
+        fprintf(stderr, "dhclient: failed to generate transaction id\n");
         return false;
     }
     u32 xid = load_be32(&xbuf[0]);
@@ -324,7 +324,7 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
         i64 sr = udp_sendto(fd, server_ip, port, &tx[0], len);
         close(fd);
         if sr < 0 {
-            fprintf(2, "dhclient: send: %s\n", strerror(sr));
+            fprintf(stderr, "dhclient: send: %s\n", strerror(sr));
             return false;
         }
         printf("released %s\n", srv_str.c());
@@ -342,7 +342,7 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
         i64 sr = udp_sendto(fd, server_ip, port, &tx[0], len);
         if sr < 0 {
             close(fd);
-            fprintf(2, "dhclient: send: %s\n", strerror(sr));
+            fprintf(stderr, "dhclient: send: %s\n", strerror(sr));
             return false;
         }
         i64 rr = recv_dhcp(fd, xid, mac, timeout_ms, &offer);
@@ -352,13 +352,13 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
         }
         if rr < 0 {
             close(fd);
-            fprintf(2, "dhclient: recv: %s\n", strerror(rr));
+            fprintf(stderr, "dhclient: recv: %s\n", strerror(rr));
             return false;
         }
     }
     if !got_offer {
         close(fd);
-        fprintf(2, "dhclient: timed out waiting for DHCPOFFER\n");
+        fprintf(stderr, "dhclient: timed out waiting for DHCPOFFER\n");
         return false;
     }
 
@@ -378,7 +378,7 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
         i64 sr = udp_sendto(fd, server_ip, port, &tx[0], len);
         if sr < 0 {
             close(fd);
-            fprintf(2, "dhclient: send: %s\n", strerror(sr));
+            fprintf(stderr, "dhclient: send: %s\n", strerror(sr));
             return false;
         }
         i64 rr = recv_dhcp(fd, xid, mac, timeout_ms, &ack);
@@ -386,7 +386,7 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
             if ack.msg_type == DHCP_NAK {
                 close(fd);
                 format_ipv4(ack.server_id, &sid_str);
-                fprintf(2, "dhclient: received DHCPNAK from %s\n", sid_str.c());
+                fprintf(stderr, "dhclient: received DHCPNAK from %s\n", sid_str.c());
                 return false;
             }
             if ack.msg_type == DHCP_ACK {
@@ -396,14 +396,14 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
         }
         if rr < 0 {
             close(fd);
-            fprintf(2, "dhclient: recv: %s\n", strerror(rr));
+            fprintf(stderr, "dhclient: recv: %s\n", strerror(rr));
             return false;
         }
     }
     close(fd);
 
     if !got_ack {
-        fprintf(2, "dhclient: timed out waiting for DHCPACK\n");
+        fprintf(stderr, "dhclient: timed out waiting for DHCPACK\n");
         return false;
     }
 
@@ -413,7 +413,7 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
 
     print_lease(&ack);
     if !dry_run {
-        fprintf(2, "dhclient: interface configuration requires --dry-run (-n)\n");
+        fprintf(stderr, "dhclient: interface configuration requires --dry-run (-n)\n");
         return false;
     }
     true

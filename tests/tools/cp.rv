@@ -55,7 +55,7 @@ fn bool skip_existing(*u8 dst, *Stat src_st) {
 fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     i64 sfd = open(src, O_RDONLY, 0);
     if sfd < 0 {
-        fprintf(2, "cp: cannot open '%s' for reading: %s\n", src, strerror(sfd));
+        fprintf(stderr, "cp: cannot open '%s' for reading: %s\n", src, strerror(sfd));
         return false;
     }
     defer close(sfd);
@@ -67,7 +67,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
         dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
     }
     if dfd < 0 {
-        fprintf(2, "cp: cannot create regular file '%s': %s\n", dst, strerror(dfd));
+        fprintf(stderr, "cp: cannot create regular file '%s': %s\n", dst, strerror(dfd));
         return false;
     }
     defer close(dfd);
@@ -79,7 +79,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
         if cr == 0 {
             cloned = true;
         } else if o.reflink == Reflink.Always {
-            fprintf(2, "cp: failed to clone '%s' from '%s': %s\n", dst, src, strerror(cr));
+            fprintf(stderr, "cp: failed to clone '%s' from '%s': %s\n", dst, src, strerror(cr));
             unlink(dst);
             return false;
         }
@@ -92,7 +92,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
         while true {
             i64 n = read(sfd, buf, BUF as i64);
             if n < 0 {
-                fprintf(2, "cp: error reading '%s': %s\n", src, strerror(n));
+                fprintf(stderr, "cp: error reading '%s': %s\n", src, strerror(n));
                 ok = false;
                 break;
             }
@@ -100,7 +100,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
                 break;
             i64 werr = 0;
             if !write_all(dfd, buf, n as isize, &werr) {
-                fprintf(2, "cp: error writing '%s': %s\n", dst, strerror(werr));
+                fprintf(stderr, "cp: error writing '%s': %s\n", dst, strerror(werr));
                 ok = false;
                 break;
             }
@@ -120,7 +120,7 @@ fn bool copy_path(*u8 src, *u8 dst) {
     Stat st;
     i64 sr = if (o.no_deref) lstat(src, &st) else stat(src, &st);
     if sr < 0 {
-        fprintf(2, "cp: cannot stat '%s': %s\n", src, strerror(sr));
+        fprintf(stderr, "cp: cannot stat '%s': %s\n", src, strerror(sr));
         return false;
     }
 
@@ -130,7 +130,7 @@ fn bool copy_path(*u8 src, *u8 dst) {
         [4096]u8 lbuf;
         i64 ln = readlink(src, &lbuf[0], sizeof(lbuf) as i64 - 1);
         if ln < 0 {
-            fprintf(2, "cp: cannot read symbolic link '%s': %s\n", src, strerror(ln));
+            fprintf(stderr, "cp: cannot read symbolic link '%s': %s\n", src, strerror(ln));
             return false;
         }
         lbuf[ln as isize] = 0;
@@ -138,7 +138,7 @@ fn bool copy_path(*u8 src, *u8 dst) {
             unlink(dst);
         i64 r = symlink(&lbuf[0], dst);
         if r < 0 {
-            fprintf(2, "cp: cannot create symbolic link '%s': %s\n", dst, strerror(r));
+            fprintf(stderr, "cp: cannot create symbolic link '%s': %s\n", dst, strerror(r));
             return false;
         }
         if (o.verbose)
@@ -148,12 +148,12 @@ fn bool copy_path(*u8 src, *u8 dst) {
 
     if st.is_dir() {
         if !o.recursive {
-            fprintf(2, "cp: -r not specified; omitting directory '%s'\n", src);
+            fprintf(stderr, "cp: -r not specified; omitting directory '%s'\n", src);
             return false;
         }
         i64 mr = mkdir(dst, 0x1ff);
         if mr < 0 && !(mr == -EEXIST && is_dir(dst)) {
-            fprintf(2, "cp: cannot create directory '%s': %s\n", dst, strerror(mr));
+            fprintf(stderr, "cp: cannot create directory '%s': %s\n", dst, strerror(mr));
             return false;
         }
         if (mr == 0 && o.verbose)
@@ -161,7 +161,7 @@ fn bool copy_path(*u8 src, *u8 dst) {
 
         Dir d(src);
         if !d.ok() {
-            fprintf(2, "cp: cannot open directory '%s': %s\n", src, strerror(d.err));
+            fprintf(stderr, "cp: cannot open directory '%s': %s\n", src, strerror(d.err));
             return false;
         }
         StrArena arena;

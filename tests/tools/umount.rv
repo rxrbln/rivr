@@ -42,7 +42,7 @@ fn isize main(isize argc, **u8 argv) {
         *u8 tgt = a.operand(i);
         i64 r = umount2(tgt, flags);
         if r < 0 {
-            fprintf(2, "umount: %s: %s\n", tgt, strerror(r));
+            fprintf(stderr, "umount: %s: %s\n", tgt, strerror(r));
             rc = 1;
         }
     }

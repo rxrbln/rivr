@@ -111,7 +111,7 @@ fn GzipErr gzip_header(*Inflate z, *GzipState g, bool first) {
 fn GzipErr gzip_member(*Inflate z) {
     InflateErr ie = z.inflate_stream();
     if ie == InflateErr.Write {
-        fprintf(2, "gzip: stdout: %s\n", strerror(z.werr));
+        fprintf(stderr, "gzip: stdout: %s\n", strerror(z.werr));
         exit(1);
     }
     if (ie != InflateErr.None)
@@ -135,29 +135,29 @@ fn GzipErr gzip_member(*Inflate z) {
 // the message of error e decompressing file name
 fn report(*Inflate z, *GzipState g, GzipErr e, *u8 name) {
     if e == GzipErr.Eof && z.rerr != 0 {
-        fprintf(2, "gzip: %s: %s\n", name, strerror(z.rerr));
+        fprintf(stderr, "gzip: %s: %s\n", name, strerror(z.rerr));
         return;
     }
-    fprintf(2, "gzip: %s: ", name);
+    fprintf(stderr, "gzip: %s: ", name);
     switch e {
     case GzipErr.Eof:
-        fprintf(2, "unexpected end of file\n");
+        fprintf(stderr, "unexpected end of file\n");
     case GzipErr.NotGzip:
-        fprintf(2, "not in gzip format\n");
+        fprintf(stderr, "not in gzip format\n");
     case GzipErr.Method:
-        fprintf(2, "unknown method %u -- not supported\n", g.method);
+        fprintf(stderr, "unknown method %u -- not supported\n", g.method);
     case GzipErr.Flags:
-        fprintf(2, "has flags 0x%x -- not supported\n", g.flags);
+        fprintf(stderr, "has flags 0x%x -- not supported\n", g.flags);
     case GzipErr.HeaderCrc:
-        fprintf(2, "header checksum 0x%04x != computed checksum 0x%04x\n", g.want, g.got);
+        fprintf(stderr, "header checksum 0x%04x != computed checksum 0x%04x\n", g.want, g.got);
     case GzipErr.Crc:
-        fprintf(2, "invalid compressed data--crc error\n");
+        fprintf(stderr, "invalid compressed data--crc error\n");
     case GzipErr.Length:
-        fprintf(2, "invalid compressed data--length error\n");
+        fprintf(stderr, "invalid compressed data--length error\n");
     case GzipErr.Garbage:
-        fprintf(2, "decompression OK, trailing garbage ignored\n");
+        fprintf(stderr, "decompression OK, trailing garbage ignored\n");
     default:
-        fprintf(2, "invalid compressed data--format violated\n");
+        fprintf(stderr, "invalid compressed data--format violated\n");
     }
 }
 
@@ -186,7 +186,7 @@ fn isize gunzip_file(*Inflate z, i64 fd, i64 out_fd, *u8 name, *u64 total_out) {
 
 fn check_out_err(*Bits o) {
     if o.werr != 0 {
-        fprintf(2, "gzip: stdout: %s\n", strerror(o.werr));
+        fprintf(stderr, "gzip: stdout: %s\n", strerror(o.werr));
         exit(1);
     }
 }
@@ -198,7 +198,7 @@ fn isize gzip_file(*Deflate d, i64 fd, i64 out_fd, *u8 name, *u8 shown) {
     d.start_fd(fd, out_fd);
     d.fill_window();
     if d.rerr != 0 && d.lookahead == 0 {
-        fprintf(2, "gzip: %s: %s\n", shown, strerror(d.rerr));
+        fprintf(stderr, "gzip: %s: %s\n", shown, strerror(d.rerr));
         return 1;
     }
 
@@ -226,7 +226,7 @@ fn isize gzip_file(*Deflate d, i64 fd, i64 out_fd, *u8 name, *u8 shown) {
     o.le32(d.size);
     check_out_err(o);
     if d.rerr != 0 {
-        fprintf(2, "gzip: %s: %s\n", shown, strerror(d.rerr));
+        fprintf(stderr, "gzip: %s: %s\n", shown, strerror(d.rerr));
         return 1;
     }
     0
@@ -235,7 +235,7 @@ fn isize gzip_file(*Deflate d, i64 fd, i64 out_fd, *u8 name, *u8 shown) {
 fn *u8 need(isize n) {
     *u8 p = alloc(n as i64);
     if p == null {
-        fprintf(2, "gzip: out of memory\n");
+        fprintf(stderr, "gzip: out of memory\n");
         exit(1);
     }
     p
@@ -308,7 +308,7 @@ fn isize main(isize argc, **u8 argv) {
     if test_mode || list_mode {
         devnull = open("/dev/null", O_WRONLY, 0);
         if devnull < 0 {
-            fprintf(2, "gzip: /dev/null: %s\n", strerror(devnull));
+            fprintf(stderr, "gzip: /dev/null: %s\n", strerror(devnull));
             return 1;
         }
     }
@@ -324,7 +324,7 @@ fn isize main(isize argc, **u8 argv) {
     while in.next() {
         *u8 shown = if (in.is_stdin) "stdin" else in.name;
         if in.fd < 0 {
-            fprintf(2, "gzip: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "gzip: %s: %s\n", in.name, strerror(in.fd));
             status = 1;
             continue;
         }
@@ -383,7 +383,7 @@ fn isize main(isize argc, **u8 argv) {
         String out_name;
         if decompress {
             if !ends_with_gz(in.name) {
-                fprintf(2, "gzip: %s: unknown suffix -- ignored\n", in.name);
+                fprintf(stderr, "gzip: %s: unknown suffix -- ignored\n", in.name);
                 status = 1;
                 continue;
             }
@@ -395,7 +395,7 @@ fn isize main(isize argc, **u8 argv) {
         i64 oflags = O_WRONLY | O_CREAT | (if (force) O_TRUNC else O_EXCL);
         i64 ofd = open(out_name.c(), oflags, 0x1a4);  // 0644
         if ofd < 0 {
-            fprintf(2, "gzip: %s: %s\n", out_name.c(), strerror(ofd));
+            fprintf(stderr, "gzip: %s: %s\n", out_name.c(), strerror(ofd));
             status = 1;
             continue;
         }
@@ -404,7 +404,7 @@ fn isize main(isize argc, **u8 argv) {
         if d != null {
             d.out.flush();
             if d.out.werr != 0 {
-                fprintf(2, "gzip: %s: %s\n", out_name.c(), strerror(d.out.werr));
+                fprintf(stderr, "gzip: %s: %s\n", out_name.c(), strerror(d.out.werr));
                 s = 1;
             }
         }

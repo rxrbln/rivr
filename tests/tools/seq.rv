@@ -204,7 +204,7 @@ fn seq_fast_inc1(i64 first, i64 last, *u8 sep, isize sep_len, bool equal_width) 
             out[opos] = s0;
             opos += 1;
             if opos >= limit {
-                write_all(1, &out[0], opos, &werr);
+                write_all(stdout, &out[0], opos, &werr);
                 opos = 0;
             }
             if num[NUM_CAP - 1] < '9' {
@@ -238,7 +238,7 @@ fn seq_fast_inc1(i64 first, i64 last, *u8 sep, isize sep_len, bool equal_width) 
                 out[opos + k] = sep[k];
             opos += sep_len;
             if opos >= limit {
-                write_all(1, &out[0], opos, &werr);
+                write_all(stdout, &out[0], opos, &werr);
                 opos = 0;
             }
             isize d = NUM_CAP - 1;
@@ -256,7 +256,7 @@ fn seq_fast_inc1(i64 first, i64 last, *u8 sep, isize sep_len, bool equal_width) 
         }
     }
     if (opos > 0)
-        write_all(1, &out[0], opos, &werr);
+        write_all(stdout, &out[0], opos, &werr);
 }
 
 fn isize main(isize argc, **u8 argv) {
@@ -290,7 +290,7 @@ fn isize main(isize argc, **u8 argv) {
                     i += 1;
                     fmt = argv[i];
                 } else {
-                    fprintf(2, "seq: unrecognized option '%s'\n", a);
+                    fprintf(stderr, "seq: unrecognized option '%s'\n", a);
                     return 1;
                 }
                 continue;
@@ -306,7 +306,7 @@ fn isize main(isize argc, **u8 argv) {
                         i += 1;
                         sep = argv[i];
                     } else {
-                        fprintf(2, "seq: option requires an argument -- 's'\n");
+                        fprintf(stderr, "seq: option requires an argument -- 's'\n");
                         return 1;
                     }
                     break;
@@ -317,19 +317,19 @@ fn isize main(isize argc, **u8 argv) {
                         i += 1;
                         fmt = argv[i];
                     } else {
-                        fprintf(2, "seq: option requires an argument -- 'f'\n");
+                        fprintf(stderr, "seq: option requires an argument -- 'f'\n");
                         return 1;
                     }
                     break;
                 } else {
-                    fprintf(2, "seq: invalid option -- '%c'\n", c);
+                    fprintf(stderr, "seq: invalid option -- '%c'\n", c);
                     return 1;
                 }
             }
             continue;
         }
         if nops >= 3 {
-            fprintf(2, "seq: extra operand '%s'\n", a);
+            fprintf(stderr, "seq: extra operand '%s'\n", a);
             return 1;
         }
         ops[nops] = a;
@@ -337,7 +337,7 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     if nops == 0 {
-        fprintf(2, "seq: missing operand\n");
+        fprintf(stderr, "seq: missing operand\n");
         return 1;
     }
 
@@ -357,25 +357,25 @@ fn isize main(isize argc, **u8 argv) {
     isize p_first = 0, p_incr = 0, p_last = 0;
 
     if !parse_num(s_first, &f_first, &i_first, &int_first, &p_first) {
-        fprintf(2, "seq: invalid floating point argument: '%s'\n", s_first);
+        fprintf(stderr, "seq: invalid floating point argument: '%s'\n", s_first);
         return 1;
     }
     if !parse_num(s_incr, &f_incr, &i_incr, &int_incr, &p_incr) {
-        fprintf(2, "seq: invalid floating point argument: '%s'\n", s_incr);
+        fprintf(stderr, "seq: invalid floating point argument: '%s'\n", s_incr);
         return 1;
     }
     if !parse_num(s_last, &f_last, &i_last, &int_last, &p_last) {
-        fprintf(2, "seq: invalid floating point argument: '%s'\n", s_last);
+        fprintf(stderr, "seq: invalid floating point argument: '%s'\n", s_last);
         return 1;
     }
     if f_incr == 0.0 {
-        fprintf(2, "seq: invalid Zero increment value: '%s'\n", s_incr);
-        fprintf(2, "Try 'seq --help' for more information.\n");
+        fprintf(stderr, "seq: invalid Zero increment value: '%s'\n", s_incr);
+        fprintf(stderr, "Try 'seq --help' for more information.\n");
         return 1;
     }
 
     [4096]u8 buf;
-    Sink out = { .buf = &buf[0], .cap = sizeof(buf), .fd = 1 };
+    Sink out = { .buf = &buf[0], .cap = sizeof(buf), .fd = stdout };
     isize sep_len = strlen(sep) as isize;
     bool printed = false;
 

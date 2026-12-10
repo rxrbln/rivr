@@ -48,7 +48,7 @@ fn isize list_signals(isize argc, **u8 argv, isize idx) {
         i64 num = 0;
         if s.n > 0 && s.p[0] >= '0' && s.p[0] <= '9' {
             if !parse_pid(argv[i], &num) {
-                fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+                fprintf(stderr, "kill: invalid signal '%s'\n", argv[i]);
                 status = 1;
                 continue;
             }
@@ -56,13 +56,13 @@ fn isize list_signals(isize argc, **u8 argv, isize idx) {
                 num -= 128;
             *u8 name = signal_name(num);
             if name == null {
-                fprintf(2, "kill: unknown signal %d\n", num);
+                fprintf(stderr, "kill: unknown signal %d\n", num);
                 status = 1;
             } else {
                 printf("%s\n", name);
             }
         } else if !parse_signal(s, &num) {
-            fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+            fprintf(stderr, "kill: invalid signal '%s'\n", argv[i]);
             status = 1;
         } else {
             printf("%d\n", num);
@@ -90,12 +90,12 @@ fn isize main(isize argc, **u8 argv) {
         if arg.eq_c("-s") || arg.eq_c("--signal") {
             i += 1;
             if i >= argc {
-                fprintf(2, "kill: option requires an argument -- 's'\n");
+                fprintf(stderr, "kill: option requires an argument -- 's'\n");
                 return 1;
             }
             Str sv(argv[i]);
             if !parse_signal(sv, &sig) {
-                fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+                fprintf(stderr, "kill: invalid signal '%s'\n", argv[i]);
                 return 1;
             }
             i += 1;
@@ -103,21 +103,21 @@ fn isize main(isize argc, **u8 argv) {
         }
         if arg.n > 2 && arg.p[1] == 's' && arg.p[2] != '-' {
             if !parse_signal(arg.from(2), &sig) {
-                fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+                fprintf(stderr, "kill: invalid signal '%s'\n", argv[i]);
                 return 1;
             }
             i += 1;
             continue;
         }
         if !parse_signal(arg.from(1), &sig) {
-            fprintf(2, "kill: invalid signal '%s'\n", argv[i]);
+            fprintf(stderr, "kill: invalid signal '%s'\n", argv[i]);
             return 1;
         }
         i += 1;
     }
 
     if i >= argc {
-        fprintf(2, "kill: not enough arguments\n");
+        fprintf(stderr, "kill: not enough arguments\n");
         return 1;
     }
 
@@ -125,13 +125,13 @@ fn isize main(isize argc, **u8 argv) {
     for (isize j = i; j < argc; j += 1) {
         i64 pid = 0;
         if !parse_pid(argv[j], &pid) {
-            fprintf(2, "kill: invalid pid '%s'\n", argv[j]);
+            fprintf(stderr, "kill: invalid pid '%s'\n", argv[j]);
             status = 1;
             continue;
         }
         i64 r = kill(pid, sig);
         if r < 0 {
-            fprintf(2, "kill: (%d) - %s\n", pid, strerror(r));
+            fprintf(stderr, "kill: (%d) - %s\n", pid, strerror(r));
             status = 1;
         }
     }

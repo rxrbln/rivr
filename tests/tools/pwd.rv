@@ -67,7 +67,7 @@ fn isize main(isize argc, **u8 argv) {
     [4096]u8 buf;
     i64 r = getcwd(&buf[0], sizeof(buf));
     if r < 0 {
-        fprintf(2, "pwd: %s\n", strerror(r));
+        fprintf(stderr, "pwd: %s\n", strerror(r));
         return 1;
     }
     print(&buf[0]);

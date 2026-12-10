@@ -101,7 +101,7 @@ fn bool tsort_fd(i64 fd, *u8 name) {
     Reader r(fd);
     String buf;
     if !r.read_all(&buf) {
-        fprintf(2, "tsort: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "tsort: %s: %s\n", name, strerror(r.err));
         return false;
     }
 
@@ -115,7 +115,7 @@ fn bool tsort_fd(i64 fd, *u8 name) {
     Str u_tok, v_tok;
     while next_token(p, len, &pos, &u_tok) {
         if !next_token(p, len, &pos, &v_tok) {
-            fprintf(2, "tsort: %s: input contains an odd number of tokens\n", name);
+            fprintf(stderr, "tsort: %s: input contains an odd number of tokens\n", name);
             return false;
         }
         isize u = intern(&ids, &nodes, u_tok);
@@ -175,10 +175,10 @@ fn bool tsort_fd(i64 fd, *u8 name) {
                     break;
             }
         }
-        fprintf(2, "tsort: %s: input contains a loop:\n", name);
+        fprintf(stderr, "tsort: %s: input contains a loop:\n", name);
         for (isize i = 0; i < cycle.len(); i += 1) {
             Str nm = nodes.at(*cycle.at(i)).name;
-            fprintf(2, "tsort: %.*s\n", nm.n, nm.p);
+            fprintf(stderr, "tsort: %.*s\n", nm.n, nm.p);
         }
         if break_node < 0 {
             for (isize i = 0; i < n; i += 1) {
@@ -194,7 +194,7 @@ fn bool tsort_fd(i64 fd, *u8 name) {
 
     w.flush();
     if w.err != 0 {
-        fprintf(2, "tsort: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "tsort: write error: %s\n", strerror(w.err));
         return false;
     }
     ok
@@ -214,7 +214,7 @@ fn isize main(isize argc, **u8 argv) {
     *u8 path = a.operand(0);
     i64 fd = open(path, O_RDONLY, 0);
     if fd < 0 {
-        fprintf(2, "tsort: %s: %s\n", path, strerror(-fd));
+        fprintf(stderr, "tsort: %s: %s\n", path, strerror(-fd));
         return 1;
     }
     bool ok = tsort_fd(fd, path);

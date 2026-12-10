@@ -129,11 +129,11 @@ fn isize main(isize argc, **u8 argv) {
 
     bool ok = true;
     if r.err != 0 {
-        fprintf(2, "uniq: %s: %s\n", in_name, strerror(r.err));
+        fprintf(stderr, "uniq: %s: %s\n", in_name, strerror(r.err));
         ok = false;
     }
     if w.err != 0 {
-        fprintf(2, "uniq: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "uniq: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

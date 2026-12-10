@@ -213,7 +213,7 @@ fn isize main(isize argc, **u8 argv) {
 
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "hexdump: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "hexdump: %s: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -258,7 +258,7 @@ fn isize main(isize argc, **u8 argv) {
                 break;
         }
         if r.err != 0 {
-            fprintf(2, "hexdump: %s: %s\n", in.name, strerror(r.err));
+            fprintf(stderr, "hexdump: %s: %s\n", in.name, strerror(r.err));
             ok = false;
         }
         if (has_limit && emitted >= limit)
@@ -266,7 +266,7 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     if in.files() > 0 && opened == 0 {
-        fprintf(2, "hexdump: all input file arguments failed\n");
+        fprintf(stderr, "hexdump: all input file arguments failed\n");
         return 1;
     }
 
@@ -280,7 +280,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "hexdump: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "hexdump: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

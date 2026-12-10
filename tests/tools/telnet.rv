@@ -224,7 +224,7 @@ fn process_rx(*Session s, *u8 data, isize len) {
 fn bool flush_out_sync(*Session s) {
     if (s.to_out.n == 0)
         return true;
-    bool ok = write_all(1, s.to_out.p, s.to_out.n);
+    bool ok = write_all(stdout, s.to_out.p, s.to_out.n);
     s.to_out.n = 0;
     ok
 }
@@ -233,7 +233,7 @@ fn bool read_prompt_line(*String out) {
     out.clear();
     while true {
         u8 ch = 0;
-        i64 r = read(0, &ch, 1);
+        i64 r = read(stdin, &ch, 1);
         if (r == -EINTR)
             continue;
         if (r <= 0)
@@ -333,12 +333,12 @@ fn run_session(*Session s) {
         }
         if !s.stdin_eof && !s.sock_eof && s.to_sock.n < MAX_QUEUE {
             in_idx = nfds;
-            pfds[nfds] = { .fd = 0, .events = POLLIN };
+            pfds[nfds] = { .fd = stdin as i32, .events = POLLIN };
             nfds += 1;
         }
         if s.to_out.n > 0 {
             out_idx = nfds;
-            pfds[nfds] = { .fd = 1, .events = POLLOUT };
+            pfds[nfds] = { .fd = stdout as i32, .events = POLLOUT };
             nfds += 1;
         }
         if (nfds == 0)
@@ -358,7 +358,7 @@ fn run_session(*Session s) {
                 break;
             }
             if (rev & POLLOUT) != 0 {
-                i64 w = write(1, s.to_out.p, s.to_out.n as i64);
+                i64 w = write(stdout, s.to_out.p, s.to_out.n as i64);
                 if (w > 0)
                     s.to_out.consume(w as isize);
                 else if (w < 0 && w != -EINTR && w != -EAGAIN)
@@ -387,7 +387,7 @@ fn run_session(*Session s) {
         if in_idx >= 0 && !s.sock_eof {
             i16 rev = pfds[in_idx].revents;
             if (rev & (POLLIN | POLLHUP | POLLERR)) != 0 {
-                i64 r = read(0, &buf[0], sizeof(buf) as i64);
+                i64 r = read(stdin, &buf[0], sizeof(buf) as i64);
                 if r > 0 {
                     if (!process_tx(s, &buf[0], r as isize))
                         break;
@@ -432,7 +432,7 @@ pub fn isize main(isize argc, **u8 argv) {
 
     signal_ignore(SIGPIPE);
 
-    bool interactive = isatty(0) && isatty(1);
+    bool interactive = isatty(stdin) && isatty(stdout);
     if (interactive)
         printf("Trying %d.%d.%d.%d...\n", (ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff,
             ip & 0xff);

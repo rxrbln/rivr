@@ -96,7 +96,7 @@ fn bool fold_fd(*Writer w, i64 fd, *u8 name, isize width, bool bytes, bool space
     if (buf.len() > 0)
         w.put(buf.view());
     if r.err != 0 {
-        fprintf(2, "fold: %s: %s\n", name, strerror(r.err));
+        fprintf(stderr, "fold: %s: %s\n", name, strerror(r.err));
         return false;
     }
     true
@@ -116,7 +116,7 @@ fn isize main(isize argc, **u8 argv) {
 
     while in.next() {
         if in.fd < 0 {
-            fprintf(2, "fold: %s: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "fold: %s: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -125,7 +125,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "fold: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "fold: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

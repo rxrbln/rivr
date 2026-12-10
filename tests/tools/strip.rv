@@ -114,18 +114,18 @@ fn *u8 sec_name(*u8 buf, u64 fsize, *Shdr shstr, u32 off) {
 fn bool write_output(*u8 dst, *u8 data, isize len, i64 mode) {
     i64 fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
     if fd < 0 {
-        fprintf(2, "strip: %s: %s\n", dst, strerror(-fd));
+        fprintf(stderr, "strip: %s: %s\n", dst, strerror(-fd));
         return false;
     }
     i64 err = 0;
     bool ok = write_all(fd, data, len, &err);
     i64 cr = close(fd);
     if !ok {
-        fprintf(2, "strip: %s: %s\n", dst, strerror(-err));
+        fprintf(stderr, "strip: %s: %s\n", dst, strerror(-err));
         return false;
     }
     if cr < 0 {
-        fprintf(2, "strip: %s: %s\n", dst, strerror(-cr));
+        fprintf(stderr, "strip: %s: %s\n", dst, strerror(-cr));
         return false;
     }
     chmod(dst, mode);
@@ -136,14 +136,14 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
     Stat st;
     i64 sr = stat(src_path, &st);
     if sr < 0 {
-        fprintf(2, "strip: %s: %s\n", src_path, strerror(-sr));
+        fprintf(stderr, "strip: %s: %s\n", src_path, strerror(-sr));
         return false;
     }
     i64 mode = (st.mode & 0xfff) as i64;
 
     i64 fd = open(src_path, O_RDONLY, 0);
     if fd < 0 {
-        fprintf(2, "strip: %s: %s\n", src_path, strerror(-fd));
+        fprintf(stderr, "strip: %s: %s\n", src_path, strerror(-fd));
         return false;
     }
     Reader r(fd);
@@ -151,28 +151,28 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
     bool rok = r.read_all(&data);
     close(fd);
     if !rok {
-        fprintf(2, "strip: %s: %s\n", src_path, strerror(r.err));
+        fprintf(stderr, "strip: %s: %s\n", src_path, strerror(r.err));
         return false;
     }
 
     *u8 buf = data.c();
     u64 fsize = data.len() as u64;
     if fsize < EHDR32_SIZE || buf[0] != 0x7f || buf[1] != 'E' || buf[2] != 'L' || buf[3] != 'F' {
-        fprintf(2, "strip: %s: file format not recognized\n", src_path);
+        fprintf(stderr, "strip: %s: file format not recognized\n", src_path);
         return false;
     }
 
     u8 cls = buf[4];
     u8 enc = buf[5];
     if (cls != ELFCLASS32 && cls != ELFCLASS64) || (enc != ELFDATA2LSB && enc != ELFDATA2MSB) {
-        fprintf(2, "strip: %s: unsupported ELF class or endianness\n", src_path);
+        fprintf(stderr, "strip: %s: unsupported ELF class or endianness\n", src_path);
         return false;
     }
     bool is64 = cls == ELFCLASS64;
     bool be = enc == ELFDATA2MSB;
     u64 ehdr_size = if (is64) EHDR64_SIZE else EHDR32_SIZE;
     if fsize < ehdr_size {
-        fprintf(2, "strip: %s: truncated ELF header\n", src_path);
+        fprintf(stderr, "strip: %s: truncated ELF header\n", src_path);
         return false;
     }
 
@@ -193,7 +193,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
 
     u64 min_shent = if (is64) SHDR64_SIZE else SHDR32_SIZE;
     if shentsize as u64 < min_shent || shoff + shnum as u64 * shentsize as u64 > fsize {
-        fprintf(2, "strip: %s: invalid section header table\n", src_path);
+        fprintf(stderr, "strip: %s: invalid section header table\n", src_path);
         return false;
     }
 
@@ -425,7 +425,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
         return false;
     i64 rr = rename(tmp.c(), src_path);
     if rr < 0 {
-        fprintf(2, "strip: %s: %s\n", src_path, strerror(-rr));
+        fprintf(stderr, "strip: %s: %s\n", src_path, strerror(-rr));
         unlink(tmp.c());
         return false;
     }

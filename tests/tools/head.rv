@@ -99,7 +99,7 @@ fn bool head_fd(*Writer w, i64 fd, *u8 name, bool by_bytes, u64 count, bool neg,
         }
     }
     if r.err != 0 {
-        fprintf(2, "head: error reading '%s': %s\n", name, strerror(r.err));
+        fprintf(stderr, "head: error reading '%s': %s\n", name, strerror(r.err));
         return false;
     }
     true
@@ -127,7 +127,7 @@ fn isize main(isize argc, **u8 argv) {
     while in.next() {
         *u8 label = if (in.is_stdin) "standard input" else in.name;
         if in.fd < 0 {
-            fprintf(2, "head: cannot open '%s' for reading: %s\n", in.name, strerror(in.fd));
+            fprintf(stderr, "head: cannot open '%s' for reading: %s\n", in.name, strerror(in.fd));
             ok = false;
             continue;
         }
@@ -144,7 +144,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     w.flush();
     if w.err != 0 {
-        fprintf(2, "head: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "head: write error: %s\n", strerror(w.err));
         ok = false;
     }
     if (ok) 0 else 1

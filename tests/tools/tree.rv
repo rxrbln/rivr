@@ -195,7 +195,7 @@ fn isize main(isize argc, **u8 argv) {
 
     w.flush();
     if w.err != 0 {
-        fprintf(2, "tree: write error: %s\n", strerror(w.err));
+        fprintf(stderr, "tree: write error: %s\n", strerror(w.err));
         status = 1;
     }
     status

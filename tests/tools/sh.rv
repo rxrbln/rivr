@@ -659,7 +659,7 @@ struct Shell {
         *Var existing = vars.get(&k);
         if existing != null {
             if existing.readonly {
-                fprintf(2, "sh: %s: is read only\n", name);
+                fprintf(stderr, "sh: %s: is read only\n", name);
                 return false;
             }
             if val != null {
@@ -688,7 +688,7 @@ struct Shell {
         if (v == null)
             return true;
         if v.readonly {
-            fprintf(2, "sh: %s: is read only\n", name);
+            fprintf(stderr, "sh: %s: is read only\n", name);
             return false;
         }
         // find key pointer to free it
@@ -1432,7 +1432,7 @@ struct Parser {
 
     fn syntax_err(*u8 msg) {
         if !err {
-            fprintf(2, "sh: syntax error: %s\n", msg);
+            fprintf(stderr, "sh: syntax error: %s\n", msg);
             err = true;
         }
     }
@@ -1491,7 +1491,7 @@ struct Parser {
             r.fd = if (fd >= 0) fd else 0;
         case TokKind.AndGreat:
             r.kind = RedirKind.BothOut;
-            r.fd = 1;
+            r.fd = stdout;
         default:
             free(r as *u8);
             return null;
@@ -2181,7 +2181,7 @@ struct Arith {
                     res = cur * rhs;
                 case 5:
                     if rhs == 0 {
-                        fprintf(2, "sh: division by zero\n");
+                        fprintf(stderr, "sh: division by zero\n");
                         err = true;
                         res = 0;
                     } else {
@@ -2189,7 +2189,7 @@ struct Arith {
                     }
                 case 6:
                     if rhs == 0 {
-                        fprintf(2, "sh: division by zero\n");
+                        fprintf(stderr, "sh: division by zero\n");
                         err = true;
                         res = 0;
                     } else {
@@ -2388,7 +2388,7 @@ struct Arith {
                 i64 r = parse_unary();
                 if !no_eval {
                     if r == 0 {
-                        fprintf(2, "sh: division by zero\n");
+                        fprintf(stderr, "sh: division by zero\n");
                         err = true;
                         return 0;
                     }
@@ -2399,7 +2399,7 @@ struct Arith {
                 i64 r = parse_unary();
                 if !no_eval {
                     if r == 0 {
-                        fprintf(2, "sh: division by zero\n");
+                        fprintf(stderr, "sh: division by zero\n");
                         err = true;
                         return 0;
                     }
@@ -2545,7 +2545,7 @@ fn *u8 capture_cmdsub(*Shell sh, *u8 cmd) {
     }
     if pid == 0 {
         close(pfd[0] as i64);
-        dup2(pfd[1] as i64, 1);
+        dup2(pfd[1] as i64, stdout);
         close(pfd[1] as i64);
         sh.interactive = false;
         sh.clear_traps();
@@ -2991,7 +2991,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
             if is_name_start(nm[0]) {
                 *u8 v = sh.get_var_n(nm, in_n - 1);
                 if v == null && sh.opt_u {
-                    fprintf(2, "sh: %s: parameter not set\n", nm);
+                    fprintf(stderr, "sh: %s: parameter not set\n", nm);
                     free(inner);
                     return false;
                 }
@@ -3002,7 +3002,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
             bool is_set = false;
             *u8 val = lookup_param(sh, nm, &is_set);
             if !is_set && sh.opt_u {
-                fprintf(2, "sh: %s: parameter not set\n", nm);
+                fprintf(stderr, "sh: %s: parameter not set\n", nm);
                 free(val);
                 free(inner);
                 return false;
@@ -3030,7 +3030,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
 
         if np == in_n {
             if !is_set && sh.opt_u {
-                fprintf(2, "sh: %s: parameter not set\n", name);
+                fprintf(stderr, "sh: %s: parameter not set\n", name);
                 free(name);
                 free(val);
                 free(inner);
@@ -3095,9 +3095,9 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
                     bool eerr = false;
                     *u8 msg = expand_single(sh, arg_raw, &eerr);
                     if (msg[0] != 0)
-                        fprintf(2, "sh: %s: %s\n", name, msg);
+                        fprintf(stderr, "sh: %s: %s\n", name, msg);
                     else
-                        fprintf(2, "sh: %s: parameter null or not set\n", name);
+                        fprintf(stderr, "sh: %s: parameter null or not set\n", name);
                     free(msg);
                     free(name);
                     free(val);
@@ -3170,7 +3170,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
         if val == null {
             if sh.opt_u {
                 *u8 name = dup_bytes(&s[start], i - start);
-                fprintf(2, "sh: %s: parameter not set\n", name);
+                fprintf(stderr, "sh: %s: parameter not set\n", name);
                 free(name);
                 return false;
             }
@@ -3494,13 +3494,13 @@ fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
             }
             i64 fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0x1b6);
             if fd < 0 {
-                fprintf(2, "sh: cannot open %s\n", path);
+                fprintf(stderr, "sh: cannot open %s\n", path);
                 free(path);
                 return false;
             }
             free(path);
-            dup2(fd, 1);
-            dup2(fd, 2);
+            dup2(fd, stdout);
+            dup2(fd, stderr);
             if (fd != 1 && fd != 2)
                 close(fd);
             continue;
@@ -3569,12 +3569,12 @@ fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
                 Str ts(target);
                 i64 tfd, bool ok = ts.to_i64();
                 if !ok || tfd < 0 {
-                    fprintf(2, "sh: invalid fd: %s\n", target);
+                    fprintf(stderr, "sh: invalid fd: %s\n", target);
                     free(target);
                     return false;
                 }
                 if dup2(tfd, r.fd) < 0 {
-                    fprintf(2, "sh: bad file descriptor: %s\n", target);
+                    fprintf(stderr, "sh: bad file descriptor: %s\n", target);
                     free(target);
                     return false;
                 }
@@ -3589,7 +3589,7 @@ fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
             flags = O_WRONLY | O_CREAT | O_APPEND;
         i64 fd = open(target, flags, 0x1b6);
         if fd < 0 {
-            fprintf(2, "sh: cannot open %s\n", target);
+            fprintf(stderr, "sh: cannot open %s\n", target);
             free(target);
             return false;
         }
@@ -3720,7 +3720,7 @@ fn i64 bi_echo(isize argc, **u8 argv) {
     if (!no_nl && !stopped)
         out.push('\n');
     if (out.len() > 0)
-        write(1, out.c(), out.len() as i64);
+        write(stdout, out.c(), out.len() as i64);
     0
 }
 
@@ -3750,7 +3750,7 @@ fn i64 bi_printf(isize argc, **u8 argv) {
                     continue;
                 }
                 if write_escaped(&out, &tmp[0], true) {
-                    write(1, out.c(), out.len() as i64);
+                    write(stdout, out.c(), out.len() as i64);
                     return 0;
                 }
                 i += 2;
@@ -3843,7 +3843,7 @@ fn i64 bi_printf(isize argc, **u8 argv) {
             break;
     }
     if (out.len() > 0)
-        write(1, out.c(), out.len() as i64);
+        write(stdout, out.c(), out.len() as i64);
     0
 }
 
@@ -3858,7 +3858,7 @@ struct TestEval {
         Str t(s);
         i64 v, bool ok = t.to_i64();
         if !ok {
-            fprintf(2, "sh: test: integer expression expected: %s\n", s);
+            fprintf(stderr, "sh: test: integer expression expected: %s\n", s);
             err = true;
             return 0;
         }
@@ -3963,7 +3963,7 @@ struct TestEval {
             pos += 1;
             bool v = parse_or();
             if pos >= end || strcmp(argv[pos], ")") != 0 {
-                fprintf(2, "sh: test: expected ')'\n");
+                fprintf(stderr, "sh: test: expected ')'\n");
                 err = true;
                 return false;
             }
@@ -3990,7 +3990,7 @@ fn i64 bi_test(isize argc, **u8 argv) {
     isize end = argc;
     if strcmp(argv[0], "[") == 0 {
         if end < 2 || strcmp(argv[end - 1], "]") != 0 {
-            fprintf(2, "sh: [: missing ']'\n");
+            fprintf(stderr, "sh: [: missing ']'\n");
             return 2;
         }
         end -= 1;
@@ -4140,13 +4140,13 @@ fn i64 bi_cd(*Shell sh, isize argc, **u8 argv) {
     if i >= argc {
         target = sh.get_var("HOME");
         if target == null {
-            fprintf(2, "sh: cd: HOME not set\n");
+            fprintf(stderr, "sh: cd: HOME not set\n");
             return 1;
         }
     } else if strcmp(argv[i], "-") == 0 {
         target = sh.get_var("OLDPWD");
         if target == null {
-            fprintf(2, "sh: cd: OLDPWD not set\n");
+            fprintf(stderr, "sh: cd: OLDPWD not set\n");
             return 1;
         }
         print_dir = true;
@@ -4156,7 +4156,7 @@ fn i64 bi_cd(*Shell sh, isize argc, **u8 argv) {
     *u8 old_pwd = sh.get_var("PWD");
     *u8 old_copy = if (old_pwd != null) dup_cstr(old_pwd) else null;
     if chdir(target) < 0 {
-        fprintf(2, "sh: cd: %s: cannot change directory\n", target);
+        fprintf(stderr, "sh: cd: %s: cannot change directory\n", target);
         free(old_copy);
         return 1;
     }
@@ -4221,7 +4221,7 @@ fn i64 bi_var_attr(*Shell sh, isize argc, **u8 argv, bool do_export, bool do_ro,
         while (a[eq] != 0 && a[eq] != '=')
             eq += 1;
         if !is_valid_name(a, eq) {
-            fprintf(2, "sh: invalid identifier: %s\n", a);
+            fprintf(stderr, "sh: invalid identifier: %s\n", a);
             st = 1;
             continue;
         }
@@ -4323,7 +4323,7 @@ fn i64 bi_shift(*Shell sh, isize argc, **u8 argv) {
         Str s(argv[1]);
         i64 v, bool ok = s.to_i64();
         if !ok || v < 0 {
-            fprintf(2, "sh: shift: invalid count: %s\n", argv[1]);
+            fprintf(stderr, "sh: shift: invalid count: %s\n", argv[1]);
             return 1;
         }
         n = v;
@@ -4358,7 +4358,7 @@ fn i64 bi_read(*Shell sh, isize argc, **u8 argv) {
     bool got_any = false;
     [1]u8 ch;
     while true {
-        i64 r = read(0, &ch[0], 1);
+        i64 r = read(stdin, &ch[0], 1);
         if (r == -EINTR)
             continue;
         if (r <= 0)
@@ -4367,7 +4367,7 @@ fn i64 bi_read(*Shell sh, isize argc, **u8 argv) {
         if (ch[0] == '\n')
             break;
         if !raw && ch[0] == '\\' {
-            i64 r2 = read(0, &ch[0], 1);
+            i64 r2 = read(stdin, &ch[0], 1);
             if (r2 <= 0)
                 break;
             if (ch[0] == '\n')
@@ -4454,7 +4454,7 @@ fn isize strchr_pos(*u8 s, u8 c) {
 
 fn i64 bi_source(*Shell sh, isize argc, **u8 argv) {
     if argc < 2 {
-        fprintf(2, "sh: .: filename argument required\n");
+        fprintf(stderr, "sh: .: filename argument required\n");
         return 1;
     }
     *u8 path = argv[1];
@@ -4468,7 +4468,7 @@ fn i64 bi_source(*Shell sh, isize argc, **u8 argv) {
     }
     i64 fd = open(resolved, O_RDONLY, 0);
     if fd < 0 {
-        fprintf(2, "sh: .: cannot open %s\n", path);
+        fprintf(stderr, "sh: .: cannot open %s\n", path);
         free(resolved);
         return 1;
     }
@@ -4526,7 +4526,7 @@ fn i64 bi_type(*Shell sh, isize argc, **u8 argv, bool cmd_v) {
                 free(p);
             } else {
                 if (!cmd_v)
-                    fprintf(2, "sh: type: %s: not found\n", name);
+                    fprintf(stderr, "sh: type: %s: not found\n", name);
                 st = 1;
             }
         }
@@ -4582,7 +4582,7 @@ fn i64 bi_umask(isize argc, **u8 argv) {
     i64 v = 0;
     for (isize i = 0; s[i] != 0; i += 1) {
         if s[i] < '0' || s[i] > '7' {
-            fprintf(2, "sh: umask: invalid mode: %s\n", s);
+            fprintf(stderr, "sh: umask: invalid mode: %s\n", s);
             return 1;
         }
         v = v * 8 + (s[i] - '0') as i64;
@@ -4782,7 +4782,7 @@ fn i64 bi_trap(*Shell sh, isize argc, **u8 argv) {
         for (; i < argc; i += 1) {
             isize sig = parse_trap_sig(argv[i]);
             if sig < 0 {
-                fprintf(2, "sh: trap: invalid signal: %s\n", argv[i]);
+                fprintf(stderr, "sh: trap: invalid signal: %s\n", argv[i]);
                 return 1;
             }
             if sh.traps[sig] != null {
@@ -4809,7 +4809,7 @@ fn i64 bi_trap(*Shell sh, isize argc, **u8 argv) {
         // single non-numeric operand resets that condition
         isize sig = parse_trap_sig(action);
         if sig < 0 {
-            fprintf(2, "sh: trap: invalid signal: %s\n", action);
+            fprintf(stderr, "sh: trap: invalid signal: %s\n", action);
             return 1;
         }
         free(sh.traps[sig]);
@@ -4820,7 +4820,7 @@ fn i64 bi_trap(*Shell sh, isize argc, **u8 argv) {
     for (; i < argc; i += 1) {
         isize sig = parse_trap_sig(argv[i]);
         if sig < 0 {
-            fprintf(2, "sh: trap: invalid signal: %s\n", argv[i]);
+            fprintf(stderr, "sh: trap: invalid signal: %s\n", argv[i]);
             st = 1;
             continue;
         }
@@ -4832,13 +4832,13 @@ fn i64 bi_trap(*Shell sh, isize argc, **u8 argv) {
 
 fn i64 bi_getopts(*Shell sh, isize argc, **u8 argv) {
     if argc < 3 {
-        fprintf(2, "sh: getopts: usage: getopts optstring name [arg...]\n");
+        fprintf(stderr, "sh: getopts: usage: getopts optstring name [arg...]\n");
         return 2;
     }
     *u8 optstr = argv[1];
     *u8 name = argv[2];
     if !is_valid_name(name, strlen(name) as isize) {
-        fprintf(2, "sh: getopts: invalid identifier: %s\n", name);
+        fprintf(stderr, "sh: getopts: invalid identifier: %s\n", name);
         return 2;
     }
     bool silent = optstr[0] == ':';
@@ -4918,7 +4918,7 @@ fn i64 bi_getopts(*Shell sh, isize argc, **u8 argv) {
             sh.set_var("OPTARG", &ch_str[0], false, false);
         } else {
             sh.unset_var("OPTARG");
-            fprintf(2, "sh: illegal option -- %c\n", c);
+            fprintf(stderr, "sh: illegal option -- %c\n", c);
         }
         return 0;
     }
@@ -4959,7 +4959,7 @@ fn i64 bi_getopts(*Shell sh, isize argc, **u8 argv) {
         } else {
             sh.set_var(name, "?", false, false);
             sh.unset_var("OPTARG");
-            fprintf(2, "sh: option requires an argument -- %c\n", c);
+            fprintf(stderr, "sh: option requires an argument -- %c\n", c);
         }
     }
     *u8 ns = i64_to_cstr(optind);
@@ -5018,12 +5018,12 @@ fn i64 run_builtin(*Shell sh, isize argc, **u8 argv, *Redir redirs, *Vec<*u8> en
         }
         *u8 path = find_in_path(sh, argv[1]);
         if path == null {
-            fprintf(2, "sh: %s: not found\n", argv[1]);
+            fprintf(stderr, "sh: %s: not found\n", argv[1]);
             exit(127);
         }
         **u8 ep = sh.build_envp(env_k, env_v);
         i64 r = execve(path, &argv[1], ep);
-        fprintf(2, "sh: %s: exec failed\n", argv[1]);
+        fprintf(stderr, "sh: %s: exec failed\n", argv[1]);
         exit(if (r == -ENOENT) 127 else 126);
     }
     if strcmp(cmd, "exit") == 0 {
@@ -5114,11 +5114,11 @@ fn i64 exec_external(*Shell sh, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v) {
         if strchr_pos(argv[0], '/') >= 0 {
             Stat st;
             if stat(argv[0], &st) == 0 {
-                fprintf(2, "sh: %s: permission denied\n", argv[0]);
+                fprintf(stderr, "sh: %s: permission denied\n", argv[0]);
                 return 126;
             }
         }
-        fprintf(2, "sh: %s: not found\n", argv[0]);
+        fprintf(stderr, "sh: %s: not found\n", argv[0]);
         return 127;
     }
     **u8 ep = sh.build_envp(env_k, env_v);
@@ -5130,7 +5130,7 @@ fn i64 exec_external(*Shell sh, **u8 argv, *Vec<*u8> env_k, *Vec<*u8> env_v) {
     }
     if pid == 0 {
         i64 r = execve(path, argv, ep);
-        fprintf(2, "sh: %s: cannot execute\n", argv[0]);
+        fprintf(stderr, "sh: %s: cannot execute\n", argv[0]);
         exit(if (r == -ENOENT) 127 else 126);
     }
     free(path);
@@ -5271,12 +5271,12 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
     }
 
     if sh.opt_x && (assign_k.len() > 0 || words.len() > 0) {
-        fprintf(2, "+");
+        fprintf(stderr, "+");
         for (isize i = 0; i < assign_k.len(); i += 1)
-            fprintf(2, " %s=%s", *assign_k.at(i), *assign_v.at(i));
+            fprintf(stderr, " %s=%s", *assign_k.at(i), *assign_v.at(i));
         for (isize i = 0; i < words.len(); i += 1)
-            fprintf(2, " %s", *words.at(i));
-        fprintf(2, "\n");
+            fprintf(stderr, " %s", *words.at(i));
+        fprintf(stderr, "\n");
     }
 
     // assignments only (no command)
@@ -5396,11 +5396,11 @@ fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
         i64 pid = fork();
         if pid == 0 {
             if prev_read >= 0 {
-                dup2(prev_read, 0);
+                dup2(prev_read, stdin);
                 close(prev_read);
             }
             if pfd[1] >= 0 {
-                dup2(pfd[1] as i64, 1);
+                dup2(pfd[1] as i64, stdout);
                 close(pfd[1] as i64);
                 close(pfd[0] as i64);
             }
@@ -5711,7 +5711,7 @@ fn isize main(isize argc, **u8 argv) {
             switch a[j] {
             case 'c':
                 if i >= argc {
-                    fprintf(2, "sh: -c: option requires an argument\n");
+                    fprintf(stderr, "sh: -c: option requires an argument\n");
                     return 2;
                 }
                 cmd_str = argv[i];
@@ -5727,7 +5727,7 @@ fn isize main(isize argc, **u8 argv) {
             case 'f':
                 sh.opt_f = true;
             default:
-                fprintf(2, "sh: unknown option: -%c\n", a[j]);
+                fprintf(stderr, "sh: unknown option: -%c\n", a[j]);
                 return 2;
             }
         }
@@ -5754,7 +5754,7 @@ fn isize main(isize argc, **u8 argv) {
             sh.args.push(dup_cstr(argv[i]));
         i64 fd = open(script, O_RDONLY, 0);
         if fd < 0 {
-            fprintf(2, "sh: cannot open %s\n", script);
+            fprintf(stderr, "sh: cannot open %s\n", script);
             return 127;
         }
         String src;
@@ -5773,19 +5773,19 @@ fn isize main(isize argc, **u8 argv) {
     for (; i < argc; i += 1)
         sh.args.push(dup_cstr(argv[i]));
 
-    if isatty(0) {
+    if isatty(stdin) {
         sh.interactive = true;
         if (sh.get_var("PS1") == null)
             sh.set_var("PS1", "$ ", false, false);
         while !sh.exiting {
             *u8 ps1 = sh.get_var("PS1");
             if (ps1 != null)
-                write(2, ps1, strlen(ps1));
+                write(stderr, ps1, strlen(ps1));
             String line;
             bool got = false;
             [1]u8 ch;
             while true {
-                i64 r = read(0, &ch[0], 1);
+                i64 r = read(stdin, &ch[0], 1);
                 if (r == -EINTR)
                     continue;
                 if (r <= 0)
@@ -5806,7 +5806,7 @@ fn isize main(isize argc, **u8 argv) {
     String src;
     [4096]u8 buf;
     while true {
-        i64 r = read(0, &buf[0], sizeof(buf) as i64);
+        i64 r = read(stdin, &buf[0], sizeof(buf) as i64);
         if (r <= 0)
             break;
         src.append(&buf[0], r as isize);

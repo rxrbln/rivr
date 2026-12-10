@@ -25,7 +25,7 @@ struct Parser {
 
     fn *u8 next() {
         if pos >= argc {
-            fprintf(2, "expr: syntax error: missing argument\n");
+            fprintf(stderr, "expr: syntax error: missing argument\n");
             exit(2);
         }
         *u8 s = argv[pos];
@@ -43,7 +43,7 @@ struct Parser {
 }
 
 fn syntax_err(*u8 msg) {
-    fprintf(2, "expr: %s\n", msg);
+    fprintf(stderr, "expr: %s\n", msg);
     exit(2);
 }
 
@@ -76,7 +76,7 @@ fn do_match(Str text, Str pat, *String out) {
 
     Regex re(anchored.view(), ReMode.Basic);
     if re.error() >= 0 {
-        fprintf(2, "expr: %s\n", re.message());
+        fprintf(stderr, "expr: %s\n", re.message());
         exit(2);
     }
 
@@ -282,7 +282,7 @@ fn isize main(isize argc, **u8 argv) {
     if (start < argc && argv[start][0] == '-' && argv[start][1] == '-' && argv[start][2] == 0)
         start += 1;
     if start >= argc {
-        fprintf(2, "expr: missing operand\n");
+        fprintf(stderr, "expr: missing operand\n");
         return 2;
     }
 
@@ -290,7 +290,7 @@ fn isize main(isize argc, **u8 argv) {
     String res;
     eval_or(&p, &res);
     if !p.eof() {
-        fprintf(2, "expr: syntax error: unexpected argument '%s'\n", p.peek());
+        fprintf(stderr, "expr: syntax error: unexpected argument '%s'\n", p.peek());
         return 2;
     }
 

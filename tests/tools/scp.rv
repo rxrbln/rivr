@@ -177,12 +177,12 @@ fn bool read_ack(*SshChannel ch) {
     if b == 1 || b == 2 {
         String msg;
         if (ch.read_line(&msg, MAX_LINE) && msg.len() > 0)
-            fprintf(2, "%s\n", msg.c());
+            fprintf(stderr, "%s\n", msg.c());
         else
-            fprintf(2, "scp: remote error\n");
+            fprintf(stderr, "scp: remote error\n");
         return false;
     }
-    fprintf(2, "scp: protocol error: unexpected response 0x%02x\n", b as u64);
+    fprintf(stderr, "scp: protocol error: unexpected response 0x%02x\n", b as u64);
     false
 }
 
@@ -200,27 +200,27 @@ fn bool send_time(*SshChannel ch, i64 mtime_sec) {
 
 fn bool upload_entry(*SshChannel ch, *u8 local_path, *u8 buf, isize depth) {
     if depth > MAX_DEPTH {
-        fprintf(2, "scp: %s: directory nesting too deep\n", local_path);
+        fprintf(stderr, "scp: %s: directory nesting too deep\n", local_path);
         return false;
     }
 
     Stat st;
     i64 sr = stat(local_path, &st);
     if sr < 0 {
-        fprintf(2, "scp: %s: %s\n", local_path, strerror(-sr));
+        fprintf(stderr, "scp: %s: %s\n", local_path, strerror(-sr));
         return false;
     }
 
     Str lp(local_path);
     Str base = base_name(lp);
     if !is_safe_basename(base) {
-        fprintf(2, "scp: %s: invalid filename\n", local_path);
+        fprintf(stderr, "scp: %s: invalid filename\n", local_path);
         return false;
     }
 
     if st.is_dir() {
         if !o.recursive {
-            fprintf(2, "scp: %s: not a regular file\n", local_path);
+            fprintf(stderr, "scp: %s: not a regular file\n", local_path);
             return false;
         }
         if (o.preserve && !send_time(ch, st.mtime_sec))
@@ -237,7 +237,7 @@ fn bool upload_entry(*SshChannel ch, *u8 local_path, *u8 buf, isize depth) {
 
         Dir dir(local_path);
         if !dir.ok() {
-            fprintf(2, "scp: %s: %s\n", local_path, strerror(dir.err));
+            fprintf(stderr, "scp: %s: %s\n", local_path, strerror(dir.err));
             return false;
         }
         *u8 name = null;
@@ -259,13 +259,13 @@ fn bool upload_entry(*SshChannel ch, *u8 local_path, *u8 buf, isize depth) {
     }
 
     if !st.is_reg() {
-        fprintf(2, "scp: %s: not a regular file\n", local_path);
+        fprintf(stderr, "scp: %s: not a regular file\n", local_path);
         return false;
     }
 
     i64 fd = open(local_path, O_RDONLY, 0);
     if fd < 0 {
-        fprintf(2, "scp: %s: %s\n", local_path, strerror(-fd));
+        fprintf(stderr, "scp: %s: %s\n", local_path, strerror(-fd));
         return false;
     }
     defer close(fd);
@@ -398,7 +398,7 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
             return false;
         if r == 0 {
             if depth > 0 {
-                fprintf(2, "scp: unexpected EOF inside directory\n");
+                fprintf(stderr, "scp: unexpected EOF inside directory\n");
                 return false;
             }
             return true;
@@ -407,15 +407,15 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
         if code == 1 || code == 2 {
             String msg;
             if (ch.read_line(&msg, MAX_LINE) && msg.len() > 0)
-                fprintf(2, "%s\n", msg.c());
+                fprintf(stderr, "%s\n", msg.c());
             else
-                fprintf(2, "scp: remote error\n");
+                fprintf(stderr, "scp: remote error\n");
             return false;
         }
 
         String line;
         if !ch.read_line(&line, MAX_LINE) {
-            fprintf(2, "scp: protocol error: truncated header\n");
+            fprintf(stderr, "scp: protocol error: truncated header\n");
             return false;
         }
 
@@ -441,12 +441,12 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
             u64 sz = 0;
             Str name;
             if !parse_cd_line(line.view(), &mode, &sz, &name) || !is_safe_basename(name) {
-                fprintf(2, "scp: invalid directory name\n");
+                fprintf(stderr, "scp: invalid directory name\n");
                 send_err(ch, 2, "scp: invalid directory name");
                 return false;
             }
             if !o.recursive {
-                fprintf(2, "scp: received directory without -r\n");
+                fprintf(stderr, "scp: received directory without -r\n");
                 send_err(ch, 2, "scp: received directory without -r");
                 return false;
             }
@@ -459,7 +459,7 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
 
             i64 mr = mkdir(dest.c(), (mode & 0xfff) as i64);
             if mr < 0 && !(mr == -EEXIST && is_dir(dest.c())) {
-                fprintf(2, "scp: %s: %s\n", dest.c(), strerror(-mr));
+                fprintf(stderr, "scp: %s: %s\n", dest.c(), strerror(-mr));
                 send_err(ch, 1, "scp: mkdir failed");
                 return false;
             }
@@ -483,7 +483,7 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
             u64 sz = 0;
             Str name;
             if !parse_cd_line(line.view(), &mode, &sz, &name) || !is_safe_basename(name) {
-                fprintf(2, "scp: invalid file name\n");
+                fprintf(stderr, "scp: invalid file name\n");
                 send_err(ch, 2, "scp: invalid file name");
                 return false;
             }
@@ -496,7 +496,7 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
 
             i64 fd = open(dest.c(), O_WRONLY | O_CREAT | O_TRUNC, (mode & 0xfff) as i64);
             if fd < 0 {
-                fprintf(2, "scp: %s: %s\n", dest.c(), strerror(-fd));
+                fprintf(stderr, "scp: %s: %s\n", dest.c(), strerror(-fd));
                 send_err(ch, 1, "scp: open failed");
                 return false;
             }
@@ -512,7 +512,7 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
                 isize got = ch.read_data(buf, want);
                 if got <= 0 {
                     close(fd);
-                    fprintf(2, "scp: unexpected EOF reading file data\n");
+                    fprintf(stderr, "scp: unexpected EOF reading file data\n");
                     return false;
                 }
                 if (!wr_err && !write_all(fd, buf, got))
@@ -524,7 +524,7 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
             if (!read_ack(ch))
                 return false;
             if wr_err {
-                fprintf(2, "scp: %s: write error\n", dest.c());
+                fprintf(stderr, "scp: %s: write error\n", dest.c());
                 send_err(ch, 1, "scp: write error");
                 return false;
             }
@@ -539,7 +539,7 @@ fn bool sink_loop(*SshChannel ch, *u8 target, bool target_is_dir, *u8 buf, isize
             if (!send_ack(ch))
                 return false;
         default:
-            fprintf(2, "scp: protocol error: unexpected directive '%c'\n", code as i64);
+            fprintf(stderr, "scp: protocol error: unexpected directive '%c'\n", code as i64);
             send_err(ch, 2, "scp: protocol error");
             return false;
         }
@@ -605,7 +605,7 @@ fn isize main(isize argc, **u8 argv) {
         for (isize i = 0; i < nsrc; i += 1) {
             Spec s = parse_spec(srcs[i], def_user);
             if s.remote {
-                fprintf(2, "scp: remote-to-remote copy not supported\n");
+                fprintf(stderr, "scp: remote-to-remote copy not supported\n");
                 return 1;
             }
         }
@@ -614,7 +614,7 @@ fn isize main(isize argc, **u8 argv) {
 
     bool target_is_dir = is_dir(dst.path.p);
     if nsrc > 1 && !target_is_dir {
-        fprintf(2, "scp: %s: not a directory\n", dst.path.p);
+        fprintf(stderr, "scp: %s: not a directory\n", dst.path.p);
         return 1;
     }
 
@@ -622,7 +622,7 @@ fn isize main(isize argc, **u8 argv) {
     for (isize i = 0; i < nsrc; i += 1) {
         Spec s = parse_spec(srcs[i], def_user);
         if !s.remote {
-            fprintf(2, "scp: local-to-local copy not supported\n");
+            fprintf(stderr, "scp: local-to-local copy not supported\n");
             return 1;
         }
         if (s.host.n == 0)

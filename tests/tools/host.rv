@@ -40,12 +40,12 @@ fn isize main(isize argc, **u8 argv) {
         if arg.eq_c("-t") {
             i += 1;
             if i >= argc {
-                fprintf(2, "host: option '-t' requires an argument\n");
+                fprintf(stderr, "host: option '-t' requires an argument\n");
                 return 1;
             }
             Str tv(argv[i]);
             if !parse_dns_type(tv, &qtype) {
-                fprintf(2, "host: invalid type '%s'\n", argv[i]);
+                fprintf(stderr, "host: invalid type '%s'\n", argv[i]);
                 return 1;
             }
             explicit_type = true;
@@ -54,11 +54,11 @@ fn isize main(isize argc, **u8 argv) {
         if arg.eq_c("-p") {
             i += 1;
             if i >= argc {
-                fprintf(2, "host: option '-p' requires an argument\n");
+                fprintf(stderr, "host: option '-p' requires an argument\n");
                 return 1;
             }
             if !parse_u16(argv[i], &port) {
-                fprintf(2, "host: invalid port '%s'\n", argv[i]);
+                fprintf(stderr, "host: invalid port '%s'\n", argv[i]);
                 return 1;
             }
             continue;
@@ -66,12 +66,12 @@ fn isize main(isize argc, **u8 argv) {
         if arg.eq_c("-W") {
             i += 1;
             if i >= argc {
-                fprintf(2, "host: option '-W' requires an argument\n");
+                fprintf(stderr, "host: option '-W' requires an argument\n");
                 return 1;
             }
             u16 sec = 0;
             if !parse_u16(argv[i], &sec) {
-                fprintf(2, "host: invalid timeout '%s'\n", argv[i]);
+                fprintf(stderr, "host: invalid timeout '%s'\n", argv[i]);
                 return 1;
             }
             timeout_ms = sec as i64 * 1000;
@@ -82,7 +82,7 @@ fn isize main(isize argc, **u8 argv) {
             continue;
         }
         if arg.n > 1 && arg.p[0] == '-' {
-            fprintf(2, "host: invalid option '%s'\n", argv[i]);
+            fprintf(stderr, "host: invalid option '%s'\n", argv[i]);
             return 1;
         }
         if name_s == null {
@@ -90,13 +90,13 @@ fn isize main(isize argc, **u8 argv) {
         } else if server_s == null {
             server_s = argv[i];
         } else {
-            fprintf(2, "host: extra argument '%s'\n", argv[i]);
+            fprintf(stderr, "host: extra argument '%s'\n", argv[i]);
             return 1;
         }
     }
 
     if name_s == null {
-        fprintf(2, "host: missing host name\n");
+        fprintf(stderr, "host: missing host name\n");
         return 1;
     }
 
@@ -104,11 +104,11 @@ fn isize main(isize argc, **u8 argv) {
     if server_s != null {
         Str sv(server_s);
         if !resolve_ipv4(sv, &ns_ip) {
-            fprintf(2, "host: cannot resolve server '%s'\n", server_s);
+            fprintf(stderr, "host: cannot resolve server '%s'\n", server_s);
             return 1;
         }
     } else if !default_nameserver(&ns_ip) {
-        fprintf(2, "host: no nameserver found\n");
+        fprintf(stderr, "host: no nameserver found\n");
         return 1;
     }
 
@@ -125,7 +125,7 @@ fn isize main(isize argc, **u8 argv) {
     Vec<DnsRecord> recs;
     i64 rc = dns_lookup(query_name.view(), qtype, ns_ip, port, timeout_ms, &recs);
     if rc < 0 {
-        fprintf(2, ";; connection timed out; no servers could be reached\n");
+        fprintf(stderr, ";; connection timed out; no servers could be reached\n");
         return 1;
     }
     if rc == 3 {

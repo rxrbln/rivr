@@ -322,9 +322,9 @@ fn backtrace(*u8 t, usize sp, usize pc) {
             if (named)
                 name, f = syms.find(at);
             if (name != null)
-                fprintf(2, "  #%d 0x%x %s+0x%x\n", k, pc, name, pc - f);
+                fprintf(stderr, "  #%d 0x%x %s+0x%x\n", k, pc, name, pc - f);
             else
-                fprintf(2, "  #%d 0x%x\n", k, pc);
+                fprintf(stderr, "  #%d 0x%x\n", k, pc);
         }
         if (!known || !r.saved || (r.reg != e.init.reg && !r.window))
             return;
@@ -360,7 +360,7 @@ fn backtrace(*u8 t, usize sp, usize pc) {
 // throw msg: its message and backtrace, then abort; every throw calls it
 // (the overlay), never inlined there
 pub fn __rv_throw(*u8 msg) {
-    fprintf(2, "throw: %s\n", msg);
+    fprintf(stderr, "throw: %s\n", msg);
     // after a call: in the body's frame on every target
     usize sp = stack_pointer(), pc = program_counter();
     backtrace(eh_frame(), sp, pc);

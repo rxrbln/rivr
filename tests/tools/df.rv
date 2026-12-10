@@ -59,7 +59,7 @@ fn bool report_one(*Writer w, *u8 path) {
     StatFs sfs;
     i64 r = statfs(path, &sfs);
     if r < 0 {
-        fprintf(2, "df: %s: %s\n", path, strerror(r));
+        fprintf(stderr, "df: %s: %s\n", path, strerror(r));
         return false;
     }
 
