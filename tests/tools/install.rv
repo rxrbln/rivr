@@ -35,17 +35,6 @@ const []Opt OPTS = [
     "print the name of each directory or file as it is created" },
 ];
 
-fn Str base_name(*u8 path) {
-    Str s(path);
-    isize end = s.n;
-    while (end > 0 && s.p[end - 1] == '/')
-        end -= 1;
-    isize start = end;
-    while (start > 0 && s.p[start - 1] != '/')
-        start -= 1;
-    s.slice(start, end)
-}
-
 fn u32, bool parse_octal(*u8 s) {
     if (s[0] == 0)
         return 0, false;

@@ -35,17 +35,6 @@ const []Opt OPTS = [
     "control clone/CoW copies (auto, always, never)" },
 ];
 
-fn Str base_name(*u8 path) {
-    Str s(path);
-    isize end = s.n;
-    while (end > 0 && s.p[end - 1] == '/')
-        end -= 1;
-    isize start = end;
-    while (start > 0 && s.p[start - 1] != '/')
-        start -= 1;
-    s.slice(start, end)
-}
-
 fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     i64 sfd = open(src, O_RDONLY, 0);
     if sfd < 0 {

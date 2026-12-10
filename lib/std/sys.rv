@@ -141,6 +141,9 @@ pub const u64 MS_MOVE = 1 << 13;
 pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) return syscall(NR_MOUNT, src,
     tgt, fstype, flags as i64, data);
 
+pub const i64 MNT_FORCE = 1;
+pub const i64 MNT_DETACH = 2;
+
 pub fn i64 umount2(*u8 tgt, i64 flags) return syscall(NR_UMOUNT2, tgt, flags);
 
 pub fn i64 pivot_root(*u8 new_root, *u8 put_old) return syscall(NR_PIVOT_ROOT, new_root, put_old);

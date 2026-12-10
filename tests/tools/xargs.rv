@@ -27,16 +27,6 @@ fn bool starts_with(*u8 s, *u8 pfx) {
     strlen(s) as isize >= n && mem_eq(s, pfx, n)
 }
 
-fn *u8 find_env(*u8 key) {
-    isize klen = strlen(key) as isize;
-    for (isize i = 0; g_envp[i] != null; i += 1) {
-        *u8 e = g_envp[i];
-        if (mem_eq(e, key, klen) && e[klen] == '=')
-            return &e[klen + 1];
-    }
-    null
-}
-
 fn bool resolve_cmd(*u8 cmd, *String out) {
     out.clear();
     for (isize i = 0; cmd[i] != 0; i += 1) {
@@ -45,7 +35,7 @@ fn bool resolve_cmd(*u8 cmd, *String out) {
             return true;
         }
     }
-    *u8 path = find_env("PATH");
+    *u8 path = getenv(g_envp, "PATH");
     if (path == null)
         path = "/usr/local/bin:/usr/bin:/bin";
     isize i = 0;

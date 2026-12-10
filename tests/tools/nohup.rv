@@ -12,14 +12,6 @@ import std.signal;
 import std.termios;
 import std.errno;
 
-fn *u8 getenv_val(**u8 envp, *u8 key) {
-    isize klen = strlen(key) as isize;
-    for (isize i = 0; envp[i] != null; i += 1)
-        if (mem_eq(envp[i], key, klen) && envp[i][klen] == '=')
-            return &envp[i][klen + 1];
-    null
-}
-
 fn isize main(isize argc, **u8 argv) {
     **u8 envp = &argv[argc + 1];
     isize i = 1;
@@ -53,7 +45,7 @@ fn isize main(isize argc, **u8 argv) {
         *u8 out_name = "nohup.out";
         String home_path;
         if fd < 0 {
-            *u8 home = getenv_val(envp, "HOME");
+            *u8 home = getenv(envp, "HOME");
             if home != null && home[0] != 0 {
                 home_path.append(home);
                 home_path.append("/nohup.out");

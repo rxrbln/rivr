@@ -8,8 +8,7 @@ import std;
 import std.string;
 import std.proc;
 import std.errno;
-
-const i64 NSEC = 1000 * 1000 * 1000;
+import std.time;
 
 fn print_posix(*u8 label, i64 sec, i64 usec) {
     i64 centi = (usec + 5000) / 10000;
@@ -86,11 +85,11 @@ fn isize main(isize argc, **u8 argv) {
     }
     clock_gettime(CLOCK_MONOTONIC, &t1_s, &t1_ns);
 
-    i64 dt_ns = (t1_s - t0_s) * NSEC + (t1_ns - t0_ns);
+    i64 dt_ns = (t1_s - t0_s) * NS_PER_SEC + (t1_ns - t0_ns);
     if (dt_ns < 0)
         dt_ns = 0;
-    i64 real_s = dt_ns / NSEC;
-    i64 real_us = (dt_ns % NSEC) / 1000;
+    i64 real_s = dt_ns / NS_PER_SEC;
+    i64 real_us = (dt_ns % NS_PER_SEC) / 1000;
 
     if posix_fmt {
         print_posix("real", real_s, real_us);

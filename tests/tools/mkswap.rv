@@ -10,6 +10,7 @@ import std.vector;
 import std.fs;
 import std.errno;
 import std.args;
+import std.crypto;
 
 struct Opts {
     bool force;
@@ -24,17 +25,12 @@ const []Opt OPTS = [
     { 'L', "label", "LABEL", Kind.Str, { .str = &o.label }, "specify label" },
 ];
 
-const isize PAGESIZE = 4096;
+const isize PAGESIZE = 4 * 1024;
 
 fn fill_uuid(*u8 dst) {
-    i64 fd = open("/dev/urandom", O_RDONLY, 0);
-    if fd >= 0 {
-        read(fd, dst, 16);
-        close(fd);
-    } else {
+    if (!rand_bytes(dst, 16))
         for (isize i = 0; i < 16; i += 1)
             dst[i] = (i * 17 + 31) as u8;
-    }
     dst[6] = (dst[6] & 0x0f) | 0x40;
     dst[8] = (dst[8] & 0x3f) | 0x80;
 }

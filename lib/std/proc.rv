@@ -27,6 +27,17 @@ pub fn i64 wait4(i64 pid, *i32 status, i64 opts, *Rusage ru) return syscall(NR_W
 
 pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return syscall(NR_EXECVE, path, argv, envp);
 
+// look up key in envp (null-terminated "KEY=VAL" array); returns pointer to VAL or null
+pub fn *u8 getenv(**u8 envp, *u8 key) {
+    if (envp == null)
+        return null;
+    isize klen = strlen(key) as isize;
+    for (isize i = 0; envp[i] != null; i += 1)
+        if (mem_eq(envp[i], key, klen) && envp[i][klen] == '=')
+            return &envp[i][klen + 1];
+    null
+}
+
 // execute cmd, searching PATH in envp when cmd contains no '/'
 pub fn i64 execvp(*u8 cmd, **u8 argv, **u8 envp) {
     [1]*u8 empty;

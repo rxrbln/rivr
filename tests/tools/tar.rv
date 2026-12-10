@@ -11,7 +11,7 @@ import std.errno;
 import std.fs;
 
 const isize BLOCK = 512;
-const isize IO_BUF = 8192;
+const isize IO_BUF = 8 * 1024;
 
 fn put_oct(*u8 dst, isize n, u64 val) {
     dst[n - 1] = 0;

@@ -7,6 +7,7 @@
 import lib.ssh;
 import std;
 import std.args;
+import std.proc;
 import std.string;
 import std.termios;
 
@@ -103,7 +104,7 @@ fn isize main(isize argc, **u8 argv) {
         user = u;
     }
     if user.n == 0 {
-        *u8 env_user = ssh_getenv(envp, "USER");
+        *u8 env_user = getenv(envp, "USER");
         Str u(if (env_user != null && env_user[0] != 0) env_user else "root");
         user = u;
     }
@@ -119,10 +120,10 @@ fn isize main(isize argc, **u8 argv) {
 
     SshConn conn;
     conn.verbose = o.verbose;
-    if (!conn.connect(host, o.port as u16, user, ssh_getenv(envp, "SSHPASS")))
+    if (!conn.connect(host, o.port as u16, user, getenv(envp, "SSHPASS")))
         return 255;
 
     bool want_pty = if (o.force_pty) true else if (o.no_pty) false else (cmd.len() == 0 &&
         isatty(0));
-    run_session(&conn, cmd.view(), want_pty, ssh_getenv(envp, "TERM"))
+    run_session(&conn, cmd.view(), want_pty, getenv(envp, "TERM"))
 }

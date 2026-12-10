@@ -11,6 +11,7 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.fs;
+import std.proc;
 import std.crypto;
 
 struct Opts {
@@ -29,16 +30,6 @@ const []Opt OPTS = [
     "do not create anything; merely print a name (unsafe)" },
 ];
 
-fn *u8 find_env(**u8 envp, *u8 key) {
-    isize n = strlen(key) as isize;
-    for (isize i = 0; envp[i] != null; i += 1) {
-        *u8 e = envp[i];
-        if (mem_eq(e, key, n) && e[n] == '=')
-            return &e[n + 1];
-    }
-    null
-}
-
 fn isize main(isize argc, **u8 argv) {
     **u8 envp = &argv[argc + 1];
     Args a("mktemp", "[OPTION]... [TEMPLATE]",
@@ -53,7 +44,7 @@ fn isize main(isize argc, **u8 argv) {
     if a.operands == 0 {
         *u8 dir = o.tmpdir;
         if (dir == null)
-            dir = find_env(envp, "TMPDIR");
+            dir = getenv(envp, "TMPDIR");
         if (dir == null || dir[0] == 0)
             dir = "/tmp";
         path_join(&path, dir, "tmp.XXXXXXXXXX");

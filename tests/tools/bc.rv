@@ -4,17 +4,13 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import lib.math;
 import std;
 import std.string;
 import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
-
-const f64 PI = 3.14159265358979323846;
-const f64 HALF_PI = 1.57079632679489661923;
-const f64 TWO_PI = 6.28318530717958647692;
-const f64 LN2 = 0.69314718055994530942;
 
 struct Opts {
     bool mathlib, quiet;
@@ -28,20 +24,7 @@ const []Opt OPTS = [
     "do not print the normal GNU bc welcome" },
 ];
 
-// --- IEEE-754 f64 math helpers ---
-
-fn f64 m_abs(f64 x) return if (x < 0.0) -x else x;
-
-fn f64 m_trunc(f64 x) {
-    if (x != x || m_abs(x) >= 4503599627370496.0)
-        return x;
-    (x as i64) as f64
-}
-
-fn f64 m_floor(f64 x) {
-    f64 t = m_trunc(x);
-    if (x < t) t - 1.0 else t
-}
+// --- bc-specific scale helpers ---
 
 fn f64 m_pow10(isize n) {
     f64 p = 1.0, b = 10.0;
@@ -64,111 +47,6 @@ fn f64 m_trunc_scale(f64 x, isize sc) {
     f64 y = x * p;
     f64 r = m_trunc(y + if (y >= 0.0) 1e-12 else -1e-12);
     r / p
-}
-
-fn f64 m_sqrt(f64 x) {
-    if (x <= 0.0)
-        return 0.0;
-    f64 g = if (x > 1.0) x else 1.0;
-    for (isize i = 0; i < 64; i += 1) {
-        f64 ng = 0.5 * (g + x / g);
-        if (m_abs(ng - g) <= 1e-15 * ng)
-            break;
-        g = ng;
-    }
-    g
-}
-
-fn f64 m_exp(f64 x) {
-    // range reduction: x = k * ln(2) + r, |r| <= ln(2)/2
-    i64 k = m_floor(x / LN2 + 0.5) as i64;
-    f64 r = x - k as f64 * LN2;
-    f64 sum = 1.0, term = 1.0;
-    for (isize i = 1; i <= 25; i += 1) {
-        term *= r / i as f64;
-        sum += term;
-        if (m_abs(term) <= 1e-16 * m_abs(sum))
-            break;
-    }
-    if (k > 0)
-        for (i64 i = 0; i < k; i += 1)
-            sum *= 2.0;
-    else
-        for (i64 i = 0; i > k; i -= 1)
-            sum *= 0.5;
-    sum
-}
-
-fn f64 m_ln(f64 x) {
-    if (x <= 0.0)
-        return 0.0;
-    i64 k = 0;
-    while x >= 2.0 {
-        x *= 0.5;
-        k += 1;
-    }
-    while x < 0.5 {
-        x *= 2.0;
-        k -= 1;
-    }
-    // ln(x) = 2 * atanh((x - 1) / (x + 1))
-    f64 t = (x - 1.0) / (x + 1.0);
-    f64 t2 = t * t, term = t, sum = t;
-    for (isize i = 3; i <= 41; i += 2) {
-        term *= t2;
-        sum += term / i as f64;
-        if (m_abs(term) <= 1e-16)
-            break;
-    }
-    2.0 * sum + k as f64 * LN2
-}
-
-fn f64 m_sin(f64 x) {
-    // reduce to [-pi, pi]
-    x -= m_floor((x + PI) / TWO_PI) * TWO_PI;
-    f64 x2 = x * x, term = x, sum = x;
-    for (isize i = 1; i <= 18; i += 1) {
-        term = -term * x2 / ((2 * i) * (2 * i + 1)) as f64;
-        sum += term;
-        if (m_abs(term) <= 1e-16)
-            break;
-    }
-    sum
-}
-
-fn f64 m_cos(f64 x) {
-    x -= m_floor((x + PI) / TWO_PI) * TWO_PI;
-    f64 x2 = x * x, term = 1.0, sum = 1.0;
-    for (isize i = 1; i <= 18; i += 1) {
-        term = -term * x2 / ((2 * i - 1) * (2 * i)) as f64;
-        sum += term;
-        if (m_abs(term) <= 1e-16)
-            break;
-    }
-    sum
-}
-
-fn f64 m_atan(f64 x) {
-    bool neg = x < 0.0;
-    if (neg)
-        x = -x;
-    bool inv = x > 1.0;
-    if (inv)
-        x = 1.0 / x;
-    // half-angle reduction: atan(x) = 2 * atan(x / (1 + sqrt(1 + x^2)))
-    x = x / (1.0 + m_sqrt(1.0 + x * x));
-    x = x / (1.0 + m_sqrt(1.0 + x * x));
-    f64 x2 = x * x, term = x, sum = x;
-    for (isize i = 3; i <= 35; i += 2) {
-        term = -term * x2;
-        sum += term / i as f64;
-        if (m_abs(term) <= 1e-16)
-            break;
-    }
-    f64 res = 4.0 * sum;
-    if (inv)
-        res = HALF_PI - res;
-    if (neg) -res else res
 }
 
 // --- Value and runtime state ---

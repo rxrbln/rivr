@@ -10,6 +10,7 @@ import std.args;
 import std.errno;
 import std.fs;
 import std.io;
+import std.proc;
 import std.string;
 
 const isize SCP_CHUNK = 32 * 1024;
@@ -158,19 +159,6 @@ fn bool is_safe_basename(Str name) {
     true
 }
 
-fn Str path_basename(Str path) {
-    isize end = path.n;
-    while (end > 0 && path.at(end - 1) == '/')
-        end -= 1;
-    if (end == 0)
-        return path.slice(0, 0);
-    Str trimmed = path.slice(0, end);
-    isize slash = trimmed.rfind_byte('/');
-    if (slash < 0)
-        return trimmed;
-    trimmed.from(slash + 1)
-}
-
 fn bool send_ack(*SshChannel ch) {
     u8 z = 0;
     ch.send_data(&z, 1)
@@ -229,7 +217,7 @@ fn bool upload_entry(*SshChannel ch, *u8 local_path, *u8 buf, isize depth) {
     }
 
     Str lp(local_path);
-    Str base = path_basename(lp);
+    Str base = base_name(lp);
     if !is_safe_basename(base) {
         fprintf(2, "scp: %s: invalid filename\n", local_path);
         return false;
@@ -616,9 +604,9 @@ fn isize main(isize argc, **u8 argv) {
     if (a.operands < 2)
         usage_error("need source and target");
 
-    *u8 env_user = ssh_getenv(envp, "USER");
+    *u8 env_user = getenv(envp, "USER");
     *u8 def_user = if (env_user != null && env_user[0] != 0) env_user else "root";
-    *u8 env_pass = ssh_getenv(envp, "SSHPASS");
+    *u8 env_pass = getenv(envp, "SSHPASS");
 
     isize nsrc = a.operands - 1;
     **u8 srcs = &argv[1];

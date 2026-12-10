@@ -34,51 +34,6 @@ const []Opt OPTS = [
 
 Rng rng;
 
-fn i64, bool parse_size(*u8 s) {
-    if (s[0] == 0)
-        return 0, false;
-    isize i = 0;
-    i64 val = 0;
-    while s[i] >= '0' && s[i] <= '9' {
-        val = val * 10 + (s[i] - '0') as i64;
-        i += 1;
-    }
-    if (i == 0)
-        return 0, false;
-    if (s[i] == 0)
-        return val, true;
-
-    *u8 suf = &s[i];
-    i64 mult = 0;
-    if suf[1] == 0 {
-        switch suf[0] {
-        case 'K', 'k':
-            mult = 1024;
-        case 'M', 'm':
-            mult = 1024 * 1024;
-        case 'G', 'g':
-            mult = 1024 * 1024 * 1024;
-        default:
-            return 0, false;
-        }
-    } else if strcmp(suf, "KiB") == 0 {
-        mult = 1024;
-    } else if strcmp(suf, "MiB") == 0 {
-        mult = 1024 * 1024;
-    } else if strcmp(suf, "GiB") == 0 {
-        mult = 1024 * 1024 * 1024;
-    } else if strcmp(suf, "KB") == 0 || strcmp(suf, "kB") == 0 {
-        mult = 1000;
-    } else if strcmp(suf, "MB") == 0 {
-        mult = 1000 * 1000;
-    } else if strcmp(suf, "GB") == 0 {
-        mult = 1000 * 1000 * 1000;
-    } else {
-        return 0, false;
-    }
-    return val * mult, true;
-}
-
 fn bool write_pass(i64 fd, *u8 path, i64 total, bool zeros, *u8 buf, isize buf_cap) {
     if lseek(fd, 0, SEEK_SET) < 0 {
         fprintf(2, "shred: %s: cannot seek to beginning\n", path);
@@ -164,10 +119,10 @@ fn isize main(isize argc, **u8 argv) {
 
     i64 opt_size = -1;
     if o.size_str != null {
-        i64 sz, bool ok = parse_size(o.size_str);
-        if (!ok || sz < 0)
+        u64 sz, bool ok = parse_size(o.size_str);
+        if (!ok)
             fail("invalid file size: '%s'", o.size_str);
-        opt_size = sz;
+        opt_size = sz as i64;
     }
 
     if (a.operands == 0)

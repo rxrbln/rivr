@@ -8,8 +8,7 @@ import std;
 import std.string;
 import std.vector;
 import std.args;
-
-const i64 NSEC = 1000 * 1000 * 1000;
+import std.time;
 
 fn bool parse_interval(*u8 s, *i64 sec_out, *i64 nsec_out) {
     isize i = 0;
@@ -22,7 +21,7 @@ fn bool parse_interval(*u8 s, *i64 sec_out, *i64 nsec_out) {
     }
     if s[i] == '.' {
         i += 1;
-        i64 scale = NSEC / 10;
+        i64 scale = NS_PER_SEC / 10;
         while s[i] >= '0' && s[i] <= '9' {
             if scale > 0 {
                 nsec += (s[i] - '0') as i64 * scale;
@@ -53,8 +52,8 @@ fn bool parse_interval(*u8 s, *i64 sec_out, *i64 nsec_out) {
         }
     }
     i64 ns = nsec * mult;
-    *sec_out = sec * mult + ns / NSEC;
-    *nsec_out = ns % NSEC;
+    *sec_out = sec * mult + ns / NS_PER_SEC;
+    *nsec_out = ns % NS_PER_SEC;
     true
 }
 
@@ -72,9 +71,9 @@ fn isize main(isize argc, **u8 argv) {
             usage_error("invalid time interval '%s'", a.operand(i));
         total_sec += s;
         total_nsec += ns;
-        if total_nsec >= NSEC {
+        if total_nsec >= NS_PER_SEC {
             total_sec += 1;
-            total_nsec -= NSEC;
+            total_nsec -= NS_PER_SEC;
         }
     }
     if (total_sec > 0 || total_nsec > 0)

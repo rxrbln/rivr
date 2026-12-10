@@ -6,6 +6,7 @@
 import std.str;
 
 pub const i64 SECONDS_PER_DAY = 24 * 3600;
+pub const i64 NS_PER_SEC = 1000 * 1000 * 1000;
 
 const [12]i64 MONTH_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
 

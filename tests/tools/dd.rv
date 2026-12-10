@@ -10,51 +10,27 @@ import std.errno;
 
 enum Status { Default, None, Noxfer }
 
-fn u64 parse_size(*u8 s) {
+fn u64 parse_dd_size(*u8 s) {
+    u64 v, bool ok = parse_size(s);
+    if (ok)
+        return v;
     Str t(s);
-    if t.n == 0 {
-        fprintf(2, "dd: invalid number: '%s'\n", s);
-        exit(1);
+    if t.n >= 2 && (t.p[t.n - 1] == 'c' || t.p[t.n - 1] == 'w') {
+        u64 n = 0;
+        bool digits = true;
+        for (isize i = 0; i < t.n - 1; i += 1) {
+            if t.p[i] < '0' || t.p[i] > '9' {
+                digits = false;
+                break;
+            }
+            n = n * 10 + (t.p[i] - '0') as u64;
+        }
+        if (digits)
+            return if (t.p[t.n - 1] == 'w') n * 2 else n;
     }
-    u64 v = 0;
-    isize i = 0;
-    while i < t.n && t.p[i] >= '0' && t.p[i] <= '9' {
-        v = v * 10 + (t.p[i] - '0') as u64;
-        i += 1;
-    }
-    if i == 0 {
-        fprintf(2, "dd: invalid number: '%s'\n", s);
-        exit(1);
-    }
-    if i < t.n {
-        *u8 suf = &s[i];
-        u64 mult = switch suf {
-        case "c":
-            1
-        case "w":
-            2
-        case "b":
-            512
-        case "kB":
-            1000
-        case "K", "KiB":
-            1024
-        case "MB":
-            1000 * 1000
-        case "M", "MiB":
-            1024 * 1024
-        case "GB":
-            1000 * 1000 * 1000
-        case "G", "GiB":
-            1024 * 1024 * 1024
-        default:
-            fprintf(2, "dd: invalid number: '%s'\n", s);
-            exit(1);
-            0
-        };
-        v *= mult;
-    }
-    v
+    fprintf(2, "dd: invalid number: '%s'\n", s);
+    exit(1);
+    0
 }
 
 fn bool write_out(i64 fd, *u8 p, isize n, *u8 name) {
@@ -88,21 +64,21 @@ fn isize main(isize argc, **u8 argv) {
         case "of":
             out_path = val;
         case "bs":
-            u64 b = parse_size(val);
+            u64 b = parse_dd_size(val);
             ibs = b;
             obs = b;
             has_bs = true;
         case "ibs":
-            ibs = parse_size(val);
+            ibs = parse_dd_size(val);
         case "obs":
-            obs = parse_size(val);
+            obs = parse_dd_size(val);
         case "count":
-            count = parse_size(val);
+            count = parse_dd_size(val);
             has_count = true;
         case "skip":
-            skip = parse_size(val);
+            skip = parse_dd_size(val);
         case "seek":
-            seek = parse_size(val);
+            seek = parse_dd_size(val);
         case "status":
             status = switch val {
             case "none":

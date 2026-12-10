@@ -951,3 +951,39 @@ pub struct ByteSet {
         true
     }
 }
+
+// parse an unsigned decimal byte size with optional unit suffix
+// (b, kB/KB, K/k/KiB, MB, M/m/MiB, GB, G/g/GiB)
+pub fn u64, bool parse_size(*u8 s) {
+    if (s[0] == 0)
+        return 0, false;
+    isize i = 0;
+    u64 v = 0;
+    while s[i] >= '0' && s[i] <= '9' {
+        v = v * 10 + (s[i] - '0') as u64;
+        i += 1;
+    }
+    if (i == 0)
+        return 0, false;
+    if (s[i] == 0)
+        return v, true;
+    u64 mult = switch &s[i] {
+    case "b":
+        512
+    case "kB", "KB":
+        1000
+    case "K", "k", "KiB":
+        1024
+    case "MB":
+        1000 * 1000
+    case "M", "m", "MiB":
+        1024 * 1024
+    case "GB":
+        1000 * 1000 * 1000
+    case "G", "g", "GiB":
+        1024 * 1024 * 1024
+    default:
+        return 0, false;
+    };
+    return v * mult, true;
+}

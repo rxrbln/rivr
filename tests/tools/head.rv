@@ -34,42 +34,15 @@ const []Opt OPTS = [
 ];
 
 fn u64, bool parse_count(*u8 s, *u8 kind) {
-    Str t(s);
     isize i = 0;
     bool neg = false;
-    if i < t.n && (t.p[i] == '-' || t.p[i] == '+') {
-        neg = t.p[i] == '-';
-        i += 1;
+    if s[0] == '-' || s[0] == '+' {
+        neg = s[0] == '-';
+        i = 1;
     }
-    if (i >= t.n)
+    u64 v, bool ok = parse_size(&s[i]);
+    if (!ok)
         fail("invalid number of %s: '%s'", kind, s);
-    u64 v = 0;
-    while i < t.n && t.p[i] >= '0' && t.p[i] <= '9' {
-        v = v * 10 + (t.p[i] - '0') as u64;
-        i += 1;
-    }
-    if i < t.n {
-        u64 mult = switch &s[i] {
-        case "b":
-            512
-        case "kB":
-            1000
-        case "K", "KiB":
-            1024
-        case "MB":
-            1000 * 1000
-        case "M", "MiB":
-            1024 * 1024
-        case "GB":
-            1000 * 1000 * 1000
-        case "G", "GiB":
-            1024 * 1024 * 1024
-        default:
-            fail("invalid number of %s: '%s'", kind, s);
-            0
-        };
-        v *= mult;
-    }
     return v, neg;
 }
 

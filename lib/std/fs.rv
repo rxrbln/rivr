@@ -94,6 +94,22 @@ pub fn bool is_dir(*u8 path) {
 pub fn bool is_dots(*u8 name) return name[0] == '.' &&
     (name[1] == 0 || (name[1] == '.' && name[2] == 0));
 
+// final path component after stripping trailing slashes
+pub fn Str base_name(Str s) {
+    isize end = s.n;
+    while (end > 0 && s.p[end - 1] == '/')
+        end -= 1;
+    isize start = end;
+    while (start > 0 && s.p[start - 1] != '/')
+        start -= 1;
+    s.slice(start, end)
+}
+
+pub fn Str base_name(*u8 path) {
+    Str s(path);
+    base_name(s)
+}
+
 // append dir, "/" if needed, and name to out
 pub fn path_join(*String out, *u8 dir, *u8 name) {
     out.append(dir);

@@ -24,9 +24,6 @@ const []Opt OPTS = [
     { 'n', "no-mtab", null, Kind.Flag, { .flag = &o.nomtab }, "don't write to /etc/mtab" },
 ];
 
-const i64 MNT_FORCE = 1;
-const i64 MNT_DETACH = 2;
-
 fn isize main(isize argc, **u8 argv) {
     Args a("umount", "[OPTION]... TARGET...", "Unmount file systems.", &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
