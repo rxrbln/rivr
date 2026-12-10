@@ -47,7 +47,9 @@ struct Sel : ISel {
   bool pic;
   u32 base = 0;  // pic: the function's address, t9 at its entry
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool n64, bool bigEndian, bool rev1, bool rev2, bool p)
-      : ISel(m, fn, out), w64(n64), be(bigEndian), r1(rev1), r2(rev2), pic(p) {}
+      : ISel(m, fn, out), w64(n64), be(bigEndian), r1(rev1), r2(rev2), pic(p) {
+    foldsData = !w64 && !pic;
+  }
   // the address operand of pic addresses and calls
   void addBase(MInst& m) {
     if (!pic)
@@ -124,8 +126,17 @@ struct Sel : ISel {
         put(mI(CVT, d, d, FMT_D | FMT_W << 8));
         return;
       }
+      u32 sym = poolEntry(bits, 8);
+      if (foldsData) {
+        MInst m = mI(LDC1, d, ZERO, 0);
+        m.flags = MF_DATA;
+        m.sym = sym;
+        m.aux = 1;
+        put(m);
+        return;
+      }
       u32 t = newV();
-      la(t, poolEntry(bits, 8));
+      la(t, sym);
       MInst m = mI(LDC1, d, t, 0);
       m.aux = 1;
       put(m);
@@ -162,9 +173,14 @@ struct Sel : ISel {
       return t;
     }
     case ::Op::Global:
+      if (u32 r = dataReg(i))
+        return r;
+      [[fallthrough]];
     case ::Op::Func: {
       u32 t = newV();
       la(t, (u32)i->imm, i->op == ::Op::Func);
+      if (i->op == ::Op::Global)
+        dataDef(i, t);
       return t;
     }
     default: return v(i);
@@ -492,7 +508,8 @@ struct Sel : ISel {
     put(j);
   }
 
-  // base + signed 16-bit displacement; n64 float accesses also base + index
+  // base + signed 16-bit displacement; n64/r2 float accesses also base + index
+  bool dataFold(Inst*, i64, u32) override { return foldsData; }
   bool dispOk(i64 d) override { return fits16(d); }
   bool fpMem = false;
   u32 indexShifts(u32 size) override { return fpMem && (M.features & FT_INDEXED) ? ISel::indexShifts(size) : 0; }
@@ -513,6 +530,10 @@ struct Sel : ISel {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
+    } else if (r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
+      m.r[baseIdx] = ZERO;
+      m.flags = MF_DATA;
+      m.sym = (u32)r.base->imm;
     } else {
       m.r[baseIdx] = reg(r.base);
     }

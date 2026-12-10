@@ -471,7 +471,7 @@ void MIPS::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F;
-      m.flags &= MF_HERE | MF_DBG;
+      m.flags &= MF_HERE | MF_DBG | MF_DATA;
     }
   if (F) {
     // an o32 double register is a pair: the odd one holds the high word
@@ -635,7 +635,7 @@ struct MipsEmitter : Emitter {
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL;
     d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1 || m.op == LWXC1 || m.op == LDXC1;
     d.store = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1 || m.op == SWXC1 || m.op == SDXC1;
-    d.slot = !d.barrier && m.op != P_NOP;
+    d.slot = !d.barrier && m.op != P_NOP && !(m.flags & MF_DATA);
     // FPU arithmetic may trap; loads from the frame cannot
     d.spec = d.slot && !d.store && !(m.op >= FADD && m.op <= TRUNC) && (!d.load || m.r[1] == SP);
   }
@@ -659,6 +659,26 @@ struct MipsEmitter : Emitter {
       uses.push(m.r[0]);
     if (T.pic && (m.op == P_J || isCondBr(m)))
       defs.push(T8);
+  }
+  bool dsBaseAdd(const MInst& m, u32& r, i64& d) override {
+    if (m.op != ADDIU || m.r[0] != m.r[1] || !fits16(m.imm))
+      return false;
+    r = m.r[0];
+    d = m.imm;
+    return true;
+  }
+  bool dsAdjMem(MInst& m, u32 r, i64 d) override {
+    if ((m.flags & MF_DATA) || m.index)
+      return false;
+    bool ld = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1;
+    bool st = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1;
+    if (!ld && !st)
+      return false;
+    u32 base = st ? m.r[0] : m.r[1];
+    if (base != r || (st && m.r[1] == r) || !fits16(m.imm + d))
+      return false;
+    m.imm += d;
+    return true;
   }
   u32 hazard(const MInst* a, const MInst* b) override { return T.hazard(a, b); }
   u32 hazardWindow() override { return HAZARD_WINDOW; }
@@ -715,8 +735,16 @@ struct MipsEmitter : Emitter {
   u32 longWords() { return T.pic ? 8 : w64 ? 8
                                            : 4; }
   void addu(u32 d, u32 a, u32 b) { b32(rtype(a, b, d, 0, w64 ? 0x2d : 0x21)); }
-  // base + offset, through at beyond 16 bits
-  void mem(u32 op, u32 rt, u32 base, i64 off) {
+  // base + offset, through at beyond 16 bits; MF_DATA: lui + lo16(sym + off)
+  void mem(u32 op, u32 rt, u32 base, const MInst& m) {
+    if (m.flags & MF_DATA) {
+      u32 t = m.op >= LB && m.op <= LD ? rt : AT;
+      reloc(REL_ABS, RS_DATA, m.sym, m.imm);
+      b32(itype(15, 0, t, 0));
+      b32(itype(op, t, rt, 0));
+      return;
+    }
+    i64 off = m.imm;
     if (fits16(off)) {
       b32(itype(op, base, rt, off));
       return;
@@ -795,21 +823,21 @@ struct MipsEmitter : Emitter {
     case DIVU: b32(rtype(b, gpr(m.r[3]), 0, 0, 0x18 + (m.op - MULT) + (w64 && !m.aux ? 4 : 0))); break;
     case MFHI: b32(rtype(0, 0, d, 0, 0x10)); break;
     case MFLO: b32(rtype(0, 0, d, 0, 0x12)); break;
-    case LB: mem(32, d, a, im); break;
-    case LBU: mem(36, d, a, im); break;
-    case LH: mem(33, d, a, im); break;
-    case LHU: mem(37, d, a, im); break;
-    case LW: mem(35, d, a, im); break;
-    case LWU: mem(39, d, a, im); break;
-    case LD: mem(55, d, a, im); break;
-    case SB: mem(40, a, d, im); break;
-    case SH: mem(41, a, d, im); break;
-    case SW: mem(43, a, d, im); break;
-    case SD: mem(63, a, d, im); break;
-    case LWC1: mem(49, fpr(m.r[0]), a, im); break;
-    case LDC1: mem(53, fpr(m.r[0]), a, im); break;
-    case SWC1: mem(57, fpr(m.r[1]), d, im); break;
-    case SDC1: mem(61, fpr(m.r[1]), d, im); break;
+    case LB: mem(32, d, a, m); break;
+    case LBU: mem(36, d, a, m); break;
+    case LH: mem(33, d, a, m); break;
+    case LHU: mem(37, d, a, m); break;
+    case LW: mem(35, d, a, m); break;
+    case LWU: mem(39, d, a, m); break;
+    case LD: mem(55, d, a, m); break;
+    case SB: mem(40, a, d, m); break;
+    case SH: mem(41, a, d, m); break;
+    case SW: mem(43, a, d, m); break;
+    case SD: mem(63, a, d, m); break;
+    case LWC1: mem(49, fpr(m.r[0]), a, m); break;
+    case LDC1: mem(53, fpr(m.r[0]), a, m); break;
+    case SWC1: mem(57, fpr(m.r[1]), d, m); break;
+    case SDC1: mem(61, fpr(m.r[1]), d, m); break;
     // lwxc1 fd, index(base) 0, ldxc1 1, swxc1 fs 8, sdxc1 9
     case LWXC1:
     case LDXC1: b32(cop1x(a, b, 0, fpr(m.r[0]), m.op - LWXC1)); break;
@@ -884,7 +912,7 @@ struct MipsEmitter : Emitter {
     case MOVZ: b32(rtype(a, b, d, 0, 0x0a)); break;
     case FMOVN: b32(cop1(fmt, b, fpr(m.r[1]), fpr(m.r[0]), 0x13)); break;
     case MOVT: b32(rtype(a, 1, d, 0, 0x01)); break;
-    case PREF: mem(51, m.aux, d, im); break;
+    case PREF: mem(51, m.aux, d, m); break;
     // errors come back as a positive errno with a3 set: -errno like elsewhere
     case SYSCALL:
       b32(0x0000000c);

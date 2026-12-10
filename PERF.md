@@ -969,37 +969,38 @@ MIPS II; `--cpu mips32` / `+r1` adds `mul`, `clz`, `movz`/`movn`/`movf`/`movt`,
 
 | benchmark | rivr `mips32` | rivr `mips32r2` | gcc `-O2` | gcc `-O3` native | `mips32r2` vs gcc `-O2` |
 |---|---:|---:|---:|---:|---:|
-| SHA-256 (MB/s) | 17.1 | 19.7 (blocks 19.5) | 15.3 | — | 1.29x |
-| Dhrystone (DMIPS) | 5261 | 5309 | 1652 | — | 3.21x |
-| UTF-8 ascii / count / lead (MB/s) | 113 / 250 / 101 | 114 / 241 / 101 | 116 / 116 / 89 | 116 / 116 / 183 | 0.98x / 2.08x / 1.13x |
-| UTF-8 latin1 / valid-a / valid-m (MB/s) | 119 / 113 / 60 | 121 / 116 / 60 | 99 / 116 / 65 | 100 / 116 / 68 | 1.22x / 1.00x / 0.92x |
-| Adler-32 bytes / sums (MB/s) | 238 / 143 | 216 / 170 | 144 / 116 | 144 / 116 | 1.50x / 1.47x |
+| SHA-256 (MB/s) | 17.1 | 19.7 (blocks 19.5) | 15.5 | — | 1.27x |
+| Dhrystone (DMIPS) | 5261 | 5421 | 1652 | — | 3.28x |
+| UTF-8 ascii / count / lead (MB/s) | 113 / 250 / 101 | 113 / 243 / 101 | 116 / 116 / 89 | 116 / 116 / 183 | 0.97x / 2.09x / 1.13x |
+| UTF-8 latin1 / valid-a / valid-m (MB/s) | 119 / 113 / 60 | 121 / 115 / 59 | 99 / 116 / 65 | 100 / 116 / 68 | 1.22x / 0.99x / 0.91x |
+| Adler-32 bytes / sums (MB/s) | 238 / 143 | 227 / 168 | 144 / 116 | 144 / 116 | 1.58x / 1.45x |
 | image rgba-y / planar-y / ycbcr (Mpixel/s) | 33 / 31 / 19 | 41 / 39 / 22 | 36 / 36 / 19 | 36 / 36 / 19 | 1.14x / 1.08x / 1.16x |
-| image blend / adds / thresh (Mpixel/s) | 38 / 66 / 95 | 38 / 66 / 93 | 37 / 56 / 94 | 37 / 56 / 93 | 1.03x / 1.18x / 0.99x |
+| image blend / adds / thresh (Mpixel/s) | 38 / 66 / 95 | 38 / 65 / 92 | 37 / 56 / 94 | 37 / 56 / 93 | 1.03x / 1.16x / 0.98x |
 | image blur / sobel (Mpixel/s) | 21 / 25 | 33 / 25 | 36 / 27 | 38 / 26 | 0.92x / 0.93x |
-| LINPACK 100 / 100-u (MFLOPS) | 53 / 53 | 51 / 50 | 51 / 53 | 51 / 53 | 1.00x / 0.94x |
+| LINPACK 100 / 100-u (MFLOPS) | 53 / 53 | 52 / 51 | 51 / 53 | 51 / 53 | 1.02x / 0.96x |
 | LINPACK 500 / 500-u (MFLOPS) | 48 / 48 | 47 / 47 | 45 / 46 | 45 / 46 | 1.04x / 1.02x |
 | SciMark composite (MFLOPS) | 51 | 51 | 47 | 47 | 1.09x |
-| SciMark FFT / SOR / MC / sparse / LU | 41 / 85 / 35 / 44 / 52 | 39 / 85 / 34 / 45 / 51 | 38 / 78 / 29 / 41 / 48 | 38 / 81 / 28 / 41 / 48 | |
-| CoreMark workloads (iter/s) | 2466 | 2458 | 2543 | 2568 | 0.97x |
-| Richards (ms, C++ `-O2`, lower is better) | 623.2 | 623.2 | 528.1 | 526.0 | 0.85x |
+| SciMark FFT / SOR / MC / sparse / LU | 41 / 85 / 35 / 44 / 52 | 39 / 84 / 34 / 45 / 50 | 38 / 78 / 29 / 41 / 48 | 38 / 81 / 28 / 41 / 48 | |
+| CoreMark workloads (iter/s) | 2466 | 2454 | 2543 | 2568 | 0.97x |
+| Richards (ms, C++ `-O2`, lower is better) | 623.2 | 620.2 | 528.1 | 526.0 | 0.85x |
 | nn16 mv / mm / relu / gelu / softmax | 36 / 39 / 29 / 2 / 2 | 38 / 40 / 29 / 2 / 2 | n/a (no `_Float16`) | — | — |
 
 Enabling the full MIPS32r1/r2 instruction set (`mul`, `clz`, `movz`/`movn`,
 `movf`/`movt`, `ext`/`ins`, FP `madd`/`msub`, indexed FP loads, and removing
 MIPS II FPU hazard `nop`s), adding the 24K-class `m32` cost table (`mulDigits = 2`
-for pipelined 3-register `mul`), breaking in-loop anti-dependences in
-`codegen/regalloc.cc` for scheduled in-order targets, and filling non-likely
-conditional branch delay slots (`FILL_TARGET | FILL_ALWAYS`) over the earlier
-`+r2` baseline (`e9513e9`): SHA-256 17.8 to **19.7 MB/s** (+10.7%, 1.29x gcc),
-UTF-8 count 160 to **241 MB/s** (+50.6%, 2.08x gcc), Adler-32 sums 81 to
-**170 MB/s** (+109.9%, 1.47x gcc), image rgba-y 32 to **41** (1.14x gcc),
-planar-y 27 to **39** (+44.4%, 1.08x gcc), ycbcr 13 to **22** (+69.2%, 1.16x
-gcc), blend 28 to **38** (+35.7%, 1.03x gcc), blur 20 to **33** (+65.0%,
-0.92x gcc), sobel 19 to **25** (+31.6%, 0.93x gcc), SciMark composite 47 to
-**51 MFLOPS** (+8.5%, 1.09x gcc), CoreMark 2155 to **2458 iter/s** (+14.1%,
-0.97x gcc). Remaining gap on Richards is unfolded global `%lo(sym)` offsets
-(`lui`+`addiu`+`lw 0($r)`) and unfilled branch delay slots.
+for pipelined 3-register `mul`), folding o32 global `%lo(sym)` offsets
+(`MF_DATA`), breaking in-loop anti-dependences in `codegen/regalloc.cc` for
+scheduled in-order targets, and filling delay slots (`FILL_TARGET | FILL_ALWAYS`
+and base-`addiu` displacement adjustment in `codegen/delay.cc`) over the earlier
+`+r2` baseline (`e9513e9`): SHA-256 17.8 to **19.7 MB/s** (+10.7%, 1.27x gcc),
+Dhrystone 5203 to **5421 DMIPS** (+4.2%, 3.28x gcc), UTF-8 count 160 to
+**243 MB/s** (+51.9%, 2.09x gcc), Adler-32 sums 81 to **168 MB/s** (+107.4%,
+1.45x gcc), image rgba-y 32 to **41** (1.14x gcc), planar-y 27 to **39**
+(+44.4%, 1.08x gcc), ycbcr 13 to **22** (+69.2%, 1.16x gcc), blend 28 to **38**
+(+35.7%, 1.03x gcc), blur 20 to **33** (+65.0%, 0.92x gcc), sobel 19 to **25**
+(+31.6%, 0.93x gcc), SciMark composite 47 to **51 MFLOPS** (+8.5%, 1.09x gcc),
+CoreMark 2155 to **2454 iter/s** (+13.9%, 0.97x gcc), Richards 633.5 to
+**620.2 ms** (0.85x gcc).
 
 ### i386
 

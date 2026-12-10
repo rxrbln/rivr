@@ -285,14 +285,16 @@ struct Filler {
     Vec<MInst>& in = f.blocks[b].insts;
     Vec<u32> eu, ed;
     e.dsEarly(in[k], eu, ed);
-    RegSet yu, yd, early;
+    RegSet yu, yd, early, edSet, addSet;
+    i64 addOff[NPHYS] = {};
     for (u32 r : eu)
       early.set(r);
     for (u32 r : ed) {
       early.set(r);
+      edSet.set(r);
       yd.set(r);
     }
-    bool ymem = false, ycfi = false;
+    bool yload = false, ystore = false, ycfi = false;
     for (u32 i = k; i-- > 0;) {
       const MInst& x = in[i];
       if (x.flags & MF_DBG)
@@ -300,13 +302,22 @@ struct Filler {
       if (x.op == OP_TABLE || transfer(x) || inSlot(b, i))
         return false;
       info(x, xi);
-      bool dep = (xi.load || xi.store) && ymem;
+      bool dep = (xi.load && ystore) || (xi.store && (yload || ystore));
       for (u32 r : xi.defs)
         dep |= isLive(yu, r) || isLive(yd, r) || isLive(early, r);
-      for (u32 r : xi.uses)
-        dep |= isLive(yd, r);
-      if (!dep && xi.slot && cfiOK(x, in[k], ycfi) && bytes(x) == e.slotBytes() && hazardFree(b, i, k)) {
-        MInst m = x;
+      u32 adjR = NPHYS;
+      for (u32 r : xi.uses) {
+        if (!isLive(yd, r))
+          continue;
+        if ((xi.load || xi.store) && addSet.has(r) && adjR == NPHYS)
+          adjR = r;
+        else
+          dep = true;
+      }
+      MInst m = x;
+      if (!dep && adjR < NPHYS && !e.dsAdjMem(m, adjR, -addOff[adjR]))
+        dep = true;
+      if (!dep && xi.slot && cfiOK(x, in[k], ycfi) && bytes(m) == e.slotBytes() && hazardFree(b, i, k)) {
         MInst& br = in[k];
         u8 a = br.cfi & CFI_AFTER;
         if (a & ~CFI_RESTATE) {
@@ -335,11 +346,22 @@ struct Filler {
           in.insert(k + 1 + j, dbg[j]);
         return true;
       }
+      u32 ar = 0;
+      i64 ad = 0;
+      if (e.dsBaseAdd(x, ar, ad) && ar < NPHYS && !isLive(yd, ar) && !edSet.has(ar)) {
+        addSet.set(ar);
+        addOff[ar] = ad;
+      } else {
+        for (u32 r : xi.defs)
+          if (r < NPHYS)
+            addSet.clr(r);
+      }
       for (u32 r : xi.uses)
         yu.set(r);
       for (u32 r : xi.defs)
         yd.set(r);
-      ymem |= xi.load || xi.store;
+      yload |= xi.load;
+      ystore |= xi.store;
       ycfi |= x.cfi != 0;
     }
     return false;
