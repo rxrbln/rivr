@@ -151,7 +151,8 @@ struct Mem {
 struct Cpu {
   Mem mem;
   uint32_t R[8] = {};
-  uint32_t P[8] = {};  // P[6] = FP, P[7] = SP
+  uint32_t P[8] = {};  // P0-P5, SP, FP (register group 1, table C-4)
+  static constexpr uint32_t SPR = 6, FPR = 7;
   uint32_t I[4] = {}, M[4] = {}, B[4] = {}, L[4] = {};
   uint32_t A0X = 0, A0W = 0, A1X = 0, A1W = 0;
   uint32_t ASTAT = 0, RETS = 0;
@@ -172,7 +173,7 @@ struct Cpu {
       if (tracePC[i])
         fprintf(stderr, "  pc=0x%08x op=0x%08x\n", tracePC[i], traceOp[i]);
     }
-    fprintf(stderr, "  SP=0x%08x RETS=0x%08x R0=0x%08x P0=0x%08x\n", P[7], RETS, R[0], P[0]);
+    fprintf(stderr, "  SP=0x%08x RETS=0x%08x R0=0x%08x P0=0x%08x\n", P[SPR], RETS, R[0], P[0]);
   }
 
   uint32_t getAll(uint32_t grp, uint32_t reg) const {
@@ -245,6 +246,18 @@ struct Cpu {
       }
       break;
     }
+  }
+
+  // a 16- or 32-bit access must be aligned: the hardware raises the misaligned
+  // data access exception (EXCAUSE 0x24)
+  bool misaligned(uint32_t addr, uint32_t size, uint32_t instPC) {
+    if (!(addr & (size - 1)))
+      return false;
+    fprintf(stderr, "bfinrun: misaligned %u-byte access of 0x%08x at 0x%08x\n", size, addr, instPC);
+    dumpTrace();
+    halted = true;
+    exitCode = 127;
+    return true;
   }
 
   static int32_t sext(uint32_t v, unsigned bits) {
@@ -543,76 +556,68 @@ struct Cpu {
   }
 
   void exec32(uint16_t hw1, uint16_t hw0, uint32_t instPC, uint32_t& nextPC) {
-    // DSP32 (0xC000..0xCFFF)
-    if ((hw1 & 0xF000) == 0xC000) {
-      uint32_t grp = (hw1 >> 9) & 3;
-      if (grp == 2) {
-        // DSP32ALU
-        uint32_t aopcde = (hw1 >> 3) & 0x1F;
-        uint32_t aop = (hw1 >> 1) & 3;
-        uint32_t s = hw1 & 1;
-        uint32_t dst0 = (hw0 >> 9) & 7;
-        uint32_t src0 = (hw0 >> 3) & 7;
-        uint32_t src1 = hw0 & 7;
-        int16_t a0 = (int16_t)(R[src0] & 0xFFFF), a1 = (int16_t)(R[src0] >> 16);
-        int16_t b0 = (int16_t)(R[src1] & 0xFFFF), b1 = (int16_t)(R[src1] >> 16);
-        auto sat16 = [](int32_t v) -> int16_t {
-          if (v > 32767)
-            return 32767;
-          if (v < -32768)
-            return -32768;
-          return (int16_t)v;
-        };
-        if (aopcde == 0) {
-          // +|+, +|-, -|+, -|-
-          int32_t r1 = (aop & 2) ? (int32_t)a1 - b1 : (int32_t)a1 + b1;
-          int32_t r0 = (aop & 1) ? (int32_t)a0 - b0 : (int32_t)a0 + b0;
-          uint16_t lo = (uint16_t)(s ? sat16(r0) : (int16_t)r0);
-          uint16_t hi = (uint16_t)(s ? sat16(r1) : (int16_t)r1);
-          R[dst0] = ((uint32_t)hi << 16) | lo;
-          return;
-        }
-        if (aopcde == 6 && aop == 0) {
-          // MAX (V)
-          uint16_t lo = (uint16_t)(a0 > b0 ? a0 : b0);
-          uint16_t hi = (uint16_t)(a1 > b1 ? a1 : b1);
-          R[dst0] = ((uint32_t)hi << 16) | lo;
-          return;
-        }
-        if (aopcde == 7 && aop == 0) {
-          // MIN (V)
-          uint16_t lo = (uint16_t)(a0 < b0 ? a0 : b0);
-          uint16_t hi = (uint16_t)(a1 < b1 ? a1 : b1);
-          R[dst0] = ((uint32_t)hi << 16) | lo;
-          return;
-        }
-        if (aopcde == 8 && aop == 0) {
-          // ABS (V)
-          uint16_t lo = (uint16_t)(a0 < 0 ? (a0 == -32768 ? 32767 : -a0) : a0);
-          uint16_t hi = (uint16_t)(a1 < 0 ? (a1 == -32768 ? 32767 : -a1) : a1);
-          R[dst0] = ((uint32_t)hi << 16) | lo;
-          return;
-        }
-        if (aopcde == 12) {
-          // PACK
-          uint16_t hi = (aop & 2) ? (uint16_t)(R[src0] >> 16) : (uint16_t)(R[src0] & 0xFFFF);
-          uint16_t lo = (aop & 1) ? (uint16_t)(R[src1] >> 16) : (uint16_t)(R[src1] & 0xFFFF);
-          R[dst0] = ((uint32_t)hi << 16) | lo;
-          return;
-        }
+    // dsp32alu (0xC400): 1100 M10x xxHL aopcde(5); aop(2) s x dst0 dst1 src0 src1
+    if ((hw1 & 0xF600) == 0xC400) {
+      uint32_t aopcde = hw1 & 0x1F;
+      uint32_t aop = hw0 >> 14;
+      uint32_t s = (hw0 >> 13) & 1, x = (hw0 >> 12) & 1;
+      uint32_t dst0 = (hw0 >> 9) & 7;
+      uint32_t src0 = (hw0 >> 3) & 7;
+      uint32_t src1 = hw0 & 7;
+      int16_t a0 = (int16_t)(R[src0] & 0xFFFF), a1 = (int16_t)(R[src0] >> 16);
+      int16_t b0 = (int16_t)(R[src1] & 0xFFFF), b1 = (int16_t)(R[src1] >> 16);
+      auto sat16 = [](int32_t v) -> int16_t {
+        if (v > 32767)
+          return 32767;
+        if (v < -32768)
+          return -32768;
+        return (int16_t)v;
+      };
+      if (aopcde == 0 && !x) {
+        // +|+, +|-, -|+, -|-: the high halves' operation first
+        int32_t r1 = (aop & 2) ? (int32_t)a1 - b1 : (int32_t)a1 + b1;
+        int32_t r0 = (aop & 1) ? (int32_t)a0 - b0 : (int32_t)a0 + b0;
+        uint16_t lo = (uint16_t)(s ? sat16(r0) : (int16_t)r0);
+        uint16_t hi = (uint16_t)(s ? sat16(r1) : (int16_t)r1);
+        R[dst0] = ((uint32_t)hi << 16) | lo;
+        return;
       }
+      if (aopcde == 6 && aop < 3 && !s && !x) {
+        // MAX (V), MIN (V), ABS (V) (saturating)
+        auto f = [&](int16_t a, int16_t b) -> uint16_t {
+          if (aop == 0)
+            return (uint16_t)(a > b ? a : b);
+          if (aop == 1)
+            return (uint16_t)(a < b ? a : b);
+          return (uint16_t)(a < 0 ? (a == -32768 ? 32767 : -a) : a);
+        };
+        R[dst0] = ((uint32_t)f(a1, b1) << 16) | f(a0, b0);
+        return;
+      }
+    }
+    // dsp32shift (0xC600): PACK (sopcde 4): the high half from the low field's
+    // register, its half by sop bit 1, the low half's by sop bit 0
+    if ((hw1 & 0xF780) == 0xC600 && (hw1 & 0x1F) == 4) {
+      uint32_t sop = hw0 >> 14;
+      uint32_t hs = R[hw0 & 7], ls = R[(hw0 >> 3) & 7];
+      uint16_t hi = (uint16_t)((sop & 2) ? hs >> 16 : hs);
+      uint16_t lo = (uint16_t)((sop & 1) ? ls >> 16 : ls);
+      R[(hw0 >> 9) & 7] = ((uint32_t)hi << 16) | lo;
+      return;
+    }
+    if ((hw1 & 0xF000) == 0xC000) {
       fprintf(stderr, "bfinrun: unimplemented DSP32 %04x %04x at 0x%08x\n", hw1, hw0, instPC);
       halted = true;
       exitCode = 127;
       return;
     }
 
-    // LSETUP (0xE080..0xE0BF)
-    if ((hw1 & 0xFFC0) == 0xE080) {
-      uint32_t rop = (hw1 >> 4) & 3;
+    // LSETUP (0xE080..0xE0FF): 1110 0000 1 rop(2) c soffset(4); reg(4) eoffset(10)
+    if ((hw1 & 0xFF80) == 0xE080) {
+      uint32_t rop = (hw1 >> 5) & 3;
+      uint32_t c = (hw1 >> 4) & 1;
       uint32_t soff = hw1 & 0xF;
-      uint32_t c = (hw0 >> 14) & 1;
-      uint32_t reg = (hw0 >> 10) & 7;
+      uint32_t reg = (hw0 >> 12) & 7;
       uint32_t eoff = hw0 & 0x3FF;
       LT[c] = instPC + (soff << 1);
       LB[c] = instPC + (eoff << 1);
@@ -623,14 +628,14 @@ struct Cpu {
       return;
     }
 
-    // LDIMMhalf (0xE100..0xE17F)
-    if ((hw1 & 0xFF80) == 0xE100) {
-      uint32_t Z = (hw1 >> 6) & 1;
-      uint32_t H = (hw1 >> 5) & 1;
-      uint32_t S = (hw1 >> 4) & 1;
-      uint32_t grp = (hw1 >> 3) & 1;
+    // LDIMMhalf (0xE100..0xE1FF): 1110 0001 Z H S grp(2) reg(3)
+    if ((hw1 & 0xFF00) == 0xE100) {
+      uint32_t Z = (hw1 >> 7) & 1;
+      uint32_t H = (hw1 >> 6) & 1;
+      uint32_t S = (hw1 >> 5) & 1;
+      uint32_t grp = (hw1 >> 3) & 3;
       uint32_t reg = hw1 & 7;
-      uint32_t& dst = grp ? P[reg] : R[reg];
+      uint32_t dst = getAll(grp, reg);
       if (Z)
         dst = (uint32_t)hw0;
       else if (S)
@@ -639,6 +644,7 @@ struct Cpu {
         dst = (dst & 0x0000FFFFu) | ((uint32_t)hw0 << 16);
       else
         dst = (dst & 0xFFFF0000u) | (uint32_t)hw0;
+      setAll(grp, reg, dst);
       return;
     }
 
@@ -659,7 +665,10 @@ struct Cpu {
       uint32_t sz = (hw1 >> 6) & 3;
       uint32_t ptr = (hw1 >> 3) & 7;
       uint32_t reg = hw1 & 7;
-      uint32_t addr = P[ptr] + (uint32_t)(int32_t)(int16_t)hw0;
+      // the offset in units of the access size
+      uint32_t addr = P[ptr] + ((uint32_t)(int32_t)(int16_t)hw0 << (2 - sz));
+      if (misaligned(addr, 4u >> sz, instPC))
+        return;
       if (W) {
         if (sz == 0)
           mem.w32(addr, Z ? P[reg] : R[reg]);
@@ -684,20 +693,20 @@ struct Cpu {
 
     // LINK / UNLINK (0xE800 / 0xE801)
     if (hw1 == 0xE800) {
-      P[7] -= 4;
-      mem.w32(P[7], RETS);
-      P[7] -= 4;
-      mem.w32(P[7], P[6]);
-      P[6] = P[7];
-      P[7] -= (uint32_t)hw0 << 2;
+      P[SPR] -= 4;
+      mem.w32(P[SPR], RETS);
+      P[SPR] -= 4;
+      mem.w32(P[SPR], P[FPR]);
+      P[FPR] = P[SPR];
+      P[SPR] -= (uint32_t)hw0 << 2;
       return;
     }
     if (hw1 == 0xE801) {
-      P[7] = P[6];
-      P[6] = mem.r32(P[7]);
-      P[7] += 4;
-      RETS = mem.r32(P[7]);
-      P[7] += 4;
+      P[SPR] = P[FPR];
+      P[FPR] = mem.r32(P[SPR]);
+      P[SPR] += 4;
+      RETS = mem.r32(P[SPR]);
+      P[SPR] += 4;
       return;
     }
 
@@ -740,16 +749,18 @@ struct Cpu {
         uint32_t W = (op >> 6) & 1;
         uint32_t grp = (op >> 3) & 7;
         uint32_t reg = op & 7;
+        if (!W && grp < 2)
+          break;  // no pop of a data or pointer register (they load with [SP++])
         if (W) {
-          P[7] -= 4;
-          mem.w32(P[7], getAll(grp, reg));
+          P[SPR] -= 4;
+          mem.w32(P[SPR], getAll(grp, reg));
         } else {
-          setAll(grp, reg, mem.r32(P[7]));
-          P[7] += 4;
+          setAll(grp, reg, mem.r32(P[SPR]));
+          P[SPR] += 4;
         }
         return;
       }
-      // CC2dreg (0x0200..0x0210)
+      // CC2dreg (0x0200..0x0218)
       if ((op & 0xFFF8) == 0x0200) {
         R[op & 7] = CC & 1u;
         return;
@@ -758,7 +769,7 @@ struct Cpu {
         CC = R[op & 7] != 0 ? 1u : 0u;
         return;
       }
-      if (op == 0x0210) {
+      if (op == 0x0218) {
         CC ^= 1u;
         return;
       }
@@ -772,24 +783,24 @@ struct Cpu {
         if (W) {
           if (D)
             for (int r = 7; r >= (int)dr; r--) {
-              P[7] -= 4;
-              mem.w32(P[7], R[r]);
+              P[SPR] -= 4;
+              mem.w32(P[SPR], R[r]);
             }
           if (Pf)
             for (int p = 5; p >= (int)pr; p--) {
-              P[7] -= 4;
-              mem.w32(P[7], P[p]);
+              P[SPR] -= 4;
+              mem.w32(P[SPR], P[p]);
             }
         } else {
           if (Pf)
             for (uint32_t p = pr; p <= 5; p++) {
-              P[p] = mem.r32(P[7]);
-              P[7] += 4;
+              P[p] = mem.r32(P[SPR]);
+              P[SPR] += 4;
             }
           if (D)
             for (uint32_t r = dr; r <= 7; r++) {
-              R[r] = mem.r32(P[7]);
-              P[7] += 4;
+              R[r] = mem.r32(P[SPR]);
+              P[SPR] += 4;
             }
         }
         return;
@@ -861,7 +872,7 @@ struct Cpu {
         uint32_t opc = (op >> 6) & 0xF;
         uint32_t src = (op >> 3) & 7;
         uint32_t dst = op & 7;
-        uint32_t sh = R[src] & 0x3F;
+        uint32_t sh = R[src];  // the entire 32 bits are the magnitude
         switch (opc) {
         case 0: R[dst] = sh >= 32 ? ((int32_t)R[dst] < 0 ? 0xFFFFFFFFu : 0u) : (uint32_t)((int32_t)R[dst] >> sh); return;
         case 1: R[dst] = sh >= 32 ? 0u : (R[dst] >> sh); return;
@@ -937,13 +948,18 @@ struct Cpu {
       return;
     }
     case 9: {  // LDST
-      uint32_t aop = (op >> 10) & 3;
+      // 1001 sz(2) W aop(2) Z ptr reg; sz 3 is the index register forms
+      uint32_t sz = (op >> 10) & 3;
       uint32_t W = (op >> 9) & 1;
-      uint32_t sz = (op >> 7) & 3;
+      uint32_t aop = (op >> 7) & 3;
+      if (sz == 3 || aop == 3)
+        break;
       uint32_t Z = (op >> 6) & 1;
       uint32_t ptr = (op >> 3) & 7;
       uint32_t reg = op & 7;
       uint32_t addr = P[ptr];
+      if (misaligned(addr, 4u >> sz, instPC))
+        return;
       uint32_t step = sz == 0 ? 4 : sz == 1 ? 2
                                             : 1;
       if (W) {
@@ -978,7 +994,7 @@ struct Cpu {
         uint32_t W = (op >> 9) & 1;
         uint32_t off5 = (op >> 4) & 31;
         uint32_t reg4 = op & 15;
-        uint32_t addr = P[6] - ((32u - off5) << 2);
+        uint32_t addr = P[FPR] - ((32u - off5) << 2);
         if (W)
           mem.w32(addr, reg4 < 8 ? R[reg4] : P[reg4 - 8]);
         else if (reg4 < 8)
@@ -993,6 +1009,9 @@ struct Cpu {
       uint32_t u4 = (op >> 6) & 15;
       uint32_t ptr = (op >> 3) & 7;
       uint32_t reg = op & 7;
+      bool half = opc == 1 || opc == 2;
+      if (misaligned(P[ptr] + (u4 << (half ? 1 : 2)), half ? 2 : 4, instPC))
+        return;
       if (W) {
         if (opc == 0)
           mem.w32(P[ptr] + (u4 << 2), R[reg]);
@@ -1147,7 +1166,7 @@ int main(int argc, char** argv) {
   cpu.mem.w32(sp, (uint32_t)gargc);
   free(argAddrs);
 
-  cpu.P[7] = sp;  // SP
+  cpu.P[Cpu::SPR] = sp;  // SP
   cpu.PC = eh.e_entry;
   cpu.run();
   return cpu.exitCode;

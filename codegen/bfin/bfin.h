@@ -6,7 +6,8 @@
 
 namespace bfin {
 
-// Data registers R0-R7 (RC_INT), pointer registers P0-P5, FP (P6), SP (P7) (RC_ADDR).
+// Data registers R0-R7 (RC_INT), pointer registers P0-P5, SP and FP (RC_ADDR):
+// register groups 0 and 1 of the Programming Reference's table C-4.
 enum Reg : u32 {
   R0 = 0,
   R1 = 1,
@@ -22,8 +23,8 @@ enum Reg : u32 {
   P3 = 11,
   P4 = 12,
   P5 = 13,
-  FP = 14,
-  SP = 15,
+  SP = 14,
+  FP = 15,
 };
 constexpr u32 NFILE = 8;
 constexpr u32 DWARF_RETS = 37;
@@ -43,13 +44,14 @@ enum CcOp : u8 {
   CC_LEU = 4,  // a <= b (unsigned)
 };
 
-// Relocations (matching Blackfin ELF32 psABI)
+// Relocations; the ELF types are those of Analog Devices' assembler (easmblkfn)
 enum RelKind : u16 {
-  RK_PCREL24 = 1,  // CALL / JUMP.L (R_BFIN_PCREL24 = 13)
-  RK_LUIMM16 = 2,  // reg.L = sym (R_BFIN_LUIMM16 = 16)
-  RK_HUIMM16 = 3,  // reg.H = sym (R_BFIN_HUIMM16 = 17)
-  RK_ABS32 = 4,    // 32-bit absolute word (R_BFIN_RIMM16/BYTE4_DATA = 32)
+  RK_PCREL24 = 1,  // CALL (R_BFIN_PCREL24 = 0x0a)
+  RK_LUIMM16 = 2,  // reg.L = sym (R_BFIN_LUIMM16 = 0x06)
+  RK_HUIMM16 = 3,  // reg.H = sym (R_BFIN_HUIMM16 = 0x07)
+  RK_ABS32 = 4,    // 32-bit absolute word (R_BFIN_BYTE4_DATA = 0x12)
 };
+constexpr u32 ELF_PCREL24 = 0x0a, ELF_LUIMM16 = 0x06, ELF_HUIMM16 = 0x07, ELF_BYTE4_DATA = 0x12;
 
 enum Op : u16 {
   // 3-address ALU (Rdst = Rsrc0 op Rsrc1)
@@ -98,7 +100,7 @@ enum Op : u16 {
   CALLR,  // CALL (Preg); aux = arg reg mask
   EXCPT,  // EXCPT 0 (syscall); aux = arg count
   // Hardware loop (FT_CLOOP)
-  LC0_SET,  // LC0 = Rsrc (+ LSETUP when aux = 1, sym = loop end block)
+  LC0_SET,  // LC0 = Psrc; LSETUP (...) LC0 = Psrc when aux = 1 (sym = loop end block)
   LC0_BR,   // branch to sym while LC0 > 0 (0 bytes when aux = 1)
   // Memory loads (r[0] = dst, r[1] = base Preg; imm = byte offset)
   LD8U,

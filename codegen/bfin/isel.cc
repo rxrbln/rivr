@@ -611,7 +611,7 @@ struct Sel : ISel {
     case ::Op::CountSet: {
       MInst m = mP(LC0_SET);
       m.nu = 1;
-      m.r[0] = toR(a);
+      m.r[0] = toP(a);
       put(m);
       break;
     }
