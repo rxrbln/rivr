@@ -178,16 +178,14 @@ fn isize main(isize argc, **u8 argv) {
             }
             if a[1] == '-' {
                 Str s(a);
-                Str sep_pre("--separator=");
-                Str fmt_pre("--format=");
                 if s.eq_c("--equal-width") {
                     equal_width = true;
-                } else if s.starts_with(sep_pre) {
+                } else if s.starts_with(Str("--separator=")) {
                     sep = &a[12];
                 } else if s.eq_c("--separator") && i + 1 < argc {
                     i += 1;
                     sep = argv[i];
-                } else if s.starts_with(fmt_pre) {
+                } else if s.starts_with(Str("--format=")) {
                     fmt = &a[9];
                 } else if s.eq_c("--format") && i + 1 < argc {
                     i += 1;

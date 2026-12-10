@@ -84,13 +84,16 @@ fn *u8 dhcp_msg_name(u8 t) {
 }
 
 fn i32 hex_digit(u8 c) {
-    if (c >= '0' && c <= '9')
-        return (c - '0') as i32;
-    if (c >= 'a' && c <= 'f')
-        return (c - 'a' + 10) as i32;
-    if (c >= 'A' && c <= 'F')
-        return (c - 'A' + 10) as i32;
-    -1
+    switch c {
+    case '0'..'9':
+        (c - '0') as i32
+    case 'a'..'f':
+        (c - 'a' + 10) as i32
+    case 'A'..'F':
+        (c - 'A' + 10) as i32
+    default:
+        -1
+    }
 }
 
 fn bool parse_mac(Str s, *u8 out) {
@@ -123,8 +126,7 @@ fn bool read_iface_mac(*u8 iface, *u8 out) {
     close(fd);
     if (r <= 0)
         return false;
-    Str s(&buf[0], r as isize);
-    parse_mac(s, out)
+    parse_mac(Str(&buf[0], r as isize), out)
 }
 
 fn isize build_dhcp_packet(*u8 buf, isize cap, u8 msg_type, u32 xid, *u8 mac, bool broadcast,

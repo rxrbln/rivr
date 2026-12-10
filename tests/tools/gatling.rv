@@ -182,13 +182,16 @@ fn conn_destroy(*Conn c) {
 }
 
 fn i32 hex_val(u8 c) {
-    if (c >= '0' && c <= '9')
-        return (c - '0') as i32;
-    if (c >= 'a' && c <= 'f')
-        return (c - 'a' + 10) as i32;
-    if (c >= 'A' && c <= 'F')
-        return (c - 'A' + 10) as i32;
-    -1
+    switch c {
+    case '0'..'9':
+        (c - '0') as i32
+    case 'a'..'f':
+        (c - 'a' + 10) as i32
+    case 'A'..'F':
+        (c - 'A' + 10) as i32
+    default:
+        -1
+    }
 }
 
 // URL percent-decoding; rejects malformed %XX and embedded NUL
@@ -279,8 +282,7 @@ fn *u8 mime_type(Str path) {
     String ext;
     ext.append(path.from(dot + 1));
     ext.lower();
-    Str e = ext.view();
-    switch e {
+    switch ext.view() {
     case "html", "htm":
         "text/html; charset=utf-8"
     case "css":
@@ -379,11 +381,9 @@ fn http_send_error(*Conn c, i64 code, *u8 reason, *u8 extra_hdr, bool head) {
 // parse single Range: bytes=start-end | bytes=start- | bytes=-suffix
 // returns 0 if ignored/absent, 1 if valid range in [start, end], -1 if unsatisfiable (416)
 fn i32 parse_range(Str raw, i64 size, *i64 start_out, *i64 end_out) {
-    Str pfx("bytes=");
-    if (!raw.starts_with(pfx))
+    if (!raw.starts_with(Str("bytes=")))
         return 0;
-    Str rest = raw.from(pfx.n);
-    Str spec = rest.trim();
+    Str spec = raw.from(6).trim();
     if (spec.find_byte(',', 0) >= 0)
         return 0;
     isize dash = spec.find_byte('-', 0);
@@ -531,41 +531,30 @@ fn http_handle_request(*Conn c, Str raw) {
     Str method = req_line.slice(0, sp1);
     Str target = req_line.slice(sp1 + 1, sp2);
     Str ver = req_line.from(sp2 + 1);
-    Str h10("HTTP/1.0");
-    Str h11("HTTP/1.1");
-    if !ver.eq(h11) && !ver.eq(h10) {
+    if !ver.eq_c("HTTP/1.1") && !ver.eq_c("HTTP/1.0") {
         c.keep_alive = false;
         http_send_error(c, 400, "Bad Request", null, false);
         return;
     }
-    c.keep_alive = ver.eq(h11);
+    c.keep_alive = ver.eq_c("HTTP/1.1");
 
     Str range_hdr;
-    Str conn_key("Connection");
-    Str range_key("Range");
-    Str close_kw("close");
-    Str ka_kw("keep-alive");
     isize pos = if (nl < 0) raw.n else nl + 1;
     while pos < raw.n {
         isize e = raw.find_byte('\n', pos);
-        Str lraw = raw.from(pos);
-        if (e >= 0)
-            lraw = raw.slice(pos, e);
-        Str line = lraw.strip_suffix('\r');
+        Str line = (if (e >= 0) raw.slice(pos, e) else raw.from(pos)).strip_suffix('\r');
         pos = if (e < 0) raw.n else e + 1;
         isize col = line.find_byte(':', 0);
         if (col <= 0)
             continue;
-        Str kraw = line.slice(0, col);
-        Str k = kraw.trim();
-        Str vraw = line.from(col + 1);
-        Str v = vraw.trim();
-        if k.cmp_icase(conn_key) == 0 {
-            if (v.cmp_icase(close_kw) == 0)
+        Str k = line.slice(0, col).trim();
+        Str v = line.from(col + 1).trim();
+        if k.cmp_icase(Str("Connection")) == 0 {
+            if (v.cmp_icase(Str("close")) == 0)
                 c.keep_alive = false;
-            else if (v.cmp_icase(ka_kw) == 0)
+            else if (v.cmp_icase(Str("keep-alive")) == 0)
                 c.keep_alive = true;
-        } else if k.cmp_icase(range_key) == 0 {
+        } else if k.cmp_icase(Str("Range")) == 0 {
             range_hdr = v;
         }
     }
@@ -580,9 +569,7 @@ fn http_handle_request(*Conn c, Str raw) {
     }
 
     isize qm = target.find_byte('?', 0);
-    Str path_part = target;
-    if (qm >= 0)
-        path_part = target.slice(0, qm);
+    Str path_part = if (qm >= 0) target.slice(0, qm) else target;
     if path_part.n == 0 || path_part.p[0] != '/' {
         c.keep_alive = false;
         http_send_error(c, 400, "Bad Request", null, head);
@@ -596,8 +583,7 @@ fn http_handle_request(*Conn c, Str raw) {
         return;
     }
     bool trailing_slash = decoded.len() > 0 && decoded.at(decoded.len() - 1) == '/';
-    Str root_slash("/");
-    if !canonical_path(root_slash, decoded.view(), true, &canon) {
+    if !canonical_path(Str("/"), decoded.view(), true, &canon) {
         http_send_error(c, 403, "Forbidden", null, head);
         return;
     }
@@ -667,9 +653,7 @@ fn bool flush_stream(*Conn c) {
 }
 
 fn http_try_dispatch(*Conn c) {
-    Str sep("\r\n\r\n");
-    Str iv = c.inbuf.view();
-    isize idx = iv.find(sep, 0);
+    isize idx = c.inbuf.view().find(Str("\r\n\r\n"), 0);
     if idx < 0 {
         if c.inbuf.n >= MAX_REQ_HDR {
             c.keep_alive = false;
@@ -678,7 +662,7 @@ fn http_try_dispatch(*Conn c) {
         return;
     }
     String req(c.inbuf.p, idx);
-    c.inbuf.consume(idx + sep.n);
+    c.inbuf.consume(idx + 4);
     http_handle_request(c, req.view());
     http_on_write(c);
 }

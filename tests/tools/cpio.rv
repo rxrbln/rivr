@@ -553,12 +553,14 @@ fn isize main(isize argc, **u8 argv) {
 
     Format fmt = Format.Newc;
     if opt_format != null {
-        if (strcmp(opt_format, "newc") == 0)
+        switch opt_format {
+        case "newc":
             fmt = Format.Newc;
-        else if (strcmp(opt_format, "odc") == 0)
+        case "odc":
             fmt = Format.Odc;
-        else
+        default:
             usage_error("unsupported format (use newc or odc)");
+        }
     }
 
     // open archive file before -D changes the working directory

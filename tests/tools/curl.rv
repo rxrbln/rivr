@@ -52,29 +52,25 @@ struct Config {
 // parse http://, https://, ftp://, or tftp:// URL into u; returns 0 on
 // success, -1 on unsupported scheme, -2 on malformed URL
 fn i64 parse_url(Str raw, *Url u) {
-    Str https("https://");
-    Str http("http://");
-    Str ftp("ftp://");
-    Str tftp("tftp://");
     Proto proto = Proto.Http;
     u16 port = 80;
     Str rest;
-    if raw.starts_with(https) {
+    if raw.starts_with(Str("https://")) {
         proto = Proto.Https;
         port = 443;
-        rest = raw.from(https.n);
-    } else if raw.starts_with(http) {
+        rest = raw.from(8);
+    } else if raw.starts_with(Str("http://")) {
         proto = Proto.Http;
         port = 80;
-        rest = raw.from(http.n);
-    } else if raw.starts_with(ftp) {
+        rest = raw.from(7);
+    } else if raw.starts_with(Str("ftp://")) {
         proto = Proto.Ftp;
         port = 21;
-        rest = raw.from(ftp.n);
-    } else if raw.starts_with(tftp) {
+        rest = raw.from(6);
+    } else if raw.starts_with(Str("tftp://")) {
         proto = Proto.Tftp;
         port = 69;
-        rest = raw.from(tftp.n);
+        rest = raw.from(7);
     } else {
         isize sep = raw.find_byte(':', 0);
         if (sep > 0 && sep + 2 < raw.n && raw.p[sep + 1] == '/' && raw.p[sep + 2] == '/')
@@ -83,12 +79,8 @@ fn i64 parse_url(Str raw, *Url u) {
     }
 
     isize slash = rest.find_byte('/', 0);
-    Str auth = rest;
-    Str path("/");
-    if slash >= 0 {
-        auth = rest.slice(0, slash);
-        path = rest.from(slash);
-    }
+    Str auth = if (slash >= 0) rest.slice(0, slash) else rest;
+    Str path = if (slash >= 0) rest.from(slash) else Str("/");
 
     u.user.clear();
     u.pass.clear();
@@ -532,14 +524,12 @@ fn bool ftp_parse_epsv(Str s, *u16 port_out) {
 fn bool ftp_enter_passive(i64 sock, *SockReader r, u32 peer_ip, *u32 data_ip, *u16 data_port,
         bool verbose, *String reply) {
     i64 err = 0;
-    Str pasv("PASV");
-    if ftp_send_cmd(sock, pasv, verbose, &err) {
+    if ftp_send_cmd(sock, Str("PASV"), verbose, &err) {
         i64 code = ftp_read_reply(r, reply, verbose);
         if (code == 227 && ftp_parse_pasv(reply.view(), data_ip, data_port))
             return true;
     }
-    Str epsv("EPSV");
-    if (!ftp_send_cmd(sock, epsv, verbose, &err))
+    if (!ftp_send_cmd(sock, Str("EPSV"), verbose, &err))
         return false;
     i64 code = ftp_read_reply(r, reply, verbose);
     if code == 229 && ftp_parse_epsv(reply.view(), data_port) {
@@ -552,8 +542,7 @@ fn bool ftp_enter_passive(i64 sock, *SockReader r, u32 peer_ip, *u32 data_ip, *u
 fn ftp_quit(i64 sock, *SockReader r, bool verbose) {
     i64 err = 0;
     String reply;
-    Str quit("QUIT");
-    if (ftp_send_cmd(sock, quit, verbose, &err))
+    if (ftp_send_cmd(sock, Str("QUIT"), verbose, &err))
         ftp_read_reply(r, &reply, verbose);
 }
 
@@ -1421,12 +1410,6 @@ fn isize run_http(*Url url, *Config cfg) {
 
         bool has_cl = false, chunked = false, is_gzip = false;
         i64 content_len = 0;
-        Str cl_key("Content-Length");
-        Str te_key("Transfer-Encoding");
-        Str ce_key("Content-Encoding");
-        Str loc_key("Location");
-        Str chunked_kw("chunked");
-        Str gzip_kw("gzip");
 
         while hr.read_line(&line) {
             hdr_buf.append(line.view());
@@ -1435,25 +1418,21 @@ fn isize run_http(*Url url, *Config cfg) {
                 break;
             isize col = stripped.find_byte(':', 0);
             if col > 0 {
-                Str kraw = stripped.slice(0, col);
-                Str k = kraw.trim();
-                Str vraw = stripped.from(col + 1);
-                Str v = vraw.trim();
-                if k.cmp_icase(cl_key) == 0 {
-                    i64 n = 0;
-                    bool ok = false;
-                    n, ok = v.to_i64();
+                Str k = stripped.slice(0, col).trim();
+                Str v = stripped.from(col + 1).trim();
+                if k.cmp_icase(Str("Content-Length")) == 0 {
+                    i64 n, bool ok = v.to_i64();
                     if ok && n >= 0 {
                         has_cl = true;
                         content_len = n;
                     }
-                } else if k.cmp_icase(te_key) == 0 {
-                    if (contains_icase(v, chunked_kw))
+                } else if k.cmp_icase(Str("Transfer-Encoding")) == 0 {
+                    if (contains_icase(v, Str("chunked")))
                         chunked = true;
-                } else if k.cmp_icase(ce_key) == 0 {
-                    if (contains_icase(v, gzip_kw))
+                } else if k.cmp_icase(Str("Content-Encoding")) == 0 {
+                    if (contains_icase(v, Str("gzip")))
                         is_gzip = true;
-                } else if k.cmp_icase(loc_key) == 0 {
+                } else if k.cmp_icase(Str("Location")) == 0 {
                     loc_hdr.clear();
                     loc_hdr.append(v);
                 }

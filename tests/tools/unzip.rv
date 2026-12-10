@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.int;
 import std.string;
 import std.vector;
 import std.args;
@@ -24,8 +25,6 @@ const isize EOCD_HDR = 22;
 const isize IO_BUF = 16 * 1024;
 const i64 MODE_DIR = 0x1ed;   // 0755
 const i64 MODE_FILE = 0x1a4;  // 0644
-
-fn u16 load_le16(*u8 p) return p[0] as u16 | (p[1] as u16 << 8);
 
 fn bool read_file_all(*u8 path, *String out) {
     i64 fd = open(path, O_RDONLY, 0);

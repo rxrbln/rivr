@@ -18,8 +18,7 @@ struct Parser {
     }
 
     static fn i64 to_int(*u8 s) {
-        Str t(s);
-        i64 v, bool ok = t.to_i64();
+        i64 v, bool ok = Str(s).to_i64();
         if !ok {
             fprintf(2, "test: integer expression expected: '%s'\n", s);
             exit(2);
@@ -28,17 +27,23 @@ struct Parser {
     }
 
     static fn bool is_binop(*u8 s) {
-        strcmp(s, "=") == 0 || strcmp(s, "==") == 0 || strcmp(s, "!=") == 0 ||
-            strcmp(s, "-eq") == 0 || strcmp(s, "-ne") == 0 || strcmp(s, "-lt") == 0 ||
-            strcmp(s, "-le") == 0 || strcmp(s, "-gt") == 0 || strcmp(s, "-ge") == 0
+        switch s {
+        case "=", "==", "!=", "-eq", "-ne", "-lt", "-le", "-gt", "-ge":
+            true
+        default:
+            false
+        }
     }
 
     static fn bool is_unop(*u8 s) {
         if (s[0] != '-' || s[1] == 0 || s[2] != 0)
             return false;
-        u8 c = s[1];
-        c == 'e' || c == 'f' || c == 'd' || c == 'L' || c == 'h' || c == 'r' || c == 'w' ||
-            c == 'x' || c == 's' || c == 'z' || c == 'n'
+        switch s[1] {
+        case 'e', 'f', 'd', 'L', 'h', 'r', 'w', 'x', 's', 'z', 'n':
+            true
+        default:
+            false
+        }
     }
 
     static fn bool eval_unop(u8 op, *u8 arg) {
@@ -72,22 +77,28 @@ struct Parser {
     }
 
     static fn bool eval_binop(*u8 a, *u8 op, *u8 b) {
-        if (strcmp(op, "=") == 0 || strcmp(op, "==") == 0)
+        switch op {
+        case "=", "==":
             return strcmp(a, b) == 0;
-        if (strcmp(op, "!=") == 0)
+        case "!=":
             return strcmp(a, b) != 0;
+        default:
+        }
         i64 x = to_int(a), y = to_int(b);
-        if (strcmp(op, "-eq") == 0)
-            return x == y;
-        if (strcmp(op, "-ne") == 0)
-            return x != y;
-        if (strcmp(op, "-lt") == 0)
-            return x < y;
-        if (strcmp(op, "-le") == 0)
-            return x <= y;
-        if (strcmp(op, "-gt") == 0)
-            return x > y;
-        x >= y
+        switch op {
+        case "-eq":
+            x == y
+        case "-ne":
+            x != y
+        case "-lt":
+            x < y
+        case "-le":
+            x <= y
+        case "-gt":
+            x > y
+        default:
+            x >= y
+        }
     }
 
     fn bool parse_or() {

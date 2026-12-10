@@ -9,13 +9,16 @@ import std.string;
 import std.bufio;
 
 fn i32 hex_val(u8 c) {
-    if (c >= '0' && c <= '9')
-        return (c - '0') as i32;
-    if (c >= 'a' && c <= 'f')
-        return (c - 'a' + 10) as i32;
-    if (c >= 'A' && c <= 'F')
-        return (c - 'A' + 10) as i32;
-    -1
+    switch c {
+    case '0'..'9':
+        (c - '0') as i32
+    case 'a'..'f':
+        (c - 'a' + 10) as i32
+    case 'A'..'F':
+        (c - 'A' + 10) as i32
+    default:
+        -1
+    }
 }
 
 fn bool emit_escaped(*Writer w, *u8 s) {

@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std;
+import std.int;
 import std.string;
 import std.vector;
 import std.args;
@@ -25,13 +26,6 @@ const isize CENTRAL_HDR = 46;
 const isize EOCD_HDR = 22;
 const isize IO_BUF = 16 * 1024;
 const i64 MODE_FILE = 0x1a4;  // 0644
-
-fn store_le16(*u8 p, u16 v) {
-    p[0] = (v & 0xff) as u8;
-    p[1] = (v >> 8 & 0xff) as u8;
-}
-
-fn u16 load_le16(*u8 p) return p[0] as u16 | (p[1] as u16 << 8);
 
 fn dos_datetime(i64 mtime_sec, *u16 out_time, *u16 out_date) {
     CivilDate dt = civil_from_epoch(mtime_sec);

@@ -131,12 +131,6 @@ fn parse_diff(Str text, *Vec<Entry> files, *String names) {
     String prev_minus;
     bool have_minus = false;
 
-    Str p_git("diff --git ");
-    Str p_bin("Binary files ");
-    Str p_minus("--- ");
-    Str p_plus("+++ ");
-    Str p_hunk("@@ ");
-
     while pos < text.n {
         isize nl = text.find_byte('\n', pos);
         isize end = if (nl < 0) text.n else nl;
@@ -172,22 +166,20 @@ fn parse_diff(Str text, *Vec<Entry> files, *String names) {
             in_hunk = false;
         }
 
-        if line.starts_with(p_git) {
+        if line.starts_with(Str("diff --git ")) {
             have_minus = false;
             in_hunk = false;
             cur = -1;
             continue;
         }
-        if line.starts_with(p_bin) {
+        if line.starts_with(Str("Binary files ")) {
             // "Binary files a/foo and b/bar differ"
-            Str rest = line.from(p_bin.n);
-            Str and_s(" and ");
-            isize idx = rest.find(and_s, 0);
+            Str rest = line.from(13);
+            isize idx = rest.find(Str(" and "), 0);
             if idx >= 0 {
-                Str rhs = rest.from(idx + and_s.n);
-                Str dif_s(" differ");
-                if (rhs.ends_with(dif_s))
-                    rhs = rhs.slice(0, rhs.n - dif_s.n);
+                Str rhs = rest.from(idx + 5);
+                if (rhs.ends_with(Str(" differ")))
+                    rhs = rhs.slice(0, rhs.n - 7);
                 Str name = strip_path(rhs);
                 if (is_dev_null(name))
                     name = strip_path(rest.slice(0, idx));
@@ -197,22 +189,22 @@ fn parse_diff(Str text, *Vec<Entry> files, *String names) {
             have_minus = false;
             continue;
         }
-        if line.starts_with(p_minus) {
+        if line.starts_with(Str("--- ")) {
             prev_minus.clear();
-            Str p = strip_path(line.from(p_minus.n));
+            Str p = strip_path(line.from(4));
             prev_minus.append(p);
             have_minus = true;
             continue;
         }
-        if line.starts_with(p_plus) && have_minus {
-            Str p = strip_path(line.from(p_plus.n));
+        if line.starts_with(Str("+++ ")) && have_minus {
+            Str p = strip_path(line.from(4));
             if (is_dev_null(p))
                 p = prev_minus.view();
             cur = add_or_find(files, names, p);
             have_minus = false;
             continue;
         }
-        if line.starts_with(p_hunk) && cur >= 0 {
+        if line.starts_with(Str("@@ ")) && cur >= 0 {
             if (parse_hunk(line, &old_rem, &new_rem))
                 in_hunk = old_rem > 0 || new_rem > 0;
             continue;

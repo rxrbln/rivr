@@ -99,10 +99,7 @@ fn u64 align_up(u64 v, u64 align) {
 
 fn bool is_debug_name(*u8 name) {
     Str s(name);
-    Str p1(".debug_");
-    Str p2(".zdebug_");
-    Str p3(".gdb_index");
-    s.starts_with(p1) || s.starts_with(p2) || s.eq(p3)
+    s.starts_with(Str(".debug_")) || s.starts_with(Str(".zdebug_")) || s.eq_c(".gdb_index")
 }
 
 fn *u8 sec_name(*u8 buf, u64 fsize, *Shdr shstr, u32 off) {

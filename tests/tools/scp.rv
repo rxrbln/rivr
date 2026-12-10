@@ -53,19 +53,14 @@ fn Spec parse_spec(*u8 arg, *u8 default_user) {
     sp.remote = true;
     Str target = s.slice(0, colon);
     Str p = s.from(colon + 1);
-    if p.n == 0 {
-        Str dot(".");
-        p = dot;
-    }
-    sp.path = p;
+    sp.path = if (p.n == 0) Str(".") else p;
 
     isize at = target.find_byte('@', 0);
     if at >= 0 {
         sp.user = target.slice(0, at);
         sp.host = target.from(at + 1);
     } else {
-        Str u(default_user);
-        sp.user = u;
+        sp.user = Str(default_user);
         sp.host = target;
     }
     sp
@@ -273,11 +268,10 @@ fn bool upload_entry(*SshChannel ch, *u8 local_path, *u8 buf, isize depth) {
         fprintf(2, "scp: %s: %s\n", local_path, strerror(-fd));
         return false;
     }
+    defer close(fd);
 
-    if o.preserve && !send_time(ch, st.mtime_sec) {
-        close(fd);
+    if (o.preserve && !send_time(ch, st.mtime_sec))
         return false;
-    }
 
     String hdr;
     hdr.push('C');
@@ -287,10 +281,8 @@ fn bool upload_entry(*SshChannel ch, *u8 local_path, *u8 buf, isize depth) {
     hdr.push(' ');
     hdr.append(base);
     hdr.push('\n');
-    if !ch.send_data(hdr.c(), hdr.len()) || !read_ack(ch) {
-        close(fd);
+    if (!ch.send_data(hdr.c(), hdr.len()) || !read_ack(ch))
         return false;
-    }
 
     u64 rem = st.size;
     bool io_err = false;
@@ -298,24 +290,19 @@ fn bool upload_entry(*SshChannel ch, *u8 local_path, *u8 buf, isize depth) {
         isize want = if (rem > SCP_CHUNK as u64) SCP_CHUNK else (rem as isize);
         i64 nr = read(fd, buf, want as i64);
         if nr > 0 {
-            if !ch.send_data(buf, nr as isize) {
-                close(fd);
+            if (!ch.send_data(buf, nr as isize))
                 return false;
-            }
             rem -= nr as u64;
         } else if nr == -EINTR {
             continue;
         } else {
             io_err = true;
             mem_set(buf, 0, want);
-            if !ch.send_data(buf, want) {
-                close(fd);
+            if (!ch.send_data(buf, want))
                 return false;
-            }
             rem -= want as u64;
         }
     }
-    close(fd);
 
     if io_err {
         send_err(ch, 1, "scp: local read error");

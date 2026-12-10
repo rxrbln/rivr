@@ -55,10 +55,7 @@ fn line_free(*Line ln) {
     ln.cap = 0;
 }
 
-fn Str line_view(*Line ln) {
-    Str s(if (ln.p != null) ln.p else "", ln.n);
-    s
-}
+fn Str line_view(*Line ln) return Str(if (ln.p != null) ln.p else "", ln.n);
 
 fn clear_lines(*Vec<Line> v) {
     for (isize i = 0; i < v.len(); i += 1)

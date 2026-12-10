@@ -41,11 +41,9 @@ fn bool tac_fd(*Writer w, i64 fd, *u8 name, Str sep, bool before) {
         return true;
 
     Vec<Rec> recs;
-    if sep.n == 0 {
-        // empty separator: NUL-separated records
-        Str nul("\0", 1);
-        sep = nul;
-    }
+    // empty separator: NUL-separated records
+    if (sep.n == 0)
+        sep = Str("\0", 1);
 
     if !before {
         isize pos = 0;

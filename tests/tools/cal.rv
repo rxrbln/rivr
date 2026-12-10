@@ -168,16 +168,14 @@ fn print_year(*Writer w, i64 y) {
 }
 
 fn i64 parse_year(*u8 s) {
-    Str v(s);
-    i64 y, bool ok = v.to_i64();
+    i64 y, bool ok = Str(s).to_i64();
     if (!ok || y < MIN_YEAR || y > MAX_YEAR)
         fail("not a valid year %s. use 1-9999", s);
     y
 }
 
 fn i64 parse_month(*u8 s) {
-    Str v(s);
-    i64 m, bool ok = v.to_i64();
+    i64 m, bool ok = Str(s).to_i64();
     if (!ok || m < 1 || m > 12)
         fail("illegal month value: use 1-12");
     m

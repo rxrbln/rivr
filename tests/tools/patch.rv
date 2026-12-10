@@ -97,8 +97,7 @@ fn i64, bool parse_num(Str s, *isize pos) {
 
 // parse unified hunk header: @@ -old_s[,old_c] +new_s[,new_c] @@
 fn bool parse_unified_hdr(Str s, *Hunk h) {
-    Str pre("@@ -");
-    if (!s.starts_with(pre))
+    if (!s.starts_with(Str("@@ -")))
         return false;
     isize pos = 4;
     i64 os, bool ok = parse_num(s, &pos);
@@ -192,12 +191,10 @@ fn parse_patch(*PatchData pd) {
         Str s(&base[ln.off], ln.len);
 
         // unified file header: --- old / +++ new
-        Str p_old("--- ");
-        Str p_new("+++ ");
-        if s.starts_with(p_old) && i + 1 < n {
+        if s.starts_with(Str("--- ")) && i + 1 < n {
             *Line ln2 = pd.lines.at(i + 1);
             Str s2(&base[ln2.off], ln2.len);
-            if s2.starts_with(p_new) {
+            if s2.starts_with(Str("+++ ")) {
                 Str oname = header_name(s), nname = header_name(s2);
                 FilePatch fp = {
                     .old_off = (oname.p as usize - base as usize) as isize,

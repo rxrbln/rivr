@@ -360,7 +360,8 @@ struct Parser {
         if (at_end())
             return null;
         *u8 tok = peek();
-        if strcmp(tok, "(") == 0 {
+        switch tok {
+        case "(":
             next();
             *Node e = parse_or();
             if at_end() || strcmp(peek(), ")") != 0 {
@@ -369,8 +370,7 @@ struct Parser {
             }
             next();
             return e;
-        }
-        if strcmp(tok, "-name") == 0 || strcmp(tok, "-iname") == 0 {
+        case "-name", "-iname":
             bool ic = tok[1] == 'i';
             next();
             if at_end() {
@@ -380,8 +380,7 @@ struct Parser {
             *Node n = new_node(if (ic) NodeKind.IName else NodeKind.Name);
             n.pattern = next();
             return n;
-        }
-        if strcmp(tok, "-type") == 0 {
+        case "-type":
             next();
             if at_end() {
                 fprintf(2, "find: missing argument to '-type'\n");
@@ -395,8 +394,7 @@ struct Parser {
             *Node n = new_node(NodeKind.Type);
             n.file_type = t[0];
             return n;
-        }
-        if strcmp(tok, "-size") == 0 {
+        case "-size":
             next();
             if at_end() {
                 fprintf(2, "find: missing argument to '-size'\n");
@@ -409,28 +407,23 @@ struct Parser {
                 exit(1);
             }
             return n;
-        }
-        if strcmp(tok, "-empty") == 0 {
+        case "-empty":
             next();
             return new_node(NodeKind.Empty);
-        }
-        if strcmp(tok, "-print") == 0 {
+        case "-print":
             next();
             has_action = true;
             return new_node(NodeKind.Print);
-        }
-        if strcmp(tok, "-print0") == 0 {
+        case "-print0":
             next();
             has_action = true;
             return new_node(NodeKind.Print0);
-        }
-        if strcmp(tok, "-delete") == 0 {
+        case "-delete":
             next();
             has_action = true;
             depth_first = true;
             return new_node(NodeKind.Delete);
-        }
-        if strcmp(tok, "-maxdepth") == 0 || strcmp(tok, "-mindepth") == 0 {
+        case "-maxdepth", "-mindepth":
             bool is_max = tok[2] == 'a';
             next();
             if at_end() {
@@ -438,8 +431,7 @@ struct Parser {
                 exit(1);
             }
             *u8 s = next();
-            Str sv(s);
-            i64 v, bool ok = sv.to_i64();
+            i64 v, bool ok = Str(s).to_i64();
             if !ok || v < 0 {
                 fprintf(2, "find: invalid argument '%s' to '%s'\n", s, tok);
                 exit(1);
@@ -449,8 +441,7 @@ struct Parser {
             else
                 min_depth = v;
             return null;
-        }
-        if strcmp(tok, "-exec") == 0 {
+        case "-exec":
             next();
             has_action = true;
             *Node n = new_node(NodeKind.Exec);
@@ -475,9 +466,10 @@ struct Parser {
             }
             fprintf(2, "find: missing argument to '-exec'\n");
             exit(1);
+        default:
+            fprintf(2, "find: unknown predicate '%s'\n", tok);
+            exit(1);
         }
-        fprintf(2, "find: unknown predicate '%s'\n", tok);
-        exit(1);
         null
     }
 
@@ -494,9 +486,12 @@ struct Parser {
     static fn bool starts_primary(*u8 tok) {
         if (tok == null)
             return false;
-        if (strcmp(tok, ")") == 0 || strcmp(tok, "-o") == 0 || strcmp(tok, "-or") == 0)
-            return false;
-        true
+        switch tok {
+        case ")", "-o", "-or":
+            false
+        default:
+            true
+        }
     }
 
     fn *Node parse_and() {

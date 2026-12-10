@@ -50,9 +50,6 @@ fn bool server_exchange_banners(*SshConn conn, *String client_ver) {
     if (!write_all(conn.fd, out.c(), out.len()))
         return false;
 
-    Str pfx("SSH-");
-    Str v20("SSH-2.0-");
-    Str v199("SSH-1.99-");
     for (isize lines = 0; lines < 64; lines += 1) {
         client_ver.clear();
         while client_ver.len() < 255 {
@@ -65,8 +62,8 @@ fn bool server_exchange_banners(*SshConn conn, *String client_ver) {
                 client_ver.push(ch);
         }
         Str v = client_ver.view();
-        if v.starts_with(pfx) {
-            if (!v.starts_with(v20) && !v.starts_with(v199))
+        if v.starts_with(Str("SSH-")) {
+            if (!v.starts_with(Str("SSH-2.0-")) && !v.starts_with(Str("SSH-1.99-")))
                 return false;
             if (conn.verbose)
                 fprintf(2, "sshd: client version: %s\n", client_ver.c());

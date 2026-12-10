@@ -417,16 +417,12 @@ struct Env {
     }
 
     fn Val v_str(Str s) {
-        isize off = intern(s);
-        Val v = { .off = off, .len = s.n, .has_str = true };
-        v
+        return { .off = intern(s), .len = s.n, .has_str = true };
     }
 
     fn Str get_str(Val v) {
-        if v.has_str {
-            Str s(&pool.c()[v.off], v.len);
-            return s;
-        }
+        if (v.has_str)
+            return Str(&pool.c()[v.off], v.len);
         [64]u8 b;
         Sink snk = { .buf = &b[0], .cap = sizeof(b), .fd = -1 };
         f64 t = m_trunc(v.num);
@@ -434,10 +430,8 @@ struct Env {
             snk.int_((t as i64) as u64, 'd', Flag.Signed, 0, -1);
         else
             snk.float_(v.num, 'g', 0, 0, 6);
-        Str tmp(&b[0], snk.n);
-        isize off = intern(tmp);
-        Str res(&pool.c()[off], tmp.n);
-        res
+        isize off = intern(Str(&b[0], snk.n));
+        Str(&pool.c()[off], snk.n)
     }
 
     fn f64 get_num(Val v) {
@@ -2046,15 +2040,11 @@ fn isize main(isize argc, **u8 argv) {
     Writer w(1);
     Env e;
     e.out = &w;
-    Str s_fs(if (fs_opt != null) fs_opt else " ");
-    Str s_ofs(" ");
-    Str s_ors("\n");
     u8 sub_b = 28;
-    Str s_sub(&sub_b, 1);
-    e.fs = e.v_str(s_fs);
-    e.ofs = e.v_str(s_ofs);
-    e.ors = e.v_str(s_ors);
-    e.subsep = e.v_str(s_sub);
+    e.fs = e.v_str(Str(if (fs_opt != null) fs_opt else " "));
+    e.ofs = e.v_str(Str(" "));
+    e.ors = e.v_str(Str("\n"));
+    e.subsep = e.v_str(Str(&sub_b, 1));
     e.filename = v_empty();
     e.rec = v_empty();
 
@@ -2094,8 +2084,7 @@ fn isize main(isize argc, **u8 argv) {
                 w.flush();
                 return 2;
             }
-            Str s_fn(fname);
-            e.filename = e.v_str(s_fn);
+            e.filename = e.v_str(Str(fname));
             e.fnr = 0;
             Reader r(fd);
             Str line;
