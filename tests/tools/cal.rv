@@ -1,0 +1,237 @@
+// driver: tests/tools/cal.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// cal: display a calendar, as POSIX and util-linux cal
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.time;
+
+const i64 MIN_YEAR = 1;
+const i64 MAX_YEAR = 9999;
+const isize COLS_PER_ROW = 3;
+const isize GAP_WIDTH = 2;
+const isize WEEK_ROWS = 6;
+
+const [12]*u8 MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+];
+
+const [12]i64 MONTH_LEN = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+struct Opts {
+    bool monday, julian, year, three;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { '3', "three", null, Kind.Flag, { .flag = &o.three },
+    "display previous, current and next month" },
+    { 'j', "julian", null, Kind.Flag, { .flag = &o.julian },
+    "output Julian day-of-year numbers (1..366)" },
+    { 'm', "monday", null, Kind.Flag, { .flag = &o.monday },
+    "display Monday as first day of the week" },
+    { 'y', "year", null, Kind.Flag, { .flag = &o.year }, "display a calendar for the whole year" },
+];
+
+fn i64 days_in_month(i64 y, i64 m) {
+    i64 d = MONTH_LEN[(m - 1) as isize];
+    if (m == 2 && is_leap_year(y)) d + 1 else d
+}
+
+// 0 = Sunday .. 6 = Saturday
+fn isize weekday_of(i64 y, i64 m, i64 d) {
+    i64 w = (days_from_civil(y, m, d) + 4) % 7;
+    if (w < 0)
+        w += 7;
+    w as isize
+}
+
+fn isize month_width() return if (o.julian) 27 else 20;
+
+fn *u8 day_header() {
+    if (o.julian)
+        return if (o.monday) " Mo  Tu  We  Th  Fr  Sa  Su" else " Su  Mo  Tu  We  Th  Fr  Sa";
+    if (o.monday) "Mo Tu We Th Fr Sa Su" else "Su Mo Tu We Th Fr Sa"
+}
+
+fn append_spaces(*String s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        s.push(' ');
+}
+
+fn append_centered(*String s, Str title, isize width) {
+    isize pad = if (width > title.n) (width - title.n) / 2 else 0;
+    append_spaces(s, pad);
+    s.append(title);
+    append_spaces(s, width - pad - title.n);
+}
+
+fn append_day(*String s, i64 val, isize cell) {
+    isize d = digits(val as u64);
+    append_spaces(s, cell - d);
+    s.append_i64(val);
+}
+
+fn emit_line(*Writer w, *String s) {
+    isize end = s.len();
+    while (end > 0 && s.at(end - 1) == ' ')
+        end -= 1;
+    Str v = s.view();
+    w.put(v.slice(0, end));
+    w.byte('\n');
+    s.clear();
+}
+
+// append one week row (0..5) of month (y, m) padded to month_width()
+fn append_week(*String out, i64 y, i64 m, isize row) {
+    isize wday = weekday_of(y, m, 1);
+    isize start = if (o.monday) (wday + 6) % 7 else wday;
+    i64 ndays = days_in_month(y, m);
+    i64 yday0 = if (o.julian) days_from_civil(y, m, 1) - days_from_civil(y, 1, 1) else 0;
+    isize cell = if (o.julian) 3 else 2;
+
+    for (isize c = 0; c < 7; c += 1) {
+        if (c > 0)
+            out.push(' ');
+        i64 day = (row * 7 + c - start + 1) as i64;
+        if (day >= 1 && day <= ndays)
+            append_day(out, yday0 + day, cell);
+        else
+            append_spaces(out, cell);
+    }
+}
+
+fn format_title(*String out, i64 y, i64 m, bool with_year) {
+    out.clear();
+    out.append(MONTH_NAMES[(m - 1) as isize]);
+    if with_year {
+        out.push(' ');
+        out.append_i64(y);
+    }
+}
+
+fn print_month_row(*Writer w, *i64 years, *i64 months, isize count, bool with_year) {
+    isize mw = month_width();
+    String line, title;
+
+    for (isize k = 0; k < count; k += 1) {
+        if (k > 0)
+            append_spaces(&line, GAP_WIDTH);
+        format_title(&title, years[k], months[k], with_year);
+        append_centered(&line, title.view(), mw);
+    }
+    emit_line(w, &line);
+
+    *u8 hdr = day_header();
+    for (isize k = 0; k < count; k += 1) {
+        if (k > 0)
+            append_spaces(&line, GAP_WIDTH);
+        line.append(hdr);
+    }
+    emit_line(w, &line);
+
+    for (isize row = 0; row < WEEK_ROWS; row += 1) {
+        for (isize k = 0; k < count; k += 1) {
+            if (k > 0)
+                append_spaces(&line, GAP_WIDTH);
+            append_week(&line, years[k], months[k], row);
+        }
+        emit_line(w, &line);
+    }
+}
+
+fn print_year(*Writer w, i64 y) {
+    isize total_w = month_width() * COLS_PER_ROW + GAP_WIDTH * (COLS_PER_ROW - 1);
+    String line, ystr;
+    ystr.append_i64(y);
+    append_centered(&line, ystr.view(), total_w);
+    emit_line(w, &line);
+    w.byte('\n');
+
+    [COLS_PER_ROW]i64 ys, ms;
+    for (isize r = 0; r < 4; r += 1) {
+        for (isize c = 0; c < COLS_PER_ROW; c += 1) {
+            ys[c] = y;
+            ms[c] = (r * COLS_PER_ROW + c + 1) as i64;
+        }
+        print_month_row(w, &ys[0], &ms[0], COLS_PER_ROW, false);
+        if (r < 3)
+            w.byte('\n');
+    }
+}
+
+fn i64 parse_year(*u8 s) {
+    Str v(s);
+    i64 y, bool ok = v.to_i64();
+    if (!ok || y < MIN_YEAR || y > MAX_YEAR)
+        fail("not a valid year %s. use 1-9999", s);
+    y
+}
+
+fn i64 parse_month(*u8 s) {
+    Str v(s);
+    i64 m, bool ok = v.to_i64();
+    if (!ok || m < 1 || m > 12)
+        fail("illegal month value: use 1-12");
+    m
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("cal", "[OPTION]... [[MONTH] YEAR]", "Display a calendar for a month or a year.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.operands > 2)
+        usage_error("too many arguments");
+
+    i64 year = 0, month = 0;
+    bool show_year = o.year;
+
+    if a.operands == 0 {
+        i64 sec = 0, nsec = 0;
+        i64 r = clock_gettime(CLOCK_REALTIME, &sec, &nsec);
+        if (r < 0)
+            fail("clock_gettime: %s", strerror(r));
+        CivilDate dt = civil_from_epoch(sec);
+        year = dt.year;
+        month = dt.month;
+    } else if a.operands == 1 {
+        year = parse_year(a.operand(0));
+        show_year = true;
+    } else {
+        month = parse_month(a.operand(0));
+        year = parse_year(a.operand(1));
+    }
+
+    Writer w(1);
+    if show_year {
+        print_year(&w, year);
+    } else if o.three {
+        [COLS_PER_ROW]i64 ys, ms;
+        ys[0] = if (month == 1) year - 1 else year;
+        ms[0] = if (month == 1) 12 else month - 1;
+        ys[1] = year;
+        ms[1] = month;
+        ys[2] = if (month == 12) year + 1 else year;
+        ms[2] = if (month == 12) 1 else month + 1;
+        print_month_row(&w, &ys[0], &ms[0], COLS_PER_ROW, true);
+    } else {
+        [1]i64 ys = [year];
+        [1]i64 ms = [month];
+        print_month_row(&w, &ys[0], &ms[0], 1, true);
+    }
+
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "cal: write error: %s\n", strerror(w.err));
+        return 1;
+    }
+    0
+}
