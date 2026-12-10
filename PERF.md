@@ -674,17 +674,17 @@ enables Cell + AltiVec), rivr `-O2 --cpu cell` at `3e5f07e`:
 | Cell Broadband Engine (`ppc64be`, `--cpu cell`) | rivr `-O2` scalar | gcc `-O2` | rivr `-O2` vec | gcc `-O3 -march=native` |
 |---|---:|---:|---:|---:|
 | SHA-256 (MB/s) | 50.4 (1.20x) | 42.0 (`-O2`) | — | — |
-| Dhrystone (DMIPS) | 6801 (2.50x) | 2735 (`-O2`) | — | — |
-| UTF-8 ascii / count / lead (MB/s) | 153 / 287 / 61 | 111 / 160 / 60 | 187 / 738 / 738 | 115 / 161 / 702 |
-| UTF-8 latin1 / valid-a / valid-m | 284 / 209 / 81 | 262 / 117 / 66 | 601 / 198 / 77 | 706 / 117 / 67 |
-| Adler-32 bytes / sums (MB/s) | 319 / 145 | 250 / 112 | 301 / 486 | 259 / 114 (zlib 419) |
-| image rgba-y / planar-y / ycbcr / blend | 52 / 65 / 29 / 52 | 47 / 56 / 26 / 53 | 52 / 343 / 29 / 336 | 47 / 324 / 26 / 270 |
-| image adds / thresh / blur / sobel | 137 / 187 / 69 / 49 | 84 / 187 / 81 / 48 | 712 / 785 / 241 / 271 | 472 / 698 / 292 / 248 |
-| LINPACK 100 / 100-u / 500 / 500-u | 282 / 294 / 150 / 156 | 231 / 288 / 133 / 121 | 294 / 310 / 162 / 169 | 175 / 284 / 146 / 173 |
-| SciMark FFT / SOR / MC / sparse / LU | 76 / 233 / 20 / 99 / 198 | 147 / 432 / 32 / 110 / 166 | 140 / 348 / 40 / 215 / 292 | 50 / 132 / 10 / 62 / 116 |
-| SciMark composite (MFLOPS) | 125 | 177 | 207 (1.17x `-O2`, 1.29x assoc) | 74 (assoc 160) |
-| CoreMark workloads (iter/s) | 3801 (1.61x) | 2365 | 3810 (1.59x `-O3`) | 2395 |
-| Richards (ms, lower is better) | 416.5 (0.94x) | 393.0 | 416.4 (0.93x `-O3`) | 385.9 |
+| Dhrystone (DMIPS) | 6806 (2.49x) | 2722 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 211 / 288 / 61 | 116 / 162 / 60 | 210 / 811 / 801 | 116 / 162 / 708 |
+| UTF-8 latin1 / valid-a / valid-m | 287 / 211 / 82 | 264 / 118 / 66 | 748 / 210 / 82 | 712 / 118 / 69 |
+| Adler-32 bytes / sums (MB/s) | 339 / 154 | 273 / 121 | 341 / 527 | 273 / 121 (zlib 447) |
+| image rgba-y / planar-y / ycbcr / blend | 56 / 68 / 30 / 51 | 49 / 59 / 28 / 57 | 56 / 360 / 30 / 355 | 49 / 324 / 28 / 293 |
+| image adds / thresh / blur / sobel | 147 / 209 / 75 / 53 | 89 / 198 / 86 / 52 | 714 / 836 / 256 / 287 | 504 / 732 / 312 / 268 |
+| LINPACK 100 / 100-u / 500 / 500-u | 297 / 311 / 164 / 169 | 250 / 306 / 147 / 168 | 297 / 311 / 163 / 169 | 251 / 305 / 147 / 173 |
+| SciMark FFT / SOR / MC / sparse / LU | 141 / 351 / 40 / 217 / 295 | 147 / 432 / 32 / 131 / 198 | 141 / 351 / 40 / 217 / 295 | 142 / 385 / 31 / 132 / 199 |
+| SciMark composite (MFLOPS) | 209 (1.11x `-O2`, 1.17x `-O3`) | 188 | 209 (1.06x assoc) | 178 (assoc 197) |
+| CoreMark workloads (iter/s) | 3787 (1.61x) | 2359 | 3772 (1.57x `-O3`) | 2397 |
+| Richards (ms, lower is better) | 416.7 (0.94x) | 391.5 | 416.4 (0.92x `-O3`) | 383.4 |
 | nn16 matvec / matmul / relu / gelu / sm | 40 / 40 / 20 / 5 / 3 | — | 40 / 40 / 20 / 5 / 3 | — |
 
 ### IA-64
