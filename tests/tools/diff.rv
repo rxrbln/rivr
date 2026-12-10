@@ -432,7 +432,7 @@ fn isize diff_pair(*Writer w, *u8 n1, *u8 n2, bool empty1, bool empty2, bool in_
     1
 }
 
-fn bool read_dir_sorted(*u8 path, *Vec<*u8> out) {
+fn bool read_dir_sorted(*u8 path, *StrArena arena, *Vec<*u8> out) {
     Dir d(path);
     if !d.ok() {
         fprintf(2, "diff: %s: %s\n", path, strerror(-d.err));
@@ -440,27 +440,19 @@ fn bool read_dir_sorted(*u8 path, *Vec<*u8> out) {
     }
     *u8 ename;
     u8 dtype;
-    while d.next_entry(&ename, &dtype) {
-        isize n = strlen(ename) as isize;
-        *u8 cp = alloc(n as i64 + 1);
-        mem_copy(cp, ename, n + 1);
-        out.push(cp);
-    }
+    while (d.next_entry(&ename, &dtype))
+        out.push(arena.dup(ename));
     sort(out.data(), out.len(), cmp_cstr);
     true
 }
 
-fn free_names(*Vec<*u8> v) {
-    for (isize i = 0; i < v.len(); i += 1)
-        free(*v.at(i));
-}
-
 fn isize diff_dirs(*Writer w, *u8 d1, *u8 d2, bool has1, bool has2) {
+    StrArena arena;
     Vec<*u8> l1, l2;
     isize st = 0;
-    if (has1 && !read_dir_sorted(d1, &l1))
+    if (has1 && !read_dir_sorted(d1, &arena, &l1))
         st = 2;
-    if (has2 && !read_dir_sorted(d2, &l2))
+    if (has2 && !read_dir_sorted(d2, &arena, &l2))
         st = 2;
     isize i = 0, j = 0;
     while i < l1.len() || j < l2.len() {
@@ -563,8 +555,6 @@ fn isize diff_dirs(*Writer w, *u8 d1, *u8 d2, bool has1, bool has2) {
             }
         }
     }
-    free_names(&l1);
-    free_names(&l2);
     st
 }
 

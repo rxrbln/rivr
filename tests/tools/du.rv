@@ -96,21 +96,16 @@ fn u64, bool walk(*Writer w, *u8 path, isize depth) {
             fprintf(2, "du: cannot read directory '%s': %s\n", path, strerror(d.err));
             ok = false;
         } else {
+            StrArena arena;
             Vec<*u8> names;
             *u8 name = null;
             u8 dtype = 0;
-            while d.next_entry(&name, &dtype) {
-                isize n = strlen(name) as isize;
-                *u8 copy = alloc(n as i64 + 1);
-                mem_copy(copy, name, n + 1);
-                names.push(copy);
-            }
+            while (d.next_entry(&name, &dtype))
+                names.push(arena.dup(name));
             String child;
             for (isize i = 0; i < names.len(); i += 1) {
-                *u8 entry = *names.at(i);
                 child.clear();
-                path_join(&child, path, entry);
-                free(entry);
+                path_join(&child, path, *names.at(i));
                 u64 sub, bool sub_ok = walk(w, child.c(), depth + 1);
                 sum += sub;
                 if (!sub_ok)

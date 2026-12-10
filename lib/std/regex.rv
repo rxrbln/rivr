@@ -643,7 +643,7 @@ pub struct Regex {
         next.caps = &cur.caps[pn * nslots];
         mark = &next.caps[pn * nslots];
         stack = &mark[pn];
-        scratch = &stack[FRAME * (2 * n + 1)];
+        scratch = &stack[FRAME * (2 * pn + 1)];
         best = &scratch[nslots];
         analyze(m);
     }

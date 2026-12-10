@@ -164,15 +164,12 @@ fn bool copy_path(*u8 src, *u8 dst) {
             fprintf(2, "cp: cannot open directory '%s': %s\n", src, strerror(d.err));
             return false;
         }
+        StrArena arena;
         Vec<*u8> names;
         *u8 name = null;
         u8 dtype = 0;
-        while d.next_entry(&name, &dtype) {
-            isize n = strlen(name) as isize;
-            *u8 copy = alloc(n as i64 + 1);
-            mem_copy(copy, name, n + 1);
-            names.push(copy);
-        }
+        while (d.next_entry(&name, &dtype))
+            names.push(arena.dup(name));
 
         bool ok = true;
         String sc, dc;
@@ -182,7 +179,6 @@ fn bool copy_path(*u8 src, *u8 dst) {
             path_join(&sc, src, entry);
             dc.clear();
             path_join(&dc, dst, entry);
-            free(entry);
             if (!copy_path(sc.c(), dc.c()))
                 ok = false;
         }

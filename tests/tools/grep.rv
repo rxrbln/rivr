@@ -264,6 +264,7 @@ fn bool grep_path(*Grep g, *u8 path, bool top, *Writer w) {
         if (!top && !g.deref_rec && st.is_link())
             return true;
         if st.is_dir() {
+            StrArena arena;
             Vec<*u8> names;
             bool ok = true;
             {
@@ -275,20 +276,16 @@ fn bool grep_path(*Grep g, *u8 path, bool top, *Writer w) {
                 }
                 *u8 ename;
                 u8 dtype;
-                while d.next_entry(&ename, &dtype) {
-                    isize elen = strlen(ename) as isize;
-                    *u8 cp = alloc(elen as i64 + 1);
-                    mem_copy(cp, ename, elen + 1);
-                    names.push(cp);
-                }
+                while (d.next_entry(&ename, &dtype))
+                    names.push(arena.dup(ename));
             }
             sort(names.data(), names.len(), cmp_cstr);
+            String child;
             for (isize k = 0; k < names.len(); k += 1) {
-                String child;
+                child.clear();
                 path_join(&child, path, *names.at(k));
                 if (!grep_path(g, child.c(), false, w))
                     ok = false;
-                free(*names.at(k));
             }
             return ok;
         }
