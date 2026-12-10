@@ -1,0 +1,39 @@
+== DORA (-n -v -1)
+DHCPDISCOVER -> 127.0.0.1
+DHCPOFFER <- 192.0.2.42 (server 127.0.0.1)
+DHCPREQUEST -> 127.0.0.1 (ip 192.0.2.42)
+DHCPACK <- 192.0.2.42 (lease 3600s)
+ip 192.0.2.42
+mask 255.255.255.0
+router 192.0.2.1
+dns 192.0.2.53, 192.0.2.54
+lease 3600
+server 127.0.0.1
+-- exit 0
+== DHCPNAK (-n -v -1)
+DHCPDISCOVER -> 127.0.0.1
+DHCPOFFER <- 192.0.2.99 (server 127.0.0.1)
+DHCPREQUEST -> 127.0.0.1 (ip 192.0.2.99)
+dhclient: received DHCPNAK from 127.0.0.1
+-- exit 1
+== DHCPRELEASE (-r -v)
+DHCPRELEASE -> 127.0.0.1
+released 127.0.0.1
+-- exit 0
+== timeout (-n -1 -t 1)
+dhclient: timed out waiting for DHCPOFFER
+-- exit 1
+-- srv exit 0
+srv: received DHCPRELEASE from aa:bb:cc:dd:ee:ff
+== cli errors
+dhclient: invalid MAC address 'badmac'
+Try 'dhclient --help' for more information.
+-- bad mac exit 1
+dhclient: invalid port '0'
+Try 'dhclient --help' for more information.
+-- bad port exit 1
+dhclient: invalid timeout '0'
+Try 'dhclient --help' for more information.
+-- bad timeout exit 1
+dhclient: cannot read MAC address for 'nonexistent_iface0'
+-- bad iface exit 1

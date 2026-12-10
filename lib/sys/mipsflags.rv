@@ -26,6 +26,7 @@ pub const i64 SOCK_DGRAM = 1;
 pub const i64 SOCK_STREAM = 2;
 pub const i64 SOL_SOCKET = 0xffff;
 pub const i64 SO_REUSEADDR = 0x0004;
+pub const i64 SO_BROADCAST = 0x0020;
 
 // the bits of a return address that are not part of it
 pub const usize RA_FLAGS = 0;

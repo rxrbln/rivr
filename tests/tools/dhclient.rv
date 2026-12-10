@@ -1,0 +1,473 @@
+// dhclient - RFC 2131 DHCPv4 client
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// driver: tests/tools/dhclient.sh
+
+import std;
+import std.args;
+import std.crypto;
+import std.errno;
+import std.int;
+import std.io;
+import std.net;
+import std.string;
+
+const isize BOOTP_HDR_SIZE = 236;
+const isize DHCP_MAGIC_OFFSET = BOOTP_HDR_SIZE;
+const isize DHCP_OPTS_OFFSET = BOOTP_HDR_SIZE + 4;
+const isize DHCP_MIN_PACKET = 300;
+const isize DHCP_MAX_PACKET = 576;
+const u32 DHCP_MAGIC = 0x63825363;
+
+const u8 BOOTREQUEST = 1;
+const u8 BOOTREPLY = 2;
+const u8 HTYPE_ETHER = 1;
+const u8 HLEN_ETHER = 6;
+const u16 FLAG_BROADCAST = 0x8000;
+
+const i64 DHCP_SERVER_PORT = 67;
+const u16 DHCP_CLIENT_PORT = 68;
+const i64 DHCP_DEFAULT_TIMEOUT = 3;
+const isize DHCP_DEFAULT_RETRIES = 3;
+const u32 IPV4_BROADCAST = ~0;
+
+const u8 DHCP_DISCOVER = 1;
+const u8 DHCP_OFFER = 2;
+const u8 DHCP_REQUEST = 3;
+const u8 DHCP_DECLINE = 4;
+const u8 DHCP_ACK = 5;
+const u8 DHCP_NAK = 6;
+const u8 DHCP_RELEASE = 7;
+
+const u8 OPT_PAD = 0;
+const u8 OPT_SUBNET_MASK = 1;
+const u8 OPT_ROUTER = 3;
+const u8 OPT_DNS = 6;
+const u8 OPT_REQ_IP = 50;
+const u8 OPT_LEASE_TIME = 51;
+const u8 OPT_MSG_TYPE = 53;
+const u8 OPT_SERVER_ID = 54;
+const u8 OPT_PARAM_LIST = 55;
+const u8 OPT_END = 255;
+
+const [5]u8 PARAM_REQ_LIST = [
+    OPT_SUBNET_MASK, OPT_ROUTER, OPT_DNS, OPT_LEASE_TIME, OPT_SERVER_ID,
+];
+
+struct Lease {
+    u32 ip, mask, router, server_id, lease_time;
+    [4]u32 dns;
+    isize dns_count;
+    u8 msg_type;
+    bool has_mask, has_router, has_server_id, has_lease_time;
+}
+
+fn *u8 dhcp_msg_name(u8 t) {
+    switch t {
+    case DHCP_DISCOVER:
+        return "DHCPDISCOVER";
+    case DHCP_OFFER:
+        return "DHCPOFFER";
+    case DHCP_REQUEST:
+        return "DHCPREQUEST";
+    case DHCP_DECLINE:
+        return "DHCPDECLINE";
+    case DHCP_ACK:
+        return "DHCPACK";
+    case DHCP_NAK:
+        return "DHCPNAK";
+    case DHCP_RELEASE:
+        return "DHCPRELEASE";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+fn i32 hex_digit(u8 c) {
+    if (c >= '0' && c <= '9')
+        return (c - '0') as i32;
+    if (c >= 'a' && c <= 'f')
+        return (c - 'a' + 10) as i32;
+    if (c >= 'A' && c <= 'F')
+        return (c - 'A' + 10) as i32;
+    -1
+}
+
+fn bool parse_mac(Str s, *u8 out) {
+    Str t = s.trim();
+    if (t.n != 17)
+        return false;
+    for (isize i = 0; i < 6; i += 1) {
+        isize off = i * 3;
+        if (i > 0 && t.p[off - 1] != ':')
+            return false;
+        i32 hi = hex_digit(t.p[off]);
+        i32 lo = hex_digit(t.p[off + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        out[i] = (hi << 4 | lo) as u8;
+    }
+    true
+}
+
+fn bool read_iface_mac(*u8 iface, *u8 out) {
+    String path;
+    path.append("/sys/class/net/");
+    path.append(iface);
+    path.append("/address");
+    i64 fd = open(path.c(), O_RDONLY, 0);
+    if (fd < 0)
+        return false;
+    [64]u8 buf;
+    i64 r = read(fd, &buf[0], sizeof(buf) as i64);
+    close(fd);
+    if (r <= 0)
+        return false;
+    Str s(&buf[0], r as isize);
+    parse_mac(s, out)
+}
+
+fn isize build_dhcp_packet(*u8 buf, isize cap, u8 msg_type, u32 xid, *u8 mac, bool broadcast,
+        u32 ciaddr, u32 req_ip, u32 server_id) {
+    mem_set(buf, 0, cap);
+    buf[0] = BOOTREQUEST;
+    buf[1] = HTYPE_ETHER;
+    buf[2] = HLEN_ETHER;
+    store_be32(&buf[4], xid);
+    if (broadcast)
+        store_be16(&buf[10], FLAG_BROADCAST);
+    store_be32(&buf[12], ciaddr);
+    mem_copy(&buf[28], mac, HLEN_ETHER as isize);
+    store_be32(&buf[DHCP_MAGIC_OFFSET], DHCP_MAGIC);
+
+    isize off = DHCP_OPTS_OFFSET;
+    buf[off] = OPT_MSG_TYPE;
+    buf[off + 1] = 1;
+    buf[off + 2] = msg_type;
+    off += 3;
+
+    if req_ip != 0 {
+        buf[off] = OPT_REQ_IP;
+        buf[off + 1] = 4;
+        store_be32(&buf[off + 2], req_ip);
+        off += 6;
+    }
+    if server_id != 0 {
+        buf[off] = OPT_SERVER_ID;
+        buf[off + 1] = 4;
+        store_be32(&buf[off + 2], server_id);
+        off += 6;
+    }
+    if msg_type == DHCP_DISCOVER || msg_type == DHCP_REQUEST {
+        buf[off] = OPT_PARAM_LIST;
+        buf[off + 1] = countof(PARAM_REQ_LIST) as u8;
+        mem_copy(&buf[off + 2], &PARAM_REQ_LIST[0], countof(PARAM_REQ_LIST));
+        off += 2 + countof(PARAM_REQ_LIST);
+    }
+    buf[off] = OPT_END;
+    off += 1;
+
+    if (off < DHCP_MIN_PACKET) DHCP_MIN_PACKET else off
+}
+
+fn bool parse_dhcp_reply(*u8 buf, isize len, u32 xid, *u8 mac, *Lease out) {
+    if (len < DHCP_OPTS_OFFSET)
+        return false;
+    if (buf[0] != BOOTREPLY || load_be32(&buf[4]) != xid)
+        return false;
+    if (!mem_eq(&buf[28], mac, HLEN_ETHER as isize))
+        return false;
+    if (load_be32(&buf[DHCP_MAGIC_OFFSET]) != DHCP_MAGIC)
+        return false;
+
+    Lease l;
+    l.ip = load_be32(&buf[16]);
+    l.server_id = load_be32(&buf[20]);
+
+    isize i = DHCP_OPTS_OFFSET;
+    while i < len {
+        u8 code = buf[i];
+        if code == OPT_PAD {
+            i += 1;
+            continue;
+        }
+        if (code == OPT_END)
+            break;
+        if (i + 2 > len)
+            return false;
+        isize olen = buf[i + 1] as isize;
+        i += 2;
+        if (i + olen > len)
+            return false;
+
+        switch code {
+        case OPT_MSG_TYPE:
+            if (olen == 1)
+                l.msg_type = buf[i];
+        case OPT_SUBNET_MASK:
+            if olen == 4 {
+                l.mask = load_be32(&buf[i]);
+                l.has_mask = true;
+            }
+        case OPT_ROUTER:
+            if olen >= 4 {
+                l.router = load_be32(&buf[i]);
+                l.has_router = true;
+            }
+        case OPT_DNS:
+            for (isize k = 0; k + 4 <= olen && l.dns_count < countof(l.dns); k += 4) {
+                l.dns[l.dns_count] = load_be32(&buf[i + k]);
+                l.dns_count += 1;
+            }
+        case OPT_LEASE_TIME:
+            if olen == 4 {
+                l.lease_time = load_be32(&buf[i]);
+                l.has_lease_time = true;
+            }
+        case OPT_SERVER_ID:
+            if olen == 4 {
+                l.server_id = load_be32(&buf[i]);
+                l.has_server_id = true;
+            }
+        }
+        i += olen;
+    }
+
+    if (l.msg_type == 0)
+        return false;
+    *out = l;
+    true
+}
+
+// wait for a matching DHCP reply; returns 1 on reply, 0 on timeout, < 0 on error
+fn i64 recv_dhcp(i64 fd, u32 xid, *u8 mac, i64 timeout_ms, *Lease out) {
+    [DHCP_MAX_PACKET]u8 rx;
+    for (isize tries = 0; tries < 16; tries += 1) {
+        PollFd pfd = { .fd = fd as i32, .events = POLLIN };
+        i64 pr = poll(&pfd, 1, timeout_ms);
+        if (pr <= 0)
+            return pr;
+        i64 rn = udp_recvfrom(fd, &rx[0], sizeof(rx) as isize, 0, null, null);
+        if (rn < 0)
+            return rn;
+        if (parse_dhcp_reply(&rx[0], rn as isize, xid, mac, out))
+            return 1;
+    }
+    0
+}
+
+fn print_lease(*Lease l) {
+    String s;
+    format_ipv4(l.ip, &s);
+    printf("ip %s\n", s.c());
+    if l.has_mask {
+        format_ipv4(l.mask, &s);
+        printf("mask %s\n", s.c());
+    }
+    if l.has_router {
+        format_ipv4(l.router, &s);
+        printf("router %s\n", s.c());
+    }
+    if l.dns_count > 0 {
+        put("dns ");
+        for (isize i = 0; i < l.dns_count; i += 1) {
+            if (i > 0)
+                put(", ");
+            format_ipv4(l.dns[i], &s);
+            put(s.c());
+        }
+        putc('\n');
+    }
+    if (l.has_lease_time)
+        printf("lease %u\n", l.lease_time);
+    if l.has_server_id || l.server_id != 0 {
+        format_ipv4(l.server_id, &s);
+        printf("server %s\n", s.c());
+    }
+}
+
+fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run, bool release,
+        bool once, bool verbose) {
+    bool bcast = server_ip == IPV4_BROADCAST;
+    i64 fd = udp_bind(0, if (bcast) DHCP_CLIENT_PORT else 0);
+    if fd < 0 {
+        fprintf(2, "dhclient: bind: %s\n", strerror(fd));
+        return false;
+    }
+    if bcast {
+        i64 br = sock_set_broadcast(fd, true);
+        if br < 0 {
+            close(fd);
+            fprintf(2, "dhclient: SO_BROADCAST: %s\n", strerror(br));
+            return false;
+        }
+    }
+
+    [4]u8 xbuf;
+    if !rand_bytes(&xbuf[0], sizeof(xbuf) as isize) {
+        close(fd);
+        fprintf(2, "dhclient: failed to generate transaction id\n");
+        return false;
+    }
+    u32 xid = load_be32(&xbuf[0]);
+    String srv_str;
+    format_ipv4(server_ip, &srv_str);
+
+    [DHCP_MAX_PACKET]u8 tx;
+    if release {
+        isize len = build_dhcp_packet(&tx[0], sizeof(tx) as isize, DHCP_RELEASE, xid, mac, bcast, 0,
+            0, server_ip);
+        if (verbose)
+            printf("DHCPRELEASE -> %s\n", srv_str.c());
+        i64 sr = udp_sendto(fd, server_ip, port, &tx[0], len);
+        close(fd);
+        if sr < 0 {
+            fprintf(2, "dhclient: send: %s\n", strerror(sr));
+            return false;
+        }
+        printf("released %s\n", srv_str.c());
+        return true;
+    }
+
+    isize attempts = if (once) 1 else DHCP_DEFAULT_RETRIES;
+    Lease offer;
+    bool got_offer = false;
+    for (isize a = 0; a < attempts; a += 1) {
+        isize len = build_dhcp_packet(&tx[0], sizeof(tx) as isize, DHCP_DISCOVER, xid, mac, bcast,
+            0, 0, 0);
+        if (verbose)
+            printf("DHCPDISCOVER -> %s\n", srv_str.c());
+        i64 sr = udp_sendto(fd, server_ip, port, &tx[0], len);
+        if sr < 0 {
+            close(fd);
+            fprintf(2, "dhclient: send: %s\n", strerror(sr));
+            return false;
+        }
+        i64 rr = recv_dhcp(fd, xid, mac, timeout_ms, &offer);
+        if rr > 0 && offer.msg_type == DHCP_OFFER {
+            got_offer = true;
+            break;
+        }
+        if rr < 0 {
+            close(fd);
+            fprintf(2, "dhclient: recv: %s\n", strerror(rr));
+            return false;
+        }
+    }
+    if !got_offer {
+        close(fd);
+        fprintf(2, "dhclient: timed out waiting for DHCPOFFER\n");
+        return false;
+    }
+
+    String ip_str, sid_str;
+    format_ipv4(offer.ip, &ip_str);
+    format_ipv4(offer.server_id, &sid_str);
+    if (verbose)
+        printf("%s <- %s (server %s)\n", dhcp_msg_name(offer.msg_type), ip_str.c(), sid_str.c());
+
+    Lease ack;
+    bool got_ack = false;
+    for (isize a = 0; a < attempts; a += 1) {
+        isize len = build_dhcp_packet(&tx[0], sizeof(tx) as isize, DHCP_REQUEST, xid, mac, bcast, 0,
+            offer.ip, offer.server_id);
+        if (verbose)
+            printf("DHCPREQUEST -> %s (ip %s)\n", srv_str.c(), ip_str.c());
+        i64 sr = udp_sendto(fd, server_ip, port, &tx[0], len);
+        if sr < 0 {
+            close(fd);
+            fprintf(2, "dhclient: send: %s\n", strerror(sr));
+            return false;
+        }
+        i64 rr = recv_dhcp(fd, xid, mac, timeout_ms, &ack);
+        if rr > 0 {
+            if ack.msg_type == DHCP_NAK {
+                close(fd);
+                format_ipv4(ack.server_id, &sid_str);
+                fprintf(2, "dhclient: received DHCPNAK from %s\n", sid_str.c());
+                return false;
+            }
+            if ack.msg_type == DHCP_ACK {
+                got_ack = true;
+                break;
+            }
+        }
+        if rr < 0 {
+            close(fd);
+            fprintf(2, "dhclient: recv: %s\n", strerror(rr));
+            return false;
+        }
+    }
+    close(fd);
+
+    if !got_ack {
+        fprintf(2, "dhclient: timed out waiting for DHCPACK\n");
+        return false;
+    }
+
+    format_ipv4(ack.ip, &ip_str);
+    if (verbose)
+        printf("%s <- %s (lease %us)\n", dhcp_msg_name(ack.msg_type), ip_str.c(), ack.lease_time);
+
+    print_lease(&ack);
+    if !dry_run {
+        fprintf(2, "dhclient: interface configuration requires --dry-run (-n)\n");
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    bool dry_run, release, once, verbose;
+    i64 timeout = DHCP_DEFAULT_TIMEOUT;
+    i64 port = DHCP_SERVER_PORT;
+    *u8 server = "255.255.255.255";
+    *u8 mac_arg = null;
+
+    [8]Opt opts = [
+        { 'n', "dry-run", null, Kind.Flag, { .flag = &dry_run },
+        "acquire lease and print without modifying interface" },
+        { 'r', "release", null, Kind.Flag, { .flag = &release }, "send DHCPRELEASE and exit" },
+        { '1', "once", null, Kind.Flag, { .flag = &once },
+        "try once and exit non-zero on failure" },
+        { 'v', "verbose", null, Kind.Flag, { .flag = &verbose }, "verbose DORA trace" },
+        { 't', "timeout", "SEC", Kind.Int, { .int = &timeout },
+        "per-step timeout in seconds (default 3)" },
+        { 'p', "port", "PORT", Kind.Int, { .int = &port }, "server UDP port (default 67)" },
+        { 's', "server", "SERVER", Kind.Str, { .str = &server },
+        "server IPv4 address (default 255.255.255.255)" },
+        { 'm', "mac", "MAC", Kind.Str, { .str = &mac_arg },
+        "client MAC address (aa:bb:cc:dd:ee:ff)" },
+    ];
+    Args a("dhclient", "[OPTION]... [IFACE]", "Obtain or release an IPv4 lease via DHCPv4.",
+        &opts[0], countof(opts));
+    a.parse(argc, argv);
+
+    if (a.operands > 1)
+        usage_error("extra operand '%s'", a.operand(1));
+    if (port < 1 || port > 65535)
+        usage_error("invalid port '%d'", port);
+    if (timeout < 1 || timeout > 3600)
+        usage_error("invalid timeout '%d'", timeout);
+
+    u32 server_ip = 0;
+    Str sstr(server);
+    if (!resolve_ipv4(sstr, &server_ip))
+        fail("cannot resolve server '%s'", server);
+
+    [6]u8 mac;
+    if mac_arg != null {
+        Str mstr(mac_arg);
+        if (!parse_mac(mstr, &mac[0]))
+            usage_error("invalid MAC address '%s'", mac_arg);
+    } else {
+        *u8 iface = if (a.operands == 1) a.operand(0) else "eth0";
+        if (!read_iface_mac(iface, &mac[0]))
+            fail("cannot read MAC address for '%s'", iface);
+    }
+
+    isize status = 0;
+    if (!run_dhcp(server_ip, port as u16, &mac[0], timeout * 1000, dry_run, release, once, verbose))
+        status = 1;
+    status
+}

@@ -301,6 +301,11 @@ pub fn u16 sock_local_port(i64 fd) {
 
 pub fn i64 udp_socket() return syscall(NR_SOCKET, AF_INET, SOCK_DGRAM, 0);
 
+pub fn i64 sock_set_broadcast(i64 fd, bool on) {
+    i32 v = if (on) 1 else 0;
+    syscall(NR_SETSOCKOPT, fd, SOL_SOCKET, SO_BROADCAST, &v, 4)
+}
+
 pub fn i64 udp_bind(u32 ip, u16 port) {
     i64 fd = udp_socket();
     if (fd < 0)
