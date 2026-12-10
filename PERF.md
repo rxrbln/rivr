@@ -999,8 +999,7 @@ gcc), blend 28 to **38** (+35.7%, 1.03x gcc), blur 20 to **33** (+65.0%,
 0.92x gcc), sobel 19 to **25** (+31.6%, 0.93x gcc), SciMark composite 47 to
 **51 MFLOPS** (+8.5%, 1.09x gcc), CoreMark 2155 to **2458 iter/s** (+14.1%,
 0.97x gcc). Remaining gap on Richards is unfolded global `%lo(sym)` offsets
-(`lui`+`addiu`+`lw 0($r)`) and `i64` counters in `lib/richards.rv` vs 32-bit
-`long` in `tests/bench/richardsk.cpp`.
+(`lui`+`addiu`+`lw 0($r)`) and unfilled branch delay slots.
 
 ### i386
 
