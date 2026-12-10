@@ -1,0 +1,117 @@
+== @root
+-- exit 0
+root
+├── a.txt
+├── alpha
+│   ├── deep
+│   │   └── two.txt
+│   └── one.txt
+├── beta
+│   ├── link_to_a -> ../a.txt
+│   └── link_to_dir -> ../alpha
+└── z.txt
+
+3 directories, 6 files
+== --ascii @root
+-- exit 0
+root
+|-- a.txt
+|-- alpha
+|   |-- deep
+|   |   `-- two.txt
+|   `-- one.txt
+|-- beta
+|   |-- link_to_a -> ../a.txt
+|   `-- link_to_dir -> ../alpha
+`-- z.txt
+
+3 directories, 6 files
+== -a @root
+-- exit 0
+root
+├── .dotfile
+├── .hidden_dir
+│   └── h.txt
+├── a.txt
+├── alpha
+│   ├── deep
+│   │   └── two.txt
+│   └── one.txt
+├── beta
+│   ├── link_to_a -> ../a.txt
+│   └── link_to_dir -> ../alpha
+└── z.txt
+
+4 directories, 8 files
+== -d @root
+-- exit 0
+root
+├── alpha
+│   └── deep
+└── beta
+
+3 directories
+== -L 1 @root
+-- exit 0
+root
+├── a.txt
+├── alpha
+├── beta
+└── z.txt
+
+2 directories, 2 files
+== -L 2 @root
+-- exit 0
+root
+├── a.txt
+├── alpha
+│   ├── deep
+│   └── one.txt
+├── beta
+│   ├── link_to_a -> ../a.txt
+│   └── link_to_dir -> ../alpha
+└── z.txt
+
+3 directories, 5 files
+== -f --noreport @root
+-- exit 0
+root
+├── root/a.txt
+├── root/alpha
+│   ├── root/alpha/deep
+│   │   └── root/alpha/deep/two.txt
+│   └── root/alpha/one.txt
+├── root/beta
+│   ├── root/beta/link_to_a -> ../a.txt
+│   └── root/beta/link_to_dir -> ../alpha
+└── root/z.txt
+== --dirsfirst @root
+-- exit 0
+root
+├── alpha
+│   ├── deep
+│   │   └── two.txt
+│   └── one.txt
+├── beta
+│   ├── link_to_a -> ../a.txt
+│   └── link_to_dir -> ../alpha
+├── a.txt
+└── z.txt
+
+3 directories, 6 files
+== -s @flat
+-- exit 0
+flat
+├── [          0]  empty.bin
+├── [          5]  five.bin
+└── [         10]  ten.bin
+
+0 directories, 3 files
+== @missing
+-- exit 1
+missing [error opening dir]
+
+0 directories, 0 files
+== -L 0 @root
+-- exit 1
+E: tree: Invalid level, must be greater than 0.

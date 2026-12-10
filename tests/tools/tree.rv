@@ -1,0 +1,202 @@
+// driver: tests/tools/tree.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// tree: list contents of directories in a tree-like format
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+import std.fs;
+
+const isize SIZE_WIDTH = 11;
+const isize LINK_BUF_CAP = 4 * 1024;
+
+struct Opts {
+    bool all, dirs_only, full_path, show_size, noreport, dirsfirst, ascii;
+    i64 max_depth;
+}
+
+Opts o = { .max_depth = -1 };
+
+const []Opt OPTS = [
+    { 'a', null, null, Kind.Flag, { .flag = &o.all }, "all files are listed" },
+    { 'd', null, null, Kind.Flag, { .flag = &o.dirs_only }, "list directories only" },
+    { 'f', null, null, Kind.Flag, { .flag = &o.full_path },
+    "print the full path prefix for each file" },
+    { 'L', null, "LEVEL", Kind.Int, { .int = &o.max_depth },
+    "descend only level directories deep" },
+    { 's', null, null, Kind.Flag, { .flag = &o.show_size },
+    "print the size in bytes of each file" },
+    { 0, "noreport", null, Kind.Flag, { .flag = &o.noreport },
+    "turn off file/directory count at end of tree listing" },
+    { 0, "dirsfirst", null, Kind.Flag, { .flag = &o.dirsfirst }, "list directories before files" },
+    { 0, "ascii", null, Kind.Flag, { .flag = &o.ascii }, "use ASCII line-drawing characters" },
+];
+
+struct Entry {
+    *u8 name;
+    u64 size;
+    bool is_dir, is_link;
+}
+
+struct Counts {
+    isize dirs, files;
+}
+
+fn bool entry_less(*Entry a, *Entry b) return strcmp(a.name, b.name) < 0;
+
+fn bool entry_less_dirsfirst(*Entry a, *Entry b) {
+    if (a.is_dir != b.is_dir)
+        return a.is_dir;
+    strcmp(a.name, b.name) < 0
+}
+
+fn write_size(*Writer w, u64 sz) {
+    w.byte('[');
+    isize d = digits(sz);
+    for (isize i = d; i < SIZE_WIDTH; i += 1)
+        w.byte(' ');
+    w.put(sz);
+    w.put("]  ");
+}
+
+fn bool walk(*Writer w, *u8 dir_path, *String prefix, isize depth, *Counts counts) {
+    Dir d(dir_path);
+    if (!d.ok())
+        return false;
+
+    StrArena arena;
+    Vec<Entry> entries;
+    String child_path;
+    *u8 name = null;
+    u8 dtype = 0;
+
+    while d.next_entry(&name, &dtype) {
+        if (!o.all && name[0] == '.')
+            continue;
+        child_path.clear();
+        path_join(&child_path, dir_path, name);
+        Stat st;
+        bool has_stat = lstat(child_path.c(), &st) == 0;
+        bool is_link = if (has_stat) st.is_link() else dtype == DT_LNK;
+        bool is_dir = if (has_stat) st.is_dir() else dtype == DT_DIR;
+        if (o.dirs_only && !is_dir)
+            continue;
+        Entry e = {
+            .name = arena.dup(name),
+            .size = if (has_stat) st.size else 0,
+            .is_dir = is_dir,
+            .is_link = is_link,
+        };
+        entries.push(e);
+    }
+
+    if (o.dirsfirst)
+        sort(entries.data(), entries.len(), entry_less_dirsfirst);
+    else
+        sort(entries.data(), entries.len(), entry_less);
+
+    *u8 branch_mid = if (o.ascii) "|-- " else "├── ";
+    *u8 branch_end = if (o.ascii) "`-- " else "└── ";
+    *u8 cont_mid = if (o.ascii) "|   " else "│   ";
+    *u8 cont_end = "    ";
+    bool ok = true;
+
+    for (isize i = 0; i < entries.len(); i += 1) {
+        *Entry e = entries.at(i);
+        bool last = i == entries.len() - 1;
+        child_path.clear();
+        path_join(&child_path, dir_path, e.name);
+
+        w.put(prefix.view());
+        w.put(if (last) branch_end else branch_mid);
+        if (o.show_size)
+            write_size(w, e.size);
+        if (o.full_path)
+            w.put(child_path.view());
+        else
+            w.put(e.name);
+
+        if e.is_link {
+            [LINK_BUF_CAP]u8 target;
+            i64 n = readlink(child_path.c(), &target[0], (sizeof(target) - 1) as i64);
+            if n >= 0 {
+                w.put(" -> ");
+                w.put(&target[0], n as isize);
+            }
+        }
+        w.byte('\n');
+
+        if e.is_dir {
+            counts.dirs += 1;
+            if o.max_depth < 0 || depth < o.max_depth as isize {
+                isize old_len = prefix.len();
+                prefix.append(if (last) cont_end else cont_mid);
+                if (!walk(w, child_path.c(), prefix, depth + 1, counts))
+                    ok = false;
+                prefix.erase(old_len, prefix.len() - old_len);
+            }
+        } else {
+            counts.files += 1;
+        }
+    }
+    ok
+}
+
+fn bool list_root(*Writer w, *u8 root, *Counts counts) {
+    Stat st;
+    if stat(root, &st) < 0 || !st.is_dir() {
+        w.put(root);
+        w.put(" [error opening dir]\n");
+        return false;
+    }
+    w.put(root);
+    w.byte('\n');
+    String prefix;
+    walk(w, root, &prefix, 1, counts)
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("tree", "[OPTION]... [DIRECTORY]...",
+        "List contents of directories in a tree-like format.", &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (a.given("L") > 0 && o.max_depth <= 0)
+        fail("Invalid level, must be greater than 0.");
+
+    Writer w(1);
+    Counts counts;
+    isize status = 0;
+
+    if a.operands == 0 {
+        if (!list_root(&w, ".", &counts))
+            status = 1;
+    } else {
+        for (isize i = 0; i < a.operands; i += 1)
+            if (!list_root(&w, a.operand(i), &counts))
+                status = 1;
+    }
+
+    if !o.noreport {
+        w.byte('\n');
+        w.put(counts.dirs as i64);
+        w.put(if (counts.dirs == 1) " directory" else " directories");
+        if !o.dirs_only {
+            w.put(", ");
+            w.put(counts.files as i64);
+            w.put(if (counts.files == 1) " file" else " files");
+        }
+        w.byte('\n');
+    }
+
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "tree: write error: %s\n", strerror(w.err));
+        status = 1;
+    }
+    status
+}
