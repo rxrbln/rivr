@@ -68,8 +68,7 @@ fn bool match_at(*Grep g, Str text, isize from) {
         if (!g.re.search(text, pos))
             return false;
         isize s = g.re.start(0), e = g.re.end(0);
-        bool lok = s == 0 || !is_word(text.p[s - 1]);
-        bool rok = e == text.n || !is_word(text.p[e]);
+        bool lok = s == 0 || !is_word(text.p[s - 1]), rok = e == text.n || !is_word(text.p[e]);
         if (lok && rok)
             return true;
         pos = s + 1;
@@ -286,7 +285,7 @@ fn bool grep_path(*Grep g, *u8 path, bool top, *Writer w) {
             return ok;
         }
     }
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if fd < 0 {
         if (!g.silent)
             fprintf(stderr, "grep: %s: %s\n", path, strerror(fd));
@@ -393,7 +392,7 @@ fn isize main(isize argc, **u8 argv) {
     Vec<Span> fspans;
     for (isize k = 0; k < patfiles.len(); k += 1) {
         *u8 pf = *patfiles.at(k);
-        i64 fd = if (is_dash(pf)) 0 else open(pf, O_RDONLY, 0);
+        i64 fd = if (is_dash(pf)) 0 else open(pf);
         if (fd < 0)
             fail("%s: %s", pf, strerror(fd));
         Reader pr(fd);

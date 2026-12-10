@@ -32,7 +32,7 @@ fn isize main(isize argc, **u8 argv) {
     signal_ignore(SIGHUP);
 
     if isatty(stdin) {
-        i64 devnull = open("/dev/null", O_RDONLY, 0);
+        i64 devnull = open("/dev/null");
         if devnull >= 0 {
             dup2(devnull, stdin);
             if (devnull > 2)

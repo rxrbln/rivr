@@ -120,8 +120,7 @@ fn eval_primary(*Parser p, *String out) {
         eval_primary(p, &s);
         eval_primary(p, &sp);
         eval_primary(p, &sl);
-        i64 pos = require_int(sp.view());
-        i64 len = require_int(sl.view());
+        i64 pos = require_int(sp.view()), len = require_int(sl.view());
         out.clear();
         if pos >= 1 && len > 0 && (pos - 1) < s.len() as i64 {
             isize st = (pos - 1) as isize;
@@ -180,8 +179,7 @@ fn eval_mul(*Parser p, *String out) {
             break;
         String rhs;
         eval_colon(p, &rhs);
-        i64 a = require_int(out.view());
-        i64 b = require_int(rhs.view());
+        i64 a = require_int(out.view()), b = require_int(rhs.view());
         if ((op == '/' || op == '%') && b == 0)
             syntax_err("division by zero");
         i64 r = if (op == '*') a * b else if (op == '/') a / b else a % b;
@@ -201,8 +199,7 @@ fn eval_add(*Parser p, *String out) {
             break;
         String rhs;
         eval_mul(p, &rhs);
-        i64 a = require_int(out.view());
-        i64 b = require_int(rhs.view());
+        i64 a = require_int(out.view()), b = require_int(rhs.view());
         set_i64(out, if (op == '+') a + b else a - b);
     }
 }

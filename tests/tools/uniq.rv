@@ -93,7 +93,7 @@ fn isize main(isize argc, **u8 argv) {
     *u8 out_name = if (a.operands >= 2) a.operand(1) else "-";
     bool in_stdin = is_dash(in_name), out_stdout = is_dash(out_name);
 
-    i64 infd = if (in_stdin) 0 else open(in_name, O_RDONLY, 0);
+    i64 infd = if (in_stdin) 0 else open(in_name);
     if (infd < 0)
         fail("%s: %s", in_name, strerror(infd));
     defer if (!in_stdin)

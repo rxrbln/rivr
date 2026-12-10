@@ -31,8 +31,7 @@ const []Opt OPTS = [
 fn pop_component(*String out) {
     if out.len() > 1 {
         Str ov = out.view();
-        isize sl = ov.rfind_byte('/');
-        isize cut = if (sl == 0) 1 else sl;
+        isize sl = ov.rfind_byte('/'), cut = if (sl == 0) 1 else sl;
         out.erase(cut, out.len() - cut);
     }
 }

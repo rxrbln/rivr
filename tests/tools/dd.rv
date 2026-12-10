@@ -93,8 +93,7 @@ fn isize main(isize argc, **u8 argv) {
             out_path = val;
         case "bs":
             u64 b = parse_dd_size(val);
-            ibs = b;
-            obs = b;
+            ibs = obs = b;
             has_bs = true;
         case "ibs":
             ibs = parse_dd_size(val);
@@ -154,7 +153,7 @@ fn isize main(isize argc, **u8 argv) {
     *u8 in_name = "standard input";
     if in_path != null {
         in_name = in_path;
-        in_fd = open(in_path, O_RDONLY, 0);
+        in_fd = open(in_path);
         if in_fd < 0 {
             fprintf(stderr, "dd: failed to open '%s': %s\n", in_path, strerror(in_fd));
             return 1;
@@ -176,8 +175,7 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
 
-    *u8 ibuf = alloc(ibs as i64);
-    *u8 obuf = alloc(obs as i64);
+    *u8 ibuf = alloc(ibs as i64), obuf = alloc(obs as i64);
     defer {
         free(ibuf);
         free(obuf);
@@ -256,8 +254,7 @@ fn isize main(isize argc, **u8 argv) {
         } else {
             isize off = 0;
             while off < n {
-                isize room = obs as isize - olen;
-                isize take = if (n - off < room) n - off else room;
+                isize room = obs as isize - olen, take = if (n - off < room) n - off else room;
                 mem_copy(&obuf[olen], &ibuf[off], take);
                 olen += take;
                 off += take;

@@ -165,7 +165,7 @@ fn isize main(isize argc, **u8 argv) {
     i64 infd = 0;
     bool close_in = false;
     if !(infile[0] == '-' && infile[1] == 0) {
-        infd = open(infile, O_RDONLY, 0);
+        infd = open(infile);
         if (infd < 0)
             fail("cannot open '%s' for reading: %s", infile, strerror(infd));
         close_in = true;

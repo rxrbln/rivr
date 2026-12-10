@@ -104,13 +104,9 @@ inline fn bool same(*u8 x, isize len, bool rev, isize p, isize l) {
 // 38(3), 1991, as musl's twoway_strstr): the larger maximal suffix of both
 // orders at ms + 1, the shift p and the memory a periodic needle keeps
 inline fn isize, isize, isize factor(*u8 nd, isize l, bool rev) {
-    isize ms = -1;
-    isize p0 = 1;
-    isize p = 1;
+    isize ms = -1, p0 = 1, p = 1;
     for (isize pass = 0; pass < 2; pass += 1) {
-        isize ip = -1;
-        isize jp = 0;
-        isize k = 1;
+        isize ip = -1, jp = 0, k = 1;
         p = 1;
         while jp + k < l {
             u8 a = byte(nd, l, rev, ip + k);
@@ -152,8 +148,7 @@ inline fn isize, isize, isize factor(*u8 nd, isize l, bool rev) {
 // to the next position that starts with nd[0]
 inline fn isize two_way_at(*u8 h, isize hn, *u8 nd, isize l, isize ms, isize p, isize mem0,
         isize from, bool rev) {
-    isize mem = 0;
-    isize pos = from;
+    isize mem = 0, pos = from;
     while pos + l <= hn {
         if !rev && mem == 0 {
             isize i = mem_chr(&h[pos], nd[0], hn - l + 1 - pos);
@@ -391,8 +386,7 @@ pub struct Str {
         if (i == n)
             return 0, false;
 
-        u64 lim = if (neg) 9223372036854775808 else 9223372036854775807;
-        u64 v = 0;
+        u64 lim = if (neg) 9223372036854775808 else 9223372036854775807, v = 0;
         while i < n {
             u8 c = p[i];
             if (c < '0' || c > '9')
@@ -711,8 +705,7 @@ pub struct String {
 
     fn swap(*String o) {
         *u8 q = p;
-        isize m = n;
-        isize c = cap;
+        isize m = n, c = cap;
         p = o.p;
         n = o.n;
         cap = o.cap;

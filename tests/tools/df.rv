@@ -83,8 +83,7 @@ fn bool report_one(*Writer w, *u8 path) {
         avail = (sfs.f_bavail * sfs.f_bsize) / 1024;
     }
 
-    u64 denom = used + avail;
-    u64 pct = if (denom == 0) 0 else (used * 100 + denom - 1) / denom;
+    u64 denom = used + avail, pct = if (denom == 0) 0 else (used * 100 + denom - 1) / denom;
     [32]u8 stot, sused, savail;
     fmt_val(total, hbytes, &stot[0], sizeof(stot));
     fmt_val(used, hbytes, &sused[0], sizeof(sused));

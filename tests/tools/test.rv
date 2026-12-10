@@ -159,8 +159,7 @@ struct Parser {
 }
 
 fn isize main(isize argc, **u8 argv) {
-    isize end = argc;
-    isize n0 = strlen(argv[0]) as isize;
+    isize end = argc, n0 = strlen(argv[0]) as isize;
     if n0 > 0 && argv[0][n0 - 1] == '[' {
         if end < 2 || strcmp(argv[end - 1], "]") != 0 {
             fprintf(stderr, "[: missing ']'\n");

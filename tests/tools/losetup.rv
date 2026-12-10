@@ -52,7 +52,7 @@ fn list_all() {
             continue;
         [256]u8 p;
         snprintf(&p[0], sizeof(p), "/sys/block/%s/loop/backing_file", name);
-        i64 fd = open(&p[0], O_RDONLY, 0);
+        i64 fd = open(&p[0]);
         if (fd < 0)
             continue;
         [256]u8 buf;
@@ -82,7 +82,7 @@ fn isize main(isize argc, **u8 argv) {
     if o.find {
         if (a.operands > 0)
             usage_error("extra operand '%s'", a.operand(0));
-        i64 fd = open("/dev/loop-control", O_RDWR, 0);
+        i64 fd = open("/dev/loop-control", O_RDWR);
         if (fd < 0)
             fail("/dev/loop-control: %s", strerror(fd));
         i64 n = ioctl(fd, LOOP_CTL_GET_FREE, null);
@@ -99,7 +99,7 @@ fn isize main(isize argc, **u8 argv) {
         isize rc = 0;
         for (isize i = 0; i < a.operands; i += 1) {
             *u8 dev = a.operand(i);
-            i64 fd = open(dev, O_RDONLY, 0);
+            i64 fd = open(dev);
             if fd < 0 {
                 fprintf(stderr, "losetup: %s: %s\n", dev, strerror(fd));
                 rc = 1;
@@ -124,11 +124,11 @@ fn isize main(isize argc, **u8 argv) {
 
     *u8 dev = a.operand(0), file = a.operand(1);
     i64 flags = if (o.ro) O_RDONLY else O_RDWR;
-    i64 ffd = open(file, flags, 0);
+    i64 ffd = open(file, flags);
     if (ffd < 0)
         fail("%s: %s", file, strerror(ffd));
     defer close(ffd);
-    i64 lfd = open(dev, flags, 0);
+    i64 lfd = open(dev, flags);
     if (lfd < 0)
         fail("%s: %s", dev, strerror(lfd));
     defer close(lfd);

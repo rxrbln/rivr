@@ -242,7 +242,7 @@ pub struct Tty {
         if isatty(stdin) {
             fd = stdin;
         } else {
-            fd = open("/dev/tty", O_RDONLY, 0);
+            fd = open("/dev/tty");
             owned = fd >= 0;
         }
         if fd < 0 || tcgetattr(fd, &orig) != 0 {

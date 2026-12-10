@@ -122,7 +122,7 @@ fn bool read_exact(i64 fd, *u8 buf, isize n, *isize got, *i64 err) {
 }
 
 fn bool file_sha256(*u8 path, *u8 digest) {
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if (fd < 0)
         return false;
     defer close(fd);
@@ -272,7 +272,7 @@ fn isize hash_weak(u32 weak, isize mask) return (((weak ^ (weak >> 16)) * HASH_M
     mask;
 
 fn bool sync_file_whole(*u8 src, *u8 dst, *Stat src_st) {
-    i64 sfd = open(src, O_RDONLY, 0);
+    i64 sfd = open(src);
     if sfd < 0 {
         fprintf(stderr, "rsync: cannot open '%s': %s\n", src, strerror(sfd));
         return false;
@@ -338,13 +338,12 @@ fn bool sync_file_whole(*u8 src, *u8 dst, *Stat src_st) {
 // Tridgell's rolling-checksum delta transfer against an existing basis file at dst
 fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
     isize bsize = o.block_size as isize;
-    i64 bfd = open(dst, O_RDONLY, 0);
+    i64 bfd = open(dst);
     if (bfd < 0)
         return sync_file_whole(src, dst, src_st);
     defer close(bfd);
 
-    isize nblocks = (dst_st.size / bsize as u64) as isize;
-    isize nbuckets = 16;
+    isize nblocks = (dst_st.size / bsize as u64) as isize, nbuckets = 16;
     while (nbuckets < nblocks * 2)
         nbuckets *= 2;
     isize mask = nbuckets - 1;
@@ -386,7 +385,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
     if (sigs.empty())
         return sync_file_whole(src, dst, src_st);
 
-    i64 sfd = open(src, O_RDONLY, 0);
+    i64 sfd = open(src);
     if sfd < 0 {
         fprintf(stderr, "rsync: cannot open '%s': %s\n", src, strerror(sfd));
         return false;

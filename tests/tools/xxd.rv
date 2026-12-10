@@ -441,7 +441,7 @@ fn isize main(isize argc, **u8 argv) {
     i64 in_fd = 0;
     bool close_in = false;
     if in_name != null && !is_dash(in_name) {
-        in_fd = open(in_name, O_RDONLY, 0);
+        in_fd = open(in_name);
         if (in_fd < 0)
             fail("%s: %s", in_name, strerror(in_fd));
         close_in = true;

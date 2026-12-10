@@ -278,8 +278,7 @@ pub struct Args {
 
     // "  -b, --bytes=LIST", "      --complement", "  -n N"
     static fn isize width(*Opt o) {
-        isize l = o.name_len();
-        isize w = if (l > 0) 8 + l else 4;
+        isize l = o.name_len(), w = if (l > 0) 8 + l else 4;
         if (o.takes())
             w += 1 + strlen(meta(o)) as isize;
         w
@@ -352,7 +351,7 @@ pub struct Inputs {
             i += 1;
         }
         is_stdin = name[0] == '-' && name[1] == 0;
-        fd = if (is_stdin) stdin else open(name, O_RDONLY, 0);
+        fd = if (is_stdin) stdin else open(name);
         true
     }
 }

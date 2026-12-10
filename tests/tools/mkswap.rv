@@ -65,7 +65,7 @@ fn isize main(isize argc, **u8 argv) {
     if (pages < 10)
         fail("swap area needs to be at least %d KiB", PAGESIZE * 10 / 1024);
 
-    i64 fd = open(path, O_RDWR, 0);
+    i64 fd = open(path, O_RDWR);
     if (fd < 0)
         fail("cannot open '%s': %s", path, strerror(fd));
     defer close(fd);

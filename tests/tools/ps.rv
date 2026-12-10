@@ -15,10 +15,7 @@ enum u8 Col { Pid, Ppid, Uid, Stat, Nice, Vsz, Rss, Tty, Time, Comm, Args }
 fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
 
 fn format_time(i64 ticks, *String out) {
-    i64 secs = ticks / 100;
-    i64 h = secs / 3600;
-    i64 m = (secs % 3600) / 60;
-    i64 s = secs % 60;
+    i64 secs = ticks / 100, h = secs / 3600, m = (secs % 3600) / 60, s = secs % 60;
     [32]u8 buf;
     snprintf(&buf[0], sizeof(buf) as isize, "%02d:%02d:%02d", h, m, s);
     out.clear();
@@ -31,8 +28,7 @@ fn format_tty(i64 tty_nr, *String out) {
         out.append("?");
         return;
     }
-    i64 maj = (tty_nr >> 8) & 0xff;
-    i64 min = (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00);
+    i64 maj = (tty_nr >> 8) & 0xff, min = (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00);
     [32]u8 buf;
     if (maj == 136)
         snprintf(&buf[0], sizeof(buf) as isize, "pts/%d", min);

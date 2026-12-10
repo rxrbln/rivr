@@ -9,8 +9,7 @@ const isize ADLER_NMAX = 5552;
 
 // adler continued over n bytes at p (1 to start)
 pub fn u32 adler32_bytes(u32 adler, *u8 p, isize n) {
-    u32 a = adler & 0xffff;
-    u32 b = adler >> 16;
+    u32 a = adler & 0xffff, b = adler >> 16;
     isize i = 0;
     while i < n {
         isize e = if (n - i < ADLER_NMAX) n else i + ADLER_NMAX;
@@ -27,13 +26,11 @@ pub fn u32 adler32_bytes(u32 adler, *u8 p, isize n) {
 
 // per block of m bytes: a' = a + sum p[k], b' = b + m * a + sum (m - k) * p[k]
 pub fn u32 adler32_sums(u32 adler, *u8 p, isize n) {
-    u32 a = adler & 0xffff;
-    u32 b = adler >> 16;
+    u32 a = adler & 0xffff, b = adler >> 16;
     isize i = 0;
     while i < n {
         isize m = if (n - i < ADLER_NMAX) n - i else ADLER_NMAX;
-        u32 s = 0;
-        u32 w = 0;
+        u32 s = 0, w = 0;
         for (isize k = 0; k < m; k += 1) {
             s += p[i + k] as u32;
             w += (m - k) as u32 * p[i + k] as u32;

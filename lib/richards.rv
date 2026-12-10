@@ -30,9 +30,7 @@ const i64 MAXINT = 32767;
 
 struct Packet {
     *Packet link;
-    i32 id;
-    i32 kind;
-    i32 a1;
+    i32 id, kind, a1;
     [BUFSIZE + 1]u8 a2;
 }
 
@@ -47,8 +45,7 @@ i64 holdcount = 0;
 // a task control block, linked into tasklist (decreasing priority)
 struct Task {
     *Task link;
-    i32 id;
-    i32 pri;
+    i32 id, pri;
     *Packet wkq;
     i32 state;
     Task(i32 i, i32 p, *Packet q, i32 s) {
@@ -57,8 +54,7 @@ struct Task {
         pri = p;
         wkq = q;
         state = s;
-        tasktab[i] = this;
-        tasklist = this;
+        tasktab[i] = tasklist = this;
     }
     virtual fn *Task run(*Packet pkt) {
         null
@@ -124,8 +120,7 @@ fn *Task qpkt(*Packet pkt) {
 
 // counts down; releases a device by a machine independent random number
 struct IdleTask : Task {
-    i64 seed;
-    i64 count;
+    i64 seed, count;
     IdleTask(i64 n) : Task(I_IDLE, 0, null, S_RUN) {
         seed = 1;
         count = n;

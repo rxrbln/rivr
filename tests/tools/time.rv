@@ -25,8 +25,7 @@ fn print_default(*u8 label, i64 sec, i64 usec) {
         sec += 1;
         ms -= 1000;
     }
-    i64 mins = sec / 60;
-    i64 rem = sec % 60;
+    i64 mins = sec / 60, rem = sec % 60;
     fprintf(stderr, "%s\t%dm%d.%03ds\n", label, mins, rem, ms);
 }
 
@@ -88,8 +87,7 @@ fn isize main(isize argc, **u8 argv) {
     i64 dt_ns = (t1_s - t0_s) * NS_PER_SEC + (t1_ns - t0_ns);
     if (dt_ns < 0)
         dt_ns = 0;
-    i64 real_s = dt_ns / NS_PER_SEC;
-    i64 real_us = (dt_ns % NS_PER_SEC) / 1000;
+    i64 real_s = dt_ns / NS_PER_SEC, real_us = (dt_ns % NS_PER_SEC) / 1000;
 
     if posix_fmt {
         print_posix("real", real_s, real_us);

@@ -201,8 +201,7 @@ pub struct Sink {
             t[i] = dig[(v % base) as isize];
             v /= base;
         }
-        isize nd = sizeof(t) - i;
-        isize z = 0;
+        isize nd = sizeof(t) - i, z = 0;
         if p < 0 {
             if (nd == 0)
                 z = 1;
@@ -352,8 +351,7 @@ fn f64, f64 scale10(f64 x, i32 k) {
     f64 r = 0.0;
     while k != 0 {
         i32 j = min(abs(k), 22);
-        f64 p = pow10(j);
-        f64 y = 0.0;
+        f64 p = pow10(j), y = 0.0;
         if k > 0 {
             y = (x * p) as f64;
             r = fma(x, p, -y) + r * p;
@@ -433,8 +431,7 @@ fn isize big(f64 x, *u8 ds) {
     if (e % 32 > 11)
         w[q + 2] = (m >> (64 - e % 32) as u64) as u32;
 
-    isize nw = q + 3;
-    isize n = 0;
+    isize nw = q + 3, n = 0;
     while nw > 0 {
         u64 r = 0;
         for (isize j = nw - 1; j >= 0; j -= 1) {
@@ -472,8 +469,7 @@ fn isize, i32 fixed(f64 x, i32 p, *u8 ds) {
     for (i32 j = 0; j < q; j += 1)
         s *= 10;
     u64 ip = x as u64;
-    f64 fx = x - ip as f64;
-    f64 y = (fx * s as f64) as f64;
+    f64 fx = x - ip as f64, y = (fx * s as f64) as f64;
     // no decimals: a tie goes to the even integer part
     f64 odd = if (q == 0) (ip & 1) as f64 else 0.0;
     u64 fr = nearest(y + odd, fma(fx, s as f64, -y)) - odd as u64;

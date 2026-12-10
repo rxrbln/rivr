@@ -23,7 +23,7 @@ const []Opt OPTS = [
 ];
 
 fn bool read_small(*u8 path, *u8 buf, isize cap, *isize out_n) {
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if (fd < 0)
         return false;
     isize total = 0;
@@ -52,8 +52,7 @@ fn i64 parse_leading_int(Str s) {
 }
 
 fn print_pretty(i64 up_sec) {
-    i64 mins = up_sec / 60;
-    i64 weeks = mins / (7 * 24 * 60);
+    i64 mins = up_sec / 60, weeks = mins / (7 * 24 * 60);
     mins %= 7 * 24 * 60;
     i64 days = mins / (24 * 60);
     mins %= 24 * 60;

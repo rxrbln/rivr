@@ -347,8 +347,7 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
                 return false;
             }
             mem_copy(&server_random[0], &body[2], 32);
-            isize sid_len = body[34] as isize;
-            isize off = 35 + sid_len;
+            isize sid_len = body[34] as isize, off = 35 + sid_len;
             if off + 3 > blen {
                 c.err = "malformed ServerHello";
                 return false;
@@ -510,8 +509,7 @@ pub fn i64 tls_write(*TlsConn c, *u8 buf, isize n) {
         return -1;
     isize off = 0;
     while off < n {
-        isize left = n - off;
-        isize chunk = if (left > TLS_MAX_PLAIN) TLS_MAX_PLAIN else left;
+        isize left = n - off, chunk = if (left > TLS_MAX_PLAIN) TLS_MAX_PLAIN else left;
         if !send_record_enc(c, CT_APPDATA, &buf[off], chunk) {
             c.err = "TLS write failed";
             return -1;
@@ -526,8 +524,7 @@ pub fn i64 tls_read(*TlsConn c, *u8 buf, isize n) {
     if (!c.established || n <= 0)
         return if (c.closed) 0 else -1;
     if c.rpos < c.rlen {
-        isize avail = c.rlen - c.rpos;
-        isize take = if (n < avail) n else avail;
+        isize avail = c.rlen - c.rpos, take = if (n < avail) n else avail;
         mem_copy(buf, &c.rbuf[c.rpos], take);
         c.rpos += take;
         return take as i64;

@@ -108,8 +108,7 @@ fn isize main(isize argc, **u8 argv) {
     a.parse(argc, argv);
 
     // translating takes two strings, -d one, -ds two, -s one or two
-    isize least = if (delete == squeeze) 2 else 1;
-    isize most = if (delete && !squeeze) 1 else 2;
+    isize least = if (delete == squeeze) 2 else 1, most = if (delete && !squeeze) 1 else 2;
     if (a.operands == 0)
         usage_error("missing operand");
     if a.operands < least {

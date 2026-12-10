@@ -312,7 +312,7 @@ fn isize main(isize argc, **u8 argv) {
 
     *u8 name = if (a.operands == 1) a.operand(0) else "-";
     bool is_stdin = is_dash(name);
-    i64 fd = if (is_stdin) stdin else open(name, O_RDONLY, 0);
+    i64 fd = if (is_stdin) stdin else open(name);
     if fd < 0 {
         fprintf(stderr, "base64: %s: %s\n", name, strerror(fd));
         return 1;

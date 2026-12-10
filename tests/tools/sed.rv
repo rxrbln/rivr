@@ -1093,7 +1093,7 @@ fn fill() {
                 return;
             *u8 name = *files.at(fi);
             fi += 1;
-            i64 fd = if (is_dash(name)) 0 else open(name, O_RDONLY, 0);
+            i64 fd = if (is_dash(name)) 0 else open(name);
             if fd < 0 {
                 fprintf(stderr, "sed: can't read %s: %s\n", name, strerror(fd));
                 status = 2;
@@ -1434,8 +1434,7 @@ fn Flow, i64 execute() {
         case 'x':
             ps.swap(hold);
         case 'y':
-            *u8 map = &pool.c()[c.txt.at];
-            *u8 p = ps.c();
+            *u8 map = &pool.c()[c.txt.at], p = ps.c();
             isize n = ps.len();
             for (isize j = 0; j < n; j += 1)
                 p[j] = map[p[j] as isize];
@@ -1568,7 +1567,7 @@ fn isize main(isize argc, **u8 argv) {
             add_chunk(e, expr, null);
             continue;
         }
-        i64 fd = open(s.p, O_RDONLY, 0);
+        i64 fd = open(s.p);
         if fd < 0 {
             fprintf(stderr, "sed: couldn't open file %s: %s\n", s.p, strerror(fd));
             return 1;
@@ -1619,7 +1618,7 @@ fn isize main(isize argc, **u8 argv) {
                 status = 2;
                 continue;
             }
-            i64 ifd = open(fname, O_RDONLY, 0);
+            i64 ifd = open(fname);
             if ifd < 0 {
                 fprintf(stderr, "sed: can't read %s: %s\n", fname, strerror(ifd));
                 status = 2;

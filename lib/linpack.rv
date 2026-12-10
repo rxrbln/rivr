@@ -32,8 +32,7 @@ pub fn daxpy_r(isize n, f64 da, *f64 dx, isize incx, *f64 dy, isize incy) {
     if (da == 0.0)
         return;
     if incx != 1 || incy != 1 {
-        isize ix = 1;
-        isize iy = 1;
+        isize ix = 1, iy = 1;
         if (incx < 0)
             ix = (-n + 1) * incx + 1;
         if (incy < 0)
@@ -54,8 +53,7 @@ pub fn f64 ddot_r(isize n, *f64 dx, isize incx, *f64 dy, isize incy) {
     if (n <= 0)
         return 0.0;
     if incx != 1 || incy != 1 {
-        isize ix = 0;
-        isize iy = 0;
+        isize ix = 0, iy = 0;
         if (incx < 0)
             ix = (-n + 1) * incx;
         if (incy < 0)
@@ -91,8 +89,7 @@ pub fn daxpy_ur(isize n, f64 da, *f64 dx, isize incx, *f64 dy, isize incy) {
     if (da == 0.0)
         return;
     if incx != 1 || incy != 1 {
-        isize ix = 1;
-        isize iy = 1;
+        isize ix = 1, iy = 1;
         if (incx < 0)
             ix = (-n + 1) * incx + 1;
         if (incy < 0)
@@ -124,8 +121,7 @@ pub fn f64 ddot_ur(isize n, *f64 dx, isize incx, *f64 dy, isize incy) {
     if (n <= 0)
         return 0.0;
     if incx != 1 || incy != 1 {
-        isize ix = 0;
-        isize iy = 0;
+        isize ix = 0, iy = 0;
         if (incx < 0)
             ix = (-n + 1) * incx;
         if (incy < 0)

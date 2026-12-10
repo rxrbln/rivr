@@ -66,8 +66,7 @@ fn isize decode_escape(*Sink out, *u8 s, isize i, bool b_mode, *bool stop) {
             out.byte('x');
         } else {
             i += 1;
-            i32 v = d1;
-            i32 d2 = hex_dig(s[i]);
+            i32 v = d1, d2 = hex_dig(s[i]);
             if d2 >= 0 {
                 v = (v << 4) | d2;
                 i += 1;
@@ -234,8 +233,7 @@ fn isize main(isize argc, **u8 argv) {
     bool stop = false;
 
     while !stop {
-        isize start_pos = pos;
-        isize i = 0;
+        isize start_pos = pos, i = 0;
         while fmt[i] != 0 && !stop {
             if fmt[i] == '\\' {
                 i = decode_escape(&out, fmt, i + 1, false, &stop);

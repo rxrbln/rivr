@@ -110,8 +110,7 @@ fn *u8 elf_mime(u16 t) {
 fn bool identify_elf(*u8 b, isize n, bool mime, *String out) {
     if (n < 20 || b[0] != 0x7f || b[1] != 'E' || b[2] != 'L' || b[3] != 'F')
         return false;
-    u8 cls = b[4];
-    u8 data = b[5];
+    u8 cls = b[4], data = b[5];
     bool be = data == 2;
     u16 etype = if (be) load_be16(&b[16]) else load_le16(&b[16]);
     u16 emach = if (be) load_be16(&b[18]) else load_le16(&b[18]);
@@ -185,8 +184,7 @@ fn bool identify_magic(*u8 b, isize n, bool mime, *String out) {
         if mime {
             out.append("image/png");
         } else if n >= 24 && mem_eq(&b[12], "IHDR", 4) {
-            u32 w = load_be32(&b[16]);
-            u32 h = load_be32(&b[20]);
+            u32 w = load_be32(&b[16]), h = load_be32(&b[20]);
             fmt(out, "PNG image data, %u x %u", w, h);
         } else {
             out.append("PNG image data");
@@ -205,8 +203,7 @@ fn bool identify_magic(*u8 b, isize n, bool mime, *String out) {
         } else {
             *u8 ver = if (b[4] == '7') "87a" else "89a";
             if n >= 10 {
-                u16 w = load_le16(&b[6]);
-                u16 h = load_le16(&b[8]);
+                u16 w = load_le16(&b[6]), h = load_le16(&b[8]);
                 fmt(out, "GIF image data, version %s, %u x %u", ver, w, h);
             } else {
                 fmt(out, "GIF image data, version %s", ver);
@@ -447,7 +444,7 @@ fn bool inspect_path(*Writer w, *u8 path) {
         if sx.size == 0 {
             desc.append(if (o.mime) "inode/x-empty" else "empty");
         } else {
-            i64 fd = open(path, O_RDONLY, 0);
+            i64 fd = open(path);
             if fd < 0 {
                 if !o.brief {
                     w.put(path);

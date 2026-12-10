@@ -213,10 +213,7 @@ fn process_rx(*Session s, *u8 data, isize len) {
             if (b == IAC)
                 s.state = RxState.SbIac;
         case RxState.SbIac:
-            if (b == SE)
-                s.state = RxState.Data;
-            else
-                s.state = RxState.Sb;
+            s.state = if (b == SE) RxState.Data else RxState.Sb;
         }
     }
 }

@@ -104,8 +104,7 @@ fn bool parse_mac(Str s, *u8 out) {
         isize off = i * 3;
         if (i > 0 && t.p[off - 1] != ':')
             return false;
-        i32 hi = hex_digit(t.p[off]);
-        i32 lo = hex_digit(t.p[off + 1]);
+        i32 hi = hex_digit(t.p[off]), lo = hex_digit(t.p[off + 1]);
         if (hi < 0 || lo < 0)
             return false;
         out[i] = (hi << 4 | lo) as u8;
@@ -421,10 +420,8 @@ fn bool run_dhcp(u32 server_ip, u16 port, *u8 mac, i64 timeout_ms, bool dry_run,
 
 fn isize main(isize argc, **u8 argv) {
     bool dry_run, release, once, verbose;
-    i64 timeout = DHCP_DEFAULT_TIMEOUT;
-    i64 port = DHCP_SERVER_PORT;
-    *u8 server = "255.255.255.255";
-    *u8 mac_arg = null;
+    i64 timeout = DHCP_DEFAULT_TIMEOUT, port = DHCP_SERVER_PORT;
+    *u8 server = "255.255.255.255", mac_arg = null;
 
     [8]Opt opts = [
         { 'n', "dry-run", null, Kind.Flag, { .flag = &dry_run },

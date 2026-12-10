@@ -274,8 +274,7 @@ fn build_fs_path(Str vpath, *String out) {
 }
 
 fn *u8 mime_type(Str path) {
-    isize dot = path.rfind_byte('.');
-    isize slash = path.rfind_byte('/');
+    isize dot = path.rfind_byte('.'), slash = path.rfind_byte('/');
     if (dot < 0 || dot < slash || dot + 1 >= path.n)
         return "application/octet-stream";
     String ext;
@@ -415,7 +414,7 @@ fn i32 parse_range(Str raw, i64 size, *i64 start_out, *i64 end_out) {
 }
 
 fn http_serve_file(*Conn c, *u8 fs_path, Str vpath, *Stat st, Str range_hdr, bool head) {
-    i64 fd = open(fs_path, O_RDONLY, 0);
+    i64 fd = open(fs_path);
     if fd < 0 {
         http_send_error(c, 403, "Forbidden", null, head);
         return;

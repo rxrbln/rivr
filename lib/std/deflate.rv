@@ -529,8 +529,7 @@ pub struct Inflate {
     // a symbol of the code in t bit by bit, for the input's end
     fn u32 decode(*u32 t, u32 root) {
         while true {
-            u32 e = t[(bb & ((1 << root) - 1)) as isize];
-            u32 n = e & 0xff;
+            u32 e = t[(bb & ((1 << root) - 1)) as isize], n = e & 0xff;
             if e >> 8 & OP_LINK != 0 {
                 e = t[(e >> 16) as isize + (bb >> root & ((1 << (e >> 8 & 15)) - 1)) as isize];
                 n = root + (e & 0xff);
@@ -596,8 +595,7 @@ pub struct Inflate {
             }
             b >>= de & 0xff;
             c -= de & 0xff;
-            u32 dop = de >> 8 & 0xff;
-            u32 y = dop & 15;
+            u32 dop = de >> 8 & 0xff, y = dop & 15;
             isize dist = (de >> 16) as isize + (b & ((1 << y) - 1)) as isize;
             b >>= y;
             c -= y;
@@ -736,8 +734,7 @@ pub struct Inflate {
             return;
         }
 
-        isize n = nlen + ndist;
-        isize i = 0;
+        isize n = nlen + ndist, i = 0;
         while i < n {
             isize sym = (decode(&ct[0], MAX_BL_BITS) >> 16) as isize;
             if (err != InflateErr.None)
@@ -1162,8 +1159,7 @@ pub struct Deflate {
     // the block's symbols in the codes lc, dc of the lengths ll, dl
     fn symbols(*u16 lc, *u8 ll, *u16 dc, *u8 dl) {
         for (isize i = 0; i < nsym; i += 1) {
-            isize dist = dbuf[i] as isize;
-            isize c = lbuf[i] as isize;
+            isize dist = dbuf[i] as isize, c = lbuf[i] as isize;
             if dist == 0 {
                 out.send(lc[c] as u32, ll[c] as u32);
                 continue;

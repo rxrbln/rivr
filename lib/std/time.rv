@@ -33,8 +33,7 @@ pub fn i64 epoch_from_civil(i64 y, i64 m, i64 d, i64 hh, i64 mm, i64 ss) {
 
 // UTC calendar date and time from Unix epoch seconds
 pub fn CivilDate civil_from_epoch(i64 sec) {
-    i64 days = sec / SECONDS_PER_DAY;
-    i64 rem = sec % SECONDS_PER_DAY;
+    i64 days = sec / SECONDS_PER_DAY, rem = sec % SECONDS_PER_DAY;
     if rem < 0 {
         rem += SECONDS_PER_DAY;
         days -= 1;

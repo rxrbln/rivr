@@ -84,8 +84,7 @@ fn emit_table(*Writer w, *String pool, *Vec<Slice> lines, *u8 sep, *u8 osep, isi
 
     for (isize i = 0; i < lines.len(); i += 1) {
         Slice ln = *lines.at(i);
-        isize first = fields.len();
-        isize pos = 0;
+        isize first = fields.len(), pos = 0;
         if no_merge {
             while true {
                 isize start = pos;
@@ -150,8 +149,7 @@ fn emit_fill(*Writer w, *String pool, *Vec<Slice> lines, *u8 osep, isize osep_le
             max_len = l;
     }
 
-    isize col_w = max_len + osep_len;
-    isize ncols = if (col_w > 0) (width + osep_len) / col_w else 1;
+    isize col_w = max_len + osep_len, ncols = if (col_w > 0) (width + osep_len) / col_w else 1;
     if (ncols < 1)
         ncols = 1;
     if (ncols > n)

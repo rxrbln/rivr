@@ -110,8 +110,7 @@ fn bool tsort_fd(i64 fd, *u8 name) {
     Vec<Edge> edges;
 
     *u8 p = buf.c();
-    isize len = buf.len();
-    isize pos = 0;
+    isize len = buf.len(), pos = 0;
     Str u_tok, v_tok;
     while next_token(p, len, &pos, &u_tok) {
         if !next_token(p, len, &pos, &v_tok) {
@@ -212,7 +211,7 @@ fn isize main(isize argc, **u8 argv) {
         return if (tsort_fd(0, "-")) 0 else 1;
 
     *u8 path = a.operand(0);
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if fd < 0 {
         fprintf(stderr, "tsort: %s: %s\n", path, strerror(-fd));
         return 1;

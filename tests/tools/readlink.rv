@@ -54,8 +54,7 @@ fn bool canonicalize(*u8 path, *String out) {
         if clen == 2 && rem.at(start) == '.' && rem.at(start + 1) == '.' {
             if out.len() > 1 {
                 Str ov = out.view();
-                isize sl = ov.rfind_byte('/');
-                isize cut = if (sl == 0) 1 else sl;
+                isize sl = ov.rfind_byte('/'), cut = if (sl == 0) 1 else sl;
                 out.erase(cut, out.len() - cut);
             }
             continue;

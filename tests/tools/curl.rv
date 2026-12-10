@@ -203,8 +203,7 @@ struct SockReader {
         while left > 0 {
             if (pos == end && !fill())
                 return false;
-            isize avail = end - pos;
-            isize take = if (left < avail as i64) left as isize else avail;
+            isize avail = end - pos, take = if (left < avail as i64) left as isize else avail;
             out.put(&buf[pos], take);
             pos += take;
             left -= take as i64;
@@ -227,8 +226,7 @@ struct SockReader {
         while left > 0 {
             if (pos == end && !fill())
                 return false;
-            isize avail = end - pos;
-            isize take = if (left < avail as i64) left as isize else avail;
+            isize avail = end - pos, take = if (left < avail as i64) left as isize else avail;
             out.append(&buf[pos], take);
             pos += take;
             left -= take as i64;
@@ -278,8 +276,7 @@ fn bool gunzip_mem(*u8 data, isize len, *String out) {
         u32 id2 = z.bits(8);
         if (z.err != InflateErr.None || id1 != 0x1f || id2 != 0x8b)
             return false;
-        u32 cm = z.bits(8);
-        u32 flg = z.bits(8);
+        u32 cm = z.bits(8), flg = z.bits(8);
         for (isize k = 0; k < 6; k += 1)
             z.bits(8);
         if (z.err != InflateErr.None || cm != 8 || (flg & 0xe0) != 0)
@@ -672,7 +669,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
 
     // upload (-T FILE)
     if cfg.upload_path != null {
-        i64 in_fd = open(cfg.upload_path, O_RDONLY, 0);
+        i64 in_fd = open(cfg.upload_path);
         if in_fd < 0 {
             if (!cfg.quiet())
                 fprintf(stderr, "curl: %s: %s\n", cfg.upload_path, strerror(in_fd));
@@ -1012,7 +1009,7 @@ fn isize read_block(i64 fd, *u8 buf, isize want, *i64 err_out) {
 }
 
 fn isize tftp_upload(i64 fd, u32 ip, u16 port, Str path, *Config cfg) {
-    i64 in_fd = open(cfg.upload_path, O_RDONLY, 0);
+    i64 in_fd = open(cfg.upload_path);
     if in_fd < 0 {
         if (!cfg.quiet())
             fprintf(stderr, "curl: %s: %s\n", cfg.upload_path, strerror(in_fd));
@@ -1157,8 +1154,7 @@ fn isize run_tftp(*Url url, *Config cfg) {
 fn isize run_http(*Url url, *Config cfg) {
     *u8 method = if (cfg.req_method !=
         null) cfg.req_method else if (cfg.head) "HEAD" else if (cfg.data != null) "POST" else "GET";
-    *u8 body = cfg.data;
-    *u8 agent = if (cfg.ua != null) cfg.ua else "rivr-curl/0.1";
+    *u8 body = cfg.data, agent = if (cfg.ua != null) cfg.ua else "rivr-curl/0.1";
 
     for (isize redir = 0; redir <= MAX_REDIRECTS; redir += 1) {
         bool is_tls = url.proto == Proto.Https;

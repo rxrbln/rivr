@@ -59,9 +59,7 @@ fn isize read_fill(i64 fd, *u8 buf, isize want, *i64 err) {
 }
 
 fn put_oct3(*Writer w, u8 b) {
-    u8 d0 = (b >> 6) & 7;
-    u8 d1 = (b >> 3) & 7;
-    u8 d2 = b & 7;
+    u8 d0 = (b >> 6) & 7, d1 = (b >> 3) & 7, d2 = b & 7;
     w.byte(if (d0 != 0) d0 + '0' else ' ');
     w.byte(if (d0 != 0 || d1 != 0) d1 + '0' else ' ');
     w.byte(d2 + '0');
@@ -81,19 +79,18 @@ fn isize main(isize argc, **u8 argv) {
     bool has_limit = o.limit_s != null;
     u64 limit = if (has_limit) parse_limit(o.limit_s) else 0;
 
-    *u8 f1 = a.operand(0);
-    *u8 f2 = if (a.operands >= 2) a.operand(1) else "-";
+    *u8 f1 = a.operand(0), f2 = if (a.operands >= 2) a.operand(1) else "-";
     bool s1 = is_dash(f1), s2 = is_dash(f2);
     if (s1 && s2)
         return 0;
 
-    i64 fd1 = if (s1) 0 else open(f1, O_RDONLY, 0);
+    i64 fd1 = if (s1) 0 else open(f1);
     if fd1 < 0 {
         if (!o.quiet)
             fprintf(stderr, "cmp: %s: %s\n", f1, strerror(fd1));
         return 2;
     }
-    i64 fd2 = if (s2) 0 else open(f2, O_RDONLY, 0);
+    i64 fd2 = if (s2) 0 else open(f2);
     if fd2 < 0 {
         if (!o.quiet)
             fprintf(stderr, "cmp: %s: %s\n", f2, strerror(fd2));
@@ -114,8 +111,7 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     const isize CHUNK = 32 * 1024;
-    *u8 b1 = alloc(CHUNK as i64);
-    *u8 b2 = alloc(CHUNK as i64);
+    *u8 b1 = alloc(CHUNK as i64), b2 = alloc(CHUNK as i64);
     defer {
         free(b1);
         free(b2);

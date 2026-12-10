@@ -40,7 +40,7 @@ fn dos_datetime(i64 mtime_sec, *u16 out_time, *u16 out_date) {
 }
 
 fn bool read_file_all(*u8 path, *String out) {
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if fd < 0 {
         fprintf(stderr, "zip: %s: %s\n", path, strerror(-fd));
         return false;
@@ -263,8 +263,7 @@ struct Archive {
             offset += (LOCAL_HDR + e.name_len + e.comp_len) as u32;
         }
 
-        u32 cd_off = offset;
-        u32 cd_size = 0;
+        u32 cd_off = offset, cd_size = 0;
         for (isize i = 0; i < entries.len(); i += 1) {
             *ZipEntry e = entries.at(i);
             [CENTRAL_HDR]u8 ch;

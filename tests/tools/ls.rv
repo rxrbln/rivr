@@ -60,7 +60,7 @@ struct IdName {
 i64 now_sec;
 
 fn load_ids(*u8 file, *Vec<IdName> out) {
-    i64 fd = open(file, O_RDONLY, 0);
+    i64 fd = open(file);
     if (fd < 0)
         return;
     Reader r(fd);
@@ -437,8 +437,7 @@ fn isize main(isize argc, **u8 argv) {
             files.push(e);
     }
 
-    bool header = a.operands > 1 || o.recursive;
-    bool printed = false;
+    bool header = a.operands > 1 || o.recursive, printed = false;
     if files.len() > 0 {
         print_entries(&w, &files, false);
         printed = true;

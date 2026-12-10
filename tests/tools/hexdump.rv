@@ -41,8 +41,7 @@ fn put_spaces(*Writer w, isize n) {
 }
 
 fn u16 read16(*u8 b, isize i, isize n, bool le) {
-    u16 a = b[i] as u16;
-    u16 c = if (i + 1 < n) b[i + 1] as u16 else 0;
+    u16 a = b[i] as u16, c = if (i + 1 < n) b[i + 1] as u16 else 0;
     if (le) a | c << 8 else a << 8 | c
 }
 
@@ -229,8 +228,7 @@ fn isize main(isize argc, **u8 argv) {
                 pos += take;
             }
             while pos < blk.n && (!has_limit || emitted < limit) {
-                isize need = 16 - fill;
-                isize avail = blk.n - pos;
+                isize need = 16 - fill, avail = blk.n - pos;
                 if (has_limit && avail as u64 > limit - emitted)
                     avail = (limit - emitted) as isize;
                 isize take = min(need, avail);

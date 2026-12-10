@@ -149,7 +149,7 @@ fn bool paste_parallel(*Writer w, *Args a, *Vec<i32> delims) {
             }
             slot_idx.push(stdin_idx);
         } else {
-            i64 fd = open(name, O_RDONLY, 0);
+            i64 fd = open(name);
             if fd < 0 {
                 fprintf(stderr, "paste: %s: %s\n", name, strerror(fd));
                 ok = false;

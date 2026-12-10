@@ -31,7 +31,7 @@ const i64 SWAP_FLAG_PRIO_MASK = 0x7fff;
 const i64 SWAP_FLAG_DISCARD = 0x10000;
 
 fn bool show_summary() {
-    i64 fd = open("/proc/swaps", O_RDONLY, 0);
+    i64 fd = open("/proc/swaps");
     if (fd < 0)
         fail("/proc/swaps: %s", strerror(fd));
     Reader rd(fd);

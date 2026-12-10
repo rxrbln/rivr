@@ -15,7 +15,7 @@ const i64 EINTR = 4;
 
 // fill buf with n cryptographically random bytes from /dev/urandom
 pub fn bool rand_bytes(*u8 buf, isize n) {
-    i64 fd = open("/dev/urandom", O_RDONLY, 0);
+    i64 fd = open("/dev/urandom");
     if (fd < 0)
         return false;
     isize got = 0;
@@ -153,8 +153,7 @@ fn fe_mul(*Fe r, *Fe a, *Fe b) {
     for (isize i = 0; i < 16; i += 1)
         c[i] = 0;
     for (isize i = 0; i < 8; i += 1) {
-        u64 carry = 0;
-        u64 ai = a.v[i] as u64;
+        u64 carry = 0, ai = a.v[i] as u64;
         for (isize j = 0; j < 8; j += 1) {
             carry += c[i + j] as u64 + ai * b.v[j] as u64;
             c[i + j] = carry as u32;

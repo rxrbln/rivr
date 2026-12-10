@@ -66,14 +66,7 @@ pub fn sha256_blocks(*u32 h, *u8 p, isize n) {
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
             i += 1;
         }
-        u32 a = h[0];
-        u32 b = h[1];
-        u32 c = h[2];
-        u32 d = h[3];
-        u32 e = h[4];
-        u32 f = h[5];
-        u32 g = h[6];
-        u32 hh = h[7];
+        u32 a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
         for (i = 0; i < ROUNDS; i += 1) {
             const u32 S1 = (e >>> 6) ^ (e >>> 11) ^ (e >>> 25);
             const u32 t1 = hh + S1 + (e & f ^ ~e & g) + K[i] + w[i];
@@ -108,8 +101,7 @@ pub fn sha256(*u8 p, isize n, *u8 out) {
     const isize full = n / BLOCK;
     sha256_blocks(&h[0], p, full);
     [2 * BLOCK]u8 tail;
-    isize r = n - full * BLOCK;
-    isize i;
+    isize r = n - full * BLOCK, i;
     for (i = 0; i < r; i += 1)
         tail[i] = p[full * BLOCK + i];
     tail[r] = 0x80;
@@ -147,8 +139,7 @@ pub struct Sha256 {
         total += n as u64;
         isize off = 0;
         if len > 0 {
-            isize need = BLOCK - len;
-            isize take = if (n < need) n else need;
+            isize need = BLOCK - len, take = if (n < need) n else need;
             copy_bytes(&buf[len], p, take);
             len += take;
             off += take;
@@ -285,8 +276,7 @@ pub struct Sha1 {
         total += n as u64;
         isize off = 0;
         if len > 0 {
-            isize need = BLOCK - len;
-            isize take = if (n < need) n else need;
+            isize need = BLOCK - len, take = if (n < need) n else need;
             copy_bytes(&buf[len], p, take);
             len += take;
             off += take;
@@ -477,8 +467,7 @@ pub struct Sha512 {
         total += n as u64;
         isize off = 0;
         if len > 0 {
-            isize need = SHA512_BLOCK - len;
-            isize take = if (n < need) n else need;
+            isize need = SHA512_BLOCK - len, take = if (n < need) n else need;
             copy_bytes(&buf[len], p, take);
             len += take;
             off += take;
@@ -624,8 +613,7 @@ pub fn tls12_prf_sha256(*u8 secret, isize slen, *u8 label, isize llen, *u8 seed,
         hm.update(seed, seed_len);
         hm.finish(&chunk[0]);
 
-        isize left = out_len - pos;
-        isize take = if (left < SHA256_SIZE) left else SHA256_SIZE;
+        isize left = out_len - pos, take = if (left < SHA256_SIZE) left else SHA256_SIZE;
         copy_bytes(&out[pos], &chunk[0], take);
         pos += take;
 

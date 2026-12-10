@@ -1912,8 +1912,7 @@ fn exec_stmt(*Env e) {
         while (e.peek().kind != TokKind.Semi && e.peek().kind != TokKind.Eof)
             e.pos += 1;
         e.eat(TokKind.Semi);
-        isize spos = e.pos;
-        isize d = 1;
+        isize spos = e.pos, d = 1;
         while d > 0 && e.peek().kind != TokKind.Eof {
             if e.peek().kind == TokKind.LParen {
                 d += 1;
@@ -2095,7 +2094,7 @@ fn isize main(isize argc, **u8 argv) {
                     fprintf(stderr, "awk: option requires an argument -- 'f'\n");
                     return 2;
                 }
-                i64 fd = open(pf, O_RDONLY, 0);
+                i64 fd = open(pf);
                 if fd < 0 {
                     fprintf(stderr, "awk: cannot open '%s': %s\n", pf, strerror(fd));
                     return 2;
@@ -2167,7 +2166,7 @@ fn isize main(isize argc, **u8 argv) {
         for (isize fi = 0; fi < files.len() && !e.do_exit; fi += 1) {
             *u8 fname = *files.at(fi);
             bool is_in = is_dash(fname);
-            i64 fd = if (is_in) 0 else open(fname, O_RDONLY, 0);
+            i64 fd = if (is_in) 0 else open(fname);
             if fd < 0 {
                 fprintf(stderr, "awk: cannot open '%s': %s\n", fname, strerror(fd));
                 e.close_redirs();

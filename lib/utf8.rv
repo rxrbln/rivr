@@ -33,8 +33,7 @@ pub fn latin1_utf16(*u16 out, *u8 p, isize n) {
 
 // the characters of valid UTF-8, -1 - (offset of the first error) else
 pub fn isize utf8_valid(*u8 p, isize n) {
-    isize i = 0;
-    isize c = 0;
+    isize i = 0, c = 0;
     while i < n {
         // ASCII runs
         isize s = i;
@@ -45,8 +44,7 @@ pub fn isize utf8_valid(*u8 p, isize n) {
             break;
         u32 b = p[i] as u32;
         isize len = 0;
-        u32 min = 0;
-        u32 cp = 0;
+        u32 min = 0, cp = 0;
         if (b & 0xe0) == 0xc0 {
             len = 2;
             min = 0x80;

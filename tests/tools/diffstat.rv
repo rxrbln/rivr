@@ -124,8 +124,7 @@ fn bool parse_hunk(Str line, *i64 old_rem, *i64 new_rem) {
 }
 
 fn parse_diff(Str text, *Vec<Entry> files, *String names) {
-    isize pos = 0;
-    isize cur = -1;
+    isize pos = 0, cur = -1;
     i64 old_rem = 0, new_rem = 0;
     bool in_hunk = false;
     String prev_minus;
@@ -341,7 +340,7 @@ fn isize main(isize argc, **u8 argv) {
         for (isize i = 0; i < a.operands; i += 1) {
             *u8 path = a.operand(i);
             bool is_in = is_dash(path);
-            i64 fd = if (is_in) 0 else open(path, O_RDONLY, 0);
+            i64 fd = if (is_in) 0 else open(path);
             if fd < 0 {
                 fprintf(stderr, "diffstat: %s: %s\n", path, strerror(fd));
                 rc = 1;

@@ -44,8 +44,7 @@ fn f64 m_trunc_scale(f64 x, isize sc) {
     isize s = min(sc, 15);
     f64 p = m_pow10(s);
     // add tiny guard for binary representation error (e.g. 0.3 * 10 = 2.9999999999999996)
-    f64 y = x * p;
-    f64 r = m_trunc(y + if (y >= 0.0) 1e-12 else -1e-12);
+    f64 y = x * p, r = m_trunc(y + if (y >= 0.0) 1e-12 else -1e-12);
     r / p
 }
 
@@ -419,8 +418,7 @@ fn lex(Str src, *Vec<Tok> out) {
 }
 
 fn Num parse_bc_num(Str s, isize ibase) {
-    f64 base = ibase as f64;
-    f64 val = 0.0;
+    f64 base = ibase as f64, val = 0.0;
     isize i = 0, sc = 0;
     while i < s.n && s.p[i] != '.' {
         i32 d = digit_val(s.p[i]);
@@ -488,8 +486,7 @@ fn print_num(*Writer w, Num x, isize obase) {
         w.put(iv);
         return;
     }
-    f64 p = m_pow10(sc);
-    f64 scaled = m_trunc(v * p + 1e-9);
+    f64 p = m_pow10(sc), scaled = m_trunc(v * p + 1e-9);
     u64 whole = m_trunc(scaled / p + 1e-9) as u64;
     u64 frac = m_trunc(scaled - whole as f64 * p + 0.5) as u64;
     if (whole > 0)
@@ -666,8 +663,7 @@ fn Num eval_primary(*Env e, *bool was_assign) {
                 return num(a0.sc as f64, 0);
             if name.eq_c("length") {
                 f64 av = m_abs(a0.v);
-                isize int_d = if (av < 1.0) 0 else digits(m_trunc(av) as u64);
-                isize tot = int_d + a0.sc;
+                isize int_d = if (av < 1.0) 0 else digits(m_trunc(av) as u64), tot = int_d + a0.sc;
                 if (tot == 0)
                     tot = 1;
                 return num(tot as f64, 0);
@@ -1113,8 +1109,7 @@ fn exec_stmt(*Env e) {
         while (e.peek().kind != TokKind.Semi && e.peek().kind != TokKind.Eof)
             e.pos += 1;
         e.eat(TokKind.Semi);
-        isize step_pos = e.pos;
-        isize depth = 1;
+        isize step_pos = e.pos, depth = 1;
         while depth > 0 && e.peek().kind != TokKind.Eof {
             if e.peek().kind == TokKind.LParen {
                 depth += 1;

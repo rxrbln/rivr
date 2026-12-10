@@ -7,9 +7,7 @@
 // luma (77 r + 150 g + 29 b + 128) >> 8 of interleaved RGBA pixels
 pub fn rgba_gray(*u8 y, *u8 rgba, isize n) {
     for (isize i = 0; i < n; i += 1) {
-        u32 r = rgba[4 * i] as u32;
-        u32 g = rgba[4 * i + 1] as u32;
-        u32 b = rgba[4 * i + 2] as u32;
+        u32 r = rgba[4 * i] as u32, g = rgba[4 * i + 1] as u32, b = rgba[4 * i + 2] as u32;
         y[i] = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
     }
 }
@@ -23,9 +21,7 @@ pub fn planar_gray(*u8 y, *u8 r, *u8 g, *u8 b, isize n) {
 // Cb and Cr offset by 128 and rounded down from one half less, as libjpeg
 pub fn rgb_ycbcr(*u8 yo, *u8 cb, *u8 cr, *u8 rgb, isize n) {
     for (isize i = 0; i < n; i += 1) {
-        i32 r = rgb[3 * i] as i32;
-        i32 g = rgb[3 * i + 1] as i32;
-        i32 b = rgb[3 * i + 2] as i32;
+        i32 r = rgb[3 * i] as i32, g = rgb[3 * i + 1] as i32, b = rgb[3 * i + 2] as i32;
         yo[i] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) as u8;
         cb[i] = ((-11059 * r - 21709 * g + 32768 * b + (128 << 16) + 32767) >> 16) as u8;
         cr[i] = ((32768 * r - 27439 * g - 5329 * b + (128 << 16) + 32767) >> 16) as u8;
@@ -35,8 +31,7 @@ pub fn rgb_ycbcr(*u8 yo, *u8 cb, *u8 cr, *u8 rgb, isize n) {
 // alpha * x + (255 - alpha) * y, divided by 255 and rounded exactly
 pub fn blend(*u8 out, *u8 x, *u8 y, *u8 alpha, isize n) {
     for (isize i = 0; i < n; i += 1) {
-        u32 a = alpha[i] as u32;
-        u32 t = a * x[i] as u32 + (255 - a) * y[i] as u32 + 128;
+        u32 a = alpha[i] as u32, t = a * x[i] as u32 + (255 - a) * y[i] as u32 + 128;
         out[i] = ((t + (t >> 8)) >> 8) as u8;
     }
 }
@@ -64,10 +59,7 @@ pub fn blur3x3(*u8 out, *u8 src, isize w, isize h) {
                 x += 1;
             }
         } else {
-            *u8 r0 = &src[(y - 1) * w];
-            *u8 r1 = &src[y * w];
-            *u8 r2 = &src[(y + 1) * w];
-            *u8 o = &out[y * w];
+            *u8 r0 = &src[(y - 1) * w], r1 = &src[y * w], r2 = &src[(y + 1) * w], o = &out[y * w];
             o[0] = r1[0];
             o[w - 1] = r1[w - 1];
             for (x = 1; x < w - 1; x += 1) {
@@ -91,10 +83,7 @@ pub fn sobel(*u8 out, *u8 src, isize w, isize h) {
                 x += 1;
             }
         } else {
-            *u8 r0 = &src[(y - 1) * w];
-            *u8 r1 = &src[y * w];
-            *u8 r2 = &src[(y + 1) * w];
-            *u8 o = &out[y * w];
+            *u8 r0 = &src[(y - 1) * w], r1 = &src[y * w], r2 = &src[(y + 1) * w], o = &out[y * w];
             o[0] = 0;
             o[w - 1] = 0;
             for (x = 1; x < w - 1; x += 1) {

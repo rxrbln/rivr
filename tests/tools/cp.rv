@@ -53,7 +53,7 @@ fn bool skip_existing(*u8 dst, *Stat src_st) {
 }
 
 fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
-    i64 sfd = open(src, O_RDONLY, 0);
+    i64 sfd = open(src);
     if sfd < 0 {
         fprintf(stderr, "cp: cannot open '%s' for reading: %s\n", src, strerror(sfd));
         return false;
@@ -72,8 +72,7 @@ fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     }
     defer close(dfd);
 
-    bool ok = true;
-    bool cloned = false;
+    bool ok = true, cloned = false;
     if o.reflink != Reflink.Never {
         i64 cr = ficlone(dfd, sfd);
         if cr == 0 {

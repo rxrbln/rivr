@@ -141,7 +141,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
     }
     i64 mode = (st.mode & 0xfff) as i64;
 
-    i64 fd = open(src_path, O_RDONLY, 0);
+    i64 fd = open(src_path);
     if fd < 0 {
         fprintf(stderr, "strip: %s: %s\n", src_path, strerror(-fd));
         return false;
@@ -162,14 +162,12 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
         return false;
     }
 
-    u8 cls = buf[4];
-    u8 enc = buf[5];
+    u8 cls = buf[4], enc = buf[5];
     if (cls != ELFCLASS32 && cls != ELFCLASS64) || (enc != ELFDATA2LSB && enc != ELFDATA2MSB) {
         fprintf(stderr, "strip: %s: unsupported ELF class or endianness\n", src_path);
         return false;
     }
-    bool is64 = cls == ELFCLASS64;
-    bool be = enc == ELFDATA2MSB;
+    bool is64 = cls == ELFCLASS64, be = enc == ELFDATA2MSB;
     u64 ehdr_size = if (is64) EHDR64_SIZE else EHDR32_SIZE;
     if fsize < ehdr_size {
         fprintf(stderr, "strip: %s: truncated ELF header\n", src_path);
@@ -199,8 +197,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
 
     // parse program headers to protect all segment-covered ranges
     Vec<Phdr> phdrs;
-    u64 base_end = ehdr_size;
-    u64 min_phent = if (is64) PHDR64_SIZE else PHDR32_SIZE;
+    u64 base_end = ehdr_size, min_phent = if (is64) PHDR64_SIZE else PHDR32_SIZE;
     if phnum > 0 && phoff > 0 && phentsize as u64 >= min_phent &&
             phoff + phnum as u64 * phentsize as u64 <= fsize {
         u64 phend = phoff + phnum as u64 * phentsize as u64;

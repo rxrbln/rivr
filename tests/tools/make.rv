@@ -193,7 +193,7 @@ struct Make {
     }
 
     fn bool parse(*u8 path) {
-        i64 fd = if (strcmp(path, "-") == 0) 0 else open(path, O_RDONLY, 0);
+        i64 fd = if (strcmp(path, "-") == 0) 0 else open(path);
         if fd < 0 {
             fprintf(stderr, "make: %s: %s\n", path, strerror(-fd));
             return false;
@@ -439,8 +439,7 @@ struct Make {
 
         Stat tst;
         bool exists = !rules.at(ri).phony && stat(name, &tst) == 0;
-        bool need = always_make || rules.at(ri).phony || !exists;
-        bool any_prereq_rebuilt = false;
+        bool need = always_make || rules.at(ri).phony || !exists, any_prereq_rebuilt = false;
 
         *u8 first_pre = null;
         String all_pre;

@@ -57,7 +57,7 @@ pub fn bool parse_ipv4(Str s, *u32 out) {
 
 // read a small config file into out
 fn bool read_file(*u8 path, *String out) {
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if (fd < 0)
         return false;
     [4096]u8 buf;
@@ -143,8 +143,7 @@ fn bool dns_query(Str host, u32 ns_ip, *u32 out) {
     isize qn = 12, i = 0;
     while i < host.n {
         isize dot = host.find_byte('.', i);
-        isize end = if (dot < 0) host.n else dot;
-        isize llen = end - i;
+        isize end = if (dot < 0) host.n else dot, llen = end - i;
         if (llen <= 0 || llen > 63 || qn + 1 + llen + 5 > sizeof(q) as isize)
             return false;
         q[qn] = llen as u8;
@@ -174,9 +173,7 @@ fn bool dns_query(Str host, u32 ns_ip, *u32 out) {
     if (rn < 12 || r[0] != 0x12 || r[1] != 0x34 || (r[2] & 0x80) == 0 || (r[3] & 0x0f) != 0)
         return false;
 
-    isize qd = load_be16(&r[4]) as isize;
-    isize an = load_be16(&r[6]) as isize;
-    isize off = 12;
+    isize qd = load_be16(&r[4]) as isize, an = load_be16(&r[6]) as isize, off = 12;
     for (isize k = 0; k < qd; k += 1) {
         off = skip_dns_name(&r[0], rn as isize, off);
         if (off < 0 || off + 4 > rn as isize)
@@ -187,8 +184,7 @@ fn bool dns_query(Str host, u32 ns_ip, *u32 out) {
         off = skip_dns_name(&r[0], rn as isize, off);
         if (off < 0 || off + 10 > rn as isize)
             return false;
-        u16 rtype = load_be16(&r[off]);
-        u16 rclass = load_be16(&r[off + 2]);
+        u16 rtype = load_be16(&r[off]), rclass = load_be16(&r[off + 2]);
         isize rdlen = load_be16(&r[off + 8]) as isize;
         off += 10;
         if (off + rdlen > rn as isize)
@@ -579,8 +575,7 @@ pub fn i64 dns_lookup(Str host, u16 qtype, u32 ns_ip, u16 ns_port, i64 timeout_m
     isize qn = 12, i = 0;
     while i < host.n {
         isize dot = host.find_byte('.', i);
-        isize end = if (dot < 0) host.n else dot;
-        isize llen = end - i;
+        isize end = if (dot < 0) host.n else dot, llen = end - i;
         if (llen <= 0 || llen > 63 || qn + 1 + llen + 5 > sizeof(q) as isize)
             return -1;
         q[qn] = llen as u8;
@@ -621,9 +616,7 @@ pub fn i64 dns_lookup(Str host, u16 qtype, u32 ns_ip, u16 ns_port, i64 timeout_m
     if (rcode != 0)
         return rcode;
 
-    isize qd = load_be16(&r[4]) as isize;
-    isize an = load_be16(&r[6]) as isize;
-    isize off = 12;
+    isize qd = load_be16(&r[4]) as isize, an = load_be16(&r[6]) as isize, off = 12;
     for (isize k = 0; k < qd; k += 1) {
         off = skip_dns_name(&r[0], rn as isize, off);
         if (off < 0 || off + 4 > rn as isize)
@@ -636,8 +629,7 @@ pub fn i64 dns_lookup(Str host, u16 qtype, u32 ns_ip, u16 ns_port, i64 timeout_m
         off = decode_dns_name(&r[0], rn as isize, off, &rname);
         if (off < 0 || off + 10 > rn as isize)
             return -1;
-        u16 rtype = load_be16(&r[off]);
-        u16 rclass = load_be16(&r[off + 2]);
+        u16 rtype = load_be16(&r[off]), rclass = load_be16(&r[off + 2]);
         u32 ttl = load_be32(&r[off + 4]);
         isize rdlen = load_be16(&r[off + 8]) as isize;
         off += 10;

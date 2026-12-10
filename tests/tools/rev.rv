@@ -38,8 +38,7 @@ fn rev_line(*Writer w, Str s) {
 
     isize end = n;
     while end > 0 {
-        isize start = end - 1;
-        isize back = 0;
+        isize start = end - 1, back = 0;
         while start > 0 && back < 3 && (s.p[start] & 0xc0) == 0x80 {
             start -= 1;
             back += 1;

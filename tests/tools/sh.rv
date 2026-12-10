@@ -91,8 +91,7 @@ struct ExpBuf {
         if (need <= cap)
             return;
         isize c = max(max(need, cap * 2), 64);
-        *u8 nd = xalloc((c + 1) as i64);
-        *u8 nq = xalloc((c + 1) as i64);
+        *u8 nd = xalloc((c + 1) as i64), nq = xalloc((c + 1) as i64);
         if n > 0 {
             mem_copy(nd, d, n);
             mem_copy(nq, q, n);
@@ -218,8 +217,7 @@ fn bool glob_match(*u8 pat, isize pn, *u8 str, isize sn) {
                 neg = true;
                 j += 1;
             }
-            bool matched = false;
-            bool first = true;
+            bool matched = false, first = true;
             u8 c = str[si];
             while j < pn && (pat[j] != ']' || first) {
                 first = false;
@@ -1872,8 +1870,7 @@ struct Parser {
                 ci.pats[i] = *pats.at(i);
             ci.body = body;
             if tail == null {
-                n.cases = ci;
-                tail = ci;
+                n.cases = tail = ci;
             } else {
                 tail.next = ci;
                 tail = ci;
@@ -2165,8 +2162,7 @@ struct Arith {
                     free(name);
                     return 0;
                 }
-                i64 cur = if (op == 1) 0 else eval_var(name);
-                i64 res = rhs;
+                i64 cur = if (op == 1) 0 else eval_var(name), res = rhs;
                 switch op {
                 case 2:
                     res = cur + rhs;
@@ -2568,8 +2564,7 @@ fn *u8 capture_cmdsub(*Shell sh, *u8 cmd) {
     }
     i64 sig = (status & 0x7f) as i64;
     i64 st = if (sig != 0) 128 + sig else ((status >> 8) & 0xff) as i64;
-    sh.last_status = st;
-    sh.cmdsub_status = st;
+    sh.last_status = sh.cmdsub_status = st;
     sh.had_cmdsub = true;
     // strip trailing newlines
     isize n = out.len();
@@ -2666,8 +2661,7 @@ fn bool pat_is_literal(*u8 p, isize n) {
 
 // pattern strip for ${var#pat}, ${var##pat}, ${var%pat}, ${var%%pat}
 fn *u8 strip_pattern(*u8 val, *u8 pat, bool is_prefix, bool longest) {
-    isize vn = strlen(val) as isize;
-    isize pn = strlen(pat) as isize;
+    isize vn = strlen(val) as isize, pn = strlen(pat) as isize;
     if pat_is_literal(pat, pn) {
         if is_prefix {
             if (vn >= pn && mem_eq(val, pat, pn))
@@ -2906,9 +2900,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
 
     // $(( expr )) arithmetic expansion
     if s[i] == '(' && i + 1 < n && s[i + 1] == '(' {
-        isize start = i + 2;
-        isize depth = 2;
-        isize j = start;
+        isize start = i + 2, depth = 2, j = start;
         while j < n && depth > 0 {
             if (s[j] == '(')
                 depth += 1;
@@ -3107,8 +3099,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
             return true;
         }
         if !colon && (op == '#' || op == '%') {
-            bool is_prefix = op == '#';
-            bool longest = false;
+            bool is_prefix = op == '#', longest = false;
             np += 1;
             if np < in_n && inner[np] == op {
                 longest = true;
@@ -3184,8 +3175,7 @@ fn bool expand_dollar(*Shell sh, *u8 s, isize n, *isize pi, *ExpBuf out, bool in
 // expand word into out (or split "$@" into multi_out when inside double quotes)
 fn bool expand_into_buf(*Shell sh, *u8 word, *ExpBuf out, bool allow_at_split, *Vec<*u8> at_out,
         *bool had_quote) {
-    isize n = strlen(word) as isize;
-    isize i = 0;
+    isize n = strlen(word) as isize, i = 0;
 
     // tilde expansion at start of word
     if n > 0 && word[0] == '~' {
@@ -3726,8 +3716,7 @@ fn i64 bi_printf(isize argc, **u8 argv) {
     isize argi = 2;
     String out;
     while true {
-        isize start_argi = argi;
-        isize i = 0;
+        isize start_argi = argi, i = 0;
         while fmt[i] != 0 {
             if fmt[i] == '\\' && fmt[i + 1] != 0 {
                 [3]u8 tmp;
@@ -4076,8 +4065,7 @@ struct CondEval {
                 return if (strcmp(op, "!=") == 0) !m else m;
             }
             if strcmp(op, "<") == 0 || strcmp(op, ">") == 0 {
-                *u8 a = exp(toks[pos]);
-                *u8 b = exp(toks[pos + 2]);
+                *u8 a = exp(toks[pos]), b = exp(toks[pos + 2]);
                 i32 d = strcmp(a, b);
                 free(a);
                 free(b);
@@ -4085,8 +4073,7 @@ struct CondEval {
                 return if (op[0] == '<') d < 0 else d > 0;
             }
             if TestEval.is_binop(op) {
-                *u8 a = exp(toks[pos]);
-                *u8 b = exp(toks[pos + 2]);
+                *u8 a = exp(toks[pos]), b = exp(toks[pos + 2]);
                 TestEval te;
                 bool r = te.eval_binop(a, op, b);
                 if (te.err)
@@ -4148,8 +4135,7 @@ fn i64 bi_cd(*Shell sh, isize argc, **u8 argv) {
     } else {
         target = argv[i];
     }
-    *u8 old_pwd = sh.get_var("PWD");
-    *u8 old_copy = if (old_pwd != null) dup_cstr(old_pwd) else null;
+    *u8 old_pwd = sh.get_var("PWD"), old_copy = if (old_pwd != null) dup_cstr(old_pwd) else null;
     if chdir(target) < 0 {
         fprintf(stderr, "sh: cd: %s: cannot change directory\n", target);
         free(old_copy);
@@ -4452,8 +4438,7 @@ fn i64 bi_source(*Shell sh, isize argc, **u8 argv) {
         fprintf(stderr, "sh: .: filename argument required\n");
         return 1;
     }
-    *u8 path = argv[1];
-    *u8 resolved = null;
+    *u8 path = argv[1], resolved = null;
     if strchr_pos(path, '/') >= 0 {
         resolved = dup_cstr(path);
     } else {
@@ -4461,7 +4446,7 @@ fn i64 bi_source(*Shell sh, isize argc, **u8 argv) {
         if (resolved == null)
             resolved = dup_cstr(path);
     }
-    i64 fd = open(resolved, O_RDONLY, 0);
+    i64 fd = open(resolved);
     if fd < 0 {
         fprintf(stderr, "sh: .: cannot open %s\n", path);
         free(resolved);
@@ -4829,14 +4814,12 @@ fn i64 bi_getopts(*Shell sh, isize argc, **u8 argv) {
         fprintf(stderr, "sh: getopts: usage: getopts optstring name [arg...]\n");
         return 2;
     }
-    *u8 optstr = argv[1];
-    *u8 name = argv[2];
+    *u8 optstr = argv[1], name = argv[2];
     if !is_valid_name(name, strlen(name) as isize) {
         fprintf(stderr, "sh: getopts: invalid identifier: %s\n", name);
         return 2;
     }
-    bool silent = optstr[0] == ':';
-    bool use_argv = argc > 3;
+    bool silent = optstr[0] == ':', use_argv = argc > 3;
     isize nargs = if (use_argv) argc - 3 else sh.args.len();
 
     i64 optind = 1;
@@ -5240,8 +5223,7 @@ fn i64 exec_simple(*Shell sh, *Node n, bool no_errexit) {
                 }
                 expanded.push('\'');
             }
-            *u8 al_name = dup_cstr(*words.at(0));
-            *u8 saved_al = dup_cstr(*aval);
+            *u8 al_name = dup_cstr(*words.at(0)), saved_al = dup_cstr(*aval);
             free_cstr_vec(&assign_k);
             free_cstr_vec(&assign_v);
             free_cstr_vec(&words);
@@ -5743,7 +5725,7 @@ fn isize main(isize argc, **u8 argv) {
         i += 1;
         for (; i < argc; i += 1)
             sh.args.push(dup_cstr(argv[i]));
-        i64 fd = open(script, O_RDONLY, 0);
+        i64 fd = open(script);
         if fd < 0 {
             fprintf(stderr, "sh: cannot open %s\n", script);
             return 127;

@@ -66,7 +66,7 @@ fn u64 hash_i64(*i64 k) return hash_u64(k as *u64);
 fn bool eq_i64(*i64 a, *i64 b) return *a == *b;
 
 fn bool read_file_buf(*u8 path, *u8 buf, isize cap, *isize out_n) {
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if (fd < 0)
         return false;
     isize total = 0;
@@ -263,8 +263,7 @@ fn isize main(isize argc, **u8 argv) {
     Cpu prev_cpu;
     bool have_prev = false;
     Map<i64, i64> prev_ticks(hash_i64, eq_i64);
-    i64 limit = if (o.iters > 0) o.iters else 0;
-    i64 iter = 0;
+    i64 limit = if (o.iters > 0) o.iters else 0, iter = 0;
 
     while limit == 0 || iter < limit {
         iter += 1;

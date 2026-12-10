@@ -69,8 +69,7 @@ fn bool tac_seekable(*Writer w, i64 fd, *u8 name, i64 fsize) {
             return false;
         }
 
-        isize end = n;
-        isize scan = n - 1;
+        isize end = n, scan = n - 1;
         if first_chunk {
             first_chunk = false;
             if (n > 0 && buf[n - 1] == '\n')

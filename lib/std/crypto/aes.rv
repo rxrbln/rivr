@@ -136,8 +136,7 @@ fn ghash_mul(*u8 x, *u8 h, *u8 out) {
     u64 vh = load_be64(h), vl = load_be64(&h[8]);
     u64 zh = 0, zl = 0;
     for (isize i = 0; i < 128; i += 1) {
-        u64 b = ((x[i >> 3] >> (7 - (i & 7)) as u8) & 1) as u64;
-        u64 m = 0 - b;
+        u64 b = ((x[i >> 3] >> (7 - (i & 7)) as u8) & 1) as u64, m = 0 - b;
         zh ^= vh & m;
         zl ^= vl & m;
         u64 lsb = vl & 1;
@@ -151,8 +150,7 @@ fn ghash_mul(*u8 x, *u8 h, *u8 out) {
 fn ghash_update(*u8 y, *u8 h, *u8 data, isize len) {
     isize off = 0;
     while off < len {
-        isize left = len - off;
-        isize take = if (left < AES_BLOCK_SIZE) left else AES_BLOCK_SIZE;
+        isize left = len - off, take = if (left < AES_BLOCK_SIZE) left else AES_BLOCK_SIZE;
         for (isize i = 0; i < take; i += 1)
             y[i] ^= data[off + i];
         ghash_mul(y, h, y);
@@ -166,8 +164,7 @@ fn gcm_gctr(*Aes128 aes, *u8 icb, *u8 src, *u8 dst, isize len) {
     isize off = 0;
     while off < len {
         aes.encrypt_block(&cb[0], &ks[0]);
-        isize left = len - off;
-        isize take = if (left < AES_BLOCK_SIZE) left else AES_BLOCK_SIZE;
+        isize left = len - off, take = if (left < AES_BLOCK_SIZE) left else AES_BLOCK_SIZE;
         for (isize i = 0; i < take; i += 1)
             dst[off + i] = src[off + i] ^ ks[i];
         u32 ctr = load_be32(&cb[12]) + 1;

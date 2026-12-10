@@ -263,7 +263,7 @@ fn bool symbols(*Syms s, *u8 image) {
         elf(s, image, ~(0 as usize));
         return s.sym != null;
     }
-    i64 fd = open("/proc/self/exe", O_RDONLY, 0);
+    i64 fd = open("/proc/self/exe");
     if (fd < 0)
         return false;
     usize n, need = 64;

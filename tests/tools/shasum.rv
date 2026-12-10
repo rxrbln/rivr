@@ -224,8 +224,7 @@ fn bool check_file(*Writer w, Alg alg, i64 fd, *u8 list_name) {
         isize dlen = hex_len / 2;
         [SHA512_SIZE]u8 expected;
         for (isize i = 0; i < dlen; i += 1) {
-            i32 hi = hex_val(s.p[i * 2]);
-            i32 lo = hex_val(s.p[i * 2 + 1]);
+            i32 hi = hex_val(s.p[i * 2]), lo = hex_val(s.p[i * 2 + 1]);
             expected[i] = ((hi << 4) | lo) as u8;
         }
         valid += 1;

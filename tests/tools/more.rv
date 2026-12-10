@@ -149,8 +149,7 @@ fn page_stream(i64 fd, *u8 label, bool multi, isize rows, isize cols, isize star
     st.rd = &rd;
     st.squeeze = squeeze;
 
-    isize page = if (rows > 2) rows - 1 else 1;
-    isize pos = start_line;
+    isize page = if (rows > 2) rows - 1 else 1, pos = start_line;
     st.ensure(pos + 1);
     if (pos > st.lines.len())
         pos = st.lines.len();
@@ -319,7 +318,7 @@ pub fn isize main(isize argc, **u8 argv) {
         bool multi = files.len() > 1;
         for (isize i = 0; i < files.len(); i += 1) {
             *u8 path = files.data()[i];
-            i64 fd = open(path, O_RDONLY, 0);
+            i64 fd = open(path);
             if fd < 0 {
                 fprintf(stderr, "more: cannot open %s: %s\n", path, strerror(fd));
                 rc = 1;

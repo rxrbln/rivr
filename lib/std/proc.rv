@@ -156,7 +156,7 @@ fn append_dec(*String s, i64 v) {
 }
 
 fn bool proc_read_buf(*u8 path, *u8 buf, isize cap, *isize out_n) {
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if (fd < 0)
         return false;
     isize total = 0;

@@ -250,8 +250,7 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass) {
         if (!r.get_s(&user) || !r.get_s(&req_svc) || !r.get_s(&method))
             return false;
 
-        bool user_ok = allow_user == null || user.eq_c(allow_user);
-        bool authed = false;
+        bool user_ok = allow_user == null || user.eq_c(allow_user), authed = false;
 
         if !need_pass && method.eq_c("none") {
             authed = user_ok;
@@ -339,9 +338,7 @@ fn bool run_exec(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, Str cmd, **u8 en
     close(out_p[1] as i64);
     close(err_p[1] as i64);
 
-    i64 child_in = in_p[1] as i64;
-    i64 child_out = out_p[0] as i64;
-    i64 child_err = err_p[0] as i64;
+    i64 child_in = in_p[1] as i64, child_out = out_p[0] as i64, child_err = err_p[0] as i64;
     u32 lwin = SSH_INIT_WINDOW;
     bool client_closed = false;
     [IO_BUF]u8 buf;

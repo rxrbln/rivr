@@ -67,7 +67,7 @@ fn split_lines(*String buf, bool from_patch, *Vec<Line> out) {
 }
 
 fn bool read_file_buf(*u8 name, *String buf, bool allow_missing) {
-    i64 fd = if (is_dash(name)) 0 else open(name, O_RDONLY, 0);
+    i64 fd = if (is_dash(name)) 0 else open(name);
     if fd < 0 {
         if (allow_missing)
             return false;
@@ -509,7 +509,7 @@ fn isize main(isize argc, **u8 argv) {
     *u8 patch_arg = if (o.input != null) o.input else if (a.operands >= 2) a.operand(1) else "-";
 
     PatchData pd;
-    i64 pfd = if (is_dash(patch_arg)) 0 else open(patch_arg, O_RDONLY, 0);
+    i64 pfd = if (is_dash(patch_arg)) 0 else open(patch_arg);
     if (pfd < 0)
         fail("**** Can't open patch file %s : %s", patch_arg, strerror(pfd));
     Reader pr(pfd);

@@ -49,7 +49,7 @@ struct Opts {
 }
 
 fn bool read_file(*u8 name, *File f, bool fatal) {
-    i64 fd = if (is_dash(name)) 0 else open(name, O_RDONLY, 0);
+    i64 fd = if (is_dash(name)) 0 else open(name);
     if fd < 0 {
         if (fatal)
             fail("%s: %s", name, strerror(fd));
@@ -85,8 +85,7 @@ fn intern_file(*File f, *Opts o, *String arena, *Map<Key, i32> ids, *i32 next_id
     *u8 p = f.buf.c();
     for (isize i = 0; i < f.lines.len(); i += 1) {
         *Line ln = f.lines.at(i);
-        isize off = arena.len();
-        isize end = ln.off + ln.len;
+        isize off = arena.len(), end = ln.off + ln.len;
         if o.wspace {
             for (isize j = ln.off; j < end; j += 1) {
                 u8 c = p[j];
@@ -162,8 +161,7 @@ fn myers(*File fa, *File fb, *Vec<Edit> edits) {
         return;
     }
 
-    isize max_d = na + nb;
-    isize vlen = 2 * max_d + 1;
+    isize max_d = na + nb, vlen = 2 * max_d + 1;
     Vec<i32> v;
     v.reserve(vlen);
     for (isize i = 0; i < vlen; i += 1)
@@ -210,20 +208,16 @@ fn myers(*File fa, *File fb, *Vec<Edit> edits) {
 
     isize x = na, y = nb;
     for (isize d = best_d; d > 0; d -= 1) {
-        isize k = x - y;
-        isize base = *trace_off.at(d);
-        isize prev_k = 0;
+        isize k = x - y, base = *trace_off.at(d), prev_k = 0;
         if k == -d {
             prev_k = k + 1;
         } else if k == d {
             prev_k = k - 1;
         } else {
-            i32 v_lo = *trace.at(base + (k + d - 2) / 2);
-            i32 v_hi = *trace.at(base + (k + d) / 2);
+            i32 v_lo = *trace.at(base + (k + d - 2) / 2), v_hi = *trace.at(base + (k + d) / 2);
             prev_k = if (v_lo < v_hi) k + 1 else k - 1;
         }
-        isize prev_x = *trace.at(base + (prev_k + d - 1) / 2) as isize;
-        isize prev_y = prev_x - prev_k;
+        isize prev_x = *trace.at(base + (prev_k + d - 1) / 2) as isize, prev_y = prev_x - prev_k;
         while x > prev_x && y > prev_y {
             x -= 1;
             y -= 1;
@@ -305,8 +299,7 @@ fn emit_normal(*Writer w, *File fa, *File fb, *Vec<Edit> edits) {
 }
 
 fn emit_urange(*Writer w, isize s, isize e) {
-    isize cnt = e - s;
-    isize start = if (cnt == 0) s else s + 1;
+    isize cnt = e - s, start = if (cnt == 0) s else s + 1;
     w.put(start as i64);
     if cnt != 1 {
         w.byte(',');

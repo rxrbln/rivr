@@ -41,8 +41,7 @@ fn Line line_make(Str s) {
             throw "ed: out of memory";
         mem_copy(buf, s.p, s.n);
         ln.p = buf;
-        ln.n = s.n;
-        ln.cap = s.n;
+        ln.n = ln.cap = s.n;
     }
     ln
 }
@@ -187,8 +186,7 @@ fn skip_space(Str s, *isize pos) {
 }
 
 fn isize parse_uint(Str s, *isize pos) {
-    isize i = *pos;
-    isize v = 0;
+    isize i = *pos, v = 0;
     while i < s.n && is_digit(s.p[i]) {
         v = v * 10 + (s.p[i] - '0') as isize;
         i += 1;
@@ -348,8 +346,7 @@ fn isize, isize, isize, bool parse_addrs(*Ed ed, Str s, *isize pos) {
             return 0, 0, 0, false;
         if found {
             if count == 0 {
-                a1 = v;
-                a2 = v;
+                a1 = a2 = v;
                 count = 1;
             } else {
                 a1 = a2;
@@ -389,7 +386,7 @@ fn isize, isize, isize, bool parse_addrs(*Ed ed, Str s, *isize pos) {
 }
 
 fn i64, bool read_file_lines(*u8 path, *Vec<Line> out) {
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if (fd < 0)
         return fd, false;
     Reader r(fd);
@@ -687,10 +684,8 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
         ed.warned = false;
 
     if cmd == 'p' || cmd == 'n' || cmd == 'l' {
-        if cnt == 0 {
-            a1 = ed.dot;
-            a2 = ed.dot;
-        }
+        if (cnt == 0)
+            a1 = a2 = ed.dot;
         if (!check_range(ed, a1, a2, false) || trim_arg(rest).n != 0)
             return false;
         print_lines(ed, w, a1, a2, cmd);
@@ -713,8 +708,7 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
         Vec<Line> ins;
         read_input_lines(in, &ins);
         ed.save_undo();
-        isize k = ins.len();
-        isize at = if (cmd == 'a') target else if (target == 0) 0 else target - 1;
+        isize k = ins.len(), at = if (cmd == 'a') target else if (target == 0) 0 else target - 1;
         ed.insert_at(at, &ins);
         if k > 0 {
             ed.dot = at + k;
@@ -726,10 +720,8 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
     }
 
     if cmd == 'c' {
-        if cnt == 0 {
-            a1 = ed.dot;
-            a2 = ed.dot;
-        }
+        if (cnt == 0)
+            a1 = a2 = ed.dot;
         if (!check_range(ed, a1, a2, false) || trim_arg(rest).n != 0)
             return false;
         Vec<Line> ins;
@@ -739,10 +731,7 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
         isize k = ins.len();
         ed.insert_at(a1 - 1, &ins);
         ed.dirty = true;
-        if (k > 0)
-            ed.dot = a1 - 1 + k;
-        else
-            ed.dot = min(a1, ed.last());
+        ed.dot = if (k > 0) a1 - 1 + k else min(a1, ed.last());
         return true;
     }
 
@@ -750,10 +739,8 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
         u8 pmode = 0;
         if (!check_suffix(rest, &pmode))
             return false;
-        if cnt == 0 {
-            a1 = ed.dot;
-            a2 = ed.dot;
-        }
+        if (cnt == 0)
+            a1 = a2 = ed.dot;
         if (!check_range(ed, a1, a2, false))
             return false;
         ed.save_undo();
@@ -793,10 +780,8 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
     }
 
     if cmd == 'm' || cmd == 't' {
-        if cnt == 0 {
-            a1 = ed.dot;
-            a2 = ed.dot;
-        }
+        if (cnt == 0)
+            a1 = a2 = ed.dot;
         if (!check_range(ed, a1, a2, false))
             return false;
         isize dpos = 0, dest = ed.dot;
@@ -841,10 +826,8 @@ fn bool exec_cmd(*Ed ed, *Reader in, *Writer w, Str line) {
     }
 
     if cmd == 's' {
-        if cnt == 0 {
-            a1 = ed.dot;
-            a2 = ed.dot;
-        }
+        if (cnt == 0)
+            a1 = a2 = ed.dot;
         return do_subst(ed, w, a1, a2, rest);
     }
 

@@ -263,7 +263,7 @@ fn bool upload_entry(*SshChannel ch, *u8 local_path, *u8 buf, isize depth) {
         return false;
     }
 
-    i64 fd = open(local_path, O_RDONLY, 0);
+    i64 fd = open(local_path);
     if fd < 0 {
         fprintf(stderr, "scp: %s: %s\n", local_path, strerror(-fd));
         return false;

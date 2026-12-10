@@ -102,8 +102,7 @@ fn bool glob_match(*u8 pat, *u8 s, bool icase) {
                 pi += 1;
                 pc = pat[pi];
             }
-            u8 a = if (icase) to_lower(pc) else pc;
-            u8 b = if (icase) to_lower(s[si]) else s[si];
+            u8 a = if (icase) to_lower(pc) else pc, b = if (icase) to_lower(s[si]) else s[si];
             if pc != 0 && a == b {
                 pi += 1;
                 si += 1;
@@ -221,8 +220,7 @@ fn bool eval_node(*Node n, *u8 path, *Stat st) {
             return false;
         }
     case NodeKind.Size:
-        i64 sz = st.size as i64;
-        i64 units = (sz + n.size_unit - 1) / n.size_unit;
+        i64 sz = st.size as i64, units = (sz + n.size_unit - 1) / n.size_unit;
         if (n.size_cmp < 0)
             return units < n.size_val;
         if (n.size_cmp > 0)

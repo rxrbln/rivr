@@ -84,7 +84,7 @@ fn parse_opts(*u8 opt_str, *u64 flags, *String data) {
 }
 
 fn bool list_mounts() {
-    i64 fd = open("/proc/mounts", O_RDONLY, 0);
+    i64 fd = open("/proc/mounts");
     if (fd < 0)
         fail("/proc/mounts: %s", strerror(fd));
     Reader rd(fd);

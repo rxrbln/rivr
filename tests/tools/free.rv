@@ -82,7 +82,7 @@ fn isize main(isize argc, **u8 argv) {
     if (a.operands > 0)
         usage_error("extra operand '%s'", a.operand(0));
 
-    i64 fd = open("/proc/meminfo", O_RDONLY, 0);
+    i64 fd = open("/proc/meminfo");
     if (fd < 0)
         fail("/proc/meminfo: %s", strerror(fd));
 

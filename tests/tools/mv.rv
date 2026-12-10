@@ -29,7 +29,7 @@ const []Opt OPTS = [
 ];
 
 fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
-    i64 sfd = open(src, O_RDONLY, 0);
+    i64 sfd = open(src);
     if sfd < 0 {
         fprintf(stderr, "mv: cannot open '%s' for reading: %s\n", src, strerror(sfd));
         return false;

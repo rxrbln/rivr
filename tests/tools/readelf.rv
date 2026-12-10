@@ -167,8 +167,7 @@ struct Elf {
     }
 
     fn bool get_phdr(isize idx, *Phdr p) {
-        u64 esz = e_phentsize as u64;
-        u64 need = if (is64) 56 else 32;
+        u64 esz = e_phentsize as u64, need = if (is64) 56 else 32;
         if (idx < 0 || idx >= e_phnum as isize || esz < need)
             return false;
         u64 off = e_phoff + idx as u64 * esz;
@@ -198,8 +197,7 @@ struct Elf {
     }
 
     fn bool get_shdr(isize idx, *Shdr s) {
-        u64 esz = e_shentsize as u64;
-        u64 need = if (is64) 64 else 40;
+        u64 esz = e_shentsize as u64, need = if (is64) 64 else 40;
         if (idx < 0 || idx >= e_shnum as isize || esz < need)
             return false;
         u64 off = e_shoff + idx as u64 * esz;
@@ -261,9 +259,7 @@ struct Elf {
         Str empty;
         if (idx >= tab_sz || !in_bounds(tab_off, tab_sz))
             return empty;
-        isize start = (tab_off + idx) as isize;
-        isize end = (tab_off + tab_sz) as isize;
-        isize p = start;
+        isize start = (tab_off + idx) as isize, end = (tab_off + tab_sz) as isize, p = start;
         while (p < end && data[p] != 0)
             p += 1;
         Str res(&data[start], p - start);
@@ -695,8 +691,7 @@ fn dump_symbols(*Elf e, *String out) {
             Sym sym;
             if (!e.get_sym(&sh, j, &sym))
                 break;
-            u8 bind = sym.st_info >> 4;
-            u8 stype = sym.st_info & 0xf;
+            u8 bind = sym.st_info >> 4, stype = sym.st_info & 0xf;
             Str sname = e.sec_str(sh.sh_link, sym.st_name);
             String ndx;
             if (sym.st_shndx == 0)
@@ -813,8 +808,7 @@ fn dump_dynamic(*Elf e, *String out) {
     }
 
     u64 esz = if (e.is64) 16 else 8;
-    isize max_n = (dyn_sh.sh_size / esz) as isize;
-    isize count = 0;
+    isize max_n = (dyn_sh.sh_size / esz) as isize, count = 0;
     for (isize j = 0; j < max_n; j += 1) {
         u64 off = dyn_sh.sh_offset + j as u64 * esz;
         if (!e.in_bounds(off, esz))
@@ -854,7 +848,7 @@ fn dump_dynamic(*Elf e, *String out) {
 }
 
 fn bool inspect_file(*Writer w, *u8 path, bool multi) {
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if fd < 0 {
         fprintf(stderr, "readelf: Error: '%s': %s\n", path, strerror(fd));
         return false;

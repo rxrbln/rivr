@@ -44,8 +44,7 @@ fn bool cksum_fd(*Writer w, i64 fd, *u8 name, bool show_name) {
         bytes += blk.n as u64;
         isize i = 0;
         while i + 8 <= blk.n {
-            u32 w0 = load_be32(&blk.p[i]) ^ crc;
-            u32 w1 = load_be32(&blk.p[i + 4]);
+            u32 w0 = load_be32(&blk.p[i]) ^ crc, w1 = load_be32(&blk.p[i + 4]);
             crc = crc_tab[7][w0 >> 24] ^ crc_tab[6][(w0 >> 16) & 0xff] ^
                 crc_tab[5][(w0 >> 8) & 0xff] ^ crc_tab[4][w0 & 0xff] ^ crc_tab[3][w1 >> 24] ^
                 crc_tab[2][(w1 >> 16) & 0xff] ^ crc_tab[1][(w1 >> 8) & 0xff] ^
@@ -89,8 +88,7 @@ fn isize main(isize argc, **u8 argv) {
     init_crc_tab();
     Inputs in(&a, 0);
     Writer w(1);
-    bool show_name = a.operands > 0;
-    bool ok = true;
+    bool show_name = a.operands > 0, ok = true;
 
     while in.next() {
         if in.fd < 0 {

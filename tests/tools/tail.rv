@@ -136,7 +136,7 @@ fn isize main(isize argc, **u8 argv) {
         for (isize k = 0; k < nfiles; k += 1) {
             *u8 nm = if (a.operands == 0) "-" else a.operand(k);
             bool sin = is_dash(nm);
-            i64 fd = if (sin) 0 else open(nm, O_RDONLY, 0);
+            i64 fd = if (sin) 0 else open(nm);
             *u8 label = if (sin) "standard input" else nm;
             if fd < 0 {
                 fprintf(stderr, "tail: cannot open '%s' for reading: %s\n", nm, strerror(fd));

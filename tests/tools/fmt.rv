@@ -98,8 +98,7 @@ fn flush_para(*Writer w, *Para p, isize width, bool uniform) {
 fn start_para(*Para p, Str indent, isize cols) {
     p.first_indent.assign(indent);
     p.cont_indent.assign(indent);
-    p.first_cols = cols;
-    p.cont_cols = cols;
+    p.first_cols = p.cont_cols = cols;
     p.open = true;
     p.has_cont = false;
 }

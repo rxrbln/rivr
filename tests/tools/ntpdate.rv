@@ -30,8 +30,7 @@ fn u32 nsec_to_frac(i64 nsec) return ((nsec as u64 << 32) / NS_PER_SEC as u64) a
 fn i64 frac_to_nsec(u32 frac) return (frac as u64 * NS_PER_SEC as u64 >> 32) as i64;
 
 fn NtpTime read_ntp_time(*u8 p) {
-    u32 s = load_be32(p);
-    u32 f = load_be32(&p[4]);
+    u32 s = load_be32(p), f = load_be32(&p[4]);
     return { .sec = s as i64 - NTP_EPOCH_OFFSET, .nsec = frac_to_nsec(f) };
 }
 
@@ -43,8 +42,7 @@ fn write_ntp_time(*u8 p, NtpTime t) {
 fn i64 diff_ns(NtpTime a, NtpTime b) return (a.sec - b.sec) * NS_PER_SEC + (a.nsec - b.nsec);
 
 fn NtpTime add_ns(NtpTime t, i64 delta) {
-    i64 sec = t.sec + delta / NS_PER_SEC;
-    i64 nsec = t.nsec + delta % NS_PER_SEC;
+    i64 sec = t.sec + delta / NS_PER_SEC, nsec = t.nsec + delta % NS_PER_SEC;
     if nsec >= NS_PER_SEC {
         sec += 1;
         nsec -= NS_PER_SEC;
@@ -139,10 +137,7 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
         return false;
     }
 
-    u8 li = resp[0] >> 6 & 3;
-    u8 vn = resp[0] >> 3 & 7;
-    u8 mode = resp[0] & 7;
-    u8 stratum = resp[1];
+    u8 li = resp[0] >> 6 & 3, vn = resp[0] >> 3 & 7, mode = resp[0] & 7, stratum = resp[1];
     if mode != NTP_MODE_SERVER {
         fprintf(stderr, "ntpdate: %s: unexpected mode %u\n", host, mode);
         return false;
@@ -203,8 +198,7 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
 
 fn isize main(isize argc, **u8 argv) {
     bool query_only, debug, verbose;
-    i64 port = NTP_DEFAULT_PORT;
-    i64 timeout = NTP_DEFAULT_TIMEOUT;
+    i64 port = NTP_DEFAULT_PORT, timeout = NTP_DEFAULT_TIMEOUT;
 
     [5]Opt opts = [
         { 'q', "query", null, Kind.Flag, { .flag = &query_only }, "query only; do not set clock" },

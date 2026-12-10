@@ -65,8 +65,7 @@ fn bool emit_escaped(*Writer w, *u8 s) {
                 w.byte('x');
             } else {
                 i += 1;
-                i32 v = h1;
-                i32 h2 = hex_val(s[i + 1]);
+                i32 v = h1, h2 = hex_val(s[i + 1]);
                 if h2 >= 0 {
                     i += 1;
                     v = v * 16 + h2;

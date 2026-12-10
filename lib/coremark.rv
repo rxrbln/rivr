@@ -18,8 +18,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 struct ListData {
-    i16 data16;
-    i16 idx;
+    i16 data16, idx;
 }
 
 struct ListHead {
@@ -29,33 +28,24 @@ struct ListHead {
 
 struct MatParams {
     i32 N;
-    *i16 A;
-    *i16 B;
+    *i16 A, B;
     *i32 C;
 }
 
 struct CoreResults {
-    i16 seed1;
-    i16 seed2;
-    i16 seed3;
+    i16 seed1, seed2, seed3;
     [NUM_ALGORITHMS + 1]*u8 memblock;
-    u32 size;
-    u32 iterations;
-    u32 execs;
+    u32 size, iterations, execs;
     *ListHead list;
     MatParams mat;
-    u16 crc;
-    u16 crclist;
-    u16 crcmatrix;
-    u16 crcstate;
+    u16 crc, crclist, crcmatrix, crcstate;
     i16 err;
 }
 
 // --- core_util.c: 16-bit CRCs ---
 
 fn u16 crcu8(u8 data, u16 crc) {
-    u8 i = 0;
-    u8 carry = 0;
+    u8 i = 0, carry = 0;
     while i < 8 {
         u8 x16 = (data & 1) ^ (crc as u8 & 1);
         data >>= 1;
@@ -228,8 +218,7 @@ fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 ste
 }
 
 fn core_init_state(u32 size, i16 seed, *u8 p) {
-    u32 total = 0;
-    u32 next = 0;
+    u32 total = 0, next = 0;
     *u8 buf = null;
     size -= 1;
     while total + next + 1 < size {
@@ -266,8 +255,7 @@ fn core_init_state(u32 size, i16 seed, *u8 p) {
 // --- core_matrix.c (MATDAT i16, MATRES i32) ---
 
 fn i16 matrix_sum(usize N, *i32 C, i16 clipval) {
-    i32 tmp = 0;
-    i32 prev = 0;
+    i32 tmp = 0, prev = 0;
     i16 ret = 0;
     for (usize i = 0; i < N; i += 1) {
         for (usize j = 0; j < N; j += 1) {
@@ -354,8 +342,7 @@ fn u16 core_bench_matrix(*MatParams p, i16 seed, u16 crc) {
 fn u32 core_init_matrix(u32 blksize, *u8 base, u32 off, i32 seed, *MatParams p) {
     u32 N = 0;
     i32 order = 1;
-    u32 i = 0;
-    u32 j = 0;
+    u32 i = 0, j = 0;
     if (seed == 0)
         seed = 1;
     while j < blksize {
@@ -364,8 +351,7 @@ fn u32 core_init_matrix(u32 blksize, *u8 base, u32 off, i32 seed, *MatParams p) 
     }
     N = i - 1;
     u32 aoff = 4 + ((off - 1) & ~3);
-    *i16 A = &base[aoff] as *i16;
-    *i16 B = &A[N * N];
+    *i16 A = &base[aoff] as *i16, B = &A[N * N];
     for (i = 0; i < N; i += 1) {
         for (j = 0; j < N; j += 1) {
             seed = (order * seed) % 65536;
@@ -390,12 +376,10 @@ fn u32 core_init_matrix(u32 blksize, *u8 base, u32 off, i32 seed, *MatParams p) 
 // --- core_list_join.c ---
 
 fn i16 calc_func(*i16 pdata, *CoreResults res) {
-    i16 data = *pdata;
-    i16 optype = (data >> 7) & 1;
+    i16 data = *pdata, optype = (data >> 7) & 1;
     if (optype != 0)
         return data & 0x007f;
-    i16 flag = data & 0x7;
-    i16 dtype = (data >> 3) & 0xf;
+    i16 flag = data & 0x7, dtype = (data >> 3) & 0xf;
     dtype |= dtype << 4;
     i16 retval = 0;
     switch flag {
@@ -553,9 +537,7 @@ fn *ListHead core_list_mergesort(*ListHead list, fn i32(*ListData, *ListData, *C
 }
 
 fn u16 core_bench_list(*CoreResults res, i16 finder_idx) {
-    u16 retval = 0;
-    u16 found = 0;
-    u16 missed = 0;
+    u16 retval = 0, found = 0, missed = 0;
     *ListHead list = res.list;
     i16 find_num = res.seed3;
     ListData info;
@@ -609,8 +591,7 @@ fn u16 core_bench_list(*CoreResults res, i16 finder_idx) {
 fn *ListHead core_list_init(u32 blksize, *ListHead memblock, i16 seed) {
     // 16 + sizeof(list_data) per item whatever the pointer size, so 64-bit
     // targets run the same list
-    u32 per_item = 16 + 4;
-    u32 size = blksize / per_item - 2;
+    u32 per_item = 16 + 4, size = blksize / per_item - 2;
     *ListHead memblock_end = &memblock[size];
     *ListData datablock = memblock_end as *ListData;
     *ListData datablock_end = &datablock[size];
@@ -629,8 +610,7 @@ fn *ListHead core_list_init(u32 blksize, *ListHead memblock, i16 seed) {
     // then size items
     u32 i;
     for (i = 0; i < size; i += 1) {
-        u16 datpat = ((seed as u32 ^ i) as u16) & 0xf;
-        u16 dat = (datpat << 3) | (i & 0x7) as u16;
+        u16 datpat = ((seed as u32 ^ i) as u16) & 0xf, dat = (datpat << 3) | (i & 0x7) as u16;
         info.data16 = ((dat as u32 << 8) | dat as u32) as i16;
         core_list_insert_new(list, &info, &memblock, &datablock, memblock_end, datablock_end);
     }

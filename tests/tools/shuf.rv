@@ -40,7 +40,7 @@ fn bool seed_rng(*Rng rng, *u8 src) {
         }
         return true;
     }
-    i64 fd = open(src, O_RDONLY, 0);
+    i64 fd = open(src);
     if fd < 0 {
         fprintf(stderr, "shuf: %s: %s\n", src, strerror(fd));
         return false;
@@ -121,7 +121,7 @@ fn isize main(isize argc, **u8 argv) {
             usage_error("extra operand '%s'", a.operand(1));
         *u8 name = if (a.operands == 1) a.operand(0) else "-";
         bool is_in = is_dash(name);
-        i64 fd = if (is_in) 0 else open(name, O_RDONLY, 0);
+        i64 fd = if (is_in) 0 else open(name);
         if fd < 0 {
             fprintf(stderr, "shuf: %s: %s\n", name, strerror(fd));
             return 1;

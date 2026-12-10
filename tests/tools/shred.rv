@@ -63,7 +63,7 @@ fn bool shred_one(*u8 path, i64 opt_size) {
         fprintf(stderr, "shred: %s: failed to open for writing: %s\n", path, strerror(sr));
         return false;
     }
-    i64 fd = open(path, O_WRONLY, 0);
+    i64 fd = open(path, O_WRONLY);
     if fd < 0 {
         fprintf(stderr, "shred: %s: failed to open for writing: %s\n", path, strerror(fd));
         return false;

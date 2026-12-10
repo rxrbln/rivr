@@ -33,7 +33,7 @@ fn u32, bool parse_u32(Str s) {
 }
 
 fn u32, bool lookup_group(Str name) {
-    i64 fd = open("/etc/group", O_RDONLY, 0);
+    i64 fd = open("/etc/group");
     if (fd < 0)
         return 0, false;
     defer close(fd);

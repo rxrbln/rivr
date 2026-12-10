@@ -34,7 +34,7 @@ fn u32, bool parse_u32(Str s) {
 
 // look up name in colon-delimited /etc/passwd or /etc/group (field 2 is id)
 fn u32, bool lookup_etc(*u8 file, Str name) {
-    i64 fd = open(file, O_RDONLY, 0);
+    i64 fd = open(file);
     if (fd < 0)
         return 0, false;
     defer close(fd);

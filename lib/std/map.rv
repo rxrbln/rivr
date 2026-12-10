@@ -55,8 +55,7 @@ pub struct Map<K, V> {
     fn *V get(*K key) {
         if (n == 0)
             return null;
-        isize mask = cap - 1;
-        isize i = (hash_fn(key) & mask as u64) as isize;
+        isize mask = cap - 1, i = (hash_fn(key) & mask as u64) as isize;
         while tab[i].used {
             if (eq_fn(&tab[i].key, key))
                 return &tab[i].val;
@@ -73,8 +72,7 @@ pub struct Map<K, V> {
             isize next = if (cap == 0) 16 else cap * 2;
             rehash(next);
         }
-        isize mask = cap - 1;
-        isize i = (hash_fn(&key) & mask as u64) as isize;
+        isize mask = cap - 1, i = (hash_fn(&key) & mask as u64) as isize;
         while tab[i].used {
             if eq_fn(&tab[i].key, &key) {
                 tab[i].val = val;
@@ -93,8 +91,7 @@ pub struct Map<K, V> {
     fn bool remove(*K key) {
         if (n == 0)
             return false;
-        isize mask = cap - 1;
-        isize i = (hash_fn(key) & mask as u64) as isize;
+        isize mask = cap - 1, i = (hash_fn(key) & mask as u64) as isize;
         while tab[i].used {
             if eq_fn(&tab[i].key, key) {
                 n -= 1;

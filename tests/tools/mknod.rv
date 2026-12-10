@@ -51,8 +51,7 @@ fn isize main(isize argc, **u8 argv) {
     if (a.operands < 2)
         usage_error("missing operand");
 
-    *u8 name = a.operand(0);
-    *u8 typ = a.operand(1);
+    *u8 name = a.operand(0), typ = a.operand(1);
     if (typ[0] == 0 || typ[1] != 0)
         usage_error("invalid device type '%s'", typ);
 

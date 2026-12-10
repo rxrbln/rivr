@@ -31,7 +31,7 @@ fn emit(*Writer w, *Comm c, isize col, Str line) {
 fn i64 open_in(*u8 name) {
     if (is_dash(name))
         return 0;
-    i64 fd = open(name, O_RDONLY, 0);
+    i64 fd = open(name);
     if (fd < 0)
         fail("%s: %s", name, strerror(fd));
     fd

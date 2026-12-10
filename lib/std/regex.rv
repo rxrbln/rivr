@@ -223,8 +223,7 @@ struct Compiler {
             if (basic)
                 i += 1;
             groups += 1;
-            isize g = groups;
-            isize e = alt();
+            isize g = groups, e = alt();
             if (err >= 0)
                 return -1;
             if (!op(')'))
@@ -404,8 +403,7 @@ struct Compiler {
     // a Split to the next instruction and the end of what follows, the
     // other way round when lazy, set by split_end
     fn split_end(isize s, bool lazy) {
-        isize a = s + 1;
-        isize b = prog.n;
+        isize a = s + 1, b = prog.n;
         if lazy {
             a = prog.n;
             b = s + 1;
@@ -775,8 +773,7 @@ pub struct Regex {
         isize sp = FRAME;
         while sp > 0 {
             sp -= FRAME;
-            isize pc = stack[sp];
-            isize slot = stack[sp + 1];
+            isize pc = stack[sp], slot = stack[sp + 1];
             if slot >= 0 {
                 caps[slot] = stack[sp + 2];
                 continue;

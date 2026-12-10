@@ -55,8 +55,7 @@ fn Line line_make(Str s) {
             throw "vi: out of memory";
         mem_copy(buf, s.p, s.n);
         ln.p = buf;
-        ln.n = s.n;
-        ln.cap = s.n;
+        ln.n = ln.cap = s.n;
     }
     ln
 }
@@ -356,7 +355,7 @@ struct Vi {
 }
 
 fn bool load_file(*Vi v, *u8 path) {
-    i64 fd = open(path, O_RDONLY, 0);
+    i64 fd = open(path);
     if (fd < 0)
         return false;
     Vec<Line> loaded;
@@ -1700,8 +1699,7 @@ fn handle_normal(*Vi v, i32 k, *isize count) {
         return;
     }
 
-    isize raw_cnt = *count;
-    isize n = if (raw_cnt > 0) raw_cnt else 1;
+    isize raw_cnt = *count, n = if (raw_cnt > 0) raw_cnt else 1;
     *count = 0;
 
     // escape sequences for arrows, PageUp/PageDown, Home/End, Delete

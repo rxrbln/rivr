@@ -195,7 +195,7 @@ fn bool archive_file(i64 out_fd, Format fmt, *u8 path, bool verbose, *u64 writte
     }
 
     if is_reg && fsize > 0 {
-        i64 fd = open(path, O_RDONLY, 0);
+        i64 fd = open(path);
         if fd < 0 {
             fprintf(stderr, "cpio: %s: %s\n", path, strerror(-fd));
             return false;
@@ -281,8 +281,7 @@ fn mkdir_p(*u8 path, i64 mode) {
 }
 
 fn mkdir_parents(*u8 path) {
-    isize n = strlen(path) as isize;
-    isize last = -1;
+    isize n = strlen(path) as isize, last = -1;
     for (isize i = 0; i < n; i += 1)
         if (path[i] == '/')
             last = i;

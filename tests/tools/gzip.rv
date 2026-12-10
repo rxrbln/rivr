@@ -273,8 +273,7 @@ fn print_list_row(u64 comp, u64 uncomp, *u8 name) {
     if uncomp == 0 {
         snprintf(&rbuf[0], sizeof(rbuf), "0.0%%");
     } else {
-        i64 diff = (uncomp as i64) - (comp as i64);
-        i64 tenths = (diff * 1000) / (uncomp as i64);
+        i64 diff = (uncomp as i64) - (comp as i64), tenths = (diff * 1000) / (uncomp as i64);
         bool neg = tenths < 0;
         if (neg)
             tenths = -tenths;
@@ -306,7 +305,7 @@ fn isize main(isize argc, **u8 argv) {
 
     i64 devnull = -1;
     if test_mode || list_mode {
-        devnull = open("/dev/null", O_WRONLY, 0);
+        devnull = open("/dev/null", O_WRONLY);
         if devnull < 0 {
             fprintf(stderr, "gzip: /dev/null: %s\n", strerror(devnull));
             return 1;

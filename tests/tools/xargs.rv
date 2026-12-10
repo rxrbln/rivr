@@ -123,8 +123,7 @@ fn bool is_space(u8 c) return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 
 fn tokenize_delim(*String data, u8 delim, *Vec<*u8> items) {
     *u8 p = data.c();
-    isize n = data.len();
-    isize start = 0;
+    isize n = data.len(), start = 0;
     for (isize i = 0; i < n; i += 1) {
         if p[i] == delim {
             String tok;
@@ -142,8 +141,7 @@ fn tokenize_delim(*String data, u8 delim, *Vec<*u8> items) {
 
 fn tokenize_lines_replace(*String data, *Vec<*u8> items) {
     *u8 p = data.c();
-    isize n = data.len();
-    isize i = 0;
+    isize n = data.len(), i = 0;
     while i < n {
         while (i < n && (p[i] == ' ' || p[i] == '\t'))
             i += 1;
@@ -163,8 +161,7 @@ fn tokenize_lines_replace(*String data, *Vec<*u8> items) {
 
 fn tokenize_whitespace(*String data, *Vec<*u8> items) {
     *u8 p = data.c();
-    isize n = data.len();
-    isize i = 0;
+    isize n = data.len(), i = 0;
     while i < n {
         while (i < n && is_space(p[i]))
             i += 1;
@@ -199,8 +196,7 @@ fn *u8 replace_all(*u8 s, *u8 needle, *u8 repl) {
     if (nlen == 0)
         return str_dup(s);
     String out;
-    isize slen = strlen(s) as isize;
-    isize i = 0;
+    isize slen = strlen(s) as isize, i = 0;
     while i < slen {
         if i + nlen <= slen && mem_eq(&s[i], needle, nlen) {
             out.append(repl);
@@ -382,8 +378,7 @@ fn isize main(isize argc, **u8 argv) {
                 status = if (rc == 126 || rc == 127) rc as isize else 123;
         }
     } else {
-        isize batch_max = if (o.max_args > 0) o.max_args as isize else 1024;
-        isize idx = 0;
+        isize batch_max = if (o.max_args > 0) o.max_args as isize else 1024, idx = 0;
         while idx < items.len() {
             Vec<*u8> args;
             for (isize j = 0; j < base_cmd.len(); j += 1)

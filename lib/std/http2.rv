@@ -199,8 +199,7 @@ pub fn hpack_encode_int(*Vec<u8> out, u8 prefix_bits, u8 mask_byte, isize val) {
 pub fn bool hpack_decode_int(*u8 buf, isize len, *isize pos, u8 prefix_bits, *isize out) {
     if (*pos >= len)
         return false;
-    isize max_pfx = (1 as isize << prefix_bits as isize) - 1;
-    isize v = buf[*pos] as isize & max_pfx;
+    isize max_pfx = (1 as isize << prefix_bits as isize) - 1, v = buf[*pos] as isize & max_pfx;
     *pos += 1;
     if v < max_pfx {
         *out = v;
@@ -336,8 +335,7 @@ pub struct HpackDecoder {
         }
         dyn.clear();
         dyn_size = 0;
-        dyn_max = HPACK_DEFAULT_MAX_SIZE;
-        proto_max = HPACK_DEFAULT_MAX_SIZE;
+        dyn_max = proto_max = HPACK_DEFAULT_MAX_SIZE;
     }
 
     fn evict_to(isize target) {
@@ -659,8 +657,7 @@ pub struct H2Conn {
         hpack.init();
         next_stream_id = 1;
         peer_max_frame = H2_DEFAULT_FRAME;
-        peer_init_win = H2_DEFAULT_WINDOW;
-        conn_send_win = H2_DEFAULT_WINDOW;
+        peer_init_win = conn_send_win = H2_DEFAULT_WINDOW;
         conn_unacked = stream_unacked = 0;
         goaway = false;
         err = null;
@@ -746,8 +743,7 @@ pub struct H2Conn {
             isize left = hblock.len() - off;
             isize chunk = if (left > peer_max_frame) peer_max_frame else left;
             bool last = off + chunk >= hblock.len();
-            u8 ftype = if (off == 0) H2_HEADERS else H2_CONTINUATION;
-            u8 flags = 0;
+            u8 ftype = if (off == 0) H2_HEADERS else H2_CONTINUATION, flags = 0;
             if (last)
                 flags |= H2_FLAG_END_HEADERS;
             if (off == 0 && !has_body)

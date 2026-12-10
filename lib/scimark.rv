@@ -12,13 +12,8 @@
 
 pub struct Random {
     [17]i32 m;  // the long lag of the lagged Fibonacci generator
-    i32 seed;
-    i32 i;
-    i32 j;
-    i32 haveRange;
-    f64 left;
-    f64 right;
-    f64 width;
+    i32 seed, i, j, haveRange;
+    f64 left, right, width;
 }
 
 // m1 = 2^31 - 1, m2 = 2^16 (mdig 32)
@@ -34,10 +29,7 @@ fn sm_initialize(*Random R, i32 seed) {
     i32 jseed = if (seed < SM_M1) seed else SM_M1;
     if (jseed % 2 == 0)
         jseed -= 1;
-    i32 k0 = 9069 % SM_M2;
-    i32 k1 = 9069 / SM_M2;
-    i32 j0 = jseed % SM_M2;
-    i32 j1 = jseed / SM_M2;
+    i32 k0 = 9069 % SM_M2, k1 = 9069 / SM_M2, j0 = jseed % SM_M2, j1 = jseed / SM_M2;
     for (i32 iloop = 0; iloop < countof(R.m); iloop += 1) {
         jseed = j0 * k0;
         j1 = (jseed / SM_M2 + j0 * k1 + j1 * k0) % (SM_M2 / 2);
@@ -58,9 +50,7 @@ pub fn random_seed(*Random R, i32 seed) {
 }
 
 fn f64 random_next(*Random R) {
-    i32 I = R.i;
-    i32 J = R.j;
-    i32 k = R.m[I] - R.m[J];
+    i32 I = R.i, J = R.j, k = R.m[I] - R.m[J];
     if (k < 0)
         k += SM_M1;
     R.m[J] = k;
@@ -93,8 +83,7 @@ pub fn random_matrix(**f64 A, isize M, isize N, *Random R) {
 // --- FFT ---
 
 fn isize fft_log2(isize n) {
-    isize k = 1;
-    isize log = 0;
+    isize k = 1, log = 0;
     while k < n {
         k *= 2;
         log += 1;
@@ -103,23 +92,17 @@ fn isize fft_log2(isize n) {
 }
 
 pub fn f64 fft_num_flops(isize N) {
-    f64 Nd = N as f64;
-    f64 logN = fft_log2(N) as f64;
+    f64 Nd = N as f64, logN = fft_log2(N) as f64;
     (5.0 * Nd - 2.0) * logN + 2.0 * (Nd + 1.0)
 }
 
 fn fft_bitreverse(isize N, *f64 data) {
     // Goldrader's bit reversal
-    isize n = N / 2;
-    isize nm1 = n - 1;
-    isize j = 0;
+    isize n = N / 2, nm1 = n - 1, j = 0;
     for (isize i = 0; i < nm1; i += 1) {
-        isize ii = i << 1;
-        isize jj = j << 1;
-        isize k = n >> 1;
+        isize ii = i << 1, jj = j << 1, k = n >> 1;
         if i < j {
-            f64 tmp_real = data[ii];
-            f64 tmp_imag = data[ii + 1];
+            f64 tmp_real = data[ii], tmp_imag = data[ii + 1];
             data[ii] = data[jj];
             data[ii + 1] = data[jj + 1];
             data[jj] = tmp_real;
@@ -134,8 +117,7 @@ fn fft_bitreverse(isize N, *f64 data) {
 }
 
 fn fft_transform_internal(isize N, *f64 data, i32 direction) {
-    isize n = N / 2;
-    isize dual = 1;
+    isize n = N / 2, dual = 1;
     if (n == 1)
         return;
     isize logn = fft_log2(n);
@@ -152,10 +134,8 @@ fn fft_transform_internal(isize N, *f64 data, i32 direction) {
         f64 s2 = 2.0 * t * t;
         isize b;
         for (b = 0; b < n; b += 2 * dual) {
-            isize i = 2 * b;
-            isize j = 2 * (b + dual);
-            f64 wd_real = data[j];
-            f64 wd_imag = data[j + 1];
+            isize i = 2 * b, j = 2 * (b + dual);
+            f64 wd_real = data[j], wd_imag = data[j + 1];
             data[j] = data[i] - wd_real;
             data[j + 1] = data[i + 1] - wd_imag;
             data[i] += wd_real;
@@ -168,8 +148,7 @@ fn fft_transform_internal(isize N, *f64 data, i32 direction) {
             w_real = tmp_real;
             w_imag = tmp_imag;
             for (b = 0; b < n; b += 2 * dual) {
-                isize i = 2 * (b + a);
-                isize j = 2 * (b + a + dual);
+                isize i = 2 * (b + a), j = 2 * (b + a + dual);
                 f64 z1_real = data[j];
                 f64 z1_imag = data[j + 1];
                 f64 wd_real = w_real * z1_real - w_imag * z1_imag;
@@ -204,15 +183,11 @@ fn f64 sor_num_flops(isize M, isize N, isize num_iterations) {
 }
 
 pub fn sor_execute(isize M, isize N, f64 omega, **f64 G, isize num_iterations) {
-    f64 omega_over_four = omega * 0.25;
-    f64 one_minus_omega = 1.0 - omega;
-    isize Mm1 = M - 1;
-    isize Nm1 = N - 1;
+    f64 omega_over_four = omega * 0.25, one_minus_omega = 1.0 - omega;
+    isize Mm1 = M - 1, Nm1 = N - 1;
     for (isize p = 0; p < num_iterations; p += 1) {
         for (isize i = 1; i < Mm1; i += 1) {
-            *f64 Gi = G[i];
-            *f64 Gim1 = G[i - 1];
-            *f64 Gip1 = G[i + 1];
+            *f64 Gi = G[i], Gim1 = G[i - 1], Gip1 = G[i + 1];
             for (isize j = 1; j < Nm1; j += 1)
                 Gi[j] = omega_over_four * (Gim1[j] + Gip1[j] + Gi[j - 1] + Gi[j + 1]) +
                     one_minus_omega * Gi[j];
@@ -231,8 +206,7 @@ pub fn f64 montecarlo_integrate(isize Num_samples) {
     random_seed(&R, 113);
     isize under_curve = 0;
     for (isize count = 0; count < Num_samples; count += 1) {
-        f64 x = random_next(&R);
-        f64 y = random_next(&R);
+        f64 x = random_next(&R), y = random_next(&R);
         if (x * x + y * y <= 1.0)
             under_curve += 1;
     }
@@ -250,8 +224,7 @@ pub fn sparse_matmult(isize M, *f64 y, *f64 val, *i32 row, *i32 col, *f64 x, isi
     for (isize reps = 0; reps < NUM_ITERATIONS; reps += 1) {
         for (isize r = 0; r < M; r += 1) {
             f64 sum = 0.0;
-            isize rowR = row[r] as isize;
-            isize rowRp1 = row[r + 1] as isize;
+            isize rowR = row[r] as isize, rowRp1 = row[r + 1] as isize;
             for (isize i = rowR; i < rowRp1; i += 1)
                 sum += x[col[i]] * val[i];
             y[r] = sum;
@@ -270,8 +243,7 @@ fn f64 lu_num_flops(isize N) {
 pub fn array2d_copy(isize M, isize N, **f64 B, **f64 A) {
     isize remainder = N & 3;
     for (isize i = 0; i < M; i += 1) {
-        *f64 Bi = B[i];
-        *f64 Ai = A[i];
+        *f64 Bi = B[i], Ai = A[i];
         isize j;
         for (j = 0; j < remainder; j += 1)
             Bi[j] = Ai[j];
@@ -313,8 +285,7 @@ pub fn i32 lu_factor(isize M, isize N, **f64 A, *i32 pivot) {
         if j < minMN - 1 {
             // the rank-1 update of the trailing submatrix
             for (isize ii = j + 1; ii < M; ii += 1) {
-                *f64 Aii = A[ii];
-                *f64 Aj = A[j];
+                *f64 Aii = A[ii], Aj = A[j];
                 f64 AiiJ = Aii[j];
                 for (isize jj = j + 1; jj < N; jj += 1)
                     Aii[jj] -= AiiJ * Aj[jj];

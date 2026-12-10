@@ -110,8 +110,7 @@ fn draw_screen(*Doc d, isize top, isize hscroll, isize rows, isize cols, bool li
     out.reserve(rows * cols + 256);
     out.append(TERM_HOME);
     *u8 p = d.buf.c();
-    isize body_rows = if (rows > 1) rows - 1 else 1;
-    isize total = d.lines.len();
+    isize body_rows = if (rows > 1) rows - 1 else 1, total = d.lines.len();
 
     for (isize r = 0; r < body_rows; r += 1) {
         isize idx = top + r;
@@ -210,8 +209,7 @@ fn bool read_search(i64 tty, u8 prefix, *String out) {
 fn dump_plain(*Doc d, isize start_line, bool line_nums, bool chop, isize cols) {
     Writer bw(1);
     *u8 p = d.buf.c();
-    isize total = d.lines.len();
-    isize from = if (start_line < total) start_line else total;
+    isize total = d.lines.len(), from = if (start_line < total) start_line else total;
     for (isize i = from; i < total; i += 1) {
         if line_nums {
             String num;
@@ -303,7 +301,7 @@ pub fn isize main(isize argc, **u8 argv) {
         } else {
             for (isize i = 0; i < files.len(); i += 1) {
                 *u8 path = files.data()[i];
-                i64 fd = open(path, O_RDONLY, 0);
+                i64 fd = open(path);
                 if fd < 0 {
                     fprintf(stderr, "less: cannot open %s: %s\n", path, strerror(fd));
                     rc = 1;
@@ -329,8 +327,7 @@ pub fn isize main(isize argc, **u8 argv) {
     }
 
     // interactive TTY loop (supports multiple files via :n / :p)
-    isize file_idx = 0;
-    isize nfiles = if (files.len() > 0) files.len() else 1;
+    isize file_idx = 0, nfiles = if (files.len() > 0) files.len() else 1;
     Doc doc;
     bool loaded = false;
     isize rc = 0;
@@ -354,7 +351,7 @@ pub fn isize main(isize argc, **u8 argv) {
             } else {
                 *u8 path = files.data()[file_idx];
                 doc.name = path;
-                i64 fd = open(path, O_RDONLY, 0);
+                i64 fd = open(path);
                 if fd < 0 {
                     fprintf(stderr, "less: cannot open %s: %s\n", path, strerror(fd));
                     rc = 1;

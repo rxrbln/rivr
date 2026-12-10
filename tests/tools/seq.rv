@@ -185,9 +185,7 @@ fn seq_fast_inc1(i64 first, i64 last, *u8 sep, isize sep_len, bool equal_width) 
             num[start] = '0';
         }
     }
-    isize len = NUM_CAP - start;
-    isize opos = 0;
-    isize limit = OUT_CAP - NUM_CAP - sep_len - 2;
+    isize len = NUM_CAP - start, opos = 0, limit = OUT_CAP - NUM_CAP - sep_len - 2;
     i64 werr = 0;
 
     if sep_len == 1 {
@@ -260,8 +258,7 @@ fn seq_fast_inc1(i64 first, i64 last, *u8 sep, isize sep_len, bool equal_width) 
 }
 
 fn isize main(isize argc, **u8 argv) {
-    *u8 sep = "\n";
-    *u8 fmt = null;
+    *u8 sep = "\n", fmt = null;
     bool equal_width = false;
 
     [3]*u8 ops;
@@ -388,8 +385,7 @@ fn isize main(isize argc, **u8 argv) {
         }
         isize w = 0;
         if equal_width {
-            i64 steps = (i_last - i_first) / i_incr;
-            i64 actual_last = i_first + steps * i_incr;
+            i64 steps = (i_last - i_first) / i_incr, actual_last = i_first + steps * i_incr;
             w = max(int_width(i_first), int_width(actual_last));
         }
         i64 v = i_first;
