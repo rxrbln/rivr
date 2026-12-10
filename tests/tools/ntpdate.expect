@@ -1,0 +1,32 @@
+== query (-q -v)
+querying 127.0.0.1 (127.0.0.1:PORT)
+server 127.0.0.1, stratum 2, offset OFFSET, delay DELAY, time 2026-01-02 03:04:05 UTC
+-- exit 0
+== debug (-d)
+server 127.0.0.1, port PORT, version 4, leap 0, stratum 1
+T1: TS
+T2: 1767323045.500000000
+T3: 1767323045.500000000
+T4: TS
+delay DELAY, offset OFFSET
+server 127.0.0.1, stratum 1, offset OFFSET, delay DELAY, time 2026-01-02 03:04:05 UTC
+-- exit 0
+== kiss-o-death (stratum 0)
+ntpdate: 127.0.0.1: kiss-o'-death (RATE)
+-- exit 1
+== unsynchronized (stratum 16)
+ntpdate: 127.0.0.1: unsynchronized (stratum 16)
+-- exit 1
+== timeout
+ntpdate: 127.0.0.1: timed out
+-- exit 1
+== cli errors
+ntpdate: missing server operand
+Try 'ntpdate --help' for more information.
+-- missing exit 1
+ntpdate: invalid port '0'
+Try 'ntpdate --help' for more information.
+-- bad port exit 1
+ntpdate: invalid timeout '0'
+Try 'ntpdate --help' for more information.
+-- bad timeout exit 1

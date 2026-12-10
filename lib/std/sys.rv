@@ -115,6 +115,11 @@ pub fn i64 clock_gettime(i64 clk, *i64 sec, *i64 nsec) {
     0
 }
 
+pub fn i64 clock_settime(i64 clk, i64 sec, i64 nsec) {
+    SysTimespec ts = { .sec = sec as isize, .nsec = nsec as isize };
+    syscall(NR_CLOCK_SETTIME, clk, &ts)
+}
+
 pub fn i64 nanosleep(i64 sec, i64 nsec) {
     SysTimespec req;
     req.sec = sec as isize;

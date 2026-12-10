@@ -1,0 +1,234 @@
+// ntpdate - RFC 4330/5905 SNTP/NTPv4 client
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// driver: tests/tools/ntpdate.sh
+
+import std;
+import std.args;
+import std.errno;
+import std.int;
+import std.io;
+import std.net;
+import std.string;
+import std.sys;
+import std.time;
+
+const isize NTP_PACKET_SIZE = 48;
+const i64 NTP_DEFAULT_PORT = 123;
+const i64 NTP_DEFAULT_TIMEOUT = 2;
+const i64 NTP_EPOCH_OFFSET = (70 * 365 + 17) * SECONDS_PER_DAY;
+const u8 NTP_CLIENT_HEADER = 4 << 3 | 3;  // LI=0, VN=4, Mode=3 (client)
+const u8 NTP_MODE_SERVER = 4;
+const u8 NTP_MAX_STRATUM = 15;
+
+struct NtpTime {
+    i64 sec, nsec;
+}
+
+fn u32 nsec_to_frac(i64 nsec) return ((nsec as u64 << 32) / NS_PER_SEC as u64) as u32;
+
+fn i64 frac_to_nsec(u32 frac) return (frac as u64 * NS_PER_SEC as u64 >> 32) as i64;
+
+fn NtpTime read_ntp_time(*u8 p) {
+    u32 s = load_be32(p);
+    u32 f = load_be32(&p[4]);
+    return { .sec = s as i64 - NTP_EPOCH_OFFSET, .nsec = frac_to_nsec(f) };
+}
+
+fn write_ntp_time(*u8 p, NtpTime t) {
+    store_be32(p, (t.sec + NTP_EPOCH_OFFSET) as u32);
+    store_be32(&p[4], nsec_to_frac(t.nsec));
+}
+
+fn i64 diff_ns(NtpTime a, NtpTime b) return (a.sec - b.sec) * NS_PER_SEC + (a.nsec - b.nsec);
+
+fn NtpTime add_ns(NtpTime t, i64 delta) {
+    i64 sec = t.sec + delta / NS_PER_SEC;
+    i64 nsec = t.nsec + delta % NS_PER_SEC;
+    if nsec >= NS_PER_SEC {
+        sec += 1;
+        nsec -= NS_PER_SEC;
+    } else if nsec < 0 {
+        sec -= 1;
+        nsec += NS_PER_SEC;
+    }
+    return { .sec = sec, .nsec = nsec };
+}
+
+fn format_signed_us(i64 ns, *String out) {
+    out.clear();
+    bool neg = ns < 0;
+    u64 mag = if (neg) 0 as u64 - ns as u64 else ns as u64;
+    u64 sec = mag / NS_PER_SEC as u64;
+    u64 us = (mag % NS_PER_SEC as u64) / 1000;
+    [32]u8 buf;
+    isize n = snprintf(&buf[0], sizeof(buf) as isize, "%c%u.%06u", if (neg) '-' else '+', sec, us);
+    out.append(&buf[0], n);
+}
+
+fn format_utc(i64 sec, *String out) {
+    out.clear();
+    CivilDate d = civil_from_epoch(sec);
+    [32]u8 buf;
+    isize n = snprintf(&buf[0], sizeof(buf) as isize, "%04d-%02d-%02d %02d:%02d:%02d UTC", d.year,
+        d.month, d.day, d.hour, d.min, d.sec);
+    out.append(&buf[0], n);
+}
+
+fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool debug,
+        bool verbose) {
+    u32 ip = 0;
+    Str hstr(host);
+    if !resolve_ipv4(hstr, &ip) {
+        fprintf(2, "ntpdate: %s: cannot resolve host\n", host);
+        return false;
+    }
+
+    String ip_str;
+    format_ipv4(ip, &ip_str);
+    if (verbose)
+        printf("querying %s (%s:%u)\n", host, ip_str.c(), port);
+
+    i64 fd = udp_socket();
+    if fd < 0 {
+        fprintf(2, "ntpdate: socket: %s\n", strerror(fd));
+        return false;
+    }
+
+    NtpTime t1;
+    i64 cr = clock_gettime(CLOCK_REALTIME, &t1.sec, &t1.nsec);
+    if cr < 0 {
+        close(fd);
+        fprintf(2, "ntpdate: clock_gettime: %s\n", strerror(cr));
+        return false;
+    }
+
+    [NTP_PACKET_SIZE]u8 req;
+    mem_set(&req[0], 0, sizeof(req) as isize);
+    req[0] = NTP_CLIENT_HEADER;
+    write_ntp_time(&req[40], t1);
+
+    i64 sr = udp_sendto(fd, ip, port, &req[0], sizeof(req) as isize);
+    if sr < 0 {
+        close(fd);
+        fprintf(2, "ntpdate: %s: send: %s\n", host, strerror(sr));
+        return false;
+    }
+
+    PollFd pfd = { .fd = fd as i32, .events = POLLIN };
+    i64 pr = poll(&pfd, 1, timeout_ms);
+    if pr == 0 {
+        close(fd);
+        fprintf(2, "ntpdate: %s: timed out\n", host);
+        return false;
+    }
+    if pr < 0 {
+        close(fd);
+        fprintf(2, "ntpdate: %s: poll: %s\n", host, strerror(pr));
+        return false;
+    }
+
+    [NTP_PACKET_SIZE]u8 resp;
+    i64 rn = udp_recvfrom(fd, &resp[0], sizeof(resp) as isize, 0, null, null);
+    NtpTime t4;
+    clock_gettime(CLOCK_REALTIME, &t4.sec, &t4.nsec);
+    close(fd);
+
+    if rn < NTP_PACKET_SIZE as i64 {
+        fprintf(2, "ntpdate: %s: short reply (%d bytes)\n", host, rn);
+        return false;
+    }
+
+    u8 li = resp[0] >> 6 & 3;
+    u8 vn = resp[0] >> 3 & 7;
+    u8 mode = resp[0] & 7;
+    u8 stratum = resp[1];
+    if mode != NTP_MODE_SERVER {
+        fprintf(2, "ntpdate: %s: unexpected mode %u\n", host, mode);
+        return false;
+    }
+    if stratum == 0 {
+        bool ascii = true;
+        for (isize i = 12; i < 16; i += 1)
+            if (resp[i] < 0x20 || resp[i] > 0x7e)
+                ascii = false;
+        if (ascii)
+            fprintf(2, "ntpdate: %s: kiss-o'-death (%.*s)\n", host, 4, &resp[12]);
+        else
+            fprintf(2, "ntpdate: %s: kiss-o'-death (stratum 0)\n", host);
+        return false;
+    }
+    if stratum > NTP_MAX_STRATUM {
+        fprintf(2, "ntpdate: %s: unsynchronized (stratum %u)\n", host, stratum);
+        return false;
+    }
+
+    NtpTime t2 = read_ntp_time(&resp[32]);
+    NtpTime t3 = read_ntp_time(&resp[40]);
+    i64 t21 = diff_ns(t2, t1);
+    i64 t34 = diff_ns(t3, t4);
+    i64 delay_ns = diff_ns(t4, t1) - diff_ns(t3, t2);
+    i64 offset_ns = t21 / 2 + t34 / 2 + (t21 % 2 + t34 % 2) / 2;
+
+    String off_str, del_str, utc_str;
+    format_signed_us(offset_ns, &off_str);
+    format_signed_us(delay_ns, &del_str);
+    NtpTime target = add_ns(t4, offset_ns);
+    format_utc(target.sec, &utc_str);
+
+    if debug {
+        printf("server %s, port %u, version %u, leap %u, stratum %u\n", ip_str.c(), port, vn, li,
+            stratum);
+        printf("T1: %d.%09d\n", t1.sec, t1.nsec);
+        printf("T2: %d.%09d\n", t2.sec, t2.nsec);
+        printf("T3: %d.%09d\n", t3.sec, t3.nsec);
+        printf("T4: %d.%09d\n", t4.sec, t4.nsec);
+        printf("delay %s, offset %s\n", del_str.c(), off_str.c());
+    }
+
+    if query_only || debug {
+        printf("server %s, stratum %u, offset %s, delay %s, time %s\n", ip_str.c(), stratum,
+            off_str.c(), del_str.c(), utc_str.c());
+        return true;
+    }
+
+    i64 setr = clock_settime(CLOCK_REALTIME, target.sec, target.nsec);
+    if setr < 0 {
+        fprintf(2, "ntpdate: clock_settime: %s\n", strerror(setr));
+        return false;
+    }
+    printf("step time server %s offset %s sec\n", ip_str.c(), off_str.c());
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    bool query_only, debug, verbose;
+    i64 port = NTP_DEFAULT_PORT;
+    i64 timeout = NTP_DEFAULT_TIMEOUT;
+
+    [5]Opt opts = [
+        { 'q', "query", null, Kind.Flag, { .flag = &query_only }, "query only; do not set clock" },
+        { 'd', "debug", null, Kind.Flag, { .flag = &debug },
+        "debug mode; query only and print timestamps" },
+        { 'p', "port", "PORT", Kind.Int, { .int = &port }, "UDP port (default 123)" },
+        { 't', "timeout", "SEC", Kind.Int, { .int = &timeout },
+        "receive timeout in seconds (default 2)" },
+        { 'v', "verbose", null, Kind.Flag, { .flag = &verbose }, "verbose output" },
+    ];
+    Args a("ntpdate", "[OPTION]... SERVER...", "Query or set the system clock via SNTP/NTPv4.",
+        &opts[0], countof(opts));
+    a.parse(argc, argv);
+
+    if (a.operands == 0)
+        usage_error("missing server operand");
+    if (port < 1 || port > 65535)
+        usage_error("invalid port '%d'", port);
+    if (timeout < 1 || timeout > 3600)
+        usage_error("invalid timeout '%d'", timeout);
+
+    isize status = 0;
+    for (isize i = 0; i < a.operands; i += 1)
+        if (!query_server(a.operand(i), port as u16, timeout * 1000, query_only, debug, verbose))
+            status = 1;
+    status
+}

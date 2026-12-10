@@ -37,6 +37,7 @@ pub const i64 NR_SYNC = 81;
 pub const i64 NR_UTIMENSAT = 88;
 pub const i64 NR_EXIT = 93;
 pub const i64 NR_NANOSLEEP = 101;
+pub const i64 NR_CLOCK_SETTIME = 112;
 pub const i64 NR_CLOCK_GETTIME = 113;
 pub const i64 NR_KILL = 129;
 pub const i64 NR_RT_SIGACTION = 134;

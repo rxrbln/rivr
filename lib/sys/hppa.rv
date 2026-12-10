@@ -46,6 +46,7 @@ pub const i64 NR_NANOSLEEP = 162;
 pub const i64 NR_RT_SIGACTION = 174;
 pub const i64 NR_SETSOCKOPT = 181;
 pub const i64 NR_GETDENTS64 = 201;
+pub const i64 NR_CLOCK_SETTIME = 255;
 pub const i64 NR_CLOCK_GETTIME = 256;
 pub const i64 NR_PPOLL = 274;
 pub const i64 NR_OPENAT = 275;

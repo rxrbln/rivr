@@ -38,6 +38,7 @@ pub const i64 NR_RT_SIGACTION = 173;
 pub const i64 NR_GETCWD = 182;
 pub const i64 NR_GETDENTS64 = 202;
 pub const i64 NR_PIVOT_ROOT = 203;
+pub const i64 NR_CLOCK_SETTIME = 245;
 pub const i64 NR_CLOCK_GETTIME = 246;
 pub const i64 NR_PPOLL = 281;
 pub const i64 NR_OPENAT = 286;

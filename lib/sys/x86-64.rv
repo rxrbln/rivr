@@ -47,6 +47,7 @@ pub const i64 NR_SWAPON = 167;
 pub const i64 NR_SWAPOFF = 168;
 pub const i64 NR_SETHOSTNAME = 170;
 pub const i64 NR_GETDENTS64 = 217;
+pub const i64 NR_CLOCK_SETTIME = 227;
 pub const i64 NR_CLOCK_GETTIME = 228;
 pub const i64 NR_OPENAT = 257;
 pub const i64 NR_MKDIRAT = 258;

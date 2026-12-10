@@ -45,6 +45,7 @@ pub const i64 NR_UNAME = 189;
 pub const i64 NR_SWAPOFF = 213;
 pub const i64 NR_CLONE = 217;
 pub const i64 NR_NANOSLEEP = 249;
+pub const i64 NR_CLOCK_SETTIME = 256;
 pub const i64 NR_CLOCK_GETTIME = 257;
 pub const i64 NR_OPENAT = 284;
 pub const i64 NR_MKDIRAT = 285;

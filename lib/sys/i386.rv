@@ -40,6 +40,7 @@ pub const i64 NR_GETCWD = 183;
 pub const i64 NR_MMAP = 192;
 pub const i64 NR_PIVOT_ROOT = 217;
 pub const i64 NR_GETDENTS64 = 220;
+pub const i64 NR_CLOCK_SETTIME = 264;
 pub const i64 NR_CLOCK_GETTIME = 265;
 pub const i64 NR_OPENAT = 295;
 pub const i64 NR_MKDIRAT = 296;
