@@ -956,6 +956,40 @@ schedules Alpha code by default since; not yet timed on the machine. `sobel` sig
 undefined in C): their sign width (13 bits from the byte loads) removes
 them, on every 64-bit target (RISC-V's `addiw` likewise).
 
+### MIPS
+
+On a Creator CI20 (Ingenic JZ4780, dual-core XBurst V4.15 MIPS32r2, 1.2 GHz,
+64 KiB L1i/L1d per core, 256 KiB L2, `mipsel` o32, Linux 7.3.5-t2), master
+`e9513e9`, `gcc (T2) 16.2.0`, `REMOTE=user@192.168.1.248 BENCH_OPT="-O2 --cpu +r2" RUNS=20000000 make bench`
+(best of 2; `linpack` best of 5 on CPU 0). Levels: gcc's default is
+`-mabi=32 -march=mips32r2 -mel -mhard-float`, matched by rivr `--target mipsel -O2 --cpu +r2`
+(rivr's o32 baseline is MIPS II; `--cpu +r2` currently adds `rotr`/`rotrv`, `wsbh`, `seb`/`seh`):
+
+| benchmark | rivr `-O2 --cpu +r2` | gcc `-O2` | gcc `-O3` native | vs gcc `-O2` |
+|---|---:|---:|---:|---:|
+| SHA-256 (MB/s) | 17.8 (blocks 18.2) | 16.0 | — | 1.11x (1.14x) |
+| Dhrystone (DMIPS) | 5203 | 1652 | — | 3.15x |
+| UTF-8 ascii / count / lead (MB/s) | 116 / 160 / 101 | 116 / 116 / 89 | 116 / 116 / 183 | 1.00x / 1.38x / 1.13x |
+| UTF-8 latin1 / valid-a / valid-m (MB/s) | 121 / 116 / 60 | 99 / 116 / 65 | 100 / 116 / 68 | 1.22x / 1.00x / 0.92x |
+| Adler-32 bytes / sums (MB/s) | 158 / 81 | 144 / 116 | 144 / 116 | 1.10x / 0.70x |
+| image rgba-y / planar-y / ycbcr (Mpixel/s) | 32 / 27 / 13 | 36 / 36 / 19 | 36 / 36 / 19 | 0.89x / 0.75x / 0.68x |
+| image blend / adds / thresh (Mpixel/s) | 28 / 61 / 93 | 37 / 56 / 94 | 37 / 56 / 93 | 0.76x / 1.09x / 0.99x |
+| image blur / sobel (Mpixel/s) | 20 / 19 | 36 / 27 | 38 / 26 | 0.56x / 0.70x |
+| LINPACK 100 / 100-u (MFLOPS) | 54 / 54 | 51 / 53 | 51 / 53 | 1.06x / 1.02x |
+| LINPACK 500 / 500-u (MFLOPS) | 48 / 48 | 45 / 46 | 45 / 46 | 1.07x / 1.04x |
+| SciMark composite (MFLOPS) | 47 | 47 | 47 | 1.00x |
+| SciMark FFT / SOR / MC / sparse / LU | 37 / 81 / 28 / 40 / 49 | 38 / 78 / 29 / 41 / 48 | 38 / 81 / 28 / 41 / 48 | |
+| CoreMark workloads (iter/s) | 2155 | 2543 | 2568 | 0.85x |
+| Richards (ms, C++ `-O2`, lower is better) | 633.5 | 528.1 | 526.0 | 0.83x |
+| nn16 mv / mm / relu / gelu / softmax | 38 / 39 / 27 / 2 / 2 | n/a (no `_Float16`) | — | — |
+
+Remaining gaps on o32 `+r2` (image, CoreMark, Richards) come from MIPS32r1/r2
+instructions not yet enabled on o32 (`mul rd, rs, rt` instead of `mult`+`mflo`,
+`movz`/`movn` conditional moves currently gated on n64, `clz`/`ext`/`pref`),
+unfolded global `%lo(sym)` offsets (`lui`+`addiu`+`lw 0($r)`), unfilled branch
+delay-slot `nop`s (4.6% in CoreMark, 6.2% in Richards), and `i64` counters in
+`lib/richards.rv` vs 32-bit `long` in `tests/bench/richardsk.cpp`.
+
 ### i386
 
 The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
