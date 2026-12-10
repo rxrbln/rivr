@@ -667,6 +667,26 @@ Progression from `cedc3d5` (HEAD + bugfixes) to `e811515`: UTF-8 `lead` 9721 to
 1.07x gcc `-O3`), CoreMark 7956 to **8099 iter/s** (0.95x gcc `-O2`),
 Dhrystone 25816 to **26316 DMIPS** (2.40x gcc `-O2`).
 
+On a Cell Broadband Engine (`powerxcell`, `ppc64be`, 1 core × 2 threads, `PIN=0`,
+GCC 16.1.0 default `-mcpu=power4 -mtune=cell` without AltiVec; `-O3 -march=native`
+enables Cell + AltiVec), rivr `-O2 --cpu cell` at `3e5f07e`:
+
+| Cell Broadband Engine (`ppc64be`, `--cpu cell`) | rivr `-O2` scalar | gcc `-O2` | rivr `-O2` vec | gcc `-O3 -march=native` |
+|---|---:|---:|---:|---:|
+| SHA-256 (MB/s) | 50.4 (1.20x) | 42.0 (`-O2`) | — | — |
+| Dhrystone (DMIPS) | 6801 (2.50x) | 2735 (`-O2`) | — | — |
+| UTF-8 ascii / count / lead (MB/s) | 153 / 287 / 61 | 111 / 160 / 60 | 187 / 738 / 738 | 115 / 161 / 702 |
+| UTF-8 latin1 / valid-a / valid-m | 284 / 209 / 81 | 262 / 117 / 66 | 601 / 198 / 77 | 706 / 117 / 67 |
+| Adler-32 bytes / sums (MB/s) | 319 / 145 | 250 / 112 | 301 / 486 | 259 / 114 (zlib 419) |
+| image rgba-y / planar-y / ycbcr / blend | 52 / 65 / 29 / 52 | 47 / 56 / 26 / 53 | 52 / 343 / 29 / 336 | 47 / 324 / 26 / 270 |
+| image adds / thresh / blur / sobel | 137 / 187 / 69 / 49 | 84 / 187 / 81 / 48 | 712 / 785 / 241 / 271 | 472 / 698 / 292 / 248 |
+| LINPACK 100 / 100-u / 500 / 500-u | 282 / 294 / 150 / 156 | 231 / 288 / 133 / 121 | 294 / 310 / 162 / 169 | 175 / 284 / 146 / 173 |
+| SciMark FFT / SOR / MC / sparse / LU | 76 / 233 / 20 / 99 / 198 | 147 / 432 / 32 / 110 / 166 | 140 / 348 / 40 / 215 / 292 | 50 / 132 / 10 / 62 / 116 |
+| SciMark composite (MFLOPS) | 125 | 177 | 207 (1.17x `-O2`, 1.29x assoc) | 74 (assoc 160) |
+| CoreMark workloads (iter/s) | 3801 (1.61x) | 2365 | 3810 (1.59x `-O3`) | 2395 |
+| Richards (ms, lower is better) | 416.5 (0.94x) | 393.0 | 416.4 (0.93x `-O3`) | 385.9 |
+| nn16 matvec / matmul / relu / gelu / sm | 40 / 40 / 20 / 5 / 3 | — | 40 / 40 / 20 / 5 / 3 | — |
+
 ### IA-64
 
 On an HP rx2660 (Itanium 2 9140M, 1.67 GHz, CPU 6, gcc 16.1 `-O2`),
