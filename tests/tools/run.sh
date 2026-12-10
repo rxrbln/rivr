@@ -14,7 +14,7 @@ fail=0
 for t in tests/tools/*.rv; do
 	n=$(basename $t .rv)
 	$RIVR $OPT $(sed -n 's,^// flags: *,,p' $t) $t -o $D/$n || { echo "FAIL $n (compile)"; fail=$((fail+1)); continue; }
-	PROG=$D/$n sh $(sed -n 's,^// driver: *,,p' $t) $D/$n.d > $D/$n.out 2>&1
+	PROG="$PWD/$D/$n" sh $(sed -n 's,^// driver: *,,p' $t) $D/$n.d > $D/$n.out 2>&1
 	if cmp -s $D/$n.out tests/tools/$n.expect; then
 		echo "pass $n"
 	else

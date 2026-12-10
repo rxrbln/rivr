@@ -22,7 +22,7 @@ $PROG +4 "$d/a"
 echo "-- exit $?"
 
 echo "== multiple files"
-(cd "$d" && "$OLDPWD/$PROG" a b)
+(cd "$d" && "$PROG" a b)
 echo "-- exit $?"
 
 echo "== missing file"
