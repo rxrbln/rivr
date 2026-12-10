@@ -1,0 +1,215 @@
+// driver: tests/tools/column.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// column: columnate lists and align tables
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.args;
+import std.errno;
+
+struct Opts {
+    bool table, no_merge;
+    *u8 sep, osep;
+    i64 width;
+}
+
+Opts o = { .width = 80 };
+
+const []Opt OPTS = [
+    { 't', "table", null, Kind.Flag, { .flag = &o.table },
+    "create a table by determining the number of columns" },
+    { 's', "separator", "STRING", Kind.Str, { .str = &o.sep },
+    "possible table delimiters (default whitespace)" },
+    { 'o', "output-separator", "STRING", Kind.Str, { .str = &o.osep },
+    "columns separator for table output (default two spaces)" },
+    { 'c', "output-width", "WIDTH", Kind.Int, { .int = &o.width },
+    "width of output in number of characters (default 80)" },
+    { 'n', "no-merge", null, Kind.Flag, { .flag = &o.no_merge },
+    "do not merge multiple adjacent delimiters in table mode" },
+];
+
+struct Slice {
+    isize off, len;
+}
+
+struct Row {
+    isize first, count;
+}
+
+fn bool is_sep(u8 c, *u8 sep) {
+    if (sep == null)
+        return c == ' ' || c == '\t';
+    for (isize i = 0; sep[i] != 0; i += 1)
+        if (sep[i] == c)
+            return true;
+    false
+}
+
+fn bool read_lines(i64 fd, *u8 name, *String pool, *Vec<Slice> lines) {
+    Reader r(fd);
+    Str line;
+    while r.line('\n', &line) {
+        isize n = line.n;
+        if (n > 0 && line.p[n - 1] == '\n')
+            n -= 1;
+        if (n == 0)
+            continue;
+        isize off = pool.len();
+        pool.append_bytes(line.p, n);
+        Slice s = { off, n };
+        lines.push(s);
+    }
+    if r.err != 0 {
+        fprintf(2, "column: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn write_spaces(*Writer w, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        w.byte(' ');
+}
+
+fn emit_table(*Writer w, *String pool, *Vec<Slice> lines, *u8 sep, *u8 osep, isize osep_len,
+        bool no_merge) {
+    Vec<Slice> fields;
+    Vec<Row> rows;
+    Vec<isize> widths;
+    *u8 base = pool.c();
+
+    for (isize i = 0; i < lines.len(); i += 1) {
+        Slice ln = *lines.at(i);
+        isize first = fields.len();
+        isize pos = 0;
+        if no_merge {
+            while true {
+                isize start = pos;
+                while (pos < ln.len && !is_sep(base[ln.off + pos], sep))
+                    pos += 1;
+                Slice f = { ln.off + start, pos - start };
+                fields.push(f);
+                if (pos >= ln.len)
+                    break;
+                pos += 1;
+            }
+        } else {
+            while (pos < ln.len && is_sep(base[ln.off + pos], sep))
+                pos += 1;
+            while pos < ln.len {
+                isize start = pos;
+                while (pos < ln.len && !is_sep(base[ln.off + pos], sep))
+                    pos += 1;
+                Slice f = { ln.off + start, pos - start };
+                fields.push(f);
+                while (pos < ln.len && is_sep(base[ln.off + pos], sep))
+                    pos += 1;
+            }
+        }
+        isize count = fields.len() - first;
+        if (count == 0)
+            continue;
+        Row row = { first, count };
+        rows.push(row);
+        for (isize c = 0; c < count; c += 1) {
+            isize flen = fields.at(first + c).len;
+            while (widths.len() <= c)
+                widths.push(0);
+            if (flen > *widths.at(c))
+                *widths.at(c) = flen;
+        }
+    }
+
+    for (isize r = 0; r < rows.len(); r += 1) {
+        Row row = *rows.at(r);
+        for (isize c = 0; c < row.count; c += 1) {
+            Slice f = *fields.at(row.first + c);
+            w.bytes(&base[f.off], f.len);
+            if c + 1 < row.count {
+                write_spaces(w, *widths.at(c) - f.len);
+                w.bytes(osep, osep_len);
+            }
+        }
+        w.byte('\n');
+    }
+}
+
+fn emit_fill(*Writer w, *String pool, *Vec<Slice> lines, *u8 osep, isize osep_len, isize width) {
+    isize n = lines.len();
+    if (n == 0)
+        return;
+    *u8 base = pool.c();
+    isize max_len = 0;
+    for (isize i = 0; i < n; i += 1) {
+        isize l = lines.at(i).len;
+        if (l > max_len)
+            max_len = l;
+    }
+
+    isize col_w = max_len + osep_len;
+    isize ncols = if (col_w > 0) (width + osep_len) / col_w else 1;
+    if (ncols < 1)
+        ncols = 1;
+    if (ncols > n)
+        ncols = n;
+    isize nrows = (n + ncols - 1) / ncols;
+
+    for (isize r = 0; r < nrows; r += 1) {
+        for (isize c = 0; c < ncols; c += 1) {
+            isize idx = c * nrows + r;
+            if (idx >= n)
+                break;
+            Slice ln = *lines.at(idx);
+            w.bytes(&base[ln.off], ln.len);
+            isize next = (c + 1) * nrows + r;
+            if next < n {
+                write_spaces(w, max_len - ln.len);
+                w.bytes(osep, osep_len);
+            }
+        }
+        w.byte('\n');
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("column", "[OPTION]... [FILE]...", "Columnate lists or align input into a table.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+
+    if (o.width <= 0)
+        fail("invalid output width: %d", o.width);
+
+    *u8 osep = if (o.osep != null) o.osep else "  ";
+    isize osep_len = strlen(osep) as isize;
+
+    String pool;
+    Vec<Slice> lines;
+    isize status = 0;
+
+    Inputs in(&a, 0);
+    while in.next() {
+        if in.fd < 0 {
+            fprintf(2, "column: %s: %s\n", in.name, strerror(in.fd));
+            status = 1;
+            continue;
+        }
+        if (!read_lines(in.fd, in.name, &pool, &lines))
+            status = 1;
+    }
+
+    Writer w(1);
+    if (o.table)
+        emit_table(&w, &pool, &lines, o.sep, osep, osep_len, o.no_merge);
+    else
+        emit_fill(&w, &pool, &lines, osep, osep_len, o.width as isize);
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "column: write error: %s\n", strerror(w.err));
+        status = 1;
+    }
+    status
+}

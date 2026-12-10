@@ -1,0 +1,38 @@
+== -c 25 <list
+-- exit 0
+alpha    delta    eta
+beta     epsilon
+gamma    zeta
+== -c 18 <list
+-- exit 0
+alpha    epsilon
+beta     zeta
+gamma    eta
+delta
+== -t <tbl
+-- exit 0
+name     age  city
+alice    30   berlin
+bob      7    new-york
+charlie  100  tokyo
+== -t -o  |  <tbl
+-- exit 0
+name    | age | city
+alice   | 30  | berlin
+bob     | 7   | new-york
+charlie | 100 | tokyo
+== -t -s : <passwd
+-- exit 0
+root  x  0  0  /root  /bin/sh
+bin   x  1  1  bin    /bin
+== -t -s : -n <passwd
+-- exit 0
+root  x  0  0       /root  /bin/sh
+bin   x  1  1  bin  /bin   
+== -t -s : -n -o | <passwd
+-- exit 0
+root|x|0|0|   |/root|/bin/sh
+bin |x|1|1|bin|/bin |
+== @missing <list
+-- exit 1
+E: column: missing: No such file or directory
