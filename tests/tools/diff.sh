@@ -21,6 +21,19 @@ printf 'line1\nline2\n' > $d/nonl2
 printf 'x\n' > $d/one
 printf 'y\n' > $d/two
 : > $d/empty
+mkdir -p $d/d1/sub $d/d2/sub $d/d3/sub
+printf 'same\n' > $d/d1/same
+printf 'same\n' > $d/d2/same
+printf 'same\n' > $d/d3/same
+printf 'old\n' > $d/d1/chg
+printf 'new\n' > $d/d2/chg
+printf 'old\n' > $d/d3/chg
+printf 'left only\n' > $d/d1/only1
+printf 'right only\n' > $d/d2/only2
+printf 'sub a\n' > $d/d1/sub/f
+printf 'sub b\n' > $d/d2/sub/f
+printf 'sub a\n' > $d/d3/sub/f
+printf 'left only\n' > $d/d3/only1
 
 run() {
 	in=$1
@@ -71,4 +84,10 @@ case_ a - @b
 case_ b -u @a -
 case_ empty - -
 case_ empty @missing @a
+case_ empty -r @d1 @d2
+case_ empty -r -u @d1 @d2
+case_ empty -r -N @d1 @d2
+case_ empty -ruN @d1 @d2
+case_ empty -r -q @d1 @d2
+case_ empty -r @d1 @d3
 rm -rf $d

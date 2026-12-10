@@ -93,3 +93,8 @@ c@d@
 beta
 gamma
 E: tail: cannot open 'missing' for reading: No such file or directory
+== -f -n 2 @follow
+init2
+init3
+appended1
+appended2

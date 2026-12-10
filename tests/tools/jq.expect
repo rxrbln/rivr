@@ -188,3 +188,23 @@ null
 -- exit 0
 1
 2
+== -n -c --arg who world "hello, " + $who <empty
+-- exit 0
+"hello, world"
+== -n -c --arg x foo --arg y bar {x: $x, $y} <empty
+-- exit 0
+{"x":"foo","y":"bar"}
+== -R -c . <lines.txt
+-- exit 0
+"hello"
+"world"
+"foo bar"
+== -R -s -c . <lines.txt
+-- exit 0
+"hello\nworld\nfoo bar\n"
+== -s -c . <stream.json
+-- exit 0
+[1,2,3]
+== -s -c map(.a) @f1.json @f2.json <empty
+-- exit 0
+[1,2]

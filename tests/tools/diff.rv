@@ -11,6 +11,7 @@ import std.bufio;
 import std.args;
 import std.errno;
 import std.map;
+import std.fs;
 
 struct Line {
     isize off, len;
@@ -43,19 +44,27 @@ fn bool eq_key(*Key a, *Key b) {
 }
 
 struct Opts {
-    bool unified, brief, report_same, icase, bspace, wspace;
+    bool unified, brief, report_same, icase, bspace, wspace, recursive, new_file;
     i64 context;
 }
 
-fn read_file(*u8 name, *File f) {
+fn bool read_file(*u8 name, *File f, bool fatal) {
     i64 fd = if (is_dash(name)) 0 else open(name, O_RDONLY, 0);
-    if (fd < 0)
-        fail("%s: %s", name, strerror(fd));
+    if fd < 0 {
+        if (fatal)
+            fail("%s: %s", name, strerror(fd));
+        fprintf(2, "diff: %s: %s\n", name, strerror(fd));
+        return false;
+    }
     defer if (!is_dash(name))
         close(fd);
     Reader r(fd);
-    if (!r.read_all(&f.buf))
-        fail("%s: %s", name, strerror(r.err));
+    if !r.read_all(&f.buf) {
+        if (fatal)
+            fail("%s: %s", name, strerror(r.err));
+        fprintf(2, "diff: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
 
     *u8 p = f.buf.c();
     isize n = f.buf.len(), i = 0;
@@ -69,6 +78,7 @@ fn read_file(*u8 name, *File f) {
         if (nl)
             i += 1;
     }
+    true
 }
 
 fn intern_file(*File f, *Opts o, *String arena, *Map<Key, i32> ids, *i32 next_id) {
@@ -348,6 +358,7 @@ fn emit_unified(*Writer w, *u8 n1, *u8 n2, *File fa, *File fb, *Vec<Edit> edits,
 }
 
 Opts o = { .context = -1 };
+*u8 opt_hdr;
 
 const []Opt OPTS = [
     { 'u', "unified", null, Kind.Flag, { .flag = &o.unified },
@@ -356,6 +367,9 @@ const []Opt OPTS = [
     { 'q', "brief", null, Kind.Flag, { .flag = &o.brief }, "report only when files differ" },
     { 's', "report-identical-files", null, Kind.Flag, { .flag = &o.report_same },
     "report when two files are the same" },
+    { 'r', "recursive", null, Kind.Flag, { .flag = &o.recursive },
+    "recursively compare any subdirectories found" },
+    { 'N', "new-file", null, Kind.Flag, { .flag = &o.new_file }, "treat absent files as empty" },
     { 'i', "ignore-case", null, Kind.Flag, { .flag = &o.icase },
     "ignore case differences in file contents" },
     { 'b', "ignore-space-change", null, Kind.Flag, { .flag = &o.bspace },
@@ -363,8 +377,216 @@ const []Opt OPTS = [
     { 'w', "ignore-all-space", null, Kind.Flag, { .flag = &o.wspace }, "ignore all white space" },
 ];
 
+fn bool cmp_cstr(**u8 a, **u8 b) return strcmp(*a, *b) < 0;
+
+// compare two files (empty1/empty2: treat that side as empty for -N); returns 0 same, 1 differ, 2 error
+fn isize diff_pair(*Writer w, *u8 n1, *u8 n2, bool empty1, bool empty2, bool in_dir) {
+    File fa, fb;
+    if (!empty1 && !read_file(n1, &fa, !in_dir))
+        return 2;
+    if (!empty2 && !read_file(n2, &fb, !in_dir))
+        return 2;
+
+    String arena;
+    Map<Key, i32> ids(hash_key, eq_key);
+    i32 next_id = 0;
+    intern_file(&fa, &o, &arena, &ids, &next_id);
+    intern_file(&fb, &o, &arena, &ids, &next_id);
+
+    Vec<Edit> edits;
+    myers(&fa, &fb, &edits);
+
+    if edits.empty() {
+        if o.report_same {
+            w.put("Files ");
+            w.put(n1);
+            w.put(" and ");
+            w.put(n2);
+            w.put(" are identical\n");
+        }
+        return 0;
+    }
+
+    if o.brief {
+        w.put("Files ");
+        w.put(n1);
+        w.put(" and ");
+        w.put(n2);
+        w.put(" differ\n");
+    } else {
+        if in_dir {
+            w.put("diff");
+            if (opt_hdr != null && opt_hdr[0] != 0)
+                w.put(opt_hdr);
+            w.byte(' ');
+            w.put(n1);
+            w.byte(' ');
+            w.put(n2);
+            w.byte('\n');
+        }
+        if (o.unified)
+            emit_unified(w, n1, n2, &fa, &fb, &edits, o.context as isize);
+        else
+            emit_normal(w, &fa, &fb, &edits);
+    }
+    1
+}
+
+fn bool read_dir_sorted(*u8 path, *Vec<*u8> out) {
+    Dir d(path);
+    if !d.ok() {
+        fprintf(2, "diff: %s: %s\n", path, strerror(-d.err));
+        return false;
+    }
+    *u8 ename;
+    u8 dtype;
+    while d.next_entry(&ename, &dtype) {
+        isize n = strlen(ename) as isize;
+        *u8 cp = alloc(n as i64 + 1);
+        mem_copy(cp, ename, n + 1);
+        out.push(cp);
+    }
+    sort(out.data(), out.len(), cmp_cstr);
+    true
+}
+
+fn free_names(*Vec<*u8> v) {
+    for (isize i = 0; i < v.len(); i += 1)
+        free(*v.at(i));
+}
+
+fn isize diff_dirs(*Writer w, *u8 d1, *u8 d2, bool has1, bool has2) {
+    Vec<*u8> l1, l2;
+    isize st = 0;
+    if (has1 && !read_dir_sorted(d1, &l1))
+        st = 2;
+    if (has2 && !read_dir_sorted(d2, &l2))
+        st = 2;
+    isize i = 0, j = 0;
+    while i < l1.len() || j < l2.len() {
+        i32 c = if (i >= l1.len()) 1 else if (j >= l2.len()) -1 else strcmp(*l1.at(i), *l2.at(j));
+        if c < 0 {
+            *u8 nm = *l1.at(i);
+            i += 1;
+            String p1, p2;
+            path_join(&p1, d1, nm);
+            path_join(&p2, d2, nm);
+            if o.new_file {
+                Stat s1;
+                if stat(p1.c(), &s1) == 0 && s1.is_dir() && o.recursive {
+                    isize r = diff_dirs(w, p1.c(), p2.c(), true, false);
+                    if (r > st)
+                        st = r;
+                } else {
+                    isize r = diff_pair(w, p1.c(), p2.c(), false, true, true);
+                    if (r > st)
+                        st = r;
+                }
+            } else {
+                w.put("Only in ");
+                w.put(d1);
+                w.put(": ");
+                w.put(nm);
+                w.byte('\n');
+                if (st == 0)
+                    st = 1;
+            }
+        } else if c > 0 {
+            *u8 nm = *l2.at(j);
+            j += 1;
+            String p1, p2;
+            path_join(&p1, d1, nm);
+            path_join(&p2, d2, nm);
+            if o.new_file {
+                Stat s2;
+                if stat(p2.c(), &s2) == 0 && s2.is_dir() && o.recursive {
+                    isize r = diff_dirs(w, p1.c(), p2.c(), false, true);
+                    if (r > st)
+                        st = r;
+                } else {
+                    isize r = diff_pair(w, p1.c(), p2.c(), true, false, true);
+                    if (r > st)
+                        st = r;
+                }
+            } else {
+                w.put("Only in ");
+                w.put(d2);
+                w.put(": ");
+                w.put(nm);
+                w.byte('\n');
+                if (st == 0)
+                    st = 1;
+            }
+        } else {
+            *u8 nm = *l1.at(i);
+            i += 1;
+            j += 1;
+            String p1, p2;
+            path_join(&p1, d1, nm);
+            path_join(&p2, d2, nm);
+            Stat s1, s2;
+            i64 r1 = stat(p1.c(), &s1), r2 = stat(p2.c(), &s2);
+            if r1 < 0 {
+                fprintf(2, "diff: %s: %s\n", p1.c(), strerror(r1));
+                st = 2;
+                continue;
+            }
+            if r2 < 0 {
+                fprintf(2, "diff: %s: %s\n", p2.c(), strerror(r2));
+                st = 2;
+                continue;
+            }
+            if s1.is_dir() && s2.is_dir() {
+                if o.recursive {
+                    isize r = diff_dirs(w, p1.c(), p2.c(), true, true);
+                    if (r > st)
+                        st = r;
+                } else {
+                    w.put("Common subdirectories: ");
+                    w.put(p1.c());
+                    w.put(" and ");
+                    w.put(p2.c());
+                    w.byte('\n');
+                }
+            } else if s1.is_dir() != s2.is_dir() {
+                w.put("File ");
+                w.put(p1.c());
+                w.put(if (s1.is_dir()) " is a directory while file " else " is a regular file while file ");
+                w.put(p2.c());
+                w.put(if (s2.is_dir()) " is a directory\n" else " is a regular file\n");
+                if (st == 0)
+                    st = 1;
+            } else {
+                isize r = diff_pair(w, p1.c(), p2.c(), false, false, true);
+                if (r > st)
+                    st = r;
+            }
+        }
+    }
+    free_names(&l1);
+    free_names(&l2);
+    st
+}
+
 fn isize main(isize argc, **u8 argv) {
     usage_status = 2;
+    String hdr;
+    for (isize k = 1; k < argc; k += 1) {
+        *u8 s = argv[k];
+        if (s[0] == '-' && s[1] == '-' && s[2] == 0)
+            break;
+        if s[0] == '-' && s[1] != 0 {
+            hdr.push(' ');
+            hdr.append(s);
+            if s[1] == 'U' && s[2] == 0 && k + 1 < argc {
+                k += 1;
+                hdr.push(' ');
+                hdr.append(argv[k]);
+            }
+        }
+    }
+    opt_hdr = hdr.c();
+
     Args a("diff", "[OPTION]... FILE1 FILE2", "Compare files line by line.", &OPTS[0],
         countof(OPTS));
     a.parse(argc, argv);
@@ -391,42 +613,21 @@ fn isize main(isize argc, **u8 argv) {
         return 0;
     }
 
-    File fa, fb;
-    read_file(n1, &fa);
-    read_file(n2, &fb);
-
-    String arena;
-    Map<Key, i32> ids(hash_key, eq_key);
-    i32 next_id = 0;
-    intern_file(&fa, &o, &arena, &ids, &next_id);
-    intern_file(&fb, &o, &arena, &ids, &next_id);
-
-    Vec<Edit> edits;
-    myers(&fa, &fb, &edits);
-
-    if edits.empty() {
-        if o.report_same {
-            w.put("Files ");
-            w.put(n1);
-            w.put(" and ");
-            w.put(n2);
-            w.put(" are identical\n");
-        }
-        w.flush();
-        return if (w.err != 0) 2 else 0;
-    }
-
-    if o.brief {
-        w.put("Files ");
-        w.put(n1);
-        w.put(" and ");
-        w.put(n2);
-        w.put(" differ\n");
-    } else if o.unified {
-        emit_unified(&w, n1, n2, &fa, &fb, &edits, o.context as isize);
+    bool d1 = !is_dash(n1) && is_dir(n1), d2 = !is_dash(n2) && is_dir(n2);
+    isize res = 0;
+    if d1 && d2 {
+        res = diff_dirs(&w, n1, n2, true, true);
+    } else if d1 {
+        String p1;
+        path_join(&p1, n1, base_name(n2));
+        res = diff_pair(&w, p1.c(), n2, false, false, false);
+    } else if d2 {
+        String p2;
+        path_join(&p2, n2, base_name(n1));
+        res = diff_pair(&w, n1, p2.c(), false, false, false);
     } else {
-        emit_normal(&w, &fa, &fb, &edits);
+        res = diff_pair(&w, n1, n2, false, false, false);
     }
     w.flush();
-    if (w.err != 0) 2 else 1
+    if (w.err != 0) 2 else res
 }

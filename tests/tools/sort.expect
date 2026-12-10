@@ -317,3 +317,62 @@ zebra
 == -t, -k3 -n <long
 -- exit 0
 4289218170 78904
+== -h <human
+-- exit 0
+-2K
+0
+500
+1K
+1.5K
+100k
+2M
+1G
+1T
+2P
+3E
+== -hr <human
+-- exit 0
+3E
+2P
+1T
+1G
+2M
+100k
+1.5K
+1K
+500
+0
+-2K
+== -V <vers
+-- exit 0
+foo2
+foo10
+v1.02
+v1.2
+v1.2a
+v1.2.1
+v1.10
+v2.0
+== -Vr <vers
+-- exit 0
+v2.0
+v1.10
+v1.2.1
+v1.2a
+v1.2
+v1.02
+foo10
+foo2
+== -c <inorder
+-- exit 0
+== -c <outorder
+-- exit 1
+E: sort: -:3: disorder: b
+== -c @inorder <inorder
+-- exit 0
+== -c @outorder <outorder
+-- exit 1
+E: sort: outorder:3: disorder: b
+== -c -u <dups
+-- exit 1
+E: sort: -:3: disorder: x

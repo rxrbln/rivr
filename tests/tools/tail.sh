@@ -64,4 +64,17 @@ run empty -n 5
 run_z nul -z -n 2 @nul
 run_z nul -z -n +3 @nul
 run f1 -n 2 @missing @f2
+printf '== -f -n 2 @follow\n'
+printf 'init1\ninit2\ninit3\n' > $d/follow
+$PROG -f -n 2 $d/follow > $d/out 2> $d/err &
+tpid=$!
+sleep 0.2
+printf 'appended1\n' >> $d/follow
+sleep 0.2
+printf 'appended2\n' >> $d/follow
+sleep 0.2
+kill $tpid 2>/dev/null
+wait $tpid 2>/dev/null
+cat $d/out
+sed "s|$d/||g; s/^/E: /" $d/err
 rm -rf $d

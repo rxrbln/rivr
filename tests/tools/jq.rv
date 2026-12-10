@@ -405,11 +405,16 @@ struct Prog {
 fn bool is_ident_start(u8 c) return is_alpha(c) || c == '_';
 fn bool is_ident_char(u8 c) return is_alnum(c) || c == '_';
 
+struct VarBind {
+    *u8 name, val;
+}
+
 struct FParser {
     *u8 p;
     isize n, i;
     *Store st;
     *Prog pr;
+    *Vec<VarBind> vars;
 
     fn skip_ws() {
         while (i < n && is_space(p[i]))
@@ -637,6 +642,21 @@ struct FParser {
         base
     }
 
+    fn i32 lookup_var(Str name) {
+        if vars != null {
+            for (isize k = vars.len() - 1; k >= 0; k -= 1) {
+                *VarBind vb = vars.at(k);
+                if name.eq_c(vb.name) {
+                    Str vs(vb.val);
+                    Expr e = { .kind = EKind.ELit, .a = st.add_str(vs) };
+                    return pr.push(e);
+                }
+            }
+        }
+        fail("compile error: $%.*s is not defined", name.n, name.p);
+        -1
+    }
+
     fn i32 parse_obj_expr() {
         i += 1;  // '{'
         skip_ws();
@@ -657,6 +677,16 @@ struct FParser {
                 if (!eat_ch(':'))
                     fail("compile error: expected ':'");
                 ent.val_expr = parse_or();
+            } else if i < n && p[i] == '$' {
+                i += 1;
+                if (i >= n || !is_ident_start(p[i]))
+                    fail("compile error: expected variable name after '$'");
+                isize st_pos = i;
+                while (i < n && is_ident_char(p[i]))
+                    i += 1;
+                Str name(&p[st_pos], i - st_pos);
+                ent.key_val = st.add_str(name);
+                ent.val_expr = lookup_var(name);
             } else if i < n && p[i] == '"' {
                 ent.key_val = parse_str_lit();
                 if eat_ch(':') {
@@ -733,6 +763,16 @@ struct FParser {
         }
         if (c == '{')
             return parse_obj_expr();
+        if c == '$' {
+            i += 1;
+            if (i >= n || !is_ident_start(p[i]))
+                fail("compile error: expected variable name after '$'");
+            isize st_pos = i;
+            while (i < n && is_ident_char(p[i]))
+                i += 1;
+            Str name(&p[st_pos], i - st_pos);
+            return lookup_var(name);
+        }
         if c == '"' {
             Expr e = { .kind = EKind.ELit, .a = parse_str_lit() };
             return pr.push(e);
@@ -1423,13 +1463,17 @@ fn emit_top(*Writer w, *Store st, i32 id, *PrintOpts po) {
 }
 
 PrintOpts po;
-bool exit_status, null_input;
+bool exit_status, null_input, raw_input, slurp;
 
 const []Opt OPTS = [
     { 'c', "compact-output", null, Kind.Flag, { .flag = &po.compact },
     "compact instead of pretty-printed output" },
     { 'r', "raw-output", null, Kind.Flag, { .flag = &po.raw },
     "output raw strings, not JSON texts" },
+    { 'R', "raw-input", null, Kind.Flag, { .flag = &raw_input },
+    "read each line as string instead of JSON" },
+    { 's', "slurp", null, Kind.Flag, { .flag = &slurp },
+    "read (slurp) all inputs into an array; apply filter to it" },
     { 'e', "exit-status", null, Kind.Flag, { .flag = &exit_status },
     "set exit status code based on output" },
     { 'S', "sort-keys", null, Kind.Flag, { .flag = &po.sort_keys },
@@ -1438,18 +1482,52 @@ const []Opt OPTS = [
     "use 'null' as the single input value" },
 ];
 
+fn run_val(*Writer w, *Store st, *Prog pr, i32 root, i32 val, *bool has_out, *bool last_truthy) {
+    Vec<i32> out;
+    eval(st, pr, root, val, &out);
+    for (isize i = 0; i < out.len(); i += 1) {
+        i32 id = *out.at(i);
+        emit_top(w, st, id, &po);
+        *has_out = true;
+        *last_truthy = is_truthy(st, id);
+    }
+}
+
 fn isize main(isize argc, **u8 argv) {
     usage_status = 2;
+    Vec<*u8> fargv;
+    Vec<VarBind> vars;
+    fargv.push(argv[0]);
+    bool end_opts = false;
+    for (isize k = 1; k < argc; k += 1) {
+        *u8 s = argv[k];
+        if !end_opts && s[0] == '-' && s[1] == '-' && s[2] == 0 {
+            end_opts = true;
+            fargv.push(s);
+            continue;
+        }
+        if !end_opts && strcmp(s, "--arg") == 0 {
+            if (k + 2 >= argc)
+                usage_error("--arg takes two parameters (e.g. --arg varname value)");
+            VarBind vb = { .name = argv[k + 1], .val = argv[k + 2] };
+            vars.push(vb);
+            k += 2;
+            continue;
+        }
+        fargv.push(s);
+    }
+
     Args a("jq", "[OPTION]... FILTER [FILE]...", "Command-line JSON processor.", &OPTS[0],
         countof(OPTS));
-    a.parse(argc, argv);
+    a.epilog = "  --arg NAME VALUE             set variable $NAME to string VALUE";
+    a.parse(fargv.len(), fargv.data());
 
     *u8 filt = if (a.operands >= 1) a.operand(0) else ".";
     isize first_file = if (a.operands >= 1) 1 else 0;
 
     Store st;
     Prog pr;
-    FParser fp = { .p = filt, .n = strlen(filt) as isize, .st = &st, .pr = &pr };
+    FParser fp = { .p = filt, .n = strlen(filt) as isize, .st = &st, .pr = &pr, .vars = &vars };
     i32 root = fp.parse_pipe();
     fp.skip_ws();
     if (fp.i < fp.n)
@@ -1460,14 +1538,51 @@ fn isize main(isize argc, **u8 argv) {
 
     if null_input {
         i32 nv = st.add_null();
-        Vec<i32> out;
-        eval(&st, &pr, root, nv, &out);
-        for (isize i = 0; i < out.len(); i += 1) {
-            i32 id = *out.at(i);
-            emit_top(&w, &st, id, &po);
-            has_out = true;
-            last_truthy = is_truthy(&st, id);
+        run_val(&w, &st, &pr, root, nv, &has_out, &last_truthy);
+    } else if raw_input && slurp {
+        String all;
+        Inputs in(&a, first_file);
+        while in.next() {
+            if (in.fd < 0)
+                fail("Could not open file %s: %s", in.name, strerror(in.fd));
+            Reader r(in.fd);
+            if (!r.read_all(&all))
+                fail("%s: %s", in.name, strerror(r.err));
         }
+        i32 sv = st.add_str(all.view());
+        run_val(&w, &st, &pr, root, sv, &has_out, &last_truthy);
+    } else if raw_input {
+        Inputs in(&a, first_file);
+        while in.next() {
+            if (in.fd < 0)
+                fail("Could not open file %s: %s", in.name, strerror(in.fd));
+            Reader r(in.fd);
+            Str ln;
+            while r.line('\n', &ln) {
+                Str t = ln.strip_suffix('\n');
+                t = t.strip_suffix('\r');
+                i32 sv = st.add_str(t);
+                run_val(&w, &st, &pr, root, sv, &has_out, &last_truthy);
+            }
+            if (r.err != 0)
+                fail("%s: %s", in.name, strerror(r.err));
+        }
+    } else if slurp {
+        Vec<i32> items;
+        Inputs in(&a, first_file);
+        while in.next() {
+            if (in.fd < 0)
+                fail("Could not open file %s: %s", in.name, strerror(in.fd));
+            Reader r(in.fd);
+            String buf;
+            if (!r.read_all(&buf))
+                fail("%s: %s", in.name, strerror(r.err));
+            JParser jp = { .p = buf.c(), .n = buf.len(), .st = &st };
+            while (!jp.eof())
+                items.push(jp.parse_val());
+        }
+        i32 av = st.add_arr(&items);
+        run_val(&w, &st, &pr, root, av, &has_out, &last_truthy);
     } else {
         Inputs in(&a, first_file);
         while in.next() {
@@ -1480,14 +1595,7 @@ fn isize main(isize argc, **u8 argv) {
             JParser jp = { .p = buf.c(), .n = buf.len(), .st = &st };
             while !jp.eof() {
                 i32 val = jp.parse_val();
-                Vec<i32> out;
-                eval(&st, &pr, root, val, &out);
-                for (isize i = 0; i < out.len(); i += 1) {
-                    i32 id = *out.at(i);
-                    emit_top(&w, &st, id, &po);
-                    has_out = true;
-                    last_truthy = is_truthy(&st, id);
-                }
+                run_val(&w, &st, &pr, root, val, &has_out, &last_truthy);
             }
         }
     }

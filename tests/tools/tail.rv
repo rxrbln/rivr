@@ -13,7 +13,7 @@ import std.errno;
 
 struct Opts {
     *u8 lines_s, bytes_s;
-    bool quiet, verbose, zero;
+    bool follow, quiet, verbose, zero;
 }
 
 Opts o;
@@ -21,6 +21,8 @@ Opts o;
 const []Opt OPTS = [
     { 'c', "bytes", "[+]NUM", Kind.Str, { .str = &o.bytes_s },
     "output the last NUM bytes; or use -c +NUM to output starting with byte NUM" },
+    { 'f', "follow", null, Kind.Flag, { .flag = &o.follow },
+    "output appended data as the file grows" },
     { 'n', "lines", "[+]NUM", Kind.Str, { .str = &o.lines_s },
     "output the last NUM lines, instead of the last 10" },
     { 'q', "quiet", null, Kind.Flag, { .flag = &o.quiet },
@@ -32,6 +34,12 @@ const []Opt OPTS = [
     { 'z', "zero-terminated", null, Kind.Flag, { .flag = &o.zero },
     "line delimiter is NUL, not newline" },
 ];
+
+struct FollowFile {
+    i64 fd;
+    *u8 name;
+    bool is_stdin;
+}
 
 fn u64, bool parse_count(*u8 s, *u8 kind) {
     isize i = 0;
@@ -87,9 +95,9 @@ fn bool tail_fd(*Writer w, i64 fd, *u8 name, bool by_bytes, u64 count, bool from
                     w.put(ln);
             }
         }
-    } else if count > 0 {
+    } else if count > 0 || o.follow {
         String all;
-        if r.read_all(&all) {
+        if r.read_all(&all) && count > 0 {
             Str s = all.view();
             isize pos = if by_bytes { if (count >= s.n as u64) 0 else s.n -
                 count as isize } else { lines_start(s, count, term) };
@@ -119,10 +127,76 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     u8 term = if (o.zero) 0 else '\n';
-    Inputs in(&a, 0);
-    bool headers = o.verbose || (!o.quiet && in.files() > 1);
     Writer w(1);
     bool ok = true, shown = false;
+    if o.follow {
+        isize nfiles = if (a.operands == 0) 1 else a.operands;
+        bool headers = o.verbose || (!o.quiet && nfiles > 1);
+        Vec<FollowFile> fvec;
+        for (isize k = 0; k < nfiles; k += 1) {
+            *u8 nm = if (a.operands == 0) "-" else a.operand(k);
+            bool sin = is_dash(nm);
+            i64 fd = if (sin) 0 else open(nm, O_RDONLY, 0);
+            *u8 label = if (sin) "standard input" else nm;
+            if fd < 0 {
+                fprintf(2, "tail: cannot open '%s' for reading: %s\n", nm, strerror(fd));
+                ok = false;
+                continue;
+            }
+            if headers {
+                if (shown)
+                    w.byte('\n');
+                w.put("==> ");
+                w.put(if (sin) "'standard input'" else nm);
+                w.put(" <==\n");
+                shown = true;
+            }
+            if (!tail_fd(&w, fd, label, by_bytes, count, from_start, term))
+                ok = false;
+            FollowFile ff = { .fd = fd, .name = nm, .is_stdin = sin };
+            fvec.push(ff);
+        }
+        w.flush();
+        if w.err != 0 {
+            fprintf(2, "tail: write error: %s\n", strerror(w.err));
+            return 1;
+        }
+        if fvec.len() > 0 {
+            isize last = fvec.len() - 1;
+            [4096]u8 buf;
+            while true {
+                bool got = false;
+                for (isize k = 0; k < fvec.len(); k += 1) {
+                    *FollowFile ff = fvec.at(k);
+                    i64 n = read(ff.fd, &buf[0], sizeof(buf));
+                    while n > 0 {
+                        if headers && last != k {
+                            w.put("\n==> ");
+                            w.put(if (ff.is_stdin) "'standard input'" else ff.name);
+                            w.put(" <==\n");
+                            last = k;
+                        }
+                        w.put(&buf[0], n as isize);
+                        got = true;
+                        n = read(ff.fd, &buf[0], sizeof(buf));
+                    }
+                }
+                if got {
+                    w.flush();
+                    if w.err != 0 {
+                        fprintf(2, "tail: write error: %s\n", strerror(w.err));
+                        return 1;
+                    }
+                } else {
+                    nanosleep(0, 50 * 1000 * 1000);
+                }
+            }
+        }
+        return if (ok) 0 else 1;
+    }
+
+    Inputs in(&a, 0);
+    bool headers = o.verbose || (!o.quiet && in.files() > 1);
     while in.next() {
         *u8 label = if (in.is_stdin) "standard input" else in.name;
         if in.fd < 0 {

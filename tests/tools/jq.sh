@@ -25,6 +25,7 @@ printf '{"u":"\\u0041\\u00e9\\u2603\\ud83d\\ude00","ctrl":"\\b\\f\\r\\u0001"}\n'
 printf '1\n2\n3\n' > $d/stream.json
 printf '{"a":1}\n' > $d/f1.json
 printf '{"a":2}\n' > $d/f2.json
+printf 'hello\nworld\nfoo bar\n' > $d/lines.txt
 : > $d/empty
 
 run() {
@@ -99,5 +100,13 @@ case_ empty -n -e 'empty'
 # stream and multiple files
 case_ stream.json -c '. * 10'
 case_ empty -c '.a' @f1.json @f2.json
+
+# --arg, -R, -s
+case_ empty -n -c --arg who world '"hello, " + $who'
+case_ empty -n -c --arg x foo --arg y bar '{x: $x, $y}'
+case_ lines.txt -R -c '.'
+case_ lines.txt -R -s -c '.'
+case_ stream.json -s -c '.'
+case_ empty -s -c 'map(.a)' @f1.json @f2.json
 
 rm -rf $d

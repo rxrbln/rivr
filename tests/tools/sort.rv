@@ -19,7 +19,7 @@ struct Line {
 }
 
 // the options, read by the comparison
-bool numeric, reverse, fold, unique, stable;
+bool numeric, human, version, reverse, fold, unique, stable, check;
 i64 key_from, key_to;  // fields from 1, 0: the whole line, the line's end
 u8 sep, eol;
 bool has_sep;
@@ -67,10 +67,34 @@ fn Str key(Str s) {
     s.slice(a, max(e, a))
 }
 
-// a number's parts: its sign, integer digits without leading zeros, fraction
+// a number's parts: its sign, optional human unit, integer digits without leading zeros, fraction
 struct Num {
     bool neg;
+    u8 unit;
     Str whole, frac;
+}
+
+fn u8 human_unit(u8 c) {
+    switch c {
+    case 'k', 'K':
+        return 1;
+    case 'M':
+        return 2;
+    case 'G':
+        return 3;
+    case 'T':
+        return 4;
+    case 'P':
+        return 5;
+    case 'E':
+        return 6;
+    case 'Z':
+        return 7;
+    case 'Y':
+        return 8;
+    default:
+    }
+    0
 }
 
 fn Num num(Str s) {
@@ -99,6 +123,8 @@ fn Num num(Str s) {
             e -= 1;
         r.frac = s.slice(f, e);
     }
+    if (human && i < s.n && (r.whole.n > 0 || r.frac.n > 0))
+        r.unit = human_unit(s.p[i]);
     // -0 is 0
     if (r.whole.n == 0 && r.frac.n == 0)
         r.neg = false;
@@ -109,6 +135,10 @@ fn Num num(Str s) {
 fn i32 numbers(*Num x, *Num y) {
     if (x.neg != y.neg)
         return if (x.neg) -1 else 1;
+    if human && x.unit != y.unit {
+        i32 c = if (x.unit < y.unit) -1 else 1;
+        return if (x.neg) -c else c;
+    }
     i32 c = if (x.whole.n < y.whole.n) -1 else (x.whole.n > y.whole.n) as i32;
     if (c == 0)
         c = x.whole.cmp(y.whole);
@@ -117,8 +147,56 @@ fn i32 numbers(*Num x, *Num y) {
     if (x.neg) -c else c
 }
 
-fn i32 keys(*Line a, *Line b) return if (numeric) numbers(&a.v,
-    &b.v) else if (fold) a.k.cmp_icase(b.k) else a.k.cmp(b.k);
+fn bool is_ver_digit(u8 c) return c >= '0' && c <= '9';
+
+fn i32 ver_order(u8 c) {
+    if (c == '~')
+        return -1;
+    if (is_ver_digit(c))
+        return 0;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+        return c as i32;
+    (c as i32) + 256
+}
+
+// natural version comparison (Debian verrevcmp / GNU sort -V)
+fn i32 cmp_version(Str a, Str b) {
+    isize ia = 0, ib = 0;
+    while ia < a.n || ib < b.n {
+        while (ia < a.n && !is_ver_digit(a.p[ia])) || (ib < b.n && !is_ver_digit(b.p[ib])) {
+            i32 oa = if (ia < a.n) ver_order(a.p[ia]) else 0;
+            i32 ob = if (ib < b.n) ver_order(b.p[ib]) else 0;
+            if (oa != ob)
+                return if (oa < ob) -1 else 1;
+            if (ia < a.n)
+                ia += 1;
+            if (ib < b.n)
+                ib += 1;
+        }
+        while (ia < a.n && a.p[ia] == '0')
+            ia += 1;
+        while (ib < b.n && b.p[ib] == '0')
+            ib += 1;
+        isize sa = ia, sb = ib;
+        while (ia < a.n && is_ver_digit(a.p[ia]))
+            ia += 1;
+        while (ib < b.n && is_ver_digit(b.p[ib]))
+            ib += 1;
+        isize la = ia - sa, lb = ib - sb;
+        if (la != lb)
+            return if (la < lb) -1 else 1;
+        if la > 0 {
+            i32 c = mem_cmp(&a.p[sa], &b.p[sb], la);
+            if (c != 0)
+                return c;
+        }
+    }
+    0
+}
+
+fn i32 keys(*Line a, *Line b) return if (numeric || human) numbers(&a.v,
+    &b.v) else if (version) cmp_version(a.k,
+    b.k) else if (fold) a.k.cmp_icase(b.k) else a.k.cmp(b.k);
 
 // keys, then (unless -s or -u) whole lines byte by byte, reversed by -r
 fn i32 order(*Line a, *Line b) {
@@ -142,12 +220,16 @@ fn *u8 number(*u8 p, *i64 v) {
     p
 }
 
-// a key's option letters (n, r, f) after p, which apply to the key alone in
+// a key's option letters (n, h, V, r, f) after p, which apply to the key alone in
 // GNU sort and here to the one key there is
 fn *u8 modifiers(*u8 p) {
     while true {
         if (p[0] == 'n')
             numeric = true;
+        else if (p[0] == 'h')
+            human = true;
+        else if (p[0] == 'V')
+            version = true;
         else if (p[0] == 'r')
             reverse = true;
         else if (p[0] == 'f')
@@ -355,8 +437,11 @@ fn bool read_fd(i64 fd, *u8 name, *String text) {
 bool zero;
 
 const []Opt OPTS = [
+    { 'c', "check", null, Kind.Flag, { .flag = &check }, "check for sorted input; do not sort" },
     { 'f', "ignore-case", null, Kind.Flag, { .flag = &fold },
     "fold lower case to upper case characters" },
+    { 'h', "human-numeric-sort", null, Kind.Flag, { .flag = &human },
+    "compare human readable numbers (e.g., 2K 1G)" },
     { 'k', "key", "KEYDEF", Kind.Str, { .str = &keydef }, "sort via a key; KEYDEF gives location" },
     { 'n', "numeric-sort", null, Kind.Flag, { .flag = &numeric },
     "compare according to string numerical value" },
@@ -369,6 +454,8 @@ const []Opt OPTS = [
     "use SEP instead of non-blank to blank transition" },
     { 'u', "unique", null, Kind.Flag, { .flag = &unique },
     "output only the first of an equal run" },
+    { 'V', "version-sort", null, Kind.Flag, { .flag = &version },
+    "natural sort of (version) numbers within text" },
     { 'z', "zero-terminated", null, Kind.Flag, { .flag = &zero },
     "line delimiter is NUL, not newline" },
 ];
@@ -409,14 +496,45 @@ fn isize main(isize argc, **u8 argv) {
 
     String text;
     isize status = 0;
+    *u8 check_name = "-";
     Inputs in(&a, 0);
     while in.next() {
+        check_name = if (in.is_stdin) "-" else in.name;
         if in.fd < 0 {
             fprintf(2, "sort: cannot read: %s: %s\n", in.name, strerror(in.fd));
             return 2;
         }
         if (!read_fd(in.fd, in.name, &text))
             status = 2;
+    }
+
+    if check {
+        if (status != 0)
+            return status;
+        Str all = text.view();
+        Lines it(all, eol);
+        Str ln;
+        Line prev;
+        bool has_prev = false;
+        i64 lno = 0;
+        while it.next(&ln) {
+            lno += 1;
+            Line cur;
+            cur.s = ln;
+            cur.k = key(ln);
+            if (numeric || human)
+                cur.v = num(cur.k);
+            if has_prev {
+                i32 c = order(&prev, &cur);
+                if c > 0 || (unique && keys(&prev, &cur) == 0) {
+                    fprintf(2, "sort: %s:%d: disorder: %.*s\n", check_name, lno, cur.s.n, cur.s.p);
+                    return 1;
+                }
+            }
+            prev = cur;
+            has_prev = true;
+        }
+        return 0;
     }
 
     i64 out = 1;
@@ -432,7 +550,7 @@ fn isize main(isize argc, **u8 argv) {
     Lines it(all, eol);
     Str ln;
 
-    if !numeric && !fold && !stable && (!unique || key_from == 0) {
+    if !numeric && !human && !version && !fold && !stable && (!unique || key_from == 0) {
         if key_from == 0 {
             Vec<Str> raw;
             while (it.next(&ln))
@@ -474,7 +592,7 @@ fn isize main(isize argc, **u8 argv) {
             Line l;
             l.s = ln;
             l.k = key(ln);
-            if (numeric)
+            if (numeric || human)
                 l.v = num(l.k);
             lines.push(l);
         }

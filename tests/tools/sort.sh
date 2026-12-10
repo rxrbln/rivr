@@ -17,6 +17,10 @@ printf 'last\nline\nwithout\nnewline' > $d/nonl
 printf 'b\0a\0c\0' > $d/nul
 printf '\377\n\001\nA\na\n\200\n' > $d/bytes
 printf 'x\ny\nx\n' > $d/dups
+printf '1K\n2M\n500\n1.5K\n-2K\n0\n1G\n100k\n1T\n2P\n3E\n' > $d/human
+printf 'v1.10\nv1.2\nv1.2a\nv1.2.1\nv1.02\nv2.0\nfoo10\nfoo2\n' > $d/vers
+printf 'a\nb\nc\n' > $d/inorder
+printf 'a\nc\nb\n' > $d/outorder
 : > $d/empty
 # many lines and a long one, as size and checksum
 awk 'BEGIN { for (i = 3000; i > 0; i--) print (i * 7919) % 10007 }' > $d/many
@@ -88,3 +92,12 @@ cat $d/sorted
 case_sum many -n
 case_sum many
 case_sum long -t, -k3 -n
+case_ human -h
+case_ human -hr
+case_ vers -V
+case_ vers -Vr
+case_ inorder -c
+case_ outorder -c
+case_ inorder -c @inorder
+case_ outorder -c @outorder
+case_ dups -c -u

@@ -204,3 +204,83 @@ Files a and a are identical
 == @missing @a <empty
 -- exit 2
 E: diff: missing: No such file or directory
+== -r @d1 @d2 <empty
+-- exit 1
+diff -r d1/chg d2/chg
+1c1
+< old
+---
+> new
+Only in d1: only1
+Only in d2: only2
+diff -r d1/sub/f d2/sub/f
+1c1
+< sub a
+---
+> sub b
+== -r -u @d1 @d2 <empty
+-- exit 1
+diff -r -u d1/chg d2/chg
+--- d1/chg
++++ d2/chg
+@@ -1 +1 @@
+-old
++new
+Only in d1: only1
+Only in d2: only2
+diff -r -u d1/sub/f d2/sub/f
+--- d1/sub/f
++++ d2/sub/f
+@@ -1 +1 @@
+-sub a
++sub b
+== -r -N @d1 @d2 <empty
+-- exit 1
+diff -r -N d1/chg d2/chg
+1c1
+< old
+---
+> new
+diff -r -N d1/only1 d2/only1
+1d0
+< left only
+diff -r -N d1/only2 d2/only2
+0a1
+> right only
+diff -r -N d1/sub/f d2/sub/f
+1c1
+< sub a
+---
+> sub b
+== -ruN @d1 @d2 <empty
+-- exit 1
+diff -ruN d1/chg d2/chg
+--- d1/chg
++++ d2/chg
+@@ -1 +1 @@
+-old
++new
+diff -ruN d1/only1 d2/only1
+--- d1/only1
++++ d2/only1
+@@ -1 +0,0 @@
+-left only
+diff -ruN d1/only2 d2/only2
+--- d1/only2
++++ d2/only2
+@@ -0,0 +1 @@
++right only
+diff -ruN d1/sub/f d2/sub/f
+--- d1/sub/f
++++ d2/sub/f
+@@ -1 +1 @@
+-sub a
++sub b
+== -r -q @d1 @d2 <empty
+-- exit 1
+Files d1/chg and d2/chg differ
+Only in d1: only1
+Only in d2: only2
+Files d1/sub/f and d2/sub/f differ
+== -r @d1 @d3 <empty
+-- exit 0
