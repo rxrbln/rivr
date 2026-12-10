@@ -617,7 +617,7 @@ struct MipsEmitter : Emitter {
   bool xfer(const MInst& m) { return isJump(m) || isCondBr(m) || (m.op >= P_JR && m.op <= P_RET); }
   u8 delaySlot(const MInst& m) override {
     if (isCondBr(m))
-      return FILL_BEFORE | FILL_FALL | (T.ext & EXT_R1 ? 0 : FILL_TARGET | FILL_TAKEN);
+      return FILL_BEFORE | FILL_FALL | FILL_TARGET | (T.ext & EXT_R1 ? FILL_ALWAYS : FILL_TAKEN);
     if (isJump(m))
       return FILL_BEFORE | FILL_TARGET;
     return xfer(m) ? FILL_BEFORE : 0;

@@ -871,9 +871,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       for (u32 h = hintAt[x]; h < hintAt[x + 1] && spread; h++)
         spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
                  blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
+      bool inLoop = spread && depth[blockOf(pos)] > 0;
       for (u32 pass = avoid || hasInact ? 0 : 1; pass < 2 && pick < 0; pass++) {
-        i32 lru = -1;
-        u32 at = 0;
+        i32 lru = -1, lruSave = -1;
+        u32 at = 0, atSave = 0;
         bool lruPref = false;
         for (u32 r : ord(c)) {
           if (freeUntil[r] > end && allowed(x, r) && (pass || ((!avoid || !inSub(r)) && !inact.has(r)))) {
@@ -898,8 +899,22 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
               lru = (i32)r;
               at = u;
               lruPref = p;
+            } else if (inLoop && !isScr && ri.calleeSaved.has(r) && !f.window.has(r) && (lruSave < 0 || u < atSave)) {
+              lruSave = (i32)r;
+              atSave = u;
             }
           }
+        }
+        // in a loop, break immediate anti dependences (last use within 3 insts)
+        // before reusing the same register: try inactive registers in pass 1,
+        // or open an unused callee-saved register once for the whole loop
+        if (inLoop && lru >= 0 && at > 1 && at + 6 >= pos) {
+          if (!pass && !avoid) {
+            pick = -1;
+            continue;
+          }
+          if (lruSave >= 0 && atSave < at)
+            lru = lruSave;
         }
         if (lru >= 0)
           pick = lru;
