@@ -29,6 +29,18 @@ enum Reg : u32 {
 constexpr u32 NFILE = 8;
 constexpr u32 DWARF_RETS = 37;
 
+// Workarounds of silicon anomalies (the processors' anomaly lists, by their
+// numbers 05000nnn) as extensions wannn of the baseline, removed by --cpu -wannn.
+// 05000312 (no interrupted load of LC0, LT0 or LB0) needs none: only LSETUP
+// writes the loop registers, which Analog Devices' compiler, library sources
+// and assembler (its anomaly detection) leave as it is
+enum Ext : u32 {
+  WA_245 = 1,   // no load of an unknown address in a conditional branch's shadow
+  WA_371 = 4,   // no RTS within four instructions of a function's start
+  WA_426 = 8,   // no indirect jump or call in a conditional branch's shadow
+  WA_506 = 16,  // no conditional jump to a hardware loop's last instruction
+};
+
 // Linux Blackfin syscall ABI (EXCPT 0): number in P0, args in R0-R5, result in R0
 inline constexpr u32 sysRegs[] = {R0, R1, R2, R3, R4, R5};
 inline constexpr u32 argRegs[] = {R0, R1, R2, P0};
@@ -100,8 +112,8 @@ enum Op : u16 {
   CALLR,  // CALL (Preg); aux = arg reg mask
   EXCPT,  // EXCPT 0 (syscall); aux = arg count
   // Hardware loop (FT_CLOOP)
-  LC0_SET,  // LC0 = Psrc; LSETUP (...) LC0 = Psrc when aux = 1 (sym = loop end block)
-  LC0_BR,   // branch to sym while LC0 > 0 (0 bytes when aux = 1)
+  LC0_SET,  // count = Psrc; LSETUP (...) LC0 = Psrc when aux = 1 (sym = loop end block, imm = first)
+  LC0_BR,   // count down, branch to sym while > 0 (0 bytes when aux = 1)
   // Memory loads (r[0] = dst, r[1] = base Preg; imm = byte offset)
   LD8U,
   LD8S,
@@ -133,6 +145,7 @@ enum Op : u16 {
   P_RET,
   P_ENTRY,
   P_CFI,
+  P_NOP,
   OP_COUNT
 };
 
@@ -199,7 +212,9 @@ inline MInst mP(Op op) {
 }
 
 struct BFIN : Target {
+  u32 ext = 0;
   BFIN();
+  bool enableExt(std::string_view name) override;
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override;
   u32 mulHighCost() const override { return 12; }

@@ -75,6 +75,7 @@ static const char* names[] = {
     "rts",
     "entry",
     "cfi",
+    "nop",
 };
 static_assert(countof(names) == OP_COUNT, "bfin op names");
 
@@ -92,8 +93,9 @@ static u32 accSize(u16 op) {
 static bool idxFits(u32 sz, i64 off) { return !(off & ((1 << (2 - sz)) - 1)) && fits16(off >> (2 - sz)); }
 // an instruction is at most li(P5), an addition and a move or access
 constexpr u32 MAX_INST_BYTES = 12;
-// LSETUP reaches its last instruction by an unsigned 10-bit offset in half words
-constexpr u32 LSETUP_REACH = 2046;
+// LSETUP (4 bytes) reaches its loop's last instruction by an unsigned 10-bit
+// offset in half words, the first by a 4-bit one
+constexpr u32 LSETUP_REACH = 2046, LSETUP_START = 30, LSETUP_BYTES = 4;
 
 BFIN::BFIN() {
   name = "bfin";
@@ -113,6 +115,8 @@ BFIN::BFIN() {
   // 2x16-bit DSP SIMD in R0-R7. No hardware divider or FPU.
   features = FT_MUL | FT_SELECT | FT_CLOOP | FT_VEC;
   cloop = CL_NOCALL | CL_DEC;
+  // correct code for every silicon revision of the anomaly lists
+  baseExts = "wa245,wa371,wa426,wa506";
   vec.bytes = 4;
   vec.align = 4;
   vec.regs = 4;
@@ -145,6 +149,19 @@ BFIN::BFIN() {
   // R7 and P5 stay reserved for SPADD/large-offset/LC0_BR scratch
   ri.scratchFree[RC_INT] = 1;
   ri.scratchFree[RC_ADDR] = 1;
+}
+
+bool BFIN::enableExt(std::string_view name) {
+  static const struct {
+    const char* name;
+    u32 bit;
+  } exts[] = {{"wa245", WA_245}, {"wa371", WA_371}, {"wa426", WA_426}, {"wa506", WA_506}};
+  for (auto& e : exts)
+    if (name == e.name) {
+      ext |= e.bit;
+      return true;
+    }
+  return false;
 }
 
 u32 BFIN::constCost(i64 v) const {
@@ -285,8 +302,10 @@ void BFIN::finalize(MFunc& f) {
       for (u32 k = 0; k < (u32)m.nd + m.nu; k++)
         if (m.r[k] <= FP)
           f.usedRegs.set(m.r[k]);
-      if (m.op == LC0_BR)
+      if (m.op == LC0_BR) {
         f.usedRegs.set(R7);
+        p5 |= !idxFits(0, localSize + maxSave);  // its count in the home area
+      }
       i64 off = m.imm + (m.flags & MF_FRAME ? f.slots[m.sym].offset : m.flags & MF_INARG ? localSize + maxSave
                                                                                          : 0);
       if (m.op >= LD8U && m.op <= ST32)
@@ -425,7 +444,135 @@ void BFIN::finalize(MFunc& f) {
 struct BfinEmit : Emitter {
   Vec<u32> loopEndBlock;  // for LC0_SET with aux=1: block containing matching LC0_BR
 
-  BfinEmit(MFunc& fn, Obj& ob) : Emitter(fn, ob, false) {}
+  BFIN& T;
+
+  BfinEmit(BFIN& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, false), T(t) {}
+
+  // the instructions m is at least: none for markers, a copy to itself and a
+  // hardware loop's end
+  static u32 slots(const MInst& m) {
+    return !((m.flags & MF_DBG) || m.op == OP_DBG || m.op == OP_TABLE || m.op == P_CFI || m.op == P_ENTRY ||
+             (m.op == P_MV && m.r[0] == m.r[1]) || (m.op == LC0_BR && m.aux == 1));
+  }
+  // a load of an address that may be no memory on the path not taken (the
+  // stack always is)
+  static bool wildLoad(const MInst& m) { return m.op >= LD8U && m.op <= LD32 && m.r[1] != SP && m.r[1] != FP; }
+  // in imm of a conditional branch: predicted taken (bp), as it closes a loop:
+  // 4 cycles taken instead of 8
+  static constexpr i64 BP = 2;
+  static bool condBr(const MInst& m) { return m.op == BRCC || (m.op == LC0_BR && m.aux != 1); }
+  static MInst nop(const MInst& at) {
+    MInst n = mP(P_NOP);
+    n.line = at.line;
+    n.file = at.file;
+    n.site = at.site;
+    return n;
+  }
+
+  // Anomalies 05000245 and 05000426: the three instructions after a
+  // conditional branch predicted not taken run speculatively as far as issuing
+  // a load, the two after it as far as fetching an indirect target. The nops
+  // the code from block b, index i needs before it, its first instruction in
+  // slot k; an unconditional transfer ends the shadow (its target follows 4
+  // cycles later, Programming Reference 4-21), a hardware loop's end continues
+  // at its top as well.
+  static constexpr u32 LOAD_SHADOW = 3, IND_SHADOW = 2;
+  // the first instruction from block b on
+  const MInst* first(u32 b) {
+    for (; b < f.blocks.n; b++)
+      for (const MInst& x : f.blocks[b].insts)
+        if (slots(x))
+          return &x;
+    return nullptr;
+  }
+  u32 shadow(u32 b, u32 i, u32 k, u32 depth = 0) {
+    u32 need = 0;
+    auto atLeast = [&](u32 n) { need = n > need ? n : need; };
+    for (; b < f.blocks.n; b++, i = 0)
+      for (; i < f.blocks[b].insts.n; i++) {
+        const MInst& x = f.blocks[b].insts[i];
+        if (k >= LOAD_SHADOW)
+          return need;
+        if (x.op == LC0_BR && x.aux == 1 && depth < LOAD_SHADOW)
+          atLeast(shadow(x.sym, 0, k, depth + 1));
+        if (!slots(x))
+          continue;
+        if ((T.ext & WA_245) && wildLoad(x))
+          atLeast(LOAD_SHADOW - k);
+        bool ind = x.op == JMPX || x.op == CALLR;
+        if ((T.ext & WA_426) && ind && k < IND_SHADOW)
+          atLeast(IND_SHADOW - k);
+        if (ind || x.op == P_J || x.op == CALL || x.op == P_RET || x.op == EXCPT || x.op == LC0_BR)
+          return need;
+        k++;
+      }
+    return need;
+  }
+
+  void anomalies() {
+    u32 nb = f.blocks.n;
+    // predicted taken, a branch's target's first instruction is the one that
+    // runs speculatively
+    Vec<u8> top;
+    top.resize(nb);
+    top.fill(0);
+    for (u32 b = 0; b < nb; b++)
+      for (const MInst& m : f.blocks[b].insts)
+        if (condBr(m) && (m.imm & BP) && shadow(m.sym, 0, LOAD_SHADOW - 1))
+          top[m.sym] = 1;
+    for (u32 b = 0; b < nb; b++) {
+      if (!top[b])
+        continue;
+      Vec<MInst>& in = f.blocks[b].insts;
+      u32 at = 0;
+      while (at < in.n && !slots(in[at]))
+        at++;
+      MInst n = nop(at < in.n ? in[at] : MInst());
+      in.push(n);
+      for (u32 k = in.n - 1; k > at; k--)
+        in[k] = in[k - 1];
+      in[at] = n;
+    }
+    for (u32 b = 0; b < nb; b++) {
+      Vec<MInst>& in = f.blocks[b].insts;
+      Vec<MInst> out;
+      out.reserve(in.n);
+      for (u32 i = 0; i < in.n; i++) {
+        out.push(in[i]);
+        if (condBr(in[i]) && !(in[i].imm & BP))
+          for (u32 n = shadow(b, i + 1, 0); n; n--)
+            out.push(nop(in[i]));
+      }
+      in = std::move(out);
+    }
+  }
+
+  // Anomaly 05000371: an RTS within four cycles of the subroutine's start may
+  // return to a wrong address. Every path to an RTS runs the entry block up to
+  // its first branch and the RTS's block before it.
+  static constexpr u32 RTS_MIN = 4;
+  void quickReturns() {
+    u32 entry = 0;
+    for (const MInst& x : f.blocks[0].insts) {
+      if (x.op == P_RET || x.op == P_J || x.op == JMPX || x.op == BRCC || x.op == LC0_BR)
+        break;
+      entry += slots(x);
+    }
+    for (u32 b = 0; b < f.blocks.n; b++) {
+      Vec<MInst>& in = f.blocks[b].insts;
+      Vec<MInst> out;
+      out.reserve(in.n);
+      u32 n = b ? entry : 0;
+      for (const MInst& x : in) {
+        if (x.op == P_RET)
+          for (; n < RTS_MIN; n++)
+            out.push(nop(x));
+        out.push(x);
+        n += slots(x);
+      }
+      in = std::move(out);
+    }
+  }
 
   u32 funcAlign() override { return 4; }
   u32 codeAlign() override { return 2; }
@@ -509,38 +656,76 @@ struct BfinEmit : Emitter {
   bool invertible(const MInst& m) override { return m.op == BRCC; }
   void invert(MInst& m) override { m.imm ^= 1; }
 
+  // what emit writes, aside: its bytes
+  template <class F>
+  u32 aside(F emit) {
+    Vec<u8> code;
+    Vec<Reloc> relocs;
+    Vec<u8>* b0 = buf;
+    Vec<Reloc>* r0 = rel;
+    buf = &code;
+    rel = &relocs;
+    emit();
+    buf = b0;
+    rel = r0;
+    return code.n;
+  }
+  u32 bytesOf(const MInst& m) {
+    return aside([&] { encode(m, 0, 0); });
+  }
+
+  // A counted loop without LSETUP counts in the first word of the incoming
+  // arguments' home area, which no code of rivr's uses: a write of LC0 takes a
+  // ten-cycle replay (Programming Reference 4-30) and must not be interrupted
+  // (anomaly 05000312). R7 = count; R7 += -1; count = R7; CC = R7 == 0
+  u32 countBytes = 0;
+  void countDown() {
+    loadStore(false, 0, 0, SP, R7, f.frameSize);
+    e16((u16)(0x6400 | ((-1 & 0x7F) << 3) | (R7 & 7)));
+    loadStore(true, 0, 0, SP, R7, f.frameSize);
+    e16((u16)(0x0C00 | (R7 & 7)));
+  }
+
   // Detect simple contiguous counted loops eligible for zero-overhead LSETUP
   void prepare() override {
+    countBytes = aside([&] { countDown(); });
     loopEndBlock.resize(f.blocks.n);
     loopEndBlock.fill(~0u);
     for (u32 b = 0; b + 1 < f.blocks.n; b++) {
       MBlock& mb = f.blocks[b];
       if (!mb.insts.n)
         continue;
-      // LSETUP stands directly before the loop: the block's LC0_SET moves to
-      // its end over straight-line code that leaves the count's register
+      // LSETUP stands before the loop: the block's LC0_SET moves to its end over
+      // straight-line code that leaves the count's register, or stays with that
+      // code in the start offset's reach (the first loopback 4 cycles later,
+      // Programming Reference 4-25)
       i32 lastIdx = (i32)mb.insts.n - 1;
       while (lastIdx >= 0 && mb.insts[lastIdx].op != LC0_SET)
         lastIdx--;
       if (lastIdx < 0)
         continue;
       MInst set = mb.insts[lastIdx];
-      bool movable = true;
-      for (u32 k = (u32)lastIdx + 1; k < mb.insts.n && movable; k++) {
+      bool straight = true, movable = true;
+      u32 gap = 0;
+      for (u32 k = (u32)lastIdx + 1; k < mb.insts.n; k++) {
         const MInst& x = mb.insts[k];
-        if (x.op == OP_DBG || x.op == P_CFI)
+        if (!slots(x))
           continue;
-        movable = x.op != CALL && x.op != CALLR && x.op != EXCPT && x.op != P_J && x.op != BRCC && x.op != JMPX &&
-                  x.op != P_RET && x.op != LC0_BR;
+        straight &= x.op != CALL && x.op != CALLR && x.op != EXCPT && x.op != P_J && x.op != BRCC && x.op != JMPX &&
+                    x.op != P_RET && x.op != LC0_BR && x.op != LAB;
         for (u32 d = 0; d < x.nd; d++)
           movable &= x.r[d] != set.r[0];
+        if (straight)
+          gap += bytesOf(x);
       }
-      if (!movable)
+      if (!straight || (!movable && gap > LSETUP_START - LSETUP_BYTES))
         continue;
-      for (u32 k = (u32)lastIdx; k + 1 < mb.insts.n; k++)
-        mb.insts[k] = mb.insts[k + 1];
-      lastIdx = (i32)mb.insts.n - 1;
-      mb.insts[lastIdx] = set;
+      if (movable) {
+        for (u32 k = (u32)lastIdx; k + 1 < mb.insts.n; k++)
+          mb.insts[k] = mb.insts[k + 1];
+        lastIdx = (i32)mb.insts.n - 1;
+        mb.insts[lastIdx] = set;
+      }
       // Search for matching LC0_BR targeting block b+1
       u32 top = b + 1;
       i32 brBlk = -1, brIdx = -1;
@@ -573,14 +758,14 @@ struct BfinEmit : Emitter {
             ok = false;
             break;
           }
-          estInsts++;
+          estInsts += 1 + ((T.ext & WA_245) && wildLoad(x));  // a nop before it
         }
         if (!ok || brBlk >= 0)
           break;
       }
       // Need at least 1 real instruction in the loop body, not ending in a branch,
       // and its last instruction in LSETUP's reach whatever the encodings
-      if (!ok || brBlk < 0 || estInsts == 0 || estInsts * MAX_INST_BYTES > LSETUP_REACH)
+      if (!ok || brBlk < 0 || estInsts == 0 || estInsts * MAX_INST_BYTES > LSETUP_REACH - LSETUP_START)
         continue;
       // the loop's only latch (a second one, of a duplicated tail, would count
       // by itself), which no branch enters past the last instruction
@@ -610,11 +795,28 @@ struct BfinEmit : Emitter {
       }
       if (!lastBody || lastBody->op == P_J || lastBody->op == BRCC || lastBody->op == JMPX || lastBody->op == P_RET)
         continue;
+      // anomaly 05000506: no conditional jump to the loop's last instruction
+      bool toLast = false;
+      if (T.ext & WA_506)
+        for (MBlock& ob : f.blocks)
+          for (MInst& x : ob.insts)
+            toLast |= x.op == BRCC && first(x.sym) == lastBody;
+      if (toLast)
+        continue;
       mb.insts[lastIdx].aux = 1;
       mb.insts[lastIdx].sym = (u32)brBlk;
+      mb.insts[lastIdx].imm = top;
       f.blocks[brBlk].insts[brIdx].aux = 1;
       loopEndBlock[b] = (u32)brBlk;
     }
+    for (u32 b = 0; b < f.blocks.n; b++)
+      for (MInst& m : f.blocks[b].insts)
+        if (condBr(m) && m.sym <= b)
+          m.imm |= BP;
+    if (T.ext & (WA_245 | WA_426))
+      anomalies();
+    if (T.ext & WA_371)
+      quickReturns();
   }
 
   u8 relax(const MInst& m, i64 dist) override {
@@ -623,7 +825,7 @@ struct BfinEmit : Emitter {
     if (m.op == BRCC)
       return (dist >= -1024 && dist <= 1022) ? 0 : 1;
     if (m.op == LC0_BR && !m.aux)
-      return (dist - 8 >= -1024 && dist - 8 <= 1022) ? 0 : 1;
+      return (dist - countBytes >= -1024 && dist - countBytes <= 1022) ? 0 : 1;
     return 0;
   }
 
@@ -763,8 +965,7 @@ struct BfinEmit : Emitter {
       i64 dist = dest(m) - here;
       u32 T = (u32)m.imm & 1;
       if (st == 0) {
-        // a backward branch closes a loop: predicted taken (bp), 4 cycles instead of 8
-        e16((u16)(0x1000 | (T << 11) | (dist < 0 ? 0x400 : 0) | (((u32)(dist >> 1)) & 0x3FF)));
+        e16((u16)(0x1000 | (T << 11) | (m.imm & BP ? 0x400 : 0) | (((u32)(dist >> 1)) & 0x3FF)));
       } else {
         // IF !cond JUMP +6; JUMP.L target
         e16((u16)(0x1000 | ((T ^ 1) << 11) | 3));
@@ -798,39 +999,36 @@ struct BfinEmit : Emitter {
       break;
     case LC0_SET: {
       if (m.aux != 1) {
-        regmv(6, 0, 1, m.r[0]);  // LC0 = Preg
+        loadStore(true, 0, 1, SP, m.r[0], f.frameSize);  // the count (countDown) = Preg
       } else {
-        // LSETUP (PC+4, bot) LC0 = Preg (rop=1, c=0, soffset=2): all three loop
-        // registers at once, no write of LT0 and LB0 while LC0 counts
-        // Find the offset of the last real instruction before LC0_BR in block m.sym
-        i64 lsetupPC = here;
-        i64 botPC = lsetupPC + 4;
+        // LSETUP (top, bot) LC0 = Preg (rop = 1): all three loop registers at
+        // once. top is the start of block imm, bot the last instruction before
+        // the LC0_BR of block sym.
+        i64 topPC = here + LSETUP_BYTES, botPC = topPC;
         if (list.n && m.sym < boff.n) {
+          if (boff[(u32)m.imm] > here)
+            topPC = boff[(u32)m.imm];
           u32 endOff = m.sym + 1 < boff.n ? boff[m.sym + 1] : buf->n;
           for (i32 k = (i32)list.n - 1; k >= 0; k--) {
-            if (off[k] >= (u32)lsetupPC + 4 && off[k] < endOff && size[k] > 0) {
+            if (off[k] >= (u32)topPC && off[k] < endOff && size[k] > 0) {
               botPC = off[k];
               break;
             }
           }
         }
-        if (botPC - lsetupPC > LSETUP_REACH)
-          fatal("internal: bfin loop end out of LSETUP's reach");
-        e32(0xE0A2, (u16)(((m.r[0] & 7) << 12) | (u32)((botPC - lsetupPC) >> 1)));
+        if (topPC - here > LSETUP_START || botPC - here > LSETUP_REACH)
+          fatal("internal: bfin loop out of LSETUP's reach");
+        e32((u16)(0xE0A0 | (u32)((topPC - here) >> 1)), (u16)(((m.r[0] & 7) << 12) | (u32)((botPC - here) >> 1)));
       }
       break;
     }
     case LC0_BR: {
       if (m.aux == 1)
         break;  // 0-byte hardware loop end!
-      // Fallback: R7 = LC0; R7 += -1; LC0 = R7; CC = R7 == 0; IF !CC JUMP sym
-      regmv(0, R7, 6, 0);
-      e16((u16)(0x6400 | ((-1 & 0x7F) << 3) | (R7 & 7)));
-      regmv(6, 0, 0, R7);
-      e16((u16)(0x0C00 | (0 << 7) | (0 << 6) | (0 << 3) | (R7 & 7)));  // CC = R7 == 0
-      i64 dist = dest(m) - (here + 8);
+      countDown();
+      i64 dist = dest(m) - (here + countBytes);
       if (st == 0) {
-        e16((u16)(0x1000 | (dist < 0 ? 0x400 : 0) | (((u32)(dist >> 1)) & 0x3FF)));  // IF !CC JUMP (bp)
+        e16((u16)(0x1000 | (m.imm & BP ? 0x400 : 0) | (((u32)(dist >> 1)) & 0x3FF)));  // IF !CC JUMP
       } else {
         e16((u16)(0x1800 | 3));  // IF CC JUMP +6
         u32 off24 = (u32)((dist - 2) >> 1) & 0xFFFFFF;
@@ -886,6 +1084,9 @@ struct BfinEmit : Emitter {
     case P_RET:
       e16(0x0010);
       break;
+    case P_NOP:
+      e16(0x0000);
+      break;
     case P_ENTRY:
     case P_CFI:
       break;
@@ -896,7 +1097,7 @@ struct BfinEmit : Emitter {
 };
 
 void BFIN::emit(MFunc& f, Obj& o) {
-  BfinEmit e(f, o);
+  BfinEmit e(*this, f, o);
   e.run();
 }
 

@@ -190,6 +190,7 @@ cpu_models() {
 		arm) echo "armv7/cortex-a9" ;;
 		sparc) echo "ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 		sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
+		bfin) echo "-wa245-wa371-wa426-wa506/" ;;
 		esac
 		return
 	fi
@@ -207,6 +208,7 @@ cpu_models() {
 	sparc) echo "ultrasparc/TI-UltraSparc-II,-vis2/qemu-sparc32plus ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 	sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 	alpha) echo "ev6/ev6" ;;
+	bfin) echo "-wa245-wa371-wa426-wa506/" ;;
 	esac
 }
 
