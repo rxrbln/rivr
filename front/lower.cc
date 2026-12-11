@@ -1572,7 +1572,10 @@ struct Lower {
       Var* v = e->a->var;
       if (v->id < dropFlag.n && dropFlag[v->id])
         writeVar(dropFlag[v->id] - 1, cur, cnst(0));
-      return slotAddr(v);
+      Inst* a = slotAddr(v);
+      if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
+        tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
+      return a;
     }
     case EK::Call: {
       Inst* a = call(e);
@@ -1745,7 +1748,12 @@ struct Lower {
       constructAt(dst, e);
     else if (e->k == EK::Call)
       copyMem(dst, call(e), t, e->ty);
-    else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
+    else if (e->k == EK::Move) {
+      Var* v = e->a->var;
+      if (v->id < dropFlag.n && dropFlag[v->id])
+        writeVar(dropFlag[v->id] - 1, cur, cnst(0));
+      copyMem(dst, slotAddr(v), t, e->ty);
+    } else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
       storeStmt(dst, e->st, t, al);
     else
       copyMem(dst, addr(e), t, e->ty);
@@ -2193,12 +2201,10 @@ struct Lower {
     }
     case SK::Expr: {
       u32 tm = tempDtors.n;
-      if (s->e->k == EK::Call && s->e->ty && s->e->ty->plain()->kind == Type::Struct && s->e->ty->plain()->sd->dtor) {
-        Inst* p = call(s->e);
-        tempDtors.push(TempDtor{s->e->ty->plain()->sd->dtor, p});
-      } else {
+      if (s->e->ty && s->e->ty->plain()->kind == Type::Struct)
+        addr(s->e);
+      else
         rval(s->e);
-      }
       runTempDtors(tm);
       break;
     }

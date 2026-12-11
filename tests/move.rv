@@ -1,4 +1,5 @@
 // expect: 0
+// flags: -Wno-unused-value
 import std;
 import std.vector;
 
@@ -89,6 +90,21 @@ fn i64 cond_move(bool cond) {
     if (cond)
         r = consume(move h);
     r
+}
+
+fn Handle nested_if_move(bool a, bool b) {
+    Handle h(21);
+    if (a) if (b) move h else Handle(22) else Handle(23)
+}
+
+fn Handle tail_sw_move(i64 k) {
+    Handle h(24);
+    switch k {
+    case 0:
+        move h
+    default:
+        Handle(25)
+    }
 }
 
 fn isize main() {
@@ -285,6 +301,35 @@ fn isize main() {
     *BasePtr p2 = if (false) &sp else &bp;
     if (p1.x != 10 || p2.x != 30)
         return 33;
+
+    // 16. Nested if/switch tail moves, move/struct expression statements, and move-field temp dtor
+    {
+        i64 d0 = dropped;
+        Handle r1 = nested_if_move(true, true);
+        Handle r2 = nested_if_move(true, false);
+        Handle r3 = tail_sw_move(0);
+        if (r1.id != 21 || r2.id != 22 || r3.id != 24 || live != 3)
+            return 34;
+        // dropped: r2's unused h(21) was destroyed when nested_if_move returned Handle(22)
+        if (dropped != d0 + 1)
+            return 35;
+    }
+    if (live != 0)
+        return 36;
+    {
+        i64 d0 = dropped;
+        Handle m1(31);
+        move m1;
+        if (live != 0 || dropped != d0 + 1)
+            return 37;
+        Handle m2(32);
+        if ((move m2).id != 32 || live != 0 || dropped != d0 + 2)
+            return 38;
+        BasePtr pt = { 42 };
+        pt;
+    }
+    if (live != 0)
+        return 39;
 
     0
 }

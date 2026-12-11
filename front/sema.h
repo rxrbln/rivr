@@ -25,8 +25,13 @@ struct Sema {
   Vec<ScopeEnt> scope;
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
-  Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
-  Vec<u8> moved;              // per-local move state in fn: 0 live, 1 moved, 2 maybe-moved
+  struct LoopState {
+    Stmt* stmt = nullptr;  // null for switch
+    Vec<u8> breakMoved, contMoved;
+    bool hasBreak = false, hasCont = false;
+  };
+  Vec<LoopState*> breakStack;  // enclosing loops and switches, innermost last
+  Vec<u8> moved;               // per-local move state in fn: 0 live, 1 moved, 2 maybe-moved
   Sym symMain, symThis, symBase, symVptr, symDiscard, symF128;
   Vec<Type*> primBySym;
   bool program = true;
@@ -231,8 +236,25 @@ struct Sema {
       moved[k] = a == b ? a : (u8)2;
     }
   }
+  static void joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& init) {
+    if (!init) {
+      dst.resize(src.n);
+      for (u32 k = 0; k < src.n; k++)
+        dst[k] = src[k];
+      init = true;
+      return;
+    }
+    u32 n = dst.n > src.n ? dst.n : src.n;
+    dst.resize(n);
+    for (u32 k = 0; k < n; k++) {
+      u8 a = dst[k], b = k < src.n ? src[k] : 0;
+      dst[k] = a == b ? a : (u8)2;
+    }
+  }
   static bool isMoveVal(Expr* e);
+  static bool isMoveValStmt(Stmt* s);
   static Var* localAddr(Expr* e);
+  static Var* localAddrStmt(Stmt* s);
   static int escapesThrough(Expr* l);
   Type* resolvedCall(Expr* e, u32 from);
   Func* resolveCtor(StructDecl* d, Slice<Expr*> args, Loc loc);
@@ -339,7 +361,7 @@ struct Sema {
   void let(Stmt* s, Type* typed);
   void stmt(Stmt* s);
   void lifetime(Stmt* s, Type* t);
-  void loopBody(Stmt* loop, Stmt* body);
+  void loopBody(Stmt* loop, Stmt* body, LoopState* ls);
   bool labelValue(Expr* e, i64& v);
   Type* switchStmt(Stmt* s, bool val = false, Type* ex = nullptr);
   static bool matches(TypeExpr* te, Type* t, Sema& s);

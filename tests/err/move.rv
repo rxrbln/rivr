@@ -1,4 +1,6 @@
 // flags: --error-limit 0
+// error: 'Box' has a destructor and cannot be copied, use 'move' or pass a pointer
+// error: 'Box' has a destructor and cannot be copied, use 'move' or pass a pointer
 // error: use of moved variable 'a'
 // error: use of moved variable 'b'
 // error: cannot move global variable 'g'
@@ -14,6 +16,12 @@
 // error: 'Box' has a destructor and cannot be copied, use 'move' or pass a pointer
 // error: 'Box' has a destructor and cannot be copied, use 'move' or pass a pointer
 // error: 'Box' has a destructor and cannot be copied, use 'move' or pass a pointer
+// error: use of moved variable 'lb1'
+// error: variable 'lc1' moved in loop
+// error: use of moved variable 'lb2'
+// error: variable 'lc2' moved in loop
+// error: use of moved variable 'ca'
+// error: use of moved variable 'ma'
 
 struct Box {
     i64 x;
@@ -40,6 +48,25 @@ i64 g = 1;
 fn take(Box b) {}
 
 fn i64 gen_take<T>(T b) return 0;
+
+fn i64, i64 two() {
+    return 1, 2;
+}
+
+fn Box tail_if_copy(bool c) {
+    Box x(1);
+    if (c) x else Box(2)
+}
+
+fn Box tail_sw_copy(i64 k) {
+    Box x(1);
+    switch k {
+    case 0:
+        x
+    default:
+        Box(2)
+    }
+}
 
 fn main() {
     Box a(1);
@@ -108,4 +135,51 @@ fn main() {
     *Base bp = &bs;
     bp.accept(nc);
     gen_take(nc);
+
+    tail_if_copy(true);
+    tail_sw_copy(0);
+
+    Box lb1(7);
+    while v > 0 {
+        if v == 1 {
+            take(move lb1);
+            break;
+        }
+    }
+    take(move lb1);
+
+    Box lc1(8);
+    while v > 0 {
+        if v == 1 {
+            take(move lc1);
+            continue;
+        }
+    }
+
+    Box lb2(9);
+    outer_b: while v > 0 {
+        while v > 1 {
+            take(move lb2);
+            break outer_b;
+        }
+    }
+    take(move lb2);
+
+    Box lc2(10);
+    outer_c: while v > 0 {
+        while v > 1 {
+            take(move lc2);
+            continue outer_c;
+        }
+    }
+
+    Box ca(11);
+    Box cb(12);
+    take(move ca);
+    ca.x = cb.x = 1;
+
+    Box ma(13);
+    Box mb(14);
+    take(move ma);
+    ma.x, mb.x = two();
 }

@@ -1570,13 +1570,12 @@ void Sema::run() {
     // the value ending the body of a function with a result is returned
     if (f->ret->kind != Type::Void && f->body->tail) {
       if (Type* t = valueOf(f->body, f->ret)) {
-        same(tailLoc(f->body), t, f->ret);
-        Expr* te = tailExpr(f->body);
-        if (te && noCopy(f->ret) && !bad(t) && !isMoveVal(te))
-          copied(te->loc, f->ret);
-        if (te)
-          if (Var* lv = localAddr(te))
-            errorAt(te->loc, "address of local variable '%s' escapes function", S(lv->name));
+        Loc loc = tailLoc(f->body);
+        same(loc, t, f->ret);
+        if (noCopy(f->ret) && !bad(t) && !isMoveValStmt(f->body))
+          copied(loc, f->ret);
+        if (Var* lv = localAddrStmt(f->body))
+          errorAt(loc, "address of local variable '%s' escapes function", S(lv->name));
       }
     } else {
       stmt(f->body);

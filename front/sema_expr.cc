@@ -1000,6 +1000,24 @@ Var* Sema::rootVar(Expr* l) {
   return l->k == EK::Name ? l->var : nullptr;
 }
 
+bool Sema::isMoveValStmt(Stmt* s) {
+  if (!s)
+    return false;
+  switch (s->k) {
+  case SK::Expr: return isMoveVal(s->e);
+  case SK::Block: return s->tail && isMoveValStmt(s->body[s->body.n - 1]);
+  case SK::If:
+    return s->else_ && (terminates(s->then_) || isMoveValStmt(s->then_)) &&
+           (terminates(s->else_) || isMoveValStmt(s->else_));
+  case SK::Switch:
+    for (Case& c : s->cases)
+      if (!terminates(c.body) && !isMoveValStmt(c.body))
+        return false;
+    return true;
+  default: return false;
+  }
+}
+
 bool Sema::isMoveVal(Expr* e) {
   if (!e)
     return false;
@@ -1007,18 +1025,29 @@ bool Sema::isMoveVal(Expr* e) {
   case EK::Move:
   case EK::Ctor:
   case EK::Call: return true;
-  case EK::Block: return e->st && isMoveVal(tailExpr(e->st));
+  case EK::Block:
   case EK::If:
-    return e->st && e->st->else_ && (terminates(e->st->then_) || isMoveVal(tailExpr(e->st->then_))) &&
-           (terminates(e->st->else_) || isMoveVal(tailExpr(e->st->else_)));
-  case EK::Switch:
-    if (!e->st)
-      return false;
-    for (Case& c : e->st->cases)
-      if (!terminates(c.body) && !isMoveVal(tailExpr(c.body)))
-        return false;
-    return true;
+  case EK::Switch: return isMoveValStmt(e->st);
   default: return false;
+  }
+}
+
+Var* Sema::localAddrStmt(Stmt* s) {
+  if (!s)
+    return nullptr;
+  switch (s->k) {
+  case SK::Expr: return localAddr(s->e);
+  case SK::Block: return s->tail ? localAddrStmt(s->body[s->body.n - 1]) : nullptr;
+  case SK::If:
+    if (Var* v = localAddrStmt(s->then_))
+      return v;
+    return localAddrStmt(s->else_);
+  case SK::Switch:
+    for (Case& c : s->cases)
+      if (Var* v = localAddrStmt(c.body))
+        return v;
+    return nullptr;
+  default: return nullptr;
   }
 }
 
@@ -1067,20 +1096,9 @@ Var* Sema::localAddr(Expr* e) {
       if (Var* v = localAddr(a))
         return v;
     return nullptr;
-  case EK::Block: return e->st ? localAddr(tailExpr(e->st)) : nullptr;
+  case EK::Block:
   case EK::If:
-    if (!e->st)
-      return nullptr;
-    if (Var* v = localAddr(tailExpr(e->st->then_)))
-      return v;
-    return e->st->else_ ? localAddr(tailExpr(e->st->else_)) : nullptr;
-  case EK::Switch:
-    if (!e->st)
-      return nullptr;
-    for (Case& c : e->st->cases)
-      if (Var* v = localAddr(tailExpr(c.body)))
-        return v;
-    return nullptr;
+  case EK::Switch: return localAddrStmt(e->st);
   default: return nullptr;
   }
 }
@@ -1384,6 +1402,11 @@ void Sema::stmt(Stmt* s) {
         Expr* l = s->list[k];
         Type* lt = lvalue(l);
         assignable(l);
+        if (l->k != EK::Name) {
+          if (Var* v = rootVar(l))
+            if (moveState(v) != 0)
+              errorAt(l->loc, "use of moved variable '%s'", S(v->name));
+        }
         if (lt->kind == Type::Array) {
           errorAt(l->loc, "cannot assign whole arrays");
           lt = types.terr;
@@ -1418,6 +1441,11 @@ void Sema::stmt(Stmt* s) {
           continue;
         Type* lt = lvalue(l);
         assignable(l);
+        if (l->k != EK::Name) {
+          if (Var* v = rootVar(l))
+            if (moveState(v) != 0)
+              errorAt(l->loc, "use of moved variable '%s'", S(v->name));
+        }
         if (rt)
           same(l->loc, rt->params[k], lt);
         if (l->k == EK::Name && l->var && !l->var->global) {
@@ -1507,37 +1535,47 @@ void Sema::stmt(Stmt* s) {
     cond(s->e);
     u32 outerVars = fn->vars.n;
     Vec<u8> before = saveMoved();
-    loopBody(s, s->then_);
-    auto continuesLoop = [](auto& self, Stmt* st, Stmt* loop, bool inner) -> bool {
-      if (!st)
-        return false;
-      switch (st->k) {
-      case SK::Continue: return st->then_ ? st->then_ == loop : !inner;
-      case SK::Block:
-        for (Stmt* b : st->body)
-          if (self(self, b, loop, inner))
-            return true;
-        return false;
-      case SK::If: return self(self, st->then_, loop, inner) || self(self, st->else_, loop, inner);
-      case SK::Switch:
-        for (Case& c : st->cases)
-          if (self(self, c.body, loop, inner))
-            return true;
-        return false;
-      case SK::While: return self(self, st->then_, loop, true) || self(self, st->else_, loop, true);
-      default: return false;
+    LoopState ls;
+    ls.stmt = s;
+    loopBody(s, s->then_, &ls);
+    bool bodyFalls = !terminates(s->then_);
+    bool hasNext = false;
+    Vec<u8> nextIter;
+    if (bodyFalls)
+      joinMovedInto(nextIter, moved, hasNext);
+    if (ls.hasCont)
+      joinMovedInto(nextIter, ls.contMoved, hasNext);
+    if (s->else_) {
+      if (hasNext) {
+        restoreMoved(nextIter);
+        stmt(s->else_);
+        nextIter = saveMoved();
+      } else {
+        stmt(s->else_);
       }
-    };
-    if (!terminates(s->then_) || continuesLoop(continuesLoop, s->then_, s, false))
+    }
+    if (hasNext)
       for (u32 k = 0; k < outerVars; k++) {
         Var* v = fn->vars[k];
-        if ((k < before.n ? before[k] : 0) == 0 && moveState(v) != 0)
+        u8 st = k < nextIter.n ? nextIter[k] : 0;
+        if ((k < before.n ? before[k] : 0) == 0 && st != 0)
           errorAt(s->loc, "variable '%s' moved in loop", S(v->name));
       }
-    joinMoved(before);
+    restoreMoved(before);
+    if (hasNext)
+      joinMoved(nextIter);
+    if (ls.hasBreak)
+      joinMoved(ls.breakMoved);
     break;
   }
-  case SK::Inline: loopBody(s, nullptr); break;
+  case SK::Inline: {
+    LoopState ls;
+    ls.stmt = s;
+    loopBody(s, nullptr, &ls);
+    if (ls.hasBreak)
+      joinMoved(ls.breakMoved);
+    break;
+  }
   case SK::Switch: switchStmt(s); break;
   case SK::TypeSwitch: typeSwitch(s); break;
   case SK::Return:
@@ -1577,26 +1615,48 @@ void Sema::stmt(Stmt* s) {
     }
     break;
   case SK::Break:
-  case SK::Continue:
+  case SK::Continue: {
+    LoopState* target = nullptr;
     if (s->name) {
-      for (u32 k = loopStmts.n; k-- > 0;)
-        if (loopStmts[k]->name == s->name) {
-          s->then_ = loopStmts[k];
+      for (u32 k = breakStack.n; k-- > 0;)
+        if (breakStack[k]->stmt && breakStack[k]->stmt->name == s->name) {
+          target = breakStack[k];
+          s->then_ = target->stmt;
           break;
         }
-      if (!s->then_)
+      if (!target)
         errorAt(s->loc, "no enclosing loop is labelled '%s'", S(s->name));
-    } else if (s->k == SK::Break ? !breaks : !loops)
-      errorAt(s->loc, s->k == SK::Break ? "'break' outside of a loop or switch" : "'continue' outside of a loop");
+    } else if (s->k == SK::Break) {
+      if (!breaks)
+        errorAt(s->loc, "'break' outside of a loop or switch");
+      else if (breakStack.n)
+        target = breakStack.back();
+    } else {
+      if (!loops)
+        errorAt(s->loc, "'continue' outside of a loop");
+      else
+        for (u32 k = breakStack.n; k-- > 0;)
+          if (breakStack[k]->stmt) {
+            target = breakStack[k];
+            break;
+          }
+    }
+    if (target) {
+      if (s->k == SK::Break)
+        joinMovedInto(target->breakMoved, moved, target->hasBreak);
+      else
+        joinMovedInto(target->contMoved, moved, target->hasCont);
+    }
     break;
+  }
   case SK::Block: block(s, false, nullptr); break;
   // the deferred statement runs on leaving: no return, and no break or
   // continue past its own loops
   case SK::Defer: {
-    Vec<Stmt*> outer;
-    for (Stmt* l : loopStmts)
+    Vec<LoopState*> outer;
+    for (LoopState* l : breakStack)
       outer.push(l);
-    loopStmts.clear();
+    breakStack.clear();
     int lo = loops, br = breaks;
     loops = breaks = 0;
     deferDepth++;
@@ -1604,8 +1664,8 @@ void Sema::stmt(Stmt* s) {
     deferDepth--;
     loops = lo;
     breaks = br;
-    for (Stmt* l : outer)
-      loopStmts.push(l);
+    for (LoopState* l : outer)
+      breakStack.push(l);
     break;
   }
   // the overlay: a call of the runtime's __rv_throw(msg), which does not return
@@ -1687,23 +1747,21 @@ void Sema::lifetime(Stmt* s, Type* t) {
 }
 
 // a loop's body, its label distinct from those of the enclosing loops
-void Sema::loopBody(Stmt* loop, Stmt* body) {
+void Sema::loopBody(Stmt* loop, Stmt* body, LoopState* ls) {
   if (loop->name)
-    for (Stmt* o : loopStmts)
-      if (o->name == loop->name) {
+    for (LoopState* o : breakStack)
+      if (o->stmt && o->stmt->name == loop->name) {
         errorAt(loop->loc, "label '%s' is already used by an enclosing loop", S(loop->name));
-        noteAt(o->loc, "enclosing loop is here");
+        noteAt(o->stmt->loc, "enclosing loop is here");
       }
   loops++;
   breaks++;
-  loopStmts.push(loop);
+  breakStack.push(ls);
   if (body)
     stmt(body);
   for (Stmt* c : loop->k == SK::Inline ? loop->body : Slice<Stmt*>())
     stmt(c);
-  if (loop->else_)
-    stmt(loop->else_);
-  loopStmts.pop();
+  breakStack.pop();
   loops--;
   breaks--;
 }
@@ -1853,21 +1911,19 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
   if (!val) {
     Vec<u8> before = saveMoved(), joined;
     bool anyLive = false;
+    LoopState sw;
     breaks++;
+    breakStack.push(&sw);
     for (Case& c : s->cases) {
       restoreMoved(before);
       stmt(c.body);
-      if (!terminates(c.body) || breaksOut(c.body)) {
-        if (!anyLive) {
-          joined = saveMoved();
-          anyLive = true;
-        } else {
-          joinMoved(joined);
-          joined = saveMoved();
-        }
-      }
+      if (!terminates(c.body))
+        joinMovedInto(joined, moved, anyLive);
     }
+    breakStack.pop();
     breaks--;
+    if (sw.hasBreak)
+      joinMovedInto(joined, sw.breakMoved, anyLive);
     if (!s->exhaustive) {
       if (!anyLive)
         restoreMoved(before);

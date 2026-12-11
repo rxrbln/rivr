@@ -6,6 +6,9 @@
 // error: address of local variable 'x' escapes function
 // error: address of local variable 'x' escapes function
 // error: address of local variable 's' escapes function
+// error: address of local variable 'x' escapes function
+// error: address of local variable 'x' escapes function
+// error: address of local variable 'x' escapes function
 
 *i64 gp = null;
 
@@ -57,6 +60,26 @@ fn *i64 ret_ptr_field() {
     return &p.a;
 }
 
+fn *i64 ret_tail_if(bool c) {
+    i64 x = 7;
+    if (c) &x else null
+}
+
+fn *i64 ret_tail_switch(i64 k) {
+    i64 x = 8;
+    switch k {
+    case 0:
+        &x
+    default:
+        null
+    }
+}
+
+fn *i64 ret_nested_if(bool a, bool b) {
+    i64 x = 9;
+    return if (a) if (b) &x else null else null;
+}
+
 fn main() {
     ret_local();
     ret_elem();
@@ -67,4 +90,7 @@ fn main() {
     ret_move_alias();
     ret_ptr_idx();
     ret_ptr_field();
+    ret_tail_if(true);
+    ret_tail_switch(0);
+    ret_nested_if(true, true);
 }
