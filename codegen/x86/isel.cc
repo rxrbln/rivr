@@ -996,7 +996,23 @@ struct Sel : ISel {
     put(m);
   }
 
+  static bool sameOpnd(Inst* x, Inst* y) {
+    return x == y || (isC(x) && isC(y) && x->ty == y->ty && x->imm == y->imm);
+  }
   void divide(Inst* i, bool sign, bool rem) {
+    if (blkDone[i->id])
+      return;
+    // share one DIV/IDIV with a matching quotient/remainder later in the block
+    ::Op peerOp = sign ? (rem ? ::Op::DivS : ::Op::RemS) : (rem ? ::Op::DivU : ::Op::RemU);
+    Inst* peer = nullptr;
+    for (u32 p = at[i->id] + 1; p < i->bb->insts.n; p++) {
+      Inst* o = i->bb->insts[p];
+      if (!o->dead && o->op == peerOp && o->ty == i->ty && o->imm == i->imm && !blkDone[o->id] &&
+          sameOpnd(o->args[0], i->args[0]) && sameOpnd(o->args[1], i->args[1])) {
+        peer = o;
+        break;
+      }
+    }
     u32 ra = reg(i->args[0]), rb = reg(i->args[1]);
     bool w = i->imm == 32 && !m32;
     put(mMV(RAX, ra));
@@ -1009,9 +1025,15 @@ struct Sel : ISel {
     d.aux = w;
     put(d);
     put(mMV(v(i), rem ? RDX : RAX));
+    if (peer) {
+      blkDone[peer->id] = 1;
+      put(mMV(v(peer), rem ? RAX : RDX));
+    }
     // divl and idivl zero extend: a signed result read in full is sign extended
     if (w && sign && !(i->lowBits && i->lowBits <= 32))
       put(mRR(MOVSXDR, v(i), v(i)));
+    if (peer && w && sign && !(peer->lowBits && peer->lowBits <= 32))
+      put(mRR(MOVSXDR, v(peer), v(peer)));
   }
 
   void call(Inst* i) {

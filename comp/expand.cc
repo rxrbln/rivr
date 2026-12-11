@@ -36,8 +36,10 @@ using DivHelpers = const char* const[4];  // div, udiv, mod, umod
 struct Expander {
   IRModule& M;
   IRFunc* f;
-  Vec<Inst*> out;  // rebuilt instruction list of the current block
+  Vec<Inst*> out;   // rebuilt instruction list of the current block
+  Vec<Inst*> dead;  // replaced instructions removed after the block walk
   Block* cur = nullptr;
+  u32 curIdx = 0;
   Loc loc;
   u32 W;
 
@@ -663,6 +665,46 @@ struct Expander {
     return d < 0 ? w(Op::Neg, q) : q;
   }
 
+  static bool sameOpnd(Inst* x, Inst* y) {
+    return x == y || (x->op == Op::Const && y->op == Op::Const && x->ty == y->ty && x->imm == y->imm);
+  }
+  // remainder without FT_REM: a - (a / b) * b, sharing an existing Div of the
+  // same operands in the block (before or after i)
+  Inst* expandRem(Inst* i) {
+    Inst *a = i->args[0], *b = i->args[1];
+    Op divOp = i->op == Op::RemS ? Op::DivS : Op::DivU;
+    auto match = [&](Inst* x) {
+      return !x->dead && x->op == divOp && x->ty == i->ty && x->imm == i->imm && sameOpnd(x->args[0], a) &&
+             sameOpnd(x->args[1], b);
+    };
+    Inst* q = nullptr;
+    for (Inst* x : out)
+      if (match(x)) {
+        q = x;
+        q->lowBits = 0;
+        break;
+      }
+    if (!q) {
+      q = raw(divOp, a, b);
+      q->imm = i->imm;
+      for (u32 m = curIdx + 1; m < cur->insts.n; m++) {
+        Inst* x = cur->insts[m];
+        if (match(x)) {
+          replaceAllUses(x, q);
+          x->dead = true;
+          dead.push(x);
+        }
+      }
+    }
+    Inst* r = w(Op::Sub, a, w(Op::Mul, q, b));
+    if (i->imm == 32) {
+      Inst* ext = raw(i->op == Op::RemS ? Op::SExt : Op::ZExt, r, nullptr);
+      ext->imm = 32;
+      return ext;
+    }
+    return r;
+  }
+
   // the replacement of i, or null to keep it
   Inst* expand(Inst* i, Inst* next) {
     Inst* a = i->args.n ? i->args[0] : nullptr;
@@ -831,13 +873,19 @@ struct Expander {
     case Op::RemU:
       if (i->ty != IT_W)
         return nullptr;
-      return has(FT_DIV) ? divFast(i) : divide(i);
+      if (!has(FT_DIV))
+        return divide(i);
+      if (Inst* r = divFast(i))
+        return r;
+      if ((i->op == Op::RemS || i->op == Op::RemU) && !has(FT_REM) && has(FT_MUL))
+        return expandRem(i);
+      return nullptr;
     default: return nullptr;
     }
   }
 
   void run() {
-    Vec<Inst*> dead;
+    dead.clear();
     if (!has(FT_MISALIGNED))
       for (Block* b : f->blocks)
         for (Inst* i : b->insts)
@@ -848,6 +896,7 @@ struct Expander {
       out.clear();
       doubled.clear();
       for (u32 j = 0; j < b->insts.n; j++) {
+        curIdx = j;
         Inst* i = b->insts[j];
         if (i->dead)
           continue;
