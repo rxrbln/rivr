@@ -79,6 +79,7 @@ const u32 EXT_SSE3 = 1u << 15;
 const u32 EXT_F16C = 1u << 10;
 // scalar extensions beside the vector units: BMI1, BMI2 and LZCNT (ABM)
 const u32 EXT_BMI = 1u << 11, EXT_BMI2 = 1u << 12, EXT_LZCNT = 1u << 13, EXT_SCALAR = EXT_BMI | EXT_BMI2 | EXT_LZCNT;
+const u32 EXT_SSE42 = 1u << 16;
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
@@ -368,6 +369,7 @@ enum Op : u16 {
   SARX,
   RORX,
   LZCNT,
+  CRC32,  // SSE4.2: d, d, s; aux = byte width (1, 2, 4, 8)
   INC,
   DEC,  // d, d: d + 1, d - 1 (CF kept), aux = 1 for 32 bits
   // base, disp; MF_DATA: disp: aux the ModRM reg field, 8 + it for 0F 0D

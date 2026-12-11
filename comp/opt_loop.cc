@@ -3937,3 +3937,433 @@ bool Opt::countedLoops() {
   }
   return any;
 }
+
+// Recognize reflected CRC-32C (0x82f63b78) 8-bit loops into Op::Crc32c(1),
+// and widen simple byte loops of Op::Crc32c(1) into 8-byte Op::Crc32c(8) + tail.
+bool Opt::recognizeCrc32c() {
+  const u32 POLY = 0x82f63b78u;
+  auto stripExt = [](Inst* x) {
+    while ((x->op == Op::SExt || x->op == Op::ZExt) && x->imm == 32)
+      x = x->args[0];
+    return x;
+  };
+  auto stripZ32 = [](Inst* x) {
+    while (x->op == Op::ZExt && x->imm == 32)
+      x = x->args[0];
+    return x;
+  };
+  auto isPoly32 = [&](Inst* x) { return isC(x) && (u64)x->imm == (u64)POLY; };
+  auto isPolyLow = [&](Inst* x) { return isC(x) && (u32)x->imm == POLY; };
+
+  bool anyBit = false;
+  for (bool progress = true; progress;) {
+    progress = false;
+    dominators();
+    for (u32 bi = 1; bi < f->blocks.n; bi++) {
+      Block* H = f->blocks[bi];
+      if (!H->reachable || H->preds.n != 2)
+        continue;
+      bool d0 = dominates(H, H->preds[0]), d1 = dominates(H, H->preds[1]);
+      if (d0 == d1)
+        continue;
+      u32 lk = d0 ? 0 : 1, pk = 1 - lk;
+      Block* L = H->preds[lk];
+      Inst* t = H->term();
+      if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+        continue;
+      Vec<u8> in;
+      Vec<Block*> body;
+      irLoopBody(f, H, L, in, &body);
+      if (body.n > 6)
+        continue;
+      u32 bk = in[t->tgt[0]->id] ? 0 : 1;
+      Block *B = t->tgt[bk], *Exit = t->tgt[1 - bk];
+      if (!in[B->id] || in[Exit->id] || B == H)
+        continue;
+
+      bool pure = true;
+      for (Block* b : body) {
+        if (b != H)
+          for (Block* s : b->succs)
+            if (!in[s->id])
+              pure = false;
+        for (Inst* i : b->insts) {
+          if (i->dead || i == b->term() || i->op == Op::Phi || i->op == Op::DbgValue)
+            continue;
+          if (!isPure(i) || i->op == Op::Load || isVecTy(i->ty))
+            pure = false;
+        }
+      }
+      if (!pure)
+        continue;
+
+      Vec<Inst*> phis;
+      for (Inst* i : H->insts)
+        if (!i->dead && i->op == Op::Phi)
+          phis.push(i);
+      if (phis.n != 2)
+        continue;
+
+      auto isCount8 = [&](Inst* iv) {
+        if (!isC(iv->args[pk]))
+          return false;
+        i64 iv0 = iv->args[pk]->imm, step = 0;
+        Inst* nx = stripExt(iv->args[lk]);
+        if (nx->op == Op::Add && nx->args[0] == iv && isC(nx->args[1]))
+          step = nx->args[1]->imm;
+        else if (nx->op == Op::Sub && nx->args[0] == iv && isK(nx->args[1], 1))
+          step = -1;
+        else
+          return false;
+        Inst* c = t->args[0];
+        if (c->args.n != 2)
+          return false;
+        if (bk == 0 && step == 1 && c->args[0] == iv && isC(c->args[1])) {
+          i64 d = c->args[1]->imm - iv0;
+          return ((c->op == Op::LtS || c->op == Op::LtU || c->op == Op::Ne) && d == 8) ||
+                 ((c->op == Op::LeS || c->op == Op::LeU) && d == 7);
+        }
+        if (bk == 0 && step == -1) {
+          if (c->op == Op::Ne && c->args[0] == iv && isC(c->args[1]))
+            return iv0 - c->args[1]->imm == 8;
+          if ((c->op == Op::LtS || c->op == Op::LtU) && isC(c->args[0]) && c->args[1] == iv)
+            return iv0 - c->args[0]->imm == 8;
+        }
+        return false;
+      };
+
+      Inst* cPhi = nullptr;
+      if (isCount8(phis[0]))
+        cPhi = phis[1];
+      else if (isCount8(phis[1]))
+        cPhi = phis[0];
+      else
+        continue;
+
+      // only cPhi may escape the loop
+      bool escapes = false;
+      for (Block* b : body)
+        for (Inst* i : b->insts) {
+          if (i->dead || i == cPhi || i->op == Op::DbgValue)
+            continue;
+          for (Inst* u : i->users)
+            if (!u->dead && u->op != Op::DbgValue && !in[u->bb->id])
+              escapes = true;
+        }
+      if (escapes)
+        continue;
+
+      Inst *cIn = cPhi->args[pk], *cNext = stripZ32(cPhi->args[lk]);
+      if (width(cIn) > 32)
+        continue;
+
+      auto isShr1 = [&](Inst* x) {
+        x = stripZ32(x);
+        return x->op == Op::ShrL && stripZ32(x->args[0]) == cPhi && isK(x->args[1], 1);
+      };
+      auto isBit0 = [&](Inst* x, bool& inv) {
+        inv = false;
+        auto and1 = [&](Inst* y) {
+          return y->op == Op::And && ((y->args[0] == cPhi && isK(y->args[1], 1)) || (y->args[1] == cPhi && isK(y->args[0], 1)));
+        };
+        if (and1(x))
+          return true;
+        if (x->op == Op::Ne || x->op == Op::Eq) {
+          inv = x->op == Op::Eq;
+          return (and1(x->args[0]) && isK(x->args[1], 0)) || (and1(x->args[1]) && isK(x->args[0], 0));
+        }
+        return false;
+      };
+      auto isXorPoly = [&](Inst* x) {
+        x = stripZ32(x);
+        return x->op == Op::Xor && ((isShr1(x->args[0]) && isPoly32(x->args[1])) || (isShr1(x->args[1]) && isPoly32(x->args[0])));
+      };
+      // match a 2-way diamond phi from CondBr(bit0, T, F)
+      auto matchDiamond = [&](Inst* phi, Inst*& tVal, Inst*& fVal) {
+        if (phi->op != Op::Phi || phi->args.n != 2)
+          return false;
+        Block* J = phi->bb;
+        auto climb = [&](Block* p) { return p->preds.n == 1 && p->preds[0]->term() && p->preds[0]->term()->op == Op::CondBr ? p->preds[0] : p; };
+        Block *p0 = J->preds[0], *p1 = J->preds[1];
+        Block* brB = climb(p0);
+        if (brB != climb(p1))
+          return false;
+        Inst* bt = brB->term();
+        if (!bt || bt->op != Op::CondBr)
+          return false;
+        bool inv = false;
+        if (!isBit0(bt->args[0], inv))
+          return false;
+        bool p0True = (p0 == bt->tgt[0] || (p0->preds.n == 1 && p0->preds[0] == brB && bt->tgt[0] == p0));
+        bool p1True = (p1 == bt->tgt[0] || (p1->preds.n == 1 && p1->preds[0] == brB && bt->tgt[0] == p1));
+        if (p0True == p1True)
+          return false;
+        tVal = (p0True ^ inv) ? phi->args[0] : phi->args[1];
+        fVal = (p0True ^ inv) ? phi->args[1] : phi->args[0];
+        return true;
+      };
+
+      bool matched = false;
+      if (cNext->op == Op::Xor) {
+        for (u32 s = 0; s < 2 && !matched; s++) {
+          if (!isShr1(cNext->args[s]))
+            continue;
+          Inst* m = stripZ32(cNext->args[1 - s]);
+          bool inv = false;
+          if (m->op == Op::And && width(m) <= 32) {
+            for (u32 k = 0; k < 2; k++) {
+              if (!isPolyLow(m->args[k]))
+                continue;
+              Inst* neg = stripExt(m->args[1 - k]);
+              Inst* b0 = neg->op == Op::Neg ? neg->args[0] : (neg->op == Op::Sub && isK(neg->args[0], 0) ? neg->args[1] : nullptr);
+              if (b0 && isBit0(b0, inv) && !inv)
+                matched = true;
+            }
+          } else if (m->op == Op::Mul) {
+            for (u32 k = 0; k < 2; k++)
+              if (isPoly32(m->args[k]) && isBit0(m->args[1 - k], inv) && !inv)
+                matched = true;
+          } else if (m->op == Op::Select && isBit0(m->args[0], inv)) {
+            Inst *tv = inv ? m->args[2] : m->args[1], *fv = inv ? m->args[1] : m->args[2];
+            matched = isPoly32(tv) && isK(fv, 0);
+          } else {
+            Inst *tv = nullptr, *fv = nullptr;
+            if (matchDiamond(m, tv, fv))
+              matched = isPoly32(tv) && isK(fv, 0);
+          }
+        }
+      } else if (cNext->op == Op::Select) {
+        bool inv = false;
+        if (isBit0(cNext->args[0], inv)) {
+          Inst *tv = inv ? cNext->args[2] : cNext->args[1], *fv = inv ? cNext->args[1] : cNext->args[2];
+          matched = isXorPoly(tv) && isShr1(fv);
+        }
+      } else {
+        Inst *tv = nullptr, *fv = nullptr;
+        if (matchDiamond(cNext, tv, fv))
+          matched = isXorPoly(tv) && isShr1(fv);
+      }
+      if (!matched)
+        continue;
+
+      Inst *crcArg = cIn, *byteArg = nullptr;
+      if (cIn->op == Op::Xor && width(cIn->args[1]) <= 8) {
+        crcArg = cIn->args[0];
+        byteArg = cIn->args[1];
+      } else if (cIn->op == Op::Xor && width(cIn->args[0]) <= 8) {
+        crcArg = cIn->args[1];
+        byteArg = cIn->args[0];
+      } else {
+        byteArg = make(Op::Const, nullptr, nullptr, H, t->loc);
+        byteArg->imm = 0;
+        H->insts.insert(H->insts.n - 1, byteArg);
+      }
+      Inst* res = make(Op::Crc32c, crcArg, byteArg, H, t->loc);
+      res->size = 1;
+      H->insts.insert(H->insts.n - 1, res);
+
+      Vec<Inst*> outUsers;
+      for (Inst* u : cPhi->users)
+        if (!u->dead && !in[u->bb->id])
+          outUsers.push(u);
+      for (Inst* u : outUsers)
+        for (u32 k = 0; k < u->args.n; k++)
+          if (u->args[k] == cPhi)
+            setArg(u, k, res);
+
+      removeEdge(f, H, B);
+      removeUser(t->args[0], t);
+      t->args.clear();
+      t->op = Op::Br;
+      t->tgt[0] = Exit;
+      t->tgt[1] = nullptr;
+      t->aux = 0;
+      cutUnreachable(f);
+      anyBit = true;
+      progress = true;
+      break;
+    }
+  }
+
+  if (anyBit) {
+    irCleanup(f);
+    fixpoint();
+  }
+  if (lean() || M.wordBits != 64 || M.bigEndian || !(M.features & FT_MISALIGNED))
+    return anyBit;
+
+  bool anyWide = false;
+  dominators();
+  u32 nb0 = f->blocks.n;
+  for (u32 bi = 1; bi < nb0; bi++) {
+    Block* H = f->blocks[bi];
+    if (!H->reachable || H->rem || H->preds.n != 2)
+      continue;
+    bool d0 = dominates(H, H->preds[0]), d1 = dominates(H, H->preds[1]);
+    if (d0 == d1)
+      continue;
+    u32 lk = d0 ? 0 : 1, pk = 1 - lk;
+    Block *P = H->preds[pk], *B = H->preds[lk];
+    Inst* pt = P->term();
+    if (!pt || (pt->op != Op::Br && pt->op != Op::CondBr))
+      continue;
+    u32 phEdges = 0;
+    for (Block* s : P->succs)
+      phEdges += s == H;
+    if (phEdges != 1 || B == H || B->preds.n != 1 || B->preds[0] != H || B->succs.n != 1 || B->succs[0] != H)
+      continue;
+    Inst* t = H->term();
+    if (!t || t->op != Op::CondBr || t->tgt[0] != B || t->tgt[1] == B)
+      continue;
+    Inst* cond = t->args[0];
+    if ((cond->op != Op::LtU && cond->op != Op::LtS) || cond->imm != 0)
+      continue;
+
+    Vec<Inst*> phis;
+    bool hOk = true;
+    for (Inst* i : H->insts) {
+      if (i->dead || i == t || i == cond || i->op == Op::Const || i->op == Op::DbgValue)
+        continue;
+      if (i->op == Op::Phi)
+        phis.push(i);
+      else
+        hOk = false;
+    }
+    if (!hOk || phis.n != 2)
+      continue;
+
+    Inst *iPhi = nullptr, *cPhi = nullptr;
+    if (cond->args[0] == phis[0]) {
+      iPhi = phis[0];
+      cPhi = phis[1];
+    } else if (cond->args[0] == phis[1]) {
+      iPhi = phis[1];
+      cPhi = phis[0];
+    } else
+      continue;
+    Inst* n = cond->args[1];
+    if (n->bb == H || n->bb == B)
+      continue;
+
+    Inst *iNext = iPhi->args[lk], *cNext = cPhi->args[lk];
+    if (iNext->bb != B || iNext->op != Op::Add || iNext->args[0] != iPhi || !isK(iNext->args[1], 1))
+      continue;
+    if (cNext->bb != B || cNext->op != Op::Crc32c || cNext->size != 1 || cNext->args[0] != cPhi)
+      continue;
+    Inst* ld = cNext->args[1];
+    if (ld->bb != B || ld->op != Op::Load || ld->size != 1 || ld->sign || ld->vol)
+      continue;
+    Inst *addr = ld->args[0], *base = nullptr;
+    if (addr != iPhi) {
+      if (addr->bb != B || addr->op != Op::Add)
+        continue;
+      if (addr->args[0] == iPhi)
+        base = addr->args[1];
+      else if (addr->args[1] == iPhi)
+        base = addr->args[0];
+      else
+        continue;
+      if (base->bb == H || base->bb == B)
+        continue;
+    }
+
+    bool bOk = true;
+    for (Inst* i : B->insts) {
+      if (i->dead || i == B->term() || i->op == Op::DbgValue)
+        continue;
+      if (!isPure(i))
+        bOk = false;
+      for (Inst* u : i->users)
+        if (!u->dead && u->op != Op::DbgValue && u->bb != H && u->bb != B)
+          bOk = false;
+    }
+    if (!bOk)
+      continue;
+
+    Inst *i0 = iPhi->args[pk], *c0 = cPhi->args[pk];
+    Loc loc = cNext->loc;
+    Block* E8 = blockAfter(P);
+    Block* G8 = blockAfter(E8);
+    Block* H8 = blockAfter(G8);
+    Block* B8 = blockAfter(H8);
+
+    if (pt->tgt[0] == H)
+      pt->tgt[0] = E8;
+    if (pt->tgt[1] == H)
+      pt->tgt[1] = E8;
+    for (Block*& s : P->succs)
+      if (s == H)
+        s = E8;
+    E8->preds.push(P);
+    H->preds[pk] = E8;
+
+    Inst* enter = make(cond->op, i0, n, E8, loc);
+    Inst* ebr = make(Op::CondBr, enter, nullptr, E8, loc);
+    ebr->ty = IT_VOID;
+    ebr->tgt[0] = G8;
+    ebr->tgt[1] = H;
+    E8->insts.push(enter);
+    E8->insts.push(ebr);
+    E8->succs.push(G8);
+    E8->succs.push(H);
+
+    G8->preds.push(E8);
+    Inst* avail = make(Op::Sub, n, i0, G8, loc);
+    Inst* m8 = make(Op::Const, nullptr, nullptr, G8, loc);
+    m8->imm = -8;
+    Inst* bytes8 = make(Op::And, avail, m8, G8, loc);
+    Inst* end8 = make(Op::Add, i0, bytes8, G8, loc);
+    Inst* gbr = make(Op::Br, nullptr, nullptr, G8, loc);
+    gbr->ty = IT_VOID;
+    gbr->tgt[0] = H8;
+    for (Inst* x : {avail, m8, bytes8, end8, gbr})
+      G8->insts.push(x);
+    G8->succs.push(H8);
+
+    H8->preds.push(G8);
+    H8->preds.push(B8);
+    Inst* i8 = make(Op::Phi, i0, nullptr, H8, loc);
+    Inst* c8 = make(Op::Phi, c0, nullptr, H8, loc);
+    Inst* cond8 = make(Op::Ne, i8, end8, H8, loc);
+    Inst* hbr = make(Op::CondBr, cond8, nullptr, H8, loc);
+    hbr->ty = IT_VOID;
+    hbr->tgt[0] = B8;
+    hbr->tgt[1] = H;
+    for (Inst* x : {i8, c8, cond8, hbr})
+      H8->insts.push(x);
+    H8->succs.push(B8);
+    H8->succs.push(H);
+
+    B8->preds.push(H8);
+    Inst* addr8 = base ? make(Op::Add, base, i8, B8, loc) : i8;
+    if (base)
+      B8->insts.push(addr8);
+    Inst* val8 = make(Op::Load, addr8, nullptr, B8, loc);
+    val8->size = 8;
+    val8->tc = TC_ANY;
+    Inst* c8n = make(Op::Crc32c, c8, val8, B8, loc);
+    c8n->size = 8;
+    Inst* k8 = make(Op::Const, nullptr, nullptr, B8, loc);
+    k8->imm = 8;
+    Inst* i8n = make(Op::Add, i8, k8, B8, loc);
+    Inst* bbr = make(Op::Br, nullptr, nullptr, B8, loc);
+    bbr->ty = IT_VOID;
+    bbr->tgt[0] = H8;
+    for (Inst* x : {val8, c8n, k8, i8n, bbr})
+      B8->insts.push(x);
+    B8->succs.push(H8);
+
+    addArg(i8, i8n);
+    addArg(c8, c8n);
+    H->preds.push(H8);
+    addArg(iPhi, i8);
+    addArg(cPhi, c8);
+    H->rem = true;
+    B->rem = true;
+    f->cfgEpoch++;
+    irEpoch++;
+    anyWide = true;
+    dominators();
+  }
+  return anyBit || anyWide;
+}

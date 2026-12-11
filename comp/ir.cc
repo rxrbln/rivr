@@ -28,6 +28,7 @@ static const char* opNames[] = {
     "not",
     "bswap",
     "clz",
+    "crc32c",
     "uaddsat",
     "abs",
     "smin",
@@ -149,6 +150,7 @@ const char* featureName(u64 bit) {
   case FT_MINMAX: return "minmax";
   case FT_FDIV: return "fdiv";
   case FT_REM: return "rem";
+  case FT_CRC32C: return "crc32c";
   default: return "?";
   }
 }
@@ -764,6 +766,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           break;
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
+        case Op::Crc32c: fprintf(out, "%u", i->size * 8); break;
         case Op::Call:
         case Op::Func: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;
         case Op::Asm:

@@ -1,0 +1,95 @@
+// exit: 42
+// CRC-32C (Castagnoli, 0x82f63b78) bit-by-bit loops recognized into hardware
+// crc32b/crc32q on x86-64 SSE4.2 (x86-64-v2 and up)
+// ir-target: x86-64
+// ir-flags: --cpu x86-64-v2
+// ir: crc32c64
+// ir: crc32c8
+// asm: crc32
+
+pub fn u32 crc32c_if(u32 crc, *u8 p, usize n) {
+    u32 c = ~crc;
+    for (usize i = 0; i < n; i += 1) {
+        c ^= p[i] as u32;
+        for (i32 b = 0; b < 8; b += 1)
+            c = (c >> 1) ^ (if ((c & 1) != 0) 0x82f63b78 else 0);
+    }
+    ~c
+}
+
+pub fn u32 crc32c_mask(u32 crc, *u8 p, usize n) {
+    u32 c = ~crc;
+    for (usize i = 0; i < n; i += 1) {
+        c ^= p[i] as u32;
+        for (i32 b = 0; b < 8; b += 1)
+            c = (c >> 1) ^ ((0 - (c & 1)) & 0x82f63b78);
+    }
+    ~c
+}
+
+pub fn u32 crc32c_br(u32 crc, *u8 p, usize n) {
+    u32 c = ~crc;
+    for (usize i = 0; i < n; i += 1) {
+        c ^= p[i] as u32;
+        for (i32 b = 0; b < 8; b += 1) {
+            if ((c & 1) != 0)
+                c = (c >> 1) ^ 0x82f63b78;
+            else
+                c >>= 1;
+        }
+    }
+    ~c
+}
+
+// Reference implementation (volatile prevents optimization to crc32c)
+fn u32 crc32c_ref(u32 crc, *u8 p, usize n) {
+    volatile u32 poly = 0x82f63b78;
+    u32 c = ~crc;
+    for (usize i = 0; i < n; i += 1) {
+        c ^= p[i] as u32;
+        for (i32 b = 0; b < 8; b += 1) {
+            if ((c & 1) != 0)
+                c = (c >> 1) ^ poly;
+            else
+                c >>= 1;
+        }
+    }
+    ~c
+}
+
+fn isize main() {
+    *u8 s1 = "123456789";
+    *u8 s2 = "The quick brown fox jumps over the lazy dog";
+    if (crc32c_if(0, s1, 0) != 0)
+        return 1;
+    if (crc32c_mask(0, s1, 0) != 0)
+        return 2;
+    if (crc32c_br(0, s1, 0) != 0)
+        return 3;
+    if (crc32c_if(0, s1, 9) != 0xe3069283)
+        return 4;
+    if (crc32c_mask(0, s1, 9) != 0xe3069283)
+        return 5;
+    if (crc32c_br(0, s1, 9) != 0xe3069283)
+        return 6;
+    if (crc32c_if(0, s2, 43) != 0x22620404)
+        return 7;
+    if (crc32c_mask(0, s2, 43) != 0x22620404)
+        return 8;
+    if (crc32c_br(0, s2, 43) != 0x22620404)
+        return 9;
+
+    [100]u8 buf;
+    for (usize i = 0; i < 100; i += 1)
+        buf[i] = ((i * 37 + 13) & 0xff) as u8;
+    for (usize len = 0; len <= 100; len += 1) {
+        u32 ref = crc32c_ref(0x12345678, &buf[0], len);
+        if (crc32c_if(0x12345678, &buf[0], len) != ref)
+            return 10;
+        if (crc32c_mask(0x12345678, &buf[0], len) != ref)
+            return 11;
+        if (crc32c_br(0x12345678, &buf[0], len) != ref)
+            return 12;
+    }
+    42
+}

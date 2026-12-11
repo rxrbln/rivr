@@ -1017,7 +1017,7 @@ static const CpuModel models[] = {
     {"atom", "x86-64 x86-64-macos", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
     {"bulldozer", "i386", "cmov,sse2,sse3,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"bulldozer", "x86-64 x86-64-macos", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
-    {"x86-64-v2", "x86-64 x86-64-macos", "sse4.1", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"x86-64-v2", "x86-64 x86-64-macos", "sse4.2", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"x86-64-v3", "x86-64 x86-64-macos", "avx2,f16c,bmi,bmi2,lzcnt", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"x86-64-v4", "x86-64 x86-64-macos", "avx512,bmi,bmi2,lzcnt", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},

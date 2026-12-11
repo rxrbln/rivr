@@ -66,6 +66,7 @@ struct Opt {
       return cap(n < (u32)x->imm ? n : (u32)x->imm);
     }
     case Op::Abs: return arg(0);
+    case Op::Crc32c: return 32;
     case Op::UMin: {
       u32 a = arg(0), b = arg(1);
       return a < b ? a : b;
@@ -694,6 +695,7 @@ struct Opt {
   bool memoryAt(KnownMem& km);
   bool unroll(Block* H);
   bool unrollLoops();
+  bool recognizeCrc32c();
   bool rotate(Block* H);
   Block* splitEdge(Block* S, u32 k);
   void splitCritical();

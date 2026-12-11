@@ -267,6 +267,7 @@ static const char* names[] = {
     "sarx",
     "rorx",
     "lzcnt",
+    "crc32",
     "inc",
     "dec",
     "prefetch",
@@ -575,6 +576,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = w32 ? OC_MUL : OC_MUL64;
     s.defs.push(FLAGS);
     break;
+  case CRC32: s.cls = OC_MUL; break;
   case IDIV:
   case DIV:
     s.cls = w32 ? OC_DIV : OC_DIV64;
@@ -1096,14 +1098,14 @@ bool X86::enableExt64(std::string_view name) {
   }
   // SSSE3's pshufb permutes the bytes of each 128-bit block (AVX-512:
   // no stores of partial blocks)
-  if (name == "all" || name == "avx512" || name == "avx2" || name == "ssse3" || name == "sse4.1" || name == "avx") {
+  if (name == "all" || name == "avx512" || name == "avx2" || name == "ssse3" || name == "sse4.1" || name == "sse4.2" || name == "avx") {
     vec.perm = 16;
     vec.permPart = name != "all" && name != "avx512";
     vec.permMem = name != "all" && name != "avx512";
   }
-  if (name == "ssse3" || name == "sse4.1" || name == "avx") {
+  if (name == "ssse3" || name == "sse4.1" || name == "sse4.2" || name == "avx") {
     // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
-    ext = (ext & (EXT_SCALAR | EXT_SSSE3 | EXT_SSE41 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
+    ext = (ext & (EXT_SCALAR | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "sse4.2" || name == "avx" ? (u32)EXT_SSE42 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] |= VC_ABS;
     if (ext & EXT_SSE41) {
@@ -1112,14 +1114,16 @@ bool X86::enableExt64(std::string_view name) {
       vec.caps[1] |= VC_UMIN;
       vec.caps[2] |= VC_SMIN | VC_UMIN;
     }
+    if (ext & EXT_SSE42)
+      features |= FT_CRC32C;
     return true;
   }
   // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
   // native 32 and 64-bit rotates, 64-bit multiplication and arithmetic
   // shift, lane compares into k2
   if (name == "all" || name == "avx512") {
-    features |= FT_FMA | FT_FROUND;
-    ext = (ext & EXT_SCALAR) | EXT_AVX512;
+    features |= FT_FMA | FT_FROUND | FT_CRC32C;
+    ext = (ext & EXT_SCALAR) | EXT_AVX512 | EXT_SSE42;
     vec.bytes = 64;
     vec.partial = true;
     vec.slp = true;
@@ -1133,8 +1137,8 @@ bool X86::enableExt64(std::string_view name) {
   }
   if (name == "avx2") {
     // FMA3 came with AVX2 (Haswell, Excavator)
-    features |= FT_FMA | FT_FROUND;
-    ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
+    features |= FT_FMA | FT_FROUND | FT_CRC32C;
+    ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE42 | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
     vec.regs = 16;
     for (u32 k = 0; k < 3; k++)
@@ -1147,7 +1151,7 @@ bool X86::enableExt64(std::string_view name) {
   if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
     ext = (ext & EXT_SCALAR) | (name == "mmx" ? EXT_MMX : name == "3dnow" ? EXT_3DNOW
                                                                           : EXT_3DNOW | EXT_3DNOWEXT);
-    features &= ~FT_FROUND;
+    features &= ~(FT_FROUND | FT_CRC32C);
     vec.bytes = 8;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
@@ -2732,6 +2736,16 @@ struct X64Emitter : Emitter {
       break;
     // F3 0F BD /r
     case LZCNT: rr(0xF3, !m.aux, {0x0F, 0xBD}, r0, r1); break;
+    // SSE4.2 CRC32 (Intel SDM vol. 2A): F2 [REX] 0F 38 F0/F1 /r
+    case CRC32:
+      if (m.aux == 1)
+        rr(0xF2, false, {0x0F, 0x38, 0xF0}, r0, r2, true);
+      else {
+        if (m.aux == 2)
+          b8(0x66);
+        rr(0xF2, m.aux == 8, {0x0F, 0x38, 0xF1}, r0, r2);
+      }
+      break;
     // VEX.L0.F2.0F.W1 92: kmovq k1, r64
     case KMOVK1:
       b8(0xC4);

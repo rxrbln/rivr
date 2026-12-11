@@ -3418,6 +3418,14 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::Crc32c: {
+      u32 ra = reg(a), rb = reg(b);
+      put(mMV(v(i), ra));
+      MInst m = m2(CRC32, v(i), rb);
+      m.aux = i->size;
+      put(m);
+      break;
+    }
     case ::Op::Bswap: {
       // 16 bits: the swapped word shifted down
       put(mMV(v(i), reg(a)));
