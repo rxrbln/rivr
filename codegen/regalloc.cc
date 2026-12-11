@@ -811,12 +811,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     if (live[x].r.n)
       order.push(x);
   msort(order, [&](u32 a, u32 b) { return live[a].start() < live[b].start(); });
-  Vec<i32> assign, spill, callSlot;
+  Vec<i32> assign, spill;
   Vec<u8> callSplit;
   Vec<double> effWeight;
   assign.resize(nv);
   spill.resize(nv);
-  callSlot.resize(nv);
   callSplit.resize(nv);
   effWeight.resize(nv);
   // RegInfo::scratchFree: a class's scratch registers are allocated too,
@@ -876,7 +875,6 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         inOrd[c].set(r);
     assign.fill(-1);
     spill.fill(-1);
-    callSlot.fill(-1);
     callSplit.fill(0);
     for (u32 x = 0; x < nv; x++)
       effWeight[x] = weight[x];
@@ -1202,7 +1200,6 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
                     if (assign[y] == csBest) {
                       assign[y] = -1;
                       callSplit[y] = 0;
-                      callSlot[y] = -1;
                       spillTo(y);
                       active[k] = active.back();
                       active.pop();
@@ -1214,7 +1211,6 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
                     if (assign[y] == csBest && ix.intersect(live[y]) != NONE) {
                       assign[y] = -1;
                       callSplit[y] = 0;
-                      callSlot[y] = -1;
                       spillTo(y);
                       inactive[k] = inactive.back();
                       inactive.pop();
@@ -1236,10 +1232,6 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           if (needSplit) {
             callSplit[x] = 1;
             effWeight[x] = csNetWeight;
-            if (!remat[x]) {
-              f.slots.push(MSlot{T.spillSize(c), T.spillAlign(c), 0});
-              callSlot[x] = (i32)f.slots.n - 1;
-            }
           }
           pick = csPick;
         } else {
@@ -1248,7 +1240,6 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             if (assign[y] == best) {
               assign[y] = -1;
               callSplit[y] = 0;
-              callSlot[y] = -1;
               spillTo(y);
               active[k] = active.back();
               active.pop();
@@ -1260,7 +1251,6 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             if (assign[y] == best && ix.intersect(live[y]) != NONE) {
               assign[y] = -1;
               callSplit[y] = 0;
-              callSlot[y] = -1;
               spillTo(y);
               inactive[k] = inactive.back();
               inactive.pop();
@@ -1468,9 +1458,20 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   Vec<i32> emergency;  // the slots of registers borrowed for spilled uses
   Vec<u32> impUses, impDefs;
   Vec<u32> splitVregs, liveSplits;
+  Vec<i32> callSlot;
   for (u32 x = 0; x < nv; x++)
-    if (callSplit[x] && assign[x] >= 0)
+    if (callSplit[x] && assign[x] >= 0) {
+      if (!callSlot.n) {
+        callSlot.resize(nv);
+        callSlot.fill(-1);
+      }
+      if (!remat[x]) {
+        u8 c = f.vclass[x];
+        f.slots.push(MSlot{T.spillSize(c), T.spillAlign(c), 0});
+        callSlot[x] = (i32)f.slots.n - 1;
+      }
       splitVregs.push(x);
+    }
   u32 csIdx = 0;
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];

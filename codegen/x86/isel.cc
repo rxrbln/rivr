@@ -421,9 +421,11 @@ struct Sel : ISel {
         laCache.clear();
       }
       u16 op = i->op == ::Op::Func ? P_LAF : P_LA;
-      for (const LaEntry& e : laCache)
-        if (e.op == op && e.sym == (u32)i->imm)
-          return e.vreg;
+      bool here = op == P_LAF && (u32)i->imm == FUNC_HERE;
+      if (!here)
+        for (const LaEntry& e : laCache)
+          if (e.op == op && e.sym == (u32)i->imm)
+            return e.vreg;
       u32 t = newV();
       MInst m;
       m.op = op;
@@ -435,7 +437,8 @@ struct Sel : ISel {
         m.r[1] = pcb;
       }
       put(m);
-      laCache.push(LaEntry{op, (u32)i->imm, t});
+      if (!here)
+        laCache.push(LaEntry{op, (u32)i->imm, t});
       return t;
     }
     default: return v(i);

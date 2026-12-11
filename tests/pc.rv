@@ -1,0 +1,22 @@
+// exit: 0
+// distinct program_counter() reads in the same basic block must not be merged
+
+usize g_p1, g_p2;
+
+fn record_pcs() {
+    g_p1 = program_counter();
+    g_p2 = program_counter();
+}
+
+fn () g_rec = record_pcs;
+
+fn isize main() {
+    g_rec();
+    if (g_p1 == 0 || g_p2 == 0)
+        return 1;
+    if (g_p1 == g_p2)
+        return 2;
+    if (g_p2 <= g_p1)
+        return 3;
+    0
+}

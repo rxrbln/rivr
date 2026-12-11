@@ -129,14 +129,17 @@ struct Sel : ISel {
     case ::Op::Global:
     case ::Op::Func: {
       u8 kind = i->op == ::Op::Func;
-      if (u32 r = cached(kind, (u32)i->imm, 0))
-        return r;
+      bool here = kind && (u32)i->imm == FUNC_HERE;
+      if (!here)
+        if (u32 r = cached(kind, (u32)i->imm, 0))
+          return r;
       MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
       m.nd = 1;
       m.r[0] = newV();
       m.sym = (u32)i->imm;
       put(m);
-      remember(kind, (u32)i->imm, 0, m.r[0]);
+      if (!here)
+        remember(kind, (u32)i->imm, 0, m.r[0]);
       return m.r[0];
     }
     default: return v(i);
