@@ -127,7 +127,8 @@ struct Abi {
     for (u32 k = 0; k < n; k++)
       p.pieces.push(piece(floatTy(s), (u8)s, false, k * s));
   }
-  static u8 floatTy(u32 size) { return size == 4 ? (u8)IT_F32 : (u8)IT_F64; }
+  static u8 floatTy(u32 size) { return size == 2 ? (u8)IT_F16 : size == 4 ? (u8)IT_F32
+                                                                          : (u8)IT_F64; }
   // the memory image as words, the last one partial
   void imageWords(const AbiArg& a, AbiPart& p) {
     u32 n = words(a.size);
@@ -727,7 +728,9 @@ struct Abi {
   }
   void scalar(u8 ty, AbiPart& p) {
     bool fp = isFloatTy(ty);
-    AbiPiece x = piece(ty, ty == IT_F32 ? 4 : 8, false, 0);
+    AbiPiece x = piece(ty, ty == IT_F16 ? 2 : ty == IT_F32 ? 4
+                                                           : 8,
+                       false, 0);
     switch (M.cc) {
     case CC_LP64D:
       // floats past the float registers take integer registers
@@ -1137,7 +1140,9 @@ struct Abi {
         }
       }
     } else if (ret.ty != IT_VOID) {
-      sig.ret.pieces.push(piece(ret.ty, ret.ty == IT_F32 ? 4 : 8, false, 0));
+      sig.ret.pieces.push(piece(ret.ty, ret.ty == IT_F16 ? 2 : ret.ty == IT_F32 ? 4
+                                                                                : 8,
+                                false, 0));
     }
     for (const AbiArg& a : params) {
       AbiPart& p = sig.params.add();

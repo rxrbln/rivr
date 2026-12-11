@@ -3578,11 +3578,12 @@ struct EarlyExit : VecBase {
   bool cmpFits(Inst* x) {
     if (x->args[0]->ty != IT_W || x->args[1]->ty != IT_W)
       return false;
-    bool uns = x->op == Op::LtU || x->op == Op::LeU;
-    u32 bits = 8 * S;
-    if (x->imm == 32 && !(fitsBits(x->args[0], 32, !uns) && fitsBits(x->args[1], 32, !uns)))
+    bool uns = x->op == Op::LtU || x->op == Op::LeU, eq = x->op == Op::Eq || x->op == Op::Ne;
+    auto both = [&](u32 bits, bool sign) { return fitsBits(x->args[0], bits, sign) && fitsBits(x->args[1], bits, sign); };
+    if (x->imm == 32 && !(eq ? both(32, false) || both(32, true) : both(32, !uns)))
       return false;
-    return fitsBits(x->args[0], bits, !uns) && fitsBits(x->args[1], bits, !uns);
+    u32 bits = 8 * S;
+    return eq ? both(bits, false) || both(bits, true) : both(bits, !uns);
   }
   bool laneOp(Inst* x) {
     u32 c = caps();
@@ -3595,7 +3596,7 @@ struct EarlyExit : VecBase {
     case Op::Xor:
     case Op::Not: return x->ty == IT_W && (c & VC_LOGIC);
     case Op::Eq:
-    case Op::Ne: return (c & VC_CMP) && (c & VC_LOGIC);
+    case Op::Ne: return cmpFits(x) && (c & VC_CMP) && (c & VC_LOGIC);
     case Op::LtS:
     case Op::LeS:
     case Op::LtU:

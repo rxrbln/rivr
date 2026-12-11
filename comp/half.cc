@@ -124,6 +124,7 @@ struct Half {
         return nullptr;
       Inst* x = mk(i->op, to ? (u8)IT_F32 : i->ty, to ? a : wide(a));
       x->sign = i->sign;
+      x->imm = i->imm;
       return to ? narrow(x) : x;
     }
     case Op::FConv:

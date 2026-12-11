@@ -3062,11 +3062,19 @@ bool Opt::narrowDivisions() {
       Inst *a = i->args[0], *b = i->args[1];
       bool s = i->op == Op::DivS || i->op == Op::RemS;
       // signed division of zero extended values is unsigned
-      if (s && !(extendedFrom(a, 32, true) && extendedFrom(b, 32, true))) {
-        if (!extendedFrom(a, 32, false) || !extendedFrom(b, 32, false))
+      if (s) {
+        if (extendedFrom(a, 32, false) && extendedFrom(b, 32, false)) {
+          i->op = i->op == Op::DivS ? Op::DivU : Op::RemU;
+        } else if (extendedFrom(a, 32, true) && extendedFrom(b, 32, true)) {
+          // 32-bit signed divide traps/wraps on INT32_MIN / -1, defined in 64-bit
+          bool safeA = (isC(a) && a->imm != INT32_MIN) || extendedFrom(a, 31, true) || extendedFrom(a, 32, false);
+          bool safeB = (isC(b) && b->imm != -1) || extendedFrom(b, 32, false);
+          if (!safeA && !safeB)
+            continue;
+        } else {
           continue;
-        i->op = i->op == Op::DivS ? Op::DivU : Op::RemU;
-      } else if (!s && !(extendedFrom(a, 32, false) && extendedFrom(b, 32, false))) {
+        }
+      } else if (!(extendedFrom(a, 32, false) && extendedFrom(b, 32, false))) {
         continue;
       }
       i->imm = 32;

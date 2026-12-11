@@ -1,0 +1,73 @@
+// regression tests for middle-end bugs:
+// - 64-bit INT32_MIN / -1 must not narrow to trapping 32-bit signed divide
+// - early-exit vectorization must not truncate out-of-range Eq/Ne constants
+// - guarded runtime unrolling with step > 1 near bound limits
+// - non-contiguous array ref replacement (a[i] and a[i - 2])
+
+fn i64 div64(i32 a, i32 b) {
+    (a as i64) / (b as i64)
+}
+
+fn i64 rem64(i32 a, i32 b) {
+    (a as i64) % (b as i64)
+}
+
+fn isize find256(*u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        if ((p[i] as i64) == 256)
+            return i;
+    -1
+}
+
+fn isize findU8(*u8 p, isize n, i64 target) {
+    for (isize i = 0; i < n; i += 1)
+        if ((p[i] as i64) == target)
+            return i;
+    -1
+}
+
+fn i64 sumStep2(*i64 a, isize n) {
+    i64 s = 0;
+    if (n > 0)
+        for (isize i = 0; i < n; i += 2)
+            s += a[i];
+    s
+}
+
+fn usize countNearMax(usize start, usize limit) {
+    usize c = 0;
+    if (start < limit)
+        for (usize i = start; i < limit; i += 2)
+            c += 1;
+    c
+}
+
+fn i64 sumGap2(*i64 a, isize n) {
+    i64 s = 0;
+    for (isize i = 2; i < n; i += 1)
+        s += a[i] + a[i - 2];
+    s
+}
+
+fn main() {
+    i32 mn = -2147483647 - 1;
+    i32 neg1 = -1;
+    printf("%d %d\n", div64(mn, neg1), rem64(mn, neg1));
+
+    [64]u8 buf;
+    for (isize i = 0; i < 64; i += 1)
+        buf[i] = 0;
+    buf[37] = 42;
+    printf("%d %d %d\n", find256(&buf[0], 64) as i64, findU8(&buf[0], 64, 256) as i64,
+        findU8(&buf[0], 64, 42) as i64);
+
+    [20]i64 arr;
+    for (isize i = 0; i < 20; i += 1)
+        arr[i] = (i + 1) as i64;
+    printf("%d %d\n", sumStep2(&arr[0], 17), sumStep2(&arr[0], 18));
+
+    usize maxu = ~(0 as usize);
+    printf("%d\n", countNearMax(maxu - 4, maxu) as i64);
+
+    printf("%d %d\n", sumGap2(&arr[0], 3), sumGap2(&arr[0], 10));
+}

@@ -192,11 +192,23 @@ struct Unroller {
         return false;
     return true;
   }
+  // i + step cannot wrap while i < n
+  bool noWrap() {
+    if (step == 1)
+      return true;
+    if (n->op != Op::Const)
+      return false;
+    u64 mask = M.wordBits >= 64 ? ~0ull : (1ull << M.wordBits) - 1;
+    if (lt == Op::LtU)
+      return ((u64)n->imm & mask) <= mask - (u64)(step - 1);
+    i64 maxS = (i64)(mask >> 1);
+    return n->imm <= maxS - (step - 1);
+  }
   // exact trip count when both bounds are constants and i0 < n, else 0
   u64 constTrips() {
     Inst* i0 = iv->args[pk];
     i64 ok = 0;
-    if (i0->op != Op::Const || n->op != Op::Const || !foldBinary(lt, IT_W, i0->imm, n->imm, M.wordBits, ok) || !ok)
+    if (i0->op != Op::Const || n->op != Op::Const || !foldBinary(lt, IT_W, i0->imm, n->imm, M.wordBits, ok) || !ok || !noWrap())
       return 0;
     u64 mask = M.wordBits >= 64 ? ~0ull : (1ull << M.wordBits) - 1;
     u64 d = ((u64)n->imm - (u64)i0->imm) & mask;
@@ -314,7 +326,7 @@ struct Unroller {
 
   void transform(u32 K) {
     loc = L->term()->loc;
-    grd = guarded(iv->args[pk]);
+    grd = guarded(iv->args[pk]) && noWrap();
     // constants move to P: shared by the copies, no exit phis (operands
     // such as a vector length stay constants)
     for (Block* b : body)

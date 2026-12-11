@@ -3062,7 +3062,19 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
             dm = std::max(dm, dist[q]);
             n++;
           }
-        if (!dm)
+        if (!dm || dm > (i64)budget[isFloatTy(ty)])
+          continue;
+        // every preloaded distance 1..dm must be accessed on iteration 0, or
+        // lie strictly within one 4 KiB page of the iteration-0 endpoints
+        bool contig = true;
+        for (i64 d = 1; d <= dm && contig; d++) {
+          bool hit = false;
+          for (u32 q = 0; q < ch.n && !hit; q++)
+            hit = gen[q] == g && dist[q] == d;
+          contig = hit;
+        }
+        i64 amc = mc < 0 ? -mc : mc;
+        if (!contig && (dm * amc >= 4096 || (!tl->aux && amc % tl->size)))
           continue;
         auto better = [&](u32 o) {
           i64 dn = 0, nn = 0;

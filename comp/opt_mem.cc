@@ -601,12 +601,14 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
             bool onTrue = t->tgt[0]->preds.n == 1 && dominates(t->tgt[0], at);
             bool onFalse = !onTrue && t->tgt[1]->preds.n == 1 && dominates(t->tgt[1], at);
             Inst* c = t->args[0];
-            if (onTrue && ((c->op == Op::LtS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 0) ||
-                           (c->op == Op::LeS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 1)))
-              pos = true;
-            else if (onFalse && ((c->op == Op::LeS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 0) ||
-                                 (c->op == Op::LtS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 1)))
-              pos = true;
+            if (!c->imm) {
+              if (onTrue && ((c->op == Op::LtS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 0) ||
+                             (c->op == Op::LeS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 1)))
+                pos = true;
+              else if (onFalse && ((c->op == Op::LeS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 0) ||
+                                   (c->op == Op::LtS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 1)))
+                pos = true;
+            }
           }
           cur = p;
         }
@@ -1457,7 +1459,7 @@ u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
     Inst* a = base;
     if (off) {
       Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
-      c->imm = off;
+      c->imm = canonW(off, M.wordBits);
       a = insertAt(b, at++, Op::Add, IT_W, run.back()->loc);
       addArg(a, base);
       addArg(a, c);

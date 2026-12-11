@@ -27,6 +27,7 @@ struct Legalizer {
   u8 WT, HT;        // the type split, and the type of its halves
   u32 H, lgH;       // bits of a half, log2
   Vec<Pair> parts;  // by instruction id
+  Vec<i64> resIdx;  // new CallRes slot index by instruction id
   Vec<Inst*> out;   // rebuilt instruction list of the current block
   Block* cur = nullptr;
   Loc loc;  // of the instruction being expanded
@@ -351,6 +352,8 @@ struct Legalizer {
   bool usesWide(Inst* i) {
     if (i->ty == WT)
       return true;
+    if (i->op == Op::CallRes && i->id < resIdx.n && resIdx[i->id] != i->imm)
+      return true;
     for (Inst* a : i->args)
       if (a->ty == WT)
         return true;
@@ -380,10 +383,16 @@ struct Legalizer {
       return nullptr;
     }
     case Op::CallRes: {
-      Inst* c = P(a).lo;
+      Inst* c = a->ty == WT ? P(a).lo : a;
+      i64 idx = i->id < resIdx.n ? resIdx[i->id] : i->imm;
+      if (i->ty != WT) {
+        Inst* r = mk(Op::CallRes, i->ty, c);
+        r->imm = idx;
+        return r;
+      }
       Inst *lo = h(Op::CallRes, c), *hi = h(Op::CallRes, c);
-      lo->imm = 2 * i->imm;
-      hi->imm = 2 * i->imm + 1;
+      lo->imm = idx;
+      hi->imm = idx + 1;
       setPair(i, lo, hi);
       return nullptr;
     }
@@ -609,6 +618,18 @@ struct Legalizer {
         k += out.n;
       }
     }
+    // compute shifted CallRes slot indices before expanding any call
+    resIdx.resize(f->nextId);
+    for (Block* b : rpo)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::CallRes) {
+          Inst* c = i->args[0];
+          i64 idx = i->imm + (c->ty == WT ? 1 : 0);
+          for (Inst* u : c->users)
+            if (!u->dead && u->op == Op::CallRes && u->imm < i->imm && u->ty == WT)
+              idx++;
+          resIdx[i->id] = idx;
+        }
     Vec<Inst*> dead;
     for (Block* b : rpo) {
       cur = b;
