@@ -49,6 +49,10 @@ else
 	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/kernels.sh
 endif
 
+bench-deflate: build/rivr
+	@mkdir -p build/bench
+	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/deflate.sh
+
 # rivr built statically for other hosts: tests/run.sh runs their JIT under
 # qemu (objs/cross/T/rivr --jit); T2's cross toolchains by default
 T2 ?= /srv/t2/build
@@ -70,6 +74,6 @@ cross:
 clean:
 	rm -rf build tmp
 
-.PHONY: all test test-all test-tools ulp bench cross clean
+.PHONY: all test test-all test-tools ulp bench bench-deflate cross clean
 
 -include $(OBJ:.o=.d)

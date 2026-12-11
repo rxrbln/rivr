@@ -1,0 +1,32 @@
+// rivr - C-callable entry points to std.deflate for tests/bench/deflate.c
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.deflate;
+import std.string;
+
+pub fn u32 rv_crc32(*u8 p, isize n) return crc32(p, n);
+
+pub fn isize rv_deflate(*u8 src, isize src_len, *u8 dst, isize dst_cap) {
+    String out;
+    if (!deflate(src, src_len, &out))
+        return -1;
+    isize n = out.len();
+    if (n > dst_cap)
+        return -1;
+    mem_copy(dst, out.c(), n);
+    n
+}
+
+pub fn isize rv_inflate(*u8 src, isize src_len, *u8 dst, isize dst_cap) {
+    String out;
+    out.reserve(dst_cap);
+    if (!inflate(src, src_len, &out))
+        return -1;
+    isize n = out.len();
+    if (n > dst_cap)
+        return -1;
+    mem_copy(dst, out.c(), n);
+    n
+}
