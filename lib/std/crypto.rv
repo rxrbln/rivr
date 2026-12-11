@@ -254,24 +254,40 @@ fn fe_sqr(*Fe r, *Fe a) {
     fe_mul(r, a, a);
 }
 
-// modular inverse a^(p-2) mod p
+fn fe_sqrn(*Fe r, *Fe a, isize n) {
+    *r = *a;
+    for (isize i = 0; i < n; i += 1)
+        fe_sqr(r, r);
+}
+
+// modular inverse a^(p-2) mod p via addition chain for p - 2 = 2^256 - 2^224 + 2^192 + 2^96 - 3
 fn fe_inv(*Fe r, *Fe a) {
-    [8]u32 exp = [
-        0xfffffffd, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
-        0xffffffff,
-    ];
-    Fe res, base = *a;
-    fe_one(&res);
-    for (isize i = 0; i < 8; i += 1) {
-        u32 w = exp[i];
-        for (isize b = 0; b < 32; b += 1) {
-            if ((w & 1) != 0)
-                fe_mul(&res, &res, &base);
-            fe_sqr(&base, &base);
-            w >>= 1;
-        }
-    }
-    *r = res;
+    Fe x = *a, t, f2, f3, f6, f12, f15, f30, f32, res;
+    fe_sqr(&t, &x);
+    fe_mul(&f2, &t, &x);  // 2^2 - 1
+    fe_sqr(&t, &f2);
+    fe_mul(&f3, &t, &x);  // 2^3 - 1
+    fe_sqrn(&t, &f3, 3);
+    fe_mul(&f6, &t, &f3);  // 2^6 - 1
+    fe_sqrn(&t, &f6, 6);
+    fe_mul(&f12, &t, &f6);  // 2^12 - 1
+    fe_sqrn(&t, &f12, 3);
+    fe_mul(&f15, &t, &f3);  // 2^15 - 1
+    fe_sqrn(&t, &f15, 15);
+    fe_mul(&f30, &t, &f15);  // 2^30 - 1
+    fe_sqrn(&t, &f30, 2);
+    fe_mul(&f32, &t, &f2);  // 2^32 - 1
+
+    fe_sqrn(&res, &f32, 32);
+    fe_mul(&res, &res, &x);  // 2^64 - 2^32 + 1
+    fe_sqrn(&res, &res, 128);
+    fe_mul(&res, &res, &f32);  // 2^192 - 2^160 + 2^128 + 2^32 - 1
+    fe_sqrn(&res, &res, 32);
+    fe_mul(&res, &res, &f32);  // 2^224 - 2^192 + 2^160 + 2^64 - 1
+    fe_sqrn(&res, &res, 30);
+    fe_mul(&res, &res, &f30);  // 2^254 - 2^222 + 2^190 + 2^94 - 1
+    fe_sqrn(&res, &res, 2);
+    fe_mul(r, &res, &x);  // p - 2
 }
 
 struct P256Point {

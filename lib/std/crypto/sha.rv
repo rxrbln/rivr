@@ -553,8 +553,7 @@ pub fn sha512_256(*u8 p, isize n, *u8 out) {
 // --- HMAC-SHA256 (RFC 2104) & TLS 1.2 PRF (RFC 5246 section 5) ---
 
 pub struct HmacSha256 {
-    Sha256 inner;
-    [BLOCK]u8 opad;
+    Sha256 inner, outer;
 
     fn init(*u8 key, isize klen) {
         [BLOCK]u8 kb;
@@ -563,13 +562,15 @@ pub struct HmacSha256 {
             sha256(key, klen, &kb[0]);
         else if (klen > 0)
             copy_bytes(&kb[0], key, klen);
-        [BLOCK]u8 ipad;
+        [BLOCK]u8 ipad, opad;
         for (isize i = 0; i < BLOCK; i += 1) {
             ipad[i] = kb[i] ^ 0x36;
             opad[i] = kb[i] ^ 0x5c;
         }
         inner.init();
         inner.update(&ipad[0], BLOCK);
+        outer.init();
+        outer.update(&opad[0], BLOCK);
     }
 
     fn update(*u8 p, isize n) {
@@ -580,9 +581,6 @@ pub struct HmacSha256 {
     fn finish(*u8 out) {
         [SHA256_SIZE]u8 digest;
         inner.finish(&digest[0]);
-        Sha256 outer;
-        outer.init();
-        outer.update(&opad[0], BLOCK);
         outer.update(&digest[0], SHA256_SIZE);
         outer.finish(out);
     }
@@ -598,16 +596,20 @@ pub fn hmac_sha256(*u8 key, isize klen, *u8 msg, isize mlen, *u8 out) {
 // TLS 1.2 PRF using P_SHA256(secret, label + seed)
 pub fn tls12_prf_sha256(*u8 secret, isize slen, *u8 label, isize llen, *u8 seed, isize seed_len,
         *u8 out, isize out_len) {
+    if (out_len <= 0)
+        return;
+    HmacSha256 base;
+    base.init(secret, slen);
+
     [SHA256_SIZE]u8 a, chunk;
-    HmacSha256 hm;
-    hm.init(secret, slen);
+    HmacSha256 hm = base;
     hm.update(label, llen);
     hm.update(seed, seed_len);
     hm.finish(&a[0]);
 
     isize pos = 0;
     while pos < out_len {
-        hm.init(secret, slen);
+        hm = base;
         hm.update(&a[0], SHA256_SIZE);
         hm.update(label, llen);
         hm.update(seed, seed_len);
@@ -617,7 +619,10 @@ pub fn tls12_prf_sha256(*u8 secret, isize slen, *u8 label, isize llen, *u8 seed,
         copy_bytes(&out[pos], &chunk[0], take);
         pos += take;
 
-        if (pos < out_len)
-            hmac_sha256(secret, slen, &a[0], SHA256_SIZE, &a[0]);
+        if pos < out_len {
+            hm = base;
+            hm.update(&a[0], SHA256_SIZE);
+            hm.finish(&a[0]);
+        }
     }
 }

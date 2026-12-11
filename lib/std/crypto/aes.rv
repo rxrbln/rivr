@@ -131,31 +131,18 @@ pub fn aes128_encrypt_block(*u8 key, *u8 src, *u8 dst) {
     aes.encrypt_block(src, dst);
 }
 
-// multiplication in GF(2^128) for GHASH (NIST SP 800-38D section 6.3)
-fn ghash_mul(*u8 x, *u8 h, *u8 out) {
-    u64 vh = load_be64(h), vl = load_be64(&h[8]);
-    u64 zh = 0, zl = 0;
-    for (isize i = 0; i < 128; i += 1) {
-        u64 b = ((x[i >> 3] >> (7 - (i & 7)) as u8) & 1) as u64, m = 0 - b;
-        zh ^= vh & m;
-        zl ^= vl & m;
-        u64 lsb = vl & 1;
-        vl = vl >> 1 | vh << 63;
-        vh = vh >> 1 ^ ((0 - lsb) & (0xe1 as u64 << 56));
-    }
-    store_be64(out, zh);
-    store_be64(&out[8], zl);
-}
+// GF(2^128) 4-bit shift reduction table (Shoup / McGrew & Viega 2004, section 4.1)
+const [16]u16 GHASH_R = [
+    0x0000, 0x1c20, 0x3840, 0x2460, 0x7080, 0x6ca0, 0x48c0, 0x54e0,
+    0xe100, 0xfd20, 0xd940, 0xc560, 0x9180, 0x8da0, 0xa9c0, 0xb5e0,
+];
 
-fn ghash_update(*u8 y, *u8 h, *u8 data, isize len) {
-    isize off = 0;
-    while off < len {
-        isize left = len - off, take = if (left < AES_BLOCK_SIZE) left else AES_BLOCK_SIZE;
-        for (isize i = 0; i < take; i += 1)
-            y[i] ^= data[off + i];
-        ghash_mul(y, h, y);
-        off += take;
-    }
+const u64 GCM_MAX_DATA = 0xfffffffe0;        // (2^32 - 2) * 16 bytes (SP 800-38D 5.2.1.1)
+const u64 GCM_MAX_AAD = 0x1fffffffffffffff;  // (2^64 - 1) / 8 bytes
+
+fn bool gcm_lens_ok(isize aad_len, isize data_len) {
+    aad_len >= 0 && data_len >= 0 && aad_len as u64 <= GCM_MAX_AAD &&
+        data_len as u64 <= GCM_MAX_DATA
 }
 
 fn gcm_gctr(*Aes128 aes, *u8 icb, *u8 src, *u8 dst, isize len) {
@@ -173,54 +160,124 @@ fn gcm_gctr(*Aes128 aes, *u8 icb, *u8 src, *u8 dst, isize len) {
     }
 }
 
-fn gcm_tag(*Aes128 aes, *u8 h, *u8 j0, *u8 aad, isize aad_len, *u8 ct, isize ct_len, *u8 tag) {
-    [AES_BLOCK_SIZE]u8 s, lens;
-    zero_bytes(&s[0], AES_BLOCK_SIZE);
-    if (aad_len > 0)
-        ghash_update(&s[0], h, aad, aad_len);
-    if (ct_len > 0)
-        ghash_update(&s[0], h, ct, ct_len);
-    store_be64(&lens[0], aad_len as u64 * 8);
-    store_be64(&lens[8], ct_len as u64 * 8);
-    ghash_update(&s[0], h, &lens[0], AES_BLOCK_SIZE);
-    gcm_gctr(aes, j0, &s[0], tag, AES_BLOCK_SIZE);
+pub struct Aes128Gcm {
+    Aes128 aes;
+    [16]u64 h_hi, h_lo;
+
+    fn init(*u8 key) {
+        aes.init(key);
+        [AES_BLOCK_SIZE]u8 zero, h;
+        zero_bytes(&zero[0], AES_BLOCK_SIZE);
+        aes.encrypt_block(&zero[0], &h[0]);
+
+        // 4-bit Shoup table: h[8] = H, h[4] = H*x, h[2] = H*x^2, h[1] = H*x^3
+        h_hi[0] = 0;
+        h_lo[0] = 0;
+        h_hi[8] = load_be64(&h[0]);
+        h_lo[8] = load_be64(&h[8]);
+        for (isize i = 4; i >= 1; i >>= 1) {
+            u64 hi = h_hi[i * 2], lo = h_lo[i * 2], lsb = lo & 1;
+            h_lo[i] = lo >> 1 | hi << 63;
+            h_hi[i] = hi >> 1 ^ ((0 - lsb) & (0xe1 as u64 << 56));
+        }
+        for (isize i = 2; i < countof(h_hi); i <<= 1) {
+            for (isize j = 1; j < i; j += 1) {
+                h_hi[i + j] = h_hi[i] ^ h_hi[j];
+                h_lo[i + j] = h_lo[i] ^ h_lo[j];
+            }
+        }
+    }
+
+    // multiplication in GF(2^128) for GHASH (NIST SP 800-38D section 6.3), 4 bits per step
+    fn ghash_mul(*u8 x, *u8 out) {
+        u64 zh = 0, zl = 0;
+        for (isize i = 15; i >= 0; i -= 1) {
+            u8 b = x[i];
+            isize lo = (b & 0xf) as isize, hi = (b >> 4) as isize;
+
+            u64 rem = zl & 0xf;
+            zl = zl >> 4 | zh << 60;
+            zh = zh >> 4 ^ (GHASH_R[rem as isize] as u64 << 48);
+            zh ^= h_hi[lo];
+            zl ^= h_lo[lo];
+
+            rem = zl & 0xf;
+            zl = zl >> 4 | zh << 60;
+            zh = zh >> 4 ^ (GHASH_R[rem as isize] as u64 << 48);
+            zh ^= h_hi[hi];
+            zl ^= h_lo[hi];
+        }
+        store_be64(out, zh);
+        store_be64(&out[8], zl);
+    }
+
+    fn ghash_update(*u8 y, *u8 data, isize len) {
+        isize off = 0;
+        while off < len {
+            isize left = len - off, take = if (left < AES_BLOCK_SIZE) left else AES_BLOCK_SIZE;
+            for (isize i = 0; i < take; i += 1)
+                y[i] ^= data[off + i];
+            ghash_mul(y, y);
+            off += take;
+        }
+    }
+
+    fn gcm_tag(*u8 j0, *u8 aad, isize aad_len, *u8 ct, isize ct_len, *u8 tag) {
+        [AES_BLOCK_SIZE]u8 s, lens;
+        zero_bytes(&s[0], AES_BLOCK_SIZE);
+        if (aad_len > 0)
+            ghash_update(&s[0], aad, aad_len);
+        if (ct_len > 0)
+            ghash_update(&s[0], ct, ct_len);
+        store_be64(&lens[0], aad_len as u64 * 8);
+        store_be64(&lens[8], ct_len as u64 * 8);
+        ghash_update(&s[0], &lens[0], AES_BLOCK_SIZE);
+        gcm_gctr(&aes, j0, &s[0], tag, AES_BLOCK_SIZE);
+    }
+
+    fn bool seal(*u8 iv, *u8 aad, isize aad_len, *u8 pt, isize pt_len, *u8 ct, *u8 tag) {
+        if (!gcm_lens_ok(aad_len, pt_len))
+            return false;
+        [AES_BLOCK_SIZE]u8 j0, j1;
+        copy_bytes(&j0[0], iv, GCM_IV_SIZE);
+        store_be32(&j0[GCM_IV_SIZE], 1);
+        copy_bytes(&j1[0], iv, GCM_IV_SIZE);
+        store_be32(&j1[GCM_IV_SIZE], 2);
+
+        if (pt_len > 0)
+            gcm_gctr(&aes, &j1[0], pt, ct, pt_len);
+        gcm_tag(&j0[0], aad, aad_len, ct, pt_len, tag);
+        true
+    }
+
+    fn bool open(*u8 iv, *u8 aad, isize aad_len, *u8 ct, isize ct_len, *u8 tag, *u8 pt) {
+        if (!gcm_lens_ok(aad_len, ct_len))
+            return false;
+        [AES_BLOCK_SIZE]u8 j0, j1, exp_tag;
+        copy_bytes(&j0[0], iv, GCM_IV_SIZE);
+        store_be32(&j0[GCM_IV_SIZE], 1);
+        gcm_tag(&j0[0], aad, aad_len, ct, ct_len, &exp_tag[0]);
+        if (!ct_eq(tag, &exp_tag[0], GCM_TAG_SIZE))
+            return false;
+
+        copy_bytes(&j1[0], iv, GCM_IV_SIZE);
+        store_be32(&j1[GCM_IV_SIZE], 2);
+        if (ct_len > 0)
+            gcm_gctr(&aes, &j1[0], ct, pt, ct_len);
+        true
+    }
 }
 
-pub fn aes128_gcm_seal(*u8 key, *u8 iv, *u8 aad, isize aad_len, *u8 pt, isize pt_len, *u8 ct,
+pub fn bool aes128_gcm_seal(*u8 key, *u8 iv, *u8 aad, isize aad_len, *u8 pt, isize pt_len, *u8 ct,
         *u8 tag) {
-    Aes128 aes;
-    aes.init(key);
-    [AES_BLOCK_SIZE]u8 zero, h, j0, j1;
-    zero_bytes(&zero[0], AES_BLOCK_SIZE);
-    aes.encrypt_block(&zero[0], &h[0]);
-
-    copy_bytes(&j0[0], iv, GCM_IV_SIZE);
-    store_be32(&j0[GCM_IV_SIZE], 1);
-    copy_bytes(&j1[0], iv, GCM_IV_SIZE);
-    store_be32(&j1[GCM_IV_SIZE], 2);
-
-    if (pt_len > 0)
-        gcm_gctr(&aes, &j1[0], pt, ct, pt_len);
-    gcm_tag(&aes, &h[0], &j0[0], aad, aad_len, ct, pt_len, tag);
+    Aes128Gcm gcm;
+    gcm.init(key);
+    gcm.seal(iv, aad, aad_len, pt, pt_len, ct, tag)
 }
 
 pub fn bool aes128_gcm_open(*u8 key, *u8 iv, *u8 aad, isize aad_len, *u8 ct, isize ct_len, *u8 tag,
         *u8 pt) {
-    Aes128 aes;
-    aes.init(key);
-    [AES_BLOCK_SIZE]u8 zero, h, j0, j1, exp_tag;
-    zero_bytes(&zero[0], AES_BLOCK_SIZE);
-    aes.encrypt_block(&zero[0], &h[0]);
-
-    copy_bytes(&j0[0], iv, GCM_IV_SIZE);
-    store_be32(&j0[GCM_IV_SIZE], 1);
-    gcm_tag(&aes, &h[0], &j0[0], aad, aad_len, ct, ct_len, &exp_tag[0]);
-    if (!ct_eq(tag, &exp_tag[0], GCM_TAG_SIZE))
-        return false;
-
-    copy_bytes(&j1[0], iv, GCM_IV_SIZE);
-    store_be32(&j1[GCM_IV_SIZE], 2);
-    if (ct_len > 0)
-        gcm_gctr(&aes, &j1[0], ct, pt, ct_len);
-    true
+    Aes128Gcm gcm;
+    gcm.init(key);
+    gcm.open(iv, aad, aad_len, ct, ct_len, tag, pt)
 }

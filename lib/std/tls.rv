@@ -37,7 +37,7 @@ const isize TLS_MAX_CIPHER = TLS_MAX_PLAIN + TLS_EXPLICIT_NONCE + GCM_TAG_SIZE +
 
 pub struct TlsConn {
     i64 fd;
-    [AES128_KEY_SIZE]u8 client_key, server_key;
+    Aes128Gcm client_gcm, server_gcm;
     [4]u8 client_iv, server_iv;
     u64 client_seq, server_seq;
     [TLS_MAX_CIPHER]u8 rbuf;
@@ -79,6 +79,8 @@ fn i64 read_exact(i64 fd, *u8 p, isize n) {
 }
 
 fn bool send_record_plain(i64 fd, u8 ctype, *u8 payload, isize len) {
+    if (len < 0 || len > TLS_MAX_PLAIN)
+        return false;
     [TLS_RECORD_HDR]u8 hdr;
     hdr[0] = ctype;
     store_be16(&hdr[1], TLS_1_2);
@@ -91,7 +93,7 @@ fn bool send_record_plain(i64 fd, u8 ctype, *u8 payload, isize len) {
 }
 
 fn bool send_record_enc(*TlsConn c, u8 ctype, *u8 pt, isize pt_len) {
-    if (pt_len < 0 || pt_len > TLS_MAX_PLAIN)
+    if (pt_len < 0 || pt_len > TLS_MAX_PLAIN || c.client_seq == 0xffffffffffffffff)
         return false;
     [GCM_IV_SIZE]u8 nonce;
     mem_copy(&nonce[0], &c.client_iv[0], 4);
@@ -111,8 +113,8 @@ fn bool send_record_enc(*TlsConn c, u8 ctype, *u8 pt, isize pt_len) {
     mem_copy(&prefix[TLS_RECORD_HDR], &nonce[4], TLS_EXPLICIT_NONCE);
 
     [TLS_MAX_PLAIN + GCM_TAG_SIZE]u8 out;
-    aes128_gcm_seal(&c.client_key[0], &nonce[0], &aad[0], sizeof(aad), pt, pt_len, &out[0],
-        &out[pt_len]);
+    if (!c.client_gcm.seal(&nonce[0], &aad[0], sizeof(aad), pt, pt_len, &out[0], &out[pt_len]))
+        return false;
     c.client_seq += 1;
 
     if (!write_all(c.fd, &prefix[0], sizeof(prefix)))
@@ -140,6 +142,8 @@ fn i64 recv_record_raw(i64 fd, *u8 ctype_out, *u8 buf, isize cap, *isize len_out
 
 // read and decrypt one TLS 1.2 AES-128-GCM record into out
 fn i64 recv_record_enc(*TlsConn c, *u8 ctype_out, *u8 out, *isize pt_len_out) {
+    if (c.server_seq == 0xffffffffffffffff)
+        return -1;
     isize frag_len = 0;
     u8 ctype = 0;
     i64 r = recv_record_raw(c.fd, &ctype, out, TLS_MAX_CIPHER, &frag_len);
@@ -161,8 +165,8 @@ fn i64 recv_record_enc(*TlsConn c, *u8 ctype_out, *u8 out, *isize pt_len_out) {
     store_be16(&aad[9], TLS_1_2);
     store_be16(&aad[11], pt_len as u16);
 
-    if (!aes128_gcm_open(&c.server_key[0], &nonce[0], &aad[0], sizeof(aad),
-            &out[TLS_EXPLICIT_NONCE], pt_len, &out[TLS_EXPLICIT_NONCE + pt_len], out))
+    if (!c.server_gcm.open(&nonce[0], &aad[0], sizeof(aad), &out[TLS_EXPLICIT_NONCE], pt_len,
+            &out[TLS_EXPLICIT_NONCE + pt_len], out))
         return -1;
     c.server_seq += 1;
     *ctype_out = ctype;
@@ -195,7 +199,7 @@ struct HsStream {
         if pos > 0 {
             isize rem = buf.len() - pos;
             if (rem > 0)
-                mem_copy(buf.data(), &buf.data()[pos], rem);
+                mem_move(buf.data(), &buf.data()[pos], rem);
             buf.truncate(rem);
             pos = 0;
         }
@@ -229,7 +233,9 @@ struct HsStream {
     }
 }
 
-fn build_client_hello(Str host, *u8 client_random, bool alpn_h2, *Vec<u8> out) {
+fn bool build_client_hello(Str host, *u8 client_random, bool alpn_h2, *Vec<u8> out) {
+    if (host.n < 0 || host.n > 255)
+        return false;
     out.clear();
     // 4-byte handshake header placeholder
     push_u8(out, HS_CLIENT_HELLO);
@@ -294,6 +300,7 @@ fn build_client_hello(Str host, *u8 client_random, bool alpn_h2, *Vec<u8> out) {
     push_bytes(out, exts.data(), exts.len());
 
     wr24(&out.data()[1], out.len() - 4);
+    true
 }
 
 // perform TLS 1.2 client handshake on connected TCP socket fd
@@ -316,7 +323,10 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
 
     // 1. Send ClientHello
     Vec<u8> ch;
-    build_client_hello(host, &client_random[0], c.alpn_h2, &ch);
+    if !build_client_hello(host, &client_random[0], c.alpn_h2, &ch) {
+        c.err = "invalid host name";
+        return false;
+    }
     transcript.update(ch.data(), ch.len());
     if !send_record_plain(fd, CT_HANDSHAKE, ch.data(), ch.len()) {
         c.err = "failed to send ClientHello";
@@ -328,7 +338,7 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
     hs.fd = fd;
     hs.pos = 0;
 
-    bool got_sh = false, got_ske = false, got_shd = false;
+    bool got_sh = false, got_cert = false, got_ske = false, got_shd = false;
     [P256_PUB_SIZE]u8 srv_pub;
     Vec<u8> msg;
     while !got_shd {
@@ -342,6 +352,10 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
         isize blen = msg.len() - 4;
 
         if htype == HS_SERVER_HELLO {
+            if got_sh {
+                c.err = "unexpected ServerHello";
+                return false;
+            }
             if blen < 38 || load_be16(body) != TLS_1_2 {
                 c.err = "unsupported TLS version in ServerHello";
                 return false;
@@ -359,39 +373,67 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
                 return false;
             }
             off += 3;
-            if off + 2 <= blen {
+            if off < blen {
+                if off + 2 > blen {
+                    c.err = "malformed ServerHello extensions";
+                    return false;
+                }
                 isize exts_len = load_be16(&body[off]) as isize;
                 off += 2;
                 isize end = off + exts_len;
-                if end <= blen {
-                    while off + 4 <= end {
-                        u16 etype = load_be16(&body[off]);
-                        isize elen = load_be16(&body[off + 2]) as isize;
-                        off += 4;
-                        if (off + elen > end)
-                            break;
-                        if etype == EXT_ALPN && elen >= 3 {
-                            isize list_len = load_be16(&body[off]) as isize;
-                            if list_len >= 1 && 2 + list_len <= elen {
-                                isize plen = body[off + 2] as isize;
-                                if plen > 0 && 3 + plen <= elen &&
-                                        plen <= sizeof(c.alpn_buf) as isize {
-                                    mem_copy(&c.alpn_buf[0], &body[off + 3], plen);
-                                    c.alpn_len = plen;
-                                }
-                            }
-                        }
-                        off += elen;
+                if end != blen {
+                    c.err = "malformed ServerHello extensions";
+                    return false;
+                }
+                while off < end {
+                    if off + 4 > end {
+                        c.err = "truncated ServerHello extension";
+                        return false;
                     }
+                    u16 etype = load_be16(&body[off]);
+                    isize elen = load_be16(&body[off + 2]) as isize;
+                    off += 4;
+                    if off + elen > end {
+                        c.err = "truncated ServerHello extension";
+                        return false;
+                    }
+                    if etype == EXT_ALPN {
+                        if elen < 3 {
+                            c.err = "malformed ALPN extension";
+                            return false;
+                        }
+                        isize list_len = load_be16(&body[off]) as isize;
+                        if list_len < 1 || 2 + list_len != elen {
+                            c.err = "malformed ALPN extension";
+                            return false;
+                        }
+                        isize plen = body[off + 2] as isize;
+                        if plen <= 0 || 1 + plen != list_len || plen > sizeof(c.alpn_buf) as isize {
+                            c.err = "malformed ALPN extension";
+                            return false;
+                        }
+                        mem_copy(&c.alpn_buf[0], &body[off + 3], plen);
+                        c.alpn_len = plen;
+                    }
+                    off += elen;
                 }
             }
             got_sh = true;
         } else if htype == HS_CERTIFICATE {
+            if !got_sh || got_cert || got_ske {
+                c.err = "unexpected Certificate";
+                return false;
+            }
             if blen < 3 {
                 c.err = "malformed Certificate";
                 return false;
             }
+            got_cert = true;
         } else if htype == HS_SERVER_KEY_EXCHANGE {
+            if !got_sh || !got_cert || got_ske {
+                c.err = "unexpected ServerKeyExchange";
+                return false;
+            }
             if blen < 4 + P256_PUB_SIZE || body[0] != 3 || load_be16(&body[1]) != GROUP_SECP256R1 ||
                     body[3] as isize != P256_PUB_SIZE {
                 c.err = "unsupported ECDHE parameters";
@@ -400,15 +442,22 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
             mem_copy(&srv_pub[0], &body[4], P256_PUB_SIZE);
             got_ske = true;
         } else if htype == HS_SERVER_HELLO_DONE {
+            if !got_sh || !got_cert || !got_ske {
+                c.err = "unexpected ServerHelloDone";
+                return false;
+            }
             if blen != 0 {
                 c.err = "malformed ServerHelloDone";
                 return false;
             }
             got_shd = true;
+        } else {
+            c.err = "unexpected handshake message";
+            return false;
         }
     }
-    if !got_sh || !got_ske {
-        c.err = "incomplete server handshake";
+    if hs.pos != hs.buf.len() {
+        c.err = "trailing bytes after ServerHelloDone";
         return false;
     }
 
@@ -436,8 +485,8 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
     [40]u8 key_block;
     tls12_prf_sha256(&master[0], sizeof(master), "key expansion", 13, &kseed[0], sizeof(kseed),
         &key_block[0], sizeof(key_block));
-    mem_copy(&c.client_key[0], &key_block[0], AES128_KEY_SIZE);
-    mem_copy(&c.server_key[0], &key_block[16], AES128_KEY_SIZE);
+    c.client_gcm.init(&key_block[0]);
+    c.server_gcm.init(&key_block[16]);
     mem_copy(&c.client_iv[0], &key_block[32], 4);
     mem_copy(&c.server_iv[0], &key_block[36], 4);
 
