@@ -6434,6 +6434,15 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
     (1.01–1.32x `-O3`), UTF-8 183.0 / 187.1 / 82.1 / 49.8 / 181.6 / 0.74 GB/s,
     Adler-32 5,635 / 56,156 MB/s (1.02x / 1.72x `-O3`), Image blur 23,620 (1.19x) /
     sobel 19,574 Mpx/s (1.06x), NN16 5,062 / 6,222 / 4,460 / 293 / 300 (1.03–1.78x `-O3`).
+  - **Intel Core i7-4850HQ (`x86-64` Linux 7.3.5 & `x86-64-macos` Mojave 10.14.6, Haswell 2.3 GHz, `rivr -O2` vs `gcc 16.2.0`)**:
+    SHA-256 241.2 MB/s (1.16x; 238.4 macOS), Dhrystone 59,868 DMIPS (2.09x; 59,894 macOS),
+    CoreMark 24,000 iter/s (1.04x `-O2` / 1.02x `-O3`, 25,109 1-core macOS),
+    Richards 43.3 ms (1.03x `-O3`), SciMark 2,713 MFLOPS (1.17x `-O3`; 2,741 macOS),
+    LINPACK 5,700 / 6,324 / 4,911 / 5,255 MFLOPS (0.98–1.01x `-O3`; 5,808 / 6,324 / 5,065 / 5,344 macOS),
+    UTF-8 40.1 / 40.9 / 16.1 / 9.6 / 40.6 / 0.36 GB/s (0.99–8.24x `-O3`),
+    Adler-32 2,439 / 11,094 MB/s (1.18x / 3.18x `-O3`), Image 4,106 / 7,049 / 1,182 /
+    6,864 / 11,330 / 15,842 / 3,189 / 3,184 Mpx/s (1.06–3.09x `-O3`, all 8 ahead),
+    NN16 1,523 / 1,521 / 879 / 85 / 81 (1.07–3.39x `-O3`, all 5 ahead).
 
 ## Building and testing
 
