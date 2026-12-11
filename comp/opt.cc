@@ -2554,6 +2554,24 @@ bool Opt::decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& 
       break;
     }
   }
+  if (K.slo > K.shi || K.ulo > K.uhi)
+    return false;
+  auto trim = [&](auto& lo, auto& hi, auto v) {
+    if (v == lo)
+      return lo == hi ? -1 : (++lo, 1);
+    if (v == hi)
+      return (--hi, 1);
+    return 0;
+  };
+  for (bool prog = true; prog;) {
+    prog = false;
+    for (i64 e : K.ne) {
+      int a = trim(K.ulo, K.uhi, (u64)e & mask), b = trim(K.slo, K.shi, e);
+      if (a < 0 || b < 0)
+        return false;
+      prog |= a > 0 || b > 0;
+    }
+  }
   // the non-negative parts of both views agree
   if (K.slo >= 0) {
     K.ulo = std::max(K.ulo, (u64)K.slo);
@@ -2607,13 +2625,53 @@ void Opt::dominatingConditions() {
         continue;
       bool div = (i->op == Op::DivS || i->op == Op::RemS) && isC(i->args[1]) &&
                  (i->imm == 32 ? (i32)i->args[1]->imm > 0 : i->args[1]->imm > 0);
+      bool ucmp = (i->op == Op::LtU || i->op == Op::LeU) && i->args.n == 2 && i->args[0]->ty == IT_W;
       bool br = (i->op == Op::CondBr && i->tgt[0] != i->tgt[1]) || i->op == Op::Select;
-      if (!div && (!br || isC(i->args[0])))
+      if (!div && !ucmp && (!br || isC(i->args[0])))
         continue;
       if (!got) {
         fs.clear();
         factsAt(b, fs);
         got = true;
+      }
+      if (ucmp) {
+        Inst* sum;
+        i64 k, v = 0;
+        bool sw;
+        if (cmpConst(i->op, i->args[0], i->args[1], sum, k, sw)) {
+          // unsigned compare of zext_n(x) against c < 2^(n-1) (or <= 2^(n-1) for
+          // strict z < c / c <= z) matches x directly when x is sign-extended from n bits
+          if (!i->imm && sum->op == Op::ZExt && sum->imm > 0 && (u32)sum->imm < M.wordBits &&
+              extendedFrom(sum->args[0], (u32)sum->imm, true)) {
+            u64 ku = (u64)k & wmask(), half = 1ull << (sum->imm - 1);
+            bool strict = (i->op == Op::LtU && !sw) || (i->op == Op::LeU && sw);
+            if (strict ? ku <= half : ku < half) {
+              setArg(i, sw ? 1 : 0, sum->args[0]);
+              changed = true;
+              continue;
+            }
+          }
+          if ((sum->op == Op::Add || sum->op == Op::Sub) && sum->ty == IT_W &&
+              (!sum->imm || (i->imm == 32 && sum->imm == 32))) {
+            Inst* x = sum->op == Op::Add && isC(sum->args[0]) ? sum->args[1]
+                      : isC(sum->args[1])                     ? sum->args[0]
+                                                              : nullptr;
+            if (x && !isC(x)) {
+              i64 c = (x == sum->args[0] ? sum->args[1] : sum->args[0])->imm;
+              u64 mask = i->imm == 32 ? 0xffffffffull : wmask();
+              u64 lo = (sum->op == Op::Add ? 0ull - (u64)c : (u64)c) & mask, ku = (u64)k & mask;
+              Inst loK{};
+              loK.op = Op::Const, loK.ty = IT_W, loK.imm = (i64)lo;
+              if (lo && ku <= mask - lo && decides(fs, Op::LtU, x, &loK, (u32)i->imm, v) && !v) {
+                setArg(i, sw ? 1 : 0, x);
+                setArg(i, sw ? 0 : 1, constBefore(i, (i64)(lo + ku), IT_W));
+                changed = true;
+                j++;
+              }
+            }
+          }
+        }
+        continue;
       }
       if (div) {
         Inst zero{};

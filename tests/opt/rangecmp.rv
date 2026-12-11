@@ -1,0 +1,105 @@
+// exit: 0
+// dominating range-check simplification: (u)(x - lo) <= hi - lo becomes
+// (u)x <= hi when a dominating branch rules out x <u lo; sign-extended
+// 32-bit values drop zext32 in unsigned compares against c < 2^31
+// ir-target: rv64
+// asm-count: 1 srli	a
+// asm-count: 1 , -2
+// asm: addi	a4 <- zero, 10
+// asm: addi	a5 <- zero, 7
+// asm: bgeu	a5, a0
+// modes: base soft ext
+
+pub fn i32 dom_range_i32(*i32 p) {
+    i32 st = *p;
+    if (st == 0 || st == 1)
+        return 1;
+    if (st >= 2 && st <= 7)
+        return 2;
+    3
+}
+
+pub fn i32 dom_ne_zero(*i32 p) {
+    i32 x = *p;
+    if (x == 0)
+        return 1;
+    if (x >= 1 && x <= 10)
+        return 2;
+    3
+}
+
+pub fn i32 dom_range_u64(u64 x) {
+    if (x <= 1)
+        return 1;
+    if (x >= 2 && x <= 7)
+        return 2;
+    3
+}
+
+pub fn i32 dom_no_guard(*i32 p) {
+    i32 x = *p;
+    if (x >= 2 && x <= 7)
+        return 2;
+    3
+}
+
+pub fn i32 sext_ucmp_le(*i32 p) {
+    i32 x = *p;
+    if ((x as u32) <= 7)
+        return x;
+    -1
+}
+
+pub fn i32 sext_ucmp_lt(*i32 p) {
+    i32 x = *p;
+    if ((x as u32) < 7)
+        return x;
+    -1
+}
+
+pub fn i32 sext_ucmp_half_lt(*i32 p) {
+    i32 x = *p;
+    if ((x as u32) < 0x80000000)
+        return x;
+    -1
+}
+
+pub fn i32 sext_ucmp_half_le(*i32 p) {
+    i32 x = *p;
+    if ((x as u32) <= 0x80000000)
+        return x;
+    -1
+}
+
+fn isize main() {
+    [10]i32 vals = [-2147483648, -2, -1, 0, 1, 2, 7, 8, 10, 11];
+    [10]i32 exp_dom = [3, 3, 3, 1, 1, 2, 2, 3, 3, 3];
+    [10]i32 exp_ne0 = [3, 3, 3, 1, 2, 2, 2, 2, 2, 3];
+    [10]i32 exp_ng = [3, 3, 3, 3, 3, 2, 2, 3, 3, 3];
+    [10]i32 exp_le7 = [-1, -1, -1, 0, 1, 2, 7, -1, -1, -1];
+    [10]i32 exp_lt7 = [-1, -1, -1, 0, 1, 2, -1, -1, -1, -1];
+    [10]i32 exp_hlt = [-1, -1, -1, 0, 1, 2, 7, 8, 10, 11];
+    [10]i32 exp_hle = [-2147483648, -1, -1, 0, 1, 2, 7, 8, 10, 11];
+    for (isize i = 0; i < 10; i += 1) {
+        if (dom_range_i32(&vals[i]) != exp_dom[i])
+            return 1;
+        if (dom_ne_zero(&vals[i]) != exp_ne0[i])
+            return 2;
+        if (dom_no_guard(&vals[i]) != exp_ng[i])
+            return 3;
+        if (sext_ucmp_le(&vals[i]) != exp_le7[i])
+            return 4;
+        if (sext_ucmp_lt(&vals[i]) != exp_lt7[i])
+            return 5;
+        if (sext_ucmp_half_lt(&vals[i]) != exp_hlt[i])
+            return 6;
+        if (sext_ucmp_half_le(&vals[i]) != exp_hle[i])
+            return 7;
+    }
+    [6]u64 uvals = [0, 1, 2, 7, 8, 0xffffffffffffffff];
+    [6]i32 exp_u = [1, 1, 2, 2, 3, 3];
+    for (isize i = 0; i < 6; i += 1)
+        if (dom_range_u64(uvals[i]) != exp_u[i])
+            return 8;
+    0
+}
