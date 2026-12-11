@@ -2202,23 +2202,26 @@ bool Opt::lftr() {
         continue;
       i64 step = x->args[1]->imm;
       u64 astep = step < 0 ? 0 - (u64)step : (u64)step;
+      u64 wmask = M.wordBits == 64 ? ~0ull : (1ull << M.wordBits) - 1;
       auto isMult = [&](Inst* y, u64 s) {
         bool p2 = (s & (s - 1)) == 0;
-        if (isC(y) && (u64)y->imm % s == 0)
+        if (isC(y) && ((u64)y->imm & wmask) % s == 0)
           return true;
         if (p2 && y->op == Op::And && isC(y->args[1]) && ((u64)y->args[1]->imm & (s - 1)) == 0)
           return true;
-        if (y->op == Op::Mul && isC(y->args[1]) && (u64)y->args[1]->imm % s == 0)
+        if (p2 && y->op == Op::Mul && isC(y->args[1]) && ((u64)y->args[1]->imm & (s - 1)) == 0)
           return true;
-        return y->op == Op::Shl && isC(y->args[1]) && (u64)y->args[1]->imm < 64 && (1ull << y->args[1]->imm) % s == 0;
+        return p2 && y->op == Op::Shl && isC(y->args[1]) && (u64)y->args[1]->imm < M.wordBits &&
+               ((1ull << y->args[1]->imm) & (s - 1)) == 0;
       };
       auto diffMult = [&](Inst* a, Inst* b, u64 s) {
         if (s == 1)
           return true;
         bool p2 = (s & (s - 1)) == 0;
-        if (isC(a) && isC(b) && ((u64)a->imm - (u64)b->imm) % s == 0)
+        if (isC(a) && isC(b) && (((u64)a->imm - (u64)b->imm) & wmask) % s == 0)
           return true;
-        if ((b->op == Op::RemS || b->op == Op::RemU) && b->args[0] == a && isC(b->args[1]) && (u64)b->args[1]->imm == s)
+        if ((b->op == Op::RemS || b->op == Op::RemU) && b->args[0] == a && isC(b->args[1]) &&
+            b->args[1]->imm > 0 && (u64)b->args[1]->imm == s)
           return true;
         if (p2 && b->op == Op::And &&
             ((b->args[0] == a && isC(b->args[1]) && (u64)b->args[1]->imm == s - 1) ||

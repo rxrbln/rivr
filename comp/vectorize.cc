@@ -4513,8 +4513,6 @@ struct SLP {
   }
 
   bool mayAlias(Inst* a, u32 szA, u8 tcA, Inst* b, u32 szB, u8 tcB) const {
-    if (M.strictAlias && tcA && tcB && tcA != tcB)
-      return false;
     Addr da = decomp(a), db = decomp(b);
     if (sameObj(da.base, db.base) && da.idx == db.idx && da.sh == db.sh)
       return !szA || !szB || (da.off < db.off + (i64)szB && db.off < da.off + (i64)szA);
@@ -4531,6 +4529,8 @@ struct SLP {
       if (d >= szB && d <= g - szA)
         return false;
     }
+    if (M.strictAlias && tcA && tcB && tcA != tcB)
+      return false;
     return true;
   }
 

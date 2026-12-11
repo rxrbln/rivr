@@ -667,10 +667,35 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
         k = diff->args[0];
         stride = (u64)diff->args[1]->imm;
       }
-      if (k && stride && db + (i64)nb - da <= (i64)stride) {
-        // prove k >= 1 from a dominating branch condition
-        bool pos = false;
-        for (Block* cur = at; cur && !pos;) {
+      if (k && stride && (__int128)db + nb - da <= (__int128)stride) {
+        u32 W = M.wordBits;
+        u64 wmask = W == 64 ? ~0ull : (1ull << W) - 1;
+        auto clampMin = [](u64& a, u64 b) {
+          if (b < a)
+            a = b;
+        };
+        auto upperBound = [&](Inst* v, bool nonNeg) -> u64 {
+          u64 hi = wmask;
+          if (isC(v))
+            return (u64)v->imm & wmask;
+          if (v->zeroAbove && v->zeroAbove < W)
+            clampMin(hi, (1ull << v->zeroAbove) - 1);
+          if (v->op == Op::ZExt && v->imm > 0 && v->imm < W)
+            clampMin(hi, (1ull << (u32)v->imm) - 1);
+          if (nonNeg && v->op == Op::SExt && v->imm > 1 && v->imm < W)
+            clampMin(hi, (1ull << ((u32)v->imm - 1)) - 1);
+          if (v->op == Op::And && isC(v->args[1]))
+            clampMin(hi, (u64)v->args[1]->imm & wmask);
+          if (v->op == Op::ShrL && isC(v->args[1]) && v->args[1]->imm > 0 && v->args[1]->imm < W)
+            clampMin(hi, (1ull << (W - (u32)v->args[1]->imm)) - 1);
+          if (nonNeg && v->op == Op::ShrA && isC(v->args[1]) && v->args[1]->imm > 0 && v->args[1]->imm < W - 1)
+            clampMin(hi, (1ull << (W - 1 - (u32)v->args[1]->imm)) - 1);
+          return hi;
+        };
+        // prove k >= 1 and an upper bound maxK so k * stride cannot wrap mod 2^W
+        bool pos = isC(k) && k->imm >= 1 && (u64)k->imm <= (1ull << (W - 1)) - 1;
+        u64 maxK = wmask;
+        for (Block* cur = at; cur;) {
           i32 pid = idom[cur->id];
           if (pid < 0 || (u32)pid == cur->id)
             break;
@@ -681,18 +706,63 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
             bool onFalse = !onTrue && t->tgt[1]->preds.n == 1 && dominates(t->tgt[1], at);
             Inst* c = t->args[0];
             if (!c->imm) {
-              if (onTrue && ((c->op == Op::LtS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 0) ||
-                             (c->op == Op::LeS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 1)))
-                pos = true;
-              else if (onFalse && ((c->op == Op::LeS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 0) ||
-                                   (c->op == Op::LtS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 1)))
-                pos = true;
+              if (onTrue) {
+                if ((c->op == Op::LtS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 0) ||
+                    (c->op == Op::LeS && c->args[1] == k && isC(c->args[0]) && c->args[0]->imm >= 1))
+                  pos = true;
+                else if (c->op == Op::LtS && c->args[0] == k) {
+                  if (isC(c->args[1]) && c->args[1]->imm >= 1)
+                    clampMin(maxK, (u64)(c->args[1]->imm - 1));
+                  else if (!isC(c->args[1])) {
+                    u64 ub = upperBound(c->args[1], true);
+                    if (ub >= 1)
+                      clampMin(maxK, ub - 1);
+                  }
+                } else if (c->op == Op::LeS && c->args[0] == k) {
+                  if (isC(c->args[1]) && c->args[1]->imm >= 0)
+                    clampMin(maxK, (u64)c->args[1]->imm);
+                  else if (!isC(c->args[1]))
+                    clampMin(maxK, upperBound(c->args[1], true));
+                } else if (c->op == Op::LtU && c->args[0] == k) {
+                  u64 ub = upperBound(c->args[1], false);
+                  if (ub >= 1)
+                    clampMin(maxK, ub - 1);
+                } else if (c->op == Op::LeU && c->args[0] == k)
+                  clampMin(maxK, upperBound(c->args[1], false));
+              } else if (onFalse) {
+                if ((c->op == Op::LeS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 0) ||
+                    (c->op == Op::LtS && c->args[0] == k && isC(c->args[1]) && c->args[1]->imm >= 1))
+                  pos = true;
+                else if (c->op == Op::LeS && c->args[1] == k) {
+                  if (isC(c->args[0]) && c->args[0]->imm >= 1)
+                    clampMin(maxK, (u64)(c->args[0]->imm - 1));
+                  else if (!isC(c->args[0])) {
+                    u64 ub = upperBound(c->args[0], true);
+                    if (ub >= 1)
+                      clampMin(maxK, ub - 1);
+                  }
+                } else if (c->op == Op::LtS && c->args[1] == k) {
+                  if (isC(c->args[0]) && c->args[0]->imm >= 0)
+                    clampMin(maxK, (u64)c->args[0]->imm);
+                  else if (!isC(c->args[0]))
+                    clampMin(maxK, upperBound(c->args[0], true));
+                } else if (c->op == Op::LeU && c->args[1] == k) {
+                  u64 ub = upperBound(c->args[0], false);
+                  if (ub >= 1)
+                    clampMin(maxK, ub - 1);
+                } else if (c->op == Op::LtU && c->args[1] == k)
+                  clampMin(maxK, upperBound(c->args[0], false));
+              }
             }
           }
           cur = p;
         }
-        if (pos)
-          return false;
+        if (pos) {
+          clampMin(maxK, (1ull << (W - 1)) - 1);
+          clampMin(maxK, upperBound(k, true));
+          if ((__int128)maxK * stride + da + na - db <= ((__int128)1 << W))
+            return false;
+        }
       }
     }
   }

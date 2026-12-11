@@ -3,6 +3,9 @@
 // - early-exit vectorization must not truncate out-of-range Eq/Ne constants
 // - guarded runtime unrolling with step > 1 near bound limits
 // - non-contiguous array ref replacement (a[i] and a[i - 2])
+// - scaled-index wraparound in mayAlias (k * stride mod 2^W == 0)
+// - LFTR wrapped product x * step must not be assumed divisible by step
+// - SLP mayAlias must check same-base offsets before TBAA
 
 fn i64 div64(i32 a, i32 b) {
     (a as i64) / (b as i64)
@@ -49,6 +52,35 @@ fn i64 sumGap2(*i64 a, isize n) {
     s
 }
 
+fn i64 aliasWrap(*i64 p, isize k) {
+    if k > 0 {
+        p[0] = 11;
+        p[k] = 22;
+        return p[0];
+    }
+    0
+}
+
+fn usize lftrWrap(usize x, *u8 buf) {
+    usize n = x * 10007;
+    usize s = 0, p = 0;
+    if 0 < n {
+        for (usize i = 0; i < n; i += 10007) {
+            s += buf[p & 63] as usize;
+            p += 10007;
+        }
+    }
+    s
+}
+
+fn pair(*f64 dst, *f64 src, u64 bits) {
+    f64 a = src[0];
+    (src as *u64)[1] = bits;
+    f64 b = src[1];
+    dst[0] = a + 1.0;
+    dst[1] = b + 2.0;
+}
+
 fn main() {
     i32 mn = -2147483647 - 1;
     i32 neg1 = -1;
@@ -70,4 +102,18 @@ fn main() {
     printf("%d\n", countNearMax(maxu - 4, maxu) as i64);
 
     printf("%d %d\n", sumGap2(&arr[0], 3), sumGap2(&arr[0], 10));
+
+    isize k = (1 as isize) << (sizeof(isize) * 8 - 3);
+    i64 slot = 0;
+    printf("%d\n", aliasWrap(&slot, k));
+
+    buf[0] = 7;
+    usize x = (maxu / 10007) + 1;
+    printf("%d\n", lftrWrap(x, &buf[0]) as i64);
+
+    [2]f64 src = [10.0, 20.0];
+    [2]f64 dst = [0.0, 0.0];
+    u64 bits = bitcast(30.0);
+    pair(&dst[0], &src[0], bits);
+    printf("%d %d\n", dst[0] as i64, dst[1] as i64);
 }
