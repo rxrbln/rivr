@@ -201,6 +201,9 @@ __asm__(".globl _start\n_start:\n add %sp, -192, %sp\n call check\n nop\n mov 1,
 __asm__(".globl _start\n_start:\n add %sp, -96, %sp\n call check\n nop\n mov 1, %g1\n ta 0x10\n");
 #elif defined(__i860__)
 __asm__(".globl _start\n_start:\n call check\n nop\n adds 93,%r0,%r28\n trap %r0,%r0,%r0\n");
+#elif defined(__bfin__)
+// C names have a leading underscore; 12 bytes of argument area
+__asm__(".globl __start\n__start:\n SP += -12;\n call _check;\n P0 = 1 (X);\n EXCPT 0;\n");
 #endif
 
 // gcc copies structures by memcpy also when freestanding (i860)

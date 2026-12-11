@@ -141,6 +141,8 @@ struct ElfFile {
     return globals.n - 1;
   }
   u32 globalIndex(u32 g) const { return 1 + locals.n + g; }
+  // a function's or data object's name as the target's C compiler writes it (local .L names stay)
+  std::string cName(const char* s) const { return *s == '.' ? s : std::string(T.symPrefix) + s; }
 
   void symbol(Out& st, const Sym& s) {
     if (is64) {
@@ -255,26 +257,26 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
   dataSym.fill(0);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (!o.dataExport[g] && o.dataSec[g] != Global::NONE)
-      dataSym[g] = e.local(S(o.dataName[g]), STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
+      dataSym[g] = e.local(e.cName(S(o.dataName[g])).c_str(), STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
   funcSym.resize(o.funcs.n);
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && o.funcs[i].local)
-      funcSym[i] = e.local(S(o.funcs[i].name), STT_FUNC, textIdx, textVA + o.funcs[i].off, o.funcs[i].size, o.funcs[i].other);
+      funcSym[i] = e.local(e.cName(S(o.funcs[i].name)).c_str(), STT_FUNC, textIdx, textVA + o.funcs[i].off, o.funcs[i].size, o.funcs[i].other);
 }
 
 void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, u8 startBind,
                 Vec<u32>& funcSym, Vec<u32>* dataSym, u8 funcOther = STV_DEFAULT) {
   if (o.startSize)
-    e.global(e.T.startSym, startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
+    e.global(e.cName(e.T.startSym).c_str(), startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g] && o.dataSec[g] != Global::NONE) {
-      u32 s = e.global(S(o.dataName[g]), STB_GLOBAL, STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
+      u32 s = e.global(e.cName(S(o.dataName[g])).c_str(), STB_GLOBAL, STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
       if (dataSym)
         (*dataSym)[g] = e.globalIndex(s);
     }
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && !o.funcs[i].local)
-      funcSym[i] = e.globalIndex(e.global(S(o.funcs[i].name), STB_GLOBAL, STT_FUNC, textIdx,
+      funcSym[i] = e.globalIndex(e.global(e.cName(S(o.funcs[i].name)).c_str(), STB_GLOBAL, STT_FUNC, textIdx,
                                           textVA + o.funcs[i].off, o.funcs[i].size, (u8)(funcOther | o.funcs[i].other)));
 }
 
@@ -525,14 +527,14 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   auto funcSyms = [&]() {
     for (u32 i = 0; i < o.funcs.n; i++)
       if (o.funcs[i].emitted && !o.funcs[i].local)
-        dsyms.push(DynSym{true, i, addStr(dynstr, S(o.funcs[i].name))});
+        dsyms.push(DynSym{true, i, addStr(dynstr, e.cName(S(o.funcs[i].name)).c_str())});
   };
   if (mips)
     funcSyms();
   u32 gotsym = dsyms.n + nlocal, ngot = 0;
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g] && o.dataSec[g] != Global::NONE) {
-      dsyms.push(DynSym{false, g, addStr(dynstr, S(o.dataName[g]))});
+      dsyms.push(DynSym{false, g, addStr(dynstr, e.cName(S(o.dataName[g])).c_str())});
       dataDyn[g] = dsyms.n + nlocal - 1;
       ngot++;
     }

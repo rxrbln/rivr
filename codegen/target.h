@@ -466,6 +466,7 @@ struct Target : TargetCost {
   bool mipsDynamic = false;
   u32 elfFlagsShared = 0;           // e_flags of shared objects beyond elfFlags (MIPS: PIC, CPIC)
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
+  const char* symPrefix = "";       // before the names of functions, data and the entry (GNU C's for bfin-elf: _)
   // --- ISA features, ABI and tuning ---
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;                         // IRModule::mulDigits

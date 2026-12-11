@@ -257,16 +257,17 @@ vector_variants() {
 # $M68K_CROSS, for Alpha $ALPHA_LD and $ALPHA_CC, for 32-bit SPARC (ld.lld
 # lacks it) a GNU ld in $SPARC32_LD, for PA-RISC those of $HPPA_CROSS, for
 # SuperH (neither has it) $SH4_LD and $SH4_CC, for i860 the port's binutils
-# and gcc in $I860_CROSS, for Blackfin (neither has it) GNU ld in $BFIN_LD
-# (no C callers yet: GNU C's symbols there have a leading underscore, rivr's
-# none); the obj mode is left out where they are missing,
+# and gcc in $I860_CROSS, for Blackfin (neither has it) GNU ld and gcc in
+# $BFIN_LD and $BFIN_CC, its C caller with libgcc's soft floats and run by
+# the GNU simulator in $BFIN_SIM (rivr's runner decodes only the
+# instructions rivr emits); the obj mode is left out where they are missing,
 # and for avr, whose objects with main need the startup stub's layout (not
 # yet)
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
 M68K_CROSS=${M68K_CROSS:-/srv/t2/build/m68k-desktop-26.9-desktop-m68k-linux/TOOLCHAIN/cross/bin}
 HPPA_CROSS=${HPPA_CROSS:-hppa-linux-gnu-} HPPA64_CROSS=${HPPA64_CROSS:-hppa64-linux-gnu-}
 ALPHA_LD=${ALPHA_LD:-alpha-linux-gnu-ld} ALPHA_CC=${ALPHA_CC:-alpha-linux-gnu-gcc}
-BFIN_LD=${BFIN_LD:-bfin-elf-ld}
+BFIN_LD=${BFIN_LD:-bfin-elf-ld} BFIN_CC=${BFIN_CC:-bfin-elf-gcc} BFIN_SIM=${BFIN_SIM:-bfin-elf-run --environment user}
 I860_CROSS=${I860_CROSS:-$HOME/src/i860/objs/install/bin}
 obj_ld() {
 	case $1 in
@@ -278,7 +279,7 @@ obj_ld() {
 	sh4) echo "$SH4_LD" ;;
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-ld" ;;
 	hppa64) echo "${HPPA64_CROSS}ld -e _start --no-dynamic-linker" ;;
-	bfin) echo "$BFIN_LD -e _start" ;;
+	bfin) echo "$BFIN_LD" ;;
 	avr) ;;
 	*) echo ld.lld ;;
 	esac
@@ -292,10 +293,13 @@ obj_cc() {
 	sh4) echo "$SH4_CC" ;;
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
-	bfin) ;;
+	bfin) command -v ${BFIN_SIM%% *} > /dev/null && echo "$BFIN_CC" ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
+# libraries of the C compiler's code and its runner, where not the target's
+obj_libs() { case $1 in bfin) $BFIN_CC -print-libgcc-file-name ;; esac; }
+obj_run() { case $1 in bfin) echo "$BFIN_SIM" ;; *) echo "$RUN" ;; esac; }
 
 # the C compiler of programs using rivr shared objects and the target's
 # root with its C library and dynamic linker (qemu's -L): the host's cc for
@@ -654,14 +658,14 @@ part_obj() {
 		if $occ -O2 -ffreestanding -fno-pic -fno-stack-protector \
 				-c tests/obj/check.c -o $OUT/check.o 2> $OUT/check.cerr \
 			&& $RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/lib.o 2>> $OUT/check.cerr \
-			&& $(obj_ld $TARGET) -static -o $OUT/check $OUT/check.o $OUT/lib.o 2>> $OUT/check.cerr; then
+			&& $(obj_ld $TARGET) -static -o $OUT/check $OUT/check.o $OUT/lib.o $(obj_libs $TARGET) 2>> $OUT/check.cerr; then
 			if [ "$RUN" = batch ]; then
 				tests/$TARGET/batch.sh $OUT check > $OUT/batch-check.log 2>&1
 				code=$(cat $OUT/check.code 2> /dev/null || echo missing)
 			elif [ "$RUN" = - ]; then
 				code=0
 			else
-				$RUN $OUT/check
+				$(obj_run $TARGET) $OUT/check
 				code=$?
 			fi
 			if [ $code = 0 ]; then pass=$((pass+1)); else
