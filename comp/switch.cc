@@ -14,8 +14,9 @@
 
 namespace {
 
-const u32 MIN_TABLE = 4;  // cases for a jump table
-const u32 DENSITY = 10;   // percent of a table's entries that are cases
+const u32 MIN_TABLE = 4;     // cases for a jump table
+const u32 DENSITY = 10;      // percent of a table's entries that are cases
+const u32 MAX_VALTAB = 256;  // max entries in a .rodata value table
 
 struct Cluster {
   i64 lo, hi;
@@ -116,6 +117,225 @@ struct Lower {
     }
   }
 
+  // pure block: only dead insts, Const, DbgValue, Phi, and its terminator
+  static bool pureBlock(Block* b) {
+    Inst* t = b->term();
+    if (!t)
+      return false;
+    for (Inst* i : b->insts)
+      if (!i->dead && i != t && i->op != Op::Const && i->op != Op::DbgValue && i->op != Op::Phi)
+        return false;
+    return true;
+  }
+  static bool retConst(Block* b, i64& val) {
+    if (!pureBlock(b))
+      return false;
+    Inst* t = b->term();
+    if (t->op != Op::Ret || t->imm || t->args.n != 1 || t->args[0]->op != Op::Const || t->args[0]->ty != IT_W)
+      return false;
+    val = t->args[0]->imm;
+    return true;
+  }
+  // constant values block T supplies to each live phi of join block J
+  bool joinConsts(Block* T, Block* J, const Vec<Inst*>& phis, Vec<i64>& out) {
+    out.clear();
+    if (T == J) {
+      for (Inst* p : phis) {
+        Inst* v = nullptr;
+        for (auto& pv : phiVals)
+          if (pv.first == p) {
+            v = pv.second;
+            break;
+          }
+        if (!v || v->op != Op::Const || v->ty != IT_W)
+          return false;
+        out.push(v->imm);
+      }
+      return true;
+    }
+    if (!pureBlock(T))
+      return false;
+    Inst* t = T->term();
+    if (t->op != Op::Br || t->tgt[0] != J)
+      return false;
+    u32 pk = J->preds.n;
+    for (u32 i = 0; i < J->preds.n; i++)
+      if (J->preds[i] == T) {
+        pk = i;
+        break;
+      }
+    if (pk == J->preds.n)
+      return false;
+    for (Inst* p : phis) {
+      Inst* v = p->args[pk];
+      if (!v || v->op != Op::Const || v->ty != IT_W)
+        return false;
+      out.push(v->imm);
+    }
+    return true;
+  }
+  // emit a compact .rodata table for vals[0..span-1] and load table[idx] in to
+  Inst* emitValueLoad(Block* to, Inst* idx, const Vec<i64>& vals) {
+    u32 W = M.wordBits;
+    bool u8ok = true, s8ok = true, u16ok = true, s16ok = true, u32ok = true, s32ok = true;
+    for (i64 raw : vals) {
+      i64 v = canonW(raw, W);
+      u64 u = (u64)v;
+      u8ok &= u <= 0xffull;
+      s8ok &= v >= -128 && v <= 127;
+      u16ok &= u <= 0xffffull;
+      s16ok &= v >= -32768 && v <= 32767;
+      u32ok &= u <= 0xffffffffull;
+      s32ok &= v >= INT32_MIN && v <= INT32_MAX;
+    }
+    u32 elemSize = 8;
+    bool isSigned = false;
+    if (u8ok) {
+      elemSize = 1;
+      isSigned = false;
+    } else if (s8ok) {
+      elemSize = 1;
+      isSigned = true;
+    } else if (W <= 16) {
+      elemSize = 2;
+      isSigned = false;
+    } else if (u16ok) {
+      elemSize = 2;
+      isSigned = false;
+    } else if (s16ok) {
+      elemSize = 2;
+      isSigned = true;
+    } else if (W <= 32) {
+      elemSize = 4;
+      isSigned = false;
+    } else if (u32ok) {
+      elemSize = 4;
+      isSigned = false;
+    } else if (s32ok) {
+      elemSize = 4;
+      isSigned = true;
+    }
+    u32 gi = M.globals.n;
+    Global& g = M.globals.add();
+    g.name = strtab.intern(".Lswt." + std::to_string(gi));
+    g.sect = Global::RODATA;
+    g.align = elemSize;
+    for (i64 raw : vals) {
+      u64 u = (u64)canonW(raw, W);
+      for (u32 k = 0; k < elemSize; k++) {
+        u32 sh = (M.bigEndian ? elemSize - 1 - k : k) * 8;
+        g.data.push((u8)(u >> sh));
+      }
+    }
+    g.size = g.data.n;
+    Inst* off = idx;
+    if (elemSize > 1)
+      off = make(to, Op::Shl, IT_W, idx, k(to, elemSize == 2 ? 1 : elemSize == 4 ? 2
+                                                                                 : 3));
+    Inst* tab = make(to, Op::Global, IT_W);
+    tab->imm = gi;
+    Inst* addr = make(to, Op::Add, IT_W, tab, off);
+    Inst* ld = make(to, Op::Load, IT_W, addr);
+    ld->size = (u8)elemSize;
+    ld->sign = isSigned;
+    return ld;
+  }
+  // lower dense constant-result switch cluster to .rodata value table(s)
+  bool valueTable(Block* to, const Cluster& c, Inst* idx) {
+    if (!M.level)
+      return false;
+    u64 span64 = (u64)c.hi - (u64)c.lo + 1;
+    if (span64 < MIN_TABLE || span64 > MAX_VALTAB)
+      return false;
+    u32 span = (u32)span64;
+    bool hasGaps = false;
+    {
+      u64 covered = 0;
+      for (u32 r = c.first; r <= c.last; r++)
+        covered += ((u64)ranges[r].hi - (u64)ranges[r].lo) + 1;
+      hasGaps = covered < span64;
+    }
+    // Case A: every case block (and def if gaps exist) returns an IT_W constant
+    if (f->retTy == IT_W && !f->sret) {
+      i64 defVal = 0;
+      bool ok = !hasGaps || retConst(def, defVal);
+      Vec<i64> rvals;
+      for (u32 r = c.first; ok && r <= c.last; r++) {
+        i64 rv = 0;
+        if (!retConst(ranges[r].to, rv))
+          ok = false;
+        else
+          rvals.push(rv);
+      }
+      if (ok) {
+        Vec<i64> vals;
+        vals.resize(span);
+        u32 r = c.first;
+        for (u32 i = 0; i < span; i++) {
+          i64 x = c.lo + (i64)i;
+          while (ranges[r].hi < x)
+            r++;
+          vals[i] = ranges[r].lo <= x ? rvals[r - c.first] : defVal;
+        }
+        Inst* ld = emitValueLoad(to, idx, vals);
+        make(to, Op::Ret, IT_VOID, ld);
+        return true;
+      }
+    }
+    // Case B: every case block jumps to the same join block J, feeding IT_W constants to J's phis
+    Block* J = nullptr;
+    for (u32 r = c.first; r <= c.last; r++) {
+      Block* T = ranges[r].to;
+      if (pureBlock(T) && T->term()->op == Op::Br) {
+        J = T->term()->tgt[0];
+        break;
+      }
+    }
+    if (!J)
+      return false;
+    Vec<Inst*> phis;
+    for (Inst* p : J->insts)
+      if (!p->dead && p->op == Op::Phi) {
+        if (p->ty != IT_W)
+          return false;
+        phis.push(p);
+      }
+    if (!phis.n || phis.n > 2)
+      return false;
+    Vec<i64> defVals;
+    if (hasGaps && !joinConsts(def, J, phis, defVals))
+      return false;
+    u32 nr = c.last - c.first + 1;
+    Vec<i64> rvals, tmp;
+    rvals.resize(nr * phis.n);
+    for (u32 r = c.first; r <= c.last; r++) {
+      if (!joinConsts(ranges[r].to, J, phis, tmp))
+        return false;
+      for (u32 m = 0; m < phis.n; m++)
+        rvals[(r - c.first) * phis.n + m] = tmp[m];
+    }
+    Vec<Inst*> loads;
+    Vec<i64> vals;
+    vals.resize(span);
+    for (u32 m = 0; m < phis.n; m++) {
+      u32 r = c.first;
+      for (u32 i = 0; i < span; i++) {
+        i64 x = c.lo + (i64)i;
+        while (ranges[r].hi < x)
+          r++;
+        vals[i] = ranges[r].lo <= x ? rvals[(r - c.first) * phis.n + m] : defVals[m];
+      }
+      loads.push(emitValueLoad(to, idx, vals));
+    }
+    Inst* j = make(to, Op::Br, IT_VOID);
+    j->tgt[0] = J;
+    to->succs.push(J);
+    J->preds.push(to);
+    for (u32 m = 0; m < phis.n; m++)
+      addArg(phis[m], loads[m]);
+    return true;
+  }
+
   // b branches to cluster c's targets, v known within [lo, hi]
   void leaf(Block* b, const Cluster& c, i64 lo, i64 hi) {
     bool below = lo<c.lo, above = hi> c.hi;
@@ -140,8 +360,11 @@ struct Lower {
     }
     if (c.to)
       return;
+    Inst* idx = d ? d : offset(to, c.lo);
+    if (valueTable(to, c, idx))
+      return;
     // the table's index is v - lo, every entry a case's target or the default
-    make(to, Op::JumpTable, IT_VOID, d ? d : offset(to, c.lo));
+    make(to, Op::JumpTable, IT_VOID, idx);
     u32 r = c.first;
     for (i64 x = c.lo;; x++) {
       while (ranges[r].hi < x)

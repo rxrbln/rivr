@@ -3888,6 +3888,464 @@ void Opt::tidy() {
   }
 }
 
+namespace {
+
+struct TableLoad {
+  u32 g;
+  Inst* idx;
+  u64 stride;
+  i64 baseOff;
+  u8 size;
+  bool sign;
+};
+
+struct TablePred {
+  Inst* val;
+  Op cmpOp;
+  u32 cmpBits;
+  bool hasMask;
+  i64 mask;
+  bool constLeft;
+  i64 cmpK;
+};
+
+bool peelGlobal(Opt& O, Inst* x, u32& g, i64& off) {
+  i64 d = 0;
+  for (u32 step = 0; step < 4; step++) {
+    if (x->op == Op::Global) {
+      const Global& gl = O.M.globals[(u32)x->imm];
+      if (gl.sect != Global::RODATA || gl.refs.n || !gl.data.n)
+        return false;
+      g = (u32)x->imm;
+      off += d;
+      return true;
+    }
+    if (x->op == Op::Add && x->args.n == 2 && Opt::isC(x->args[1]) && !isFloatTy(x->args[1]->ty)) {
+      d += x->args[1]->imm;
+      x = x->args[0];
+    } else if (x->op == Op::Sub && x->args.n == 2 && Opt::isC(x->args[1]) && !isFloatTy(x->args[1]->ty)) {
+      d -= x->args[1]->imm;
+      x = x->args[0];
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
+
+bool matchTableLoad(Opt& O, Inst* L, TableLoad& tl) {
+  if (!L || L->dead || L->op != Op::Load || L->vol || L->ty != IT_W || !L->size || L->size > 8)
+    return false;
+  i64 baseOff = 0;
+  Inst* a = L->args[0];
+  if (a->op == Op::Add && a->args.n == 2 && Opt::isC(a->args[1]) && !isFloatTy(a->args[1]->ty)) {
+    baseOff += a->args[1]->imm;
+    a = a->args[0];
+  } else if (a->op == Op::Sub && a->args.n == 2 && Opt::isC(a->args[1]) && !isFloatTy(a->args[1]->ty)) {
+    baseOff -= a->args[1]->imm;
+    a = a->args[0];
+  }
+  if (a->op != Op::Add || a->args.n != 2)
+    return false;
+  u32 g = 0;
+  Inst* scaled = nullptr;
+  if (peelGlobal(O, a->args[0], g, baseOff))
+    scaled = a->args[1];
+  else if (peelGlobal(O, a->args[1], g, baseOff))
+    scaled = a->args[0];
+  else
+    return false;
+  if (scaled->op == Op::Add && scaled->args.n == 2 && Opt::isC(scaled->args[1]) && !isFloatTy(scaled->args[1]->ty)) {
+    baseOff += scaled->args[1]->imm;
+    scaled = scaled->args[0];
+  } else if (scaled->op == Op::Sub && scaled->args.n == 2 && Opt::isC(scaled->args[1]) && !isFloatTy(scaled->args[1]->ty)) {
+    baseOff -= scaled->args[1]->imm;
+    scaled = scaled->args[0];
+  }
+  Inst* idx = scaled;
+  u64 stride = 1;
+  if (scaled->op == Op::Shl && scaled->args.n == 2 && Opt::isC(scaled->args[1]) && !isFloatTy(scaled->args[1]->ty) &&
+      (u64)scaled->args[1]->imm < 64) {
+    idx = scaled->args[0];
+    stride = 1ull << (u32)scaled->args[1]->imm;
+  } else if (scaled->op == Op::Mul && scaled->args.n == 2 && Opt::isC(scaled->args[1]) && !isFloatTy(scaled->args[1]->ty) &&
+             scaled->args[1]->imm > 0) {
+    idx = scaled->args[0];
+    stride = (u64)scaled->args[1]->imm;
+  }
+  if (!idx || idx->dead || idx->ty != IT_W || Opt::isC(idx))
+    return false;
+  const Global& gl = O.M.globals[g];
+  if (baseOff < 0 || (u64)baseOff + L->size > gl.data.n)
+    return false;
+  tl = TableLoad{g, idx, stride, baseOff, L->size, L->sign};
+  return true;
+}
+
+bool matchTablePred(Inst* cmp, TablePred& tp) {
+  if (!cmp || cmp->dead || !isCmp(cmp->op) || cmp->ty != IT_W || cmp->args.n != 2)
+    return false;
+  Inst* x = nullptr;
+  i64 k = 0;
+  bool swapped = false;
+  if (!Opt::cmpConst(cmp->op, cmp->args[0], cmp->args[1], x, k, swapped) || x->ty != IT_W)
+    return false;
+  bool hasMask = false;
+  i64 mask = 0;
+  Inst* val = x;
+  if (x->op == Op::And && x->ty == IT_W && x->args.n == 2) {
+    if (Opt::isC(x->args[1]) && !isFloatTy(x->args[1]->ty)) {
+      hasMask = true;
+      mask = x->args[1]->imm;
+      val = x->args[0];
+    } else if (Opt::isC(x->args[0]) && !isFloatTy(x->args[0]->ty)) {
+      hasMask = true;
+      mask = x->args[0]->imm;
+      val = x->args[1];
+    }
+  }
+  if (!val || val->dead || val->ty != IT_W)
+    return false;
+  tp = TablePred{val, cmp->op, (u32)cmp->imm, hasMask, mask, swapped, k};
+  return true;
+}
+
+bool evalTablePred(Opt& O, const TablePred& tp, i64 v) {
+  i64 x = canonW(v, O.M.wordBits);
+  if (tp.hasMask)
+    foldBinary(Op::And, IT_W, x, tp.mask, O.M.wordBits, x);
+  i64 r = 0;
+  foldBinary(tp.cmpOp, IT_W, tp.constLeft ? tp.cmpK : x, tp.constLeft ? x : tp.cmpK, O.M.wordBits, r, tp.cmpBits);
+  return r != 0;
+}
+
+// exact unsigned upper bound: (cond == truth) iff (u64)idx < N
+bool condUpperBound(Opt& O, Inst* cond, bool truth, Inst* idx, u64& N) {
+  if (!cond || cond->dead || !isCmp(cond->op) || cond->ty != IT_W || cond->args.n != 2)
+    return false;
+  if (cond->imm == 32 && O.width(idx) > 32)
+    return false;
+  Inst* x = nullptr;
+  i64 c = 0;
+  bool swapped = false;
+  if (!Opt::cmpConst(cond->op, cond->args[0], cond->args[1], x, c, swapped) || x != idx)
+    return false;
+  u32 cw = cond->imm == 32 ? 32u : O.M.wordBits;
+  u64 uval = cond->imm == 32 ? (u64)(u32)c : ((u64)c & O.wmask());
+  i64 sval = cond->imm == 32 ? (i64)(i32)c : c;
+  bool nonNeg = O.width(idx) < cw;
+  if (truth) {
+    if (cond->op == Op::LtU && !swapped && uval > 0) {
+      N = uval;
+      return true;
+    }
+    if (cond->op == Op::LeU && !swapped && uval < ~0ull) {
+      N = uval + 1;
+      return true;
+    }
+    if (cond->op == Op::LtS && !swapped && nonNeg && sval > 0) {
+      N = (u64)sval;
+      return true;
+    }
+    if (cond->op == Op::LeS && !swapped && nonNeg && sval >= 0) {
+      N = (u64)sval + 1;
+      return true;
+    }
+  } else {
+    if (cond->op == Op::LeU && swapped && uval > 0) {
+      N = uval;
+      return true;
+    }
+    if (cond->op == Op::LtU && swapped && uval < ~0ull) {
+      N = uval + 1;
+      return true;
+    }
+    if (cond->op == Op::LeS && swapped && nonNeg && sval > 0) {
+      N = (u64)sval;
+      return true;
+    }
+    if (cond->op == Op::LtS && swapped && nonNeg && sval >= 0) {
+      N = (u64)sval + 1;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool matchGuardPhi(Inst* phi, Inst*& loadSide, Inst*& constSide, Inst*& cond, bool& loadOnTrue) {
+  if (!phi || phi->dead || phi->op != Op::Phi || phi->ty != IT_W || phi->args.n != 2 || phi->bb->preds.n != 2)
+    return false;
+  u32 k = 2;
+  if (Opt::isC(phi->args[1]) && !isFloatTy(phi->args[1]->ty) && !Opt::isC(phi->args[0]))
+    k = 0;
+  else if (Opt::isC(phi->args[0]) && !isFloatTy(phi->args[0]->ty) && !Opt::isC(phi->args[1]))
+    k = 1;
+  else
+    return false;
+  loadSide = phi->args[k];
+  constSide = phi->args[1 - k];
+  Block *pL = phi->bb->preds[k], *pD = phi->bb->preds[1 - k];
+  if (pL->preds.n != 1)
+    return false;
+  Block* G = pL->preds[0];
+  Inst* t = G->term();
+  if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+    return false;
+  // diamond: G -> pL, pD -> phi->bb
+  if (pD->preds.n == 1 && pD->preds[0] == G) {
+    if (t->tgt[0] == pL && t->tgt[1] == pD) {
+      cond = t->args[0];
+      loadOnTrue = true;
+      return true;
+    }
+    if (t->tgt[1] == pL && t->tgt[0] == pD) {
+      cond = t->args[0];
+      loadOnTrue = false;
+      return true;
+    }
+  }
+  // triangle: G (= pD) -> pL -> phi->bb, and G -> phi->bb directly
+  if (G == pD) {
+    if (t->tgt[0] == pL && t->tgt[1] == phi->bb) {
+      cond = t->args[0];
+      loadOnTrue = true;
+      return true;
+    }
+    if (t->tgt[1] == pL && t->tgt[0] == phi->bb) {
+      cond = t->args[0];
+      loadOnTrue = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool tryFoldTableRange(Opt& O, Inst* target, const TableLoad& tl, const TablePred& tp, u64 N, bool hasFixedDef, bool defPred,
+                       u32& insertedBefore) {
+  const u64 MAX_SCAN = 4096;
+  insertedBefore = 0;
+  if (!N || N > MAX_SCAN)
+    return false;
+  const Global& gl = O.M.globals[tl.g];
+  if (tl.baseOff < 0 || (u64)tl.baseOff + tl.size > gl.data.n)
+    return false;
+  if ((N - 1) > (gl.data.n - (u64)tl.baseOff - tl.size) / tl.stride)
+    return false;
+  if (!O.dominates(tl.idx->bb, target->bb))
+    return false;
+  u32 tCnt = 0, fCnt = 0;
+  u64 tLo = 0, tHi = 0, fLo = 0, fHi = 0;
+  bool inT = false, inF = false;
+  for (u64 k = 0; k < N; k++) {
+    u64 raw = 0;
+    if (!O.rodata(tl.g, tl.baseOff + (i64)(k * tl.stride), tl.size, raw))
+      return false;
+    bool pv = evalTablePred(O, tp, extConst((i64)raw, tl.size * 8, tl.sign));
+    if (pv) {
+      if (!inT) {
+        if (++tCnt > 1 && (hasFixedDef && !defPred))
+          return false;
+        tLo = k;
+        inT = true;
+      }
+      tHi = k;
+      inF = false;
+    } else {
+      if (!inF) {
+        if (++fCnt > 1 && (hasFixedDef && defPred))
+          return false;
+        fLo = k;
+        inF = true;
+      }
+      fHi = k;
+      inT = false;
+    }
+    if (tCnt > 1 && fCnt > 1)
+      return false;
+  }
+  bool isConst = false, constVal = false, invert = false;
+  u64 lo = 0, hi = 0;
+  if (hasFixedDef) {
+    if (!defPred) {
+      if (tCnt == 0) {
+        isConst = true;
+        constVal = false;
+      } else if (tCnt == 1) {
+        lo = tLo;
+        hi = tHi;
+        invert = false;
+      } else {
+        return false;
+      }
+    } else if (fCnt == 0) {
+      isConst = true;
+      constVal = true;
+    } else if (fCnt == 1) {
+      lo = fLo;
+      hi = fHi;
+      invert = true;
+    } else {
+      return false;
+    }
+  } else if (tCnt == 0) {
+    isConst = true;
+    constVal = false;
+  } else if (fCnt == 0) {
+    isConst = true;
+    constVal = true;
+  } else if (tCnt == 1) {
+    lo = tLo;
+    hi = tHi;
+    invert = false;
+  } else if (fCnt == 1) {
+    lo = fLo;
+    hi = fHi;
+    invert = true;
+  } else {
+    return false;
+  }
+  Block* b = target->bb;
+  u32 pos = 0;
+  if (target->op == Op::Phi)
+    while (pos < b->insts.n && b->insts[pos]->op == Op::Phi)
+      pos++;
+  else
+    pos = Opt::indexOf(b, target);
+  u32 pos0 = pos;
+  auto emitK = [&](u64 v) {
+    Inst* c = O.insertAt(b, pos++, Op::Const, IT_W, target->loc);
+    c->imm = canonW((i64)(v & O.wmask()), O.M.wordBits);
+    return c;
+  };
+  auto emitBin = [&](Op op, Inst* a, Inst* c) {
+    Inst* r = O.insertAt(b, pos++, op, IT_W, target->loc);
+    addArg(r, a);
+    addArg(r, c);
+    return r;
+  };
+  Inst* res = nullptr;
+  if (isConst) {
+    res = emitK(constVal ? 1 : 0);
+  } else if (lo == hi) {
+    res = emitBin(invert ? Op::Ne : Op::Eq, tl.idx, emitK(lo));
+  } else if (lo == 0) {
+    Inst* kh = emitK(hi);
+    res = invert ? emitBin(Op::LtU, kh, tl.idx) : emitBin(Op::LeU, tl.idx, kh);
+  } else {
+    Inst* sub = emitBin(Op::Add, tl.idx, emitK(0 - lo));
+    // keep narrow unsigned wrap width explicit so EarlyExit can vectorize byte/halfword lane ranges
+    u32 w = O.width(tl.idx);
+    if (w <= 8 && hi < 256) {
+      Inst* z = O.insertAt(b, pos++, Op::ZExt, IT_W, target->loc);
+      z->imm = 8;
+      addArg(z, sub);
+      sub = z;
+    } else if (w <= 16 && hi < 65536) {
+      Inst* z = O.insertAt(b, pos++, Op::ZExt, IT_W, target->loc);
+      z->imm = 16;
+      addArg(z, sub);
+      sub = z;
+    }
+    Inst* kl = emitK(hi - lo);
+    res = invert ? emitBin(Op::LtU, kl, sub) : emitBin(Op::LeU, sub, kl);
+  }
+  if (target->op != Op::Phi)
+    insertedBefore = pos - pos0;
+  O.replace(target, res);
+  return true;
+}
+
+// immutable .rodata table predicates that hold on one contiguous interval
+// [lo, hi] become a single range test (idx - lo) <=u (hi - lo)
+void foldTableLookups(Opt& O) {
+  O.dominators();
+  Vec<Opt::Fact>& fs = O.scrFacts;
+  for (Block* b : O.rpo) {
+    bool gotFacts = false;
+    for (u32 j = 0; j < b->insts.n; j++) {
+      Inst* i = b->insts[j];
+      if (i->dead)
+        continue;
+      u32 ins = 0;
+      TablePred tp{};
+      TableLoad tl{};
+      if (isCmp(i->op) && matchTablePred(i, tp)) {
+        if (tp.val->op == Op::Load && matchTableLoad(O, tp.val, tl)) {
+          u64 N = 0;
+          u32 w = O.width(tl.idx);
+          if (w <= 12)
+            N = 1ull << w;
+          if (!gotFacts) {
+            fs.clear();
+            O.factsAt(b, fs);
+            gotFacts = true;
+          }
+          for (const Opt::Fact& F : fs) {
+            u64 cand = 0;
+            if (condUpperBound(O, F.c, F.v, tl.idx, cand) && (!N || cand < N))
+              N = cand;
+          }
+          if (N && tryFoldTableRange(O, i, tl, tp, N, false, false, ins))
+            j += ins;
+        } else if (tp.val->op == Op::Select && tp.val->args.n == 3) {
+          Inst* sel = tp.val;
+          Inst *loadArm = nullptr, *constArm = nullptr;
+          bool loadOnTrue = false;
+          if (Opt::isC(sel->args[2]) && !isFloatTy(sel->args[2]->ty)) {
+            loadArm = sel->args[1];
+            constArm = sel->args[2];
+            loadOnTrue = true;
+          } else if (Opt::isC(sel->args[1]) && !isFloatTy(sel->args[1]->ty)) {
+            loadArm = sel->args[2];
+            constArm = sel->args[1];
+            loadOnTrue = false;
+          }
+          u64 N = 0;
+          if (loadArm && matchTableLoad(O, loadArm, tl) && condUpperBound(O, sel->args[0], loadOnTrue, tl.idx, N) &&
+              tryFoldTableRange(O, i, tl, tp, N, true, evalTablePred(O, tp, constArm->imm), ins))
+            j += ins;
+        } else if (tp.val->op == Op::Phi) {
+          Inst *loadArm = nullptr, *constArm = nullptr, *cond = nullptr;
+          bool loadOnTrue = false;
+          u64 N = 0;
+          if (matchGuardPhi(tp.val, loadArm, constArm, cond, loadOnTrue) && matchTableLoad(O, loadArm, tl) &&
+              condUpperBound(O, cond, loadOnTrue, tl.idx, N) &&
+              tryFoldTableRange(O, i, tl, tp, N, true, evalTablePred(O, tp, constArm->imm), ins))
+            j += ins;
+        }
+      } else if (i->op == Op::Select && i->ty == IT_W && i->args.n == 3) {
+        Inst *predArm = nullptr, *constArm = nullptr;
+        bool loadOnTrue = false;
+        if (Opt::isC(i->args[2]) && !isFloatTy(i->args[2]->ty) && (i->args[2]->imm == 0 || i->args[2]->imm == 1)) {
+          predArm = i->args[1];
+          constArm = i->args[2];
+          loadOnTrue = true;
+        } else if (Opt::isC(i->args[1]) && !isFloatTy(i->args[1]->ty) && (i->args[1]->imm == 0 || i->args[1]->imm == 1)) {
+          predArm = i->args[2];
+          constArm = i->args[1];
+          loadOnTrue = false;
+        }
+        u64 N = 0;
+        if (predArm && matchTablePred(predArm, tp) && tp.val->op == Op::Load && matchTableLoad(O, tp.val, tl) &&
+            condUpperBound(O, i->args[0], loadOnTrue, tl.idx, N) &&
+            tryFoldTableRange(O, i, tl, tp, N, true, constArm->imm != 0, ins))
+          j += ins;
+      } else if (i->op == Op::Phi) {
+        Inst *predArm = nullptr, *constArm = nullptr, *cond = nullptr;
+        bool loadOnTrue = false;
+        u64 N = 0;
+        if (matchGuardPhi(i, predArm, constArm, cond, loadOnTrue) && (constArm->imm == 0 || constArm->imm == 1) &&
+            matchTablePred(predArm, tp) && tp.val->op == Op::Load && matchTableLoad(O, tp.val, tl) &&
+            condUpperBound(O, cond, loadOnTrue, tl.idx, N) &&
+            tryFoldTableRange(O, i, tl, tp, N, true, constArm->imm != 0, ins))
+          j += ins;
+      }
+    }
+  }
+}
+
+}  // namespace
+
 void Opt::fixpoint() {
   if (M.level < 2) {
     changed = false;
@@ -3926,6 +4384,7 @@ void Opt::fixpoint() {
     changed = false;
     simplify();
     dominatingConditions();
+    foldTableLookups(*this);
     foldBranches();
     clean();
     mergeBlocks();
