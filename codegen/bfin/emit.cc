@@ -110,6 +110,9 @@ BFIN::BFIN() {
   baseAddr = 0x10000;
   elfAbs32 = elfAbsWord = ELF_BYTE4_DATA;
   cc = CC_BFIN;
+  // GCC's callers and callees leave narrow arguments and results unextended
+  abiExt = ABI_EXT_NONE;
+  maxAlign = 4;  // gcc's: doubles and long longs are 4-byte aligned
   softFloat = true;
   // 32-bit multiply, conditional move (Select), hardware counted loop (LSETUP),
   // 2x16-bit DSP SIMD in R0-R7. No hardware divider or FPU.

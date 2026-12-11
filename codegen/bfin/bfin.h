@@ -27,7 +27,8 @@ enum Reg : u32 {
   FP = 15,
 };
 constexpr u32 NFILE = 8;
-constexpr u32 DWARF_RETS = 37;
+// DWARF numbers as GCC's for bfin-elf (Analog Devices' compiler writes no call frames)
+constexpr u32 DWARF_RETS = 35;
 
 // Workarounds of silicon anomalies (the processors' anomaly lists, by their
 // numbers 05000nnn) as extensions wannn of the baseline, removed by --cpu -wannn.
