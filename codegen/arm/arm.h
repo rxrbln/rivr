@@ -252,6 +252,7 @@ enum Op : u16 {
   P_LAF,  // blr n / d = address of function sym
   P_MV,
   P_LA,
+  P_ADRP,
   P_J,
   P_CALL,
   P_RET,
@@ -279,12 +280,13 @@ enum Cond : u8 { EQ = 0,
                  LE = 13 };
 inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1
                                                                  : 3; }
-// REL_ADRP_LDST + log2 of the access size: adrp, then a load or store with
-// the low 12 bits scaled (the last kind); REL_JUMP26 a b's
+// REL_ADRP: adrp alone; REL_ADRP_ADD: adrp + add :lo12:; REL_LO12 + log2 of
+// the access size: a load or store with the low 12 bits scaled (the last kind)
 enum RelKind : u16 { REL_CALL26,
                      REL_JUMP26,
+                     REL_ADRP,
                      REL_ADRP_ADD,
-                     REL_ADRP_LDST };
+                     REL_LO12 };
 
 inline MInst mR(u16 op, u32 rd, u32 a, u32 b) {
   MInst m;
@@ -428,10 +430,13 @@ struct ARM : Target {
   u32 spillAlign(u8 cls) override { return cls == RC_VEC ? 16 : 8; }
   bool vecSpills() override { return true; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
-  bool remat(const MInst& m) override { return (m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA) && m.nd == 1 && m.nu == 0; }
+  bool remat(const MInst& m) override {
+    return (m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA || m.op == P_ADRP) && m.nd == 1 && m.nu == 0;
+  }
+  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 2 : 1; }
   // mov and movk chains, addresses, float constants, vector splats and length
   bool invariant(const MInst& m) override {
-    return m.op == MOVZ || m.op == MOVN || m.op == MOVK || (m.op == ORRI && !m.nu) || m.op == FMOVI || m.op == P_LA || m.op == P_LAF || m.op == FMOV_FX ||
+    return m.op == MOVZ || m.op == MOVN || m.op == MOVK || (m.op == ORRI && !m.nu) || m.op == FMOVI || m.op == P_LA || m.op == P_ADRP || m.op == P_LAF || m.op == FMOV_FX ||
            m.op == VDUPR || m.op == VDUPE || m.op == ZDUPR || m.op == ZDUPE || m.op == CNTV || (m.op == ADDI && (m.flags & MF_FRAME));
   }
   bool enableExt(std::string_view name) override;

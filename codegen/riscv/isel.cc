@@ -175,6 +175,7 @@ struct Sel : ISel {
     vec = vecForms;
     nvec = countof(vecForms);
     foldsData = true;
+    findLoops();
   }
 
   u32 exts;  // Ext bits
@@ -578,7 +579,7 @@ struct Sel : ISel {
   // base + imm12 only, no indexed mode
   bool dispOk(i64 d) override { return fits12(d); }
   // auipc and the access with %pcrel_lo: any offset
-  bool dataFold(Inst*, i64, u32) override { return true; }
+  bool dataFold(Inst*, i64, u32) override { return !curInLoop(); }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);

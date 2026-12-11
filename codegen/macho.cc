@@ -1050,6 +1050,11 @@ bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug) {
       textRels.push(mkRel(r.off, s, 1, 2, 1, rtype));
     } else if (r.kind == arm::REL_CALL26 || r.kind == arm::REL_JUMP26) {
       textRels.push(mkRel(r.off, s, 1, 2, 1, ARM64_RELOC_BRANCH26));
+    } else if (r.kind == arm::REL_ADRP || r.kind >= arm::REL_LO12) {
+      if (r.addend)
+        textRels.push(mkRel(r.off, (u32)r.addend & 0xffffffu, 0, 2, 0, ARM64_RELOC_ADDEND));
+      textRels.push(mkRel(r.off, s, r.kind == arm::REL_ADRP ? 1 : 0, 2, 1,
+                          r.kind == arm::REL_ADRP ? ARM64_RELOC_PAGE21 : ARM64_RELOC_PAGEOFF12));
     } else {
       if (r.addend)
         textRels.push(mkRel(r.off, (u32)r.addend & 0xffffffu, 0, 2, 0, ARM64_RELOC_ADDEND));

@@ -90,6 +90,7 @@ struct Sel : ISel {
     vec = sve ? sveForms : neonForms;
     nvec = sve ? countof(sveForms) : countof(neonForms);
     foldsData = true;
+    findLoops();
   }
 
   bool sve, sve2, fhm;  // SVE instead of NEON, SVE2, FEAT_FHM
@@ -1031,7 +1032,9 @@ struct Sel : ISel {
   }
 
   // adrp and the access with :lo12:, scaled: the address aligned to the size
-  bool dataFold(Inst* g, i64 d, u32 size) override { return M.globals[(u32)g->imm].align >= size && !(d & (size - 1)); }
+  bool dataFold(Inst* g, i64 d, u32 size) override {
+    return !curInLoop() && M.globals[(u32)g->imm].align >= size && !(d & (size - 1));
+  }
   bool dataNear(i64 d, u32 size) override { return (d >= 0 && !(d & (size - 1)) && d / size < 4096) || (d >= -256 && d < 256); }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
@@ -1041,7 +1044,13 @@ struct Sel : ISel {
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
     } else if (!r.index && r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
-      m.r[baseIdx] = XZR;
+      MInst h;
+      h.op = P_ADRP;
+      h.nd = 1;
+      h.r[0] = m.r[baseIdx] = newV();
+      h.sym = (u32)r.base->imm;
+      h.imm = r.disp;
+      put(h);
       m.flags = MF_DATA;
       m.sym = (u32)r.base->imm;
     } else {

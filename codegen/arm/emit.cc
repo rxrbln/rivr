@@ -217,6 +217,7 @@ static const char* names[] = {
     "laf",
     "mov",
     "la",
+    "adrp",
     "b",
     "bl",
     "ret",
@@ -474,6 +475,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case ADRB:
   case P_MV:
   case P_LA:
+  case P_ADRP:
   case P_LAF: s.cls = OC_ALU; break;
   // an LSL of up to 4 is a simple ALU operation (the Cortex-A76 and later)
   case ADDLSL: s.cls = m.imm > 4 ? OC_SHIFT : OC_ALU; break;
@@ -1010,12 +1012,10 @@ struct A64Emitter : Emitter {
   void ldst(const MInst& m, u32 op, u32 sz, bool st, bool prfm = false) {
     u32 rt = prfm ? m.aux : E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
     i64 v = m.imm;
-    // adrp of the global (into an integer destination, else x15), the low 12 bits scaled
+    // the low 12 bits scaled off P_ADRP's page base in rn
     if (m.flags & MF_DATA) {
-      u32 t = st || m.r[0] >= V0 ? X15 : rt;
-      reloc(REL_ADRP_LDST + log2u(sz), RS_DATA, m.sym, v);
-      b32(0x90000000 | t);
-      b32(op | t << 5 | rt);
+      reloc(REL_LO12 + log2u(sz), RS_DATA, m.sym, v);
+      b32(op | rn << 5 | rt);
       return;
     }
     // register offset, shifted by the access size or not
@@ -1518,6 +1518,10 @@ struct A64Emitter : Emitter {
       break;
     case P_MV: b32(0xAA0003E0 | E(m.r[1]) << 16 | E(m.r[0])); break;
     case P_CALLR: b32(0xD63F0000 | E(m.r[0]) << 5); break;
+    case P_ADRP:
+      reloc(REL_ADRP, RS_DATA, m.sym, m.imm);
+      b32(0x90000000 | E(m.r[0]));
+      break;
     case P_LA:
     case P_LAF:
       reloc(REL_ADRP_ADD, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
@@ -1589,17 +1593,21 @@ void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     if (!fits26(d))
       fatal("call relocation out of range");
     a |= (u32)((d >> 2) & 0x3ffffff);
+  } else if (r.kind >= REL_LO12) {
+    u32 s = r.kind - REL_LO12;
+    if (S & ((1u << s) - 1))
+      fatal("internal: misaligned :lo12: access");
+    a |= (u32)((S & 0xfff) >> s) << 10;
   } else {
     i64 page = (i64)(S >> 12) - (i64)(P >> 12);
     if (page < -(1 << 20) || page >= (1 << 20))
       fatal("adrp relocation out of range");
     a |= ((u32)page & 3) << 29 | (u32)((page >> 2) & 0x7ffff) << 5;
-    u32 b, s = r.kind == REL_ADRP_ADD ? 0 : r.kind - REL_ADRP_LDST;
-    if (S & ((1u << s) - 1))
-      fatal("internal: misaligned :lo12: access");
-    b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
-    b |= (u32)((S & 0xfff) >> s) << 10;
-    setN(&o.text[r.off + 4], b, 4, bigEndian);
+    if (r.kind == REL_ADRP_ADD) {
+      u32 b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
+      b |= (u32)(S & 0xfff) << 10;
+      setN(&o.text[r.off + 4], b, 4, bigEndian);
+    }
   }
   setN(&o.text[r.off], a, 4, bigEndian);
 }
@@ -1625,7 +1633,7 @@ u8 ARM::symKind(u16 op) {
     return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
-  if (op == P_LA)
+  if (op == P_LA || op == P_ADRP)
     return SYM_DATA;
   return SYM_NONE;
 }
@@ -1641,8 +1649,12 @@ void arm::ARM::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
     out.push(ElfReloc{r.off, r.kind == REL_CALL26 ? 283u : 282u, 0, false});
     return;
   }
+  static const u32 lo[] = {278, 284, 285, 286, 299};  // R_AARCH64_LDST8, 16, 32, 64, 128_ABS_LO12_NC
+  if (r.kind >= REL_LO12) {
+    out.push(ElfReloc{r.off, lo[r.kind - REL_LO12], 0, false});
+    return;
+  }
   out.push(ElfReloc{r.off, 275, 0, false});  // R_AARCH64_ADR_PREL_PG_HI21
-  // R_AARCH64_ADD_ABS_LO12_NC, LDST8, 16, 32, 64, 128_ABS_LO12_NC
-  static const u32 lo[] = {277, 278, 284, 285, 286, 299};
-  out.push(ElfReloc{r.off + 4, lo[r.kind - REL_ADRP_ADD], 0, false});
+  if (r.kind == REL_ADRP_ADD)
+    out.push(ElfReloc{r.off + 4, 277, 0, false});  // R_AARCH64_ADD_ABS_LO12_NC
 }
