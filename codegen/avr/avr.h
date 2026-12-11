@@ -72,6 +72,7 @@ enum Op : u16 {
   P_J,
   P_CALL,
   P_CALLR,
+  P_TAIL,
   P_RET,
   P_ENTRY,
   OP_COUNT
@@ -162,6 +163,7 @@ struct AVR : Target {
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == LI || m.op == LA || m.op == LAF) && m.nd == 1 && m.nu == 0; }
+  bool invariant(const MInst& m) override { return remat(m) || m.op == LASLOT; }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

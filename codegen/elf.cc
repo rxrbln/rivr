@@ -709,7 +709,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   if (mips) {
     u64 gotVA = dataAddr(o, L, (u32)o.got);
     for (u32 g = 0, k = 0; g < o.dataOff.n; g++)
-      if (o.dataExport[g]) {
+      if (o.dataExport[g] && o.dataSec[g] != Global::NONE) {
         u8* w = &o.relro[(u32)(gotOff + (u64)W * (2 + k++))];
         if (getN(w, W, T.bigEndian) != dataAddr(o, L, g))
           fatal("internal: %s: GOT entry of '%s'", T.name, S(o.dataName[g]));

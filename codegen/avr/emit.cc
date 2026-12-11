@@ -55,6 +55,7 @@ static const char* names[] = {
     "j",
     "call",
     "callr",
+    "tail",
     "ret",
     "entry",
 };
@@ -131,6 +132,7 @@ void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       defs.push(p);
     clobber = true;
     break;
+  case P_TAIL:
   case P_RET: pairs(uses); break;
   default: break;
   }
@@ -222,7 +224,7 @@ void AVR::finalize(MFunc& f) {
     e.imm = F;
     pro.push(e);
   }
-  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     if (fp) {
       MInst l = mP(LEAVE);
       l.imm = F;
@@ -711,6 +713,11 @@ struct AVREmitter : Emitter {
       movw(Z, d);
       b16(0x9509);
       break;  // icall
+    case P_TAIL:
+      reloc(REL_CALL, RS_FUNC, m.sym);
+      b16(0x940C);
+      b16(0);
+      break;
     case P_RET: b16(0x9508); break;
     case P_ENTRY: break;
     default: fatal("internal: cannot encode '%s'", m.op < OP_COUNT ? names[m.op] : "?");
@@ -823,7 +830,7 @@ void AVR::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 
 // R_AVR_CALL, R_AVR_16, R_AVR_LO8_LDI, _HI8_, _HH8_, _NEG and _PM forms
 void AVR::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  static const u32 types[] = {3, 4, 24, 25, 26, 21, 22, 28, 29};
+  static const u32 types[] = {18, 4, 6, 7, 8, 9, 10, 12, 13};
   if (r.skind == RS_LAYOUT)
     fatal("avr: objects with a startup stub are not supported yet");
   out.push(ElfReloc{r.off, types[r.kind], 0, false});
@@ -850,7 +857,7 @@ const char* AVR::regName(u32 r, char* buf) {
 u8 AVR::symKind(u16 op) {
   if (op == P_J || op == BCC || op == JTAB)
     return SYM_BLOCK;
-  if (op == P_CALL || op == LAF)
+  if (op == P_CALL || op == P_TAIL || op == LAF)
     return SYM_FUNC;
   if (op == LA)
     return SYM_DATA;

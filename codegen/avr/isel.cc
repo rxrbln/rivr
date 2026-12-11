@@ -243,6 +243,28 @@ struct Sel : ISel {
       put(mMV(v(i), g.rets[0].reg));
   }
 
+  // caller-saved argument pairs only (r18-r25): the epilogue pops r4-r17
+  bool tailOk(Inst* i) override {
+    for (const ArgLoc& l : callSig(i).locs)
+      if (l.reg < P9)
+        return false;
+    return true;
+  }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    MInst c = mP(P_TAIL);
+    for (u32 k = 0; k < av.n; k++) {
+      const ArgLoc& l = g.locs[k];
+      put(mMV(l.reg, av[k]));
+      c.aux |= bit(l.reg);
+    }
+    c.sym = (u32)i->imm;
+    put(c);
+  }
+
   void inst(Inst* i) override {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;

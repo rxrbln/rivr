@@ -350,7 +350,7 @@ void location(W& w, Ctx& c, const VarRange& r, u32 size) {
     piece(w, c, r, 0, size);
     return;
   }
-  u32 psz = c.asz;
+  u32 psz = c.T.wordBits() / 8;
   for (u32 k = 0; k < countof(r.kind); k++) {
     u32 p = c.be ? 1 - k : k;
     piece(w, c, r, p, psz);

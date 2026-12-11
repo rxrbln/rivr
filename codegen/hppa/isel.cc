@@ -352,15 +352,34 @@ struct Sel : ISel {
   bool tailOk(Inst* i) override {
     return !w64 || !(T.object || T.pic) || !M.funcs[(u32)i->imm]->exported;
   }
+  bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
     const CallSig& g = callSig(i);
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
+    const Vec<ArgLoc>& al = g.locs;
+    bool stack = false;
+    for (u32 k = 0; k < av.n; k++)
+      if (al[k].stack) {
+        if (w64) {
+          put(mS(stOp(i->args[k]->ty), ap, av[k], al[k].off - 64));
+        } else {
+          MInst s = mS(stOp(i->args[k]->ty), SP, av[k], al[k].off);
+          s.flags = MF_INARG;
+          put(s);
+        }
+        stack = true;
+      }
     MInst c = mP(P_TAIL);
-    for (u32 k = 0; k < av.n; k++) {
-      put(mov(argReg(g.locs[k]), av[k]));
-      c.aux |= mask(argReg(g.locs[k]));
+    for (u32 k = 0; k < av.n; k++)
+      if (!al[k].stack) {
+        put(mov(argReg(al[k]), av[k]));
+        c.aux |= mask(argReg(al[k]));
+      }
+    if (w64 && stack) {
+      put(mMV(RET1, ap));
+      c.aux |= mask(RET1);
     }
     c.sym = (u32)i->imm;
     put(c);
@@ -984,7 +1003,7 @@ struct Sel : ISel {
         if (i->op == ::Op::RotL)
           s = (wb - s) & (wb - 1);
         if (!s)
-          put(mMV(v(i), reg(a)));
+          put(w64 && wb == 32 ? mI(EXTRU, v(i), reg(a), 63 | 32 << 8) : mMV(v(i), reg(a)));
         else
           put(mI(ROTRI, v(i), reg(a), s | (wb == 64 ? 64 << 8 : 0)));
       } else {

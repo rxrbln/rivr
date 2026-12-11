@@ -624,14 +624,24 @@ struct Sel : ISel {
 
   // pic opts out: its calls go through t9 from the function's base
   bool tailOk(Inst* i) override { return !pic; }
+  bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
     const CallSig& g = callSig(i);
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
+    const Vec<ArgLoc>& al = g.locs;
+    for (u32 k = 0; k < av.n; k++)
+      if (al[k].stack) {
+        MInst s = mS(stackOp(i->args[k]->ty, false), SP, av[k], al[k].off);
+        s.flags = MF_INARG;
+        put(s);
+      }
     MInst c = mP(P_TAIL);
     for (u32 k = 0; k < av.n; k++) {
-      u32 r = argReg(g.locs[k]);
+      if (al[k].stack)
+        continue;
+      u32 r = argReg(al[k]);
       if (fp(av[k]) != fp(r) && i->args[k]->ty == IT_F64)
         fatal("internal: a double for an integer register pair");
       if (fp(av[k]) != fp(r))
@@ -1098,6 +1108,8 @@ struct Sel : ISel {
       m.op = SLL32;
       return true;
     }
+    if (m.op == MUL)
+      return true;
     // moves from a 32-bit divide's HI or LO
     if ((m.op == MFLO || m.op == MFHI) && m.aux)
       return true;
