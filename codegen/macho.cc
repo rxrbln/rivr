@@ -1041,6 +1041,13 @@ bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug) {
   };
   Vec<MRel> textRels, dataRels;
   Vec<MRel> dbgRels[DS_COUNT];
+  auto pushAddend = [&](u32 off, i64 add) {
+    if (!add)
+      return;
+    if (add < -(1ll << 23) || add >= (1ll << 23))
+      fatal("arm64 mach-o relocation addend out of range");
+    textRels.push(mkRel(off, (u32)add & 0xffffffu, 0, 2, 0, ARM64_RELOC_ADDEND));
+  };
   for (const Reloc& r : o.relocs) {
     u32 s = symIdx(r.skind, r.sym);
     if (x64) {
@@ -1051,16 +1058,13 @@ bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug) {
     } else if (r.kind == arm::REL_CALL26 || r.kind == arm::REL_JUMP26) {
       textRels.push(mkRel(r.off, s, 1, 2, 1, ARM64_RELOC_BRANCH26));
     } else if (r.kind == arm::REL_ADRP || r.kind >= arm::REL_LO12) {
-      if (r.addend)
-        textRels.push(mkRel(r.off, (u32)r.addend & 0xffffffu, 0, 2, 0, ARM64_RELOC_ADDEND));
+      pushAddend(r.off, r.addend);
       textRels.push(mkRel(r.off, s, r.kind == arm::REL_ADRP ? 1 : 0, 2, 1,
                           r.kind == arm::REL_ADRP ? ARM64_RELOC_PAGE21 : ARM64_RELOC_PAGEOFF12));
     } else {
-      if (r.addend)
-        textRels.push(mkRel(r.off, (u32)r.addend & 0xffffffu, 0, 2, 0, ARM64_RELOC_ADDEND));
+      pushAddend(r.off, r.addend);
       textRels.push(mkRel(r.off, s, 1, 2, 1, ARM64_RELOC_PAGE21));
-      if (r.addend)
-        textRels.push(mkRel(r.off + 4, (u32)r.addend & 0xffffffu, 0, 2, 0, ARM64_RELOC_ADDEND));
+      pushAddend(r.off + 4, r.addend);
       textRels.push(mkRel(r.off + 4, s, 0, 2, 1, ARM64_RELOC_PAGEOFF12));
     }
   }

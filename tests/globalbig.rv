@@ -1,0 +1,17 @@
+// exit: 0
+// global array accesses beyond +-8 MiB (Mach-O ARM64_RELOC_ADDEND 24-bit limit)
+[2097152]i64 buf;
+
+pub fn i64 touch(i64 v) {
+    buf[1048576] = v;
+    buf[2097151] = v + 7;
+    buf[1048576] + buf[2097151]
+}
+
+fn isize main() {
+    if (touch(100) != 207)
+        return 1;
+    if (buf[1048576] != 100 || buf[2097151] != 107)
+        return 2;
+    0
+}

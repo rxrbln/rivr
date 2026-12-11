@@ -265,9 +265,10 @@ void Opt::promote() {
           continue;
         }
         Inst* v = cur ? cur : r.atEntry(b);
-        if (i->size * 8u >= M.wordBits || isFloatTy(ty))
+        if (i->size * 8u >= M.wordBits || isFloatTy(ty)) {
+          r.subst(i, v);
           replace(i, v);
-        else
+        } else
           toExt(i, v);
       }
     }

@@ -36,6 +36,15 @@ pub fn i32 dom_range_u64(u64 x) {
     3
 }
 
+pub fn i32 dom_range_u32_high(*u32 p) {
+    u32 x = *p;
+    if (x < 0x70000000)
+        return 1;
+    if (x >= 0x70000000 && x <= 0x90000000)
+        return 2;
+    3
+}
+
 pub fn i32 dom_no_guard(*i32 p) {
     i32 x = *p;
     if (x >= 2 && x <= 7)
@@ -101,5 +110,10 @@ fn isize main() {
     for (isize i = 0; i < 6; i += 1)
         if (dom_range_u64(uvals[i]) != exp_u[i])
             return 8;
+    [7]u32 u32vals = [0, 0x6fffffff, 0x70000000, 0x80000000, 0x90000000, 0x90000001, 0xffffffff];
+    [7]i32 exp_u32 = [1, 1, 2, 2, 2, 3, 3];
+    for (isize i = 0; i < 7; i += 1)
+        if (dom_range_u32_high(&u32vals[i]) != exp_u32[i])
+            return 9;
     0
 }

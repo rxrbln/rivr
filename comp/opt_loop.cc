@@ -2446,9 +2446,10 @@ void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u
         }
         Inst* v = cur ? cur : r.atEntry(b);
         k = indexOf(b, i);
-        if (i->size * 8u >= M.wordBits || isFloatTy(ty))
+        if (i->size * 8u >= M.wordBits || isFloatTy(ty)) {
+          r.subst(i, v);
           replace(i, v);
-        else
+        } else
           toExt(i, v);
         continue;
       }

@@ -1032,8 +1032,10 @@ struct Sel : ISel {
   }
 
   // adrp and the access with :lo12:, scaled: the address aligned to the size
+  // (Mach-O ARM64_RELOC_ADDEND is 24-bit signed; ELF ADRP has ±4 GiB range)
   bool dataFold(Inst* g, i64 d, u32 size) override {
-    return !curInLoop() && M.globals[(u32)g->imm].align >= size && !(d & (size - 1));
+    i64 lim = tgt->macho ? 1ll << 23 : 1ll << 31;
+    return !curInLoop() && d >= -lim && d < lim && M.globals[(u32)g->imm].align >= size && !(d & (size - 1));
   }
   bool dataNear(i64 d, u32 size) override { return (d >= 0 && !(d & (size - 1)) && d / size < 4096) || (d >= -256 && d < 256); }
 

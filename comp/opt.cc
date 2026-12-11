@@ -2664,7 +2664,7 @@ void Opt::dominatingConditions() {
               loK.op = Op::Const, loK.ty = IT_W, loK.imm = (i64)lo;
               if (lo && ku <= mask - lo && decides(fs, Op::LtU, x, &loK, (u32)i->imm, v) && !v) {
                 setArg(i, sw ? 1 : 0, x);
-                setArg(i, sw ? 0 : 1, constBefore(i, (i64)(lo + ku), IT_W));
+                setArg(i, sw ? 0 : 1, constBefore(i, canonW((i64)(lo + ku), M.wordBits), IT_W));
                 changed = true;
                 j++;
               }

@@ -1,0 +1,41 @@
+// exit: 0
+// loop store promotion: storing a promoted load back to the same global
+// across blocks must not leave a dead instruction in SSA repair state.
+i64 g, seen;
+
+fn i64 bump(i64 x) {
+    seen += g;
+    g = -1;
+    x + 1
+}
+
+pub fn i64 run(*i64 a, isize n, fn i64(i64) cb) {
+    i64 acc = 0;
+    for (isize i = 0; i < n; i += 1) {
+        i64 t = g;
+        if a[i] == 1 {
+            acc += t;
+            g = t;
+        } else if a[i] == 2 {
+            g = a[i] * 10;
+        } else {
+            acc += 3;
+        }
+        g = cb(g);
+    }
+    acc + seen + g
+}
+
+fn isize main() {
+    [4]i64 a = [1, 2, 1, 0];
+    g = 5;
+    seen = 0;
+    // iter 0: t=5, acc=5, g=5, cb(5): seen=5, g=6
+    // iter 1: t=6, g=20, cb(20): seen=25, g=21
+    // iter 2: t=21, acc=26, g=21, cb(21): seen=46, g=22
+    // iter 3: t=22, acc=29, cb(22): seen=68, g=23
+    // total: 29 + 68 + 23 = 120
+    if (run(&a[0], 4, bump) != 120)
+        return 1;
+    0
+}

@@ -325,6 +325,11 @@ struct Opt {
       end[b->id] = v;
       def[b->id] = 1;
     }
+    void subst(Inst* old, Inst* nw) {
+      for (Inst*& e : end)
+        if (e == old)
+          e = nw;
+    }
     Inst* atEnd(Block* b) { return end[b->id] ? end[b->id] : atEntry(b); }
     Inst* atEntry(Block* b) {
       Vec<Block*> chain;
