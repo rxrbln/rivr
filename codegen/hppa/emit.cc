@@ -835,9 +835,9 @@ struct HppaEmitter : Emitter {
     else
       m.aux ^= m.op == ADDIB ? 8 : 1;
   }
-  // the first instruction at block b's address, null for a table entry
+  // the first instruction of block b, null if empty or a table entry
   const MInst* first(u32 b) {
-    for (; b < f.blocks.n; b++)
+    if (b < f.blocks.n)
       for (const MInst& m : f.blocks[b].insts)
         if (!(m.flags & MF_DBG))
           return m.op == OP_TABLE ? nullptr : &m;
@@ -1539,7 +1539,7 @@ void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.relocs.push(Reloc{o.text.n, w64 ? REL_PCREL22 : REL_PCREL17, RS_FUNC, mainIdx, 0});
   putN(o.text, w64 ? bl22(0, false) : bl(RP, 0, false), 4, true);
   putN(o.text, args ? copy(24, 25) : NOP, 4, true);
-  if (mainTy == IT_I64)
+  if (!w64 && mainTy == IT_I64)
     putN(o.text, copy(RET1, 26), 4, true);
   else if (mainTy != IT_VOID)
     putN(o.text, copy(RET0, 26), 4, true);

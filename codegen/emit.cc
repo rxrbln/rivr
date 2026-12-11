@@ -79,7 +79,8 @@ void Emitter::fallthrough() {
         refs[t]--;
       // merge a single-predecessor fall-through block into b so delay-slot
       // filling can reach across the elided jump
-      if (t == b + 1 && nx == b + 1 && !refs[nx] && !blockAlign(nx) && (prev < 0 || !cond(in[(u32)prev]))) {
+      if (t == b + 1 && nx == b + 1 && !refs[nx] && !blockAlign(nx) && (prev < 0 || !cond(in[(u32)prev])) &&
+          (!f.frameAt.n || f.frameAt[b] == f.frameAt[nx])) {
         Vec<MInst>& ni = f.blocks[nx].insts;
         bool hasTab = false;
         for (const MInst& m : ni)
@@ -587,6 +588,7 @@ static u32 fetchCycles(u32 a, u32 n, u32 w, u32 b) {
 
 void Emitter::run() {
   fallthrough();
+  beforeDelaySlots();
   delaySlots();
   prepare();
   u32 nb = f.blocks.n;
@@ -686,7 +688,8 @@ void Emitter::run() {
   }
   u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign()
                                                    : la;
-  u32 base0 = (o.text.n + fa - 1) / fa * fa, base = base0;
+  u32 base0 = (o.text.n + fa - 1) / fa * fa;
+  base = base0;
   // span: an innermost loop's bytes; with a fetch model those fetched per
   // iteration, from the back edge's destination (from bytes past the head)
   // through its delay slot
@@ -715,6 +718,7 @@ void Emitter::run() {
     u32 pos = 0, k = 0;
     base = base0 + carry[nb];
     changed = 0;
+    startPass();
     for (u32 b = 0; b < nb; b++) {
       u32 old = pad[b];
       pad[b] = 0;
@@ -775,6 +779,8 @@ void Emitter::run() {
           b32(0);
         else if (!(list[k]->flags & MF_DBG))
           encode(*list[k], state[k], pos);
+        if (round && tmp.n != size[k])
+          changed = 1;
         off[k] = pos;
         size[k] = tmp.n;
         pos += tmp.n;
@@ -811,6 +817,8 @@ void Emitter::run() {
   buf = &o.text;
   nops(carry[nb]);
   u32 start = o.text.n;
+  base = start;
+  startPass();
   rel = &o.relocs;
   ObjFunc& of = o.funcs[f.index];
   u32 lastLine = 0, lastFile = 0;

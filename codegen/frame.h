@@ -207,7 +207,7 @@ void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, u16 tailOp, const Vec<u8>
   auto events = [](const Vec<MInst>& seq, Vec<CfiEvent>& out) {
     for (const MInst& m : seq) {
       if (m.cfi & CFI_WINDOW)
-        out.push(CfiEvent{0, CFI_WINDOW, 0, 0});
+        out.push(CfiEvent{0, CFI_WINDOW, m.creg, m.coff});
       if (m.cfi & CFI_DEF)
         out.push(CfiEvent{0, CFI_DEF, 0, m.coff});
       if (m.cfi & CFI_REG)

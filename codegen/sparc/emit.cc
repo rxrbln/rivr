@@ -658,6 +658,7 @@ struct SparcEmitter : Emitter {
 
   // where %y is read: nops after a delayed write (SPARC::hazard)
   i64 wrAt = INT32_MIN;
+  void startPass() override { wrAt = INT32_MIN; }
   void wrDelay(i64 here) {
     for (i64 p = here; !isa9 && p - wrAt <= 4 * WRY_DELAY; p += 4)
       b32(NOP);
@@ -773,7 +774,9 @@ struct SparcEmitter : Emitter {
     Vec<Reloc> rl, *orl = rel;
     buf = &code;
     rel = &rl;
+    i64 oldWr = wrAt;
     encode(m, 0, 0);
+    wrAt = oldWr;
     buf = ob;
     rel = orl;
     return !code.n;

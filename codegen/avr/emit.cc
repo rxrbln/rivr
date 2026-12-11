@@ -544,8 +544,8 @@ struct AVREmitter : Emitter {
       mul(lo(d), hi(b));
       add(30, 0);
       adc(31, 1);
-      eor(lo(d), lo(d));
       mul(hi(d), lo(b));
+      eor(lo(d), lo(d));
       add(30, 0);
       adc(31, 1);
       adc(lo(d), lo(d));
@@ -770,10 +770,14 @@ void AVR::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   w(0x940E);
   w(0);  // call main
   // the low byte of the result: r24 (word), r22 (32 bits), r18 (64 bits)
-  u32 r = mainTy == IT_I32 ? 22 : mainTy == IT_I64 ? 18
-                                                   : 24;
-  w(0x2C00 | (r & 16) << 5 | 16 << 4 | (r & 15));  // mov r16, r
-  ldiK(17, 8);                                     // TXEN1
+  if (mainTy == IT_VOID) {
+    ldiK(16, 0);
+  } else {
+    u32 r = mainTy == IT_I32 ? 22 : mainTy == IT_I64 ? 18
+                                                     : 24;
+    w(0x2C00 | (r & 16) << 5 | 16 << 4 | (r & 15));  // mov r16, r
+  }
+  ldiK(17, 8);  // TXEN1
   w(0x9310);
   w(UCSR1B);  // sts UCSR1B, r17
   w(0x9300);

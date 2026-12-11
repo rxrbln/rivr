@@ -515,7 +515,6 @@ void MIPS::finalize(MFunc& f) {
       epi.push(cfiDef(mI(ADDIU, SP, SP, F), 0));
     });
   }
-  hazards(f);
 }
 
 // Hazards of MIPS II to IV (MIPS IV manual, appendix on instruction
@@ -687,6 +686,7 @@ struct MipsEmitter : Emitter {
   }
   u32 hazard(const MInst* a, const MInst* b) override { return T.hazard(a, b); }
   u32 hazardWindow() override { return HAZARD_WINDOW; }
+  void beforeDelaySlots() override { T.hazards(f); }
 
   void nop() { b32(0); }
   void slotNop(const MInst& m) {
@@ -1054,7 +1054,7 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put(3u << 26);
     put(slot);
   }
-  u32 r = mainTy == IT_I64 && bigEndian ? V1 : V0;
+  u32 r = !w64 && mainTy == IT_I64 && bigEndian ? V1 : V0;
   put(mainTy == IT_VOID ? itype(9, 0, A0, 0) : rtype(r, 0, A0, 0, 0x25));
   put(itype(9, 0, V0, w64 ? 5058 : 4001));  // exit
   put(0x0000000c);

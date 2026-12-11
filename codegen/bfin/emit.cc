@@ -258,12 +258,49 @@ void BFIN::finalize(MFunc& f) {
   }
   i64 localSize = alignUp(localOff, 4);
 
+  auto spAddNeedsP5 = [](i64 imm) {
+    return imm != 0 && !fits7(imm) && !(fits7(imm / 2) && fits7(imm - imm / 2));
+  };
+  bool needR7 = false, needP5 = spAddNeedsP5(-localSize) || spAddNeedsP5(localSize);
+  auto scanTemps = [&](i64 fs) {
+    for (const MBlock& b : f.blocks)
+      for (const MInst& m : b.insts) {
+        if (m.flags & MF_DBG)
+          continue;
+        i64 off = m.imm;
+        if (m.flags & MF_FRAME)
+          off += f.slots[m.sym].offset;
+        else if (m.flags & MF_INARG)
+          off += fs;
+        if (m.op == LC0_BR)
+          needR7 = true;
+        else if (m.op == SPADD && spAddNeedsP5(off))
+          needP5 = true;
+        else if (m.op == LEA && !isP(m.r[0]) && !fits7(off))
+          needP5 = true;
+        else if (m.op >= LD8U && m.op <= ST32 && !fits16(off))
+          needP5 = true;
+      }
+  };
+  auto countSaved = [&]() {
+    u32 n = f.hasCalls ? 1 : 0;
+    for (u32 r = R4; r <= R7; r++)
+      if (f.usedRegs.has(r) || (r == R7 && needR7))
+        n++;
+    for (u32 r = P3; r <= P5; r++)
+      if (f.usedRegs.has(r) || (r == P5 && needP5))
+        n++;
+    return n;
+  };
+  scanTemps(localSize + (i64)countSaved() * 4);
+  scanTemps(localSize + (i64)countSaved() * 4);
+
   Vec<u32> saved;
   for (u32 r = R4; r <= R7; r++)
-    if (f.usedRegs.has(r))
+    if (f.usedRegs.has(r) || (r == R7 && needR7))
       saved.push(r);
   for (u32 r = P3; r <= P5; r++)
-    if (f.usedRegs.has(r))
+    if (f.usedRegs.has(r) || (r == P5 && needP5))
       saved.push(r);
 
   i64 saveBytes = (i64)(saved.n + (f.hasCalls ? 1 : 0)) * 4;
@@ -483,7 +520,7 @@ struct BfinEmit : Emitter {
       // Search for matching LC0_BR targeting block b+1
       u32 top = b + 1;
       i32 brBlk = -1, brIdx = -1;
-      u32 estInsts = 0;
+      u32 estInsts = 0, estBytes = 4;  // 4 bytes for LSETUP itself
       bool ok = true;
       for (u32 k = top; k < f.blocks.n; k++) {
         for (u32 j = 0; j < f.blocks[k].insts.n; j++) {
@@ -508,19 +545,49 @@ struct BfinEmit : Emitter {
             brIdx = (i32)j;
             break;
           }
-          if (x.op == LC0_SET || x.op == CALL || x.op == CALLR || x.op == EXCPT) {
+          if (x.op == LC0_SET || x.op == LC0_BR || x.op == CALL || x.op == CALLR || x.op == EXCPT || x.op == OP_TABLE) {
             ok = false;
             break;
           }
+          u32 sz = 2;
+          if (x.op == LEA || (x.op >= LD8U && x.op <= ST32))
+            sz = 12;
+          else if (x.op == SPADD)
+            sz = 10;
+          else if (x.op == LI || x.op == LA || x.op == LAF || x.op == LAB)
+            sz = 8;
+          else if (x.op == BRCC)
+            sz = 6;
+          else if (x.op == P_J || (x.op >= VADD16 && x.op <= VPACKLL))
+            sz = 4;
+          estBytes += sz;
           estInsts++;
         }
         if (!ok || brBlk >= 0)
           break;
       }
       // Need at least 1 real instruction in the loop body, not ending in a branch,
-      // and small enough to fit 10-bit * 2 eoffset (conservatively <= 200 insts)
-      if (!ok || brBlk < 0 || estInsts == 0 || estInsts > 200)
+      // and small enough to fit 10-bit * 2 eoffset (<= 2046 bytes)
+      if (!ok || brBlk < 0 || estInsts == 0 || estBytes > 2046)
         continue;
+      // Disallow LSETUP if brBlk contains only LC0_BR and any branch targets it
+      bool brBlkOnly = true;
+      for (i32 j = brIdx - 1; j >= 0; j--) {
+        u16 op = f.blocks[brBlk].insts[j].op;
+        if (op != OP_DBG && op != P_CFI) {
+          brBlkOnly = false;
+          break;
+        }
+      }
+      if (brBlkOnly) {
+        bool targeted = false;
+        for (const MBlock& blk : f.blocks)
+          for (const MInst& x : blk.insts)
+            if (!(x.flags & MF_DBG) && (x.op == P_J || x.op == BRCC || x.op == LAB || x.op == OP_TABLE) && x.sym == (u32)brBlk)
+              targeted = true;
+        if (targeted)
+          continue;
+      }
       // Find last real instruction before LC0_BR in [top..brBlk]
       MInst* lastBody = nullptr;
       for (i32 k = brBlk; k >= (i32)top && !lastBody; k--) {
@@ -737,7 +804,10 @@ struct BfinEmit : Emitter {
             }
           }
         }
-        u32 eoff = (u32)((botPC - lsetupPC) >> 1) & 0x3FF;
+        i64 diff = botPC - lsetupPC;
+        if (diff < 4 || diff > 2046 || (diff & 1))
+          fatal("bfin: LSETUP eoffset out of range (%lld)", (long long)diff);
+        u32 eoff = (u32)(diff >> 1) & 0x3FF;
         e32(0xE082, (u16)eoff);
       }
       break;

@@ -1119,14 +1119,14 @@ struct RvEmitter : Emitter {
   bool xthead;     // XTheadVector (RVV 0.7.1) encodings
   bool pic;        // -fPIC / shared library: exported calls go through PLT
   bool smallText;  // module text guaranteed within +-1 MiB for 4-byte jal
-  bool jalCall(u32 sym) const {
+  bool jalCall(u32 sym, i64 here) const {
     if (!o.ir || sym >= o.ir->funcs.n)
       return false;
     if (pic && o.ir->funcs[sym]->exported)
       return false;
     if (smallText)
       return true;
-    return o.funcs[sym].size && fitsJ((i64)o.funcs[sym].off - (i64)(o.text.n + buf->n));
+    return o.funcs[sym].size && fitsJ((i64)o.funcs[sym].off - ((i64)base + here));
   }
   u32 codeAlign() override { return c ? 2 : 4; }
   // a short loop in one 32-byte line: SciMark's LU update loop took 1.25x
@@ -1372,7 +1372,7 @@ struct RvEmitter : Emitter {
       }
       case P_CALLR: b32(encI(0x67, 0, RA, m.r[0], 0)); break;
       case P_CALL:
-        if (jalCall(m.sym)) {
+        if (jalCall(m.sym, here)) {
           reloc(REL_JAL, RS_FUNC, m.sym);
           b32(encJ(RA, 0));
           break;
@@ -1383,7 +1383,7 @@ struct RvEmitter : Emitter {
         break;
       // the tail pseudo instruction's t1 (RISC-V assembly manual)
       case P_TAIL:
-        if (jalCall(m.sym)) {
+        if (jalCall(m.sym, here)) {
           reloc(REL_JAL, RS_FUNC, m.sym);
           b32(encJ(ZERO, 0));
           break;

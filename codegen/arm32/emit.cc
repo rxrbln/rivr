@@ -1671,9 +1671,11 @@ void ARM32::relAddend(u32 type, u8* p, i64 addend, u32 size) {
   u32 a = (u32)getN(p, 4, false), v = (u32)addend;
   if (type == 28 || type == 29)
     a = (a & 0xff000000) | (v >> 2 & 0xffffff);
-  else if (type >= 43 && type <= 46)
+  else if (type >= 43 && type <= 46) {
+    if (addend < -32768 || addend > 32767)
+      fatal("relocation addend out of range");
     a = (a & 0xfff0f000) | (v >> 12 & 15) << 16 | (v & 0xfff);
-  else
+  } else
     a = v;
   setN(p, a, size, false);
 }

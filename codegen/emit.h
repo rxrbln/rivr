@@ -36,6 +36,7 @@ struct Emitter {
   Vec<u8> state;
   Vec<u8>* buf = nullptr;
   Vec<Reloc>* rel = nullptr;
+  u32 base = 0;
   bool be;
 
   Emitter(MFunc& fn, Obj& ob, bool bigEndian = false) : f(fn), o(ob), be(bigEndian) {}
@@ -79,9 +80,13 @@ struct Emitter {
   virtual u32 hazardWindow() { return 0; }
   virtual u32 slotBytes() { return 4; }
   virtual const RegInfo* regInfo() { return nullptr; }
-  // after fallthrough(), before the layout: code the target inserts
+  // after fallthrough(), before delaySlots() (target hazard padding)
+  virtual void beforeDelaySlots() {}
+  // after delaySlots(), before the layout: code the target inserts
   // (SuperH literal pools)
   virtual void prepare() {}
+  // at the start of every sizing pass and the final emission pass
+  virtual void startPass() {}
 
   void b8(u32 v) { buf->push((u8)v); }
   void b16(u32 v) { putN(*buf, v, 2, be); }
