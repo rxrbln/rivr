@@ -6389,7 +6389,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   return / conditional store-overwrite `ifConvert()`, 1-hop physical register
   hints in `regalloc`, x86 `vzero` for AVX/AVX2/AVX-512 zero splats, and x86
   bitwise-mux fusion (`(e & f) ^ (~e & g)` -> `((f ^ g) & e) ^ g`) + per-block
-  `P_LA` deduplication (SHA-256 +9% on Zen 4 & Zen 5).
+  `P_LA` deduplication (SHA-256 +9% on Zen 4 & Zen 5), targeted live-range
+  splitting around occasional/cold calls in `regalloc` (6.0x speedup on FP
+  accumulator loops crossing a cold callback, plus x86 `vzeroupper` sinking
+  before calls), packed-load width decoupling via `Op::VNarrow` / `VC_NARROW`
+  in `vectorize` (SSE2 `rgba-y` +34.3%, 5,363 -> 7,201 Mpx/s using 8x16-bit
+  `pmullw` lanes; AltiVec `vpkuhum`/`vpkuwum`), and scaled-index + constant
+  displacement folding in `ISel::address` (`[base + index*scale + disp]`,
+  scalar `rgba-y` +16.8%).
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
