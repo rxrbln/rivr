@@ -1,7 +1,8 @@
 // exit: 7
-// a dense switch is a jump table; on a constant (after inlining into
-// main) it is a jump to its case: only pick's own body has a table
-// ir-count: 1 jumptable
+// a constant-result dense switch lowers to a .rodata value table; on a
+// constant (after inlining into main) it folds away: only pick's body has one
+// ir-not: jumptable
+// ir-count: 1 loadu8
 fn i64 pick(i64 x) {
     switch x {
     case 1:

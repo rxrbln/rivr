@@ -1069,7 +1069,7 @@ bool X86::enableExt(std::string_view name) {
   if (prefetch && (!m32 || (ext & (EXT_SSE | EXT_3DNOW))))
     features |= FT_PREFETCH;
   else
-    features &= ~(u32)FT_PREFETCH;
+    features &= ~FT_PREFETCH;
   // the vectors' spill scratch: mm6 and mm7 or the floats' xmm pair
   bool mm = ext & (EXT_MMX | EXT_3DNOW);
   for (u32 k = 0; k < countof(ri.scratch[RC_VEC]); k++)

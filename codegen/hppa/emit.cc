@@ -331,7 +331,7 @@ HPPA::HPPA(bool wide) : w64(wide) {
   if (w64) {
     features |= FT_ROT64 | FT_CMP32;
     enableExt("all");
-    features &= ~(u32)FT_PREFETCH;  // opt-in (--cpu +prefetch)
+    features &= ~FT_PREFETCH;  // opt-in (--cpu +prefetch)
   } else {
     features |= FT_CLOOP | FT_CARRY;
   }

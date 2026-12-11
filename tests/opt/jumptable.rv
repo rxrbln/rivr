@@ -1,8 +1,9 @@
 // exit: 11
-// a jump table's index is computed once for its range check and the
-// table, and is the value itself for tables from 0
-// ir-count: 2 jumptable
-// ir-count: 1 add
+// constant-result dense switches lower to .rodata value tables; the index
+// is computed once for its range check and table load, and is x itself from 0
+// ir-not: jumptable
+// ir-count: 2 loadu8
+// ir-count: 3 add
 // modes: base pic obj ext
 fn i64 low(i64 x) {
     switch x {

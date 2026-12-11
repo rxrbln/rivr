@@ -1,8 +1,8 @@
 // i386 without a PC base: a jump table of absolute addresses, one jmp
 // *table(, i, 4) (with --pic the table of offsets stays, tests/switch.rv);
-// code() inlined twice
+// code() lowers to a .rodata value table, printf's switch stays a jump table
 // ir-target: i386
-// asm-count: 2 jmpt
+// asm-count: 1 jmpt
 // asm-not: jmpr
 // modes: base obj
 fn i32 code(i32 x) {

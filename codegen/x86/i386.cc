@@ -203,7 +203,7 @@ bool X86::enableExt32(std::string_view name) {
   vec.permPart = vec.permMem = false;
   vec.cvtBits = 0;
   vec.splatLocal = false;
-  features &= ~(u32)FT_FROUND;
+  features &= ~FT_FROUND;
   if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
     if (name == "3dnowext")
@@ -216,7 +216,7 @@ bool X86::enableExt32(std::string_view name) {
     vec.caps[4] = name == "mmx" ? 0 : (u32)VC_3DNOW;
     vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
   } else if (name == "sse") {
-    features &= ~(u32)FT_MADD;
+    features &= ~FT_MADD;
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE;
     vec.bytes = 16;
     vec.regs = 8;
@@ -258,7 +258,7 @@ bool X86::machineOption(std::string_view name) {
     return false;
   ieee = name == "ieee";
   excessFloat = !ieee;
-  features &= ~(u32)FT_MADD;
+  features &= ~FT_MADD;
   if (ieee && !(ext & EXT_SSE))
     features |= FT_MADD;
   return true;
