@@ -778,7 +778,7 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
 // types differ. The load becomes the extension in place.
 bool Opt::forwards(Inst* l, Inst* s) {
   Inst* v = s->args[1];
-  if (s->size != l->size || s->args[0] != l->args[0] || l->op != Op::Load)
+  if (s->size != l->size || !sameAddr(s->args[0], l->args[0]) || l->op != Op::Load)
     return false;
   if (isFloatTy(l->ty) || isFloatTy(v->ty))
     return l->ty == v->ty;
@@ -1050,9 +1050,10 @@ bool Opt::loadPRE() {
         break;
       if (i->op != Op::Load || (!isFloatTy(i->ty) && i->ty != IT_W))
         continue;
-      // one address on every edge: from a block strictly dominating b
+      // one address on every edge: from a block strictly dominating b (or a constant/global)
       Inst* ad = i->args[0];
-      if (!isC(ad) && (ad->bb == b || !dominates(ad->bb, b)))
+      bool pureAd = isC(ad) || ad->op == Op::Global;
+      if (!pureAd && (ad->bb == b || !dominates(ad->bb, b)))
         continue;
       bool narrow = i->ty == IT_W && i->size * 8u < M.wordBits;
       vals.clear();
@@ -1064,13 +1065,13 @@ bool Opt::loadPRE() {
             continue;
           if (a->op == Op::Store ? forwards(i, a) && a->args[1]->ty == i->ty
                                  : a->op == Op::Load && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
-                                       a->imm == i->imm && a->args[0] == i->args[0]) {
+                                       a->imm == i->imm && sameAddr(a->args[0], ad)) {
             v = a;
             break;
           }
         }
         if (!v) {
-          if (miss != ~0u || p->succs.n != 1 || !(isC(ad) || dominates(ad->bb, p)))
+          if (miss != ~0u || p->succs.n != 1 || !(pureAd || dominates(ad->bb, p)))
             break;
           miss = vals.n;
         }
@@ -1080,13 +1081,18 @@ bool Opt::loadPRE() {
         continue;
       if (miss != ~0u) {
         Block* p = b->preds[miss];
+        Inst* pad = ad;
+        if (ad->op == Op::Global && !dominates(ad->bb, p)) {
+          pad = insertAt(p, p->insts.n - 1, Op::Global, ad->ty, i->loc);
+          pad->imm = ad->imm;
+        }
         Inst* l = insertAt(p, p->insts.n - 1, Op::Load, i->ty, i->loc);
         l->size = i->size;
         l->sign = i->sign;
         l->tc = i->tc;
         l->aux = i->aux;
         l->imm = i->imm;
-        addArg(l, isC(ad) && !dominates(ad->bb, p) ? constBefore(l, ad->imm, ad->ty) : ad);
+        addArg(l, isC(pad) && !dominates(pad->bb, p) ? constBefore(l, pad->imm, pad->ty) : pad);
         vals[miss] = l;
       }
       for (u32 m = 0; m < vals.n; m++) {

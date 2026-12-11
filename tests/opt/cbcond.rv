@@ -5,7 +5,7 @@
 // b<cc>. qemu has no CBcond: compiled only
 // ir-target: sparc64
 // ir-flags: --cpu niagara4
-// asm: cbcond	%o0, %o1, 19, .Lb1
+// asm: cbcond	%o0, %o1, 19, .Lb
 // asm: cbcond	%o0, 1, .Lb
 // asm: cmp	%o0, 100
 // asm: , 17, .Lb
@@ -13,21 +13,29 @@
 // asm-not: bcc	19
 // asm-not: bcc	17
 
+i64 sink;
+
 pub fn i64 regs(i64 a, i64 b) {
-    if (a < b)
+    if a < b {
+        sink = 1;
         return 1;
+    }
     0
 }
 
 pub fn i32 small(i32 a) {
-    if (a == -16)
+    if a == -16 {
+        sink = 2;
         return 2;
+    }
     3
 }
 
 pub fn i32 large(i32 a) {
-    if (a > 100)
+    if a > 100 {
+        sink = 4;
         return 4;
+    }
     5
 }
 
@@ -40,8 +48,10 @@ pub fn i64 count(*u8 p, isize n) {
 }
 
 pub fn i64 fl(f64 x, f64 y) {
-    if (x < y)
+    if x < y {
+        sink = 6;
         return 6;
+    }
     7
 }
 

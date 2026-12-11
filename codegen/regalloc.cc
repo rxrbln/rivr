@@ -889,7 +889,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           u32 q = p - VREG0;
           for (u32 g = hintAt[q]; g < hintAt[q + 1] && pick < 0; g++) {
             u32 p2 = hints[g];
-            i32 r = isVreg(p2) ? assign[p2 - VREG0] : -1;
+            i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
+                                                                       : -1;
             if (r >= 0 && inOrd[c].has((u32)r) && freeUntil[r] > end && allowed(x, (u32)r) &&
                 allowed(q, (u32)r) && (!fixed[r].r.n || live[q].intersect(fixed[r]) == NONE))
               pick = r;

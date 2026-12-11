@@ -1,9 +1,9 @@
 // sched: x86-64 atom
 // Atom's 64-bit multiplication takes 13 cycles: it starts before the load
 // and the add, which do not depend on it
-// plain: ld64 addi imul
-// order: imul ld64 addi
-// cycles: 16 -> 15
+// plain: ld64 lea imul
+// order: imul ld64 lea
+// cycles: 18 -> 16
 pub fn i64 k(*i64 p, i64 a, i64 b) {
     i64 x = p[0] + 1;
     x ^ (a * b)

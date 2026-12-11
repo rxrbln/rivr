@@ -610,6 +610,14 @@ bool Opt::simplifyInst(Inst* i) {
       replace(i, i->args[1]);
       return true;
     }
+    if (c->op == Op::Xor && isK(c->args[1], 1) && width(c->args[0]) <= 1) {
+      Inst *a1 = i->args[1], *a2 = i->args[2];
+      setArg(i, 0, c->args[0]);
+      setArg(i, 1, a2);
+      setArg(i, 2, a1);
+      changed = true;
+      return true;
+    }
     // of 1 and 0 on a 0 or 1 condition: the condition, or its inverse
     if (i->ty == IT_W && c->ty == IT_W && width(c) <= 1) {
       if (isK(i->args[1], 1) && isK(i->args[2], 0)) {
@@ -1346,6 +1354,57 @@ void Opt::hoist(Block* s, Block* B) {
 }
 
 void Opt::ifConvert() {
+  auto sideStore = [&](Block* s, Block* B, Block* J, u32& cost, Inst*& st) -> bool {
+    Inst* t = s->term();
+    if (s->preds.n != 1 || s->preds[0] != B || !t || t->op != Op::Br || t->tgt[0] != J)
+      return false;
+    for (Inst* i : s->insts) {
+      if (i->dead || i == t || i->op == Op::DbgValue || isC(i))
+        continue;
+      if (i->op == Op::Store && !i->vol && !st && i->args[1]->ty == IT_W) {
+        st = i;
+        if (++cost > IFC_MAX)
+          return false;
+        continue;
+      }
+      if (i->op == Op::Phi || !isPure(i->op) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
+          i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
+        return false;
+    }
+    return true;
+  };
+  auto retSide = [&](Block* s, Block* B, u32& cost, bool& hoistIt, Inst*& val) -> bool {
+    Inst* t = s->term();
+    if (!t || t->op != Op::Ret || t->imm == RET_NEVER || t->args.n != 1 || t->args[0]->ty != IT_W)
+      return false;
+    if (s->preds.n == 1 && s->preds[0] == B) {
+      for (Inst* i : s->insts) {
+        if (i->dead || i == t || i->op == Op::DbgValue || isC(i))
+          continue;
+        if (i->op == Op::Phi || !isPure(i->op) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
+            i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
+          return false;
+      }
+      hoistIt = true;
+      val = t->args[0];
+      return true;
+    }
+    u32 k = 0;
+    while (k < s->preds.n && s->preds[k] != B)
+      k++;
+    if (k == s->preds.n)
+      return false;
+    for (Inst* i : s->insts)
+      if (!i->dead && i != t && i->op != Op::Phi && i->op != Op::DbgValue)
+        return false;
+    Inst* r = t->args[0];
+    val = r->op == Op::Phi && r->bb == s ? r->args[k] : r;
+    if (val->bb == s)
+      return false;
+    hoistIt = false;
+    return true;
+  };
+  Vec<Inst*> phiVals;
   for (Block* B : f->blocks) {
     Inst* t = B->term();
     if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
@@ -1353,33 +1412,86 @@ void Opt::ifConvert() {
     Block *s0 = t->tgt[0], *s1 = t->tgt[1], *J = nullptr;
     u32 cost = 0, cost1 = 0;
     bool h0 = false, h1 = false;
-    Inst *j0 = s0->term(), *j1 = s1->term();
+    Inst *j0 = s0->term(), *j1 = s1->term(), *st0 = nullptr, *st1 = nullptr;
+    if ((M.features & FT_SELECT) && j0 && j1 && j0->op == Op::Ret && j1->op == Op::Ret) {
+      Inst *v0 = nullptr, *v1 = nullptr;
+      if (retSide(s0, B, cost, h0, v0) && retSide(s1, B, cost1, h1, v1)) {
+        if (h0)
+          hoist(s0, B);
+        if (h1)
+          hoist(s1, B);
+        Inst *c = t->args[0], *r = v0;
+        if (v0 != v1) {
+          r = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
+          addArg(r, c);
+          addArg(r, v0);
+          addArg(r, v1);
+        }
+        while (B->succs.n)
+          removeEdge(f, B, B->succs[0]);
+        removeUser(c, t);
+        t->args.clear();
+        t->op = Op::Ret;
+        t->tgt[0] = t->tgt[1] = nullptr;
+        addArg(t, r);
+        changed = true;
+      }
+      continue;
+    }
     if (j0 && j1 && j0->op == Op::Br && j1->op == Op::Br && j0->tgt[0] == j1->tgt[0]) {
       J = j0->tgt[0];
       h0 = h1 = true;
-      if (!side(s0, B, J, cost) || !side(s1, B, J, cost1))
+      if (!sideStore(s0, B, J, cost, st0) || !sideStore(s1, B, J, cost1, st1))
         continue;
     } else if (j0 && j0->op == Op::Br && j0->tgt[0] == s1) {
       J = s1;
       h0 = true;
-      if (!side(s0, B, J, cost))
+      if (!sideStore(s0, B, J, cost, st0))
         continue;
     } else if (j1 && j1->op == Op::Br && j1->tgt[0] == s0) {
       J = s0;
       h1 = true;
-      if (!side(s1, B, J, cost))
+      if (!sideStore(s1, B, J, cost, st1))
         continue;
     } else {
       continue;
     }
-    if (J == B || J->preds.n != 2)
+    if ((st0 && st1) || J == B || J->preds.n < 2)
       continue;
+    // a single conditional store overwriting an unconditional store to the same
+    // address in B with no intervening memory ops becomes store(p, select(...))
+    Inst *stSide = st0 ? st0 : st1, *stPrior = nullptr;
+    if (stSide) {
+      for (u32 k = B->insts.n - 1; k-- > 0;) {
+        Inst* i = B->insts[k];
+        if (i->dead || i->op == Op::DbgValue)
+          continue;
+        if (i->op == Op::Store && !i->vol && i->args[0] == stSide->args[0] && i->size == stSide->size &&
+            i->args[1]->ty == IT_W) {
+          stPrior = i;
+          break;
+        }
+        if (!isPure(i->op) || i->op == Op::Load || i->op == Op::VLoad)
+          break;
+      }
+      if (!stPrior)
+        continue;
+    }
     Block *p0 = h0 ? s0 : B, *p1 = h1 ? s1 : B;
-    u32 k0 = J->preds[0] == p0 ? 0 : 1;
-    bool ok = J->preds[k0] == p0 && J->preds[1 - k0] == p1;
-    u32 nphis = 0;
+    u32 k0 = ~0u, k1 = ~0u;
+    bool hasB = false;
+    for (u32 k = 0; k < J->preds.n; k++) {
+      if (J->preds[k] == p0)
+        k0 = k;
+      if (J->preds[k] == p1)
+        k1 = k;
+      if (J->preds[k] == B)
+        hasB = true;
+    }
+    bool ok = k0 != ~0u && k1 != ~0u && k0 != k1 && !(h0 && h1 && hasB);
+    u32 nphis = stPrior ? 1u : 0u;
     for (Inst* p : J->insts)
-      if (!p->dead && p->op == Op::Phi) {
+      if (!p->dead && p->op == Op::Phi && p->args[k0] != p->args[k1]) {
         nphis++;
         ok &= p->ty == IT_W;
       }
@@ -1389,20 +1501,60 @@ void Opt::ifConvert() {
     // (especially without hardware select, where each expands to mask ops)
     if (M.addr.intRegs <= 8 && nphis > ((M.features & FT_SELECT) ? 2u : 1u))
       continue;
+    Inst *stAddr = nullptr, *stV0 = nullptr, *stV1 = nullptr;
+    u32 stSize = 0, stTc = 0, stAux = 0;
+    i64 stImm = 0;
+    Loc stLoc;
+    if (stPrior) {
+      stAddr = stPrior->args[0];
+      stV0 = st0 ? stSide->args[1] : stPrior->args[1];
+      stV1 = st0 ? stPrior->args[1] : stSide->args[1];
+      stSize = stPrior->size;
+      stTc = stPrior->tc;
+      stAux = stPrior->aux;
+      stImm = stPrior->imm;
+      stLoc = stPrior->loc;
+      kill(stPrior);
+      kill(stSide);
+    }
     if (h0)
       hoist(s0, B);
     if (h1)
       hoist(s1, B);
     Inst* c = t->args[0];
+    if (stAddr) {
+      Inst* sv = stV0;
+      if (stV0 != stV1) {
+        sv = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
+        addArg(sv, c);
+        addArg(sv, stV0);
+        addArg(sv, stV1);
+      }
+      Inst* ns = insertAt(B, B->insts.n - 1, Op::Store, IT_VOID, stLoc);
+      ns->size = stSize;
+      ns->tc = stTc;
+      ns->aux = stAux;
+      ns->imm = stImm;
+      addArg(ns, stAddr);
+      addArg(ns, sv);
+    }
+    phiVals.clear();
     for (Inst* p : J->insts) {
       if (p->dead || p->op != Op::Phi)
         continue;
-      Inst* sel = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
-      addArg(sel, c);
-      addArg(sel, p->args[k0]);
-      addArg(sel, p->args[1 - k0]);
-      replace(p, sel);
+      Inst *a0 = p->args[k0], *a1 = p->args[k1], *sel = a0;
+      if (a0 != a1) {
+        sel = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
+        addArg(sel, c);
+        addArg(sel, a0);
+        addArg(sel, a1);
+      }
+      if (J->preds.n == 2)
+        replace(p, sel);
+      else
+        phiVals.push(sel);
     }
+    bool multi = J->preds.n > 2;
     // B jumps to J, the sides are left unreachable
     if (h0)
       removeEdge(f, s0, J);
@@ -1417,6 +1569,12 @@ void Opt::ifConvert() {
     t->tgt[1] = nullptr;
     B->succs.push(J);
     J->preds.push(B);
+    if (multi) {
+      u32 vi = 0;
+      for (Inst* p : J->insts)
+        if (!p->dead && p->op == Op::Phi)
+          addArg(p, phiVals[vi++]);
+    }
     changed = true;
   }
 }

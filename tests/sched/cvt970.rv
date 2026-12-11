@@ -5,7 +5,7 @@
 // the branch, where the independent logic goes between std and lfd
 // plain: std lfd fcfid
 // order: std xor lfd fcfid
-// cycles: 54 -> 32
+// cycles: 48 -> 26
 pub fn f64 k(*i64 p, i64 x, i64 a, i64 b, f64 s) {
     p[1] = ((a ^ b) | (a & x)) + (b | x);
     if (a < b) s + x as f64 else s * x as f64
