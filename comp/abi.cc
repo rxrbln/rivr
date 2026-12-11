@@ -301,15 +301,16 @@ struct Abi {
       if (n) {
         floatPieces(n, s, p);
         i32 r = vfpAlloc(n, s);
+        u32 w = (s + 3) / 4;
         for (u32 k = 0; k < n; k++) {
           if (r >= 0) {
-            vfpLoc(sig.locs, (u32)r + k * s / 4, s);
+            vfpLoc(sig.locs, (u32)r + k * w, s);
             continue;
           }
           if (!k)
             st = (u32)alignUp(st, s);
           loc(sig.locs, true, true, 0, (i32)st);
-          sig.locs.back().single = s == 4;
+          sig.locs.back().single = s <= 4;
           st += s;
         }
         return;
@@ -466,7 +467,7 @@ struct Abi {
   // all of them and goes on the stack (rules C.1, C.2)
   u32 vfp = 0;
   i32 vfpAlloc(u32 n, u32 s) {
-    u32 w = s / 4, mask = (1u << (n * w)) - 1;
+    u32 w = (s + 3) / 4, mask = (1u << (n * w)) - 1;
     for (u32 r = 0; r + n * w <= 16; r += w)
       if (!(vfp & mask << r)) {
         vfp |= mask << r;
@@ -478,7 +479,7 @@ struct Abi {
   // a float location: reg is the s register (of a double the even one)
   void vfpLoc(Vec<ArgLoc>& out, u32 r, u32 s) {
     loc(out, false, true, r, 0);
-    out.back().single = s == 4;
+    out.back().single = s <= 4;
   }
   // n words in r0-r3 from the NCRN (an even one for 8-byte alignment),
   // split with the stack while nothing is on it, else on the stack (C.3-C.8)
@@ -507,7 +508,7 @@ struct Abi {
       aapcsCore(t == IT_I64 ? 2 : 1, t == IT_I64);
       return;
     }
-    u32 s = t == IT_F32 ? 4 : 8;
+    u32 s = t == IT_F32 || t == IT_F16 ? 4 : 8;
     i32 r = vfpAlloc(1, s);
     if (r >= 0) {
       vfpLoc(sig.locs, (u32)r, s);
@@ -576,7 +577,7 @@ struct Abi {
   // any other data, or past those slots, in the integer slots; slot s0 on
   // (results from 0, none on the stack); integer words first, the float
   // fields stored over them
-  static bool sparcFloat(const AbiLeaf& l) { return l.kind == AK_FLOAT && !l.in && !(l.off % l.size); }
+  static bool sparcFloat(const AbiLeaf& l) { return l.kind == AK_FLOAT && l.size >= 4 && !l.in && !(l.off % l.size); }
   void sparc64Agg(const AbiArg& a, AbiPart& p, u32 s0, u32 fpSlots, bool arg) {
     u32 n = words(a.size);
     for (u32 k = 0; k < n; k++) {
@@ -762,7 +763,7 @@ struct Abi {
     case CC_SH4:
       p.pieces.push(x);
       if (fp)
-        sh4Float(ty == IT_F32);
+        sh4Float(ty == IT_F32 || ty == IT_F16);
       else
         sh4Words(ty == IT_I64 ? 2 : 1);
       return;
@@ -779,7 +780,7 @@ struct Abi {
       return;
     case CC_BFIN:
       if (fp)
-        x.ty = ty == IT_F32 ? (u8)IT_W : (u8)IT_I64;
+        x.ty = ty == IT_F32 || ty == IT_F16 ? (u8)IT_W : (u8)IT_I64;
       p.pieces.push(x);
       if (x.ty == IT_I64) {
         bfinWord(g);
@@ -822,7 +823,7 @@ struct Abi {
     // floats as their bits, 64-bit pairs high word first
     case CC_SPARC32:
       if (fp)
-        x.ty = ty == IT_F32 ? (u8)IT_W : (u8)IT_I64;
+        x.ty = ty == IT_F32 || ty == IT_F16 ? (u8)IT_W : (u8)IT_I64;
       p.pieces.push(x);
       if (x.ty == IT_I64) {
         sparc32Word(g + 1);
@@ -838,10 +839,10 @@ struct Abi {
       if (!fp)
         sparc64Int(s);
       else if (s < 16)
-        loc(sig.locs, false, true, 2 * s + (ty == IT_F32), 0);
+        loc(sig.locs, false, true, 2 * s + (ty == IT_F32 || ty == IT_F16), 0);
       else {
-        loc(sig.locs, true, true, 0, (i32)(128 + 8 * s + (ty == IT_F32 ? 4 : 0)));
-        sig.locs.back().single = ty == IT_F32;
+        loc(sig.locs, true, true, 0, (i32)(128 + 8 * s + (ty == IT_F32 || ty == IT_F16 ? 4 : 0)));
+        sig.locs.back().single = ty == IT_F32 || ty == IT_F16;
       }
       return;
     }

@@ -802,6 +802,11 @@ struct Expander {
       Inst* l = raw(Op::Load, s, nullptr);
       l->ty = i->ty;
       l->size = (u8)n;
+      if (M.level) {
+        Inst* e = raw(Op::SlotEnd, nullptr, nullptr);
+        e->ty = IT_VOID;
+        e->imm = s->imm;
+      }
       return l;
     }
     // without selects: branch-free mask arithmetic; simplify when an arm is 0

@@ -536,6 +536,8 @@ struct Legalizer {
         st->size = (u8)n;
         Inst *first = h(Op::Load, s), *second = h(Op::Load, s2);
         first->size = second->size = (u8)(n / 2);
+        if (M.level)
+          mk(Op::SlotEnd, IT_VOID)->imm = s->imm;
         if (M.bigEndian)
           setPair(i, second, first);
         else
@@ -548,6 +550,8 @@ struct Legalizer {
       t1->size = t2->size = (u8)(n / 2);
       Inst* l = mk(Op::Load, i->ty, s);
       l->size = (u8)n;
+      if (M.level)
+        mk(Op::SlotEnd, IT_VOID)->imm = s->imm;
       setPair(l, x.lo, x.hi);
       return l;
     }
