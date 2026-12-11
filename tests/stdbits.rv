@@ -1,0 +1,384 @@
+// hardware-mapped bit manipulation, high multiplication, carry-less
+// multiplication, CRC-32/CRC-32C, prefetch builtins, and std.bits wrappers
+// modes: soft ext cpu
+import std.bits;
+
+fn u64 ref_ctz(u64 x, u64 bits) {
+    u64 n = 0;
+    while (n < bits && ((x >> n) & 1) == 0)
+        n += 1;
+    n
+}
+
+fn u64 ref_popcnt(u64 x, u64 bits) {
+    u64 n = 0, i = 0;
+    while i < bits {
+        n += (x >> i) & 1;
+        i += 1;
+    }
+    n
+}
+
+fn u64 ref_bitrev(u64 x, u64 bits) {
+    u64 r = 0, i = 0;
+    while i < bits {
+        if (((x >> i) & 1) != 0)
+            r |= 1 as u64 << (bits - 1 - i);
+        i += 1;
+    }
+    r
+}
+
+fn u64 ref_umulh64(u64 a, u64 b) {
+    u64 a0 = a & 0xffffffff, a1 = a >> 32;
+    u64 b0 = b & 0xffffffff, b1 = b >> 32;
+    u64 p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    u64 mid = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff);
+    p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+}
+
+fn i64 ref_smulh64(i64 a, i64 b) {
+    u64 h = ref_umulh64(a as u64, b as u64);
+    if (a < 0)
+        h -= b as u64;
+    if (b < 0)
+        h -= a as u64;
+    h as i64
+}
+
+fn u64 ref_clmul(u64 a, u64 b, u64 bits) {
+    u64 r = 0, k = 0;
+    while k < bits {
+        if (((b >> k) & 1) != 0)
+            r ^= a << k;
+        k += 1;
+    }
+    if (bits < 64)
+        r &= (1 as u64 << bits) - 1;
+    r
+}
+
+fn u64 ref_clmulh(u64 a, u64 b, u64 bits) {
+    if (bits < 64)
+        a &= (1 as u64 << bits) - 1;
+    u64 r = 0, k = 1;
+    while k < bits {
+        if (((b >> k) & 1) != 0)
+            r ^= a >> (bits - k);
+        k += 1;
+    }
+    if (bits < 64)
+        r &= (1 as u64 << bits) - 1;
+    r
+}
+
+fn u16 rt_bswap16(u16 x) return bswap(x);
+fn u32 rt_bswap32(u32 x) return bswap(x);
+fn u64 rt_bswap64(u64 x) return bswap(x);
+fn i16 rt_bswap_i16(i16 x) return bswap(x);
+fn i32 rt_bswap_i32(i32 x) return bswap(x);
+fn i64 rt_bswap_i64(i64 x) return bswap(x);
+fn usize rt_bswap_usize(usize x) return bswap(x);
+
+fn u8 rt_ctz8(u8 x) return ctz(x);
+fn u16 rt_ctz16(u16 x) return ctz(x);
+fn u32 rt_ctz32(u32 x) return ctz(x);
+fn u64 rt_ctz64(u64 x) return ctz(x);
+fn i8 rt_ctz_i8(i8 x) return ctz(x);
+fn i32 rt_ctz_i32(i32 x) return ctz(x);
+fn i64 rt_ctz_i64(i64 x) return ctz(x);
+fn usize rt_ctz_usize(usize x) return ctz(x);
+
+fn u8 rt_pop8(u8 x) return popcount(x);
+fn u16 rt_pop16(u16 x) return popcount(x);
+fn u32 rt_pop32(u32 x) return popcount(x);
+fn u64 rt_pop64(u64 x) return popcount(x);
+fn i32 rt_pop_i32(i32 x) return popcount(x);
+fn i64 rt_pop_i64(i64 x) return popcount(x);
+fn usize rt_pop_usize(usize x) return popcount(x);
+
+fn u8 rt_rev8(u8 x) return bitrev(x);
+fn u16 rt_rev16(u16 x) return bitrev(x);
+fn u32 rt_rev32(u32 x) return bitrev(x);
+fn u64 rt_rev64(u64 x) return bitrev(x);
+fn i16 rt_rev_i16(i16 x) return bitrev(x);
+fn i32 rt_rev_i32(i32 x) return bitrev(x);
+fn usize rt_rev_usize(usize x) return bitrev(x);
+
+fn u32 rt_umulh32(u32 a, u32 b) return umulh(a, b);
+fn i32 rt_smulh32(i32 a, i32 b) return smulh(a, b);
+fn u64 rt_umulh64(u64 a, u64 b) return umulh(a, b);
+fn i64 rt_smulh64(i64 a, i64 b) return smulh(a, b);
+fn usize rt_umulh_usize(usize a, usize b) return umulh(a, b);
+fn isize rt_smulh_isize(isize a, isize b) return smulh(a, b);
+
+fn u32 rt_clmul32(u32 a, u32 b) return clmul(a, b);
+fn u32 rt_clmulh32(u32 a, u32 b) return clmulh(a, b);
+fn u64 rt_clmul64(u64 a, u64 b) return clmul(a, b);
+fn u64 rt_clmulh64(u64 a, u64 b) return clmulh(a, b);
+fn usize rt_clmul_usize(usize a, usize b) return clmul(a, b);
+
+fn u32 rt_crc32_8(u32 c, u8 x) return crc32(c, x);
+fn u32 rt_crc32_16(u32 c, u16 x) return crc32(c, x);
+fn u32 rt_crc32_32(u32 c, u32 x) return crc32(c, x);
+fn u32 rt_crc32_64(u32 c, u64 x) return crc32(c, x);
+fn u32 rt_crc32c_8(u32 c, u8 x) return crc32c(c, x);
+fn u32 rt_crc32c_16(u32 c, u16 x) return crc32c(c, x);
+fn u32 rt_crc32c_32(u32 c, u32 x) return crc32c(c, x);
+fn u32 rt_crc32c_64(u32 c, u64 x) return crc32c(c, x);
+
+fn isize main() {
+    u64 hi1 = 0x8000000000000000;
+    u64 all1 = 0xffffffffffffffff;
+    // --- bswap: compile-time constants and runtime ---
+    if (bswap(0x1234 as u16) != 0x3412)
+        return 1;
+    if (bswap(0x12345678 as u32) != 0x78563412)
+        return 2;
+    if (bswap(0x0123456789abcdef as u64) != 0xefcdab8967452301)
+        return 3;
+    if (rt_bswap16(0) != 0 || rt_bswap16(0xffff) != 0xffff || rt_bswap16(0x1234) != 0x3412)
+        return 4;
+    if (rt_bswap32(0) != 0 || rt_bswap32(0xffffffff) != 0xffffffff ||
+            rt_bswap32(0x12345678) != 0x78563412)
+        return 5;
+    if (rt_bswap64(0) != 0 || rt_bswap64(~0 as u64) != (~0 as u64) ||
+            rt_bswap64(0x0123456789abcdef) != 0xefcdab8967452301)
+        return 6;
+    if (rt_bswap_i16(0x0080) != -32768 || rt_bswap_i32(0x00000080) != -2147483648 ||
+            rt_bswap_i64(0x0102030405060708) != 0x0807060504030201)
+        return 7;
+    if (bswap16(0xabcd) != 0xcdab || bswap32(0xdeadbeef) != 0xefbeadde ||
+            bswap64(0x0102030405060708) != 0x0807060504030201)
+        return 8;
+    if sizeof(usize) == 8 {
+        u64 exp_bs = 0xefcdab8967452301;
+        if (rt_bswap_usize(0x0123456789abcdef as usize) != exp_bs as usize)
+            return 9;
+    } else if rt_bswap_usize(0x12345678 as usize) != 0x78563412 as usize {
+        return 9;
+    }
+
+    // --- ctz: compile-time constants and runtime ---
+    if (ctz(0 as u8) != 8 || ctz(1 as u8) != 0 || ctz(0x80 as u8) != 7)
+        return 10;
+    if (ctz(0 as u16) != 16 || ctz(0x0100 as u16) != 8)
+        return 11;
+    if (ctz(0 as u32) != 32 || ctz(0x80000000 as u32) != 31)
+        return 12;
+    if (ctz(0 as u64) != 64 || ctz(hi1) != 63)
+        return 13;
+    if (rt_ctz8(0) != 8 || rt_ctz16(0) != 16 || rt_ctz32(0) != 32 || rt_ctz64(0) != 64)
+        return 14;
+    if (rt_ctz_i8(-128) != 7 || rt_ctz_i32(-2147483648) != 31 ||
+            rt_ctz_i64(-9223372036854775807 - 1) != 63)
+        return 15;
+    if (rt_ctz_usize(0) != sizeof(usize) * 8 || rt_ctz_usize(16) != 4)
+        return 16;
+    for (u64 k = 0; k < 64; k += 1) {
+        u64 v = 1 as u64 << k;
+        if (rt_ctz64(v) != k || ctz64(v) != k)
+            return 17;
+        if (k < 32 && (rt_ctz32(v as u32) as u64 != k || ctz32(v as u32) as u64 != k))
+            return 18;
+        if (k < 16 && rt_ctz16(v as u16) as u64 != k)
+            return 19;
+        if (k < 8 && rt_ctz8(v as u8) as u64 != k)
+            return 20;
+    }
+    [6]u64 vals = [0, 1, ~0 as u64, 0x123456789abcdef0, 0x0000800000000000, 0x0000000010000000];
+    for (i64 i = 0; i < 6; i += 1) {
+        u64 x = vals[i];
+        if (rt_ctz64(x) != ref_ctz(x, 64))
+            return 21;
+        if (rt_ctz32(x as u32) as u64 != ref_ctz(x, 32))
+            return 22;
+        if (rt_ctz16(x as u16) as u64 != ref_ctz(x, 16))
+            return 23;
+        if (rt_ctz8(x as u8) as u64 != ref_ctz(x, 8))
+            return 24;
+    }
+
+    // --- popcount: compile-time constants and runtime ---
+    if (popcount(0 as u8) != 0 || popcount(0xff as u8) != 8 || popcount(0x55 as u8) != 4)
+        return 30;
+    if (popcount(0xffff as u16) != 16 || popcount(0x55555555 as u32) != 16 || popcount(all1) != 64)
+        return 31;
+    if (rt_pop8(0) != 0 || rt_pop8(0xff) != 8 || rt_pop16(0xa5a5) != 8 ||
+            rt_pop32(0xffffffff) != 32 || rt_pop64(~0 as u64) != 64)
+        return 32;
+    if (rt_pop_i32(-1) != 32 || rt_pop_i64(-1) != 64 ||
+            rt_pop_usize(~0 as usize) != sizeof(usize) * 8)
+        return 33;
+    if (popcount32(0x12345678) != 13 || popcount64(0x0123456789abcdef) != 32)
+        return 34;
+    for (u64 k = 0; k < 64; k += 1) {
+        u64 v = 1 as u64 << k;
+        if (rt_pop64(v) != 1 || rt_pop64(v - 1) != k)
+            return 35;
+    }
+    for (i64 i = 0; i < 6; i += 1) {
+        u64 x = vals[i];
+        if (rt_pop64(x) != ref_popcnt(x, 64))
+            return 36;
+        if (rt_pop32(x as u32) as u64 != ref_popcnt(x, 32))
+            return 37;
+        if (rt_pop16(x as u16) as u64 != ref_popcnt(x, 16))
+            return 38;
+        if (rt_pop8(x as u8) as u64 != ref_popcnt(x, 8))
+            return 39;
+    }
+
+    // --- bitrev: compile-time constants and runtime ---
+    if (bitrev(0xb2 as u8) != 0x4d || bitrev(0x1234 as u16) != 0x2c48 ||
+            bitrev(0x12345678 as u32) != 0x1e6a2c48 || bitrev(0x0123456789abcdef as u64) !=
+            0xf7b3d591e6a2c480)
+        return 40;
+    if (rt_rev8(0) != 0 || rt_rev8(0xff) != 0xff || rt_rev8(0xb2) != 0x4d)
+        return 41;
+    if (rt_rev16(0x0001) != 0x8000 || rt_rev32(0x00000001) != 0x80000000 ||
+            rt_rev64(1) != 0x8000000000000000)
+        return 42;
+    if (rt_rev_i16(1) != -32768 || rt_rev_i32(1) != -2147483648)
+        return 43;
+    if (rt_rev_usize(1) != (1 as usize << (sizeof(usize) * 8 - 1)))
+        return 44;
+    if (bitrev8(0xb2) != 0x4d || bitrev16(0x1234) != 0x2c48 || bitrev32(0x12345678) != 0x1e6a2c48 ||
+            bitrev64(0x0123456789abcdef) != 0xf7b3d591e6a2c480)
+        return 45;
+    for (i64 i = 0; i < 6; i += 1) {
+        u64 x = vals[i];
+        if (rt_rev64(x) != ref_bitrev(x, 64))
+            return 46;
+        if (rt_rev32(x as u32) as u64 != ref_bitrev(x, 32))
+            return 47;
+        if (rt_rev16(x as u16) as u64 != ref_bitrev(x, 16))
+            return 48;
+        if (rt_rev8(x as u8) as u64 != ref_bitrev(x, 8))
+            return 49;
+    }
+
+    // --- umulh / smulh: compile-time constants and runtime ---
+    if (umulh(all1, all1) != 0xfffffffffffffffe)
+        return 50;
+    if (smulh(-1 as i64, -1 as i64) != 0 || smulh(-9223372036854775807 - 1,
+            -9223372036854775807 - 1) != 0x4000000000000000 ||
+            smulh(-9223372036854775807 - 1, 1 as i64) != -1)
+        return 51;
+    if (rt_umulh32(0xffffffff, 0xffffffff) != 0xfffffffe || rt_smulh32(-1, -1) != 0 ||
+            rt_smulh32(-2147483648, -2147483648) != 0x40000000 || rt_smulh32(-2147483648, 1) != -1)
+        return 52;
+    [6]u64 mvals = [0, 1, ~0 as u64, 0x8000000000000000, 0x123456789abcdef0, 0xfedcba9876543210];
+    for (i64 i = 0; i < 6; i += 1) {
+        for (i64 j = 0; j < 6; j += 1) {
+            u64 a = mvals[i], b = mvals[j];
+            if (rt_umulh64(a, b) != ref_umulh64(a, b) || umulh64(a, b) != ref_umulh64(a, b))
+                return 53;
+            if (rt_smulh64(a as i64, b as i64) != ref_smulh64(a as i64, b as i64) ||
+                    smulh64(a as i64, b as i64) != ref_smulh64(a as i64, b as i64))
+                return 54;
+        }
+    }
+    if (rt_umulh_usize(~0 as usize, ~0 as usize) != (~0 as usize - 1))
+        return 55;
+    if (rt_smulh_isize(-1 as isize, -1 as isize) != 0)
+        return 56;
+
+    // --- clmul / clmulh: compile-time constants and runtime ---
+    if (clmul(0 as u64, 0x12345678 as u64) != 0 || clmul(1 as u64, 0xdeadbeef as u64) !=
+            0xdeadbeef || clmul(0x53 as u64, 0xca as u64) != 0x3f7e)
+        return 60;
+    if (clmulh(1 as u64 << 63, 1 as u64 << 63) != (1 as u64 << 62) ||
+            clmul(1 as u64 << 63, 1 as u64 << 63) != 0)
+        return 61;
+    if (rt_clmul32(0x80000000, 0x80000000) != 0 || rt_clmulh32(0x80000000, 0x80000000) !=
+            0x40000000)
+        return 62;
+    if (rt_clmul_usize(0x53, 0xca) != 0x3f7e)
+        return 63;
+    for (i64 i = 0; i < 6; i += 1) {
+        for (i64 j = 0; j < 6; j += 1) {
+            u64 a = mvals[i], b = mvals[j];
+            if (rt_clmul64(a, b) != ref_clmul(a, b, 64) || clmul64(a, b) != ref_clmul(a, b, 64))
+                return 64;
+            if (rt_clmulh64(a, b) != ref_clmulh(a, b, 64) || clmulh64(a, b) != ref_clmulh(a, b, 64))
+                return 65;
+            if (rt_clmul32(a as u32, b as u32) as u64 != ref_clmul(a, b, 32))
+                return 66;
+            if (rt_clmulh32(a as u32, b as u32) as u64 != ref_clmulh(a, b, 32))
+                return 67;
+        }
+    }
+
+    // --- crc32 / crc32c: "123456789" -> IEEE 0xcbf43926, Castagnoli 0xe3069283 ---
+    // compile-time folded
+    u32 ct_ieee = ~crc32(crc32(0xffffffff, 0x3837363534333231 as u64), 0x39 as u8);
+    if (ct_ieee != 0xcbf43926)
+        return 70;
+    u32 ct_c = ~crc32c(crc32c(0xffffffff, 0x3837363534333231 as u64), 0x39 as u8);
+    if (ct_c != 0xe3069283)
+        return 71;
+
+    // runtime u8
+    *u8 s = "123456789";
+    u32 c1 = 0xffffffff, c2 = 0xffffffff;
+    for (i64 i = 0; i < 9; i += 1) {
+        c1 = rt_crc32_8(c1, s[i]);
+        c2 = rt_crc32c_8(c2, s[i]);
+    }
+    if (~c1 != 0xcbf43926 || ~c2 != 0xe3069283)
+        return 72;
+
+    // runtime u16 + u8
+    u32 c3 = 0xffffffff, c4 = 0xffffffff;
+    c3 = rt_crc32_16(c3, 0x3231);
+    c3 = rt_crc32_16(c3, 0x3433);
+    c3 = rt_crc32_16(c3, 0x3635);
+    c3 = rt_crc32_16(c3, 0x3837);
+    c3 = rt_crc32_8(c3, 0x39);
+    c4 = rt_crc32c_16(c4, 0x3231);
+    c4 = rt_crc32c_16(c4, 0x3433);
+    c4 = rt_crc32c_16(c4, 0x3635);
+    c4 = rt_crc32c_16(c4, 0x3837);
+    c4 = rt_crc32c_8(c4, 0x39);
+    if (~c3 != 0xcbf43926 || ~c4 != 0xe3069283)
+        return 73;
+
+    // runtime u32 + u8
+    u32 c5 = rt_crc32_8(rt_crc32_32(rt_crc32_32(0xffffffff, 0x34333231), 0x38373635), 0x39);
+    u32 c6 = rt_crc32c_8(rt_crc32c_32(rt_crc32c_32(0xffffffff, 0x34333231), 0x38373635), 0x39);
+    if (~c5 != 0xcbf43926 || ~c6 != 0xe3069283)
+        return 74;
+
+    // runtime u64 + u8 and std.bits wrappers
+    u32 c7 = rt_crc32_8(rt_crc32_64(0xffffffff, 0x3837363534333231), 0x39);
+    u32 c8 = rt_crc32c_8(rt_crc32c_64(0xffffffff, 0x3837363534333231), 0x39);
+    if (~c7 != 0xcbf43926 || ~c8 != 0xe3069283)
+        return 75;
+    u32 c9 = crc32_u8(crc32_u64(0xffffffff, 0x3837363534333231), 0x39);
+    u32 c10 = crc32c_u8(crc32c_u64(0xffffffff, 0x3837363534333231), 0x39);
+    if (~c9 != 0xcbf43926 || ~c10 != 0xe3069283)
+        return 76;
+
+    // --- rotl / rotr / clz wrappers ---
+    if (rotl32(0x12345678, 8) != 0x34567812 || rotr32(0x12345678, 8) != 0x78123456)
+        return 80;
+    if (rotl64(0x0123456789abcdef, 8) != 0x23456789abcdef01 ||
+            rotr64(0x0123456789abcdef, 8) != 0xef0123456789abcd)
+        return 81;
+    if (clz32(0x00100000) != 11 || clz64(0x0010000000000000) != 11)
+        return 82;
+
+    // --- prefetch (1-arg, 2-arg read/write, std.bits wrappers) ---
+    [16]u8 buf;
+    buf[0] = 42;
+    prefetch(&buf[0]);
+    prefetch(&buf[0], 0);
+    prefetch(&buf[0], 1);
+    prefetch_r(&buf[0]);
+    prefetch_w(&buf[0]);
+    if (buf[0] != 42)
+        return 90;
+
+    0
+}

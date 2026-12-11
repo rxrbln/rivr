@@ -49,7 +49,7 @@ void Opt::setArg(Inst* i, u32 n, Inst* v) {
 
 bool Opt::binary(Op o) {
   return (o >= Op::Add && o <= Op::RotR) || isCmp(o) || (o >= Op::FAdd && o <= Op::FDiv) || isFCmp(o) ||
-         o == Op::UAddSat || (o >= Op::SMin && o <= Op::UMax) || o == Op::MulHU;
+         o == Op::UAddSat || (o >= Op::SMin && o <= Op::UMax) || o == Op::MulHU || o == Op::Clmul || o == Op::ClmulH;
 }
 
 bool Opt::unary(Op o) {
@@ -65,7 +65,11 @@ bool Opt::unary(Op o) {
   case Op::Ext64:
   case Op::Trunc64:
   case Op::Bitcast:
+  case Op::Bswap:
   case Op::Clz:
+  case Op::Ctz:
+  case Op::Popcnt:
+  case Op::BitRev:
   case Op::Abs:
     return true;
   default: return false;
@@ -907,6 +911,11 @@ bool Opt::simplifyInst(Inst* i) {
       }
     }
     return false;
+  }
+  if (i->op == Op::Crc32 && isC(i->args[0]) && isC(i->args[1])) {
+    toConst(i, canonW((i64)foldCrc32((u32)i->args[0]->imm, (u64)i->args[1]->imm, i->size, i->aux != 0), M.wordBits),
+            IT_W);
+    return true;
   }
   // the integer of two words (FT_FCVT64)
   if (i->op == Op::IToF && i->args.n == 2) {
@@ -3054,7 +3063,13 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
                           : (u32)u->imm;
   case Op::SExt:
   case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
+  case Op::Bswap:
   case Op::Clz:
+  case Op::Ctz:
+  case Op::Popcnt:
+  case Op::BitRev:
+  case Op::Clmul:
+  case Op::ClmulH:
   case Op::UAddSat: return (u32)u->imm;
   case Op::Crc32: return k ? u->size * 8u : 32u;
   case Op::DivS:

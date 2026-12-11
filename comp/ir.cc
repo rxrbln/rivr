@@ -28,7 +28,12 @@ static const char* opNames[] = {
     "not",
     "bswap",
     "clz",
+    "ctz",
+    "popcnt",
+    "bitrev",
     "crc32",
+    "clmul",
+    "clmulh",
     "uaddsat",
     "abs",
     "smin",
@@ -152,6 +157,10 @@ const char* featureName(u64 bit) {
   case FT_REM: return "rem";
   case FT_CRC32C: return "crc32c";
   case FT_CRC32: return "crc32";
+  case FT_CTZ: return "ctz";
+  case FT_POPCNT: return "popcnt";
+  case FT_BITREV: return "bitrev";
+  case FT_CLMUL: return "clmul";
   default: return "?";
   }
 }
@@ -749,6 +758,11 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::RotR:
         case Op::Bswap:
         case Op::Clz:
+        case Op::Ctz:
+        case Op::Popcnt:
+        case Op::BitRev:
+        case Op::Clmul:
+        case Op::ClmulH:
         case Op::UAddSat:
         case Op::VLen:
         case Op::VLoaded:

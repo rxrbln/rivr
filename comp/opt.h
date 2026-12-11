@@ -66,6 +66,13 @@ struct Opt {
       return cap(n < (u32)x->imm ? n : (u32)x->imm);
     }
     case Op::Abs: return arg(0);
+    case Op::Bswap:
+    case Op::BitRev:
+    case Op::Clmul:
+    case Op::ClmulH: return (u32)x->imm < W ? (u32)x->imm : W;
+    case Op::Clz:
+    case Op::Ctz:
+    case Op::Popcnt: return bitsOf((u64)x->imm);
     case Op::Crc32: return 32;
     case Op::UMin: {
       u32 a = arg(0), b = arg(1);

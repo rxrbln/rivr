@@ -31,7 +31,12 @@ enum class Op : u8 {
   Not,
   Bswap,    // reverses the low imm / 8 bytes, zero extended
   Clz,      // leading zeros of the low imm bits (imm for 0), higher bits ignored
+  Ctz,      // trailing zeros of the low imm bits (imm for 0), higher bits ignored
+  Popcnt,   // population count of the low imm bits, higher bits ignored
+  BitRev,   // reverses the low imm bits, zero extended
   Crc32,    // CRC-32 step of low 32 bits of args[0] with size (1, 2, 4 or 8) low bytes of args[1]; aux 0 IEEE, 1 Castagnoli
+  Clmul,    // low imm bits of carry-less product of low imm bits of args[0] and args[1], zero extended
+  ClmulH,   // high imm bits of carry-less product of low imm bits of args[0] and args[1], zero extended
   UAddSat,  // unsigned saturating add of the low imm bits (8, 16, 32 or word), zero extended
   Abs,      // |args[0]|, wrapping at word/lane width
   SMin,
@@ -494,6 +499,10 @@ enum Feature : u64 {
   FT_REM = 1ull << 32,
   FT_CRC32C = 1ull << 33,  // hardware CRC-32C (x86 SSE4.2 crc32, ARMv8 crc32c*)
   FT_CRC32 = 1ull << 34,   // hardware IEEE CRC-32 (ARMv8 crc32*)
+  FT_CTZ = 1ull << 35,     // trailing zero counts (Ctz)
+  FT_POPCNT = 1ull << 36,  // population counts (Popcnt)
+  FT_BITREV = 1ull << 37,  // bit reversal (BitRev)
+  FT_CLMUL = 1ull << 38,   // carry-less multiplication (Clmul, ClmulH)
 };
 // a fused multiply-add instruction for float type ty
 inline bool hasFMA(u64 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }

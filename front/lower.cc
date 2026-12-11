@@ -430,6 +430,27 @@ struct Lower {
     // flushes the register stack or windows; the backing store (IA-64) or 0
     if (e->builtin == BI_REGISTER_STACK)
       return M.regStack ? emit(Op::Bsp) : cnst(0);
+    if (e->builtin == BI_PREFETCH) {
+      Inst* addr = rval(e->args[0]);
+      Inst* rw = e->args.n > 1 ? rval(e->args[1]) : nullptr;
+      Inst* p = emit(Op::Prefetch, addr);
+      p->ty = IT_VOID;
+      p->imm = rw && isC(rw) ? rw->imm : 0;
+      return nullptr;
+    }
+    if (e->builtin == BI_CRC32 || e->builtin == BI_CRC32C) {
+      Inst* crc = rval(e->args[0]);
+      Inst* val = rval(e->args[1]);
+      u32 bytes = (u32)e->args[1]->ty->plain()->size();
+      bool castagnoli = e->builtin == BI_CRC32C;
+      if (isC(crc) && isC(val))
+        return icnst((i64)foldCrc32((u32)crc->imm, (u64)val->imm, bytes, castagnoli), IT_W);
+      Inst* i = emit(Op::Crc32, crc, val);
+      i->ty = IT_W;
+      i->size = (u8)bytes;
+      i->aux = castagnoli ? 1 : 0;
+      return vn(i);
+    }
     Type* t = e->ty->plain();
     u8 ty = ity(t);
     Inst* a = rval(e->args[0]);
@@ -463,11 +484,52 @@ struct Lower {
     }
     bool s = t->sign;
     switch ((Builtin)e->builtin) {
-    case BI_CLZ: {
+    case BI_CLZ:
+    case BI_CTZ:
+    case BI_POPCOUNT: {
+      Op op = e->builtin == BI_CLZ ? Op::Clz : e->builtin == BI_CTZ ? Op::Ctz
+                                                                    : Op::Popcnt;
       i64 r;
-      if (isC(a) && foldUnary(Op::Clz, ty, ty, a->imm, t->bits, false, M.wordBits, r))
+      if (isC(a) && foldUnary(op, ty, ty, a->imm, t->bits, false, M.wordBits, r))
         return icnst(r, ty);
-      Inst* i = emit(Op::Clz, a);
+      Inst* i = emit(op, a);
+      i->ty = ty;
+      i->imm = t->bits;
+      return vn(i);
+    }
+    case BI_BSWAP:
+    case BI_BITREV: {
+      Op op = e->builtin == BI_BSWAP ? Op::Bswap : Op::BitRev;
+      i64 r;
+      if (isC(a) && foldUnary(op, ty, ty, a->imm, t->bits, false, M.wordBits, r))
+        return norm(icnst(r, ty), t);
+      Inst* i = emit(op, a);
+      i->ty = ty;
+      i->imm = t->bits;
+      return norm(vn(i), t);
+    }
+    case BI_UMULH:
+    case BI_SMULH: {
+      if (t->bits < M.wordBits) {
+        Inst* p = bin(Op::Mul, a, b);
+        return norm(bin(s ? Op::ShrA : Op::ShrL, p, icnst(t->bits, ty)), t);
+      }
+      Inst* hi = bin(Op::MulHU, a, b);
+      if (s) {
+        Inst* sh = icnst(t->bits - 1, ty);
+        Inst* am = bin(Op::And, bin(Op::ShrA, a, sh), b);
+        Inst* bm = bin(Op::And, bin(Op::ShrA, b, sh), a);
+        hi = bin(Op::Sub, bin(Op::Sub, hi, am), bm);
+      }
+      return hi;
+    }
+    case BI_CLMUL:
+    case BI_CLMULH: {
+      Op op = e->builtin == BI_CLMUL ? Op::Clmul : Op::ClmulH;
+      i64 r;
+      if (isC(a) && isC(b) && foldBinary(op, ty, a->imm, b->imm, M.wordBits, r, t->bits))
+        return icnst(r, ty);
+      Inst* i = emit(op, a, b);
       i->ty = ty;
       i->imm = t->bits;
       return vn(i);

@@ -205,6 +205,8 @@ bool commutative(Op o) {
   case Op::UMin:
   case Op::UMax:
   case Op::MulHU:
+  case Op::Clmul:
+  case Op::ClmulH:
   case Op::FAdd:
   case Op::FMul:
   case Op::FEq:

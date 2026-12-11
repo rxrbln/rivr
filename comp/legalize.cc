@@ -463,6 +463,60 @@ struct Legalizer {
       setPair(i, h(Op::Add, hc, h(Op::And, toH(w(Op::Neg, w(Op::Eq, x.hi, kh(0))), true), lc)), kh(0));
       return nullptr;
     }
+    case Op::Ctz: {
+      Pair x = P(a);
+      Inst *lc = h(Op::Ctz, x.lo), *hc = h(Op::Ctz, x.hi);
+      lc->imm = hc->imm = H;
+      setPair(i, h(Op::Add, lc, h(Op::And, toH(w(Op::Neg, w(Op::Eq, x.lo, kh(0))), true), hc)), kh(0));
+      return nullptr;
+    }
+    case Op::Popcnt: {
+      Pair x = P(a);
+      Inst *lc = h(Op::Popcnt, x.lo), *hc = h(Op::Popcnt, x.hi);
+      lc->imm = hc->imm = H;
+      setPair(i, h(Op::Add, lc, hc), kh(0));
+      return nullptr;
+    }
+    case Op::Bswap: {
+      Pair x = P(a);
+      Inst *lo = h(Op::Bswap, x.hi), *hi = h(Op::Bswap, x.lo);
+      lo->imm = hi->imm = H;
+      setPair(i, lo, hi);
+      return nullptr;
+    }
+    case Op::BitRev: {
+      Pair x = P(a);
+      Inst *lo = h(Op::BitRev, x.hi), *hi = h(Op::BitRev, x.lo);
+      lo->imm = hi->imm = H;
+      setPair(i, lo, hi);
+      return nullptr;
+    }
+    case Op::Crc32: {
+      Pair x = P(b);
+      Inst* c1 = mk(Op::Crc32, IT_W, a, x.lo);
+      c1->size = (u8)(H / 8);
+      c1->aux = i->aux;
+      Inst* c2 = mk(Op::Crc32, IT_W, c1, x.hi);
+      c2->size = (u8)(H / 8);
+      c2->aux = i->aux;
+      return c2;
+    }
+    case Op::Clmul: {
+      Pair x = P(a), y = P(b);
+      Inst *ll = h(Op::Clmul, x.lo, y.lo), *llh = h(Op::ClmulH, x.lo, y.lo);
+      Inst *lh = h(Op::Clmul, x.lo, y.hi), *hl = h(Op::Clmul, x.hi, y.lo);
+      ll->imm = llh->imm = lh->imm = hl->imm = H;
+      setPair(i, ll, h(Op::Xor, llh, h(Op::Xor, lh, hl)));
+      return nullptr;
+    }
+    case Op::ClmulH: {
+      Pair x = P(a), y = P(b);
+      Inst *lhh = h(Op::ClmulH, x.lo, y.hi), *hlh = h(Op::ClmulH, x.hi, y.lo);
+      Inst *hh = h(Op::Clmul, x.hi, y.hi), *hhh = h(Op::ClmulH, x.hi, y.hi);
+      lhh->imm = hlh->imm = hh->imm = hhh->imm = H;
+      setPair(i, h(Op::Xor, hh, h(Op::Xor, lhh, hlh)), hhh);
+      return nullptr;
+    }
     case Op::DivS:
     case Op::DivU:
     case Op::RemS:

@@ -483,6 +483,222 @@ struct Expander {
     Inst* s = clzSearch(x, norm);
     return w(Op::Add, s, w(Op::Xor, w(Op::ShrL, norm, k(W - 1)), k(1)));
   }
+  // trailing zeros via clz(x & -x): x == 0 ? n : (n - 1) - clz(x & -x, n)
+  Inst* ctz(Inst* x, u32 n) {
+    if (n < W)
+      x = w(Op::And, x, k((i64)mask(n)));
+    Inst* lsb = w(Op::And, x, w(Op::Neg, x));
+    Inst* c;
+    if (has(FT_CLZ)) {
+      c = raw(Op::Clz, lsb, nullptr);
+      c->imm = n;
+    } else {
+      c = clz(lsb, n);
+    }
+    Inst* isz = w(Op::Eq, x, k(0));
+    Inst* nz = w(Op::Sub, k(n - 1), c);
+    if (has(FT_SELECT)) {
+      Inst* sel = raw(Op::Select, isz, k(n));
+      addArg(sel, nz);
+      return sel;
+    }
+    return w(Op::Add, nz, w(Op::And, k(n + 1), w(Op::Neg, isz)));
+  }
+  // branchless SWAR parallel bit-count (Hacker's Delight, 2nd ed., Fig. 5-2)
+  Inst* popcnt(Inst* x, u32 n) {
+    if (n < W)
+      x = w(Op::And, x, k((i64)mask(n)));
+    u64 m1 = 0x5555555555555555ull & mask(n);
+    u64 m2 = 0x3333333333333333ull & mask(n);
+    u64 m4 = 0x0f0f0f0f0f0f0f0full & mask(n);
+    x = w(Op::Sub, x, w(Op::And, w(Op::ShrL, x, k(1)), k((i64)m1)));
+    x = w(Op::Add, w(Op::And, x, k((i64)m2)), w(Op::And, w(Op::ShrL, x, k(2)), k((i64)m2)));
+    x = w(Op::And, w(Op::Add, x, w(Op::ShrL, x, k(4))), k((i64)m4));
+    if (n >= 16)
+      x = w(Op::Add, x, w(Op::ShrL, x, k(8)));
+    if (n >= 32)
+      x = w(Op::Add, x, w(Op::ShrL, x, k(16)));
+    if (n == 64)
+      x = w(Op::Add, x, w(Op::ShrL, x, k(32)));
+    return n == 8 ? x : w(Op::And, x, k(0x7f));
+  }
+  // byte swap plus three SWAR intra-byte bit swaps
+  Inst* bitrev(Inst* x, u32 n) {
+    if (n > 8) {
+      if (has(FT_BSWAP)) {
+        Inst* s = raw(Op::Bswap, x, nullptr);
+        s->imm = n;
+        x = s;
+      } else {
+        x = bswap(x, n / 8);
+      }
+    } else if (n < W) {
+      x = w(Op::And, x, k(0xff));
+    }
+    u64 m1 = 0x5555555555555555ull & mask(n);
+    u64 m2 = 0x3333333333333333ull & mask(n);
+    u64 m4 = 0x0f0f0f0f0f0f0f0full & mask(n);
+    x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m1)), k(1)), w(Op::And, w(Op::ShrL, x, k(1)), k((i64)m1)));
+    x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m2)), k(2)), w(Op::And, w(Op::ShrL, x, k(2)), k((i64)m2)));
+    return w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m4)), k(4)), w(Op::And, w(Op::ShrL, x, k(4)), k((i64)m4)));
+  }
+  u32 crc32Table(bool castagnoli) {
+    Sym nm = strtab.intern(castagnoli ? ".Lcrc32_c" : ".Lcrc32_ieee");
+    for (u32 g = 0; g < M.globals.n; g++)
+      if (M.globals[g].name == nm)
+        return g;
+    Global& g = M.globals.add();
+    g.name = nm;
+    g.align = 4;
+    g.size = 1024;
+    u32 poly = castagnoli ? 0x82f63b78u : 0xedb88320u;
+    for (u32 idx = 0; idx < 256; idx++) {
+      u32 c = idx;
+      for (u32 b = 0; b < 8; b++)
+        c = (c >> 1) ^ ((c & 1) ? poly : 0u);
+      for (u32 k = 0; k < 4; k++)
+        g.data.push((u8)(c >> (8 * (M.bigEndian ? 3 - k : k))));
+    }
+    if (M.escapes.n)
+      M.escapes.push((u8)0);
+    return M.globals.n - 1;
+  }
+  Inst* crc32(Inst* crc, Inst* val, u32 bytes, bool castagnoli) {
+    Inst* tbl = raw(Op::Global, nullptr, nullptr);
+    tbl->imm = crc32Table(castagnoli);
+    if (W > 32)
+      crc = w(Op::And, crc, k(0xffffffffll));
+    for (u32 j = 0; j < bytes; j++) {
+      Inst* byte = j ? w(Op::ShrL, val, k(8 * j)) : val;
+      Inst* idx = w(Op::And, w(Op::Xor, crc, byte), k(0xff));
+      Inst* addr = w(Op::Add, tbl, w(Op::Shl, idx, k(2)));
+      Inst* entry = raw(Op::Load, addr, nullptr);
+      entry->size = 4;
+      entry->sign = false;
+      crc = w(Op::Xor, w(Op::ShrL, crc, k(8)), entry);
+    }
+    return crc;
+  }
+  // high word of unsigned word product without hardware multiply
+  Inst* mulHU(Inst* a, Inst* b) {
+    u32 h = W / 2;
+    Inst* hm = k((i64)mask(h));
+    const char* fn = W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
+                                                    : "__mulhi3";
+    Inst *a0 = w(Op::And, a, hm), *a1 = w(Op::ShrL, a, k(h));
+    Inst *b0 = w(Op::And, b, hm), *b1 = w(Op::ShrL, b, k(h));
+    Inst *p00 = call(fn, a0, b0), *p01 = call(fn, a0, b1);
+    Inst *p10 = call(fn, a1, b0), *p11 = call(fn, a1, b1);
+    Inst* mid = w(Op::Add, w(Op::Add, w(Op::ShrL, p00, k(h)), w(Op::And, p01, hm)), w(Op::And, p10, hm));
+    return w(Op::Add, w(Op::Add, p11, w(Op::Add, w(Op::ShrL, p01, k(h)), w(Op::ShrL, p10, k(h)))),
+             w(Op::ShrL, mid, k(h)));
+  }
+  // carry-less multiplication over GF(2) by an inline loop over the multiplier's bits
+  Inst* clmul(Inst* a, Inst* b, u32 n, bool hi) {
+    if (n < W) {
+      a = w(Op::And, a, k((i64)mask(n)));
+      b = w(Op::And, b, k((i64)mask(n)));
+    }
+    Inst* z = k(0);
+    Inst* b0 = hi ? w(Op::ShrL, b, k(1)) : b;
+    Inst* k0 = hi ? k(1) : nullptr;
+    auto mkBlk = [&]() {
+      Block* nb = M.A.make<Block>();
+      nb->id = f->blocks.n;
+      f->blocks.push(nb);
+      return nb;
+    };
+    auto addInst = [&](Block* blk, Op op, Inst* x = nullptr, Inst* y = nullptr) {
+      Inst* ins = M.A.make<Inst>();
+      ins->op = op;
+      ins->ty = IT_W;
+      ins->id = f->nextId++;
+      ins->bb = blk;
+      ins->loc = loc;
+      if (x)
+        addArg(ins, x);
+      if (y)
+        addArg(ins, y);
+      blk->insts.push(ins);
+      return ins;
+    };
+    Block *pre = cur, *hdr = mkBlk(), *body = mkBlk(), *exit = mkBlk();
+    for (Block* s : pre->succs) {
+      exit->succs.push(s);
+      for (u32 p = 0; p < s->preds.n; p++)
+        if (s->preds[p] == pre)
+          s->preds[p] = exit;
+    }
+    pre->succs.clear();
+    pre->succs.push(hdr);
+    Inst* pbr = raw(Op::Br, nullptr, nullptr);
+    pbr->ty = IT_VOID;
+    pbr->tgt[0] = hdr;
+    pre->insts.clear();
+    for (Inst* x : out) {
+      x->bb = pre;
+      pre->insts.push(x);
+    }
+    out.clear();
+    doubled.clear();
+
+    hdr->preds.push(pre);
+    hdr->preds.push(body);
+    hdr->succs.push(body);
+    hdr->succs.push(exit);
+    body->preds.push(hdr);
+    body->succs.push(hdr);
+    exit->preds.push(hdr);
+
+    Inst* pRes = addInst(hdr, Op::Phi);
+    Inst* pB = addInst(hdr, Op::Phi);
+    Inst* pA = hi ? nullptr : addInst(hdr, Op::Phi);
+    Inst* pK = hi ? addInst(hdr, Op::Phi) : nullptr;
+    Inst* k0h = addInst(hdr, Op::Const);
+    k0h->imm = 0;
+    Inst* cond = addInst(hdr, Op::Ne, pB, k0h);
+    Inst* cbr = addInst(hdr, Op::CondBr, cond);
+    cbr->ty = IT_VOID;
+    cbr->tgt[0] = body;
+    cbr->tgt[1] = exit;
+
+    Inst* k1 = addInst(body, Op::Const);
+    k1->imm = 1;
+    Inst* bit = addInst(body, Op::And, pB, k1);
+    Inst* msk = addInst(body, Op::Neg, bit);
+    Inst *term, *nA = nullptr, *nK = nullptr;
+    if (hi) {
+      Inst* kn = addInst(body, Op::Const);
+      kn->imm = canonW((i64)n, W);
+      Inst* sh = addInst(body, Op::Sub, kn, pK);
+      term = addInst(body, Op::ShrL, a, sh);
+      nK = addInst(body, Op::Add, pK, k1);
+    } else {
+      term = pA;
+      nA = addInst(body, Op::Shl, pA, k1);
+    }
+    Inst* nRes = addInst(body, Op::Xor, pRes, addInst(body, Op::And, term, msk));
+    Inst* nB = addInst(body, Op::ShrL, pB, k1);
+    Inst* bbr = addInst(body, Op::Br);
+    bbr->ty = IT_VOID;
+    bbr->tgt[0] = hdr;
+
+    addArg(pRes, z);
+    addArg(pRes, nRes);
+    addArg(pB, b0);
+    addArg(pB, nB);
+    if (hi) {
+      addArg(pK, k0);
+      addArg(pK, nK);
+    } else {
+      addArg(pA, a);
+      addArg(pA, nA);
+    }
+
+    cur = exit;
+    f->cfgEpoch++;
+    return !hi && n < W ? w(Op::And, pRes, k((i64)mask(n))) : pRes;
+  }
   // the table of the reciprocal's first 11 bits, floor((2^19 - 3 * 2^8) / d9)
   // for the top 9 bits d9 of the normalized divisor
   u32 recipTable() {
@@ -726,6 +942,27 @@ struct Expander {
       if (i->ty != IT_W || has(FT_CLZ))
         return nullptr;
       return clz(a, (u32)i->imm);
+    case Op::Ctz:
+      if (i->ty != IT_W || has(FT_CTZ))
+        return nullptr;
+      return ctz(a, (u32)i->imm);
+    case Op::Popcnt:
+      if (i->ty != IT_W || has(FT_POPCNT))
+        return nullptr;
+      return popcnt(a, (u32)i->imm);
+    case Op::BitRev:
+      if (i->ty != IT_W || has(FT_BITREV))
+        return nullptr;
+      return bitrev(a, (u32)i->imm);
+    case Op::Crc32:
+      if (i->aux ? has(FT_CRC32C) : has(FT_CRC32))
+        return nullptr;
+      return crc32(a, i->args[1], i->size, i->aux != 0);
+    case Op::Clmul:
+    case Op::ClmulH:
+      if (i->ty != IT_W || has(FT_CLMUL))
+        return nullptr;
+      return clmul(a, i->args[1], (u32)i->imm, i->op == Op::ClmulH);
     case Op::UAddSat: {
       if (i->ty != IT_W || has(FT_UADDSAT))
         return nullptr;
@@ -865,7 +1102,7 @@ struct Expander {
     }
     case Op::MulHU:
       if (!has(FT_MUL | FT_MULSTEP) && !ownProduct())
-        fatal("internal: MulHU without multiplication");
+        return mulHU(a, i->args[1]);
       return nullptr;
     case Op::DivS:
     case Op::DivU:
@@ -891,16 +1128,26 @@ struct Expander {
         for (Inst* i : b->insts)
           if ((i->op == Op::Load || i->op == Op::Store) && !i->dead && provablyMisaligned(i))
             i->aux = 1;
-    for (Block* b : f->blocks) {
+    u32 nb = f->blocks.n;
+    Vec<Inst*> orig;
+    for (u32 bi = 0; bi < nb; bi++) {
+      Block* b = f->blocks[bi];
       cur = b;
       out.clear();
       doubled.clear();
-      for (u32 j = 0; j < b->insts.n; j++) {
+      orig.clear();
+      for (Inst* i : b->insts)
+        orig.push(i);
+      for (u32 j = 0; j < orig.n; j++) {
         curIdx = j;
-        Inst* i = b->insts[j];
+        Inst* i = orig[j];
         if (i->dead)
           continue;
         loc = i->loc;
+        if (i->op == Op::Prefetch && !has(FT_PREFETCH)) {
+          dead.push(i);
+          continue;
+        }
         // a misaligned store as bytes, of a stored byte swap's operand reversed
         if (i->op == Op::Store && misaligned(i) && !has(FT_MISALIGNED)) {
           Inst* v = i->args[1];
@@ -910,19 +1157,22 @@ struct Expander {
           continue;
         }
         u32 k = j + 1;
-        while (k < b->insts.n && b->insts[k]->op == Op::DbgValue)
+        while (k < orig.n && orig[k]->op == Op::DbgValue)
           k++;
-        Inst* r = expand(i, k < b->insts.n ? b->insts[k] : nullptr);
+        Inst* r = expand(i, k < orig.n ? orig[k] : nullptr);
         if (!r) {
+          i->bb = cur;
           out.push(i);
           continue;
         }
         replaceAllUses(i, r);
         dead.push(i);
       }
-      b->insts.clear();
-      for (Inst* i : out)
-        b->insts.push(i);
+      cur->insts.clear();
+      for (Inst* i : out) {
+        i->bb = cur;
+        cur->insts.push(i);
+      }
     }
     for (Inst* i : dead) {
       for (Inst* a : i->args)

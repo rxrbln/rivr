@@ -71,7 +71,7 @@ struct Sema {
     primBySym.resize(strtab.size());
     for (u32 k = 0; k < countof(prims); k++)
       primBySym[ps[k]] = types.*(prims[k].t);
-    static const char* const names[BI_COUNT] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "fround", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
+    static const char* const names[BI_COUNT] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "ctz", "popcount", "bswap", "bitrev", "umulh", "smulh", "clmul", "clmulh", "crc32", "crc32c", "prefetch", "fround", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
     for (u32 k = 0; k < BI_COUNT; k++)
       symBuiltin[k] = strtab.intern(names[k]);
   }
@@ -337,8 +337,10 @@ struct Sema {
   Type* callValue(Expr* e) { return callThrough(e, value(e->a, nullptr)); }
   Type* callThrough(Expr* e, Type* ft);
   Type* call(Expr* e, Type* ex);
-  Type* builtin(Expr* e, Builtin k);
+  Type* builtin(Expr* e, Builtin k, Type* ex);
   Type* fround(Expr* e);
+  Type* crc32(Expr* e, Builtin k);
+  Type* prefetch(Expr* e);
   Type* bitcast(Expr* e, Type* ex);
   Type* buildError(Expr* e);
   static bool castable(Type* from, Type* to);

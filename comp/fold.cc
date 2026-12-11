@@ -17,6 +17,16 @@ i64 foldRot(Op op, i64 a, i64 n, u32 w) {
   return s ? (i64)(((x << s) | (x >> (w - s))) & m) : (i64)x;
 }
 
+u32 foldCrc32(u32 crc, u64 val, u32 bytes, bool castagnoli) {
+  u32 poly = castagnoli ? 0x82f63b78u : 0xedb88320u;
+  for (u32 j = 0; j < bytes; j++) {
+    crc ^= (u32)(val >> (8 * j)) & 0xffu;
+    for (u32 b = 0; b < 8; b++)
+      crc = (crc >> 1) ^ ((crc & 1) ? poly : 0u);
+  }
+  return crc;
+}
+
 // IEEE 754-2019 binary16: v rounded once to nearest even (11 bits,
 // subnormals from 2^-24, from 65520 on infinity), NaN payloads kept
 static u64 toHalf(double v) {
@@ -217,6 +227,20 @@ bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
     r = canonTy((i64)v, ty, wordBits);
     return true;
   }
+  if (op == Op::Clmul || op == Op::ClmulH) {
+    u32 w = cmpBits ? cmpBits : intBits(ty, wordBits);
+    u64 m = w >= 64 ? ~0ull : (1ull << w) - 1;
+    u64 ua = (u64)a & m, ub = (u64)b & m, lo = 0, hi = 0;
+    for (u32 k = 0; k < w; k++)
+      if (ub >> k & 1) {
+        lo ^= ua << k;
+        if (k)
+          hi ^= ua >> (w - k);
+      }
+    u64 v = (op == Op::Clmul ? lo : hi) & m;
+    r = canonTy((i64)v, ty, wordBits);
+    return true;
+  }
   bool cmp = op == Op::Eq || op == Op::Ne || op == Op::LtS || op == Op::LeS || op == Op::LtU || op == Op::LeU;
   bool div = op >= Op::DivS && op <= Op::RemU;
   u32 n = (cmp || div) && cmpBits == 32 ? 32 : intBits(ty, wordBits);
@@ -254,6 +278,28 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
     while (c < n && !((u64)a >> (n - 1 - c) & 1))
       c++;
     r = c;
+    return true;
+  }
+  case Op::Ctz: {
+    u32 n = (u32)imm, c = 0;
+    while (c < n && !((u64)a >> c & 1))
+      c++;
+    r = c;
+    return true;
+  }
+  case Op::Popcnt: {
+    u32 n = (u32)imm;
+    u64 v = n >= 64 ? (u64)a : (u64)a & ((1ull << n) - 1);
+    r = __builtin_popcountll(v);
+    return true;
+  }
+  case Op::BitRev: {
+    u32 n = (u32)imm;
+    u64 v = 0;
+    for (u32 k = 0; k < n; k++)
+      if ((u64)a >> k & 1)
+        v |= 1ull << (n - 1 - k);
+    r = canonTy((i64)v, srcTy, wordBits);
     return true;
   }
   case Op::FNeg:

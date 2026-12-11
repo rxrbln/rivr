@@ -182,8 +182,8 @@ int main(int argc, char** argv) {
         std::string_view n = list.substr(0, c);
         u64 bit = 0;
         if (n == "all")
-          bit = FT_ALL;
-        for (u64 b = 1; b < FT_ALL && !bit; b <<= 1)
+          bit = FT_ALL | FT_CRC32C | FT_CRC32 | FT_CTZ | FT_POPCNT | FT_BITREV | FT_CLMUL;
+        for (u64 b = 1; b <= FT_CLMUL && !bit; b <<= 1)
           if (n == featureName(b))
             bit = b;
         if (!bit)

@@ -525,7 +525,7 @@ Type* Sema::call(Expr* e, Type* ex) {
     }
   for (u32 k = BI_SQRT; k <= BI_FROUND; k++)
     if (e->sym == symBuiltin[k] && !defined(e->sym))
-      return builtin(e, (Builtin)k);
+      return builtin(e, (Builtin)k, ex);
   Vec<Func*> cands;
   visibleFns(e->sym, cands);
   if (!cands.n) {
@@ -564,12 +564,16 @@ Type* Sema::call(Expr* e, Type* ex) {
   return f->ret;
 }
 
-// sqrt and fma of floats, abs, min and max of numbers, clz (leading zero
-// bits) of integers: the operands of one type (literals take the
-// others'), which is the result's
-Type* Sema::builtin(Expr* e, Builtin k) {
-  static const u32 arity[] = {0, 0, 1, 1, 2, 2, 3, 1, 2};
-  static const char* const names[] = {"", "", "sqrt", "abs", "min", "max", "fma", "clz", "fround"};
+// sqrt and fma of floats, abs, min and max of numbers, bit/multiply/crc
+// builtins of integers: the operands of one type (literals take the
+// others' or the context's), which is the result's
+Type* Sema::builtin(Expr* e, Builtin k, Type* ex) {
+  if (k == BI_PREFETCH)
+    return prefetch(e);
+  static const u32 arity[] = {0, 0, 1, 1, 2, 2, 3, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 1, 2};
+  static const char* const names[] = {"", "", "sqrt", "abs", "min", "max", "fma", "clz", "ctz", "popcount",
+                                      "bswap", "bitrev", "umulh", "smulh", "clmul", "clmulh", "crc32", "crc32c",
+                                      "prefetch", "fround"};
   if (e->args.n != arity[k]) {
     errorAt(e->loc, "'%s' takes %u argument%s, %u given", names[k], arity[k], arity[k] == 1 ? "" : "s", e->args.n);
     for (Expr* a : e->args)
@@ -578,6 +582,8 @@ Type* Sema::builtin(Expr* e, Builtin k) {
   }
   if (k == BI_FROUND)
     return fround(e);
+  if (k == BI_CRC32 || k == BI_CRC32C)
+    return crc32(e, k);
   // the first operand that is no literal gives the type
   Type* t = nullptr;
   for (Expr* a : e->args)
@@ -585,8 +591,15 @@ Type* Sema::builtin(Expr* e, Builtin k) {
       t = value(a, nullptr);
       break;
     }
-  if (!t)
-    t = value(e->args[0], k == BI_SQRT || k == BI_FMA ? types.tf64 : nullptr);
+  if (!t) {
+    Type* def = (k == BI_SQRT || k == BI_FMA)                        ? types.tf64
+                : (k == BI_UMULH || k == BI_CLMUL || k == BI_CLMULH) ? types.tu64
+                : (k == BI_SMULH)                                    ? types.ti64
+                                                                     : nullptr;
+    if (ex && !bad(ex) && (ex->plain()->isInt() || ex->plain()->isFloat()))
+      def = ex->plain();
+    t = value(e->args[0], def);
+  }
   for (Expr* a : e->args)
     if (!a->ty)
       same(a->loc, value(a, t), t);
@@ -597,14 +610,63 @@ Type* Sema::builtin(Expr* e, Builtin k) {
   t = t->plain();
   // f16: sqrt through f32 is exact, fma is not (yet)
   bool fl = t->isFloat() && (t->bits == 32 || t->bits == 64), half = t->isFloat() && t->bits == 16;
-  if (k == BI_CLZ ? !t->isInt() : k == BI_FMA ? !fl
-                              : k == BI_SQRT  ? !(fl || half)
-                                              : !(fl || half || t->isArith())) {
+  bool ok = false;
+  switch (k) {
+  case BI_CLZ:
+  case BI_CTZ:
+  case BI_POPCOUNT:
+  case BI_BITREV: ok = t->isInt(); break;
+  case BI_BSWAP: ok = t->isInt() && (t->bits == 16 || t->bits == 32 || t->bits == 64); break;
+  case BI_UMULH:
+  case BI_CLMUL:
+  case BI_CLMULH: ok = t->isInt() && !t->sign && (t->bits == 32 || t->bits == 64); break;
+  case BI_SMULH: ok = t->isInt() && t->sign && (t->bits == 32 || t->bits == 64); break;
+  case BI_FMA: ok = fl; break;
+  case BI_SQRT: ok = fl || half; break;
+  default: ok = fl || half || t->isArith(); break;
+  }
+  if (!ok) {
     errorAt(e->loc, "'%s' of '%s'", names[k], typeName(t));
     return types.terr;
   }
   e->builtin = (u8)k;
   return t;
+}
+
+Type* Sema::crc32(Expr* e, Builtin k) {
+  Type* ct = value(e->args[0], types.tu32);
+  if (!bad(ct))
+    same(e->args[0]->loc, ct, types.tu32);
+  Type* vt = value(e->args[1], isLit(e->args[1]) ? types.tu32 : nullptr);
+  if (bad(ct) || bad(vt))
+    return types.terr;
+  vt = vt->plain();
+  if (!vt->isInt() || vt->sign || (vt->bits != 8 && vt->bits != 16 && vt->bits != 32 && vt->bits != 64)) {
+    errorAt(e->args[1]->loc, "'%s' of '%s'", S(e->sym), typeName(vt));
+    return types.terr;
+  }
+  e->builtin = (u8)k;
+  return types.tu32;
+}
+
+Type* Sema::prefetch(Expr* e) {
+  if (e->args.n < 1 || e->args.n > 2) {
+    errorAt(e->loc, "'prefetch' takes 1 or 2 arguments, %u given", e->args.n);
+    for (Expr* a : e->args)
+      expr(a, nullptr);
+    return types.terr;
+  }
+  Type* pt = value(e->args[0], nullptr);
+  if (!bad(pt) && pt->plain()->kind != Type::Ptr)
+    errorAt(e->args[0]->loc, "'prefetch' of '%s', not a pointer", typeName(pt));
+  if (e->args.n == 2) {
+    Type* m = value(e->args[1], types.ti32);
+    CVal c;
+    if (!bad(m) && (!m->plain()->isInt() || !eval(e->args[1], c) || c.addr || c.v > 1))
+      errorAt(e->args[1]->loc, "'prefetch' needs a constant mode 0 (read) or 1 (write)");
+  }
+  e->builtin = BI_PREFETCH;
+  return types.tvoid;
 }
 
 // fround(x, mode): x rounded to an integral value of its float type, the

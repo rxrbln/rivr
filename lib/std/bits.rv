@@ -1,0 +1,75 @@
+// rivr - std.bits: hardware-mapped bit manipulation, high multiplication,
+// carry-less multiplication, CRC-32/CRC-32C, and prefetch wrappers
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// bit rotations
+pub inline fn u32 rotl32(u32 x, u32 n) return x <<< n;
+
+pub inline fn u32 rotr32(u32 x, u32 n) return x >>> n;
+
+pub inline fn u64 rotl64(u64 x, u64 n) return x <<< n;
+
+pub inline fn u64 rotr64(u64 x, u64 n) return x >>> n;
+
+// byte-order reversal
+pub inline fn u16 bswap16(u16 x) return bswap(x);
+
+pub inline fn u32 bswap32(u32 x) return bswap(x);
+
+pub inline fn u64 bswap64(u64 x) return bswap(x);
+
+// leading and trailing zeros, population count
+pub inline fn u32 clz32(u32 x) return clz(x);
+
+pub inline fn u64 clz64(u64 x) return clz(x);
+
+pub inline fn u32 ctz32(u32 x) return ctz(x);
+
+pub inline fn u64 ctz64(u64 x) return ctz(x);
+
+pub inline fn u32 popcount32(u32 x) return popcount(x);
+
+pub inline fn u64 popcount64(u64 x) return popcount(x);
+
+// bit reversal
+pub inline fn u8 bitrev8(u8 x) return bitrev(x);
+
+pub inline fn u16 bitrev16(u16 x) return bitrev(x);
+
+pub inline fn u32 bitrev32(u32 x) return bitrev(x);
+
+pub inline fn u64 bitrev64(u64 x) return bitrev(x);
+
+// high half of 64x64 -> 128-bit product
+pub inline fn u64 umulh64(u64 a, u64 b) return umulh(a, b);
+
+pub inline fn i64 smulh64(i64 a, i64 b) return smulh(a, b);
+
+// carry-less multiplication over GF(2)
+pub inline fn u64 clmul64(u64 a, u64 b) return clmul(a, b);
+
+pub inline fn u64 clmulh64(u64 a, u64 b) return clmulh(a, b);
+
+// IEEE CRC-32 (0xedb88320) steps
+pub inline fn u32 crc32_u8(u32 crc, u8 x) return crc32(crc, x);
+
+pub inline fn u32 crc32_u16(u32 crc, u16 x) return crc32(crc, x);
+
+pub inline fn u32 crc32_u32(u32 crc, u32 x) return crc32(crc, x);
+
+pub inline fn u32 crc32_u64(u32 crc, u64 x) return crc32(crc, x);
+
+// Castagnoli CRC-32C (0x82f63b78) steps
+pub inline fn u32 crc32c_u8(u32 crc, u8 x) return crc32c(crc, x);
+
+pub inline fn u32 crc32c_u16(u32 crc, u16 x) return crc32c(crc, x);
+
+pub inline fn u32 crc32c_u32(u32 crc, u32 x) return crc32c(crc, x);
+
+pub inline fn u32 crc32c_u64(u32 crc, u64 x) return crc32c(crc, x);
+
+// cache prefetch hints (0 = read, 1 = write)
+pub inline fn prefetch_r(*u8 p) prefetch(p, 0);
+
+pub inline fn prefetch_w(*u8 p) prefetch(p, 1);
