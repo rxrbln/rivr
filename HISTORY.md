@@ -6394,9 +6394,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   accumulator loops crossing a cold callback, plus x86 `vzeroupper` sinking
   before calls), packed-load width decoupling via `Op::VNarrow` / `VC_NARROW`
   in `vectorize` (SSE2 `rgba-y` +34.3%, 5,363 -> 7,201 Mpx/s using 8x16-bit
-  `pmullw` lanes; AltiVec `vpkuhum`/`vpkuwum`), and scaled-index + constant
+  `pmullw` lanes; AltiVec `vpkuhum`/`vpkuwum`), scaled-index + constant
   displacement folding in `ISel::address` (`[base + index*scale + disp]`,
-  scalar `rgba-y` +16.8%).
+  scalar `rgba-y` +16.8%), loop store sinking (`Opt::sinkLoopStores`, sinking
+  invariant global/slot stores to call barriers and loop exits; Richards +7.3%
+  on x86-64), ARM64/RV64 loop global-address reuse + split ARM64 `P_ADRP`
+  (-6.24% ARM64 / -5.05% RV64 dynamic instructions on Richards, x86-64
+  unchanged), and dominated unsigned range-check simplification + sign-extended
+  unsigned compare `ZExt` elimination in `Opt::dominatingConditions()`.
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
