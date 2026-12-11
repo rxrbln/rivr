@@ -39,8 +39,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 |------------|---------------------------|--------|
 | `x86-64` | AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT, MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
 | `i386` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
-| `arm64` | AArch64 + NEON; optional FP16, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
-| `arm64-macos` | Apple Silicon AArch64 + NEON (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 code signing) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
+| `arm64` | AArch64 + NEON; optional FP16, FHM, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
+| `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4, NEON | ELF32, `.o`, `.so`, JIT |
 | `rv64` | RISC-V 64 (RV64GC); optional Zba/Zbb/Zbs, Zicond, Zfa, Zfh, V, Zvbb, Zvfh | ELF64, `.o`, `.so`, JIT |
 | `ppc64` / `ppc64be` | PowerPC 64 LE/BE (POWER4 baseline); optional AltiVec, POWER8 VSX, POWER10 ISA 3.0 | ELF64 (ELFv2), `.o`, `.so`, JIT |
@@ -88,12 +88,12 @@ build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated asse
 
 Host x86-64 (`Ryzen 9 9950X3D`, `rivr -O2` vs `gcc 16.1`):
 
-- **SHA-256**: 606.5 MB/s (1.32× `cc -O2`)
-- **Dhrystone**: 175,600 DMIPS (2.60× `gcc -O2`)
-- **LINPACK** (`avx2`): 19.2–27.4 GFLOPS (1.00–1.31× `gcc -O3 -march=native`)
-- **SciMark 2.0** (`avx2`): 8,739 MFLOPS composite (1.13× `gcc -O3 -march=native`)
-- **CoreMark workloads / Richards**: 61,390 iter/s (1.03×) / 18.1–19.8 ms (1.15–1.25× faster)
-- **Image (`rgba-y`, `avx512`) / UTF-8 (`ascii`, `valid-a`, `avx512`)**: 25.8 Gpx/s (1.10×) / 178–186 GB/s (1.03–1.06× `gcc -O3 -march=native`)
+- **SHA-256**: 569.9–606.5 MB/s (1.22–1.32× `cc -O2`)
+- **Dhrystone**: 176,001 DMIPS (2.58× `gcc -O2`)
+- **LINPACK** (`avx2`): 19.2–27.4 GFLOPS (1.01–1.32× `gcc -O3 -march=native`)
+- **SciMark 2.0** (`avx2`): 8,775 MFLOPS composite (1.13× `gcc -O3 -march=native`)
+- **CoreMark workloads / Richards**: 61,277 iter/s (1.04×) / 18.7 ms (1.20× faster)
+- **Image (`blur`/`sobel`, `avx512`) / NN16 (`avx512`) / UTF-8 (`avx512`)**: 23.6 / 19.6 Gpx/s (1.19× / 1.06×) / 1.03–1.78× across all 5 kernels / 182–187 GB/s (1.02–8.99× `gcc -O3 -march=native`)
 - **Compile time**: 5,800-line `tests/tools/sh.rv` compiles in ~48 ms at `-O0` and ~479 ms at `-O2`.
 
 See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i386, AArch64, RISC-V, PowerPC, IA-64, Alpha, SPARC, PA-RISC, MIPS, m68k, SH-4, i860, and Blackfin.

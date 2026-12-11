@@ -63,7 +63,8 @@ Basically an ultra-minimal LLVM, built in layers:
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64GC (C removable by `--cpu -c`), optionally Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb, Zvfhmin, Zvfh | LP64D, static ELF, shared objects, JIT |
-| `arm64` | AArch64 with NEON (including `mla`/`mls`, widening `umull`/`smull`/`umlal`/`smlal`, `shrn`/`rshrn`, unpacked `ld2`-`ld4`/16-byte widening loads and paired narrowing stores), optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
+| `arm64` | AArch64 with NEON (including `mla`/`mls`, widening `umull`/`smull`/`umlal`/`smlal`, `shrn`/`rshrn`, unpacked `ld2`-`ld4`/16-byte widening loads and paired narrowing stores), optionally FP16, FHM (`fmlal`/`fmlal2`), SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
+| `arm64-macos` | Apple Silicon AArch64 with NEON, optionally FP16 and FHM (`--cpu +fhm`); Darwin/XNU ABI (`_`, `x16` + `svc #0x80`, 16 KiB pages) | Mach-O 64-bit PIE executables (with `LC_DYLD_CHAINED_FIXUPS` and built-in ad-hoc SHA-256 `LC_CODE_SIGNATURE`), `-c` `.o`, `-shared` `.dylib`, `-g` `__DWARF`, `MAP_JIT` |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! (and its extensions), BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow! (and its extensions), SSE, SSE2, SSE3, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 with ISA 3.0 (`+isa3`: `lxv`/`stxv`, `mod*`, `xxspltib`) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |
@@ -6366,6 +6367,52 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   branches per block, not merged) took UTF-8 valid-a scalar 549 to 1099
   MB/s but cost Adler-32 bytes, SciMark sparse and nn16 matvec 4-5%
   (geometric mean +0.65% over the kernel rows): open.
+
+- Size optimization (`-Os` and `-Oz`, 3-level `optSize`), Div/Rem sharing,
+  single-interval `.rodata` table-to-range folding, and constant-result
+  switches lowered to `.rodata` value tables.
+- Minimal inline assembly (`asm [volatile](bytes... : "reg"(out) : "reg"(in) : "clobber")`)
+  supporting constant byte/word encodings, target register constraints via
+  `Target::regByName()`, and `"memory"` clobbers across all 15 backends.
+- `arm64-macos` target (`codegen/macho.cc`, `lib/sys/arm64-macos.rv`):
+  self-contained Mach-O 64-bit PIE executables with `LC_DYLD_CHAINED_FIXUPS`
+  and built-in ad-hoc SHA-256 `LC_CODE_SIGNATURE`, relocatable objects (`-c`),
+  shared libraries (`-shared` `.dylib` with `LC_DYLD_EXPORTS_TRIE`), `__DWARF`
+  debug sections (`-g`, verified with Apple `dwarfdump --verify`), Darwin BSD
+  syscalls (`x16`, `svc #0x80` + `cneg x0, x0, hs`), and native Apple Silicon
+  `MAP_JIT` + separate RW data mapping.
+- Codegen & optimizer improvements: `Opt::factorAddShifts()` (common left-shift
+  factoring and balanced add trees), ARM64 `VXTL` shift fusion (`ushll`/`sshll #k`),
+  ARM64 `FEAT_FHM` (`--cpu +fhm`: `fmlal`/`fmlal2`/`fmlsl`/`fmlsl2`), zero-cost
+  `RODATA` constant loads in `instCost()`, global `Load PRE`, multi-predecessor /
+  return / conditional store-overwrite `ifConvert()`, 1-hop physical register
+  hints in `regalloc`, and x86 `vzero` for AVX/AVX2/AVX-512 zero splats.
+- Hardware benchmark logs (final state):
+  - **Apple M1 Max (`arm64-macos`, macOS 27.0, `rivr --cpu armv8.2` vs Apple `clang 21.0.0`)**:
+    SHA-256 326.7 MB/s (1.48x), Dhrystone 75,875 DMIPS (0.97x), CoreMark
+    36,379 iter/s (1.14x), Richards 36.9 ms (0.85x `-O2`, 0.92x `-O3`),
+    SciMark 4,747 MFLOPS (1.06x), LINPACK 10,828 / 11,680 / 8,078 / 8,436 MFLOPS
+    (up to 1.58x), UTF-8 51.5 / 81.5 / 45.3 / 28.2 / 51.4 / 0.46 GB/s
+    (1.05–16.0x), Adler-32 2,617 / 11,317 MB/s (1.17x / 1.83x), Image
+    rgba-y 12,413 / planar-y 22,675 / ycbcr 2,212 / blend 12,162 / adds 30,074 /
+    thresh 44,835 / blur 8,289 / sobel 5,416 Mpx/s (blur +60%, sobel 2.11x),
+    NN16 `-O2` relu 25,761 / gelu 230 / softmax 208 Melem/s, NN16 `-O3 +fhm`
+    matvec 21,593 / matmul 20,686 MFLOPS.
+  - **AMD Ryzen 9 3950X (`x86-64`, Zen 2, `PIN=0`, `rivr -O2` vs `gcc 16.2.0`)**:
+    SHA-256 309.0 / 314.1 MB/s (0.94–0.95x), Dhrystone 81,990 DMIPS (2.03x),
+    CoreMark 36,646 iter/s (1.07x), Richards 35.0–36.1 ms (1.00–1.03x),
+    SciMark 4,446 MFLOPS (1.02x `-O3`), LINPACK 10,984 / 12,833 / 10,964 / 13,445 MFLOPS,
+    UTF-8 79.0 / 90.1 / 49.7 / 32.7 / 79.0 / 0.52 GB/s, Adler-32 3,942 / 20,110 MB/s
+    (1.18x / 3.47x), Image 8,934 / 16,110 / 1,944 / 14,612 / 35,152 / 50,679 /
+    7,777 / 6,817 Mpx/s (1.71–4.54x `-O3`, blur 2.09x), NN16 2,873 / 3,140 /
+    1,276 / 117 / 134.
+  - **AMD Ryzen 9 9950X3D (`x86-64`, Zen 5, `PIN=0`, `rivr -O2` vs `gcc 16`)**:
+    SHA-256 569.9 MB/s (1.22x), Dhrystone 176,001 DMIPS (2.58x), CoreMark
+    61,277 iter/s (1.04x `-O3`), Richards 18.7 ms (1.20x `-O3`), SciMark
+    8,775 MFLOPS (1.13x `-O3`), LINPACK 19,172 / 22,337 / 22,081 / 27,419 MFLOPS
+    (1.01–1.32x `-O3`), UTF-8 183.0 / 187.1 / 82.1 / 49.8 / 181.6 / 0.74 GB/s,
+    Adler-32 5,635 / 56,156 MB/s (1.02x / 1.72x `-O3`), Image blur 23,620 (1.19x) /
+    sobel 19,574 Mpx/s (1.06x), NN16 5,062 / 6,222 / 4,460 / 293 / 300 (1.03–1.78x `-O3`).
 
 ## Building and testing
 
