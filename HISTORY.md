@@ -6402,6 +6402,17 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   (-6.24% ARM64 / -5.05% RV64 dynamic instructions on Richards, x86-64
   unchanged), and dominated unsigned range-check simplification + sign-extended
   unsigned compare `ZExt` elimination in `Opt::dominatingConditions()`.
+- Audit fixes & AVX-512 / compile-time improvements: fixed `Repair::end[]`
+  stale-load substitution in `promoteIn`/`promoteSlots`, bounded ARM64 `dataFold`
+  offsets (24-bit Mach-O / 32-bit ELF), added `canonW` in 32-bit range compare
+  rewriting; enabled EVEX.128 2-wide `f64` SLP on AVX-512 (`scimark` FFT
+  +21.8%, composite 8,994 MFLOPS), tuned AVX-512 unroll/masked-store tails
+  (`linpack` 500 +10.1%), implemented in-register integer `VRed` (`utf8_count`
+  6.7 KB -> 593 B), simplified `fits()`/`VLen` guards; cut `curl.rv -O2`
+  compile time by -36.7% (0.90s -> 0.57s) and peak RSS by -8% to -13.4% via
+  batched `unrollLoops`, `regalloc` cursors/stamps, lazy `thread` dominators,
+  per-slot `promote`, back-edge-filtered `vectorize`, and dead `Inst` buffer
+  release.
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
