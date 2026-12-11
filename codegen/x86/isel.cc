@@ -2236,8 +2236,19 @@ struct Sel : ISel {
       hi = 0;
       L = 2;
     }
+    auto knownByte = [](Inst* v) {
+      if (v->op == ::Op::ShrL && isC(v->args[1])) {
+        u32 bits = 8u * laneBytes(v->ty);
+        return v->args[1]->imm >= (i64)(bits - 8) && v->args[1]->imm < (i64)bits;
+      }
+      if (v->op == ::Op::And) {
+        auto mask = [](Inst* y) { return y->op == ::Op::VSplat && isC(y->args[0]) && (u64)y->args[0]->imm <= 0xff; };
+        return mask(v->args[0]) || mask(v->args[1]);
+      }
+      return false;
+    };
     if (L > s) {
-      if (i->sign && (s == 0 || sse41())) {
+      if ((i->sign && (s == 0 || sse41())) || (s == 0 && knownByte(b))) {
         if (L == 2) {
           lo = xop(s == 1 ? PACKUSDW : PACKSSDW, lo, hi ? hi : lo);
           hi = 0;

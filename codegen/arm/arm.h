@@ -30,6 +30,7 @@ enum Op : u16 {
   ORR,
   EOR,
   ORN,
+  BIC,
   MUL,
   SDIV,
   UDIV,

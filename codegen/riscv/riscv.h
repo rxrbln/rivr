@@ -437,13 +437,13 @@ enum RelKind : u16 { REL_PCREL_PAIR,
                      REL_PCREL_ST,
                      REL_JAL };
 
-void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs);
+void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba = false);
 
 struct RISCV : Target {
   RISCV();
   u32 constCost(i64 v) const override {
     Vec<MInst> t;
-    li(t, 0, v, ext & EXT_ZBS);
+    li(t, 0, v, ext & EXT_ZBS, ext & EXT_ZBA);
     return t.n;
   }
   u32 immCost(::Op op, i64 v) const override { return fits12(v) ? 0 : constCost(v); }
@@ -485,6 +485,7 @@ struct RISCV : Target {
     case LUI:
     case ADDI:
     case ADDIW:
+    case ADDUW:
     case SLLI:
     case BSETI:
     case BCLRI:

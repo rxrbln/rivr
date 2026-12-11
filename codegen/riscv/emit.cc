@@ -799,7 +799,7 @@ void RISCV::afterAlloc(MFunc& f) {
         } else {
           known = true;
           cur = m.imm;
-          vlmax = false;
+          vlmax = m.r[1] == ZERO;
         }
       } else if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL) {
         known = vlmax = false;
@@ -1114,15 +1114,17 @@ static u32 compress(u32 w) {
 
 namespace {
 struct RvEmitter : Emitter {
-  RvEmitter(MFunc& fn, Obj& ob, bool compressed, bool xthead_, bool pic_, bool smallText_) : Emitter(fn, ob), c(compressed), xthead(xthead_), pic(pic_), smallText(smallText_) {}
+  RvEmitter(MFunc& fn, Obj& ob, bool compressed, bool xthead_, bool pic_, bool obj_, bool smallText_)
+      : Emitter(fn, ob), c(compressed), xthead(xthead_), pic(pic_), obj(obj_), smallText(smallText_) {}
   bool c;          // C: 16-bit forms where they exist
   bool xthead;     // XTheadVector (RVV 0.7.1) encodings
   bool pic;        // -fPIC / shared library: exported calls go through PLT
+  bool obj;        // -c relocatable object: exported calls may exceed +-1 MiB or be interposed
   bool smallText;  // module text guaranteed within +-1 MiB for 4-byte jal
   bool jalCall(u32 sym, i64 here) const {
     if (!o.ir || sym >= o.ir->funcs.n)
       return false;
-    if (pic && o.ir->funcs[sym]->exported)
+    if ((pic || obj) && o.ir->funcs[sym]->exported)
       return false;
     if (smallText)
       return true;
@@ -1413,7 +1415,7 @@ void RISCV::emit(MFunc& f, Obj& o) {
         for (Inst* i : b->insts)
           if (!i->dead && i->op != ::Op::DbgValue)
             est += 16;
-  RvEmitter e(f, o, ext & EXT_C, ext & EXT_XTHEADVECTOR, pic, est < (1u << 19));
+  RvEmitter e(f, o, ext & EXT_C, ext & EXT_XTHEADVECTOR, pic, object, est < (1u << 19));
   e.run();
 }
 

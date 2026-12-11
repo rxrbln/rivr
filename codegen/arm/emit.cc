@@ -14,6 +14,7 @@ static const char* names[] = {
     "orr",
     "eor",
     "orn",
+    "bic",
     "mul",
     "sdiv",
     "udiv",
@@ -232,6 +233,7 @@ static const u32 rOps[] = {
     0xAA000000,
     0xCA000000,
     0xAA200000,
+    0x8A200000,
     0x9B007C00,
     0x9AC00C00,
     0x9AC00800,
@@ -439,6 +441,9 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case ORR:
   case EOR:
   case ORN:
+  case BIC:
+    s.cls = (m.imm >> 8) || (m.imm & 63) > 4 ? OC_SHIFT : OC_ALU;
+    break;
   case LSLV:
   case LSRV:
   case ASRV:
@@ -1023,6 +1028,10 @@ struct A64Emitter : Emitter {
     case ORR:
     case EOR:
     case ORN:
+    case BIC:
+      b32((rOps[m.op] & (m.aux ? 0x7fffffffu : ~0u)) | (u32)(m.imm >> 8 & 3) << 22 | E(m.r[2]) << 16 |
+          (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
     case MUL:
     case SDIV:
     case UDIV:
@@ -1055,7 +1064,7 @@ struct A64Emitter : Emitter {
       b32(((m.op == MSUB ? 0x9B008000u : 0x9B000000u) & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[3]) << 10 |
           E(m.r[1]) << 5 | E(m.r[0]));
       break;
-    case ADDLSL: b32(0x8B000000 | E(m.r[2]) << 16 | (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case ADDLSL: b32((0x8B000000 & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case REV:
     case REVW:
     case REV16W: {

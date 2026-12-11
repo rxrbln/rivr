@@ -46,6 +46,7 @@ enum Op : u16 {
   EXTSH,
   EXTSW,  // d, a
   ADDI,
+  ADDIS,
   ANDI,  // d, a, imm
   ORI,
   ORIS,  // d, d, uimm
@@ -449,6 +450,13 @@ struct PPC : Target {
     case P_LA:
     case P_LAF:
     case MTVSRD:
+    case MTVSRWZ:
+    case XSCVDPSPN:
+    case XXSPLTW:
+    case XXPERMDI:
+    case VSPLTB:
+    case VSPLTH:
+    case VSPLTW:
     case VSPLTISB:
     case VSPLTISH:
     case VSPLTISW:

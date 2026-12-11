@@ -149,6 +149,16 @@ struct Sel : ISel {
               u32 want = L == s + 1 ? 2u : 4u, step = 16u / want;
               i64 off;
               Inst* base = splitOff(i->args[0], off);
+              for (u32 k = open.n; k-- > 0;) {
+                Open& o = open[k];
+                if (o.base == base)
+                  continue;
+                bool disj = (o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
+                            (base->op == ::Op::Slot || base->op == ::Op::Global) &&
+                            (o.base->op != base->op || o.base->imm != base->imm);
+                if (!disj)
+                  open[k] = open[--open.n];
+              }
               bool matched = false;
               for (u32 k = 0; k < open.n; k++) {
                 Open& o = open[k];
@@ -849,13 +859,22 @@ struct Sel : ISel {
   // ELFv2: not to a function another module may provide (a call stub
   // saves r2 for the TOC restore after the call)
   bool tailOk(Inst* i) override { return w32 || !(T.object || T.pic) || !M.funcs[(u32)i->imm]->exported; }
+  bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
     const CallSig& g = callSig(i);
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
+    for (u32 k = 0; k < av.n; k++)
+      if (g.locs[k].stack) {
+        MInst s = mS(stackOp(g.locs[k], i->args[k]->ty, false), R1, av[k], g.locs[k].off);
+        s.flags = MF_INARG;
+        put(s);
+      }
     MInst c = mP(P_TAIL);
     for (u32 k = 0; k < av.n; k++) {
+      if (g.locs[k].stack)
+        continue;
       put(mov(argReg(g.locs[k]), av[k]));
       c.aux |= argBit(argReg(g.locs[k]));
     }
@@ -2023,6 +2042,8 @@ struct Sel : ISel {
         std::swap(a, b);
       if (isC(b) && fits16(b->imm))
         put(mI(ADDI, v(i), reg(a), b->imm));
+      else if (isC(b) && !(b->imm & 0xffff) && fits16(b->imm >> 16))
+        put(mI(ADDIS, v(i), reg(a), b->imm >> 16));
       else
         rr(ADD, i, a, b);
       break;
@@ -2037,8 +2058,10 @@ struct Sel : ISel {
         carryOp(i, a, b, true);
         break;
       }
-      if (isC(b) && fits16(-b->imm))
-        put(mI(ADDI, v(i), reg(a), -b->imm));
+      if (isC(b) && fits16(-(u64)b->imm))
+        put(mI(ADDI, v(i), reg(a), -(i64)(u64)b->imm));
+      else if (isC(b) && !(-(u64)b->imm & 0xffff) && fits16((i64) - (u64)b->imm >> 16))
+        put(mI(ADDIS, v(i), reg(a), (i64) - (u64)b->imm >> 16));
       else
         rr(SUBF, i, b, a);
       break;

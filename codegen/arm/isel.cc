@@ -358,6 +358,16 @@ struct Sel : ISel {
             u32 want = L == s + 1 ? 2u : 4u, step = (16u / want) * n;
             i64 off;
             Inst* base = splitOff(i->args[0], off);
+            for (u32 k = open.n; k-- > 0;) {
+              Open& o = open[k];
+              if (o.base == base)
+                continue;
+              bool disj = (o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
+                          (base->op == ::Op::Slot || base->op == ::Op::Global) &&
+                          (o.base->op != base->op || o.base->imm != base->imm);
+              if (!disj)
+                open[k] = open[--open.n];
+            }
             bool matched = false;
             for (u32 k = 0; k < open.n; k++) {
               Open& o = open[k];
@@ -437,7 +447,8 @@ struct Sel : ISel {
             bool disj = (o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
                         (base->op == ::Op::Slot || base->op == ::Op::Global) &&
                         (o.base->op != base->op || o.base->imm != base->imm);
-            if (o.st != isSt && (o.base == base ? (off < lo + 16 && off + 16 > lo) : !disj))
+            if ((o.st != isSt && (o.base == base ? (off < lo + 16 && off + 16 > lo) : !disj)) ||
+                (o.st && isSt && o.base != base && !disj))
               qopen[k] = qopen[--qopen.n];
           }
           if (base->op != ::Op::Slot && base->op != ::Op::Global) {
@@ -690,6 +701,16 @@ struct Sel : ISel {
     case ORR:
     case EOR:
     case ORN:
+    case BIC:
+      if (m.imm && ((m.imm >> 8) || (m.imm & 63) >= 32))
+        return false;
+      m.aux = 1;
+      return true;
+    case ADDLSL:
+      if (m.imm >= 32)
+        return false;
+      m.aux = 1;
+      return true;
     case MUL:
     case ADDI:
     case SUBI:
@@ -752,25 +773,61 @@ struct Sel : ISel {
     Inst* u = realUser(m);
     return m->op == ::Op::Mul && u && fusedProduct(u) == m;
   }
-  // the shift by a constant of a sum that add (shifted register) takes
-  static Inst* fusedShift(Inst* s) {
-    if (s->ty != IT_W || s->op != ::Op::Add || fusedProduct(s))
+  // a logical op with a single-use Not operand -> bic / orn
+  Inst* fusedNot(Inst* i) {
+    if (i->ty != IT_W || (i->op != ::Op::And && i->op != ::Op::Or) || (i->id < folded.n && folded[i->id]) ||
+        (i->id < insAt.n && insAt[i->id]))
       return nullptr;
     for (u32 k = 0; k < 2; k++) {
+      Inst *n = i->args[k], *o = i->args[1 - k];
+      if (n->op != ::Op::Not || n->ty != IT_W || n->bb != i->bb || realUsers(n) != 1 ||
+          (n->id < folded.n && folded[n->id]) || isC(o))
+        continue;
+      return n;
+    }
+    return nullptr;
+  }
+  bool fusedNotOf(Inst* n) {
+    Inst* u = realUser(n);
+    return n->op == ::Op::Not && u && fusedNot(u) == n;
+  }
+  // the shift by a constant of an add, sub or logical op (shifted register)
+  Inst* fusedShift(Inst* s) {
+    if (s->ty != IT_W || (s->id < folded.n && folded[s->id]) || (s->id < insAt.n && insAt[s->id]))
+      return nullptr;
+    if (s->op != ::Op::Add && s->op != ::Op::Sub && s->op != ::Op::And && s->op != ::Op::Or && s->op != ::Op::Xor)
+      return nullptr;
+    if (fusedProduct(s) || fusedNot(s))
+      return nullptr;
+    Inst* bx;
+    u32 blsb, bw;
+    bool bsgn;
+    if (bitField(s, 64, bx, blsb, bw, bsgn))
+      return nullptr;
+    for (u32 k = s->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
       Inst *m = s->args[k], *o = s->args[1 - k];
-      if (m->op != ::Op::Shl || !isC(m->args[1]) || !(m->args[1]->imm & 63) || m->bb != s->bb || realUsers(m) != 1)
+      if ((m->op != ::Op::Shl && m->op != ::Op::ShrL && m->op != ::Op::ShrA) ||
+          !isC(m->args[1]) || !(m->args[1]->imm & 63) || m->bb != s->bb || realUsers(m) != 1 ||
+          (m->id < folded.n && folded[m->id]))
         continue;
-      if (isC(o) && addImm(o->imm))
-        continue;
+      if (isC(o)) {
+        if (s->op == ::Op::Add) {
+          if (addImm(o->imm))
+            continue;
+        } else if (s->op != ::Op::Sub &&
+                   (logImm((u64)o->imm, false) >= 0 ||
+                    ((low32(s) || (s->zeroAbove && s->zeroAbove <= 32)) && logImm((u64)o->imm, true) >= 0)))
+          continue;
+      }
       return m;
     }
     return nullptr;
   }
   bool fusedShl(Inst* m) {
     Inst* u = realUser(m);
-    return m->op == ::Op::Shl && u && fusedShift(u) == m;
+    return (m->op == ::Op::Shl || m->op == ::Op::ShrL || m->op == ::Op::ShrA) && u && fusedShift(u) == m;
   }
-  bool absorbed(Inst* x) override { return fusedMul(x) || fusedShl(x); }
+  bool absorbed(Inst* x) override { return fusedMul(x) || fusedShl(x) || fusedNotOf(x); }
   void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
     // madd / msub: the other operand plus or minus the product
     if (Inst* m = fusedProduct(d)) {
@@ -783,11 +840,15 @@ struct Sel : ISel {
       put(x);
       return;
     }
-    if (Inst* s = sub ? nullptr : fusedShift(d)) {
+    if (Inst* s = fusedShift(d)) {
       Inst* o = s == b ? a : b;
       u32 rn = reg(o), rm = reg(s->args[0]);
-      MInst x = mR(ADDLSL, v(d), rn, rm);
-      x.imm = s->args[1]->imm & 63;
+      u32 sh = s->op == ::Op::Shl ? 0u : s->op == ::Op::ShrL ? 1u
+                                                             : 2u;
+      MInst x = mR(!sub && !sh ? ADDLSL : sub ? SUB
+                                              : ADD,
+                   v(d), rn, rm);
+      x.imm = (s->args[1]->imm & 63) | sh << 8;
       put(x);
       return;
     }
@@ -1006,13 +1067,22 @@ struct Sel : ISel {
   }
 
   bool tailOk(Inst* i) override { return true; }
+  bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
     const CallSig& g = callSig(i);
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
+    for (u32 k = 0; k < av.n; k++)
+      if (g.locs[k].stack) {
+        MInst s = mS(fp(av[k]) ? STRD : STRX, SP, av[k], g.locs[k].off);
+        s.flags = MF_INARG;
+        put(s);
+      }
     MInst c = mP(P_TAIL);
     for (u32 k = 0; k < av.n; k++) {
+      if (g.locs[k].stack)
+        continue;
       put(mov(argReg(g.locs[k]), av[k]));
       c.aux |= argBit(argReg(g.locs[k]));
     }
@@ -1935,6 +2005,22 @@ struct Sel : ISel {
       // a logical immediate, of the 32-bit form (zero extending) where the
       // low half is read or the value fits it
       if (op == AND || op == ORR || op == EOR) {
+        if (Inst* n = fusedNot(i)) {
+          Inst* o = n == b ? a : b;
+          u32 rn = reg(o), rm = reg(n->args[0]);
+          put(mR(op == AND ? BIC : ORN, v(i), rn, rm));
+          break;
+        }
+        if (Inst* s = fusedShift(i)) {
+          Inst* o = s == b ? a : b;
+          u32 rn = reg(o), rm = reg(s->args[0]);
+          u32 sh = s->op == ::Op::Shl ? 0u : s->op == ::Op::ShrL ? 1u
+                                                                 : 2u;
+          MInst x = mR(op, v(i), rn, rm);
+          x.imm = (s->args[1]->imm & 63) | sh << 8;
+          put(x);
+          break;
+        }
         if (isC(a))
           std::swap(a, b);
         i32 e = isC(b) ? logImm((u64)b->imm, false) : -1;
@@ -2025,7 +2111,10 @@ struct Sel : ISel {
       else
         put(mR(SUB, v(i), XZR, reg(a)));
       break;
-    case ::Op::Not: put(mR(ORN, v(i), XZR, reg(a))); break;
+    case ::Op::Not:
+      if (!fusedNotOf(i))
+        put(mR(ORN, v(i), XZR, reg(a)));
+      break;
     case ::Op::Eq:
     case ::Op::Ne:
     case ::Op::LtS:

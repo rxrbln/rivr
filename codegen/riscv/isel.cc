@@ -6,7 +6,7 @@
 
 namespace riscv {
 
-static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs) {
+static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba) {
   if (fits12(v)) {
     out.push(mI(ADDI, rd, ZERO, v));
     return;
@@ -23,6 +23,12 @@ static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs) {
       out.push(mI(ADDIW, rd, rd, lo));
     return;
   }
+  // Zba: unsigned 32-bit constant in [0x80000000, 0xffffffff] via lui [+ addiw] + zext.w
+  if (zba && (u64)v >= 0x80000000ull && (u64)v <= 0xffffffffull) {
+    liSeq(out, rd, (i64)(i32)v, zbs, false);
+    out.push(mR(ADDUW, rd, rd, ZERO));
+    return;
+  }
   // upper bits recursively, then shift and add the low 12 bits
   i64 lo = (i64)((u64)v << 52) >> 52;
   i64 hi = (i64)((u64)v - (u64)lo) >> 12;
@@ -31,22 +37,22 @@ static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs) {
     hi >>= 1;
     sh++;
   }
-  liSeq(out, rd, hi, zbs);
+  liSeq(out, rd, hi, zbs, zba);
   out.push(mI(SLLI, rd, rd, sh));
   if (lo)
     out.push(mI(ADDI, rd, rd, lo));
 }
 
-void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs) {
+void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba) {
   u32 from = out.n;
-  liSeq(out, rd, v, zbs);
+  liSeq(out, rd, v, zbs, zba);
   // Zbs, as LLVM's RISCVMatInt: a 32-bit value (lui, addiw) with the bits
   // above bit 30 set by bseti or cleared by bclri, where that is shorter
   for (u32 clr = 0; zbs && clr < 2 && out.n - from > 2; clr++) {
     u64 lo = clr ? (u64)v | 0xffffffff80000000ull : (u64)v & 0x7fffffff, hi = (u64)v ^ lo;
     Vec<MInst> t;
     if (lo)
-      liSeq(t, rd, (i64)lo, zbs);
+      liSeq(t, rd, (i64)lo, zbs, zba);
     if (t.n + __builtin_popcountll(hi) >= out.n - from)
       continue;
     for (; hi; hi &= hi - 1)
@@ -231,7 +237,7 @@ struct Sel : ISel {
     u32 t = ZERO;
     if (c->imm) {
       t = newV();
-      li(cb->insts, t, c->imm, zbs());
+      li(cb->insts, t, c->imm, zbs(), zba());
     }
     put(mI(FMV_FX, d, t, fpFmt(c->ty)));
   }
@@ -248,7 +254,7 @@ struct Sel : ISel {
       if (!i->imm)
         return ZERO;
       u32 t = newV();
-      li(cb->insts, t, i->imm, zbs());
+      li(cb->insts, t, i->imm, zbs(), zba());
       return t;
     }
     case ::Op::Slot: {
@@ -285,7 +291,7 @@ struct Sel : ISel {
     if (isC(a) && isFloatTy(a->ty))
       fconst(dst, a);
     else if (isC(a))
-      li(cb->insts, dst, a->imm, zbs());
+      li(cb->insts, dst, a->imm, zbs(), zba());
     else
       put(mov(dst, reg(a)));
   }
@@ -649,13 +655,22 @@ struct Sel : ISel {
   }
 
   bool tailOk(Inst* i) override { return true; }
+  bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
     const CallSig& g = callSig(i);
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
+    for (u32 k = 0; k < av.n; k++)
+      if (g.locs[k].stack) {
+        MInst s = mS(fp(av[k]) ? FSD : SD, SP, av[k], g.locs[k].off);
+        s.flags = MF_INARG;
+        put(s);
+      }
     MInst c = mP(P_TAIL);
     for (u32 k = 0; k < av.n; k++) {
+      if (g.locs[k].stack)
+        continue;
       put(mov(argReg(g.locs[k]), av[k]));
       c.aux |= argBit(argReg(g.locs[k]));
     }
@@ -937,17 +952,35 @@ struct Sel : ISel {
         put(mI((u16)((f->sign ? VSEXT_VF2 : VZEXT_VF2) + L - s - 1), v(f), t, 0));
     }
   }
+  // single-user vector ShrL by 1..31 feeding a narrowing VStore -> vnsrl.wi shift
+  bool fusedNarrowShr(Inst* x) const {
+    if (xthead() || x->op != ::Op::ShrL || !isVecTy(x->ty) || isVecFloat(x->ty) ||
+        !isC(x->args[1]) || x->args[1]->imm < 1 || x->args[1]->imm > 31 ||
+        x->args[1]->imm >= (i64)(8 * laneBytes(x->ty)) || realUsers(x) != 1)
+      return false;
+    Inst* u = realUser(x);
+    return u && u->op == ::Op::VStore && u->bb == x->bb && u->size < laneBytes(x->ty);
+  }
   void segStore(Inst* i) {
     u32 n = (u32)i->imm, L = lg(laneBytes(i->args[1]->ty)), s = lg(i->size), stride = 0;
     Vec<u32> rv;
-    for (u32 k = 0; k < n; k++)
-      rv.push(reg(i->args[1 + k]));
+    Vec<i64> sh;
+    for (u32 k = 0; k < n; k++) {
+      Inst* x = i->args[1 + k];
+      if (fusedNarrowShr(x)) {
+        sh.push(x->args[1]->imm);
+        rv.push(reg(x->args[0]));
+      } else {
+        sh.push(0);
+        rv.push(reg(x));
+      }
+    }
     if (!xthead()) {
       for (u32 w = L; w > s; w--) {
         put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
         for (u32 k = 0; k < n; k++) {
           u32 t = newV(RC_VEC);
-          put(mI(VNSRL_WI, t, rv[k], 0));
+          put(mI(VNSRL_WI, t, rv[k], w == L ? sh[k] : 0));
           rv[k] = t;
         }
       }
@@ -1004,8 +1037,8 @@ struct Sel : ISel {
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    // a not tested by VAll or compared again by VAll and VFirst
-    if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || vxForm(i) || vecForm(i))
+    // a not tested by VAll or compared again by VAll and VFirst, or a shift fused into narrowing VStore
+    if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || vxForm(i) || vecForm(i))
       return;
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
                                                                                                                : i->ty;
@@ -1215,6 +1248,11 @@ struct Sel : ISel {
         segStore(i);
         break;
       }
+      i64 sh = 0;
+      if (fusedNarrowShr(b)) {
+        sh = b->args[1]->imm;
+        b = b->args[0];
+      }
       u32 ra = reg(a), rv = reg(b), L = lg(laneBytes(b->ty)), s = lg(i->size);
       // narrower elements: RVV 0.7.1 truncates in the store; 1.0 narrows by
       // vnsrl.wi under half the SEW and LMUL (vsetvli x0, x0 keeps vl)
@@ -1222,7 +1260,7 @@ struct Sel : ISel {
         for (u32 w = L; w > s; w--) {
           put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
           u32 t = newV(RC_VEC);
-          put(isVecFloat(b->ty) ? mI(VFNCVT_F_F, t, rv, 0) : mI(VNSRL_WI, t, rv, 0));
+          put(isVecFloat(b->ty) ? mI(VFNCVT_F_F, t, rv, 0) : mI(VNSRL_WI, t, rv, w == L ? sh : 0));
           rv = t;
         }
       }

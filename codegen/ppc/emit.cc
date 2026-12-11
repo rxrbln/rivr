@@ -31,6 +31,7 @@ static const char* names[] = {
     "extsh",
     "extsw",
     "addi",
+    "addis",
     "andi.",
     "ori",
     "oris",
@@ -460,6 +461,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case EXTSH:
   case EXTSW:
   case ADDI:
+  case ADDIS:
   case ORI:
   case ORIS:
   case XORIS:
@@ -1127,6 +1129,7 @@ struct PpcEmitter : Emitter {
         b32(xform(d, a, R0, 266));
       }
       break;
+    case ADDIS: b32(dform(15, d, a, m.imm)); break;
     case ANDI: b32(dform(28, a, d, m.imm)); break;
     case ORI: b32(dform(24, a, d, m.imm)); break;
     case ORIS: b32(dform(25, a, d, m.imm)); break;
