@@ -106,7 +106,7 @@ enum Op : u16 {
   CCNOT,  // CC = !CC
   CCMV,   // r[0] = def, r[1] = tied use (false val), r[2] = true val; imm = 1 (IF CC) or 0 (IF !CC)
   // Branches and calls
-  BRCC,   // IF CC / IF !CC JUMP sym; imm = 1 (IF CC) or 0 (IF !CC)
+  BRCC,   // IF CC / IF !CC JUMP sym; imm = 1 (IF CC) or 0 (IF !CC), aux = 1 + its permille probability or 0
   JMPX,   // JUMP (Preg)
   CALL,   // CALL sym; aux = arg reg mask
   CALLR,  // CALL (Preg); aux = arg reg mask

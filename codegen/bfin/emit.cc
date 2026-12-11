@@ -457,9 +457,11 @@ struct BfinEmit : Emitter {
   // a load of an address that may be no memory on the path not taken (the
   // stack always is)
   static bool wildLoad(const MInst& m) { return m.op >= LD8U && m.op <= LD32 && m.r[1] != SP && m.r[1] != FP; }
-  // in imm of a conditional branch: predicted taken (bp), as it closes a loop:
-  // 4 cycles taken instead of 8
-  static constexpr i64 BP = 2;
+  // in imm of a conditional branch: predicted taken (bp) costs 4 cycles taken
+  // and 8 not, predicted not taken 8 and 0 (Programming Reference, page 4-21):
+  // bp pays above a taken probability of 2/3; UNLIKELY below 1/3, where it
+  // pays on the far form's branch around the jump
+  static constexpr i64 BP = 2, UNLIKELY = 4;
   static bool condBr(const MInst& m) { return m.op == BRCC || (m.op == LC0_BR && m.aux != 1); }
   static MInst nop(const MInst& at) {
     MInst n = mP(P_NOP);
@@ -654,7 +656,10 @@ struct BfinEmit : Emitter {
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BRCC || m.op == LC0_BR; }
   bool invertible(const MInst& m) override { return m.op == BRCC; }
-  void invert(MInst& m) override { m.imm ^= 1; }
+  void invert(MInst& m) override {
+    m.imm ^= 1;
+    m.aux = m.aux ? 1002 - m.aux : 0;
+  }
 
   // what emit writes, aside: its bytes
   template <class F>
@@ -811,8 +816,15 @@ struct BfinEmit : Emitter {
     }
     for (u32 b = 0; b < f.blocks.n; b++)
       for (MInst& m : f.blocks[b].insts)
-        if (condBr(m) && m.sym <= b)
-          m.imm |= BP;
+        if (condBr(m)) {
+          // the IR's estimate (aux: permille + 1), else a backward branch
+          // closes a loop (Ball and Larus's loop branch heuristic, 88%)
+          u32 p = m.sym <= b ? 880 : 500;
+          if (m.op == BRCC && m.aux)
+            p = m.aux - 1;
+          m.imm |= 3 * p > 2000 ? BP : 0;
+          m.imm |= 3 * p < 1000 ? UNLIKELY : 0;
+        }
     if (T.ext & (WA_245 | WA_426))
       anomalies();
     if (T.ext & WA_371)
@@ -968,7 +980,7 @@ struct BfinEmit : Emitter {
         e16((u16)(0x1000 | (T << 11) | (m.imm & BP ? 0x400 : 0) | (((u32)(dist >> 1)) & 0x3FF)));
       } else {
         // IF !cond JUMP +6; JUMP.L target
-        e16((u16)(0x1000 | ((T ^ 1) << 11) | 3));
+        e16((u16)(0x1000 | ((T ^ 1) << 11) | (m.imm & UNLIKELY ? 0x400 : 0) | 3));
         u32 off24 = (u32)((dist - 2) >> 1) & 0xFFFFFF;
         e32((u16)(0xE200 | (off24 >> 16)), (u16)(off24 & 0xFFFF));
       }

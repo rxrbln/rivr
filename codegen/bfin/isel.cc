@@ -577,6 +577,7 @@ struct Sel : ISel {
       u8 sense = emitCond(a);
       MInst br = mP(BRCC);
       br.imm = sense;
+      br.aux = i->aux;
       br.sym = i->tgt[0]->id;
       put(br);
       emitJump(i->tgt[1]->id);
