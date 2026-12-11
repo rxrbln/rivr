@@ -343,7 +343,19 @@ void removeUser(Inst* v, Inst* user) {
   irEpoch++;
   for (u32 k = 0; k < v->users.n; k++)
     if (v->users[k] == user) {
-      v->users.erase(k);
+      if (user->op == Op::DbgValue) {
+        v->users.erase(k);
+        return;
+      }
+      // swap with the last non-DbgValue user so -g never changes user order
+      u32 last = v->users.n;
+      while (last > k + 1 && v->users[last - 1]->op == Op::DbgValue)
+        last--;
+      v->users[k] = v->users[last - 1];
+      if (last == v->users.n)
+        v->users.pop();
+      else
+        v->users.erase(last - 1);
       return;
     }
 }

@@ -2383,12 +2383,24 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
   Block* p = T->preds[k];
   Block* Tp = M.A.make<Block>();
   Tp->sealed = Tp->reachable = true;
-  Vec<Inst*> map, vals;
-  map.resize(f->nextId);
+  if (!++stamp) {
+    seenAt.fill(0);
+    fedAt.fill(0);
+    stamp = 1;
+  }
+  u32 mark = stamp;
+  Vec<Inst*>& map = scrInsts;
+  if (map.n < f->nextId)
+    map.resize(f->nextId);
+  if (seenAt.n < f->nextId)
+    seenAt.resize(f->nextId);
+  auto has = [&](u32 id) { return id < seenAt.n && seenAt[id] == mark; };
   for (Inst* i : T->insts)
-    if (!i->dead && i->op == Op::Phi)
+    if (!i->dead && i->op == Op::Phi) {
+      seenAt[i->id] = mark;
       map[i->id] = i->args[k];
-  auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] && a->bb == T ? map[a->id] : a; };
+    }
+  auto mapped = [&](Inst* a) { return has(a->id) && a->bb == T ? map[a->id] : a; };
   for (Inst* i : T->insts) {
     if (i->dead || i->op == Op::Phi || i == T->term())
       continue;
@@ -2407,7 +2419,7 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
     for (Inst* a : i->args)
       addArg(c, mapped(a));
     Tp->insts.push(c);
-    map.resize(f->nextId);
+    seenAt[i->id] = mark;
     map[i->id] = c;
   }
   Inst* j = M.A.make<Inst>();
@@ -2439,7 +2451,7 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
     cutUnreachable(f);
   // T's values now also come from Tp
   for (Inst* i : T->insts) {
-    if (i->dead || i == T->term() || !map[i->id])
+    if (i->dead || i == T->term() || !has(i->id) || !map[i->id])
       continue;
     bool outside = false;
     for (Inst* u : i->users)

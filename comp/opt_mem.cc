@@ -1125,9 +1125,11 @@ void Opt::deadStores() {
   u32 nb = f->blocks.n;
   Vec<Vec<Bytes>> in;
   in.resize(nb);
-  Vec<u8>& done = scrByte;
+  Vec<u8>&done = scrByte, &dirty = scrByte2;
   done.resize(nb);
   done.fill(0);
+  dirty.resize(nb);
+  dirty.fill(1);
   Vec<Bytes>&v = scrBytes, &t = scrBytes2;
   // the meet of the successors' sets, those not visited yet all bytes; at
   // a return the slots' bytes
@@ -1156,6 +1158,9 @@ void Opt::deadStores() {
     stable = true;
     for (u32 k = rpo.n; k-- > 0;) {
       Block* b = rpo[k];
+      if (!dirty[b->id])
+        continue;
+      dirty[b->id] = 0;
       exitSet(b);
       dseBlock(b, v, t, false);
       if (done[b->id] && sameBytes(v, in[b->id]))
@@ -1163,6 +1168,8 @@ void Opt::deadStores() {
       stable = false;
       std::swap(in[b->id], v);
       done[b->id] = 1;
+      for (Block* p : b->preds)
+        dirty[p->id] = 1;
     }
   }
   if (!stable)

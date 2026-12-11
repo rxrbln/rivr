@@ -7,6 +7,7 @@
 // at once: it is linked while writable, then protected.
 #include "codegen/jit.h"
 #include "comp/ir.h"
+#include <algorithm>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -93,7 +94,7 @@ static void gdbNotify(jit_code_entry* e, u32 action) {
 void JitImage::load(Obj& o, Target& T, bool debug) {
   if (base)
     fatal("internal: JitImage already loaded");
-  u64 page = (u64)sysconf(_SC_PAGESIZE);
+  u64 page = std::max<u64>((u64)sysconf(_SC_PAGESIZE), T.pageSize);
   u64 roSize = alignUp(roBytes(o), page);
   // writable and zeroed data stay read-write, the mapping is zeroed
   size = alignUp(o.text.n, page) + roSize + alignUp(alignUp(o.data.n, 16) + o.bss, page);

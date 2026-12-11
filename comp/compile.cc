@@ -475,12 +475,15 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   // without floating point, functions with float operations that nothing
   // reaches are left out (the runtime's printing), the others are errors
   Vec<u8> live, done;
+  reach(M, lib, true, live);
   done.resize(M.funcs.n);
-  done.fill(1);
-  if (!T.fpu) {
-    reach(M, lib, true, live);
+  if (opt.dumpIr)
+    done.fill(1);
+  else
+    for (u32 k = 0; k < live.n; k++)
+      done[k] = live[k];
+  if (!T.fpu)
     noFloats(M, T, live, done);
-  }
   if (T.softFloat) {
     for (IRFunc* f : M.funcs)
       if (done[f->index]) {

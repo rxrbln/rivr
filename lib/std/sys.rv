@@ -38,7 +38,8 @@ const i64 SLAB_BYTES = 65536;
 
 // n bytes of memory, HEAD-byte aligned, null on overflow or OOM
 pub fn *u8 alloc(i64 n) {
-    if (n < 0 || n > (1 << 60))
+    i64 max_n = if (sizeof(usize) == 4) 0x7fffffff - HEAD else (1 << 60);
+    if (n < 0 || n > max_n)
         return null;
     if n <= MAX_SMALL {
         i64 need = n + HEAD, slot = MIN_SLOT, c = 0;
