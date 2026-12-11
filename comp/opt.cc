@@ -3765,18 +3765,29 @@ Block* Opt::newBlock(Block* a) {
 
 void Opt::tidy() {
   if (M.level < 2) {
+    changed = false;
     simplify();
-    irCleanup(f);
+    if (changed)
+      irCleanup(f);
     return;
   }
   for (u32 round = 0; round < 4; round++) {
+    bool any = false;
+    auto clean = [&]() {
+      if (changed) {
+        irCleanup(f);
+        any = true;
+        changed = false;
+      }
+    };
     changed = false;
     simplify();
-    irCleanup(f);
+    clean();
     cse();
-    irCleanup(f);
+    clean();
     narrow();
-    irCleanup(f);
+    clean();
+    changed = any;
     if (!changed)
       break;
   }
@@ -3809,35 +3820,41 @@ void Opt::fixpoint() {
     return;
   }
   for (u32 round = 0; round < 16; round++) {
+    bool any = false;
+    auto clean = [&]() {
+      if (changed) {
+        irCleanup(f);
+        any = true;
+        changed = false;
+      }
+    };
     changed = false;
     simplify();
     dominatingConditions();
     foldBranches();
-    irCleanup(f);
+    clean();
     mergeBlocks();
     forward();
-    irCleanup(f);
+    clean();
     cse();
-    irCleanup(f);
     hoistCommon();
-    irCleanup(f);
     loads();
-    irCleanup(f);
+    clean();
     sroa();
     promote();
     deadSlots();
-    irCleanup(f);
+    clean();
     thread();
-    irCleanup(f);
+    clean();
     boundedIncrements();
-    irCleanup(f);
     mergeConditions();
-    irCleanup(f);
+    clean();
     ifConvert();
-    irCleanup(f);
+    clean();
     narrow();
     narrowLoads();
-    irCleanup(f);
+    clean();
+    changed = any;
     if (!changed)
       break;
   }
@@ -3904,8 +3921,10 @@ void Opt::run() {
     }
   }
   if (M.level >= 2) {
+    changed = false;
     loads();
-    irCleanup(f);
+    if (changed)
+      irCleanup(f);
     if (loadPRE()) {
       irCleanup(f);
       fixpoint();
@@ -3919,6 +3938,7 @@ void Opt::run() {
       fixpoint();
     }
   }
+  changed = false;
   if (M.level >= 2)
     deadStores();
   for (Block* b : f->blocks) {
@@ -3926,7 +3946,8 @@ void Opt::run() {
     combineStores(b);
     combineConstStores(b);
   }
-  irCleanup(f);
+  if (changed)
+    irCleanup(f);
   if (M.level >= 2 && (narrowCompares() | narrowDivisions())) {
     narrow();
     irCleanup(f);
@@ -3937,8 +3958,10 @@ void Opt::run() {
     irCleanup(f);
   // as GCC, from -O2 on (its widening_mul pass)
   if (M.contract && M.level >= 2) {
+    changed = false;
     contract();
-    irCleanup(f);
+    if (changed)
+      irCleanup(f);
   }
   splitCritical();
   irCleanup(f);

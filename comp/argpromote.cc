@@ -77,7 +77,7 @@ struct Promoter {
   // other argument of them
   bool slotArg(IRFunc* f, Inst* c, u32 k, const Acc& a) {
     Inst* s = c->args[k];
-    if (s->op != Op::Slot || f->slots[(u32)s->imm].size != a.size)
+    if (s->op != Op::Slot || f->slots[(u32)s->imm].size < a.size)
       return false;
     Acc ca = a;
     for (Block* b : f->blocks)
@@ -120,12 +120,24 @@ struct Promoter {
         for (Inst* i : b->insts)
           if (!i->dead && i->op == Op::Call)
             calls[(u32)i->imm].push(Site{i, f});
+    Vec<u8> dirty;
+    dirty.resize(nf);
+    dirty.fill(0);
     bool any = false;
     for (IRFunc* g : M.funcs) {
       if (g->exported || taken[g->index] || g->sret || !calls[g->index].n)
         continue;
-      any |= promote(g, calls[g->index]);
+      if (promote(g, calls[g->index])) {
+        any = true;
+        dirty[g->index] = 1;
+        for (const Site& site : calls[g->index])
+          dirty[site.f->index] = 1;
+      }
     }
+    if (any)
+      for (IRFunc* f : M.funcs)
+        if (dirty[f->index])
+          irCleanup(f);
     return any;
   }
 
@@ -314,7 +326,5 @@ struct Promoter {
 
 void promoteArgs(IRModule& m) {
   Promoter p(m);
-  if (p.run())
-    for (IRFunc* f : m.funcs)
-      irCleanup(f);
+  p.run();
 }

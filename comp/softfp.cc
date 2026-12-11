@@ -398,7 +398,7 @@ struct SoftFP {
 
   u8 intTy(u8 ty) const {
     if (ty == IT_F32)
-      return M.wordBits == 32 ? (u8)IT_W : (u8)IT_I32;
+      return M.wordBits >= 32 ? (u8)IT_W : (u8)IT_I32;
     if (ty == IT_F64)
       return M.wordBits == 64 ? (u8)IT_W : (u8)IT_I64;
     return ty;

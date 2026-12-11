@@ -580,7 +580,7 @@ void irCleanup(IRFunc* f) {
       Inst* a = ap[k];
       if (!a->dead && liveP[a->id] != mark) {
         liveP[a->id] = mark;
-        if (a->op > Op::Func)
+        if (a->op > Op::Func && a->args.n)
           wlP[wlN++] = a;
       }
     }

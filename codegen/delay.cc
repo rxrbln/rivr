@@ -478,6 +478,13 @@ struct Filler {
       before(b, k, 0);
       seq.push(Ent{&in[k], 0, G_MID});
       seq.push(Ent{x, 1, G_SLOT});
+      if (always) {
+        u32 n = seq.n;
+        after(b, k + 1, 2);
+        if (!safe(false))
+          return false;
+        seq.resize(n);
+      }
       after(to, (u32)at, 2);
       if (!safe(false))
         return false;

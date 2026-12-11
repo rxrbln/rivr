@@ -108,6 +108,29 @@ struct Ranges {
     }
     return NONE;
   }
+  // first position both cover from o.r[cur] onward, advancing cur past ranges ending before r[0].s
+  u32 intersectFrom(const Ranges& o, u32& cur) const {
+    u32 s0 = r[0].s, on = o.r.n;
+    const Range* op = o.r.p;
+    while (cur < on && op[cur].e < s0)
+      cur++;
+    if (cur >= on || r[r.n - 1].e < op[cur].s)
+      return NONE;
+    if (op[cur].s <= r[0].e)
+      return s0 > op[cur].s ? s0 : op[cur].s;
+    u32 i = 1, j = cur, rn = r.n;
+    const Range* rp = r.p;
+    while (i < rn && j < on) {
+      const Range &a = rp[i], &b = op[j];
+      if (a.e < b.s)
+        i++;
+      else if (b.e < a.s)
+        j++;
+      else
+        return a.s > b.s ? a.s : b.s;
+    }
+    return NONE;
+  }
 };
 
 }  // namespace
@@ -758,7 +781,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     spill[x] = (i32)f.slots.n - 1;
   };
   Vec<u32> active, inactive;
-  u32 freeUntil[NPHYS], lastUse[NPHYS];
+  u32 freeUntil[NPHYS], lastUse[NPHYS], fixedCur[NPHYS], callsCur;
   double cost[NPHYS];
   for (bool again = true; again;) {
     RegSet inOrd[RC_COUNT], used;
@@ -771,8 +794,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     f.slots.resize(slots0);
     active.clear();
     inactive.clear();
-    for (u32 r = 0; r < NPHYS; r++)
+    for (u32 r = 0; r < NPHYS; r++) {
       lastUse[r] = 0;
+      fixedCur[r] = 0;
+    }
+    callsCur = 0;
     // the last use of y's register before pos
     auto leave = [&](u32 y, u32 pos) {
       u32 e = live[y].endBefore(pos);
@@ -811,14 +837,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       }
       u8 c = f.vclass[x];
       for (u32 r : ord(c)) {
-        u32 fx = fixed[r].r.n ? ix.intersect(fixed[r]) : NONE;
+        u32 fx = fixed[r].r.n ? ix.intersectFrom(fixed[r], fixedCur[r]) : NONE;
         for (u32 a : ri.alias[r])
           if (fixed[a].r.n) {
-            u32 p = ix.intersect(fixed[a]);
+            u32 p = ix.intersectFrom(fixed[a], fixedCur[a]);
             fx = p < fx ? p : fx;
           }
         if (vecCall(c, r)) {
-          u32 p = ix.intersect(calls);
+          u32 p = ix.intersectFrom(calls, callsCur);
           fx = p < fx ? p : fx;
         }
         freeUntil[r] = fx;
@@ -907,7 +933,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             }
             if (pick < 0)
               pick = (i32)r;
-            u32 u = fixed[r].r.n && fixed[r].endBefore(pos) > lastUse[r] ? fixed[r].endBefore(pos) : lastUse[r];
+            u32 fe = fixedCur[r] ? fixed[r].r[fixedCur[r] - 1].e : 0;
+            u32 u = fe > lastUse[r] ? fe : lastUse[r];
             // last read by the defining instruction itself: no anti dependence
             // (after the registers never used)
             if (u + 1 == pos)
@@ -945,11 +972,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       if (pick < 0) {
         // evict the cheapest register's intervals, or spill x
         for (u32 r : ord(c))
-          cost[r] = !allowed(x, r) || (fixed[r].r.n && ix.intersect(fixed[r]) != NONE) || (vecCall(c, r) && ix.intersect(calls) != NONE) ? -1 : 0;
+          cost[r] = !allowed(x, r) || (fixed[r].r.n && ix.intersectFrom(fixed[r], fixedCur[r]) != NONE) ||
+                            (vecCall(c, r) && ix.intersectFrom(calls, callsCur) != NONE)
+                        ? -1
+                        : 0;
         // not evicted across classes: storage another class holds stays
         for (u32 r : ord(c))
           for (u32 a : ri.alias[r])
-            if (fixed[a].r.n && ix.intersect(fixed[a]) != NONE)
+            if (fixed[a].r.n && ix.intersectFrom(fixed[a], fixedCur[a]) != NONE)
               cost[r] = -1;
         auto held = [&](u32 y) {
           if (inOrd[c].has(assign[y]))
@@ -1366,6 +1396,15 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           m.r[j] = (u32)assign[x];
           continue;
         }
+        bool reused = false;
+        for (u32 q = m.nd; q < j; q++)
+          if (orig.r[q] == r) {
+            m.r[j] = m.r[q];
+            reused = true;
+            break;
+          }
+        if (reused)
+          continue;
         u8 c = f.vclass[x];
         while (k[c] < countof(ri.scratch[c]) && (clash(ri.scratch[c][k[c]]) || !allowed(x, ri.scratch[c][k[c]])))
           k[c]++;

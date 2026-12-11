@@ -418,39 +418,118 @@ void Opt::slotEscapeAnalysis() {
   for (u32 k = 0; k < nb; k++)
     f->blocks[k]->id = k;
   slotEscapes.resize(ns);
-  slotEscapes.fill(0);
+  if (ns)
+    slotEscapes.fill(0);
   globalEscapes.resize(M.globals.n);
-  globalEscapes.fill(0);
-  slotReach.clear();
-  slotReach.resize(ns);
-  Vec<Vec<Inst*>> esc;
-  esc.resize(ns);
+  if (M.globals.n)
+    globalEscapes.fill(0);
+  if (slotReach.n < ns)
+    slotReach.resize(ns);
+  for (u32 s = 0; s < ns; s++)
+    slotReach[s].n = 0;
+  static Vec<Vec<Inst*>> esc;
+  if (esc.n < ns)
+    esc.resize(ns);
+  for (u32 s = 0; s < ns; s++)
+    esc[s].n = 0;
+  bool anySlotEsc = false;
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
-      if (!i->dead && i->op == Op::Slot && addressEscapes(i, &esc[(u32)i->imm]))
+      if (i->dead)
+        continue;
+      if (ns && i->op == Op::Slot && addressEscapes(i, &esc[(u32)i->imm])) {
         slotEscapes[(u32)i->imm] = 1;
-      if (!i->dead && i->op == Op::Global && globalPrivate((u32)i->imm) && addressEscapes(i))
+        anySlotEsc = true;
+      } else if (i->op == Op::Global && globalPrivate((u32)i->imm) && addressEscapes(i)) {
         globalEscapes[(u32)i->imm] = 1;
-    }
-  Vec<Block*> work;
-  for (u32 s = 0; s < ns; s++) {
-    if (!slotEscapes[s])
-      continue;
-    Vec<u8>& r = slotReach[s];
-    r.resize(nb);
-    for (Inst* u : esc[s])
-      if (!r[u->bb->id]) {
-        r[u->bb->id] = 1;
-        work.push(u->bb);
       }
-    while (work.n) {
-      Block* b = work.back();
-      work.pop();
-      for (Block* x : b->succs)
-        if (!r[x->id]) {
-          r[x->id] = 1;
-          work.push(x);
+    }
+  if (anySlotEsc) {
+    static Vec<u32> cands;
+    cands.clear();
+    Block* entry = f->blocks[0];
+    for (u32 s = 0; s < ns; s++) {
+      if (!slotEscapes[s])
+        continue;
+      bool fromEntry = false;
+      for (Inst* u : esc[s])
+        if (u->bb == entry) {
+          fromEntry = true;
+          break;
         }
+      if (!fromEntry)
+        cands.push(s);
+    }
+    if (cands.n == 1) {
+      static Vec<Block*> work;
+      work.reserve(nb);
+      u32 s = cands[0];
+      Vec<u8>& r = slotReach[s];
+      r.reserve(nb);
+      r.n = nb;
+      u8* rp = r.p;
+      memset(rp, 0, nb);
+      Block** wp = work.p;
+      u32 wn = 0;
+      for (Inst* u : esc[s])
+        if (!rp[u->bb->id]) {
+          rp[u->bb->id] = 1;
+          wp[wn++] = u->bb;
+        }
+      while (wn) {
+        Block* b = wp[--wn];
+        Block** sp = b->succs.p;
+        u32 sn = b->succs.n;
+        for (u32 k = 0; k < sn; k++) {
+          Block* x = sp[k];
+          if (!rp[x->id]) {
+            rp[x->id] = 1;
+            wp[wn++] = x;
+          }
+        }
+      }
+    } else if (cands.n > 1) {
+      // bit-parallel forward reachability over all escaping slots at once
+      u32 K = cands.n, W = (K + 63) / 64;
+      static Vec<u64> reach;
+      reach.reserve(nb * W);
+      reach.n = nb * W;
+      u64* rp = reach.p;
+      memset(rp, 0, (size_t)nb * W * sizeof(u64));
+      for (u32 j = 0; j < K; j++) {
+        u64 bit = 1ull << (j & 63);
+        u32 w = j >> 6;
+        for (Inst* u : esc[cands[j]])
+          rp[u->bb->id * W + w] |= bit;
+      }
+      const Vec<Block*>& po = irRPO(f);
+      for (bool again = true; again;) {
+        again = false;
+        for (Block* b : po) {
+          u64* rb = rp + b->id * W;
+          Block** sp = b->succs.p;
+          u32 sn = b->succs.n;
+          for (u32 k = 0; k < sn; k++) {
+            u64* rs = rp + sp[k]->id * W;
+            for (u32 w = 0; w < W; w++) {
+              u64 nv = rs[w] | rb[w];
+              if (nv != rs[w]) {
+                rs[w] = nv;
+                again = true;
+              }
+            }
+          }
+        }
+      }
+      for (u32 j = 0; j < K; j++) {
+        u32 s = cands[j], w = j >> 6, sh = j & 63;
+        Vec<u8>& r = slotReach[s];
+        r.reserve(nb);
+        r.n = nb;
+        u8* dst = r.p;
+        for (u32 b = 0; b < nb; b++)
+          dst[b] = (u8)((rp[b * W + w] >> sh) & 1);
+      }
     }
   }
   escEpoch = irEpoch;
