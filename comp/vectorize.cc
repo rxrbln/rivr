@@ -1560,10 +1560,17 @@ struct Vectorizer : VecBase {
     i0 = H->preds.n == 2 ? iv->args[1 - pb] : nullptr;
     inc = iv->args[pb];
     // a 32-bit counter of a 64-bit target is extended after its increment;
-    // the vector loop stays below n, so it never needs that
+    // the vector loop stays below n, so it never needs that when n fits 32 bits
     step = inc;
-    if ((inc->op == Op::SExt || inc->op == Op::ZExt) && inc->imm == 32 && M.wordBits == 64)
-      step = inc->args[0];
+    if ((inc->op == Op::SExt || inc->op == Op::ZExt) && inc->imm == 32 && M.wordBits == 64) {
+      bool s = inc->op == Op::SExt;
+      Range rn = range(n, 4);
+      bool fits32 = cmp->imm == 32 ||
+                    (rn.ok && rn.lo >= (s ? INT32_MIN : 0ll) && rn.hi <= (s ? (i64)INT32_MAX : (i64)UINT32_MAX)) ||
+                    (n->zeroAbove && n->zeroAbove <= (s ? 31 : 32));
+      if (fits32)
+        step = inc->args[0];
+    }
     if (step->op != Op::Add || !inBody(step) || !always(step->bb) || step->args[0] != iv || step->args[1]->op != Op::Const ||
         step->args[1]->imm != 1)
       return false;

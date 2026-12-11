@@ -86,7 +86,7 @@ bool Opt::fitsIncrement(Inst* x, u32 b, bool sign, u32 depth) {
   if (x->op != Op::Add || x->ty != IT_W || !isK(x->args[1], 1))
     return false;
   Inst* p = x->args[0];
-  auto own = [&](Inst* v) { return v == x || ((v->op == Op::SExt || v->op == Op::ZExt) && v->args[0] == x && v->imm == b); };
+  auto own = [&](Inst* v) { return v == x || (v->op == (sign ? Op::SExt : Op::ZExt) && v->args[0] == x && v->imm == b); };
   if (p->op == Op::Phi) {
     for (Inst* a : p->args)
       if (a != p && !own(a) && !extendedFrom(a, b, sign, depth))
@@ -1908,9 +1908,51 @@ bool Opt::reduceIVs() {
             for (u32 k = 0; k < u->args.n; k++)
               exitRw &= u->args[k] != (e ? x : iv) || !L.in[u->bb->preds[k]->id];
         }
+      Inst* i0 = iv->args[L.pk];
       bool counted = cmp && !down && countable(L);
-      bool exitOk = cmp && (counted ||
-                            (wordTest(cmp, iv->args[L.pk], n) && guarded(L.P, cmp, down ? n : iv->args[L.pk], down ? iv->args[L.pk] : n, nullptr, true)));
+      bool exitBound = cmp && wordTest(cmp, i0, n) && guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true);
+      bool exitOk = cmp && (counted || exitBound);
+      // 0: cannot rewrite exit values, 1: exact or ShrL, 2: ShrA
+      auto fitsBits = [&](Inst* v, u32 b, bool sign) {
+        if (!b)
+          return isC(v) && !v->imm;
+        if (b >= M.wordBits)
+          return true;
+        if (extendedFrom(v, b, sign, 4))
+          return true;
+        return v->zeroAbove && v->zeroAbove <= (sign ? b - 1 : b);
+      };
+      Vec<u8> rwMode;
+      rwMode.resize(gs.n);
+      rwMode.fill(0);
+      if (exitRw)
+        for (u32 k = 0; k < gs.n; k++) {
+          Group& g = gs[k];
+          if (g.back || g.s >= M.wordBits)
+            continue;
+          if (!g.s) {
+            rwMode[k] = 1;
+            continue;
+          }
+          u32 bits = M.wordBits - g.s;
+          if (exitBound) {
+            if (fitsBits(i0, bits, false) && fitsBits(n, bits, false))
+              rwMode[k] = 1;
+            else if (cmp->op == Op::LtS && fitsBits(i0, bits, true) && fitsBits(n, bits, true))
+              rwMode[k] = 2;
+          }
+          if (!rwMode[k] && M.wordBits == 64 && bits > 2 && c > 0 && (u64)c < (1ull << (bits - 2)) && fitsBits(i0, bits - 1, false)) {
+            bool every = false;
+            for (const Acc& a : g.acc) {
+              bool dom = true;
+              for (Block* l : L.latches)
+                dom &= dominates(a.m->bb, l);
+              every |= dom;
+            }
+            if (every)
+              rwMode[k] = 1;
+          }
+        }
       gone.resize(f->nextId);
       // every choice: groups as pointers (mask), the scaled index of the
       // other ones as induction variables of their own (sc); per
@@ -1982,7 +2024,7 @@ bool Opt::reduceIVs() {
           regs += sc ? (i32)ms.n : 0;
           bool rwOk = false;
           for (u32 k = 0; k < gs.n; k++)
-            rwOk |= exitRw && (mask >> k & 1) && gs[k].s < 64 && !gs[k].back;
+            rwOk |= exitRw && (mask >> k & 1) && rwMode[k];
           bool plain = dies(iv, iv, cmp, gone), rw = !plain && rwOk && dies(iv, iv, cmp, gone, 0, nullptr, &L, x);
           bool dead = (cmp ? exitOk : true) && (mask || sc) && (plain || rw) && (!cmp || counted || testMoves(L, T, x, c, mask, sc, gs));
           if (cmp && dead && !counted && !mask && !sc)
@@ -2011,7 +2053,6 @@ bool Opt::reduceIVs() {
         continue;
       Loc loc = x->loc;
       Block* P = L.P;
-      Inst* i0 = iv->args[L.pk];
       bool did = false;
       // pointers and scaled induction variables: i0 * m on entry, stepped
       // after x by c * m, or at the end of its accesses' block B
@@ -2030,6 +2071,7 @@ bool Opt::reduceIVs() {
       scaled.clear();
       Inst *rwQ = nullptr, *rwBase = nullptr;
       u32 rwS = 0;
+      bool rwSign = false;
       if (sr) {
         u32 j = P->insts.n - 1;
         sr = invCopy(L, sr, P, j);
@@ -2049,7 +2091,7 @@ bool Opt::reduceIVs() {
           for (Sym& t : g.sym)
             st = t.f < 0 && t.f != INT64_MIN ? op2(Op::Sub, st, scaleK(t.v, -t.f, P, j, loc), P, j, loc)
                                              : op2(Op::Add, st, scaleK(t.v, t.f, P, j, loc), P, j, loc);
-          bool rwg = bestRw && !rwQ && g.s < 64 && !g.back;
+          bool rwg = bestRw && !rwQ && rwMode[k];
           Inst* base = rwg ? addK(st, g.d0, P, j, loc) : nullptr;
           st = addK(op2(Op::Add, st, scaleK(i0, g.m, P, j, loc), P, j, loc), g.d0, P, j, loc);
           Inst* rs = sr ? scaleK(sr, g.m, P, j, loc) : nullptr;
@@ -2066,6 +2108,7 @@ bool Opt::reduceIVs() {
             rwQ = q;
             rwBase = base;
             rwS = g.s;
+            rwSign = rwMode[k] == 2;
           }
           Inst* next = q->args[L.pk == 0 ? 1 : 0];
           // stepped after x: addresses after the step take it, q dies there
@@ -2145,7 +2188,7 @@ bool Opt::reduceIVs() {
                 Inst* sh = make(Op::Const, nullptr, nullptr, E, loc);
                 sh->imm = rwS;
                 putAt(E, j++, sh);
-                d = op2(Op::ShrA, d, sh, E, j, loc);
+                d = op2(rwSign ? Op::ShrA : Op::ShrL, d, sh, E, j, loc);
               }
               setArg(u, k, addK(d, (i64)((e ? (u64)c : 0) - (nx ? (u64)c : 0)), E, j, loc));
             }
@@ -3076,8 +3119,8 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
             hit = gen[q] == g && dist[q] == d;
           contig = hit;
         }
-        i64 amc = mc < 0 ? -mc : mc;
-        if (!contig && (dm * amc >= 4096 || (!tl->aux && amc % tl->size)))
+        u64 amc = mc < 0 ? 0 - (u64)mc : (u64)mc;
+        if (!contig && ((amc && (u64)dm > 4095 / amc) || (!tl->aux && amc % tl->size)))
           continue;
         auto better = [&](u32 o) {
           i64 dn = 0, nn = 0;
