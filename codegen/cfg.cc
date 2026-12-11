@@ -183,13 +183,29 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
     liveOut->resize(nb * W);
     liveOut->fill(0);
   }
-  if (!W)
+  if (!W || !nb)
     return;
-  for (bool changed = true; changed;) {
-    changed = false;
+  Vec<Vec<u32>> preds;
+  blockPreds(f, preds);
+  u32 dw = (nb + 63) / 64;
+  Vec<u64> dirty;
+  dirty.resize(dw);
+  dirty.fill(~0ull);
+  if (nb & 63)
+    dirty[dw - 1] = (1ull << (nb & 63)) - 1;
+  for (bool any = true; any;) {
+    any = false;
     for (u32 b = nb; b-- > 0;) {
+      if (!dirty[b >> 6]) {
+        b &= ~63u;
+        continue;
+      }
+      if (!(dirty[b >> 6] >> (b & 63) & 1))
+        continue;
+      dirty[b >> 6] &= ~(1ull << (b & 63));
       const u64 *g = gen.p + b * W, *k = kill.p + b * W;
       u64* in = liveIn.p + b * W;
+      bool changed = false;
       if (liveOut) {
         u64* out = liveOut->p + b * W;
         for (u32 s : f.blocks[b].succs)
@@ -214,6 +230,12 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
           }
         }
       }
+      if (changed)
+        for (u32 p : preds[b]) {
+          dirty[p >> 6] |= 1ull << (p & 63);
+          if (p >= b)
+            any = true;
+        }
     }
   }
 }

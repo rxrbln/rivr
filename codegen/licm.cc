@@ -32,7 +32,7 @@ struct Licm {
   Vec<i32> idom, place;
   Vec<Vec<u32>> preds;
   Vec<u32> us, ds, touched;
-  bool clob = false, calls = false;
+  bool clob = false, calls = false, hoisted = false;
   RegSet defd;
   Vec<VReg> v;
   Vec<u8> in;
@@ -263,6 +263,9 @@ struct Licm {
     }
     for (u32 r : touched)
       v[r].nIn = v[r].reads = v[r].mreads = v[r].cost = v[r].ok = v[r].mark = v[r].touched = 0;
+    if (!moved.n)
+      return;
+    hoisted = true;
     bool merged = number(moved);
     if (merged)
       for (u32 b = 0; b < f.blocks.n; b++)
@@ -377,7 +380,10 @@ struct Licm {
   // "Value Numbering", SPE 1997): a chain equal to one of a dominating block
   // (or earlier in its own) goes, its readers take that one's vreg
   void cse() {
-    blockDominators(f, idom, &place);
+    if (!idom.n)
+      blockDominators(f, idom, &place);
+    defd = RegSet();
+    calls = false;
     v.resize(nv);
     for (u32 x = 0; x < nv; x++)
       v[x].canon = x + VREG0;
@@ -420,7 +426,8 @@ struct Licm {
         }
       }
     }
-    liveness();
+    if (!liveIn.n || hoisted)
+      liveness();
     auto liveAt = [&](u32 b, u32 x) { return liveIn[b * W + (x >> 6)] >> (x & 63) & 1; };
     // one value wherever read: defined once, or a chain, before its reads
     auto once = [&](u32 x) { return nd[x] && (nd[x] == 1 || !bad[x]) && !liveAt(blk[x], x) && !liveAt(0, x); };
@@ -560,7 +567,8 @@ struct Licm {
           if (isVreg(u))
             v[u - VREG0].used = true;
       }
-    liveness();
+    if (!liveIn.n || hoisted)
+      liveness();
     // innermost first: an inner loop's body is a part of the outer one's
     Vec<u32> order;
     for (u32 k = 0; k < loops.n; k++)
@@ -579,7 +587,8 @@ struct Licm {
 }  // namespace
 
 void hoistInvariants(MFunc& f, Target& T) {
+  Licm licm(f, T);
   if (f.blocks.n > 1)
-    Licm(f, T).run();
-  Licm(f, T).cse();
+    licm.run();
+  licm.cse();
 }

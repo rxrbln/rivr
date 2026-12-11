@@ -38,7 +38,7 @@ struct Node {
   u32 pos;         // in the block
   u32 r0, nu, nd;  // uses then defs in Sched::regs
   u8 cls;
-  bool barrier, load, store, vol;
+  bool barrier, load, store, vol, ro;
   u8 mem, bytes;
   u32 sym;              // slot, global, or base register
   u32 bver, idx, iver;  // base version, index register and version (NONE: none)
@@ -59,10 +59,10 @@ struct Sched {
   MFunc& f;
   Target& T;
   const CpuModel& C;
-  u32 nres = 0, words = 0;
+  u32 maxReg = 1, nres = 0, words = 0;
   Vec<Node> nodes;  // the function's instructions, debug markers left out
   Vec<u32> first;   // the first node of each block, nodes.n at the end
-  Vec<u32> regs;    // resources (registers, RES0 + k after nvregs)
+  Vec<u32> regs;    // resources (registers, RES0 + k after maxReg)
   Vec<u8> flag;     // per regs entry: a use as address, a dead def
   Vec<u32> rlat;    // per regs entry of a def: its latency
   Vec<u64> liveOut;
@@ -97,7 +97,7 @@ struct Sched {
 
   Sched(MFunc& fn, Target& t, const CpuModel& c) : f(fn), T(t), C(c) {}
 
-  u32 res(u32 r) { return r >= RES0 ? f.nvregs + (r - RES0) : r; }
+  u32 res(u32 r) const { return r >= RES0 ? maxReg + (r - RES0) : r; }
 
   void collect() {
     SchedInfo si;
@@ -136,22 +136,23 @@ struct Sched {
         n.load = si.load;
         n.store = si.store;
         n.vol = m.flags & MF_VOL;
+        n.ro = si.load && !si.store && !n.vol && T.invariant(m);
         n.bytes = si.bytes;
         n.off = m.imm;
         n.shift = m.shift;
         n.idx = n.bver = n.iver = n.brk = n.before = NONE;
         u32 ir = 0;
         n.inc = !n.barrier && m.op != OP_TABLE && T.addImm(m, ir, n.incK);
-        n.incR = n.inc ? res(ir) : NONE;
+        n.incR = n.inc ? ir : NONE;
         if ((m.flags & MF_FRAME) && !si.load && !si.store && m.sym < taken.n)
           taken[m.sym] = 1;
         n.mem = m.flags & MF_FRAME ? MK_FRAME : m.flags & MF_INARG           ? MK_INARG
                                             : m.flags & (MF_DATA | MF_PCREL) ? MK_DATA
                                             : si.base >= 0                   ? MK_BASE
                                                                              : MK_ANY;
-        n.sym = n.mem == MK_BASE ? res(m.r[si.base]) : m.sym;
+        n.sym = n.mem == MK_BASE ? m.r[si.base] : m.sym;
         if ((si.load || si.store) && m.index)
-          n.idx = res(m.r[m.index]);
+          n.idx = m.r[m.index];
         addr.clear();
         for (u32 k = 0; k < MI_OPS; k++)
           if (si.addr >> k & 1)
@@ -219,9 +220,21 @@ struct Sched {
             }
         }
         n.nd = regs.n - d0;
+        auto track = [&](u32 r) {
+          if (r >= RES0) {
+            if (r - RES0 + 1 > maxImpl)
+              maxImpl = r - RES0 + 1;
+          } else if (r + 1 > maxReg)
+            maxReg = r + 1;
+        };
         for (u32 k = n.r0; k < regs.n; k++)
-          if (regs[k] >= RES0 && regs[k] - RES0 + 1 > maxImpl)
-            maxImpl = regs[k] - RES0 + 1;
+          track(regs[k]);
+        if (n.inc)
+          track(n.incR);
+        if (n.mem == MK_BASE)
+          track(n.sym);
+        if (n.idx != NONE)
+          track(n.idx);
         n.occ = c.occ;
         n.iss = c.iss;
         n.early = c.early;
@@ -232,9 +245,17 @@ struct Sched {
       }
     }
     first.push(nodes.n);
-    nres = f.nvregs + maxImpl;
+    nres = maxReg + maxImpl;
     for (u32& r : regs)
       r = res(r);
+    for (Node& n : nodes) {
+      if (n.inc)
+        n.incR = res(n.incR);
+      if (n.mem == MK_BASE)
+        n.sym = res(n.sym);
+      if (n.idx != NONE)
+        n.idx = res(n.idx);
+    }
     words = (nres + 63) / 64;
   }
 
@@ -312,6 +333,8 @@ struct Sched {
   bool mayAlias(const Node& a, const Node& b) {
     if (a.vol || b.vol)
       return true;
+    if (a.ro || b.ro)
+      return false;
     if (a.mem > b.mem)
       return mayAlias(b, a);
     switch (a.mem) {
@@ -767,7 +790,7 @@ struct Sched {
           continue;
         for (u32 j = br.r0; j < br.r0 + br.nu; j++)
           for (u32 k = p.r0 + p.nu; k < p.r0 + p.nu + p.nd; k++)
-            if (regs[j] >= f.nvregs && regs[j] == regs[k])
+            if (regs[j] >= maxReg && regs[j] == regs[k])
               p.barrier = true;
       }
   }

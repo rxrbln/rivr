@@ -73,7 +73,30 @@ struct Ranges {
   }
   // first position both cover, NONE if disjoint
   u32 intersect(const Ranges& o) const {
+    if (!r.n || !o.r.n || r[r.n - 1].e < o.r[0].s || o.r[o.r.n - 1].e < r[0].s)
+      return NONE;
     u32 i = 0, j = 0;
+    if (o.r.n > 8 && o.r[0].e < r[0].s) {
+      u32 lo = 0, hi = o.r.n;
+      while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (o.r[mid].e < r[0].s)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      j = lo;
+    } else if (r.n > 8 && r[0].e < o.r[0].s) {
+      u32 lo = 0, hi = r.n;
+      while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (r[mid].e < o.r[0].s)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      i = lo;
+    }
     while (i < r.n && j < o.r.n) {
       const Range &a = r[i], &b = o.r[j];
       if (a.e < b.s)
