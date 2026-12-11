@@ -75,11 +75,19 @@ Inst* ISel::carryUser(Inst* s) {
   return nullptr;
 }
 
+static bool peelableOr(Inst* a) {
+  if (a->op != Op::Or || !ISel::isC(a->args[1]))
+    return false;
+  Inst* s = a->args[0];
+  return s->op == Op::Shl && ISel::isC(s->args[1]) && (u64)s->args[1]->imm < 32 &&
+         (u64)a->args[1]->imm < (1ull << (u32)s->args[1]->imm);
+}
+
 bool ISel::onlyAddresses(Inst* x) {
   for (Inst* u : x->users) {
     if (u->op == Op::DbgValue || u->op == Op::Add)
       continue;
-    if (u->op == Op::Shl && u->args[0] == x && isC(u->args[1]) && onlyAddresses(u))
+    if (((u->op == Op::Shl && isC(u->args[1])) || peelableOr(u)) && u->args[0] == x && onlyAddresses(u))
       continue;
     bool mem = u->op == Op::Load || u->op == Op::VLoad || u->op == Op::Store || u->op == Op::VStore;
     if (!mem || u->args[0] != x || (u->args.n > 1 && u->args[1] == x))
@@ -90,8 +98,8 @@ bool ISel::onlyAddresses(Inst* x) {
 
 Inst* ISel::peel(Inst* a, i64& d, bool top) {
   i64 nd;
-  while (a->op == Op::Add && isC(a->args[1]) && (top || onlyAddresses(a)) && !condUser(a) &&
-         !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd)) {
+  while ((a->op == Op::Add || (peelableOr(a) && !folded[a->id])) && isC(a->args[1]) && (top || onlyAddresses(a)) &&
+         !condUser(a) && !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd)) {
     top = false;
     d = nd;
     a = a->args[0];
@@ -131,25 +139,31 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
   i64 nd;
   if (isC(a->args[1]) && !__builtin_add_overflow(r.disp, a->args[1]->imm, &nd) && dispOk(nd))
     return r;
+  auto shifted = [&](Inst* y, i64& d, u32& s) -> Inst* {
+    i64 td = d;
+    Inst* p = indexDisp() ? peel(y, td) : y;
+    if (p->op == Op::Shl && isC(p->args[1]) && (u64)p->args[1]->imm < 32 && (shifts >> (u32)p->args[1]->imm & 1)) {
+      d = td;
+      s = (u32)p->args[1]->imm;
+      return p->args[0];
+    }
+    return nullptr;
+  };
   for (u32 k = 0; k < 2; k++) {
     // a shifted operand is the index, a slot only a base
     Inst *x = a->args[k], *b = a->args[1 - k];
+    i64 d = r.disp;
     u32 s = 0;
-    if (x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 32) {
-      s = (u32)x->args[1]->imm;
-      x = x->args[0];
-    } else if (!k && a->args[1]->op == Op::Shl)
-      continue;
-    // an unsupported shift stays an instruction, its result the index
-    if (!(shifts >> s & 1)) {
+    if (Inst* sx = shifted(x, d, s)) {
+      x = sx;
+    } else {
+      i64 td = d;
+      u32 ts = 0;
+      if (!k && shifted(b, td, ts))
+        continue;
       if (!(shifts & 1))
         continue;
-      x = a->args[k];
-      s = 0;
     }
-    if (x->op == Op::Slot)
-      continue;
-    i64 d = r.disp;
     // (j + c) << s is j << s plus c << s, unless j + c is computed anyway
     // (an induction variable's next value): then j would stay live too
     if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && indexDisp() &&
@@ -157,7 +171,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
       d = nd;
       x = x->args[0];
     }
-    if (absorbed(x))
+    if (x->op == Op::Slot || absorbed(x))
       continue;
     b = peel(b, d);
     if (absorbed(b))

@@ -1,0 +1,56 @@
+// scaled index plus constant displacement folds into [base + index*scale + disp]
+// for both add and disjoint bit-or, and for lea, without materializing the shift
+// exit: 0
+// ir-target: x86-64
+// ir-flags: --no-feature vec
+// asm-not: shli
+// asm-not: ori
+// asm: << 2, 1
+// asm: << 2, 2
+// asm: << 2, 3
+
+pub fn rgb_sum(*u8 dst, *u8 rgba, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 r = rgba[i * 4] as u32;
+        u32 g = rgba[i * 4 + 1] as u32;
+        u32 b = rgba[i * 4 + 2] as u32;
+        dst[i] = ((r * 77 + g * 150 + b * 29 + 128) >> 8) as u8;
+    }
+}
+
+pub fn u32 or_sum(*u8 rgba, isize n) {
+    u32 acc = 0;
+    for (isize i = 0; i < n; i += 1) {
+        isize off = i << 2;
+        acc += rgba[off | 1] as u32 + rgba[off | 2] as u32 + rgba[off | 3] as u32;
+    }
+    acc
+}
+
+pub fn *u8 scaled_ptr(*u8 base, isize i) {
+    &base[(i << 2) + 3]
+}
+
+fn isize main() {
+    [16]u8 src;
+    [4]u8 dst;
+    for (isize i = 0; i < 16; i += 1)
+        src[i] = (i * 13 + 5) as u8;
+    rgb_sum(&dst[0], &src[0], 4);
+    for (isize i = 0; i < 4; i += 1) {
+        u32 r = src[i * 4] as u32;
+        u32 g = src[i * 4 + 1] as u32;
+        u32 b = src[i * 4 + 2] as u32;
+        u8 want = ((r * 77 + g * 150 + b * 29 + 128) >> 8) as u8;
+        if (dst[i] != want)
+            return 1;
+    }
+    u32 want_or = 0;
+    for (isize i = 0; i < 4; i += 1)
+        want_or += src[i * 4 + 1] as u32 + src[i * 4 + 2] as u32 + src[i * 4 + 3] as u32;
+    if (or_sum(&src[0], 4) != want_or)
+        return 2;
+    if (scaled_ptr(&src[0], 2) != &src[11])
+        return 3;
+    0
+}
