@@ -68,7 +68,9 @@ pub struct Map<K, V> {
 
     // insert or update key with val; true if newly inserted
     fn bool put(K key, V val) {
-        if 10 * (n + 1) > cap * 7 {
+        if n >= cap - cap / 4 {
+            if (cap > (~0 as usize >> 2) as isize)
+                throw "std.map: capacity overflow";
             isize next = if (cap == 0) 16 else cap * 2;
             rehash(next);
         }
@@ -116,8 +118,11 @@ pub struct Map<K, V> {
 
     fn reserve(isize need) {
         isize c = if (cap == 0) 16 else cap;
-        while (need * 10 > c * 7)
+        while need > c - c / 4 {
+            if (c > (~0 as usize >> 2) as isize)
+                throw "std.map: capacity overflow";
             c *= 2;
+        }
         if (c > cap)
             rehash(c);
     }

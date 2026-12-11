@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.errno;
 import std.int;
 import std.io;
 import std.string;
@@ -164,6 +165,12 @@ fn bool dns_query(Str host, u32 ns_ip, *u32 out) {
         return false;
     i64 sent = udp_sendto(fd, ns_ip, 53, &q[0], qn);
     if sent < 0 {
+        close(fd);
+        return false;
+    }
+    PollFd pfd = { .fd = fd as i32, .events = POLLIN };
+    i64 pr = poll(&pfd, 1, 2000);
+    if pr <= 0 {
         close(fd);
         return false;
     }
@@ -331,14 +338,15 @@ pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
     if r < 0 {
         PollFd pfd = { .fd = fd as i32, .events = POLLOUT };
         i64 pr = poll(&pfd, 1, timeout_ms);
-        if pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 {
+        if pr <= 0 {
             close(fd);
-            return if (pr == 0) -110 else -111;
+            return if (pr == 0) -EAGAIN else pr;
         }
-        i64 r2 = syscall(NR_CONNECT, fd, &addr[0], 16);
-        if r2 < 0 && r2 != -106 {
+        u8 z = 0;
+        i64 r2 = syscall(NR_SENDTO, fd, &z, 0, MSG_NOSIGNAL, 0, 0);
+        if r2 < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 {
             close(fd);
-            return r2;
+            return if (r2 < 0) r2 else -EIO;
         }
     }
     set_nonblock(fd, false);

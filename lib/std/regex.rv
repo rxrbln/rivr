@@ -631,8 +631,11 @@ pub struct Regex {
         // instruction) and two sets of slots in one block
         isize pn = prog.n;
         nslots = 2 * (ngroups + 1);
-        isize size = 2 * pn + 2 * pn * nslots + pn + FRAME * (2 * pn + 1) + 2 * nslots;
-        mem = alloc((size * sizeof(isize)) as i64) as *isize;
+        i64 pn64 = pn as i64, ns64 = nslots as i64;
+        i64 size = 2 * pn64 + 2 * pn64 * ns64 + pn64 + FRAME as i64 * (2 * pn64 + 1) + 2 * ns64;
+        i64 bytes = size * sizeof(isize) as i64;
+        mem = if (size < 0 || bytes / sizeof(isize) as i64 !=
+            size) null else alloc(bytes) as *isize;
         if (mem == null)
             throw "std.regex: out of memory";
         cur.pc = mem;

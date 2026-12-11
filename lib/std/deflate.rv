@@ -211,6 +211,8 @@ pub struct Bits {
             cnt = if (cnt > 8) cnt - 8 else 0;
         }
         bits = 0;
+        if (n >= OBUF)
+            flush();
     }
 
     // a byte after align
@@ -692,7 +694,8 @@ pub struct Inflate {
             len -= 1;
         }
         // the rest from the input directly; the bits above none are stale then
-        bb = 0;
+        if (bc == 0)
+            bb = 0;
         while len > 0 {
             if OUTBUF - op < MAX_MATCH {
                 slide();

@@ -11,14 +11,39 @@ import std.sys;
 
 // n non-overlapping bytes from s to d (C's memcpy)
 pub fn mem_copy(*u8 d, *u8 s, isize n) {
-    for (isize i = 0; i < n; i += 1)
-        d[i] = s[i];
+    if n >= 8 {
+        for (isize i = 0; i < n - 8; i += 8)
+            store_le64(&d[i], load_le64(&s[i]));
+        store_le64(&d[n - 8], load_le64(&s[n - 8]));
+        return;
+    }
+    if n >= 4 {
+        store_le32(d, load_le32(s));
+        store_le32(&d[n - 4], load_le32(&s[n - 4]));
+    } else if n > 0 {
+        d[0] = s[0];
+        d[n / 2] = s[n / 2];
+        d[n - 1] = s[n - 1];
+    }
 }
 
 // n bytes at d set to c (C's memset)
 pub fn mem_set(*u8 d, u8 c, isize n) {
-    for (isize i = 0; i < n; i += 1)
-        d[i] = c;
+    u64 w = c as u64 * 0x0101010101010101;
+    if n >= 8 {
+        for (isize i = 0; i < n - 8; i += 8)
+            store_le64(&d[i], w);
+        store_le64(&d[n - 8], w);
+        return;
+    }
+    if n >= 4 {
+        store_le32(d, w as u32);
+        store_le32(&d[n - 4], w as u32);
+    } else if n > 0 {
+        d[0] = c;
+        d[n / 2] = c;
+        d[n - 1] = c;
+    }
 }
 
 // the first position of c in n bytes at p, -1 if none (C's memchr)
@@ -31,7 +56,13 @@ pub fn isize mem_chr(*u8 p, u8 c, isize n) {
 
 // compare n unsigned bytes at a and b (C's memcmp)
 pub fn i32 mem_cmp(*u8 a, *u8 b, isize n) {
-    for (isize i = 0; i < n; i += 1)
+    isize i = 0;
+    for (; i <= n - 8; i += 8)
+        if (load_le64(&a[i]) != load_le64(&b[i]))
+            for (isize j = i; j < i + 8; j += 1)
+                if (a[j] != b[j])
+                    return a[j] as i32 - b[j] as i32;
+    for (; i < n; i += 1)
         if (a[i] != b[i])
             return a[i] as i32 - b[i] as i32;
     0
@@ -58,30 +89,27 @@ pub fn mem_move(*u8 d, *u8 s, isize n) {
         return;
     }
     // words; the one at the far end loaded first and stored last
-    if n <= 64 {
-        if (d as usize) <= (s as usize) {
-            u64 z = load_le64(&s[n - 8]);
-            for (isize i = 0; i < n - 8; i += 8)
-                store_le64(&d[i], load_le64(&s[i]));
-            store_le64(&d[n - 8], z);
-        } else {
-            u64 a = load_le64(s);
-            for (isize i = n - 8; i > 0; i -= 8)
-                store_le64(&d[i], load_le64(&s[i]));
-            store_le64(d, a);
-        }
-        return;
+    if (d as usize) <= (s as usize) {
+        u64 z = load_le64(&s[n - 8]);
+        for (isize i = 0; i < n - 8; i += 8)
+            store_le64(&d[i], load_le64(&s[i]));
+        store_le64(&d[n - 8], z);
+    } else {
+        u64 a = load_le64(s);
+        for (isize i = n - 8; i > 0; i -= 8)
+            store_le64(&d[i], load_le64(&s[i]));
+        store_le64(d, a);
     }
-    if ((d as usize) <= (s as usize))
-        for (isize i = 0; i < n; i += 1)
-            d[i] = s[i];
-    else
-        for (isize i = n - 1; i >= 0; i -= 1)
-            d[i] = s[i];
 }
 
 // whether n bytes at a and b are equal
 pub fn bool mem_eq(*u8 a, *u8 b, isize n) {
+    if n >= 8 {
+        for (isize i = 0; i < n - 8; i += 8)
+            if (load_le64(&a[i]) != load_le64(&b[i]))
+                return false;
+        return load_le64(&a[n - 8]) == load_le64(&b[n - 8]);
+    }
     for (isize i = 0; i < n; i += 1)
         if (a[i] != b[i])
             return false;
@@ -766,6 +794,8 @@ pub inline fn cat<>(*String s, ...args) {
 // duplicate a byte slice, Str, or NUL-terminated string on the heap
 pub fn *u8 str_dup(*u8 s, isize n) {
     *u8 p = alloc(n as i64 + 1);
+    if (p == null)
+        throw "std.string: out of memory";
     if (n > 0)
         mem_copy(p, s, n);
     p[n] = 0;
@@ -801,6 +831,8 @@ pub struct StrArena {
         if cur == null || (end as usize - cur as usize) < need as usize {
             isize cap = if (need > STR_ARENA_CHUNK) need else STR_ARENA_CHUNK;
             *u8 raw = alloc(sizeof(StrChunk) as i64 + cap as i64);
+            if (raw == null)
+                throw "std.string: out of memory";
             *StrChunk c = raw as *StrChunk;
             c.next = head;
             head = c;

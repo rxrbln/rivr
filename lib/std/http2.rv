@@ -39,6 +39,7 @@ const u16 H2_SET_MAX_FRAME_SIZE = 5;
 const isize H2_FRAME_HDR = 9;
 const isize H2_DEFAULT_FRAME = 16 * 1024;
 const isize H2_MAX_RECV_FRAME = 1024 * 1024;
+const isize H2_MAX_HEADER_BLOCK = 1024 * 1024;
 const isize H2_DEFAULT_WINDOW = 65535;
 const isize H2_INIT_WINDOW = 256 * 1024;
 const isize H2_WIN_UPDATE_THRESH = 32 * 1024;
@@ -199,22 +200,25 @@ pub fn hpack_encode_int(*Vec<u8> out, u8 prefix_bits, u8 mask_byte, isize val) {
 pub fn bool hpack_decode_int(*u8 buf, isize len, *isize pos, u8 prefix_bits, *isize out) {
     if (*pos >= len)
         return false;
-    isize max_pfx = (1 as isize << prefix_bits as isize) - 1, v = buf[*pos] as isize & max_pfx;
+    isize max_pfx = (1 as isize << prefix_bits as isize) - 1;
+    i64 v = (buf[*pos] as isize & max_pfx) as i64;
     *pos += 1;
-    if v < max_pfx {
-        *out = v;
+    if v < max_pfx as i64 {
+        *out = v as isize;
         return true;
     }
-    isize m = 0;
+    i64 m = 0;
     while *pos < len {
         u8 b = buf[*pos];
         *pos += 1;
         if (m > 28)
             return false;
-        v += (b & 0x7f) as isize << m;
+        v += (b & 0x7f) as i64 << m;
+        if (v > 0x7fffffff)
+            return false;
         m += 7;
         if (b & 0x80) == 0 {
-            *out = v;
+            *out = v as isize;
             return true;
         }
     }
@@ -364,9 +368,14 @@ pub struct HpackDecoder {
         evict_to(dyn_max - esize);
         *u8 np = if (nlen > 0) alloc(nlen as i64) else null;
         *u8 vp = if (vlen > 0) alloc(vlen as i64) else null;
-        if (nlen > 0 && np != null)
+        if (nlen > 0 && np == null) || (vlen > 0 && vp == null) {
+            free(np);
+            free(vp);
+            return;
+        }
+        if (nlen > 0)
             mem_copy(np, name, nlen);
-        if (vlen > 0 && vp != null)
+        if (vlen > 0)
             mem_copy(vp, val, vlen);
         HpackEntry e = { np, vp, nlen, vlen };
         dyn.push(e);
@@ -409,7 +418,8 @@ pub struct HpackDecoder {
                 isize nl = 0, vl = 0;
                 if (!lookup(idx, &np, &nl, &vp, &vl))
                     return false;
-                resp.add_header(np, nl, vp, vl);
+                if (resp != null)
+                    resp.add_header(np, nl, vp, vl);
             } else if (b & 0xc0) == 0x40 {
                 // Literal Header Field with Incremental Indexing (Section 6.2.1)
                 isize idx = 0;
@@ -429,14 +439,15 @@ pub struct HpackDecoder {
                 }
                 if (!hpack_decode_str(buf, len, &pos, &vbuf))
                     return false;
-                resp.add_header(nbuf.data(), nbuf.len(), vbuf.data(), vbuf.len());
+                if (resp != null)
+                    resp.add_header(nbuf.data(), nbuf.len(), vbuf.data(), vbuf.len());
                 add(nbuf.data(), nbuf.len(), vbuf.data(), vbuf.len());
             } else if (b & 0xe0) == 0x20 {
                 // Dynamic Table Size Update (Section 6.3)
                 isize new_max = 0;
                 if (!hpack_decode_int(buf, len, &pos, 5, &new_max))
                     return false;
-                if (new_max > proto_max)
+                if (new_max < 0 || new_max > proto_max)
                     return false;
                 dyn_max = new_max;
                 evict_to(dyn_max);
@@ -459,7 +470,8 @@ pub struct HpackDecoder {
                 }
                 if (!hpack_decode_str(buf, len, &pos, &vbuf))
                     return false;
-                resp.add_header(nbuf.data(), nbuf.len(), vbuf.data(), vbuf.len());
+                if (resp != null)
+                    resp.add_header(nbuf.data(), nbuf.len(), vbuf.data(), vbuf.len());
             }
         }
         true
@@ -770,6 +782,59 @@ pub struct H2Conn {
         sid
     }
 
+    // assemble a HEADERS frame and any following CONTINUATION frames into hblock
+    private fn bool read_header_block(u32 sid, u8 flags, *Vec<u8> payload, *Vec<u8> hblock) {
+        isize off = 0, end = payload.len();
+        if (flags & H2_FLAG_PADDED) != 0 {
+            if off >= end {
+                err = "malformed padded HEADERS";
+                return false;
+            }
+            isize pad = payload.data()[off] as isize;
+            off += 1;
+            if off + pad > end {
+                err = "malformed padded HEADERS";
+                return false;
+            }
+            end -= pad;
+        }
+        if (flags & H2_FLAG_PRIORITY) != 0 {
+            if off + 5 > end {
+                err = "malformed HEADERS priority";
+                return false;
+            }
+            off += 5;
+        }
+        if end - off > H2_MAX_HEADER_BLOCK {
+            err = "header block too large";
+            return false;
+        }
+        hblock.clear();
+        hblock.reserve(end - off);
+        for (isize i = off; i < end; i += 1)
+            hblock.push(payload.data()[i]);
+
+        while (flags & H2_FLAG_END_HEADERS) == 0 {
+            u8 ctype = 0, cflags = 0;
+            u32 csid = 0;
+            if (!read_frame(&ctype, &cflags, &csid, payload))
+                return false;
+            if ctype != H2_CONTINUATION || csid != sid {
+                err = "expected CONTINUATION frame";
+                return false;
+            }
+            if payload.len() > H2_MAX_HEADER_BLOCK - hblock.len() {
+                err = "header block too large";
+                return false;
+            }
+            hblock.reserve(hblock.len() + payload.len());
+            for (isize i = 0; i < payload.len(); i += 1)
+                hblock.push(payload.data()[i]);
+            flags = cflags;
+        }
+        true
+    }
+
     // read response HEADERS (+ CONTINUATION) for sid into resp
     fn bool read_headers(u32 sid, *H2Response resp) {
         resp.clear();
@@ -780,48 +845,9 @@ pub struct H2Conn {
             if (!read_frame(&ftype, &flags, &fsid, &payload))
                 return false;
             if ftype == H2_HEADERS && fsid == sid {
-                isize off = 0, end = payload.len();
-                if (flags & H2_FLAG_PADDED) != 0 {
-                    if off >= end {
-                        err = "malformed padded HEADERS";
-                        return false;
-                    }
-                    isize pad = payload.data()[off] as isize;
-                    off += 1;
-                    if off + pad > end {
-                        err = "malformed padded HEADERS";
-                        return false;
-                    }
-                    end -= pad;
-                }
-                if (flags & H2_FLAG_PRIORITY) != 0 {
-                    if off + 5 > end {
-                        err = "malformed HEADERS priority";
-                        return false;
-                    }
-                    off += 5;
-                }
-                hblock.clear();
-                hblock.reserve(end - off);
-                for (isize i = off; i < end; i += 1)
-                    hblock.push(payload.data()[i]);
-
                 bool end_stream = (flags & H2_FLAG_END_STREAM) != 0;
-                while (flags & H2_FLAG_END_HEADERS) == 0 {
-                    u8 ctype = 0, cflags = 0;
-                    u32 csid = 0;
-                    if (!read_frame(&ctype, &cflags, &csid, &payload))
-                        return false;
-                    if ctype != H2_CONTINUATION || csid != sid {
-                        err = "expected CONTINUATION frame";
-                        return false;
-                    }
-                    hblock.reserve(hblock.len() + payload.len());
-                    for (isize i = 0; i < payload.len(); i += 1)
-                        hblock.push(payload.data()[i]);
-                    flags = cflags;
-                }
-
+                if (!read_header_block(sid, flags, &payload, &hblock))
+                    return false;
                 resp.clear();
                 if !hpack.decode(hblock.data(), hblock.len(), resp) {
                     err = "HPACK decode failed";
@@ -840,7 +866,7 @@ pub struct H2Conn {
 
     // stream DATA frames for sid into out, sending WINDOW_UPDATEs as bytes arrive
     fn bool read_body(u32 sid, *Writer out) {
-        Vec<u8> payload;
+        Vec<u8> payload, hblock;
         while true {
             u8 ftype = 0, flags = 0;
             u32 fsid = 0;
@@ -885,8 +911,15 @@ pub struct H2Conn {
                 continue;
             }
             if ftype == H2_HEADERS && fsid == sid {
-                // trailing headers
-                if ((flags & H2_FLAG_END_STREAM) != 0)
+                // trailing headers: decode to keep the HPACK dynamic table synchronized
+                bool end_stream = (flags & H2_FLAG_END_STREAM) != 0;
+                if (!read_header_block(sid, flags, &payload, &hblock))
+                    return false;
+                if !hpack.decode(hblock.data(), hblock.len(), null) {
+                    err = "HPACK decode failed";
+                    return false;
+                }
+                if (end_stream)
                     return true;
                 continue;
             }

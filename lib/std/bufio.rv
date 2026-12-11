@@ -173,7 +173,7 @@ pub struct Writer {
     }
 
     fn bytes(*u8 p, isize k) {
-        if n + k > cap {
+        if k > cap - n {
             room();
             // more than the buffer holds: written directly
             if k > cap - n {
