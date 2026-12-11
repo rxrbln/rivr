@@ -15,6 +15,7 @@ enum Warn : u8 {
   W_SHIFT_COUNT,
   W_DIVISION_BY_ZERO,
   W_SHADOW,
+  W_DANGLING,
   W_COUNT
 };
 

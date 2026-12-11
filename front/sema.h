@@ -26,6 +26,7 @@ struct Sema {
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
   Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
+  Vec<u8> moved;              // per-local move state in fn: 0 live, 1 moved, 2 maybe-moved
   Sym symMain, symThis, symBase, symVptr, symDiscard, symF128;
   Vec<Type*> primBySym;
   bool program = true;
@@ -201,7 +202,38 @@ struct Sema {
   void denied(Loc l, StructDecl* d, const char* what, Sym name);
   bool needsDtor(StructDecl* d);
   bool noCopy(Type* t);
-  void copied(Loc l, Type* t) { errorAt(l, "'%s' has a destructor and cannot be copied, pass a pointer", typeName(t)); }
+  void copied(Loc l, Type* t) { errorAt(l, "'%s' has a destructor and cannot be copied, use 'move' or pass a pointer", typeName(t)); }
+  u8 moveState(Var* v) const { return v && !v->global && v->id < moved.n ? moved[v->id] : 0; }
+  void setMoveState(Var* v, u8 st) {
+    if (!v || v->global)
+      return;
+    if (v->id >= moved.n)
+      moved.resize(v->id + 1);
+    moved[v->id] = st;
+  }
+  Vec<u8> saveMoved() const {
+    Vec<u8> r;
+    r.resize(moved.n);
+    for (u32 k = 0; k < moved.n; k++)
+      r[k] = moved[k];
+    return r;
+  }
+  void restoreMoved(const Vec<u8>& s) {
+    moved.resize(s.n);
+    for (u32 k = 0; k < s.n; k++)
+      moved[k] = s[k];
+  }
+  void joinMoved(const Vec<u8>& other) {
+    u32 n = moved.n > other.n ? moved.n : other.n;
+    moved.resize(n);
+    for (u32 k = 0; k < n; k++) {
+      u8 a = moved[k], b = k < other.n ? other[k] : 0;
+      moved[k] = a == b ? a : (u8)2;
+    }
+  }
+  static bool isMoveVal(Expr* e);
+  static Var* localAddr(Expr* e);
+  static int escapesThrough(Expr* l);
   Type* resolvedCall(Expr* e, u32 from);
   Func* resolveCtor(StructDecl* d, Slice<Expr*> args, Loc loc);
   Type* ctorCall(Expr* e, StructDecl* d);
@@ -232,8 +264,10 @@ struct Sema {
     Func* fn;
     u32 file, base, depth;
     Vec<ScopeEnt> scope;
+    Vec<u8> moved;
     explicit Outside(Sema& x) : s(x), fn(x.fn), file(x.curFile), base(x.scopeBase), depth(x.depth) {
       scope = static_cast<Vec<ScopeEnt>&&>(x.scope);
+      moved = static_cast<Vec<u8>&&>(x.moved);
       x.scopeBase = 0;
       x.depth++;
     }
@@ -243,6 +277,7 @@ struct Sema {
       s.scopeBase = base;
       s.depth = depth;
       s.scope = static_cast<Vec<ScopeEnt>&&>(scope);
+      s.moved = static_cast<Vec<u8>&&>(moved);
     }
   };
   bool tooDeep(Generic* g, Loc l);

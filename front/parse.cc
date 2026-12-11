@@ -517,6 +517,11 @@ struct Parser {
       e->a = unary();
       return e;
     }
+    if (accept(T_MOVE)) {
+      Expr* e = mk(EK::Move, l);
+      e->a = unary();
+      return e;
+    }
     return postfix(primary());
   }
 

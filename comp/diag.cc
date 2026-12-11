@@ -20,6 +20,7 @@ const WarnInfo warnInfo[W_COUNT] = {
     {"shift-count-overflow", true},
     {"division-by-zero", true},
     {"shadow", false},
+    {"dangling", true},
 };
 
 struct State {

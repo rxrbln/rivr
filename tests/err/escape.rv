@@ -1,0 +1,42 @@
+// flags: --error-limit 0
+// error: address of local variable 'x' escapes function
+// error: address of local variable 'buf' escapes function
+// error: address of local variable 'x' escapes function
+// error: address of local variable 'x' escapes through assignment
+
+*i64 gp = null;
+
+fn *i64 ret_local() {
+    i64 x = 1;
+    return &x;
+}
+
+fn *u8 ret_elem() {
+    [4]u8 buf = [1, 2, 3, 4];
+    &buf[0]
+}
+
+fn *i64 ret_alias() {
+    i64 x = 2;
+    *i64 p = &x;
+    return p;
+}
+
+fn store_global() {
+    i64 x = 3;
+    gp = &x;
+}
+
+fn store_out(**i64 out) {
+    i64 x = 4;
+    *out = &x;
+}
+
+fn main() {
+    ret_local();
+    ret_elem();
+    ret_alias();
+    store_global();
+    *i64 p = null;
+    store_out(&p);
+}

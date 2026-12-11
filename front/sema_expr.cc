@@ -28,8 +28,6 @@ void Sema::signature(Func* f) {
   }
   if (f->ret->kind == Type::Struct)
     complete(f->ret);
-  if (noCopy(f->ret))
-    copied(f->retTe->loc, f->ret);
   for (Param& p : f->params) {
     Type* t = resolve(p.te);
     if (t->kind == Type::Array) {
@@ -37,8 +35,6 @@ void Sema::signature(Func* f) {
       t = types.terr;
     }
     complete(t);
-    if (noCopy(t))
-      copied(p.te->loc, t);
     p.var = newVar(p.name, p.loc, t, p.mut, true);
   }
   Vec<Type*> pts;
@@ -515,7 +511,10 @@ Type* Sema::call(Expr* e, Type* ex) {
       continue;
     }
     Type* pt = f->params[i].var ? f->params[i].var->ty : types.terr;
-    same(e->args[i]->loc, value(e->args[i], pt), pt);
+    Type* at = value(e->args[i], pt);
+    same(e->args[i]->loc, at, pt);
+    if (noCopy(pt) && !bad(at) && !isMoveVal(e->args[i]))
+      copied(e->args[i]->loc, pt);
   }
   padDefaults(f, e->args);
   e->fn = f;
@@ -756,6 +755,8 @@ Type* Sema::expr(Expr* e, Type* ex) {
       break;
     }
     if (Var* v = name(e)) {
+      if (moveState(v) != 0)
+        errorAt(e->loc, "use of moved variable '%s'", S(v->name));
       v->read = true;
       t = v->ty;
     }
@@ -806,6 +807,31 @@ Type* Sema::expr(Expr* e, Type* ex) {
     t = types.ptr(at);
     break;
   }
+  case EK::Move: {
+    if (e->a->k != EK::Name || e->a->targs.n) {
+      errorAt(e->loc, "'move' requires a local variable");
+      expr(e->a, nullptr);
+      break;
+    }
+    Var* v = name(e->a);
+    if (!v)
+      break;
+    if (v->global) {
+      errorAt(e->loc, "cannot move global variable '%s'", S(v->name));
+    } else if (!v->mut) {
+      errorAt(e->loc, "cannot move const '%s'", S(v->name));
+      noteAt(v->loc, "'%s' declared here", S(v->name));
+    } else if (moveState(v) != 0) {
+      errorAt(e->loc, "use of moved variable '%s'", S(v->name));
+    } else {
+      v->read = true;
+      v->everMoved = true;
+      setMoveState(v, 1);
+    }
+    e->a->ty = v->ty;
+    t = v->ty;
+    break;
+  }
   case EK::Cast: {
     t = resolve(e->te);
     Type* from = value(e->a, nullptr);
@@ -833,7 +859,7 @@ Type* Sema::expr(Expr* e, Type* ex) {
       errorAt(e->loc, "expression never produces a value");
       t = types.terr;
     }
-    if (noCopy(t)) {
+    if (noCopy(t) && !isMoveVal(e)) {
       copied(e->loc, t);
       t = types.terr;
     }
@@ -958,6 +984,98 @@ Var* Sema::rootVar(Expr* l) {
          (l->a->ty->plain()->kind == Type::Array || l->a->ty->plain()->kind == Type::Struct))
     l = l->a;
   return l->k == EK::Name ? l->var : nullptr;
+}
+
+bool Sema::isMoveVal(Expr* e) {
+  if (!e)
+    return false;
+  switch (e->k) {
+  case EK::Move:
+  case EK::Ctor:
+  case EK::Call: return true;
+  case EK::Block: return e->st && isMoveVal(tailExpr(e->st));
+  case EK::If:
+    return e->st && e->st->else_ && (terminates(e->st->then_) || isMoveVal(tailExpr(e->st->then_))) &&
+           (terminates(e->st->else_) || isMoveVal(tailExpr(e->st->else_)));
+  case EK::Switch:
+    if (!e->st)
+      return false;
+    for (Case& c : e->st->cases)
+      if (!terminates(c.body) && !isMoveVal(tailExpr(c.body)))
+        return false;
+    return true;
+  default: return false;
+  }
+}
+
+Var* Sema::localAddr(Expr* e) {
+  if (!e)
+    return nullptr;
+  switch (e->k) {
+  case EK::AddrOf: {
+    Var* v = rootVar(e->a);
+    return v && !v->global ? v : nullptr;
+  }
+  case EK::Name: return e->var && !e->var->global ? e->var->localTarget : nullptr;
+  case EK::Cast:
+    if (e->ty && (e->ty->plain()->kind == Type::Ptr || e->ty->plain()->isInt()))
+      return localAddr(e->a);
+    return nullptr;
+  case EK::Binary:
+    if (e->ty && e->ty->plain()->kind == Type::Ptr) {
+      if (Var* v = localAddr(e->a))
+        return v;
+      return localAddr(e->b);
+    }
+    return nullptr;
+  case EK::StructLit:
+    for (Expr* a : e->args)
+      if (Var* v = localAddr(a))
+        return v;
+    return nullptr;
+  case EK::Ctor:
+    for (Expr* a : e->args)
+      if (Var* v = localAddr(a))
+        return v;
+    return nullptr;
+  case EK::Block: return e->st ? localAddr(tailExpr(e->st)) : nullptr;
+  case EK::If:
+    if (!e->st)
+      return nullptr;
+    if (Var* v = localAddr(tailExpr(e->st->then_)))
+      return v;
+    return e->st->else_ ? localAddr(tailExpr(e->st->else_)) : nullptr;
+  case EK::Switch:
+    if (!e->st)
+      return nullptr;
+    for (Case& c : e->st->cases)
+      if (Var* v = localAddr(tailExpr(c.body)))
+        return v;
+    return nullptr;
+  default: return nullptr;
+  }
+}
+
+int Sema::escapesThrough(Expr* l) {
+  if (!l)
+    return 0;
+  if (Var* rv = rootVar(l))
+    return rv->global ? 1 : 0;
+  Expr* p = l;
+  while (p)
+    if (p->k == EK::Deref)
+      p = p->a;
+    else if ((p->k == EK::Field || p->k == EK::Index) && p->a->ty)
+      p = p->a;
+    else
+      break;
+  if (p && p->k == EK::Name && p->var) {
+    if (p->var->param)
+      return 2;
+    if (p->var->global)
+      return 1;
+  }
+  return 0;
 }
 
 void Sema::assignable(Expr* l) {
@@ -1113,13 +1231,28 @@ Type* Sema::valueOf(Stmt* s, Type* ex) {
     }
     // an untyped literal branch takes the type of the other one
     Expr *te = tailExpr(s->then_), *ee = tailExpr(s->else_);
+    Vec<u8> before = saveMoved();
     Type *tt, *et;
     if (te && isContextual(te) && !(ee && isContextual(ee))) {
       et = valueOf(s->else_, ex);
+      Vec<u8> afterElse = saveMoved();
+      restoreMoved(before);
       tt = valueOf(s->then_, et ? et : ex);
+      bool td = terminates(s->then_), ed = terminates(s->else_);
+      if (td && !ed)
+        restoreMoved(afterElse);
+      else if (!td && !ed)
+        joinMoved(afterElse);
     } else {
       tt = valueOf(s->then_, ex);
+      Vec<u8> afterThen = saveMoved();
+      restoreMoved(before);
       et = valueOf(s->else_, tt ? tt : ex);
+      bool td = terminates(s->then_), ed = terminates(s->else_);
+      if (!td && ed)
+        restoreMoved(afterThen);
+      else if (!td && !ed)
+        joinMoved(afterThen);
     }
     t = tt ? tt : et;
     if (tt && et)
@@ -1142,7 +1275,7 @@ void Sema::let(Stmt* s, Type* typed) {
       same(s->e->loc, it, t);
     else
       t = it;
-    if (noCopy(t) && !bad(it) && s->e->k != EK::Ctor)
+    if (noCopy(t) && !bad(it) && !isMoveVal(s->e))
       copied(s->e->loc, t);
   } else {
     if (!s->ctor && !s->mut)
@@ -1153,6 +1286,8 @@ void Sema::let(Stmt* s, Type* typed) {
     }
   }
   s->var = newVar(s->name, s->loc, t, s->mut, false);
+  if (s->e)
+    s->var->localTarget = localAddr(s->e);
   // a const scalar of a constant initializer is a named constant, folded
   CVal c;
   cfail = false;
@@ -1225,9 +1360,22 @@ void Sema::stmt(Stmt* s) {
         last = lt;
       }
       Type* rt = value(s->e, last && !bad(last) ? last : nullptr);
-      for (u32 k = 0; k < s->list.n; k++)
+      Var* esc = localAddr(s->e);
+      for (u32 k = 0; k < s->list.n; k++) {
         if (s->list[k]->ty->kind != Type::Array)
           same(s->list[k]->loc, rt, s->list[k]->ty);
+        if (esc) {
+          int ek = escapesThrough(s->list[k]);
+          if (ek == 2)
+            errorAt(s->e->loc, "address of local variable '%s' escapes through assignment", S(esc->name));
+          else if (ek == 1 && fn->name != symMain)
+            warnAt(W_DANGLING, s->e->loc, "address of local variable '%s' stored in global", S(esc->name));
+        }
+        if (s->list[k]->k == EK::Name && s->list[k]->var && !s->list[k]->var->global) {
+          setMoveState(s->list[k]->var, 0);
+          s->list[k]->var->localTarget = esc;
+        }
+      }
       break;
     } else if (s->list.n) {
       Type* rt = results(s->e, s->list.n);
@@ -1239,20 +1387,27 @@ void Sema::stmt(Stmt* s) {
         assignable(l);
         if (rt)
           same(l->loc, rt->params[k], lt);
+        if (l->k == EK::Name && l->var && !l->var->global) {
+          setMoveState(l->var, 0);
+          l->var->localTarget = nullptr;
+        }
       }
       break;
     } else {
       Type* lt = lvalue(s->lhs);
       assignable(s->lhs);
-      if (s->op != T_EOF)
-        if (Var* v = rootVar(s->lhs))
-          v->read = true;
+      if (s->op != T_EOF || s->lhs->k != EK::Name) {
+        if (Var* v = rootVar(s->lhs)) {
+          if (moveState(v) != 0)
+            errorAt(s->lhs->loc, "use of moved variable '%s'", S(v->name));
+          if (s->op != T_EOF)
+            v->read = true;
+        }
+      }
       if (lt->kind == Type::Array) {
         errorAt(s->lhs->loc, "cannot assign whole arrays");
         lt = types.terr;
       }
-      if (noCopy(lt))
-        copied(s->lhs->loc, lt);
       bool rot = s->op == T_ROTL || s->op == T_ROTR;
       if (s->op == T_SHL || s->op == T_SHR || rot) {
         Type* rt = value(s->e, nullptr);
@@ -1261,12 +1416,27 @@ void Sema::stmt(Stmt* s) {
         if (!rot)
           checkShift(s->e, lt);
       } else {
-        same(s->e->loc, value(s->e, bad(lt) ? nullptr : lt), lt);
+        Type* rt = value(s->e, bad(lt) ? nullptr : lt);
+        same(s->e->loc, rt, lt);
+        if (noCopy(lt) && !bad(rt) && !isMoveVal(s->e))
+          copied(s->e->loc, lt);
         bool fop = s->op == T_PLUS || s->op == T_MINUS || s->op == T_STAR || s->op == T_SLASH;
         if (s->op != T_EOF && !bad(lt) && !lt->isArith() && !(lt->isFloat() && fop) && !(isFlags(lt) && bitOp(s->op)))
           errorAt(s->loc, "compound assignment '%s=' on '%s'", tokName(s->op), typeName(lt));
         if (lt->isInt())
           checkDivisor(s->op, s->e);
+      }
+      Var* esc = localAddr(s->e);
+      if (esc) {
+        int ek = escapesThrough(s->lhs);
+        if (ek == 2)
+          errorAt(s->e->loc, "address of local variable '%s' escapes through assignment", S(esc->name));
+        else if (ek == 1 && fn->name != symMain)
+          warnAt(W_DANGLING, s->e->loc, "address of local variable '%s' stored in global", S(esc->name));
+      }
+      if (s->lhs->k == EK::Name && s->op == T_EOF && s->lhs->var && !s->lhs->var->global) {
+        setMoveState(s->lhs->var, 0);
+        s->lhs->var->localTarget = esc;
       }
       break;
     }
@@ -1279,16 +1449,34 @@ void Sema::stmt(Stmt* s) {
       warnAt(W_UNUSED_VALUE, s->e->loc, "expression result unused");
     }
     break;
-  case SK::If:
+  case SK::If: {
     cond(s->e);
+    Vec<u8> before = saveMoved();
     stmt(s->then_);
-    if (s->else_)
+    bool td = terminates(s->then_);
+    if (s->else_) {
+      Vec<u8> afterThen = saveMoved();
+      restoreMoved(before);
       stmt(s->else_);
+      bool ed = terminates(s->else_);
+      if (!td && ed)
+        restoreMoved(afterThen);
+      else if (!td && !ed)
+        joinMoved(afterThen);
+    } else if (td) {
+      restoreMoved(before);
+    } else {
+      joinMoved(before);
+    }
     break;
-  case SK::While:
+  }
+  case SK::While: {
     cond(s->e);
+    Vec<u8> before = saveMoved();
     loopBody(s, s->then_);
+    joinMoved(before);
     break;
+  }
   case SK::Inline: loopBody(s, nullptr); break;
   case SK::Switch: switchStmt(s); break;
   case SK::TypeSwitch: typeSwitch(s); break;
@@ -1304,8 +1492,11 @@ void Sema::stmt(Stmt* s) {
           expr(x, nullptr);
         break;
       }
-      for (u32 k = 0; k < s->list.n; k++)
+      for (u32 k = 0; k < s->list.n; k++) {
         same(s->list[k]->loc, value(s->list[k], fn->ret->params[k]), fn->ret->params[k]);
+        if (Var* lv = localAddr(s->list[k]))
+          errorAt(s->list[k]->loc, "address of local variable '%s' escapes function", S(lv->name));
+      }
     } else if (fn->ret->kind == Type::Void) {
       if (s->e) {
         errorAt(s->e->loc, "'%s' does not return a value", S(fn->name));
@@ -1317,7 +1508,12 @@ void Sema::stmt(Stmt* s) {
       // the results of a call of the same ones pass on
       if (isMulti(fn->ret) && s->e->k == EK::Call)
         s->e->multiOk = true;
-      same(s->e->loc, value(s->e, fn->ret), fn->ret);
+      Type* rt = value(s->e, fn->ret);
+      same(s->e->loc, rt, fn->ret);
+      if (noCopy(fn->ret) && !bad(rt) && !isMoveVal(s->e))
+        copied(s->e->loc, fn->ret);
+      if (Var* lv = localAddr(s->e))
+        errorAt(s->e->loc, "address of local variable '%s' escapes function", S(lv->name));
     }
     break;
   case SK::Break:

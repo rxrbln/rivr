@@ -1,0 +1,40 @@
+// flags: --error-limit 0
+// error: use of moved variable 'a'
+// error: use of moved variable 'b'
+// error: cannot move global variable 'g'
+// error: cannot move const 'c'
+// error: 'move' requires a local variable
+// error: use of moved variable 'd'
+
+struct Box {
+    i64 x;
+    Box(i64 v) {
+        x = v;
+    }
+    ~Box() {}
+}
+
+i64 g = 1;
+
+fn take(Box b) {}
+
+fn main() {
+    Box a(1);
+    take(move a);
+    i64 v = a.x;
+
+    Box b(2);
+    if (v > 0)
+        take(move b);
+    take(move b);
+
+    i64 x = move g;
+    const i64 c = 3;
+    i64 y = move c;
+    i64 z = move (x + y);
+
+    i64 d = 4;
+    i64 e = move d;
+    i64 f = d + e + z;
+    f;
+}

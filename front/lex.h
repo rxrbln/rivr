@@ -87,6 +87,7 @@ enum Tok : u16 {
   T_VIRTUAL,
   T_IMPORT,
   T_THROW,
+  T_MOVE,
   T_ELLIPSIS,
   T_DOTDOT,
   T_COUNT

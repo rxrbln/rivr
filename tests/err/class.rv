@@ -1,16 +1,15 @@
 // flags: --error-limit 0
 // error: 'v' is a field and a member function of 'Twice'
-// error: 'File' has a destructor and cannot be copied, pass a pointer
-// error: 'File' has a destructor and cannot be copied, pass a pointer
-// error: 'File' has a destructor and cannot be copied, pass a pointer
 // error: duplicate constructor of 'Twice'
 // error: duplicate member function 'g'
 // error: globals of 'File', which has a constructor or destructor, are not supported yet
 // error: field 'fd' used in the static member function 'make'
+// error: 'File' has a destructor and cannot be copied, use 'move' or pass a pointer
+// error: 'File' has a destructor and cannot be copied, use 'move' or pass a pointer
 // error: field 'fd' of 'File' is private
 // error: member function 'hidden' of 'File' is private
-// error: 'File' has a destructor and cannot be copied, pass a pointer
-// error: 'File' has a destructor and cannot be copied, pass a pointer
+// error: 'File' has a destructor and cannot be copied, use 'move' or pass a pointer
+// error: 'File' has a destructor and cannot be copied, use 'move' or pass a pointer
 // error: 'File' has no constructor with 0 arguments
 // error: 'File' has no constructor with 2 arguments
 // error: 'Plain' has no constructor
@@ -18,8 +17,8 @@
 // error: destructor 'Locked' of 'Locked' is private
 // error: arrays of 'File', which has a constructor or destructor, are not supported yet
 // error: member function 'get' of 'File' is called, not used as a value
-// error: 'File' has a destructor and cannot be copied, pass a pointer
-// error: 'File' has a destructor and cannot be copied, pass a pointer
+// error: 'File' has a destructor and cannot be copied, use 'move' or pass a pointer
+// error: 'File' has a destructor and cannot be copied, use 'move' or pass a pointer
 // error: 'File' has no constructor with 2 arguments
 // error: 'Plain' has no constructor
 // error: constructor 'Locked' of 'Locked' is private

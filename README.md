@@ -8097,7 +8097,12 @@ fn isize main() {
     work on free functions, member/virtual/static functions, constructors and
     generics as a call-site overlay. Chained assignments (`a = b = c = val;`)
     evaluate the right-hand side once and assign right-to-left across targets
-    of the same type.
+    of the same type. Destructive move (`move x`) transfers ownership of
+    locals (including structs with destructors, across declarations,
+    assignments, calls, returns and `if` expressions) with compile-time
+    use-after-move checking and SSA drop flags (zero overhead for
+    unconditional moves); returning or storing the address of a local variable
+    into a global or out-parameter is rejected at compile time.
 - **Regular expressions** (`std.regex`, `lib/std/regex.rv`, on
   `std.string`; added by the programs that use it, a first engine for
   drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the

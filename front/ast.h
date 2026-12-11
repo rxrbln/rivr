@@ -139,6 +139,7 @@ enum class EK : u8 { Int,
                      Ctor,
                      SizeOf,
                      Addr,
+                     Move,
                      Null };
 
 struct Expr {
@@ -313,9 +314,11 @@ struct Var {
   bool mut = false;
   bool mem = false;  // lives in a stack slot (array or address taken)
   bool param = false;
-  bool read = false;     // value used
-  bool written = false;  // assigned after its declaration
-  bool global = false;   // a module variable, id is its IR global after lowering
+  bool read = false;           // value used
+  bool written = false;        // assigned after its declaration
+  bool everMoved = false;      // moved out at least once (needs SSA drop flag if it has a dtor)
+  Var* localTarget = nullptr;  // local variable whose stack address this variable currently holds
+  bool global = false;         // a module variable, id is its IR global after lowering
   u32 id = 0;
   Expr* value = nullptr;  // a const scalar global: its literal, used in place of loads
   Stmt* decl = nullptr;   // a global's declaration, checked on first use

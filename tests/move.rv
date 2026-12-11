@@ -1,0 +1,139 @@
+// expect: 0
+import std;
+import std.vector;
+
+i64 live = 0, dropped = 0, drop_sum = 0;
+
+struct Handle {
+    i64 id;
+
+    Handle(i64 x) {
+        id = x;
+        live += 1;
+    }
+
+    ~Handle() {
+        live -= 1;
+        dropped += 1;
+        drop_sum += id;
+    }
+}
+
+fn Handle make_handle(i64 x) {
+    Handle h(x);
+    move h
+}
+
+fn Handle make_handle_ret(i64 x) {
+    Handle h(x);
+    return move h;
+}
+
+fn i64 consume(Handle h) {
+    h.id * 2
+}
+
+fn Handle passthrough(Handle h) {
+    return move h;
+}
+
+fn Vec<i64> make_vec() {
+    Vec<i64> v;
+    v.push(10);
+    v.push(20);
+    v.push(30);
+    move v
+}
+
+fn i64 early_move(bool cond) {
+    Handle h(7);
+    if (cond)
+        return consume(move h);
+    h.id
+}
+
+fn i64 cond_move(bool cond) {
+    Handle h(11);
+    i64 r = 0;
+    if (cond)
+        r = consume(move h);
+    r
+}
+
+fn isize main() {
+    // 1. Move into another local: dtor runs once
+    {
+        Handle a(1);
+        Handle b = move a;
+        if (live != 1 || dropped != 0 || b.id != 1)
+            return 1;
+    }
+    if (live != 0 || dropped != 1 || drop_sum != 1)
+        return 2;
+
+    // 2. Return by value (tail move and explicit return move) + passthrough
+    {
+        Handle a = make_handle(2);
+        Handle b = passthrough(make_handle_ret(3));
+        if (live != 2 || a.id != 2 || b.id != 3)
+            return 3;
+    }
+    if (live != 0 || dropped != 3 || drop_sum != 6)
+        return 4;
+
+    // 3. Pass by value (move and rvalue ctor)
+    i64 c1 = consume(Handle(4));
+    if (c1 != 8 || live != 0 || dropped != 4 || drop_sum != 10)
+        return 5;
+
+    // 4. Discarded rvalue call destroys temporary
+    make_handle(5);
+    if (live != 0 || dropped != 5 || drop_sum != 15)
+        return 6;
+
+    // 5. Move-assign over live object (destroys old value first) and over moved-out object
+    {
+        Handle a(6);
+        Handle b(8);
+        a = move b;
+        if (live != 1 || dropped != 6 || drop_sum != 21 || a.id != 6 + 2)
+            return 7;
+        // reassign b after move-out (does not double-destroy old b)
+        b = Handle(9);
+        if (live != 2 || dropped != 6 || b.id != 9)
+            return 8;
+    }
+    if (live != 0 || dropped != 8 || drop_sum != 38)
+        return 9;
+
+    // 6. Early diverging branch move vs fallthrough use
+    if (early_move(true) != 14 || early_move(false) != 7 || live != 0 || dropped != 10)
+        return 10;
+
+    // 7. Conditional move (SSA drop flag: dtor runs only when not moved)
+    if (cond_move(true) != 22 || live != 0 || dropped != 11)
+        return 11;
+    if (cond_move(false) != 0 || live != 0 || dropped != 12)
+        return 12;
+
+    // 8. Conditional expression move
+    {
+        Handle a(13);
+        Handle b(17);
+        Handle c = if (true) move a else move b;
+        if (c.id != 13 || live != 2)
+            return 13;
+    }
+    if (live != 0 || dropped != 14)
+        return 14;
+
+    // 9. Returning and moving std.vector Vec<i64>
+    {
+        Vec<i64> v = make_vec();
+        Vec<i64> w = move v;
+        if (w.len() != 3 || *w.at(0) != 10 || *w.at(2) != 30)
+            return 15;
+    }
+
+    0
+}

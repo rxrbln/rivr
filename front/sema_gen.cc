@@ -264,6 +264,8 @@ Type* Sema::resolvedCall(Expr* e, u32 from) {
     Type* pt = f->params[k].var ? f->params[k].var->ty : types.terr;
     Type* at = e->args[k]->ty ? e->args[k]->ty->plain() : value(e->args[k], pt);
     same(e->args[k]->loc, at, pt);
+    if (noCopy(pt) && !bad(at) && !isMoveVal(e->args[k]))
+      copied(e->args[k]->loc, pt);
   }
   padDefaults(f, e->args);
   return f->ret;

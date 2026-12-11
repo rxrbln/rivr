@@ -1554,12 +1554,30 @@ void Sema::run() {
     depth = f->depth;
     u32 mark = errorCount();
     scope.clear();
-    for (Param& p : f->params)
+    moved.clear();
+    for (Param& p : f->params) {
       scope.push(ScopeEnt{p.name, p.var});
+      if (p.var && noCopy(p.var->ty)) {
+        p.var->read = true;
+        StructDecl* d = p.var->ty->plain()->sd;
+        if (d && d->dtor) {
+          if (!access(d, d->dtor->mpub))
+            denied(p.loc, d, "destructor", d->name);
+          d->dtor->used = true;
+        }
+      }
+    }
     // the value ending the body of a function with a result is returned
     if (f->ret->kind != Type::Void && f->body->tail) {
-      if (Type* t = valueOf(f->body, f->ret))
+      if (Type* t = valueOf(f->body, f->ret)) {
         same(tailLoc(f->body), t, f->ret);
+        Expr* te = tailExpr(f->body);
+        if (te && noCopy(f->ret) && !bad(t) && !isMoveVal(te))
+          copied(te->loc, f->ret);
+        if (te)
+          if (Var* lv = localAddr(te))
+            errorAt(te->loc, "address of local variable '%s' escapes function", S(lv->name));
+      }
     } else {
       stmt(f->body);
     }

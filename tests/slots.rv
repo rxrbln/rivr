@@ -1,3 +1,4 @@
+// flags: -Wno-dangling
 // stack slot coloring: slots whose lifetimes do not overlap share memory;
 // values in slots whose addresses escape stay right across nested scopes,
 // loops with break and continue, inlined calls and temporaries
