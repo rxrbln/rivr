@@ -3418,6 +3418,62 @@ struct Sel : ISel {
       }
       break;
     }
+    // BMI1 TZCNT: 8 and 16 bits set bit n so ctz(0) yields n
+    case ::Op::Ctz: {
+      u32 n = (u32)i->imm, x = reg(a);
+      MInst m = mRR(TZCNT, v(i), x);
+      m.aux = n <= 32;
+      if (n < 32) {
+        u32 t = newV();
+        put(mMV(t, x));
+        MInst o = m2i(ORI, t, 1ll << n);
+        o.aux = 1;
+        put(o);
+        m.r[1] = t;
+      }
+      put(m);
+      break;
+    }
+    // SSE4.2 / POPCNT: 8 and 16 bits zero-extended before popcnt r32
+    case ::Op::Popcnt: {
+      u32 n = (u32)i->imm, x = reg(a);
+      MInst m = mRR(POPCNT, v(i), x);
+      m.aux = n <= 32;
+      if (n < 32) {
+        m.r[1] = newV();
+        put(mRR(n == 8 ? MOVZX8R : MOVZX16R, m.r[1], x));
+      }
+      put(m);
+      break;
+    }
+    // PCLMULQDQ: 32-bit zero-extended via movd, 64-bit via movq; high half via pshufd 0x4e or shr 32
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);
+      u32 xa = newV(RC_FP), xb = newV(RC_FP);
+      MInst ma = mRR(MOVQ_XG, xa, ra), mb = mRR(MOVQ_XG, xb, rb);
+      ma.aux = mb.aux = n == 64 ? X_W : 0;
+      put(ma);
+      put(mb);
+      MInst mul = m2(PCLMULQDQ, xa, xb);
+      mul.imm = 0;
+      put(mul);
+      if (i->op == ::Op::ClmulH && n == 64) {
+        u32 hi = newV(RC_FP);
+        put(mRRi(PSHUFD, hi, xa, 0x4e));
+        put(mRR(MOVQ_XF, v(i), hi));
+      } else {
+        MInst mv = mRR(MOVQ_XF, v(i), xa);
+        if (i->op == ::Op::Clmul && n == 32)
+          mv.imm = 1;
+        put(mv);
+        if (i->op == ::Op::ClmulH) {
+          MInst s = m2i(SHRI, v(i), 32);
+          put(s);
+        }
+      }
+      break;
+    }
     case ::Op::Crc32: {
       u32 ra = reg(a), rb = reg(b);
       put(mMV(v(i), ra));

@@ -77,9 +77,11 @@ enum Ext32 : u32 { EXT_SSE = 1u << 7,
 const u32 EXT_SSE3 = 1u << 15;
 // F16C half precision conversions (with AVX: Ivy Bridge, Bulldozer)
 const u32 EXT_F16C = 1u << 10;
-// scalar extensions beside the vector units: BMI1, BMI2 and LZCNT (ABM)
-const u32 EXT_BMI = 1u << 11, EXT_BMI2 = 1u << 12, EXT_LZCNT = 1u << 13, EXT_SCALAR = EXT_BMI | EXT_BMI2 | EXT_LZCNT;
+// scalar extensions beside the vector units: BMI1, BMI2, LZCNT (ABM), POPCNT
+const u32 EXT_BMI = 1u << 11, EXT_BMI2 = 1u << 12, EXT_LZCNT = 1u << 13, EXT_POPCNT = 1u << 17;
+const u32 EXT_SCALAR = EXT_BMI | EXT_BMI2 | EXT_LZCNT | EXT_POPCNT;
 const u32 EXT_SSE42 = 1u << 16;
+const u32 EXT_PCLMUL = 1u << 18;
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
@@ -369,7 +371,10 @@ enum Op : u16 {
   SARX,
   RORX,
   LZCNT,
-  CRC32,  // SSE4.2: d, d, s; aux = byte width (1, 2, 4, 8)
+  TZCNT,      // BMI1: d, s; aux = 1 for 32 bits
+  POPCNT,     // SSE4.2/POPCNT: d, s; aux = 1 for 32 bits
+  PCLMULQDQ,  // PCLMULQDQ: d, d, s, imm8
+  CRC32,      // SSE4.2: d, d, s; aux = byte width (1, 2, 4, 8)
   INC,
   DEC,  // d, d: d + 1, d - 1 (CF kept), aux = 1 for 32 bits
   // base, disp; MF_DATA: disp: aux the ModRM reg field, 8 + it for 0F 0D

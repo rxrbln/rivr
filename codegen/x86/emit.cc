@@ -267,6 +267,9 @@ static const char* names[] = {
     "sarx",
     "rorx",
     "lzcnt",
+    "tzcnt",
+    "popcnt",
+    "pclmulqdq",
     "crc32",
     "inc",
     "dec",
@@ -547,6 +550,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case BLSMSK:
   case BLSI:
   case LZCNT:
+  case TZCNT:
+  case POPCNT:
   case INC:
   case DEC:
     s.cls = OC_ALU;
@@ -695,7 +700,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PMULLD:
   case PMULUDQ:
   case PMADDWD:
-  case PSADBW: s.cls = OC_VMUL; break;
+  case PSADBW:
+  case PCLMULQDQ: s.cls = OC_VMUL; break;
   case FAND:
   case FANDN:
   case FOR:
@@ -1060,17 +1066,37 @@ bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
 // AVX2 (256 bits, broadcasts), MMX (64 bits in mm registers) and 3DNow!
 // (MMX with f32 pairs, no division)
 bool X86::enableExt(std::string_view name) {
-  // BMI1 (andn, blsr, blsi, blsmsk), BMI2 (bzhi, shlx, shrx, sarx, rorx)
-  // and LZCNT (ABM) beside the vector units, all three in "all"
-  u32 sc = name == "bmi" ? EXT_BMI : name == "bmi2" ? EXT_BMI2
-                                 : name == "lzcnt"  ? EXT_LZCNT
-                                 : name == "all"    ? EXT_SCALAR
-                                                    : 0;
+  // BMI1 (andn, blsr, blsi, blsmsk, tzcnt), BMI2 (bzhi, shlx, shrx, sarx, rorx),
+  // LZCNT (ABM), POPCNT and PCLMULQDQ beside the vector units, all in "all"
+  u32 sc = (name == "bmi" || name == "bmi1") ? EXT_BMI
+           : name == "bmi2"                  ? EXT_BMI2
+           : name == "lzcnt"                 ? EXT_LZCNT
+           : name == "popcnt"                ? EXT_POPCNT
+           : (!m32 && name == "pclmul")      ? EXT_PCLMUL
+           : name == "all"                   ? (EXT_SCALAR | (!m32 ? EXT_PCLMUL : 0u))
+                                             : 0;
   ext |= sc;
-  if (sc && name != "all")
+  auto syncFeatures = [&] {
+    if (ext & EXT_BMI)
+      features |= FT_CTZ;
+    else
+      features &= ~FT_CTZ;
+    if (ext & (EXT_POPCNT | EXT_SSE42))
+      features |= FT_POPCNT;
+    else
+      features &= ~FT_POPCNT;
+    if (!m32 && (ext & EXT_PCLMUL))
+      features |= FT_CLMUL;
+    else
+      features &= ~FT_CLMUL;
+  };
+  if (sc && name != "all") {
+    syncFeatures();
     return true;
+  }
   prefetch |= name == "all" || name == "prefetch";
   bool ok = name == "prefetch" || (m32 ? enableExt32(name) : enableExt64(name));
+  syncFeatures();
   // the -O3 prefetching: SSE's prefetcht0 (x86-64's baseline), 3DNow!'s
   // prefetch and prefetchw
   if (prefetch && (!m32 || (ext & (EXT_SSE | EXT_3DNOW))))
@@ -1105,7 +1131,7 @@ bool X86::enableExt64(std::string_view name) {
   }
   if (name == "ssse3" || name == "sse4.1" || name == "sse4.2" || name == "avx") {
     // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
-    ext = (ext & (EXT_SCALAR | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "sse4.2" || name == "avx" ? (u32)EXT_SSE42 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
+    ext = (ext & (EXT_SCALAR | EXT_PCLMUL | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "sse4.2" || name == "avx" ? (u32)EXT_SSE42 : 0u) | (name == "avx" ? (u32)(EXT_AVX | EXT_PCLMUL) : 0u);
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] |= VC_ABS;
     if (ext & EXT_SSE41) {
@@ -1123,7 +1149,7 @@ bool X86::enableExt64(std::string_view name) {
   // shift, lane compares into k2
   if (name == "all" || name == "avx512") {
     features |= FT_FMA | FT_FROUND | FT_CRC32C;
-    ext = (ext & EXT_SCALAR) | EXT_AVX512 | EXT_SSE42;
+    ext = (ext & EXT_SCALAR) | EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL;
     vec.bytes = 64;
     vec.partial = true;
     vec.slp = true;
@@ -1138,7 +1164,7 @@ bool X86::enableExt64(std::string_view name) {
   if (name == "avx2") {
     // FMA3 came with AVX2 (Haswell, Excavator)
     features |= FT_FMA | FT_FROUND | FT_CRC32C;
-    ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE42 | EXT_SSE41 | EXT_SSSE3;
+    ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE42 | EXT_SSE41 | EXT_SSSE3 | EXT_BMI | EXT_PCLMUL;
     vec.bytes = 32;
     vec.regs = 16;
     for (u32 k = 0; k < 3; k++)
@@ -1149,8 +1175,8 @@ bool X86::enableExt64(std::string_view name) {
     return true;
   }
   if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
-    ext = (ext & EXT_SCALAR) | (name == "mmx" ? EXT_MMX : name == "3dnow" ? EXT_3DNOW
-                                                                          : EXT_3DNOW | EXT_3DNOWEXT);
+    ext = (ext & (EXT_SCALAR | EXT_PCLMUL)) | (name == "mmx" ? EXT_MMX : name == "3dnow" ? EXT_3DNOW
+                                                                                         : EXT_3DNOW | EXT_3DNOWEXT);
     features &= ~(FT_FROUND | FT_CRC32C);
     vec.bytes = 8;
     vec.regs = 8;
@@ -2072,7 +2098,7 @@ struct X64Emitter : Emitter {
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) ||
          ((m.op >= FADD && m.op <= FXOR) && (!vexAll || (m.op >= FAND && m.op <= FXOR))) ||
          (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD)) && !(m.aux & (X_VEX | X_EVEX))) ||
-         m.op == CMOVCC || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
+         m.op == CMOVCC || m.op == PCLMULQDQ || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
          (m.op >= BTS && m.op <= BTCI)) &&
         r0 != r1)
       fatal("internal: two-address operands differ");
@@ -2734,8 +2760,15 @@ struct X64Emitter : Emitter {
       vexg(3, 3, !m.aux, 0xF0, r0, 0, r1);
       b8((u32)m.imm);
       break;
-    // F3 0F BD /r
+    // F3 0F BD /r (lzcnt), F3 0F BC /r (tzcnt), F3 0F B8 /r (popcnt)
     case LZCNT: rr(0xF3, !m.aux, {0x0F, 0xBD}, r0, r1); break;
+    case TZCNT: rr(0xF3, !m.aux, {0x0F, 0xBC}, r0, r1); break;
+    case POPCNT: rr(0xF3, !m.aux, {0x0F, 0xB8}, r0, r1); break;
+    // 66 0F 3A 44 /r ib (or VEX.128.66.0F3A.WIG 44 /r ib under vexAll)
+    case PCLMULQDQ:
+      vx(m, 0x66, 3, 0x44, r0, r1, r2, false);
+      b8((u32)m.imm);
+      break;
     // SSE4.2 CRC32 (Intel SDM vol. 2A): F2 [REX] 0F 38 F0/F1 /r
     case CRC32:
       if (m.aux == 1)

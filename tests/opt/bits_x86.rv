@@ -1,0 +1,91 @@
+// exit: 0
+// x86-64 with x86-64-v3 (SSE4.2/POPCNT, BMI1/TZCNT, PCLMULQDQ):
+// popcnt for popcount (8/16/32/64-bit), tzcnt for ctz (8/16/32/64-bit),
+// pclmulqdq for clmul and clmulh (32/64-bit)
+// ir-target: x86-64
+// ir-flags: --cpu x86-64-v3
+// asm-count: 4 popcnt	r
+// asm-count: 4 tzcnt	r
+// asm-count: 4 pclmulqdq	xmm
+
+pub fn u64 pop64(u64 x) {
+    popcount(x)
+}
+
+pub fn u32 pop32(u32 x) {
+    popcount(x)
+}
+
+pub fn u16 pop16(u16 x) {
+    popcount(x)
+}
+
+pub fn u8 pop8(u8 x) {
+    popcount(x)
+}
+
+pub fn u64 ctz64(u64 x) {
+    ctz(x)
+}
+
+pub fn u32 ctz32(u32 x) {
+    ctz(x)
+}
+
+pub fn u16 ctz16(u16 x) {
+    ctz(x)
+}
+
+pub fn u8 ctz8(u8 x) {
+    ctz(x)
+}
+
+pub fn u64 cm64(u64 a, u64 b) {
+    clmul(a, b)
+}
+
+pub fn u64 cmh64(u64 a, u64 b) {
+    clmulh(a, b)
+}
+
+pub fn u32 cm32(u32 a, u32 b) {
+    clmul(a, b)
+}
+
+pub fn u32 cmh32(u32 a, u32 b) {
+    clmulh(a, b)
+}
+
+fn u64 id(u64 x) return x;
+
+fn isize main() {
+    u64 z = id(0);
+    if (pop64(z) != 0 || pop64(id(0xf0f0_0f0f_aaaa_5555)) != 32)
+        return 1;
+    if (pop32(z as u32) != 0 || pop32(id(0x1234_5678) as u32) != 13)
+        return 2;
+    if (pop16(z as u16) != 0 || pop16(id(0xffff_0007) as u16) != 3)
+        return 3;
+    if (pop8(z as u8) != 0 || pop8(id(0xffff_ff81) as u8) != 2)
+        return 4;
+
+    if (ctz64(z) != 64 || ctz64(id(1) << 63) != 63 || ctz64(id(0x1800)) != 11)
+        return 5;
+    if (ctz32(z as u32) != 32 || ctz32(id(0x1_0000_0000) as u32) != 32 ||
+            ctz32(id(0x8000) as u32) != 15)
+        return 6;
+    if (ctz16(z as u16) != 16 || ctz16(id(0x1_0000) as u16) != 16 || ctz16(id(0x4000) as u16) != 14)
+        return 7;
+    if (ctz8(z as u8) != 8 || ctz8(id(0xff00) as u8) != 8 || ctz8(id(0x40) as u8) != 6)
+        return 8;
+
+    if (cm64(id(0x8000_0000_0000_0001), id(0x8000_0000_0000_0001)) != 1)
+        return 9;
+    if (cmh64(id(0x8000_0000_0000_0001), id(0x8000_0000_0000_0001)) != 0x4000_0000_0000_0000)
+        return 10;
+    if (cm32(id(0x8000_0001) as u32, id(0x8000_0001) as u32) != 1)
+        return 11;
+    if (cmh32(id(0x8000_0001) as u32, id(0x8000_0001) as u32) != 0x4000_0000)
+        return 12;
+    0
+}

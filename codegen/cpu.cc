@@ -1018,8 +1018,8 @@ static const CpuModel models[] = {
     {"bulldozer", "i386", "cmov,sse2,sse3,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"bulldozer", "x86-64 x86-64-macos", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"x86-64-v2", "x86-64 x86-64-macos", "sse4.2", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
-    {"x86-64-v3", "x86-64 x86-64-macos", "avx2,f16c,bmi,bmi2,lzcnt", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
-    {"x86-64-v4", "x86-64 x86-64-macos", "avx512,bmi,bmi2,lzcnt", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"x86-64-v3", "x86-64 x86-64-macos", "avx2,f16c,bmi,bmi2,lzcnt,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"x86-64-v4", "x86-64 x86-64-macos", "avx512,bmi,bmi2,lzcnt,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
     // POWER4 and 970 fetch aligned 8-word blocks (970FX User's Manual 1.7, 6.1 and
