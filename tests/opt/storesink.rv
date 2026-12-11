@@ -1,0 +1,91 @@
+// exit: 0
+// loop store sinking: a global updated on a skip path and after a call
+// flushes before the call and on loop exits, removing the skip-path store;
+// a call whose write is not overwritten afterwards keeps its effect.
+// ir-count: 2 = callind
+// ir-count: 46 store64
+struct Node {
+    *Node next;
+    i64 val, kind;
+}
+
+*Node cur;
+i64 seen, keep, last;
+
+fn *Node step(*Node n) {
+    seen += cur.val;
+    cur = null;
+    n.next
+}
+
+fn i64 bump(i64 d) {
+    keep += d;
+    0
+}
+
+pub fn i64 sched(*Node head, fn *Node(*Node) cb) {
+    cur = head;
+    while cur != null {
+        if (cur.kind == 1)
+            cur = cb(cur);
+        else if (cur.kind == 2)
+            cur = cur.next;
+        else
+            return seen;
+    }
+    seen
+}
+
+pub fn i64 kept(*Node head, fn i64(i64) cb) {
+    keep = 10;
+    *Node p = head;
+    while p != null {
+        if (p.kind == 1)
+            cb(p.val);
+        else
+            keep += 1;
+        p = p.next;
+    }
+    keep
+}
+
+pub fn i64 condStore(*Node head) {
+    last = 7;
+    *Node p = head;
+    while p != null {
+        if (p.kind == 1)
+            last = p.val;
+        p = p.next;
+    }
+    last
+}
+
+fn isize main() {
+    [5]Node ns;
+    ns[0] = { .next = &ns[1], .val = 3, .kind = 2 };
+    ns[1] = { .next = &ns[2], .val = 5, .kind = 1 };
+    ns[2] = { .next = &ns[3], .val = 11, .kind = 2 };
+    ns[3] = { .next = &ns[4], .val = 17, .kind = 1 };
+    ns[4] = { .next = null, .val = 23, .kind = 2 };
+
+    i64 bad = 0;
+    seen = 0;
+    bad += if (sched(&ns[0], step) == 22 && cur == null) 0 else 1;
+
+    // early exit must flush cur to the stopping node
+    ns[2].kind = 9;
+    seen = 0;
+    bad += if (sched(&ns[0], step) == 5 && cur == &ns[2]) 0 else 2;
+    ns[2].kind = 2;
+
+    // callee write to keep must not be lost
+    bad += if (kept(&ns[0], bump) == 10 + 1 + 5 + 1 + 17 + 1) 0 else 4;
+
+    // conditional store with no calls: updated and untouched cases
+    bad += if (condStore(&ns[0]) == 17) 0 else 8;
+    ns[1].kind = 2;
+    ns[3].kind = 2;
+    bad += if (condStore(&ns[0]) == 7) 0 else 16;
+
+    bad as isize
+}

@@ -2391,7 +2391,7 @@ bool Opt::affine(const Loop& L, Inst* x, Inst*& a, Inst*& s, bool emit, Block* G
 
 // the loads of X in blocks bs become the value reaching them, its stores
 // define it: loaded at the end of pre, stored on every edge leaving bs
-void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc) {
+void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, const Vec<u8>* flush) {
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
   Vec<u8> in;
@@ -2436,18 +2436,32 @@ void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u
     // a phi the repair inserts here shifts the instructions
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* i = b->insts[k];
-      if (!at(i))
+      if (i->dead || i->op == Op::DbgValue)
         continue;
-      if (i->op == Op::Store) {
-        cur = i->args[1];
-        kill(i);
+      if (at(i)) {
+        if (i->op == Op::Store) {
+          cur = i->args[1];
+          kill(i);
+          continue;
+        }
+        Inst* v = cur ? cur : r.atEntry(b);
+        k = indexOf(b, i);
+        if (i->size * 8u >= M.wordBits || isFloatTy(ty))
+          replace(i, v);
+        else
+          toExt(i, v);
         continue;
       }
-      Inst* v = cur ? cur : r.atEntry(b);
-      if (i->size * 8u >= M.wordBits || isFloatTy(ty))
-        replace(i, v);
-      else
-        toExt(i, v);
+      if (flush && i->id < flush->n && (*flush)[i->id]) {
+        Inst* v = cur ? cur : r.atEntry(b);
+        u32 p = indexOf(b, i);
+        Inst* st = insertAt(b, p, Op::Store, IT_VOID, i->loc);
+        st->size = (u8)sz;
+        st->tc = tc;
+        addArg(st, A);
+        addArg(st, v);
+        k = p + 1;
+      }
     }
   }
 }
@@ -2929,6 +2943,143 @@ bool Opt::promoteLoops() {
       continue;
     any = changed = true;
     fresh = false;
+  }
+  return any;
+}
+
+// Loop store sinking: for an invariant writable global or slot address X
+// accessed in one size and value type in an innermost single-entry loop,
+// keep X's stored value in SSA and flush right before aliasing barriers in
+// the loop and on exit edges; sound when every may-write barrier is killed
+// by an exact store in the same block, profitable when flushes < stores.
+bool Opt::sinkLoopStores() {
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  bool any = false, fresh = false;
+  Loop L;
+  for (u32 hi = 0; hi < heads.n; hi++) {
+    Block* H = heads[hi];
+    if (!fresh) {
+      dominators();
+      slotEscapeAnalysis();
+      fresh = true;
+    }
+    if (order[H->id] < 0 || !loopAt(H, L))
+      continue;
+    Vec<Block*> body;
+    for (Block* b : f->blocks)
+      if (L.in[b->id])
+        body.push(b);
+    bool inner = true;
+    for (Block* b : body)
+      if (b != H)
+        for (Block* p : b->preds)
+          if (!L.in[p->id] || (order[p->id] >= 0 && dominates(b, p)))
+            inner = false;
+    if (!inner)
+      continue;
+    Vec<Inst*> cands;
+    for (Block* b : body)
+      for (Inst* s : b->insts) {
+        if (s->dead || s->op != Op::Store || s->vol || !invariant(L, s->args[0]))
+          continue;
+        Inst* X = s->args[0];
+        bool seen = false;
+        for (Inst* c : cands)
+          seen |= sameAddr(c->args[0], X);
+        if (seen)
+          continue;
+        i64 off = 0;
+        Inst* base = addrBase(X, off);
+        bool writable = false;
+        if (base->op == Op::Global) {
+          const Global& gl = M.globals[(u32)base->imm];
+          writable = (gl.sect == Global::DATA || gl.sect == Global::BSS) && off >= 0 && (u64)off + s->size <= gl.size;
+        } else if (base->op == Op::Slot) {
+          writable = off >= 0 && (u64)off + s->size <= f->slots[(u32)base->imm].size;
+        }
+        u8 ty = s->args[1]->ty;
+        if (writable && (isFloatTy(ty) ? floatBits(ty) == s->size * 8 : ty == IT_W && s->size * 8 <= M.wordBits))
+          cands.push(s);
+      }
+    for (Inst* s : cands) {
+      Inst* X = s->args[0];
+      u32 sz = s->size;
+      u8 ty = s->args[1]->ty, tc = s->tc;
+      i64 off = 0;
+      Inst* base = addrBase(X, off);
+      for (Block* b : body)
+        for (Inst* i : b->insts)
+          if (!i->dead && (i->op == Op::Load || i->op == Op::Store) && sameAddr(i->args[0], X) && i->tc != tc)
+            tc = TC_ANY;
+      Vec<Inst*> flushes;
+      u32 nStores = 0;
+      bool ok = true;
+      for (Block* b : body) {
+        bool dirty = true, needKill = false;
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op == Op::DbgValue)
+            continue;
+          if (base->op == Op::Slot && i->op == Op::SlotEnd && i->imm == base->imm) {
+            ok = false;
+            break;
+          }
+          bool exact = (i->op == Op::Load || i->op == Op::Store) && sameAddr(i->args[0], X);
+          if (exact) {
+            Inst* v = i->op == Op::Store ? i->args[1] : i;
+            if (i->vol || i->size != sz || v->ty != ty || (i->op == Op::Store && v == X))
+              ok = false;
+            if (i->op == Op::Store) {
+              nStores++;
+              dirty = true;
+              needKill = false;
+            } else if (needKill) {
+              ok = false;
+            }
+            continue;
+          }
+          bool mr = false, mw = false;
+          if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol) {
+            if (!(base->op == Op::Slot && slotPrivateAt((u32)base->imm, b)))
+              mr = mw = true;
+          } else if (i->op == Op::Load || i->op == Op::VLoad) {
+            mr = mayAlias(X, sz, i->args[0], accessBytes(i), b, tc, i->tc);
+          } else if (i->op == Op::Store || i->op == Op::VStore) {
+            mw = mayAlias(i->args[0], accessBytes(i), X, sz, b, i->tc, tc);
+          }
+          if (mr || mw) {
+            if (needKill)
+              ok = false;
+            if (dirty) {
+              flushes.push(i);
+              dirty = false;
+            }
+            if (mw)
+              needKill = true;
+          } else if (needKill && (i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU)) {
+            ok = false;
+          }
+        }
+        if (needKill || !ok) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok || flushes.n >= nStores)
+        continue;
+      Vec<u8> isFlush;
+      isFlush.resize(f->nextId);
+      for (Inst* fl : flushes)
+        isFlush[fl->id] = 1;
+      if (L.P->succs.n != 1)
+        L.P = splitEdge(H, L.pk);
+      promoteIn(body, L.P, X, sz, ty, tc, &isFlush);
+      any = changed = true;
+      fresh = false;
+      hi--;
+      break;
+    }
   }
   return any;
 }

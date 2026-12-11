@@ -935,7 +935,7 @@ struct Opt {
   static bool sameAddr(Inst* a, Inst* b);
   Inst* fixedCopy(Inst* v, Block* b, u32& j);
   bool affine(const Loop& L, Inst* x, Inst*& a, Inst*& s, bool emit, Block* G, u32& j, u32 depth = 0);
-  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc);
+  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, const Vec<u8>* flush = nullptr);
   void cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Block*>& cb);
   void versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P1, Block*& P2, Vec<Block*>& cb);
   bool unswitchLoops();
@@ -967,6 +967,7 @@ struct Opt {
   bool nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>& ps, const Vec<Inst*>& chk, bool emit, Block* G, u32& j, Inst*& bad);
   bool promoteLoop(Loop& L);
   bool promoteLoops();
+  bool sinkLoopStores();
 
   // --- scalar replacement of array references across iterations ---
 

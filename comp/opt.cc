@@ -4885,6 +4885,10 @@ void Opt::run() {
       irCleanup(f);
       fixpoint();
     }
+    if (!lean() && sinkLoopStores()) {
+      irCleanup(f);
+      fixpoint();
+    }
   }
   if (!lean() && replaceArrayRefs()) {
     irCleanup(f);
