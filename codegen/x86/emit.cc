@@ -179,6 +179,8 @@ static const char* names[] = {
     "pcmpgtd",
     "shufps",
     "vshuff32x4",
+    "vshufi32x4",
+    "vperm2i128",
     "vextracti128",
     "vbroadcasti128",
     "vinserti128",
@@ -746,6 +748,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PCMPGTD:
   case SHUFPS:
   case VSHUFF32X4:
+  case VSHUFI32X4:
+  case VPERM2I128:
   case VEXTRACTI128:
   case PCMPGTB:
   case PCMPGTW:
@@ -1090,7 +1094,7 @@ bool X86::enableExt64(std::string_view name) {
   if (name == "all" || name == "avx512" || name == "avx2" || name == "ssse3" || name == "sse4.1" || name == "avx") {
     vec.perm = 16;
     vec.permPart = name != "all" && name != "avx512";
-    vec.permMem = true;
+    vec.permMem = name != "all" && name != "avx512";
   }
   if (name == "ssse3" || name == "sse4.1" || name == "avx") {
     // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
@@ -2531,6 +2535,14 @@ struct X64Emitter : Emitter {
       break;
     case VSHUFF32X4:
       vx(m, 0x66, 3, 0x23, r0, r1, r2, false);
+      b8((u32)m.imm);
+      break;
+    case VSHUFI32X4:
+      vx(m, 0x66, 3, 0x43, r0, r1, r2, false);
+      b8((u32)m.imm);
+      break;
+    case VPERM2I128:
+      vx(m, 0x66, 3, 0x46, r0, r1, r2, false);
       b8((u32)m.imm);
       break;
     case VEXTRACTI128:

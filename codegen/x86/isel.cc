@@ -89,8 +89,10 @@ struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
     rmw = rmwForms;
     nrmw = countof(rmwForms);
+    blkDone.resize(fn.nextId);
   }
 
+  Vec<u8> blkDone;
   bool m32 = false;  // i386
   // a float type in SSE registers (i386: by the extensions in scal, none
   // where vectors hold the xmm registers; else the x87)
@@ -2279,7 +2281,7 @@ struct Sel : ISel {
   }
 
   // a permute control loaded from a global, read by the permutes from memory
-  bool ctlMem(Inst* c) const { return !pcb && c->op == ::Op::VLoad && c->aux == 2 && c->args[0]->op == ::Op::Global; }
+  bool ctlMem(Inst* c) const { return !evex() && !pcb && c->op == ::Op::VLoad && c->aux == 2 && c->args[0]->op == ::Op::Global; }
   static bool onlyCtl(Inst* c) {
     for (Inst* u : c->users)
       if (u->op != ::Op::DbgValue && (u->op != ::Op::VPerm || u->args[0] == c || (u->args.n > 2 && u->args[2] == c)))
@@ -2287,10 +2289,64 @@ struct Sel : ISel {
     return true;
   }
   // VLoad aux 4: the 128-bit block j from addr + j * imm, AVX2 and AVX-512
-  // the first broadcast, the others inserted
+  // the first broadcast, the others inserted; a contiguous pair of stride-32
+  // loads (at base and base + 16) becomes two full-width loads and shuffles
   u32 blocks() const { return evex() ? 4 : avx() ? 2
                                                  : 1; }
   void blockLoad(Inst* i, Inst* a) {
+    if (blkDone[i->id])
+      return;
+    if ((evex() || avx()) && i->imm == 32 && !i->vol) {
+      Addr ai = address(a, 16);
+      Inst* pair = nullptr;
+      bool rev = false;
+      for (u32 p = at[i->id] + 1; p < i->bb->insts.n; p++) {
+        Inst* w = i->bb->insts[p];
+        if (w->dead || w->op == ::Op::DbgValue)
+          continue;
+        if (w->op == ::Op::VLoad && w->aux == 4 && w->imm == 32 && !w->vol && !blkDone[w->id]) {
+          Addr aw = address(w->args[0], 16);
+          if (aw.base == ai.base && aw.slot == ai.slot && aw.index == ai.index && aw.shift == ai.shift &&
+              (aw.disp == ai.disp + 16 || aw.disp == ai.disp - 16)) {
+            pair = w;
+            rev = aw.disp < ai.disp;
+            break;
+          }
+        }
+        if (w->op == ::Op::Store || w->op == ::Op::VStore || w->op == ::Op::Call ||
+            w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->vol)
+          break;
+      }
+      if (pair) {
+        Addr base = ai;
+        if (rev)
+          base.disp -= 16;
+        i64 step = evex() ? 64 : 32;
+        if (dispOk(base.disp) && dispOk(base.disp + step)) {
+          blkDone[pair->id] = 1;
+          u32 v0 = newV(RC_VEC), v1 = newV(RC_VEC);
+          MInst l0 = vm(mLd(MOVDQU_LD, v0, 0, 0)), l1 = vm(mLd(MOVDQU_LD, v1, 0, 0));
+          setAddr(base, l0, 1);
+          setAddr(base, l1, 1);
+          l1.imm += step;
+          put(l0);
+          put(l1);
+          u32 d0 = v(rev ? pair : i), d1 = v(rev ? i : pair);
+          u16 sop = evex() ? VSHUFI32X4 : VPERM2I128;
+          auto sh = [&](u32 d, i64 imm) {
+            MInst s = mRR(sop, d, v0);
+            s.nu = 2;
+            s.r[2] = v1;
+            s.imm = imm;
+            s.aux = evex() ? (u32)X_EVEX : (u32)X_VEX;
+            put(s);
+          };
+          sh(d0, evex() ? 0x88 : 0x20);
+          sh(d1, evex() ? 0xDD : 0x31);
+          return;
+        }
+      }
+    }
     MInst m = vm(mLd(blocks() > 1 ? VBCASTI128 : MOVDQU_LD, v(i), 0, 0));
     addrMode(a, m, 1, 16);
     put(m);

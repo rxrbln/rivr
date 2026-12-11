@@ -3972,10 +3972,13 @@ struct EarlyExit : VecBase {
     Inst* ei = make(E, Op::Phi, IT_W);
     addArg(ei, inc);
     auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
+    // amortize vector-to-core transfers and loop checks across 4 vectors
+    auto unrollOf = [&](bool aligned) -> u32 {
+      return (U.xfer || U.earlyUnroll) && !ff && !M.size && M.level >= 2 && (al < 0 || aligned) ? 4 : 1;
+    };
     // the loop from block B at index vi, continuing to phi x of block back
-    auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x, bool knownLt = false) {
-      // amortize vector-to-core transfers and loop checks across 4 vectors
-      u32 unroll = (U.xfer || U.earlyUnroll) && !ff && !M.size && M.level >= 2 && (al < 0 || aligned) ? 4 : 1;
+    auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x, const Vec<Inst*>* lims = nullptr) {
+      u32 unroll = unrollOf(aligned);
       u32 step = unroll * lanes;
       // a branch per check: bounds i < n of all lanes, then every array's
       // vector within the page of the previous element, else the scalar step
@@ -3986,6 +3989,7 @@ struct EarlyExit : VecBase {
         addArg(iv, vi);
         cur = next;
       };
+      u32 bi = 0;
       for (Block* b : chain) {
         Inst* t = b->term();
         if (t->op != Op::CondBr || role[t->args[0]->id] != 4)
@@ -3993,12 +3997,16 @@ struct EarlyExit : VecBase {
         Inst* c = t->args[0];
         if (!in[t->tgt[0]->id])
           fatal("internal: early exit bound on false");
-        Inst* nv = inv(c->args[1]);
-        if (!knownLt) {
-          Inst* lt = make(cur, c->op, IT_W, vi, nv);
-          lt->imm = c->imm;
-          check(lt);
+        if (lims) {
+          Inst* le = make(cur, c->op == Op::LtS ? Op::LeS : Op::LeU, IT_W, vi, (*lims)[bi++]);
+          le->imm = c->imm;
+          check(le);
+          continue;
         }
+        Inst* nv = inv(c->args[1]);
+        Inst* lt = make(cur, c->op, IT_W, vi, nv);
+        lt->imm = c->imm;
+        check(lt);
         Inst* rem = make(cur, Op::Sub, IT_W, nv, vi);
         Inst* ge = make(cur, Op::LeU, IT_W, k(cur, step), rem);
         ge->imm = c->imm;
@@ -4029,14 +4037,17 @@ struct EarlyExit : VecBase {
         all = make(VB, Op::And, all->ty, make(VB, Op::And, all->ty, all, a1), make(VB, Op::And, all->ty, a2, a3));
       }
       Inst* go = make(VB, Op::VAll, IT_W, all);
-      // down to the aligned index (at least one element on) only when continuing
-      Block* VC = al >= 0 && !aligned ? blockAfter(VB) : nullptr;
+      // down to the aligned index (at least one element on) only when continuing;
+      // in an aligned loop, a continuation block lets vn coalesce into vi
+      Block* VC = al >= 0 ? blockAfter(VB) : nullptr;
       Block* VNext = VC ? VC : VB;
       Inst* vn = make(VNext, Op::Add, IT_W, vi, got ? got : k(VNext, step));
       if (VC) {
-        Inst* m = misalign(VC, vn);
-        vn = make(VC, Op::Sub, IT_W, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, S == 2 ? 1 : S == 4 ? 2
-                                                                                                            : 3)));
+        if (!aligned) {
+          Inst* m = misalign(VC, vn);
+          vn = make(VC, Op::Sub, IT_W, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, S == 2 ? 1 : S == 4 ? 2
+                                                                                                              : 3)));
+        }
         Inst* j = make(VC, Op::Br, IT_VOID);
         j->tgt[0] = back;
         edge(VC, back);
@@ -4063,7 +4074,7 @@ struct EarlyExit : VecBase {
           curX = nxt;
         }
       } else {
-        Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, ff ? body(VX, vi, got) : all));
+        Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, ff || U.partial ? body(VX, vi, got) : all));
         Inst* j = make(VX, Op::Br, IT_VOID);
         j->tgt[0] = H;
         edge(VX, H);
@@ -4077,26 +4088,38 @@ struct EarlyExit : VecBase {
     }
     Block *VAP = blockAfter(E), *VU = blockAfter(VAP);
     condbr(E, make(E, Op::Eq, IT_W, misalign(E, ei), k(E, 0)), VAP, VU);
-    // check i < n once before the aligned self-loop so its back-edge only checks n - i >= lanes
+    // check i < n and n - i >= step once before the aligned loop so its header
+    // only compares vi against the hoisted limit lim = n - step
     Block* cur = VAP;
+    u32 stepA = unrollOf(true) * lanes;
+    Vec<Inst*> lims;
     for (Block* b : chain) {
       Inst* t = b->term();
       if (t->op != Op::CondBr || role[t->args[0]->id] != 4)
         continue;
       Inst* c = t->args[0];
-      Inst* lt = make(cur, c->op, IT_W, ei, inv(c->args[1]));
+      Inst* nv = inv(c->args[1]);
+      Inst* lt = make(cur, c->op, IT_W, ei, nv);
       lt->imm = c->imm;
       Block* next = blockAfter(cur);
       condbr(cur, lt, next, H);
       addArg(iv, ei);
       cur = next;
+      Inst* rem = make(cur, Op::Sub, IT_W, nv, ei);
+      Inst* ge = make(cur, Op::LeU, IT_W, k(cur, stepA), rem);
+      ge->imm = c->imm;
+      Block* next2 = blockAfter(cur);
+      condbr(cur, ge, next2, H);
+      addArg(iv, ei);
+      cur = next2;
+      lims.push(make(cur, Op::Sub, IT_W, nv, k(cur, stepA)));
     }
     Block* VA = cur;
     Inst* vi = make(VA, Op::Phi, IT_W);
     addArg(vi, ei);
     // an attempt runs the unaligned loop's checks, not the aligned loop
     u32 a0 = made.n;
-    loop(VA, vi, true, VA, vi, true);
+    loop(VA, vi, true, VA, vi, &lims);
     u32 a1 = made.n;
     loop(VU, ei, false, E, ei);
     probe(E, ei, ff || U.xfer ? rent(a0, a1) : 0);
