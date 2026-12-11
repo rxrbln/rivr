@@ -2217,6 +2217,15 @@ struct Sel : ISel {
                                                : REV16W,
              v(i), reg(a), 0));
       break;
+    case ::Op::Crc32: {
+      MInst m = mR(CRC32, v(i), reg(a), reg(b));
+      m.aux = (i->size == 8 ? 3u : i->size == 4 ? 2u
+                               : i->size == 2   ? 1u
+                                                : 0u) |
+              (i->aux ? 4u : 0u);
+      put(m);
+      break;
+    }
     case ::Op::Neg:
       if (folded[a->id] == F_COND)
         condOp(i, nullptr, a);

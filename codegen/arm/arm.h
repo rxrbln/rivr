@@ -58,6 +58,7 @@ enum Op : u16 {
   REV16W,  // rd, rn: bytes of 64, 32 and each 16 bits reversed
   RBIT,
   CLZ,     // rd, rn: bits reversed, leading zeros
+  CRC32,   // rd, rn, rm; aux: sz (0 B, 1 H, 2 W, 3 X) | (C << 2: 0 IEEE, 1 Castagnoli)
   ADDLSL,  // rd, rn, rm, imm: rd = rn + (rm << imm)
   MADD,
   MSUB,  // rd, rn, rm, ra: rd = ra + rn * rm / ra - rn * rm

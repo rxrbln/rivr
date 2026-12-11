@@ -3056,7 +3056,7 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
   case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
   case Op::Clz:
   case Op::UAddSat: return (u32)u->imm;
-  case Op::Crc32c: return k ? u->size * 8u : 32u;
+  case Op::Crc32: return k ? u->size * 8u : 32u;
   case Op::DivS:
   case Op::DivU:
   case Op::RemS:
@@ -4818,7 +4818,7 @@ void Opt::run() {
     irCleanup(f);
   }
   bool dirty = !lean() && vectorize(M, f);
-  if ((M.features & FT_CRC32C) && recognizeCrc32c()) {
+  if (((M.features & (FT_CRC32 | FT_CRC32C)) || (!lean() && M.level >= 2)) && recognizeCrc32()) {
     irCleanup(f);
     fixpoint();
     dirty = true;

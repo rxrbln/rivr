@@ -38,6 +38,7 @@ static const char* names[] = {
     "rev16w",
     "rbit",
     "clz",
+    "crc32",
     "addlsl",
     "madd",
     "msub",
@@ -484,6 +485,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case MADD:
   case MSUB: s.cls = m.aux ? OC_MUL : OC_MUL64; break;
   case UMULH: s.cls = OC_MUL64; break;
+  case CRC32: s.cls = OC_MUL; break;
   case SDIV:
   case UDIV: s.cls = m.aux ? OC_DIV : OC_DIV64; break;
   case CMP:
@@ -751,6 +753,11 @@ bool ARM::enableExt(std::string_view name) {
   if (name == "all" || name == "prefetch")
     features |= FT_PREFETCH;
   if (name == "prefetch")
+    return true;
+  // ARMv8.1-A CRC32 instructions (Arm ARM, FEAT_CRC32): crc32* and crc32c*
+  if (name == "all" || name == "crc")
+    features |= FT_CRC32 | FT_CRC32C;
+  if (name == "crc")
     return true;
   // ARMv8.2-A half-precision arithmetic (Arm ARM, FEAT_FP16)
   // with it the FP16 vector forms (f16 lanes of NEON; SVE has them anyway)
@@ -1054,6 +1061,11 @@ struct A64Emitter : Emitter {
       b32((rOps[m.op] & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case UMULH: b32(0x9BC07C00u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case CRC32: {
+      u32 sz = m.aux & 3, c = m.aux >> 2 & 1;
+      b32((sz == 3 ? 1u << 31 : 0u) | 0x1AC04000u | E(m.r[2]) << 16 | c << 12 | sz << 10 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    }
     case ADDI:
     case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm, m.aux); break;
     case ANDI:

@@ -3938,10 +3938,11 @@ bool Opt::countedLoops() {
   return any;
 }
 
-// Recognize reflected CRC-32C (0x82f63b78) 8-bit loops into Op::Crc32c(1),
-// and widen simple byte loops of Op::Crc32c(1) into 8-byte Op::Crc32c(8) + tail.
-bool Opt::recognizeCrc32c() {
-  const u32 POLY = 0x82f63b78u;
+// Recognize reflected CRC-32 (IEEE 0xedb88320, Castagnoli 0x82f63b78) 8-bit
+// loops into hardware Op::Crc32(1) or (for IEEE without FT_CRC32) a 256-entry
+// rodata table lookup, and widen hardware byte loops into 8-byte Op::Crc32(8) + tail.
+bool Opt::recognizeCrc32() {
+  const u32 POLY_IEEE = 0xedb88320u, POLY_C = 0x82f63b78u;
   auto stripExt = [](Inst* x) {
     while ((x->op == Op::SExt || x->op == Op::ZExt) && x->imm == 32)
       x = x->args[0];
@@ -3952,8 +3953,44 @@ bool Opt::recognizeCrc32c() {
       x = x->args[0];
     return x;
   };
-  auto isPoly32 = [&](Inst* x) { return isC(x) && (u64)x->imm == (u64)POLY; };
-  auto isPolyLow = [&](Inst* x) { return isC(x) && (u32)x->imm == POLY; };
+  auto matchPoly32 = [&](Inst* x, u32& p) {
+    if (!isC(x))
+      return false;
+    u64 v = (u64)x->imm;
+    if (v != POLY_IEEE && v != POLY_C)
+      return false;
+    p = (u32)v;
+    return true;
+  };
+  auto matchPolyLow = [&](Inst* x, u32& p) {
+    if (!isC(x))
+      return false;
+    u32 v = (u32)x->imm;
+    if (v != POLY_IEEE && v != POLY_C)
+      return false;
+    p = v;
+    return true;
+  };
+  auto crc32Table = [&]() {
+    ::Sym nm = strtab.intern(".Lcrc32_ieee");
+    for (u32 g = 0; g < M.globals.n; g++)
+      if (M.globals[g].name == nm)
+        return g;
+    Global& g = M.globals.add();
+    g.name = nm;
+    g.align = 4;
+    g.size = 1024;
+    for (u32 i = 0; i < 256; i++) {
+      u32 c = i;
+      for (u32 b = 0; b < 8; b++)
+        c = (c >> 1) ^ ((c & 1) ? POLY_IEEE : 0u);
+      for (u32 k = 0; k < 4; k++)
+        g.data.push((u8)(c >> (8 * (M.bigEndian ? 3 - k : k))));
+    }
+    if (M.escapes.n)
+      M.escapes.push((u8)0);
+    return M.globals.n - 1;
+  };
 
   bool anyBit = false;
   for (bool progress = true; progress;) {
@@ -4074,9 +4111,9 @@ bool Opt::recognizeCrc32c() {
         }
         return false;
       };
-      auto isXorPoly = [&](Inst* x) {
+      auto isXorPoly = [&](Inst* x, u32& p) {
         x = stripZ32(x);
-        return x->op == Op::Xor && ((isShr1(x->args[0]) && isPoly32(x->args[1])) || (isShr1(x->args[1]) && isPoly32(x->args[0])));
+        return x->op == Op::Xor && ((isShr1(x->args[0]) && matchPoly32(x->args[1], p)) || (isShr1(x->args[1]) && matchPoly32(x->args[0], p)));
       };
       // match a 2-way diamond phi from CondBr(bit0, T, F)
       auto matchDiamond = [&](Inst* phi, Inst*& tVal, Inst*& fVal) {
@@ -4103,6 +4140,7 @@ bool Opt::recognizeCrc32c() {
         return true;
       };
 
+      u32 poly = 0;
       bool matched = false;
       if (cNext->op == Op::Xor) {
         for (u32 s = 0; s < 2 && !matched; s++) {
@@ -4112,7 +4150,7 @@ bool Opt::recognizeCrc32c() {
           bool inv = false;
           if (m->op == Op::And && width(m) <= 32) {
             for (u32 k = 0; k < 2; k++) {
-              if (!isPolyLow(m->args[k]))
+              if (!matchPolyLow(m->args[k], poly))
                 continue;
               Inst* neg = stripExt(m->args[1 - k]);
               Inst* b0 = neg->op == Op::Neg ? neg->args[0] : (neg->op == Op::Sub && isK(neg->args[0], 0) ? neg->args[1] : nullptr);
@@ -4121,46 +4159,76 @@ bool Opt::recognizeCrc32c() {
             }
           } else if (m->op == Op::Mul) {
             for (u32 k = 0; k < 2; k++)
-              if (isPoly32(m->args[k]) && isBit0(m->args[1 - k], inv) && !inv)
+              if (matchPoly32(m->args[k], poly) && isBit0(m->args[1 - k], inv) && !inv)
                 matched = true;
           } else if (m->op == Op::Select && isBit0(m->args[0], inv)) {
             Inst *tv = inv ? m->args[2] : m->args[1], *fv = inv ? m->args[1] : m->args[2];
-            matched = isPoly32(tv) && isK(fv, 0);
+            matched = matchPoly32(tv, poly) && isK(fv, 0);
           } else {
             Inst *tv = nullptr, *fv = nullptr;
             if (matchDiamond(m, tv, fv))
-              matched = isPoly32(tv) && isK(fv, 0);
+              matched = matchPoly32(tv, poly) && isK(fv, 0);
           }
         }
       } else if (cNext->op == Op::Select) {
         bool inv = false;
         if (isBit0(cNext->args[0], inv)) {
           Inst *tv = inv ? cNext->args[2] : cNext->args[1], *fv = inv ? cNext->args[1] : cNext->args[2];
-          matched = isXorPoly(tv) && isShr1(fv);
+          matched = isXorPoly(tv, poly) && isShr1(fv);
         }
       } else {
         Inst *tv = nullptr, *fv = nullptr;
         if (matchDiamond(cNext, tv, fv))
-          matched = isXorPoly(tv) && isShr1(fv);
+          matched = isXorPoly(tv, poly) && isShr1(fv);
       }
       if (!matched)
         continue;
 
-      Inst *crcArg = cIn, *byteArg = nullptr;
-      if (cIn->op == Op::Xor && width(cIn->args[1]) <= 8) {
-        crcArg = cIn->args[0];
-        byteArg = cIn->args[1];
-      } else if (cIn->op == Op::Xor && width(cIn->args[0]) <= 8) {
-        crcArg = cIn->args[1];
-        byteArg = cIn->args[0];
+      bool castagnoli = poly == POLY_C;
+      bool hasHw = (M.features & (castagnoli ? FT_CRC32C : FT_CRC32)) != 0;
+      if (!hasHw && (castagnoli || lean() || M.level < 2))
+        continue;
+
+      Inst* res = nullptr;
+      if (hasHw) {
+        Inst *crcArg = cIn, *byteArg = nullptr;
+        if (cIn->op == Op::Xor && width(cIn->args[1]) <= 8) {
+          crcArg = cIn->args[0];
+          byteArg = cIn->args[1];
+        } else if (cIn->op == Op::Xor && width(cIn->args[0]) <= 8) {
+          crcArg = cIn->args[1];
+          byteArg = cIn->args[0];
+        } else {
+          byteArg = make(Op::Const, nullptr, nullptr, H, t->loc);
+          byteArg->imm = 0;
+          H->insts.insert(H->insts.n - 1, byteArg);
+        }
+        res = make(Op::Crc32, crcArg, byteArg, H, t->loc);
+        res->size = 1;
+        res->aux = castagnoli ? 1 : 0;
+        H->insts.insert(H->insts.n - 1, res);
       } else {
-        byteArg = make(Op::Const, nullptr, nullptr, H, t->loc);
-        byteArg->imm = 0;
-        H->insts.insert(H->insts.n - 1, byteArg);
+        // Software 256-entry rodata table lookup: (cIn >> 8) ^ T[cIn & 0xff]
+        u32 gi = crc32Table();
+        Inst* kff = make(Op::Const, nullptr, nullptr, H, t->loc);
+        kff->imm = 255;
+        Inst* idx = make(Op::And, cIn, kff, H, t->loc);
+        Inst* k2 = make(Op::Const, nullptr, nullptr, H, t->loc);
+        k2->imm = 2;
+        Inst* off = make(Op::Shl, idx, k2, H, t->loc);
+        Inst* tab = make(Op::Global, nullptr, nullptr, H, t->loc);
+        tab->imm = gi;
+        Inst* addr = make(Op::Add, tab, off, H, t->loc);
+        Inst* ent = make(Op::Load, addr, nullptr, H, t->loc);
+        ent->size = 4;
+        ent->tc = TC_ANY;
+        Inst* k8 = make(Op::Const, nullptr, nullptr, H, t->loc);
+        k8->imm = 8;
+        Inst* hi = make(Op::ShrL, cIn, k8, H, t->loc);
+        res = make(Op::Xor, hi, ent, H, t->loc);
+        for (Inst* x : {kff, idx, k2, off, tab, addr, ent, k8, hi, res})
+          H->insts.insert(H->insts.n - 1, x);
       }
-      Inst* res = make(Op::Crc32c, crcArg, byteArg, H, t->loc);
-      res->size = 1;
-      H->insts.insert(H->insts.n - 1, res);
 
       Vec<Inst*> outUsers;
       for (Inst* u : cPhi->users)
@@ -4248,7 +4316,7 @@ bool Opt::recognizeCrc32c() {
     Inst *iNext = iPhi->args[lk], *cNext = cPhi->args[lk];
     if (iNext->bb != B || iNext->op != Op::Add || iNext->args[0] != iPhi || !isK(iNext->args[1], 1))
       continue;
-    if (cNext->bb != B || cNext->op != Op::Crc32c || cNext->size != 1 || cNext->args[0] != cPhi)
+    if (cNext->bb != B || cNext->op != Op::Crc32 || cNext->size != 1 || cNext->args[0] != cPhi)
       continue;
     Inst* ld = cNext->args[1];
     if (ld->bb != B || ld->op != Op::Load || ld->size != 1 || ld->sign || ld->vol)
@@ -4341,8 +4409,9 @@ bool Opt::recognizeCrc32c() {
     Inst* val8 = make(Op::Load, addr8, nullptr, B8, loc);
     val8->size = 8;
     val8->tc = TC_ANY;
-    Inst* c8n = make(Op::Crc32c, c8, val8, B8, loc);
+    Inst* c8n = make(Op::Crc32, c8, val8, B8, loc);
     c8n->size = 8;
+    c8n->aux = cNext->aux;
     Inst* k8 = make(Op::Const, nullptr, nullptr, B8, loc);
     k8->imm = 8;
     Inst* i8n = make(Op::Add, i8, k8, B8, loc);
