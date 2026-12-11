@@ -56,7 +56,8 @@ enum CcOp : u8 {
   CC_LEU = 4,  // a <= b (unsigned)
 };
 
-// Relocations; the ELF types are those of Analog Devices' assembler (easmblkfn)
+// Relocations; the ELF types are those of Analog Devices' assembler (easmblkfn),
+// at the instruction's second halfword as GNU as places them (easmblkfn: its first)
 enum RelKind : u16 {
   RK_PCREL24 = 1,  // CALL (R_BFIN_PCREL24 = 0x0a)
   RK_LUIMM16 = 2,  // reg.L = sym (R_BFIN_LUIMM16 = 0x06)

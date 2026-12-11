@@ -257,13 +257,16 @@ vector_variants() {
 # $M68K_CROSS, for Alpha $ALPHA_LD and $ALPHA_CC, for 32-bit SPARC (ld.lld
 # lacks it) a GNU ld in $SPARC32_LD, for PA-RISC those of $HPPA_CROSS, for
 # SuperH (neither has it) $SH4_LD and $SH4_CC, for i860 the port's binutils
-# and gcc in $I860_CROSS; the obj mode is left out where they are missing,
+# and gcc in $I860_CROSS, for Blackfin (neither has it) GNU ld in $BFIN_LD
+# (no C callers yet: GNU C's symbols there have a leading underscore, rivr's
+# none); the obj mode is left out where they are missing,
 # and for avr, whose objects with main need the startup stub's layout (not
 # yet)
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
 M68K_CROSS=${M68K_CROSS:-/srv/t2/build/m68k-desktop-26.9-desktop-m68k-linux/TOOLCHAIN/cross/bin}
 HPPA_CROSS=${HPPA_CROSS:-hppa-linux-gnu-} HPPA64_CROSS=${HPPA64_CROSS:-hppa64-linux-gnu-}
 ALPHA_LD=${ALPHA_LD:-alpha-linux-gnu-ld} ALPHA_CC=${ALPHA_CC:-alpha-linux-gnu-gcc}
+BFIN_LD=${BFIN_LD:-bfin-elf-ld}
 I860_CROSS=${I860_CROSS:-$HOME/src/i860/objs/install/bin}
 obj_ld() {
 	case $1 in
@@ -275,7 +278,8 @@ obj_ld() {
 	sh4) echo "$SH4_LD" ;;
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-ld" ;;
 	hppa64) echo "${HPPA64_CROSS}ld -e _start --no-dynamic-linker" ;;
-	avr|bfin) ;;
+	bfin) echo "$BFIN_LD -e _start" ;;
+	avr) ;;
 	*) echo ld.lld ;;
 	esac
 }
@@ -288,6 +292,7 @@ obj_cc() {
 	sh4) echo "$SH4_CC" ;;
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
+	bfin) ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
@@ -645,7 +650,7 @@ part_obj() {
 	MODE=obj
 	run_all
 	occ=$(obj_cc $TARGET)
-	if command -v ${occ%% *} > /dev/null; then
+	if [ -n "$occ" ] && command -v ${occ%% *} > /dev/null; then
 		if $occ -O2 -ffreestanding -fno-pic -fno-stack-protector \
 				-c tests/obj/check.c -o $OUT/check.o 2> $OUT/check.cerr \
 			&& $RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/lib.o 2>> $OUT/check.cerr \

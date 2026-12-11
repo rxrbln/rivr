@@ -1172,7 +1172,7 @@ void BFIN::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 
 void BFIN::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   switch (r.kind) {
-  case RK_PCREL24: out.push(ElfReloc{r.off, ELF_PCREL24, 0, false}); break;
+  case RK_PCREL24: out.push(ElfReloc{r.off + 2, ELF_PCREL24, 0, false}); break;
   case RK_LUIMM16: out.push(ElfReloc{r.off + 2, ELF_LUIMM16, 0, false}); break;
   case RK_HUIMM16: out.push(ElfReloc{r.off + 2, ELF_HUIMM16, 0, false}); break;
   case RK_ABS32: out.push(ElfReloc{r.off, ELF_BYTE4_DATA, 0, false}); break;
