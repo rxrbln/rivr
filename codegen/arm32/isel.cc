@@ -54,6 +54,7 @@ struct Sel : ISel {
   Vec<Inst*> vabs, vminA, vminB, vqmovun;
   Vec<u8> vskip, vnarrow, wmul, wadd, wshl, invMask;
   Sel(IRModule& m, IRFunc& fn, MFunc& out, ARM32& t) : ISel(m, fn, out), T(t) {
+    tgt = &t;
     vec = neonForms;
     nvec = countof(neonForms);
     if (T.ext & EXT_NEON)
@@ -627,6 +628,9 @@ struct Sel : ISel {
   }
   // the compare c into the flags, the condition for c to hold
   Cond cmp(Inst* c) {
+    u8 cc;
+    if (flagsHold(c, cc))
+      return (Cond)cc;
     Inst *a = c->args[0], *b = c->args[1];
     if (isFCmp(c->op)) {
       MInst m = mP(VCMP);
@@ -635,7 +639,9 @@ struct Sel : ISel {
       m.r[1] = reg(b);
       m.imm = a->ty == IT_F64;
       put(m);
-      return cond(c->op, false);
+      Cond res = cond(c->op, false);
+      flagsSet(c, res);
+      return res;
     }
     bool sw = isC(a) && !isC(b);
     if (sw)
@@ -654,9 +660,14 @@ struct Sel : ISel {
     } else
       m.r[1] = operand(b, c, m.imm);
     put(m);
-    return cond(c->op, sw);
+    Cond res = cond(c->op, sw);
+    flagsSet(c, res);
+    return res;
   }
   Cond test(Inst* c) {
+    u8 cc;
+    if (flagsHold(c, cc))
+      return (Cond)cc;
     if (folded[c->id])
       return c->op == ::Op::VAll ? allLanes(c) : cmp(c);
     MInst m = mP(CMPI);

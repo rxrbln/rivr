@@ -7,7 +7,7 @@
 namespace sh4 {
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, SH4& t) : ISel(m, fn, out) { tgt = &t; }
 
   Vec<u8> argDone;  // by instruction: a register parameter copied at the entry
   Vec<u32> dotQ;    // by VDot: the quad of its fipr, which its one FAdd reads
@@ -110,6 +110,9 @@ struct Sel : ISel {
 
   // --- compares set T; the sense is 1 when T holds for c, 0 when !T does ---
   u32 cmp(Inst* c) {
+    u8 cc;
+    if (flagsHold(c, cc))
+      return cc;
     Inst *a = c->args[0], *b = c->args[1];
     if (isFCmp(c->op)) {
       u32 dbl = a->ty == IT_F64, ra = reg(a), rb = reg(b);
@@ -127,6 +130,7 @@ struct Sel : ISel {
       default: m.op = FCMPLE; break;
       }
       put(m);
+      flagsSet(c, (u8)sense);
       return sense;
     }
     bool za = isC(a) && !a->imm, zb = isC(b) && !b->imm;
@@ -144,15 +148,16 @@ struct Sel : ISel {
       u32 rx = reg(x), ry = reg(y);
       put(mC(op, rx, ry));
     };
+    u32 sense = 1;
     switch (c->op) {
     case ::Op::Eq:
     case ::Op::Ne: {
-      u32 sense = c->op == ::Op::Eq;
+      sense = c->op == ::Op::Eq;
       if (za)
         std::swap(a, b), std::swap(za, zb);
       if (zb) {
         one(TST, a);
-        return sense;
+        break;
       }
       if (isC(a) && !isC(b))
         std::swap(a, b);
@@ -162,41 +167,44 @@ struct Sel : ISel {
         m.r[0] = reg(a);
         m.imm = b->imm;
         put(m);
-        return sense;
+        break;
       }
       both(CMPEQ, a, b);
-      return sense;
+      break;
     }
     // a < b is b > a; against zero cmp/pz and cmp/pl
     case ::Op::LtS:
       if (zb) {
         one(CMPPZ, a);
-        return 0;
-      }
-      if (za) {
+        sense = 0;
+      } else if (za) {
         one(CMPPL, b);
-        return 1;
+      } else {
+        both(CMPGT, b, a);
       }
-      both(CMPGT, b, a);
-      return 1;
+      break;
     case ::Op::LeS:
       if (zb) {
         one(CMPPL, a);
-        return 0;
-      }
-      if (za) {
+        sense = 0;
+      } else if (za) {
         one(CMPPZ, b);
-        return 1;
+      } else {
+        both(CMPGE, b, a);
       }
-      both(CMPGE, b, a);
-      return 1;
-    case ::Op::LtU: both(CMPHI, b, a); return 1;
-    case ::Op::LeU: both(CMPHS, b, a); return 1;
+      break;
+    case ::Op::LtU: both(CMPHI, b, a); break;
+    case ::Op::LeU: both(CMPHS, b, a); break;
     default: fatal("internal: bad compare");
     }
+    flagsSet(c, (u8)sense);
+    return sense;
   }
   // the condition value c into T: c when folded, else c != 0 as !T
   u32 test(Inst* c) {
+    u8 cc;
+    if (flagsHold(c, cc))
+      return cc;
     if (folded[c->id])
       return cmp(c);
     u32 r = reg(c);
@@ -331,6 +339,35 @@ struct Sel : ISel {
       bool single = x->ty == IT_F32;
       put(mov(v(x), argReg(g.rets[piece(x)], single), single));
     }
+  }
+
+  bool tailOk(Inst*) override { return true; }
+  bool tailStack() override { return true; }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    const Vec<ArgLoc>& al = g.locs;
+    for (u32 k = 0; k < av.n; k++)
+      if (al[k].stack) {
+        MInst s = mS(stackOp(i->args[k]->ty, false), SP, av[k], al[k].off);
+        s.flags = MF_INARG;
+        put(s);
+      }
+    MInst c = mP(P_TAIL);
+    Vec<u32> regs;
+    for (u32 k = 0; k < av.n; k++)
+      if (!al[k].stack)
+        regs.push(k);
+    msort(regs, [&](u32 x, u32 y) { return order(al[x]) < order(al[y]); });
+    for (u32 k : regs) {
+      bool single = i->args[k]->ty == IT_F32;
+      put(mov(argReg(al[k], single), av[k], single));
+      c.aux |= argBit(al[k]);
+    }
+    c.sym = (u32)i->imm;
+    put(c);
   }
 
   // r0 last, the copies before may take it as a temporary
@@ -776,7 +813,7 @@ void SH4::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         mf.order[RC_FP].push(r);
     mf.order[RC_FP].push(D0);
   }
-  Sel s(m, f, mf);
+  Sel s(m, f, mf, *this);
   s.run();
 }
 

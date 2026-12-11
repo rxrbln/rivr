@@ -159,6 +159,7 @@ enum Op : u16 {
   P_J,
   P_CALL,
   P_CALLR,
+  P_TAIL,
   P_RET,
   P_ENTRY,
   P_CFI,  // no code: call frame information of a frame save or restore

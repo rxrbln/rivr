@@ -47,6 +47,7 @@ struct Sel : ISel {
   bool bmaskOk = false;
   void prepare(Block*) override { bmaskOk = false; }
   Sel(IRModule& m, IRFunc& fn, MFunc& out, SPARC& t) : ISel(m, fn, out), T(t), v9(t.v9), isa9(t.isa9()), bias(t.v9 ? BIAS64 : 0) {
+    tgt = &t;
     foldsData = !t.pic && t.addrModel() == AM_LOW;
     vec = vecForms;
     nvec = countof(vecForms);
@@ -312,6 +313,9 @@ struct Sel : ISel {
     put(m);
   }
   u32 compare(Inst* c) {
+    u8 cc;
+    if (flagsHold(c, cc))
+      return cc;
     Inst *a = c->args[0], *b = c->args[1];
     if (isFCmp(c->op)) {
       u32 ra = reg(a), rb = reg(b);
@@ -324,7 +328,9 @@ struct Sel : ISel {
       u32 fc = c->op == ::Op::FEq ? FC_E : c->op == ::Op::FNe ? FC_NE
                                        : c->op == ::Op::FLt   ? FC_L
                                                               : FC_LE;
-      return fc | CC_F;
+      u32 res = fc | CC_F;
+      flagsSet(c, (u8)res);
+      return res;
     }
     u32 cond;
     switch (c->op) {
@@ -341,7 +347,9 @@ struct Sel : ISel {
       cond = swapped(cond);
     }
     cmpOp(reg(a), b);
-    return cond | (v9 && c->imm != 32 ? CC_X : 0);
+    u32 res = cond | (v9 && c->imm != 32 ? CC_X : 0);
+    flagsSet(c, (u8)res);
+    return res;
   }
   static u32 rcondOf(u32 c) {
     switch (c) {
@@ -850,10 +858,13 @@ struct Sel : ISel {
       }
     MInst b = mP(BICC);
     b.sym = t->tgt[0]->id;
-    b.imm = folded[c->id] ? compare(c) : testZero(c);
+    u8 cc;
+    bool held = flagsHold(c, cc);
+    b.imm = held ? cc : folded[c->id] ? compare(c)
+                                      : testZero(c);
     // CBcond: the compare (registers or a simm5) branches itself
     MInst& k = cb->insts.back();
-    if (T.cbcond && k.op == CMP && (k.nu == 2 || (k.imm >= -16 && k.imm < 16))) {
+    if (!held && T.cbcond && k.op == CMP && (k.nu == 2 || (k.imm >= -16 && k.imm < 16))) {
       k.op = CBCOND;
       k.aux = k.nu == 1 ? (u32)k.imm : 0;
       k.imm = b.imm;
@@ -1221,13 +1232,18 @@ struct Sel : ISel {
       put(mI(SRL, z, x, 0));
     else {
       u32 t = newV();
-      put(mI(SLLX, t, x, 64 - w));
-      put(mI(SRLX, z, t, 64 - w));
+      if (v9) {
+        put(mI(SLLX, t, x, 64 - w));
+        put(mI(SRLX, z, t, 64 - w));
+      } else {
+        put(mI(SLL, t, x, 32 - w));
+        put(mI(SRL, z, t, 32 - w));
+      }
     }
     // V8+: the word twice through memory, only %g and %o keep 64 bits
     for (u32 s = w; s < (v9 ? 64u : 32u); s *= 2) {
       u32 t = newV(), o = newV();
-      put(mI(SLLX, t, z, s));
+      put(mI(v9 ? SLLX : SLL, t, z, s));
       put(mR(OR, o, z, t));
       z = o;
     }
@@ -1538,8 +1554,13 @@ struct Sel : ISel {
         put(mI(SRL, z, x, 0));
       else {
         u32 t = newV();
-        put(mI(SLLX, t, x, 64 - n));
-        put(mI(SRLX, z, t, 64 - n));
+        if (v9) {
+          put(mI(SLLX, t, x, 64 - n));
+          put(mI(SRLX, z, t, 64 - n));
+        } else {
+          put(mI(SLL, t, x, 32 - n));
+          put(mI(SRL, z, t, 32 - n));
+        }
       }
       put(mI(LZCNT, c, z, 0));
       put(mI(ADD, v(i), c, (i64)n - 64));
@@ -1591,7 +1612,9 @@ struct Sel : ISel {
         std::swap(x, y);
       bool imm = isC(x) && fits11(x->imm);
       u32 rx = imm ? 0 : reg(x), ry = reg(y);
-      u32 cond = folded[a->id] ? compare(a) : testZero(a);
+      u8 cc;
+      u32 cond = flagsHold(a, cc) ? cc : folded[a->id] ? compare(a)
+                                                       : testZero(a);
       if (sw)
         cond ^= 8;
       if (imm) {

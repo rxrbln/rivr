@@ -772,6 +772,33 @@ struct Sel : ISel {
       put(mov(v(i), retReg(g.rets[0])));
   }
 
+  bool tailOk(Inst*) override { return true; }
+  bool tailStack() override { return true; }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    MInst c = mP(P_TAIL);
+    for (u32 k = 0; k < av.n; k++) {
+      const ArgLoc& l = g.locs[k];
+      if (!l.stack)
+        continue;
+      u16 op = isFloatTy(i->args[k]->ty) ? (i->args[k]->ty == IT_F32 ? FSTS : FSTD) : ST32;
+      MInst s = mSt(op, SP, av[k], 4 + l.off);
+      s.flags = MF_INARG;
+      put(s);
+    }
+    for (u32 k = 0; k < av.n; k++) {
+      if (g.locs[k].stack)
+        continue;
+      put(mMV(A1, av[k]));
+      c.aux |= B_A1;
+    }
+    c.sym = (u32)i->imm;
+    put(c);
+  }
+
   void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)

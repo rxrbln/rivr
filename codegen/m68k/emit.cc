@@ -131,6 +131,7 @@ static const char* names[] = {
     "bra",
     "bsr",
     "jsr",
+    "tail",
     "rts",
     "entry",
     "cfi",
@@ -220,6 +221,10 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
       defs.push(r);
     defs.push(A1);
     clobber = true;
+    break;
+  case P_TAIL:
+    if (m.aux & B_A1)
+      uses.push(A1);
     break;
   case P_RET:
     for (u32 k = 0; k < countof(retRegs); k++)
@@ -441,7 +446,7 @@ void M68K::finalize(MFunc& f) {
     for (u32 k = 0; k < fsaved.n; k++)
       cfi(pro, fsaved[k], foff + 12 * k, true);
   }
-  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     if (fsaved.n) {
       MInst m = mP(FMOVEM_LD);
       m.aux = fmask;
@@ -1274,6 +1279,11 @@ struct M68kEmitter : Emitter {
       reloc(REL_PC32, RS_FUNC, m.sym);
       b32(0);
       break;
+    case P_TAIL:
+      b16(0x60FF);  // bra.l
+      reloc(REL_PC32, RS_FUNC, m.sym);
+      b32(0);
+      break;
     case P_CALLR: b16(0x4E90 | reg(d)); break;  // jsr (An)
     case P_RET: b16(0x4E75); break;
     case P_ENTRY:
@@ -1349,7 +1359,7 @@ const char* M68K::regName(u32 r, char* buf) {
 u8 M68K::symKind(u16 op) {
   if (op == P_J || op == BCC || op == FBCC || op == LEAB)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_TAIL || op == P_LAF)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;

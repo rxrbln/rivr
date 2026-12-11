@@ -215,6 +215,10 @@ struct I860 : Target {
   bool writesRA(const MInst& m) override { return pic && (m.op == P_LA || m.op == P_LAF || m.op == P_LAB); }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override { return mR(ADDU, d, base, index); }
   bool remat(const MInst& m) override { return (m.op == LI || m.op == P_LA || m.op == P_LAF || m.op == P_HA) && m.nd == 1 && !m.nu; }
+  // constants, addresses, float constants from integer registers
+  bool invariant(const MInst& m) override {
+    return remat(m) || m.op == IXFR || m.op == IXFRH || (m.op == ADDI && (m.flags & MF_FRAME));
+  }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

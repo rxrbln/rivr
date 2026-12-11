@@ -995,6 +995,23 @@ struct Sel : ISel {
     vpSkip.fill(0);
     vpPair.resize(f.nextId);
     vpPair.fill(nullptr);
+    auto aligned2 = [&](Inst* base, i64 off, u32 al) {
+      if (off & (al - 1))
+        return false;
+      if (base->op == ::Op::Slot)
+        return f.slots[(u32)base->imm].align >= al;
+      if (base->op == ::Op::Global)
+        return M.globals[(u32)base->imm].align >= al;
+      return false;
+    };
+    auto distinctObj = [](Inst* a, Inst* b) {
+      return (a->op == ::Op::Slot || a->op == ::Op::Global) && (b->op == ::Op::Slot || b->op == ::Op::Global) &&
+             (a->op != b->op || a->imm != b->imm);
+    };
+    auto vbytes = [](Inst* x) -> i64 {
+      u8 ty = x->op == ::Op::VStore ? x->args[1]->ty : x->ty;
+      return x->size ? (i64)((8 / laneBytes(ty)) * x->size) : 8;
+    };
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* s1 = b->insts[k];
       if (!pairable(s1) || vpSkip[s1->id])
@@ -1002,7 +1019,7 @@ struct Sel : ISel {
       u32 lb = laneBytes(s1->args[1]->ty), step = 8 / lb;
       i64 o1 = 0;
       Inst* b1 = splitAddr(s1->args[0], o1);
-      if (o1 & (2 * step - 1))
+      if (!aligned2(b1, o1, 2 * step))
         continue;
       for (u32 j = k + 1; j < b->insts.n; j++) {
         Inst* s2 = b->insts[j];
@@ -1012,9 +1029,15 @@ struct Sel : ISel {
           break;
         if (s2->op == ::Op::VLoad) {
           i64 o2 = 0;
-          if (splitAddr(s2->args[0], o2) == b1)
-            break;
-          continue;
+          Inst* b2 = splitAddr(s2->args[0], o2);
+          if (b2 == b1) {
+            if (o2 + vbytes(s2) > o1 && o1 + (i64)step > o2)
+              break;
+            continue;
+          }
+          if (distinctObj(b1, b2))
+            continue;
+          break;
         }
         if (s2->op != ::Op::VStore)
           continue;
@@ -1027,6 +1050,9 @@ struct Sel : ISel {
           }
           break;
         }
+        if (distinctObj(b1, b2))
+          continue;
+        break;
       }
     }
   }

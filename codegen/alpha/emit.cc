@@ -403,6 +403,8 @@ static bool isLoad(u16 op) { return op >= LDBU && op <= LDT; }
 // a memory access whose high part goes through $at: stores and float
 // loads of globals or beyond 16-bit displacements
 static bool usesAt(const MInst& m) {
+  if (m.op == PREFETCH)
+    return (m.flags & MF_DATA) || !fits16(m.imm);
   if (info[m.op].fmt != F_MEM || m.op == LDA || m.op == LDAH)
     return false;
   if (!(m.flags & MF_DATA) && fits16(m.imm))

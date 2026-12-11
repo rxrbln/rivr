@@ -109,6 +109,7 @@ static const char* names[] = {
     "jsr",
     "bra",
     "call",
+    "tail",
     "rts",
     "entry",
     "cfi",
@@ -244,6 +245,7 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       uses.push(sysRegs[k]);
     defs.push(R0);
     break;
+  case P_TAIL:
   case P_RET: regs(m.aux, uses); break;
   // pic, and the address of the code here (MF_HERE): mova into r0
   case P_LA:
@@ -252,6 +254,134 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     if (pic || (m.flags & MF_HERE))
       defs.push(R0);
     break;
+  default: break;
+  }
+}
+
+void SH4::schedInfo(const MInst& m, SchedInfo& s) {
+  const u32 T = RES0;
+  switch (m.op) {
+  case ADD:
+  case SUB:
+  case AND:
+  case OR:
+  case XOR:
+  case ADDI:
+  case ANDI:
+  case ORI:
+  case XORI:
+  case NEG:
+  case NOT:
+  case EXTSB:
+  case EXTSW:
+  case EXTUB:
+  case EXTUW:
+  case SWAPB:
+  case SWAPW:
+  case P_MV:
+  case P_LI:
+  case P_LA:
+  case P_LAF:
+  case P_LAB: s.cls = OC_ALU; break;
+  case MUL:
+  case MULHU: s.cls = OC_MUL; break;
+  case SHL:
+  case SHRL:
+  case SHRA: s.cls = OC_SHIFT; break;
+  case SHLI:
+  case SHRLI:
+  case SHRAI:
+    s.cls = OC_SHIFT;
+    s.defs.push(T);
+    break;
+  case CMPEQ:
+  case CMPHS:
+  case CMPGE:
+  case CMPHI:
+  case CMPGT:
+  case TST:
+  case CMPPZ:
+  case CMPPL:
+  case CMPEQI:
+  case CLRT:
+    s.cls = OC_ALU;
+    s.defs.push(T);
+    break;
+  case ADDC:
+  case SUBC:
+    s.cls = OC_ALU;
+    s.uses.push(T);
+    s.defs.push(T);
+    break;
+  case MOVT:
+    s.cls = OC_ALU;
+    s.uses.push(T);
+    if (m.imm)
+      s.defs.push(T);
+    break;
+  case SEL:
+    s.cls = OC_ALU;
+    s.uses.push(T);
+    break;
+  case FSEL:
+    s.cls = OC_FADD;
+    s.uses.push(T);
+    break;
+  case BCC: s.uses.push(T); break;
+  case LDB:
+  case LDW:
+  case LDL:
+  case LDUB:
+  case LDUW:
+    s.cls = OC_LOAD;
+    s.load = true;
+    break;
+  case STB:
+  case STW:
+  case STL:
+    s.cls = OC_STORE;
+    s.store = true;
+    break;
+  case FLDS:
+  case FLDD:
+  case VLD:
+    s.cls = OC_FLOAD;
+    s.load = true;
+    break;
+  case FSTS:
+  case FSTD:
+  case VST:
+    s.cls = OC_STORE;
+    s.store = true;
+    break;
+  case FADD:
+  case FSUB:
+  case FNEG:
+  case FABS:
+  case FLOAT:
+  case FTRC:
+  case FCNVSD:
+  case FCNVDS:
+  case FMOVSR:
+  case FMOVRS:
+  case P_FMV:
+  case P_FLI:
+  case VSPLAT:
+  case VMV:
+  case VEXT:
+  case FADDV: s.cls = OC_FADD; break;
+  case FCMPEQ:
+  case FCMPGT:
+  case FCMPLE:
+  case FADDU:
+    s.cls = OC_FADD;
+    s.defs.push(T);
+    break;
+  case FMUL:
+  case FMAC:
+  case FIPR: s.cls = OC_FMUL; break;
+  case FDIV:
+  case FSQRT: s.cls = OC_FDIV; break;
   default: break;
   }
 }
@@ -383,7 +513,7 @@ void SH4::finalize(MFunc& f) {
       a.imm = -L;
       pro.push(cfiDef(a, F));
     }
-    insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
       i64 at = P;
       if (L) {
         MInst a = mP(SPADJ);
@@ -458,6 +588,7 @@ static int fpMode(const MInst& m) {
   case FCNVDS:
   case P_CALL:
   case P_CALLR:
+  case P_TAIL:
   case P_RET:
   case P_J:
   case P_JR:
@@ -724,6 +855,7 @@ struct ShEmitter : Emitter {
     case P_LA:
     case P_LAF:
     case P_CALL:
+    case P_TAIL:
       l.kind = L_SYM;
       l.skind = m.op == P_LA ? RS_DATA : RS_FUNC;
       l.sym = m.sym;
@@ -1337,18 +1469,21 @@ struct ShEmitter : Emitter {
         h(0x0009);
       break;
     case P_CALL:
+    case P_TAIL: {
+      u32 jmp = m.op == P_TAIL ? 0x402B : 0x400B;  // jmp @Rn / jsr @Rn
       if (pic) {
         litLoad(R1, false);
         litLoad(R0, true);
         h(0x310C);
-        h(0x410B);
+        h(jmp | 1 << 8);
       } else {
         litLoad(R0, false);
-        h(0x400B);
+        h(jmp);
       }
       if (!(m.imm & 1))
         h(0x0009);
       break;
+    }
     case P_RET:
       h(0x000B);
       if (!(m.imm & 1))
@@ -1381,7 +1516,8 @@ struct ShEmitter : Emitter {
     return tmp.n;
   }
   static bool transfer(const MInst& m) {
-    return !(m.flags & MF_DBG) && (m.op == P_J || m.op == P_RET || m.op == P_JR || m.op == P_CALL || m.op == P_CALLR);
+    return !(m.flags & MF_DBG) &&
+           (m.op == P_J || m.op == P_RET || m.op == P_JR || m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL);
   }
   static bool filled(const MInst& m) { return transfer(m) && (m.imm & 1); }
   static bool barrier(const MInst& m) { return transfer(m) && m.op != P_CALL && m.op != P_CALLR; }
@@ -1450,7 +1586,7 @@ struct ShEmitter : Emitter {
         bool ok = true;
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
           ok &= t.op == P_RET || m.r[j] != R0;
-          ok &= !(pic && t.op == P_CALL && m.r[j] == R1);
+          ok &= !(pic && (t.op == P_CALL || t.op == P_TAIL) && m.r[j] == R1);
           ok &= !((t.op == P_CALLR || t.op == P_JR) && j < m.nd && m.r[j] == t.r[0]);
         }
         if (!ok)
@@ -1696,7 +1832,7 @@ const char* SH4::regName(u32 r, char* buf) {
 u8 SH4::symKind(u16 op) {
   if (op == P_J || op == BCC || op == P_LAB)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_TAIL || op == P_LAF)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;

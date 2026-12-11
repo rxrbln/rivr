@@ -383,13 +383,27 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case BICR:
   case MVNR: s.cls = shifted ? OC_SHIFT : OC_ALU; break;
   case CMPR:
+  case ADDSR:
+  case SUBSR:
     s.cls = shifted ? OC_SHIFT : OC_ALU;
     s.defs.push(FLAGS);
     break;
+  case ADCR:
+  case SBCR:
+    s.cls = shifted ? OC_SHIFT : OC_ALU;
+    s.uses.push(FLAGS);
+    break;
   case CMPI:
   case CMNI:
+  case ADDSI:
+  case SUBSI:
     s.cls = OC_ALU;
     s.defs.push(FLAGS);
+    break;
+  case ADCI:
+  case SBCI:
+    s.cls = OC_ALU;
+    s.uses.push(FLAGS);
     break;
   case ANDI:
   case EORI:
@@ -1199,6 +1213,12 @@ struct A32Emitter : Emitter {
     e = armImm(-v);
     if (e >= 0) {
       dpi(DP_SUB, d, n, (u32)e, cond);
+      return;
+    }
+    if (d == n && d == R12) {
+      for (u32 s = 0; s < 32; s += 8)
+        if (u32 part = v & (0xffu << s))
+          dpi(DP_ADD, d, d, (u32)armImm(part), cond);
       return;
     }
     u32 t = d != n && d != SP ? d : R12;

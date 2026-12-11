@@ -148,6 +148,7 @@ enum Op : u16 {
   P_CALLR,  // a: jmp, jsr
   P_J,
   P_CALL,
+  P_TAIL,
   P_RET,
   P_ENTRY,
   P_CFI,  // no code, call frame information only
@@ -216,6 +217,8 @@ struct SH4 : Target {
   SH4();
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  void schedInfo(const MInst& m, SchedInfo& s) override;
+  u32 flagsRes() override { return RES0; }
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? 16 : cls == RC_FP ? 8
