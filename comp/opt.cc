@@ -138,18 +138,23 @@ bool Opt::foldLoad(Inst* i) {
 
 void Opt::knownWidths() {
   const Vec<Block*>& po = irRPO(f);
-  wtab.resize(f->nextId);
-  wtab.fill(0);
-  scrByte.resize(f->nextId);
-  scrByte.fill(0);
+  u32 n = f->nextId;
+  wtab.resize(n);
+  scrByte.resize(n);
+  if (n) {
+    memset(wtab.p, 0, n);
+    memset(scrByte.p, 0, n);
+  }
+  u8* wtabP = wtab.p;
+  u8* byteP = scrByte.p;
   Vec<Inst*>& wl = scrWl;
   wl.clear();
   u32 W = M.wordBits;
   auto eval = [&](Inst* x) {
     return widthOf(x, [&](u32 k) {
       Inst* a = x->args[k];
-      return a->ty != IT_W ? W : a->id < wtab.n ? (u32)wtab[a->id]
-                                                : W;
+      return a->ty != IT_W ? W : a->id < n ? (u32)wtabP[a->id]
+                                           : W;
     });
   };
   for (Block* b : po)
@@ -157,28 +162,28 @@ void Opt::knownWidths() {
       if (x->dead || x->ty != IT_W)
         continue;
       u32 w = eval(x);
-      scrByte[x->id] = 1;
-      if (w != wtab[x->id]) {
-        wtab[x->id] = (u8)w;
-        for (Inst* u : x->users)
-          if (!u->dead && u->ty == IT_W && u->id < wtab.n && scrByte[u->id] == 1) {
-            scrByte[u->id] = 2;
-            wl.push(u);
+      byteP[x->id] = 1;
+      wtabP[x->id] = (u8)w;
+      if (x->op == Op::Phi) {
+        for (Inst* a : x->args)
+          if (a != x && a->ty == IT_W && a->id < n && !byteP[a->id]) {
+            byteP[x->id] = 2;
+            wl.push(x);
+            break;
           }
       }
     }
   while (wl.n) {
-    Inst* x = wl.back();
-    wl.pop();
-    scrByte[x->id] = 1;
+    Inst* x = wl.p[--wl.n];
+    byteP[x->id] = 1;
     u32 w = eval(x);
-    if (x->op == Op::Phi && w > wtab[x->id])
+    if (x->op == Op::Phi && w > wtabP[x->id])
       w = W;
-    if (w != wtab[x->id]) {
-      wtab[x->id] = (u8)w;
+    if (w != wtabP[x->id]) {
+      wtabP[x->id] = (u8)w;
       for (Inst* u : x->users)
-        if (!u->dead && u->ty == IT_W && u->id < wtab.n && scrByte[u->id] == 1) {
-          scrByte[u->id] = 2;
+        if (!u->dead && u->ty == IT_W && u->id < n && byteP[u->id] == 1) {
+          byteP[u->id] = 2;
           wl.push(u);
         }
     }
@@ -211,15 +216,20 @@ void Opt::signWidths() {
   if (wEpoch != irEpoch && !(wKeep && wEpoch))
     knownWidths();
   const Vec<Block*>& po = irRPO(f);
-  stab.resize(f->nextId);
-  stab.fill(0);
-  auto get = [&](Inst* a) { return a->ty == IT_W && a->id < stab.n && stab[a->id] ? (u32)stab[a->id] : W; };
+  u32 n = f->nextId;
+  stab.resize(n);
+  if (n)
+    memset(stab.p, 0, n);
+  u8* stabP = stab.p;
+  u8* wtabP = wtab.p;
+  u32 wtabN = wtab.n;
+  auto get = [&](Inst* a) { return a->ty == IT_W && a->id < n && stabP[a->id] ? (u32)stabP[a->id] : W; };
   for (Block* b : po)
     for (Inst* x : b->insts) {
       if (x->dead || x->ty != IT_W)
         continue;
-      u32 u = x->id < wtab.n ? (u32)wtab[x->id] : W;
-      stab[x->id] = (u8)signWidthOf(x, [&](u32 k) { return get(x->args[k]); }, u);
+      u32 u = x->id < wtabN ? (u32)wtabP[x->id] : W;
+      stabP[x->id] = (u8)signWidthOf(x, [&](u32 k) { return get(x->args[k]); }, u);
     }
   sEpoch = irEpoch;
 }
@@ -2750,9 +2760,7 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
     Inst* m = u->args[1 - k];
     if (!isC(m) || m->imm < 0)
       return du;
-    u32 n = 0;
-    for (u64 v = (u64)m->imm; v; v >>= 1)
-      n++;
+    u32 n = m->imm ? 64u - (u32)__builtin_clzll((u64)m->imm) : 0u;
     return n < du ? n : du;
   }
   case Op::Bitcast: return u->ty == IT_F32 ? 32 : W;
@@ -2768,115 +2776,157 @@ void Opt::narrow() {
   if (narrowEpoch == irEpoch && narrowCfgEpoch == f->cfgEpoch)
     return;
   u64 e0 = irEpoch, c0 = f->cfgEpoch;
+  u32 W = M.wordBits;
   Vec<u8>& dem = scrDem;
   dem.resize(f->nextId);
-  dem.fill(0);
+  if (dem.n)
+    memset(dem.p, 0, dem.n);
   // a worklist: an operand is evaluated again when a user's bits change,
   // first all in reverse program order (popped from the back)
   Vec<Inst*>& wl = scrInsts;
   wl.clear();
   Vec<u8>& queued = scrByte;
   queued.resize(f->nextId);
-  queued.fill(0);
+  if (queued.n)
+    memset(queued.p, 0, queued.n);
+  u8* demP = dem.p;
+  u8* queuedP = queued.p;
+  static Vec<Inst*> cands;
+  cands.clear();
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts)
       if (!i->dead && i->ty == IT_W) {
         wl.push(i);
-        queued[i->id] = 1;
+        queuedP[i->id] = 1;
+        Op op = i->op;
+        if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1]))))
+          cands.push(i);
       }
   while (wl.n) {
-    Inst* i = wl.back();
-    wl.pop();
-    queued[i->id] = 0;
+    Inst* i = wl.p[--wl.n];
+    queuedP[i->id] = 0;
     u32 d = 0;
     for (Inst* u : i->users) {
-      for (u32 k = 0; k < u->args.n && d < M.wordBits; k++)
-        if (u->args[k] == i) {
-          u32 n = needs(u, k, u->ty == IT_W ? dem[u->id] : M.wordBits);
-          if (n > d)
+      if (u->op == Op::DbgValue)
+        continue;
+      u32 du = u->ty == IT_W ? demP[u->id] : W;
+      Inst** ap = u->args.p;
+      u32 na = u->args.n;
+      for (u32 k = 0; k < na; k++)
+        if (ap[k] == i) {
+          u32 n = needs(u, k, du);
+          if (n > d) {
             d = n;
+            if (d >= W)
+              break;
+          }
         }
+      if (d >= W)
+        break;
     }
-    if (d == dem[i->id])
+    if (d == demP[i->id])
       continue;
-    dem[i->id] = (u8)d;
+    demP[i->id] = (u8)d;
     for (Inst* a : i->args)
-      if (!a->dead && a->ty == IT_W && a->id < queued.n && !queued[a->id]) {
-        queued[a->id] = 1;
+      if (!a->dead && a->ty == IT_W && a->id < queued.n && !queuedP[a->id] && demP[a->id] < W) {
+        queuedP[a->id] = 1;
         wl.push(a);
       }
   }
   // a user that reads only bits an extension or a mask keeps takes its
   // operand (per use; markers keep the extended value)
-  for (Block* bb : f->blocks)
-    for (Inst* u : bb->insts) {
-      if (u->dead || u->op == Op::DbgValue || u->id >= dem.n)
+  if (cands.n) {
+    static Vec<Inst*> us;
+    for (Inst* a : cands) {
+      if (a->dead || !a->users.n)
         continue;
-      for (u32 k = 0; k < u->args.n; k++) {
-        Inst* a = u->args[k];
-        if (a->ty != IT_W || a->dead)
+      us.resize(a->users.n);
+      memcpy(us.p, a->users.p, (size_t)a->users.n * sizeof(Inst*));
+      for (Inst* u : us) {
+        if (u->dead || u->op == Op::DbgValue || u->id >= dem.n)
           continue;
-        u32 n = needs(u, k, u->ty == IT_W ? dem[u->id] : M.wordBits);
-        if (n >= M.wordBits)
-          continue;
-        Inst* x = nullptr;
-        if ((a->op == Op::SExt || a->op == Op::ZExt) && n <= a->imm)
-          x = a->args[0];
-        else if (a->op == Op::And)
-          for (u32 j = 0; j < 2 && !x; j++) {
-            Inst* m = a->args[1 - j];
-            if (isC(m) && ((u64)m->imm & lowMask(n)) == lowMask(n))
-              x = a->args[j];
+        u32 du = u->ty == IT_W ? demP[u->id] : W;
+        for (u32 k = 0; k < u->args.n; k++) {
+          if (u->args[k] != a)
+            continue;
+          u32 n = needs(u, k, du);
+          if (n >= W)
+            continue;
+          Inst* x = nullptr;
+          if ((a->op == Op::SExt || a->op == Op::ZExt) && n <= a->imm)
+            x = a->args[0];
+          else if (a->op == Op::And)
+            for (u32 j = 0; j < 2 && !x; j++) {
+              Inst* m = a->args[1 - j];
+              if (isC(m) && ((u64)m->imm & lowMask(n)) == lowMask(n))
+                x = a->args[j];
+            }
+          if (x && x->ty == IT_W) {
+            setArg(u, k, x);
+            changed = true;
           }
-        if (x && x->ty == IT_W) {
-          setArg(u, k, x);
-          changed = true;
         }
       }
     }
-  dominators();
+  }
+  const Vec<Block*>& po = irRPO(f);
   if (sEpoch != irEpoch)
     signWidths();
   Vec<u8>& ub = scrByte2;
   // unsigned bit widths in RPO, using stab for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
   ub.resize(f->nextId);
-  ub.fill((u8)M.wordBits);
-  for (Block* bb : rpo)
+  if (ub.n)
+    memset(ub.p, (u8)W, ub.n);
+  u8* ubP = ub.p;
+  u8* stabP = stab.p;
+  u32 stabN = stab.n;
+  bool allReach = po.n == f->blocks.n;
+  for (Block* bb : po)
     for (Inst* i : bb->insts) {
       if (i->dead || i->ty != IT_W)
         continue;
       u32 wd = widthOf(i, [&](u32 k) {
         Inst* a = i->args[k];
-        return a->ty == IT_W && a->id < ub.n ? (u32)ub[a->id] : M.wordBits;
+        return a->ty == IT_W && a->id < ub.n ? (u32)ubP[a->id] : W;
       });
-      if (i->op == Op::Abs && i->args[0]->ty == IT_W && i->args[0]->id < stab.n && stab[i->args[0]->id] && stab[i->args[0]->id] < wd)
-        wd = stab[i->args[0]->id];
-      ub[i->id] = (u8)(wd < M.wordBits ? wd : M.wordBits);
+      if (i->op == Op::Abs && i->args[0]->ty == IT_W && i->args[0]->id < stabN && stabP[i->args[0]->id] && stabP[i->args[0]->id] < wd)
+        wd = stabP[i->args[0]->id];
+      u8 uwd = (u8)(wd < W ? wd : W);
+      ubP[i->id] = uwd;
+      if (allReach) {
+        i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
+        i->zeroAbove = uwd && uwd < W ? uwd : 0;
+      }
     }
-  for (Block* bb : f->blocks)
-    for (Inst* i : bb->insts) {
-      if (i->dead || i->ty != IT_W)
-        continue;
-      i->lowBits = dem[i->id] < M.wordBits ? dem[i->id] : 0;
-      u32 wd = ub[i->id];
-      i->zeroAbove = wd && wd < M.wordBits ? (u8)wd : 0;
-      if ((i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm)
-        replace(i, i->args[0]);
-      // a value that is the sign extension of its low bits already (of
-      // loads: loadExtends, so narrowLoads keeps their sign)
-      else if (i->op == Op::SExt && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load && i->args[0]->id < stab.n && stab[i->args[0]->id] &&
-               stab[i->args[0]->id] <= i->imm)
-        replace(i, i->args[0]);
-      // a mask that keeps every bit the users read (LLVM's SimplifyDemandedBits)
-      else if (i->op == Op::And && dem[i->id] < M.wordBits)
-        for (u32 k = 0; k < 2; k++) {
-          Inst* m = i->args[1 - k];
-          if (isC(m) && ((u64)m->imm & lowMask(dem[i->id])) == lowMask(dem[i->id])) {
-            replace(i, i->args[k]);
-            break;
-          }
+  if (!allReach)
+    for (Block* bb : f->blocks)
+      for (Inst* i : bb->insts) {
+        if (i->dead || i->ty != IT_W)
+          continue;
+        i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
+        u32 wd = ubP[i->id];
+        i->zeroAbove = wd && wd < W ? (u8)wd : 0;
+      }
+  for (Inst* i : cands) {
+    if (i->dead)
+      continue;
+    if ((i->op == Op::SExt || i->op == Op::ZExt) && demP[i->id] <= i->imm)
+      replace(i, i->args[0]);
+    // a value that is the sign extension of its low bits already (of
+    // loads: loadExtends, so narrowLoads keeps their sign)
+    else if (i->op == Op::SExt && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load && i->args[0]->id < stabN && stabP[i->args[0]->id] &&
+             stabP[i->args[0]->id] <= i->imm)
+      replace(i, i->args[0]);
+    // a mask that keeps every bit the users read (LLVM's SimplifyDemandedBits)
+    else if (i->op == Op::And && demP[i->id] < W)
+      for (u32 k = 0; k < 2; k++) {
+        Inst* m = i->args[1 - k];
+        if (isC(m) && ((u64)m->imm & lowMask(demP[i->id])) == lowMask(demP[i->id])) {
+          replace(i, i->args[k]);
+          break;
         }
-    }
+      }
+  }
   splitPhis(dem);
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     narrowEpoch = irEpoch;
@@ -2892,7 +2942,7 @@ void Opt::narrow() {
 // loop is left.
 void Opt::splitPhis(const Vec<u8>& dem) {
   static const u32 widths[] = {8, 16, 32};
-  dominators();
+  bool haveDom = false;
   Vec<u8>& body = scrByte;
   Vec<Block*>& work = scrBlocks;
   Vec<Inst*>& phis = scrInsts;
@@ -2929,10 +2979,15 @@ void Opt::splitPhis(const Vec<u8>& dem) {
       gain |= ext(a, ext);
     if (!gain)
       continue;
+    if (!haveDom) {
+      dominators();
+      haveDom = true;
+    }
     // the phi heads a loop, and the users needing more are outside it
     Block* H = p->bb;
     body.resize(f->blocks.n);
-    body.fill(0);
+    if (body.n)
+      memset(body.p, 0, body.n);
     work.clear();
     for (Block* q : H->preds)
       if (order[q->id] >= 0 && dominates(H, q) && !body[q->id]) {

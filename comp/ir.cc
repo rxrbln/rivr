@@ -151,33 +151,6 @@ const char* featureName(u64 bit) {
   }
 }
 
-bool isPure(Op o) {
-  switch (o) {
-  // VLen sets the lanes of the following vector operations
-  case Op::Store:
-  case Op::Call:
-  case Op::CallInd:
-  case Op::Syscall:
-  case Op::Br:
-  case Op::CondBr:
-  case Op::Ret:
-  case Op::DbgValue:
-  case Op::Switch:
-  case Op::JumpTable:
-  case Op::CountSet:
-  case Op::CountBr:
-  case Op::VLen:
-  case Op::VStore:
-  case Op::VLoaded:
-  case Op::Prefetch:
-  case Op::BuildError:
-  case Op::SlotEnd:
-  case Op::Bsp:
-    return false;
-  default: return true;
-  }
-}
-
 // whether x's arithmetic (no loads, they read stored addresses, which have
 // escaped already) may contain the address of a slot or global: a walk over
 // operands with a visited set (phis form cycles), within a budget
@@ -456,23 +429,32 @@ void killInst(Inst* i) {
   i->dead = true;
 }
 
-// Block::reachable from the entry
-static void markReachable(IRFunc* f) {
-  for (Block* b : f->blocks)
-    b->reachable = false;
+// Block::reachable from the entry; returns count of reachable blocks
+static u32 markReachable(IRFunc* f) {
+  u32 nb = f->blocks.n;
+  Block** bp = f->blocks.p;
+  for (u32 k = 0; k < nb; k++)
+    bp[k]->reachable = false;
   static Vec<Block*> work;
-  work.clear();
-  f->blocks[0]->reachable = true;
-  work.push(f->blocks[0]);
-  while (work.n) {
-    Block* b = work.back();
-    work.pop();
-    for (Block* s : b->succs)
+  work.reserve(nb);
+  Block** wp = work.p;
+  bp[0]->reachable = true;
+  wp[0] = bp[0];
+  u32 wn = 1, reached = 1;
+  while (wn) {
+    Block* b = wp[--wn];
+    u32 ns = b->succs.n;
+    Block** sp = b->succs.p;
+    for (u32 k = 0; k < ns; k++) {
+      Block* s = sp[k];
       if (!s->reachable) {
         s->reachable = true;
-        work.push(s);
+        reached++;
+        wp[wn++] = s;
       }
+    }
   }
+  return reached;
 }
 
 void cutUnreachable(IRFunc* f) {
@@ -489,10 +471,7 @@ void irCleanup(IRFunc* f) {
     return;
   if (!cfgSame) {
     // reachability from entry (also of edges passes change directly)
-    markReachable(f);
-    bool all = true;
-    for (Block* b : f->blocks)
-      all &= b->reachable;
+    bool all = markReachable(f) == f->blocks.n;
     if (all && f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId) {
       f->cleanCfgEpoch = f->cfgEpoch;
       return;
@@ -548,77 +527,116 @@ void irCleanup(IRFunc* f) {
   // transitively (mark and sweep), which also removes cycles of phis and
   // their steps (an induction variable a counted loop no longer tests)
   static Vec<Inst*> wl;
-  wl.clear();
+  wl.reserve(f->nextId);
+  Inst** wlP = wl.p;
+  u32 wlN = 0;
   static Vec<u8> live;
-  live.resize(f->nextId);
-  live.fill(0);
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts)
-      if (!i->dead && i->op != Op::DbgValue && i->op != Op::SlotEnd && !isPure(i)) {
-        live[i->id] = 1;
-        wl.push(i);
+  static u8 liveMark = 0;
+  if (++liveMark == 0) {
+    liveMark = 1;
+    if (live.n)
+      memset(live.p, 0, live.n);
+  }
+  if (live.n < f->nextId) {
+    u32 old = live.n;
+    live.resize(f->nextId);
+    memset(live.p + old, 0, f->nextId - old);
+  }
+  u8 mark = liveMark;
+  u8* liveP = live.p;
+  static Vec<Inst*> slotInsts, slotEnds;
+  slotInsts.clear();
+  slotEnds.clear();
+  bool hasSlots = f->slots.n != 0;
+  for (Block* b : f->blocks) {
+    Inst** ip = b->insts.p;
+    u32 ni = b->insts.n;
+    for (u32 idx = 0; idx < ni; idx++) {
+      Inst* i = ip[idx];
+      if (i->dead)
+        continue;
+      Op op = i->op;
+      if (op == Op::DbgValue)
+        continue;
+      if (op == Op::SlotEnd) {
+        if (hasSlots)
+          slotEnds.push(i);
+        continue;
       }
-  while (wl.n) {
-    Inst* i = wl.back();
-    wl.pop();
-    for (Inst* a : i->args)
-      if (!a->dead && !live[a->id]) {
-        live[a->id] = 1;
-        wl.push(a);
+      if (hasSlots && op == Op::Slot)
+        slotInsts.push(i);
+      if (!isPure(op) || i->vol) {
+        liveP[i->id] = mark;
+        if (i->args.n)
+          wlP[wlN++] = i;
       }
+    }
+  }
+  while (wlN) {
+    Inst* i = wlP[--wlN];
+    Inst** ap = i->args.p;
+    u32 na = i->args.n;
+    for (u32 k = 0; k < na; k++) {
+      Inst* a = ap[k];
+      if (!a->dead && liveP[a->id] != mark) {
+        liveP[a->id] = mark;
+        if (a->op > Op::Func)
+          wlP[wlN++] = a;
+      }
+    }
   }
   // the end of a slot stays while its address is used
-  if (f->slots.n) {
+  if (slotEnds.n) {
     static Vec<u8> used;
-    used.resize(f->slots.n);
-    used.fill(0);
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::Slot && live[i->id])
-          used[(u32)i->imm] = 1;
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::SlotEnd && used[(u32)i->imm])
-          live[i->id] = 1;
+    if (used.n < f->slots.n)
+      used.resize(f->slots.n);
+    memset(used.p, 0, f->slots.n);
+    for (Inst* s : slotInsts)
+      if (liveP[s->id] == mark)
+        used.p[(u32)s->imm] = 1;
+    for (Inst* e : slotEnds)
+      if (used.p[(u32)e->imm])
+        liveP[e->id] = mark;
   }
-  // debug markers of a dead value say the variable is unavailable
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts) {
-      if (i->dead || live[i->id] || i->op == Op::DbgValue)
-        continue;
-      for (Inst* u : i->users)
-        if (u->op == Op::DbgValue) {
-          for (Inst* a : u->args)
-            if (a != i)
-              removeUser(a, u);
-          u->args.clear();
-        }
-      i->users.clear();
-      for (Inst* a : i->args)
-        removeUser(a, i);
-      i->args.clear();
-      i->dead = true;
-    }
 
-  // compact and renumber
+  // kill dead values (marking their debug markers unavailable), compact and renumber
   bool changed = false;
   u32 id = 0, bid = 0;
   for (Block* b : f->blocks) {
     if (!cfgSame)
       b->id = bid++;
-    u32 k = 0;
-    for (Inst* i : b->insts)
-      if (!i->dead) {
-        if (i->id != id) {
-          i->id = id;
-          changed = true;
-        }
-        id++;
-        b->insts[k++] = i;
-      } else {
+    Inst** ip = b->insts.p;
+    u32 ni = b->insts.n, k = 0;
+    for (u32 idx = 0; idx < ni; idx++) {
+      Inst* i = ip[idx];
+      if (i->dead) {
+        changed = true;
+        continue;
+      }
+      if (liveP[i->id] != mark && i->op != Op::DbgValue) {
+        for (Inst* u : i->users)
+          if (u->op == Op::DbgValue) {
+            for (Inst* a : u->args)
+              if (a != i)
+                removeUser(a, u);
+            u->args.clear();
+          }
+        i->users.clear();
+        for (Inst* a : i->args)
+          removeUser(a, i);
+        i->args.clear();
+        i->dead = true;
+        changed = true;
+        continue;
+      }
+      if (i->id != id) {
+        i->id = id;
         changed = true;
       }
-    b->insts.resize(k);
+      id++;
+      ip[k++] = i;
+    }
+    b->insts.n = k;
   }
   if (f->nextId != id) {
     f->nextId = id;
@@ -758,42 +776,68 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
   }
 }
 
-static void postorder(Block* b, Vec<u8>& seen, Vec<Block*>& out) {
+static u32 postorder(Block* entry, u32 mark, u32 maxBlocks, Vec<Block*>& out) {
   // explicit stack, deep CFGs must not overflow the native stack
-  static Vec<std::pair<Block*, u32>> st;
-  st.clear();
-  st.push(std::make_pair(b, 0u));
-  seen[b->id] = 1;
-  while (st.n) {
-    auto& top = st.back();
-    if (top.second < top.first->succs.n) {
-      Block* s = top.first->succs[top.second++];
-      if (!seen[s->id]) {
-        seen[s->id] = 1;
-        st.push(std::make_pair(s, 0u));
+  struct Frame {
+    Block* b;
+    u32 next;
+  };
+  static Vec<Frame> st;
+  st.reserve(maxBlocks);
+  out.reserve(maxBlocks);
+  Frame* stP = st.p;
+  u32 stN = 0;
+  Block** outP = out.p;
+  u32 outN = 0;
+  entry->visit = mark;
+  Block* cur = entry;
+  u32 idx = 0;
+  for (;;) {
+    u32 ns = cur->succs.n;
+    Block** ss = cur->succs.p;
+    bool pushed = false;
+    while (idx < ns) {
+      Block* s = ss[idx++];
+      if (s->visit != mark) {
+        s->visit = mark;
+        if (s->succs.n) {
+          stP[stN++] = Frame{cur, idx};
+          cur = s;
+          idx = 0;
+          pushed = true;
+          break;
+        }
+        outP[outN++] = s;
       }
-    } else {
-      out.push(top.first);
-      st.pop();
     }
+    if (pushed)
+      continue;
+    outP[outN++] = cur;
+    if (!stN)
+      break;
+    Frame top = stP[--stN];
+    cur = top.b;
+    idx = top.next;
   }
+  return outN;
 }
 
 const Vec<Block*>& irRPO(IRFunc* f) {
   if (f->rpoEpoch == f->cfgEpoch && f->rpoBlocks == f->blocks.n && f->rpo.n)
     return f->rpo;
-  u32 n = 0;
-  for (Block* b : f->blocks)
-    n = b->id >= n ? b->id + 1 : n;
-  static Vec<u8> seen;
-  seen.resize(n);
-  seen.fill(0);
+  static u32 rpoMark = 0;
+  if (++rpoMark == 0) {
+    rpoMark = 1;
+    for (Block* b : f->blocks)
+      b->visit = 0;
+  }
   static Vec<Block*> po;
-  po.clear();
-  postorder(f->blocks[0], seen, po);
-  f->rpo.clear();
-  for (u32 k = po.n; k-- > 0;)
-    f->rpo.push(po[k]);
+  u32 n = postorder(f->blocks[0], rpoMark, f->blocks.n, po);
+  f->rpo.resize(n);
+  Block** dst = f->rpo.p;
+  Block** src = po.p;
+  for (u32 k = 0; k < n; k++)
+    dst[k] = src[n - 1 - k];
   f->rpoEpoch = f->cfgEpoch;
   f->rpoBlocks = f->blocks.n;
   return f->rpo;
@@ -801,64 +845,64 @@ const Vec<Block*>& irRPO(IRFunc* f) {
 
 void reversePostorder(IRFunc* f, Vec<Block*>& rpo) {
   const Vec<Block*>& cached = irRPO(f);
-  rpo.clear();
-  for (Block* b : cached)
-    rpo.push(b);
+  rpo.resize(cached.n);
+  if (cached.n)
+    memcpy(rpo.p, cached.p, (size_t)cached.n * sizeof(Block*));
 }
 
 // Cooper, Harvey, Kennedy: "A Simple, Fast Dominance Algorithm"
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom) {
   u32 nb = f->blocks.n;
+  Block** bp = f->blocks.p;
   for (u32 k = 0; k < nb; k++)
-    f->blocks[k]->id = k;
+    bp[k]->id = k;
   const Vec<Block*>& cached = irRPO(f);
-  rpo.clear();
-  for (Block* b : cached)
-    rpo.push(b);
+  u32 rpoN = cached.n;
+  rpo.resize(rpoN);
+  if (rpoN)
+    memcpy(rpo.p, cached.p, (size_t)rpoN * sizeof(Block*));
   order.resize(nb);
-  order.fill(-1);
-  for (u32 k = 0; k < rpo.n; k++)
-    order[rpo[k]->id] = (i32)k;
   idom.resize(nb);
-  idom.fill(-1);
-  idom[0] = 0;
+  if (nb) {
+    memset(order.p, -1, (size_t)nb * sizeof(i32));
+    memset(idom.p, -1, (size_t)nb * sizeof(i32));
+  }
+  i32* orderP = order.p;
+  i32* idomP = idom.p;
+  Block** rpoP = rpo.p;
+  for (u32 k = 0; k < rpoN; k++)
+    orderP[rpoP[k]->id] = (i32)k;
+  idomP[0] = 0;
   for (bool again = true; again;) {
     again = false;
-    for (u32 k = 1; k < rpo.n; k++) {
-      Block* b = rpo[k];
+    for (u32 k = 1; k < rpoN; k++) {
+      Block* b = rpoP[k];
       i32 nd = -1;
-      for (Block* p : b->preds) {
-        if (idom[p->id] < 0)
+      u32 np = b->preds.n;
+      Block** pp = b->preds.p;
+      for (u32 pi = 0; pi < np; pi++) {
+        i32 pid = (i32)pp[pi]->id;
+        if (idomP[pid] < 0)
           continue;
         if (nd < 0) {
-          nd = (i32)p->id;
+          nd = pid;
           continue;
         }
-        i32 x = (i32)p->id, y = nd;
+        i32 x = pid, y = nd;
         while (x != y) {
-          while (order[x] > order[y])
-            x = idom[x];
-          while (order[y] > order[x])
-            y = idom[y];
+          while (orderP[x] > orderP[y])
+            x = idomP[x];
+          while (orderP[y] > orderP[x])
+            y = idomP[y];
         }
         nd = x;
       }
-      if (nd >= 0 && idom[b->id] != nd) {
-        idom[b->id] = nd;
+      if (nd >= 0 && idomP[b->id] != nd) {
+        idomP[b->id] = nd;
         again = true;
       }
     }
   }
-}
-
-bool irDominates(const Vec<i32>& idom, Block* a, Block* b) {
-  for (i32 x = (i32)b->id; x >= 0; x = idom[(u32)x]) {
-    if (x == (i32)a->id)
-      return true;
-    if (!x)
-      break;
-  }
-  return false;
 }
 
 void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>* body, const Vec<Block*>* rpo) {

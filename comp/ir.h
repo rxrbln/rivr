@@ -264,6 +264,7 @@ struct Inst {
 
 struct Block {
   u32 id = 0;
+  u32 visit = 0;
   Vec<Inst*> insts;
   Vec<Block*> preds, succs;
   // SSA construction state
@@ -698,7 +699,32 @@ struct IRModule {
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
 inline bool isCall(Op o) { return o == Op::Call || o == Op::CallInd; }
 inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
-bool isPure(Op o);
+inline bool isPure(Op o) {
+  switch (o) {
+  // VLen sets the lanes of the following vector operations
+  case Op::Store:
+  case Op::Call:
+  case Op::CallInd:
+  case Op::Syscall:
+  case Op::Br:
+  case Op::CondBr:
+  case Op::Ret:
+  case Op::DbgValue:
+  case Op::Switch:
+  case Op::JumpTable:
+  case Op::CountSet:
+  case Op::CountBr:
+  case Op::VLen:
+  case Op::VStore:
+  case Op::VLoaded:
+  case Op::Prefetch:
+  case Op::BuildError:
+  case Op::SlotEnd:
+  case Op::Bsp:
+    return false;
+  default: return true;
+  }
+}
 inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol; }
 const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
@@ -758,7 +784,17 @@ bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv, u8 cs =
 // position there (-1 unreachable), idom[id] the immediate dominator
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom);
 // whether block a dominates block b (after dominatorTree)
-bool irDominates(const Vec<i32>& idom, Block* a, Block* b);
+inline bool irDominates(const Vec<i32>& idom, Block* a, Block* b) {
+  i32 aid = (i32)a->id;
+  const i32* idomP = idom.p;
+  for (i32 x = (i32)b->id; x >= 0; x = idomP[(u32)x]) {
+    if (x == aid)
+      return true;
+    if (!x)
+      break;
+  }
+  return false;
+}
 // natural loop of back edge latch -> header: marks members in `in`, and if
 // body is given fills it in rpo order (if rpo is provided) or reverse walk order
 void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>* body = nullptr, const Vec<Block*>* rpo = nullptr);
