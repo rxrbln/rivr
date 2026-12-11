@@ -557,7 +557,7 @@ bool Sema::castConst(Expr* e, Type* to, CVal& c) {
   // toward zero; out of range values and NaN convert by target
   if (from->isFloat()) {
     double d = fval(c.v, from), lim = ldexp(1.0, to->bits - (to->sign ? 1 : 0));
-    if (!(to->sign ? d >= -lim && d < lim : d > -1.0 && d < lim)) {
+    if (!(to->sign ? (to->bits < 64 ? d > -lim - 1.0 : d >= -lim) && d < lim : d > -1.0 && d < lim)) {
       errorAt(e->loc, "'%s' value out of range of '%s' in a constant expression", typeName(from), typeName(to));
       cfail = true;
       return false;

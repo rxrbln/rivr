@@ -424,6 +424,8 @@ Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
     Type* pt = f->params[j].var ? f->params[j].var->ty : types.terr;
     Type* at = args[j]->ty ? args[j]->ty->plain() : value(args[j], pt);
     same(args[j]->loc, at, pt);
+    if (noCopy(pt) && !bad(at) && !isMoveVal(args[j]))
+      copied(args[j]->loc, pt);
   }
   if (args.n >= reqParams(f) && args.n < f->params.n)
     for (u32 j = args.n; j < f->params.n; j++)
@@ -863,7 +865,7 @@ Type* Sema::inferredCall(Expr* e, Generic* g) {
     }
   for (u32 k = 0; ok && k < e->args.n && k < d->params.n; k++) {
     Expr* a = e->args[k];
-    if (typed[k] || aggLit(a) || a->k == EK::Null)
+    if (typed[k] || aggLit(a) || a->k == EK::Null || isBitcast(a))
       continue;
     ok = deduce(g, d->params[k].te, hasFloatLit(a) ? types.tf64 : types.ti64, bind, a->loc, true);
   }
@@ -871,9 +873,11 @@ Type* Sema::inferredCall(Expr* e, Generic* g) {
   for (u32 k = d->params.n; ok && g->variadic && k < e->args.n; k++) {
     Expr* a = e->args[k];
     Type* t = typed[k];
-    if (!t && (aggLit(a) || a->k == EK::Null)) {
-      errorAt(a->loc, "the pack of '%s' cannot take the type of '%s' from the context", S(g->name), a->k == EK::Null ? "null" : a->k == EK::ArrayLit ? "[...]"
-                                                                                                                                                     : "{...}");
+    if (!t && (aggLit(a) || a->k == EK::Null || isBitcast(a))) {
+      errorAt(a->loc, "the pack of '%s' cannot take the type of '%s' from the context", S(g->name),
+              a->k == EK::Null ? "null" : isBitcast(a)       ? "bitcast"
+                                      : a->k == EK::ArrayLit ? "[...]"
+                                                             : "{...}");
       typed[k] = types.terr;
       ok = false;
     } else if (!t)
@@ -912,13 +916,19 @@ Type* Sema::inferredCall(Expr* e, Generic* g) {
   checkArity(e->loc, S(g->name), f, e->args.n, 0);
   for (u32 k = 0; k < e->args.n; k++) {
     Type* pt = k < f->params.n ? f->params[k].var->ty : nullptr;
+    Type* at = nullptr;
     if (typed[k]) {
+      at = typed[k];
       if (pt)
-        same(e->args[k]->loc, typed[k], pt);
-    } else if (pt)
-      same(e->args[k]->loc, value(e->args[k], pt), pt);
-    else
+        same(e->args[k]->loc, at, pt);
+    } else if (pt) {
+      at = value(e->args[k], pt);
+      same(e->args[k]->loc, at, pt);
+    } else {
       expr(e->args[k], nullptr);
+    }
+    if (pt && at && noCopy(pt) && !bad(at) && !isMoveVal(e->args[k]))
+      copied(e->args[k]->loc, pt);
   }
   padDefaults(f, e->args);
   return f->ret;

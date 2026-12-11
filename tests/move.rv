@@ -33,6 +33,37 @@ fn i64 consume(Handle h) {
     h.id * 2
 }
 
+fn i64 ovl_consume(Handle h) return h.id * 3;
+fn i64 ovl_consume(i64 x) return x + 1;
+
+i64 lhs_evals = 0;
+
+fn *Handle pick_lhs(*Handle p) {
+    lhs_evals += 1;
+    p
+}
+
+fn i64 ret_with_temp(bool early) {
+    Handle(18).id + {
+        if (early)
+            return 99;
+        1
+    }
+}
+
+struct BasePtr {
+    i64 x;
+}
+
+struct SubPtr : BasePtr {
+    i64 y;
+}
+
+fn T add_same<T>(T a, T b) return a + b;
+
+const i8 CF_I8 = -128.5 as i8;
+const i64 CF_I64 = -9223372036854775808.0 as i64;
+
 fn Handle passthrough(Handle h) {
     return move h;
 }
@@ -134,6 +165,126 @@ fn isize main() {
         if (w.len() != 3 || *w.at(0) != 10 || *w.at(2) != 30)
             return 15;
     }
+
+    // 10. Overloaded call with move (arg not double-checked)
+    {
+        Handle h(5);
+        if (ovl_consume(move h) != 15 || ovl_consume(5) != 6)
+            return 16;
+    }
+    if (live != 0)
+        return 17;
+
+    // 11. Switch stmt/expr moving in independent arms
+    {
+        Handle h(6);
+        i64 k = 1;
+        switch k {
+        case 0:
+            consume(move h);
+        default:
+            consume(move h);
+        }
+        Handle h2(7);
+        i64 r = switch k {
+        case 0:
+            consume(move h2)
+        default:
+            consume(move h2)
+        };
+        if (r != 14 || live != 0)
+            return 18;
+    }
+
+    // 12. Move in loop with break, and move + reassign in loop
+    {
+        Handle h(8);
+        while true {
+            if (consume(move h) != 16)
+                return 19;
+            break;
+        }
+        Handle h2(1);
+        for (i64 i = 0; i < 3; i += 1) {
+            consume(move h2);
+            h2 = Handle(i + 2);
+        }
+    }
+    if (live != 0)
+        return 20;
+
+    // 13. Struct assignment with dtor evaluates LHS once
+    {
+        Handle a(1);
+        lhs_evals = 0;
+        *pick_lhs(&a) = Handle(2);
+        if (lhs_evals != 1 || a.id != 2)
+            return 21;
+    }
+    if (live != 0)
+        return 22;
+
+    // 14. Temporary destructors for call/if/block field access and break/continue/return
+    {
+        i64 d0 = dropped;
+        if (make_handle(10).id != 10 || live != 0 || dropped != d0 + 1)
+            return 23;
+        if ((if (true) make_handle(11) else make_handle(12)).id != 11 || live != 0 ||
+                dropped != d0 + 2)
+            return 24;
+        if true {
+            make_handle(13)
+        } else {
+            make_handle(14);
+        }
+        if (live != 0 || dropped != d0 + 3)
+            return 25;
+        if (({ make_handle(15) }).id != 15 || live != 0 || dropped != d0 + 4)
+            return 26;
+        while true {
+            i64 tmp = Handle(16).id + {
+                if (true)
+                    break;
+                0
+            };
+            if (tmp != 0)
+                return 27;
+        }
+        if (live != 0 || dropped != d0 + 5)
+            return 27;
+        for (i64 i = 0; i < 2; i += 1) {
+            i64 tmp = Handle(17).id + {
+                if (true)
+                    continue;
+                0
+            };
+            if (tmp != 0)
+                return 28;
+        }
+        if (live != 0 || dropped != d0 + 7)
+            return 28;
+        if (ret_with_temp(true) != 99 || live != 0 || dropped != d0 + 8)
+            return 29;
+        if (ret_with_temp(false) != 19 || live != 0 || dropped != d0 + 9)
+            return 30;
+    }
+
+    // 15. Float-to-signed-int const cast, inferred bitcast, and symmetric if *Derived/*Base
+    if (CF_I8 != -128 || CF_I64 != (-9223372036854775807 - 1))
+        return 31;
+    f32 f1 = 1.0;
+    u32 fb = 0x40000000;
+    f32 fsum = add_same(f1, bitcast(fb));
+    if (fsum != 3.0)
+        return 32;
+    SubPtr sp;
+    sp.x = 10;
+    sp.y = 20;
+    BasePtr bp = { 30 };
+    *BasePtr p1 = if (true) &sp else &bp;
+    *BasePtr p2 = if (false) &sp else &bp;
+    if (p1.x != 10 || p2.x != 30)
+        return 33;
 
     0
 }

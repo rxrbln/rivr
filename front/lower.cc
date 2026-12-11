@@ -26,7 +26,7 @@ struct Lower {
     Block* head;
     Block* exit;
     Stmt* loop;
-    u32 defers, scoped;
+    u32 defers, scoped, tempDtors;
   };
   Vec<LoopCtx> loops;
   // deferred statements of the enclosing blocks, innermost last
@@ -51,6 +51,10 @@ struct Lower {
       memSync();
       mem.clear();
     }
+  }
+  void emitTempDtors(u32 to) {
+    for (u32 k = tempDtors.n; k-- > to;)
+      emitDtor(tempDtors[k]);
   }
   void runTempDtors(u32 to) {
     while (tempDtors.n > to) {
@@ -902,6 +906,7 @@ struct Lower {
     Vec<Inst*> vs;
     call(e, &vs);
     runTempDtors(tm);
+    emitTempDtors(0);
     runDefers(0);
     Inst* r = emit(Op::Ret);
     r->ty = IT_VOID;
@@ -1569,7 +1574,12 @@ struct Lower {
         writeVar(dropFlag[v->id] - 1, cur, cnst(0));
       return slotAddr(v);
     }
-    case EK::Call: return call(e);
+    case EK::Call: {
+      Inst* a = call(e);
+      if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
+        tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
+      return a;
+    }
     case EK::Deref: return rval(e->a);
     // through a pointer, or within a struct in memory
     case EK::Field: {
@@ -1605,6 +1615,8 @@ struct Lower {
       u32 sl = newSlot(e->ty);
       Inst* a = slotAt(sl);
       storeStmt(a, e->st, e->ty, f->slots[sl].align);
+      if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
+        tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
       return a;
     }
     default: fatal("internal: expression is not addressable");
@@ -1655,7 +1667,12 @@ struct Lower {
       return norm(un(e->op == T_MINUS ? Op::Neg : Op::Not, a), e->ty);
     }
     case EK::Binary: return binary(e);
-    case EK::Call: return call(e);
+    case EK::Call: {
+      Inst* a = call(e);
+      if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
+        tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
+      return a;
+    }
     case EK::Index:
     case EK::Deref:
     case EK::Field: return load(addr(e), e->ty, lvClass(e));
@@ -1726,6 +1743,8 @@ struct Lower {
       storeLit(dst, e, t, al);
     else if (e->k == EK::Ctor)
       constructAt(dst, e);
+    else if (e->k == EK::Call)
+      copyMem(dst, call(e), t, e->ty);
     else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
       storeStmt(dst, e->st, t, al);
     else
@@ -1996,7 +2015,7 @@ struct Lower {
           br(join);
         }
       } else {
-        loops.push(LoopCtx{nullptr, join, nullptr, defers.n, scoped.n});
+        loops.push(LoopCtx{nullptr, join, nullptr, defers.n, scoped.n, tempDtors.n});
         stmt(s->cases[k].body);
         br(join);
         loops.pop();
@@ -2145,13 +2164,14 @@ struct Lower {
           u32 sl = newSlot(l->ty);
           Inst* tmp = slotAt(sl);
           storeStruct(tmp, s->e, l->ty, f->slots[sl].align);
+          Inst* dst = addr(l);
           if (l->k == EK::Name && l->var->id < dropFlag.n && dropFlag[l->var->id]) {
             runGuardedDtor(l->var, dtor, nullptr);
             writeVar(dropFlag[l->var->id] - 1, cur, cnst(1));
           } else {
-            emitDtor(TempDtor{dtor, addr(l)});
+            emitDtor(TempDtor{dtor, dst});
           }
-          copyMem(addr(l), tmp, l->ty, l->ty);
+          copyMem(dst, tmp, l->ty, l->ty);
         } else {
           Inst* src = addr(s->e);
           copyMem(addr(l), src, l->ty, s->e->ty);
@@ -2207,7 +2227,7 @@ struct Lower {
       cur = head;
       branch(s->e, body, exit);
       seal(body);
-      loops.push(LoopCtx{step, exit, s, defers.n, scoped.n});
+      loops.push(LoopCtx{step, exit, s, defers.n, scoped.n, tempDtors.n});
       cur = body;
       stmt(s->then_);
       br(step);
@@ -2228,7 +2248,7 @@ struct Lower {
       Block* exit = newBlock(false);
       for (u32 k = 0; k < s->body.n; k++) {
         Block* next = k + 1 < s->body.n ? newBlock(false) : exit;
-        loops.push(LoopCtx{next, exit, s, defers.n, scoped.n});
+        loops.push(LoopCtx{next, exit, s, defers.n, scoped.n, tempDtors.n});
         stmt(s->body[k]);
         br(next);
         loops.pop();
@@ -2255,6 +2275,7 @@ struct Lower {
         for (Expr* x : s->list)
           vs.push(rval(x));
         runTempDtors(tm);
+        emitTempDtors(0);
         runDefers(0);
         Inst* r = emit(Op::Ret);
         r->ty = IT_VOID;
@@ -2271,6 +2292,7 @@ struct Lower {
           store(fl.off ? bin(Op::Add, tmp, cnst((i64)fl.off)) : tmp, v, (u32)fl.ty->size(), false, typeClass(fl.ty));
         }
         runTempDtors(tm);
+        emitTempDtors(0);
         runDefers(0);
         retPieces(tmp, fn->ret, fn->ret);
         deadBlock();
@@ -2285,6 +2307,7 @@ struct Lower {
         Inst* tmp = slotAt(sl);
         storeStruct(tmp, s->e, fn->ret, f->slots[sl].align);
         runTempDtors(tm);
+        emitTempDtors(0);
         runDefers(0);
         retPieces(tmp, fn->ret, fn->ret);
         deadBlock();
@@ -2293,6 +2316,7 @@ struct Lower {
       Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0)
                                                              : nullptr;
       runTempDtors(tm);
+      emitTempDtors(0);
       runDefers(0);
       Inst* r = emit(Op::Ret, v);
       r->ty = IT_VOID;
@@ -2310,6 +2334,7 @@ struct Lower {
         while (!c->loop)
           c--;
       LoopCtx lc = *c;
+      emitTempDtors(lc.tempDtors);
       runDefers(lc.defers);
       endSlots(lc.scoped);
       br(s->k == SK::Break ? lc.exit : lc.head);

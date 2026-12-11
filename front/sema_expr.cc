@@ -207,13 +207,17 @@ Type* Sema::callThrough(Expr* e, Type* ft) {
       expr(e->args[k], nullptr);
       continue;
     }
-    same(e->args[k]->loc, value(e->args[k], ft->params[k]), ft->params[k]);
+    Type* pt = ft->params[k];
+    Type* at = value(e->args[k], pt);
+    same(e->args[k]->loc, at, pt);
+    if (noCopy(pt) && !bad(at) && !isMoveVal(e->args[k]))
+      copied(e->args[k]->loc, pt);
   }
   return ft->elem;
 }
 
 bool Sema::isContextual(Expr* e) {
-  return isLit(e) || e->k == EK::StructLit || (e->k == EK::Call && !e->a && e->sym == symBuiltin[BI_BITCAST]);
+  return isLit(e) || e->k == EK::StructLit || isBitcast(e);
 }
 
 bool Sema::litFits(Expr* e, Type* t) {
@@ -380,6 +384,16 @@ Type* Sema::ctorCall(Expr* e, StructDecl* d) {
     Type* pt = c->params[k + 1].var ? c->params[k + 1].var->ty : types.terr;
     Type* at = e->args[k]->ty ? e->args[k]->ty->plain() : value(e->args[k], pt);
     same(e->args[k]->loc, at, pt);
+    if (noCopy(pt) && !bad(at) && !isMoveVal(e->args[k]))
+      copied(e->args[k]->loc, pt);
+  }
+  if (e->args.n + 1 >= reqParams(c) && e->args.n + 1 < c->params.n) {
+    Vec<Expr*> v;
+    for (Expr* a : e->args)
+      v.push(a);
+    for (u32 k = e->args.n + 1; k < c->params.n; k++)
+      v.push(c->params[k].def);
+    e->args = m.A.slice(v);
   }
   e->k = EK::Ctor;
   e->fn = c;
@@ -511,7 +525,7 @@ Type* Sema::call(Expr* e, Type* ex) {
       continue;
     }
     Type* pt = f->params[i].var ? f->params[i].var->ty : types.terr;
-    Type* at = value(e->args[i], pt);
+    Type* at = e->args[i]->ty ? e->args[i]->ty->plain() : value(e->args[i], pt);
     same(e->args[i]->loc, at, pt);
     if (noCopy(pt) && !bad(at) && !isMoveVal(e->args[i]))
       copied(e->args[i]->loc, pt);
@@ -1013,10 +1027,25 @@ Var* Sema::localAddr(Expr* e) {
     return nullptr;
   switch (e->k) {
   case EK::AddrOf: {
-    Var* v = rootVar(e->a);
-    return v && !v->global ? v : nullptr;
+    Expr* a = e->a;
+    while (a) {
+      if ((a->k == EK::Index || a->k == EK::Field) && a->a->ty) {
+        Type* bt = a->a->ty->plain();
+        if (bt->kind == Type::Array || bt->kind == Type::Struct) {
+          a = a->a;
+          continue;
+        }
+        if (bt->kind == Type::Ptr)
+          return localAddr(a->a);
+      } else if (a->k == EK::Deref) {
+        return localAddr(a->a);
+      }
+      break;
+    }
+    return a && a->k == EK::Name && a->var && !a->var->global ? a->var : nullptr;
   }
   case EK::Name: return e->var && !e->var->global ? e->var->localTarget : nullptr;
+  case EK::Move: return localAddr(e->a);
   case EK::Cast:
     if (e->ty && (e->ty->plain()->kind == Type::Ptr || e->ty->plain()->isInt()))
       return localAddr(e->a);
@@ -1255,8 +1284,12 @@ Type* Sema::valueOf(Stmt* s, Type* ex) {
         joinMoved(afterThen);
     }
     t = tt ? tt : et;
-    if (tt && et)
-      same(tailLoc(s->else_), et, tt);
+    if (tt && et) {
+      if (!convertible(et, tt) && convertible(tt, et))
+        t = et;
+      else
+        same(tailLoc(s->else_), et, tt);
+    }
     break;
   }
   default: fatal("internal: statement has no value");
@@ -1472,8 +1505,35 @@ void Sema::stmt(Stmt* s) {
   }
   case SK::While: {
     cond(s->e);
+    u32 outerVars = fn->vars.n;
     Vec<u8> before = saveMoved();
     loopBody(s, s->then_);
+    auto continuesLoop = [](auto& self, Stmt* st, Stmt* loop, bool inner) -> bool {
+      if (!st)
+        return false;
+      switch (st->k) {
+      case SK::Continue: return st->then_ ? st->then_ == loop : !inner;
+      case SK::Block:
+        for (Stmt* b : st->body)
+          if (self(self, b, loop, inner))
+            return true;
+        return false;
+      case SK::If: return self(self, st->then_, loop, inner) || self(self, st->else_, loop, inner);
+      case SK::Switch:
+        for (Case& c : st->cases)
+          if (self(self, c.body, loop, inner))
+            return true;
+        return false;
+      case SK::While: return self(self, st->then_, loop, true) || self(self, st->else_, loop, true);
+      default: return false;
+      }
+    };
+    if (!terminates(s->then_) || continuesLoop(continuesLoop, s->then_, s, false))
+      for (u32 k = 0; k < outerVars; k++) {
+        Var* v = fn->vars[k];
+        if ((k < before.n ? before[k] : 0) == 0 && moveState(v) != 0)
+          errorAt(s->loc, "variable '%s' moved in loop", S(v->name));
+      }
     joinMoved(before);
     break;
   }
@@ -1791,10 +1851,35 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
     }
   }
   if (!val) {
+    Vec<u8> before = saveMoved(), joined;
+    bool anyLive = false;
     breaks++;
-    for (Case& c : s->cases)
+    for (Case& c : s->cases) {
+      restoreMoved(before);
       stmt(c.body);
+      if (!terminates(c.body) || breaksOut(c.body)) {
+        if (!anyLive) {
+          joined = saveMoved();
+          anyLive = true;
+        } else {
+          joinMoved(joined);
+          joined = saveMoved();
+        }
+      }
+    }
     breaks--;
+    if (!s->exhaustive) {
+      if (!anyLive)
+        restoreMoved(before);
+      else {
+        restoreMoved(joined);
+        joinMoved(before);
+      }
+    } else if (anyLive) {
+      restoreMoved(joined);
+    } else {
+      restoreMoved(before);
+    }
     return nullptr;
   }
   if (!s->exhaustive && !bad(t)) {
@@ -1805,21 +1890,35 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
     } else
       errorAt(s->loc, "'switch' used as a value needs a 'default' case");
   }
+  Vec<u8> before = saveMoved(), joined;
+  bool anyLive = false;
   Vec<u8> done;
   done.resize(s->cases.n);
   Type *hint = ex, *got = nullptr;
   auto checkArm = [&](u32 k) {
     Case& c = s->cases[k];
     done[k] = 1;
+    restoreMoved(before);
     Type* at = valueOf(c.body, hint);
     if (breaksOut(c.body))
       errorAt(c.loc, "cannot 'break' out of a 'switch' expression");
+    if (!terminates(c.body) || breaksOut(c.body)) {
+      if (!anyLive) {
+        joined = saveMoved();
+        anyLive = true;
+      } else {
+        joinMoved(joined);
+        joined = saveMoved();
+      }
+    }
     if (!at)
       return;
     if (!got) {
       got = at;
       if (!hint && !bad(at))
         hint = at;
+    } else if (!convertible(at, got) && convertible(got, at)) {
+      got = at;
     } else
       same(tailLoc(c.body), at, got);
   };
@@ -1834,6 +1933,18 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
     if (!done[k])
       checkArm(k);
   breaks--;
+  if (!s->exhaustive) {
+    if (!anyLive)
+      restoreMoved(before);
+    else {
+      restoreMoved(joined);
+      joinMoved(before);
+    }
+  } else if (anyLive) {
+    restoreMoved(joined);
+  } else {
+    restoreMoved(before);
+  }
   return got;
 }
 

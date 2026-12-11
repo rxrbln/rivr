@@ -5,6 +5,15 @@
 // error: cannot move const 'c'
 // error: 'move' requires a local variable
 // error: use of moved variable 'd'
+// error: use of moved variable 's1'
+// error: use of moved variable 's2'
+// error: use of moved variable 's3'
+// error: variable 'lp1' moved in loop
+// error: variable 'lp2' moved in loop
+// error: 'Box' has a destructor and cannot be copied, use 'move' or pass a pointer
+// error: 'Box' has a destructor and cannot be copied, use 'move' or pass a pointer
+// error: 'Box' has a destructor and cannot be copied, use 'move' or pass a pointer
+// error: 'Box' has a destructor and cannot be copied, use 'move' or pass a pointer
 
 struct Box {
     i64 x;
@@ -14,9 +23,23 @@ struct Box {
     ~Box() {}
 }
 
+struct Wrap {
+    i64 v;
+    Wrap(Box b) {
+        v = b.x;
+    }
+}
+
+struct Base {
+    i64 v;
+    virtual fn i64 accept(Box b) return b.x + v;
+}
+
 i64 g = 1;
 
 fn take(Box b) {}
+
+fn i64 gen_take<T>(T b) return 0;
 
 fn main() {
     Box a(1);
@@ -37,4 +60,52 @@ fn main() {
     i64 e = move d;
     i64 f = d + e + z;
     f;
+
+    Box s1(1);
+    switch v {
+    case 0:
+        take(move s1);
+    }
+    take(move s1);
+
+    Box s2(2);
+    switch v {
+    case 0:
+        take(move s2);
+    default:
+        take(move s2);
+    }
+    take(move s2);
+
+    Box s3(3);
+    i64 swv = switch v {
+    case 0:
+        {
+            take(move s3);
+            1
+        }
+    default:
+        2
+    };
+    swv;
+    take(move s3);
+
+    Box lp1(4);
+    while (v > 0)
+        take(move lp1);
+
+    Box lp2(5);
+    while v > 0 {
+        take(move lp2);
+        continue;
+    }
+
+    Box nc(6);
+    fn (Box) fp = take;
+    fp(nc);
+    Wrap(nc);
+    Base bs;
+    *Base bp = &bs;
+    bp.accept(nc);
+    gen_take(nc);
 }

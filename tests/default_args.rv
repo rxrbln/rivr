@@ -43,6 +43,7 @@ fn isize main() {
     Box b1(10);
     Box b2(10, 20);
     printf("%d %d %d\n", b0.sum(), b1.sum(), b2.sum(100));
+    printf("%d %d %d\n", Box().sum(), Box(10).sum(), Box(10, 20).sum(100));
     printf("%d %d\n", Box.make_sum(3), Box.make_sum(3, 4));
     Sub s(6);
     *Box bp = &s;

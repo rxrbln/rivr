@@ -3,8 +3,15 @@
 // error: address of local variable 'buf' escapes function
 // error: address of local variable 'x' escapes function
 // error: address of local variable 'x' escapes through assignment
+// error: address of local variable 'x' escapes function
+// error: address of local variable 'x' escapes function
+// error: address of local variable 's' escapes function
 
 *i64 gp = null;
+
+struct Pair {
+    i64 a, b;
+}
 
 fn *i64 ret_local() {
     i64 x = 1;
@@ -32,6 +39,24 @@ fn store_out(**i64 out) {
     *out = &x;
 }
 
+fn *i64 ret_move_alias() {
+    i64 x = 5;
+    *i64 p = &x;
+    return move p;
+}
+
+fn *i64 ret_ptr_idx() {
+    i64 x = 6;
+    *i64 p = &x;
+    return &p[0];
+}
+
+fn *i64 ret_ptr_field() {
+    Pair s = { 1, 2 };
+    *Pair p = &s;
+    return &p.a;
+}
+
 fn main() {
     ret_local();
     ret_elem();
@@ -39,4 +64,7 @@ fn main() {
     store_global();
     *i64 p = null;
     store_out(&p);
+    ret_move_alias();
+    ret_ptr_idx();
+    ret_ptr_field();
 }

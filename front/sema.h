@@ -291,7 +291,8 @@ struct Sema {
   // instances of generic structs; the arguments that take their type from
   // the context (untyped literals, null, array and struct literals) after
   // the others, literals by their default type. Each argument is checked once.
-  static bool contextual(Expr* a) { return isLit(a) || aggLit(a); }
+  bool isBitcast(Expr* a) { return a->k == EK::Call && !a->a && a->sym == symBuiltin[BI_BITCAST]; }
+  bool contextual(Expr* a) { return isLit(a) || aggLit(a) || isBitcast(a); }
   static bool aggLit(Expr* a) { return a->k == EK::ArrayLit || a->k == EK::StructLit; }
   bool deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, Loc l, bool soft = false);
   Type* inferredCall(Expr* e, Generic* g);
