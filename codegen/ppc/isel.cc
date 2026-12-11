@@ -1876,6 +1876,11 @@ struct Sel : ISel {
         put(mR(VOR, v(i), d, reg(i->args[2])));
       break;
     }
+    case ::Op::VNarrow: {
+      u32 ra = reg(a), rb = reg(b);
+      put(mR((u16)(VPKUHUM + k), v(i), be ? ra : rb, be ? rb : ra));
+      break;
+    }
     case ::Op::VRealign: {
       MInst m = mR(VPERM, v(i), reg(be ? a : b), reg(be ? b : a));
       m.nu = 3;

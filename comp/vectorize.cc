@@ -199,10 +199,10 @@ struct Vectorizer : VecBase {
     u32 src = 0;
   };
   Vec<Group> groups;
-  Vec<u32> grp;                      // by mem index: its group, ~0u none
-  u32 tail = 0;                      // elements past each vector a group's loads read
-  Inst* fieldMask[ELEM_SIZES] = {};  // by log2 field bytes
-  Vec<Inst*> psrc;                   // permuted groups' source vectors in the body being emitted
+  Vec<u32> grp;                                  // by mem index: its group, ~0u none
+  u32 tail = 0;                                  // elements past each vector a group's loads read
+  Inst* fieldMask[ELEM_SIZES][ELEM_SIZES] = {};  // by log2 lane bytes, log2 field bytes
+  Vec<Inst*> psrc;                               // permuted groups' source vectors in the body being emitted
   // permute controls: their bytes (perm each), vectors in G (null: not yet)
   Vec<u8> ctlBytes;
   Vec<Inst*> ctlInst;
@@ -970,13 +970,6 @@ struct Vectorizer : VecBase {
     u32 widest = 0;
     for (const Mem& m : mem)
       widest = m.sz > widest ? m.sz : widest;
-    // packed structures: a power of two of bytes up to a word when the unit
-    // cannot permute narrower lanes directly
-    if (!U.perm)
-      for (const Group& g : groups) {
-        u32 w = g.st * g.sz;
-        widest = !g.seg && !(w & (w - 1)) && w <= M.wordBits / 8 && w > widest ? w : widest;
-      }
     for (S = widest; S <= M.wordBits / 8; S *= 2) {
       lane = laneType(S);
       if (lanesFit(S) && opsFit())
@@ -1029,7 +1022,22 @@ struct Vectorizer : VecBase {
   }
   // packed structures: a power of two of bytes in each lane, fields taken
   // apart by shifts and masks, or put together by masks, shifts and or;
-  // else permuted where the unit has byte permutes
+  // else permuted where the unit has byte permutes, or loaded at the
+  // structure width and narrowed into lanes (VC_NARROW)
+  bool packedNarrow(const Group& g) const { return !g.seg && !g.perm && !g.store && g.st * g.sz > S; }
+  bool narrowFits(const Group& g) {
+    u32 w = g.st * g.sz;
+    if (g.store || isVecFloat(lane) || !U.bytes || (w & (w - 1)) || w <= S || w > M.wordBits / 8 || !lanesFit(w))
+      return false;
+    u32 cw = U.caps[laneType(w) - IT_V8];
+    u32 need = g.sz == S ? (u32)VC_SHRL : (u32)(VC_SHRL | VC_LOGIC | (g.sign ? VC_SHL | VC_SHRA : 0u));
+    if ((cw & need) != need)
+      return false;
+    for (u32 s = S; s < w; s *= 2)
+      if (!(U.caps[laneType(s) - IT_V8] & VC_NARROW))
+        return false;
+    return true;
+  }
   bool groupsFit() {
     u32 c = caps();
     for (Group& g : groups) {
@@ -1037,9 +1045,12 @@ struct Vectorizer : VecBase {
       g.perm = false;
       if (g.seg || (!isVecFloat(lane) && !(w & (w - 1)) && w <= S && (w == S || (c & VC_WIDEN)) && (c & need) == need))
         continue;
-      if (!permFits(g))
+      if (permFits(g)) {
+        g.perm = true;
+        continue;
+      }
+      if (!narrowFits(g))
         return false;
-      g.perm = true;
     }
     return true;
   }
@@ -1677,6 +1688,8 @@ struct Vectorizer : VecBase {
     u32 g = x->op == Op::Load || x->op == Op::Store ? grp[memIdx(x)] : ~0u;
     if (g != ~0u && groups[g].perm)
       return permCost(groups[g], x);
+    if (g != ~0u && packedNarrow(groups[g]))
+      return narrowCost(groups[g], x);
     if (x->op == Op::Load || x->op == Op::Store) {
       u32 sz = x->size;
       for (u32 w = sz; w && w < S && !isVecFloat(lane); w *= 2)
@@ -1689,6 +1702,15 @@ struct Vectorizer : VecBase {
       c = 2;
     }
     return c;
+  }
+  // a packed-narrow group's member: w / S source vectors at the first load,
+  // field extraction in each, and w / S - 1 narrowing packs
+  u32 narrowCost(const Group& g, Inst* x) {
+    u32 w = g.st * g.sz, ratio = w / S, pos = (u32)((find(x)->disp - g.start) / g.sz);
+    u32 fw = 8 * g.sz, wbits = 8 * w, sh = fw * (M.bigEndian ? g.st - 1 - pos : pos);
+    u32 ext = g.sz == S ? (u32)(sh != 0) : x->sign ? (u32)(wbits - sh - fw != 0) + 1
+                                                   : (u32)(sh != 0) + (sh + fw < wbits);
+    return (x == g.first ? ratio : 0) + ratio * ext + (ratio - 1);
   }
   // a permuted group's member: its permutes (and the shift back of a field
   // at the lanes' top), the sources' or pieces' blocks of each vector at the
@@ -2171,9 +2193,10 @@ struct Vectorizer : VecBase {
       if (g.perm && !g.store) {
         span(at[g.first->id], at[g.last->id], pieces(g));
       } else if (!g.seg && !g.perm) {
-        splatsNeeded++;
+        if (g.sz < S || g.store)
+          splatsNeeded++;
         if (!g.store)
-          span(at[g.first->id], at[g.last->id]);
+          span(at[g.first->id], at[g.last->id], packedNarrow(g) ? g.st * g.sz / S : 1);
       }
     // in registers unless the unit reads them from memory
     u32 nctl = permCtls();
@@ -2696,14 +2719,61 @@ struct Vectorizer : VecBase {
     Group& g = groups[grp[mi]];
     u32 w = 8 * g.sz, whole = g.st * w, bits = 8 * S;
     auto at = [&](u32 pos) { return w * (M.bigEndian ? g.st - 1 - pos : pos); };
-    auto mask = [&]() -> Inst* {
-      Inst*& m = fieldMask[lg(g.sz)];
+    auto mask = [&](u32 lb) -> Inst* {
+      Inst*& m = fieldMask[lg(lb)][lg(g.sz)];
       if (!m)
-        m = make(G, Op::VSplat, lane, k(G, (i64)((1ull << w) - 1)));
+        m = make(G, Op::VSplat, laneType(lb), k(G, (i64)((1ull << w) - 1)));
       return m;
     };
     if (g.perm) {
       permMember(b, g, x, mi, idx, off);
+      return;
+    }
+    if (packedNarrow(g)) {
+      u32 wb = g.st * g.sz, ratio = wb / S, wbits = 8 * wb;
+      u8 wty = laneType(wb);
+      if (x == g.first) {
+        Inst* a0 = saddr(b, g.base, wb, g.start, idx, off);
+        for (u32 q = 0; q < ratio; q++) {
+          Inst* aq = q ? make(b, Op::Add, IT_W, a0, k(b, (i64)q * U.bytes)) : a0;
+          Inst* v = make(b, Op::VLoad, wty, aq, k(b, U.bytes / wb));
+          v->size = (u8)wb;
+          v->aux = U.align >= U.bytes && !unal ? 2 : 0;
+          psrc[g.src + q] = v;
+        }
+      }
+      u32 pos = (u32)((mem[mi].disp - g.start) / g.sz), sh = at(pos);
+      Vec<Inst*> vs;
+      for (u32 q = 0; q < ratio; q++) {
+        Inst* v = psrc[g.src + q];
+        if (g.sz == S) {
+          if (sh)
+            v = make(b, Op::ShrL, wty, v, k(b, sh));
+        } else if (x->sign) {
+          u32 up = wbits - sh - w;
+          if (up)
+            v = make(b, Op::Shl, wty, v, k(b, up));
+          v = make(b, Op::ShrA, wty, v, k(b, wbits - w));
+        } else {
+          if (sh)
+            v = make(b, Op::ShrL, wty, v, k(b, sh));
+          if (sh + w < wbits)
+            v = make(b, Op::And, wty, v, mask(wb));
+        }
+        vs.push(v);
+      }
+      bool fitSign = g.sz < S;
+      for (u32 cur = wb / 2; cur >= S; cur /= 2) {
+        u8 nty = laneType(cur);
+        u32 n = vs.n / 2;
+        for (u32 q = 0; q < n; q++) {
+          Inst* nv = make(b, Op::VNarrow, nty, vs[2 * q], vs[2 * q + 1]);
+          nv->aux = fitSign ? 1 : 0;
+          vs[q] = nv;
+        }
+        vs.resize(n);
+      }
+      vmap[x->id] = vs[0];
       return;
     }
     if (x->op == Op::Load) {
@@ -2755,7 +2825,7 @@ struct Vectorizer : VecBase {
         if (at(pos))
           v = make(b, Op::ShrL, lane, v, k(b, at(pos)));
         if (at(pos) + w < whole)
-          v = make(b, Op::And, lane, v, mask());
+          v = make(b, Op::And, lane, v, mask(S));
       }
       vmap[x->id] = v;
       return;
@@ -2781,7 +2851,7 @@ struct Vectorizer : VecBase {
     for (u32 pos = 0; pos < g.st; pos++) {
       Inst* y = fs[pos];
       if (at(pos) + w < whole)
-        y = make(b, Op::And, lane, y, mask());
+        y = make(b, Op::And, lane, y, mask(S));
       if (at(pos))
         y = make(b, Op::Shl, lane, y, k(b, at(pos)));
       v = v ? make(b, Op::Or, lane, v, y) : y;
@@ -3367,8 +3437,9 @@ struct Vectorizer : VecBase {
       splats.fill(nullptr);
       inG.fill(nullptr);
       signSplat = zeroSplat = oneSplat = nullptr;
-      for (Inst*& m : fieldMask)
-        m = nullptr;
+      for (auto& row : fieldMask)
+        for (Inst*& m : row)
+          m = nullptr;
       ctlInst.fill(nullptr);
       for (Ind& d : inds)
         d.step = nullptr;

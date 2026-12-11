@@ -552,6 +552,9 @@ u64 ISel::laneMax(Inst* x, u32 depth) {
       m |= m >> sh;
     return m & all;
   }
+  case Op::VNarrow:
+    a = arg(0), b = arg(1);
+    return a <= all && b <= all ? (a > b ? a : b) : all;
   default: return all;
   }
 }

@@ -1,0 +1,112 @@
+// exit: 0
+// packed load groups narrowed into narrower integer lanes (VC_NARROW) on
+// units without byte permutes (SSE2, AltiVec): unsigned and signed bytes
+// in 4-byte structures into 16-bit and 8-bit lanes, 16-bit fields in 4-byte
+// structures, and 32-bit fields in 8-byte structures
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: x86-64
+// ir: vnarrow
+// asm: packssdw
+// asm: packsswb
+// asm: shufps
+// modes: ext
+fn rgba_u16(*u8 y, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 r = a[4 * i] as u32, g = a[4 * i + 1] as u32, b = a[4 * i + 2] as u32;
+        y[i] = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
+    }
+}
+
+fn rgba_i16(*i16 y, *i8 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = a[4 * i] as i16 * 3 - a[4 * i + 1] as i16 * 5 + a[4 * i + 2] as i16 * 2 -
+            a[4 * i + 3] as i16;
+}
+
+fn rgba_u8(*u8 y, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = (a[4 * i] ^ a[4 * i + 2]) + a[4 * i + 3];
+}
+
+fn pair_u16(*u16 y, *u16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = (a[2 * i] ^ a[2 * i + 1]) + 7;
+}
+
+fn pair_u32(*u32 y, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = (a[2 * i] ^ a[2 * i + 1]) + 13;
+}
+
+// 1 through a call so the reference loops stay scalar
+fn isize unity() {
+    1
+}
+
+fn isize main() {
+    [300]u8 bu;
+    [300]i8 bs;
+    [160]u16 hu;
+    [160]u32 wu;
+    [80]u8 out8;
+    [80]i16 out16s;
+    [80]u16 out16;
+    [80]u32 out32;
+    for (isize i = 0; i < countof(bu); i += 1) {
+        bu[i] = (i * 53 + 17) as u8;
+        bs[i] = (i * 37 - 120) as i8;
+    }
+    for (isize i = 0; i < countof(hu); i += 1)
+        hu[i] = (i * 1999 + 0x7ff0) as u16;
+    for (isize i = 0; i < countof(wu); i += 1)
+        wu[i] = (i * 0x1010101 + 0x7ffffff0) as u32;
+    fn isize() unit = unity;
+    isize one = unit();
+    fn (*u8, *u8, isize) f_u16 = rgba_u16;
+    fn (*i16, *i8, isize) f_i16 = rgba_i16;
+    fn (*u8, *u8, isize) f_u8 = rgba_u8;
+    fn (*u16, *u16, isize) f_p16 = pair_u16;
+    fn (*u32, *u32, isize) f_p32 = pair_u32;
+    isize bad = 0;
+    for (isize n = 0; n <= 67; n += 1) {
+        f_u16(&out8[0], &bu[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            u8 exp = ((77 * bu[4 * i] as u32 + 150 * bu[4 * i + 1] as u32 +
+                29 * bu[4 * i + 2] as u32 + 128) >> 8) as u8;
+            if (out8[i] != exp)
+                bad += 1;
+        }
+        f_i16(&out16s[0], &bs[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            i16 exp = bs[4 * i] as i16 * 3 - bs[4 * i + 1] as i16 * 5 + bs[4 * i + 2] as i16 * 2 -
+                bs[4 * i + 3] as i16;
+            if (out16s[i] != exp)
+                bad += 1;
+        }
+        f_u8(&out8[0], &bu[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            u8 exp = (bu[4 * i] ^ bu[4 * i + 2]) + bu[4 * i + 3];
+            if (out8[i] != exp)
+                bad += 1;
+        }
+        f_p16(&out16[0], &hu[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            u16 exp = (hu[2 * i] ^ hu[2 * i + 1]) + 7;
+            if (out16[i] != exp)
+                bad += 1;
+        }
+        f_p32(&out32[0], &wu[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            u32 exp = (wu[2 * i] ^ wu[2 * i + 1]) + 13;
+            if (out32[i] != exp)
+                bad += 1;
+        }
+    }
+    bad
+}

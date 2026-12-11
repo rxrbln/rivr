@@ -364,7 +364,7 @@ X86::X86(bool i386, bool macos) {
   for (u32 k = 1; k < 4; k++)
     vec.caps[k] |= VC_WIDEN;
   for (u32 k = 0; k < 3; k++)
-    vec.caps[k] |= VC_LT;
+    vec.caps[k] |= VC_LT | VC_NARROW;
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_RED;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;    // R_X86_64_32
@@ -1136,7 +1136,7 @@ bool X86::enableExt64(std::string_view name) {
     vec.bytes = 32;
     vec.regs = 16;
     for (u32 k = 0; k < 3; k++)
-      vec.caps[k] |= VC_ABS | VC_SMIN | VC_UMIN;
+      vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[3] |= VC_LT;
     vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
     vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;

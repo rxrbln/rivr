@@ -794,7 +794,7 @@ bool PPC::enableExt(std::string_view name) {
   vec.align = 16;
   vec.realign = vec.unpack = true;
   for (u32 k = 0; k < 3; k++)
-    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u);
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u) | (k < 2 ? (u32)VC_NARROW : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;
   return true;
 }

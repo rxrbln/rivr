@@ -95,6 +95,7 @@ static const char* opNames[] = {
     "vrealign",
     "vunpack",
     "vperm",
+    "vnarrow",
     "vpack",
     "vswap",
     "prefetch",
@@ -716,6 +717,10 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           break;
         case Op::VUnpack:
         case Op::VField: fprintf(out, "%lld.%c", (long long)i->imm, i->sign ? 's' : 'u'); break;
+        case Op::VNarrow:
+          if (i->aux)
+            fprintf(out, ".s");
+          break;
         case Op::FMA:
           if (i->aux)
             fprintf(out, ".madd");

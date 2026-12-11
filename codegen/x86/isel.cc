@@ -2563,6 +2563,25 @@ struct Sel : ISel {
         vbin(POR, v(i), d, reg(i->args[2]));
       break;
     }
+    case ::Op::VNarrow: {
+      u32 ra = reg(a), rb = reg(b);
+      if (lane == 2) {
+        vcopy(v(i), ra);
+        MInst m = m2(SHUFPS, v(i), rb);
+        m.imm = 0x88;
+        put(m);
+      } else {
+        if (!i->aux) {
+          u32 sh = 8u << lane;
+          u16 sl = lane == 0 ? PSLLW : PSLLD, sr = lane == 0 ? PSRAW : PSRAD;
+          ra = xshift(sr, xshift(sl, ra, sh), sh);
+          rb = xshift(sr, xshift(sl, rb, sh), sh);
+        }
+        vcopy(v(i), ra);
+        put(m2(lane == 0 ? PACKSSWB : PACKSSDW, v(i), rb));
+      }
+      break;
+    }
     case ::Op::VPack: {
       if (vex()) {
         MInst m = mRR(PUNPCKLQDQ, v(i), reg(a));

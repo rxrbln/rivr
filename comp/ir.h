@@ -155,6 +155,10 @@ enum class Op : u8 {
   VRealign,
   VUnpack,
   VPerm,
+  // VNarrow(a, b) (VC_NARROW): narrows two integer vectors of 2 * S byte
+  // lanes into one of S byte lanes (a low half, b high half); aux 1: lanes
+  // fit signed 8 * S bits
+  VNarrow,
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
   // VSwap(v): swaps lanes 0 and 1 of v
   VPack,
@@ -542,10 +546,11 @@ enum VecCap : u32 {
   // f32 lanes: FDiv and FSqrt by refined estimates, not correctly rounded
   // (IRModule::fast)
   VC_FAPPROX = 1u << 20,
-  VC_USAT = 1u << 21,  // UAddSat of integer lanes
-  VC_ABS = 1u << 22,   // Abs of integer lanes
-  VC_SMIN = 1u << 23,  // SMin, SMax of integer lanes
-  VC_UMIN = 1u << 24,  // UMin, UMax of integer lanes
+  VC_USAT = 1u << 21,    // UAddSat of integer lanes
+  VC_ABS = 1u << 22,     // Abs of integer lanes
+  VC_SMIN = 1u << 23,    // SMin, SMax of integer lanes
+  VC_UMIN = 1u << 24,    // UMin, UMax of integer lanes
+  VC_NARROW = 1u << 25,  // VNarrow into these integer lanes from double-width lanes
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
