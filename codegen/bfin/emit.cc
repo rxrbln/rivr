@@ -763,7 +763,7 @@ struct BfinEmit : Emitter {
             brIdx = (i32)j;
             break;
           }
-          if (x.op == LC0_SET || x.op == LC0_BR || x.op == CALL || x.op == CALLR || x.op == EXCPT || x.op == OP_TABLE) {
+          if (x.op == LC0_SET || x.op == LC0_BR || x.op == CALL || x.op == CALLR || x.op == EXCPT || x.op == OP_TABLE || x.op == OP_ASM) {
             ok = false;
             break;
           }

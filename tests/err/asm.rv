@@ -1,0 +1,19 @@
+// flags: --error-limit 0
+// error: asm code must be a constant integer
+// error: asm byte out of range 0..255
+// error: asm byte out of range 0..255
+// error: unknown register 'no_such_reg'
+// error: invalid assignment target
+// error: unknown register 'no_such_reg'
+// error: unknown asm clobber 'no_such_clob'
+
+fn isize main() {
+    isize x = 1;
+    asm(x);
+    asm(256);
+    asm(-1);
+    asm(0x90 : "no_such_reg"(x));
+    asm(0x90 : "no_such_reg"(1 + 2));
+    asm(0x90 : : : "no_such_clob");
+    return 0;
+}

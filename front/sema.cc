@@ -1623,10 +1623,11 @@ void Sema::run() {
     errorAt(mainFn->loc, "'main' returns nothing or isize, the exit status");
 }
 
-void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding) {
+void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding, const Target* tgt) {
   types.init(ptrBytes, maxAlign);
   Sema s(m);
   s.program = program;
   s.freestanding = freestanding;
+  s.tgt = tgt;
   s.run();
 }

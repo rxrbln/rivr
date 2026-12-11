@@ -3249,7 +3249,7 @@ bool Opt::narrowDivisions() {
 
 bool Opt::calls(Block* b) {
   for (Inst* i : b->insts)
-    if (!i->dead && (isCall(i->op) || i->op == Op::Syscall))
+    if (!i->dead && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm))
       return true;
   return false;
 }

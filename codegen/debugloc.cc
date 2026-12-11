@@ -92,7 +92,7 @@ struct Flow {
     uses.clear();
     defs.clear();
     bool clob;
-    T.operands(m, uses, defs, clob);
+    instOperands(T, f, m, uses, defs, clob);
     if (beforeInst && !clob)
       return;
     u32 cd = NOREG, cs = NOREG;
@@ -156,7 +156,7 @@ struct Flow {
         uses.clear();
         defs.clear();
         bool clob;
-        T.operands(c, uses, defs, clob);
+        instOperands(T, f, c, uses, defs, clob);
         if (!defined(m.r[0]))
           break;
         u32 d, s;

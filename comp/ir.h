@@ -186,6 +186,9 @@ enum class Op : u8 {
   // after s, which sets the flags they read (comp/expand.cc)
   AddC,
   SubC,
+  // inline assembly (M.asms[imm]): raw machine bytes with explicit register
+  // inputs (args), outputs (result + CallRes), and clobbers
+  Asm,
 };
 
 // Ret imm: 1 a missing return (an error), RET_NEVER after a call that does
@@ -642,10 +645,19 @@ enum AbiExt : u8 { ABI_EXT_TYPE,
                    ABI_EXT_NONE,
                    ABI_EXT_SEXT32 };
 
+struct AsmBlob {
+  static constexpr bool relocatable = true;
+  Vec<u8> bytes;
+  Vec<u32> outRegs, inRegs, clobRegs;
+  Vec<u8> outTys;
+  bool vol = false, clobMem = false, clobCC = false;
+};
+
 struct IRModule {
   Arena A;
   Vec<IRFunc*> funcs;
   Vec<Global> globals;
+  Vec<AsmBlob> asms;
   u32 mainIdx = 0;
   bool hasMain = false;
   u8 size = 0;               // 1: -Os, 2: -Oz
@@ -721,6 +733,7 @@ inline bool isPure(Op o) {
   case Op::BuildError:
   case Op::SlotEnd:
   case Op::Bsp:
+  case Op::Asm:
     return false;
   default: return true;
   }

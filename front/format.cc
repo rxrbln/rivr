@@ -344,7 +344,7 @@ struct Fmt {
       return false;
     bool after = p == T_IDENT || p == T_RPAREN || p == T_RBRACK;
     if (c == T_LPAREN)
-      return !(after || (pf & FM_ANGLE) || p == T_SIZEOF || p == T_ALIGNOF || p == T_COUNTOF);
+      return !(after || (pf & FM_ANGLE) || p == T_SIZEOF || p == T_ALIGNOF || p == T_COUNTOF || p == T_ASM || p == T_VOLATILE || p == T_STR);
     if (c == T_LBRACK && !(cf & FM_LIT))
       return !after;
     return !(p == T_RBRACK && (c == T_IDENT || c == T_FN || c == T_VOLATILE || (cf & FM_PREFIX)));

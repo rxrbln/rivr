@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "sema.h"
+#include "codegen/target.h"
 
 // the result and parameter types of f, its parameters' variables
 void Sema::signature(Func* f) {
@@ -1713,6 +1714,126 @@ void Sema::stmt(Stmt* s) {
     c->args = m.A.slice(args);
     s->e = c;
     expr(c, nullptr);
+    break;
+  }
+  case SK::Asm: {
+    AsmStmt* a = s->asm_;
+    for (AsmCode& c : a->code) {
+      bool cast = c.e->k == EK::Cast;
+      Type* t = value(c.e, nullptr);
+      if (bad(t))
+        continue;
+      Type* p = t->plain();
+      if (cast) {
+        if (p == types.tu8 || p == types.ti8)
+          c.bytes = 1;
+        else if (p == types.tu16 || p == types.ti16)
+          c.bytes = 2;
+        else if (p == types.tu32 || p == types.ti32)
+          c.bytes = 4;
+        else if (p == types.tu64 || p == types.ti64)
+          c.bytes = 8;
+        else {
+          errorAt(c.e->loc, "asm code cast must be to i8/u8, i16/u16, i32/u32 or i64/u64");
+          continue;
+        }
+      } else {
+        c.bytes = 1;
+        if (!p->isInt()) {
+          errorAt(c.e->loc, "asm code must be a constant integer");
+          continue;
+        }
+      }
+      CVal cv;
+      cfail = false;
+      if (!eval(c.e, cv) || cv.addr) {
+        if (!cfail)
+          errorAt(c.e->loc, "asm code must be a constant integer");
+        continue;
+      }
+      if (!cast && cv.v > 255)
+        errorAt(c.e->loc, "asm byte out of range 0..255");
+      c.val = cv.v;
+    }
+    auto checkReg = [&](Sym reg, Loc loc, Type* t, u32& phys) -> bool {
+      phys = tgt ? tgt->regByName(S(reg)) : ~0u;
+      if (phys == ~0u) {
+        errorAt(loc, "unknown register '%s'", S(reg));
+        return false;
+      }
+      if (t && !bad(t)) {
+        Type* p = t->plain();
+        bool scalar = p->isInt() || p->isFloat() || p->kind == Type::Ptr || p->kind == Type::Bool;
+        if (!scalar) {
+          errorAt(loc, "asm operand must have scalar type, found '%s'", typeName(t));
+          return false;
+        }
+        if (tgt && p->isInt() && p->bits > tgt->wordBits()) {
+          errorAt(loc, "asm register operand '%s' is wider than target word", typeName(t));
+          return false;
+        }
+        if (tgt) {
+          u8 rc = tgt->ri.cls[phys];
+          if (p->isFloat() ? (rc != RC_FP && rc != RC_X87) : (rc != RC_INT && rc != RC_ADDR)) {
+            errorAt(loc, "register '%s' does not match operand type '%s'", S(reg), typeName(t));
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+    for (u32 k = 0; k < a->ins.n; k++) {
+      AsmOp& o = a->ins[k];
+      Type* t = value(o.e, nullptr);
+      if (o.reg && checkReg(o.reg, o.loc, t, o.phys))
+        for (u32 j = 0; j < k; j++)
+          if (a->ins[j].reg && a->ins[j].phys == o.phys) {
+            errorAt(o.loc, "duplicate asm input register '%s'", S(o.reg));
+            break;
+          }
+    }
+    for (u32 k = 0; k < a->outs.n; k++) {
+      AsmOp& o = a->outs[k];
+      Type* lt = lvalue(o.e);
+      assignable(o.e);
+      if (o.e->k != EK::Name) {
+        if (Var* v = rootVar(o.e))
+          if (moveState(v) != 0)
+            errorAt(o.e->loc, "use of moved variable '%s'", S(v->name));
+      }
+      if (o.reg && checkReg(o.reg, o.loc, lt, o.phys))
+        for (u32 j = 0; j < k; j++)
+          if (a->outs[j].reg && a->outs[j].phys == o.phys) {
+            errorAt(o.loc, "duplicate asm output register '%s'", S(o.reg));
+            break;
+          }
+      if (o.e->k == EK::Name && o.e->var && !o.e->var->global) {
+        setMoveState(o.e->var, 0);
+        o.e->var->localTarget = nullptr;
+      }
+    }
+    for (AsmClob& c : a->clobs) {
+      if (!c.name)
+        continue;
+      std::string_view n = S(c.name);
+      if (n == "memory")
+        a->clobMem = true;
+      else if (n == "cc")
+        a->clobCC = true;
+      else {
+        u32 r = tgt ? tgt->regByName(n) : ~0u;
+        if (r == ~0u) {
+          errorAt(c.loc, "unknown asm clobber '%s'", S(c.name));
+        } else {
+          c.phys = r;
+          for (AsmOp& o : a->outs)
+            if (o.reg && o.phys == r) {
+              errorAt(c.loc, "asm clobber '%s' overlaps output register", S(c.name));
+              break;
+            }
+        }
+      }
+    }
     break;
   }
   }

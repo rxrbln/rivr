@@ -63,6 +63,8 @@ const u16 OP_DBG = 0xffff;
 // a jump table entry, 4 bytes in the code: the offset of block sym from
 // block aux (the table's own block, placed after the function's code)
 const u16 OP_TABLE = 0xfffe;
+// raw inline assembly bytes: sym is the IRModule::asms index
+const u16 OP_ASM = 0xfffd;
 enum DbgKind : u8 { DK_NONE,
                     DK_REG,
                     DK_SPILL,
@@ -201,6 +203,7 @@ struct MFunc {
   u32 index = 0;
   u32 nparams = 0;
   Vec<MBlock> blocks;
+  const Vec<AsmBlob>* asms = nullptr;
   u32 nvregs = VREG0;
   Vec<u8> vclass;  // register class of each vreg
   Vec<u8> vsub;    // by vreg: its RegInfo::sub restriction, 0 none (absent: none)
@@ -574,9 +577,26 @@ struct Target : TargetCost {
   virtual const char* opName(u16 op) = 0;
   // r's name, written into buf of REG_NAME_SIZE bytes where it is not constant
   virtual const char* regName(u32 r, char* buf) = 0;
+  // physical register matching name n (with or without leading %/$), ~0u if none
+  u32 regByName(std::string_view n) const;
   virtual u8 symKind(u16 op) = 0;
   virtual u32 dwarfReg(u32 r) = 0;
 };
+
+inline void instOperands(Target& T, const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  if (m.op == OP_ASM) {
+    clobber = false;
+    const AsmBlob& b = (*f.asms)[m.sym];
+    for (u32 r : b.inRegs)
+      uses.push(r);
+    for (u32 r : b.outRegs)
+      defs.push(r);
+    for (u32 r : b.clobRegs)
+      defs.push(r);
+    return;
+  }
+  T.operands(m, uses, defs, clobber);
+}
 
 Target* targetRV64();
 Target* targetARM64();

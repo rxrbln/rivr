@@ -87,6 +87,7 @@ static const char* names[T_COUNT] = {
     "import",
     "throw",
     "move",
+    "asm",
     "...",
     "..",
 };
@@ -260,6 +261,7 @@ struct Lexer {
         {"import", T_IMPORT},
         {"throw", T_THROW},
         {"move", T_MOVE},
+        {"asm", T_ASM},
     };
     // longest punctuators first
     static const struct {

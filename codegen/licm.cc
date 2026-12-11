@@ -44,7 +44,7 @@ struct Licm {
   void ops(const MInst& m) {
     us.clear();
     ds.clear();
-    T.operands(m, us, ds, clob);
+    instOperands(T, f, m, us, ds, clob);
   }
   MInst& at(u32 c) { return f.blocks[cand[c].first].insts[cand[c].second]; }
   // one-instruction chains of the same operation, operands and class
@@ -139,7 +139,7 @@ struct Licm {
     Vec<MInst>& pi = f.blocks[P].insts;
     for (jt = (i32)pi.n - 1; jt >= 0 && (pi[jt].flags & MF_DBG);)
       jt--;
-    if (jt < 0 || pi[jt].op == OP_TABLE || T.symKind(pi[jt].op) != SYM_BLOCK || pi[jt].sym != h)
+    if (jt < 0 || pi[jt].op == OP_TABLE || pi[jt].op == OP_ASM || T.symKind(pi[jt].op) != SYM_BLOCK || pi[jt].sym != h)
       return;
     msort(body, [&](u32 a, u32 b) { return place[a] < place[b]; });
     // the loop's definitions and reads, none between those of a chain;

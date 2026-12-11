@@ -1181,6 +1181,8 @@ bool X86::isCopy(const MInst& m, u32& d, u32& s) {
 u8 X86::flagsRW(const MInst& m) {
   if ((m.flags & MF_DBG) || m.op == OP_TABLE)
     return 0;
+  if (m.op == OP_ASM)
+    return 2;
   switch (m.op) {
   case P_CALL:
   case P_CALLR:

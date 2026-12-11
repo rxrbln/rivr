@@ -256,7 +256,7 @@ void vregLiveness(MFunc& f, Target& T, Vec<u64>& liveIn, Vec<u64>* liveOut) {
         continue;
       uses.clear();
       defs.clear();
-      T.operands(m, uses, defs, clob);
+      instOperands(T, f, m, uses, defs, clob);
       for (u32 u : uses)
         if (isVreg(u)) {
           u32 x = u - VREG0;

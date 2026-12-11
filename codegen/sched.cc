@@ -125,7 +125,10 @@ struct Sched {
         si.slots = 1;
         si.group = 0;
         clob = false;
-        if (m.op != OP_TABLE) {
+        if (m.op == OP_ASM) {
+          instOperands(T, f, m, uses, defs, clob);
+          si.load = si.store = (*f.asms)[m.sym].clobMem;
+        } else if (m.op != OP_TABLE) {
           T.operands(m, uses, defs, clob);
           T.schedInfo(m, si);
         }
@@ -142,7 +145,7 @@ struct Sched {
         n.shift = m.shift;
         n.idx = n.bver = n.iver = n.brk = n.before = NONE;
         u32 ir = 0;
-        n.inc = !n.barrier && m.op != OP_TABLE && T.addImm(m, ir, n.incK);
+        n.inc = !n.barrier && m.op != OP_TABLE && m.op != OP_ASM && T.addImm(m, ir, n.incK);
         n.incR = n.inc ? ir : NONE;
         if ((m.flags & MF_FRAME) && !si.load && !si.store && m.sym < taken.n)
           taken[m.sym] = 1;

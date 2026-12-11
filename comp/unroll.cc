@@ -82,6 +82,7 @@ struct Unroller {
         case Op::CallInd:
         case Op::CallRes:
         case Op::Syscall:
+        case Op::Asm:
         case Op::Switch:
         case Op::JumpTable:
         case Op::CountSet:

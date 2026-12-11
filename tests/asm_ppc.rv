@@ -1,0 +1,24 @@
+// only: ppc ppc64 ppc64be
+// modes: soft
+
+fn isize asm_add(isize a, isize b) {
+    isize sum = 0;
+    // add r3, r3, r4
+    asm(0x7c632214 as u32 : "r3"(sum) : "r3"(a), "r4"(b));
+    return sum;
+}
+
+fn isize clobber_test(isize x, isize y, isize z) {
+    isize a = x + 1, b = y + 2, c = z + 3;
+    // li r5, 123; li r14, 42
+    asm volatile(0x38a0007b as u32, 0x39c0002a as u32 : : : "r5", "r14", "memory");
+    return a * 100 + b * 10 + c;
+}
+
+fn isize main() {
+    // nop (ori 0, 0, 0)
+    asm volatile(0x60000000 as u32 : : : "memory");
+    printf("%d\n", asm_add(17, 25) as i64);
+    printf("%d\n", clobber_test(1, 2, 3) as i64);
+    return 0;
+}

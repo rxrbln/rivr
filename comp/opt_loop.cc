@@ -442,7 +442,7 @@ bool Opt::known(const EVal& a, u32 n, u64& v) {
 // its constant offset in it when known (-1 otherwise)
 bool Opt::writes(Inst* i, bool slot, u32 obj, i64& off) {
   off = -1;
-  if (isCall(i->op) || i->op == Op::Syscall)
+  if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm)
     return !slot;
   if (i->op != Op::Store && i->op != Op::VStore)
     return false;
@@ -641,7 +641,7 @@ bool Opt::unroll(Block* H) {
         }
         if (++insts > (driven ? 16 * MAXINSTS : MAXINSTS))
           return false;
-        if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty))
+        if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VLen || isVecTy(i->ty))
           return false;
         env[i->id] = evalInst(i, in, env);
         residual += i != b->term() && !isC(i) && env[i->id].k == EV_NONE;
@@ -1419,7 +1419,7 @@ bool Opt::countable(const Loop& L) {
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      if ((M.cloop & CL_NOCALL) && (isCall(i->op) || i->op == Op::Syscall || expandCalls(M, i)))
+      if ((M.cloop & CL_NOCALL) && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || expandCalls(M, i)))
         return false;
       if ((M.cloop & CL_NOJUMP) && (i->op == Op::Switch || i->op == Op::JumpTable))
         return false;
@@ -2820,7 +2820,7 @@ bool Opt::promoteLoop(Loop& L) {
       if (i->dead || i->op == Op::DbgValue)
         continue;
       ops += i->op != Op::Phi && !isC(i);
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLoad || i->op == Op::VStore ||
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VLoad || i->op == Op::VStore ||
           i->op == Op::SlotEnd || i->vol)
         return false;
       if (i->op == Op::Load || i->op == Op::Store)
@@ -2995,7 +2995,7 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VStore || i->op == Op::SlotEnd || i->vol)
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VStore || i->op == Op::SlotEnd || i->vol)
         return false;
       if (i->op == Op::Store)
         st.push(i);

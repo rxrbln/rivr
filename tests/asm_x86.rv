@@ -1,0 +1,42 @@
+// only: x86-64
+// modes: soft jit obj
+
+fn i64 asm_add(i64 a, i64 b) {
+    i64 sum = 0;
+    // add rax, rdx
+    asm(0x48, 0x01, 0xd0 : "rax"(sum) : "rax"(a), "rdx"(b));
+    return sum;
+}
+
+fn u64 rdtsc() {
+    u64 lo = 0, hi = 0;
+    // rdtsc -> eax, edx
+    asm volatile(0x0f, 0x31 : "rax"(lo), "rdx"(hi) : : "memory");
+    return (hi << 32) | (lo & 0xffffffff);
+}
+
+fn i64 clobber_test(i64 x, i64 y, i64 z) {
+    i64 a = x + 1, b = y + 2, c = z + 3;
+    // mov rcx, 123; mov rbx, 42
+    asm volatile(0x48, 0xc7, 0xc1, 0x7b, 0x00, 0x00, 0x00, 0x48, 0xc7, 0xc3, 0x2a, 0x00, 0x00,
+        0x00 : : : "rcx", "rbx", "cc", "memory");
+    return a * 100 + b * 10 + c;
+}
+
+fn i64 mem_out(i64 a, i64 b) {
+    [2]i64 buf = [0, 0];
+    // add rax, rdx
+    asm(0x48, 0x01, 0xd0 : "rax"(buf[1]) : "rax"(a), "rdx"(b));
+    return buf[0] + buf[1];
+}
+
+fn isize main() {
+    asm volatile(0x90);
+    asm volatile(0x9090 as u16, 0x90909090 as u32);
+    printf("%d\n", asm_add(17, 25));
+    printf("%d\n", clobber_test(1, 2, 3));
+    printf("%d\n", mem_out(30, 12));
+    u64 t0 = rdtsc(), t1 = rdtsc();
+    printf("%d\n", if (t0 > 0 && t1 >= t0) 1 else 0);
+    return 0;
+}

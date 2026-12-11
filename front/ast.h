@@ -176,7 +176,35 @@ enum class SK : u8 { Let,
                      Defer,
                      Inline,
                      TypeSwitch,
-                     Throw };
+                     Throw,
+                     Asm };
+
+struct AsmCode {
+  Expr* e = nullptr;
+  u64 val = 0;
+  u8 bytes = 1;
+};
+
+struct AsmOp {
+  Sym reg = 0;
+  Loc loc;
+  Expr* e = nullptr;
+  u32 phys = 0;
+};
+
+struct AsmClob {
+  Sym name = 0;
+  Loc loc;
+  u32 phys = 0;
+};
+
+struct AsmStmt {
+  bool vol = false;
+  bool clobMem = false, clobCC = false;
+  Slice<AsmCode> code;
+  Slice<AsmOp> outs, ins;
+  Slice<AsmClob> clobs;
+};
 
 // a switch case: its constant labels (none for default) and its body
 struct Case {
@@ -218,6 +246,7 @@ struct Stmt {
   Slice<Expr*> list;
   Loc end;  // closing brace of a block
   Var* var = nullptr;
+  AsmStmt* asm_ = nullptr;
 };
 
 // C layout: fields at their natural alignment (a union's all at 0), size a
@@ -416,4 +445,5 @@ void parseTokens(Vec<Token>& toks, Module& m);
 // a program needs main; names are file-local unless pub, an object exports
 // the pub functions and globals; a freestanding target has no command line
 // for main's parameters
-void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding);
+struct Target;
+void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding, const Target* tgt = nullptr);

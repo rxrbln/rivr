@@ -106,9 +106,10 @@ static const char* opNames[] = {
     "slotend",
     "addc",
     "subc",
+    "asm",
 };
 
-static_assert(countof(opNames) == (u32)Op::SubC + 1, "opNames out of sync with Op");
+static_assert(countof(opNames) == (u32)Op::Asm + 1, "opNames out of sync with Op");
 
 const char* opName(Op o) { return opNames[(int)o]; }
 
@@ -753,6 +754,11 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Call:
         case Op::Func: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;
+        case Op::Asm:
+          fprintf(out, " #%lld%s", (long long)i->imm, i->vol ? " volatile" : "");
+          for (Inst* a : i->args)
+            fprintf(out, " %%%u", a->id);
+          break;
         default: break;
         }
         for (u32 k = 0; k < i->args.n; k++)

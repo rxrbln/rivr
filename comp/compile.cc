@@ -145,7 +145,7 @@ static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
           continue;
         uses.clear();
         defs.clear();
-        T.operands(m, uses, defs, clobber);
+        instOperands(T, mf, m, uses, defs, clobber);
         if (!pass) {
           for (u32 r : defs)
             if (isVreg(r) && r < def.n)
@@ -379,7 +379,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   srcIds.clear();
   loadedPath.clear();
   exitOnErrors();
-  sema(m, W / 8, T.maxAlign, !lib, T.syscallFn != nullptr);
+  sema(m, W / 8, T.maxAlign, !lib, T.syscallFn != nullptr, &T);
   exitOnErrors();
 
   M.wordBits = W;
@@ -531,6 +531,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       continue;
     splitCriticalEdges(M, f);
     MFunc mf;
+    mf.asms = &M.asms;
     mf.size = opt.optSize;
     mf.level = (u8)opt.optLevel;
     // Pc: the backends' address of a function, of this one at the
@@ -549,7 +550,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
           for (u32 k = 0; k < dbgPieces(m); k++)
             if (dbgKind(m, k) == DK_FUNC && (u32)(k ? m.coff : m.imm) == FUNC_HERE)
               setDbgKind(m, k, DK_NONE);
-        } else if (m.op != OP_TABLE && T.symKind(m.op) == SYM_FUNC && m.sym == FUNC_HERE) {
+        } else if (m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_FUNC && m.sym == FUNC_HERE) {
           m.sym = f->index;
           m.flags |= MF_HERE;
         }

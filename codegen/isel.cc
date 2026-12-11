@@ -13,6 +13,8 @@ void ISel::put(MInst m) {
 }
 
 bool ISel::writesFlags(const MInst& m) {
+  if (m.op == OP_ASM)
+    return true;
   SchedInfo s;
   tgt->schedInfo(m, s);
   for (u32 r : s.defs)
@@ -20,16 +22,50 @@ bool ISel::writesFlags(const MInst& m) {
       return true;
   Vec<u32> uses, defs;
   bool clob = false;
-  tgt->operands(m, uses, defs, clob);
+  instOperands(*tgt, mf, m, uses, defs, clob);
   return clob || s.cls == OC_NONE;
 }
 
 u32 ISel::v(Inst* i) {
+  if (i == physTmp)
+    return physReg;
   if (folded[i->id] >= F_MEM)
     fatal("internal: '%s' is folded into memory operands", opName(i->op));
   if (!vr[i->id])
     vr[i->id] = newV(cls(i));
   return vr[i->id];
+}
+
+void ISel::selectAsm(Inst* i) {
+  const AsmBlob& b = M.asms[(u32)i->imm];
+  for (u32 k = 0; k < b.inRegs.n; k++) {
+    copyTo(b.inRegs[k], i->args[k]);
+    mf.usedRegs.set(b.inRegs[k]);
+  }
+  MInst m;
+  m.op = OP_ASM;
+  m.sym = (u32)i->imm;
+  m.flags = b.vol ? MF_VOL : 0;
+  put(m);
+  for (u32 r : b.outRegs)
+    mf.usedRegs.set(r);
+  for (u32 r : b.clobRegs)
+    mf.usedRegs.set(r);
+  auto copyFromPhys = [&](u32 dst, u32 phys, u8 ty) {
+    Inst tmp;
+    tmp.op = Op::Arg;
+    tmp.ty = ty;
+    tmp.id = 0;
+    physTmp = &tmp;
+    physReg = phys;
+    copyTo(dst, &tmp);
+    physTmp = nullptr;
+  };
+  if (b.outRegs.n >= 1 && i->ty != IT_VOID)
+    copyFromPhys(v(i), b.outRegs[0], i->ty);
+  for (Inst* u : i->users)
+    if (!u->dead && u->op == Op::CallRes)
+      copyFromPhys(v(u), b.outRegs[(u32)u->imm], u->ty);
 }
 
 Inst* ISel::carryUser(Inst* s) {
@@ -895,7 +931,8 @@ bool ISel::keeps(Inst* w, Inst* l) {
   switch (w->op) {
   case Op::Call:
   case Op::CallInd:
-  case Op::Syscall: return calm;
+  case Op::Syscall:
+  case Op::Asm: return calm;
   case Op::Load:
   case Op::VLoad: return !w->vol || calm || (o && privateObj(o));
   case Op::Store:
@@ -1376,6 +1413,12 @@ void ISel::run() {
         dbg(i);
         continue;
       }
+      if (i->op == Op::Asm) {
+        selectAsm(i);
+        continue;
+      }
+      if (i->op == Op::CallRes && i->args[0]->op == Op::Asm)
+        continue;
       if (i == tail) {
         tailCall(i);
         break;

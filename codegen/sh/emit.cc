@@ -1498,6 +1498,8 @@ struct ShEmitter : Emitter {
   u32 maxSize(const MInst& m) {
     if (m.flags & MF_DBG)
       return 0;
+    if (m.op == OP_ASM)
+      return (*f.asms)[m.sym].bytes.n;
     if (m.op == P_ALIGN)
       return 2;
     Vec<u8> tmp;

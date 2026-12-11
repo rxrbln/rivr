@@ -59,11 +59,25 @@ struct Filler {
     d.uses.clear();
     d.defs.clear();
     d.barrier = d.load = d.store = d.slot = d.spec = false;
+    if (m.op == OP_ASM) {
+      const AsmBlob& b = (*f.asms)[m.sym];
+      for (u32 r : b.inRegs)
+        d.uses.push(r);
+      for (u32 r : b.outRegs)
+        d.defs.push(r);
+      for (u32 r : b.clobRegs)
+        d.defs.push(r);
+      d.barrier = true;
+      d.load = d.store = b.clobMem;
+      return;
+    }
     e.dsInfo(m, d);
   }
   u32 bytes(const MInst& m) {
     if (m.flags & MF_DBG)
       return 0;
+    if (m.op == OP_ASM)
+      return (*f.asms)[m.sym].bytes.n;
     Vec<u8>* ob = e.buf;
     Vec<Reloc>* orl = e.rel;
     code.clear();
@@ -80,6 +94,8 @@ struct Filler {
   }
   bool counts(const MInst& m) { return !(m.flags & MF_DBG) && m.op != OP_TABLE && bytes(m); }
   bool transfer(const MInst& m) {
+    if (m.op == OP_ASM)
+      return true;
     if (e.isJump(m) || e.isCondBr(m) || e.delaySlot(m))
       return true;
     info(m, di);
@@ -256,7 +272,7 @@ struct Filler {
     Vec<MInst>& in = f.blocks[b].insts;
     for (u32 j = k + 1; j < in.n; j++)
       if (!(in[j].flags & MF_DBG))
-        return in[j].op != OP_TABLE && e.isJump(in[j]) ? (i32)in[j].sym : -1;
+        return in[j].op != OP_TABLE && in[j].op != OP_ASM && e.isJump(in[j]) ? (i32)in[j].sym : -1;
     u32 fb = b + 1;
     for (; fb < nb && !real(fb); fb++) {
     }
@@ -408,7 +424,7 @@ struct Filler {
     Vec<MInst>& in = f.blocks[b].insts;
     for (u32 t = 0; t < in.n; t++)
       if (!(in[t].flags & MF_DBG))
-        return in[t].op == OP_TABLE ? -1 : (i32)t;
+        return in[t].op == OP_TABLE || in[t].op == OP_ASM ? -1 : (i32)t;
     return -1;
   }
   bool slotOK(const MInst& x, bool spec) {
@@ -425,7 +441,7 @@ struct Filler {
     for (u32 j = k + 1; j < in.n; j++) {
       if (in[j].flags & MF_DBG)
         continue;
-      if (in[j].op == OP_TABLE || !e.isJump(in[j]) || in[j].ds)
+      if (in[j].op == OP_TABLE || in[j].op == OP_ASM || !e.isJump(in[j]) || in[j].ds)
         return nullptr;
       for (u32 q = j + 1; q < in.n; q++)
         if (!(in[q].flags & MF_DBG))
@@ -592,7 +608,7 @@ struct Filler {
     refs.fill(0);
     for (MBlock& b : f.blocks)
       for (const MInst& m : b.insts)
-        if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || e.isJump(m) || e.isCondBr(m)))
+        if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || m.op == OP_ASM || e.isJump(m) || e.isCondBr(m)))
           refs[m.sym]++;
     liveness();
     loops();
@@ -640,7 +656,7 @@ void Emitter::delaySlots() {
     return;
   for (MBlock& b : f.blocks)
     for (const MInst& m : b.insts)
-      any |= !(m.flags & MF_DBG) && m.op != OP_TABLE && delaySlot(m);
+      any |= !(m.flags & MF_DBG) && m.op != OP_TABLE && m.op != OP_ASM && delaySlot(m);
   if (!any)
     return;
   // sizes come from encoding, the transfers' at no distance

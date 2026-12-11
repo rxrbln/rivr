@@ -833,7 +833,7 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
       continue;
     // calls write globals by name, but no slot whose address stays here;
     // volatile accesses order those of memory other hands may reach
-    if (isCall(i->op) || i->op == Op::Syscall || i->vol) {
+    if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol) {
       if (!av.n)
         continue;
       bool vstore = i->vol && (i->op == Op::Store || i->op == Op::VStore);
@@ -948,7 +948,7 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   for (Block* b : rpo)
     for (Inst* i : b->insts)
       if (!i->dead && (i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore ||
-                       isCall(i->op) || i->op == Op::Syscall || i->vol)) {
+                       isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol)) {
         hasMem[b->id] = 1;
         break;
       }
@@ -1045,7 +1045,7 @@ bool Opt::loadPRE() {
       Inst* i = b->insts[k];
       if (i->dead)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->vol || i->op == Op::Store || i->op == Op::VStore ||
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol || i->op == Op::Store || i->op == Op::VStore ||
           i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU)
         break;
       if (i->op != Op::Load || (!isFloatTy(i->ty) && i->ty != IT_W))
@@ -1173,7 +1173,7 @@ void Opt::dseBlock(Block* b, Vec<Bytes>& v, Vec<Bytes>& t, bool apply) {
     Inst* i = b->insts[j];
     if (i->dead)
       continue;
-    if (isCall(i->op) || i->op == Op::Syscall) {
+    if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm) {
       bytesCut(v, called, INT64_MIN, INT64_MAX, t);
       continue;
     }
@@ -1226,7 +1226,7 @@ bool Opt::overwritten(Inst* s, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
       Inst* i = b->insts[j];
       if (i->dead || i->op == Op::DbgValue)
         continue;
-      if (++steps > BUDGET || isCall(i->op) || i->op == Op::Syscall || i->vol || i->op == Op::Ret)
+      if (++steps > BUDGET || isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol || i->op == Op::Ret)
         return -1;
       if (i->op == Op::Store && i->args[0] == X && i->size >= s->size)
         return 1;

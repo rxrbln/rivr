@@ -36,6 +36,7 @@ struct Sema {
   Vec<Type*> primBySym;
   bool program = true;
   bool freestanding = false;
+  const Target* tgt = nullptr;
 
   Sym symBuiltin[BI_COUNT];
   Sema(Module& mod) : m(mod) {

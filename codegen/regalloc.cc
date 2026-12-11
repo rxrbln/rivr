@@ -155,7 +155,7 @@ void deadDefs(MFunc& f, Target& T) {
         continue;
       us.clear();
       ds.clear();
-      T.operands(m, us, ds, clob);
+      instOperands(T, f, m, us, ds, clob);
       for (u32 u : us)
         if (isVreg(u))
           uses[u - VREG0]++;
@@ -171,7 +171,7 @@ void deadDefs(MFunc& f, Target& T) {
         if (!(m.flags & (MF_DBG | MF_VOL)) && m.nd) {
           us.clear();
           ds.clear();
-          T.operands(m, us, ds, clob);
+          instOperands(T, f, m, us, ds, clob);
           dead = !clob && ds.n;
           for (u32 d : ds) {
             if (!isVreg(d)) {
@@ -260,7 +260,7 @@ struct Loops {
     i32 j = (i32)pi.n - 1;
     while (j >= 0 && (pi[(u32)j].flags & MF_DBG))
       j--;
-    return j >= 0 && pi[(u32)j].op != OP_TABLE && T.symKind(pi[(u32)j].op) == SYM_BLOCK && pi[(u32)j].sym == h ? j : -1;
+    return j >= 0 && pi[(u32)j].op != OP_TABLE && pi[(u32)j].op != OP_ASM && T.symKind(pi[(u32)j].op) == SYM_BLOCK && pi[(u32)j].sym == h ? j : -1;
   }
 };
 
@@ -402,7 +402,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         bool clob = false;
         us.clear();
         ds.clear();
-        T.operands(m, us, ds, clob);
+        instOperands(T, f, m, us, ds, clob);
         tm.clear();
         post.clear();
         auto tempOf = [&](u32 r, bool& fresh, bool isDef) {
@@ -582,7 +582,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       u32 idx = first[b] + --real, pu = 2 * idx, pd = pu + 1;
       uses.clear();
       defs.clear();
-      T.operands(m, uses, defs, clob);
+      instOperands(T, f, m, uses, defs, clob);
       u32 pv = T.earlyDef(m) ? pu : pd;
       u32 cd, cs;
       if (T.isCopy(m, cd, cs) && cd != cs) {
@@ -1099,7 +1099,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           continue;
         us.clear();
         ds.clear();
-        T.operands(m, us, ds, clob);
+        instOperands(T, f, m, us, ds, clob);
         for (u32 d : ds)
           if (isVreg(d) && split[d - VREG0])
             defAt[d - VREG0].push(b);
@@ -1365,7 +1365,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           impUses.clear();
           impDefs.clear();
           bool clob = false;
-          T.operands(orig, impUses, impDefs, clob);
+          instOperands(T, f, orig, impUses, impDefs, clob);
           impReady = true;
         }
         for (u32 p : f.order[c].n ? f.order[c] : ri.order[c])
@@ -1511,10 +1511,11 @@ static i32 spillStoreReg(Target& T, const MInst& m) {
 // from spill loads and stores until the register or the slot is written again
 // or a call clobbers (spill slots are not addressed otherwise)
 struct Holds {
+  const MFunc& f;
   Target& T;
   Vec<i32> slot;
   Vec<u32> uses, defs;
-  explicit Holds(Target& t) : T(t) { slot.resize(NPHYS); }
+  Holds(const MFunc& fn, Target& t) : f(fn), T(t) { slot.resize(NPHYS); }
   void reset() { slot.fill(-1); }
   void forget(u32 r) {
     slot[r] = -1;
@@ -1540,7 +1541,7 @@ struct Holds {
     bool clobber = false;
     uses.clear();
     defs.clear();
-    T.operands(m, uses, defs, clobber);
+    instOperands(T, f, m, uses, defs, clobber);
     if (clobber)
       reset();
     for (u32 d : defs)
@@ -1580,7 +1581,7 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
   Vec<u8> known;
   known.resize(ns);
   known.fill(0);
-  Holds h(T);
+  Holds h(f, T);
   for (u32 b = 0; b < nb; b++) {
     at.push(src.n);
     h.reset();
@@ -1761,7 +1762,7 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
 // overwrites before any reload too, and a reload whose register the block
 // writes before reading it
 static void redundantReloads(MFunc& f, Target& T, u32 first) {
-  Holds h(T);
+  Holds h(f, T);
   for (MBlock& mb : f.blocks) {
     h.reset();
     Vec<MInst> out;
@@ -1812,7 +1813,7 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
         bool clobber = false;
         uses.clear();
         defs.clear();
-        T.operands(m, uses, defs, clobber);
+        instOperands(T, f, m, uses, defs, clobber);
         // a predicated instruction may leave its defs as they were;
         // defining a sub-register does not kill an aliased super-register
         for (u32 d : defs)

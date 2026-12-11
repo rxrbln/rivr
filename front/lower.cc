@@ -2409,6 +2409,57 @@ struct Lower {
       deadBlock();
       break;
     }
+    case SK::Asm: {
+      u32 tm = tempDtors.n;
+      AsmStmt* a = s->asm_;
+      u32 bi = M.asms.n;
+      AsmBlob& blob = M.asms.add();
+      blob.vol = a->vol;
+      blob.clobMem = a->clobMem;
+      blob.clobCC = a->clobCC;
+      for (const AsmCode& c : a->code) {
+        u8 tmp[8];
+        setN(tmp, c.val, c.bytes, M.bigEndian);
+        for (u32 j = 0; j < c.bytes; j++)
+          blob.bytes.push(tmp[j]);
+      }
+      for (const AsmOp& o : a->outs) {
+        blob.outRegs.push(o.phys);
+        blob.outTys.push(ity(o.e->ty));
+      }
+      for (const AsmOp& o : a->ins)
+        blob.inRegs.push(o.phys);
+      for (const AsmClob& c : a->clobs)
+        if (c.name && std::string_view(S(c.name)) != "memory" && std::string_view(S(c.name)) != "cc")
+          blob.clobRegs.push(c.phys);
+      Vec<Inst*> ins;
+      for (const AsmOp& o : a->ins)
+        ins.push(rval(o.e));
+      Inst* ai = emit(Op::Asm);
+      ai->imm = bi;
+      ai->vol = a->vol;
+      ai->ty = a->outs.n ? blob.outTys[0] : (u8)IT_VOID;
+      for (Inst* v : ins)
+        addArg(ai, v);
+      for (u32 k = 0; k < a->outs.n; k++) {
+        Inst* val = ai;
+        if (k) {
+          val = emit(Op::CallRes, ai);
+          val->imm = k;
+          val->ty = blob.outTys[k];
+        }
+        Expr* l = a->outs[k].e;
+        val = norm(val, l->ty);
+        if (l->k == EK::Name && !l->var->mem) {
+          writeVar(l->var->id, cur, val);
+          dbgValue(l->var->id, val);
+        } else {
+          store(addr(l), val, (u32)l->ty->size(), l->ty->vol, lvClass(l));
+        }
+      }
+      runTempDtors(tm);
+      break;
+    }
     case SK::TypeSwitch: break;  // a Block after sema
     }
   }

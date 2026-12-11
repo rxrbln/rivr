@@ -1176,6 +1176,7 @@ struct Parser {
       expect(T_SEMI);
       return s;
     }
+    case T_ASM: return asmStmt(l);
     case T_DEFER: {
       Stmt* s = mks(SK::Defer, l);
       i++;
@@ -1201,6 +1202,63 @@ struct Parser {
         return decl();
       return simple(l, end, true);
     }
+  }
+
+  // asm [volatile] ( code_expr, ... [: out_list [: in_list [: clobber_list]]] );
+  Stmt* asmStmt(Loc l) {
+    Stmt* s = mks(SK::Asm, l);
+    AsmStmt* a = A.make<AsmStmt>();
+    s->asm_ = a;
+    i++;
+    a->vol = accept(T_VOLATILE);
+    expect(T_LPAREN);
+    Vec<AsmCode> code;
+    do {
+      AsmCode c;
+      c.e = expr();
+      code.push(c);
+    } while (accept(T_COMMA));
+    a->code = A.slice(code);
+    auto ops = [&](Slice<AsmOp>& dst) {
+      Vec<AsmOp> v;
+      if (!is(T_COLON) && !is(T_RPAREN) && !is(T_EOF))
+        do {
+          AsmOp o;
+          o.loc = cur().loc;
+          if (is(T_STR))
+            o.reg = t[i++].sym;
+          else
+            err(cur().loc, "expected register constraint string, found %s", desc(cur()));
+          expect(T_LPAREN);
+          o.e = expr();
+          expect(T_RPAREN);
+          v.push(o);
+        } while (accept(T_COMMA));
+      dst = A.slice(v);
+    };
+    if (accept(T_COLON)) {
+      ops(a->outs);
+      if (accept(T_COLON)) {
+        ops(a->ins);
+        if (accept(T_COLON)) {
+          Vec<AsmClob> clobs;
+          if (!is(T_RPAREN) && !is(T_EOF))
+            do {
+              AsmClob c;
+              c.loc = cur().loc;
+              if (is(T_STR))
+                c.name = t[i++].sym;
+              else
+                err(cur().loc, "expected clobber string, found %s", desc(cur()));
+              clobs.push(c);
+            } while (accept(T_COMMA));
+          a->clobs = A.slice(clobs);
+        }
+      }
+    }
+    expect(T_RPAREN);
+    expect(T_SEMI);
+    return s;
   }
 
   // switch e { case 1, 2: stmts  default: stmts }, no fallthrough; typed:

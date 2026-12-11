@@ -1590,7 +1590,7 @@ struct Vectorizer : VecBase {
         return false;
     // memory accesses first, they fix the lane type and the address nodes
     for (Inst* x : seq) {
-      if (isCall(x->op) || x->op == Op::Syscall)
+      if (isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm)
         return false;
       if ((x->op == Op::Load || x->op == Op::Store) && (x->vol || !access(x)))
         return false;
@@ -3705,7 +3705,7 @@ struct EarlyExit : VecBase {
           continue;
         if (x->op == Op::Phi && x != iv)
           return false;
-        if (x->op == Op::Store || isCall(x->op) || x->op == Op::Syscall || x->op == Op::VLoad || x->op == Op::VStore)
+        if (x->op == Op::Store || isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm || x->op == Op::VLoad || x->op == Op::VStore)
           return false;
         if (x->op != Op::Load)
           continue;
@@ -4580,7 +4580,7 @@ struct SLP {
       Inst* m = B->insts[k];
       if (m->dead)
         continue;
-      if (isCall(m->op) || m->op == Op::Syscall || m->vol)
+      if (isCall(m->op) || m->op == Op::Syscall || m->op == Op::Asm || m->vol)
         return true;
       bool isSt = m->op == Op::Store || m->op == Op::VStore;
       bool isLd = m->op == Op::Load || m->op == Op::VLoad;

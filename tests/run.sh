@@ -465,6 +465,8 @@ run_all() {
 		n=$(basename $t .rv)
 		case $t in tests/opt/*) n=opt-$n ;; esac
 		[ -f tests/$TARGET.tests ] && ! grep -qx "$n" tests/$TARGET.tests && continue
+		only=$(sed -n 's,^// only: *,,p' $t)
+		[ -n "$only" ] && ! echo "$only" | grep -qw "$TARGET" && continue
 		[ -n "$MODE" ] && [ -z "$ALL_MODES$ALL" ] && ! sed -n 's,^// modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
 		run_test $t $n
 		case $? in 0) pass=$((pass+1)) ;; 3) ;; *) fail=$((fail+1)) ;; esac

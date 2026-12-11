@@ -11,9 +11,9 @@
 // Debug markers are no instructions here, -g keeps the code.
 void Emitter::fallthrough() {
   u32 nb = f.blocks.n;
-  // table entries are no instructions of the target
-  auto jump = [&](const MInst& m) { return m.op != OP_TABLE && isJump(m); };
-  auto cond = [&](const MInst& m) { return m.op != OP_TABLE && isCondBr(m); };
+  // table entries and inline asm are no target instructions
+  auto jump = [&](const MInst& m) { return m.op != OP_TABLE && m.op != OP_ASM && isJump(m); };
+  auto cond = [&](const MInst& m) { return m.op != OP_TABLE && m.op != OP_ASM && isCondBr(m); };
   auto real = [&](u32 b, MInst** last) {
     u32 n = 0;
     for (MInst& m : f.blocks[b].insts)
@@ -159,7 +159,7 @@ void placeBlocks(MFunc& f, Target& T) {
         last = &m;
         n++;
       }
-    skip[b] = b && n == 1 && f.blocks[b].succs.n == 1 && last->op != OP_TABLE && T.symKind(last->op) == SYM_BLOCK;
+    skip[b] = b && n == 1 && f.blocks[b].succs.n == 1 && last->op != OP_TABLE && last->op != OP_ASM && T.symKind(last->op) == SYM_BLOCK;
   }
   Vec<Vec<u32>> to;
   to.resize(nb);
@@ -389,7 +389,7 @@ void placeBlocks(MFunc& f, Target& T) {
     for (u32& x : b.succs)
       x = pos[x];
     for (MInst& m : b.insts)
-      if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
+      if (!(m.flags & MF_DBG) && m.op != OP_ASM && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
         m.sym = pos[m.sym];
         // a relative entry's base: its own table
         if (m.op == OP_TABLE)
@@ -434,7 +434,7 @@ void duplicateTails(MFunc& f, Target& T) {
   if (nb < 2)
     return;
   auto real = [](const MInst& m) { return !(m.flags & MF_DBG); };
-  auto toBlock = [&](const MInst& m) { return m.op != OP_TABLE && T.symKind(m.op) == SYM_BLOCK; };
+  auto toBlock = [&](const MInst& m) { return m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_BLOCK; };
   Vec<u32> len;
   Vec<i32> lastAt;
   Vec<u8> skip, ok;
@@ -451,7 +451,7 @@ void duplicateTails(MFunc& f, Target& T) {
       if (real(B.insts[j])) {
         len[b]++;
         lastAt[b] = (i32)j;
-        ok[b] &= B.insts[j].op != OP_TABLE && !(B.insts[j].flags & MF_HERE);
+        ok[b] &= B.insts[j].op != OP_TABLE && B.insts[j].op != OP_ASM && !(B.insts[j].flags & MF_HERE);
       }
     skip[b] = b && len[b] == 1 && B.succs.n == 1 && toBlock(B.insts[(u32)lastAt[b]]);
     // every transfer explicit, the weights known
@@ -549,7 +549,7 @@ void duplicateTails(MFunc& f, Target& T) {
     for (u32 s : B.succs)
       refs[s]++;
     for (const MInst& m : B.insts)
-      if (real(m) && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK))
+      if (real(m) && m.op != OP_ASM && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK))
         refs[m.sym]++;
   };
   for (u32 b = 0; b < nb; b++)
@@ -595,7 +595,7 @@ void duplicateTails(MFunc& f, Target& T) {
     for (u32& x : B.succs)
       x = pos[x];
     for (MInst& m : B.insts)
-      if (real(m) && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
+      if (real(m) && m.op != OP_ASM && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
         m.sym = pos[m.sym];
         if (m.op == OP_TABLE)
           m.aux = pos[m.aux];
@@ -667,7 +667,7 @@ void Emitter::run() {
       for (u32 b : body)
         for (u32 j = 0; j < f.blocks[b].insts.n; j++) {
           MInst& m = f.blocks[b].insts[j];
-          if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym == top &&
+          if (!(m.flags & MF_DBG) && m.op != OP_TABLE && m.op != OP_ASM && (isJump(m) || isCondBr(m)) && m.sym == top &&
               (!head[top] || b > last[top] || (b == last[top] && j > back[top]))) {
             head[top] = 1;
             last[top] = b;
@@ -722,7 +722,7 @@ void Emitter::run() {
         used[gap] = 1;
         host[b] = gap;
       }
-      falls = lastM->op != OP_TABLE && !isJump(*lastM) && f.blocks[b].succs.n;
+      falls = lastM->op != OP_TABLE && lastM->op != OP_ASM && !isJump(*lastM) && f.blocks[b].succs.n;
       seen = true;
     }
   }
@@ -817,6 +817,9 @@ void Emitter::run() {
         dummy.clear();
         if (list[k]->op == OP_TABLE)
           b32(0);
+        else if (list[k]->op == OP_ASM)
+          for (u8 byte : (*f.asms)[list[k]->sym].bytes)
+            b8(byte);
         else if (!(list[k]->flags & MF_DBG))
           encode(*list[k], state[k], pos);
         if (round && tmp.n != size[k])
@@ -843,7 +846,7 @@ void Emitter::run() {
       }
     for (u32 i = 0; i < list.n; i++) {
       MInst& m = *list[i];
-      if ((m.flags & MF_DBG) || m.op == OP_TABLE || (!isJump(m) && !isCondBr(m)))
+      if ((m.flags & MF_DBG) || m.op == OP_TABLE || m.op == OP_ASM || (!isJump(m) && !isCondBr(m)))
         continue;
       u8 need = relax(m, dest(m) - (i64)off[i]);
       if (need > state[i]) {
@@ -957,6 +960,9 @@ void Emitter::run() {
       tableAbs(boff[m.sym]);
     else if (m.op == OP_TABLE)
       b32((u32)(boff[m.sym] - boff[m.aux]));
+    else if (m.op == OP_ASM)
+      for (u8 byte : (*f.asms)[m.sym].bytes)
+        b8(byte);
     else
       encode(m, state[k], off[k]);
     if (m.flags & MF_HERE)
@@ -1011,6 +1017,14 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
           fprintf(out, "\t.long\t.Lb%u\n", m.sym);
         else
           fprintf(out, "\t.long\t.Lb%u - .Lb%u\n", m.sym, m.aux);
+        continue;
+      }
+      if (m.op == OP_ASM) {
+        fprintf(out, "\tasm\t");
+        const Vec<u8>& bs = (*f.asms)[m.sym].bytes;
+        for (u32 j = 0; j < bs.n; j++)
+          fprintf(out, "%s0x%02x", j ? ", " : "", bs[j]);
+        fputc('\n', out);
         continue;
       }
       fprintf(out, "\t%s", T.opName(m.op));
@@ -1086,4 +1100,24 @@ Target* targetByName(const std::string& name) {
   if (name == "bfin")
     return targetBFIN();
   return nullptr;
+}
+
+u32 Target::regByName(std::string_view n) const {
+  if (n.empty())
+    return ~0u;
+  char buf[REG_NAME_SIZE], vbuf[REG_NAME_SIZE];
+  for (u32 r = 0; r < NPHYS; r++) {
+    const char* s = const_cast<Target*>(this)->regName(r, buf);
+    if (!s || !s[0])
+      continue;
+    snprintf(vbuf, sizeof vbuf, "v%u", r - VREG0);
+    std::string_view rn(s);
+    if (rn == vbuf)
+      continue;
+    if (rn == n)
+      return r;
+    if ((rn[0] == '%' || rn[0] == '$') && rn.substr(1) == n)
+      return r;
+  }
+  return ~0u;
 }
