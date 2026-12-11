@@ -178,6 +178,7 @@ static const char* names[] = {
     "packuswb",
     "pcmpgtd",
     "shufps",
+    "vshuff32x4",
     "vextracti128",
     "vbroadcasti128",
     "vinserti128",
@@ -359,7 +360,7 @@ X86::X86(bool i386) {
     vec.caps[k] |= VC_WIDEN;
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] |= VC_LT;
-  vec.caps[4] = vec.caps[5] = VC_FLOAT;
+  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_RED;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;    // R_X86_64_32
   elfAbsWord = 1;   // R_X86_64_64
@@ -744,6 +745,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PACKUSWB:
   case PCMPGTD:
   case SHUFPS:
+  case VSHUFF32X4:
   case VEXTRACTI128:
   case PCMPGTB:
   case PCMPGTW:
@@ -1116,8 +1118,8 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_ABS | VC_SMIN | VC_UMIN;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA;
-    vec.caps[5] = VC_FLOAT | VC_FMA;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
+    vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
     return true;
   }
   if (name == "avx2") {
@@ -1129,8 +1131,8 @@ bool X86::enableExt64(std::string_view name) {
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] |= VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[3] |= VC_LT;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA;
-    vec.caps[5] = VC_FLOAT | VC_FMA;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
+    vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
     return true;
   }
   if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
@@ -2525,6 +2527,10 @@ struct X64Emitter : Emitter {
     case PMAXUD: vx(m, 0x66, 2, (u8)(0x38 + (m.op - PMINSB)), r0, r1, r2, m.aux & X_MEM, m.imm); break;
     case SHUFPS:
       vx(m, 0, 1, 0xC6, r0, r1, r2, false);
+      b8((u32)m.imm);
+      break;
+    case VSHUFF32X4:
+      vx(m, 0x66, 3, 0x23, r0, r1, r2, false);
       b8((u32)m.imm);
       break;
     case VEXTRACTI128:

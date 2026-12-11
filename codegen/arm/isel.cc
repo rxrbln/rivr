@@ -402,7 +402,10 @@ struct Sel : ISel {
           for (u32 k = open.n; k-- > 0;) {
             Open& o = open[k];
             i64 sbytes = (i64)((16u / o.want) * o.n * o.cnt);
-            if (o.base == lbase && loff < o.off0 + sbytes && loff + lbytes > o.off0)
+            bool disj = (o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
+                        (lbase->op == ::Op::Slot || lbase->op == ::Op::Global) &&
+                        (o.base->op != lbase->op || o.base->imm != lbase->imm);
+            if (o.base == lbase ? (loff < o.off0 + sbytes && loff + lbytes > o.off0) : !disj)
               open[k] = open[--open.n];
           }
         } else if (i->op == ::Op::Load || i->op == ::Op::Store || i->op == ::Op::Call ||
@@ -431,7 +434,10 @@ struct Sel : ISel {
           for (u32 k = qopen.n; k-- > 0;) {
             QOpen& o = qopen[k];
             i64 lo = o.st ? o.off : o.off + 16;
-            if (o.base == base && o.st != isSt && off < lo + 16 && off + 16 > lo)
+            bool disj = (o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
+                        (base->op == ::Op::Slot || base->op == ::Op::Global) &&
+                        (o.base->op != base->op || o.base->imm != base->imm);
+            if (o.st != isSt && (o.base == base ? (off < lo + 16 && off + 16 > lo) : !disj))
               qopen[k] = qopen[--qopen.n];
           }
           if (base->op != ::Op::Slot && base->op != ::Op::Global) {

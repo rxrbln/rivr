@@ -2787,17 +2787,84 @@ struct Sel : ISel {
         vbin(PFMUL, v(i), r, reg(a));
       break;
     }
-    // 3DNow! f32 sums: pfacc adds the lanes (AMD 21928), lane 0 to the scalar through memory
+    // horizontal float sum: 3DNow! pfacc, else in-register folding (512->256->128->64->32)
     case ::Op::VRed: {
-      if (!fl || f64 || !(unit & EXT_3DNOW) || i->imm != (i64)::Op::FAdd)
+      if (!fl || i->imm != (i64)::Op::FAdd)
         fatal("internal: x86 vector reduction of this lane type");
-      u32 s = newV(RC_VEC), ra = reg(a), ts = tmpSlot();
-      vcopy(s, ra);
-      put(vm(m2(PFACC, s, s)));
-      put(slotted(vm(mSt(MOVDQU_ST, RSP, s, 0)), ts));
-      MInst ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LDF, v(i), RSP, 0), ts);
-      ld.aux = x87(v(i)) ? (u32)XK_F32 : fprec(IT_F32);
-      put(ld);
+      if (unit & EXT_3DNOW) {
+        if (f64)
+          fatal("internal: x86 vector reduction of this lane type");
+        u32 s = newV(RC_VEC), ra = reg(a), ts = tmpSlot();
+        vcopy(s, ra);
+        put(vm(m2(PFACC, s, s)));
+        put(slotted(vm(mSt(MOVDQU_ST, RSP, s, 0)), ts));
+        MInst ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LDF, v(i), RSP, 0), ts);
+        ld.aux = x87(v(i)) ? (u32)XK_F32 : fprec(IT_F32);
+        put(ld);
+        break;
+      }
+      u16 add = f64 ? ADDPD : ADDPS;
+      u32 cur = reg(a);
+      auto addStep = [&](u32 d, u32 x, u32 y) {
+        if (evex()) {
+          vbin(add, d, x, y);
+        } else if (vex()) {
+          MInst m = mRR(add, d, x);
+          m.nu = 2;
+          m.r[2] = y;
+          m.aux = x128();
+          put(m);
+        } else {
+          vcopy(d, x);
+          put(m2(add, d, y));
+        }
+      };
+      auto shuf = [&](u16 op, u32 x, i64 imm) {
+        u32 t = newV(RC_VEC);
+        if (evex() || vex()) {
+          MInst m = mRR(op, t, x);
+          m.nu = 2;
+          m.r[2] = x;
+          m.imm = imm;
+          m.aux = evex() ? (u32)X_EVEX : x128();
+          put(m);
+        } else {
+          vcopy(t, x);
+          MInst m = m2(op, t, x);
+          m.imm = imm;
+          put(m);
+        }
+        return t;
+      };
+      if (evex()) {
+        u32 s1 = newV(RC_VEC), s2 = newV(RC_VEC);
+        addStep(s1, cur, shuf(VSHUFF32X4, cur, 0xEE));
+        addStep(s2, s1, shuf(VSHUFF32X4, s1, 0x55));
+        cur = s2;
+      } else if (avx()) {
+        u32 hi = newV(RC_VEC), s1 = newV(RC_VEC);
+        MInst e = mRR(VEXTRACTI128, hi, cur);
+        e.aux = X_VEX;
+        put(e);
+        addStep(s1, cur, hi);
+        cur = s1;
+      }
+      u32 out = x87(v(i)) ? newV(RC_VEC) : v(i);
+      if (f64) {
+        addStep(out, cur, shuf(SHUFPS, cur, 0x0E));
+      } else {
+        u32 s1 = newV(RC_VEC);
+        addStep(s1, cur, shuf(SHUFPS, cur, 0x0E));
+        addStep(out, s1, shuf(SHUFPS, s1, 0x01));
+      }
+      if (x87(v(i))) {
+        u32 ts = tmpSlot();
+        MInst st = slotted(mSt(STF, RSP, out, 0), ts), ld = slotted(mLd(XLD, v(i), RSP, 0), ts);
+        st.aux = fprec(i->ty);
+        ld.aux = f64 ? XK_F64 : XK_F32;
+        put(st);
+        put(ld);
+      }
       break;
     }
     default: fatal("internal: no x86 form of vector '%s'", opName(i->op));

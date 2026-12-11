@@ -1901,7 +1901,9 @@ struct Vectorizer : VecBase {
           seen = mem[e].op->op == Op::Store && once(e, s);
         if (seen)
           continue;
-        if (q.base->op == Op::Slot && p.base->op == Op::Slot && q.base->imm != p.base->imm)
+        if ((q.base->op == Op::Slot || q.base->op == Op::Global) &&
+            (p.base->op == Op::Slot || p.base->op == Op::Global) &&
+            (q.base->op != p.base->op || q.base->imm != p.base->imm))
           continue;
         if (!emit) {
           nchecks++;
@@ -3737,6 +3739,7 @@ struct EarlyExit : VecBase {
         role[x->id] = 1;
       }
     // operands within roles; conditions are compares or bounds
+    bool hasCond = false;
     for (Block* b : chain)
       for (Inst* x : b->insts) {
         if (x->dead || x->op == Op::DbgValue)
@@ -3766,8 +3769,12 @@ struct EarlyExit : VecBase {
             return false;
           if (role[c->id] == 4 && !in[x->tgt[0]->id])
             return false;
+          if (role[c->id] == 1)
+            hasCond = true;
         }
       }
+    if (!hasCond)
+      return false;
     // vector registers: the peak of lane values live in body order (the
     // loads first with first-faulting loads), the splats throughout, the continue
     // mask and two temporaries
@@ -3995,7 +4002,7 @@ struct EarlyExit : VecBase {
         if (ff && mem[j].op->bb == H)
           continue;
         const Mem& a = mem[aligned ? (u32)al : j];
-        bool seen = aligned && unroll == 1 && a.base == mem[j].base && (mem[j].disp - a.disp) % (i64)U.bytes == 0;
+        bool seen = aligned && unroll == 1 && a.base == mem[j].base && mem[j].disp == a.disp;
         for (u32 e = 0; e < j; e++)
           seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
         if (seen)

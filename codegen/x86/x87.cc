@@ -319,7 +319,7 @@ struct Stackifier {
         break;
       if (kill(s))
         rename(s, dd);
-      else
+      else if (!dead(dd))
         dup(s, dd);
       break;
     }
@@ -1031,7 +1031,7 @@ void X86::stackify(MFunc& f) {
         continue;
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
         any |= isX87(m.r[j]);
-      any |= m.op == P_CALL && (m.aux & RET_X87);
+      any |= (m.op == P_CALL || m.op == P_CALLR) && (m.aux & RET_X87);
     }
   if (!any)
     return;

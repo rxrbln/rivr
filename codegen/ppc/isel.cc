@@ -184,7 +184,10 @@ struct Sel : ISel {
             i64 lbytes = (i64)(16u >> (lg(laneBytes(i->ty)) - lg(i->size)));
             for (u32 k = open.n; k-- > 0;) {
               Open& o = open[k];
-              if (o.base == lbase && loff < o.off0 + 16 && loff + lbytes > o.off0)
+              bool disj = (o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
+                          (lbase->op == ::Op::Slot || lbase->op == ::Op::Global) &&
+                          (o.base->op != lbase->op || o.base->imm != lbase->imm);
+              if (o.base == lbase ? (loff < o.off0 + 16 && loff + lbytes > o.off0) : !disj)
                 open[k] = open[--open.n];
             }
           } else if (i->op == ::Op::VStore || i->op == ::Op::Load || i->op == ::Op::Store ||
