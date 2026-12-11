@@ -271,6 +271,10 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
       if (m.aux >> k & 1)
         uses.push(k < AUX_REGS ? resInt(k) : F0 + 2 * (k - AUX_REGS));
     break;
+  case MUL:
+    defs.push(HI);
+    defs.push(LO);
+    break;
   case SYSCALL:
     uses.push(V0);
     for (u32 k = 0; k < m.aux && k < (w64 ? 8u : 4u); k++)
@@ -471,7 +475,7 @@ void MIPS::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA;
+      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
     }
   if (F) {
     // an o32 double register is a pair: the odd one holds the high word
@@ -636,8 +640,9 @@ struct MipsEmitter : Emitter {
     d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1 || m.op == LWXC1 || m.op == LDXC1;
     d.store = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1 || m.op == SWXC1 || m.op == SDXC1;
     d.slot = !d.barrier && m.op != P_NOP && !(m.flags & MF_DATA);
-    // FPU arithmetic may trap; loads from the frame cannot
-    d.spec = d.slot && !d.store && !(m.op >= FADD && m.op <= TRUNC) && (!d.load || m.r[1] == SP);
+    // FPU arithmetic may trap; non-indexed, non-volatile loads from the frame cannot
+    d.spec = d.slot && !d.store && !(m.flags & MF_VOL) && !(m.op >= FADD && m.op <= TRUNC) &&
+             (!d.load || (!m.index && m.r[1] == SP));
   }
   void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
     if (isCondBr(m)) {

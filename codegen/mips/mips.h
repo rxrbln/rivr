@@ -109,7 +109,7 @@ enum Op : u16 {
   SYSCALL,  // aux = arguments; -errno on errors
   PREF,     // base, imm; aux = hint (MIPS IV: 0 load, 1 store)
   // MIPS32r2 / MIPS64r2 (--cpu +r2)
-  MUL,  // d, a, b: 32-bit GPR product (no HI/LO)
+  MUL,  // d, a, b: 32-bit GPR product (clobbers HI/LO)
   CLZ,  // d, a; aux = 1 for 32-bit clz on n64
   ROTR,
   ROTRV,

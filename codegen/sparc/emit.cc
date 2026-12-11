@@ -500,6 +500,9 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_VALU;
     s.uses.push(GSRR);
     break;
+  case BICC:
+    s.uses.push(CCR);
+    break;
   default:
     if (m.op >= FPADD16 && m.op <= MOVSTOUW)
       s.cls = OC_VALU;
@@ -589,7 +592,7 @@ void SPARC::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += bias;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA;
+      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
       if (!leaf)
         continue;
       u32 n = m.flags & MF_DBG ? dbgPieces(m) : (u32)m.nd + m.nu;
@@ -703,7 +706,8 @@ struct SparcEmitter : Emitter {
     d.slot = !d.barrier;
     // division traps on zero, the FPU on its exceptions; frame loads cannot
     bool trap = (m.op >= UDIVX && m.op <= SDIV) || (m.op >= FADD && m.op <= FDTOS);
-    d.spec = d.slot && !d.store && !trap && (!d.load || (!m.index && (m.r[1] == SP || m.r[1] == FP)));
+    d.spec = d.slot && !d.store && !trap && !(m.flags & MF_VOL) &&
+             (!d.load || (!m.index && (m.r[1] == SP || m.r[1] == FP)));
   }
   void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
     if (m.op == BICC)

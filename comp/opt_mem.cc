@@ -1446,6 +1446,7 @@ u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
   while (b->insts[at] != run.back())
     at++;
   at++;
+  u32 at0 = at;
   for (auto& p : plan) {
     u64 v = 0;
     for (u32 q = 0; q < p.second; q++) {
@@ -1471,7 +1472,7 @@ u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
   }
   for (Inst* s : run)
     kill(s);
-  return at;
+  return j + (at - at0);
 }
 
 // Floating-point contraction as GCC's -ffp-contract=fast (convert_mult_to_fma):

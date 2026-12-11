@@ -294,7 +294,7 @@ struct Filler {
       edSet.set(r);
       yd.set(r);
     }
-    bool yload = false, ystore = false, ycfi = false;
+    bool yload = false, ystore = false, yvol = false, ycfi = false;
     for (u32 i = k; i-- > 0;) {
       const MInst& x = in[i];
       if (x.flags & MF_DBG)
@@ -302,7 +302,9 @@ struct Filler {
       if (x.op == OP_TABLE || transfer(x) || inSlot(b, i))
         return false;
       info(x, xi);
-      bool dep = (xi.load && ystore) || (xi.store && (yload || ystore));
+      bool xvol = (x.flags & MF_VOL) != 0;
+      bool dep = (xi.load && ystore) || (xi.store && (yload || ystore)) ||
+                 (xvol && (yload || ystore || yvol)) || ((xi.load || xi.store) && yvol);
       for (u32 r : xi.defs)
         dep |= isLive(yu, r) || isLive(yd, r) || isLive(early, r);
       u32 adjR = NPHYS;
@@ -362,6 +364,7 @@ struct Filler {
         yd.set(r);
       yload |= xi.load;
       ystore |= xi.store;
+      yvol |= xvol;
       ycfi |= x.cfi != 0;
     }
     return false;
@@ -589,7 +592,9 @@ struct Filler {
     // a conditional branch predicted taken fills from its target first,
     // others from the fall-through; copies go backward in the layout, so
     // jumps later on are filled when a branch to them is
-    for (u32 pass = 0; pass < 2; pass++)
+    for (u32 pass = 0; pass < 2; pass++) {
+      if (pass)
+        liveness();
       for (u32 n = 0; n < nb; n++)
         for (u32 b = pass ? nb - 1 - n : n, k = 0; k < f.blocks[b].insts.n; k++) {
           const MInst& m = f.blocks[b].insts[k];
@@ -616,6 +621,7 @@ struct Filler {
             fromFall(b, k);
           }
         }
+    }
   }
 };
 

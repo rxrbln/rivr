@@ -225,7 +225,7 @@ void I860::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = cls;
     s.load = !st;
     s.store = st;
-    s.bytes = bytes;
+    s.bytes = (m.aux & AUX_UREG) ? 0 : bytes;
     if (m.aux & AUX_UPD) {
       s.base = st ? 1 : 2;
       s.addr = (u8)(1u << s.base | (m.aux & AUX_UREG ? 1u << 3 : 0));
@@ -382,7 +382,7 @@ void I860::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA;
+      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
     }
   if (!F)
     return;
@@ -542,7 +542,8 @@ struct I860Emitter : Emitter {
     d.store = m.op >= STB && m.op <= FSTQ;
     d.slot = !d.barrier;
     // FP arithmetic traps on special operands; frame loads cannot
-    d.spec = d.slot && !d.store && !(m.op >= MUL && m.op <= FTRUNC) && (!d.load || (!(m.aux & AUX_UPD) && m.r[1] == SP));
+    d.spec = d.slot && !d.store && !(m.flags & MF_VOL) && !(m.op >= MUL && m.op <= FTRUNC) &&
+             (!d.load || (!m.index && m.op != LDLX && !(m.aux & AUX_UPD) && m.r[1] == SP));
   }
   // what a transfer reads and writes before its slot runs: the compare's
   // operands, the target register, r1 (calli sets it before the slot),

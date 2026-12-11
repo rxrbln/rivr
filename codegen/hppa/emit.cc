@@ -492,7 +492,7 @@ void HPPA::schedInfo(const MInst& m, SchedInfo& s) {
     s.store = st;
     s.base = m.flags & MF_DATA ? -1 : m.aux ? (st ? 1 : 2)
                                             : (st ? 0 : 1);
-    s.bytes = bytes;
+    s.bytes = m.aux == 1 ? 0 : bytes;
     if (s.base >= 0)
       s.addr = (u8)(1u << s.base);
     if (m.index)

@@ -324,8 +324,8 @@ void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
   case LDBU: mem(OC_LOAD, false, 1); break;
   case LDWU: mem(OC_LOAD, false, 2); break;
   case LDL: mem(OC_LOAD, false, 4); break;
-  case LDQ:
-  case LDQ_U: mem(OC_LOAD, false, 8); break;
+  case LDQ: mem(OC_LOAD, false, 8); break;
+  case LDQ_U: mem(OC_LOAD, false, 0); break;
   case LDS: mem(OC_FLOAD, false, 4); break;
   case LDT: mem(OC_FLOAD, false, 8); break;
   case STB: mem(OC_STORE, true, 1); break;

@@ -4762,7 +4762,7 @@ struct SLP {
       c2->imm = 2;
       res = newInst(Op::VLoad, IT_VF64, loc, n.v0->args[0], c2);
       res->size = 8;
-      res->tc = n.v0->tc;
+      res->tc = n.v0->tc == n.v1->tc ? n.v0->tc : (u8)TC_ANY;
       insertBefore(first, c2);
       insertBefore(first, res);
       break;
@@ -4840,7 +4840,7 @@ struct SLP {
           c2->imm = 2;
           Inst* vst = newInst(Op::VStore, IT_VOID, s0->loc, s0->args[0], v, c2);
           vst->size = 8;
-          vst->tc = s0->tc;
+          vst->tc = s0->tc == s1->tc ? s0->tc : (u8)TC_ANY;
           insertBefore(last, c2);
           insertBefore(last, vst);
           for (Inst* s : {s0, s1}) {

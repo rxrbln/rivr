@@ -441,7 +441,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     s.load = !st;
     s.store = st;
     s.base = st ? 0 : 1;
-    s.bytes = bytes;
+    s.bytes = (m.aux & AUX_UREG) ? 0 : bytes;
     s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
   };
   switch (m.op) {

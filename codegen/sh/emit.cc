@@ -348,7 +348,7 @@ void SH4::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F;
-      m.flags &= MF_HERE | MF_DBG;
+      m.flags &= MF_HERE | MF_DBG | MF_VOL;
     }
   if (F) {
     auto cfi = [](u8 kind, u32 reg, i64 at) {

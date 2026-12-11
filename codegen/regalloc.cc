@@ -1307,7 +1307,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             return true;
         return false;
       };
-      auto borrow = [&](u8 c) {
+      auto borrow = [&](u8 c, u32 x) {
         if (!impReady) {
           impUses.clear();
           impDefs.clear();
@@ -1316,7 +1316,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           impReady = true;
         }
         for (u32 p : f.order[c].n ? f.order[c] : ri.order[c])
-          if (!busy(p, c)) {
+          if (!busy(p, c) && allowed(x, p)) {
             while (emergency.n <= nb)
               emergency.push(-1);
             u32 sz = T.spillSize(c), al = T.spillAlign(c);
@@ -1344,7 +1344,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           continue;
         }
         u8 c = f.vclass[x];
-        u32 s = k[c] < countof(ri.scratch[c]) && !clash(ri.scratch[c][k[c]]) ? ri.scratch[c][k[c]++] : borrow(c);
+        while (k[c] < countof(ri.scratch[c]) && (clash(ri.scratch[c][k[c]]) || !allowed(x, ri.scratch[c][k[c]])))
+          k[c]++;
+        u32 s = k[c] < countof(ri.scratch[c]) ? ri.scratch[c][k[c]++] : borrow(c, x);
         out.push(reload(s, r, m));
         m.r[j] = s;
         picked[npk++] = s;
@@ -1387,9 +1389,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         }
         u8 c = f.vclass[x];
         if (isVreg(m.r[j])) {
-          while (next[c] < countof(ri.scratch[c]) && defClash(ri.scratch[c][next[c]]))
+          while (next[c] < countof(ri.scratch[c]) &&
+                 (defClash(ri.scratch[c][next[c]]) || !allowed(x, ri.scratch[c][next[c]])))
             next[c]++;
-          u32 p = next[c] < countof(ri.scratch[c]) ? ri.scratch[c][next[c]++] : borrow(c);
+          u32 p = next[c] < countof(ri.scratch[c]) ? ri.scratch[c][next[c]++] : borrow(c, x);
           m.r[j] = p;
           dpicked[ndpk++] = p;
         }
