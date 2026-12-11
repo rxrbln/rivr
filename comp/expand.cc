@@ -363,7 +363,10 @@ struct Expander {
       return negd ? w(Op::Neg, q) : q;
     }
     // other constants by a multiplication (Granlund and Montgomery,
-    // "Division by Invariant Integers using Multiplication", PLDI 1994)
+    // "Division by Invariant Integers using Multiplication", PLDI 1994);
+    // -Oz keeps hardware divide/remainder to avoid the multi-op magic sequence
+    if (M.size >= 2 && has(FT_DIV) && (!rem || has(FT_REM)))
+      return nullptr;
     if (!has(FT_MUL) && !has(FT_MULSTEP))
       return nullptr;
     Inst* q = sign ? divSigned(a, ad) : divUnsigned(a, c);

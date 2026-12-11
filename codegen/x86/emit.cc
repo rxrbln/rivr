@@ -1284,13 +1284,42 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
         any = true;
       }
     }
-    if (!any)
-      continue;
-    u32 o = 0;
-    for (u32 k = 0; k < mb.insts.n; k++)
-      if (!drop[k])
-        mb.insts[o++] = mb.insts[k];
-    mb.insts.resize(o);
+    if (any) {
+      u32 o = 0;
+      for (u32 k = 0; k < mb.insts.n; k++)
+        if (!drop[k])
+          mb.insts[o++] = mb.insts[k];
+      mb.insts.resize(o);
+    }
+    // -Os/-Oz: xor r32, r32 (2-3 bytes) instead of mov $0, r32 (5-6 bytes) when flags are dead
+    if (f.size) {
+      for (u32 k = 0; k < mb.insts.n; k++) {
+        MInst& m = mb.insts[k];
+        if ((m.flags & MF_DBG) || m.op != MOVRI || m.imm != 0)
+          continue;
+        bool ok = true, killed = false;
+        for (u32 j = k + 1; j < mb.insts.n; j++) {
+          const MInst& u = mb.insts[j];
+          if (u.flags & MF_DBG)
+            continue;
+          u8 a = flagsRW(u);
+          if (a & 1) {
+            ok = false;
+            break;
+          }
+          if (a & 2) {
+            killed = true;
+            break;
+          }
+        }
+        if (ok && (killed || !lo)) {
+          m.op = XOR;
+          m.r[1] = m.r[2] = m.r[0];
+          m.nu = 2;
+          m.aux = 1;
+        }
+      }
+    }
   }
 }
 

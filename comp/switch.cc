@@ -82,10 +82,12 @@ struct Lower {
     edge(b, e);
   }
 
-  // ranges i..j with n cases are a table: enough of them, densely
-  static bool table(const Vec<Cluster>& r, u32 i, u32 j, u64 n) {
+  // ranges i..j with n cases are a table: enough of them, densely (-Os/-Oz: denser)
+  bool table(const Vec<Cluster>& r, u32 i, u32 j, u64 n) const {
+    u32 minT = M.size ? 6 : MIN_TABLE, dens = M.size >= 2 ? 60 : M.size ? 50
+                                                                        : DENSITY;
     u64 span = (u64)r[j].hi - (u64)r[i].lo;  // exact: hi >= lo
-    return n >= MIN_TABLE && span < (u64)1 << 31 && (span + 1) * DENSITY <= n * 100;
+    return n >= minT && span < (u64)1 << 31 && (span + 1) * dens <= n * 100;
   }
   // the fewest clusters for the ranges: minimal partitions of each suffix
   void cluster() {

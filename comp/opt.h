@@ -440,11 +440,12 @@ struct Opt {
       if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || T == f->blocks[0])
         continue;
       bool ok = true, header = false;
-      u32 ops = 0;
+      u32 ops = 0, maxOps = M.size >= 2 ? 0 : M.size ? 1
+                                                     : 4;
       for (Inst* i : T->insts) {
         if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue)
           continue;
-        if (!numberable(i) || ++ops > 4) {
+        if (!numberable(i) || ++ops > maxOps) {
           ok = false;
           break;
         }

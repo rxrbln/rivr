@@ -3117,16 +3117,17 @@ void Opt::splitPhis(const Vec<u8>& dem) {
     bool low = false, high = false, inside = false;
     for (Inst* w : web)
       for (Inst* u : w->users)
-        for (u32 k = 0; k < u->args.n; k++)
-          if (u->args[k] == w) {
-            u32 n = needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits);
-            if (n <= b) {
-              low = true;
-              continue;
+        if (u->op != Op::DbgValue)
+          for (u32 k = 0; k < u->args.n; k++)
+            if (u->args[k] == w) {
+              u32 n = needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits);
+              if (n <= b) {
+                low = true;
+                continue;
+              }
+              high = true;
+              inside |= body[u->bb->id] && !isWeb(u);
             }
-            high = true;
-            inside |= body[u->bb->id] && !isWeb(u);
-          }
     if (!low || !high || inside)
       continue;
     // a new block invalidates the dominators: the rest waits a round
@@ -3134,7 +3135,7 @@ void Opt::splitPhis(const Vec<u8>& dem) {
     for (Inst* w : web) {
       Vec<Inst*> us;
       for (Inst* u : w->users)
-        if (!isWeb(u))
+        if (!isWeb(u) && u->op != Op::DbgValue)
           us.push(u);
       for (Inst* u : us)
         for (u32 k = 0; k < u->args.n; k++) {
@@ -4023,7 +4024,7 @@ void Opt::run() {
     loads();
     if (changed)
       irCleanup(f);
-    if (loadPRE()) {
+    if (M.size < 2 && loadPRE()) {
       irCleanup(f);
       fixpoint();
     }

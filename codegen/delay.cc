@@ -607,13 +607,13 @@ struct Filler {
           const MInst& m = f.blocks[b].insts[k];
           if ((m.flags & MF_DBG) || m.op == OP_TABLE)
             continue;
-          // -O1 copies no code
-          u8 w = e.delaySlot(m) & (f.level >= 2 ? 0xff : ~FILL_TARGET);
+          // -O1 and -Oz copy no code from the target
+          u8 w = e.delaySlot(m) & (f.level >= 2 && f.size < 2 ? 0xff : ~FILL_TARGET);
           bool cond = e.isCondBr(m), tk = cond ? taken(b, k) : m.sym <= b;
           if ((w & FILL_TAKEN) && !tk)
             w &= ~FILL_TARGET;
           if (m.ds) {
-            if (pass && (w & FILL_TARGET) && (w & FILL_ALWAYS) && refill(b, k, w))
+            if (!f.size && pass && (w & FILL_TARGET) && (w & FILL_ALWAYS) && refill(b, k, w))
               k++;
             continue;
           }

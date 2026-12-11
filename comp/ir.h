@@ -648,7 +648,7 @@ struct IRModule {
   Vec<Global> globals;
   u32 mainIdx = 0;
   bool hasMain = false;
-  bool size = false;         // -Os
+  u8 size = 0;               // 1: -Os, 2: -Oz
   u8 level = 0;              // -O level
   bool contract = true;      // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
   bool assoc = true;         // -fassociative-math: float sums reassociated (-O2)

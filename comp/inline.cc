@@ -16,7 +16,8 @@ namespace {
 const u32 SMALL = 40;           // callees up to this cost are inlined
 const u32 GROWTH = 4000;        // a caller grows to at most this cost
 const u32 HINT_GROWTH = 20000;  // and for 'inline' hints
-const u32 SIZE_SMALL = 10;      // -Os: about what a call costs (LLVM's -Os threshold is a fifth of -O2's)
+const u32 SIZE_SMALL = 8;       // -Os: about what a call sequence costs
+const u32 TINY_SMALL = 5;       // -Oz: only trivial getters/wrappers
 const u32 SPEC_MAX = 400;       // max callee cost for constant function-pointer specialization
 const u32 SPEC_CLONES = 4;      // max specialized clones per callee
 
@@ -47,7 +48,7 @@ u32 cost(IRFunc* f) {
 
 // cost of g's blocks reachable under call's constant arguments
 u32 callCost(IRModule& M, IRFunc* g, Inst* call, u32 full) {
-  if (g->blocks.n <= 1 || full <= SIZE_SMALL || full > 8 * SMALL)
+  if (g->blocks.n <= 1 || full <= TINY_SMALL || full > 8 * SMALL)
     return full;
   bool hasConst = false;
   for (Inst* a : call->args)
@@ -663,10 +664,18 @@ struct Inliner {
             }
             hot = inLoop[call->bb->id];
           }
-          bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= (M.size ? SIZE_SMALL : M.level >= 3 || hot ? 2 * SMALL
-                                                                                                                        : SMALL) ||
-                                                                       once) &&
-                                                                          costs[fi] + gc <= GROWTH;
+          u32 lim = M.size >= 2 ? TINY_SMALL : M.size            ? SIZE_SMALL
+                                           : M.level >= 3 || hot ? 2 * SMALL
+                                                                 : SMALL;
+          // a single-block callee passed a stack slot (e.g. a small constructor)
+          // lets SROA remove the slot, its zeroing, address and reload
+          if (M.size && g->blocks.n == 1)
+            for (Inst* a : call->args)
+              if (a->op == Op::Slot) {
+                lim += 2;
+                break;
+              }
+          bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= lim || once) && costs[fi] + gc <= GROWTH;
           if (!want)
             continue;
           inlineCall(f, call, g);

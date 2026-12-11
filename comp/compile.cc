@@ -417,8 +417,11 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   }
   M.unroll = opt.unroll >= 0 ? (u8)opt.unroll : 4;
   u8 md = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(OC_MUL, T.shAddCls) : 0;
-  M.mulDigits = T.mulDigits > md ? T.mulDigits : md;
-  M.mulImmDigits = opt.cpu && opt.cpu->cost && T.mulImm ? opt.cpu->mulDigits(OC_MULI, T.shAddCls) : M.mulDigits;
+  M.mulDigits = opt.optSize && (features & FT_MUL) ? 0 : T.mulDigits > md ? T.mulDigits
+                                                                          : md;
+  M.mulImmDigits = opt.optSize && (features & FT_MUL)     ? 0
+                   : opt.cpu && opt.cpu->cost && T.mulImm ? opt.cpu->mulDigits(OC_MULI, T.shAddCls)
+                                                          : M.mulDigits;
   M.mulImm = T.mulImm;
   M.shAdd = T.shAdd;
   M.shSub = T.shSub;
@@ -551,7 +554,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
           m.flags |= MF_HERE;
         }
       }
-    if (opt.optLevel >= 2)
+    if (opt.optLevel >= 2 && opt.optSize < 2)
       hoistInvariants(mf, T);
     if (opt.dumpMir)
       printMFunc(T, M, mf, stdout);

@@ -29,8 +29,10 @@ static void usage() {
           "  -g            DWARF debug information (with --jit for gdb's JIT interface)\n"
           "  -O0 .. -O3    optimization level (default -O0): -O1 fast SSA without code\n"
           "                copying or global/loop passes, -O2 (-O) all, -O3 larger budgets\n"
-          "  -Os           -O2 for small code (-Oz too): little inlining, no vectorizing,\n"
-          "                unrolling, rotation, path duplication or alignment padding\n"
+          "  -Os           -O2 for small code: tight inlining, no vectorizing, unrolling,\n"
+          "                rotation, path duplication or alignment padding\n"
+          "  -Oz           aggressive code size optimization: minimal inlining, denser jump\n"
+          "                tables, no load PRE, machine LICM, magic division or slot copies\n"
           "  -ffp-contract=off|fast  fused multiply-adds from a * b + c and its\n"
           "                negated forms on targets with them, from -O2 on (default fast)\n"
           "  -f[no-]associative-math  floating-point sums reassociated (vector\n"
@@ -215,19 +217,22 @@ int main(int argc, char** argv) {
       opt.freeAtExit = true;
     else if (a == "-O0") {
       opt.optLevel = 0;
-      opt.optSize = false;
+      opt.optSize = 0;
     } else if (a == "-O1") {
       opt.optLevel = 1;
-      opt.optSize = false;
+      opt.optSize = 0;
     } else if (a == "-O" || a == "-O2") {
       opt.optLevel = 2;
-      opt.optSize = false;
+      opt.optSize = 0;
     } else if (a == "-O3") {
       opt.optLevel = 3;
-      opt.optSize = false;
-    } else if (a == "-Os" || a == "-Oz") {
+      opt.optSize = 0;
+    } else if (a == "-Os") {
       opt.optLevel = 2;
-      opt.optSize = true;
+      opt.optSize = 1;
+    } else if (a == "-Oz") {
+      opt.optLevel = 2;
+      opt.optSize = 2;
     } else if (a == "-ffp-contract=fast" || a == "-ffp-contract=off")
       opt.contract = a == "-ffp-contract=fast";
     else if (a == "-fassociative-math" || a == "-fno-associative-math")

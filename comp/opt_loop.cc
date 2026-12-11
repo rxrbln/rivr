@@ -644,7 +644,7 @@ bool Opt::unroll(Block* H) {
         if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty))
           return false;
         env[i->id] = evalInst(i, in, env);
-        residual += !isC(i) && env[i->id].k == EV_NONE;
+        residual += i != b->term() && !isC(i) && env[i->id].k == EV_NONE;
         if (residual > MAXINSTS)
           return false;
       }
@@ -675,7 +675,7 @@ bool Opt::unroll(Block* H) {
   }
   if (!exitTo)
     return false;
-  // -Os, -O1: only where the copies are no larger than the loop (its
+  // -Os, -Oz, -O1: only where the copies are no larger than the loop (its
   // branches included), what evaluates to constants folds away
   if (lean()) {
     u32 own = 0;

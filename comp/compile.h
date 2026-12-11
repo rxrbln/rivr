@@ -9,7 +9,7 @@ struct CompileOptions {
   // -O1 without the transformations that copy code, -O2 with them, -O3
   // larger budgets and prefetching
   u32 optLevel = 0;
-  bool optSize = false;  // -Os: -O2 without transformations that grow code
+  u8 optSize = 0;        // 1: -Os (small code), 2: -Oz (smallest code)
   bool contract = true;  // -ffp-contract=fast (off: false)
   i8 assoc = -1;         // -f[no-]associative-math; -1: from -O3 on, or -ffast-math
   bool fast = false;     // -ffast-math
