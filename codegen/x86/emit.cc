@@ -195,6 +195,7 @@ static const char* names[] = {
     "pcmpgtq",
     "pmuludq",
     "pmaddwd",
+    "psadbw",
     "pabsb",
     "pabsw",
     "pabsd",
@@ -357,10 +358,10 @@ X86::X86(bool i386, bool macos) {
   vec.regs = 16;
   vec.splatLocal = true;
   vec.slp = true;
-  vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT | VC_UMIN;
-  vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT | VC_SMIN;
-  vec.caps[2] = VC_INT | VC_MUL | VC_CMP;
-  vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_CMP;
+  vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT | VC_UMIN | VC_RED;
+  vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT | VC_SMIN | VC_RED;
+  vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_RED;
+  vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_CMP | VC_RED;
   for (u32 k = 1; k < 4; k++)
     vec.caps[k] |= VC_WIDEN;
   for (u32 k = 0; k < 3; k++)
@@ -691,7 +692,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PMULLW:
   case PMULLD:
   case PMULUDQ:
-  case PMADDWD: s.cls = OC_VMUL; break;
+  case PMADDWD:
+  case PSADBW: s.cls = OC_VMUL; break;
   case FAND:
   case FANDN:
   case FOR:
@@ -1120,11 +1122,11 @@ bool X86::enableExt64(std::string_view name) {
     ext = (ext & EXT_SCALAR) | EXT_AVX512;
     vec.bytes = 64;
     vec.partial = true;
-    vec.slp = false;
+    vec.slp = true;
     vec.regs = 32;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN;
-    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_ABS | VC_SMIN | VC_UMIN;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
+    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
     vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
     vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
     return true;
@@ -1684,10 +1686,10 @@ struct X64Emitter : Emitter {
       b8(0x62);
       b8((~r >> 3 & 1) << 7 | (~xx >> 3 & 1) << 6 | (~b >> 3 & 1) << 5 | (~r >> 4 & 1) << 4 | map);
       b8((m.aux & X_W ? 1u : 0u) << 7 | (~v & 15) << 3 | 1u << 2 | ppc);
-      b8((zero ? 1u : 0u) << 7 | 2u << 5 | (~v >> 4 & 1) << 3 | (masked ? 1u : 0u));
+      b8((zero ? 1u : 0u) << 7 | (m.aux & X_V128 ? 0u : 2u) << 5 | (~v >> 4 & 1) << 3 | (masked ? 1u : 0u));
       b8(opc);
       if (mem) {
-        dispN = evexN;
+        dispN = (m.aux & X_V128 && evexN == 64) ? 16 : evexN;
         modmem(r, rmr, disp);
         dispN = 1;
       } else
@@ -2383,7 +2385,12 @@ struct X64Emitter : Emitter {
     case CVTTF2SI: sx(m, sse(m), 0x2C, r0, 0, r1, true); break;
     case CVTF2F: sx(m, sse(m), 0x5A, r0, r1, r1, false); break;  // prefix of the source
     case MOVQ_FX: sx(m, 0x66, 0x6E, r0, 0, r1, true); break;
-    case MOVQ_XF: sx(m, 0x66, 0x7E, r1, 0, r0, !m.imm); break;  // imm 1: movd
+    case MOVQ_XF:
+      if (m.aux & X_EVEX)
+        vx(m, 0x66, 1, 0x7E, r1, 0, r0, false);
+      else
+        sx(m, 0x66, 0x7E, r1, 0, r0, !m.imm);
+      break;  // imm 1: movd
     case LDF:
       if (m.aux & X_FLT) {
         MInst e = m;
@@ -2571,6 +2578,7 @@ struct X64Emitter : Emitter {
     case PCMPGTQ: vx(m, 0x66, 2, 0x37, r0, r1, r2, false); break;
     case PMULUDQ: vx(m, 0x66, 1, 0xF4, r0, r1, r2, false); break;
     case PMADDWD: vx(m, 0x66, 1, 0xF5, r0, r1, r2, m.aux & X_MEM, m.imm); break;
+    case PSADBW: vx(m, 0x66, 1, 0xF6, r0, r1, r2, false); break;
     case PABSB:
     case PABSW:
     case PABSD:

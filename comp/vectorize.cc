@@ -2684,18 +2684,23 @@ struct Vectorizer : VecBase {
     v->imm = S;
     return v;
   }
-  // a fixed width accumulator's lanes combined: stored to a stack slot and
-  // loaded back one by one (once, after the loop)
+  // a fixed width accumulator's lanes combined: VRed in registers (VC_RED) or
+  // stored to a stack slot and loaded back one by one
   Inst* lanes(Block* b, const Red& r) {
-    // float sums: the unit's VRed of the whole vector (VC_RED)
     if (isFloat(r) && (caps() & VC_RED)) {
       Inst* s = make(b, Op::VRed, r.phi->ty, r.acc, k(b, U.bytes / S));
       s->imm = (i64)Op::FAdd;
       return s;
     }
-    return lanes(b, r.acc, comb(r));
+    return lanes(b, r.acc, comb(r), false);
   }
-  Inst* lanes(Block* b, Inst* acc, Op comb) {
+  Inst* lanes(Block* b, Inst* acc, Op comb, bool exact = true) {
+    if (!isVecFloat(lane) && comb == Op::Add && (caps() & VC_RED)) {
+      Inst* s = make(b, Op::VRed, IT_W, acc, k(b, U.bytes / S));
+      s->imm = (i64)Op::Add;
+      s->aux = exact ? 1 : 0;
+      return s;
+    }
     u32 n = U.bytes / S;
     Inst* s = make(b, Op::Slot, IT_W);
     s->imm = f->slots.n;
@@ -3061,33 +3066,31 @@ struct Vectorizer : VecBase {
   }
 
   // whether elements i .. i + count - 1 exist, as the scalar loop counts, and
-  // the tail's elements after them (at least one: count 0)
-  Inst* fits(Block* b, Inst* i, u32 count) {
+  // the tail's elements after them (at least one: count 0); ordered: i <= n known
+  Inst* fits(Block* b, Inst* i, u32 count, bool ordered = false) {
     if (tail)
       count += count ? tail : tail + 1;
     if (!count)
       return make(b, cmp->op, IT_W, i, use(n, b));
     Inst* nv = use(n, b);
-    Inst* lt = make(b, cmp->op, IT_W, i, nv);
     Inst* rem = make(b, Op::Sub, IT_W, nv, i);
     Inst* ge = make(b, Op::LeU, IT_W, k(b, count), rem);
-    return make(b, Op::And, IT_W, lt, ge);
+    return ordered ? ge : make(b, Op::And, IT_W, make(b, cmp->op, IT_W, i, nv), ge);
   }
   // the same for a count in a word
-  Inst* fitsV(Block* b, Inst* i, Inst* count) {
+  Inst* fitsV(Block* b, Inst* i, Inst* count, bool ordered = false) {
     Inst* c = tail ? make(b, Op::Add, IT_W, count, k(b, tail)) : count;
     Inst* nv = use(n, b);
-    Inst* lt = make(b, cmp->op, IT_W, i, nv);
     Inst* rem = make(b, Op::Sub, IT_W, nv, i);
     Inst* ge = make(b, Op::LeU, IT_W, c, rem);
-    return make(b, Op::And, IT_W, lt, ge);
+    return ordered ? ge : make(b, Op::And, IT_W, make(b, cmp->op, IT_W, i, nv), ge);
   }
 
   // a rotated loop of copies full vectors per step, or of one partial vector
   // per step (copies 0): cur tests the first step; afterwards cur is the
   // exit and i the index there. Scalable units: one whole vector (copies 1)
   // of VLen(WHOLE) lanes for narrow sums, whose lanes stay defined
-  void loop(Block*& cur, Inst*& i, u32 copies) {
+  void loop(Block*& cur, Inst*& i, u32 copies, bool ordered = false) {
     u32 lanes = U.bytes / S;
     bool whole = copies && !U.bytes;
     u32 step = copies * lanes;
@@ -3104,7 +3107,7 @@ struct Vectorizer : VecBase {
     }
     // realigned loads: the first aligned vector before the loop, only where it runs
     Block *b = block(), *exit = block(), *pre = streams.n || fixed ? block() : b;
-    condbr(cur, whole ? fitsV(cur, i, lv) : fits(cur, i, step), pre, exit);
+    condbr(cur, whole ? fitsV(cur, i, lv, ordered) : fits(cur, i, step, ordered), pre, exit);
     Inst *trips = nullptr, *zero = nullptr, *ki = nullptr, *ki1 = nullptr, *end = nullptr;
     if (fixed) {
       Inst* rem = make(pre, Op::Sub, IT_W, use(n, pre), i);
@@ -3234,7 +3237,7 @@ struct Vectorizer : VecBase {
     } else if (end)
       condbr(latch, make(latch, Op::Ne, IT_W, vi1, end), b, exit);
     else
-      condbr(latch, whole ? fitsV(latch, vi1, vl) : fits(latch, vi1, step), b, exit);
+      condbr(latch, whole ? fitsV(latch, vi1, vl, true) : fits(latch, vi1, step, true), b, exit);
     addArg(vi, i);
     addArg(vi, vi1);
     for (Stream& s : streams)
@@ -3291,6 +3294,18 @@ struct Vectorizer : VecBase {
     i = e;
   }
 
+  bool hasStores() const {
+    for (const Mem& m : mem)
+      if (m.op->op == Op::Store)
+        return true;
+    return false;
+  }
+  // masked 64-byte ZMM stores stall on short tails; keep masked partial tail
+  // for read-only / scalable loops
+  bool usePartial() const {
+    return U.partial && (!U.bytes || (!reds.n && !(U.bytes >= 64 && hasStores() && S >= 4))) && !anyPerm();
+  }
+
   // the vector loops from G and cur (peeled: from H's counter), ending in a
   // branch to after; returns the index there, result the reductions
   Inst* vectors(Block*& cur, bool pl, Block* after, Vec<Inst*>& result) {
@@ -3304,24 +3319,25 @@ struct Vectorizer : VecBase {
     }
     if (inds.n)
       inductions(i);
-    // scalable: partial vectors per step; fixed width: four vectors per step,
-    // then one, then a partial vector (AVX-512 masks) or the scalar loop
+    // scalable: partial vectors per step; fixed width: two (64B) or four
+    // vectors per step, then one, then a partial vector or the scalar loop
     bool fsum = false;
     for (Red& r : reds)
       fsum |= isFloat(r);
     if (!U.bytes) {
       if (flushAt || fsum)
-        loop(cur, i, 1);
-      loop(cur, i, 0);
+        loop(cur, i, 1, true);
+      loop(cur, i, 0, true);
     } else {
-      loop(cur, i, 4);
-      loop(cur, i, 1);
-      if (U.partial && !reds.n && !anyPerm()) {
+      loop(cur, i, U.bytes >= 64 && !reds.n && S >= 4 ? 2 : 4, true);
+      loop(cur, i, 1, true);
+      if (usePartial()) {
         Block *t = block(), *exit = block();
         condbr(cur, fits(cur, i, 0), t, exit);
         Inst* end = tail ? make(t, Op::Sub, IT_W, use(n, t), k(t, tail)) : use(n, t);
         Inst* vl = make(t, Op::VLen, IT_W, make(t, Op::Sub, IT_W, end, i));
         vl->imm = S;
+        vl->aux = 1;  // rem < lanes guaranteed after the 1x loop
         for (Ind& d : inds)
           vmap[d.x->id] = d.cur;
         curCopies = 0;
@@ -3384,7 +3400,7 @@ struct Vectorizer : VecBase {
     bool phis = false;
     for (Inst* x : X->insts)
       phis |= !x->dead && x->op == Op::Phi;
-    if (U.partial && (X->preds.n != 1 || phis)) {
+    if (usePartial() && (X->preds.n != 1 || phis)) {
       Vec<u32> ks;
       for (u32 k = 0; k < X->preds.n; k++)
         if (X->preds[k] == H)
@@ -3415,12 +3431,14 @@ struct Vectorizer : VecBase {
     checks(true, unsafe);
     Block *cur = block(), *start = cur, *GC = G;
     // peeling: the vector loops start where H's counter reached an aligned
-    // address, their splats in a block of their own, not live in H's loop
+    // address, their splats in a block of their own, not live in H's loop;
+    // when i0 <= n is not yet known, GC checks it before entering G's splats
     bool pl = peel != ~0u;
-    if (pl)
+    bool ordered = pl || (i0->op == Op::Const && i0->imm == 0 && cmp->op == Op::LtU);
+    if (pl || !ordered)
       G = block();
     // the scalar loop finishes fixed width loops, partial vectors the others
-    Block* after = U.partial && (!U.bytes || !reds.n) && !tail && !anyPerm() ? X : H;
+    Block* after = usePartial() && !tail ? X : H;
     Vec<Inst*> result;
     Inst* i = vectors(cur, pl, after, result);
     // alignOpt: arrays not congruent run unaligned vector loops (from GU)
@@ -3515,6 +3533,22 @@ struct Vectorizer : VecBase {
       condbr(D, fits(D, iv, U.bytes / S), Q, H2);
       if (ra)
         condbr(Q, soft, GU, G);
+    } else if (!ordered) {
+      Inst* lt = make(GC, cmp->op, IT_W, use(i0, GC), use(n, GC));
+      if (any) {
+        any = make(GC, Op::Or, IT_W, any, make(GC, Op::Xor, IT_W, lt, k(GC, 1)));
+        Inst* gb = make(GC, Op::CondBr, IT_VOID, any);
+        gb->tgt[0] = H;
+        gb->tgt[1] = G;
+        GC->succs.push(G);
+      } else {
+        Inst* gb = make(GC, Op::CondBr, IT_VOID, lt);
+        gb->tgt[0] = G;
+        gb->tgt[1] = H;
+        GC->succs.insert(0, G);
+      }
+      G->preds.push(GC);
+      br(G, start);
     } else if (any) {
       Inst* gb = make(G, Op::CondBr, IT_VOID, any);
       gb->tgt[0] = H;

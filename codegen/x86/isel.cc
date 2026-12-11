@@ -2153,8 +2153,9 @@ struct Sel : ISel {
   }
 
   // narrower integers in lanes (VC_WIDEN) through 128-bit operations, VEX.128
-  // with AVX: d = a op b, d = a shifted
-  u32 x128() const { return vex() ? X_VEX | X_V128 : 0u; }
+  // with AVX, EVEX.128 with AVX-512: d = a op b, d = a shifted
+  u32 x128() const { return evex() ? X_EVEX | X_V128 : vex() ? X_VEX | X_V128
+                                                             : 0u; }
   u32 xop(u16 op, u32 a, u32 b, i64 imm = 0) {
     u32 d = newV(RC_VEC);
     if (vex()) {
@@ -2583,11 +2584,11 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VPack: {
-      if (vex()) {
+      if (vex() || evex()) {
         MInst m = mRR(PUNPCKLQDQ, v(i), reg(a));
         m.nu = 2;
         m.r[2] = reg(b);
-        m.aux = x128();
+        m.aux = x128() | (evex() ? (u32)X_W : 0u);
         put(m);
       } else {
         vcopy(v(i), reg(a));
@@ -2602,18 +2603,21 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u)); break;
-    // vl = min(rem, lanes), k1 = bzhi(-1, vl)
+    // vl = min(rem, lanes), k1 = bzhi(-1, vl) (aux 1: rem < lanes already)
     case ::Op::VLen: {
-      u32 rem = reg(a), vl = v(i), ones = newV(), m = newV();
-      put(mRI(vl, 64 / i->imm));
-      MInst c = mP(CMP);
-      c.nu = 2;
-      c.r[0] = rem;
-      c.r[1] = vl;
-      put(c);
-      MInst cm = m2(CMOVCC, vl, rem);
-      cm.imm = CL;
-      put(cm);
+      u32 rem = reg(a), vl = rem, ones = newV(), m = newV();
+      if (!(i->aux & 1)) {
+        vl = v(i);
+        put(mRI(vl, 64 / i->imm));
+        MInst c = mP(CMP);
+        c.nu = 2;
+        c.r[0] = rem;
+        c.r[1] = vl;
+        put(c);
+        MInst cm = m2(CMOVCC, vl, rem);
+        cm.imm = CL;
+        put(cm);
+      }
       put(mRI(ones, -1));
       MInst bz = mRR(BZHI, m, ones);
       bz.nu = 2;
@@ -2905,10 +2909,103 @@ struct Sel : ISel {
         vbin(PFMUL, v(i), r, reg(a));
       break;
     }
-    // horizontal float sum: 3DNow! pfacc, else in-register folding (512->256->128->64->32)
+    // horizontal sum: 3DNow! pfacc, else in-register folding (512->256->128->64->32[->16])
     case ::Op::VRed: {
-      if (!fl || i->imm != (i64)::Op::FAdd)
+      if ((fl && i->imm != (i64)::Op::FAdd) || (!fl && i->imm != (i64)::Op::Add))
         fatal("internal: x86 vector reduction of this lane type");
+      if (!fl) {
+        u32 cur = reg(a), ek = k;
+        if (k == 0) {
+          u32 z = vconst(VZERO), s = newV(RC_VEC);
+          vbin(PSADBW, s, cur, z);
+          cur = s;
+          ek = 3;
+        } else if (i->aux && (k == 1 || k == 2)) {
+          u32 lo = newV(RC_VEC), hi = newV(RC_VEC), s = newV(RC_VEC);
+          lane = ek = k + 1;
+          u32 sh = k == 1 ? 16 : 32;
+          vshift(k == 1 ? PSLLD : PSLLQ, lo, cur, sh);
+          vshift(k == 1 ? PSRLD : PSRLQ, lo, lo, sh);
+          vshift(k == 1 ? PSRLD : PSRLQ, hi, cur, sh);
+          vbin(k == 1 ? PADDD : PADDQ, s, lo, hi);
+          cur = s;
+        }
+        lane = ek;
+        u16 add = ek == 1 ? PADDW : ek == 2 ? PADDD
+                                            : PADDQ;
+        auto addStep = [&](u32 d, u32 x, u32 y) {
+          if (evex()) {
+            vbin(add, d, x, y);
+          } else if (vex()) {
+            MInst m = mRR(add, d, x);
+            m.nu = 2;
+            m.r[2] = y;
+            m.aux = X_VEX | X_V128;
+            put(m);
+          } else {
+            vcopy(d, x);
+            put(m2(add, d, y));
+          }
+        };
+        auto shuf = [&](u32 x, i64 imm) {
+          u32 t = newV(RC_VEC);
+          MInst m = mRRi(PSHUFD, t, x, imm);
+          m.aux = x128();
+          put(m);
+          return t;
+        };
+        if (evex()) {
+          auto sh4 = [&](u32 x, i64 imm) {
+            u32 t = newV(RC_VEC);
+            MInst m = mRR(VSHUFI32X4, t, x);
+            m.nu = 2;
+            m.r[2] = x;
+            m.imm = imm;
+            m.aux = X_EVEX;
+            put(m);
+            return t;
+          };
+          u32 s1 = newV(RC_VEC), s2 = newV(RC_VEC);
+          addStep(s1, cur, sh4(cur, 0xEE));
+          addStep(s2, s1, sh4(s1, 0x55));
+          cur = s2;
+        } else if (avx()) {
+          u32 hi = newV(RC_VEC), s1 = newV(RC_VEC);
+          MInst e = mRR(VEXTRACTI128, hi, cur);
+          e.aux = X_VEX;
+          put(e);
+          addStep(s1, cur, hi);
+          cur = s1;
+        }
+        u32 s = newV(RC_VEC);
+        addStep(s, cur, shuf(cur, 0x0E));
+        cur = s;
+        if (ek <= 2) {
+          s = newV(RC_VEC);
+          addStep(s, cur, shuf(cur, 0x01));
+          cur = s;
+        }
+        if (ek == 1) {
+          u32 hi = newV(RC_VEC);
+          if (evex() || vex()) {
+            MInst sh = mRRi(PSRLD, hi, cur, 16);
+            sh.aux = x128();
+            put(sh);
+          } else {
+            vcopy(hi, cur);
+            put(m2i(PSRLD, hi, 16));
+          }
+          s = newV(RC_VEC);
+          addStep(s, cur, hi);
+          cur = s;
+        }
+        MInst mv = mRR(MOVQ_XF, v(i), cur);
+        mv.imm = ek < 3 ? 1 : 0;
+        if (evex())
+          mv.aux = X_EVEX | X_V128 | (ek < 3 ? 0u : (u32)X_W);
+        put(mv);
+        break;
+      }
       if (unit & EXT_3DNOW) {
         if (f64)
           fatal("internal: x86 vector reduction of this lane type");
