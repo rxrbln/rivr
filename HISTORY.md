@@ -6390,6 +6390,15 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   bitwise-mux fusion (`(e & f) ^ (~e & g)` -> `((f ^ g) & e) ^ g`) + per-block
   `P_LA` deduplication (SHA-256 +9% on Zen 4 & Zen 5).
 - Hardware benchmark logs (final state):
+  - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
+    SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
+    CoreMark 44,701 iter/s (1.00x `-O2`), Richards 30.2 ms (1.06x `-O3`),
+    SciMark 5,487 MFLOPS (1.17x `-O3`, up from 5,216), LINPACK 11,540 / 12,821 /
+    10,911 / 11,705 MFLOPS, UTF-8 59.7 / 95.8 / 57.0 / 37.5 / 58.5 / 0.54 GB/s
+    (1.00–25.2x `-O3`), Adler-32 3,592 / 13,292 MB/s (1.22x / 1.54x `-O3`),
+    Image 14,335 / 25,866 / 2,677 / 14,560 / 38,029 / 58,030 / 9,024 / 6,204 Mpx/s
+    (blur 1.07x `-O3`, blend 1.22x), NN16 `-O2 +fp16` relu 49,588 (32.9x `-O3`),
+    gelu 250 (1.23x), softmax 266 Melem/s (1.35x).
   - **Apple M1 Max (`arm64-macos`, macOS 27.0, `rivr --cpu armv8.2` vs Apple `clang 21.0.0`)**:
     SHA-256 326.7 MB/s (1.48x), Dhrystone 75,875 DMIPS (0.97x), CoreMark
     36,379 iter/s (1.14x), Richards 36.9 ms (0.85x `-O2`, 0.92x `-O3`),
