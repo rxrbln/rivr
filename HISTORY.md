@@ -6413,6 +6413,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   batched `unrollLoops`, `regalloc` cursors/stamps, lazy `thread` dominators,
   per-slot `promote`, back-edge-filtered `vectorize`, and dead `Inst` buffer
   release.
+- CRC-32 / CRC-32C idiom recognition (`Opt::recognizeCrc32`, `Op::Crc32`) and
+  `make bench-deflate`: recognizes reflected bit-by-bit CRC-32C (`0x82f63b78`)
+  and IEEE CRC-32 (`0xedb88320`) loops, lowering to x86-64 SSE4.2 `crc32b`/`crc32q`
+  (`x86-64-v2`+, **14.5 GB/s** on Zen 5, 73.9x scalar / 57.9x `gcc -O3 -march=native`),
+  AArch64 `FEAT_CRC32` `crc32*`/`crc32c*` (`armv8.2`/`+crc`), and a deduplicated
+  256-entry `rodata` table on targets without hardware IEEE CRC-32 (683.5 MB/s,
+  2.73x `gcc -O3 -march=native`). Added `tests/bench/deflate.sh` (`rivr -O2`
+  DEFLATE compress 75.1 MB/s = 1.03x `zlib`, inflate 1,207.5 MB/s = 1.47x `zlib`).
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
