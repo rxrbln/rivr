@@ -6386,7 +6386,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   ARM64 `FEAT_FHM` (`--cpu +fhm`: `fmlal`/`fmlal2`/`fmlsl`/`fmlsl2`), zero-cost
   `RODATA` constant loads in `instCost()`, global `Load PRE`, multi-predecessor /
   return / conditional store-overwrite `ifConvert()`, 1-hop physical register
-  hints in `regalloc`, and x86 `vzero` for AVX/AVX2/AVX-512 zero splats.
+  hints in `regalloc`, x86 `vzero` for AVX/AVX2/AVX-512 zero splats, and x86
+  bitwise-mux fusion (`(e & f) ^ (~e & g)` -> `((f ^ g) & e) ^ g`) + per-block
+  `P_LA` deduplication (SHA-256 +9% on Zen 4 & Zen 5).
 - Hardware benchmark logs (final state):
   - **Apple M1 Max (`arm64-macos`, macOS 27.0, `rivr --cpu armv8.2` vs Apple `clang 21.0.0`)**:
     SHA-256 326.7 MB/s (1.48x), Dhrystone 75,875 DMIPS (0.97x), CoreMark
@@ -6407,7 +6409,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
     7,777 / 6,817 Mpx/s (1.71–4.54x `-O3`, blur 2.09x), NN16 2,873 / 3,140 /
     1,276 / 117 / 134.
   - **AMD Ryzen 9 7950X (`x86-64`, Zen 4, `PIN=0`, `rivr -O2` vs `gcc 16.2.0`)**:
-    SHA-256 445.6 / 452.5 MB/s (0.89–0.90x), Dhrystone 139,784 DMIPS (2.58x),
+    SHA-256 486.0 MB/s (0.97x), Dhrystone 139,784 DMIPS (2.58x),
     CoreMark 54,625 iter/s (1.06x `-O3`), Richards 21.1 ms (1.02x `-O3`),
     SciMark 7,113 MFLOPS (1.13x `-O3`), LINPACK 15,889 / 19,351 / 18,894 / 24,300 MFLOPS
     (1.06–1.10x `-O3`), UTF-8 160.2 / 158.0 / 67.0 / 45.5 / 159.0 / 0.77 GB/s
@@ -6416,7 +6418,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
     13,797 / 10,996 Mpx/s (blur 1.26x, sobel 1.14x, blend 2.32x), NN16
     4,004 / 4,647 / 2,378 / 216 / 202.
   - **AMD Ryzen 9 9950X3D (`x86-64`, Zen 5, `PIN=0`, `rivr -O2` vs `gcc 16`)**:
-    SHA-256 569.9 MB/s (1.22x), Dhrystone 176,001 DMIPS (2.58x), CoreMark
+    SHA-256 621.0 MB/s (1.34x), Dhrystone 176,001 DMIPS (2.58x), CoreMark
     61,277 iter/s (1.04x `-O3`), Richards 18.7 ms (1.20x `-O3`), SciMark
     8,775 MFLOPS (1.13x `-O3`), LINPACK 19,172 / 22,337 / 22,081 / 27,419 MFLOPS
     (1.01–1.32x `-O3`), UTF-8 183.0 / 187.1 / 82.1 / 49.8 / 181.6 / 0.74 GB/s,

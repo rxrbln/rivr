@@ -88,7 +88,7 @@ build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated asse
 
 Host x86-64 (`Ryzen 9 9950X3D`, `rivr -O2` vs `gcc 16.1`):
 
-- **SHA-256**: 569.9–606.5 MB/s (1.22–1.32× `cc -O2`)
+- **SHA-256**: 621.0 MB/s (1.34× `cc -O2`)
 - **Dhrystone**: 176,001 DMIPS (2.58× `gcc -O2`)
 - **LINPACK** (`avx2`): 19.2–27.4 GFLOPS (1.01–1.32× `gcc -O3 -march=native`)
 - **SciMark 2.0** (`avx2`): 8,775 MFLOPS composite (1.13× `gcc -O3 -march=native`)

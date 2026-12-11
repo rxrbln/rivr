@@ -416,9 +416,17 @@ struct Sel : ISel {
     }
     case ::Op::Global:
     case ::Op::Func: {
+      if (laBlock != cb) {
+        laBlock = cb;
+        laCache.clear();
+      }
+      u16 op = i->op == ::Op::Func ? P_LAF : P_LA;
+      for (const LaEntry& e : laCache)
+        if (e.op == op && e.sym == (u32)i->imm)
+          return e.vreg;
       u32 t = newV();
       MInst m;
-      m.op = i->op == ::Op::Func ? P_LAF : P_LA;
+      m.op = op;
       m.nd = 1;
       m.r[0] = t;
       m.sym = (u32)i->imm;
@@ -427,6 +435,7 @@ struct Sel : ISel {
         m.r[1] = pcb;
       }
       put(m);
+      laCache.push(LaEntry{op, (u32)i->imm, t});
       return t;
     }
     default: return v(i);
@@ -2961,7 +2970,73 @@ struct Sel : ISel {
     }
   }
 
+  struct LaEntry {
+    u16 op;
+    u32 sym, vreg;
+  };
+  MBlock* laBlock = nullptr;
+  Vec<LaEntry> laCache;
+  Vec<u8> muxFold;
+
+  static bool oneRealUse(Inst* x, Inst* only) {
+    bool found = false;
+    for (Inst* u : x->users) {
+      if (u->dead || u->op == ::Op::DbgValue)
+        continue;
+      if (u != only || found)
+        return false;
+      found = true;
+    }
+    return found;
+  }
+  // (e & f) ^ (~e & g) or (e & f) | (~e & g) -> ((f ^ g) & e) ^ g (4 insns, 1 reg)
+  bool matchBitMux(Inst* i, Inst*& e, Inst*& f, Inst*& g, Inst*& notE) const {
+    if (bmi() || (i->op != ::Op::Xor && i->op != ::Op::Or) || i->ty != IT_W)
+      return false;
+    Inst *a = i->args[0], *b = i->args[1];
+    if (a->op != ::Op::And || b->op != ::Op::And || a->bb != i->bb || b->bb != i->bb)
+      return false;
+    if (!oneRealUse(a, i) || !oneRealUse(b, i))
+      return false;
+    for (u32 side = 0; side < 2; side++) {
+      Inst *na = side ? b : a, *pa = side ? a : b;
+      for (u32 j = 0; j < 2; j++) {
+        Inst* n = na->args[j];
+        if (n->op != ::Op::Not || n->ty != IT_W || n->bb != i->bb || !oneRealUse(n, na))
+          continue;
+        Inst* x = n->args[0];
+        if (pa->args[0] == x || pa->args[1] == x) {
+          e = x;
+          f = pa->args[0] == x ? pa->args[1] : pa->args[0];
+          g = na->args[1 - j];
+          notE = n;
+          return !isC(e) && !isC(f) && !isC(g);
+        }
+      }
+    }
+    return false;
+  }
+  void initMuxFold() {
+    muxFold.resize(f.nextId);
+    muxFold.fill(0);
+    if (bmi())
+      return;
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        Inst *e, *f, *g, *n;
+        if (matchBitMux(i, e, f, g, n)) {
+          muxFold[i->args[0]->id] = 1;
+          muxFold[i->args[1]->id] = 1;
+          muxFold[n->id] = 1;
+        }
+      }
+  }
+
   void inst(Inst* i) override {
+    if (muxFold.n && muxFold[i->id])
+      return;
     if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VRed) {
       vinst(i);
@@ -3118,8 +3193,15 @@ struct Sel : ISel {
       else if (!andn(i) && !bzhi(i) && !aluMem(ANDM, i, a, b, true))
         alu(AND, ANDI, i, a, b, true);
       break;
-    case ::Op::Or:
-      if (const Bit* r = bitAt(i)) {
+    case ::Op::Or: {
+      Inst *me, *mf, *mg, *mn;
+      if (matchBitMux(i, me, mf, mg, mn)) {
+        u32 rf = reg(mf), rg = reg(mg), re = reg(me), d = v(i);
+        put(mMV(d, rf));
+        put(m2(XOR, d, rg));
+        put(m2(AND, d, re));
+        put(m2(XOR, d, rg));
+      } else if (const Bit* r = bitAt(i)) {
         bitOp(i, *r);
       } else if (pairOf(i, pr)) {
         if (!folded[i->id])
@@ -3127,12 +3209,21 @@ struct Sel : ISel {
       } else if (!aluMem(ORM, i, a, b, true))
         alu(OR, ORI, i, a, b, true);
       break;
-    case ::Op::Xor:
-      if (const Bit* r = bitAt(i))
+    }
+    case ::Op::Xor: {
+      Inst *me, *mf, *mg, *mn;
+      if (matchBitMux(i, me, mf, mg, mn)) {
+        u32 rf = reg(mf), rg = reg(mg), re = reg(me), d = v(i);
+        put(mMV(d, rf));
+        put(m2(XOR, d, rg));
+        put(m2(AND, d, re));
+        put(m2(XOR, d, rg));
+      } else if (const Bit* r = bitAt(i))
         bitOp(i, *r);
       else if (!aluMem(XORM, i, a, b, true))
         alu(XOR, XORI, i, a, b, true);
       break;
+    }
     case ::Op::Shl:
     case ::Op::ShrL:
     case ::Op::ShrA: {
@@ -4070,6 +4161,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   bool mm = ext & (EXT_MMX | EXT_3DNOW);
   s.vec = mm ? vecForms : vecForms + N3DNOW;
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
+  s.initMuxFold();
   s.run();
   if (s.pcb)
     placePcBase(f, mf, s.pcb);
