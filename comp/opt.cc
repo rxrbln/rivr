@@ -4414,10 +4414,192 @@ void Opt::fixpoint() {
   }
 }
 
+// Factors common constant left-shifts and groups unshifted terms in integer Add
+// trees within a block: (a<<k)+(b<<k) -> (a+b)<<k, building balanced trees so
+// vectorization and widening-add selection fuse pairs and cut critical-path depth.
+void Opt::factorAddShifts() {
+  for (Block* b : f->blocks) {
+    for (u32 idx = 0; idx < b->insts.n; idx++) {
+      Inst* root = b->insts[idx];
+      if (root->dead || root->op != Op::Add || isVecTy(root->ty) || isFloatTy(root->ty))
+        continue;
+      // Only process the top of an Add tree in this block
+      bool isRoot = true;
+      for (Inst* u : root->users)
+        if (!u->dead && u->op == Op::Add && u->ty == root->ty && u->bb == b) {
+          isRoot = false;
+          break;
+        }
+      if (!isRoot)
+        continue;
+      struct Term {
+        Inst *base, *orig;
+        u32 sh;
+      };
+      auto oneRealUse = [](Inst* x) {
+        u32 n = 0;
+        for (Inst* u : x->users)
+          if (!u->dead && u->op != Op::DbgValue && ++n > 1)
+            return false;
+        return n == 1;
+      };
+      Vec<Term> terms;
+      Vec<Inst*> work;
+      work.push(root);
+      while (work.n && terms.n < 32) {
+        Inst* x = work.back();
+        work.pop();
+        if (x->op == Op::Add && x->ty == root->ty && x->bb == b && (x == root || oneRealUse(x))) {
+          work.push(x->args[1]);
+          work.push(x->args[0]);
+          continue;
+        }
+        if (x->op == Op::Shl && x->ty == root->ty && x->bb == b && oneRealUse(x) && isC(x->args[1]) &&
+            x->args[1]->imm > 0 && x->args[1]->imm < (i64)M.wordBits)
+          terms.push(Term{x->args[0], x, (u32)x->args[1]->imm});
+        else
+          terms.push(Term{x, x, 0});
+      }
+      if (work.n || terms.n < 3)
+        continue;
+      // Check if any shift > 0 has >= 2 terms or unshifted terms are split by shifted ones
+      bool worth = false;
+      u32 nZero = 0;
+      bool sawShift = false, zeroAfterShift = false;
+      for (u32 i = 0; i < terms.n; i++) {
+        if (terms[i].sh == 0) {
+          nZero++;
+          if (sawShift)
+            zeroAfterShift = true;
+        } else {
+          sawShift = true;
+          for (u32 j = i + 1; j < terms.n; j++)
+            if (terms[j].sh == terms[i].sh) {
+              worth = true;
+              break;
+            }
+        }
+      }
+      if (!worth && !(nZero >= 2 && zeroAfterShift))
+        continue;
+
+      Vec<Inst*> created;
+      auto mkAdd = [&](Inst* x, Inst* y) -> Inst* {
+        Inst* a = M.A.make<Inst>();
+        a->id = f->nextId++;
+        a->op = Op::Add;
+        a->ty = root->ty;
+        a->bb = b;
+        a->loc = root->loc;
+        a->args.push(x);
+        a->args.push(y);
+        x->users.push(a);
+        y->users.push(a);
+        created.push(a);
+        return a;
+      };
+      auto sumBalanced = [&](Vec<Inst*>& v) -> Inst* {
+        u32 n = v.n;
+        while (n > 1) {
+          u32 o = 0;
+          for (u32 k = 0; k + 1 < n; k += 2)
+            v[o++] = mkAdd(v[k], v[k + 1]);
+          if (n & 1)
+            v[o++] = v[n - 1];
+          n = o;
+        }
+        return v[0];
+      };
+
+      // Collect distinct shift amounts in ascending order (0 first)
+      Vec<u32> shifts;
+      for (const Term& t : terms) {
+        bool seen = false;
+        for (u32 s : shifts)
+          if (s == t.sh) {
+            seen = true;
+            break;
+          }
+        if (!seen)
+          shifts.push(t.sh);
+      }
+      for (u32 i = 0; i < shifts.n; i++)
+        for (u32 j = i + 1; j < shifts.n; j++)
+          if (shifts[j] < shifts[i])
+            std::swap(shifts[i], shifts[j]);
+
+      // Keep constant terms at the root so (sum + (1 << (s-1))) >> s still fuses to rshrn
+      Vec<Inst*> consts;
+      Vec<Inst*> groups;
+      for (u32 sh : shifts) {
+        Vec<Inst*> items;
+        Inst* singleOrig = nullptr;
+        for (const Term& t : terms)
+          if (t.sh == sh) {
+            if (sh == 0 && isC(t.base))
+              consts.push(t.base);
+            else {
+              items.push(t.base);
+              singleOrig = t.orig;
+            }
+          }
+        if (!items.n)
+          continue;
+        if (sh == 0) {
+          groups.push(sumBalanced(items));
+        } else if (items.n == 1) {
+          groups.push(singleOrig);
+        } else {
+          Inst* s = sumBalanced(items);
+          Inst* c = M.A.make<Inst>();
+          c->id = f->nextId++;
+          c->op = Op::Const;
+          c->ty = IT_W;
+          c->imm = sh;
+          c->bb = b;
+          c->loc = root->loc;
+          created.push(c);
+          Inst* sl = M.A.make<Inst>();
+          sl->id = f->nextId++;
+          sl->op = Op::Shl;
+          sl->ty = root->ty;
+          sl->bb = b;
+          sl->loc = root->loc;
+          sl->args.push(s);
+          sl->args.push(c);
+          s->users.push(sl);
+          c->users.push(sl);
+          created.push(sl);
+          groups.push(sl);
+        }
+      }
+      if (!groups.n)
+        continue;
+      Inst* res = sumBalanced(groups);
+      for (Inst* c : consts)
+        res = mkAdd(res, c);
+      // Insert created instructions right before root
+      u32 oldN = b->insts.n;
+      b->insts.resize(oldN + created.n);
+      for (u32 k = oldN; k > idx; k--)
+        b->insts[k + created.n - 1] = b->insts[k - 1];
+      for (u32 k = 0; k < created.n; k++)
+        b->insts[idx + k] = created[k];
+      idx += created.n;
+      replace(root, res);
+      kill(root);
+    }
+  }
+}
+
 // -Os and -O1 leave out what copies code for speed: vector loops (with their
 // scalar remainders), unrolling that grows, rotation, DFA path copies
 void Opt::run() {
   fixpoint();
+  if (!lean()) {
+    factorAddShifts();
+    irCleanup(f);
+  }
   bool dirty = !lean() && vectorize(M, f);
   // unrolled code simplified may decide further loops (-Os: those that
   // shrink, unroll())

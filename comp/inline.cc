@@ -21,7 +21,13 @@ const u32 TINY_SMALL = 5;       // -Oz: only trivial getters/wrappers
 const u32 SPEC_MAX = 400;       // max callee cost for constant function-pointer specialization
 const u32 SPEC_CLONES = 4;      // max specialized clones per callee
 
-u32 instCost(Inst* i) {
+bool isRodataAddr(const IRModule& M, Inst* p) {
+  if (p->op == Op::Add && p->args[1]->op == Op::Const)
+    p = p->args[0];
+  return p->op == Op::Global && (u64)p->imm < M.globals.n && M.globals[(u32)p->imm].sect == Global::RODATA;
+}
+
+u32 instCost(const IRModule& M, Inst* i) {
   switch (i->op) {
   case Op::DbgValue:
   case Op::Const:
@@ -31,18 +37,35 @@ u32 instCost(Inst* i) {
   case Op::Global:
   case Op::Br:
   case Op::Phi: return 0;
+  case Op::Load: return isRodataAddr(M, i->args[0]) ? 0 : 1;
+  case Op::Add:
+    if (i->args[0]->op == Op::Global && i->args[1]->op == Op::Const && isRodataAddr(M, i)) {
+      bool onlyLoad = false;
+      for (Inst* u : i->users) {
+        if (u->dead || u->op == Op::DbgValue)
+          continue;
+        if (u->op != Op::Load) {
+          onlyLoad = false;
+          break;
+        }
+        onlyLoad = true;
+      }
+      if (onlyLoad)
+        return 0;
+    }
+    return 1;
   case Op::Call:
   case Op::CallInd: return 1 + i->args.n;
   default: return 1;
   }
 }
 
-u32 cost(IRFunc* f) {
+u32 cost(const IRModule& M, IRFunc* f) {
   u32 c = 0;
   for (Block* b : f->blocks)
     for (Inst* i : b->insts)
       if (!i->dead)
-        c += instCost(i);
+        c += instCost(M, i);
   return c;
 }
 
@@ -79,7 +102,7 @@ u32 callCost(IRModule& M, IRFunc* g, Inst* call, u32 full) {
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      c += instCost(i);
+      c += instCost(M, i);
       if (i->op == Op::Const) {
         known[i->id] = 1;
         val[i->id] = i->imm;
@@ -546,7 +569,7 @@ struct Inliner {
     calledMask.resize(origN);
     for (u32 gi = 0; gi < origN; gi++) {
       IRFunc* g = M.funcs[gi];
-      u32 gc = cost(g);
+      u32 gc = cost(M, g);
       if (gc <= SMALL || gc > SPEC_MAX)
         continue;
       u64 mask = 0;
@@ -623,7 +646,7 @@ struct Inliner {
             sites[(u32)i->imm]++;
     Vec<u32> costs;
     for (IRFunc* f : M.funcs)
-      costs.push(cost(f));
+      costs.push(cost(M, f));
     // functions that read their register stack frame (Op::Bsp) keep it
     Vec<u8> own;
     for (IRFunc* f : M.funcs) {

@@ -626,6 +626,7 @@ struct Opt {
   void deadSlots();
   static bool loadExtends(Inst* e);
   void narrowLoads();
+  void factorAddShifts();
   Inst* clone(Inst* i, Block* b);
   Block* blockAfter(Block* after);
   Block* funnel(Block* H, const Vec<Block*>& ps);

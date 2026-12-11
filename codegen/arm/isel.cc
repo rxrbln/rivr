@@ -1552,6 +1552,30 @@ struct Sel : ISel {
       put(vm(kind == 1 ? VADDL : VADDW, v(i), rn, rm, (sz - 1) | uns << 2 | sub << 3 | q << 4));
       return;
     }
+    auto shlUnpack = [&](Inst* u) -> Inst* {
+      if (sve || u->op != ::Op::VUnpack || isVecFloat(u->ty) || (vnarrow.n && vnarrow[u->id]))
+        return nullptr;
+      Inst* sh = nullptr;
+      for (Inst* x : u->users) {
+        if (x->op == ::Op::DbgValue)
+          continue;
+        if (sh || x->op != ::Op::Shl || x->args[0] != u || x->bb != u->bb || !isC(x->args[1]))
+          return nullptr;
+        sh = x;
+      }
+      if (!sh)
+        return nullptr;
+      u32 s = lg(u->size), L = lg(laneBytes(u->ty));
+      i64 k = sh->args[1]->imm;
+      return s + 1 == L && k > 0 && k < (i64)(8u << s) ? sh : nullptr;
+    };
+    if (i->op == ::Op::Shl && shlUnpack(a) == i) {
+      u32 s = lg(a->size), q = (u32)a->imm & 1u, k = (u32)b->imm;
+      MInst x = mI(VXTL, v(i), reg(a->args[0]), s | q << 2 | k << 3);
+      x.aux = a->sign;
+      put(x);
+      return;
+    }
     if (vecForm(i))
       return;
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
@@ -1589,6 +1613,8 @@ struct Sel : ISel {
     }
     case ::Op::VField: break;  // by its VLoad
     case ::Op::VUnpack: {
+      if (shlUnpack(i))
+        break;  // fused into its Shl as ushll/sshll #k
       if (isVecFloat(i->ty)) {
         put(mI(VFCVTL, v(i), reg(a), i->imm & 1));
         break;

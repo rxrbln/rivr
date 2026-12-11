@@ -1297,10 +1297,11 @@ struct A64Emitter : Emitter {
     }
     case ZUNPK: b32((m.aux ? 0x05303800u : 0x05323800u) | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZUZP1: b32(0x05206800u | (u32)m.imm << 22 | E(m.r[1]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VXTL:
-      b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | (u32)(m.imm >> 2 & 1) << 30 | 1u << (19 + (u32)(m.imm & 3)) | E(m.r[1]) << 5 |
-          E(m.r[0]));
+    case VXTL: {
+      u32 s = (u32)(m.imm & 3), q = (u32)(m.imm >> 2 & 1), sh = (u32)(m.imm >> 3);
+      b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | q << 30 | ((1u << (3 + s)) + sh) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
+    }
     case VXTN: {
       u32 q = m.nu == 2;
       b32(0x0E212800u | q << 30 | (u32)m.imm << 22 | E(m.r[1 + q]) << 5 | E(m.r[0]));
