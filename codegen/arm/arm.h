@@ -232,10 +232,11 @@ enum Op : u16 {
   VSTSEGL,
   ZLDSEG,
   ZSTSEG,
-  ZUNPK,  // d, n: uunpklo/sunpklo (aux 1) to lanes of imm = log2 bytes
-  ZUZP1,  // d, n: uzp1 d, n, n to lanes of imm = log2 bytes (the even halves)
-  VFMLA,  // d, d, n, m: d += n * m, imm >> 4 = 1 negates the product (fmls)
-  ZFMLA,  // d, d, n, m under p0: fmla, fmls, fnmla, fnmls by imm >> 4 as FMADD
+  ZUNPK,   // d, n: uunpklo/sunpklo (aux 1) to lanes of imm = log2 bytes
+  ZUZP1,   // d, n: uzp1 d, n, n to lanes of imm = log2 bytes (the even halves)
+  VFMLA,   // d, d, n, m: d += n * m, imm >> 4 = 1 negates the product (fmls)
+  VFMLAL,  // d, d, n, m: FEAT_FHM f16->f32 widening FMA; imm = q | (sub << 4)
+  ZFMLA,   // d, d, n, m under p0: fmla, fmls, fnmla, fnmls by imm >> 4 as FMADD
   // TSTI rn, imm (N:immr:imms of logImm) and TST rn, rm: the flags of rn & imm
   TSTI,
   TST,
@@ -262,7 +263,8 @@ enum Op : u16 {
 
 enum Ext : u32 { EXT_SVE = 1u << 0,
                  EXT_SVE2 = 1u << 1,
-                 EXT_FP16 = 1u << 2 };
+                 EXT_FP16 = 1u << 2,
+                 EXT_FHM = 1u << 3 };
 
 enum Cond : u8 { EQ = 0,
                  NE = 1,

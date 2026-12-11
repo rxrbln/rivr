@@ -85,13 +85,14 @@ static const VecForm sveForms[] = {
 };
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext) : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2) {
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext)
+      : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2), fhm(ext & EXT_FHM) {
     vec = sve ? sveForms : neonForms;
     nvec = sve ? countof(sveForms) : countof(neonForms);
     foldsData = true;
   }
 
-  bool sve, sve2;  // SVE instead of NEON, SVE2
+  bool sve, sve2, fhm;  // SVE instead of NEON, SVE2, FEAT_FHM
   struct Shrn {
     Inst* src = nullptr;
     u8 shift = 0, round = 0, sat = 0;
@@ -101,7 +102,7 @@ struct Sel : ISel {
     u32 regs[4] = {};
     u32 tmp[4] = {};
   };
-  Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip, vstoreGpos, vstoreGlen, vqSkip;
+  Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip, vstoreGpos, vstoreGlen, vqSkip, vfhm;
   Vec<Inst*> vmlaMul, vqPair;
   Vec<u32> vstoreGid;
   Vec<StoreGrp> vstoreGrps;
@@ -156,6 +157,7 @@ struct Sel : ISel {
     vstoreGpos.resize(f.nextId);
     vstoreGlen.resize(f.nextId);
     vqSkip.resize(f.nextId);
+    vfhm.resize(f.nextId);
     vqPair.resize(f.nextId);
     vshrnInfo.resize(f.nextId);
     // 1. shrn / rshrn / uqxtn: right shift or unsigned clamp feeding a truncating vector store
@@ -329,6 +331,66 @@ struct Sel : ISel {
             chg = true;
           }
         }
+    }
+    // 2b. FEAT_FHM: widening f16 -> f32 FMA (fmlal / fmlal2 / fmlsl / fmlsl2)
+    if (fhm) {
+      auto isF16Src = [](Inst* x) {
+        return x->ty == IT_VF32 && x->size == 2 &&
+               (x->op == ::Op::VUnpack || (x->op == ::Op::VLoad && x->imm < 2));
+      };
+      auto fmaMulArg = [&](Inst* fma, u32 k) -> Inst* {
+        Inst* x = fma->args[k];
+        if (M.level && x->op == ::Op::FNeg && x->bb == fma->bb && realUsers(x) == 1)
+          return x->args[0];
+        return x;
+      };
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op != ::Op::FMA || i->ty != IT_VF32)
+            continue;
+          Inst *fa = fmaMulArg(i, 0), *fb = fmaMulArg(i, 1);
+          if (!isF16Src(fa) || !isF16Src(fb) || narrowQ(fa) != narrowQ(fb))
+            continue;
+          vfhm[i->id] = (u8)(1u | narrowQ(fa) << 1);
+        }
+      auto usedByVfhm = [&](Inst* x) {
+        if (!realUsers(x))
+          return false;
+        for (Inst* u : x->users) {
+          if (u->dead || u->op == ::Op::DbgValue)
+            continue;
+          if (u->op == ::Op::FMA && vfhm[u->id] && (u->args[0] == x || u->args[1] == x) && u->args[2] != x)
+            continue;
+          if (M.level && u->op == ::Op::FNeg && realUsers(u) == 1) {
+            Inst* fma = realUser(u);
+            if (fma && fma->op == ::Op::FMA && fma->bb == u->bb && vfhm[fma->id] &&
+                (fma->args[0] == u || fma->args[1] == u) && fma->args[2] != u)
+              continue;
+          }
+          return false;
+        }
+        return true;
+      };
+      bool chg2 = true;
+      while (chg2) {
+        chg2 = false;
+        for (Block* b : f.blocks)
+          for (Inst* i : b->insts) {
+            if (i->dead || !vfhm[i->id])
+              continue;
+            Inst *fa = fmaMulArg(i, 0), *fb = fmaMulArg(i, 1);
+            if (!usedByVfhm(fa) || !usedByVfhm(fb)) {
+              vfhm[i->id] = 0;
+              chg2 = true;
+            }
+          }
+      }
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && vfhm[i->id]) {
+            vnarrow[fmaMulArg(i, 0)->id] = 1;
+            vnarrow[fmaMulArg(i, 1)->id] = 1;
+          }
     }
     // 4. combine adjacent narrowing stores (2-way 8B or 4-way 4B) into 16B str q or st2-4.16b/8h
     auto splitOff = [](Inst* a, i64& off) {
@@ -1284,13 +1346,14 @@ struct Sel : ISel {
   // width at a time; stores shrn/rshrn or xtn a width at a time, then str
   void neonExtLoad(Inst* i, Inst* a, u32 L) {
     u32 s = lg(i->size), bytes = 16u >> (L - s), end = vnarrow.n && vnarrow[i->id] ? L - 1 : L;
-    u32 cur = !isVecFloat(i->ty) && s == end ? v(i) : newV(RC_VEC);
+    u32 cur = s == end ? v(i) : newV(RC_VEC);
     MInst m = mI(VLDN, cur, 0, 0);
     m.aux = bytes;
     addrMode(a, m, 1, bytes);
     put(m);
     if (isVecFloat(i->ty)) {
-      put(mI(VFCVTL, v(i), cur, 0));
+      if (s < end)
+        put(mI(VFCVTL, v(i), cur, 0));
       return;
     }
     for (u32 w = s; w < end; w++) {
@@ -1616,6 +1679,14 @@ struct Sel : ISel {
       if (shlUnpack(i))
         break;  // fused into its Shl as ushll/sshll #k
       if (isVecFloat(i->ty)) {
+        if (vnarrow.n && vnarrow[i->id]) {
+          u32 cur = reg(a);
+          if (!vr[i->id])
+            vr[i->id] = cur;
+          else if (vr[i->id] != cur)
+            vmove(vr[i->id], cur);
+          break;
+        }
         put(mI(VFCVTL, v(i), reg(a), i->imm & 1));
         break;
       }
@@ -1876,7 +1947,11 @@ struct Sel : ISel {
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
       vmove(v(i), rc);
-      MInst m = vm(sve ? ZFMLA : VFMLA, v(i), v(i), ra, fsz | neg << 4);
+      bool fmlal = !sve && vfhm.n && vfhm[i->id];
+      MInst m = vm(fmlal ? VFMLAL : sve ? ZFMLA
+                                        : VFMLA,
+                   v(i), v(i), ra,
+                   fmlal ? ((u32)(vfhm[i->id] >> 1) | neg << 4) : (fsz | neg << 4));
       m.nu = 3;
       m.r[3] = rb;
       put(m);

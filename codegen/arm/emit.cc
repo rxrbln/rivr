@@ -201,6 +201,7 @@ static const char* names[] = {
     "unpk.z",
     "uzp1.z",
     "fmla.v",
+    "fmlal.v",
     "fmla.z",
     "tsti",
     "tst",
@@ -664,6 +665,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VFNEG:
   case VFABS:
   case VFMLA:
+  case VFMLAL:
   case VFCVTL:
   case VFCVTN:
   case ZFADD:
@@ -756,6 +758,11 @@ bool ARM::enableExt(std::string_view name) {
     vec.caps[6] = VC_FLOAT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   }
   if (name == "fp16")
+    return true;
+  // ARMv8.2-A widening f16 -> f32 FMA (Arm ARM, FEAT_FHM: fmlal/fmlal2/fmlsl/fmlsl2)
+  if (name == "all" || name == "fhm")
+    ext |= EXT_FHM;
+  if (name == "fhm")
     return true;
   bool sve2 = name == "all" || name == "sve2";
   if (!sve2 && name != "sve")
@@ -1447,6 +1454,12 @@ struct A64Emitter : Emitter {
       b32(((m.imm & 15) == 3 ? 0x4E400C00 : 0x4E20CC00 | (u32)(m.imm & 1) << 22) | (u32)(m.imm >> 4 & 1) << 23 | E(m.r[3]) << 16 |
           E(m.r[2]) << 5 | E(m.r[0]));
       break;
+    // Arm ARM C7.2 (FEAT_FHM): FMLAL/FMLAL2/FMLSL/FMLSL2 Vd.4S, Vn.4H, Vm.4H
+    case VFMLAL: {
+      u32 base = ((m.imm & 1) ? 0x6E20CC00u : 0x4E20EC00u) | ((m.imm >> 4 & 1) ? 0x00800000u : 0u);
+      b32(base | E(m.r[3]) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
+      break;
+    }
     case ZFMLA: {
       u32 n = (u32)m.imm >> 4 & 3, opc = (n >> 1) << 1 | ((n & 1) ^ (n >> 1));
       b32(0x65200000 | (u32)(m.imm & 3) << 22 | E(m.r[3]) << 16 | opc << 13 | E(m.r[2]) << 5 | E(m.r[0]));
