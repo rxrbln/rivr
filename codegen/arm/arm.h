@@ -426,10 +426,10 @@ struct ARM : Target {
   bool vecSpills() override { return true; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA) && m.nd == 1 && m.nu == 0; }
-  // mov and movk chains, addresses, float constants from integer registers
+  // mov and movk chains, addresses, float constants, vector splats and length
   bool invariant(const MInst& m) override {
     return m.op == MOVZ || m.op == MOVN || m.op == MOVK || (m.op == ORRI && !m.nu) || m.op == FMOVI || m.op == P_LA || m.op == P_LAF || m.op == FMOV_FX ||
-           (m.op == ADDI && (m.flags & MF_FRAME));
+           m.op == VDUPR || m.op == VDUPE || m.op == ZDUPR || m.op == ZDUPE || m.op == CNTV || (m.op == ADDI && (m.flags & MF_FRAME));
   }
   bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;

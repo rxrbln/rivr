@@ -112,6 +112,7 @@ struct Sel : ISel {
   bool sx, sr;  // Target::slowSextLoad, slowRecord
   Sel(IRModule& m, IRFunc& fn, MFunc& out, PPC& t, bool p)
       : ISel(m, fn, out), w32(t.w32), be(t.bigEndian), pic(p), ext(t.ext), T(t), sx(t.slowSextLoad), sr(t.slowRecord) {
+    tgt = &t;
     vec = vsx() ? vecForms : vecForms + NVSXF;
     nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
     foldsData = true;
@@ -568,6 +569,11 @@ struct Sel : ISel {
   // compare c's operands as words, or as words of 32 bits for imm 32
   // a constant first swaps the operands: lt and gt trade places in bit
   void cmp(Inst* c, bool uns, u32* bit = nullptr) {
+    u8 cc;
+    if (bit && flagsHold(c, cc)) {
+      *bit = cc;
+      return;
+    }
     Inst *a = c->args[0], *b = c->args[1];
     bool w = w32 || c->imm == 32;
     if (bit && isC(a) && !isC(b)) {
@@ -576,8 +582,11 @@ struct Sel : ISel {
                                                         : *bit;
     }
     u32 ra = reg(a);
-    if (isK0(b) && recorded(ra))
+    if (isK0(b) && recorded(ra)) {
+      if (bit)
+        flagsSet(c, (u8)*bit);
       return;
+    }
     MInst m;
     m.r[0] = ra;
     if (isC(b) && (uns ? fitsU16(b->imm) : fits16(b->imm))) {
@@ -590,6 +599,8 @@ struct Sel : ISel {
       m.r[1] = reg(b);
     }
     put(m);
+    if (bit)
+      flagsSet(c, (u8)*bit);
   }
 
   // r from an andi. (or vector compare when vec) of this block with CR
@@ -601,8 +612,10 @@ struct Sel : ISel {
       if (m.flags & MF_DBG)
         continue;
       if (vec ? (m.op >= VCMPEQUB && m.op <= VCMPGTUD && m.r[0] == r) : (m.op == ANDI && m.r[0] == r)) {
-        if (vec)
+        if (vec) {
           m.aux = 1;
+          flagsCond = nullptr;
+        }
         m.flags |= MF_VOL;
         return true;
       }
@@ -1155,14 +1168,18 @@ struct Sel : ISel {
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || (isFCmp(c->op) && isFloatTy(c->args[0]->ty)); }
   // fcmpu into cr0: unordered sets only SO (bit 3); a <= b is neither gt nor unordered
   void fcmp(Inst* c, u32& bit, bool& tr) {
+    bit = c->op == ::Op::FLt ? CR_LT : c->op == ::Op::FLe ? CR_GT
+                                                          : CR_EQ;
+    tr = c->op == ::Op::FLt || c->op == ::Op::FEq;
+    u8 cc;
+    if (flagsHold(c, cc))
+      return;
     MInst m = mP(FCMPU);
     m.nu = 2;
     m.r[0] = reg(c->args[0]);
     m.r[1] = reg(c->args[1]);
     put(m);
-    bit = c->op == ::Op::FLt ? CR_LT : c->op == ::Op::FLe ? CR_GT
-                                                          : CR_EQ;
-    tr = c->op == ::Op::FLt || c->op == ::Op::FEq;
+    flagsSet(c, (u8)bit);
   }
   void branch(Inst* t) {
     Inst* c = t->args[0];
@@ -1170,7 +1187,7 @@ struct Sel : ISel {
     b.sym = t->tgt[0]->id;
     if (folded[c->id] && c->op == ::Op::VAll) {
       b.imm = allLanes(c) | 0x10;
-    } else if (folded[c->id] && isFCmp(c->op)) {
+    } else if ((folded[c->id] || flagsCond == c) && isFCmp(c->op)) {
       u32 bit;
       bool tr;
       fcmp(c, bit, tr);
@@ -1198,7 +1215,7 @@ struct Sel : ISel {
           b.imm = bit | (tr ? 0x10 : 0);
         }
       }
-    } else if (folded[c->id]) {
+    } else if (folded[c->id] || (flagsCond == c && isCmp(c->op))) {
       u32 bit;
       bool tr, uns;
       cond(c->op, bit, tr, uns);
@@ -2183,9 +2200,9 @@ struct Sel : ISel {
       Inst *x = b, *y = i->args[2];
       u32 bit = CR_EQ;
       bool tr = false, uns;
-      if (folded[a->id] && isFCmp(a->op)) {
+      if ((folded[a->id] || (flagsCond == a && a->op != ::Op::FLe)) && isFCmp(a->op)) {
         fcmp(a, bit, tr);
-      } else if (folded[a->id]) {
+      } else if (folded[a->id] || (flagsCond == a && isCmp(a->op))) {
         cond(a->op, bit, tr, uns);
         cmp(a, uns, &bit);
       } else {

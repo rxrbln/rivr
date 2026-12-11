@@ -691,6 +691,7 @@ struct Sel : ISel {
     case MSUB:
     case SDIV:
     case UDIV:
+    case LSLV:
       m.aux = 1;
       return true;
     // an element of at most 32 bits (N 0): the low half's pattern

@@ -3,10 +3,10 @@
 // incoming ones: ping and pong recurse through each other 100000 deep with
 // three arguments, rot passes its arguments rotated (all read before the
 // first is written), half one word fewer, few's call to regparm ping (no
-// stack arguments); not frame's (the address of its frame escapes),
-// mean's (an x87 result) or wide's (a result of two words); the tables
-// keep the functions main inlines
-// asm-count: 5 tail
+// stack arguments), and wide's (a 64-bit result in two registers); not
+// frame's (the address of its frame escapes) or mean's (an x87 result);
+// the tables keep the functions main inlines
+// asm-count: 6 tail
 fn i32 ping(i32 n, i32 acc, i32 k) {
     if (n == 0)
         return acc;

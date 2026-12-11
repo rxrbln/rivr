@@ -417,6 +417,7 @@ struct PPC : Target {
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
+  u32 flagsRes() override { return RES0; }
   bool addImm(const MInst& m, u32& r, i64& k) override;
   bool dispFits(const MInst& m, i64 d) override;
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;

@@ -722,7 +722,12 @@ struct Sel : ISel {
     case SUB: m.op = SUBW; return true;
     case MUL: m.op = MULW; return true;
     case ADDI: m.op = ADDIW; return true;
+    case SLL: m.op = SLLW; return true;
     case SLLI: m.op = SLLIW; return true;
+    case SLLW:
+    case ROLW:
+    case RORW:
+    case RORIW:
     case DIVW:
     case DIVUW:
     case REMW:

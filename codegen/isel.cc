@@ -769,7 +769,13 @@ Inst* ISel::fuse32(Inst* i) {
     break;
   // a 32-bit shift takes its count modulo 32
   case Op::Shl:
-    if (isC(i->args[1]) && (u64)i->args[1]->imm < 32)
+    if ((isC(i->args[1]) && (u64)i->args[1]->imm < 32) || (i->args[1]->zeroAbove && i->args[1]->zeroAbove <= 5))
+      break;
+    return nullptr;
+  // 32-bit rotates (FT_ROT32)
+  case Op::RotL:
+  case Op::RotR:
+    if (i->imm == 32)
       break;
     return nullptr;
   // divisions of the low 32 bits (FT_DIV32)
@@ -1044,32 +1050,54 @@ Inst* ISel::sibling(Block* b) {
   Inst* t = b->term();
   if (!M.level || frameEscapes || !t)
     return nullptr;
-  Inst *ret = t, *val = t->args.n ? t->args[0] : nullptr;
+  Inst* ret = t;
+  Vec<Inst*> vals;
   if (t->op == Op::Br) {
     Block* r = t->tgt[0];
     ret = r->term();
     if (!ret || ret->op != Op::Ret)
       return nullptr;
-    val = ret->args.n ? ret->args[0] : nullptr;
-    for (Inst* i : r->insts)
-      if (!i->dead && i != ret && i->op != Op::DbgValue && (i != val || i->op != Op::Phi))
+    for (Inst* v : ret->args)
+      vals.push(v);
+    for (Inst* i : r->insts) {
+      if (i->dead || i == ret || i->op == Op::DbgValue)
+        continue;
+      bool used = false;
+      for (Inst* v : vals)
+        used |= i == v;
+      if (!used || i->op != Op::Phi)
         return nullptr;
-    if (val && val->bb == r)
-      for (u32 k = 0; k < r->preds.n; k++)
-        if (r->preds[k] == b)
-          val = val->args[k];
+    }
+    for (u32 j = 0; j < vals.n; j++)
+      if (vals[j]->bb == r)
+        for (u32 k = 0; k < r->preds.n; k++)
+          if (r->preds[k] == b) {
+            vals[j] = vals[j]->args[k];
+            break;
+          }
+  } else {
+    for (Inst* v : ret->args)
+      vals.push(v);
   }
   if (ret->op != Op::Ret || ret->imm == RET_NEVER)
     return nullptr;
   Inst* c = nullptr;
   for (u32 k = b->insts.n - 1; k-- > 0 && !c;)
-    if (!b->insts[k]->dead && b->insts[k]->op != Op::DbgValue)
+    if (!b->insts[k]->dead && b->insts[k]->op != Op::DbgValue && b->insts[k]->op != Op::CallRes)
       c = b->insts[k];
   if (!c || c->op != Op::Call)
     return nullptr;
+  for (u32 k = b->insts.n - 1; k-- > 0 && b->insts[k] != c;)
+    if (!b->insts[k]->dead && b->insts[k]->op == Op::CallRes && b->insts[k]->args[0] != c)
+      return nullptr;
   const CallSig& g = callSig(c);
-  bool res = (!val && c->ty == IT_VOID) ||
-             (val == c && ret->args.n == 1 && g.rets.n == 1 && f.abi.rets.n == 1 && sameLoc(g.rets[0], f.abi.rets[0]));
+  bool res = (!vals.n && c->ty == IT_VOID) ||
+             (vals.n && vals.n == g.rets.n && g.rets.n == f.abi.rets.n && vals[0] == c);
+  for (u32 k = 0; res && k < vals.n; k++) {
+    res &= sameLoc(g.rets[k], f.abi.rets[k]);
+    if (k)
+      res &= vals[k]->op == Op::CallRes && vals[k]->args[0] == c && (u32)vals[k]->imm == k;
+  }
   for (const ArgLoc& l : g.locs)
     res &= !l.stack || tailStack();
   return res && g.argStack <= f.abi.argStack && !g.pop && !f.abi.pop && tailOk(c) ? c : nullptr;
