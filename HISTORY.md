@@ -6406,6 +6406,15 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
     (1.18x / 3.47x), Image 8,934 / 16,110 / 1,944 / 14,612 / 35,152 / 50,679 /
     7,777 / 6,817 Mpx/s (1.71–4.54x `-O3`, blur 2.09x), NN16 2,873 / 3,140 /
     1,276 / 117 / 134.
+  - **AMD Ryzen 9 7950X (`x86-64`, Zen 4, `PIN=0`, `rivr -O2` vs `gcc 16.2.0`)**:
+    SHA-256 445.6 / 452.5 MB/s (0.89–0.90x), Dhrystone 139,784 DMIPS (2.58x),
+    CoreMark 54,625 iter/s (1.06x `-O3`), Richards 21.1 ms (1.02x `-O3`),
+    SciMark 7,113 MFLOPS (1.13x `-O3`), LINPACK 15,889 / 19,351 / 18,894 / 24,300 MFLOPS
+    (1.06–1.10x `-O3`), UTF-8 160.2 / 158.0 / 67.0 / 45.5 / 159.0 / 0.77 GB/s
+    (1.00–9.74x `-O3`), Adler-32 5,645 / 31,308 MB/s (1.31x / 1.87x `-O3`,
+    1.12x zlib), Image 14,585 / 27,297 / 4,342 / 25,104 / 44,579 / 67,302 /
+    13,797 / 10,996 Mpx/s (blur 1.26x, sobel 1.14x, blend 2.32x), NN16
+    4,004 / 4,647 / 2,378 / 216 / 202.
   - **AMD Ryzen 9 9950X3D (`x86-64`, Zen 5, `PIN=0`, `rivr -O2` vs `gcc 16`)**:
     SHA-256 569.9 MB/s (1.22x), Dhrystone 176,001 DMIPS (2.58x), CoreMark
     61,277 iter/s (1.04x `-O3`), Richards 18.7 ms (1.20x `-O3`), SciMark
