@@ -1,0 +1,147 @@
+// single bits kept and moved by constant shifts, then ORed: the top bits of
+// 8-bit pixels (four to a word) packed into 4, 2 and 1 bit pixels, and a bit
+// kept with one other moved next to it, bit 31 with bit 23 at bit 30 among
+// them (VisualDSP++ 5.1.2 compiles that for the Blackfin to a bit test, a
+// shift and a rotate through CC that loses bit 31); of words the optimizer
+// knows and of words it does not. The expected values are a C compiler's.
+// modes: soft cpu
+[64]u32 src;
+[32]u32 dst;
+u32 seed = 0x2545f491;
+
+fn u32 next() {
+    seed = seed * 1664525 + 1013904223;
+    seed
+}
+
+fn u32 two_bits(u32 x) {
+    (x & 0x80000000) | ((x & 0x00800000) << 7)
+}
+
+fn u32 three_bits(u32 x) {
+    (x & 0x80000000) | ((x & 0x00800000) << 7) | ((x & 0x00008000) << 14)
+}
+
+fn u32 top_low(u32 x) {
+    (x & 0x80000000) | ((x & 1) << 30)
+}
+
+fn u32 top_down(u32 x) {
+    (x & 0x80000000) | ((x & 0x40000000) >> 23)
+}
+
+fn u32 low_up(u32 x) {
+    (x & 1) | ((x & 0x100) >> 7)
+}
+
+fn u32 mid(u32 x) {
+    (x & 0x8000) | ((x & 0x80) << 7)
+}
+
+fn i32 sign_bits(i32 x) {
+    (x & -2147483648) | ((x & 0x00800000) << 7)
+}
+
+fn u64 two_bits64(u64 x) {
+    (x & 0x8000_0000_0000_0000) | ((x & 0x0000_8000_0000_0000) << 15)
+}
+
+fn isize pack4(*u32 s, isize n, *u32 d) {
+    if (n < 8)
+        return -1;
+    while n > 0 {
+        *d = (s[0] & 0xF0000000) | ((s[0] & 0x00F00000) << 4) | ((s[0] & 0x0000F000) << 8) |
+            ((s[0] & 0x000000F0) << 12) | ((s[1] & 0xF0000000) >> 16) |
+            ((s[1] & 0x00F00000) >> 12) | ((s[1] & 0x0000F000) >> 8) | ((s[1] & 0x000000F0) >> 4);
+        d = &d[1];
+        s = &s[2];
+        n -= 8;
+    }
+    if (n == 0) 0 else -1
+}
+
+fn isize pack2(*u32 s, isize n, *u32 d) {
+    if (n < 16)
+        return -1;
+    while n > 0 {
+        *d = (s[0] & 0xC0000000) | ((s[0] & 0x00C00000) << 6) | ((s[0] & 0x0000C000) << 12) |
+            ((s[0] & 0x000000C0) << 18) | ((s[1] & 0xC0000000) >> 8) | ((s[1] & 0x00C00000) >> 2) |
+            ((s[1] & 0x0000C000) << 4) | ((s[1] & 0x000000C0) << 10) | ((s[2] & 0xC0000000) >> 16) |
+            ((s[2] & 0x00C00000) >> 10) | ((s[2] & 0x0000C000) >> 4) | ((s[2] & 0x000000C0) << 2) |
+            ((s[3] & 0xC0000000) >> 24) | ((s[3] & 0x00C00000) >> 18) |
+            ((s[3] & 0x0000C000) >> 12) | ((s[3] & 0x000000C0) >> 6);
+        d = &d[1];
+        s = &s[4];
+        n -= 16;
+    }
+    if (n == 0) 0 else -1
+}
+
+// as one expression, the bit 31 term with the others
+fn isize pack1(*u32 s, isize n, *u32 d) {
+    if (n < 32)
+        return -1;
+    while n > 0 {
+        *d = (s[0] & 0x80000000) | ((s[0] & 0x00800000) << 7) | ((s[0] & 0x00008000) << 14) |
+            ((s[0] & 0x00000080) << 21) | ((s[1] & 0x80000000) >> 4) | ((s[1] & 0x00800000) << 3) |
+            ((s[1] & 0x00008000) << 10) | ((s[1] & 0x00000080) << 17) | ((s[2] & 0x80000000) >> 8) |
+            ((s[2] & 0x00800000) >> 1) | ((s[2] & 0x00008000) << 6) | ((s[2] & 0x00000080) << 13) |
+            ((s[3] & 0x80000000) >> 12) | ((s[3] & 0x00800000) >> 5) | ((s[3] & 0x00008000) << 2) |
+            ((s[3] & 0x00000080) << 9) | ((s[4] & 0x80000000) >> 16) | ((s[4] & 0x00800000) >> 9) |
+            ((s[4] & 0x00008000) >> 2) | ((s[4] & 0x00000080) << 5) | ((s[5] & 0x80000000) >> 20) |
+            ((s[5] & 0x00800000) >> 13) | ((s[5] & 0x00008000) >> 6) | ((s[5] & 0x00000080) << 1) |
+            ((s[6] & 0x80000000) >> 24) | ((s[6] & 0x00800000) >> 17) |
+            ((s[6] & 0x00008000) >> 10) | ((s[6] & 0x00000080) >> 3) | ((s[7] & 0x80000000) >> 28) |
+            ((s[7] & 0x00800000) >> 21) | ((s[7] & 0x00008000) >> 14) | ((s[7] & 0x00000080) >> 7);
+        d = &d[1];
+        s = &s[8];
+        n -= 32;
+    }
+    if (n == 0) 0 else -1
+}
+
+fn show(isize r, isize n) {
+    printf("%d", r as i64);
+    isize i;
+    for (i = 0; i < n; i += 1)
+        printf(" %x", dst[i] as u64);
+    printf("\n");
+}
+
+fn packs() {
+    show(pack4(&src[0], 256, &dst[0]), 32);
+    show(pack2(&src[0], 256, &dst[0]), 16);
+    show(pack1(&src[0], 256, &dst[0]), 8);
+}
+
+fn main() {
+    printf("%x %x %x %x\n", two_bits(0x80000000) as u64, two_bits(0x00800000) as u64,
+        two_bits(0xFFFFFFFF) as u64, two_bits(0x3F7FFFFF) as u64);
+    isize i;
+    for (i = 0; i < countof(src); i += 1)
+        src[i] = 0xFFFFFFFF;
+    packs();
+    for (i = 0; i < countof(src); i += 1)
+        src[i] = next();
+    packs();
+    show(pack4(&src[0], 4, &dst[0]), 0);
+    show(pack2(&src[0], 40, &dst[0]), 0);
+    show(pack1(&src[0], 31, &dst[0]), 0);
+    for (i = 0; i < 12; i += 1) {
+        u32 x = src[i];
+        if (i == 8)
+            x = 0x80000000;
+        if (i == 9)
+            x = 0x00800000;
+        if (i == 10)
+            x = 0x3F7FFFFF;
+        if (i == 11)
+            x = 0xC0800001;
+        u64 y = (x as u64 << 32) | next() as u64;
+        u64 z = two_bits64(y);
+        printf("%x: %x %x %x %x %x %x %x %x %x\n", x as u64, two_bits(x) as u64,
+            three_bits(x) as u64, top_low(x) as u64, top_down(x) as u64, low_up(x) as u64,
+            mid(x) as u64, sign_bits(x as i32) as u32 as u64, (z >> 32) as u64,
+            (z & 0xFFFFFFFF) as u64);
+    }
+}
