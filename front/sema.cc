@@ -1278,9 +1278,11 @@ void Sema::mangleType(Type* t, std::string& out) {
   case Type::Void: out += "void"; break;
   case Type::Bool: out += "bool"; break;
   case Type::Int:
-    if (t->ed)
-      out += S(t->ed->name);
-    else if (t == types.tisize || t == types.tusize)
+    if (t->ed) {
+      std::string_view nm(S(t->ed->name));
+      out += std::to_string(nm.size());
+      out += nm;
+    } else if (t == types.tisize || t == types.tusize)
       out += t->sign ? "isize" : "usize";
     else {
       out += t->sign ? 'i' : 'u';
@@ -1301,9 +1303,12 @@ void Sema::mangleType(Type* t, std::string& out) {
     out += '_';
     mangleType(t->elem, out);
     break;
-  case Type::Struct:
-    out += S(t->sd->name);
+  case Type::Struct: {
+    std::string_view nm(S(t->sd->name));
+    out += std::to_string(nm.size());
+    out += nm;
     break;
+  }
   case Type::Fn:
     out += "fn";
     for (Type* p : t->params) {

@@ -311,19 +311,47 @@ Func* Sema::resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, Loc loc, const
   }
   if (matches.n == 1)
     return matches[0];
-  // if multiple candidates match only via untyped literals, prefer exact default literal types (i64 / f64)
+  // prefer candidates that match arguments more closely (exact > derived-to-base > other)
   if (matches.n > 1) {
-    Vec<Func*> best;
-    for (Func* c : matches) {
+    auto rank = [&](Func* c, u32 k) -> int {
       u32 self = c->member && c->member != MK_STATIC ? 1 : 0;
-      bool allDef = true;
-      for (u32 k = 0; k < args.n && allDef; k++)
-        if (!argTys[k]) {
-          Type* pt = c->params[k + self].var ? c->params[k + self].var->ty->plain() : types.terr;
-          allDef = litDefaultMatches(args[k], pt);
+      Type* pt = c->params[k + self].var ? c->params[k + self].var->ty->plain() : types.terr;
+      if (argTys[k]) {
+        Type* at = argTys[k]->plain();
+        if (at == pt)
+          return 0;
+        if (at->kind == Type::Ptr && pt->kind == Type::Ptr && at->elem->plain()->kind == Type::Struct &&
+            pt->elem->plain()->kind == Type::Struct) {
+          int d = 1;
+          for (StructDecl* b = at->elem->plain()->sd->base; b; b = b->base, d++)
+            if (b == pt->elem->plain()->sd)
+              return d * 2 + (pt->elem->vol != at->elem->vol ? 1 : 0);
         }
-      if (allDef)
-        best.push(c);
+        return 1000;
+      }
+      return litDefaultMatches(args[k], pt) ? 0 : 1;
+    };
+    Vec<Func*> best;
+    for (u32 i = 0; i < matches.n; i++) {
+      bool dominated = false;
+      for (u32 j = 0; j < matches.n && !dominated; j++) {
+        if (i == j)
+          continue;
+        bool jNoWorse = true, jBetter = false;
+        for (u32 k = 0; k < args.n; k++) {
+          int ri = rank(matches[i], k), rj = rank(matches[j], k);
+          if (rj > ri) {
+            jNoWorse = false;
+            break;
+          }
+          if (rj < ri)
+            jBetter = true;
+        }
+        if (jNoWorse && jBetter)
+          dominated = true;
+      }
+      if (!dominated)
+        best.push(matches[i]);
     }
     if (best.n == 1)
       return best[0];

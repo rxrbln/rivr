@@ -41,16 +41,47 @@ struct Lower {
   struct TempDtor {
     Func* dtor;
     Inst* ptr;
+    u32 flag = 0;  // SSA var id + 1 for guarded dtor (0 = unguarded)
   };
   Vec<TempDtor> tempDtors;
   void emitDtor(const TempDtor& td) {
-    if (!cur->term()) {
-      Inst* c = emit(Op::Call, td.ptr);
+    if (cur->term())
+      return;
+    auto fire = [&]() {
+      Inst* p = td.ptr;
+      if (td.flag) {
+        if (p->op == Op::Slot)
+          p = slotAt((u32)p->imm);
+        else if (p->op == Op::Global) {
+          Inst* g = emit(Op::Global);
+          g->imm = p->imm;
+          p = vn(g);
+        }
+      }
+      Inst* c = emit(Op::Call, p);
       c->imm = td.dtor->index;
       c->ty = IT_VOID;
       memSync();
       mem.clear();
+    };
+    if (!td.flag) {
+      fire();
+      return;
     }
+    Inst* fl = readVar(td.flag - 1, cur);
+    if (fl->op == Op::Const) {
+      if (fl->imm)
+        fire();
+      return;
+    }
+    Block *run = newBlock(false), *skip = newBlock(false);
+    condbr(fl, run, skip);
+    seal(run);
+    cur = run;
+    fire();
+    br(skip);
+    seal(skip);
+    cur = skip;
   }
   void emitTempDtors(u32 to) {
     for (u32 k = tempDtors.n; k-- > to;)
@@ -1316,6 +1347,8 @@ struct Lower {
     u32 tv = newTemp(IT_W);
     Inst* a = rval(e->a);
     writeVar(tv, cur, a);
+    Block* pre = cur;
+    Inst* zero = cnst(0);
     Block *rhs = newBlock(false), *join = newBlock(false);
     if (e->op == T_ANDAND)
       condbr(a, rhs, join);
@@ -1325,7 +1358,16 @@ struct Lower {
     cur = rhs;
     u32 tm = tempDtors.n;
     Inst* b = rval(e->b);
-    runTempDtors(tm);
+    for (u32 k = tm; k < tempDtors.n; k++) {
+      if (tempDtors[k].flag) {
+        writeVar(tempDtors[k].flag - 1, pre, zero);
+      } else {
+        u32 df = newTemp(IT_W);
+        writeVar(df, pre, zero);
+        writeVar(df, cur, cnst(1));
+        tempDtors[k].flag = df + 1;
+      }
+    }
     writeVar(tv, cur, b);
     br(join);
     seal(join);
@@ -1886,7 +1928,7 @@ struct Lower {
       }
     }
     u32 skipIdx = UINT32_MAX;
-    if (val && !hasDef && bodies.n) {
+    if ((val || s->exhaustive) && !hasDef && bodies.n) {
       def = bodies.back();
       skipIdx = bodies.n - 1;
     }

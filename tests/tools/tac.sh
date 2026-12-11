@@ -36,4 +36,15 @@ run a @a @nonl
 run sep -s '::'
 run bef -b -s ':'
 run a @missing
+echo "== pseudo-file"
+if [ -r /sys/devices/system/cpu/online ]; then
+	$PROG /sys/devices/system/cpu/online > $d/sys.out 2> $d/sys.err
+	echo "-- exit $?"
+	cat /sys/devices/system/cpu/online > $d/sys.ref
+	cmp -s $d/sys.out $d/sys.ref && echo "match" || echo "MISMATCH"
+	sed "s/^/E: /" $d/sys.err
+else
+	echo "-- exit 0"
+	echo "match"
+fi
 rm -rf $d

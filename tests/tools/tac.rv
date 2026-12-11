@@ -31,7 +31,7 @@ struct Rec {
 
 const isize CHUNK = 65536;
 
-fn bool read_full(i64 fd, *u8 dst, isize n, *i64 err) {
+fn isize read_full(i64 fd, *u8 dst, isize n, *i64 err) {
     isize got = 0;
     while got < n {
         i64 r = read(fd, &dst[got], (n - got) as i64);
@@ -39,13 +39,13 @@ fn bool read_full(i64 fd, *u8 dst, isize n, *i64 err) {
             if (r == -4)
                 continue;
             *err = r;
-            return false;
+            return -1;
         }
         if (r == 0)
             break;
         got += r as isize;
     }
-    true
+    got
 }
 
 fn bool tac_seekable(*Writer w, i64 fd, *u8 name, i64 fsize) {
@@ -64,16 +64,24 @@ fn bool tac_seekable(*Writer w, i64 fd, *u8 name, i64 fsize) {
             return false;
         }
         i64 rerr = 0;
-        if !read_full(fd, &buf[0], n, &rerr) {
+        isize got = read_full(fd, &buf[0], n, &rerr);
+        if got < 0 {
             fprintf(stderr, "tac: %s: %s\n", name, strerror(rerr));
             return false;
         }
+        if got == 0 {
+            if pos == 0 && carry.len() > 0 {
+                w.put(carry.view());
+                carry.clear();
+            }
+            continue;
+        }
 
-        isize end = n, scan = n - 1;
+        isize end = got, scan = got - 1;
         if first_chunk {
             first_chunk = false;
-            if (n > 0 && buf[n - 1] == '\n')
-                scan = n - 2;
+            if (buf[got - 1] == '\n')
+                scan = got - 2;
         }
 
         while scan >= 0 {

@@ -1,0 +1,222 @@
+// regression tests for frontend bugs:
+// - short-circuit &&/|| temporary destructor lifetime
+// - overload symbol mangling for struct/enum vs pointer types
+// - overload resolution preferring exact *Derived over *Base
+// - exhaustive bool/enum switch without default returning in every case
+// modes: base pic obj
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+
+// --- 1. short-circuit temporary destructor lifetime ---
+[64]i64 log_ev;
+i64 log_n = 0;
+
+fn ev(i64 v) {
+    log_ev[log_n] = v;
+    log_n += 1;
+}
+
+fn reset_log() {
+    log_n = 0;
+}
+
+fn bool check_log(i64 n, *i64 want) {
+    if (log_n != n)
+        return false;
+    for (i64 i = 0; i < n; i += 1)
+        if (log_ev[i] != want[i])
+            return false;
+    true
+}
+
+struct Guard {
+    i64 id;
+
+    Guard(i64 i) {
+        id = i;
+        ev(i);
+    }
+
+    ~Guard() {
+        ev(-id);
+    }
+
+    fn bool ok() {
+        ev(100 + id);
+        true
+    }
+
+    fn bool fail() {
+        ev(200 + id);
+        false
+    }
+}
+
+fn bool observe(bool v) {
+    ev(if (v) 901 else 900);
+    v
+}
+
+// --- 2. struct/enum vs pointer overload mangling ---
+struct pi64 {
+    i64 v;
+}
+
+fn i64 choose(pi64 s) {
+    s.v + 1
+}
+
+fn i64 choose(*i64 p) {
+    *p + 2
+}
+
+enum pi32 {
+    A = 7
+}
+
+fn i64 choose_e(pi32 e) {
+    e as i64 + 10
+}
+
+fn i64 choose_e(*i32 p) {
+    (*p) as i64 + 20
+}
+
+// --- 3. exact *Derived vs *Base overload resolution ---
+struct Base {
+    i64 x;
+}
+
+struct Mid : Base {
+    i64 y;
+}
+
+struct Derived : Mid {
+    i64 z;
+}
+
+fn i64 pick_ptr(*Base b) {
+    b.x + 10
+}
+
+fn i64 pick_ptr(*Derived d) {
+    d.x + 20
+}
+
+fn i64 pick_mid(*Base b) {
+    b.x + 100
+}
+
+fn i64 pick_mid(*Mid m) {
+    m.x + 200
+}
+
+// --- 4. exhaustive bool and enum switch returning in every case ---
+fn i64 bool_sw(bool b) {
+    switch b {
+    case true:
+        return 11;
+    case false:
+        return 22;
+    }
+}
+
+enum Color {
+    Red,
+    Blue
+}
+
+fn i64 enum_sw(Color c) {
+    switch c {
+    case Color.Red:
+        return 33;
+    case Color.Blue:
+        return 44;
+    }
+}
+
+fn isize main() {
+    // 1a. both operands true: both guards stay alive through observe(), then ~2, ~1
+    reset_log();
+    if (!observe(Guard(1).ok() && Guard(2).ok()))
+        return 1;
+    [7]i64 w1 = [1, 101, 2, 102, 901, -2, -1];
+    if (!check_log(7, &w1[0]))
+        return 2;
+
+    // 1b. LHS false: Guard(2) never constructed or destroyed
+    reset_log();
+    if (observe(Guard(1).fail() && Guard(2).ok()))
+        return 3;
+    [4]i64 w2 = [1, 201, 900, -1];
+    if (!check_log(4, &w2[0]))
+        return 4;
+
+    // 1c. || LHS true: short-circuits, Guard(2) never constructed or destroyed
+    reset_log();
+    if (!observe(Guard(1).ok() || Guard(2).ok()))
+        return 5;
+    [4]i64 w3 = [1, 101, 901, -1];
+    if (!check_log(4, &w3[0]))
+        return 6;
+
+    // 1d. || LHS false, RHS true: both guards stay alive through observe(), then ~2, ~1
+    reset_log();
+    if (!observe(Guard(1).fail() || Guard(2).ok()))
+        return 7;
+    [7]i64 w4 = [1, 201, 2, 102, 901, -2, -1];
+    if (!check_log(7, &w4[0]))
+        return 8;
+
+    // 1e. nested &&: all three stay alive through observe(), then ~3, ~2, ~1
+    reset_log();
+    if (!observe(Guard(1).ok() && (Guard(2).ok() && Guard(3).ok())))
+        return 9;
+    [10]i64 w5 = [1, 101, 2, 102, 3, 103, 901, -3, -2, -1];
+    if (!check_log(10, &w5[0]))
+        return 10;
+
+    // 1f. nested && short-circuit at outer LHS
+    reset_log();
+    if (observe(Guard(1).fail() && (Guard(2).ok() && Guard(3).ok())))
+        return 11;
+    if (!check_log(4, &w2[0]))
+        return 12;
+
+    // 1g. nested && short-circuit at inner LHS
+    reset_log();
+    if (observe(Guard(1).ok() && (Guard(2).fail() && Guard(3).ok())))
+        return 13;
+    [7]i64 w7 = [1, 101, 2, 202, 900, -2, -1];
+    if (!check_log(7, &w7[0]))
+        return 14;
+
+    // 2. struct/enum vs pointer overload mangling
+    pi64 s = { .v = 40 };
+    i64 n64 = 40;
+    if (choose(s) != 41 || choose(&n64) != 42)
+        return 20;
+    i32 n32 = 5;
+    if (choose_e(pi32.A) != 17 || choose_e(&n32) != 25)
+        return 21;
+
+    // 3. exact *Derived vs *Base overload resolution
+    Base b = { .x = 3 };
+    Derived d;
+    d.x = 3;
+    d.y = 4;
+    d.z = 5;
+    if (pick_ptr(&b) != 13 || pick_ptr(&d) != 23)
+        return 30;
+    if (pick_mid(&b) != 103 || pick_mid(&d) != 203)
+        return 31;
+
+    // 4. exhaustive bool and enum switch returning in every case
+    if (bool_sw(true) != 11 || bool_sw(false) != 22)
+        return 40;
+    if (enum_sw(Color.Red) != 33 || enum_sw(Color.Blue) != 44)
+        return 41;
+
+    0
+}

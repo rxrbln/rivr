@@ -28,3 +28,6 @@ gamma::beta::alpha::
 -- exit 1
 
 E: tac: failed to open 'missing' for reading: No such file or directory
+== pseudo-file
+-- exit 0
+match
