@@ -162,6 +162,10 @@ enum Op : u16 {
   VADDL,   // d, n, m: widening add/sub (both narrow); imm = narrow size | uns << 2 | sub << 3 | q << 4
   VADDW,   // d, n, m: widening add/sub (n wide, m narrow); imm = narrow size | uns << 2 | sub << 3 | q << 4
   VUQXTN,  // d, [d,] n: unsigned saturating narrow; imm = narrow size
+  VCNT,    // d, n: cnt vd.8b, vn.8b
+  VADDV,   // d, n: addv bd, vn.8b
+  VUMOV,   // rd, n: umov wd/xd, vn.<T>[idx]; imm = imm5, aux = Q (0 W, 1 X)
+  VPMULL,  // d, n, m: pmull vd.1q, vn.1d, vm.1d (64x64->128)
   // SVE, p0 the governing predicate; imm = lane size (0 B .. 3 D)
   WHILELT,  // rem: p0 = lanes below rem
   PTRUE,    // p0 = all lanes

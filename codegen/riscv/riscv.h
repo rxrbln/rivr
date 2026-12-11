@@ -138,6 +138,13 @@ enum Op : u16 {
   ZEXTH,
   CLZ,
   CLZW,
+  CTZ,
+  CTZW,
+  CPOP,
+  CPOPW,
+  // Zbc: carry-less multiplication
+  CLMUL,
+  CLMULH,
   MIN,
   MINU,
   MAX,
@@ -359,7 +366,8 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_ZFA = 1u << 8,
                  EXT_ZVFHMIN = 1u << 9,
                  EXT_ZVFH = 1u << 10,
-                 EXT_XTHEADVECTOR = 1u << 11 };
+                 EXT_XTHEADVECTOR = 1u << 11,
+                 EXT_ZBC = 1u << 12 };
 
 struct OpInfo {
   const char* name;

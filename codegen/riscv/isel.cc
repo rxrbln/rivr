@@ -1520,6 +1520,53 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::Ctz: {
+      u32 n = (u32)i->imm, ra = reg(a);
+      if (n == 64 || n == 32) {
+        put(mI(n == 64 ? CTZ : CTZW, v(i), ra, 0));
+      } else {
+        u32 t = newV();
+        if (n == 8) {
+          put(mI(ORI, t, ra, 0x100));
+        } else if (zbs()) {
+          put(mI(BSETI, t, ra, 16));
+        } else {
+          u32 k = newV();
+          put(mU(LUI, k, 16));
+          put(mR(OR, t, ra, k));
+        }
+        put(mI(CTZW, v(i), t, 0));
+      }
+      break;
+    }
+    case ::Op::Popcnt: {
+      u32 n = (u32)i->imm, ra = reg(a);
+      if (n == 64 || n == 32) {
+        put(mI(n == 64 ? CPOP : CPOPW, v(i), ra, 0));
+      } else {
+        u32 t = newV();
+        put(n == 8 ? mI(ANDI, t, ra, 255) : mI(ZEXTH, t, ra, 0));
+        put(mI(CPOPW, v(i), t, 0));
+      }
+      break;
+    }
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);
+      if (n == 64) {
+        put(mR(i->op == ::Op::Clmul ? CLMUL : CLMULH, v(i), ra, rb));
+      } else {
+        u32 za = newV(), zb = newV(), p = newV();
+        zext32(za, ra);
+        zext32(zb, rb);
+        put(mR(CLMUL, p, za, zb));
+        if (i->op == ::Op::Clmul)
+          zext32(v(i), p);
+        else
+          put(mI(SRLI, v(i), p, 32));
+      }
+      break;
+    }
     case ::Op::Abs: {
       u32 ra = reg(a), t = newV();
       put(mR(SUB, t, ZERO, ra));

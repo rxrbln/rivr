@@ -1566,6 +1566,25 @@ struct Sel : ISel {
       put(mI(ADD, v(i), c, (i64)n - 64));
       break;
     }
+    case ::Op::Popcnt: {
+      u32 n = (u32)i->imm, x = reg(a);
+      if (n == 64) {
+        put(mI(POPC, v(i), x, 0));
+      } else {
+        u32 z = newV();
+        if (n == 8) {
+          put(mI(AND, z, x, 255));
+        } else if (n == 32) {
+          put(mI(SRL, z, x, 0));
+        } else {
+          u32 t = newV();
+          put(mI(SLLX, t, x, 64 - n));
+          put(mI(SRLX, z, t, 64 - n));
+        }
+        put(mI(POPC, v(i), z, 0));
+      }
+      break;
+    }
     // VIS 3 (FT_FMOVE): moves between the register files
     case ::Op::Bitcast: {
       bool single = (isFloatTy(i->ty) ? i->ty : a->ty) == IT_F32;

@@ -2217,6 +2217,77 @@ struct Sel : ISel {
                                                : REV16W,
              v(i), reg(a), 0));
       break;
+    case ::Op::BitRev: {
+      u32 bits = (u32)i->imm, ra = reg(a);
+      if (bits == 64 || bits == 32) {
+        MInst m = mI(RBIT, v(i), ra, 0);
+        m.aux = bits == 32;
+        put(m);
+      } else {
+        u32 t = newV();
+        MInst r = mI(RBIT, t, ra, 0);
+        r.aux = 1;
+        put(r);
+        MInst s = mI(UBFM, v(i), t, (32 - bits) | 31 << 8);
+        s.aux = 1;
+        put(s);
+      }
+      break;
+    }
+    case ::Op::Ctz: {
+      u32 bits = (u32)i->imm, ra = reg(a);
+      u32 src = ra;
+      if (bits < 32) {
+        src = newV();
+        MInst o = mI(ORRI, src, ra, logImm(1ull << bits, true));
+        o.aux = 1;
+        put(o);
+      }
+      u32 t = newV();
+      MInst r = mI(RBIT, t, src, 0);
+      r.aux = bits < 64;
+      put(r);
+      MInst c = mI(CLZ, v(i), t, 0);
+      c.aux = bits < 64;
+      put(c);
+      break;
+    }
+    case ::Op::Popcnt: {
+      u32 bits = (u32)i->imm, ra = reg(a);
+      u32 src = ra;
+      if (bits < 32) {
+        src = newV();
+        MInst z = mI(UBFM, src, ra, (bits - 1) << 8);
+        z.aux = 1;
+        put(z);
+      }
+      u32 vt = newV(RC_FP), vc = newV(RC_FP), vs = newV(RC_FP);
+      put(mI(FMOV_FX, vt, src, bits == 64 ? 1 : 0));
+      put(mI(VCNT, vc, vt, 0));
+      put(mI(VADDV, vs, vc, 0));
+      put(mI(VUMOV, v(i), vs, 1));
+      break;
+    }
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 bits = (u32)i->imm, ra = reg(a), rb = reg(b);
+      u32 va = newV(RC_FP), vb = newV(RC_FP), vp = newV(RC_VEC);
+      u32 ft = bits == 64 ? 1 : 0;
+      put(mI(FMOV_FX, va, ra, ft));
+      put(mI(FMOV_FX, vb, rb, ft));
+      put(mR(VPMULL, vp, va, vb));
+      if (i->op == ::Op::Clmul) {
+        put(mI(FMOV_XF, v(i), vp, ft));
+      } else if (bits == 64) {
+        MInst u = mI(VUMOV, v(i), vp, 24);
+        u.aux = 1;
+        put(u);
+      } else {
+        // umov wd, vp.s[1] (bits 63:32 of the 64-bit product, zero-extended)
+        put(mI(VUMOV, v(i), vp, 12));
+      }
+      break;
+    }
     case ::Op::Crc32: {
       MInst m = mR(CRC32, v(i), reg(a), reg(b));
       m.aux = (i->size == 8 ? 3u : i->size == 4 ? 2u

@@ -2198,6 +2198,20 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::Popcnt: {
+      u32 n = (u32)i->imm, ra = reg(a);
+      if (n == 64) {
+        put(mI(POPCNTD, v(i), ra, 0));
+      } else if (n == 32 && a->zeroAbove && a->zeroAbove <= 32) {
+        put(mI(POPCNTW, v(i), ra, 0));
+      } else {
+        // popcntw counts both 32-bit halves independently, so zero-extend through clrlwi first
+        u32 t = newV();
+        put(mI(CLRLWI, t, ra, 32 - n));
+        put(mI(POPCNTW, v(i), t, 0));
+      }
+      break;
+    }
     case ::Op::Neg:
       if (folded[a->id] == F_COND)
         carryOp(i, nullptr, a, true);

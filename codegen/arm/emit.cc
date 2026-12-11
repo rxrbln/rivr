@@ -137,6 +137,10 @@ static const char* names[] = {
     "addl.v",
     "addw.v",
     "uqxtn.v",
+    "cnt.8b",
+    "addv.8b",
+    "umov",
+    "pmull",
     "whilelt",
     "ptrue",
     "cntp",
@@ -290,7 +294,7 @@ ARM::ARM(bool macos) {
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |
-             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT;
+             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CTZ | FT_POPCNT;
   // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
   addr.index(1, true);
   addr.dispLo = -256;
@@ -634,6 +638,9 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VXTL:
   case VXTN:
   case VUQXTN:
+  case VCNT:
+  case VADDV:
+  case VUMOV:
   case VADDL:
   case VADDW:
   case ZADD:
@@ -656,6 +663,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VMUL:
   case VMLA:
   case VMULL:
+  case VPMULL:
   case VMLAL: s.cls = OC_VMUL; break;
   case VFADD:
   case VFSUB:
@@ -758,6 +766,11 @@ bool ARM::enableExt(std::string_view name) {
   if (name == "all" || name == "crc")
     features |= FT_CRC32 | FT_CRC32C;
   if (name == "crc")
+    return true;
+  // ARMv8.0 Cryptographic PMULL (Arm ARM, FEAT_PMULL): 64x64->128 carry-less multiply
+  if (name == "all" || name == "pmull")
+    features |= FT_CLMUL;
+  if (name == "pmull")
     return true;
   // ARMv8.2-A half-precision arithmetic (Arm ARM, FEAT_FP16)
   // with it the FP16 vector forms (f16 lanes of NEON; SVE has them anyway)
@@ -1096,7 +1109,11 @@ struct A64Emitter : Emitter {
       break;
     }
     case RBIT:
-    case CLZ: b32((m.op == RBIT ? 0xDAC00000 : 0xDAC01000) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case CLZ: b32(((m.op == RBIT ? 0xDAC00000u : 0xDAC01000u) & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VCNT: b32(0x0E205800u | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VADDV: b32(0x0E31B800u | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VUMOV: b32((m.aux ? 0x4E003C00u : 0x0E003C00u) | (u32)(m.imm & 31) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VPMULL: b32(0x0EE0E000u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case EXTR: {
       u32 n = E(m.r[1]);
       b32((m.imm >> 8 ? 0x13800000 : 0x93C00000) | n << 16 | (u32)(m.imm & 63) << 10 | n << 5 | E(m.r[0]));

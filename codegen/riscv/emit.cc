@@ -113,6 +113,12 @@ const OpInfo info[] = {
     {"zext.h", F_R1, 0x3b, 4, 0x04, 0},
     {"clz", F_R1, 0x13, 1, 0x30, 0x00},
     {"clzw", F_R1, 0x1b, 1, 0x30, 0x00},
+    {"ctz", F_R1, 0x13, 1, 0x30, 0x01},
+    {"ctzw", F_R1, 0x1b, 1, 0x30, 0x01},
+    {"cpop", F_R1, 0x13, 1, 0x30, 0x02},
+    {"cpopw", F_R1, 0x1b, 1, 0x30, 0x02},
+    {"clmul", F_R, 0x33, 1, 0x05},
+    {"clmulh", F_R, 0x33, 3, 0x05},
     {"min", F_R, 0x33, 4, 0x05},
     {"minu", F_R, 0x33, 5, 0x05},
     {"max", F_R, 0x33, 6, 0x05},
@@ -357,7 +363,11 @@ bool RISCV::enableExt(std::string_view name) {
   }
   if (all || name == "zbb") {
     ext |= EXT_ZBB;
-    features |= FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_MINMAX | FT_ABS;
+    features |= FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_CTZ | FT_POPCNT | FT_MINMAX | FT_ABS;
+  }
+  if (all || name == "zbc") {
+    ext |= EXT_ZBC;
+    features |= FT_CLMUL;
   }
   if (all || name == "zbs")
     ext |= EXT_ZBS;
@@ -445,7 +455,7 @@ bool RISCV::enableExt(std::string_view name) {
       ri.spread.set(F0 + r);
     }
   }
-  return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zfa" || name == "zicclsm" || name == "v" || name == "zvbb" ||
+  return all || name == "zba" || name == "zbb" || name == "zbc" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zfa" || name == "zicclsm" || name == "v" || name == "zvbb" ||
          name == "xtheadvector" || name == "c" || name == "zfh" || name == "zfhmin" || name == "zvfhmin" || name == "zvfh";
 }
 
@@ -628,7 +638,9 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case MULW: s.cls = OC_MUL; break;
   case MUL:
   case MULH:
-  case MULHU: s.cls = OC_MUL64; break;
+  case MULHU:
+  case CLMUL:
+  case CLMULH: s.cls = OC_MUL64; break;
   case DIVW:
   case DIVUW:
   case REMW:

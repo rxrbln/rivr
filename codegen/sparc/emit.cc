@@ -126,6 +126,7 @@ static const char* names[] = {
     "bmask",
     "bshuffle",
     "cbcond",
+    "popc",
 };
 static_assert(countof(names) == OP_COUNT, "SPARC op names");
 // the opf of the VIS operations FPADD16 .. FZERO (the UltraSPARC
@@ -177,7 +178,7 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   addr.dispLo = -4096;
   addr.dispHi = 4095;
   if (v9) {
-    features |= FT_SELECT | FT_CMP32 | FT_BSWAP_MEM | FT_UADDSAT;
+    features |= FT_SELECT | FT_CMP32 | FT_BSWAP_MEM | FT_UADDSAT | FT_POPCNT;
     visUnit();
   }
   // outs and globals are caller saved; the locals and ins belong to the
@@ -401,7 +402,8 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   case SETHI:
   case P_MV:
   case MOVR:
-  case LZCNT: s.cls = OC_ALU; break;
+  case LZCNT:
+  case POPC: s.cls = OC_ALU; break;
   case P_LA:
   case P_LAF:
   case P_LAB:
@@ -1303,6 +1305,7 @@ struct SparcEmitter : Emitter {
     case MOVDTOX:
     case MOVSTOUW: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, 0, fr(a))); break;
     case LZCNT: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, 0, a)); break;
+    case POPC: b32(2u << 30 | d << 25 | 0x2eu << 19 | a); break;
     case UMULXHI: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, a, b)); break;
     case BMASK: b32(fpop(0x36, 0x019, G0, d, G0)); break;
     case BSHUFFLE: b32(fpop(0x36, 0x04c, fr(d), fr(a), fr(b))); break;

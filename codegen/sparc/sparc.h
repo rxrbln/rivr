@@ -163,6 +163,7 @@ enum Op : u16 {
   // CBcond (SPARC T4, Oracle SPARC Architecture 2011): a, b|aux (simm5),
   // imm = condition (CC_X: cxb, 64-bit), sym = block; no delay slot
   CBCOND,
+  POPC,  // V9: popc rs2, rd (population count of 64-bit rs2)
   OP_COUNT
 };
 

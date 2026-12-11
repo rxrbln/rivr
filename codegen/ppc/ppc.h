@@ -263,6 +263,8 @@ enum Op : u16 {
   // addme d = a - 1 + CA; xori d, a, uimm
   CNTLZW,
   CNTLZD,
+  POPCNTW,
+  POPCNTD,
   SUBFC,
   SUBFE,
   ADDE,

@@ -238,6 +238,8 @@ static const char* names[] = {
     "lvsr",
     "cntlzw",
     "cntlzd",
+    "popcntw",
+    "popcntd",
     "subfc",
     "subfe",
     "adde",
@@ -511,6 +513,8 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case SC: s.defs.push(CR0); break;
   case CNTLZW:
   case CNTLZD:
+  case POPCNTW:
+  case POPCNTD:
   case XORI: s.cls = OC_ALU; break;
   case DCBT:
     s.cls = OC_LOAD;
@@ -774,7 +778,7 @@ bool PPC::enableExt(std::string_view name) {
   ext |= e;
   features |= (ext & EXT_ISEL ? (u32)FT_SELECT : 0u) | (ext & EXT_FSQRT ? (u32)FT_FSQRT : 0u) |
               (ext & EXT_VSX ? (u32)FT_FMOVE : 0u) | (ext & EXT_FPRND ? (u32)FT_FROUND : 0u) |
-              (ext & EXT_ISA3 ? (u64)FT_REM : 0ull);
+              (ext & EXT_FPCVT ? (u64)FT_POPCNT : 0ull) | (ext & EXT_ISA3 ? (u64)FT_REM : 0ull);
   if (!(ext & EXT_ALTIVEC))
     return true;
   features |= FT_VEC;
@@ -1108,6 +1112,8 @@ struct PpcEmitter : Emitter {
     case NEG: b32(xform(d, a, 0, 104)); break;
     case CNTLZW: b32(xform(a, d, 0, 26)); break;
     case CNTLZD: b32(xform(a, d, 0, 58)); break;
+    case POPCNTW: b32(xform(a, d, 0, 378)); break;
+    case POPCNTD: b32(xform(a, d, 0, 506)); break;
     case SUBFC: b32(xform(d, a, b, 8)); break;
     case SUBFE: b32(xform(d, a, b, 136)); break;
     case ADDE: b32(xform(d, a, b, 138)); break;
