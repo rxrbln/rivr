@@ -4419,15 +4419,37 @@ struct EarlyExit : VecBase {
 bool vectorize(IRModule& m, IRFunc* f) {
   if (!(m.features & FT_VEC) || !m.vec.regs)
     return false;
-  Vec<Block*> heads;
+  Vec<Block*> heads, rpo;
+  Vec<i32> order, idom;
+  bool domDirty = true;
+  auto hasBackEdge = [&](Block* h) {
+    if (h->preds.n < 2)
+      return false;
+    if (domDirty) {
+      dominatorTree(f, rpo, order, idom);
+      domDirty = false;
+    }
+    if (h->id >= order.n || order[h->id] < 0)
+      return false;
+    for (Block* p : h->preds)
+      if (p->id < order.n && order[p->id] >= 0 && irDominates(idom, h, p))
+        return true;
+    return false;
+  };
   for (Block* b : f->blocks)
-    heads.push(b);
+    if (b->preds.n >= 2)
+      heads.push(b);
+  if (!heads.n)
+    return false;
   bool any = false;
   for (Block* h : heads) {
+    if (!hasBackEdge(h))
+      continue;
     Vectorizer v(m, f);
     if (v.analyze(h) && v.feasible() && v.profitable()) {
       v.transform();
       any = true;
+      domDirty = true;
       continue;
     }
     // a loop unrolled by hand, rolled up again for the vector loop
@@ -4435,6 +4457,7 @@ bool vectorize(IRModule& m, IRFunc* f) {
     if (!reroll(m, f, h, r))
       continue;
     any = true;
+    domDirty = true;
     Vectorizer w(m, f);
     w.rolled = r.copies;
     if (w.analyze(r.head) && w.feasible() && w.profitable())
@@ -4449,12 +4472,16 @@ bool vectorize(IRModule& m, IRFunc* f) {
   if (cmp) {
     heads.clear();
     for (Block* b : f->blocks)
-      heads.push(b);
+      if (b->preds.n >= 2)
+        heads.push(b);
     for (Block* h : heads) {
+      if (!hasBackEdge(h))
+        continue;
       EarlyExit e(m, f);
       if (e.analyze(h)) {
         e.transform();
         any = true;
+        domDirty = true;
       }
     }
   }

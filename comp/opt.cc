@@ -4588,7 +4588,7 @@ void Opt::fixpoint() {
     }
     return;
   }
-  for (u32 round = 0; round < 16; round++) {
+  for (u32 round = 0; round < 4; round++) {
     bool any = false;
     auto clean = [&]() {
       if (changed) {
@@ -4878,10 +4878,10 @@ void Opt::run() {
   }
   if (M.level >= 2) {
     changed = false;
-    loads();
+    bool stable = loads();
     if (changed)
       irCleanup(f);
-    if (M.size < 2 && loadPRE()) {
+    if (M.size < 2 && (changed || stable) && loadPRE(!changed)) {
       irCleanup(f);
       fixpoint();
     }

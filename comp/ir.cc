@@ -485,8 +485,12 @@ void irCleanup(IRFunc* f) {
         for (Block* s : b->succs)
           if (s->reachable)
             removePred(s, b);
-        for (Inst* i : b->insts)
+        for (Inst* i : b->insts) {
           killInst(i);
+          i->args.reset();
+          if (!i->users.n)
+            i->users.reset();
+        }
       }
       u32 nb = 0;
       for (Block* b : f->blocks)
@@ -612,6 +616,9 @@ void irCleanup(IRFunc* f) {
     for (u32 idx = 0; idx < ni; idx++) {
       Inst* i = ip[idx];
       if (i->dead) {
+        i->args.reset();
+        if (!i->users.n)
+          i->users.reset();
         changed = true;
         continue;
       }
@@ -621,12 +628,12 @@ void irCleanup(IRFunc* f) {
             for (Inst* a : u->args)
               if (a != i)
                 removeUser(a, u);
-            u->args.clear();
+            u->args.reset();
           }
-        i->users.clear();
+        i->users.reset();
         for (Inst* a : i->args)
           removeUser(a, i);
-        i->args.clear();
+        i->args.reset();
         i->dead = true;
         changed = true;
         continue;

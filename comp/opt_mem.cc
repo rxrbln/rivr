@@ -211,6 +211,11 @@ void Opt::promote() {
         acc[s].push(u);
       }
     }
+  for (u32 k = 0; k < f->blocks.n; k++)
+    f->blocks[k]->id = k;
+  Vec<u32> mark, bseen;
+  Vec<Block*> blks;
+  u32 mgen = 0;
   for (u32 s = 0; s < ns; s++) {
     if (bad[s] || !acc[s].n)
       continue;
@@ -226,13 +231,27 @@ void Opt::promote() {
     entry->insts.insert(0, zero);
     r.none = zero;
     // in block order: the last store of each block defines its end
-    Vec<u8> mark;
-    mark.resize(f->nextId);
-    for (Inst* a : acc[s])
-      mark[a->id] = 1;
-    for (Block* b : f->blocks)
+    if (++mgen == 0) {
+      mark.fill(0);
+      bseen.fill(0);
+      mgen = 1;
+    }
+    if (mark.n < f->nextId)
+      mark.resize(f->nextId);
+    if (bseen.n < f->blocks.n)
+      bseen.resize(f->blocks.n);
+    blks.clear();
+    for (Inst* a : acc[s]) {
+      mark[a->id] = mgen;
+      Block* b = a->bb;
+      if (bseen[b->id] != mgen) {
+        bseen[b->id] = mgen;
+        blks.push(b);
+      }
+    }
+    for (Block* b : blks)
       for (Inst* i : b->insts)
-        if (i->id < mark.n && mark[i->id] && i->op == Op::Store)
+        if (i->id < mark.n && mark[i->id] == mgen && i->op == Op::Store)
           r.define(b, i->args[1]);
     Vec<i32> vars;
     if (M.debug)
@@ -241,12 +260,12 @@ void Opt::promote() {
           vars.push((i32)v);
           f->dbgVars[v].slot = -1;
         }
-    for (Block* b : f->blocks) {
+    for (Block* b : blks) {
       Inst* cur = nullptr;
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];
         // a phi the repair inserts here shifts the instructions
-        if (i->dead || i->id >= mark.n || !mark[i->id] || (i->op != Op::Load && i->op != Op::Store))
+        if (i->dead || i->id >= mark.n || mark[i->id] != mgen || (i->op != Op::Load && i->op != Op::Store))
           continue;
         if (i->op == Op::Store) {
           cur = i->args[1];
@@ -917,8 +936,8 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
 // a block takes what all its visited predecessors provide, so a value
 // loaded before a loop that does not overwrite it stays available in it;
 // the replacements follow from the converged sets.
-void Opt::loads() {
-  availLoads(loadIn, loadOut);
+bool Opt::loads() {
+  bool stable = availLoads(loadIn, loadOut);
   Vec<Inst*>&av = scrAv, &keep = scrKeep;
   for (Block* b : rpo) {
     av.clear();
@@ -926,6 +945,7 @@ void Opt::loads() {
       av.push(x);
     transferLoads(b, av, keep, true);
   }
+  return stable;
 }
 
 // the accesses available at each block's entry and end
@@ -1033,8 +1053,8 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
 // nothing before it in its block may overwrite takes a phi of what each
 // predecessor provides at its end, a store's value or an equal load;
 // one predecessor that provides none and leads only here loads it there.
-bool Opt::loadPRE() {
-  if (!availLoads(loadIn, loadOut))
+bool Opt::loadPRE(bool haveAvail) {
+  if (!haveAvail && !availLoads(loadIn, loadOut))
     return false;
   Vec<Vec<Inst*>>& out = loadOut;
   bool any = false;

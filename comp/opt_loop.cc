@@ -468,6 +468,7 @@ bool Opt::privateAtLoop(u32 slot) {
 }
 
 bool Opt::memoryAt(KnownMem& km) {
+  slotEscapeAnalysis();
   bool priv = km.slot ? km.obj < slotEscapes.n && (!slotEscapes[km.obj] || privateAtLoop(km.obj))
                       : globalPrivate(km.obj);
   u64 size = km.slot ? f->slots[km.obj].size : M.globals[km.obj].size;
@@ -813,29 +814,45 @@ bool Opt::unroll(Block* H) {
 bool Opt::unrollLoops() {
   bool any = false;
   Vec<Block*> heads;
-  for (Block* b : f->blocks)
-    heads.push(b);
-  // a header removed with an unrolled loop is no longer reachable; the
-  // copy's loads of read-only data and its branches fold before the next
-  // loop's evaluation
-  // the analyses again only after a change (an unrolled loop, funnel())
-  stale = true;
-  for (Block* h : heads) {
-    if (!h->reachable)
-      continue;
-    if (stale) {
-      dominators();
-      slotEscapeAnalysis();
-      stale = false;
+  for (u32 pass = 0; pass < 16; pass++) {
+    heads.clear();
+    for (Block* b : f->blocks)
+      if (b->preds.n >= 2)
+        heads.push(b);
+    if (!heads.n)
+      break;
+    bool roundAny = false, domReady = false;
+    stale = false;
+    for (Block* h : heads) {
+      if (!h->reachable || h->preds.n < 2)
+        continue;
+      if (!domReady || stale) {
+        dominators();
+        domReady = true;
+        stale = false;
+      }
+      if (order[h->id] < 0)
+        continue;
+      bool back = false;
+      for (Block* p : h->preds)
+        if (order[p->id] >= 0 && dominates(h, p)) {
+          back = true;
+          break;
+        }
+      if (!back)
+        continue;
+      if (unroll(h)) {
+        roundAny = true;
+        any = true;
+        stale = true;
+      }
     }
-    if (order[h->id] >= 0 && unroll(h)) {
-      irCleanup(f);
-      simplify();
-      foldBranches();
-      irCleanup(f);
-      any = true;
-      stale = true;
-    }
+    if (!roundAny)
+      break;
+    irCleanup(f);
+    simplify();
+    foldBranches();
+    irCleanup(f);
   }
   return any;
 }
@@ -2956,18 +2973,25 @@ bool Opt::promoteLoops() {
 bool Opt::sinkLoopStores() {
   Vec<Block*> heads;
   for (Block* b : f->blocks)
-    heads.push(b);
-  bool any = false, fresh = false;
+    if (b->preds.n >= 2)
+      heads.push(b);
+  if (!heads.n)
+    return false;
+  bool any = false, fresh = false, escFresh = false;
   Loop L;
   for (u32 hi = 0; hi < heads.n; hi++) {
     Block* H = heads[hi];
     if (!fresh) {
       dominators();
-      slotEscapeAnalysis();
       fresh = true;
+      escFresh = false;
     }
     if (order[H->id] < 0 || !loopAt(H, L))
       continue;
+    if (!escFresh) {
+      slotEscapeAnalysis();
+      escFresh = true;
+    }
     Vec<Block*> body;
     for (Block* b : f->blocks)
       if (L.in[b->id])

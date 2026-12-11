@@ -368,14 +368,22 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
   };
   Vec<std::pair<u32, u32>> tm;  // vreg, its temporary in this instruction
   Vec<MInst> post;
-  Vec<u32> lastT, lastP, us, ds;
+  Vec<u32> lastT, lastP, lastG, us, ds;
   lastT.resize(nv);
   lastP.resize(nv);
+  lastG.resize(nv);
+  u32 gen = 0;
+  auto clearLast = [&]() {
+    if (++gen == 0) {
+      lastG.fill(0);
+      gen = 1;
+    }
+  };
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     Vec<MInst> o;
     o.reserve(mb.insts.n);
-    lastT.fill(0);
+    clearLast();
     u32 pos = 0;
     for (MInst m : mb.insts) {
       u32 cd, cs;
@@ -394,7 +402,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         continue;
       else if (T.isCopy(m, cd, cs) && in(cd) != in(cs) && ri.classOf(f, cd) == ri.classOf(f, cs)) {
         if (in(cd))
-          lastT[cd - VREG0] = 0;
+          lastG[cd - VREG0] = 0;
         o.push(in(cs) ? load(cd, cs, m) : access(f, T, false, cs, (u32)sp.home[cd - VREG0], m, f.vregClass(cd)));
         pos++;
       } else {
@@ -414,7 +422,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
           u32 x = r - VREG0;
           // reuse a recent temporary in the same block across a short gap
           // (no intervening call, not already a spill temporary, not a def)
-          if (!isDef && !sp.temp[x] && lastT[x] && pos - lastP[x] <= 3) {
+          if (!isDef && !sp.temp[x] && lastG[x] == gen && pos - lastP[x] <= 3) {
             bool defSame = false;
             for (u32 j = 0; j < m.nd; j++)
               defSame |= m.r[j] == r;
@@ -437,7 +445,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         };
         for (u32 j = 0; j < m.nd; j++)
           if (in(m.r[j]))
-            lastT[m.r[j] - VREG0] = 0;
+            lastG[m.r[j] - VREG0] = 0;
         foldUse(
             f, T, m, [&](u32 r) { return in(r) && !remat[r - VREG0] ? sp.home[r - VREG0] : -1; },
             [&](u32 r) -> i64 { return in(r) && remat[r - VREG0] && (rdef[r - VREG0].flags & MF_INARG) ? rdef[r - VREG0].imm : -1; });
@@ -450,6 +458,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
               if (!sp.temp[r - VREG0]) {
                 lastT[r - VREG0] = t;
                 lastP[r - VREG0] = pos;
+                lastG[r - VREG0] = gen;
               }
             }
             m.r[j] = t;
@@ -461,6 +470,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
             if (!sp.temp[r - VREG0]) {
               lastT[r - VREG0] = t;
               lastP[r - VREG0] = pos;
+              lastG[r - VREG0] = gen;
             }
             m.r[j] = t;
           }
@@ -468,7 +478,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         for (MInst& s : post)
           o.push(s);
         if (clob)
-          lastT.fill(0);
+          clearLast();
       }
     }
     mb.insts = std::move(o);
@@ -855,8 +865,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
     spill[x] = (i32)f.slots.n - 1;
   };
-  Vec<u32> active, inactive;
-  u32 freeUntil[NPHYS], lastUse[NPHYS], fixedCur[NPHYS], callsCur;
+  Vec<u32> active, inactive, inactHit;
+  u32 freeUntil[NPHYS], lastUse[NPHYS], fixedCur[NPHYS], fixedNoCallCur[NPHYS], callsCur;
   double cost[NPHYS];
   for (bool again = true; again;) {
     RegSet inOrd[RC_COUNT], used;
@@ -876,6 +886,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     for (u32 r = 0; r < NPHYS; r++) {
       lastUse[r] = 0;
       fixedCur[r] = 0;
+      fixedNoCallCur[r] = 0;
     }
     callsCur = 0;
     // the last use of y's register before pos
@@ -943,12 +954,15 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       };
       for (u32 y : active)
         blocks(y, 0);
+      inactHit.clear();
       for (u32 y : inactive) {
         if (f.vclass[y] != c && !ri.alias[assign[y]].n && !inOrd[c].has(assign[y]))
           continue;
         u32 p = ix.intersect(live[y]);
-        if (p != NONE)
+        if (p != NONE) {
+          inactHit.push(y);
           blocks(y, p);
+        }
       }
       // a register free for the whole interval, a copy partner's first; a
       // physical partner only from the order of this pass (freeUntil is set)
@@ -1070,14 +1084,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         for (u32 y : active)
           if (f.vclass[y] != c)
             held(y);
-        for (u32 y : inactive)
-          if (f.vclass[y] != c && (ri.alias[assign[y]].n || inOrd[c].has(assign[y])) && ix.intersect(live[y]) != NONE)
+        for (u32 y : inactHit)
+          if (f.vclass[y] != c)
             held(y);
         for (u32 y : active)
           if (f.vclass[y] == c && cost[assign[y]] >= 0)
             cost[assign[y]] += effWeight[y];
-        for (u32 y : inactive)
-          if (f.vclass[y] == c && cost[assign[y]] >= 0 && ix.intersect(live[y]) != NONE)
+        for (u32 y : inactHit)
+          if (f.vclass[y] == c && cost[assign[y]] >= 0)
             cost[assign[y]] += effWeight[y];
         i32 best = -1;
         for (u32 r : ord(c))
@@ -1089,7 +1103,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           // when that is cheaper than spilling x at every use and def
           i32 csPick = -1;
           double csNetWeight = 0;
-          if (f.level > 0 && !sp.temp[x] && callSites.n && ix.intersect(calls) != NONE &&
+          if (f.level > 0 && !sp.temp[x] && callSites.n && ix.intersectFrom(calls, callsCur) != NONE &&
               (remat[x] || c != RC_VEC || T.vecSpills())) {
             u32 lo = 0, hi = callSites.n;
             while (lo < hi) {
@@ -1110,16 +1124,18 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             double callCost = remat[x] ? defFreq[x] + callFreq : 2.0 * callFreq;
             if (nCrossed && spillCost > 0 && callCost < spillCost) {
               auto fixedConflict = [&](u32 r) {
-                if (fixedNoCall[r].r.n && ix.intersect(fixedNoCall[r]) != NONE)
+                if (fixedNoCall[r].r.n && ix.intersectFrom(fixedNoCall[r], fixedNoCallCur[r]) != NONE)
                   return true;
                 for (u32 a : ri.alias[r])
-                  if (fixedNoCall[a].r.n && ix.intersect(fixedNoCall[a]) != NONE)
+                  if (fixedNoCall[a].r.n && ix.intersectFrom(fixedNoCall[a], fixedNoCallCur[a]) != NONE)
                     return true;
                 return false;
               };
-              u8 freeNoCall[NPHYS] = {};
-              for (u32 r : ord(c))
-                freeNoCall[r] = allowed(x, r) && !fixedConflict(r);
+              u8 freeNoCall[NPHYS] = {}, ncOk[NPHYS] = {};
+              for (u32 r : ord(c)) {
+                ncOk[r] = allowed(x, r) && !fixedConflict(r);
+                freeNoCall[r] = ncOk[r];
+              }
               auto blockNC = [&](u32 y) {
                 if (inOrd[c].has(assign[y]))
                   freeNoCall[assign[y]] = 0;
@@ -1128,10 +1144,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
               };
               for (u32 y : active)
                 blockNC(y);
-              for (u32 y : inactive)
-                if ((f.vclass[y] == c || ri.alias[assign[y]].n || inOrd[c].has(assign[y])) &&
-                    ix.intersect(live[y]) != NONE)
-                  blockNC(y);
+              for (u32 y : inactHit)
+                blockNC(y);
               // prefer copy partners so loop phis and return values coalesce
               auto tryHintNC = [&](u32 p) {
                 i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
@@ -1165,19 +1179,18 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
               if (csPick < 0) {
                 // try evicting cheaper intervals from a caller-saved register
                 for (u32 r : ord(c))
-                  cost[r] = !allowed(x, r) || fixedConflict(r) ? -1 : 0;
+                  cost[r] = ncOk[r] ? 0 : -1;
                 for (u32 y : active)
                   if (f.vclass[y] != c)
                     held(y);
-                for (u32 y : inactive)
-                  if (f.vclass[y] != c && (ri.alias[assign[y]].n || inOrd[c].has(assign[y])) &&
-                      ix.intersect(live[y]) != NONE)
+                for (u32 y : inactHit)
+                  if (f.vclass[y] != c)
                     held(y);
                 for (u32 y : active)
                   if (f.vclass[y] == c && cost[assign[y]] >= 0)
                     cost[assign[y]] += effWeight[y];
-                for (u32 y : inactive)
-                  if (f.vclass[y] == c && cost[assign[y]] >= 0 && ix.intersect(live[y]) != NONE)
+                for (u32 y : inactHit)
+                  if (f.vclass[y] == c && cost[assign[y]] >= 0)
                     cost[assign[y]] += effWeight[y];
                 i32 csBest = -1;
                 for (u32 r : ord(c))

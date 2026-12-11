@@ -288,11 +288,12 @@ struct Licm {
       m.site = pi[jt].site;
       pi.insert(jt++, m);
     }
-    for (MBlock& mb : f.blocks)
-      for (MInst& m : mb.insts)
-        for (u32 j = 0; merged && j < MI_OPS; j++)
-          if (m.flags & MF_DBG ? j < dbgPieces(m) && dbgKind(m, j) == DK_REG : j >= m.nd && j < (u32)m.nd + m.nu)
-            m.r[j] = rep(m.r[j]);
+    if (merged)
+      for (MBlock& mb : f.blocks)
+        for (MInst& m : mb.insts)
+          for (u32 j = 0; j < MI_OPS; j++)
+            if (m.flags & MF_DBG ? j < dbgPieces(m) && dbgKind(m, j) == DK_REG : j >= m.nd && j < (u32)m.nd + m.nu)
+              m.r[j] = rep(m.r[j]);
   }
 
   // an instruction of a chain as numbers: its operands' representatives,

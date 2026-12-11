@@ -438,7 +438,13 @@ struct Opt {
           threadBudget += !i->dead && i->op != Op::DbgValue;
       threadBudget = 16 + threadBudget / 8;
     }
-    dominators();
+    bool domDirty = true;
+    auto needDom = [&]() {
+      if (domDirty) {
+        dominators();
+        domDirty = false;
+      }
+    };
     for (u32 bi = 0; bi < f->blocks.n; bi++) {
       Block* T = f->blocks[bi];
       Inst* t = T->term();
@@ -455,9 +461,12 @@ struct Opt {
           break;
         }
       }
+      if (!ok)
+        continue;
+      needDom();
       for (Block* p : T->preds)
         header |= order[p->id] >= 0 && dominates(T, p);
-      if (!ok || header)
+      if (header)
         continue;
       for (u32 k = T->preds.n; k-- > 0;) {
         Block* p = T->preds[k];
@@ -467,12 +476,15 @@ struct Opt {
         i64 v;
         bool exact;
         if (!edgeValue(T, k, t->args[0], v, exact, 0)) {
-          if (threadBudget < (i32)ops || !edgeDecides(T, k, t->args[0], v))
+          if (threadBudget < (i32)ops)
+            continue;
+          needDom();
+          if (!edgeDecides(T, k, t->args[0], v))
             continue;
           threadBudget -= (i32)ops + 1;
         }
         threadEdge(T, k, t->tgt[v ? 0 : 1]);
-        dominators();
+        domDirty = true;
         changed = true;
       }
     }
@@ -722,9 +734,9 @@ struct Opt {
   bool forwardStore(Inst* l, Inst* s);
   void toExt(Inst* l, Inst* v);
   void transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply);
-  void loads();
+  bool loads();
   bool availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out);
-  bool loadPRE();
+  bool loadPRE(bool haveAvail = false);
 
   // --- dead stores ---
 
