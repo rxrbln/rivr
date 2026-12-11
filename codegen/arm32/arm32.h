@@ -278,7 +278,12 @@ struct ARM32 : Target {
   bool dispFits(const MInst& m, i64 d) override;
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
-  u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
+  u32 spillSize(u8 cls) override {
+    return cls == RC_INT ? 4 : cls == RC_VEC ? 16
+                                             : 8;
+  }
+  u32 spillAlign(u8 cls) override { return cls == RC_INT ? 4 : 8; }
+  bool vecSpills() override { return true; }
   bool reloadCopy(u32 d, u32 s, MInst& m) override {
     if (ri.cls[d] != ri.cls[s] || isSOdd(d) || isSOdd(s))
       return false;

@@ -270,10 +270,15 @@ bool ARM32::enableExt(std::string_view name) {
     vec.caps[4] = VC_FADD | VC_FMUL;
     for (u32 r = Q8; r < Q0 + 16; r++) {
       ri.cls[r] = RC_VEC;
-      ri.allocatable.set(r);
+      if (r < Q0 + 14) {
+        ri.allocatable.set(r);
+        ri.order[RC_VEC].push(r);
+      }
       ri.callerSaved.set(r);
-      ri.order[RC_VEC].push(r);
     }
+    ri.scratch[RC_VEC][0] = Q0 + 14;
+    ri.scratch[RC_VEC][1] = Q0 + 15;
+    ri.scratchFree[RC_VEC] = 3;
   }
   return all || name == "idiv" || name == "vfpv4" || name == "neon";
 }
@@ -345,9 +350,9 @@ bool ARM32::dispFits(const MInst& m, i64 d) {
   case LDRSH:
   case STRH: return d >= -255 && d <= 255;
   case VLDRS:
+  case VSTRS: return d >= -1020 && d <= 1020 && !(d & 3);
   case VLDRD:
-  case VSTRS:
-  case VSTRD: return d >= -1020 && d <= 1020 && !(d & 3);
+  case VSTRD: return d >= -1020 && d <= (isQ(m.r[m.op == VLDRD ? 0 : 1]) ? 1012 : 1020) && !(d & 3);
   default: return false;
   }
 }
@@ -464,9 +469,9 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case STRH: mem(OC_STORE, true, 2); break;
   case STR:
   case VSTRS: mem(OC_STORE, true, 4); break;
-  case VSTRD: mem(OC_STORE, true, 8); break;
+  case VSTRD: mem(OC_STORE, true, isQ(m.r[1]) ? 16 : 8); break;
   case VLDRS: mem(OC_FLOAD, false, 4); break;
-  case VLDRD: mem(OC_FLOAD, false, 8); break;
+  case VLDRD: mem(OC_FLOAD, false, isQ(m.r[0]) ? 16 : 8); break;
   case NLD1: mem(OC_FLOAD, false, m.aux == 4 || m.aux == 8 ? (u8)m.aux : 16); break;
   case NST1: mem(OC_STORE, true, m.aux == 4 || m.aux == 8 ? (u8)m.aux : 16); break;
   case VADD:
@@ -617,9 +622,9 @@ static u32 predCost(const MInst& m) {
   case STRB:
   case STRH:
   case VLDRS:
-  case VLDRD:
-  case VSTRS:
-  case VSTRD:
+  case VSTRS: return 1;
+  case VLDRD: return isQ(m.r[0]) ? 0 : 1;
+  case VSTRD: return isQ(m.r[1]) ? 0 : 1;
   case VADD:
   case VSUB:
   case VMUL:
@@ -923,12 +928,13 @@ void ARM32::finalize(MFunc& f) {
         lrUsed |= r == LR;
       }
     }
-  // slots of up to 8 bytes (spill slots, scalars) first, near sp, within
-  // the immediate offsets of ldrh and vldr
+  // slots of up to 8 bytes first (within ldrh), then 16-byte vector spills (within vldr), then arrays
   i64 off = alignUp(f.outArgs, 8);
-  for (u32 pass = 0; pass < 2; pass++)
+  for (u32 pass = 0; pass < 3; pass++)
     for (MSlot& s : f.slots) {
-      if ((s.size <= 8) != !pass)
+      u32 p = s.size <= 8 ? 0 : s.size <= 16 ? 1
+                                             : 2;
+      if (p != pass)
         continue;
       off = alignUp(off, s.align);
       s.offset = off;
@@ -1392,9 +1398,21 @@ struct A32Emitter : Emitter {
     case LDRSH: memH(1u << 20 | 3u << 5, d, a, m, cc); break;
     case STRH: memH(1u << 5, a, d, m, cc); break;
     case VLDRS: memV(m, 1u << 20 | sd(d), a, m.imm, cc); break;
-    case VLDRD: memV(m, 1u << 20 | 0x100 | dd(d), a, m.imm, cc); break;
+    case VLDRD:
+      if (isQ(d)) {
+        memV(m, 1u << 20 | 0x100 | dd(qLow(d)), a, m.imm, cc);
+        memV(m, 1u << 20 | 0x100 | dd(qLow(d) + 1), a, m.imm + 8, cc);
+      } else
+        memV(m, 1u << 20 | 0x100 | dd(d), a, m.imm, cc);
+      break;
     case VSTRS: memV(m, sd(a), d, m.imm, cc); break;
-    case VSTRD: memV(m, 0x100 | dd(a), d, m.imm, cc); break;
+    case VSTRD:
+      if (isQ(a)) {
+        memV(m, 0x100 | dd(qLow(a)), d, m.imm, cc);
+        memV(m, 0x100 | dd(qLow(a) + 1), d, m.imm + 8, cc);
+      } else
+        memV(m, 0x100 | dd(a), d, m.imm, cc);
+      break;
     case VADD: vdp(0x0E300A00, m.imm, d, a, b, cc); break;
     case VSUB: vdp(0x0E300A40, m.imm, d, a, b, cc); break;
     case VMUL: vdp(0x0E200A00, m.imm, d, a, b, cc); break;
