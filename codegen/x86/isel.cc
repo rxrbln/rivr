@@ -2598,16 +2598,17 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VSplat: {
-      // legacy SSE2 constant splats: zero by pxor, others from deduplicated
-      // 16-byte aligned .rodata (.Lvconst), or folded directly into binary ops
+      // zero splats on all x86 vector units (SSE/AVX/AVX2/AVX-512/MMX): one (v)pxor
+      if (a->op == ::Op::Const && splatZero(i)) {
+        MInst z = mP(VZERO);
+        z.nd = 1;
+        z.r[0] = v(i);
+        put(vm(z));
+        break;
+      }
+      // legacy SSE2 constant splats: from deduplicated 16-byte aligned .rodata
+      // (.Lvconst), or folded directly into binary ops
       if (sse2Legacy() && a->op == ::Op::Const) {
-        if (splatZero(i)) {
-          MInst z = mP(VZERO);
-          z.nd = 1;
-          z.r[0] = v(i);
-          put(vm(z));
-          break;
-        }
         if (onlySplatFold(i))
           break;
         MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
