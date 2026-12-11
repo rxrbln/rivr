@@ -462,6 +462,7 @@ struct Target : TargetCost {
   bool relSegSym = false;
   bool picObjects = true;       // --pic objects (-c) can express the PIC code (IA-64's descriptors cannot yet)
   bool object = false;          // the output is a relocatable object (-c)
+  bool macho = false;           // Mach-O output and Darwin ABI/syscalls (macOS)
   const char* gpSym = nullptr;  // objects: the linker's symbol of LS_GP (ppc64: .TOC.)
   // the MIPS dynamic ABI: a GOT (Obj::got) of two reserved words and one
   // global entry per exported data symbol, which the loader fills, DT_MIPS_*
@@ -600,6 +601,7 @@ inline void instOperands(Target& T, const MFunc& f, const MInst& m, Vec<u32>& us
 
 Target* targetRV64();
 Target* targetARM64();
+Target* targetARM64MacOS();
 Target* targetX86_64();
 Target* targetI386();
 Target* targetPPC64();

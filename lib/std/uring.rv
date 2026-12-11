@@ -36,8 +36,6 @@ pub const i64 IORING_OFF_SQ_RING = 0;
 pub const i64 IORING_OFF_CQ_RING = 0x8000000;
 pub const i64 IORING_OFF_SQES = 0x10000000;
 
-pub const i64 AT_FDCWD = -100;
-
 const i64 URING_EINTR = 4;
 
 // struct __kernel_timespec (always 64-bit sec/nsec on every architecture)

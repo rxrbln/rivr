@@ -405,7 +405,7 @@ inline i32 logImm(u64 v, bool w32) {
 }
 
 struct ARM : Target {
-  ARM();
+  explicit ARM(bool macos = false);
   u32 constCost(i64 v) const override {
     Vec<MInst> t;
     li(t, 0, v);

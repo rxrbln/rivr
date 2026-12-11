@@ -8,8 +8,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 ## Goal
 
 - **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all 23 targets built in is ~4.1 MB, ~107 KLOC of dependency-free C++17).
-- **Self-contained native codegen**: own encoders, linker, ELF writer, DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
-- **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 23 targets, from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
+- **Self-contained native codegen**: own encoders, linker, ELF & Mach-O 64-bit writers (with ad-hoc SHA-256 code signing for Apple Silicon), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
+- **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 24 targets, from x86-64 AVX-512 and AArch64 SVE2 / macOS down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
 
 ## Architecture
 
@@ -33,13 +33,14 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 ## Targets
 
-15 backend families for 23 targets (default: host target via `rivr --host-target`):
+15 backend families for 24 targets (default: host target via `rivr --host-target`):
 
 | `--target` | Architecture & Extensions | Output |
 |------------|---------------------------|--------|
 | `x86-64` | AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT, MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
 | `i386` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
 | `arm64` | AArch64 + NEON; optional FP16, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
+| `arm64-macos` | Apple Silicon AArch64 + NEON (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 code signing) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4, NEON | ELF32, `.o`, `.so`, JIT |
 | `rv64` | RISC-V 64 (RV64GC); optional Zba/Zbb/Zbs, Zicond, Zfa, Zfh, V, Zvbb, Zvfh | ELF64, `.o`, `.so`, JIT |
 | `ppc64` / `ppc64be` | PowerPC 64 LE/BE (POWER4 baseline); optional AltiVec, POWER8 VSX, POWER10 ISA 3.0 | ELF64 (ELFv2), `.o`, `.so`, JIT |

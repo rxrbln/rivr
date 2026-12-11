@@ -1096,7 +1096,7 @@ struct Sel : ISel {
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
       put(mMV(X0 + k - 1, av[k]));
-    put(mMV(X8, av[0]));
+    put(mMV(tgt->macho ? X16 : X8, av[0]));
     MInst c = mP(SVC);
     c.aux = av.n - 1;
     put(c);

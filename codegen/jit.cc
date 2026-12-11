@@ -10,10 +10,16 @@
 #include <algorithm>
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#endif
 
 const char* hostTarget() {
 #if defined(__x86_64__)
   return "x86-64";
+#elif defined(__aarch64__) && defined(__APPLE__)
+  return "arm64-macos";
 #elif defined(__aarch64__) && defined(__AARCH64EL__)
   return "arm64";
 #elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
@@ -79,6 +85,8 @@ static void flushCode(u8* p, u64 n) {
   for (u64 k = 0; k < n; k += 32)
     __asm__ volatile("fc.i %0" ::"r"(p + k) : "memory");
   __asm__ volatile(";;\n\tsync.i\n\t;;\n\tsrlz.i\n\t;;" ::: "memory");
+#elif defined(__APPLE__) && defined(__aarch64__)
+  sys_icache_invalidate(p, n);
 #else
   __builtin___clear_cache((char*)p, (char*)p + n);
 #endif
@@ -96,8 +104,52 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
     fatal("internal: JitImage already loaded");
   u64 page = std::max<u64>((u64)sysconf(_SC_PAGESIZE), T.pageSize);
   u64 roSize = alignUp(roBytes(o), page);
+  u64 textSize = alignUp(o.text.n, page);
+  u64 rwSize = alignUp(alignUp(o.data.n, 16) + o.bss, page);
+#if defined(__APPLE__) && defined(__aarch64__)
+  // Apple Silicon enforces W^X via MAP_JIT (text) + separate normal mapping (ro/rw data)
+  size = textSize ? textSize : page;
+  void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
+  if (p == MAP_FAILED)
+    fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
+  base = (u8*)p;
+  dataSize = roSize + rwSize;
+  if (dataSize) {
+    void* dp = mmap(base + size, dataSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (dp == MAP_FAILED)
+      fatal("cannot map %llu bytes for JIT data", (unsigned long long)dataSize);
+    dataBase = (u8*)dp;
+  }
+  L.textVA = (u64)(uintptr_t)base;
+  L.roVA = dataBase ? (u64)(uintptr_t)dataBase : L.textVA + size;
+  L.relroVA = L.roVA + alignUp(o.rodata.n, 16);
+  L.dataVA = L.roVA + roSize;
+  L.bssVA = L.dataVA + alignUp(o.data.n, 16);
+  L.loadVA = L.roVA;
+  link(o, T, L);
+  if (debug || o.ehSyms >= 0)
+    buildElf(symfile, o, T, L, debug);
+  if (o.ehSyms >= 0) {
+    uintptr_t a = (uintptr_t)symfile.p;
+    memcpy(&o.relro[(u32)o.ehSyms], &a, sizeof a);
+  }
+  pthread_jit_write_protect_np(0);
+  if (o.text.n)
+    memcpy(base, o.text.p, o.text.n);
+  if (o.text.n)
+    flushCode(base, o.text.n);
+  pthread_jit_write_protect_np(1);
+  if (o.rodata.n)
+    memcpy(dataBase, o.rodata.p, o.rodata.n);
+  if (o.relro.n)
+    memcpy(dataBase + (L.relroVA - L.roVA), o.relro.p, o.relro.n);
+  if (o.data.n)
+    memcpy(dataBase + (L.dataVA - L.roVA), o.data.p, o.data.n);
+  if (roSize && mprotect(dataBase, roSize, PROT_READ))
+    fatal("cannot protect JIT rodata");
+#else
   // writable and zeroed data stay read-write, the mapping is zeroed
-  size = alignUp(o.text.n, page) + roSize + alignUp(alignUp(o.data.n, 16) + o.bss, page);
+  size = textSize + roSize + rwSize;
   if (!size)
     size = page;
   void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -120,12 +172,12 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
     memcpy(base + (L.relroVA - L.textVA), o.relro.p, o.relro.n);
   if (o.data.n)
     memcpy(base + (L.dataVA - L.textVA), o.data.p, o.data.n);
-  u64 textSize = L.roVA - L.textVA;
   if (o.text.n)
     flushCode(base, o.text.n);
   if ((textSize && mprotect(base, textSize, PROT_READ | PROT_EXEC)) ||
       (roSize && mprotect(base + textSize, roSize, PROT_READ)))
     fatal("cannot protect JIT code");
+#endif
   if (!debug)
     return;
   jit_code_entry* e = new jit_code_entry{__jit_debug_descriptor.first_entry, nullptr,
@@ -149,6 +201,8 @@ JitImage::~JitImage() {
     gdbNotify(e, JIT_UNREGISTER_FN);
     delete e;
   }
+  if (dataBase)
+    munmap(dataBase, dataSize);
   if (base)
     munmap(base, size);
 }

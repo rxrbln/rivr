@@ -275,8 +275,11 @@ static const struct {
 static u32 E(u32 r) { return r == XZR ? 31 : r & 31; }
 static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ || op == STPQ || op == STRHF; }
 
-ARM::ARM() {
-  name = "arm64";
+ARM::ARM(bool macos) {
+  name = macos ? "arm64-macos" : "arm64";
+  macho = macos;
+  if (macos)
+    symPrefix = "_";
   dwarfSP = 31;
   dwarfRA = 30;
   elfMachine = 183;  // EM_AARCH64
@@ -308,10 +311,10 @@ ARM::ARM() {
   elfAbs32 = 258;          // R_AARCH64_ABS32
   elfAbsWord = 257;        // R_AARCH64_ABS64
   elfRelative = 1027;      // R_AARCH64_RELATIVE
-  pageSize = 0x10000;
+  pageSize = macos ? 0x4000 : 0x10000;
   prefetchAhead = 256;
   prefetchLine = 64;
-  baseAddr = 0x400000;
+  baseAddr = macos ? 0x100000000ull : 0x400000ull;
   static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
                               19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
   for (u32 r : order) {
@@ -395,7 +398,7 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case SVC:
     for (u32 k = 0; k < m.aux; k++)
       uses.push(X0 + k);
-    uses.push(X8);
+    uses.push(macho ? X16 : X8);
     defs.push(X0);
     break;
   case P_RET:
@@ -918,7 +921,8 @@ static bool fits26(i64 d) { return d >= -(1 << 27) && d < (1 << 27); }
 
 namespace {
 struct A64Emitter : Emitter {
-  A64Emitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+  bool macos;
+  A64Emitter(MFunc& fn, Obj& ob, bool m) : Emitter(fn, ob), macos(m) {}
   // loops start a 32-byte fetch block
   u32 loopAlign() override { return 32; }
   u32 loopPad() override { return 28; }
@@ -1491,7 +1495,13 @@ struct A64Emitter : Emitter {
       b32(0x14000000 | (u32)(((d - 4) >> 2) & 0x3ffffff));
       break;
     }
-    case SVC: b32(0xD4000001); break;
+    case SVC:
+      if (macos) {
+        b32(0xD4001001);  // svc #0x80
+        b32(0xDA803400);  // cneg x0, x0, hs (carry set -> -errno)
+      } else
+        b32(0xD4000001);
+      break;
     case P_MV: b32(0xAA0003E0 | E(m.r[1]) << 16 | E(m.r[0])); break;
     case P_CALLR: b32(0xD63F0000 | E(m.r[0]) << 5); break;
     case P_LA:
@@ -1526,13 +1536,24 @@ struct A64Emitter : Emitter {
 }  // namespace
 
 void ARM::emit(MFunc& f, Obj& o) {
-  A64Emitter e(f, o);
+  A64Emitter e(f, o, macho);
   e.run();
 }
 
 void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  if (macho) {
+    // dyld enters LC_MAIN with x0 = argc, x1 = argv and 16-byte aligned sp
+    o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, mainIdx, 0});
+    put32(o.text, 0x94000000);
+    if (!mainRet)
+      put32(o.text, 0xD2800000);               // movz x0, 0
+    put32(o.text, 0xD2800000 | 1 << 5 | X16);  // movz x16, SYS_exit
+    put32(o.text, 0xD4001001);                 // svc #0x80
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   if (args) {
     put32(o.text, 0xF94003E0);  // ldr x0, [sp]: argc
     put32(o.text, 0x910023E1);  // add x1, sp, 8: argv
@@ -1597,7 +1618,8 @@ u8 ARM::symKind(u16 op) {
 
 }  // namespace arm
 
-Target* targetARM64() { return new arm::ARM(); }
+Target* targetARM64() { return new arm::ARM(false); }
+Target* targetARM64MacOS() { return new arm::ARM(true); }
 
 void arm::ARM::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   // R_AARCH64_CALL26, JUMP26

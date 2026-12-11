@@ -48,3 +48,9 @@ bool writeElfObject(const char* path, Obj& o, Target& T, bool debug);
 // a shared object of position-independent code (Target::elfRelative), DT_SONAME soname if not null
 void buildElfShared(Vec<u8>& img, Obj& o, Target& T, const char* soname, bool debug);
 bool writeElfShared(const char* path, Obj& o, Target& T, const char* soname, bool debug);
+
+// Mach-O 64-bit output for macOS (arm64-macos): PIE executable with ad-hoc
+// code signature, relocatable object, and shared library (.dylib)
+bool writeMachoExec(const char* path, Obj& o, Target& T, u64 base, bool debug);
+bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug);
+bool writeMachoShared(const char* path, Obj& o, Target& T, const char* soname, bool debug);

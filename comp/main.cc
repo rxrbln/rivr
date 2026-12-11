@@ -48,12 +48,11 @@ static void usage() {
           "  --dump-ir     print SSA IR\n"
           "  --verify-ir   verify SSA IR invariants between passes\n"
           "  --dump-mir    print machine IR before register allocation\n"
-          "  --target T    target architecture: rv64, arm64, x86-64, i386, ppc64, ppc64be, ppc,\n"
-          "                ia64, arm, alpha, mips, mipsel (o32), mips64, mips64el (n64),\n"
-          "                sparc, sparc64, m68k, hppa, hppa64 (PA 2.0 wide mode,\n"
-          "                untested), sh4, i860, avr (ATmega2560,\n"
-          "                freestanding), bfin (ADSP-BF5xx)\n"
-          "                (default: this host, else rv64)\n"
+          "  --target T    target architecture: rv64, arm64, arm64-macos, x86-64, i386, ppc64,\n"
+          "                ppc64be, ppc, ia64, arm, alpha, mips, mipsel (o32), mips64,\n"
+          "                mips64el (n64), sparc, sparc64, m68k, hppa, hppa64 (PA 2.0 wide\n"
+          "                mode, untested), sh4, i860, avr (ATmega2560, freestanding),\n"
+          "                bfin (ADSP-BF5xx) (default: this host, else rv64)\n"
           "  --image-base A  load address of the executable image\n"
           "  --host-target print the target of this host for --jit\n"
           "  --cpu NAME+EXT-EXT...  a CPU model and optional ISA extensions (NAME\n"
@@ -392,15 +391,20 @@ int main(int argc, char** argv) {
         in.remove_prefix(sl + 1);
       if (in.size() > 3 && in.substr(in.size() - 3) == ".rv")
         in.remove_suffix(3);
-      path = std::string(in) + (shared ? ".so" : ".o");
+      path = std::string(in) + (shared ? (T->macho ? ".dylib" : ".so") : ".o");
     }
     std::string so = soname ? soname : path.substr(path.rfind('/') + 1);
-    if (!(shared ? writeElfShared(path.c_str(), o, *T, so.c_str(), opt.debug) : writeElfObject(path.c_str(), o, *T, opt.debug)))
+    bool ok = T->macho ? (shared ? writeMachoShared(path.c_str(), o, *T, so.c_str(), opt.debug)
+                                 : writeMachoObject(path.c_str(), o, *T, opt.debug))
+                       : (shared ? writeElfShared(path.c_str(), o, *T, so.c_str(), opt.debug)
+                                 : writeElfObject(path.c_str(), o, *T, opt.debug));
+    if (!ok)
       fatal("cannot write '%s'", path.c_str());
   } else if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
     if (!out)
       out = "a.out";
-    if (!writeElfExec(out, o, *T, base, opt.debug))
+    bool ok = T->macho ? writeMachoExec(out, o, *T, base, opt.debug) : writeElfExec(out, o, *T, base, opt.debug);
+    if (!ok)
       fatal("cannot write '%s'", out);
   }
   return done(0);

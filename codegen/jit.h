@@ -12,6 +12,8 @@ const char* hostTarget();
 struct JitImage {
   u8* base = nullptr;
   u64 size = 0;
+  u8* dataBase = nullptr;
+  u64 dataSize = 0;
   Layout L;
   Vec<u8> symfile;        // as an ELF file: for gdb, the symbols of the frame table
   void* entry = nullptr;  // gdb's jit_code_entry

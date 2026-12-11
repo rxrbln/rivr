@@ -7,9 +7,6 @@ import sys;
 import std.io;
 import std.string;
 
-const i64 AT_FDCWD = -100;
-const i64 AT_SYMLINK_NOFOLLOW = 0x100;
-const i64 AT_REMOVEDIR = 0x200;
 const i64 STATX_BASIC_STATS = 0x7ff;
 
 pub const u32 S_IFMT = 0xf000;

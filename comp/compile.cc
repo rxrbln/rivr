@@ -8,6 +8,9 @@
 #include "codegen/cpu.h"
 #include "codegen/dwarf.h"
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 static char* dupStr(const char* p, size_t n) {
   char* s = (char*)malloc(n + 1);
@@ -59,6 +62,25 @@ static void parseSource(Module& m, const char* name, const char* text, u32 len, 
 static std::string defaultLibDir() {
   auto hasStd = [](const std::string& d) { return access((d + "/std.rv").c_str(), R_OK) == 0; };
   std::string exe(256, '\0');
+#ifdef __APPLE__
+  uint32_t sz = (uint32_t)exe.size();
+  if (_NSGetExecutablePath(exe.data(), &sz) != 0) {
+    exe.resize(sz);
+    if (_NSGetExecutablePath(exe.data(), &sz) != 0)
+      exe.clear();
+  }
+  if (!exe.empty()) {
+    exe.resize(strlen(exe.c_str()));
+    size_t s = exe.rfind('/');
+    if (s != std::string::npos) {
+      std::string dir = exe.substr(0, s);
+      if (hasStd(dir + "/../lib"))
+        return dir + "/../lib";
+      if (hasStd(dir + "/lib"))
+        return dir + "/lib";
+    }
+  }
+#else
   for (;;) {
     ssize_t n = readlink("/proc/self/exe", exe.data(), exe.size());
     if (n < 0)
@@ -77,6 +99,7 @@ static std::string defaultLibDir() {
     }
     exe.resize(exe.size() * 2);
   }
+#endif
   return hasStd("lib") ? "lib" : "";
 }
 static Vec<u8> loadedPath;  // by the interned real path
