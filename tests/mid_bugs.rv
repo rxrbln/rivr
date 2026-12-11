@@ -6,6 +6,8 @@
 // - scaled-index wraparound in mayAlias (k * stride mod 2^W == 0)
 // - LFTR wrapped product x * step must not be assumed divisible by step
 // - SLP mayAlias must check same-base offsets before TBAA
+// - volatile store to private slot/global must invalidate available loads/stores
+// - narrowCompares range32 must not truncate 0x100000000 to 0
 
 fn i64 div64(i32 a, i32 b) {
     (a as i64) / (b as i64)
@@ -81,6 +83,21 @@ fn pair(*f64 dst, *f64 src, u64 bits) {
     dst[1] = b + 2.0;
 }
 
+i64 volGlob;
+
+fn i64 volStoreFwd(i64 a, i64 b) {
+    i64 x = a;
+    *(&x as *volatile i64) = b;
+    volGlob = a;
+    *(&volGlob as *volatile i64) = b;
+    x + volGlob
+}
+
+fn i64 cmpRange32(i32 x) {
+    u64 v = ((x as i64) + 0x80000000) as u64;
+    if (v < 0x100000000) 1 else 0
+}
+
 fn main() {
     i32 mn = -2147483647 - 1;
     i32 neg1 = -1;
@@ -116,4 +133,7 @@ fn main() {
     u64 bits = bitcast(30.0);
     pair(&dst[0], &src[0], bits);
     printf("%d %d\n", dst[0] as i64, dst[1] as i64);
+
+    printf("%d\n", volStoreFwd(1, 2));
+    printf("%d %d\n", cmpRange32(arr[0] as i32), cmpRange32((-arr[0]) as i32));
 }

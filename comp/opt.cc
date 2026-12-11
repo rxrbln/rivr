@@ -729,6 +729,95 @@ bool Opt::simplifyInst(Inst* i) {
             }
           }
       }
+      // (-x) & 2^k -> x << k (or x when k == 0) for 1-bit x
+      if (i->op == Op::And && i->ty == IT_W && isC(b) && a->op == Op::Neg && a->ty == IT_W && width(a->args[0]) <= 1) {
+        u64 wmask = M.wordBits >= 64 ? ~0ull : (1ull << M.wordBits) - 1;
+        u64 u = (u64)b->imm & wmask;
+        if (u && isPow2(u)) {
+          if (u == 1) {
+            replace(i, a->args[0]);
+            return true;
+          }
+          i->op = Op::Shl;
+          setArg(i, 0, a->args[0]);
+          setArg(i, 1, constBefore(i, log2u(u), IT_W));
+          changed = true;
+          return true;
+        }
+      }
+      // (x + y) - y -> x, (y + x) - y -> x
+      if (i->op == Op::Sub && i->ty == IT_W && a->op == Op::Add && a->ty == IT_W) {
+        if (a->args[1] == b) {
+          replace(i, a->args[0]);
+          return true;
+        }
+        if (a->args[0] == b) {
+          replace(i, a->args[1]);
+          return true;
+        }
+      }
+      // (x - y) + y -> x, x + (-y) -> x - y
+      if (i->op == Op::Add && i->ty == IT_W) {
+        if (a->op == Op::Sub && a->ty == IT_W && a->args[1] == b) {
+          replace(i, a->args[0]);
+          return true;
+        }
+        if (b->op == Op::Sub && b->ty == IT_W && b->args[1] == a) {
+          replace(i, b->args[0]);
+          return true;
+        }
+        if (b->op == Op::Neg && b->ty == IT_W) {
+          i->op = Op::Sub;
+          setArg(i, 1, b->args[0]);
+          changed = true;
+          return true;
+        }
+        if (a->op == Op::Neg && a->ty == IT_W) {
+          i->op = Op::Sub;
+          setArg(i, 0, b);
+          setArg(i, 1, a->args[0]);
+          changed = true;
+          return true;
+        }
+      }
+      // x * -1 -> -x
+      if (i->op == Op::Mul && i->ty == IT_W && isK(b, -1)) {
+        removeUser(b, i);
+        i->args.pop();
+        i->op = Op::Neg;
+        changed = true;
+        return true;
+      }
+      // (x << c1) << c2 -> x << (c1 + c2), likewise >>u and >>s
+      if (i->ty == IT_W && (i->op == Op::Shl || i->op == Op::ShrL || i->op == Op::ShrA) && isC(b) && a->op == i->op &&
+          a->ty == IT_W && isC(a->args[1]) && (u64)a->args[1]->imm < M.wordBits && (u64)b->imm < M.wordBits &&
+          (u64)a->args[1]->imm + (u64)b->imm < M.wordBits) {
+        setArg(i, 0, a->args[0]);
+        setArg(i, 1, constBefore(i, a->args[1]->imm + b->imm, IT_W));
+        changed = true;
+        return true;
+      }
+      // (x << c) >>u c -> ZExt/And, (x << c) >>s c -> SExt
+      if (i->ty == IT_W && (i->op == Op::ShrL || i->op == Op::ShrA) && isC(b) && a->op == Op::Shl && a->ty == IT_W &&
+          isC(a->args[1]) && a->args[1]->imm == b->imm && (u64)b->imm > 0 && (u64)b->imm < M.wordBits) {
+        u32 rem = M.wordBits - (u32)b->imm;
+        if (rem == 8 || rem == 16 || rem == 32) {
+          removeUser(b, i);
+          i->args.pop();
+          setArg(i, 0, a->args[0]);
+          i->op = i->op == Op::ShrL ? Op::ZExt : Op::SExt;
+          i->imm = rem;
+          changed = true;
+          return true;
+        }
+        if (i->op == Op::ShrL) {
+          i->op = Op::And;
+          setArg(i, 0, a->args[0]);
+          setArg(i, 1, constBefore(i, canonW((i64)((1ull << rem) - 1), M.wordBits), IT_W));
+          changed = true;
+          return true;
+        }
+      }
       // 0 - x becomes neg x
       if (i->op == Op::Sub && i->ty == IT_W && isK(a, 0)) {
         removeUser(a, i);
@@ -1854,6 +1943,13 @@ void Opt::collapsePhiBlocks() {
             ok = false;
             break;
           }
+          for (u32 j = 0; j < u->args.n; j++)
+            if (j != xs && u->args[j] == px) {
+              ok = false;
+              break;
+            }
+          if (!ok)
+            break;
         }
         if (!ok)
           break;
@@ -3084,7 +3180,7 @@ bool Opt::narrowCompares() {
       // range check (x + c) <u k or <=u k (or swapped) where x is 32-bit
       // extended and [lo, hi] fits in its 32-bit range: 32-bit compare matches
       auto range32 = [&](Inst* sum, Inst* kc, bool strict) {
-        if (sum->op != Op::Add || !isC(kc) || kc->imm < (strict ? 1 : 0))
+        if (sum->op != Op::Add || !isC(kc) || kc->imm < (strict ? 1 : 0) || (u64)kc->imm > 0xffffffffull)
           return false;
         Inst* x = isC(sum->args[1]) ? sum->args[0] : isC(sum->args[0]) ? sum->args[1]
                                                                        : nullptr;
@@ -3092,8 +3188,6 @@ bool Opt::narrowCompares() {
           return false;
         i64 c = (x == sum->args[0] ? sum->args[1] : sum->args[0])->imm;
         u64 span = (u64)(strict ? kc->imm - 1 : kc->imm);
-        if (span > 0xffffffffull)
-          return false;
         if (extendedFrom(x, 32, true) && c >= -0x7fffffffll && c <= 0x80000000ll && -c + (i64)span <= 0x7fffffffll)
           return true;
         u64 lo = 0ull - (u64)c;
@@ -3887,6 +3981,10 @@ void Opt::run() {
       fixpoint();
     }
     if (unswitchLoops()) {
+      irCleanup(f);
+      fixpoint();
+    }
+    if (hoistInvariants()) {
       irCleanup(f);
       fixpoint();
     }

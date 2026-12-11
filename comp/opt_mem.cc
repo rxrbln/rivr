@@ -133,10 +133,14 @@ void Opt::sroa() {
         u32 at = 0;
         while (w.u->bb->insts[at] != w.u)
           at++;
+        u8 ft = (a[k].u->op == Op::Store ? a[k].u->args[1] : a[k].u)->ty;
+        bool isF = isFloatTy(ft) && floatBits(ft) == fs * 8;
+        for (u32 j = k + 1; isF && j < a.n && a[j].off == lo; j++)
+          isF = (a[j].u->op == Op::Store ? a[j].u->args[1] : a[j].u)->ty == ft;
         Inst* st = insertAt(w.u->bb, at, Op::Store, IT_VOID, w.u->loc);
         st->size = (u8)fs;
         addArg(st, w.u->args[0]);
-        addArg(st, constBefore(st, canonW((i64)fv, M.wordBits), IT_W));
+        addArg(st, constBefore(st, isF ? (i64)fv : canonW((i64)fv, M.wordBits), isF ? ft : (u8)IT_W));
         made.push(Acc{st, lo});
       }
       kill(w.u);
@@ -832,10 +836,13 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
     if (isCall(i->op) || i->op == Op::Syscall || i->vol) {
       if (!av.n)
         continue;
+      bool vstore = i->vol && (i->op == Op::Store || i->op == Op::VStore);
       keep.clear();
       for (Inst* x : av) {
         Inst* o = addrObj(x->args[0]);
-        if (readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b)) || (i->vol && o && o->op == Op::Global && privateObject(o)))
+        bool priv = readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b)) ||
+                    (i->vol && o && o->op == Op::Global && privateObject(o));
+        if (priv && (!vstore || !mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b, i->tc, x->tc)))
           keep.push(x);
       }
       std::swap(av, keep);
@@ -1038,14 +1045,16 @@ bool Opt::loadPRE() {
       Inst* i = b->insts[k];
       if (i->dead)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->vol || i->op == Op::Store || i->op == Op::VStore)
+      if (isCall(i->op) || i->op == Op::Syscall || i->vol || i->op == Op::Store || i->op == Op::VStore ||
+          i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU)
         break;
-      if (i->op != Op::Load || (!isFloatTy(i->ty) && (i->ty != IT_W || i->size * 8u < M.wordBits)))
+      if (i->op != Op::Load || (!isFloatTy(i->ty) && i->ty != IT_W))
         continue;
       // one address on every edge: from a block strictly dominating b
       Inst* ad = i->args[0];
       if (!isC(ad) && (ad->bb == b || !dominates(ad->bb, b)))
         continue;
+      bool narrow = i->ty == IT_W && i->size * 8u < M.wordBits;
       vals.clear();
       u32 miss = ~0u;
       for (Block* p : b->preds) {
@@ -1056,12 +1065,12 @@ bool Opt::loadPRE() {
           if (a->op == Op::Store ? forwards(i, a) && a->args[1]->ty == i->ty
                                  : a->op == Op::Load && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
                                        a->imm == i->imm && a->args[0] == i->args[0]) {
-            v = a->op == Op::Store ? a->args[1] : a;
+            v = a;
             break;
           }
         }
         if (!v) {
-          if (miss != ~0u || p->succs.n != 1 || !(isC(i->args[0]) || dominates(i->args[0]->bb, p)))
+          if (miss != ~0u || p->succs.n != 1 || !(isC(ad) || dominates(ad->bb, p)))
             break;
           miss = vals.n;
         }
@@ -1077,8 +1086,23 @@ bool Opt::loadPRE() {
         l->tc = i->tc;
         l->aux = i->aux;
         l->imm = i->imm;
-        addArg(l, i->args[0]);
+        addArg(l, isC(ad) && !dominates(ad->bb, p) ? constBefore(l, ad->imm, ad->ty) : ad);
         vals[miss] = l;
+      }
+      for (u32 m = 0; m < vals.n; m++) {
+        Inst* a = vals[m];
+        if (a->op != Op::Store)
+          continue;
+        Inst* sv = a->args[1];
+        if (narrow) {
+          Block* p = b->preds[m];
+          Inst* ext = insertAt(p, p->insts.n - 1, i->sign ? Op::SExt : Op::ZExt, IT_W, i->loc);
+          ext->imm = i->size * 8;
+          addArg(ext, sv);
+          vals[m] = ext;
+        } else {
+          vals[m] = sv;
+        }
       }
       Inst* q = insertAt(b, 0, Op::Phi, i->ty, i->loc);
       k++;
@@ -1564,9 +1588,9 @@ u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
     if (o + s->size > hi)
       hi = o + s->size;
   }
-  if (hi - lo > 4096)
+  if ((u64)hi - (u64)lo > 4096)
     return j;
-  bytes.resize((u32)(hi - lo));
+  bytes.resize((u32)((u64)hi - (u64)lo));
   bytes.fill(-1);
   for (Inst* s : run) {
     addrBase(s->args[0], o);
