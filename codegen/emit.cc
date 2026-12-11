@@ -1065,6 +1065,8 @@ Target* targetByName(const std::string& name) {
     return targetARM64MacOS();
   if (name == "x86-64")
     return targetX86_64();
+  if (name == "x86-64-macos")
+    return targetX86_64MacOS();
   if (name == "i386")
     return targetI386();
   if (name == "ppc64")

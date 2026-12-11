@@ -5,6 +5,7 @@
 #include "codegen/link.h"
 #include "codegen/arm/arm.h"
 #include "codegen/dwarf.h"
+#include "codegen/x86/x86.h"
 #include <algorithm>
 #include <sys/stat.h>
 #include <vector>
@@ -13,6 +14,8 @@ namespace {
 
 enum {
   MH_MAGIC_64 = 0xfeedfacfu,
+  CPU_TYPE_X86_64 = 0x01000007u,
+  CPU_SUBTYPE_X86_64_ALL = 3u,
   CPU_TYPE_ARM64 = 0x0100000cu,
   CPU_SUBTYPE_ARM64_ALL = 0u,
   MH_OBJECT = 1u,
@@ -35,6 +38,7 @@ enum {
   LC_UUID = 0x1bu,
   LC_CODE_SIGNATURE = 0x1du,
   LC_BUILD_VERSION = 0x32u,
+  LC_DYLD_INFO_ONLY = 0x80000022u,
   LC_MAIN = 0x80000028u,
   LC_DYLD_EXPORTS_TRIE = 0x80000033u,
   LC_DYLD_CHAINED_FIXUPS = 0x80000034u,
@@ -68,6 +72,9 @@ enum {
   ARM64_RELOC_PAGE21 = 3u,
   ARM64_RELOC_PAGEOFF12 = 4u,
   ARM64_RELOC_ADDEND = 10u,
+  X86_64_RELOC_UNSIGNED = 0u,
+  X86_64_RELOC_SIGNED = 1u,
+  X86_64_RELOC_BRANCH = 2u,
 };
 
 // Self-contained SHA-256 (FIPS 180-4) for ad-hoc LC_CODE_SIGNATURE and LC_UUID
@@ -292,13 +299,34 @@ void putSegment(Vec<u8>& b, const char* name, u64 vmaddr, u64 vmsize, u64 fileof
   }
 }
 
-void putBuildVersion(Vec<u8>& b) {
+void putBuildVersion(Vec<u8>& b, u32 ver) {
   put32le(b, LC_BUILD_VERSION);
   put32le(b, 24);
-  put32le(b, 1);           // PLATFORM_MACOS
-  put32le(b, 0x000e0000);  // minos 14.0.0
-  put32le(b, 0x000e0000);  // sdk 14.0.0
-  put32le(b, 0);           // ntools
+  put32le(b, 1);    // PLATFORM_MACOS
+  put32le(b, ver);  // minos
+  put32le(b, ver);  // sdk
+  put32le(b, 0);    // ntools
+}
+
+// Rebase opcodes for LC_DYLD_INFO_ONLY (compatible with macOS 10.14+ x86-64 dyld)
+void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 dataSegIdx) {
+  if (!o.dataRelocs.n)
+    return;
+  std::vector<u64> offs;
+  for (const DataReloc& r : o.dataRelocs) {
+    u64 secVA = r.sect == Global::RELRO ? L.relroVA : L.dataVA;
+    offs.push_back(secVA - L.relroVA + r.off);
+  }
+  std::sort(offs.begin(), offs.end());
+  out.push((u8)0x11);  // REBASE_OPCODE_SET_TYPE_IMM | REBASE_TYPE_POINTER
+  for (u64 off : offs) {
+    out.push((u8)(0x20 | (dataSegIdx & 0xf)));  // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
+    putUleb(out, off);
+    out.push((u8)0x51);  // REBASE_OPCODE_DO_REBASE_IMM_TIMES | 1
+  }
+  out.push((u8)0x00);  // REBASE_OPCODE_DONE
+  while (out.n % 8)
+    out.push((u8)0);
 }
 
 void putDylibCmd(Vec<u8>& b, u32 cmd, const char* name, u32 curVer, u32 compatVer) {
@@ -557,7 +585,8 @@ const char* baseName(const char* path) {
 
 // Shared builder for MH_EXECUTE (isExec = true) and MH_DYLIB (isExec = false)
 bool writeMachoImage(const char* path, Obj& o, Target& T, u64 base, bool isExec, const char* soname, bool debug) {
-  const u64 page = T.pageSize;  // 0x4000
+  const bool x64 = T.elfMachine == 62;
+  const u64 page = T.pageSize;  // 0x4000 (arm64) or 0x1000 (x86-64)
   const char* ident = baseName(path);
   bool hasData = o.relro.n || o.data.n || o.bss;
   bool hasRo = o.rodata.n != 0;
@@ -587,9 +616,11 @@ bool writeMachoImage(const char* path, Obj& o, Target& T, u64 base, bool isExec,
   cmdsSize += 72;  // __LINKEDIT
   segCount++;
 
-  // LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, LC_SYMTAB, LC_DYSYMTAB, LC_UUID, LC_BUILD_VERSION, LC_CODE_SIGNATURE
-  ncmds += 7;
-  cmdsSize += 16 + 16 + 24 + 80 + 24 + 24 + 16;
+  // arm64: LC_DYLD_CHAINED_FIXUPS + LC_DYLD_EXPORTS_TRIE (2 cmds, 32 B)
+  // x86-64: LC_DYLD_INFO_ONLY (1 cmd, 48 B, works on macOS 10.14+)
+  // plus LC_SYMTAB, LC_DYSYMTAB, LC_UUID, LC_BUILD_VERSION, LC_CODE_SIGNATURE
+  ncmds += x64 ? 6 : 7;
+  cmdsSize += (x64 ? 48 : 32) + 24 + 80 + 24 + 24 + 16;
   // LC_LOAD_DYLIB (/usr/lib/libSystem.B.dylib)
   const char* libSys = "/usr/lib/libSystem.B.dylib";
   u32 libSysSz = (u32)alignUp(24 + strlen(libSys) + 1, 8);
@@ -667,7 +698,10 @@ bool writeMachoImage(const char* path, Obj& o, Target& T, u64 base, bool isExec,
 
   // Build __LINKEDIT blobs
   Vec<u8> fixups, exports;
-  buildChainedFixups(fixups, dataBuf, o, L, base, segCount, dataSegIdx);
+  if (x64)
+    buildRebaseOps(fixups, o, L, dataSegIdx);
+  else
+    buildChainedFixups(fixups, dataBuf, o, L, base, segCount, dataSegIdx);
 
   std::vector<ExportSym> expSyms;
   if (!isExec) {
@@ -734,8 +768,8 @@ bool writeMachoImage(const char* path, Obj& o, Target& T, u64 base, bool isExec,
   Vec<u8> img;
   // mach_header_64
   put32le(img, MH_MAGIC_64);
-  put32le(img, CPU_TYPE_ARM64);
-  put32le(img, CPU_SUBTYPE_ARM64_ALL);
+  put32le(img, x64 ? CPU_TYPE_X86_64 : CPU_TYPE_ARM64);
+  put32le(img, x64 ? CPU_SUBTYPE_X86_64_ALL : CPU_SUBTYPE_ARM64_ALL);
   put32le(img, isExec ? MH_EXECUTE : MH_DYLIB);
   put32le(img, ncmds);
   put32le(img, cmdsSize);
@@ -769,17 +803,33 @@ bool writeMachoImage(const char* path, Obj& o, Target& T, u64 base, bool isExec,
   if (!isExec)
     putDylibCmd(img, LC_ID_DYLIB, soname, 0x00010000, 0x00010000);
 
-  // LC_DYLD_CHAINED_FIXUPS
-  put32le(img, LC_DYLD_CHAINED_FIXUPS);
-  put32le(img, 16);
-  put32le(img, fixupsOff);
-  put32le(img, fixups.n);
+  if (x64) {
+    // LC_DYLD_INFO_ONLY
+    put32le(img, LC_DYLD_INFO_ONLY);
+    put32le(img, 48);
+    put32le(img, fixups.n ? fixupsOff : 0);
+    put32le(img, fixups.n);
+    put32le(img, 0);
+    put32le(img, 0);  // bind
+    put32le(img, 0);
+    put32le(img, 0);  // weak_bind
+    put32le(img, 0);
+    put32le(img, 0);  // lazy_bind
+    put32le(img, exportsOff);
+    put32le(img, exports.n);
+  } else {
+    // LC_DYLD_CHAINED_FIXUPS
+    put32le(img, LC_DYLD_CHAINED_FIXUPS);
+    put32le(img, 16);
+    put32le(img, fixupsOff);
+    put32le(img, fixups.n);
 
-  // LC_DYLD_EXPORTS_TRIE
-  put32le(img, LC_DYLD_EXPORTS_TRIE);
-  put32le(img, 16);
-  put32le(img, exportsOff);
-  put32le(img, exports.n);
+    // LC_DYLD_EXPORTS_TRIE
+    put32le(img, LC_DYLD_EXPORTS_TRIE);
+    put32le(img, 16);
+    put32le(img, exportsOff);
+    put32le(img, exports.n);
+  }
 
   // LC_SYMTAB
   put32le(img, LC_SYMTAB);
@@ -818,7 +868,7 @@ bool writeMachoImage(const char* path, Obj& o, Target& T, u64 base, bool isExec,
   appendBytes(img, uuid, 16);
 
   // LC_BUILD_VERSION
-  putBuildVersion(img);
+  putBuildVersion(img, x64 ? 0x000a0e00u : 0x000e0000u);
 
   if (isExec) {
     // LC_MAIN
@@ -885,6 +935,7 @@ bool writeMachoShared(const char* path, Obj& o, Target& T, const char* soname, b
 }
 
 bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug) {
+  const bool x64 = T.elfMachine == 62;
   bool hasRo = o.rodata.n != 0;
   bool hasData = o.relro.n || o.data.n;
   bool hasBss = o.bss != 0;
@@ -992,7 +1043,12 @@ bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug) {
   Vec<MRel> dbgRels[DS_COUNT];
   for (const Reloc& r : o.relocs) {
     u32 s = symIdx(r.skind, r.sym);
-    if (r.kind == arm::REL_CALL26 || r.kind == arm::REL_JUMP26) {
+    if (x64) {
+      i64 add = r.addend + 4;
+      setN(&o.text[r.off], (u64)(u32)add, 4, false);
+      u32 rtype = r.kind == x86::REL_CALL32 ? X86_64_RELOC_BRANCH : X86_64_RELOC_SIGNED;
+      textRels.push(mkRel(r.off, s, 1, 2, 1, rtype));
+    } else if (r.kind == arm::REL_CALL26 || r.kind == arm::REL_JUMP26) {
       textRels.push(mkRel(r.off, s, 1, 2, 1, ARM64_RELOC_BRANCH26));
     } else {
       if (r.addend)
@@ -1063,8 +1119,8 @@ bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug) {
 
   Vec<u8> img;
   put32le(img, MH_MAGIC_64);
-  put32le(img, CPU_TYPE_ARM64);
-  put32le(img, CPU_SUBTYPE_ARM64_ALL);
+  put32le(img, x64 ? CPU_TYPE_X86_64 : CPU_TYPE_ARM64);
+  put32le(img, x64 ? CPU_SUBTYPE_X86_64_ALL : CPU_SUBTYPE_ARM64_ALL);
   put32le(img, MH_OBJECT);
   put32le(img, 4);
   put32le(img, cmdsSize);
@@ -1085,7 +1141,7 @@ bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug) {
       secs.push(MachSec{dwarfSectNames[k], "__DWARF", dbgVA[k], dsecs[k].data.n, dbgOff[k], 0, dbgRelOff[k], dbgRels[k].n, S_ATTR_DEBUG});
   putSegment(img, "", 0, segVmSize, fileBase, segFileSize, 7, 7, secs);
 
-  putBuildVersion(img);
+  putBuildVersion(img, x64 ? 0x000a0e00u : 0x000e0000u);
 
   put32le(img, LC_SYMTAB);
   put32le(img, 24);

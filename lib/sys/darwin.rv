@@ -1,0 +1,101 @@
+// rivr - macOS (Darwin/XNU) arm64 BSD system call numbers and flags
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub const i64 NR_EXIT = 1;
+pub const i64 NR_READ = 3;
+pub const i64 NR_WRITE = 4;
+pub const i64 NR_CLOSE = 6;
+pub const i64 NR_WAIT4 = 7;
+pub const i64 NR_CHDIR = 12;
+pub const i64 NR_GETPID = 20;
+pub const i64 NR_RECVFROM = 29;
+pub const i64 NR_GETSOCKNAME = 32;
+pub const i64 NR_SYNC = 36;
+pub const i64 NR_KILL = 37;
+pub const i64 NR_RT_SIGACTION = 46;
+pub const i64 NR_IOCTL = 54;
+pub const i64 NR_EXECVE = 59;
+pub const i64 NR_UMASK = 60;
+pub const i64 NR_CHROOT = 61;
+pub const i64 NR_MUNMAP = 73;
+pub const i64 NR_MPROTECT = 74;
+pub const i64 NR_DUP3 = 90;
+pub const i64 NR_FCNTL = 92;
+pub const i64 NR_SETPRIORITY = 96;
+pub const i64 NR_SOCKET = 97;
+pub const i64 NR_CONNECT = 98;
+pub const i64 NR_BIND = 104;
+pub const i64 NR_SETSOCKOPT = 105;
+pub const i64 NR_LISTEN = 106;
+pub const i64 NR_SENDTO = 133;
+pub const i64 NR_SHUTDOWN = 134;
+pub const i64 NR_MMAP = 197;
+pub const i64 NR_LSEEK = 199;
+pub const i64 NR_TRUNCATE = 200;
+pub const i64 NR_FTRUNCATE = 201;
+pub const i64 NR_OPENAT = 463;
+pub const i64 NR_RENAMEAT2 = 465;
+pub const i64 NR_FCHMODAT = 467;
+pub const i64 NR_FCHOWNAT = 468;
+pub const i64 NR_LINKAT = 471;
+pub const i64 NR_UNLINKAT = 472;
+pub const i64 NR_READLINKAT = 473;
+pub const i64 NR_SYMLINKAT = 474;
+pub const i64 NR_MKDIRAT = 475;
+// BSD / Linux-only placeholders so all std.* modules type-check on macOS
+pub const i64 NR_CLONE = 2;
+pub const i64 NR_MKNODAT = 14;
+pub const i64 NR_ACCEPT4 = 30;
+pub const i64 NR_PIPE2 = 42;
+pub const i64 NR_SWAPON = 85;
+pub const i64 NR_UMOUNT2 = 159;
+pub const i64 NR_MOUNT = 167;
+pub const i64 NR_STATFS = 345;
+pub const i64 NR_GETCWD = -1;
+pub const i64 NR_GETDENTS64 = -1;
+pub const i64 NR_PPOLL = -1;
+pub const i64 NR_UTIMENSAT = -1;
+pub const i64 NR_NANOSLEEP = -1;
+pub const i64 NR_CLOCK_SETTIME = -1;
+pub const i64 NR_CLOCK_GETTIME = -1;
+pub const i64 NR_UNAME = -1;
+pub const i64 NR_SETHOSTNAME = -1;
+pub const i64 NR_PIVOT_ROOT = -1;
+pub const i64 NR_SWAPOFF = -1;
+pub const i64 NR_STATX = -1;
+pub const i64 NR_IO_URING_SETUP = -1;
+pub const i64 NR_IO_URING_ENTER = -1;
+pub const i64 NR_IO_URING_REGISTER = -1;
+
+pub const i64 O_RDONLY = 0;
+pub const i64 O_WRONLY = 1;
+pub const i64 O_RDWR = 2;
+pub const i64 O_NONBLOCK = 0x4;
+pub const i64 O_APPEND = 0x8;
+pub const i64 O_CREAT = 0x200;
+pub const i64 O_TRUNC = 0x400;
+pub const i64 O_EXCL = 0x800;
+
+pub const i64 AT_FDCWD = -2;
+pub const i64 AT_SYMLINK_NOFOLLOW = 0x20;
+pub const i64 AT_REMOVEDIR = 0x80;
+
+pub const i64 MAP_SHARED = 0x01;
+pub const i64 MAP_PRIVATE = 0x02;
+pub const i64 MAP_ANONYMOUS = 0x1000;
+
+pub const i64 SIGUSR1 = 30;
+pub const i64 SIGUSR2 = 31;
+pub const i64 SIGCHLD = 20;
+pub const i64 SIGWINCH = 28;
+pub const i64 SA_RESTART = 0x2;
+pub const i64 SIGSET_SIZE = 4;
+
+pub const i64 SOCK_STREAM = 1;
+pub const i64 SOCK_DGRAM = 2;
+pub const i64 SOL_SOCKET = 0xffff;
+pub const i64 SO_REUSEADDR = 0x4;
+pub const i64 SO_BROADCAST = 0x20;
+
+pub const usize RA_FLAGS = 0;

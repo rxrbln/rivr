@@ -16,7 +16,9 @@
 #endif
 
 const char* hostTarget() {
-#if defined(__x86_64__)
+#if defined(__x86_64__) && defined(__APPLE__)
+  return "x86-64-macos";
+#elif defined(__x86_64__)
   return "x86-64";
 #elif defined(__aarch64__) && defined(__APPLE__)
   return "arm64-macos";

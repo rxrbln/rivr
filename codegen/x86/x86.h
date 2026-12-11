@@ -542,7 +542,7 @@ inline MInst mP(u16 op) {
 struct X86 : Target {
   u32 immCost(::Op op, i64 v) const override { return v >= INT32_MIN && v <= INT32_MAX ? 0 : 1; }
   bool m32 = false;  // i386: 32-bit mode, x87 floats (i386.cc, x87.cc)
-  explicit X86(bool i386 = false);
+  explicit X86(bool i386 = false, bool macos = false);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;

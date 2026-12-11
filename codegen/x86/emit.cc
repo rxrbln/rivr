@@ -325,14 +325,17 @@ static const char* regNames32[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "es
 static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
-X86::X86(bool i386) {
+X86::X86(bool i386, bool macos) {
   prefetchAhead = 256;
   prefetchLine = 64;
   if (i386) {
     init32();
     return;
   }
-  name = "x86-64";
+  name = macos ? "x86-64-macos" : "x86-64";
+  macho = macos;
+  if (macos)
+    symPrefix = "_";
   latFAdd = 4;
   latFMA = 5;
   dwarfSP = 7;
@@ -368,7 +371,7 @@ X86::X86(bool i386) {
   elfAbsWord = 1;   // R_X86_64_64
   elfRelative = 8;  // R_X86_64_RELATIVE
   pageSize = 4096;
-  baseAddr = 0x400000;
+  baseAddr = macos ? 0x100000000ull : 0x400000ull;
   static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
   for (u32 r : order) {
     ri.order[RC_INT].push(r);
@@ -1585,9 +1588,9 @@ struct X64Emitter : Emitter {
   bool vexAll;
   // i386: no REX, absolute addresses (position independent: from the PC
   // base); ps: SSE without SSE2's packed doubles
-  bool m32, ps;
-  X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false)
-      : Emitter(fn, ob), vexAll(v), m32(i386), ps(p) {}
+  bool m32, ps, macos;
+  X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false, bool m = false)
+      : Emitter(fn, ob), vexAll(v), m32(i386), ps(p), macos(m) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == JCC; }
@@ -2718,8 +2721,21 @@ struct X64Emitter : Emitter {
       b8(0x0E);
       break;
     case SYSCALL:
-      b8(0x0F);
-      b8(0x05);
+      if (macos) {
+        // Darwin x86-64 BSD syscalls: class 0x2000000 | nr in eax, CF=1 -> -errno
+        b8(0x0D);
+        b32(0x02000000);  // or eax, 0x2000000
+        b8(0x0F);
+        b8(0x05);  // syscall
+        b8(0x73);
+        b8(0x03);  // jnc +3
+        b8(0x48);
+        b8(0xF7);
+        b8(0xD8);  // neg rax
+      } else {
+        b8(0x0F);
+        b8(0x05);
+      }
       break;
     case P_MV: rr(0, !m.aux, {0x8B}, r0, r1); break;
     case P_LA:
@@ -2751,7 +2767,7 @@ struct X64Emitter : Emitter {
 }  // namespace
 
 void X86::emit(MFunc& f, Obj& o) {
-  X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2));
+  X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2), macho);
   // the thunk of the PC base (the anchor of the code that precedes it in
   // the layout is the previous sizing round's, unchanged in the last one)
   bool base = false;
@@ -2775,6 +2791,26 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
   // argc at rsp (below 2^31, the 32-bit load extends it), argv above it
+  if (macho) {
+    // dyld enters LC_MAIN like a C function (rdi = argc, rsi = argv, rsp % 16 == 8)
+    put8(o.text, 0x55);  // push rbp (align rsp % 16 == 0 for call)
+    put8(o.text, 0xE8);
+    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
+    put32(o.text, 0);
+    if (mainRet) {
+      put8(o.text, 0x89);
+      put8(o.text, 0xC7);
+    } else {
+      put8(o.text, 0x31);
+      put8(o.text, 0xFF);
+    }
+    put8(o.text, 0xB8);
+    put32(o.text, 0x02000001u);  // mov eax, SYS_exit (BSD class 2 | 1)
+    put8(o.text, 0x0F);
+    put8(o.text, 0x05);
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   if (args) {
     put8(o.text, 0x8B);
     put8(o.text, 0x3C);
@@ -2856,7 +2892,8 @@ u8 X86::symKind(u16 op) {
 
 }  // namespace x86
 
-Target* targetX86_64() { return new x86::X86(); }
+Target* targetX86_64() { return new x86::X86(false, false); }
+Target* targetX86_64MacOS() { return new x86::X86(false, true); }
 
 // R_X86_64_PLT32 for calls, R_X86_64_PC32 for data and function addresses;
 // i386: R_386_32 for absolute addresses, R_386_PC32 for calls
