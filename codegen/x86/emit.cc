@@ -1434,6 +1434,26 @@ void X86::finalize(MFunc& f) {
   u32 W = m32 ? 4 : 8;
   if (ext & (EXT_MMX | EXT_3DNOW))
     placeEmms(f);
+  // sink vzeroupper to immediately before its call so call-split vector saves
+  // store the full ymm/zmm value before the upper lanes are cleared
+  if (ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512))
+    for (MBlock& b : f.blocks)
+      for (u32 i = 0; i < b.insts.n; i++) {
+        if ((b.insts[i].flags & MF_DBG) || b.insts[i].op != VZEROUPPER)
+          continue;
+        u32 j = i + 1;
+        while (j < b.insts.n && ((b.insts[j].flags & MF_DBG) ||
+                                 (b.insts[j].op != P_CALL && b.insts[j].op != P_CALLR && b.insts[j].op != P_TAIL &&
+                                  b.insts[j].op != P_RET)))
+          j++;
+        if (j < b.insts.n && (b.insts[j].op == P_CALL || b.insts[j].op == P_CALLR) && j > i + 1) {
+          MInst vz = b.insts[i];
+          for (u32 k = i; k + 1 < j; k++)
+            b.insts[k] = b.insts[k + 1];
+          b.insts[j - 1] = vz;
+          i = j;
+        }
+      }
   if (m32) {
     stackify(f);
     // the scratch registers and system call arguments are callee saved too

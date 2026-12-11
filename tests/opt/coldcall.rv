@@ -1,0 +1,98 @@
+// exit: 0
+// live-range splitting around occasional/cold calls: FP accumulators and loop
+// invariants stay in caller-saved registers through the hot loop and are only
+// saved/reloaded around the crossed call sites
+// ir-target: x86-64
+// asm: stf	rsp, xmm
+// asm: ldf	xmm
+// modes: base soft ext
+
+f64 g_sink;
+i64 g_hits;
+
+fn clobber_fp(isize i) {
+    f64 x = (i as f64) * 0.125 + 1.5;
+    f64 y = x * x - 3.25;
+    f64 z = y * 0.5 + x * 2.0;
+    g_sink += z;
+    g_hits += 1;
+}
+
+fn f64 clobber_fp2(f64 a, f64 b) {
+    f64 t = a * 1.5 - b * 0.25 + 2.0;
+    g_sink += t;
+    g_hits += 1;
+    t * 0.5
+}
+
+pub fn f64 sum_loop(*f64 a, isize n, fn (isize) cb) {
+    f64 s = 0.0;
+    for (isize i = 0; i < n; i += 1) {
+        s = s + a[i] * 1.25;
+        if ((i & 63) == 63)
+            cb(i);
+    }
+    s
+}
+
+pub fn f64 dual_accum(*f64 a, isize n, f64 scale, fn f64(f64, f64) cb) {
+    f64 s0 = 0.0, s1 = 1.0;
+    for (isize i = 0; i < n; i += 1) {
+        f64 v = a[i] * scale;
+        s0 += v;
+        s1 += v * 0.5;
+        if (i & 63) == 63 {
+            f64 r = cb(v, scale);
+            s0 += r;
+        }
+    }
+    s0 + s1
+}
+
+pub fn f64 two_calls(*f64 a, isize n, fn (isize) cb1, fn (isize) cb2) {
+    f64 s = 0.0;
+    for (isize i = 0; i < n; i += 1) {
+        s += a[i];
+        if (i & 63) == 63 {
+            cb1(i);
+            cb2(i);
+        }
+    }
+    s
+}
+
+fn isize main() {
+    [256]f64 a;
+    for (isize i = 0; i < 256; i += 1)
+        a[i] = (i as f64) * 0.5;
+
+    // 1. single accumulator with cold call that clobbers XMM regs
+    f64 r1 = sum_loop(&a[0], 256, clobber_fp);
+    // sum(i = 0..255) i * 0.5 * 1.25 = 32640 * 0.625 = 20400.0
+    if (r1 != 20400.0 || g_hits != 4)
+        return 1;
+
+    // 2. two accumulators + loop-invariant scale across a call taking & returning f64
+    g_hits = 0;
+    f64 r2 = dual_accum(&a[0], 256, 2.0, clobber_fp2);
+    // expected: s0 = sum(i) + sum_{i in {63,127,191,255}} ((i * 1.5 - 0.5 + 2.0) * 0.5)
+    //           s1 = 1.0 + 0.5 * sum(i)
+    f64 exp2 = 1.0;
+    for (isize i = 0; i < 256; i += 1) {
+        f64 v = (i as f64) * 1.0;
+        exp2 += v + v * 0.5;
+        if ((i & 63) == 63)
+            exp2 += (v * 1.5 - 2.0 * 0.25 + 2.0) * 0.5;
+    }
+    if (r2 != exp2 || g_hits != 4)
+        return 2;
+
+    // 3. two consecutive cold calls in the same branch
+    g_hits = 0;
+    f64 r3 = two_calls(&a[0], 256, clobber_fp, clobber_fp);
+    // sum(i = 0..255) i * 0.5 = 16320.0
+    if (r3 != 16320.0 || g_hits != 8)
+        return 3;
+
+    0
+}

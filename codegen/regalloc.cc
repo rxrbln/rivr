@@ -522,13 +522,57 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
 
   Vec<u32> depth;
   loopDepth(f, depth);
+  // block execution frequencies from static branch weights (Opt::layout),
+  // falling back to 8^depth when edge weights are absent
+  Vec<double> bfreq;
+  bfreq.resize(nb);
+  bool hasWeight = false;
+  for (u32 b = 0; b < nb; b++)
+    hasWeight |= f.blocks[b].weight.n > 0;
+  if (hasWeight) {
+    bfreq.fill(0);
+    for (u32 b = 0; b < nb; b++) {
+      const MBlock& mb = f.blocks[b];
+      if (mb.weight.n == mb.succs.n && mb.weight.n) {
+        double s = 0;
+        for (double w : mb.weight)
+          s += w;
+        bfreq[b] = s;
+      }
+    }
+    for (u32 b = 0; b < nb; b++) {
+      const MBlock& mb = f.blocks[b];
+      if (mb.weight.n == mb.succs.n)
+        for (u32 k = 0; k < mb.succs.n; k++)
+          if (!f.blocks[mb.succs[k]].weight.n)
+            bfreq[mb.succs[k]] += mb.weight[k];
+    }
+    for (u32 b = 0; b < nb; b++)
+      if (bfreq[b] <= 0) {
+        double q = 1;
+        for (u32 d = 0; d < depth[b] && d < 8; d++)
+          q *= 8;
+        bfreq[b] = q;
+      }
+  } else {
+    for (u32 b = 0; b < nb; b++) {
+      double q = 1;
+      for (u32 d = 0; d < depth[b] && d < 8; d++)
+        q *= 8;
+      bfreq[b] = q;
+    }
+  }
 
   // live ranges by a backward walk of each block; spill weights; copy hints
   Vec<Ranges> live;
   live.resize(nv);
-  Vec<double> weight;
+  Vec<double> weight, useFreq, defFreq;
   weight.resize(nv);
   weight.fill(0);
+  useFreq.resize(nv);
+  useFreq.fill(0);
+  defFreq.resize(nv);
+  defFreq.fill(0);
   Vec<std::pair<u32, u32>> copies;  // vreg, partner (vreg or physical)
   Vec<u32> ndefs;
   Vec<MInst> rdef;  // a constant load defining the vreg
@@ -540,7 +584,12 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   rok.fill(0);
   pinned.resize(nv);
   pinned.fill(0);
-  Ranges fixed[NPHYS], calls;
+  struct CallSite {
+    u32 idx, pu, pd;
+    double freq;
+  };
+  Vec<CallSite> callSites;
+  Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
   auto alloc = [&](u32 r) {
     if (ri.allocatable.has(r))
       return true;
@@ -575,6 +624,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       fixEnd[r] = NONE;
     MBlock& mb = f.blocks[b];
     u32 real = first[b + 1] - first[b];
+    u32 csStart = callSites.n;
     for (u32 k = mb.insts.n; k-- > 0;) {
       MInst& m = mb.insts[k];
       if (m.flags & MF_DBG)
@@ -583,6 +633,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       uses.clear();
       defs.clear();
       instOperands(T, f, m, uses, defs, clob);
+      bool splitCall = clob && !m.pred && !m.nd;
+      if (splitCall)
+        callSites.push(CallSite{idx, pu, pd, bfreq[b]});
       u32 pv = T.earlyDef(m) ? pu : pd;
       u32 cd, cs;
       if (T.isCopy(m, cd, cs) && cd != cs) {
@@ -595,6 +648,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         if (isVreg(d)) {
           u32 x = d - VREG0;
           weight[x] += freq;
+          defFreq[x] += bfreq[b];
           pinned[x] |= T.branchDef(m);
           if (!ndefs[x]++ && !(m.flags & MF_HERE) && T.remat(m) && m.r[0] == d &&
               (!(m.flags & MF_INARG) || !hasInArgStore)) {
@@ -607,20 +661,27 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           } else
             live[x].r.push(Range{pv, pd});
         } else if (alloc(d)) {
-          fixed[d].r.push(Range{pd, fixEnd[d] != NONE ? fixEnd[d] : pd});
+          u32 fe = fixEnd[d];
+          fixed[d].r.push(Range{pd, fe != NONE ? fe : pd});
+          if (!splitCall || fe != NONE)
+            fixedNoCall[d].r.push(Range{pd, fe != NONE ? fe : pd});
           fixEnd[d] = NONE;
         }
       }
       if (clob) {
         calls.r.push(Range{pd, pd});
         for (u32 r = 0; r < NPHYS; r++)
-          if (alloc(r) && ri.callerSaved.has(r))
+          if (alloc(r) && ri.callerSaved.has(r)) {
             fixed[r].r.push(Range{pd, pd});
+            if (!splitCall)
+              fixedNoCall[r].r.push(Range{pd, pd});
+          }
       }
       for (u32 u : uses) {
         if (isVreg(u)) {
           u32 x = u - VREG0;
           weight[x] += freq;
+          useFreq[x] += bfreq[b];
           if (openEnd[x] == NONE) {
             openEnd[x] = pu;
             opened.push(x);
@@ -630,6 +691,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         }
       }
     }
+    for (u32 i = csStart, j = callSites.n; i + 1 < j; i++, j--) {
+      CallSite tmp = callSites[i];
+      callSites[i] = callSites[j - 1];
+      callSites[j - 1] = tmp;
+    }
     for (u32 x : opened)
       if (openEnd[x] != NONE) {
         live[x].r.push(Range{bs, openEnd[x]});
@@ -637,8 +703,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       }
     // physical registers are never live across blocks
     for (u32 r = 0; r < NPHYS; r++)
-      if (fixEnd[r] != NONE)
+      if (fixEnd[r] != NONE) {
         fixed[r].r.push(Range{bs, fixEnd[r]});
+        fixedNoCall[r].r.push(Range{bs, fixEnd[r]});
+      }
   }
   for (u32 x = 0; x < nv; x++)
     live[x].finish();
@@ -686,8 +754,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()) || sp.temp[x] || pinned[x])
       weight[x] = HUGE_VAL;
   }
-  for (u32 r = 0; r < NPHYS; r++)
+  for (u32 r = 0; r < NPHYS; r++) {
     fixed[r].finish();
+    fixedNoCall[r].finish();
+  }
   calls.finish();
   // a vector in r would lose all but the part calls preserve (RegInfo::vecClobbered)
   auto vecCall = [&](u8 c, u32 r) { return c == RC_VEC && calls.r.n && ri.vecClobbered.has(r); };
@@ -731,9 +801,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     if (live[x].r.n)
       order.push(x);
   msort(order, [&](u32 a, u32 b) { return live[a].start() < live[b].start(); });
-  Vec<i32> assign, spill;
+  Vec<i32> assign, spill, callSlot;
+  Vec<u8> callSplit;
+  Vec<double> effWeight;
   assign.resize(nv);
   spill.resize(nv);
+  callSlot.resize(nv);
+  callSplit.resize(nv);
+  effWeight.resize(nv);
   // RegInfo::scratchFree: a class's scratch registers are allocated too,
   // unless a value of the class spills, then it runs again without them;
   // caller saved ones before the first callee saved register, the others last
@@ -791,6 +866,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         inOrd[c].set(r);
     assign.fill(-1);
     spill.fill(-1);
+    callSlot.fill(-1);
+    callSplit.fill(0);
+    for (u32 x = 0; x < nv; x++)
+      effWeight[x] = weight[x];
     f.slots.resize(slots0);
     active.clear();
     inactive.clear();
@@ -996,40 +1075,188 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             held(y);
         for (u32 y : active)
           if (f.vclass[y] == c && cost[assign[y]] >= 0)
-            cost[assign[y]] += weight[y];
+            cost[assign[y]] += effWeight[y];
         for (u32 y : inactive)
           if (f.vclass[y] == c && cost[assign[y]] >= 0 && ix.intersect(live[y]) != NONE)
-            cost[assign[y]] += weight[y];
+            cost[assign[y]] += effWeight[y];
         i32 best = -1;
         for (u32 r : ord(c))
           if (cost[r] >= 0 && (best < 0 || cost[r] < cost[best]))
             best = (i32)r;
         if (best < 0 || cost[best] >= weight[x]) {
-          spillTo(x);
-          continue;
-        }
-        for (u32 k = 0; k < active.n;) {
-          u32 y = active[k];
-          if (assign[y] == best) {
-            assign[y] = -1;
-            spillTo(y);
-            active[k] = active.back();
-            active.pop();
-          } else
-            k++;
-        }
-        for (u32 k = 0; k < inactive.n;) {
-          u32 y = inactive[k];
-          if (assign[y] == best && ix.intersect(live[y]) != NONE) {
-            assign[y] = -1;
-            spillTo(y);
-            inactive[k] = inactive.back();
-            inactive.pop();
-          } else {
-            k++;
+          // live-range splitting around occasional/cold calls: keep x in a
+          // caller-saved register and save/reload it only around crossed calls
+          // when that is cheaper than spilling x at every use and def
+          i32 csPick = -1;
+          double csNetWeight = 0;
+          if (f.level > 0 && !sp.temp[x] && callSites.n && ix.intersect(calls) != NONE &&
+              (remat[x] || c != RC_VEC || T.vecSpills())) {
+            u32 lo = 0, hi = callSites.n;
+            while (lo < hi) {
+              u32 mid = (lo + hi) / 2;
+              if (callSites[mid].pd < pos)
+                lo = mid + 1;
+              else
+                hi = mid;
+            }
+            double callFreq = 0;
+            u32 nCrossed = 0;
+            for (u32 k = lo; k < callSites.n && callSites[k].pd <= end; k++)
+              if (ix.covers(callSites[k].pu) && ix.covers(callSites[k].pd)) {
+                callFreq += callSites[k].freq;
+                nCrossed++;
+              }
+            double spillCost = remat[x] ? useFreq[x] : useFreq[x] + defFreq[x];
+            double callCost = remat[x] ? defFreq[x] + callFreq : 2.0 * callFreq;
+            if (nCrossed && spillCost > 0 && callCost < spillCost) {
+              auto fixedConflict = [&](u32 r) {
+                if (fixedNoCall[r].r.n && ix.intersect(fixedNoCall[r]) != NONE)
+                  return true;
+                for (u32 a : ri.alias[r])
+                  if (fixedNoCall[a].r.n && ix.intersect(fixedNoCall[a]) != NONE)
+                    return true;
+                return false;
+              };
+              u8 freeNoCall[NPHYS] = {};
+              for (u32 r : ord(c))
+                freeNoCall[r] = allowed(x, r) && !fixedConflict(r);
+              auto blockNC = [&](u32 y) {
+                if (inOrd[c].has(assign[y]))
+                  freeNoCall[assign[y]] = 0;
+                for (u32 a : ri.alias[assign[y]])
+                  freeNoCall[a] = 0;
+              };
+              for (u32 y : active)
+                blockNC(y);
+              for (u32 y : inactive)
+                if ((f.vclass[y] == c || ri.alias[assign[y]].n || inOrd[c].has(assign[y])) &&
+                    ix.intersect(live[y]) != NONE)
+                  blockNC(y);
+              // prefer copy partners so loop phis and return values coalesce
+              auto tryHintNC = [&](u32 p) {
+                i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
+                                                                        : -1;
+                if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall[r])
+                  csPick = r;
+              };
+              for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++)
+                tryHintNC(hints[h]);
+              for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++) {
+                u32 p = hints[h];
+                if (isVreg(p) && assign[p - VREG0] < 0) {
+                  u32 q = p - VREG0;
+                  for (u32 g = hintAt[q]; g < hintAt[q + 1] && csPick < 0; g++) {
+                    u32 p2 = hints[g];
+                    i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
+                                                                               : -1;
+                    if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall[r] && allowed(q, (u32)r) &&
+                        (!fixedNoCall[r].r.n || live[q].intersect(fixedNoCall[r]) == NONE))
+                      csPick = r;
+                  }
+                }
+              }
+              for (u32 pass = avoid ? 0 : 1; pass < 2 && csPick < 0; pass++)
+                for (u32 r : ord(c))
+                  if (freeNoCall[r] && (pass || !inSub(r))) {
+                    csPick = (i32)r;
+                    break;
+                  }
+              csNetWeight = weight[x] == HUGE_VAL ? HUGE_VAL : weight[x] * (1.0 - callCost / spillCost);
+              if (csPick < 0) {
+                // try evicting cheaper intervals from a caller-saved register
+                for (u32 r : ord(c))
+                  cost[r] = !allowed(x, r) || fixedConflict(r) ? -1 : 0;
+                for (u32 y : active)
+                  if (f.vclass[y] != c)
+                    held(y);
+                for (u32 y : inactive)
+                  if (f.vclass[y] != c && (ri.alias[assign[y]].n || inOrd[c].has(assign[y])) &&
+                      ix.intersect(live[y]) != NONE)
+                    held(y);
+                for (u32 y : active)
+                  if (f.vclass[y] == c && cost[assign[y]] >= 0)
+                    cost[assign[y]] += effWeight[y];
+                for (u32 y : inactive)
+                  if (f.vclass[y] == c && cost[assign[y]] >= 0 && ix.intersect(live[y]) != NONE)
+                    cost[assign[y]] += effWeight[y];
+                i32 csBest = -1;
+                for (u32 r : ord(c))
+                  if (cost[r] >= 0 && (csBest < 0 || cost[r] < cost[csBest]))
+                    csBest = (i32)r;
+                if (csBest >= 0 && cost[csBest] < csNetWeight) {
+                  for (u32 k = 0; k < active.n;) {
+                    u32 y = active[k];
+                    if (assign[y] == csBest) {
+                      assign[y] = -1;
+                      callSplit[y] = 0;
+                      callSlot[y] = -1;
+                      spillTo(y);
+                      active[k] = active.back();
+                      active.pop();
+                    } else
+                      k++;
+                  }
+                  for (u32 k = 0; k < inactive.n;) {
+                    u32 y = inactive[k];
+                    if (assign[y] == csBest && ix.intersect(live[y]) != NONE) {
+                      assign[y] = -1;
+                      callSplit[y] = 0;
+                      callSlot[y] = -1;
+                      spillTo(y);
+                      inactive[k] = inactive.back();
+                      inactive.pop();
+                    } else
+                      k++;
+                  }
+                  csPick = csBest;
+                }
+              }
+            }
           }
+          if (csPick < 0) {
+            spillTo(x);
+            continue;
+          }
+          bool needSplit = ri.callerSaved.has((u32)csPick) || vecCall(c, (u32)csPick);
+          for (u32 a : ri.alias[csPick])
+            needSplit |= ri.callerSaved.has(a);
+          if (needSplit) {
+            callSplit[x] = 1;
+            effWeight[x] = csNetWeight;
+            if (!remat[x]) {
+              f.slots.push(MSlot{T.spillSize(c), T.spillAlign(c), 0});
+              callSlot[x] = (i32)f.slots.n - 1;
+            }
+          }
+          pick = csPick;
+        } else {
+          for (u32 k = 0; k < active.n;) {
+            u32 y = active[k];
+            if (assign[y] == best) {
+              assign[y] = -1;
+              callSplit[y] = 0;
+              callSlot[y] = -1;
+              spillTo(y);
+              active[k] = active.back();
+              active.pop();
+            } else
+              k++;
+          }
+          for (u32 k = 0; k < inactive.n;) {
+            u32 y = inactive[k];
+            if (assign[y] == best && ix.intersect(live[y]) != NONE) {
+              assign[y] = -1;
+              callSplit[y] = 0;
+              callSlot[y] = -1;
+              spillTo(y);
+              inactive[k] = inactive.back();
+              inactive.pop();
+            } else {
+              k++;
+            }
+          }
+          pick = best;
         }
-        pick = best;
       }
       assign[x] = pick;
       used.set((u32)pick);
@@ -1227,9 +1454,16 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   auto loc = [&](u32 r) { return isVreg(r) ? (u32)assign[r - VREG0] : r; };
   Vec<i32> emergency;  // the slots of registers borrowed for spilled uses
   Vec<u32> impUses, impDefs;
-  for (MBlock& mb : f.blocks) {
+  Vec<u32> splitVregs, liveSplits;
+  for (u32 x = 0; x < nv; x++)
+    if (callSplit[x] && assign[x] >= 0)
+      splitVregs.push(x);
+  u32 csIdx = 0;
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& mb = f.blocks[b];
     Vec<MInst> out;
     out.reserve(mb.insts.n);
+    u32 instIdx = first[b];
     for (MInst m : mb.insts) {
       // debug markers are no uses, their vregs map to the final location
       if (m.flags & MF_DBG) {
@@ -1247,6 +1481,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         }
         out.push(m);
         continue;
+      }
+      u32 curIdx = instIdx++;
+      liveSplits.clear();
+      if (splitVregs.n && csIdx < callSites.n && callSites[csIdx].idx == curIdx) {
+        const CallSite& cs = callSites[csIdx++];
+        for (u32 x : splitVregs)
+          if (live[x].covers(cs.pu) && live[x].covers(cs.pd))
+            liveSplits.push(x);
       }
       // spill code of a home slot again on the register (or scratch) of its vreg
       if (m.flags & MF_FRAME && m.sym < sp.isHome.n && sp.isHome[m.sym] && isAccess(f, T, m)) {
@@ -1284,6 +1526,15 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         x.site = m.site;
         out.push(x);
         continue;
+      }
+      for (u32 x : liveSplits) {
+        if (remat[x])
+          continue;
+        MInst st = T.spillStore((u32)assign[x], (u32)callSlot[x], f.vclass[x]);
+        st.line = m.line;
+        st.file = m.file;
+        st.site = m.site;
+        out.push(st);
       }
       u32 k[RC_COUNT] = {};
       // an indexed access with more spilled operands than scratch registers
@@ -1473,6 +1724,15 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       }
       for (u32 q = 0; q < nb; q++) {
         MInst ld = T.spillLoad(borrowed[q], (u32)emergency[q], bcls[q]);
+        ld.line = m.line;
+        ld.file = m.file;
+        ld.site = m.site;
+        out.push(ld);
+      }
+      for (u32 x : liveSplits) {
+        MInst ld = remat[x] ? rdef[x] : T.spillLoad((u32)assign[x], (u32)callSlot[x], f.vclass[x]);
+        if (remat[x])
+          ld.r[0] = (u32)assign[x];
         ld.line = m.line;
         ld.file = m.file;
         ld.site = m.site;
