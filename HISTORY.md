@@ -6421,6 +6421,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   256-entry `rodata` table on targets without hardware IEEE CRC-32 (683.5 MB/s,
   2.73x `gcc -O3 -march=native`). Added `tests/bench/deflate.sh` (`rivr -O2`
   DEFLATE compress 75.1 MB/s = 1.03x `zlib`, inflate 1,207.5 MB/s = 1.47x `zlib`).
+- Hardware-mapped bit, high-mul, carry-less multiply, CRC-32, and prefetch
+  builtins (`lib/std/bits.rv`, `tests/stdbits.rv`, `tests/opt/bits_x86.rv`):
+  added `bswap`, `ctz`, `popcount`, `bitrev`, `umulh`, `smulh`, `clmul`,
+  `clmulh`, `crc32`, `crc32c`, and `prefetch` as first-class builtins + IR ops
+  with constant folding, 32-bit legalization, generic `comp/expand.cc`
+  fallbacks for all 25 targets, and native encodings on x86-64/i386 (`popcnt`,
+  `tzcnt`, `(v)pclmulqdq`, `crc32`, `prefetcht0`), AArch64 (`rbit`, `rbit+clz`,
+  NEON `cnt+addv+umov`, `pmull`, `crc32*`/`crc32c*`, `prfm`), RV64 (`cpop`/`ctz`
+  `Zbb`, `clmul`/`clmulh` `Zbc`), PPC64 (`popcntw`/`popcntd`), and SPARC64
+  (`popc`).
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
