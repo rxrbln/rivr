@@ -6467,6 +6467,19 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `zlib`); deferred `needDom()` in `Opt::thread()`, generation-tagged
   `addrObj()`, and skipped unneeded `signWidths()` (`curl.rv -O2` **0.47s**,
   -48% cumulative from 0.90s).
+- `krnl` microkernel targets (`x86-64-krnl`, `rv64-krnl`, `arm64-krnl`,
+  `i386-krnl`, `ppc-krnl`, `mips64-krnl`, `lib/sys/krnl.rv`,
+  `lib/krnl/std/{io,sys}.rv`, 31 targets total) merged from `~/src/krnl/rivr`.
+- Round-4 audit fixes & codegen wins: rejected narrowed 32-bit compares in
+  `Reroller::analyze`, clobbered `MM0..MM7` on x87 ops under `i386 --cpu
+  +mmx/+3dnow`, guarded `F_AND` `And(Const, Const)` on ARM64, fixed `defer`
+  loop-local `continue` & nested unbraced `defer defer` move checking
+  (`tests/move.rv`, `tests/err/move.rv`); restored SHA-256 4x unrolling via
+  `loopValues(..., liveThrough = false)` when `streams() == 0` (1.35x `gcc`),
+  guarded `b = peel(b, d)` with `if (indexDisp())` (ARM64 GHASH -20%), added
+  multi-user `FNeg` FMA folding (`arm64` `lu_factor` 4x `fmls`), folded
+  `LtS/LeS(Sub(a,b), 0)` for non-overflowing narrow ints (CoreMark mergesort),
+  and emitted `VZERO` for x86-64 `fconst(0.0)`.
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
