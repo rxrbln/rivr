@@ -212,6 +212,7 @@ static const char* names[] = {
     "tst",
     "csinc",
     "csinv",
+    "sbc",
     "tbz",
     "tbnz",
     "fmovi",
@@ -522,6 +523,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case CSEL:
   case CSINC:
   case CSINV:
+  case SBC:
     s.cls = OC_ALU;
     s.uses.push(FLAGS);
     break;
@@ -1158,6 +1160,7 @@ struct A64Emitter : Emitter {
     case CSEL: b32(0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case CSINC: b32(0x9A800400 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case CSINV: b32(0xDA800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case SBC: b32((m.aux ? 0x5A000000 : 0xDA000000) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     // and, orr, eor, ands (tst into xzr) of a bitmask immediate; orr without rn from xzr
     // ands into xzr
     case TSTI: b32((m.aux ? 0x7200001Fu : 0xF200001Fu) | (u32)m.imm << 10 | E(m.r[0]) << 5); break;

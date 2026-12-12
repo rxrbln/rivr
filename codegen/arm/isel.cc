@@ -1283,10 +1283,15 @@ struct Sel : ISel {
       }
     }
   }
-  // x + c as cinc (csinc d, x, x, !cc), -c as csetm (csinv d, xzr, xzr, !cc)
+  // x + c as cinc (csinc d, x, x, !cc), -c as csetm (csinv d, xzr, xzr, !cc),
+  // x - (a <u b) as cmp + sbc (sbc d, x, xzr)
   bool foldsUse(Inst* c, Inst* u) override {
-    if ((!isCmp(c->op) && !scalarFCmp(c)) || u->ty != IT_W || (u->op == ::Op::Add && (fusedProduct(u) || fusedShift(u))))
+    if ((!isCmp(c->op) && !scalarFCmp(c)) || u->ty != IT_W)
       return false;
+    if ((u->op == ::Op::Add || u->op == ::Op::Sub) && (fusedProduct(u) || fusedShift(u)))
+      return false;
+    if (u->op == ::Op::Sub)
+      return u->args[1] == c && u->args[0] != c && c->op == ::Op::LtU && (!isC(c->args[0]) || isC(c->args[1]));
     return (u->op == ::Op::Add && u->args[0] != u->args[1]) || u->op == ::Op::Neg;
   }
   void condOp(Inst* d, Inst* x, Inst* c) {
@@ -1295,6 +1300,11 @@ struct Sel : ISel {
     MInst m = mR(x ? CSINC : CSINV, v(d), rx, rx);
     m.imm = cc ^ 1;
     put(m);
+  }
+  void condSub(Inst* d, Inst* x, Inst* c) {
+    u32 rx = reg(x);
+    cmp(c);
+    put(mR(SBC, v(d), rx, XZR));
   }
   // SVE: an integer lane compare that only VAll and VFirst take (also
   // through a not): each compares into p1 again, no vector mask
@@ -2264,7 +2274,12 @@ struct Sel : ISel {
       else
         addSub(i, a, b, false);
       break;
-    case ::Op::Sub: addSub(i, a, b, true); break;
+    case ::Op::Sub:
+      if (folded[b->id] == F_COND)
+        condSub(i, a, b);
+      else
+        addSub(i, a, b, true);
+      break;
     case ::Op::Mul:
     case ::Op::DivS:
     case ::Op::DivU:
