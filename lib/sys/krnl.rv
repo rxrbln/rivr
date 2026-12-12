@@ -93,6 +93,7 @@ u32 g_krnl_shm_id;
 [32]u64 g_krnl_fd_off;
 [32]u64 g_krnl_fd_size;
 [32]bool g_krnl_fd_sized;
+[32]bool g_krnl_fd_opened;
 
 fn krnl_ring_ensure() {
     if !g_krnl_ring_init {
@@ -194,6 +195,7 @@ pub fn i64 krnl_open(*u8 path, i64 flags) {
         g_krnl_fd_off[fd] = 0;
         g_krnl_fd_size[fd] = 0;
         g_krnl_fd_sized[fd] = false;
+        g_krnl_fd_opened[fd] = true;
         KrnlStatInfo st;
         i64 sr = KRNL_ERR_AGAIN;
         while (sr == KRNL_ERR_AGAIN)
@@ -202,6 +204,8 @@ pub fn i64 krnl_open(*u8 path, i64 flags) {
         if sr == 0 && st.kind == 1 {
             g_krnl_fd_size[fd] = st.size as u64;
             g_krnl_fd_sized[fd] = true;
+            if ((flags & O_APPEND) != 0)
+                g_krnl_fd_off[fd] = st.size as u64;
         }
     }
     fd
@@ -212,6 +216,7 @@ pub fn i64 krnl_close(i64 fd) {
         g_krnl_fd_off[fd] = 0;
         g_krnl_fd_size[fd] = 0;
         g_krnl_fd_sized[fd] = false;
+        g_krnl_fd_opened[fd] = false;
     }
     krnl_ring_call(KRNL_OP_CLOSE, fd as u32, 0, 0, 0)
 }
@@ -286,7 +291,7 @@ pub fn i64 krnl_write(i64 fd, *u8 buf, i64 n) {
     if (n <= 0)
         return 0;
     i64 h = fd;
-    bool is_std = (fd == 1 || fd == 2);
+    bool is_std = (fd == 1 || fd == 2) && !g_krnl_fd_opened[fd];
     // For stdout/stderr, try direct fd first (supports pipes!); fall back to /dev/cons on EBADF.
     if is_std {
         i64 off = 0;
