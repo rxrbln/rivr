@@ -274,8 +274,10 @@ struct Inst {
   u32 aux = 0;    // after legalization: Arg word k + 1 (low first), Call 1 = result in words
   Loc loc;        // source statement, for debug line tables
   Vec<u8> argTy;  // after legalization: Call argument types before the split
-  Block* tgt[2] = {nullptr, nullptr};
-  Inst* fwd = nullptr;  // replacement of a removed phi
+  union {
+    Block* tgt[2] = {nullptr, nullptr};
+    Inst* fwd;  // replacement of a removed phi (never a terminator)
+  };
 };
 static_assert(offsetof(Inst, bb) + sizeof(Inst::bb) <= 64, "Inst hot fields exceed 1 cache line");
 inline bool hasRealUser(const Inst* i) {

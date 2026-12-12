@@ -519,6 +519,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       b->incomplete.reset();
     }
     f->blocks.reset();
+    f->slots.reset();
     f->rpo.reset();
     f->domOrder.reset();
     f->domIdom.reset();
@@ -598,11 +599,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   o.funcs.resize(M.funcs.n);
   if (opt.startStub && M.hasMain)
     T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
-  for (IRFunc* f : M.funcs) {
-    if (!live[f->index]) {
+  for (IRFunc* f : M.funcs)
+    if (!live[f->index])
       releaseBody(f);
+  for (IRFunc* f : M.funcs) {
+    if (!live[f->index])
       continue;
-    }
     splitCriticalEdges(M, f);
     MFunc mf;
     mf.asms = &M.asms;
@@ -617,6 +619,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
           i->imm = FUNC_HERE;
         }
     T.isel(M, *f, mf);
+    releaseBody(f);
     for (MBlock& b : mf.blocks)
       for (MInst& m : b.insts) {
         // (a variable holding it: unavailable)
@@ -660,7 +663,6 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     }
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
-    releaseBody(f);
   }
   T.finishText(o);
   // the data neither the code nor the data kept refers to is left out

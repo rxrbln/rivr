@@ -87,14 +87,19 @@ struct Vec {
       return;
     if (c > 0x80000000u)
       fatal("out of memory");
-    u32 nc = cap ? cap * 2 : 8;
+    constexpr u32 initCap = sizeof(T) >= 16 ? 2 : sizeof(T) >= 8 ? 3
+                                              : sizeof(T) >= 4   ? 6
+                                                                 : 8;
+    u64 nc = cap ? (u64)cap * 2 : (u64)(c > initCap ? c : initCap);
     while (nc < c)
       nc *= 2;
+    if (nc > 0x80000000u)
+      nc = 0x80000000u;
     T* np = (T*)realloc((void*)p, (size_t)nc * sizeof(T));
     if (!np)
       fatal("out of memory");
     p = np;
-    cap = nc;
+    cap = (u32)nc;
   }
   template <class U>
   void push(U&& v) {
