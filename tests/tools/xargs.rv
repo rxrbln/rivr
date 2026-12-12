@@ -378,14 +378,16 @@ fn isize main(isize argc, **u8 argv) {
                 status = if (rc == 126 || rc == 127) rc as isize else 123;
         }
     } else {
-        isize batch_max = if (o.max_args > 0) o.max_args as isize else 1024, idx = 0;
+        i64 max_isize = (~0 as usize >> 1) as i64;
+        isize batch_max = if (o.max_args > 0) (if (o.max_args >
+            max_isize) max_isize else o.max_args) as isize else 1024;
+        isize idx = 0;
         while idx < items.len() {
             Vec<*u8> args;
             for (isize j = 0; j < base_cmd.len(); j += 1)
                 args.push(*base_cmd.at(j));
-            isize end = idx + batch_max;
-            if (end > items.len())
-                end = items.len();
+            isize rem = items.len() - idx;
+            isize end = idx + (if (batch_max < rem) batch_max else rem);
             for (isize j = idx; j < end; j += 1)
                 args.push(*items.at(j));
             i64 rc = run_cmd(&args);
