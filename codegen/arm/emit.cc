@@ -904,36 +904,49 @@ void ARM::finalize(MFunc& f) {
     out.reserve(b.insts.n);
     for (u32 j = 0; j < b.insts.n; j++) {
       const MInst& a = b.insts[j];
-      if (j + 1 < b.insts.n && (a.op == LDRQ || a.op == STRQ) && b.insts[j + 1].op == a.op) {
-        const MInst& c = b.insts[j + 1];
-        bool ok = !a.index && !c.index && !(a.aux & 3) && !(c.aux & 3) && !((a.flags | c.flags) & MF_DATA);
-        bool st = a.op == STRQ;
-        u32 ba = st ? a.r[0] : a.r[1], bc = st ? c.r[0] : c.r[1];
-        u32 ra = st ? a.r[1] : a.r[0], rc = st ? c.r[1] : c.r[0];
-        i64 lo = a.imm < c.imm ? a.imm : c.imm;
-        if (ok && ba == bc && (a.imm - c.imm == 16 || c.imm - a.imm == 16) && !(lo & 15) && lo >= -1024 && lo <= 1008 &&
-            (st || E(ra) != E(rc))) {
-          u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
-          MInst p = mP(st ? STPQ : LDPQ);
-          if (st) {
-            p.nu = 3;
-            p.r[0] = ba;
-            p.r[1] = r1;
-            p.r[2] = r2;
-          } else {
-            p.nd = 2;
-            p.nu = 1;
-            p.r[0] = r1;
-            p.r[1] = r2;
-            p.r[2] = ba;
+      if (a.op == LDRQ || a.op == STRQ) {
+        u32 k = j + 1;
+        while (k < b.insts.n && (b.insts[k].flags & MF_DBG))
+          k++;
+        if (k < b.insts.n && b.insts[k].op == a.op) {
+          const MInst& c = b.insts[k];
+          bool ok = !a.index && !c.index && !(a.aux & 3) && !(c.aux & 3) && !((a.flags | c.flags) & MF_DATA);
+          bool st = a.op == STRQ;
+          u32 ba = st ? a.r[0] : a.r[1], bc = st ? c.r[0] : c.r[1];
+          u32 ra = st ? a.r[1] : a.r[0], rc = st ? c.r[1] : c.r[0];
+          i64 lo = a.imm < c.imm ? a.imm : c.imm;
+          if (ok && ba == bc && (a.imm - c.imm == 16 || c.imm - a.imm == 16) && !(lo & 15) && lo >= -1024 && lo <= 1008 &&
+              (st || E(ra) != E(rc))) {
+            u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
+            MInst p = mP(st ? STPQ : LDPQ);
+            if (st) {
+              p.nu = 3;
+              p.r[0] = ba;
+              p.r[1] = r1;
+              p.r[2] = r2;
+            } else {
+              p.nd = 2;
+              p.nu = 1;
+              p.r[0] = r1;
+              p.r[1] = r2;
+              p.r[2] = ba;
+            }
+            p.imm = lo;
+            p.line = a.line;
+            p.file = a.file;
+            p.site = a.site;
+            if (st) {
+              for (u32 d = j + 1; d < k; d++)
+                out.push(b.insts[d]);
+              out.push(p);
+            } else {
+              out.push(p);
+              for (u32 d = j + 1; d < k; d++)
+                out.push(b.insts[d]);
+            }
+            j = k;
+            continue;
           }
-          p.imm = lo;
-          p.line = a.line;
-          p.file = a.file;
-          p.site = a.site;
-          out.push(p);
-          j++;
-          continue;
         }
       }
       out.push(a);

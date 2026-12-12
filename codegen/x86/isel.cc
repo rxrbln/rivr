@@ -1163,7 +1163,7 @@ struct Sel : ISel {
     if (m32 && g.pop)
       put(m2i(SUBI, RSP, g.pop));
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n)
+    if (i->ty != IT_VOID && hasRealUser(i))
       retCopy(v(i), g.rets[0], i->ty);
   }
   // i386: not position independent (calls through the PLT want ebx, which
@@ -1250,7 +1250,7 @@ struct Sel : ISel {
       MInst c = mP(INT80);
       c.aux = av.n - 1;
       put(c);
-      if (i->users.n)
+      if (hasRealUser(i))
         put(mMV(v(i), RAX));
       return;
     }
@@ -1263,7 +1263,7 @@ struct Sel : ISel {
     MInst c = mP(SYSCALL);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mMV(v(i), RAX));
   }
 

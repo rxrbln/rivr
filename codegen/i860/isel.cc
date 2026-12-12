@@ -332,7 +332,7 @@ struct Sel : ISel {
       c.sym = (u32)i->imm;
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n)
+    if (i->ty != IT_VOID && hasRealUser(i))
       put(mov(v(i), resReg(g.rets[0]), i->ty == IT_F32));
   }
   bool tailOk(Inst*) override { return true; }
@@ -362,7 +362,7 @@ struct Sel : ISel {
     MInst c = mP(SYSCALL);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mov(v(i), R16, false));
   }
 

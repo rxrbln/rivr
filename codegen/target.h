@@ -643,6 +643,7 @@ bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est = nullptr);
 // scheduling (codegen/sched.cc)
 void shareTempSlots(MFunc& f);
 // variable locations for debug info, after finalize
+void markSpillWrites(MFunc& f, Target& T);
 void debugLocations(MFunc& f, Target& T);
 // loop rotation of the final block order (codegen/emit.cc)
 void placeBlocks(MFunc& f, Target& T);

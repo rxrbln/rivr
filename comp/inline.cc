@@ -322,12 +322,22 @@ struct Inliner {
       u->dead = true;
       irEpoch++;
     }
-    Inst* val = call->users.n && rets.n ? result(0, call->ty) : nullptr;
+    Inst* val = hasRealUser(call) && rets.n ? result(0, call->ty) : nullptr;
     for (Inst* a : call->args)
       removeUser(a, call);
     call->args.clear();
     if (val)
       replaceAllUses(call, val);
+    else {
+      for (Inst* u : call->users)
+        if (u->op == Op::DbgValue) {
+          for (Inst* a : u->args)
+            if (a != call)
+              removeUser(a, u);
+          u->args.reset();
+        }
+      call->users.reset();
+    }
     call->dead = true;
     irEpoch++;
     Block* entry = bm[0];

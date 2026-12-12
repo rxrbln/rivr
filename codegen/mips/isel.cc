@@ -618,7 +618,7 @@ struct Sel : ISel {
     }
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n)
+    if (i->ty != IT_VOID && hasRealUser(i))
       put(mov(v(i), resReg(g.rets[0]), i->ty == IT_F32));
   }
 
@@ -671,7 +671,7 @@ struct Sel : ISel {
     MInst c = mP(SYSCALL);
     c.aux = av.n;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mMV(v(i), V0));
   }
 
