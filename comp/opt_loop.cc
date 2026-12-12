@@ -43,7 +43,8 @@ bool Opt::extendedFrom(Inst* x, u32 b, bool sign, u32 depth) {
 }
 
 bool Opt::below(Inst* c, Inst* v, u32 b, bool sign) {
-  return (c->op == Op::LtS || (c->op == Op::LtU && !sign)) && c->args[0] == v && extendedFrom(c->args[1], b, sign, 2);
+  bool ok = c->op == Op::LtS ? (!c->imm || sign || (u32)c->imm > b) : (c->op == Op::LtU && !sign);
+  return ok && c->args[0] == v && extendedFrom(c->args[1], b, sign, 2);
 }
 
 // a branch on p < n with n a b-bit value dominates x
@@ -377,7 +378,7 @@ Opt::EVal Opt::evalInst(Inst* i, const Vec<u8>& in, const Vec<EVal>& env) {
     u64 v;
     if (a.k == EV_ADDR && ((!a.slot && rodata(a.g, a.v, i->size, v)) || known(a, i->size, v))) {
       r.k = EV_CONST;
-      r.v = extConst((i64)v, i->size * 8, i->sign);
+      r.v = canonW(extConst((i64)v, i->size * 8, i->sign), M.wordBits);
       r.data = true;
     }
     return r;
@@ -3491,7 +3492,10 @@ bool Opt::foldsRebased(Inst* u, Inst* from, i64 k) {
   for (Inst* v = u->args[0]; v != from;) {
     if (v->op != Op::Add && v->op != Op::Shl)
       return false;
-    u32 ai = dependsOn(v->args[0], from) ? 0 : 1;
+    bool d0 = dependsOn(v->args[0], from), d1 = dependsOn(v->args[1], from);
+    if (d0 && d1)
+      return false;
+    u32 ai = d0 ? 0 : 1;
     scaled |= v->op == Op::Shl || !isC(v->args[1 - ai]);
     v = v->args[ai];
   }

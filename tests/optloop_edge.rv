@@ -1,0 +1,52 @@
+// regression tests for loop-opt edge cases (LtS.32 wraparound, 32-bit
+// unsigned 0x80000000 switch unroll, Add(x, x) rebase) and multi-return const
+const [3]u32 OPS = [0x8000_0000, 1, 0x8000_0000];
+
+fn u64 lts32Wrap(u32 start, i32 lim) {
+    u32 i = start;
+    u64 sum = 0;
+    while i as i32 < lim {
+        sum += i as u64;
+        i += 1;
+    }
+    return sum;
+}
+
+fn u32 switchHighBit() {
+    u32 acc = 0;
+    for (usize i = 0; i < countof(OPS); i += 1) {
+        switch OPS[i] {
+        case 0x8000_0000:
+            acc += 10;
+        case 1:
+            acc += 3;
+        default:
+            acc += 100;
+        }
+    }
+    return acc;
+}
+
+fn i32 selfAddAddr(*i32 a, usize n) {
+    i32 s = 0;
+    for (usize i = 0; i < n; i += 1) {
+        usize idx = i + i;
+        s += a[idx];
+    }
+    return s;
+}
+
+fn i64, i64 pair(i64 x) {
+    return x + 1, x + 2;
+}
+
+fn main() {
+    // start = 0xffff_fffe (-2), lim = 2: visits 0xffff_fffe, 0xffff_ffff, 0, 1
+    u64 w = lts32Wrap(0xffff_fffe, 2);
+    u32 sw = switchHighBit();
+    [8]i32 arr = [1, 2, 3, 4, 5, 6, 7, 8];
+    i32 sa = selfAddAddr(&arr[0], 4);
+    const auto ca, cb = pair(10);
+    const i64 cc, cd = pair(20);
+    printf("%u %u %d %d %d\n", w, sw as u64, sa as i64, ca + cb, cc + cd);
+}
