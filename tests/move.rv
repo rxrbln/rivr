@@ -352,6 +352,20 @@ fn isize main() {
         }
         if (seen != 34 || live != 0 || dropped != d0 + 2 || drop_sum != s0 + 67)
             return 43;
+        i64 ld0 = dropped, ls0 = drop_sum;
+        {
+            i64 i = 0;
+            defer {
+                while i < 2 {
+                    Handle x(35 + i);
+                    consume(move x);
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        if (live != 0 || dropped != ld0 + 2 || drop_sum != ls0 + 71)
+            return 44;
     }
 
     0

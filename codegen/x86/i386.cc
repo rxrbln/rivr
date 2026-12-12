@@ -153,6 +153,24 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   if ((m.flags & MF_TGT) || m.op == EMMS || m.op == FEMMS)
     for (u32 r = 0; r < NFP; r++)
       defs.push(FP0 + r);
+  // x87 instructions share the MMX registers: no MMX value lives across them
+  if (ext & (EXT_MMX | EXT_3DNOW))
+    switch (m.op) {
+    case XLD:
+    case XST:
+    case XOP:
+    case XOPM:
+    case XUN:
+    case XCMP:
+    case XCONST:
+    case P_XMV:
+    case XLDCW:
+    case XSTCW:
+      for (u32 r = 0; r < NMM; r++)
+        defs.push(MM0 + r);
+      break;
+    default: break;
+    }
 }
 
 // cmov (P6): word selects and fucomi. The vector units of the CPUs that had

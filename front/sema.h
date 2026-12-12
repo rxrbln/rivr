@@ -33,6 +33,7 @@ struct Sema {
   };
   Vec<LoopState*> breakStack;  // enclosing loops and switches, innermost last
   Vec<u8> moved;               // per-local move state in fn: 0 live, 1 moved, 2 maybe-moved
+  Vec<u32> moveLocals;         // locals declared within active loops during deferred move checks
   Vec<Stmt*> defers;           // active deferred statements in fn, checked at scope exit
   Sym symMain, symThis, symBase, symVptr, symDiscard, symF128;
   Vec<Type*> primBySym;

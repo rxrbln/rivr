@@ -94,7 +94,7 @@ struct Reroller {
     X = t->tgt[1];
     cmp = t->args[0];
     if (B == H || X == H || B == X || B->preds.n != 1 || B->succs.n != 1 || B->succs[0] != H || cmp->bb != H ||
-        (cmp->op != Op::LtS && cmp->op != Op::LtU))
+        cmp->imm != 0 || (cmp->op != Op::LtS && cmp->op != Op::LtU))
       return false;
     u32 latches = 0;
     for (u32 k = 0; k < H->preds.n; k++)

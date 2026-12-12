@@ -27,6 +27,7 @@
 // error: use of moved variable 'd1'
 // error: use of moved variable 'd2'
 // error: use of moved variable 'd3'
+// error: use of moved variable 'd4'
 
 struct Box {
     i64 x;
@@ -218,5 +219,12 @@ fn main() {
             take(move d3);
             return;
         }
+    }
+
+    {
+        Box d4(20);
+        defer defer peek(&d4);
+        Box d4_out = move d4;
+        d4_out.x;
     }
 }

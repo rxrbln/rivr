@@ -939,7 +939,7 @@ struct Sel : ISel {
 
   void testAnd(Inst* t, bool w) {
     Inst *x = t->args[0], *y = t->args[1];
-    if (isC(x))
+    if (isC(x) && !isC(y))
       std::swap(x, y);
     MInst m = mP(isC(y) ? TSTI : TST);
     m.nu = 1;
@@ -1193,6 +1193,8 @@ struct Sel : ISel {
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || scalarFCmp(c); }
   bool scalarFCmp(Inst* c) { return isFCmp(c->op) && !isVecTy(c->args[0]->ty); }
   bool testsAnd(Inst* a) override {
+    if (isC(a->args[0]) && isC(a->args[1]))
+      return false;
     Inst* k = isC(a->args[1]) ? a->args[1] : isC(a->args[0]) ? a->args[0]
                                                              : nullptr;
     // either compare width: the mask's 64-bit and 32-bit encodings
@@ -1203,6 +1205,7 @@ struct Sel : ISel {
     for (Inst* i : b->insts) {
       Inst* a = i->dead || (i->op != ::Op::Select && i->op != ::Op::CondBr) ? nullptr : i->args[0];
       if (a && a->op == ::Op::And && a->ty == IT_W && a->bb == b && !folded[a->id] && realUsers(a) == 1 &&
+          !(isC(a->args[0]) && isC(a->args[1])) &&
           (i->op == ::Op::CondBr || (i->args[1] != a && i->args[2] != a))) {
         Inst* k = isC(a->args[1]) ? a->args[1] : isC(a->args[0]) ? a->args[0]
                                                                  : nullptr;
@@ -1322,7 +1325,7 @@ struct Sel : ISel {
         b.op = ne ? CBNZ : CBZ;
         if (a && folded[a->id] == F_AND) {
           Inst *y = a->args[0], *k = a->args[1];
-          if (isC(y))
+          if (isC(y) && !isC(k))
             std::swap(y, k);
           b.op = ne ? TBNZ : TBZ;
           b.imm = __builtin_ctzll((u64)k->imm);
@@ -1334,7 +1337,7 @@ struct Sel : ISel {
       put(b);
     } else if (folded[c->id] == F_AND) {
       Inst *y = c->args[0], *k = c->args[1];
-      if (isC(y))
+      if (isC(y) && !isC(k))
         std::swap(y, k);
       u64 m = isC(k) ? (u64)k->imm : 0;
       if (m && !(m & (m - 1))) {

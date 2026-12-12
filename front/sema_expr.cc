@@ -1515,6 +1515,11 @@ void Sema::checkMovesStmt(Stmt* s) {
     } else {
       checkMovesExpr(s->e);
       checkMovesExpr(s->lhs);
+      if (s->var && !s->var->global) {
+        setMoveState(s->var, 0);
+        if (breakStack.n)
+          moveLocals.push(s->var->id);
+      }
     }
     break;
   case SK::Assign:
@@ -1579,6 +1584,7 @@ void Sema::checkMovesStmt(Stmt* s) {
     Vec<u8> before = saveMoved();
     checkMovesExpr(s->e);
     Vec<u8> afterCond = saveMoved();
+    u32 lmark = moveLocals.n;
     LoopState ls;
     ls.stmt = s;
     ls.defers = defers.n;
@@ -1592,6 +1598,13 @@ void Sema::checkMovesStmt(Stmt* s) {
       joinMovedInto(nextIter, moved, hasNext);
     if (ls.hasCont)
       joinMovedInto(nextIter, ls.contMoved, hasNext);
+    for (u32 k = lmark; k < moveLocals.n; k++) {
+      u32 id = moveLocals[k];
+      if (id < nextIter.n)
+        nextIter[id] = 0;
+      if (id < ls.breakMoved.n)
+        ls.breakMoved[id] = 0;
+    }
     if (s->else_) {
       if (hasNext) {
         restoreMoved(nextIter);
@@ -1613,6 +1626,8 @@ void Sema::checkMovesStmt(Stmt* s) {
       joinMoved(nextIter);
     if (ls.hasBreak)
       joinMoved(ls.breakMoved);
+    if (!breakStack.n)
+      moveLocals.resize(lmark);
     break;
   }
   case SK::Inline: {
@@ -1731,7 +1746,13 @@ void Sema::runDeferMoves(u32 to) {
     for (LoopState* l : breakStack)
       outer.push(l);
     breakStack.clear();
+    u32 dmark = defers.n;
     checkMovesStmt(defers[k]);
+    if (defers.n > dmark) {
+      if (!terminates(defers[k]))
+        runDeferMoves(dmark);
+      defers.resize(dmark);
+    }
     for (LoopState* l : outer)
       breakStack.push(l);
   }
