@@ -550,8 +550,8 @@ struct Sel : ISel {
       return (sc == CA || sc == CBE) && ((u64)v & top) != top && fits32(v + 1);
     };
     // a cmov keeps a condition of one flag (two run at half throughput on Zen 5)
-    if (cImm(a) && !cImm(b) &&
-        ((memLoad(b) && b->size == 1) || !cmov || !a->imm || one(swapped(cc)) || canInc(swapped(cc), a->imm) || !one(cc))) {
+    if ((memLoad(b) && b->size < 4) ||
+        (cImm(a) && !cImm(b) && (!cmov || !a->imm || one(swapped(cc)) || canInc(swapped(cc), a->imm) || !one(cc)))) {
       std::swap(a, b);
       cc = swapped(cc);
     }
@@ -563,7 +563,7 @@ struct Sel : ISel {
         cc = CNS;
     }
     i64 k = cImm(b) ? b->imm : 0;
-    if (cmov && cImm(b) && !(memLoad(a) && a->size == 1) && canInc(cc, k)) {
+    if (cmov && cImm(b) && !(memLoad(a) && a->size < 4) && canInc(cc, k)) {
       k++;
       cc = cc == CA ? (u8)CAE : (u8)CB;
     }
@@ -589,7 +589,7 @@ struct Sel : ISel {
       if (!b)
         m.aux = (u32)k;
       else
-        m.r[m.nu++] = reg(b);
+        m.r[m.nu++] = m.msize == 1 ? byteReg(reg(b)) : reg(b);
       memAt(m, a, 0);
       put(m);
       return;
@@ -625,8 +625,10 @@ struct Sel : ISel {
     }
     Inst *a = c->args[0], *b = c->args[1];
     u32 cw = c->imm == 32 || m32 ? 32 : 64;
-    u64 top = (memLoad(a) && a->size == 1) || (memLoad(b) && b->size == 1) ? 0xffull : cw == 32 ? 0xffffffffull
-                                                                                                : ~0ull;
+    u32 msz = memLoad(a) && a->size < 4 ? a->size : memLoad(b) && b->size < 4 ? b->size
+                                                                              : 0;
+    u64 top = msz ? (1ull << (msz * 8)) - 1 : cw == 32 ? 0xffffffffull
+                                                       : ~0ull;
     auto plus1 = [&](Inst* q) { return cImm(q) && ((u64)q->imm & top) != top && fits32(q->imm + 1); };
     ::Op op = c->op;
     if ((op == ::Op::LtS || op == ::Op::LeS) && nonNeg(a, cw) && nonNeg(b, cw))
@@ -638,7 +640,7 @@ struct Sel : ISel {
     case ::Op::LtU:
       inv = cImm(a);
       if (!inv)
-        return true;
+        return !(y && memLoad(y) && y->size < 4);
       if (cImm(b) || !plus1(a))
         return false;
       x = b, y = nullptr, k = a->imm + 1;
@@ -649,7 +651,7 @@ struct Sel : ISel {
         x = b;
         y = cImm(a) ? nullptr : a;
         k = cImm(a) ? a->imm : 0;
-        return true;
+        return !(y && memLoad(y) && y->size < 4);
       }
       if (!plus1(b))
         return false;
@@ -826,6 +828,8 @@ struct Sel : ISel {
         }
         return unchanged(l, at[c->id]);
       }
+      if (evex() && (u->op == ::Op::Eq || u->op == ::Op::LtS || u->op == ::Op::LtU) && !isVecFloat(u->ty))
+        return a != b;
       const VecForm* f = vecOf(u->op, u->ty);
       if (!f || f->shape != VS_BIN || !X86::vecFold(f->mop))
         return false;
@@ -871,14 +875,20 @@ struct Sel : ISel {
       }
     }
     u32 W = M.wordBits / 8;
-    if (l->ty == IT_W && l->size == 1 && isCmp(u->op)) {
+    if (l->ty == IT_W && (l->size == 1 || l->size == 2) && isCmp(u->op)) {
       Inst* x = a == l ? b : a;
-      if (!isC(x) || x == l)
+      if (x == l)
         return false;
+      u32 bits = l->size * 8;
+      if (!isC(x))
+        return !l->sign && x->zeroAbove && x->zeroAbove <= bits &&
+               (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtU || u->op == ::Op::LeU) &&
+               !(b == l && u->op == ::Op::LtU && realUsers(u) == 1 && realUser(u)->op == ::Op::Select);
       if (l->sign)
         return (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtS || u->op == ::Op::LeS) &&
-               x->imm >= -128 && x->imm <= 127;
-      return (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtU || u->op == ::Op::LeU) && (u64)x->imm <= 255;
+               x->imm >= -(1ll << (bits - 1)) && x->imm < (1ll << (bits - 1));
+      return (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtU || u->op == ::Op::LeU) &&
+             (u64)x->imm < (1ull << bits);
     }
     if (l->ty != IT_W || (l->size != 8 && l->size != 4) || l->size > W)
       return false;
@@ -2206,7 +2216,7 @@ struct Sel : ISel {
     return true;
   }
   bool fusedEq(Inst* e) {
-    if (!evex() || (e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
+    if (!evex() || (e->op != ::Op::Eq && e->op != ::Op::LtS && e->op != ::Op::LtU) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     for (Inst* u : e->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
@@ -2218,14 +2228,15 @@ struct Sel : ISel {
     u32 lb = laneBytes(e->ty), lg = lb == 1 ? 0 : lb == 2 ? 1
                                               : lb == 4   ? 2
                                                           : 3;
-    bool lt = e->op == ::Op::LtS;
+    bool lt = e->op == ::Op::LtS, ltu = e->op == ::Op::LtU;
     Inst *a = e->args[0], *b = e->args[1];
     Inst* ld = memLoad(a) ? a : memLoad(b) ? b
                                            : nullptr;
     if (ld) {
-      bool ltMem = lt && ld == b;
-      MInst k = mP(ltMem ? KCMPLT : lt ? KCMPGT
-                                       : KCMPEQ);
+      bool ltMem = ld == b;
+      u16 op = ltu ? (ltMem ? KCMPULT : KCMPUGT) : lt ? (ltMem ? KCMPLT : KCMPGT)
+                                                      : KCMPEQ;
+      MInst k = mP(op);
       k.nu = 2;
       k.r[0] = reg(ld == a ? b : a);
       k.aux = X_MEM | (lg << X_LANE);
@@ -2233,7 +2244,8 @@ struct Sel : ISel {
       put(k);
       return lg;
     }
-    MInst k = mP(lt ? KCMPGT : KCMPEQ);
+    MInst k = mP(ltu ? KCMPULT : lt ? KCMPGT
+                                    : KCMPEQ);
     k.nu = 2;
     k.r[0] = reg(lt ? b : a);
     k.r[1] = reg(lt ? a : b);
@@ -2867,23 +2879,21 @@ struct Sel : ISel {
       break;
     }
     // a < b as b > a: pcmpgt, AVX-512 into k2 and back to lanes
-    case ::Op::LtS: {
+    case ::Op::LtS:
+    case ::Op::LtU: {
       if (fusedEq(i))
         break;  // in the VAll/VFirst's compare
       if (evex()) {
-        MInst c = mP(KCMPGT);
-        c.nu = 2;
-        c.r[0] = reg(b);
-        c.r[1] = reg(a);
-        c.imm = k;
-        put(c);
+        u32 lg = kcompare(i);
         MInst m = mP(VPMOVM2);
         m.nd = 1;
         m.r[0] = v(i);
-        m.imm = k;
+        m.imm = lg;
         put(m);
         break;
       }
+      if (i->op == ::Op::LtU)
+        fatal("internal: x86 unsigned vector compare without AVX-512");
       static const u16 gt[] = {PCMPGTB, PCMPGTW, PCMPGTD, PCMPGTQ};
       u32 rb = reg(b), ra = reg(a);
       vbin(gt[k], v(i), rb, ra);
@@ -2894,16 +2904,11 @@ struct Sel : ISel {
         break;  // in the VAll's compare
       // AVX-512 compares into k2, then all ones lanes
       if (evex() && !fl) {
-        MInst c = mP(KCMPEQ);
-        c.nu = 2;
-        c.r[0] = reg(a);
-        c.r[1] = reg(b);
-        c.imm = k;
-        put(c);
+        u32 lg = kcompare(i);
         MInst m = mP(VPMOVM2);
         m.nd = 1;
         m.r[0] = v(i);
-        m.imm = k;
+        m.imm = lg;
         put(m);
         break;
       }
@@ -3348,7 +3353,7 @@ struct Sel : ISel {
         break;
       // three-address sums and scaled indices as lea
       Addr r = address(i, 8, true);
-      if (r.index) {
+      if (r.index || r.slot >= 0) {
         MInst m = mLd(LEA, v(i), 0, 0);
         setAddr(r, m, 1);
         put(m);

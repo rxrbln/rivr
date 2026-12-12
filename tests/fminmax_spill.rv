@@ -1,0 +1,74 @@
+// modes: ext
+// Regression test for X86::foldSpill on FMin/FMax with >16 live f64 values.
+fn f64 fmin_spill(*f64 p, f64 x) {
+    f64 v0 = p[0] * 1.5 + 1.0, v1 = p[1] * 1.5 + 2.0, v2 = p[2] * 1.5 + 3.0, v3 = p[3] * 1.5 + 4.0;
+    f64 v4 = p[4] * 1.5 + 5.0, v5 = p[5] * 1.5 + 6.0, v6 = p[6] * 1.5 + 7.0, v7 = p[7] * 1.5 + 8.0;
+    f64 v8 = p[8] * 1.5 + 9.0, v9 = p[9] * 1.5 + 10.0, v10 = p[10] * 1.5 + 11.0,
+        v11 = p[11] * 1.5 + 12.0;
+    f64 v12 = p[12] * 1.5 + 13.0, v13 = p[13] * 1.5 + 14.0, v14 = p[14] * 1.5 + 15.0,
+        v15 = p[15] * 1.5 + 16.0;
+    f64 v16 = p[16] * 1.5 + 17.0, v17 = p[17] * 1.5 + 18.0, v18 = p[18] * 1.5 + 19.0,
+        v19 = p[19] * 1.5 + 20.0;
+
+    f64 lo = x, hi = x;
+    lo = if (lo < v0) lo else v0;
+    hi = if (hi < v0) v0 else hi;
+    lo = if (lo < v1) lo else v1;
+    hi = if (hi < v1) v1 else hi;
+    lo = if (lo < v2) lo else v2;
+    hi = if (hi < v2) v2 else hi;
+    lo = if (lo < v3) lo else v3;
+    hi = if (hi < v3) v3 else hi;
+    lo = if (lo < v4) lo else v4;
+    hi = if (hi < v4) v4 else hi;
+    lo = if (lo < v5) lo else v5;
+    hi = if (hi < v5) v5 else hi;
+    lo = if (lo < v6) lo else v6;
+    hi = if (hi < v6) v6 else hi;
+    lo = if (lo < v7) lo else v7;
+    hi = if (hi < v7) v7 else hi;
+    lo = if (lo < v8) lo else v8;
+    hi = if (hi < v8) v8 else hi;
+    lo = if (lo < v9) lo else v9;
+    hi = if (hi < v9) v9 else hi;
+    lo = if (lo < v10) lo else v10;
+    hi = if (hi < v10) v10 else hi;
+    lo = if (lo < v11) lo else v11;
+    hi = if (hi < v11) v11 else hi;
+    lo = if (lo < v12) lo else v12;
+    hi = if (hi < v12) v12 else hi;
+    lo = if (lo < v13) lo else v13;
+    hi = if (hi < v13) v13 else hi;
+    lo = if (lo < v14) lo else v14;
+    hi = if (hi < v14) v14 else hi;
+    lo = if (lo < v15) lo else v15;
+    hi = if (hi < v15) v15 else hi;
+    lo = if (lo < v16) lo else v16;
+    hi = if (hi < v16) v16 else hi;
+    lo = if (lo < v17) lo else v17;
+    hi = if (hi < v17) v17 else hi;
+    lo = if (lo < v18) lo else v18;
+    hi = if (hi < v18) v18 else hi;
+    lo = if (lo < v19) lo else v19;
+    hi = if (hi < v19) v19 else hi;
+
+    f64 sum = v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15 +
+        v16 + v17 + v18 + v19;
+    return lo * 100.0 + hi * 10.0 + sum;
+}
+
+fn main() {
+    [20]f64 a;
+    for (isize i = 0; i < 20; i += 1)
+        a[i] = (i as f64) * 2.0 - 10.0;
+
+    // v[i] = ((2*i - 10) * 1.5) + (i + 1) = 4*i - 14
+    // v[0] = -14, v[19] = 62, sum = 20 * (-14 + 62) / 2 = 480
+    // with x = 10.0: lo = -14.0, hi = 62.0 -> -1400 + 620 + 480 = -300
+    f64 r1 = fmin_spill(&a[0], 10.0);
+    // with x = -20.0: lo = -20.0, hi = 62.0 -> -2000 + 620 + 480 = -900
+    f64 r2 = fmin_spill(&a[0], -20.0);
+    // with x = 100.0: lo = -14.0, hi = 100.0 -> -1400 + 1000 + 480 = 80
+    f64 r3 = fmin_spill(&a[0], 100.0);
+    printf("%d %d %d\n", r1 as i64, r2 as i64, r3 as i64);
+}

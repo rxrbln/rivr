@@ -569,6 +569,7 @@ enum VecCap : u32 {
   VC_SMIN = 1u << 23,    // SMin, SMax of integer lanes
   VC_UMIN = 1u << 24,    // UMin, UMax of integer lanes
   VC_NARROW = 1u << 25,  // VNarrow into these integer lanes from double-width lanes
+  VC_LTU = 1u << 26,     // unsigned less-than lane masks
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

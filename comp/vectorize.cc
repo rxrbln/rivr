@@ -2486,6 +2486,15 @@ struct Vectorizer : VecBase {
     }
     if (x->op == Op::LtU || x->op == Op::LeU) {
       bool le = x->op == Op::LeU;
+      if (caps() & VC_LTU) {
+        if (le && a->op == Op::Const && (u64)a->imm > 0)
+          return make(b, Op::LtU, lane, splatAdj(a, (i64)((u64)a->imm - 1)), vec(c));
+        if (le && c->op == Op::Const && (u64)c->imm < umax)
+          return make(b, Op::LtU, lane, vec(a), splatAdj(c, (i64)((u64)c->imm + 1)));
+        Inst *p = vec(a), *q = vec(c);
+        Inst* m = le ? make(b, Op::LtU, lane, q, p) : make(b, Op::LtU, lane, p, q);
+        return le ? make(b, Op::Not, lane, m) : m;
+      }
       // unsigned compare at the sign bit boundary: x <u half is x >=s 0, x >=u half is x <s 0
       if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half))
         return make(b, Op::LtS, lane, splatAdj(c, -1), vec(a));
@@ -4522,7 +4531,17 @@ struct EarlyExit : VecBase {
                 vmap[x->id] = make(VB, Op::LtS, lane, vec(a), splatAdj(c->imm + 1));
               } else if (x->op == Op::LtU || x->op == Op::LeU) {
                 bool le = x->op == Op::LeU;
-                if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half)) {
+                if (caps() & VC_LTU) {
+                  if (le && a->op == Op::Const && (u64)a->imm > 0)
+                    vmap[x->id] = make(VB, Op::LtU, lane, splatAdj((i64)((u64)a->imm - 1)), vec(c));
+                  else if (le && c->op == Op::Const && (u64)c->imm < umax)
+                    vmap[x->id] = make(VB, Op::LtU, lane, vec(a), splatAdj((i64)((u64)c->imm + 1)));
+                  else {
+                    Inst *p = vec(a), *q = vec(c);
+                    Inst* m = le ? make(VB, Op::LtU, lane, q, p) : make(VB, Op::LtU, lane, p, q);
+                    vmap[x->id] = le ? make(VB, Op::Not, lane, m) : m;
+                  }
+                } else if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half)) {
                   vmap[x->id] = make(VB, Op::LtS, lane, splatAdj(-1), vec(a));
                 } else if (a->op == Op::Const && (u64)a->imm == (le ? half : half - 1)) {
                   vmap[x->id] = make(VB, Op::LtS, lane, vec(c), splatAdj(0));
