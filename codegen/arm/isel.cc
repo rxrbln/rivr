@@ -869,8 +869,15 @@ struct Sel : ISel {
       return nullptr;
     for (u32 k = s->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
       Inst *m = s->args[k], *o = s->args[1 - k];
-      if ((m->op != ::Op::Shl && m->op != ::Op::ShrL && m->op != ::Op::ShrA) ||
-          !isC(m->args[1]) || !(m->args[1]->imm & 63) || m->bb != s->bb || realUsers(m) != 1 ||
+      bool rot = m->op == ::Op::RotL || m->op == ::Op::RotR;
+      if (rot) {
+        if (s->op == ::Op::Add || s->op == ::Op::Sub ||
+            (m->imm != 64 && !(m->imm == 32 && (low32(s) || s->op == ::Op::And || (o->zeroAbove && o->zeroAbove <= 32)))))
+          continue;
+      } else if (m->op != ::Op::Shl && m->op != ::Op::ShrL && m->op != ::Op::ShrA)
+        continue;
+      u32 bits = rot ? (u32)m->imm : 64u;
+      if (!isC(m->args[1]) || !(m->args[1]->imm & (bits - 1)) || m->bb != s->bb || realUsers(m) != 1 ||
           (m->id < folded.n && folded[m->id]))
         continue;
       if (isC(o)) {
@@ -888,7 +895,9 @@ struct Sel : ISel {
   }
   bool fusedShl(Inst* m) {
     Inst* u = realUser(m);
-    return (m->op == ::Op::Shl || m->op == ::Op::ShrL || m->op == ::Op::ShrA) && u && fusedShift(u) == m;
+    return (m->op == ::Op::Shl || m->op == ::Op::ShrL || m->op == ::Op::ShrA ||
+            m->op == ::Op::RotL || m->op == ::Op::RotR) &&
+           u && fusedShift(u) == m;
   }
   bool absorbed(Inst* x) override { return fusedMul(x) || fusedShl(x) || fusedNotOf(x); }
   void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
@@ -928,6 +937,20 @@ struct Sel : ISel {
     put(mR(sub ? SUB : ADD, v(d), ra, rb));
   }
 
+  void testAnd(Inst* t, bool w) {
+    Inst *x = t->args[0], *y = t->args[1];
+    if (isC(x))
+      std::swap(x, y);
+    MInst m = mP(isC(y) ? TSTI : TST);
+    m.nu = 1;
+    m.r[0] = reg(x);
+    m.aux = w;
+    if (isC(y))
+      m.imm = logImm((u64)y->imm, w);
+    else
+      m.r[m.nu++] = reg(y);
+    put(m);
+  }
   // the flags of compare c (fcmp for floats), their w registers for imm 32
   // (aux 1); its condition, of the operands swapped when a constant comes
   // first; (x & y) == 0 as tst
@@ -948,18 +971,7 @@ struct Sel : ISel {
     }
     u8 cc = cond(c->op);
     if (Inst* t = tested(c); t && folded[t->id] == F_AND) {
-      Inst *x = t->args[0], *y = t->args[1];
-      if (isC(x))
-        std::swap(x, y);
-      MInst m = mP(isC(y) ? TSTI : TST);
-      m.nu = 1;
-      m.r[0] = reg(x);
-      m.aux = w;
-      if (isC(y))
-        m.imm = logImm((u64)y->imm, w);
-      else
-        m.r[m.nu++] = reg(y);
-      put(m);
+      testAnd(t, w);
       return cc;
     }
     if (isC(a) && !isC(b)) {
@@ -1186,6 +1198,19 @@ struct Sel : ISel {
     // either compare width: the mask's 64-bit and 32-bit encodings
     return !k || (bitImm(k->imm, false) && bitImm(k->imm, true));
   }
+  void prepare(Block* b) override {
+    // an And only a select or branch of b takes as its condition: tst / tbnz
+    for (Inst* i : b->insts) {
+      Inst* a = i->dead || (i->op != ::Op::Select && i->op != ::Op::CondBr) ? nullptr : i->args[0];
+      if (a && a->op == ::Op::And && a->ty == IT_W && a->bb == b && !folded[a->id] && realUsers(a) == 1 &&
+          (i->op == ::Op::CondBr || (i->args[1] != a && i->args[2] != a))) {
+        Inst* k = isC(a->args[1]) ? a->args[1] : isC(a->args[0]) ? a->args[0]
+                                                                 : nullptr;
+        if (!k || bitImm(k->imm, false))
+          folded[a->id] = F_AND;
+      }
+    }
+  }
   // x + c as cinc (csinc d, x, x, !cc), -c as csetm (csinv d, xzr, xzr, !cc)
   bool foldsUse(Inst* c, Inst* u) override {
     if ((!isCmp(c->op) && !scalarFCmp(c)) || u->ty != IT_W || (u->op == ::Op::Add && (fusedProduct(u) || fusedShift(u))))
@@ -1307,6 +1332,25 @@ struct Sel : ISel {
       b.r[0] = reg(x);
       b.sym = t->tgt[0]->id;
       put(b);
+    } else if (folded[c->id] == F_AND) {
+      Inst *y = c->args[0], *k = c->args[1];
+      if (isC(y))
+        std::swap(y, k);
+      u64 m = isC(k) ? (u64)k->imm : 0;
+      if (m && !(m & (m - 1))) {
+        MInst b = mP(TBNZ);
+        b.nu = 1;
+        b.r[0] = reg(y);
+        b.imm = __builtin_ctzll(m);
+        b.sym = t->tgt[0]->id;
+        put(b);
+      } else {
+        testAnd(c, false);
+        MInst b = mP(BCC);
+        b.imm = NE;
+        b.sym = t->tgt[0]->id;
+        put(b);
+      }
     } else if (u8 cc; flagsHold(c, cc) || folded[c->id]) {
       MInst b = mP(BCC);
       b.imm = flagsHold(c, cc) ? cc : cmp(c);
@@ -2126,10 +2170,17 @@ struct Sel : ISel {
         if (Inst* s = fusedShift(i)) {
           Inst* o = s == b ? a : b;
           u32 rn = reg(o), rm = reg(s->args[0]);
-          u32 sh = s->op == ::Op::Shl ? 0u : s->op == ::Op::ShrL ? 1u
-                                                                 : 2u;
+          bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
+          u32 bits = rot ? (u32)s->imm : 64u;
+          u32 amt = (u32)s->args[1]->imm & (bits - 1);
+          if (s->op == ::Op::RotL)
+            amt = (bits - amt) & (bits - 1);
+          u32 sh = rot ? 3u : s->op == ::Op::Shl ? 0u
+                          : s->op == ::Op::ShrL  ? 1u
+                                                 : 2u;
           MInst x = mR(op, v(i), rn, rm);
-          x.imm = (s->args[1]->imm & 63) | sh << 8;
+          x.imm = amt | sh << 8;
+          x.aux = rot && bits == 32;
           put(x);
           break;
         }
@@ -2193,6 +2244,8 @@ struct Sel : ISel {
     }
     case ::Op::RotL:
     case ::Op::RotR: {
+      if (fusedShl(i))
+        break;
       // only rotate right exists: a left rotate by s is a right one by -s
       u32 bits = (u32)i->imm, w32 = bits == 32;
       if (isC(b)) {
@@ -2340,7 +2393,9 @@ struct Sel : ISel {
       u8 cc = NE;
       // the flags of an earlier select's or cset's compare of a serve again
       if (!flagsHold(a, cc)) {
-        if (folded[a->id]) {
+        if (folded[a->id] == F_AND) {
+          testAnd(a, false);
+        } else if (folded[a->id]) {
           cc = cmp(a);
         } else {
           MInst m = mP(CMPI);

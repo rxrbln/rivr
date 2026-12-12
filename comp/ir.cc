@@ -1118,6 +1118,85 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed) {
       most = live > most ? live : most;
     }
   }
+  // values defined outside in that are live through in (used after its exits
+  // or in an enclosing outer loop)
+  Block* hdr = nullptr;
+  for (Block* b : f->blocks)
+    if (in[b->id])
+      for (Block* p : b->preds)
+        if (!in[p->id]) {
+          hdr = b;
+          break;
+        }
+  if (hdr) {
+    Vec<Block*> rpo, doms, q;
+    Vec<i32> order, idom;
+    dominatorTree(f, rpo, order, idom);
+    Vec<u32> dom;
+    dom.resize(f->blocks.n);
+    dom.fill(0);
+    for (i32 x = (i32)hdr->id; idom[(u32)x] >= 0 && idom[(u32)x] != x; x = idom[(u32)x])
+      doms.push(f->blocks[(u32)idom[(u32)x]]);
+    for (u32 k = 0; k < doms.n; k++)
+      dom[doms[doms.n - 1 - k]->id] = k + 1;
+    Vec<u8> reach, hdrHit;
+    reach.resize(f->blocks.n);
+    reach.fill(0);
+    hdrHit.resize(doms.n + 2);
+    hdrHit.fill(0);
+    auto visit = [&](Block* s) {
+      if (in[s->id])
+        return;
+      if (dom[s->id])
+        hdrHit[dom[s->id]] = 1;
+      else if (!reach[s->id]) {
+        reach[s->id] = 1;
+        q.push(s);
+      }
+    };
+    for (Block* b : f->blocks)
+      if (in[b->id])
+        for (Block* s : b->succs)
+          visit(s);
+    for (u32 qi = 0; qi < q.n; qi++)
+      for (Block* s : q[qi]->succs)
+        visit(s);
+    auto liveAt = [&](u32 dd, Block* b) {
+      if (reach[b->id])
+        return true;
+      for (u32 k = dd + 1; k <= dom[b->id]; k++)
+        if (hdrHit[k])
+          return true;
+      return false;
+    };
+    for (Block* d : doms) {
+      u32 dd = dom[d->id];
+      for (Inst* a : d->insts) {
+        if (a->dead || !intVal(a) || a->op == Op::Slot || a->op == Op::Global || a->op == Op::Func || seen[a->id])
+          continue;
+        bool lt = false;
+        for (Inst* u : a->users) {
+          if (u->dead || u->op == Op::DbgValue || in[u->bb->id])
+            continue;
+          if (u->op == Op::Phi) {
+            for (u32 k = 0; k < u->args.n && !lt; k++)
+              if (u->args[k] == a) {
+                Block* p = u->bb->preds[k];
+                lt = in[p->id] || liveAt(dd, p);
+              }
+          } else {
+            lt = liveAt(dd, u->bb);
+          }
+          if (lt)
+            break;
+        }
+        if (lt) {
+          seen[a->id] = 1;
+          inv++;
+        }
+      }
+    }
+  }
   return inv + most;
 }
 

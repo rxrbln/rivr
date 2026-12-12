@@ -422,7 +422,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
           u32 x = r - VREG0;
           // reuse a recent temporary in the same block across a short gap
           // (no intervening call, not already a spill temporary, not a def)
-          if (!isDef && !sp.temp[x] && lastG[x] == gen && pos - lastP[x] <= 3) {
+          if (!isDef && !sp.temp[x] && lastG[x] == gen && pos - lastP[x] <= 8) {
             bool defSame = false;
             for (u32 j = 0; j < m.nd; j++)
               defSame |= m.r[j] == r;
@@ -583,7 +583,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   useFreq.fill(0);
   defFreq.resize(nv);
   defFreq.fill(0);
-  Vec<std::pair<u32, u32>> copies;  // vreg, partner (vreg or physical)
+  struct CopyHint {
+    u32 x, p;
+    double w;
+  };
+  Vec<CopyHint> copies;  // vreg, partner (vreg or physical), block frequency
   Vec<u32> ndefs;
   Vec<MInst> rdef;  // a constant load defining the vreg
   Vec<u8> rok, pinned;
@@ -650,9 +654,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       u32 cd, cs;
       if (T.isCopy(m, cd, cs) && cd != cs) {
         if (isVreg(cd))
-          copies.push(std::make_pair(cd - VREG0, cs));
+          copies.push(CopyHint{cd - VREG0, cs, bfreq[b]});
         if (isVreg(cs))
-          copies.push(std::make_pair(cs - VREG0, cd));
+          copies.push(CopyHint{cs - VREG0, cd, bfreq[b]});
       }
       for (u32 d : defs) {
         if (isVreg(d)) {
@@ -786,22 +790,27 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   };
   auto local = [&](const Ranges& r) { return blockOf(r.start()) == blockOf(r.end()); };
 
-  // copy partners by vreg (CSR)
+  // copy partners by vreg (CSR) with their block frequencies
   Vec<u32> hintAt, hints;
+  Vec<double> hintW;
   hintAt.resize(nv + 1);
   hintAt.fill(0);
   for (auto& c : copies)
-    hintAt[c.first + 1]++;
+    hintAt[c.x + 1]++;
   for (u32 x = 0; x < nv; x++)
     hintAt[x + 1] += hintAt[x];
   hints.resize(copies.n);
+  hintW.resize(copies.n);
   {
     Vec<u32> fill;
     fill.resize(nv);
     for (u32 x = 0; x < nv; x++)
       fill[x] = hintAt[x];
-    for (auto& c : copies)
-      hints[fill[c.first]++] = c.second;
+    for (auto& c : copies) {
+      u32 at = fill[c.x]++;
+      hints[at] = c.p;
+      hintW[at] = c.w;
+    }
   }
 
   // linear scan with active (live at the position) and inactive (in a hole)
@@ -965,17 +974,31 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         if (p != NONE)
           blocks(y, p);
       }
-      // a register free for the whole interval, a copy partner's first; a
-      // physical partner only from the order of this pass (freeUntil is set)
+      // a register free for the whole interval, the highest-frequency copy
+      // partner's first; a physical partner only from the order of this pass
       i32 pick = -1;
-      auto tryHint = [&](u32 p) {
-        i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
-                                                                : -1;
-        if (r >= 0 && inOrd[c].has((u32)r) && freeUntil[r] > end && allowed(x, (u32)r))
-          pick = r;
-      };
-      for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++)
-        tryHint(hints[h]);
+      if (hintAt[x] < hintAt[x + 1]) {
+        double best = 0;
+        for (u32 h = hintAt[x]; h < hintAt[x + 1]; h++) {
+          u32 p = hints[h];
+          i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
+                                                                  : -1;
+          if (r < 0 || !inOrd[c].has((u32)r) || freeUntil[r] <= end || !allowed(x, (u32)r))
+            continue;
+          double w = 0;
+          for (u32 g = hintAt[x]; g < hintAt[x + 1]; g++) {
+            u32 q = hints[g];
+            i32 rq = isVreg(q) ? assign[q - VREG0] : inOrd[c].has(q) ? (i32)q
+                                                                     : -1;
+            if (rq == r)
+              w += hintW[g];
+          }
+          if (w > best) {
+            best = w;
+            pick = r;
+          }
+        }
+      }
       // one hop through an unallocated copy partner (e.g. phi copy chain)
       for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++) {
         u32 p = hints[h];

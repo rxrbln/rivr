@@ -349,7 +349,7 @@ X86::X86(bool i386, bool macos) {
   raOnStack = true;
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_UADDSAT | FT_ABS;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CTZ | FT_UADDSAT | FT_ABS;
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
   addr.indexDisp = true;
@@ -1077,10 +1077,12 @@ bool X86::enableExt(std::string_view name) {
                                              : 0;
   ext |= sc;
   auto syncFeatures = [&] {
-    if (ext & EXT_BMI)
-      features |= FT_CTZ;
-    else
-      features &= ~FT_CTZ;
+    if (m32) {
+      if (ext & EXT_BMI)
+        features |= FT_CTZ;
+      else
+        features &= ~FT_CTZ;
+    }
     if (ext & (EXT_POPCNT | EXT_SSE42))
       features |= FT_POPCNT;
     else
@@ -2732,7 +2734,7 @@ struct X64Emitter : Emitter {
       break;
     }
     case PANDN: vx(m, 0x66, 1, 0xDF, r0, r1, r2, false); break;
-    case BSF: rr(0, true, {0x0F, 0xBC}, r0, r1); break;
+    case BSF: rr(0, !m.aux, {0x0F, 0xBC}, r0, r1); break;
     case BSR: rr(0, !m.aux, {0x0F, 0xBD}, r0, r1); break;
     case VPBROADCASTG: {
       u32 lg = m.aux >> X_LANE & 3;

@@ -3316,8 +3316,20 @@ struct Sel : ISel {
     case ::Op::And:
       if (const Bit* r = bitAt(i))
         bitOp(i, *r);
-      else if (!andn(i) && !bzhi(i) && !aluMem(ANDM, i, a, b, true))
-        alu(AND, ANDI, i, a, b, true);
+      else if (!andn(i) && !bzhi(i) && !aluMem(ANDM, i, a, b, true)) {
+        Inst *x = a, *k = b;
+        if (isC(x))
+          std::swap(x, k);
+        if (isC(k) && !isC(x) &&
+            (k->imm == 0xff || k->imm == 0xffff || (!m32 && (u64)k->imm == 0xffffffffull))) {
+          u32 rx = reg(x);
+          u16 op = k->imm == 0xff     ? (rx = byteReg(rx), (u16)MOVZX8R)
+                   : k->imm == 0xffff ? (u16)MOVZX16R
+                                      : (u16)MOV32R;
+          put(mRR(op, v(i), rx));
+        } else
+          alu(AND, ANDI, i, a, b, true);
+      }
       break;
     case ::Op::Or: {
       Inst *me, *mf, *mg, *mn;
@@ -3428,9 +3440,30 @@ struct Sel : ISel {
       }
       break;
     }
-    // BMI1 TZCNT: 8 and 16 bits set bit n so ctz(0) yields n
+    // BMI1 TZCNT, or baseline BSF + CMOV; 8 and 16 bits set bit n so ctz(0) yields n
     case ::Op::Ctz: {
       u32 n = (u32)i->imm, x = reg(a);
+      if (!bmi()) {
+        MInst b = mRR(BSF, v(i), x);
+        b.aux = n <= 32;
+        if (n < 32) {
+          u32 t = newV();
+          put(mMV(t, x));
+          MInst o = m2i(ORI, t, 1ll << n);
+          o.aux = 1;
+          put(o);
+          b.r[1] = t;
+          put(b);
+        } else {
+          u32 k = newV();
+          put(mRI(k, n));
+          put(b);
+          MInst c = m2(CMOVCC, v(i), k);
+          c.imm = CE;
+          put(c);
+        }
+        break;
+      }
       MInst m = mRR(TZCNT, v(i), x);
       m.aux = n <= 32;
       if (n < 32) {
