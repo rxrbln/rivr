@@ -349,6 +349,8 @@ pub fn krnl_exit(i64 code) {
 }
 
 pub fn *u8 krnl_map(i64 n, i64 prot) {
+    if (n <= 0 || n > 0x7fffffff)
+        return null;
     u64 va = 0;
     i64 r = krnl_ring_call(KRNL_OP_MAP, 0, 0, n as u32, prot as u32, 0, (&va) as usize as u64);
     if (r < 0 || va == 0)
@@ -357,10 +359,14 @@ pub fn *u8 krnl_map(i64 n, i64 prot) {
 }
 
 pub fn i64 krnl_unmap(*u8 p, i64 n) {
+    if (n <= 0 || n > 0x7fffffff)
+        return -22;
     krnl_ring_call(KRNL_OP_UNMAP, 0, p as usize as u64, n as u32, 0)
 }
 
 pub fn i64 krnl_protect(*u8 p, i64 n, i64 prot) {
+    if (n <= 0 || n > 0x7fffffff)
+        return -22;
     krnl_ring_call(KRNL_OP_PROTECT, 0, p as usize as u64, n as u32, prot as u32)
 }
 
@@ -464,9 +470,12 @@ pub fn i64 krnl_writefile(*u8 path, *u8 buf, i64 count) {
         krnl_push_sqe(KRNL_OP_WRITE, KRNL_SQE_SHM | KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, 0, count as u32, 0,
                       2048, g_krnl_shm_id as u64, 0);
         krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
-        [3]i64 res;
-        if !krnl_drain_cqes(3, &res[0]) || res[0] < 0 || res[1] < 0 {
-            return if (res[0] < 0) res[0] else if (res[1] < 0) res[1] else -2;
+        [3]i64 res = [ -2, -2, -2 ];
+        if !krnl_drain_cqes(3, &res[0]) {
+            return -5;
+        }
+        if res[0] < 0 || res[1] < 0 {
+            return if (res[0] < 0) res[0] else res[1];
         }
         return res[1];
     }
