@@ -207,6 +207,7 @@ fn posix() {
     show_in(b, "B ", "^*", "*x");
     show_in(b, "B ", "\\(^a$\\)", "a");
     show_in(b, "B ", "a+?|(){}", "a+?|(){}");
+    show_in(b, "B ", "a.(b)", "ax(b)");
     show_in(b, "B ", "[\\]", "a\\b");
     show_in(b, "B ", "a\\{1", "");
     show_in(b, "B ", "a\\{1,x\\}", "");
