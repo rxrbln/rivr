@@ -165,6 +165,10 @@ enum class Op : u8 {
   // lanes into one of S byte lanes (a low half, b high half); aux 1: lanes
   // fit signed 8 * S bits
   VNarrow,
+  // VDotB(v0[, v1], coeff) (VC_DOTB): weighted byte dot-product of interleaved
+  // structures of imm (2 or 4) bytes into i16 lanes; aux 0: v unsigned, coeff
+  // signed; aux 1: coeff unsigned, v signed (biased by 0x80)
+  VDotB,
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
   // VSwap(v): swaps lanes 0 and 1 of v
   VPack,
@@ -258,7 +262,7 @@ struct Inst {
   bool sign = false;
   bool dead = false;
   bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses
-  bool ptr = false;  // Eq, Ne: of pointers (branch probabilities)
+  bool ptr = false;  // Eq, Ne: of pointers; VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
   u32 id = 0;
   u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
@@ -270,10 +274,18 @@ struct Inst {
   u32 aux = 0;    // after legalization: Arg word k + 1 (low first), Call 1 = result in words
   Loc loc;        // source statement, for debug line tables
   Vec<u8> argTy;  // after legalization: Call argument types before the split
-  Block* tgt[2] = {nullptr, nullptr};
-  Inst* fwd = nullptr;  // replacement of a removed phi
+  union {
+    Block* tgt[2] = {nullptr, nullptr};
+    Inst* fwd;  // replacement of a removed phi (never a terminator)
+  };
 };
 static_assert(offsetof(Inst, bb) + sizeof(Inst::bb) <= 64, "Inst hot fields exceed 1 cache line");
+inline bool hasRealUser(const Inst* i) {
+  for (const Inst* u : i->users)
+    if (!u->dead && u->op != Op::DbgValue)
+      return true;
+  return false;
+}
 // a block's phis come first; ids are below IRFunc::nextId
 
 struct Block {
@@ -570,6 +582,7 @@ enum VecCap : u32 {
   VC_UMIN = 1u << 24,    // UMin, UMax of integer lanes
   VC_NARROW = 1u << 25,  // VNarrow into these integer lanes from double-width lanes
   VC_LTU = 1u << 26,     // unsigned less-than lane masks
+  VC_DOTB = 1u << 27,    // VDotB: packed byte dot-product into i16 lanes
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
@@ -762,7 +775,7 @@ inline bool isPure(Op o) {
   default: return true;
   }
 }
-inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol; }
+inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol && !((i->op == Op::Clz || i->op == Op::Ctz) && i->sign); }
 const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);

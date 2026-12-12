@@ -172,6 +172,7 @@ static const char* names[] = {
     "pcmpeqq",
     "ptest",
     "pmovx",
+    "pmovxr",
     "vpmovt",
     "packssdw",
     "packsswb",
@@ -183,6 +184,7 @@ static const char* names[] = {
     "vshufi32x4",
     "vperm2i128",
     "vextracti128",
+    "vextracti64x4",
     "vbroadcasti128",
     "vinserti128",
     "vextracti128.m",
@@ -196,6 +198,12 @@ static const char* names[] = {
     "pcmpgtq",
     "pmuludq",
     "pmaddwd",
+    "pmaddubsw",
+    "phaddw",
+    "vpermq",
+    "vpmovwb",
+    "vpmovdw",
+    "vpmovqd",
     "psadbw",
     "pabsb",
     "pabsw",
@@ -708,6 +716,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PMULLD:
   case PMULUDQ:
   case PMADDWD:
+  case PMADDUBSW:
   case PSADBW:
   case PCLMULQDQ: s.cls = OC_VMUL; break;
   case FAND:
@@ -770,8 +779,15 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case SHUFPS:
   case VSHUFF32X4:
   case VSHUFI32X4:
+  case PHADDW:
+  case VPERMQ:
+  case PMOVXR:
+  case VPMOVWB:
+  case VPMOVDW:
+  case VPMOVQD:
   case VPERM2I128:
   case VEXTRACTI128:
+  case VEXTRACTI64X4:
   case PCMPGTB:
   case PCMPGTW:
   case PCMPGTQ:
@@ -1145,6 +1161,7 @@ bool X86::enableExt64(std::string_view name) {
     ext = (ext & (EXT_SCALAR | EXT_PCLMUL | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "sse4.2" || name == "avx" ? (u32)EXT_SSE42 : 0u) | (name == "avx" ? (u32)(EXT_AVX | EXT_PCLMUL) : 0u);
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] |= VC_ABS;
+    vec.caps[1] |= VC_DOTB;
     if (ext & EXT_SSE41) {
       features |= FT_FROUND;  // roundsd, roundss
       vec.caps[0] |= VC_SMIN;
@@ -1165,10 +1182,11 @@ bool X86::enableExt64(std::string_view name) {
     vec.partial = true;
     vec.slp = true;
     vec.regs = 32;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_NARROW;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_DOTB | VC_NARROW;
     vec.caps[2] = vec.caps[3] =
         VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
+    vec.caps[2] |= VC_NARROW;
     vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
     vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
     return true;
@@ -1181,6 +1199,7 @@ bool X86::enableExt64(std::string_view name) {
     vec.regs = 16;
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
+    vec.caps[1] |= VC_DOTB;
     vec.caps[3] |= VC_LT;
     vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
     vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
@@ -2626,6 +2645,31 @@ struct X64Emitter : Emitter {
     case PCMPGTQ: vx(m, 0x66, 2, 0x37, r0, r1, r2, false); break;
     case PMULUDQ: vx(m, 0x66, 1, 0xF4, r0, r1, r2, false); break;
     case PMADDWD: vx(m, 0x66, 1, 0xF5, r0, r1, r2, m.aux & X_MEM, m.imm); break;
+    case PMADDUBSW: vx(m, 0x66, 2, 0x04, r0, r1, r2, m.aux & X_MEM, m.imm); break;
+    case PHADDW: vx(m, 0x66, 2, 0x01, r0, r1, r2, false); break;
+    case VPERMQ: {
+      MInst e = m;
+      e.aux |= X_W;
+      vx(e, 0x66, 3, 0x00, r0, 0, r1, false);
+      b8((u32)m.imm);
+      break;
+    }
+    case PMOVXR: {
+      MInst e = m;
+      e.aux &= ~(u32)X_W;
+      vx(e, 0x66, 2, m.msize, r0, 0, r1, false);
+      break;
+    }
+    case VPMOVWB:
+    case VPMOVDW:
+    case VPMOVQD: {
+      MInst e = m;
+      e.aux &= ~(u32)X_W;
+      u8 opc = m.op == VPMOVWB ? 0x30 : m.op == VPMOVDW ? 0x33
+                                                        : 0x35;
+      vx(e, 0xF3, 2, opc, r1, 0, r0, false);
+      break;
+    }
     case PSADBW: vx(m, 0x66, 1, 0xF6, r0, r1, r2, false); break;
     case PABSB:
     case PABSW:
@@ -2655,10 +2699,20 @@ struct X64Emitter : Emitter {
       vx(m, 0x66, 3, 0x46, r0, r1, r2, false);
       b8((u32)m.imm);
       break;
-    case VEXTRACTI128:
-      vx(m, 0x66, 3, 0x39, r1, 0, r0, false);
-      b8(1);
+    case VEXTRACTI128: {
+      MInst e = m;
+      e.aux &= ~(u32)X_W;
+      vx(e, 0x66, 3, 0x39, r1, 0, r0, false);
+      b8(m.imm ? (u32)m.imm : 1u);
       break;
+    }
+    case VEXTRACTI64X4: {
+      MInst e = m;
+      e.aux |= X_W;
+      vx(e, 0x66, 3, 0x3B, r1, 0, r0, false);
+      b8((u32)m.imm);
+      break;
+    }
     // SDM vol. 2: VEX.256.66.0F38.W0 5A, VEX.256.66.0F3A.W0 38 and 39 /r ib;
     // EVEX.512 the same opcodes (Tuple4: disp8 by 16)
     case VBCASTI128:

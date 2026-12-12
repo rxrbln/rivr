@@ -195,11 +195,16 @@ struct Vectorizer : VecBase {
     u32 sz, st, used;
     bool store, seg, sign;
     Inst *first, *last, *v;
-    bool perm = false;
+    bool perm = false, dotb = false, dotBias = false;
     u32 src = 0;
+    u8 dotC[4] = {};
+    i64 dotOff = 0;
+    Inst *dotRoot = nullptr, *dotVec = nullptr, *dotOffVec = nullptr;
   };
   Vec<Group> groups;
   Vec<u32> grp;                                  // by mem index: its group, ~0u none
+  Vec<u8> dotDead;                               // by id: consumed by a dotb group
+  Inst* dotSign = nullptr;                       // preheader splat of 0x80 for biased VDotB
   u32 tail = 0;                                  // elements past each vector a group's loads read
   Inst* fieldMask[ELEM_SIZES][ELEM_SIZES] = {};  // by log2 lane bytes, log2 field bytes
   Vec<Inst*> psrc;                               // permuted groups' source vectors in the body being emitted
@@ -228,11 +233,13 @@ struct Vectorizer : VecBase {
     bool live = true;
   };
   Vec<Stream> streams;
-  u32 curCopies = 0;   // the vectors per step of the loop being emitted
-  Vec<Inst*> whole;    // by mem index: the unpacked load's whole vector of this step
-  u32 nld = 0;         // the alignment checks of loads that may realign, from here on
-  bool ral = false;    // the vector loops being emitted realign them
-  bool ralOk = false;  // registers for their streams
+  u32 curCopies = 0;  // the vectors per step of the loop being emitted
+  bool inVecLoop = false;
+  bool noAliasPair = false;  // distinct bases in guarded vector loop are disjoint across unrolled copies
+  Vec<Inst*> whole;          // by mem index: the unpacked load's whole vector of this step
+  u32 nld = 0;               // the alignment checks of loads that may realign, from here on
+  bool ral = false;          // the vector loops being emitted realign them
+  bool ralOk = false;        // registers for their streams
   // realigned loads need no congruence (until registers for them lack); the
   // first ncarry streams carry their vector, the others load both each step
   bool ralFree = true;
@@ -1024,7 +1031,7 @@ struct Vectorizer : VecBase {
   // apart by shifts and masks, or put together by masks, shifts and or;
   // else permuted where the unit has byte permutes, or loaded at the
   // structure width and narrowed into lanes (VC_NARROW)
-  bool packedNarrow(const Group& g) const { return !g.seg && !g.perm && !g.store && g.st * g.sz > S; }
+  bool packedNarrow(const Group& g) const { return !g.seg && !g.perm && !g.dotb && !g.store && g.st * g.sz > S; }
   bool narrowFits(const Group& g) {
     u32 w = g.st * g.sz;
     if (g.store || isVecFloat(lane) || !U.bytes || (w & (w - 1)) || w <= S || w > M.wordBits / 8 || !lanesFit(w))
@@ -1038,11 +1045,173 @@ struct Vectorizer : VecBase {
         return false;
     return true;
   }
+  // stride-2 or stride-4 unsigned byte group consumed solely by a constant-
+  // weighted linear combination in i16 lanes whose pairwise products cannot
+  // saturate vpmaddubsw (either signed i8 coeffs directly, or unsigned u8
+  // coeffs with pixels biased by -128 via xor 0x80)
+  bool dotbFits(Group& g, u32 gi) {
+    if (g.store || g.sz != 1 || (g.st != 2 && g.st != 4) || g.sign)
+      return false;
+    if (S != 2 || isVecFloat(lane) || !U.bytes || U.bytes < 16 || !(caps() & VC_DOTB) || mixed)
+      return false;
+    Block* bb = g.first->bb;
+    Vec<Inst*> loads;
+    for (u32 j = 0; j < mem.n; j++) {
+      if (grp[j] != gi)
+        continue;
+      if (mem[j].op->bb != bb)
+        return false;
+      loads.push(mem[j].op);
+    }
+    auto isLin = [&](Inst* u) {
+      if (u->bb != bb || (aff.n && aff[u->id]))
+        return false;
+      if (u->op == Op::Add || u->op == Op::Sub || u->op == Op::Neg)
+        return true;
+      if (u->op == Op::Mul)
+        return u->args[0]->op == Op::Const || u->args[1]->op == Op::Const;
+      if (u->op == Op::Shl)
+        return u->args[1]->op == Op::Const && u->args[1]->imm >= 0 && u->args[1]->imm < 16;
+      return false;
+    };
+    // find a maximal linear root in bb whose DAG consumes every load of g;
+    // stop if any store or memory-modifying op appears after g.first so
+    // emitting VLoads at g.dotRoot never reorders a load past a store
+    Vec<u8> inTree;
+    Vec<Inst*> nodes;
+    bool seenFirst = false;
+    for (Inst* cand : bb->insts) {
+      if (cand == g.first)
+        seenFirst = true;
+      if (cand->dead || !seenFirst)
+        continue;
+      if (cand->op == Op::Store || cand->op == Op::VStore || isCall(cand->op) || cand->op == Op::Syscall ||
+          cand->op == Op::Asm || cand->vol)
+        break;
+      if (!isLin(cand))
+        continue;
+      bool maximal = false;
+      for (Inst* u : cand->users)
+        if (!dbg(u) && !isLin(u)) {
+          maximal = true;
+          break;
+        }
+      if (!maximal)
+        continue;
+      inTree.clear();
+      inTree.resize(f->nextId);
+      nodes.clear();
+      i64 coeff[4] = {}, constOff = 0;
+      u32 seenLoads = 0, steps = 0;
+      auto parse = [&](auto& self, Inst* x, i64 scale) -> bool {
+        if (++steps > 64)
+          return false;
+        if (x->op == Op::Const) {
+          constOff += scale * x->imm;
+          return true;
+        }
+        if (x->op == Op::Load) {
+          u32 mi = memIdx(x);
+          if (mi == ~0u || grp[mi] != gi)
+            return false;
+          if (!inTree[x->id]) {
+            inTree[x->id] = 1;
+            nodes.push(x);
+            seenLoads++;
+          }
+          u32 pos = (u32)(mem[mi].disp - g.start);
+          coeff[pos] += scale;
+          return true;
+        }
+        if (!isLin(x))
+          return false;
+        if (!inTree[x->id]) {
+          inTree[x->id] = 1;
+          nodes.push(x);
+        }
+        if (x->op == Op::Add)
+          return self(self, x->args[0], scale) && self(self, x->args[1], scale);
+        if (x->op == Op::Sub)
+          return self(self, x->args[0], scale) && self(self, x->args[1], -scale);
+        if (x->op == Op::Neg)
+          return self(self, x->args[0], -scale);
+        if (x->op == Op::Mul) {
+          bool c0 = x->args[0]->op == Op::Const;
+          return self(self, x->args[c0 ? 1 : 0], scale * x->args[c0 ? 0 : 1]->imm);
+        }
+        return self(self, x->args[0], scale * (1ll << x->args[1]->imm));
+      };
+      if (!parse(parse, cand, 1) || seenLoads != loads.n)
+        continue;
+      bool ok = true;
+      for (Inst* n : nodes) {
+        if (n == cand)
+          continue;
+        for (Inst* u : n->users)
+          if (!dbg(u) && !inTree[u->id]) {
+            ok = false;
+            break;
+          }
+        if (!ok)
+          break;
+      }
+      if (!ok)
+        continue;
+      u32 nonzero = 0;
+      for (u32 p = 0; p < g.st; p++)
+        if (coeff[p])
+          nonzero++;
+      if (nonzero < 2)
+        continue;
+      // check unbiased (signed i8 coeffs) then biased (unsigned u8 coeffs, pixels ^ 0x80)
+      bool unb = true, bia = true;
+      for (u32 p = 0; p < g.st; p++) {
+        if (coeff[p] < -128 || coeff[p] > 127)
+          unb = false;
+        if (coeff[p] < 0 || coeff[p] > 255)
+          bia = false;
+      }
+      for (u32 j = 0; j < g.st; j += 2) {
+        i64 a = coeff[j], b = coeff[j + 1];
+        i64 hi = 255 * (a > 0 ? a : 0) + 255 * (b > 0 ? b : 0);
+        i64 lo = 255 * (a < 0 ? a : 0) + 255 * (b < 0 ? b : 0);
+        if (hi > 32767 || lo < -32768)
+          unb = false;
+        if (a + b > 256)
+          bia = false;
+      }
+      if (!unb && !bia)
+        continue;
+      g.dotBias = !unb;
+      i64 sumC = 0;
+      for (u32 p = 0; p < 4; p++) {
+        i64 c = p < g.st ? coeff[p] : 0;
+        g.dotC[p] = (u8)c;
+        sumC += c;
+      }
+      g.dotOff = (constOff + (g.dotBias ? 128 * sumC : 0)) & 0xffff;
+      g.dotRoot = cand;
+      g.dotVec = g.dotOffVec = nullptr;
+      for (Inst* n : nodes)
+        dotDead[n->id] = 1;
+      return true;
+    }
+    return false;
+  }
   bool groupsFit() {
     u32 c = caps();
-    for (Group& g : groups) {
+    dotDead.clear();
+    dotDead.resize(f->nextId);
+    dotSign = nullptr;
+    for (u32 gi = 0; gi < groups.n; gi++) {
+      Group& g = groups[gi];
       u32 w = g.st * g.sz, need = g.store ? VC_SHL | VC_LOGIC : VC_SHRL | VC_LOGIC | (g.sign ? VC_SHL | VC_SHRA : 0u);
-      g.perm = false;
+      g.perm = g.dotb = false;
+      g.dotRoot = g.dotVec = g.dotOffVec = nullptr;
+      if (dotbFits(g, gi)) {
+        g.dotb = true;
+        continue;
+      }
       if (g.seg || (!isVecFloat(lane) && !(w & (w - 1)) && w <= S && (w == S || (c & VC_WIDEN)) && (c & need) == need))
         continue;
       if (permFits(g)) {
@@ -1123,6 +1292,11 @@ struct Vectorizer : VecBase {
   // to the scalar loop
   void permTail() {
     for (const Group& g : groups) {
+      if (g.dotb) {
+        if (!(g.used >> (g.st - 1) & 1) && tail < 1)
+          tail = 1;
+        continue;
+      }
       if (!g.perm || g.store)
         continue;
       u32 hi = 0, w = window(g), ss = g.st * g.sz;
@@ -1165,7 +1339,7 @@ struct Vectorizer : VecBase {
   }
   bool anyPerm() const {
     for (const Group& g : groups)
-      if (g.perm)
+      if (g.perm || g.dotb)
         return true;
     return false;
   }
@@ -1689,6 +1863,12 @@ struct Vectorizer : VecBase {
   // compares and selects their mask operations; setup: the guards of both
   // fixed width loops, six per overlap check, the splats
   u32 vcost(Inst* x) {
+    if (dotDead.n && dotDead[x->id]) {
+      for (const Group& g : groups)
+        if (g.dotb && g.dotRoot == x)
+          return g.st == 4 ? 6 : 2;
+      return 0;
+    }
     u32 c = 1;
     u32 g = x->op == Op::Load || x->op == Op::Store ? grp[memIdx(x)] : ~0u;
     if (g != ~0u && groups[g].perm)
@@ -1901,6 +2081,8 @@ struct Vectorizer : VecBase {
   // store and access pairs: false if a dependence makes vectorizing wrong;
   // with emit, the runtime checks of overlaps and alignment
   bool checks(bool emit, Vec<Inst*>& unsafe) {
+    if (emit)
+      noAliasPair = true;
     Inst* spans[ELEM_SIZES] = {};
     for (u32 s = 0; s < mem.n; s++) {
       if (mem[s].op->op != Op::Store)
@@ -1923,14 +2105,20 @@ struct Vectorizer : VecBase {
             return false;
           continue;
         }
-        // one check per pair of distinct arrays, a group's members as one
+        // one check per pair of distinct arrays, a group's members as one;
+        // same-base unit-stride stencil accesses coalesce into [pLo, pHi]
         auto once = [&](u32 a, u32 b) {
           if (grp[a] != ~0u || grp[b] != ~0u)
             return grp[a] == grp[b];
           return same(mem[a], mem[b]) && mem[a].disp == mem[b].disp && mem[a].sz == mem[b].sz;
         };
+        auto sameStencil = [&](u32 a, u32 b) {
+          return grp[a] == ~0u && grp[b] == ~0u && mem[a].st == 1 && mem[b].st == 1 &&
+                 same(mem[a], mem[b]) && mem[a].sz == mem[b].sz;
+        };
         for (u32 e = 0; e < o && !seen; e++)
-          seen = e != s && once(e, o) && (mem[e].op->op == Op::Store) == st && cls(e) == cls(o);
+          seen = e != s && (mem[e].op->op == Op::Store) == st && cls(e) == cls(o) &&
+                 (once(e, o) || ((!st || e > s) && sameStencil(e, o)));
         for (u32 e = 0; e < s && !seen; e++)
           seen = mem[e].op->op == Op::Store && once(e, s);
         if (seen)
@@ -1984,30 +2172,52 @@ struct Vectorizer : VecBase {
           continue;
         }
         Inst* cnt = make(G, Op::Sub, IT_W, use(n, G), use(i0, G));
-        if (q.sz != p.sz || q.st > 1 || p.st > 1 || cls(o) == 2) {
+        i64 pLo = p.disp, pHi = p.disp;
+        if (grp[o] == ~0u && p.st == 1) {
+          for (u32 e = o + 1; e < mem.n; e++)
+            if (e != s && (mem[e].op->op == Op::Store) == st && cls(e) == cls(o) && sameStencil(e, o)) {
+              if (mem[e].disp < pLo)
+                pLo = mem[e].disp;
+              if (mem[e].disp > pHi)
+                pHi = mem[e].disp;
+            }
+        }
+        i64 pExtra = pHi - pLo;
+        if (q.sz != p.sz || q.st > 1 || p.st > 1 || cls(o) == 2 || (pExtra && (st || cls(o)))) {
           // elements of other sizes or strides (groups from their start), an
           // order of the path: the bytes from i0 on do not overlap, qa < pa +
           // ep and pa < qa + eq, as qa - pa + eq - 1 <u eq + ep - 1
+          if (st || cls(o))
+            noAliasPair = false;
           Mem gq = q, gp = p;
           if (grp[s] != ~0u)
             gq.disp = groups[grp[s]].start;
           if (grp[o] != ~0u)
             gp.disp = groups[grp[o]].start;
+          else
+            gp.disp = pLo;
           Inst *qa = addr(G, gq, use(i0, G)), *pa = addr(G, gp, use(i0, G));
           Inst *eq = extent(G, cnt, q), *ep = extent(G, cnt, p);
+          if (pExtra)
+            ep = make(G, Op::Add, IT_W, ep, k(G, pExtra));
           Inst* d = make(G, Op::Add, IT_W, make(G, Op::Sub, IT_W, qa, pa), make(G, Op::Sub, IT_W, eq, k(G, 1)));
           unsafe.push(make(G, Op::LtU, IT_W, d, make(G, Op::Sub, IT_W, make(G, Op::Add, IT_W, eq, ep), k(G, 1))));
           continue;
         }
         // unsafe if 0 < q - p < span, both ways for two stores and for an
         // access after the store (it would read what a later element stored)
+        if (st || cls(o))
+          noAliasPair = false;
         Inst*& span = spans[lg(q.sz)];
         if (!span)
           span = make(G, Op::Sub, IT_W, scaled(G, cnt, q.sz), k(G, 1));
-        Inst *qa = addr(G, q, nullptr), *pa = addr(G, p, nullptr);
+        Mem gp = p;
+        gp.disp = pLo;
+        Inst* sp = pExtra ? make(G, Op::Add, IT_W, span, k(G, pExtra)) : span;
+        Inst *qa = addr(G, q, nullptr), *pa = addr(G, gp, nullptr);
         for (u32 dir = 0; dir < (st || cls(o) ? 2u : 1u); dir++) {
           Inst* d = dir ? make(G, Op::Sub, IT_W, pa, qa) : make(G, Op::Sub, IT_W, qa, pa);
-          unsafe.push(make(G, Op::LtU, IT_W, make(G, Op::Sub, IT_W, d, k(G, 1)), span));
+          unsafe.push(make(G, Op::LtU, IT_W, make(G, Op::Sub, IT_W, d, k(G, 1)), sp));
         }
       }
     }
@@ -2235,7 +2445,9 @@ struct Vectorizer : VecBase {
     }
     // permuted groups: the sources of loads to the last member, the controls throughout
     for (const Group& g : groups)
-      if (g.perm && !g.store) {
+      if (g.dotb) {
+        splatsNeeded += g.dotBias ? 2 : 1;
+      } else if (g.perm && !g.store) {
         span(at[g.first->id], at[g.last->id], pieces(g));
       } else if (!g.seg && !g.perm) {
         if (g.sz < S || g.store)
@@ -2700,25 +2912,45 @@ struct Vectorizer : VecBase {
                             parts(j) > 1 ? laneType(m.sz) : lane, parts(j), streams.n < ncarry});
     }
   }
+  u8 groupTc(u32 gi) {
+    u8 tc = TC_ANY;
+    bool first = true;
+    for (u32 j = 0; j < mem.n; j++)
+      if (grp[j] == gi) {
+        if (first) {
+          tc = mem[j].op->tc;
+          first = false;
+        } else if (mem[j].op->tc != tc)
+          return TC_ANY;
+      }
+    return tc;
+  }
   // the vector at a of a load: aligned, or realigned by its stream from the
   // previous aligned vector and the one of its last byte (never a later one)
-  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl, u8 ty) {
+  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl, u8 ty, u8 tc = TC_ANY) {
+    if (tc == TC_ANY && m.op)
+      tc = m.op->tc;
     Stream* s = nullptr;
     for (Stream& t : streams)
       if (sameAt(t.m, m) && t.live)
         s = &t;
-    if (!s)
-      return make(b, Op::VLoad, ty, a, vl);
+    if (!s) {
+      Inst* v = make(b, Op::VLoad, ty, a, vl);
+      v->tc = tc;
+      return v;
+    }
     if (s->at == a)
       return s->v;
     Inst* hi = make(b, Op::VLoad, ty, make(b, Op::Add, IT_W, a, k(b, U.bytes - 1)), vl);
     hi->size = (u8)laneBytes(ty);
     hi->aux = 3;
+    hi->tc = tc;
     Inst* lo = s->prev;
     if (!s->carry) {
       lo = make(b, Op::VLoad, ty, a, vl);
       lo->size = hi->size;
       lo->aux = 3;
+      lo->tc = tc;
     }
     s->at = a;
     s->v = make(b, Op::VRealign, ty, lo, hi, s->ctl);
@@ -2800,6 +3032,7 @@ struct Vectorizer : VecBase {
       return;
     }
     if (packedNarrow(g)) {
+      u8 gtc = groupTc(grp[mi]);
       u32 wb = g.st * g.sz, ratio = wb / S, wbits = 8 * wb;
       u8 wty = laneType(wb);
       if (x == g.first) {
@@ -2809,6 +3042,7 @@ struct Vectorizer : VecBase {
           Inst* v = make(b, Op::VLoad, wty, aq, k(b, U.bytes / wb));
           v->size = (u8)wb;
           v->aux = U.align >= U.bytes && !unal ? 2 : 0;
+          v->tc = gtc;
           psrc[g.src + q] = v;
         }
       }
@@ -2856,6 +3090,7 @@ struct Vectorizer : VecBase {
             g.v = make(b, Op::VLoad, laneType(g.sz), saddr(b, g.base, g.st * g.sz, g.start, idx, off), k(b, U.bytes / g.sz));
             g.v->size = (u8)g.sz;
             g.v->imm = g.st;
+            g.v->tc = groupTc(grp[mi]);
           }
           Inst* f = make(b, Op::VField, laneType(g.sz), g.v);
           f->imm = pos;
@@ -2871,7 +3106,7 @@ struct Vectorizer : VecBase {
         return;
       }
       if (x == g.first) {
-        g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl, lane);
+        g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl, lane, groupTc(grp[mi]));
         if (g.v->op == Op::VLoad) {
           g.v->size = (u8)(g.seg ? g.sz : g.st * g.sz);
           g.v->imm = g.seg ? g.st : 0;
@@ -2908,6 +3143,7 @@ struct Vectorizer : VecBase {
       if (grp[j] == grp[mi])
         fs[(u32)((mem[j].disp - g.start) / g.sz)] = vec(mem[j].op->args[1]);
     Inst *a = saddr(b, g.base, g.st * g.sz, g.start, idx, off), *v = nullptr;
+    u8 gtc = groupTc(grp[mi]);
     if (g.seg) {
       Inst* st = make(b, Op::VStore, IT_VOID, a);
       for (Inst* y : fs)
@@ -2915,6 +3151,7 @@ struct Vectorizer : VecBase {
       addArg(st, vl);
       st->imm = g.st;
       st->size = (u8)g.sz;
+      st->tc = gtc;
       return;
     }
     // the fields masked (the top one truncated or shifted out), shifted and or'ed
@@ -2928,11 +3165,13 @@ struct Vectorizer : VecBase {
     }
     Inst* st = make(b, Op::VStore, IT_VOID, a, v, vl);
     st->size = (u8)(g.st * g.sz);
+    st->tc = gtc;
   }
 
   // a member of a permuted group: the sources loaded at the first, a field
   // permuted from them; the pieces permuted from the fields and stored at the last
   void permMember(Block* b, const Group& g, Inst* x, u32 mi, Inst* idx, i64 off) {
+    u8 gtc = groupTc(grp[mi]);
     Inst* a = x == (x->op == Op::Load ? g.first : g.last) ? saddr(b, g.base, g.st * g.sz, g.start, idx, off) : nullptr;
     auto at = [&](u32 q) { return srcOff(g, q) ? make(b, Op::Add, IT_W, a, k(b, srcOff(g, q))) : a; };
     Vec<u8> c;
@@ -2942,6 +3181,7 @@ struct Vectorizer : VecBase {
         v->size = 1;
         v->aux = 4;
         v->imm = window(g);
+        v->tc = gtc;
         psrc[g.src + q] = v;
       }
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
@@ -2970,6 +3210,7 @@ struct Vectorizer : VecBase {
       st->size = (u8)(w < U.perm ? w : U.perm);
       st->aux = 4;
       st->imm = window(g);
+      st->tc = gtc;
     }
   }
 
@@ -3035,6 +3276,45 @@ struct Vectorizer : VecBase {
       for (Inst* x : R[r]->insts) {
         if (x->dead || aff[x->id])
           continue;
+        if (dotDead.n && dotDead[x->id]) {
+          for (Group& g : groups) {
+            if (!g.dotb || g.dotRoot != x)
+              continue;
+            if (!g.dotVec) {
+              Vec<u8> cb;
+              cb.resize(U.bytes);
+              for (u32 p = 0; p < U.bytes; p++)
+                cb[p] = g.dotC[p % g.st];
+              g.dotVec = rodataVec(std::move(cb), IT_V8, 1, U.bytes, ".Lvdot");
+            }
+            if (g.dotBias && !dotSign)
+              dotSign = make(G, Op::VSplat, IT_V8, k(G, 0x80));
+            if (g.dotOff && !g.dotOffVec)
+              g.dotOffVec = make(G, Op::VSplat, IT_V16, k(G, g.dotOff));
+            Inst* a0 = saddr(b, g.base, g.st, g.start, idx, off);
+            Inst* v0 = make(b, Op::VLoad, IT_V8, a0, k(b, U.bytes));
+            v0->size = 1;
+            if (g.dotBias)
+              v0 = make(b, Op::Xor, IT_V8, dotSign, v0);
+            Inst* d;
+            if (g.st == 4) {
+              Inst* v1 = make(b, Op::VLoad, IT_V8, make(b, Op::Add, IT_W, a0, k(b, U.bytes)), k(b, U.bytes));
+              v1->size = 1;
+              if (g.dotBias)
+                v1 = make(b, Op::Xor, IT_V8, dotSign, v1);
+              d = make(b, Op::VDotB, IT_V16, v0, v1, g.dotVec);
+            } else {
+              d = make(b, Op::VDotB, IT_V16, v0, g.dotVec);
+            }
+            d->imm = g.st;
+            d->aux = g.dotBias ? 1 : 0;
+            if (g.dotOff)
+              d = make(b, Op::Add, IT_V16, d, g.dotOffVec);
+            vmap[x->id] = d;
+            break;
+          }
+          continue;
+        }
         if (x == step && stepLane) {
           vmap[x->id] = lane1(b, x);
         } else if ((x->op == Op::Load || x->op == Op::Store) && grp[memIdx(x)] != ~0u) {
@@ -3064,8 +3344,11 @@ struct Vectorizer : VecBase {
           if (v->op == Op::VLoad) {
             v->size = (u8)m.sz;
             v->sign = x->sign;
+            v->tc = x->tc;
             // a narrow load the realigning loops do not stream: misaligned
             v->aux = ral && np > 1 && !sameAt(m, streamOf(peel)) ? 0 : aligned(m);
+            if (inVecLoop && curCopies >= 2 && noAliasPair)
+              v->ptr = true;
           }
           vmap[x->id] = v;
         } else if (x->op == Op::Store) {
@@ -3084,6 +3367,14 @@ struct Vectorizer : VecBase {
           Inst* st = make(b, Op::VStore, IT_VOID, addr(b, mem[j], idx, off), v, vl);
           st->size = (u8)mem[j].sz;
           st->aux = aligned(mem[j]);
+          u8 stc = x->tc;
+          if (slast[j] != ~0u)
+            for (u32 k = 0; k < mem.n; k++)
+              if (slast[k] == slast[j] && mem[k].op->tc != stc)
+                stc = TC_ANY;
+          st->tc = stc;
+          if (inVecLoop && curCopies >= 2 && noAliasPair)
+            st->ptr = true;
           if (mem[j].sz < S && !isVecFloat(lane)) {
             bool ufit = true;
             if (slast[j] != ~0u) {
@@ -3187,6 +3478,7 @@ struct Vectorizer : VecBase {
     }
     Inst* vi = make(b, Op::Phi, IT_W);
     curCopies = copies;
+    inVecLoop = true;
     for (Stream& s : streams) {
       s.live = s.parts == 1 || (copies >= s.parts && copies % s.parts == 0);
       s.at = nullptr;
@@ -3196,6 +3488,8 @@ struct Vectorizer : VecBase {
       s.init = make(pre, Op::VLoad, s.ty, addr(pre, s.m, i), k(pre, U.bytes / laneBytes(s.ty)));
       s.init->size = (u8)laneBytes(s.ty);
       s.init->aux = 3;
+      if (s.m.op)
+        s.init->tc = s.m.op->tc;
     }
     if (pre != b)
       br(pre, b);
@@ -3354,6 +3648,7 @@ struct Vectorizer : VecBase {
         r.acc = r.wide = make(exit, Op::FAdd, r.phi->ty, r.wide, s);
       }
     }
+    inVecLoop = false;
     cur = exit;
     i = e;
   }
@@ -3479,6 +3774,30 @@ struct Vectorizer : VecBase {
         cur = exit;
       };
       u32 unroll = U.bytes >= 64 && !reds.n && S >= 4 ? 2 : 4;
+      if (useHalf() && !pl && !knownTrips) {
+        u32 sm = ~0u;
+        for (u32 j = 0; j < mem.n; j++)
+          if (mem[j].op->op == Op::Store) {
+            sm = j;
+            break;
+          }
+        if (sm != ~0u) {
+          Block *t = block(), *exit = block();
+          Inst* a = addr(cur, mem[sm], i);
+          Inst* half = make(cur, Op::Eq, IT_W, make(cur, Op::And, IT_W, a, k(cur, U.bytes - 1)), k(cur, U.bytes / 2));
+          Inst* cond = make(cur, Op::And, IT_W, fits(cur, i, lanes / 2, true), half);
+          condbr(cur, cond, t, exit);
+          curCopies = 0;
+          body(t, i, 0, k(t, lanes / 2));
+          Inst* ni = make(t, Op::Add, IT_W, i, k(t, lanes / 2));
+          br(t, exit);
+          Inst* e = make(exit, Op::Phi, IT_W);
+          addArg(e, i);
+          addArg(e, ni);
+          i = e;
+          cur = exit;
+        }
+      }
       emitStep(unroll);
       if (!knownTrips && unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)
         once(lanes);
@@ -3553,12 +3872,12 @@ struct Vectorizer : VecBase {
     bmask.resize(R.n);
     emask.resize(eoff.back());
     sval.resize(mem.n);
-    // partial vectors leave to X: an exit of its own (H its only predecessor,
-    // no phis) takes their edges and the reductions' phis
+    // partial vectors (or exact-multiple half-width tails) leave directly to X
+    bool halfExact = !tail && useHalf() && rolled % (U.bytes / S / 2) == 0;
     bool phis = false;
     for (Inst* x : X->insts)
       phis |= !x->dead && x->op == Op::Phi;
-    if (usePartial() && (X->preds.n != 1 || phis)) {
+    if ((usePartial() || halfExact) && (X->preds.n != 1 || phis)) {
       Vec<u32> ks;
       for (u32 k = 0; k < X->preds.n; k++)
         if (X->preds[k] == H)
@@ -3596,8 +3915,8 @@ struct Vectorizer : VecBase {
     bool ordered = pl || known;
     if (pl || !ordered)
       G = block();
-    // the scalar loop finishes fixed width loops, partial vectors the others
-    Block* after = usePartial() && !tail ? X : H;
+    // the scalar loop finishes fixed width loops, partial vectors / exact tails the others
+    Block* after = (usePartial() && !tail) || (halfExact && !pl) ? X : H;
     Vec<Inst*> result;
     Inst* i = vectors(cur, pl, after, result);
     // alignOpt: arrays not congruent run unaligned vector loops (from GU)
@@ -3614,6 +3933,9 @@ struct Vectorizer : VecBase {
       splats.fill(nullptr);
       inG.fill(nullptr);
       signSplat = zeroSplat = oneSplat = nullptr;
+      dotSign = nullptr;
+      for (Group& g : groups)
+        g.dotVec = g.dotOffVec = nullptr;
       for (auto& row : fieldMask)
         for (Inst*& m : row)
           m = nullptr;
@@ -4497,6 +4819,7 @@ struct EarlyExit : VecBase {
                 Inst* v = make(VB, Op::VLoad, lane, elem(VB, m, vi), vl);
                 v->size = (u8)S;
                 v->aux = part;
+                v->tc = x->tc;
                 vmap[x->id] = v;
                 seen = true;
               }
@@ -5152,19 +5475,25 @@ struct SLP {
   }
 
   bool runBlock(Block* b) {
+    Vec<Inst*> stores;
+    for (Inst* a : b->insts)
+      if (!a->dead && a->op == Op::Store && !a->vol && a->size == 8 && a->args[1]->ty == IT_F64)
+        stores.push(a);
+    if (stores.n < 2)
+      return false;
     B = b;
     pairMap.clear();
     bool any = false;
     for (;;) {
       reindex();
       bool progress = false;
-      for (u32 i = 0; i < B->insts.n && !progress; i++) {
-        Inst* a = B->insts[i];
-        if (a->dead || a->op != Op::Store || a->vol || a->size != 8 || a->args[1]->ty != IT_F64)
+      for (u32 i = 0; i < stores.n && !progress; i++) {
+        Inst* a = stores[i];
+        if (a->dead)
           continue;
-        for (u32 j = i + 1; j < B->insts.n; j++) {
-          Inst* c = B->insts[j];
-          if (c->dead || c->op != Op::Store || c->vol || c->size != 8 || c->args[1]->ty != IT_F64)
+        for (u32 j = i + 1; j < stores.n; j++) {
+          Inst* c = stores[j];
+          if (c->dead)
             continue;
           Inst *s0 = nullptr, *s1 = nullptr;
           if (canPairStores(a, c)) {

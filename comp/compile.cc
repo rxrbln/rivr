@@ -519,7 +519,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       b->incomplete.reset();
     }
     f->blocks.reset();
+    f->slots.reset();
     f->rpo.reset();
+    f->domOrder.reset();
+    f->domIdom.reset();
   };
   if (!opt.dumpIr) {
     reach(M, lib, true, live);
@@ -553,11 +556,16 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         expandHalf(M, f);
         lowerSoftFloat(M, f);
       }
-    for (CallSig& s : M.sigs)
+    for (CallSig& s : M.sigs) {
+      for (ArgLoc& l : s.locs)
+        l.fp = false;
+      for (ArgLoc& l : s.rets)
+        l.fp = false;
       for (u8& t : s.retTy)
         if (isFloatTy(t))
           t = t == IT_F64 ? (W == 64 ? (u8)IT_W : (u8)IT_I64) : t == IT_F32 ? (W >= 32 ? (u8)IT_W : (u8)IT_I32)
                                                                             : (u8)IT_W;
+    }
     verify("softfp", &done);
   }
   if (W < 64) {
@@ -591,11 +599,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   o.funcs.resize(M.funcs.n);
   if (opt.startStub && M.hasMain)
     T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
-  for (IRFunc* f : M.funcs) {
-    if (!live[f->index]) {
+  for (IRFunc* f : M.funcs)
+    if (!live[f->index])
       releaseBody(f);
+  for (IRFunc* f : M.funcs) {
+    if (!live[f->index])
       continue;
-    }
     splitCriticalEdges(M, f);
     MFunc mf;
     mf.asms = &M.asms;
@@ -610,6 +619,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
           i->imm = FUNC_HERE;
         }
     T.isel(M, *f, mf);
+    releaseBody(f);
     for (MBlock& b : mf.blocks)
       for (MInst& m : b.insts) {
         // (a variable holding it: unavailable)
@@ -633,6 +643,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (opt.cpu && opt.optLevel && schedule(mf, T, *opt.cpu, est) && opt.schedStats)
       fprintf(stderr, "%s: %llu -> %llu cycles\n", S(f->name), (unsigned long long)est[0], (unsigned long long)est[1]);
     shareTempSlots(mf);
+    if (opt.debug)
+      markSpillWrites(mf, T);
     T.finalize(mf);
     mf.cfaFromSP = (T.stackUp ? -mf.frameSize : mf.frameSize) + T.cfaEntry;
     if (opt.debug)
@@ -651,7 +663,6 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     }
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
-    releaseBody(f);
   }
   T.finishText(o);
   // the data neither the code nor the data kept refers to is left out
