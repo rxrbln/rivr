@@ -142,6 +142,14 @@ build/rivr --format -i prog.rv               # format source per STYLE.md
 build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated assembly
 ```
 
+For `--target arm64`, use `--cpu cortex-a72` on the Raspberry Pi 4 or
+`--cpu cortex-a76` on the Raspberry Pi 5 and the Orange Pi 5 Plus's big
+cores. Both models enable CRC32 and tune loop placement for out-of-order
+execution. The A72 uses 16-byte instruction regions and the A76 uses
+32-byte regions. The A76 also enables FP16 arithmetic. Both widen half
+inputs with NEON for f32 dot products at `-O3`. Neither implies `+fhm` or
+SVE. Omitting `--cpu` keeps the Armv8-A baseline.
+
 ## Performance Snapshot
 
 Host x86-64 (`Ryzen 9 9950X3D`, `rivr -O2` vs `gcc 16.1`):
