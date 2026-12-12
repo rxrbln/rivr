@@ -6441,6 +6441,17 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `-Oz` without `FT_SELECT`, loaded fixed-width vector IV constants from
   `.rodata`, and deferred `callSplit` spill slot allocation until after
   eviction settles.
+- Round-2 audit fixes, CRC/AVX-512 perf, and compile-time/RSS wins: fixed
+  AArch64 `bswap` `u16` upper-bit masking (`rev16` + `uxth`), Mach-O
+  `buildExportsTrie` UAF on edge split, AVR 16-bit `crc32` type/legalization,
+  and DWARF variable locations across `callSplit` calls; allowed `depFed` in
+  `Opt::reassociateByRank` to trace through `Op::Load` (slicing-by-8 IEEE CRC-32
+  +23.4% to **3,754.8 MB/s**, 1.07x `gcc -O2`; DEFLATE inflate **1,337.8 MB/s**,
+  1.61x `zlib`), enabled EVEX `vpmaddwd` (`adler32_sums` AVX-512 up to 62.5 GB/s),
+  added EVEX.256 half-width epilogue (`useHalf`) for wide AVX-512 store loops,
+  and used builtin `ctz` in `lib/std/deflate.rv`; cut `curl.rv -O2` compile time
+  to **0.51s** (-43% cumulative from 0.90s) and peak RSS by **-14% to -18%**
+  across all large tools (`sh.rv` 95.7 MiB, `curl.rv` 121.9 MiB).
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
