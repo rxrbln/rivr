@@ -756,11 +756,32 @@ struct Sel : ISel {
   bool low32(Inst* u) {
     return fuse32(u) || (u->ty == IT_W && ((u->lowBits && u->lowBits <= 32) || (u->zeroAbove && u->zeroAbove <= 32)));
   }
+  bool halfVLoad(const Inst* l) const {
+    return evex() && l->op == ::Op::VLoad && l->aux != 4 && l->size == laneBytes(l->ty) && isC(l->args[1]) &&
+           l->args.n == 2 && (u64)l->args[1]->imm * laneBytes(l->ty) == 32;
+  }
+  bool halfFma(const Inst* i) const {
+    if (!evex() || i->op != ::Op::FMA || (i->ty != IT_VF32 && i->ty != IT_VF64))
+      return false;
+    bool hasHalf = false;
+    for (const Inst* x : i->args)
+      hasHalf |= halfVLoad(x->op == ::Op::FNeg ? x->args[0] : x);
+    if (!hasHalf)
+      return false;
+    for (const Inst* u : i->users) {
+      if (u->op == ::Op::DbgValue)
+        continue;
+      if (u->op != ::Op::VStore || u->args[1] != i || !isC(u->args[2]) || (u64)u->args[2]->imm * laneBytes(i->ty) != 32)
+        return false;
+    }
+    return true;
+  }
   bool memSource(Inst* u, Inst* l) override {
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (l->op == ::Op::VLoad) {
+      bool half = halfVLoad(l) && halfFma(u);
       if (l->aux == 4 || l->size != laneBytes(l->ty) || !isC(l->args[1]) || l->args.n > 2 ||
-          (u64)l->args[1]->imm * laneBytes(l->ty) < M.vec.bytes ||
+          (!half && (u64)l->args[1]->imm * laneBytes(l->ty) < M.vec.bytes) ||
           (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
           (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) ||
           (u->op == ::Op::And && (andNot(a) || andNot(b))))
@@ -772,6 +793,26 @@ struct Sel : ISel {
         for (Inst* x : u->args)
           n += x == l;
         return n == 1;
+      }
+      if (fusedEq(u)) {
+        if (u->args[0] == u->args[1] || realUsers(u) != 1)
+          return false;
+        Inst* c = realUser(u);
+        if (c->op == ::Op::Not) {
+          if (c->bb != u->bb || realUsers(c) != 1)
+            return false;
+          c = realUser(c);
+        }
+        if (c->bb != u->bb)
+          return false;
+        if (folded[c->id] == F_COND) {
+          if (realUsers(c) != 1)
+            return false;
+          c = realUser(c);
+          if (c->bb != u->bb)
+            return false;
+        }
+        return unchanged(l, at[c->id]);
       }
       const VecForm* f = vecOf(u->op, u->ty);
       if (!f || f->shape != VS_BIN || !X86::vecFold(f->mop))
@@ -2166,10 +2207,24 @@ struct Sel : ISel {
                                               : lb == 4   ? 2
                                                           : 3;
     bool lt = e->op == ::Op::LtS;
+    Inst *a = e->args[0], *b = e->args[1];
+    Inst* ld = memLoad(a) ? a : memLoad(b) ? b
+                                           : nullptr;
+    if (ld) {
+      bool ltMem = lt && ld == b;
+      MInst k = mP(ltMem ? KCMPLT : lt ? KCMPGT
+                                       : KCMPEQ);
+      k.nu = 2;
+      k.r[0] = reg(ld == a ? b : a);
+      k.aux = X_MEM | (lg << X_LANE);
+      addrMode(ld->args[0], k, 1, 16);
+      put(k);
+      return lg;
+    }
     MInst k = mP(lt ? KCMPGT : KCMPEQ);
     k.nu = 2;
-    k.r[0] = reg(e->args[lt ? 1 : 0]);
-    k.r[1] = reg(e->args[lt ? 0 : 1]);
+    k.r[0] = reg(lt ? b : a);
+    k.r[1] = reg(lt ? a : b);
     k.imm = lg;
     put(k);
     return lg;
@@ -2632,7 +2687,7 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u)); break;
+    case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u) | (halfFma(i) ? (u32)X_V256 : 0u)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl) (aux 1: rem < lanes already)
     case ::Op::VLen: {
       u32 rem = reg(a), vl = rem, ones = newV(), m = newV();

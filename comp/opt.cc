@@ -905,6 +905,35 @@ bool Opt::simplifyInst(Inst* i) {
         replace(i, a);
         return true;
       }
+      // ((x >> k) & m) ==/!= 0 -> (x & (m << k)) ==/!= 0 when m << k fits in 31 bits
+      if ((i->op == Op::Eq || i->op == Op::Ne) && i->ty == IT_W && isK(b, 0) &&
+          ((a->op == Op::And && a->ty == IT_W && isC(a->args[1])) ||
+           (a->op == Op::ZExt && a->ty == IT_W && a->imm > 0 && a->imm < (i64)M.wordBits))) {
+        Inst* s = a->args[0];
+        if ((s->op == Op::ShrL || s->op == Op::ShrA) && s->ty == IT_W && isC(s->args[1])) {
+          u32 W = M.wordBits, w = i->imm ? (u32)i->imm : W;
+          u64 wmask = w >= 64 ? ~0ull : (1ull << w) - 1;
+          u64 m = a->op == Op::And ? ((u64)a->args[1]->imm & wmask) : (((1ull << a->imm) - 1) & wmask);
+          u64 k = (u64)s->args[1]->imm;
+          bool onlyHere = true;
+          for (Inst* u : a->users)
+            if (u != i && !u->dead && u->op != Op::DbgValue && u->bb == i->bb) {
+              onlyHere = false;
+              break;
+            }
+          if (onlyHere && m && k > 0 && k < W && (m >> (W - k)) == 0) {
+            u64 sm = m << k;
+            if (sm <= 0x7fffffff) {
+              Inst* na = insertAt(i->bb, indexOf(i->bb, i), Op::And, IT_W, i->loc);
+              addArg(na, s->args[0]);
+              addArg(na, constBefore(na, (i64)sm, IT_W));
+              setArg(i, 0, na);
+              changed = true;
+              return true;
+            }
+          }
+        }
+      }
       // min(x + y, 2^w - 1) -> uaddsat_w(x, y) when x, y fit in w bits
       if (!expanded && i->ty == IT_W && (i->op == Op::UMin || i->op == Op::SMin) && isC(b) && a->op == Op::Add && a->ty == IT_W) {
         u32 W = M.wordBits;
@@ -1013,6 +1042,47 @@ bool Opt::simplifyInst(Inst* i) {
         addArg(nn, np);
         replace(i, nn);
         return true;
+      }
+    }
+    // Phi(Add(inv, x1), Add(inv, x2), ...) -> Add(inv, p) when p = Phi(x1, x2, ...) exists in i->bb
+    if (i->ty == IT_W && i->args.n >= 2 && i->args[0]->op == Op::Add && i->args[0]->ty == IT_W) {
+      for (u32 side = 0; side < 2; side++) {
+        Inst* inv = i->args[0]->args[side];
+        if (inv->bb == i->bb)
+          continue;
+        bool ok = true;
+        for (Inst* a : i->args)
+          if (a->op != Op::Add || a->ty != IT_W || (a->args[0] != inv && a->args[1] != inv)) {
+            ok = false;
+            break;
+          }
+        if (!ok)
+          continue;
+        for (Inst* p : i->bb->insts) {
+          if (p->op != Op::Phi)
+            break;
+          if (p == i || p->dead || p->ty != IT_W || p->args.n != i->args.n)
+            continue;
+          bool match = true;
+          for (u32 j = 0; j < i->args.n; j++) {
+            Inst* a = i->args[j];
+            Inst* x = a->args[0] == inv ? a->args[1] : a->args[0];
+            if (p->args[j] != x) {
+              match = false;
+              break;
+            }
+          }
+          if (match) {
+            u32 k = 0;
+            while (i->bb->insts[k]->op == Op::Phi)
+              k++;
+            Inst* add = insertAt(i->bb, k, Op::Add, IT_W, i->loc);
+            addArg(add, inv);
+            addArg(add, p);
+            replace(i, add);
+            return true;
+          }
+        }
       }
     }
   }

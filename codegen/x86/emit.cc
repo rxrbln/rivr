@@ -210,6 +210,7 @@ static const char* names[] = {
     "pmaxuw",
     "pmaxud",
     "kcmpgt",
+    "kcmplt",
     "kcmpeq",
     "vpmovm2",
     "vpmovb2m",
@@ -2704,17 +2705,27 @@ struct X64Emitter : Emitter {
     // k2 is register 2 in the reg or r/m field
     case KCMPEQ:
     case KCMPGT:
+    case KCMPLT:
     case VPMOVM2:
     case VPMOVB2M:
     case VPTESTMB: {
       MInst e = m;
-      u32 lg = (u32)m.imm;
+      bool mem = m.aux & X_MEM;
+      u32 lg = mem ? (m.aux >> X_LANE & 3) : (u32)m.imm;
       e.aux = X_EVEX;
-      if (m.op == KCMPEQ || m.op == KCMPGT) {
+      if (m.op == KCMPLT) {
+        if (lg & 1)
+          e.aux |= X_W;
+        if (mem)
+          tail = 1;
+        vx(e, 0x66, 3, lg <= 1 ? 0x3F : 0x1F, 2, r0, r1, mem, m.imm);
+        b8(1);
+      } else if (m.op == KCMPEQ || m.op == KCMPGT) {
         bool gt = m.op == KCMPGT;
         if (lg == 3)
           e.aux |= X_W;
-        vx(e, 0x66, lg == 3 ? 2 : 1, lg == 3 ? (gt ? 0x37 : 0x29) : (u8)((gt ? 0x64 : 0x74) + lg), 2, r0, r1, false);
+        vx(e, 0x66, lg == 3 ? 2 : 1, lg == 3 ? (gt ? 0x37 : 0x29) : (u8)((gt ? 0x64 : 0x74) + lg), 2, r0, r1, mem,
+           m.imm);
       } else if (m.op == VPMOVM2) {
         if (lg & 1)
           e.aux |= X_W;

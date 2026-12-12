@@ -3386,8 +3386,25 @@ struct Vectorizer : VecBase {
         loop(cur, i, 1, true);
       loop(cur, i, 0, true);
     } else {
-      loop(cur, i, U.bytes >= 64 && !reds.n && S >= 4 ? 2 : 4, true);
-      loop(cur, i, 1, true);
+      auto once = [&](u32 step) {
+        Block *t = block(), *exit = block();
+        condbr(cur, fits(cur, i, step, true), t, exit);
+        curCopies = 0;
+        body(t, i, 0, k(t, step));
+        Inst* ni = make(t, Op::Add, IT_W, i, k(t, step));
+        br(t, exit);
+        Inst* e = make(exit, Op::Phi, IT_W);
+        addArg(e, i);
+        addArg(e, ni);
+        i = e;
+        cur = exit;
+      };
+      u32 unroll = U.bytes >= 64 && !reds.n && S >= 4 ? 2 : 4;
+      loop(cur, i, unroll, true);
+      if (unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)
+        once(U.bytes / S);
+      else
+        loop(cur, i, 1, true);
       if (usePartial()) {
         Block *t = block(), *exit = block();
         condbr(cur, fits(cur, i, 0), t, exit);
@@ -3409,18 +3426,7 @@ struct Vectorizer : VecBase {
           i = e;
         }
       } else if (useHalf()) {
-        u32 half = U.bytes / S / 2;
-        Block *t = block(), *exit = block();
-        condbr(cur, fits(cur, i, half, true), t, exit);
-        curCopies = 0;
-        body(t, i, 0, k(t, half));
-        Inst* ni = make(t, Op::Add, IT_W, i, k(t, half));
-        br(t, exit);
-        Inst* e = make(exit, Op::Phi, IT_W);
-        addArg(e, i);
-        addArg(e, ni);
-        i = e;
-        cur = exit;
+        once(U.bytes / S / 2);
       }
     }
     // reductions combine the lanes and the initial value there
