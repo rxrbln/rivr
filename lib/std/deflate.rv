@@ -905,8 +905,6 @@ fn isize huffman(*u32 freq, isize n, u32 maxbits, *u8 len) {
     max_code
 }
 
-fn isize ctz(u64 x) return (63 - clz(x & (~x + 1))) as isize;
-
 // a raw DEFLATE compressor: deflate.c's deflate_slow of zlib (J. Gailly,
 // M. Adler) at level 6, LZ77 (J. Ziv, A. Lempel, 1977) over hash chains of
 // 3-byte strings with lazy matching
@@ -1056,7 +1054,7 @@ pub struct Deflate {
                 while len < MAX_MATCH {
                     u64 x = load_le64(&m[len]) ^ load_le64(&w[scan + len]);
                     if x != 0 {
-                        len += ctz(x) >> 3;
+                        len += (ctz(x) >> 3) as isize;
                         break;
                     }
                     len += sizeof(u64);

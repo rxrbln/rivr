@@ -3309,6 +3309,19 @@ struct Vectorizer : VecBase {
   bool usePartial() const {
     return U.partial && (!U.bytes || (!reds.n && !(U.bytes >= 64 && hasStores() && S >= 4))) && !anyPerm();
   }
+  // single half-width (256-bit YMM) epilogue step for wide AVX-512 store loops
+  bool useHalf() const {
+    if (!(U.bytes >= 64 && !usePartial() && hasStores() && S >= 4 && !reds.n && !anyPerm() && !streams.n && !inds.n && !tail))
+      return false;
+    if (U.bytes / S < 4)
+      return false;
+    for (const Mem& m : mem) {
+      Inst* v = m.op->op == Op::Store ? m.op->args[1] : m.op;
+      if (m.st != 1 || m.sz != S || laneBytes(vty(v)) != S)
+        return false;
+    }
+    return true;
+  }
 
   // the vector loops from G and cur (peeled: from H's counter), ending in a
   // branch to after; returns the index there, result the reductions
@@ -3355,6 +3368,19 @@ struct Vectorizer : VecBase {
           addArg(e, end);
           i = e;
         }
+      } else if (useHalf()) {
+        u32 half = U.bytes / S / 2;
+        Block *t = block(), *exit = block();
+        condbr(cur, fits(cur, i, half, true), t, exit);
+        curCopies = 0;
+        body(t, i, 0, k(t, half));
+        Inst* ni = make(t, Op::Add, IT_W, i, k(t, half));
+        br(t, exit);
+        Inst* e = make(exit, Op::Phi, IT_W);
+        addArg(e, i);
+        addArg(e, ni);
+        i = e;
+        cur = exit;
       }
     }
     // reductions combine the lanes and the initial value there

@@ -1194,7 +1194,7 @@ bool Opt::reassociateByRank() {
       auto depFed = [&](auto& self, Inst* x, u32 dep) -> bool {
         if (x->op == Op::Phi)
           return x->id < fedAt.n && fedAt[x->id] == stamp;
-        if (x->bb != b || x->op == Op::Load || !isPure(x) || dep > 16)
+        if (x->bb != b || !isPure(x) || dep > 16)
           return false;
         for (Inst* a : x->args)
           if (self(self, a, dep + 1))

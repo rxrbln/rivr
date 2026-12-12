@@ -1716,10 +1716,12 @@ struct X64Emitter : Emitter {
       b8(0x62);
       b8((~r >> 3 & 1) << 7 | (~xx >> 3 & 1) << 6 | (~b >> 3 & 1) << 5 | (~r >> 4 & 1) << 4 | map);
       b8((m.aux & X_W ? 1u : 0u) << 7 | (~v & 15) << 3 | 1u << 2 | ppc);
-      b8((zero ? 1u : 0u) << 7 | (m.aux & X_V128 ? 0u : 2u) << 5 | (~v >> 4 & 1) << 3 | (masked ? 1u : 0u));
+      u32 ll = m.aux & X_V128 ? 0u : m.aux & X_V256 ? 1u
+                                                    : 2u;
+      b8((zero ? 1u : 0u) << 7 | ll << 5 | (~v >> 4 & 1) << 3 | (masked ? 1u : 0u));
       b8(opc);
       if (mem) {
-        dispN = (m.aux & X_V128 && evexN == 64) ? 16 : evexN;
+        dispN = evexN == 64 && ll < 2 ? (16u << ll) : evexN;
         modmem(r, rmr, disp);
         dispN = 1;
       } else

@@ -2473,7 +2473,7 @@ struct Sel : ISel {
                                  : laneBytes(t) == 2   ? 1
                                  : laneBytes(t) == 4   ? 2
                                                        : 3;
-    if (i->op == ::Op::Mul && k == 2 && !evex() && !mmx() && (!sse41() || mul16(i, a, b))) {
+    if (i->op == ::Op::Mul && k == 2 && !mmx() && (mul16(i, a, b) || (!evex() && !sse41()))) {
       mul32(i, a, b);
       return;
     }
@@ -2481,10 +2481,13 @@ struct Sel : ISel {
       return;
     // a partial vector (AVX-512): accesses under k1
     bool part = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !isC(i->args[i->op == ::Op::VLoad ? 1 : 2]);
-    // 128-bit SLP access on a wider VEX unit (AVX2): VEX.128 movupd
-    bool sub128 = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !part && M.vec.bytes > 16 &&
-                  isC(i->args[i->op == ::Op::VLoad ? 1 : 2]) &&
-                  (u64)i->args[i->op == ::Op::VLoad ? 1 : 2]->imm * laneBytes(t) == 16;
+    // 128-bit SLP or 256-bit half-width epilogue access on a wider unit
+    u64 subBytes = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !part &&
+                           isC(i->args[i->op == ::Op::VLoad ? 1 : 2])
+                       ? (u64)i->args[i->op == ::Op::VLoad ? 1 : 2]->imm * laneBytes(t)
+                       : 0;
+    bool sub128 = subBytes == 16 && M.vec.bytes > 16;
+    bool sub256 = subBytes == 32 && evex();
     // movdqa/movaps/movapd for 16-byte vectors known aligned; float vectors in FP domain
     u32 al = (i->aux & 2 && !part && !evex() && !avx() && !mmx() ? (u32)X_ALIGN : 0u) |
              (fl && !mmx() ? (u32)X_FLT : 0u);
@@ -2513,6 +2516,8 @@ struct Sel : ISel {
       m.aux |= al;
       if (sub128)
         m.aux = x128() | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
+      else if (sub256)
+        m.aux = X_EVEX | X_V256 | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
       if (part)
         m.aux |= X_MASK;
       addrMode(a, m, 1, 16);
@@ -2540,6 +2545,8 @@ struct Sel : ISel {
       m.aux |= al;
       if (sub128)
         m.aux = x128() | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
+      else if (sub256)
+        m.aux = X_EVEX | X_V256 | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
       if (part)
         m.aux |= X_MASK;
       addrMode(a, m, 0, 16);
