@@ -1597,7 +1597,7 @@ bool Opt::side(Block* s, Block* B, Block* J, u32& cost) {
   for (Inst* i : s->insts) {
     if (i->dead || i == t || i->op == Op::DbgValue || isC(i))
       continue;
-    if (i->op == Op::Phi || !isPure(i->op) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
+    if (i->op == Op::Phi || !isPure(i) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
         i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
       return false;
   }
@@ -1635,7 +1635,7 @@ void Opt::ifConvert() {
           return false;
         continue;
       }
-      if (i->op == Op::Phi || !isPure(i->op) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
+      if (i->op == Op::Phi || !isPure(i) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
           i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
         return false;
     }
@@ -1649,7 +1649,7 @@ void Opt::ifConvert() {
       for (Inst* i : s->insts) {
         if (i->dead || i == t || i->op == Op::DbgValue || isC(i))
           continue;
-        if (i->op == Op::Phi || !isPure(i->op) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
+        if (i->op == Op::Phi || !isPure(i) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
             i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
           return false;
       }
@@ -1741,7 +1741,7 @@ void Opt::ifConvert() {
           stPrior = i;
           break;
         }
-        if (!isPure(i->op) || i->op == Op::Load || i->op == Op::VLoad)
+        if (!isPure(i) || i->op == Op::Load || i->op == Op::VLoad)
           break;
       }
       if (!stPrior)
