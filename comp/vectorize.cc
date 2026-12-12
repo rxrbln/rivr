@@ -3906,6 +3906,12 @@ struct EarlyExit : VecBase {
         Mem a{x, nullptr, 0};
         if (!address(x->args[0], a.base, a.disp))
           return false;
+        u64 vw = U.bytes ? U.bytes : 16u;
+        if (a.base->op == Op::Global && M.globals[(u32)a.base->imm].sect == Global::RODATA && a.disp >= 0 &&
+            (u64)a.disp + vw > M.globals[(u32)a.base->imm].data.n)
+          return false;
+        if (a.base->op == Op::Slot && a.disp >= 0 && (u64)a.disp + vw > f->slots[(u32)a.base->imm].size)
+          return false;
         mem.push(a);
       }
     if (!mem.n)
