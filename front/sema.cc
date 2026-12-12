@@ -1560,6 +1560,7 @@ void Sema::run() {
     u32 mark = errorCount();
     scope.clear();
     moved.clear();
+    defers.clear();
     for (Param& p : f->params) {
       scope.push(ScopeEnt{p.name, p.var});
       if (p.var && noCopy(p.var->ty)) {

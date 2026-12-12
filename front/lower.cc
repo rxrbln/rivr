@@ -2504,6 +2504,10 @@ struct Lower {
       ai->ty = a->outs.n ? blob.outTys[0] : (u8)IT_VOID;
       for (Inst* v : ins)
         addArg(ai, v);
+      if (a->clobMem || a->vol) {
+        memSync();
+        mem.clear();
+      }
       for (u32 k = 0; k < a->outs.n; k++) {
         Inst* val = ai;
         if (k) {

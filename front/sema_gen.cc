@@ -333,7 +333,8 @@ Type* Sema::memberCall(Expr* e) {
       return resolvedCall(e, 0);
     }
   Type* bt = expr(b, nullptr);
-  Type* st = bt->kind == Type::Ptr ? bt->elem->plain() : bt->plain();
+  Type* bp = bt->plain();
+  Type* st = bp->kind == Type::Ptr ? bp->elem->plain() : bp;
   Vec<Func*> cands;
   if (st->kind == Type::Struct)
     memberFns(st->sd, fe->sym, cands);
@@ -349,12 +350,12 @@ Type* Sema::memberCall(Expr* e) {
     denied(fe->loc, f->owner, "member function", fe->sym);
   // through a pointer a virtual one is called through the vtable:
   // ((fn) p.vptr[slot])(p, args); on an object its own (its type known)
-  if (f->isVirtual && bt->kind == Type::Ptr)
-    return virtualCall(e, b, bt, f);
+  if (f->isVirtual && bp->kind == Type::Ptr)
+    return virtualCall(e, b, bp, f);
   Vec<Expr*> args;
   if (f->member != MK_STATIC) {
     Expr* self = b;
-    if (bt->kind != Type::Ptr) {
+    if (bp->kind != Type::Ptr) {
       if (b->k == EK::Name && b->var)
         b->var->mem = true;
       self = mkExpr(EK::AddrOf, b->loc);

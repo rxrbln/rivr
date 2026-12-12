@@ -30,12 +30,21 @@ fn i64 mem_out(i64 a, i64 b) {
     return buf[0] + buf[1];
 }
 
+fn i64 mem_clobber() {
+    i64 x = 1;
+    *i64 p = &x;
+    // mov qword ptr [rdi], 2
+    asm volatile(0x48, 0xc7, 0x07, 0x02, 0x00, 0x00, 0x00 : : "rdi"(p) : "memory");
+    return *p;
+}
+
 fn isize main() {
     asm volatile(0x90);
     asm volatile(0x9090 as u16, 0x90909090 as u32);
     printf("%d\n", asm_add(17, 25));
     printf("%d\n", clobber_test(1, 2, 3));
     printf("%d\n", mem_out(30, 12));
+    printf("%d\n", mem_clobber());
     u64 t0 = rdtsc(), t1 = rdtsc();
     printf("%d\n", if (t0 > 0 && t1 >= t0) 1 else 0);
     return 0;

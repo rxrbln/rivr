@@ -22,6 +22,11 @@
 // error: variable 'lc2' moved in loop
 // error: use of moved variable 'ca'
 // error: use of moved variable 'ma'
+// error: variable 'wc' moved in loop
+// error: variable 'fc' moved in loop
+// error: use of moved variable 'd1'
+// error: use of moved variable 'd2'
+// error: use of moved variable 'd3'
 
 struct Box {
     i64 x;
@@ -46,6 +51,10 @@ struct Base {
 i64 g = 1;
 
 fn take(Box b) {}
+
+fn bool take_bool(Box b) return b.x > 0;
+
+fn i64 peek(*Box b) return b.x;
 
 fn i64 gen_take<T>(T b) return 0;
 
@@ -182,4 +191,32 @@ fn main() {
     Box mb(14);
     take(move ma);
     ma.x, mb.x = two();
+
+    Box wc(15);
+    while take_bool(move wc) {}
+
+    Box fc(16);
+    for (; take_bool(move fc);) {}
+
+    {
+        Box d1(17);
+        defer peek(&d1);
+        Box d1_out = move d1;
+        d1_out.x;
+    }
+
+    {
+        Box d2(18);
+        defer peek(&d2);
+        defer take(move d2);
+    }
+
+    {
+        Box d3(19);
+        defer peek(&d3);
+        if v > 0 {
+            take(move d3);
+            return;
+        }
+    }
 }
