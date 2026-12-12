@@ -912,6 +912,65 @@ bool Opt::simplifyInst(Inst* i) {
         changed = true;
         return true;
       }
+      // (x << c1) | (x >>u c2) -> rotl_w(x, c1) for w = 32 or 64 (c1 + c2 == w)
+      if (!expanded && i->op == Op::Or && i->ty == IT_W) {
+        auto strip32 = [](Inst* v) {
+          if (v->op == Op::ZExt && v->imm == 32)
+            return v->args[0];
+          if (v->op == Op::And && isC(v->args[1]) && (u64)v->args[1]->imm == 0xffffffffull)
+            return v->args[0];
+          return v;
+        };
+        auto onlyLow32 = [&](Inst* v) {
+          if (v->lowBits && v->lowBits <= 32)
+            return true;
+          bool any = false;
+          for (Inst* u : v->users) {
+            if (u->dead || u->op == Op::DbgValue)
+              continue;
+            any = true;
+            for (u32 k = 0; k < u->args.n; k++)
+              if (u->args[k] == v && needs(u, k, M.wordBits) > 32)
+                return false;
+          }
+          return any;
+        };
+        for (u32 side = 0; side < 2; side++) {
+          Inst *l = side ? b : a, *r = side ? a : b;
+          bool maskedL = false;
+          if (M.wordBits == 64 &&
+              ((l->op == Op::ZExt && l->imm == 32) ||
+               (l->op == Op::And && isC(l->args[1]) && (u64)l->args[1]->imm == 0xffffffffull))) {
+            l = l->args[0];
+            maskedL = true;
+          }
+          if (l->op != Op::Shl || l->ty != IT_W || !isC(l->args[1]) ||
+              r->op != Op::ShrL || r->ty != IT_W || !isC(r->args[1]))
+            continue;
+          i64 c1 = l->args[1]->imm, c2 = r->args[1]->imm;
+          if (c1 <= 0 || c2 <= 0)
+            continue;
+          u64 w = (u64)c1 + (u64)c2;
+          if (w == 64 && M.wordBits == 64 && !maskedL && l->args[0] == r->args[0]) {
+            i->op = Op::RotL;
+            i->imm = 64;
+            setArg(i, 0, l->args[0]);
+            setArg(i, 1, l->args[1]);
+            changed = true;
+            return true;
+          }
+          if (w == 32 && (M.wordBits == 32 || width(r->args[0]) <= 32) &&
+              strip32(l->args[0]) == strip32(r->args[0]) &&
+              (M.wordBits == 32 || maskedL || onlyLow32(i))) {
+            i->op = Op::RotL;
+            i->imm = 32;
+            setArg(i, 0, strip32(l->args[0]));
+            setArg(i, 1, l->args[1]);
+            changed = true;
+            return true;
+          }
+        }
+      }
       // (y ^ c1) | c2 -> y ^ (c1 | c2) when bits of c2 are known zero in y and c1
       if (i->op == Op::Or && i->ty == IT_W && isC(b) && a->op == Op::Xor && a->ty == IT_W && isC(a->args[1])) {
         Inst* y = a->args[0];
@@ -5045,6 +5104,13 @@ void Opt::run() {
   if (!lean()) {
     factorAddShifts();
     irCleanup(f);
+    changed = false;
+    for (Block* b : f->blocks) {
+      combineLoads(b);
+      combineStores(b);
+    }
+    if (changed)
+      irCleanup(f);
   }
   bool dirty = !lean() && vectorize(M, f);
   if (((M.features & (FT_CRC32 | FT_CRC32C)) || (!lean() && M.level >= 2)) && recognizeCrc32()) {

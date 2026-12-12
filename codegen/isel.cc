@@ -98,7 +98,7 @@ bool ISel::onlyAddresses(Inst* x) {
 
 Inst* ISel::peel(Inst* a, i64& d, bool top) {
   i64 nd;
-  while ((a->op == Op::Add || (peelableOr(a) && !folded[a->id])) && !insAt[a->id] && isC(a->args[1]) &&
+  while ((a->op == Op::Add || (peelableOr(a) && !folded[a->id])) && (!insAt.n || !insAt[a->id]) && isC(a->args[1]) &&
          (top || onlyAddresses(a)) && !condUser(a) && !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd)) {
     top = false;
     d = nd;
@@ -133,7 +133,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     a = peelData(a, r.disp, a == top);
   r.base = a;
   u32 shifts = indexShifts(size);
-  if (!shifts || a->op != Op::Add || condUser(a) || insAt[a->id])
+  if (!shifts || a->op != Op::Add || condUser(a) || (insAt.n && insAt[a->id]))
     return r;
   // a sum with a constant left whole (needed elsewhere) is the base
   i64 nd;

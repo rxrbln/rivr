@@ -70,6 +70,8 @@ struct Opt {
     case Op::BitRev:
     case Op::Clmul:
     case Op::ClmulH: return (u32)x->imm < W ? (u32)x->imm : W;
+    case Op::RotL:
+    case Op::RotR: return (u32)x->imm && (u32)x->imm < W ? (u32)x->imm : W;
     case Op::Clz:
     case Op::Ctz:
     case Op::Popcnt: return bitsOf((u64)x->imm);

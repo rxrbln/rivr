@@ -56,6 +56,25 @@ u32 instCost(const IRModule& M, Inst* i) {
     return 1;
   case Op::Call:
   case Op::CallInd: return 1 + i->args.n;
+  // 64-bit signed-u32 ABIs (RV64/MIPS64/Alpha) wrap 32-bit args/returns in sext32/zext32
+  case Op::SExt:
+  case Op::ZExt:
+    if (M.wordBits == 64 && i->imm == 32) {
+      Op aop = i->args[0]->op;
+      if (aop == Op::Arg || aop == Op::Const || aop == Op::Call)
+        return 0;
+      Inst* sole = nullptr;
+      for (Inst* u : i->users) {
+        if (u->dead || u->op == Op::DbgValue)
+          continue;
+        if (sole || (u->op != Op::Call && u->op != Op::Ret))
+          return 1;
+        sole = u;
+      }
+      if (sole)
+        return 0;
+    }
+    return 1;
   default: return 1;
   }
 }
@@ -142,7 +161,7 @@ u32 callCost(IRModule& M, IRFunc* g, Inst* call, u32 full) {
         push(s);
     }
   }
-  return c;
+  return c < full ? c : full;
 }
 
 struct SpecEntry {
@@ -702,8 +721,9 @@ struct Inliner {
             continue;
           u32 oldN = f->blocks.n;
           u8 bIn = cyclicValid ? inLoop[call->bb->id] : 0;
+          u32 cc = instCost(M, call);
           bool returned = inlineCall(f, call, g);
-          costs[fi] += gc;
+          costs[fi] = costs[fi] + gc > cc ? costs[fi] + gc - cc : 0;
           if (!returned) {
             cyclicValid = false;
           } else if (cyclicValid) {
