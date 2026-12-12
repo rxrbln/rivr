@@ -1041,7 +1041,7 @@ void removeEdge(IRFunc* f, Block* from, Block* to) {
 // loop live at once in one block (a value of another block from the
 // block's start, one used in another block to its end)
 static bool intVal(Inst* i) { return i->ty != IT_VOID && !isFloatTy(i->ty) && !isVecTy(i->ty) && i->op != Op::Const; }
-i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed) {
+i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
   Vec<u8> seen;
   Vec<i32> from, to, delta;
   Vec<Inst*> vals;
@@ -1120,6 +1120,8 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed) {
   }
   // values defined outside in that are live through in (used after its exits
   // or in an enclosing outer loop)
+  if (!liveThrough)
+    return inv + most;
   Block* hdr = nullptr;
   for (Block* b : f->blocks)
     if (in[b->id])

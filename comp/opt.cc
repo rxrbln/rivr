@@ -717,6 +717,20 @@ bool Opt::simplifyInst(Inst* i) {
       return true;
     }
     if (!isFloatTy(a->ty) && !isWideTy(i->ty)) {
+      // (x - y) <s 0 -> x <s y (and <=s, and 0 <s/<=s (x - y)) when x - y cannot overflow
+      if ((i->op == Op::LtS || i->op == Op::LeS) && a->ty == IT_W) {
+        u32 w = i->imm ? (u32)i->imm : M.wordBits;
+        bool rev = isK(a, 0) && b->op == Op::Sub;
+        Inst* d = rev ? b : isK(b, 0) && a->op == Op::Sub ? a
+                                                          : nullptr;
+        if (d && signWidth(d->args[0]) < w && signWidth(d->args[1]) < w) {
+          Inst *x = d->args[rev], *y = d->args[!rev];
+          setArg(i, 0, x);
+          setArg(i, 1, y);
+          changed = true;
+          return true;
+        }
+      }
       // a - (x + c) -> (a - x) + -c when a - x is already computed before i in the block
       if (i->op == Op::Sub && i->ty == IT_W && b->op == Op::Add && b->ty == IT_W && isC(b->args[1])) {
         Inst* x = b->args[0];

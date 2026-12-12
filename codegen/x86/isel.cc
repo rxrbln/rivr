@@ -131,6 +131,13 @@ struct Sel : ISel {
       fconst32(d, c);
       return;
     }
+    if (!c->imm) {
+      MInst m = mP(VZERO);
+      m.nd = 1;
+      m.r[0] = d;
+      put(m);
+      return;
+    }
     u32 t = newV();
     put(mRI(t, c->imm));
     put(mRR(MOVQ_FX, d, t));

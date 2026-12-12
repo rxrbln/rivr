@@ -173,7 +173,8 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     }
     if (x->op == Op::Slot || absorbed(x))
       continue;
-    b = peel(b, d);
+    if (indexDisp())
+      b = peel(b, d);
     if (absorbed(b))
       continue;
     // without displacements a slot base becomes a register, sp + offset
@@ -1038,12 +1039,20 @@ void ISel::fmaOperands(Block* b) {
   if (!M.level)
     return;
   for (Inst* i : b->insts) {
-    u32 n = i->dead || i->op != Op::FMA ? 0 : fmaNegs(i->ty);
-    for (u32 k = 0; n && k < 3; k++) {
-      Inst* a = i->args[k];
-      if (a->op == Op::FNeg && a->bb == b && realUsers(a) == 1 && (n >> (k / 2) & 1))
-        folded[a->id] = F_NEG;
-    }
+    if (i->dead || i->op != Op::FNeg)
+      continue;
+    bool all = realUsers(i) > 0;
+    for (Inst* u : i->users)
+      if (!u->dead && u->op != Op::DbgValue) {
+        u32 n = u->bb == b && u->op == Op::FMA ? fmaNegs(u->ty) : 0;
+        if (!n)
+          all = false;
+        for (u32 k = 0; all && k < 3; k++)
+          if (u->args[k] == i && !(n >> (k / 2) & 1))
+            all = false;
+      }
+    if (all)
+      folded[i->id] = F_NEG;
   }
   // an FMA only its negation uses: F_NEG, computed by the negation
   for (Inst* i : b->insts) {
