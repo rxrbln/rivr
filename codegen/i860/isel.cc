@@ -556,7 +556,9 @@ struct Sel : ISel {
       return;
     }
     if (prime && i == i->bb->term()) {
-      put(mR(BLAP, cnt, step, cnt));
+      MInst m = mR(BLAP, cnt, step, cnt);
+      m.flags |= MF_SIDE;
+      put(m);
       prime = false;
     }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
@@ -741,6 +743,7 @@ struct Sel : ISel {
     case ::Op::CountBr: {
       MInst m = mR(BLA, cnt, step, cnt);
       m.sym = i->tgt[0]->id;
+      m.flags |= MF_SIDE;
       put(m);
       MInst j = mP(P_J);
       j.sym = i->tgt[1]->id;

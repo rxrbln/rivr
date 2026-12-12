@@ -683,6 +683,7 @@ void ISel::updateRegs(MInst& m, const Update& r, bool store) {
     m.nu = 2;
     m.r[2] = m.r[1];
     m.r[0] = m.r[1] = nb;
+    m.flags |= MF_SIDE;
   } else {
     m.nd = 2;
     m.nu = 1;

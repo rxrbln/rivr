@@ -187,7 +187,7 @@ bool deadDefs(MFunc& f, Target& T, Vec<u64>& gen, Vec<u64>& kill) {
       for (u32 j = 0; j < is.n; j++) {
         MInst& m = is[j];
         bool dead = false;
-        if (!(m.flags & (MF_DBG | MF_VOL)) && m.nd) {
+        if (!(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && m.nd && T.symKind(m.op) != SYM_BLOCK) {
           us.clear();
           ds.clear();
           instOperands(T, f, m, us, ds, clob);
