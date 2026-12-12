@@ -35,7 +35,7 @@ struct Opt {
   template <class Arg>
   u32 widthOf(Inst* x, Arg arg) {
     u32 W = M.wordBits;
-    auto bitsOf = [](u64 v) { u32 n = 0; while (v) { v >>= 1; n++; } return n; };
+    auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
     auto cap = [&](u32 n) { return n < W ? n : W; };
     switch (x->op) {
     case Op::Const: return x->imm >= 0 ? bitsOf((u64)x->imm) : W;
@@ -123,39 +123,45 @@ struct Opt {
   u32 signWidthOf(Inst* x, Arg arg, u32 u) {
     u32 W = M.wordBits;
     auto max = [](u32 a, u32 b) { return a > b ? a : b; };
-    u32 a = x->args.n ? arg(0) : W, c = x->args.n > 1 ? arg(1) : W, n = W;
-    i64 sh = x->args.n > 1 && isC(x->args[1]) && (u64)x->args[1]->imm < W ? x->args[1]->imm : -1;
+    u32 n = W;
     switch (x->op) {
     case Op::Const: {
       u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
-      n = 1;
-      for (; v; v >>= 1)
-        n++;
+      n = v ? 65u - (u32)__builtin_clzll(v) : 1u;
       break;
     }
-    case Op::SExt: n = a < x->imm ? a : (u32)x->imm; break;
+    case Op::SExt: {
+      u32 a = arg(0);
+      n = a < x->imm ? a : (u32)x->imm;
+      break;
+    }
     case Op::Load:
     case Op::Arg:
       if (x->size && x->size * 8u < W)
         n = x->size * 8u + !x->sign;
       break;
     case Op::Add:
-    case Op::Sub: n = max(a, c) + 1; break;
+    case Op::Sub: n = max(arg(0), arg(1)) + 1; break;
     case Op::Neg:
-    case Op::Abs: n = a + 1; break;
-    case Op::Not: n = a; break;
-    case Op::Mul: n = a + c; break;
+    case Op::Abs: n = arg(0) + 1; break;
+    case Op::Not: n = arg(0); break;
+    case Op::Mul: n = arg(0) + arg(1); break;
     case Op::And:
     case Op::Or:
     case Op::Xor:
     case Op::SMin:
     case Op::SMax:
     case Op::UMin:
-    case Op::UMax: n = max(a, c); break;
-    case Op::Shl: n = sh >= 0 ? a + (u32)sh : W; break;
+    case Op::UMax: n = max(arg(0), arg(1)); break;
+    case Op::Shl:
+      if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
+        n = arg(0) + (u32)x->args[1]->imm;
+      break;
     case Op::ShrA:
-      n = sh < 0 ? W : a > sh ? a - (u32)sh
-                              : 1;
+      if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+        u32 a = arg(0), sh = (u32)x->args[1]->imm;
+        n = a > sh ? a - sh : 1;
+      }
       break;
     case Op::Select: n = max(arg(1), arg(2)); break;
     case Op::Phi:
@@ -267,8 +273,9 @@ struct Opt {
   // --- dominator based common subexpression elimination ---
 
   Vec<Block*> rpo;
-  Vec<i32> order, idom;   // by block id
-  Vec<Vec<Block*>> kids;  // dominator tree
+  Vec<i32> order, idom;    // by block id
+  Vec<Vec<Block*>> kids;   // dominator tree
+  Vec<u32> domIn, domOut;  // Euler-tour timestamps on the dominator tree
   u64 domEpoch = 0;
   void dominators();
 
@@ -284,7 +291,9 @@ struct Opt {
   void cseBlock(Block* b);
   void cse();
 
-  bool dominates(Block* a, Block* b) { return irDominates(idom, a, b); }
+  bool dominates(Block* a, Block* b) {
+    return a == b || (domIn[a->id] <= domIn[b->id] && domIn[b->id] < domOut[a->id]);
+  }
 
   // --- code hoisting ---
 
@@ -711,9 +720,9 @@ struct Opt {
   enum : u8 { EV_NONE,
               EV_CONST,
               EV_ADDR };
-  EVal evalOf(Inst* x, const Vec<u8>& in, const Vec<EVal>& env, u32 depth = 0);
+  EVal evalOf(Inst* x, const Vec<u32>& inMark, u32 inGen, const Vec<EVal>& env, u32 depth = 0);
   EVal add(EVal a, EVal b);
-  EVal evalInst(Inst* i, const Vec<u8>& in, const Vec<EVal>& env);
+  EVal evalInst(Inst* i, const Vec<u32>& inMark, u32 inGen, const Vec<EVal>& env);
 
   // --- memory known at a loop's entry ---
 

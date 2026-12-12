@@ -313,10 +313,10 @@ Block* Opt::funnel(Block* H, const Vec<Block*>& ps) {
   return splitEdges(M, f, H, ks, H->preds[ks.back()], H->term()->loc);
 }
 
-// x's value, from env for loop values (in[block id]) and from its operands
-// outside; depth bounds the walk over invariant address arithmetic
-Opt::EVal Opt::evalOf(Inst* x, const Vec<u8>& in, const Vec<EVal>& env, u32 depth) {
-  if (in[x->bb->id])
+// x's value, from env for loop values (inMark[block id] == inGen) and from its
+// operands outside; depth bounds the walk over invariant address arithmetic
+Opt::EVal Opt::evalOf(Inst* x, const Vec<u32>& inMark, u32 inGen, const Vec<EVal>& env, u32 depth) {
+  if (inMark[x->bb->id] == inGen)
     return x->id < env.n ? env[x->id] : EVal();
   EVal r;
   if (isC(x) && !isFloatTy(x->ty)) {
@@ -331,14 +331,14 @@ Opt::EVal Opt::evalOf(Inst* x, const Vec<u8>& in, const Vec<EVal>& env, u32 dept
     return r;
   }
   if (x->op == Op::Add && depth < 8) {
-    EVal a = evalOf(x->args[0], in, env, depth + 1), b = evalOf(x->args[1], in, env, depth + 1);
+    EVal a = evalOf(x->args[0], inMark, inGen, env, depth + 1), b = evalOf(x->args[1], inMark, inGen, env, depth + 1);
     return add(a, b);
   }
   // a phi before the loop whose operands all have one value
   if (x->op == Op::Phi && depth < 8 && x->args.n) {
-    EVal a = evalOf(x->args[0], in, env, depth + 1);
+    EVal a = evalOf(x->args[0], inMark, inGen, env, depth + 1);
     for (u32 k = 1; k < x->args.n && a.k; k++) {
-      EVal b = evalOf(x->args[k], in, env, depth + 1);
+      EVal b = evalOf(x->args[k], inMark, inGen, env, depth + 1);
       if (b.k != a.k || b.slot != a.slot || b.g != a.g || b.v != a.v)
         a = EVal();
     }
@@ -363,9 +363,9 @@ Opt::EVal Opt::add(EVal a, EVal b) {
 }
 
 // the value instruction i computes from its operands' values
-Opt::EVal Opt::evalInst(Inst* i, const Vec<u8>& in, const Vec<EVal>& env) {
+Opt::EVal Opt::evalInst(Inst* i, const Vec<u32>& inMark, u32 inGen, const Vec<EVal>& env) {
   EVal r;
-  auto arg = [&](u32 k) { return evalOf(i->args[k], in, env); };
+  auto arg = [&](u32 k) { return evalOf(i->args[k], inMark, inGen, env); };
   if (isC(i) && !isFloatTy(i->ty)) {
     r.k = EV_CONST;
     r.v = i->imm;
@@ -584,9 +584,22 @@ bool Opt::unroll(Block* H) {
   const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
   bool driven = false;
   static Vec<Block*> latches, outside, work, loop, path;
-  static Vec<u8> in;
+  static Vec<u32> inMark;
+  static u32 inGen = 0;
   static Vec<EVal> phis;
   static Vec<u32> starts;
+  auto bumpGen = [&]() {
+    u32 old = inMark.n;
+    if (old < f->blocks.n) {
+      inMark.resize(f->blocks.n);
+      for (u32 k = old; k < inMark.n; k++)
+        inMark[k] = 0;
+    }
+    if (++inGen == 0) {
+      inMark.fill(0);
+      inGen = 1;
+    }
+  };
   latches.clear();
   outside.clear();
   for (Block* p : H->preds)
@@ -608,13 +621,12 @@ bool Opt::unroll(Block* H) {
   // one entry and one latch, funneled
   if (outside.n > 1 || latches.n > 1) {
     // skip un-unrollable loops before funnel() bumps cfgEpoch
-    in.resize(f->blocks.n);
-    in.fill(0);
-    in[H->id] = 1;
+    bumpGen();
+    inMark[H->id] = inGen;
     work.clear();
     for (Block* l : latches)
-      if (!in[l->id]) {
-        in[l->id] = 1;
+      if (inMark[l->id] != inGen) {
+        inMark[l->id] = inGen;
         work.push(l);
       }
     while (work.n) {
@@ -623,8 +635,8 @@ bool Opt::unroll(Block* H) {
       if (hasDisq(b))
         return false;
       for (Block* p : b->preds)
-        if (!in[p->id]) {
-          in[p->id] = 1;
+        if (inMark[p->id] != inGen) {
+          inMark[p->id] = inGen;
           work.push(p);
         }
     }
@@ -642,27 +654,27 @@ bool Opt::unroll(Block* H) {
       return false;
   }
   Block *P = outside[0], *L = latches[0];
-  in.resize(f->blocks.n);
-  in.fill(0);
-  in[H->id] = 1;
+  bumpGen();
+  loop.clear();
+  inMark[H->id] = inGen;
+  loop.push(H);
   work.clear();
-  if (!in[L->id]) {
-    in[L->id] = 1;
+  if (inMark[L->id] != inGen) {
+    inMark[L->id] = inGen;
     work.push(L);
   }
   while (work.n) {
     Block* b = work.back();
     work.pop();
+    if (hasDisq(b))
+      return false;
+    loop.push(b);
     for (Block* p : b->preds)
-      if (!in[p->id]) {
-        in[p->id] = 1;
+      if (inMark[p->id] != inGen) {
+        inMark[p->id] = inGen;
         work.push(p);
       }
   }
-  loop.clear();
-  for (u32 k = 0; k < in.n; k++)
-    if (in[k])
-      loop.push(f->blocks[k]);
   knownMem.clear();
   evalP = P;
   evalLoop = &loop;
@@ -691,7 +703,7 @@ bool Opt::unroll(Block* H) {
       phis.clear();
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Phi)
-          phis.push(evalOf(i->args[pk], in, env));
+          phis.push(evalOf(i->args[pk], inMark, inGen, env));
       u32 q = 0;
       for (Inst* i : b->insts) {
         if (i->dead || i->op == Op::DbgValue)
@@ -704,7 +716,7 @@ bool Opt::unroll(Block* H) {
           return false;
         if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VLen || isVecTy(i->ty))
           return false;
-        env[i->id] = evalInst(i, in, env);
+        env[i->id] = evalInst(i, inMark, inGen, env);
         residual += i != b->term() && !isC(i) && env[i->id].k == EV_NONE;
         if (residual > MAXINSTS)
           return false;
@@ -714,7 +726,7 @@ bool Opt::unroll(Block* H) {
         return false;
       Block* next = t->tgt[0];
       if (t->op == Op::CondBr || t->op == Op::Switch) {
-        EVal c = evalOf(t->args[0], in, env);
+        EVal c = evalOf(t->args[0], inMark, inGen, env);
         if (c.k != EV_CONST)
           return false;
         driven |= c.data;
@@ -725,7 +737,7 @@ bool Opt::unroll(Block* H) {
           return false;
         break;
       }
-      if (!in[next->id]) {
+      if (inMark[next->id] != inGen) {
         exitFrom = b;
         exitTo = next;
         break;
@@ -750,20 +762,18 @@ bool Opt::unroll(Block* H) {
 
   // values used after the loop, defined in each copy
   Vec<Inst*> outsideUsed;
-  for (u32 k = 0; k < f->blocks.n; k++) {
-    if (!in[k])
-      continue;
-    for (Inst* i : f->blocks[k]->insts) {
-      if (i->dead || i->op == Op::DbgValue || i == f->blocks[k]->term())
+  for (Block* b : loop) {
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op == Op::DbgValue || i == b->term())
         continue;
       bool out = false;
       for (Inst* u : i->users)
-        out |= u->op != Op::DbgValue && !in[u->bb->id];
+        out |= u->op != Op::DbgValue && inMark[u->bb->id] != inGen;
       if (out)
         outsideUsed.push(i);
       else
         for (u32 q = i->users.n; q-- > 0;)
-          if (i->users[q]->op == Op::DbgValue && !in[i->users[q]->bb->id])
+          if (i->users[q]->op == Op::DbgValue && inMark[i->users[q]->bb->id] != inGen)
             clearDbg(i->users[q]);
     }
   }
@@ -782,7 +792,7 @@ bool Opt::unroll(Block* H) {
     }
   for (u32 k = 0; k < outsideUsed.n; k++)
     slotOf[outsideUsed[k]->id] = (i32)k;
-  auto mapped = [&](Inst* a) { return a->bb->id < in.n && in[a->bb->id] && map[a->id] ? map[a->id] : a; };
+  auto mapped = [&](Inst* a) { return a->bb->id < inMark.n && inMark[a->bb->id] == inGen && map[a->id] ? map[a->id] : a; };
   Block* prev = P;
   Vec<Inst*> vals;
   for (u32 it = 0; it + 1 < starts.n; it++) {
@@ -857,7 +867,7 @@ bool Opt::unroll(Block* H) {
   for (Block* b : loop)
     for (u32 s = b->succs.n; s-- > 0;) {
       Block* t = b->succs[s];
-      if (t->id >= in.n || !in[t->id]) {
+      if (t->id >= inMark.n || inMark[t->id] != inGen) {
         if (t != exitTo)
           otherExit = true;
         removeEdge(f, b, t);

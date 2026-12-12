@@ -2349,6 +2349,30 @@ void Opt::dominators() {
   for (Block* b : rpo)
     if (b->id && idom[b->id] >= 0)
       kids[idom[b->id]].push(b);
+  domIn.resize(nb);
+  domOut.resize(nb);
+  domIn.fill(0);
+  domOut.fill(0);
+  if (rpo.n) {
+    static Vec<std::pair<u32, u32>> stk;
+    stk.clear();
+    u32 t = 1;
+    u32 root = rpo[0]->id;
+    domIn[root] = t++;
+    stk.push(std::make_pair(root, 0u));
+    while (stk.n) {
+      auto& top = stk.back();
+      u32 u = top.first;
+      if (top.second < kids[u].n) {
+        u32 v = kids[u][top.second++]->id;
+        domIn[v] = t++;
+        stk.push(std::make_pair(v, 0u));
+      } else {
+        domOut[u] = t;
+        stk.pop();
+      }
+    }
+  }
   domEpoch = f->cfgEpoch;
 }
 
