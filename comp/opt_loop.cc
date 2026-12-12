@@ -941,7 +941,6 @@ bool Opt::unrollLoops() {
     }
     if (!roundAny)
       break;
-    irCleanup(f);
     simplify();
     foldBranches();
     irCleanup(f);

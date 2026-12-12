@@ -181,7 +181,7 @@ struct Opt {
   // known unsigned and signed widths of the words of f, cached by irEpoch
   // (optimistic fixpoint over RPO for wtab, single RPO pass for stab)
   Vec<u8> wtab, stab;
-  u64 wEpoch = 0, sEpoch = 0;
+  u64 wEpoch = 0, sEpoch = 0, zeroEpoch = 0;
   u64 narrowEpoch = 0, narrowCfgEpoch = 0;
   bool wKeep = false;  // inside simplify(): value-preserving rules keep widths sound
   void knownWidths();
@@ -275,9 +275,9 @@ struct Opt {
   // --- dominator based common subexpression elimination ---
 
   Vec<Block*> rpo;
-  Vec<i32> order, idom;    // by block id
-  Vec<Vec<Block*>> kids;   // dominator tree
-  Vec<u32> domIn, domOut;  // Euler-tour timestamps on the dominator tree
+  Vec<i32> order, idom;        // by block id
+  Vec<i32> firstKid, nextSib;  // dominator tree children as intrusive sibling lists
+  Vec<u32> domIn, domOut;      // Euler-tour timestamps on the dominator tree
   u64 domEpoch = 0;
   void dominators();
 
@@ -761,7 +761,8 @@ struct Opt {
   bool rotateLoops();
   u32 needs(Inst* u, u32 k, u32 du);
   // signed widths cached in stab (signWidths)
-  void narrow();
+  void setZeroAbove();
+  void narrow(bool setZero = true);
   void splitPhis(const Vec<u8>& dem);
   bool narrowCompares();
   bool narrowDivisions();

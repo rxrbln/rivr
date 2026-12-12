@@ -902,10 +902,41 @@ void Opt::transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bo
       }
       if (av.n) {
         u32 isz = accessBytes(i);
+        Inst* sa = i->args[0];
+        Inst* os = addrObj(sa);
+        bool osPriv = os && privateObject(os);
+        i64 ds = 0;
+        Inst* bs = addrBase(sa, ds);
         u32 w = 0;
         for (u32 k = 0; k < av.n; k++) {
           Inst* x = av[k];
-          if (!mayAlias(i->args[0], isz, x->args[0], accessBytes(x), b, i->tc, x->tc))
+          Inst* xa = x->args[0];
+          u32 xsz = accessBytes(x);
+          Inst* ol = addrObj(xa);
+          if (readOnlyObject(M, ol)) {
+            av[w++] = x;
+            continue;
+          }
+          if (os && ol && (os->op != ol->op || os->imm != ol->imm)) {
+            av[w++] = x;
+            continue;
+          }
+          if (!os && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, b)) {
+            av[w++] = x;
+            continue;
+          }
+          if ((!os && ol && privateObject(ol)) || (!ol && osPriv)) {
+            av[w++] = x;
+            continue;
+          }
+          i64 dl = 0;
+          Inst* bl = addrBase(xa, dl);
+          if (bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm)) {
+            if (!(!isz || !xsz || (ds < dl + (i64)xsz && dl < ds + (i64)isz)))
+              av[w++] = x;
+            continue;
+          }
+          if (!mayAlias(sa, isz, xa, xsz, b, i->tc, x->tc))
             av[w++] = x;
         }
         av.n = w;

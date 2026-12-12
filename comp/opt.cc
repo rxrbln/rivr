@@ -2398,34 +2398,41 @@ void Opt::collapsePhiBlocks() {
 }
 
 void Opt::dominators() {
-  if (domEpoch == f->cfgEpoch && rpo.n && idom.n == f->blocks.n && kids.n == f->blocks.n)
+  if (domEpoch == f->cfgEpoch && rpo.n && idom.n == f->blocks.n && firstKid.n == f->blocks.n)
     return;
   dominatorTree(f, rpo, order, idom);
   u32 nb = f->blocks.n;
-  for (Vec<Block*>& k : kids)
-    k.clear();
-  kids.resize(nb);
-  for (Block* b : rpo)
-    if (b->id && idom[b->id] >= 0)
-      kids[idom[b->id]].push(b);
+  firstKid.resize(nb);
+  firstKid.fill(-1);
+  nextSib.resize(nb);
+  nextSib.fill(-1);
+  for (u32 k = rpo.n; k-- > 0;) {
+    Block* b = rpo[k];
+    if (b->id && idom[b->id] >= 0) {
+      i32 p = idom[b->id];
+      nextSib[b->id] = firstKid[p];
+      firstKid[p] = (i32)b->id;
+    }
+  }
   domIn.resize(nb);
   domOut.resize(nb);
   domIn.fill(0);
   domOut.fill(0);
   if (rpo.n) {
-    static Vec<std::pair<u32, u32>> stk;
+    static Vec<std::pair<u32, i32>> stk;
     stk.clear();
     u32 t = 1;
     u32 root = rpo[0]->id;
     domIn[root] = t++;
-    stk.push(std::make_pair(root, 0u));
+    stk.push(std::make_pair(root, firstKid[root]));
     while (stk.n) {
       auto& top = stk.back();
       u32 u = top.first;
-      if (top.second < kids[u].n) {
-        u32 v = kids[u][top.second++]->id;
+      i32 v = top.second;
+      if (v >= 0) {
+        top.second = nextSib[v];
         domIn[v] = t++;
-        stk.push(std::make_pair(v, 0u));
+        stk.push(std::make_pair((u32)v, firstKid[v]));
       } else {
         domOut[u] = t;
         stk.pop();
@@ -2485,8 +2492,8 @@ void Opt::cseBlock(Block* b) {
     ents.push(Entry{h, i, heads[h & mask]});
     heads[h & mask] = (i32)ents.n - 1;
   }
-  for (Block* k : kids[b->id])
-    cseBlock(k);
+  for (i32 k = firstKid[b->id]; k >= 0; k = nextSib[k])
+    cseBlock(f->blocks[k]);
   while (ents.n > mark) {
     heads[ents.back().h & mask] = ents.back().next;
     ents.pop();
@@ -3344,9 +3351,75 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
 // Narrow values are kept sign or zero extended in registers. An extension
 // whose users only read the bits it keeps is removed, so narrow arithmetic
 // runs at word width and is extended where a full value is needed.
-void Opt::narrow() {
-  if (narrowEpoch == irEpoch && narrowCfgEpoch == f->cfgEpoch)
+void Opt::setZeroAbove() {
+  if (zeroEpoch == irEpoch)
     return;
+  u32 W = M.wordBits;
+  bool hasAbs = false;
+  for (Block* bb : f->blocks)
+    for (Inst* i : bb->insts)
+      if (!i->dead && i->ty == IT_W && i->op == Op::Abs) {
+        hasAbs = true;
+        break;
+      }
+  if (hasAbs && sEpoch != irEpoch)
+    signWidths();
+  if (wEpoch != irEpoch)
+    knownWidths();
+  if (!hasAbs) {
+    u8* wtabP = wtab.p;
+    u32 wtabN = wtab.n;
+    for (Block* bb : f->blocks)
+      for (Inst* i : bb->insts) {
+        if (i->dead || i->ty != IT_W)
+          continue;
+        u32 wd = i->id < wtabN ? (u32)wtabP[i->id] : W;
+        i->zeroAbove = wd && wd < W ? (u8)wd : 0;
+      }
+  } else {
+    u8* stabP = stab.p;
+    u32 stabN = stab.n;
+    const Vec<Block*>& po = irRPO(f);
+    Vec<u8>& ub = scrByte2;
+    // unsigned bit widths in RPO, using stab for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
+    ub.resize(f->nextId);
+    if (ub.n)
+      memset(ub.p, (u8)W, ub.n);
+    u8* ubP = ub.p;
+    bool allReach = po.n == f->blocks.n;
+    for (Block* bb : po)
+      for (Inst* i : bb->insts) {
+        if (i->dead || i->ty != IT_W)
+          continue;
+        u32 wd = widthOf(i, [&](u32 k) {
+          Inst* a = i->args[k];
+          return a->ty == IT_W && a->id < ub.n ? (u32)ubP[a->id] : W;
+        });
+        if (i->op == Op::Abs && i->args[0]->ty == IT_W && i->args[0]->id < stabN && stabP[i->args[0]->id] && stabP[i->args[0]->id] < wd)
+          wd = stabP[i->args[0]->id];
+        u8 uwd = (u8)(wd < W ? wd : W);
+        ubP[i->id] = uwd;
+        if (allReach)
+          i->zeroAbove = uwd && uwd < W ? uwd : 0;
+      }
+    if (!allReach)
+      for (Block* bb : f->blocks)
+        for (Inst* i : bb->insts) {
+          if (i->dead || i->ty != IT_W)
+            continue;
+          u32 wd = ubP[i->id];
+          i->zeroAbove = wd && wd < W ? (u8)wd : 0;
+        }
+  }
+  zeroEpoch = irEpoch;
+}
+
+void Opt::narrow(bool setZero) {
+  if (narrowEpoch == irEpoch && narrowCfgEpoch == f->cfgEpoch) {
+    if (setZero)
+      setZeroAbove();
+    return;
+  }
   u64 e0 = irEpoch, c0 = f->cfgEpoch;
   u32 W = M.wordBits;
   Vec<u8>& dem = scrDem;
@@ -3447,7 +3520,7 @@ void Opt::narrow() {
       }
     }
   }
-  bool needSign = hasAbs;
+  bool needSign = setZero && hasAbs;
   if (!needSign && hasSExt)
     for (Inst* i : cands)
       if (!i->dead && i->op == Op::SExt && demP[i->id] > i->imm && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load) {
@@ -3456,57 +3529,14 @@ void Opt::narrow() {
       }
   if (needSign && sEpoch != irEpoch)
     signWidths();
-  if (wEpoch != irEpoch)
-    knownWidths();
   u8* stabP = stab.p;
   u32 stabN = stab.n;
-  if (!hasAbs) {
-    u8* wtabP = wtab.p;
-    u32 wtabN = wtab.n;
-    for (Block* bb : f->blocks)
-      for (Inst* i : bb->insts) {
-        if (i->dead || i->ty != IT_W)
-          continue;
+  for (Block* bb : f->blocks)
+    for (Inst* i : bb->insts)
+      if (!i->dead && i->ty == IT_W)
         i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
-        u32 wd = i->id < wtabN ? (u32)wtabP[i->id] : W;
-        i->zeroAbove = wd && wd < W ? (u8)wd : 0;
-      }
-  } else {
-    const Vec<Block*>& po = irRPO(f);
-    Vec<u8>& ub = scrByte2;
-    // unsigned bit widths in RPO, using stab for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
-    ub.resize(f->nextId);
-    if (ub.n)
-      memset(ub.p, (u8)W, ub.n);
-    u8* ubP = ub.p;
-    bool allReach = po.n == f->blocks.n;
-    for (Block* bb : po)
-      for (Inst* i : bb->insts) {
-        if (i->dead || i->ty != IT_W)
-          continue;
-        u32 wd = widthOf(i, [&](u32 k) {
-          Inst* a = i->args[k];
-          return a->ty == IT_W && a->id < ub.n ? (u32)ubP[a->id] : W;
-        });
-        if (i->op == Op::Abs && i->args[0]->ty == IT_W && i->args[0]->id < stabN && stabP[i->args[0]->id] && stabP[i->args[0]->id] < wd)
-          wd = stabP[i->args[0]->id];
-        u8 uwd = (u8)(wd < W ? wd : W);
-        ubP[i->id] = uwd;
-        if (allReach) {
-          i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
-          i->zeroAbove = uwd && uwd < W ? uwd : 0;
-        }
-      }
-    if (!allReach)
-      for (Block* bb : f->blocks)
-        for (Inst* i : bb->insts) {
-          if (i->dead || i->ty != IT_W)
-            continue;
-          i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
-          u32 wd = ubP[i->id];
-          i->zeroAbove = wd && wd < W ? (u8)wd : 0;
-        }
-  }
+  if (setZero)
+    setZeroAbove();
   for (Inst* i : cands) {
     if (i->dead)
       continue;
@@ -4383,12 +4413,13 @@ void Opt::tidy() {
     simplify();
     cse();
     clean();
-    narrow();
+    narrow(false);
     clean();
     changed = any;
     if (!changed)
       break;
   }
+  setZeroAbove();
 }
 
 namespace {
@@ -4897,12 +4928,10 @@ void Opt::fixpoint(bool late) {
     cse();
     hoistCommon();
     loads();
-    clean();
     if (!late) {
       sroa();
       promote();
       deadSlots();
-      clean();
     }
     thread();
     clean();
@@ -4910,13 +4939,14 @@ void Opt::fixpoint(bool late) {
     mergeConditions();
     ifConvert();
     clean();
-    narrow();
+    narrow(false);
     narrowLoads();
     clean();
     changed = any;
     if (!changed)
       break;
   }
+  setZeroAbove();
 }
 
 // Factors common constant left-shifts and groups unshifted terms in integer Add
