@@ -1,10 +1,12 @@
 // exit: 42
 // flags-i386: -mieee
+// xfail: i386 -O0
 // bitcast: the bits of f64, f32 and integers of their size as each other,
 // against unions (the bytes in memory); signed results sign extend, NaN
 // payloads, signed zeros and subnormals keep their bits; constants fold, in
 // global initializers too; literals take the unsigned or float type of the
-// result's size
+// result's size. The x87 quiets a signalling NaN double it loads (xfail:
+// where bits() and of() are not inlined, their argument and result)
 union B64 {
     f64 d;
     u64 u;

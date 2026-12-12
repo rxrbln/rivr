@@ -454,6 +454,29 @@ check_test() {
 	return 0
 }
 
+# "// xfail: TARGET -ON" names a target and level where test t is known to fail
+xfail() {
+	case " $(sed -n 's,^// xfail: *,,p' $1 | tr '\n' ' ') " in *" $TARGET $OPT "*) return 0 ;; esac
+	return 1
+}
+
+# counts "$@", run_test or check_test of the test $2. Where it is known to
+# fail, the failure is reported and not counted, and a pass is a failure:
+# the xfail line goes when it is no longer true
+tally() {
+	if xfail $2; then
+		"$@" > /dev/null
+		case $? in
+		0) echo "FAIL $what $n (passes, its xfail line expects a failure)"; fail=$((fail+1)) ;;
+		3) ;;
+		*) echo "XFAIL $what $n" ;;
+		esac
+		return
+	fi
+	"$@"
+	case $? in 0) pass=$((pass+1)) ;; 3) ;; *) fail=$((fail+1)) ;; esac
+}
+
 # all run tests in one MODE; a batch runner runs the compiled ones at once;
 # a target with a list (tests/TARGET.tests) runs only the programs named there;
 # the other modes than plain run the programs naming them in "// modes:"
@@ -468,8 +491,7 @@ run_all() {
 		only=$(sed -n 's,^// only: *,,p' $t)
 		[ -n "$only" ] && ! echo "$only" | grep -qw "$TARGET" && continue
 		[ -n "$MODE" ] && [ -z "$ALL_MODES$ALL" ] && ! sed -n 's,^// modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
-		run_test $t $n
-		case $? in 0) pass=$((pass+1)) ;; 3) ;; *) fail=$((fail+1)) ;; esac
+		tally run_test $t $n
 	done
 	[ -n "$pending" ] && run_batch
 }
@@ -486,7 +508,7 @@ run_batch() {
 	for p in $pending; do
 		code=missing
 		[ -f $OUT/${p#*:}.code ] && code=$(cat $OUT/${p#*:}.code)
-		if check_test ${p%%:*} ${p#*:} $code; then pass=$((pass+1)); else fail=$((fail+1)); fi
+		tally check_test ${p%%:*} ${p#*:} $code
 	done
 }
 
@@ -639,7 +661,7 @@ part_ext() {
 		# vecspill: vector values spilled to the stack; opt/vperm: structures
 		# permuted (pshufb, vperm); opt/emms: emms after MMX code
 		for vt in vector vec16 vsearch utf8 realign vecspill opt/neon opt/vfloat opt/vapprox opt/vperm opt/emms; do
-			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
+			tally run_test tests/$vt.rv ${vt#opt/}-$k
 		done
 		[ -n "$cpu" ] && unset QEMU_CPU
 		RUN=$run0 EXTS=$exts0
