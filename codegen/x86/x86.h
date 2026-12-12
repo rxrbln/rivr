@@ -169,7 +169,8 @@ enum Op : u16 {
   LDF,
   STF,  // movss/movsd load and store
   SYSCALL,
-  WINCALL,  // call of the imported function sym (Windows), aux as P_CALL's
+  WINCALL,   // call of the imported function sym (Windows), aux as P_CALL's
+  WINPROBE,  // Windows stack probe loop for frames > 4 pages; imm = frame bytes
   // SSE2 vectors: two-address d, d, s (sseOps table order)
   PADDB,
   PADDW,

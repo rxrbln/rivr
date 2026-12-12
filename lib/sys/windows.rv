@@ -972,6 +972,40 @@ fn isize process(isize nr, isize a, isize b, isize c, isize d) {
     0
 }
 
+fn isize path_op(isize nr, isize a, isize b, isize c) {
+    [PATH_UNITS]u16 w;
+    if (!wide(if (nr == NR_CHDIR as isize) a else b, &w[0]))
+        return -ENAMETOOLONG;
+    if (nr == NR_CHDIR as isize)
+        return done(syscall("kernel32.dll!SetCurrentDirectoryW", &w[0]));
+    if (a != AT_FDCWD as isize)
+        return -ENOSYS;
+    if (nr == NR_MKDIRAT as isize)
+        return done(syscall("kernel32.dll!CreateDirectoryW", &w[0], 0));
+    done(if ((c & AT_REMOVEDIR as isize) != 0) syscall("kernel32.dll!RemoveDirectoryW",
+        &w[0]) else syscall("kernel32.dll!DeleteFileW", &w[0]))
+}
+
+// over an existing file (MOVEFILE_REPLACE_EXISTING)
+fn isize rename_op(isize a, isize b, isize c, isize d) {
+    [PATH_UNITS]u16 from, to;
+    if (a != AT_FDCWD as isize || c != AT_FDCWD as isize)
+        return -ENOSYS;
+    if (!wide(b, &from[0]) || !wide(d, &to[0]))
+        return -ENAMETOOLONG;
+    done(syscall("kernel32.dll!MoveFileExW", &from[0], &to[0], 1))
+}
+
+// the length with its end, as Linux
+fn isize getcwd_op(isize a, isize b) {
+    [PATH_UNITS]u16 w;
+    if ((syscall("kernel32.dll!GetCurrentDirectoryW", PATH_UNITS, &w[0]) as u32) == 0)
+        return fail();
+    isize n = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &w[0], -1, a, b, 0,
+        0) as u32) as isize;
+    if (n == 0) -ERANGE else n
+}
+
 fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     // no negative descriptors: those are the pseudo handles of the process
     // and the thread
@@ -1041,37 +1075,12 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
         syscall("kernel32.dll!Sleep", ts.sec * 1000 + (ts.nsec + 999999) / 1000000);
         return 0;
     }
-    if nr == NR_UNLINKAT as isize || nr == NR_MKDIRAT as isize || nr == NR_CHDIR as isize {
-        [PATH_UNITS]u16 w;
-        if (!wide(if (nr == NR_CHDIR as isize) a else b, &w[0]))
-            return -ENAMETOOLONG;
-        if (nr == NR_CHDIR as isize)
-            return done(syscall("kernel32.dll!SetCurrentDirectoryW", &w[0]));
-        if (a != AT_FDCWD as isize)
-            return -ENOSYS;
-        if (nr == NR_MKDIRAT as isize)
-            return done(syscall("kernel32.dll!CreateDirectoryW", &w[0], 0));
-        return done(if ((c & AT_REMOVEDIR as isize) != 0) syscall("kernel32.dll!RemoveDirectoryW",
-            &w[0]) else syscall("kernel32.dll!DeleteFileW", &w[0]));
-    }
-    // over an existing file (MOVEFILE_REPLACE_EXISTING)
-    if nr == NR_RENAMEAT2 as isize {
-        [PATH_UNITS]u16 from, to;
-        if (a != AT_FDCWD as isize || c != AT_FDCWD as isize)
-            return -ENOSYS;
-        if (!wide(b, &from[0]) || !wide(d, &to[0]))
-            return -ENAMETOOLONG;
-        return done(syscall("kernel32.dll!MoveFileExW", &from[0], &to[0], 1));
-    }
-    // the length with its end, as Linux
-    if nr == NR_GETCWD as isize {
-        [PATH_UNITS]u16 w;
-        if ((syscall("kernel32.dll!GetCurrentDirectoryW", PATH_UNITS, &w[0]) as u32) == 0)
-            return fail();
-        isize n = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &w[0], -1, a, b, 0,
-            0) as u32) as isize;
-        return if (n == 0) -ERANGE else n;
-    }
+    if (nr == NR_UNLINKAT as isize || nr == NR_MKDIRAT as isize || nr == NR_CHDIR as isize)
+        return path_op(nr, a, b, c);
+    if (nr == NR_RENAMEAT2 as isize)
+        return rename_op(a, b, c, d);
+    if (nr == NR_GETCWD as isize)
+        return getcwd_op(a, b);
     if (nr == NR_STATX as isize)
         return if (a == AT_FDCWD as isize) stat(b, c, e as usize as *u8) else -ENOSYS;
     if (nr == NR_GETDENTS64 as isize)
@@ -1155,6 +1164,8 @@ pub fn *isize __rv_args() {
     isize words = n / 2 + vars + 4;
     *u8 s = syscall("kernel32.dll!VirtualAlloc", 0, n + m + 8 * words + 8, 0x3000,
         4) as usize as *u8;
+    if (s == null)
+        syscall("kernel32.dll!ExitProcess", 1);
     syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w, -1, s, n, 0, 0);
     if (units != 0)
         syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, env, units, &s[n], m, 0, 0);

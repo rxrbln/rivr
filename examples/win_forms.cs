@@ -53,7 +53,7 @@ public static class WinForms {
     // The runtime's host calls a method of this form. link is the address of
     // win_forms.rv's Link: its event function, then room for ours, a flag
     public static int Run(string link) {
-        IntPtr p = new IntPtr(long.Parse(link));
+        IntPtr p = new IntPtr(unchecked((long)ulong.Parse(link)));
         int w = IntPtr.Size;
         Event ev = (Event)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(p), typeof(Event));
         Marshal.WriteIntPtr(p, w, Marshal.GetFunctionPointerForDelegate(getText));

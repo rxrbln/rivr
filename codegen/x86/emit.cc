@@ -90,6 +90,7 @@ static const char* names[] = {
     "stf",
     "syscall",
     "wincall",
+    "winprobe",
     "paddb",
     "paddw",
     "paddd",
@@ -1657,7 +1658,15 @@ void X86::finalize(MFunc& f) {
   // Windows grows a stack through its guard page: a frame that could pass
   // it first writes to each of its pages downwards (as the system's __chkstk)
   auto probe = [&](i64 n) {
-    for (i64 d = (i64)pageSize; pe && n + 2 * W > (i64)pageSize && d < n + (i64)pageSize; d += (i64)pageSize)
+    if (!pe || n + 2 * W <= (i64)pageSize)
+      return;
+    if (n > 4 * (i64)pageSize && n <= 0x7fff0000) {
+      MInst p = mP(WINPROBE);
+      p.imm = n;
+      pro.push(p);
+      return;
+    }
+    for (i64 d = (i64)pageSize; d < n + (i64)pageSize; d += (i64)pageSize)
       pro.push(mSt(m32 ? ST32 : ST64, RSP, RSP, -(d < n ? d : n)));
   };
   if (m32) {
@@ -2140,6 +2149,27 @@ struct X64Emitter : Emitter {
       b32(0);
       callEnd(m);
       return true;
+    case WINPROBE: {
+      u32 n = (u32)m.imm;
+      b8(0x50);  // push eax (i386 passes arg0 in eax; also probes [esp - 4])
+      b8(0xB8);
+      b32((u32)-4096);  // mov eax, -4096
+      b8(0x89);
+      b8(0x24);
+      b8(0x04);  // mov [esp + eax], esp
+      b8(0x2D);
+      b32(4096);  // sub eax, 4096
+      b8(0x3D);
+      b32((u32) - (i32)(n - 4));  // cmp eax, -(n - 4)
+      b8(0x7F);
+      b8((u8)(i8)-15);  // jg -15
+      b8(0x89);
+      b8(0xA4);
+      b8(0x24);
+      b32((u32) - (i32)(n - 4));  // mov [esp - (n - 4)], esp
+      b8(0x58);                   // pop eax
+      return true;
+    }
     case XSTK:
       if (m.aux > 0xff) {
         b8(m.aux >> 8);
@@ -2970,6 +3000,31 @@ struct X64Emitter : Emitter {
       reloc(REL_PC32, RS_IMPORT, m.sym, -4);
       b32(0);
       break;
+    case WINPROBE: {
+      u32 n = (u32)m.imm;
+      b8(0x48);
+      b8(0xC7);
+      b8(0xC0);
+      b32((u32)-4096);  // mov rax, -4096
+      b8(0x48);
+      b8(0x89);
+      b8(0x24);
+      b8(0x04);  // mov [rsp + rax], rsp
+      b8(0x48);
+      b8(0x2D);
+      b32(4096);  // sub rax, 4096
+      b8(0x48);
+      b8(0x3D);
+      b32((u32) - (i32)n);  // cmp rax, -n
+      b8(0x7F);
+      b8((u8)(i8)-18);  // jg -18
+      b8(0x48);
+      b8(0x89);
+      b8(0xA4);
+      b8(0x24);
+      b32((u32) - (i32)n);  // mov [rsp - n], rsp
+      break;
+    }
     case SYSCALL:
       if (macos) {
         // Darwin x86-64 BSD syscalls: class 0x2000000 | nr in eax, CF=1 -> -errno

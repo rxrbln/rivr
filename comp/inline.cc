@@ -703,6 +703,14 @@ struct Inliner {
           IRFunc* g = M.funcs[(u32)call->imm];
           if (own[g->index])
             continue;
+          // don't pull a multi-page frame from a conditional call into the caller
+          if (!g->inlineHint && call->bb != f->blocks[0] && g->slots.n) {
+            u64 sb = 0;
+            for (const Slot& s : g->slots)
+              sb += s.size;
+            if (sb >= 4096)
+              continue;
+          }
           u32 gc = callCost(M, g, call, costs[g->index]);
           // once: its body moves, unless into an inline function, whose copies would each take one
           bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint && !(M.hasMain && g->index == M.mainIdx);
