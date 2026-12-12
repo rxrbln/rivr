@@ -52,7 +52,7 @@ enum Op : u16 {
   UBFM,
   SBFM,
   BFM,   // rd, rd, rn, imm = immr | imms << 8: bfi, bfxil
-  EXTR,  // rd, rn, imm = rotate right count | 32-bit << 8, as extr rd, rn, rn
+  EXTR,  // rd, rn[, rm], imm = lsb | 32-bit << 8, as extr rd, rn, rm/rn
   REV,
   REVW,
   REV16W,  // rd, rn: bytes of 64, 32 and each 16 bits reversed
@@ -425,6 +425,12 @@ struct ARM : Target {
     bool imm = op == ::Op::Add ? v > -4096 && v < 4096 : logImm((u64)v, false) >= 0;
     return imm ? 0 : constCost(v);
   }
+  struct PoolEntry {
+    u64 bits;
+    u32 sym;
+  };
+  Vec<PoolEntry> pool;
+  u32 poolEntry(IRModule& M, u64 bits, u32 size);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
@@ -443,7 +449,7 @@ struct ARM : Target {
   // mov and movk chains, addresses, float constants, vector splats and length
   bool invariant(const MInst& m) override {
     return m.op == MOVZ || m.op == MOVN || m.op == MOVK || (m.op == ORRI && !m.nu) || m.op == FMOVI || m.op == P_LA || m.op == P_ADRP || m.op == P_LAF || m.op == FMOV_FX ||
-           m.op == VDUPR || m.op == VDUPE || m.op == ZDUPR || m.op == ZDUPE || m.op == CNTV || (m.op == ADDI && (m.flags & MF_FRAME));
+           (m.op == LDRD && (m.aux & 4)) || m.op == VDUPR || m.op == VDUPE || m.op == ZDUPR || m.op == ZDUPE || m.op == CNTV || (m.op == ADDI && (m.flags & MF_FRAME));
   }
   bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;

@@ -504,15 +504,17 @@ struct Sel : ISel {
     u64 v = inv ? ~(u64)c->imm : (u64)c->imm;
     return isPow2(v) ? (i32)log2u(v) : -1;
   }
-  // the register of a count; extensions and masks that keep bits 0-5 are left out
-  u32 count(Inst* n) {
+  // the register of a count; extensions and masks that keep bits 0..lg-1 are left out
+  u32 count(Inst* n, u32 bits = 64) {
+    Inst* orig = n;
+    u32 mask = bits - 1, lg = bits == 32 ? 5 : 6;
     for (;;)
-      if ((n->op == ::Op::ZExt || n->op == ::Op::SExt) && n->imm >= 6)
+      if ((n->op == ::Op::ZExt || n->op == ::Op::SExt) && (u32)n->imm >= lg)
         n = n->args[0];
-      else if (n->op == ::Op::And && isC(n->args[1]) && (n->args[1]->imm & 63) == 63)
+      else if (n->op == ::Op::And && isC(n->args[1]) && ((u64)n->args[1]->imm & mask) == mask)
         n = n->args[0];
       else
-        return reg(n);
+        return reg(inReg(n) ? n : orig);
   }
   // x | (1 << n), x & ~(1 << n), x ^ (1 << n), and constants of one bit (all
   // but one for inv) beyond the 12-bit immediates
@@ -1459,11 +1461,24 @@ struct Sel : ISel {
         put(mI(ZEXTH, v(i), reg(a), 0));
         break;
       }
-      if (lo == 32) {
+      if (lo == 32 && zba()) {
         zext32(v(i), reg(a));
         break;
       }
       if (lo > 11 && lo < 64) {
+        if ((a->op == ::Op::ShrL || a->op == ::Op::ShrA) && isC(a->args[1]) && inReg(a->args[0])) {
+          u32 s = (u32)(a->args[1]->imm & 63);
+          if (s && lo + s <= 64) {
+            u32 r = reg(a->args[0]);
+            if (lo + s < 64) {
+              u32 t = newV();
+              put(mI(SLLI, t, r, 64 - lo - s));
+              r = t;
+            }
+            put(mI(SRLI, v(i), r, 64 - lo));
+            break;
+          }
+        }
         u32 t = newV();
         put(mI(SLLI, t, reg(a), 64 - lo));
         put(mI(SRLI, v(i), t, 64 - lo));
@@ -1494,7 +1509,7 @@ struct Sel : ISel {
           s = (bits - s) & (bits - 1);
         put(mI(w ? RORIW : RORI, d, reg(a), s));
       } else {
-        u32 ra = reg(a), rb = reg(b);
+        u32 ra = reg(a), rb = count(b, bits);
         put(mR(w ? (left ? ROLW : RORW) : (left ? ROL : ROR), d, ra, rb));
       }
       if (fix)
@@ -1605,19 +1620,19 @@ struct Sel : ISel {
       }
       if (!isC(b) && b->zeroAbove && b->zeroAbove <= 5) {
         if (i->op == ::Op::ShrA && a->op == ::Op::SExt && a->imm == 32) {
-          u32 rx = reg(a->args[0]), rb = reg(b);
+          u32 rx = reg(a->args[0]), rb = count(b, 32);
           put(mR(SRAW, v(i), rx, rb));
           break;
         }
         if (i->op == ::Op::ShrL && i->lowBits && i->lowBits <= 32) {
           if (Inst* x = zext32Of(a)) {
-            u32 rx = reg(x), rb = reg(b);
+            u32 rx = reg(x), rb = count(b, 32);
             put(mR(SRLW, v(i), rx, rb));
             break;
           }
         }
         if (i->op == ::Op::Shl && i->lowBits && i->lowBits <= 32) {
-          u32 ra = reg(a), rb = reg(b);
+          u32 ra = reg(a), rb = count(b, 32);
           put(mR(SLLW, v(i), ra, rb));
           break;
         }
@@ -1631,7 +1646,7 @@ struct Sel : ISel {
       if (isC(b))
         put(mI(ri[k], v(i), reg(a), b->imm & 63));
       else {
-        u32 ra = reg(a), rb = reg(b);
+        u32 ra = reg(a), rb = count(b);
         put(mR(rr[k], v(i), ra, rb));
       }
       break;

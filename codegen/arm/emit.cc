@@ -284,7 +284,8 @@ static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS ||
 
 ARM::ARM(bool macos, bool krnl) {
   this->krnl = krnl;
-  name = macos ? "arm64-macos" : krnl ? "arm64-krnl" : "arm64";
+  name = macos ? "arm64-macos" : krnl ? "arm64-krnl"
+                                      : "arm64";
   macho = macos;
   if (macos)
     symPrefix = "_";
@@ -319,10 +320,12 @@ ARM::ARM(bool macos, bool krnl) {
   elfAbs32 = 258;          // R_AARCH64_ABS32
   elfAbsWord = 257;        // R_AARCH64_ABS64
   elfRelative = 1027;      // R_AARCH64_RELATIVE
-  pageSize = krnl ? 4096 : macos ? 0x4000 : 0x10000;
+  pageSize = krnl ? 4096 : macos ? 0x4000
+                                 : 0x10000;
   prefetchAhead = 256;
   prefetchLine = 64;
-  baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull : 0x400000ull;
+  baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
+                                            : 0x400000ull;
   static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
                               19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
   for (u32 r : order) {
@@ -357,6 +360,21 @@ ARM::ARM(bool macos, bool krnl) {
   ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = V30;
   ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = V31;
   ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = ri.scratchFree[RC_VEC] = 3;
+}
+
+u32 ARM::poolEntry(IRModule& M, u64 bits, u32 size) {
+  for (const PoolEntry& p : pool)
+    if (p.bits == bits && M.globals[p.sym].data.n == size)
+      return p.sym;
+  Global& g = M.globals.add();
+  char nm[32];
+  snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
+  g.name = strtab.intern(nm);
+  g.align = size;
+  for (u32 k = 0; k < size; k++)
+    g.data.push((u8)(bits >> (8 * k)));
+  pool.push(PoolEntry{bits, M.globals.n - 1});
+  return M.globals.n - 1;
 }
 
 void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -1116,8 +1134,8 @@ struct A64Emitter : Emitter {
     case VUMOV: b32((m.aux ? 0x4E003C00u : 0x0E003C00u) | (u32)(m.imm & 31) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VPMULL: b32(0x0EE0E000u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case EXTR: {
-      u32 n = E(m.r[1]);
-      b32((m.imm >> 8 ? 0x13800000 : 0x93C00000) | n << 16 | (u32)(m.imm & 63) << 10 | n << 5 | E(m.r[0]));
+      u32 n = E(m.r[1]), rm = m.nu > 1 ? E(m.r[2]) : n;
+      b32((m.imm >> 8 ? 0x13800000 : 0x93C00000) | rm << 16 | (u32)(m.imm & 63) << 10 | n << 5 | E(m.r[0]));
       break;
     }
     case MOVZ:

@@ -557,7 +557,7 @@ struct Sel : ISel {
     return m;
   }
 
-  // float constants go through an integer register
+  // float constants go through an integer register, or the constant pool for multi-movk f64
   void fconst(u32 d, Inst* c) {
     if (u32 k = fpImm8((u64)c->imm, c->ty)) {
       MInst m = mP(FMOVI);
@@ -566,6 +566,25 @@ struct Sel : ISel {
       m.imm = (k & 0xff) | ftype(c->ty) << 8;
       put(m);
       return;
+    }
+    if (c->ty == IT_F64 && c->imm) {
+      u32 n = 0;
+      liGen((u64)c->imm, [&](u16, u32, u32) { n++; });
+      if (n >= 3 && logImm((u64)c->imm, false) < 0) {
+        u32 sym = static_cast<ARM*>(tgt)->poolEntry(M, (u64)c->imm, 8), base = newV();
+        MInst h;
+        h.op = P_ADRP;
+        h.nd = 1;
+        h.r[0] = base;
+        h.sym = sym;
+        put(h);
+        MInst m = mI(LDRD, d, base, 0);
+        m.flags = MF_DATA;
+        m.sym = sym;
+        m.aux = 4;
+        put(m);
+        return;
+      }
     }
     u32 t = XZR;
     if (c->imm) {
@@ -854,6 +873,37 @@ struct Sel : ISel {
     Inst* u = realUser(n);
     return n->op == ::Op::Not && u && fusedNot(u) == n;
   }
+  // shift count b without extensions/masks that keep bits 0..lg-1
+  Inst* shiftCount(Inst* b, u32 bits = 64) {
+    Inst* n = bits == 64 ? bitNum(b) : b;
+    if (bits == 32) {
+      for (;;)
+        if ((n->op == ::Op::ZExt || n->op == ::Op::SExt) && (u32)n->imm >= 5)
+          n = n->args[0];
+        else if (n->op == ::Op::And && isC(n->args[1]) && ((u64)n->args[1]->imm & 31) == 31)
+          n = n->args[0];
+        else
+          break;
+    }
+    return inReg(n) ? n : b;
+  }
+  // (lo >> k) | (hi << (64 - k)) -> extr d, hi, lo, #k
+  bool funnelShift(Inst* s, Inst*& hi, Inst*& lo, u32& k) {
+    if (s->op != ::Op::Or || s->ty != IT_W || (s->id < folded.n && folded[s->id]) || (s->id < insAt.n && insAt[s->id]))
+      return false;
+    Inst *a = s->args[0], *b = s->args[1];
+    if (a->op == ::Op::Shl && b->op == ::Op::ShrL)
+      std::swap(a, b);
+    if (a->op != ::Op::ShrL || b->op != ::Op::Shl || !isC(a->args[1]) || !isC(b->args[1]))
+      return false;
+    u32 kr = (u32)(a->args[1]->imm & 63), kl = (u32)(b->args[1]->imm & 63);
+    if (!kr || kr + kl != 64)
+      return false;
+    lo = a->args[0];
+    hi = b->args[0];
+    k = kr;
+    return true;
+  }
   // the shift by a constant of an add, sub or logical op (shifted register)
   Inst* fusedShift(Inst* s) {
     if (s->ty != IT_W || (s->id < folded.n && folded[s->id]) || (s->id < insAt.n && insAt[s->id]))
@@ -861,6 +911,10 @@ struct Sel : ISel {
     if (s->op != ::Op::Add && s->op != ::Op::Sub && s->op != ::Op::And && s->op != ::Op::Or && s->op != ::Op::Xor)
       return nullptr;
     if (fusedProduct(s) || fusedNot(s))
+      return nullptr;
+    Inst *fhi, *flo;
+    u32 fk;
+    if (funnelShift(s, fhi, flo, fk))
       return nullptr;
     Inst* bx;
     u32 blsb, bw;
@@ -895,6 +949,11 @@ struct Sel : ISel {
   }
   bool fusedShl(Inst* m) {
     Inst* u = realUser(m);
+    Inst *fhi, *flo;
+    u32 fk;
+    if (u && (m->op == ::Op::Shl || m->op == ::Op::ShrL) && m->bb == u->bb && realUsers(m) == 1 &&
+        !(m->id < folded.n && folded[m->id]) && funnelShift(u, fhi, flo, fk))
+      return true;
     return (m->op == ::Op::Shl || m->op == ::Op::ShrL || m->op == ::Op::ShrA ||
             m->op == ::Op::RotL || m->op == ::Op::RotR) &&
            u && fusedShift(u) == m;
@@ -1235,6 +1294,20 @@ struct Sel : ISel {
         return false;
     return true;
   }
+  static bool invPhi(Inst* p) {
+    if (p->op != ::Op::Phi || !p->args.n || !tests(p))
+      return false;
+    for (Inst* x : p->args)
+      if (x->op != ::Op::Not)
+        return false;
+    return true;
+  }
+  static bool neonNotFused(Inst* x) {
+    for (Inst* u : x->users)
+      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !invPhi(u))
+        return false;
+    return true;
+  }
   bool fusedEq(Inst* e) {
     if (!sve || (e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
@@ -1294,6 +1367,15 @@ struct Sel : ISel {
           b.nu = 1;
           b.r[0] = rt;
           b.imm = bits - 1;
+          b.sym = t->tgt[0]->id;
+          put(b);
+        } else if (a->op == ::Op::Not || invPhi(a)) {
+          put(vu(VUMAXV, vt, reg(a->op == ::Op::Not ? a->args[0] : a), 0));
+          put(mI(FMOV_XF, rt, vt, 0));
+          MInst b = mP(CBZ);
+          b.nu = 1;
+          b.aux = 1;
+          b.r[0] = rt;
           b.sym = t->tgt[0]->id;
           put(b);
         } else {
@@ -1644,6 +1726,14 @@ struct Sel : ISel {
     // in the rotate's xar, compared again by VAll and VFirst, or fused in NEON
     if (xarOf(i) || (i->op == ::Op::Not && fusedEq(a)))
       return;
+    if (!sve && i->op == ::Op::Not && neonNotFused(i)) {
+      u32 ra = reg(a);
+      if (!vr[i->id])
+        vr[i->id] = ra;
+      else if (vr[i->id] != ra)
+        vmove(vr[i->id], ra);
+      return;
+    }
     if (!sve && vshrnSkip.n && (vshrnSkip[i->id] || vmulFused[i->id]))
       return;
     if (!sve && wmul.n && i->op == ::Op::Mul && wmul[i->id]) {
@@ -1960,13 +2050,28 @@ struct Sel : ISel {
         put(c);
         break;
       }
-      u32 ra = reg(a);
       if (sve) {
-        put(vu(ZALL, v(i), ra, sz));
+        put(vu(ZALL, v(i), reg(a), sz));
         break;
       }
       u32 t = newV(RC_VEC);
-      put(vu(VUMINV, t, ra, 0));
+      if (a->op == ::Op::Not || invPhi(a)) {
+        u32 rt = newV();
+        put(vu(VUMAXV, t, reg(a->op == ::Op::Not ? a->args[0] : a), 0));
+        put(mI(FMOV_XF, rt, t, 0));
+        MInst cm = mP(CMPI);
+        cm.nu = 1;
+        cm.r[0] = rt;
+        cm.aux = 1;
+        put(cm);
+        MInst c = mP(CSET);
+        c.nd = 1;
+        c.r[0] = v(i);
+        c.imm = EQ;
+        put(c);
+        break;
+      }
+      put(vu(VUMINV, t, reg(a), 0));
       put(mI(FMOV_XF, v(i), t, 0));
       MInst s = mI(UBFM, v(i), v(i), 7 | 31 << 8);
       s.aux = 1;
@@ -1984,17 +2089,19 @@ struct Sel : ISel {
         put(m);
         break;
       }
-      u32 ra = reg(a);
       if (sve) {
-        put(vu(ZFIRST, v(i), ra, sz));
+        put(vu(ZFIRST, v(i), reg(a), sz));
         break;
       }
+      bool inv = a->op == ::Op::Not || invPhi(a);
+      u32 ra = reg(a->op == ::Op::Not ? a->args[0] : a);
       u32 t = newV(RC_VEC), d = v(i);
       MInst sr = vu(VSHRN, t, ra, 4);
       sr.aux = 8;
       put(sr);
       put(mI(FMOV_XF, d, t, 1));
-      put(mR(ORN, d, XZR, d));
+      if (!inv)
+        put(mR(ORN, d, XZR, d));
       put(mI(RBIT, d, d, 0));
       put(mI(CLZ, d, d, 0));
       u32 sh = 2 + sz;
@@ -2164,6 +2271,15 @@ struct Sel : ISel {
       // a logical immediate, of the 32-bit form (zero extending) where the
       // low half is read or the value fits it
       if (op == AND || op == ORR || op == EOR) {
+        Inst *fhi, *flo;
+        u32 fk;
+        if (op == ORR && funnelShift(i, fhi, flo, fk)) {
+          u32 rhi = reg(fhi), rlo = reg(flo);
+          MInst x = mR(EXTR, v(i), rhi, rlo);
+          x.imm = fk;
+          put(x);
+          break;
+        }
         if (Inst* n = fusedNot(i)) {
           Inst* o = n == b ? a : b;
           u32 rn = reg(o), rm = reg(n->args[0]);
@@ -2238,7 +2354,7 @@ struct Sel : ISel {
         else
           put(mI(i->op == ::Op::ShrL ? UBFM : SBFM, v(i), reg(a), s | 63 << 8));
       } else {
-        u32 ra = reg(a), rb = reg(b);
+        u32 ra = reg(a), rb = reg(shiftCount(b));
         put(mR(i->op == ::Op::Shl ? LSLV : i->op == ::Op::ShrL ? LSRV
                                                                : ASRV,
                v(i), ra, rb));
@@ -2257,7 +2373,7 @@ struct Sel : ISel {
           s = (bits - s) & (bits - 1);
         put(mI(EXTR, v(i), reg(a), s | w32 << 8));
       } else {
-        u32 ra = reg(a), rb = reg(b);
+        u32 ra = reg(a), rb = reg(shiftCount(b, bits));
         if (i->op == ::Op::RotL) {
           u32 t = newV();
           put(mR(SUB, t, XZR, rb));
