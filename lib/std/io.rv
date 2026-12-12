@@ -21,6 +21,38 @@ pub fn i64 read(i64 fd, *u8 p, i64 n) return syscall(NR_READ, fd, p, n);
 
 pub fn i64 write(i64 fd, *u8 p, i64 n) return syscall(NR_WRITE, fd, p, n);
 
+// read up to n bytes from path in one operation; returns byte count or -errno
+pub fn i64 readfile(*u8 path, *u8 p, i64 n) {
+    i64 fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return fd;
+    i64 off = 0;
+    while off < n {
+        i64 r = read(fd, &p[off], n - off);
+        if r > 0 {
+            off += r;
+        } else if r == 0 {
+            break;
+        } else if r != -IO_EINTR {
+            close(fd);
+            return r;
+        }
+    }
+    close(fd);
+    off
+}
+
+// create/truncate path and write n bytes in one operation; returns byte count or -errno
+pub fn i64 writefile(*u8 path, *u8 p, i64 n, i64 mode = 0o666) {
+    i64 fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (fd < 0)
+        return fd;
+    i64 err = 0;
+    bool ok = write_all(fd, p, n as isize, &err);
+    close(fd);
+    if (ok) n else err
+}
+
 const i64 IO_EINTR = 4;
 
 // write all n bytes at p to fd, retrying on EINTR; true on success, false on error

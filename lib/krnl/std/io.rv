@@ -11,7 +11,7 @@ pub fn i64 close(i64 fd) return krnl_close(fd);
 pub fn i64 read(i64 fd, *u8 p, i64 n) return krnl_read(fd, p, n);
 pub fn i64 write(i64 fd, *u8 p, i64 n) return krnl_write(fd, p, n);
 pub fn i64 readfile(*u8 path, *u8 p, i64 n) return krnl_readfile(path, p, n);
-pub fn i64 writefile(*u8 path, *u8 p, i64 n) return krnl_writefile(path, p, n);
+pub fn i64 writefile(*u8 path, *u8 p, i64 n, i64 mode = 0o666) return krnl_writefile(path, p, n);
 
 pub fn bool write_all(i64 fd, *u8 p, isize n) {
     i64 err = 0;

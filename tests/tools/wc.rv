@@ -60,57 +60,62 @@ fn show_row(*Writer w, *Opts o, *Counts c, isize width) {
     w.byte('\n');
 }
 
+fn count_chunk(*Opts o, Str blk, *Counts c, *bool in_word, *u64 col) {
+    c.bytes += blk.n as u64;
+    if (!o.lines && !o.words && !o.max_line)
+        return;
+    if !o.words && !o.max_line {
+        c.lines += blk.count_byte('\n') as u64;
+        return;
+    }
+    if !o.max_line {
+        *u8 p = blk.p;
+        isize n = blk.n;
+        u64 lines = c.lines, words = c.words;
+        bool iw = *in_word;
+        for (isize i = 0; i < n; i += 1) {
+            u8 b = p[i];
+            lines += (b == '\n') as u64;
+            bool sp = b == ' ' || (b - 9) as u8 <= 4;
+            words += (!sp && !iw) as u64;
+            iw = !sp;
+        }
+        c.lines = lines;
+        c.words = words;
+        *in_word = iw;
+        return;
+    }
+    for (isize i = 0; i < blk.n; i += 1) {
+        u8 b = blk.p[i];
+        if (b == '\n')
+            c.lines += 1;
+        if o.words {
+            bool sp = is_space(b);
+            if (!sp && !*in_word)
+                c.words += 1;
+            *in_word = !sp;
+        }
+        if o.max_line {
+            if b >= 32 && b <= 126 {
+                *col += 1;
+            } else if b == '\t' {
+                *col += 8 - (*col & 7);
+            } else if b == '\n' || b == '\r' || b == 12 {
+                if (*col > c.max_line)
+                    c.max_line = *col;
+                *col = 0;
+            }
+        }
+    }
+}
+
 fn bool count_fd(*Opts o, i64 fd, *u8 name, *Counts c, *bool non_reg) {
     Reader r(fd);
     Str blk;
     bool in_word = false;
     u64 col = 0;
-    while r.chunk(&blk) {
-        c.bytes += blk.n as u64;
-        if (!o.lines && !o.words && !o.max_line)
-            continue;
-        if !o.words && !o.max_line {
-            c.lines += blk.count_byte('\n') as u64;
-            continue;
-        }
-        if !o.max_line {
-            *u8 p = blk.p;
-            isize n = blk.n;
-            u64 lines = c.lines, words = c.words;
-            for (isize i = 0; i < n; i += 1) {
-                u8 b = p[i];
-                lines += (b == '\n') as u64;
-                bool sp = b == ' ' || (b - 9) as u8 <= 4;
-                words += (!sp && !in_word) as u64;
-                in_word = !sp;
-            }
-            c.lines = lines;
-            c.words = words;
-            continue;
-        }
-        for (isize i = 0; i < blk.n; i += 1) {
-            u8 b = blk.p[i];
-            if (b == '\n')
-                c.lines += 1;
-            if o.words {
-                bool sp = is_space(b);
-                if (!sp && !in_word)
-                    c.words += 1;
-                in_word = !sp;
-            }
-            if o.max_line {
-                if b >= 32 && b <= 126 {
-                    col += 1;
-                } else if b == '\t' {
-                    col += 8 - (col & 7);
-                } else if b == '\n' || b == '\r' || b == 12 {
-                    if (col > c.max_line)
-                        c.max_line = col;
-                    col = 0;
-                }
-            }
-        }
-    }
+    while (r.chunk(&blk))
+        count_chunk(o, blk, c, &in_word, &col);
     if (col > c.max_line)
         c.max_line = col;
     if r.err != 0 {
@@ -144,19 +149,61 @@ fn isize main(isize argc, **u8 argv) {
     isize ncols = (if (o.lines) 1 else 0) + (if (o.words) 1 else 0) + (if (o.chars) 1 else 0) +
         (if (o.bytes) 1 else 0) + (if (o.max_line) 1 else 0);
 
-    Inputs in(&a, 0);
     Vec<Counts> rows;
     Counts total = { .name = "total" };
     bool ok = true, non_reg = false;
-    while in.next() {
-        Counts c = { .name = if (in.files() > 0) in.name else null };
-        if in.fd < 0 {
-            fprintf(stderr, "wc: %s: %s\n", in.name, strerror(in.fd));
-            ok = false;
-            continue;
+    isize nfiles = a.operands;
+    if nfiles > 0 {
+        [2048]u8 sbuf;
+        for (isize i = 0; i < nfiles; i += 1) {
+            *u8 name = a.operand(i);
+            Counts c = { .name = name };
+            if is_dash(name) {
+                c.show = true;
+                if (!count_fd(&o, 0, "-", &c, &non_reg))
+                    ok = false;
+            } else {
+                i64 rn = readfile(name, &sbuf[0], 2048);
+                if rn >= 0 && rn < 2048 {
+                    c.show = true;
+                    bool in_word = false;
+                    u64 col = 0;
+                    Str blk(&sbuf[0], rn as isize);
+                    count_chunk(&o, blk, &c, &in_word, &col);
+                    if (col > c.max_line)
+                        c.max_line = col;
+                } else if rn < 0 {
+                    fprintf(stderr, "wc: %s: %s\n", name, strerror(rn));
+                    ok = false;
+                    if rn == -EISDIR {
+                        c.show = true;
+                        non_reg = true;
+                        rows.push(c);
+                    }
+                    continue;
+                } else {
+                    i64 fd = open(name);
+                    if fd < 0 {
+                        fprintf(stderr, "wc: %s: %s\n", name, strerror(fd));
+                        ok = false;
+                        continue;
+                    }
+                    c.show = true;
+                    if (!count_fd(&o, fd, name, &c, &non_reg))
+                        ok = false;
+                    close(fd);
+                }
+            }
+            total.lines += c.lines;
+            total.words += c.words;
+            total.bytes += c.bytes;
+            if (c.max_line > total.max_line)
+                total.max_line = c.max_line;
+            rows.push(c);
         }
-        c.show = true;
-        if (!count_fd(&o, in.fd, in.name, &c, &non_reg))
+    } else {
+        Counts c = { .name = null, .show = true };
+        if (!count_fd(&o, 0, "-", &c, &non_reg))
             ok = false;
         total.lines += c.lines;
         total.words += c.words;
@@ -167,7 +214,7 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     isize width = 1;
-    if ncols > 1 || in.files() > 1 {
+    if ncols > 1 || nfiles > 1 {
         width = digits(total.bytes);
         if (non_reg && width < 7)
             width = 7;
@@ -177,7 +224,7 @@ fn isize main(isize argc, **u8 argv) {
     for (isize i = 0; i < rows.len(); i += 1)
         if (rows.at(i).show)
             show_row(&w, &o, rows.at(i), width);
-    if (in.files() > 1)
+    if (nfiles > 1)
         show_row(&w, &o, &total, width);
     w.flush();
     if w.err != 0 {

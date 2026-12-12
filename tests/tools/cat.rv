@@ -106,18 +106,50 @@ fn isize main(isize argc, **u8 argv) {
     a.parse(argc, argv);
 
     bool plain = !o.number && !o.nonblank && !o.squeeze && !o.ends && !o.tabs;
-    Inputs in(&a, 0);
     Writer w(1);
     State st = { .line_no = 1, .at_bol = true };
     bool ok = true;
-    while in.next() {
-        if in.fd < 0 {
-            fprintf(stderr, "cat: %s: %s\n", in.name, strerror(in.fd));
-            ok = false;
-            continue;
+    if plain && a.operands > 0 {
+        [2048]u8 sbuf;
+        for (isize i = 0; i < a.operands; i += 1) {
+            *u8 name = a.operand(i);
+            if is_dash(name) {
+                if (!cat_fd(&w, &o, &st, 0, "-", true))
+                    ok = false;
+                continue;
+            }
+            i64 rn = readfile(name, &sbuf[0], 2048);
+            if rn >= 0 && rn < 2048 {
+                if (rn > 0)
+                    w.put(&sbuf[0], rn as isize);
+                continue;
+            }
+            if rn < 0 {
+                fprintf(stderr, "cat: %s: %s\n", name, strerror(rn));
+                ok = false;
+                continue;
+            }
+            i64 fd = open(name);
+            if fd < 0 {
+                fprintf(stderr, "cat: %s: %s\n", name, strerror(fd));
+                ok = false;
+                continue;
+            }
+            if (!cat_fd(&w, &o, &st, fd, name, true))
+                ok = false;
+            close(fd);
         }
-        if (!cat_fd(&w, &o, &st, in.fd, in.name, plain))
-            ok = false;
+    } else {
+        Inputs in(&a, 0);
+        while in.next() {
+            if in.fd < 0 {
+                fprintf(stderr, "cat: %s: %s\n", in.name, strerror(in.fd));
+                ok = false;
+                continue;
+            }
+            if (!cat_fd(&w, &o, &st, in.fd, in.name, plain))
+                ok = false;
+        }
     }
     w.flush();
     if w.err != 0 {

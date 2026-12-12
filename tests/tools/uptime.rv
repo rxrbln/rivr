@@ -23,19 +23,11 @@ const []Opt OPTS = [
 ];
 
 fn bool read_small(*u8 path, *u8 buf, isize cap, *isize out_n) {
-    i64 fd = open(path);
-    if (fd < 0)
+    i64 r = readfile(path, buf, (cap - 1) as i64);
+    if (r < 0)
         return false;
-    isize total = 0;
-    while total < cap - 1 {
-        i64 r = read(fd, &buf[total], (cap - 1 - total) as i64);
-        if (r <= 0)
-            break;
-        total += r as isize;
-    }
-    close(fd);
-    buf[total] = 0;
-    *out_n = total;
+    buf[r as isize] = 0;
+    *out_n = r as isize;
     true
 }
 
