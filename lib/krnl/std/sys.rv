@@ -112,12 +112,10 @@ pub fn i64 clock_settime(i64 clk, i64 sec, i64 nsec) return -38;
 
 pub fn i64 nanosleep(i64 sec, i64 nsec) {
     i64 ms = sec * 1000 + nsec / 1000000;
-    if ms < 1 && (sec > 0 || nsec > 0) {
+    if (ms < 1 && (sec > 0 || nsec > 0))
         ms = 1;
-    }
-    if ms > 0 {
+    if (ms > 0)
         krnl_ring_call(KRNL_OP_SLEEP, 0, 0, 0, ms as u32);
-    }
     0
 }
 

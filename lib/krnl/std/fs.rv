@@ -6,17 +6,17 @@ import sys;
 import std.io;
 import std.string;
 
-pub const u32 S_IFMT  = 0xf000;
+pub const u32 S_IFMT = 0xf000;
 pub const u32 S_IFDIR = 0x4000;
 pub const u32 S_IFREG = 0x8000;
 pub const u32 S_IFLNK = 0xa000;
 
 pub const u8 DT_UNKNOWN = 0;
-pub const u8 DT_DIR     = 4;
-pub const u8 DT_REG     = 8;
-pub const u8 DT_LNK     = 10;
+pub const u8 DT_DIR = 4;
+pub const u8 DT_REG = 8;
+pub const u8 DT_LNK = 10;
 
-pub const i64 UTIME_NOW  = 0x3fffffff;
+pub const i64 UTIME_NOW = 0x3fffffff;
 pub const i64 UTIME_OMIT = 0x3ffffffe;
 
 pub struct Statx {
@@ -55,13 +55,11 @@ pub struct Stat {
 pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     KrnlStatInfo info;
     i64 r = KRNL_ERR_AGAIN;
-    while r == KRNL_ERR_AGAIN {
-        r = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0,
-                           0, (&info) as usize as u64);
-    }
-    if r < 0 {
+    while (r == KRNL_ERR_AGAIN)
+        r = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0, 0,
+            (&info) as usize as u64);
+    if (r < 0)
         return -2;
-    }
     sx.blksize = 1024;
     sx.nlink = 1;
     sx.uid = 0;
@@ -78,9 +76,8 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
 fn i64 do_stat(*u8 path, bool nofollow, *Stat st) {
     Statx sx;
     i64 r = statx(path, nofollow, &sx);
-    if r < 0 {
+    if (r < 0)
         return r;
-    }
     st.mode = sx.mode as u32;
     st.nlink = sx.nlink;
     st.uid = sx.uid;
@@ -135,9 +132,8 @@ pub fn path_join(*String out, *u8 dir, Str name) {
 
 pub fn i64 mkdir(*u8 path, i64 mode) {
     i64 r = KRNL_ERR_AGAIN;
-    while r == KRNL_ERR_AGAIN {
+    while (r == KRNL_ERR_AGAIN)
         r = krnl_ring_call(KRNL_OP_MKDIR, 0, path as usize as u64, krnl_cstrlen(path), 0);
-    }
     if (r < 0) -17 else 0
 }
 
@@ -147,9 +143,8 @@ pub fn i64 readlink(*u8 path, *u8 buf, i64 n) return -38;
 
 pub fn i64 unlink(*u8 path) {
     i64 r = KRNL_ERR_AGAIN;
-    while r == KRNL_ERR_AGAIN {
+    while (r == KRNL_ERR_AGAIN)
         r = krnl_ring_call(KRNL_OP_UNLINK, 0, path as usize as u64, krnl_cstrlen(path), 0);
-    }
     if (r < 0) -2 else 0
 }
 
@@ -160,9 +155,8 @@ pub fn i64 chdir(*u8 path) {
 }
 
 pub fn i64 getcwd(*u8 buf, isize n) {
-    if n < 2 {
+    if (n < 2)
         return -34;
-    }
     buf[0] = '/';
     buf[1] = 0;
     2
@@ -172,10 +166,9 @@ pub fn i64 link(*u8 oldpath, *u8 newpath) return -38;
 
 pub fn i64 rename(*u8 oldpath, *u8 newpath) {
     i64 r = KRNL_ERR_AGAIN;
-    while r == KRNL_ERR_AGAIN {
-        r = krnl_ring_call(KRNL_OP_RENAME, 0, oldpath as usize as u64, krnl_cstrlen(oldpath), 0,
-                           0, newpath as usize as u64, krnl_cstrlen(newpath) as u64);
-    }
+    while (r == KRNL_ERR_AGAIN)
+        r = krnl_ring_call(KRNL_OP_RENAME, 0, oldpath as usize as u64, krnl_cstrlen(oldpath), 0, 0,
+            newpath as usize as u64, krnl_cstrlen(newpath) as u64);
     if (r < 0) -2 else 0
 }
 
@@ -211,35 +204,31 @@ pub struct Dir {
     }
 
     ~Dir() {
-        if fd >= 0 {
+        if (fd >= 0)
             close(fd);
-        }
     }
 
     fn bool ok() return fd >= 0;
 
     fn bool next(**u8 name, *u8 dtype) {
-        if fd < 0 {
+        if (fd < 0)
             return false;
-        }
         if !loaded {
             loaded = true;
             i64 n = read(fd, &raw[0], 2047);
-            if n <= 0 {
+            if (n <= 0)
                 return false;
-            }
             raw[n as isize] = 0;
             len = n as isize;
             pos = 0;
         }
-        while pos < len && (raw[pos] == ' ' || raw[pos] == '\n' || raw[pos] == '\r') {
+        while (pos < len && (raw[pos] == ' ' || raw[pos] == '\n' || raw[pos] == '\r'))
             pos += 1;
-        }
-        if pos >= len || raw[pos] == 0 {
+        if (pos >= len || raw[pos] == 0)
             return false;
-        }
         isize k = 0;
-        while pos < len && raw[pos] != ' ' && raw[pos] != '\n' && raw[pos] != '\r' && raw[pos] != 0 {
+        while pos < len && raw[pos] != ' ' && raw[pos] != '\n' && raw[pos] != '\r' &&
+                raw[pos] != 0 {
             if k < 255 {
                 ent[k] = raw[pos];
                 k += 1;
@@ -258,11 +247,9 @@ pub struct Dir {
     }
 
     fn bool next_entry(**u8 name, *u8 dtype) {
-        while next(name, dtype) {
-            if !is_dots(*name) {
+        while (next(name, dtype))
+            if (!is_dots(*name))
                 return true;
-            }
-        }
         false
     }
 }

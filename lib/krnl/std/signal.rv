@@ -56,11 +56,9 @@ pub fn i64 signal_at(isize i, **u8 name) {
 }
 
 pub fn *u8 signal_name(i64 sig) {
-    for (isize i = 0; i < countof(SIG_TABLE); i += 1) {
-        if SIG_TABLE[i].num == sig {
+    for (isize i = 0; i < countof(SIG_TABLE); i += 1)
+        if (SIG_TABLE[i].num == sig)
             return SIG_TABLE[i].name;
-        }
-    }
     null
 }
 
@@ -68,34 +66,34 @@ fn bool str_eq_ci(Str a, *u8 b) {
     isize i = 0;
     while i < a.n && b[i] != 0 {
         u8 ca = a.p[i], cb = b[i];
-        if ca >= 'a' && ca <= 'z' { ca -= 32; }
-        if cb >= 'a' && cb <= 'z' { cb -= 32; }
-        if ca != cb { return false; }
+        if (ca >= 'a' && ca <= 'z')
+            ca -= 32;
+        if (cb >= 'a' && cb <= 'z')
+            cb -= 32;
+        if (ca != cb)
+            return false;
         i += 1;
     }
     i == a.n && b[i] == 0
 }
 
 pub fn bool parse_signal(Str s, *i64 out) {
-    if s.n == 0 {
+    if (s.n == 0)
         return false;
-    }
     if s.p[0] >= '0' && s.p[0] <= '9' {
         i64 v = 0;
         for (isize i = 0; i < s.n; i += 1) {
-            if s.p[i] < '0' || s.p[i] > '9' {
+            if (s.p[i] < '0' || s.p[i] > '9')
                 return false;
-            }
             v = v * 10 + (s.p[i] - '0') as i64;
         }
         *out = v;
         return true;
     }
     Str t = s;
-    if t.n > 3 && (t.p[0] == 'S' || t.p[0] == 's') &&
-       (t.p[1] == 'I' || t.p[1] == 'i') && (t.p[2] == 'G' || t.p[2] == 'g') {
+    if (t.n > 3 && (t.p[0] == 'S' || t.p[0] == 's') && (t.p[1] == 'I' || t.p[1] == 'i') &&
+            (t.p[2] == 'G' || t.p[2] == 'g'))
         t = t.slice(3, t.n);
-    }
     for (isize i = 0; i < countof(SIG_TABLE); i += 1) {
         if str_eq_ci(t, SIG_TABLE[i].name) {
             *out = SIG_TABLE[i].num;
@@ -106,12 +104,11 @@ pub fn bool parse_signal(Str s, *i64 out) {
 }
 
 pub fn i64 kill(i64 pid, i64 sig) {
-    if sig == SIGKILL {
+    if (sig == SIGKILL)
         return krnl_ring_call(KRNL_OP_KILL, pid as u32, 0, 0, 0);
-    }
     krnl_ring_call(KRNL_OP_SIGNAL, pid as u32, 0, 0, sig as u32)
 }
 
 pub fn i64 signal_ignore(i64 sig) return 0;
 pub fn i64 signal_default(i64 sig) return 0;
-pub fn i64 signal_handle(i64 sig, fn(i64) h, bool restart = true) return 0;
+pub fn i64 signal_handle(i64 sig, fn (i64) h, bool restart = true) return 0;

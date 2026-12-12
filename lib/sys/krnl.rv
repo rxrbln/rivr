@@ -5,42 +5,42 @@
 import flags;
 
 pub const i64 SYS_RING_ENTER = 1;
-pub const i64 NR_MMAP = 9; // referenced by std.unwind backtrace helper
+pub const i64 NR_MMAP = 9;  // referenced by std.unwind backtrace helper
 
 // krnl abi::OpCode values (include/abi/ring.h)
-pub const u8 KRNL_OP_NOP        = 0;
-pub const u8 KRNL_OP_OPEN       = 1;
-pub const u8 KRNL_OP_READ       = 2;
-pub const u8 KRNL_OP_WRITE      = 3;
-pub const u8 KRNL_OP_CLOSE      = 4;
-pub const u8 KRNL_OP_EXIT       = 5;
+pub const u8 KRNL_OP_NOP = 0;
+pub const u8 KRNL_OP_OPEN = 1;
+pub const u8 KRNL_OP_READ = 2;
+pub const u8 KRNL_OP_WRITE = 3;
+pub const u8 KRNL_OP_CLOSE = 4;
+pub const u8 KRNL_OP_EXIT = 5;
 pub const u8 KRNL_OP_SHM_CREATE = 10;
-pub const u8 KRNL_OP_SHM_MAP    = 11;
-pub const u8 KRNL_OP_MAP        = 18;
-pub const u8 KRNL_OP_PIPE       = 19;
-pub const u8 KRNL_OP_UNLINK     = 20;
-pub const u8 KRNL_OP_UNMAP      = 21;
-pub const u8 KRNL_OP_STAT       = 23;
-pub const u8 KRNL_OP_MKDIR      = 24;
-pub const u8 KRNL_OP_KILL       = 25;
-pub const u8 KRNL_OP_SLEEP      = 26;
-pub const u8 KRNL_OP_CHDIR      = 27;
-pub const u8 KRNL_OP_RENAME     = 29;
-pub const u8 KRNL_OP_POLL       = 30;
-pub const u8 KRNL_OP_YIELD      = 31;
-pub const u8 KRNL_OP_SIGNAL     = 32;
-pub const u8 KRNL_OP_PROTECT    = 33;
-pub const u8 KRNL_OP_DUP2       = 49;
+pub const u8 KRNL_OP_SHM_MAP = 11;
+pub const u8 KRNL_OP_MAP = 18;
+pub const u8 KRNL_OP_PIPE = 19;
+pub const u8 KRNL_OP_UNLINK = 20;
+pub const u8 KRNL_OP_UNMAP = 21;
+pub const u8 KRNL_OP_STAT = 23;
+pub const u8 KRNL_OP_MKDIR = 24;
+pub const u8 KRNL_OP_KILL = 25;
+pub const u8 KRNL_OP_SLEEP = 26;
+pub const u8 KRNL_OP_CHDIR = 27;
+pub const u8 KRNL_OP_RENAME = 29;
+pub const u8 KRNL_OP_POLL = 30;
+pub const u8 KRNL_OP_YIELD = 31;
+pub const u8 KRNL_OP_SIGNAL = 32;
+pub const u8 KRNL_OP_PROTECT = 33;
+pub const u8 KRNL_OP_DUP2 = 49;
 
 // krnl abi::SqeFlags
 pub const u8 KRNL_SQE_SHM = 1;
 
 // krnl abi::OpenFlags
-pub const u32 KRNL_OPEN_READ   = 1;
-pub const u32 KRNL_OPEN_WRITE  = 2;
+pub const u32 KRNL_OPEN_READ = 1;
+pub const u32 KRNL_OPEN_WRITE = 2;
 pub const u32 KRNL_OPEN_CREATE = 4;
 pub const u32 KRNL_OPEN_APPEND = 8;
-pub const u32 KRNL_OPEN_TRUNC  = 16;
+pub const u32 KRNL_OPEN_TRUNC = 16;
 
 // krnl abi::ErrCode
 pub const i64 KRNL_ERR_INVAL = -1;
@@ -101,8 +101,8 @@ fn krnl_ring_ensure() {
     }
 }
 
-pub fn i64 krnl_ring_call_flags(u8 opcode, u8 sqe_flags, u32 handle, u64 addr, u32 len, u32 op_flags,
-                                u64 offset = 0, u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
+pub fn i64 krnl_ring_call_flags(u8 opcode, u8 sqe_flags, u32 handle, u64 addr, u32 len,
+        u32 op_flags, u64 offset = 0, u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
     krnl_ring_ensure();
     u32 slot = g_krnl_ring.sq_tail & 15;
     g_krnl_ring.sq[slot].opcode = opcode;
@@ -132,23 +132,20 @@ pub fn i64 krnl_ring_call_flags(u8 opcode, u8 sqe_flags, u32 handle, u64 addr, u
     KRNL_ERR_AGAIN
 }
 
-pub fn i64 krnl_ring_call(u8 opcode, u32 handle, u64 addr, u32 len, u32 op_flags,
-                          u64 offset = 0, u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
+pub fn i64 krnl_ring_call(u8 opcode, u32 handle, u64 addr, u32 len, u32 op_flags, u64 offset = 0,
+        u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
     krnl_ring_call_flags(opcode, 0, handle, addr, len, op_flags, offset, aux0, aux1, aux2)
 }
 
 fn bool krnl_ensure_shm() {
-    if g_krnl_shm_buf != null {
+    if (g_krnl_shm_buf != null)
         return true;
-    }
     i64 sid = krnl_ring_call(KRNL_OP_SHM_CREATE, 0, 0, 4096, 0);
-    if sid <= 0 {
+    if (sid <= 0)
         return false;
-    }
     u64 va = if (sizeof(usize) == 8) 0x1000280000 else 0x10280000;
-    if krnl_ring_call(KRNL_OP_SHM_MAP, sid as u32, va, 4096, 0) != 0 {
+    if (krnl_ring_call(KRNL_OP_SHM_MAP, sid as u32, va, 4096, 0) != 0)
         return false;
-    }
     g_krnl_shm_id = sid as u32;
     g_krnl_shm_buf = va as usize as *u8;
     true
@@ -156,56 +153,47 @@ fn bool krnl_ensure_shm() {
 
 pub fn u32 krnl_cstrlen(*u8 s) {
     u32 n = 0;
-    while s[n] != 0 {
+    while (s[n] != 0)
         n += 1;
-    }
     n
 }
 
 pub fn i64 krnl_console_fd() {
-    if g_krnl_cons_fd >= 0 {
+    if (g_krnl_cons_fd >= 0)
         return g_krnl_cons_fd;
-    }
     *u8 path = "/dev/cons";
-    i64 fd = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, 9, KRNL_OPEN_READ | KRNL_OPEN_WRITE);
-    if fd >= 0 {
+    i64 fd = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, 9,
+        KRNL_OPEN_READ | KRNL_OPEN_WRITE);
+    if (fd >= 0)
         g_krnl_cons_fd = fd;
-    }
     fd
 }
 
 pub fn i64 krnl_open(*u8 path, i64 flags) {
     u32 kf = 0;
     i64 acc = flags & 3;
-    if acc == O_RDONLY || acc == O_RDWR {
+    if (acc == O_RDONLY || acc == O_RDWR)
         kf |= KRNL_OPEN_READ;
-    }
-    if acc == O_WRONLY || acc == O_RDWR {
+    if (acc == O_WRONLY || acc == O_RDWR)
         kf |= KRNL_OPEN_WRITE;
-    }
-    if (flags & O_CREAT) != 0 {
+    if ((flags & O_CREAT) != 0)
         kf |= KRNL_OPEN_CREATE;
-    }
-    if (flags & O_APPEND) != 0 {
+    if ((flags & O_APPEND) != 0)
         kf |= KRNL_OPEN_APPEND;
-    }
-    if (flags & O_TRUNC) != 0 {
+    if ((flags & O_TRUNC) != 0)
         kf |= KRNL_OPEN_TRUNC;
-    }
     i64 fd = KRNL_ERR_AGAIN;
-    while fd == KRNL_ERR_AGAIN {
+    while (fd == KRNL_ERR_AGAIN)
         fd = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, krnl_cstrlen(path), kf);
-    }
     if fd >= 0 && fd < 32 {
         g_krnl_fd_off[fd] = 0;
         g_krnl_fd_size[fd] = 0;
         g_krnl_fd_sized[fd] = false;
         KrnlStatInfo st;
         i64 sr = KRNL_ERR_AGAIN;
-        while sr == KRNL_ERR_AGAIN {
-            sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0,
-                                0, (&st) as usize as u64);
-        }
+        while (sr == KRNL_ERR_AGAIN)
+            sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0, 0,
+                (&st) as usize as u64);
         if sr == 0 && st.kind == 1 {
             g_krnl_fd_size[fd] = st.size as u64;
             g_krnl_fd_sized[fd] = true;
@@ -224,9 +212,8 @@ pub fn i64 krnl_close(i64 fd) {
 }
 
 pub fn i64 krnl_lseek(i64 fd, i64 off, i64 whence) {
-    if fd < 0 || fd >= 32 {
+    if (fd < 0 || fd >= 32)
         return -9;
-    }
     if whence == 0 {
         g_krnl_fd_off[fd] = if (off > 0) off as u64 else 0;
         return g_krnl_fd_off[fd] as i64;
@@ -240,23 +227,19 @@ pub fn i64 krnl_lseek(i64 fd, i64 off, i64 whence) {
 }
 
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
-    if n <= 0 {
+    if (n <= 0)
         return 0;
-    }
-    if fd < 0 || fd >= 32 {
+    if (fd < 0 || fd >= 32)
         return -9;
-    }
     u64 foff = g_krnl_fd_off[fd];
     // Try inline read first at offset 0 (works for pipes, /proc/*, console)
     if foff == 0 && (fd == 0 || n <= 104) {
         i64 r = KRNL_ERR_AGAIN;
-        while r == KRNL_ERR_AGAIN {
+        while (r == KRNL_ERR_AGAIN)
             r = krnl_ring_call(KRNL_OP_READ, fd as u32, buf as usize as u64, n as u32, 0);
-        }
         if r != KRNL_ERR_INVAL {
-            if r > 0 && fd != 0 {
+            if (r > 0 && fd != 0)
                 g_krnl_fd_off[fd] += r as u64;
-            }
             return r;
         }
     }
@@ -264,33 +247,28 @@ pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     if krnl_ensure_shm() {
         i64 chunk = if (n > 2047) 2047 else n;
         if g_krnl_fd_sized[fd] {
-            if foff >= g_krnl_fd_size[fd] {
+            if (foff >= g_krnl_fd_size[fd])
                 return 0;
-            }
             u64 rem = g_krnl_fd_size[fd] - foff;
-            if (chunk as u64) > rem {
+            if ((chunk as u64) > rem)
                 chunk = rem as i64;
-            }
         }
         g_krnl_shm_buf[0] = 0;
         i64 r = KRNL_ERR_AGAIN;
-        while r == KRNL_ERR_AGAIN {
-            r = krnl_ring_call_flags(KRNL_OP_READ, KRNL_SQE_SHM, fd as u32, 0, chunk as u32, 0,
-                                     0, g_krnl_shm_id as u64, foff);
-        }
+        while (r == KRNL_ERR_AGAIN)
+            r = krnl_ring_call_flags(KRNL_OP_READ, KRNL_SQE_SHM, fd as u32, 0, chunk as u32, 0, 0,
+                g_krnl_shm_id as u64, foff);
         if r > 0 {
             i64 cp = if (r < chunk) r else chunk;
             if !g_krnl_fd_sized[fd] {
                 // Directory or unsized virtual file: clamp to NUL terminator
                 i64 slen = 0;
-                while slen < cp && g_krnl_shm_buf[slen] != 0 {
+                while (slen < cp && g_krnl_shm_buf[slen] != 0)
                     slen += 1;
-                }
                 cp = slen;
             }
-            for (i64 i = 0; i < cp; i += 1) {
+            for (i64 i = 0; i < cp; i += 1)
                 buf[i] = g_krnl_shm_buf[i];
-            }
             g_krnl_fd_off[fd] += cp as u64;
             return cp;
         }
@@ -300,9 +278,8 @@ pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
 }
 
 pub fn i64 krnl_write(i64 fd, *u8 buf, i64 n) {
-    if n <= 0 {
+    if (n <= 0)
         return 0;
-    }
     i64 h = fd;
     bool is_std = (fd == 1 || fd == 2);
     // For stdout/stderr, try direct fd first (supports pipes!); fall back to /dev/cons on EBADF.
@@ -310,24 +287,22 @@ pub fn i64 krnl_write(i64 fd, *u8 buf, i64 n) {
         i64 off = 0;
         while off < n {
             i64 chunk = n - off;
-            if chunk > 96 {
+            if (chunk > 96)
                 chunk = 96;
-            }
-            i64 r = krnl_ring_call(KRNL_OP_WRITE, h as u32, (&buf[off]) as usize as u64, chunk as u32, 0);
+            i64 r = krnl_ring_call(KRNL_OP_WRITE, h as u32, (&buf[off]) as usize as u64,
+                chunk as u32, 0);
             if r == KRNL_ERR_BADFD && h == fd {
                 h = krnl_console_fd();
-                if h < 0 {
+                if (h < 0)
                     return h;
-                }
                 continue;
             }
             if r == KRNL_ERR_AGAIN {
                 krnl_ring_call(KRNL_OP_YIELD, 0, 0, 0, 0);
                 continue;
             }
-            if r < 0 {
+            if (r < 0)
                 return if (off > 0) off else r;
-            }
             off += if (r > 0) r else chunk;
         }
         return off;
@@ -337,26 +312,21 @@ pub fn i64 krnl_write(i64 fd, *u8 buf, i64 n) {
         i64 off = 0;
         while off < n {
             i64 chunk = n - off;
-            if chunk > 2048 {
+            if (chunk > 2048)
                 chunk = 2048;
-            }
-            for (i64 i = 0; i < chunk; i += 1) {
+            for (i64 i = 0; i < chunk; i += 1)
                 g_krnl_shm_buf[2048 + i] = buf[off + i];
-            }
             u64 foff = g_krnl_fd_off[fd];
             i64 r = KRNL_ERR_AGAIN;
-            while r == KRNL_ERR_AGAIN {
+            while (r == KRNL_ERR_AGAIN)
                 r = krnl_ring_call_flags(KRNL_OP_WRITE, KRNL_SQE_SHM, fd as u32, 0, chunk as u32, 0,
-                                         2048, g_krnl_shm_id as u64, foff);
-            }
-            if r < 0 {
+                    2048, g_krnl_shm_id as u64, foff);
+            if (r < 0)
                 return if (off > 0) off else r;
-            }
             i64 wrote = if (r > 0) r else chunk;
             g_krnl_fd_off[fd] += wrote as u64;
-            if g_krnl_fd_sized[fd] && g_krnl_fd_off[fd] > g_krnl_fd_size[fd] {
+            if (g_krnl_fd_sized[fd] && g_krnl_fd_off[fd] > g_krnl_fd_size[fd])
                 g_krnl_fd_size[fd] = g_krnl_fd_off[fd];
-            }
             off += wrote;
         }
         return off;
@@ -371,9 +341,8 @@ pub fn krnl_exit(i64 code) {
 pub fn *u8 krnl_map(i64 n, i64 prot) {
     u64 va = 0;
     i64 r = krnl_ring_call(KRNL_OP_MAP, 0, 0, n as u32, prot as u32, 0, (&va) as usize as u64);
-    if r < 0 || va == 0 {
+    if (r < 0 || va == 0)
         return null;
-    }
     va as usize as *u8
 }
 
