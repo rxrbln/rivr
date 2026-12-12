@@ -1565,7 +1565,7 @@ void Opt::ifConvert() {
   Vec<Inst*> phiVals;
   for (Block* B : f->blocks) {
     Inst* t = B->term();
-    if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+    if ((B != f->blocks[0] && !B->preds.n) || !t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
       continue;
     Block *s0 = t->tgt[0], *s1 = t->tgt[1], *J = nullptr;
     u32 cost = 0, cost1 = 0;
@@ -4825,7 +4825,6 @@ void Opt::fixpoint(bool late) {
     clean();
     boundedIncrements();
     mergeConditions();
-    clean();
     ifConvert();
     clean();
     narrow();

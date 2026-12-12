@@ -261,18 +261,19 @@ struct Inst {
   bool ptr = false;  // Eq, Ne: of pointers (branch probabilities)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
   u32 id = 0;
-  i64 imm = 0;
-  u32 aux = 0;       // after legalization: Arg word k + 1 (low first), Call 1 = result in words
-  Vec<u8> argTy;     // after legalization: Call argument types before the split
   u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
   u8 zeroAbove = 0;  // -O1: the bits from this one up are zero, 0 if unknown
-  Loc loc;           // source statement, for debug line tables
+  i64 imm = 0;
   Vec<Inst*> args;
   Vec<Inst*> users;
   Block* bb = nullptr;
+  u32 aux = 0;    // after legalization: Arg word k + 1 (low first), Call 1 = result in words
+  Loc loc;        // source statement, for debug line tables
+  Vec<u8> argTy;  // after legalization: Call argument types before the split
   Block* tgt[2] = {nullptr, nullptr};
   Inst* fwd = nullptr;  // replacement of a removed phi
 };
+static_assert(offsetof(Inst, bb) + sizeof(Inst::bb) <= 64, "Inst hot fields exceed 1 cache line");
 // a block's phis come first; ids are below IRFunc::nextId
 
 struct Block {

@@ -583,13 +583,51 @@ bool Opt::memoryAt(KnownMem& km) {
 bool Opt::unroll(Block* H) {
   const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
   bool driven = false;
-  Vec<Block*> latches, outside;
+  static Vec<Block*> latches, outside, work, loop, path;
+  static Vec<u8> in;
+  static Vec<EVal> phis;
+  static Vec<u32> starts;
+  latches.clear();
+  outside.clear();
   for (Block* p : H->preds)
     (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
   if (!latches.n || !outside.n)
     return false;
+  auto hasDisq = [](Block* b) {
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op == Op::DbgValue || i->op == Op::Phi)
+        continue;
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VLen || isVecTy(i->ty))
+        return true;
+    }
+    Inst* t = b->term();
+    return !t || t->op == Op::Ret || t->op == Op::JumpTable;
+  };
+  if (hasDisq(H))
+    return false;
   // one entry and one latch, funneled
   if (outside.n > 1 || latches.n > 1) {
+    // skip un-unrollable loops before funnel() bumps cfgEpoch
+    in.resize(f->blocks.n);
+    in.fill(0);
+    in[H->id] = 1;
+    work.clear();
+    for (Block* l : latches)
+      if (!in[l->id]) {
+        in[l->id] = 1;
+        work.push(l);
+      }
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      if (hasDisq(b))
+        return false;
+      for (Block* p : b->preds)
+        if (!in[p->id]) {
+          in[p->id] = 1;
+          work.push(p);
+        }
+    }
     if (outside.n > 1)
       funnel(H, outside);
     if (latches.n > 1)
@@ -604,10 +642,10 @@ bool Opt::unroll(Block* H) {
       return false;
   }
   Block *P = outside[0], *L = latches[0];
-  Vec<u8> in;
   in.resize(f->blocks.n);
+  in.fill(0);
   in[H->id] = 1;
-  Vec<Block*> work;
+  work.clear();
   if (!in[L->id]) {
     in[L->id] = 1;
     work.push(L);
@@ -621,7 +659,7 @@ bool Opt::unroll(Block* H) {
         work.push(p);
       }
   }
-  Vec<Block*> loop;
+  loop.clear();
   for (u32 k = 0; k < in.n; k++)
     if (in[k])
       loop.push(f->blocks[k]);
@@ -635,9 +673,9 @@ bool Opt::unroll(Block* H) {
   for (Block* b : loop)
     for (Inst* i : b->insts)
       env[i->id] = EVal();
-  Vec<EVal> phis;
-  Vec<Block*> path;
-  Vec<u32> starts;
+  phis.clear();
+  path.clear();
+  starts.clear();
   Block *exitFrom = nullptr, *exitTo = nullptr;
   u32 insts = 0, residual = 0;  // residual: copied operations of unknown value
   for (u32 it = 0; it < MAXIT && !exitTo; it++) {

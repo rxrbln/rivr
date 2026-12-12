@@ -784,7 +784,7 @@ struct Opt {
   bool forwards(Inst* l, Inst* s);
   bool forwardStore(Inst* l, Inst* s);
   void toExt(Inst* l, Inst* v);
-  void transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply);
+  void transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bool apply);
   bool loads();
   bool availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out);
   bool loadPRE(bool haveAvail = false);
@@ -1084,13 +1084,13 @@ struct Opt {
   bool carried(Inst* i, Inst* c);
   void contract();
   // reusable scratch buffers across hot passes to reduce malloc/free traffic
-  Vec<u8> scrDem, scrByte, scrByte2, scrByte3;
+  Vec<u8> scrDem, scrByte, scrByte2;
   Vec<u32> scrU32, scrU32b;
   Vec<i32> scrI32, scrI32b;
   Vec<i16> scrI16;
   Vec<u64> scrU64;
   Vec<Block*> scrBlocks, scrBlocks2;
-  Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrAv, scrKeep, scrWl;
+  Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrAv, scrWl;
   Vec<Fact> scrFacts;
   Vec<HEnt> scrHEnts;
   Vec<Bytes> scrBytes, scrBytes2;

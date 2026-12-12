@@ -852,9 +852,17 @@ void Opt::toExt(Inst* l, Inst* v) {
 // predecessor not visited yet (a loop's back edge) provides nothing.
 // the transfer of block b on the available accesses av; with apply,
 // loads are replaced (the analysis only follows what would happen)
-void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) {
+static inline void copyInstVec(Vec<Inst*>& dst, const Vec<Inst*>& src) {
+  dst.reserve(src.n);
+  dst.n = src.n;
+  if (src.n)
+    memcpy(dst.p, src.p, src.n * sizeof(Inst*));
+}
+
+void Opt::transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bool apply) {
   const u32 CAP = 128;
-  for (Inst* i : b->insts) {
+  for (u32 idx = 0; idx < nops; idx++) {
+    Inst* i = ops[idx];
     if (i->dead)
       continue;
     // calls write globals by name, but no slot whose address stays here;
@@ -863,15 +871,17 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
       if (!av.n)
         continue;
       bool vstore = i->vol && (i->op == Op::Store || i->op == Op::VStore);
-      keep.clear();
-      for (Inst* x : av) {
+      u32 isz = vstore ? accessBytes(i) : 0;
+      u32 w = 0;
+      for (u32 k = 0; k < av.n; k++) {
+        Inst* x = av[k];
         Inst* o = addrObj(x->args[0]);
         bool priv = readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b)) ||
                     (i->vol && o && o->op == Op::Global && privateObject(o));
-        if (priv && (!vstore || !mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b, i->tc, x->tc)))
-          keep.push(x);
+        if (priv && (!vstore || !mayAlias(i->args[0], isz, x->args[0], accessBytes(x), b, i->tc, x->tc)))
+          av[w++] = x;
       }
-      std::swap(av, keep);
+      av.n = w;
       continue;
     }
     if (i->op == Op::Store || i->op == Op::VStore) {
@@ -891,11 +901,14 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
         }
       }
       if (av.n) {
-        keep.clear();
-        for (Inst* x : av)
-          if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b, i->tc, x->tc))
-            keep.push(x);
-        std::swap(av, keep);
+        u32 isz = accessBytes(i);
+        u32 w = 0;
+        for (u32 k = 0; k < av.n; k++) {
+          Inst* x = av[k];
+          if (!mayAlias(i->args[0], isz, x->args[0], accessBytes(x), b, i->tc, x->tc))
+            av[w++] = x;
+        }
+        av.n = w;
       }
       if (i->op == Op::Store && av.n < CAP)
         av.push(i);
@@ -961,14 +974,13 @@ bool Opt::loads() {
     return false;
   }
   bool stable = availLoads(loadIn, loadOut);
-  Vec<Inst*>&av = scrAv, &keep = scrKeep;
+  Vec<Inst*>& av = scrAv;
   for (Block* b : rpo) {
-    if (!scrByte3[b->id])
+    u32 cnt = scrU32b[b->id];
+    if (!cnt)
       continue;
-    av.clear();
-    for (Inst* x : loadIn[b->id])
-      av.push(x);
-    transferLoads(b, av, keep, true);
+    copyInstVec(av, loadIn[b->id]);
+    transferLoads(b, scrInsts.p + scrU32[b->id], cnt, av, true);
   }
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     loadsEpoch = e0;
@@ -991,23 +1003,29 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
     v.clear();
   in.resize(nb);
   out.resize(nb);
-  Vec<u8>&done = scrByte, &dirty = scrByte2, &hasMem = scrByte3;
+  Vec<u8>&done = scrByte, &dirty = scrByte2;
   done.resize(nb);
   done.fill(0);
   dirty.resize(nb);
   dirty.fill(1);
-  hasMem.resize(nb);
-  hasMem.fill(0);
-  for (Block* b : rpo)
+  Vec<Inst*>& memOps = scrInsts;
+  Vec<u32>&memOff = scrU32, &memCnt = scrU32b;
+  memOps.clear();
+  memOff.resize(nb);
+  memCnt.resize(nb);
+  memCnt.fill(0);
+  for (Block* b : rpo) {
+    u32 off = memOps.n;
     for (Inst* i : b->insts)
       if (!i->dead && (i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore ||
-                       isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol)) {
-        hasMem[b->id] = 1;
-        break;
-      }
+                       isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol))
+        memOps.push(i);
+    memOff[b->id] = off;
+    memCnt[b->id] = memOps.n - off;
+  }
   if (availSeen.n < f->nextId)
     availSeen.resize(f->nextId);
-  Vec<Inst*>&av = scrAv, &keep = scrKeep;
+  Vec<Inst*>& av = scrAv;
   auto meet = [&](Block* b, bool pessimistic) {
     av.clear();
     bool first = true;
@@ -1025,8 +1043,7 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         return;
       }
       if (first) {
-        for (Inst* x : op)
-          av.push(x);
+        copyInstVec(av, op);
         first = false;
         continue;
       }
@@ -1037,11 +1054,11 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
       }
       for (Inst* y : op)
         availSeen[y->id] = g;
-      keep.clear();
-      for (Inst* x : av)
-        if (availSeen[x->id] == g)
-          keep.push(x);
-      std::swap(av, keep);
+      u32 w = 0;
+      for (u32 k = 0; k < av.n; k++)
+        if (availSeen[av[k]->id] == g)
+          av[w++] = av[k];
+      av.n = w;
       if (!av.n)
         return;
     }
@@ -1054,16 +1071,14 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         continue;
       dirty[b->id] = 0;
       meet(b, false);
-      if (hasMem[b->id])
-        transferLoads(b, av, keep, false);
+      if (u32 cnt = memCnt[b->id])
+        transferLoads(b, memOps.p + memOff[b->id], cnt, av, false);
       bool same = done[b->id] && av.n == out[b->id].n;
       for (u32 k = 0; same && k < av.n; k++)
         same = av[k] == out[b->id][k];
       if (!same) {
         stable = false;
-        out[b->id].clear();
-        for (Inst* x : av)
-          out[b->id].push(x);
+        copyInstVec(out[b->id], av);
         done[b->id] = 1;
         for (Block* s : b->succs)
           dirty[s->id] = 1;
@@ -1074,17 +1089,15 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   for (Block* b : rpo) {
     if (!stable)
       done[b->id] = 0;
-    if (!stable || hasMem[b->id]) {
+    u32 cnt = memCnt[b->id];
+    if (!stable || cnt) {
       meet(b, !stable);
-      for (Inst* x : av)
-        in[b->id].push(x);
+      copyInstVec(in[b->id], av);
     }
     if (!stable) {
-      if (hasMem[b->id])
-        transferLoads(b, av, keep, false);
-      out[b->id].clear();
-      for (Inst* x : av)
-        out[b->id].push(x);
+      if (cnt)
+        transferLoads(b, memOps.p + memOff[b->id], cnt, av, false);
+      copyInstVec(out[b->id], av);
       done[b->id] = 1;
     }
   }
