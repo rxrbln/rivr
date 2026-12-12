@@ -73,6 +73,29 @@ make test-tools                              # test the 128 Unix tool ports agai
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
 
+`make bench` calibrates each implementation of each kernel separately. A short
+pilot estimates how much work fits in 100 ms. The driver then times that
+amount of work three times. Quick and default use the fastest sample
+(`best ms`). Thorough uses the median elapsed time (`median ms`). Numeric
+targets of 500 ms or more use the median and smaller targets use the best
+time. All modes report `spread %` as the range of elapsed times divided by
+the median. The pilot and correctness checks are excluded.
+
+```sh
+BENCH_MS=quick make bench                    # best of three, 50 ms per sample
+PIN=2 make bench                             # best of three, 100 ms on CPU 2
+BENCH_MS=thorough make bench                 # median of three, 500 ms per sample
+BENCH_MS=250 BENCH_RUNS=5 make bench         # custom duration and sample count
+BENCH_MS=0 BENCH_RUNS=1 make bench           # original workloads, one sample
+```
+
+The target applies to one sample, so a single core spends roughly 0.3 s per
+case at the defaults, plus calibration, setup and checks. Workloads use whole
+iterations. A single 64 MiB SHA-256 hash can take longer than the target.
+`RUNS` fixes the Dhrystone iteration count when set. Richards reports the
+time normalized to one million idle task runs. The same settings work with
+`REMOTE=user@host`. The separate `make bench-deflate` has its own timing.
+
 On Windows, `msvc.bat` builds `build\rivr.exe` with Microsoft's compiler
 (from a Visual Studio "x64 Native Tools" prompt, or the x86 one for a
 32-bit rivr): a cross compiler for every target, with `--jit` for
