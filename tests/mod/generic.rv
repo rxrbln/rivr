@@ -13,6 +13,11 @@ pub struct Ring<T> {
     fn T at(i64 k) {
         items[k & (RING - 1)]
     }
+    static fn Ring<T> make(T x) {
+        Ring<T> r;
+        r.put(x);
+        r
+    }
 }
 
 fn i64 step(i64 h) {

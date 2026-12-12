@@ -572,7 +572,8 @@ pub struct H2Conn {
     *TlsConn tls;
     HpackDecoder hpack;
     u32 next_stream_id;
-    isize peer_max_frame, peer_init_win, conn_send_win, conn_unacked, stream_unacked;
+    isize peer_max_frame, peer_init_win, conn_send_win, stream_send_win, conn_unacked,
+        stream_unacked;
     bool goaway;
     *u8 err;
 
@@ -669,7 +670,7 @@ pub struct H2Conn {
         hpack.init();
         next_stream_id = 1;
         peer_max_frame = H2_DEFAULT_FRAME;
-        peer_init_win = conn_send_win = H2_DEFAULT_WINDOW;
+        peer_init_win = conn_send_win = stream_send_win = H2_DEFAULT_WINDOW;
         conn_unacked = stream_unacked = 0;
         goaway = false;
         err = null;
@@ -698,11 +699,14 @@ pub struct H2Conn {
             for (isize off = 0; off + 6 <= len; off += 6) {
                 u16 id = load_be16(&data[off]);
                 u32 val = load_be32(&data[off + 2]);
-                if (id == H2_SET_MAX_FRAME_SIZE && val >= H2_DEFAULT_FRAME as u32 &&
-                        val <= 0xffffff)
+                if id == H2_SET_MAX_FRAME_SIZE && val >= H2_DEFAULT_FRAME as u32 &&
+                        val <= 0xffffff {
                     peer_max_frame = val as isize;
-                else if (id == H2_SET_INITIAL_WINDOW && val <= 0x7fffffff)
+                } else if id == H2_SET_INITIAL_WINDOW && val <= 0x7fffffff {
+                    isize delta = val as isize - peer_init_win;
                     peer_init_win = val as isize;
+                    stream_send_win += delta;
+                }
             }
             return write_frame(H2_SETTINGS, H2_FLAG_ACK, 0, null, 0);
         }
@@ -716,8 +720,14 @@ pub struct H2Conn {
         if ftype == H2_WINDOW_UPDATE {
             if len == 4 {
                 isize inc = (load_be32(data) & 0x7fffffff) as isize;
+                if inc == 0 {
+                    err = "HTTP/2 zero window update";
+                    return false;
+                }
                 if (fsid == 0)
                     conn_send_win += inc;
+                else if (fsid == cur_sid)
+                    stream_send_win += inc;
             }
             return true;
         }
@@ -744,6 +754,7 @@ pub struct H2Conn {
             *Vec<*u8> headers, *u8 body, isize body_len) {
         u32 sid = next_stream_id;
         next_stream_id += 2;
+        stream_send_win = peer_init_win;
         stream_unacked = 0;
 
         Vec<u8> hblock;
@@ -768,14 +779,34 @@ pub struct H2Conn {
         }
 
         if has_body {
+            Vec<u8> payload;
             isize boff = 0;
             while boff < body_len {
-                isize left = body_len - boff;
-                isize chunk = if (left > peer_max_frame) peer_max_frame else left;
+                while conn_send_win <= 0 || stream_send_win <= 0 {
+                    u8 ftype = 0, rflags = 0;
+                    u32 fsid = 0;
+                    if (!read_frame(&ftype, &rflags, &fsid, &payload))
+                        return 0;
+                    if ftype == H2_HEADERS && fsid == sid {
+                        err = "HTTP/2 early response while sending body";
+                        return 0;
+                    }
+                    if (!handle_control(ftype, rflags, fsid, payload.data(), payload.len(), sid))
+                        return 0;
+                }
+                isize chunk = body_len - boff;
+                if (chunk > peer_max_frame)
+                    chunk = peer_max_frame;
+                if (chunk > conn_send_win)
+                    chunk = conn_send_win;
+                if (chunk > stream_send_win)
+                    chunk = stream_send_win;
                 bool last = boff + chunk >= body_len;
                 u8 flags = if (last) H2_FLAG_END_STREAM else 0;
                 if (!write_frame(H2_DATA, flags, sid, &body[boff], chunk))
                     return 0;
+                conn_send_win -= chunk;
+                stream_send_win -= chunk;
                 boff += chunk;
             }
         }
@@ -864,8 +895,8 @@ pub struct H2Conn {
         false
     }
 
-    // stream DATA frames for sid into out, sending WINDOW_UPDATEs as bytes arrive
-    fn bool read_body(u32 sid, *Writer out) {
+    // stream DATA frames for sid into out or sbuf, sending WINDOW_UPDATEs as bytes arrive
+    private fn bool read_body_to(u32 sid, *Writer out, *String sbuf) {
         Vec<u8> payload, hblock;
         while true {
             u8 ftype = 0, flags = 0;
@@ -888,8 +919,12 @@ pub struct H2Conn {
                     }
                     end -= pad;
                 }
-                if (end > off)
-                    out.put(&payload.data()[off], end - off);
+                if end > off {
+                    if (out != null)
+                        out.put(&payload.data()[off], end - off);
+                    else if (sbuf != null)
+                        sbuf.append(&payload.data()[off], end - off);
+                }
 
                 bool done = (flags & H2_FLAG_END_STREAM) != 0;
                 if flow_len > 0 {
@@ -928,4 +963,8 @@ pub struct H2Conn {
         }
         false
     }
+
+    fn bool read_body(u32 sid, *Writer out) return read_body_to(sid, out, null);
+
+    fn bool read_body_str(u32 sid, *String out) return read_body_to(sid, null, out);
 }

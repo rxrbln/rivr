@@ -676,6 +676,36 @@ bool Opt::simplifyInst(Inst* i) {
     }
     return false;
   }
+  // ((x >> k) & m) ==/!= 0 -> (x & (m << k)) ==/!= 0 when m << k fits in 31 bits
+  auto shiftMaskZero = [&](Inst* a, u32 w) -> bool {
+    if (a->ty != IT_W ||
+        !((a->op == Op::And && isC(a->args[1])) ||
+          (a->op == Op::ZExt && a->imm > 0 && a->imm < (i64)M.wordBits)))
+      return false;
+    Inst* s = a->args[0];
+    if ((s->op != Op::ShrL && s->op != Op::ShrA) || s->ty != IT_W || !isC(s->args[1]))
+      return false;
+    u32 W = M.wordBits;
+    u64 wmask = w >= 64 ? ~0ull : (1ull << w) - 1;
+    u64 m = a->op == Op::And ? ((u64)a->args[1]->imm & wmask) : (((1ull << a->imm) - 1) & wmask);
+    u64 k = (u64)s->args[1]->imm;
+    for (Inst* u : a->users)
+      if (u != i && !u->dead && u->op != Op::DbgValue && u->bb == i->bb)
+        return false;
+    if (!m || !k || k >= W || (m >> (W - k)) != 0)
+      return false;
+    u64 sm = m << k;
+    if (sm > 0x7fffffff)
+      return false;
+    Inst* na = insertAt(i->bb, indexOf(i->bb, i), Op::And, IT_W, i->loc);
+    addArg(na, s->args[0]);
+    addArg(na, constBefore(na, (i64)sm, IT_W));
+    setArg(i, 0, na);
+    changed = true;
+    return true;
+  };
+  if (i->op == Op::CondBr)
+    return shiftMaskZero(i->args[0], M.wordBits);
   if (i->op == Op::Load)
     return foldLoad(i);
   // a call of a known function is direct (the types match, so the convention)
@@ -905,6 +935,51 @@ bool Opt::simplifyInst(Inst* i) {
         replace(i, a);
         return true;
       }
+      if ((i->op == Op::Eq || i->op == Op::Ne) && i->ty == IT_W && isK(b, 0) &&
+          shiftMaskZero(a, i->imm ? (u32)i->imm : M.wordBits))
+        return true;
+      // unsigned zero/one boundary compares
+      if (i->ty == IT_W && (i->op == Op::LtU || i->op == Op::LeU)) {
+        if (i->op == Op::LtU && isK(b, 0)) {
+          toConst(i, 0, IT_W);
+          return true;
+        }
+        if (i->op == Op::LeU && isK(a, 0)) {
+          toConst(i, 1, IT_W);
+          return true;
+        }
+        if ((i->op == Op::LeU && isK(b, 0)) || (i->op == Op::LtU && isK(b, 1))) {
+          i->op = Op::Eq;
+          if (!isK(b, 0))
+            setArg(i, 1, constBefore(i, 0, IT_W));
+          changed = true;
+          return true;
+        }
+        if ((i->op == Op::LtU && isK(a, 0)) || (i->op == Op::LeU && isK(a, 1))) {
+          Inst* z = isK(a, 0) ? a : constBefore(i, 0, IT_W);
+          i->op = Op::Ne;
+          setArg(i, 0, b);
+          setArg(i, 1, z);
+          changed = true;
+          return true;
+        }
+      }
+      // compare two addresses of the same stack slot or global within its bounds
+      if ((i->op == Op::LtU || i->op == Op::LeU || i->op == Op::Eq || i->op == Op::Ne) && a->ty == IT_W &&
+          (!i->imm || (u32)i->imm == M.wordBits)) {
+        i64 o0, o1;
+        Inst *b0 = addrBase(a, o0), *b1 = addrBase(b, o1);
+        if (b0->op == b1->op && b0->imm == b1->imm && (b0->op == Op::Slot || b0->op == Op::Global)) {
+          u64 sz = b0->op == Op::Slot ? (u64)f->slots[(u32)b0->imm].size : M.globals[(u32)b0->imm].size;
+          if (o0 >= 0 && o1 >= 0 && (u64)o0 <= sz && (u64)o1 <= sz) {
+            bool res = i->op == Op::LtU ? o0 < o1 : i->op == Op::LeU ? o0 <= o1
+                                                : i->op == Op::Eq    ? o0 == o1
+                                                                     : o0 != o1;
+            toConst(i, res ? 1 : 0, IT_W);
+            return true;
+          }
+        }
+      }
       // min(x + y, 2^w - 1) -> uaddsat_w(x, y) when x, y fit in w bits
       if (!expanded && i->ty == IT_W && (i->op == Op::UMin || i->op == Op::SMin) && isC(b) && a->op == Op::Add && a->ty == IT_W) {
         u32 W = M.wordBits;
@@ -1013,6 +1088,47 @@ bool Opt::simplifyInst(Inst* i) {
         addArg(nn, np);
         replace(i, nn);
         return true;
+      }
+    }
+    // Phi(Add(inv, x1), Add(inv, x2), ...) -> Add(inv, p) when p = Phi(x1, x2, ...) exists in i->bb
+    if (i->ty == IT_W && i->args.n >= 2 && i->args[0]->op == Op::Add && i->args[0]->ty == IT_W) {
+      for (u32 side = 0; side < 2; side++) {
+        Inst* inv = i->args[0]->args[side];
+        if (inv->bb == i->bb)
+          continue;
+        bool ok = true;
+        for (Inst* a : i->args)
+          if (a->op != Op::Add || a->ty != IT_W || (a->args[0] != inv && a->args[1] != inv)) {
+            ok = false;
+            break;
+          }
+        if (!ok)
+          continue;
+        for (Inst* p : i->bb->insts) {
+          if (p->op != Op::Phi)
+            break;
+          if (p == i || p->dead || p->ty != IT_W || p->args.n != i->args.n)
+            continue;
+          bool match = true;
+          for (u32 j = 0; j < i->args.n; j++) {
+            Inst* a = i->args[j];
+            Inst* x = a->args[0] == inv ? a->args[1] : a->args[0];
+            if (p->args[j] != x) {
+              match = false;
+              break;
+            }
+          }
+          if (match) {
+            u32 k = 0;
+            while (i->bb->insts[k]->op == Op::Phi)
+              k++;
+            Inst* add = insertAt(i->bb, k, Op::Add, IT_W, i->loc);
+            addArg(add, inv);
+            addArg(add, p);
+            replace(i, add);
+            return true;
+          }
+        }
       }
     }
   }
@@ -3248,7 +3364,14 @@ void Opt::narrow() {
       }
     }
   }
-  if ((hasAbs || hasSExt) && sEpoch != irEpoch)
+  bool needSign = hasAbs;
+  if (!needSign && hasSExt)
+    for (Inst* i : cands)
+      if (!i->dead && i->op == Op::SExt && demP[i->id] > i->imm && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load) {
+        needSign = true;
+        break;
+      }
+  if (needSign && sEpoch != irEpoch)
     signWidths();
   if (wEpoch != irEpoch)
     knownWidths();
@@ -4175,7 +4298,6 @@ void Opt::tidy() {
     };
     changed = false;
     simplify();
-    clean();
     cse();
     clean();
     narrow();
@@ -4644,7 +4766,7 @@ void foldTableLookups(Opt& O) {
 
 }  // namespace
 
-void Opt::fixpoint() {
+void Opt::fixpoint(bool late) {
   if (M.level < 2) {
     changed = false;
     sroa();
@@ -4682,7 +4804,8 @@ void Opt::fixpoint() {
     changed = false;
     simplify();
     dominatingConditions();
-    foldTableLookups(*this);
+    if (!late)
+      foldTableLookups(*this);
     foldBranches();
     clean();
     mergeBlocks();
@@ -4692,10 +4815,12 @@ void Opt::fixpoint() {
     hoistCommon();
     loads();
     clean();
-    sroa();
-    promote();
-    deadSlots();
-    clean();
+    if (!late) {
+      sroa();
+      promote();
+      deadSlots();
+      clean();
+    }
     thread();
     clean();
     boundedIncrements();
@@ -4919,38 +5044,42 @@ void Opt::run() {
   if (!lean()) {
     if (rotateLoops()) {
       irCleanup(f);
-      fixpoint();
+      fixpoint(true);
     }
     if (promoteLoops()) {
       irCleanup(f);
-      fixpoint();
+      changed = false;
+      loads();
+      if (changed)
+        irCleanup(f);
+      tidy();
     }
     if (unswitchLoops()) {
       irCleanup(f);
-      fixpoint();
+      fixpoint(true);
     }
     if (hoistInvariants()) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
     if (unrollRuntime(M, f)) {
       irCleanup(f);
-      fixpoint();
+      fixpoint(true);
     }
   }
   if (M.level >= 2) {
     if (strengthReduce()) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
     if (reassociateByRank()) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
   }
   if (!lean() && dfaThread()) {
     irCleanup(f);
-    fixpoint();
+    fixpoint(true);
   }
   // branches decided by ranges known on edges, once range compares and
   // the DFA paths have their shape
@@ -4960,7 +5089,7 @@ void Opt::run() {
     thread();
     if (changed) {
       irCleanup(f);
-      fixpoint();
+      fixpoint(true);
     }
   }
   if (M.level >= 2) {
@@ -4970,19 +5099,23 @@ void Opt::run() {
       irCleanup(f);
     if (M.size < 2 && (changed || stable) && loadPRE(!changed)) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
     if (!lean() && sinkLoopStores()) {
       irCleanup(f);
-      fixpoint();
+      changed = false;
+      loads();
+      if (changed)
+        irCleanup(f);
+      tidy();
     }
   }
   if (!lean() && replaceArrayRefs()) {
     irCleanup(f);
-    fixpoint();
+    tidy();
     if (reassociateByRank()) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
   }
   changed = false;
@@ -5176,19 +5309,37 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
           on(&use[k * W], c);
       });
     }
+    const Vec<Block*>& rpo = irRPO(f);
     for (bool again = true; again;) {
       again = false;
-      for (Block* b : f->blocks) {
+      for (Block* b : rpo) {
         u32 at = b->id * W;
         for (u32 w = 0; w < W; w++) {
+          u64 iv = in[at + w];
           for (Block* p : b->preds)
-            in[at + w] |= out[p->id * W + w];
-          u64 o = gen[at + w] | (in[at + w] & ~kill[at + w]), u = use[at + w];
+            iv |= out[p->id * W + w];
+          in[at + w] = iv;
+          u64 o = gen[at + w] | (iv & ~kill[at + w]);
+          if (o != out[at + w]) {
+            out[at + w] = o;
+            again = true;
+          }
+        }
+      }
+    }
+    for (bool again = true; again;) {
+      again = false;
+      for (u32 r = rpo.n; r-- > 0;) {
+        Block* b = rpo[r];
+        u32 at = b->id * W;
+        for (u32 w = 0; w < W; w++) {
+          u64 u = use[at + w];
           for (Block* s : b->succs)
             u |= use[s->id * W + w];
-          again |= o != out[at + w] || u != use[at + w];
-          out[at + w] = o;
-          use[at + w] = u;
+          if (u != use[at + w]) {
+            use[at + w] = u;
+            again = true;
+          }
         }
       }
     }

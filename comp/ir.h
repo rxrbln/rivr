@@ -359,6 +359,7 @@ struct CallSig {
   static constexpr bool relocatable = true;
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
+  Vec<u8> retTy;  // return piece types before legalization
   u32 argStack = 0;
   u32 pop = 0;
 };
@@ -405,6 +406,10 @@ struct IRFunc {
   Vec<Block*> rpo;
   u64 rpoEpoch = 0;
   u32 rpoBlocks = 0;
+  // cached dominator tree, keyed by cfgEpoch and blocks.n
+  Vec<i32> domOrder, domIdom;
+  u64 domEpoch = 0;
+  u32 domBlocks = 0;
   bool inlineHint = false;
   bool exported = false;  // pub (and main): a global symbol, a root of objects
   bool sret = false;      // the result through memory, the first argument its address
@@ -771,6 +776,7 @@ inline void clearDbg(Inst* u) {
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc);
 // counts changes of operands and uses (the helpers below), for irCleanup
 extern u64 irEpoch;
+u32 markReachable(IRFunc* f);
 void irCleanup(IRFunc* f);
 // unreachable blocks lose their edges out (also cycles of them), so walks
 // over predecessors see only reachable blocks

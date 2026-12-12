@@ -116,6 +116,7 @@ B a^b$c ~ a^b$c: 0,5
 B ^* ~ *x: 0,1
 B \(^a$\) ~ a: 0,1 0,1
 B a+?|(){} ~ a+?|(){}: 0,8
+B a.(b) ~ ax(b): 0,5
 B [\] ~ a\b: 1,2
 B a\{1: error at 1: Unmatched \{
 B a\{1,x\}: error at 1: Invalid content of \{\}

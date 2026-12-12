@@ -40,14 +40,14 @@ fn isize find_opt_end(isize argc, **u8 argv) {
             if (s[2] == 0)
                 return i + 1;
             Str arg(&s[2]);
-            if (arg.eq_c("port") || arg.eq_c("login"))
+            if ((arg.eq_c("port") || arg.eq_c("login")) && i + 1 < argc)
                 i += 1;
             i += 1;
             continue;
         }
         for (isize k = 1; s[k] != 0; k += 1) {
             if s[k] == 'p' || s[k] == 'l' {
-                if (s[k + 1] == 0)
+                if (s[k + 1] == 0 && i + 1 < argc)
                     i += 1;
                 break;
             }

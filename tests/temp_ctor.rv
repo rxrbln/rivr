@@ -181,6 +181,23 @@ fn i64 test_switch_str(i64 id) {
     res
 }
 
+struct SmallCtor {
+    u8 v;
+
+    SmallCtor(u8 x) {
+        v = x;
+    }
+}
+
+struct OddCtor {
+    [70]u8 buf;
+
+    OddCtor(u8 x) {
+        buf[0] = x;
+        buf[69] = x + 1;
+    }
+}
+
 fn isize main() {
     // 1. Chained method calls on temporaries
     if (make_pair(3, 4).sum() != 7)
@@ -358,6 +375,12 @@ fn isize main() {
     // expect: +40, -40
     if (log_n != 2 || log_ev[0] != 40 || log_ev[1] != -40)
         return 40;
+
+    // Sub-word and non-word-multiple (>64 bytes) constructors
+    SmallCtor sc = SmallCtor(42);
+    OddCtor oc = OddCtor(7);
+    if (sc.v != 42 || oc.buf[0] != 7 || oc.buf[1] != 0 || oc.buf[68] != 0 || oc.buf[69] != 8)
+        return 41;
 
     0
 }

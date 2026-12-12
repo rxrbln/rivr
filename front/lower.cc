@@ -929,6 +929,10 @@ struct Lower {
         c.rets.push(l);
       for (u32 x : s.locFirst)
         c.locFirst.push(x);
+      if (s.retPtr)
+        c.retTy.push(IT_W);
+      for (const AbiPiece& p : s.ret.pieces)
+        c.retTy.push(p.ty);
       c.argStack = s.argStack;
       c.pop = s.pop;
       ft->sigIndex = M.sigs.n;
@@ -999,6 +1003,8 @@ struct Lower {
     u32 tm = tempDtors.n;
     Vec<Inst*> vs;
     call(e, &vs);
+    for (u32 k = 0; k < vs.n; k++)
+      vs[k] = toAbi(vs[k], fn->ret->sd->fields[k].ty);
     runTempDtors(tm);
     emitTempDtors(0);
     runDefers(0);
@@ -1577,8 +1583,10 @@ struct Lower {
     }
     // one piece per result, normalized like rivr's values
     if (pieces && ret->sd->multi) {
-      for (Inst* r : rs)
-        pieces->push(r);
+      for (u32 k = 0; k < rs.n; k++) {
+        Type* ft = ret->sd->fields[k].ty;
+        pieces->push(rvU32(ft) || half(ft) ? fromAbi(rs[k], ft) : rs[k]);
+      }
       return nullptr;
     }
     res = slotAt(newSlot(ret));
@@ -1651,8 +1659,8 @@ struct Lower {
     return off == 0 && t->size() == n ? typeClass(t) : (u8)TC_ANY;
   }
 
-  // zero dst and invoke constructor e->fn on it
-  void constructAt(Inst* dst, Expr* e) {
+  // zero dst (aligned to al) and invoke constructor e->fn on it
+  void constructAt(Inst* dst, Expr* e, u32 al) {
     Func* cf = e->fn;
     Type* ft = cf->ty;
     AbiSig& s = sigOf(cf);
@@ -1660,7 +1668,7 @@ struct Lower {
     av.push(dst);
     for (u32 k = 0; k < e->args.n; k++)
       argPieces(e->args[k], ft->params[k + 1], s.params[k + 1], av);
-    zeroMem(dst, e->ty->size(), e->ty->anyVol());
+    zeroRange(dst, 0, e->ty->size(), al, e->ty->anyVol());
     Inst* c = emit(Op::Call);
     for (Inst* a : av)
       addArg(c, a);
@@ -1712,7 +1720,7 @@ struct Lower {
     case EK::Ctor: {
       u32 sl = newSlot(e->ty);
       Inst* a = slotAt(sl);
-      constructAt(a, e);
+      constructAt(a, e, f->slots[sl].align);
       if (e->ty->sd->dtor)
         tempDtors.push(TempDtor{e->ty->sd->dtor, a});
       return a;
@@ -1850,7 +1858,7 @@ struct Lower {
     if (e->k == EK::StructLit)
       storeLit(dst, e, t, al);
     else if (e->k == EK::Ctor)
-      constructAt(dst, e);
+      constructAt(dst, e, al);
     else if (e->k == EK::Call)
       copyMem(dst, call(e), t, e->ty);
     else if (e->k == EK::Move) {
@@ -2383,8 +2391,8 @@ struct Lower {
       // struct, returned like one
       if (s->list.n && !sigOf(fn).sret) {
         Vec<Inst*> vs;
-        for (Expr* x : s->list)
-          vs.push(rval(x));
+        for (u32 k = 0; k < s->list.n; k++)
+          vs.push(toAbi(rval(s->list[k]), fn->ret->sd->fields[k].ty));
         runTempDtors(tm);
         emitTempDtors(0);
         runDefers(0);
@@ -2476,32 +2484,34 @@ struct Lower {
       u32 tm = tempDtors.n;
       AsmStmt* a = s->asm_;
       u32 bi = M.asms.n;
-      AsmBlob& blob = M.asms.add();
-      blob.vol = a->vol;
-      blob.clobMem = a->clobMem;
-      blob.clobCC = a->clobCC;
-      for (const AsmCode& c : a->code) {
-        u8 tmp[8];
-        setN(tmp, c.val, c.bytes, M.bigEndian);
-        for (u32 j = 0; j < c.bytes; j++)
-          blob.bytes.push(tmp[j]);
+      {
+        AsmBlob& blob = M.asms.add();
+        blob.vol = a->vol;
+        blob.clobMem = a->clobMem;
+        blob.clobCC = a->clobCC;
+        for (const AsmCode& c : a->code) {
+          u8 tmp[8];
+          setN(tmp, c.val, c.bytes, M.bigEndian);
+          for (u32 j = 0; j < c.bytes; j++)
+            blob.bytes.push(tmp[j]);
+        }
+        for (const AsmOp& o : a->outs) {
+          blob.outRegs.push(o.phys);
+          blob.outTys.push(ity(o.e->ty));
+        }
+        for (const AsmOp& o : a->ins)
+          blob.inRegs.push(o.phys);
+        for (const AsmClob& c : a->clobs)
+          if (c.name && std::string_view(S(c.name)) != "memory" && std::string_view(S(c.name)) != "cc")
+            blob.clobRegs.push(c.phys);
       }
-      for (const AsmOp& o : a->outs) {
-        blob.outRegs.push(o.phys);
-        blob.outTys.push(ity(o.e->ty));
-      }
-      for (const AsmOp& o : a->ins)
-        blob.inRegs.push(o.phys);
-      for (const AsmClob& c : a->clobs)
-        if (c.name && std::string_view(S(c.name)) != "memory" && std::string_view(S(c.name)) != "cc")
-          blob.clobRegs.push(c.phys);
       Vec<Inst*> ins;
       for (const AsmOp& o : a->ins)
         ins.push(rval(o.e));
       Inst* ai = emit(Op::Asm);
       ai->imm = bi;
       ai->vol = a->vol;
-      ai->ty = a->outs.n ? blob.outTys[0] : (u8)IT_VOID;
+      ai->ty = a->outs.n ? M.asms[bi].outTys[0] : (u8)IT_VOID;
       for (Inst* v : ins)
         addArg(ai, v);
       if (a->clobMem || a->vol) {
@@ -2513,7 +2523,7 @@ struct Lower {
         if (k) {
           val = emit(Op::CallRes, ai);
           val->imm = k;
-          val->ty = blob.outTys[k];
+          val->ty = M.asms[bi].outTys[k];
         }
         Expr* l = a->outs[k].e;
         val = norm(val, l->ty);
@@ -2586,6 +2596,10 @@ struct Lower {
       f->abi.rets.push(l);
     for (u32 x : sig.locFirst)
       f->abi.locFirst.push(x);
+    if (sig.retPtr)
+      f->abi.retTy.push(IT_W);
+    for (const AbiPiece& p : sig.ret.pieces)
+      f->abi.retTy.push(p.ty);
     f->abi.argStack = sig.argStack;
     f->abi.pop = sig.pop;
     Vec<Inst*> pargs;

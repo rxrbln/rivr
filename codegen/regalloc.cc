@@ -604,15 +604,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   };
   Vec<CallSite> callSites;
   Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
-  auto alloc = [&](u32 r) {
-    if (ri.allocatable.has(r))
-      return true;
-    for (u32 c = 0; c < RC_COUNT; c++)
-      for (u32 k = 0; k < countof(ri.scratch[c]); k++)
-        if (ri.scratchFree[c] >> k & 1 && ri.scratch[c][0] != ri.scratch[c][1] && r == ri.scratch[c][k])
-          return true;
-    return false;
-  };
+  RegSet allocSet = ri.allocatable;
+  for (u32 c = 0; c < RC_COUNT; c++)
+    for (u32 k = 0; k < countof(ri.scratch[c]); k++)
+      if (ri.scratchFree[c] >> k & 1 && ri.scratch[c][0] != ri.scratch[c][1])
+        allocSet.set(ri.scratch[c][k]);
+  RegSet allocCallerSaved;
+  for (u32 w = 0; w < countof(allocSet.w); w++)
+    allocCallerSaved.w[w] = allocSet.w[w] & ri.callerSaved.w[w];
   bool hasInArgStore = false;
   for (const MBlock& mb : f.blocks)
     for (const MInst& m : mb.insts)
@@ -634,8 +633,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         openEnd[x] = be;
         opened.push(x);
       }
-    for (u32 r = 0; r < NPHYS; r++)
-      fixEnd[r] = NONE;
+    RegSet fixOpen;
     MBlock& mb = f.blocks[b];
     u32 real = first[b + 1] - first[b];
     u32 csStart = callSites.n;
@@ -674,18 +672,21 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             openEnd[x] = NONE;
           } else
             live[x].r.push(Range{pv, pd});
-        } else if (alloc(d)) {
-          u32 fe = fixEnd[d];
-          fixed[d].r.push(Range{pd, fe != NONE ? fe : pd});
-          if (!splitCall || fe != NONE)
-            fixedNoCall[d].r.push(Range{pd, fe != NONE ? fe : pd});
-          fixEnd[d] = NONE;
+        } else if (allocSet.has(d)) {
+          bool open = fixOpen.has(d);
+          u32 fe = open ? fixEnd[d] : pd;
+          fixed[d].r.push(Range{pd, fe});
+          if (!splitCall || open)
+            fixedNoCall[d].r.push(Range{pd, fe});
+          if (open)
+            fixOpen.clr(d);
         }
       }
       if (clob) {
         calls.r.push(Range{pd, pd});
-        for (u32 r = 0; r < NPHYS; r++)
-          if (alloc(r) && ri.callerSaved.has(r)) {
+        for (u32 w = 0; w < countof(allocCallerSaved.w); w++)
+          for (u64 m = allocCallerSaved.w[w]; m; m &= m - 1) {
+            u32 r = w * 64 + (u32)__builtin_ctzll(m);
             fixed[r].r.push(Range{pd, pd});
             if (!splitCall)
               fixedNoCall[r].r.push(Range{pd, pd});
@@ -700,8 +701,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             openEnd[x] = pu;
             opened.push(x);
           }
-        } else if (alloc(u) && fixEnd[u] == NONE) {
+        } else if (allocSet.has(u) && !fixOpen.has(u)) {
           fixEnd[u] = pu;
+          fixOpen.set(u);
         }
       }
     }
@@ -716,8 +718,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         openEnd[x] = NONE;
       }
     // physical registers are never live across blocks
-    for (u32 r = 0; r < NPHYS; r++)
-      if (fixEnd[r] != NONE) {
+    for (u32 w = 0; w < countof(fixOpen.w); w++)
+      for (u64 m = fixOpen.w[w]; m; m &= m - 1) {
+        u32 r = w * 64 + (u32)__builtin_ctzll(m);
         fixed[r].r.push(Range{bs, fixEnd[r]});
         fixedNoCall[r].r.push(Range{bs, fixEnd[r]});
       }
@@ -768,10 +771,12 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()) || sp.temp[x] || pinned[x])
       weight[x] = HUGE_VAL;
   }
-  for (u32 r = 0; r < NPHYS; r++) {
-    fixed[r].finish();
-    fixedNoCall[r].finish();
-  }
+  for (u32 w = 0; w < countof(allocSet.w); w++)
+    for (u64 m = allocSet.w[w]; m; m &= m - 1) {
+      u32 r = w * 64 + (u32)__builtin_ctzll(m);
+      fixed[r].finish();
+      fixedNoCall[r].finish();
+    }
   calls.finish();
   // a vector in r would lose all but the part calls preserve (RegInfo::vecClobbered)
   auto vecCall = [&](u8 c, u32 r) { return c == RC_VEC && calls.r.n && ri.vecClobbered.has(r); };
@@ -1755,7 +1760,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       // more spilled uses of a class than scratch registers (fused multiply-
       // adds): another register of the class, saved around the instruction
       // in an emergency slot (LLVM's RegScavenger)
-      u32 nb = 0, borrowed[MI_OPS];
+      u32 nb = 0, borrowed[MI_OPS], bsave[MI_OPS];
       u8 bcls[MI_OPS];
       u32 picked[MI_OPS], npk = 0, dpicked[MI_OPS], ndpk = 0;
       bool impReady = false;
@@ -1778,7 +1783,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           if (!isVreg(r) && overlaps(p, r))
             return true;
         for (u32 q = 0; q < nb; q++)
-          if (overlaps(p, borrowed[q]))
+          if (overlaps(p, borrowed[q]) || overlaps(p, bsave[q]))
             return true;
         for (u32 q = 0; q < npk; q++)
           if (overlaps(p, picked[q]))
@@ -1803,23 +1808,61 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           instOperands(T, f, orig, impUses, impDefs, clob);
           impReady = true;
         }
-        for (u32 p : f.order[c].n ? f.order[c] : ri.order[c])
-          if (!busy(p, c) && allowed(x, p)) {
-            while (emergency.n <= nb)
-              emergency.push(-1);
-            u32 sz = T.spillSize(c), al = T.spillAlign(c);
-            if (emergency[nb] < 0 || f.slots[(u32)emergency[nb]].size < sz || f.slots[(u32)emergency[nb]].align < al) {
-              f.slots.push(MSlot{sz, al, 0});
-              emergency[nb] = (i32)f.slots.n - 1;
+        u32 fbP = ~0u, fbSave = 0;
+        u8 fbCls = c;
+        u32 pt = 2 * curIdx, csz = T.spillSize(c);
+        for (u32 p : f.order[c].n ? f.order[c] : ri.order[c]) {
+          if (busy(p, c) || !allowed(x, p))
+            continue;
+          u32 sr = p;
+          u8 sc = c;
+          bool blocked = false;
+          for (u32 y = 0; y < nv; y++) {
+            if (assign[y] < 0 || !overlaps(p, (u32)assign[y]) || !live[y].covers(pt))
+              continue;
+            u8 yc = f.vclass[y];
+            u32 ysz = T.spillSize(yc);
+            if (csz && (!ysz || ysz > csz)) {
+              if (yc == RC_VEC && !T.vecSpills()) {
+                blocked = true;
+                break;
+              }
+              sr = (u32)assign[y];
+              sc = yc;
             }
-            MInst st = T.spillStore(p, (u32)emergency[nb], c);
-            st.line = m.line;
-            st.file = m.file;
-            st.site = m.site;
-            out.push(st);
-            bcls[nb] = c;
-            return borrowed[nb++] = p;
           }
+          if (blocked)
+            continue;
+          if (sc == c) {
+            fbP = p;
+            fbSave = p;
+            fbCls = c;
+            break;
+          }
+          if (fbP == ~0u) {
+            fbP = p;
+            fbSave = sr;
+            fbCls = sc;
+          }
+        }
+        if (fbP != ~0u) {
+          while (emergency.n <= nb)
+            emergency.push(-1);
+          u32 sz = T.spillSize(fbCls), al = T.spillAlign(fbCls);
+          if (emergency[nb] < 0 || (!sz) != (!f.slots[(u32)emergency[nb]].size) ||
+              f.slots[(u32)emergency[nb]].size < sz || f.slots[(u32)emergency[nb]].align < al) {
+            f.slots.push(MSlot{sz, al, 0});
+            emergency[nb] = (i32)f.slots.n - 1;
+          }
+          MInst st = T.spillStore(fbSave, (u32)emergency[nb], fbCls);
+          st.line = m.line;
+          st.file = m.file;
+          st.site = m.site;
+          out.push(st);
+          bsave[nb] = fbSave;
+          bcls[nb] = fbCls;
+          return borrowed[nb++] = fbP;
+        }
         fatal("internal: too many spilled operands");
       };
       for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
@@ -1906,7 +1949,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         out.push(st);
       }
       for (u32 q = 0; q < nb; q++) {
-        MInst ld = T.spillLoad(borrowed[q], (u32)emergency[q], bcls[q]);
+        MInst ld = T.spillLoad(bsave[q], (u32)emergency[q], bcls[q]);
         ld.line = m.line;
         ld.file = m.file;
         ld.site = m.site;

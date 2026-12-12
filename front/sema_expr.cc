@@ -1770,12 +1770,12 @@ void Sema::stmt(Stmt* s) {
   // several from a call: each its result's type, or the one declared
   case SK::Let:
     if (s->body.n) {
-      Type* rt;
+      Type *rt, *shared = nullptr;
       if (s->te) {
         // T a, b = f(): its results, or one for the last of a declarator list
-        Type* t = resolve(s->te);
+        shared = resolve(s->te);
         s->e->multiOk = true;
-        Type* it = value(s->e, t);
+        Type* it = value(s->e, shared);
         if (!isMulti(it)) {
           s->e->multiOk = false;
           Stmt* last = s->body[s->body.n - 1];
@@ -1792,17 +1792,30 @@ void Sema::stmt(Stmt* s) {
         rt = results(s->e, s->body.n, it);
       } else
         rt = results(s->e, s->body.n);
+      bool bareMut = shared != nullptr;
+      if (!bareMut && !s->body[0]->te && !s->body[0]->mut) {
+        bareMut = true;
+        for (u32 k = 1; k < s->body.n; k++)
+          if (s->body[k]->te || !s->body[k]->mut)
+            bareMut = false;
+      }
       for (u32 k = 0; k < s->body.n; k++) {
         Stmt* v = s->body[k];
         if (v->name == symDiscard && !v->te)
           continue;
         Type* t = rt ? rt->params[k] : types.terr;
-        if (v->te) {
+        if (shared) {
+          if (rt)
+            same(v->loc, t, shared);
+          t = shared;
+        } else if (v->te) {
           Type* dt = resolve(v->te);
           if (rt)
             same(v->loc, t, dt);
           t = dt;
         }
+        if (bareMut)
+          v->mut = s->body[0]->mut;
         v->var = newVar(v->name, v->loc, t, v->mut, false);
         v->var->written = true;
       }
@@ -2438,7 +2451,8 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
       return false;
     };
     if (t->ed && !t->ed->flags) {
-      enumValues(t->ed);
+      if (!t->ed->valued)
+        enumValues(t->ed);
       for (const EnumItem& it : t->ed->items)
         if (!covered(it.v)) {
           if (nmiss < 4) {

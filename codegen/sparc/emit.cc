@@ -1233,6 +1233,7 @@ struct SparcEmitter : Emitter {
       b32(f3(2, d, 0x28, 5, 0));
       b32(a << 25 | 4u << 22 | (u32)((off >> 10) & 0x3fffff));
       b32(f3i(2, a, 0x02, a, (i64)(off & 0x3ff)));
+      b32(f3i(2, a, 0x27, a, 0));
       b32(f3(2, d, 0x00, d, a));
       break;
     }
