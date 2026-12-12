@@ -614,6 +614,8 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
     return false;
   if (at && !os && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at))
     return false;
+  if (at && !ol && os && os->op == Op::Slot && slotPrivateAt((u32)os->imm, at))
+    return false;
   if ((!os && ol && privateObject(ol)) || (!ol && os && privateObject(os)))
     return false;
   i64 ds, dl;
@@ -1144,7 +1146,12 @@ bool Opt::loadPRE(bool haveAvail) {
   if (!haveAvail && !availLoads(loadIn, loadOut))
     return false;
   Vec<Vec<Inst*>>& out = loadOut;
-  bool any = false;
+  bool any = false, split = false;
+  auto dom = [&](Block* a, Block* c) {
+    if (c->id >= domIn.n)
+      c = c->preds[0];
+    return a->id < domIn.n && dominates(a, c);
+  };
   Vec<Inst*>& vals = scrInsts;
   Vec<Inst*> stores;
   u32 lim[2] = {M.addr.intRegs >= 24 ? 12u : M.addr.intRegs >= 12 ? 8u
@@ -1154,6 +1161,12 @@ bool Opt::loadPRE(bool haveAvail) {
   for (Block* b : rpo) {
     if (b->preds.n < 2)
       continue;
+    bool header = false;
+    for (Block* p : b->preds)
+      if (p->id < domIn.n && dominates(b, p)) {
+        header = true;
+        break;
+      }
     stores.clear();
     u32 hoisted[2] = {0, 0};
     for (u32 k = 0; k < b->insts.n; k++) {
@@ -1214,7 +1227,9 @@ bool Opt::loadPRE(bool haveAvail) {
           }
         }
         if (!v) {
-          if (miss != ~0u || p->succs.n != 1 || !(pureAd || dominates(base->bb, p)) || hoisted[cls] >= lim[cls])
+          bool canSplit = p->succs.n > 1 && header && p->id < domIn.n && !dominates(b, p) &&
+                          p->term()->op == Op::CondBr && p->term()->tgt[0] != p->term()->tgt[1];
+          if (miss != ~0u || (p->succs.n != 1 && !canSplit) || !(pureAd || dom(base->bb, p)) || hoisted[cls] >= lim[cls])
             break;
           miss = vals.n;
         }
@@ -1224,11 +1239,18 @@ bool Opt::loadPRE(bool haveAvail) {
         continue;
       if (miss != ~0u) {
         Block* p = b->preds[miss];
+        if (p->succs.n > 1) {
+          Block* oldP = p;
+          p = splitEdge(b, miss);
+          out.resize(f->blocks.n);
+          copyInstVec(out[p->id], out[oldP->id]);
+          split = true;
+        }
         Inst* pad = base;
-        if (base->op == Op::Global && !dominates(base->bb, p)) {
+        if (base->op == Op::Global && !dom(base->bb, p)) {
           pad = insertAt(p, p->insts.n - 1, Op::Global, base->ty, i->loc);
           pad->imm = base->imm;
-        } else if (isC(base) && !dominates(base->bb, p)) {
+        } else if (isC(base) && !dom(base->bb, p)) {
           pad = insertAt(p, p->insts.n - 1, Op::Const, base->ty, i->loc);
           pad->imm = base->imm;
         }
@@ -1271,6 +1293,8 @@ bool Opt::loadPRE(bool haveAvail) {
       any = true;
     }
   }
+  if (split)
+    dominators();
   return any;
 }
 

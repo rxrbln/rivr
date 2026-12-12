@@ -874,6 +874,18 @@ bool Opt::simplifyInst(Inst* i) {
           return true;
         }
       }
+      // x - ((x >> k) << k) -> x & ((1 << k) - 1)
+      if (i->op == Op::Sub && i->ty == IT_W && b->op == Op::Shl && b->ty == IT_W && isC(b->args[1])) {
+        Inst* s = b->args[0];
+        u64 k = (u64)b->args[1]->imm;
+        if (k > 0 && k < M.wordBits && (s->op == Op::ShrA || s->op == Op::ShrL) && s->ty == IT_W &&
+            s->args[0] == a && isC(s->args[1]) && (u64)s->args[1]->imm == k) {
+          i->op = Op::And;
+          setArg(i, 1, constBefore(i, canonW((i64)((1ull << k) - 1), M.wordBits), IT_W));
+          changed = true;
+          return true;
+        }
+      }
       // 0 - x becomes neg x
       if (i->op == Op::Sub && i->ty == IT_W && isK(a, 0)) {
         removeUser(a, i);
@@ -986,6 +998,17 @@ bool Opt::simplifyInst(Inst* i) {
           return true;
         }
       }
+      // (x - 1) ^ -1 -> -x
+      if (i->op == Op::Xor && i->ty == IT_W && isK(b, -1) &&
+          ((a->op == Op::Add && a->ty == IT_W && isK(a->args[1], -1)) ||
+           (a->op == Op::Sub && a->ty == IT_W && isK(a->args[1], 1)))) {
+        removeUser(b, i);
+        i->args.pop();
+        i->op = Op::Neg;
+        setArg(i, 0, a->args[0]);
+        changed = true;
+        return true;
+      }
       // !cmp: invert a compare with no other users
       if (i->op == Op::Xor && isK(b, 1) && isCmp(a->op) && realUsers(a) == 1 && invert(a)) {
         for (u32 k = a->users.n; k-- > 0;)
@@ -1084,6 +1107,15 @@ bool Opt::simplifyInst(Inst* i) {
     }
     if ((i->op == Op::Neg || i->op == Op::Not || i->op == Op::FNeg) && a->op == i->op) {
       replace(i, a->args[0]);
+      return true;
+    }
+    // ~(x - 1) -> -x
+    if (i->op == Op::Not && i->ty == IT_W &&
+        ((a->op == Op::Add && a->ty == IT_W && isK(a->args[1], -1)) ||
+         (a->op == Op::Sub && a->ty == IT_W && isK(a->args[1], 1)))) {
+      i->op = Op::Neg;
+      setArg(i, 0, a->args[0]);
+      changed = true;
       return true;
     }
     if (i->op == Op::Abs && i->ty == IT_W) {

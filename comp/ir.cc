@@ -194,8 +194,15 @@ static bool hasAddress(Inst* x) {
 }
 
 bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
-  Vec<Inst*> work;
-  work.push(x);
+  Vec<Inst*> work, seen;
+  auto push = [&](Inst* v) {
+    for (Inst* s : seen)
+      if (s == v)
+        return;
+    seen.push(v);
+    work.push(v);
+  };
+  push(x);
   bool esc = false;
   auto escape = [&](Inst* u) {
     esc = true;
@@ -237,9 +244,17 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
             return true;
           break;
         }
-        work.push(u);
+        push(u);
         break;
       }
+      case Op::Phi:
+        if (addrObject(u) != x) {
+          if (escape(u))
+            return true;
+          break;
+        }
+        push(u);
+        break;
       default:
         if (escape(u))
           return true;
@@ -265,11 +280,42 @@ void escapeAnalysis(IRModule& m, bool program) {
           m.escapes[(u32)i->imm] = 1;
 }
 
-static Inst* addrObjectRec(Inst* a, u32 d, u32& budget) {
+static Inst* const ADDR_SELF = (Inst*)(uintptr_t)1;
+
+static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Vec<Inst*>& seen) {
   for (; d < 16 && budget; d++) {
     budget--;
     if (a->op == Op::Slot || a->op == Op::Global)
       return a;
+    if (a->op == Op::Phi) {
+      if (!a->args.n)
+        return nullptr;
+      for (Inst* s : seen)
+        if (s == a)
+          return ADDR_SELF;
+      seen.push(a);
+      Inst* obj = nullptr;
+      bool ok = true;
+      for (Inst* arg : a->args) {
+        Inst* r = addrObjectRec(arg, d + 1, budget, seen);
+        if (!r) {
+          ok = false;
+          break;
+        }
+        if (r == ADDR_SELF)
+          continue;
+        if (obj && (obj->op != r->op || obj->imm != r->imm)) {
+          ok = false;
+          break;
+        }
+        obj = r;
+      }
+      seen.pop();
+      if (!ok)
+        return nullptr;
+      return obj ? obj : seen.n ? ADDR_SELF
+                                : nullptr;
+    }
     // pointer minus integer (not pointer minus pointer)
     if (a->op == Op::Sub) {
       if (hasAddress(a->args[1]))
@@ -288,8 +334,8 @@ static Inst* addrObjectRec(Inst* a, u32 d, u32& budget) {
       continue;
     }
     // pointer plus integer: at most one operand carries an address
-    Inst* l = addrObjectRec(a->args[0], d + 1, budget);
-    Inst* r = addrObjectRec(a->args[1], d + 1, budget);
+    Inst* l = addrObjectRec(a->args[0], d + 1, budget, seen);
+    Inst* r = addrObjectRec(a->args[1], d + 1, budget, seen);
     if (l && r)
       return nullptr;
     return l ? l : r;
@@ -299,7 +345,9 @@ static Inst* addrObjectRec(Inst* a, u32 d, u32& budget) {
 
 Inst* addrObject(Inst* a) {
   u32 budget = 64;
-  return addrObjectRec(a, 0, budget);
+  Vec<Inst*> seen;
+  Inst* r = addrObjectRec(a, 0, budget, seen);
+  return r == ADDR_SELF ? nullptr : r;
 }
 
 Inst* addrBase(Inst* a, i64& off) {
