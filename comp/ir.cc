@@ -444,7 +444,7 @@ void killInst(Inst* i) {
 }
 
 // Block::reachable from the entry; returns count of reachable blocks
-static u32 markReachable(IRFunc* f) {
+u32 markReachable(IRFunc* f) {
   u32 nb = f->blocks.n;
   Block** bp = f->blocks.p;
   for (u32 k = 0; k < nb; k++)

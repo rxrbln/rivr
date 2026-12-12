@@ -772,6 +772,7 @@ inline void clearDbg(Inst* u) {
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc);
 // counts changes of operands and uses (the helpers below), for irCleanup
 extern u64 irEpoch;
+u32 markReachable(IRFunc* f);
 void irCleanup(IRFunc* f);
 // unreachable blocks lose their edges out (also cycles of them), so walks
 // over predecessors see only reachable blocks

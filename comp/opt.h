@@ -453,6 +453,10 @@ struct Opt {
         domDirty = false;
       }
     };
+    struct ThreadPlan {
+      Block *T, *p, *S;
+    };
+    Vec<ThreadPlan> plans;
     for (u32 bi = 0; bi < f->blocks.n; bi++) {
       Block* T = f->blocks[bi];
       Inst* t = T->term();
@@ -500,11 +504,37 @@ struct Opt {
           threadBudget -= (i32)ops + 1;
         } else if (isHeader())
           break;
-        threadEdge(T, k, t->tgt[v ? 0 : 1]);
-        domDirty = true;
-        changed = true;
+        plans.push(ThreadPlan{T, p, t->tgt[v ? 0 : 1]});
       }
     }
+    bool threaded = false;
+    for (ThreadPlan& pl : plans) {
+      Block *T = pl.T, *p = pl.p, *S = pl.S;
+      u32 k = UINT32_MAX;
+      for (u32 i = 0; i < T->preds.n; i++)
+        if (T->preds[i] == p) {
+          k = i;
+          break;
+        }
+      if (k == UINT32_MAX)
+        continue;
+      Inst* pt = p->term();
+      if (!pt || pt->tgt[0] == pt->tgt[1] || p == T)
+        continue;
+      bool hasTS = false;
+      for (Block* sp : S->preds)
+        if (sp == T) {
+          hasTS = true;
+          break;
+        }
+      if (!hasTS)
+        continue;
+      threadEdge(T, k, S);
+      threaded = true;
+      changed = true;
+    }
+    if (threaded)
+      domDirty = true;
   }
   void threadEdge(Block* T, u32 k, Block* S);
 

@@ -1050,9 +1050,11 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   for (Block* b : rpo) {
     if (!stable)
       done[b->id] = 0;
-    meet(b, !stable);
-    for (Inst* x : av)
-      in[b->id].push(x);
+    if (!stable || hasMem[b->id]) {
+      meet(b, !stable);
+      for (Inst* x : av)
+        in[b->id].push(x);
+    }
     if (!stable) {
       if (hasMem[b->id])
         transferLoads(b, av, keep, false);

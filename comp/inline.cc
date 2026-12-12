@@ -329,7 +329,7 @@ struct Inliner {
     f->blocks.push(cont);
     f->cfgEpoch++;
     if (!rets.n) {
-      irCleanup(f);
+      markReachable(f);
       return false;
     }
     return true;
@@ -669,7 +669,7 @@ struct Inliner {
               calls.push(i);
         bool cyclicValid = false, inlined = false;
         for (Inst* call : calls) {
-          if (call->dead)
+          if (call->dead || !call->bb->reachable)
             continue;
           IRFunc* g = M.funcs[(u32)call->imm];
           if (own[g->index])
