@@ -89,6 +89,7 @@ enum Tok : u16 {
   T_THROW,
   T_MOVE,
   T_ASM,
+  T_CDECL,
   T_ELLIPSIS,
   T_DOTDOT,
   T_COUNT

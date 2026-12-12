@@ -6404,6 +6404,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   ELF symbol image in the executable, as the JIT's. Executables are unsigned;
   `signtool` signs them as they are; `-mwindows` writes a windowed program,
   without a console.
+  `fn cdecl` marks a function that C code calls where the convention differs
+  (`i386-windows`: the C runtime's callbacks; an object names it `_name`).
   `-c` writes COFF objects: an
   imported function is the `__imp_` symbol of its DLL's import library, which
   the object names for the linker (`/DEFAULTLIB`), `i386-windows` by its

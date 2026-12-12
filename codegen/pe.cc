@@ -661,7 +661,7 @@ struct ObjSect {
 // function as the __imp_ symbol of its address word, which the DLL's import
 // library defines (.drectve names it: /DEFAULTLIB). The fields hold the
 // addends. i386: C's names with an underscore, a function that pops its
-// arguments (stdcall) with @ and their bytes, without
+// arguments (stdcall, all but 'fn cdecl') with @ and their bytes, without
 // the address of a result in memory (as Microsoft's compiler counts). An
 // import's convention is unknown: named as stdcall by the bytes its calls
 // pass, with the C name as the linker's alternative (/ALTERNATENAME).
@@ -767,7 +767,7 @@ bool writePeObject(const char* path, Obj& o, Target& T, bool debug) {
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted) {
       std::string name = pre + std::string(S(o.funcs[i].name));
-      if (!w64 && i < o.ir->funcs.n)
+      if (!w64 && i < o.ir->funcs.n && !o.ir->funcs[i]->cConv)
         name += "@" + std::to_string(o.ir->funcs[i]->abi.argStack - (o.ir->funcs[i]->sret ? w : 0));
       funcSym[i] = symbol(name, o.funcs[i].off, text, SYM_FUNCTION, o.funcs[i].local ? SYM_STATIC : SYM_EXTERNAL);
     }

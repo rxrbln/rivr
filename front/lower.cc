@@ -901,6 +901,9 @@ struct Lower {
     sigDone[g->index] = 1;
     bool mainVoid = g->ret->kind == Type::Void && std::string_view(S(g->name)) == "main";
     signature(g->ty, mainVoid, s);
+    // 'fn cdecl' where the functions pop their arguments: the caller does
+    if (g->cConv && M.cc == CC_I386 && M.pe)
+      s.pop = 0;
     return s;
   }
   void signature(Type* ft, bool retWord, AbiSig& s) {
@@ -2561,6 +2564,7 @@ struct Lower {
     f->name = fn->name;
     f->loc = curLoc = fn->loc;
     f->index = fn->index;
+    f->cConv = fn->cConv;
     f->nparams = fn->params.n;
     f->inlineHint = fn->inlineHint;
     f->exported = fn->pub;

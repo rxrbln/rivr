@@ -1451,6 +1451,7 @@ struct Parser {
     f->inlineHint = accept(T_INLINE);
     f->loc = cur().loc;
     expect(T_FN);
+    f->cConv = accept(T_CDECL);
     // no return type when the name is directly followed by '(', or a
     // generic's by its parameters
     bool bare = is(T_IDENT) && (at(i + 1).k == T_LPAREN || (genName && cur().sym == genName && at(i + 1).k == T_LT));

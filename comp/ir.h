@@ -426,6 +426,7 @@ struct IRFunc {
   u32 domBlocks = 0;
   bool inlineHint = false;
   bool exported = false;  // pub (and main): a global symbol, a root of objects
+  bool cConv = false;     // 'fn cdecl': the C convention where the default is another
   bool sret = false;      // the result through memory, the first argument its address
   Vec<InlineSite> sites;  // Loc::site - 1
 };
