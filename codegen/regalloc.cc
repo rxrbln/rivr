@@ -1472,27 +1472,138 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       }
       splitVregs.push(x);
     }
+  auto mapDbg = [&](MInst& d, const Vec<u32>* preSplits) -> bool {
+    bool changed = false;
+    for (u32 p = 0; p < dbgPieces(d); p++) {
+      if (dbgKind(d, p) != DK_REG || !isVreg(d.r[p]))
+        continue;
+      u32 x = d.r[p] - VREG0;
+      if (preSplits) {
+        bool inSplit = false;
+        for (u32 sx : *preSplits)
+          if (sx == x) {
+            inSplit = true;
+            break;
+          }
+        if (inSplit && !remat[x]) {
+          setDbgKind(d, p, DK_SPILL);
+          d.r[p] = (u32)callSlot[x];
+          changed = true;
+          continue;
+        }
+      }
+      if (assign[x] >= 0)
+        d.r[p] = (u32)assign[x];
+      else if (spill[x] >= 0 || sp.home[x] >= 0) {
+        setDbgKind(d, p, DK_SPILL);
+        d.r[p] = (u32)(spill[x] >= 0 ? spill[x] : sp.home[x]);
+      } else
+        setDbgKind(d, p, DK_NONE);
+    }
+    return changed;
+  };
+  // track active OP_DBG markers for variables referencing callSplit vregs
+  Vec<i32> varMap;
+  Vec<MInst> dbgPool;
+  Vec<Vec<i32>> dbgIn;
+  u32 nsv = 0;
+  auto dbgId = [&](const MInst& dm) -> i32 {
+    for (u32 k = 0; k < dbgPool.n; k++) {
+      const MInst& o = dbgPool[k];
+      if (o.sym == dm.sym && o.aux == dm.aux && o.r[0] == dm.r[0] && o.r[1] == dm.r[1] &&
+          o.imm == dm.imm && o.coff == dm.coff)
+        return (i32)k;
+    }
+    dbgPool.push(dm);
+    return (i32)dbgPool.n - 1;
+  };
+  if (splitVregs.n) {
+    u32 maxVar = 0;
+    for (const MBlock& mb : f.blocks)
+      for (const MInst& m : mb.insts)
+        if (m.flags & MF_DBG)
+          for (u32 p = 0; p < dbgPieces(m); p++)
+            if (dbgKind(m, p) == DK_REG && isVreg(m.r[p]) && callSplit[m.r[p] - VREG0] && assign[m.r[p] - VREG0] >= 0)
+              if (m.sym + 1 > maxVar)
+                maxVar = m.sym + 1;
+    if (maxVar) {
+      varMap.resize(maxVar);
+      varMap.fill(-1);
+      for (const MBlock& mb : f.blocks)
+        for (const MInst& m : mb.insts)
+          if ((m.flags & MF_DBG) && m.sym < maxVar && varMap[m.sym] < 0)
+            for (u32 p = 0; p < dbgPieces(m); p++)
+              if (dbgKind(m, p) == DK_REG && isVreg(m.r[p]) && callSplit[m.r[p] - VREG0] && assign[m.r[p] - VREG0] >= 0) {
+                varMap[m.sym] = (i32)nsv++;
+                break;
+              }
+      Vec<Vec<u32>> preds;
+      blockPreds(f, preds);
+      dbgIn.resize(nb);
+      Vec<Vec<i32>> dbgOut;
+      dbgOut.resize(nb);
+      Vec<u8> done;
+      done.resize(nb);
+      for (u32 b = 0; b < nb; b++) {
+        dbgIn[b].resize(nsv);
+        dbgIn[b].fill(-1);
+        dbgOut[b].resize(nsv);
+        dbgOut[b].fill(-1);
+      }
+      Vec<i32> st;
+      st.resize(nsv);
+      for (bool changed = true; changed;) {
+        changed = false;
+        for (u32 b = 0; b < nb; b++) {
+          st.fill(-1);
+          bool first = true;
+          if (b)
+            for (u32 p : preds[b]) {
+              if (!done[p])
+                continue;
+              for (u32 k = 0; k < nsv; k++)
+                st[k] = first ? dbgOut[p][k] : st[k] == dbgOut[p][k] ? st[k]
+                                                                     : -1;
+              first = false;
+            }
+          if (b && first)
+            continue;
+          for (u32 k = 0; k < nsv; k++)
+            dbgIn[b][k] = st[k];
+          for (const MInst& m : f.blocks[b].insts)
+            if ((m.flags & MF_DBG) && m.sym < varMap.n && varMap[m.sym] >= 0)
+              st[(u32)varMap[m.sym]] = dbgId(m);
+          bool diff = !done[b];
+          for (u32 k = 0; k < nsv && !diff; k++)
+            diff = dbgOut[b][k] != st[k];
+          if (diff) {
+            for (u32 k = 0; k < nsv; k++)
+              dbgOut[b][k] = st[k];
+            done[b] = 1;
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  Vec<i32> curDbg, splitDbg;
   u32 csIdx = 0;
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     Vec<MInst> out;
     out.reserve(mb.insts.n);
+    if (nsv) {
+      curDbg.resize(nsv);
+      for (u32 k = 0; k < nsv; k++)
+        curDbg[k] = dbgIn[b][k];
+    }
     u32 instIdx = first[b];
     for (MInst m : mb.insts) {
       // debug markers are no uses, their vregs map to the final location
       if (m.flags & MF_DBG) {
-        for (u32 p = 0; p < dbgPieces(m); p++) {
-          if (dbgKind(m, p) != DK_REG || !isVreg(m.r[p]))
-            continue;
-          u32 x = m.r[p] - VREG0;
-          if (assign[x] >= 0)
-            m.r[p] = (u32)assign[x];
-          else if (spill[x] >= 0 || sp.home[x] >= 0) {
-            setDbgKind(m, p, DK_SPILL);
-            m.r[p] = (u32)(spill[x] >= 0 ? spill[x] : sp.home[x]);
-          } else
-            setDbgKind(m, p, DK_NONE);
-        }
+        if (nsv && m.sym < varMap.n && varMap[m.sym] >= 0)
+          curDbg[(u32)varMap[m.sym]] = dbgId(m);
+        mapDbg(m, nullptr);
         out.push(m);
         continue;
       }
@@ -1549,6 +1660,31 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         st.file = m.file;
         st.site = m.site;
         out.push(st);
+      }
+      splitDbg.clear();
+      if (nsv && liveSplits.n) {
+        for (u32 k = 0; k < nsv; k++) {
+          if (curDbg[k] < 0)
+            continue;
+          const MInst& dm = dbgPool[(u32)curDbg[k]];
+          bool hit = false;
+          for (u32 p = 0; p < dbgPieces(dm) && !hit; p++)
+            if (dbgKind(dm, p) == DK_REG && isVreg(dm.r[p]))
+              for (u32 sx : liveSplits)
+                if (sx == dm.r[p] - VREG0) {
+                  hit = true;
+                  break;
+                }
+          if (!hit)
+            continue;
+          splitDbg.push(curDbg[k]);
+          MInst pre = dm;
+          pre.line = m.line;
+          pre.file = m.file;
+          pre.site = m.site;
+          if (mapDbg(pre, &liveSplits))
+            out.push(pre);
+        }
       }
       u32 k[RC_COUNT] = {};
       // an indexed access with more spilled operands than scratch registers
@@ -1751,6 +1887,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         ld.file = m.file;
         ld.site = m.site;
         out.push(ld);
+      }
+      for (i32 id : splitDbg) {
+        MInst post = dbgPool[(u32)id];
+        post.line = m.line;
+        post.file = m.file;
+        post.site = m.site;
+        mapDbg(post, nullptr);
+        out.push(post);
       }
     }
     mb.insts = std::move(out);

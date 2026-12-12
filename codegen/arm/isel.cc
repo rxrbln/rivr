@@ -2211,11 +2211,17 @@ struct Sel : ISel {
       }
       break;
     }
-    // the W forms clear the upper half, a zero extended 16-bit value stays so
+    // the W forms clear the upper 32 bits; 16-bit rev16 swaps both halfwords, so mask to 16 bits
     case ::Op::Bswap:
-      put(mI(i->imm == 64 ? REV : i->imm == 32 ? REVW
-                                               : REV16W,
-             v(i), reg(a), 0));
+      if (i->imm == 16) {
+        u32 t = newV();
+        put(mI(REV16W, t, reg(a), 0));
+        MInst z = mI(UBFM, v(i), t, 15 << 8);
+        z.aux = 1;
+        put(z);
+      } else {
+        put(mI(i->imm == 64 ? REV : REVW, v(i), reg(a), 0));
+      }
       break;
     case ::Op::BitRev: {
       u32 bits = (u32)i->imm, ra = reg(a);

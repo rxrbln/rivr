@@ -913,8 +913,8 @@ bool Opt::simplifyInst(Inst* i) {
     return false;
   }
   if (i->op == Op::Crc32 && isC(i->args[0]) && isC(i->args[1])) {
-    toConst(i, canonW((i64)foldCrc32((u32)i->args[0]->imm, (u64)i->args[1]->imm, i->size, i->aux != 0), M.wordBits),
-            IT_W);
+    toConst(i, canonTy((i64)foldCrc32((u32)i->args[0]->imm, (u64)i->args[1]->imm, i->size, i->aux != 0), i->ty, M.wordBits),
+            i->ty);
     return true;
   }
   // the integer of two words (FT_FCVT64)

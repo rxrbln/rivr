@@ -14,6 +14,7 @@ inline i64 canonTy(i64 v, u8 ty, u32 wordBits) { return canonW(v, intBits(ty, wo
 i64 foldRot(Op op, i64 a, i64 n, u32 w);
 // CRC-32 step of crc with bytes low bytes of val (LSB first); castagnoli: 0x82f63b78 vs IEEE 0xedb88320
 u32 foldCrc32(u32 crc, u64 val, u32 bytes, bool castagnoli);
+u32 crc32Table(IRModule& M, bool castagnoli);
 
 // binary operation on constants of operand type ty; compares yield 0 or 1.
 // false when the result is not a constant (division by zero)

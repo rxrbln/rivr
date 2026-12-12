@@ -73,6 +73,7 @@ fn u64 ref_clmulh(u64 a, u64 b, u64 bits) {
 }
 
 fn u16 rt_bswap16(u16 x) return bswap(x);
+pub fn u64 bswap16_dirty(u32 y) return bswap(y as u16) as u64;
 fn u32 rt_bswap32(u32 x) return bswap(x);
 fn u64 rt_bswap64(u64 x) return bswap(x);
 fn i16 rt_bswap_i16(i16 x) return bswap(x);
@@ -379,6 +380,13 @@ fn isize main() {
     prefetch_w(&buf[0]);
     if (buf[0] != 42)
         return 90;
+
+    // 16-bit bswap with dirty upper bits in a 32-bit register
+    [3]u32 dvals = [0xdead1234, 0xffff0001, 0x12345678];
+    [3]u64 dexp = [0x3412, 0x0100, 0x7856];
+    for (i64 i = 0; i < 3; i += 1)
+        if (bswap16_dirty(dvals[i]) != dexp[i])
+            return 91;
 
     0
 }

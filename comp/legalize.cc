@@ -492,14 +492,36 @@ struct Legalizer {
       return nullptr;
     }
     case Op::Crc32: {
-      Pair x = P(b);
-      Inst* c1 = mk(Op::Crc32, IT_W, a, x.lo);
-      c1->size = (u8)(H / 8);
-      c1->aux = i->aux;
-      Inst* c2 = mk(Op::Crc32, IT_W, c1, x.hi);
-      c2->size = (u8)(H / 8);
-      c2->aux = i->aux;
-      return c2;
+      if (WT == IT_I64) {
+        Pair x = P(b);
+        Inst* c1 = mk(Op::Crc32, HT, a, x.lo);
+        c1->size = (u8)(H / 8);
+        c1->aux = i->aux;
+        Inst* c2 = mk(Op::Crc32, HT, c1, x.hi);
+        c2->size = (u8)(H / 8);
+        c2->aux = i->aux;
+        return c2;
+      }
+      // 16-bit target: expand 32-bit CRC step over word pairs via the 256-entry table
+      Pair crc = P(a);
+      Pair val = b->ty == WT ? P(b) : Pair{b, nullptr};
+      Inst* tbl = mk(Op::Global, IT_W);
+      tbl->imm = crc32Table(M, i->aux != 0);
+      for (u32 j = 0; j < i->size; j++) {
+        Inst* half = j < 2 ? val.lo : val.hi;
+        Inst* byte = (j & 1) ? w(Op::ShrL, half, kw(8)) : half;
+        Inst* idx = w(Op::And, w(Op::Xor, crc.lo, byte), kw(0xff));
+        Inst* addr = w(Op::Add, tbl, w(Op::Shl, idx, kw(2)));
+        Inst* a0 = mk(Op::Load, IT_W, addr);
+        a0->size = 2;
+        Inst* a1 = mk(Op::Load, IT_W, w(Op::Add, addr, kw(2)));
+        a1->size = 2;
+        Inst *eLo = M.bigEndian ? a1 : a0, *eHi = M.bigEndian ? a0 : a1;
+        crc.lo = w(Op::Xor, w(Op::Or, w(Op::ShrL, crc.lo, kw(8)), w(Op::Shl, crc.hi, kw(8))), eLo);
+        crc.hi = w(Op::Xor, w(Op::ShrL, crc.hi, kw(8)), eHi);
+      }
+      setPair(i, crc.lo, crc.hi);
+      return nullptr;
     }
     case Op::Clmul: {
       Pair x = P(a), y = P(b);

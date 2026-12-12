@@ -443,10 +443,11 @@ struct Lower {
       Inst* val = rval(e->args[1]);
       u32 bytes = (u32)e->args[1]->ty->plain()->size();
       bool castagnoli = e->builtin == BI_CRC32C;
+      u8 rty = ity(e->ty->plain());
       if (isC(crc) && isC(val))
-        return icnst((i64)foldCrc32((u32)crc->imm, (u64)val->imm, bytes, castagnoli), IT_W);
+        return icnst((i64)foldCrc32((u32)crc->imm, (u64)val->imm, bytes, castagnoli), rty);
       Inst* i = emit(Op::Crc32, crc, val);
-      i->ty = IT_W;
+      i->ty = rty;
       i->size = (u8)bytes;
       i->aux = castagnoli ? 1 : 0;
       return vn(i);

@@ -368,14 +368,15 @@ void buildExportsTrie(Vec<u8>& out, const std::vector<ExportSym>& syms) {
     std::string rem = s.name;
     while (!rem.empty()) {
       bool matched = false;
-      for (auto& e : nodes[cur].edges) {
+      for (size_t ei = 0; ei < nodes[cur].edges.size(); ei++) {
+        const std::string& lbl = nodes[cur].edges[ei].first;
         size_t p = 0;
-        while (p < e.first.size() && p < rem.size() && e.first[p] == rem[p])
+        while (p < lbl.size() && p < rem.size() && lbl[p] == rem[p])
           p++;
         if (p == 0)
           continue;
-        if (p == e.first.size()) {
-          cur = e.second;
+        if (p == lbl.size()) {
+          cur = nodes[cur].edges[ei].second;
           rem = rem.substr(p);
           matched = true;
           break;
@@ -383,6 +384,7 @@ void buildExportsTrie(Vec<u8>& out, const std::vector<ExportSym>& syms) {
         // split edge at p
         u32 mid = (u32)nodes.size();
         nodes.push_back(TrieNode{});
+        auto& e = nodes[cur].edges[ei];
         nodes[mid].edges.push_back({e.first.substr(p), e.second});
         e.first = e.first.substr(0, p);
         e.second = mid;

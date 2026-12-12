@@ -542,30 +542,9 @@ struct Expander {
     x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m2)), k(2)), w(Op::And, w(Op::ShrL, x, k(2)), k((i64)m2)));
     return w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m4)), k(4)), w(Op::And, w(Op::ShrL, x, k(4)), k((i64)m4)));
   }
-  u32 crc32Table(bool castagnoli) {
-    Sym nm = strtab.intern(castagnoli ? ".Lcrc32_c" : ".Lcrc32_ieee");
-    for (u32 g = 0; g < M.globals.n; g++)
-      if (M.globals[g].name == nm)
-        return g;
-    Global& g = M.globals.add();
-    g.name = nm;
-    g.align = 4;
-    g.size = 1024;
-    u32 poly = castagnoli ? 0x82f63b78u : 0xedb88320u;
-    for (u32 idx = 0; idx < 256; idx++) {
-      u32 c = idx;
-      for (u32 b = 0; b < 8; b++)
-        c = (c >> 1) ^ ((c & 1) ? poly : 0u);
-      for (u32 k = 0; k < 4; k++)
-        g.data.push((u8)(c >> (8 * (M.bigEndian ? 3 - k : k))));
-    }
-    if (M.escapes.n)
-      M.escapes.push((u8)0);
-    return M.globals.n - 1;
-  }
   Inst* crc32(Inst* crc, Inst* val, u32 bytes, bool castagnoli) {
     Inst* tbl = raw(Op::Global, nullptr, nullptr);
-    tbl->imm = crc32Table(castagnoli);
+    tbl->imm = crc32Table(M, castagnoli);
     if (W > 32)
       crc = w(Op::And, crc, k(0xffffffffll));
     for (u32 j = 0; j < bytes; j++) {
@@ -1415,4 +1394,26 @@ void formCarries(IRModule& m, IRFunc* f) {
     }
   if (any)
     irCleanup(f);
+}
+
+u32 crc32Table(IRModule& M, bool castagnoli) {
+  Sym nm = strtab.intern(castagnoli ? ".Lcrc32_c" : ".Lcrc32_ieee");
+  for (u32 g = 0; g < M.globals.n; g++)
+    if (M.globals[g].name == nm)
+      return g;
+  Global& g = M.globals.add();
+  g.name = nm;
+  g.align = 4;
+  g.size = 1024;
+  u32 poly = castagnoli ? 0x82f63b78u : 0xedb88320u;
+  for (u32 idx = 0; idx < 256; idx++) {
+    u32 c = idx;
+    for (u32 b = 0; b < 8; b++)
+      c = (c >> 1) ^ ((c & 1) ? poly : 0u);
+    for (u32 k = 0; k < 4; k++)
+      g.data.push((u8)(c >> (8 * (M.bigEndian ? 3 - k : k))));
+  }
+  if (M.escapes.n)
+    M.escapes.push((u8)0);
+  return M.globals.n - 1;
 }
