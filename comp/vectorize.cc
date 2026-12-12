@@ -3688,6 +3688,30 @@ struct Vectorizer : VecBase {
         cur = exit;
       };
       u32 unroll = U.bytes >= 64 && !reds.n && S >= 4 ? 2 : 4;
+      if (useHalf() && !pl && !knownTrips) {
+        u32 sm = ~0u;
+        for (u32 j = 0; j < mem.n; j++)
+          if (mem[j].op->op == Op::Store) {
+            sm = j;
+            break;
+          }
+        if (sm != ~0u) {
+          Block *t = block(), *exit = block();
+          Inst* a = addr(cur, mem[sm], i);
+          Inst* half = make(cur, Op::Eq, IT_W, make(cur, Op::And, IT_W, a, k(cur, U.bytes - 1)), k(cur, U.bytes / 2));
+          Inst* cond = make(cur, Op::And, IT_W, fits(cur, i, lanes / 2, true), half);
+          condbr(cur, cond, t, exit);
+          curCopies = 0;
+          body(t, i, 0, k(t, lanes / 2));
+          Inst* ni = make(t, Op::Add, IT_W, i, k(t, lanes / 2));
+          br(t, exit);
+          Inst* e = make(exit, Op::Phi, IT_W);
+          addArg(e, i);
+          addArg(e, ni);
+          i = e;
+          cur = exit;
+        }
+      }
       emitStep(unroll);
       if (!knownTrips && unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)
         once(lanes);
@@ -3762,12 +3786,12 @@ struct Vectorizer : VecBase {
     bmask.resize(R.n);
     emask.resize(eoff.back());
     sval.resize(mem.n);
-    // partial vectors leave to X: an exit of its own (H its only predecessor,
-    // no phis) takes their edges and the reductions' phis
+    // partial vectors (or exact-multiple half-width tails) leave directly to X
+    bool halfExact = !tail && useHalf() && rolled % (U.bytes / S / 2) == 0;
     bool phis = false;
     for (Inst* x : X->insts)
       phis |= !x->dead && x->op == Op::Phi;
-    if (usePartial() && (X->preds.n != 1 || phis)) {
+    if ((usePartial() || halfExact) && (X->preds.n != 1 || phis)) {
       Vec<u32> ks;
       for (u32 k = 0; k < X->preds.n; k++)
         if (X->preds[k] == H)
@@ -3805,8 +3829,8 @@ struct Vectorizer : VecBase {
     bool ordered = pl || known;
     if (pl || !ordered)
       G = block();
-    // the scalar loop finishes fixed width loops, partial vectors the others
-    Block* after = usePartial() && !tail ? X : H;
+    // the scalar loop finishes fixed width loops, partial vectors / exact tails the others
+    Block* after = (usePartial() && !tail) || (halfExact && !pl) ? X : H;
     Vec<Inst*> result;
     Inst* i = vectors(cur, pl, after, result);
     // alignOpt: arrays not congruent run unaligned vector loops (from GU)

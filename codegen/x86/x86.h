@@ -264,6 +264,7 @@ enum Op : u16 {
   // VCVTPS2PH d, s / base, val, disp (msize 1; rounded by MXCSR.RC);
   // VPINSRW d, z, base, disp / VPEXTRW base, s, disp (16-bit lane 0 mem ops)
   PMOVX,
+  PMOVXR,  // reg-to-reg vpmovzx*/vpmovsx*, msize = opcode byte
   VPMOVT,
   PACKSSDW,
   PACKSSWB,
@@ -275,6 +276,7 @@ enum Op : u16 {
   VSHUFI32X4,
   VPERM2I128,
   VEXTRACTI128,
+  VEXTRACTI64X4,
   VBCASTI128,
   VINSERTI128,
   VEXTRACTM,
@@ -291,7 +293,9 @@ enum Op : u16 {
   PMADDUBSW,  // SSSE3/AVX2/AVX-512BW 66 0F 38 04: u8*i8 pairs summed into i16 lanes
   PHADDW,     // SSSE3/AVX2 66 0F 38 01: horizontal i16 pair sums
   VPERMQ,     // AVX2 66 0F 3A W1 00 ib: permute 64-bit lanes across 256-bit vector
-  VPMOVDW,    // AVX-512BW F3 0F 38 33: truncate 16x i32 in zmm to 16x i16 in ymm
+  VPMOVWB,    // AVX-512BW F3 0F 38 30: truncate 32x i16 in zmm to 32x i8 in ymm
+  VPMOVDW,    // AVX-512F F3 0F 38 33: truncate 16x i32 in zmm to 16x i16 in ymm
+  VPMOVQD,    // AVX-512F F3 0F 38 35: truncate 8x i64 in zmm to 8x i32 in ymm
   PSADBW,     // SSE2/AVX2/AVX-512BW 66 0F F6: unsigned byte sum of abs diffs into u64 lanes
   // SSSE3/SSE4.1/AVX2/AVX-512 map 2 (0F 38): abs (unary) and min/max (binary, W1 for 64-bit)
   PABSB,

@@ -55,10 +55,13 @@ struct ISel {
   Target* tgt = nullptr;
   Inst* flagsCond = nullptr;
   u8 flagsCc = 0;
+  u32 flagsIdx = ~0u;
   bool writesFlags(const MInst& m);
   bool flagsHold(Inst* c, u8& cc) {
     if (!c || flagsCond != c)
       return false;
+    if (flagsIdx < cb->insts.n && cb->insts[flagsIdx].nd)
+      cb->insts[flagsIdx].flags |= MF_VOL;  // kept for its flags
     cc = flagsCc;
     return true;
   }
@@ -67,6 +70,7 @@ struct ISel {
       return;
     flagsCond = c;
     flagsCc = cc;
+    flagsIdx = cb->insts.n ? cb->insts.n - 1 : ~0u;
   }
   // the register class of a value; vectors in RC_VEC unless the target
   // keeps them in its integer or float registers (IA-64)
