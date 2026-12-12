@@ -3455,7 +3455,7 @@ struct Sel : ISel {
       u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);
       u32 xa = newV(RC_FP), xb = newV(RC_FP);
       MInst ma = mRR(MOVQ_XG, xa, ra), mb = mRR(MOVQ_XG, xb, rb);
-      ma.aux = mb.aux = n == 64 ? X_W : 0;
+      ma.aux = mb.aux = n == 64 ? (u32)X_W : 0u;
       put(ma);
       put(mb);
       MInst mul = m2(PCLMULQDQ, xa, xb);
