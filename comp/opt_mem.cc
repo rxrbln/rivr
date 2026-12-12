@@ -1260,7 +1260,7 @@ bool Opt::bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi) {
 // them (a load that may alias by address and type class, a call, a
 // volatile access, the return) is dead. A path into the address's block
 // ends the search (the value changes there), as does a budget of steps.
-bool Opt::overwritten(Inst* s, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
+bool Opt::overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
   Inst* X = s->args[0];
   u32 steps = 0;
   const u32 BUDGET = 512;
@@ -1280,7 +1280,7 @@ bool Opt::overwritten(Inst* s, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
     return b->succs.n ? 0 : -1;
   };
   work.clear();
-  i32 r = scan(s->bb, indexOf(s->bb, s) + 1);
+  i32 r = scan(s->bb, pos + 1);
   if (r)
     return r > 0;
   // forward search: stamp = reachable non-overwriting, stamp+1 = overwriting
@@ -1333,12 +1333,14 @@ void Opt::deadStoresTo() {
   work.clear();
   u32 stamp = 1;
   for (Block* b : rpo)
-    for (Inst* i : b->insts)
+    for (u32 j = 0; j < b->insts.n; j++) {
+      Inst* i = b->insts[j];
       if (!i->dead && i->op == Op::Store && !i->vol && !isC(i->args[0])) {
-        if (overwritten(i, mark, stamp, work))
+        if (overwritten(i, j, mark, stamp, work))
           kill(i);
         stamp += 2;
       }
+    }
 }
 
 void Opt::deadStores() {

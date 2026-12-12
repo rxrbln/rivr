@@ -170,8 +170,8 @@ struct Inliner {
     return b;
   }
 
-  // replaces call in f by a copy of g's body
-  void inlineCall(IRFunc* f, Inst* call, IRFunc* g) {
+  // replaces call in f by a copy of g's body; returns whether g can return
+  bool inlineCall(IRFunc* f, Inst* call, IRFunc* g) {
     Block* b = call->bb;
     u32 at = 0;
     while (b->insts[at] != call)
@@ -320,22 +320,19 @@ struct Inliner {
     b->succs.push(entry);
     entry->preds.push(b);
 
-    // the copy and the continuation follow the call's block
-    Vec<Block*> blocks;
-    for (Block* x : f->blocks) {
-      blocks.push(x);
-      if (x != b)
-        continue;
-      for (Block* c : bm)
-        blocks.push(c);
-      blocks.push(cont);
+    // append the copy and continuation directly to avoid O(K * nb) rebuilds
+    for (Block* c : bm) {
+      c->id = f->blocks.n;
+      f->blocks.push(c);
     }
-    f->blocks = std::move(blocks);
+    cont->id = f->blocks.n;
+    f->blocks.push(cont);
     f->cfgEpoch++;
-    for (u32 k = 0; k < f->blocks.n; k++)
-      f->blocks[k]->id = k;
-    if (!rets.n)
+    if (!rets.n) {
       irCleanup(f);
+      return false;
+    }
+    return true;
   }
 
   // iterative Tarjan SCC over a graph of n nodes with out-degree deg(v) and
@@ -701,9 +698,17 @@ struct Inliner {
           bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= lim || once) && costs[fi] + gc <= GROWTH;
           if (!want)
             continue;
-          inlineCall(f, call, g);
+          u32 oldN = f->blocks.n;
+          u8 bIn = cyclicValid ? inLoop[call->bb->id] : 0;
+          bool returned = inlineCall(f, call, g);
           costs[fi] += gc;
-          cyclicValid = false;
+          if (!returned) {
+            cyclicValid = false;
+          } else if (cyclicValid) {
+            inLoop.resize(f->blocks.n);
+            for (u32 k = oldN; k < f->blocks.n; k++)
+              inLoop[k] = bIn;
+          }
           inlined = true;
         }
         if (inlined)

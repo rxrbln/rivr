@@ -4714,7 +4714,7 @@ void foldTableLookups(Opt& O) {
 
 }  // namespace
 
-void Opt::fixpoint() {
+void Opt::fixpoint(bool late) {
   if (M.level < 2) {
     changed = false;
     sroa();
@@ -4752,7 +4752,8 @@ void Opt::fixpoint() {
     changed = false;
     simplify();
     dominatingConditions();
-    foldTableLookups(*this);
+    if (!late)
+      foldTableLookups(*this);
     foldBranches();
     clean();
     mergeBlocks();
@@ -4762,10 +4763,12 @@ void Opt::fixpoint() {
     hoistCommon();
     loads();
     clean();
-    sroa();
-    promote();
-    deadSlots();
-    clean();
+    if (!late) {
+      sroa();
+      promote();
+      deadSlots();
+      clean();
+    }
     thread();
     clean();
     boundedIncrements();
@@ -4989,38 +4992,42 @@ void Opt::run() {
   if (!lean()) {
     if (rotateLoops()) {
       irCleanup(f);
-      fixpoint();
+      fixpoint(true);
     }
     if (promoteLoops()) {
       irCleanup(f);
-      fixpoint();
+      changed = false;
+      loads();
+      if (changed)
+        irCleanup(f);
+      tidy();
     }
     if (unswitchLoops()) {
       irCleanup(f);
-      fixpoint();
+      fixpoint(true);
     }
     if (hoistInvariants()) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
     if (unrollRuntime(M, f)) {
       irCleanup(f);
-      fixpoint();
+      fixpoint(true);
     }
   }
   if (M.level >= 2) {
     if (strengthReduce()) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
     if (reassociateByRank()) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
   }
   if (!lean() && dfaThread()) {
     irCleanup(f);
-    fixpoint();
+    fixpoint(true);
   }
   // branches decided by ranges known on edges, once range compares and
   // the DFA paths have their shape
@@ -5030,7 +5037,7 @@ void Opt::run() {
     thread();
     if (changed) {
       irCleanup(f);
-      fixpoint();
+      fixpoint(true);
     }
   }
   if (M.level >= 2) {
@@ -5040,19 +5047,23 @@ void Opt::run() {
       irCleanup(f);
     if (M.size < 2 && (changed || stable) && loadPRE(!changed)) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
     if (!lean() && sinkLoopStores()) {
       irCleanup(f);
-      fixpoint();
+      changed = false;
+      loads();
+      if (changed)
+        irCleanup(f);
+      tidy();
     }
   }
   if (!lean() && replaceArrayRefs()) {
     irCleanup(f);
-    fixpoint();
+    tidy();
     if (reassociateByRank()) {
       irCleanup(f);
-      fixpoint();
+      tidy();
     }
   }
   changed = false;
@@ -5246,19 +5257,37 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
           on(&use[k * W], c);
       });
     }
+    const Vec<Block*>& rpo = irRPO(f);
     for (bool again = true; again;) {
       again = false;
-      for (Block* b : f->blocks) {
+      for (Block* b : rpo) {
         u32 at = b->id * W;
         for (u32 w = 0; w < W; w++) {
+          u64 iv = in[at + w];
           for (Block* p : b->preds)
-            in[at + w] |= out[p->id * W + w];
-          u64 o = gen[at + w] | (in[at + w] & ~kill[at + w]), u = use[at + w];
+            iv |= out[p->id * W + w];
+          in[at + w] = iv;
+          u64 o = gen[at + w] | (iv & ~kill[at + w]);
+          if (o != out[at + w]) {
+            out[at + w] = o;
+            again = true;
+          }
+        }
+      }
+    }
+    for (bool again = true; again;) {
+      again = false;
+      for (u32 r = rpo.n; r-- > 0;) {
+        Block* b = rpo[r];
+        u32 at = b->id * W;
+        for (u32 w = 0; w < W; w++) {
+          u64 u = use[at + w];
           for (Block* s : b->succs)
             u |= use[s->id * W + w];
-          again |= o != out[at + w] || u != use[at + w];
-          out[at + w] = o;
-          use[at + w] = u;
+          if (u != use[at + w]) {
+            use[at + w] = u;
+            again = true;
+          }
         }
       }
     }

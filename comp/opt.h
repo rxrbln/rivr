@@ -795,7 +795,7 @@ struct Opt {
   Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact);
   void dseBlock(Block* b, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
   static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi);
-  bool overwritten(Inst* s, Vec<u32>& mark, u32 stamp, Vec<Block*>& work);
+  bool overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work);
   void deadStoresTo();
   void deadStores();
   static Inst* soleUser(Inst* i);
@@ -1044,7 +1044,7 @@ struct Opt {
   bool countedLoops();
   Block* newBlock(Block* a);
   void tidy();
-  void fixpoint();
+  void fixpoint(bool late = false);
   void combineConstStores(Block* b);
   u32 flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j);
   bool fusable(u8 ty);
