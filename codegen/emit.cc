@@ -1103,6 +1103,8 @@ Target* targetByName(const std::string& name) {
     return targetSPARC();
   if (name == "sparc64")
     return targetSPARC64();
+  if (name == "sparc64-krnl")
+    return targetSPARC64Krnl();
   if (name == "m68k")
     return targetM68K();
   if (name == "hppa")

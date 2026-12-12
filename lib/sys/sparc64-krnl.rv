@@ -1,0 +1,3 @@
+// rivr - krnl microkernel target (sparc64-krnl)
+import krnl;
+pub const *u8 KRNL_ARCH = "sparc64";

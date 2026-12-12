@@ -1045,8 +1045,8 @@ static const CpuModel models[] = {
     {"armv7", "arm", "", true, 2, 0, false, a9, 0, 0, 0, false, false, 11, 0, 0, 0, 0, false, 0, 3},
     // 32-bit sparc runs these as V8+ (their VIS implies it); the UltraSPARC
     // I takes the III's costs (no table of its own)
-    {"ultrasparc", "sparc sparc64", "vis", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
-    {"ultrasparc3", "sparc sparc64", "vis2,prefetch", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
+    {"ultrasparc", "sparc sparc64 sparc64-krnl", "vis", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
+    {"ultrasparc3", "sparc sparc64 sparc64-krnl", "vis2,prefetch", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"niagara4", "sparc sparc64", "vis3,fmaf,cbcond,prefetch", true, 2, 0, false, n4, 0, 0, 0, false, false, 0, 16, 32},
     {"ev5", "alpha", "prefetch", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
     {"ev6", "alpha", "fix,mvi,prefetch", true, 4, 0, false, ev6, 0, 0, 0, false, false, 0, 0, 0, 64},

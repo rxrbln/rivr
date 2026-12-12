@@ -143,8 +143,8 @@ const u32 GSR = NPHYS - 2;  // VIS's graphics status register, the same way
 
 const u32 YREG = NPHYS - 3;  // %y, the same way
 
-SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
-  name = v9 ? "sparc64" : "sparc";
+SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64), krnl(krnl) {
+  name = v9 ? (krnl ? "sparc64-krnl" : "sparc64") : "sparc";
   bigEndian = true;
   is64 = v9;
   elfMachine = v9 ? 43 : 2;   // EM_SPARCV9, EM_SPARC
@@ -154,7 +154,7 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   elfRelative = 22;           // R_SPARC_RELATIVE (V8: with pic)
   elfDynWord = v9 ? 32 : 3;   // R_SPARC_64, R_SPARC_32
   pageSize = 0x2000;          // the UltraSPARC's 8 KB pages, also for 32-bit programs on 64-bit kernels
-  baseAddr = 0x100000;
+  baseAddr = (v9 && krnl) ? 0x10000000ULL : 0x100000ULL;
   prefetchAhead = 256;
   prefetchLine = 64;
   cc = v9 ? CC_SPARC64 : CC_SPARC32;
@@ -1166,8 +1166,10 @@ struct SparcEmitter : Emitter {
     // processes: the carry of xcc, as glibc tests it)
     case TA:
       b32(0x91d02000 | (v9 ? 0x6d : 0x10));
-      br(C_CS | (v9 ? CC_X : 0), 8, true);
-      b32(f3(2, O0, 0x04, G0, O0));
+      if (!T.krnl) {
+        br(C_CS | (v9 ? CC_X : 0), 8, true);
+        b32(f3(2, O0, 0x04, G0, O0));
+      }
       break;
     // V9 flushw; V8 Linux's ST_FLUSH_WINDOWS trap (ta 3)
     case FLUSHW: b32(isa9 ? 0x81580000 : 0x91d02003); break;
@@ -1331,6 +1333,47 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, true); };
   o.startOff = o.text.n;
   i64 argc = v9 ? 2047 + 128 : 64, frame = v9 ? 192 : 96;
+  if (krnl) {
+    if (args)
+      put(f3i(3, O0, 0x0b, SP, argc));  // ldx [sp + argc], o0
+    put(f3i(2, SP, 0x00, SP, -frame));
+    o.relocs.push(Reloc{o.text.n, REL_WDISP30, RS_FUNC, mainIdx, 0});
+    put(1u << 30);
+    put(args ? f3i(2, O0 + 1, 0x00, SP, frame + argc + 8) : NOP);
+    // Save main's return code in %g2 (0 if void)
+    if (mainTy == IT_VOID)
+      put(f3i(2, G2, 0x02, G0, 0));
+    else
+      put(f3(2, G2, 0x02, G0, O0));  // mov %o0, %g2
+    // Compute 64-byte-aligned 1344-byte abi::IoRing on stack (unbiased %o0 = ((%sp + 2047) - 1344) & ~63)
+    put(f3i(2, O0, 0x00, SP, 2047 - 1344));  // add %sp, 703, %o0
+    put(f3i(2, O0, 0x01, O0, -64));          // and %o0, -64, %o0
+    // Zero 1344 bytes (4 bytes at a time): %g3 = 0, %g4 = 1344
+    put(f3i(2, G3, 0x02, G0, 0));
+    put(f3i(2, G4, 0x02, G0, 1344));
+    // loop: st %g0, [%o0 + %g3]; add %g3, 4, %g3; subcc %g3, %g4, %g0; bne %xcc, -12; nop
+    put(f3(3, G0, 0x04, O0, G3));        // st %g0, [%o0 + %g3]
+    put(f3i(2, G3, 0x00, G3, 4));        // add %g3, 4, %g3
+    put(f3(2, G0, 0x14, G3, G4));        // subcc %g3, %g4, %g0
+    put(0x12600000u | (((u32)(-3)) & 0x7FFFFu));  // bne %xcc, -12 (3 words back)
+    put(NOP);
+    put(f3i(2, G3, 0x02, G0, 1));
+    put(f3i(3, G3, 0x04, O0, 4));        // st %g3, [%o0 + 4]   (sq_tail = 1)
+    put(f3i(2, G3, 0x02, G0, 16));
+    put(f3i(3, G3, 0x04, O0, 16));       // st %g3, [%o0 + 16]  (capacity = 16)
+    put(f3i(2, G3, 0x02, G0, 15));
+    put(f3i(3, G3, 0x04, O0, 20));       // st %g3, [%o0 + 20]  (mask = 15)
+    put(f3i(2, G3, 0x02, G0, 5));
+    put(f3i(3, G3, 0x05, O0, 64));       // stb %g3, [%o0 + 64] (sq[0].opcode = kExit)
+    put(f3i(3, G2, 0x04, O0, 92));       // st %g2, [%o0 + 92]  (sq[0].op_flags = exit_code)
+    put(f3i(2, O0 + 1, 0x02, G0, 0));    // mov 0, %o1 (flags)
+    put(f3i(2, G1, 0x02, G0, 1));        // mov 1, %g1 (kRingEnter)
+    put(0x91d0206du);                    // ta 0x6d
+    put(0x10800000u);                    // ba .
+    put(NOP);
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   if (args)
     put(f3i(3, O0, v9 ? 0x0b : 0x00, SP, argc));  // ldx/ld [sp + argc], o0
   put(f3i(2, SP, 0x00, SP, -frame));
@@ -1438,3 +1481,4 @@ u8 SPARC::symKind(u16 op) {
 
 Target* targetSPARC() { return new sparc::SPARC(false); }
 Target* targetSPARC64() { return new sparc::SPARC(true); }
+Target* targetSPARC64Krnl() { return new sparc::SPARC(true, true); }

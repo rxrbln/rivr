@@ -1,0 +1,455 @@
+// rivr - std.crypto.chacha: RFC 8439 ChaCha20-Poly1305 AEAD and
+// RFC 7748 X25519 (Curve25519 ECDH); constant-time, freestanding
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.int;
+
+pub const isize CHACHA_KEY_SIZE = 32;
+pub const isize CHACHA_NONCE_SIZE = 12;
+pub const isize POLY1305_TAG_SIZE = 16;
+pub const isize X25519_SIZE = 32;
+
+fn u32 rotl32(u32 v, u32 n) {
+    (v << n) | (v >> (32 - n))
+}
+
+fn qr(*u32 x, isize a, isize b, isize c, isize d) {
+    x[a] += x[b]; x[d] = rotl32(x[d] ^ x[a], 16);
+    x[c] += x[d]; x[b] = rotl32(x[b] ^ x[c], 12);
+    x[a] += x[b]; x[d] = rotl32(x[d] ^ x[a], 8);
+    x[c] += x[d]; x[b] = rotl32(x[b] ^ x[c], 7);
+}
+
+// RFC 8439 Section 2.3: 64-byte ChaCha20 keystream block
+pub fn chacha20_block(*u8 key, u32 counter, *u8 nonce, *u8 out) {
+    [16]u32 st;
+    [16]u32 x;
+    st[0] = 0x61707865;
+    st[1] = 0x3320646e;
+    st[2] = 0x79622d32;
+    st[3] = 0x6b206574;
+    for (isize i = 0; i < 8; i += 1)
+        st[4 + i] = load_le32(&key[i * 4]);
+    st[12] = counter;
+    st[13] = load_le32(&nonce[0]);
+    st[14] = load_le32(&nonce[4]);
+    st[15] = load_le32(&nonce[8]);
+
+    for (isize i = 0; i < 16; i += 1)
+        x[i] = st[i];
+
+    for (isize r = 0; r < 10; r += 1) {
+        // Column rounds
+        qr(&x[0], 0, 4, 8, 12);
+        qr(&x[0], 1, 5, 9, 13);
+        qr(&x[0], 2, 6, 10, 14);
+        qr(&x[0], 3, 7, 11, 15);
+        // Diagonal rounds
+        qr(&x[0], 0, 5, 10, 15);
+        qr(&x[0], 1, 6, 11, 12);
+        qr(&x[0], 2, 7, 8, 13);
+        qr(&x[0], 3, 4, 9, 14);
+    }
+
+    for (isize i = 0; i < 16; i += 1)
+        store_le32(&out[i * 4], x[i] + st[i]);
+}
+
+// RFC 8439 Section 2.4: ChaCha20 XOR stream cipher
+pub fn chacha20_xor(*u8 key, u32 counter, *u8 nonce, *u8 inp, *u8 out, isize n) {
+    [64]u8 blk;
+    isize off = 0;
+    u32 ctr = counter;
+    while off < n {
+        chacha20_block(key, ctr, nonce, &blk[0]);
+        ctr += 1;
+        isize chunk = n - off;
+        if (chunk > 64)
+            chunk = 64;
+        for (isize i = 0; i < chunk; i += 1)
+            out[off + i] = inp[off + i] ^ blk[i];
+        off += chunk;
+    }
+}
+
+// --- Poly1305 MAC (RFC 8439 Section 2.5, 5x26-bit limbs mod 2^130 - 5) ---
+
+pub struct Poly1305 {
+    [5]u32 r;
+    [5]u32 h;
+    [4]u32 pad;
+    [16]u8 buf;
+    isize leftover;
+}
+
+pub fn poly1305_init(*Poly1305 st, *u8 key32) {
+    // Clamp r = key[0..15]
+    u32 t0 = load_le32(&key32[0]) & 0x0fffffff;
+    u32 t1 = load_le32(&key32[4]) & 0x0ffffffc;
+    u32 t2 = load_le32(&key32[8]) & 0x0ffffffc;
+    u32 t3 = load_le32(&key32[12]) & 0x0ffffffc;
+
+    st.r[0] = t0 & 0x03ffffff;
+    st.r[1] = ((t0 >> 26) | (t1 << 6)) & 0x03ffffff;
+    st.r[2] = ((t1 >> 20) | (t2 << 12)) & 0x03ffffff;
+    st.r[3] = ((t2 >> 14) | (t3 << 18)) & 0x03ffffff;
+    st.r[4] = t3 >> 8;
+
+    for (isize i = 0; i < 5; i += 1)
+        st.h[i] = 0;
+
+    st.pad[0] = load_le32(&key32[16]);
+    st.pad[1] = load_le32(&key32[20]);
+    st.pad[2] = load_le32(&key32[24]);
+    st.pad[3] = load_le32(&key32[28]);
+    st.leftover = 0;
+}
+
+fn poly1305_block(*Poly1305 st, *u8 m, bool final_partial) {
+    u32 hibit = 1 << 24;
+    if (final_partial) hibit = 0;
+    u32 t0 = load_le32(&m[0]);
+    u32 t1 = load_le32(&m[4]);
+    u32 t2 = load_le32(&m[8]);
+    u32 t3 = load_le32(&m[12]);
+
+    u64 h0 = (st.h[0] + (t0 & 0x03ffffff)) as u64;
+    u64 h1 = (st.h[1] + (((t0 >> 26) | (t1 << 6)) & 0x03ffffff)) as u64;
+    u64 h2 = (st.h[2] + (((t1 >> 20) | (t2 << 12)) & 0x03ffffff)) as u64;
+    u64 h3 = (st.h[3] + (((t2 >> 14) | (t3 << 18)) & 0x03ffffff)) as u64;
+    u64 h4 = (st.h[4] + (t3 >> 8) + hibit) as u64;
+
+    u64 r0 = st.r[0] as u64;
+    u64 r1 = st.r[1] as u64;
+    u64 r2 = st.r[2] as u64;
+    u64 r3 = st.r[3] as u64;
+    u64 r4 = st.r[4] as u64;
+
+    u64 s1 = r1 * 5;
+    u64 s2 = r2 * 5;
+    u64 s3 = r3 * 5;
+    u64 s4 = r4 * 5;
+
+    u64 d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+    u64 d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
+    u64 d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
+    u64 d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
+    u64 d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
+
+    u64 c = d0 >> 26; h0 = d0 & 0x03ffffff;
+    d1 += c; c = d1 >> 26; h1 = d1 & 0x03ffffff;
+    d2 += c; c = d2 >> 26; h2 = d2 & 0x03ffffff;
+    d3 += c; c = d3 >> 26; h3 = d3 & 0x03ffffff;
+    d4 += c; c = d4 >> 26; h4 = d4 & 0x03ffffff;
+    h0 += c * 5; c = h0 >> 26; h0 &= 0x03ffffff;
+    h1 += c;
+
+    st.h[0] = h0 as u32;
+    st.h[1] = h1 as u32;
+    st.h[2] = h2 as u32;
+    st.h[3] = h3 as u32;
+    st.h[4] = h4 as u32;
+}
+
+pub fn poly1305_update(*Poly1305 st, *u8 data, isize n) {
+    isize off = 0;
+    if st.leftover > 0 {
+        isize want = 16 - st.leftover;
+        if (want > n)
+            want = n;
+        for (isize i = 0; i < want; i += 1)
+            st.buf[st.leftover + i] = data[i];
+        st.leftover += want;
+        off += want;
+        if st.leftover == 16 {
+            poly1305_block(st, &st.buf[0], false);
+            st.leftover = 0;
+        }
+    }
+    while n - off >= 16 {
+        poly1305_block(st, &data[off], false);
+        off += 16;
+    }
+    while off < n {
+        st.buf[st.leftover] = data[off];
+        st.leftover += 1;
+        off += 1;
+    }
+}
+
+pub fn poly1305_pad16(*Poly1305 st, isize len) {
+    isize rem = len & 15;
+    if rem != 0 {
+        [16]u8 zeros;
+        for (isize i = 0; i < 16; i += 1)
+            zeros[i] = 0;
+        poly1305_update(st, &zeros[0], 16 - rem);
+    }
+}
+
+pub fn poly1305_final(*Poly1305 st, *u8 tag16) {
+    if st.leftover > 0 {
+        st.buf[st.leftover] = 1;
+        for (isize i = st.leftover + 1; i < 16; i += 1)
+            st.buf[i] = 0;
+        poly1305_block(st, &st.buf[0], true);
+        st.leftover = 0;
+    }
+
+    // Full carry chain
+    u32 h0 = st.h[0];
+    u32 h1 = st.h[1];
+    u32 h2 = st.h[2];
+    u32 h3 = st.h[3];
+    u32 h4 = st.h[4];
+
+    u32 c = h1 >> 26; h1 &= 0x03ffffff;
+    h2 += c; c = h2 >> 26; h2 &= 0x03ffffff;
+    h3 += c; c = h3 >> 26; h3 &= 0x03ffffff;
+    h4 += c; c = h4 >> 26; h4 &= 0x03ffffff;
+    h0 += c * 5; c = h0 >> 26; h0 &= 0x03ffffff;
+    h1 += c;
+
+    // Compute h + 5 - 2^130
+    u32 g0 = h0 + 5; c = g0 >> 26; g0 &= 0x03ffffff;
+    u32 g1 = h1 + c; c = g1 >> 26; g1 &= 0x03ffffff;
+    u32 g2 = h2 + c; c = g2 >> 26; g2 &= 0x03ffffff;
+    u32 g3 = h3 + c; c = g3 >> 26; g3 &= 0x03ffffff;
+    u32 g4 = h4 + c - (1 << 26);
+
+    // Select h if g4 < 0 (borrow), else g (constant-time)
+    u32 mask = (g4 >> 31) - 1;
+    g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask;
+    mask = ~mask;
+    h0 = (h0 & mask) | g0;
+    h1 = (h1 & mask) | g1;
+    h2 = (h2 & mask) | g2;
+    h3 = (h3 & mask) | g3;
+    h4 = (h4 & mask) | g4;
+
+    // Pack 5x26-bit limbs into 4x32-bit words
+    u64 f0 = ((h0 | (h1 << 26)) as u64) + (st.pad[0] as u64);
+    u64 f1 = (((h1 >> 6) | (h2 << 20)) as u64) + (st.pad[1] as u64) + (f0 >> 32);
+    u64 f2 = (((h2 >> 12) | (h3 << 14)) as u64) + (st.pad[2] as u64) + (f1 >> 32);
+    u64 f3 = (((h3 >> 18) | (h4 << 8)) as u64) + (st.pad[3] as u64) + (f2 >> 32);
+
+    store_le32(&tag16[0], f0 as u32);
+    store_le32(&tag16[4], f1 as u32);
+    store_le32(&tag16[8], f2 as u32);
+    store_le32(&tag16[12], f3 as u32);
+}
+
+// --- RFC 8439 Section 2.8: ChaCha20-Poly1305 AEAD ---
+
+fn aead_mac(*u8 key, *u8 nonce, *u8 aad, isize aad_len, *u8 ct, isize ct_len, *u8 tag16) {
+    [64]u8 otk;
+    chacha20_block(key, 0, nonce, &otk[0]);
+    Poly1305 p;
+    poly1305_init(&p, &otk[0]);
+    if aad_len > 0 {
+        poly1305_update(&p, aad, aad_len);
+        poly1305_pad16(&p, aad_len);
+    }
+    if ct_len > 0 {
+        poly1305_update(&p, ct, ct_len);
+        poly1305_pad16(&p, ct_len);
+    }
+    [16]u8 lens;
+    store_le64(&lens[0], aad_len as u64);
+    store_le64(&lens[8], ct_len as u64);
+    poly1305_update(&p, &lens[0], 16);
+    poly1305_final(&p, tag16);
+}
+
+pub fn chacha20_poly1305_seal(*u8 key, *u8 nonce, *u8 aad, isize aad_len,
+                              *u8 pt, isize pt_len, *u8 ct, *u8 tag16) {
+    chacha20_xor(key, 1, nonce, pt, ct, pt_len);
+    aead_mac(key, nonce, aad, aad_len, ct, pt_len, tag16);
+}
+
+pub fn bool chacha20_poly1305_open(*u8 key, *u8 nonce, *u8 aad, isize aad_len,
+                                   *u8 ct, isize ct_len, *u8 tag16, *u8 pt) {
+    [16]u8 calc;
+    aead_mac(key, nonce, aad, aad_len, ct, ct_len, &calc[0]);
+    u32 diff = 0;
+    for (isize i = 0; i < 16; i += 1)
+        diff |= (calc[i] ^ tag16[i]) as u32;
+    if diff != 0 {
+        for (isize i = 0; i < ct_len; i += 1)
+            pt[i] = 0;
+        return false;
+    }
+    chacha20_xor(key, 1, nonce, ct, pt, ct_len);
+    true
+}
+
+// --- RFC 7748 Section 5: X25519 (Curve25519 ECDH, TweetNaCl 16x16-bit signed limbs) ---
+
+struct Gf {
+    [16]i64 v;
+}
+
+fn gf_zero(*Gf r) {
+    for (isize i = 0; i < 16; i += 1)
+        r.v[i] = 0;
+}
+
+fn gf_copy(*Gf dst, *Gf src) {
+    for (isize i = 0; i < 16; i += 1)
+        dst.v[i] = src.v[i];
+}
+
+fn gf_unpack(*Gf o, *u8 n) {
+    for (isize i = 0; i < 16; i += 1)
+        o.v[i] = (n[2 * i] as i64) + ((n[2 * i + 1] as i64) << 8);
+    o.v[15] &= 0x7fff;
+}
+
+fn gf_car(*Gf o) {
+    for (isize i = 0; i < 16; i += 1) {
+        o.v[i] += 1 << 16;
+        i64 c = o.v[i] >> 16;
+        if i < 15 {
+            o.v[i + 1] += c - 1;
+        } else {
+            o.v[0] += (c - 1) * 38;
+        }
+        o.v[i] -= c << 16;
+    }
+}
+
+fn gf_sel(*Gf p, *Gf q, i64 b) {
+    i64 c = ~(b - 1);
+    for (isize i = 0; i < 16; i += 1) {
+        i64 t = c & (p.v[i] ^ q.v[i]);
+        p.v[i] ^= t;
+        q.v[i] ^= t;
+    }
+}
+
+fn gf_pack(*u8 o, *Gf n) {
+    Gf t;
+    Gf m;
+    gf_copy(&t, n);
+    gf_car(&t);
+    gf_car(&t);
+    gf_car(&t);
+    for (isize j = 0; j < 2; j += 1) {
+        m.v[0] = t.v[0] - 0xffed;
+        for (isize i = 1; i < 15; i += 1) {
+            m.v[i] = t.v[i] - 0xffff - ((m.v[i - 1] >> 16) & 1);
+            m.v[i - 1] &= 0xffff;
+        }
+        m.v[15] = t.v[15] - 0x7fff - ((m.v[14] >> 16) & 1);
+        i64 b = (m.v[15] >> 16) & 1;
+        m.v[14] &= 0xffff;
+        gf_sel(&t, &m, 1 - b);
+    }
+    for (isize i = 0; i < 16; i += 1) {
+        o[2 * i] = (t.v[i] & 0xff) as u8;
+        o[2 * i + 1] = ((t.v[i] >> 8) & 0xff) as u8;
+    }
+}
+
+fn gf_add(*Gf o, *Gf a, *Gf b) {
+    for (isize i = 0; i < 16; i += 1)
+        o.v[i] = a.v[i] + b.v[i];
+}
+
+fn gf_sub(*Gf o, *Gf a, *Gf b) {
+    for (isize i = 0; i < 16; i += 1)
+        o.v[i] = a.v[i] - b.v[i];
+}
+
+fn gf_mul(*Gf o, *Gf a, *Gf b) {
+    [31]i64 t;
+    for (isize i = 0; i < 31; i += 1)
+        t[i] = 0;
+    for (isize i = 0; i < 16; i += 1)
+        for (isize j = 0; j < 16; j += 1)
+            t[i + j] += a.v[i] * b.v[j];
+    for (isize i = 0; i < 15; i += 1)
+        t[i] += 38 * t[i + 16];
+    for (isize i = 0; i < 16; i += 1)
+        o.v[i] = t[i];
+    gf_car(o);
+    gf_car(o);
+}
+
+fn gf_sq(*Gf o, *Gf a) {
+    gf_mul(o, a, a);
+}
+
+fn gf_inv(*Gf o, *Gf inp) {
+    Gf c;
+    gf_copy(&c, inp);
+    for (isize a = 253; a >= 0; a -= 1) {
+        gf_sq(&c, &c);
+        if (a != 2 && a != 4)
+            gf_mul(&c, &c, inp);
+    }
+    gf_copy(o, &c);
+}
+
+// RFC 7748 X25519 scalar multiplication: out = scalar * point
+pub fn x25519(*u8 out, *u8 scalar, *u8 point) {
+    [32]u8 z;
+    for (isize i = 0; i < 32; i += 1)
+        z[i] = scalar[i];
+    z[0] &= 248;
+    z[31] = (z[31] & 127) | 64;
+
+    Gf x;
+    Gf a;
+    Gf b;
+    Gf c;
+    Gf d;
+    Gf e;
+    Gf f;
+    Gf a24;
+    gf_unpack(&x, point);
+    gf_zero(&a); a.v[0] = 1;
+    gf_copy(&b, &x);
+    gf_zero(&c);
+    gf_zero(&d); d.v[0] = 1;
+    gf_zero(&a24); a24.v[0] = 0xdb41; a24.v[1] = 1; // 121665 = 0x1db41
+
+    for (isize i = 254; i >= 0; i -= 1) {
+        i64 r = ((z[i >> 3] >> ((i & 7) as u8)) & 1) as i64;
+        gf_sel(&a, &b, r);
+        gf_sel(&c, &d, r);
+        gf_add(&e, &a, &c);
+        gf_sub(&a, &a, &c);
+        gf_add(&c, &b, &d);
+        gf_sub(&b, &b, &d);
+        gf_sq(&d, &e);
+        gf_sq(&f, &a);
+        gf_mul(&a, &c, &a);
+        gf_mul(&c, &b, &e);
+        gf_add(&e, &a, &c);
+        gf_sub(&a, &a, &c);
+        gf_sq(&b, &a);
+        gf_sub(&c, &d, &f);
+        gf_mul(&a, &c, &a24);
+        gf_add(&a, &a, &d);
+        gf_mul(&c, &c, &a);
+        gf_mul(&a, &d, &f);
+        gf_mul(&d, &b, &x);
+        gf_sq(&b, &e);
+        gf_sel(&a, &b, r);
+        gf_sel(&c, &d, r);
+    }
+    gf_inv(&c, &c);
+    gf_mul(&a, &a, &c);
+    gf_pack(out, &a);
+}
+
+// Compute X25519 public key from 32-byte private scalar (basepoint u = 9)
+pub fn x25519_public(*u8 pub32, *u8 priv32) {
+    [32]u8 base;
+    base[0] = 9;
+    for (isize i = 1; i < 32; i += 1)
+        base[i] = 0;
+    x25519(pub32, priv32, &base[0]);
+}
