@@ -487,9 +487,9 @@ tally() {
 	if xfail $2; then
 		"$@" > /dev/null
 		case $? in
-		0) echo "FAIL $what $n (passes, its xfail line expects a failure)"; fail=$((fail+1)) ;;
+		0) echo "FAIL $what $3 (passes, its xfail line expects a failure)"; fail=$((fail+1)) ;;
 		3) ;;
-		*) echo "XFAIL $what $n" ;;
+		*) echo "XFAIL $what $3" ;;
 		esac
 		return
 	fi

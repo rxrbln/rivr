@@ -361,9 +361,13 @@ fn isize entries(isize fd, *u8 out, isize n) {
     while next != 0 {
         next = *(p as *u32) as isize;
         u32 attr = *(&p[56] as *u32);
+        if (n - o - 20 <= 0)
+            break;
         isize len = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &p[104],
             *(&p[60] as *u32) / 2, &out[o + 19], n - o - 20, 0, 0) as u32) as isize;
         isize rec = (19 + len + 8) & -8;
+        if (len <= 0 || o + rec > n)
+            break;
         out[o + 19 + len] = 0;
         *(&out[o] as *u64) = *(&p[96] as *u64);
         *(&out[o + 8] as *u64) = 0;
@@ -776,9 +780,11 @@ fn isize name(*u16 s) {
 // without memory or for a string that is not UTF-8
 fn *u16 environment(isize heap, **u8 envp) {
     isize n = 0, units = 2;
-    while envp[n] != null {
-        units += length(envp[n]) + 1;
-        n += 1;
+    if envp != null {
+        while envp[n] != null {
+            units += length(envp[n]) + 1;
+            n += 1;
+        }
     }
     units = (units + 1) & -2;
     // the block, the strings as converted, and where each of them begins
@@ -1090,8 +1096,11 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
         isize old = handle(b), h = dup(a);
         if (h < 0)
             return h;
-        if ((syscall("kernel32.dll!SetStdHandle", -10 - b, h) as u32) == 0)
-            return fail();
+        if (syscall("kernel32.dll!SetStdHandle", -10 - b, h) as u32) == 0 {
+            isize r = fail();
+            syscall("kernel32.dll!CloseHandle", h);
+            return r;
+        }
         syscall("kernel32.dll!CloseHandle", old);
         return b;
     }

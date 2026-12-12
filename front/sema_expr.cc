@@ -505,7 +505,7 @@ Type* Sema::call(Expr* e, Type* ex) {
     if (e->args.n < 1 || (e->args.n > 7 && e->args[0]->k != EK::Str))
       errorAt(e->loc, "syscall takes 1 to 7 arguments");
     // an imported function's arguments may be floats too
-    bool imp = e->args[0]->k == EK::Str;
+    bool imp = e->args.n && e->args[0]->k == EK::Str;
     for (Expr* a : e->args) {
       Type* t = value(a, types.ti64);
       if (!bad(t) && !t->isInt() && t->kind != Type::Ptr && t->kind != Type::Bool && !(imp && t->isFloat() && t->bits >= 32))

@@ -305,7 +305,7 @@ static void* entryOf(const JitImage& img, const Obj& o, u32 idx, void* [3]) { re
 #endif
 
 // i386-windows: rivr's functions are stdcall
-#if defined(_WIN32) && defined(_M_IX86)
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
 #define JIT_CALL __stdcall
 #else
 #define JIT_CALL
@@ -325,7 +325,7 @@ static i64 callMain(void* code, u8 retTy, bool is64, A... a) {
 i64 jitCallMain(const JitImage& img, const Obj& o, u32 idx, u8 retTy, bool is64, bool args, intptr_t argc, char** argv) {
   void* desc[3];
   void* code = entryOf(img, o, idx, desc);
-#if defined(_WIN32) && defined(_M_IX86)
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
   // the x87 at 64-bit precision, as the start code of an executable sets it
   _controlfp(_PC_64, _MCW_PC);
 #endif
