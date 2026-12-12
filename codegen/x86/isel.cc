@@ -1281,6 +1281,19 @@ struct Sel : ISel {
           (i->op == ::Op::CondBr || (i->args[1] != a && i->args[2] != a)))
         folded[a->id] = F_AND;
     }
+    // funnel shift right (lo >> k) | (hi << (W - k)): fold single-use shifts into shrd
+    for (Inst* i : b->insts) {
+      Inst *hi, *lo;
+      u32 k;
+      bool f32;
+      if (!i->dead && !folded[i->id] && matchFunnelShift(i, hi, lo, k, f32)) {
+        Inst *a = i->args[0], *c = i->args[1];
+        if (a->bb == b && oneRealUse(a, i) && !folded[a->id])
+          folded[a->id] = F_PART;
+        if (c->bb == b && oneRealUse(c, i) && !folded[c->id])
+          folded[c->id] = F_PART;
+      }
+    }
   }
   // a <= b as b >= a: the flags of b - a
   u8 pairCmp(Inst* c) {
@@ -1666,6 +1679,15 @@ struct Sel : ISel {
       put(t);
       return CE;
     }
+    if (x->op == ::Op::Not) {
+      put(vm(mRR(PMOVMSKB, g, reg(x->args[0]))));
+      MInst m = mP(TEST);
+      m.nu = 1;
+      m.r[0] = g;
+      m.aux = 1;
+      put(m);
+      return CE;
+    }
     put(vm(mRR(PMOVMSKB, g, reg(c->args[0]))));
     MInst m = mP(CMPI);
     m.nu = 1;
@@ -1766,6 +1788,7 @@ struct Sel : ISel {
         return false;
       m.aux = 1;
       return true;
+    case SHRDI: return m.aux == 1;
     case P_MV: return !last;
     default: return false;
     }
@@ -2150,16 +2173,6 @@ struct Sel : ISel {
     k.imm = lg;
     put(k);
     return lg;
-  }
-  // SSE4.1, AVX-512: a vector not whose only user tests all its lanes, which
-  // tests its operand instead
-  bool ptestNot(Inst* x) {
-    if (!(sse41() || evex()) || x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1)
-      return false;
-    for (Inst* u : x->users)
-      if (u->op == ::Op::VAll && u->bb == x->bb)
-        return true;
-    return false;
   }
 
   // narrower integers in lanes (VC_WIDEN) through 128-bit operations, VEX.128
@@ -2780,8 +2793,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Not: {
-      if (andNot(i) || ptestNot(i) || fusedEq(a))
-        break;  // in the and's pandn, the ptest, the k2 compare
+      if (andNot(i) || tests(i) || fusedEq(a))
+        break;  // in the and's pandn, VAll/VFirst, or the k2 compare
       u32 ra = reg(a), o = vconst(VONES);
       vbin(PXOR, v(i), ra, o);
       break;
@@ -2854,14 +2867,15 @@ struct Sel : ISel {
       u32 lb = laneBytes(a->ty);
       // AVX-512: a fused compare's lane bits (the first set one for a not,
       // the first clear one else), or the 64 byte sign bits, through k2
-      Inst* y = a->op == ::Op::Not ? a->args[0] : a;
+      bool nx = a->op == ::Op::Not;
+      Inst* y = nx ? a->args[0] : a;
       if (fusedEq(y)) {
         kcompare(y);
         MInst m = mP(KMOVQG);
         m.nd = 1;
         m.r[0] = g;
         put(m);
-        if (a == y) {
+        if (!nx) {
           MInst n = mRR(NOT, g, g);
           put(n);
         }
@@ -2871,18 +2885,20 @@ struct Sel : ISel {
       if (evex()) {
         MInst k = mP(VPMOVB2M);
         k.nu = 1;
-        k.r[0] = reg(a);
+        k.r[0] = reg(y);
         put(k);
         MInst m = mP(KMOVQG);
         m.nd = 1;
         m.r[0] = g;
         put(m);
       } else {
-        put(vm(mRR(PMOVMSKB, g, reg(a))));
+        put(vm(mRR(PMOVMSKB, g, reg(y))));
       }
-      MInst n = mRR(NOT, g, g);
-      n.aux = evex() ? 0 : 1;
-      put(n);
+      if (!nx) {
+        MInst n = mRR(NOT, g, g);
+        n.aux = evex() ? 0 : 1;
+        put(n);
+      }
       put(mRR(BSF, v(i), g));
       if (lb > 1)
         put(m2i(SHRI, v(i), lb == 2 ? 1 : lb == 4 ? 2
@@ -3339,8 +3355,19 @@ struct Sel : ISel {
       }
       break;
     case ::Op::Or: {
+      Inst *hi, *lo;
+      u32 fk;
+      bool f32;
       Inst *me, *mf, *mg, *mn;
-      if (matchBitMux(i, me, mf, mg, mn)) {
+      if (matchFunnelShift(i, hi, lo, fk, f32) &&
+          (folded[a->id] == F_PART || folded[b->id] == F_PART)) {
+        u32 rlo = reg(lo), rhi = reg(hi), d = v(i);
+        put(mMV(d, rlo));
+        MInst m = m2(SHRDI, d, rhi);
+        m.imm = fk;
+        m.aux = f32 ? 1 : 0;
+        put(m);
+      } else if (matchBitMux(i, me, mf, mg, mn)) {
         u32 rf = reg(mf), rg = reg(mg), re = reg(me), d = v(i);
         put(mMV(d, rf));
         put(m2(XOR, d, rg));

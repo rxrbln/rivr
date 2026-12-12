@@ -201,6 +201,35 @@ bool ISel::stepAdd(Inst* u) {
   return s && (isC(s) || (s != u->args[0] && s->ty == IT_W && s->bb != u->bb && !fixedAddr(s) && !folded[s->id]));
 }
 
+bool ISel::matchFunnelShift(Inst* i, Inst*& hi, Inst*& lo, u32& k, bool& w32) {
+  if (i->op != Op::Or || i->ty != IT_W || i->args.n != 2)
+    return false;
+  for (u32 side = 0; side < 2; side++) {
+    Inst *sr = i->args[side], *sl = i->args[1 - side];
+    if (sr->op != Op::ShrL || sl->op != Op::Shl || !isC(sr->args[1]) || !isC(sl->args[1]))
+      continue;
+    u64 rk = (u64)sr->args[1]->imm, lk = (u64)sl->args[1]->imm;
+    if (M.wordBits == 64 && rk >= 1 && rk < 64 && lk == 64 - rk) {
+      lo = sr->args[0];
+      hi = sl->args[0];
+      k = (u32)rk;
+      w32 = false;
+      return true;
+    }
+    if (rk >= 1 && rk < 32 && lk == 32 - rk) {
+      if (M.wordBits == 32 ||
+          ((sr->args[0]->zeroAbove && sr->args[0]->zeroAbove <= 32) && ((i->lowBits && i->lowBits <= 32) || fuse32(i)))) {
+        lo = sr->args[0];
+        hi = sl->args[0];
+        k = (u32)rk;
+        w32 = true;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool ISel::bitField(Inst* i, u32 bits, Inst*& x, u32& lsb, u32& width, bool& sgn) {
   if (i->ty != IT_W || !i->args.n)
     return false;

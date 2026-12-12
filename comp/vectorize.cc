@@ -1935,9 +1935,49 @@ struct Vectorizer : VecBase {
           seen = mem[e].op->op == Op::Store && once(e, s);
         if (seen)
           continue;
-        if ((q.base->op == Op::Slot || q.base->op == Op::Global) &&
-            (p.base->op == Op::Slot || p.base->op == Op::Global) &&
-            (q.base->op != p.base->op || q.base->imm != p.base->imm))
+        // local slots and globals are disjoint from each other, and a local
+        // slot cannot alias any caller-passed parameter (or arithmetic on one)
+        auto noSlot = [](Inst* x) {
+          Vec<Inst*> work, seen;
+          work.push(x);
+          while (work.n) {
+            Inst* v = work.back();
+            work.pop();
+            if (v->op == Op::Slot || v->op == Op::Load || v->op == Op::VLoad || isCall(v->op) ||
+                v->op == Op::CallRes || v->op == Op::Asm)
+              return false;
+            if (v->op == Op::Const || v->op == Op::Arg || v->op == Op::Global || v->op == Op::Func)
+              continue;
+            bool dup = false;
+            for (Inst* s2 : seen)
+              dup |= s2 == v;
+            if (dup)
+              continue;
+            if (seen.n >= 64)
+              return false;
+            seen.push(v);
+            for (Inst* a : v->args)
+              work.push(a);
+          }
+          return true;
+        };
+        auto fromArg = [&](auto& self, Inst* a, u32 d) -> bool {
+          if (d >= 16)
+            return false;
+          if (a->op == Op::Arg)
+            return true;
+          if (a->op == Op::Sub)
+            return noSlot(a->args[1]) && self(self, a->args[0], d + 1);
+          if (a->op == Op::Add && a->args[0] != a->args[1])
+            return (noSlot(a->args[1]) && self(self, a->args[0], d + 1)) ||
+                   (noSlot(a->args[0]) && self(self, a->args[1], d + 1));
+          return false;
+        };
+        Inst *oq = addrObject(q.base), *op = addrObject(p.base);
+        if (oq && op && (oq->op != op->op || oq->imm != op->imm))
+          continue;
+        if ((oq && oq->op == Op::Slot && fromArg(fromArg, p.base, 0)) ||
+            (op && op->op == Op::Slot && fromArg(fromArg, q.base, 0)))
           continue;
         if (!emit) {
           nchecks++;

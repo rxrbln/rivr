@@ -33,6 +33,7 @@ static const char* names[] = {
     "sari",
     "roli",
     "rori",
+    "shrdi",
     "cmp",
     "cmpi",
     "test",
@@ -573,6 +574,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case SARI:
   case ROLI:
   case RORI:
+  case SHRDI:
     s.cls = OC_SHIFT;
     s.defs.push(FLAGS);
     break;
@@ -2100,7 +2102,7 @@ struct X64Emitter : Emitter {
       r1 = r0;
       r0 = 0;
     }
-    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) ||
+    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SHRDI) ||
          ((m.op >= FADD && m.op <= FXOR) && (!vexAll || (m.op >= FAND && m.op <= FXOR))) ||
          (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD)) && !(m.aux & (X_VEX | X_EVEX))) ||
          m.op == CMOVCC || m.op == PCLMULQDQ || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
@@ -2272,6 +2274,10 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     }
+    case SHRDI:
+      rr(0, !m.aux, {0x0F, 0xAC}, r2, r0);
+      b8((u32)m.imm);
+      break;
     case CMP: rr(0, !m.aux, {0x3B}, r0, r1); break;
     case CMPI: aluImm(7, r0, m.imm, !m.aux); break;
     case TEST: rr(0, !m.aux, {0x85}, m.nu > 1 ? r1 : r0, r0); break;

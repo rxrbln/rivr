@@ -976,25 +976,44 @@ bool Opt::simplifyInst(Inst* i) {
   }
   if (i->op == Op::Phi) {
     Inst* same = nullptr;
-    bool copies = false;
+    bool copies = false, allSame = true;
     for (Inst* a : i->args) {
       if (a == i || a == same)
         continue;
-      if (same && !(isC(a) && isC(same) && a->ty == same->ty && a->imm == same->imm))
-        return false;
+      if (same && !(isC(a) && isC(same) && a->ty == same->ty && a->imm == same->imm)) {
+        allSame = false;
+        break;
+      }
       copies |= same != nullptr;
       same = a;
     }
     // equal constants of several blocks: one in the phi's block
-    if (same && copies) {
-      u32 k = 0;
-      while (i->bb->insts[k]->op == Op::Phi)
-        k++;
-      same = constBefore(i->bb->insts[k], same->imm, same->ty);
-    }
-    if (same) {
+    if (allSame && same) {
+      if (copies) {
+        u32 k = 0;
+        while (i->bb->insts[k]->op == Op::Phi)
+          k++;
+        same = constBefore(i->bb->insts[k], same->imm, same->ty);
+      }
       replace(i, same);
       return true;
+    }
+    if (isVecTy(i->ty) && i->args.n >= 2) {
+      bool allNot = true;
+      for (Inst* a : i->args)
+        allNot &= a->op == Op::Not && a->bb != i->bb && a->args[0]->ty == i->ty;
+      if (allNot) {
+        Inst* np = insertAt(i->bb, 0, Op::Phi, i->ty, i->loc);
+        for (Inst* a : i->args)
+          addArg(np, a->args[0]);
+        u32 k = 0;
+        while (i->bb->insts[k]->op == Op::Phi)
+          k++;
+        Inst* nn = insertAt(i->bb, k, Op::Not, i->ty, i->loc);
+        addArg(nn, np);
+        replace(i, nn);
+        return true;
+      }
     }
   }
   return false;
@@ -1515,10 +1534,15 @@ void Opt::ifConvert() {
     }
     bool ok = k0 != ~0u && k1 != ~0u && k0 != k1 && !(h0 && h1 && hasB);
     u32 nphis = stPrior ? 1u : 0u;
+    Inst* c = t->args[0];
+    auto fminmax = [&](Inst* p, Inst* a0, Inst* a1) {
+      return (p->ty == IT_F32 || p->ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
+             ((a0 == c->args[0] && a1 == c->args[1]) || (a0 == c->args[1] && a1 == c->args[0]));
+    };
     for (Inst* p : J->insts)
       if (!p->dead && p->op == Op::Phi && p->args[k0] != p->args[k1]) {
         nphis++;
-        ok &= p->ty == IT_W;
+        ok &= p->ty == IT_W || fminmax(p, p->args[k0], p->args[k1]);
       }
     if (!ok || !nphis)
       continue;
@@ -1546,7 +1570,6 @@ void Opt::ifConvert() {
       hoist(s0, B);
     if (h1)
       hoist(s1, B);
-    Inst* c = t->args[0];
     if (stAddr) {
       Inst* sv = stV0;
       if (stV0 != stV1) {
@@ -1569,10 +1592,16 @@ void Opt::ifConvert() {
         continue;
       Inst *a0 = p->args[k0], *a1 = p->args[k1], *sel = a0;
       if (a0 != a1) {
-        sel = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
-        addArg(sel, c);
-        addArg(sel, a0);
-        addArg(sel, a1);
+        if (fminmax(p, a0, a1)) {
+          sel = insertAt(B, B->insts.n - 1, a0 == c->args[0] ? Op::FMin : Op::FMax, p->ty, t->loc);
+          addArg(sel, a0);
+          addArg(sel, a1);
+        } else {
+          sel = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
+          addArg(sel, c);
+          addArg(sel, a0);
+          addArg(sel, a1);
+        }
       }
       if (J->preds.n == 2)
         replace(p, sel);

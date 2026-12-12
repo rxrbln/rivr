@@ -133,6 +133,8 @@ struct ISel {
   // a field of x that one extract (ubfx, sbfx, ext) takes, lsb + width <=
   // bits: (x >> s) & (2^w - 1), zext or sext of x >> s, (x << l) >> r
   static bool bitField(Inst* i, u32 bits, Inst*& x, u32& lsb, u32& width, bool& sgn);
+  // funnel shift right: (lo >> k) | (hi << (W - k)), 1 <= k < W
+  bool matchFunnelShift(Inst* i, Inst*& hi, Inst*& lo, u32& k, bool& w32);
 
   // --- bit field insertion: i = (x & ~F) | ((y >> off << lsb) & F), F the
   // width ones from lsb, of the low bits (the form's width; y null: the
