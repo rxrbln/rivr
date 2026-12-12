@@ -1755,7 +1755,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       // more spilled uses of a class than scratch registers (fused multiply-
       // adds): another register of the class, saved around the instruction
       // in an emergency slot (LLVM's RegScavenger)
-      u32 nb = 0, borrowed[MI_OPS];
+      u32 nb = 0, borrowed[MI_OPS], bsave[MI_OPS];
       u8 bcls[MI_OPS];
       u32 picked[MI_OPS], npk = 0, dpicked[MI_OPS], ndpk = 0;
       bool impReady = false;
@@ -1778,7 +1778,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           if (!isVreg(r) && overlaps(p, r))
             return true;
         for (u32 q = 0; q < nb; q++)
-          if (overlaps(p, borrowed[q]))
+          if (overlaps(p, borrowed[q]) || overlaps(p, bsave[q]))
             return true;
         for (u32 q = 0; q < npk; q++)
           if (overlaps(p, picked[q]))
@@ -1803,23 +1803,61 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           instOperands(T, f, orig, impUses, impDefs, clob);
           impReady = true;
         }
-        for (u32 p : f.order[c].n ? f.order[c] : ri.order[c])
-          if (!busy(p, c) && allowed(x, p)) {
-            while (emergency.n <= nb)
-              emergency.push(-1);
-            u32 sz = T.spillSize(c), al = T.spillAlign(c);
-            if (emergency[nb] < 0 || f.slots[(u32)emergency[nb]].size < sz || f.slots[(u32)emergency[nb]].align < al) {
-              f.slots.push(MSlot{sz, al, 0});
-              emergency[nb] = (i32)f.slots.n - 1;
+        u32 fbP = ~0u, fbSave = 0;
+        u8 fbCls = c;
+        u32 pt = 2 * curIdx, csz = T.spillSize(c);
+        for (u32 p : f.order[c].n ? f.order[c] : ri.order[c]) {
+          if (busy(p, c) || !allowed(x, p))
+            continue;
+          u32 sr = p;
+          u8 sc = c;
+          bool blocked = false;
+          for (u32 y = 0; y < nv; y++) {
+            if (assign[y] < 0 || !overlaps(p, (u32)assign[y]) || !live[y].covers(pt))
+              continue;
+            u8 yc = f.vclass[y];
+            u32 ysz = T.spillSize(yc);
+            if (csz && (!ysz || ysz > csz)) {
+              if (yc == RC_VEC && !T.vecSpills()) {
+                blocked = true;
+                break;
+              }
+              sr = (u32)assign[y];
+              sc = yc;
             }
-            MInst st = T.spillStore(p, (u32)emergency[nb], c);
-            st.line = m.line;
-            st.file = m.file;
-            st.site = m.site;
-            out.push(st);
-            bcls[nb] = c;
-            return borrowed[nb++] = p;
           }
+          if (blocked)
+            continue;
+          if (sc == c) {
+            fbP = p;
+            fbSave = p;
+            fbCls = c;
+            break;
+          }
+          if (fbP == ~0u) {
+            fbP = p;
+            fbSave = sr;
+            fbCls = sc;
+          }
+        }
+        if (fbP != ~0u) {
+          while (emergency.n <= nb)
+            emergency.push(-1);
+          u32 sz = T.spillSize(fbCls), al = T.spillAlign(fbCls);
+          if (emergency[nb] < 0 || (!sz) != (!f.slots[(u32)emergency[nb]].size) ||
+              f.slots[(u32)emergency[nb]].size < sz || f.slots[(u32)emergency[nb]].align < al) {
+            f.slots.push(MSlot{sz, al, 0});
+            emergency[nb] = (i32)f.slots.n - 1;
+          }
+          MInst st = T.spillStore(fbSave, (u32)emergency[nb], fbCls);
+          st.line = m.line;
+          st.file = m.file;
+          st.site = m.site;
+          out.push(st);
+          bsave[nb] = fbSave;
+          bcls[nb] = fbCls;
+          return borrowed[nb++] = fbP;
+        }
         fatal("internal: too many spilled operands");
       };
       for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
@@ -1906,7 +1944,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         out.push(st);
       }
       for (u32 q = 0; q < nb; q++) {
-        MInst ld = T.spillLoad(borrowed[q], (u32)emergency[q], bcls[q]);
+        MInst ld = T.spillLoad(bsave[q], (u32)emergency[q], bcls[q]);
         ld.line = m.line;
         ld.file = m.file;
         ld.site = m.site;

@@ -272,6 +272,17 @@ struct Reroller {
     Inst* i0 = iv->args[gk];
     G->insts.pop();
     G->succs.clear();
+    // hoist header constants into G so they dominate both loops and the exit
+    for (u32 q = 0; q < H->insts.n;) {
+      Inst* c = H->insts[q];
+      if (c->dead || !constLike(c)) {
+        q++;
+        continue;
+      }
+      H->insts.erase(q);
+      c->bb = G;
+      G->insts.push(c);
+    }
     bool sign = cmp->op == Op::LtS;
     Op lt = cmp->op, le = sign ? Op::LeS : Op::LeU;
     // n' = i0 + K * (q + (r != 0)), q and r of (n - i0) / K; i0 < n and n <= n'
@@ -341,36 +352,53 @@ struct Reroller {
     RH->insts.back()->tgt[1] = Z;
     RH->succs.push(Z);
     Z->preds.push(RH);
-    Vec<Inst*> outs;
+    Vec<Inst*> outs, users;
     outs.push(iv);
     for (Inst* x : reds)
       outs.push(x);
     for (Inst* v : outs) {
-      Inst* p = nullptr;
-      for (u32 u = 0; u < v->users.n; u++) {
-        Inst* w = v->users[u];
-        if (dbg(w) || w->bb == H || w->bb == B || w == p)
-          continue;
-        if (!p) {
-          p = M.A.make<Inst>();
-          p->op = Op::Phi;
-          p->ty = v->ty;
-          p->id = f->nextId++;
-          p->bb = Z;
-          p->loc = v->loc;
-          Z->insts.insert(0, p);
-          addArg(p, v);
-          addArg(p, mapped(v));
+      users.clear();
+      bool realOut = false;
+      for (Inst* w : v->users)
+        if (w->bb != H && w->bb != B) {
+          realOut |= !dbg(w);
+          bool seen = false;
+          for (Inst* u : users)
+            seen |= u == w;
+          if (!seen)
+            users.push(w);
         }
+      if (!realOut) {
+        for (Inst* w : users)
+          clearDbg(w);
+        continue;
+      }
+      Inst* p = M.A.make<Inst>();
+      p->op = Op::Phi;
+      p->ty = v->ty;
+      p->id = f->nextId++;
+      p->bb = Z;
+      p->loc = v->loc;
+      Z->insts.insert(0, p);
+      addArg(p, v);
+      addArg(p, mapped(v));
+      for (Inst* w : users) {
         for (Inst*& a : w->args)
           if (a == v) {
             a = p;
             p->users.push(w);
-            removeUser(v, w);
           }
-        u = ~0u;  // the users changed: again from the start
+        for (u32 q = v->users.n; q-- > 0;)
+          if (v->users[q] == w)
+            v->users.erase(q);
       }
     }
+    for (Block* b : {H, B})
+      for (Inst* v : b->insts)
+        if (!v->dead)
+          for (u32 q = v->users.n; q-- > 0;)
+            if (q < v->users.n && dbg(v->users[q]) && v->users[q]->bb != H && v->users[q]->bb != B)
+              clearDbg(v->users[q]);
     irEpoch++;
     return RH;
   }

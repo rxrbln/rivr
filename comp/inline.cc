@@ -460,6 +460,8 @@ struct Inliner {
       nf->abi.rets.push(x);
     for (u32 x : g->abi.locFirst)
       nf->abi.locFirst.push(x);
+    for (u8 t : g->abi.retTy)
+      nf->abi.retTy.push(t);
     nf->abi.argStack = g->abi.argStack;
     nf->abi.pop = g->abi.pop;
     for (DbgVar v : g->dbgVars)

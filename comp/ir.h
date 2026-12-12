@@ -359,6 +359,7 @@ struct CallSig {
   static constexpr bool relocatable = true;
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
+  Vec<u8> retTy;  // return piece types before legalization
   u32 argStack = 0;
   u32 pop = 0;
 };

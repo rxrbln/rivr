@@ -267,12 +267,15 @@ struct Promoter {
     g->abi.locs.clear();
     g->abi.rets.clear();
     g->abi.locFirst.clear();
+    g->abi.retTy.clear();
     for (ArgLoc& l : sig.locs)
       g->abi.locs.push(l);
     for (ArgLoc& l : sig.rets)
       g->abi.rets.push(l);
     for (u32 x : sig.locFirst)
       g->abi.locFirst.push(x);
+    for (u8 t : rts)
+      g->abi.retTy.push(t);
     g->abi.argStack = sig.argStack;
     // the calls: the value loaded before, the results stored after (the
     // result pieces right after the call)

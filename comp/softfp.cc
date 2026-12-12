@@ -540,6 +540,9 @@ struct SoftFP {
       f->abi.locs[k].fp = false;
     for (u32 k = 0; k < f->abi.rets.n; k++)
       f->abi.rets[k].fp = false;
+    for (u8& t : f->abi.retTy)
+      if (isFloatTy(t))
+        t = intTy(t);
     Vec<Inst*> dead;
     for (Block* b : f->blocks) {
       cur = b;
