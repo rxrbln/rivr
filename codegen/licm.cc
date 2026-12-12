@@ -187,7 +187,21 @@ struct Licm {
     // a vreg moves when all its definitions are here and no value enters
     for (u32 r : touched)
       v[r].ok &= v[r].nIn == v[r].ndef && !(liveIn[h * W + (r >> 6)] >> (r & 63) & 1);
+    auto resetTouched = [&]() {
+      for (u32 r : touched)
+        v[r].nIn = v[r].reads = v[r].mreads = v[r].cost = v[r].ok = v[r].mark = v[r].touched = 0;
+    };
+    auto anyOk = [&]() {
+      for (u32 r : touched)
+        if (v[r].ok)
+          return true;
+      return false;
+    };
     prune();
+    if (!anyOk()) {
+      resetTouched();
+      return;
+    }
     // readers first, so an operand only moved code reads holds no register
     // in the loop; one instruction beside calls saves less than the
     // callee-saved register it would take. The pressure counts the vregs the
@@ -237,6 +251,10 @@ struct Licm {
           v[u - VREG0].mreads++;
     }
     prune();
+    if (!anyOk()) {
+      resetTouched();
+      return;
+    }
     // out of the blocks in dominance order; a moved value read in the loop
     // is live all over it
     Vec<MInst> moved;
@@ -261,8 +279,7 @@ struct Licm {
       }
       is.resize(w);
     }
-    for (u32 r : touched)
-      v[r].nIn = v[r].reads = v[r].mreads = v[r].cost = v[r].ok = v[r].mark = v[r].touched = 0;
+    resetTouched();
     if (!moved.n)
       return;
     hoisted = true;

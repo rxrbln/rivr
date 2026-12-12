@@ -489,6 +489,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   };
   lowerModule(m, M);
   exitOnErrors();
+  m.funcs.reset();
+  m.structs.reset();
+  m.enums.reset();
+  m.globals.reset();
+  m.generics.reset();
+  m.A.reset();
   if (opt.shared)
     o.got = indirectExported(M, T.mipsDynamic);
   verify("lower");
@@ -503,11 +509,31 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   Vec<u8> live, done;
   reach(M, lib, true, live);
   done.resize(M.funcs.n);
+  auto releaseBody = [](IRFunc* f) {
+    for (Block* b : f->blocks) {
+      for (Inst* i : b->insts) {
+        i->args.reset();
+        i->users.reset();
+        i->argTy.reset();
+      }
+      b->insts.reset();
+      b->preds.reset();
+      b->succs.reset();
+      b->weight.reset();
+      b->defs.reset();
+      b->incomplete.reset();
+    }
+    f->blocks.reset();
+    f->rpo.reset();
+  };
   if (opt.dumpIr)
     done.fill(1);
   else
-    for (u32 k = 0; k < live.n; k++)
+    for (u32 k = 0; k < live.n; k++) {
       done[k] = live[k];
+      if (!live[k])
+        releaseBody(M.funcs[k]);
+    }
   if (!T.fpu)
     noFloats(M, T, live, done);
   if (T.softFloat) {
@@ -550,8 +576,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   if (opt.startStub && M.hasMain)
     T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
   for (IRFunc* f : M.funcs) {
-    if (!live[f->index])
+    if (!live[f->index]) {
+      releaseBody(f);
       continue;
+    }
     splitCriticalEdges(M, f);
     MFunc mf;
     mf.asms = &M.asms;
@@ -607,6 +635,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     }
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
+    releaseBody(f);
   }
   T.finishText(o);
   // the data neither the code nor the data kept refers to is left out

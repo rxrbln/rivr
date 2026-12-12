@@ -3123,13 +3123,16 @@ void Opt::narrow() {
   u8* queuedP = queued.p;
   static Vec<Inst*> cands;
   cands.clear();
+  bool hasAbs = false;
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts)
       if (!i->dead && i->ty == IT_W) {
         wl.push(i);
         queuedP[i->id] = 1;
         Op op = i->op;
-        if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1]))))
+        if (op == Op::Abs)
+          hasAbs = true;
+        else if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1]))))
           cands.push(i);
       }
   while (wl.n) {
@@ -3199,44 +3202,59 @@ void Opt::narrow() {
       }
     }
   }
-  const Vec<Block*>& po = irRPO(f);
   if (sEpoch != irEpoch)
     signWidths();
-  Vec<u8>& ub = scrByte2;
-  // unsigned bit widths in RPO, using stab for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
-  ub.resize(f->nextId);
-  if (ub.n)
-    memset(ub.p, (u8)W, ub.n);
-  u8* ubP = ub.p;
+  if (wEpoch != irEpoch)
+    knownWidths();
   u8* stabP = stab.p;
   u32 stabN = stab.n;
-  bool allReach = po.n == f->blocks.n;
-  for (Block* bb : po)
-    for (Inst* i : bb->insts) {
-      if (i->dead || i->ty != IT_W)
-        continue;
-      u32 wd = widthOf(i, [&](u32 k) {
-        Inst* a = i->args[k];
-        return a->ty == IT_W && a->id < ub.n ? (u32)ubP[a->id] : W;
-      });
-      if (i->op == Op::Abs && i->args[0]->ty == IT_W && i->args[0]->id < stabN && stabP[i->args[0]->id] && stabP[i->args[0]->id] < wd)
-        wd = stabP[i->args[0]->id];
-      u8 uwd = (u8)(wd < W ? wd : W);
-      ubP[i->id] = uwd;
-      if (allReach) {
-        i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
-        i->zeroAbove = uwd && uwd < W ? uwd : 0;
-      }
-    }
-  if (!allReach)
+  if (!hasAbs) {
+    u8* wtabP = wtab.p;
+    u32 wtabN = wtab.n;
     for (Block* bb : f->blocks)
       for (Inst* i : bb->insts) {
         if (i->dead || i->ty != IT_W)
           continue;
         i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
-        u32 wd = ubP[i->id];
+        u32 wd = i->id < wtabN ? (u32)wtabP[i->id] : W;
         i->zeroAbove = wd && wd < W ? (u8)wd : 0;
       }
+  } else {
+    const Vec<Block*>& po = irRPO(f);
+    Vec<u8>& ub = scrByte2;
+    // unsigned bit widths in RPO, using stab for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
+    ub.resize(f->nextId);
+    if (ub.n)
+      memset(ub.p, (u8)W, ub.n);
+    u8* ubP = ub.p;
+    bool allReach = po.n == f->blocks.n;
+    for (Block* bb : po)
+      for (Inst* i : bb->insts) {
+        if (i->dead || i->ty != IT_W)
+          continue;
+        u32 wd = widthOf(i, [&](u32 k) {
+          Inst* a = i->args[k];
+          return a->ty == IT_W && a->id < ub.n ? (u32)ubP[a->id] : W;
+        });
+        if (i->op == Op::Abs && i->args[0]->ty == IT_W && i->args[0]->id < stabN && stabP[i->args[0]->id] && stabP[i->args[0]->id] < wd)
+          wd = stabP[i->args[0]->id];
+        u8 uwd = (u8)(wd < W ? wd : W);
+        ubP[i->id] = uwd;
+        if (allReach) {
+          i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
+          i->zeroAbove = uwd && uwd < W ? uwd : 0;
+        }
+      }
+    if (!allReach)
+      for (Block* bb : f->blocks)
+        for (Inst* i : bb->insts) {
+          if (i->dead || i->ty != IT_W)
+            continue;
+          i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
+          u32 wd = ubP[i->id];
+          i->zeroAbove = wd && wd < W ? (u8)wd : 0;
+        }
+  }
   for (Inst* i : cands) {
     if (i->dead)
       continue;

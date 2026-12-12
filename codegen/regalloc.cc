@@ -924,19 +924,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           k++;
       }
       u8 c = f.vclass[x];
-      for (u32 r : ord(c)) {
-        u32 fx = fixed[r].r.n ? ix.intersectFrom(fixed[r], fixedCur[r]) : NONE;
-        for (u32 a : ri.alias[r])
-          if (fixed[a].r.n) {
-            u32 p = ix.intersectFrom(fixed[a], fixedCur[a]);
-            fx = p < fx ? p : fx;
-          }
-        if (vecCall(c, r)) {
-          u32 p = ix.intersectFrom(calls, callsCur);
-          fx = p < fx ? p : fx;
-        }
-        freeUntil[r] = fx;
-      }
+      for (u32 r : ord(c))
+        freeUntil[r] = NONE;
       // registers of other classes block those sharing their storage: the
       // same register in both orders (x86 xmm, AArch64 v) or an alias
       auto blocks = [&](u32 y, u32 at) {
@@ -952,15 +941,29 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       };
       for (u32 y : active)
         blocks(y, 0);
-      inactHit.clear();
+      for (u32 r : ord(c)) {
+        if (!freeUntil[r])
+          continue;
+        u32 fx = fixed[r].r.n ? ix.intersectFrom(fixed[r], fixedCur[r]) : NONE;
+        for (u32 a : ri.alias[r])
+          if (fixed[a].r.n) {
+            u32 p = ix.intersectFrom(fixed[a], fixedCur[a]);
+            fx = p < fx ? p : fx;
+          }
+        if (vecCall(c, r)) {
+          u32 p = ix.intersectFrom(calls, callsCur);
+          fx = p < fx ? p : fx;
+        }
+        freeUntil[r] = fx;
+      }
       for (u32 y : inactive) {
         if (f.vclass[y] != c && !ri.alias[assign[y]].n && !inOrd[c].has(assign[y]))
           continue;
+        if (!ri.alias[assign[y]].n && freeUntil[assign[y]] <= end)
+          continue;
         u32 p = ix.intersect(live[y]);
-        if (p != NONE) {
-          inactHit.push(y);
+        if (p != NONE)
           blocks(y, p);
-        }
       }
       // a register free for the whole interval, a copy partner's first; a
       // physical partner only from the order of this pass (freeUntil is set)
@@ -1062,6 +1065,13 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           pick = lru;
       }
       if (pick < 0) {
+        inactHit.clear();
+        for (u32 y : inactive) {
+          if (f.vclass[y] != c && !ri.alias[assign[y]].n && !inOrd[c].has(assign[y]))
+            continue;
+          if (ix.intersect(live[y]) != NONE)
+            inactHit.push(y);
+        }
         // evict the cheapest register's intervals, or spill x
         for (u32 r : ord(c))
           cost[r] = !allowed(x, r) || (fixed[r].r.n && ix.intersectFrom(fixed[r], fixedCur[r]) != NONE) ||

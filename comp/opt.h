@@ -723,7 +723,9 @@ struct Opt {
   // holds the address); computed by loads() and the unrolling. By global:
   // its address escapes here now (transformations merge addresses in phis)
   Vec<u8> slotEscapes, globalEscapes;
-  Vec<Vec<u8>> slotReach;
+  Vec<u64> slotReachBits;  // [b->id * slotReachW + (bit >> 6)]
+  Vec<i32> slotBit;        // by slot: bit index in slotReachBits, -1 if none
+  u32 slotReachW = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
   Vec<Inst*> aoVal;
   Vec<u8> aoSet;
@@ -1053,6 +1055,11 @@ struct Opt {
   Vec<HEnt> scrHEnts;
   Vec<Bytes> scrBytes, scrBytes2;
   Vec<Vec<Inst*>> loadIn, loadOut;
+  Vec<u32> availSeen;
+  u32 availGen = 0;
+  Vec<EVal> unrollEnv;
+  Vec<i32> unrollSlotOf;
+  Vec<Inst*> unrollMap;
 
   void run();
 };

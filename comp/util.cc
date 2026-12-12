@@ -22,7 +22,7 @@ Arena::~Arena() { reset(); }
 void Arena::reset() {
   for (u32 i = dtors.n; i-- > 0;)
     dtors[i].fn(dtors[i].obj);
-  dtors.clear();
+  dtors.reset();
   while (head) {
     Chunk* n = head->next;
     free(head);

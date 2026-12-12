@@ -500,9 +500,10 @@ bool Opt::memoryAt(KnownMem& km) {
   Vec<u8> done;
   done.resize(nb);
   Vec<i16> st;
+  const Vec<Block*>& po = irRPO(f);
   for (bool changed = true; changed;) {
     changed = false;
-    for (Block* b : rpo) {
+    for (Block* b : po) {
       st.clear();
       if (b == f->blocks[0])
         for (i16 x : init)
@@ -579,6 +580,7 @@ bool Opt::unroll(Block* H) {
     if (latches.n > 1)
       funnel(H, latches);
     dominators();
+    stale = false;
     latches.clear();
     outside.clear();
     for (Block* p : H->preds)
@@ -612,8 +614,13 @@ bool Opt::unroll(Block* H) {
   evalP = P;
   evalLoop = &loop;
   // the iterations' paths: blocks and the block each one came from
-  Vec<EVal> env, phis;
-  env.resize(f->nextId);
+  Vec<EVal>& env = unrollEnv;
+  if (env.n < f->nextId)
+    env.resize(f->nextId);
+  for (Block* b : loop)
+    for (Inst* i : b->insts)
+      env[i->id] = EVal();
+  Vec<EVal> phis;
   Vec<Block*> path;
   Vec<u32> starts;
   Block *exitFrom = nullptr, *exitTo = nullptr;
@@ -709,22 +716,31 @@ bool Opt::unroll(Block* H) {
   }
   Vec<Vec<std::pair<Block*, Inst*>>> defs;
   defs.resize(outsideUsed.n);
-  Vec<i32> slotOf;
-  slotOf.resize(f->nextId);
-  slotOf.fill(-1);
+  Vec<i32>& slotOf = unrollSlotOf;
+  if (slotOf.n < f->nextId)
+    slotOf.resize(f->nextId);
+  Vec<Inst*>& map = unrollMap;
+  if (map.n < f->nextId)
+    map.resize(f->nextId);
+  for (Block* b : loop)
+    for (Inst* i : b->insts) {
+      slotOf[i->id] = -1;
+      map[i->id] = nullptr;
+    }
   for (u32 k = 0; k < outsideUsed.n; k++)
     slotOf[outsideUsed[k]->id] = (i32)k;
-  Vec<Inst*> map;
-  map.resize(f->nextId);
-  auto mapped = [&](Inst* a) { return in[a->bb->id] && map[a->id] ? map[a->id] : a; };
-  Block *prev = P, *at = P;
+  auto mapped = [&](Inst* a) { return a->bb->id < in.n && in[a->bb->id] && map[a->id] ? map[a->id] : a; };
+  Block* prev = P;
   Vec<Inst*> vals;
   for (u32 it = 0; it + 1 < starts.n; it++) {
     Block* from = it ? L : P;
     for (u32 j = starts[it]; j < starts[it + 1]; j++) {
       Block* b = path[j];
-      Block* nb = blockAfter(at);
-      at = nb;
+      Block* nb = M.A.make<Block>();
+      nb->sealed = nb->reachable = true;
+      nb->id = f->blocks.n;
+      f->blocks.push(nb);
+      f->cfgEpoch++;
       u32 pk = 0;
       while (b->preds[pk] != from)
         pk++;
@@ -748,7 +764,6 @@ bool Opt::unroll(Block* H) {
             addArg(c, mapped(a));
           c->tgt[0] = c->tgt[1] = nullptr;
         }
-        map.resize(f->nextId);
         map[i->id] = c;
         if (slotOf[i->id] >= 0)
           defs[(u32)slotOf[i->id]].push(std::make_pair(nb, c));
@@ -785,16 +800,25 @@ bool Opt::unroll(Block* H) {
   // the original loop has no way in left; its edges out go, and so do
   // those of outside blocks left unreachable (an exit the copies do not
   // take, also cycles behind it), before the repair walks predecessors
+  bool otherExit = false;
   for (Block* b : loop)
     for (u32 s = b->succs.n; s-- > 0;) {
       Block* t = b->succs[s];
-      bool inside = false;
-      for (Block* x : loop)
-        inside |= x == t;
-      if (!inside)
+      if (t->id >= in.n || !in[t->id]) {
+        if (t != exitTo)
+          otherExit = true;
         removeEdge(f, b, t);
+      }
     }
-  cutUnreachable(f);
+  if (otherExit) {
+    cutUnreachable(f);
+  } else {
+    for (Block* b : loop) {
+      b->reachable = false;
+      while (b->succs.n)
+        removeEdge(f, b, b->succs[0]);
+    }
+  }
   for (u32 k = 0; k < outsideUsed.n; k++) {
     Inst* v = outsideUsed[k];
     Repair r(*this, v->ty);
@@ -826,12 +850,18 @@ bool Opt::unrollLoops() {
     for (Block* h : heads) {
       if (!h->reachable || h->preds.n < 2)
         continue;
+      if (domReady && !stale)
+        for (Block* p : h->preds)
+          if (p->id >= order.n) {
+            stale = true;
+            break;
+          }
       if (!domReady || stale) {
         dominators();
         domReady = true;
         stale = false;
       }
-      if (order[h->id] < 0)
+      if (h->id >= order.n || order[h->id] < 0)
         continue;
       bool back = false;
       for (Block* p : h->preds)
@@ -844,7 +874,6 @@ bool Opt::unrollLoops() {
       if (unroll(h)) {
         roundAny = true;
         any = true;
-        stale = true;
       }
     }
     if (!roundAny)

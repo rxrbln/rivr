@@ -447,10 +447,10 @@ void Opt::slotEscapeAnalysis() {
   globalEscapes.resize(M.globals.n);
   if (M.globals.n)
     globalEscapes.fill(0);
-  if (slotReach.n < ns)
-    slotReach.resize(ns);
-  for (u32 s = 0; s < ns; s++)
-    slotReach[s].n = 0;
+  slotBit.resize(ns);
+  if (ns)
+    slotBit.fill(-1);
+  slotReachW = 0;
   static Vec<Vec<Inst*>> esc;
   if (esc.n < ns)
     esc.resize(ns);
@@ -488,11 +488,12 @@ void Opt::slotEscapeAnalysis() {
       static Vec<Block*> work;
       work.reserve(nb);
       u32 s = cands[0];
-      Vec<u8>& r = slotReach[s];
-      r.reserve(nb);
-      r.n = nb;
-      u8* rp = r.p;
-      memset(rp, 0, nb);
+      slotReachW = 1;
+      slotBit[s] = 0;
+      slotReachBits.resize(nb);
+      u64* rp = slotReachBits.p;
+      if (nb)
+        memset(rp, 0, (size_t)nb * sizeof(u64));
       Block** wp = work.p;
       u32 wn = 0;
       for (Inst* u : esc[s])
@@ -515,12 +516,13 @@ void Opt::slotEscapeAnalysis() {
     } else if (cands.n > 1) {
       // bit-parallel forward reachability over all escaping slots at once
       u32 K = cands.n, W = (K + 63) / 64;
-      static Vec<u64> reach;
-      reach.reserve(nb * W);
-      reach.n = nb * W;
-      u64* rp = reach.p;
-      memset(rp, 0, (size_t)nb * W * sizeof(u64));
+      slotReachW = W;
+      slotReachBits.resize(nb * W);
+      u64* rp = slotReachBits.p;
+      if (nb)
+        memset(rp, 0, (size_t)nb * W * sizeof(u64));
       for (u32 j = 0; j < K; j++) {
+        slotBit[cands[j]] = (i32)j;
         u64 bit = 1ull << (j & 63);
         u32 w = j >> 6;
         for (Inst* u : esc[cands[j]])
@@ -545,15 +547,6 @@ void Opt::slotEscapeAnalysis() {
           }
         }
       }
-      for (u32 j = 0; j < K; j++) {
-        u32 s = cands[j], w = j >> 6, sh = j & 63;
-        Vec<u8>& r = slotReach[s];
-        r.reserve(nb);
-        r.n = nb;
-        u8* dst = r.p;
-        for (u32 b = 0; b < nb; b++)
-          dst[b] = (u8)((rp[b * W + w] >> sh) & 1);
-      }
     }
   }
   escEpoch = irEpoch;
@@ -562,7 +555,15 @@ void Opt::slotEscapeAnalysis() {
 
 // no escaping use of slot s leads to block b: its address is not out yet
 bool Opt::slotPrivateAt(u32 s, Block* b) {
-  return s < slotEscapes.n && (!slotEscapes[s] || (b->id < slotReach[s].n && !slotReach[s][b->id]));
+  if (s >= slotEscapes.n)
+    return false;
+  if (!slotEscapes[s])
+    return true;
+  i32 bit = slotBit[s];
+  if (bit < 0)
+    return false;
+  u32 idx = b->id * slotReachW + ((u32)bit >> 6);
+  return idx < slotReachBits.n && !(slotReachBits[idx] >> (bit & 63) & 1);
 }
 
 // an object no pointer of other code or of unknown origin can reach
@@ -940,6 +941,8 @@ bool Opt::loads() {
   bool stable = availLoads(loadIn, loadOut);
   Vec<Inst*>&av = scrAv, &keep = scrKeep;
   for (Block* b : rpo) {
+    if (!scrByte3[b->id])
+      continue;
     av.clear();
     for (Inst* x : loadIn[b->id])
       av.push(x);
@@ -973,10 +976,8 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         hasMem[b->id] = 1;
         break;
       }
-  Vec<u32>& seen = scrU32;
-  seen.resize(f->nextId);
-  seen.fill(0);
-  u32 gen = 0;
+  if (availSeen.n < f->nextId)
+    availSeen.resize(f->nextId);
   Vec<Inst*>&av = scrAv, &keep = scrKeep;
   auto meet = [&](Block* b, bool pessimistic) {
     av.clear();
@@ -989,20 +990,31 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         }
         continue;
       }
+      const Vec<Inst*>& op = out[p->id];
+      if (!op.n) {
+        av.clear();
+        return;
+      }
       if (first) {
-        for (Inst* x : out[p->id])
+        for (Inst* x : op)
           av.push(x);
         first = false;
         continue;
       }
-      u32 g = ++gen;
-      for (Inst* y : out[p->id])
-        seen[y->id] = g;
+      u32 g = ++availGen;
+      if (!g) {
+        availSeen.fill(0);
+        g = ++availGen;
+      }
+      for (Inst* y : op)
+        availSeen[y->id] = g;
       keep.clear();
       for (Inst* x : av)
-        if (seen[x->id] == g)
+        if (availSeen[x->id] == g)
           keep.push(x);
       std::swap(av, keep);
+      if (!av.n)
+        return;
     }
   };
   bool stable = false;
