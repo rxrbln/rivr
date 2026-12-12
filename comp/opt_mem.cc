@@ -942,7 +942,24 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
 // a block takes what all its visited predecessors provide, so a value
 // loaded before a loop that does not overwrite it stays available in it;
 // the replacements follow from the converged sets.
+static bool hasMemOp(IRFunc* f) {
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && (i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore))
+        return true;
+  return false;
+}
+
 bool Opt::loads() {
+  if (loadsEpoch == irEpoch && loadsCfgEpoch == f->cfgEpoch)
+    return loadsStable;
+  u64 e0 = irEpoch, c0 = f->cfgEpoch;
+  if (!hasMemOp(f)) {
+    loadsEpoch = e0;
+    loadsCfgEpoch = c0;
+    loadsStable = false;
+    return false;
+  }
   bool stable = availLoads(loadIn, loadOut);
   Vec<Inst*>&av = scrAv, &keep = scrKeep;
   for (Block* b : rpo) {
@@ -953,11 +970,18 @@ bool Opt::loads() {
       av.push(x);
     transferLoads(b, av, keep, true);
   }
+  if (irEpoch == e0 && f->cfgEpoch == c0) {
+    loadsEpoch = e0;
+    loadsCfgEpoch = c0;
+    loadsStable = stable;
+  }
   return stable;
 }
 
 // the accesses available at each block's entry and end
 bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
+  if (!hasMemOp(f))
+    return false;
   dominators();
   slotEscapeAnalysis();
   u32 nb = f->blocks.n;

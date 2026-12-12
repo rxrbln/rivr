@@ -1095,6 +1095,8 @@ struct Opt {
   Vec<HEnt> scrHEnts;
   Vec<Bytes> scrBytes, scrBytes2;
   Vec<Vec<Inst*>> loadIn, loadOut;
+  u64 loadsEpoch = 0, loadsCfgEpoch = 0;
+  bool loadsStable = false;
   Vec<u32> availSeen;
   u32 availGen = 0;
   Vec<EVal> unrollEnv;

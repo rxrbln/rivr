@@ -406,6 +406,10 @@ struct IRFunc {
   Vec<Block*> rpo;
   u64 rpoEpoch = 0;
   u32 rpoBlocks = 0;
+  // cached dominator tree, keyed by cfgEpoch and blocks.n
+  Vec<i32> domOrder, domIdom;
+  u64 domEpoch = 0;
+  u32 domBlocks = 0;
   bool inlineHint = false;
   bool exported = false;  // pub (and main): a global symbol, a root of objects
   bool sret = false;      // the result through memory, the first argument its address

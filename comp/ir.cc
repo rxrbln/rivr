@@ -485,12 +485,20 @@ void irCleanup(IRFunc* f) {
     return;
   if (!cfgSame) {
     // reachability from entry (also of edges passes change directly)
-    bool all = markReachable(f) == f->blocks.n;
-    if (all && f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId) {
-      f->cleanCfgEpoch = f->cfgEpoch;
-      return;
-    }
-    if (!all) {
+    const Vec<Block*>& rpo = irRPO(f);
+    bool all = rpo.n == f->blocks.n;
+    if (all) {
+      for (Block* b : f->blocks)
+        b->reachable = true;
+      if (f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId) {
+        f->cleanCfgEpoch = f->cfgEpoch;
+        return;
+      }
+    } else {
+      for (Block* b : f->blocks)
+        b->reachable = false;
+      for (Block* b : rpo)
+        b->reachable = true;
       for (Block* b : f->blocks) {
         if (b->reachable)
           continue;
@@ -510,6 +518,8 @@ void irCleanup(IRFunc* f) {
           f->blocks[nb++] = b;
       f->blocks.resize(nb);
       f->cfgEpoch++;
+      f->rpoEpoch = f->cfgEpoch;
+      f->rpoBlocks = nb;
     }
   }
 
@@ -897,47 +907,57 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
   rpo.resize(rpoN);
   if (rpoN)
     memcpy(rpo.p, cached.p, (size_t)rpoN * sizeof(Block*));
+  if (f->domEpoch != f->cfgEpoch || f->domBlocks != nb || f->domOrder.n != nb || f->domIdom.n != nb) {
+    f->domOrder.resize(nb);
+    f->domIdom.resize(nb);
+    if (nb) {
+      memset(f->domOrder.p, -1, (size_t)nb * sizeof(i32));
+      memset(f->domIdom.p, -1, (size_t)nb * sizeof(i32));
+    }
+    i32* orderP = f->domOrder.p;
+    i32* idomP = f->domIdom.p;
+    Block** rpoP = cached.p;
+    for (u32 k = 0; k < rpoN; k++)
+      orderP[rpoP[k]->id] = (i32)k;
+    idomP[0] = 0;
+    for (bool again = true; again;) {
+      again = false;
+      for (u32 k = 1; k < rpoN; k++) {
+        Block* b = rpoP[k];
+        i32 nd = -1;
+        u32 np = b->preds.n;
+        Block** pp = b->preds.p;
+        for (u32 pi = 0; pi < np; pi++) {
+          i32 pid = (i32)pp[pi]->id;
+          if (idomP[pid] < 0)
+            continue;
+          if (nd < 0) {
+            nd = pid;
+            continue;
+          }
+          i32 x = pid, y = nd;
+          while (x != y) {
+            while (orderP[x] > orderP[y])
+              x = idomP[x];
+            while (orderP[y] > orderP[x])
+              y = idomP[y];
+          }
+          nd = x;
+        }
+        if (nd >= 0 && idomP[b->id] != nd) {
+          idomP[b->id] = nd;
+          again = true;
+        }
+      }
+    }
+    f->domEpoch = f->cfgEpoch;
+    f->domBlocks = nb;
+  }
   order.resize(nb);
   idom.resize(nb);
   if (nb) {
-    memset(order.p, -1, (size_t)nb * sizeof(i32));
-    memset(idom.p, -1, (size_t)nb * sizeof(i32));
-  }
-  i32* orderP = order.p;
-  i32* idomP = idom.p;
-  Block** rpoP = rpo.p;
-  for (u32 k = 0; k < rpoN; k++)
-    orderP[rpoP[k]->id] = (i32)k;
-  idomP[0] = 0;
-  for (bool again = true; again;) {
-    again = false;
-    for (u32 k = 1; k < rpoN; k++) {
-      Block* b = rpoP[k];
-      i32 nd = -1;
-      u32 np = b->preds.n;
-      Block** pp = b->preds.p;
-      for (u32 pi = 0; pi < np; pi++) {
-        i32 pid = (i32)pp[pi]->id;
-        if (idomP[pid] < 0)
-          continue;
-        if (nd < 0) {
-          nd = pid;
-          continue;
-        }
-        i32 x = pid, y = nd;
-        while (x != y) {
-          while (orderP[x] > orderP[y])
-            x = idomP[x];
-          while (orderP[y] > orderP[x])
-            y = idomP[y];
-        }
-        nd = x;
-      }
-      if (nd >= 0 && idomP[b->id] != nd) {
-        idomP[b->id] = nd;
-        again = true;
-      }
-    }
+    memcpy(order.p, f->domOrder.p, (size_t)nb * sizeof(i32));
+    memcpy(idom.p, f->domIdom.p, (size_t)nb * sizeof(i32));
   }
 }
 
@@ -1042,9 +1062,9 @@ void removeEdge(IRFunc* f, Block* from, Block* to) {
 // block's start, one used in another block to its end)
 static bool intVal(Inst* i) { return i->ty != IT_VOID && !isFloatTy(i->ty) && !isVecTy(i->ty) && i->op != Op::Const; }
 i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
-  Vec<u8> seen;
-  Vec<i32> from, to, delta;
-  Vec<Inst*> vals;
+  static Vec<u8> seen;
+  static Vec<i32> from, to, delta;
+  static Vec<Inst*> vals;
   seen.resize(f->nextId);
   seen.fill(0);
   from.resize(f->nextId);
@@ -1131,17 +1151,19 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
           break;
         }
   if (hdr) {
-    Vec<Block*> rpo, doms, q;
-    Vec<i32> order, idom;
+    static Vec<Block*> rpo, doms, q;
+    static Vec<i32> order, idom;
+    doms.clear();
+    q.clear();
     dominatorTree(f, rpo, order, idom);
-    Vec<u32> dom;
+    static Vec<u32> dom;
     dom.resize(f->blocks.n);
     dom.fill(0);
     for (i32 x = (i32)hdr->id; idom[(u32)x] >= 0 && idom[(u32)x] != x; x = idom[(u32)x])
       doms.push(f->blocks[(u32)idom[(u32)x]]);
     for (u32 k = 0; k < doms.n; k++)
       dom[doms[doms.n - 1 - k]->id] = k + 1;
-    Vec<u8> reach, hdrHit;
+    static Vec<u8> reach, hdrHit;
     reach.resize(f->blocks.n);
     reach.fill(0);
     hdrHit.resize(doms.n + 2);

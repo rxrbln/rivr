@@ -3338,7 +3338,14 @@ void Opt::narrow() {
       }
     }
   }
-  if ((hasAbs || hasSExt) && sEpoch != irEpoch)
+  bool needSign = hasAbs;
+  if (!needSign && hasSExt)
+    for (Inst* i : cands)
+      if (!i->dead && i->op == Op::SExt && demP[i->id] > i->imm && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load) {
+        needSign = true;
+        break;
+      }
+  if (needSign && sEpoch != irEpoch)
     signWidths();
   if (wEpoch != irEpoch)
     knownWidths();
@@ -4265,7 +4272,6 @@ void Opt::tidy() {
     };
     changed = false;
     simplify();
-    clean();
     cse();
     clean();
     narrow();

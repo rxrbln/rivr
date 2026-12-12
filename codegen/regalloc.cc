@@ -604,15 +604,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   };
   Vec<CallSite> callSites;
   Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
-  auto alloc = [&](u32 r) {
-    if (ri.allocatable.has(r))
-      return true;
-    for (u32 c = 0; c < RC_COUNT; c++)
-      for (u32 k = 0; k < countof(ri.scratch[c]); k++)
-        if (ri.scratchFree[c] >> k & 1 && ri.scratch[c][0] != ri.scratch[c][1] && r == ri.scratch[c][k])
-          return true;
-    return false;
-  };
+  RegSet allocSet = ri.allocatable;
+  for (u32 c = 0; c < RC_COUNT; c++)
+    for (u32 k = 0; k < countof(ri.scratch[c]); k++)
+      if (ri.scratchFree[c] >> k & 1 && ri.scratch[c][0] != ri.scratch[c][1])
+        allocSet.set(ri.scratch[c][k]);
+  RegSet allocCallerSaved;
+  for (u32 w = 0; w < countof(allocSet.w); w++)
+    allocCallerSaved.w[w] = allocSet.w[w] & ri.callerSaved.w[w];
   bool hasInArgStore = false;
   for (const MBlock& mb : f.blocks)
     for (const MInst& m : mb.insts)
@@ -634,8 +633,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         openEnd[x] = be;
         opened.push(x);
       }
-    for (u32 r = 0; r < NPHYS; r++)
-      fixEnd[r] = NONE;
+    RegSet fixOpen;
     MBlock& mb = f.blocks[b];
     u32 real = first[b + 1] - first[b];
     u32 csStart = callSites.n;
@@ -674,18 +672,21 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             openEnd[x] = NONE;
           } else
             live[x].r.push(Range{pv, pd});
-        } else if (alloc(d)) {
-          u32 fe = fixEnd[d];
-          fixed[d].r.push(Range{pd, fe != NONE ? fe : pd});
-          if (!splitCall || fe != NONE)
-            fixedNoCall[d].r.push(Range{pd, fe != NONE ? fe : pd});
-          fixEnd[d] = NONE;
+        } else if (allocSet.has(d)) {
+          bool open = fixOpen.has(d);
+          u32 fe = open ? fixEnd[d] : pd;
+          fixed[d].r.push(Range{pd, fe});
+          if (!splitCall || open)
+            fixedNoCall[d].r.push(Range{pd, fe});
+          if (open)
+            fixOpen.clr(d);
         }
       }
       if (clob) {
         calls.r.push(Range{pd, pd});
-        for (u32 r = 0; r < NPHYS; r++)
-          if (alloc(r) && ri.callerSaved.has(r)) {
+        for (u32 w = 0; w < countof(allocCallerSaved.w); w++)
+          for (u64 m = allocCallerSaved.w[w]; m; m &= m - 1) {
+            u32 r = w * 64 + (u32)__builtin_ctzll(m);
             fixed[r].r.push(Range{pd, pd});
             if (!splitCall)
               fixedNoCall[r].r.push(Range{pd, pd});
@@ -700,8 +701,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             openEnd[x] = pu;
             opened.push(x);
           }
-        } else if (alloc(u) && fixEnd[u] == NONE) {
+        } else if (allocSet.has(u) && !fixOpen.has(u)) {
           fixEnd[u] = pu;
+          fixOpen.set(u);
         }
       }
     }
@@ -716,8 +718,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         openEnd[x] = NONE;
       }
     // physical registers are never live across blocks
-    for (u32 r = 0; r < NPHYS; r++)
-      if (fixEnd[r] != NONE) {
+    for (u32 w = 0; w < countof(fixOpen.w); w++)
+      for (u64 m = fixOpen.w[w]; m; m &= m - 1) {
+        u32 r = w * 64 + (u32)__builtin_ctzll(m);
         fixed[r].r.push(Range{bs, fixEnd[r]});
         fixedNoCall[r].r.push(Range{bs, fixEnd[r]});
       }
@@ -768,10 +771,12 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()) || sp.temp[x] || pinned[x])
       weight[x] = HUGE_VAL;
   }
-  for (u32 r = 0; r < NPHYS; r++) {
-    fixed[r].finish();
-    fixedNoCall[r].finish();
-  }
+  for (u32 w = 0; w < countof(allocSet.w); w++)
+    for (u64 m = allocSet.w[w]; m; m &= m - 1) {
+      u32 r = w * 64 + (u32)__builtin_ctzll(m);
+      fixed[r].finish();
+      fixedNoCall[r].finish();
+    }
   calls.finish();
   // a vector in r would lose all but the part calls preserve (RegInfo::vecClobbered)
   auto vecCall = [&](u8 c, u32 r) { return c == RC_VEC && calls.r.n && ri.vecClobbered.has(r); };
