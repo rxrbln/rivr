@@ -453,6 +453,10 @@ struct Opt {
         domDirty = false;
       }
     };
+    struct ThreadPlan {
+      Block *T, *p, *S;
+    };
+    Vec<ThreadPlan> plans;
     for (u32 bi = 0; bi < f->blocks.n; bi++) {
       Block* T = f->blocks[bi];
       Inst* t = T->term();
@@ -500,11 +504,37 @@ struct Opt {
           threadBudget -= (i32)ops + 1;
         } else if (isHeader())
           break;
-        threadEdge(T, k, t->tgt[v ? 0 : 1]);
-        domDirty = true;
-        changed = true;
+        plans.push(ThreadPlan{T, p, t->tgt[v ? 0 : 1]});
       }
     }
+    bool threaded = false;
+    for (ThreadPlan& pl : plans) {
+      Block *T = pl.T, *p = pl.p, *S = pl.S;
+      u32 k = UINT32_MAX;
+      for (u32 i = 0; i < T->preds.n; i++)
+        if (T->preds[i] == p) {
+          k = i;
+          break;
+        }
+      if (k == UINT32_MAX)
+        continue;
+      Inst* pt = p->term();
+      if (!pt || pt->tgt[0] == pt->tgt[1] || p == T)
+        continue;
+      bool hasTS = false;
+      for (Block* sp : S->preds)
+        if (sp == T) {
+          hasTS = true;
+          break;
+        }
+      if (!hasTS)
+        continue;
+      threadEdge(T, k, S);
+      threaded = true;
+      changed = true;
+    }
+    if (threaded)
+      domDirty = true;
   }
   void threadEdge(Block* T, u32 k, Block* S);
 
@@ -521,7 +551,7 @@ struct Opt {
   };
   Vec<ExtStep> extPath;
   bool extendedFrom(Inst* x, u32 b, bool sign, u32 depth = 4);
-  bool below(Inst* c, Inst* v, u32 b, bool sign);
+  bool below(Inst* c, bool truth, Inst* v, u32 b, bool sign);
   bool guardedBelow(Inst* x, Inst* p, u32 b, bool sign);
   bool edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign);
   bool fitsIncrement(Inst* x, u32 b, bool sign, u32 depth);
@@ -754,7 +784,7 @@ struct Opt {
   bool forwards(Inst* l, Inst* s);
   bool forwardStore(Inst* l, Inst* s);
   void toExt(Inst* l, Inst* v);
-  void transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply);
+  void transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bool apply);
   bool loads();
   bool availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out);
   bool loadPRE(bool haveAvail = false);
@@ -792,7 +822,7 @@ struct Opt {
   }
   static void bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t);
   static bool sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w);
-  Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact);
+  Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes = nullptr);
   void dseBlock(Block* b, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
   static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi);
   bool overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work);
@@ -1054,17 +1084,19 @@ struct Opt {
   bool carried(Inst* i, Inst* c);
   void contract();
   // reusable scratch buffers across hot passes to reduce malloc/free traffic
-  Vec<u8> scrDem, scrByte, scrByte2, scrByte3;
+  Vec<u8> scrDem, scrByte, scrByte2;
   Vec<u32> scrU32, scrU32b;
   Vec<i32> scrI32, scrI32b;
   Vec<i16> scrI16;
   Vec<u64> scrU64;
   Vec<Block*> scrBlocks, scrBlocks2;
-  Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrAv, scrKeep, scrWl;
+  Vec<Inst*> scrInsts, scrInsts2, scrInsts3, scrAv, scrWl;
   Vec<Fact> scrFacts;
   Vec<HEnt> scrHEnts;
   Vec<Bytes> scrBytes, scrBytes2;
   Vec<Vec<Inst*>> loadIn, loadOut;
+  u64 loadsEpoch = 0, loadsCfgEpoch = 0;
+  bool loadsStable = false;
   Vec<u32> availSeen;
   u32 availGen = 0;
   Vec<EVal> unrollEnv;

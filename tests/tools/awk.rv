@@ -418,7 +418,7 @@ struct Env {
     i64 nr, fnr, nf;
     Val fs, ofs, ors, filename, subsep;
     Vec<RedirFile> redirs;
-    bool do_break, do_continue, do_next, do_exit;
+    bool do_break, do_continue, do_next, do_exit, syntax_err;
     isize exit_code;
     *Writer out;
 
@@ -849,19 +849,41 @@ fn bool regex_match(Str text, Str pat) {
     re.search(text, 0)
 }
 
+struct StrSink : GrowSink {
+    *String out;
+
+    StrSink(*String s) {
+        buf = s.c();
+        n = s.len();
+        cap = s.capacity();
+        fd = -2;
+        more = grow_sink;
+        out = s;
+    }
+}
+
+fn grow_sink(*GrowSink g, u8 c) {
+    *StrSink s = g as *StrSink;
+    s.out.set_len(s.n);
+    s.out.reserve(s.n + 1);
+    s.buf = s.out.c();
+    s.cap = s.out.capacity();
+    s.buf[s.n] = c;
+    s.n += 1;
+}
+
 fn format_printf(*Env e, Str fmt, *Vec<Val> args, isize arg_start, *String out) {
-    [4096]u8 buf;
-    Sink snk = { .buf = &buf[0], .cap = sizeof(buf), .fd = -1 };
+    StrSink snk(out);
     isize ai = arg_start, i = 0;
     while i < fmt.n {
         if fmt.p[i] != '%' {
-            out.push(fmt.p[i]);
+            snk.byte(fmt.p[i]);
             i += 1;
             continue;
         }
         i += 1;
         if i < fmt.n && fmt.p[i] == '%' {
-            out.push('%');
+            snk.byte('%');
             i += 1;
             continue;
         }
@@ -928,7 +950,6 @@ fn format_printf(*Env e, Str fmt, *Vec<Val> args, isize arg_start, *String out) 
             av = *args.at(ai);
             ai += 1;
         }
-        snk.n = 0;
         switch conv {
         case 's':
             Str sv = e.get_str(av);
@@ -951,8 +972,8 @@ fn format_printf(*Env e, Str fmt, *Vec<Val> args, isize arg_start, *String out) 
             snk.byte('%');
             snk.byte(conv);
         }
-        out.append(&buf[0], snk.n);
     }
+    out.set_len(snk.n);
 }
 
 // --- Builtin function calls ---
@@ -1702,6 +1723,35 @@ fn i64 parse_redir(*Env e) {
     -1
 }
 
+fn bool is_paren_arg_list(*Env e) {
+    if (e.peek().kind != TokKind.LParen)
+        return false;
+    isize p = e.pos + 1, d = 1;
+    while p < e.toks.len() && d > 0 {
+        TokKind k = e.toks.at(p).kind;
+        if (k == TokKind.LParen)
+            d += 1;
+        else if (k == TokKind.RParen)
+            d -= 1;
+        p += 1;
+    }
+    if (d != 0)
+        return false;
+    TokKind after = if (p < e.toks.len()) e.toks.at(p).kind else TokKind.Eof;
+    after == TokKind.Semi || after == TokKind.Nl || after == TokKind.RBrace ||
+        after == TokKind.Eof || after == TokKind.Gt || after == TokKind.Append ||
+        after == TokKind.KwElse
+}
+
+fn syntax_error(*Env e) {
+    Str tok = e.tok_str(e.peek());
+    fprintf(stderr, "awk: syntax error near '%.*s'\n", tok.n, tok.p);
+    e.exit_code = 2;
+    e.syntax_err = e.do_exit = true;
+    if (e.peek().kind != TokKind.Eof)
+        e.pos += 1;
+}
+
 fn exec_stmt(*Env e) {
     e.skip_nl();
     Tok t = e.peek();
@@ -1715,7 +1765,12 @@ fn exec_stmt(*Env e) {
         e.skip_sep();
         while e.peek().kind != TokKind.RBrace && e.peek().kind != TokKind.Eof && !e.do_break &&
                 !e.do_continue && !e.do_next && !e.do_exit {
+            isize before = e.pos;
             exec_stmt(e);
+            if e.pos == before && !e.do_break && !e.do_continue && !e.do_next && !e.do_exit {
+                syntax_error(e);
+                break;
+            }
             e.skip_sep();
         }
         e.eat(TokKind.RBrace);
@@ -1760,18 +1815,31 @@ fn exec_stmt(*Env e) {
         String line;
         TokKind nk = e.peek().kind;
         if nk == TokKind.Semi || nk == TokKind.Nl || nk == TokKind.RBrace || nk == TokKind.Eof ||
-                nk == TokKind.Gt || nk == TokKind.Append {
+                nk == TokKind.Gt || nk == TokKind.Append || nk == TokKind.KwElse {
             line.append(e.get_str(e.rec));
         } else {
-            bool first = true;
-            while true {
-                if (!first)
-                    line.append(e.get_str(e.ofs));
-                first = false;
-                line.append(e.get_str(eval_print_expr(e)));
-                if (!e.eat(TokKind.Comma))
-                    break;
+            bool paren = is_paren_arg_list(e);
+            if paren {
+                e.pos += 1;
                 e.skip_nl();
+            }
+            if paren && e.peek().kind == TokKind.RParen {
+                e.pos += 1;
+                line.append(e.get_str(e.rec));
+            } else {
+                bool first = true;
+                while true {
+                    if (!first)
+                        line.append(e.get_str(e.ofs));
+                    first = false;
+                    Val v = if (paren) eval_expr(e) else eval_print_expr(e);
+                    line.append(e.get_str(v));
+                    if (!e.eat(TokKind.Comma))
+                        break;
+                    e.skip_nl();
+                }
+                if (paren)
+                    e.eat(TokKind.RParen);
             }
         }
         line.append(e.get_str(e.ors));
@@ -1780,13 +1848,22 @@ fn exec_stmt(*Env e) {
         return;
     case TokKind.KwPrintf:
         e.pos += 1;
-        Vec<Val> args;
-        while true {
-            args.push(eval_print_expr(e));
-            if (!e.eat(TokKind.Comma))
-                break;
+        bool paren = is_paren_arg_list(e);
+        if paren {
+            e.pos += 1;
             e.skip_nl();
         }
+        Vec<Val> args;
+        if !paren || e.peek().kind != TokKind.RParen {
+            while true {
+                args.push(if (paren) eval_expr(e) else eval_print_expr(e));
+                if (!e.eat(TokKind.Comma))
+                    break;
+                e.skip_nl();
+            }
+        }
+        if (paren)
+            e.eat(TokKind.RParen);
         i64 rfd = parse_redir(e);
         if !args.empty() {
             String fmt_buf(e.get_str(*args.at(0)));
@@ -1953,7 +2030,10 @@ fn exec_stmt(*Env e) {
         }
         return;
     default:
+        isize before = e.pos;
         eval_expr(e);
+        if (e.pos == before && e.peek().kind != TokKind.Eof)
+            syntax_error(e);
     }
 }
 
@@ -2212,10 +2292,12 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     // END rules
-    e.do_exit = false;
-    for (isize k = 0; k < rules.len() && !e.do_exit; k += 1)
-        if (rules.at(k).kind == RuleKind.End)
-            run_action(&e, rules.at(k));
+    if !e.syntax_err {
+        e.do_exit = false;
+        for (isize k = 0; k < rules.len() && !e.do_exit; k += 1)
+            if (rules.at(k).kind == RuleKind.End)
+                run_action(&e, rules.at(k));
+    }
 
     e.close_redirs();
     w.flush();

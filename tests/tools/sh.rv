@@ -495,7 +495,7 @@ struct Node {
     *Node next;   // Pipeline stages chain
     *Redir redirs;
     *CaseItem cases;
-    bool keep;  // owned by function table
+    i32 refs;  // reference count for function table / active calls
 }
 
 fn *Node new_node(NodeKind k) {
@@ -514,7 +514,7 @@ fn free_redirs(*Redir r) {
 }
 
 fn free_node(*Node n) {
-    if (n == null || n.keep)
+    if (n == null || n.refs > 0)
         return;
     free_node(n.left);
     free_node(n.right);
@@ -699,20 +699,20 @@ struct Shell {
     }
 
     fn set_func(*u8 name, *Node body) {
+        if (body != null)
+            body.refs += 1;
         StrKey k = strkey(name);
         **Node old = funcs.get(&k);
         if old != null {
             *Node on = *old;
+            *old = body;
             if on != null {
-                on.keep = false;
+                on.refs -= 1;
                 free_node(on);
             }
-            *old = body;
-            body.keep = true;
             return;
         }
         *u8 nk = dup_cstr(name);
-        body.keep = true;
         funcs.put(strkey(nk), body);
     }
 
@@ -731,7 +731,7 @@ struct Shell {
         *Node on = *old;
         funcs.remove(&k);
         if on != null {
-            on.keep = false;
+            on.refs -= 1;
             free_node(on);
         }
         free(kp);
@@ -2040,6 +2040,7 @@ struct Arith {
     *Shell sh;
     *u8 s;
     isize p, n;
+    i32 depth;
     bool err, no_eval;
 
     Arith(*Shell shell, *u8 src) {
@@ -2099,8 +2100,17 @@ struct Arith {
         } else if v[k] == '0' && v[k + 1] == 0 {
             return 0;
         }
+        if depth >= 64 {
+            fprintf(stderr, "sh: arithmetic recursion limit exceeded\n");
+            err = true;
+            return 0;
+        }
         Arith sub(sh, v);
-        sub.parse_comma()
+        sub.depth = depth + 1;
+        i64 res = sub.parse_comma();
+        if (sub.err)
+            err = true;
+        res
     }
 
     fn i64 eval_var(*u8 name) {
@@ -2175,6 +2185,8 @@ struct Arith {
                         fprintf(stderr, "sh: division by zero\n");
                         err = true;
                         res = 0;
+                    } else if cur == (-9223372036854775807 - 1) && rhs == -1 {
+                        res = cur;
                     } else {
                         res = cur / rhs;
                     }
@@ -2182,6 +2194,8 @@ struct Arith {
                     if rhs == 0 {
                         fprintf(stderr, "sh: division by zero\n");
                         err = true;
+                        res = 0;
+                    } else if cur == (-9223372036854775807 - 1) && rhs == -1 {
                         res = 0;
                     } else {
                         res = cur % rhs;
@@ -2383,7 +2397,8 @@ struct Arith {
                         err = true;
                         return 0;
                     }
-                    v /= r;
+                    if (v != (-9223372036854775807 - 1) || r != -1)
+                        v /= r;
                 }
             } else if p < n && s[p] == '%' && (p + 1 >= n || s[p + 1] != '=') {
                 p += 1;
@@ -2394,7 +2409,10 @@ struct Arith {
                         err = true;
                         return 0;
                     }
-                    v %= r;
+                    if (v == (-9223372036854775807 - 1) && r == -1)
+                        v = 0;
+                    else
+                        v %= r;
                 }
             } else {
                 break;
@@ -3521,16 +3539,25 @@ fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
                 } else {
                     i64 pid = fork();
                     if pid == 0 {
-                        close(pfd[0] as i64);
-                        isize off = 0;
-                        while off < dn {
-                            i64 w = write(pfd[1] as i64, &data[off], (dn - off) as i64);
-                            if (w <= 0)
-                                break;
-                            off += w as isize;
+                        i64 gpid = fork();
+                        if gpid == 0 {
+                            close(pfd[0] as i64);
+                            isize off = 0;
+                            while off < dn {
+                                i64 w = write(pfd[1] as i64, &data[off], (dn - off) as i64);
+                                if (w <= 0)
+                                    break;
+                                off += w as isize;
+                            }
+                            close(pfd[1] as i64);
+                            exit(0);
                         }
-                        close(pfd[1] as i64);
                         exit(0);
+                    }
+                    if pid > 0 {
+                        i32 st = 0;
+                        while (waitpid(pid, &st, 0) == -EINTR)
+                            continue;
                     }
                 }
             }
@@ -3733,6 +3760,19 @@ fn i64 bi_printf(isize argc, **u8 argv) {
                     out.push(v);
                     continue;
                 }
+                if fmt[i + 1] == 'x' {
+                    i += 2;
+                    u8 v = 0;
+                    for (isize k = 0; k < 2 && is_xdigit(fmt[i]); k += 1) {
+                        u8 ch = fmt[i];
+                        u8 d = if (ch >= '0' && ch <= '9') ch -
+                            '0' else if (ch >= 'a' && ch <= 'f') ch - 'a' + 10 else ch - 'A' + 10;
+                        v = v * 16 + d;
+                        i += 1;
+                    }
+                    out.push(v);
+                    continue;
+                }
                 if write_escaped(&out, &tmp[0], true) {
                     write(stdout, out.c(), out.len() as i64);
                     return 0;
@@ -3752,12 +3792,16 @@ fn i64 bi_printf(isize argc, **u8 argv) {
                 continue;
             }
             // parse flags, width, precision
-            bool left = false, zero = false;
+            bool left = false, zero = false, plus = false, space = false;
             while fmt[i] == '-' || fmt[i] == '0' || fmt[i] == '+' || fmt[i] == ' ' {
                 if (fmt[i] == '-')
                     left = true;
                 else if (fmt[i] == '0')
                     zero = true;
+                else if (fmt[i] == '+')
+                    plus = true;
+                else if (fmt[i] == ' ')
+                    space = true;
                 i += 1;
             }
             isize width = 0, prec = -1;
@@ -3783,6 +3827,7 @@ fn i64 bi_printf(isize argc, **u8 argv) {
             [64]u8 numbuf;
             *u8 piece = a;
             isize plen = strlen(a) as isize;
+            bool is_num = false;
             if conv == 's' {
                 if (prec >= 0 && prec < plen)
                     plen = prec;
@@ -3793,6 +3838,7 @@ fn i64 bi_printf(isize argc, **u8 argv) {
                 plen = if (a[0] != 0) 1 else 0;
             } else if conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' ||
                     conv == 'o' {
+                is_num = true;
                 i64 v = 0;
                 if a[0] != 0 {
                     Str s(a);
@@ -3800,24 +3846,37 @@ fn i64 bi_printf(isize argc, **u8 argv) {
                     if (ok)
                         v = pv;
                 }
-                if (conv == 'd' || conv == 'i')
-                    snprintf(&numbuf[0], sizeof(numbuf) as isize, "%d", v);
-                else if (conv == 'u')
+                if conv == 'd' || conv == 'i' {
+                    if (plus)
+                        snprintf(&numbuf[0], sizeof(numbuf) as isize, "%+d", v);
+                    else if (space)
+                        snprintf(&numbuf[0], sizeof(numbuf) as isize, "% d", v);
+                    else
+                        snprintf(&numbuf[0], sizeof(numbuf) as isize, "%d", v);
+                } else if conv == 'u' {
                     snprintf(&numbuf[0], sizeof(numbuf) as isize, "%u", v as u64);
-                else if (conv == 'x')
+                } else if conv == 'x' {
                     snprintf(&numbuf[0], sizeof(numbuf) as isize, "%x", v as u64);
-                else if (conv == 'X')
+                } else if conv == 'X' {
                     snprintf(&numbuf[0], sizeof(numbuf) as isize, "%X", v as u64);
-                else
+                } else {
                     snprintf(&numbuf[0], sizeof(numbuf) as isize, "%o", v as u64);
+                }
                 piece = &numbuf[0];
                 plen = strlen(piece) as isize;
             }
             isize pad = max(0, width - plen);
             u8 pc = if (zero && !left) '0' else ' ';
-            if (!left)
+            if !left {
+                if pc == '0' && is_num && plen > 0 && (piece[0] == '-' || piece[0] == '+' ||
+                        piece[0] == ' ') {
+                    out.push(piece[0]);
+                    piece = &piece[1];
+                    plen -= 1;
+                }
                 for (isize k = 0; k < pad; k += 1)
                     out.push(pc);
+            }
             out.append(piece, plen);
             if (left)
                 for (isize k = 0; k < pad; k += 1)
@@ -3933,7 +3992,11 @@ struct TestEval {
     }
 
     fn bool parse_not() {
-        if pos < end && strcmp(argv[pos], "!") == 0 {
+        if pos < end && strcmp(argv[pos], "!") == 0 && !(pos + 2 < end && is_binop(argv[pos + 1])) {
+            if pos + 1 >= end {
+                pos += 1;
+                return true;
+            }
             pos += 1;
             return !parse_not();
         }
@@ -3943,7 +4006,12 @@ struct TestEval {
     fn bool parse_primary() {
         if (pos >= end)
             return false;
-        if strcmp(argv[pos], "(") == 0 {
+        if pos + 2 < end && is_binop(argv[pos + 1]) {
+            bool v = eval_binop(argv[pos], argv[pos + 1], argv[pos + 2]);
+            pos += 3;
+            return v;
+        }
+        if strcmp(argv[pos], "(") == 0 && pos + 1 < end {
             pos += 1;
             bool v = parse_or();
             if pos >= end || strcmp(argv[pos], ")") != 0 {
@@ -3952,11 +4020,6 @@ struct TestEval {
                 return false;
             }
             pos += 1;
-            return v;
-        }
-        if pos + 2 < end && is_binop(argv[pos + 1]) {
-            bool v = eval_binop(argv[pos], argv[pos + 1], argv[pos + 2]);
-            pos += 3;
             return v;
         }
         if pos + 1 < end && is_unop(argv[pos]) {
@@ -5138,6 +5201,8 @@ fn isize assignment_eq(*u8 w) {
 }
 
 fn i64 exec_func(*Shell sh, *Node body, isize argc, **u8 argv) {
+    if (body != null)
+        body.refs += 1;
     // save outer positional parameters
     Vec<*u8> saved_args;
     for (isize i = 0; i < sh.args.len(); i += 1)
@@ -5159,6 +5224,10 @@ fn i64 exec_func(*Shell sh, *Node body, isize argc, **u8 argv) {
     free_cstr_vec(&sh.args);
     for (isize i = 0; i < saved_args.len(); i += 1)
         sh.args.push(*saved_args.at(i));
+    if body != null {
+        body.refs -= 1;
+        free_node(body);
+    }
     st
 }
 
@@ -5381,7 +5450,7 @@ fn i64 exec_pipeline(*Shell sh, *Node n, bool no_errexit) {
             }
             sh.interactive = false;
             sh.clear_traps();
-            exec_node(sh, s, true);
+            exec_node(sh, s, no_errexit || n.negate);
             exit(run_exit_trap(sh));
         }
         if (prev_read >= 0)
@@ -5651,6 +5720,10 @@ fn i64 eval_string(*Shell sh, *u8 src) {
         if ast != null {
             exec_node(sh, ast, false);
             free_node(ast);
+        } else if lex.peek().kind != TokKind.Eof {
+            p.syntax_err("unexpected token");
+            sh.last_status = 2;
+            return 2;
         }
     }
     sh.last_status

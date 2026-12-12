@@ -256,7 +256,7 @@ inline bool fits11(i64 v) { return v >= -1024 && v <= 1023; }
 inline bool fits10(i64 v) { return v >= -512 && v <= 511; }
 
 struct SPARC : Target {
-  explicit SPARC(bool v9);
+  explicit SPARC(bool v9, bool krnl = false);
   bool enableExt(std::string_view name) override;
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
@@ -264,7 +264,7 @@ struct SPARC : Target {
   // v9: the 64-bit ABI; v8: the V8 multiply and divide instructions (V9
   // has them; V7 multiplies by steps in its own helpers); v8plus: V9
   // instructions in the 32-bit ABI, its registers' values 32-bit words
-  bool v9, v8, v8plus = false, vis2 = false, vis3 = false, cbcond = false, prefetch = false;
+  bool v9, v8, krnl = false, v8plus = false, vis2 = false, vis3 = false, cbcond = false, prefetch = false;
   bool isa9() const { return v9 || v8plus; }
   void visUnit();
   const char* helpers() override;

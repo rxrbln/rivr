@@ -306,6 +306,8 @@ fn bool build(*u32 t, isize cap, *u8 lens, isize n, u32 root, TableKind kind) {
         max -= 1;
     isize size = 1 << root;
     if max == 0 {
+        if (kind == TableKind.Codes)
+            return false;
         for (isize j = 0; j < size; j += 1)
             t[j] = entry(0, OP_BAD, root);
         return true;
@@ -441,15 +443,17 @@ pub struct Inflate {
         mem_move(in, &in[ip], k);
         ip = 0;
         iend = k;
-        if src != null {
-            isize avail = src_len - src_pos;
-            isize take = min(INBUF - iend, avail);
-            if take > 0 {
-                mem_copy(&in[iend], &src[src_pos], take);
-                src_pos += take;
-                iend += take;
+        if src != null || fd < 0 {
+            if src != null {
+                isize avail = src_len - src_pos;
+                isize take = min(INBUF - iend, avail);
+                if take > 0 {
+                    mem_copy(&in[iend], &src[src_pos], take);
+                    src_pos += take;
+                    iend += take;
+                }
             }
-            if (src_pos >= src_len)
+            if (src == null || src_pos >= src_len)
                 eof = true;
             return;
         }
@@ -739,9 +743,14 @@ pub struct Inflate {
 
         isize n = nlen + ndist, i = 0;
         while i < n {
-            isize sym = (decode(&ct[0], MAX_BL_BITS) >> 16) as isize;
+            u32 e = decode(&ct[0], MAX_BL_BITS);
             if (err != InflateErr.None)
                 return;
+            if (e >> 8 & OP_BAD) != 0 {
+                err = InflateErr.Data;
+                return;
+            }
+            isize sym = (e >> 16) as isize;
             if sym < REP_3_6 {
                 lens[i] = sym as u8;
                 i += 1;
@@ -992,8 +1001,8 @@ pub struct Deflate {
             if (eof)
                 return;
             *u8 p = &window[strstart + lookahead];
-            if src != null {
-                isize avail = src_len - src_pos;
+            if src != null || fd < 0 {
+                isize avail = if (src != null) src_len - src_pos else 0;
                 if avail <= 0 {
                     eof = true;
                     return;

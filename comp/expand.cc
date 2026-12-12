@@ -1270,6 +1270,17 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
       }
       if (best == v)
         continue;
+      // keep a shared constant unless the shrunk value folds as an immediate
+      if (cost(i->op, best) > 0) {
+        bool shared = false;
+        for (Inst* u : c->users)
+          if (u != i && !u->dead && u->op != Op::DbgValue) {
+            shared = true;
+            break;
+          }
+        if (shared)
+          continue;
+      }
       Inst* k = m.A.make<Inst>();
       k->op = Op::Const;
       k->imm = canonW((i64)best, W);

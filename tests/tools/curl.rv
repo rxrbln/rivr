@@ -132,14 +132,39 @@ fn i64 parse_url(Str raw, *Url u) {
 
 // resolve a redirect Location against the current URL
 fn i64 apply_location(Str loc, *Url u) {
-    Str http("http://");
-    Str https("https://");
-    if (loc.starts_with(http) || loc.starts_with(https))
+    isize sep = loc.find_byte(':', 0), sl = loc.find_byte('/', 0);
+    if (sep > 0 && (sl < 0 || sep < sl) && sep + 2 < loc.n && loc.p[sep + 1] == '/' &&
+            loc.p[sep + 2] == '/')
         return parse_url(loc, u);
+    if loc.n >= 2 && loc.p[0] == '/' && loc.p[1] == '/' {
+        String full;
+        full.append(if (u.proto == Proto.Https) "https:" else "http:");
+        full.append(loc);
+        return parse_url(full.view(), u);
+    }
+    if loc.n > 0 && loc.p[0] == '/' {
+        u.path.clear();
+        u.path.append(loc);
+        return 0;
+    }
+    Str cur = u.path.view();
+    isize q = cur.find_byte('?', 0);
+    isize lim = if (q >= 0) q else cur.n;
+    isize last_sl = -1;
+    for (isize i = lim - 1; i >= 0; i -= 1) {
+        if cur.p[i] == '/' {
+            last_sl = i;
+            break;
+        }
+    }
+    String next;
+    if (last_sl >= 0)
+        next.append(cur.slice(0, last_sl + 1));
+    else
+        next.push('/');
+    next.append(loc);
     u.path.clear();
-    if (loc.n == 0 || loc.p[0] != '/')
-        u.path.push('/');
-    u.path.append(loc);
+    u.path.append(next.view());
     0
 }
 
@@ -353,6 +378,8 @@ fn bool parse_hex(Str s, *i64 out) {
             d = (c - 'A' + 10) as i64;
         else
             break;
+        if (v > (0x7fffffffffffffff - d) / 16)
+            return false;
         v = v * 16 + d;
         digits += 1;
         i += 1;
@@ -447,7 +474,8 @@ fn i64 ftp_read_reply(*SockReader r, *String last, bool verbose) {
         fprintf(stderr, "< %.*s\n", s.n, s.p);
     if (s.n < 3 || !is_digit(s.p[0]) || !is_digit(s.p[1]) || !is_digit(s.p[2]))
         return -1;
-    i64 code = (s.p[0] - '0') as i64 * 100 + (s.p[1] - '0') as i64 * 10 + (s.p[2] - '0') as i64;
+    u8 c0 = s.p[0], c1 = s.p[1], c2 = s.p[2];
+    i64 code = (c0 - '0') as i64 * 100 + (c1 - '0') as i64 * 10 + (c2 - '0') as i64;
     last.clear();
     last.append(s);
     if s.n >= 4 && s.p[3] == '-' {
@@ -457,8 +485,7 @@ fn i64 ftp_read_reply(*SockReader r, *String last, bool verbose) {
                 fprintf(stderr, "< %.*s\n", cur.n, cur.p);
             last.clear();
             last.append(cur);
-            if (cur.n >= 4 && cur.p[0] == s.p[0] && cur.p[1] == s.p[1] && cur.p[2] == s.p[2] &&
-                    cur.p[3] == ' ')
+            if (cur.n >= 4 && cur.p[0] == c0 && cur.p[1] == c1 && cur.p[2] == c2 && cur.p[3] == ' ')
                 return code;
         }
         return -1;
@@ -1320,8 +1347,31 @@ fn isize run_http(*Url url, *Config cfg) {
                 }
 
                 bool no_body = cfg.head || mstr.eq_c("HEAD") || status == 204 || status == 304;
+                bool h2_gzip = cfg.compressed &&
+                    contains_icase(resp.find_header(Str("content-encoding")), Str("gzip"));
                 if !no_body && !resp.end_stream {
-                    if !h2.read_body(sid, &w) {
+                    if h2_gzip {
+                        String raw_body;
+                        if !h2.read_body_str(sid, &raw_body) {
+                            if (!cfg.quiet())
+                                fprintf(stderr, "curl: HTTP/2 recv error: %s\n",
+                                    if (h2.err != null) h2.err else "unknown error");
+                            if (out_fd != 1)
+                                close(out_fd);
+                            close_conn(sock, tls);
+                            return 56;
+                        }
+                        String plain;
+                        if !gunzip_mem(raw_body.c(), raw_body.len(), &plain) {
+                            if (!cfg.quiet())
+                                fprintf(stderr, "curl: error decoding gzip response\n");
+                            if (out_fd != 1)
+                                close(out_fd);
+                            close_conn(sock, tls);
+                            return 61;
+                        }
+                        w.put(plain.view());
+                    } else if !h2.read_body(sid, &w) {
                         if (!cfg.quiet())
                             fprintf(stderr, "curl: HTTP/2 recv error: %s\n",
                                 if (h2.err != null) h2.err else "unknown error");
@@ -1484,9 +1534,11 @@ fn isize run_http(*Url url, *Config cfg) {
             Str mstr(method);
             bool no_body = cfg.head || mstr.eq_c("HEAD") || status == 204 || status == 304;
             if !no_body {
+                bool recv_ok = true;
                 if cfg.compressed && is_gzip {
                     String raw_body;
                     if chunked {
+                        bool done = false;
                         while hr.read_line(&line) {
                             Str s = strip_crlf(line.view());
                             isize semi = s.find_byte(';', 0);
@@ -1501,16 +1553,26 @@ fn isize run_http(*Url url, *Config cfg) {
                                     if (tr.n == 0)
                                         break;
                                 }
+                                done = true;
                                 break;
                             }
-                            if (!hr.read_exact_str(sz, &raw_body))
+                            if (!hr.read_exact_str(sz, &raw_body) || !hr.read_line(&line))
                                 break;
-                            hr.read_line(&line);
                         }
+                        recv_ok = done && hr.err == 0;
                     } else if has_cl {
-                        hr.read_exact_str(content_len, &raw_body);
+                        recv_ok = hr.read_exact_str(content_len, &raw_body) && hr.err == 0;
                     } else {
                         hr.copy_to_eof_str(&raw_body);
+                        recv_ok = hr.err == 0;
+                    }
+                    if !recv_ok {
+                        if (!cfg.quiet())
+                            fprintf(stderr, "curl: transfer closed with incomplete body\n");
+                        if (out_fd != 1)
+                            close(out_fd);
+                        close_conn(sock, tls);
+                        return if (hr.err != 0) 56 else 18;
                     }
                     String plain;
                     if !gunzip_mem(raw_body.c(), raw_body.len(), &plain) {
@@ -1523,6 +1585,7 @@ fn isize run_http(*Url url, *Config cfg) {
                     }
                     w.put(plain.view());
                 } else if chunked {
+                    bool done = false;
                     while hr.read_line(&line) {
                         Str s = strip_crlf(line.view());
                         isize semi = s.find_byte(';', 0);
@@ -1537,16 +1600,27 @@ fn isize run_http(*Url url, *Config cfg) {
                                 if (tr.n == 0)
                                     break;
                             }
+                            done = true;
                             break;
                         }
-                        if (!hr.read_exact(sz, &w))
+                        if (!hr.read_exact(sz, &w) || !hr.read_line(&line))
                             break;
-                        hr.read_line(&line);
                     }
+                    recv_ok = done && hr.err == 0;
                 } else if has_cl {
-                    hr.read_exact(content_len, &w);
+                    recv_ok = hr.read_exact(content_len, &w) && hr.err == 0;
                 } else {
                     hr.copy_to_eof(&w);
+                    recv_ok = hr.err == 0;
+                }
+                if !recv_ok {
+                    w.flush();
+                    if (!cfg.quiet())
+                        fprintf(stderr, "curl: transfer closed with incomplete body\n");
+                    if (out_fd != 1)
+                        close(out_fd);
+                    close_conn(sock, tls);
+                    return if (hr.err != 0) 56 else 18;
                 }
             }
             w.flush();

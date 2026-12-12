@@ -320,6 +320,7 @@ struct Lexer {
     for (;;) {
       skip();
       Token t;
+      u32 tokStart = i;
       t.loc = loc(i);
       u32 errs = errorCount();
       if (i >= n) {
@@ -434,7 +435,7 @@ struct Lexer {
           continue;
         }
       }
-      t.len = i - (t.loc.col - 1 + lineStart);
+      t.len = i - tokStart;
       t.bad = afterBad || errorCount() != errs;
       afterBad = false;
       out.push(t);

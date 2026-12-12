@@ -211,6 +211,8 @@ static const char* names[] = {
     "pmaxud",
     "kcmpgt",
     "kcmplt",
+    "kcmpugt",
+    "kcmpult",
     "kcmpeq",
     "vpmovm2",
     "vpmovb2m",
@@ -340,7 +342,8 @@ X86::X86(bool i386, bool macos, bool krnl) {
     init32();
     return;
   }
-  name = macos ? "x86-64-macos" : krnl ? "x86-64-krnl" : "x86-64";
+  name = macos ? "x86-64-macos" : krnl ? "x86-64-krnl"
+                                       : "x86-64";
   macho = macos;
   if (macos)
     symPrefix = "_";
@@ -379,7 +382,8 @@ X86::X86(bool i386, bool macos, bool krnl) {
   elfAbsWord = 1;   // R_X86_64_64
   elfRelative = 8;  // R_X86_64_RELATIVE
   pageSize = 4096;
-  baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull : 0x400000ull;
+  baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
+                                            : 0x400000ull;
   static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
   for (u32 r : order) {
     ri.order[RC_INT].push(r);
@@ -948,7 +952,7 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   // vector operations d = a op s: s from the slot (whole vectors; 16-byte
   // slots hold legacy SSE's aligned operands), not SSE without SSE2's ps forms
   if (vecFold(m.op)) {
-    if (j != 2 || m.nu != 2 || m.r[j] >= f.vclass.n || f.vclass[m.r[j]] != RC_VEC ||
+    if (j != 2 || m.nu != 2 || !isVreg(m.r[j]) || f.vregClass(m.r[j]) != RC_VEC ||
         (m.aux & (X_MASK | X_MEM)) || (m32 && !(ext & EXT_SSE2) && !(m.aux & X_MMX)))
       return false;
     m.r[2] = RSP;
@@ -1028,7 +1032,8 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case FDIV:
   case FMIN:
   case FMAX: {
-    static const u16 fm[] = {FADDM, FSUBM, FMULM, FDIVM, 0, 0, 0, 0, FMINM, FMAXM};
+    static const u16 fm[] = {FADDM, FSUBM, FMULM, FDIVM, 0, 0, 0, 0, 0, FMINM, FMAXM};
+    static_assert(countof(fm) == FMAX - FADD + 1);
     if (j != 2 || m.nu != 2 || (!(ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)) && m.r[0] != m.r[1]) || m.aux > 1)
       return false;
     x.op = fm[m.op - FADD];
@@ -1160,9 +1165,10 @@ bool X86::enableExt64(std::string_view name) {
     vec.partial = true;
     vec.slp = true;
     vec.regs = 32;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
-    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
+    vec.caps[2] = vec.caps[3] =
+        VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
     vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
     vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
     return true;
@@ -2104,7 +2110,7 @@ struct X64Emitter : Emitter {
       r0 = 0;
     }
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SHRDI) ||
-         ((m.op >= FADD && m.op <= FXOR) && (!vexAll || (m.op >= FAND && m.op <= FXOR))) ||
+         ((m.op >= FADD && m.op <= FMAX && m.op != FZERO) && !vexAll) ||
          (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD)) && !(m.aux & (X_VEX | X_EVEX))) ||
          m.op == CMOVCC || m.op == PCLMULQDQ || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
          (m.op >= BTS && m.op <= BTCI)) &&
@@ -2418,7 +2424,7 @@ struct X64Emitter : Emitter {
     case FOR:
     case FXOR: {
       static const u8 op[] = {0x54, 0x55, 0x56, 0x57};
-      sx(m, ps ? 0 : 0x66, op[m.op - FAND], r0, r0, r2, false);
+      sx(m, ps ? 0 : 0x66, op[m.op - FAND], r0, r1, r2, false);
       break;
     }
     case FZERO: sx(m, 0, 0x57, r0, r0, r0, false); break;
@@ -2706,6 +2712,8 @@ struct X64Emitter : Emitter {
     case KCMPEQ:
     case KCMPGT:
     case KCMPLT:
+    case KCMPUGT:
+    case KCMPULT:
     case VPMOVM2:
     case VPMOVB2M:
     case VPTESTMB: {
@@ -2713,13 +2721,14 @@ struct X64Emitter : Emitter {
       bool mem = m.aux & X_MEM;
       u32 lg = mem ? (m.aux >> X_LANE & 3) : (u32)m.imm;
       e.aux = X_EVEX;
-      if (m.op == KCMPLT) {
+      if (m.op == KCMPLT || m.op == KCMPULT || m.op == KCMPUGT) {
         if (lg & 1)
           e.aux |= X_W;
         if (mem)
           tail = 1;
-        vx(e, 0x66, 3, lg <= 1 ? 0x3F : 0x1F, 2, r0, r1, mem, m.imm);
-        b8(1);
+        u8 op = m.op == KCMPLT ? (lg <= 1 ? 0x3F : 0x1F) : (lg <= 1 ? 0x3E : 0x1E);
+        vx(e, 0x66, 3, op, 2, r0, r1, mem, m.imm);
+        b8(m.op == KCMPUGT ? 6 : 1);
       } else if (m.op == KCMPEQ || m.op == KCMPGT) {
         bool gt = m.op == KCMPGT;
         if (lg == 3)
@@ -2942,22 +2951,78 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     // Allocate & zero a 64-byte aligned abi::IoRing (1344 bytes = 168 qwords) on the stack
     // and submit a single kExit (opcode=5, op_flags=ebx) SQE via int $0x80 (rax=1, rdi=ring, rsi=0).
     static const u8 kKrnlExitStub[] = {
-        0x48, 0x83, 0xE4, 0xC0,                         // and rsp, -64
-        0x48, 0x81, 0xEC, 0x40, 0x05, 0x00, 0x00,       // sub rsp, 0x540
-        0x48, 0x89, 0xE7,                               // mov rdi, rsp
-        0x31, 0xC0,                                     // xor eax, eax
-        0xB9, 0xA8, 0x00, 0x00, 0x00,                   // mov ecx, 168
-        0xFC, 0xF3, 0x48, 0xAB,                         // cld; rep stosq
-        0xC7, 0x44, 0x24, 0x04, 0x01, 0x00, 0x00, 0x00, // mov dword [rsp+4], 1 (sq_tail)
-        0xC7, 0x44, 0x24, 0x10, 0x10, 0x00, 0x00, 0x00, // mov dword [rsp+16], 16 (capacity)
-        0xC7, 0x44, 0x24, 0x14, 0x0F, 0x00, 0x00, 0x00, // mov dword [rsp+20], 15 (mask)
-        0xC6, 0x44, 0x24, 0x40, 0x05,                   // mov byte  [rsp+64], 5 (kExit)
-        0x89, 0x5C, 0x24, 0x5C,                         // mov dword [rsp+92], ebx (op_flags)
-        0x48, 0x89, 0xE7,                               // mov rdi, rsp
-        0x31, 0xF6,                                     // xor esi, esi
-        0xB8, 0x01, 0x00, 0x00, 0x00,                   // mov eax, 1 (kRingEnter)
-        0xCD, 0x80,                                     // int 0x80
-        0xEB, 0xFE,                                     // jmp $
+        0x48,
+        0x83,
+        0xE4,
+        0xC0,  // and rsp, -64
+        0x48,
+        0x81,
+        0xEC,
+        0x40,
+        0x05,
+        0x00,
+        0x00,  // sub rsp, 0x540
+        0x48,
+        0x89,
+        0xE7,  // mov rdi, rsp
+        0x31,
+        0xC0,  // xor eax, eax
+        0xB9,
+        0xA8,
+        0x00,
+        0x00,
+        0x00,  // mov ecx, 168
+        0xFC,
+        0xF3,
+        0x48,
+        0xAB,  // cld; rep stosq
+        0xC7,
+        0x44,
+        0x24,
+        0x04,
+        0x01,
+        0x00,
+        0x00,
+        0x00,  // mov dword [rsp+4], 1 (sq_tail)
+        0xC7,
+        0x44,
+        0x24,
+        0x10,
+        0x10,
+        0x00,
+        0x00,
+        0x00,  // mov dword [rsp+16], 16 (capacity)
+        0xC7,
+        0x44,
+        0x24,
+        0x14,
+        0x0F,
+        0x00,
+        0x00,
+        0x00,  // mov dword [rsp+20], 15 (mask)
+        0xC6,
+        0x44,
+        0x24,
+        0x40,
+        0x05,  // mov byte  [rsp+64], 5 (kExit)
+        0x89,
+        0x5C,
+        0x24,
+        0x5C,  // mov dword [rsp+92], ebx (op_flags)
+        0x48,
+        0x89,
+        0xE7,  // mov rdi, rsp
+        0x31,
+        0xF6,  // xor esi, esi
+        0xB8,
+        0x01,
+        0x00,
+        0x00,
+        0x00,  // mov eax, 1 (kRingEnter)
+        0xCD,
+        0x80,  // int 0x80
+        0xEB,
+        0xFE,  // jmp $
     };
     for (u8 b : kKrnlExitStub)
       put8(o.text, b);

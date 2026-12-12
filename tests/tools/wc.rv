@@ -11,6 +11,7 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.fs;
 
 struct Opts {
     bool lines, words, chars, bytes, max_line;
@@ -163,25 +164,31 @@ fn isize main(isize argc, **u8 argv) {
                 if (!count_fd(&o, 0, "-", &c, &non_reg))
                     ok = false;
             } else {
-                i64 rn = readfile(name, &sbuf[0], 2048);
-                if rn >= 0 && rn < 2048 {
-                    c.show = true;
-                    bool in_word = false;
-                    u64 col = 0;
-                    Str blk(&sbuf[0], rn as isize);
-                    count_chunk(&o, blk, &c, &in_word, &col);
-                    if (col > c.max_line)
-                        c.max_line = col;
-                } else if rn < 0 {
-                    fprintf(stderr, "wc: %s: %s\n", name, strerror(rn));
-                    ok = false;
-                    if rn == -EISDIR {
+                Stat fst;
+                bool done = false;
+                if stat(name, &fst) == 0 && fst.is_reg() && fst.size > 0 && fst.size < 2048 {
+                    i64 rn = readfile(name, &sbuf[0], 2048);
+                    if rn >= 0 && rn < 2048 {
                         c.show = true;
-                        non_reg = true;
-                        rows.push(c);
+                        bool in_word = false;
+                        u64 col = 0;
+                        Str blk(&sbuf[0], rn as isize);
+                        count_chunk(&o, blk, &c, &in_word, &col);
+                        if (col > c.max_line)
+                            c.max_line = col;
+                        done = true;
+                    } else if rn < 0 {
+                        fprintf(stderr, "wc: %s: %s\n", name, strerror(rn));
+                        ok = false;
+                        if rn == -EISDIR {
+                            c.show = true;
+                            non_reg = true;
+                            rows.push(c);
+                        }
+                        continue;
                     }
-                    continue;
-                } else {
+                }
+                if !done {
                     i64 fd = open(name);
                     if fd < 0 {
                         fprintf(stderr, "wc: %s: %s\n", name, strerror(fd));

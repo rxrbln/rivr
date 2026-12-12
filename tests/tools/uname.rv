@@ -61,7 +61,7 @@ fn isize main(isize argc, **u8 argv) {
     if (o.mach)
         field(&first, &u.machine[0]);
     if (o.os)
-        field(&first, "GNU/Linux");
+        field(&first, OS_NAME);
     putc('\n');
     0
 }

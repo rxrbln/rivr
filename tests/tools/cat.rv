@@ -10,6 +10,7 @@ import std.vector;
 import std.bufio;
 import std.args;
 import std.errno;
+import std.fs;
 
 struct Opts {
     bool number, nonblank, squeeze, ends, tabs;
@@ -118,16 +119,19 @@ fn isize main(isize argc, **u8 argv) {
                     ok = false;
                 continue;
             }
-            i64 rn = readfile(name, &sbuf[0], 2048);
-            if rn >= 0 && rn < 2048 {
-                if (rn > 0)
-                    w.put(&sbuf[0], rn as isize);
-                continue;
-            }
-            if rn < 0 {
-                fprintf(stderr, "cat: %s: %s\n", name, strerror(rn));
-                ok = false;
-                continue;
+            Stat fst;
+            if stat(name, &fst) == 0 && fst.is_reg() && fst.size > 0 && fst.size < 2048 {
+                i64 rn = readfile(name, &sbuf[0], 2048);
+                if rn >= 0 && rn < 2048 {
+                    if (rn > 0)
+                        w.put(&sbuf[0], rn as isize);
+                    continue;
+                }
+                if rn < 0 {
+                    fprintf(stderr, "cat: %s: %s\n", name, strerror(rn));
+                    ok = false;
+                    continue;
+                }
             }
             i64 fd = open(name);
             if fd < 0 {

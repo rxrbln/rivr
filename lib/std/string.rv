@@ -562,9 +562,14 @@ pub struct String {
     // room for k more bytes; the old buffer if it moved, for the caller to
     // free once it copied (the source may be inside), else null
     private fn *u8 room(isize k) {
-        if (n + k <= cap)
+        isize max_cap = (~0 as usize >> 1) as isize - 1;
+        if (k < 0 || k > max_cap - n)
+            throw "std.string: capacity overflow";
+        isize need = n + k;
+        if (need <= cap)
             return null;
-        isize c = max(max(n + k, cap * 2), 15);
+        isize dbl = if (cap > max_cap / 2) max_cap else cap * 2;
+        isize c = max(max(need, dbl), 15);
         *u8 q = alloc((c + 1) as i64);
         if (q == null)
             throw "std.string: out of memory";
@@ -984,7 +989,10 @@ pub fn u64, bool parse_size(*u8 s) {
     isize i = 0;
     u64 v = 0;
     while s[i] >= '0' && s[i] <= '9' {
-        v = v * 10 + (s[i] - '0') as u64;
+        u64 d = (s[i] - '0') as u64;
+        if (v > (~0 as u64 - d) / 10)
+            return 0, false;
+        v = v * 10 + d;
         i += 1;
     }
     if (i == 0)
@@ -1009,5 +1017,7 @@ pub fn u64, bool parse_size(*u8 s) {
     default:
         return 0, false;
     };
+    if (v > ~0 as u64 / mult)
+        return 0, false;
     return v * mult, true;
 }

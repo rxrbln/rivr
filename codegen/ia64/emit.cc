@@ -1106,7 +1106,7 @@ struct IaEmitter : Emitter {
       fm(2, PC_EXT, s1, F10, F6, F6, F9, P);  // d = a - g g
       fm(0, PC_EXT, s1, F6, F10, F7, F6, P);
       fm(2, PC_EXT, s1, F9, F6, F6, F9, P);
-      fm(0, PC_D, s1, F8, F9, F7, F6, P);
+      fm(0, PC_D, 0, F8, F9, F7, F6, P);
       return;
     }
     fmov(F6, F8);
@@ -1597,7 +1597,7 @@ struct IaEmitter : Emitter {
     // flushrs (M25, first in its group), then mov d = ar.bsp (M31)
     case BSP: {
       Ins& fl = add(U_M, opc(0) | fld(0xc, 27, 4));
-      fl.flags = SF_FIRST;
+      fl.flags = SF_FIRST | SF_LASTG;
       Ins& x = add(U_M, opc(1) | fld(0x22, 27, 6) | fld(17, 20, 7) | fld(d, 6, 7));
       x.w(d);
       break;
@@ -2194,12 +2194,13 @@ struct IaEmitter : Emitter {
   // addresses match in bits 11:3 (measured on a 9140M: twice the time of
   // the load first or a stop between), so such a load starts a new group
   bool groupStore = false;
+  bool groupAny = false;
   bool needStop(const Ins& x) {
     if (forceStop)
       return true;
     if (groupStore && (x.flags & SF_LOAD))
       return true;
-    if ((x.flags & SF_FIRST) && group.n)
+    if ((x.flags & SF_FIRST) && groupAny)
       return true;
     for (u32 k = 0; k < x.nr; k++)
       for (Write& g : group) {
@@ -2292,8 +2293,10 @@ struct IaEmitter : Emitter {
     if (stop) {
       group.clear();
       groupStore = false;
+      groupAny = false;
     }
     groupStore |= (x.flags & SF_STORE) != 0;
+    groupAny = true;
     forceStop = (x.flags & SF_LASTG) == SF_LASTG;
     if (forceStop && n == SLOTS)
       close(true), start();
@@ -2306,6 +2309,7 @@ struct IaEmitter : Emitter {
       start();
       group.clear();
       groupStore = false;
+      groupAny = false;
     }
   }
 
@@ -2320,7 +2324,7 @@ struct IaEmitter : Emitter {
     u8 lastT;
     Bundle cb;
     Vec<Write> group;
-    bool forceStop, groupStore;
+    bool forceStop, groupStore, groupAny;
   };
   void save(Snap& s) {
     s.on = out.n;
@@ -2334,6 +2338,7 @@ struct IaEmitter : Emitter {
       s.group.push(w);
     s.forceStop = forceStop;
     s.groupStore = groupStore;
+    s.groupAny = groupAny;
   }
   void restore(const Snap& s) {
     out.resize(s.on);
@@ -2345,6 +2350,7 @@ struct IaEmitter : Emitter {
     mask = s.mask;
     forceStop = s.forceStop;
     groupStore = s.groupStore;
+    groupAny = s.groupAny;
     group.clear();
     for (const Write& w : s.group)
       group.push(w);
@@ -4861,6 +4867,8 @@ struct IaEmitter : Emitter {
     boff.resize(nb + 1);
     start();
     group.clear();
+    groupStore = false;
+    groupAny = false;
     for (u32 b = 0; b < nb; b++) {
       if (isTable[b])
         continue;
