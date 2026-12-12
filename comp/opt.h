@@ -603,8 +603,11 @@ struct Opt {
     Vec<Block*> blocks;
     Vec<u8> on;  // by block id
     Vec<i64> val;
-    Vec<u8> known;        // by instruction id
-    Vec<Vec<Inst*>> set;  // per path block: the values it made known
+    Vec<u8> known;       // by instruction id
+    Vec<Inst*> setVals;  // values made known along the path (mark-rolled back)
+    Vec<u32> canReachX;  // generation-stamped backward reachability to X
+    Vec<Inst*> map;      // scratch clone map (kept null between calls)
+    u32 reachGen = 0;
     u32 insts = 0;
     Block* target = nullptr;
     Inst* state = nullptr;  // from a case edge: the switch's value, case
@@ -625,10 +628,35 @@ struct Opt {
       for (Inst* i : b->insts)
         ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
     const u32 budget = ops * 2;
+    DfaPath d;
+    auto clearOn = [&]() {
+      for (Block* blk : d.blocks)
+        d.on[blk->id] = 0;
+    };
+    auto clearKnown = [&]() {
+      d.blocks.clear();
+      for (Inst* x : d.setVals)
+        d.known[x->id] = 0;
+      d.setVals.clear();
+      d.insts = 0;
+      d.target = nullptr;
+      d.state = nullptr;
+      d.stateV = 0;
+      d.stateGone = false;
+      d.self = false;
+    };
     for (bool again = true; again && grown < budget;) {
       again = false;
       for (u32 k = 0; k < f->blocks.n; k++)
         f->blocks[k]->id = k;
+      if (d.on.n < f->blocks.n)
+        d.on.resize(f->blocks.n);
+      if (d.canReachX.n < f->blocks.n)
+        d.canReachX.resize(f->blocks.n);
+      if (d.val.n < f->nextId)
+        d.val.resize(f->nextId);
+      if (d.known.n < f->nextId)
+        d.known.resize(f->nextId);
       for (u32 bi = 0; bi < f->blocks.n && !again; bi++) {
         Block* X = f->blocks[bi];
         Inst* t = X->term();
@@ -646,6 +674,21 @@ struct Opt {
               if (!seen)
                 web.push(a);
             }
+        // backward BFS from X to prune self-loops that cannot reach X
+        if (!++d.reachGen) {
+          d.canReachX.fill(0);
+          d.reachGen = 1;
+        }
+        Vec<Block*>& bfs = scrBlocks;
+        bfs.clear();
+        d.canReachX[X->id] = d.reachGen;
+        bfs.push(X);
+        for (u32 q = 0; q < bfs.n; q++)
+          for (Block* p : bfs[q]->preds)
+            if (d.canReachX[p->id] != d.reachGen) {
+              d.canReachX[p->id] = d.reachGen;
+              bfs.push(p);
+            }
         // a case edge whose path keeps the state: the case's own loop
         for (u32 k = 1; k < t->args.n && !again; k++) {
           Block* T = X->succs[k];
@@ -657,18 +700,17 @@ struct Opt {
             made |= m == T;
           if (edges != 1 || T == X || made)
             continue;
-          DfaPath d;
-          d.on.resize(f->blocks.n);
-          d.val.resize(f->nextId);
-          d.known.resize(f->nextId);
           d.state = t->args[0];
           d.stateV = t->args[k]->imm;
           d.self = true;
-          if (!dfaSearch(d, X, T, X) || grown + d.insts > budget)
-            continue;
-          grown += d.insts;
-          dfaClone(X, d);
-          again = any = changed = true;
+          bool found = dfaSearch(d, X, T, X);
+          clearOn();
+          if (found && grown + d.insts <= budget) {
+            grown += d.insts;
+            dfaClone(X, d);
+            again = any = changed = true;
+          }
+          clearKnown();
         }
         for (u32 w = 0; w < web.n && !again; w++) {
           Inst* phi = web[w];
@@ -680,16 +722,16 @@ struct Opt {
             Inst* pt = P->term();
             if (P == B || !pt || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]) || pt->op == Op::Switch)
               continue;
-            DfaPath d;
-            d.on.resize(f->blocks.n);
             d.on[P->id] = 1;
-            d.val.resize(f->nextId);
-            d.known.resize(f->nextId);
-            if (!dfaSearch(d, P, B, X) || grown + d.insts > budget)
-              continue;
-            grown += d.insts;
-            dfaClone(P, d);
-            again = any = changed = true;
+            bool found = dfaSearch(d, P, B, X);
+            d.on[P->id] = 0;
+            clearOn();
+            if (found && grown + d.insts <= budget) {
+              grown += d.insts;
+              dfaClone(P, d);
+              again = any = changed = true;
+            }
+            clearKnown();
           }
         }
       }
@@ -834,8 +876,19 @@ struct Opt {
   }
   static void bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t);
   static bool sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w);
+  struct DseOp {
+    enum Kind : u8 { Call,
+                     VolObj,
+                     Store,
+                     ReadReach,
+                     LoadObj };
+    Inst* i;
+    u32 key;
+    Kind kind;
+    i64 lo, hi;
+  };
   Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes = nullptr);
-  void dseBlock(Block* b, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
+  void dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
   static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi);
   bool overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work);
   void deadStoresTo();
@@ -1106,6 +1159,8 @@ struct Opt {
   Vec<Fact> scrFacts;
   Vec<HEnt> scrHEnts;
   Vec<Bytes> scrBytes, scrBytes2;
+  Vec<Vec<Bytes>> dseIn;
+  Vec<DseOp> dseOps;
   Vec<Vec<Inst*>> loadIn, loadOut;
   u64 loadsEpoch = 0, loadsCfgEpoch = 0;
   bool loadsStable = false;

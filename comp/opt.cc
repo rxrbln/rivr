@@ -3106,11 +3106,13 @@ bool Opt::dfaKnown(DfaPath& d, Inst* x, i64& v) {
 void Opt::dfaSet(DfaPath& d, Inst* x, i64 v) {
   d.val[x->id] = v;
   d.known[x->id] = 1;
-  d.set.back().push(x);
+  d.setVals.push(x);
 }
 
 // the path continues into b from 'from'; true once the switch X is decided
 bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
+  if (d.self && d.canReachX[b->id] != d.reachGen)
+    return false;
   if (d.on[b->id] || d.blocks.n >= DFA_PATH)
     return false;
   u32 pk = 0, edges = 0;
@@ -3124,7 +3126,7 @@ bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
     return false;
   d.blocks.push(b);
   d.on[b->id] = 1;
-  d.set.add();
+  u32 setMark = d.setVals.n;
   u32 added = 0;
   bool ok = true, gone = false;
   for (Inst* i : b->insts) {
@@ -3191,9 +3193,9 @@ bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
   d.insts -= added;
   if (gone)
     d.stateGone = false;
-  for (Inst* x : d.set.back())
-    d.known[x->id] = 0;
-  d.set.pop();
+  for (u32 k = setMark; k < d.setVals.n; k++)
+    d.known[d.setVals[k]->id] = 0;
+  d.setVals.resize(setMark);
   d.on[b->id] = 0;
   d.blocks.pop();
   return false;
@@ -3208,8 +3210,9 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
     c->sealed = c->reachable = true;
     cl.push(c);
   }
-  Vec<Inst*> map;
-  map.resize(f->nextId);
+  Vec<Inst*>& map = d.map;
+  if (map.n < f->nextId)
+    map.resize(f->nextId);
   auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] ? map[a->id] : a; };
   auto predIdx = [](Block* b, Block* p) { u32 k = 0; while (b->preds[k] != p) k++; return k; };
   auto edge = [&](Block* from, Block* orig, Block* to) {
@@ -3247,7 +3250,6 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
       for (Inst* a : x->args)
         addArg(y, mapped(a));
       c->insts.push(y);
-      map.resize(f->nextId);
       map[x->id] = y;
     }
     Block* next = i + 1 < n ? d.blocks[i + 1] : nullptr;
@@ -3271,7 +3273,6 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
       j->tgt[0] = next ? cl[i + 1] : last;
     }
     c->insts.push(j);
-    map.resize(f->nextId);
     for (u32 q = 0; q < (cond ? 2u : 1u); q++) {
       Block* to = j->tgt[q];
       bool copy = false;
@@ -3287,15 +3288,23 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
   u32 at = 0;
   while (f->blocks[at] != P)
     at++;
+  u32 oldN = f->blocks.n, pos = at + 1;
+  f->blocks.resize(oldN + n);
+  if (pos < oldN)
+    memmove(f->blocks.p + pos + n, f->blocks.p + pos, (oldN - pos) * sizeof(Block*));
   for (u32 i = 0; i < n; i++) {
-    f->blocks.insert(at + 1 + i, cl[i]);
+    f->blocks[pos + i] = cl[i];
     dfaMade.push(cl[i]);
   }
   moveEdge(f, P, d.blocks[0], cl[0]);
   // the path's values now also come from the copies
   for (u32 i = 0; i < n; i++)
     for (Inst* x : d.blocks[i]->insts) {
-      if (x->dead || x == d.blocks[i]->term() || x->id >= map.n || !map[x->id] || map[x->id] == x)
+      if (x->id >= map.n || !map[x->id])
+        continue;
+      Inst* mx = map[x->id];
+      map[x->id] = nullptr;
+      if (x->dead || x == d.blocks[i]->term() || mx == x)
         continue;
       bool outside = false;
       for (Inst* u : x->users)
@@ -3309,7 +3318,7 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
       Repair r(*this, x->ty);
       r.dead = x;
       r.define(d.blocks[i], x);
-      r.define(cl[i], map[x->id]);
+      r.define(cl[i], mx);
       r.rewrite(x);
     }
 }
@@ -3620,29 +3629,34 @@ void Opt::splitPhis(const Vec<u8>& dem) {
         phis.push(p);
     }
   for (Inst* p : phis) {
+    // only an extension among its operands gains: counters have none
+    auto extMask = [&](Inst* a, auto& self) -> u32 {
+      if (a->op == Op::SExt || a->op == Op::ZExt) {
+        for (u32 k = 0; k < countof(widths); k++)
+          if ((u32)a->imm == widths[k])
+            return 1u << (k * 2 + (a->op == Op::ZExt ? 1u : 0u));
+        return 0;
+      }
+      return a->op == Op::Select ? (self(a->args[1], self) | self(a->args[2], self)) : 0;
+    };
+    u32 mask = 0;
+    for (Inst* a : p->args)
+      mask |= extMask(a, extMask);
+    if (!mask)
+      continue;
     u32 b = 0;
     bool sign = false;
-    for (u32 w : widths) {
-      if (w >= M.wordBits || b)
+    for (u32 k = 0; k < countof(widths) && !b; k++) {
+      u32 w = widths[k];
+      if (w >= M.wordBits)
         continue;
-      if (extendedFrom(p, w, true)) {
+      if ((mask & (1u << (k * 2))) && extendedFrom(p, w, true)) {
         b = w;
         sign = true;
-      } else if (extendedFrom(p, w, false))
+      } else if ((mask & (1u << (k * 2 + 1))) && extendedFrom(p, w, false))
         b = w;
     }
     if (!b)
-      continue;
-    // only an extension among its operands gains: counters have none
-    auto ext = [&](Inst* a, auto& self) -> bool {
-      if ((a->op == Op::SExt || a->op == Op::ZExt) && a->imm == b && (a->op == Op::SExt) == sign)
-        return true;
-      return a->op == Op::Select && (self(a->args[1], self) || self(a->args[2], self));
-    };
-    bool gain = false;
-    for (Inst* a : p->args)
-      gain |= ext(a, ext);
-    if (!gain)
       continue;
     if (!haveDom) {
       dominators();

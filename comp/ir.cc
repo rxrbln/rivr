@@ -283,7 +283,7 @@ void escapeAnalysis(IRModule& m, bool program) {
 
 static Inst* const ADDR_SELF = (Inst*)(uintptr_t)1;
 
-static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Vec<Inst*>& seen) {
+static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** seen, u32& nseen) {
   for (; d < 16 && budget; d++) {
     budget--;
     if (a->op == Op::Slot || a->op == Op::Global)
@@ -291,14 +291,14 @@ static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Vec<Inst*>& seen) {
     if (a->op == Op::Phi) {
       if (!a->args.n)
         return nullptr;
-      for (Inst* s : seen)
-        if (s == a)
+      for (u32 k = 0; k < nseen; k++)
+        if (seen[k] == a)
           return ADDR_SELF;
-      seen.push(a);
+      seen[nseen++] = a;
       Inst* obj = nullptr;
       bool ok = true;
       for (Inst* arg : a->args) {
-        Inst* r = addrObjectRec(arg, d + 1, budget, seen);
+        Inst* r = addrObjectRec(arg, d + 1, budget, seen, nseen);
         if (!r) {
           ok = false;
           break;
@@ -311,11 +311,11 @@ static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Vec<Inst*>& seen) {
         }
         obj = r;
       }
-      seen.pop();
+      nseen--;
       if (!ok)
         return nullptr;
-      return obj ? obj : seen.n ? ADDR_SELF
-                                : nullptr;
+      return obj ? obj : nseen ? ADDR_SELF
+                               : nullptr;
     }
     // pointer minus integer (not pointer minus pointer)
     if (a->op == Op::Sub) {
@@ -335,8 +335,8 @@ static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Vec<Inst*>& seen) {
       continue;
     }
     // pointer plus integer: at most one operand carries an address
-    Inst* l = addrObjectRec(a->args[0], d + 1, budget, seen);
-    Inst* r = addrObjectRec(a->args[1], d + 1, budget, seen);
+    Inst* l = addrObjectRec(a->args[0], d + 1, budget, seen, nseen);
+    Inst* r = addrObjectRec(a->args[1], d + 1, budget, seen, nseen);
     if (l && r)
       return nullptr;
     return l ? l : r;
@@ -345,9 +345,9 @@ static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Vec<Inst*>& seen) {
 }
 
 Inst* addrObject(Inst* a) {
-  u32 budget = 64;
-  Vec<Inst*> seen;
-  Inst* r = addrObjectRec(a, 0, budget, seen);
+  u32 budget = 64, nseen = 0;
+  Inst* seen[16];
+  Inst* r = addrObjectRec(a, 0, budget, seen, nseen);
   return r == ADDR_SELF ? nullptr : r;
 }
 

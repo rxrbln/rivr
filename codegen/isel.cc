@@ -973,21 +973,31 @@ bool ISel::privateObj(Inst* o) {
 }
 
 bool ISel::keeps(Inst* w, Inst* l) {
-  Inst* o = addrObject(l->args[0]);
-  bool calm = readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
   switch (w->op) {
   case Op::Call:
   case Op::CallInd:
   case Op::Syscall:
-  case Op::Asm: return calm;
+  case Op::Asm: {
+    Inst* o = addrObject(l->args[0]);
+    return readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
+  }
   case Op::Load:
-  case Op::VLoad: return !w->vol || calm || (o && privateObj(o));
+  case Op::VLoad: {
+    if (!w->vol)
+      return true;
+    Inst* o = addrObject(l->args[0]);
+    return readOnlyObject(M, o) || (o && privateObj(o));
+  }
   case Op::Store:
-  case Op::VStore:
-    if (w->vol && !calm && !(o && privateObj(o)))
-      return false;
+  case Op::VStore: {
+    if (w->vol) {
+      Inst* o = addrObject(l->args[0]);
+      if (!readOnlyObject(M, o) && !(o && privateObj(o)))
+        return false;
+    }
     return !mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->op == Op::Load ? l->size : 0,
                      [&](Inst* x) { return privateObj(x); });
+  }
   default: return true;
   }
 }
@@ -995,12 +1005,51 @@ bool ISel::keeps(Inst* w, Inst* l) {
 bool ISel::unchanged(Inst* l, u32 e) {
   const u32 BUDGET = 256;
   u32 n = 0;
+  bool haveObj = false, calm = false;
+  Inst* o = nullptr;
+  auto getObj = [&]() {
+    if (!haveObj) {
+      o = addrObject(l->args[0]);
+      calm = readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
+      haveObj = true;
+    }
+  };
   for (u32 p = at[l->id] + 1; p < e; p++) {
     Inst* w = l->bb->insts[p];
     if (w->op == Op::DbgValue)
       continue;
-    if (++n > BUDGET || !keeps(w, l))
+    if (++n > BUDGET)
       return false;
+    switch (w->op) {
+    case Op::Call:
+    case Op::CallInd:
+    case Op::Syscall:
+    case Op::Asm:
+      getObj();
+      if (!calm)
+        return false;
+      break;
+    case Op::Load:
+    case Op::VLoad:
+      if (w->vol) {
+        getObj();
+        if (!calm && !(o && privateObj(o)))
+          return false;
+      }
+      break;
+    case Op::Store:
+    case Op::VStore:
+      if (w->vol) {
+        getObj();
+        if (!calm && !(o && privateObj(o)))
+          return false;
+      }
+      if (mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->op == Op::Load ? l->size : 0,
+                   [&](Inst* x) { return privateObj(x); }))
+        return false;
+      break;
+    default: break;
+    }
   }
   return true;
 }

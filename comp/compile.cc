@@ -520,6 +520,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     }
     f->blocks.reset();
     f->rpo.reset();
+    f->domOrder.reset();
+    f->domIdom.reset();
   };
   if (!opt.dumpIr) {
     reach(M, lib, true, live);

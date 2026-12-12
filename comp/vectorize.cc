@@ -5397,19 +5397,25 @@ struct SLP {
   }
 
   bool runBlock(Block* b) {
+    Vec<Inst*> stores;
+    for (Inst* a : b->insts)
+      if (!a->dead && a->op == Op::Store && !a->vol && a->size == 8 && a->args[1]->ty == IT_F64)
+        stores.push(a);
+    if (stores.n < 2)
+      return false;
     B = b;
     pairMap.clear();
     bool any = false;
     for (;;) {
       reindex();
       bool progress = false;
-      for (u32 i = 0; i < B->insts.n && !progress; i++) {
-        Inst* a = B->insts[i];
-        if (a->dead || a->op != Op::Store || a->vol || a->size != 8 || a->args[1]->ty != IT_F64)
+      for (u32 i = 0; i < stores.n && !progress; i++) {
+        Inst* a = stores[i];
+        if (a->dead)
           continue;
-        for (u32 j = i + 1; j < B->insts.n; j++) {
-          Inst* c = B->insts[j];
-          if (c->dead || c->op != Op::Store || c->vol || c->size != 8 || c->args[1]->ty != IT_F64)
+        for (u32 j = i + 1; j < stores.n; j++) {
+          Inst* c = stores[j];
+          if (c->dead)
             continue;
           Inst *s0 = nullptr, *s1 = nullptr;
           if (canPairStores(a, c)) {

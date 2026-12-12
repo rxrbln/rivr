@@ -145,24 +145,40 @@ namespace {
 // removes instructions whose defs are all vregs no other instruction reads,
 // like address arithmetic that selection folded into its loads; stores,
 // calls, branches, volatile accesses and anything defining physical registers stay
-void deadDefs(MFunc& f, Target& T) {
-  u32 nv = f.nvregs - VREG0;
+bool deadDefs(MFunc& f, Target& T, Vec<u64>& gen, Vec<u64>& kill) {
+  u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
   Vec<u32> uses;
   uses.resize(nv);
   uses.fill(0);
+  gen.resize(nb * W);
+  gen.fill(0);
+  kill.resize(nb * W);
+  kill.fill(0);
   Vec<u32> us, ds;
   bool clob;
-  for (MBlock& mb : f.blocks)
-    for (MInst& m : mb.insts) {
+  for (u32 b = 0; b < nb; b++) {
+    u64 *g = gen.p + b * W, *k = kill.p + b * W;
+    for (MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
       us.clear();
       ds.clear();
       instOperands(T, f, m, us, ds, clob);
       for (u32 u : us)
-        if (isVreg(u))
-          uses[u - VREG0]++;
+        if (isVreg(u)) {
+          u32 x = u - VREG0;
+          uses[x]++;
+          if (!(k[x >> 6] >> (x & 63) & 1))
+            g[x >> 6] |= 1ull << (x & 63);
+        }
+      for (u32 d : ds)
+        if (isVreg(d)) {
+          u32 x = d - VREG0;
+          k[x >> 6] |= 1ull << (x & 63);
+        }
     }
+  }
+  bool killed = false;
   for (bool again = true; again;) {
     again = false;
     for (u32 b = f.blocks.n; b-- > 0;) {
@@ -191,7 +207,7 @@ void deadDefs(MFunc& f, Target& T) {
             for (u32 u : us)
               if (isVreg(u))
                 uses[u - VREG0]--;
-            again = true;
+            again = killed = true;
           }
         }
         if (!dead)
@@ -200,6 +216,7 @@ void deadDefs(MFunc& f, Target& T) {
       is.resize(k);
     }
   }
+  return killed;
 }
 
 // state of the iterated spill everywhere rewriting
@@ -505,7 +522,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
 }
 
 // one linear scan; false after rewriting spilled vregs, to run again
-bool allocate(MFunc& f, Target& T, Split& sp) {
+bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, const Vec<u64>* kill = nullptr) {
   const RegInfo& ri = T.ri;
   auto shares = [&](u32 a, u32 b) {
     for (u32 r : ri.alias[a])
@@ -529,7 +546,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
 
   // without vregs W is 0, the sets empty (pointers, no element references)
   Vec<u64> lin, lout;
-  vregLiveness(f, T, lin, &lout);
+  if (gen && kill)
+    solveLiveness(f, W, *gen, *kill, lin, &lout);
+  else
+    vregLiveness(f, T, lin, &lout);
   Vec<u32> uses, defs;
   bool clob;
 
@@ -2264,10 +2284,15 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
 // overwrites before any reload too, and a reload whose register the block
 // writes before reading it
 static void redundantReloads(MFunc& f, Target& T, u32 first) {
+  if (f.slots.n == first)
+    return;
   Holds h(f, T);
+  Vec<MInst> out;
+  Vec<u8> over;
+  over.resize(f.slots.n);
   for (MBlock& mb : f.blocks) {
     h.reset();
-    Vec<MInst> out;
+    out.clear();
     out.reserve(mb.insts.n);
     for (const MInst& m : mb.insts) {
       i32 s = slotOf(f, m, first), r = s >= 0 ? spillStoreReg(T, m) : -1;
@@ -2295,8 +2320,7 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       h.after(m, s);
       out.push(m);
     }
-    Vec<u8> over;
-    over.resize(f.slots.n);
+    over.fill(0);
     RegSet dead;
     Vec<u32>&uses = h.uses, &defs = h.defs;
     u32 keep = out.n;
@@ -2339,7 +2363,8 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
 }
 
 void regalloc(MFunc& f, Target& T) {
-  deadDefs(f, T);
+  Vec<u64> gen, kill;
+  bool haveGK = !deadDefs(f, T, gen, kill);
   Split sp;
   sp.home.resize(f.nvregs - VREG0);
   sp.home.fill(-1);
@@ -2347,8 +2372,8 @@ void regalloc(MFunc& f, Target& T) {
   sp.temp.fill(0);
   // slots from here on are spill slots
   u32 first = f.slots.n;
-  while (!allocate(f, T, sp))
-    ;
+  while (!allocate(f, T, sp, haveGK ? &gen : nullptr, haveGK ? &kill : nullptr))
+    haveGK = false;
   coalesceSlots(f, T, first);
   redundantReloads(f, T, first);
 }

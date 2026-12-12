@@ -2698,6 +2698,10 @@ struct Lower {
       if (f->retVal && !mainVoid)
         r->imm = 1;  // missing return marker
     }
+    for (Block* b : f->blocks) {
+      b->defs.reset();
+      b->incomplete.reset();
+    }
     irCleanup(f);
     for (Block* b : f->blocks) {
       Inst* t = b->term();
