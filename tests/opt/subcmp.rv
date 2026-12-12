@@ -1,0 +1,23 @@
+// exit: 0
+// single-user (a - b) <= 0 folds to a <= b when narrow, while multi-user
+// (a - b) < 0 in |a - b| stays intact so abs recognition fires
+// ir-target: x86-64
+// ir: = abs
+// ir: = les
+// ir-not: = select
+pub fn i32 abs_diff(u8 a, u8 b) {
+    i32 d = a as i32 - b as i32;
+    if (d < 0) -d else d
+}
+
+pub fn i32 cmp_diff(i16 a, i16 b) {
+    if (a as i32 - b as i32 <= 0) 1 else 0
+}
+
+fn isize main() {
+    if (abs_diff(10, 42) != 32 || abs_diff(200, 50) != 150)
+        return 1;
+    if (cmp_diff(-5, 3) != 1 || cmp_diff(3, 3) != 1 || cmp_diff(5, 3) != 0)
+        return 2;
+    0
+}

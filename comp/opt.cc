@@ -723,7 +723,7 @@ bool Opt::simplifyInst(Inst* i) {
         bool rev = isK(a, 0) && b->op == Op::Sub;
         Inst* d = rev ? b : isK(b, 0) && a->op == Op::Sub ? a
                                                           : nullptr;
-        if (d && signWidth(d->args[0]) < w && signWidth(d->args[1]) < w) {
+        if (d && realUsers(d) == 1 && signWidth(d->args[0]) < w && signWidth(d->args[1]) < w) {
           Inst *x = d->args[rev], *y = d->args[!rev];
           setArg(i, 0, x);
           setArg(i, 1, y);
