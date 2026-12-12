@@ -98,8 +98,8 @@ bool ISel::onlyAddresses(Inst* x) {
 
 Inst* ISel::peel(Inst* a, i64& d, bool top) {
   i64 nd;
-  while ((a->op == Op::Add || (peelableOr(a) && !folded[a->id])) && isC(a->args[1]) && (top || onlyAddresses(a)) &&
-         !condUser(a) && !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd)) {
+  while ((a->op == Op::Add || (peelableOr(a) && !folded[a->id])) && !insAt[a->id] && isC(a->args[1]) &&
+         (top || onlyAddresses(a)) && !condUser(a) && !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd)) {
     top = false;
     d = nd;
     a = a->args[0];
@@ -133,7 +133,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     a = peelData(a, r.disp, a == top);
   r.base = a;
   u32 shifts = indexShifts(size);
-  if (!shifts || a->op != Op::Add || condUser(a))
+  if (!shifts || a->op != Op::Add || condUser(a) || insAt[a->id])
     return r;
   // a sum with a constant left whole (needed elsewhere) is the base
   i64 nd;
@@ -879,7 +879,7 @@ Inst* ISel::fuse32(Inst* i) {
       return nullptr;
     x = u;
   }
-  return x && x->op == ext32() && x->imm == 32 && x->bb == i->bb ? x : nullptr;
+  return x && x->op == ext32() && x->imm == 32 && x->bb == i->bb && !folded[x->id] ? x : nullptr;
 }
 
 const RmwForm* ISel::rmwOf(Op op) {
@@ -1106,7 +1106,8 @@ void ISel::notOperands(Block* b) {
     Inst* a = i->args[0];
     if (all)
       folded[i->id] = F_NOT;
-    else if (logical(a) && a->bb == b && realUsers(a) == 1 && !folded[a->id] && !isC(a->args[0]) && !isC(a->args[1]))
+    else if (logical(a) && a->bb == b && realUsers(a) == 1 && !folded[a->id] && !isC(a->args[0]) && !isC(a->args[1]) &&
+             !folded[a->args[0]->id] && !folded[a->args[1]->id])
       folded[a->id] = F_NOT;
   }
 }
