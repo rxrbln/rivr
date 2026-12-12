@@ -326,14 +326,28 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
   }
   if (!W || !nb)
     return;
-  Vec<Vec<u32>> preds;
-  blockPreds(f, preds);
+  static Vec<u32> predOff, predData, fill;
+  predOff.resize(nb + 1);
+  predOff.fill(0);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs)
+      predOff[s + 1]++;
+  for (u32 b = 0; b < nb; b++)
+    predOff[b + 1] += predOff[b];
+  predData.resize(predOff[nb]);
+  fill.resize(nb);
+  memcpy(fill.p, predOff.p, (size_t)nb * sizeof(u32));
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs)
+      predData[fill[s]++] = b;
   u32 dw = (nb + 63) / 64;
-  Vec<u64> dirty;
+  static Vec<u64> dirty;
   dirty.resize(dw);
   dirty.fill(~0ull);
   if (nb & 63)
     dirty[dw - 1] = (1ull << (nb & 63)) - 1;
+  u64* inBase = liveIn.p;
+  u64* outBase = liveOut ? liveOut->p : nullptr;
   for (bool any = true; any;) {
     any = false;
     for (u32 b = nb; b-- > 0;) {
@@ -345,13 +359,69 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
         continue;
       dirty[b >> 6] &= ~(1ull << (b & 63));
       const u64 *g = gen.p + b * W, *k = kill.p + b * W;
-      u64* in = liveIn.p + b * W;
+      u64* in = inBase + b * W;
+      const Vec<u32>& succs = f.blocks[b].succs;
+      u32 ns = succs.n;
       bool changed = false;
-      if (liveOut) {
-        u64* out = liveOut->p + b * W;
-        for (u32 s : f.blocks[b].succs)
+      if (ns == 0) {
+        for (u32 w = 0; w < W; w++) {
+          u64 v = g[w];
+          if (v != in[w]) {
+            in[w] = v;
+            changed = true;
+          }
+        }
+      } else if (ns == 1) {
+        const u64* s0 = inBase + succs[0] * W;
+        if (outBase) {
+          u64* out = outBase + b * W;
+          for (u32 w = 0; w < W; w++) {
+            u64 o = s0[w];
+            out[w] = o;
+            u64 v = g[w] | (o & ~k[w]);
+            if (v != in[w]) {
+              in[w] = v;
+              changed = true;
+            }
+          }
+        } else {
+          for (u32 w = 0; w < W; w++) {
+            u64 v = g[w] | (s0[w] & ~k[w]);
+            if (v != in[w]) {
+              in[w] = v;
+              changed = true;
+            }
+          }
+        }
+      } else if (ns == 2) {
+        const u64 *s0 = inBase + succs[0] * W, *s1 = inBase + succs[1] * W;
+        if (outBase) {
+          u64* out = outBase + b * W;
+          for (u32 w = 0; w < W; w++) {
+            u64 o = s0[w] | s1[w];
+            out[w] = o;
+            u64 v = g[w] | (o & ~k[w]);
+            if (v != in[w]) {
+              in[w] = v;
+              changed = true;
+            }
+          }
+        } else {
+          for (u32 w = 0; w < W; w++) {
+            u64 v = g[w] | ((s0[w] | s1[w]) & ~k[w]);
+            if (v != in[w]) {
+              in[w] = v;
+              changed = true;
+            }
+          }
+        }
+      } else if (outBase) {
+        u64* out = outBase + b * W;
+        for (u32 j = 0; j < ns; j++) {
+          const u64* sj = inBase + succs[j] * W;
           for (u32 w = 0; w < W; w++)
-            out[w] |= liveIn[s * W + w];
+            out[w] |= sj[w];
+        }
         for (u32 w = 0; w < W; w++) {
           u64 v = g[w] | (out[w] & ~k[w]);
           if (v != in[w]) {
@@ -361,10 +431,10 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
         }
       } else {
         for (u32 w = 0; w < W; w++) {
-          u64 out = 0;
-          for (u32 s : f.blocks[b].succs)
-            out |= liveIn[s * W + w];
-          u64 v = g[w] | (out & ~k[w]);
+          u64 o = 0;
+          for (u32 j = 0; j < ns; j++)
+            o |= inBase[succs[j] * W + w];
+          u64 v = g[w] | (o & ~k[w]);
           if (v != in[w]) {
             in[w] = v;
             changed = true;
@@ -372,7 +442,8 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
         }
       }
       if (changed)
-        for (u32 p : preds[b]) {
+        for (u32 e = predOff[b], ee = predOff[b + 1]; e < ee; e++) {
+          u32 p = predData[e];
           dirty[p >> 6] |= 1ull << (p & 63);
           if (p >= b)
             any = true;

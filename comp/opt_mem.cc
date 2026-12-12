@@ -49,6 +49,8 @@ void Opt::sroa() {
       if (i->dead || i->op != Op::Slot)
         continue;
       u32 s = (u32)i->imm;
+      if (bad[s])
+        continue;
       for (Inst* u : i->users) {
         if (u->op == Op::DbgValue)
           continue;
@@ -58,7 +60,7 @@ void Opt::sroa() {
         }
         if (u->op != Op::Add || u->args[0] != i || !isC(u->args[1]) || u->args[1]->imm < 0) {
           bad[s] = 1;
-          continue;
+          break;
         }
         offset[s] = 1;
         for (Inst* w : u->users) {
@@ -66,15 +68,32 @@ void Opt::sroa() {
             continue;
           if (access(w, u))
             acc[s].push(Acc{w, u->args[1]->imm});
-          else
+          else {
             bad[s] = 1;
+            break;
+          }
         }
+        if (bad[s])
+          break;
       }
     }
   auto cstore = [&](Inst* u) { return u->op == Op::Store && isC(u->args[1]) && u->args[1]->ty == IT_W; };
   for (u32 s = 0; s < ns; s++) {
     if (bad[s] || !acc[s].n)
       continue;
+    if (!offset[s]) {
+      u32 sz0 = acc[s][0].u->size;
+      bool uniform = true, hasNonCstore = false;
+      for (const Acc& x : acc[s]) {
+        if (x.u->size != sz0) {
+          uniform = false;
+          break;
+        }
+        hasNonCstore |= !cstore(x.u);
+      }
+      if (uniform && hasNonCstore)
+        continue;
+    }
     // constant stores spanning more than one field split at the fields
     Vec<Acc> a, wide;
     for (Acc& x : acc[s])
@@ -1058,12 +1077,26 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
             av[w++] = x;
             continue;
           }
+          if (!ol && os && os->op == Op::Slot && slotPrivateAt((u32)os->imm, b)) {
+            av[w++] = x;
+            continue;
+          }
           if ((!os && olPriv) || (!ol && osPriv)) {
             av[w++] = x;
             continue;
           }
           if (bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm)) {
             if (!(!isz || !xsz || (ds < dl + (i64)xsz && dl < ds + (i64)isz)))
+              av[w++] = x;
+            continue;
+          }
+          if (!classesAlias(M, i->tc, xtc)) {
+            Inst *b1, *b2, *i1, *i2;
+            u32 s1, s2;
+            i64 o1, o2;
+            bool idxSame = addrIndexed(sa, b1, i1, s1, o1) && addrIndexed(xa, b2, i2, s2, o2) && i1 == i2 && s1 == s2 &&
+                           (b1 == b2 || (b1->op == b2->op && (b1->op == Op::Slot || b1->op == Op::Global) && b1->imm == b2->imm));
+            if (!idxSame || (isz && xsz && !(o1 < o2 + (i64)xsz && o2 < o1 + (i64)isz)))
               av[w++] = x;
             continue;
           }

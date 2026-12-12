@@ -626,12 +626,21 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     double freq;
   };
   Vec<CallSite> callSites;
-  Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
+  static Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
+  static RegSet prevAlloc;
   RegSet allocSet = ri.allocatable;
   for (u32 c = 0; c < RC_COUNT; c++)
     for (u32 k = 0; k < countof(ri.scratch[c]); k++)
       if (ri.scratchFree[c] >> k & 1 && ri.scratch[c][0] != ri.scratch[c][1])
         allocSet.set(ri.scratch[c][k]);
+  for (u32 w = 0; w < countof(allocSet.w); w++)
+    for (u64 m = allocSet.w[w] | prevAlloc.w[w]; m; m &= m - 1) {
+      u32 r = w * 64 + (u32)__builtin_ctzll(m);
+      fixed[r].r.clear();
+      fixedNoCall[r].r.clear();
+    }
+  prevAlloc = allocSet;
+  calls.r.clear();
   RegSet allocCallerSaved;
   for (u32 w = 0; w < countof(allocSet.w); w++)
     allocCallerSaved.w[w] = allocSet.w[w] & ri.callerSaved.w[w];
@@ -2291,21 +2300,44 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
   if (hasSpills)
     over.resize(f.slots.n);
   i16 copy[NPHYS];
-  u16 copyOp[NPHYS];
+  u16 copyOp[NPHYS], active[NPHYS];
   u8 copyAux[NPHYS];
   i64 copyImm[NPHYS];
+  for (u32 i = 0; i < NPHYS; i++)
+    copy[i] = -1;
+  u32 activeN = 0;
   auto resetCopy = [&]() {
-    for (u32 i = 0; i < NPHYS; i++)
-      copy[i] = -1;
+    for (u32 i = 0; i < activeN; i++)
+      copy[active[i]] = -1;
+    activeN = 0;
+  };
+  auto setCopy = [&](u32 cd, u32 cs, const MInst& m) {
+    if (copy[cd] < 0)
+      active[activeN++] = (u16)cd;
+    copy[cd] = (i16)cs;
+    copyOp[cd] = m.op;
+    copyAux[cd] = m.aux;
+    copyImm[cd] = m.imm;
   };
   auto killOne = [&](u32 r) {
-    copy[r] = -1;
-    for (u32 k = 0; k < NPHYS; k++)
-      if (copy[k] == (i16)r)
-        copy[k] = -1;
+    if (!activeN)
+      return;
+    u32 k = 0;
+    for (u32 i = 0; i < activeN; i++) {
+      u16 a = active[i];
+      if (a == r || copy[a] == (i16)r)
+        copy[a] = -1;
+      else
+        active[k++] = a;
+    }
+    activeN = k;
   };
   auto killCopy = [&](u32 r) {
+    if (!activeN)
+      return;
     killOne(r);
+    if (!activeN)
+      return;
     for (u32 a : T.ri.alias[r])
       killOne(a);
   };
@@ -2319,20 +2351,58 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
   };
   Vec<u32>&uses = h.uses, &defs = h.defs;
   for (MBlock& mb : f.blocks) {
-    if (hasSpills)
-      h.reset();
     resetCopy();
-    out.clear();
-    out.reserve(mb.insts.n);
-    bool dropped = false;
-    for (const MInst& m : mb.insts) {
-      i32 s = hasSpills ? slotOf(f, m, first) : -1;
-      i32 r = s >= 0 ? spillStoreReg(T, m) : -1;
-      if (s >= 0 && isSpillLoad(T, m)) {
-        if (h.slot[m.r[0]] == s) {
-          dropped = true;
+    if (!hasSpills) {
+      bool dropped = false;
+      u32 w = 0, ni = mb.insts.n;
+      for (u32 idx = 0; idx < ni; idx++) {
+        const MInst& m = mb.insts[idx];
+        u32 cd, cs;
+        if (!(m.flags & MF_DBG) && !m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
+            T.ri.cls[cd] == T.ri.cls[cs]) {
+          bool same = (copy[cd] == (i16)cs && copyOp[cd] == m.op && copyAux[cd] == m.aux && copyImm[cd] == m.imm) ||
+                      (copy[cs] == (i16)cd && copyOp[cs] == m.op && copyAux[cs] == m.aux && copyImm[cs] == m.imm);
+          if (same) {
+            dropped = true;
+            continue;
+          }
+          killCopy(cd);
+          if (!aliases(cd, cs))
+            setCopy(cd, cs, m);
+          if (dropped)
+            mb.insts[w] = m;
+          w++;
           continue;
         }
+        if (!(m.flags & MF_DBG) && activeN) {
+          bool clobber = false;
+          uses.clear();
+          defs.clear();
+          instOperands(T, f, m, uses, defs, clobber);
+          if (clobber)
+            resetCopy();
+          else
+            for (u32 d : defs)
+              if (d < NPHYS)
+                killCopy(d);
+        }
+        if (dropped)
+          mb.insts[w] = m;
+        w++;
+      }
+      if (dropped)
+        mb.insts.n = w;
+      continue;
+    }
+    h.reset();
+    out.clear();
+    out.reserve(mb.insts.n);
+    for (const MInst& m : mb.insts) {
+      i32 s = slotOf(f, m, first);
+      i32 r = s >= 0 ? spillStoreReg(T, m) : -1;
+      if (s >= 0 && isSpillLoad(T, m)) {
+        if (h.slot[m.r[0]] == s)
+          continue;
         // forwarded from another register that holds the slot
         MInst c = m;
         for (u32 x = 0; x < NPHYS; x++)
@@ -2343,20 +2413,14 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
         killCopy(m.r[0]);
         u32 cd, cs;
         if (!c.pred && T.isCopy(c, cd, cs) && cd < NPHYS && cs < NPHYS &&
-            T.ri.cls[cd] == T.ri.cls[cs] && !aliases(cd, cs)) {
-          copy[cd] = (i16)cs;
-          copyOp[cd] = c.op;
-          copyAux[cd] = c.aux;
-          copyImm[cd] = c.imm;
-        }
+            T.ri.cls[cd] == T.ri.cls[cs] && !aliases(cd, cs))
+          setCopy(cd, cs, c);
         out.push(c);
         continue;
       }
       if (r >= 0) {
-        if (h.slot[(u32)r] == s) {
-          dropped = true;
+        if (h.slot[(u32)r] == s)
           continue;
-        }
         h.written(s);
         h.slot[(u32)r] = s;
         out.push(m);
@@ -2367,45 +2431,40 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
           T.ri.cls[cd] == T.ri.cls[cs]) {
         bool same = (copy[cd] == (i16)cs && copyOp[cd] == m.op && copyAux[cd] == m.aux && copyImm[cd] == m.imm) ||
                     (copy[cs] == (i16)cd && copyOp[cs] == m.op && copyAux[cs] == m.aux && copyImm[cs] == m.imm);
-        if (same) {
-          dropped = true;
+        if (same)
           continue;
-        }
-        if (hasSpills)
-          h.after(m, s);
+        h.after(m, s);
         killCopy(cd);
-        if (!aliases(cd, cs)) {
-          copy[cd] = (i16)cs;
-          copyOp[cd] = m.op;
-          copyAux[cd] = m.aux;
-          copyImm[cd] = m.imm;
-        }
+        if (!aliases(cd, cs))
+          setCopy(cd, cs, m);
         out.push(m);
         continue;
       }
-      if (hasSpills)
-        h.after(m, s);
       if (!(m.flags & MF_DBG)) {
+        if (s >= 0) {
+          SchedInfo si;
+          T.schedInfo(m, si);
+          if (!si.load || si.store)
+            h.written(s);
+        }
         bool clobber = false;
         uses.clear();
         defs.clear();
         instOperands(T, f, m, uses, defs, clobber);
-        if (clobber)
-          resetCopy();
-        else
+        if (clobber) {
+          h.reset();
+          if (activeN)
+            resetCopy();
+        } else {
           for (u32 d : defs)
-            if (d < NPHYS)
-              killCopy(d);
+            if (d < NPHYS) {
+              h.forget(d);
+              if (activeN)
+                killCopy(d);
+            }
+        }
       }
       out.push(m);
-    }
-    if (!hasSpills) {
-      if (dropped) {
-        mb.insts.clear();
-        for (const MInst& m : out)
-          mb.insts.push(m);
-      }
-      continue;
     }
     over.fill(0);
     RegSet dead;

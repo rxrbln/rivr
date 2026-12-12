@@ -3387,7 +3387,8 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
   }
   moveEdge(f, P, d.blocks[0], cl[0]);
   // the path's values now also come from the copies
-  Repair r(*this);
+  Repair& r = d.repair;
+  r.numbered = false;
   for (u32 i = 0; i < n; i++)
     for (Inst* x : d.blocks[i]->insts) {
       if (x->id >= map.n || !map[x->id])
@@ -3971,58 +3972,118 @@ void Opt::postDominators() {
   u32 nb = f->blocks.n;
   ipdom.resize(nb + 1);
   ipdom.fill(-1);
-  pnum.resize(nb + 1);
-  pnum.fill(0);
-  Vec<u32> exits, post;
+  Vec<u32> exits;
   for (Block* b : f->blocks)
     if (order[b->id] >= 0 && !b->succs.n)
       exits.push(b->id);
-  Vec<u8> seen;
-  seen.resize(nb + 1);
-  seen.fill(0);
-  Vec<std::pair<u32, u32>> st;
-  seen[nb] = 1;
-  st.push(std::make_pair(nb, 0u));
-  while (st.n) {
-    u32 x = st.back().first, k = st.back().second;
-    u32 cnt = x == nb ? exits.n : f->blocks[x]->preds.n;
-    if (k == cnt) {
-      pnum[x] = post.n;
-      post.push(x);
-      st.pop();
-      continue;
-    }
-    st.back().second++;
-    u32 y = x == nb ? exits[k] : f->blocks[x]->preds[k]->id;
-    if (!seen[y] && order[y] >= 0) {
-      seen[y] = 1;
-      st.push(std::make_pair(y, 0u));
-    }
-  }
-  auto meet = [&](i32 a, i32 b) {
-    while (a != b) {
-      while (pnum[(u32)a] < pnum[(u32)b])
-        a = ipdom[(u32)a];
-      while (pnum[(u32)b] < pnum[(u32)a])
-        b = ipdom[(u32)b];
-    }
-    return a;
-  };
   ipdom[nb] = (i32)nb;
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (u32 j = post.n - 1; j-- > 0;) {
-      u32 x = post[j];
-      i32 d = -1;
-      if (!f->blocks[x]->succs.n)
-        d = (i32)nb;
-      for (Block* s : f->blocks[x]->succs)
-        if (ipdom[s->id] >= 0)
-          d = d < 0 ? (i32)s->id : meet(d, (i32)s->id);
-      if (d != ipdom[x]) {
-        ipdom[x] = d;
-        changed = true;
+  if (!exits.n)
+    return;
+  // Semi-NCA on the reverse CFG rooted at the virtual exit node nb
+  struct SemiNode {
+    u32 semi, anc, label, parent;
+  };
+  struct DfsFrame {
+    u32 x, next, dfn;
+  };
+  static Vec<u32> dfnum, vertex, path;
+  static Vec<SemiNode> sn;
+  static Vec<DfsFrame> st;
+  u32 cap = nb + 2;
+  dfnum.resize(nb + 1);
+  memset(dfnum.p, 0, (size_t)(nb + 1) * sizeof(u32));
+  vertex.resize(cap);
+  sn.resize(cap);
+  st.reserve(nb + 1);
+  u32 *dfnumP = dfnum.p, *vertexP = vertex.p;
+  SemiNode* snP = sn.p;
+  DfsFrame* stP = st.p;
+  u32 stN = 0;
+  snP[0] = SemiNode{0, 0, 0, 0};
+  u32 N = 1;
+  dfnumP[nb] = 1;
+  vertexP[1] = nb;
+  snP[1] = SemiNode{1, 0, 1, 0};
+  u32 cur = nb, idx = 0, curD = 1;
+  Block** bp = f->blocks.p;
+  i32* orderP = order.p;
+  for (;;) {
+    u32 cnt = cur == nb ? exits.n : bp[cur]->preds.n;
+    bool pushed = false;
+    while (idx < cnt) {
+      u32 y = cur == nb ? exits[idx++] : bp[cur]->preds[idx++]->id;
+      if (!dfnumP[y] && orderP[y] >= 0) {
+        u32 d = ++N;
+        dfnumP[y] = d;
+        vertexP[d] = y;
+        snP[d] = SemiNode{d, 0, d, curD};
+        if (bp[y]->preds.n) {
+          stP[stN++] = DfsFrame{cur, idx, curD};
+          cur = y;
+          idx = 0;
+          curD = d;
+          pushed = true;
+          break;
+        }
       }
+    }
+    if (pushed)
+      continue;
+    if (!stN)
+      break;
+    DfsFrame top = stP[--stN];
+    cur = top.x;
+    idx = top.next;
+    curD = top.dfn;
+  }
+  if (N > 1) {
+    auto compress = [&](u32 v) {
+      if (!snP[snP[v].anc].anc)
+        return;
+      path.clear();
+      for (u32 u = v; snP[snP[u].anc].anc; u = snP[u].anc)
+        path.push(u);
+      for (u32 k = path.n; k-- > 0;) {
+        u32 u = path[k], p = snP[u].anc;
+        if (snP[p].label < snP[u].label)
+          snP[u].label = snP[p].label;
+        snP[u].anc = snP[p].anc;
+      }
+    };
+    for (u32 w = N; w >= 2; w--) {
+      Block* bw = bp[vertexP[w]];
+      u32 sw = w;
+      if (!bw->succs.n)
+        sw = 1;
+      else {
+        u32 ns = bw->succs.n;
+        Block** ss = bw->succs.p;
+        for (u32 si = 0; si < ns; si++) {
+          u32 v = dfnumP[ss[si]->id];
+          if (!v)
+            continue;
+          u32 u;
+          if (v <= w)
+            u = v;
+          else {
+            compress(v);
+            u = snP[v].label;
+          }
+          if (u < sw)
+            sw = u;
+        }
+      }
+      snP[w].semi = sw;
+      snP[w].label = sw;
+      snP[w].anc = snP[w].parent;
+    }
+    i32* ipdomP = ipdom.p;
+    for (u32 w = 2; w <= N; w++) {
+      u32 d = snP[w].parent, sw = snP[w].semi;
+      while (d > sw)
+        d = snP[d].parent;
+      snP[w].parent = d;
+      ipdomP[vertexP[w]] = (i32)vertexP[d];
     }
   }
 }
@@ -4463,6 +4524,10 @@ void Opt::layout() {
   bool rotated = false;
   Vec<i32> prev;
   prev.resize(nb);
+  prev.fill(-1);
+  for (u32 k = 0; k < nb; k++)
+    if (next[k] >= 0)
+      prev[(u32)next[k]] = (i32)k;
   for (u32 h = 1; h < nb; h++) {
     i32 l = loopOfHead[h];
     if (l < 0 || next[h] < 0)
@@ -4481,16 +4546,16 @@ void Opt::layout() {
           t = x;
     if (t < 0)
       continue;
-    prev.fill(-1);
-    for (u32 k = 0; k < nb; k++)
-      if (next[k] >= 0)
-        prev[(u32)next[k]] = (i32)k;
     i32 p = prev[h], first = next[h], after = next[(u32)t];
     // ..., p, H, first .. t, after  becomes  ..., p, first .. t, H, after
     if (p >= 0)
       next[(u32)p] = first;
+    prev[(u32)first] = p;
     next[(u32)t] = (i32)h;
+    prev[h] = t;
     next[h] = after;
+    if (after >= 0)
+      prev[(u32)after] = (i32)h;
     u32 c = (u32)head[h];
     if (c == h) {
       for (i32 x = first; x >= 0; x = next[(u32)x])

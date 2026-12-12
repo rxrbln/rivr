@@ -331,6 +331,7 @@ struct Opt {
     Vec<Inst*> end, phi;  // by block id: value at the end, phi at the entry
     Vec<u32> endGen, phiGen, defGen;
     Vec<Inst*> us;
+    Vec<Block*> chain;
     u32 gen = 0;
     bool numbered = false;
     Inst* none = nullptr;  // the value before any definition, if there is one
@@ -386,13 +387,22 @@ struct Opt {
       return v ? v : atEntry(b);
     }
     Inst* atEntry(Block* b) {
-      Vec<Block*> chain;
+      u32 base = chain.n;
       Inst* v = nullptr;
       Block* at = b;
       while (at->preds.n == 1) {
         Block* p = at->preds[0];
         if (Inst* e = getEnd(p->id)) {
           v = e;
+          break;
+        }
+        if (p == b || chain.n - base >= o.f->blocks.n) {
+          if (dead)
+            v = dead;
+          else if (!none)
+            fatal("internal: SSA repair without a reaching definition");
+          else
+            v = none;
           break;
         }
         chain.push(p);
@@ -425,8 +435,9 @@ struct Opt {
         }
         v = ph;
       }
-      for (Block* c : chain)
-        setEnd(c->id, v);
+      for (u32 k = base; k < chain.n; k++)
+        setEnd(chain[k]->id, v);
+      chain.n = base;
       if (at != b && !isDef(b->id) && b->preds.n == 1)
         setEnd(b->id, v);
       return v;
@@ -648,6 +659,7 @@ struct Opt {
     Vec<Inst*> setVals;  // values made known along the path (mark-rolled back)
     Vec<u32> canReachX;  // generation-stamped backward reachability to X
     Vec<Inst*> map;      // scratch clone map (kept null between calls)
+    Repair repair;       // reused across dfaClone calls
     u32 reachGen = 0;
     u32 insts = 0;
     Block* target = nullptr;
@@ -655,6 +667,7 @@ struct Opt {
     i64 stateV = 0;
     bool stateGone = false;  // the path entered the state's phi again, unknown
     bool self = false;       // only paths back to the case they start in
+    explicit DfaPath(Opt& o) : repair(o) {}
   };
   bool dfaKnown(DfaPath& d, Inst* x, i64& v);
   void dfaSet(DfaPath& d, Inst* x, i64 v);
@@ -671,7 +684,7 @@ struct Opt {
       for (Inst* i : b->insts)
         ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
     const u32 budget = ops * 2;
-    DfaPath d;
+    DfaPath d(*this);
     auto clearOn = [&]() {
       for (Block* blk : d.blocks)
         d.on[blk->id] = 0;
