@@ -6452,6 +6452,21 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   and used builtin `ctz` in `lib/std/deflate.rv`; cut `curl.rv -O2` compile time
   to **0.51s** (-43% cumulative from 0.90s) and peak RSS by **-14% to -18%**
   across all large tools (`sh.rv` 95.7 MiB, `curl.rv` 121.9 MiB).
+- Round-3 audit fixes, cross-target codegen, and compile-time wins: fixed
+  inline `asm` missing `memSync()/mem.clear()` on memory clobbers/volatile,
+  `while`/`for` condition move checking, LIFO scope-exit move checking for
+  `defer`, and `volatile` `plain()` stripping in `isFlags`/`memberCall`
+  (`tests/volatile_ops.rv`, `tests/asm_x86.rv`, `tests/move.rv`,
+  `tests/err/move.rv`); fused ARM64 `RotR`/`RotL` into logical shifted-register
+  ops (`sha256_blocks` -352 insns/block) and `And` into `TSTI`/`TBNZ` (`crcu16`
+  -14 insns), added baseline x86-64 `BSF+CMOV` `Ctz` and `MOVZX`/`MOV32` for
+  `And(0xff/0xffff/0xffffffff)`, counted live-through values in `loopValues()`,
+  added frequency-weighted `tryHint` and widened spill-reload reuse (`3 -> 8`)
+  in `regalloc` (`make bench-deflate`: CRC-32 **3,772.9 MB/s** = 1.07x `gcc`,
+  compress **79.1 MB/s** = 1.11x `zlib`, inflate **1,305.6 MB/s** = 1.56x
+  `zlib`); deferred `needDom()` in `Opt::thread()`, generation-tagged
+  `addrObj()`, and skipped unneeded `signWidths()` (`curl.rv -O2` **0.47s**,
+  -48% cumulative from 0.90s).
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
