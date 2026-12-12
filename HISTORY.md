@@ -6392,7 +6392,11 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   stable system call numbers, so a system call named by a string imports that
   DLL function (no `extern`); the library's calls are a runtime function over
   `kernel32.dll` (files, directories, pipes, memory, time; UTF-8 paths and
-  arguments; no processes or links yet) and, only in programs with socket
+  arguments; processes by the system call `NR_SPAWN` of this layer (a file,
+  its arguments, environment and three descriptors) and a `std.proc` of its
+  own in `lib/windows/`, found as `lib/krnl/`'s is (`spawn`, `waitpid`,
+  `getenv`; Windows has no `fork`);
+  no links yet) and, only in programs with socket
   calls, `ws2_32.dll`; `poll` waits for sockets and asks pipes and consoles
   again every 10 ms, which Windows cannot wait for with them. Frames of a
   page or more write to each of their pages first, for the guard page stacks

@@ -135,9 +135,12 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
       std::string_view p = S(im.path);
       std::string rel = p == "sys" ? std::string("sys/") + targetName + ".rv" : std::string(p) + ".rv";
       bool found = false;
+      // a system's own modules first: lib/krnl/, lib/windows/
       std::string_view tn(targetName ? targetName : "");
-      if (!libDir.empty() && tn.size() >= 5 && tn.substr(tn.size() - 5) == "-krnl")
-        found = loadOnce(m, (libDir + "/krnl/" + rel).c_str());
+      size_t dash = tn.rfind('-');
+      std::string os(dash == std::string_view::npos ? std::string_view() : tn.substr(dash + 1));
+      if (!libDir.empty() && (os == "krnl" || os == "windows"))
+        found = loadOnce(m, (libDir + "/" + os + "/" + rel).c_str());
       if (!found)
         found = loadOnce(m, (std::string(dir) + rel).c_str());
       for (u32 k = 0; k < opt.importDirs.n && !found; k++)
