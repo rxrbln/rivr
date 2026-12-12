@@ -1506,7 +1506,7 @@ bool Opt::hoistInvariants() {
           continue;
         for (Block* s : b->succs) {
           if (L.in[s->id]) {
-            if (s != H && dominates(s, b)) {
+            if (s != H && order[s->id] <= order[b->id]) {
               ok = false;
               break;
             }

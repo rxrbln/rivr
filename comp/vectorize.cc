@@ -1074,11 +1074,21 @@ struct Vectorizer : VecBase {
         return u->args[1]->op == Op::Const && u->args[1]->imm >= 0 && u->args[1]->imm < 16;
       return false;
     };
-    // find a maximal linear root in bb whose DAG consumes every load of g
+    // find a maximal linear root in bb whose DAG consumes every load of g;
+    // stop if any store or memory-modifying op appears after g.first so
+    // emitting VLoads at g.dotRoot never reorders a load past a store
     Vec<u8> inTree;
     Vec<Inst*> nodes;
+    bool seenFirst = false;
     for (Inst* cand : bb->insts) {
-      if (cand->dead || !isLin(cand))
+      if (cand == g.first)
+        seenFirst = true;
+      if (cand->dead || !seenFirst)
+        continue;
+      if (cand->op == Op::Store || cand->op == Op::VStore || isCall(cand->op) || cand->op == Op::Syscall ||
+          cand->op == Op::Asm || cand->vol)
+        break;
+      if (!isLin(cand))
         continue;
       bool maximal = false;
       for (Inst* u : cand->users)
@@ -3897,6 +3907,9 @@ struct Vectorizer : VecBase {
       splats.fill(nullptr);
       inG.fill(nullptr);
       signSplat = zeroSplat = oneSplat = nullptr;
+      dotSign = nullptr;
+      for (Group& g : groups)
+        g.dotVec = g.dotOffVec = nullptr;
       for (auto& row : fieldMask)
         for (Inst*& m : row)
           m = nullptr;
