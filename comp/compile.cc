@@ -553,11 +553,16 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         expandHalf(M, f);
         lowerSoftFloat(M, f);
       }
-    for (CallSig& s : M.sigs)
+    for (CallSig& s : M.sigs) {
+      for (ArgLoc& l : s.locs)
+        l.fp = false;
+      for (ArgLoc& l : s.rets)
+        l.fp = false;
       for (u8& t : s.retTy)
         if (isFloatTy(t))
           t = t == IT_F64 ? (W == 64 ? (u8)IT_W : (u8)IT_I64) : t == IT_F32 ? (W >= 32 ? (u8)IT_W : (u8)IT_I32)
                                                                             : (u8)IT_W;
+    }
     verify("softfp", &done);
   }
   if (W < 64) {
