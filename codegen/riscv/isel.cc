@@ -176,7 +176,92 @@ struct Sel : ISel {
     nvec = countof(vecForms);
     foldsData = true;
     findLoops();
+    if (f.nextId) {
+      vmacMul.resize(f.nextId);
+      vmulFused.resize(f.nextId);
+      vwidenMul.resize(f.nextId);
+      vloadNarrow.resize(f.nextId);
+      auto narrowLoad = [](Inst* x, u32 halfBytes) {
+        return x->op == ::Op::VLoad && !isVecFloat(x->ty) && x->imm < 2 && x->size == halfBytes &&
+               laneBytes(x->ty) == halfBytes * 2;
+      };
+      auto fitsNarrow = [](Inst* x, u32 halfBytes, bool sgn) {
+        if (!splat(x) || !isC(x->args[0]))
+          return false;
+        i64 c = x->args[0]->imm;
+        u32 bits = halfBytes * 8;
+        if (sgn)
+          return c >= -(1ll << (bits - 1)) && c < (1ll << (bits - 1));
+        return c >= 0 && (u64)c < (1ull << bits);
+      };
+      auto canWiden = [&](Inst* mul, Block* useBB) -> u8 {
+        if (xthead() || mul->op != ::Op::Mul || !isVecTy(mul->ty) || isVecFloat(mul->ty))
+          return 0;
+        u32 lb = laneBytes(mul->ty);
+        if (lb < 2)
+          return 0;
+        u32 hb = lb / 2;
+        Inst *ma = mul->args[0], *mb = mul->args[1];
+        bool la = narrowLoad(ma, hb) && ma->bb == useBB && (ma == mb ? realUsers(ma) == 2 : realUsers(ma) == 1);
+        bool lb_ = narrowLoad(mb, hb) && mb->bb == useBB && (ma == mb ? realUsers(mb) == 2 : realUsers(mb) == 1);
+        if (!la && !lb_)
+          return 0;
+        if (la && lb_)
+          return ma->sign == mb->sign ? (u8)(ma->sign ? 2 : 1) : 0;
+        Inst *ld = la ? ma : mb, *ot = la ? mb : ma;
+        return fitsNarrow(ot, hb, ld->sign) ? (u8)(ld->sign ? 2 : 1) : 0;
+      };
+      for (Block* b : f.blocks) {
+        for (Inst* i : b->insts) {
+          if (i->dead || !isVecTy(i->ty) || isVecFloat(i->ty))
+            continue;
+          if (i->op == ::Op::Add) {
+            Inst *a = i->args[0], *b0 = i->args[1];
+            auto okMul = [&](Inst* mul, Inst* acc) {
+              return mul->op == ::Op::Mul && mul->bb == b && realUsers(mul) == 1 && !vmulFused[mul->id] && !splat(acc);
+            };
+            Inst* mul = okMul(b0, a) ? b0 : okMul(a, b0) ? a
+                                                         : nullptr;
+            if (mul) {
+              vmacMul[i->id] = mul;
+              vmulFused[mul->id] = 1;
+              if (u8 w = canWiden(mul, b)) {
+                vwidenMul[mul->id] = w;
+                u32 hb = laneBytes(mul->ty) / 2;
+                if (narrowLoad(mul->args[0], hb))
+                  vloadNarrow[mul->args[0]->id] = 1;
+                if (narrowLoad(mul->args[1], hb))
+                  vloadNarrow[mul->args[1]->id] = 1;
+              }
+            }
+          } else if (i->op == ::Op::Sub) {
+            Inst *acc = i->args[0], *mul = i->args[1];
+            if (mul->op == ::Op::Mul && mul->bb == b && realUsers(mul) == 1 && !vmulFused[mul->id] && !splat(acc)) {
+              vmacMul[i->id] = mul;
+              vmulFused[mul->id] = 1;
+            }
+          }
+        }
+      }
+      for (Block* b : f.blocks) {
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op != ::Op::Mul || vmulFused[i->id])
+            continue;
+          if (u8 w = canWiden(i, b)) {
+            vwidenMul[i->id] = w;
+            u32 hb = laneBytes(i->ty) / 2;
+            if (narrowLoad(i->args[0], hb))
+              vloadNarrow[i->args[0]->id] = 1;
+            if (narrowLoad(i->args[1], hb))
+              vloadNarrow[i->args[1]->id] = 1;
+          }
+        }
+      }
+    }
   }
+
+  Vec<Inst*> vmacMul;
+  Vec<u8> vmulFused, vwidenMul, vloadNarrow;
 
   u32 exts;  // Ext bits
   u32 fmaNegs(u8 ty) override { return 3; }
@@ -1040,6 +1125,48 @@ struct Sel : ISel {
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    if (i->op == ::Op::Mul && vmulFused.n && vmulFused[i->id])
+      return;
+    if (i->op == ::Op::Mul && vwidenMul.n && vwidenMul[i->id]) {
+      bool sgn = vwidenMul[i->id] == 2;
+      u32 L = lg(laneBytes(i->ty));
+      Inst *ma = a, *mb = b;
+      bool vx = splat(mb) || splat(ma);
+      if (vx && splat(ma))
+        std::swap(ma, mb);
+      u32 ra = reg(ma), rb = reg(vx ? mb->args[0] : mb);
+      put(mI(VSETVLI, ZERO, ZERO, vtype(L - 1, (i32)lmul - 1)));
+      put(mR(vx ? (sgn ? VWMUL_VX : VWMULU_VX) : (sgn ? VWMUL_VV : VWMULU_VV), v(i), ra, rb));
+      put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
+      return;
+    }
+    if ((i->op == ::Op::Add || i->op == ::Op::Sub) && vmacMul.n && vmacMul[i->id]) {
+      Inst* mul = vmacMul[i->id];
+      Inst* acc = a == mul ? b : a;
+      Inst *ma = mul->args[0], *mb = mul->args[1];
+      bool vx = splat(mb) || splat(ma);
+      if (splat(mb))
+        std::swap(ma, mb);
+      u32 ra = reg(vx ? ma->args[0] : ma), rb = reg(mb), rc = reg(acc);
+      put(mI(VMV1R_V, v(i), rc, (1 << lmul) - 1));
+      if (u8 w = vwidenMul[mul->id]) {
+        bool sgn = w == 2;
+        u32 L = lg(laneBytes(i->ty));
+        put(mI(VSETVLI, ZERO, ZERO, vtype(L - 1, (i32)lmul - 1)));
+        MInst m = mR(vx ? (sgn ? VWMACC_VX : VWMACCU_VX) : (sgn ? VWMACC_VV : VWMACCU_VV), v(i), v(i), ra);
+        m.nu = 3;
+        m.r[3] = rb;
+        put(m);
+        put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
+      } else {
+        bool sub = i->op == ::Op::Sub;
+        MInst m = mR(sub ? (vx ? VNMSAC_VX : VNMSAC_VV) : (vx ? VMACC_VX : VMACC_VV), v(i), v(i), ra);
+        m.nu = 3;
+        m.r[3] = rb;
+        put(m);
+      }
+      return;
+    }
     // a not tested by VAll or compared again by VAll and VFirst, or a shift fused into narrowing VStore
     if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || vxForm(i) || vecForm(i))
       return;
@@ -1070,7 +1197,7 @@ struct Sel : ISel {
       // narrower elements (EEW of the load, EMUL a fraction) extended;
       // f16 loads feeding Zvfh vfwmacc.vv stay narrow
       u32 L = lg(laneBytes(i->ty)), s = lg(i->size);
-      if (s == L || (isF16Load(i) && i->users.n > 0 && widenFma(i->users[0]))) {
+      if (s == L || (vloadNarrow.n && vloadNarrow[i->id]) || (isF16Load(i) && i->users.n > 0 && widenFma(i->users[0]))) {
         put(mI((u16)((i->aux == 1 ? VLE8FF : VLE8) + s), v(i), reg(a), 0));
         break;
       }

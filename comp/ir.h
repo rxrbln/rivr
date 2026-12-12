@@ -262,7 +262,7 @@ struct Inst {
   bool sign = false;
   bool dead = false;
   bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses
-  bool ptr = false;  // Eq, Ne: of pointers (branch probabilities)
+  bool ptr = false;  // Eq, Ne: of pointers; VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
   u32 id = 0;
   u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown

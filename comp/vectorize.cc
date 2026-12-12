@@ -233,11 +233,13 @@ struct Vectorizer : VecBase {
     bool live = true;
   };
   Vec<Stream> streams;
-  u32 curCopies = 0;   // the vectors per step of the loop being emitted
-  Vec<Inst*> whole;    // by mem index: the unpacked load's whole vector of this step
-  u32 nld = 0;         // the alignment checks of loads that may realign, from here on
-  bool ral = false;    // the vector loops being emitted realign them
-  bool ralOk = false;  // registers for their streams
+  u32 curCopies = 0;  // the vectors per step of the loop being emitted
+  bool inVecLoop = false;
+  bool noAliasPair = false;  // distinct bases in guarded vector loop are disjoint across unrolled copies
+  Vec<Inst*> whole;          // by mem index: the unpacked load's whole vector of this step
+  u32 nld = 0;               // the alignment checks of loads that may realign, from here on
+  bool ral = false;          // the vector loops being emitted realign them
+  bool ralOk = false;        // registers for their streams
   // realigned loads need no congruence (until registers for them lack); the
   // first ncarry streams carry their vector, the others load both each step
   bool ralFree = true;
@@ -2069,6 +2071,8 @@ struct Vectorizer : VecBase {
   // store and access pairs: false if a dependence makes vectorizing wrong;
   // with emit, the runtime checks of overlaps and alignment
   bool checks(bool emit, Vec<Inst*>& unsafe) {
+    if (emit)
+      noAliasPair = true;
     Inst* spans[ELEM_SIZES] = {};
     for (u32 s = 0; s < mem.n; s++) {
       if (mem[s].op->op != Op::Store)
@@ -2169,6 +2173,8 @@ struct Vectorizer : VecBase {
         }
         // unsafe if 0 < q - p < span, both ways for two stores and for an
         // access after the store (it would read what a later element stored)
+        if (st || cls(o))
+          noAliasPair = false;
         Inst*& span = spans[lg(q.sz)];
         if (!span)
           span = make(G, Op::Sub, IT_W, scaled(G, cnt, q.sz), k(G, 1));
@@ -3275,6 +3281,8 @@ struct Vectorizer : VecBase {
             v->sign = x->sign;
             // a narrow load the realigning loops do not stream: misaligned
             v->aux = ral && np > 1 && !sameAt(m, streamOf(peel)) ? 0 : aligned(m);
+            if (inVecLoop && curCopies >= 2 && noAliasPair)
+              v->ptr = true;
           }
           vmap[x->id] = v;
         } else if (x->op == Op::Store) {
@@ -3293,6 +3301,8 @@ struct Vectorizer : VecBase {
           Inst* st = make(b, Op::VStore, IT_VOID, addr(b, mem[j], idx, off), v, vl);
           st->size = (u8)mem[j].sz;
           st->aux = aligned(mem[j]);
+          if (inVecLoop && curCopies >= 2 && noAliasPair)
+            st->ptr = true;
           if (mem[j].sz < S && !isVecFloat(lane)) {
             bool ufit = true;
             if (slast[j] != ~0u) {
@@ -3396,6 +3406,7 @@ struct Vectorizer : VecBase {
     }
     Inst* vi = make(b, Op::Phi, IT_W);
     curCopies = copies;
+    inVecLoop = true;
     for (Stream& s : streams) {
       s.live = s.parts == 1 || (copies >= s.parts && copies % s.parts == 0);
       s.at = nullptr;
@@ -3563,6 +3574,7 @@ struct Vectorizer : VecBase {
         r.acc = r.wide = make(exit, Op::FAdd, r.phi->ty, r.wide, s);
       }
     }
+    inVecLoop = false;
     cur = exit;
     i = e;
   }

@@ -491,7 +491,7 @@ struct Sel : ISel {
     struct QOpen {
       Inst *base, *inst;
       i64 off;
-      bool st;
+      bool st, noAlias;
     };
     for (Block* b : f.blocks) {
       Vec<QOpen> qopen;
@@ -507,9 +507,10 @@ struct Sel : ISel {
           for (u32 k = qopen.n; k-- > 0;) {
             QOpen& o = qopen[k];
             i64 lo = o.st ? o.off : o.off + 16;
-            bool disj = (o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
-                        (base->op == ::Op::Slot || base->op == ::Op::Global) &&
-                        (o.base->op != base->op || o.base->imm != base->imm);
+            bool disj = (o.noAlias && i->ptr) ||
+                        ((o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
+                         (base->op == ::Op::Slot || base->op == ::Op::Global) &&
+                         (o.base->op != base->op || o.base->imm != base->imm));
             if ((o.st != isSt && (o.base == base ? (off < lo + 16 && off + 16 > lo) : !disj)) ||
                 (o.st && isSt && o.base != base && !disj))
               qopen[k] = qopen[--qopen.n];
@@ -536,7 +537,7 @@ struct Sel : ISel {
               }
             }
             if (!matched && !(off & 15) && off >= -1024 && off <= 1008)
-              qopen.push(QOpen{base, i, off, isSt});
+              qopen.push(QOpen{base, i, off, isSt, i->ptr});
           }
         } else if (i->op == ::Op::VLoad || i->op == ::Op::VStore || i->op == ::Op::Load || i->op == ::Op::Store ||
                    i->op == ::Op::Call || i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
