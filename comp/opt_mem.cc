@@ -421,16 +421,21 @@ void Opt::narrowLoads() {
 
 Inst* Opt::addrObj(Inst* a) {
   if (aoEpoch != irEpoch) {
-    aoSet.resize(f->nextId);
-    aoSet.fill(0);
-    aoVal.resize(f->nextId);
+    if (aoSeen.n < f->nextId) {
+      aoSeen.resize(f->nextId);
+      aoVal.resize(f->nextId);
+    }
+    if (!++aoGen) {
+      aoSeen.fill(0);
+      aoGen = 1;
+    }
     aoEpoch = irEpoch;
   }
-  if (a->id >= aoSet.n)
+  if (a->id >= aoSeen.n)
     return addrObject(a);
-  if (!aoSet[a->id]) {
+  if (aoSeen[a->id] != aoGen) {
     aoVal[a->id] = addrObject(a);
-    aoSet[a->id] = 1;
+    aoSeen[a->id] = aoGen;
   }
   return aoVal[a->id];
 }

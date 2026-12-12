@@ -458,7 +458,7 @@ struct Opt {
       Inst* t = T->term();
       if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || T == f->blocks[0])
         continue;
-      bool ok = true, header = false;
+      bool ok = true;
       u32 ops = 0, maxOps = M.size >= 2 ? 0 : M.size ? 1
                                                      : 4;
       for (Inst* i : T->insts) {
@@ -471,11 +471,17 @@ struct Opt {
       }
       if (!ok)
         continue;
-      needDom();
-      for (Block* p : T->preds)
-        header |= order[p->id] >= 0 && dominates(T, p);
-      if (header)
-        continue;
+      bool headerChecked = false;
+      auto isHeader = [&]() {
+        if (!headerChecked) {
+          needDom();
+          headerChecked = true;
+          for (Block* p : T->preds)
+            if (order[p->id] >= 0 && dominates(T, p))
+              return true;
+        }
+        return false;
+      };
       for (u32 k = T->preds.n; k-- > 0;) {
         Block* p = T->preds[k];
         Inst* pt = p->term();
@@ -484,13 +490,16 @@ struct Opt {
         i64 v;
         bool exact;
         if (!edgeValue(T, k, t->args[0], v, exact, 0)) {
-          if (threadBudget < (i32)ops)
+          if (threadBudget < (i32)ops || t->args[0]->args.n != 2)
             continue;
+          if (isHeader())
+            break;
           needDom();
           if (!edgeDecides(T, k, t->args[0], v))
             continue;
           threadBudget -= (i32)ops + 1;
-        }
+        } else if (isHeader())
+          break;
         threadEdge(T, k, t->tgt[v ? 0 : 1]);
         domDirty = true;
         changed = true;
@@ -728,7 +737,8 @@ struct Opt {
   u32 slotReachW = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
   Vec<Inst*> aoVal;
-  Vec<u8> aoSet;
+  Vec<u32> aoSeen;
+  u32 aoGen = 0;
   u64 aoEpoch = 0;
   Inst* addrObj(Inst* a);
   void slotEscapeAnalysis();

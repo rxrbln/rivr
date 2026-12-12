@@ -3123,7 +3123,7 @@ void Opt::narrow() {
   u8* queuedP = queued.p;
   static Vec<Inst*> cands;
   cands.clear();
-  bool hasAbs = false;
+  bool hasAbs = false, hasSExt = false;
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts)
       if (!i->dead && i->ty == IT_W) {
@@ -3132,8 +3132,11 @@ void Opt::narrow() {
         Op op = i->op;
         if (op == Op::Abs)
           hasAbs = true;
-        else if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1]))))
+        else if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1])))) {
+          if (op == Op::SExt)
+            hasSExt = true;
           cands.push(i);
+        }
       }
   while (wl.n) {
     Inst* i = wl.p[--wl.n];
@@ -3202,7 +3205,7 @@ void Opt::narrow() {
       }
     }
   }
-  if (sEpoch != irEpoch)
+  if ((hasAbs || hasSExt) && sEpoch != irEpoch)
     signWidths();
   if (wEpoch != irEpoch)
     knownWidths();
