@@ -70,6 +70,10 @@ real and monotonic time. It requires krnl support for `kSqeFlagWaitReply`,
 exclusive creation, creation modes, no-follow stat and packed `kSpawnArgv`
 arguments. Child processes inherit the kernel environment.
 
+`xargs` splits command lines at krnl's byte and argument limits. On krnl,
+`install` rejects ownership and timestamp options before copying because
+the filesystem services cannot apply them.
+
 ## Building and Testing
 
 Requires only a C++17 compiler (`g++` or `clang++`) and `make`:
