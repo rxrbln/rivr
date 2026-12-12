@@ -775,7 +775,7 @@ inline bool isPure(Op o) {
   default: return true;
   }
 }
-inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol; }
+inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol && !((i->op == Op::Clz || i->op == Op::Ctz) && i->sign); }
 const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
