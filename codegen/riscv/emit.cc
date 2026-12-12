@@ -208,6 +208,10 @@ const OpInfo info[] = {
     {"vmacc.vx", F_V, 0x57, 6, 0x2D},
     {"vnmsac.vv", F_V, 0x57, 2, 0x2F},
     {"vnmsac.vx", F_V, 0x57, 6, 0x2F},
+    {"vwaddu.vv", F_V, 0x57, 2, 0x30},
+    {"vwadd.vv", F_V, 0x57, 2, 0x31},
+    {"vwsubu.vv", F_V, 0x57, 2, 0x32},
+    {"vwsub.vv", F_V, 0x57, 2, 0x33},
     {"vwmulu.vv", F_V, 0x57, 2, 0x38},
     {"vwmulu.vx", F_V, 0x57, 6, 0x38},
     {"vwmul.vv", F_V, 0x57, 2, 0x3B},
@@ -244,6 +248,7 @@ const OpInfo info[] = {
     {"vfwcvt.f.f.v", F_VM, 0x57, 1, 0x12, 12},
     {"vfncvt.f.f.w", F_VM, 0x57, 1, 0x12, 20},
     {"vnsrl.wi", F_V, 0x57, 3, 0x2C},
+    {"vnclipu.wi", F_V, 0x57, 3, 0x2E},
     {"vmslt.vv", F_V, 0x57, 0, 0x1B},
     {"vmslt.vx", F_V, 0x57, 4, 0x1B},
     {"vmsle.vv", F_V, 0x57, 0, 0x1D},
@@ -806,47 +811,16 @@ void RISCV::afterAlloc(MFunc& f) {
     return;
 
   bool xth = ext & EXT_XTHEADVECTOR;
-  auto readsVtype = [xth](u16 op) { return op >= VLE8 && op <= VSSE64 && (op != VMV1R_V || xth) && op != CSRR_VL; };
+  // RVV 1.0 unit-stride and strided loads/stores encode EEW and depend only on
+  // LMUL/SEW, which vsetvli zero, zero preserves; XTheadVector reads vtype.vsew
+  auto readsVtype = [xth](u16 op) {
+    if (op < VLE8 || op > VSSE64 || op == CSRR_VL)
+      return false;
+    if (!xth && (op == VMV1R_V || (op >= VLE8 && op <= VSE64) || (op >= VLSE8 && op <= VSSE64)))
+      return false;
+    return true;
+  };
   auto killsVtype = [](u16 op) { return op == VSETVLI || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == ECALL; };
-
-  // forward per-block: drop vsetvli when vtype (and vl = VLMAX) already match
-  for (MBlock& b : f.blocks) {
-    bool known = false, vlmax = false;
-    i64 cur = 0;
-    u32 k = 0;
-    for (u32 j = 0; j < b.insts.n; j++) {
-      MInst& m = b.insts[j];
-      if (m.flags & MF_DBG) {
-        b.insts[k++] = m;
-        continue;
-      }
-      if (m.op == VSETVLI) {
-        if (m.r[0] == ZERO && m.r[1] == ZERO) {
-          if (known && cur == m.imm)
-            continue;
-          known = true;
-          cur = m.imm;
-          vlmax = false;
-        } else if (m.r[0] == T1 && m.r[1] == ZERO) {
-          if (known && cur == m.imm && vlmax)
-            continue;
-          known = true;
-          cur = m.imm;
-          vlmax = true;
-        } else {
-          known = true;
-          cur = m.imm;
-          vlmax = m.r[1] == ZERO;
-        }
-      } else if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL) {
-        known = vlmax = false;
-      } else if (m.op >= VLE8FF && m.op <= VLE64FF) {
-        vlmax = false;
-      }
-      b.insts[k++] = m;
-    }
-    b.insts.resize(k);
-  }
 
   // backward cross-block: drop vsetvli zero, zero, vtype when vtype is dead
   u32 nb = f.blocks.n;
@@ -910,6 +884,45 @@ void RISCV::afterAlloc(MFunc& f) {
       if (!drop[j])
         is[k++] = is[j];
     is.resize(k);
+  }
+
+  // forward per-block: drop vsetvli when vtype (and vl = VLMAX) already match
+  for (MBlock& b : f.blocks) {
+    bool known = false, vlmax = false;
+    i64 cur = 0;
+    u32 k = 0;
+    for (u32 j = 0; j < b.insts.n; j++) {
+      MInst& m = b.insts[j];
+      if (m.flags & MF_DBG) {
+        b.insts[k++] = m;
+        continue;
+      }
+      if (m.op == VSETVLI) {
+        if (m.r[0] == ZERO && m.r[1] == ZERO) {
+          if (known && cur == m.imm)
+            continue;
+          known = true;
+          cur = m.imm;
+          vlmax = false;
+        } else if (m.r[0] == T1 && m.r[1] == ZERO) {
+          if (known && cur == m.imm && vlmax)
+            continue;
+          known = true;
+          cur = m.imm;
+          vlmax = true;
+        } else {
+          known = true;
+          cur = m.imm;
+          vlmax = m.r[1] == ZERO;
+        }
+      } else if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL) {
+        known = vlmax = false;
+      } else if (m.op >= VLE8FF && m.op <= VLE64FF) {
+        vlmax = false;
+      }
+      b.insts[k++] = m;
+    }
+    b.insts.resize(k);
   }
 }
 

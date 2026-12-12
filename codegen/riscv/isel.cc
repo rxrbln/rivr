@@ -180,6 +180,7 @@ struct Sel : ISel {
       vmacMul.resize(f.nextId);
       vmulFused.resize(f.nextId);
       vwidenMul.resize(f.nextId);
+      vwidenAdd.resize(f.nextId);
       vloadNarrow.resize(f.nextId);
       auto narrowLoad = [](Inst* x, u32 halfBytes) {
         return x->op == ::Op::VLoad && !isVecFloat(x->ty) && x->imm < 2 && x->size == halfBytes &&
@@ -257,11 +258,51 @@ struct Sel : ISel {
           }
         }
       }
+      // RVV 1.0 widening add/sub when both operands are narrow loads whose real
+      // users are all widening adds/subs in the same block
+      if (!xthead()) {
+        Vec<Inst*> cands;
+        for (Block* b : f.blocks) {
+          for (Inst* i : b->insts) {
+            if (i->dead || (i->op != ::Op::Add && i->op != ::Op::Sub) || vmacMul[i->id] ||
+                !isVecTy(i->ty) || isVecFloat(i->ty) || laneBytes(i->ty) < 2)
+              continue;
+            u32 hb = laneBytes(i->ty) / 2;
+            Inst *la = i->args[0], *lb = i->args[1];
+            if (narrowLoad(la, hb) && narrowLoad(lb, hb) && la->bb == b && lb->bb == b && la->sign == lb->sign &&
+                !vloadNarrow[la->id] && !vloadNarrow[lb->id]) {
+              vwidenAdd[i->id] = la->sign ? 2 : 1;
+              cands.push(i);
+            }
+          }
+        }
+        auto allWiden = [&](Inst* ld) {
+          for (Inst* u : ld->users)
+            if (u->op != ::Op::DbgValue && (!vwidenAdd[u->id] || u->bb != ld->bb))
+              return false;
+          return true;
+        };
+        for (bool ch = true; ch;) {
+          ch = false;
+          for (Inst* i : cands) {
+            if (vwidenAdd[i->id] && (!allWiden(i->args[0]) || !allWiden(i->args[1]))) {
+              vwidenAdd[i->id] = 0;
+              ch = true;
+            }
+          }
+        }
+        for (Inst* i : cands) {
+          if (vwidenAdd[i->id]) {
+            vloadNarrow[i->args[0]->id] = 1;
+            vloadNarrow[i->args[1]->id] = 1;
+          }
+        }
+      }
     }
   }
 
   Vec<Inst*> vmacMul;
-  Vec<u8> vmulFused, vwidenMul, vloadNarrow;
+  Vec<u8> vmulFused, vwidenMul, vwidenAdd, vloadNarrow;
 
   u32 exts;  // Ext bits
   u32 fmaNegs(u8 ty) override { return 3; }
@@ -1040,14 +1081,38 @@ struct Sel : ISel {
         put(mI((u16)((f->sign ? VSEXT_VF2 : VZEXT_VF2) + L - s - 1), v(f), t, 0));
     }
   }
-  // single-user vector ShrL by 1..31 feeding a narrowing VStore -> vnsrl.wi shift
+  // single-user vector ShrL (or ShrA whose low stored bits are below sign bits)
+  // by 1..31 feeding a narrowing VStore -> vnsrl.wi shift
   bool fusedNarrowShr(Inst* x) const {
-    if (xthead() || x->op != ::Op::ShrL || !isVecTy(x->ty) || isVecFloat(x->ty) ||
+    if (xthead() || (x->op != ::Op::ShrL && x->op != ::Op::ShrA) || !isVecTy(x->ty) || isVecFloat(x->ty) ||
         !isC(x->args[1]) || x->args[1]->imm < 1 || x->args[1]->imm > 31 ||
         x->args[1]->imm >= (i64)(8 * laneBytes(x->ty)) || realUsers(x) != 1)
       return false;
     Inst* u = realUser(x);
-    return u && u->op == ::Op::VStore && u->bb == x->bb && u->size < laneBytes(x->ty);
+    if (!u || u->op != ::Op::VStore || u->bb != x->bb || u->size >= laneBytes(x->ty))
+      return false;
+    return x->op == ::Op::ShrL || x->args[1]->imm + (i64)(8 * u->size) <= (i64)(8 * laneBytes(x->ty));
+  }
+  // single-user vector UMin(x, splat(max)) feeding a narrowing VStore -> vnclipu.wi
+  bool fusedNarrowClip(Inst* x, Inst*& src) const {
+    if (xthead() || x->op != ::Op::UMin || !isVecTy(x->ty) || isVecFloat(x->ty) || realUsers(x) != 1)
+      return false;
+    Inst* u = realUser(x);
+    if (!u || u->op != ::Op::VStore || u->imm >= 2 || u->bb != x->bb || u->size >= laneBytes(x->ty))
+      return false;
+    u32 lb = laneBytes(x->ty);
+    u64 lim = (1ull << (8u * u->size)) - 1;
+    u64 lmask = lb == 8 ? ~0ull : (1ull << (8u * lb)) - 1;
+    auto isLim = [&](Inst* y) { return splat(y) && isC(y->args[0]) && ((u64)y->args[0]->imm & lmask) == lim; };
+    if (isLim(x->args[1])) {
+      src = x->args[0];
+      return true;
+    }
+    if (isLim(x->args[0])) {
+      src = x->args[1];
+      return true;
+    }
+    return false;
   }
   void segStore(Inst* i) {
     u32 n = (u32)i->imm, L = lg(laneBytes(i->args[1]->ty)), s = lg(i->size), stride = 0;
@@ -1167,8 +1232,18 @@ struct Sel : ISel {
       }
       return;
     }
-    // a not tested by VAll or compared again by VAll and VFirst, or a shift fused into narrowing VStore
-    if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || vxForm(i) || vecForm(i))
+    if ((i->op == ::Op::Add || i->op == ::Op::Sub) && vwidenAdd.n && vwidenAdd[i->id]) {
+      bool sgn = vwidenAdd[i->id] == 2, sub = i->op == ::Op::Sub;
+      u32 L = lg(laneBytes(i->ty)), ra = reg(a), rb = reg(b);
+      put(mI(VSETVLI, ZERO, ZERO, vtype(L - 1, (i32)lmul - 1)));
+      put(mR(sub ? (sgn ? VWSUB_VV : VWSUBU_VV) : (sgn ? VWADD_VV : VWADDU_VV), v(i), ra, rb));
+      put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
+      return;
+    }
+    // a not tested by VAll or compared again by VAll and VFirst, or a shift/clip fused into narrowing VStore
+    Inst* clipDummy = nullptr;
+    if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || fusedNarrowClip(i, clipDummy) ||
+        vxForm(i) || vecForm(i))
       return;
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
                                                                                                                : i->ty;
@@ -1379,18 +1454,24 @@ struct Sel : ISel {
         break;
       }
       i64 sh = 0;
+      bool clip = false;
+      Inst* clipSrc = nullptr;
       if (fusedNarrowShr(b)) {
         sh = b->args[1]->imm;
         b = b->args[0];
+      } else if (fusedNarrowClip(b, clipSrc)) {
+        clip = true;
+        b = clipSrc;
       }
       u32 ra = reg(a), rv = reg(b), L = lg(laneBytes(b->ty)), s = lg(i->size);
       // narrower elements: RVV 0.7.1 truncates in the store; 1.0 narrows by
-      // vnsrl.wi under half the SEW and LMUL (vsetvli x0, x0 keeps vl)
+      // vnsrl.wi (or vnclipu.wi for unsigned saturation) under half the SEW
+      // and LMUL (vsetvli x0, x0 keeps vl)
       if (!xthead()) {
         for (u32 w = L; w > s; w--) {
           put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
           u32 t = newV(RC_VEC);
-          put(isVecFloat(b->ty) ? mI(VFNCVT_F_F, t, rv, 0) : mI(VNSRL_WI, t, rv, w == L ? sh : 0));
+          put(isVecFloat(b->ty) ? mI(VFNCVT_F_F, t, rv, 0) : mI(clip ? VNCLIPU_WI : VNSRL_WI, t, rv, w == L ? sh : 0));
           rv = t;
         }
       }

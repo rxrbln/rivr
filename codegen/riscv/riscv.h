@@ -236,6 +236,10 @@ enum Op : u16 {
   VMACC_VX,    // d, d, rs1, vs2: d += rs1 * vs2
   VNMSAC_VV,   // d, d, vs1, vs2: d -= vs1 * vs2
   VNMSAC_VX,   // d, d, rs1, vs2: d -= rs1 * vs2
+  VWADDU_VV,   // d, vs2, vs1: widening unsigned add (early def)
+  VWADD_VV,    // d, vs2, vs1: widening signed add (early def)
+  VWSUBU_VV,   // d, vs2, vs1: widening unsigned sub (early def)
+  VWSUB_VV,    // d, vs2, vs1: widening signed sub (early def)
   VWMULU_VV,   // d, vs2, vs1: widening unsigned mul (early def)
   VWMULU_VX,   // d, vs2, rs1: widening unsigned mul (early def)
   VWMUL_VV,    // d, vs2, vs1: widening signed mul (early def)
@@ -276,6 +280,7 @@ enum Op : u16 {
   VFWCVT_F_F,
   VFNCVT_F_F,  // Zvfhmin: d, s under the narrower SEW
   VNSRL_WI,
+  VNCLIPU_WI,
   VMSLT_VV,  // v0 = lanes vs2 < vs1 (signed)
   VMSLT_VX,
   VMSLE_VV,
@@ -496,7 +501,7 @@ struct RISCV : Target {
   }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override {
-    return (m.op >= VZEXT_VF2 && m.op <= VNSRL_WI) || (m.op >= VWMULU_VV && m.op <= VWMUL_VX);
+    return (m.op >= VZEXT_VF2 && m.op <= VNCLIPU_WI) || (m.op >= VWADDU_VV && m.op <= VWMUL_VX);
   }
   bool remat(const MInst& m) override {
     return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || ((m.op == LUI || m.op == P_LA) && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO) || m.op == FLI);

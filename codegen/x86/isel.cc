@@ -2351,16 +2351,33 @@ struct Sel : ISel {
   // from their low bits and packed with signed saturation (exact then),
   // both halves of AVX2's 256 bits, stored as 2 to 16 bytes
   void truncStore(Inst* i, Inst* a, Inst* b, bool part) {
-    u32 L0 = lane, L = lane, s = lgBytes(i->size), x = reg(b);
+    u32 L0 = lane, L = lane, s = lgBytes(i->size);
     if (evex()) {
-      MInst m = mSt(VPMOVT, 0, x, 0);
+      u8 base = 0x30;
+      Inst* src = b;
+      if (b->op == ::Op::UMin && b->bb == i->bb && realUsers(b) == 1) {
+        u64 lim = (1ull << (8u << s)) - 1;
+        u64 lmask = L == 3 ? ~0ull : (1ull << (8u << L)) - 1;
+        auto isLim = [&](Inst* y) {
+          return y->op == ::Op::VSplat && isC(y->args[0]) && ((u64)y->args[0]->imm & lmask) == lim;
+        };
+        if (isLim(b->args[1])) {
+          src = b->args[0];
+          base = 0x10;
+        } else if (isLim(b->args[0])) {
+          src = b->args[1];
+          base = 0x10;
+        }
+      }
+      MInst m = mSt(VPMOVT, 0, reg(src), 0);
       m.aux = X_EVEX | (part ? (u32)X_MASK : 0u);
-      m.msize = (u8)(0x30 + (s == 0 ? L - 1 : s == 1 ? L + 1
+      m.msize = (u8)(base + (s == 0 ? L - 1 : s == 1 ? L + 1
                                                      : 5));
       addrMode(a, m, 0, 16);
       put(m);
       return;
     }
+    u32 x = reg(b);
     u32 lo = x, hi = 0;
     if (avx()) {
       hi = newV(RC_VEC);

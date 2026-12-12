@@ -2105,14 +2105,20 @@ struct Vectorizer : VecBase {
             return false;
           continue;
         }
-        // one check per pair of distinct arrays, a group's members as one
+        // one check per pair of distinct arrays, a group's members as one;
+        // same-base unit-stride stencil accesses coalesce into [pLo, pHi]
         auto once = [&](u32 a, u32 b) {
           if (grp[a] != ~0u || grp[b] != ~0u)
             return grp[a] == grp[b];
           return same(mem[a], mem[b]) && mem[a].disp == mem[b].disp && mem[a].sz == mem[b].sz;
         };
+        auto sameStencil = [&](u32 a, u32 b) {
+          return grp[a] == ~0u && grp[b] == ~0u && mem[a].st == 1 && mem[b].st == 1 &&
+                 same(mem[a], mem[b]) && mem[a].sz == mem[b].sz;
+        };
         for (u32 e = 0; e < o && !seen; e++)
-          seen = e != s && once(e, o) && (mem[e].op->op == Op::Store) == st && cls(e) == cls(o);
+          seen = e != s && (mem[e].op->op == Op::Store) == st && cls(e) == cls(o) &&
+                 (once(e, o) || ((!st || e > s) && sameStencil(e, o)));
         for (u32 e = 0; e < s && !seen; e++)
           seen = mem[e].op->op == Op::Store && once(e, s);
         if (seen)
@@ -2166,17 +2172,34 @@ struct Vectorizer : VecBase {
           continue;
         }
         Inst* cnt = make(G, Op::Sub, IT_W, use(n, G), use(i0, G));
-        if (q.sz != p.sz || q.st > 1 || p.st > 1 || cls(o) == 2) {
+        i64 pLo = p.disp, pHi = p.disp;
+        if (grp[o] == ~0u && p.st == 1) {
+          for (u32 e = o + 1; e < mem.n; e++)
+            if (e != s && (mem[e].op->op == Op::Store) == st && cls(e) == cls(o) && sameStencil(e, o)) {
+              if (mem[e].disp < pLo)
+                pLo = mem[e].disp;
+              if (mem[e].disp > pHi)
+                pHi = mem[e].disp;
+            }
+        }
+        i64 pExtra = pHi - pLo;
+        if (q.sz != p.sz || q.st > 1 || p.st > 1 || cls(o) == 2 || (pExtra && (st || cls(o)))) {
           // elements of other sizes or strides (groups from their start), an
           // order of the path: the bytes from i0 on do not overlap, qa < pa +
           // ep and pa < qa + eq, as qa - pa + eq - 1 <u eq + ep - 1
+          if (st || cls(o))
+            noAliasPair = false;
           Mem gq = q, gp = p;
           if (grp[s] != ~0u)
             gq.disp = groups[grp[s]].start;
           if (grp[o] != ~0u)
             gp.disp = groups[grp[o]].start;
+          else
+            gp.disp = pLo;
           Inst *qa = addr(G, gq, use(i0, G)), *pa = addr(G, gp, use(i0, G));
           Inst *eq = extent(G, cnt, q), *ep = extent(G, cnt, p);
+          if (pExtra)
+            ep = make(G, Op::Add, IT_W, ep, k(G, pExtra));
           Inst* d = make(G, Op::Add, IT_W, make(G, Op::Sub, IT_W, qa, pa), make(G, Op::Sub, IT_W, eq, k(G, 1)));
           unsafe.push(make(G, Op::LtU, IT_W, d, make(G, Op::Sub, IT_W, make(G, Op::Add, IT_W, eq, ep), k(G, 1))));
           continue;
@@ -2188,10 +2211,13 @@ struct Vectorizer : VecBase {
         Inst*& span = spans[lg(q.sz)];
         if (!span)
           span = make(G, Op::Sub, IT_W, scaled(G, cnt, q.sz), k(G, 1));
-        Inst *qa = addr(G, q, nullptr), *pa = addr(G, p, nullptr);
+        Mem gp = p;
+        gp.disp = pLo;
+        Inst* sp = pExtra ? make(G, Op::Add, IT_W, span, k(G, pExtra)) : span;
+        Inst *qa = addr(G, q, nullptr), *pa = addr(G, gp, nullptr);
         for (u32 dir = 0; dir < (st || cls(o) ? 2u : 1u); dir++) {
           Inst* d = dir ? make(G, Op::Sub, IT_W, pa, qa) : make(G, Op::Sub, IT_W, qa, pa);
-          unsafe.push(make(G, Op::LtU, IT_W, make(G, Op::Sub, IT_W, d, k(G, 1)), span));
+          unsafe.push(make(G, Op::LtU, IT_W, make(G, Op::Sub, IT_W, d, k(G, 1)), sp));
         }
       }
     }

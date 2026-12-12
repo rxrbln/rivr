@@ -2974,9 +2974,30 @@ void Opt::dominatingConditions() {
       bool div = (i->op == Op::DivS || i->op == Op::RemS) && isC(i->args[1]) &&
                  (i->imm == 32 ? (i32)i->args[1]->imm > 0 : i->args[1]->imm > 0);
       bool ucmp = (i->op == Op::LtU || i->op == Op::LeU) && i->args.n == 2 && i->args[0]->ty == IT_W;
+      bool cz = (i->op == Op::Clz || i->op == Op::Ctz) && !i->sign && i->ty == IT_W;
       bool br = (i->op == Op::CondBr && i->tgt[0] != i->tgt[1]) || i->op == Op::Select;
-      if (!div && !ucmp && (!br || isC(i->args[0])))
+      if (!div && !ucmp && !cz && (!br || isC(i->args[0])))
         continue;
+      if (cz) {
+        Inst* a = i->args[0];
+        u64 mask = i->imm >= 64 ? ~0ull : (1ull << i->imm) - 1;
+        bool nz = a->op == Op::Or && a->args.n == 2 &&
+                  ((isC(a->args[0]) && ((u64)a->args[0]->imm & mask)) ||
+                   (isC(a->args[1]) && ((u64)a->args[1]->imm & mask)));
+        if (!nz && nf && (i->imm == 32 || (u32)i->imm == M.wordBits)) {
+          Inst zero{};
+          zero.op = Op::Const;
+          zero.ty = IT_W;
+          i64 v = 0;
+          u32 w = i->imm == 32 ? 32u : 0u;
+          nz = decides(fp, nf, Op::Ne, a, &zero, w, v, true) && v;
+        }
+        if (nz) {
+          i->sign = true;
+          changed = true;
+        }
+        continue;
+      }
       if (ucmp) {
         Inst* sum;
         i64 k, v = 0;
