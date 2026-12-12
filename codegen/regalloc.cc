@@ -910,8 +910,12 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
     spill[x] = (i32)f.slots.n - 1;
   };
-  Vec<u32> active, inactive, inactHit, liveCur;
+  Vec<u32> active, inactive, inactHit, liveCur, liveEnd;
   liveCur.resize(nv);
+  liveEnd.resize(nv);
+  for (u32 x = 0; x < nv; x++)
+    if (live[x].r.n)
+      liveEnd[x] = live[x].end();
   u32 freeUntil[NPHYS], lastUse[NPHYS], fixedCur[NPHYS], fixedNoCallCur[NPHYS], callsCur;
   double cost[NPHYS];
   for (bool again = true; again;) {
@@ -943,11 +947,12 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     };
     for (u32 x : order) {
       const Ranges& ix = live[x];
-      u32 pos = ix.start(), end = ix.end();
+      u32 pos = ix.start(), end = liveEnd[x];
       for (u32 k = 0; k < active.n;) {
         u32 y = active[k];
-        if (live[y].end() < pos) {
-          leave(y, pos);
+        if (liveEnd[y] < pos) {
+          if (assign[y] >= 0 && liveEnd[y] > lastUse[assign[y]])
+            lastUse[assign[y]] = liveEnd[y];
           active[k] = active.back();
           active.pop();
         } else if (!live[y].coversFrom(pos, liveCur[y])) {
@@ -960,8 +965,9 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       }
       for (u32 k = 0; k < inactive.n;) {
         u32 y = inactive[k];
-        if (live[y].end() < pos) {
-          leave(y, pos);
+        if (liveEnd[y] < pos) {
+          if (assign[y] >= 0 && liveEnd[y] > lastUse[assign[y]])
+            lastUse[assign[y]] = liveEnd[y];
           inactive[k] = inactive.back();
           inactive.pop();
         } else if (live[y].coversFrom(pos, liveCur[y])) {

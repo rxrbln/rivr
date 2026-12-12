@@ -990,7 +990,7 @@ void reversePostorder(IRFunc* f, Vec<Block*>& rpo) {
 
 // Georgiadis, Tarjan, Werneck: "Finding Dominators in Practice" (ACM JEA, 2006)
 // Semi-NCA with a packed 16-byte node table and fused RPO DFS when stale.
-void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom) {
+void ensureDominators(IRFunc* f) {
   u32 nb = f->blocks.n;
   Block** bp = f->blocks.p;
   for (u32 k = 0; k < nb; k++)
@@ -1139,11 +1139,17 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
     f->domEpoch = f->cfgEpoch;
     f->domBlocks = nb;
   }
-  const Vec<Block*>& cached = rpoFresh ? f->rpo : irRPO(f);
-  u32 rpoN = cached.n;
+  if (!rpoFresh)
+    irRPO(f);
+}
+
+void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom) {
+  ensureDominators(f);
+  u32 nb = f->blocks.n;
+  u32 rpoN = f->rpo.n;
   rpo.resize(rpoN);
   if (rpoN)
-    memcpy(rpo.p, cached.p, (size_t)rpoN * sizeof(Block*));
+    memcpy(rpo.p, f->rpo.p, (size_t)rpoN * sizeof(Block*));
   order.resize(nb);
   idom.resize(nb);
   if (nb) {
@@ -1342,11 +1348,11 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
           break;
         }
   if (hdr) {
-    static Vec<Block*> rpo, doms, q;
-    static Vec<i32> order, idom;
+    static Vec<Block*> doms, q;
     doms.clear();
     q.clear();
-    dominatorTree(f, rpo, order, idom);
+    ensureDominators(f);
+    const Vec<i32>& idom = f->domIdom;
     static Vec<u32> dom;
     dom.resize(f->blocks.n);
     dom.fill(0);
@@ -1428,9 +1434,9 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
   };
   if (!f->blocks.n)
     fail("function has no blocks");
-  Vec<Block*> rpo;
-  Vec<i32> order, idom;
-  dominatorTree(f, rpo, order, idom);
+  ensureDominators(f);
+  const Vec<Block*>& rpo = f->rpo;
+  const Vec<i32>&order = f->domOrder, &idom = f->domIdom;
   Vec<u32> pos;
   Vec<u8> inFunc;
   pos.resize(f->nextId);

@@ -2453,8 +2453,18 @@ void Opt::collapsePhiBlocks() {
 void Opt::dominators() {
   if (domEpoch == f->cfgEpoch && rpo.n && idom.n == f->blocks.n && firstKid.n == f->blocks.n)
     return;
-  dominatorTree(f, rpo, order, idom);
+  ensureDominators(f);
   u32 nb = f->blocks.n;
+  u32 rpoN = f->rpo.n;
+  rpo.resize(rpoN);
+  if (rpoN)
+    memcpy(rpo.p, f->rpo.p, (size_t)rpoN * sizeof(Block*));
+  order.resize(nb);
+  idom.resize(nb);
+  if (nb) {
+    memcpy(order.p, f->domOrder.p, (size_t)nb * sizeof(i32));
+    memcpy(idom.p, f->domIdom.p, (size_t)nb * sizeof(i32));
+  }
   firstKid.resize(nb);
   firstKid.fill(-1);
   nextSib.resize(nb);
@@ -4399,43 +4409,55 @@ void Opt::layout() {
   lmark.resize(nb);
   lmark.fill(0);
   u32 lgen = 0;
-  Vec<Block*> work;
+  Vec<Block*> loopHeads, latches, work;
+  Vec<i32> latchHead, latchNext;
   for (Block* b : rpo)
     for (Block* h : b->succs) {
       if (!dominates(h, b))
         continue;
-      if (!++lgen) {
-        lmark.fill(0);
-        lgen = 1;
-      }
       i32 l = loopOfHead[h->id];
       if (l < 0) {
         l = (i32)loopBlocks.n;
         loopOfHead[h->id] = l;
         loopBlocks.add();
-        loopBlocks[(u32)l].push(h->id);
-        lmark[h->id] = lgen;
-      } else {
-        for (u32 x : loopBlocks[(u32)l])
-          lmark[x] = lgen;
+        loopHeads.push(h);
+        latchHead.push(-1);
       }
-      Vec<u32>& blks = loopBlocks[(u32)l];
+      if (b != h) {
+        latchNext.push(latchHead[(u32)l]);
+        latchHead[(u32)l] = (i32)latches.n;
+        latches.push(b);
+      }
+    }
+  for (u32 l = 0; l < loopBlocks.n; l++) {
+    if (!++lgen) {
+      lmark.fill(0);
+      lgen = 1;
+    }
+    Vec<u32>& blks = loopBlocks[l];
+    Block* h = loopHeads[l];
+    lmark[h->id] = lgen;
+    blks.push(h->id);
+    work.clear();
+    for (i32 li = latchHead[l]; li >= 0; li = latchNext[(u32)li]) {
+      Block* b = latches[(u32)li];
       if (lmark[b->id] != lgen) {
         lmark[b->id] = lgen;
         blks.push(b->id);
         work.push(b);
       }
-      while (work.n) {
-        Block* x = work.back();
-        work.pop();
-        for (Block* p : x->preds)
-          if (order[p->id] >= 0 && lmark[p->id] != lgen) {
-            lmark[p->id] = lgen;
-            blks.push(p->id);
-            work.push(p);
-          }
-      }
     }
+    while (work.n) {
+      Block* x = work.back();
+      work.pop();
+      for (Block* p : x->preds)
+        if (order[p->id] >= 0 && lmark[p->id] != lgen) {
+          lmark[p->id] = lgen;
+          blks.push(p->id);
+          work.push(p);
+        }
+    }
+  }
   loopParent.resize(loopBlocks.n);
   if (loopBlocks.n)
     loopParent.fill(-1);
@@ -5495,13 +5517,60 @@ void Opt::run() {
   irCleanup(f);
 }
 
+static Opt& getOpt(IRModule& m, IRFunc* f) {
+  static Opt* pool = nullptr;
+  if (!pool || &pool->M != &m) {
+    delete pool;
+    pool = new Opt(m, f);
+    return *pool;
+  }
+  Opt& o = *pool;
+  o.f = f;
+  o.changed = false;
+  o.expanded = false;
+  o.stale = false;
+  o.wEpoch = 0;
+  o.sEpoch = 0;
+  o.zeroEpoch = 0;
+  o.narrowEpoch = 0;
+  o.narrowCfgEpoch = 0;
+  o.sroaEpoch = 0;
+  o.wKeep = false;
+  if (o.stamp > 0x7fffffffu) {
+    o.fedAt.fill(0);
+    o.seenAt.fill(0);
+    o.stamp = 0;
+  }
+  if (o.tree > 0x7fffffffu) {
+    o.treeAt.fill(0);
+    o.tree = 0;
+  }
+  o.domEpoch = 0;
+  o.threadBudget = 0;
+  o.extPath.clear();
+  o.knownMem.clear();
+  o.evalP = nullptr;
+  o.evalLoop = nullptr;
+  o.mainCalled = -1;
+  o.globalEscGen = 0;
+  o.slotReachW = 0;
+  o.escEpoch = 0;
+  o.escCfgEpoch = 0;
+  o.aoEpoch = 0;
+  o.memOpsEpoch = 0;
+  o.loadsEpoch = 0;
+  o.loadsCfgEpoch = 0;
+  o.loadsStable = false;
+  return o;
+}
+
 // after the generic expansion (-O1): its shifts, masks and constants
 // simplified, shared and narrowed like the optimizer's own code; the
 // address induction variables by the target's address modes
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   if (!level)
     return;
-  Opt o(m, f);
+  Opt& o = getOpt(m, f);
   o.expanded = true;
   o.tidy();
   irCleanup(f);
@@ -5548,7 +5617,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
 void optimize(IRModule& m, IRFunc* f, u32 level) {
   if (!level)
     return;
-  Opt o(m, f);
+  Opt& o = getOpt(m, f);
   o.run();
 }
 

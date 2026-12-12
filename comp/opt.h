@@ -331,8 +331,9 @@ struct Opt {
     Vec<Inst*> end, phi;  // by block id: value at the end, phi at the entry
     Vec<u32> endGen, phiGen, defGen;
     Vec<Inst*> us;
+    Vec<u32> seen;
     Vec<Block*> chain;
-    u32 gen = 0;
+    u32 gen = 0, seenGen = 0;
     bool numbered = false;
     Inst* none = nullptr;  // the value before any definition, if there is one
     Inst* dead = nullptr;  // the value in blocks left unreachable, if any
@@ -445,9 +446,17 @@ struct Opt {
     // the uses of v outside the defining blocks and the blocks in skip
     void rewrite(Inst* v, const Vec<u8>* skip = nullptr) {
       us.clear();
+      if (seen.n < o.f->nextId)
+        seen.resize(o.f->nextId);
+      if (!++seenGen) {
+        seen.fill(0);
+        seenGen = 1;
+      }
       for (Inst* u : v->users)
-        if (!skip || u->bb->id >= skip->n || !(*skip)[u->bb->id])
+        if ((!skip || u->bb->id >= skip->n || !(*skip)[u->bb->id]) && seen[u->id] != seenGen) {
+          seen[u->id] = seenGen;
           us.push(u);
+        }
       for (Inst* u : us) {
         if (u->dead || u->op == Op::Phi)
           continue;
@@ -701,6 +710,14 @@ struct Opt {
       d.stateGone = false;
       d.self = false;
     };
+    Vec<Block*> switches;
+    for (Block* X : f->blocks) {
+      Inst* t = X->term();
+      if (t && t->op == Op::Switch && t->args[0]->op == Op::Phi)
+        switches.push(X);
+    }
+    if (!switches.n)
+      return false;
     for (bool again = true; again && grown < budget;) {
       again = false;
       for (u32 k = 0; k < f->blocks.n; k++)
@@ -713,8 +730,8 @@ struct Opt {
         d.val.resize(f->nextId);
       if (d.known.n < f->nextId)
         d.known.resize(f->nextId);
-      for (u32 bi = 0; bi < f->blocks.n && !again; bi++) {
-        Block* X = f->blocks[bi];
+      for (u32 si = 0; si < switches.n && !again; si++) {
+        Block* X = switches[si];
         Inst* t = X->term();
         if (!t || t->op != Op::Switch || t->args[0]->op != Op::Phi)
           continue;
@@ -730,21 +747,7 @@ struct Opt {
               if (!seen)
                 web.push(a);
             }
-        // backward BFS from X to prune self-loops that cannot reach X
-        if (!++d.reachGen) {
-          d.canReachX.fill(0);
-          d.reachGen = 1;
-        }
-        Vec<Block*>& bfs = scrBlocks;
-        bfs.clear();
-        d.canReachX[X->id] = d.reachGen;
-        bfs.push(X);
-        for (u32 q = 0; q < bfs.n; q++)
-          for (Block* p : bfs[q]->preds)
-            if (d.canReachX[p->id] != d.reachGen) {
-              d.canReachX[p->id] = d.reachGen;
-              bfs.push(p);
-            }
+        bool haveReach = false;
         // a case edge whose path keeps the state: the case's own loop
         for (u32 k = 1; k < t->args.n && !again; k++) {
           Block* T = X->succs[k];
@@ -753,6 +756,24 @@ struct Opt {
             edges += x == T;
           if (edges != 1 || T == X || dfaMade[T->id])
             continue;
+          if (!haveReach) {
+            // backward BFS from X to prune self-loops that cannot reach X
+            if (!++d.reachGen) {
+              d.canReachX.fill(0);
+              d.reachGen = 1;
+            }
+            Vec<Block*>& bfs = scrBlocks;
+            bfs.clear();
+            d.canReachX[X->id] = d.reachGen;
+            bfs.push(X);
+            for (u32 q = 0; q < bfs.n; q++)
+              for (Block* p : bfs[q]->preds)
+                if (d.canReachX[p->id] != d.reachGen) {
+                  d.canReachX[p->id] = d.reachGen;
+                  bfs.push(p);
+                }
+            haveReach = true;
+          }
           d.state = t->args[0];
           d.stateV = t->args[k]->imm;
           d.self = true;

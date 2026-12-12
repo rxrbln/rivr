@@ -1288,8 +1288,15 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         continue;
       dirty[b->id] = 0;
       meet(b, false);
-      if (u32 cnt = memCnt[b->id])
+      if (u32 cnt = memCnt[b->id]) {
+        bool sameIn = done[b->id] && av.n == in[b->id].n;
+        for (u32 k = 0; sameIn && k < av.n; k++)
+          sameIn = av[k] == in[b->id][k];
+        if (sameIn)
+          continue;
+        copyInstVec(in[b->id], av);
         transferLoads(b, memOps.p + memOff[b->id], cnt, av, false);
+      }
       bool same = done[b->id] && av.n == out[b->id].n;
       for (u32 k = 0; same && k < av.n; k++)
         same = av[k] == out[b->id][k];
@@ -1302,17 +1309,13 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
       }
     }
   }
-  // the entry sets; without convergence the pessimistic ones
-  for (Block* b : rpo) {
-    if (!stable)
+  // without convergence, compute the pessimistic entry and exit sets
+  if (!stable) {
+    for (Block* b : rpo) {
       done[b->id] = 0;
-    u32 cnt = memCnt[b->id];
-    if (!stable || cnt) {
-      meet(b, !stable);
+      meet(b, true);
       copyInstVec(in[b->id], av);
-    }
-    if (!stable) {
-      if (cnt)
+      if (u32 cnt = memCnt[b->id])
         transferLoads(b, memOps.p + memOff[b->id], cnt, av, false);
       copyInstVec(out[b->id], av);
       done[b->id] = 1;
