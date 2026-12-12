@@ -1,11 +1,43 @@
 // rivr - Windows: the library's POSIX-like system calls over the functions
 // of kernel32.dll, which a system call imports by naming it (Windows has no
-// stable system call numbers); file descriptors are handles, 0 to 2 the
-// standard ones; paths and arguments UTF-8
+// stable system call numbers), sockets over ws2_32.dll's; file descriptors
+// are handles, 0 to 2 the standard ones; paths and arguments UTF-8
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import flags;
+// the library's flags: Linux's where this file gives them their meaning,
+// Windows' own for sockets (WinSock2.h)
+pub const i64 O_RDONLY = 0;
+pub const i64 O_WRONLY = 1;
+pub const i64 O_RDWR = 2;
+pub const i64 O_CREAT = 0x40;
+pub const i64 O_EXCL = 0x80;
+pub const i64 O_TRUNC = 0x200;
+pub const i64 O_APPEND = 0x400;
+pub const i64 O_NONBLOCK = 0x800;
+pub const i64 AT_FDCWD = -100;
+pub const i64 AT_SYMLINK_NOFOLLOW = 0x100;
+pub const i64 AT_REMOVEDIR = 0x200;
+
+pub const i64 MAP_SHARED = 0x01;
+pub const i64 MAP_PRIVATE = 0x02;
+pub const i64 MAP_ANONYMOUS = 0x20;
+
+pub const i64 SIGUSR1 = 10;
+pub const i64 SIGUSR2 = 12;
+pub const i64 SIGCHLD = 17;
+pub const i64 SIGWINCH = 28;
+pub const i64 SA_RESTART = 0x10000000;
+pub const i64 SIGSET_SIZE = 8;
+
+pub const i64 SOCK_STREAM = 1;
+pub const i64 SOCK_DGRAM = 2;
+pub const i64 SOL_SOCKET = 0xffff;
+pub const i64 SO_REUSEADDR = 0x4;
+pub const i64 SO_BROADCAST = 0x20;
+
+// the bits of a return address that are not part of it
+pub const usize RA_FLAGS = 0;
 
 pub const i64 NR_EXIT = 1;
 pub const i64 NR_READ = 2;
@@ -31,8 +63,8 @@ pub const i64 NR_GETDENTS64 = 21;
 pub const i64 NR_PIPE2 = 22;
 pub const i64 NR_DUP3 = 23;
 pub const i64 NR_FCNTL = 24;
+pub const i64 NR_PPOLL = 25;
 // not on Windows, or not yet: -ENOSYS
-pub const i64 NR_PPOLL = 103;
 pub const i64 NR_FCHMODAT = 104;
 pub const i64 NR_FCHOWNAT = 105;
 pub const i64 NR_IOCTL = 106;
@@ -43,6 +75,7 @@ pub const i64 NR_STATFS = 110;
 pub const i64 NR_SYMLINKAT = 111;
 pub const i64 NR_TRUNCATE = 112;
 pub const i64 NR_UTIMENSAT = 113;
+// the socket calls
 pub const i64 NR_ACCEPT4 = 114;
 pub const i64 NR_BIND = 115;
 pub const i64 NR_CONNECT = 116;
@@ -53,6 +86,7 @@ pub const i64 NR_SENDTO = 120;
 pub const i64 NR_SETSOCKOPT = 121;
 pub const i64 NR_SHUTDOWN = 122;
 pub const i64 NR_SOCKET = 123;
+// not on Windows
 pub const i64 NR_CLONE = 124;
 pub const i64 NR_EXECVE = 125;
 pub const i64 NR_SETPRIORITY = 126;
@@ -76,6 +110,7 @@ pub const i64 NR_IO_URING_REGISTER = 142;
 const isize ENOENT = 2;
 const isize EIO = 5;
 const isize EBADF = 9;
+const isize EAGAIN = 11;
 const isize ENOMEM = 12;
 const isize EACCES = 13;
 const isize EBUSY = 16;
@@ -90,6 +125,8 @@ const isize ENAMETOOLONG = 36;
 const isize ENOSYS = 38;
 const isize ENOTEMPTY = 39;
 const isize EOVERFLOW = 75;
+const isize EALREADY = 114;
+const isize EINPROGRESS = 115;
 
 // the longest path in UTF-16 units, its end included (the limit of the
 // functions that take \\?\ paths)
@@ -101,6 +138,18 @@ const i64 TICKS = 10000000;
 // Linux's struct statx; the 64-bit words of directory entries read at once
 const isize STATX_BYTES = 256;
 const isize DIR_WORDS = 512;
+// an INPUT_RECORD (wincontypes.h); WSADATA, the larger of the two targets'
+const isize INPUT_BYTES = 20;
+const isize WSADATA_BYTES = 408;
+// Linux's poll events and MSG_DONTWAIT; the ms after which poll asks what
+// Windows cannot wait for once more
+const i16 POLLIN = 0x01;
+const i16 POLLOUT = 0x04;
+const i16 POLLERR = 0x08;
+const i16 POLLHUP = 0x10;
+const i16 POLLNVAL = 0x20;
+const isize MSG_DONTWAIT = 0x40;
+const i64 POLL_MS = 10;
 
 // -errno of the thread's last Windows error (winerror.h)
 fn isize fail() {
@@ -323,13 +372,329 @@ fn isize dup(isize fd) {
     h
 }
 
-pub fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+// a socket's descriptor: its handle with a tag in the low two bits, which
+// the system ignores in handles (ntdef.h)
+fn bool socket(isize fd) return fd > 2 && (fd & 3) == 1;
+
+// the socket calls (net) once a socket exists: a program without one does
+// not load ws2_32.dll
+fn isize(isize, isize, isize, isize, isize, isize, isize) sockets;
+
+// a console has input to read: a key, in line mode the Enter that ends the
+// line (INPUT_RECORD, wincontypes.h: KEY_EVENT, bKeyDown, the character)
+fn bool typed(isize h, bool line) {
+    u32 n = 0, got = 0;
+    syscall("kernel32.dll!GetNumberOfConsoleInputEvents", h, &n);
+    if (n == 0)
+        return false;
+    isize heap = syscall("kernel32.dll!GetProcessHeap") as isize;
+    *u8 rec = syscall("kernel32.dll!HeapAlloc", heap, 0, n as isize * INPUT_BYTES) as usize as *u8;
+    if (rec == null)
+        return false;
+    bool found = false;
+    syscall("kernel32.dll!PeekConsoleInputW", h, rec, n, &got);
+    for (u32 k = 0; k < got && !found; k += 1) {
+        *u8 r = &rec[k as isize * INPUT_BYTES];
+        u16 c = *(&r[14] as *u16);
+        found = *(r as *u16) == 1 && *(&r[4] as *u32) != 0 && (if (line) c == 13 else c != 0);
+    }
+    syscall("kernel32.dll!HeapFree", heap, 0, rec);
+    found
+}
+
+// poll's events of a descriptor that is no socket: a file is ready, a pipe
+// to read when it holds bytes or its other end is closed, a console when a
+// line or key waits; Windows cannot tell when a pipe takes no more
+fn i16 ready(isize fd, i16 want) {
+    isize h = handle(fd);
+    u32 kind = syscall("kernel32.dll!GetFileType", h) as u32, n = 0;
+    if (kind < 1 || kind > 3)
+        return POLLNVAL;
+    i16 r = want & POLLOUT;
+    if ((want & POLLIN) == 0)
+        return r;
+    // FILE_TYPE_PIPE; ERROR_BROKEN_PIPE
+    if kind == 3 {
+        if ((syscall("kernel32.dll!PeekNamedPipe", h, 0, 0, 0, &n, 0) as u32) == 0)
+            return if ((syscall("kernel32.dll!GetLastError") as u32) == 109) r | POLLHUP else r;
+        return if (n != 0) r | POLLIN else r;
+    }
+    // FILE_TYPE_CHAR that has a console mode (ENABLE_LINE_INPUT)
+    if (kind == 2 && (syscall("kernel32.dll!GetConsoleMode", h, &n) as u32) != 0)
+        return if (typed(h, (n & 2) != 0)) r | POLLIN else r;
+    r | POLLIN
+}
+
+// Linux's ppoll over pollfd records (fd, events, revents). Sockets wait for
+// their events (WSAPoll); Windows has no such wait for pipes and consoles:
+// with those among the descriptors all are asked again every POLL_MS
+fn isize poll(*u8 fds, isize n, *isize ts) {
+    // in ms as poll takes it, -1 for none
+    i64 total = -1;
+    if ts != null {
+        total = ts[0] as i64 * 1000 + (ts[1] as i64 + 999999) / 1000000;
+        if (total > 0x7fffffff)
+            total = 0x7fffffff;
+    }
+    u32 start = syscall("kernel32.dll!GetTickCount") as u32;
+    while true {
+        isize hit = 0, others = 0, socks = 0;
+        for (isize k = 0; k < n; k += 1) {
+            isize fd = *(&fds[8 * k] as *i32) as isize;
+            *i16 ev = &fds[8 * k + 4] as *i16;
+            ev[1] = 0;
+            if (fd < 0)
+                continue;
+            if socket(fd) {
+                socks += 1;
+                continue;
+            }
+            others += 1;
+            ev[1] = ready(fd, ev[0]);
+            if (ev[1] != 0)
+                hit += 1;
+        }
+        i64 left = total;
+        if total > 0 {
+            left = total - ((syscall("kernel32.dll!GetTickCount") as u32 - start) as i64);
+            if (left < 0)
+                left = 0;
+        }
+        i64 step = if (hit > 0) 0 else if (others == 0 ||
+            (left >= 0 && left < POLL_MS)) left else POLL_MS;
+        if socks > 0 {
+            if (sockets == null)
+                return -EBADF;
+            isize r = sockets(NR_PPOLL as isize, fds as usize as isize, n, step as isize, 0, 0, 0);
+            if (r < 0)
+                return r;
+            hit += r;
+        } else if step != 0 {
+            syscall("kernel32.dll!Sleep", step);
+        }
+        if (hit > 0 || left == 0)
+            return hit;
+    }
+    0
+}
+
+// -errno of the thread's last socket error (winerror.h): 10038 to 10061 are
+// Linux's 88 to 111 in their order, 10004 to 10024 C's errno above 10000
+fn isize wfail() {
+    isize e = syscall("ws2_32.dll!WSAGetLastError") as u32 as isize;
+    if (e >= 10038 && e <= 10061)
+        return 9950 - e;
+    if (e == 10064 || e == 10065)
+        return 9952 - e;
+    if (e == 10035)
+        return -EAGAIN;
+    if (e == 10037)
+        return -EALREADY;
+    if (e == 10004 || e == 10009 || e == 10013 || e == 10014 || e == 10022 || e == 10024)
+        return 10000 - e;
+    -EIO
+}
+
+// a socket function's 0 or SOCKET_ERROR as 0 or -errno; its count
+fn isize wdone(i64 r) return if (r as u32 == 0) 0 else wfail();
+
+fn isize moved(i64 r) return if (r as i32 >= 0) r as i32 as isize else wfail();
+
+// MSG_DONTWAIT, which Windows does not have: -EAGAIN where the call would
+// wait for the event (POLLRDNORM, POLLWRNORM), else 0
+fn isize waits(isize s, isize flags, i16 event) {
+    [2]isize one;
+    one[0] = s;
+    one[1] = event as isize;
+    if ((flags & MSG_DONTWAIT) != 0 && syscall("ws2_32.dll!WSAPoll", &one[0], 1, 0) as u32 == 0)
+        return -EAGAIN;
+    0
+}
+
+// s is among the sockets select left as failed, and not for urgent data
+// (SIOCATMARK: none of it waits to be read)
+fn bool failed(*isize ex, isize s) {
+    for (isize k = 1; k <= ex[0]; k += 1) {
+        if (ex[k] != s)
+            continue;
+        u32 mark = 1;
+        syscall("ws2_32.dll!ioctlsocket", s, 0x40047307, &mark);
+        return mark != 0;
+    }
+    false
+}
+
+// the socket calls over ws2_32.dll (WinSock2.h), s the socket of the
+// descriptor a
+fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    isize s = a ^ 1;
+    if nr == NR_SOCKET as isize {
+        if sockets == null {
+            [WSADATA_BYTES]u8 data;
+            // version 2.2
+            if ((syscall("ws2_32.dll!WSAStartup", 0x0202, &data[0]) as u32) != 0)
+                return -ENOSYS;
+            sockets = net;
+        }
+        s = syscall("ws2_32.dll!socket", a, b, c) as isize;
+        if (s == -1)
+            return wfail();
+        return s | 1;
+    }
+    if nr == NR_ACCEPT4 as isize {
+        s = syscall("ws2_32.dll!accept", s, b, c) as isize;
+        if (s == -1)
+            return wfail();
+        return s | 1;
+    }
+    if (nr == NR_CLOSE as isize)
+        return wdone(syscall("ws2_32.dll!closesocket", s));
+    if (c > 0x40000000 && (nr == NR_READ as isize || nr == NR_WRITE as isize ||
+            nr == NR_SENDTO as isize || nr == NR_RECVFROM as isize))
+        c = 0x40000000;
+    if (nr == NR_READ as isize)
+        return moved(syscall("ws2_32.dll!recv", s, b, c, 0));
+    if (nr == NR_WRITE as isize)
+        return moved(syscall("ws2_32.dll!send", s, b, c, 0));
+    // MSG_OOB and MSG_PEEK are Linux's; no signal for a closed connection
+    if nr == NR_SENDTO as isize {
+        isize r = waits(s, d, 0x10);
+        return if (r != 0) r else moved(syscall("ws2_32.dll!sendto", s, b, c, d & 3, e, f));
+    }
+    if nr == NR_RECVFROM as isize {
+        isize r = waits(s, d, 0x100);
+        return if (r != 0) r else moved(syscall("ws2_32.dll!recvfrom", s, b, c, d & 3, e, f));
+    }
+    // F_GETFL, F_SETFL: of the flags a socket has O_NONBLOCK (FIONBIO),
+    // which Windows sets and cannot tell
+    if nr == NR_FCNTL as isize {
+        if (b == 3)
+            return O_RDWR as isize;
+        if (b != 4)
+            return -EINVAL;
+        u32 on = if ((c & O_NONBLOCK as isize) != 0) 1 else 0;
+        return wdone(syscall("ws2_32.dll!ioctlsocket", s, 0x8004667e, &on));
+    }
+    if (nr == NR_BIND as isize)
+        return wdone(syscall("ws2_32.dll!bind", s, b, c));
+    // WSAEWOULDBLOCK of a connection that is started is Linux's EINPROGRESS
+    if nr == NR_CONNECT as isize {
+        isize r = wdone(syscall("ws2_32.dll!connect", s, b, c));
+        return if (r == -EAGAIN) -EINPROGRESS else r;
+    }
+    if (nr == NR_LISTEN as isize)
+        return wdone(syscall("ws2_32.dll!listen", s, b));
+    if (nr == NR_GETSOCKNAME as isize)
+        return wdone(syscall("ws2_32.dll!getsockname", s, b, c));
+    if (nr == NR_SHUTDOWN as isize)
+        return wdone(syscall("ws2_32.dll!shutdown", s, b));
+    // Windows binds a closed listener's port again without SO_REUSEADDR,
+    // and with it lets a second socket take a port in use, which Linux
+    // refuses streams (SO_TYPE): not set for those
+    if nr == NR_SETSOCKOPT as isize {
+        i32 kind = 0, len = sizeof(kind) as i32;
+        if b == SOL_SOCKET as isize && c == SO_REUSEADDR as isize {
+            syscall("ws2_32.dll!getsockopt", s, b, 0x1008, &kind, &len);
+            if (kind == SOCK_STREAM as i32)
+                return 0;
+        }
+        return wdone(syscall("ws2_32.dll!setsockopt", s, b, c, d, e));
+    }
+    if (nr != NR_PPOLL as isize)
+        return -ENOSYS;
+    // the sockets among the b records at a, for c ms (-1: no limit). select
+    // waits, as it tells a connection that failed on every Windows (WSAPoll
+    // as of Windows 10 2004); its sets are a count and that many sockets
+    // (fd_set): to read, to write, failed. WSAPoll then gives all events in
+    // one pass, also the descriptor that is no socket when select fails: a
+    // WSAPOLLFD is the socket's word, events and revents (POLLRDNORM,
+    // POLLWRNORM, POLLERR, POLLHUP, POLLNVAL)
+    *u8 fds = a as usize as *u8;
+    isize heap = syscall("kernel32.dll!GetProcessHeap") as isize, w = sizeof(isize) as isize, m = 0;
+    isize n = b + 1;
+    *isize rd = syscall("kernel32.dll!HeapAlloc", heap, 0, (3 * n + 2 * b) * w) as usize as *isize;
+    if (rd == null)
+        return -ENOMEM;
+    *isize wr = &rd[n], ex = &rd[2 * n];
+    *u8 q = &rd[3 * n] as *u8;
+    rd[0] = 0;
+    wr[0] = 0;
+    ex[0] = 0;
+    for (isize k = 0; k < b; k += 1) {
+        isize fd = *(&fds[8 * k] as *i32) as isize;
+        i16 ev = *(&fds[8 * k + 4] as *i16);
+        if (!socket(fd))
+            continue;
+        if (ev & POLLIN) != 0 {
+            rd[0] += 1;
+            rd[rd[0]] = fd ^ 1;
+        }
+        if (ev & POLLOUT) != 0 {
+            wr[0] += 1;
+            wr[wr[0]] = fd ^ 1;
+            ex[0] += 1;
+            ex[ex[0]] = fd ^ 1;
+        }
+        *(&q[2 * w * m] as *isize) = fd ^ 1;
+        *(&q[2 * w * m + w] as *i16) = (if ((ev & POLLIN) != 0) 0x100 else 0) |
+            (if ((ev & POLLOUT) != 0) 0x10 else 0);
+        *(&q[2 * w * m + w + 2] as *i16) = 0;
+        m += 1;
+    }
+    // select needs a socket to read or write; a timeval is seconds and
+    // microseconds
+    isize r = 1, wait = c, bad = 0, hit = 0;
+    if rd[0] + wr[0] > 0 {
+        [2]i32 tv;
+        tv[0] = (c / 1000) as i32;
+        tv[1] = (c % 1000 * 1000) as i32;
+        isize limit = if (c < 0) 0 else &tv[0] as usize as isize;
+        r = syscall("ws2_32.dll!select", 0, rd, wr, ex, limit) as i32 as isize;
+        wait = 0;
+        if (r < 0)
+            bad = wfail();
+    }
+    if (bad != 0 || wait != 0)
+        ex[0] = 0;
+    if (r != 0)
+        r = syscall("ws2_32.dll!WSAPoll", q, m, wait) as i32 as isize;
+    if (r < 0 && bad == 0)
+        bad = wfail();
+    m = 0;
+    for (isize k = 0; (r > 0 || ex[0] > 0) && k < b; k += 1) {
+        isize fd = *(&fds[8 * k] as *i32) as isize;
+        if (!socket(fd))
+            continue;
+        i16 got = *(&q[2 * w * m + w + 2] as *i16), ev = 0;
+        if ((got & 0x300) != 0)
+            ev |= POLLIN;
+        if ((got & 0x10) != 0)
+            ev |= POLLOUT;
+        if ((got & 1) != 0 || failed(ex, fd ^ 1))
+            ev |= POLLERR;
+        if ((got & 2) != 0)
+            ev |= POLLHUP;
+        if ((got & 4) != 0)
+            ev |= POLLNVAL;
+        *(&fds[8 * k + 6] as *i16) = ev;
+        if (ev != 0)
+            hit += 1;
+        m += 1;
+    }
+    syscall("kernel32.dll!HeapFree", heap, 0, rd);
+    if (hit == 0) bad else hit
+}
+
+fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     // no negative descriptors: those are the pseudo handles of the process
     // and the thread
     if (a < 0 && (nr == NR_WRITE as isize || nr == NR_READ as isize || nr == NR_CLOSE as isize ||
             nr == NR_LSEEK as isize || nr == NR_FTRUNCATE as isize ||
             nr == NR_GETDENTS64 as isize || nr == NR_DUP3 as isize || nr == NR_FCNTL as isize))
         return -EBADF;
+    if (socket(a) && (nr == NR_WRITE as isize || nr == NR_READ as isize ||
+            nr == NR_CLOSE as isize || nr == NR_FCNTL as isize))
+        return if (sockets != null) sockets(nr, a, b, c, d, e, f) else -EBADF;
     if (nr == NR_WRITE as isize)
         return rw(true, a, b, c);
     if (nr == NR_READ as isize)
@@ -451,6 +816,17 @@ pub fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e,
         return done(syscall("kernel32.dll!SetFileInformationByHandle", handle(a), 6, &end, 8));
     }
     -ENOSYS
+}
+
+// the library's system calls. Inlined (not at -O0), a call's number selects
+// the part: only a program with socket calls has net and loads ws2_32.dll,
+// only one that polls has poll
+pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    if (nr >= NR_ACCEPT4 as isize && nr <= NR_SOCKET as isize)
+        return net(nr, a, b, c, d, e, f);
+    if (nr == NR_PPOLL as isize)
+        return poll(a as usize as *u8, b, c as usize as *isize);
+    calls(nr, a, b, c, d, e, f)
 }
 
 // the command line as main's arguments: the address of argc, argv's words
