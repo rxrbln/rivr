@@ -6431,6 +6431,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   NEON `cnt+addv+umov`, `pmull`, `crc32*`/`crc32c*`, `prfm`), RV64 (`cpop`/`ctz`
   `Zbb`, `clmul`/`clmulh` `Zbc`), PPC64 (`popcntw`/`popcntd`), and SPARC64
   (`popc`).
+- Bug fixes & cleanups (`tests/pc.rv`, `tests/opt/vecempty.rv`,
+  `tests/opt/tbaa_condstore.rv`, `tests/opt/crc32c.rv`): fixed `alignOpt`
+  (`--cpu atom`) empty-range unaligned vector entry guard, preserved union
+  `TC_ANY` alias class in conditional-store `ifConvert`, added 3-color cycle
+  rejection and width-aware constant-folded 8-trip verification in
+  `Opt::recognizeCrc32`, excluded `FUNC_HERE` (`program_counter()`) from x86
+  and IA-64 per-block address caches, skipped conditional-store `ifConvert` at
+  `-Oz` without `FT_SELECT`, loaded fixed-width vector IV constants from
+  `.rodata`, and deferred `callSplit` spill slot allocation until after
+  eviction settles.
 - Hardware benchmark logs (final state):
   - **Qualcomm Oryon (Snapdragon X Elite, `arm64`, `PIN=0`, `rivr -O2` vs `gcc 16.1.0`)**:
     SHA-256 391.0 MB/s (1.92x, up from 348.0), Dhrystone 116,889 DMIPS (2.00x),
