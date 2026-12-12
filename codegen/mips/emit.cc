@@ -118,8 +118,8 @@ static const char* names[] = {
 };
 static_assert(countof(names) == OP_COUNT, "MIPS op names");
 
-MIPS::MIPS(bool be, bool n64) : w64(n64) {
-  name = n64 ? (be ? "mips64" : "mips64el") : (be ? "mips" : "mipsel");
+MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
+  name = krnl ? "mips64-krnl" : n64 ? (be ? "mips64" : "mips64el") : (be ? "mips" : "mipsel");
   bigEndian = be;
   is64 = n64;
   dwarfSP = SP;
@@ -156,8 +156,8 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   }
   // constant products: what CpuModel::mulDigits gives for the R4000 and R10000
   mulDigits = 4;
-  pageSize = 0x10000;
-  baseAddr = 0x400000;
+  pageSize = krnl ? 4096 : 0x10000;
+  baseAddr = krnl ? 0x1000000000ull : 0x400000;
   // temporaries ($8-$11 are a4-a7 on n64), results, arguments, then s0-s7, s8
   for (u32 r = n64 ? 12 : 8; r <= 15; r++)
     ri.order[RC_INT].push(r);
@@ -921,9 +921,11 @@ struct MipsEmitter : Emitter {
     // errors come back as a positive errno with a3 set: -errno like elsewhere
     case SYSCALL:
       b32(0x0000000c);
-      b32(4u << 26 | A3 << 21 | 2);
-      nop();
-      b32(rtype(0, V0, V0, 0, w64 ? 0x2f : 0x23));
+      if (!T.krnl) {
+        b32(4u << 26 | A3 << 21 | 2);
+        nop();
+        b32(rtype(0, V0, V0, 0, w64 ? 0x2f : 0x23));
+      }
       break;
     case MUL: b32(28u << 26 | a << 21 | b << 16 | d << 11 | 2); break;
     case CLZ: b32(28u << 26 | a << 21 | d << 16 | d << 11 | (w64 && !m.aux ? 0x24 : 0x20)); break;
@@ -1035,6 +1037,43 @@ void MIPS::emit(MFunc& f, Obj& o) {
 void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
   o.startOff = o.text.n;
+  if (krnl) {
+    put(itype(25, SP, SP, -16));  // daddiu sp, sp, -16
+    if (args)
+      put(itype(25, 0, A0, 0));  // daddiu a0, zero, 0
+    o.relocs.push(Reloc{o.text.n, REL_26, RS_FUNC, mainIdx, 0});
+    put(3u << 26);               // jal main
+    put(args ? itype(25, 0, A0 + 1, 0) : 0u);  // delay slot: a1 = 0 or nop
+    // Save exit code in s0 ($16)
+    put(mainTy == IT_VOID ? itype(9, 0, 16, 0) : rtype(V0, 0, 16, 0, 0x25));
+    // Align sp to 64 bytes, allocate & zero 1344-byte abi::IoRing on sp, submit kExit
+    put(itype(25, 0, 12, -64));         // daddiu $12, zero, -64
+    put(rtype(SP, 12, SP, 0, 0x24));    // and sp, sp, $12
+    put(itype(25, SP, SP, -1344));      // daddiu sp, sp, -1344
+    put(rtype(SP, 0, 12, 0, 0x25));     // move $12, sp
+    put(itype(25, SP, 13, 1344));       // daddiu $13, sp, 1344
+    put(itype(63, 12, 0, 0));           // sd zero, 0($12)
+    put(itype(25, 12, 12, 8));          // daddiu $12, $12, 8
+    put(itype(5, 12, 13, -3));          // bne $12, $13, -3
+    put(0u);                            // nop
+    put(itype(9, 0, 12, 1));
+    put(itype(43, SP, 12, 4));          // sw $12, 4(sp)  (sq_tail = 1)
+    put(itype(9, 0, 12, 16));
+    put(itype(43, SP, 12, 16));         // sw $12, 16(sp) (capacity = 16)
+    put(itype(9, 0, 12, 15));
+    put(itype(43, SP, 12, 20));         // sw $12, 20(sp) (mask = 15)
+    put(itype(9, 0, 12, 5));
+    put(itype(40, SP, 12, 64));         // sb $12, 64(sp) (sq[0].opcode = kExit)
+    put(itype(43, SP, 16, 92));         // sw s0, 92(sp) (sq[0].op_flags = exit_code)
+    put(rtype(SP, 0, A0, 0, 0x25));     // move a0, sp (ring)
+    put(rtype(0, 0, A0 + 1, 0, 0x25));  // move a1, zero (flags)
+    put(itype(9, 0, V0, 1));            // addiu v0, zero, 1 (kRingEnter)
+    put(0x0000000cu);                   // syscall
+    put(0x1000FFFFu);                   // b .
+    put(0u);                            // nop
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   if (args)
     put(itype(w64 ? 55 : 35, SP, A0, 0));  // ld/lw a0, 0(sp)
   put(itype(w64 ? 25 : 9, SP, SP, -16));
@@ -1149,4 +1188,5 @@ u8 MIPS::symKind(u16 op) {
 
 }  // namespace mips
 
-Target* targetMIPS(bool bigEndian, bool n64) { return new mips::MIPS(bigEndian, n64); }
+Target* targetMIPS(bool bigEndian, bool n64) { return new mips::MIPS(bigEndian, n64, false); }
+Target* targetMIPS64Krnl() { return new mips::MIPS(true, true, true); }

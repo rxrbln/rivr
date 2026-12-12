@@ -11,7 +11,7 @@ namespace x86 {
 // FP5 and FP6 the scratch ones.
 void X86::init32() {
   m32 = true;
-  name = "i386";
+  name = krnl ? "i386-krnl" : "i386";
   is64 = false;
   dwarfSP = 4;
   dwarfRA = 8;
@@ -31,7 +31,7 @@ void X86::init32() {
   elfAbs32 = elfAbsWord = 1;  // R_386_32
   elfRel = true;              // the psABI's REL relocations, GNU ld needs them
   elfRelative = 8;            // R_386_RELATIVE, with pic
-  baseAddr = 0x8048000;
+  baseAddr = krnl ? 0x10000000u : 0x8048000u;
   maxAlign = 4;  // i386 psABI: doubles and long longs 4-byte aligned
   excessFloat = true;
 
@@ -313,6 +313,46 @@ u32 X86::vecPoolEntry(IRModule& M, const u8* d, u32 size) {
 // 16-byte aligned at the call), exit(eax) by int 0x80
 void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
+  if (krnl) {
+    if (args) {
+      put8(o.text, 0x6A);
+      put8(o.text, 0x00);  // push 0 (argv)
+      put8(o.text, 0x6A);
+      put8(o.text, 0x00);  // push 0 (argc)
+    }
+    put8(o.text, 0xE8);
+    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
+    put32(o.text, 0);
+    if (mainTy != IT_VOID) {
+      put8(o.text, 0x89);
+      put8(o.text, 0xC6);  // mov esi, eax
+    } else {
+      put8(o.text, 0x31);
+      put8(o.text, 0xF6);  // xor esi, esi
+    }
+    static const u8 kKrnlExit32[] = {
+        0x83, 0xE4, 0xC0,                               // and esp, -64
+        0x81, 0xEC, 0x40, 0x05, 0x00, 0x00,             // sub esp, 0x540 (1344)
+        0x89, 0xE7,                                     // mov edi, esp
+        0x31, 0xC0,                                     // xor eax, eax
+        0xB9, 0x50, 0x01, 0x00, 0x00,                   // mov ecx, 336 (dwords)
+        0xFC, 0xF3, 0xAB,                               // cld; rep stosd
+        0xC7, 0x44, 0x24, 0x04, 0x01, 0x00, 0x00, 0x00, // mov dword [esp+4], 1
+        0xC7, 0x44, 0x24, 0x10, 0x10, 0x00, 0x00, 0x00, // mov dword [esp+16], 16
+        0xC7, 0x44, 0x24, 0x14, 0x0F, 0x00, 0x00, 0x00, // mov dword [esp+20], 15
+        0xC6, 0x44, 0x24, 0x40, 0x05,                   // mov byte  [esp+64], 5 (kExit)
+        0x89, 0x74, 0x24, 0x5C,                         // mov dword [esp+92], esi (op_flags)
+        0x89, 0xE3,                                     // mov ebx, esp (ring)
+        0x31, 0xC9,                                     // xor ecx, ecx (flags=0)
+        0xB8, 0x01, 0x00, 0x00, 0x00,                   // mov eax, 1 (kRingEnter)
+        0xCD, 0x80,                                     // int 0x80
+        0xEB, 0xFE,                                     // jmp $
+    };
+    for (u8 b : kKrnlExit32)
+      put8(o.text, b);
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   if (args) {
     put8(o.text, 0x8D);
     put8(o.text, 0x44);
@@ -385,4 +425,5 @@ void X86::finishText(Obj& o) {
 
 }  // namespace x86
 
-Target* targetI386() { return new x86::X86(true); }
+Target* targetI386() { return new x86::X86(true, false, false); }
+Target* targetI386Krnl() { return new x86::X86(true, false, true); }

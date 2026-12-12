@@ -1,0 +1,223 @@
+// rivr - krnl microkernel IoRing syscall ABI for x86-64-krnl
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import flags;
+
+pub const i64 SYS_RING_ENTER = 1;
+pub const i64 NR_MMAP = 9; // referenced by std.unwind backtrace helper
+
+// krnl abi::OpCode values (include/abi/ring.h)
+pub const u8 KRNL_OP_NOP     = 0;
+pub const u8 KRNL_OP_OPEN    = 1;
+pub const u8 KRNL_OP_READ    = 2;
+pub const u8 KRNL_OP_WRITE   = 3;
+pub const u8 KRNL_OP_CLOSE   = 4;
+pub const u8 KRNL_OP_EXIT    = 5;
+pub const u8 KRNL_OP_MAP     = 18;
+pub const u8 KRNL_OP_PIPE    = 19;
+pub const u8 KRNL_OP_UNLINK  = 20;
+pub const u8 KRNL_OP_UNMAP   = 21;
+pub const u8 KRNL_OP_STAT    = 23;
+pub const u8 KRNL_OP_MKDIR   = 24;
+pub const u8 KRNL_OP_SLEEP   = 26;
+pub const u8 KRNL_OP_CHDIR   = 27;
+pub const u8 KRNL_OP_POLL    = 30;
+pub const u8 KRNL_OP_YIELD   = 31;
+pub const u8 KRNL_OP_PROTECT = 33;
+pub const u8 KRNL_OP_DUP2    = 49;
+
+// krnl abi::OpenFlags
+pub const u32 KRNL_OPEN_READ   = 1;
+pub const u32 KRNL_OPEN_WRITE  = 2;
+pub const u32 KRNL_OPEN_CREATE = 4;
+pub const u32 KRNL_OPEN_APPEND = 8;
+pub const u32 KRNL_OPEN_TRUNC  = 16;
+
+// krnl abi::ErrCode
+pub const i64 KRNL_ERR_AGAIN = -7;
+
+// 64-byte abi::Sqe
+pub struct KrnlSqe {
+    u8 opcode, flags;
+    u16 reserved;
+    u32 handle;
+    u64 offset, addr;
+    u32 len, op_flags;
+    u64 user_data;
+    [3]u64 aux;
+}
+
+// 16-byte abi::Cqe
+pub struct KrnlCqe {
+    u64 user_data;
+    i32 result;
+    u32 flags;
+}
+
+// 1344-byte abi::IoRing (64-byte header + 16*64 SQEs + 16*16 CQEs)
+pub struct KrnlRing {
+    u32 sq_head, sq_tail, cq_head, cq_tail, capacity, mask;
+    [10]u32 reserved;
+    [16]KrnlSqe sq;
+    [16]KrnlCqe cq;
+}
+
+KrnlRing g_krnl_ring;
+bool g_krnl_ring_init;
+i64 g_krnl_cons_fd = -1;
+u64 g_krnl_seq = 1;
+
+fn krnl_ring_ensure() {
+    if !g_krnl_ring_init {
+        g_krnl_ring.sq_head = 0;
+        g_krnl_ring.sq_tail = 0;
+        g_krnl_ring.cq_head = 0;
+        g_krnl_ring.cq_tail = 0;
+        g_krnl_ring.capacity = 16;
+        g_krnl_ring.mask = 15;
+        g_krnl_ring_init = true;
+    }
+}
+
+pub fn i64 krnl_ring_call(u8 opcode, u32 handle, u64 addr, u32 len, u32 op_flags,
+                          u64 offset = 0, u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
+    krnl_ring_ensure();
+    u32 slot = g_krnl_ring.sq_tail & 15;
+    g_krnl_ring.sq[slot].opcode = opcode;
+    g_krnl_ring.sq[slot].flags = 0;
+    g_krnl_ring.sq[slot].reserved = 0;
+    g_krnl_ring.sq[slot].handle = handle;
+    g_krnl_ring.sq[slot].offset = offset;
+    g_krnl_ring.sq[slot].addr = addr;
+    g_krnl_ring.sq[slot].len = len;
+    g_krnl_ring.sq[slot].op_flags = op_flags;
+    g_krnl_ring.sq[slot].user_data = g_krnl_seq;
+    g_krnl_ring.sq[slot].aux[0] = aux0;
+    g_krnl_ring.sq[slot].aux[1] = aux1;
+    g_krnl_ring.sq[slot].aux[2] = aux2;
+    g_krnl_seq += 1;
+    g_krnl_ring.sq_tail += 1;
+
+    for (i64 spins = 0; spins < 100000; spins += 1) {
+        syscall(SYS_RING_ENTER, &g_krnl_ring, 0);
+        if g_krnl_ring.cq_head != g_krnl_ring.cq_tail {
+            u32 cslot = g_krnl_ring.cq_head & 15;
+            i32 res = g_krnl_ring.cq[cslot].result;
+            g_krnl_ring.cq_head += 1;
+            return res as i64;
+        }
+    }
+    KRNL_ERR_AGAIN
+}
+
+fn u32 krnl_cstrlen(*u8 s) {
+    u32 n = 0;
+    while s[n] != 0 {
+        n += 1;
+    }
+    n
+}
+
+pub fn i64 krnl_console_fd() {
+    if g_krnl_cons_fd >= 0 {
+        return g_krnl_cons_fd;
+    }
+    *u8 path = "/dev/cons";
+    i64 fd = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, 9, KRNL_OPEN_WRITE);
+    if fd >= 0 {
+        g_krnl_cons_fd = fd;
+    }
+    fd
+}
+
+pub fn i64 krnl_open(*u8 path, i64 flags) {
+    u32 kf = 0;
+    i64 acc = flags & 3;
+    if acc == O_RDONLY || acc == O_RDWR {
+        kf |= KRNL_OPEN_READ;
+    }
+    if acc == O_WRONLY || acc == O_RDWR {
+        kf |= KRNL_OPEN_WRITE;
+    }
+    if (flags & O_CREAT) != 0 {
+        kf |= KRNL_OPEN_CREATE;
+    }
+    if (flags & O_APPEND) != 0 {
+        kf |= KRNL_OPEN_APPEND;
+    }
+    if (flags & O_TRUNC) != 0 {
+        kf |= KRNL_OPEN_TRUNC;
+    }
+    krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, krnl_cstrlen(path), kf)
+}
+
+pub fn i64 krnl_close(i64 fd) {
+    krnl_ring_call(KRNL_OP_CLOSE, fd as u32, 0, 0, 0)
+}
+
+pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
+    if n <= 0 {
+        return 0;
+    }
+    i64 h = fd;
+    if h == 0 {
+        h = krnl_console_fd();
+        if h < 0 {
+            return h;
+        }
+    }
+    krnl_ring_call(KRNL_OP_READ, h as u32, buf as usize as u64, n as u32, 0)
+}
+
+pub fn i64 krnl_write(i64 fd, *u8 buf, i64 n) {
+    if n <= 0 {
+        return 0;
+    }
+    i64 h = fd;
+    if h == 1 || h == 2 {
+        h = krnl_console_fd();
+        if h < 0 {
+            return h;
+        }
+    }
+    // Chunk writes to 96 bytes for inline IPC console messages
+    i64 off = 0;
+    while off < n {
+        i64 chunk = n - off;
+        if chunk > 96 {
+            chunk = 96;
+        }
+        i64 r = krnl_ring_call(KRNL_OP_WRITE, h as u32, (&buf[off]) as usize as u64, chunk as u32, 0);
+        if r == KRNL_ERR_AGAIN {
+            krnl_ring_call(KRNL_OP_YIELD, 0, 0, 0, 0);
+            continue;
+        }
+        if r < 0 {
+            return if (off > 0) off else r;
+        }
+        off += if (r > 0) r else chunk;
+    }
+    off
+}
+
+pub fn krnl_exit(i64 code) {
+    krnl_ring_call(KRNL_OP_EXIT, 0, 0, 0, code as u32);
+}
+
+pub fn *u8 krnl_map(i64 n, i64 prot) {
+    u64 va = 0;
+    i64 r = krnl_ring_call(KRNL_OP_MAP, 0, 0, n as u32, prot as u32, 0, (&va) as usize as u64);
+    if r < 0 || va == 0 {
+        return null;
+    }
+    va as usize as *u8
+}
+
+pub fn i64 krnl_unmap(*u8 p, i64 n) {
+    krnl_ring_call(KRNL_OP_UNMAP, 0, p as usize as u64, n as u32, 0)
+}
+
+pub fn i64 krnl_protect(*u8 p, i64 n, i64 prot) {
+    krnl_ring_call(KRNL_OP_PROTECT, 0, p as usize as u64, n as u32, prot as u32)
+}

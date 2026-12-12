@@ -206,8 +206,9 @@ constexpr u32 AUX_REGS = 8;
 void li(Vec<MInst>& out, u32 rd, i64 v, bool w64);
 
 struct MIPS : Target {
-  MIPS(bool bigEndian, bool n64);
-  bool w64;  // n64 (MIPS IV), else o32 (MIPS II)
+  MIPS(bool bigEndian, bool n64, bool krnl = false);
+  bool w64;           // n64 (MIPS IV), else o32 (MIPS II)
+  bool krnl = false;  // krnl microkernel IoRing ABI
   u32 constCost(i64 v) const override {
     Vec<MInst> t;
     li(t, 0, v, w64);

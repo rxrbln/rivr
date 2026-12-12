@@ -24,7 +24,7 @@ const i64 SLAB_BYTES = 65536;
 [NCLASSES]*u8 free_head, slab_cur, slab_end;
 
 pub fn *u8 alloc(i64 n) {
-    i64 max_n = 1 << 60;
+    i64 max_n = if (sizeof(usize) == 4) 0x7fffffff - HEAD else (1 << 60);
     if (n < 0 || n > max_n)
         return null;
     if n <= MAX_SMALL {

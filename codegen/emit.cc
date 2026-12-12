@@ -1059,10 +1059,14 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
 Target* targetByName(const std::string& name) {
   if (name == "rv64")
     return targetRV64();
+  if (name == "rv64-krnl")
+    return targetRV64Krnl();
   if (name == "arm64")
     return targetARM64();
   if (name == "arm64-macos")
     return targetARM64MacOS();
+  if (name == "arm64-krnl")
+    return targetARM64Krnl();
   if (name == "x86-64")
     return targetX86_64();
   if (name == "x86-64-macos")
@@ -1071,12 +1075,16 @@ Target* targetByName(const std::string& name) {
     return targetX86_64Krnl();
   if (name == "i386")
     return targetI386();
+  if (name == "i386-krnl")
+    return targetI386Krnl();
   if (name == "ppc64")
     return targetPPC64();
   if (name == "ppc64be")
     return targetPPC64BE();
   if (name == "ppc")
     return targetPPC32();
+  if (name == "ppc-krnl")
+    return targetPPC32Krnl();
   if (name == "ia64")
     return targetIA64();
   if (name == "arm")
@@ -1087,6 +1095,8 @@ Target* targetByName(const std::string& name) {
     return targetMIPS(name == "mips", false);
   if (name == "mips64" || name == "mips64el")
     return targetMIPS(name == "mips64", true);
+  if (name == "mips64-krnl")
+    return targetMIPS64Krnl();
   if (name == "sparc")
     return targetSPARC();
   if (name == "sparc64")

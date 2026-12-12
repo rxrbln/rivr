@@ -459,8 +459,9 @@ bool RISCV::enableExt(std::string_view name) {
          name == "xtheadvector" || name == "c" || name == "zfh" || name == "zfhmin" || name == "zvfhmin" || name == "zvfh";
 }
 
-RISCV::RISCV() {
-  name = "rv64";
+RISCV::RISCV(bool krnl) {
+  this->krnl = krnl;
+  name = krnl ? "rv64-krnl" : "rv64";
   dwarfSP = SP;
   dwarfRA = RA;
   elfMachine = 243;  // EM_RISCV
@@ -477,7 +478,7 @@ RISCV::RISCV() {
   pageSize = 4096;
   prefetchAhead = 256;  // Zicbop: four 64-byte blocks ahead
   prefetchLine = 64;
-  baseAddr = 0x10000;
+  baseAddr = krnl ? 0x1000000000ull : 0x10000;
   schedModel = "generic";
   baseExts = "c";  // RV64GC
   static const u32 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
@@ -1434,6 +1435,40 @@ void RISCV::emit(MFunc& f, Obj& o) {
 void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  if (krnl) {
+    if (args) {
+      put32(o.text, encI(0x13, 0, A0, ZERO, 0));      // mv a0, zero
+      put32(o.text, encI(0x13, 0, A0 + 1, ZERO, 0));  // mv a1, zero
+    }
+    o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, mainIdx, 0});
+    put32(o.text, encU(0x17, RA, 0));
+    put32(o.text, encI(0x67, 0, RA, RA, 0));
+    put32(o.text, encI(0x13, 0, S0, mainRet ? A0 : ZERO, 0));  // s0 = exit code
+    // Allocate & zero 64-byte aligned 1344-byte abi::IoRing on sp, submit kExit (opcode=5)
+    put32(o.text, encI(0x13, 7, SP, SP, -64));         // andi sp, sp, -64
+    put32(o.text, encI(0x13, 0, SP, SP, -1344));       // addi sp, sp, -1344
+    put32(o.text, encI(0x13, 0, T0, SP, 0));           // mv t0, sp
+    put32(o.text, encI(0x13, 0, T1, SP, 1344));        // addi t1, sp, 1344
+    put32(o.text, encS(0x23, 3, T0, ZERO, 0));         // sd zero, 0(t0)
+    put32(o.text, encI(0x13, 0, T0, T0, 8));           // addi t0, t0, 8
+    put32(o.text, encB(1, T0, T1, -8));                // bne t0, t1, -8
+    put32(o.text, encI(0x13, 0, T0, ZERO, 1));
+    put32(o.text, encS(0x23, 2, SP, T0, 4));           // sq_tail = 1
+    put32(o.text, encI(0x13, 0, T0, ZERO, 16));
+    put32(o.text, encS(0x23, 2, SP, T0, 16));          // capacity = 16
+    put32(o.text, encI(0x13, 0, T0, ZERO, 15));
+    put32(o.text, encS(0x23, 2, SP, T0, 20));          // mask = 15
+    put32(o.text, encI(0x13, 0, T0, ZERO, 5));
+    put32(o.text, encS(0x23, 0, SP, T0, 64));          // sq[0].opcode = kExit (5)
+    put32(o.text, encS(0x23, 2, SP, S0, 92));          // sq[0].op_flags = exit_code
+    put32(o.text, encI(0x13, 0, A0, SP, 0));           // a0 = ring
+    put32(o.text, encI(0x13, 0, A0 + 1, ZERO, 0));     // a1 = 0
+    put32(o.text, encI(0x13, 0, A7, ZERO, 1));         // a7 = kRingEnter (1)
+    put32(o.text, 0x00000073u);                        // ecall
+    put32(o.text, 0x0000006Fu);                        // j .
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   if (args) {
     put32(o.text, encI(0x03, 3, A0, SP, 0));      // ld a0, 0(sp): argc
     put32(o.text, encI(0x13, 0, A0 + 1, SP, 8));  // addi a1, sp, 8: argv
@@ -1500,7 +1535,8 @@ u8 RISCV::symKind(u16 op) {
 
 }  // namespace riscv
 
-Target* targetRV64() { return new riscv::RISCV(); }
+Target* targetRV64() { return new riscv::RISCV(false); }
+Target* targetRV64Krnl() { return new riscv::RISCV(true); }
 
 // auipc+jalr calls are one R_RISCV_CALL_PLT; data pairs refer to the auipc
 void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {

@@ -333,11 +333,11 @@ static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 X86::X86(bool i386, bool macos, bool krnl) {
   prefetchAhead = 256;
   prefetchLine = 64;
+  this->krnl = krnl;
   if (i386) {
     init32();
     return;
   }
-  this->krnl = krnl;
   name = macos ? "x86-64-macos" : krnl ? "x86-64-krnl" : "x86-64";
   macho = macos;
   if (macos)

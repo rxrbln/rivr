@@ -268,10 +268,9 @@ static_assert(countof(names) == OP_COUNT, "a name per operation");
 
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
-PPC::PPC(bool be, bool word32) : w32(word32) {
+PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   froundModes = 0x0f;  // frin rounds halves away from zero, none to even
-  name = w32 ? "ppc" : be ? "ppc64be"
-                          : "ppc64";
+  name = w32 ? (krnl ? "ppc-krnl" : "ppc") : be ? "ppc64be" : "ppc64";
   dwarfSP = R1;
   dwarfRA = LR_DWARF;
   bigEndian = be;
@@ -296,7 +295,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   elfRelative = 22;           // R_PPC_RELATIVE, R_PPC64_RELATIVE (32-bit: with pic)
   elfFlags = w32 ? 0 : 2;     // ELFv2 ABI for 64-bit
   gpSym = w32 ? nullptr : ".TOC.";
-  pageSize = 0x10000;
+  pageSize = krnl ? 4096 : 0x10000;
   // cache lines of the 603e and 7400 (their user's manuals), of POWER4 and
   // its successors (POWER4 Redbook table 2-3); the e5500 and e6500 models' 64 bytes
   prefetchLine = w32 ? 32 : 128;
@@ -1009,9 +1008,9 @@ static u32 vsr(u32 r) { return r >= V0 ? 32 + r - V0 : r - F0; }
 namespace {
 struct PpcEmitter : Emitter {
   bool w32, pic;  // 32-bit: absolute addresses, with pic from the PC
-  bool obj;       // a relocatable object
-  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object)
-      : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object) {}
+  bool obj, krnl; // a relocatable object / krnl microkernel
+  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object, bool k)
+      : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object), krnl(k) {}
   void nops(u32 bytes) override {
     for (u32 k = 0; k < bytes; k += 4)
       b32(0x60000000);
@@ -1481,8 +1480,10 @@ struct PpcEmitter : Emitter {
     }
     case SC:
       b32(0x44000002);
-      bc(CR_SO, 8);  // bns: errors return -errno like on other targets
-      b32(xform(R3, R3, 0, 104));
+      if (!krnl) {
+        bc(CR_SO, 8);  // bns: errors return -errno like on other targets
+        b32(xform(R3, R3, 0, 104));
+      }
       break;
     case MFLR: b32(0x7C0802A6 | d << 21); break;
     case MTCTR: b32(0x7C0903A6 | d << 21); break;
@@ -1573,7 +1574,7 @@ struct PpcEmitter : Emitter {
 }  // namespace
 
 void PPC::emit(MFunc& f, Obj& o) {
-  PpcEmitter e(f, o, bigEndian, w32, w32 && pic, object);
+  PpcEmitter e(f, o, bigEndian, w32, w32 && pic, object, krnl);
   e.run();
   // st_other 3: the local entry point 8 bytes after the global one
   if (!w32 && f.blocks[0].insts[0].imm)
@@ -1583,6 +1584,48 @@ void PPC::emit(MFunc& f, Obj& o) {
 void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  if (krnl) {
+    auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
+    if (args) {
+      put(dform(14, R3, 0, 0));      // li r3, 0
+      put(dform(14, R3 + 1, 0, 0));  // li r4, 0
+    }
+    put(dform(37, R1, R1, -16));  // stwu r1, -16(r1)
+    o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});
+    put(18u << 26 | 1);  // bl main
+    if (mainRet) {
+      u32 src = (w32 && mainTy == IT_I64) ? 4u : 3u;
+      put(31u << 26 | src << 21 | 30u << 16 | src << 11 | 444u << 1);  // mr r30, r3/r4
+    } else {
+      put(dform(14, 30, 0, 0));  // li r30, 0
+    }
+    // Align r1 to 64 bytes (rlwinm r1, r1, 0, 0, 25), allocate & zero 1344-byte abi::IoRing
+    put(0x54210066u);                // rlwinm r1, r1, 0, 0, 25
+    put(dform(14, R1, R1, -1344));   // addi r1, r1, -1344
+    put(dform(14, 5, 0, 0));         // li r5, 0
+    put(dform(14, 6, 0, 0));         // li r6, 0
+    put(dform(14, 7, 0, 1344));      // li r7, 1344
+    put(31u << 26 | 5u << 21 | 1u << 16 | 6u << 11 | 151u << 1);  // stwx r5, r1, r6
+    put(dform(14, 6, 6, 4));         // addi r6, r6, 4
+    put(31u << 26 | 6u << 16 | 7u << 11);                         // cmpw r6, r7
+    put(16u << 26 | 12u << 21 | 0u << 16 | ((u32)(-12) & 0xFFFCu));  // blt -12
+    put(dform(14, 5, 0, 1));
+    put(dform(36, 5, R1, 4));        // stw r5, 4(r1)  (sq_tail = 1)
+    put(dform(14, 5, 0, 16));
+    put(dform(36, 5, R1, 16));       // stw r5, 16(r1) (capacity = 16)
+    put(dform(14, 5, 0, 15));
+    put(dform(36, 5, R1, 20));       // stw r5, 20(r1) (mask = 15)
+    put(dform(14, 5, 0, 5));
+    put(dform(38, 5, R1, 64));       // stb r5, 64(r1) (sq[0].opcode = kExit)
+    put(dform(36, 30, R1, 92));      // stw r30, 92(r1) (sq[0].op_flags = exit_code)
+    put(31u << 26 | 1u << 21 | 3u << 16 | 1u << 11 | 444u << 1);  // mr r3, r1 (ring)
+    put(dform(14, 4, 0, 0));         // li r4, 0 (flags)
+    put(dform(14, R0, 0, 1));        // li r0, 1 (kRingEnter)
+    put(0x44000002u);                // sc
+    put(0x48000000u);                // b .
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   // argc the word at r1, argv above it
   if (args) {
     putN(o.text, dform(w32 ? 32 : 58, R3, R1, 0), 4, bigEndian);     // lwz/ld r3, 0(r1)
@@ -1671,7 +1714,8 @@ u8 PPC::symKind(u16 op) {
 
 Target* targetPPC64() { return new ppc::PPC(false, false); }
 Target* targetPPC64BE() { return new ppc::PPC(true, false); }
-Target* targetPPC32() { return new ppc::PPC(true, true); }
+Target* targetPPC32() { return new ppc::PPC(true, true, false); }
+Target* targetPPC32Krnl() { return new ppc::PPC(true, true, true); }
 
 // the 16-bit fields are the second halfword on big endian; the PC-relative
 // pair is relative to the mflr, 4 and 8 bytes before addis and addi, and

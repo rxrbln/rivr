@@ -1,0 +1,2 @@
+// rivr - krnl microkernel target (mips64-krnl)
+import krnl;

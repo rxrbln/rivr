@@ -448,7 +448,8 @@ enum RelKind : u16 { REL_PCREL_PAIR,
 void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba = false);
 
 struct RISCV : Target {
-  RISCV();
+  bool krnl = false;
+  explicit RISCV(bool krnl = false);
   u32 constCost(i64 v) const override {
     Vec<MInst> t;
     li(t, 0, v, ext & EXT_ZBS, ext & EXT_ZBA);

@@ -397,8 +397,9 @@ enum Ext : u32 {
 };
 
 struct PPC : Target {
-  PPC(bool bigEndian, bool word32);
-  bool w32;  // classic 32-bit PowerPC with the SysV ABI
+  PPC(bool bigEndian, bool word32, bool krnl = false);
+  bool w32;           // classic 32-bit PowerPC with the SysV ABI
+  bool krnl = false;  // krnl microkernel IoRing ABI
   u32 constCost(i64 v) const override {
     Vec<MInst> t;
     li(t, 0, v);

@@ -282,8 +282,9 @@ static const struct {
 static u32 E(u32 r) { return r == XZR ? 31 : r & 31; }
 static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ || op == STPQ || op == STRHF; }
 
-ARM::ARM(bool macos) {
-  name = macos ? "arm64-macos" : "arm64";
+ARM::ARM(bool macos, bool krnl) {
+  this->krnl = krnl;
+  name = macos ? "arm64-macos" : krnl ? "arm64-krnl" : "arm64";
   macho = macos;
   if (macos)
     symPrefix = "_";
@@ -318,10 +319,10 @@ ARM::ARM(bool macos) {
   elfAbs32 = 258;          // R_AARCH64_ABS32
   elfAbsWord = 257;        // R_AARCH64_ABS64
   elfRelative = 1027;      // R_AARCH64_RELATIVE
-  pageSize = macos ? 0x4000 : 0x10000;
+  pageSize = krnl ? 4096 : macos ? 0x4000 : 0x10000;
   prefetchAhead = 256;
   prefetchLine = 64;
-  baseAddr = macos ? 0x100000000ull : 0x400000ull;
+  baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull : 0x400000ull;
   static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
                               19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
   for (u32 r : order) {
@@ -1601,6 +1602,41 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     o.startSize = o.text.n - o.startOff;
     return;
   }
+  if (krnl) {
+    if (args) {
+      put32(o.text, 0xD2800000u);  // mov x0, #0
+      put32(o.text, 0xD2800001u);  // mov x1, #0
+    }
+    o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, mainIdx, 0});
+    put32(o.text, 0x94000000u);
+    put32(o.text, mainRet ? 0x2A0003F3u : 0x52800013u);  // mov w19, w0 / mov w19, #0
+    // Allocate & zero 64-byte aligned 1344-byte (0x540) abi::IoRing on sp, submit kExit
+    put32(o.text, 0x910003E9u);  // mov x9, sp
+    put32(o.text, 0x927AE529u);  // and x9, x9, #-64
+    put32(o.text, 0xD1150129u);  // sub x9, x9, #0x540
+    put32(o.text, 0x9100013Fu);  // mov sp, x9
+    put32(o.text, 0x9115012Au);  // add x10, x9, #0x540
+    put32(o.text, 0xF800853Fu);  // str xzr, [x9], #8
+    put32(o.text, 0xEB0A013Fu);  // cmp x9, x10
+    put32(o.text, 0x54FFFFC1u);  // b.ne -8
+    put32(o.text, 0x910003E9u);  // mov x9, sp
+    put32(o.text, 0x5280002Au);  // mov w10, #1
+    put32(o.text, 0xB900052Au);  // str w10, [x9, #4]  (sq_tail)
+    put32(o.text, 0x5280020Au);  // mov w10, #16
+    put32(o.text, 0xB900112Au);  // str w10, [x9, #16] (capacity)
+    put32(o.text, 0x528001EAu);  // mov w10, #15
+    put32(o.text, 0xB900152Au);  // str w10, [x9, #20] (mask)
+    put32(o.text, 0x528000AAu);  // mov w10, #5
+    put32(o.text, 0x3901012Au);  // strb w10, [x9, #64] (sq[0].opcode = kExit)
+    put32(o.text, 0xB9005D33u);  // str w19, [x9, #92]  (sq[0].op_flags = exit_code)
+    put32(o.text, 0xAA0903E0u);  // mov x0, x9 (ring)
+    put32(o.text, 0xD2800001u);  // mov x1, #0 (flags)
+    put32(o.text, 0xD2800028u);  // mov x8, #1 (kRingEnter)
+    put32(o.text, 0xD4000001u);  // svc #0
+    put32(o.text, 0x14000000u);  // b .
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   if (args) {
     put32(o.text, 0xF94003E0);  // ldr x0, [sp]: argc
     put32(o.text, 0x910023E1);  // add x1, sp, 8: argv
@@ -1669,8 +1705,9 @@ u8 ARM::symKind(u16 op) {
 
 }  // namespace arm
 
-Target* targetARM64() { return new arm::ARM(false); }
-Target* targetARM64MacOS() { return new arm::ARM(true); }
+Target* targetARM64() { return new arm::ARM(false, false); }
+Target* targetARM64MacOS() { return new arm::ARM(true, false); }
+Target* targetARM64Krnl() { return new arm::ARM(false, true); }
 
 void arm::ARM::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   // R_AARCH64_CALL26, JUMP26

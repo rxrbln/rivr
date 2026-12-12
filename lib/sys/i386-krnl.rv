@@ -1,0 +1,2 @@
+// rivr - krnl microkernel target (i386-krnl)
+import krnl;

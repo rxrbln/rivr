@@ -600,19 +600,24 @@ inline void instOperands(Target& T, const MFunc& f, const MInst& m, Vec<u32>& us
 }
 
 Target* targetRV64();
+Target* targetRV64Krnl();
 Target* targetARM64();
 Target* targetARM64MacOS();
+Target* targetARM64Krnl();
 Target* targetX86_64();
 Target* targetX86_64MacOS();
 Target* targetX86_64Krnl();
 Target* targetI386();
+Target* targetI386Krnl();
 Target* targetPPC64();
 Target* targetPPC64BE();
 Target* targetPPC32();
+Target* targetPPC32Krnl();
 Target* targetIA64();
 Target* targetARM32();
 Target* targetAlpha();
 Target* targetMIPS(bool bigEndian, bool n64);
+Target* targetMIPS64Krnl();
 Target* targetSPARC();
 Target* targetSPARC64();
 Target* targetM68K();
