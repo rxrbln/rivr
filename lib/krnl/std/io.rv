@@ -1,0 +1,68 @@
+// rivr - std.io overlay for krnl microkernel (IoRing ABI)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+
+pub const i64 stdin = 0, stdout = 1, stderr = 2;
+
+pub fn i64 open(*u8 path, i64 flags = O_RDONLY, i64 mode = 0) return krnl_open(path, flags);
+pub fn i64 close(i64 fd) return krnl_close(fd);
+pub fn i64 read(i64 fd, *u8 p, i64 n) return krnl_read(fd, p, n);
+pub fn i64 write(i64 fd, *u8 p, i64 n) return krnl_write(fd, p, n);
+
+pub fn bool write_all(i64 fd, *u8 p, isize n) {
+    i64 err = 0;
+    write_all(fd, p, n, &err)
+}
+
+pub fn bool write_all(i64 fd, *u8 p, isize n, *i64 err) {
+    isize off = 0;
+    while off < n {
+        i64 r = write(fd, &p[off], (n - off) as i64);
+        if r > 0 {
+            off += r as isize;
+        } else {
+            *err = r;
+            return false;
+        }
+    }
+    true
+}
+
+pub const i64 SEEK_SET = 0;
+pub const i64 SEEK_CUR = 1;
+pub const i64 SEEK_END = 2;
+
+pub fn i64 lseek(i64 fd, i64 off, i64 whence) return -6;
+
+pub const i64 F_DUPFD = 0;
+pub const i64 F_GETFL = 3;
+pub const i64 F_SETFL = 4;
+
+pub fn i64 pipe(*i32 fds) return krnl_ring_call(KRNL_OP_PIPE, 0, fds as usize as u64, 8, 0);
+
+pub fn i64 dup2(i64 oldfd, i64 newfd) {
+    if oldfd == newfd {
+        return newfd;
+    }
+    krnl_ring_call(KRNL_OP_DUP2, oldfd as u32, 0, 0, newfd as u32)
+}
+
+pub fn i64 fcntl(i64 fd, i64 cmd, i64 arg) return -6;
+pub fn bool set_nonblock(i64 fd, bool on) return false;
+
+pub const i16 POLLIN = 0x0001;
+pub const i16 POLLOUT = 0x0004;
+pub const i16 POLLERR = 0x0008;
+pub const i16 POLLHUP = 0x0010;
+pub const i16 POLLNVAL = 0x0020;
+
+pub struct PollFd {
+    i32 fd;
+    i16 events, revents;
+}
+
+pub fn i64 poll(*PollFd fds, isize nfds, i64 timeout_ms) {
+    krnl_ring_call(KRNL_OP_POLL, 0, fds as usize as u64, nfds as u32, 0)
+}

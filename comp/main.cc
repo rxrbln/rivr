@@ -49,7 +49,7 @@ static void usage() {
           "  --verify-ir   verify SSA IR invariants between passes\n"
           "  --dump-mir    print machine IR before register allocation\n"
           "  --target T    target architecture: rv64, arm64, arm64-macos, x86-64,\n"
-          "                x86-64-macos, i386, ppc64, ppc64be, ppc, ia64, arm, alpha,\n"
+          "                x86-64-macos, x86-64-krnl, i386, ppc64, ppc64be, ppc, ia64, arm, alpha,\n"
           "                mips64el (n64), sparc, sparc64, m68k, hppa, hppa64 (PA 2.0 wide\n"
           "                mode, untested), sh4, i860, avr (ATmega2560, freestanding),\n"
           "                bfin (ADSP-BF5xx) (default: this host, else rv64)\n"

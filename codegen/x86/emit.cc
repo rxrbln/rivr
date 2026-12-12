@@ -330,14 +330,15 @@ static const char* regNames32[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "es
 static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
-X86::X86(bool i386, bool macos) {
+X86::X86(bool i386, bool macos, bool krnl) {
   prefetchAhead = 256;
   prefetchLine = 64;
   if (i386) {
     init32();
     return;
   }
-  name = macos ? "x86-64-macos" : "x86-64";
+  this->krnl = krnl;
+  name = macos ? "x86-64-macos" : krnl ? "x86-64-krnl" : "x86-64";
   macho = macos;
   if (macos)
     symPrefix = "_";
@@ -376,7 +377,7 @@ X86::X86(bool i386, bool macos) {
   elfAbsWord = 1;   // R_X86_64_64
   elfRelative = 8;  // R_X86_64_RELATIVE
   pageSize = 4096;
-  baseAddr = macos ? 0x100000000ull : 0x400000ull;
+  baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull : 0x400000ull;
   static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
   for (u32 r : order) {
     ri.order[RC_INT].push(r);
@@ -1642,9 +1643,9 @@ struct X64Emitter : Emitter {
   bool vexAll;
   // i386: no REX, absolute addresses (position independent: from the PC
   // base); ps: SSE without SSE2's packed doubles
-  bool m32, ps, macos;
-  X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false, bool m = false)
-      : Emitter(fn, ob), vexAll(v), m32(i386), ps(p), macos(m) {}
+  bool m32, ps, macos, krnl;
+  X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false, bool m = false, bool k = false)
+      : Emitter(fn, ob), vexAll(v), m32(i386), ps(p), macos(m), krnl(k) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == JCC; }
@@ -2811,6 +2812,10 @@ struct X64Emitter : Emitter {
         b8(0x48);
         b8(0xF7);
         b8(0xD8);  // neg rax
+      } else if (krnl) {
+        // krnl x86-64 syscall entry: int $0x80 (RAX = kRingEnter, RDI = IoRing*, RSI = flags)
+        b8(0xCD);
+        b8(0x80);
       } else {
         b8(0x0F);
         b8(0x05);
@@ -2846,7 +2851,7 @@ struct X64Emitter : Emitter {
 }  // namespace
 
 void X86::emit(MFunc& f, Obj& o) {
-  X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2), macho);
+  X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2), macho, krnl);
   // the thunk of the PC base (the anchor of the code that precedes it in
   // the layout is the previous sizing round's, unchanged in the last one)
   bool base = false;
@@ -2887,6 +2892,49 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, 0x02000001u);  // mov eax, SYS_exit (BSD class 2 | 1)
     put8(o.text, 0x0F);
     put8(o.text, 0x05);
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
+  if (krnl) {
+    // krnl enters _start with rsp 16-byte aligned and rdi = task_id.
+    if (args) {
+      put8(o.text, 0x31);
+      put8(o.text, 0xFF);  // xor edi, edi
+      put8(o.text, 0x31);
+      put8(o.text, 0xF6);  // xor esi, esi
+    }
+    put8(o.text, 0xE8);
+    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
+    put32(o.text, 0);
+    if (mainRet) {
+      put8(o.text, 0x89);
+      put8(o.text, 0xC3);  // mov ebx, eax
+    } else {
+      put8(o.text, 0x31);
+      put8(o.text, 0xDB);  // xor ebx, ebx
+    }
+    // Allocate & zero a 64-byte aligned abi::IoRing (1344 bytes = 168 qwords) on the stack
+    // and submit a single kExit (opcode=5, op_flags=ebx) SQE via int $0x80 (rax=1, rdi=ring, rsi=0).
+    static const u8 kKrnlExitStub[] = {
+        0x48, 0x83, 0xE4, 0xC0,                         // and rsp, -64
+        0x48, 0x81, 0xEC, 0x40, 0x05, 0x00, 0x00,       // sub rsp, 0x540
+        0x48, 0x89, 0xE7,                               // mov rdi, rsp
+        0x31, 0xC0,                                     // xor eax, eax
+        0xB9, 0xA8, 0x00, 0x00, 0x00,                   // mov ecx, 168
+        0xFC, 0xF3, 0x48, 0xAB,                         // cld; rep stosq
+        0xC7, 0x44, 0x24, 0x04, 0x01, 0x00, 0x00, 0x00, // mov dword [rsp+4], 1 (sq_tail)
+        0xC7, 0x44, 0x24, 0x10, 0x10, 0x00, 0x00, 0x00, // mov dword [rsp+16], 16 (capacity)
+        0xC7, 0x44, 0x24, 0x14, 0x0F, 0x00, 0x00, 0x00, // mov dword [rsp+20], 15 (mask)
+        0xC6, 0x44, 0x24, 0x40, 0x05,                   // mov byte  [rsp+64], 5 (kExit)
+        0x89, 0x5C, 0x24, 0x5C,                         // mov dword [rsp+92], ebx (op_flags)
+        0x48, 0x89, 0xE7,                               // mov rdi, rsp
+        0x31, 0xF6,                                     // xor esi, esi
+        0xB8, 0x01, 0x00, 0x00, 0x00,                   // mov eax, 1 (kRingEnter)
+        0xCD, 0x80,                                     // int 0x80
+        0xEB, 0xFE,                                     // jmp $
+    };
+    for (u8 b : kKrnlExitStub)
+      put8(o.text, b);
     o.startSize = o.text.n - o.startOff;
     return;
   }
@@ -2973,6 +3021,7 @@ u8 X86::symKind(u16 op) {
 
 Target* targetX86_64() { return new x86::X86(false, false); }
 Target* targetX86_64MacOS() { return new x86::X86(false, true); }
+Target* targetX86_64Krnl() { return new x86::X86(false, false, true); }
 
 // R_X86_64_PLT32 for calls, R_X86_64_PC32 for data and function addresses;
 // i386: R_386_32 for absolute addresses, R_386_PC32 for calls

@@ -604,6 +604,7 @@ Target* targetARM64();
 Target* targetARM64MacOS();
 Target* targetX86_64();
 Target* targetX86_64MacOS();
+Target* targetX86_64Krnl();
 Target* targetI386();
 Target* targetPPC64();
 Target* targetPPC64BE();
