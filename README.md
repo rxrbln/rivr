@@ -60,6 +60,16 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 | `bfin` | Analog Devices Blackfin (ADSP-BF5xx, `LSETUP`, 2×16-bit DSP SIMD, soft-float) | ELF32, `.o` |
 | `avr` | 8-bit AVR (ATmega2560, 16-bit words, Harvard `dataVA`, freestanding PoC) | ELF32, `.o` |
 
+### Cortex-A72 and Cortex-A76
+
+For `--target arm64`, use `--cpu cortex-a72` on the Raspberry Pi 4 or
+`--cpu cortex-a76` on the Raspberry Pi 5 and the Orange Pi 5 Plus's big
+cores. Both models enable CRC32 and tune loop placement for out-of-order
+execution. The A72 uses 16-byte instruction regions and the A76 uses
+32-byte regions. The A76 also enables FP16 arithmetic. Both widen half
+inputs with NEON for f32 dot products at `-O3`. Neither implies `+fhm` or
+SVE. Omitting `--cpu` keeps the Armv8-A baseline.
+
 ### krnl targets
 
 On `i386-krnl`, the entry stub skips the return address and task argument that
@@ -141,14 +151,6 @@ build/rivr -g -O2 prog.rv -o prog            # DWARF debug info (-g never change
 build/rivr --format -i prog.rv               # format source per STYLE.md
 build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated assembly
 ```
-
-For `--target arm64`, use `--cpu cortex-a72` on the Raspberry Pi 4 or
-`--cpu cortex-a76` on the Raspberry Pi 5 and the Orange Pi 5 Plus's big
-cores. Both models enable CRC32 and tune loop placement for out-of-order
-execution. The A72 uses 16-byte instruction regions and the A76 uses
-32-byte regions. The A76 also enables FP16 arithmetic. Both widen half
-inputs with NEON for f32 dot products at `-O3`. Neither implies `+fhm` or
-SVE. Omitting `--cpu` keeps the Armv8-A baseline.
 
 ## Performance Snapshot
 

@@ -1071,12 +1071,12 @@ static const CpuModel models[] = {
     {"generic", "rv64 rv64-krnl", "", false, 2, 1, false, rvio, 8, 6, 0, false, false, 0},
     {"rva22", "rv64 rv64-krnl", "c,zba,zbb,zbs,zicbop,zicclsm,zfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 1},
     {"rva23", "rv64 rv64-krnl", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 1},
+    {"armv8.2", "arm64 arm64-macos arm64-krnl", "fp16,crc", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
+    {"armv9", "arm64 arm64-macos arm64-krnl", "fp16,crc,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
     // Arm Software Optimization Guides, A72 (UAN 0016A, 4.1, 4.7) and A76
     // (PJ DOC-466751330-7215, 4.1, 4.9): 16- and 32-byte branch target regions.
     {"cortex-a72", "arm64 arm64-macos arm64-krnl", "crc", true, 3, 0, false, a72, 16, 12, 0, false, false, 0, 16, 16, 0, 0, false, 3},
     {"cortex-a76", "arm64 arm64-macos arm64-krnl", "fp16,crc", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 16, 32, 0, 0, false, 2},
-    {"armv8.2", "arm64 arm64-macos arm64-krnl", "fp16,crc", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
-    {"armv9", "arm64 arm64-macos arm64-krnl", "fp16,crc,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
     {"pa8000", "hppa hppa64", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"i860", "i860", "", false, 1, 0, false, i860c, 0, 0, 0, false, false, 0},
 };
