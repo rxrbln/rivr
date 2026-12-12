@@ -1,2 +1,3 @@
 // rivr - krnl microkernel target (arm64-krnl)
 import krnl;
+pub const *u8 KRNL_ARCH = "aarch64";

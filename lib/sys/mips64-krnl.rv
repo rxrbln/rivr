@@ -1,2 +1,3 @@
 // rivr - krnl microkernel target (mips64-krnl)
 import krnl;
+pub const *u8 KRNL_ARCH = "mips64";

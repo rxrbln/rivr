@@ -16,6 +16,8 @@ pub const u8 KRNL_OP_CLOSE = 4;
 pub const u8 KRNL_OP_EXIT = 5;
 pub const u8 KRNL_OP_SHM_CREATE = 10;
 pub const u8 KRNL_OP_SHM_MAP = 11;
+pub const u8 KRNL_OP_SPAWN = 14;
+pub const u8 KRNL_OP_WAIT = 17;
 pub const u8 KRNL_OP_MAP = 18;
 pub const u8 KRNL_OP_PIPE = 19;
 pub const u8 KRNL_OP_UNLINK = 20;
@@ -32,8 +34,11 @@ pub const u8 KRNL_OP_SIGNAL = 32;
 pub const u8 KRNL_OP_PROTECT = 33;
 pub const u8 KRNL_OP_DUP2 = 49;
 
-// krnl abi::SqeFlags
-pub const u8 KRNL_SQE_SHM = 1;
+// krnl abi::SqeFlags & spawn flags
+pub const u8 KRNL_SQE_SHM       = 1;
+pub const u8 KRNL_SQE_LINK      = 2;
+pub const u8 KRNL_SQE_LAST_FD   = 4;
+pub const u32 KRNL_SPAWN_ELF_BUF = 512;
 
 // krnl abi::OpenFlags
 pub const u32 KRNL_OPEN_READ = 1;
@@ -352,4 +357,132 @@ pub fn i64 krnl_unmap(*u8 p, i64 n) {
 
 pub fn i64 krnl_protect(*u8 p, i64 n, i64 prot) {
     krnl_ring_call(KRNL_OP_PROTECT, 0, p as usize as u64, n as u32, prot as u32)
+}
+
+fn krnl_push_sqe(u8 opcode, u8 sqe_flags, u32 handle, u64 addr, u32 len, u32 op_flags,
+                 u64 offset = 0, u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
+    u32 slot = g_krnl_ring.sq_tail & 15;
+    g_krnl_ring.sq[slot].opcode = opcode;
+    g_krnl_ring.sq[slot].flags = sqe_flags;
+    g_krnl_ring.sq[slot].reserved = 0;
+    g_krnl_ring.sq[slot].handle = handle;
+    g_krnl_ring.sq[slot].offset = offset;
+    g_krnl_ring.sq[slot].addr = addr;
+    g_krnl_ring.sq[slot].len = len;
+    g_krnl_ring.sq[slot].op_flags = op_flags;
+    g_krnl_ring.sq[slot].user_data = g_krnl_seq;
+    g_krnl_ring.sq[slot].aux[0] = aux0;
+    g_krnl_ring.sq[slot].aux[1] = aux1;
+    g_krnl_ring.sq[slot].aux[2] = aux2;
+    g_krnl_seq += 1;
+    g_krnl_ring.sq_tail += 1;
+}
+
+fn bool krnl_drain_cqes(i64 count, *i64 out_res) {
+    i64 got = 0;
+    for (i64 spins = 0; got < count && spins < 100000; spins += 1) {
+        syscall(SYS_RING_ENTER, &g_krnl_ring, 0);
+        while got < count && g_krnl_ring.cq_head != g_krnl_ring.cq_tail {
+            u32 cslot = g_krnl_ring.cq_head & 15;
+            out_res[got] = g_krnl_ring.cq[cslot].result as i64;
+            g_krnl_ring.cq_head += 1;
+            got += 1;
+        }
+    }
+    got == count
+}
+
+// Native batched 3-SQE linked readfile (kOpen -> kRead(SHM) -> kClose in one syscall)
+pub fn i64 krnl_readfile(*u8 path, *u8 buf, i64 count) {
+    if path == null || buf == null || count <= 0 {
+        return -22;
+    }
+    if !krnl_ensure_shm() {
+        return -5;
+    }
+    krnl_ring_ensure();
+    i64 chunk = if (count > 2047) 2047 else count;
+    g_krnl_shm_buf[0] = 0;
+    krnl_push_sqe(KRNL_OP_OPEN, KRNL_SQE_LINK, 0, path as usize as u64, krnl_cstrlen(path), KRNL_OPEN_READ);
+    krnl_push_sqe(KRNL_OP_READ, KRNL_SQE_SHM | KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, 0, chunk as u32, 0,
+                  0, g_krnl_shm_id as u64, 0);
+    krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
+    [3]i64 res;
+    if !krnl_drain_cqes(3, &res[0]) || res[0] < 0 || res[1] < 0 {
+        return -2;
+    }
+    i64 n = if (res[1] < chunk) res[1] else chunk;
+    i64 slen = 0;
+    while slen < n && g_krnl_shm_buf[slen] != 0 {
+        buf[slen] = g_krnl_shm_buf[slen];
+        slen += 1;
+    }
+    slen
+}
+
+// Native batched 3-SQE linked writefile (kOpen -> kWrite -> kClose in one syscall)
+pub fn i64 krnl_writefile(*u8 path, *u8 buf, i64 count) {
+    if path == null || buf == null || count <= 0 {
+        return -22;
+    }
+    krnl_ring_ensure();
+    if count <= 104 {
+        krnl_push_sqe(KRNL_OP_OPEN, KRNL_SQE_LINK, 0, path as usize as u64, krnl_cstrlen(path), KRNL_OPEN_WRITE);
+        krnl_push_sqe(KRNL_OP_WRITE, KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, buf as usize as u64, count as u32, 0);
+        krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
+        [3]i64 res;
+        if !krnl_drain_cqes(3, &res[0]) || res[0] < 0 || res[1] < 0 {
+            return -2;
+        }
+        return res[1];
+    }
+    if count <= 2048 && krnl_ensure_shm() {
+        for (i64 i = 0; i < count; i += 1) {
+            g_krnl_shm_buf[2048 + i] = buf[i];
+        }
+        krnl_push_sqe(KRNL_OP_OPEN, KRNL_SQE_LINK, 0, path as usize as u64, krnl_cstrlen(path), KRNL_OPEN_WRITE);
+        krnl_push_sqe(KRNL_OP_WRITE, KRNL_SQE_SHM | KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, 0, count as u32, 0,
+                      2048, g_krnl_shm_id as u64, 0);
+        krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
+        [3]i64 res;
+        if !krnl_drain_cqes(3, &res[0]) || res[0] < 0 || res[1] < 0 {
+            return -2;
+        }
+        return res[1];
+    }
+    -22
+}
+
+// Native batched 4-SQE control transaction (kOpen(RW) -> kWrite(cmd) -> kRead(SHM) -> kClose in one syscall)
+pub fn i64 krnl_ctl_query(*u8 ctl_path, *u8 cmd, i64 cmd_len, *u8 resp, i64 resp_cap) {
+    if ctl_path == null || cmd == null || cmd_len <= 0 || cmd_len > 104 {
+        return -22;
+    }
+    if !krnl_ensure_shm() {
+        return -5;
+    }
+    krnl_ring_ensure();
+    i64 rlen = if (resp != null && resp_cap > 1) (if (resp_cap - 1 > 512) 512 else resp_cap - 1) else 16;
+    g_krnl_shm_buf[0] = 0;
+    krnl_push_sqe(KRNL_OP_OPEN, KRNL_SQE_LINK, 0, ctl_path as usize as u64, krnl_cstrlen(ctl_path),
+                  KRNL_OPEN_READ | KRNL_OPEN_WRITE);
+    krnl_push_sqe(KRNL_OP_WRITE, KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, cmd as usize as u64, cmd_len as u32, 0);
+    krnl_push_sqe(KRNL_OP_READ, KRNL_SQE_SHM | KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, 0, rlen as u32, 0,
+                  0, g_krnl_shm_id as u64, 0);
+    krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
+    [4]i64 res;
+    if !krnl_drain_cqes(4, &res[0]) || res[0] < 0 || res[1] < 0 || res[2] < 0 {
+        return -2;
+    }
+    if resp != null && resp_cap > 1 {
+        i64 n = if (res[2] < rlen) res[2] else rlen;
+        i64 slen = 0;
+        while slen < n && g_krnl_shm_buf[slen] != 0 {
+            resp[slen] = g_krnl_shm_buf[slen];
+            slen += 1;
+        }
+        resp[slen] = 0;
+        return slen;
+    }
+    0
 }

@@ -92,7 +92,7 @@ pub fn i64 uname(*Utsname out) {
     copy_cstr(&out.nodename[0], "krnl");
     copy_cstr(&out.release[0], "0.16");
     copy_cstr(&out.version[0], "planB");
-    copy_cstr(&out.machine[0], if (sizeof(usize) == 8) "x86_64" else "x86");
+    copy_cstr(&out.machine[0], KRNL_ARCH);
     copy_cstr(&out.domainname[0], "(none)");
     0
 }
@@ -120,5 +120,6 @@ pub fn i64 nanosleep(i64 sec, i64 nsec) {
 }
 
 pub fn sync() {
-    // krnl flushes writes synchronously through ext2-srv/blk-srv
+    krnl_writefile("/ext2/.ctl", "sync", 4);
+    krnl_writefile("/fs/ctl", "sync", 4);
 }

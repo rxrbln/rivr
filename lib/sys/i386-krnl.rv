@@ -1,2 +1,3 @@
 // rivr - krnl microkernel target (i386-krnl)
 import krnl;
+pub const *u8 KRNL_ARCH = "x86";
