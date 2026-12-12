@@ -611,6 +611,7 @@ Target* targetI386();
 Target* targetI386Krnl();
 Target* targetPPC64();
 Target* targetPPC64BE();
+Target* targetPPC64Krnl();
 Target* targetPPC32();
 Target* targetPPC32Krnl();
 Target* targetIA64();

@@ -1028,7 +1028,7 @@ static const CpuModel models[] = {
     // (about 20 cycles) where a load reads an older store's bytes in its group
     // or fewer than four instructions after it (970FX User's Manual 6.1, 6.2)
     {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0, 32, 32, 0, 0, false, 0, false, 5, 6, 4, 20},
-    {"970", "ppc64 ppc64be", "fsqrt,altivec", true, 5, 0, false, g5, 0, 0, 0, false, false, 0, 32, 32, 0, 0, false, 0, false, 5, 6, 4, 20},
+    {"970", "ppc64 ppc64be ppc64-krnl", "fsqrt,altivec", true, 5, 0, false, g5, 0, 0, 0, false, false, 0, 32, 32, 0, 0, false, 0, false, 5, 6, 4, 20},
     {"power6", "ppc64 ppc64be", "fsqrt,altivec,fprnd", false, 5, 0, false, p6s, 0, 0, 0, false, false, 0},
     {"e5500", "ppc64 ppc64be", "isel", true, 2, 0, false, e55, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"e6500", "ppc64 ppc64be", "isel,altivec", true, 2, 0, false, e65, 0, 0, 0, false, false, 0, 0, 0, 64},

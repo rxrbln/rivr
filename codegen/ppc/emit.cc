@@ -270,7 +270,7 @@ static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
 PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   froundModes = 0x0f;  // frin rounds halves away from zero, none to even
-  name = w32 ? (krnl ? "ppc-krnl" : "ppc") : be ? "ppc64be"
+  name = w32 ? (krnl ? "ppc-krnl" : "ppc") : be ? (krnl ? "ppc64-krnl" : "ppc64be")
                                                 : "ppc64";
   dwarfSP = R1;
   dwarfRA = LR_DWARF;
@@ -302,7 +302,7 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   prefetchLine = w32 ? 32 : 128;
   prefetchAhead = 256;
   cc = w32 ? CC_PPC32 : CC_ELFV2;
-  baseAddr = 0x10000000;
+  baseAddr = (!w32 && krnl) ? 0x1000000000ULL : 0x10000000ULL;
   // the 64-bit baseline (POWER4 level) scheduled for the 970, 32-bit for the 7400 (README.md, CPU models)
   schedModel = w32 ? "7400" : "970";
   for (u32 r = 10; r >= 3; r--) {
@@ -1588,10 +1588,19 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   if (krnl) {
     auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
     if (args) {
-      put(dform(32, R3, R1, 0));      // lwz r3, 0(r1)
-      put(dform(14, R3 + 1, R1, 4));  // addi r4, r1, 4
+      put(dform(w32 ? 32 : 58, R3, R1, 0));      // lwz/ld r3, 0(r1)
+      put(dform(14, R3 + 1, R1, w32 ? 4 : 8));   // addi r4, r1, 4/8
     }
-    put(dform(37, R1, R1, -16));  // stwu r1, -16(r1)
+    if (w32) {
+      put(dform(37, R1, R1, -16));  // stwu r1, -16(r1)
+    } else {
+      put(0x429F0005u);
+      put(0x7C0802A6u | R2 << 21);  // mflr r2
+      o.relocs.push(Reloc{o.text.n, REL_PCREL_HA_LO, RS_LAYOUT, LS_GP, 0});
+      put(dform(15, R2, R2, 0));
+      put(dform(14, R2, R2, 0));
+      put(dform(62, R1, R1, -32) | 1);  // stdu r1, -32(r1)
+    }
     o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});
     put(18u << 26 | 1);  // bl main
     if (mainRet) {
@@ -1600,8 +1609,8 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     } else {
       put(dform(14, 30, 0, 0));  // li r30, 0
     }
-    // Align r1 to 64 bytes (rlwinm r1, r1, 0, 0, 25), allocate & zero 1344-byte abi::IoRing
-    put(0x54210032u);                                                // rlwinm r1, r1, 0, 0, 25
+    // Align r1 to 64 bytes (rlwinm for 32-bit, rldicr r1, r1, 0, 57 for 64-bit), allocate & zero 1344-byte abi::IoRing
+    put(w32 ? 0x54210032u : 0x78210064u);
     put(dform(14, R1, R1, -1344));                                   // addi r1, r1, -1344
     put(dform(14, 5, 0, 0));                                         // li r5, 0
     put(dform(14, 6, 0, 0));                                         // li r6, 0
@@ -1714,7 +1723,8 @@ u8 PPC::symKind(u16 op) {
 }  // namespace ppc
 
 Target* targetPPC64() { return new ppc::PPC(false, false); }
-Target* targetPPC64BE() { return new ppc::PPC(true, false); }
+Target* targetPPC64BE() { return new ppc::PPC(true, false, false); }
+Target* targetPPC64Krnl() { return new ppc::PPC(true, false, true); }
 Target* targetPPC32() { return new ppc::PPC(true, true, false); }
 Target* targetPPC32Krnl() { return new ppc::PPC(true, true, true); }
 

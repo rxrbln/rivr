@@ -1081,6 +1081,8 @@ Target* targetByName(const std::string& name) {
     return targetPPC64();
   if (name == "ppc64be")
     return targetPPC64BE();
+  if (name == "ppc64-krnl")
+    return targetPPC64Krnl();
   if (name == "ppc")
     return targetPPC32();
   if (name == "ppc-krnl")
