@@ -195,11 +195,16 @@ struct Vectorizer : VecBase {
     u32 sz, st, used;
     bool store, seg, sign;
     Inst *first, *last, *v;
-    bool perm = false;
+    bool perm = false, dotb = false, dotBias = false;
     u32 src = 0;
+    u8 dotC[4] = {};
+    i64 dotOff = 0;
+    Inst *dotRoot = nullptr, *dotVec = nullptr, *dotOffVec = nullptr;
   };
   Vec<Group> groups;
   Vec<u32> grp;                                  // by mem index: its group, ~0u none
+  Vec<u8> dotDead;                               // by id: consumed by a dotb group
+  Inst* dotSign = nullptr;                       // preheader splat of 0x80 for biased VDotB
   u32 tail = 0;                                  // elements past each vector a group's loads read
   Inst* fieldMask[ELEM_SIZES][ELEM_SIZES] = {};  // by log2 lane bytes, log2 field bytes
   Vec<Inst*> psrc;                               // permuted groups' source vectors in the body being emitted
@@ -1024,7 +1029,7 @@ struct Vectorizer : VecBase {
   // apart by shifts and masks, or put together by masks, shifts and or;
   // else permuted where the unit has byte permutes, or loaded at the
   // structure width and narrowed into lanes (VC_NARROW)
-  bool packedNarrow(const Group& g) const { return !g.seg && !g.perm && !g.store && g.st * g.sz > S; }
+  bool packedNarrow(const Group& g) const { return !g.seg && !g.perm && !g.dotb && !g.store && g.st * g.sz > S; }
   bool narrowFits(const Group& g) {
     u32 w = g.st * g.sz;
     if (g.store || isVecFloat(lane) || !U.bytes || (w & (w - 1)) || w <= S || w > M.wordBits / 8 || !lanesFit(w))
@@ -1038,11 +1043,163 @@ struct Vectorizer : VecBase {
         return false;
     return true;
   }
+  // stride-2 or stride-4 unsigned byte group consumed solely by a constant-
+  // weighted linear combination in i16 lanes whose pairwise products cannot
+  // saturate vpmaddubsw (either signed i8 coeffs directly, or unsigned u8
+  // coeffs with pixels biased by -128 via xor 0x80)
+  bool dotbFits(Group& g, u32 gi) {
+    if (g.store || g.sz != 1 || (g.st != 2 && g.st != 4) || g.sign)
+      return false;
+    if (S != 2 || isVecFloat(lane) || !U.bytes || U.bytes < 16 || !(caps() & VC_DOTB) || mixed)
+      return false;
+    Block* bb = g.first->bb;
+    Vec<Inst*> loads;
+    for (u32 j = 0; j < mem.n; j++) {
+      if (grp[j] != gi)
+        continue;
+      if (mem[j].op->bb != bb)
+        return false;
+      loads.push(mem[j].op);
+    }
+    auto isLin = [&](Inst* u) {
+      if (u->bb != bb || (aff.n && aff[u->id]))
+        return false;
+      if (u->op == Op::Add || u->op == Op::Sub || u->op == Op::Neg)
+        return true;
+      if (u->op == Op::Mul)
+        return u->args[0]->op == Op::Const || u->args[1]->op == Op::Const;
+      if (u->op == Op::Shl)
+        return u->args[1]->op == Op::Const && u->args[1]->imm >= 0 && u->args[1]->imm < 16;
+      return false;
+    };
+    // find a maximal linear root in bb whose DAG consumes every load of g
+    Vec<u8> inTree;
+    Vec<Inst*> nodes;
+    for (Inst* cand : bb->insts) {
+      if (cand->dead || !isLin(cand))
+        continue;
+      bool maximal = false;
+      for (Inst* u : cand->users)
+        if (!dbg(u) && !isLin(u)) {
+          maximal = true;
+          break;
+        }
+      if (!maximal)
+        continue;
+      inTree.clear();
+      inTree.resize(f->nextId);
+      nodes.clear();
+      i64 coeff[4] = {}, constOff = 0;
+      u32 seenLoads = 0, steps = 0;
+      auto parse = [&](auto& self, Inst* x, i64 scale) -> bool {
+        if (++steps > 64)
+          return false;
+        if (x->op == Op::Const) {
+          constOff += scale * x->imm;
+          return true;
+        }
+        if (x->op == Op::Load) {
+          u32 mi = memIdx(x);
+          if (mi == ~0u || grp[mi] != gi)
+            return false;
+          if (!inTree[x->id]) {
+            inTree[x->id] = 1;
+            nodes.push(x);
+            seenLoads++;
+          }
+          u32 pos = (u32)(mem[mi].disp - g.start);
+          coeff[pos] += scale;
+          return true;
+        }
+        if (!isLin(x))
+          return false;
+        if (!inTree[x->id]) {
+          inTree[x->id] = 1;
+          nodes.push(x);
+        }
+        if (x->op == Op::Add)
+          return self(self, x->args[0], scale) && self(self, x->args[1], scale);
+        if (x->op == Op::Sub)
+          return self(self, x->args[0], scale) && self(self, x->args[1], -scale);
+        if (x->op == Op::Neg)
+          return self(self, x->args[0], -scale);
+        if (x->op == Op::Mul) {
+          bool c0 = x->args[0]->op == Op::Const;
+          return self(self, x->args[c0 ? 1 : 0], scale * x->args[c0 ? 0 : 1]->imm);
+        }
+        return self(self, x->args[0], scale * (1ll << x->args[1]->imm));
+      };
+      if (!parse(parse, cand, 1) || seenLoads != loads.n)
+        continue;
+      bool ok = true;
+      for (Inst* n : nodes) {
+        if (n == cand)
+          continue;
+        for (Inst* u : n->users)
+          if (!dbg(u) && !inTree[u->id]) {
+            ok = false;
+            break;
+          }
+        if (!ok)
+          break;
+      }
+      if (!ok)
+        continue;
+      u32 nonzero = 0;
+      for (u32 p = 0; p < g.st; p++)
+        if (coeff[p])
+          nonzero++;
+      if (nonzero < 2)
+        continue;
+      // check unbiased (signed i8 coeffs) then biased (unsigned u8 coeffs, pixels ^ 0x80)
+      bool unb = true, bia = true;
+      for (u32 p = 0; p < g.st; p++) {
+        if (coeff[p] < -128 || coeff[p] > 127)
+          unb = false;
+        if (coeff[p] < 0 || coeff[p] > 255)
+          bia = false;
+      }
+      for (u32 j = 0; j < g.st; j += 2) {
+        i64 a = coeff[j], b = coeff[j + 1];
+        i64 hi = 255 * (a > 0 ? a : 0) + 255 * (b > 0 ? b : 0);
+        i64 lo = 255 * (a < 0 ? a : 0) + 255 * (b < 0 ? b : 0);
+        if (hi > 32767 || lo < -32768)
+          unb = false;
+        if (a + b > 256)
+          bia = false;
+      }
+      if (!unb && !bia)
+        continue;
+      g.dotBias = !unb;
+      i64 sumC = 0;
+      for (u32 p = 0; p < 4; p++) {
+        i64 c = p < g.st ? coeff[p] : 0;
+        g.dotC[p] = (u8)c;
+        sumC += c;
+      }
+      g.dotOff = (constOff + (g.dotBias ? 128 * sumC : 0)) & 0xffff;
+      g.dotRoot = cand;
+      g.dotVec = g.dotOffVec = nullptr;
+      for (Inst* n : nodes)
+        dotDead[n->id] = 1;
+      return true;
+    }
+    return false;
+  }
   bool groupsFit() {
     u32 c = caps();
-    for (Group& g : groups) {
+    dotDead.clear();
+    dotDead.resize(f->nextId);
+    dotSign = nullptr;
+    for (u32 gi = 0; gi < groups.n; gi++) {
+      Group& g = groups[gi];
       u32 w = g.st * g.sz, need = g.store ? VC_SHL | VC_LOGIC : VC_SHRL | VC_LOGIC | (g.sign ? VC_SHL | VC_SHRA : 0u);
-      g.perm = false;
+      g.perm = g.dotb = false;
+      g.dotRoot = g.dotVec = g.dotOffVec = nullptr;
+      if (dotbFits(g, gi)) {
+        g.dotb = true;
+        continue;
+      }
       if (g.seg || (!isVecFloat(lane) && !(w & (w - 1)) && w <= S && (w == S || (c & VC_WIDEN)) && (c & need) == need))
         continue;
       if (permFits(g)) {
@@ -1123,6 +1280,11 @@ struct Vectorizer : VecBase {
   // to the scalar loop
   void permTail() {
     for (const Group& g : groups) {
+      if (g.dotb) {
+        if (!(g.used >> (g.st - 1) & 1) && tail < 1)
+          tail = 1;
+        continue;
+      }
       if (!g.perm || g.store)
         continue;
       u32 hi = 0, w = window(g), ss = g.st * g.sz;
@@ -1165,7 +1327,7 @@ struct Vectorizer : VecBase {
   }
   bool anyPerm() const {
     for (const Group& g : groups)
-      if (g.perm)
+      if (g.perm || g.dotb)
         return true;
     return false;
   }
@@ -1689,6 +1851,12 @@ struct Vectorizer : VecBase {
   // compares and selects their mask operations; setup: the guards of both
   // fixed width loops, six per overlap check, the splats
   u32 vcost(Inst* x) {
+    if (dotDead.n && dotDead[x->id]) {
+      for (const Group& g : groups)
+        if (g.dotb && g.dotRoot == x)
+          return g.st == 4 ? 6 : 2;
+      return 0;
+    }
     u32 c = 1;
     u32 g = x->op == Op::Load || x->op == Op::Store ? grp[memIdx(x)] : ~0u;
     if (g != ~0u && groups[g].perm)
@@ -2235,7 +2403,9 @@ struct Vectorizer : VecBase {
     }
     // permuted groups: the sources of loads to the last member, the controls throughout
     for (const Group& g : groups)
-      if (g.perm && !g.store) {
+      if (g.dotb) {
+        splatsNeeded += g.dotBias ? 2 : 1;
+      } else if (g.perm && !g.store) {
         span(at[g.first->id], at[g.last->id], pieces(g));
       } else if (!g.seg && !g.perm) {
         if (g.sz < S || g.store)
@@ -3035,6 +3205,45 @@ struct Vectorizer : VecBase {
       for (Inst* x : R[r]->insts) {
         if (x->dead || aff[x->id])
           continue;
+        if (dotDead.n && dotDead[x->id]) {
+          for (Group& g : groups) {
+            if (!g.dotb || g.dotRoot != x)
+              continue;
+            if (!g.dotVec) {
+              Vec<u8> cb;
+              cb.resize(U.bytes);
+              for (u32 p = 0; p < U.bytes; p++)
+                cb[p] = g.dotC[p % g.st];
+              g.dotVec = rodataVec(std::move(cb), IT_V8, 1, U.bytes, ".Lvdot");
+            }
+            if (g.dotBias && !dotSign)
+              dotSign = make(G, Op::VSplat, IT_V8, k(G, 0x80));
+            if (g.dotOff && !g.dotOffVec)
+              g.dotOffVec = make(G, Op::VSplat, IT_V16, k(G, g.dotOff));
+            Inst* a0 = saddr(b, g.base, g.st, g.start, idx, off);
+            Inst* v0 = make(b, Op::VLoad, IT_V8, a0, k(b, U.bytes));
+            v0->size = 1;
+            if (g.dotBias)
+              v0 = make(b, Op::Xor, IT_V8, dotSign, v0);
+            Inst* d;
+            if (g.st == 4) {
+              Inst* v1 = make(b, Op::VLoad, IT_V8, make(b, Op::Add, IT_W, a0, k(b, U.bytes)), k(b, U.bytes));
+              v1->size = 1;
+              if (g.dotBias)
+                v1 = make(b, Op::Xor, IT_V8, dotSign, v1);
+              d = make(b, Op::VDotB, IT_V16, v0, v1, g.dotVec);
+            } else {
+              d = make(b, Op::VDotB, IT_V16, v0, g.dotVec);
+            }
+            d->imm = g.st;
+            d->aux = g.dotBias ? 1 : 0;
+            if (g.dotOff)
+              d = make(b, Op::Add, IT_V16, d, g.dotOffVec);
+            vmap[x->id] = d;
+            break;
+          }
+          continue;
+        }
         if (x == step && stepLane) {
           vmap[x->id] = lane1(b, x);
         } else if ((x->op == Op::Load || x->op == Op::Store) && grp[memIdx(x)] != ~0u) {

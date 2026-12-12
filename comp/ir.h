@@ -165,6 +165,10 @@ enum class Op : u8 {
   // lanes into one of S byte lanes (a low half, b high half); aux 1: lanes
   // fit signed 8 * S bits
   VNarrow,
+  // VDotB(v0[, v1], coeff) (VC_DOTB): weighted byte dot-product of interleaved
+  // structures of imm (2 or 4) bytes into i16 lanes; aux 0: v unsigned, coeff
+  // signed; aux 1: coeff unsigned, v signed (biased by 0x80)
+  VDotB,
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
   // VSwap(v): swaps lanes 0 and 1 of v
   VPack,
@@ -576,6 +580,7 @@ enum VecCap : u32 {
   VC_UMIN = 1u << 24,    // UMin, UMax of integer lanes
   VC_NARROW = 1u << 25,  // VNarrow into these integer lanes from double-width lanes
   VC_LTU = 1u << 26,     // unsigned less-than lane masks
+  VC_DOTB = 1u << 27,    // VDotB: packed byte dot-product into i16 lanes
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

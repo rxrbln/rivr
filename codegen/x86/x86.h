@@ -285,10 +285,14 @@ enum Op : u16 {
   VPEXTRW,
   PCMPGTB,
   PCMPGTW,
-  PCMPGTQ,  // like PCMPGTD (PCMPGTQ: AVX2)
-  PMULUDQ,  // like PCMPGTD: the even dwords' 64-bit unsigned products
-  PMADDWD,  // SSE2 66 0F F5: signed i16 pairs multiplied and added to i32 lanes
-  PSADBW,   // SSE2/AVX2/AVX-512BW 66 0F F6: unsigned byte sum of abs diffs into u64 lanes
+  PCMPGTQ,    // like PCMPGTD (PCMPGTQ: AVX2)
+  PMULUDQ,    // like PCMPGTD: the even dwords' 64-bit unsigned products
+  PMADDWD,    // SSE2 66 0F F5: signed i16 pairs multiplied and added to i32 lanes
+  PMADDUBSW,  // SSSE3/AVX2/AVX-512BW 66 0F 38 04: u8*i8 pairs summed into i16 lanes
+  PHADDW,     // SSSE3/AVX2 66 0F 38 01: horizontal i16 pair sums
+  VPERMQ,     // AVX2 66 0F 3A W1 00 ib: permute 64-bit lanes across 256-bit vector
+  VPMOVDW,    // AVX-512BW F3 0F 38 33: truncate 16x i32 in zmm to 16x i16 in ymm
+  PSADBW,     // SSE2/AVX2/AVX-512BW 66 0F F6: unsigned byte sum of abs diffs into u64 lanes
   // SSSE3/SSE4.1/AVX2/AVX-512 map 2 (0F 38): abs (unary) and min/max (binary, W1 for 64-bit)
   PABSB,
   PABSW,

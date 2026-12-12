@@ -2673,6 +2673,41 @@ struct Sel : ISel {
         vbin(POR, v(i), d, reg(i->args[2]));
       break;
     }
+    case ::Op::VDotB: {
+      bool st4 = i->imm == 4;
+      u32 rc = reg(i->args[st4 ? 2 : 1]);
+      auto dot = [&](u32 d, u32 rv) { vbin(PMADDUBSW, d, i->aux ? rc : rv, i->aux ? rv : rc); };
+      if (!st4) {
+        dot(v(i), reg(a));
+        break;
+      }
+      u32 p0 = newV(RC_VEC), p1 = newV(RC_VEC);
+      dot(p0, reg(a));
+      dot(p1, reg(b));
+      if (evex()) {
+        u32 ones = newV(RC_VEC), s0 = newV(RC_VEC), s1 = newV(RC_VEC), n0 = newV(RC_VEC), n1 = newV(RC_VEC);
+        vshift(PSRLW, ones, vconst(VONES), 15);
+        vbin(PMADDWD, s0, p0, ones);
+        vbin(PMADDWD, s1, p1, ones);
+        put(vm(mRR(VPMOVDW, n0, s0)));
+        put(vm(mRR(VPMOVDW, n1, s1)));
+        MInst sh = mRR(VSHUFI32X4, v(i), n0);
+        sh.nu = 2;
+        sh.r[2] = n1;
+        sh.imm = 0x44;
+        sh.aux = X_EVEX;
+        put(sh);
+      } else if (avx()) {
+        u32 h = newV(RC_VEC);
+        vbin(PHADDW, h, p0, p1);
+        MInst p = mRRi(VPERMQ, v(i), h, 0xD8);
+        p.aux = X_VEX;
+        put(p);
+      } else {
+        vbin(PHADDW, v(i), p0, p1);
+      }
+      break;
+    }
     case ::Op::VNarrow: {
       u32 ra = reg(a), rb = reg(b);
       if (lane == 2) {
