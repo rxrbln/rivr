@@ -293,10 +293,12 @@ void rela(Out& r, Target& T, u64 off, u32 sym, u32 type, i64 addend, Vec<u8>& se
 
 }  // namespace
 
-// the file mirrors the memory layout from the text start on
+// page-aligned file offsets for text, read-only and writable data
 void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
   ElfFile e(T);
-  u64 textOff = T.pageSize, roOff = textOff + (L.roVA - L.textVA), dataOff = textOff + (L.dataVA - L.textVA);
+  u64 textOff = T.pageSize;
+  u64 roOff = textOff + alignUp(o.text.n, T.pageSize);
+  u64 dataOff = roOff + alignUp(roBytes(o), T.pageSize);
   // Harvard: the data image follows the text in the file as in the code memory
   if (T.dataVA) {
     textOff = 256;

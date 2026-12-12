@@ -19,6 +19,14 @@ fn f16 sum(*f16 a, isize n) {
     s
 }
 
+fn f16, f16 pair_f16(f16 a, f16 b) {
+    return a + 1.0, b * 2.0;
+}
+
+fn f16, f16 fwd_f16(f16 a, f16 b) {
+    return pair_f16(a, b);
+}
+
 fn main() {
     f16 one = h(1.0), tiny = h(0.00048828125);
     printf("%g %g %g\n", one + h(2.0), h(10.0) / h(3.0), h(0.1) * h(3.0));
@@ -46,4 +54,8 @@ fn main() {
         bits(1.00048828125000001));
     [6]f16 a = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5];
     printf("%g\n", sum(&a[0], countof(a)));
+    f16 px, py;
+    px, py = fwd_f16(h(1.5), h(2.25));
+    auto qx, qy = pair_f16(h(0.5), h(3.0));
+    printf("%g %g\n", px + py, qx + qy);
 }

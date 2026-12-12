@@ -761,6 +761,7 @@ StructDecl* Sema::instStruct(Sym s, Slice<TypeExpr*> targs, Loc l) {
   u32 mark = errorCount();
   StructDecl* d = parseStructInstance(m, g, m.A.slice(args), name);
   g->insts.push(Generic::Inst{m.A.slice(args), d, nullptr});
+  d->pub = g->pub;
   d->gen = g;
   d->genArgs = g->insts.back().args;
   d->ty = types.A.make<Type>();
