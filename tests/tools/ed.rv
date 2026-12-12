@@ -406,10 +406,9 @@ fn i64, bool read_file_lines(*u8 path, *Vec<Line> out) {
 
 fn i64, bool write_file_lines(*Ed ed, *u8 path, isize a1, isize a2) {
     i64 total = 0;
-    if ed.last() > 0 && a1 >= 1 && a2 >= a1 {
+    if (ed.last() > 0 && a1 >= 1 && a2 >= a1)
         for (isize i = a1; i <= a2; i += 1)
             total += line_view(ed.lines.at(i - 1)).n as i64 + 1;
-    }
     if total <= 2048 {
         [2048]u8 sbuf;
         isize pos = 0;

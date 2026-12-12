@@ -302,8 +302,10 @@ enum Op : u16 {
   PMAXSD,
   PMAXUW,
   PMAXUD,
-  KCMPGT,  // AVX-512 a, b/[mem]: k2 = lanes a > b; imm (or X_LANE if X_MEM) = log2 lane bytes
-  KCMPLT,  // AVX-512 a, b/[mem]: k2 = lanes a < b (vpcmp* imm8=1)
+  KCMPGT,   // AVX-512 a, b/[mem]: k2 = lanes a > b; imm (or X_LANE if X_MEM) = log2 lane bytes
+  KCMPLT,   // AVX-512 a, b/[mem]: k2 = lanes a < b (vpcmp* imm8=1)
+  KCMPUGT,  // AVX-512 a, b/[mem]: k2 = lanes a >u b (vpcmpu* imm8=6)
+  KCMPULT,  // AVX-512 a, b/[mem]: k2 = lanes a <u b (vpcmpu* imm8=1)
   // AVX-512 lane masks through k2; imm (or X_LANE if X_MEM) = log2 lane bytes
   KCMPEQ,   // a, b/[mem]: k2 = lanes equal (vpcmpeq*)
   VPMOVM2,  // d = k2 lanes all ones (vpmovm2*)

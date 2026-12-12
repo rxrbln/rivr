@@ -698,18 +698,35 @@ struct Legalizer {
         k += out.n;
       }
     }
-    // compute shifted CallRes slot indices before expanding any call
+    // compute shifted CallRes slot indices from the callee's return types
+    // so dead/removed CallRes instructions do not shift later pieces
+    auto mapCallRes = [&](Inst* c, i64 imm) -> i64 {
+      if (c->op != Op::Call && c->op != Op::CallInd)
+        return imm;
+      const Vec<u8>& rts = c->op == Op::CallInd ? M.sigs[(u32)c->imm].retTy : M.funcs[(u32)c->imm]->abi.retTy;
+      i64 pre = 0, post = 0;
+      for (u8 t : rts) {
+        if (WT == IT_I64) {
+          if (imm == pre)
+            return post;
+          pre += 1;
+          post += t == IT_I64 ? 2 : 1;
+        } else {
+          u32 n = t == IT_I64 ? 2u : 1u;
+          u32 w = t == IT_I64 || t == IT_I32 ? 2u : 1u;
+          if (imm >= pre && imm < pre + n)
+            return post + (imm - pre) * w;
+          pre += n;
+          post += n * w;
+        }
+      }
+      return imm;
+    };
     resIdx.resize(f->nextId);
     for (Block* b : rpo)
       for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::CallRes) {
-          Inst* c = i->args[0];
-          i64 idx = i->imm + (c->ty == WT ? 1 : 0);
-          for (Inst* u : c->users)
-            if (!u->dead && u->op == Op::CallRes && u->imm < i->imm && u->ty == WT)
-              idx++;
-          resIdx[i->id] = idx;
-        }
+        if (!i->dead && i->op == Op::CallRes)
+          resIdx[i->id] = mapCallRes(i->args[0], i->imm);
     Vec<Inst*> dead;
     for (Block* b : rpo) {
       cur = b;

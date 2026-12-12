@@ -748,7 +748,7 @@ struct Sel : ISel {
 
   bool updateForm(MInst& m, Inst* i, bool store) {
     Update up = update(i);
-    if (!up.u)
+    if (!up.u || (store && (i->args[1] == up.p || i->args[1] == up.u)))
       return false;
     updateRegs(m, up, store);
     m.imm = up.c;

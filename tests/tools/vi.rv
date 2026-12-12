@@ -958,6 +958,11 @@ fn apply_char_op(*Vi v, u8 op, isize r1, isize c1, isize r2, isize c2, bool incl
         }
         return;
     }
+    isize max_r = v.lines.len() - 1;
+    r1 = max(0, min(r1, max_r));
+    r2 = max(0, min(r2, max_r));
+    c1 = max(0, min(c1, v.lines.at(r1).n));
+    c2 = max(0, min(c2, v.lines.at(r2).n));
     if r2 < r1 || (r2 == r1 && c2 < c1) {
         isize tr = r1, tc = c1;
         r1 = r2;
@@ -1140,6 +1145,8 @@ fn bool resolve_op_motion(*Vi v, u8 op, i32 mk, isize n, isize raw_cnt, *isize e
         i32 mch = v.read_key();
         if (!resolve_mark(v, mch, er, ec))
             return false;
+        *er = max(0, min(*er, v.lines.len() - 1));
+        *ec = max(0, min(*ec, v.lines.at(*er).n));
         *linewise = mk == '\'';
         return true;
     case '/', '?':

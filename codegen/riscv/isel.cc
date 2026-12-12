@@ -1369,6 +1369,16 @@ struct Sel : ISel {
       }
       break;
     case ::Op::Add: {
+      if ((a->op == ::Op::Slot && isC(b)) || (b->op == ::Op::Slot && isC(a))) {
+        Inst *s = a->op == ::Op::Slot ? a : b, *c = s == a ? b : a;
+        if (c->imm >= -(1LL << 30) && c->imm <= (1LL << 30)) {
+          MInst m = mI(ADDI, v(i), SP, c->imm);
+          m.flags = MF_FRAME;
+          m.sym = (u32)s->imm;
+          put(m);
+          break;
+        }
+      }
       // Zba: (x << 1, 2 or 3) + y, .uw forms for zero-extended 32-bit x
       Inst *x = b->op == ::Op::Shl ? b : a, *y = x == b ? a : b;
       if (zba() && x->op == ::Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 1 && x->args[1]->imm <= 3) {

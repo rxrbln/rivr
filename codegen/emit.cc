@@ -1081,6 +1081,8 @@ Target* targetByName(const std::string& name) {
     return targetPPC64();
   if (name == "ppc64be")
     return targetPPC64BE();
+  if (name == "ppc64-krnl")
+    return targetPPC64Krnl();
   if (name == "ppc")
     return targetPPC32();
   if (name == "ppc-krnl")
@@ -1101,6 +1103,8 @@ Target* targetByName(const std::string& name) {
     return targetSPARC();
   if (name == "sparc64")
     return targetSPARC64();
+  if (name == "sparc64-krnl")
+    return targetSPARC64Krnl();
   if (name == "m68k")
     return targetM68K();
   if (name == "hppa")
