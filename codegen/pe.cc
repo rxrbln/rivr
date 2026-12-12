@@ -412,9 +412,9 @@ struct Unwind {
   }
 };
 
-// the unwind infos at rva and the function table; chains: where the infos
-// hold a table entry of their own (an object's relocations)
-void buildUnwind(Vec<u8>& infos, Vec<u8>& table, const Obj& o, u32 textRva, u32 rva, Vec<u32>* chains = nullptr) {
+}  // namespace
+
+void buildUnwind(Vec<u8>& infos, Vec<u8>& table, const Obj& o, u32 textRva, u32 rva, Vec<u32>* chains) {
   Unwind u;
   u.textRva = textRva;
   u.rva = rva;
@@ -435,6 +435,8 @@ void buildUnwind(Vec<u8>& infos, Vec<u8>& table, const Obj& o, u32 textRva, u32 
     put32(table, r.info);
   }
 }
+
+namespace {
 
 void pad(Vec<u8>& b, u64 n) {
   if (b.n < n)
@@ -822,7 +824,7 @@ bool writePeObject(const char* path, Obj& o, Target& T, bool debug) {
   };
   for (u32 c : chains)
     entry(xsec, c);
-  for (u32 at = 0; at < pdata.n; at += 12)
+  for (u32 at = 0; at < pdata.n; at += PE_FUNCTION)
     entry(psec, at);
   // DWARF: an offset in a debug section, the address of code or data
   for (u32 k = 0; k < dbg.n; k++)

@@ -2,7 +2,7 @@
 // Common Controls 6 (TaskDialogIndirect is not in version 5), the version
 // functions tell the system's version (RtlGetVersion always does)
 // only: x86-64-windows i386-windows
-// not-modes: obj (an object's linker gives the manifest)
+// not-modes: obj jit (an object's linker gives the manifest, the JIT's program is the compiler)
 fn isize main() {
     isize controls = syscall("kernel32.dll!LoadLibraryA", "comctl32.dll") as isize;
     // OSVERSIONINFOW: its size, the major and minor version

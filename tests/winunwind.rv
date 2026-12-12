@@ -1,4 +1,5 @@
 // only: x86-64-windows
+// not-modes: jit (the checks are of an image)
 // the function table and unwind infos (.pdata): the system's stack walk
 // (RtlCaptureStackBackTrace, by RtlVirtualUnwind) through frames that keep
 // integer and float registers, to the start code and the system's own

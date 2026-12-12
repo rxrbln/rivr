@@ -348,8 +348,6 @@ int main(int argc, char** argv) {
     fatal("--image-base does not apply to objects, the linker places them");
   if (shared && (jit || object || haveBase))
     fatal("-shared writes a shared object at address 0, --jit, -c and --image-base do not apply");
-  if (T->pe && jit)
-    fatal("target '%s' has no JIT so far", target.c_str());
   if ((manifest || icon) && (!T->pe || object))
     fatal("--win-manifest and --win-icon are for the executables and DLLs of the Windows targets");
   u32 bytes = 0;

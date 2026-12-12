@@ -1,4 +1,5 @@
 // only: x86-64-windows i386-windows
+// not-modes: jit (the program runs its own file)
 // processes on Windows, by std.proc of lib/windows/ (spawn, waitpid, getenv)
 // and its layer's system call NR_SPAWN (path, argv, envp, three descriptors
 // or null): this program as its own child, arguments arrive as given, a pipe

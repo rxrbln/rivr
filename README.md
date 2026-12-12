@@ -39,9 +39,9 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 |------------|---------------------------|--------|
 | `x86-64` / `x86-64-krnl` | AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT, MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
 | `x86-64-macos` | Intel macOS AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (Darwin/XNU ABI & syscalls, `LC_DYLD_INFO_ONLY` PIE, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, JIT |
-| `x86-64-windows` | Windows AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32+ `.exe`, `.dll`, COFF `.obj` |
+| `x86-64-windows` | Windows AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32+ `.exe`, `.dll`, COFF `.obj`, JIT |
 | `i386` / `i386-krnl` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
-| `i386-windows` | 32-bit Windows x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32 `.exe`, `.dll`, COFF `.obj` |
+| `i386-windows` | 32-bit Windows x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32 `.exe`, `.dll`, COFF `.obj`, JIT |
 | `arm64` / `arm64-krnl` | AArch64 + NEON; optional FP16, FHM, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
 | `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4, NEON | ELF32, `.o`, `.so`, JIT |
@@ -75,10 +75,11 @@ make bench                                   # SHA-256, Dhrystone, and kernel su
 
 On Windows, `msvc.bat` builds `build\rivr.exe` with Microsoft's compiler
 (from a Visual Studio "x64 Native Tools" prompt, or the x86 one for a
-32-bit rivr): a cross compiler for every target. `comp/msvc/` holds what
-the sources need there: GCC's builtins and `__int128` (`gnu.h`, included
-by `util.h`) and the few POSIX calls (`unistd.h`, `sys/mman.h`). The test
-scripts need a POSIX shell.
+32-bit rivr): a cross compiler for every target, with `--jit` for
+`x86-64-windows` (the 32-bit one: `i386-windows`). `comp/msvc/` holds
+what the sources need there: GCC's builtins and `__int128` (`gnu.h`,
+included by `util.h`) and the few POSIX calls (`unistd.h`, `sys/mman.h`).
+The test scripts need a POSIX shell.
 
 Common invocations:
 

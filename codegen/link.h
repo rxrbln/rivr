@@ -65,3 +65,8 @@ bool writePeExec(const char* path, Obj& o, Target& T, u64 base, bool debug, bool
 bool writePeShared(const char* path, Obj& o, Target& T, bool debug);
 // a COFF object of unlinked code for the system linker (link.exe, lld-link)
 bool writePeObject(const char* path, Obj& o, Target& T, bool debug);
+// x86-64: the unwind infos at rva and the function table of the code at
+// textRva; chains: where the infos hold a table entry of their own (an
+// object's relocations)
+void buildUnwind(Vec<u8>& infos, Vec<u8>& table, const Obj& o, u32 textRva, u32 rva, Vec<u32>* chains = nullptr);
+const u32 PE_FUNCTION = 12;  // bytes of a function table entry (RUNTIME_FUNCTION)
