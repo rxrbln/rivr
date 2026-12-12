@@ -21,19 +21,33 @@ pub fn f64 m_floor(f64 x) {
 }
 
 pub fn f64 m_sqrt(f64 x) {
+    if (x != x)
+        return x;
     if (x <= 0.0)
         return 0.0;
-    f64 g = if (x > 1.0) x else 1.0;
-    for (isize i = 0; i < 64; i += 1) {
-        f64 ng = 0.5 * (g + x / g);
-        if (m_abs(ng - g) <= 1e-15 * ng)
-            break;
-        g = ng;
+    u64 bits = bitcast(x);
+    if (bits == 0x7ff0000000000000)
+        return x;
+    f64 scale = 1.0;
+    if bits < 0x0010000000000000 {
+        x *= (1 as u64 << 54) as f64;
+        bits = bitcast(x);
+        scale = 1.0 / (1 as u64 << 27) as f64;
     }
-    g
+    // halve the IEEE-754 exponent so Newton reaches 53-bit precision in <= 6 steps
+    f64 g = bitcast((bits >> 1) + (0x3ff0000000000000 >> 1));
+    for (isize i = 0; i < 6; i += 1)
+        g = 0.5 * (g + x / g);
+    g * scale
 }
 
 pub fn f64 m_exp(f64 x) {
+    if (x != x)
+        return x;
+    if (x > 709.782712893384)
+        return bitcast(0x7ff0000000000000 as u64);
+    if (x < -745.1332191019412)
+        return 0.0;
     // range reduction: x = k * ln(2) + r, |r| <= ln(2)/2
     i64 k = m_floor(x / LN2 + 0.5) as i64;
     f64 r = x - k as f64 * LN2;
@@ -54,8 +68,13 @@ pub fn f64 m_exp(f64 x) {
 }
 
 pub fn f64 m_ln(f64 x) {
+    if (x != x)
+        return x;
     if (x <= 0.0)
         return 0.0;
+    u64 bits = bitcast(x);
+    if (bits == 0x7ff0000000000000)
+        return x;
     i64 k = 0;
     while x >= 2.0 {
         x *= 0.5;

@@ -895,8 +895,8 @@ pub struct H2Conn {
         false
     }
 
-    // stream DATA frames for sid into out, sending WINDOW_UPDATEs as bytes arrive
-    fn bool read_body(u32 sid, *Writer out) {
+    // stream DATA frames for sid into out or sbuf, sending WINDOW_UPDATEs as bytes arrive
+    private fn bool read_body_to(u32 sid, *Writer out, *String sbuf) {
         Vec<u8> payload, hblock;
         while true {
             u8 ftype = 0, flags = 0;
@@ -919,8 +919,12 @@ pub struct H2Conn {
                     }
                     end -= pad;
                 }
-                if (end > off)
-                    out.put(&payload.data()[off], end - off);
+                if end > off {
+                    if (out != null)
+                        out.put(&payload.data()[off], end - off);
+                    else if (sbuf != null)
+                        sbuf.append(&payload.data()[off], end - off);
+                }
 
                 bool done = (flags & H2_FLAG_END_STREAM) != 0;
                 if flow_len > 0 {
@@ -959,4 +963,8 @@ pub struct H2Conn {
         }
         false
     }
+
+    fn bool read_body(u32 sid, *Writer out) return read_body_to(sid, out, null);
+
+    fn bool read_body_str(u32 sid, *String out) return read_body_to(sid, null, out);
 }

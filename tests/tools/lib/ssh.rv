@@ -1161,7 +1161,8 @@ pub struct SshChannel {
                     return false;
                 dispatch_packet(false, true);
             }
-            isize chunk = min(len - off, min(rwin as isize, rmax as isize));
+            u32 w = min(rwin, rmax);
+            isize chunk = min(len - off, min(w, 0x7fffffff as u32) as isize);
             conn.tx_pkt.clear();
             conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_DATA);
             conn.tx_pkt.put_u32(rchan);
@@ -1277,7 +1278,8 @@ pub struct SshChannel {
             }
 
             if !closed && nfds == 2 && (pfds[1].revents & (POLLIN | POLLHUP)) != 0 {
-                isize lim = min(IO_BUF, min(rwin as isize, rmax as isize));
+                u32 w = min(rwin, rmax);
+                isize lim = min(IO_BUF, min(w, 0x7fffffff as u32) as isize);
                 i64 nr = read(stdin, &ibuf[0], lim as i64);
                 if nr > 0 {
                     conn.tx_pkt.clear();

@@ -128,7 +128,10 @@ pub struct Map<K, V> {
     }
 
     private fn rehash(isize new_cap) {
-        *Slot<K, V> q = alloc(new_cap as i64 * sizeof(Slot<K, V>) as i64) as *Slot<K, V>;
+        i64 elem = sizeof(Slot<K, V>) as i64;
+        if (new_cap < 0 || (elem > 0 && new_cap as i64 > 0x7fffffffffffffff / elem))
+            throw "std.map: out of memory";
+        *Slot<K, V> q = alloc(new_cap as i64 * elem) as *Slot<K, V>;
         if (q == null)
             throw "std.map: out of memory";
         for (isize i = 0; i < new_cap; i += 1)
