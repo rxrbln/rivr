@@ -64,6 +64,12 @@ On `i386-krnl`, the entry stub skips the return address and task argument that
 krnl places below the aligned process stack. This gives `main` the loader's
 `argc` and `argv` and preserves stack alignment for calls.
 
+The krnl runtime uses synchronous shared-memory completions for binary I/O,
+the console control endpoint for terminal modes and the clock devices for
+real and monotonic time. It requires krnl support for `kSqeFlagWaitReply`,
+exclusive creation, creation modes, no-follow stat and packed `kSpawnArgv`
+arguments. Child processes inherit the kernel environment.
+
 ## Building and Testing
 
 Requires only a C++17 compiler (`g++` or `clang++`) and `make`:
