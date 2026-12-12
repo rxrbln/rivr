@@ -1,4 +1,5 @@
 // exit: 42
+// flags-i386: -mieee
 // bitcast: the bits of f64, f32 and integers of their size as each other,
 // against unions (the bytes in memory); signed results sign extend, NaN
 // payloads, signed zeros and subnormals keep their bits; constants fold, in
