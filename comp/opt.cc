@@ -1241,7 +1241,23 @@ void Opt::simplify() {
     for (Block* b : f->blocks)
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];
-        if (!i->dead && simplifyInst(i))
+        if (i->dead)
+          continue;
+        switch (i->op) {
+        case Op::Const:
+        case Op::Arg:
+        case Op::Slot:
+        case Op::Global:
+        case Op::Func:
+        case Op::Br:
+        case Op::Ret:
+        case Op::Store:
+        case Op::DbgValue:
+        case Op::SlotEnd:
+          continue;
+        default: break;
+        }
+        if (simplifyInst(i))
           again = true;
       }
   }
@@ -2771,12 +2787,26 @@ bool Opt::edgeDecides(Block* T, u32 k, Inst* q, i64& out) {
 }
 
 // the outcome of compare op a0, a1 (imm 32: of the low 32 bits) under fs
-bool Opt::decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& out) {
-  for (const Fact& F : fs)
-    if (F.c->op == op && F.c->imm == imm && F.c->args.n == 2 && F.c->args[0] == a0 && F.c->args[1] == a1) {
-      out = F.v;
-      return true;
+bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a1, u32 imm, i64& out, bool rev) {
+  if (!nf)
+    return false;
+  if (rev) {
+    for (u32 fi = nf; fi-- > 0;) {
+      const Fact& F = fp[fi];
+      if (F.c->op == op && F.c->imm == imm && F.c->args.n == 2 && F.c->args[0] == a0 && F.c->args[1] == a1) {
+        out = F.v;
+        return true;
+      }
     }
+  } else {
+    for (u32 fi = 0; fi < nf; fi++) {
+      const Fact& F = fp[fi];
+      if (F.c->op == op && F.c->imm == imm && F.c->args.n == 2 && F.c->args[0] == a0 && F.c->args[1] == a1) {
+        out = F.v;
+        return true;
+      }
+    }
+  }
   Inst* x;
   i64 c;
   bool sw;
@@ -2785,8 +2815,9 @@ bool Opt::decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& 
   u32 w = imm == 32 ? 32 : M.wordBits;
   u64 mask = w >= 64 ? ~0ull : (1ull << w) - 1;
   auto sx = [&](i64 v) { return w >= 64 ? v : (i64)((u64)v << (64 - w)) >> (64 - w); };
-  Known K{w >= 64 ? INT64_MIN : -(1ll << (w - 1)), w >= 64 ? INT64_MAX : (1ll << (w - 1)) - 1, 0, mask, {}};
-  for (const Fact& F : fs) {
+  Known K{w >= 64 ? INT64_MIN : -(1ll << (w - 1)), w >= 64 ? INT64_MAX : (1ll << (w - 1)) - 1, 0, mask, {}, 0};
+  for (u32 fi = 0; fi < nf; fi++) {
+    const Fact& F = fp[fi];
     Inst* y;
     i64 d;
     bool fsw;
@@ -2820,8 +2851,8 @@ bool Opt::decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& 
         K.shi = std::min(K.shi, s);
         K.ulo = std::max(K.ulo, u);
         K.uhi = std::min(K.uhi, u);
-      } else
-        K.ne.push(s);
+      } else if (K.nNe < countof(K.ne))
+        K.ne[K.nNe++] = s;
       break;
     case Op::LtS:  // x < s, or x >= s
       if (v)
@@ -2858,9 +2889,10 @@ bool Opt::decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& 
       return (--hi, 1);
     return 0;
   };
-  for (bool prog = true; prog;) {
+  for (bool prog = K.nNe != 0; prog;) {
     prog = false;
-    for (i64 e : K.ne) {
+    for (u32 q = 0; q < K.nNe; q++) {
+      i64 e = K.ne[q];
       int a = trim(K.ulo, K.uhi, (u64)e & mask), b = trim(K.slo, K.shi, e);
       if (a < 0 || b < 0)
         return false;
@@ -2885,8 +2917,8 @@ bool Opt::decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& 
     i64 s = sx(c);
     u64 u = (u64)c & mask;
     bool never = s < K.slo || s > K.shi || u < K.ulo || u > K.uhi;
-    for (i64 e : K.ne)
-      never |= e == s;
+    for (u32 q = 0; q < K.nNe; q++)
+      never |= K.ne[q] == s;
     if (never) {
       out = o == Op::Ne;
       return true;
@@ -2911,9 +2943,30 @@ bool Opt::decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& 
 // value, so a loop's test of an invariant its guard tested folds.
 void Opt::dominatingConditions() {
   dominators();
+  if (!rpo.n)
+    return;
+  struct Frame {
+    i32 nextKid;
+    u32 stackMark;
+  };
+  static Vec<Frame> dfs;
+  static Vec<u32> depthStart;
+  dfs.clear();
+  depthStart.clear();
   Vec<Fact>& fs = scrFacts;
-  for (Block* b : rpo) {
-    bool got = false;
+  fs.clear();
+  auto enter = [&](Block* b) {
+    u32 d = dfs.n;
+    u32 mark = fs.n;
+    depthStart.push(mark);
+    if (d > 0 && b->preds.n == 1) {
+      Inst* q = b->preds[0]->term();
+      if (q && q->op == Op::CondBr && q->tgt[0] != q->tgt[1])
+        fs.push(Fact{q->args[0], q->tgt[0] == b});
+    }
+    u32 lo = d > 16 ? depthStart[d - 15] : 0;
+    const Fact* fp = fs.p + lo;
+    u32 nf = fs.n - lo;
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
       if (i->dead)
@@ -2924,11 +2977,6 @@ void Opt::dominatingConditions() {
       bool br = (i->op == Op::CondBr && i->tgt[0] != i->tgt[1]) || i->op == Op::Select;
       if (!div && !ucmp && (!br || isC(i->args[0])))
         continue;
-      if (!got) {
-        fs.clear();
-        factsAt(b, fs);
-        got = true;
-      }
       if (ucmp) {
         Inst* sum;
         i64 k, v = 0;
@@ -2946,7 +2994,7 @@ void Opt::dominatingConditions() {
               continue;
             }
           }
-          if ((sum->op == Op::Add || sum->op == Op::Sub) && sum->ty == IT_W &&
+          if (nf && (sum->op == Op::Add || sum->op == Op::Sub) && sum->ty == IT_W &&
               (!sum->imm || (i->imm == 32 && sum->imm == 32))) {
             Inst* x = sum->op == Op::Add && isC(sum->args[0]) ? sum->args[1]
                       : isC(sum->args[1])                     ? sum->args[0]
@@ -2954,12 +3002,12 @@ void Opt::dominatingConditions() {
             if (x && !isC(x)) {
               i64 c = (x == sum->args[0] ? sum->args[1] : sum->args[0])->imm;
               u64 mask = i->imm == 32 ? 0xffffffffull : wmask();
-              u64 lo = (sum->op == Op::Add ? 0ull - (u64)c : (u64)c) & mask, ku = (u64)k & mask;
+              u64 lo2 = (sum->op == Op::Add ? 0ull - (u64)c : (u64)c) & mask, ku = (u64)k & mask;
               Inst loK{};
-              loK.op = Op::Const, loK.ty = IT_W, loK.imm = (i64)lo;
-              if (lo && ku <= mask - lo && decides(fs, Op::LtU, x, &loK, (u32)i->imm, v) && !v) {
+              loK.op = Op::Const, loK.ty = IT_W, loK.imm = (i64)lo2;
+              if (lo2 && ku <= mask - lo2 && decides(fp, nf, Op::LtU, x, &loK, (u32)i->imm, v, true) && !v) {
                 setArg(i, sw ? 1 : 0, x);
-                setArg(i, sw ? 0 : 1, constBefore(i, canonW((i64)(lo + ku), M.wordBits), IT_W));
+                setArg(i, sw ? 0 : 1, constBefore(i, canonW((i64)(lo2 + ku), M.wordBits), IT_W));
                 changed = true;
                 j++;
               }
@@ -2968,12 +3016,14 @@ void Opt::dominatingConditions() {
         }
         continue;
       }
+      if (!nf)
+        continue;
       if (div) {
         Inst zero{};
         zero.op = Op::Const;
         zero.ty = IT_W;
         i64 v = 0;
-        if (decides(fs, Op::LtS, i->args[0], &zero, (u32)i->imm, v) && !v) {
+        if (decides(fp, nf, Op::LtS, i->args[0], &zero, (u32)i->imm, v, true) && !v) {
           i->op = i->op == Op::DivS ? Op::DivU : Op::RemU;
           changed = true;
         }
@@ -2982,16 +3032,30 @@ void Opt::dominatingConditions() {
       Inst* c = i->args[0];
       i64 v = 0;
       bool known = false;
-      for (const Fact& F : fs)
-        if (F.c == c) {
-          v = F.v;
+      for (u32 fi = 0; fi < nf; fi++)
+        if (fp[fi].c == c) {
+          v = fp[fi].v;
           known = true;
+          break;
         }
-      if (!known && !((isCmp(c->op) && decides(fs, c->op, c->args[0], c->args[1], (u32)c->imm, v))))
+      if (!known && !(isCmp(c->op) && decides(fp, nf, c->op, c->args[0], c->args[1], (u32)c->imm, v, true)))
         continue;
       setArg(i, 0, constBefore(i, v, IT_W));
       changed = true;
       j++;
+    }
+    dfs.push(Frame{firstKid[b->id], mark});
+  };
+  enter(rpo[0]);
+  while (dfs.n) {
+    i32 kid = dfs.back().nextKid;
+    if (kid >= 0) {
+      dfs.back().nextKid = nextSib[(u32)kid];
+      enter(f->blocks[(u32)kid]);
+    } else {
+      fs.n = dfs.back().stackMark;
+      depthStart.pop();
+      dfs.pop();
     }
   }
 }
@@ -3067,6 +3131,7 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
   if (!T->preds.n)
     cutUnreachable(f);
   // T's values now also come from Tp
+  Repair r(*this);
   for (Inst* i : T->insts) {
     if (i->dead || i == T->term() || !has(i->id) || !map[i->id])
       continue;
@@ -3079,7 +3144,7 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
           clearDbg(i->users[q]);
       continue;
     }
-    Repair r(*this, i->ty);
+    r.reset(i->ty);
     r.dead = i;  // uses in blocks left unreachable
     r.define(T, i);
     r.define(Tp, map[i->id]);
@@ -3290,14 +3355,18 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
     at++;
   u32 oldN = f->blocks.n, pos = at + 1;
   f->blocks.resize(oldN + n);
-  if (pos < oldN)
+  dfaMade.resize(oldN + n);
+  if (pos < oldN) {
     memmove(f->blocks.p + pos + n, f->blocks.p + pos, (oldN - pos) * sizeof(Block*));
+    memmove(dfaMade.p + pos + n, dfaMade.p + pos, (oldN - pos) * sizeof(u8));
+  }
   for (u32 i = 0; i < n; i++) {
     f->blocks[pos + i] = cl[i];
-    dfaMade.push(cl[i]);
+    dfaMade[pos + i] = 1;
   }
   moveEdge(f, P, d.blocks[0], cl[0]);
   // the path's values now also come from the copies
+  Repair r(*this);
   for (u32 i = 0; i < n; i++)
     for (Inst* x : d.blocks[i]->insts) {
       if (x->id >= map.n || !map[x->id])
@@ -3315,7 +3384,7 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
             clearDbg(x->users[q]);
         continue;
       }
-      Repair r(*this, x->ty);
+      r.reset(x->ty);
       r.dead = x;
       r.define(d.blocks[i], x);
       r.define(cl[i], mx);
@@ -3482,13 +3551,16 @@ void Opt::narrow(bool setZero) {
   u8* queuedP = queued.p;
   static Vec<Inst*> cands;
   cands.clear();
+  auto skipLeaf = [](Op op) { return op == Op::Const || op == Op::Slot || op == Op::Global || op == Op::Func; };
   bool hasAbs = false, hasSExt = false;
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts)
       if (!i->dead && i->ty == IT_W) {
-        wl.push(i);
-        queuedP[i->id] = 1;
         Op op = i->op;
+        if (!skipLeaf(op)) {
+          wl.push(i);
+          queuedP[i->id] = 1;
+        }
         if (op == Op::Abs)
           hasAbs = true;
         else if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1])))) {
@@ -3523,7 +3595,7 @@ void Opt::narrow(bool setZero) {
       continue;
     demP[i->id] = (u8)d;
     for (Inst* a : i->args)
-      if (!a->dead && a->ty == IT_W && a->id < queued.n && !queuedP[a->id] && demP[a->id] < W) {
+      if (!a->dead && a->ty == IT_W && !skipLeaf(a->op) && a->id < queued.n && !queuedP[a->id] && demP[a->id] < W) {
         queuedP[a->id] = 1;
         wl.push(a);
       }
@@ -4234,45 +4306,65 @@ void Opt::layout() {
   // natural loops of the back edges, by header
   innermost.resize(nb);
   innermost.fill(-1);
-  loopIn.clear();
-  Vec<u32> size;
+  for (Vec<u32>& v : loopBlocks)
+    v.clear();
+  loopBlocks.n = 0;
   loopOfHead.resize(nb);
   loopOfHead.fill(-1);
+  Vec<u32>& lmark = scrU32;
+  lmark.resize(nb);
+  lmark.fill(0);
+  u32 lgen = 0;
   Vec<Block*> work;
   for (Block* b : rpo)
     for (Block* h : b->succs) {
       if (!dominates(h, b))
         continue;
+      if (!++lgen) {
+        lmark.fill(0);
+        lgen = 1;
+      }
       i32 l = loopOfHead[h->id];
       if (l < 0) {
-        l = (i32)loopIn.n;
+        l = (i32)loopBlocks.n;
         loopOfHead[h->id] = l;
-        loopIn.add();
-        loopIn.back().resize(nb);
-        size.push(1);
-        loopIn.back()[h->id] = 1;
+        loopBlocks.add();
+        loopBlocks[(u32)l].push(h->id);
+        lmark[h->id] = lgen;
+      } else {
+        for (u32 x : loopBlocks[(u32)l])
+          lmark[x] = lgen;
       }
-      Vec<u8>& in = loopIn[(u32)l];
-      if (!in[b->id]) {
-        in[b->id] = 1;
-        size[(u32)l]++;
+      Vec<u32>& blks = loopBlocks[(u32)l];
+      if (lmark[b->id] != lgen) {
+        lmark[b->id] = lgen;
+        blks.push(b->id);
         work.push(b);
       }
       while (work.n) {
         Block* x = work.back();
         work.pop();
         for (Block* p : x->preds)
-          if (order[p->id] >= 0 && !in[p->id]) {
-            in[p->id] = 1;
-            size[(u32)l]++;
+          if (order[p->id] >= 0 && lmark[p->id] != lgen) {
+            lmark[p->id] = lgen;
+            blks.push(p->id);
             work.push(p);
           }
       }
     }
-  for (u32 k = 0; k < nb; k++)
-    for (u32 l = 0; l < loopIn.n; l++)
-      if (loopIn[l][k] && (innermost[k] < 0 || size[l] < size[(u32)innermost[k]]))
+  loopParent.resize(loopBlocks.n);
+  if (loopBlocks.n)
+    loopParent.fill(-1);
+  for (u32 l = 0; l < loopBlocks.n; l++) {
+    u32 sz = loopBlocks[l].n;
+    for (u32 k : loopBlocks[l]) {
+      if (innermost[k] < 0 || sz < loopBlocks[(u32)innermost[k]].n)
         innermost[k] = (i32)l;
+      i32 c = loopOfHead[k];
+      if (c >= 0 && c != (i32)l && (loopParent[(u32)c] < 0 || sz < loopBlocks[(u32)loopParent[(u32)c]].n))
+        loopParent[(u32)c] = (i32)l;
+    }
+  }
   postDominators();
   branchProbs();
   // frequencies in reverse postorder over the forward edges
@@ -4357,12 +4449,12 @@ void Opt::layout() {
     Block* H = f->blocks[h];
     bool exits = false;
     for (Block* s2 : H->succs)
-      exits |= !loopIn[(u32)l][s2->id];
+      exits |= !inLoop(l, s2);
     if (!exits)
       continue;
     // the loop's run after H, its last block a latch
     i32 t = -1;
-    for (i32 x = next[h]; x >= 0 && loopIn[(u32)l][(u32)x]; x = next[(u32)x])
+    for (i32 x = next[h]; x >= 0 && inLoop(l, (u32)x); x = next[(u32)x])
       for (Block* s2 : f->blocks[(u32)x]->succs)
         if (s2 == H)
           t = x;

@@ -18,19 +18,29 @@
 // zeroing of a declaration) becomes one per field, of its bytes there.
 // Its debug variable becomes unavailable.
 void Opt::sroa() {
-  u32 ns = f->slots.n;
-  if (!ns)
+  if (sroaEpoch == irEpoch)
     return;
+  u64 e0 = irEpoch;
+  u32 ns = f->slots.n;
+  if (!ns) {
+    sroaEpoch = e0;
+    return;
+  }
   struct Acc {
     Inst* u;
     i64 off;
   };
-  Vec<u8> bad;
+  Vec<u8>& bad = scrByte;
   bad.resize(ns);
-  Vec<Vec<Acc>> acc;
-  acc.resize(ns);
-  Vec<u8> offset;  // an access through slot + constant
+  bad.fill(0);
+  static Vec<Vec<Acc>> acc;
+  if (acc.n < ns)
+    acc.resize(ns);
+  for (u32 s = 0; s < ns; s++)
+    acc[s].n = 0;
+  Vec<u8>& offset = scrByte2;  // an access through slot + constant
   offset.resize(ns);
+  offset.fill(0);
   auto access = [&](Inst* u, Inst* a) {
     return (u->op == Op::Load || (u->op == Op::Store && u->args[1] != a)) && u->args[0] == a && u->size && !u->vol;
   };
@@ -175,6 +185,8 @@ void Opt::sroa() {
     f->slots[s].align = 1;
     changed = true;
   }
+  if (irEpoch == e0)
+    sroaEpoch = e0;
 }
 
 void Opt::promote() {
@@ -449,9 +461,13 @@ void Opt::slotEscapeAnalysis() {
   slotEscapes.resize(ns);
   if (ns)
     slotEscapes.fill(0);
-  globalEscapes.resize(M.globals.n);
-  if (M.globals.n)
+  if (globalEscapes.n < M.globals.n)
+    globalEscapes.resize(M.globals.n);
+  if (!++globalEscSeq) {
     globalEscapes.fill(0);
+    globalEscSeq = 1;
+  }
+  globalEscGen = globalEscSeq;
   slotBit.resize(ns);
   if (ns)
     slotBit.fill(-1);
@@ -470,7 +486,7 @@ void Opt::slotEscapeAnalysis() {
         slotEscapes[(u32)i->imm] = 1;
         anySlotEsc = true;
       } else if (i->op == Op::Global && globalPrivate((u32)i->imm) && addressEscapes(i)) {
-        globalEscapes[(u32)i->imm] = 1;
+        globalEscapes[(u32)i->imm] = globalEscGen;
       }
     }
   if (anySlotEsc) {
@@ -914,26 +930,44 @@ static inline void copyInstVec(Vec<Inst*>& dst, const Vec<Inst*>& src) {
     memcpy(dst.p, src.p, src.n * sizeof(Inst*));
 }
 
-void Opt::transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bool apply) {
+void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply) {
   const u32 CAP = 128;
+  const MemOp* all = scrMemOps.p;
+  const u32* idxMap = memOpIdx.p;
   for (u32 idx = 0; idx < nops; idx++) {
-    Inst* i = ops[idx];
+    const MemOp& im = ops[idx];
+    Inst* i = im.i;
     if (i->dead)
       continue;
+    bool fresh = !apply || irEpoch == memOpsEpoch;
     // calls write globals by name, but no slot whose address stays here;
     // volatile accesses order those of memory other hands may reach
     if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol) {
       if (!av.n)
         continue;
       bool vstore = i->vol && (i->op == Op::Store || i->op == Op::VStore);
-      u32 isz = vstore ? accessBytes(i) : 0;
+      u32 isz = vstore ? (fresh ? im.size : accessBytes(i)) : 0;
       u32 w = 0;
       for (u32 k = 0; k < av.n; k++) {
         Inst* x = av[k];
-        Inst* o = addrObj(x->args[0]);
-        bool priv = readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b)) ||
-                    (i->vol && o && o->op == Op::Global && privateObject(o));
-        if (priv && (!vstore || !mayAlias(i->args[0], isz, x->args[0], accessBytes(x), b, i->tc, x->tc)))
+        Inst* o;
+        u32 xsz;
+        bool ro, oPriv;
+        if (fresh) {
+          const MemOp& xm = all[idxMap[x->id]];
+          o = xm.obj;
+          xsz = xm.size;
+          ro = xm.ro;
+          oPriv = xm.priv;
+        } else {
+          o = addrObj(x->args[0]);
+          xsz = accessBytes(x);
+          ro = readOnly(o);
+          oPriv = o && privateObject(o);
+        }
+        bool priv = ro || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b)) ||
+                    (i->vol && o && o->op == Op::Global && oPriv);
+        if (priv && (!vstore || !mayAlias(i->args[0], isz, x->args[0], xsz, b, i->tc, x->tc)))
           av[w++] = x;
       }
       av.n = w;
@@ -956,19 +990,50 @@ void Opt::transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bo
         }
       }
       if (av.n) {
-        u32 isz = accessBytes(i);
         Inst* sa = i->args[0];
-        Inst* os = addrObj(sa);
-        bool osPriv = os && privateObject(os);
+        u32 isz;
+        Inst *os, *bs;
+        bool osPriv;
         i64 ds = 0;
-        Inst* bs = addrBase(sa, ds);
+        if (fresh) {
+          isz = im.size;
+          os = im.obj;
+          osPriv = im.priv;
+          bs = im.base;
+          ds = im.off;
+        } else {
+          isz = accessBytes(i);
+          os = addrObj(sa);
+          osPriv = os && privateObject(os);
+          bs = addrBase(sa, ds);
+        }
         u32 w = 0;
         for (u32 k = 0; k < av.n; k++) {
           Inst* x = av[k];
           Inst* xa = x->args[0];
-          u32 xsz = accessBytes(x);
-          Inst* ol = addrObj(xa);
-          if (readOnlyObject(M, ol)) {
+          u32 xsz;
+          Inst *ol, *bl;
+          bool ro, olPriv;
+          i64 dl = 0;
+          u8 xtc;
+          if (fresh) {
+            const MemOp& xm = all[idxMap[x->id]];
+            xsz = xm.size;
+            ol = xm.obj;
+            ro = xm.ro;
+            olPriv = xm.priv;
+            bl = xm.base;
+            dl = xm.off;
+            xtc = xm.tc;
+          } else {
+            xsz = accessBytes(x);
+            ol = addrObj(xa);
+            ro = readOnlyObject(M, ol);
+            olPriv = ol && privateObject(ol);
+            bl = addrBase(xa, dl);
+            xtc = x->tc;
+          }
+          if (ro) {
             av[w++] = x;
             continue;
           }
@@ -980,18 +1045,16 @@ void Opt::transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bo
             av[w++] = x;
             continue;
           }
-          if ((!os && ol && privateObject(ol)) || (!ol && osPriv)) {
+          if ((!os && olPriv) || (!ol && osPriv)) {
             av[w++] = x;
             continue;
           }
-          i64 dl = 0;
-          Inst* bl = addrBase(xa, dl);
           if (bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm)) {
             if (!(!isz || !xsz || (ds < dl + (i64)xsz && dl < ds + (i64)isz)))
               av[w++] = x;
             continue;
           }
-          if (!mayAlias(sa, isz, xa, xsz, b, i->tc, x->tc))
+          if (!mayAlias(sa, isz, xa, xsz, b, i->tc, xtc))
             av[w++] = x;
         }
         av.n = w;
@@ -1069,7 +1132,7 @@ bool Opt::loads() {
     if (!cnt)
       continue;
     copyInstVec(av, loadIn[b->id]);
-    transferLoads(b, scrInsts.p + scrU32[b->id], cnt, av, true);
+    transferLoads(b, scrMemOps.p + scrU32[b->id], cnt, av, true);
   }
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     loadsEpoch = e0;
@@ -1097,18 +1160,37 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   done.fill(0);
   dirty.resize(nb);
   dirty.fill(1);
-  Vec<Inst*>& memOps = scrInsts;
+  Vec<MemOp>& memOps = scrMemOps;
   Vec<u32>&memOff = scrU32, &memCnt = scrU32b;
   memOps.clear();
   memOff.resize(nb);
   memCnt.resize(nb);
   memCnt.fill(0);
+  if (memOpIdx.n < f->nextId)
+    memOpIdx.resize(f->nextId);
+  memOpsEpoch = irEpoch;
   for (Block* b : rpo) {
     u32 off = memOps.n;
-    for (Inst* i : b->insts)
-      if (!i->dead && (i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore ||
-                       isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol))
-        memOps.push(i);
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      bool isMem = i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore;
+      if (!isMem && !isCall(i->op) && i->op != Op::Syscall && i->op != Op::Asm && !i->vol)
+        continue;
+      MemOp mo{};
+      mo.i = i;
+      if (isMem) {
+        Inst* a = i->args[0];
+        mo.obj = addrObj(a);
+        mo.base = addrBase(a, mo.off);
+        mo.size = accessBytes(i);
+        mo.tc = i->tc;
+        mo.ro = readOnlyObject(M, mo.obj);
+        mo.priv = mo.obj && privateObject(mo.obj);
+        memOpIdx[i->id] = memOps.n;
+      }
+      memOps.push(mo);
+    }
     memOff[b->id] = off;
     memCnt[b->id] = memOps.n - off;
   }
