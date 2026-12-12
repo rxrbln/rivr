@@ -73,6 +73,13 @@ make test-tools                              # test the 128 Unix tool ports agai
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
 
+On Windows, `msvc.bat` builds `build\rivr.exe` with Microsoft's compiler
+(from a Visual Studio "x64 Native Tools" prompt, or the x86 one for a
+32-bit rivr): a cross compiler for every target. `comp/msvc/` holds what
+the sources need there: GCC's builtins and `__int128` (`gnu.h`, included
+by `util.h`) and the few POSIX calls (`unistd.h`, `sys/mman.h`). The test
+scripts need a POSIX shell.
+
 Common invocations:
 
 ```sh

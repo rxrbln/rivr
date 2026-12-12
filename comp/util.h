@@ -12,6 +12,9 @@
 #include <type_traits>
 #include <string>
 #include <string_view>
+#ifdef _MSC_VER
+#include "msvc/gnu.h"
+#endif
 
 typedef uint8_t u8;
 typedef uint16_t u16;

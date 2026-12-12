@@ -6,6 +6,9 @@
 #include "comp/diag.h"
 #include "codegen/cpu.h"
 #include <cerrno>
+#ifdef _MSC_VER
+#include <fcntl.h>
+#endif
 
 static void usage() {
   fprintf(stderr,
@@ -116,6 +119,10 @@ static void usage() {
 int formatMain(int argc, char** argv);
 
 int main(int argc, char** argv) {
+#ifdef _MSC_VER
+  // the output's bytes as they are: no CR before each LF
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
   if (argc > 1 && std::string_view(argv[1]) == "--format")
     return formatMain(argc - 2, argv + 2);
   const char* out = nullptr;

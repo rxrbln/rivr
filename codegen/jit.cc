@@ -76,7 +76,11 @@ enum { JIT_NOACTION = 0,
        JIT_REGISTER_FN,
        JIT_UNREGISTER_FN };
 jit_descriptor __jit_debug_descriptor = {1, JIT_NOACTION, nullptr, nullptr};
+#ifdef _MSC_VER
+__declspec(noinline) void __jit_debug_register_code() {}
+#else
 void __attribute__((noinline)) __jit_debug_register_code() { __asm__ volatile("" ::: "memory"); }
+#endif
 }
 
 // written code visible to instruction fetch; IA-64 needs fc.i per line
