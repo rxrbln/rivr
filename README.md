@@ -70,6 +70,11 @@ execution. The A72 uses 16-byte instruction regions and the A76 uses
 inputs with NEON for f32 dot products at `-O3`. Neither implies `+fhm` or
 SVE. Omitting `--cpu` keeps the Armv8-A baseline.
 
+Fixed-width loops can compute the main and remainder vector bounds from
+the original trip count. Reassociated floating-point sums skip the final
+addition of a zero seed. On AArch64, adds can share a shifted index
+without a separate shift instruction when every use folds it.
+
 ### krnl targets
 
 On `i386-krnl`, the entry stub skips the return address and task argument that
