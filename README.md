@@ -8,8 +8,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 ## Goal
 
 - **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~4.3 MB, ~112 KLOC of dependency-free C++17).
-- **Self-contained native codegen**: own encoders, linker, ELF & Mach-O 64-bit writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
-- **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 31 targets (Linux, macOS, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
+- **Self-contained native codegen**: own encoders, linker, ELF, Mach-O 64-bit & PE writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
+- **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 33 targets (Linux, macOS, Windows, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
 
 ## Architecture
 
@@ -33,13 +33,15 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 ## Targets
 
-15 backend families for 31 targets (default: host target via `rivr --host-target`):
+15 backend families for 33 targets (default: host target via `rivr --host-target`):
 
 | `--target` | Architecture & Extensions | Output |
 |------------|---------------------------|--------|
 | `x86-64` / `x86-64-krnl` | AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT, MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
 | `x86-64-macos` | Intel macOS AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (Darwin/XNU ABI & syscalls, `LC_DYLD_INFO_ONLY` PIE, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, JIT |
+| `x86-64-windows` | Windows AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32+ `.exe`, `.dll`, COFF `.obj` |
 | `i386` / `i386-krnl` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
+| `i386-windows` | 32-bit Windows x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32 `.exe`, `.dll`, COFF `.obj` |
 | `arm64` / `arm64-krnl` | AArch64 + NEON; optional FP16, FHM, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
 | `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4, NEON | ELF32, `.o`, `.so`, JIT |

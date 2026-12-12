@@ -201,8 +201,14 @@ static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
   live.resize(M.funcs.n);
   live.fill(0);
   Vec<u32> work;
+  // the runtime function of main's arguments, where main takes them (Target::argsFn)
+  IRFunc* argsFn = nullptr;
+  if (M.argsFn && M.hasMain && M.funcs[M.mainIdx]->nparams)
+    for (IRFunc* f : M.funcs)
+      if (S(f->name) == std::string_view(M.argsFn))
+        argsFn = f;
   for (IRFunc* f : M.funcs)
-    if ((object ? f->exported : M.hasMain && f->index == M.mainIdx) ||
+    if ((object ? f->exported : M.hasMain && (f->index == M.mainIdx || (argsFn && f == argsFn))) ||
         (helpers && f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")) {
       live[f->index] = 1;
       work.push(f->index);
@@ -407,11 +413,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   srcIds.clear();
   loadedPath.clear();
   exitOnErrors();
-  sema(m, W / 8, T.maxAlign, !lib, T.syscallFn != nullptr, &T);
+  sema(m, W / 8, T.maxAlign, !lib, T.syscallFn && !T.argsFn, &T);
   exitOnErrors();
 
   M.wordBits = W;
   M.syscallFn = T.syscallFn;
+  M.argsFn = T.argsFn;
+  M.pe = T.pe;
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
@@ -500,7 +508,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   m.globals.reset();
   m.generics.reset();
   m.A.reset();
-  if (opt.shared)
+  if (opt.shared && !T.pe)
     o.got = indirectExported(M, T.mipsDynamic);
   verify("lower");
   Vec<u8> live, done;
@@ -596,6 +604,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     i386Regparm(M);
 
   o.ir = &M;
+  for (Sym s : M.imports)
+    o.imports.push(s);
   o.funcs.resize(M.funcs.n);
   if (opt.startStub && M.hasMain)
     T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);

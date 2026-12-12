@@ -255,11 +255,13 @@ enum SymKind : u8 { SYM_NONE,
                     SYM_FUNC,
                     SYM_DATA };
 // RS_FDESC: the function descriptor of a function (IA-64 function values);
-// RS_LAYOUT: an address of the image's layout, LayoutSym (startup code)
+// RS_LAYOUT: an address of the image's layout, LayoutSym (startup code);
+// RS_IMPORT: the address word of an imported function (Obj::imports)
 enum RelocSym : u8 { RS_FUNC,
                      RS_DATA,
                      RS_FDESC,
-                     RS_LAYOUT };
+                     RS_LAYOUT,
+                     RS_IMPORT };
 // the load address of the data image in the code memory (Harvard targets),
 // the start of the data, of the zeroed data and its end; LS_GP: the gp of
 // position-independent code (DT_PLTGOT, ppc64's TOC pointer), the start of the text
@@ -333,7 +335,15 @@ struct Obj {
   Vec<Reloc> relocs;
   Vec<DataReloc> dataRelocs;
   Vec<ObjFunc> funcs;
+  // PE: the imported functions (IRModule::imports and the start code's),
+  // the offset of each one's word in the import address table
+  Vec<Sym> imports;
+  Vec<u32> iatSlot;
+  // i386: the bytes of arguments each one's calls pass, -1 no call, -2 not all the same
+  Vec<i32> importArgs;
   u32 startOff = 0, startSize = 0, textAlign = 64;
+  // PE: the start code's call frame
+  Vec<CfiEvent> startCfi;
   Vec<u8> rodata, data;  // read-only and writable data
   Vec<u8> relro;         // read-only data with addresses, after rodata
   u64 bss = 0;           // zeroed bytes after the writable data
@@ -461,9 +471,14 @@ struct Target : TargetCost {
   // relocations by the load address are elfRelative against a local section
   // symbol of the text (hppa64: BFD's __text_seg), not without a symbol
   bool relSegSym = false;
-  bool picObjects = true;       // --pic objects (-c) can express the PIC code (IA-64's descriptors cannot yet)
-  bool object = false;          // the output is a relocatable object (-c)
-  bool macho = false;           // Mach-O output and Darwin ABI/syscalls (macOS)
+  bool picObjects = true;  // --pic objects (-c) can express the PIC code (IA-64's descriptors cannot yet)
+  bool object = false;     // the output is a relocatable object (-c)
+  bool macho = false;      // Mach-O output and Darwin ABI/syscalls (macOS)
+  bool pe = false;         // PE output, system calls are calls of imported DLL functions (Windows)
+  bool peGui = false;      // a windowed program: Windows gives it no console (-mwindows)
+  // Windows: the image's manifest in place of the default (--win-manifest; empty: none), an icon file's bytes (--win-icon)
+  bool peOwnManifest = false;
+  std::string_view peManifest, peIcon;
   const char* gpSym = nullptr;  // objects: the linker's symbol of LS_GP (ppc64: .TOC.)
   // the MIPS dynamic ABI: a GOT (Obj::got) of two reserved words and one
   // global entry per exported data symbol, which the loader fills, DT_MIPS_*
@@ -498,6 +513,9 @@ struct Target : TargetCost {
   u64 dataVA = 0;
   // freestanding targets: system calls are calls of this runtime function
   const char* syscallFn = nullptr;
+  // pe: the runtime function the start code calls for main's arguments, the
+  // address of argc with argv's words after it
+  const char* argsFn = nullptr;
   // --- register file and codegen hooks ---
   RegInfo ri;
   virtual ~Target() {}
@@ -572,6 +590,9 @@ struct Target : TargetCost {
   virtual void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) = 0;
   // ELF relocations of r in a relocatable object, see ElfReloc
   virtual void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) = 0;
+  // the COFF relocation type of r in an object; its field holds the addend
+  // (changed here by what the type implies)
+  virtual u16 coffReloc(const Reloc& r, i64& addend) { return 0; }
   // r_info of a relocation to symbol sym (MIPS64 little endian differs)
   virtual u64 elfRelInfo(u32 sym, u32 type) { return is64 ? (u64)sym << 32 | type : sym << 8 | (type & 0xff); }
   // an address word in data of address S (AVR: functions as word addresses)
@@ -608,6 +629,8 @@ Target* targetARM64Krnl();
 Target* targetX86_64();
 Target* targetX86_64MacOS();
 Target* targetX86_64Krnl();
+Target* targetX86_64Windows();
+Target* targetI386Windows();
 Target* targetI386();
 Target* targetI386Krnl();
 Target* targetPPC64();

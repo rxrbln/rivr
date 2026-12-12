@@ -169,6 +169,7 @@ enum Op : u16 {
   LDF,
   STF,  // movss/movsd load and store
   SYSCALL,
+  WINCALL,  // call of the imported function sym (Windows), aux as P_CALL's
   // SSE2 vectors: two-address d, d, s (sseOps table order)
   PADDB,
   PADDW,
@@ -491,6 +492,11 @@ inline constexpr u32 argRegs[] = {RDI, RSI, RDX, RCX, R8, R9};
 inline constexpr u32 retRegs[] = {RAX, RDX, RDI, RSI, RCX, R8, R9};
 // system call arguments: syscall's, i386's int 0x80
 inline constexpr u32 sysRegs[] = {RDI, RSI, RDX, R10, R8, R9}, sysRegs32[] = {RBX, RCX, RDX, RSI, RDI, RBP};
+// Microsoft x64: the argument registers (xmm0-xmm3 at the same positions),
+// those of integer results 0-4
+inline constexpr u32 winRegs[] = {RCX, RDX, R8, R9}, winRetRegs[] = {RAX, RDX, RCX, R8, R9};
+inline u32 argRegOf(bool win, u32 k) { return win ? winRegs[k] : argRegs[k]; }
+inline u32 retRegOf(bool win, u32 k) { return win ? winRetRegs[k] : retRegs[k]; }
 
 inline MInst m2(u16 op, u32 d, u32 b) {
   MInst m;
@@ -564,7 +570,7 @@ struct X86 : Target {
   u32 immCost(::Op op, i64 v) const override { return v >= INT32_MIN && v <= INT32_MAX ? 0 : 1; }
   bool m32 = false;   // i386: 32-bit mode, x87 floats (i386.cc, x87.cc)
   bool krnl = false;  // krnl microkernel: int $0x80 IoRing ABI, baseAddr 0x1000000000
-  explicit X86(bool i386 = false, bool macos = false, bool krnl = false);
+  explicit X86(bool i386 = false, bool macos = false, bool krnl = false, bool windows = false);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
@@ -631,6 +637,8 @@ struct X86 : Target {
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
   void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
+  u16 coffReloc(const Reloc& r, i64& addend) override;
+  static void importArgs(Obj& o, u32 k, i32 bytes);
   const char* opName(u16 op) override;
   const char* regName(u32 r, char* buf) override;
   u8 symKind(u16 op) override;
@@ -646,6 +654,9 @@ struct X86 : Target {
   bool ieee = false;
   bool machineOption(std::string_view name) override;
   void emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args);
+  // PE start code: the runtime function of main's arguments, the import of ExitProcess
+  u32 peArgsFn(const Obj& o);
+  u32 peExit(Obj& o);
   void finishText(Obj& o) override;
   u32 pcThunk(Obj& o, u32 r);
   void stackify(MFunc& f);

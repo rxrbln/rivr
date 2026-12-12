@@ -1079,6 +1079,10 @@ Target* targetByName(const std::string& name) {
     return targetI386();
   if (name == "i386-krnl")
     return targetI386Krnl();
+  if (name == "x86-64-windows")
+    return targetX86_64Windows();
+  if (name == "i386-windows")
+    return targetI386Windows();
   if (name == "ppc64")
     return targetPPC64();
   if (name == "ppc64be")

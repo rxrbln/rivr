@@ -595,7 +595,7 @@ struct EmmsPlacer {
       return E_MMX;
     if (emms(m))
       return E_EMMS;
-    if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == P_RET)
+    if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == P_RET || m.op == WINCALL)
       return E_NEED;
     if (!T.m32)
       return E_NONE;

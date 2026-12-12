@@ -1519,15 +1519,29 @@ struct Lower {
     if (e->builtin && e->builtin != BI_SYSCALL)
       return builtin(e);
     if (e->builtin) {
-      // system call arguments are words
-      for (Expr* a : e->args) {
-        Inst* v = rval(a);
-        av.push(toWord(v));
+      // a system call named by a string calls that imported function
+      // (IRModule::imports, its index in imm)
+      bool imp = e->args[0]->k == EK::Str;
+      if (imp && !M.pe)
+        errorAt(e->loc, "system calls by name need a target that imports them");
+      if (imp && !strchr(S(e->args[0]->sym), '!'))
+        errorAt(e->loc, "an imported function is named \"dll!function\"");
+      // system call arguments are words, an imported function's also floats
+      for (u32 k = imp; k < e->args.n; k++) {
+        Inst* a = rval(e->args[k]);
+        av.push(a->ty == IT_F32 || a->ty == IT_F64 ? a : toWord(a));
       }
       Inst* c = emit(Op::Syscall);
-      // freestanding: a call of the runtime's function of word parameters,
-      // missing arguments 0
-      if (Func* g = sysFn(e->loc)) {
+      if (imp) {
+        u32 k = 0;
+        while (k < M.imports.n && M.imports[k] != e->args[0]->sym)
+          k++;
+        if (k == M.imports.n)
+          M.imports.push(e->args[0]->sym);
+        c->imm = k;
+      } else if (Func* g = sysFn(e->loc)) {
+        // freestanding: a call of the runtime's function of word parameters,
+        // missing arguments 0
         while (av.n < g->params.n)
           av.push(cnst(0));
         av.resize(g->params.n);

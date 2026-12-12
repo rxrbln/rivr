@@ -89,6 +89,7 @@ static const char* names[] = {
     "ldf",
     "stf",
     "syscall",
+    "wincall",
     "paddb",
     "paddw",
     "paddd",
@@ -342,16 +343,29 @@ static const char* regNames32[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "es
 static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
-X86::X86(bool i386, bool macos, bool krnl) {
+X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   prefetchAhead = 256;
   prefetchLine = 64;
   this->krnl = krnl;
+  // Windows: the kernel's interface is its DLLs' functions, the POSIX-like
+  // calls of the library a runtime function over them (lib/sys/windows.rv)
+  pe = windows;
+  if (windows) {
+    syscallFn = "__rv_syscall";
+    argsFn = "__rv_args";
+    cc = CC_MS_X64;
+  }
   if (i386) {
     init32();
+    if (windows) {
+      name = "i386-windows";
+      baseAddr = 0x400000;
+    }
     return;
   }
-  name = macos ? "x86-64-macos" : krnl ? "x86-64-krnl"
-                                       : "x86-64";
+  name = macos ? "x86-64-macos" : krnl  ? "x86-64-krnl"
+                              : windows ? "x86-64-windows"
+                                        : "x86-64";
   macho = macos;
   if (macos)
     symPrefix = "_";
@@ -392,30 +406,45 @@ X86::X86(bool i386, bool macos, bool krnl) {
   pageSize = 4096;
   baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
                                             : 0x400000ull;
+  // Microsoft x64 keeps rsi, rdi and xmm6-xmm15 (their low 128 bits) over calls
   static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
-  for (u32 r : order) {
+  static const u32 winOrder[] = {R9, R8, RDX, RCX, RAX, RBX, RSI, RDI, R12, R13, R14, R15, RBP};
+  for (u32 k = 0; k < countof(order); k++) {
+    u32 r = windows ? winOrder[k] : order[k];
     ri.order[RC_INT].push(r);
     ri.allocatable.set(r);
   }
   for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11})
-    ri.callerSaved.set(r);
+    if (windows && (r == RSI || r == RDI))
+      ri.calleeSaved.set(r);
+    else
+      ri.callerSaved.set(r);
   for (u32 r : {RBX, RBP, R12, R13, R14, R15})
     ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = R10;
   ri.scratch[RC_INT][1] = R11;
-  // all SSE registers are caller saved in the System V ABI
-  for (u32 r = 8; r < 14; r++)
+  // all SSE registers are caller saved in the System V ABI; the spill
+  // scratch pair is the last two of those that calls do not keep
+  u32 volat = windows ? 6 : 16, scr = volat - 2;
+  for (u32 r = 8; r < scr; r++)
     ri.order[RC_FP].push(XMM0 + r);
-  for (u32 r = 8; r-- > 0;)
+  for (u32 r = scr < 8 ? scr : 8; r-- > 0;)
+    ri.order[RC_FP].push(XMM0 + r);
+  for (u32 r = volat; r < 16; r++)
     ri.order[RC_FP].push(XMM0 + r);
   for (u32 r = 0; r < 16; r++) {
     ri.cls[XMM0 + r] = RC_FP;
-    ri.callerSaved.set(XMM0 + r);
-    if (r < 14)
+    if (r < volat) {
+      ri.callerSaved.set(XMM0 + r);
+    } else {
+      ri.calleeSaved.set(XMM0 + r);
+      ri.vecClobbered.set(XMM0 + r);
+    }
+    if (r != scr && r != scr + 1)
       ri.allocatable.set(XMM0 + r);
   }
-  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = XMM14;
-  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = XMM15;
+  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = XMM0 + scr;
+  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = XMM0 + scr + 1;
   ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = ri.scratchFree[RC_VEC] = 3;
   for (u32 r = 0; r < 8; r++) {
     ri.cls[MM0 + r] = RC_VEC;
@@ -444,20 +473,21 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_ENTRY:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
-        defs.push(k < 8 ? argRegs[k] : XMM0 + k - 8);
+        defs.push(k < 8 ? argRegOf(pe, k) : XMM0 + k - 8);
     break;
   case P_TAIL:
   case P_CALL:
   case P_CALLR:
+  case WINCALL:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
-        uses.push(k < 8 ? argRegs[k] : XMM0 + k - 8);
+        uses.push(k < 8 ? argRegOf(pe, k) : XMM0 + k - 8);
     if (m.op == P_TAIL)
       break;
     // the result registers
-    for (u32 r : retRegs)
-      defs.push(r);
-    for (u32 k = 0; k < 8; k++)
+    for (u32 k = 0; k < (pe ? countof(winRetRegs) : countof(retRegs)); k++)
+      defs.push(retRegOf(pe, k));
+    for (u32 k = 0; k < (pe ? countof(winRegs) : 8); k++)
       defs.push(XMM0 + k);
     clobber = true;
     break;
@@ -495,7 +525,7 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_RET:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
-        uses.push(k & 1 ? XMM0 + k / 2 : retRegs[k / 2]);
+        uses.push(k & 1 ? XMM0 + k / 2 : retRegOf(pe, k / 2));
     break;
   default: break;
   }
@@ -1254,6 +1284,7 @@ u8 X86::flagsRW(const MInst& m) {
   case P_CALLR:
   case P_TAIL:
   case SYSCALL:
+  case WINCALL:
   case INT80:
   case KORTESTQ: return 2;
   default: break;
@@ -1517,8 +1548,9 @@ void X86::finalize(MFunc& f) {
           i = j;
         }
       }
-  if (m32) {
+  if (m32)
     stackify(f);
+  if (m32 || pe) {
     // the scratch registers and system call arguments are callee saved too
     Vec<u32> uses, defs;
     bool clob;
@@ -1530,10 +1562,10 @@ void X86::finalize(MFunc& f) {
         defs.clear();
         operands(m, uses, defs, clob);
         for (u32 r : uses)
-          if (r < 8)
+          if (r < 8 || !m32)
             f.usedRegs.set(r);
         for (u32 r : defs)
-          if (r < 8)
+          if (r < 8 || !m32)
             f.usedRegs.set(r);
       }
   }
@@ -1586,6 +1618,14 @@ void X86::finalize(MFunc& f) {
       saved.push(std::make_pair(r, off));
       off += W;
     }
+  // Microsoft x64: the callee's xmm registers, 16 bytes each
+  Vec<std::pair<u32, i64>> savedX;
+  for (u32 r = XMM0; !m32 && r < XMM0 + 16; r++)
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+      off = alignUp(off, 16);
+      savedX.push(std::make_pair(r, off));
+      off += 16;
+    }
   i64 F = m32 ? ((f.hasCalls || maxSlotAlign > W) ? (i64)alignUp(off + W, 16) - W : off)
               : ((off || f.hasCalls) ? (i64)alignUp(off + W, 16) - W : 0);
   if (F > INT32_MAX - 0x1000)
@@ -1596,6 +1636,8 @@ void X86::finalize(MFunc& f) {
     RegSet regs;
     regs.set(RSP);
     for (auto& s : saved)
+      regs.set(s.first);
+    for (auto& s : savedX)
       regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
@@ -1612,6 +1654,12 @@ void X86::finalize(MFunc& f) {
     return;
   // the CFA is rsp + W at entry, above the return address
   Vec<MInst> pro;
+  // Windows grows a stack through its guard page: a frame that could pass
+  // it first writes to each of its pages downwards (as the system's __chkstk)
+  auto probe = [&](i64 n) {
+    for (i64 d = (i64)pageSize; pe && n + 2 * W > (i64)pageSize && d < n + (i64)pageSize; d += (i64)pageSize)
+      pro.push(mSt(m32 ? ST32 : ST64, RSP, RSP, -(d < n ? d : n)));
+  };
   if (m32) {
     i64 local = F - (i64)saved.n * W;
     i64 cfa = W;
@@ -1625,6 +1673,7 @@ void X86::finalize(MFunc& f) {
       p.coff = cfa;
       pro.push(p);
     }
+    probe(local);
     if (local)
       pro.push(cfiDef(m2i(SUBI, RSP, local), F + W));
     insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
@@ -1642,10 +1691,22 @@ void X86::finalize(MFunc& f) {
     });
     return;
   }
+  probe(F);
   pro.push(cfiDef(m2i(SUBI, RSP, F), F + W));
   for (auto& s : saved)
     pro.push(cfiSave(mSt(ST64, RSP, s.first, s.second), dwarfReg(s.first), s.second - F - W));
+  u32 xaux = vexAll ? X_VEX | X_V128 : 0u;
+  for (auto& s : savedX) {
+    MInst m = mSt(MOVDQU_ST, RSP, s.first, s.second);
+    m.aux = xaux;
+    pro.push(cfiSave(m, dwarfReg(s.first), s.second - F - W));
+  }
   insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
+    for (auto& s : savedX) {
+      MInst m = mLd(MOVDQU_LD, s.first, RSP, s.second);
+      m.aux = xaux;
+      epi.push(cfiRestore(m, dwarfReg(s.first)));
+    }
     for (auto& s : saved)
       epi.push(cfiRestore(mLd(LD64, s.first, RSP, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(m2i(ADDI, RSP, F), W));
@@ -1932,17 +1993,20 @@ struct X64Emitter : Emitter {
     }
   }
 
-  // i386: esp as before the call m, the argument bytes its callee popped
-  // (imm) reserved again
+  // i386: esp as before the call m. imm: the argument bytes its callee popped,
+  // reserved again; -1 and Windows imports: esp from ebx, its copy
   void callEnd(const MInst& m) {
-    if (!m.imm)
-      return;
-    b8(fits8(m.imm) ? 0x83 : 0x81);
-    b8(0xEC);  // sub esp, imm
-    if (fits8(m.imm))
-      b8((u32)m.imm);
-    else
-      b32((u32)m.imm);
+    if (m.op == WINCALL || m.imm < 0) {
+      b8(0x89);
+      b8(0xDC);  // mov esp, ebx
+    } else if (m.imm) {
+      b8(fits8(m.imm) ? 0x83 : 0x81);
+      b8(0xEC);  // sub esp, imm
+      if (fits8(m.imm))
+        b8((u32)m.imm);
+      else
+        b32((u32)m.imm);
+    }
   }
   // i386 encodings that differ from x86-64's (absolute addresses, byte
   // registers only in eax-ebx, x87); false for the shared ones
@@ -2067,6 +2131,14 @@ struct X64Emitter : Emitter {
     case INT80:
       b8(0xCD);
       b8(0x80);
+      return true;
+    case WINCALL:  // call [its address word]
+      b8(0xFF);
+      b8(0x15);
+      X86::importArgs(o, m.sym, (i32)m.imm);
+      reloc(REL_ABS32, RS_IMPORT, m.sym, 0);
+      b32(0);
+      callEnd(m);
       return true;
     case XSTK:
       if (m.aux > 0xff) {
@@ -2892,6 +2964,12 @@ struct X64Emitter : Emitter {
       b8(0x0F);
       b8(0x0E);
       break;
+    case WINCALL:  // call [rip + its address word]
+      b8(0xFF);
+      b8(0x15);
+      reloc(REL_PC32, RS_IMPORT, m.sym, -4);
+      b32(0);
+      break;
     case SYSCALL:
       if (macos) {
         // Darwin x86-64 BSD syscalls: class 0x2000000 | nr in eax, CF=1 -> -errno
@@ -2963,6 +3041,33 @@ void X86::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
+u32 X86::peArgsFn(const Obj& o) {
+  u32 fn = 0;
+  while (fn < o.ir->funcs.n && S(o.ir->funcs[fn]->name) != std::string_view(argsFn))
+    fn++;
+  if (fn == o.ir->funcs.n)
+    fatal("main's arguments need the runtime function '%s' on this target", argsFn);
+  return fn;
+}
+
+// what an object's name of a stdcall function needs
+void X86::importArgs(Obj& o, u32 k, i32 bytes) {
+  while (o.importArgs.n <= k)
+    o.importArgs.push(-1);
+  i32& a = o.importArgs[k];
+  a = a == -1 || a == bytes ? bytes : -2;
+}
+
+u32 X86::peExit(Obj& o) {
+  Sym exit = strtab.intern("kernel32.dll!ExitProcess");
+  u32 k = 0;
+  while (k < o.imports.n && o.imports[k] != exit)
+    k++;
+  if (k == o.imports.n)
+    o.imports.push(exit);
+  return k;
+}
+
 void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   if (m32) {
     emitStart32(o, mainIdx, mainTy, args);
@@ -2970,6 +3075,38 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  if (pe) {
+    // the loader calls the entry like a function (rsp % 16 == 8); argc and
+    // argv from the runtime (Target::argsFn), the result to ExitProcess
+    put8(o.text, 0x48);
+    put8(o.text, 0x83);
+    put8(o.text, 0xEC);
+    put8(o.text, 0x28);  // sub rsp, 40
+    o.startCfi.push(CfiEvent{o.text.n, CFI_DEF, 0, 48});
+    if (args) {
+      put8(o.text, 0xE8);
+      o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, peArgsFn(o), -4});
+      put32(o.text, 0);
+      put8(o.text, 0x8B);
+      put8(o.text, 0x08);  // mov ecx, [rax]
+      put8(o.text, 0x48);
+      put8(o.text, 0x8D);
+      put8(o.text, 0x50);
+      put8(o.text, 8);  // lea rdx, [rax+8]
+    }
+    put8(o.text, 0xE8);
+    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
+    put32(o.text, 0);
+    put8(o.text, mainRet ? 0x89 : 0x31);
+    put8(o.text, mainRet ? 0xC1 : 0xC9);  // mov ecx, eax or xor ecx, ecx
+    put8(o.text, 0xFF);
+    put8(o.text, 0x15);
+    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_IMPORT, peExit(o), -4});
+    put32(o.text, 0);
+    put8(o.text, 0xCC);
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   // argc at rsp (below 2^31, the 32-bit load extends it), argv above it
   if (macho) {
     // dyld enters LC_MAIN like a C function (rdi = argc, rsi = argv, rsp % 16 == 8)
@@ -3141,6 +3278,15 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   setN(&o.text[r.off], v, 4, bigEndian);
 }
 
+// IMAGE_REL_I386_DIR32 and REL32, IMAGE_REL_AMD64_ADDR32 and REL32: relative
+// to the end of the field
+u16 X86::coffReloc(const Reloc& r, i64& addend) {
+  if (r.kind == REL_ABS32)
+    return m32 ? 6 : 2;
+  addend += 4;
+  return m32 ? 20 : 4;
+}
+
 const char* X86::opName(u16 op) { return op >= OP_COUNT ? names32[op - OP_COUNT] : names[op]; }
 
 const char* X86::regName(u32 r, char* buf) {
@@ -3183,6 +3329,7 @@ u8 X86::symKind(u16 op) {
 Target* targetX86_64() { return new x86::X86(false, false); }
 Target* targetX86_64MacOS() { return new x86::X86(false, true); }
 Target* targetX86_64Krnl() { return new x86::X86(false, false, true); }
+Target* targetX86_64Windows() { return new x86::X86(false, false, false, true); }
 
 // R_X86_64_PLT32 for calls, R_X86_64_PC32 for data and function addresses;
 // i386: R_386_32 for absolute addresses, R_386_PC32 for calls

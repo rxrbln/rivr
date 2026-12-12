@@ -395,7 +395,8 @@ enum CallConv : u8 { CC_SYSV_X64,
                      CC_PA64,
                      CC_AVR,
                      CC_I386,
-                     CC_BFIN };
+                     CC_BFIN,
+                     CC_MS_X64 };
 
 struct IRFunc {
   Sym name = 0;
@@ -739,6 +740,9 @@ struct IRModule {
   Vec<u8> escapes;                  // by global: its address may be in other hands (escapeAnalysis)
   Vec<CallSig> sigs;                // signatures of indirect calls
   const char* syscallFn = nullptr;  // Target::syscallFn
+  const char* argsFn = nullptr;     // Target::argsFn
+  bool pe = false;                  // Target::pe
+  Vec<Sym> imports;                 // pe: the functions system calls name, "dll!function"
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
   bool regStack = false;            // IA-64 register stack or SPARC windows: Op::Bsp flushes them
   bool balance = false;             // sums as balanced trees (wide in-order issue)

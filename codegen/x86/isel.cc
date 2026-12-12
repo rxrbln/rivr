@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "x86.h"
 #include "codegen/isel.h"
+#include "comp/abi.h"
 
 namespace x86 {
 
@@ -163,18 +164,18 @@ struct Sel : ISel {
     }
     if (r >= XMM0)
       return 1u << (8 + r - XMM0);
-    for (u32 k = 0; k < countof(argRegs); k++)
-      if (argRegs[k] == r)
+    for (u32 k = 0; k < (T->pe ? countof(winRegs) : countof(argRegs)); k++)
+      if (argRegOf(T->pe, k) == r)
         return 1u << k;
     return 0;
   }
   u32 argReg(const ArgLoc& l) { return l.fp ? XMM0 + l.reg : m32 ? retRegs32[l.reg]
-                                                                 : argRegs[l.reg]; }
+                                                                 : argRegOf(T->pe, l.reg); }
   // results in rax, rdx and xmm0, xmm1; P_RET and P_CALL aux bits 1, 4 and 2, 8
   u32 retReg(const ArgLoc& l) {
     if (m32)
       return l.fp ? (u32)FP0 : retRegs32[l.reg];
-    return l.fp ? XMM0 + l.reg : retRegs[l.reg];
+    return l.fp ? XMM0 + l.reg : retRegOf(T->pe, l.reg);
   }
   u32 retBit(const ArgLoc& l) {
     if (m32)
@@ -1130,9 +1131,18 @@ struct Sel : ISel {
   }
 
   void call(Inst* i) {
-    const CallSig& g = callSig(i);
+    MInst c = mP(i->op == ::Op::CallInd ? P_CALLR : P_CALL);
+    if (i->op != ::Op::CallInd)
+      c.sym = (u32)i->imm;
+    call(i, callSig(i), c);
+  }
+  // the call c of i's arguments by g. i386 Windows: the callee (stdcall) or
+  // nobody (the C convention) pops them, unknown of a pointer's and an
+  // imported function: esp is kept in ebx over their calls
+  void call(Inst* i, const CallSig& g, MInst c) {
     // an indirect call's target comes first
     u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
+    bool keep = m32 && T->pe && c.op != P_CALL;
     Vec<u32> av;
     for (u32 k = first; k < i->args.n; k++)
       av.push(reg(i->args[k]));
@@ -1140,7 +1150,6 @@ struct Sel : ISel {
     if (g.argStack > mf.outArgs)
       mf.outArgs = g.argStack;
     endVec();
-    MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 k = 0; k < av.n; k++) {
       if (!al[k].stack)
         continue;
@@ -1159,12 +1168,18 @@ struct Sel : ISel {
       if (!al[k].stack) {
         put(mov(argReg(al[k]), av[k]));
         c.aux |= argBit(argReg(al[k]));
+        // Microsoft x64: a variadic function reads a float's integer register
+        if (c.op == WINCALL && al[k].fp) {
+          MInst m = mRR(MOVQ_XF, winRegs[al[k].reg], av[k]);
+          m.imm = i->args[k + first]->ty == IT_F32;
+          put(m);
+          c.aux |= argBit(winRegs[al[k].reg]);
+        }
       }
     if (first) {
       c.nu = 1;
       c.r[0] = tgt;
-    } else
-      c.sym = (u32)i->imm;
+    }
     // i386: a float result is on the x87 stack, the callee may pop the
     // hidden result pointer
     if (m32)
@@ -1172,7 +1187,11 @@ struct Sel : ISel {
         c.aux |= l.fp ? RET_X87 : 0;
     // i386: the call itself brings esp back (X64Emitter::callEnd), so that
     // nothing placed after it addresses the frame from a moved esp
-    if (m32)
+    if (keep) {
+      put(mMV(RBX, RSP));
+      if (c.op == P_CALLR)
+        c.imm = -1;
+    } else if (m32)
       c.imm = g.pop;
     put(c);
     mf.hasCalls = true;
@@ -1253,6 +1272,33 @@ struct Sel : ISel {
   // r10 is a spill scratch register too, so it is written last; i386: int
   // 0x80 with the arguments in ebx, ecx, edx, esi, edi, ebp
   void syscall(Inst* i) {
+    // Windows: a call of the imported function, its arguments as the
+    // system's convention places words and floats
+    if (T->pe) {
+      Vec<AbiArg> ps;
+      for (Inst* a : i->args) {
+        AbiArg& p = ps.add();
+        p.ty = a->ty;
+        p.size = a->ty == IT_F32 ? 4 : a->ty == IT_F64 ? 8
+                                                       : M.wordBits / 8;
+      }
+      AbiArg r;
+      r.ty = IT_W;
+      r.size = M.wordBits / 8;
+      AbiSig s;
+      abiSignature(M, ps, r, s);
+      CallSig g;
+      for (ArgLoc& l : s.locs)
+        g.locs.push(l);
+      for (ArgLoc& l : s.rets)
+        g.rets.push(l);
+      g.argStack = s.argStack;
+      MInst c = mP(WINCALL);
+      c.sym = (u32)i->imm;
+      c.imm = s.argStack;
+      call(i, g, c);
+      return;
+    }
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
