@@ -58,6 +58,26 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 | `bfin` | Analog Devices Blackfin (ADSP-BF5xx, `LSETUP`, 2×16-bit DSP SIMD, soft-float) | ELF32, `.o` |
 | `avr` | 8-bit AVR (ATmega2560, 16-bit words, Harvard `dataVA`, freestanding PoC) | ELF32, `.o` |
 
+### krnl targets
+
+On `i386-krnl`, the entry stub skips the return address and task argument that
+krnl places below the aligned process stack. This gives `main` the loader's
+`argc` and `argv` and preserves stack alignment for calls.
+
+The krnl runtime uses synchronous shared-memory completions for binary I/O,
+the console control endpoint for terminal modes and the clock devices for
+real and monotonic time. It requires krnl support for `kSqeFlagWaitReply`,
+exclusive creation, creation modes, no-follow stat and packed `kSpawnArgv`
+arguments. Child processes inherit the kernel environment.
+
+`xargs` splits command lines at krnl's byte and argument limits. On krnl,
+`install` rejects ownership and timestamp options before copying because
+the filesystem services cannot apply them.
+
+The krnl overlay supplies smaller initial stream buffers, stack scratch
+space and DEFLATE buffers to fit the guest stack and heap mapping limits.
+Linux retains its original buffer sizes.
+
 ## Building and Testing
 
 Requires only a C++17 compiler (`g++` or `clang++`) and `make`:
