@@ -11,69 +11,165 @@ void blockPreds(const MFunc& f, Vec<Vec<u32>>& preds) {
       preds[s].push(b);
 }
 
+// Lengauer, Tarjan: "A Fast Algorithm for Finding Dominators in a Flowgraph"
+// (ACM TOPLAS, 1979)
 void blockDominators(const MFunc& f, Vec<i32>& idom, Vec<i32>* place) {
   u32 n = f.blocks.n;
-  Vec<u32> rpo, order, stack, next;
-  Vec<i32> pos;
-  pos.resize(n);
-  pos.fill(-1);
-  next.resize(n);
-  next.fill(0);
-  stack.push(0);
-  pos[0] = 0;
-  // postorder by an explicit stack, then reversed
+  idom.resize(n);
+  if (!n) {
+    if (place)
+      place->clear();
+    return;
+  }
+  memset(idom.p, -1, (size_t)n * sizeof(i32));
+  idom[0] = 0;
+  static Vec<u32> dfnum, vertex, parent, predHead, predSrc, predNext, order;
+  struct Frame {
+    u32 b, next;
+  };
+  static Vec<Frame> stack;
+  dfnum.resize(n);
+  memset(dfnum.p, 0, (size_t)n * sizeof(u32));
+  vertex.resize(n + 1);
+  parent.resize(n + 1);
+  predHead.resize(n + 1);
+  predSrc.clear();
+  predNext.clear();
+  predSrc.push(0);
+  predNext.push(0);
+  if (place)
+    order.clear();
+  u32* dfnumP = dfnum.p;
+  u32* vertexP = vertex.p;
+  u32* parentP = parent.p;
+  u32* predHeadP = predHead.p;
+  u32 N = 1;
+  dfnumP[0] = 1;
+  vertexP[1] = 0;
+  parentP[1] = 0;
+  predHeadP[1] = 0;
+  stack.clear();
+  stack.reserve(n);
+  stack.push(Frame{0, 0});
   while (stack.n) {
-    u32 b = stack.back();
-    if (next[b] < f.blocks[b].succs.n) {
-      u32 s = f.blocks[b].succs[next[b]++];
-      if (pos[s] < 0) {
-        pos[s] = 0;
-        stack.push(s);
+    Frame& top = stack.back();
+    u32 b = top.b;
+    const Vec<u32>& succs = f.blocks[b].succs;
+    if (top.next < succs.n) {
+      u32 s = succs[top.next++];
+      u32 sd = dfnumP[s];
+      if (!sd) {
+        sd = ++N;
+        dfnumP[s] = sd;
+        vertexP[sd] = s;
+        parentP[sd] = dfnumP[b];
+        predHeadP[sd] = 0;
+        stack.push(Frame{s, 0});
+      }
+      if (s != b) {
+        u32 e = predSrc.n;
+        predSrc.push(dfnumP[b]);
+        predNext.push(predHeadP[sd]);
+        predHeadP[sd] = e;
       }
       continue;
     }
-    order.push(b);
+    if (place)
+      order.push(b);
     stack.pop();
   }
-  for (u32 k = order.n; k-- > 0;)
-    rpo.push(order[k]);
-  pos.fill(-1);
-  for (u32 k = 0; k < rpo.n; k++)
-    pos[rpo[k]] = (i32)k;
-  Vec<Vec<u32>> preds;
-  blockPreds(f, preds);
-  idom.resize(n);
-  idom.fill(-1);
-  idom[0] = 0;
-  for (bool again = true; again;) {
-    again = false;
-    for (u32 k = 1; k < rpo.n; k++) {
-      u32 b = rpo[k];
-      i32 nd = -1;
-      for (u32 p : preds[b]) {
-        if (idom[p] < 0)
-          continue;
-        if (nd < 0) {
-          nd = (i32)p;
-          continue;
-        }
-        i32 x = (i32)p, y = nd;
-        while (x != y) {
-          while (pos[x] > pos[y])
-            x = idom[x];
-          while (pos[y] > pos[x])
-            y = idom[y];
-        }
-        nd = x;
-      }
-      if (nd >= 0 && idom[b] != nd) {
-        idom[b] = nd;
-        again = true;
+  if (place) {
+    place->resize(n);
+    memset(place->p, -1, (size_t)n * sizeof(i32));
+    for (u32 k = 0; k < order.n; k++)
+      (*place)[order[k]] = (i32)(order.n - 1 - k);
+  }
+  if (N <= 1)
+    return;
+  static Vec<u32> semi, ancestor, label, size, child, dom, bHead, bNext, path;
+  u32 cap = N + 1;
+  semi.resize(cap);
+  ancestor.resize(cap);
+  label.resize(cap);
+  size.resize(cap);
+  child.resize(cap);
+  dom.resize(cap);
+  bHead.resize(cap);
+  bNext.resize(cap);
+  u32 *semiP = semi.p, *ancP = ancestor.p, *labelP = label.p;
+  u32 *sizeP = size.p, *childP = child.p, *domP = dom.p;
+  u32 *bHeadP = bHead.p, *bNextP = bNext.p;
+  u32 *predSrcP = predSrc.p, *predNextP = predNext.p;
+  semiP[0] = ancP[0] = labelP[0] = sizeP[0] = childP[0] = bHeadP[0] = 0;
+  for (u32 i = 1; i <= N; i++) {
+    semiP[i] = i;
+    ancP[i] = 0;
+    labelP[i] = i;
+    sizeP[i] = 1;
+    childP[i] = 0;
+    bHeadP[i] = 0;
+  }
+  auto compress = [&](u32 v) {
+    path.clear();
+    for (u32 u = v; ancP[ancP[u]]; u = ancP[u])
+      path.push(u);
+    for (u32 k = path.n; k-- > 0;) {
+      u32 u = path[k], a = ancP[u];
+      if (semiP[labelP[a]] < semiP[labelP[u]])
+        labelP[u] = labelP[a];
+      ancP[u] = ancP[a];
+    }
+  };
+  auto eval = [&](u32 v) -> u32 {
+    if (!ancP[v])
+      return labelP[v];
+    compress(v);
+    return semiP[labelP[ancP[v]]] >= semiP[labelP[v]] ? labelP[v] : labelP[ancP[v]];
+  };
+  auto link = [&](u32 v, u32 w) {
+    u32 s = w;
+    while (semiP[labelP[w]] < semiP[labelP[childP[s]]]) {
+      if (sizeP[s] + sizeP[childP[childP[s]]] >= 2 * sizeP[childP[s]]) {
+        ancP[childP[s]] = s;
+        childP[s] = childP[childP[s]];
+      } else {
+        sizeP[childP[s]] = sizeP[s];
+        s = ancP[s] = childP[s];
       }
     }
+    labelP[s] = labelP[w];
+    sizeP[v] += sizeP[w];
+    if (sizeP[v] < 2 * sizeP[w])
+      std::swap(s, childP[v]);
+    while (s) {
+      ancP[s] = v;
+      s = childP[s];
+    }
+  };
+  for (u32 w = N; w >= 2; w--) {
+    for (u32 e = predHeadP[w]; e; e = predNextP[e]) {
+      u32 u = eval(predSrcP[e]);
+      if (semiP[u] < semiP[w])
+        semiP[w] = semiP[u];
+    }
+    u32 sw = semiP[w];
+    bNextP[w] = bHeadP[sw];
+    bHeadP[sw] = w;
+    u32 p = parentP[w];
+    link(p, w);
+    for (u32 v = bHeadP[p]; v; v = bNextP[v]) {
+      u32 u = eval(v);
+      domP[v] = semiP[u] < semiP[v] ? u : p;
+    }
+    bHeadP[p] = 0;
   }
-  if (place)
-    *place = std::move(pos);
+  domP[1] = 1;
+  i32* idomP = idom.p;
+  for (u32 w = 2; w <= N; w++) {
+    if (domP[w] != semiP[w])
+      domP[w] = domP[domP[w]];
+    idomP[vertexP[w]] = (i32)vertexP[domP[w]];
+  }
 }
 
 bool blockDominates(const Vec<i32>& idom, u32 a, u32 b) {
@@ -88,14 +184,59 @@ bool blockDominates(const Vec<i32>& idom, u32 a, u32 b) {
   }
 }
 
+void blockDomTour(const Vec<i32>& idom, Vec<u32>& domIn, Vec<u32>& domOut) {
+  u32 nb = idom.n;
+  domIn.resize(nb);
+  domOut.resize(nb);
+  if (!nb)
+    return;
+  memset(domIn.p, 0, (size_t)nb * sizeof(u32));
+  memset(domOut.p, 0, (size_t)nb * sizeof(u32));
+  if (idom[0] < 0)
+    return;
+  static Vec<u32> firstChild, nextSib, stack;
+  firstChild.resize(nb);
+  nextSib.resize(nb);
+  firstChild.fill(nb);
+  u32 *fc = firstChild.p, *ns = nextSib.p;
+  const i32* id = idom.p;
+  for (u32 b = 1; b < nb; b++) {
+    i32 p = id[b];
+    if (p >= 0 && (u32)p != b) {
+      ns[b] = fc[(u32)p];
+      fc[(u32)p] = b;
+    }
+  }
+  u32 *inP = domIn.p, *outP = domOut.p;
+  stack.clear();
+  stack.reserve(nb);
+  stack.push(0);
+  u32 timer = 0;
+  inP[0] = ++timer;
+  while (stack.n) {
+    u32 u = stack.back();
+    u32 c = fc[u];
+    if (c != nb) {
+      fc[u] = ns[c];
+      inP[c] = ++timer;
+      stack.push(c);
+    } else {
+      outP[u] = timer;
+      stack.pop();
+    }
+  }
+}
+
 void naturalLoops(const Vec<i32>& idom, const Vec<Vec<u32>>& preds, Vec<Vec<u32>>& loops) {
   u32 nb = preds.n;
-  Vec<u32> mark, work;
+  static Vec<u32> domIn, domOut, mark, work;
+  blockDomTour(idom, domIn, domOut);
   mark.resize(nb);
   mark.fill(nb);
+  work.clear();
   for (u32 h = 0; h < nb; h++) {
     for (u32 p : preds[h])
-      if (blockDominates(idom, h, p))
+      if (blockDominates(domIn, domOut, h, p))
         work.push(p);
     if (!work.n)
       continue;

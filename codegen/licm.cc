@@ -30,6 +30,7 @@ struct Licm {
   Target& T;
   u32 nb, nv, W;
   Vec<i32> idom, place;
+  Vec<u32> domIn, domOut;
   Vec<Vec<u32>> preds;
   Vec<u32> us, ds, touched;
   bool clob = false, calls = false, hoisted = false, hasLoops = false;
@@ -151,7 +152,7 @@ struct Licm {
     for (u32 b : body) {
       bool every = true;
       for (u32 p : preds[h])
-        every &= !in[p] || blockDominates(idom, b, p);
+        every &= !in[p] || blockDominates(domIn, domOut, b, p);
       Vec<MInst>& is = f.blocks[b].insts;
       for (u32 k = 0; k < is.n; k++) {
         if (is[k].flags & MF_DBG)
@@ -594,6 +595,7 @@ struct Licm {
 
   void run() {
     blockDominators(f, idom, &place);
+    blockDomTour(idom, domIn, domOut);
     blockPreds(f, preds);
     Vec<Vec<u32>> loops;
     naturalLoops(idom, preds, loops);

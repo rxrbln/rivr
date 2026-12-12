@@ -555,10 +555,13 @@ void irCleanup(IRFunc* f) {
           if (s->reachable)
             removePred(s, b);
         for (Inst* i : b->insts) {
-          killInst(i);
+          irEpoch++;
+          for (Inst* a : i->args)
+            if (a->bb->reachable)
+              removeUser(a, i);
           i->args.reset();
-          if (!i->users.n)
-            i->users.reset();
+          i->users.reset();
+          i->dead = true;
         }
       }
       u32 nb = 0;
@@ -573,31 +576,49 @@ void irCleanup(IRFunc* f) {
   }
 
   // phis made trivial by removed predecessors
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts) {
-        if (i->dead)
+  static Vec<Block*> phiBlocks;
+  phiBlocks.clear();
+  bool phiChanged = false;
+  auto simplifyBlockPhis = [&](Block* b) {
+    bool hasPhi = false;
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      if (i->op != Op::Phi)
+        break;
+      Inst* same = nullptr;
+      bool trivial = true;
+      for (Inst* a : i->args) {
+        if (a == i || a == same)
           continue;
-        if (i->op != Op::Phi)
+        if (same) {
+          trivial = false;
           break;
-        Inst* same = nullptr;
-        bool trivial = true;
-        for (Inst* a : i->args) {
-          if (a == i || a == same)
-            continue;
-          if (same) {
-            trivial = false;
-            break;
-          }
-          same = a;
         }
-        if (!trivial || !same)
-          continue;
-        killInst(i);
-        replaceAllUses(i, same);
-        changed = true;
+        same = a;
       }
+      if (!trivial || !same) {
+        hasPhi = true;
+        continue;
+      }
+      killInst(i);
+      replaceAllUses(i, same);
+      phiChanged = true;
+    }
+    return hasPhi;
+  };
+  for (Block* b : f->blocks)
+    if (simplifyBlockPhis(b))
+      phiBlocks.push(b);
+  while (phiChanged) {
+    phiChanged = false;
+    u32 k = 0;
+    for (u32 j = 0; j < phiBlocks.n; j++) {
+      Block* b = phiBlocks[j];
+      if (simplifyBlockPhis(b))
+        phiBlocks[k++] = b;
+    }
+    phiBlocks.n = k;
   }
 
   // dead code elimination: live is what effects and terminators read,
@@ -678,7 +699,7 @@ void irCleanup(IRFunc* f) {
 
   // kill dead values (marking their debug markers unavailable), compact and renumber
   bool changed = false;
-  u32 id = 0, bid = 0;
+  u32 bid = 0;
   for (Block* b : f->blocks) {
     if (!cfgSame)
       b->id = bid++;
@@ -697,26 +718,35 @@ void irCleanup(IRFunc* f) {
         for (Inst* u : i->users)
           if (u->op == Op::DbgValue) {
             for (Inst* a : u->args)
-              if (a != i)
+              if (a != i && !a->dead && liveP[a->id] == mark)
                 removeUser(a, u);
             u->args.reset();
           }
         i->users.reset();
         for (Inst* a : i->args)
-          removeUser(a, i);
+          if (!a->dead && liveP[a->id] == mark)
+            removeUser(a, i);
         i->args.reset();
         i->dead = true;
         changed = true;
         continue;
       }
+      ip[k++] = i;
+    }
+    b->insts.n = k;
+  }
+  u32 id = 0;
+  for (Block* b : f->blocks) {
+    Inst** ip = b->insts.p;
+    u32 ni = b->insts.n;
+    for (u32 idx = 0; idx < ni; idx++) {
+      Inst* i = ip[idx];
       if (i->id != id) {
         i->id = id;
         changed = true;
       }
       id++;
-      ip[k++] = i;
     }
-    b->insts.n = k;
   }
   if (f->nextId != id) {
     f->nextId = id;
@@ -948,7 +978,8 @@ void reversePostorder(IRFunc* f, Vec<Block*>& rpo) {
     memcpy(rpo.p, cached.p, (size_t)cached.n * sizeof(Block*));
 }
 
-// Cooper, Harvey, Kennedy: "A Simple, Fast Dominance Algorithm"
+// Lengauer, Tarjan: "A Fast Algorithm for Finding Dominators in a Flowgraph"
+// (ACM TOPLAS, 1979)
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom) {
   u32 nb = f->blocks.n;
   Block** bp = f->blocks.p;
@@ -971,35 +1002,131 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
     Block** rpoP = cached.p;
     for (u32 k = 0; k < rpoN; k++)
       orderP[rpoP[k]->id] = (i32)k;
-    idomP[0] = 0;
-    for (bool again = true; again;) {
-      again = false;
-      for (u32 k = 1; k < rpoN; k++) {
-        Block* b = rpoP[k];
-        i32 nd = -1;
-        u32 np = b->preds.n;
-        Block** pp = b->preds.p;
+    if (rpoN)
+      idomP[0] = 0;
+    if (rpoN > 1) {
+      static Vec<u32> dfnum, vertex, parent, semi, ancestor, label, size, child, dom, bHead, bNext, path;
+      struct DfsFrame {
+        Block* b;
+        u32 next;
+      };
+      static Vec<DfsFrame> stack;
+      dfnum.resize(nb);
+      memset(dfnum.p, 0, (size_t)nb * sizeof(u32));
+      u32 cap = rpoN + 1;
+      vertex.resize(cap);
+      parent.resize(cap);
+      semi.resize(cap);
+      ancestor.resize(cap);
+      label.resize(cap);
+      size.resize(cap);
+      child.resize(cap);
+      dom.resize(cap);
+      bHead.resize(cap);
+      bNext.resize(cap);
+      u32 *dfnumP = dfnum.p, *vertexP = vertex.p, *parentP = parent.p;
+      u32 N = 1;
+      dfnumP[0] = 1;
+      vertexP[1] = 0;
+      parentP[1] = 0;
+      stack.clear();
+      stack.reserve(rpoN);
+      stack.push(DfsFrame{bp[0], 0});
+      while (stack.n) {
+        DfsFrame& top = stack.back();
+        Block* cur = top.b;
+        if (top.next < cur->succs.n) {
+          Block* s = cur->succs[top.next++];
+          u32 sid = s->id;
+          if (!dfnumP[sid]) {
+            u32 d = ++N;
+            dfnumP[sid] = d;
+            vertexP[d] = sid;
+            parentP[d] = dfnumP[cur->id];
+            if (s->succs.n)
+              stack.push(DfsFrame{s, 0});
+          }
+          continue;
+        }
+        stack.pop();
+      }
+      u32 *semiP = semi.p, *ancP = ancestor.p, *labelP = label.p;
+      u32 *sizeP = size.p, *childP = child.p, *domP = dom.p;
+      u32 *bHeadP = bHead.p, *bNextP = bNext.p;
+      semiP[0] = ancP[0] = labelP[0] = sizeP[0] = childP[0] = bHeadP[0] = 0;
+      for (u32 i = 1; i <= N; i++) {
+        semiP[i] = i;
+        ancP[i] = 0;
+        labelP[i] = i;
+        sizeP[i] = 1;
+        childP[i] = 0;
+        bHeadP[i] = 0;
+      }
+      auto compress = [&](u32 v) {
+        path.clear();
+        for (u32 u = v; ancP[ancP[u]]; u = ancP[u])
+          path.push(u);
+        for (u32 k = path.n; k-- > 0;) {
+          u32 u = path[k], a = ancP[u];
+          if (semiP[labelP[a]] < semiP[labelP[u]])
+            labelP[u] = labelP[a];
+          ancP[u] = ancP[a];
+        }
+      };
+      auto eval = [&](u32 v) -> u32 {
+        if (!ancP[v])
+          return labelP[v];
+        compress(v);
+        return semiP[labelP[ancP[v]]] >= semiP[labelP[v]] ? labelP[v] : labelP[ancP[v]];
+      };
+      auto link = [&](u32 v, u32 w) {
+        u32 s = w;
+        while (semiP[labelP[w]] < semiP[labelP[childP[s]]]) {
+          if (sizeP[s] + sizeP[childP[childP[s]]] >= 2 * sizeP[childP[s]]) {
+            ancP[childP[s]] = s;
+            childP[s] = childP[childP[s]];
+          } else {
+            sizeP[childP[s]] = sizeP[s];
+            s = ancP[s] = childP[s];
+          }
+        }
+        labelP[s] = labelP[w];
+        sizeP[v] += sizeP[w];
+        if (sizeP[v] < 2 * sizeP[w])
+          std::swap(s, childP[v]);
+        while (s) {
+          ancP[s] = v;
+          s = childP[s];
+        }
+      };
+      for (u32 w = N; w >= 2; w--) {
+        Block* bw = bp[vertexP[w]];
+        u32 np = bw->preds.n;
+        Block** pp = bw->preds.p;
         for (u32 pi = 0; pi < np; pi++) {
-          i32 pid = (i32)pp[pi]->id;
-          if (idomP[pid] < 0)
+          u32 v = dfnumP[pp[pi]->id];
+          if (!v)
             continue;
-          if (nd < 0) {
-            nd = pid;
-            continue;
-          }
-          i32 x = pid, y = nd;
-          while (x != y) {
-            while (orderP[x] > orderP[y])
-              x = idomP[x];
-            while (orderP[y] > orderP[x])
-              y = idomP[y];
-          }
-          nd = x;
+          u32 u = eval(v);
+          if (semiP[u] < semiP[w])
+            semiP[w] = semiP[u];
         }
-        if (nd >= 0 && idomP[b->id] != nd) {
-          idomP[b->id] = nd;
-          again = true;
+        u32 sw = semiP[w];
+        bNextP[w] = bHeadP[sw];
+        bHeadP[sw] = w;
+        u32 p = parentP[w];
+        link(p, w);
+        for (u32 v = bHeadP[p]; v; v = bNextP[v]) {
+          u32 u = eval(v);
+          domP[v] = semiP[u] < semiP[v] ? u : p;
         }
+        bHeadP[p] = 0;
+      }
+      domP[1] = 1;
+      for (u32 w = 2; w <= N; w++) {
+        if (domP[w] != semiP[w])
+          domP[w] = domP[domP[w]];
+        idomP[vertexP[w]] = (i32)vertexP[domP[w]];
       }
     }
     f->domEpoch = f->cfgEpoch;
