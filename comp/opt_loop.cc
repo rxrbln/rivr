@@ -1433,7 +1433,7 @@ bool Opt::loopAt(Block* H, Loop& L) {
 // a spilled invariant costs a reload, less than recomputing it.
 bool Opt::invariantOp(const Loop& L, Inst* x) {
   Op o = x->op;
-  bool vecInv = !M.vec.partial && (o == Op::VSplat || o == Op::VPack);
+  bool vecInv = M.vec.bytes && (o == Op::VSplat || o == Op::VPack);
   if ((!numberable(x) && !vecInv) || !x->args.n || (isVecTy(x->ty) && !vecInv) || (o >= Op::DivS && o <= Op::RemU))
     return false;
   for (Inst* a : x->args)
@@ -2141,14 +2141,6 @@ bool Opt::reduceIVs() {
       // loop or others, become (q - b) >> s of a pointer q = b + iv << s
       // of the loop, so iv may die
       bool exitRw = !sr;
-      for (u32 e = 0; e < 2 && exitRw; e++)
-        for (Inst* u : (e ? x : iv)->users) {
-          if (u->dead || L.in[u->bb->id])
-            continue;
-          if (u->op == Op::Phi)
-            for (u32 k = 0; k < u->args.n; k++)
-              exitRw &= u->args[k] != (e ? x : iv) || !L.in[u->bb->preds[k]->id];
-        }
       Inst* i0 = iv->args[L.pk];
       bool counted = cmp && !down && countable(L);
       bool exitBound = cmp && wordTest(cmp, i0, n) && guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true);
@@ -2422,8 +2414,10 @@ bool Opt::reduceIVs() {
               if (u->args[k] != v)
                 continue;
               Block* E = u->op == Op::Phi ? u->bb->preds[k] : u->bb;
+              if (u->op == Op::Phi && E->id < L.in.n && L.in[E->id])
+                E = splitEdge(u->bb, k);
               u32 j = u->op == Op::Phi ? E->insts.n - 1 : indexOf(E, u);
-              bool nx = dominates(qn->bb, E);
+              bool nx = dominates(qn->bb, E->id < L.in.n ? E : E->preds[0]);
               Inst* d = op2(Op::Sub, nx ? qn : rwQ, rwBase, E, j, loc);
               if (rwS) {
                 Inst* sh = make(Op::Const, nullptr, nullptr, E, loc);

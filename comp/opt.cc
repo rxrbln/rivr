@@ -185,7 +185,9 @@ void Opt::knownWidths() {
     byteP[x->id] = 1;
     u32 w = eval(x);
     if (x->op == Op::Phi && w > wtabP[x->id])
-      w = W;
+      w = w <= 8 ? 8 : w <= 16 ? 16
+                   : w <= 32   ? 32
+                               : W;
     if (w != wtabP[x->id]) {
       wtabP[x->id] = (u8)w;
       for (Inst* u : x->users)

@@ -1329,6 +1329,30 @@ struct Sel : ISel {
         return false;
     return true;
   }
+  static bool neonSignLts(Inst* x) {
+    if (x->op != ::Op::LtS || !isVecTy(x->ty) || isVecFloat(x->ty))
+      return false;
+    u32 sz = lg(laneBytes(x->ty));
+    return sz < 3 && isSplatConst(x->args[0], 8 * laneBytes(x->ty), ~0ull);
+  }
+  static bool signPhi(Inst* p) {
+    if (p->op != ::Op::Phi || !p->args.n || !tests(p))
+      return false;
+    for (Inst* x : p->args) {
+      if (!neonSignLts(x))
+        return false;
+      for (Inst* u : x->users)
+        if (u != p && u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst)
+          return false;
+    }
+    return true;
+  }
+  static bool neonSignFused(Inst* x) {
+    for (Inst* u : x->users)
+      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !signPhi(u))
+        return false;
+    return true;
+  }
   bool fusedEq(Inst* e) {
     if (!sve || (e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
@@ -1381,8 +1405,8 @@ struct Sel : ISel {
         Inst* a = c->args[0];
         u32 sz = lg(laneBytes(a->ty)), bits = 8 * laneBytes(a->ty);
         u32 vt = newV(RC_VEC), rt = newV();
-        if (a->op == ::Op::LtS && sz < 3 && isSplatConst(a->args[0], bits, ~0ull)) {
-          put(vu(VUMAXV, vt, reg(a->args[1]), sz));
+        if (neonSignLts(a) || signPhi(a)) {
+          put(vu(VUMAXV, vt, reg(neonSignLts(a) ? a->args[1] : a), sz));
           put(mI(FMOV_XF, rt, vt, 0));
           MInst b = mP(TBZ);
           b.nu = 1;
@@ -1755,6 +1779,14 @@ struct Sel : ISel {
         vmove(vr[i->id], ra);
       return;
     }
+    if (!sve && neonSignLts(i) && neonSignFused(i)) {
+      u32 rb = reg(b);
+      if (!vr[i->id])
+        vr[i->id] = rb;
+      else if (vr[i->id] != rb)
+        vmove(vr[i->id], rb);
+      return;
+    }
     if (!sve && vshrnSkip.n && (vshrnSkip[i->id] || vmulFused[i->id]))
       return;
     if (!sve && wmul.n && i->op == ::Op::Mul && wmul[i->id]) {
@@ -2089,6 +2121,25 @@ struct Sel : ISel {
         break;
       }
       u32 t = newV(RC_VEC);
+      if (neonSignLts(a) || signPhi(a)) {
+        u32 rt = newV();
+        put(vu(VUMAXV, t, reg(neonSignLts(a) ? a->args[1] : a), sz));
+        put(mI(FMOV_XF, rt, t, 0));
+        MInst s = mI(UBFM, rt, rt, (8 * laneBytes(a->ty) - 1) | 31 << 8);
+        s.aux = 1;
+        put(s);
+        MInst cm = mP(CMPI);
+        cm.nu = 1;
+        cm.r[0] = rt;
+        cm.aux = 1;
+        put(cm);
+        MInst c = mP(CSET);
+        c.nd = 1;
+        c.r[0] = v(i);
+        c.imm = EQ;
+        put(c);
+        break;
+      }
       if (a->op == ::Op::Not || invPhi(a)) {
         u32 rt = newV();
         put(vu(VUMAXV, t, reg(a->op == ::Op::Not ? a->args[0] : a), 0));
@@ -2128,7 +2179,16 @@ struct Sel : ISel {
         break;
       }
       bool inv = a->op == ::Op::Not || invPhi(a);
-      u32 ra = reg(a->op == ::Op::Not ? a->args[0] : a);
+      bool sign = (neonSignLts(a) && neonSignFused(a)) || signPhi(a);
+      u32 ra = reg(a->op == ::Op::Not ? a->args[0] : sign && neonSignLts(a) ? a->args[1]
+                                                                            : a);
+      if (sign) {
+        u32 m1 = newV(), vm1 = newV(RC_VEC), mc = newV(RC_VEC);
+        li(cb->insts, m1, -1);
+        put(vu(VDUPR, vm1, m1, sz));
+        put(vm(VCMGT, mc, ra, vm1, sz));
+        ra = mc;
+      }
       u32 t = newV(RC_VEC), d = v(i);
       MInst sr = vu(VSHRN, t, ra, 4);
       sr.aux = 8;

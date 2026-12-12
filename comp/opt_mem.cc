@@ -901,7 +901,7 @@ bool Opt::forwards(Inst* l, Inst* s) {
       return false;
     if (l->ty != v->ty || l->size != laneBytes(l->ty) || !sameVl(s->args[2], l->args[1]))
       return false;
-    return s->bb == l->bb || (!M.vec.partial && isC(s->args[2]));
+    return s->bb == l->bb || (M.vec.bytes && isC(s->args[2]));
   }
   if (l->op != Op::Load || s->op != Op::Store)
     return false;
@@ -1126,7 +1126,7 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
       }
       if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux && a->imm == i->imm &&
           sameAddr(a->args[0], i->args[0]) &&
-          (i->op == Op::Load || (sameVl(a->args[1], i->args[1]) && (a->bb == i->bb || (!M.vec.partial && isC(a->args[1])))))) {
+          (i->op == Op::Load || (sameVl(a->args[1], i->args[1]) && (a->bb == i->bb || (M.vec.bytes && isC(a->args[1])))))) {
         same = a;
         break;
       }

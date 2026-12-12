@@ -3330,6 +3330,8 @@ struct Vectorizer : VecBase {
               if (w->op == Op::VLoad) {
                 w->size = (u8)m.sz;
                 w->aux = aligned(m);
+                if (inVecLoop && curCopies >= 2 && noAliasPair)
+                  w->ptr = true;
               }
               whole[j] = w;
             }
@@ -3588,14 +3590,15 @@ struct Vectorizer : VecBase {
       addArg(cnt, make(J, Op::Phi, IT_W, c1, k(G, steps)));
       latch = J;
     }
+    Block* lxit = fl ? block() : exit;
     if (counted) {
-      condbr(latch, make(latch, Op::LtU, IT_W, ki1, trips), b, exit);
+      condbr(latch, make(latch, Op::LtU, IT_W, ki1, trips), b, lxit);
       addArg(ki, zero);
       addArg(ki, ki1);
     } else if (end)
-      condbr(latch, make(latch, Op::Ne, IT_W, vi1, end), b, exit);
+      condbr(latch, make(latch, Op::Ne, IT_W, vi1, end), b, lxit);
     else
-      condbr(latch, whole ? fitsV(latch, vi1, vl, true) : fits(latch, vi1, step, true), b, exit);
+      condbr(latch, whole ? fitsV(latch, vi1, vl, true) : fits(latch, vi1, step, true), b, lxit);
     addArg(vi, i);
     addArg(vi, vi1);
     for (Stream& s : streams)
@@ -3603,6 +3606,17 @@ struct Vectorizer : VecBase {
         addArg(s.phi, s.init);
         addArg(s.phi, s.prev);
       }
+    // flushed sums: reduce the accumulators on the loop-exit edge only
+    Vec<Inst*> wout;
+    if (fl) {
+      for (u32 q = 0; q < reds.n; q++) {
+        Inst* w = wend[q];
+        for (u32 j = 0; j < c; j++)
+          w = make(lxit, Op::Add, IT_W, w, whole ? sum(lxit, acc[q * c + j], lv) : this->lanes(lxit, acc[q * c + j], Op::Add));
+        wout.push(w);
+      }
+      br(lxit, exit);
+    }
     Inst* e = make(exit, Op::Phi, IT_W);
     addArg(e, i);
     addArg(e, vi1);
@@ -3615,24 +3629,20 @@ struct Vectorizer : VecBase {
     Vec<Inst*> xs;
     for (u32 q = 0; q < reds.n; q++)
       for (u32 j = 0; j < c; j++) {
-        Inst *o = acc[q * c + j], *x = make(exit, Op::Phi, ph[q * c + j]->ty);
+        Inst* o = acc[q * c + j];
         addArg(ph[q * c + j], in[q * c + j]);
         addArg(ph[q * c + j], o);
-        addArg(x, in[q * c + j]);
-        addArg(x, o);
-        xs.push(x);
+        if (!fl) {
+          Inst* x = make(exit, Op::Phi, ph[q * c + j]->ty);
+          addArg(x, in[q * c + j]);
+          addArg(x, o);
+          xs.push(x);
+        }
       }
-    // flushed sums: every accumulator's lanes go to the word at the exit
-    Vec<Inst*> wx;
-    for (u32 q = 0; fl && q < reds.n; q++)
-      wx.push(make(exit, Op::Phi, IT_W, reds[q].wide, wend[q]));
     for (u32 q = 0; fl && q < reds.n; q++) {
-      Inst* w = wx[q];
-      for (u32 j = 0; j < c; j++)
-        w = make(exit, Op::Add, IT_W, w, whole ? sum(exit, xs[q * c + j], lv) : this->lanes(exit, xs[q * c + j], Op::Add));
-      reds[q].wide = w;
+      reds[q].wide = make(exit, Op::Phi, IT_W, reds[q].wide, wout[q]);
       // the partial vectors after it reduce per vector onto the word
-      reds[q].acc = whole ? w : splatK(zeroSplat, 0);
+      reds[q].acc = whole ? reds[q].wide : splatK(zeroSplat, 0);
     }
     for (u32 q = 0; !fl && q < reds.n; q++) {
       Red& r = reds[q];
