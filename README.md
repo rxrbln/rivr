@@ -7,9 +7,9 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 ## Goal
 
-- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all 25 targets built in is ~4.1 MB, ~107 KLOC of dependency-free C++17).
+- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~4.3 MB, ~112 KLOC of dependency-free C++17).
 - **Self-contained native codegen**: own encoders, linker, ELF & Mach-O 64-bit writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
-- **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 25 targets, from x86-64 AVX-512 / macOS and AArch64 SVE2 / macOS down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
+- **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 31 targets (Linux, macOS, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
 
 ## Architecture
 
@@ -33,21 +33,21 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 ## Targets
 
-15 backend families for 25 targets (default: host target via `rivr --host-target`):
+15 backend families for 31 targets (default: host target via `rivr --host-target`):
 
 | `--target` | Architecture & Extensions | Output |
 |------------|---------------------------|--------|
-| `x86-64` | AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT, MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
+| `x86-64` / `x86-64-krnl` | AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT, MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
 | `x86-64-macos` | Intel macOS AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (Darwin/XNU ABI & syscalls, `LC_DYLD_INFO_ONLY` PIE, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, JIT |
-| `i386` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
-| `arm64` | AArch64 + NEON; optional FP16, FHM, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
+| `i386` / `i386-krnl` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
+| `arm64` / `arm64-krnl` | AArch64 + NEON; optional FP16, FHM, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
 | `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4, NEON | ELF32, `.o`, `.so`, JIT |
-| `rv64` | RISC-V 64 (RV64GC); optional Zba/Zbb/Zbs, Zicond, Zfa, Zfh, V, Zvbb, Zvfh | ELF64, `.o`, `.so`, JIT |
+| `rv64` / `rv64-krnl` | RISC-V 64 (RV64GC); optional Zba/Zbb/Zbs, Zicond, Zfa, Zfh, V, Zvbb, Zvfh | ELF64, `.o`, `.so`, JIT |
 | `ppc64` / `ppc64be` | PowerPC 64 LE/BE (POWER4 baseline); optional AltiVec, POWER8 VSX, POWER10 ISA 3.0 | ELF64 (ELFv2), `.o`, `.so`, JIT |
-| `ppc` | 32-bit PowerPC BE (G3/G4 FPU); optional AltiVec | ELF32, `.o`, `.so`, JIT |
+| `ppc` / `ppc-krnl` | 32-bit PowerPC BE (G3/G4 FPU); optional AltiVec | ELF32, `.o`, `.so`, JIT |
 | `mips` / `mipsel` | MIPS II o32 BE/LE + FPU; optional MIPS32 / MIPS32r2 | ELF32, `.o`, `.so`, JIT |
-| `mips64` / `mips64el` | MIPS IV n64 BE/LE (R5000) + FPU; optional MIPS64r2 | ELF64, `.o`, `.so`, JIT |
+| `mips64` / `mips64el` / `mips64-krnl` | MIPS IV n64 BE/LE (R5000) + FPU; optional MIPS64r2 | ELF64, `.o`, `.so`, JIT |
 | `sparc` / `sparc64` | SPARC V7/V8/V8+ (32-bit) & V9 + VIS 1/2/3, FMAF, CBcond (64-bit) | ELF32/64, `.o`, `.so` |
 | `alpha` | DEC Alpha EV56 (BWX); optional EV6 FIX/CIX/MVI | ELF64, `.o`, `.so` |
 | `hppa` / `hppa64` | PA-RISC 1.1 (32-bit, +FMA, MAX-1/2) & PA 2.0 (64-bit) | ELF32/64, `.o`, `.so` |
