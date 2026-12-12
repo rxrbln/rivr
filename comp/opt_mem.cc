@@ -879,7 +879,7 @@ void Opt::transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) 
       if (i->op == Op::Store) {
         bool red = false;
         for (Inst* x : av)
-          if (x->args[0] == i->args[0] && x->size == i->size &&
+          if (covers(x, i) && x->args[0] == i->args[0] && x->size == i->size &&
               ((x->op == Op::Store && x->args[1] == i->args[1]) || (x->op == Op::Load && x == i->args[1]))) {
             red = true;
             break;
@@ -1272,7 +1272,7 @@ bool Opt::overwritten(Inst* s, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
         continue;
       if (++steps > BUDGET || isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol || i->op == Op::Ret)
         return -1;
-      if (i->op == Op::Store && i->args[0] == X && i->size >= s->size)
+      if (i != s && i->op == Op::Store && i->args[0] == X && i->size >= s->size)
         return 1;
       if ((i->op == Op::Load || i->op == Op::VLoad) && mayAlias(X, s->size, i->args[0], accessBytes(i), nullptr, s->tc, i->tc))
         return -1;
@@ -1283,24 +1283,46 @@ bool Opt::overwritten(Inst* s, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
   i32 r = scan(s->bb, indexOf(s->bb, s) + 1);
   if (r)
     return r > 0;
+  // forward search: stamp = reachable non-overwriting, stamp+1 = overwriting
+  Vec<Block*> over;
+  u32 nVis = 0;
   work.push(s->bb);
   while (work.n) {
     Block* b = work.back();
     work.pop();
     for (Block* t : b->succs) {
-      if (mark[t->id] == stamp)
+      if (mark[t->id] >= stamp)
         continue;
-      mark[t->id] = stamp;
       if (t == X->bb)
         return false;
       r = scan(t, 0);
       if (r < 0)
         return false;
-      if (!r)
+      if (r > 0) {
+        mark[t->id] = stamp + 1;
+        over.push(t);
+      } else {
+        mark[t->id] = stamp;
+        nVis++;
         work.push(t);
+      }
     }
   }
-  return true;
+  if (!over.n)
+    return false;
+  // every reachable non-overwriting block must be able to reach an overwrite
+  // (rules out pure infinite loops that never overwrite s)
+  while (over.n && nVis) {
+    Block* b = over.back();
+    over.pop();
+    for (Block* p : b->preds)
+      if (mark[p->id] == stamp) {
+        mark[p->id] = stamp + 1;
+        nVis--;
+        over.push(p);
+      }
+  }
+  return nVis == 0;
 }
 
 void Opt::deadStoresTo() {
@@ -1309,11 +1331,14 @@ void Opt::deadStoresTo() {
   mark.fill(0);
   Vec<Block*>& work = scrBlocks;
   work.clear();
-  u32 stamp = 0;
+  u32 stamp = 1;
   for (Block* b : rpo)
     for (Inst* i : b->insts)
-      if (!i->dead && i->op == Op::Store && !i->vol && !isC(i->args[0]) && overwritten(i, mark, ++stamp, work))
-        kill(i);
+      if (!i->dead && i->op == Op::Store && !i->vol && !isC(i->args[0])) {
+        if (overwritten(i, mark, stamp, work))
+          kill(i);
+        stamp += 2;
+      }
 }
 
 void Opt::deadStores() {
@@ -1367,7 +1392,7 @@ void Opt::deadStores() {
     Inst* r = b->term();
     if (!any && (b->succs.n || (r && r->op == Op::Ret)))
       for (u32 k : keys)
-        if (b->succs.n || !(k & 1))
+        if (!(k & 1))
           v.push(Bytes{k, INT64_MIN, INT64_MAX});
   };
   bool stable = false;

@@ -553,7 +553,8 @@ struct SoftFP {
           out.push(i);
           continue;
         }
-        setOrig(r, orig(i));
+        if (i->op != Op::Bitcast)
+          setOrig(r, orig(i));
         replaceAllUses(i, r);
         dead.push(i);
       }

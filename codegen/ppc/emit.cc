@@ -270,7 +270,8 @@ static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
 PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   froundModes = 0x0f;  // frin rounds halves away from zero, none to even
-  name = w32 ? (krnl ? "ppc-krnl" : "ppc") : be ? "ppc64be" : "ppc64";
+  name = w32 ? (krnl ? "ppc-krnl" : "ppc") : be ? "ppc64be"
+                                                : "ppc64";
   dwarfSP = R1;
   dwarfRA = LR_DWARF;
   bigEndian = be;
@@ -1007,8 +1008,8 @@ static u32 vsr(u32 r) { return r >= V0 ? 32 + r - V0 : r - F0; }
 
 namespace {
 struct PpcEmitter : Emitter {
-  bool w32, pic;  // 32-bit: absolute addresses, with pic from the PC
-  bool obj, krnl; // a relocatable object / krnl microkernel
+  bool w32, pic;   // 32-bit: absolute addresses, with pic from the PC
+  bool obj, krnl;  // a relocatable object / krnl microkernel
   PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object, bool k)
       : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object), krnl(k) {}
   void nops(u32 bytes) override {
@@ -1600,29 +1601,29 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
       put(dform(14, 30, 0, 0));  // li r30, 0
     }
     // Align r1 to 64 bytes (rlwinm r1, r1, 0, 0, 25), allocate & zero 1344-byte abi::IoRing
-    put(0x54210066u);                // rlwinm r1, r1, 0, 0, 25
-    put(dform(14, R1, R1, -1344));   // addi r1, r1, -1344
-    put(dform(14, 5, 0, 0));         // li r5, 0
-    put(dform(14, 6, 0, 0));         // li r6, 0
-    put(dform(14, 7, 0, 1344));      // li r7, 1344
-    put(31u << 26 | 5u << 21 | 1u << 16 | 6u << 11 | 151u << 1);  // stwx r5, r1, r6
-    put(dform(14, 6, 6, 4));         // addi r6, r6, 4
-    put(31u << 26 | 6u << 16 | 7u << 11);                         // cmpw r6, r7
+    put(0x54210032u);                                                // rlwinm r1, r1, 0, 0, 25
+    put(dform(14, R1, R1, -1344));                                   // addi r1, r1, -1344
+    put(dform(14, 5, 0, 0));                                         // li r5, 0
+    put(dform(14, 6, 0, 0));                                         // li r6, 0
+    put(dform(14, 7, 0, 1344));                                      // li r7, 1344
+    put(31u << 26 | 5u << 21 | 1u << 16 | 6u << 11 | 151u << 1);     // stwx r5, r1, r6
+    put(dform(14, 6, 6, 4));                                         // addi r6, r6, 4
+    put(31u << 26 | 6u << 16 | 7u << 11);                            // cmpw r6, r7
     put(16u << 26 | 12u << 21 | 0u << 16 | ((u32)(-12) & 0xFFFCu));  // blt -12
     put(dform(14, 5, 0, 1));
-    put(dform(36, 5, R1, 4));        // stw r5, 4(r1)  (sq_tail = 1)
+    put(dform(36, 5, R1, 4));  // stw r5, 4(r1)  (sq_tail = 1)
     put(dform(14, 5, 0, 16));
-    put(dform(36, 5, R1, 16));       // stw r5, 16(r1) (capacity = 16)
+    put(dform(36, 5, R1, 16));  // stw r5, 16(r1) (capacity = 16)
     put(dform(14, 5, 0, 15));
-    put(dform(36, 5, R1, 20));       // stw r5, 20(r1) (mask = 15)
+    put(dform(36, 5, R1, 20));  // stw r5, 20(r1) (mask = 15)
     put(dform(14, 5, 0, 5));
-    put(dform(38, 5, R1, 64));       // stb r5, 64(r1) (sq[0].opcode = kExit)
-    put(dform(36, 30, R1, 92));      // stw r30, 92(r1) (sq[0].op_flags = exit_code)
+    put(dform(38, 5, R1, 64));                                    // stb r5, 64(r1) (sq[0].opcode = kExit)
+    put(dform(36, 30, R1, 92));                                   // stw r30, 92(r1) (sq[0].op_flags = exit_code)
     put(31u << 26 | 1u << 21 | 3u << 16 | 1u << 11 | 444u << 1);  // mr r3, r1 (ring)
-    put(dform(14, 4, 0, 0));         // li r4, 0 (flags)
-    put(dform(14, R0, 0, 1));        // li r0, 1 (kRingEnter)
-    put(0x44000002u);                // sc
-    put(0x48000000u);                // b .
+    put(dform(14, 4, 0, 0));                                      // li r4, 0 (flags)
+    put(dform(14, R0, 0, 1));                                     // li r0, 1 (kRingEnter)
+    put(0x44000002u);                                             // sc
+    put(0x48000000u);                                             // b .
     o.startSize = o.text.n - o.startOff;
     return;
   }

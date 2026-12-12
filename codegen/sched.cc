@@ -432,7 +432,7 @@ struct Sched {
         continue;
       for (u32 i : mem) {
         Node& a = nodes[i];
-        if ((a.store || b.store || (a.vol && b.vol)) && mayAlias(a, b)) {
+        if ((a.store || b.store || a.vol || b.vol) && mayAlias(a, b)) {
           edge(i, j, !a.store ? 0 : a.cls == OC_FSTORE ? fsl
                                                        : sl);
           if (C.group && a.store && b.load)

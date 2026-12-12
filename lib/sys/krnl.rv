@@ -167,7 +167,7 @@ pub fn i64 krnl_console_fd() {
         return g_krnl_cons_fd;
     }
     *u8 path = "/dev/cons";
-    i64 fd = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, 9, KRNL_OPEN_WRITE);
+    i64 fd = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, 9, KRNL_OPEN_READ | KRNL_OPEN_WRITE);
     if fd >= 0 {
         g_krnl_cons_fd = fd;
     }

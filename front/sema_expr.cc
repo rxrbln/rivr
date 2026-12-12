@@ -1503,6 +1503,13 @@ void Sema::checkMovesLval(Expr* l) {
   }
 }
 
+static bool hasWhile(const Vec<Sema::LoopState*>& bs) {
+  for (const Sema::LoopState* l : bs)
+    if (l->stmt && l->stmt->k == SK::While)
+      return true;
+  return false;
+}
+
 void Sema::checkMovesStmt(Stmt* s) {
   if (!s)
     return;
@@ -1517,7 +1524,7 @@ void Sema::checkMovesStmt(Stmt* s) {
       checkMovesExpr(s->lhs);
       if (s->var && !s->var->global) {
         setMoveState(s->var, 0);
-        if (breakStack.n)
+        if (hasWhile(breakStack))
           moveLocals.push(s->var->id);
       }
     }
@@ -1626,7 +1633,7 @@ void Sema::checkMovesStmt(Stmt* s) {
       joinMoved(nextIter);
     if (ls.hasBreak)
       joinMoved(ls.breakMoved);
-    if (!breakStack.n)
+    if (!hasWhile(breakStack))
       moveLocals.resize(lmark);
     break;
   }

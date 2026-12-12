@@ -1,0 +1,15 @@
+// exit: 0
+// ir: store64
+// dead store elimination must not delete a global store before an infinite loop
+i64 g = 0;
+
+fn spin(i64 x) {
+    g = x;
+    while true {}
+}
+
+fn isize main(isize argc, **u8 argv) {
+    if (argc > 99)
+        spin(argc as i64);
+    0
+}

@@ -50,6 +50,13 @@ fn i32 hi(f64 x) {
     (u >> 32) as i32
 }
 
+// bitcast and IToF on the same i64 must preserve its 64-bit integer type under softfp
+fn f64 bc_and_itof(i64 x) {
+    f64 a = bitcast(x);
+    f64 b = x as f64;
+    a + b
+}
+
 fn isize main() {
     [8]u64 pats = [0, 0x8000000000000000, 0x3ff0000000000000, 0x7ff0000000000000,
         0x7ff4000000000123, 0xfff8000000000001, 1, 0x000fffffffffffff];
@@ -88,5 +95,7 @@ fn isize main() {
     u32 w = bitcast(-1 as i32);
     if (w != 0xffffffff)
         return 10;
+    if (bc_and_itof(0x3ff0000000000000) != 1.0 + (0x3ff0000000000000 as f64))
+        return 12;
     42
 }

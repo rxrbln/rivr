@@ -334,12 +334,8 @@ struct Abi {
       return;
     }
     case CC_O32: {
-      // the memory image's words, an aggregate of doubles at an even one
-      u32 al = 1;
-      for (const AbiLeaf& l : a.leaves)
-        if (l.size == 8)
-          al = 2;
-      dw = (u32)alignUp(dw, al);
+      // the memory image's words, an 8-byte aligned aggregate at an even one
+      dw = (u32)alignUp(dw, a.align >= 8 ? 2 : 1);
       gpr = true;
       for (u32 k = 0; k < (a.size + 3) / 4; k++) {
         p.pieces.push(piece(IT_W, 4, false, 4 * k));
@@ -748,8 +744,10 @@ struct Abi {
       p.pieces.push(x);
       if (fp ? fr < 13 : dw < 8)
         loc(sig.locs, false, fp, fp ? fr++ : dw, 0);
-      else
-        loc(sig.locs, true, fp, 0, (i32)(32 + 8 * dw));
+      else {
+        loc(sig.locs, true, fp, 0, (i32)(32 + 8 * dw + (M.bigEndian && ty == IT_F32 ? 4 : 0)));
+        sig.locs.back().single = ty == IT_F32;
+      }
       dw++;
       return;
     case CC_PPC32:
