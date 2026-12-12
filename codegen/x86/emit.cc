@@ -2896,12 +2896,21 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     return;
   }
   if (krnl) {
-    // krnl enters _start with rsp 16-byte aligned and rdi = task_id.
+    // krnl x86_64 task_init_context sets rsp = init_sp - 8 (for C _start ABI);
+    // restore rsp = init_sp (16-byte aligned) where SysV argc is at [rsp], argv at rsp+8.
+    put8(o.text, 0x48);
+    put8(o.text, 0x83);
+    put8(o.text, 0xC4);
+    put8(o.text, 8);  // add rsp, 8
     if (args) {
-      put8(o.text, 0x31);
-      put8(o.text, 0xFF);  // xor edi, edi
-      put8(o.text, 0x31);
-      put8(o.text, 0xF6);  // xor esi, esi
+      put8(o.text, 0x8B);
+      put8(o.text, 0x3C);
+      put8(o.text, 0x24);  // mov edi, [rsp]
+      put8(o.text, 0x48);
+      put8(o.text, 0x8D);
+      put8(o.text, 0x74);
+      put8(o.text, 0x24);
+      put8(o.text, 8);  // lea rsi, [rsp+8]
     }
     put8(o.text, 0xE8);
     o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});

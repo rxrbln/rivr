@@ -1038,12 +1038,12 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
   o.startOff = o.text.n;
   if (krnl) {
-    put(itype(25, SP, SP, -16));  // daddiu sp, sp, -16
     if (args)
-      put(itype(25, 0, A0, 0));  // daddiu a0, zero, 0
+      put(itype(55, SP, A0, 0));  // ld a0, 0(sp)
+    put(itype(25, SP, SP, -16));  // daddiu sp, sp, -16
     o.relocs.push(Reloc{o.text.n, REL_26, RS_FUNC, mainIdx, 0});
-    put(3u << 26);               // jal main
-    put(args ? itype(25, 0, A0 + 1, 0) : 0u);  // delay slot: a1 = 0 or nop
+    put(3u << 26);                // jal main
+    put(args ? itype(25, SP, A0 + 1, 24) : 0u);  // delay slot: daddiu a1, sp, 24 (old sp+8) or nop
     // Save exit code in s0 ($16)
     put(mainTy == IT_VOID ? itype(9, 0, 16, 0) : rtype(V0, 0, 16, 0, 0x25));
     // Align sp to 64 bytes, allocate & zero 1344-byte abi::IoRing on sp, submit kExit

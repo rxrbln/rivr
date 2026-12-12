@@ -34,7 +34,7 @@ pub const i64 SEEK_SET = 0;
 pub const i64 SEEK_CUR = 1;
 pub const i64 SEEK_END = 2;
 
-pub fn i64 lseek(i64 fd, i64 off, i64 whence) return -6;
+pub fn i64 lseek(i64 fd, i64 off, i64 whence) return krnl_lseek(fd, off, whence);
 
 pub const i64 F_DUPFD = 0;
 pub const i64 F_GETFL = 3;

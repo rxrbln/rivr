@@ -1,0 +1,268 @@
+// rivr - std.fs overlay for krnl microkernel (Plan 9 / ext2-srv IoRing ABI)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std.io;
+import std.string;
+
+pub const u32 S_IFMT  = 0xf000;
+pub const u32 S_IFDIR = 0x4000;
+pub const u32 S_IFREG = 0x8000;
+pub const u32 S_IFLNK = 0xa000;
+
+pub const u8 DT_UNKNOWN = 0;
+pub const u8 DT_DIR     = 4;
+pub const u8 DT_REG     = 8;
+pub const u8 DT_LNK     = 10;
+
+pub const i64 UTIME_NOW  = 0x3fffffff;
+pub const i64 UTIME_OMIT = 0x3ffffffe;
+
+pub struct Statx {
+    u32 mask, blksize;
+    u64 attributes;
+    u32 nlink, uid, gid;
+    u16 mode, spare0;
+    u64 ino, size, blocks, attr_mask;
+    i64 atime_sec;
+    u32 atime_nsec;
+    i32 atime_pad;
+    i64 btime_sec;
+    u32 btime_nsec;
+    i32 btime_pad;
+    i64 ctime_sec;
+    u32 ctime_nsec;
+    i32 ctime_pad;
+    i64 mtime_sec;
+    u32 mtime_nsec;
+    i32 mtime_pad;
+    u32 rdev_major, rdev_minor, dev_major, dev_minor;
+    [14]u64 tail;
+}
+
+pub struct Stat {
+    u32 mode, nlink, uid, gid;
+    u64 ino, size, blocks;
+    i64 mtime_sec;
+    u32 mtime_nsec;
+
+    fn bool is_dir() return (mode & S_IFMT) == S_IFDIR;
+    fn bool is_reg() return (mode & S_IFMT) == S_IFREG;
+    fn bool is_link() return (mode & S_IFMT) == S_IFLNK;
+}
+
+pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
+    KrnlStatInfo info;
+    i64 r = KRNL_ERR_AGAIN;
+    while r == KRNL_ERR_AGAIN {
+        r = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0,
+                           0, (&info) as usize as u64);
+    }
+    if r < 0 {
+        return -2;
+    }
+    sx.blksize = 1024;
+    sx.nlink = 1;
+    sx.uid = 0;
+    sx.gid = 0;
+    sx.mode = if (info.kind == 2) (S_IFDIR | 0o755) as u16 else (S_IFREG | 0o644) as u16;
+    sx.ino = info.inode as u64;
+    sx.size = info.size as u64;
+    sx.blocks = info.blocks as u64;
+    sx.mtime_sec = 0;
+    sx.mtime_nsec = 0;
+    0
+}
+
+fn i64 do_stat(*u8 path, bool nofollow, *Stat st) {
+    Statx sx;
+    i64 r = statx(path, nofollow, &sx);
+    if r < 0 {
+        return r;
+    }
+    st.mode = sx.mode as u32;
+    st.nlink = sx.nlink;
+    st.uid = sx.uid;
+    st.gid = sx.gid;
+    st.ino = sx.ino;
+    st.size = sx.size;
+    st.blocks = sx.blocks;
+    st.mtime_sec = sx.mtime_sec;
+    st.mtime_nsec = sx.mtime_nsec;
+    0
+}
+
+pub fn i64 stat(*u8 path, *Stat st) return do_stat(path, false, st);
+pub fn i64 lstat(*u8 path, *Stat st) return do_stat(path, true, st);
+
+pub fn bool is_dir(*u8 path) {
+    Stat st;
+    stat(path, &st) == 0 && st.is_dir()
+}
+
+pub fn bool is_dots(*u8 name) return name[0] == '.' &&
+    (name[1] == 0 || (name[1] == '.' && name[2] == 0));
+
+pub fn Str base_name(Str s) {
+    isize end = s.n;
+    while (end > 0 && s.p[end - 1] == '/')
+        end -= 1;
+    isize start = end;
+    while (start > 0 && s.p[start - 1] != '/')
+        start -= 1;
+    s.slice(start, end)
+}
+
+pub fn Str base_name(*u8 path) {
+    Str s(path);
+    base_name(s)
+}
+
+pub fn path_join(*String out, *u8 dir, *u8 name) {
+    out.append(dir);
+    if (out.len() > 0 && out.at(out.len() - 1) != '/')
+        out.push('/');
+    out.append(name);
+}
+
+pub fn path_join(*String out, *u8 dir, Str name) {
+    out.append(dir);
+    if (out.len() > 0 && out.at(out.len() - 1) != '/')
+        out.push('/');
+    out.append(name);
+}
+
+pub fn i64 mkdir(*u8 path, i64 mode) {
+    i64 r = KRNL_ERR_AGAIN;
+    while r == KRNL_ERR_AGAIN {
+        r = krnl_ring_call(KRNL_OP_MKDIR, 0, path as usize as u64, krnl_cstrlen(path), 0);
+    }
+    if (r < 0) -17 else 0
+}
+
+pub fn i64 chmod(*u8 path, i64 mode) return 0;
+pub fn i64 symlink(*u8 target, *u8 linkpath) return -38;
+pub fn i64 readlink(*u8 path, *u8 buf, i64 n) return -38;
+
+pub fn i64 unlink(*u8 path) {
+    i64 r = KRNL_ERR_AGAIN;
+    while r == KRNL_ERR_AGAIN {
+        r = krnl_ring_call(KRNL_OP_UNLINK, 0, path as usize as u64, krnl_cstrlen(path), 0);
+    }
+    if (r < 0) -2 else 0
+}
+
+pub fn i64 rmdir(*u8 path) return unlink(path);
+
+pub fn i64 chdir(*u8 path) {
+    krnl_ring_call(KRNL_OP_CHDIR, 0, path as usize as u64, krnl_cstrlen(path), 0)
+}
+
+pub fn i64 getcwd(*u8 buf, isize n) {
+    if n < 2 {
+        return -34;
+    }
+    buf[0] = '/';
+    buf[1] = 0;
+    2
+}
+
+pub fn i64 link(*u8 oldpath, *u8 newpath) return -38;
+
+pub fn i64 rename(*u8 oldpath, *u8 newpath) {
+    i64 r = KRNL_ERR_AGAIN;
+    while r == KRNL_ERR_AGAIN {
+        r = krnl_ring_call(KRNL_OP_RENAME, 0, oldpath as usize as u64, krnl_cstrlen(oldpath), 0,
+                           0, newpath as usize as u64, krnl_cstrlen(newpath) as u64);
+    }
+    if (r < 0) -2 else 0
+}
+
+pub fn i64 chown(*u8 path, u32 uid, u32 gid) return 0;
+pub fn i64 lchown(*u8 path, u32 uid, u32 gid) return 0;
+pub fn i64 utimens(*u8 path, i64 sec, i64 nsec, bool nofollow) return 0;
+pub fn i64 truncate_file(*u8 path, i64 len) return 0;
+pub fn i64 ftruncate(i64 fd, i64 len) return 0;
+pub fn i64 mknod(*u8 path, u32 mode, u64 dev) return -38;
+
+pub struct StatFs {
+    u64 f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+}
+
+pub fn i64 statfs(*u8 path, *StatFs out) return -38;
+pub fn i64 ioctl(i64 fd, u64 req, *u8 arg) return -25;
+pub fn i64 ficlone(i64 dst_fd, i64 src_fd) return -38;
+
+// Directory iterator over krnl's newline/space-delimited directory reads
+pub struct Dir {
+    i64 fd, err;
+    private [2048]u8 raw;
+    private [256]u8 ent;
+    private isize pos, len;
+    private bool loaded;
+
+    Dir(*u8 path) {
+        fd = open(path);
+        if fd < 0 {
+            err = 2;
+            fd = -1;
+        }
+    }
+
+    ~Dir() {
+        if fd >= 0 {
+            close(fd);
+        }
+    }
+
+    fn bool ok() return fd >= 0;
+
+    fn bool next(**u8 name, *u8 dtype) {
+        if fd < 0 {
+            return false;
+        }
+        if !loaded {
+            loaded = true;
+            i64 n = read(fd, &raw[0], 2047);
+            if n <= 0 {
+                return false;
+            }
+            raw[n as isize] = 0;
+            len = n as isize;
+            pos = 0;
+        }
+        while pos < len && (raw[pos] == ' ' || raw[pos] == '\n' || raw[pos] == '\r') {
+            pos += 1;
+        }
+        if pos >= len || raw[pos] == 0 {
+            return false;
+        }
+        isize k = 0;
+        while pos < len && raw[pos] != ' ' && raw[pos] != '\n' && raw[pos] != '\r' && raw[pos] != 0 {
+            if k < 255 {
+                ent[k] = raw[pos];
+                k += 1;
+            }
+            pos += 1;
+        }
+        u8 dt = DT_REG;
+        if k > 0 && ent[k - 1] == '/' {
+            dt = DT_DIR;
+            k -= 1;
+        }
+        ent[k] = 0;
+        *name = &ent[0];
+        *dtype = dt;
+        true
+    }
+
+    fn bool next_entry(**u8 name, *u8 dtype) {
+        while next(name, dtype) {
+            if !is_dots(*name) {
+                return true;
+            }
+        }
+        false
+    }
+}

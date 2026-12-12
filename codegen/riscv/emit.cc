@@ -1437,8 +1437,8 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
   if (krnl) {
     if (args) {
-      put32(o.text, encI(0x13, 0, A0, ZERO, 0));      // mv a0, zero
-      put32(o.text, encI(0x13, 0, A0 + 1, ZERO, 0));  // mv a1, zero
+      put32(o.text, encI(0x03, 3, A0, SP, 0));      // ld a0, 0(sp): argc
+      put32(o.text, encI(0x13, 0, A0 + 1, SP, 8));  // addi a1, sp, 8: argv
     }
     o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, mainIdx, 0});
     put32(o.text, encU(0x17, RA, 0));

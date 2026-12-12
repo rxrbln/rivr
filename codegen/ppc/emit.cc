@@ -1587,8 +1587,8 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   if (krnl) {
     auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
     if (args) {
-      put(dform(14, R3, 0, 0));      // li r3, 0
-      put(dform(14, R3 + 1, 0, 0));  // li r4, 0
+      put(dform(32, R3, R1, 0));      // lwz r3, 0(r1)
+      put(dform(14, R3 + 1, R1, 4));  // addi r4, r1, 4
     }
     put(dform(37, R1, R1, -16));  // stwu r1, -16(r1)
     o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});

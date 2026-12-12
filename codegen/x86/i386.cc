@@ -333,10 +333,16 @@ void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
   if (krnl) {
     if (args) {
-      put8(o.text, 0x6A);
-      put8(o.text, 0x00);  // push 0 (argv)
-      put8(o.text, 0x6A);
-      put8(o.text, 0x00);  // push 0 (argc)
+      put8(o.text, 0x8D);
+      put8(o.text, 0x44);
+      put8(o.text, 0x24);
+      put8(o.text, 4);  // lea eax, [esp+4]
+      for (int k = 0; k < 3; k++)
+        put8(o.text, 0x50);  // push eax (argv + alignment)
+      put8(o.text, 0xFF);
+      put8(o.text, 0x74);
+      put8(o.text, 0x24);
+      put8(o.text, 12);  // push dword [esp+12] (argc)
     }
     put8(o.text, 0xE8);
     o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});

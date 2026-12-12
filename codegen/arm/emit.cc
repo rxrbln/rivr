@@ -1604,8 +1604,8 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   if (krnl) {
     if (args) {
-      put32(o.text, 0xD2800000u);  // mov x0, #0
-      put32(o.text, 0xD2800001u);  // mov x1, #0
+      put32(o.text, 0xF94003E0u);  // ldr x0, [sp]
+      put32(o.text, 0x910023E1u);  // add x1, sp, #8
     }
     o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, mainIdx, 0});
     put32(o.text, 0x94000000u);
