@@ -489,7 +489,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (!opt.verifyIr)
       return;
     for (IRFunc* f : M.funcs)
-      if (!only || (*only)[f->index])
+      if (!only || f->index >= only->n || (*only)[f->index])
         irVerify(M, f, stage);
   };
   lowerModule(m, M);
@@ -503,17 +503,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   if (opt.shared)
     o.got = indirectExported(M, T.mipsDynamic);
   verify("lower");
-  if (opt.optLevel) {
-    inlineCalls(M, !lib);
-    promoteArgs(M);
-    verify("inline");
-  }
-  escapeAnalysis(M, !lib);
-  // without floating point, functions with float operations that nothing
-  // reaches are left out (the runtime's printing), the others are errors
   Vec<u8> live, done;
-  reach(M, lib, true, live);
-  done.resize(M.funcs.n);
   auto releaseBody = [](IRFunc* f) {
     for (Block* b : f->blocks) {
       for (Inst* i : b->insts) {
@@ -531,6 +521,22 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     f->blocks.reset();
     f->rpo.reset();
   };
+  if (!opt.dumpIr) {
+    reach(M, lib, true, live);
+    for (u32 k = 0; k < live.n; k++)
+      if (!live[k])
+        releaseBody(M.funcs[k]);
+  }
+  if (opt.optLevel) {
+    inlineCalls(M, !lib);
+    promoteArgs(M);
+    verify("inline", opt.dumpIr ? nullptr : &live);
+  }
+  escapeAnalysis(M, !lib);
+  // without floating point, functions with float operations that nothing
+  // reaches are left out (the runtime's printing), the others are errors
+  reach(M, lib, true, live);
+  done.resize(M.funcs.n);
   if (opt.dumpIr)
     done.fill(1);
   else
@@ -547,6 +553,11 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         expandHalf(M, f);
         lowerSoftFloat(M, f);
       }
+    for (CallSig& s : M.sigs)
+      for (u8& t : s.retTy)
+        if (isFloatTy(t))
+          t = t == IT_F64 ? (W == 64 ? (u8)IT_W : (u8)IT_I64) : t == IT_F32 ? (W >= 32 ? (u8)IT_W : (u8)IT_I32)
+                                                                            : (u8)IT_W;
     verify("softfp", &done);
   }
   if (W < 64) {

@@ -3,7 +3,7 @@
 // heuristics with their hit rates, all that apply combined by
 // Dempster-Shafer; the IR shows the permille of a branch's first target
 // ir-count: 4 p160
-// ir-count: 3 p400
+// ir-count: 2 p400
 // ir-count: 1 p620
 // ir-count: 1 p685
 // ir-count: 1 p720
@@ -47,8 +47,7 @@ pub fn feq(f64 a, f64 b, i64 y) {
         gb = y;
 }
 
-// a pointer equal to null, or to another pointer, fails (pointer, 60%);
-// main's inlined copy of same too
+// a pointer equal to null, or to another pointer, fails (pointer, 60%)
 pub fn isnull(*i64 p, i64 y) {
     if (p == null)
         ga = y;

@@ -11,6 +11,7 @@ pub fn exit(i64 code) {
 
 pub const i64 PROT_READ = 1;
 pub const i64 PROT_WRITE = 2;
+pub const *u8 OS_NAME = "GNU/Linux";
 
 // n bytes of anonymous private pages (the target's MAP_ flags), null
 // when the kernel refuses (-errno, -4095 to -1)

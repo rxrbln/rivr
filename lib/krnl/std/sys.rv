@@ -10,6 +10,7 @@ pub fn exit(i64 code) {
 
 pub const i64 PROT_READ = 1;
 pub const i64 PROT_WRITE = 2;
+pub const *u8 OS_NAME = "krnl";
 
 pub fn *u8 map(i64 n, i64 prot) return krnl_map(n, prot);
 pub fn i64 protect(*u8 p, i64 n, i64 prot) return krnl_protect(p, n, prot);

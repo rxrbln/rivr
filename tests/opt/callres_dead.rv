@@ -1,0 +1,39 @@
+// exit: 0
+// dead wide CallRes must not shift later CallRes slot indices during legalization
+fn i64 foo(*i32 out, i32 x) {
+    i32 s = *out;
+    for (isize i = 0; i < 16; i += 1) {
+        s = (s * 3 + x) ^ (i as i32);
+        if ((s & 1) != 0)
+            s += x * 5 + 1;
+        else if ((s & 2) != 0)
+            s -= x * 7 + 3;
+        else if ((s & 4) != 0)
+            s ^= x * 11 + 5;
+        else
+            s += x * 13 + 7;
+        x = (x + s) ^ (i as i32);
+        if ((x & 8) != 0)
+            s = (s << 1) ^ x;
+        else
+            s = (s >> 1) + x;
+    }
+    *out = s;
+    ((s as i64) << 32) | ((x + 1) as i64 & 0xffffffff)
+}
+
+pub fn i32 check(i32 x) {
+    i32 o1 = 7, o2 = 9, o3 = 13;
+    i64 r1 = foo(&o1, x);
+    i32 lo1 = r1 as i32;
+    i64 r2 = foo(&o2, lo1 + o1);
+    i32 lo2 = r2 as i32;
+    i64 r3 = foo(&o3, lo2 + o2);
+    lo1 + lo2 + (r3 as i32) + o1 + o2 + o3
+}
+
+fn isize main() {
+    if (check(11) != -1938245844 || check(23) != 374220489)
+        return 1;
+    0
+}

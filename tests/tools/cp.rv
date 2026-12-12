@@ -55,29 +55,31 @@ fn bool skip_existing(*u8 dst, *Stat src_st) {
 fn bool copy_file(*u8 src, *u8 dst, *Stat st) {
     i64 mode = (st.mode & 0x1ff) as i64;
     // Fast path for small regular files: batched readfile + writefile (2 syscalls total on krnl)
-    if st.size <= 2048 && o.reflink != Reflink.Always {
+    if st.is_reg() && st.size > 0 && st.size < 2048 && o.reflink != Reflink.Always {
         [2048]u8 sbuf;
         i64 rn = readfile(src, &sbuf[0], 2048);
         if rn < 0 {
             fprintf(stderr, "cp: cannot open '%s' for reading: %s\n", src, strerror(rn));
             return false;
         }
-        i64 wn = writefile(dst, &sbuf[0], rn, mode);
-        if wn < 0 && o.force {
-            unlink(dst);
-            wn = writefile(dst, &sbuf[0], rn, mode);
+        if rn < 2048 {
+            i64 wn = writefile(dst, &sbuf[0], rn, mode);
+            if wn < 0 && o.force {
+                unlink(dst);
+                wn = writefile(dst, &sbuf[0], rn, mode);
+            }
+            if wn < 0 {
+                fprintf(stderr, "cp: cannot create regular file '%s': %s\n", dst, strerror(wn));
+                return false;
+            }
+            if o.preserve {
+                chmod(dst, (st.mode & 0xfff) as i64);
+                utimens(dst, st.mtime_sec, st.mtime_nsec as i64, false);
+            }
+            if (o.verbose)
+                printf("'%s' -> '%s'\n", src, dst);
+            return true;
         }
-        if wn < 0 {
-            fprintf(stderr, "cp: cannot create regular file '%s': %s\n", dst, strerror(wn));
-            return false;
-        }
-        if o.preserve {
-            chmod(dst, (st.mode & 0xfff) as i64);
-            utimens(dst, st.mtime_sec, st.mtime_nsec as i64, false);
-        }
-        if (o.verbose)
-            printf("'%s' -> '%s'\n", src, dst);
-        return true;
     }
 
     i64 sfd = open(src);

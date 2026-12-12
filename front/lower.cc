@@ -929,6 +929,10 @@ struct Lower {
         c.rets.push(l);
       for (u32 x : s.locFirst)
         c.locFirst.push(x);
+      if (s.retPtr)
+        c.retTy.push(IT_W);
+      for (const AbiPiece& p : s.ret.pieces)
+        c.retTy.push(p.ty);
       c.argStack = s.argStack;
       c.pop = s.pop;
       ft->sigIndex = M.sigs.n;
@@ -2592,6 +2596,10 @@ struct Lower {
       f->abi.rets.push(l);
     for (u32 x : sig.locFirst)
       f->abi.locFirst.push(x);
+    if (sig.retPtr)
+      f->abi.retTy.push(IT_W);
+    for (const AbiPiece& p : sig.ret.pieces)
+      f->abi.retTy.push(p.ty);
     f->abi.argStack = sig.argStack;
     f->abi.pop = sig.pop;
     Vec<Inst*> pargs;

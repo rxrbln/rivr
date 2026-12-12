@@ -219,7 +219,7 @@ struct Compiler {
         i += 1;
         if (literal)
             return byte(c as isize);
-        if c == '(' || (basic && c == '\\' && peek('(')) {
+        if (!basic && c == '(') || (basic && c == '\\' && peek('(')) {
             if (basic)
                 i += 1;
             groups += 1;
