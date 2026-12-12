@@ -2104,7 +2104,7 @@ struct X64Emitter : Emitter {
       r0 = 0;
     }
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SHRDI) ||
-         ((m.op >= FADD && m.op <= FXOR) && (!vexAll || (m.op >= FAND && m.op <= FXOR))) ||
+         ((m.op >= FADD && m.op <= FMAX && m.op != FZERO) && !vexAll) ||
          (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD)) && !(m.aux & (X_VEX | X_EVEX))) ||
          m.op == CMOVCC || m.op == PCLMULQDQ || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
          (m.op >= BTS && m.op <= BTCI)) &&
@@ -2418,7 +2418,7 @@ struct X64Emitter : Emitter {
     case FOR:
     case FXOR: {
       static const u8 op[] = {0x54, 0x55, 0x56, 0x57};
-      sx(m, ps ? 0 : 0x66, op[m.op - FAND], r0, r0, r2, false);
+      sx(m, ps ? 0 : 0x66, op[m.op - FAND], r0, r1, r2, false);
       break;
     }
     case FZERO: sx(m, 0, 0x57, r0, r0, r0, false); break;

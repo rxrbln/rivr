@@ -676,6 +676,36 @@ bool Opt::simplifyInst(Inst* i) {
     }
     return false;
   }
+  // ((x >> k) & m) ==/!= 0 -> (x & (m << k)) ==/!= 0 when m << k fits in 31 bits
+  auto shiftMaskZero = [&](Inst* a, u32 w) -> bool {
+    if (a->ty != IT_W ||
+        !((a->op == Op::And && isC(a->args[1])) ||
+          (a->op == Op::ZExt && a->imm > 0 && a->imm < (i64)M.wordBits)))
+      return false;
+    Inst* s = a->args[0];
+    if ((s->op != Op::ShrL && s->op != Op::ShrA) || s->ty != IT_W || !isC(s->args[1]))
+      return false;
+    u32 W = M.wordBits;
+    u64 wmask = w >= 64 ? ~0ull : (1ull << w) - 1;
+    u64 m = a->op == Op::And ? ((u64)a->args[1]->imm & wmask) : (((1ull << a->imm) - 1) & wmask);
+    u64 k = (u64)s->args[1]->imm;
+    for (Inst* u : a->users)
+      if (u != i && !u->dead && u->op != Op::DbgValue && u->bb == i->bb)
+        return false;
+    if (!m || !k || k >= W || (m >> (W - k)) != 0)
+      return false;
+    u64 sm = m << k;
+    if (sm > 0x7fffffff)
+      return false;
+    Inst* na = insertAt(i->bb, indexOf(i->bb, i), Op::And, IT_W, i->loc);
+    addArg(na, s->args[0]);
+    addArg(na, constBefore(na, (i64)sm, IT_W));
+    setArg(i, 0, na);
+    changed = true;
+    return true;
+  };
+  if (i->op == Op::CondBr)
+    return shiftMaskZero(i->args[0], M.wordBits);
   if (i->op == Op::Load)
     return foldLoad(i);
   // a call of a known function is direct (the types match, so the convention)
@@ -905,32 +935,22 @@ bool Opt::simplifyInst(Inst* i) {
         replace(i, a);
         return true;
       }
-      // ((x >> k) & m) ==/!= 0 -> (x & (m << k)) ==/!= 0 when m << k fits in 31 bits
       if ((i->op == Op::Eq || i->op == Op::Ne) && i->ty == IT_W && isK(b, 0) &&
-          ((a->op == Op::And && a->ty == IT_W && isC(a->args[1])) ||
-           (a->op == Op::ZExt && a->ty == IT_W && a->imm > 0 && a->imm < (i64)M.wordBits))) {
-        Inst* s = a->args[0];
-        if ((s->op == Op::ShrL || s->op == Op::ShrA) && s->ty == IT_W && isC(s->args[1])) {
-          u32 W = M.wordBits, w = i->imm ? (u32)i->imm : W;
-          u64 wmask = w >= 64 ? ~0ull : (1ull << w) - 1;
-          u64 m = a->op == Op::And ? ((u64)a->args[1]->imm & wmask) : (((1ull << a->imm) - 1) & wmask);
-          u64 k = (u64)s->args[1]->imm;
-          bool onlyHere = true;
-          for (Inst* u : a->users)
-            if (u != i && !u->dead && u->op != Op::DbgValue && u->bb == i->bb) {
-              onlyHere = false;
-              break;
-            }
-          if (onlyHere && m && k > 0 && k < W && (m >> (W - k)) == 0) {
-            u64 sm = m << k;
-            if (sm <= 0x7fffffff) {
-              Inst* na = insertAt(i->bb, indexOf(i->bb, i), Op::And, IT_W, i->loc);
-              addArg(na, s->args[0]);
-              addArg(na, constBefore(na, (i64)sm, IT_W));
-              setArg(i, 0, na);
-              changed = true;
-              return true;
-            }
+          shiftMaskZero(a, i->imm ? (u32)i->imm : M.wordBits))
+        return true;
+      // compare two addresses of the same stack slot or global within its bounds
+      if ((i->op == Op::LtU || i->op == Op::LeU || i->op == Op::Eq || i->op == Op::Ne) && a->ty == IT_W &&
+          (!i->imm || (u32)i->imm == M.wordBits)) {
+        i64 o0, o1;
+        Inst *b0 = addrBase(a, o0), *b1 = addrBase(b, o1);
+        if (b0->op == b1->op && b0->imm == b1->imm && (b0->op == Op::Slot || b0->op == Op::Global)) {
+          u64 sz = b0->op == Op::Slot ? (u64)f->slots[(u32)b0->imm].size : M.globals[(u32)b0->imm].size;
+          if (o0 >= 0 && o1 >= 0 && (u64)o0 <= sz && (u64)o1 <= sz) {
+            bool res = i->op == Op::LtU ? o0 < o1 : i->op == Op::LeU ? o0 <= o1
+                                                : i->op == Op::Eq    ? o0 == o1
+                                                                     : o0 != o1;
+            toConst(i, res ? 1 : 0, IT_W);
+            return true;
           }
         }
       }

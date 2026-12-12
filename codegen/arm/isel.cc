@@ -958,7 +958,17 @@ struct Sel : ISel {
             m->op == ::Op::RotL || m->op == ::Op::RotR) &&
            u && fusedShift(u) == m;
   }
-  bool absorbed(Inst* x) override { return fusedMul(x) || fusedShl(x) || fusedNotOf(x); }
+  bool fusedShrZExt(Inst* z) {
+    if (z->op != ::Op::ZExt || z->imm != 32 || realUsers(z) != 1 || (z->id < folded.n && folded[z->id]))
+      return false;
+    Inst* s = realUser(z);
+    if (!s || s->op != ::Op::ShrL || s->args[0] != z || s->bb != z->bb || !isC(s->args[1]) ||
+        ((u32)s->args[1]->imm & 63) >= 32)
+      return false;
+    Inst* u = realUser(s);
+    return u && (u->op == ::Op::And || u->op == ::Op::Or || u->op == ::Op::Xor) && low32(u) && fusedShift(u) == s;
+  }
+  bool absorbed(Inst* x) override { return fusedMul(x) || fusedShl(x) || fusedNotOf(x) || fusedShrZExt(x); }
   void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
     // madd / msub: the other operand plus or minus the product
     if (Inst* m = fusedProduct(d)) {
@@ -2288,10 +2298,11 @@ struct Sel : ISel {
         }
         if (Inst* s = fusedShift(i)) {
           Inst* o = s == b ? a : b;
-          u32 rn = reg(o), rm = reg(s->args[0]);
           bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
           u32 bits = rot ? (u32)s->imm : 64u;
           u32 amt = (u32)s->args[1]->imm & (bits - 1);
+          bool z32 = s->op == ::Op::ShrL && amt < 32 && low32(i) && fusedShrZExt(s->args[0]);
+          u32 rn = reg(o), rm = reg(z32 ? s->args[0]->args[0] : s->args[0]);
           if (s->op == ::Op::RotL)
             amt = (bits - amt) & (bits - 1);
           u32 sh = rot ? 3u : s->op == ::Op::Shl ? 0u
@@ -2299,7 +2310,7 @@ struct Sel : ISel {
                                                  : 2u;
           MInst x = mR(op, v(i), rn, rm);
           x.imm = amt | sh << 8;
-          x.aux = rot && bits == 32;
+          x.aux = (rot && bits == 32) || z32;
           put(x);
           break;
         }
@@ -2530,7 +2541,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::SExt: put(mI(SBFM, v(i), reg(a), (i->imm - 1) << 8)); break;
-    case ::Op::ZExt: put(mI(UBFM, v(i), reg(a), (i->imm - 1) << 8)); break;
+    case ::Op::ZExt:
+      if (!fusedShrZExt(i))
+        put(mI(UBFM, v(i), reg(a), (i->imm - 1) << 8));
+      break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
     case ::Op::Prefetch: {

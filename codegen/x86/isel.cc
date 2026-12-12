@@ -290,8 +290,12 @@ struct Sel : ISel {
     }
     case ::Op::FAbs: {
       u32 ra = reg(a), mask = fbits(p ? 0x7fffffffffffffffull : 0x7fffffffull);
-      put(mov(v(i), ra));
-      put(sse(FAND, v(i), mask, p));
+      MInst m = sse(FAND, v(i), mask, p);
+      if (vexScalar())
+        m.r[1] = ra;
+      else
+        put(mov(v(i), ra));
+      put(m);
       break;
     }
     // minsd and maxsd keep the destination where it is less (greater)
@@ -300,15 +304,23 @@ struct Sel : ISel {
       if (fmem(i->op == ::Op::FMin ? FMINM : FMAXM, i, a, b, p))
         break;
       u32 ra = reg(a), rb = reg(b);
-      put(mov(v(i), ra));
-      put(sse(i->op == ::Op::FMin ? FMIN : FMAX, v(i), rb, p));
+      MInst m = sse(i->op == ::Op::FMin ? FMIN : FMAX, v(i), rb, p);
+      if (vexScalar())
+        m.r[1] = ra;
+      else
+        put(mov(v(i), ra));
+      put(m);
       break;
     }
     case ::Op::FMA: fma(i, p); break;
     case ::Op::FNeg: {
       u32 ra = reg(a), mask = fbits(p ? 0x8000000000000000ull : 0x80000000ull);
-      put(mov(v(i), ra));
-      put(sse(FXOR, v(i), mask, p));
+      MInst m = sse(FXOR, v(i), mask, p);
+      if (vexScalar())
+        m.r[1] = ra;
+      else
+        put(mov(v(i), ra));
+      put(m);
       break;
     }
     // unordered sets ZF, PF and CF: a < b is b above a, equality also needs !PF
