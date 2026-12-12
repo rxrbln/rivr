@@ -1,0 +1,28 @@
+// exit: 0
+// Conditional-store conversion merging a typed store and a union store to the
+// same address must widen the alias class to TC_ANY so a later load of another
+// union member is not forwarded past it.
+union U {
+    u32 u;
+    f32 f;
+}
+
+fn f32 cond_union(*U x, isize cond) {
+    *u32 pu = &x.u;
+    *f32 pf = &x.f;
+    *pf = 1.0;
+    *pu = 0x3f800000;
+    if (cond != 0)
+        x.u = 0x40000000;
+    *pf
+}
+
+fn isize main() {
+    U x;
+    fn f32(*U, isize) f = cond_union;
+    if (f(&x, 1) != 2.0)
+        return 1;
+    if (f(&x, 0) != 1.0)
+        return 2;
+    0
+}

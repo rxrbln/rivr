@@ -1,0 +1,34 @@
+// exit: 0
+// modes: cpu
+// Atom's unaligned vector path (alignOpt) must check i0 < n before entering
+// the vector loop, so an empty range (i0 > n) does not underflow n - i0
+fn add_range(*u32 dst, *u32 src, isize i0, isize n) {
+    for (isize i = i0; i < n; i += 1)
+        dst[i] = src[i] + 1;
+}
+
+fn add_range_u(*u32 dst, *u32 src, usize i0, usize n) {
+    for (usize i = i0; i < n; i += 1)
+        dst[i] = src[i] + 2;
+}
+
+fn isize main() {
+    [32]u32 a;
+    [32]u32 b;
+    for (isize i = 0; i < 32; i += 1) {
+        a[i] = (i * 7 + 3) as u32;
+        b[i] = 0x55555555;
+    }
+    fn (*u32, *u32, isize, isize) f = add_range;
+    fn (*u32, *u32, usize, usize) fu = add_range_u;
+    f(&b[1], &a[0], 10, 4);
+    fu(&b[1], &a[0], 10, 4);
+    for (isize i = 0; i < 32; i += 1)
+        if (b[i] != 0x55555555)
+            return 1;
+    f(&b[1], &a[0], 2, 20);
+    for (isize i = 2; i < 20; i += 1)
+        if (b[i + 1] != a[i] + 1)
+            return 2;
+    0
+}

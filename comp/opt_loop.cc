@@ -4033,6 +4033,27 @@ bool Opt::recognizeCrc32() {
       }
       if (!pure)
         continue;
+      // reject internal control-flow cycles (body minus back-edges to H must be a DAG)
+      Vec<u8> color;
+      color.resize(f->blocks.n);
+      auto hasCycle = [&](auto& self, Block* b) -> bool {
+        color[b->id] = 1;
+        for (Block* s : b->succs) {
+          if (s == H || !in[s->id])
+            continue;
+          if (color[s->id] == 1 || (color[s->id] == 0 && self(self, s)))
+            return true;
+        }
+        color[b->id] = 2;
+        return false;
+      };
+      for (Block* b : body)
+        if (b != H && color[b->id] == 0 && hasCycle(hasCycle, b)) {
+          pure = false;
+          break;
+        }
+      if (!pure)
+        continue;
 
       Vec<Inst*> phis;
       for (Inst* i : H->insts)
@@ -4044,29 +4065,60 @@ bool Opt::recognizeCrc32() {
       auto isCount8 = [&](Inst* iv) {
         if (!isC(iv->args[pk]))
           return false;
-        i64 iv0 = iv->args[pk]->imm, step = 0;
-        Inst* nx = stripExt(iv->args[lk]);
-        if (nx->op == Op::Add && nx->args[0] == iv && isC(nx->args[1]))
-          step = nx->args[1]->imm;
-        else if (nx->op == Op::Sub && nx->args[0] == iv && isK(nx->args[1], 1))
-          step = -1;
-        else
-          return false;
         Inst* c = t->args[0];
         if (c->args.n != 2)
           return false;
-        if (bk == 0 && step == 1 && c->args[0] == iv && isC(c->args[1])) {
-          i64 d = c->args[1]->imm - iv0;
-          return ((c->op == Op::LtS || c->op == Op::LtU || c->op == Op::Ne) && d == 8) ||
-                 ((c->op == Op::LeS || c->op == Op::LeU) && d == 7);
+        auto evalCond = [&](i64 v, bool& takeBody) {
+          i64 a, b, r = 0;
+          if (c->args[0] == iv && isC(c->args[1])) {
+            a = v;
+            b = c->args[1]->imm;
+          } else if (c->args[1] == iv && isC(c->args[0])) {
+            a = c->args[0]->imm;
+            b = v;
+          } else
+            return false;
+          if (!foldBinary(c->op, c->args[0]->ty, a, b, M.wordBits, r, (u32)c->imm))
+            return false;
+          takeBody = (r != 0) == (bk == 0);
+          return true;
+        };
+        auto evalStep = [&](Inst* x, i64 v, i64& out) {
+          Vec<Inst*> exts;
+          while (x->op == Op::SExt || x->op == Op::ZExt) {
+            exts.push(x);
+            x = x->args[0];
+          }
+          if ((x->op != Op::Add && x->op != Op::Sub) || x->args.n != 2)
+            return false;
+          i64 a, b;
+          if (x->args[0] == iv && isC(x->args[1])) {
+            a = v;
+            b = x->args[1]->imm;
+          } else if (x->op == Op::Add && x->args[1] == iv && isC(x->args[0])) {
+            a = x->args[0]->imm;
+            b = v;
+          } else
+            return false;
+          if (!foldBinary(x->op, x->ty, a, b, M.wordBits, out))
+            return false;
+          for (u32 k = exts.n; k-- > 0;) {
+            Inst* e = exts[k];
+            if (!foldUnary(e->op, e->ty, e->args[0]->ty, out, e->imm, false, M.wordBits, out))
+              return false;
+          }
+          return true;
+        };
+        i64 v = iv->args[pk]->imm;
+        for (u32 iter = 0; iter < 8; iter++) {
+          bool takeBody = false;
+          if (!evalCond(v, takeBody) || !takeBody)
+            return false;
+          if (!evalStep(iv->args[lk], v, v))
+            return false;
         }
-        if (bk == 0 && step == -1) {
-          if (c->op == Op::Ne && c->args[0] == iv && isC(c->args[1]))
-            return iv0 - c->args[1]->imm == 8;
-          if ((c->op == Op::LtS || c->op == Op::LtU) && isC(c->args[0]) && c->args[1] == iv)
-            return iv0 - c->args[0]->imm == 8;
-        }
-        return false;
+        bool takeBody = false;
+        return evalCond(v, takeBody) && !takeBody;
       };
 
       Inst* cPhi = nullptr;

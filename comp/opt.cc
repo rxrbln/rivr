@@ -1471,6 +1471,8 @@ void Opt::ifConvert() {
     // address in B with no intervening memory ops becomes store(p, select(...))
     Inst *stSide = st0 ? st0 : st1, *stPrior = nullptr;
     if (stSide) {
+      if (M.size >= 2 && !(M.features & FT_SELECT))
+        continue;
       for (u32 k = B->insts.n - 1; k-- > 0;) {
         Inst* i = B->insts[k];
         if (i->dead || i->op == Op::DbgValue)
@@ -1519,7 +1521,7 @@ void Opt::ifConvert() {
       stV0 = st0 ? stSide->args[1] : stPrior->args[1];
       stV1 = st0 ? stPrior->args[1] : stSide->args[1];
       stSize = stPrior->size;
-      stTc = stPrior->tc;
+      stTc = stPrior->tc == stSide->tc ? stPrior->tc : (u8)TC_ANY;
       stAux = stPrior->aux;
       stImm = stPrior->imm;
       stLoc = stPrior->loc;

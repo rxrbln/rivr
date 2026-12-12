@@ -77,6 +77,22 @@ pub fn u32 crc32_ieee_br(u32 crc, *u8 p, usize n) {
     ~c
 }
 
+pub fn u32 crc32c_zero_trip(u32 crc) {
+    u32 c = crc;
+    for (u64 b = 0xfffffffffffffffc; b < 4; b += 1)
+        c = (c >> 1) ^ ((0 - (c & 1)) & 0x82f63b78);
+    c
+}
+
+pub fn u32 crc32c_inner_cycle(u32 crc, u32 mask) {
+    u32 c = crc;
+    for (i32 b = 0; b < 8; b += 1) {
+        while (c & mask) != 0 {}
+        c = (c >> 1) ^ ((0 - (c & 1)) & 0x82f63b78);
+    }
+    c
+}
+
 fn u32 crc32_ref(u32 crc, *u8 p, usize n, u32 poly_in) {
     volatile u32 poly = poly_in;
     u32 c = ~crc;
@@ -129,5 +145,11 @@ fn isize main() {
                 crc32_ieee_br(0x12345678, &buf[0], len) != refi)
             return 8;
     }
+    fn u32(u32) fz = crc32c_zero_trip;
+    if (fz(0x12345678) != 0x12345678)
+        return 9;
+    fn u32(u32, u32) fc = crc32c_inner_cycle;
+    if (fc(0x12345678, 0) != crc32c_mask(~0x12345678, "\0", 1) ^ 0xffffffff)
+        return 10;
     42
 }

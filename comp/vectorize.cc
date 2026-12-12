@@ -1169,6 +1169,34 @@ struct Vectorizer : VecBase {
         return true;
     return false;
   }
+  // a read-only vector constant in .rodata, deduplicated by prefix and bytes
+  Inst* rodataVec(Vec<u8>&& data, u8 ty, u32 sz, u32 lanes, std::string_view pfx) {
+    u32 gi = 0, align = U.align > U.bytes ? U.align : U.bytes;
+    for (; gi < M.globals.n; gi++) {
+      const Global& o = M.globals[gi];
+      bool eq = o.sect == Global::RODATA && o.align >= align && o.data.n == data.n &&
+                std::string_view(::S(o.name)).substr(0, pfx.size()) == pfx;
+      for (u32 k = 0; k < data.n && eq; k++)
+        eq = o.data[k] == data[k];
+      if (eq)
+        break;
+    }
+    if (gi == M.globals.n) {
+      Global& o = M.globals.add();
+      o.name = strtab.intern(std::string(pfx) + std::to_string(gi));
+      o.align = align;
+      o.size = data.n;
+      o.data = std::move(data);
+      if (M.escapes.n)
+        M.escapes.push((u8)0);
+    }
+    Inst* a = make(G, Op::Global, IT_W);
+    a->imm = gi;
+    Inst* v = make(G, Op::VLoad, ty, a, k(G, lanes));
+    v->size = (u8)sz;
+    v->aux = 2;
+    return v;
+  }
   // the control vector of bytes c (repeated in each block), a constant of
   // the module, in G
   Inst* ctl(const Vec<u8>& c) {
@@ -1179,30 +1207,7 @@ struct Vectorizer : VecBase {
     for (u32 r = 0; r < U.bytes / U.perm; r++)
       for (u8 x : c)
         data.push(x);
-    u32 gi = 0;
-    for (; gi < M.globals.n; gi++) {
-      const Global& o = M.globals[gi];
-      static constexpr std::string_view VPERM_PFX = ".Lvperm";
-      bool eq = o.sect == Global::RODATA && o.data.n == data.n && std::string_view(::S(o.name)).substr(0, VPERM_PFX.size()) == VPERM_PFX;
-      for (u32 k = 0; k < data.n && eq; k++)
-        eq = o.data[k] == data[k];
-      if (eq)
-        break;
-    }
-    if (gi == M.globals.n) {
-      Global& o = M.globals.add();
-      o.name = strtab.intern(".Lvperm" + std::to_string(gi));
-      o.align = U.bytes;
-      o.size = data.n;
-      o.data = std::move(data);
-    }
-    Inst* a = make(G, Op::Global, IT_W);
-    a->imm = gi;
-    Inst* v = make(G, Op::VLoad, IT_V8, a, k(G, U.bytes));
-    v->size = 1;
-    v->aux = 2;
-    ctlInst[j] = v;
-    return v;
+    return ctlInst[j] = rodataVec(std::move(data), IT_V8, 1, U.bytes, ".Lvperm");
   }
 
   // r = phi(init, root): r's users in the loop and theirs up to root (its
@@ -2909,20 +2914,19 @@ struct Vectorizer : VecBase {
   }
 
   // fixed width: the induction variables' first vectors from the counter's
-  // i0 + j: constants j (i0 + j for a constant i0) stored to a stack slot
-  // and loaded, plus i0 (with peeling the counter a); their steps a * lanes
+  // i0 + j: constants j (i0 + j for a constant i0) loaded from .rodata,
+  // plus i0 (with peeling the counter a); their steps a * lanes
   void inductions(Inst* a) {
     u32 L = U.bytes / S;
-    Inst* s = make(G, Op::Slot, IT_W);
-    s->imm = f->slots.n;
-    f->slots.push(Slot{U.bytes, U.align > 16 ? U.align : 16});
     i64 c = a->op == Op::Const ? a->imm : 0;
+    Vec<u8> data;
+    data.reserve(U.bytes);
     for (u32 j = 0; j < L; j++) {
-      Inst* st = make(G, Op::Store, IT_VOID, j ? make(G, Op::Add, IT_W, s, k(G, j * S)) : s, k(G, (i64)((u64)c + j)));
-      st->size = (u8)S;
+      u64 val = (u64)c + j;
+      for (u32 b = 0; b < S; b++)
+        data.push((u8)(val >> (8 * (M.bigEndian ? S - 1 - b : b))));
     }
-    Inst* v = make(G, Op::VLoad, lane, s, k(G, L));
-    v->size = (u8)S;
+    Inst* v = rodataVec(std::move(data), lane, S, L, ".Lvind");
     vmap[iv->id] = a->op == Op::Const ? v : make(G, Op::Add, lane, v, a == iv ? make(G, Op::VSplat, lane, a) : splat(i0));
     curB = G;
     for (Inst* x : seq)
@@ -3434,7 +3438,8 @@ struct Vectorizer : VecBase {
     // address, their splats in a block of their own, not live in H's loop;
     // when i0 <= n is not yet known, GC checks it before entering G's splats
     bool pl = peel != ~0u;
-    bool ordered = pl || (i0->op == Op::Const && i0->imm == 0 && cmp->op == Op::LtU);
+    bool known = i0->op == Op::Const && i0->imm == 0 && cmp->op == Op::LtU;
+    bool ordered = pl || known;
     if (pl || !ordered)
       G = block();
     // the scalar loop finishes fixed width loops, partial vectors the others
@@ -3502,6 +3507,8 @@ struct Vectorizer : VecBase {
       }
       if (ov)
         na = make(GC, Op::And, IT_W, na, make(GC, Op::Xor, IT_W, ov, k(GC, 1)));
+      if (na && !known)
+        na = make(GC, Op::And, IT_W, na, make(GC, cmp->op, IT_W, use(i0, GC), use(n, GC)));
       Inst* gb = make(GC, na ? Op::CondBr : Op::Br, IT_VOID, na);
       gb->tgt[0] = na ? GU : H;
       if (na) {
