@@ -587,8 +587,13 @@ struct BfinEmit : Emitter {
       b16(0x0000);
   }
 
-  void e16(u16 w) { b16(w); }
+  u32 lastInstOff = 0;
+  void e16(u16 w) {
+    lastInstOff = buf->n;
+    b16(w);
+  }
   void e32(u16 hw1, u16 hw0) {
+    lastInstOff = buf->n;
     b16(hw1);
     b16(hw0);
   }
@@ -1027,7 +1032,10 @@ struct BfinEmit : Emitter {
           u32 endOff = m.sym + 1 < boff.n ? boff[m.sym + 1] : buf->n;
           for (i32 k = (i32)list.n - 1; k >= 0; k--) {
             if (off[k] >= (u32)topPC && off[k] < endOff && size[k] > 0) {
-              botPC = off[k];
+              u32 saved = lastInstOff;
+              aside([&] { encode(*list[k], state[k], off[k]); });
+              botPC = off[k] + lastInstOff;
+              lastInstOff = saved;
               break;
             }
           }

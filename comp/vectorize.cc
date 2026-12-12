@@ -2486,13 +2486,22 @@ struct Vectorizer : VecBase {
     }
     if (x->op == Op::LtU || x->op == Op::LeU) {
       bool le = x->op == Op::LeU;
+      if (caps() & VC_LTU) {
+        if (le && a->op == Op::Const && (u64)a->imm > 0)
+          return make(b, Op::LtU, lane, splatAdj(a, (i64)((u64)a->imm - 1)), vec(c));
+        if (le && c->op == Op::Const && (u64)c->imm < umax)
+          return make(b, Op::LtU, lane, vec(a), splatAdj(c, (i64)((u64)c->imm + 1)));
+        Inst *p = vec(a), *q = vec(c);
+        Inst* m = le ? make(b, Op::LtU, lane, q, p) : make(b, Op::LtU, lane, p, q);
+        return le ? make(b, Op::Not, lane, m) : m;
+      }
       // unsigned compare at the sign bit boundary: x <u half is x >=s 0, x >=u half is x <s 0
       if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half))
         return make(b, Op::LtS, lane, splatAdj(c, -1), vec(a));
       if (a->op == Op::Const && (u64)a->imm == (le ? half : half - 1))
         return make(b, Op::LtS, lane, vec(c), splatAdj(a, 0));
       bool flip = !(fits(range(a), bits - 1, false) && fits(range(c), bits - 1, false));
-      auto xored = [&](Inst* v) { return flip ? make(b, Op::Xor, lane, v, splatK(signSplat, (i64)half)) : v; };
+      auto xored = [&](Inst* v) { return flip ? make(v->bb == G ? G : b, Op::Xor, lane, v, splatK(signSplat, (i64)half)) : v; };
       auto adjC = [&](Inst* orig, u64 v) { return splatAdj(orig, (i64)(flip ? (v ^ half) : v)); };
       if (le && a->op == Op::Const && (u64)a->imm > 0)
         return make(b, Op::LtS, lane, adjC(a, (u64)a->imm - 1), xored(vec(c)));
@@ -2753,6 +2762,17 @@ struct Vectorizer : VecBase {
     Inst* st = make(b, Op::VStore, IT_VOID, s, acc, k(b, n));
     st->size = (u8)S;
     Inst* v = nullptr;
+    u32 W = M.wordBits / 8;
+    if (!isVecFloat(lane) && (comb == Op::Or || comb == Op::Xor || comb == Op::And) && S < W && U.bytes % W == 0) {
+      for (u32 j = 0; j < U.bytes / W; j++) {
+        Inst* l = make(b, Op::Load, IT_W, j ? make(b, Op::Add, IT_W, s, k(b, j * W)) : s);
+        l->size = (u8)W;
+        v = v ? make(b, comb, IT_W, v, l) : l;
+      }
+      for (u32 sh = M.wordBits / 2; sh >= 8 * S; sh /= 2)
+        v = make(b, comb, IT_W, v, make(b, Op::ShrL, IT_W, v, k(b, sh)));
+      return make(b, Op::And, IT_W, v, k(b, (i64)((1ull << (8 * S)) - 1)));
+    }
     for (u32 j = 0; j < n; j++) {
       u8 ty = isVecFloat(lane) ? laneTy(lane) : (u8)IT_W;
       Inst* l = make(b, Op::Load, ty, j ? make(b, Op::Add, IT_W, s, k(b, j * S)) : s);
@@ -3386,6 +3406,65 @@ struct Vectorizer : VecBase {
         loop(cur, i, 1, true);
       loop(cur, i, 0, true);
     } else {
+      bool knownTrips = false;
+      u64 remTrips = 0;
+      if (!pl && i0->op == Op::Const && n->op == Op::Const) {
+        bool w32 = cmp->imm == 32 || M.wordBits == 32;
+        if (cmp->op == Op::LtS) {
+          i64 a = w32 ? (i32)i0->imm : i0->imm, b = w32 ? (i32)n->imm : n->imm;
+          if (a <= b) {
+            knownTrips = true;
+            u64 tr = (u64)b - (u64)a;
+            remTrips = tr > tail ? tr - tail : 0;
+          }
+        } else {
+          u64 a = w32 ? (u32)i0->imm : (u64)i0->imm, b = w32 ? (u32)n->imm : (u64)n->imm;
+          if (a <= b) {
+            knownTrips = true;
+            u64 tr = b - a;
+            remTrips = tr > tail ? tr - tail : 0;
+          }
+        }
+      }
+      u32 lanes = U.bytes / S;
+      auto emitStep = [&](u32 copies) {
+        u32 step = copies * lanes;
+        if (knownTrips && !streams.n && !flushAt) {
+          if (remTrips < step)
+            return;
+          if (remTrips < 2 * (u64)step) {
+            curCopies = copies;
+            u32 c = copies >= inter ? inter : 1;
+            Vec<Inst*> acc;
+            for (Red& r : reds)
+              for (u32 j = 0; j < c; j++)
+                acc.push(j ? ident(r) : r.acc);
+            Inst* vl = k(cur, lanes);
+            for (u32 j = 0; j < copies; j++) {
+              for (u32 q = 0; q < inds.n; q++)
+                vmap[inds[q].x->id] = inds[q].cur;
+              for (u32 q = 0; q < reds.n; q++)
+                reds[q].acc = acc[q * c + j % c];
+              body(cur, i, (i64)j * lanes, vl);
+              for (u32 q = 0; q < reds.n; q++)
+                acc[q * c + j % c] = reds[q].acc;
+              for (u32 q = 0; q < inds.n; q++)
+                inds[q].cur = make(cur, Op::Add, lane, inds[q].cur, inds[q].step);
+            }
+            for (u32 q = 0; q < reds.n; q++) {
+              for (u32 w = 1; w < c; w *= 2)
+                for (u32 j = 0; j + w < c; j += 2 * w)
+                  acc[q * c + j] = make(cur, comb(reds[q]), acc[q * c + j]->ty, acc[q * c + j], acc[q * c + j + w]);
+              reds[q].acc = acc[q * c];
+            }
+            i = make(cur, Op::Add, IT_W, i, k(cur, step));
+            remTrips -= step;
+            return;
+          }
+          remTrips %= step;
+        }
+        loop(cur, i, copies, true);
+      };
       auto once = [&](u32 step) {
         Block *t = block(), *exit = block();
         condbr(cur, fits(cur, i, step, true), t, exit);
@@ -3400,33 +3479,36 @@ struct Vectorizer : VecBase {
         cur = exit;
       };
       u32 unroll = U.bytes >= 64 && !reds.n && S >= 4 ? 2 : 4;
-      loop(cur, i, unroll, true);
-      if (unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)
-        once(U.bytes / S);
+      emitStep(unroll);
+      if (!knownTrips && unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)
+        once(lanes);
       else
-        loop(cur, i, 1, true);
+        emitStep(1);
       if (usePartial()) {
-        Block *t = block(), *exit = block();
-        condbr(cur, fits(cur, i, 0), t, exit);
-        Inst* end = tail ? make(t, Op::Sub, IT_W, use(n, t), k(t, tail)) : use(n, t);
-        Inst* vl = make(t, Op::VLen, IT_W, make(t, Op::Sub, IT_W, end, i));
-        vl->imm = S;
-        vl->aux = 1;  // rem < lanes guaranteed after the 1x loop
-        for (Ind& d : inds)
-          vmap[d.x->id] = d.cur;
-        curCopies = 0;
-        body(t, i, 0, vl);
-        br(t, exit);
-        cur = exit;
-        // with a tail the scalar loop continues past the partial vector
-        if (tail) {
-          Inst* e = make(exit, Op::Phi, IT_W);
-          addArg(e, i);
-          addArg(e, end);
-          i = e;
+        if (!knownTrips || remTrips) {
+          Block *t = block(), *exit = block();
+          condbr(cur, fits(cur, i, 0), t, exit);
+          Inst* end = tail ? make(t, Op::Sub, IT_W, use(n, t), k(t, tail)) : use(n, t);
+          Inst* vl = make(t, Op::VLen, IT_W, make(t, Op::Sub, IT_W, end, i));
+          vl->imm = S;
+          vl->aux = 1;  // rem < lanes guaranteed after the 1x loop
+          for (Ind& d : inds)
+            vmap[d.x->id] = d.cur;
+          curCopies = 0;
+          body(t, i, 0, vl);
+          br(t, exit);
+          cur = exit;
+          // with a tail the scalar loop continues past the partial vector
+          if (tail) {
+            Inst* e = make(exit, Op::Phi, IT_W);
+            addArg(e, i);
+            addArg(e, end);
+            i = e;
+          }
         }
       } else if (useHalf()) {
-        once(U.bytes / S / 2);
+        if (!knownTrips || remTrips >= lanes / 2)
+          once(lanes / 2);
       }
     }
     // reductions combine the lanes and the initial value there
@@ -3905,6 +3987,12 @@ struct EarlyExit : VecBase {
           return false;
         Mem a{x, nullptr, 0};
         if (!address(x->args[0], a.base, a.disp))
+          return false;
+        u64 vw = U.bytes ? U.bytes : 16u;
+        if (a.base->op == Op::Global && M.globals[(u32)a.base->imm].sect == Global::RODATA && a.disp >= 0 &&
+            (u64)a.disp + vw > M.globals[(u32)a.base->imm].data.n)
+          return false;
+        if (a.base->op == Op::Slot && a.disp >= 0 && (u64)a.disp + vw > f->slots[(u32)a.base->imm].size)
           return false;
         mem.push(a);
       }
@@ -4443,7 +4531,17 @@ struct EarlyExit : VecBase {
                 vmap[x->id] = make(VB, Op::LtS, lane, vec(a), splatAdj(c->imm + 1));
               } else if (x->op == Op::LtU || x->op == Op::LeU) {
                 bool le = x->op == Op::LeU;
-                if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half)) {
+                if (caps() & VC_LTU) {
+                  if (le && a->op == Op::Const && (u64)a->imm > 0)
+                    vmap[x->id] = make(VB, Op::LtU, lane, splatAdj((i64)((u64)a->imm - 1)), vec(c));
+                  else if (le && c->op == Op::Const && (u64)c->imm < umax)
+                    vmap[x->id] = make(VB, Op::LtU, lane, vec(a), splatAdj((i64)((u64)c->imm + 1)));
+                  else {
+                    Inst *p = vec(a), *q = vec(c);
+                    Inst* m = le ? make(VB, Op::LtU, lane, q, p) : make(VB, Op::LtU, lane, p, q);
+                    vmap[x->id] = le ? make(VB, Op::Not, lane, m) : m;
+                  }
+                } else if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half)) {
                   vmap[x->id] = make(VB, Op::LtS, lane, splatAdj(-1), vec(a));
                 } else if (a->op == Op::Const && (u64)a->imm == (le ? half : half - 1)) {
                   vmap[x->id] = make(VB, Op::LtS, lane, vec(c), splatAdj(0));

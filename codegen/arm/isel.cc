@@ -958,7 +958,17 @@ struct Sel : ISel {
             m->op == ::Op::RotL || m->op == ::Op::RotR) &&
            u && fusedShift(u) == m;
   }
-  bool absorbed(Inst* x) override { return fusedMul(x) || fusedShl(x) || fusedNotOf(x); }
+  bool fusedShrZExt(Inst* z) {
+    if (z->op != ::Op::ZExt || z->imm != 32 || realUsers(z) != 1 || (z->id < folded.n && folded[z->id]))
+      return false;
+    Inst* s = realUser(z);
+    if (!s || s->op != ::Op::ShrL || s->args[0] != z || s->bb != z->bb || !isC(s->args[1]) ||
+        ((u32)s->args[1]->imm & 63) >= 32)
+      return false;
+    Inst* u = realUser(s);
+    return u && (u->op == ::Op::And || u->op == ::Op::Or || u->op == ::Op::Xor) && low32(u) && fusedShift(u) == s;
+  }
+  bool absorbed(Inst* x) override { return fusedMul(x) || fusedShl(x) || fusedNotOf(x) || fusedShrZExt(x); }
   void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
     // madd / msub: the other operand plus or minus the product
     if (Inst* m = fusedProduct(d)) {
@@ -1273,10 +1283,15 @@ struct Sel : ISel {
       }
     }
   }
-  // x + c as cinc (csinc d, x, x, !cc), -c as csetm (csinv d, xzr, xzr, !cc)
+  // x + c as cinc (csinc d, x, x, !cc), -c as csetm (csinv d, xzr, xzr, !cc),
+  // x - (a <u b) as cmp + sbc (sbc d, x, xzr)
   bool foldsUse(Inst* c, Inst* u) override {
-    if ((!isCmp(c->op) && !scalarFCmp(c)) || u->ty != IT_W || (u->op == ::Op::Add && (fusedProduct(u) || fusedShift(u))))
+    if ((!isCmp(c->op) && !scalarFCmp(c)) || u->ty != IT_W)
       return false;
+    if ((u->op == ::Op::Add || u->op == ::Op::Sub) && (fusedProduct(u) || fusedShift(u)))
+      return false;
+    if (u->op == ::Op::Sub)
+      return u->args[1] == c && u->args[0] != c && c->op == ::Op::LtU && (!isC(c->args[0]) || isC(c->args[1]));
     return (u->op == ::Op::Add && u->args[0] != u->args[1]) || u->op == ::Op::Neg;
   }
   void condOp(Inst* d, Inst* x, Inst* c) {
@@ -1285,6 +1300,11 @@ struct Sel : ISel {
     MInst m = mR(x ? CSINC : CSINV, v(d), rx, rx);
     m.imm = cc ^ 1;
     put(m);
+  }
+  void condSub(Inst* d, Inst* x, Inst* c) {
+    u32 rx = reg(x);
+    cmp(c);
+    put(mR(SBC, v(d), rx, XZR));
   }
   // SVE: an integer lane compare that only VAll and VFirst take (also
   // through a not): each compares into p1 again, no vector mask
@@ -2251,10 +2271,25 @@ struct Sel : ISel {
     case ::Op::Add:
       if (folded[a->id] == F_COND || folded[b->id] == F_COND)
         condOp(i, folded[a->id] == F_COND ? b : a, folded[a->id] == F_COND ? a : b);
-      else
+      else if ((a->op == ::Op::Slot && isC(b)) || (b->op == ::Op::Slot && isC(a))) {
+        Inst *s = a->op == ::Op::Slot ? a : b, *c = s == a ? b : a;
+        if (c->imm >= -(1LL << 30) && c->imm <= (1LL << 30)) {
+          MInst m = mI(ADDI, v(i), SP, c->imm);
+          m.flags = MF_FRAME;
+          m.sym = (u32)s->imm;
+          put(m);
+        } else {
+          addSub(i, a, b, false);
+        }
+      } else
         addSub(i, a, b, false);
       break;
-    case ::Op::Sub: addSub(i, a, b, true); break;
+    case ::Op::Sub:
+      if (folded[b->id] == F_COND)
+        condSub(i, a, b);
+      else
+        addSub(i, a, b, true);
+      break;
     case ::Op::Mul:
     case ::Op::DivS:
     case ::Op::DivU:
@@ -2288,10 +2323,11 @@ struct Sel : ISel {
         }
         if (Inst* s = fusedShift(i)) {
           Inst* o = s == b ? a : b;
-          u32 rn = reg(o), rm = reg(s->args[0]);
           bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
           u32 bits = rot ? (u32)s->imm : 64u;
           u32 amt = (u32)s->args[1]->imm & (bits - 1);
+          bool z32 = s->op == ::Op::ShrL && amt < 32 && low32(i) && fusedShrZExt(s->args[0]);
+          u32 rn = reg(o), rm = reg(z32 ? s->args[0]->args[0] : s->args[0]);
           if (s->op == ::Op::RotL)
             amt = (bits - amt) & (bits - 1);
           u32 sh = rot ? 3u : s->op == ::Op::Shl ? 0u
@@ -2299,7 +2335,7 @@ struct Sel : ISel {
                                                  : 2u;
           MInst x = mR(op, v(i), rn, rm);
           x.imm = amt | sh << 8;
-          x.aux = rot && bits == 32;
+          x.aux = (rot && bits == 32) || z32;
           put(x);
           break;
         }
@@ -2530,7 +2566,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::SExt: put(mI(SBFM, v(i), reg(a), (i->imm - 1) << 8)); break;
-    case ::Op::ZExt: put(mI(UBFM, v(i), reg(a), (i->imm - 1) << 8)); break;
+    case ::Op::ZExt:
+      if (!fusedShrZExt(i))
+        put(mI(UBFM, v(i), reg(a), (i->imm - 1) << 8));
+      break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
     case ::Op::Prefetch: {

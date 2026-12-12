@@ -143,7 +143,10 @@ fn msort<T>(*T a, *T t, isize n, fn bool(*T, *T) less) {
 pub fn sort<T>(*T a, isize n, fn bool(*T, *T) less) {
     if (n < 2)
         return;
-    *T t = alloc((n / 2) as i64 * sizeof(T) as i64) as *T;
+    i64 half = (n / 2) as i64, elem = sizeof(T) as i64;
+    if (elem > 0 && half > 0x7fffffffffffffff / elem)
+        throw "std.vector: out of memory";
+    *T t = alloc(half * elem) as *T;
     if (t == null)
         throw "std.vector: out of memory";
     msort(a, t, n, less);

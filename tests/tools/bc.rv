@@ -94,7 +94,7 @@ struct Tok {
 }
 
 struct Env {
-    Str src;
+    String src;
     Vec<Tok> toks;
     isize pos;
     String pool;
@@ -204,7 +204,7 @@ struct Env {
         e
     }
 
-    fn Str tok_str(Tok t) return src.slice(t.off, t.off + t.len);
+    fn Str tok_str(Tok t) return src.view().slice(t.off, t.off + t.len);
 
     fn bool eat(TokKind k) {
         if peek().kind == k {
@@ -231,7 +231,7 @@ fn i32 digit_val(u8 c) {
 fn bool is_ident_start(u8 c) return (c >= 'a' && c <= 'z') || c == '_';
 fn bool is_ident_char(u8 c) return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
 
-fn lex(Str src, *Vec<Tok> out) {
+fn lex(Str src, isize base_off, *Vec<Tok> out) {
     isize i = 0, n = src.n;
     while i < n {
         u8 c = src.p[i];
@@ -257,7 +257,7 @@ fn lex(Str src, *Vec<Tok> out) {
             continue;
         }
         if c == '\n' {
-            Tok t = { .kind = TokKind.Nl, .off = i, .len = 1 };
+            Tok t = { .kind = TokKind.Nl, .off = base_off + i, .len = 1 };
             out.push(t);
             i += 1;
             continue;
@@ -271,7 +271,7 @@ fn lex(Str src, *Vec<Tok> out) {
                 else
                     i += 1;
             }
-            Tok t = { .kind = TokKind.Str, .off = st, .len = i - st };
+            Tok t = { .kind = TokKind.Str, .off = base_off + st, .len = i - st };
             out.push(t);
             if (i < n)
                 i += 1;
@@ -282,7 +282,7 @@ fn lex(Str src, *Vec<Tok> out) {
             isize st = i;
             while (i < n && (digit_val(src.p[i]) >= 0 || src.p[i] == '.'))
                 i += 1;
-            Tok t = { .kind = TokKind.Num, .off = st, .len = i - st };
+            Tok t = { .kind = TokKind.Num, .off = base_off + st, .len = i - st };
             out.push(t);
             continue;
         }
@@ -316,7 +316,7 @@ fn lex(Str src, *Vec<Tok> out) {
                 k = TokKind.KwQuit;
             else if (w.eq_c("halt"))
                 k = TokKind.KwHalt;
-            Tok t = { .kind = k, .off = st, .len = i - st };
+            Tok t = { .kind = k, .off = base_off + st, .len = i - st };
             out.push(t);
             continue;
         }
@@ -409,11 +409,11 @@ fn lex(Str src, *Vec<Tok> out) {
                 continue;
             }
         }
-        Tok t = { .kind = k, .off = i, .len = l };
+        Tok t = { .kind = k, .off = base_off + i, .len = l };
         out.push(t);
         i += l;
     }
-    Tok eof = { .kind = TokKind.Eof, .off = n, .len = 0 };
+    Tok eof = { .kind = TokKind.Eof, .off = base_off + n, .len = 0 };
     out.push(eof);
 }
 
@@ -548,7 +548,9 @@ fn Num pow_num(*Env e, Num base, Num exp) {
         isize sc = e.g_scale;
         return num(m_trunc_scale(1.0 / r, sc), sc);
     }
-    isize sc = min(base.sc * k as isize, max(e.g_scale, base.sc));
+    isize limit = max(e.g_scale, base.sc);
+    isize sc = if (base.sc == 0) 0 else if (n > (limit / base.sc) as i64) limit else base.sc *
+        n as isize;
     num(m_trunc_scale(r, sc), sc)
 }
 
@@ -608,7 +610,13 @@ fn Num call_user(*Env e, *FuncDef fn_def, *Vec<Num> args) {
     e.ret_val = num(0.0, 0);
     while e.peek().kind != TokKind.RBrace && e.peek().kind != TokKind.Eof && !e.halted &&
             !e.do_return {
+        isize before = e.pos;
         exec_stmt(e);
+        if e.pos == before && !e.halted && !e.do_return {
+            Str tok = e.tok_str(e.peek());
+            fprintf(stderr, "bc: syntax error near '%.*s'\n", tok.n, tok.p);
+            e.pos += 1;
+        }
         while (e.peek().kind == TokKind.Semi || e.peek().kind == TokKind.Nl)
             e.pos += 1;
     }
@@ -976,7 +984,13 @@ fn exec_stmt(*Env e) {
         e.pos += 1;
         while e.peek().kind != TokKind.RBrace && e.peek().kind != TokKind.Eof && !e.halted &&
                 !e.do_break && !e.do_continue && !e.do_return {
+            isize before = e.pos;
             exec_stmt(e);
+            if e.pos == before && !e.halted && !e.do_break && !e.do_continue && !e.do_return {
+                Str tok = e.tok_str(e.peek());
+                fprintf(stderr, "bc: syntax error near '%.*s'\n", tok.n, tok.p);
+                e.pos += 1;
+            }
             while (e.peek().kind == TokKind.Semi || e.peek().kind == TokKind.Nl)
                 e.pos += 1;
         }
@@ -1154,8 +1168,15 @@ fn exec_stmt(*Env e) {
         }
         return;
     default:
+        isize before = e.pos;
         bool was_assign = false;
         Num v = eval_expr(e, &was_assign);
+        if e.pos == before && e.peek().kind != TokKind.Eof {
+            Str tok = e.tok_str(e.peek());
+            fprintf(stderr, "bc: syntax error near '%.*s'\n", tok.n, tok.p);
+            e.pos += 1;
+            return;
+        }
         e.last = v;
         if !was_assign {
             print_num(e.out, v, e.g_obase);
@@ -1171,12 +1192,18 @@ fn bool run_fd(*Env e, i64 fd, *u8 name) {
         fprintf(stderr, "bc: %s: %s\n", name, strerror(r.err));
         return false;
     }
-    e.src = data.view();
-    e.toks.clear();
-    e.pos = 0;
-    lex(e.src, &e.toks);
+    isize base_off = e.src.len();
+    e.src.append(data.view());
+    e.pos = e.toks.len();
+    lex(e.src.view().from(base_off), base_off, &e.toks);
     while e.peek().kind != TokKind.Eof && !e.halted {
+        isize before = e.pos;
         exec_stmt(e);
+        if e.pos == before && !e.halted {
+            Str tok = e.tok_str(e.peek());
+            fprintf(stderr, "bc: syntax error near '%.*s'\n", tok.n, tok.p);
+            e.pos += 1;
+        }
         while (e.peek().kind == TokKind.Semi || e.peek().kind == TokKind.Nl)
             e.pos += 1;
     }

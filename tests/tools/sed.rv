@@ -806,6 +806,11 @@ fn isize output(Span s) {
         exit(4);
     }
     *Writer w = alloc(sizeof(Writer) as i64) as *Writer;
+    if w == null {
+        fprintf(stderr, "sed: out of memory\n");
+        exit(4);
+    }
+    mem_set(w as *u8, 0, sizeof(Writer));
     w.fd = fd;
     Out o = { .w = w, .name = s };
     outs.push(o);
@@ -1030,6 +1035,7 @@ fn compile_script() {
                 cmd.txt = name(false);
                 if (cmd.txt.n == 0)
                     bad("missing filename in r/R/w/W commands");
+                pool.push(0);
             case 'w':
                 Span f = name(false);
                 if (f.n == 0)
@@ -1358,7 +1364,6 @@ fn Flow, i64 execute() {
             App a = { .t = c.txt };
             apps.push(a);
         case 'r':
-            pool.push(0);
             App a = { .t = c.txt, .file = true };
             apps.push(a);
         case 'b':

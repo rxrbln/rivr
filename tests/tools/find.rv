@@ -37,21 +37,23 @@ isize g_status;
 *Writer g_out;
 *Vec<*Node> g_plus;
 
-fn *u8 base_name_ptr(*u8 path) {
+fn Str base_name(*u8 path) {
     isize n = strlen(path) as isize;
     while (n > 1 && path[n - 1] == '/')
         n -= 1;
+    if (n == 1 && path[0] == '/')
+        return Str(path, 1);
     isize i = n;
     while (i > 0 && path[i - 1] != '/')
         i -= 1;
-    &path[i]
+    Str(&path[i], n - i)
 }
 
 fn u8 to_lower(u8 c) return if (c >= 'A' && c <= 'Z') c + ('a' - 'A') else c;
 
-fn bool glob_match(*u8 pat, *u8 s, bool icase) {
+fn bool glob_match(*u8 pat, Str s, bool icase) {
     isize pi = 0, si = 0, star_p = -1, star_s = 0;
-    while s[si] != 0 {
+    while si < s.n {
         u8 pc = pat[pi];
         if pc == '*' {
             star_p = pi;
@@ -72,7 +74,7 @@ fn bool glob_match(*u8 pat, *u8 s, bool icase) {
                 j += 1;
             }
             bool matched = false;
-            u8 sc = if (icase) to_lower(s[si]) else s[si];
+            u8 sc = if (icase) to_lower(s.p[si]) else s.p[si];
             bool first = true;
             while pat[j] != 0 && (pat[j] != ']' || first) {
                 first = false;
@@ -102,7 +104,7 @@ fn bool glob_match(*u8 pat, *u8 s, bool icase) {
                 pi += 1;
                 pc = pat[pi];
             }
-            u8 a = if (icase) to_lower(pc) else pc, b = if (icase) to_lower(s[si]) else s[si];
+            u8 a = if (icase) to_lower(pc) else pc, b = if (icase) to_lower(s.p[si]) else s.p[si];
             if pc != 0 && a == b {
                 pi += 1;
                 si += 1;
@@ -205,9 +207,9 @@ fn bool eval_node(*Node n, *u8 path, *Stat st) {
     case NodeKind.Not:
         return !eval_node(n.left, path, st);
     case NodeKind.Name:
-        return glob_match(n.pattern, base_name_ptr(path), false);
+        return glob_match(n.pattern, base_name(path), false);
     case NodeKind.IName:
-        return glob_match(n.pattern, base_name_ptr(path), true);
+        return glob_match(n.pattern, base_name(path), true);
     case NodeKind.Type:
         switch n.file_type {
         case 'f':
@@ -367,6 +369,10 @@ struct Parser {
                 exit(1);
             }
             next();
+            if e == null {
+                fprintf(stderr, "find: invalid expression; empty parentheses are not allowed.\n");
+                exit(1);
+            }
             return e;
         case "-name", "-iname":
             bool ic = tok[1] == 'i';
@@ -451,7 +457,7 @@ struct Parser {
                     }
                     return n;
                 }
-                if strcmp(a, "+") == 0 && n.cmd.len() > 0 &&
+                if strcmp(a, "+") == 0 && n.cmd.len() >= 2 &&
                         strcmp(*n.cmd.at(n.cmd.len() - 1), "{}") == 0 {
                     n.kind = NodeKind.ExecPlus;
                     n.cmd.pop();
@@ -472,9 +478,13 @@ struct Parser {
 
     fn *Node parse_not() {
         if !at_end() && (strcmp(peek(), "!") == 0 || strcmp(peek(), "-not") == 0) {
-            next();
+            *u8 tok = next();
             *Node n = new_node(NodeKind.Not);
             n.left = parse_not();
+            if n.left == null {
+                fprintf(stderr, "find: expected an expression after '%s'\n", tok);
+                exit(1);
+            }
             return n;
         }
         parse_primary()

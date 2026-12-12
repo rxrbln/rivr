@@ -8,6 +8,10 @@
 // error: mismatched types: expected 'i32', found 'i64'
 // error: cannot assign to const 'h'
 // error: 'const' needs an initializer
+// error: mismatched types: expected 'i32', found 'i64'
+// error: mismatched types: expected 'i32', found 'i64'
+// error: cannot assign to const 'p3'
+// error: cannot assign to const 'q2'
 struct P {
     i64 x;
 }
@@ -41,5 +45,10 @@ fn main() {
     const i64 h, i64 k = divmod(7, 2);
     h, k = divmod(1, 1);
     const i64 m = 1, n;
-    syscall(60, x + y + a + b + c + d + e + g + k);
+    i32 p0, p1 = divmod(7, 2);
+    const i64 p2, p3 = divmod(7, 2);
+    p3 = 1;
+    const auto q1, q2 = divmod(7, 2);
+    q2 = 1;
+    syscall(60, x + y + a + b + c + d + e + g + k + p0 as i64 + p1 as i64 + p2 + q1);
 }

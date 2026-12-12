@@ -247,6 +247,7 @@ enum Op : u16 {
   TST,
   CSINC,
   CSINV,  // rd, rn, rm, imm = condition: rd = cond ? rn : rm + 1 / ~rm
+  SBC,    // rd, rn, rm: rd = rn - rm - !C
   TBZ,
   TBNZ,   // rn, imm = bit, sym = block
   FMOVI,  // rd, imm = imm8 | type << 8: fmov of a float immediate

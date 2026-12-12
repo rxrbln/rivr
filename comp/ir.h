@@ -261,18 +261,19 @@ struct Inst {
   bool ptr = false;  // Eq, Ne: of pointers (branch probabilities)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
   u32 id = 0;
-  i64 imm = 0;
-  u32 aux = 0;       // after legalization: Arg word k + 1 (low first), Call 1 = result in words
-  Vec<u8> argTy;     // after legalization: Call argument types before the split
   u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
   u8 zeroAbove = 0;  // -O1: the bits from this one up are zero, 0 if unknown
-  Loc loc;           // source statement, for debug line tables
+  i64 imm = 0;
   Vec<Inst*> args;
   Vec<Inst*> users;
   Block* bb = nullptr;
+  u32 aux = 0;    // after legalization: Arg word k + 1 (low first), Call 1 = result in words
+  Loc loc;        // source statement, for debug line tables
+  Vec<u8> argTy;  // after legalization: Call argument types before the split
   Block* tgt[2] = {nullptr, nullptr};
   Inst* fwd = nullptr;  // replacement of a removed phi
 };
+static_assert(offsetof(Inst, bb) + sizeof(Inst::bb) <= 64, "Inst hot fields exceed 1 cache line");
 // a block's phis come first; ids are below IRFunc::nextId
 
 struct Block {
@@ -359,6 +360,7 @@ struct CallSig {
   static constexpr bool relocatable = true;
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
+  Vec<u8> retTy;  // return piece types before legalization
   u32 argStack = 0;
   u32 pop = 0;
 };
@@ -405,6 +407,10 @@ struct IRFunc {
   Vec<Block*> rpo;
   u64 rpoEpoch = 0;
   u32 rpoBlocks = 0;
+  // cached dominator tree, keyed by cfgEpoch and blocks.n
+  Vec<i32> domOrder, domIdom;
+  u64 domEpoch = 0;
+  u32 domBlocks = 0;
   bool inlineHint = false;
   bool exported = false;  // pub (and main): a global symbol, a root of objects
   bool sret = false;      // the result through memory, the first argument its address
@@ -563,6 +569,7 @@ enum VecCap : u32 {
   VC_SMIN = 1u << 23,    // SMin, SMax of integer lanes
   VC_UMIN = 1u << 24,    // UMin, UMax of integer lanes
   VC_NARROW = 1u << 25,  // VNarrow into these integer lanes from double-width lanes
+  VC_LTU = 1u << 26,     // unsigned less-than lane masks
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
@@ -771,6 +778,7 @@ inline void clearDbg(Inst* u) {
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc);
 // counts changes of operands and uses (the helpers below), for irCleanup
 extern u64 irEpoch;
+u32 markReachable(IRFunc* f);
 void irCleanup(IRFunc* f);
 // unreachable blocks lose their edges out (also cycles of them), so walks
 // over predecessors see only reachable blocks

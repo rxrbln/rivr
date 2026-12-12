@@ -42,8 +42,19 @@ bool Opt::extendedFrom(Inst* x, u32 b, bool sign, u32 depth) {
   }
 }
 
-bool Opt::below(Inst* c, Inst* v, u32 b, bool sign) {
-  return (c->op == Op::LtS || (c->op == Op::LtU && !sign)) && c->args[0] == v && extendedFrom(c->args[1], b, sign, 2);
+bool Opt::below(Inst* c, bool truth, Inst* v, u32 b, bool sign) {
+  if (truth) {
+    bool ok = c->op == Op::LtS ? (!c->imm || sign || (u32)c->imm > b) : (c->op == Op::LtU && !sign);
+    if (ok && c->args[0] == v && extendedFrom(c->args[1], b, sign, 2))
+      return true;
+  }
+  if (!sign && isK(v, 0) && c->args.n == 2 && (truth ? c->op == Op::Ne : c->op == Op::Eq)) {
+    Inst* n = isK(c->args[1], 0) ? c->args[0] : isK(c->args[0], 0) ? c->args[1]
+                                                                   : nullptr;
+    if (n && ((u32)c->imm == b || extendedFrom(n, b, false, 2)))
+      return true;
+  }
+  return false;
 }
 
 // a branch on p < n with n a b-bit value dominates x
@@ -53,7 +64,9 @@ bool Opt::guardedBelow(Inst* x, Inst* p, u32 b, bool sign) {
     if (D->preds.n != 1)
       continue;
     Inst* t = D->preds[0]->term();
-    if (t && t->op == Op::CondBr && t->tgt[0] == D && t->tgt[1] != D && below(t->args[0], p, b, sign))
+    if (t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1] &&
+        ((t->tgt[0] == D && below(t->args[0], true, p, b, sign)) ||
+         (t->tgt[1] == D && below(t->args[0], false, p, b, sign))))
       return true;
   }
   return false;
@@ -69,7 +82,9 @@ bool Opt::edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign) {
     if (!t)
       return false;
     if (t->op == Op::CondBr)
-      return t->tgt[0] == to && t->tgt[1] != to && below(t->args[0], v, b, sign);
+      return t->tgt[0] != t->tgt[1] &&
+             ((t->tgt[0] == to && below(t->args[0], true, v, b, sign)) ||
+              (t->tgt[1] == to && below(t->args[0], false, v, b, sign)));
     if (t->op != Op::Br || p->preds.n != 1)
       return false;
     to = p;
@@ -377,7 +392,7 @@ Opt::EVal Opt::evalInst(Inst* i, const Vec<u8>& in, const Vec<EVal>& env) {
     u64 v;
     if (a.k == EV_ADDR && ((!a.slot && rodata(a.g, a.v, i->size, v)) || known(a, i->size, v))) {
       r.k = EV_CONST;
-      r.v = extConst((i64)v, i->size * 8, i->sign);
+      r.v = canonW(extConst((i64)v, i->size * 8, i->sign), M.wordBits);
       r.data = true;
     }
     return r;
@@ -568,13 +583,51 @@ bool Opt::memoryAt(KnownMem& km) {
 bool Opt::unroll(Block* H) {
   const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
   bool driven = false;
-  Vec<Block*> latches, outside;
+  static Vec<Block*> latches, outside, work, loop, path;
+  static Vec<u8> in;
+  static Vec<EVal> phis;
+  static Vec<u32> starts;
+  latches.clear();
+  outside.clear();
   for (Block* p : H->preds)
     (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
   if (!latches.n || !outside.n)
     return false;
+  auto hasDisq = [](Block* b) {
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op == Op::DbgValue || i->op == Op::Phi)
+        continue;
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VLen || isVecTy(i->ty))
+        return true;
+    }
+    Inst* t = b->term();
+    return !t || t->op == Op::Ret || t->op == Op::JumpTable;
+  };
+  if (hasDisq(H))
+    return false;
   // one entry and one latch, funneled
   if (outside.n > 1 || latches.n > 1) {
+    // skip un-unrollable loops before funnel() bumps cfgEpoch
+    in.resize(f->blocks.n);
+    in.fill(0);
+    in[H->id] = 1;
+    work.clear();
+    for (Block* l : latches)
+      if (!in[l->id]) {
+        in[l->id] = 1;
+        work.push(l);
+      }
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      if (hasDisq(b))
+        return false;
+      for (Block* p : b->preds)
+        if (!in[p->id]) {
+          in[p->id] = 1;
+          work.push(p);
+        }
+    }
     if (outside.n > 1)
       funnel(H, outside);
     if (latches.n > 1)
@@ -589,10 +642,10 @@ bool Opt::unroll(Block* H) {
       return false;
   }
   Block *P = outside[0], *L = latches[0];
-  Vec<u8> in;
   in.resize(f->blocks.n);
+  in.fill(0);
   in[H->id] = 1;
-  Vec<Block*> work;
+  work.clear();
   if (!in[L->id]) {
     in[L->id] = 1;
     work.push(L);
@@ -606,7 +659,7 @@ bool Opt::unroll(Block* H) {
         work.push(p);
       }
   }
-  Vec<Block*> loop;
+  loop.clear();
   for (u32 k = 0; k < in.n; k++)
     if (in[k])
       loop.push(f->blocks[k]);
@@ -620,9 +673,9 @@ bool Opt::unroll(Block* H) {
   for (Block* b : loop)
     for (Inst* i : b->insts)
       env[i->id] = EVal();
-  Vec<EVal> phis;
-  Vec<Block*> path;
-  Vec<u32> starts;
+  phis.clear();
+  path.clear();
+  starts.clear();
   Block *exitFrom = nullptr, *exitTo = nullptr;
   u32 insts = 0, residual = 0;  // residual: copied operations of unknown value
   for (u32 it = 0; it < MAXIT && !exitTo; it++) {
@@ -1667,7 +1720,10 @@ bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, bool ranges) {
   Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
   if (g && g->imm == c->imm &&
       ((g->op == c->op && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
-       (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to)))
+       (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to) ||
+       (c->op == Op::LtU && isK(a, 0) &&
+        ((g->op == Op::Ne && gt->tgt[0] == to) || (g->op == Op::Eq && gt->tgt[1] == to)) &&
+        ((g->args[0] == b && isK(g->args[1], 0)) || (g->args[1] == b && isK(g->args[0], 0))))))
     return true;
   Vec<Fact> fs;
   i64 v;
@@ -3491,7 +3547,10 @@ bool Opt::foldsRebased(Inst* u, Inst* from, i64 k) {
   for (Inst* v = u->args[0]; v != from;) {
     if (v->op != Op::Add && v->op != Op::Shl)
       return false;
-    u32 ai = dependsOn(v->args[0], from) ? 0 : 1;
+    bool d0 = dependsOn(v->args[0], from), d1 = dependsOn(v->args[1], from);
+    if (d0 && d1)
+      return false;
+    u32 ai = d0 ? 0 : 1;
     scaled |= v->op == Op::Shl || !isC(v->args[1 - ai]);
     v = v->args[ai];
   }
