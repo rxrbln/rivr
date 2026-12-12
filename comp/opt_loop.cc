@@ -42,9 +42,19 @@ bool Opt::extendedFrom(Inst* x, u32 b, bool sign, u32 depth) {
   }
 }
 
-bool Opt::below(Inst* c, Inst* v, u32 b, bool sign) {
-  bool ok = c->op == Op::LtS ? (!c->imm || sign || (u32)c->imm > b) : (c->op == Op::LtU && !sign);
-  return ok && c->args[0] == v && extendedFrom(c->args[1], b, sign, 2);
+bool Opt::below(Inst* c, bool truth, Inst* v, u32 b, bool sign) {
+  if (truth) {
+    bool ok = c->op == Op::LtS ? (!c->imm || sign || (u32)c->imm > b) : (c->op == Op::LtU && !sign);
+    if (ok && c->args[0] == v && extendedFrom(c->args[1], b, sign, 2))
+      return true;
+  }
+  if (!sign && isK(v, 0) && c->args.n == 2 && (truth ? c->op == Op::Ne : c->op == Op::Eq)) {
+    Inst* n = isK(c->args[1], 0) ? c->args[0] : isK(c->args[0], 0) ? c->args[1]
+                                                                   : nullptr;
+    if (n && ((u32)c->imm == b || extendedFrom(n, b, false, 2)))
+      return true;
+  }
+  return false;
 }
 
 // a branch on p < n with n a b-bit value dominates x
@@ -54,7 +64,9 @@ bool Opt::guardedBelow(Inst* x, Inst* p, u32 b, bool sign) {
     if (D->preds.n != 1)
       continue;
     Inst* t = D->preds[0]->term();
-    if (t && t->op == Op::CondBr && t->tgt[0] == D && t->tgt[1] != D && below(t->args[0], p, b, sign))
+    if (t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1] &&
+        ((t->tgt[0] == D && below(t->args[0], true, p, b, sign)) ||
+         (t->tgt[1] == D && below(t->args[0], false, p, b, sign))))
       return true;
   }
   return false;
@@ -70,7 +82,9 @@ bool Opt::edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign) {
     if (!t)
       return false;
     if (t->op == Op::CondBr)
-      return t->tgt[0] == to && t->tgt[1] != to && below(t->args[0], v, b, sign);
+      return t->tgt[0] != t->tgt[1] &&
+             ((t->tgt[0] == to && below(t->args[0], true, v, b, sign)) ||
+              (t->tgt[1] == to && below(t->args[0], false, v, b, sign)));
     if (t->op != Op::Br || p->preds.n != 1)
       return false;
     to = p;
@@ -1668,7 +1682,10 @@ bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, bool ranges) {
   Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
   if (g && g->imm == c->imm &&
       ((g->op == c->op && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
-       (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to)))
+       (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to) ||
+       (c->op == Op::LtU && isK(a, 0) &&
+        ((g->op == Op::Ne && gt->tgt[0] == to) || (g->op == Op::Eq && gt->tgt[1] == to)) &&
+        ((g->args[0] == b && isK(g->args[1], 0)) || (g->args[1] == b && isK(g->args[0], 0))))))
     return true;
   Vec<Fact> fs;
   i64 v;

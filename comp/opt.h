@@ -551,7 +551,7 @@ struct Opt {
   };
   Vec<ExtStep> extPath;
   bool extendedFrom(Inst* x, u32 b, bool sign, u32 depth = 4);
-  bool below(Inst* c, Inst* v, u32 b, bool sign);
+  bool below(Inst* c, bool truth, Inst* v, u32 b, bool sign);
   bool guardedBelow(Inst* x, Inst* p, u32 b, bool sign);
   bool edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign);
   bool fitsIncrement(Inst* x, u32 b, bool sign, u32 depth);
@@ -822,7 +822,7 @@ struct Opt {
   }
   static void bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t);
   static bool sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w);
-  Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact);
+  Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes = nullptr);
   void dseBlock(Block* b, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
   static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi);
   bool overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work);

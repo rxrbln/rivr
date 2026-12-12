@@ -2271,7 +2271,17 @@ struct Sel : ISel {
     case ::Op::Add:
       if (folded[a->id] == F_COND || folded[b->id] == F_COND)
         condOp(i, folded[a->id] == F_COND ? b : a, folded[a->id] == F_COND ? a : b);
-      else
+      else if ((a->op == ::Op::Slot && isC(b)) || (b->op == ::Op::Slot && isC(a))) {
+        Inst *s = a->op == ::Op::Slot ? a : b, *c = s == a ? b : a;
+        if (c->imm >= -(1LL << 30) && c->imm <= (1LL << 30)) {
+          MInst m = mI(ADDI, v(i), SP, c->imm);
+          m.flags = MF_FRAME;
+          m.sym = (u32)s->imm;
+          put(m);
+        } else {
+          addSub(i, a, b, false);
+        }
+      } else
         addSub(i, a, b, false);
       break;
     case ::Op::Sub:

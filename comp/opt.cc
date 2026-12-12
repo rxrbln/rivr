@@ -938,6 +938,32 @@ bool Opt::simplifyInst(Inst* i) {
       if ((i->op == Op::Eq || i->op == Op::Ne) && i->ty == IT_W && isK(b, 0) &&
           shiftMaskZero(a, i->imm ? (u32)i->imm : M.wordBits))
         return true;
+      // unsigned zero/one boundary compares
+      if (i->ty == IT_W && (i->op == Op::LtU || i->op == Op::LeU)) {
+        if (i->op == Op::LtU && isK(b, 0)) {
+          toConst(i, 0, IT_W);
+          return true;
+        }
+        if (i->op == Op::LeU && isK(a, 0)) {
+          toConst(i, 1, IT_W);
+          return true;
+        }
+        if ((i->op == Op::LeU && isK(b, 0)) || (i->op == Op::LtU && isK(b, 1))) {
+          i->op = Op::Eq;
+          if (!isK(b, 0))
+            setArg(i, 1, constBefore(i, 0, IT_W));
+          changed = true;
+          return true;
+        }
+        if ((i->op == Op::LtU && isK(a, 0)) || (i->op == Op::LeU && isK(a, 1))) {
+          Inst* z = isK(a, 0) ? a : constBefore(i, 0, IT_W);
+          i->op = Op::Ne;
+          setArg(i, 0, b);
+          setArg(i, 1, z);
+          changed = true;
+          return true;
+        }
+      }
       // compare two addresses of the same stack slot or global within its bounds
       if ((i->op == Op::LtU || i->op == Op::LeU || i->op == Op::Eq || i->op == Op::Ne) && a->ty == IT_W &&
           (!i->imm || (u32)i->imm == M.wordBits)) {
