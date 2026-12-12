@@ -138,7 +138,9 @@ static const char* names[] = {
     "addw.v",
     "uqxtn.v",
     "cnt.8b",
-    "addv.8b",
+    "addv.v",
+    "uaddlv.v",
+    "addp.d",
     "umov",
     "pmull",
     "whilelt",
@@ -315,7 +317,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.unpack = true;
   vec.slp = true;
   for (u32 k = 0; k < 4; k++)
-    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | (k ? (u32)VC_WIDEN : 0u);
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   vec.caps[4] |= VC_HALF;  // fcvtl, fcvtn (ARMv8.0)
   elfAbs32 = 258;          // R_AARCH64_ABS32
@@ -661,6 +663,8 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VUQXTN:
   case VCNT:
   case VADDV:
+  case VUADDLV:
+  case VADDP:
   case VUMOV:
   case VADDL:
   case VADDW:
@@ -1145,7 +1149,11 @@ struct A64Emitter : Emitter {
     case RBIT:
     case CLZ: b32(((m.op == RBIT ? 0xDAC00000u : 0xDAC01000u) & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VCNT: b32(0x0E205800u | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VADDV: b32(0x0E31B800u | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VADDV:
+      b32(0x0E31B800u | (u32)(m.imm >> 2 & 1) << 30 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    case VUADDLV: b32(0x6E303800u | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VADDP: b32(0x5EF1B800u | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMOV: b32((m.aux ? 0x4E003C00u : 0x0E003C00u) | (u32)(m.imm & 31) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VPMULL: b32(0x0EE0E000u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case EXTR: {

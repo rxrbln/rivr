@@ -2032,16 +2032,29 @@ struct Sel : ISel {
       break;
     }
     // SVE: the active lanes reduced into a SIMD register, then moved;
-    // NEON: pairwise faddp for float sum reductions (1x 2d, 2x 4s, 3x 8h)
+    // NEON: pairwise faddp for floats, addv/uaddlv/addp for integer sums
     case ::Op::VRed: {
-      if (!sve && isVecFloat(t)) {
-        u32 cur = reg(a), steps = t == IT_VF64 ? 1 : t == IT_VF32 ? 2
-                                                                  : 3;
-        for (u32 k = 0; k < steps; k++) {
-          u32 d = k + 1 == steps ? v(i) : newV(RC_VEC);
-          put(vm(VFADDP, d, cur, cur, fsz));
-          cur = d;
+      if (!sve) {
+        if (isVecFloat(t)) {
+          u32 cur = reg(a), steps = t == IT_VF64 ? 1 : t == IT_VF32 ? 2
+                                                                    : 3;
+          for (u32 k = 0; k < steps; k++) {
+            u32 d = k + 1 == steps ? v(i) : newV(RC_VEC);
+            put(vm(VFADDP, d, cur, cur, fsz));
+            cur = d;
+          }
+          break;
         }
+        if (i->imm != (i64)::Op::Add)
+          fatal("internal: NEON vector reduction of this operation");
+        u32 t2 = newV(RC_VEC);
+        if (sz == 3)
+          put(vu(VADDP, t2, reg(a), 0));
+        else if (i->aux)
+          put(vu(VUADDLV, t2, reg(a), sz));
+        else
+          put(vu(VADDV, t2, reg(a), sz | 4));
+        put(mI(FMOV_XF, v(i), t2, sz == 3 || (sz == 2 && i->aux) ? 1 : 0));
         break;
       }
       if (isVecFloat(t)) {
