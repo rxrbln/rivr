@@ -1170,9 +1170,11 @@ struct Sel : ISel {
     if (m32)
       for (const ArgLoc& l : g.rets)
         c.aux |= l.fp ? RET_X87 : 0;
+    // i386: the call itself brings esp back (X64Emitter::callEnd), so that
+    // nothing placed after it addresses the frame from a moved esp
+    if (m32)
+      c.imm = g.pop;
     put(c);
-    if (m32 && g.pop)
-      put(m2i(SUBI, RSP, g.pop));
     mf.hasCalls = true;
     if (i->ty != IT_VOID && hasRealUser(i))
       retCopy(v(i), g.rets[0], i->ty);

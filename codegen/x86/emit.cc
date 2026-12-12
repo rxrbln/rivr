@@ -1932,6 +1932,18 @@ struct X64Emitter : Emitter {
     }
   }
 
+  // i386: esp as before the call m, the argument bytes its callee popped
+  // (imm) reserved again
+  void callEnd(const MInst& m) {
+    if (!m.imm)
+      return;
+    b8(fits8(m.imm) ? 0x83 : 0x81);
+    b8(0xEC);  // sub esp, imm
+    if (fits8(m.imm))
+      b8((u32)m.imm);
+    else
+      b32((u32)m.imm);
+  }
   // i386 encodings that differ from x86-64's (absolute addresses, byte
   // registers only in eax-ebx, x87); false for the shared ones
   bool enc32(const MInst& m, u32 r0, u32 r1, u32 mb, u32 mv, u8 st, i64 here) {
@@ -2914,12 +2926,16 @@ struct X64Emitter : Emitter {
       rex(false, 0, r0);
       b8(0xFF);
       modrr(2, r0);
+      if (m32)
+        callEnd(m);
       break;
     case P_CALL:
     case P_TAIL:
       b8(m.op == P_CALL ? 0xE8 : 0xE9);
       reloc(REL_CALL32, RS_FUNC, m.sym, -4);
       b32(0);
+      if (m32 && m.op == P_CALL)
+        callEnd(m);
       break;
     case P_RET: b8(0xC3); break;
     case P_ENTRY: break;
