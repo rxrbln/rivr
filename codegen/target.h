@@ -32,7 +32,7 @@ enum RegClass : u8 { RC_INT,
                      RC_X87,
                      RC_COUNT };
 
-enum MFlag : u8 {
+enum MFlag : u16 {
   MF_FRAME = 1u << 0,  // imm is relative to stack slot 'sym'
   MF_INARG = 1u << 1,  // imm is relative to the incoming stack argument area
   MF_DBG = 1u << 2,    // OP_DBG variable location marker, not an instruction
@@ -41,6 +41,7 @@ enum MFlag : u8 {
   MF_TGT = 1u << 5,    // target specific (i386: an MMX instruction, which clobbers the x87 registers)
   MF_PCREL = 1u << 6,  // global 'sym' plus imm, from the PC base in the base register (i386 position-independent code)
   MF_HERE = 1u << 7,   // the address of this instruction (Op::Pc): its relocations add its offset in the function
+  MF_SIDE = 1u << 8,   // side effect (update store, counted loop branch): kept even when its defs are unused
 };
 
 // Op::Pc before selection: an Op::Func of this function index (codegen
@@ -141,7 +142,7 @@ constexpr u32 MI_OPS = 5;
 struct MInst {
   u16 op = 0;
   u8 nd = 0, nu = 0;
-  u8 flags = 0;
+  u16 flags = 0;
   // indexed memory operand: r[index] << shift adds to the base r[base];
   // index 0 means none, the index is the last use
   u8 base = 0, index = 0, shift = 0;
@@ -643,6 +644,7 @@ bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est = nullptr);
 // scheduling (codegen/sched.cc)
 void shareTempSlots(MFunc& f);
 // variable locations for debug info, after finalize
+void markSpillWrites(MFunc& f, Target& T);
 void debugLocations(MFunc& f, Target& T);
 // loop rotation of the final block order (codegen/emit.cc)
 void placeBlocks(MFunc& f, Target& T);

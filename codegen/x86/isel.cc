@@ -488,11 +488,15 @@ struct Sel : ISel {
     if (ri != OP_COUNT && (cImm(b) || (isC(b) && !m32 && low32(d)))) {
       put(mMV(v(d), ra));
       put(m2i(ri, v(d), cImm(b) ? b->imm : (i32)b->imm));
+      if (rr == ADD || rr == SUB || rr == AND || rr == OR || rr == XOR)
+        flagsSet(d, CNE);
       return;
     }
     u32 rb = reg(b);
     put(mMV(v(d), ra));
     put(m2(rr, v(d), rb));
+    if (rr == ADD || rr == SUB || rr == AND || rr == OR || rr == XOR)
+      flagsSet(d, CNE);
   }
 
   // add and sub setting the carry of the AddC or SubC after them (kept
@@ -555,6 +559,11 @@ struct Sel : ISel {
       std::swap(a, b);
       cc = swapped(cc);
     }
+    // reuse flags of a flag-setting ALU/logic op for == 0 / != 0
+    u8 fcc;
+    if ((c->op == ::Op::Eq || c->op == ::Op::Ne) && cImm(b) && !b->imm && flagsHold(a, fcc) && fcc == CNE &&
+        (m32 || c->imm != 32 || (a->zeroAbove && a->zeroAbove <= 32) || (a->lowBits && a->lowBits <= 32)))
+      return cc;
     // compare with 0 clears OF: SF alone for < 0 / >= 0
     if (cImm(b) && !b->imm) {
       if (cc == CL)
@@ -943,6 +952,8 @@ struct Sel : ISel {
     memAt(m, b, 2);
     put(mMV(v(d), ra));
     put(m);
+    if (op != IMULM)
+      flagsSet(d, CNE);
     return true;
   }
   // the store of u as one instruction on its memory
@@ -1163,7 +1174,7 @@ struct Sel : ISel {
     if (m32 && g.pop)
       put(m2i(SUBI, RSP, g.pop));
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n)
+    if (i->ty != IT_VOID && hasRealUser(i))
       retCopy(v(i), g.rets[0], i->ty);
   }
   // i386: not position independent (calls through the PLT want ebx, which
@@ -1250,7 +1261,7 @@ struct Sel : ISel {
       MInst c = mP(INT80);
       c.aux = av.n - 1;
       put(c);
-      if (i->users.n)
+      if (hasRealUser(i))
         put(mMV(v(i), RAX));
       return;
     }
@@ -1263,7 +1274,7 @@ struct Sel : ISel {
     MInst c = mP(SYSCALL);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mMV(v(i), RAX));
   }
 
@@ -2340,16 +2351,33 @@ struct Sel : ISel {
   // from their low bits and packed with signed saturation (exact then),
   // both halves of AVX2's 256 bits, stored as 2 to 16 bytes
   void truncStore(Inst* i, Inst* a, Inst* b, bool part) {
-    u32 L0 = lane, L = lane, s = lgBytes(i->size), x = reg(b);
+    u32 L0 = lane, L = lane, s = lgBytes(i->size);
     if (evex()) {
-      MInst m = mSt(VPMOVT, 0, x, 0);
+      u8 base = 0x30;
+      Inst* src = b;
+      if (b->op == ::Op::UMin && b->bb == i->bb && realUsers(b) == 1) {
+        u64 lim = (1ull << (8u << s)) - 1;
+        u64 lmask = L == 3 ? ~0ull : (1ull << (8u << L)) - 1;
+        auto isLim = [&](Inst* y) {
+          return y->op == ::Op::VSplat && isC(y->args[0]) && ((u64)y->args[0]->imm & lmask) == lim;
+        };
+        if (isLim(b->args[1])) {
+          src = b->args[0];
+          base = 0x10;
+        } else if (isLim(b->args[0])) {
+          src = b->args[1];
+          base = 0x10;
+        }
+      }
+      MInst m = mSt(VPMOVT, 0, reg(src), 0);
       m.aux = X_EVEX | (part ? (u32)X_MASK : 0u);
-      m.msize = (u8)(0x30 + (s == 0 ? L - 1 : s == 1 ? L + 1
+      m.msize = (u8)(base + (s == 0 ? L - 1 : s == 1 ? L + 1
                                                      : 5));
       addrMode(a, m, 0, 16);
       put(m);
       return;
     }
+    u32 x = reg(b);
     u32 lo = x, hi = 0;
     if (avx()) {
       hi = newV(RC_VEC);
@@ -2673,8 +2701,96 @@ struct Sel : ISel {
         vbin(POR, v(i), d, reg(i->args[2]));
       break;
     }
+    case ::Op::VDotB: {
+      bool st4 = i->imm == 4;
+      u32 rc = reg(i->args[st4 ? 2 : 1]);
+      auto dot = [&](u32 d, u32 rv) { vbin(PMADDUBSW, d, i->aux ? rc : rv, i->aux ? rv : rc); };
+      if (!st4) {
+        dot(v(i), reg(a));
+        break;
+      }
+      u32 p0 = newV(RC_VEC), p1 = newV(RC_VEC);
+      dot(p0, reg(a));
+      dot(p1, reg(b));
+      if (evex()) {
+        u32 ones = newV(RC_VEC), s0 = newV(RC_VEC), s1 = newV(RC_VEC), n0 = newV(RC_VEC), n1 = newV(RC_VEC);
+        vshift(PSRLW, ones, vconst(VONES), 15);
+        vbin(PMADDWD, s0, p0, ones);
+        vbin(PMADDWD, s1, p1, ones);
+        put(vm(mRR(VPMOVDW, n0, s0)));
+        put(vm(mRR(VPMOVDW, n1, s1)));
+        MInst sh = mRR(VSHUFI32X4, v(i), n0);
+        sh.nu = 2;
+        sh.r[2] = n1;
+        sh.imm = 0x44;
+        sh.aux = X_EVEX;
+        put(sh);
+      } else if (avx()) {
+        u32 h = newV(RC_VEC);
+        vbin(PHADDW, h, p0, p1);
+        MInst p = mRRi(VPERMQ, v(i), h, 0xD8);
+        p.aux = X_VEX;
+        put(p);
+      } else {
+        vbin(PHADDW, v(i), p0, p1);
+      }
+      break;
+    }
+    case ::Op::VUnpack: {
+      u32 s = lgBytes(i->size), part = (u32)i->imm, np = 1u << (lane - s), src = reg(a);
+      if (np == 2 && part) {
+        u32 hi = newV(RC_VEC);
+        MInst e = mRR(VEXTRACTI64X4, hi, src);
+        e.aux = X_EVEX;
+        e.imm = 1;
+        put(e);
+        src = hi;
+      } else if (np == 4 && part) {
+        u32 hi = newV(RC_VEC);
+        MInst e = mRR(VEXTRACTI128, hi, src);
+        e.aux = X_EVEX;
+        e.imm = part;
+        put(e);
+        src = hi;
+      } else if (np == 8) {
+        if (part >> 1) {
+          u32 hi = newV(RC_VEC);
+          MInst e = mRR(VEXTRACTI128, hi, src);
+          e.aux = X_EVEX;
+          e.imm = part >> 1;
+          put(e);
+          src = hi;
+        }
+        if (part & 1) {
+          u32 sh = newV(RC_VEC);
+          MInst p = mRRi(PSHUFD, sh, src, 0xEE);
+          p.aux = X_EVEX | X_V128;
+          put(p);
+          src = sh;
+        }
+      }
+      MInst m = vm(mRR(PMOVXR, v(i), src));
+      m.msize = (u8)((i->sign ? 0x20 : 0x30) + (s == 0 ? lane - 1 : s == 1 ? lane + 1
+                                                                           : 5));
+      put(m);
+      break;
+    }
     case ::Op::VNarrow: {
       u32 ra = reg(a), rb = reg(b);
+      if (evex()) {
+        u16 op = lane == 0 ? VPMOVWB : lane == 1 ? VPMOVDW
+                                                 : VPMOVQD;
+        u32 n0 = newV(RC_VEC), n1 = newV(RC_VEC);
+        put(vm(mRR(op, n0, ra)));
+        put(vm(mRR(op, n1, rb)));
+        MInst sh = mRR(VSHUFI32X4, v(i), n0);
+        sh.nu = 2;
+        sh.r[2] = n1;
+        sh.imm = 0x44;
+        sh.aux = X_EVEX;
+        put(sh);
+        break;
+      }
       if (lane == 2) {
         vcopy(v(i), ra);
         MInst m = m2(SHUFPS, v(i), rb);
@@ -3529,6 +3645,15 @@ struct Sel : ISel {
     case ::Op::Clz: {
       u32 n = (u32)i->imm, x = reg(a);
       if (!(T->ext & EXT_LZCNT)) {
+        if (i->sign && n >= 32) {
+          MInst b = mRR(BSR, v(i), x);
+          b.aux = n <= 32;
+          put(b);
+          MInst r = m2i(XORI, v(i), n - 1);
+          r.aux = 1;
+          put(r);
+          break;
+        }
         clzBsr(v(i), x, n);
         break;
       }
@@ -3559,6 +3684,8 @@ struct Sel : ISel {
           o.aux = 1;
           put(o);
           b.r[1] = t;
+          put(b);
+        } else if (i->sign) {
           put(b);
         } else {
           u32 k = newV();
@@ -3706,6 +3833,8 @@ struct Sel : ISel {
       m.r[0] = v(i);
       m.r[1] = v(i);
       put(m);
+      if (i->op == ::Op::Neg)
+        flagsSet(i, CNE);
       break;
     }
     // d = y, then cmov d = x where the condition holds (the flags of its

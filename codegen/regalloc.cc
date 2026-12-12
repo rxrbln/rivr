@@ -59,17 +59,20 @@ struct Ranges {
     }
     return lo < r.n && r[lo].s <= p;
   }
-  // the end of the last range before p, 0 if none
-  u32 endBefore(u32 p) const {
-    u32 lo = 0, hi = r.n;
-    while (lo < hi) {
-      u32 mid = (lo + hi) / 2;
-      if (r[mid].e < p)
-        lo = mid + 1;
-      else
-        hi = mid;
-    }
-    return lo ? r[lo - 1].e : 0;
+  bool coversFrom(u32 p, u32& cur) const {
+    u32 rn = r.n;
+    const Range* rp = r.p;
+    while (cur < rn && rp[cur].e < p)
+      cur++;
+    return cur < rn && rp[cur].s <= p;
+  }
+  // the end of the last range before p, 0 if none, advancing cur monotonically
+  u32 endBeforeFrom(u32 p, u32& cur) const {
+    u32 rn = r.n;
+    const Range* rp = r.p;
+    while (cur < rn && rp[cur].e < p)
+      cur++;
+    return cur ? rp[cur - 1].e : 0;
   }
   // first position both cover, NONE if disjoint
   u32 intersect(const Ranges& o) const {
@@ -142,24 +145,40 @@ namespace {
 // removes instructions whose defs are all vregs no other instruction reads,
 // like address arithmetic that selection folded into its loads; stores,
 // calls, branches, volatile accesses and anything defining physical registers stay
-void deadDefs(MFunc& f, Target& T) {
-  u32 nv = f.nvregs - VREG0;
+bool deadDefs(MFunc& f, Target& T, Vec<u64>& gen, Vec<u64>& kill) {
+  u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
   Vec<u32> uses;
   uses.resize(nv);
   uses.fill(0);
+  gen.resize(nb * W);
+  gen.fill(0);
+  kill.resize(nb * W);
+  kill.fill(0);
   Vec<u32> us, ds;
   bool clob;
-  for (MBlock& mb : f.blocks)
-    for (MInst& m : mb.insts) {
+  for (u32 b = 0; b < nb; b++) {
+    u64 *g = gen.p + b * W, *k = kill.p + b * W;
+    for (MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
       us.clear();
       ds.clear();
       instOperands(T, f, m, us, ds, clob);
       for (u32 u : us)
-        if (isVreg(u))
-          uses[u - VREG0]++;
+        if (isVreg(u)) {
+          u32 x = u - VREG0;
+          uses[x]++;
+          if (!(k[x >> 6] >> (x & 63) & 1))
+            g[x >> 6] |= 1ull << (x & 63);
+        }
+      for (u32 d : ds)
+        if (isVreg(d)) {
+          u32 x = d - VREG0;
+          k[x >> 6] |= 1ull << (x & 63);
+        }
     }
+  }
+  bool killed = false;
   for (bool again = true; again;) {
     again = false;
     for (u32 b = f.blocks.n; b-- > 0;) {
@@ -168,7 +187,7 @@ void deadDefs(MFunc& f, Target& T) {
       for (u32 j = 0; j < is.n; j++) {
         MInst& m = is[j];
         bool dead = false;
-        if (!(m.flags & (MF_DBG | MF_VOL)) && m.nd) {
+        if (!(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && m.nd && T.symKind(m.op) != SYM_BLOCK) {
           us.clear();
           ds.clear();
           instOperands(T, f, m, us, ds, clob);
@@ -188,7 +207,7 @@ void deadDefs(MFunc& f, Target& T) {
             for (u32 u : us)
               if (isVreg(u))
                 uses[u - VREG0]--;
-            again = true;
+            again = killed = true;
           }
         }
         if (!dead)
@@ -197,6 +216,7 @@ void deadDefs(MFunc& f, Target& T) {
       is.resize(k);
     }
   }
+  return killed;
 }
 
 // state of the iterated spill everywhere rewriting
@@ -502,7 +522,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
 }
 
 // one linear scan; false after rewriting spilled vregs, to run again
-bool allocate(MFunc& f, Target& T, Split& sp) {
+bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, const Vec<u64>* kill = nullptr) {
   const RegInfo& ri = T.ri;
   auto shares = [&](u32 a, u32 b) {
     for (u32 r : ri.alias[a])
@@ -526,7 +546,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
 
   // without vregs W is 0, the sets empty (pointers, no element references)
   Vec<u64> lin, lout;
-  vregLiveness(f, T, lin, &lout);
+  if (gen && kill)
+    solveLiveness(f, W, *gen, *kill, lin, &lout);
+  else
+    vregLiveness(f, T, lin, &lout);
   Vec<u32> uses, defs;
   bool clob;
 
@@ -603,12 +626,21 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     double freq;
   };
   Vec<CallSite> callSites;
-  Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
+  static Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
+  static RegSet prevAlloc;
   RegSet allocSet = ri.allocatable;
   for (u32 c = 0; c < RC_COUNT; c++)
     for (u32 k = 0; k < countof(ri.scratch[c]); k++)
       if (ri.scratchFree[c] >> k & 1 && ri.scratch[c][0] != ri.scratch[c][1])
         allocSet.set(ri.scratch[c][k]);
+  for (u32 w = 0; w < countof(allocSet.w); w++)
+    for (u64 m = allocSet.w[w] | prevAlloc.w[w]; m; m &= m - 1) {
+      u32 r = w * 64 + (u32)__builtin_ctzll(m);
+      fixed[r].r.clear();
+      fixedNoCall[r].r.clear();
+    }
+  prevAlloc = allocSet;
+  calls.r.clear();
   RegSet allocCallerSaved;
   for (u32 w = 0; w < countof(allocSet.w); w++)
     allocCallerSaved.w[w] = allocSet.w[w] & ri.callerSaved.w[w];
@@ -878,7 +910,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
     spill[x] = (i32)f.slots.n - 1;
   };
-  Vec<u32> active, inactive, inactHit;
+  Vec<u32> active, inactive, inactHit, liveCur;
+  liveCur.resize(nv);
   u32 freeUntil[NPHYS], lastUse[NPHYS], fixedCur[NPHYS], fixedNoCallCur[NPHYS], callsCur;
   double cost[NPHYS];
   for (bool again = true; again;) {
@@ -890,6 +923,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     assign.fill(-1);
     spill.fill(-1);
     callSplit.fill(0);
+    liveCur.fill(0);
     for (u32 x = 0; x < nv; x++)
       effWeight[x] = weight[x];
     f.slots.resize(slots0);
@@ -903,7 +937,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     callsCur = 0;
     // the last use of y's register before pos
     auto leave = [&](u32 y, u32 pos) {
-      u32 e = live[y].endBefore(pos);
+      u32 e = live[y].endBeforeFrom(pos, liveCur[y]);
       if (assign[y] >= 0 && e > lastUse[assign[y]])
         lastUse[assign[y]] = e;
     };
@@ -916,7 +950,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           leave(y, pos);
           active[k] = active.back();
           active.pop();
-        } else if (!live[y].covers(pos)) {
+        } else if (!live[y].coversFrom(pos, liveCur[y])) {
           leave(y, pos);
           inactive.push(y);
           active[k] = active.back();
@@ -930,7 +964,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           leave(y, pos);
           inactive[k] = inactive.back();
           inactive.pop();
-        } else if (live[y].covers(pos)) {
+        } else if (live[y].coversFrom(pos, liveCur[y])) {
           active.push(y);
           inactive[k] = inactive.back();
           inactive.pop();
@@ -975,7 +1009,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           continue;
         if (!ri.alias[assign[y]].n && freeUntil[assign[y]] <= end)
           continue;
-        u32 p = ix.intersect(live[y]);
+        u32 p = ix.intersectFrom(live[y], liveCur[y]);
         if (p != NONE)
           blocks(y, p);
       }
@@ -1019,85 +1053,87 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           }
         }
       }
-      // an unrestricted vreg overlapping restricted ones leaves them their
-      // subset where another register is free; also leave registers held by
-      // inactive copy-hinted intervals so their partners can coalesce into them
       bool avoid = false;
-      if (!(x < f.vsub.n && f.vsub[x]))
-        for (u32 k = 0; k < restricted.n && !avoid; k++)
-          avoid = ix.intersect(live[restricted[k]]) != NONE;
-      RegSet inact;
-      bool hasInact = false;
-      for (u32 y : inactive)
-        if (f.vclass[y] == c && hintAt[y] < hintAt[y + 1]) {
-          inact.set((u32)assign[y]);
-          hasInact = true;
-        }
-      // classes of Target::spreadRegs: the least recently used of those that
-      // need no save (no callee saved or scratch register not in use yet), so
-      // scheduling and in-order units meet fewer anti and output dependences; copy
-      // related vregs keep the first fit, which their partners may share,
-      // unless float or vector ones all in one block and x first (two-address
-      // copies); not the x87 stack, whose stackifier reorders by fxch instead
-      bool spread = (T.spreadRegs >> c & 1) && c != RC_X87 && (hintAt[x] == hintAt[x + 1] || (c != RC_INT && local(ix)));
-      for (u32 h = hintAt[x]; h < hintAt[x + 1] && spread; h++)
-        spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
-                 blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
-      bool inLoop = spread && depth[blockOf(pos)] > 0;
-      for (u32 pass = avoid || hasInact ? 0 : 1; pass < 2 && pick < 0; pass++) {
-        i32 lru = -1, lruSave = -1;
-        u32 at = 0, atSave = 0;
-        bool lruPref = false;
-        for (u32 r : ord(c)) {
-          if (freeUntil[r] > end && allowed(x, r) && (pass || ((!avoid || !inSub(r)) && !inact.has(r)))) {
-            if (!spread) {
-              pick = (i32)r;
-              break;
-            }
-            if (pick < 0)
-              pick = (i32)r;
-            u32 fe = fixedCur[r] ? fixed[r].r[fixedCur[r] - 1].e : 0;
-            u32 u = fe > lastUse[r] ? fe : lastUse[r];
-            // last read by the defining instruction itself: no anti dependence
-            // (after the registers never used)
-            if (u + 1 == pos)
-              u = 1;
-            bool isScr = false;
-            for (u32 k = 0; k < countof(ri.scratch[c]); k++)
-              isScr |= r == ri.scratch[c][k];
-            bool save = ri.calleeSaved.has(r) || (f.window.has(r) && !windowUsed) || isScr;
-            // RegInfo::spread first, then the least recently used
-            bool p = ri.spread.has(r);
-            if ((used.has(r) || !save) && (lru < 0 || p > lruPref || (p == lruPref && u < at))) {
-              lru = (i32)r;
-              at = u;
-              lruPref = p;
-            } else if (inLoop && !isScr && ri.calleeSaved.has(r) && !f.window.has(r) && (lruSave < 0 || u < atSave)) {
-              lruSave = (i32)r;
-              atSave = u;
+      if (pick < 0) {
+        // an unrestricted vreg overlapping restricted ones leaves them their
+        // subset where another register is free; also leave registers held by
+        // inactive copy-hinted intervals so their partners can coalesce into them
+        if (!(x < f.vsub.n && f.vsub[x]))
+          for (u32 k = 0; k < restricted.n && !avoid; k++)
+            avoid = ix.intersectFrom(live[restricted[k]], liveCur[restricted[k]]) != NONE;
+        RegSet inact;
+        bool hasInact = false;
+        for (u32 y : inactive)
+          if (f.vclass[y] == c && hintAt[y] < hintAt[y + 1]) {
+            inact.set((u32)assign[y]);
+            hasInact = true;
+          }
+        // classes of Target::spreadRegs: the least recently used of those that
+        // need no save (no callee saved or scratch register not in use yet), so
+        // scheduling and in-order units meet fewer anti and output dependences; copy
+        // related vregs keep the first fit, which their partners may share,
+        // unless float or vector ones all in one block and x first (two-address
+        // copies); not the x87 stack, whose stackifier reorders by fxch instead
+        bool spread = (T.spreadRegs >> c & 1) && c != RC_X87 && (hintAt[x] == hintAt[x + 1] || (c != RC_INT && local(ix)));
+        for (u32 h = hintAt[x]; h < hintAt[x + 1] && spread; h++)
+          spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
+                   blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
+        bool inLoop = spread && depth[blockOf(pos)] > 0;
+        for (u32 pass = avoid || hasInact ? 0 : 1; pass < 2 && pick < 0; pass++) {
+          i32 lru = -1, lruSave = -1;
+          u32 at = 0, atSave = 0;
+          bool lruPref = false;
+          for (u32 r : ord(c)) {
+            if (freeUntil[r] > end && allowed(x, r) && (pass || ((!avoid || !inSub(r)) && !inact.has(r)))) {
+              if (!spread) {
+                pick = (i32)r;
+                break;
+              }
+              if (pick < 0)
+                pick = (i32)r;
+              u32 fe = fixedCur[r] ? fixed[r].r[fixedCur[r] - 1].e : 0;
+              u32 u = fe > lastUse[r] ? fe : lastUse[r];
+              // last read by the defining instruction itself: no anti dependence
+              // (after the registers never used)
+              if (u + 1 == pos)
+                u = 1;
+              bool isScr = false;
+              for (u32 k = 0; k < countof(ri.scratch[c]); k++)
+                isScr |= r == ri.scratch[c][k];
+              bool save = ri.calleeSaved.has(r) || (f.window.has(r) && !windowUsed) || isScr;
+              // RegInfo::spread first, then the least recently used
+              bool p = ri.spread.has(r);
+              if ((used.has(r) || !save) && (lru < 0 || p > lruPref || (p == lruPref && u < at))) {
+                lru = (i32)r;
+                at = u;
+                lruPref = p;
+              } else if (inLoop && !isScr && ri.calleeSaved.has(r) && !f.window.has(r) && (lruSave < 0 || u < atSave)) {
+                lruSave = (i32)r;
+                atSave = u;
+              }
             }
           }
-        }
-        // in a loop, break immediate anti dependences (last use within 3 insts)
-        // before reusing the same register: try inactive registers in pass 1,
-        // or open an unused callee-saved register once for the whole loop
-        if (inLoop && lru >= 0 && at > 1 && at + 6 >= pos) {
-          if (!pass && !avoid) {
-            pick = -1;
-            continue;
+          // in a loop, break immediate anti dependences (last use within 3 insts)
+          // before reusing the same register: try inactive registers in pass 1,
+          // or open an unused callee-saved register once for the whole loop
+          if (inLoop && lru >= 0 && at > 1 && at + 6 >= pos) {
+            if (!pass && !avoid) {
+              pick = -1;
+              continue;
+            }
+            if (lruSave >= 0 && atSave < at)
+              lru = lruSave;
           }
-          if (lruSave >= 0 && atSave < at)
-            lru = lruSave;
+          if (lru >= 0)
+            pick = lru;
         }
-        if (lru >= 0)
-          pick = lru;
       }
       if (pick < 0) {
         inactHit.clear();
         for (u32 y : inactive) {
           if (f.vclass[y] != c && !ri.alias[assign[y]].n && !inOrd[c].has(assign[y]))
             continue;
-          if (ix.intersect(live[y]) != NONE)
+          if (ix.intersectFrom(live[y], liveCur[y]) != NONE)
             inactHit.push(y);
         }
         // evict the cheapest register's intervals, or spill x
@@ -1246,7 +1282,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
                   }
                   for (u32 k = 0; k < inactive.n;) {
                     u32 y = inactive[k];
-                    if (assign[y] == csBest && ix.intersect(live[y]) != NONE) {
+                    if (assign[y] == csBest && ix.intersectFrom(live[y], liveCur[y]) != NONE) {
                       assign[y] = -1;
                       callSplit[y] = 0;
                       spillTo(y);
@@ -1286,7 +1322,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           }
           for (u32 k = 0; k < inactive.n;) {
             u32 y = inactive[k];
-            if (assign[y] == best && ix.intersect(live[y]) != NONE) {
+            if (assign[y] == best && ix.intersectFrom(live[y], liveCur[y]) != NONE) {
               assign[y] = -1;
               callSplit[y] = 0;
               spillTo(y);
@@ -2255,15 +2291,115 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
 // that another register holds becomes a copy where the target has one; a
 // store of a register holding the slot's value goes, a spill store the block
 // overwrites before any reload too, and a reload whose register the block
-// writes before reading it
+// writes before reading it; redundant register-to-register copies go too
 static void redundantReloads(MFunc& f, Target& T, u32 first) {
+  bool hasSpills = f.slots.n > first;
   Holds h(f, T);
+  Vec<MInst> out;
+  Vec<u8> over;
+  if (hasSpills)
+    over.resize(f.slots.n);
+  i16 copy[NPHYS];
+  u16 copyOp[NPHYS], active[NPHYS];
+  u8 copyAux[NPHYS];
+  i64 copyImm[NPHYS];
+  for (u32 i = 0; i < NPHYS; i++)
+    copy[i] = -1;
+  u32 activeN = 0;
+  auto resetCopy = [&]() {
+    for (u32 i = 0; i < activeN; i++)
+      copy[active[i]] = -1;
+    activeN = 0;
+  };
+  auto setCopy = [&](u32 cd, u32 cs, const MInst& m) {
+    if (copy[cd] < 0)
+      active[activeN++] = (u16)cd;
+    copy[cd] = (i16)cs;
+    copyOp[cd] = m.op;
+    copyAux[cd] = m.aux;
+    copyImm[cd] = m.imm;
+  };
+  auto killOne = [&](u32 r) {
+    if (!activeN)
+      return;
+    u32 k = 0;
+    for (u32 i = 0; i < activeN; i++) {
+      u16 a = active[i];
+      if (a == r || copy[a] == (i16)r)
+        copy[a] = -1;
+      else
+        active[k++] = a;
+    }
+    activeN = k;
+  };
+  auto killCopy = [&](u32 r) {
+    if (!activeN)
+      return;
+    killOne(r);
+    if (!activeN)
+      return;
+    for (u32 a : T.ri.alias[r])
+      killOne(a);
+  };
+  auto aliases = [&](u32 a, u32 b) {
+    if (a == b)
+      return true;
+    for (u32 x : T.ri.alias[a])
+      if (x == b)
+        return true;
+    return false;
+  };
+  Vec<u32>&uses = h.uses, &defs = h.defs;
   for (MBlock& mb : f.blocks) {
+    resetCopy();
+    if (!hasSpills) {
+      bool dropped = false;
+      u32 w = 0, ni = mb.insts.n;
+      for (u32 idx = 0; idx < ni; idx++) {
+        const MInst& m = mb.insts[idx];
+        u32 cd, cs;
+        if (!(m.flags & MF_DBG) && !m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
+            T.ri.cls[cd] == T.ri.cls[cs]) {
+          bool same = (copy[cd] == (i16)cs && copyOp[cd] == m.op && copyAux[cd] == m.aux && copyImm[cd] == m.imm) ||
+                      (copy[cs] == (i16)cd && copyOp[cs] == m.op && copyAux[cs] == m.aux && copyImm[cs] == m.imm);
+          if (same) {
+            dropped = true;
+            continue;
+          }
+          killCopy(cd);
+          if (!aliases(cd, cs))
+            setCopy(cd, cs, m);
+          if (dropped)
+            mb.insts[w] = m;
+          w++;
+          continue;
+        }
+        if (!(m.flags & MF_DBG) && activeN) {
+          bool clobber = false;
+          uses.clear();
+          defs.clear();
+          instOperands(T, f, m, uses, defs, clobber);
+          if (clobber)
+            resetCopy();
+          else
+            for (u32 d : defs)
+              if (d < NPHYS)
+                killCopy(d);
+        }
+        if (dropped)
+          mb.insts[w] = m;
+        w++;
+      }
+      if (dropped)
+        mb.insts.n = w;
+      continue;
+    }
     h.reset();
-    Vec<MInst> out;
+    out.clear();
     out.reserve(mb.insts.n);
     for (const MInst& m : mb.insts) {
-      i32 s = slotOf(f, m, first), r = s >= 0 ? spillStoreReg(T, m) : -1;
+      i32 s = slotOf(f, m, first);
+      i32 r = s >= 0 ? spillStoreReg(T, m) : -1;
       if (s >= 0 && isSpillLoad(T, m)) {
         if (h.slot[m.r[0]] == s)
           continue;
@@ -2274,6 +2410,11 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
             break;
         h.forget(m.r[0]);
         h.slot[m.r[0]] = s;
+        killCopy(m.r[0]);
+        u32 cd, cs;
+        if (!c.pred && T.isCopy(c, cd, cs) && cd < NPHYS && cs < NPHYS &&
+            T.ri.cls[cd] == T.ri.cls[cs] && !aliases(cd, cs))
+          setCopy(cd, cs, c);
         out.push(c);
         continue;
       }
@@ -2285,13 +2426,48 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
         out.push(m);
         continue;
       }
-      h.after(m, s);
+      u32 cd, cs;
+      if (!(m.flags & MF_DBG) && !m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
+          T.ri.cls[cd] == T.ri.cls[cs]) {
+        bool same = (copy[cd] == (i16)cs && copyOp[cd] == m.op && copyAux[cd] == m.aux && copyImm[cd] == m.imm) ||
+                    (copy[cs] == (i16)cd && copyOp[cs] == m.op && copyAux[cs] == m.aux && copyImm[cs] == m.imm);
+        if (same)
+          continue;
+        h.after(m, s);
+        killCopy(cd);
+        if (!aliases(cd, cs))
+          setCopy(cd, cs, m);
+        out.push(m);
+        continue;
+      }
+      if (!(m.flags & MF_DBG)) {
+        if (s >= 0) {
+          SchedInfo si;
+          T.schedInfo(m, si);
+          if (!si.load || si.store)
+            h.written(s);
+        }
+        bool clobber = false;
+        uses.clear();
+        defs.clear();
+        instOperands(T, f, m, uses, defs, clobber);
+        if (clobber) {
+          h.reset();
+          if (activeN)
+            resetCopy();
+        } else {
+          for (u32 d : defs)
+            if (d < NPHYS) {
+              h.forget(d);
+              if (activeN)
+                killCopy(d);
+            }
+        }
+      }
       out.push(m);
     }
-    Vec<u8> over;
-    over.resize(f.slots.n);
+    over.fill(0);
     RegSet dead;
-    Vec<u32>&uses = h.uses, &defs = h.defs;
     u32 keep = out.n;
     for (u32 k = out.n; k-- > 0;) {
       const MInst& m = out[k];
@@ -2332,7 +2508,8 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
 }
 
 void regalloc(MFunc& f, Target& T) {
-  deadDefs(f, T);
+  Vec<u64> gen, kill;
+  bool haveGK = !deadDefs(f, T, gen, kill);
   Split sp;
   sp.home.resize(f.nvregs - VREG0);
   sp.home.fill(-1);
@@ -2340,8 +2517,8 @@ void regalloc(MFunc& f, Target& T) {
   sp.temp.fill(0);
   // slots from here on are spill slots
   u32 first = f.slots.n;
-  while (!allocate(f, T, sp))
-    ;
+  while (!allocate(f, T, sp, haveGK ? &gen : nullptr, haveGK ? &kill : nullptr))
+    haveGK = false;
   coalesceSlots(f, T, first);
   redundantReloads(f, T, first);
 }

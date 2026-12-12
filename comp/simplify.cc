@@ -186,7 +186,7 @@ bool numberable(Inst* i) {
     return true;
   if (!i->args.n)
     return false;
-  return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::FConv) || o == Op::Ext64 ||
+  return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::Bitcast) || o == Op::Ext64 ||
          o == Op::Trunc64 || o == Op::MulHU;
 }
 

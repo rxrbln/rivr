@@ -35,7 +35,7 @@ pub fn *u8 getenv(**u8 envp, *u8 key) {
         return null;
     isize klen = strlen(key) as isize;
     for (isize i = 0; envp[i] != null; i += 1)
-        if (mem_eq(envp[i], key, klen) && envp[i][klen] == '=')
+        if (strlen(envp[i]) as isize > klen && mem_eq(envp[i], key, klen) && envp[i][klen] == '=')
             return &envp[i][klen + 1];
     null
 }

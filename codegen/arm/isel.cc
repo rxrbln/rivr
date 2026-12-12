@@ -491,7 +491,7 @@ struct Sel : ISel {
     struct QOpen {
       Inst *base, *inst;
       i64 off;
-      bool st;
+      bool st, noAlias;
     };
     for (Block* b : f.blocks) {
       Vec<QOpen> qopen;
@@ -507,9 +507,10 @@ struct Sel : ISel {
           for (u32 k = qopen.n; k-- > 0;) {
             QOpen& o = qopen[k];
             i64 lo = o.st ? o.off : o.off + 16;
-            bool disj = (o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
-                        (base->op == ::Op::Slot || base->op == ::Op::Global) &&
-                        (o.base->op != base->op || o.base->imm != base->imm);
+            bool disj = (o.noAlias && i->ptr) ||
+                        ((o.base->op == ::Op::Slot || o.base->op == ::Op::Global) &&
+                         (base->op == ::Op::Slot || base->op == ::Op::Global) &&
+                         (o.base->op != base->op || o.base->imm != base->imm));
             if ((o.st != isSt && (o.base == base ? (off < lo + 16 && off + 16 > lo) : !disj)) ||
                 (o.st && isSt && o.base != base && !disj))
               qopen[k] = qopen[--qopen.n];
@@ -536,7 +537,7 @@ struct Sel : ISel {
               }
             }
             if (!matched && !(off & 15) && off >= -1024 && off <= 1008)
-              qopen.push(QOpen{base, i, off, isSt});
+              qopen.push(QOpen{base, i, off, isSt, i->ptr});
           }
         } else if (i->op == ::Op::VLoad || i->op == ::Op::VStore || i->op == ::Op::Load || i->op == ::Op::Store ||
                    i->op == ::Op::Call || i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
@@ -1216,7 +1217,7 @@ struct Sel : ISel {
       c.sym = (u32)i->imm;
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n)
+    if (i->ty != IT_VOID && hasRealUser(i))
       put(mov(v(i), argReg(g.rets[0])));
   }
 
@@ -1254,7 +1255,7 @@ struct Sel : ISel {
     MInst c = mP(SVC);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mMV(v(i), X0));
   }
 
@@ -2032,16 +2033,29 @@ struct Sel : ISel {
       break;
     }
     // SVE: the active lanes reduced into a SIMD register, then moved;
-    // NEON: pairwise faddp for float sum reductions (1x 2d, 2x 4s, 3x 8h)
+    // NEON: pairwise faddp for floats, addv/uaddlv/addp for integer sums
     case ::Op::VRed: {
-      if (!sve && isVecFloat(t)) {
-        u32 cur = reg(a), steps = t == IT_VF64 ? 1 : t == IT_VF32 ? 2
-                                                                  : 3;
-        for (u32 k = 0; k < steps; k++) {
-          u32 d = k + 1 == steps ? v(i) : newV(RC_VEC);
-          put(vm(VFADDP, d, cur, cur, fsz));
-          cur = d;
+      if (!sve) {
+        if (isVecFloat(t)) {
+          u32 cur = reg(a), steps = t == IT_VF64 ? 1 : t == IT_VF32 ? 2
+                                                                    : 3;
+          for (u32 k = 0; k < steps; k++) {
+            u32 d = k + 1 == steps ? v(i) : newV(RC_VEC);
+            put(vm(VFADDP, d, cur, cur, fsz));
+            cur = d;
+          }
+          break;
         }
+        if (i->imm != (i64)::Op::Add)
+          fatal("internal: NEON vector reduction of this operation");
+        u32 t2 = newV(RC_VEC);
+        if (sz == 3)
+          put(vu(VADDP, t2, reg(a), 0));
+        else if (i->aux)
+          put(vu(VUADDLV, t2, reg(a), sz));
+        else
+          put(vu(VADDV, t2, reg(a), sz | 4));
+        put(mI(FMOV_XF, v(i), t2, sz == 3 || (sz == 2 && i->aux) ? 1 : 0));
         break;
       }
       if (isVecFloat(t)) {
@@ -2320,6 +2334,33 @@ struct Sel : ISel {
           u32 rn = reg(o), rm = reg(n->args[0]);
           put(mR(op == AND ? BIC : ORN, v(i), rn, rm));
           break;
+        }
+        // x & ((1 << n) - 1) -> x & ~(-1 << n)
+        if (op == AND) {
+          Inst *mx = nullptr, *mn = nullptr;
+          for (u32 k = 0; k < 2; k++) {
+            Inst *m = i->args[k], *o = i->args[1 - k];
+            if (m->ty != IT_W || realUsers(m) != 1 || (m->id < folded.n && folded[m->id]))
+              continue;
+            bool sub1 = (m->op == ::Op::Add && isC(m->args[1]) && m->args[1]->imm == -1) ||
+                        (m->op == ::Op::Sub && isC(m->args[1]) && m->args[1]->imm == 1);
+            if (!sub1)
+              continue;
+            Inst* sh = m->args[0];
+            if (sh->op == ::Op::Shl && sh->ty == IT_W && realUsers(sh) == 1 && !(sh->id < folded.n && folded[sh->id]) &&
+                isC(sh->args[0]) && sh->args[0]->imm == 1 && !isC(sh->args[1])) {
+              mx = o;
+              mn = sh->args[1];
+              break;
+            }
+          }
+          if (mx) {
+            u32 rx = reg(mx), rn = reg(shiftCount(mn)), m1 = newV(), sh = newV();
+            li(cb->insts, m1, -1);
+            put(mR(LSLV, sh, m1, rn));
+            put(mR(BIC, v(i), rx, sh));
+            break;
+          }
         }
         if (Inst* s = fusedShift(i)) {
           Inst* o = s == b ? a : b;
