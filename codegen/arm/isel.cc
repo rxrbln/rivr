@@ -2335,6 +2335,33 @@ struct Sel : ISel {
           put(mR(op == AND ? BIC : ORN, v(i), rn, rm));
           break;
         }
+        // x & ((1 << n) - 1) -> x & ~(-1 << n)
+        if (op == AND) {
+          Inst *mx = nullptr, *mn = nullptr;
+          for (u32 k = 0; k < 2; k++) {
+            Inst *m = i->args[k], *o = i->args[1 - k];
+            if (m->ty != IT_W || realUsers(m) != 1 || (m->id < folded.n && folded[m->id]))
+              continue;
+            bool sub1 = (m->op == ::Op::Add && isC(m->args[1]) && m->args[1]->imm == -1) ||
+                        (m->op == ::Op::Sub && isC(m->args[1]) && m->args[1]->imm == 1);
+            if (!sub1)
+              continue;
+            Inst* sh = m->args[0];
+            if (sh->op == ::Op::Shl && sh->ty == IT_W && realUsers(sh) == 1 && !(sh->id < folded.n && folded[sh->id]) &&
+                isC(sh->args[0]) && sh->args[0]->imm == 1 && !isC(sh->args[1])) {
+              mx = o;
+              mn = sh->args[1];
+              break;
+            }
+          }
+          if (mx) {
+            u32 rx = reg(mx), rn = reg(shiftCount(mn)), m1 = newV(), sh = newV();
+            li(cb->insts, m1, -1);
+            put(mR(LSLV, sh, m1, rn));
+            put(mR(BIC, v(i), rx, sh));
+            break;
+          }
+        }
         if (Inst* s = fusedShift(i)) {
           Inst* o = s == b ? a : b;
           bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;

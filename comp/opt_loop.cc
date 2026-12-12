@@ -1489,9 +1489,137 @@ bool Opt::liftable(const Loop& L, Inst* x, u32 depth) {
 }
 
 bool Opt::hoistInvariants() {
-  dominators();
   bool any = false;
   Loop L;
+  // delete single-exit finite counted loops with no side effects and no live-out uses
+  for (bool del = true; del;) {
+    del = false;
+    dominators();
+    for (u32 r = rpo.n; r-- > 0;) {
+      Block* H = rpo[r];
+      if (H == f->blocks[0] || !loopAt(H, L) || L.latches.n != 1)
+        continue;
+      Block *exiting = nullptr, *exitBlock = nullptr;
+      bool ok = true;
+      for (Block* b : f->blocks) {
+        if (!L.in[b->id])
+          continue;
+        for (Block* s : b->succs) {
+          if (L.in[s->id]) {
+            if (s != H && dominates(s, b)) {
+              ok = false;
+              break;
+            }
+          } else {
+            if ((exiting && exiting != b) || (exitBlock && exitBlock != s)) {
+              ok = false;
+              break;
+            }
+            exiting = b;
+            exitBlock = s;
+          }
+        }
+        if (!ok)
+          break;
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op == Op::DbgValue)
+            continue;
+          bool pure = i->op == Op::Phi || i->op == Op::Br || i->op == Op::CondBr || i->op == Op::Switch ||
+                      (numberable(i) && !(i->op >= Op::DivS && i->op <= Op::RemU));
+          if (!pure || i->vol) {
+            ok = false;
+            break;
+          }
+          for (Inst* u : i->users)
+            if (!u->dead && u->op != Op::DbgValue && !L.in[u->bb->id]) {
+              ok = false;
+              break;
+            }
+          if (!ok)
+            break;
+        }
+        if (!ok)
+          break;
+      }
+      if (!ok || !exiting || !exitBlock || !dominates(exiting, L.latches[0]))
+        continue;
+      Inst* t = exiting->term();
+      if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+        continue;
+      bool stayTrue = L.in[t->tgt[0]->id];
+      if (stayTrue == L.in[t->tgt[1]->id])
+        continue;
+      Inst* c = t->args[0];
+      if ((c->imm && c->imm != 32) || c->args.n != 2)
+        continue;
+      bool finite = false;
+      for (Inst* iv : H->insts) {
+        if (iv->op != Op::Phi)
+          break;
+        Inst* x = ivStep(L, iv);
+        if (!x)
+          continue;
+        i64 step = x->args[1]->imm;
+        for (Inst* v : {x, iv}) {
+          if (c->args[0] != v && c->args[1] != v)
+            continue;
+          Inst* n = c->args[c->args[0] == v ? 1 : 0];
+          if (L.in[n->bb->id])
+            continue;
+          if (stayTrue) {
+            if ((c->op == Op::Ne && (step & 1)) ||
+                ((c->op == Op::LtS || c->op == Op::LtU) &&
+                 ((c->args[0] == v && step == 1) || (c->args[1] == v && step == -1))))
+              finite = true;
+          } else {
+            if ((c->op == Op::Eq && (step & 1)) ||
+                ((c->op == Op::LeS || c->op == Op::LeU) &&
+                 ((c->args[1] == v && step == 1) || (c->args[0] == v && step == -1))))
+              finite = true;
+          }
+        }
+        if (finite)
+          break;
+      }
+      if (!finite)
+        continue;
+      for (Block* b : f->blocks)
+        if (L.in[b->id])
+          for (Inst* i : b->insts)
+            for (u32 k = i->users.n; k-- > 0;)
+              if (!L.in[i->users[k]->bb->id])
+                kill(i->users[k]);
+      Loc loc = t->loc;
+      for (Inst* i : H->insts)
+        kill(i);
+      H->insts.clear();
+      Inst* br = make(Op::Br, nullptr, nullptr, H, loc);
+      br->ty = IT_VOID;
+      br->tgt[0] = exitBlock;
+      H->insts.push(br);
+      H->preds.clear();
+      H->preds.push(L.P);
+      H->succs.clear();
+      H->succs.push(exitBlock);
+      if (exiting != H) {
+        for (Block*& p : exitBlock->preds)
+          if (p == exiting)
+            p = H;
+        for (u32 k = 0; k < exiting->succs.n; k++)
+          if (exiting->succs[k] == exitBlock) {
+            exiting->succs[k] = exiting->succs.back();
+            exiting->succs.pop();
+            break;
+          }
+      }
+      f->cfgEpoch++;
+      irEpoch++;
+      irCleanup(f);
+      any = true;
+      del = true;
+      break;
+    }
+  }
   Vec<Inst*> xs;
   for (u32 r = rpo.n; r-- > 0;) {
     if (!loopAt(rpo[r], L) || L.P->succs.n != 1)
@@ -1745,18 +1873,20 @@ bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, bool ranges) {
   return decides(fs, c->op, a, b, (u32)c->imm, v) && v;
 }
 
-// a memory access at p (plus constants or an invariant) in a block that
+// a memory access at p (plus constants, shifts or an invariant) in a block that
 // runs on every iteration (dominating the latches): p stays in one object
 bool Opt::everyIteration(const Loop& L, Inst* p) {
   for (Inst* u : p->users) {
-    bool mem = (u->op == Op::Load || u->op == Op::Store) && u->args[0] == p;
+    bool mem = (u->op == Op::Load || u->op == Op::Store || u->op == Op::VLoad || u->op == Op::VStore) && u->args[0] == p;
     if (mem) {
       bool all = true;
       for (Block* l : L.latches)
         all &= dominates(u->bb, l);
       if (all)
         return true;
-    } else if (u->op == Op::Add && L.in[u->bb->id] && (isC(u->args[1]) || !L.in[u->args[u->args[0] == p]->bb->id]) &&
+    } else if (L.in[u->bb->id] &&
+               ((u->op == Op::Add && (isC(u->args[1]) || !L.in[u->args[u->args[0] == p]->bb->id])) ||
+                (u->op == Op::Shl && u->args[0] == p && isC(u->args[1]) && u->args[1]->imm > 0 && u->args[1]->imm < M.wordBits)) &&
                everyIteration(L, u)) {
       return true;
     }
@@ -2403,7 +2533,10 @@ bool Opt::lftr() {
         u32 e = 0;
         while (e < 63 && (1ull << e) < a)
           e++;
-        if (e >= 63 || (1ull << e) != a || e >= k || (e && !everyIteration(L, p) && !everyIteration(L, s)))
+        Inst *lo = down ? n : i0, *hi = down ? i0 : n;
+        bool fits = isC(lo) && !lo->imm && hi->op == Op::ShrL && isC(hi->args[1]) &&
+                    hi->args[1]->imm >= (i64)e && hi->args[1]->imm < M.wordBits;
+        if (e >= 63 || (1ull << e) != a || e >= k || (e && !fits && !everyIteration(L, p) && !everyIteration(L, s)))
           continue;
         q = p;
         y = s;
@@ -2414,7 +2547,15 @@ bool Opt::lftr() {
       Loc loc = cmp->loc;
       Block* P = L.P;
       u32 j = P->insts.n - 1;
-      Inst* span = scaleK(op2(Op::Sub, n, i0, P, j, loc), (i64)(1ull << k), P, j, loc);
+      Inst* span;
+      if (!down && k && isC(i0) && !i0->imm && n->op == Op::ShrL && isC(n->args[1]) && n->args[1]->imm == (i64)k &&
+          dominates(n->args[0]->bb, P)) {
+        Inst* mask = make(Op::Const, nullptr, nullptr, P, loc);
+        mask->imm = -(i64)(1ull << k);
+        putAt(P, j++, mask);
+        span = op2(Op::And, n->args[0], mask, P, j, loc);
+      } else
+        span = scaleK(op2(Op::Sub, n, i0, P, j, loc), (i64)(1ull << k), P, j, loc);
       bool up = (y->args[1]->imm > 0) == !down;
       Inst* end = op2(up ? Op::Add : Op::Sub, q->args[L.pk], span, P, j, loc);
       Inst* t = T->term();

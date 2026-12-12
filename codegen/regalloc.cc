@@ -2282,23 +2282,57 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
 // that another register holds becomes a copy where the target has one; a
 // store of a register holding the slot's value goes, a spill store the block
 // overwrites before any reload too, and a reload whose register the block
-// writes before reading it
+// writes before reading it; redundant register-to-register copies go too
 static void redundantReloads(MFunc& f, Target& T, u32 first) {
-  if (f.slots.n == first)
-    return;
+  bool hasSpills = f.slots.n > first;
   Holds h(f, T);
   Vec<MInst> out;
   Vec<u8> over;
-  over.resize(f.slots.n);
+  if (hasSpills)
+    over.resize(f.slots.n);
+  i16 copy[NPHYS];
+  u16 copyOp[NPHYS];
+  u8 copyAux[NPHYS];
+  i64 copyImm[NPHYS];
+  auto resetCopy = [&]() {
+    for (u32 i = 0; i < NPHYS; i++)
+      copy[i] = -1;
+  };
+  auto killOne = [&](u32 r) {
+    copy[r] = -1;
+    for (u32 k = 0; k < NPHYS; k++)
+      if (copy[k] == (i16)r)
+        copy[k] = -1;
+  };
+  auto killCopy = [&](u32 r) {
+    killOne(r);
+    for (u32 a : T.ri.alias[r])
+      killOne(a);
+  };
+  auto aliases = [&](u32 a, u32 b) {
+    if (a == b)
+      return true;
+    for (u32 x : T.ri.alias[a])
+      if (x == b)
+        return true;
+    return false;
+  };
+  Vec<u32>&uses = h.uses, &defs = h.defs;
   for (MBlock& mb : f.blocks) {
-    h.reset();
+    if (hasSpills)
+      h.reset();
+    resetCopy();
     out.clear();
     out.reserve(mb.insts.n);
+    bool dropped = false;
     for (const MInst& m : mb.insts) {
-      i32 s = slotOf(f, m, first), r = s >= 0 ? spillStoreReg(T, m) : -1;
+      i32 s = hasSpills ? slotOf(f, m, first) : -1;
+      i32 r = s >= 0 ? spillStoreReg(T, m) : -1;
       if (s >= 0 && isSpillLoad(T, m)) {
-        if (h.slot[m.r[0]] == s)
+        if (h.slot[m.r[0]] == s) {
+          dropped = true;
           continue;
+        }
         // forwarded from another register that holds the slot
         MInst c = m;
         for (u32 x = 0; x < NPHYS; x++)
@@ -2306,23 +2340,75 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
             break;
         h.forget(m.r[0]);
         h.slot[m.r[0]] = s;
+        killCopy(m.r[0]);
+        u32 cd, cs;
+        if (!c.pred && T.isCopy(c, cd, cs) && cd < NPHYS && cs < NPHYS &&
+            T.ri.cls[cd] == T.ri.cls[cs] && !aliases(cd, cs)) {
+          copy[cd] = (i16)cs;
+          copyOp[cd] = c.op;
+          copyAux[cd] = c.aux;
+          copyImm[cd] = c.imm;
+        }
         out.push(c);
         continue;
       }
       if (r >= 0) {
-        if (h.slot[(u32)r] == s)
+        if (h.slot[(u32)r] == s) {
+          dropped = true;
           continue;
+        }
         h.written(s);
         h.slot[(u32)r] = s;
         out.push(m);
         continue;
       }
-      h.after(m, s);
+      u32 cd, cs;
+      if (!(m.flags & MF_DBG) && !m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
+          T.ri.cls[cd] == T.ri.cls[cs]) {
+        bool same = (copy[cd] == (i16)cs && copyOp[cd] == m.op && copyAux[cd] == m.aux && copyImm[cd] == m.imm) ||
+                    (copy[cs] == (i16)cd && copyOp[cs] == m.op && copyAux[cs] == m.aux && copyImm[cs] == m.imm);
+        if (same) {
+          dropped = true;
+          continue;
+        }
+        if (hasSpills)
+          h.after(m, s);
+        killCopy(cd);
+        if (!aliases(cd, cs)) {
+          copy[cd] = (i16)cs;
+          copyOp[cd] = m.op;
+          copyAux[cd] = m.aux;
+          copyImm[cd] = m.imm;
+        }
+        out.push(m);
+        continue;
+      }
+      if (hasSpills)
+        h.after(m, s);
+      if (!(m.flags & MF_DBG)) {
+        bool clobber = false;
+        uses.clear();
+        defs.clear();
+        instOperands(T, f, m, uses, defs, clobber);
+        if (clobber)
+          resetCopy();
+        else
+          for (u32 d : defs)
+            if (d < NPHYS)
+              killCopy(d);
+      }
       out.push(m);
+    }
+    if (!hasSpills) {
+      if (dropped) {
+        mb.insts.clear();
+        for (const MInst& m : out)
+          mb.insts.push(m);
+      }
+      continue;
     }
     over.fill(0);
     RegSet dead;
-    Vec<u32>&uses = h.uses, &defs = h.defs;
     u32 keep = out.n;
     for (u32 k = out.n; k-- > 0;) {
       const MInst& m = out[k];

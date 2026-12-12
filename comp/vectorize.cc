@@ -2876,25 +2876,45 @@ struct Vectorizer : VecBase {
                             parts(j) > 1 ? laneType(m.sz) : lane, parts(j), streams.n < ncarry});
     }
   }
+  u8 groupTc(u32 gi) {
+    u8 tc = TC_ANY;
+    bool first = true;
+    for (u32 j = 0; j < mem.n; j++)
+      if (grp[j] == gi) {
+        if (first) {
+          tc = mem[j].op->tc;
+          first = false;
+        } else if (mem[j].op->tc != tc)
+          return TC_ANY;
+      }
+    return tc;
+  }
   // the vector at a of a load: aligned, or realigned by its stream from the
   // previous aligned vector and the one of its last byte (never a later one)
-  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl, u8 ty) {
+  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl, u8 ty, u8 tc = TC_ANY) {
+    if (tc == TC_ANY && m.op)
+      tc = m.op->tc;
     Stream* s = nullptr;
     for (Stream& t : streams)
       if (sameAt(t.m, m) && t.live)
         s = &t;
-    if (!s)
-      return make(b, Op::VLoad, ty, a, vl);
+    if (!s) {
+      Inst* v = make(b, Op::VLoad, ty, a, vl);
+      v->tc = tc;
+      return v;
+    }
     if (s->at == a)
       return s->v;
     Inst* hi = make(b, Op::VLoad, ty, make(b, Op::Add, IT_W, a, k(b, U.bytes - 1)), vl);
     hi->size = (u8)laneBytes(ty);
     hi->aux = 3;
+    hi->tc = tc;
     Inst* lo = s->prev;
     if (!s->carry) {
       lo = make(b, Op::VLoad, ty, a, vl);
       lo->size = hi->size;
       lo->aux = 3;
+      lo->tc = tc;
     }
     s->at = a;
     s->v = make(b, Op::VRealign, ty, lo, hi, s->ctl);
@@ -2976,6 +2996,7 @@ struct Vectorizer : VecBase {
       return;
     }
     if (packedNarrow(g)) {
+      u8 gtc = groupTc(grp[mi]);
       u32 wb = g.st * g.sz, ratio = wb / S, wbits = 8 * wb;
       u8 wty = laneType(wb);
       if (x == g.first) {
@@ -2985,6 +3006,7 @@ struct Vectorizer : VecBase {
           Inst* v = make(b, Op::VLoad, wty, aq, k(b, U.bytes / wb));
           v->size = (u8)wb;
           v->aux = U.align >= U.bytes && !unal ? 2 : 0;
+          v->tc = gtc;
           psrc[g.src + q] = v;
         }
       }
@@ -3032,6 +3054,7 @@ struct Vectorizer : VecBase {
             g.v = make(b, Op::VLoad, laneType(g.sz), saddr(b, g.base, g.st * g.sz, g.start, idx, off), k(b, U.bytes / g.sz));
             g.v->size = (u8)g.sz;
             g.v->imm = g.st;
+            g.v->tc = groupTc(grp[mi]);
           }
           Inst* f = make(b, Op::VField, laneType(g.sz), g.v);
           f->imm = pos;
@@ -3047,7 +3070,7 @@ struct Vectorizer : VecBase {
         return;
       }
       if (x == g.first) {
-        g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl, lane);
+        g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl, lane, groupTc(grp[mi]));
         if (g.v->op == Op::VLoad) {
           g.v->size = (u8)(g.seg ? g.sz : g.st * g.sz);
           g.v->imm = g.seg ? g.st : 0;
@@ -3084,6 +3107,7 @@ struct Vectorizer : VecBase {
       if (grp[j] == grp[mi])
         fs[(u32)((mem[j].disp - g.start) / g.sz)] = vec(mem[j].op->args[1]);
     Inst *a = saddr(b, g.base, g.st * g.sz, g.start, idx, off), *v = nullptr;
+    u8 gtc = groupTc(grp[mi]);
     if (g.seg) {
       Inst* st = make(b, Op::VStore, IT_VOID, a);
       for (Inst* y : fs)
@@ -3091,6 +3115,7 @@ struct Vectorizer : VecBase {
       addArg(st, vl);
       st->imm = g.st;
       st->size = (u8)g.sz;
+      st->tc = gtc;
       return;
     }
     // the fields masked (the top one truncated or shifted out), shifted and or'ed
@@ -3104,11 +3129,13 @@ struct Vectorizer : VecBase {
     }
     Inst* st = make(b, Op::VStore, IT_VOID, a, v, vl);
     st->size = (u8)(g.st * g.sz);
+    st->tc = gtc;
   }
 
   // a member of a permuted group: the sources loaded at the first, a field
   // permuted from them; the pieces permuted from the fields and stored at the last
   void permMember(Block* b, const Group& g, Inst* x, u32 mi, Inst* idx, i64 off) {
+    u8 gtc = groupTc(grp[mi]);
     Inst* a = x == (x->op == Op::Load ? g.first : g.last) ? saddr(b, g.base, g.st * g.sz, g.start, idx, off) : nullptr;
     auto at = [&](u32 q) { return srcOff(g, q) ? make(b, Op::Add, IT_W, a, k(b, srcOff(g, q))) : a; };
     Vec<u8> c;
@@ -3118,6 +3145,7 @@ struct Vectorizer : VecBase {
         v->size = 1;
         v->aux = 4;
         v->imm = window(g);
+        v->tc = gtc;
         psrc[g.src + q] = v;
       }
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
@@ -3146,6 +3174,7 @@ struct Vectorizer : VecBase {
       st->size = (u8)(w < U.perm ? w : U.perm);
       st->aux = 4;
       st->imm = window(g);
+      st->tc = gtc;
     }
   }
 
@@ -3279,6 +3308,7 @@ struct Vectorizer : VecBase {
           if (v->op == Op::VLoad) {
             v->size = (u8)m.sz;
             v->sign = x->sign;
+            v->tc = x->tc;
             // a narrow load the realigning loops do not stream: misaligned
             v->aux = ral && np > 1 && !sameAt(m, streamOf(peel)) ? 0 : aligned(m);
             if (inVecLoop && curCopies >= 2 && noAliasPair)
@@ -3301,6 +3331,12 @@ struct Vectorizer : VecBase {
           Inst* st = make(b, Op::VStore, IT_VOID, addr(b, mem[j], idx, off), v, vl);
           st->size = (u8)mem[j].sz;
           st->aux = aligned(mem[j]);
+          u8 stc = x->tc;
+          if (slast[j] != ~0u)
+            for (u32 k = 0; k < mem.n; k++)
+              if (slast[k] == slast[j] && mem[k].op->tc != stc)
+                stc = TC_ANY;
+          st->tc = stc;
           if (inVecLoop && curCopies >= 2 && noAliasPair)
             st->ptr = true;
           if (mem[j].sz < S && !isVecFloat(lane)) {
@@ -3416,6 +3452,8 @@ struct Vectorizer : VecBase {
       s.init = make(pre, Op::VLoad, s.ty, addr(pre, s.m, i), k(pre, U.bytes / laneBytes(s.ty)));
       s.init->size = (u8)laneBytes(s.ty);
       s.init->aux = 3;
+      if (s.m.op)
+        s.init->tc = s.m.op->tc;
     }
     if (pre != b)
       br(pre, b);
@@ -4742,6 +4780,7 @@ struct EarlyExit : VecBase {
                 Inst* v = make(VB, Op::VLoad, lane, elem(VB, m, vi), vl);
                 v->size = (u8)S;
                 v->aux = part;
+                v->tc = x->tc;
                 vmap[x->id] = v;
                 seen = true;
               }

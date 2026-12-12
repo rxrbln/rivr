@@ -673,11 +673,30 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
     Inst* diff = nullptr;
     i64 da = os, db = ol;
     u32 na = n, nb = m, sh = 0;
-    if (ps->op == Op::Shl && pl->op == Op::Shl && isC(ps->args[1]) && isC(pl->args[1]) &&
-        ps->args[1]->imm == pl->args[1]->imm && ps->args[1]->imm > 0 && ps->args[1]->imm < 32) {
-      sh = (u32)ps->args[1]->imm;
-      ps = ps->args[0];
-      pl = pl->args[0];
+    {
+      Inst *ts = ps, *tl = pl;
+      i64 tas = da, tbl = db;
+      u32 shs = 0, shl = 0;
+      auto peelShl = [](Inst*& p, i64& off, u32& s) {
+        while (p->op == Op::Shl && isC(p->args[1]) && p->args[1]->imm > 0 && p->args[1]->imm < 32 &&
+               s + (u32)p->args[1]->imm < 32) {
+          s += (u32)p->args[1]->imm;
+          p = p->args[0];
+          if (p->op == Op::Add && isC(p->args[1]) && p->args[1]->imm >= -(1ll << 20) && p->args[1]->imm <= (1ll << 20)) {
+            off += p->args[1]->imm << s;
+            p = p->args[0];
+          }
+        }
+      };
+      peelShl(ts, tas, shs);
+      peelShl(tl, tbl, shl);
+      if (shs && shs == shl) {
+        sh = shs;
+        ps = ts;
+        pl = tl;
+        da = tas;
+        db = tbl;
+      }
     }
     if (ps->op == Op::Add && (ps->args[0] == pl || ps->args[1] == pl))
       diff = ps->args[0] == pl ? ps->args[1] : ps->args[0];
@@ -726,6 +745,21 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
         };
         // prove k >= 1 and an upper bound maxK so k * stride cannot wrap mod 2^W
         bool pos = isC(k) && k->imm >= 1 && (u64)k->imm <= (1ull << (W - 1)) - 1;
+        // a doubling recurrence phi(c0, shl(phi, s)) with positive constant c0, s
+        // (e.g. FFT's dual = 1, 2, 4, ...) is a positive power-of-2 stride
+        bool pow2Stride = false;
+        if (k->op == Op::Phi && k->args.n == 2 && (stride & (stride - 1)) == 0 && stride <= 256) {
+          for (u32 pi = 0; pi < 2; pi++) {
+            Inst *init = k->args[pi], *step = k->args[1 - pi];
+            if (isC(init) && init->imm >= 1 && (u64)init->imm <= 64 && step->op == Op::Shl && step->args[0] == k &&
+                isC(step->args[1]) && step->args[1]->imm >= 1 && step->args[1]->imm < 8) {
+              pow2Stride = true;
+              break;
+            }
+          }
+        }
+        if (pow2Stride)
+          return false;
         u64 maxK = wmask;
         for (Block* cur = at; cur;) {
           i32 pid = idom[cur->id];
@@ -801,12 +835,27 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
   return classesAlias(M, cs, cl);
 }
 
+static bool sameVl(Inst* a, Inst* b) {
+  return a == b || (a->op == Op::Const && b->op == Op::Const && a->imm == b->imm);
+}
+
 // the value a load of l's size reads where store s wrote v: v itself for
-// word and float accesses, else extended like the load; null if the
-// types differ. The load becomes the extension in place.
+// word, float and matching vector accesses, else extended like the load;
+// null if the types differ. The load becomes the extension in place.
 bool Opt::forwards(Inst* l, Inst* s) {
   Inst* v = s->args[1];
-  if (s->size != l->size || !sameAddr(s->args[0], l->args[0]) || l->op != Op::Load)
+  if (s->size != l->size || !sameAddr(s->args[0], l->args[0]))
+    return false;
+  if (l->op == Op::VLoad) {
+    if (s->op != Op::VStore || s->args.n != 3 || l->args.n != 2 || s->imm || l->imm)
+      return false;
+    if ((s->aux != 0 && s->aux != 2) || (l->aux != 0 && l->aux != 2))
+      return false;
+    if (l->ty != v->ty || l->size != laneBytes(l->ty) || !sameVl(s->args[2], l->args[1]))
+      return false;
+    return s->bb == l->bb || (!M.vec.partial && isC(s->args[2]));
+  }
+  if (l->op != Op::Load || s->op != Op::Store)
     return false;
   if (isFloatTy(l->ty) || isFloatTy(v->ty))
     return l->ty == v->ty;
@@ -817,6 +866,10 @@ bool Opt::forwardStore(Inst* l, Inst* s) {
   Inst* v = s->args[1];
   if (!forwards(l, s))
     return false;
+  if (l->op == Op::VLoad) {
+    replace(l, v);
+    return true;
+  }
   if (isFloatTy(l->ty) || isFloatTy(v->ty)) {
     if (l->ty != v->ty)
       return false;
@@ -943,7 +996,9 @@ void Opt::transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bo
         }
         av.n = w;
       }
-      if (i->op == Op::Store && av.n < CAP)
+      if ((i->op == Op::Store ||
+           (i->op == Op::VStore && i->args.n == 3 && !i->imm && (i->aux == 0 || i->aux == 2))) &&
+          av.n < CAP)
         av.push(i);
       continue;
     }
@@ -953,7 +1008,7 @@ void Opt::transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bo
     for (Inst* a : av) {
       if (!covers(a, i))
         continue;
-      if (a->op == Op::Store) {
+      if (a->op == Op::Store || a->op == Op::VStore) {
         if (forwards(i, a)) {
           st = a;
           break;
@@ -961,7 +1016,8 @@ void Opt::transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bo
         continue;
       }
       if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux && a->imm == i->imm &&
-          a->args[0] == i->args[0] && (i->op == Op::Load || (a->args[1] == i->args[1] && a->bb == i->bb))) {
+          sameAddr(a->args[0], i->args[0]) &&
+          (i->op == Op::Load || (sameVl(a->args[1], i->args[1]) && (a->bb == i->bb || (!M.vec.partial && isC(a->args[1])))))) {
         same = a;
         break;
       }

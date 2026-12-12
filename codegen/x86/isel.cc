@@ -3628,6 +3628,15 @@ struct Sel : ISel {
     case ::Op::Clz: {
       u32 n = (u32)i->imm, x = reg(a);
       if (!(T->ext & EXT_LZCNT)) {
+        if (i->sign && n >= 32) {
+          MInst b = mRR(BSR, v(i), x);
+          b.aux = n <= 32;
+          put(b);
+          MInst r = m2i(XORI, v(i), n - 1);
+          r.aux = 1;
+          put(r);
+          break;
+        }
         clzBsr(v(i), x, n);
         break;
       }
@@ -3658,6 +3667,8 @@ struct Sel : ISel {
           o.aux = 1;
           put(o);
           b.r[1] = t;
+          put(b);
+        } else if (i->sign) {
           put(b);
         } else {
           u32 k = newV();
