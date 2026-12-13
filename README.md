@@ -34,6 +34,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 ### Scalar optimizations
 
 - The inliner combines byte loads and stores in straight-line `inline` helpers before estimating their cost. Small constant-length moves can then inline with the original overlap checks and copy direction.
+- A private function may read or write a local buffer without keeping its address. When the compiler proves this, stores to the buffer after the call no longer prevent reuse of unrelated loads.
 - Multiplication by a single bit can use a negated mask and an AND when cheaper than a multiply. Two one-bit operands need only an AND.
 - A strict upper bound on a unit-step loop counter constrains its unsigned width when the seed, comparison and increment allow it. The proof also handles signed limits with negative constant offsets and checks casts on the increment and comparison before removing sign extensions.
 - In read-only loops the compiler can carry a loaded value or a computation on it to the next iteration, even when the address involves shifts and masks. The initial load runs only on loop entry.
