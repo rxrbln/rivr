@@ -36,6 +36,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 - The inliner combines byte loads and stores in straight-line `inline` helpers before estimating their cost. Small constant-length moves can then inline with the original overlap checks and copy direction.
 - Multiplication by a single bit can use a negated mask and an AND when cheaper than a multiply. Two one-bit operands need only an AND.
 - A strict upper bound on a unit-step loop counter constrains its unsigned width when the seed, comparison and increment allow it. The proof also handles signed limits with negative constant offsets and checks casts on the increment and comparison before removing sign extensions.
+- In read-only loops the compiler can carry a loaded value or a computation on it to the next iteration, even when the address involves shifts and masks. The initial load runs only on loop entry.
 - Remainder zero tests use a bit mask for powers of two, including negative divisors. The modular inverse test can use a 32-bit comparison when the operands fit.
 
 ## Targets
