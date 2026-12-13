@@ -35,7 +35,8 @@ Under register pressure, linear scan compares the cost of saving a value
 around calls with spilling it or evicting other live values.
 At `-O2` and above, it can free a register for a loop invariant by
 recomputing an indexed address at its less frequent uses when both
-inputs remain available and unchanged.
+inputs remain available and unchanged. Saves around separate calls
+reuse stack slots of the same size and alignment.
 
 ## Targets
 
