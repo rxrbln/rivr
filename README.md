@@ -31,6 +31,10 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 - **Code generator (`codegen/`)**: shared instruction selection driver, linear-scan register allocator with splitting/coalescing/rematerialization, machine LICM/CSE, shrink-wrapping, sibling tail calls, CPU-model list scheduler, delay-slot filler, ELF/DWARF/unwinder emitter, and JIT (with gdb JIT debug registration).
 - **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex`, `deflate`, `crypto`/`tls`, `net`/`http2`, `uring`, IEEE `math`, and 128 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `rurl`, `ssh`, `tar`, `gzip`, `make`, …).
 
+### Scalar optimizations
+
+- The inliner combines byte loads and stores in straight-line `inline` helpers before estimating their cost. Small constant-length moves can then inline with the original overlap checks and copy direction.
+
 ## Targets
 
 15 backend families for 33 targets (default: host target via `rivr --host-target`):
