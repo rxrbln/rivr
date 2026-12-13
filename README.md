@@ -35,6 +35,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 - The inliner combines byte loads and stores in straight-line `inline` helpers before estimating their cost. Small constant-length moves can then inline with the original overlap checks and copy direction.
 - Multiplication by a single bit can use a negated mask and an AND when cheaper than a multiply. Two one-bit operands need only an AND.
+- A strict upper bound on a unit-step loop counter constrains its unsigned width when the seed, comparison and increment allow it. This can remove redundant sign extensions and signed division corrections.
 
 ## Targets
 
