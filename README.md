@@ -39,6 +39,8 @@ budget, it can defer smaller batches so adjacent narrowing stores still pair.
 For independent fixed-width integer loops with one output, the cleanup loop
 can end with a full vector overlapping the preceding results. Short inputs
 and overlapping input and output ranges keep their scalar remainder.
+For a constant signed start, the entry guard can test whether the first
+full vector fits instead of checking the length again for the last one.
 Scalar passes also combine byte accesses in straight-line `inline` helpers
 before costing, lower single-bit products to masks, bound guarded unit-step
 induction variables (through casts and signed limit offsets), fold power-of-two
