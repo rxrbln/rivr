@@ -43,6 +43,8 @@ For loops with runtime overlap checks and a constant signed start, the
 entry guard can also check that a full vector fits. When the unrolled
 loop covers the whole range and its counter is unused afterwards, it
 skips the cleanup loop and its additional overlap checks.
+Scalable vector loops advance a counter used after the loop by the
+number of active lanes, including in the final partial vector.
 Scalar passes also combine byte accesses in straight-line `inline` helpers
 before costing, lower single-bit products to masks, bound guarded unit-step
 induction variables (through casts and signed limit offsets), fold power-of-two

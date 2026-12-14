@@ -3858,11 +3858,9 @@ struct Vectorizer : VecBase {
     bool fixed = copies && U.bytes && !(step & (step - 1)) && step >= 2;
     bool counted = fixed && (M.features & FT_CLOOP);
     Inst* lv = whole ? vlen(cur) : nullptr;
-    // with exact lengths the step is a whole vector: the index does not
-    // wait for the length of the previous step (with a tail the scalar loop
-    // continues from the last index)
+    // A scalar tail or live-out counter needs the actual number of active lanes.
     Inst* adv = nullptr;
-    if (!copies && U.exact && !tail) {
+    if (!copies && U.exact && !tail && !ivOut) {
       adv = make(cur, Op::VLanes, IT_W);
       adv->imm = S;
     }
