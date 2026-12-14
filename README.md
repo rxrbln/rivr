@@ -34,6 +34,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 The vectorizer handles unswitched counted loops, private vector accumulators
 across loop branches, adjacent array-row disjointness, descending unit-stride
 accesses (x86-64, AArch64 NEON), and clamped float-to-integer lane conversions.
+When deferring all stores in an unrolled vector loop would exceed the register
+budget, it can defer smaller batches so adjacent narrowing stores still pair.
 Scalar passes also combine byte accesses in straight-line `inline` helpers
 before costing, lower single-bit products to masks, bound guarded unit-step
 induction variables (through casts and signed limit offsets), fold power-of-two
