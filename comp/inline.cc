@@ -21,6 +21,8 @@ const u32 TINY_SMALL = 5;       // -Oz: only trivial getters/wrappers
 const u32 SPEC_MAX = 400;       // max callee cost for specialization
 const u32 SPEC_CLONES = 4;      // max specialized clones per callee
 
+const u32 SITE_MAX = 8 * SMALL;  // cost limit for call-site analysis and loop bonuses
+
 bool isTailCall(Inst* call) {
   Block* b = call->bb;
   bool seen = false;
@@ -160,7 +162,7 @@ struct Inliner {
 
   // cost of g's blocks reachable under call's constant arguments
   RIVR_NOINLINE u32 callCost(IRFunc* g, Inst* call, u32 full, u64 params = 0) {
-    if (g->blocks.n <= 1 || full <= TINY_SMALL || (!params && full > 8 * SMALL))
+    if (g->blocks.n <= 1 || full <= TINY_SMALL || (!params && full > SITE_MAX))
       return full;
     bool hasConst = false;
     for (Inst* a : call->args)
@@ -911,7 +913,7 @@ struct Inliner {
                 if (isLeaf[t]) {
                   if (M.level >= 3) {
                     lim = 2 * SMALL;
-                  } else if (gCost[t] <= 8 * SMALL) {
+                  } else if (gCost[t] <= SITE_MAX) {
                     if (!cyclicValid) {
                       cyclic(f, inLoop);
                       cyclicValid = true;
@@ -1299,19 +1301,23 @@ struct Inliner {
           if (!g->inlineHint && !entry && slotBytes[g->index] >= 4096)
             continue;
           u32 gc = callCost(g, call, costs[g->index]);
-          // once: its body moves, unless into an inline function, whose copies would each take one;
-          // at a conditional call site, keep large loopy callees out of line to avoid bloating the caller
-          bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint &&
-                      !(M.hasMain && g->index == M.mainIdx) && !(!entry && gc > 2 * SMALL && hasLoop(g));
-          // a leaf called in a loop: the -O3 budget (its call is all the overhead)
-          bool hot = false;
-          if (!M.size && M.level < 3 && !g->inlineHint && !once && gc > SMALL && gc <= 2 * SMALL && isLeaf[g->index]) {
+          auto loopSite = [&]() {
             if (!cyclicValid) {
               cyclic(f, inLoop);
               cyclicValid = true;
             }
-            hot = inLoop[call->bb->id];
-          }
+            return inLoop[call->bb->id] != 0;
+          };
+          // A single call moves the body unless the caller itself is copied.
+          bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint &&
+                      !(M.hasMain && g->index == M.mainIdx);
+          // Keep large conditional loops separate unless the call itself repeats
+          // and the callee can disappear.
+          if (once && !entry && gc > 2 * SMALL && hasLoop(g))
+            once = !M.size && M.level >= 2 && gc <= SITE_MAX && !pinned[g->index] && loopSite();
+          // a leaf called in a loop: the -O3 budget (its call is all the overhead)
+          bool hot = !M.size && M.level < 3 && !g->inlineHint && !once && gc > SMALL && gc <= 2 * SMALL &&
+                     isLeaf[g->index] && loopSite();
           bool tailLeaf = !M.size && M.level >= 2 && M.level < 3 && !g->inlineHint && !once && !hot &&
                           isLeaf[g->index] && gc <= 3 * SMALL / 2 && isTailCall(call);
           u32 lim = M.size >= 2 ? TINY_SMALL : M.size            ? SIZE_SMALL

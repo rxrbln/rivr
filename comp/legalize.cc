@@ -208,7 +208,7 @@ struct Legalizer {
                                          : a;
     else {
       // round toward zero: add |d| - 1 to negative dividends first
-      Pair t = addSub(Op::Add, a, shiftK(Op::ShrL, shiftK(Op::ShrA, a, n - 1), n - sh));
+      Pair t = addSub(Op::Add, a, shiftK(Op::ShrL, sh == 1 ? a : shiftK(Op::ShrA, a, n - 1), n - sh));
       r = rem ? addSub(Op::Sub, a, andK(t, (i64)(0 - ad))) : shiftK(Op::ShrA, t, sh);
       if (!rem && neg)
         r = negate(r);

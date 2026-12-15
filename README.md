@@ -62,6 +62,11 @@ both halves in one register when a copy shifts the word by one field,
 keep local buffers private across noncapturing private calls,
 and lower 32-bit targets' 64-bit (and soft 32-bit) division via Möller–Granlund
 reciprocal multiplication.
+Signed division and remainder by ±2 use the dividend's sign bit directly
+for rounding toward zero. The optimizer folds comparisons on phi values
+when every incoming edge proves the same result. At `-O2` and `-O3`, a
+loop can inline a larger helper with loops of its own when the call is
+its only use and the body fits the inlining budget.
 At `-O2` and above, loop-only integer setup can move past the entry guard
 into the preheader. A left shift cancels a preceding logical right shift
 when the discarded bits are known zero and the left shift is at least as

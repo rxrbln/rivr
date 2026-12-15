@@ -346,7 +346,7 @@ struct Expander {
       if (!sign)
         return rem ? w(Op::And, a, k((i64)(c - 1))) : w(Op::ShrL, a, k(sh));
       // round toward zero: add |d| - 1 to negative dividends first
-      Inst* bias = w(Op::ShrL, w(Op::ShrA, a, k(W - 1)), k(W - sh));
+      Inst* bias = w(Op::ShrL, sh == 1 ? a : w(Op::ShrA, a, k(W - 1)), k(W - sh));
       Inst* t = w(Op::Add, a, bias);
       if (rem)
         return w(Op::Sub, a, w(Op::And, t, k((i64)(0 - ad))));

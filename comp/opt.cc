@@ -5212,6 +5212,33 @@ void Opt::thread() {
       domDirty = false;
     }
   };
+  // A guard and a latch may both constrain the same loop phi. Translate
+  // the comparison on every incoming edge, with linear total work.
+  u32 phiEdges = f->blocks.n;
+  auto phiDecides = [&](Inst* q, i64& result) {
+    if (!isCmp(q->op) || q->args.n != 2 || q->args[0]->ty != IT_W)
+      return false;
+    Inst *x = q->args[0], *y = q->args[1];
+    if (x->op != Op::Phi && y->op != Op::Phi)
+      return false;
+    needDom();
+    if (x->op != Op::Phi || (y->op == Op::Phi && dominates(x->bb, y->bb)))
+      std::swap(x, y);
+    Block* h = x->bb;
+    if (!h->preds.n || h->preds.n > phiEdges || order[q->bb->id] < 0)
+      return false;
+    // The other value must already be available on entry or itself a phi.
+    if (!isC(y) && (y->bb == h ? y->op != Op::Phi : !dominates(y->bb, h)))
+      return false;
+    phiEdges -= h->preds.n;
+    for (u32 k = 0; k < h->preds.n; k++) {
+      i64 v;
+      if (order[h->preds[k]->id] < 0 || !edgeDecides(h, k, q, v) || (k && v != result))
+        return false;
+      result = v;
+    }
+    return true;
+  };
   struct ThreadPlan {
     Block *T, *p, *S;
   };
@@ -5221,6 +5248,11 @@ void Opt::thread() {
     Inst* t = T->term();
     if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || T == f->blocks[0])
       continue;
+    i64 result = 0;
+    if (phiDecides(t->args[0], result)) {
+      toConst(t->args[0], result, IT_W);
+      continue;
+    }
     bool ok = true;
     u32 ops = 0, maxOps = M.size >= 2 ? 0 : M.size ? 1
                                                    : 4;

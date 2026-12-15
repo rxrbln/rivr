@@ -1,0 +1,49 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// ir-not: = eq %
+
+// Both the guard and the latch establish p != end on the break path.
+pub fn isize scan(*u8 p, *u8 end) {
+    while p != end {
+        u8 next = *p;
+        *p = 0;
+        if (next != 0)
+            break;
+        p = &p[1];
+    }
+    if (p == end)
+        return 1;
+    *p = 5;
+    2
+}
+
+// The entry and backedge give opposite answers for i >= limit.
+pub fn usize crossing(usize i, usize limit, *usize count) {
+    if (i >= limit)
+        return 0;
+    while true {
+        *count += 1;
+        if (i >= limit)
+            return i;
+        i += 1;
+        if (i < limit)
+            return 0;
+    }
+    0
+}
+
+fn isize main() {
+    [3]u8 a = [0, 0, 1];
+    *u8 start = &a[0], end = &start[countof(a)];
+    fn isize(*u8, *u8) find = scan;
+    if (find(start, end) != 2 || find(start, &a[countof(a) - 1]) != 1 || find(end, end) != 1)
+        return 0;
+
+    usize count = 0;
+    fn usize(usize, usize, *usize) step = crossing;
+    if (step(3, 4, &count) != 4 || count != 2)
+        return 0;
+    42
+}

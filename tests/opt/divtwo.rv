@@ -1,0 +1,25 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// asm-count: 1 sar
+// asm-count: 2 shr
+// Truncation toward zero needs just the sign bit as a bias.
+
+pub fn i64 half(i64 x) {
+    x / -2
+}
+
+pub fn i64 leftover(i64 x) {
+    x % 2
+}
+
+fn isize main() {
+    fn i64(i64) q = half, r = leftover;
+    if (q(-7) != 3 || q(7) != -3 || q(-1) != 0 || q(-9223372036854775807 - 1) !=
+            4611686018427387904)
+        return 1;
+    if (r(-7) != -1 || r(7) != 1 || r(-2) != 0 || r(-9223372036854775807 - 1) != 0)
+        return 2;
+    42
+}
