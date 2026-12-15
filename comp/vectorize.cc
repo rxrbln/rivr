@@ -4793,7 +4793,7 @@ struct Vectorizer : VecBase {
 // goes ahead of it while every lane of every condition continues; at a
 // lane that stops, the original loop runs from that lane's index and
 // leaves; where a vector is not safe it runs one iteration and returns.
-// The original loop also runs the first iteration, so all loads of the
+// The original loop normally runs the first iteration, so all loads of the
 // previous index happened (or were read by a vector): vector loads within
 // the page of that element cannot fault where the scalar loop does not.
 // Lanes past the exit only read memory of a page already read. Partial
@@ -5366,7 +5366,13 @@ struct EarlyExit : VecBase {
     emitLoop(VA, vi, true, VA, vi, al, lanes, &lims);
     u32 a1 = made.n;
     emitLoop(VU, ei, false, E, ei, al, lanes);
-    probe(E, ei, ff || U.xfer ? rent(a0, a1) : 0);
+    // When the only load is unconditional after the bounds checks, lane zero
+    // makes its page safe. Enter the guarded scan without a scalar first step.
+    if (bound && mem.n == 1 && !U.xfer) {
+      addArg(ei, iv->args[0]);
+      moveEdge(f, P, H, E);
+    } else
+      probe(E, ei, ff || U.xfer ? rent(a0, a1) : 0);
   }
 
   // The preheader enters a copy of the scalar chain, a loop of its own that

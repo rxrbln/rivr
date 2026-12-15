@@ -1981,7 +1981,7 @@ struct Sel : ISel {
     Inst* c = t->args[0];
     i64 cc;
     if (folded[c->id] && c->op == ::Op::VAll) {
-      cc = allLanes(c, newV());
+      cc = allLanes(c, v(c));
     } else if (folded[c->id] && isFCmp(c->op)) {
       // unordered (PF) is false for ==, true for != (fnstsw+ahop already checks C2)
       bool x87 = x87Cmp(c);
@@ -3209,6 +3209,15 @@ struct Sel : ISel {
     vbin(PAND, v(i), e, s);
   }
   RIVR_NOINLINE void vfirst(Inst* i, Inst* a) {
+    // A folded VAll on the incoming edge already extracted the byte sign bits.
+    if (!evex() && !mmx() && isSignZero(a) && i->bb->preds.n == 1) {
+      Inst* t = i->bb->preds[0]->term();
+      Inst* c = t->op == ::Op::CondBr ? t->args[0] : nullptr;
+      if (c && c->op == ::Op::VAll && c->args[0] == a && folded[c->id] == F_COND) {
+        putRR(BSF, v(i), v(c));
+        return;
+      }
+    }
     u32 g = newV(), lb = laneBytes(a->ty);
     bool nx = a->op == ::Op::Not;
     Inst* y = nx ? a->args[0] : a;

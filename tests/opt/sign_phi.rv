@@ -5,8 +5,8 @@
 // ir-target: x86-64
 // ir-flags: --cpu +avx2
 // ir: vfirst
-// asm: pmovmskb
-// asm-count: 4 movdqu
+// asm-count: 6 pmovmskb
+// asm-count: 3 movdqu
 // asm-not: pcmpgtb
 
 pub fn isize prefix(*u8 p, isize n) {
@@ -20,6 +20,8 @@ pub fn isize prefix(*u8 p, isize n) {
 
 fn isize main() {
     fn isize(*u8, isize) scan = prefix;
+    if (scan(null, 0) != 0 || scan(null, -1) != 0)
+        return 3;
     for (isize i = 1; i < countof(data); i += 1) {
         data[i] = 0x80;
         if (scan(&data[1], countof(data) - 1) != i - 1)

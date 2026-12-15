@@ -58,6 +58,9 @@ Byte scans can merge the input vectors before testing their sign bits,
 avoiding separate comparison masks on x86. AVX2 scans reuse each pair's
 combined sign bits to locate a match once the first vector has passed.
 This lets the OR instructions load the second vector of each pair.
+Bounded scans with one unconditional load can start with a vector when
+the bounds and page checks pass. SSE2 and AVX2 can reuse the sign mask
+from the branch to locate the first failing byte.
 Scalar passes also combine byte accesses in straight-line `inline` helpers
 before costing, lower single-bit products to masks, fold conditional bit
 toggles into a shifted XOR, propagate exact branch conditions into phi
