@@ -1436,8 +1436,6 @@ bool X86::enableExt64(std::string_view name) {
   // an extension the wider unit in use has changes nothing
   if (!p->isMmx && vec.bytes > (p->bytes ? p->bytes : 16u))
     return true;
-  // SSE requires aligned memory operands, AVX-512 can combine three inputs with vpternlog.
-  vec.preferMemLogic = p->extAdd & EXT_AVX2;
   if (p->f16) {
     features |= FT_F16CVT;
     halfFromDouble = false;

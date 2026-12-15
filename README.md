@@ -55,9 +55,10 @@ On AVX-512, packed floating-point arithmetic uses 128 or 256 bits when
 all consumers need only those low lanes. Folded loads keep their exact
 width.
 Byte scans can merge the input vectors before testing their sign bits,
-avoiding separate comparison masks on x86. AVX2 scans reuse each pair's
-combined sign bits to locate a match once the first vector has passed.
-This lets the OR instructions load the second vector of each pair.
+avoiding separate comparison masks on x86. Once earlier vectors have
+passed, the sign bits of their OR with the next vector identify its
+first failing byte. Reusing these partial results saves two register
+copies on SSE2 and lets AVX2 and AVX-512 fold loads into OR operations.
 Bounded scans with one unconditional load can start with a vector when
 the bounds and page checks pass. SSE2 and AVX2 can reuse the sign mask
 from the branch to locate the first failing byte.
