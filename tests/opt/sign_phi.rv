@@ -6,6 +6,7 @@
 // ir-flags: --cpu +avx2
 // ir: vfirst
 // asm: pmovmskb
+// asm-count: 4 movdqu
 // asm-not: pcmpgtb
 
 pub fn isize prefix(*u8 p, isize n) {

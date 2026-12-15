@@ -55,7 +55,9 @@ On AVX-512, packed floating-point arithmetic uses 128 or 256 bits when
 all consumers need only those low lanes. Folded loads keep their exact
 width.
 Byte scans can merge the input vectors before testing their sign bits,
-avoiding separate comparison masks on x86.
+avoiding separate comparison masks on x86. AVX2 scans reuse each pair's
+combined sign bits to locate a match once the first vector has passed.
+This lets the OR instructions load the second vector of each pair.
 Scalar passes also combine byte accesses in straight-line `inline` helpers
 before costing, lower single-bit products to masks, fold conditional bit
 toggles into a shifted XOR, propagate exact branch conditions into phi

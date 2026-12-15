@@ -5225,6 +5225,7 @@ struct EarlyExit : VecBase {
     Block* VB = cur;
     Inst* got = nullptr;
     Inst* all = body(VB, vi, got);
+    Inst *o01 = nullptr, *o23 = nullptr;
     if (unroll == 4) {
       Inst* a1 = body(VB, mkW(VB, Op::Add, vi, k(VB, lanes)), got);
       Inst* a2 = body(VB, mkW(VB, Op::Add, vi, k(VB, 2 * lanes)), got);
@@ -5242,8 +5243,8 @@ struct EarlyExit : VecBase {
       Inst *v0 = nonNeg(all), *v1 = nonNeg(a1), *v2 = nonNeg(a2), *v3 = nonNeg(a3);
       if (v0 && v1 && v2 && v3 && !all->users.n && !a1->users.n && !a2->users.n && !a3->users.n) {
         Inst* neg1 = all->op == Op::LtS ? all->args[0] : mkV(P, Op::VSplat, k(P, -1));
-        Inst* o01 = mkV(VB, Op::Or, v0, v1);
-        Inst* o23 = mkV(VB, Op::Or, v2, v3);
+        o01 = mkV(VB, Op::Or, v0, v1);
+        o23 = mkV(VB, Op::Or, v2, v3);
         all = mkV(VB, Op::LtS, neg1, make(VB, Op::Or, lane, o01, o23));
       } else {
         all = make(VB, Op::And, all->ty, make(VB, Op::And, all->ty, all, a1), make(VB, Op::And, all->ty, a2, a3));
@@ -5271,7 +5272,9 @@ struct EarlyExit : VecBase {
       Block* curX = VX;
       for (u32 u = 0; u < unroll; u++) {
         Inst* base = u ? mkW(curX, Op::Add, vi, k(curX, u * lanes)) : vi;
-        Inst* m = body(curX, base, got);
+        // Once the first vector passed, the pair's sign bits are exactly the second's.
+        Inst* pair = U.preferMemLogic && (u & 1) ? (u == 1 ? o01 : o23) : nullptr;
+        Inst* m = pair ? mkV(curX, Op::LtS, all->args[0], pair) : body(curX, base, got);
         Block* hit = u + 1 < unroll ? blockAfter(curX) : curX;
         Block* nxt = u + 1 < unroll ? blockAfter(hit) : nullptr;
         if (nxt)

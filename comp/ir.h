@@ -745,6 +745,7 @@ struct VecUnit {
   bool slp = false;          // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;      // VPerm reads a constant control from memory (no register)
   bool earlyUnroll = false;  // unroll fixed-width EarlyExit loops 4x
+  bool preferMemLogic = false;  // prefer binary logic with a folded load in scans
   u32 width(u8 ty) const { return isVecFloat(ty) && fpBytes ? (u32)fpBytes : bytes; }
   u32 maxBytes() const { return fpBytes > bytes ? (u32)fpBytes : bytes; }
 };
