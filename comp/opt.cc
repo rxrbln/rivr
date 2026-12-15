@@ -1444,17 +1444,26 @@ RIVR_NOINLINE bool Opt::simplifyPhi(Inst* i) {
     }
   }
   if (isVecTy(i->ty) && i->args.n >= 2) {
+    // Merge the bytes before testing their signs, so VFirst can use the
+    // same sign bits as the VAll tests on the incoming paths.
+    Inst* lhs = i->args[0]->op == Op::LtS ? i->args[0]->args[0] : nullptr;
+    Inst* use = lhs ? irSoleUser(i) : nullptr;
+    bool signs = use && use->op == Op::VFirst && M.vec.bytes && i->ty == IT_V8 &&
+                 lhs->op == Op::VSplat && lhs->bb != i->bb && isK(lhs->args[0], -1);
     bool allNot = true;
-    for (Inst* a : i->args)
+    for (Inst* a : i->args) {
       allNot &= a->op == Op::Not && a->bb != i->bb && a->args[0]->ty == i->ty;
-    if (allNot) {
+      signs &= a->op == Op::LtS && a->bb != i->bb && a->args[0] == lhs;
+    }
+    if (allNot || signs) {
       Inst* np = insertAt(i->bb, 0, Op::Phi, i->ty, i->loc);
       for (Inst* a : i->args)
-        addArg(np, a->args[0]);
+        addArg(np, a->args[signs ? 1 : 0]);
       u32 k = 0;
       while (i->bb->insts[k]->op == Op::Phi)
         k++;
-      Inst* nn = insertAt(i->bb, k, Op::Not, i->ty, i->loc, np);
+      Inst* nn = signs ? insertAt(i->bb, k, Op::LtS, i->ty, i->loc, lhs, np)
+                       : insertAt(i->bb, k, Op::Not, i->ty, i->loc, np);
       replace(i, nn);
       return true;
     }

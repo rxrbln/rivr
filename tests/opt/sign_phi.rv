@@ -1,0 +1,29 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: x86-64
+// ir-flags: --cpu +avx2
+// ir: vfirst
+// asm: pmovmskb
+// asm-not: pcmpgtb
+
+pub fn isize prefix(*u8 p, isize n) {
+    isize i = 0;
+    while (i < n && p[i] < 128)
+        i += 1;
+    i
+}
+
+[385]u8 data;
+
+fn isize main() {
+    fn isize(*u8, isize) scan = prefix;
+    for (isize i = 1; i < countof(data); i += 1) {
+        data[i] = 0x80;
+        if (scan(&data[1], countof(data) - 1) != i - 1)
+            return 1;
+        data[i] = 0x7f;
+    }
+    if (scan(&data[1], countof(data) - 1) == countof(data) - 1) 0 else 2
+}

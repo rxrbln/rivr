@@ -51,6 +51,8 @@ other users also read the low bits.
 SLP discounts shared loads when costing a vector copy. When scalar uses
 are conditional, it can extract words from the vector on the paths that
 need them.
+Byte scans can merge the input vectors before testing their sign bits,
+avoiding separate comparison masks on x86.
 Scalar passes also combine byte accesses in straight-line `inline` helpers
 before costing, lower single-bit products to masks, fold conditional bit
 toggles into a shifted XOR, propagate exact branch conditions into phi
