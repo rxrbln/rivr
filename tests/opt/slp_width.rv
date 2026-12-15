@@ -1,0 +1,23 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: x86-64
+// ir-flags: --cpu +avx512
+// ir: :vf64 = fma
+// asm: pshufd
+// asm-count: 2 movdqu
+// asm-not: vpbroadcast
+
+pub fn pair(*f64 dst, *f64 a, *f64 b, f64 scale) {
+    f64 x = a[0] * scale + b[0], y = a[1] * scale + b[1];
+    dst[0] = x + scale;
+    dst[1] = y + scale;
+}
+
+fn isize main() {
+    [2]f64 a = [1.0, 3.0], b = [5.0, 7.0];
+    fn (*f64, *f64, *f64, f64) apply = pair;
+    apply(&b[0], &a[0], &b[0], 2.0);
+    if (b[0] == 9.0 && b[1] == 15.0) 0 else 1
+}

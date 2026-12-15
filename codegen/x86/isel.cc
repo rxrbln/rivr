@@ -820,25 +820,34 @@ struct Sel : ISel {
   bool low32(Inst* u) {
     return fuse32(u) || (u->ty == IT_W && ((u->lowBits && u->lowBits <= 32) || (u->zeroAbove && u->zeroAbove <= 32)));
   }
-  bool halfVLoad(const Inst* l) const {
-    return evex() && l->op == ::Op::VLoad && l->aux != 4 && l->size == laneBytes(l->ty) && isC(l->args[1]) &&
-           l->args.n == 2 && (u64)l->args[1]->imm * laneBytes(l->ty) == 32;
-  }
-  RIVR_NOINLINE bool halfFma(const Inst* i) const {
-    if (!evex() || i->op != ::Op::FMA || (i->ty != IT_VF32 && i->ty != IT_VF64))
-      return false;
-    bool hasHalf = false;
-    for (const Inst* x : i->args)
-      hasHalf |= halfVLoad(x->op == ::Op::FNeg ? x->args[0] : x);
-    if (!hasHalf)
-      return false;
-    for (const Inst* u : i->users) {
-      if (u->op == ::Op::DbgValue)
+  // Propagate the widest store back through lane-wise arithmetic.
+  // Unknown uses, including phis and unvisited blocks, need all lanes.
+  Vec<u8> fpBytes;
+  RIVR_NOINLINE void narrowFP(Block* b) {
+    for (u32 j = b->insts.n; j-- > 0;) {
+      Inst* i = b->insts[j];
+      if (i->dead || (i->ty != IT_VF32 && i->ty != IT_VF64) ||
+          (i->op != ::Op::VSplat && i->op != ::Op::FMA && i->op != ::Op::FAdd &&
+           i->op != ::Op::FSub && i->op != ::Op::FMul && i->op != ::Op::FDiv))
         continue;
-      if (u->op != ::Op::VStore || u->args[1] != i || !isC(u->args[2]) || (u64)u->args[2]->imm * laneBytes(i->ty) != 32)
-        return false;
+      u32 bytes = 0;
+      for (Inst* u : i->users) {
+        if (u->dead || u->op == ::Op::DbgValue)
+          continue;
+        u32 n = u->op == ::Op::VStore && u->size == laneBytes(i->ty) && u->args[1] == i ? irAccessBytes(u) : fpBytes[u->id];
+        if (n != 16 && n != 32) {
+          bytes = 0;
+          break;
+        }
+        bytes = std::max(bytes, n);
+      }
+      fpBytes[i->id] = bytes;
     }
-    return true;
+  }
+  u32 fpSize(Inst* i) const {
+    u32 n = fpBytes.n ? fpBytes[i->id] : 0;
+    return n == 16 ? (u32)X_V128 : n == 32 ? (u32)X_V256
+                                           : 0u;
   }
   bool hasMemOps() override { return true; }
   bool rmwFlags() override { return M.size; }
@@ -848,9 +857,9 @@ struct Sel : ISel {
       return false;
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (l->op == ::Op::VLoad) {
-      bool half = halfVLoad(l) && halfFma(u);
+      u32 width = fpBytes.n && fpBytes[u->id] ? fpBytes[u->id] : M.vec.width(l->ty);
       if (l->aux == 4 || l->size != laneBytes(l->ty) || !isC(l->args[1]) || l->args.n > 2 ||
-          (!half && (u64)l->args[1]->imm * laneBytes(l->ty) < M.vec.width(l->ty)) ||
+          (u64)l->args[1]->imm * laneBytes(l->ty) != width ||
           (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
           (avx1() && isVecFloat(l->ty) && !(l->aux & 2)) ||
           (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) ||
@@ -2360,6 +2369,7 @@ struct Sel : ISel {
     return true;
   }
   void vecPut(MInst& m, const VecForm& f, Inst* i) override {
+    m.aux |= fpSize(i);
     if (f.shape == VS_BIN && (memLoad(i->args[0]) || memLoad(i->args[1]))) {
       Inst* ld = memLoad(i->args[0]) ? i->args[0] : i->args[1];
       u32 other = ld == i->args[0] ? m.r[2] : m.r[1];
@@ -3049,7 +3059,7 @@ struct Sel : ISel {
   }
   RIVR_NOINLINE void vsplat(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
     if (a->op == ::Op::Const && splatZero(i)) {
-      vm(putU(VZERO, v(i), 0));
+      vm(putU(VZERO, v(i), 0)).aux |= fpSize(i);
       return;
     }
     if (sse2Legacy() && a->op == ::Op::Const) {
@@ -3082,6 +3092,10 @@ struct Sel : ISel {
       return;
     }
     u32 x = reg(a);
+    if (evex() && fl && fpSize(i) == X_V128) {
+      putI(PSHUFD, v(i), x, f64 ? 0x44 : 0).aux = x128();
+      return;
+    }
     if (evex() && !fl) {
       putVmRR(VPBROADCASTG, v(i), x);
       return;
@@ -3093,7 +3107,7 @@ struct Sel : ISel {
         MInst& m = putRR(MOVQ_XG, s, x);
         m.aux = k == 3 ? (u32)X_W : 0u;
       }
-      putVmRRi(VPBROADCAST, v(i), s, fl ? (f64 ? 17 : 16) : 1 << k);
+      putVmRRi(VPBROADCAST, v(i), s, fl ? (f64 ? 17 : 16) : 1 << k).aux |= fpSize(i);
       return;
     }
     if (fl && !mmx() && m32 && x87(x)) {
@@ -3563,7 +3577,7 @@ struct Sel : ISel {
       m.aux = x128();
       break;
     }
-    case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u) | (halfFma(i) ? (u32)X_V256 : 0u)); break;
+    case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u) | fpSize(i)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl) (aux 1: rem < lanes already)
     case ::Op::VLen: {
       u32 rem = reg(a), vl = rem, ones = newV(), m = newV();
@@ -5148,6 +5162,11 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   bool mm = ext & (EXT_MMX | EXT_3DNOW);
   s.vec = mm ? vecForms : vecForms + N3DNOW;
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
+  if (vec && s.evex()) {
+    s.fpBytes.assign(f.nextId, 0);
+    for (u32 j = f.blocks.n; j-- > 0;)
+      s.narrowFP(f.blocks[j]);
+  }
   s.initMuxFold();
   s.findLoops();
   s.run();
