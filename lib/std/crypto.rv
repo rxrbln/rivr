@@ -45,6 +45,9 @@ const [8]u32 P256_P = [
 const [8]u32 P256_N = [
     0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x00000000, 0xffffffff,
 ];
+const [8]u32 P256_N_MINUS_2 = [
+    0xfc63254f, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x00000000, 0xffffffff,
+];
 
 const [8]u32 P256_B = [
     0x27d2604b, 0x3bce3c3e, 0xcc53b0f6, 0x651d06b0, 0x769886bc, 0xb3ebbd55, 0xaa3a93e7, 0x5ac635d8,
@@ -498,6 +501,135 @@ pub fn bool p256_keygen(*u8 priv, *u8 pubkey) {
             return p256_base_mul(priv, pubkey);
     }
     false
+}
+
+// --- ECDSA P-256 signing over the scalar field mod n ---
+
+fn u64 sc_sub_n_once(*u32 r) {
+    u64 borrow = 0;
+    for (isize i = 0; i < 8; i += 1) {
+        u64 av = r[i] as u64, bv = P256_N[i] as u64 + borrow;
+        r[i] = (av - bv) as u32;
+        borrow = if (av < bv) 1 else 0;
+    }
+    borrow
+}
+
+fn bool sc_is_zero(*u32 a) {
+    u32 x = 0;
+    for (isize i = 0; i < 8; i += 1)
+        x |= a[i];
+    x == 0
+}
+
+fn sc_add(*u32 r, *u32 a, *u32 b) {
+    u64 c = 0;
+    for (isize i = 0; i < 8; i += 1) {
+        c += a[i] as u64 + b[i] as u64;
+        r[i] = c as u32;
+        c >>= 32;
+    }
+    while (c != 0 || limbs_ge(&r[0], &P256_N[0]))
+        c -= sc_sub_n_once(r);
+}
+
+fn sc_mul(*u32 r, *u32 a, *u32 b) {
+    [8]u32 acc;
+    for (isize i = 0; i < 8; i += 1)
+        acc[i] = 0;
+    for (isize bit = 255; bit >= 0; bit -= 1) {
+        sc_add(&acc[0], &acc[0], &acc[0]);
+        if (((b[bit >> 5] >> (bit & 31) as u8) & 1) != 0)
+            sc_add(&acc[0], &acc[0], a);
+    }
+    for (isize i = 0; i < 8; i += 1)
+        r[i] = acc[i];
+}
+
+fn sc_inv(*u32 r, *u32 a) {
+    [8]u32 res;
+    for (isize i = 0; i < 8; i += 1)
+        res[i] = 0;
+    res[0] = 1;
+    for (isize bit = 255; bit >= 0; bit -= 1) {
+        sc_mul(&res[0], &res[0], &res[0]);
+        if (((P256_N_MINUS_2[bit >> 5] >> (bit & 31) as u8) & 1) != 0)
+            sc_mul(&res[0], &res[0], a);
+    }
+    for (isize i = 0; i < 8; i += 1)
+        r[i] = res[i];
+}
+
+fn sc_from_be_mod_n(*u32 out, *u8 in) {
+    Fe f;
+    fe_from_be(&f, in);
+    for (isize i = 0; i < 8; i += 1)
+        out[i] = f.v[i];
+    if (limbs_ge(&out[0], &P256_N[0]))
+        sc_sub_n_once(out);
+}
+
+fn sc_to_be(*u32 a, *u8 out) {
+    Fe f;
+    for (isize i = 0; i < 8; i += 1)
+        f.v[i] = a[i];
+    fe_to_be(&f, out);
+}
+
+// sign the 32-byte SHA-256 digest hash with 32-byte BE private key priv;
+// writes the two 32-byte BE ECDSA components r_out and s_out
+pub fn bool p256_sign(*u8 hash, *u8 priv, *u8 r_out, *u8 s_out) {
+    Fe df;
+    fe_from_be(&df, priv);
+    [8]u32 d;
+    for (isize i = 0; i < 8; i += 1)
+        d[i] = df.v[i];
+    if (sc_is_zero(&d[0]) || limbs_ge(&d[0], &P256_N[0]))
+        return false;
+
+    [8]u32 e;
+    sc_from_be_mod_n(&e[0], hash);
+
+    P256Point g;
+    fe_from_const(&g.x, &P256_GX[0]);
+    fe_from_const(&g.y, &P256_GY[0]);
+    fe_one(&g.z);
+    g.inf = false;
+
+    for (isize tries = 0; tries < 64; tries += 1) {
+        [32]u8 kb;
+        if (!rand_bytes(&kb[0], P256_SIZE))
+            return false;
+        [8]u32 k;
+        sc_from_be_mod_n(&k[0], &kb[0]);
+        if (sc_is_zero(&k[0]))
+            continue;
+
+        P256Point kg;
+        p256_scalarmul(&kg, &kb[0], &g);
+        Fe px, py;
+        if (!p256_to_affine(&kg, &px, &py))
+            continue;
+        [8]u32 r;
+        for (isize i = 0; i < 8; i += 1)
+            r[i] = px.v[i];
+        if (limbs_ge(&r[0], &P256_N[0]))
+            sc_sub_n_once(&r[0]);
+        if (sc_is_zero(&r[0]))
+            continue;
+
+        [8]u32 rd, m, kinv, s;
+        sc_mul(&rd[0], &r[0], &d[0]);
+        sc_add(&m[0], &e[0], &rd[0]);
+        sc_inv(&kinv[0], &k[0]);
+        sc_mul(&s[0], &kinv[0], &m[0]);
+        if (sc_is_zero(&s[0]))
+            continue;
+        sc_to_be(&r[0], r_out);
+        sc_to_be(&s[0], s_out);
+        return true;
+    }
+    return false;
 }
 
 // compute 32-byte BE shared secret X from 32-byte priv and 65-byte peer_pub

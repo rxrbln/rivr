@@ -32,6 +32,9 @@ pub const u8 KRNL_OP_POLL = 30;
 pub const u8 KRNL_OP_YIELD = 31;
 pub const u8 KRNL_OP_SIGNAL = 32;
 pub const u8 KRNL_OP_PROTECT = 33;
+pub const u8 KRNL_OP_FORK = 41;
+pub const u8 KRNL_OP_EXEC = 42;
+pub const u8 KRNL_OP_SIGACTION = 43;
 pub const u8 KRNL_OP_DUP2 = 49;
 pub const u8 KRNL_OP_FTRUNCATE = 52;
 pub const u8 KRNL_OP_ISATTY = 53;
@@ -614,6 +617,12 @@ fn i64 krnl_write_at(i64 fd, *u8 buf, i64 n, u64 at, bool is_file) {
         return off;
     }
     -5
+}
+
+// A forked child has no SHM mappings of its own: the next I/O remaps the window.
+pub fn krnl_after_fork() {
+    g_krnl_shm_buf = null;
+    g_krnl_shm_id = 0;
 }
 
 pub fn krnl_exit(i64 code) {

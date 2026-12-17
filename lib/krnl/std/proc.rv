@@ -12,8 +12,74 @@ pub const isize SPAWN_ARG_COUNT = KRNL_SPAWN_ARG_COUNT;
 pub const isize SPAWN_ARG_BYTES = KRNL_SPAWN_ARG_BYTES;
 
 pub fn i64 getpid() return 0;
-pub fn i64 fork() return -38;
-pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return -38;
+
+pub fn i64 fork() {
+    i64 r = krnl_ring_call(KRNL_OP_FORK, 0, 0, 0, 0);
+    if (r == 0)
+        krnl_after_fork();
+    r
+}
+
+// Replaces the current task image with the ELF at path, keeping the PID and fds.
+pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
+    if (path == null)
+        return -22;
+    KrnlStatInfo st;
+    i64 sr = KRNL_ERR_AGAIN;
+    while (sr == KRNL_ERR_AGAIN)
+        sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0, 0,
+            (&st) as usize as u64);
+    if (sr != 0 || st.kind != 1 || st.size < 52 || st.size > 524288)
+        return -2;
+    i64 total = st.size as i64;
+    *u8 elf_buf = alloc(total);
+    if (elf_buf == null)
+        return -12;
+    i64 fd = krnl_open(path, O_RDONLY);
+    if (fd < 0) {
+        free(elf_buf);
+        return -2;
+    }
+    i64 off = 0;
+    while off < total {
+        i64 n = krnl_read(fd, &elf_buf[off], total - off);
+        if (n <= 0)
+            break;
+        off += n;
+    }
+    krnl_close(fd);
+    if (off != total) {
+        free(elf_buf);
+        return -5;
+    }
+    [KRNL_SPAWN_ARG_BYTES]u8 args;
+    isize len = 0;
+    if argv != null {
+        for (isize i = 0; argv[i] != null; i += 1) {
+            isize n = strlen(argv[i]) as isize + 1;
+            if (i >= KRNL_SPAWN_ARG_COUNT || n > countof(args) - len) {
+                free(elf_buf);
+                return -7;
+            }
+            for (isize j = 0; j < n; j += 1)
+                args[len + j] = argv[i][j];
+            len += n;
+        }
+    }
+    if len == 0 {
+        len = strlen(path) as isize + 1;
+        if len > countof(args) {
+            free(elf_buf);
+            return -7;
+        }
+        for (isize j = 0; j < len; j += 1)
+            args[j] = path[j];
+    }
+    i64 r = krnl_ring_call(KRNL_OP_EXEC, 0, elf_buf as usize as u64, total as u32,
+        KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, (&args[0]) as usize as u64, len as u64);
+    free(elf_buf);
+    r
+}
 
 pub const i64 WNOHANG = 1;
 
