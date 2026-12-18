@@ -1249,6 +1249,14 @@ const CpuModel* cpuModel(std::string_view name, std::string_view target, StrBuf&
   return nullptr;
 }
 
+Vec<const CpuModel*> cpuModels(std::string_view target) {
+  Vec<const CpuModel*> result;
+  for (const CpuModel& c : models)
+    if (inList(c.targets, target))
+      result.push(&c);
+  return result;
+}
+
 // d signed digits take d shifts and d - 1 adds, a chain d deep: the most
 // digits whose chain is shorter than the multiplier's latency and, as
 // independent products overlap, takes fewer ALU cycles than its occupancy

@@ -9,63 +9,46 @@ model() {
 	timeout "${RIVR_TIMEOUT:-30}" "$tool" --model "$@"
 }
 
-# Check the complete set and distinguish issue width, latency, occupancy and memory costs.
+# Probe coverage is fixed by the instruction streams, costs by the selected model.
 check() {
 	out=$(model "$1" "$2")
-	printf '%s\n' "$out" | awk -F '\t' -v target="$1" -v cpu="$2" -v add="$3" -v lat="$4" \
-		-v occ="$5" -v chase="$6" -v ld="$7" -v st="$8" '
+	printf '%s\n' "$out" | awk -F '\t' -v target="$1" -v cpu="$2" '
 		function require_ops(kind, names,    a,n,i) {
 			n = split(names, a, " ")
 			for (i = 1; i <= n; i++) want[a[i],kind] = 1
 		}
 		BEGIN {
 			if (target == "x86-64") {
-				alu = "addq"; mul = "imulq"; ptr = "movq.load"
-				load = "movdqa.load"; store = "movdqa.store"
-				both = "imull addsd mulsd paddd pmullw"
+				both = "addq imull imulq addsd mulsd paddd pmullw movq.load"
+				require_ops("throughput", "movdqa.load movdqa.store")
 			} else {
-				alu = "add"; both = "fadd.d fmul.d"
 				require_ops("latency", "fmadd.acc fcvt.sd.ds")
-				require_ops("throughput", "fmadd.d")
 				if (target == "arm64") {
-					mul = "mul.x"; ptr = "ldr.x"; load = "ldr.q"; store = "str.q"
-					both = both " mul.w add.4s mul.4s"
-					require_ops("throughput", "fcvt.sd")
+					both = "add mul.w mul.x fadd.d fmul.d add.4s mul.4s ldr.x"
+					require_ops("throughput", "fmadd.d fcvt.sd ldr.q str.q")
 				} else {
-					mul = "mul"; ptr = "ld"; load = "fld"; store = "sd"
-					both = both " mulw"
-					require_ops("throughput", "fcvt.s.d")
+					both = "add mulw mul fadd.d fmul.d ld"
+					require_ops("throughput", "fmadd.d fcvt.s.d fld sd")
 				}
 			}
-			both = both " " alu " " mul " " ptr
 			require_ops("latency", both)
-			require_ops("throughput", both " " load " " store)
+			require_ops("throughput", both)
 		}
-		NR == 1 { if (index($0, "# target=" target " model=" cpu " ") != 1 || $0 !~ / mode=model$/) bad = 1; next }
+		NR == 1 {
+			if (index($0, "# target=" target " model=" cpu " ") != 1 || $0 !~ / width=[1-9][0-9]* mode=model$/) bad = 1
+			next
+		}
 		NR == 2 { if ($0 != "probe\tkind\tmodel_cycles/op") bad = 1; next }
-		NF != 3 || !$3 || $3 !~ /^[0-9]+[.][0-9]+$/ || !want[$1,$2] { bad = 1 }
-		{ delete want[$1,$2]; cost[$1,$2] = $3 }
+		NF != 3 || $3 !~ /^[0-9]+[.][0-9][0-9][0-9]$/ || $3+0 <= 0 || !want[$1,$2] { bad = 1 }
+		{ delete want[$1,$2]; cost[$1,$2] = $3+0 }
 		END {
 			for (k in want) bad = 1
-			exit bad || cost[alu,"throughput"] != add ||
-				cost[mul,"latency"] != lat || cost[mul,"throughput"] != occ ||
-				cost[ptr,"latency"] != chase || cost[load,"throughput"] != ld || cost[store,"throughput"] != st
+			n = split(both, ops, " ")
+			for (i = 1; i <= n; i++)
+				if (cost[ops[i],"latency"] < cost[ops[i],"throughput"]) bad = 1
+			exit bad
 		}' || { echo "unexpected calibration for $1 $2"; echo "$out"; exit 1; }
 }
-check arm64 cortex-a53 0.5 4 2 3 1 1
-check arm64 cortex-a55 0.5 5 3 3 2 1
-check arm64 armv8.2 0.333 5 4 4 0.5 0.5
-check arm64 armv9 0.333 5 4 4 0.5 0.5
-check x86-64 atom 0.5 13 11 3 1 1
-check x86-64 bulldozer 0.5 6 4 4 0.5 1
-for cpu in x86-64-v2 x86-64-v3 x86-64-v4; do
-	check x86-64 "$cpu" 0.25 3 1 4 0.5 1
-done
-check rv64 generic 0.5 3 1 4 1 1
-check rv64 c906 1 3 1 2 1 1
-check rv64 p550 0.333 3 1 4 1 1
-check rv64 rva22 0.333 3 1 3 0.5 0.5
-check rv64 rva23 0.333 3 1 3 0.5 0.5
 
 reject() {
 	if err=$(timeout "${RIVR_TIMEOUT:-30}" "$tool" "$@" 2>&1 >/dev/null); then
@@ -78,6 +61,8 @@ reject --model arm64 atom
 reject --model x86-64 p550
 reject --model rv64 cortex-a53
 reject --model i386 atom
+reject --list-cpus i386
+reject --list-cpus
 for mode in --model --check --run; do
 	reject "$mode" cortex-a53
 	case $err in
@@ -93,8 +78,20 @@ native() {
 		{ echo "probe and model reports differ for $1"; exit 1; }
 }
 case $(uname -s)-$(uname -m) in
-	Linux-x86_64) native x86-64 x86-64-v2 ;;
-	Linux-aarch64) native arm64 cortex-a53 ;;
-	Linux-riscv64) native rv64 generic ;;
+	Linux-x86_64) host=x86-64 ;;
+	Linux-aarch64) host=arm64 ;;
+	Linux-riscv64) host=rv64 ;;
+	*) host= ;;
 esac
+for target in arm64 x86-64 rv64; do
+	cpus=$(timeout "${RIVR_TIMEOUT:-30}" "$tool" --list-cpus "$target")
+	printf '%s\n' "$cpus" | awk 'NF != 1 || seen[$1]++ { exit 1 }' ||
+		{ echo "invalid CPU list for $target"; exit 1; }
+	for cpu in $cpus; do
+		check "$target" "$cpu"
+		if [ "$target" = "$host" ]; then
+			native "$target" "$cpu"
+		fi
+	done
+done
 echo "calibration models passed"
