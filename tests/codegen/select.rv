@@ -1,0 +1,28 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// codegen: arm64 cortex-a53 pick csel branches<=0 frame<=0
+// codegen: arm64 cortex-a53 scale madd bytes<=8
+// codegen: arm64 cortex-a55 scale madd bytes<=8
+// codegen: x86-64 - pick cmov branches<=0 frame<=0
+// codegen: ppc - pick branches<=0 spills<=0
+// codegen: rv64 +zicond pick czero.eqz czero.nez branches<=0
+
+pub fn u32 pick(u32 a, u32 b, u32 x, u32 y) {
+    if (a < b) x else y
+}
+
+pub fn u32 scale(u32 x, u32 a, u32 b) {
+    x * a + b
+}
+
+fn isize main() {
+    fn u32(u32, u32, u32, u32) p = pick;
+    fn u32(u32, u32, u32) s = scale;
+    if (p(7, 7, 5, 3) != 3 || p(0, 0xffffffff, 5, 3) != 5)
+        return 1;
+    if (s(0xffffffff, 2, 3) != 1 || s(4, 9, 7) != 43)
+        return 2;
+    0
+}

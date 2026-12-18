@@ -258,6 +258,23 @@ The RISC-V test in `tests/opt/fuzz_rvv.rv` checks that vector register
 groups leave room for both inputs and the accumulator copy when the
 compiler fuses a multiply and an add.
 
+`make test-codegen` checks the allocated assembly and per-function budgets
+in `tests/codegen/` at `-O2`. Both `make test` and `make test-all` include
+these checks and execute the programs through the usual target runners.
+
+```
+// codegen: arm64 cortex-a53 rotate extr ops<=3 bytes<=8 frame<=0
+// codegen: x86-64 - rotate roli|rori !call
+```
+
+Each line names the target, CPU or extensions (`-` for the baseline), and
+function. Mnemonics match whole operations in that function's `-S` listing.
+Use `|` for alternatives, `!` to forbid an operation and `key<=N` for an
+upper bound on a numeric `--opt-stats` field. Missing or ambiguous functions
+and missing metrics fail. Run a single file with
+`tests/codegen/run.sh tests/codegen/word.rv` or select architectures with
+`CODEGEN_TARGETS="arm64 ppc" make test-codegen`.
+
 `make bench` calibrates each implementation of each kernel separately. A short
 pilot estimates how much work fits in 100 ms. The driver then times that
 amount of work three times. Quick and default use the fastest sample

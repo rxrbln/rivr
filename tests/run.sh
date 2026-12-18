@@ -524,10 +524,10 @@ tally() {
 # (all programs with ALL_MODES=1 or ALL=1)
 run_all() {
 	pending=
-	for t in tests/*.rv tests/opt/*.rv $(ls tests/c/*.expect | sed 's/expect$/c/'); do
+	for t in tests/*.rv tests/opt/*.rv tests/codegen/*.rv $(ls tests/c/*.expect | sed 's/expect$/c/'); do
 		[ -e "$t" ] || continue
 		n=$(basename ${t%.*})
-		case $t in tests/opt/*) n=opt-$n ;; tests/c/*) n=c-$n ;; esac
+		case $t in tests/opt/*) n=opt-$n ;; tests/codegen/*) n=codegen-$n ;; tests/c/*) n=c-$n ;; esac
 		[ -f tests/$TARGET.tests ] && ! grep -qx "$n" tests/$TARGET.tests && continue
 		only=$(sed -n 's,^// only: *,,p' $t)
 		[ -n "$only" ] && case " $only " in *" $TARGET "*) ;; *) continue ;; esac
