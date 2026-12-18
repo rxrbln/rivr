@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // only: bpf bpfeb
 // ir-target: bpf
+// ir-standalone
 // asm: atomic64
 // asm: atomic32
 // asm: atomic_cmpxchg64

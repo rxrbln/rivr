@@ -249,6 +249,14 @@ make test-tools                              # test the 128 Unix tool ports agai
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
 
+The optimizer checks in `tests/opt/` require successful compilation and
+matching test functions in each requested listing, even for negative
+assertions. Use `// ir-standalone` for a self-contained fixture such as
+the baseline BPF atomic test to omit the runtime from the IR and assembly
+checks. `tests/fuzz/run.sh` requires every requested seed to complete
+and every input to run successfully. Run `make test-runners` to
+exercise these failure paths in a temporary directory.
+
 Reduced fuzz cases run with `make test`, and `tests/fuzz/` provides a
 differential random program generator (`rvgen`), delta reducer (`rvreduce`),
 and compile-time scaling harness (`scale.sh`). The PA-RISC regression in

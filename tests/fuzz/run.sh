@@ -40,6 +40,7 @@ OUT=tmp/fuzz
 
 if [ "$1" != --one ]; then
 	first=${1:-1} count=${2:-100}
+	[ "$count" -gt 0 ] || { echo "COUNT must be positive" >&2; exit 1; }
 	[ $# -gt 2 ] && shift 2 || shift $#
 	build_tool rvgen
 	build_sims "$CFGS"
@@ -47,10 +48,11 @@ if [ "$1" != --one ]; then
 	[ -n "$REMOTE" ] && { REMOTE_M=$(tests/remote.sh -m) || exit 1; export REMOTE REMOTE_M; }
 	mkdir -p $OUT
 	seq $first $((first + count - 1)) | CFGS="$CFGS" INPUTS="$INPUTS" RIVR="$RIVR_BIN" xargs -P ${JOBS:-$(nproc)} -I{} "$0" --one {} "$@" > $OUT/log.$$
-	grep -v ': ok$' $OUT/log.$$
-	echo "$(grep -c ': ok$' $OUT/log.$$) of $count programs passed"
-	! grep -q -v ': ok$' $OUT/log.$$
 	st=$?
+	awk -v first="$first" -v count="$count" '
+		/^seed [0-9]+: ok$/ && $2+0 >= first && $2+0 < first+count && !seen[$2]++ { n++; next }
+		{ print; failed = 1 }
+		END { print n+0, "of", count, "programs passed"; exit (failed || n != count) }' $OUT/log.$$ || st=1
 	rm -f $OUT/log.$$
 	exit $st
 fi
@@ -132,7 +134,10 @@ for cfg in $CFGS; do
 	fi
 	run $d/p.rv $n.bin > $n.out 2> $n.runerr; rc=$?
 	if [ $rc != 0 ]; then echo "seed $seed: RUN FAIL $cfg (exit $rc)"; st=fail; continue; fi
-	for i in $INPUTS; do run $d/p.rv $n.bin $i > $n.out.$i 2> /dev/null; done
+	for i in $INPUTS; do
+		run $d/p.rv $n.bin $i > $n.out.$i 2> /dev/null ||
+			{ echo "seed $seed: RUN FAIL $cfg (input $i, exit $?)"; st=fail; continue 2; }
+	done
 	if [ -z "$ref" ]; then ref=$n reft=$t refo=$o refcfg=$cfg
 	elif ! cmp -s $ref.out $n.out; then
 		# right on the host's own CPU: the emulator's result, not the compiler's
@@ -172,7 +177,8 @@ for cfg in $CFGS; do
 			echo "seed $seed: COMPILE FAIL $cfg (e.rv): $(head -n 1 $n.e.err)"; st=fail
 		else
 			for i in "" $INPUTS; do
-				run $d/e.rv $n.e $i 2> /dev/null | cmp -s - $n.out${i:+.$i} || { echo "seed $seed: EMI DIFF $cfg${i:+ (input $i)}"; st=fail; break; }
+				run $d/e.rv $n.e $i > $n.e.out 2> /dev/null &&
+					cmp -s $n.e.out $n.out${i:+.$i} || { echo "seed $seed: EMI DIFF $cfg${i:+ (input $i)}"; st=fail; break; }
 			done
 		fi
 	fi

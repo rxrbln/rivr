@@ -41,6 +41,7 @@ expect_diags() {
 # listing) as the third argument
 expect_ir() {
 	k=${3:-ir}
+	[ -s "$2" ] || { echo "no test functions in $k output"; return 1; }
 	sed -n "s,^// $k: *,,p" $1 | while IFS= read -r w; do
 		grep -qF -- "$w" $2 || { echo "  missing: $w"; return 1; }
 	done || return 1
@@ -927,6 +928,26 @@ part_level() {
 # the optimized IR of tests/opt is target independent for 64-bit words (rv64,
 # or the target of "// ir-target: T" for a target feature, with the options
 # of "// ir-flags:"); "// asm:" lines check that target's -S listing
+check_ir() {
+	it=$(sed -n 's,^// ir-target: *,,p' $t)
+	it=${it:-rv64}
+	rt="lib/sys/$it.rv lib/std.rv"
+	grep -qx "// ir-standalone" "$t" && rt=
+	set -- --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) $rt $t
+	# Only the test's own functions count. Check the producer before filtering.
+	own='BEGIN { while ((getline l < src) > 0) if (l ~ /^(pub )?fn /) { sub(/^(pub )?fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }'
+	$RIVR "$@" --dump-ir > $OUT/$n.ir || return 1
+	awk -v src="$t" "$own"'
+		/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own || return 1
+	expect_ir $t $OUT/$n.own || return 1
+	if grep -q "^// asm" $t; then
+		$RIVR "$@" -c -S -o $OUT/$n.o > $OUT/$n.s || return 1
+		awk -v src="$t" "$own"'
+			/^[^\t.#]/ { name = $1; sub(/:.*/, "", name); on = (name in keep) } on' $OUT/$n.s > $OUT/$n.asm || return 1
+		expect_ir $t $OUT/$n.asm asm
+	fi
+}
+
 part_ir() {
 	OUT=tmp/tests/ir
 	pass=0 fail=0
@@ -941,21 +962,8 @@ part_ir() {
 	for t in tests/opt/*.rv; do
 		[ -e "$t" ] || continue
 		n=$(basename $t .rv)
-		it=$(sed -n 's,^// ir-target: *,,p' $t)
-		it=${it:-rv64}
-		$RIVR --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) --dump-ir lib/sys/$it.rv lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
-		# only the test's own functions, the runtime is not checked
-		own='BEGIN { while ((getline l < src) > 0) if (l ~ /^(pub )?fn /) { sub(/^(pub )?fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }'
-		awk -v src="$t" "$own"'
-			/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own
-		: > $OUT/$n.asm
-		if grep -q "^// asm" $t; then
-			$RIVR --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) -c -S lib/sys/$it.rv lib/std.rv $t -o $OUT/$n.o 2>> $OUT/$n.cerr |
-				awk -v src="$t" "$own"'
-				/^[^\t.#]/ { name = $1; sub(/:.*/, "", name); on = (name in keep) } on' > $OUT/$n.asm
-		fi
-		if expect_ir $t $OUT/$n.own > $OUT/$n.why && expect_ir $t $OUT/$n.asm asm >> $OUT/$n.why; then pass=$((pass+1)); else
-			echo "FAIL ir $n"; sed 's/^/  /' $OUT/$n.why; fail=$((fail+1))
+		if check_ir > $OUT/$n.why 2> $OUT/$n.cerr; then pass=$((pass+1)); else
+			echo "FAIL ir $n"; sed 's/^/  /' $OUT/$n.cerr $OUT/$n.why; fail=$((fail+1))
 		fi
 	done
 	summary "ir -O2"

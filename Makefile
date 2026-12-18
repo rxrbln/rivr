@@ -88,3 +88,8 @@ clean:
 .PHONY: all test test-all test-tools fuzz ulp bench bench-deflate cross clean
 
 -include $(OBJ:.o=.d)
+
+.PHONY: test-runners
+test test-all: test-runners
+test-runners:
+	tests/check-runners.sh
