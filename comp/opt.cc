@@ -4798,7 +4798,8 @@ bool Opt::holds(Op op, bool swapped, i64 v, i64 c) {
 
 // the outcome of compare q on the edge into T from its k-th predecessor
 bool Opt::edgeDecides(Block* T, u32 k, Inst* q, i64& out) {
-  if (q->args.n != 2)
+  // Equal phi operands in different blocks can come from different edges.
+  if ((!isCmp(q->op) && !isFCmp(q->op)) || q->args.n != 2)
     return false;
   scrFacts.clear();
   edgeFacts(T, k, scrFacts);
