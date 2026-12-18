@@ -8,6 +8,7 @@
 // stderr: drv0+
 // stderr: main+
 // modes: ext
+// flags-rv64: --verify-mir
 import std;
 volatile u64 vseed = 2024;
 u64 gsum, gd;

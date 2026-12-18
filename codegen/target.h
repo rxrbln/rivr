@@ -217,6 +217,8 @@ inline RIVR_NOINLINE void instOperands(Target& T, const MFunc& f, const MInst& m
   T.operands(m, uses, defs, clobber);
 }
 
+void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated);
+
 struct InstOpsView {
   const u32 *dp, *up;
   u32 dn, un;
