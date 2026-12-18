@@ -345,14 +345,23 @@ build/calibrate --check arm64 cortex-a55
 taskset -c 2 build/calibrate --run arm64 cortex-a55 > a55.tsv
 ```
 
-Each probe counts user CPU cycles with Linux perf events. Missing or
-multiplexed counters fail the run. The tab-separated report gives cycles
-per operation and the measured minus modeled difference. Dependent chains
-test latency. Independent streams test reciprocal throughput. The model
-bounds account for issue width, execution units, occupancy and transfer
-width. The `fcvt.sd.ds` chain reports the mean per conversion in a double
-to single to double round trip. Loop control and setup contribute to the
-measurements. Investigate differences before adjusting scheduler costs.
+Each probe runs one untimed warm-up followed by seven separately counted
+windows of 8,388,608 operations each. Linux perf events count user CPU
+cycles. Missing or multiplexed counters fail the run.
+
+The tab-separated report uses the median window for `cycles`,
+`measured_cycles/op` and the difference from the model. It includes the
+minimum and maximum cycles per operation and the raw window counts in
+execution order. A spread of more than 5% of the median between the
+fastest and slowest windows flags the probe as `noisy`. Check these rows
+before using the measurements for tuning. No windows are discarded.
+
+Dependent chains test latency. Independent streams test reciprocal
+throughput. The model bounds account for issue width, execution units,
+occupancy and transfer width. The `fcvt.sd.ds` chain reports the mean per
+conversion in a double to single to double round trip. Loop control and
+setup contribute to the measurements. Investigate differences before
+adjusting scheduler costs.
 
 ## Performance Snapshot
 
