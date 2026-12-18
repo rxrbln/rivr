@@ -333,7 +333,8 @@ The probes use baseline instructions so the same set runs across models
 of a target. All three cover integer and floating-point arithmetic,
 dependent loads and memory throughput. x86-64 includes SSE2, arm64 includes
 NEON and rv64 uses scalar RV64GC. The x86-64-v2, v3 and v4 models share
-the same cost table. Omitting TARGET selects arm64.
+the same cost table. All three modes require a target (`arm64`, `x86-64`
+or `rv64`) followed by a CPU model.
 
 On Linux, build for the target being measured. `--check` runs each probe
 for one iteration without counters, including under QEMU. For a hardware
