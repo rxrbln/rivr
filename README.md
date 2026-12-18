@@ -242,6 +242,7 @@ Requires only a C++17 compiler (`g++` or `clang++`) and `make`:
 
 ```sh
 make                                         # build build/rivr
+make clean                                   # remove build/ and preserve worktrees and saved tests in tmp/
 TARGETS="x86-64 ppc" make test               # run compiler & runtime test suites
 make test                                    # run all targets (natively or under qemu)
 make test-all                                # full sweep across -O0, -O1, -O2, -O3

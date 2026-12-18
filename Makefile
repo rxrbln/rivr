@@ -83,7 +83,7 @@ cross:
 	$(foreach t,$(CROSS_TARGETS),$(MAKE) BUILD=objs/cross/$(t) CXX="$(CROSS_$(t))" LDFLAGS=-static objs/cross/$(t)/rivr &&) true
 
 clean:
-	rm -rf build tmp
+	rm -rf build
 
 .PHONY: all test test-all test-tools fuzz ulp bench bench-deflate cross clean
 
