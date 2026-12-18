@@ -1353,7 +1353,7 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
     if (!done[idx])
       continue;
     optimize(M, f, opt.optLevel);
-    IRStats stats;
+    IRStats stats{};
     if (opt.optStats)
       stats = {fnSize[idx], irSize(f)};
     if (opt.verifyIr)

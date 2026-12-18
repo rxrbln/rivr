@@ -72,6 +72,8 @@ struct Flow {
     return false;
   }
   bool clobbered(u32 r) {
+    if (T.ri.hasAny(f.callPreserved, r))
+      return false;
     return T.ri.hasAny(T.ri.callerSaved, r) || T.ri.hasAny(T.ri.vecClobbered, r);
   }
 

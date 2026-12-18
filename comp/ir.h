@@ -631,6 +631,7 @@ enum Feature : u64 {
   FT_FSRM = 1ull << 43,     // x86 Fast Short REP MOVSB/STOSB
   FT_CCMP = 1ull << 44,     // compares under the condition of the one before (And, Or of compares)
   FT_ANDN = 1ull << 45,     // and with a complement (And of a Not)
+  FT_LAST = FT_ANDN,
 };
 // a fused multiply-add instruction for float type ty
 inline bool hasFMA(u64 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }

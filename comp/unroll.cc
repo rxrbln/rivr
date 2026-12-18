@@ -230,7 +230,7 @@ struct Unroller {
       return false;
     Inst* value = store->args[1];
     if (value->op == Op::Load && inLoop(value))
-      return store->args[0] != value && irSoleUser(value) == store;
+      return (!load || value == load) && store->args[0] != value && irSoleUser(value) == store;
     if (fp) {
       // Under pressure, require a constant start and enough work for the full factor.
       return !load && isFloatTy(value->ty) && inLoop(value) && iv->args[pk]->op == Op::Const && copies == M.unroll &&
