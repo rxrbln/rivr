@@ -17,6 +17,15 @@ SRC := $(shell find comp front -name "*.cc" | sort) \
 BUILD ?= build
 OBJ := $(SRC:%.cc=$(BUILD)/%.o)
 
+# Match the ABI of the compiler we build, including cross builds and -m32.
+# Clang exposes its multiarch directory in the header search list.
+MULTIARCH := $(shell $(CXX) $(CXXFLAGS) -print-multiarch 2>/dev/null || \
+             $(CXX) $(CXXFLAGS) -E -v -x c++ /dev/null 2>&1 | \
+             sed -n 's,^ /usr/include/\([[:alnum:]_.+-]*-linux-[[:alnum:]_.+-]*\)$$,\1,p' | head -1)
+ifneq ($(MULTIARCH),)
+$(BUILD)/comp/compile.o: private override CXX += -DRIVR_MULTIARCH='"$(MULTIARCH)"'
+endif
+
 all: $(BUILD)/rivr
 
 $(BUILD)/rivr: $(OBJ)
