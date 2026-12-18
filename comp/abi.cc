@@ -586,7 +586,8 @@ struct Abi {
     if (fp && dw < 4)
       x.ty = wide ? (u8)IT_I64 : (u8)IT_W;
     if (x.ty != IT_I64) {
-      slot(dw++, 4, fp && dw >= 4, 0, 4);
+      u32 k = dw++;
+      slot(k, 4, fp && k >= 4, 0, 4);
       dw += x.ty == IT_F64;
       return;
     }
