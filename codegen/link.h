@@ -62,7 +62,8 @@ inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
 }
 // resolves all relocations of o for the layout
 void link(Obj& o, ObjTarget& T, const Layout& L);
-// 16-byte eager-bound PLT stub: jumps indirect through gotSlotVA (false if target unsupported)
+// eager-bound PLT stub size (0 if unsupported) and emitter: jumps indirect through gotSlotVA
+u32 pltStubSize(const ObjTarget& T);
 bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA);
 bool writeFile(const char* path, const Vec<u8>& img, bool exec);
 void putULEB(Vec<u8>& b, u64 v);

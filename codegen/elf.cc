@@ -1341,7 +1341,7 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
     if (!sym)
       nrelative++;
   }
-  u32 nplt = pltFuncs.n, pltEnt = 16, gotRes = T.elfMachine == 243 ? 2 : 3;
+  u32 nplt = pltFuncs.n, pltEnt = pltStubSize(T) ? pltStubSize(T) : 16, gotRes = T.elfMachine == 243 ? 2 : 3;
   u64 pltSize = (u64)nplt * pltEnt, gotPltSize = nplt ? (u64)(gotRes + nplt) * W : 0;
   u64 dtFlags = nplt ? DF_BIND_NOW : 0;
   u64 dtFlags1 = (opt.pie ? DF_1_PIE : 0) | (nplt ? DF_1_NOW : 0);

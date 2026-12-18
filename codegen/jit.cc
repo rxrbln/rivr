@@ -171,7 +171,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   Vec<u32> extFns;
   Vec<void*> extFnAddrs, extDataAddrs;
   Vec<u32> extDataSyms;
-  u32 pltBase = 0;
+  u32 pltBase = 0, pltEnt = pltStubSize(T);
   auto collectExt = [&]() {
     Vec<i32> fnSlot;
     fnSlot.assign(o.funcs.n, -1);
@@ -220,11 +220,13 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
           extDataAddrs[sym] = resolveExt(libs, S(o.dataName[sym]));
     }
     if (extFns.n) {
+      if (!pltEnt)
+        fatal("target '%s': external function calls are not supported in JIT yet", T.name);
       pltBase = (u32)alignUp(o.text.n, 16);
-      o.text.resize(pltBase + extFns.n * 16);
+      o.text.resize(pltBase + extFns.n * pltEnt);
       for (u32 s = 0; s < o.funcs.n; s++)
         if (fnSlot[s] >= 0)
-          o.funcs[s].off = pltBase + (u32)fnSlot[s] * 16;
+          o.funcs[s].off = pltBase + (u32)fnSlot[s] * pltEnt;
     }
 #endif
   };
@@ -235,9 +237,9 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       Vec<u8> stub;
       for (u32 k = 0; k < extFns.n; k++) {
         stub.n = 0;
-        if (!emitPltStub(stub, T, L.textVA + pltBase + (u64)k * 16, extGotVA + (u64)k * sizeof(void*)))
+        if (!emitPltStub(stub, T, L.textVA + pltBase + (u64)k * pltEnt, extGotVA + (u64)k * sizeof(void*)))
           fatal("target '%s': external function calls are not supported in JIT yet", T.name);
-        memcpy(o.text.p + pltBase + (u64)k * 16, stub.p, stub.n);
+        memcpy(o.text.p + pltBase + (u64)k * pltEnt, stub.p, stub.n);
         memcpy(extGotPtr + (u64)k * sizeof(void*), &extFnAddrs[k], sizeof(void*));
       }
     }

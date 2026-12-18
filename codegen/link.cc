@@ -54,8 +54,33 @@ void link(Obj& o, ObjTarget& T, const Layout& L) {
   }
 }
 
+u32 pltStubSize(const ObjTarget& T) {
+  switch (T.elfMachine) {
+  case 62:   // x86-64
+  case 3:    // i386
+  case 183:  // arm64
+  case 243:  // rv64
+  case 20:   // ppc (32-bit)
+  case 40:   // arm (32-bit)
+  case 2:    // sparc (32-bit)
+  case 18:   // sparc32plus
+  case 42:   // sh4
+  case 4:    // m68k
+    return 16;
+  case 8:  // mips (o32: 16, n64: 32)
+    return T.is64 ? 32 : 16;
+  case 21:      // ppc64 / ppc64be
+  case 43:      // sparc64
+  case 0x9026:  // alpha
+    return 32;
+  default: return 0;
+  }
+}
+
 bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
-  if (T.elfMachine == 62) {
+  auto w32 = [&](u32 v) { putN(plt, v, 4, T.bigEndian); };
+  switch (T.elfMachine) {
+  case 62: {  // x86-64: jmp *[rip + disp32]
     i64 disp = (i64)gotSlotVA - (i64)(pltVA + 6);
     if (disp < INT32_MIN || disp > INT32_MAX)
       fatal("PLT relocation out of range");
@@ -64,34 +89,139 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     putN(plt, (u32)disp, 4, false);
     for (u32 k = 0; k < 10; k++)
       plt.push(0x90);
-  } else if (T.elfMachine == 3) {
+    return true;
+  }
+  case 3: {  // i386: jmp *[abs32]
     plt.push(0xff);
     plt.push(0x25);
     putN(plt, (u32)gotSlotVA, 4, false);
     for (u32 k = 0; k < 10; k++)
       plt.push(0x90);
-  } else if (T.elfMachine == 183) {
+    return true;
+  }
+  case 183: {  // arm64: adrp x16; ldr x17, [x16, lo]; add x16, x16, lo; br x17
     i64 pg = (i64)(gotSlotVA >> 12) - (i64)(pltVA >> 12);
     if (pg < -(1 << 20) || pg >= (1 << 20))
       fatal("PLT relocation out of range");
     u32 lo = (u32)(gotSlotVA & 0xfff);
-    putN(plt, 0x90000010u | ((u32)(pg & 3) << 29) | ((u32)((pg >> 2) & 0x7ffff) << 5), 4, T.bigEndian);
-    putN(plt, 0xf9400211u | ((lo >> 3) << 10), 4, T.bigEndian);
-    putN(plt, 0x91000210u | (lo << 10), 4, T.bigEndian);
-    putN(plt, 0xd61f0220u, 4, T.bigEndian);
-  } else if (T.elfMachine == 243) {
+    w32(0x90000010u | ((u32)(pg & 3) << 29) | ((u32)((pg >> 2) & 0x7ffff) << 5));
+    w32(0xf9400211u | ((lo >> 3) << 10));
+    w32(0x91000210u | (lo << 10));
+    w32(0xd61f0220u);
+    return true;
+  }
+  case 243: {  // rv64: auipc t3; ld t3, lo(t3); jr t3; nop
     i64 d = (i64)gotSlotVA - (i64)pltVA;
     if (d < INT32_MIN || d > INT32_MAX - 0x800)
       fatal("PLT relocation out of range");
     i64 hi = (d + 0x800) >> 12, lo = d - (hi << 12);
-    putN(plt, 0x00000e17u | ((u32)(hi & 0xfffff) << 12), 4, false);
-    putN(plt, 0x000e3e03u | ((u32)(lo & 0xfff) << 20), 4, false);
-    putN(plt, 0x000e0067u, 4, false);
-    putN(plt, 0x00000013u, 4, false);
-  } else {
-    return false;
+    w32(0x00000e17u | ((u32)(hi & 0xfffff) << 12));
+    w32(0x000e3e03u | ((u32)(lo & 0xfff) << 20));
+    w32(0x000e0067u);
+    w32(0x00000013u);
+    return true;
   }
-  return true;
+  case 20: {  // ppc (32-bit): lis r12, ha; lwz r12, lo(r12); mtctr r12; bctr
+    u32 lo = (u32)(gotSlotVA & 0xffff), hi = (u32)(((gotSlotVA + 0x8000) >> 16) & 0xffff);
+    w32(0x3d800000u | hi);
+    w32(0x818c0000u | lo);
+    w32(0x7d8903a6u);
+    w32(0x4e800420u);
+    return true;
+  }
+  case 21: {  // ppc64 / ppc64be (ELFv2): load 64-bit gotSlotVA -> r12; ld r12, lo(r12); mtctr r12; bctr
+    u64 g = gotSlotVA + (gotSlotVA & 0x8000 ? 0x10000ull : 0);
+    w32(0x3d800000u | (u32)((g >> 48) & 0xffff));
+    w32(0x618c0000u | (u32)((g >> 32) & 0xffff));
+    w32(0x798c07c6u);  // sldi r12, r12, 32
+    w32(0x658c0000u | (u32)((g >> 16) & 0xffff));
+    w32(0xe98c0000u | (u32)(gotSlotVA & 0xfffc));
+    w32(0x7d8903a6u);  // mtctr r12
+    w32(0x4e800420u);  // bctr
+    w32(0x60000000u);  // nop
+    return true;
+  }
+  case 40: {  // arm (A32): ldr ip, [pc, #4]; ldr pc, [ip]; nop; .word gotSlotVA
+    w32(0xe59fc004u);
+    w32(0xe59cf000u);
+    w32(0xe1a00000u);
+    w32((u32)gotSlotVA);
+    return true;
+  }
+  case 8: {  // mips o32 / n64: load gotSlotVA -> $t9; lw/ld $t9; jr $t9; nop
+    if (!T.is64) {
+      u32 lo = (u32)(gotSlotVA & 0xffff), hi = (u32)(((gotSlotVA + 0x8000) >> 16) & 0xffff);
+      w32(0x3c190000u | hi);
+      w32(0x8f390000u | lo);
+      w32(0x03200008u);
+      w32(0);
+    } else {
+      u64 g = gotSlotVA;
+      u32 lo0 = (u32)(g & 0xffff);
+      g = (g >> 16) + (lo0 >> 15);
+      u32 lo1 = (u32)(g & 0xffff);
+      g = (g >> 16) + (lo1 >> 15);
+      u32 lo2 = (u32)(g & 0xffff);
+      g = (g >> 16) + (lo2 >> 15);
+      w32(0x3c190000u | (u32)(g & 0xffff));
+      w32(0x67390000u | lo2);
+      w32(0x0019cc38u);  // dsll $t9, $t9, 16
+      w32(0x67390000u | lo1);
+      w32(0x0019cc38u);  // dsll $t9, $t9, 16
+      w32(0xdf390000u | lo0);
+      w32(0x03200008u);  // jr $t9
+      w32(0);
+    }
+    return true;
+  }
+  case 0x9026: {  // alpha: bsr $27, .+4; ldq $27, 12($27); ldq $27, 0($27); jmp ($27); .quad gotSlotVA
+    w32(0xd3600000u);
+    w32(0xa77b000cu);
+    w32(0xa77b0000u);
+    w32(0x6bfb0000u);
+    putN(plt, gotSlotVA, 8, false);
+    putN(plt, 0, 8, false);
+    return true;
+  }
+  case 2:
+  case 18: {  // sparc (32-bit): sethi %hi, %g1; ld [%g1 + %lo], %g1; jmpl %g1, %g0; nop
+    w32(0x03000000u | (u32)((gotSlotVA >> 10) & 0x3fffff));
+    w32(0xc2006000u | (u32)(gotSlotVA & 0x3ff));
+    w32(0x81c04000u);
+    w32(0x01000000u);
+    return true;
+  }
+  case 43: {  // sparc64: 64-bit gotSlotVA -> %g1; ldx [%g1 + %lo], %g1; jmpl %g1, %g0; nop
+    w32(0x03000000u | (u32)((gotSlotVA >> 42) & 0x3fffff));
+    w32(0x82106000u | (u32)((gotSlotVA >> 32) & 0x3ff));
+    w32(0x83287020u);  // sllx %g1, 32, %g1
+    w32(0x0b000000u | (u32)((gotSlotVA >> 10) & 0x3fffff));
+    w32(0x82104005u);  // or %g1, %g5, %g1
+    w32(0xc2586000u | (u32)(gotSlotVA & 0x3ff));
+    w32(0x81c04000u);
+    w32(0x01000000u);
+    return true;
+  }
+  case 42: {  // sh4: mov.l @(4, pc), r0; mov.l @r0, r0; jmp @r0; nop; .long gotSlotVA; nop; nop
+    putN(plt, 0xd001u, 2, false);
+    putN(plt, 0x6002u, 2, false);
+    putN(plt, 0x402bu, 2, false);
+    putN(plt, 0x0009u, 2, false);
+    putN(plt, (u32)gotSlotVA, 4, false);
+    putN(plt, 0x0009u, 2, false);
+    putN(plt, 0x0009u, 2, false);
+    return true;
+  }
+  case 4: {  // m68k: movea.l (gotSlotVA).l, %a0; jmp (%a0); 4x nop
+    putN(plt, 0x2079u, 2, true);
+    putN(plt, (u32)gotSlotVA, 4, true);
+    putN(plt, 0x4ed0u, 2, true);
+    for (u32 k = 0; k < 4; k++)
+      putN(plt, 0x4e71u, 2, true);
+    return true;
+  }
+  default: return false;
+  }
 }
 
 bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
