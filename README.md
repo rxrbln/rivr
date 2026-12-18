@@ -157,6 +157,10 @@ tests. It keeps phi values from different blocks distinct even when they
 have identical inputs, since different edges can select those inputs.
 Duplicating a short return on the only path with a call lets the other
 paths avoid saving and restoring registers.
+At `-O2` and above on System V x86-64, linear scan can keep values in
+caller-saved integer registers that all callees leave intact. The compiler
+tracks writes in previously compiled private functions. Indirect calls,
+inline assembly and unknown callees retain the full ABI clobber set.
 Under register pressure, linear scan compares saving a value around calls with
 spilling or evicting other live values, reuses stack slots for saves around
 separate calls, and at `-O2`+ can rematerialize indexed addresses at less

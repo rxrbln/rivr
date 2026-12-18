@@ -246,6 +246,7 @@ struct MFunc {
   u8 fetch = 0, fetchBlock = 0;   // the CPU model's instruction fetch (CpuModel::fetch)
   bool callWord = false;          // the CPU model's CT_CALL_WORD
   RegSet usedRegs;
+  RegSet callPreserved;      // extra registers preserved by every call in this function
   Vec<u32> order[RC_COUNT];  // allocation order for this function, empty: the target's
   i64 frameSize = 0;
   i64 cfaFromSP = 0;  // CFA - SP in the body, frame base of debug info
@@ -265,6 +266,8 @@ struct MFunc {
 struct RegInfo {
   Vec<u32> order[RC_COUNT];  // allocation preference per class
   RegSet allocatable, callerSaved, calleeSaved;
+  RegSet localRegs;  // caller-saved registers with fully modelled writes and no aliases
+  u16 directCall = OP_DBG, tailCall = OP_DBG, entry = OP_DBG;
   u32 scratch[RC_COUNT][2] = {};  // reserved for spill code
   u8 scratchFree[RC_COUNT] = {};  // bit k: scratch[c][k] allocated in a class that needs no spill code
   RegSet sub[2];                  // subsets a vreg may be restricted to (MFunc::vsub; i386: byte registers)

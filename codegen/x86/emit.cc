@@ -458,6 +458,12 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   ri.needsDisp.set(RBP);
   for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11})
     (windows && (r == RSI || r == RDI) ? ri.calleeSaved : ri.callerSaved).set(r);
+  if (!windows && !macos && !krnl) {
+    ri.localRegs = ri.callerSaved;
+    ri.directCall = P_CALL;
+    ri.tailCall = P_TAIL;
+    ri.entry = P_ENTRY;
+  }
   for (u32 r : {RBX, RBP, R12, R13, R14, R15})
     ri.calleeSaved.set(r);
   // all SSE registers are caller saved in the System V ABI; the spill

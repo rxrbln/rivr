@@ -1,0 +1,25 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// ir-flags: -fno-inline
+// flags: -fno-inline
+// asm: call	triple
+// modes: jit obj
+// asm-not: rbx
+// asm-not: r12
+
+fn isize triple(isize x) {
+    x * 3
+}
+
+fn isize(isize) keep = triple;
+
+pub fn isize combine(isize x, isize y, isize z) {
+    isize sum = y + z, diff = y - z;
+    triple(x) + sum * diff
+}
+
+fn isize main() {
+    if (keep(3) == 9) combine(10, 4, 2) else 1
+}
