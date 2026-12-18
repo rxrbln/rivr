@@ -165,6 +165,8 @@ Probe rv64[] = {
 };
 #undef BODY
 
+constexpr char targetNames[] = "arm64, x86-64 or rv64";
+
 Slice<Probe> probes(std::string_view target) {
   if (target == "arm64")
     return {arm64, countof(arm64)};
@@ -172,7 +174,7 @@ Slice<Probe> probes(std::string_view target) {
     return {x86, countof(x86)};
   if (target == "rv64")
     return {rv64, countof(rv64)};
-  fatal("unsupported calibration target '%.*s' (use arm64, x86-64 or rv64)", (int)target.size(), target.data());
+  fatal("unsupported calibration target '%.*s' (use %s)", (int)target.size(), target.data(), targetNames);
 }
 
 #ifdef NATIVE_PROBES
@@ -246,12 +248,12 @@ void report(const Vec<u64>& cycles, double predicted) {
 
 int main(int argc, char** argv) {
   std::string_view mode = argc > 1 ? argv[1] : "";
-  if ((argc != 3 && argc != 4) || (mode != "--model" && mode != "--run" && mode != "--check"))
-    fatal("usage: calibrate --model|--check|--run [TARGET] CPU");
-  const char* target = argc == 4 ? argv[2] : "arm64";
+  if (argc != 4 || (mode != "--model" && mode != "--run" && mode != "--check"))
+    fatal("usage: calibrate --model|--check|--run TARGET CPU\nTARGET must be %s.", targetNames);
+  const char* target = argv[2];
   Slice<Probe> suite = probes(target);
   StrBuf why;
-  const CpuModel* model = cpuModel(argv[argc - 1], target, why);
+  const CpuModel* model = cpuModel(argv[3], target, why);
   if (!model)
     fatal("%s", why.c_str());
   if (!model->cost || !model->width)

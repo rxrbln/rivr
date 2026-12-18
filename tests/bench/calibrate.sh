@@ -68,16 +68,23 @@ check rv64 rva22 0.333 3 1 3 0.5 0.5
 check rv64 rva23 0.333 3 1 3 0.5 0.5
 
 reject() {
-	if model "$@" >/dev/null 2>&1; then
+	if err=$(timeout "${RIVR_TIMEOUT:-30}" "$tool" "$@" 2>&1 >/dev/null); then
 		echo "accepted $*"; exit 1
 	else
 		[ "$?" -eq 1 ]
 	fi
 }
-reject arm64 atom
-reject x86-64 p550
-reject rv64 cortex-a53
-reject i386 atom
+reject --model arm64 atom
+reject --model x86-64 p550
+reject --model rv64 cortex-a53
+reject --model i386 atom
+for mode in --model --check --run; do
+	reject "$mode" cortex-a53
+	case $err in
+		*"TARGET CPU"*arm64*x86-64*rv64*) ;;
+		*) echo "missing target list for $mode"; exit 1 ;;
+	esac
+done
 
 native() {
 	actual=$(timeout "${RIVR_TIMEOUT:-30}" "$tool" --check "$1" "$2")
