@@ -995,7 +995,34 @@ RIVR_NOINLINE static void verifyIR(IRModule& M, const CompileOptions& opt, const
       irVerify(M, f, stage);
 }
 
-RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, IRFunc* f) {
+// Summarize private functions in emission order. Unknown callees preserve only the ABI set.
+static RegSet preservedRegs(Target& T, const MFunc& f, const Vec<RegSet>& known, bool callsOnly) {
+  RegSet keep = T.ri.localRegs;
+  Vec<u32> uses, defs;
+  for (const MBlock& b : f.blocks)
+    for (const MInst& m : b.insts) {
+      if ((m.flags & MF_DBG) || m.op == T.ri.entry || m.op == OP_TABLE)
+        continue;
+      if (m.op == OP_ASM || (!callsOnly && m.op == T.ri.tailCall))
+        return {};
+      if (m.op == T.ri.directCall) {
+        if (m.sym >= known.n)
+          return {};
+        for (u32 w = 0; w < countof(keep.w); w++)
+          keep.w[w] &= known[m.sym].w[w];
+        continue;
+      }
+      InstOpsView ops = instOperandsView(T, f, m, uses, defs);
+      if (ops.clobber)
+        return {};
+      if (!callsOnly)
+        for (u32 j = 0; j < ops.dn; j++)
+          keep.clr(ops.dp[j]);
+    }
+  return keep;
+}
+
+RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, IRFunc* f, Vec<RegSet>& known) {
   splitCriticalEdges(M, f);
   MFunc mf;
   mf.asms = &M.asms;
@@ -1031,6 +1058,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   if (opt.dumpMir)
     printMFunc(T, M, mf, stdout);
   checkDefined(mf, T, f);
+  if (mf.hasCalls && known.n)
+    mf.callPreserved = preservedRegs(T, mf, known, true);
   regalloc(mf, T);
   T.afterAlloc(mf);
   u64 est[2] = {0, 0};
@@ -1055,6 +1084,11 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
     mf.fetch = opt.cpu->fetch;
     mf.fetchBlock = opt.cpu->fetchBlock;
     mf.callWord = opt.cpu->tune & CT_CALL_WORD;
+  }
+  if (!f->exported && opt.optLevel >= 2 && T.ri.directCall != OP_DBG) {
+    if (!known.n)
+      known.resize(M.funcs.n);
+    known[f->index] = preservedRegs(T, mf, known, false);
   }
   T.emit(mf, o);
   o.funcs[f->index].local = !f->exported;
@@ -1226,6 +1260,7 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
               break;
             }
   }
+  Vec<RegSet> known;
   initObj(M, T, opt, o);
   Vec<u32> fnWork, fnSize;
   fnSize.assign(M.funcs.n, 0);
@@ -1327,7 +1362,7 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
             v = 2;
       }
     }
-    codegenFunc(M, T, opt, o, f);
+    codegenFunc(M, T, opt, o, f, known);
   }
   exitOnErrors();
   for (IRFunc* f : M.funcs)
@@ -1353,13 +1388,14 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
   if (M.cc == CC_I386 && opt.optLevel)
     i386Regparm(M);
 
+  Vec<RegSet> known;
   initObj(M, T, opt, o);
   for (IRFunc* f : M.funcs)
     if (!live[f->index])
       releaseBody(f);
   for (IRFunc* f : M.funcs)
     if (live[f->index] && f->blocks.n)
-      codegenFunc(M, T, opt, o, f);
+      codegenFunc(M, T, opt, o, f, known);
 }
 
 // the small writable globals the code uses are placed around gp, the

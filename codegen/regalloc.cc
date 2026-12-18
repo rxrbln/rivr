@@ -1164,7 +1164,7 @@ void Allocator::buildLiveRanges() {
   allocCallerSaved = {};
   callClobSet = {};
   for (u32 w = 0; w < countof(allocSet.w); w++)
-    allocCallerSaved.w[w] = allocSet.w[w] & ri.callerSaved.w[w];
+    allocCallerSaved.w[w] = allocSet.w[w] & ri.callerSaved.w[w] & ~f.callPreserved.w[w];
   for (u32 r = 0; r < NPHYS; r++)
     if (ri.hasAny(allocCallerSaved, r))
       callClobSet.set(r);
@@ -1238,6 +1238,9 @@ void Allocator::buildLiveRanges() {
           }
         } else if (allocSet.has(d)) {
           bool open = fixOpen.has(d);
+          // A call lists every possible return register. Keep actual result uses fixed.
+          if (ov.clobber && !open && f.callPreserved.has(d))
+            continue;
           u32 fe = open ? fixEnd[d] : pd;
           fixed[d].push(Range{pv, fe});
           if (!splitCall || open)
@@ -3584,7 +3587,7 @@ static RIVR_NOINLINE void sweepDead(MFunc& f, Target& T, u32 first, const CopyTr
       // defining a sub-register does not kill an aliased super-register
       for (u32 j = 0; j < ov.dn; j++) {
         u32 d = ov.dp[j];
-        if (!m.pred && d < NPHYS)
+        if (!m.pred && d < NPHYS && !(ov.clobber && f.callPreserved.has(d)))
           dead.set(d);
       }
       for (u32 j = 0; j < ov.un; j++) {
