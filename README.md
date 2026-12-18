@@ -132,6 +132,9 @@ for rounding toward zero. The optimizer folds comparisons on phi values
 when every incoming edge proves the same result. At `-O2` and `-O3`, a
 loop can inline a larger helper with loops of its own when the call is
 its only use and the body fits the inlining budget.
+The inliner also revisits leaf calls when inlining a wrapper exposes a
+constant argument, including through a signed or unsigned extension.
+The same growth limits apply.
 At `-O2` and above, loop-only integer setup can move past the entry guard
 into the preheader. A left shift can cancel a smaller right shift, signed
 or unsigned. If the discarded bits are not known zero, the optimizer masks

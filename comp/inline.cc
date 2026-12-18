@@ -161,6 +161,7 @@ struct SpecEntry {
 struct Inliner {
   IRModule& M;
   Vec<u32> ccSeen, ccKnown;
+  Vec<u8> isLeaf;
   Vec<i64> ccVal;
   Vec<Block*> ccWork;
   u32 ccGen = 0;
@@ -170,13 +171,26 @@ struct Inliner {
   bool hasBuildError = false;
   explicit Inliner(IRModule& m) : M(m) {}
 
+  bool constantArg(Inst* a, i64& v) const {
+    if (a->op == Op::Const) {
+      v = a->imm;
+      return true;
+    }
+    if ((a->op == Op::SExt || a->op == Op::ZExt) && a->args[0]->op == Op::Const) {
+      Inst* x = a->args[0];
+      return foldUnary(a->op, a->ty, x->ty, x->imm, a->imm, a->sign, M.wordBits, v);
+    }
+    return false;
+  }
+
   // cost of g's blocks reachable under call's constant arguments
   RIVR_NOINLINE u32 callCost(IRFunc* g, Inst* call, u32 full, u64 params = 0) {
     if (g->blocks.n <= 1 || full <= TINY_SMALL || (!params && full > SITE_MAX))
       return full;
+    i64 value;
     bool hasConst = false;
     for (Inst* a : call->args)
-      if (a->op == Op::Const) {
+      if (constantArg(a, value)) {
         hasConst = true;
         break;
       }
@@ -218,10 +232,10 @@ struct Inliner {
         if (i->op == Op::Const) {
           ccKnown[i->id] = gen;
           ccVal[i->id] = i->imm;
-        } else if (i->op == Op::Arg && (u64)i->imm < call->args.n && call->args[(u32)i->imm]->op == Op::Const &&
+        } else if (i->op == Op::Arg && (u64)i->imm < call->args.n && constantArg(call->args[(u32)i->imm], value) &&
                    (!params || ((u64)i->imm < 64 && (params >> i->imm & 1)))) {
           ccKnown[i->id] = gen;
-          ccVal[i->id] = call->args[(u32)i->imm]->imm;
+          ccVal[i->id] = value;
         } else if (i->args.n == 1 && ccKnown[i->args[0]->id] == gen) {
           i64 r;
           if (foldUnary(i->op, i->ty, i->args[0]->ty, ccVal[i->args[0]->id], i->imm, i->sign, M.wordBits, r)) {
@@ -235,6 +249,11 @@ struct Inliner {
             ccVal[i->id] = r;
           }
         }
+        // Credit the argument setup a forwarded constant can eliminate in a leaf.
+        if (!M.size && i->op == Op::Call && isLeaf.n && isLeaf[(u32)i->imm])
+          for (Inst* a : i->args)
+            if (ccKnown[a->id] == gen && paramBit(a))
+              c--;
       }
       Inst* t = b->term();
       if (!t)
@@ -1274,7 +1293,6 @@ struct Inliner {
           b |= !i->dead && (i->op == Op::Bsp || i->op == Op::Alloca || i->op == Op::StackSave || i->op == Op::StackRestore);
       own.push(b);
     }
-    Vec<u8> isLeaf;
     Vec<u64> slotBytes;
     isLeaf.resize(M.funcs.n);
     slotBytes.resize(M.funcs.n);
@@ -1454,18 +1472,36 @@ struct Inliner {
           cleanup |= inlPieces.n != 0 || !returned;
           if (remSites[g->index])
             remSites[g->index]--;
-          if (release && !remSites[g->index] && !pinned[g->index]) {
+          bool discard = release && !remSites[g->index] && !pinned[g->index];
+          bool revisit = M.level >= 2 && !M.size && !isLeaf[g->index];
+          if (!discard || revisit)
+            for (Block* gb : g->blocks)
+              for (Inst* gi : gb->insts) {
+                if (gi->dead || gi->op != Op::Call)
+                  continue;
+                u32 t = (u32)gi->imm;
+                if (!discard)
+                  remSites[t]++;
+                // Revisit a leaf when inlining the wrapper exposed a constant argument.
+                if (!revisit || !isLeaf[t] || costs[t] <= SMALL || costs[t] > SITE_MAX || coldTrap(gb) ||
+                    comp[t] == comp[fi] || comp[t] == comp[g->index])
+                  continue;
+                Inst* copy = inlIm[gi->id];
+                i64 v;
+                for (u32 k = 0; k < gi->args.n; k++)
+                  if (paramBit(gi->args[k]) && constantArg(copy->args[k], v)) {
+                    calls.push(copy);
+                    atEntry.push(copy->bb == f->blocks[0]);
+                    break;
+                  }
+              }
+          if (discard) {
             g->blocks.reset();
             g->slots.reset();
             g->rpo.reset();
             g->domOrder.reset();
             g->domIdom.reset();
             g->A.reset();
-          } else {
-            for (Block* gb : g->blocks)
-              for (Inst* gi : gb->insts)
-                if (!gi->dead && gi->op == Op::Call)
-                  remSites[(u32)gi->imm]++;
           }
           costs[fi] = costs[fi] + gc > cc ? costs[fi] + gc - cc : 0;
           if (!returned) {
