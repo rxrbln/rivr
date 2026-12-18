@@ -329,7 +329,7 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // 32-bit word pairs carry in the PSW's C/B bits (add,c and sub,b)
   if (w64) {
     features |= FT_ROT64 | FT_CMP32;
-    enableExt("all");
+    enableExt({"all"});
     features &= ~FT_PREFETCH;  // opt-in (--cpu +prefetch)
   } else {
     features |= FT_CLOOP | FT_CARRY;
@@ -381,14 +381,14 @@ HPPA::HPPA(bool wide) : w64(wide) {
 // architecture (all of hppa64), on 32-bit for a PA 2.0 CPU (PA-8000 and
 // later) running narrow mode code, whose programs are EFA_PARISC_2_0 then;
 // MAX-1 also on the PA-7100LC and PA-7300LC
-bool HPPA::enableExt(std::string_view name) {
+bool HPPA::enableExt(ExtQuery q) {
   static const ExtEntry exts[] = {
       {"fma", EXT_PA20 | EXT_FMA, FT_FMA},
       {"max2", EXT_PA20 | EXT_MAX2 | EXT_MAX1, 0},
       {"max1", EXT_MAX1, 0},
       {"prefetch", EXT_PA20, FT_PREFETCH},
   };
-  if (!enableExtTable(name, exts, countof(exts)))
+  if (!enableExtTable(q, exts, countof(exts)))
     return false;
   // halfword lanes of the integer registers: two in words (also on PA 2.0
   // CPUs, whose 32-bit kernels keep only the right halves), four in

@@ -879,7 +879,7 @@ MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 
 // SVE: scalable, partial vectors under the governing predicate p0, lane
 // compares and first-faulting loads; SVE2 adds rotates (sri, xar)
-bool ARM::enableExt(std::string_view name) {
+bool ARM::enableExt(ExtQuery q) {
   static const ExtEntry exts[] = {
       {"prefetch", 0, FT_PREFETCH},
       {"crc", 0, FT_CRC32 | FT_CRC32C},
@@ -890,16 +890,16 @@ bool ARM::enableExt(std::string_view name) {
       {"mops", EXT_MOPS, FT_REP_MEM | FT_ERMS},
       {"lse", EXT_LSE, 0},
   };
-  bool hit = enableExtTable(name, exts, countof(exts));
+  bool hit = enableExtTable(q, exts, countof(exts));
+  bool sve2 = q.name == "all" || q.match("sve2"), sve = sve2 || q.match("sve");
+  if (!hit && !sve)
+    return false;
   if ((ext & EXT_DOTPROD) && !(ext & EXT_SVE))
     vec.dot4 = VecUnit::U8U8;
   if (ext & EXT_FP16)
     vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
-  if (hit && name != "all")
+  if (!sve)
     return true;
-  bool sve2 = name == "all" || name == "sve2";
-  if (!sve2 && name != "sve")
-    return false;
   ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
   vec.bytes = 0;
   // urhadd (SVE2), uabd; VAccW into words by udot

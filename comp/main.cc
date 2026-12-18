@@ -65,12 +65,10 @@ static void usage() {
           "  --dump-ir     print SSA IR\n"
           "  --verify-ir   verify SSA IR invariants between passes\n"
           "  --dump-mir    print machine IR before register allocation\n"
-          "  --target T    target architecture: rv64, arm64, arm64-macos, x86-64,\n"
-          "                x86-64-macos, x86-64-krnl, x86-64-windows, i386, i386-windows, ppc64,\n"
-          "                ppc64be, ppc, ia64, arm, alpha,\n"
-          "                mips64el (n64), sparc, sparc64, m68k, hppa, hppa64 (PA 2.0 wide\n"
-          "                mode, untested), sh4, i860, avr (ATmega2560, freestanding),\n"
-          "                bfin (ADSP-BF5xx), bpf/bpfel/bpfeb (eBPF) (default: this host, else rv64)\n"
+          "  --target T    select a target (default: this host, else rv64)\n"
+          "  --list-targets  print each target, backend and build status\n"
+          "  --list-cpus   print CPU models for this target and the extensions they imply\n"
+          "  --list-features  print available --cpu extensions and active --no-feature names\n"
           "  --image-base A  load address of the executable image\n"
           "  --win-manifest FILE  Windows targets: the manifest of the executable or\n"
           "                DLL in place of rivr's (an empty file: none)\n"
@@ -79,30 +77,7 @@ static void usage() {
           "  --cpu NAME+EXT-EXT...  a CPU model and optional ISA extensions (NAME\n"
           "                generic or empty: the target's baseline; --cpu +EXT adds to the\n"
           "                model chosen, -EXT removes one of the baseline's, the model's or\n"
-          "                added before; all: every extension): rv64 c (baseline), zcb, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfh, zfhmin, v, zvbb, zvfhmin, zvfh,\n"
-          "                zve32f (lanes of at most 32 bits), xtheadvector (RVV 0.7.1; the C906: xtheadvector+zve32f),\n"
-          "                xtheadba, xtheadbb, xtheadcondmov, xtheadmac, xtheadmemidx, xtheadfmemidx; arm64 sve, fp16, fhm, dotprod;\n"
-          "                ppc altivec, isel, popcntd, absdu; ppc64* altivec, vsx, isel, fpcvt, popcntd, ldbrx, fsqrt, fprnd, isa3, isa31, absdu;\n"
-          "                x86-64 avx512, avx512vnni, avx2, avx, sse4.1, ssse3, f16c, fma4, mmx, 3dnow, 3dnowext, bmi, bmi2,\n"
-          "                lzcnt; arm idiv,\n"
-          "                vfpv4, neon, fpv8; alpha fix, cix, mvi; mips* r2; mips64* pref; i386 mmx, 3dnow,\n"
-          "                3dnowext, sse, sse2, sse3, ssse3, sse4.1, cmov, bmi, bmi2, lzcnt;\n"
-          "                sparc64 vis, vis2, vis3, cbcond; prefetch (-O3 prefetching) on\n"
-          "                x86-64, i386 (with sse or 3dnow), arm64, ppc*, sparc (V8+), sparc64,\n"
-          "                alpha, hppa* (PA 2.0)\n"
-          "                Models, with the extensions they imply and, from -O1 on,\n"
-          "                list scheduling for them: i386 i486, i586, i686, k6, atom, bulldozer;\n"
-          "                x86-64 atom, bulldozer, x86-64-v2, x86-64-v3, x86-64-v4;\n"
-          "                arm64 cortex-a53, cortex-a55, armv8.2, armv9; ppc 603, 7400, e5500, e6500;\n"
-          "                ppc64* power4, power6, power8, power10;\n"
-          "                ppc64be 970, e5500, e6500, cell;\n"
-          "                mips, mipsel r4000, mips32, mips32r2; mips* r5000, r10000;\n"
-          "                rv64 generic, c906, p550, rva22, rva23;\n"
-          "                arm armv6, armv7, cortex-a7, cortex-a53; sparc ultrasparc, ultrasparc3; sparc64 ultrasparc,\n"
-          "                ultrasparc3, niagara4; alpha ev5, ev6; hppa* pa8000.\n"
-          "                Without --cpu sparc and sparc64 are scheduled for ultrasparc3,\n"
-          "                ppc64* for 970, rv64 for generic, alpha for ev5 (extensions not\n"
-          "                implied); --cpu generic: no model, no scheduling\n"
+          "                added before). A model also selects scheduling costs from -O1.\n"
           "  --unroll N    small loops of unknown trip counts unrolled N times (a power\n"
           "                of two, 0 none; from -O2 on, default 4)\n"
           "  --vec-regs N  the vectorizer's budget of vector registers per loop, where\n"
@@ -121,9 +96,7 @@ static void usage() {
           "                Windows targets windows (a windowed program, without a\n"
           "                console; console is the default)\n"
           "  --no-feature LIST  use the generic code instead of these target features\n"
-          "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
-          "                misaligned, vec, select, fsqrt, fma, fminmax, fmove, cmp32,\n"
-          "                indexed, cloop, prefetch, clz, div32, fround, f16, f16cvt, madd, all), to test the fallbacks\n"
+          "                (comma separated, or all) to test the fallbacks\n"
           "  --free-at-exit  free the syntax tree, IR and code before exiting (for leak\n"
           "                checkers like valgrind; otherwise the exit frees them)\n"
           "  -Wall         enable all warnings\n"
@@ -155,6 +128,8 @@ int main(int argc, char** argv) {
   } cli;
   const char* host = hostTarget();
   cli.target = host ? host : "rv64";
+  std::string_view listing;
+  constexpr u64 lastFeature = FT_CLMUL;
   bool haveBase = false;
   u64 base = 0;
   auto& out = cli.out;
@@ -286,7 +261,11 @@ int main(int argc, char** argv) {
       }
     if (matched)
       continue;
-    if (a == "--host-target") {
+    if (a == "--list-targets" || a == "--list-cpus" || a == "--list-features") {
+      if (!listing.empty())
+        fatal("specify only one listing option");
+      listing = a;
+    } else if (a == "--host-target") {
       if (!host)
         return 1;
       puts(host);
@@ -370,7 +349,7 @@ int main(int argc, char** argv) {
         u64 bit = 0;
         if (n == "all")
           bit = FT_ALL | FT_CRC32C | FT_CRC32 | FT_CTZ | FT_POPCNT | FT_BITREV | FT_CLMUL;
-        for (u64 b = 1; b <= FT_CLMUL && !bit; b <<= 1)
+        for (u64 b = 1; b <= lastFeature && !bit; b <<= 1)
           if (n == featureName(b))
             bit = b;
         if (!bit)
@@ -400,12 +379,23 @@ int main(int argc, char** argv) {
     } else
       inputs.push(argv[i]);
   }
-  if (!inputs.n)
+  if (listing.empty() && !inputs.n)
     usage();
+  if (!listing.empty() && (inputs.n || out))
+    fatal("listing options take no input or output files");
+  if (listing == "--list-targets") {
+    listTargets();
+    return 0;
+  }
 
   Target* T = targetByName(target);
   if (!T)
     fatal("unknown target '%s'", target);
+  if (listing == "--list-cpus") {
+    listCpus(T->name);
+    delete T;
+    return 0;
+  }
   StrBuf why;
   std::string_view cpuName;
   // each --cpu: NAME up to the first + (or the first - after a model name:
@@ -461,11 +451,22 @@ int main(int argc, char** argv) {
     }
   }
   for (std::string_view n : exts)
-    if (!T->enableExt(n))
+    if (!T->enableExt({n}))
       fatal("target '%s' has no extension '%.*s'", target, (int)n.size(), n.data());
   for (const char* o : mopts)
     if (!T->machineOption(o))
       fatal("target '%s' has no option '-m%s'", target, o);
+  if (listing == "--list-features") {
+    Vec<const char*> names;
+    T->enableExt({{}, &names});
+    for (const char* n : names)
+      printf("--cpu\t+%s\n", n);
+    for (u64 b = 1; b <= lastFeature; b <<= 1)
+      if (T->features & ~opt.noFeatures & b)
+        printf("--no-feature\t%s\n", featureName(b));
+    delete T;
+    return 0;
+  }
   if (jit && !host)
     fatal("--jit is not supported on this host");
   if (jit && std::string_view(target) != host)

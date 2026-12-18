@@ -159,14 +159,14 @@ BFIN::BFIN() {
   setScratch(RC_ADDR, P4, P5, 1);
 }
 
-bool BFIN::enableExt(std::string_view name) {
+bool BFIN::enableExt(ExtQuery q) {
   static const ExtEntry exts[] = {
       {"wa245", WA_245, 0},
       {"wa371", WA_371, 0},
       {"wa426", WA_426, 0},
       {"wa506", WA_506, 0},
   };
-  return enableExtTable(name, exts, countof(exts), false);
+  return enableExtTable(q, exts, countof(exts), false);
 }
 
 u32 BFIN::constCost(i64 v) const {

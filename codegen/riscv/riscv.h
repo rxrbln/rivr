@@ -563,7 +563,7 @@ struct RISCV : Target {
     default: return false;
     }
   }
-  bool enableExt(std::string_view name) override;
+  bool enableExt(ExtQuery q) override;
   void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

@@ -9,7 +9,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 - **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~2.4 MB, or ~1.8 MB for a single backend via `BACKENDS=`, ~130 KLOC of dependency-free C++17).
 - **Self-contained native codegen**: own encoders, linker, ELF, Mach-O 64-bit & PE writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
-- **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 33 targets (Linux, macOS, Windows, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
+- **Broad CISC, RISC & SIMD coverage**: Linux, macOS, Windows, the `krnl` microkernel and freestanding targets, from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
 
 ## Architecture
 
@@ -154,7 +154,22 @@ increases coalesced copy weight without adding spills or register saves.
 
 ## Targets
 
-15 backend families for 33 targets (default: host target via `rivr --host-target`):
+Use the compiler to see which targets, CPUs and extensions it accepts.
+The default target is the host (`rivr --host-target`), or `rv64` if unknown.
+
+```sh
+build/rivr --list-targets
+build/rivr --target arm64 --list-cpus
+build/rivr --target arm64 --cpu cortex-a53 --list-features
+```
+
+Each line has tab-separated fields. `--list-targets` gives the target name,
+the backend to use with `make BACKENDS=...` and its status (`built` or
+`not-built`). `--list-cpus` gives each model and any extensions it adds
+as a comma-separated list. `--list-features` gives usable option and
+argument pairs. The `--cpu +EXT` rows list available ISA extensions.
+The `--no-feature NAME` rows show active features that can be disabled
+to test generic code, taking the selected CPU and options into account.
 
 | `--target` | Architecture & Extensions | Output |
 |------------|---------------------------|--------|
@@ -167,11 +182,11 @@ increases coalesced copy weight without adding spills or register saves.
 | `arm64-macos` | Apple Silicon AArch64 + NEON (`ccmp` condition joining); optional FP16, FHM, MOPS (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4 (FMA and native f16 ↔ f32 conversions), FP-ARMv8 rounding (`fpv8`), NEON | ELF32, `.o`, `.so`, JIT |
 | `rv64` / `rv64-krnl` | RISC-V 64 (RV64GC, narrow logic lanes in doublewords); optional Zba/Zbb/Zbs, Zcb, Zicond, Zfa, Zfh, V, Zvbb, Zvfh | ELF64, `.o`, `.so`, JIT |
-| `ppc64` / `ppc64be` | PowerPC 64 LE/BE (POWER4 baseline); optional AltiVec, POWER8 VSX, POWER10 ISA 3.0/3.1 (`isa31`) | ELF64 (ELFv2), `.o`, `.so`, JIT |
+| `ppc64` / `ppc64be` / `ppc64-krnl` | PowerPC 64 LE/BE (POWER4 baseline); optional AltiVec, POWER8 VSX, POWER10 ISA 3.0/3.1 (`isa31`) | ELF64 (ELFv2), `.o`, `.so`, JIT |
 | `ppc` / `ppc-krnl` | 32-bit PowerPC BE (G3/G4 FPU); optional AltiVec | ELF32, `.o`, `.so`, JIT |
 | `mips` / `mipsel` | MIPS II o32 BE/LE + FPU; optional MIPS32 / MIPS32r2 | ELF32, `.o`, `.so`, JIT |
 | `mips64` / `mips64el` / `mips64-krnl` | MIPS IV n64 BE/LE (R5000) + FPU; optional MIPS64r2 | ELF64, `.o`, `.so`, JIT |
-| `sparc` / `sparc64` | SPARC V7/V8/V8+ (32-bit) & V9 + VIS 1/2/3, FMAF, CBcond (64-bit) | ELF32/64, `.o`, `.so` |
+| `sparc` / `sparc64` / `sparc64-krnl` | SPARC V7/V8/V8+ (32-bit) & V9 + VIS 1/2/3, FMAF, CBcond (64-bit) | ELF32/64, `.o`, `.so` |
 | `alpha` | DEC Alpha EV56 (BWX); optional EV6 FIX/CIX/MVI | ELF64, `.o`, `.so` |
 | `hppa` / `hppa64` | PA-RISC 1.1 (32-bit, +FMA, MAX-1/2, long-call stubs) & PA 2.0 (64-bit) | ELF32/64, `.o`, `.so` |
 | `ia64` | Itanium 2 (explicit bundles, `br.ctop`/`br.wtop` software pipelining, predicated execution, multimedia SIMD) | ELF64, `.o`, `.so` |
@@ -180,6 +195,7 @@ increases coalesced copy weight without adding spills or register saves.
 | `i860` | Intel i860XR (pipelined FP, dual-instruction mode, 2-lane FP SIMD) | ELF32, `.o` |
 | `bfin` | Analog Devices Blackfin (ADSP-BF5xx, `LSETUP`, 2×16-bit DSP SIMD, soft-float) | ELF32, `.o` |
 | `avr` | 8-bit AVR (ATmega2560, 16-bit words, Harvard `dataVA`, freestanding PoC) | ELF32, `.o` |
+| `bpf` / `bpfel` / `bpfeb` | eBPF LE (`bpf` aliases `bpfel`) or BE, optional `v4`, `kernel` | ELF64, `.o` |
 
 ### krnl targets
 

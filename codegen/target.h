@@ -5,6 +5,22 @@
 #include "mir.h"
 #include "obj.h"
 
+// For discovery, collect the same names that extension selection tests.
+struct ExtQuery {
+  std::string_view name;
+  Vec<const char*>* names = nullptr;
+  bool match(const char* candidate) const {
+    if (names) {
+      for (const char* s : *names)
+        if (std::string_view(s) == candidate)
+          return false;
+      names->push(candidate);
+      return false;
+    }
+    return name == candidate;
+  }
+};
+
 struct ExtEntry {
   const char* name;
   u32 ext;
@@ -95,8 +111,8 @@ struct Target : TargetCost, ObjTarget {
   virtual ~Target();
   // enables an optional ISA extension by name ("all" for every one), with
   // the features it brings; false if the target has no such extension
-  virtual bool enableExt(std::string_view name) { return false; }
-  bool enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, bool allowAll = true);
+  virtual bool enableExt(ExtQuery q) { return false; }
+  bool enableExtTable(ExtQuery q, const ExtEntry* tbl, u32 n, bool allowAll = true);
   void initRegs(u8 cls, const u8* order, u32 nOrder, u32 base, u32 s0, u32 s1, u8 sFree = 0);
   void addRange(u8 cls, u32 lo, u32 hi, bool rev = false, bool alloc = true, i8 saved = 0);
   void addRegs(u8 cls, const u8* regs, u32 n, u32 base = 0, bool alloc = true, i8 saved = 0);
@@ -268,6 +284,7 @@ Target* targetAVR();
 Target* targetBFIN();
 Target* targetBPF();
 Target* targetBPFEB();
+void listTargets();
 Target* targetByName(std::string_view name);
 void regalloc(MFunc& f, Target& T);
 // moves invariant constants and addresses out of loops (codegen/licm.cc)

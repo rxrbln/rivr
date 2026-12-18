@@ -260,7 +260,7 @@ struct Alpha : Target {
     default: return false;
     }
   }
-  bool enableExt(std::string_view name) override;
+  bool enableExt(ExtQuery q) override;
   // -mieee: IEEE floats by software completion (/SU qualifiers, trap
   // shadows), else GCC's default: no qualifiers, special operands trap
   bool ieee = false;

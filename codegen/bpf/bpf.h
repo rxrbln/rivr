@@ -199,7 +199,7 @@ inline bool fits32w(i64 v, bool w32) { return w32 ? (fits32(v) || (u64)v <= UINT
 
 struct BPF : Target {
   explicit BPF(bool be = false);
-  bool enableExt(std::string_view name) override;
+  bool enableExt(ExtQuery q) override;
   u32 spillSize(u8) override { return 8; }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;

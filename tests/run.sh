@@ -1032,6 +1032,8 @@ if [ -n "$RIVR_JOB" ]; then
 	exit
 fi
 
+tests/discovery.sh "$RIVR_BIN" || exit 1
+
 # REMOTE=user@host runs its target's programs on that machine instead of qemu
 # or the host (EXTS: the extensions it has for the ext mode, CPUS: the models
 # for the cpu mode)

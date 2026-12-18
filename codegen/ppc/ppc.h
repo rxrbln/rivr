@@ -478,7 +478,7 @@ struct PPC : Target {
     default: return false;
     }
   }
-  bool enableExt(std::string_view name) override;
+  bool enableExt(ExtQuery q) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

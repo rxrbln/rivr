@@ -643,8 +643,8 @@ struct X86 : Target {
     }
   }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
-  bool enableExt(std::string_view name) override;
-  bool enableExt64(std::string_view name);
+  bool enableExt(ExtQuery q) override;
+  bool enableExt64(ExtQuery q);
   bool prefetch = false;  // --cpu +prefetch
   void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;
@@ -665,7 +665,7 @@ struct X86 : Target {
   void placeEmms(MFunc& f);
   // i386
   void init32();
-  bool enableExt32(std::string_view name);
+  bool enableExt32(ExtQuery q);
   // -mieee: x87 results rounded to their type at each operation (else
   // they keep the 80-bit registers' range and precision until stored)
   bool ieee = false;

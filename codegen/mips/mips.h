@@ -174,7 +174,7 @@ struct MIPS : Target {
   }
   u32 immCost(::Op op, i64 v) const override { return (op == ::Op::Add ? fits16(v) : fitsU16(v)) ? 0 : constCost(v); }
   u32 spillSize(u8 cls) override { return cls == RC_INT && !w64 ? 4 : 8; }
-  bool enableExt(std::string_view name) override;
+  bool enableExt(ExtQuery q) override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;

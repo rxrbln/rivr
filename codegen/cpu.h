@@ -92,5 +92,6 @@ struct CpuModel {
   u8 mulDigits(u8 c = OC_MUL, u8 step = OC_ALU) const;
 };
 
+void listCpus(std::string_view target);
 // the model of that name for target T, null (with why) if there is none
 const CpuModel* cpuModel(std::string_view name, std::string_view target, StrBuf& why);

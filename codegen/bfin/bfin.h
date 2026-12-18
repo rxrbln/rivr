@@ -193,7 +193,7 @@ inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 struct BFIN : Target {
   u32 ext = 0;
   BFIN();
-  bool enableExt(std::string_view name) override;
+  bool enableExt(ExtQuery q) override;
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override;
   u32 mulHighCost() const override { return 6; }
