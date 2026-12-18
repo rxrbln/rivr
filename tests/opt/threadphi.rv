@@ -1,0 +1,33 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// The two end-of-list tests have separate phis with the same boolean inputs.
+import std.string;
+
+fn bool common(Str a, Str b) {
+    isize i = 0;
+    while i < a.n {
+        isize x = a.find_byte(',', i);
+        Str left = a.slice(i, if (x < 0) a.n else x);
+        isize j = 0;
+        while j < b.n {
+            isize y = b.find_byte(',', j);
+            Str right = b.slice(j, if (y < 0) b.n else y);
+            if (left.eq(right))
+                return true;
+            if (y < 0)
+                break;
+            j = y + 1;
+        }
+        if (x < 0)
+            break;
+        i = x + 1;
+    }
+    false
+}
+
+fn isize main() {
+    Str a("a,bc");
+    Str b("bc");
+    if (common(a, b)) 0 else 1
+}

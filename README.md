@@ -138,8 +138,10 @@ or unsigned. If the discarded bits are not known zero, the optimizer masks
 them when the reduced scale folds into an add. A shared address can stay
 in one register across branches when its scale needs a separate shift.
 After eliminating redundant loads, jump threading can bypass repeated
-tests. Duplicating a short return on the only path with a call lets the
-other paths avoid saving and restoring registers.
+tests. It keeps phi values from different blocks distinct even when they
+have identical inputs, since different edges can select those inputs.
+Duplicating a short return on the only path with a call lets the other
+paths avoid saving and restoring registers.
 Under register pressure, linear scan compares saving a value around calls with
 spilling or evicting other live values, reuses stack slots for saves around
 separate calls, and at `-O2`+ can rematerialize indexed addresses at less
