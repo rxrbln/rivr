@@ -877,7 +877,7 @@ MInst PPC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 // f32 lane compares, min, max and conversions (VMX, following the unit);
 // unsigned absolute differences (vabsdu*) of the e6500 and ISA 3.0.
 // The 32-bit target has AltiVec, isel and popcntw.
-bool PPC::enableExt(std::string_view name) {
+bool PPC::enableExt(ExtQuery q) {
   static constexpr ExtEntry exts32[] = {
       {"altivec", EXT_ALTIVEC, 0},
       {"isel", EXT_ISEL, FT_SELECT},
@@ -899,7 +899,7 @@ bool PPC::enableExt(std::string_view name) {
       {"prefetch", 0, FT_PREFETCH},
       {"absdu", EXT_ABSDU, 0},
   };
-  if (!enableExtTable(name, w32 ? exts32 : exts64, w32 ? countof(exts32) : countof(exts64)))
+  if (!enableExtTable(q, w32 ? exts32 : exts64, w32 ? countof(exts32) : countof(exts64)))
     return false;
   if (!(ext & EXT_ALTIVEC))
     return true;

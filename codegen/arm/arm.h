@@ -489,7 +489,7 @@ struct ARM : Target {
     return m.op == MOVZ || m.op == MOVN || m.op == MOVK || (m.op == ORRI && !m.nu) || m.op == FMOVI || m.op == P_LA || m.op == P_ADRP || m.op == P_LAF || m.op == FMOV_FX ||
            (m.op == LDRD && (m.aux & 4)) || m.op == VDUPR || m.op == VDUPE || m.op == ZDUPR || m.op == ZDUPE || m.op == CNTV || (m.op == ADDI && (m.flags & MF_FRAME));
   }
-  bool enableExt(std::string_view name) override;
+  bool enableExt(ExtQuery q) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;

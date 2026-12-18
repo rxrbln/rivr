@@ -224,7 +224,7 @@ inline bool fits10(i64 v) { return v >= -512 && v <= 511; }
 
 struct SPARC : Target {
   explicit SPARC(bool v9, bool krnl = false);
-  bool enableExt(std::string_view name) override;
+  bool enableExt(ExtQuery q) override;
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
   u32 mulHighCost() const override { return v9 && !vis3 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)

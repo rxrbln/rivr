@@ -185,13 +185,13 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
 // MIPS32r1/r2 and MIPS64r1/r2: r1 adds 3-register mul, clz, conditional moves
 // and hardware FPU interlocks; r2 adds rotates, byte swaps, seb/seh, ext/ins,
 // FP madd and indexed FP loads; pref enables -O3 prefetching
-bool MIPS::enableExt(std::string_view n) {
+bool MIPS::enableExt(ExtQuery q) {
   static constexpr ExtEntry exts[] = {
       {"pref", 0, FT_PREFETCH},
       {"r1", EXT_R1, FT_SELECT | FT_CLZ},
       {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_CLZ | FT_MADD | FT_INDEXED},
   };
-  if (!enableExtTable(n, exts, countof(exts)))
+  if (!enableExtTable(q, exts, countof(exts)))
     return false;
   if (ext & EXT_R2) {
     if (w64)

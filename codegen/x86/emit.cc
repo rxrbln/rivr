@@ -1396,7 +1396,7 @@ bool X86::fullCopy(const MInst& m) {
 // (pmulld, pcmpeqq, ptest), AVX (those in VEX.128 three-operand forms),
 // AVX2 (256 bits, broadcasts), MMX (64 bits in mm registers) and 3DNow!
 // (MMX with f32 pairs, no division)
-bool X86::enableExt(std::string_view name) {
+bool X86::enableExt(ExtQuery q) {
   // BMI1 (andn, blsr, blsi, blsmsk, tzcnt), BMI2 (bzhi, shlx, shrx, sarx, rorx),
   // LZCNT (ABM), POPCNT, MOVBE and PCLMULQDQ beside the vector units, all in "all"
   static constexpr ExtEntry scExts[] = {
@@ -1410,7 +1410,7 @@ bool X86::enableExt(std::string_view name) {
       {"fsrm", EXT_FSRM | EXT_ERMS, 0},
       {"pclmul", EXT_PCLMUL, 0},
   };
-  bool sc = enableExtTable(name, scExts, countof(scExts) - (m32 ? 1 : 0));
+  bool sc = enableExtTable(q, scExts, countof(scExts) - (m32 ? 1 : 0));
   auto syncFeatures = [&] {
     if (m32) {
       if (ext & EXT_BMI)
@@ -1435,12 +1435,14 @@ bool X86::enableExt(std::string_view name) {
     else
       features &= ~FT_FSRM;
   };
-  if (sc && name != "all") {
+  if (sc && q.name != "all") {
     syncFeatures();
     return true;
   }
-  prefetch |= name == "all" || name == "prefetch";
-  bool ok = name == "prefetch" || (m32 ? enableExt32(name) : enableExt64(name));
+  bool pf = q.match("prefetch");
+  if (!pf && !(m32 ? enableExt32(q) : enableExt64(q)))
+    return false;
+  prefetch |= q.name == "all" || pf;
   syncFeatures();
   // the -O3 prefetching: SSE's prefetcht0 (x86-64's baseline), 3DNow!'s
   // prefetch and prefetchw
@@ -1452,10 +1454,10 @@ bool X86::enableExt(std::string_view name) {
   bool mm = ext & (EXT_MMX | EXT_3DNOW);
   for (u32 k = 0; k < countof(ri.scratch[RC_VEC]); k++)
     ri.scratch[RC_VEC][k] = mm ? MM0 + 6 + k : ri.scratch[RC_FP][k];
-  return ok;
+  return true;
 }
 
-bool X86::enableExt64(std::string_view name) {
+bool X86::enableExt64(ExtQuery q) {
   struct Profile {
     const char* name;
     u32 extAdd;
@@ -1477,8 +1479,8 @@ bool X86::enableExt64(std::string_view name) {
   };
   // FMA4 (with AVX): the fused multiply-adds of AMD's Family 15h, in place
   // of FMA3 where the unit has none
-  if (name == "fma4") {
-    if (!(ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)) && !enableExt("avx"))
+  if (q.match("fma4")) {
+    if (!(ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)) && !enableExt({"avx"}))
       return false;
     if (!(features & FT_FMA)) {
       ext |= EXT_FMA4;
@@ -1488,19 +1490,19 @@ bool X86::enableExt64(std::string_view name) {
     }
     return true;
   }
-  if (name == "f16c") {
+  if (q.match("f16c")) {
     features |= FT_F16CVT;
     halfFromDouble = false;
     vec.caps[4] |= VC_HALF;
-    return ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512) ? true : enableExt("avx");
+    return ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512) ? true : enableExt({"avx"});
   }
-  if (name == "avx512vnni") {
+  if (q.match("avx512vnni")) {
     ext |= EXT_AVX512VNNI;
-    name = "avx512";
+    q.name = "avx512";
   }
   const Profile* p = nullptr;
   for (const Profile& e : profs)
-    if (name == e.name) {
+    if (q.match(e.name)) {
       p = &e;
       break;
     }
@@ -1529,9 +1531,9 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[1] = VC_INT | VC_MUL | VC_USAT;
     vec.caps[2] = VC_INT;
     vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL;
-    vec.caps[4] = name == "mmx" ? 0 : (u32)VC_3DNOW;
+    vec.caps[4] = q.name == "mmx" ? 0 : (u32)VC_3DNOW;
     vec.caps[5] = 0;
-    vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
+    vec.cvtBits = q.name == "mmx" ? 0 : CVT_3DNOW;
     vec.perm = 0;
     vec.slp = false;
     vec.earlyUnroll = false;

@@ -8,10 +8,10 @@
 Emitter::Emitter(MFunc& fn, Obj& ob, bool bigEndian) : f(fn), o(ob), be(bigEndian) {}
 Emitter::~Emitter() = default;
 
-bool Target::enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, bool allowAll) {
-  bool all = allowAll && name == "all", hit = false;
+bool Target::enableExtTable(ExtQuery q, const ExtEntry* tbl, u32 n, bool allowAll) {
+  bool all = allowAll && q.match("all"), hit = false;
   for (u32 i = 0; i < n; i++)
-    if (all || name == tbl[i].name) {
+    if (all || q.match(tbl[i].name)) {
       ext |= tbl[i].ext;
       features |= tbl[i].features;
       hit = true;
@@ -1263,7 +1263,7 @@ static Target* mkMIPS64() { return targetMIPS(true, true); }
 static Target* mkMIPS64EL() { return targetMIPS(false, true); }
 #endif
 
-Target* targetByName(std::string_view name) {
+static const auto& targetRegistry() {
   static const struct {
     const char* name;
     const char* backend;
@@ -1394,7 +1394,16 @@ Target* targetByName(std::string_view name) {
       {"bpfeb", "bpf", nullptr},
 #endif
   };
-  for (const auto& t : targets)
+  return targets;
+}
+
+void listTargets() {
+  for (const auto& t : targetRegistry())
+    printf("%s\t%s\t%s\n", t.name, t.backend, t.make ? "built" : "not-built");
+}
+
+Target* targetByName(std::string_view name) {
+  for (const auto& t : targetRegistry())
     if (name == t.name) {
       if (!t.make)
         fatal("target '%.*s' is not built in (rebuild with BACKENDS=%s)", (int)name.size(), name.data(), t.backend);

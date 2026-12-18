@@ -59,23 +59,23 @@ void X86::init32() {
 // store to integers; SSSE3 adds pshufb and pabs, SSE4.1 pmulld, pmin/pmax,
 // ptest and roundsd/roundss. No 64-bit integer lanes: rivr's words are 32 bits
 // here. "all" is SSE4.1 with cmov (and BMI1, BMI2, LZCNT: X86::enableExt).
-bool X86::enableExt32(std::string_view name) {
-  bool all = name == "all";
-  if (name == "cmov" || all) {
+bool X86::enableExt32(ExtQuery q) {
+  bool all = q.name == "all";
+  if (q.match("cmov") || all) {
     ext |= EXT_CMOV;
     features |= FT_SELECT | FT_ABS;
     if (!all)
       return true;
   }
-  if (name == "sse3" || all) {
+  if (q.match("sse3") || all) {
     ext |= EXT_SSE3;
     if (!all)
-      return (ext & EXT_SSE2) || enableExt32("sse2");
+      return (ext & EXT_SSE2) || enableExt32({"sse2"});
   }
-  if (name == "ssse3" || name == "sse4.1") {
+  if (q.match("ssse3") || q.match("sse4.1")) {
     if (!(ext & EXT_SSE2))
-      enableExt32("sse2");
-    ext |= EXT_SSE3 | EXT_SSSE3 | (name == "sse4.1" ? (u32)EXT_SSE41 : 0u);
+      enableExt32({"sse2"});
+    ext |= EXT_SSE3 | EXT_SSSE3 | (q.name == "sse4.1" ? (u32)EXT_SSE41 : 0u);
     vec.perm = 16;
     vec.permPart = true;
     vec.permMem = true;
@@ -89,6 +89,9 @@ bool X86::enableExt32(std::string_view name) {
     }
     return true;
   }
+  bool mm = q.match("mmx") || q.match("3dnow") || q.match("3dnowext"), sse = q.match("sse"), sse2 = q.match("sse2");
+  if (!mm && !sse && !sse2 && !all)
+    return false;
   for (u32& c : vec.caps)
     c = 0;
   vec.partial = false;
@@ -98,24 +101,24 @@ bool X86::enableExt32(std::string_view name) {
   vec.cvtBits = 0;
   vec.splatLocal = false;
   features &= ~FT_FROUND;
-  if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
-    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
-    if (name == "3dnowext")
+  if (mm) {
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | (q.name == "mmx" ? EXT_MMX : EXT_3DNOW);
+    if (q.name == "3dnowext")
       ext |= EXT_3DNOWEXT;
     vec.bytes = 8;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
     vec.caps[1] = VC_INT | VC_MUL | VC_USAT;
     vec.caps[2] = VC_INT;
-    vec.caps[4] = name == "mmx" ? 0 : (u32)VC_3DNOW;
-    vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
-  } else if (name == "sse") {
+    vec.caps[4] = q.name == "mmx" ? 0 : (u32)VC_3DNOW;
+    vec.cvtBits = q.name == "mmx" ? 0 : CVT_3DNOW;
+  } else if (sse) {
     features &= ~FT_MADD;
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE;
     vec.bytes = 16;
     vec.regs = 8;
     vec.caps[4] = VC_FLOAT | VC_FSQRT | VC_RED;
-  } else if (name == "sse2" || all) {
+  } else {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE | EXT_SSE2;
     features = (features | FT_FMOVE) & ~(u64)FT_MADD;
     vec.avg = vec.mulhi16 = true;
@@ -139,8 +142,6 @@ bool X86::enableExt32(std::string_view name) {
       vec.caps[1] |= VC_UMIN;
       vec.caps[2] |= VC_SMIN | VC_UMIN;
     }
-  } else {
-    return false;
   }
   features |= FT_VEC;
   return true;

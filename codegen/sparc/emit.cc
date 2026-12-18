@@ -225,7 +225,7 @@ void SPARC::visUnit() {
 // of 16-bit lanes extended and truncated by bshuffle. VIS 3 (UltraSPARC
 // T4) implies it: lane shifts, moves between the register files, lzcnt and
 // umulxhi. cbcond (T4): compare-and-branch
-bool SPARC::enableExt(std::string_view name) {
+bool SPARC::enableExt(ExtQuery q) {
   enum : u32 { S_PREF = 1,
                S_V8 = 2,
                S_V8P = 4,
@@ -244,7 +244,7 @@ bool SPARC::enableExt(std::string_view name) {
       {"cbcond", S_V8 | S_V8P | S_CBC, FT_MUL | FT_DIV},
       {"fmaf", S_V8 | S_V8P | S_FMA, FT_MUL | FT_DIV},
   };
-  if (!enableExtTable(name, exts, countof(exts)))
+  if (!enableExtTable(q, exts, countof(exts)))
     return false;
   if (ext & S_PREF)
     prefetch = true;

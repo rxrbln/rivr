@@ -706,7 +706,7 @@ static constexpr char abiNames[] =
     "s8\0s9\0s10\0s11\0t3\0t4\0t5\0t6\0";
 static_assert(countStrs(abiNames) == 32, "abiNames");
 
-bool RISCV::enableExt(std::string_view name) {
+bool RISCV::enableExt(ExtQuery q) {
   static const ExtEntry exts[] = {
       {"zba", EXT_ZBA, 0},
       {"zbb", EXT_ZBB, FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_CTZ | FT_POPCNT | FT_MINMAX | FT_ABS | FT_ANDN},
@@ -731,7 +731,10 @@ bool RISCV::enableExt(std::string_view name) {
       {"xtheadmemidx", EXT_THMEMIDX, FT_INDEXED},
       {"xtheadfmemidx", EXT_THMEMIDX | EXT_THFMEMIDX, FT_INDEXED},
   };
-  bool all = name == "all", hit = enableExtTable(name, exts, countof(exts)) || enableExtTable(name, vendor, countof(vendor), false);
+  bool all = q.name == "all", hit = enableExtTable(q, exts, countof(exts)) || enableExtTable(q, vendor, countof(vendor), false);
+  bool elen32 = q.match("zve32f"), v = q.match("v"), zvbb = q.match("zvbb"), thead = q.match("xtheadvector"), c = q.match("c");
+  if (q.names)
+    return false;
   if (ext & (EXT_ZBA | EXT_THBA))
     shAdd = 0xe;
   if (ext & EXT_THMEMIDX) {
@@ -750,14 +753,13 @@ bool RISCV::enableExt(std::string_view name) {
   // compares into v0 and fault-only-first loads for search loops
   // lanes of at most 32 bits (ELEN 32, as the T-Head C906), of RVV 1.0 or
   // XTheadVector
-  bool elen32 = name == "zve32f";
   if (elen32)
     ext |= EXT_ZVE32F;
-  else if (all || name == "v")
+  else if (all || v)
     ext &= ~EXT_ZVE32F;
-  if (all || name == "v" || name == "zvbb" || name == "xtheadvector" || elen32) {
+  if (all || v || zvbb || thead || elen32) {
     hit = true;
-    if (name == "xtheadvector") {
+    if (thead) {
       ext = (ext & ~(EXT_ZVBB | EXT_ZVFHMIN | EXT_ZVFH)) | EXT_XTHEADVECTOR;
       vec.caps[6] = 0;
     } else if (!elen32) {
@@ -785,7 +787,7 @@ bool RISCV::enableExt(std::string_view name) {
                                 VC_OREDF | (ext & EXT_XTHEADVECTOR ? 0u : (u32)VC_CVT);
   }
   // vector rotates
-  if (all || name == "zvbb") {
+  if (all || zvbb) {
     ext |= EXT_ZVBB;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] |= VC_ROT;
@@ -801,7 +803,7 @@ bool RISCV::enableExt(std::string_view name) {
   if ((ext & EXT_V) && (ext & EXT_ZVFH))
     vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT;
   // compressed instructions: the emitter shortens what has a 16-bit form
-  if (all || name == "c") {
+  if (all || c) {
     hit = true;
     ext |= EXT_C;
     elfFlags |= 1;  // EF_RISCV_RVC

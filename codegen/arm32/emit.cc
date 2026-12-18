@@ -251,8 +251,8 @@ ARM32::ARM32() {
 // sub and mul (flushing denormals, no IEEE division), rotates as vshl and
 // vsri, lane masks by vceq; vectors in q8-q15, caller saved, apart from the
 // VFP registers d0-d15
-bool ARM32::enableExt(std::string_view name) {
-  if (name == "v6") {
+bool ARM32::enableExt(ExtQuery q) {
+  if (q.match("v6")) {
     ext |= EXT_V6;
     features &= ~(FT_CTZ | FT_BITREV);
     return true;
@@ -264,7 +264,7 @@ bool ARM32::enableExt(std::string_view name) {
       {"neon", EXT_NEON, FT_VEC},
       {"fpv8", EXT_FPV8, FT_FROUND},
   };
-  if (!enableExtTable(name, exts, countof(exts)))
+  if (!enableExtTable(q, exts, countof(exts)))
     return false;
   if (ext & EXT_VFPV4)
     halfFromDouble = false;

@@ -186,7 +186,7 @@ enum Ext : u32 { EXT_PA20 = 1u << 0,
 struct HPPA : Target {
   explicit HPPA(bool wide);
   bool w64;  // PA 2.0 wide mode, the 64-bit runtime
-  bool enableExt(std::string_view name) override;
+  bool enableExt(ExtQuery q) override;
   // wide mode: four xmpyu through memory and the carries (Sel::mul64)
   u32 mulHighCost() const override { return w64 ? 20 : 1; }
   u32 spillSize(u8 cls) override { return cls == RC_INT && !w64 ? 4 : 8; }

@@ -271,7 +271,7 @@ static constexpr char intNames[] =
     "t10\0t11\0ra\0pv\0at\0gp\0sp\0zero\0";
 static_assert(countStrs(intNames) == 32, "intNames");
 
-bool Alpha::enableExt(std::string_view name) {
+bool Alpha::enableExt(ExtQuery q) {
   // FIX: square root, moves between the register files; CIX: ctlz, cttz, ctpop;
   // MVI: byte/halfword vector min/max/usat; prefetch: loads to $31/$f31
   static const ExtEntry exts[] = {
@@ -280,7 +280,7 @@ bool Alpha::enableExt(std::string_view name) {
       {"mvi", EXT_MVI, FT_VEC},
       {"prefetch", 0, FT_PREFETCH},
   };
-  if (!enableExtTable(name, exts, countof(exts)))
+  if (!enableExtTable(q, exts, countof(exts)))
     return false;
   if (ext & EXT_MVI) {
     vec.bytes = vec.align = 8;

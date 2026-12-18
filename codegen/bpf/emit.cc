@@ -134,12 +134,12 @@ BPF::BPF(bool be) {
   setRange(ri.calleeSaved, R6, R9);
 }
 
-bool BPF::enableExt(std::string_view name) {
+bool BPF::enableExt(ExtQuery q) {
   static const ExtEntry exts[] = {
       {"v4", EXT_V4, 0},
       {"kernel", EXT_KERNEL, 0},
   };
-  return enableExtTable(name, exts, countof(exts));
+  return enableExtTable(q, exts, countof(exts));
 }
 
 void BPF::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

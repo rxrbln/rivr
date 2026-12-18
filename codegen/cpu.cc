@@ -1230,6 +1230,14 @@ static bool inList(std::string_view list, std::string_view w) {
   return false;
 }
 
+void listCpus(std::string_view target) {
+  // Generic is accepted even on targets without a generic schedule.
+  puts("generic");
+  for (const CpuModel& c : models)
+    if (inList(c.targets, target) && std::string_view(c.name) != "generic")
+      printf("%s%s%s\n", c.name, *c.exts ? "\t" : "", c.exts);
+}
+
 const CpuModel* cpuModel(std::string_view name, std::string_view target, StrBuf& why) {
   StrBuf fits;
   for (const CpuModel& c : models) {
