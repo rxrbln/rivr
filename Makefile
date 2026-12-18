@@ -94,6 +94,11 @@ bench-deflate:
 	@mkdir -p build/bench
 	BENCH_OPT="$(BENCH_OPT)" tests/bench/deflate.sh
 
+.PHONY: test-codegen
+test test-all: test-codegen
+test-codegen: $(BUILD)/rivr
+	RIVR=$< tests/codegen/run.sh
+
 .PHONY: test-opt-stats
 test test-all: test-opt-stats
 test-opt-stats: $(BUILD)/rivr

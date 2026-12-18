@@ -1,0 +1,38 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext cpu
+// codegen: x86-64 - rotate roli|rori ops<=4 bytes<=8 frame<=0
+// codegen: arm64 cortex-a53 rotate extr ops<=3 bytes<=8 frame<=0
+// codegen: ppc - rotate rotlwi|rlwinm ops<=3 bytes<=8
+// codegen: rv64 - rotate !roriw !rolw
+// codegen: rv64 +zbb rotate roriw ops<=3 bytes<=8
+// codegen: x86-64 - swapped bswap ops<=4
+// codegen: arm64 cortex-a55 swapped ldrw revw ops<=4
+// codegen: ppc - swapped lwbrx ops<=4
+// codegen: rv64 +zbb swapped rev8
+// codegen: x86-64 - lowest !blsi branches<=0
+// codegen: x86-64 +bmi lowest blsi !neg ops<=3 branches<=0
+
+pub fn u32 rotate(u32 x) {
+    (x << 7) | (x >> 25)
+}
+
+pub fn u32 swapped(*u32 a, usize i) {
+    bswap(a[i])
+}
+
+pub fn u32 lowest(u32 x) {
+    x & (0 - x)
+}
+
+fn isize main() {
+    fn u32(u32) r = rotate, l = lowest;
+    fn u32(*u32, usize) s = swapped;
+    [2]u32 a = [0, 0x01234567];
+    if (r(0x80000001) != 192 || s(&a[0], 1) != 0x67452301)
+        return 1;
+    if (l(0) != 0 || l(0x80c00000) != 0x400000 || l(0x80000000) != 0x80000000)
+        return 2;
+    0
+}

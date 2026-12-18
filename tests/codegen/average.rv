@@ -1,0 +1,34 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext cpu
+// codegen: arm64 cortex-a53 average urhadd.v spills<=0 reloads<=0 folded<=0
+// codegen: arm64 cortex-a55 average urhadd.v spills<=0 reloads<=0 folded<=0
+// codegen: x86-64 - average pavgb spills<=0 reloads<=0 folded<=0
+// codegen: x86-64 +avx2 average pavgb spills<=0 reloads<=0 folded<=0
+// codegen: ppc - average !vavgub
+// codegen: ppc 7400 average vavgub
+
+pub fn average(*u8 d, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ((a[i] as u32 + b[i] as u32 + 1) >> 1) as u8;
+}
+
+fn isize main() {
+    [130]u8 a, b, d;
+    for (isize i = 0; i < countof(a); i += 1) {
+        a[i] = (i * 73 + 255) as u8;
+        b[i] = (255 - i * 38) as u8;
+    }
+    fn (*u8, *u8, *u8, isize) call = average;
+    for (isize n = 0; n < countof(d); n += 1) {
+        d[n] = 123;
+        call(&d[0], &a[0], &b[0], n);
+        if (d[n] != 123)
+            return 1;
+        for (isize i = 0; i < n; i += 1)
+            if (d[i] as u32 != (a[i] as u32 + b[i] as u32 + 1) / 2)
+                return 2;
+    }
+    0
+}
