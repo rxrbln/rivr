@@ -245,7 +245,7 @@ make                                         # build build/rivr
 TARGETS="x86-64 ppc" make test               # run compiler & runtime test suites
 make test                                    # run all targets (natively or under qemu)
 make test-all                                # full sweep across -O0, -O1, -O2, -O3
-make test-tools                              # test the 128 Unix tool ports against host tools
+make test-tools                              # test the Unix tool ports against recorded and local results
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
 

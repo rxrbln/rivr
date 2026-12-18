@@ -17,17 +17,27 @@ $PROG -b "$d/tree/empty" "$d/tree/small" "$d/tree/sub/eightk" | sed "s|$d|DIR|g"
 echo "== -b -c files"
 $PROG -b -c "$d/tree/small" "$d/tree/sub/eightk" | sed "s|$d|DIR|g"
 
+# Allocated blocks, including a directory's own blocks, depend on the file system.
+check_blocks() {
+	du "$@" > "$d/want" && "$PROG" "$@" > "$d/got" || { echo "du failed"; return 1; }
+	if [ "$1" = -a ]; then
+		sort -o "$d/want" "$d/want"
+		sort -o "$d/got" "$d/got"
+	fi
+	diff -u "$d/want" "$d/got" && echo match
+}
+
 echo "== -k files"
-$PROG -k "$d/tree/empty" "$d/tree/small" "$d/tree/sub/eightk" | sed "s|$d|DIR|g"
+check_blocks -k "$d/tree/empty" "$d/tree/small" "$d/tree/sub/eightk"
 
 echo "== -h files"
-$PROG -h "$d/tree/empty" "$d/tree/small" "$d/tree/sub/eightk" | sed "s|$d|DIR|g"
+check_blocks -h "$d/tree/empty" "$d/tree/small" "$d/tree/sub/eightk"
 
 echo "== -s dir"
-$PROG -s "$d/tree" | sed "s|$d|DIR|g"
+check_blocks -s "$d/tree"
 
 echo "== -a dir (sorted)"
-$PROG -a "$d/tree" | sed "s|$d|DIR|g" | sort
+check_blocks -a "$d/tree"
 
 echo "== -d / --max-depth"
 mkdir -p "$d/depth/a/b" || exit 1
