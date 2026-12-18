@@ -39,6 +39,7 @@ For unsigned byte and halfword inputs, the widened expression
 `(a + b + 1) >> 1` can use a single rounded average on SSE2, NEON or
 AltiVec. In alpha blending, NEON can combine a right shift and add.
 SSE2 can replace both shifts and the add with `pmulhuw` when the sum fits.
+The vectorizer checks constant weights for two- and four-byte groups.
 Four-byte pixel groups can stay packed for a dot product with constant
 weights on AltiVec (`vmsumubm`), AArch64 NEON (`--cpu +dotprod`, `udot`)
 and x86-64 (`--cpu +avx512vnni`, `vpdpbusd`). The x86 path can bias
