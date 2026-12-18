@@ -318,25 +318,41 @@ default `arm` target retains its ARMv7-A and VFPv3 instruction set.
 
 ### CPU model calibration
 
-`make calibrate` builds a separate tool linked to rivr's CPU cost tables.
-On any host, `build/calibrate --model cortex-a53` prints the arm64 model's
-lower bounds. `make test-calibrate` checks the probe set and costs for
-`cortex-a53`, `cortex-a55`, `armv8.2` and `armv9`. On Linux arm64,
-`build/calibrate --check cortex-a55` executes one iteration of each probe
-without counters. This also works under QEMU, where timings are meaningless.
+`make calibrate` builds a standalone tool linked to rivr's scheduler costs.
+`--model TARGET CPU` prints predicted cycles per operation on any host.
+`make test-calibrate` checks all 14 models and runs the native probes on
+supported Linux hosts without using counters.
 
-For hardware calibration, select the model of the pinned core and run once,
-e.g. `taskset -c 2 build/calibrate --run cortex-a55 > a55.tsv`. The model
-is supplied by the caller. Each probe counts user CPU cycles with Linux
-perf events. Missing or multiplexed counters fail the run. The tab-separated
-report gives cycles per operation and the measured minus modeled difference.
-The `fcvt.sd.ds` chain reports the mean per conversion in a double to
-single to double round trip.
+```sh
+build/calibrate --model x86-64 x86-64-v3
+build/calibrate --model arm64 cortex-a53
+build/calibrate --model rv64 generic
+```
 
-Dependent chains test latency. Independent streams test reciprocal throughput,
-bounded by issue width, execution units and occupancy, including wide memory
-transfers. Loop control and setup contribute to the measurements. Investigate
-differences before adjusting any costs in `codegen/cpu.cc`.
+The probes use baseline instructions so the same set runs across models
+of a target. All three cover integer and floating-point arithmetic,
+dependent loads and memory throughput. x86-64 includes SSE2, arm64 includes
+NEON and rv64 uses scalar RV64GC. The x86-64-v2, v3 and v4 models share
+the same cost table. Omitting TARGET selects arm64.
+
+On Linux, build for the target being measured. `--check` runs each probe
+for one iteration without counters, including under QEMU. For a hardware
+measurement, choose the model of the pinned core and run once. This example
+uses a Cortex-A55 board.
+
+```sh
+build/calibrate --check arm64 cortex-a55
+taskset -c 2 build/calibrate --run arm64 cortex-a55 > a55.tsv
+```
+
+Each probe counts user CPU cycles with Linux perf events. Missing or
+multiplexed counters fail the run. The tab-separated report gives cycles
+per operation and the measured minus modeled difference. Dependent chains
+test latency. Independent streams test reciprocal throughput. The model
+bounds account for issue width, execution units, occupancy and transfer
+width. The `fcvt.sd.ds` chain reports the mean per conversion in a double
+to single to double round trip. Loop control and setup contribute to the
+measurements. Investigate differences before adjusting scheduler costs.
 
 ## Performance Snapshot
 
