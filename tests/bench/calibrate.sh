@@ -11,31 +11,52 @@ model() {
 
 # Probe coverage is fixed by the instruction streams, costs by the selected model.
 check() {
-	out=$(model "$1" "$2")
-	printf '%s\n' "$out" | awk -F '\t' -v target="$1" -v cpu="$2" '
+	printf '%s\n' "$out" | awk -F '\t' -v target="$1" -v cpu="$2" -v mode="$3" '
 		function require_ops(kind, names,    a,n,i) {
 			n = split(names, a, " ")
 			for (i = 1; i <= n; i++) want[a[i],kind] = 1
 		}
-		BEGIN {
+		NR == 1 {
+			if (index($0, "# target=" target " model=" cpu " ") != 1 ||
+			    $0 !~ (" width=[1-9][0-9]* mode=" mode " groups=base(,[a-z0-9]+)*( vl_bytes=[1-9][0-9]*)?$")) bad = 1
+			sub(/^.* groups=/, ""); sub(/ .*/, "")
+			n = split($0, list, ",")
+			for (i = 1; i <= n; ++i) group[list[i]] = 1
 			if (target == "x86-64") {
-				both = "addq imull imulq addsd mulsd paddd pmullw movq.load"
+				both = "addq imull imulq addsd mulsd paddd pmullw movq.load addps mulps pshufd"
+				if (group["ssse3"]) both = both " phaddw"
+				if (group["avx"]) {
+					both = both " vaddps.256 vmulps.256"
+					require_ops("throughput", "vmovaps.load.256 vmovaps.store.256")
+				}
+				if (group["fma"]) both = both " vfmadd231ps.256"
+				if (group["avx2"]) both = both " vpaddd.256 vpmulld.256 vpermq.256 vpmovzxwd.256"
+				if (group["avx512"]) {
+					both = both " vaddps.512 vmulps.512 vfmadd231ps.512 vpaddd.512 vpmulld.512 vpermq.512 vpmovzxwd.512"
+					require_ops("throughput", "vmovaps.load.512 vmovaps.store.512")
+				}
 				require_ops("throughput", "movdqa.load movdqa.store")
 			} else {
 				require_ops("latency", "fmadd.acc fcvt.sd.ds")
 				if (target == "arm64") {
-					both = "add mul.w mul.x fadd.d fmul.d add.4s mul.4s ldr.x"
+					both = "add mul.w mul.x fadd.d fmul.d add.4s mul.4s ldr.x zip1.4s uaddl.4h umull.4h addv.4s uaddlv.8h"
+					both = both " fadd.4s fmul.4s fmla.4s faddp.4s"
+					if (group["sve"]) {
+						both = both " sve.add sve.mul sve.fadd sve.fmul sve.fmla sve.faddv sve.zip1"
+						require_ops("throughput", "sve.ldr sve.str")
+					}
 					require_ops("throughput", "fmadd.d fcvt.sd ldr.q str.q")
 				} else {
 					both = "add mulw mul fadd.d fmul.d ld"
+					if (group["rvv"]) {
+						both = both " vadd.vv vmul.vv vfadd.vv vfmul.vv vfmacc.vv vredsum.vs vfredusum.vs"
+						require_ops("throughput", "vle32.v vse32.v vrgather.vv vwmulu.vv")
+					}
 					require_ops("throughput", "fmadd.d fcvt.s.d fld sd")
 				}
 			}
 			require_ops("latency", both)
 			require_ops("throughput", both)
-		}
-		NR == 1 {
-			if (index($0, "# target=" target " model=" cpu " ") != 1 || $0 !~ / width=[1-9][0-9]* mode=model$/) bad = 1
 			next
 		}
 		NR == 2 { if ($0 != "probe\tkind\tmodel_cycles/op") bad = 1; next }
@@ -71,12 +92,21 @@ for mode in --model --check --run; do
 	esac
 done
 
-native() {
-	actual=$(timeout "${RIVR_TIMEOUT:-30}" "$tool" --check "$1" "$2")
-	expected=$(model "$1" "$2")
-	[ "$(printf '%s\n' "$actual" | sed '1s/mode=check$/mode=model/')" = "$expected" ] ||
-		{ echo "probe and model reports differ for $1"; exit 1; }
+# Check ISA boundaries separately from the current costs and host features.
+groups() {
+	out=$(model "$1" "$2")
+	[ "$(printf '%s\n' "$out" | sed -n '1s/.* groups=//p')" = "$3" ] ||
+		{ echo "unexpected probe groups for $2"; exit 1; }
 }
+groups x86-64 atom base,ssse3
+groups x86-64 bulldozer base,ssse3,avx
+groups x86-64 x86-64-v3 base,ssse3,avx,avx2,fma
+groups x86-64 x86-64-v4 base,ssse3,avx,avx2,fma,avx512
+groups arm64 cortex-a53 base
+groups arm64 armv9 base,sve
+groups rv64 c906 base
+groups rv64 rva23 base,rvv
+
 case $(uname -s)-$(uname -m) in
 	Linux-x86_64) host=x86-64 ;;
 	Linux-aarch64) host=arm64 ;;
@@ -88,9 +118,16 @@ for target in arm64 x86-64 rv64; do
 	printf '%s\n' "$cpus" | awk 'NF != 1 || seen[$1]++ { exit 1 }' ||
 		{ echo "invalid CPU list for $target"; exit 1; }
 	for cpu in $cpus; do
-		check "$target" "$cpu"
+		out=$(model "$target" "$cpu")
+		check "$target" "$cpu" model
 		if [ "$target" = "$host" ]; then
-			native "$target" "$cpu"
+			expected=$out
+			out=$(timeout "${RIVR_TIMEOUT:-30}" "$tool" --check "$target" "$cpu")
+			check "$target" "$cpu" check
+			printf '%s\n' "$expected" "$out" | awk '
+				/^#/ { ++report; next }
+				report == 1 { cost[$0] = 1; next }
+				!cost[$0] { exit 1 }' || { echo "unexpected native cost for $cpu"; exit 1; }
 		fi
 	done
 done
