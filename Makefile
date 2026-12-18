@@ -82,6 +82,18 @@ CROSS_TARGETS ?= arm64 rv64 ppc64be ia64 arm mips64 i386
 cross:
 	$(foreach t,$(CROSS_TARGETS),$(MAKE) BUILD=objs/cross/$(t) CXX="$(CROSS_$(t))" LDFLAGS=-static objs/cross/$(t)/rivr &&) true
 
+# Model predictions build on every host. Hardware probes require Linux arm64.
+.PHONY: calibrate test-calibrate
+calibrate: $(BUILD)/calibrate
+
+$(BUILD)/calibrate: $(BUILD)/tests/bench/calibrate.o $(BUILD)/codegen/cpu.o $(BUILD)/comp/util.o
+	$(CXX) $(LDFLAGS) -o $@ $^
+
+-include $(BUILD)/tests/bench/calibrate.d
+
+test-calibrate: $(BUILD)/calibrate
+	tests/bench/calibrate.sh $<
+
 clean:
 	rm -rf build tmp
 

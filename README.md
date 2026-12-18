@@ -316,6 +316,28 @@ For the original Raspberry Pi, `--target arm --cpu armv6` selects ARM11
 with VFPv2 and uses literal loads for addresses and large constants. The
 default `arm` target retains its ARMv7-A and VFPv3 instruction set.
 
+### CPU model calibration
+
+`make calibrate` builds a separate tool linked to rivr's CPU cost tables.
+On any host, `build/calibrate --model cortex-a53` prints the arm64 model's
+lower bounds. `make test-calibrate` checks the probe set and costs for
+`cortex-a53`, `cortex-a55`, `armv8.2` and `armv9`. On Linux arm64,
+`build/calibrate --check cortex-a55` executes one iteration of each probe
+without counters. This also works under QEMU, where timings are meaningless.
+
+For hardware calibration, select the model of the pinned core and run once,
+e.g. `taskset -c 2 build/calibrate --run cortex-a55 > a55.tsv`. The model
+is supplied by the caller. Each probe counts user CPU cycles with Linux
+perf events. Missing or multiplexed counters fail the run. The tab-separated
+report gives cycles per operation and the measured minus modeled difference.
+The `fcvt.sd.ds` chain reports the mean per conversion in a double to
+single to double round trip.
+
+Dependent chains test latency. Independent streams test reciprocal throughput,
+bounded by issue width, execution units and occupancy, including wide memory
+transfers. Loop control and setup contribute to the measurements. Investigate
+differences before adjusting any costs in `codegen/cpu.cc`.
+
 ## Performance Snapshot
 
 Host x86-64 (`Ryzen 9 9950X3D`, `rivr -O2` vs `gcc 16.1`):
