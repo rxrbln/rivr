@@ -332,12 +332,28 @@ build/calibrate --model arm64 cortex-a53
 build/calibrate --model rv64 generic
 ```
 
-The probes use baseline instructions so the same set runs across models
-of a target. All three cover integer and floating-point arithmetic,
-dependent loads and memory throughput. x86-64 includes SSE2, arm64 includes
-NEON and rv64 uses scalar RV64GC. The x86-64-v2, v3 and v4 models share
-the same cost table. All modes require a target (`arm64`, `x86-64` or
-`rv64`). For `--model`, `--check` and `--run`, supply the CPU model after it.
+All modes require a target (`arm64`, `x86-64` or `rv64`). For
+`--model`, `--check` and `--run`, supply the CPU model after it.
+All three targets cover integer and floating-point arithmetic, dependent
+loads and memory throughput. Vector probes include packed integer and
+floating-point operations, fused multiply-add, shuffles, widening,
+reductions and memory transfers, as supported by each instruction set.
+
+- x86-64 starts at SSE2 and adds SSSE3, AVX, AVX2, FMA and AVX-512
+  probes according to the model. Width suffixes are in bits. The v2, v3
+  and v4 models share the same cost table.
+- arm64 uses NEON and adds SVE for models with SVE or SVE2.
+- rv64 starts at RV64GC. Models with standard V add RVV probes using
+  32-bit elements and LMUL 1. The C906 uses a different vector ISA.
+
+`--model` uses the model extensions alone. `--check` and `--run` skip
+groups unavailable on the host and print a warning for each. The report
+header lists enabled `groups` and, for SVE and RVV, the actual vector
+length in `vl_bytes`. Costs are per instruction, independent of the
+number of lanes. Scalable transfers use the backend's unspecified byte
+count. Where an instruction has no direct backend entry, the estimate
+uses the corresponding operation class (for example, vector ALU for
+RVV gather).
 
 On Linux, build for the target being measured. `--check` runs each probe
 for one iteration without counters, including under QEMU. For a hardware
