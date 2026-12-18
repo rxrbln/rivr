@@ -767,6 +767,7 @@ bool RISCV::enableExt(ExtQuery q) {
     }
     ext |= EXT_V;
     vec.bytes = vec.align = 0;
+    vec.minBytes = ext & EXT_ZVE32F ? 4 : 16;  // Zvl32b of Zve32*, V's Zvl128b (RVV 1.0 18.2, 18.3)
     vec.partial = true;
     vec.splatLocal = true;
     // the C906: vfmacc takes as long as vfmul and vfadd.vf

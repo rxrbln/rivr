@@ -4944,10 +4944,9 @@ struct Vectorizer : VecBase {
           }
         }
       }
-      // RVV (!U.exact) with S <= 2 uses LMUL >= 1 (e8) / LMUL = 4 (e16),
-      // guaranteeing VLMAX >= 16 even on VLEN = 128: a single straight-line
-      // vector step handles remSc <= 16 with no loop or dead whole-vector check.
-      if (knownSc && remSc > 0 && remSc <= 16 && !U.exact && S <= 2 && !tail && !inds.n && !streams.n && !dep &&
+      // RVV (!U.exact): LMUL is at least 1 (the function's register need picks it), so one
+      // straight-line step covers remSc lanes that fit a register of the unit's minimum size
+      if (knownSc && remSc > 0 && remSc * S <= U.minBytes && !U.exact && S <= 2 && !tail && !inds.n && !streams.n && !dep &&
           !scalarRed && !flushAt) {
         curCopies = 0;
         for (Red& r : reds)
