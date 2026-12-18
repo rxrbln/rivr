@@ -48,7 +48,15 @@ echo "== -d"
 $PROG -d "$d/dir" | sed "s|$d|DIR|g"
 
 echo "== -l files"
-$PROG -l "$d/dir/alpha" "$d/dir/beta" "$d/dir/run" "$d/dir/link" | sed "s|$d|DIR|g"
+$PROG -l "$d/dir/alpha" "$d/dir/beta" "$d/dir/run" "$d/dir/link" |
+	awk -v ids="$(stat -c '%U %G %u %g' "$d/dir/alpha")" '
+		BEGIN {
+			split(ids, a)
+			user = a[1] == "UNKNOWN" ? a[3] : a[1]
+			group = a[2] == "UNKNOWN" ? a[4] : a[2]
+		}
+		$3 == user && $4 == group { sub(/^[^ ]+ [^ ]+ [^ ]+ [^ ]+/, $1 " " $2 " USER GROUP") }
+		{ print }' | sed "s|$d|DIR|g"
 
 echo "== -lh"
 dd if=/dev/zero of="$d/big" bs=1024 count=2 2>/dev/null

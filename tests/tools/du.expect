@@ -7,21 +7,13 @@
 8192	DIR/tree/sub/eightk
 8204	total
 == -k files
-0	DIR/tree/empty
-4	DIR/tree/small
-8	DIR/tree/sub/eightk
+match
 == -h files
-0	DIR/tree/empty
-4.0K	DIR/tree/small
-8.0K	DIR/tree/sub/eightk
+match
 == -s dir
-12	DIR/tree
+match
 == -a dir (sorted)
-0	DIR/tree/empty
-12	DIR/tree
-4	DIR/tree/small
-8	DIR/tree/sub
-8	DIR/tree/sub/eightk
+match
 == -d / --max-depth
 DIR/depth
 DIR/depth

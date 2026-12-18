@@ -9,11 +9,8 @@ export LC_ALL=C
 printf '== -s\n'
 $PROG -s > $d/out 2> $d/err
 echo "-- exit $?"
-if cmp -s /proc/swaps $d/out; then
-	echo "match"
-else
-	diff -u /proc/swaps $d/out
-fi
+# procfs reports a zero file size even when a read returns data.
+diff -u /proc/swaps "$d/out" && echo "match"
 sed 's/^/E: /' $d/err
 
 printf '== --help\n'
