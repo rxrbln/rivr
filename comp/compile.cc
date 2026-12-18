@@ -1760,8 +1760,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       inc.put("/c");
       dirs.push(S(inc.intern()));
       const char* host = hostTarget();
-      if (host && std::string_view(host) == T.name)
+      if (host && std::string_view(host) == T.name) {
+#ifdef RIVR_MULTIARCH
+        dirs.push("/usr/include/" RIVR_MULTIARCH);
+#endif
         dirs.push("/usr/include");
+      }
       cCompile(cFiles, T, dirs, opt.defines, opt.includes, lib, m, opt.dynamic, opt.cStd);
       exitOnErrors();
     }
