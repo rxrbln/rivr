@@ -910,7 +910,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
     M.vec.regs = 0;
   // narrow fixed-width SLP loses to out-of-order scalar FP when the vector
   // unit issues in order (SpacemiT X100 FFT: 257 vs 681 MFLOPS)
-  if (opt.noSlp || (opt.cpu && (opt.cpu->tune & CT_VEC_INORDER)))
+  if (opt.noSlp || (opt.cpu && ((opt.cpu->tune & CT_VEC_INORDER) || (!opt.cpu->ooo && !M.vec.bytes))))
     M.vec.slp = false;
   if (opt.cpu && opt.cpu->vecAlign && !M.vec.align && M.vec.bytes >= opt.cpu->vecAlign) {
     M.vec.align = opt.cpu->vecAlign;
