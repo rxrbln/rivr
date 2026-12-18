@@ -2486,7 +2486,9 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
     if (split[x] && !remat[x] && slot[x] >= 0 && (u32)slot[x] < slotUsers.n)
       slotUsers[(u32)slot[x]].push(x);
   for (u32 y = 0; y < nv; y++) {
-    if (!pureCopy[y] || relayPartner[y] < 0)
+    // a vreg split around loops keeps its register: spillEverywhere stores and
+    // reloads it at those loops, which a relay spilled everywhere never fills
+    if (!pureCopy[y] || relayPartner[y] < 0 || at[y].n || ltDone[y].n)
       continue;
     u32 x = (u32)relayPartner[y];
     i32 s = slot[x];
