@@ -269,7 +269,10 @@ Target* targetBFIN();
 Target* targetBPF();
 Target* targetBPFEB();
 Target* targetByName(std::string_view name);
-void regalloc(MFunc& f, Target& T);
+struct SpillStats {
+  u32 stores = 0, loads = 0, folded = 0;
+};
+void regalloc(MFunc& f, Target& T, SpillStats* stats = nullptr);
 // moves invariant constants and addresses out of loops (codegen/licm.cc)
 void hoistInvariants(MFunc& f, Target& T);
 // loop nesting depth of each block (codegen/regalloc.cc)
@@ -289,6 +292,10 @@ void placeBlocks(MFunc& f, Target& T);
 // tail duplication after it, where it saves jumps (codegen/emit.cc)
 void duplicateTails(MFunc& f, Target& T);
 
+inline bool blockJump(Target& T, const MInst& m) {
+  return m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_BLOCK && (!m.nd || T.branchDef(m));
+}
+
 // The index of the first jump of a block that other instructions follow, the
 // number of its instructions without one. A block may branch twice (a compare
 // of two words, a condition of two compares): where its first jump goes,
@@ -301,7 +308,7 @@ inline u32 sideJump(Target& T, const Vec<MInst>& is) {
     const MInst& m = is[k];
     if (m.flags & MF_DBG)
       continue;
-    bool jump = m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_BLOCK && (!m.nd || T.branchDef(m));
+    bool jump = blockJump(T, m);
     if (jump && other)
       at = k;
     other |= !jump;

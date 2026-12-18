@@ -36,6 +36,7 @@ struct CompileOptions {
   Vec<const char*> includes;      // -include: headers pre-included before each C source
   const CpuModel* cpu = nullptr;  // --cpu: the list scheduler's model
   bool schedStats = false;        // print the model's cycle estimates of each function
+  bool optStats = false;          // per-function IR, register allocation and code size
   i32 unroll = -1;                // --unroll: runtime unrolling factor, -1: 4
   u32 vecRegs = 0;                // --vec-regs: the vectorizer's register budget, 0: the unit's
 };

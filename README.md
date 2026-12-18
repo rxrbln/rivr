@@ -305,6 +305,19 @@ build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated asse
 build/rivr --verify-ir -O2 prog.rv           # check SSA invariants between passes without changing optimization
 ```
 
+`--opt-stats` writes one line per generated function to stderr, for example
+`build/rivr -O2 -c --target arm64 --opt-stats tests/sched/half53.rv -o k.o`.
+Each line starts with `opt-stats NAME` followed by integer `key=value` fields.
+`id` identifies the function within the module. `ir_in` and `ir_opt` count live
+SSA instructions before and after per-function optimization. `ir_out` counts them
+after expansion, including `vectors` vector-valued results. `spills` and `reloads`
+count standalone spill stores and loads left by the allocator. `folded` counts
+other spill-slot accesses, including read-modify-write operands once. `ops`
+counts the operations shown by `-S`, including pseudos and excluding debug
+markers and jump table data. `branches` counts direct jumps to blocks. `frame`
+and `bytes` give the stack frame and the emitted function size in bytes.
+Run `make test-opt-stats` to check that reporting preserves the object and dumps.
+
 For in-order Arm cores, select the CPU to schedule independent loads and
 arithmetic around pipeline delays. On 64-bit Linux, use
 `--target arm64 --cpu cortex-a53` for the Pine A64+ or Raspberry Pi 3

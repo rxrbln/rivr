@@ -3631,8 +3631,7 @@ struct CopyTracker {
 };
 
 static bool isBranchInst(Target& T, const MInst& m) {
-  return m.op != OP_ASM && m.op != OP_TABLE && !(m.flags & MF_DBG) && T.symKind(m.op) == SYM_BLOCK &&
-         (!m.nd || T.branchDef(m));
+  return !(m.flags & MF_DBG) && blockJump(T, m);
 }
 
 static RIVR_NOINLINE void sweepDead(MFunc& f, Target& T, u32 first, const CopyTracker& ct,
@@ -4178,7 +4177,7 @@ static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
   }
 }
 
-void regalloc(MFunc& f, Target& T) {
+void regalloc(MFunc& f, Target& T, SpillStats* stats) {
   sinkPostCallCopies(f, T);
   shrinkWrapSplit(f, T);
   deadDefs(f, T);
@@ -4198,5 +4197,17 @@ void regalloc(MFunc& f, Target& T) {
   coalesceSlots(f, T, first);
   redundantReloads(f, T, first);
   deadSpillStores(f, T, first);
+  if (stats && first < f.slots.n)
+    for (const MBlock& b : f.blocks)
+      for (const MInst& m : b.insts) {
+        if (slotOf(f, m, first) < 0)
+          continue;
+        if (spillStoreReg(T, m) >= 0)
+          stats->stores++;
+        else if (isSpillLoad(T, m))
+          stats->loads++;
+        else
+          stats->folded++;
+      }
   trimRegallocScratch();
 }

@@ -111,6 +111,7 @@ static void usage() {
           "                stubs (to test them; default: the instruction's, hppa 256 KB)\n"
           "  --sched-stats print the CPU model's cycle estimate of each function's blocks\n"
           "                before and after scheduling\n"
+          "  --opt-stats   print per-function IR, register allocation and code size to stderr\n"
           "  -mNAME        a target's option: alpha ieee (IEEE results for infinities,\n"
           "                NaN and subnormals by software completion, as GCC's -mieee;\n"
           "                without it they trap, as with GCC's default); m68k ieee\n"
@@ -203,6 +204,7 @@ int main(int argc, char** argv) {
       {"--verify-ir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.verifyIr)},
       {"--dump-mir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dumpMir)},
       {"--sched-stats", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.schedStats)},
+      {"--opt-stats", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.optStats)},
       {"-g", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.debug)},
       {"--free-at-exit", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.freeAtExit)},
       {"-ffp-contract=fast", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.contract)},

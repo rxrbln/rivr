@@ -64,6 +64,11 @@ bench-deflate: build/rivr
 	@mkdir -p build/bench
 	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/deflate.sh
 
+.PHONY: test-opt-stats
+test test-all: test-opt-stats
+test-opt-stats: $(BUILD)/rivr
+	RIVR=$< tests/opt-stats.sh
+
 # rivr built statically for other hosts: tests/run.sh runs their JIT under
 # qemu (objs/cross/T/rivr --jit); T2's cross toolchains by default
 T2 ?= /srv/t2/build

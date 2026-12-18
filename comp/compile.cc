@@ -913,7 +913,27 @@ RIVR_NOINLINE static void verifyIR(IRModule& M, const CompileOptions& opt, const
       irVerify(M, f, stage);
 }
 
-RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, IRFunc* f) {
+struct IRStats {
+  u32 before, after;
+};
+
+static u32 irSize(IRFunc* f) {
+  u32 n = 0;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      n += !i->dead && i->op != Op::DbgValue;
+  return n;
+}
+
+RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, IRFunc* f, const IRStats* stats) {
+  u32 expanded = 0, vectors = 0;
+  if (stats)
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op != Op::DbgValue) {
+          expanded++;
+          vectors += isVecTy(i->ty);
+        }
   splitCriticalEdges(M, f);
   MFunc mf;
   mf.asms = &M.asms;
@@ -949,7 +969,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   if (opt.dumpMir)
     printMFunc(T, M, mf, stdout);
   checkDefined(mf, T, f);
-  regalloc(mf, T);
+  SpillStats spill;
+  regalloc(mf, T, stats ? &spill : nullptr);
   T.afterAlloc(mf);
   u64 est[2] = {0, 0};
   if (opt.cpu && opt.optLevel && schedule(mf, T, *opt.cpu, opt.schedStats ? est : nullptr) && opt.schedStats)
@@ -967,6 +988,14 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
     duplicateTails(mf, T);
   if (opt.dumpAsm)
     printMFunc(T, M, mf, stdout);
+  u32 ops = 0, branches = 0;
+  if (stats)
+    for (const MBlock& b : mf.blocks)
+      for (const MInst& m : b.insts)
+        if (!(m.flags & MF_DBG) && m.op != OP_TABLE) {
+          ops++;
+          branches += blockJump(T, m);
+        }
   if (opt.cpu) {
     mf.loopAlign = opt.cpu->loopAlign;
     mf.loopPad = opt.cpu->loopPad;
@@ -975,6 +1004,10 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
     mf.callWord = opt.cpu->tune & CT_CALL_WORD;
   }
   T.emit(mf, o);
+  if (stats)
+    fprintf(stderr, "opt-stats %s ops=%u branches=%u spills=%u reloads=%u frame=%lld bytes=%u folded=%u ir_in=%u ir_opt=%u ir_out=%u vectors=%u id=%u\n",
+            S(f->name), ops, branches, spill.stores, spill.loads, (long long)mf.frameSize, o.funcs[f->index].size, spill.folded,
+            stats->before, stats->after, expanded, vectors, f->index);
   o.funcs[f->index].local = !f->exported;
   o.funcs[f->index].section = f->section;
   callIslands(T, o, false);
@@ -1135,13 +1168,8 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
   Vec<u32> fnWork, fnSize;
   fnSize.assign(M.funcs.n, 0);
   for (IRFunc* g : M.funcs)
-    if (done[g->index]) {
-      u32 n = 0;
-      for (Block* b : g->blocks)
-        for (Inst* i : b->insts)
-          n += !i->dead && i->op != Op::DbgValue;
-      fnSize[g->index] = n;
-    }
+    if (done[g->index])
+      fnSize[g->index] = irSize(g);
   reachRoots(M, lib, false, live, fnWork);
   // min-heap by IR size (excluding DbgValue so -g cannot change order) so
   // small functions release their IR before the largest function peaks
@@ -1189,6 +1217,9 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
     if (!done[idx])
       continue;
     optimize(M, f, opt.optLevel);
+    IRStats stats;
+    if (opt.optStats)
+      stats = {fnSize[idx], irSize(f)};
     if (opt.verifyIr)
       irVerify(M, f, "opt");
     if (opt.optLevel && !f->exported && f->blocks.n && !f->isConst) {
@@ -1237,7 +1268,7 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
             v = 2;
       }
     }
-    codegenFunc(M, T, opt, o, f);
+    codegenFunc(M, T, opt, o, f, opt.optStats ? &stats : nullptr);
   }
   exitOnErrors();
   for (IRFunc* f : M.funcs)
@@ -1247,9 +1278,17 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
 
 RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool lib, const Vec<u8>& done,
                                        Vec<u8>& live) {
+  Vec<IRStats> stats;
+  if (opt.optStats)
+    stats.resize(M.funcs.n);
   for (IRFunc* f : M.funcs)
-    if (done[f->index])
+    if (done[f->index]) {
+      if (opt.optStats)
+        stats[f->index].before = irSize(f);
       optimize(M, f, opt.optLevel);
+      if (opt.optStats)
+        stats[f->index].after = irSize(f);
+    }
   verifyIR(M, opt, "opt", &done);
   reach(M, lib, false, M.reach);
   buildErrors(M, done);
@@ -1280,7 +1319,7 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
       releaseBody(f);
   for (IRFunc* f : M.funcs)
     if (live[f->index] && f->blocks.n)
-      codegenFunc(M, T, opt, o, f);
+      codegenFunc(M, T, opt, o, f, opt.optStats ? &stats[f->index] : nullptr);
 }
 
 // the small writable globals the code uses are placed around gp, the
