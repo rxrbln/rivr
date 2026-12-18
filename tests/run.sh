@@ -571,6 +571,24 @@ part_plain() {
 	MODE=
 	run_all
 
+	# Compare the verified fused path with the batch path selected by --dump-ir.
+	case $TARGET in x86-64|ppc)
+		if [ "$RUN" != - ]; then
+			for path in fused batch; do
+				dump=
+				[ "$path" = batch ] && dump=--dump-ir
+				p=$OUT/ivs-$path
+				if $RIVR --target $TARGET $OPT --verify-ir $dump lib/sys/$TARGET.rv lib/std.rv tests/ivs.rv -o $p > $p.ir &&
+					{ [ "$path" = fused ] || [ -s $p.ir ]; } &&
+					$RUN $p > $p.out && cmp -s tests/ivs.expect $p.out; then
+					pass=$((pass+1))
+				else
+					echo "FAIL $TARGET $OPT ivs ($path --verify-ir)"; fail=$((fail+1))
+				fi
+			done
+		fi ;;
+	esac
+
 	# a program without throw has no frame table and no unwinder
 	if [ -f $OUT/hello ] && command -v llvm-readelf > /dev/null; then
 		if ! llvm-readelf -s $OUT/hello | grep -q "__rv_eh_frame\|__rv_throw"; then pass=$((pass+1)); else

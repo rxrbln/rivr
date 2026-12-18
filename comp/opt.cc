@@ -8475,7 +8475,12 @@ bool Opt::factorAddShifts() {
 void Opt::run() {
   if (!f->blocks.n)
     return;
+  auto verify = [&](const char* stage) {
+    if (M.verifyIr)
+      irVerify(M, f, stage);
+  };
   fixpoint();
+  verify("opt-scalar");
   i32 unswitchBudget = -1;
   if (!lean()) {
     // Split invariant branches while the vectorizer still sees counted loop headers.
@@ -8570,6 +8575,7 @@ void Opt::run() {
     }
   }
   if (M.level >= 2) {
+    verify("opt-loops");
     if (strengthReduce()) {
       irCleanup(f, false);
       tidy();
@@ -8595,6 +8601,7 @@ void Opt::run() {
     }
   }
   if (M.level >= 2) {
+    verify("opt-control");
     changed = false;
     bool stable = loads(true);
     if (changed)
@@ -8648,8 +8655,11 @@ void Opt::run() {
   }
   if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops())
     irCleanup(f, false);
-  if (!lean() && slpVectorize(M, f))
+  verify("opt-memory");
+  if (!lean() && slpVectorize(M, f)) {
     irCleanup(f, false);
+    verify("opt-slp");
+  }
   // as GCC, from -O2 on (its widening_mul pass)
   if (M.contract && M.level >= 2) {
     changed = false;

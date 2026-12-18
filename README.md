@@ -152,6 +152,13 @@ intervals to free copy-partner registers (propagating later-allocated
 callee-saved colors back to earlier intervals) when doing so strictly
 increases coalesced copy weight without adding spills or register saves.
 
+With `--verify-ir`, an SSA failure names the last completed optimizer group.
+The checkpoints cover scalar simplification (`opt-scalar`), loop transformations
+including vectorization (`opt-loops`), control flow (`opt-control`), memory
+optimization (`opt-memory`) and successful straight-line vectorization
+(`opt-slp`). They run in both the normal per-function pipeline and the batch
+pipeline used by `--dump-ir`. The final `opt` check still runs after cleanup.
+
 ## Targets
 
 15 backend families for 33 targets (default: host target via `rivr --host-target`):

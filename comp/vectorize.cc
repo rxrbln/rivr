@@ -6562,12 +6562,12 @@ bool Opt::hoistOuterVRed() {
         E->insts.insert(epos++, z);
         sOut = z;
       }
-      // Replace all outside uses of backVal with sOut.
+      // The exit value cannot describe an in-loop debug marker. Leave it for killInst.
       Vec<Inst*> uses;
       for (Inst* u : backVal->users)
         uses.push(u);
       for (Inst* u : uses) {
-        if (u == s || u->dead)
+        if (u->bb == B || u->dead)
           continue;
         for (u32 k = 0; k < u->args.n; k++)
           if (u->args[k] == backVal) {

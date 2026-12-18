@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // exit: 0
 // ir-target: x86-64
+// ir-flags: --verify-ir
 // The sum needs both scalars immediately. The guarded check can extract them.
 // ir-count: 2 vstore
 // ir-count: 2 vload

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 // exit: 0
+// flags: --verify-ir
 // a loop of one vector step at most on a unit of aligned accesses only
 // (AltiVec): its alignment checks, versions and peel cost more than the
 // step saves, so it stays scalar (a block's rows of a motion search)
