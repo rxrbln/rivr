@@ -932,11 +932,11 @@ part_ir() {
 	pass=0 fail=0
 	# Inlining multi-word results into a root must leave the same IR for both builds.
 	if $RIVR --target x86-64 -O2 -c tests/struct_expr.rv -o $OUT/plain.o &&
-		$RIVR --target x86-64 -O2 -c --verify-ir tests/struct_expr.rv -o $OUT/verified.o &&
+		$RIVR --target x86-64 -O2 -c --verify-ir --verify-mir tests/struct_expr.rv -o $OUT/verified.o &&
 		cmp -s $OUT/plain.o $OUT/verified.o; then
 		pass=$((pass+1))
 	else
-		echo "FAIL ir struct_expr (--verify-ir failed or changed the object)"; fail=$((fail+1))
+		echo "FAIL ir struct_expr (IR or MIR verification failed or changed the object)"; fail=$((fail+1))
 	fi
 	for t in tests/opt/*.rv; do
 		[ -e "$t" ] || continue

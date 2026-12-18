@@ -1026,6 +1026,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
           m.flags |= MF_HERE;
         }
       }
+  if (opt.verifyMir)
+    verifyMIR(T, M, mf, false);
   if (opt.optLevel >= 2 && opt.optSize < 2)
     hoistInvariants(mf, T);
   if (opt.dumpMir)
@@ -1033,6 +1035,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   checkDefined(mf, T, f);
   regalloc(mf, T);
   T.afterAlloc(mf);
+  if (opt.verifyMir)
+    verifyMIR(T, M, mf, true);
   u64 est[2] = {0, 0};
   if (opt.cpu && opt.optLevel && schedule(mf, T, *opt.cpu, opt.schedStats ? est : nullptr) && opt.schedStats)
     fprintf(stderr, "%s: %llu -> %llu cycles\n", S(f->name), (unsigned long long)est[0], (unsigned long long)est[1]);

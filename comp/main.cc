@@ -64,6 +64,7 @@ static void usage() {
           "                the output can be passed back as input for AOT or --jit\n"
           "  --dump-ir     print SSA IR\n"
           "  --verify-ir   verify SSA IR invariants between passes\n"
+          "  --verify-mir  check machine IR before and after register allocation\n"
           "  --dump-mir    print machine IR before register allocation\n"
           "  --target T    target architecture: rv64, arm64, arm64-macos, x86-64,\n"
           "                x86-64-macos, x86-64-krnl, x86-64-windows, i386, i386-windows, ppc64,\n"
@@ -228,6 +229,7 @@ int main(int argc, char** argv) {
       {"--dump-ir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dumpIr)},
       {"--verify-ir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.verifyIr)},
       {"--dump-mir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dumpMir)},
+      {"--verify-mir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.verifyMir)},
       {"--sched-stats", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.schedStats)},
       {"-g", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.debug)},
       {"--free-at-exit", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.freeAtExit)},

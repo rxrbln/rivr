@@ -289,6 +289,12 @@ what the sources need there: GCC's builtins and `__int128` (`gnu.h`,
 included by `util.h`) and the few POSIX calls (`unistd.h`, `sys/mman.h`).
 The test scripts need a POSIX shell.
 
+`--verify-mir` checks register operands, stack slots, symbol references,
+debug locations and control flow after instruction selection and again
+after allocation and target fixups. Failures identify the target, stage,
+function, block and instruction. Use `--dump-mir` to inspect the input
+to register allocation.
+
 Common invocations:
 
 ```sh
@@ -301,6 +307,7 @@ build/rivr -shared -O2 lib.rv -o libx.so     # shared library
 build/rivr -g -O2 prog.rv -o prog            # DWARF debug info (-g never changes generated code)
 build/rivr --format -i prog.rv               # format source per STYLE.md
 build/rivr --emit-ir -o prog.rvir prog.rv    # save binary SSA IR (usable as AOT or --jit input)
+build/rivr --verify-mir -O2 prog.rv          # check machine IR before and after register allocation
 build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated assembly
 build/rivr --verify-ir -O2 prog.rv           # check SSA invariants between passes without changing optimization
 ```

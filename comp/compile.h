@@ -29,6 +29,7 @@ struct CompileOptions {
   bool dynamic = false;   // dynamic executable (-pie or -l): undefined externs resolved via PLT/GOT
   bool libcExit = false;  // linked with -lc: call libc exit() after main so stdio flushes
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
+  bool verifyMir = false;
   const char* emitIr = nullptr;   // --emit-ir: write binary SSA IR after lowering and stop
   bool verifyIr = false;          // --verify-ir: check SSA IR invariants between passes
   u64 noFeatures = 0;             // target features to replace by generic code
