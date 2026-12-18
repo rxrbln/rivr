@@ -6579,7 +6579,8 @@ void Opt::splitPhis(const Vec<u8>& dem) {
           work.push(q);
         }
     }
-    // the phi and what its latches pass it (a rotated loop is left there)
+    // the phi and what its latches pass it (a rotated loop is left there); not
+    // a constant, which its other users share (a switch's cases stay constants)
     Vec<Inst*> web;
     web.push(p);
     for (u32 k = 0; k < H->preds.n; k++) {
@@ -6587,7 +6588,7 @@ void Opt::splitPhis(const Vec<u8>& dem) {
       bool seen = false;
       for (Inst* w : web)
         seen |= w == a;
-      if (!seen && body[H->preds[k]->id] && body[a->bb->id] && a->ty == IT_W)
+      if (!seen && !isC(a) && body[H->preds[k]->id] && body[a->bb->id] && a->ty == IT_W)
         web.push(a);
     }
     auto isWeb = [&](Inst* u) { for (Inst* w : web) if (w == u) return true; return false; };
