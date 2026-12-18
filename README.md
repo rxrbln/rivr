@@ -73,7 +73,10 @@ lane rounding, `f32`-in-`f64` widening, and 16-bit high-half multiplies for
 constant division.
 Scalar runtime unrolling can reuse the same temporaries for consecutive
 copies and fills with constant-offset addresses, even when unrelated values
-are live across the loop. Guarded strided loops can test the span before
+are live across the loop. For a single store of a floating-point expression,
+the unroller can also count its single-use inputs against the floating-point
+register budget separately when the start is constant and the full unroll
+factor fits. Guarded strided loops can test the span before
 rounding it to a whole number of unrolled groups.
 Indexed addressing can fold a shared base and index into field accesses
 across branches even when another path needs the computed pointer.
