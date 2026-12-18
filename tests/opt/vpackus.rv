@@ -4,6 +4,7 @@
 // exact truncating shifts
 // ir-target: x86-64
 // ir: vstore.u
+// ir: :v8 = vnarrow.u
 // ir: :v8 = uavg
 // ir: :v16 = uavg
 // asm: pavgb

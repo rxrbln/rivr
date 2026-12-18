@@ -3636,14 +3636,15 @@ struct Sel : ISel {
         MInst& m = put2(SHUFPS, v(i), rb);
         m.imm = 0x88;
       } else {
-        if (!i->aux) {
+        bool uns = i->aux == 2 && (lane == 0 || sse41());
+        if (i->aux != 1 && !uns) {
           u32 sh = 8u << lane;
           u16 sl = lane == 0 ? PSLLW : PSLLD, sr = lane == 0 ? PSRAW : PSRAD;
           ra = xshift(sr, xshift(sl, ra, sh), sh);
           rb = xshift(sr, xshift(sl, rb, sh), sh);
         }
         vcopy(v(i), ra);
-        put2(lane == 0 ? PACKSSWB : PACKSSDW, v(i), rb);
+        put2(uns ? (lane == 0 ? PACKUSWB : PACKUSDW) : (lane == 0 ? PACKSSWB : PACKSSDW), v(i), rb);
       }
       break;
     }

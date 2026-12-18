@@ -4372,9 +4372,14 @@ struct Vectorizer : VecBase {
             Vec<Inst*> vs;
             for (u32 q = 0; q < np; q++)
               vs.push(packed[j * S + q]);
+            Range r = range(x->args[1]);
             for (u32 cur = S / 2; cur >= mem[j].sz; cur /= 2) {
-              for (u32 q = 0; q < vs.n / 2; q++)
+              u8 fit = fits(r, 8 * cur, true) ? 1 : fits(r, 8 * cur, false) ? 2
+                                                                            : 0;
+              for (u32 q = 0; q < vs.n / 2; q++) {
                 vs[q] = make(b, Op::VNarrow, laneType(cur), vs[2 * q], vs[2 * q + 1]);
+                vs[q]->aux = fit;
+              }
               vs.resize(vs.n / 2);
             }
             v = vs[0];

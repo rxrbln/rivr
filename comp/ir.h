@@ -166,8 +166,8 @@ enum class Op : u8 {
   VUnpack,
   VPerm,
   // VNarrow(a, b) (VC_NARROW): narrows two integer vectors of 2 * S byte
-  // lanes into one of S byte lanes (a low half, b high half); aux 1: lanes
-  // fit signed 8 * S bits
+  // lanes into one of S byte lanes (a low half, b high half). aux 1 or 2
+  // means the lanes fit signed or unsigned 8 * S bits respectively.
   VNarrow,
   // VDotB(v0[, v1], coeff): weighted byte dot-product of interleaved
   // structures of imm (2 or 4) bytes into i16 lanes; aux 0: v unsigned, coeff

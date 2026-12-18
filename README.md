@@ -48,6 +48,10 @@ AVX-512BW combines the low halves of two vectors of 32-bit sums with
 store when the input and output ranges are disjoint.
 When deferring all stores in an unrolled vector loop would exceed the register
 budget, it can defer smaller batches so adjacent narrowing stores still pair.
+When several stores combine into one vector, each narrowing step keeps
+the proven signed or unsigned range of its inputs. On x86 this allows
+a direct pack when saturation cannot change the result. Other values
+keep the shifts needed for truncation.
 For independent fixed-width integer loops with one output, the cleanup loop
 can end with a full vector overlapping the preceding results. Short inputs
 and overlapping input and output ranges keep their scalar remainder.

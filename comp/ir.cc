@@ -1725,7 +1725,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::VField: fprintf(out, "%lld.%c", (long long)i->imm, i->sign ? 's' : 'u'); break;
         case Op::VNarrow:
           if (i->aux)
-            fprintf(out, ".s");
+            fprintf(out, ".%c", i->aux == 1 ? 's' : 'u');
           break;
         case Op::VDotB:
           fprintf(out, ".%lld%s", (long long)i->imm, i->aux == 2 ? ".u" : i->aux ? ".b"
