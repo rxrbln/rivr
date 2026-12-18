@@ -320,10 +320,13 @@ default `arm` target retains its ARMv7-A and VFPv3 instruction set.
 
 `make calibrate` builds a standalone tool linked to rivr's scheduler costs.
 `--model TARGET CPU` prints predicted cycles per operation on any host.
-`make test-calibrate` checks all 14 models and runs the native probes on
-supported Linux hosts without using counters.
+`--list-cpus TARGET` lists the scheduler models with cost tables for that
+target. `make test-calibrate` checks every listed model and runs the native
+probes on supported Linux hosts without counters. A synthetic model checks
+the cost calculation at compile time, independently of CPU tuning.
 
 ```sh
+build/calibrate --list-cpus x86-64
 build/calibrate --model x86-64 x86-64-v3
 build/calibrate --model arm64 cortex-a53
 build/calibrate --model rv64 generic
@@ -333,8 +336,8 @@ The probes use baseline instructions so the same set runs across models
 of a target. All three cover integer and floating-point arithmetic,
 dependent loads and memory throughput. x86-64 includes SSE2, arm64 includes
 NEON and rv64 uses scalar RV64GC. The x86-64-v2, v3 and v4 models share
-the same cost table. All three modes require a target (`arm64`, `x86-64`
-or `rv64`) followed by a CPU model.
+the same cost table. All modes require a target (`arm64`, `x86-64` or
+`rv64`). For `--model`, `--check` and `--run`, supply the CPU model after it.
 
 On Linux, build for the target being measured. `--check` runs each probe
 for one iteration without counters, including under QEMU. For a hardware

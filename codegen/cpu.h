@@ -82,11 +82,11 @@ struct CpuModel {
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's, x87 stores
   // the store's)
-  const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_FMA   ? of(OC_FMUL)
-                                                            : c == OC_MULI    ? of(OC_MUL)
-                                                            : c == OC_LOADEXT ? of(OC_LOAD)
-                                                            : c == OC_FSTORE  ? of(OC_STORE)
-                                                                              : cost[OC_ALU]; }
+  constexpr const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_FMA   ? of(OC_FMUL)
+                                                                      : c == OC_MULI    ? of(OC_MUL)
+                                                                      : c == OC_LOADEXT ? of(OC_LOAD)
+                                                                      : c == OC_FSTORE  ? of(OC_STORE)
+                                                                                        : cost[OC_ALU]; }
   // the most signed digits of a constant product worth shifts and adds (of
   // class step) against the multiply of class c
   u8 mulDigits(u8 c = OC_MUL, u8 step = OC_ALU) const;
@@ -94,3 +94,4 @@ struct CpuModel {
 
 // the model of that name for target T, null (with why) if there is none
 const CpuModel* cpuModel(std::string_view name, std::string_view target, StrBuf& why);
+Vec<const CpuModel*> cpuModels(std::string_view target);

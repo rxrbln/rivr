@@ -215,19 +215,40 @@ u64 measure(const Probe& p) {
 
 // Independent operations are limited by issue width, issue stalls and unit
 // occupancy. A dependent chain also waits for its input (see codegen/sched.cc).
-double bound(const CpuModel& model, const Probe& p) {
-  const OpCost& c = model.of(p.cls);
-  u32 width = p.cls == OC_STORE ? model.storeBytes : model.loadBytes;
-  u32 extra = width && p.bytes ? (p.bytes - 1) / width : 0;
+constexpr double bound(const CpuModel& model, OpClass cls, u32 bytes, bool chain) {
+  const OpCost& c = model.of(cls);
+  u32 width = cls == OC_STORE ? model.storeBytes : model.loadBytes;
+  u32 extra = width && bytes ? (bytes - 1) / width : 0;
   u32 units = __builtin_popcount(c.units);
   double cycles = c.iss > 1 || c.alone ? c.iss : 1.0 / model.width;
   if (units && cycles * units < c.occ + extra)
     cycles = double(c.occ + extra) / units;
-  u32 latency = c.lat + extra + (p.cls == OC_LOAD ? model.agi : c.early);
-  if (p.chain && cycles < latency)
+  u32 latency = c.lat + extra + (cls == OC_LOAD ? model.agi : c.early);
+  if (chain && cycles < latency)
     cycles = latency;
   return cycles;
 }
+
+// Keep the arithmetic checks independent of tuning changes to real CPUs.
+static_assert([] {
+  OpCost cost[OC_COUNT]{};
+  cost[OC_ALU] = {1, 1, 1, 15};
+  cost[OC_MUL64] = {5, 3, 1, 3, false, 1};
+  cost[OC_FADD] = {3, 1, 1, 3, true};
+  cost[OC_FMUL] = {4, 1, 2, 3};
+  cost[OC_LOAD] = {3, 1, 1, 1};
+  cost[OC_STORE] = {1, 1, 1, 1};
+  CpuModel m{};
+  m.cost = cost;
+  m.width = 2;
+  m.agi = 1;
+  m.loadBytes = 8;
+  m.storeBytes = 16;
+  return bound(m, OC_ALU, 0, false) == 0.5 && bound(m, OC_MUL64, 0, false) == 1.5 &&
+         bound(m, OC_MUL64, 0, true) == 6 && bound(m, OC_LOAD, 8, true) == 4 &&
+         bound(m, OC_LOAD, 16, false) == 2 && bound(m, OC_STORE, 16, false) == 1 &&
+         bound(m, OC_FADD, 0, false) == 1 && bound(m, OC_FMUL, 0, false) == 2;
+}());
 
 void report(const Vec<u64>& cycles, double predicted) {
   Vec<u64> sorted;
@@ -248,8 +269,20 @@ void report(const Vec<u64>& cycles, double predicted) {
 
 int main(int argc, char** argv) {
   std::string_view mode = argc > 1 ? argv[1] : "";
+  if (mode == "--list-cpus" && argc == 3) {
+    probes(argv[2]);
+    for (const CpuModel* m : cpuModels(argv[2]))
+      if (m->cost)
+        puts(m->name);
+    if (fflush(stdout) || ferror(stdout))
+      fatal("cannot write calibration CPU list");
+    return 0;
+  }
   if (argc != 4 || (mode != "--model" && mode != "--run" && mode != "--check"))
-    fatal("usage: calibrate --model|--check|--run TARGET CPU\nTARGET must be %s.", targetNames);
+    fatal("usage: calibrate --model|--check|--run TARGET CPU\n"
+          "       calibrate --list-cpus TARGET\n"
+          "TARGET must be %s.",
+          targetNames);
   const char* target = argv[2];
   Slice<Probe> suite = probes(target);
   StrBuf why;
@@ -288,7 +321,7 @@ int main(int argc, char** argv) {
   puts(run ? "\tcycles\tmeasured_cycles/op\tdelta_cycles/op\tmin_cycles/op\tmax_cycles/op\tspread_pct\tstatus\twindow_cycles"
            : "");
   for (const Probe& p : suite) {
-    double predicted = bound(*model, p);
+    double predicted = bound(*model, p.cls, p.bytes, p.chain);
     printf("%s\t%s\t%.3f", p.name, p.chain ? "latency" : "throughput", predicted);
     if (run)
       report(p.cycles, predicted);
