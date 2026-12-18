@@ -488,10 +488,9 @@ struct Lower {
     u8 ty = ity(t);
     Inst* a = rval(e->args[0]);
     if (e->builtin == BI_FROUND) {
-      Inst* m = rval(e->args[1]);
       Inst* i = emit(Op::FRound, a);
       i->ty = ty;
-      i->imm = isC(m) ? m->imm : (i64)FR_TRUNC;
+      i->imm = (i64)e->args[1]->ival;
       return i;
     }
     Inst* b = e->args.n > 1 ? rval(e->args[1]) : nullptr;

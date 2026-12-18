@@ -850,8 +850,13 @@ RIVR_NOINLINE Type* Sema::prefetch(Expr* e) {
   if (e->args.n == 2) {
     Type* m = value(e->args[1], types.ti32);
     CVal c;
-    if (!bad(m) && (!m->plain()->isInt() || !eval(e->args[1], c) || c.addr || c.v > 1))
+    if (bad(m))
+      return types.terr;
+    if (!m->plain()->isInt() || !eval(e->args[1], c) || c.addr || c.v > 1) {
       errorAt(e->args[1]->loc, "'prefetch' needs a constant mode 0 (read) or 1 (write)");
+      return types.terr;
+    }
+    fold(e->args[1], c);
   }
   e->builtin = BI_PREFETCH;
   return types.tvoid;
@@ -874,6 +879,7 @@ RIVR_NOINLINE Type* Sema::fround(Expr* e) {
     errorAt(e->args[1]->loc, "'fround' needs a constant mode from 0 to 4");
     return types.terr;
   }
+  fold(e->args[1], c);
   e->builtin = BI_FROUND;
   return t;
 }
