@@ -36,6 +36,7 @@
 
 namespace {
 
+constexpr u32 DOT_BYTES = 4;   // byte products per word in a four-way dot product
 constexpr u32 ELEM_SIZES = 4;  // element sizes of 1, 2, 4 and 8 bytes, by log2
 
 RIVR_NOINLINE u32 rodataGlobal(IRModule& M, Vec<u8>&& data, u32 align, std::string_view pfx) {
@@ -451,7 +452,7 @@ struct Vectorizer : VecBase {
     Inst *first, *last, *v;
     bool perm = false, dotb = false, dotBias = false;
     u32 src = 0;
-    u8 dotC[4] = {};
+    u8 dotC[DOT_BYTES] = {};
     i64 dotOff = 0;
     Inst *dotRoot = nullptr, *dotVec = nullptr, *dotOffVec = nullptr;
   };
@@ -1492,9 +1493,9 @@ struct Vectorizer : VecBase {
   // Constant-weighted byte groups into i16 lanes. Pair sums must not
   // saturate; four-byte products accumulated in words narrow modulo 2^16.
   RIVR_NOINLINE bool dotbFits(Group& g, u32 gi) {
-    if (g.store || g.sz != 1 || (g.st != 2 && g.st != 4) || g.sign)
+    if (g.store || g.sz != 1 || (g.st != 2 && g.st != DOT_BYTES) || g.sign)
       return false;
-    auto dot = g.st == 4 ? U.dot4 : VecUnit::NONE;
+    auto dot = g.st == DOT_BYTES ? U.dot4 : VecUnit::NONE;
     if (S != 2 || isVecFloat(lane) || U.bytes < 16 || (!dot && !(caps() & VC_DOTB)) || mixed)
       return false;
     Block* bb = g.first->bb;
@@ -1544,7 +1545,7 @@ struct Vectorizer : VecBase {
       inTree.clear();
       inTree.resize(f->nextId);
       nodes.clear();
-      i64 coeff[countof(g.dotC)] = {};
+      i64 coeff[DOT_BYTES] = {};
       u64 constOff = 0;
       u32 seenLoads = 0, steps = 0;
       auto parse = [&](auto& self, Inst* x, u64 scale) -> bool {
