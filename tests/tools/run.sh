@@ -4,7 +4,7 @@
 # of the GNU tool (TOOL.expect); not part of make test (make test-tools)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-RIVR="timeout ${RIVR_TIMEOUT:-300} ${RIVR:-build/rivr}"
+compiler="timeout ${RIVR_TIMEOUT:-300} ${RIVR:-build/rivr}"
 ulimit -d ${RIVR_MEMLIMIT:-2097152}
 OPT=${OPT:--O2}
 D=tmp/tools
@@ -13,7 +13,7 @@ mkdir -p $D
 fail=0
 for t in tests/tools/*.rv; do
 	n=$(basename $t .rv)
-	$RIVR $OPT $(sed -n 's,^// flags: *,,p' $t) $t -o $D/$n || { echo "FAIL $n (compile)"; fail=$((fail+1)); continue; }
+	$compiler $OPT $(sed -n 's,^// flags: *,,p' $t) $t -o $D/$n || { echo "FAIL $n (compile)"; fail=$((fail+1)); continue; }
 	PROG="$PWD/$D/$n" sh $(sed -n 's,^// driver: *,,p' $t) $D/$n.d > $D/$n.out 2>&1
 	if cmp -s $D/$n.out tests/tools/$n.expect; then
 		echo "pass $n"

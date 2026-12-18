@@ -4,11 +4,11 @@
 
 CXX ?= g++
 CXXFLAGS ?= -O2 -g
-CXXFLAGS += -I. -Icomp -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables
+RIVR_CXXFLAGS := $(CXXFLAGS) -I. -Icomp -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables
 
 ALL_BACKENDS := alpha arm arm32 avr bfin bpf hppa i860 ia64 m68k mips ppc riscv sh sparc x86
 BACKENDS ?= $(ALL_BACKENDS)
-CXXFLAGS += $(addprefix -DRIVR_BACKEND_,$(shell echo $(BACKENDS) | tr a-z A-Z))
+RIVR_CXXFLAGS += $(addprefix -DRIVR_BACKEND_,$(shell echo $(BACKENDS) | tr a-z A-Z))
 
 SRC := $(shell find comp front -name "*.cc" | sort) \
        $(sort $(wildcard codegen/*.cc)) \
@@ -19,50 +19,71 @@ OBJ := $(SRC:%.cc=$(BUILD)/%.o)
 
 all: $(BUILD)/rivr
 
-$(BUILD)/rivr: $(OBJ)
-	$(CXX) $(LDFLAGS) -o $@ $^
+# Update each stamp only when its command changes, including removed backends.
+.PHONY: FORCE
+$(BUILD)/.compile: export RIVR_COMMAND := $(CXX) $(RIVR_CXXFLAGS)
+$(BUILD)/.link: export RIVR_COMMAND := $(CXX) $(LDFLAGS) $(OBJ)
+$(BUILD)/.compile $(BUILD)/.link: FORCE
+	@mkdir -p $(BUILD)
+	@printf '%s\n' "$$RIVR_COMMAND" >$@.tmp && \
+		if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
-$(BUILD)/%.o: %.cc
+$(BUILD)/rivr: $(OBJ) $(BUILD)/.link
+	$(CXX) $(LDFLAGS) -o $@ $(OBJ)
+
+$(BUILD)/%.o: %.cc $(BUILD)/.compile
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -MMD -MP -c -o $@ $<
+	$(CXX) $(RIVR_CXXFLAGS) -MMD -MP -c -o $@ $<
+
+.PHONY: test-build
+test-build:
+	tests/check-build.sh
+
+RUNNERS := test test-all test-tools fuzz ulp bench bench-deflate
+$(RUNNERS): $(BUILD)/rivr
+$(RUNNERS): private export RIVR := $(BUILD)/rivr
+# Simulators and fuzz generators still live in build/ with a custom BUILD.
+test test-all fuzz: | build
+build:
+	@mkdir -p $@
 
 # -O2 in every mode; test-all also -O0, -O1 and -O3 (before releases)
-test: build/rivr
+test:
 	tests/run.sh
 
-test-all: build/rivr
+test-all:
 	ALL=1 tests/run.sh
 
 # the Unix tool ports (cut, sort, tr) against GNU's output, on the host
-test-tools: build/rivr
+test-tools:
 	tests/tools/run.sh
 
 # random programs with the same output at every level and on every target
 # (differential tests: FIRST seed, COUNT programs, CFGS=TARGET/-ON ...)
-fuzz: build/rivr
+fuzz:
 	tests/fuzz/run.sh $(FIRST) $(COUNT)
 
 # the math library's errors in ulps against the host's libm (TARGET=i386: x87)
-ulp: build/rivr
+ulp:
 	tests/libm/ulp.sh
 
 # SHA-256 of lib/std/crypto/sha.rv against C (cc -O2, tcc), Dhrystone
 # and the kernel suites against gcc and tcc (where installed) on the host
 BENCH_OPT ?= -O2
 # REMOTE=user@host runs them on that machine (PIN=cpu for one core)
-bench: build/rivr
+bench:
 ifdef REMOTE
-	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" REMOTE=$(REMOTE) PIN=$(PIN) tests/bench/remote.sh
+	BENCH_OPT="$(BENCH_OPT)" REMOTE=$(REMOTE) PIN=$(PIN) tests/bench/remote.sh
 else
 	@mkdir -p build/bench
-	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/sha256.sh
-	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/dhrystone.sh
-	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/kernels.sh
+	BENCH_OPT="$(BENCH_OPT)" tests/bench/sha256.sh
+	BENCH_OPT="$(BENCH_OPT)" tests/bench/dhrystone.sh
+	BENCH_OPT="$(BENCH_OPT)" tests/bench/kernels.sh
 endif
 
-bench-deflate: build/rivr
+bench-deflate:
 	@mkdir -p build/bench
-	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/deflate.sh
+	BENCH_OPT="$(BENCH_OPT)" tests/bench/deflate.sh
 
 # rivr built statically for other hosts: tests/run.sh runs their JIT under
 # qemu (objs/cross/T/rivr --jit); T2's cross toolchains by default

@@ -238,6 +238,11 @@ before the end of a file keeps the size. The size does not grow again;
 
 ## Building and Testing
 
+Use `BUILD=objs/check` to build and run the suites with `objs/check/rivr`.
+Changing `CXX`, `CXXFLAGS`, `LDFLAGS` or `BACKENDS` in one build tree
+rebuilds the affected outputs. `make test-build` checks these incremental
+builds and custom compiler selection.
+
 Requires only a C++17 compiler (`g++` or `clang++`) and `make`:
 
 ```sh

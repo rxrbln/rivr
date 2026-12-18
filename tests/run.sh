@@ -1105,7 +1105,7 @@ else
 			started=$((started+1))
 			eval j=\${$started}
 			( trap 'kill -TERM -$! 2> /dev/null; exit 1' INT TERM HUP
-				RIVR_JOB=$j RIVR_RES=$D/$started.res setsid -w tests/${0##*/} > $D/$started.log 2>&1 < /dev/null 3>&- &
+				RIVR="$RIVR_BIN" RIVR_JOB=$j RIVR_RES=$D/$started.res setsid -w tests/${0##*/} > $D/$started.log 2>&1 < /dev/null 3>&- &
 				wait $!; echo $started >&3 ) &
 			eval pid$started=$!
 			running=$((running+1))
