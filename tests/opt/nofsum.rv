@@ -2,6 +2,7 @@
 // -fno-associative-math: float sums in their sequential order (2^24 + 1.0
 // rounds back to 2^24 each step), as the scalar references (calls) round them
 // flags: -fno-associative-math
+// ir-target: x86-64
 // ir-flags: -fno-associative-math --cpu +avx2
 // ir-not: vred
 // ir-not: :vf32 = fadd
