@@ -198,16 +198,28 @@ struct Unroller {
     return keys.n;
   }
 
-  // Copies and fills with constant-offset addresses reuse the same temporaries.
-  bool copyOrFill() const {
+  // Copies, fills and FP expressions at constant offsets reuse integer temporaries.
+  bool reuseTemps(u32 copies) const {
     if (body.n != 1)
       return false;
     Inst *load = nullptr, *store = nullptr;
+    u32 fp = 0;
     for (Inst* x : H->insts) {
       if (x->dead || x == iv || x == inc || x == cmp || x == H->term() ||
           x->op == Op::Const || x->op == Op::DbgValue || addrOnly(x))
         continue;
-      if (x->op == Op::Load && !x->vol && !load)
+      if ((x->ty == IT_F32 || x->ty == IT_F64) && !x->vol &&
+          (x->op == Op::Load || x->op == Op::FAdd || x->op == Op::FSub || x->op == Op::FMul || x->op == Op::FMA)) {
+        Inst* user = irSoleUser(x);
+        if (!user || user->bb != H)
+          return false;
+        // A single-use tree needs at most one register per leaf in each copy.
+        if (x->op == Op::Load)
+          fp++;
+        else
+          for (Inst* a : x->args)
+            fp += !inLoop(a) || a->op == Op::Const;
+      } else if (x->op == Op::Load && !x->vol && !load)
         load = x;
       else if (x->op == Op::Store && !x->vol && !store)
         store = x;
@@ -217,8 +229,14 @@ struct Unroller {
     if (!store)
       return false;
     Inst* value = store->args[1];
-    return load ? value == load && store->args[0] != load && irSoleUser(load) == store
-                : value->op == Op::Const || !inLoop(value);
+    if (value->op == Op::Load && inLoop(value))
+      return store->args[0] != value && irSoleUser(value) == store;
+    if (fp) {
+      // Under pressure, require a constant start and enough work for the full factor.
+      return !load && isFloatTy(value->ty) && inLoop(value) && iv->args[pk]->op == Op::Const && copies == M.unroll &&
+             fp * copies <= M.addr.fpRegs;
+    }
+    return !load && (value->op == Op::Const || !inLoop(value));
   }
 
   static bool same(Inst* a, Inst* b) { return a == b || (a->op == Op::Const && b->op == Op::Const && a->imm == b->imm); }
@@ -921,7 +939,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
       if (K < 2)
         continue;
     } else if (!exact && room < (regs < 8 ? -2 : 0) &&
-               (!u.copyOrFill() || loopValues(f, u.in, indexed, false) >= regs)) {
+               (!u.reuseTemps(K) || loopValues(f, u.in, indexed, false) >= regs)) {
       continue;
     }
     bool doExact = exact && ctc >= K && !(ctc % K);
