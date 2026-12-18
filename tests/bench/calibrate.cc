@@ -14,7 +14,8 @@
 #endif
 
 namespace {
-constexpr u32 iterations = 1 << 17, ops = 64;
+constexpr u32 iterations = 1 << 17, ops = 64, windows = 7, noisePercent = 5;
+static_assert(windows % 2 == 1);
 
 struct Probe {
   const char* name;
@@ -22,7 +23,7 @@ struct Probe {
   u32 bytes;
   bool chain;
   void (*run)(u32);
-  u64 cycles = 0;
+  Vec<u64> cycles{};
 };
 
 #ifdef NATIVE_PROBES
@@ -226,6 +227,21 @@ double bound(const CpuModel& model, const Probe& p) {
   return cycles;
 }
 
+void report(const Vec<u64>& cycles, double predicted) {
+  Vec<u64> sorted;
+  sorted.reserve(cycles.n);
+  for (u64 c : cycles)
+    sorted.push(c);
+  msort(sorted, [](u64 a, u64 b) { return a < b; });
+  u64 lo = sorted[0], median = sorted[sorted.n / 2], hi = sorted.back();
+  constexpr double count = double(iterations) * ops;
+  double spread = 100.0 * (hi - lo) / median;
+  printf("\t%" PRIu64 "\t%.3f\t%+.3f\t%.3f\t%.3f\t%.3f\t%s\t", median, median / count, median / count - predicted,
+         lo / count, hi / count, spread, spread > noisePercent ? "noisy" : "ok");
+  for (u32 i = 0; i < cycles.n; i++)
+    printf("%s%" PRIu64, i ? "," : "", cycles[i]);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -250,26 +266,30 @@ int main(int argc, char** argv) {
   if (mode != "--model")
     for (Probe& p : suite) {
       data[0].addr = (uintptr_t)data;
-      if (run)
-        p.cycles = measure(p);
-      else
+      if (!run) {
         p.run(1);
+        continue;
+      }
+      p.cycles.reserve(windows);
+      p.run(iterations);
+      for (u32 i = 0; i < windows; i++)
+        p.cycles.push(measure(p));
     }
   if (run && cpu != pinnedCpu())
     fatal("CPU affinity changed during calibration");
 #endif
   printf("# target=%s model=%s width=%u mode=%s", target, model->name, model->width, argv[1] + 2);
   if (run)
-    printf(" cpu=%d iterations=%u ops_per_iteration=%u event=user_cycles", cpu, iterations, ops);
+    printf(" cpu=%d iterations=%u ops_per_iteration=%u event=user_cycles warmups=1 windows=%u statistic=median noise_pct=%u",
+           cpu, iterations, ops, windows, noisePercent);
   printf("\nprobe\tkind\tmodel_cycles/op");
-  puts(run ? "\tcycles\tmeasured_cycles/op\tdelta_cycles/op" : "");
+  puts(run ? "\tcycles\tmeasured_cycles/op\tdelta_cycles/op\tmin_cycles/op\tmax_cycles/op\tspread_pct\tstatus\twindow_cycles"
+           : "");
   for (const Probe& p : suite) {
     double predicted = bound(*model, p);
     printf("%s\t%s\t%.3f", p.name, p.chain ? "latency" : "throughput", predicted);
-    if (run) {
-      double measured = double(p.cycles) / iterations / ops;
-      printf("\t%" PRIu64 "\t%.3f\t%+.3f", p.cycles, measured, measured - predicted);
-    }
+    if (run)
+      report(p.cycles, predicted);
     putchar('\n');
   }
   if (fflush(stdout) || ferror(stdout))
