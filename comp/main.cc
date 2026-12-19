@@ -117,7 +117,9 @@ int formatMain(int argc, char** argv);
 
 int main(int argc, char** argv) {
 #ifdef _MSC_VER
-  // the output's bytes as they are: no CR before each LF
+  // the output's bytes as they are: no CR before each LF, in files open()
+  // creates (the images) as on stdout
+  _set_fmode(_O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
 #endif
   if (argc > 1 && std::string_view(argv[1]) == "--format")

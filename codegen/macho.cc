@@ -616,6 +616,7 @@ const char* baseName(const char* path) {
 RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool isExec, const char* soname, bool debug) {
   if (hasTlsData(o))
     fatal("TLS is not supported on Mach-O (%s)", T.name);
+  checkDefined(o, T);
   const bool x64 = T.elfMachine == 62;
   const u64 page = T.pageSize;  // 0x4000 (arm64) or 0x1000 (x86-64)
   const char* ident = baseName(path);
@@ -674,12 +675,13 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
       p++;
     return p;
   };
+  u64 textAl = std::max<u64>(o.textAlign, 16);
   u64 roAl = sectAlign(o, Global::RODATA);
   u64 relroAl = sectAlign(o, Global::RELRO);
   u64 dataAl = sectAlign(o, Global::DATA);
   u64 dataSecAl = std::max(relroAl, dataAl);
   u64 bssAl = sectAlign(o, Global::BSS);
-  u64 textOff = alignUp(32 + cmdsSize + 72 + DS_COUNT * 80, 0x1000);
+  u64 textOff = alignUp(32 + cmdsSize + 72 + DS_COUNT * 80, std::max<u64>(0x1000, textAl));
   u64 roOff = alignUp(textOff + o.text.n, roAl);
   u64 textSegSize = alignUp(roOff + o.rodata.n, page);
 
@@ -789,7 +791,8 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     putSegment(img, "__PAGEZERO", 0, base, 0, 0, 0, 0, emptySecs);
 
   Vec<MachSec> tSecs;
-  tSecs.push(MachSec{"__text", "__TEXT", L.textVA, o.text.n, (u32)textOff, 4, 0, 0, S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS});
+  tSecs.push(MachSec{"__text", "__TEXT", L.textVA, o.text.n, (u32)textOff, alignPow2(textAl), 0, 0,
+                     S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS});
   if (hasRo)
     tSecs.push(MachSec{"__const", "__TEXT", L.roVA, o.rodata.n, (u32)roOff, alignPow2(roAl), 0, 0, S_REGULAR});
   putSegment(img, "__TEXT", base, textSegSize, 0, textSegSize, 5, 5, tSecs);
@@ -892,6 +895,7 @@ bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname
 bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   if (hasTlsData(o))
     fatal("TLS is not supported on Mach-O (%s)", T.name);
+  checkDefined(o, T);
   const bool x64 = T.elfMachine == 62;
   bool hasRo = o.rodata.n != 0;
   bool hasData = o.relro.n || o.data.n;
@@ -903,6 +907,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       p++;
     return p;
   };
+  u64 textAl = std::max<u64>(o.textAlign, 16);
   u64 roAl = sectAlign(o, Global::RODATA);
   u64 relroAl = sectAlign(o, Global::RELRO);
   u64 dataAl = sectAlign(o, Global::DATA);
@@ -1046,7 +1051,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   // Load commands: LC_SEGMENT_64 + LC_BUILD_VERSION + LC_SYMTAB + LC_DYSYMTAB
   u32 segCmdSz = 72 + nsects * 80;
   u32 cmdsSize = segCmdSz + 24 + 24 + 80;
-  u32 fileBase = (u32)alignUp(32 + cmdsSize, std::max(roAl, dataSecAl));
+  u32 fileBase = (u32)alignUp(32 + cmdsSize, std::max(textAl, std::max(roAl, dataSecAl)));
   u32 textOff = fileBase;
   u32 roOff = (u32)(fileBase + roVA);
   u32 dataOff = (u32)(fileBase + dataVA);
@@ -1086,7 +1091,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   putMachHdr(img, x64, MH_OBJECT, 4, cmdsSize, 0);
 
   Vec<MachSec> secs;
-  secs.push(MachSec{"__text", "__TEXT", textVA, o.text.n, textOff, 4, textRelOff, textRels.n,
+  secs.push(MachSec{"__text", "__TEXT", textVA, o.text.n, textOff, alignPow2(textAl), textRelOff, textRels.n,
                     S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS});
   if (hasRo)
     secs.push(MachSec{"__const", "__TEXT", roVA, o.rodata.n, roOff, alignPow2(roAl), 0, 0, S_REGULAR});

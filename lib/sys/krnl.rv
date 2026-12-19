@@ -462,7 +462,7 @@ pub fn i64 krnl_tty_attributes(i64 fd, u32 command, *u8 data, bool writing) {
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     u64 at = 0;
     if (n <= 0 || fd < 0 || fd >= KRNL_FDS || g_krnl_tty[fd] || fd == g_krnl_cons_fd ||
-        krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
+            krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
         return krnl_read_at(fd, buf, n, 0);
     i64 r = krnl_read_at(fd, buf, n, at);
     if (r > 0)

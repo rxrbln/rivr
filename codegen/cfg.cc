@@ -645,24 +645,25 @@ void vregLiveness(MFunc& f, Target& T, LiveSets& L) {
   genPairs.clear();
   defPairs.clear();
   Vec<u32> uses, defs;
-  bool clob = false;
   for (u32 b = 0; b < nb; b++)
     for (MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
-      uses.clear();
-      defs.clear();
-      instOperands(T, f, m, uses, defs, clob);
-      for (u32 u : uses)
+      InstOpsView ops = instOperandsView(T, f, m, uses, defs);
+      for (u32 k = 0; k < ops.un; k++) {
+        u32 u = ops.up[k];
         if (isVreg(u) && defAt[u - VREG0] != b + 1 && genAt[u - VREG0] != b + 1) {
           genAt[u - VREG0] = b + 1;
           genPairs.push((u64)(u - VREG0) << 32 | b);
         }
-      for (u32 d : defs)
+      }
+      for (u32 k = 0; k < ops.dn; k++) {
+        u32 d = ops.dp[k];
         if (isVreg(d) && defAt[d - VREG0] != b + 1) {
           defAt[d - VREG0] = b + 1;
           defPairs.push((u64)(d - VREG0) << 32 | b);
         }
+      }
     }
   pairsToCSR(nv, genPairs, genOff, genBlk);
   pairsToCSR(nv, defPairs, defOff, defBlk);

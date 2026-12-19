@@ -1,0 +1,83 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// frontend audit regressions: overload mangling (fn params, volatile ptr),
+// virtual base overloads + derived non-virtual overload, generic instantiation
+// inside loops, unevaluated sizeof on moved local, wide-int mul/sub & FToI fold
+import std.string;
+
+fn i32 add2(i32 a, i32 b) return a + b;
+fn i32 inc1(i32 a) return a + 1;
+
+// distinct fn-pointer parameter lists must not collide in mangleType
+fn i32 dispatch(fn i32(i32, i32) f) return f(10, 20);
+fn i32 dispatch(fn i32(i32) f, i32 x) return f(x) + 100;
+
+// *volatile i32 and *i32 must not collide in mangleType
+fn i32 readp(*i32 p) return *p;
+fn i32 readp(*volatile i32 p) return *p + 1;
+
+struct Base {
+    i64 tag;
+    Base(i64 t) {
+        tag = t;
+    }
+    virtual fn i64 act(i32 x) return tag + x as i64;
+    virtual fn i64 act(i64 x) return tag + x * 2;
+}
+
+struct Der : Base {
+    Der(i64 t) : Base(t) {}
+    fn i64 act(i64 x) return tag + x * 3;
+    fn i64 act(bool b) return if (b) tag + 7 else tag;
+}
+
+struct Box {
+    i64 v;
+    Box(i64 x) {
+        v = x;
+    }
+    ~Box() {}
+}
+
+fn T sumTo<T>(T n) {
+    T acc = 0, i = 0;
+    while i < n {
+        i = i + 1;
+        acc = acc + i;
+        if (i == 5)
+            break;
+    }
+    acc
+}
+
+fn i64 wideOps(i64 x) {
+    i64 a = x * 8;
+    i64 b = a - 5;
+    b
+}
+
+fn main() {
+    // 1. overload mangling
+    i32 plain = 40;
+    volatile i32 vol = 40;
+    printf("%d %d %d %d\n", dispatch(add2), dispatch(inc1, 5), readp(&plain), readp(&vol));
+
+    // 2. overloaded virtuals in base + derived non-virtual overload
+    Der d(10);
+    *Base bp = &d;
+    printf("%d %d %d\n", bp.act(3 as i32), bp.act(4 as i64), d.act(true));
+
+    // 3. generic instantiation inside a loop (Sema::Outside state isolation)
+    i64 total = 0;
+    for (i64 k = 0; k < 2; k = k + 1)
+        total = total + sumTo<i64>(10);
+    printf("%d\n", total);
+
+    // 4. unevaluated sizeof on moved local
+    Box b(7);
+    Box c = move b;
+    printf("%d %d\n", sizeof(b) as i64, c.v);
+
+    // 5. wide-int mul pow2 / sub const + constant FToI fold
+    printf("%d %d %d %d\n", wideOps(9), 3.75 as i32, -42.9 as i64, 200.5 as u8 as i32);
+}

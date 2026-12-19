@@ -34,6 +34,19 @@ Layout harvardLayout(const Obj& o, u64 textVA, u64 dataVA, u32 align) {
   return L;
 }
 
+void checkDefined(const Obj& o, const ObjTarget& T) {
+  auto check = [&](u8 skind, u32 sym) {
+    if ((skind == RS_FUNC || skind == RS_FDESC) && !o.funcs[sym].emitted)
+      fatal("undefined external function '%s' (%s)", S(o.funcs[sym].name), T.name);
+    if (skind == RS_DATA && o.dataSec[sym] == Global::NONE)
+      fatal("undefined external data '%s' (%s)", S(o.dataName[sym]), T.name);
+  };
+  for (const Reloc& r : o.relocs)
+    check(r.skind, r.sym);
+  for (const DataReloc& r : o.dataRelocs)
+    check(r.skind, r.sym);
+}
+
 void link(Obj& o, ObjTarget& T, const Layout& L) {
   // a 32-bit target's addresses wrap: a displacement may point below its
   // symbol (an induction variable's bias) and is still an address

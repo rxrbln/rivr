@@ -235,7 +235,7 @@ struct Licm {
         good &= v[d - VREG0].ok;
       for (u32 u : us)
         if (!isVreg(u))
-          good &= !T.ri.allocatable.has(u) && !defd.has(u) && !(calls && T.ri.callerSaved.has(u));
+          good &= !T.ri.allocatable.has(u) && !defd.has(u) && !(calls && T.ri.callerSaved.has(u) && !f.callPreserved.has(u));
         else if (v[u - VREG0].nIn)
           good &= v[u - VREG0].ok;
       for (u32 d : ds)
@@ -332,12 +332,13 @@ struct Licm {
       walk(b, most, &inLoop);
     for (u32 c = 0; c < RC_COUNT; c++)
       for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c])
-        room[c] += !calls || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r)));
+        room[c] += !calls || f.callPreserved.has(r) || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r)));
     // and the scratch registers the allocator takes while nothing spills
     for (u32 c = 0; c < RC_COUNT; c++)
       for (u32 k = 0; k < countof(T.ri.scratch[c]) && T.ri.scratch[c][0] != T.ri.scratch[c][1]; k++) {
         u32 r = T.ri.scratch[c][k];
-        room[c] += (T.ri.scratchFree[c] >> k & 1) && (!calls || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r))));
+        room[c] += (T.ri.scratchFree[c] >> k & 1) &&
+                   (!calls || f.callPreserved.has(r) || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r))));
       }
     // a one-instruction chain equal to a held one merges into it: no register
     Vec<u32> kept;
@@ -658,7 +659,7 @@ struct Licm {
           ops(is[j]);
           for (u32 u : us)
             if (!isVreg(u))
-              good &= !T.ri.allocatable.has(u) && !defd.has(u) && !(calls && T.ri.callerSaved.has(u));
+              good &= !T.ri.allocatable.has(u) && !defd.has(u) && !(calls && T.ri.callerSaved.has(u) && !f.callPreserved.has(u));
             else if (!self(u))
               good &= once(u - VREG0);
           kx.resize(kx.n + KEY_WORDS);

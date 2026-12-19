@@ -162,6 +162,12 @@ static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
   case Op::FNe: r = x != y; return true;
   case Op::FLt: r = x < y; return true;
   case Op::FLe: r = x <= y; return true;
+  case Op::FMin:
+  case Op::FMax:
+    if (std::isnan(x) || std::isnan(y) || (x == 0 && y == 0 && std::signbit(x) != std::signbit(y)))
+      return false;
+    r = encodeFloat(ty, (op == Op::FMin ? x < y : x > y) ? x : y);
+    return true;
   default: return false;
   }
 }

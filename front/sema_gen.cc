@@ -163,9 +163,11 @@ RIVR_NOINLINE void Sema::vtable(StructDecl* d) {
     }
     if (!over && badBase) {
       bool anyMatch = false;
-      for (Func* g : d->funcs)
-        if (g->member == MK_METHOD && g->mname == f->mname && sameParams(badBase, g))
-          anyMatch = true;
+      for (Func* b : d->base->slots)
+        if (b->mname == f->mname)
+          for (Func* g : d->funcs)
+            if (g->member == MK_METHOD && g->mname == f->mname && sameParams(b, g))
+              anyMatch = true;
       if (!anyMatch) {
         errorAt(f->loc, "'%s' overrides '%s' with another signature", S(f->name), S(badBase->name));
         noteAt(badBase->loc, "the virtual member function is here");
@@ -378,6 +380,22 @@ RIVR_NOINLINE bool Sema::pure(Expr* x) {
   }
 }
 
+RIVR_NOINLINE bool Sema::hasVol(Expr* x) {
+  if (!x)
+    return false;
+  if (x->ty && x->ty->vol)
+    return true;
+  switch (x->k) {
+  case EK::Field:
+  case EK::Deref:
+  case EK::AddrOf:
+  case EK::Cast: return hasVol(x->a);
+  case EK::Index:
+  case EK::Binary: return hasVol(x->a) || hasVol(x->b);
+  default: return false;
+  }
+}
+
 // the object is read for its vtable and passed as this
 RIVR_NOINLINE Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
   signature(f);
@@ -387,8 +405,26 @@ RIVR_NOINLINE Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
       expr(a, nullptr);
     return f->ret;
   }
+  Expr* recv = b;
+  Stmt* bind = nullptr;
+  if (fn && hasVol(b)) {
+    Var* tv = m.A.make<Var>();
+    tv->name = strtab.intern("__vrecv");
+    tv->loc = e->loc;
+    tv->ty = bt->plain();
+    tv->id = fn->vars.n;
+    fn->vars.push(tv);
+    tv->read = true;
+    bind = mkStmt(SK::Let, e->loc);
+    bind->var = tv;
+    bind->e = b;
+    recv = mkExpr(EK::Name, e->loc);
+    recv->var = tv;
+    recv->sym = tv->name;
+    recv->ty = tv->ty;
+  }
   Expr* vp = mkExpr(EK::Field, e->loc);
-  vp->a = b;
+  vp->a = recv;
   vp->sym = symVptr;
   vp->ty = field(vp, bt);
   Expr* k = mkExpr(EK::Int, e->loc);
@@ -403,12 +439,34 @@ RIVR_NOINLINE Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
   c->a = ix;
   c->ty = f->ty;
   Vec<Expr*> args;
-  args.push(b);
+  args.push(recv);
   for (Expr* a : e->args)
     args.push(a);
   e->args = m.A.slice(args);
   checkArity(e->loc, S(f->mname), f, e->args.n - 1, 1);
   checkCallArgs(f, e->args, 1);
+  if (bind) {
+    Expr* call = mkExpr(EK::Call, e->loc);
+    call->a = c;
+    call->args = e->args;
+    call->ty = f->ret;
+    Stmt* tail = mkStmt(SK::Expr, e->loc);
+    tail->e = call;
+    tail->tail = f->ret != types.tvoid;
+    tail->ty = f->ret;
+    Vec<Stmt*> seq;
+    seq.push(bind);
+    seq.push(tail);
+    Stmt* blk = mkBlock(seq, e->loc);
+    blk->tail = tail->tail;
+    blk->ty = f->ret;
+    e->k = EK::Block;
+    e->st = blk;
+    e->a = nullptr;
+    e->fn = nullptr;
+    e->args = {};
+    return f->ret;
+  }
   e->a = c;
   e->fn = nullptr;
   return f->ret;
@@ -1188,9 +1246,14 @@ void Sema::desugarRaii(Func* f) {
         expr(s->e);
         break;
       case SK::If:
-        expr(s->e);
-        stmt(s->then_, nullptr);
-        stmt(s->else_, nullptr);
+        for (Stmt* c = s; c; c = c->else_) {
+          if (c->k != SK::If) {
+            stmt(c, nullptr);
+            break;
+          }
+          expr(c->e);
+          stmt(c->then_, nullptr);
+        }
         break;
       case SK::While:
         expr(s->e);

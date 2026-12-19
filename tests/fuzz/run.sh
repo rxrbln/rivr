@@ -14,7 +14,8 @@
 #   DWARF         debug information llvm-dwarfdump --verify refuses (DWARF=1)
 #   BUILD DIFF    an image that a second build of the compiler, RIVR2, writes
 #                 differently (one built by another C++ compiler, at another
-#                 level or with a sanitizer), BUILD FAIL where it fails
+#                 level or with a sanitizer; with --jit the output of its
+#                 run), BUILD FAIL where it fails
 #   EMI DIFF      output that blocks no run reaches change (EMI=PERCENT of the
 #                 statements get one, rvgen --dead; configurations matching the
 #                 pattern EMICFG, default all), or with EMIKIND=opaque output
@@ -91,12 +92,18 @@ names() {
 	k=$(echo " $o " | sed 's/ --cpu [^ ]*//') n=$d/$(echo "$cfg" | tr / .)
 }
 
-# the second compiler's images, with a limit of their own: one built with a
-# sanitizer needs its address space (RIVR2_MEMLIMIT=unlimited)
+# the second compiler's images (--jit: its run's output), with a limit of their
+# own: one built with a sanitizer needs its address space (RIVR2_MEMLIMIT=unlimited)
 if [ -n "$RIVR2" ]; then
 	for cfg in $CFGS; do
 		names
-		(ulimit -c 0; ulimit -d ${RIVR2_MEMLIMIT:-${RIVR_MEMLIMIT:-2097152}}; build $d/p.rv $n.b2 $RIVR2) || : > $n.b2.fail
+		(
+			ulimit -c 0; ulimit -d ${RIVR2_MEMLIMIT:-${RIVR_MEMLIMIT:-2097152}}
+			case "$k" in
+			*" --jit "*) timeout ${RUN_TIMEOUT:-120} $RIVR2 --target $t $o -w $FUZZ_FLAGS $d/p.rv -- > $n.b2 2> $n.b2.err ;;
+			*) build $d/p.rv $n.b2 $RIVR2 ;;
+			esac
+		) || : > $n.b2.fail
 	done
 fi
 limits
@@ -123,17 +130,18 @@ for cfg in $CFGS; do
 		o=$og
 		rm -f $n.g $n.g.o $n.text $n.gtext
 	fi
-	# the same image from a compiler built another way
-	if [ -z "$jit" ] && [ -n "$RIVR2" ]; then
+	run $d/p.rv $n.bin > $n.out 2> $n.runerr; rc=$?
+	if [ $rc != 0 ]; then echo "seed $seed: RUN FAIL $cfg (exit $rc)"; st=fail; continue; fi
+	# the same image (--jit: output) from a compiler built another way
+	if [ -n "$RIVR2" ]; then
+		b=$n.bin; [ -n "$jit" ] && b=$n.out
 		if [ -e $n.b2.fail ]; then
 			echo "seed $seed: BUILD FAIL $cfg: $(grep -m 1 -e ERROR -e 'runtime error' $n.b2.err | cut -c 1-160)"; st=fail
-		elif ! cmp -s $n.bin $n.b2; then
+		elif ! cmp -s $b $n.b2; then
 			echo "seed $seed: BUILD DIFF $cfg"; st=fail
 		fi
 		rm -f $n.b2 $n.b2.o
 	fi
-	run $d/p.rv $n.bin > $n.out 2> $n.runerr; rc=$?
-	if [ $rc != 0 ]; then echo "seed $seed: RUN FAIL $cfg (exit $rc)"; st=fail; continue; fi
 	for i in $INPUTS; do
 		run $d/p.rv $n.bin $i > $n.out.$i 2> /dev/null ||
 			{ echo "seed $seed: RUN FAIL $cfg (input $i, exit $?)"; st=fail; continue 2; }
