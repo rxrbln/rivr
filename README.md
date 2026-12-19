@@ -35,6 +35,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 The `fround` and `prefetch` builtins take constant integer modes. Semantic
 analysis folds the mode before lowering, so `2.0 as i32` selects the same
 rounding as `2` (ceiling).
+The software implementations of square root and fused multiply-add
+share the same bit-cast helpers.
 
 The vectorizer handles unswitched counted loops, private vector accumulators
 across loop branches, adjacent array-row disjointness, descending unit-stride
