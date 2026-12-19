@@ -73,7 +73,12 @@ fn bool server_exchange_banners(*SshConn conn, *String client_ver) {
     false
 }
 
-fn bool server_kex(*SshConn conn, Str client_ver, *SshBuf host_key_blob) {
+struct HostKey {
+    [P256_SIZE]u8 priv;
+    SshBuf blob;
+}
+
+fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
     SshBuf is_buf;
     is_buf.put_u8(SSH_MSG_KEXINIT);
     [16]u8 cookie;
@@ -163,7 +168,7 @@ fn bool server_kex(*SshConn conn, Str client_ver, *SshBuf host_key_blob) {
     hash_str(&st, SERVER_BANNER, strlen(SERVER_BANNER) as isize);
     hash_str(&st, ic_buf.p, ic_buf.n);
     hash_str(&st, is_buf.p, is_buf.n);
-    hash_str(&st, host_key_blob.p, host_key_blob.n);
+    hash_str(&st, host_key.blob.p, host_key.blob.n);
     hash_str(&st, qc, qc_len);
     hash_str(&st, &qs[0], P256_PUB_SIZE);
     st.update(k_mpint.p, k_mpint.n);
@@ -174,18 +179,21 @@ fn bool server_kex(*SshConn conn, Str client_ver, *SshBuf host_key_blob) {
         conn.has_session_id = true;
     }
 
-    // RFC 5656 ecdsa-sha2-nistp256 signature blob
-    [SHA256_SIZE]u8 sig_s;
-    sha256(&h_val[0], SHA256_SIZE, &sig_s[0]);
+    // RFC 5656 sections 3.1.2 and 6.2: ECDSA hashes the exchange hash again.
+    [SHA256_SIZE]u8 digest;
+    [P256_SIZE]u8 sig_r, sig_s;
+    sha256(&h_val[0], SHA256_SIZE, &digest[0]);
+    if (!p256_ecdsa_sign_sha256(&host_key.priv[0], &digest[0], &sig_r[0], &sig_s[0]))
+        return false;
     SshBuf sig_inner, sig_blob;
-    sig_inner.put_mpint(&h_val[0], SHA256_SIZE);
-    sig_inner.put_mpint(&sig_s[0], SHA256_SIZE);
+    sig_inner.put_mpint(&sig_r[0], P256_SIZE);
+    sig_inner.put_mpint(&sig_s[0], P256_SIZE);
     sig_blob.put_cstr(SERVER_HOST_KEY_ALGO);
     sig_blob.put_str(sig_inner.p, sig_inner.n);
 
     conn.tx_pkt.clear();
     conn.tx_pkt.put_u8(SSH_MSG_KEX_ECDH_REPLY);
-    conn.tx_pkt.put_str(host_key_blob.p, host_key_blob.n);
+    conn.tx_pkt.put_str(host_key.blob.p, host_key.blob.n);
     conn.tx_pkt.put_str(&qs[0], P256_PUB_SIZE);
     conn.tx_pkt.put_str(sig_blob.p, sig_blob.n);
     if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
@@ -579,7 +587,7 @@ fn bool server_session(*SshConn conn, **u8 envp) {
     true
 }
 
-fn handle_client(i64 cfd, *SshBuf host_key_blob, *u8 allow_user, *u8 allow_pass, bool verbose,
+fn handle_client(i64 cfd, *HostKey host_key, *u8 allow_user, *u8 allow_pass, bool verbose,
         **u8 envp) {
     SshConn conn;
     conn.fd = cfd;
@@ -589,7 +597,7 @@ fn handle_client(i64 cfd, *SshBuf host_key_blob, *u8 allow_user, *u8 allow_pass,
     String client_ver;
     if (!server_exchange_banners(&conn, &client_ver))
         return;
-    if (!server_kex(&conn, client_ver.view(), host_key_blob))
+    if (!server_kex(&conn, client_ver.view(), host_key))
         return;
     if (!server_auth(&conn, allow_user, allow_pass))
         return;
@@ -620,15 +628,14 @@ fn isize main(isize argc, **u8 argv) {
     signal_ignore(SIGPIPE);
 
     // generate ephemeral NIST P-256 host key
-    [P256_SIZE]u8 host_priv;
+    HostKey host_key;
     [P256_PUB_SIZE]u8 host_pub;
-    if (!p256_keygen(&host_priv[0], &host_pub[0]))
+    if (!p256_keygen(&host_key.priv[0], &host_pub[0]))
         fail("failed to generate host key");
 
-    SshBuf host_key_blob;
-    host_key_blob.put_cstr(SERVER_HOST_KEY_ALGO);
-    host_key_blob.put_cstr("nistp256");
-    host_key_blob.put_str(&host_pub[0], P256_PUB_SIZE);
+    host_key.blob.put_cstr(SERVER_HOST_KEY_ALGO);
+    host_key.blob.put_cstr("nistp256");
+    host_key.blob.put_str(&host_pub[0], P256_PUB_SIZE);
 
     i64 lfd = tcp_listen(ip, o.port as u16);
     if (lfd < 0)
@@ -645,7 +652,7 @@ fn isize main(isize argc, **u8 argv) {
             fprintf(stderr, "sshd: accept: %s\n", strerror(-cfd));
             break;
         }
-        handle_client(cfd, &host_key_blob, o.user, allow_pass, o.verbose, envp);
+        handle_client(cfd, &host_key, o.user, allow_pass, o.verbose, envp);
         if (o.once)
             break;
     }
