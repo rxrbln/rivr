@@ -1058,7 +1058,7 @@ RIVR_NOINLINE Type* Sema::expr(Expr* e, Type* ex) {
       break;
     }
     if (Var* v = name(e)) {
-      if (moveState(v) != 0)
+      if (!uneval && moveState(v) != 0)
         errorAt(e->loc, "use of moved variable '%s'", S(v->name));
       v->read = true;
       t = v->ty;
@@ -1130,12 +1130,14 @@ RIVR_NOINLINE Type* Sema::expr(Expr* e, Type* ex) {
     } else if (!v->mut) {
       errorAt(e->loc, "cannot move const '%s'", S(v->name));
       noteAt(v->loc, "'%s' declared here", S(v->name));
-    } else if (moveState(v) != 0) {
-      errorAt(e->loc, "use of moved variable '%s'", S(v->name));
-    } else {
-      v->read = true;
-      v->everMoved = true;
-      setMoveState(v, 1);
+    } else if (!uneval) {
+      if (moveState(v) != 0) {
+        errorAt(e->loc, "use of moved variable '%s'", S(v->name));
+      } else {
+        v->read = true;
+        v->everMoved = true;
+        setMoveState(v, 1);
+      }
     }
     e->a->ty = v->ty;
     t = v->ty;
@@ -1197,7 +1199,14 @@ RIVR_NOINLINE Type* Sema::expr(Expr* e, Type* ex) {
       errorAt(e->a->loc, "the operand of '%s' is a type or a variable, its fields and elements", tokName(e->op));
       break;
     }
-    Type* st = e->a ? expr(e->a, nullptr) : resolve(e->te);
+    Type* st;
+    if (e->a) {
+      uneval++;
+      st = expr(e->a, nullptr);
+      uneval--;
+    } else {
+      st = resolve(e->te);
+    }
     if (bad(st))
       break;
     complete(st);

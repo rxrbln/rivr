@@ -1387,10 +1387,14 @@ RIVR_NOINLINE void Sema::mangleType(Type* t, StrBuf& out) {
     break;
   case Type::Ptr:
     out.put('p');
+    if (t->elem->vol)
+      out.put('v');
     mangleType(t->elem, out);
     break;
   case Type::Array:
     out.put('a').putU64(t->len).put('_');
+    if (t->elem->vol)
+      out.put('v');
     mangleType(t->elem, out);
     break;
   case Type::Struct: {
@@ -1399,12 +1403,16 @@ RIVR_NOINLINE void Sema::mangleType(Type* t, StrBuf& out) {
     break;
   }
   case Type::Fn:
-    out.put("fn");
+    out.put("fn").putU64(t->params.n);
     for (Type* p : t->params) {
       out.put('_');
+      if (p->vol)
+        out.put('v');
       mangleType(p, out);
     }
     out.put('_');
+    if (t->elem->vol)
+      out.put('v');
     mangleType(t->elem, out);
     break;
   default: out.put("err"); break;
@@ -1807,16 +1815,24 @@ Sema::Sema(Module& mod) : m(mod) {
 }
 
 Sema::Outside::Outside(Sema& x)
-    : s(x), fn(x.fn), file(x.curFile), base(x.scopeBase), depth(x.depth), deferDepth(x.deferDepth), scopeDepth(x.scopeDepth) {
+    : s(x), fn(x.fn), file(x.curFile), base(x.scopeBase), depth(x.depth), loops(x.loops), breaks(x.breaks),
+      deferDepth(x.deferDepth), uneval(x.uneval), scopeDepth(x.scopeDepth), inAddrOf(x.inAddrOf), cfail(x.cfail) {
   for (u32 i = x.scope.n; i-- > 0;)
     x.localHead[x.scope[i].name] = x.scope[i].prev;
   scope = static_cast<Vec<ScopeEnt>&&>(x.scope);
+  breakStack = static_cast<Vec<LoopState*>&&>(x.breakStack);
   moved = static_cast<Vec<u8>&&>(x.moved);
   varDepth = static_cast<Vec<u16>&&>(x.varDepth);
+  moveLocals = static_cast<Vec<u32>&&>(x.moveLocals);
   defers = static_cast<Vec<Stmt*>&&>(x.defers);
   x.scopeBase = 0;
+  x.loops = 0;
+  x.breaks = 0;
   x.deferDepth = 0;
+  x.uneval = 0;
   x.scopeDepth = 0;
+  x.inAddrOf = false;
+  x.cfail = false;
   x.depth++;
 }
 
@@ -1826,13 +1842,20 @@ Sema::Outside::~Outside() {
   s.curFile = file;
   s.scopeBase = base;
   s.depth = depth;
+  s.loops = loops;
+  s.breaks = breaks;
   s.deferDepth = deferDepth;
+  s.uneval = uneval;
   s.scopeDepth = scopeDepth;
+  s.inAddrOf = inAddrOf;
+  s.cfail = cfail;
   s.scope = static_cast<Vec<ScopeEnt>&&>(scope);
   for (u32 i = 0; i < s.scope.n; i++)
     s.localHead[s.scope[i].name] = (i32)i;
+  s.breakStack = static_cast<Vec<LoopState*>&&>(breakStack);
   s.moved = static_cast<Vec<u8>&&>(moved);
   s.varDepth = static_cast<Vec<u16>&&>(varDepth);
+  s.moveLocals = static_cast<Vec<u32>&&>(moveLocals);
   s.defers = static_cast<Vec<Stmt*>&&>(defers);
 }
 
