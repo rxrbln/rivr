@@ -67,4 +67,20 @@ wait "$SRV_PID"
 echo "-- exit $rc"
 cat "$d/out"
 
+# OpenSSH independently verifies the server's exchange signature.
+if ssh -V 2>&1 | grep -q OpenSSH; then
+	start_sshd 22446 -u testuser || exit 1
+	if ! ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=5 \
+	    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$d/known_hosts" \
+	    -p 22446 testuser@127.0.0.1 'echo openssh-ok' > "$d/out" 2> "$d/err" ||
+	    [ "$(cat "$d/out")" != openssh-ok ]; then
+		echo "OpenSSH command failed"
+		cat "$d/err" "$d/srv.log"
+		kill "$SRV_PID" 2>/dev/null
+		wait "$SRV_PID"
+		exit 1
+	fi
+	wait "$SRV_PID"
+fi
+
 rm -rf "$d"
