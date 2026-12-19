@@ -915,6 +915,8 @@ struct Pipeliner {
       for (u32& s : ps)
         if (s == h)
           s = o;
+      // the edge to h splits into the original loop and the pipelined one: frequencies unknown
+      f.blocks[p].weight.clear();
     }
     u32 pass = pro;
     for (u32 k = checks.n; k-- > 0;)
