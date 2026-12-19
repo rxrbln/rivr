@@ -9,20 +9,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ATOMIC_BOOL_LOCK_FREE 0
-#define ATOMIC_CHAR_LOCK_FREE 0
-#define ATOMIC_CHAR16_T_LOCK_FREE 0
-#define ATOMIC_CHAR32_T_LOCK_FREE 2
-#define ATOMIC_WCHAR_T_LOCK_FREE 2
-#define ATOMIC_SHORT_LOCK_FREE 0
-#define ATOMIC_INT_LOCK_FREE 2
-#define ATOMIC_LONG_LOCK_FREE 2
-#if __SIZEOF_POINTER__ == 8
-#define ATOMIC_LLONG_LOCK_FREE 2
+#define ATOMIC_BOOL_LOCK_FREE __rivr_atomic_lock_free
+#define ATOMIC_CHAR_LOCK_FREE __rivr_atomic_lock_free
+#define ATOMIC_CHAR16_T_LOCK_FREE __rivr_atomic_lock_free
+#define ATOMIC_CHAR32_T_LOCK_FREE __rivr_atomic_lock_free
+#define ATOMIC_WCHAR_T_LOCK_FREE __rivr_atomic_lock_free
+#define ATOMIC_SHORT_LOCK_FREE __rivr_atomic_lock_free
+#define ATOMIC_INT_LOCK_FREE __rivr_atomic_lock_free
+#define ATOMIC_LONG_LOCK_FREE __rivr_atomic_lock_free
+/* 32-bit targets: 64-bit atomics through the lock helpers */
+#if __SIZEOF_POINTER__ == 8 || __rivr_atomic_lock_free == 0
+#define ATOMIC_LLONG_LOCK_FREE __rivr_atomic_lock_free
 #else
 #define ATOMIC_LLONG_LOCK_FREE 1
 #endif
-#define ATOMIC_POINTER_LOCK_FREE 2
+#define ATOMIC_POINTER_LOCK_FREE __rivr_atomic_lock_free
 
 typedef enum memory_order {
   memory_order_relaxed = 0,
@@ -79,10 +80,10 @@ typedef struct {
 #define atomic_compare_exchange_weak(obj, exp, des) \
   __atomic_compare_exchange_n((obj), (exp), (des), 1, memory_order_seq_cst, memory_order_seq_cst)
 
-#define atomic_fetch_add_explicit(obj, val, mo) __atomic_fetch_add((obj), (val), (mo))
-#define atomic_fetch_add(obj, val) __atomic_fetch_add((obj), (val), memory_order_seq_cst)
-#define atomic_fetch_sub_explicit(obj, val, mo) __atomic_fetch_sub((obj), (val), (mo))
-#define atomic_fetch_sub(obj, val) __atomic_fetch_sub((obj), (val), memory_order_seq_cst)
+#define atomic_fetch_add_explicit(obj, val, mo) __c11_atomic_fetch_add((obj), (val), (mo))
+#define atomic_fetch_add(obj, val) __c11_atomic_fetch_add((obj), (val), memory_order_seq_cst)
+#define atomic_fetch_sub_explicit(obj, val, mo) __c11_atomic_fetch_sub((obj), (val), (mo))
+#define atomic_fetch_sub(obj, val) __c11_atomic_fetch_sub((obj), (val), memory_order_seq_cst)
 #define atomic_fetch_or_explicit(obj, val, mo) __atomic_fetch_or((obj), (val), (mo))
 #define atomic_fetch_or(obj, val) __atomic_fetch_or((obj), (val), memory_order_seq_cst)
 #define atomic_fetch_xor_explicit(obj, val, mo) __atomic_fetch_xor((obj), (val), (mo))

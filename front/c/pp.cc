@@ -1346,11 +1346,17 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd) {
     return n == p || (n.size() > p.size() && n.substr(0, p.size()) == p && n[p.size()] == '-');
   };
   bool w64 = T.wordBits() == 64, l64 = w64 && !T.pe;
-  bool hasAtomics = isTarget("x86-64") || isTarget("i386") || n.substr(0, 3) == "ppc" || isTarget("arm64") || isTarget("rv64");
+  bool atomics = hasAtomics(T.features);
   for (const char* s : {"__STDC__", "__STDC_HOSTED__", "__STDC_NO_COMPLEX__", "__STDC_NO_THREADS__", "__rivr__"})
     def(s);
-  if (!hasAtomics)
+  if (!atomics)
     def("__STDC_NO_ATOMICS__");
+  // the memory orders of the __atomic builtins
+  const char* orders[] = {"__ATOMIC_RELAXED", "__ATOMIC_CONSUME", "__ATOMIC_ACQUIRE", "__ATOMIC_RELEASE", "__ATOMIC_ACQ_REL", "__ATOMIC_SEQ_CST"};
+  for (u32 k = 0; k < countof(orders); k++)
+    out.put(orders[k]).put(' ').putU64(k).put('\n');
+  // stdatomic.h's lock-free: atomic instructions (SPARC V7/V8's helpers take a lock)
+  def("__rivr_atomic_lock_free", T.features & (FT_ATOMIC | FT_CAS) ? "2" : "0");
   def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : "201112L");
   def("__CHAR_BIT__", "8");
   if (T.pe) {

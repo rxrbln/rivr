@@ -1898,6 +1898,264 @@ struct CParser {
     if (r->k == EK::Name && r->var && !r->var->mut)
       cError(l->loc, "assignment to read-only variable");
   }
+  // the object's bits as an unsigned integer and back
+  Type* atomRep(Type* t) {
+    u64 s = t->size();
+    return s == 1 ? types.tu8 : s == 2 ? types.tu16
+                            : s == 4   ? types.tu32
+                                       : types.tu64;
+  }
+  Expr* atomBits(Expr* v, Type* to) {
+    if (!v->ty->isFloat() && !to->isFloat())
+      return cast(v, to);
+    Vec<Expr*> aa;
+    aa.push(v);
+    Expr* b = mk(EK::Call, to, v->loc);
+    b->builtin = BI_BITCAST;
+    b->args = A.slice(aa);
+    return b;
+  }
+  Expr* atomCall(Builtin bi, Type* t, Expr* p, Expr* a, Expr* b, const Loc& l) {
+    Vec<Expr*> aa;
+    aa.push(p);
+    if (a)
+      aa.push(a);
+    if (b)
+      aa.push(b);
+    Expr* e = mk(EK::Call, t, l);
+    e->builtin = bi;
+    e->args = A.slice(aa);
+    return e;
+  }
+  Stmt* atomFence(const Loc& l) { return exprStmt(atomCall(BI_ATOMIC_FENCE, types.tvoid, nullptr, nullptr, nullptr, l)); }
+  // *p op= x on the object of type t at p (T_TILDE: GCC's nand, ~(old & x)),
+  // the old value (post) or the new: integers' + - | & ^ by the fetch
+  // operations, the others by a compare-exchange loop of the object's bits
+  Expr* atomRmw(Tok op, Expr* p, Type* t, Expr* x, bool post, const Loc& at_) {
+    Type* rt = atomRep(t);
+    Vec<Stmt*> ss;
+    Var* pv = newVar(0, types.ptr(rt), at_);
+    ss.push(let(pv, retype(p, types.ptr(rt)), at_));
+    Var* xv = newVar(0, x->ty->plain(), at_);
+    ss.push(let(xv, x, at_));
+    if (t->isInt() && x->ty->plain()->isInt() && (op == T_PLUS || op == T_MINUS || op == T_PIPE || op == T_AMP || op == T_CARET)) {
+      Expr* val = cast(nameOf(xv, at_), t);
+      if (op == T_MINUS)
+        val = cast(unary(T_MINUS, val, at_), t);
+      Builtin bi = op == T_PIPE ? BI_ATOMIC_OR : op == T_AMP ? BI_ATOMIC_AND
+                                             : op == T_CARET ? BI_ATOMIC_XOR
+                                                             : BI_ATOMIC_ADD;
+      Var* old = newVar(0, t, at_);
+      ss.push(let(old, atomCall(bi, t, retype(nameOf(pv, at_), types.ptr(t)), val, nullptr, at_), at_));
+      return seq(ss, post ? nameOf(old, at_) : cast(binary(op, nameOf(old, at_), nameOf(xv, at_), at_), t));
+    }
+    // old = *p; do { nw = old op x; got = cas(p, old, nw); again = got != old; old = got; } while (again)
+    Var *old = newVar(0, rt, at_), *nw = newVar(0, t, at_), *got = newVar(0, rt, at_), *again = newVar(0, types.tbool, at_);
+    ss.push(let(old, deref(retype(nameOf(pv, at_), types.ptr(types.volat(rt))), at_), at_));
+    ss.push(let(nw, nullptr, at_));
+    ss.push(let(got, nullptr, at_));
+    ss.push(let(again, nullptr, at_));
+    Vec<Stmt*> body;
+    Expr* ot = atomBits(nameOf(old, at_), t);
+    Expr* v = op == T_TILDE ? unary(T_TILDE, binary(T_AMP, ot, nameOf(xv, at_), at_), at_) : binary(op, ot, nameOf(xv, at_), at_);
+    body.push(store(nameOf(nw, at_), convert(v, t, "assignment")));
+    body.push(store(nameOf(got, at_), atomCall(BI_ATOMIC_CMPXCHG, rt, nameOf(pv, at_), nameOf(old, at_), atomBits(nameOf(nw, at_), rt), at_)));
+    body.push(store(nameOf(again, at_), binary(T_NE, nameOf(got, at_), nameOf(old, at_), at_)));
+    body.push(store(nameOf(old, at_), nameOf(got, at_)));
+    Stmt* b = mkS(SK::Block, at_);
+    b->body = A.slice(body);
+    Stmt* loop = mkS(SK::While, at_);
+    loop->tail = true;
+    loop->then_ = b;
+    loop->e = nameOf(again, at_);
+    ss.push(loop);
+    return seq(ss, post ? atomBits(nameOf(old, at_), t) : nameOf(nw, at_));
+  }
+  // GCC's __atomic and __sync builtins (GCC manual, "Built-in Functions for
+  // Memory Model Aware Atomic Operations" and "Legacy __sync Built-in
+  // Functions"), at the name's '('; nullptr for other names. Every order is
+  // sequentially consistent except the loads' and stores' relaxed, acquire
+  // and release.
+  // __c11_atomic_fetch_add and _sub (stdatomic.h's) scale pointers' operands.
+  Expr* atomicBuiltin(std::string_view s, const Loc& l) {
+    bool sync = s.substr(0, 7) == "__sync_", c11 = s.substr(0, 13) == "__c11_atomic_";
+    if (!sync && !c11 && s.substr(0, 9) != "__atomic_")
+      return nullptr;
+    std::string_view n = s.substr(sync ? 7 : c11 ? 13 : 9);
+    // fetch_OP and OP_fetch (__sync_: fetch_and_OP and OP_and_fetch)
+    static const struct {
+      const char* name;
+      Tok op;
+    } ops[] = {{"add", T_PLUS}, {"sub", T_MINUS}, {"and", T_AMP}, {"or", T_PIPE}, {"xor", T_CARET}, {"nand", T_TILDE}};
+    std::string_view pre = sync ? "fetch_and_" : "fetch_", suf = sync ? "_and_fetch" : "_fetch";
+    Tok op = T_EOF;
+    bool post = false;
+    for (auto& o : ops) {
+      std::string_view on = o.name;
+      if (n.size() == pre.size() + on.size() && n.substr(0, pre.size()) == pre && n.substr(pre.size()) == on)
+        op = o.op, post = true;
+      if (n.size() == on.size() + suf.size() && n.substr(0, on.size()) == on && n.substr(on.size()) == suf)
+        op = o.op;
+    }
+    static const char* const atomicNames[] = {"load_n", "load", "store_n", "store", "exchange_n", "exchange", "compare_exchange_n", "compare_exchange", "test_and_set", "clear", "always_lock_free", "is_lock_free"};
+    static const char* const syncNames[] = {"val_compare_and_swap", "bool_compare_and_swap", "lock_test_and_set", "lock_release"};
+    bool known = op != T_EOF && (!c11 || (post && (op == T_PLUS || op == T_MINUS)));
+    for (const char* x : atomicNames)
+      known |= !sync && !c11 && n == x;
+    for (const char* x : syncNames)
+      known |= sync && n == x;
+    if (!known)
+      return nullptr;
+    at++;
+    expect(T_LPAREN);
+    auto arg = [&]() {
+      expect(T_COMMA);
+      return assignment();
+    };
+    auto order = [&]() {
+      i64 mo = 5;
+      evalInt(arg(), mo);
+      return mo;
+    };
+    auto done = [&](Expr* e) {
+      expect(T_RPAREN);
+      return e;
+    };
+    if (n == "always_lock_free" || n == "is_lock_free") {
+      i64 sz = constInt("a size");
+      unevalDepth++;
+      arg();
+      unevalDepth--;
+      bool lf = sz > 0 && (u64)sz <= types.ptrBytes && !(sz & (sz - 1)) && (T.features & (FT_ATOMIC | FT_CAS));
+      return done(num(lf, types.tbool, l));
+    }
+    Expr* p = rv(assignment());
+    if (!isPtr(p->ty))
+      cError(p->loc, "expected pointer in atomic builtin");
+    if (n == "test_and_set" || n == "clear")
+      p = retype(p, types.ptr(types.tu8));
+    Type* vt = p->ty->plain()->elem->plain();
+    u64 vs = vt->size();
+    bool word = (vt->isInt() || vt->kind == Type::Ptr || vt->kind == Type::Bool) && vs && vs <= 8 && !(vs & (vs - 1));
+    if (n == "load_n")
+      return done(atomBuiltinLoad(p, vt, word, order(), l));
+    if (n == "store_n") {
+      Expr* v = convert(arg(), vt, "argument");
+      return done(atomBuiltinStore(p, vt, word, v, order(), l));
+    }
+    if (n == "clear")
+      return done(atomBuiltinStore(p, vt, true, num(0, vt, l), order(), l));
+    if (n == "lock_release")
+      return done(atomBuiltinStore(p, vt, word, num(0, vt, l), 3, l));
+    if (!word)
+      cError(p->loc, "atomic builtin requires an integer or pointer operand of 1, 2, 4 or 8 bytes");
+    // the generic forms: values through pointers
+    auto val = [&]() { return deref(rv(arg()), l); };
+    if (n == "load") {
+      Expr* r = rv(arg());
+      order();
+      return done(retypeVoid(assign(deref(r, l), atomBuiltinLoad(p, vt, word, 5, l), l)));
+    }
+    if (n == "store") {
+      Expr* v = val();
+      return done(atomBuiltinStore(p, vt, word, v, order(), l));
+    }
+    if (n == "exchange_n" || n == "exchange" || n == "lock_test_and_set" || n == "test_and_set") {
+      Expr* v = n == "exchange" ? val() : n == "test_and_set" ? num(1, vt, l)
+                                                              : convert(arg(), vt, "argument");
+      Expr* r = n == "exchange" ? rv(arg()) : nullptr;
+      if (!sync)
+        order();
+      Expr* x = atomCall(BI_ATOMIC_XCHG, vt, p, v, nullptr, l);
+      if (r)
+        return done(retypeVoid(assign(deref(r, l), x, l)));
+      return done(n == "test_and_set" ? cast(x, types.tbool) : x);
+    }
+    if (n == "compare_exchange_n" || n == "compare_exchange") {
+      Expr* ep = rv(arg());
+      if (!isPtr(ep->ty))
+        cError(ep->loc, "expected pointer in __atomic_%.*s", (int)n.size(), n.data());
+      needComplete(ep->ty->plain()->elem, ep->loc);
+      Expr* des = n == "compare_exchange" ? val() : convert(arg(), vt, "argument");
+      arg();  // weak
+      order();
+      order();
+      expect(T_RPAREN);
+      // old = cas(p, *ep, des); if (old != *ep) *ep = old; old == *ep
+      Vec<Stmt*> ss;
+      Var* pv = newVar(0, p->ty->plain(), l);
+      Var* ev = newVar(0, ep->ty->plain(), l);
+      ss.push(let(pv, p, l));
+      ss.push(let(ev, ep, l));
+      Var* exp = newVar(0, vt, l);
+      ss.push(let(exp, deref(nameOf(ev, l), l), l));
+      Var* old = newVar(0, vt, l);
+      ss.push(let(old, atomCall(BI_ATOMIC_CMPXCHG, vt, nameOf(pv, l), nameOf(exp, l), convert(des, vt, "argument"), l), l));
+      Var* ok = newVar(0, types.tbool, l);
+      ss.push(let(ok, isTrue(binary(T_EQ, nameOf(old, l), nameOf(exp, l), l)), l));
+      Stmt* ifs = mkS(SK::If, l);
+      ifs->e = isTrue(binary(T_NE, nameOf(old, l), nameOf(exp, l), l));
+      ifs->then_ = exprStmt(assign(deref(nameOf(ev, l), l), nameOf(old, l), l));
+      ss.push(ifs);
+      return seq(ss, nameOf(ok, l));
+    }
+    if (n == "val_compare_and_swap" || n == "bool_compare_and_swap") {
+      Expr* exp = convert(arg(), vt, "argument");
+      Expr* des = convert(arg(), vt, "argument");
+      expect(T_RPAREN);
+      Vec<Stmt*> ss;
+      Var* ev = newVar(0, vt, l);
+      ss.push(let(ev, exp, l));
+      Expr* cas = atomCall(BI_ATOMIC_CMPXCHG, vt, p, nameOf(ev, l), des, l);
+      return seq(ss, n == "bool_compare_and_swap" ? binary(T_EQ, cas, nameOf(ev, l), l) : cas);
+    }
+    // the fetch operations; pointers add and subtract bytes, unscaled (as
+    // if of type uintptr_t), except __c11_atomic_'s elements
+    Expr* v = arg();
+    if (!sync)
+      order();
+    expect(T_RPAREN);
+    if (vt->kind == Type::Ptr) {
+      Expr* d = convert(v, tintptr(), "argument");
+      if (c11)
+        d = binary(T_STAR, d, num(stride(vt, l), tintptr(), l), l);
+      return cast(atomRmw(op, p, tuintptr(), d, post, l), vt);
+    }
+    return atomRmw(op, p, vt, convert(v, vt, "argument"), post, l);
+  }
+  // __atomic_load_n's and __atomic_store_n's: through the lock where wider
+  // than the word, seq_cst stores of words and every store where the
+  // operations take a lock exchanges, else accesses between the fences of
+  // their order
+  Expr* atomBuiltinLoad(Expr* p, Type* vt, bool word, i64 mo, const Loc& l) {
+    if (word && vt->size() > types.ptrBytes)
+      return atomCall(BI_ATOMIC_LOAD, vt, p, nullptr, nullptr, l);
+    Expr* ld = deref(retype(p, types.ptr(types.volat(vt))), l);
+    if (mo == 0)
+      return ld;
+    Vec<Stmt*> ss;
+    if (mo >= 5)
+      ss.push(atomFence(l));
+    Var* res = newVar(0, vt, l);
+    ss.push(let(res, ld, l));
+    ss.push(atomFence(l));
+    return seq(ss, nameOf(res, l));
+  }
+  Expr* atomBuiltinStore(Expr* p, Type* vt, bool word, Expr* v, i64 mo, const Loc& l) {
+    if (word && ((mo >= 5 && vt->size() >= 4) || vt->size() > types.ptrBytes || (T.features & FT_ATOMIC_CALLS)))
+      return retypeVoid(atomCall(BI_ATOMIC_XCHG, vt, p, v, nullptr, l));
+    Vec<Stmt*> ss;
+    if (mo != 0)
+      ss.push(atomFence(l));
+    ss.push(exprStmt(assign(deref(retype(p, types.ptr(types.volat(vt))), l), v, l)));
+    if (mo >= 5)
+      ss.push(atomFence(l));
+    Stmt* bl = mkS(SK::Block, l);
+    bl->body = A.slice(ss);
+    Expr* e = mk(EK::Block, types.tvoid, l);
+    e->st = bl;
+    return e;
+  }
   Expr* assign(Expr* l, Expr* r, const Loc& at_) {
     modifiable(l);
     r = convert(r, l->ty, "assignment");
@@ -2923,162 +3181,8 @@ struct CParser {
       e->builtin = BI_ATOMIC_FENCE;
       return e;
     }
-    if (s == "__atomic_load_n" || s == "__atomic_store_n" || s == "__atomic_exchange_n" ||
-        s == "__atomic_compare_exchange_n" || s == "__atomic_fetch_add" || s == "__atomic_fetch_sub" ||
-        s == "__atomic_fetch_or" || s == "__atomic_fetch_and" || s == "__atomic_fetch_xor" ||
-        s == "__sync_fetch_and_add" || s == "__sync_fetch_and_sub" || s == "__sync_fetch_and_or" ||
-        s == "__sync_fetch_and_and" || s == "__sync_fetch_and_xor" || s == "__sync_val_compare_and_swap" ||
-        s == "__sync_bool_compare_and_swap") {
-      at++;
-      expect(T_LPAREN);
-      Expr* p = rv(assignment());
-      if (!isPtr(p->ty))
-        cError(p->loc, "expected pointer in atomic builtin");
-      Type* vt = p->ty->plain()->elem->plain();
-      auto mkFence = [&]() -> Stmt* {
-        Expr* fe = mk(EK::Call, types.tvoid, l);
-        fe->builtin = BI_ATOMIC_FENCE;
-        return exprStmt(fe);
-      };
-      if (s == "__atomic_load_n") {
-        expect(T_COMMA);
-        Expr* me = assignment();
-        i64 mo = 5;
-        evalInt(me, mo);
-        expect(T_RPAREN);
-        Expr* vp = retype(p, types.ptr(types.volat(vt)));
-        Expr* ld = deref(vp, l);
-        if (mo == 0)
-          return ld;
-        Vec<Stmt*> ss;
-        if (mo >= 5)
-          ss.push(mkFence());
-        Var* res = newVar(0, vt, l);
-        ss.push(let(res, ld, l));
-        ss.push(mkFence());
-        return seq(ss, nameOf(res, l));
-      }
-      if (s == "__atomic_store_n") {
-        expect(T_COMMA);
-        Expr* val = convert(assignment(), vt, "argument");
-        expect(T_COMMA);
-        Expr* me = assignment();
-        i64 mo = 5;
-        evalInt(me, mo);
-        expect(T_RPAREN);
-        if (mo >= 5 && (vt->isInt() || vt->kind == Type::Ptr) && (vt->size() == 4 || vt->size() == 8)) {
-          Vec<Expr*> aa;
-          aa.push(p);
-          aa.push(val);
-          Expr* e = mk(EK::Call, vt, l);
-          e->builtin = BI_ATOMIC_XCHG;
-          e->args = A.slice(aa);
-          return retypeVoid(e);
-        }
-        Vec<Stmt*> ss;
-        if (mo != 0)
-          ss.push(mkFence());
-        Expr* vp = retype(p, types.ptr(types.volat(vt)));
-        ss.push(exprStmt(assign(deref(vp, l), val, l)));
-        if (mo >= 5)
-          ss.push(mkFence());
-        Stmt* bl = mkS(SK::Block, l);
-        bl->body = A.slice(ss);
-        Expr* e = mk(EK::Block, types.tvoid, l);
-        e->st = bl;
-        return e;
-      }
-      if ((!vt->isInt() && vt->kind != Type::Ptr) || (vt->size() != 4 && vt->size() != 8))
-        cError(p->loc, "atomic builtin requires 32- or 64-bit integer or pointer operand");
-      if (s == "__atomic_compare_exchange_n") {
-        expect(T_COMMA);
-        Expr* ep = rv(assignment());
-        if (!isPtr(ep->ty))
-          cError(ep->loc, "expected pointer in __atomic_compare_exchange_n");
-        needComplete(ep->ty->plain()->elem, ep->loc);
-        expect(T_COMMA);
-        Expr* des = convert(assignment(), vt, "argument");
-        expect(T_COMMA);
-        assignment();  // weak
-        expect(T_COMMA);
-        assignment();  // success_memorder
-        expect(T_COMMA);
-        assignment();  // failure_memorder
-        expect(T_RPAREN);
-        Vec<Stmt*> ss;
-        Var* pv = newVar(0, p->ty->plain(), l);
-        Var* ev = newVar(0, ep->ty->plain(), l);
-        ss.push(let(pv, p, l));
-        ss.push(let(ev, ep, l));
-        Var* exp = newVar(0, vt, l);
-        ss.push(let(exp, deref(nameOf(ev, l), l), l));
-        Vec<Expr*> aa;
-        aa.push(nameOf(pv, l));
-        aa.push(nameOf(exp, l));
-        aa.push(des);
-        Expr* cas = mk(EK::Call, vt, l);
-        cas->builtin = BI_ATOMIC_CMPXCHG;
-        cas->args = A.slice(aa);
-        Var* old = newVar(0, vt, l);
-        ss.push(let(old, cas, l));
-        Var* ok = newVar(0, types.tbool, l);
-        ss.push(let(ok, isTrue(binary(T_EQ, nameOf(old, l), nameOf(exp, l), l)), l));
-        Stmt* ifs = mkS(SK::If, l);
-        ifs->e = isTrue(binary(T_NE, nameOf(old, l), nameOf(exp, l), l));
-        ifs->then_ = exprStmt(assign(deref(nameOf(ev, l), l), nameOf(old, l), l));
-        ss.push(ifs);
-        return seq(ss, nameOf(ok, l));
-      }
-      if (s == "__sync_val_compare_and_swap" || s == "__sync_bool_compare_and_swap") {
-        expect(T_COMMA);
-        Expr* exp = convert(assignment(), vt, "argument");
-        expect(T_COMMA);
-        Expr* des = convert(assignment(), vt, "argument");
-        expect(T_RPAREN);
-        Vec<Stmt*> ss;
-        Var* ev = newVar(0, vt, l);
-        ss.push(let(ev, exp, l));
-        Vec<Expr*> aa;
-        aa.push(p);
-        aa.push(nameOf(ev, l));
-        aa.push(des);
-        Expr* cas = mk(EK::Call, vt, l);
-        cas->builtin = BI_ATOMIC_CMPXCHG;
-        cas->args = A.slice(aa);
-        if (s == "__sync_bool_compare_and_swap")
-          return seq(ss, binary(T_EQ, cas, nameOf(ev, l), l));
-        return seq(ss, cas);
-      }
-      expect(T_COMMA);
-      Expr* val = assignment();
-      if (s.substr(0, 9) == "__atomic_") {
-        expect(T_COMMA);
-        assignment();  // memorder
-      }
-      expect(T_RPAREN);
-      bool isSub = s == "__atomic_fetch_sub" || s == "__sync_fetch_and_sub";
-      if (vt->kind == Type::Ptr && (isSub || s == "__atomic_fetch_add" || s == "__sync_fetch_and_add")) {
-        val = binary(T_STAR, convert(val, tintptr(), "argument"), num(stride(vt, l), tintptr(), l), l);
-        if (isSub)
-          val = unary(T_MINUS, val, l);
-        val = cast(val, vt);
-      } else {
-        val = convert(val, vt, "argument");
-        if (isSub)
-          val = unary(T_MINUS, val, l);
-      }
-      Vec<Expr*> aa;
-      aa.push(p);
-      aa.push(val);
-      Expr* e = mk(EK::Call, vt, l);
-      e->builtin = (s == "__atomic_exchange_n")                                 ? BI_ATOMIC_XCHG
-                   : (s == "__atomic_fetch_or" || s == "__sync_fetch_and_or")   ? BI_ATOMIC_OR
-                   : (s == "__atomic_fetch_and" || s == "__sync_fetch_and_and") ? BI_ATOMIC_AND
-                   : (s == "__atomic_fetch_xor" || s == "__sync_fetch_and_xor") ? BI_ATOMIC_XOR
-                                                                                : BI_ATOMIC_ADD;
-      e->args = A.slice(aa);
+    if (Expr* e = atomicBuiltin(s, l))
       return e;
-    }
     if (k(1) == T_LPAREN)
       cError(l, "a call of '%s', which is not declared", S(t.s));
     cError(l, "'%s' is not declared", S(t.s));
