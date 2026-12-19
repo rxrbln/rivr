@@ -79,6 +79,8 @@ struct Opt {
   int exhaust = 0;    // functions of narrow integers over all their inputs (--exhaust)
   int opaque = 0;     // percent of integer expressions the compiler cannot fold (--opaque)
   int wrap = 0;       // percent of statements in a branch always taken (--wrap)
+  int asmPct = 0;     // percent of statements followed by a no-op asm (--asm, for --asm-target)
+  const struct AsmArch* asmArch = nullptr;
   bool floats = true, calls = true, vectors = true, classes = true, generics = true, loops = true, switches = true;
 };
 static Opt O;
@@ -108,6 +110,35 @@ static Rng R;
 // of the unreached blocks: the program around them stays the one of its seed
 static Rng E;
 static bool inDead;
+
+// --asm-target: the targets' no-op instruction, register width and allocatable
+// integer registers (asm operands and clobbers; ia64's bundles have no no-op word)
+struct AsmArch {
+  const char *targets, *nop;
+  int bits;
+  const char* regs;
+};
+static const AsmArch asmArchs[] = {
+    {"x86-64 x86-64-windows x86-64-macos x86-64-krnl", "0x90", 64, "rax rcx rdx rbx rbp rsi rdi r8 r9 r12 r13 r14 r15"},
+    {"i386 i386-windows i386-krnl", "0x90", 32, "eax ecx edx ebx ebp"},
+    {"arm64 arm64-macos arm64-krnl", "0xd503201f as u32", 64,
+     "x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28"},
+    {"arm", "0xe320f000 as u32", 32, "r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11"},
+    {"rv64 rv64-krnl", "0x13 as u32", 64, "s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6"},
+    {"ppc ppc-krnl", "0x60000000 as u32", 32,
+     "r3 r4 r5 r6 r7 r8 r9 r10 r14 r15 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31"},
+    {"ppc64 ppc64be ppc64-krnl", "0x60000000 as u32", 64,
+     "r3 r4 r5 r6 r7 r8 r9 r10 r14 r15 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31"},
+    {"mips mipsel", "0 as u32", 32, "$2 $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 $13 $14 $15 $16 $17 $18 $19 $20 $21 $22 $23 $30"},
+    {"mips64 mips64el", "0 as u32", 64, "$2 $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 $13 $14 $15 $16 $17 $18 $19 $20 $21 $22 $23 $30"},
+    {"sparc", "0x01000000 as u32", 32, "g2 g3 o0 o1 o2 o3 o4 o5 l0 l1 l2 l3 l4 l5 l6 l7 i0 i1 i2 i3 i4 i5"},
+    {"sparc64", "0x01000000 as u32", 64, "g2 g3 o0 o1 o2 o3 o4 o5 l0 l1 l2 l3 l4 l5 l6 l7 i0 i1 i2 i3 i4 i5"},
+    {"alpha", "0x47ff041f as u32", 64, "v0 t0 t1 t2 t3 t4 t5 t6 t7 s0 s1 s2 s3 s4 s5 fp a0 a1 a2 a3 a4 a5 t10 t11 pv"},
+    {"hppa", "0x08000240 as u32", 32, "r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15 r16 r17 r18 r20 r21 r22 r23 r24 r25 r26 r28 r29"},
+    {"m68k", "0x4e71 as u16", 32, "d0 d1 d2 d3 d4 d5"},
+    {"sh4", "0x0009 as u16", 32, "r2 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14"},
+    {"bfin", "0 as u16", 32, "r0 r1 r2 r3 r4 r5"},
+};
 
 struct Field {
   Str name;
@@ -811,6 +842,55 @@ static void wrapStmt(size_t at, int ind) {
   emit(ind, "}");
 }
 
+// --asm: the target's no-op with a variable through a register (output and
+// input the same), further inputs and clobbers: the program prints the same
+static void asmStmt(int ind) {
+  const AsmArch& a = *O.asmArch;
+  std::vector<Str> regs;
+  for (const char* p = a.regs; *p;) {
+    const char* e = p;
+    while (*e && *e != ' ')
+      e++;
+    regs.push_back(Str(p, e));
+    p = *e ? e + 1 : e;
+  }
+  std::vector<const Var*> vs;
+  for (const Var& v : L)
+    if (v.kind == Scalar && isInt(v.ty) && bitsOf(v.ty) <= a.bits)
+      vs.push_back(&v);
+  std::vector<bool> used(regs.size());
+  size_t free = regs.size();
+  auto reg = [&]() {
+    unsigned r;
+    do
+      r = E.below((unsigned)regs.size());
+    while (used[r]);
+    used[r] = true, free--;
+    return "\"" + regs[r] + "\"";
+  };
+  Str outs, ins, clobs;
+  const Var* v = vs.empty() ? nullptr : vs[E.below((unsigned)vs.size())];
+  if (v && v->mut && E.chance(60))
+    ins = outs = reg() + "(" + v->name + ")";
+  for (unsigned k = vs.empty() ? 0 : E.below(3); k && free > 1; k--)
+    ins += (ins.empty() ? "" : ", ") + reg() + "(" + vs[E.below((unsigned)vs.size())]->name + ")";
+  for (unsigned k = E.below(4); k && free; k--)
+    clobs += (clobs.empty() ? "" : ", ") + reg();
+  if (E.chance(30))
+    clobs += Str(clobs.empty() ? "" : ", ") + "\"memory\"";
+  if (E.chance(30))
+    clobs += Str(clobs.empty() ? "" : ", ") + "\"cc\"";
+  bool vol = outs.empty() || E.chance(70);
+  Str s = cat({"asm", vol ? " volatile" : "", "(", a.nop}), part[] = {outs, ins, clobs};
+  int last = -1;
+  for (int k = 0; k < 3; k++)
+    if (part[k].size())
+      last = k;
+  for (int k = 0; k <= last; k++)
+    s += part[k].empty() ? " :" : " : " + part[k];
+  emit(ind, s + ");");
+}
+
 static void genBlock(int ind, int n, int d) {
   size_t mark = L.size();
   while (n-- > 0) {
@@ -819,6 +899,8 @@ static void genBlock(int ind, int n, int d) {
     genStmt(ind, d);
     if (O.wrap && !inDead && L.size() == vars && out.size() > at && E.chance((unsigned)O.wrap))
       wrapStmt(at, ind);
+    if (O.asmArch && !inDead && E.chance((unsigned)O.asmPct))
+      asmStmt(ind);
   }
   L.resize(mark);
 }
@@ -2279,13 +2361,16 @@ static void usage() {
                   "             [--globals N] [--deep-expr N] [--deep-nest N] [--big-switch N] [--big-array N]\n"
                   "             [--isolate 0|1] [--only FUNCTION] [--profile narrow|wide|vec] [--dead PERCENT]\n"
                   "             [--exhaust FUNCTIONS] [--opaque PERCENT] [--wrap PERCENT]\n"
+                  "             [--asm PERCENT --asm-target TARGET]\n"
                   "             [--without floats,calls,vectors,classes,generics,loops,switches]\n"
                   "writes a random rivr program to stdout; --dead: the same program with blocks\n"
                   "that are never reached before PERCENT of its statements; --exhaust: functions of\n"
                   "narrow integers over all their inputs, checked against values rvgen computes;\n"
                   "--opaque: the same program with PERCENT of its integer expressions XORed with\n"
                   "volatile zeros (the same values, no folding through them); --wrap: PERCENT of\n"
-                  "its statements in a branch always taken (if (vlive))\n");
+                  "its statements in a branch always taken (if (vlive)); --asm: PERCENT of its\n"
+                  "statements followed by the target's no-op in an asm statement, with variables\n"
+                  "through registers and clobbers (exit status 3: no --asm for that target)\n");
   exit(2);
 }
 
@@ -2331,7 +2416,17 @@ int main(int argc, char** argv) {
       O.opaque = (int)n;
     else if (a == "--wrap")
       O.wrap = (int)n;
-    else if (a == "--profile") {
+    else if (a == "--asm")
+      O.asmPct = (int)n;
+    else if (a == "--asm-target") {
+      for (const AsmArch& t : asmArchs)
+        if ((" " + Str(t.targets) + " ").find(" " + v + " ") != Str::npos)
+          O.asmArch = &t;
+      if (!O.asmArch) {
+        fprintf(stderr, "rvgen: no --asm for target '%s'\n", v.c_str());
+        exit(3);
+      }
+    } else if (a == "--profile") {
       O.profile = v == "narrow" ? P_NARROW : v == "wide" ? P_WIDE
                                          : v == "vec"    ? P_VEC
                                                          : -1;

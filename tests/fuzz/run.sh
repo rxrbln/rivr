@@ -22,7 +22,10 @@
 #                 that EMI percent of the integer expressions XORed with
 #                 volatile zeros change (rvgen --opaque: no folding through them),
 #                 with EMIKIND=wrap that EMI percent of the statements in a
-#                 branch always taken change (rvgen --wrap)
+#                 branch always taken change (rvgen --wrap), with EMIKIND=asm
+#                 that EMI percent of the statements followed by the target's
+#                 no-op in asm with variables through registers and clobbers
+#                 change (rvgen --asm, a program per target, e.TARGET.rv)
 # and the program stays in tmp/fuzz/SEED (p.rv, per configuration the image,
 # the messages and the output; fN.rv is the program calling only the first
 # function whose result differs). tests/fuzz/reduce.sh makes such a program
@@ -63,7 +66,7 @@ seed=$2; shift 2
 d=$OUT/$seed
 rm -rf $d; mkdir -p $d
 build/rvgen --seed $seed "$@" $GEN > $d/p.rv || exit 1
-[ -n "$EMI" ] && { build/rvgen --seed $seed "$@" $GEN --${EMIKIND:-dead} $EMI > $d/e.rv || exit 1; }
+[ -n "$EMI" ] && [ "$EMIKIND" != asm ] && { build/rvgen --seed $seed "$@" $GEN --${EMIKIND:-dead} $EMI > $d/e.rv || exit 1; }
 vflag=--verify-ir; [ "$VERIFY" = 0 ] && vflag=
 
 # the image $2 of source $1 for the configuration (t, o), by the compiler $3;
@@ -181,11 +184,17 @@ for cfg in $CFGS; do
 	fi
 	# the program with blocks that no run reaches prints the same
 	if [ -n "$EMI" ] && echo "$cfg" | grep -q -e "${EMICFG:-.}"; then
-		if ! build $d/e.rv $n.e $RIVR_BIN; then
-			echo "seed $seed: COMPILE FAIL $cfg (e.rv): $(head -n 1 $n.e.err)"; st=fail
+		e=$d/e.rv
+		# asm: the target's program (rvgen exit status 3: none for the target)
+		if [ "$EMIKIND" = asm ]; then
+			e=$d/e.$t.rv
+			[ -e $e ] || build/rvgen --seed $seed "$@" $GEN --asm $EMI --asm-target $t > $e 2> /dev/null || { [ $? = 3 ] || exit 1; rm $e; continue; }
+		fi
+		if ! build $e $n.e $RIVR_BIN; then
+			echo "seed $seed: COMPILE FAIL $cfg ($(basename $e)): $(head -n 1 $n.e.err)"; st=fail
 		else
 			for i in "" $INPUTS; do
-				run $d/e.rv $n.e $i > $n.e.out 2> /dev/null &&
+				run $e $n.e $i > $n.e.out 2> /dev/null &&
 					cmp -s $n.e.out $n.out${i:+.$i} || { echo "seed $seed: EMI DIFF $cfg${i:+ (input $i)}"; st=fail; break; }
 			done
 		fi
