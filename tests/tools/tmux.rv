@@ -79,16 +79,6 @@ struct Mux {
     isize screen_rows, screen_cols;
 }
 
-fn i64 sys_setsid() {
-    if (NR_OPENAT == 257)
-        return syscall(112);  // x86-64
-    if (NR_OPENAT == 56)
-        return syscall(157);  // arm64, rv64 (asm-generic)
-    if (NR_OPENAT == 286 || NR_OPENAT == 295 || NR_OPENAT == 322)
-        return syscall(66);  // ppc, i386, arm
-    -1
-}
-
 fn Cell blank_cell() {
     Cell c = { .ch = ' ' };
     c
@@ -385,7 +375,7 @@ fn *Pane pane_spawn(*Mux m, isize rows, isize cols) {
     }
     if pid == 0 {
         close(mfd);
-        sys_setsid();
+        setsid();
         i64 sfd = open(spath.c(), O_RDWR);
         if (sfd < 0)
             exit(127);
