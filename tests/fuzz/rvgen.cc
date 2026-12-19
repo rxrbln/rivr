@@ -169,6 +169,14 @@ static Str out, cmdline;
 static Str dec(uint64_t v) {
   return std::to_string(v);
 }
+// the parts in order: a braced list is evaluated left to right, the operands of
+// + and a call's arguments are not (a seed's program the same from any compiler)
+static Str cat(std::initializer_list<Str> parts) {
+  Str s;
+  for (const Str& p : parts)
+    s += p;
+  return s;
+}
 static Str hex(uint64_t v) {
   char b[24];
   snprintf(b, sizeof b, "0x%llx", (unsigned long long)v);
@@ -227,7 +235,8 @@ static Str litInt(Ty t, bool bare = true) {
     v = R.below(17);
     break;
   case 1:
-    v = (1ull << R.below(w)) - R.below(2);
+    v = 1ull << R.below(w);
+    v -= R.below(2);
     break;
   case 2:
     v = mask - R.below(4);
@@ -444,7 +453,7 @@ static Str leafInt(Ty t, int d, bool bare) {
 static Str genSpecial(int d) {
   switch (R.below(10)) {
   case 0:
-    return "optab[" + genIndex(NOPS, d) + "](" + genInt(U64, d - 1, true) + ", " + genInt(U64, d - 1, true) + ")";
+    return cat({"optab[", genIndex(NOPS, d), "](", genInt(U64, d - 1, true), ", ", genInt(U64, d - 1, true), ")"});
   case 1: {
     Str s = "shash(\"";
     for (unsigned n = R.below(24); n; n--)
@@ -482,11 +491,12 @@ static Str genSpecial(int d) {
   // recursion: a call whose result is used, tail calls (also with arguments
   // on the stack), two functions calling each other
   case 6:
-    return Str(R.chance(50) ? "rsum(" : "reven(") + genInt(U64, d - 1, true) + ", (" + genInt(I32, d - 1, false) + " & 15))";
+    return cat({R.chance(50) ? "rsum(" : "reven(", genInt(U64, d - 1, true), ", (", genInt(I32, d - 1, false), " & 15))"});
   case 7:
-    return "rtail(" + genInt(U64, d - 1, true) + ", " + genInt(U64, d - 1, true) + ", (" + genInt(I32, d - 1, false) + " & 15))";
+    return cat({"rtail(", genInt(U64, d - 1, true), ", ", genInt(U64, d - 1, true), ", (", genInt(I32, d - 1, false), " & 15))"});
   case 8:
-    return "rwide(" + genInt(U64, d - 1, true) + ", 1, 2, 3, 4, 5, 6, 7, " + genInt(U64, d - 1, true) + ", (" + genInt(I32, d - 1, false) + " & 7))";
+    return cat({"rwide(", genInt(U64, d - 1, true), ", 1, 2, 3, 4, 5, 6, 7, ", genInt(U64, d - 1, true), ", (", genInt(I32, d - 1, false),
+                " & 7))"});
   // a float's bits (never of a zero: its sign is another matter)
   default:
     if (!O.floats)
@@ -495,7 +505,7 @@ static Str genSpecial(int d) {
       return "fbits(abs(" + genFloat(F64, FSTORE, d - 1) + ") + 1.0)";
     return "fbits32(abs(" + genFloat(F32, FSTORE, d - 1) + ") + 1.0)";
   }
-  return "op" + dec(R.below(NOPS)) + "(" + genInt(U64, d - 1, true) + ", " + genInt(U64, d - 1, true) + ")";
+  return cat({"op", dec(R.below(NOPS)), "(", genInt(U64, d - 1, true), ", ", genInt(U64, d - 1, true), ")"});
 }
 
 // --opaque: an expression XORed with a volatile zero of its type, the same value
@@ -522,16 +532,16 @@ static Str genInt0(Ty t, int d, bool bare) {
   if (O.profile == P_WIDE && R.chance(30))
     r = 8 + R.below(4);
   if (r < 8)
-    return "(" + genInt(t, d - 1, false) + arith[R.below(6)] + genInt(t, d - 1, true) + ")";
+    return cat({"(", genInt(t, d - 1, false), arith[R.below(6)], genInt(t, d - 1, true), ")"});
   switch (r) {
   case 8:
   case 9: {
     Str c = R.chance(40) ? dec(R.below(w)) : "(" + genInt(randInt(), d - 1, false) + " & " + dec(w - 1) + ")";
-    return "(" + genInt(t, d - 1, false) + (R.chance(50) ? " << " : " >> ") + c + ")";
+    return cat({"(", genInt(t, d - 1, false), R.chance(50) ? " << " : " >> ", c, ")"});
   }
   case 10:
-    return "(" + genInt(t, d - 1, false) + (R.chance(50) ? " <<< " : " >>> ") +
-           (R.chance(40) ? dec(R.below(w)) : genInt(randInt(), d - 1, false)) + ")";
+    return cat({"(", genInt(t, d - 1, false), R.chance(50) ? " <<< " : " >>> ",
+                R.chance(40) ? dec(R.below(w)) : genInt(randInt(), d - 1, false), ")"});
   case 11: {
     // a divisor that is neither 0 nor -1
     Str l = genInt(t, d - 1, false), op = R.chance(50) ? " / " : " % ", v;
@@ -542,7 +552,7 @@ static Str genInt0(Ty t, int d, bool bare) {
       c = c & pos ? c & pos : 3;
       v = isSigned(t) && c > 1 && R.chance(30) ? "(-" + dec(c) + ")" : dec(c);
     } else if (isSigned(t))
-      v = "((" + genInt(t, d - 1, false) + " & " + dec((1ull << (1 + R.below(w - 2))) - 1) + ") + 1)";
+      v = cat({"((", genInt(t, d - 1, false), " & ", dec((1ull << (1 + R.below(w - 2))) - 1), ") + 1)"});
     else
       v = "(" + genInt(t, d - 1, false) + " | 1)";
     return "(" + l + op + v + ")";
@@ -583,7 +593,7 @@ static Str genInt0(Ty t, int d, bool bare) {
     return u == t ? s : "(" + s + " as " + T + ")";
   }
   case 17:
-    return "(if (" + genBool(d - 1) + ") " + genInt(t, d - 1, false) + " else " + genInt(t, d - 1, false) + ")";
+    return cat({"(if (", genBool(d - 1), ") ", genInt(t, d - 1, false), " else ", genInt(t, d - 1, false), ")"});
   case 18:
   case 19: {
     Str a = genInt(t, d - 1, false);
@@ -619,15 +629,15 @@ static Str genInt0(Ty t, int d, bool bare) {
     if (!O.generics)
       break;
     if (R.chance(50))
-      return Str("gmix<") + T + ">(" + genInt(t, d - 1, true) + ", " + genInt(t, d - 1, true) + ")";
-    return Str("gsel<") + T + ">(" + genInt(t, d - 1, true) + ", " + genInt(t, d - 1, true) + ", " + genBool(d - 1) + ")";
+      return cat({"gmix<", T, ">(", genInt(t, d - 1, true), ", ", genInt(t, d - 1, true), ")"});
+    return cat({"gsel<", T, ">(", genInt(t, d - 1, true), ", ", genInt(t, d - 1, true), ", ", genBool(d - 1), ")"});
   case 23: {
     Str s = genSpecial(d);
     return t == U64 ? s : "(" + s + " as " + T + ")";
   }
   case 24: {
     Str n = newName("t");
-    return "({ " + Str(T) + " " + n + " = " + genInt(t, d - 1, true) + "; (" + n + arith[R.below(6)] + genInt(t, d - 1, true) + ") })";
+    return cat({"({ ", T, " ", n, " = ", genInt(t, d - 1, true), "; (", n, arith[R.below(6)], genInt(t, d - 1, true), ") })"});
   }
   }
   return leafInt(t, d, bare);
@@ -643,24 +653,24 @@ static Str genFloat(Ty t, int b, int d) {
   case 0:
   case 1:
   case 2:
-    return "(" + genFloat(t, b - 1, d - 1) + (r ? " + " : " - ") + genFloat(t, b - 1, d - 1) + ")";
+    return cat({"(", genFloat(t, b - 1, d - 1), r ? " + " : " - ", genFloat(t, b - 1, d - 1), ")"});
   case 3:
   case 4:
-    return "(" + genFloat(t, b / 2, d - 1) + " * " + genFloat(t, b / 2, d - 1) + ")";
+    return cat({"(", genFloat(t, b / 2, d - 1), " * ", genFloat(t, b / 2, d - 1), ")"});
   case 5:
     return "(-" + genFloat(t, b, d - 1) + ")";
   case 6:
-    return "(if (" + genBool(d - 1) + ") " + genFloat(t, b, d - 1) + " else " + genFloat(t, b, d - 1) + ")";
+    return cat({"(if (", genBool(d - 1), ") ", genFloat(t, b, d - 1), " else ", genFloat(t, b, d - 1), ")"});
   case 7:
     if (R.chance(30))
       return "abs(" + genFloat(t, b, d - 1) + ")";
-    return (R.chance(50) ? "min(" : "max(") + genFloat(t, b, d - 1) + ", " + genFloat(t, b, d - 1) + ")";
+    return cat({R.chance(50) ? "min(" : "max(", genFloat(t, b, d - 1), ", ", genFloat(t, b, d - 1), ")"});
   case 8: {
     int c = b < FEXPR32 ? b : FEXPR32;
     return "(" + genFloat(t == F32 ? F64 : F32, c, d - 1) + " as " + T + ")";
   }
   case 9:
-    return "fma(" + genFloat(t, (b - 1) / 2, d - 1) + ", " + genFloat(t, (b - 1) / 2, d - 1) + ", " + genFloat(t, b - 1, d - 1) + ")";
+    return cat({"fma(", genFloat(t, (b - 1) / 2, d - 1), ", ", genFloat(t, (b - 1) / 2, d - 1), ", ", genFloat(t, b - 1, d - 1), ")"});
   case 10: {
     const Fn* f = b >= FSTORE ? pickPure(t) : nullptr;
     if (f)
@@ -677,7 +687,7 @@ static Str genFloat(Ty t, int b, int d) {
     Ty u = randInt();
     int k = bitsOf(u) - isSigned(u);
     k = 1 + (int)R.below(k < b ? k : b);
-    return "((" + genInt(u, d - 1, false) + " & " + dec((1ull << k) - 1) + ") as " + T + ")";
+    return cat({"((", genInt(u, d - 1, false), " & ", dec((1ull << k) - 1), ") as ", T, ")"});
   }
   s = litFloat(b);
   return t == F64 ? s : typed(s, t);
@@ -689,29 +699,29 @@ static Str genBool(int d) {
   unsigned r = d <= 0 ? 9 : R.below(10);
   if (r < 5) {
     Ty t = randInt();
-    return "(" + genInt(t, d - 1, false) + cmp[R.below(6)] + genInt(t, d - 1, true) + ")";
+    return cat({"(", genInt(t, d - 1, false), cmp[R.below(6)], genInt(t, d - 1, true), ")"});
   }
   switch (r) {
   case 5:
     if (O.floats) {
       Ty t = randFloat();
       int b = t == F32 ? FEXPR32 : FEXPR64;
-      return "(" + genFloat(t, b, d - 1) + cmp[R.below(6)] + genFloat(t, b, d - 1) + ")";
+      return cat({"(", genFloat(t, b, d - 1), cmp[R.below(6)], genFloat(t, b, d - 1), ")"});
     }
     break;
   case 6:
-    return "(" + genBool(d - 1) + (R.chance(50) ? " && " : " || ") + genBool(d - 1) + ")";
+    return cat({"(", genBool(d - 1), R.chance(50) ? " && " : " || ", genBool(d - 1), ")"});
   case 7:
     return "(!" + genBool(d - 1) + ")";
   case 8:
-    return "(" + genBool(d - 1) + (R.chance(50) ? " == " : " != ") + genBool(d - 1) + ")";
+    return cat({"(", genBool(d - 1), R.chance(50) ? " == " : " != ", genBool(d - 1), ")"});
   }
   if (R.chance(70) && pickPlace(BOOL, false, d - 1, &s))
     return s;
   if (R.chance(15))
     return R.chance(50) ? "true" : "false";
   Ty t = randInt();
-  return "(" + leafInt(t, d, false) + cmp[R.below(6)] + leafInt(t, d, true) + ")";
+  return cat({"(", leafInt(t, d, false), cmp[R.below(6)], leafInt(t, d, true), ")"});
 }
 
 // x as a u64 for the checksums
@@ -756,7 +766,7 @@ static Str retStmt() {
   if (cur->isVoid)
     return "return;";
   if (cur->ret2 >= 0)
-    return "return " + retOf(cur->ret) + ", " + retOf((Ty)cur->ret2) + ";";
+    return cat({"return ", retOf(cur->ret), ", ", retOf((Ty)cur->ret2), ";"});
   return "return " + retOf(cur->ret) + ";";
 }
 
@@ -880,7 +890,7 @@ static bool genVecLoop(int ind) {
     if (fl)
       emit(ind + 1, dst.name + at + " = " + (R.chance(50) ? "(-" : "abs(") + a.name + at + ");");
     else if (R.chance(25))
-      emit(ind + 1, dst.name + at + " = (" + a.name + at + (R.chance(50) ? " >> " : " << ") + dec(R.below(bitsOf(t))) + ");");
+      emit(ind + 1, cat({dst.name, at, " = (", a.name, at, R.chance(50) ? " >> " : " << ", dec(R.below(bitsOf(t))), ");"}));
     else
       emit(ind + 1, dst.name + at + " = (" + a.name + at + iop[R.below(6)] + c + ");");
     return true;
@@ -922,7 +932,7 @@ static bool genVecLoop(int ind) {
       return false;
     emit(ind, head + " {");
     emit(ind + 1, "if (" + a.name + at + (R.chance(50) ? " > " : " <= ") + c + ")");
-    emit(ind + 2, dst.name + at + " = " + (fl ? "(-" + b.name + at + ")" : "(" + b.name + at + iop[R.below(6)] + litInt(t) + ")") + ";");
+    emit(ind + 2, dst.name + at + " = " + (fl ? "(-" + b.name + at + ")" : cat({"(", b.name, at, iop[R.below(6)], litInt(t), ")"})) + ";");
     emit(ind, "}");
     return true;
   case 5: {
@@ -1058,12 +1068,16 @@ static void genAssign(int ind) {
   }
   static const char* const ops[] = {" = ", " = ", " = ", " += ", " -= ", " *= ", " ^= ", " |= ", " &= "};
   unsigned r = R.below(12);
-  if (r < 9)
+  if (r < 9) {
     emit(ind, p + ops[r] + genInt(t, O.depth, true) + ";");
-  else if (r == 9)
-    emit(ind, p + (R.chance(50) ? " <<= " : " >>= ") + "(" + genInt(randInt(), O.depth - 1, false) + " & " + dec(bitsOf(t) - 1) + ");");
+    return;
+  }
+  bool left = R.chance(50);
+  Str v = genInt(randInt(), O.depth - 1, false);
+  if (r == 9)
+    emit(ind, p + (left ? " <<= " : " >>= ") + "(" + v + " & " + dec(bitsOf(t) - 1) + ");");
   else
-    emit(ind, p + (R.chance(50) ? " <<<= " : " >>>= ") + genInt(randInt(), O.depth - 1, false) + ";");
+    emit(ind, p + (left ? " <<<= " : " >>>= ") + v + ";");
 }
 
 static void genLoop(int ind, int d) {
@@ -1154,7 +1168,7 @@ static void genIdiom(int ind) {
     int off = (int)R.below(4), k = (int)R.below((unsigned)n);
     emit(ind + 1, "[" + dec(n) + "]" + T + " " + s + ", " + dst + ";");
     emit(ind + 1, "for (isize " + i + " = 0; " + i + " < " + dec(n) + "; " + i + " += 1)");
-    emit(ind + 2, s + "[" + i + "] = ((" + i + " as " + T + ") * " + litInt(t) + ") ^ " + genInt(t, 2, false) + ";");
+    emit(ind + 2, cat({s, "[", i, "] = ((", i, " as ", T, ") * ", litInt(t), ") ^ ", genInt(t, 2, false), ";"}));
     emit(ind + 1, "for (isize " + i + " = " + dec(off) + "; " + i + " < " + dec(n) + "; " + i + " += 1)");
     emit(ind + 2, dst + "[" + i + " - " + dec(off) + "] = " + s + "[" + i + "];");
     emit(ind + 1, "for (isize " + i + " = 0; " + i + " < " + dec(k) + "; " + i + " += 1)");
@@ -1172,11 +1186,11 @@ static void genIdiom(int ind) {
     emit(ind + 2, "switch " + st + " {");
     for (int c = 0; c < ns; c++) {
       emit(ind + 2, "case " + dec(c) + ": {");
-      emit(ind + 3, "h = ((h * " + dec(3 + 2 * R.below(8)) + ") + " + dec(R.below(100)) + ");");
+      emit(ind + 3, cat({"h = ((h * ", dec(3 + 2 * R.below(8)), ") + ", dec(R.below(100)), ");"}));
       if (R.chance(50))
         emit(ind + 3, st + " = " + dec(R.below((unsigned)ns)) + ";");
       else
-        emit(ind + 3, st + " = if ((h & " + dec(1 << R.below(4)) + ") != 0) " + dec(R.below((unsigned)ns)) + " else " + dec(R.below((unsigned)ns)) + ";");
+        emit(ind + 3, cat({st, " = if ((h & ", dec(1 << R.below(4)), ") != 0) ", dec(R.below((unsigned)ns)), " else ", dec(R.below((unsigned)ns)), ";"}));
       emit(ind + 2, "}");
     }
     emit(ind + 2, "default:");
@@ -1191,7 +1205,7 @@ static void genIdiom(int ind) {
     Str c = newName("c"), p = newName("a"), b = newName("b"), poly = R.chance(50) ? "0xedb88320" : "0x82f63b78";
     emit(ind + 1, "[" + dec(n) + "]u8 " + p + ";");
     emit(ind + 1, "for (isize " + i + " = 0; " + i + " < " + dec(n) + "; " + i + " += 1)");
-    emit(ind + 2, p + "[" + i + "] = ((" + i + " as u8) * " + litInt(U8) + ") ^ " + genInt(U8, 2, false) + ";");
+    emit(ind + 2, cat({p, "[", i, "] = ((", i, " as u8) * ", litInt(U8), ") ^ ", genInt(U8, 2, false), ";"}));
     emit(ind + 1, "u32 " + c + " = " + genInt(U32, 2, false) + ";");
     emit(ind + 1, "for (isize " + i + " = 0; " + i + " < " + dec(n) + "; " + i + " += 1) {");
     emit(ind + 2, c + " ^= " + p + "[" + i + "] as u32;");
@@ -1240,7 +1254,7 @@ static void genIdiom(int ind) {
     emit(ind + 1, "[" + dec(n) + "]" + T + " " + s + ", " + u + ";");
     emit(ind + 1, "[" + dec(2 * n) + "]" + T + " " + z + ";");
     emit(ind + 1, "for (isize " + i + " = 0; " + i + " < " + dec(n) + "; " + i + " += 1)");
-    emit(ind + 2, s + "[" + i + "] = ((" + i + " as " + T + ") * " + litInt(t) + ") ^ " + genInt(t, 2, false) + ";");
+    emit(ind + 2, cat({s, "[", i, "] = ((", i, " as ", T, ") * ", litInt(t), ") ^ ", genInt(t, 2, false), ";"}));
     if (R.chance(50)) {
       emit(ind + 1, "for (isize " + i + " = 0; " + i + " < " + dec(n) + "; " + i + " += 1)");
       emit(ind + 2, u + "[" + i + "] = " + s + "[" + dec(n - 1) + " - " + i + "];");
@@ -1319,7 +1333,7 @@ static void genIdiom(int ind) {
     int m = 64 << R.below(3), st = 2 << R.below(3);
     emit(ind + 1, "[" + dec(m) + "]u64 " + a + ";");
     emit(ind + 1, "for (isize " + i + " = 0; " + i + " < " + dec(m) + "; " + i + " += 1)");
-    emit(ind + 2, a + "[" + i + "] = ((" + i + " as u64) * " + litInt(U64) + ") ^ " + genInt(U64, 2, false) + ";");
+    emit(ind + 2, cat({a, "[", i, "] = ((", i, " as u64) * ", litInt(U64), ") ^ ", genInt(U64, 2, false), ";"}));
     emit(ind + 1, "u64 " + s + " = 0;");
     emit(ind + 1, "for (isize " + i + " = 0; " + i + " < " + dec(m) + "; " + i + " += " + dec(st) + ")");
     emit(ind + 2, s + " += " + a + "[" + i + "] * " + dec(3 + 2 * R.below(8)) + ";");
@@ -1422,7 +1436,7 @@ static void genStmt(int ind, int d) {
     Str o = newName("o");
     size_t mark = L.size();
     emit(ind, "{");
-    emit(ind + 1, "C" + dec(R.below(NCLASS)) + " " + o + "(" + genInt(U64, O.depth, true) + ");");
+    emit(ind + 1, cat({"C", dec(R.below(NCLASS)), " ", o, "(", genInt(U64, O.depth, true), ");"}));
     declVar(o, ClassV, I64, 0, -1, true);
     for (int n = 1 + (int)R.below(3); n > 0; n--)
       if (R.chance(30))
@@ -1437,18 +1451,18 @@ static void genStmt(int ind, int d) {
     emit(ind, "{");
     Str list;
     for (int k = 0; k < 3; k++) {
-      emit(ind + 1, "V" + dec(R.below(NVIRT)) + " " + a + dec(k) + "(" + genInt(U64, O.depth, true) + ");");
+      emit(ind + 1, cat({"V", dec(R.below(NVIRT)), " ", a, dec(k), "(", genInt(U64, O.depth, true), ");"}));
       list += (k ? ", &" : "&") + a + dec(R.below(k + 1));
     }
     emit(ind + 1, "[3]*V0 " + all + " = [" + list + "];");
     emit(ind + 1, "for (isize " + i + " = 0; " + i + " < 3; " + i + " += 1)");
     emit(ind + 2, "h = ((h * 31) ^ " + all + "[" + i + "].vf(h));");
-    emit(ind + 1, "h ^= vcall(&" + a + dec(R.below(3)) + ", " + genInt(U64, O.depth, true) + ");");
+    emit(ind + 1, cat({"h ^= vcall(&", a, dec(R.below(3)), ", ", genInt(U64, O.depth, true), ");"}));
     emit(ind, "}");
     cost += mult * 8;
   } else if (r < 96 && nest) {
     emit(ind, "{");
-    emit(ind + 1, "defer h = ((h <<< " + dec(1 + R.below(63)) + ") ^ " + hashOf(2) + ");");
+    emit(ind + 1, cat({"defer h = ((h <<< ", dec(1 + R.below(63)), ") ^ ", hashOf(2), ");"}));
     genBlock(ind + 1, 1 + (int)R.below(3), d - 1);
     emit(ind, "}");
   } else if (r < 98 && !loops.empty()) {
@@ -1460,7 +1474,7 @@ static void genStmt(int ind, int d) {
       return;
     }
     emit(ind, "if " + genBool(O.depth) + " {");
-    emit(ind + 1, Str(R.chance(50) ? "break" : "continue") + (inner && R.chance(50) ? Str() : " " + l.label) + ";");
+    emit(ind + 1, cat({R.chance(50) ? "break" : "continue", inner && R.chance(50) ? Str() : " " + l.label, ";"}));
     emit(ind, "}");
   } else if (r < 99) {
     emit(ind, "if " + genBool(O.depth) + " {");
@@ -1981,8 +1995,10 @@ static int xGen(Ty t, int d) {
     break;
   case X_LIT:
     n.k = R.next() & maskOf(t);
-    if (R.chance(50))
-      n.k = ((uint64_t)R.below(17) - (R.chance(30) ? 8 : 0)) & maskOf(t);
+    if (R.chance(50)) {
+      n.k = R.below(17);
+      n.k = (n.k - (R.chance(30) ? 8 : 0)) & maskOf(t);
+    }
     break;
   case X_CONV:
   case X_POP:
