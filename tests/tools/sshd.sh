@@ -67,4 +67,37 @@ wait "$SRV_PID"
 echo "-- exit $rc"
 cat "$d/out"
 
+echo "== shell without a terminal"
+start_sshd 22447 -u testuser -w secret || exit 1
+printf 'echo shell-ok\nexit 17\n' | SSHPASS=secret "$d/ssh" -T -p 22447 -l testuser 127.0.0.1 > "$d/out" 2> "$d/err"
+rc=$?
+wait "$SRV_PID"
+echo "-- exit $rc"
+cat "$d/out"
+
+echo "== interactive shell"
+start_sshd 22448 -u testuser -w secret || exit 1
+printf '%s\n' 'test -t 0 && test -t 1 && test -t 2 && echo "term=$TERM"' 'exit 23' |
+	TERM=vt100 SSHPASS=secret "$d/ssh" -t -p 22448 -l testuser 127.0.0.1 > "$d/out" 2> "$d/err"
+rc=$?
+wait "$SRV_PID"
+echo "-- exit $rc"
+grep -q 'term=vt100' "$d/out" && echo tty-ok
+
+# OpenSSH independently verifies the server's exchange signature.
+if ssh -V 2>&1 | grep -q OpenSSH; then
+	start_sshd 22446 -u testuser || exit 1
+	if ! ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=5 \
+	    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$d/known_hosts" \
+	    -p 22446 testuser@127.0.0.1 'echo openssh-ok' > "$d/out" 2> "$d/err" ||
+	    [ "$(cat "$d/out")" != openssh-ok ]; then
+		echo "OpenSSH command failed"
+		cat "$d/err" "$d/srv.log"
+		kill "$SRV_PID" 2>/dev/null
+		wait "$SRV_PID"
+		exit 1
+	fi
+	wait "$SRV_PID"
+fi
+
 rm -rf "$d"

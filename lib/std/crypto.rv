@@ -1,5 +1,5 @@
 // rivr - std.crypto: SHA-256 (std.crypto.sha), AES-128-GCM (std.crypto.aes),
-// random bytes, and NIST P-256 ECDH (FIPS 186-4)
+// random bytes, and NIST P-256 ECDH and ECDSA
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -573,6 +573,41 @@ fn fn_inv(*Fe r, *Fe a) {
     }
     fe_one(&one);
     fn_mon_mul(r, &res, &one);
+}
+
+// FIPS 186-5 section 6.4.1: sign a SHA-256 digest with a fresh random scalar.
+pub fn bool p256_ecdsa_sign_sha256(*u8 priv, *u8 digest, *u8 r_be, *u8 s_be) {
+    Fe d, z;
+    fe_from_be(&d, priv);
+    if (fe_is_zero(&d) || limbs_ge(&d.v[0], &P256_N[0]))
+        return false;
+    fe_from_be(&z, digest);
+    if (limbs_ge(&z.v[0], &P256_N[0]))
+        sub_n_once(&z);
+
+    [P256_SIZE]u8 nonce;
+    [P256_PUB_SIZE]u8 point;
+    while true {
+        if (!p256_keygen(&nonce[0], &point[0]))
+            return false;
+        Fe r, k, inv, t, s;
+        fe_from_be(&r, &point[1]);
+        if (limbs_ge(&r.v[0], &P256_N[0]))
+            sub_n_once(&r);
+        if (fe_is_zero(&r))
+            continue;
+        fe_from_be(&k, &nonce[0]);
+        fn_inv(&inv, &k);
+        fn_mul(&t, &r, &d);
+        fn_add(&t, &t, &z);
+        fn_mul(&s, &inv, &t);
+        if (fe_is_zero(&s))
+            continue;
+        fe_to_be(&r, r_be);
+        fe_to_be(&s, s_be);
+        return true;
+    }
+    false
 }
 
 // verify ECDSA P-256 signature (32-byte BE r, s) over hash using 65-byte uncompressed pubkey

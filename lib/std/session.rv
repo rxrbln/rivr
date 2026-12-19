@@ -1,0 +1,77 @@
+// rivr - shell sessions over pipes or a pseudo-terminal
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.io;
+import std.proc;
+import std.string;
+import std.termios;
+import std.signal;
+import std.vector;
+
+pub fn bool session_listener(i64 fd) return fcntl(fd, F_SETFD, FD_CLOEXEC) >= 0;
+pub fn bool session_open(*i64 master, *String path) return pty_open(master, path);
+pub fn i64 session_slave(*u8 path) return open(path, O_RDWR | O_NOCTTY);
+pub fn bool session_size(i64 fd, isize rows, isize cols) return set_winsize(fd, rows, cols);
+pub fn i64 session_getattr(i64 fd, *Termios t) return tcgetattr(fd, t);
+pub fn i64 session_setattr(i64 fd, *Termios t) return tcsetattr(fd, t);
+
+pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) return read(fd, buf,
+    cap as i64);
+
+fn exec_shell(i64 sock, *u8 cmd, **u8 envp, *u8 term) {
+    signal_default(SIGPIPE);
+    signal_default(SIGINT);
+    signal_default(SIGQUIT);
+    signal_default(SIGHUP);
+    close(sock);
+    Vec<*u8> env;
+    for (isize i = 0; envp[i] != null; i += 1) {
+        Str entry(envp[i]);
+        if (entry.starts_with(Str("SSHPASS=")) || (term != null && entry.starts_with(Str("TERM="))))
+            continue;
+        env.push(envp[i]);
+    }
+    if (term != null)
+        env.push(term);
+    env.push(null);
+    [4]*u8 av = ["/bin/sh", "-c", cmd, null];
+    if (cmd == null)
+        av[1] = null;
+    execve(av[0], &av[0], env.data());
+    exit(127);
+}
+
+pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *u8 path, *u8 term,
+        *i64 done) {
+    i64 pid = fork();
+    if pid == 0 {
+        close(master);
+        if (setsid() < 0 || !tcsetctty(slave) || dup2(slave, stdin) < 0 ||
+                dup2(slave, stdout) < 0 || dup2(slave, stderr) < 0)
+            exit(127);
+        close(slave);
+        exec_shell(sock, cmd, envp, term);
+    }
+    pid
+}
+
+pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32 err_p) {
+    i64 pid = fork();
+    if pid == 0 {
+        dup2(in_p[0] as i64, stdin);
+        dup2(out_p[1] as i64, stdout);
+        dup2(err_p[1] as i64, stderr);
+        close(in_p[0] as i64);
+        close(in_p[1] as i64);
+        close(out_p[0] as i64);
+        close(out_p[1] as i64);
+        close(err_p[0] as i64);
+        close(err_p[1] as i64);
+        exec_shell(sock, cmd, envp, null);
+    }
+
+    pid
+}
