@@ -163,7 +163,7 @@ struct VecBase {
   static u32 lg(u32 sz) { return sz == 1 ? 0 : sz == 2 ? 1
                                            : sz == 4   ? 2
                                                        : 3; }
-  [[gnu::noinline]] static void edge(Block* a, Block* b) {
+  RIVR_NOINLINE static void edge(Block* a, Block* b) {
     a->succs.push(b);
     b->preds.push(a);
   }
@@ -175,7 +175,7 @@ struct VecBase {
   virtual bool fitsVal(Inst* x, u32 bits, bool sign) { return fitsBits(x, bits, sign); }
 
   // whether word x is known to fit in b bits (signed or unsigned)
-  [[gnu::noinline]] static bool fitsBits(Inst* x, u32 b, bool sign, u32 depth = 4) {
+  RIVR_NOINLINE static bool fitsBits(Inst* x, u32 b, bool sign, u32 depth = 4) {
     if (b >= 64)
       return true;
     if (x->op == Op::Const)
@@ -197,7 +197,7 @@ struct VecBase {
   }
   // a compare's operands as the lanes hold them: a 32-bit compare (imm 32)
   // of values that fit in 32 bits is the word compare
-  [[gnu::noinline]] bool cmpFits(Inst* x) {
+  RIVR_NOINLINE bool cmpFits(Inst* x) {
     if (x->args[0]->ty != IT_W || x->args[1]->ty != IT_W)
       return false;
     bool uns = x->op == Op::LtU || x->op == Op::LeU, eq = x->op == Op::Eq || x->op == Op::Ne;
@@ -4944,10 +4944,9 @@ struct Vectorizer : VecBase {
           }
         }
       }
-      // RVV (!U.exact) with S <= 2 uses LMUL >= 1 (e8) / LMUL = 4 (e16),
-      // guaranteeing VLMAX >= 16 even on VLEN = 128: a single straight-line
-      // vector step handles remSc <= 16 with no loop or dead whole-vector check.
-      if (knownSc && remSc > 0 && remSc <= 16 && !U.exact && S <= 2 && !tail && !inds.n && !streams.n && !dep &&
+      // RVV (!U.exact): LMUL is at least 1 (the function's register need picks it), so one
+      // straight-line step covers remSc lanes that fit a register of the unit's minimum size
+      if (knownSc && remSc > 0 && remSc * S <= U.minBytes && !U.exact && S <= 2 && !tail && !inds.n && !streams.n && !dep &&
           !scalarRed && !flushAt) {
         curCopies = 0;
         for (Red& r : reds)
@@ -7870,13 +7869,15 @@ struct SLP {
       }
       roots.push(build(g.next, 4, 24, sc, vc));
     }
-    if (vc >= sc)
-      return false;
+    bool keep = vc < sc;
     for (const Node& n : nodes)
       if (n.k == N_PACK)
         for (u32 k = 0; k < n.w; k++)
-          if (n.v[k]->bb == b)
-            return false;
+          keep &= n.v[k]->bb != b;
+    if (!keep) {
+      bundleMap.clear();  // their vectors are the scalar phis: no bundles for runConfig
+      return false;
+    }
 
     // Emit initial vector loads (or forward from preceding matching VStore) in pre.
     Vec<Inst*> vinits;
@@ -7902,7 +7903,8 @@ struct SLP {
           continue;
         if (isMemBarrier(m->op) || m->op == Op::SlotEnd || m->vol)
           break;
-        if (m->op == Op::VStore && m->size == 4 && m->args[1]->ty == IT_V32 && isC(m->args.back()) &&
+        if (m->op == Op::VStore && !m->imm && (m->aux == 0 || m->aux == 2) && m->args.n == 3 &&
+            m->size == 4 && m->args[1]->ty == IT_V32 && isC(m->args.back()) &&
             m->args.back()->imm == 4 && adjacentAt(a0, decomposeScaledAddr(m->args[0]), 0)) {
           fwd = m->args[1];
           break;
@@ -7998,7 +8000,8 @@ struct SLP {
           continue;
         if (isMemBarrier(m->op) || m->op == Op::SlotEnd || m->vol)
           break;
-        if (m->op == Op::VLoad && m->size == 4 && m->ty == IT_V32 && isC(m->args.back()) &&
+        if (m->op == Op::VLoad && !m->imm && (m->aux == 0 || m->aux == 2) && m->args.n == 2 &&
+            m->size == 4 && m->ty == IT_V32 && isC(m->args.back()) &&
             m->args.back()->imm == 4 && adjacentAt(a0, decomposeScaledAddr(m->args[0]), 0)) {
           replaceAllUses(m, vnexts[gi]);
           killInst(m);

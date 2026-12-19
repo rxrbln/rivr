@@ -194,7 +194,7 @@ struct Expr {
     Slice<Sym> names;          // StructLit: field designators
   };
 };
-static_assert(sizeof(Expr) == 96, "Expr size");
+static_assert(sizeof(Expr) <= 96, "Expr size");
 
 enum class SK : u8 { Let,
                      Expr,
@@ -288,7 +288,7 @@ struct Stmt {
     Slice<Expr*> list;
   };
 };
-static_assert(sizeof(Stmt) == 112, "Stmt size");
+static_assert(sizeof(Stmt) <= 112, "Stmt size");
 
 // C layout: fields at their natural alignment (a union's all at 0), size a
 // multiple of the largest

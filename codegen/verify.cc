@@ -23,11 +23,25 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
     if (!isPow2(s.align) && !(s.scalable && !s.align))
       fail("invalid slot alignment");
 
+  RegSet physChecked, physValid;
   auto reg = [&](u32 r) {
-    if (isVreg(r) && allocated)
-      fail("virtual register after allocation");
-    if (r >= f.nvregs)
-      fail("unknown virtual register");
+    if (isVreg(r)) {
+      if (allocated)
+        fail("virtual register after allocation");
+      if (r >= f.nvregs)
+        fail("unknown virtual register");
+      return;
+    }
+    if (!physChecked.has(r)) {
+      physChecked.set(r);
+      char buf[REG_NAME_SIZE], vbuf[REG_NAME_SIZE];
+      const char* s = T.regName(r, buf);
+      snprintf(vbuf, sizeof vbuf, "v%u", r - VREG0);
+      if (s && s[0] && std::string_view(s) != vbuf && T.ri.cls[r] < RC_COUNT)
+        physValid.set(r);
+    }
+    if (!physValid.has(r))
+      fail("invalid physical register");
   };
   Vec<u32> uses, defs, edge;
   edge.assign(f.blocks.n, ~0u);
@@ -39,8 +53,11 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
     for (u32 s : B.succs) {
       if (s >= f.blocks.n)
         fail("invalid successor");
+      if (edge[s] == b)
+        fail("duplicate successor");
       edge[s] = b;
     }
+    bool ended = false;
     for (; i < B.insts.n; i++) {
       const MInst& m = B.insts[i];
       u32 n = m.nd + m.nu;
@@ -61,6 +78,8 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
         }
         continue;
       }
+      if (ended)
+        fail("instruction after unconditional terminator");
       if (m.op == OP_TABLE) {
         if (n || m.aux != b || m.sym >= f.blocks.n)
           fail("invalid jump table entry");
@@ -86,9 +105,14 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
           fail("invalid block reference");
         // Label addresses and indirect jumps through a table need no direct edge.
         const Vec<MInst>& dest = f.blocks[m.sym].insts;
-        if ((!m.nd || T.branchDef(m)) && edge[m.sym] != b && !(dest.n && dest[0].op == OP_TABLE))
+        bool isTable = dest.n && dest[0].op == OP_TABLE;
+        if ((!m.nd || T.branchDef(m)) && edge[m.sym] != b && !isTable)
           fail("branch destination is not a successor");
+        if (!m.nd && !m.nu && !m.pred && B.succs.n == 1 && !isTable)
+          ended = true;
       }
+      if (m.op == T.ri.tailCall && !m.pred)
+        ended = true;
 
       for (u32 k = 0; k < n; k++)
         reg(m.r[k]);

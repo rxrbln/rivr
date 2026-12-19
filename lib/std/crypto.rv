@@ -118,7 +118,12 @@ fn u64 add_p_once(*Fe r) {
     carry
 }
 
-// r = (a + b) mod p, allowing any 256-bit b
+fn fe_cmov(*Fe dst, *Fe src, u32 mask) {
+    for (isize i = 0; i < 8; i += 1)
+        dst.v[i] ^= (dst.v[i] ^ src.v[i]) & mask;
+}
+
+// r = (a + b) mod p, allowing any 256-bit b (constant-time)
 fn fe_add(*Fe r, *Fe a, *Fe b) {
     u64 c = 0;
     for (isize i = 0; i < 8; i += 1) {
@@ -126,11 +131,18 @@ fn fe_add(*Fe r, *Fe a, *Fe b) {
         r.v[i] = c as u32;
         c >>= 32;
     }
-    while (c != 0 || limbs_ge(&r.v[0], &P256_P[0]))
-        c -= sub_p_once(r);
+    // a, b < 2^256 => a + b < 2*2^256 < 3*p, so two conditional subtractions suffice
+    for (isize k = 0; k < 2; k += 1) {
+        Fe tmp = *r;
+        u64 borrow = sub_p_once(&tmp);
+        u64 under = borrow & (c ^ 1);
+        u32 mask = under as u32 - 1;
+        fe_cmov(r, &tmp, mask);
+        c -= borrow & (mask as u64 & 1);
+    }
 }
 
-// r = (a - b) mod p, allowing any 256-bit b
+// r = (a - b) mod p, allowing any 256-bit b (constant-time)
 fn fe_sub(*Fe r, *Fe a, *Fe b) {
     u64 borrow = 0;
     for (isize i = 0; i < 8; i += 1) {
@@ -138,13 +150,19 @@ fn fe_sub(*Fe r, *Fe a, *Fe b) {
         r.v[i] = (av - bv) as u32;
         borrow = if (av < bv) 1 else 0;
     }
-    while (borrow != 0)
-        borrow -= add_p_once(r);
+    for (isize k = 0; k < 2; k += 1) {
+        Fe tmp = *r;
+        u64 carry = add_p_once(&tmp);
+        u32 mask = 0 - borrow as u32;
+        fe_cmov(r, &tmp, mask);
+        borrow -= carry & (mask as u64 & 1);
+    }
 }
 
 fn fe_reduce_once(*Fe r) {
-    if (limbs_ge(&r.v[0], &P256_P[0]))
-        sub_p_once(r);
+    Fe tmp = *r;
+    u64 borrow = sub_p_once(&tmp);
+    fe_cmov(r, &tmp, borrow as u32 - 1);
 }
 
 // r = (a * b) mod p using NIST P-256 Solinas reduction (FIPS 186-4 D.1.2.3)
@@ -388,15 +406,27 @@ fn p256_add(*P256Point out, *P256Point p, *P256Point q) {
     out.inf = false;
 }
 
+fn p256_point_cmov(*P256Point dst, *P256Point src, u32 mask) {
+    fe_cmov(&dst.x, &src.x, mask);
+    fe_cmov(&dst.y, &src.y, mask);
+    fe_cmov(&dst.z, &src.z, mask);
+    u32 di = if (dst.inf) 1 else 0, si = if (src.inf) 1 else 0;
+    dst.inf = (di ^ ((di ^ si) & mask)) != 0;
+}
+
 fn p256_scalarmul(*P256Point out, *u8 scalar, *P256Point base) {
-    P256Point acc;
+    P256Point acc, sum;
+    fe_zero(&acc.x);
+    fe_zero(&acc.y);
+    fe_zero(&acc.z);
     acc.inf = true;
     for (isize i = 0; i < P256_SIZE; i += 1) {
         u8 byte = scalar[i];
         for (isize bit = 7; bit >= 0; bit -= 1) {
             p256_double(&acc, &acc);
-            if (((byte >> bit as u8) & 1) != 0)
-                p256_add(&acc, &acc, base);
+            p256_add(&sum, &acc, base);
+            u32 mask = 0 - (((byte >> bit as u8) & 1) as u32);
+            p256_point_cmov(&acc, &sum, mask);
         }
     }
     *out = acc;

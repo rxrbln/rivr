@@ -10,6 +10,7 @@
 // Understanding Bugs in C Compilers", PLDI 2011).
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -844,17 +845,25 @@ static bool genVecLoop(int ind) {
   Ty t = O.floats && R.chance(20) ? randFloat() : randInt();
   const char* T = tyName[t];
   bool fl = isFloat(t);
+  // trip counts at the lane and unroll boundaries: a power of two, one off
+  // it, or a few; a start past 0 leaves partial vectors
   int n = 8 << R.below(4);
-  while (n >= 8 && mult * n > room())
+  unsigned tc = R.below(4);
+  if (tc == 1)
+    n += R.chance(50) ? 1 : -1;
+  else if (tc == 2)
+    n = 1 + (int)R.below(7);
+  while (n > 1 && mult * n > room())
     n /= 2;
-  if (n < 8)
+  if (mult * n > room())
     return false;
+  int from = R.chance(20) ? (int)R.below((unsigned)std::min(n, 4)) : 0;
   ArrRef dst, a, b;
   Str i = newName("i"), N = dec(n), at = "[" + i + "]";
-  Str head = "for (isize " + i + " = 0; " + i + " < " + N + "; " + i + " += 1)";
+  Str head = "for (isize " + i + " = " + dec(from) + "; " + i + " < " + N + "; " + i + " += 1)";
   Str c = fl ? (t == F64 ? litFloat(FSTORE - 1) : typed(litFloat(FSTORE - 1), t)) : litInt(t);
   cost += mult * n;
-  switch (R.below(8)) {
+  switch (R.below(10)) {
   case 0:
     if (!pickArr(t, n, true, &dst) || !pickArr(t, n, false, &a) || !pickArr(t, n, false, &b))
       return false;
@@ -926,7 +935,7 @@ static bool genVecLoop(int ind) {
   }
   case 6: {
     // one array at two offsets: a dependence the vectorizer must respect
-    int k = 1 + (int)R.below(n / 2);
+    int k = 1 + (int)R.below((unsigned)std::max(n / 2, 1));
     if (!pickArr(t, n + k, true, &dst))
       return false;
     Str lo = dst.name + at, hi = dst.name + "[" + i + " + " + dec(k) + "]";
@@ -934,6 +943,53 @@ static bool genVecLoop(int ind) {
       std::swap(lo, hi);
     emit(ind, head);
     emit(ind + 1, lo + " = " + (fl ? "(-" + hi + ")" : "(" + hi + iop[R.below(6)] + c + ")") + ";");
+    return true;
+  }
+  case 7: {
+    // several sums over several arrays in one loop: many live vectors, so
+    // a unit's register groups shrink (RISC-V LMUL) or vectors spill
+    if (fl)
+      return false;
+    int k = 2 + (int)R.below(4);
+    std::vector<ArrRef> src((size_t)k);
+    for (ArrRef& s : src)
+      if (!pickArr(t, n, false, &s))
+        return false;
+    Str s0 = newName("s");
+    emit(ind, "{");
+    for (int j = 0; j < k; j++)
+      emit(ind + 1, Str(T) + " " + s0 + "_" + dec(j) + " = " + c + ";");
+    emit(ind + 1, head + " {");
+    for (int j = 0; j < k; j++) {
+      Str x = src[(size_t)j].name + at;
+      if (R.chance(50))
+        x = "(" + x + iop[R.below(6)] + src[(size_t)((j + 1) % k)].name + at + ")";
+      emit(ind + 2, s0 + "_" + dec(j) + " = (" + s0 + "_" + dec(j) + iop[R.below(2)] + x + ");");
+    }
+    emit(ind + 1, "}");
+    for (int j = 0; j < k; j++)
+      hmix(ind + 1, asU64(s0 + "_" + dec(j), t));
+    emit(ind, "}");
+    return true;
+  }
+  case 8: {
+    // one expression of many arrays (floats by min and max: they stay below 2^FSTORE)
+    int k = 3 + (int)R.below(6);
+    Str e;
+    if (!pickArr(t, n, true, &dst))
+      return false;
+    for (int j = 0; j < k; j++) {
+      if (!pickArr(t, n, false, &a))
+        return false;
+      if (!j)
+        e = a.name + at;
+      else if (fl)
+        e = (R.chance(50) ? "min(" : "max(") + e + ", " + a.name + at + ")";
+      else
+        e = "(" + e + iop[R.below(6)] + a.name + at + ")";
+    }
+    emit(ind, head);
+    emit(ind + 1, dst.name + at + " = " + e + ";");
     return true;
   }
   default: {

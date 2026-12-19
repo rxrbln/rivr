@@ -336,11 +336,20 @@ RIVR_NOINLINE void piece(W& w, Ctx& c, const VarRange& r, u32 p, u32 size) {
     w.sleb(r.val[p]);
     w.u8_(DW_OP_stack_value);
     break;
-  case DK_GLOBAL:
-    w.u8_(DW_OP_addr);
-    w.global((u32)r.val[p]);
+  case DK_GLOBAL: {
+    u32 g = (u32)r.val[p];
+    if (g < c.o.dataTls.n && c.o.dataTls[g]) {
+      w.u8_(w.asz == 8 ? DW_OP_const8u : w.asz == 4 ? DW_OP_const4u
+                                                    : DW_OP_const2u);
+      w.addr(dataAddr(c.o, c.L, g) - c.L.tdataVA);
+      w.u8_(DW_OP_form_tls_address);
+    } else {
+      w.u8_(DW_OP_addr);
+      w.global(g);
+    }
     w.u8_(DW_OP_stack_value);
     break;
+  }
   case DK_FUNC:
     w.u8_(DW_OP_addr);
     w.text(c.o.funcs[(u32)r.val[p]].off);
@@ -390,8 +399,11 @@ struct FuncInfo {
       if (r.kind[p] == DK_NONE)
         continue;
       any = true;
-      if (r.kind[p] == DK_GLOBAL && c.o.dataSec[(u32)r.val[p]] == Global::NONE)
-        return true;
+      if (r.kind[p] == DK_GLOBAL) {
+        u32 g = (u32)r.val[p];
+        if (c.o.dataSec[g] == Global::NONE || (c.T.object && g < c.o.dataTls.n && c.o.dataTls[g]))
+          return true;
+      }
     }
     return !any;
   }

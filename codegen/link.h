@@ -60,6 +60,8 @@ inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
                                               : skind == RS_TEXT    ? L.textVA + sym
                                                                     : dataAddr(o, L, sym);
 }
+// rejects undefined external RS_FUNC/RS_FDESC/RS_DATA relocations in final images
+void checkDefined(const Obj& o, const ObjTarget& T);
 // resolves all relocations of o for the layout
 void link(Obj& o, ObjTarget& T, const Layout& L);
 // eager-bound PLT stub size (0 if unsupported) and emitter: jumps indirect through gotSlotVA

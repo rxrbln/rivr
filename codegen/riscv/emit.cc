@@ -767,6 +767,7 @@ bool RISCV::enableExt(ExtQuery q) {
     }
     ext |= EXT_V;
     vec.bytes = vec.align = 0;
+    vec.minBytes = ext & EXT_ZVE32F ? 4 : 16;  // Zvl32b of Zve32*, V's Zvl128b (RVV 1.0 18.2, 18.3)
     vec.partial = true;
     vec.splatLocal = true;
     // the C906: vfmacc takes as long as vfmul and vfadd.vf
@@ -866,6 +867,13 @@ RISCV::RISCV(bool krnl) {
   setRange(ri.callerSaved, 28, 31);
   setRange(ri.calleeSaved, 8, 9);
   setRange(ri.calleeSaved, 18, 27);
+  if (!krnl) {
+    // T0-T1 are ri.scratch and T2 is the emitter's scratch register
+    setRange(ri.localRegs, T3, T6);
+    ri.directCall = P_CALL;
+    ri.tailCall = P_TAIL;
+    ri.entry = P_ENTRY;
+  }
   // f0..f31: temporaries, then arguments, then callee saved fs0..fs11
   static constexpr u8 forder[] = {0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 17, 16, 15, 14, 13, 12, 11, 10,
                                   8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
@@ -1391,6 +1399,8 @@ void RISCV::finalize(MFunc& f) {
       pushI(pro, CSRR_VLENB, T6, ZERO, (i64)0xC22 - 4096);
       pushI(pro, ADDI, T2, ZERO, units);
       pushR(pro, MUL, T6, T6, T2);
+      pushI(pro, ADDI, T6, T6, 15);
+      pushI(pro, ANDI, T6, T6, -16);
       pushR(pro, SUB, SP, SP, T6);
       if (u32 out = (f.outArgs + 15) & ~15u)
         pushI(pro, ADDI, SP, SP, -(i64)out);
@@ -2179,6 +2189,8 @@ struct RvEmitter : Emitter {
         b32(encI(0x13, 0, m.r[0], m.r[0], 0));
         break;
       case P_TLS:
+        if (pic)
+          fatal("TLS is only supported in non-PIC RISC-V Linux ELF");
         reloc(REL_TPREL, RS_DATA, m.sym);
         b32(encU(0x37, m.r[0], 0));               // lui d, %tprel_hi(sym)
         b32(encR(info[ADD], m.r[0], m.r[0], 4));  // add d, d, tp, %tprel_add(sym)

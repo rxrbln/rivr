@@ -1028,6 +1028,7 @@ void Emitter::run() {
     if (ll && inner[b] && span[b] > la)
       used = std::max(used, ll);
   o.usedAlign = std::max(o.usedAlign, used);
+  o.padByte = padByte();
   for (u32 b = 0; shrink && b < nb; b++) {
     if (!head[b])
       continue;
@@ -1564,6 +1565,8 @@ i64 placeSlots(MFunc& f, i64 off, u32 smallFirst) {
   u32 passes = smallFirst + 1;
   for (u32 pass = 0; pass < passes; pass++)
     for (MSlot& s : f.slots) {
+      if (!s.size || s.scalable)
+        continue;
       u32 p = !smallFirst ? 0 : s.size <= 8                    ? 0
                             : (smallFirst > 1 && s.size <= 16) ? 1
                                                                : smallFirst;
