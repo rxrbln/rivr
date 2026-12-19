@@ -12,6 +12,10 @@
 #define _SC_PAGESIZE 0
 constexpr long WIN_PAGE = 4096;  // of x86-64 and ARM64 Windows
 inline long sysconf(int) { return WIN_PAGE; }
+// Windows keeps only a read-only attribute, which open() sets from the mode
+inline int fchmod(int, int) { return 0; }
+#include <sys/stat.h>
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
 
 extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void*, char*, unsigned long);
 
