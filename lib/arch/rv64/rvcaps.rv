@@ -1,0 +1,21 @@
+// rivr - RISC-V Linux crypto extension discovery
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+u32 rv_caps;
+
+pub fn u64 rv_crypto_caps() {
+    u32 caps = atomic_add(&rv_caps, 0 as u32);
+    if caps == 0 {
+        // riscv_hwprobe, KEY_IMA_EXT_0, intersection of all online harts.
+        [2]u64 pair = [4, 0];
+        if (syscall(258, &pair[0], 1, 0, 0, 0) == 0 && pair[0] == 4)
+            caps = pair[1] as u32;
+        // Require full V (at least 128 bits) for the vector crypto paths.
+        if ((caps & 4) == 0)
+            caps &= 0x1ffff;
+        caps = (caps & 0xffffff) | 0x80000000;
+        atomic_xchg(&rv_caps, caps);
+    }
+    (caps & 0xffffff) as u64
+}

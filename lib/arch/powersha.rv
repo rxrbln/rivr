@@ -1,0 +1,70 @@
+// rivr - SHA compression rounds, powersha
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.aes;
+
+pub fn u32 sha_caps() return (power_hwcap2() & 0x02000000) as u32;
+
+pub inline fn bool sha1_hw(*u32 h, *u32 w, u32 caps) return false;
+
+pub inline fn bool sha256_hw(*u32 h, *u32 w, *u32 k, u32 caps) return false;
+
+pub inline fn bool sha512_hw(*u64 h, *u64 w, *u64 k, u32 caps) return false;
+
+// MTVSRD, VSHASIGMAW/D with identical lane selectors, MFVSRD.
+pub inline fn u32 sha256_sig0(u32 x, u32 caps) {
+    if (caps == 0)
+        return (x >>> 7) ^ (x >>> 18) ^ x >> 3;
+    asm(0x7c030167 as u32, 0x10000682 as u32, 0x7c030067 as u32 : "r3"(x) : "r3"(x) : "vr0");
+    x
+}
+
+pub inline fn u32 sha256_sig1(u32 y, u32 caps) {
+    if (caps == 0)
+        return (y >>> 17) ^ (y >>> 19) ^ y >> 10;
+    asm(0x7c030167 as u32, 0x10007e82 as u32, 0x7c030067 as u32 : "r3"(y) : "r3"(y) : "vr0");
+    y
+}
+
+pub inline fn u32 sha256_sum0(u32 a, u32 caps) {
+    if (caps == 0)
+        return (a >>> 2) ^ (a >>> 13) ^ (a >>> 22);
+    asm(0x7c030167 as u32, 0x10008682 as u32, 0x7c030067 as u32 : "r3"(a) : "r3"(a) : "vr0");
+    a
+}
+
+pub inline fn u32 sha256_sum1(u32 e, u32 caps) {
+    if (caps == 0)
+        return (e >>> 6) ^ (e >>> 11) ^ (e >>> 25);
+    asm(0x7c030167 as u32, 0x1000fe82 as u32, 0x7c030067 as u32 : "r3"(e) : "r3"(e) : "vr0");
+    e
+}
+
+pub inline fn u64 sha512_sig0(u64 x, u32 caps) {
+    if (caps == 0)
+        return (x >>> 1) ^ (x >>> 8) ^ x >> 7;
+    asm(0x7c030167 as u32, 0x100006c2 as u32, 0x7c030067 as u32 : "r3"(x) : "r3"(x) : "vr0");
+    x
+}
+
+pub inline fn u64 sha512_sig1(u64 y, u32 caps) {
+    if (caps == 0)
+        return (y >>> 19) ^ (y >>> 61) ^ y >> 6;
+    asm(0x7c030167 as u32, 0x10007ec2 as u32, 0x7c030067 as u32 : "r3"(y) : "r3"(y) : "vr0");
+    y
+}
+
+pub inline fn u64 sha512_sum0(u64 a, u32 caps) {
+    if (caps == 0)
+        return (a >>> 28) ^ (a >>> 34) ^ (a >>> 39);
+    asm(0x7c030167 as u32, 0x100086c2 as u32, 0x7c030067 as u32 : "r3"(a) : "r3"(a) : "vr0");
+    a
+}
+
+pub inline fn u64 sha512_sum1(u64 e, u32 caps) {
+    if (caps == 0)
+        return (e >>> 14) ^ (e >>> 18) ^ (e >>> 41);
+    asm(0x7c030167 as u32, 0x1000fec2 as u32, 0x7c030067 as u32 : "r3"(e) : "r3"(e) : "vr0");
+    e
+}

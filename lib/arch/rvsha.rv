@@ -1,0 +1,126 @@
+// rivr - SHA compression rounds, rvsha
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.rvcaps;
+
+const u64 ZKNH = 1 << 13;
+const u64 ZVKNHA = 1 << 22;
+const u64 ZVKNHB = 1 << 23;
+
+pub fn u32 sha_caps() {
+    const u64 caps = rv_crypto_caps();
+    u32 modes = if ((caps & ZKNH) != 0) 1 else 0;
+    if ((caps & (ZVKNHA | ZVKNHB)) != 0)
+        modes |= 4;
+    if ((caps & ZVKNHB) != 0)
+        modes |= 8;
+    modes
+}
+
+pub inline fn bool sha1_hw(*u32 h, *u32 w, u32 caps) return false;
+
+pub fn bool sha256_hw(*u32 h, *u32 w, *u32 k, u32 caps) {
+    if ((caps & 4) == 0)
+        return false;
+    [8]u32 s = [h[5], h[4], h[1], h[0], h[7], h[6], h[3], h[2]];
+    // The low and high halves of four W + K words each drive two SHA-2 rounds.
+    asm volatile(0xcd027057 as u32, 0x00058293 as u32, 0x00060313 as u32, 0x01000393 as u32,
+        0x01050e13 as u32, 0x02056407 as u32, 0x020e6507 as u32, 0x5e040857 as u32,
+        0x5e050957 as u32, 0x0202e607 as u32, 0x02036707 as u32, 0x02c70657 as u32,
+        0xbe862577 as u32, 0xbaa62477 as u32, 0x01028293 as u32, 0x01030313 as u32,
+        0xfff38393 as u32, 0xfe0390e3 as u32, 0x02880457 as u32, 0x02a90557 as u32,
+        0x02056427 as u32, 0x020e6527 as u32 : : "a0"(&s[0]), "a1"(w), "a2"(k) : "t0", "t1", "t2",
+        "t3", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19",
+        "cc", "memory");
+    h[0] = s[3];
+    h[1] = s[2];
+    h[2] = s[7];
+    h[3] = s[6];
+    h[4] = s[1];
+    h[5] = s[0];
+    h[6] = s[5];
+    h[7] = s[4];
+    true
+}
+
+pub fn bool sha512_hw(*u64 h, *u64 w, *u64 k, u32 caps) {
+    if ((caps & 8) == 0)
+        return false;
+    [8]u64 s = [h[5], h[4], h[1], h[0], h[7], h[6], h[3], h[2]];
+    // The low and high halves of four W + K words each drive two SHA-2 rounds.
+    asm volatile(0xcd927057 as u32, 0x00058293 as u32, 0x00060313 as u32, 0x01400393 as u32,
+        0x02050e13 as u32, 0x02057407 as u32, 0x020e7507 as u32, 0x5e040857 as u32,
+        0x5e050957 as u32, 0x0202f607 as u32, 0x02037707 as u32, 0x02c70657 as u32,
+        0xbe862577 as u32, 0xbaa62477 as u32, 0x02028293 as u32, 0x02030313 as u32,
+        0xfff38393 as u32, 0xfe0390e3 as u32, 0x02880457 as u32, 0x02a90557 as u32,
+        0x02057427 as u32, 0x020e7527 as u32 : : "a0"(&s[0]), "a1"(w), "a2"(k) : "t0", "t1", "t2",
+        "t3", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19",
+        "cc", "memory");
+    h[0] = s[3];
+    h[1] = s[2];
+    h[2] = s[7];
+    h[3] = s[6];
+    h[4] = s[1];
+    h[5] = s[0];
+    h[6] = s[5];
+    h[7] = s[4];
+    true
+}
+
+// Zknh compresses each of the SHA-2 rotate/XOR expressions to one instruction.
+pub inline fn u32 sha256_sig0(u32 x, u32 caps) {
+    if ((caps & 1) == 0)
+        return (x >>> 7) ^ (x >>> 18) ^ x >> 3;
+    asm(0x10251513 as u32 : "a0"(x) : "a0"(x));
+    x
+}
+
+pub inline fn u32 sha256_sig1(u32 y, u32 caps) {
+    if ((caps & 1) == 0)
+        return (y >>> 17) ^ (y >>> 19) ^ y >> 10;
+    asm(0x10351513 as u32 : "a0"(y) : "a0"(y));
+    y
+}
+
+pub inline fn u32 sha256_sum0(u32 a, u32 caps) {
+    if ((caps & 1) == 0)
+        return (a >>> 2) ^ (a >>> 13) ^ (a >>> 22);
+    asm(0x10051513 as u32 : "a0"(a) : "a0"(a));
+    a
+}
+
+pub inline fn u32 sha256_sum1(u32 e, u32 caps) {
+    if ((caps & 1) == 0)
+        return (e >>> 6) ^ (e >>> 11) ^ (e >>> 25);
+    asm(0x10151513 as u32 : "a0"(e) : "a0"(e));
+    e
+}
+
+pub inline fn u64 sha512_sig0(u64 x, u32 caps) {
+    if ((caps & 1) == 0)
+        return (x >>> 1) ^ (x >>> 8) ^ x >> 7;
+    asm(0x10651513 as u32 : "a0"(x) : "a0"(x));
+    x
+}
+
+pub inline fn u64 sha512_sig1(u64 y, u32 caps) {
+    if ((caps & 1) == 0)
+        return (y >>> 19) ^ (y >>> 61) ^ y >> 6;
+    asm(0x10751513 as u32 : "a0"(y) : "a0"(y));
+    y
+}
+
+pub inline fn u64 sha512_sum0(u64 a, u32 caps) {
+    if ((caps & 1) == 0)
+        return (a >>> 28) ^ (a >>> 34) ^ (a >>> 39);
+    asm(0x10451513 as u32 : "a0"(a) : "a0"(a));
+    a
+}
+
+pub inline fn u64 sha512_sum1(u64 e, u32 caps) {
+    if ((caps & 1) == 0)
+        return (e >>> 14) ^ (e >>> 18) ^ (e >>> 41);
+    asm(0x10551513 as u32 : "a0"(e) : "a0"(e));
+    e
+}

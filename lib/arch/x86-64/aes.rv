@@ -4,9 +4,49 @@
 
 import arch.aesni;
 
-pub fn bool aes_available() {
+fn u32 cpuid1() {
     u32 flags = 0;
-    // CPUID leaf 1, ECX bit 25.
     asm(0x0f, 0xa2 : "rcx"(flags) : "rax"(1) : "rax", "rbx", "rdx");
-    (flags & (1 << 25)) != 0
+    flags
 }
+
+fn u32 max_leaf() {
+    u32 leaf = 0;
+    asm(0x0f, 0xa2 : "rax"(leaf) : "rax"(0) : "rbx", "rcx", "rdx");
+    leaf
+}
+
+fn u32 x86_leaf7_ebx() {
+    u32 flags = 0;
+    asm(0x0f, 0xa2 : "rbx"(flags) : "rax"(7), "rcx"(0) : "rax", "rcx", "rdx");
+    flags
+}
+
+fn u32 wide_caps(u32 flags) {
+    // AVX, OSXSAVE and XCR0.XMM/YMM before any VEX vector operation.
+    if ((flags & 0x18000000) != 0x18000000)
+        return 0;
+    u32 state = 0;
+    asm(0x0f, 0x01, 0xd0 : "rax"(state) : "rcx"(0) : "rdx");
+    if ((state & 6) != 6)
+        return 0;
+    u32 ext = 0;
+    asm(0x0f, 0xa2 : "rcx"(ext) : "rax"(7), "rcx"(0) : "rax", "rbx", "rdx");
+    ext & 0x600
+}
+
+u32 cached_x86_caps;
+
+pub fn u32 x86_crypto_caps() {
+    u32 cap = atomic_add(&cached_x86_caps, 0 as u32);
+    if cap == 0 {
+        u32 f = cpuid1();
+        cap = 1 | (f & 0x2000002);
+        if (max_leaf() >= 7)
+            cap |= (x86_leaf7_ebx() & (1 << 29)) | wide_caps(f);
+        atomic_xchg(&cached_x86_caps, cap);
+    }
+    cap
+}
+
+pub fn bool aes_available() return (x86_crypto_caps() & 0x2000000) != 0;

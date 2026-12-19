@@ -1,0 +1,47 @@
+// rivr - ChaCha20 rounds for riscv64
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.rvcaps;
+
+pub fn bool chacha_rounds(*u32 state) {
+    if ((rv_crypto_caps() & (1 << 17)) == 0)
+        return false;
+    // Four rows, four quarter rounds in parallel. Rotate rows 1, 2, 3 by
+    // 1, 2, 3 lanes for diagonals, then undo the rotations. Ten double rounds.
+    asm volatile(0xcd027057 as u32, 0x00050293 as u32, 0x0202e407 as u32, 0x01028293 as u32,
+        0x0202e487 as u32, 0x01028293 as u32, 0x0202e507 as u32, 0x01028293 as u32,
+        0x0202e587 as u32, 0x01028293 as u32, 0x5208a657 as u32, 0x02c0b6d7 as u32,
+        0x26d1b6d7 as u32, 0x02c13757 as u32, 0x26e1b757 as u32, 0x02c1b7d7 as u32,
+        0x26f1b7d7 as u32, 0x00a00313 as u32, 0x02848457 as u32, 0x2eb405d7 as u32,
+        0x52b835d7 as u32, 0x02a58557 as u32, 0x2e9504d7 as u32, 0x529a34d7 as u32,
+        0x02848457 as u32, 0x2eb405d7 as u32, 0x52bc35d7 as u32, 0x02a58557 as u32,
+        0x2e9504d7 as u32, 0x529cb4d7 as u32, 0x32968657 as u32, 0x5e0604d7 as u32,
+        0x32a70657 as u32, 0x5e060557 as u32, 0x32b78657 as u32, 0x5e0605d7 as u32,
+        0x02848457 as u32, 0x2eb405d7 as u32, 0x52b835d7 as u32, 0x02a58557 as u32,
+        0x2e9504d7 as u32, 0x529a34d7 as u32, 0x02848457 as u32, 0x2eb405d7 as u32,
+        0x52bc35d7 as u32, 0x02a58557 as u32, 0x2e9504d7 as u32, 0x529cb4d7 as u32,
+        0x32978657 as u32, 0x5e0604d7 as u32, 0x32a70657 as u32, 0x5e060557 as u32,
+        0x32b68657 as u32, 0x5e0605d7 as u32, 0xfff30313 as u32, 0xf60316e3 as u32,
+        0x00050293 as u32, 0x0202e427 as u32, 0x01028293 as u32, 0x0202e4a7 as u32,
+        0x01028293 as u32, 0x0202e527 as u32, 0x01028293 as u32, 0x0202e5a7 as u32,
+        0x01028293 as u32 : : "a0"(state) : "t0", "t1", "v8", "v9", "v10", "v11", "v12", "v13",
+        "v14", "v15", "memory");
+    true
+}
+
+pub fn bool poly_products(*u32 r, *u64 d, u64 h0, u64 h1, u64 h2, u64 h3, u64 h4) {
+    if ((rv_crypto_caps() & 4) == 0)
+        return false;
+    // Five widening products in parallel. Each slide inserts 5*r[4..1]
+    // at lane zero for the wrapped terms of the next multiply-accumulate.
+    asm volatile(0xcd12f057 as u32, 0x02056407 as u32, 0xe2866657 as u32, 0x01052283 as u32,
+        0x00229313 as u32, 0x006282b3 as u32, 0x3a82e557 as u32, 0xf2a6e657 as u32,
+        0x00c52283 as u32, 0x00229313 as u32, 0x006282b3 as u32, 0x3aa2e457 as u32,
+        0xf2876657 as u32, 0x00852283 as u32, 0x00229313 as u32, 0x006282b3 as u32,
+        0x3a82e557 as u32, 0xf2a7e657 as u32, 0x00452283 as u32, 0x00229313 as u32,
+        0x006282b3 as u32, 0x3aa2e457 as u32, 0xf2886657 as u32, 0x0205f627 as u32 : : "a0"(r),
+        "a1"(d), "a2"(h0), "a3"(h1), "a4"(h2), "a5"(h3), "a6"(h4) : "t0", "t1", "v8", "v9", "v10",
+        "v11", "v12", "v13", "v14", "v15", "memory");
+    true
+}

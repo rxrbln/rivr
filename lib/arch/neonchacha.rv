@@ -1,0 +1,26 @@
+// rivr - ChaCha20 rounds for aarch64
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn bool chacha_rounds(*u32 state) {
+    // Four rows, four quarter rounds in parallel. Rotate rows 1, 2, 3 by
+    // 1, 2, 3 lanes for diagonals, then undo the rotations. Ten double rounds.
+    asm volatile(0xad400400 as u32, 0xad410c02 as u32, 0x52800141 as u32, 0x4ea18400 as u32,
+        0x6e201c63 as u32, 0x6f300464 as u32, 0x6f305464 as u32, 0x4ea41c83 as u32,
+        0x4ea38442 as u32, 0x6e221c21 as u32, 0x6f2c0424 as u32, 0x6f2c5424 as u32,
+        0x4ea41c81 as u32, 0x4ea18400 as u32, 0x6e201c63 as u32, 0x6f280464 as u32,
+        0x6f285464 as u32, 0x4ea41c83 as u32, 0x4ea38442 as u32, 0x6e221c21 as u32,
+        0x6f270424 as u32, 0x6f275424 as u32, 0x4ea41c81 as u32, 0x6e012021 as u32,
+        0x6e024042 as u32, 0x6e036063 as u32, 0x4ea18400 as u32, 0x6e201c63 as u32,
+        0x6f300464 as u32, 0x6f305464 as u32, 0x4ea41c83 as u32, 0x4ea38442 as u32,
+        0x6e221c21 as u32, 0x6f2c0424 as u32, 0x6f2c5424 as u32, 0x4ea41c81 as u32,
+        0x4ea18400 as u32, 0x6e201c63 as u32, 0x6f280464 as u32, 0x6f285464 as u32,
+        0x4ea41c83 as u32, 0x4ea38442 as u32, 0x6e221c21 as u32, 0x6f270424 as u32,
+        0x6f275424 as u32, 0x4ea41c81 as u32, 0x6e016021 as u32, 0x6e024042 as u32,
+        0x6e032063 as u32, 0x71000421 as u32, 0x54fffa21 as u32, 0xad000400 as u32,
+        0xad010c02 as u32 : : "x0"(state) : "x1", "cc", "d0", "d1", "d2", "d3", "d4", "memory");
+    true
+}
+
+pub inline fn bool poly_products(*u32 r, *u64 d, u64 h0, u64 h1, u64 h2, u64 h3,
+    u64 h4) return false;

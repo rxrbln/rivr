@@ -1,0 +1,89 @@
+// rivr - RV64 scalar and vector AES and GHASH
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.rvcaps;
+import arch.gfreduce;
+import std.int;
+
+const u64 ZBC = 1 << 7;
+const u64 ZBKC = 1 << 9;
+const u64 ZKNE = 1 << 12;
+const u64 ZVBC = 1 << 18;
+const u64 ZVKG = 1 << 20;
+const u64 ZVKNED = 1 << 21;
+
+pub fn bool aes_available() return (rv_crypto_caps() & (ZKNE | ZVKNED)) != 0;
+
+fn vector_aes(*u8 keys, *u8 src, *u8 dst, usize words) {
+    // V8:9 holds four or eight words. Broadcast V10 with VAESZ, nine VAESEM and
+    // VAESEF rounds. Byte loads and stores allow unaligned input and output.
+    asm volatile(0x00269293 as u32, 0x0c12f057 as u32, 0x02058407 as u32, 0x00050313 as u32,
+        0x00900393 as u32, 0xcd027057 as u32, 0x02036507 as u32, 0x0d16f057 as u32,
+        0xa6a3a477 as u32, 0x01030313 as u32, 0xcd027057 as u32, 0x02036507 as u32,
+        0x0d16f057 as u32, 0xa6a12477 as u32, 0xfff38393 as u32, 0xfe0394e3 as u32,
+        0x01030313 as u32, 0xcd027057 as u32, 0x02036507 as u32, 0x0d16f057 as u32,
+        0xa6a1a477 as u32, 0x0c12f057 as u32, 0x02060427 as u32 : : "a0"(keys), "a1"(src),
+        "a2"(dst), "a3"(words) : "t0", "t1", "t2", "v8", "v9", "v10", "memory");
+}
+
+pub fn bool aes_encrypt_pair_hw(*u8 keys, *u8 src, *u8 dst) {
+    if ((rv_crypto_caps() & ZVKNED) == 0)
+        return false;
+    vector_aes(keys, src, dst, 8);
+    true
+}
+
+pub fn aes_encrypt_hw(*u8 keys, *u8 src, *u8 dst) {
+    if (rv_crypto_caps() & ZVKNED) != 0 {
+        vector_aes(keys, src, dst, 4);
+        return;
+    }
+    u64 lo = load_le64(src) ^ load_le64(keys);
+    u64 hi = load_le64(&src[8]) ^ load_le64(&keys[8]);
+    // AES64ESM and AES64ES return one half each; reverse operands for the upper half.
+    for (isize r = 1; r < 10; r += 1) {
+        asm(0x36b50633 as u32, 0x36a586b3 as u32 : "a2"(lo), "a3"(hi) : "a0"(lo), "a1"(hi));
+        lo ^= load_le64(&keys[r * 16]);
+        hi ^= load_le64(&keys[r * 16 + 8]);
+    }
+    asm(0x32b50633 as u32, 0x32a586b3 as u32 : "a2"(lo), "a3"(hi) : "a0"(lo), "a1"(hi));
+    store_le64(dst, lo ^ load_le64(&keys[160]));
+    store_le64(&dst[8], hi ^ load_le64(&keys[168]));
+}
+
+fn mul64(u64 x, u64 y, *u64 p) {
+    // CLMUL and CLMULH
+    asm(0x0ab51633 as u32, 0x0ab536b3 as u32 : "a2"(p[0]), "a3"(p[1]) : "a0"(x), "a1"(y));
+}
+
+pub fn bool ghash_hw(*u8 y, *u8 h) {
+    u64 caps = rv_crypto_caps();
+    if (caps & ZVKG) != 0 {
+        // Load bytes, VGMUL.VV with SEW=32, store bytes.
+        asm volatile(0xcc087057 as u32, 0x02050407 as u32, 0x02058487 as u32, 0xcd027057 as u32,
+            0xa298a477 as u32, 0xcc087057 as u32, 0x02050427 as u32 : : "a0"(y), "a1"(h) : "v8",
+            "v9", "memory");
+        return true;
+    }
+    if ((caps & (ZVBC | ZBC | ZBKC)) == 0)
+        return false;
+    [2]u64 x;
+    x[0] = bitrev(load_be64(y));
+    x[1] = bitrev(load_be64(&y[8]));
+    u64 a = bitrev(load_be64(h)), b = bitrev(load_be64(&h[8]));
+    [8]u64 p;
+    if (caps & ZVBC) != 0 {
+        // VCLMUL.VX and VCLMULH.VX for both halves of H, VSSEG4E64.
+        asm volatile(0xcd817057 as u32, 0x02057407 as u32, 0x3285e4d7 as u32, 0x3685e557 as u32,
+            0x328665d7 as u32, 0x36866657 as u32, 0x6206f4a7 as u32 : : "a0"(&x[0]), "a1"(a),
+            "a2"(b), "a3"(&p[0]) : "v8", "v9", "v10", "v11", "v12", "memory");
+    } else {
+        mul64(x[0], a, &p[0]);
+        mul64(x[0], b, &p[2]);
+        mul64(x[1], a, &p[4]);
+        mul64(x[1], b, &p[6]);
+    }
+    ghash_reduce(y, p[0], p[1] ^ p[2] ^ p[4], p[3] ^ p[5] ^ p[6], p[7]);
+    true
+}

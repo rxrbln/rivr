@@ -1,0 +1,10 @@
+// rivr - Linux POWER8 crypto capability
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.poweraes;
+import arch.auxcaps;
+
+pub fn u64 power_hwcap2() return linux_crypto_caps(26);
+
+pub fn bool aes_available() return (power_hwcap2() & 0x02000000) != 0;

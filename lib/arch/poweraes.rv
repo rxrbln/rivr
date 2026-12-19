@@ -1,0 +1,46 @@
+// rivr - POWER8 vector AES and polynomial multiplication
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.gfreduce;
+import std.int;
+
+pub fn bool aes_encrypt_pair_hw(*u8 keys, *u8 src, *u8 dst) return false;
+
+pub fn aes_encrypt_hw(*u8 keys, *u8 src, *u8 dst) {
+    // LXVD2X reads native doublewords. Reverse bytes within each on little endian.
+    // XOR key 0, VCIPHER with keys 1..9, VCIPHERLAST with key 10.
+    if (is_big_endian())
+        asm volatile(0x7c002699 as u32, 0x7c201e99 as u32, 0x10000cc4 as u32, 0x38c00010 as u32,
+            0x7c261e99 as u32, 0x10000d08 as u32, 0x38c60010 as u32, 0x2c2600a0 as u32,
+            0x4082fff0 as u32, 0x7c261e99 as u32, 0x10000d09 as u32,
+            0x7c002f99 as u32 : : "r3"(keys), "r4"(src), "r5"(dst) : "r6", "vr0", "vr1", "cc",
+            "memory");
+    else
+        asm volatile(0x38c00000 as u32, 0x7c40300c as u32, 0x1067030c as u32, 0x10421cc4 as u32,
+            0x7c002699 as u32, 0x100000ab as u32, 0x7c201e99 as u32, 0x102108ab as u32,
+            0x10000cc4 as u32, 0x38c00010 as u32, 0x7c261e99 as u32, 0x102108ab as u32,
+            0x10000d08 as u32, 0x38c60010 as u32, 0x2c2600a0 as u32, 0x4082ffec as u32,
+            0x7c261e99 as u32, 0x102108ab as u32, 0x10000d09 as u32, 0x100000ab as u32,
+            0x7c002f99 as u32 : : "r3"(keys), "r4"(src), "r5"(dst) : "r6", "vr0", "vr1", "vr2",
+            "vr3", "cc", "memory");
+}
+
+pub fn bool ghash_hw(*u8 y, *u8 h) {
+    if (!aes_available())
+        return false;
+
+    [4]u64 x;
+    [6]u64 z;
+    ghash_operands(&x[0], y, h);
+
+    // VPMSUMD with zero-padded lanes for the outer products and swapped lanes for the cross term.
+    asm volatile(0x7c001e99 as u32, 0x38a00010 as u32, 0x7c251e99 as u32, 0x10c634c4 as u32,
+        0xf0403057 as u32, 0xf0603357 as u32, 0xf0813057 as u32, 0xf0a13357 as u32,
+        0x104224c8 as u32, 0x10632cc8 as u32, 0x1000022c as u32, 0x10000cc8 as u32,
+        0x1042122c as u32, 0x10631a2c as u32, 0x1000022c as u32, 0x7c402799 as u32,
+        0x7c652799 as u32, 0x38a00020 as u32, 0x7c052799 as u32 : : "r3"(&x[0]), "r4"(&z[0]) : "r5",
+        "vr0", "vr1", "vr2", "vr3", "vr4", "vr5", "vr6", "memory");
+    ghash_finish(y, &x[0], &z[0]);
+    true
+}

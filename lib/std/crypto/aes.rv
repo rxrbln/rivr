@@ -155,9 +155,22 @@ fn bool gcm_lens_ok(isize aad_len, isize data_len) {
 }
 
 fn gcm_gctr(*Aes128 aes, *u8 icb, *u8 src, *u8 dst, isize len) {
-    [AES_BLOCK_SIZE]u8 cb, ks;
+    [32]u8 cb, ks;
     copy_bytes(&cb[0], icb, AES_BLOCK_SIZE);
     isize off = 0;
+    if (aes.hardware && len >= 32) {
+        copy_bytes(&cb[16], icb, 12);
+        while (len - off >= 32) {
+            u32 ctr = load_be32(&cb[12]);
+            store_be32(&cb[28], ctr + 1);
+            if (!aes_encrypt_pair_hw(&aes.rk[0] as *u8, &cb[0], &ks[0]))
+                break;
+            for (isize i = 0; i < 32; i += 1)
+                dst[off + i] = src[off + i] ^ ks[i];
+            store_be32(&cb[12], ctr + 2);
+            off += 32;
+        }
+    }
     while off < len {
         aes.encrypt_block(&cb[0], &ks[0]);
         isize left = len - off, take = if (left < AES_BLOCK_SIZE) left else AES_BLOCK_SIZE;
@@ -173,16 +186,18 @@ fn gcm_gctr(*Aes128 aes, *u8 icb, *u8 src, *u8 dst, isize len) {
 
 pub struct Aes128Gcm {
     Aes128 aes;
+    [AES_BLOCK_SIZE]u8 h;
     [16]u64 h_hi, h_lo;
 
     ~Aes128Gcm() {
+        wipe_bytes(&h[0], sizeof(h));
         wipe_bytes(&h_hi[0] as *u8, sizeof(h_hi));
         wipe_bytes(&h_lo[0] as *u8, sizeof(h_lo));
     }
 
     fn init(*u8 key) {
         aes.init(key);
-        [AES_BLOCK_SIZE]u8 zero, h;
+        [AES_BLOCK_SIZE]u8 zero;
         zero_bytes(&zero[0], AES_BLOCK_SIZE);
         aes.encrypt_block(&zero[0], &h[0]);
 
@@ -191,7 +206,6 @@ pub struct Aes128Gcm {
         h_lo[0] = 0;
         h_hi[8] = load_be64(&h[0]);
         h_lo[8] = load_be64(&h[8]);
-        wipe_bytes(&h[0], sizeof(h));
         for (isize i = 4; i >= 1; i >>= 1) {
             u64 hi = h_hi[i * 2], lo = h_lo[i * 2], lsb = lo & 1;
             h_lo[i] = lo >> 1 | hi << 63;
@@ -234,7 +248,8 @@ pub struct Aes128Gcm {
             isize left = len - off, take = if (left < AES_BLOCK_SIZE) left else AES_BLOCK_SIZE;
             for (isize i = 0; i < take; i += 1)
                 y[i] ^= data[off + i];
-            ghash_mul(y, y);
+            if (!ghash_hw(y, &h[0]))
+                ghash_mul(y, y);
             off += take;
         }
     }
