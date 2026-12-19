@@ -7869,13 +7869,15 @@ struct SLP {
       }
       roots.push(build(g.next, 4, 24, sc, vc));
     }
-    if (vc >= sc)
-      return false;
+    bool keep = vc < sc;
     for (const Node& n : nodes)
       if (n.k == N_PACK)
         for (u32 k = 0; k < n.w; k++)
-          if (n.v[k]->bb == b)
-            return false;
+          keep &= n.v[k]->bb != b;
+    if (!keep) {
+      bundleMap.clear();  // their vectors are the scalar phis: no bundles for runConfig
+      return false;
+    }
 
     // Emit initial vector loads (or forward from preceding matching VStore) in pre.
     Vec<Inst*> vinits;
