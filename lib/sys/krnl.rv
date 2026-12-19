@@ -117,6 +117,7 @@ const i64 KRNL_SHM_SMALL = 4096;
 const i64 KRNL_HALF_PAGE = KRNL_SHM_SMALL / 2;
 
 [KRNL_FDS]bool g_krnl_udp;
+[KRNL_FDS]bool g_krnl_tty;
 [KRNL_FDS]i32 g_krnl_tcp;       // conversation number + 1
 [KRNL_FDS]u8 g_krnl_fd_append;  // 0 not asked, 1 no, 2 yes
 [KRNL_FDS]bool g_krnl_fd_sized;
@@ -284,6 +285,7 @@ pub fn i64 krnl_dup2(i64 oldfd, i64 newfd) {
     i64 r = krnl_ring_call(KRNL_OP_DUP2, oldfd as u32, 0, 0, newfd as u32);
     if r >= 0 && oldfd >= 0 && oldfd < KRNL_FDS && newfd < KRNL_FDS {
         g_krnl_udp[newfd] = g_krnl_udp[oldfd];
+        g_krnl_tty[newfd] = g_krnl_tty[oldfd];
         g_krnl_tcp[newfd] = g_krnl_tcp[oldfd];
         g_krnl_fd_append[newfd] = g_krnl_fd_append[oldfd];
         g_krnl_fd_sized[newfd] = g_krnl_fd_sized[oldfd];
@@ -295,6 +297,7 @@ pub fn i64 krnl_dup2(i64 oldfd, i64 newfd) {
 
 pub fn i64 krnl_close(i64 fd) {
     if fd >= 0 && fd < KRNL_FDS {
+        g_krnl_tty[fd] = false;
         g_krnl_udp[fd] = false;
         g_krnl_tcp[fd] = 0;
         g_krnl_fd_append[fd] = 0;
@@ -435,9 +438,31 @@ fn krnl_copy(*u8 dst, *u8 src, i64 n) {
         dst[i] = src[i];
 }
 
+// Terminal controls use a shared 8-byte ABI record and wait for the server.
+pub fn i64 krnl_tty_attributes(i64 fd, u32 command, *u8 data, bool writing) {
+    const u8 tty_control = 64;
+    if (fd < 0 || fd >= KRNL_FDS)
+        return -9;
+    if (!krnl_ensure_shm())
+        return -12;
+    if (writing)
+        krnl_copy(g_krnl_shm_buf, data, 8);
+    i64 r = KRNL_ERR_AGAIN;
+    while (r == KRNL_ERR_AGAIN)
+        r = krnl_ring_call_flags(tty_control, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY, fd as u32, 0, 8,
+            command, 0, g_krnl_shm_id as u64, 0);
+    if r == 0 {
+        g_krnl_tty[fd] = true;
+        if (!writing)
+            krnl_copy(data, g_krnl_shm_buf, 8);
+    }
+    r
+}
+
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     u64 at = 0;
-    if (n <= 0 || fd == g_krnl_cons_fd || krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
+    if (n <= 0 || fd < 0 || fd >= KRNL_FDS || g_krnl_tty[fd] || fd == g_krnl_cons_fd ||
+        krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
         return krnl_read_at(fd, buf, n, 0);
     i64 r = krnl_read_at(fd, buf, n, at);
     if (r > 0)
@@ -455,7 +480,7 @@ fn i64 krnl_read_at(i64 fd, *u8 buf, i64 n, u64 at) {
         return cons_take(buf, n);
     u64 foff = at;
     // Try inline read first at offset 0 (works for pipes, /proc/*, console)
-    if foff == 0 && !g_krnl_fd_sized[fd] && !g_krnl_udp[fd] {
+    if foff == 0 && !g_krnl_fd_sized[fd] && !g_krnl_udp[fd] && !g_krnl_tty[fd] {
         i64 r = KRNL_ERR_AGAIN;
         while (r == KRNL_ERR_AGAIN)
             r = krnl_ring_call(KRNL_OP_READ, fd as u32, buf as usize as u64, n as u32, 0);
@@ -463,7 +488,7 @@ fn i64 krnl_read_at(i64 fd, *u8 buf, i64 n, u64 at) {
             return r;
     }
     // cons-srv uses file_offset 1 for IRQ-driven input, as in the krnl shell.
-    if (fd == g_krnl_cons_fd)
+    if (fd == g_krnl_cons_fd || g_krnl_tty[fd])
         foff = 1;
     // A regular-file read can span multiple SHM transfers (e.g. dd bs=8192).
     // Return after one transfer for streams, which may have no more data yet.

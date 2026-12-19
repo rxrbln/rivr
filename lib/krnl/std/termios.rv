@@ -1,4 +1,4 @@
-// rivr - std.termios overlay for krnl microkernel (/dev/consctl rawon/rawoff)
+// rivr - std.termios overlay for krnl microkernel (descriptor-based tty controls)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -9,30 +9,37 @@ import std.term;
 const u32 KRNL_ICANON = 0x0002;
 const u32 KRNL_ISIG = 0x0001;
 
-u32 g_cons_lflag = KRNL_ICANON | TERM_ECHO | KRNL_ISIG;
+struct KrnlTtyAttributes {
+    u32 flags, min_bytes;
+}
 
 pub fn i64 tcgetattr(i64 fd, *Termios t) {
+    KrnlTtyAttributes attrs;
+    i64 r = krnl_tty_attributes(fd, 0, &attrs as *u8, false);
+    if (r != 0)
+        return r;
     t.c_iflag = 0;
     t.c_oflag = 0;
     t.c_cflag = 0;
-    t.c_lflag = g_cons_lflag;
+    t.c_lflag = attrs.flags;
+    t.c_cc[6] = attrs.min_bytes as u8;
     0
 }
 
 pub fn i64 tcsetattr(i64 fd, *Termios t) {
-    g_cons_lflag = t.c_lflag;
-    if ((t.c_lflag & (KRNL_ICANON | TERM_ECHO)) == 0)
-        krnl_writefile("/dev/consctl", "rawon", 5);
-    else
-        krnl_writefile("/dev/consctl", "rawoff", 6);
-    0
+    KrnlTtyAttributes attrs;
+    attrs.flags = t.c_lflag;
+    attrs.min_bytes = t.c_cc[6] as u32;
+    krnl_tty_attributes(fd, 1, &attrs as *u8, true)
 }
 
 pub fn cfmakeraw(*Termios t) {
+    t.c_cc[6] = 1;
     t.c_lflag &= ~(KRNL_ICANON | TERM_ECHO | KRNL_ISIG);
 }
 
 pub fn cfmakecbreak(*Termios t) {
+    t.c_cc[6] = 1;
     t.c_lflag &= ~(KRNL_ICANON | TERM_ECHO);
 }
 
@@ -75,18 +82,18 @@ pub struct Tty {
     fn bool open_mode(bool raw) {
         if (!isatty(stdout))
             return false;
-        fd = krnl_console_fd();
+        fd = stdin;
         if (fd < 0)
             return false;
-        tcgetattr(fd, &orig);
+        if (tcgetattr(fd, &orig) != 0)
+            return false;
         Termios mode = orig;
         if (raw)
             cfmakeraw(&mode);
         else
             cfmakecbreak(&mode);
-        tcsetattr(fd, &mode);
-        active = true;
-        true
+        active = tcsetattr(fd, &mode) == 0;
+        active
     }
 
     fn bool enter_raw() return open_mode(true);
