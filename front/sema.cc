@@ -882,13 +882,24 @@ void Sema::cond(Expr* e) {
   e->ty = types.tbool;
 }
 
+// a literal's correctly rounded value by strtod (libc++ before LLVM 20 has no
+// floating-point from_chars); false when infinite or zero from non-zero digits
+template <class F>
+static bool parseReal(std::string_view text, F& v) {
+  std::string s(text);
+  if constexpr (sizeof(F) == 4)
+    v = strtof(s.c_str(), nullptr);
+  else
+    v = strtod(s.c_str(), nullptr);
+  bool zero = s.substr(0, s.find_first_of("eE")).find_first_not_of("0.") == std::string::npos;
+  return !std::isinf(v) && (v != 0 || zero);
+}
+
 // float literal of type t: the bit pattern of the correctly rounded value
 bool Sema::floatBits(std::string_view text, bool neg, Type* t, u64& out) {
-  const char *b = text.data(), *end = b + text.size();
   if (t->bits == 32) {
     float f = 0;
-    auto r = std::from_chars(b, end, f);
-    if (r.ec == std::errc::result_out_of_range)
+    if (!parseReal(text, f))
       return false;
     if (neg)
       f = -f;
@@ -897,8 +908,7 @@ bool Sema::floatBits(std::string_view text, bool neg, Type* t, u64& out) {
     out = u;
   } else {
     double d = 0;
-    auto r = std::from_chars(b, end, d);
-    if (r.ec == std::errc::result_out_of_range)
+    if (!parseReal(text, d))
       return false;
     if (t->bits == 16) {
       d = halfMidpoint(text, d);
