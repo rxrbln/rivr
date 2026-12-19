@@ -777,6 +777,7 @@ struct Ins {
   u8 cfi = 0;          // CfiFlag events after it, of its MInst
   u16 creg = 0;
   i32 coff = 0;
+  i32 blob = -1;  // inline assembly: its MInst's blob, bundles of their own
   u32 line = 0, file = 0;
   // the rotating predicates p16-p63 are one resource
   static u32 res1(u32 x) { return x >= RES_P + 16 && x < RES_B ? RES_PROT : x; }
@@ -816,6 +817,8 @@ struct PendingRel {
 struct Bundle {
   u8 tmpl;
   i32 slot[SLOTS];
+  i32 raw = -1;  // inline assembly: its instruction, the bundle at byte rawOff of its blob
+  u32 rawOff = 0;
 };
 
 struct IaEmitter : Emitter {
@@ -1676,6 +1679,15 @@ struct IaEmitter : Emitter {
       x.ret = true;
       break;
     }
+    case OP_ASM: {
+      const AsmBlob& b = (*f.asms)[m.sym];
+      if (!b.bytes.n || b.bytes.n % 16)
+        fatal("ia64: inline assembly of %u bytes in '%s', not whole bundles of 16", b.bytes.n, S(f.name));
+      Ins& x = add(U_B, 0);
+      x.flags = SF_BARRIER | SF_FIRST;
+      x.blob = (i32)m.sym;
+      break;
+    }
     case P_ENTRY: break;
     default: fatal("internal: no IA-64 encoding of operation %u", m.op);
     }
@@ -2111,6 +2123,26 @@ struct IaEmitter : Emitter {
     tmplIdx.push(t);
     n = 0;
   }
+  // inline assembly k: its bytes as whole bundles, an instruction group of their own
+  RIVR_NOINLINE void rawBundles(u32 k) {
+    close(true);
+    if (out.n)
+      out.back().tmpl |= 1;
+    where[k] = out.n << 2;
+    for (u32 o = 0; o < (*f.asms)[(u32)ins[k].blob].bytes.n; o += 16) {
+      Bundle r;
+      r.tmpl = 1;
+      r.raw = (i32)k;
+      r.rawOff = o;
+      for (i32& s : r.slot)
+        s = -1;
+      out.push(r);
+      tmplIdx.push(0);
+    }
+    start();
+    group.clear();
+    groupStore = groupAny = false;
+  }
   Vec<u32> tmplIdx;
   RIVR_NOINLINE void start() {
     n = 0;
@@ -2500,7 +2532,7 @@ struct IaEmitter : Emitter {
         }
         us.clear();
         ds.clear();
-        T.operands(m, us, ds, clob);
+        instOperands(T, f, m, us, ds, clob);
         if (clob)
           ok = false;
         for (u32 d : ds)
@@ -2552,7 +2584,7 @@ struct IaEmitter : Emitter {
           if (ci >= 1 && !live.has(src) && (in[(u32)ci].op == CMP || in[(u32)ci].op == FCMP) && !in[(u32)ci].pred && !(in[(u32)ci].aux & CMP_PAR)) {
             us.clear();
             ds.clear();
-            T.operands(in[(u32)ci], us, ds, clob);
+            instOperands(T, f, in[(u32)ci], us, ds, clob);
             bool used = false;
             for (u32 u : us)
               used |= u == src;
@@ -2566,7 +2598,7 @@ struct IaEmitter : Emitter {
                 continue;
               us.clear();
               ds.clear();
-              T.operands(x, us, ds, clob);
+              instOperands(T, f, x, us, ds, clob);
               bool defsSrc = false;
               for (u32 w : ds)
                 defsSrc |= w == src;
@@ -2602,7 +2634,7 @@ struct IaEmitter : Emitter {
           live.w[w] |= liveIn[cur.sym].w[w];
       us.clear();
       ds.clear();
-      T.operands(cur, us, ds, clob);
+      instOperands(T, f, cur, us, ds, clob);
       if (!cur.pred)
         for (u32 w : ds)
           if (w < NPHYS)
@@ -3186,7 +3218,7 @@ struct IaEmitter : Emitter {
           continue;
         us.clear();
         ds.clear();
-        T.operands(m, us, ds, clob);
+        instOperands(T, f, m, us, ds, clob);
         mapOut(us, m.nu);
         mapOut(ds, m.nd);
         if (rets && (m.op == P_RET || m.op == P_TAIL)) {
@@ -3332,7 +3364,7 @@ struct IaEmitter : Emitter {
             continue;
           us.clear();
           ds.clear();
-          T.operands(m, us, ds, clob);
+          instOperands(T, f, m, us, ds, clob);
           if (clob)
             return false;
           for (u32 d : ds) {
@@ -3796,7 +3828,7 @@ struct IaEmitter : Emitter {
           }
           us.clear();
           ds.clear();
-          T.operands(m, us, ds, clob);
+          instOperands(T, f, m, us, ds, clob);
           for (u32 d : ds)
             fresh(d);
           if (clob)
@@ -4607,7 +4639,7 @@ struct IaEmitter : Emitter {
     if (m.op == P_TAIL) {
       Vec<u32> us, ds;
       bool clob;
-      T.operands(m, us, ds, clob);
+      instOperands(T, f, m, us, ds, clob);
       for (u32 u : us)
         if (u < NPHYS)
           out.set(u);
@@ -4652,7 +4684,7 @@ struct IaEmitter : Emitter {
   RIVR_NOINLINE void renameOpers(const MInst& m, u32 sol, Vec<u32>& us, Vec<u32>& ds, bool& clob) const {
     us.clear();
     ds.clear();
-    T.operands(m, us, ds, clob);
+    instOperands(T, f, m, us, ds, clob);
     for (u32 k = m.nu; k < us.n; k++)
       if (us[k] >= OUT0 && us[k] < F0)
         us[k] = 32 + sol + (us[k] - OUT0);
@@ -5475,8 +5507,11 @@ struct IaEmitter : Emitter {
         else
           for (u32 q : region)
             unscheduled(q, seq, meta);
-        unscheduled(k, seq, meta);
+        if (ins[k].blob < 0)
+          unscheduled(k, seq, meta);
         placeSeq(seq, meta);
+        if (ins[k].blob >= 0)
+          rawBundles(k);
         seq.clear();
         meta.clear();
         region.clear();
@@ -5516,6 +5551,16 @@ struct IaEmitter : Emitter {
     for (u32 bi = 0; bi < out.n; bi++) {
       Bundle& bu = out[bi];
       u32 t = tmplIdx[bi];
+      if (bu.raw >= 0) {
+        // the user's bundle, with a stop after the last (a group of its own)
+        const Ins& x = ins[(u32)bu.raw];
+        const Vec<u8>& bs = (*f.asms)[(u32)x.blob].bytes;
+        if (x.line && !bu.rawOff)
+          o.lines.push(LineRow{start0 + 16 * bi, x.file, x.line});
+        for (u32 j = 0; j < 16; j++)
+          o.text.push((u8)(bs[bu.rawOff + j] | (!j && bu.rawOff + 16 == bs.n)));
+        continue;
+      }
       u64 s[SLOTS];
       for (u32 k = 0; k < SLOTS; k++)
         s[k] = slotBits(bu, t, k);

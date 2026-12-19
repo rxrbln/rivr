@@ -1,0 +1,16 @@
+// only: ia64
+
+// raw inline assembly in whole bundles, an instruction group of their own
+fn i64 inc(i64 x) {
+    i64 r = x;
+    // { .mii; adds r8 = 1, r8; nop.i 0; nop.i 0 ;; }
+    asm(0x0000210010044001 as u64, 0x0004000000000200 as u64 : "r8"(r) : "r8"(r));
+    return r;
+}
+
+fn isize main() {
+    // { .mii; nop.m 0; nop.i 0; nop.i 0 ;; }
+    asm volatile(0x0000000100000001 as u64, 0x0004000000000200 as u64 : : : "memory");
+    printf("%d\n", inc(41));
+    return 0;
+}
