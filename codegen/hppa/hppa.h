@@ -190,7 +190,7 @@ struct HPPA : Target {
   // wide mode: four xmpyu through memory and the carries (Sel::mul64)
   u32 mulHighCost() const override { return w64 ? 20 : 1; }
   u32 spillSize(u8 cls) override { return cls == RC_INT && !w64 ? 4 : 8; }
-  const char* helpers() override;
+  RuntimeHelpers helpers() override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;

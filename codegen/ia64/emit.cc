@@ -216,15 +216,15 @@ IA64::IA64() {
 }
 
 // division and square root: the operation itself, Intel's sequences
-const char* IA64::helpers() {
-  return "fn i64 __divdi3(i64 a, i64 b) { a / b }\n"
-         "fn u64 __udivdi3(u64 a, u64 b) { a / b }\n"
-         "fn i64 __moddi3(i64 a, i64 b) { a % b }\n"
-         "fn u64 __umoddi3(u64 a, u64 b) { a % b }\n"
-         "fn f64 __rv_fdiv(f64 a, f64 b) { a / b }\n"
-         "fn f32 __rv_fdivf(f32 a, f32 b) { a / b }\n"
-         "fn f64 __rv_sqrt(f64 a) { sqrt(a) }\n"
-         "fn f32 __rv_sqrtf(f32 a) { sqrt(a) }\n";
+RuntimeHelpers IA64::helpers() {
+  return {RH_DIV | RH_SQRT, "fn i64 __divdi3(i64 a, i64 b) { a / b }\n"
+                            "fn u64 __udivdi3(u64 a, u64 b) { a / b }\n"
+                            "fn i64 __moddi3(i64 a, i64 b) { a % b }\n"
+                            "fn u64 __umoddi3(u64 a, u64 b) { a % b }\n"
+                            "fn f64 __rv_fdiv(f64 a, f64 b) { a / b }\n"
+                            "fn f32 __rv_fdivf(f32 a, f32 b) { a / b }\n"
+                            "fn f64 __rv_sqrt(f64 a) { sqrt(a) }\n"
+                            "fn f32 __rv_sqrtf(f32 a) { sqrt(a) }\n"};
 }
 
 void IA64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
