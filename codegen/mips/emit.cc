@@ -88,6 +88,8 @@ static constexpr char names[] =
     "movn.fmt\0"
     "movt\0"
     "syscall\0"
+    "atomic.rmw\0"
+    "atomic.cas\0"
     "pref\0"
     "mul\0"
     "clz\0"
@@ -144,7 +146,7 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   // MIPS IV has conditional moves; misaligned words need lwl/lwr pairs.
   // madd.fmt rounds the product except on the R8000 (MIPS IV manual rev.
   // 3.2, B 6.2): contraction only (FT_MADD), not fma()
-  features = FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32 | FT_MADD | FT_INDEXED) : 0u);
+  features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32 | FT_MADD | FT_INDEXED) : 0u);
   // pref (--cpu +pref): the R10000's 32-byte D-cache lines (Linux c-r4k.c),
   // 256 bytes ahead as Linux's page copy on it (mm/page.c, tuned on an Origin 200)
   prefetchAhead = 256;
@@ -232,6 +234,15 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
       uses.push(A0 + k);
     defs.push(V0);
     clobber = true;
+    break;
+  case ATOMIC_RMW:
+  case ATOMIC_CAS:
+    if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+      break;
+    for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 2u); k++)
+      uses.push(A0 + k);
+    defs.push(V0);
+    defs.push(V1);
     break;
   default: break;
   }
@@ -519,7 +530,7 @@ struct MipsEmitter : Emitter {
       d.defs.push(FCC);
     if (m.op == MOVT)
       d.uses.push(FCC);
-    d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL;
+    d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
     d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1 || m.op == LWXC1 || m.op == LDXC1;
     d.store = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1 || m.op == SWXC1 || m.op == SDXC1;
     d.slot = !d.barrier && m.op != P_NOP && !(m.flags & MF_DATA);
@@ -847,6 +858,34 @@ struct MipsEmitter : Emitter {
         b32(rtype(0, V0, V0, 0, w64 ? 0x2f : 0x23));
       }
       break;
+    // ll/sc loops between syncs (MIPS II; lld/scd and the doubleword operations on n64)
+    case ATOMIC_RMW:
+    case ATOMIC_CAS: {
+      b32(0x0000000f);  // sync
+      if (m.op == ATOMIC_RMW && im == 0xf0)
+        break;
+      bool dw = m.aux == 8;
+      u32 ll = (dw ? 0x34u : 0x30u) << 26 | A0 << 21, sc = (dw ? 0x3cu : 0x38u) << 26 | A0 << 21;
+      if (m.op == ATOMIC_RMW) {
+        u32 fn = im == 0x00 ? (w64 ? 0x2du : 0x21u) : im == 0x50 ? 0x24u
+                                                  : im == 0xa0   ? 0x26u
+                                                                 : 0x25u;
+        b32(ll | V0 << 16);                                                           // ll v0, 0(a0)
+        b32(rtype(im == 0xe0 ? A0 + 1 : V0, im == 0xe0 ? ZERO : A0 + 1, V1, 0, fn));  // op v1, v0, a1; xchg: or v1, a1, zero
+        b32(sc | V1 << 16);                                                           // sc v1, 0(a0)
+        b32(4u << 26 | V1 << 21 | 0xfffc);                                            // beq v1, zero, the ll
+        nop();
+      } else {
+        b32(ll | V0 << 16);                             // ll v0, 0(a0)
+        b32(5u << 26 | V0 << 21 | (A0 + 1) << 16 | 4);  // bne v0, a1, past the loop
+        b32(rtype(A0 + 2, ZERO, V1, 0, 0x25));          // or v1, a2, zero
+        b32(sc | V1 << 16);                             // sc v1, 0(a0)
+        b32(4u << 26 | V1 << 21 | 0xfffb);              // beq v1, zero, the ll
+        nop();
+      }
+      b32(0x0000000f);  // sync
+      break;
+    }
     case MUL: b32(28u << 26 | a << 21 | b << 16 | d << 11 | 2); break;
     case CLZ: b32(28u << 26 | a << 21 | d << 16 | d << 11 | (w64 && !m.aux ? 0x24 : 0x20)); break;
     case ROTR: {

@@ -156,14 +156,16 @@ enum Op : u16 {
   P_TAIL,   // br to function sym: a sibling call (aux as P_CALL's)
   P_JR,     // jmp through r[0]
   P_LA,
-  P_LAF,     // d = address of global / function sym: ldah, lda from gp (r[1])
-  P_GP,      // d = gp: br, ldah, lda (GPDISP)
-  P_LAB,     // d = address of block sym: br, ldah, lda
-  P_SYS,     // callsys, the error in a3 to -errno in v0; aux = argument count
-  P_FSET,    // d = (r[1] != 0.0), imm 1; (r[1] == 0.0), imm 0: by a float branch
-  P_UFLOAT,  // r[0] = r[0] * 2 when r[1] < 0 (unsigned conversion), r[2] tied; imm 1 for f32
-  P_KEEP,    // reads the sources of the trapping operation before it, until finalize
-  PREFETCH,  // base, imm (MF_DATA from gp): ldl $31, aux 1 lds $f31 (modify intent)
+  P_LAF,       // d = address of global / function sym: ldah, lda from gp (r[1])
+  P_GP,        // d = gp: br, ldah, lda (GPDISP)
+  P_LAB,       // d = address of block sym: br, ldah, lda
+  P_SYS,       // callsys, the error in a3 to -errno in v0; aux = argument count
+  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> V0=old, clobbers T0; aux=size (4|8), imm=subOp (0xf0: mb only)
+  ATOMIC_CAS,  // fixed A0=ptr, A1=exp (sign extended), A2=des -> V0=old, clobbers T0; aux=size
+  P_FSET,      // d = (r[1] != 0.0), imm 1; (r[1] == 0.0), imm 0: by a float branch
+  P_UFLOAT,    // r[0] = r[0] * 2 when r[1] < 0 (unsigned conversion), r[2] tied; imm 1 for f32
+  P_KEEP,      // reads the sources of the trapping operation before it, until finalize
+  PREFETCH,    // base, imm (MF_DATA from gp): ldl $31, aux 1 lds $f31 (modify intent)
   OP_COUNT
 };
 

@@ -146,6 +146,8 @@ static constexpr char names[] =
     "setcc\0"
     "b.cc\0"
     "svc\0"
+    "atomic.rmw\0"
+    "atomic.cas\0"
     "push\0"
     "pop\0"
     "vpush\0"
@@ -210,7 +212,7 @@ ARM32::ARM32() {
   schedModel = "armv6";
   shAdd = 0xfffffffe;  // add with a shifted register
   shAddCls = OC_SHIFT;
-  features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
+  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
              FT_INDEXED | FT_FDIV | FT_CARRY | FT_CLZ | FT_CTZ | FT_BITREV | FT_ANDN;
   // ldr/ldrb any shift of the index, ldrh unscaled; immediates of ldrh, ldrd: 8 bits
   addr.index(0);
@@ -254,7 +256,7 @@ ARM32::ARM32() {
 bool ARM32::enableExt(ExtQuery q) {
   if (q.match("v6")) {
     ext |= EXT_V6;
-    features &= ~(FT_CTZ | FT_BITREV);
+    features &= ~(FT_CTZ | FT_BITREV | FT_ATOMIC_NARROW);  // ldrexb, ldrexh: ARMv6K
     return true;
   }
   bool hadNeon = ext & EXT_NEON;
@@ -318,6 +320,18 @@ void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       uses.push(R0 + k);
     uses.push(R7);
     defs.push(R0);
+  } else if (m.op == ATOMIC_RMW && m.imm == 0xf0) {
+    defs.push(R12);
+  } else if (m.op == ATOMIC_CAS || m.op == ATOMIC_RMW) {
+    u32 n = m.op == ATOMIC_CAS ? 3 : 2;
+    for (u32 k = 0; k < n; k++)
+      uses.push(R0 + k);
+    for (u32 k = n; k < 4; k++)
+      defs.push(R0 + k);
+    defs.push(R0);
+    defs.push(R12);
+    if (m.op == ATOMIC_CAS && m.aux < 4)
+      defs.push(R0 + 1);  // zero extended
   }
 }
 
@@ -540,7 +554,7 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   }
   if (m.pred)
     s.uses.push(FLAGS);
-  if (m.aux & AUX_S)
+  if ((m.aux & AUX_S) || m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != 0xf0))
     s.defs.push(FLAGS);
 }
 
@@ -924,7 +938,7 @@ void ARM32::afterAlloc(MFunc& f) {
     }
     bool isBarrier(u16 op) override {
       return op == P_CALL || op == P_CALLR || op == SVC || op == P_TAIL || op == P_RET || op == P_J || op == BCC ||
-             op == P_JR || op == OP_ASM;
+             op == P_JR || op == OP_ASM || op == ATOMIC_RMW || op == ATOMIC_CAS;
     }
     int tryFold(MBlock& mb, const Vec<u8>&, u32 j, u32 k, bool defsFlags) override {
       if (defsFlags)
@@ -1643,6 +1657,48 @@ struct A32Emitter : Emitter {
         w(cc, 0x0EB00B00 | dd(d) | (e >> 4) << 16 | (e & 15));
       else
         w(cc, 0x0EB00A00 | sd(d) | (e >> 4) << 16 | (e & 15));
+      break;
+    }
+    // ldrex/strex loops between barriers: dmb ish, ARMv6's CP15 c7, c10, 5 of a zero
+    case ATOMIC_RMW:
+    case ATOMIC_CAS: {
+      auto barrier = [&]() {
+        if (v6) {
+          w(AL, 0x03A0C000);  // mov r12, #0
+          w(AL, 0x0E07CFBA);  // mcr p15, 0, r12, c7, c10, 5
+        } else
+          b32(0xF57FF05B);
+      };
+      barrier();
+      if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+        break;
+      // ldrexb/strexb and ldrexh/strexh (ARMv6K) for bytes and halfwords
+      u32 sz = m.aux, ex = sz == 1 ? 0x00400000u : sz == 2 ? 0x00600000u
+                                                           : 0u;
+      if (m.op == ATOMIC_RMW) {
+        u32 op = m.imm == 0x00 ? 0x00800000u : m.imm == 0x40 ? 0x01800000u
+                                           : m.imm == 0x50   ? 0x00000000u
+                                           : m.imm == 0xa0   ? 0x00200000u
+                                                             : 0x01A00000u;
+        w(AL, ex | 0x01900F9F | 2 << 12);                              // ldrex r2, [r0]
+        w(AL, op | (op == 0x01A00000u ? 0 : 2u << 16) | 3 << 12 | 1);  // add/orr/and/eor r3, r2, r1; mov r3, r1
+        w(AL, ex | 0x01800F90 | 12 << 12 | 3);                         // strex r12, r3, [r0]
+        w(AL, 0x03500000 | 12 << 16);                                  // cmp r12, #0
+        w(NE, 0x0A000000 | (-6 & 0xFFFFFF));                           // bne the ldrex
+        barrier();
+        w(AL, 0x01A00002);  // mov r0, r2
+        break;
+      }
+      if (sz < 4)
+        w(AL, (sz == 1 ? 0x06EF0070u : 0x06FF0070u) | 1 << 12 | 1);  // uxtb, uxth r1, r1
+      w(AL, ex | 0x01900F9F | 3 << 12);                              // ldrex r3, [r0]
+      w(AL, 0x01500001 | 3 << 16);                                   // cmp r3, r1
+      w(NE, 0x0A000002);                                             // bne past the loop
+      w(AL, ex | 0x01800F90 | 12 << 12 | 2);                         // strex r12, r2, [r0]
+      w(AL, 0x03500000 | 12 << 16);                                  // cmp r12, #0
+      w(NE, 0x0A000000 | (-7 & 0xFFFFFF));                           // bne the ldrex
+      barrier();
+      w(AL, 0x01A00003);  // mov r0, r3
       break;
     }
     // B:E 10 bytes, 01 halves, 00 words

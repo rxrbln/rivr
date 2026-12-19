@@ -894,6 +894,27 @@ struct Sel : ISel {
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
+    case ::Op::AtomicRmw:
+      if (i->imm == 0xf0) {
+        putP(ATOMIC_RMW).imm = 0xf0;
+        break;
+      }
+      putI(P_MV, A0, reg(i->args[0]));
+      putI(P_MV, A0 + 1, reg(i->args[1]));
+      {
+        MInst& m = putP(ATOMIC_RMW);
+        m.aux = i->size;
+        m.imm = i->imm;
+      }
+      putI(P_MV, v(i), V0);
+      break;
+    case ::Op::AtomicCmpXchg:
+      putI(P_MV, A0, reg(i->args[0]));
+      putI(P_MV, A0 + 1, w64 && i->size == 4 ? sext32(i->args[1]) : reg(i->args[1]));
+      putI(P_MV, A0 + 2, reg(i->args[2]));
+      putP(ATOMIC_CAS).aux = i->size;
+      putI(P_MV, v(i), V0);
+      break;
     case ::Op::Br: {
       putBr(P_J, i->tgt[0]->id);
       break;

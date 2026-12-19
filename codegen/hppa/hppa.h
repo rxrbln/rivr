@@ -117,6 +117,10 @@ enum Op : u16 {
   FSET,      // d, a, b; aux = float condition: d = a cond b
   FBR,       // a, b; aux = float condition, sym = block
   PREFETCH,  // base [, index], imm: ldw (aux 1: ldd) into r0, PA 2.0
+  // Linux light-weight syscalls (LWS) at 0xb0 of the gateway page: r26=ptr,
+  // r25=exp, r24=des -> r28=old; aux 8 (hppa64): r25, r24 point to exp, des
+  ATOMIC_CAS,
+  SYNC,  // memory fence
   P_MV,
   P_FMV,
   P_LA,

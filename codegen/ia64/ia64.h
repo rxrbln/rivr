@@ -159,8 +159,10 @@ enum Op : u16 {
   CLRRRB,
   CTOP,
   WTOP,
-  BSP,      // d = ar.bsp after flushrs
-  SYSCALL,  // r15, out0..: break, -errno in r8
+  BSP,         // d = ar.bsp after flushrs
+  SYSCALL,     // r15, out0..: break, -errno in r8
+  MF,          // memory fence
+  ATOMIC_CAS,  // d, ptr, exp, des: mf, mov ar.ccv = exp, cmpxchg{4,8}.acq; aux = size (exp zero extended)
   P_MV,
   P_FMV,
   P_LA,

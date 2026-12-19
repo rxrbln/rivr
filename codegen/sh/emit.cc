@@ -88,6 +88,8 @@ static constexpr char names[] =
     "vext\0"
     "fipr\0"
     "trapa\0"
+    "atomic.rmw\0"
+    "atomic.cas\0"
     "push\0"
     "pop\0"
     "fpush\0"
@@ -131,7 +133,7 @@ SH4::SH4() {
   // no division (div1 steps are the helpers' job), rotates by one bit only,
   // no misaligned accesses, single precision fmac only; word pairs carry in
   // T (addc, subc)
-  features = FT_MUL | FT_BSWAP | FT_SELECT | FT_FSQRT | FT_FMAF | FT_FMOVE | FT_INDEXED | FT_FDIV | FT_CARRY;
+  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_BSWAP | FT_SELECT | FT_FSQRT | FT_FMAF | FT_FMOVE | FT_INDEXED | FT_FDIV | FT_CARRY;
   // @(r0, rn), @(disp4 * size, rn) (bytes: 0-15)
   addr.index(1);
   addr.dispLo = 0;
@@ -216,6 +218,17 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     return;
   }
   switch (m.op) {
+  case ATOMIC_RMW:
+  case ATOMIC_CAS:
+    if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+      break;
+    for (u32 k = 4; k < (m.op == ATOMIC_CAS ? 7u : 6u); k++)
+      uses.push(k);
+    for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 4u); k++)
+      defs.push(k);
+    if (m.op == ATOMIC_CAS && m.aux < 4)
+      defs.push(5);  // zero extended
+    break;
   // the kernel keeps every register but r0
   case TRAPA:
     uses.push(R3);
@@ -357,6 +370,7 @@ void SH4::schedInfo(const MInst& m, SchedInfo& s) {
   if (applySched(m, s, tbl.e, OP_COUNT))
     return;
   switch (m.op) {
+  case ATOMIC_CAS: s.defs.push(T); break;
   case MOVT:
     s.cls = OC_ALU;
     s.uses.push(T);
@@ -1142,6 +1156,45 @@ struct ShEmitter : Emitter {
       return;
     }
     switch (m.op) {
+    // Linux gUSA: a sequence that the kernel restarts when interrupted, at
+    // r0 + r15 - 2 (its mov #-len, r15), r0 its end, r1 the stack pointer;
+    // the store last. SH-4 has one processor and no barrier: no fence code
+    case ATOMIC_RMW:
+    case ATOMIC_CAS: {
+      if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+        break;
+      // mov.b, mov.w and mov.l (bytes and halfwords sign extended: a
+      // compare-exchange compares them zero extended)
+      u32 sz = m.aux, ms = sz == 1 ? 0 : sz == 2 ? 1
+                                                 : 2,
+          len = m.op == ATOMIC_CAS && sz < 4 ? 10 : 8;
+      if (len > 8)
+        h(0x655C | ms);  // extu.b, extu.w r5, r5
+      i64 at = pc();
+      h(0xC700);                                            // mova @(0, pc), r0
+      h(0x7000 | (u32)(at + 8 + len - ((at & ~3ll) + 4)));  // add #end - r0, r0
+      h(0x6103 | SP << 4);                                  // mov r15, r1
+      h(0xEF00 | (u32)(u8) - (i8)len);                      // mov #-len, r15
+      h(0x6240 | ms);                                       // mov @r4, r2
+      if (len > 8)
+        h(0x622C | ms);  // extu r2, r2
+      if (m.op == ATOMIC_RMW) {
+        static const u16 ops[] = {0x335C, 0x235B, 0x2359, 0x235A, 0x6353};  // add, or, and, xor r5, r3; mov r5, r3
+        u32 o = m.imm == 0x00 ? 0 : m.imm == 0x40 ? 1
+                                : m.imm == 0x50   ? 2
+                                : m.imm == 0xa0   ? 3
+                                                  : 4;
+        h(0x6323);  // mov r2, r3
+        h(ops[o]);
+        h(0x2430 | ms);  // mov r3, @r4
+      } else {
+        h(0x3250);       // cmp/eq r5, r2
+        h(0x8B00);       // bf the end
+        h(0x2460 | ms);  // mov r6, @r4
+      }
+      h(0x6F13);  // mov r1, r15
+      break;
+    }
     case SUB:
       if (d == b && d != a) {
         h(0x600B | d << 8 | d << 4);

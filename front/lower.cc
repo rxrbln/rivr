@@ -445,18 +445,39 @@ struct Lower {
     // the frame pointer where CFAs may be based on it, else 0
     if (e->builtin == BI_FRAME_POINTER)
       return M.framePtr ? emit(Op::Fp) : cnst(0);
-    if (e->builtin == BI_ATOMIC_FENCE) {
+    auto fence = [&]() {
       memSync();
       mem.clear();
       Inst* r = emit(Op::AtomicRmw);
       r->ty = IT_VOID;
       r->imm = 0xf0;
+    };
+    if (e->builtin == BI_ATOMIC_FENCE) {
+      fence();
       return nullptr;
     }
-    if (e->builtin >= BI_ATOMIC_ADD && e->builtin <= BI_ATOMIC_CMPXCHG) {
+    if ((e->builtin >= BI_ATOMIC_ADD && e->builtin <= BI_ATOMIC_CMPXCHG) || e->builtin == BI_ATOMIC_LOAD ||
+        e->builtin == BI_ATOMIC_STORE) {
+      Type* t = e->args[0]->ty->plain()->elem->plain();
       Inst* ptr = rval(e->args[0]);
-      u8 sz = (u8)e->ty->plain()->size();
-      u8 rty = ity(e->ty->plain());
+      u8 sz = (u8)t->size();
+      u8 rty = ity(t);
+      auto res = [&](Inst* r) { return t->kind == Type::Bool ? normBits(r, 8, false) : norm(r, t); };
+      bool ld = e->builtin == BI_ATOMIC_LOAD, st = e->builtin == BI_ATOMIC_STORE;
+      // loads and stores of words between fences, wider ones through the
+      // operations (the lock of 32-bit targets' 64-bit atomics), stores too
+      // where the operations take a lock (SPARC V7/V8)
+      if ((ld || st) && sz * 8u <= M.wordBits && !(st && (M.features & FT_ATOMIC_CALLS))) {
+        Inst* v = st ? rval(e->args[1]) : nullptr;
+        fence();
+        Inst* r = nullptr;
+        if (st)
+          store(ptr, v, sz, true);
+        else
+          r = load(ptr, types.volat(t), TC_ANY);
+        fence();
+        return r;
+      }
       if (e->builtin == BI_ATOMIC_CMPXCHG) {
         Inst* exp = rval(e->args[1]);
         Inst* des = rval(e->args[2]);
@@ -466,9 +487,9 @@ struct Lower {
         addArg(r, des);
         r->ty = rty;
         r->size = sz;
-        return r;
+        return res(r);
       }
-      Inst* val = rval(e->args[1]);
+      Inst* val = ld ? cnst(0) : rval(e->args[1]);
       memSync();
       mem.clear();
       Inst* r = emit(Op::AtomicRmw, ptr, val);
@@ -478,8 +499,9 @@ struct Lower {
                : e->builtin == BI_ATOMIC_OR  ? 0x40
                : e->builtin == BI_ATOMIC_AND ? 0x50
                : e->builtin == BI_ATOMIC_XOR ? 0xa0
-                                             : 0xe0;  // XCHG
-      return r;
+               : ld                          ? 0x10
+                                             : 0xe0;  // XCHG and stores
+      return st ? nullptr : res(r);
     }
     if (e->builtin == BI_PREFETCH) {
       Inst* addr = rval(e->args[0]);

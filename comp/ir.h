@@ -215,8 +215,8 @@ enum class Op : u8 {
   Asm,
   UAvg,           // unsigned rounded average of byte or halfword lanes, (a + b + 1) >> 1
   Fp,             // as Sp, the frame pointer of a target that bases CFAs on it (IRModule::framePtr: RISC-V s0)
-  AtomicRmw,      // args[0]=ptr, args[1]=val; size=4|8, imm=subOp (0x00 add, 0x40 or, 0x50 and, 0xa0 xor, 0xe0 xchg)
-  AtomicCmpXchg,  // args[0]=ptr, args[1]=expected, args[2]=desired; size=4|8
+  AtomicRmw,      // args[0]=ptr, args[1]=val; size=1|2|4|8 (narrower than the word: the bits above undefined), imm=subOp (0x00 add, 0x40 or, 0x50 and, 0xa0 xor, 0xe0 xchg, 0x10 load, 0xf0 fence)
+  AtomicCmpXchg,  // args[0]=ptr, args[1]=expected, args[2]=desired; size=1|2|4|8, the result as AtomicRmw's
   VaStart,        // args[0]=va_list ptr, args[1]=vaSave slot ptr
   Alloca,         // args[0]=byte count (IT_W), returns 16-byte-aligned stack pointer (IT_W)
   StackSave,      // returns current stack pointer (IT_W)
@@ -631,9 +631,17 @@ enum Feature : u64 {
   FT_FSRM = 1ull << 43,     // x86 Fast Short REP MOVSB/STOSB
   FT_CCMP = 1ull << 44,     // compares under the condition of the one before (And, Or of compares)
   FT_ANDN = 1ull << 45,     // and with a complement (And of a Not)
-  FT_LAST = FT_ANDN,
+  // AtomicRmw and AtomicCmpXchg of words in the backend; without it or FT_CAS
+  // calls of helpers (__atomic_fetch_add_4, __sync_val_compare_and_swap_4, ...)
+  FT_ATOMIC = 1ull << 46,
+  FT_CAS = 1ull << 47,            // of the atomics only AtomicCmpXchg (and fences): the others by a loop of it
+  FT_ATOMIC_NARROW = 1ull << 48,  // AtomicRmw and AtomicCmpXchg of 1 and 2 bytes in the backend (else a word's loop)
+  FT_ATOMIC_CALLS = 1ull << 49,   // word atomics by the target's own runtime helpers (helpers())
+  FT_LAST = FT_ATOMIC_CALLS,
 };
 // a fused multiply-add instruction for float type ty
+// atomic operations of words: the target's or its runtime helpers'
+inline bool hasAtomics(u64 features) { return (features & (FT_ATOMIC | FT_CAS | FT_ATOMIC_CALLS)) != 0; }
 inline bool hasFMA(u64 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)

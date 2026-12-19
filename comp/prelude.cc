@@ -129,6 +129,13 @@ fn __rv_atomic_release() {
     atomic_xchg(&__rv_atomic_lock, 0 as u32);
 }
 
+fn u64 __atomic_load_8(*u64 ptr, i32 _model) {
+    __rv_atomic_acquire();
+    u64 v = *ptr;
+    __rv_atomic_release();
+    return v;
+}
+
 fn u64 __atomic_fetch_add_8(*u64 ptr, u64 val, i32 _model) {
     __rv_atomic_acquire();
     u64 old = *ptr;

@@ -93,6 +93,8 @@ static constexpr char names[] =
     "ftoi\0"
     "faddu32\0"
     "trap\0"
+    "atomic.rmw\0"
+    "atomic.cas\0"
     "leab\0"
     "jmpx\0"
     "movem.st\0"
@@ -152,7 +154,7 @@ M68K::M68K() {
   // 68020: 32-bit products and quotients, 64-bit products, misaligned
   // accesses; the 68881 has fsqrt, no fused multiply-add; add and subtract
   // with the X bit
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY;
+  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY;
   // (d8, an, xn.l * 1/2/4/8) and (d16, an)
   addr.index(15);
   addr.indexDisp = true;
@@ -193,6 +195,14 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
       uses.push(sysRegs[k]);
     defs.push(D0);
     clobber = true;
+  }
+  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != 0xf0)) {
+    uses.push(A0);
+    uses.push(m.op == ATOMIC_CAS ? D0 : D1);
+    uses.push(D1);
+    defs.push(D0);
+    if (m.op == ATOMIC_RMW)
+      defs.push(D1 + 1);
   }
 }
 
@@ -1043,6 +1053,35 @@ struct M68kEmitter : Emitter {
       b16(0xF200 | d);
       b16(0x6000 | reg(a) << 7);
       break;  // fmove.l fps, Dd
+    // cas.l (the 68020 manual, 4-71), the operations in a loop of it; nop
+    // waits for pending bus cycles (the 68040 manual, 9.2.5)
+    case ATOMIC_RMW:
+    case ATOMIC_CAS:
+      if (m.op == ATOMIC_RMW && m.imm == 0xf0) {
+        b16(0x4E71);  // nop
+        break;
+      }
+      {
+        // cas.b, cas.w and cas.l compare and store their size only
+        u16 cas = m.aux == 1 ? 0x0AD0 : m.aux == 2 ? 0x0CD0
+                                                   : 0x0ED0;
+        if (m.op == ATOMIC_CAS) {
+          b16(cas);  // cas d0, d1, (a0)
+          b16(0x0040);
+          break;
+        }
+        b16(m.aux == 1 ? 0x1010 : m.aux == 2 ? 0x3010
+                                             : 0x2010);  // move (a0), d0
+        b16(0x2400);                                     // move.l d0, d2
+        b16(m.imm == 0x00 ? 0xD481 : m.imm == 0x40 ? 0x8481
+                                 : m.imm == 0x50   ? 0xC481
+                                 : m.imm == 0xa0   ? 0xB382
+                                                   : 0x2401);  // add/or/and/eor.l d1, d2; move.l d1, d2
+        b16(cas);                                            // cas d0, d2, (a0)
+        b16(0x0080);
+      }
+      b16(0x66F6);  // bne.s the move to d2
+      break;
     // tst.l s; bpl.s over; fadd.d #2^32, fpd
     case FADDU32:
       b16(0x4A80 | s);

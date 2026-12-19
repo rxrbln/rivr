@@ -646,6 +646,11 @@ struct Legalizer {
     case Op::AtomicRmw: {
       if (H != 32)
         fatal("internal: cannot legalize %u-bit '%s'", 2 * H, opName(i->op));
+      if (i->imm == 0x10) {  // load
+        Inst* args[2] = {i->args[0], kw(5)};
+        call(helper("__atomic_load_8"), args, 2, WT, i, nullptr);
+        return nullptr;
+      }
       const char* fn = i->imm == 0x00   ? "__atomic_fetch_add_8"
                        : i->imm == 0x40 ? "__atomic_fetch_or_8"
                        : i->imm == 0x50 ? "__atomic_fetch_and_8"

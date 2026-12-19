@@ -76,6 +76,8 @@ static constexpr char names[] =
     "fstod\0"
     "fdtos\0"
     "ta\0"
+    "atomic.rmw\0"
+    "atomic.cas\0"
     "flushw\0"
     "save\0"
     "prefetch\0"
@@ -167,13 +169,13 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64), krnl(krnl) {
   // generic helpers divide. V8 umul/smul/udiv/sdiv with %y (+v8), V9
   // mulx/udivx/sdivx and conditional moves on icc, xcc and fcc0; 32-bit
   // words carry in icc (addcc, addx)
-  features = FT_ANDN | FT_FSQRT | FT_FDIV | FT_INDEXED | (v8 ? (u64)(FT_MUL | FT_DIV) : (u64)FT_MULSTEP) | (v9 ? 0ull : (u64)FT_CARRY);
+  features = FT_ANDN | FT_FSQRT | FT_FDIV | FT_INDEXED | (v8 ? (u64)(FT_MUL | FT_DIV) : (u64)FT_MULSTEP) | (v9 ? 0ull : (u64)(FT_CARRY | FT_ATOMIC_CALLS));
   // [rs1 + rs2] or [rs1 + simm13]
   addr.index(1);
   addr.dispLo = -4096;
   addr.dispHi = 4095;
   if (v9) {
-    features |= FT_SELECT | FT_CMP32 | FT_BSWAP_MEM | FT_UADDSAT | FT_POPCNT;
+    features |= FT_ATOMIC | FT_SELECT | FT_CMP32 | FT_BSWAP_MEM | FT_UADDSAT | FT_POPCNT;
     visUnit();
   }
   // outs and globals are caller saved; the locals and ins belong to the
@@ -252,7 +254,7 @@ bool SPARC::enableExt(ExtQuery q) {
     v8 = true;
   if (!v9 && (ext & S_V8P) && !v8plus) {
     v8plus = true;
-    features |= FT_SELECT | FT_MULDIV64 | FT_BSWAP_MEM | FT_UADDSAT;
+    features |= FT_ATOMIC | FT_SELECT | FT_MULDIV64 | FT_BSWAP_MEM | FT_UADDSAT;
     // 64-bit values only in %g and %o: Linux keeps their upper halves for
     // 32-bit tasks (signal32.c), window spills store words (ttable.h)
     for (u32 r = 0; r < 6; r++)
@@ -291,17 +293,59 @@ bool SPARC::enableExt(ExtQuery q) {
 // calls, by a small operand the short way, 12 steps (the V8 manual's
 // Appendix E .umul takes it where both are small);
 // the double word's from the word products
+#define SPARC_MUL_HELPERS             \
+  "fn u32 __mulsi3(u32 a, u32 b) {\n" \
+  "    if (a < 4096)\n"               \
+  "        return (a & 4095) * b;\n"  \
+  "    if (b < 4096)\n"               \
+  "        return a * (b & 4095);\n"  \
+  "    a * b\n"                       \
+  "}\n"                               \
+  "fn u64 __muldi3(u64 a, u64 b) { a * b }\n"
+#define SPARC_RMW(name, op)                                     \
+  "fn u32 __atomic_fetch_" name "_4(*u32 p, u32 v, i32 _m) {\n" \
+  "    __rv_sparc_acquire();\n"                                 \
+  "    u32 o = *p;\n"                                           \
+  "    *p = o " op " v;\n"                                      \
+  "    __rv_sparc_release();\n"                                 \
+  "    o\n"                                                     \
+  "}\n"
+// V7 and V8 without compare-and-swap: atomics under a lock of ldstub (the
+// V8 manual, B.7), one for the program; not shared between processes
+#define SPARC_ATOMIC_HELPERS                                                                                                                                    \
+  "u8 __rv_sparc_lock = 0;\n"                                                                                                                                   \
+  "fn u32 __rv_ldstub(*u8 p) {\n"                                                                                                                               \
+  "    u32 r = 0;\n"                                                                                                                                            \
+  "    asm volatile(0xd06a0000 as u32 : \"o0\"(r) : \"o0\"(p) : \"memory\");\n"                                                                                 \
+  "    r\n"                                                                                                                                                     \
+  "}\n"                                                                                                                                                         \
+  "fn __rv_sparc_acquire() {\n"                                                                                                                                 \
+  "    while (__rv_ldstub(&__rv_sparc_lock) != 0) {}\n"                                                                                                         \
+  "}\n"                                                                                                                                                         \
+  "fn __rv_sparc_release() {\n"                                                                                                                                 \
+  "    atomic_fence();\n"                                                                                                                                       \
+  "    __rv_sparc_lock = 0;\n"                                                                                                                                  \
+  "}\n" SPARC_RMW("add", "+") SPARC_RMW("or", "|") SPARC_RMW("and", "&") SPARC_RMW("xor", "^") "fn u32 __atomic_exchange_4(*u32 p, u32 v, i32 _m) {\n"          \
+                                                                                               "    __rv_sparc_acquire();\n"                                    \
+                                                                                               "    u32 o = *p;\n"                                              \
+                                                                                               "    *p = v;\n"                                                  \
+                                                                                               "    __rv_sparc_release();\n"                                    \
+                                                                                               "    o\n"                                                        \
+                                                                                               "}\n"                                                            \
+                                                                                               "fn u32 __sync_val_compare_and_swap_4(*u32 p, u32 e, u32 d) {\n" \
+                                                                                               "    __rv_sparc_acquire();\n"                                    \
+                                                                                               "    u32 o = *p;\n"                                              \
+                                                                                               "    if (o == e)\n"                                              \
+                                                                                               "        *p = d;\n"                                              \
+                                                                                               "    __rv_sparc_release();\n"                                    \
+                                                                                               "    o\n"                                                        \
+                                                                                               "}\n"
 RuntimeHelpers SPARC::helpers() {
-  if (v8)
+  if (isa9())
     return {};
-  return {RH_MUL | RH_MUL64, "fn u32 __mulsi3(u32 a, u32 b) {\n"
-                             "    if (a < 4096)\n"
-                             "        return (a & 4095) * b;\n"
-                             "    if (b < 4096)\n"
-                             "        return a * (b & 4095);\n"
-                             "    a * b\n"
-                             "}\n"
-                             "fn u64 __muldi3(u64 a, u64 b) { a * b }\n"};
+  if (v8)
+    return {0, SPARC_ATOMIC_HELPERS};
+  return {RH_MUL | RH_MUL64, SPARC_MUL_HELPERS SPARC_ATOMIC_HELPERS};
 }
 
 // V7 and V8 write %y three instructions late (the V8 manual, B.29 "Write
@@ -342,6 +386,16 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       uses.push(O0 + k);
     defs.push(O0);
     clobber = true;
+    break;
+  case ATOMIC_RMW:
+  case ATOMIC_CAS:
+    if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+      break;
+    for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 2u); k++)
+      uses.push(O0 + k);
+    defs.push(O0 + 2);
+    if (m.op == ATOMIC_RMW)
+      defs.push(O0 + 3);
     break;
   case FLUSHW: clobber = true; break;
   default: break;
@@ -514,7 +568,7 @@ void SPARC::finalize(MFunc& f) {
     }
     bool isBarrier(u16 op) override {
       return op == P_CALL || op == P_CALLR || op == TA || op == P_TAIL || op == P_RET || op == P_J || op == BICC ||
-             op == BPR || op == CBCOND || op == P_JR || op == OP_ASM;
+             op == BPR || op == CBCOND || op == P_JR || op == OP_ASM || op == ATOMIC_RMW || op == ATOMIC_CAS;
     }
     int tryFold(MBlock& mb, const Vec<u8>&, u32 j, u32 k, bool defsFlags) override {
       if (defsFlags)
@@ -682,7 +736,7 @@ struct SparcEmitter : Emitter {
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
     if (m.op == CMP || m.op == ADDCC || m.op == SUBCC || (m.op <= XNOR && (m.aux & 1)) || m.op == FCMP || m.op == TA ||
-        m.op == CBCOND || m.op == MULSCC)
+        m.op == CBCOND || m.op == MULSCC || (m.op == ATOMIC_RMW && m.imm != 0xf0))
       d.defs.push(CC);
     if (m.op == MULSCC)
       d.uses.push(CC);
@@ -696,7 +750,7 @@ struct SparcEmitter : Emitter {
       d.defs.push(GSR);
     if (m.op == FALIGNDATA || m.op == BSHUFFLE || m.op == FPACK16)
       d.uses.push(GSR);
-    d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY || m.op == WRGSR;
+    d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY || m.op == WRGSR || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
     d.load = (m.op >= LDUB && m.op <= LDX) || m.op == LDF || m.op == LDDF;
     d.store = (m.op >= STB && m.op <= STX) || m.op == STF || m.op == STDF;
     d.slot = !d.barrier;
@@ -1237,6 +1291,39 @@ struct SparcEmitter : Emitter {
         b32(f3(2, O0, 0x04, G0, O0));
       }
       break;
+    // V9 casa/casxa (ASI_PRIMARY) between membars, the operations by a
+    // compare-and-swap loop; V7 and V8 have only the fence: stbar (V8) and
+    // an ldstub, ordered as a load and a store (the V8 manual, 6.2)
+    case ATOMIC_RMW:
+    case ATOMIC_CAS: {
+      if (!isa9) {
+        if (T.v8)
+          b32(0x8143C000);              // stbar
+        b32(f3i(3, G0, 0x0D, SP, -1));  // ldstub [%sp - 1], %g0
+        break;
+      }
+      const u32 MEMBAR = 0x8143E00F;  // membar #LoadLoad | #StoreLoad | #LoadStore | #StoreStore
+      b32(MEMBAR);
+      if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+        break;
+      bool x = m.aux == 8;
+      u32 cas = x ? 0x3E : 0x3C, o1 = O0 + 1, o2 = O0 + 2, o3 = O0 + 3;
+      if (m.op == ATOMIC_CAS) {
+        b32(f3(3, o2, cas, O0, o1) | 0x80 << 5);  // cas [%o0], %o1, %o2
+      } else {
+        u32 op3 = m.imm == 0x00 ? 0x00 : m.imm == 0x50 ? 0x01
+                                     : m.imm == 0xa0   ? 0x03
+                                                       : 0x02;
+        b32(f3(3, o2, x ? 0x0B : 0x00, O0, G0));           // ldx/lduw [%o0], %o2
+        b32(f3(2, o3, op3, m.imm == 0xe0 ? G0 : o2, o1));  // add/and/xor/or %o2, %o1, %o3; xchg: mov %o1, %o3
+        b32(f3(3, o3, cas, O0, o2) | 0x80 << 5);           // cas [%o0], %o2, %o3
+        b32(f3(2, G0, 0x14, o2, o3));                      // cmp %o2, %o3
+        br(C_NE | (x ? CC_X : 0), -12);                    // bne the operation
+        b32(f3(2, o2, 0x02, G0, o3));                      // mov %o3, %o2
+      }
+      b32(MEMBAR);
+      break;
+    }
     // V9 flushw; V8 Linux's ST_FLUSH_WINDOWS trap (ta 3)
     case FLUSHW: b32(isa9 ? 0x81580000 : 0x91d02003); break;
     case SAVE:

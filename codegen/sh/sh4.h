@@ -119,14 +119,16 @@ enum Op : u16 {
   FCNVSD,
   FCNVDS,  // d, a: single to double, double to single
   FMOVSR,
-  FMOVRS,  // d, a: single from word bits, word from single bits
-  VLD,     // quad d, base [, index]: four fmov.s, imm displacement, AUX_UPD @base+
-  VST,     // base, quad [, index]
-  VSPLAT,  // quad d, single a
-  VMV,     // quad d, a
-  VEXT,    // single d, quad a: its lane 3
-  FIPR,    // quad d, d, a: lane 3 of d = the inner product of a and d
-  TRAPA,   // aux = argument count
+  FMOVRS,      // d, a: single from word bits, word from single bits
+  VLD,         // quad d, base [, index]: four fmov.s, imm displacement, AUX_UPD @base+
+  VST,         // base, quad [, index]
+  VSPLAT,      // quad d, single a
+  VMV,         // quad d, a
+  VEXT,        // single d, quad a: its lane 3
+  FIPR,        // quad d, d, a: lane 3 of d = the inner product of a and d
+  TRAPA,       // aux = argument count
+  ATOMIC_RMW,  // fixed r4=ptr, r5=val -> r2=old, clobbers r0, r1, r3; imm=subOp (0xf0: fence, no code)
+  ATOMIC_CAS,  // fixed r4=ptr, r5=exp, r6=des -> r2=old, clobbers r0, r1, T
   PUSH,
   POP,  // mov.l r, @-r15 / @r15+, r: r[0]
   FPUSH,

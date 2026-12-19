@@ -142,6 +142,8 @@ enum Builtin : u8 { BI_NONE,
                     BI_ALLOCA,
                     BI_STACK_SAVE,
                     BI_STACK_RESTORE,
+                    BI_ATOMIC_LOAD,
+                    BI_ATOMIC_STORE,
                     BI_COUNT };
 enum class EK : u8 { Int,
                      Float,

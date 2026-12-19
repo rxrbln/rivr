@@ -1,0 +1,80 @@
+// atomic loads, stores, add, or, and, xor, exchange and compare-exchange of
+// 8- to 64-bit integers in globals and on the stack, results used and
+// unused, fences: the old values and the memory after them
+// modes: soft obj
+// not-on: avr bfin i860
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+u32 g32 = 5;
+u64 g64 = 0x1_0000_0005;
+
+fn i64 id(i64 x) {
+    return x;
+}
+
+fn main() {
+    *u32 p = &g32;
+    printf("%u ", atomic_add(p, 3 as u32));
+    printf("%u ", atomic_or(p, 0x30 as u32));
+    printf("%u ", atomic_and(p, 0x1f as u32));
+    printf("%u ", atomic_xor(p, 0xff as u32));
+    printf("%u ", atomic_xchg(p, 7 as u32));
+    printf("%u ", atomic_cmpxchg(p, 6 as u32, 9 as u32));
+    printf("%u ", atomic_cmpxchg(p, 7 as u32, 9 as u32));
+    atomic_fence();
+    printf("%u\n", g32);
+
+    *u64 q = &g64;
+    printf("%u ", atomic_add(q, 0xffff_ffff as u64));
+    printf("%u ", atomic_or(q, 0x8000_0000_0000_0000));
+    printf("%u ", atomic_and(q, 0xffff_0000_ffff_ffff));
+    printf("%u ", atomic_xor(q, 0x1_0000_0001 as u64));
+    printf("%u ", atomic_xchg(q, 42 as u64));
+    printf("%u ", atomic_cmpxchg(q, 0x1_0000_002a as u64, 1 as u64));
+    printf("%u ", atomic_cmpxchg(q, 42 as u64, 0xdead_beef_0000_0001));
+    printf("%u\n", g64);
+
+    i32 s = id(-3) as i32;
+    i64 t = id(-0x1_0000_0000);
+    atomic_add(&s, -5 as i32);
+    atomic_add(&t, id(-1));
+    for (isize k = 0; k < 10; k += 1) {
+        atomic_add(&s, k as i32);
+        atomic_xor(&t, k as i64);
+    }
+    i32 old = atomic_cmpxchg(&s, 37 as i32, -1 as i32);
+    printf("%d %d %d %d\n", old, s, t, atomic_xchg(&t, 0 as i64));
+
+    // bytes and halfwords: their neighbours stay, signed old values extended
+    [8]u8 b;
+    for (isize k = 0; k < 8; k += 1)
+        b[k] = (0x11 * (k + 1)) as u8;
+    printf("%u ", atomic_add(&b[1], 0xf0 as u8));
+    printf("%u ", atomic_or(&b[2], 0x0f as u8));
+    printf("%u ", atomic_and(&b[3], 0x0f as u8));
+    printf("%u ", atomic_xor(&b[4], 0xff as u8));
+    printf("%u ", atomic_xchg(&b[5], 0x80 as u8));
+    printf("%u ", atomic_cmpxchg(&b[6], 1 as u8, 2 as u8));
+    printf("%u", atomic_cmpxchg(&b[7], 0x88 as u8, 0x99 as u8));
+    for (isize k = 0; k < 8; k += 1)
+        printf(" %u", b[k]);
+    printf("\n");
+    [4]i16 hw;
+    for (isize k = 0; k < 4; k += 1)
+        hw[k] = (-1000 * (k + 1)) as i16;
+    i8 c = id(-100) as i8;
+    i32 n = id(-5) as i32;
+    printf("%d ", atomic_add(&hw[1], 3000 as i16) as i64);
+    printf("%d ", atomic_xchg(&hw[2], -1 as i16) as i64);
+    printf("%d ", atomic_cmpxchg(&hw[3], -4000 as i16, 7 as i16) as i64);
+    printf("%d ", atomic_add(&c, -100 as i8) as i64);
+    printf("%d", atomic_add(&n, 1 as i32) as i64);
+    printf(" %d %d %d %d %d %d\n", hw[0], hw[1], hw[2], hw[3], c, n);
+
+    // loads and stores
+    atomic_store(&b[0], 0xfe as u8);
+    atomic_store(&g32, 0x1234_5678 as u32);
+    atomic_store(&g64, 0x8765_4321_0fed_cba9);
+    printf("%u %u %u\n", atomic_load(&b[0]), atomic_load(&g32), atomic_load(&g64));
+}

@@ -1462,6 +1462,21 @@ struct Sel : ISel {
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
+    case ::Op::AtomicRmw:
+      if (i->imm != 0xf0)
+        fatal("internal: ia64 atomic_rmw %#x", (u32)i->imm);
+      putP(MF);
+      break;
+    case ::Op::AtomicCmpXchg: {
+      u32 e = reg(i->args[1]);
+      if (i->size == 4) {
+        u32 z = newV();
+        putI(EXTRU, z, e, 32 << 8);
+        e = z;
+      }
+      putR3(ATOMIC_CAS, v(i), reg(i->args[0]), e, reg(i->args[2])).aux = i->size;
+      break;
+    }
     case ::Op::Br: {
       putBr(P_J, i->tgt[0]->id);
       break;

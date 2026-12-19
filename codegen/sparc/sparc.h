@@ -102,11 +102,13 @@ enum Op : u16 {
   FTOI,
   FTOX,  // d, a: truncated into an FPR; imm 1 single operand
   FSTOD,
-  FDTOS,     // d, a
-  TA,        // Linux system call, aux arguments
-  FLUSHW,    // the register windows to the stack (V8: Linux trap 3)
-  SAVE,      // imm = -frame size
-  PREFETCH,  // base [, index], imm; aux = fcn (V9: 0 several reads, 2 several writes)
+  FDTOS,       // d, a
+  TA,          // Linux system call, aux arguments
+  ATOMIC_RMW,  // fixed O0=ptr, O1=val -> O2=old, clobbers O3 and the flags; aux=size (4|8), imm=subOp (0xf0: barrier only, also V7 and V8)
+  ATOMIC_CAS,  // fixed O0=ptr, O1=exp, O2=des -> O2=old; aux=size (V9 instructions)
+  FLUSHW,      // the register windows to the stack (V8: Linux trap 3)
+  SAVE,        // imm = -frame size
+  PREFETCH,    // base [, index], imm; aux = fcn (V9: 0 several reads, 2 several writes)
   P_MV,
   P_FMV,  // copies; P_FMV imm: 1 single, 2 odd source, 4 odd destination
   P_LA,

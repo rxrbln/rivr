@@ -125,6 +125,8 @@ static constexpr char names[] =
     "br.wtop\0"
     "bsp\0"
     "syscall\0"
+    "mf\0"
+    "cmpxchg\0"
     "mov\0"
     "fmov\0"
     "la\0"
@@ -160,7 +162,7 @@ IA64::IA64() {
   mulDigits = 4;
   shAdd = 0x1e;  // shladd
   balance = true;
-  features = FT_ANDN | FT_MUL | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_POPCNT | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP | FT_FMINMAX | FT_PREFETCH;
+  features = FT_CAS | FT_ANDN | FT_MUL | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_POPCNT | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP | FT_FMINMAX | FT_PREFETCH;
   // no displacements; post-increments by 9 bits
   addr.dispLo = addr.dispHi = 0;
   addr.post = 0xff;
@@ -738,8 +740,8 @@ RIVR_NOINLINE static bool packs(u32 m, u32 i, u32 f, u32 b, u32 l, u32 a) {
 
 // resources for dependencies: GRs, FRs, predicates, branch registers,
 // ar.pfs, the frame marker (with the register stack engine state)
-const u16 RES_F = 128, RES_P = 256, RES_B = 320, RES_PFS = 328, RES_CFM = 329, RES_LC = 330, RES_EC = 331, RES_PROT = 332;
-const u32 RES_COUNT = 333;
+const u16 RES_F = 128, RES_P = 256, RES_B = 320, RES_PFS = 328, RES_CFM = 329, RES_LC = 330, RES_EC = 331, RES_PROT = 332, RES_CCV = 333;
+const u32 RES_COUNT = 334;
 // calls, alloc and system calls also bound the scheduling regions
 // SF_SLOT2: only in the last slot of a bundle (counted loop branches)
 // SF_ADV: an advanced load (ld.a), SF_CHECK: its check (ld.c.clr)
@@ -1568,6 +1570,27 @@ struct IaEmitter : Emitter {
       x.target = (i32)m.sym;
       x.back = true;
       x.flags = SF_SLOT2;
+      break;
+    }
+    // mf (M24); cmpxchg (M16) compares with ar.ccv, written by M29 a group
+    // before (Intel Itanium Architecture SDM, vol. 3)
+    case MF:
+    case ATOMIC_CAS: {
+      Ins& f = add(U_M, opc(0) | fld(2, 31, 2) | fld(2, 27, 4));
+      f.flags = SF_BARRIER;
+      if (m.op == MF)
+        break;
+      Ins& c = add(U_M, opc(1) | fld(0x2a, 27, 6) | fld(32, 20, 7) | fld(b, 13, 7));
+      c.r(b);
+      c.w(RES_CCV);
+      c.flags = SF_BARRIER;
+      Ins& x = add(U_M, opc(4) | fld(m.aux == 8 ? 3 : 2, 30, 6) | fld(1, 27, 1) | fld(a, 20, 7) | fld(m.r[3], 13, 7) | fld(d, 6, 7));
+      x.r(a);
+      x.r(m.r[3]);
+      x.r(RES_CCV);
+      x.w(d);
+      x.flags = SF_BARRIER | SF_LOAD | SF_STORE;
+      x.lat = 2;
       break;
     }
     // the error flag r10 is -1 with the error number in r8
@@ -2672,6 +2695,8 @@ struct IaEmitter : Emitter {
     case P_ENTRY:
     case P_LAB:
     case SYSCALL:
+    case MF:
+    case ATOMIC_CAS:
     case ALLOC:
     case FDIVD:
     case FDIVS:

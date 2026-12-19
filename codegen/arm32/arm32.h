@@ -197,10 +197,12 @@ enum Op : u16 {
   CLZ,
   RBIT,  // d, a
   SEL,
-  FSEL,   // d, x, y, imm = condition (| double << 4): d = cond ? x : y
-  SETCC,  // d, imm = condition
-  BCC,    // imm = condition, sym = block
-  SVC,    // aux = argument count
+  FSEL,        // d, x, y, imm = condition (| double << 4): d = cond ? x : y
+  SETCC,       // d, imm = condition
+  BCC,         // imm = condition, sym = block
+  SVC,         // aux = argument count
+  ATOMIC_RMW,  // fixed R0=ptr, R1=val -> R0=old, clobbers R2, R3, R12, flags; imm=subOp (0xf0: barrier only)
+  ATOMIC_CAS,  // fixed R0=ptr, R1=exp, R2=des -> R0=old, clobbers R3, R12, flags
   PUSH,
   POP,  // imm = register mask
   VPUSH,

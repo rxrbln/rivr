@@ -123,7 +123,7 @@ BPF::BPF(bool be) {
   cc = CC_BPF;
   abiExt = ABI_EXT_NONE;
   softFloat = true;
-  features = FT_MUL | FT_DIV | FT_REM | FT_DIV32 | FT_CMP32 | FT_BSWAP | FT_MISALIGNED;
+  features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_DIV32 | FT_CMP32 | FT_BSWAP | FT_MISALIGNED;
   addr.dispLo = -32768;
   addr.dispHi = 32767;
   // r0..r5 caller-saved, r6..r9 callee-saved (VM saves/restores across calls),

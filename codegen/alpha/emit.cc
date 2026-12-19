@@ -132,6 +132,8 @@ static constexpr char opNames[] =
     "gp\0"
     "lab\0"
     "callsys\0"
+    "atomic.rmw\0"
+    "atomic.cas\0"
     "fset\0"
     "ufloat\0"
     "keep\0"
@@ -262,6 +264,8 @@ const OpInfo info[OP_COUNT] = {
     {F_P, 0, 0},
     {F_P, 0, 0},
     {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
 };
 
 static constexpr char intNames[] =
@@ -313,12 +317,12 @@ Alpha::Alpha() {
   dwarfRA = RA;
   abiExt = ABI_EXT_SEXT32;
   cc = CC_ALPHA;
-  shAdd = shSub = 0xc;                                // s4addq, s8addq, s4subq, s8subq
-  features = FT_MUL | FT_SELECT | FT_FDIV | FT_ANDN;  // EV56: no division, FIX adds sqrt and register moves
-  elfAbs32 = 1;                                       // R_ALPHA_REFLONG
-  elfAbsWord = 2;                                     // R_ALPHA_REFQUAD
-  elfRelative = 27;                                   // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
-  hashEnt = 8;                                        // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
+  shAdd = shSub = 0xc;                                            // s4addq, s8addq, s4subq, s8subq
+  features = FT_ATOMIC | FT_MUL | FT_SELECT | FT_FDIV | FT_ANDN;  // EV56: no division, FIX adds sqrt and register moves
+  elfAbs32 = 1;                                                   // R_ALPHA_REFLONG
+  elfAbsWord = 2;                                                 // R_ALPHA_REFQUAD
+  elfRelative = 27;                                               // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
+  hashEnt = 8;                                                    // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
   pageSize = 8192;
   // the 21164's 32-byte Dcache blocks (21164 Hardware Reference Manual 2.1.6.1)
   prefetchAhead = 256;
@@ -360,6 +364,12 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     for (u32 r = A0; r <= 25; r++)
       defs.push(r);
     defs.push(PV);
+  }
+  if (m.op == ATOMIC_CAS || (m.op == ATOMIC_RMW && m.imm != 0xf0)) {
+    for (u32 k = 0; k < (m.op == ATOMIC_CAS ? 3u : 2u); k++)
+      uses.push(A0 + k);
+    defs.push(V0);
+    defs.push(T0);
   }
 }
 
@@ -446,7 +456,7 @@ static bool usesAt(const MInst& m) {
 // instructions that transfer control or contain a branch
 static bool control(u16 op) {
   return info[op].fmt == F_BR || op == P_J || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == P_JR ||
-         op == P_SYS || op == P_FSET || op == P_UFLOAT || op == P_GP || op == P_LAB;
+         op == P_SYS || op == ATOMIC_RMW || op == ATOMIC_CAS || op == P_FSET || op == P_UFLOAT || op == P_GP || op == P_LAB;
 }
 
 // Software completion of IEEE exceptions (Alpha Architecture Handbook,
@@ -721,6 +731,32 @@ struct AlphaEmitter : Emitter {
         b32(opr(0x10, 0x29, ZERO, V0, AT));
         b32(opr(0x11, 0x26, A3, AT, V0));
         break;
+      // load-locked/store-conditional loops between mb (Alpha Architecture Handbook 4.2.4, 5.5)
+      case ATOMIC_RMW:
+      case ATOMIC_CAS: {
+        b32(0x63FF4000);  // mb
+        if (m.op == ATOMIC_RMW && m.imm == 0xf0)
+          break;
+        bool q = m.aux == 8;
+        b32(mem(q ? 0x2B : 0x2A, V0, A0, 0));  // ldq_l/ldl_l v0, 0(a0)
+        if (m.op == ATOMIC_RMW) {
+          u32 opc = m.imm == 0x00 ? 0x10u : 0x11u;
+          u32 fn = m.imm == 0x00 ? (q ? 0x20u : 0x00u) : m.imm == 0x50 ? 0x00u
+                                                     : m.imm == 0xa0   ? 0x40u
+                                                                       : 0x20u;
+          b32(opr(opc, fn, m.imm == 0xe0 ? ZERO : V0, A0 + 1, T0));  // addq/addl/and/xor/bis t0, v0, a1; bis t0, zero, a1
+          b32(mem(q ? 0x2F : 0x2E, T0, A0, 0));                      // stq_c/stl_c t0, 0(a0)
+          b32(bra(0x39, T0, -4));                                    // beq t0, the ldx_l
+        } else {
+          b32(opr(0x10, 0x2D, V0, A0 + 1, T0));    // cmpeq v0, a1, t0
+          b32(bra(0x39, T0, 3));                   // beq t0, past the loop
+          b32(opr(0x11, 0x20, ZERO, A0 + 2, T0));  // bis zero, a2, t0
+          b32(mem(q ? 0x2F : 0x2E, T0, A0, 0));    // stq_c/stl_c t0, 0(a0)
+          b32(bra(0x39, T0, -6));                  // beq t0, the ldx_l
+        }
+        b32(0x63FF4000);  // mb
+        break;
+      }
       case P_FSET:
         b32(opl(0x11, 0x20, ZERO, 1, m.r[0]));
         b32(bra(m.imm ? 0x35 : 0x31, m.r[1], 1));

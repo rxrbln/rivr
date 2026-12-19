@@ -1,0 +1,80 @@
+// atomics under contention: processes sharing an anonymous mapping add,
+// exchange and compare-exchange in loops; a spin lock of an exchange guards
+// a plain counter. Locks of the 32-bit targets' 64-bit atomics and SPARC
+// V7's (a lock in each process) are not shared, so 64-bit counters only on
+// 64-bit targets; SH-4's restartable sequences are atomic on its one
+// processor, qemu runs them so in threads only, not in processes
+// not-on: sparc sh4 avr bfin i860
+// not-modes: jit
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.proc;
+
+const isize PROCS = 4;
+const isize ROUNDS = 20000;
+
+struct Shared {
+    u32 add, cas, lock, plain;
+    u64 add64, cas64;
+    [4]u8 bytes;
+    [2]u16 halves;
+}
+
+fn work(*Shared s, isize id) {
+    for (isize k = 0; k < ROUNDS; k += 1) {
+        atomic_add(&s.add, 1 as u32);
+        atomic_add(&s.bytes[id], 1 as u8);
+        atomic_add(&s.halves[id & 1], 1 as u16);
+        u32 o = s.cas;
+        while true {
+            u32 got = atomic_cmpxchg(&s.cas, o, o + 3);
+            if (got == o)
+                break;
+            o = got;
+        }
+        while atomic_xchg(&s.lock, 1 as u32) != 0 {}
+        s.plain += 1;
+        atomic_xchg(&s.lock, 0 as u32);
+        if sizeof(usize) == 8 {
+            atomic_add(&s.add64, 0x1_0000_0001 as u64);
+            u64 p = s.cas64;
+            while true {
+                u64 got = atomic_cmpxchg(&s.cas64, p, p + 0x1_0000_0000);
+                if (got == p)
+                    break;
+                p = got;
+            }
+        }
+        if ((k & 1023) == id)
+            atomic_fence();
+    }
+}
+
+fn main() {
+    i64 m = syscall(NR_MMAP, 0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if m < 0 && m > -4096 {
+        printf("mmap %d\n", m);
+        return;
+    }
+    *Shared s = m as isize as *Shared;
+    for (isize p = 0; p < PROCS; p += 1) {
+        i64 pid = fork();
+        if pid == 0 {
+            work(s, p);
+            syscall(NR_EXIT, 0);
+        }
+    }
+    i32 st = 0;
+    for (isize p = 0; p < PROCS; p += 1)
+        waitpid(-1, &st, 0);
+    bool ok = s.add == (PROCS * ROUNDS) as u32 && s.cas == (3 * PROCS * ROUNDS) as u32 &&
+        s.plain == (PROCS * ROUNDS) as u32 && s.halves[0] == (2 * ROUNDS) as u16 &&
+        s.halves[1] == (2 * ROUNDS) as u16;
+    for (isize p = 0; p < PROCS; p += 1)
+        ok = ok && s.bytes[p] == (ROUNDS & 255) as u8;
+    if (sizeof(usize) == 8)
+        ok = ok && s.add64 == (PROCS * ROUNDS) as u64 * 0x1_0000_0001 &&
+            s.cas64 == (PROCS * ROUNDS) as u64 << 32;
+    printf("%u %u %u %s\n", s.add, s.cas, s.plain, if (ok) "ok" else "lost");
+}

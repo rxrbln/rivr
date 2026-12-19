@@ -89,6 +89,8 @@ static constexpr char names[] =
     "fset\0"
     "fbr\0"
     "prefetch\0"
+    "lws.cas\0"
+    "sync\0"
     "copy\0"
     "fcpy\0"
     "la\0"
@@ -302,7 +304,7 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // change with the PSW W bit) for counted loops
   mulDigits = 5;
   shAdd = 0xe;  // shladd
-  features = FT_ANDN | FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED | FT_VEC | FT_ABS;
+  features = FT_CAS | FT_ANDN | FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED | FT_VEC | FT_ABS;
   // 8-bit SWAR bitwise logic in words (hppa64: doublewords); MAX-1/2 add halfword lanes
   vec.bytes = vec.align = w64 ? 8 : 4;
   vec.regs = 12;
@@ -414,6 +416,17 @@ void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   if (stdOperands(m, w64 ? co64 : co32, uses, defs, clobber))
     return;
   switch (m.op) {
+  // LWS 2 loads the values over r25 and r24: hppa64's doubleword exp and des
+  // by the slot address in r19, which the kernel keeps
+  case ATOMIC_CAS:
+    uses.push(26);
+    for (u32 r : {25, 24})
+      (m.aux == 8 ? defs : uses).push(r);
+    if (m.aux == 8)
+      uses.push(R19);
+    for (u32 r : {R1, R20, R21, R22, R23, RET0, RET1, R31})
+      defs.push(r);
+    break;
   case P_SC:
     uses.push(R20);
     for (u32 k = 0; k < m.aux; k++)
@@ -787,7 +800,7 @@ struct HppaEmitter : Emitter {
       d.defs.push(CARRY);
     if (m.op == ADDC || m.op == SUBB)
       d.uses.push(CARRY);
-    d.barrier = clob || xfer(m) || m.op == P_ENTRY || (m.flags & (MF_VOL | MF_HERE));
+    d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == ATOMIC_CAS || m.op == SYNC || (m.flags & (MF_VOL | MF_HERE));
     d.load = (m.op >= LDB && m.op <= LDD) || m.op == FLDW || m.op == FLDD;
     d.store = (m.op >= STB && m.op <= STD) || m.op == FSTW || m.op == FSTD;
     d.slot = !d.barrier && !(m.flags & MF_DATA) && m.op != PREFETCH && m.op != P_LA && m.op != P_LAF && m.op != P_LAB;
@@ -1490,6 +1503,37 @@ struct HppaEmitter : Emitter {
       b32(bl(R0, 0, !(m.ds & DS_SLOT)));
       break;
     case P_RET: b32(w64 ? bve(RP, !(m.ds & DS_SLOT)) : bv(R0, RP, !(m.ds & DS_SLOT))); break;
+    // sync around the kernel's compare-and-swap; -EAGAIN (contended) tries it
+    // again, other errors (a bad address) break. LWS 2 (hppa64's doublewords)
+    // answers 0 for done, else the value read again is the result unless
+    // it equals exp (then again)
+    case SYNC: b32(0x00000400); break;
+    case ATOMIC_CAS: {
+      bool dw = m.aux == 8;
+      b32(0x00000400);  // sync
+      if (dw) {
+        b32(ldo(R19, 25, 0));  // ldo 0(%r19), %r25: exp
+        b32(ldo(R19, 24, 8));  // ldo 8(%r19), %r24: des
+        b32(ldo(R0, R23, 3));  // ldi 3, %r23: 8 bytes
+      }
+      b32(ble(R0, 2, 0xb0));                              // ble 0xb0(%sr2, %r0)
+      b32(ldo(R0, R20, dw ? 2 : 0));                      // ldi 0 or 2, %r20
+      b32(cmpib(C_EQ, R21, -11, dw ? -28 : -16, false));  // cmpib,= -11, %r21, the first ldo or ble
+      b32(NOP);
+      b32(cmpib(C_EQ, R21, 0, 4, false));  // cmpib,= 0, %r21, past the break
+      b32(NOP);
+      b32(0x00000000);  // break 0, 0
+      if (dw) {
+        b32(cmpib(C_EQ, RET0, 0, 16, false));          // cmpib,= 0, %r28, the sync
+        b32(dmem(false, false, R19, RET0, 0));         // ldd 0(%r19), %r28: exp
+        b32(dmem(false, false, 26, RET0, 0));          // ldd 0(%r26), %r28
+        b32(dmem(false, false, R19, R1, 0));           // ldd 0(%r19), %r1
+        b32(cmpb(C_EQ | C_DW, RET0, R1, -64, false));  // cmpb,*= %r28, %r1, the first ldo
+        b32(NOP);
+      }
+      b32(0x00000400);  // sync
+      break;
+    }
     case P_SC:
       b32(ble(R0, 2, 0x100));
       if (!(m.ds & DS_SLOT))

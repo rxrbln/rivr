@@ -103,11 +103,13 @@ enum Op : u16 {
   DMTC1,
   DMFC1,  // d, a: moves between register files
   MOVN,
-  MOVZ,     // d, a, c, d: d = a if c != 0 (== 0), MIPS IV
-  FMOVN,    // d, a, c, d: FPRs moved if GPR c != 0; imm = single
-  MOVT,     // d, a, d: d = a if FCC0 is set
-  SYSCALL,  // aux = arguments; -errno on errors
-  PREF,     // base, imm; aux = hint (MIPS IV: 0 load, 1 store)
+  MOVZ,        // d, a, c, d: d = a if c != 0 (== 0), MIPS IV
+  FMOVN,       // d, a, c, d: FPRs moved if GPR c != 0; imm = single
+  MOVT,        // d, a, d: d = a if FCC0 is set
+  SYSCALL,     // aux = arguments; -errno on errors
+  ATOMIC_RMW,  // fixed A0=ptr, A1=val -> V0=old, clobbers V1; aux=size (4|8), imm=subOp (0xf0: sync only)
+  ATOMIC_CAS,  // fixed A0=ptr, A1=exp (sign extended), A2=des -> V0=old, clobbers V1; aux=size
+  PREF,        // base, imm; aux = hint (MIPS IV: 0 load, 1 store)
   // MIPS32r2 / MIPS64r2 (--cpu +r2)
   MUL,  // d, a, b: 32-bit GPR product (clobbers HI/LO)
   CLZ,  // d, a; aux = 1 for 32-bit clz on n64

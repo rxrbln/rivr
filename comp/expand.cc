@@ -654,6 +654,112 @@ struct Expander {
     f->cfgEpoch++;
   }
 
+  // old = *p; loop: got = cas(p, old, old op v) until got == old (Herlihy,
+  // "Wait-Free Synchronization", 1991: compare-and-swap is universal)
+  RIVR_NOINLINE Inst* casLoop(Inst* i) {
+    Inst *p = i->args[0], *v = i->args[1];
+    // a 64-bit target's 32-bit exchange: compared as the zero extended load
+    Inst* m32 = W == 64 && i->size == 4 ? k(0xffffffff) : nullptr;
+    Inst* ld = raw(Op::Load, p, nullptr);
+    ld->ty = i->ty;
+    ld->size = i->size;
+    ld->vol = true;
+    Block *hdr = nullptr, *body = nullptr;
+    Block* exit = splitForLoop(hdr, body);
+    Inst* old = addBlkInst(hdr, Op::Phi, i->ty);
+    static const Op ops[] = {Op::Add, Op::Or, Op::And, Op::Xor};
+    u32 o = i->imm == 0x00 ? 0 : i->imm == 0x40 ? 1
+                             : i->imm == 0x50   ? 2
+                                                : 3;
+    Inst* nw = i->imm == 0xe0 ? v : addBlkInst(hdr, ops[o], i->ty, old, v);
+    Inst* got = addBlkInst(hdr, Op::AtomicCmpXchg, i->ty, p, old);
+    addArg(got, nw);
+    got->size = i->size;
+    Inst* cmp = m32 ? addBlkInst(hdr, Op::And, i->ty, got, m32) : got;
+    Inst* cbr = addBlkInst(hdr, Op::CondBr, IT_VOID, addBlkInst(hdr, Op::Ne, IT_W, cmp, old));
+    cbr->tgt[0] = body;
+    cbr->tgt[1] = exit;
+    addBlkInst(body, Op::Br, IT_VOID)->tgt[0] = hdr;
+    addArg(old, ld);
+    addArg(old, cmp);
+    cur = exit;
+    f->cfgEpoch++;
+    return got;
+  }
+
+  // a byte or halfword atomic: a compare-and-swap loop on its aligned 32-bit
+  // word, the other bytes kept; a compare-exchange whose field differs ends
+  // without a store. The old value zero extended.
+  RIVR_NOINLINE Inst* narrowAtomic(Inst* i) {
+    bool cas = i->op == Op::AtomicCmpXchg;
+    i64 low = i->size == 1 ? 0xff : 0xffff;
+    Inst* p = i->args[0];
+    Inst* aw = w(Op::And, p, k(-4));
+    Inst* off = w(Op::And, p, k(3));
+    if (M.bigEndian)
+      off = w(Op::Xor, off, k(4 - i->size));
+    Inst* sh = w(Op::Shl, off, k(3));
+    Inst* mask = w(Op::Shl, k(low), sh);
+    Inst* nmask = w(Op::Xor, mask, k(W == 64 ? 0xffffffff : -1));
+    Inst* v = w(Op::Shl, w(Op::And, i->args[1], k(low)), sh);
+    Inst* d = cas ? w(Op::Shl, w(Op::And, i->args[2], k(low)), sh) : nullptr;
+    Inst* m32 = W == 64 ? k(0xffffffff) : nullptr;
+    Inst* ld = raw(Op::Load, aw, nullptr);
+    ld->size = 4;
+    ld->vol = true;
+    Block *hdr = nullptr, *body = nullptr;
+    Block* exit = splitForLoop(hdr, body);
+    Inst* old = addBlkInst(hdr, Op::Phi);
+    Block* blk = hdr;
+    Inst* nw;
+    if (cas) {
+      // the field equal: on to the exchange in body, else done
+      Inst* cbr = addBlkInst(hdr, Op::CondBr, IT_VOID, addBlkInst(hdr, Op::Eq, IT_W, addBlkInst(hdr, Op::And, IT_W, old, mask), v));
+      cbr->tgt[0] = body;
+      cbr->tgt[1] = exit;
+      body->succs.push(exit);
+      exit->preds.push(body);
+      blk = body;
+      nw = addBlkInst(blk, Op::Or, IT_W, addBlkInst(blk, Op::And, IT_W, old, nmask), d);
+    } else if (i->imm == 0x00) {
+      nw = addBlkInst(blk, Op::Add, IT_W, old, v);
+      nw = addBlkInst(blk, Op::Or, IT_W, addBlkInst(blk, Op::And, IT_W, nw, mask), addBlkInst(blk, Op::And, IT_W, old, nmask));
+    } else if (i->imm == 0x50) {
+      nw = addBlkInst(blk, Op::And, IT_W, old, addBlkInst(blk, Op::Or, IT_W, v, nmask));
+    } else if (i->imm == 0xe0) {
+      nw = addBlkInst(blk, Op::Or, IT_W, addBlkInst(blk, Op::And, IT_W, old, nmask), v);
+    } else {
+      nw = addBlkInst(blk, i->imm == 0x40 ? Op::Or : Op::Xor, IT_W, old, v);
+    }
+    // the word's compare-exchange: the target's or its runtime helper
+    Inst* got;
+    if (has(FT_ATOMIC) || has(FT_CAS)) {
+      got = addBlkInst(blk, Op::AtomicCmpXchg, IT_W, aw, old);
+      got->size = 4;
+    } else {
+      got = addBlkInst(blk, Op::Call, IT_W, aw, old);
+      got->imm = helperFunc(M, "__sync_val_compare_and_swap_4");
+    }
+    addArg(got, nw);
+    // 64-bit targets: compared as the zero extended load
+    if (W == 64)
+      got = addBlkInst(blk, Op::And, IT_W, got, m32);
+    Inst* br = addBlkInst(blk, Op::CondBr, IT_VOID, addBlkInst(blk, Op::Ne, IT_W, got, old));
+    if (cas) {
+      br->tgt[0] = hdr;
+      br->tgt[1] = exit;
+    } else {
+      br->tgt[0] = body;
+      br->tgt[1] = exit;
+      addBlkInst(body, Op::Br, IT_VOID)->tgt[0] = hdr;
+    }
+    addArg(old, ld);
+    addArg(old, got);
+    cur = exit;
+    f->cfgEpoch++;
+    return w(Op::And, w(Op::ShrL, old, sh), k(low));
+  }
+
   RIVR_NOINLINE void expandMemSet(Inst* i) {
     Inst *dst = i->args[0], *val = i->args[1], *len = i->args[2];
     if (len->op == Op::Const && len->imm == 0)
@@ -951,6 +1057,30 @@ struct Expander {
       if (i->ty != IT_W || (i->imm == 32 && has(FT_ROT32)) || (i->imm == 64 && W == 64 && has(FT_ROT64)))
         return nullptr;
       return rotate(i);
+    // the operations by a compare-and-swap loop where the backend has only
+    // that, else (and the compare-and-swap) the target's helpers; fences stay
+    case Op::AtomicRmw:
+    case Op::AtomicCmpXchg: {
+      if (i->ty != IT_VOID && i->size < 4 && !has(FT_ATOMIC_NARROW))
+        return narrowAtomic(i);
+      if (has(FT_ATOMIC) || i->ty == IT_VOID || (i->op == Op::AtomicCmpXchg && has(FT_CAS)))
+        return nullptr;
+      if (has(FT_CAS))
+        return casLoop(i);
+      const char* n = i->op == Op::AtomicCmpXchg ? "__sync_val_compare_and_swap"
+                      : i->imm == 0x00           ? "__atomic_fetch_add"
+                      : i->imm == 0x40           ? "__atomic_fetch_or"
+                      : i->imm == 0x50           ? "__atomic_fetch_and"
+                      : i->imm == 0xa0           ? "__atomic_fetch_xor"
+                                                 : "__atomic_exchange";
+      char buf[40];
+      snprintf(buf, sizeof buf, "%s_%u", n, i->size);
+      Inst* last = i->op == Op::AtomicCmpXchg ? i->args[2] : k(5);  // before the call
+      Inst* c = call(buf, a, i->args[1]);
+      addArg(c, last);
+      c->ty = i->ty;
+      return c;
+    }
     case Op::Bswap:
       if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && irSoleUser(a) == i && canSinkLoad(a, i))
         return loadBytes(a->args[0], a->size, true);
@@ -1205,7 +1335,8 @@ struct Expander {
         if (i->dead)
           continue;
         loc = i->loc;
-        if (i->op == Op::Prefetch && !has(FT_PREFETCH)) {
+        // without atomic operations the program runs on one processor: no fences
+        if ((i->op == Op::Prefetch && !has(FT_PREFETCH)) || (i->op == Op::AtomicRmw && !hasAtomics(M.features))) {
           dead.push(i);
           continue;
         }

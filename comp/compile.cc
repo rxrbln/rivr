@@ -363,24 +363,26 @@ static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
   }
 }
 
-// targets without floating point: an error at the first float operation
-// of each live function, the others with floats are not done
-RIVR_NOINLINE static void noFloats(IRModule& M, Target& T, const Vec<u8>& live, Vec<u8>& done) {
+// targets without floating point or atomic operations: an error at the
+// first such operation of each live function, the others with them are not done
+RIVR_NOINLINE static void unsupportedOps(IRModule& M, Target& T, const Vec<u8>& live, Vec<u8>& done) {
+  bool fpu = T.fpu, atomics = hasAtomics(M.features);
   for (IRFunc* f : M.funcs) {
     bool any = false;
     for (Block* b : f->blocks)
       for (Inst* i : b->insts) {
-        if (i->dead)
+        if (i->dead || any)
           continue;
-        bool fl = isFloatTy(i->ty);
+        bool fl = !fpu && isFloatTy(i->ty);
         for (Inst* a : i->args)
-          fl |= isFloatTy(a->ty);
-        if (!fl || any)
+          fl |= !fpu && isFloatTy(a->ty);
+        bool at = !atomics && i->ty != IT_VOID && (i->op == Op::AtomicRmw || i->op == Op::AtomicCmpXchg);
+        if (!fl && !at)
           continue;
         any = true;
         done[f->index] = 0;
         if (live[f->index])
-          errorAt(i->loc, "floating point is not supported on %s yet", T.name);
+          errorAt(i->loc, "%s not supported on %s yet", fl ? "floating point is" : "atomic operations are", T.name);
       }
   }
   exitOnErrors();
@@ -844,7 +846,7 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
     extern const char *prelude32, *prelude32Atomic, *prelude32Float;
     preludeDiv64(rt, recip);
     rt.put(prelude32);
-    if (W == 32)
+    if (W == 32 && hasAtomics(features))  // its lock takes the word exchange
       rt.put(prelude32Atomic);
     if (T.fpu)
       rt.put(prelude32Float);
@@ -1897,8 +1899,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       if (!live[k])
         releaseBody(M.funcs[k]);
     }
-  if (!T.fpu)
-    noFloats(M, T, live, done);
+  if (!T.fpu || !hasAtomics(M.features))
+    unsupportedOps(M, T, live, done);
   if (T.softFloat) {
     for (IRFunc* f : M.funcs)
       if (done[f->index]) {

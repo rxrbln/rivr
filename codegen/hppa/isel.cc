@@ -30,6 +30,7 @@ static const u32 retInt[] = {RET0, RET1, 26, 25, 24, 23, R22, R21};
 namespace {
 
 struct Sel : ISel {
+  i32 casSlot = -1;  // exp and des of hppa64's doubleword compare-and-swap
   Sel(IRModule& m, IRFunc& fn, MFunc& out, HPPA& tgt) : ISel(m, fn, out), T(tgt), w64(tgt.w64), ext(tgt.ext), W(tgt.w64 ? 64 : 32) {
     vec = vecForms;
     nvec = countof(vecForms);
@@ -942,6 +943,25 @@ struct Sel : ISel {
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
+    case ::Op::AtomicRmw:
+      if (i->imm != 0xf0)
+        fatal("internal: hppa atomic_rmw %#x", (u32)i->imm);
+      putP(SYNC);
+      break;
+    case ::Op::AtomicCmpXchg:
+      putMov(26, reg(i->args[0]));
+      if (i->size == 8) {
+        u32 s = selSlot(cachedSlot(casSlot, 16, 8));
+        putS(STD, s, reg(i->args[1]), 0);
+        putS(STD, s, reg(i->args[2]), 8);
+        putMov(R19, s);
+      } else {
+        putMov(25, reg(i->args[1]));
+        putMov(24, reg(i->args[2]));
+      }
+      putP(ATOMIC_CAS).aux = i->size;
+      putMov(v(i), RET0);
+      break;
     case ::Op::Br: {
       putBr(P_J, i->tgt[0]->id);
       break;
