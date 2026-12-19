@@ -336,6 +336,7 @@ enum Op : u16 {
   P_ENTRY,
   P_FMV,
   P_TAIL,  // b to function sym: a sibling call (aux as P_CALL's)
+  P_CFI,   // no code, call frame information only
   OP_COUNT
 };
 

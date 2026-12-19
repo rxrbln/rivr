@@ -16,6 +16,13 @@ pub struct CivilDate {
 
 pub fn bool is_leap_year(i64 y) return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
 
+pub fn i64 days_in_month(i64 y, i64 m) {
+    if (m < 1 || m > 12)
+        return 0;
+    const [12]u8 md = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    md[(m - 1) as isize] as i64 + (if (m == 2 && is_leap_year(y)) 1 else 0)
+}
+
 // days since 1970-01-01
 pub fn i64 days_from_civil(i64 y, i64 m, i64 d) {
     if (m <= 2)
@@ -120,8 +127,8 @@ pub fn i64, bool parse_posix_stamp(*u8 s, i64 default_year) {
     i64 da, bool ok2 = parse_ndigits(&s[off + 2], 2);
     i64 hh, bool ok3 = parse_ndigits(&s[off + 4], 2);
     i64 mi, bool ok4 = parse_ndigits(&s[off + 6], 2);
-    if (!ok1 || !ok2 || !ok3 || !ok4 || mo < 1 || mo > 12 || da < 1 || da > 31 || hh > 23 ||
-            mi > 59)
+    if (!ok1 || !ok2 || !ok3 || !ok4 || mo < 1 || mo > 12 || da < 1 || da > days_in_month(yr, mo) ||
+            hh > 23 || mi > 59)
         return 0, false;
     return epoch_from_civil(yr, mo, da, hh, mi, ss), true;
 }

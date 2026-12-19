@@ -10,6 +10,7 @@ import std.int;
 import std.io;
 import std.ip;
 import std.string;
+import std.sys;
 import std.vector;
 
 // pack an IPv4 sockaddr_in (16 bytes): host-endian sin_family, big-endian port and address
@@ -502,21 +503,47 @@ pub fn i64 dns_lookup(Str host, u16 qtype, u32 ns_ip, u16 ns_port, i64 timeout_m
         return sent;
     }
 
-    PollFd pfd = { .fd = fd as i32, .events = POLLIN };
-    i64 pr = poll(&pfd, 1, if (timeout_ms > 0) timeout_ms else 5000);
-    if pr <= 0 {
-        close(fd);
-        return if (pr == 0) -110 else pr;
-    }
+    i64 wait_ms = if (timeout_ms > 0) timeout_ms else 5000;
+    i64 s0 = 0, ns0 = 0;
+    bool has_clk = clock_gettime(1, &s0, &ns0) == 0;
+    i64 deadline_ms = s0 * 1000 + ns0 / 1000000 + wait_ms;
 
     [1500]u8 r;
-    u32 src_ip = 0;
-    u16 src_port = 0;
-    i64 rn = udp_recvfrom(fd, &r[0], sizeof(r) as isize, 0, &src_ip, &src_port);
+    i64 rn = -1;
+    while true {
+        i64 rem = wait_ms;
+        if has_clk {
+            i64 s1 = 0, ns1 = 0;
+            if clock_gettime(1, &s1, &ns1) == 0 {
+                rem = deadline_ms - (s1 * 1000 + ns1 / 1000000);
+                if rem <= 0 {
+                    close(fd);
+                    return -110;
+                }
+            }
+        }
+        PollFd pfd = { .fd = fd as i32, .events = POLLIN };
+        i64 pr = poll(&pfd, 1, rem);
+        if (pr == -EINTR)
+            continue;
+        if pr <= 0 {
+            close(fd);
+            return if (pr == 0) -110 else pr;
+        }
+        u32 src_ip = 0;
+        u16 src_port = 0;
+        rn = udp_recvfrom(fd, &r[0], sizeof(r) as isize, 0, &src_ip, &src_port);
+        if rn < 0 {
+            if (rn == -EINTR)
+                continue;
+            close(fd);
+            return rn;
+        }
+        if (rn >= 12 && src_ip == ns_ip && src_port == ns_port && load_be16(&r[0]) == txid &&
+                (r[2] & 0x80) != 0)
+            break;
+    }
     close(fd);
-    if (rn < 12 || src_ip != ns_ip || src_port != ns_port || load_be16(&r[0]) != txid ||
-            (r[2] & 0x80) == 0)
-        return -1;
 
     i64 rcode = (r[3] & 0x0f) as i64;
     if (rcode != 0)

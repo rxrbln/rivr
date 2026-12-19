@@ -771,6 +771,7 @@ struct AddrModes {
 // a target's vector unit, for the loop vectorizer
 struct VecUnit {
   u32 bytes = 0;             // vector size, 0 for scalable (lanes known at run time)
+  u32 minBytes = 0;          // scalable: the bytes one vector register holds at least (the ISA's minimum)
   u8 fpBytes = 0;            // float vector size when wider than bytes (AVX without AVX2), 0 = bytes
   bool partial = false;      // VLen: a last vector of fewer lanes, no scalar remainder
   bool ff = false;           // first-faulting loads (VLoad aux 1, VLoaded)

@@ -149,13 +149,35 @@ struct Lower {
   };
   Vec<VnEnt> vnEnts;
   Vec<i32> vnHeads;
+  Vec<u32> vnGen;
+  u32 vnEpoch = 0;
+  Block* vnBlock = nullptr;
   void vnReset() {
     vnEnts.clear();
-    vnHeads.assign(1024, -1);
+    vnBlock = nullptr;
+    if (!vnHeads.n) {
+      vnHeads.assign(1024, -1);
+      vnGen.assign(1024, 0);
+      vnEpoch = 1;
+    } else if (++vnEpoch == 0) {
+      vnGen.fill(0);
+      vnEpoch = 1;
+    }
+  }
+  void vnSync() {
+    if (vnBlock != cur) {
+      vnEnts.clear();
+      vnBlock = cur;
+      if (++vnEpoch == 0) {
+        vnGen.fill(0);
+        vnEpoch = 1;
+      }
+    }
   }
   RIVR_NOINLINE void vnGrow() {
     u32 n = vnHeads.n * 2;
     vnHeads.assign(n, -1);
+    vnGen.assign(n, vnEpoch);
     for (u32 k = 0; k < vnEnts.n; k++) {
       u32 b = defHash(vnEnts[k].h) & (n - 1);
       vnEnts[k].next = vnHeads[b];
@@ -169,6 +191,7 @@ struct Lower {
     return isC(a) ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty : (u64)(uintptr_t)a * 0xC2B2AE3D27D4EB4Full;
   }
   RIVR_NOINLINE Inst* vnEmit(Op op, Inst* a = nullptr, Inst* b = nullptr, u8 ty = IT_W, i64 imm = 0, u8 size = 0, bool sign = false, u32 aux = 0) {
+    vnSync();
     u32 nargs = (a ? 1u : 0u) + (b ? 1u : 0u);
     bool useAux = op == Op::Crc32 || op == Op::FMA || op == Op::Add;
     u64 h = (u64)op * 1000003u ^ (u64)ty * 7919u ^ (u64)imm * 31u ^ (u64)size << 8 ^ (u64)sign ^
@@ -179,11 +202,11 @@ struct Lower {
         std::swap(a0, a1);
       h = h ^ a0 ^ (a1 * 31);
     }
-    h ^= (u64)(uintptr_t)cur * 0x9E3779B97F4A7C15ull;
     u32 mask = vnHeads.n - 1, bkt = defHash(h) & mask;
-    for (i32 e = vnHeads[bkt]; e >= 0; e = vnEnts[e].next) {
+    i32 head = vnGen[bkt] == vnEpoch ? vnHeads[bkt] : -1;
+    for (i32 e = head; e >= 0; e = vnEnts[e].next) {
       Inst* x = vnEnts[e].i;
-      if (vnEnts[e].h != h || x->bb != cur || x->op != op || x->ty != ty || x->imm != imm || x->size != size ||
+      if (vnEnts[e].h != h || x->op != op || x->ty != ty || x->imm != imm || x->size != size ||
           x->sign != sign || (useAux && x->aux != aux) || x->args.n != nargs)
         continue;
       bool eq = !nargs || (nargs == 1 ? vnSameArg(x->args[0], a)
@@ -198,8 +221,9 @@ struct Lower {
     i->size = size;
     i->sign = sign;
     i->aux = aux;
-    vnEnts.pushFast(VnEnt{h, i, vnHeads[bkt]});
+    vnEnts.pushFast(VnEnt{h, i, head});
     vnHeads[bkt] = (i32)vnEnts.n - 1;
+    vnGen[bkt] = vnEpoch;
     if (vnEnts.n > 2 * vnHeads.n)
       vnGrow();
     return i;
@@ -260,13 +284,11 @@ struct Lower {
     i64 k;
     if (reassociate(op, a, b, M.wordBits, x, k))
       return bin(op, x, cnst(k));
-    if (!isWideTy(a->ty)) {
-      if (op == Op::Mul && isC(b) && b->imm > 1 && isPow2((u64)b->imm))
-        return bin(Op::Shl, a, cnst(log2u((u64)b->imm)));
-      // x - c is x + -c, so equal sums are numbered alike
-      if (op == Op::Sub && isC(b))
-        return bin(Op::Add, a, cnst((i64)(0 - (u64)b->imm)));
-    }
+    if (op == Op::Mul && isC(b) && b->imm > 1 && isPow2((u64)b->imm))
+      return bin(Op::Shl, a, icnst(log2u((u64)b->imm), a->ty));
+    // x - c is x + -c, so equal sums are numbered alike
+    if (op == Op::Sub && isC(b))
+      return bin(Op::Add, a, icnst((i64)(0 - (u64)b->imm), a->ty));
     return vnEmit(op, a, b, isCmp(op) ? (u8)IT_W : a->ty, 0, 0, false, aux);
   }
   RIVR_NOINLINE Inst* un(Op op, Inst* a) {
@@ -1179,8 +1201,10 @@ struct Lower {
     Vec<u8>& out = M.globals[gi].data;
     u64 v = e->k == EK::Int && e->neg ? 0 - e->ival : e->ival;
     u32 n = (u32)t->size();
-    for (u32 j = 0; j < n; j++)
-      out[at + j] = (u8)(v >> (8 * (M.bigEndian ? n - 1 - j : j)));
+    for (u32 j = 0; j < n; j++) {
+      u32 b = M.bigEndian ? n - 1 - j : j;
+      out[at + j] = b < 8 ? (u8)(v >> (8 * b)) : 0;
+    }
   }
   RIVR_NOINLINE static bool hasAddr(Expr* e) {
     if (e->k == EK::Addr)
@@ -1629,7 +1653,11 @@ struct Lower {
     }
     // out of range float to integer conversions are target specific
     bool uns = !to->sign && to->bits >= M.wordBits;
-    return norm(conv(Op::FToI, v, ity(to), !uns), to);
+    u8 rty = ity(to);
+    i64 r;
+    if (foldable(v) && foldUnary(Op::FToI, rty, v->ty, v->imm, 0, !uns, M.wordBits, r))
+      return norm(icnst(r, rty), to);
+    return norm(conv(Op::FToI, v, rty, !uns), to);
   }
 
   RIVR_NOINLINE Inst* binary(Expr* e) {
@@ -2741,6 +2769,14 @@ struct Lower {
       break;
     }
     case SK::If:
+      for (Stmt* c = s; c; c = c->else_) {
+        if (c->k != SK::If) {
+          collectLabelDefers(c, curD);
+          break;
+        }
+        collectLabelDefers(c->then_, curD);
+      }
+      break;
     case SK::While:
       collectLabelDefers(s->then_, curD);
       collectLabelDefers(s->else_, curD);

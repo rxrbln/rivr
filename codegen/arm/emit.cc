@@ -296,7 +296,8 @@ static constexpr char names[] =
     "ret\0"
     "entry\0"
     "fmov\0"
-    "tail\0";
+    "tail\0"
+    "cfi\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 // load/store: unsigned scaled immediate opcode and access size
@@ -394,6 +395,13 @@ ARM::ARM(bool macos, bool krnl) {
   initRegs(RC_INT, order, countof(order), 0, X16, X17, 3);
   setRange(ri.callerSaved, 0, 17);
   setRange(ri.calleeSaved, 19, 29);
+  if (!macos && !krnl) {
+    // X15 is the emitter's scratch register; X16-X17 are ri.scratch
+    setRange(ri.localRegs, 9, 14);
+    ri.directCall = P_CALL;
+    ri.tailCall = P_TAIL;
+    ri.entry = P_ENTRY;
+  }
   // v16..v29 temporaries, v0..v7 arguments, d8..d15 callee saved
   static constexpr u8 forder[] = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
                                   7, 6, 5, 4, 3, 2, 1, 0, 8, 9, 10, 11, 12, 13, 14, 15};
@@ -1349,40 +1357,67 @@ void ARM::finalize(MFunc& f) {
     }
     b.insts = std::move(out);
   }
-  if (!nVec) {
-    if (f.hasAlloca) {
-      if (fr.need.n)
-        fr.need[0] = 1;
-      Vec<MInst> pro, epi;
-      markCfiCfaReg(pushI(pro, ADDI, X29, SP, 0), dwarfReg(X29), fr.F);
-      markCfiCfaReg(pushI(epi, ADDI, SP, X29, 0), dwarfReg(SP), fr.F);
-      emitStandardFrame(f, fr, StdFrameOps{ADDI, STRX, LDRX, STRD, LDRD, STRX, LDRX, P_RET, P_TAIL, SP, X30, true}, &pro, &epi);
-      return;
-    }
-    emitStandardFrame(f, fr, StdFrameOps{ADDI, STRX, LDRX, STRD, LDRD, STRX, LDRX, P_RET, P_TAIL, SP, X30, true});
+  if (!nVec && !fr.F)
     return;
-  }
   if (f.hasAlloca && fr.need.n)
     fr.need[0] = 1;
   Vec<MInst> pro, epi;
-  pushI(pro, ADDVL, SP, SP, -nVec);
+  if (nVec)
+    pushI(pro, ADDVL, SP, SP, -nVec);
   if (fr.F)
-    markCfiDef(pushI(pro, SUBI, SP, SP, fr.F), fr.F);
-  if (fr.raOff >= 0)
-    markCfiSave(pushS(pro, STRX, SP, X30, fr.raOff), dwarfReg(X30), fr.raOff - fr.F);
+    markCfiDef(pushI(pro, ADDI, SP, SP, -fr.F), fr.F);
+  Vec<Pair<u32, i64>> gpr, fpr;
   for (auto& s : fr.saved)
-    markCfiSave(pushS(pro, ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - fr.F);
+    (ri.cls[s.first] == RC_FP ? fpr : gpr).push(s);
+  if (fr.raOff >= 0)
+    gpr.push(makePair((u32)X30, fr.raOff));
+  auto emitPairs = [&](const Vec<Pair<u32, i64>>& regs, u16 st1, u16 st2, u16 ld1, u16 ld2, bool save) {
+    Vec<MInst>& out = save ? pro : epi;
+    for (u32 k = 0; k < regs.n; k++) {
+      auto a = regs[k];
+      if (k + 1 < regs.n && regs[k + 1].second == a.second + 8 && a.second >= -512 && a.second <= 504 && !(a.second & 7)) {
+        auto b = regs[++k];
+        MInst p = mP(save ? st2 : ld2);
+        if (save) {
+          p.nu = 3;
+          p.r[0] = SP;
+          p.r[1] = a.first;
+          p.r[2] = b.first;
+        } else {
+          p.nd = 2;
+          p.nu = 1;
+          p.r[0] = a.first;
+          p.r[1] = b.first;
+          p.r[2] = SP;
+        }
+        p.imm = a.second;
+        out.push(p);
+        if (save) {
+          markCfiSave(out.back(), dwarfReg(a.first), a.second - fr.F);
+          pushCfi(out, P_CFI, dwarfReg(b.first), b.second - fr.F, true);
+        } else {
+          markCfiRestore(out.back(), dwarfReg(a.first));
+          pushCfi(out, P_CFI, dwarfReg(b.first), 0, false);
+        }
+      } else if (save) {
+        markCfiSave(pushS(out, st1, SP, a.first, a.second), dwarfReg(a.first), a.second - fr.F);
+      } else {
+        markCfiRestore(pushI(out, ld1, a.first, SP, a.second), dwarfReg(a.first));
+      }
+    }
+  };
+  emitPairs(gpr, STRX, STPX, LDRX, LDPX, true);
+  emitPairs(fpr, STRD, STPD, LDRD, LDPD, true);
   if (f.hasAlloca) {
     markCfiCfaReg(pushI(pro, ADDI, X29, SP, 0), dwarfReg(X29), fr.F);
     markCfiCfaReg(pushI(epi, ADDI, SP, X29, 0), dwarfReg(SP), fr.F);
   }
-  for (auto& s : fr.saved)
-    markCfiRestore(pushI(epi, ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first));
-  if (fr.raOff >= 0)
-    markCfiRestore(pushI(epi, LDRX, X30, SP, fr.raOff), dwarfReg(X30));
+  emitPairs(fpr, STRD, STPD, LDRD, LDPD, false);
+  emitPairs(gpr, STRX, STPX, LDRX, LDPX, false);
   if (fr.F)
     markCfiDef(pushI(epi, ADDI, SP, SP, fr.F), 0);
-  pushI(epi, ADDVL, SP, SP, nVec);
+  if (nVec)
+    pushI(epi, ADDVL, SP, SP, nVec);
   insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
 }
 
@@ -1394,8 +1429,8 @@ static bool fits26(i64 d) { return d >= -(1 << 27) && d < (1 << 27); }
 
 namespace {
 struct A64Emitter : Emitter {
-  bool macos, lse;
-  A64Emitter(MFunc& fn, Obj& ob, bool m, bool l) : Emitter(fn, ob), macos(m), lse(l) {}
+  bool macos, lse, pic;
+  A64Emitter(MFunc& fn, Obj& ob, bool m, bool l, bool p) : Emitter(fn, ob), macos(m), lse(l), pic(p) {}
   // loops start a 32-byte fetch block
   u32 loopAlign() override { return 32; }
   u32 loopPad() override { return 28; }
@@ -2201,6 +2236,8 @@ struct A64Emitter : Emitter {
       b32(0x91000000 | E(m.r[0]) << 5 | E(m.r[0]));
       break;
     case P_TLS:
+      if (macos || pic)
+        fatal("TLS is only supported in non-PIC AArch64 Linux ELF");
       b32(0xD53BD040 | E(m.r[0]));  // mrs xD, tpidr_el0
       reloc(REL_TLSLE, RS_DATA, m.sym);
       b32(0x91400000 | E(m.r[0]) << 5 | E(m.r[0]));  // add xD, xD, #:tprel_hi12:sym
@@ -2231,14 +2268,15 @@ struct A64Emitter : Emitter {
       reloc(REL_JUMP26, RS_FUNC, m.sym);
       b32(0x14000000);
       break;
-    case P_ENTRY: break;
+    case P_ENTRY:
+    case P_CFI: break;
     }
   }
 };
 }  // namespace
 
 void ARM::emit(MFunc& f, Obj& o) {
-  A64Emitter e(f, o, macho, ext & (EXT_LSE | EXT_FP16 | EXT_SVE));
+  A64Emitter e(f, o, macho, ext & (EXT_LSE | EXT_FP16 | EXT_SVE), pic);
   e.run();
 }
 

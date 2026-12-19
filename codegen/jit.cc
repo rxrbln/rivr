@@ -202,22 +202,21 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 #if defined(_WIN32) || defined(RIVR_NO_DLOPEN)
     fatal("external dynamic symbols are not supported in this JIT build");
 #else
-    Vec<void*> libs;
     if (needed)
       for (const char* lib : *needed) {
         void* h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
         if (!h)
           fatal("cannot load '%s': %s", lib, dlerror());
-        libs.push(h);
+        dlHandles.push(h);
       }
     extFnAddrs.resize(extFns.n);
     for (u32 k = 0; k < extFns.n; k++)
-      extFnAddrs[k] = resolveExt(libs, S(o.funcs[extFns[k]].name));
+      extFnAddrs[k] = resolveExt(dlHandles, S(o.funcs[extFns[k]].name));
     if (extDataSyms.n) {
       extDataAddrs.assign(o.dataOff.n, nullptr);
       for (u32 sym : extDataSyms)
         if (!extDataAddrs[sym])
-          extDataAddrs[sym] = resolveExt(libs, S(o.dataName[sym]));
+          extDataAddrs[sym] = resolveExt(dlHandles, S(o.dataName[sym]));
     }
     if (extFns.n) {
       if (!pltEnt)
@@ -392,6 +391,10 @@ JitImage::~JitImage() {
     munmap(dataBase, dataSize);
   if (base)
     munmap(base, size);
+#if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
+  for (void* h : dlHandles)
+    dlclose(h);
+#endif
 }
 
 // ELFv1 and IA-64 calls go through a function descriptor (entry, TOC or

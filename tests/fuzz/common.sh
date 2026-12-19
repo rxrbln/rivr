@@ -15,12 +15,14 @@ runner() {
 	rm=$REMOTE_M
 	[ $m = ppc ] && [ "$rm" = ppc64 ] && rm=ppc
 	[ -n "$REMOTE" ] && [ "$rm" = $m ] && { echo tests/remote.sh; return; }
-	# with --cpu the emulator's CPU that has the extensions (as tests/run.sh's)
+	# with --cpu the emulator's CPU that has the extensions (as tests/run.sh's);
+	# scalable vectors of FUZZ_VLEN bits (RISC-V V) or FUZZ_SVE bytes (SVE)
 	case "$2" in *--cpu*)
 		case $1 in
 		ppc) echo "qemu-ppc -cpu 7400"; return ;; ppc64|ppc64be) echo "qemu-$m -cpu power10"; return ;;
 		arm) echo "qemu-arm -cpu max"; return ;; i386) echo "qemu-i386 -cpu Haswell-noTSX"; return ;;
-		arm64|rv64) echo "qemu-$m -cpu max"; return ;;
+		arm64) echo "qemu-aarch64 -cpu max${FUZZ_SVE:+,sve-default-vector-length=$FUZZ_SVE}"; return ;;
+		rv64) echo "qemu-riscv64 -cpu max${FUZZ_VLEN:+,vlen=$FUZZ_VLEN}"; return ;;
 		alpha) echo "qemu-alpha -cpu ev67"; return ;; mips64|mips64el) echo "qemu-$1 -cpu MIPS64R2-generic"; return ;;
 		sparc64) echo "qemu-sparc64 -cpu Sun-UltraSparc-T2,+vis3,+fmaf"; return ;;
 		esac ;;

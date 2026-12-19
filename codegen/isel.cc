@@ -2457,14 +2457,23 @@ void ISel::run() {
           cb->insts[mi].flags |= MF_VOL;
     }
     // a sibling call ends the function
-    for (Block* s : b->succs)
-      if (!tail)
-        cb->succs.push(s->id);
-    if (!tail && weightIdx.n && weightIdx[b->id] != ~0u) {
-      const BlockWeight& bw = f.blockWeights[weightIdx[b->id]];
-      if (bw.len == b->succs.n)
-        for (u32 k = 0; k < bw.len; k++)
-          cb->weight.push(f.edgeWeights[bw.off + k]);
+    if (!tail) {
+      bool hasW = weightIdx.n && weightIdx[b->id] != ~0u && f.blockWeights[weightIdx[b->id]].len == b->succs.n;
+      u32 wOff = hasW ? f.blockWeights[weightIdx[b->id]].off : 0;
+      for (u32 k = 0; k < b->succs.n; k++) {
+        u32 sid = b->succs[k]->id;
+        u32 j = 0;
+        for (; j < cb->succs.n && cb->succs[j] != sid; j++)
+          ;
+        if (j < cb->succs.n) {
+          if (hasW)
+            cb->weight[j] += f.edgeWeights[wOff + k];
+          continue;
+        }
+        cb->succs.push(sid);
+        if (hasW)
+          cb->weight.push(f.edgeWeights[wOff + k]);
+      }
     }
     cb->rem = b->rem;
   }

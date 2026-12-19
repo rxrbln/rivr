@@ -1773,11 +1773,11 @@ struct Sel : ISel {
         break;
       }
       {
-        // vl only set for loads, stores, VLoaded and exact VRed: rd t1, a physical def so it stays
+        // vl only set for loads, stores, VLoaded and VRed (all read the vl CSR): rd t1, a
+        // physical def so it stays
         bool read = halves;
         for (Inst* u : i->users)
-          read |= u->op != ::Op::VLoad && u->op != ::Op::VStore && u->op != ::Op::VLoaded &&
-                  !(u->op == ::Op::VRed && u->aux == 1 && laneBytes(u->args[0]->ty) < 8);
+          read |= u->op != ::Op::VLoad && u->op != ::Op::VStore && u->op != ::Op::VLoaded && u->op != ::Op::VRed;
         // AVL of at least 2 * VLMAX: rs1 zero, VLMAX (RVV 1.0 6.3)
         u32 avl = a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : reg(a);
         putI(VSETVLI, read ? v(i) : T1, avl, vtype(lg((u32)i->imm), (i32)lmul));

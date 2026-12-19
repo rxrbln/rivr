@@ -1208,7 +1208,10 @@ struct Parser {
           return mks(SK::Block, l);
         }
         Stmt* s = stmt();
-        (s->k == SK::Block ? s->body[s->body.n - 1] : s)->name = name;
+        if (s->k != SK::Block)
+          s->name = name;
+        else if (s->body.n)
+          s->body[s->body.n - 1]->name = name;
         return s;
       }
       [[fallthrough]];

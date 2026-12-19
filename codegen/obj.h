@@ -163,6 +163,7 @@ struct Obj {
   Vec<i64> fdesc;                 // per function: its descriptor in relro, -1 none
   i32 got = -1;                   // ObjTarget::mipsDynamic: the global of the GOT's reserved words, its entries after
   u32 usedAlign = 4;              // the largest alignment the code placed relies on
+  u8 padByte = 0;                 // padding byte between functions (Emitter::padByte)
   bool shrinks = false;           // the linker may shorten the text so far (ObjTarget::linkRelax)
   bool nearGp = false;            // gp points into the writable data, nearOff bytes from its start
   u64 nearOff = 0, gpVA = 0;      // gpVA: its address once linked

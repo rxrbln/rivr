@@ -1,0 +1,36 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// modes: ext
+// flags: -O3
+// a short reduction of 16 u16 lanes in a function whose many live vectors
+// keep LMUL at 1 (RISC-V V): a register of VLEN = 128 holds 8 of them, so
+// one straight-line step would sum half the lanes; a loop takes them all
+import std;
+volatile u64 seed = 3700338;
+[128]u16 ga;
+[64]i64 gw;
+
+fn init() {
+    u64 x = seed;
+    for (isize i = 0; i < 128; i += 1) {
+        x = x * 6364136223846793005 + 1442695040888963407;
+        ga[i] = (x >> 33) as u16;
+    }
+    for (isize i = 0; i < 64; i += 1) {
+        x = x * 6364136223846793005 + 1442695040888963407;
+        gw[i] = (x >> 33) as i64;
+    }
+}
+
+fn u16 sum16() {
+    u16 s = 16384;
+    for (isize i = 0; i < 16; i += 1)
+        s = s + ga[i];
+    s
+}
+
+fn isize main() {
+    init();
+    printf("%u %d\n", sum16(), gw[63]);
+    0
+}

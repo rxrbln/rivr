@@ -18,6 +18,7 @@ struct JitImage {
   Vec<u8> symfile;            // as an ELF file: for gdb, the symbols of the frame table
   void* entry = nullptr;      // gdb's jit_code_entry
   void* funcTable = nullptr;  // Windows: the registered function table
+  Vec<void*> dlHandles;       // dlopen handles for external shared libraries
 
   JitImage() = default;
   JitImage(const JitImage&) = delete;

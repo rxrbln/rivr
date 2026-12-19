@@ -3706,7 +3706,7 @@ RIVR_NOINLINE Inst* Opt::fixedCopy(Inst* v, Block* b, u32& j) {
 
 // x in iteration t of L as a + t * s, a and s invariant (s null: 0); with
 // emit computed before instruction j of G (constants of the loop copied)
-[[gnu::noinline]] Inst* Opt::affineOp(Op o, Inst* p, Inst* q, Inst* x, bool emit, Block* G, u32& j) {
+RIVR_NOINLINE Inst* Opt::affineOp(Op o, Inst* p, Inst* q, Inst* x, bool emit, Block* G, u32& j) {
   if (!emit)
     return x;
   // constant strides fold, so their sign is known
@@ -5560,7 +5560,7 @@ static Inst* stripCrcExt(Inst* x, u32 minW, bool allowSExt = false) {
   return x;
 }
 
-[[gnu::noinline]] static u32 crcTable(IRModule& M, u32 poly, u32 es) {
+RIVR_NOINLINE static u32 crcTable(IRModule& M, u32 poly, u32 es) {
   char buf[32];
   if (es == 4)
     snprintf(buf, sizeof(buf), ".Lcrc32_ieee");
@@ -5598,7 +5598,7 @@ static bool crcHasCycle(Block* H, const Vec<u8>& in, Vec<u8>& color, Block* b) {
   return false;
 }
 
-[[gnu::noinline]] static u32 crcCountIters(Inst* iv, Inst* t, u32 pk, u32 lk, u32 bk, u32 wordBits) {
+RIVR_NOINLINE static u32 crcCountIters(Inst* iv, Inst* t, u32 pk, u32 lk, u32 bk, u32 wordBits) {
   if (!Opt::isC(iv->args[pk]))
     return 0;
   Inst* c = t->args[0];
@@ -5684,7 +5684,7 @@ RIVR_NOINLINE static bool crcMatchPoly(Inst* x, u32 iters, bool can16, u32 mw, u
   return false;
 }
 
-[[gnu::noinline]] static bool crcIsBit0(Inst* x, Inst* cPhi, Inst* dPhi, bool& inv) {
+RIVR_NOINLINE static bool crcIsBit0(Inst* x, Inst* cPhi, Inst* dPhi, bool& inv) {
   inv = false;
   auto and1Of = [](Inst* y, Inst* target) {
     return y->op == Op::And &&
@@ -5724,7 +5724,7 @@ RIVR_NOINLINE static bool crcMatchPoly(Inst* x, u32 iters, bool can16, u32 mw, u
   return false;
 }
 
-[[gnu::noinline]] static bool crcMatchDiamond(Inst* phi, Inst* cPhi, Inst* dPhi, Inst*& tVal, Inst*& fVal) {
+RIVR_NOINLINE static bool crcMatchDiamond(Inst* phi, Inst* cPhi, Inst* dPhi, Inst*& tVal, Inst*& fVal) {
   if (phi->op != Op::Phi || phi->args.n != 2)
     return false;
   Block* J = phi->bb;
@@ -5837,7 +5837,7 @@ RIVR_NOINLINE static bool crcMatchBranch(Inst* x, Inst* cPhi, Inst* dPhi, Inst*&
   return crcMatchDiamond(x, cPhi, dPhi, tv, fv);
 }
 
-[[gnu::noinline]] bool Opt::recognizeCrc32Bit(bool& hasCrc) {
+RIVR_NOINLINE bool Opt::recognizeCrc32Bit(bool& hasCrc) {
   bool anyBit = false;
   for (bool progress = true; progress;) {
     progress = false;
@@ -6040,7 +6040,7 @@ RIVR_NOINLINE static bool crcMatchBranch(Inst* x, Inst* cPhi, Inst* dPhi, Inst*&
   return anyBit;
 }
 
-[[gnu::noinline]] bool Opt::widenCrc32Loops() {
+RIVR_NOINLINE bool Opt::widenCrc32Loops() {
   bool anyWide = false;
   dominators();
   u32 nb0 = f->blocks.n;
