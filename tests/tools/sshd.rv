@@ -18,7 +18,7 @@ import std.proc;
 import std.signal;
 import std.string;
 import std.termios;
-import std.vector;
+import std.session;
 import lib.ssh;
 
 struct Opts {
@@ -304,14 +304,14 @@ fn bool resize_pty(i64 fd, *SshReader r) {
     u32 cols, rows, width, height;
     if (!r.get_u32(&cols) || !r.get_u32(&rows) || !r.get_u32(&width) || !r.get_u32(&height))
         return false;
-    return set_winsize(fd, if (rows == 0) 24 else min(rows, 65535) as isize,
+    return session_size(fd, if (rows == 0) 24 else min(rows, 65535) as isize,
         if (cols == 0) 80 else min(cols, 65535) as isize);
 }
 
 // RFC 4254 section 8: apply echo and the interrupt, quit, erase and kill keys.
 fn bool terminal_modes(i64 fd, Str modes) {
     Termios t;
-    if (tcgetattr(fd, &t) < 0)
+    if (session_getattr(fd, &t) < 0)
         return false;
     SshReader r(modes.p, modes.n);
     u8 op;
@@ -331,12 +331,12 @@ fn bool terminal_modes(i64 fd, Str modes) {
                 t.c_cc[(op - 1) as isize] = if (value == 255) 0 else value as u8;
         }
     }
-    tcsetattr(fd, &t) == 0
+    session_setattr(fd, &t) == 0
 }
 
 struct SessionPty {
     i64 master, slave;
-    String term;
+    String term, path;
 
     SessionPty() {
         master = -1;
@@ -354,15 +354,14 @@ struct SessionPty {
         Str name, modes;
         if (master >= 0 || !r.get_s(&name) || name.find_byte(0, 0) >= 0)
             return false;
-        String path;
         i64 fd = -1;
-        if (!pty_open(&fd, &path))
+        if (!session_open(&fd, &path))
             return false;
         if !resize_pty(fd, r) || !r.get_s(&modes) || !terminal_modes(fd, modes) {
             close(fd);
             return false;
         }
-        slave = open(path.c(), O_RDWR | O_NOCTTY);
+        slave = session_slave(path.c());
         if slave < 0 {
             close(fd);
             return false;
@@ -374,49 +373,19 @@ struct SessionPty {
     }
 }
 
-fn exec_shell(i64 sock, *u8 cmd, **u8 envp, *SessionPty pty) {
-    signal_default(SIGPIPE);
-    signal_default(SIGINT);
-    signal_default(SIGQUIT);
-    signal_default(SIGHUP);
-    close(sock);
-    Vec<*u8> env;
-    for (isize i = 0; envp[i] != null; i += 1) {
-        Str entry(envp[i]);
-        if (entry.starts_with(Str("SSHPASS=")) || (pty.master >= 0 &&
-                entry.starts_with(Str("TERM="))))
-            continue;
-        env.push(envp[i]);
-    }
-    if (pty.master >= 0)
-        env.push(pty.term.c());
-    env.push(null);
-    [4]*u8 av = ["/bin/sh", "-c", cmd, null];
-    if (cmd == null)
-        av[1] = null;
-    execve(av[0], &av[0], env.data());
-    exit(127);
-}
-
 fn bool run_session(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, *u8 cmd, **u8 envp,
         *SessionPty pty, bool want_reply) {
     if pty.master >= 0 {
-        i64 pid = fork();
+        i64 done = -1;
+        i64 pid = start_terminal(conn.fd, cmd, envp, pty.master, pty.slave, pty.path.c(),
+            pty.term.c(), &done);
         if (pid < 0)
             return false;
-        if pid == 0 {
-            close(pty.master);
-            if (setsid() < 0 || !tcsetctty(pty.slave) || dup2(pty.slave, stdin) < 0 ||
-                    dup2(pty.slave, stdout) < 0 || dup2(pty.slave, stderr) < 0)
-                exit(127);
-            close(pty.slave);
-            exec_shell(conn.fd, cmd, envp, pty);
-        }
         close(pty.slave);
         pty.slave = -1;
         i64 master = pty.master;
         pty.master = -1;
-        return relay(conn, rchan, rwin, rmax, pid, master, master, -1, want_reply);
+        return relay(conn, rchan, rwin, rmax, pid, master, master, -1, want_reply, done);
     }
 
     [2]i32 in_p, out_p, err_p;
@@ -435,7 +404,7 @@ fn bool run_session(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, *u8 cmd, **u8
         return false;
     }
 
-    i64 pid = fork();
+    i64 pid = start_piped(conn.fd, cmd, envp, &in_p[0], &out_p[0], &err_p[0]);
     if pid < 0 {
         close(in_p[0] as i64);
         close(in_p[1] as i64);
@@ -445,19 +414,6 @@ fn bool run_session(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, *u8 cmd, **u8
         close(err_p[1] as i64);
         return false;
     }
-    if pid == 0 {
-        dup2(in_p[0] as i64, stdin);
-        dup2(out_p[1] as i64, stdout);
-        dup2(err_p[1] as i64, stderr);
-        close(in_p[0] as i64);
-        close(in_p[1] as i64);
-        close(out_p[0] as i64);
-        close(out_p[1] as i64);
-        close(err_p[0] as i64);
-        close(err_p[1] as i64);
-        exec_shell(conn.fd, cmd, envp, pty);
-    }
-
     close(in_p[0] as i64);
     close(out_p[1] as i64);
     close(err_p[1] as i64);
@@ -467,15 +423,17 @@ fn bool run_session(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, *u8 cmd, **u8
 }
 
 fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_in, i64 child_out,
-        i64 child_err, bool want_reply) {
-    bool tty = child_in == child_out;
+        i64 child_err, bool want_reply, i64 status_fd = -1) {
+    bool tty = child_in == child_out, last_cr = false;
+    defer if (status_fd >= 0)
+        close(status_fd);
     u32 lwin = SSH_INIT_WINDOW;
     bool client_closed = want_reply && !send_chan_reply(conn, rchan, true);
     [IO_BUF]u8 buf;
 
     while !client_closed && (child_out >= 0 || child_err >= 0) {
         [3]PollFd pfds;
-        isize nfds = 1, idx_out = -1, idx_err = -1;
+        isize nfds = 1, idx_out = -1, idx_aux = -1;
         pfds[0].fd = conn.fd as i32;
         pfds[0].events = POLLIN;
         pfds[0].revents = 0;
@@ -486,10 +444,11 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
             pfds[nfds].revents = 0;
             nfds += 1;
         }
-        if child_err >= 0 && *rwin > 0 {
-            idx_err = nfds;
-            pfds[nfds].fd = child_err as i32;
-            pfds[nfds].events = POLLIN;
+        // PTYs merge stderr into stdout, leaving the third slot for process exit.
+        if (child_err >= 0 || status_fd >= 0) && *rwin > 0 {
+            idx_aux = nfds;
+            pfds[nfds].fd = if (tty) status_fd as i32 else child_err as i32;
+            pfds[nfds].events = if (tty) 0 else POLLIN;
             pfds[nfds].revents = 0;
             nfds += 1;
         }
@@ -501,9 +460,11 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
             break;
         }
 
-        if idx_out >= 0 && (pfds[idx_out].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+        bool exited = tty && idx_aux >= 0 && (pfds[idx_aux].revents & POLLHUP) != 0;
+        if idx_out >= 0 && (exited || (pfds[idx_out].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
             isize lim = min(IO_BUF as u32, min(*rwin, rmax)) as isize;
-            i64 nr = read(child_out, &buf[0], lim as i64);
+            i64 nr = if (tty) terminal_read(child_out, &buf[0], lim, &last_cr) else read(child_out,
+                &buf[0], lim as i64);
             if nr > 0 {
                 conn.tx_pkt.clear();
                 conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_DATA);
@@ -512,7 +473,7 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
                 if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
                     break;
                 *rwin -= nr as u32;
-            } else if nr == 0 || nr != -EINTR {
+            } else if nr != -EINTR && (nr != 0 || status_fd < 0 || exited) {
                 if (tty)
                     child_in = -1;
                 close(child_out);
@@ -520,8 +481,8 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
             }
         }
 
-        if idx_err >= 0 && *rwin > 0 && (pfds[idx_err].revents & (POLLIN | POLLHUP | POLLERR)) !=
-                0 {
+        if !tty && idx_aux >= 0 && *rwin > 0 && (pfds[idx_aux].revents &
+                (POLLIN | POLLHUP | POLLERR)) != 0 {
             isize lim = min(IO_BUF as u32, min(*rwin, rmax)) as isize;
             i64 nr = read(child_err, &buf[0], lim as i64);
             if nr > 0 {
@@ -773,7 +734,7 @@ fn isize main(isize argc, **u8 argv) {
     if (lfd < 0)
         fail("listen %s:%d: %s", o.bind_ip, o.port, strerror(-lfd));
 
-    if (fcntl(lfd, F_SETFD, FD_CLOEXEC) < 0)
+    if (!session_listener(lfd))
         fail("cannot set close-on-exec on listener");
     if (o.verbose)
         fprintf(stderr, "sshd: listening on %s:%d\n", o.bind_ip, o.port);
