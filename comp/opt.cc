@@ -5329,7 +5329,15 @@ void Opt::dominatingConditions() {
     u32 lo = d > 16 ? depthStart[d - 15] : 0;
     const Fact* fp = fs.p + lo;
     u32 nf = fs.n - lo;
-    for (u32 j = 0; j < b->insts.n; j++) {
+    u32 j = 0;
+    // a constant operand (a new one lands before i only in the entry block)
+    auto setK = [&](Inst* i, u32 ai, i64 v) {
+      setArg(i, ai, entryConst(f, i, v, IT_W));
+      changed = true;
+      while (b->insts[j] != i)
+        j++;
+    };
+    for (; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
       if (i->dead || !i->args.n)
         continue;
@@ -5342,11 +5350,8 @@ void Opt::dominatingConditions() {
           if (a->ty != IT_W || isC(a) || a->id >= maxId)
             continue;
           i32 ei = eqSlotP[a->id];
-          if (ei >= 0) {
-            setArg(i, ai, entryConst(f, i, eqs.p[ei].v, IT_W));
-            changed = true;
-            j++;
-          }
+          if (ei >= 0)
+            setK(i, ai, eqs.p[ei].v);
         }
       }
       bool div = false, nonNeg = false, ucmp = false, cmp = false, cz = false;
@@ -5446,9 +5451,7 @@ void Opt::dominatingConditions() {
               loK.op = Op::Const, loK.ty = IT_W, loK.imm = (i64)lo2;
               if (lo2 && ku <= mask - lo2 && decides(fp, nf, Op::LtU, x, &loK, (u32)i->imm, v, true) && !v) {
                 setArg(i, sw ? 1 : 0, x);
-                setArg(i, sw ? 0 : 1, entryConst(f, i, canonW((i64)(lo2 + ku), M.wordBits), IT_W));
-                changed = true;
-                j++;
+                setK(i, sw ? 0 : 1, canonW((i64)(lo2 + ku), M.wordBits));
               }
             }
           }
@@ -5511,9 +5514,7 @@ void Opt::dominatingConditions() {
       if (!known && !(isCmp(c->op) && (hasFact(c->args[0]) || hasFact(c->args[1])) &&
                       decides(fp, nf, c->op, c->args[0], c->args[1], (u32)c->imm, v, true)))
         continue;
-      setArg(i, 0, entryConst(f, i, v, IT_W));
-      changed = true;
-      j++;
+      setK(i, 0, v);
     }
     dfs.push(Frame{firstKid[b->id], mark, eqMark});
   };

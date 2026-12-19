@@ -1,0 +1,90 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// -g changed the code: dominatingConditions skipped the instruction after one
+// it gave a constant operand, a debug marker with -g, else the branch
+// flags: -Wno-unused-variable -Wno-unused-parameter -Wno-tautological-compare
+// exit: 0
+u64 gsum, gd;
+
+fn note(i64 id, u64 v) {
+    gsum = ((gsum ^ v) * 1099511628211);
+}
+
+struct P0 {
+    i8 m0;
+    i64 m1;
+}
+
+P0 gs_0;
+
+struct P1 {
+    P0 m1;
+    [2]i32 m2;
+}
+
+struct P2 {
+    u16 m0;
+    P1 m1;
+    [2]u64 m2;
+}
+
+P2 gs_2;
+const [64]i8 kt_i8 = [112, 127, 2, 32, (-26), (-128), (-93), (-3), (-73), (-6), 92, 13, (-128),
+    (-110), (-2), 19, 2, 15, (-90), 123, 126, 31, (-3), (-2), 1, 7, 127, 63, 3, 54, 105, (-41), 4,
+    4, (-12), 9, 16, 3, (-1), 16, 12, 2, (-126), (-110), 127, (-25), 12, (-119), (-98), 19, 120, 45,
+    (-3), (-117), (-89), (-62), 57, (-6), (-1), 43, 100, (-51), 81, 64];
+u8 g_u8_0 = 0;
+const u8 K_u8 = 2;
+[64]u8 ga_u8_0;
+const i16 K_i16 = 32767;
+i32 g_i32_2 = 0;
+const i32 K_i32 = 14170;
+const u32 K_u32 = 50940583;
+const [32]u32 kt_u32 = [0xfffffffe, 0xfffffffe, 1419448065, 8, 0x2fcc9bfd, 2147483649, 4194304,
+    0xe773b748, 9, 0xde8ebbf4, 0x7, 4294967294, 2836810, 0x18443, 3311617689, 1818, 0x7fffffff,
+    4294967293, 34225, 0x4, 3508, 29699585, 315, 134217728, 4294967294, 0x4bbd0775, 2181173634,
+    4294967295, 0xeac9, 73665272, 2, 0x8];
+[64]u64 ga_u64_1;
+f32 g_f32_2 = (-364.0);
+[64]f64 ga_f64_0;
+bool g_bool_1 = false;
+
+fn u64 gstate() {
+    u64 r = gsum;
+    r
+}
+
+fn i64 f26(bool p0, i32 p1, u8 p2, i32 p3, *P2 p4) {
+    u64 h = 0x9;
+    [4]u32 a5 = [(K_u32 & 2484387550)];
+    if (p4.m1.m1.m1 | 6089623761685774849) != p4.m1.m1.m1 {
+        h = ((h ^ (((p2 ^ ga_u8_0[41]) as i64) as u64)) * 1099511628211);
+    } else {
+        h = ((h ^ (((abs((g_f32_2 * ((gs_2.m1.m1.m1 & 1023) as f32))) as u64) as i8) as u64)) *
+            1099511628211);
+        p3 = ((popcount(kt_u32[30]) as u32) as i32);
+    }
+    h = ((h <<< 33) + ((if ((g_bool_1 || p0)) K_i32 else (0 - p4.m1.m2[0])) as u64));
+    [4]u64 a20 = [p4.m2[0], ga_u64_1[12]];
+    if !((502922 as u32) != a5[3]) {} else if (ga_f64_0[22] as f32) < ((p4.m0 & 7) as f32) {
+        if (((39525 as i64) < p4.m1.m1.m1) && p0) != (p2 <= p2) {} else {
+            i8 v27 = (((p3 > p1) == p0) as i8);
+            if (p0)
+                return ((h ^ (h >> 33)) as i64);
+            a20[((p0 as u64) & 3)] <<<= (v27 + gs_2.m1.m1.m0);
+        }
+    }
+    h = ((h <<< 33) + ((p3 == (g_i32_2 * p3)) as u64));
+    ((h ^ (h >> 18)) as i64)
+}
+
+fn drv0() {
+    u64 r = (f26((gs_0.m0 <= kt_i8[61]), (K_i16 as i32), (K_u8 - g_u8_0), (((-68) as i8) as i32),
+        &gs_2) as u64);
+    note(26, r * 31 + gstate());
+}
+
+fn isize main(isize argc, **u8 argv) {
+    drv0();
+    0
+}
