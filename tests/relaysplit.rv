@@ -1,3 +1,5 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
 // a vreg split around a loop got the spill slot of the copy it relays as
 // well: its stores and reloads at the loop read a slot nothing filled (arm
 // without features)
