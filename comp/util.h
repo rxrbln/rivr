@@ -14,6 +14,9 @@
 #ifdef _MSC_VER
 #include "msvc/gnu.h"
 #endif
+#ifndef __SIZEOF_INT128__
+#include "int128.h"
+#endif
 
 typedef uint8_t u8;
 typedef uint16_t u16;

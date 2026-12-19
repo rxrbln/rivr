@@ -29,6 +29,7 @@ const u8 HS_SERVER_HELLO_DONE = 14;
 const u8 HS_CERTIFICATE_VERIFY = 15;
 const u8 HS_CLIENT_KEY_EXCHANGE = 16;
 const u8 HS_FINISHED = 20;
+const u8 HS_KEY_UPDATE = 24;
 
 const u16 TLS_1_2 = 0x0303;
 const u16 CIPHER_ECDHE_RSA_AES128_GCM_SHA256 = 0xc02f;
@@ -39,6 +40,7 @@ const isize TLS_MAX_PLAIN = 16384;
 const isize TLS_EXPLICIT_NONCE = 8;
 const isize TLS_RECORD_HDR = 5;
 const isize TLS_MAX_CIPHER = TLS_MAX_PLAIN + TLS_EXPLICIT_NONCE + GCM_TAG_SIZE + 256;
+const u64 TLS_GCM_RECORD_LIMIT = 1 as u64 << 24;  // RFC 8446 Section 5.5 confidentiality limit
 
 pub struct TlsConn {
     i64 fd;
@@ -48,11 +50,27 @@ pub struct TlsConn {
     [TLS_MAX_CIPHER]u8 rbuf;
     isize rpos, rlen;
     bool established, closed, alpn_h2, is_tls13, insecure;
-    [32]u8 t13_ckey, t13_skey;
+    [32]u8 t13_ckey, t13_skey, t13_capp, t13_sapp;
     [12]u8 t13_civ, t13_siv;
     [32]u8 alpn_buf;
     isize alpn_len;
     *u8 err;
+
+    ~TlsConn() {
+        wipe_secrets();
+    }
+
+    fn wipe_secrets() {
+        wipe_bytes(&client_iv[0], sizeof(client_iv));
+        wipe_bytes(&server_iv[0], sizeof(server_iv));
+        wipe_bytes(&rbuf[0], sizeof(rbuf));
+        wipe_bytes(&t13_ckey[0], sizeof(t13_ckey));
+        wipe_bytes(&t13_skey[0], sizeof(t13_skey));
+        wipe_bytes(&t13_capp[0], sizeof(t13_capp));
+        wipe_bytes(&t13_sapp[0], sizeof(t13_sapp));
+        wipe_bytes(&t13_civ[0], sizeof(t13_civ));
+        wipe_bytes(&t13_siv[0], sizeof(t13_siv));
+    }
 
     fn Str alpn() {
         Str s(&alpn_buf[0], alpn_len);
@@ -93,6 +111,8 @@ fn bool send_record_plain(i64 fd, u8 ctype, *u8 payload, isize len) {
 
 fn bool send_record_enc(*TlsConn c, u8 ctype, *u8 pt, isize pt_len) {
     if (pt_len < 0 || pt_len > TLS_MAX_PLAIN || c.client_seq == 0xffffffffffffffff)
+        return false;
+    if (!c.is_tls13 && c.client_seq >= TLS_GCM_RECORD_LIMIT)
         return false;
     if c.is_tls13 {
         [TLS_RECORD_HDR + TLS_MAX_PLAIN + 1 + 16]u8 rec;
@@ -151,6 +171,8 @@ fn i64 recv_record_raw(i64 fd, *u8 ctype_out, *u8 buf, isize cap, *isize len_out
 // read and decrypt one TLS 1.2 AES-128-GCM record into out
 fn i64 recv_record_enc(*TlsConn c, *u8 ctype_out, *u8 out, *isize pt_len_out) {
     if (c.server_seq == 0xffffffffffffffff)
+        return -1;
+    if (!c.is_tls13 && c.server_seq >= TLS_GCM_RECORD_LIMIT)
         return -1;
     if c.is_tls13 {
         [TLS_RECORD_HDR]u8 hdr;
@@ -350,21 +372,34 @@ fn bool build_client_hello(Str host, *u8 client_random, bool alpn_h2, *Vec<u8> o
     // signature_algorithms
     [4]u16 sigs = [0x0401, 0x0501, 0x0804, 0x0403];
     tls_push_sig_algs(&exts, &sigs[0], countof(sigs));
-    if alpn_h2 {
-        // application_layer_protocol_negotiation (ALPN, RFC 7301): "h2", "http/1.1"
-        tls_push_u16(&exts, EXT_ALPN);
-        tls_push_u16(&exts, 14);
-        tls_push_u16(&exts, 12);
-        exts.push(2);
-        exts.append("h2", 2);
-        exts.push(8);
-        exts.append("http/1.1", 8);
-    }
+    if (alpn_h2)
+        tls_push_alpn_h2(&exts);
 
     tls_push_u16(out, exts.len() as u16);
     out.append(exts.data(), exts.len());
 
     store_be24(&out.data()[1], (out.len() - 4) as u32);
+    true
+}
+
+fn bool parse_alpn_ext(*TlsConn c, *u8 data, isize elen) {
+    if elen < 3 {
+        c.err = "malformed ALPN extension";
+        return false;
+    }
+    isize list_len = load_be16(data) as isize;
+    if list_len < 1 || 2 + list_len != elen {
+        c.err = "malformed ALPN extension";
+        return false;
+    }
+    isize plen = data[2] as isize;
+    if plen <= 0 || 1 + plen != list_len || plen > sizeof(c.alpn_buf) as isize {
+        c.err = "malformed ALPN extension";
+        return false;
+    }
+    mem_copy(&c.alpn_buf[0], &data[3], plen);
+    c.alpn_len = plen;
+    c.alpn_h2 = c.is_h2();
     true
 }
 
@@ -468,24 +503,9 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
                         c.err = "truncated ServerHello extension";
                         return false;
                     }
-                    if etype == EXT_ALPN {
-                        if elen < 3 {
-                            c.err = "malformed ALPN extension";
+                    if (etype == EXT_ALPN)
+                        if (!parse_alpn_ext(c, &body[off], elen))
                             return false;
-                        }
-                        isize list_len = load_be16(&body[off]) as isize;
-                        if list_len < 1 || 2 + list_len != elen {
-                            c.err = "malformed ALPN extension";
-                            return false;
-                        }
-                        isize plen = body[off + 2] as isize;
-                        if plen <= 0 || 1 + plen != list_len || plen > sizeof(c.alpn_buf) as isize {
-                            c.err = "malformed ALPN extension";
-                            return false;
-                        }
-                        mem_copy(&c.alpn_buf[0], &body[off + 3], plen);
-                        c.alpn_len = plen;
-                    }
                     off += elen;
                 }
             }
@@ -662,7 +682,8 @@ pub fn bool tls13_connect(i64 fd, Str host, *TlsConn c) {
     x25519_public(&pub_key[0], &priv_key[0]);
 
     [512]u8 ch;
-    isize ch_len = tls13_build_client_hello(host.p, host.n, &client_rand[0], &pub_key[0], &ch[0]);
+    isize ch_len = tls13_build_client_hello_alpn(host.p, host.n, &client_rand[0], &pub_key[0],
+        c.alpn_h2, &ch[0]);
     if ch_len <= 0 {
         c.err = "ClientHello build failed";
         return false;
@@ -731,6 +752,25 @@ pub fn bool tls13_connect(i64 fd, Str host, *TlsConn c) {
             if hlen < 2 || 2 + load_be16(body) as isize != hlen {
                 c.err = "malformed TLS 1.3 EncryptedExtensions";
                 return false;
+            }
+            c.alpn_len = 0;
+            c.alpn_h2 = false;
+            isize off = 2;
+            while off < hlen {
+                if off + 4 > hlen {
+                    c.err = "malformed TLS 1.3 EncryptedExtensions";
+                    return false;
+                }
+                u16 etype = load_be16(&body[off]);
+                isize elen = load_be16(&body[off + 2]) as isize;
+                off += 4;
+                if off + elen > hlen {
+                    c.err = "malformed TLS 1.3 EncryptedExtensions";
+                    return false;
+                }
+                if (etype == EXT_ALPN && !parse_alpn_ext(c, &body[off], elen))
+                    return false;
+                off += elen;
             }
             got_ee = true;
         } else if htype == HS_CERTIFICATE {
@@ -826,8 +866,19 @@ pub fn bool tls13_connect(i64 fd, Str host, *TlsConn c) {
     }
 
     // Switch to application traffic keys and reset sequence numbers
+    mem_copy(&c.t13_capp[0], &c_app[0], 32);
+    mem_copy(&c.t13_sapp[0], &s_app[0], 32);
     tls13_derive_traffic_keys(&c_app[0], &c.t13_ckey[0], &c.t13_civ[0]);
     tls13_derive_traffic_keys(&s_app[0], &c.t13_skey[0], &c.t13_siv[0]);
+    wipe_bytes(&priv_key[0], sizeof(priv_key));
+    wipe_bytes(&shared[0], sizeof(shared));
+    wipe_bytes(&early[0], sizeof(early));
+    wipe_bytes(&hs_sec[0], sizeof(hs_sec));
+    wipe_bytes(&c_hs[0], sizeof(c_hs));
+    wipe_bytes(&s_hs[0], sizeof(s_hs));
+    wipe_bytes(&c_app[0], sizeof(c_app));
+    wipe_bytes(&s_app[0], sizeof(s_app));
+    wipe_bytes(&cfin_key[0], sizeof(cfin_key));
     c.client_seq = 0;
     c.server_seq = 0;
     c.established = true;
@@ -894,19 +945,68 @@ pub fn i64 tls_read(*TlsConn c, *u8 buf, isize n) {
             c.closed = true;
             return -1;
         }
-        if (c.is_tls13 && (ctype == CT_HANDSHAKE || ctype == CT_CCS))
+        if (c.is_tls13 && ctype == CT_CCS)
             continue;
+        if c.is_tls13 && ctype == CT_HANDSHAKE {
+            isize off = 0;
+            while off < pt_len {
+                if off + 4 > pt_len {
+                    c.err = "truncated TLS 1.3 post-handshake message";
+                    return -1;
+                }
+                u8 htype = c.rbuf[off];
+                isize hlen = load_be24(&c.rbuf[off + 1]) as isize;
+                off += 4;
+                if off + hlen > pt_len {
+                    c.err = "truncated TLS 1.3 post-handshake body";
+                    return -1;
+                }
+                if htype == HS_KEY_UPDATE {
+                    if hlen != 1 || c.rbuf[off] > 1 {
+                        c.err = "malformed TLS 1.3 KeyUpdate";
+                        return -1;
+                    }
+                    u8 req = c.rbuf[off];
+                    [32]u8 next_sec;
+                    [1]u8 empty;
+                    hkdf_expand_label_sha256(&c.t13_sapp[0], "traffic upd", 11, &empty[0], 0,
+                        &next_sec[0], 32);
+                    mem_copy(&c.t13_sapp[0], &next_sec[0], 32);
+                    tls13_derive_traffic_keys(&c.t13_sapp[0], &c.t13_skey[0], &c.t13_siv[0]);
+                    c.server_seq = 0;
+                    if req == 1 {
+                        [5]u8 ku = [HS_KEY_UPDATE, 0, 0, 1, 0];
+                        if !send_record_enc(c, CT_HANDSHAKE, &ku[0], sizeof(ku)) {
+                            wipe_bytes(&next_sec[0], sizeof(next_sec));
+                            c.err = "TLS 1.3 KeyUpdate response failed";
+                            return -1;
+                        }
+                        hkdf_expand_label_sha256(&c.t13_capp[0], "traffic upd", 11, &empty[0], 0,
+                            &next_sec[0], 32);
+                        mem_copy(&c.t13_capp[0], &next_sec[0], 32);
+                        tls13_derive_traffic_keys(&c.t13_capp[0], &c.t13_ckey[0], &c.t13_civ[0]);
+                        c.client_seq = 0;
+                    }
+                    wipe_bytes(&next_sec[0], sizeof(next_sec));
+                }
+                off += hlen;
+            }
+            continue;
+        }
         c.err = "unexpected TLS record type";
         return -1;
     }
     -1
 }
 
-// send close_notify alert
+// send close_notify alert and wipe session secrets
 pub fn tls_close(*TlsConn c) {
     if c.established && !c.closed {
         [2]u8 alert = [1, 0];  // warning, close_notify
         send_record_enc(c, CT_ALERT, &alert[0], sizeof(alert));
     }
     c.closed = true;
+    wipe_bytes(&c.client_gcm as *u8, sizeof(Aes128Gcm));
+    wipe_bytes(&c.server_gcm as *u8, sizeof(Aes128Gcm));
+    c.wipe_secrets();
 }

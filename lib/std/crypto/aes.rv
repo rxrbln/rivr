@@ -51,6 +51,10 @@ fn u32 sub_word(u32 w) {
 pub struct Aes128 {
     [44]u32 rk;
 
+    ~Aes128() {
+        wipe_bytes(&rk[0] as *u8, sizeof(rk));
+    }
+
     fn init(*u8 key) {
         for (isize i = 0; i < 4; i += 1)
             rk[i] = load_be32(&key[i * 4]);
@@ -114,6 +118,7 @@ pub struct Aes128 {
             }
         }
         copy_bytes(dst, &s[0], AES_BLOCK_SIZE);
+        wipe_bytes(&s[0], sizeof(s));
     }
 }
 
@@ -150,11 +155,18 @@ fn gcm_gctr(*Aes128 aes, *u8 icb, *u8 src, *u8 dst, isize len) {
         store_be32(&cb[12], ctr);
         off += take;
     }
+    wipe_bytes(&cb[0], sizeof(cb));
+    wipe_bytes(&ks[0], sizeof(ks));
 }
 
 pub struct Aes128Gcm {
     Aes128 aes;
     [16]u64 h_hi, h_lo;
+
+    ~Aes128Gcm() {
+        wipe_bytes(&h_hi[0] as *u8, sizeof(h_hi));
+        wipe_bytes(&h_lo[0] as *u8, sizeof(h_lo));
+    }
 
     fn init(*u8 key) {
         aes.init(key);
@@ -167,6 +179,7 @@ pub struct Aes128Gcm {
         h_lo[0] = 0;
         h_hi[8] = load_be64(&h[0]);
         h_lo[8] = load_be64(&h[8]);
+        wipe_bytes(&h[0], sizeof(h));
         for (isize i = 4; i >= 1; i >>= 1) {
             u64 hi = h_hi[i * 2], lo = h_lo[i * 2], lsb = lo & 1;
             h_lo[i] = lo >> 1 | hi << 63;

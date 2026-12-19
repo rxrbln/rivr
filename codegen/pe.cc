@@ -336,7 +336,10 @@ struct Unwind {
       else if (x.slots)
         put16(infos, (u16)x.arg);
     }
-    infos[at + 2] = (u8)((infos.n - at - 4) / 2);
+    u32 ncodes = (infos.n - at - 4) / 2;
+    if (ncodes > 255)
+      fatal("PE unwind info overflow (%u unwind codes)", ncodes);
+    infos[at + 2] = (u8)ncodes;
     if (infos.n % 4)
       put16(infos, 0);
     if (to) {
@@ -1014,6 +1017,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
 static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug, bool fixed, bool shared) {
   if (hasTlsData(o))
     fatal("TLS is not supported on PE (%s)", T.name);
+  checkDefined(o, T);
   u64 page = T.pageSize;
   bool w64 = T.is64;
   u32 w = w64 ? 8 : 4, optHeader = OPT_HEADER + (w64 ? OPT_WIDE : 0);

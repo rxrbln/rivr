@@ -1,0 +1,41 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: x86-64
+// ir-flags: -Os
+// ir: = leu
+// flags: -Wno-unused-variable
+// a loop's value that folds to the constant 0 is no part of its narrowed
+// web: the constant's other users, the switch's case A0 among them, get no
+// extension (a case stays a constant; before, the switch lowering stopped)
+enum E { A0, A1, A2, A3 }
+volatile u64 vz;
+i16 g = 0;
+
+struct P {
+    [8]bool m;
+}
+
+fn P mk(u64 x) {
+    P r;
+    r
+}
+
+fn i32 f(i32 p1, u8 p2) {
+    u64 h = 7975218509941;
+    for (isize i = 8 - 1; i >= 0; i -= 1) {
+        p1 -= p1;
+        h = (h <<< 47) + ((~p2) as u64);
+    }
+    P s;
+    s = mk(((h + h) ^ vz) % 4);
+    switch (g & 3) as E {
+    case E.A1, E.A2, E.A0:
+        h ^= p1 as u64;
+    }
+    (h ^ (h >> 23)) as i32
+}
+
+fn isize main() {
+    vz = f(1, 0xc7) as u64;
+    0
+}
