@@ -80,6 +80,7 @@ struct Opt {
   int opaque = 0;     // percent of integer expressions the compiler cannot fold (--opaque)
   int wrap = 0;       // percent of statements in a branch always taken (--wrap)
   int asmPct = 0;     // percent of statements followed by a no-op asm (--asm, for --asm-target)
+  int atomicPct = 0;  // percent of statements followed by an atomic operation (--atomic)
   const struct AsmArch* asmArch = nullptr;
   bool floats = true, calls = true, vectors = true, classes = true, generics = true, loops = true, switches = true;
 };
@@ -891,6 +892,31 @@ static void asmStmt(int ind) {
   emit(ind, s + ");");
 }
 
+// --atomic: an atomic operation on an integer place (locals, globals, elements
+// and fields), its result stored to another or dropped
+static void atomicStmt(int ind, int d) {
+  Ty t = randInt();
+  Str p, dst;
+  if (!pickPlace(t, true, d, &p))
+    return;
+  Str a = "&" + p;
+  static const char* const rmw[] = {"atomic_add", "atomic_and", "atomic_or", "atomic_xor", "atomic_xchg"};
+  const unsigned N = sizeof rmw / sizeof rmw[0];
+  unsigned k = R.below(N + 4);
+  Str call;
+  if (k < N)
+    call = cat({rmw[k], "(", a, ", ", genInt(t, d, true), ")"});
+  else if (k == N)
+    call = cat({"atomic_cmpxchg(", a, ", ", R.chance(50) ? p : genInt(t, d, true), ", ", genInt(t, d, true), ")"});
+  else if (k == N + 1)
+    call = "atomic_load(" + a + ")";
+  else {
+    emit(ind, k == N + 2 ? cat({"atomic_store(", a, ", ", genInt(t, d, true), ");"}) : Str("atomic_fence();"));
+    return;
+  }
+  emit(ind, (R.chance(70) && pickPlace(t, true, d, &dst) ? dst + " = " : Str()) + call + ";");
+}
+
 static void genBlock(int ind, int n, int d) {
   size_t mark = L.size();
   while (n-- > 0) {
@@ -901,6 +927,8 @@ static void genBlock(int ind, int n, int d) {
       wrapStmt(at, ind);
     if (O.asmArch && !inDead && E.chance((unsigned)O.asmPct))
       asmStmt(ind);
+    if (O.atomicPct && R.chance((unsigned)O.atomicPct))
+      atomicStmt(ind, d);
   }
   L.resize(mark);
 }
@@ -2362,6 +2390,7 @@ static void usage() {
                   "             [--isolate 0|1] [--only FUNCTION] [--profile narrow|wide|vec] [--dead PERCENT]\n"
                   "             [--exhaust FUNCTIONS] [--opaque PERCENT] [--wrap PERCENT]\n"
                   "             [--asm PERCENT --asm-target TARGET]\n"
+                  "             [--atomic PERCENT]\n"
                   "             [--without floats,calls,vectors,classes,generics,loops,switches]\n"
                   "writes a random rivr program to stdout; --dead: the same program with blocks\n"
                   "that are never reached before PERCENT of its statements; --exhaust: functions of\n"
@@ -2370,7 +2399,9 @@ static void usage() {
                   "volatile zeros (the same values, no folding through them); --wrap: PERCENT of\n"
                   "its statements in a branch always taken (if (vlive)); --asm: PERCENT of its\n"
                   "statements followed by the target's no-op in an asm statement, with variables\n"
-                  "through registers and clobbers (exit status 3: no --asm for that target)\n");
+                  "through registers and clobbers (exit status 3: no --asm for that target)\n"
+                  "--atomic: PERCENT of its statements followed by an atomic operation (for\n"
+                  "targets with atomics)\n");
   exit(2);
 }
 
@@ -2418,6 +2449,8 @@ int main(int argc, char** argv) {
       O.wrap = (int)n;
     else if (a == "--asm")
       O.asmPct = (int)n;
+    else if (a == "--atomic")
+      O.atomicPct = (int)n;
     else if (a == "--asm-target") {
       for (const AsmArch& t : asmArchs)
         if ((" " + Str(t.targets) + " ").find(" " + v + " ") != Str::npos)
