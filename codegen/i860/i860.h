@@ -166,7 +166,7 @@ const u32 AUX_D = 1u << 30, AUX_UPD = 1u << 29, AUX_UREG = 1u << 28;
 
 struct I860 : Target {
   I860();
-  const char* helpers() override;
+  RuntimeHelpers helpers() override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;

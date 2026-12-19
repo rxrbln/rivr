@@ -225,6 +225,10 @@ to test generic code, taking the selected CPU and options into account.
 | `avr` | 8-bit AVR (ATmega2560, 16-bit words, Harvard `dataVA`, freestanding PoC) | ELF32, `.o` |
 | `bpf` / `bpfel` / `bpfeb` | eBPF LE (`bpf` aliases `bpfel`) or BE, optional `v4`, `kernel` | ELF64, `.o` |
 
+Backends that supply runtime helpers declare which generic operations
+they replace alongside the helper source. The compiler adds the remaining
+software fallbacks from `comp/prelude.cc`.
+
 ### krnl targets
 
 On `i386-krnl`, the entry stub skips the return address and task argument that

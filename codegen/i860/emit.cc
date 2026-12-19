@@ -151,7 +151,7 @@ I860::I860() {
 // division and square root: correctly rounded from multiplications and
 // additions; the integer division from them
 extern const char* i860Helpers;
-const char* I860::helpers() { return i860Helpers; }
+RuntimeHelpers I860::helpers() { return {RH_DIV | RH_SQRT, i860Helpers}; }
 
 void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   // aux bits 0-11 r16-r27, 12-19 the words f8-f15

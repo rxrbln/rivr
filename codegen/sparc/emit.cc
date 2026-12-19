@@ -291,17 +291,17 @@ bool SPARC::enableExt(ExtQuery q) {
 // calls, by a small operand the short way, 12 steps (the V8 manual's
 // Appendix E .umul takes it where both are small);
 // the double word's from the word products
-const char* SPARC::helpers() {
+RuntimeHelpers SPARC::helpers() {
   if (v8)
-    return nullptr;
-  return "fn u32 __mulsi3(u32 a, u32 b) {\n"
-         "    if (a < 4096)\n"
-         "        return (a & 4095) * b;\n"
-         "    if (b < 4096)\n"
-         "        return a * (b & 4095);\n"
-         "    a * b\n"
-         "}\n"
-         "fn u64 __muldi3(u64 a, u64 b) { a * b }\n";
+    return {};
+  return {RH_MUL | RH_MUL64, "fn u32 __mulsi3(u32 a, u32 b) {\n"
+                             "    if (a < 4096)\n"
+                             "        return (a & 4095) * b;\n"
+                             "    if (b < 4096)\n"
+                             "        return a * (b & 4095);\n"
+                             "    a * b\n"
+                             "}\n"
+                             "fn u64 __muldi3(u64 a, u64 b) { a * b }\n"};
 }
 
 // V7 and V8 write %y three instructions late (the V8 manual, B.29 "Write

@@ -234,7 +234,7 @@ struct SPARC : Target {
   bool v9, v8, krnl = false, v8plus = false, vis2 = false, vis3 = false, cbcond = false, prefetch = false;
   bool isa9() const { return v9 || v8plus; }
   void visUnit();
-  const char* helpers() override;
+  RuntimeHelpers helpers() override;
   u32 hazard(const MInst* a, const MInst* b) override;
   // V9 has no rd %pc outside --pic: it flushes the UltraSPARC pipeline
   AddrModel addrModel() const {

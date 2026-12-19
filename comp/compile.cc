@@ -831,7 +831,7 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
   u32 W = T.wordBits();
   bool recip = W == 32 && (features & FT_MUL);
   // targets of narrower words get the runtime helpers for 64-bit integers
-  StrBuf rt, probe;
+  StrBuf rt;
   if (W < 64) {
     extern const char *prelude32, *prelude32Atomic, *prelude32Float;
     preludeDiv64(rt, recip);
@@ -841,33 +841,20 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
     if (T.fpu)
       rt.put(prelude32Float);
   }
-  // and targets without multiplication or division those for words, 16-bit
-  // targets those for 32-bit division; the target's own helpers replace the
-  // generic ones of their names
-  const char* ownSrc = T.helpers();
-  own = ownSrc != nullptr;
-  auto ownFn = [&](const char* pre, const char* sfx, const char* post) {
-    if (!own)
-      return false;
-    probe.clear();
-    probe.put(' ').put(pre).put(sfx).put(post).put('(');
-    return std::string_view(ownSrc).find(probe.sv()) != std::string_view::npos;
-  };
-  const char* sfx = W == 64 ? "di" : W == 32 ? "si"
-                                             : "hi";
-  bool softMul = !(features & FT_MUL) && !ownFn("__mul", sfx, "3");
-  bool softWide = W < 64 && (!(features & FT_MUL) || (features & FT_MULDIV64)) && !ownFn("__muldi3", "", "");
-  bool softDiv = !(features & FT_DIV) && !ownFn("__udiv", sfx, "3");
+  RuntimeHelpers helpers = T.helpers();
+  own = helpers.source != nullptr;
+  bool softMul = !(features & FT_MUL) && !(helpers.provides & RH_MUL);
+  bool softWide = W < 64 && (!(features & FT_MUL) || (features & FT_MULDIV64)) && !(helpers.provides & RH_MUL64);
+  bool softDiv = !(features & FT_DIV) && !(helpers.provides & RH_DIV);
   if (softMul || softWide || softDiv || W < 32)
     preludeSoft(rt, W, softMul, softWide, softDiv, recip);
   auto addSrc = [&](const char* s) { parseSource(m, "<builtin>", s, (u32)std::string_view(s).size()); };
   auto addBuf = [&](const StrBuf& b) { parseSource(m, "<builtin>", dupStr(b.c_str(), b.size()), b.size(), true); };
   if (rt.size())
     addBuf(rt);
-  // and those without square root or fused multiply-add the float helpers
   if (own)
-    addSrc(ownSrc);
-  bool softSqrt = !(features & FT_FSQRT) && !ownFn("__rv_sqrt", "", "");
+    addSrc(helpers.source);
+  bool softSqrt = !(features & FT_FSQRT) && !(helpers.provides & RH_SQRT);
   if (T.fpu && (softSqrt || !(features & FT_FMA) || !(features & FT_FROUND) || T.froundModes != 0x1f)) {
     StrBuf soft;
     preludeFloat(soft, softSqrt, !(features & FT_FMA), !(features & FT_FROUND) || T.froundModes != 0x1f);
