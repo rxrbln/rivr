@@ -1,0 +1,34 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// A short reduction must reset the preceding loop's length and element width.
+// ir-target: rv64
+// ir-flags: --cpu +v
+// asm: vredsum.vs
+// asm: vredmin.vs
+// asm: vredmaxu.vs
+// modes: ext
+[9]i16 a = [7, 6, 5, 4, 3, 2, 1, -8, -9];
+[16]u8 b = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 255];
+
+fn isize main() {
+    i16 expected = 0;
+    for (isize n = 1; n <= countof(a); n += 1) {
+        expected += a[n - 1];
+        i16 sum = 0, lo = 100;
+        u8 hi = 0;
+        for (isize i = 0; i < n; i += 1)
+            sum += a[i];
+        for (isize i = 0; i < countof(a); i += 1)
+            lo = min(lo, a[i]);
+        for (isize i = 0; i < countof(b); i += 1)
+            hi = max(hi, b[i]);
+
+        if (lo != -9)
+            return 1;
+        if (hi != 255)
+            return 2;
+        if (sum != expected)
+            return 3;
+    }
+    0
+}

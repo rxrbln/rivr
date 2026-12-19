@@ -317,6 +317,8 @@ groups leave room for both inputs and the accumulator copy when the
 compiler fuses a multiply and an add.
 `tests/opt/rvv_short_sum.rv` checks that a short reduction sets the vector
 length even when no scalar instruction reads it.
+`tests/opt/rvv_short_minmax.rv` checks that a signed minimum and an unsigned
+maximum use their own vector lengths and element widths after a variable-length sum.
 
 `make test-codegen` checks the allocated assembly and per-function budgets
 in `tests/codegen/` at `-O2`. Both `make test` and `make test-all` include
