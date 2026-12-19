@@ -849,7 +849,7 @@ fn bool regex_match(Str text, Str pat) {
     re.search(text, 0)
 }
 
-struct StrSink : GrowSink {
+struct StrSink : Sink {
     *String out;
 
     StrSink(*String s) {
@@ -862,7 +862,7 @@ struct StrSink : GrowSink {
     }
 }
 
-fn grow_sink(*GrowSink g, u8 c) {
+fn grow_sink(*Sink g, u8 c) {
     *StrSink s = g as *StrSink;
     s.out.set_len(s.n);
     s.out.reserve(s.n + 1);

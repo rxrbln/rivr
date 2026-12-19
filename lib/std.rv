@@ -61,11 +61,13 @@ const isize OUTCAP = 256;
 
 // where formatted output goes: a buffer written to fd when full and at the
 // end, (fd < 0) a string that keeps what fits and counts the rest, or (fd
-// -2, a GrowSink) a buffer that grows when full
+// -2) a buffer that grows when full: more grows it (setting buf and cap) and
+// appends the byte (std.fmt's String)
 pub struct Sink {
     *u8 buf;
     isize cap, n, total;
     i64 fd;
+    fn (*Sink, u8) more;
 
     fn flush() {
         if (fd < 0)
@@ -79,8 +81,7 @@ pub struct Sink {
     fn byte(u8 c) {
         if n == cap {
             if fd == -2 {
-                *GrowSink g = this as *GrowSink;
-                g.more(g, c);
+                more(this, c);
                 return;
             }
             flush();
@@ -328,12 +329,6 @@ pub struct Sink {
             f = text(&f[k], false);
         }
     }
-}
-
-// a sink (fd -2) whose buffer grows when full: more grows it (setting buf
-// and cap) and appends c (std.fmt's String)
-pub struct GrowSink : Sink {
-    fn (*GrowSink, u8) more;
 }
 
 // 10^k for 0 <= k <= 22, exact
