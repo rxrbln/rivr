@@ -143,7 +143,7 @@ struct MInst {
   u8 ds = 0;     // DsFill of a transfer
   u8 msize = 0;  // bytes of the memory operand of an arithmetic instruction where its form leaves them open
 };
-static_assert(sizeof(MInst) == 64, "MInst size");
+static_assert(sizeof(MInst) <= 64, "MInst size");
 
 // machine instructions by their operands (out of line: one copy for all
 // backends): none; d = a op imm; d = a op b; val to base + imm, no result

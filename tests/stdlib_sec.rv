@@ -4,6 +4,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // not-on: avr i860 bfin
 
+import std.crypto;
+import std.crypto.chacha;
+import std.crypto.tls13;
 import std.crypto.x509;
 import std.deflate;
 import std.http2;
@@ -11,6 +14,7 @@ import std.int;
 import std.regex;
 import std.string;
 import std.sys;
+import std.time;
 import std.tls;
 import std.vector;
 
@@ -135,15 +139,55 @@ fn isize test_h2_limits() {
     if (!dec.decode(&ok_blk[0], sizeof(ok_blk), &resp) || resp.status != 200)
         return 11;
 
-    // 3. SETTINGS length not a multiple of 6 and non-empty SETTINGS ACK rejected
+    // 3. SETTINGS length not a multiple of 6, non-empty SETTINGS ACK, and non-zero stream rejected
     H2Conn h2;
     mem_set(&h2 as *u8, 0, sizeof(H2Conn));
-    [6]u8 bad_set;
+    [8]u8 bad_set;
     mem_set(&bad_set[0], 0, sizeof(bad_set));
     if (h2.handle_control(4, 0, 0, &bad_set[0], 5, 1))
         return 12;
     if (h2.handle_control(4, 1, 0, &bad_set[0], 6, 1))
         return 13;
+    if (h2.handle_control(4, 0, 1, &bad_set[0], 6, 1))
+        return 16;
+    // PING on non-zero stream or wrong length rejected
+    if (h2.handle_control(6, 1, 1, &bad_set[0], 8, 1))
+        return 17;
+    if (h2.handle_control(6, 1, 0, &bad_set[0], 7, 1))
+        return 18;
+    // WINDOW_UPDATE wrong length or zero increment rejected
+    if (h2.handle_control(8, 0, 0, &bad_set[0], 3, 1))
+        return 19;
+    if (h2.handle_control(8, 0, 0, &bad_set[0], 4, 1))
+        return 60;
+    // GOAWAY on non-zero stream or len < 8 rejected
+    if (h2.handle_control(7, 0, 1, &bad_set[0], 8, 1))
+        return 61;
+    if (h2.handle_control(7, 0, 0, &bad_set[0], 4, 1))
+        return 62;
+
+    // 3b. HPACK mid-block Dynamic Table Size Update rejected (RFC 7541 Section 4.2)
+    dec.init();
+    resp.clear();
+    [2]u8 mid_dtsu = [0x88, 0x20];  // :status 200, then size update 0
+    if (dec.decode(&mid_dtsu[0], sizeof(mid_dtsu), &resp))
+        return 63;
+    dec.init();
+    resp.clear();
+    [2]u8 lead_dtsu = [0x20, 0x88];  // leading size update 0, then :status 200
+    if (!dec.decode(&lead_dtsu[0], sizeof(lead_dtsu), &resp) || resp.status != 200)
+        return 64;
+
+    // 3c. CR/LF injection and 31-bit stream ID overflow rejected in send_request
+    h2.next_stream_id = 1;
+    h2.peer_max_frame = 16384;
+    if (h2.send_request(Str("GET"), Str("https"), Str("example.com"), Str("/a\r\nb"), Str("rivr"),
+            null, null, 0) != 0)
+        return 65;
+    h2.next_stream_id = 0x80000001;
+    if (h2.send_request(Str("GET"), Str("https"), Str("example.com"), Str("/"), Str("rivr"), null,
+            null, 0) != 0)
+        return 66;
 
     // 4. Incoming frame larger than advertised 16384 rejected by read_frame
     [2]i32 fds;
@@ -205,6 +249,113 @@ fn isize test_tls_hardening() {
     close(fds[0] as i64);
     if (r1 != -1 || c.err == null || r2 != -1)
         return 33;
+
+    // 3. TLS 1.3 ALPN ClientHello emits extension (+18 bytes)
+    [32]u8 rnd, pubk;
+    mem_set(&rnd[0], 0x11, 32);
+    mem_set(&pubk[0], 0x22, 32);
+    [512]u8 ch0, ch1;
+    isize n0 = tls13_build_client_hello("example.com", 11, &rnd[0], &pubk[0], &ch0[0]);
+    isize n1 = tls13_build_client_hello_alpn("example.com", 11, &rnd[0], &pubk[0], true, &ch1[0]);
+    if (n0 <= 0 || n1 != n0 + 18)
+        return 34;
+
+    // 4. TLS 1.3 KeyUpdate rotates server traffic key and resets server_seq
+    if (pipe(&fds[0]) != 0)
+        return 35;
+    mem_set(&c as *u8, 0, sizeof(TlsConn));
+    c.fd = fds[0] as i64;
+    c.is_tls13 = true;
+    c.established = true;
+    mem_set(&c.t13_sapp[0], 0x42, 32);
+    tls13_derive_traffic_keys(&c.t13_sapp[0], &c.t13_skey[0], &c.t13_siv[0]);
+    [5]u8 ku_msg = [24, 0, 0, 1, 0];
+    [128]u8 rec;
+    isize rlen = tls13_seal_record(&c.t13_skey[0], &c.t13_siv[0], 0, 22, &ku_msg[0], sizeof(ku_msg),
+        &rec[0]);
+    write(fds[1] as i64, &rec[0], rlen as i64);
+    [32]u8 next_sapp, next_skey;
+    [12]u8 next_siv;
+    [1]u8 empty;
+    hkdf_expand_label_sha256(&c.t13_sapp[0], "traffic upd", 11, &empty[0], 0, &next_sapp[0], 32);
+    tls13_derive_traffic_keys(&next_sapp[0], &next_skey[0], &next_siv[0]);
+    [2]u8 hi = ['o', 'k'];
+    rlen = tls13_seal_record(&next_skey[0], &next_siv[0], 0, 23, &hi[0], 2, &rec[0]);
+    write(fds[1] as i64, &rec[0], rlen as i64);
+    close(fds[1] as i64);
+    i64 got = tls_read(&c, &buf[0], sizeof(buf));
+    close(fds[0] as i64);
+    if (got != 2 || buf[0] != 'o' || buf[1] != 'k' || c.server_seq != 1)
+        return 36;
+
+    // 5. AES-GCM AEAD record limit (RFC 8446 Section 5.5: 2^24 records)
+    mem_set(&c as *u8, 0, sizeof(TlsConn));
+    c.established = true;
+    c.client_seq = 1 as u64 << 24;
+    if (tls_write(&c, &hi[0], 2) != -1)
+        return 37;
+    c.server_seq = 1 as u64 << 24;
+    if (tls_read(&c, &buf[0], sizeof(buf)) != -1)
+        return 38;
+    0
+}
+
+fn isize test_time_and_crypto() {
+    // 1. parse_posix_stamp days-in-month and leap year validation
+    i64 t;
+    bool ok;
+    t, ok = parse_posix_stamp("202402291200", 2024);
+    if (!ok || t != epoch_from_civil(2024, 2, 29, 12, 0, 0))
+        return 70;
+    t, ok = parse_posix_stamp("202302291200", 2023);
+    if (ok)
+        return 71;
+    t, ok = parse_posix_stamp("190002291200", 1900);
+    if (ok)
+        return 72;
+    t, ok = parse_posix_stamp("200002291200", 2000);
+    if (!ok || t != epoch_from_civil(2000, 2, 29, 12, 0, 0))
+        return 73;
+    t, ok = parse_posix_stamp("202404311200", 2024);
+    if (ok)
+        return 74;
+
+    // 2. wipe_bytes zeroes memory
+    [32]u8 sec;
+    mem_set(&sec[0], 0xa5, sizeof(sec));
+    wipe_bytes(&sec[0], sizeof(sec));
+    for (isize i = 0; i < sizeof(sec) as isize; i += 1)
+        if (sec[i] != 0)
+            return 75;
+
+    // 3. chacha20_xor rejects 32-bit block counter wraparound
+    [32]u8 key;
+    [12]u8 nonce;
+    [65]u8 inp, out;
+    mem_set(&key[0], 1, 32);
+    mem_set(&nonce[0], 2, 12);
+    mem_set(&inp[0], 0x55, 65);
+    mem_set(&out[0], 0xaa, 65);
+    chacha20_xor(&key[0], 0xffffffff, &nonce[0], &inp[0], &out[0], 65);
+    if (out[0] != 0xaa || out[64] != 0xaa)
+        return 76;
+    chacha20_xor(&key[0], 0xffffffff, &nonce[0], &inp[0], &out[0], 64);
+    if (out[0] == 0xaa && out[1] == 0xaa)
+        return 77;
+
+    // 4. Constant-time P-256 ECDH round-trip
+    [32]u8 sk1, sk2, ss1, ss2;
+    [65]u8 pk1, pk2;
+    mem_set(&sk1[0], 0, 32);
+    mem_set(&sk2[0], 0, 32);
+    sk1[31] = 7;
+    sk2[31] = 13;
+    if (!p256_base_mul(&sk1[0], &pk1[0]) || !p256_base_mul(&sk2[0], &pk2[0]))
+        return 78;
+    if (!p256_ecdh(&sk1[0], &pk2[0], &ss1[0]) || !p256_ecdh(&sk2[0], &pk1[0], &ss2[0]))
+        return 79;
+    if (!ct_eq(&ss1[0], &ss2[0], 32))
+        return 80;
     0
 }
 
@@ -297,6 +448,9 @@ fn isize main() {
     if (rc != 0)
         return rc;
     rc = test_regex_limits();
+    if (rc != 0)
+        return rc;
+    rc = test_time_and_crypto();
     if (rc != 0)
         return rc;
     test_x509_hardening()

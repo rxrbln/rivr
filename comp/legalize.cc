@@ -36,7 +36,7 @@ struct Legalizer {
     lgH = H == 32 ? 5 : 4;
   }
 
-  __attribute__((noinline)) Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
+  RIVR_NOINLINE Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
     Inst* i = f->newInst(op, ty, cur, loc, a, b);
     out.push(i);
     return i;
@@ -474,11 +474,14 @@ struct Legalizer {
     case Op::Crc32: {
       if (WT == IT_I64) {
         Pair x = P(b);
+        u8 half = (u8)(H / 8);
         Inst* c1 = mk(Op::Crc32, HT, a, x.lo);
-        c1->size = (u8)(H / 8);
+        c1->size = i->size <= half ? i->size : half;
         c1->aux = i->aux;
+        if (i->size <= half)
+          return c1;
         Inst* c2 = mk(Op::Crc32, HT, c1, x.hi);
-        c2->size = (u8)(H / 8);
+        c2->size = (u8)(i->size - half);
         c2->aux = i->aux;
         return c2;
       }

@@ -122,7 +122,7 @@ struct Spec {
        tls = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
-  u8 store = K_NONE;
+  u8 store = K_NONE, rank = 0;
 };
 
 struct CParser {
@@ -643,7 +643,13 @@ struct CParser {
       case K___typeof__: {
         at++;
         expect(T_LPAREN);
-        ty = isType() ? typeName_() : expr()->ty;
+        if (isType()) {
+          ty = typeName_();
+        } else {
+          unevalDepth++;
+          ty = expr()->ty;
+          unevalDepth--;
+        }
         if (k() != T_RPAREN)
           expect(T_RPAREN);
         continue;
@@ -687,6 +693,12 @@ struct CParser {
            : nlong == 2 ? (uns ? types.tu64 : types.ti64)
            : nlong      ? (uns ? tulong : tlong)
                         : (uns ? types.tu32 : types.ti32);
+      if (nlong == 1 && !dbl)
+        sp.rank = 1;
+      else if (nlong == 2)
+        sp.rank = 2;
+      else if (nchar && !sign && !uns)
+        sp.rank = 3;
     }
     sp.ty = vol ? types.volat(ty) : ty;
   }
@@ -1007,7 +1019,7 @@ struct CParser {
     d->state = 2;
   }
 
-  Type* typeName_() {
+  Type* typeName_(u8* rankOut = nullptr) {
     Spec sp;
     specifiers(sp);
     if (sp.store || sp.tls)
@@ -1016,6 +1028,8 @@ struct CParser {
     declarator(sp.ty, sp.cnst, d);
     if (d.name)
       cError(d.loc, "unexpected name '%s'", S(d.name));
+    if (rankOut)
+      *rankOut = d.ty == sp.ty ? sp.rank : 0;
     return d.ty;
   }
 
@@ -1600,7 +1614,12 @@ struct CParser {
   Expr* binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     if (op == T_ANDAND || op == T_OROR) {
       a = isTrue(a);
+      bool dead = a->k == EK::Int && (op == T_ANDAND ? !a->ival : a->ival != 0);
+      if (dead)
+        unevalDepth++;
       b = isTrue(b);
+      if (dead)
+        unevalDepth--;
       if (a->k == EK::Int)
         return cast((a->ival != 0) == (op == T_ANDAND) ? b : a, types.ti32);
       return cast(mkBin(op, a, b, types.tbool, l), types.ti32);
@@ -2083,7 +2102,18 @@ struct CParser {
         return a;
       Loc l = loc();
       at++;
-      a = binary((Tok)op, a, binaries(p + 1), l);
+      bool dead = false;
+      if (op == T_ANDAND || op == T_OROR) {
+        i64 av = 0;
+        if (evalInt(a, av))
+          dead = op == T_ANDAND ? !av : av != 0;
+      }
+      if (dead)
+        unevalDepth++;
+      Expr* b = binaries(p + 1);
+      if (dead)
+        unevalDepth--;
+      a = binary((Tok)op, a, b, l);
     }
   }
   Expr* castExpr() {
@@ -2545,6 +2575,7 @@ struct CParser {
     case C_CHAR: {
       at++;
       const char* p = S(t.s);
+      bool u8c = p[0] == 'u' && p[1] == '8';
       bool wide = *p != '\'';
       while (*p != '\'')
         p++;
@@ -2552,7 +2583,7 @@ struct CParser {
       u32 v = *p == '\\' ? cEscape(p) : (u8)*p++;
       if (*p != '\'')
         cError(l, "a character constant of one character is supported");
-      return num(wide ? v : wrap(v, tchar), types.ti32, l);
+      return num(wide ? v : wrap(v, tchar), u8c ? types.tu8 : types.ti32, l);
     }
     case T_STR: return string();
     default: break;
@@ -2568,21 +2599,29 @@ struct CParser {
         ct = types.ptr(ct->elem);
       Expr* match = nullptr;
       Expr* def = nullptr;
+      u32 defPos = 0;
+      struct SeenTy {
+        Type* ty;
+        u8 rank;
+      };
+      Vec<SeenTy> seen;
       while (accept(T_COMMA)) {
         if (acceptKey(K_default)) {
           expect(T_COLON);
-          bool dead = match != nullptr;
-          if (dead)
-            unevalDepth++;
-          Expr* e = assignment();
-          if (dead)
-            unevalDepth--;
           if (def)
             cError(l, "duplicate default in _Generic");
-          def = e;
+          defPos = at;
+          unevalDepth++;
+          def = assignment();
+          unevalDepth--;
         } else {
-          Type* ty = typeName_()->plain();
+          u8 rk = 0;
+          Type* ty = typeName_(&rk)->plain();
           expect(T_COLON);
+          for (SeenTy prev : seen)
+            if (prev.ty == ty && prev.rank == rk)
+              cError(l, "duplicate type %s in _Generic", tn(ty));
+          seen.push(SeenTy{ty, rk});
           bool hit = ty == ct;
           if (!hit)
             unevalDepth++;
@@ -2594,6 +2633,12 @@ struct CParser {
         }
       }
       expect(T_RPAREN);
+      if (!match && def && !unevalDepth) {
+        u32 end = at;
+        at = defPos;
+        def = assignment();
+        at = end;
+      }
       Expr* res = match ? match : def;
       if (!res)
         cError(l, "no matching type %s in _Generic", tn(ct));
@@ -3061,18 +3106,28 @@ struct CParser {
       return fnum(v, types.tf64, t.loc);
     }
     errno = 0;
-    u64 v = strtoull(bin ? p + 2 : p, &e, bin ? 2 : 0);
+    const char* start = bin ? p + 2 : p;
+    u64 v = strtoull(start, &e, bin ? 2 : 0);
+    if (e == start)
+      cError(t.loc, "'%s' is no number", p);
     if (errno)
       cError(t.loc, "'%s' is too large", p);
     bool u = false;
     u32 l = 0;
+    char lc = 0;
     for (; *e; e++)
-      if ((*e | 32) == 'u')
+      if ((*e | 32) == 'u') {
+        if (u)
+          cError(t.loc, "'%s' is no number", p);
         u = true;
-      else if ((*e | 32) == 'l')
+      } else if ((*e | 32) == 'l') {
+        if (l == 2 || (l == 1 && (*e != lc || (e[-1] | 32) != 'l')))
+          cError(t.loc, "'%s' is no number", p);
+        lc = *e;
         l++;
-      else
+      } else {
         cError(t.loc, "'%s' is no number", p);
+      }
     bool dec = p[0] != '0';
     Type* cand[] = {types.ti32, types.tu32, tlong, tulong, types.ti64, types.tu64};
     for (u32 i = l > 1 ? 4 : l * 2; i < countof(cand); i++) {
@@ -3109,15 +3164,16 @@ struct CParser {
           if (*p == '\\') {
             c = cEscape(p);
           } else {
+            auto cont = [](char ch) { return ((u8)ch & 0xc0) == 0x80; };
             u8 b0 = (u8)*p++;
             if (b0 < 0x80)
               c = b0;
-            else if ((b0 & 0xe0) == 0xc0 && p[0])
+            else if ((b0 & 0xe0) == 0xc0 && cont(p[0]))
               c = ((u32)(b0 & 0x1f) << 6) | ((u8)*p++ & 0x3f);
-            else if ((b0 & 0xf0) == 0xe0 && p[0] && p[1]) {
+            else if ((b0 & 0xf0) == 0xe0 && cont(p[0]) && cont(p[1])) {
               c = ((u32)(b0 & 0x0f) << 12) | ((u32)((u8)p[0] & 0x3f) << 6) | ((u8)p[1] & 0x3f);
               p += 2;
-            } else if ((b0 & 0xf8) == 0xf0 && p[0] && p[1] && p[2]) {
+            } else if ((b0 & 0xf8) == 0xf0 && cont(p[0]) && cont(p[1]) && cont(p[2])) {
               c = ((u32)(b0 & 0x07) << 18) | ((u32)((u8)p[0] & 0x3f) << 12) | ((u32)((u8)p[1] & 0x3f) << 6) |
                   ((u8)p[2] & 0x3f);
               p += 3;
@@ -3746,6 +3802,7 @@ struct CParser {
       v = global(link, d.ty, d.loc);
       v->pub = !stat;
       v->tls = lsp.tls;
+      v->mut = !d.cnst || d.ty->anyVol();
     } else if (v->tls != lsp.tls) {
       cError(d.loc, "conflicting '_Thread_local' declaration of '%s'", S(d.name));
     }
@@ -3825,6 +3882,7 @@ struct CParser {
     if (sp.store == K_static) {
       Var* v = global(strtab.internf("%s.%u", S(d.name), statics++), d.ty, d.loc);
       v->tls = sp.tls;
+      v->mut = !d.cnst || d.ty->anyVol();
       Ent* e = bind(d.name, Ent::Var_, d.ty, d.loc);
       e->var = v;
       Expr* init = nullptr;
@@ -4252,8 +4310,8 @@ struct CParser {
     // Pass 1: parse constraint letters & assign fixed registers
     for (u32 idx = 0; idx < ops.n; idx++) {
       ParsedOp& op = ops[idx];
-      if (op.isOut && !isLval(op.e))
-        cError(op.loc, "inline assembly output operand is not an lvalue");
+      if (op.isOut)
+        modifiable(op.e);
       std::string_view cs = op.constr;
       while (cs.size() && (cs[0] == '=' || cs[0] == '+' || cs[0] == '&' || cs[0] == '%')) {
         if (cs[0] == '+')
@@ -4385,6 +4443,8 @@ struct CParser {
           a->clobMem = true;
           ins.push(AsmOp{cs, op.loc, addrOf(op.e, types.ptr(types.tu8)), op.phys});
         } else {
+          if (op.isRW)
+            op.e = once(op.e, out);
           outs.push(AsmOp{cs, op.loc, op.e, op.phys});
           if (op.isRW)
             ins.push(AsmOp{cs, op.loc, rv(op.e), op.phys});
