@@ -1979,10 +1979,10 @@ void X86::finalize(MFunc& f) {
         hasVz = true;
         u32 j = i + 1;
         while (j < b.insts.n && ((b.insts[j].flags & MF_DBG) ||
-                                 (b.insts[j].op != P_CALL && b.insts[j].op != P_CALLR && b.insts[j].op != P_TAIL &&
-                                  b.insts[j].op != P_RET && b.insts[j].op != OP_ASM)))
+                                 (b.insts[j].op != P_CALL && b.insts[j].op != P_CALLR && b.insts[j].op != WINCALL &&
+                                  b.insts[j].op != P_TAIL && b.insts[j].op != P_RET && b.insts[j].op != OP_ASM)))
           j++;
-        if (j < b.insts.n && (b.insts[j].op == P_CALL || b.insts[j].op == P_CALLR) && j > i + 1) {
+        if (j < b.insts.n && (b.insts[j].op == P_CALL || b.insts[j].op == P_CALLR || b.insts[j].op == WINCALL) && j > i + 1) {
           MInst vz = b.insts[i];
           for (u32 k = i; k + 1 < j; k++)
             b.insts[k] = b.insts[k + 1];
@@ -2386,7 +2386,7 @@ struct X64Emitter : Emitter {
   // base); ps: SSE without SSE2's packed doubles
   bool m32, ps, macos, krnl;
   // FMA4 in place of FMA3 (AMD's Family 15h before the Piledriver)
-  bool fma4 = false, pic = false;
+  bool fma4 = false, pic = false, pe = false;
   const MInst* cur = nullptr;
   X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false, bool m = false, bool k = false)
       : Emitter(fn, ob), vexAll(v), m32(i386), ps(p), macos(m), krnl(k) {}
@@ -3919,7 +3919,7 @@ struct X64Emitter : Emitter {
       b32(0);
       break;
     case P_TLS:
-      if (m32 || macos)
+      if (m32 || macos || pe)
         fatal("TLS is only supported on x86-64 Linux ELF");
       b8(0x64);  // mov %fs:0, %reg
       rex(true, r0, 0);
@@ -3974,6 +3974,7 @@ void X86::emit(MFunc& f, Obj& o) {
   X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2), macho, krnl);
   e.fma4 = ext & EXT_FMA4;
   e.pic = pic;
+  e.pe = pe;
   // the thunk of the PC base (the anchor of the code that precedes it in
   // the layout is the previous sizing round's, unchanged in the last one)
   bool base = false;
