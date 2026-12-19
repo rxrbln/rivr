@@ -1391,6 +1391,8 @@ bool Opt::foldSelectArms(Inst* i) {
 RIVR_NOINLINE bool Opt::mutate1(Inst* i, Op op, Inst* a) {
   i->op = op;
   i->zeroAbove = 0;
+  i->aux = 0;
+  i->ptr = false;
   if (i->args[0] != a)
     setArg(i, 0, a);
   changed = true;
@@ -1400,6 +1402,8 @@ RIVR_NOINLINE bool Opt::mutate1(Inst* i, Op op, Inst* a) {
 RIVR_NOINLINE bool Opt::mutate2(Inst* i, Op op, Inst* a, Inst* b) {
   i->op = op;
   i->zeroAbove = 0;
+  i->aux = 0;
+  i->ptr = false;
   if (i->args[0] != a)
     setArg(i, 0, a);
   if (i->args[1] != b)
@@ -1415,6 +1419,8 @@ RIVR_NOINLINE bool Opt::mutate2K(Inst* i, Op op, Inst* a, i64 k, u8 ty) {
 RIVR_NOINLINE bool Opt::toUnary(Inst* i, Op op, Inst* a) {
   i->op = op;
   i->zeroAbove = 0;
+  i->aux = 0;
+  i->ptr = false;
   for (u32 k = i->args.n; k-- > 1;) {
     removeUser(i->args[k], i);
     i->args.pop();
@@ -1722,8 +1728,12 @@ bool Opt::simplifyInst(Inst* i) {
       return true;
     }
     Inst* x;
-    if (reassociate(i->op, a, b, M.wordBits, x, r))
-      return mutate2K(i, i->op, x, r);
+    if (reassociate(i->op, a, b, M.wordBits, x, r)) {
+      bool keepPtr = i->op == Op::Add && i->ptr && a->op == Op::Add && a->ptr;
+      mutate2K(i, i->op, x, r);
+      i->ptr = keepPtr;
+      return true;
+    }
     u32 W = M.wordBits;
     u64 wmask = lowMask(W);
     bool intScalar = !isFloatTy(a->ty) && !isWideTy(i->ty);
@@ -4083,7 +4093,7 @@ void Opt::cseBlock(Block* root, u32 mask) {
       Inst* i = ip[idx];
       if (i->dead)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm)
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VLen)
         callGen++;
       // phis of one block with equal operands are one value
       if (i->op == Op::Phi) {
@@ -5134,6 +5144,10 @@ RIVR_NOINLINE bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a
     }
     if (K.slo == K.shi) {
       out = (o == Op::Eq) == (K.slo == s);
+      return true;
+    }
+    if (K.ulo == K.uhi) {
+      out = (o == Op::Eq) == (K.ulo == u);
       return true;
     }
     return false;

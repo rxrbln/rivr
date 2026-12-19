@@ -419,7 +419,9 @@ void Opt::promote() {
         u32 size = u->size;
         bool ok = (u->op == Op::Load || (u->op == Op::Store && v != i)) && u->args[0] == i && size && !u->vol &&
                   size <= f->slots[s].size &&
-                  (isFloatTy(v->ty) ? floatBits(v->ty) == size * 8 : v->ty == IT_W && size * 8 <= M.wordBits);
+                  (isFloatTy(v->ty)  ? floatBits(v->ty) == size * 8
+                   : isWideTy(v->ty) ? intBits(v->ty, M.wordBits) == size * 8
+                                     : v->ty == IT_W && size * 8 <= M.wordBits);
         if (ok && kind[s] && (kind[s] != v->ty + 1 || sizes[s] != size))
           ok = false;
         if (!ok) {
@@ -448,6 +450,7 @@ void Opt::promote() {
   Vec<Block*> blks;
   u32 mgen = 0;
   Repair r(*this);
+  Vec<Inst*> zeros;
   bool promoted = false;
   for (u32 s = 0; s < ns; s++) {
     if (bad[s] || !kind[s] || !acc[s].n)
@@ -456,7 +459,7 @@ void Opt::promote() {
     r.reset(ty);
     Block* entry = f->blocks[0];
     Inst* zero = f->newConst(0, ty, entry, f->loc);
-    entry->insts.insert(0, zero);
+    zeros.push(zero);
     r.none = zero;
     // in block order: the last store of each block defines its end
     if (++mgen == 0) {
@@ -525,6 +528,17 @@ void Opt::promote() {
     f->slots[s].size = 0;
     f->slots[s].align = 1;
     changed = promoted = true;
+  }
+  if (zeros.n) {
+    Block* entry = f->blocks[0];
+    u32 ins = 0;
+    while (ins < entry->insts.n && (entry->insts[ins]->op == Op::Phi || entry->insts[ins]->op == Op::Arg))
+      ins++;
+    u32 oldN = entry->insts.n;
+    entry->insts.resize(oldN + zeros.n);
+    if (oldN > ins)
+      memmove(entry->insts.p + ins + zeros.n, entry->insts.p + ins, (oldN - ins) * sizeof(Inst*));
+    memcpy(entry->insts.p + ins, zeros.p, zeros.n * sizeof(Inst*));
   }
   if (!promoted && irEpoch == e0)
     promoteEpoch = e0;
@@ -2677,8 +2691,7 @@ void Opt::deadStores() {
       } else if (st) {
         if (!exact)
           continue;
-        if (i->op == Op::Store)
-          keys.push(key);
+        keys.push(key);
         dseOps.push(DseOp{i, key, DseOp::Store, off, off + (i64)sz});
       } else if (!o) {
         dseOps.push(DseOp{i, 0, DseOp::ReadReach, 0, 0});
