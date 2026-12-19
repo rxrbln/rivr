@@ -315,6 +315,8 @@ carry across both halves of a 64-bit addition.
 The RISC-V test in `tests/opt/fuzz_rvv.rv` checks that vector register
 groups leave room for both inputs and the accumulator copy when the
 compiler fuses a multiply and an add.
+`tests/opt/rvv_short_sum.rv` checks that a short reduction sets the vector
+length even when no scalar instruction reads it.
 
 `make test-codegen` checks the allocated assembly and per-function budgets
 in `tests/codegen/` at `-O2`. Both `make test` and `make test-all` include
