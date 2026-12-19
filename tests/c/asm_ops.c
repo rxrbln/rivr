@@ -1,0 +1,83 @@
+// only: x86-64 i386
+// modes: obj jit
+/* GNU extended inline assembly: memory operands, byte registers, lock, operand sizes */
+#include <stdint.h>
+#include "rt.h"
+
+static uint32_t load_idx(const uint32_t* p, uintptr_t i) {
+  uint32_t r;
+  asm("movl 4(%1,%2,4), %0" : "=r"(r) : "r"(p), "r"(i) : "memory");
+  return r;
+}
+
+static uint32_t swap_low_bytes(uint32_t x) {
+  asm("xchgb %h0, %b0" : "+a"(x));
+  return x;
+}
+
+static uint32_t fetch_add(uint32_t* p, uint32_t v) {
+  asm volatile("lock xaddl %0, %1" : "+r"(v), "+m"(*p) : : "memory", "cc");
+  return v;
+}
+
+static uint32_t cas(uint32_t* p, uint32_t old, uint32_t nw) {
+  asm volatile("lock cmpxchgl %2, %1" : "+a"(old), "+m"(*p) : "r"(nw) : "memory", "cc");
+  return old;
+}
+
+static uint32_t lea_imul(uint32_t a, uint32_t b) {
+  uint32_t r;
+  asm("leal 3(%1,%2,2), %0\n\t"
+      "imull $5, %0, %0"
+      : "=&r"(r)
+      : "r"(a), "r"(b)
+      : "cc");
+  return r;
+}
+
+static uint32_t shl_cl(uint32_t x, uint32_t n) {
+  asm("shll %%cl, %0" : "+r"(x) : "c"(n) : "cc");
+  return x;
+}
+
+static uint16_t neg16(uint16_t x) {
+  asm("negw %0" : "+r"(x) : : "cc");
+  return x;
+}
+
+static uint8_t add8(uint8_t a, uint8_t b) {
+  asm("addb %b1, %b0" : "+q"(a) : "q"(b) : "cc");
+  return a;
+}
+
+static uint32_t alu_mem(uint32_t* p) {
+  asm volatile("addl $1000, (%0)\n\t"
+               "subl $3, (%0)\n\t"
+               "xorl $0xff, 4(%0)\n\t"
+               "notl 8(%0)"
+               :
+               : "r"(p)
+               : "memory", "cc");
+  return p[0] + p[1] + p[2];
+}
+
+int main(void) {
+  asm("nop");
+  uint32_t a[4] = {10, 20, 30, 40};
+  I(load_idx(a, 1));
+  I(swap_low_bytes(0x1234));
+  uint32_t cell = 5;
+  I(fetch_add(&cell, 7));
+  I(cell);
+  I(cas(&cell, 12, 99));
+  I(cas(&cell, 12, 1));
+  I(cell);
+  I(lea_imul(10, 4));
+  I(shl_cl(3, 4));
+  I(neg16(5));
+  I(add8(200, 100));
+  uint32_t m[3] = {0, 0x0f, 0};
+  I(alu_mem(m));
+  NL;
+  return 0;
+}
