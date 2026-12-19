@@ -37,6 +37,7 @@ pub const u8 KRNL_OP_FTRUNCATE = 52;
 pub const u8 KRNL_OP_ISATTY = 53;
 pub const u8 KRNL_OP_FILE_STATUS = 59;
 pub const u8 KRNL_OP_FILE_POSITION = 60;
+pub const u8 KRNL_OP_TTY_CONTROL = 64;
 
 // krnl abi::SqeFlags & spawn flags
 pub const u8 KRNL_SQE_SHM = 1;
@@ -201,6 +202,20 @@ fn bool krnl_ensure_shm() {
     g_krnl_shm_id = sid as u32;
     g_krnl_shm_buf = va as usize as *u8;
     true
+}
+
+pub fn i64 krnl_tty_control(i64 fd, u32 op, *u8 data, u32 len, bool set) {
+    if (len > KRNL_SHM_BYTES as u32 || !krnl_ensure_shm())
+        return KRNL_ERR_INVAL;
+    if (set)
+        krnl_copy(g_krnl_shm_buf, data, len as i64);
+    i64 rc = KRNL_ERR_AGAIN;
+    while (rc == KRNL_ERR_AGAIN)
+        rc = krnl_ring_call_flags(KRNL_OP_TTY_CONTROL, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY,
+            fd as u32, 0, len, op, 0, g_krnl_shm_id as u64);
+    if (rc == 0 && !set)
+        krnl_copy(data, g_krnl_shm_buf, len as i64);
+    rc
 }
 
 pub fn u32 krnl_cstrlen(*u8 s) {

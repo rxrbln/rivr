@@ -1,0 +1,115 @@
+// rivr - shell sessions over pipes or a pseudo-terminal
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.io;
+import std.signal;
+import std.proc;
+import std.string;
+import std.termios;
+
+// kSpawn only inherits explicitly selected descriptors.
+pub fn bool session_listener(i64 fd) return true;
+
+pub fn bool session_open(*i64 master, *String path) {
+    i64 ctl = open("/dev/pts/ptmx", O_RDWR);
+    if (ctl < 0)
+        return false;
+    defer close(ctl);
+    // The ctl record starts with "pty=N " followed by the line settings.
+    [16]u8 status;
+    i64 n = read(ctl, &status[0], countof(status));
+    if (n <= 4)
+        return false;
+    Str info(&status[0], n as isize);
+    isize end = info.find_byte(' ', 4);
+    if (!info.starts_with(Str("pty=")) || end <= 4)
+        return false;
+    path.clear();
+    path.append("/dev/pts/");
+    path.append(info.slice(4, end));
+    String name(path.view());
+    name.append("/master");
+    *master = open(name.c(), O_RDWR);
+    path.append("/slave");
+    *master >= 0
+}
+
+pub fn i64 session_slave(*u8 path) return open(path, O_RDWR);
+
+// krnl include/abi/tty.h
+const u32 GET_ATTRIBUTES = 0, SET_ATTRIBUTES = 1, SET_WINDOW = 4;
+
+pub fn bool session_size(i64 fd, isize rows, isize cols) {
+    Winsize ws = { .ws_row = rows as u16, .ws_col = cols as u16 };
+    krnl_tty_control(fd, SET_WINDOW, &ws as *u8, sizeof(ws) as u32, true) == 0
+}
+
+pub fn i64 session_getattr(i64 fd, *Termios t) {
+    [2]u32 attrs;
+    i64 rc = krnl_tty_control(fd, GET_ATTRIBUTES, &attrs[0] as *u8, sizeof(attrs) as u32, false);
+    if rc == 0 {
+        t.c_lflag = attrs[0];
+        t.c_cc[6] = attrs[1] as u8;
+    }
+    rc
+}
+
+pub fn i64 session_setattr(i64 fd, *Termios t) {
+    [2]u32 attrs = [t.c_lflag, t.c_cc[6] as u32];
+    krnl_tty_control(fd, SET_ATTRIBUTES, &attrs[0] as *u8, sizeof(attrs) as u32, true)
+}
+
+// krnl PTYs pass LF through. Keep CR LF together even across master reads.
+pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) {
+    isize off = if (cap > 1) (cap + 1) / 2 else 0;
+    i64 n = read(fd, &buf[off], (cap - off) as i64);
+    if (n <= 0)
+        return n;
+    isize out = 0;
+    for (isize i = 0; i < n as isize; i += 1) {
+        u8 c = buf[off + i];
+        if c == '\n' && !*last_cr && out < off + i {
+            buf[out] = '\r';
+            out += 1;
+        }
+        buf[out] = c;
+        out += 1;
+        *last_cr = c == '\r';
+    }
+    out as i64
+}
+
+pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *u8 path, *u8 term,
+        *i64 done) {
+    i64 pid;
+    if cmd != null {
+        pid = spawn_shell(cmd, slave, slave, slave);
+    } else {
+        String args;
+        args.append("sh --pty ");
+        args.append(path);
+        pid = spawn_boot_shell(args.c(), -1, -1, -1);
+    }
+    if (pid < 0)
+        return pid;
+    // A PTY master can stay open after shell exit. Poll the process for hangup.
+    String status;
+    status.append("/proc/");
+    status.append(pid);
+    status.append("/status");
+    *done = open(status.c());
+    if *done < 0 {
+        kill(pid, SIGKILL);
+        i32 code;
+        waitpid(pid, &code, 0);
+        return -1;
+    }
+    pid
+}
+
+pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32 err_p) {
+    spawn_shell(cmd, in_p[0] as i64, out_p[1] as i64, err_p[1] as i64)
+}
