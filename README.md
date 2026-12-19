@@ -285,7 +285,8 @@ before the end of a file keeps the size. The size does not grow again;
 Use `BUILD=objs/check` to build and run the suites with `objs/check/rivr`.
 Changing `CXX`, `CXXFLAGS`, `LDFLAGS` or `BACKENDS` in one build tree
 rebuilds the affected outputs. `make test-build` checks these incremental
-builds and custom compiler selection.
+builds and custom compiler selection. It also checks that `make clean`
+removes `build/` and preserves worktree files and saved inputs in `tmp/`.
 
 Requires only a C++17 compiler (`g++` or `clang++`) and `make`:
 
