@@ -14,5 +14,9 @@ pub fn u64 rv_crypto_caps() {
         bits |= 1 << 7;
     if ((caps & 12) == 12)
         bits |= 1 << 13;
+    // kCpuRvv guarantees that krnl saves vector state. The individual
+    // Zvbb, Zvbc, Zvkg, Zvkned, Zvknha and Zvknhb bits match hwprobe.
+    if ((caps & 64) != 0)
+        bits |= 4 | (caps & 0xf60000) as u64;
     bits
 }

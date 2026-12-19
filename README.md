@@ -529,7 +529,9 @@ See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i
   The crypto library selects instructions at runtime and falls back to portable code:
   - Linux RV64 uses `riscv_hwprobe` for scalar AES (Zkne), GHASH (Zbc/Zbkc), SHA-2 (Zknh),
     vector AES (Zvkned), GHASH (Zvkg/Zvbc), SHA-2 (Zvknha/Zvknhb), ChaCha20 (Zvbb)
-    and Poly1305 (V). krnl uses the scalar extensions reported in its vDSO.
+    and Poly1305 (V). RV64 krnl reads the same instruction capabilities from its vDSO.
+    It uses vector paths only when the kernel reports vector context switching and
+    the required extensions. Older kernels retain scalar or portable dispatch.
   - On x86-64, AES-NI, PCLMULQDQ and SHA-NI accelerate AES, GHASH and SHA-1/256.
     Linux checks AVX state before using VAES and VPCLMULQDQ. ChaCha20 uses SSE2.
   - On arm64, the crypto extensions accelerate AES, GHASH (PMULL), SHA-1, SHA-256
