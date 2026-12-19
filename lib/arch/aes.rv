@@ -5,3 +5,7 @@
 pub fn bool aes_available() return false;
 
 pub fn aes_encrypt_hw(*u8 keys, *u8 src, *u8 dst) {}
+
+pub fn bool aes_encrypt_pair_hw(*u8 keys, *u8 src, *u8 dst) return false;
+
+pub fn bool ghash_hw(*u8 y, *u8 h) return false;

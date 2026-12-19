@@ -1,10 +1,11 @@
 // rivr - std.crypto.sha: SHA-1 and SHA-2 (FIPS 180-4: SHA-1, SHA-224,
 // SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256), HMAC-SHA256
-// (RFC 2104) and TLS 1.2 PRF (RFC 5246 section 5); freestanding
+// (RFC 2104) and TLS 1.2 PRF (RFC 5246 section 5); target-specific compression rounds
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.int;
+import arch.sha;
 
 pub const isize SHA1_SIZE = 20;
 pub const isize SHA224_SIZE = 28;
@@ -94,6 +95,7 @@ fn sha_pad<T>(*T h, *u8 buf, *isize len, u64 total, isize blk, isize lsz,
 
 // compresses n BLOCK-byte blocks at p into the state h
 pub fn sha256_blocks(*u32 h, *u8 p, isize n) {
+    const u32 caps = sha_caps();
     [ROUNDS]u32 w;
     while n > 0 {
         isize i;
@@ -102,16 +104,21 @@ pub fn sha256_blocks(*u32 h, *u8 p, isize n) {
         while i < ROUNDS {
             const u32 x = w[i - 15];
             const u32 y = w[i - 2];
-            const u32 s0 = (x >>> 7) ^ (x >>> 18) ^ x >> 3;
-            const u32 s1 = (y >>> 17) ^ (y >>> 19) ^ y >> 10;
+            const u32 s0 = sha256_sig0(x, caps);
+            const u32 s1 = sha256_sig1(y, caps);
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
             i += 1;
         }
+        if sha256_hw(h, &w[0], &K[0], caps) {
+            p = &p[BLOCK];
+            n -= 1;
+            continue;
+        }
         u32 a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
         for (i = 0; i < ROUNDS; i += 1) {
-            const u32 S1 = (e >>> 6) ^ (e >>> 11) ^ (e >>> 25);
+            const u32 S1 = sha256_sum1(e, caps);
             const u32 t1 = hh + S1 + (e & f ^ ~e & g) + K[i] + w[i];
-            const u32 S0 = (a >>> 2) ^ (a >>> 13) ^ (a >>> 22);
+            const u32 S0 = sha256_sum0(a, caps);
             const u32 t2 = S0 + (a & b ^ a & c ^ b & c);
             hh = g;
             g = f;
@@ -229,6 +236,7 @@ pub fn sha1_init(*u32 h) {
 
 // compresses n BLOCK-byte blocks at p into the SHA-1 state h
 pub fn sha1_blocks(*u32 h, *u8 p, isize n) {
+    const u32 caps = sha_caps();
     [SHA1_ROUNDS]u32 w;
     while n > 0 {
         isize i;
@@ -237,6 +245,11 @@ pub fn sha1_blocks(*u32 h, *u8 p, isize n) {
         while i < SHA1_ROUNDS {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]) <<< 1;
             i += 1;
+        }
+        if sha1_hw(h, &w[0], caps) {
+            p = &p[BLOCK];
+            n -= 1;
+            continue;
         }
         u32 a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
         for (i = 0; i < SHA1_ROUNDS; i += 1) {
@@ -372,6 +385,7 @@ const [SHA512_ROUNDS]u64 K512 = [
 
 // compresses n SHA512_BLOCK-byte blocks at p into the SHA-512 state h
 pub fn sha512_blocks(*u64 h, *u8 p, isize n) {
+    const u32 caps = sha_caps();
     [SHA512_ROUNDS]u64 w;
     while n > 0 {
         isize i;
@@ -380,17 +394,22 @@ pub fn sha512_blocks(*u64 h, *u8 p, isize n) {
         while i < SHA512_ROUNDS {
             const u64 x = w[i - 15];
             const u64 y = w[i - 2];
-            const u64 s0 = (x >>> 1) ^ (x >>> 8) ^ x >> 7;
-            const u64 s1 = (y >>> 19) ^ (y >>> 61) ^ y >> 6;
+            const u64 s0 = sha512_sig0(x, caps);
+            const u64 s1 = sha512_sig1(y, caps);
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
             i += 1;
+        }
+        if sha512_hw(h, &w[0], &K512[0], caps) {
+            p = &p[SHA512_BLOCK];
+            n -= 1;
+            continue;
         }
         u64 a = h[0], b = h[1], c = h[2], d = h[3];
         u64 e = h[4], f = h[5], g = h[6], hh = h[7];
         for (i = 0; i < SHA512_ROUNDS; i += 1) {
-            const u64 S1 = (e >>> 14) ^ (e >>> 18) ^ (e >>> 41);
+            const u64 S1 = sha512_sum1(e, caps);
             const u64 t1 = hh + S1 + (e & f ^ ~e & g) + K512[i] + w[i];
-            const u64 S0 = (a >>> 28) ^ (a >>> 34) ^ (a >>> 39);
+            const u64 S0 = sha512_sum0(a, caps);
             const u64 t2 = S0 + (a & b ^ a & c ^ b & c);
             hh = g;
             g = f;

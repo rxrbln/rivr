@@ -524,10 +524,20 @@ See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i
 - `comp/` — SSA IR, optimizer passes, loop/SLP vectorizer, ABI, expansion, legalization, CLI driver
 - `codegen/` — target-independent ISel, regalloc, LICM, scheduler, delay slots, ELF/DWARF/JIT, and per-ISA backends
 - `lib/arch/` — `import arch.foo` selects `arch/<target>/foo.rv` with `arch/foo.rv` as the portable fallback.
-  AES-128 block encryption in SSH and AES-GCM uses AES-NI on x86-64 and Armv8 AES on arm64
-  when available. Linux uses CPUID or the AArch64 hardware capabilities in `/proc/self/auxv`.
-  The krnl targets read the AES bit in the vDSO page. Other targets and systems without a
-  reported AES capability use software rounds. Key expansion and GHASH remain portable.
+  Local modules and explicit `-I` directories take precedence. The compiler benchmarks use
+  `-I lib` to keep SHA-256 on the portable implementation for comparison with C.
+  The crypto library selects instructions at runtime and falls back to portable code:
+  - Linux RV64 uses `riscv_hwprobe` for scalar AES (Zkne), GHASH (Zbc/Zbkc), SHA-2 (Zknh),
+    vector AES (Zvkned), GHASH (Zvkg/Zvbc), SHA-2 (Zvknha/Zvknhb), ChaCha20 (Zvbb)
+    and Poly1305 (V). krnl uses the scalar extensions reported in its vDSO.
+  - On x86-64, AES-NI, PCLMULQDQ and SHA-NI accelerate AES, GHASH and SHA-1/256.
+    Linux checks AVX state before using VAES and VPCLMULQDQ. ChaCha20 uses SSE2.
+  - On arm64, the crypto extensions accelerate AES, GHASH (PMULL), SHA-1, SHA-256
+    and SHA-512. ChaCha20 uses NEON. Linux arm64 and POWER read `/proc/self/auxv`.
+  - On Linux POWER8 and later, both byte orders support vector AES, polynomial
+    multiplication and SHA-2 sigma instructions when the kernel advertises vector crypto.
+  - krnl x86-64 and arm64 read the common AES, polynomial multiply and SHA features from
+    the read-only vDSO page. AES key expansion uses the portable implementation.
 - `lib/` — standard library (`std.*`), per-target Linux syscall layers (`sys/`) and C headers (`c/`)
 - `tests/` — compiler/runtime/IR/scheduler/error test suites, benchmark harnesses (`tests/bench/`), and 131 Unix tool ports (`tests/tools/`)
 

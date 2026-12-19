@@ -1,0 +1,13 @@
+// rivr - SHA compression rounds, sha
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.shasw;
+
+pub inline fn u32 sha_caps() return 0;
+
+pub inline fn bool sha1_hw(*u32 h, *u32 w, u32 caps) return false;
+
+pub inline fn bool sha256_hw(*u32 h, *u32 w, *u32 k, u32 caps) return false;
+
+pub inline fn bool sha512_hw(*u64 h, *u64 w, *u64 k, u32 caps) return false;

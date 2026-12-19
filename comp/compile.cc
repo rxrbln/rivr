@@ -175,14 +175,8 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
       else
         rel.put(p).put(".rv");
       bool found = false;
-      // arch.foo selects lib/arch/<target>/foo.rv before the portable arch/foo.rv.
-      if (!libDir.empty() && svSub(p, 0, 5) == "arch/") {
-        path.clear();
-        path.put(libDir.sv()).put("/arch/").put(tn).put('/').put(svSub(rel.sv(), 5));
-        found = loadOnce(m, path.c_str(), true, true);
-      }
       // a system's own modules first: lib/krnl/, lib/windows/
-      if (!found && osDir) {
+      if (osDir) {
         path.clear();
         path.put(libDir.sv()).put('/').put(os).put('/').put(rel.sv());
         if (loadOnce(m, path.c_str(), true, true)) {
@@ -206,10 +200,18 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
         if (cachedLib) {
           found = true;
         } else {
-          path.clear();
-          path.put(libDir.sv()).put('/').put(rel.sv());
-          if (loadOnce(m, path.c_str(), true, true)) {
-            found = true;
+          // Respect local and -I overrides before selecting a target-specific module.
+          if (svSub(p, 0, 5) == "arch/") {
+            path.clear();
+            path.put(libDir.sv()).put("/arch/").put(tn).put('/').put(svSub(rel.sv(), 5));
+            found = loadOnce(m, path.c_str(), true, true);
+          }
+          if (!found) {
+            path.clear();
+            path.put(libDir.sv()).put('/').put(rel.sv());
+            found = loadOnce(m, path.c_str(), true, true);
+          }
+          if (found) {
             if (libModLoaded.n <= im.path)
               libModLoaded.resize(im.path + 1);
             libModLoaded[im.path] = 1;

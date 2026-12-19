@@ -1,0 +1,54 @@
+// rivr - SHA compression rounds, armsha
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.shasw;
+
+pub fn bool sha256_hw(*u32 h, *u32 w, *u32 k, u32 caps) {
+    if ((caps & 4) == 0)
+        return false;
+    // SHA256H and SHA256H2 share the original ABCD for four rounds.
+    asm volatile(0xad400400 as u32, 0xd2800003 as u32, 0x3ce36822 as u32, 0x3ce36843 as u32,
+        0x4ea38442 as u32, 0x4ea01c04 as u32, 0x5e024020 as u32, 0x5e025081 as u32,
+        0x91004063 as u32, 0xf104007f as u32, 0x54ffff01 as u32, 0xad400c02 as u32,
+        0x4ea28400 as u32, 0x4ea38421 as u32, 0xad000400 as u32 : : "x0"(h), "x1"(w),
+        "x2"(k) : "x3", "d0", "d1", "d2", "d3", "d4", "cc", "memory");
+    true
+}
+
+pub fn bool sha1_hw(*u32 h, *u32 w, u32 caps) {
+    if ((caps & 16) == 0)
+        return false;
+    // SHA1H computes the next E. Five four-round steps per SHA1C/P/M/P phase.
+    asm volatile(0x3dc00000 as u32, 0xbd401001 as u32, 0xd2800003 as u32, 0x528f3324 as u32,
+        0x72ab5044 as u32, 0x4e040c84 as u32, 0x3ce36822 as u32, 0x4ea48442 as u32,
+        0x5e280803 as u32, 0x5e020020 as u32, 0x4ea31c61 as u32, 0x91004063 as u32,
+        0xf101407f as u32, 0x54ffff21 as u32, 0x529d7424 as u32, 0x72addb24 as u32,
+        0x4e040c84 as u32, 0x3ce36822 as u32, 0x4ea48442 as u32, 0x5e280803 as u32,
+        0x5e021020 as u32, 0x4ea31c61 as u32, 0x91004063 as u32, 0xf102807f as u32,
+        0x54ffff21 as u32, 0x52979b84 as u32, 0x72b1e364 as u32, 0x4e040c84 as u32,
+        0x3ce36822 as u32, 0x4ea48442 as u32, 0x5e280803 as u32, 0x5e022020 as u32,
+        0x4ea31c61 as u32, 0x91004063 as u32, 0xf103c07f as u32, 0x54ffff21 as u32,
+        0x52983ac4 as u32, 0x72b94c44 as u32, 0x4e040c84 as u32, 0x3ce36822 as u32,
+        0x4ea48442 as u32, 0x5e280803 as u32, 0x5e021020 as u32, 0x4ea31c61 as u32,
+        0x91004063 as u32, 0xf105007f as u32, 0x54ffff21 as u32, 0x3dc00002 as u32,
+        0xbd401003 as u32, 0x4ea28400 as u32, 0x4ea38421 as u32, 0x3d800000 as u32,
+        0xbd001001 as u32 : : "x0"(h), "x1"(w) : "x3", "x4", "d0", "d1", "d2", "d3", "d4", "cc",
+        "memory");
+    true
+}
+
+pub fn bool sha512_hw(*u64 h, *u64 w, *u64 k, u32 caps) {
+    if ((caps & 8) == 0)
+        return false;
+    // Swap W + K pairs. SHA512H takes FG and DE, SHA512H2 takes CD and AB.
+    asm volatile(0xad400400 as u32, 0xad410c02 as u32, 0xd2800003 as u32, 0x3ce36824 as u32,
+        0x3ce36845 as u32, 0x4ee58484 as u32, 0x6e044084 as u32, 0x6e034045 as u32,
+        0x6e024026 as u32, 0x4ee38484 as u32, 0xce6680a4 as u32, 0x4ea21c43 as u32,
+        0x4ee48422 as u32, 0xce608424 as u32, 0x4ea01c01 as u32, 0x4ea41c80 as u32,
+        0x91004063 as u32, 0xf10a007f as u32, 0x54fffe21 as u32, 0xad401404 as u32,
+        0x4ee48400 as u32, 0x4ee58421 as u32, 0xad411404 as u32, 0x4ee48442 as u32,
+        0x4ee58463 as u32, 0xad000400 as u32, 0xad010c02 as u32 : : "x0"(h), "x1"(w),
+        "x2"(k) : "x3", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "cc", "memory");
+    true
+}

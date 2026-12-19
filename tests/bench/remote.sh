@@ -29,7 +29,7 @@ fi
 D=build/bench/remote/${REMOTE#*@}
 rm -rf $D
 mkdir -p $D/tests/bench
-$RIVR --target $T -c $OPT lib/std/crypto/sha.rv -o $D/sha256-rv.o || exit 1
+$RIVR --target $T -c $OPT -I lib lib/std/crypto/sha.rv -o $D/sha256-rv.o || exit 1
 $RIVR --target $T $OPT lib/sys/$T.rv lib/std.rv tests/dhrystone.rv -o $D/dhry-rivr || exit 1
 case $T in
 x86-64) if [ "${EXTS+set}" != set ]; then

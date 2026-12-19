@@ -5,7 +5,11 @@
 import arch.armaes;
 
 // The read-only vDSO page holds the common CPU features after the clock.
-pub fn bool aes_available() {
+fn u32 krnl_caps() {
     const usize page = 0x103ffff000;
-    (*(page as *u32) == 0x4b564453) && ((*((page + 64) as *u32) & 1) != 0)
+    if (*(page as *u32) == 0x4b564453) *((page + 64) as *u32) else 0
 }
+
+pub fn bool aes_available() return (krnl_caps() & 1) != 0;
+
+pub fn bool pmull_available() return (krnl_caps() & 2) != 0;

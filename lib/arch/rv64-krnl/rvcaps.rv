@@ -1,0 +1,18 @@
+// rivr - krnl RISC-V vDSO features in Linux hwprobe bit positions
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn u64 rv_crypto_caps() {
+    const usize page = 0x103ffff000;
+    if (*(page as *u32) != 0x4b564453)
+        return 0;
+    u32 caps = *((page + 64) as *u32);
+    u64 bits = 0;
+    if ((caps & 1) != 0)
+        bits |= 1 << 12;
+    if ((caps & 2) != 0)
+        bits |= 1 << 7;
+    if ((caps & 12) == 12)
+        bits |= 1 << 13;
+    bits
+}

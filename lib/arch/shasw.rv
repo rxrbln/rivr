@@ -1,0 +1,19 @@
+// rivr - SHA compression rounds, shasw
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub inline fn u32 sha256_sig0(u32 x, u32 caps) return (x >>> 7) ^ (x >>> 18) ^ x >> 3;
+
+pub inline fn u32 sha256_sig1(u32 y, u32 caps) return (y >>> 17) ^ (y >>> 19) ^ y >> 10;
+
+pub inline fn u32 sha256_sum0(u32 a, u32 caps) return (a >>> 2) ^ (a >>> 13) ^ (a >>> 22);
+
+pub inline fn u32 sha256_sum1(u32 e, u32 caps) return (e >>> 6) ^ (e >>> 11) ^ (e >>> 25);
+
+pub inline fn u64 sha512_sig0(u64 x, u32 caps) return (x >>> 1) ^ (x >>> 8) ^ x >> 7;
+
+pub inline fn u64 sha512_sig1(u64 y, u32 caps) return (y >>> 19) ^ (y >>> 61) ^ y >> 6;
+
+pub inline fn u64 sha512_sum0(u64 a, u32 caps) return (a >>> 28) ^ (a >>> 34) ^ (a >>> 39);
+
+pub inline fn u64 sha512_sum1(u64 e, u32 caps) return (e >>> 14) ^ (e >>> 18) ^ (e >>> 41);

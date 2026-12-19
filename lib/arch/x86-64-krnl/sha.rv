@@ -1,0 +1,10 @@
+// rivr - SHA compression rounds, x86-64-krnl
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.shani;
+
+pub fn u32 sha_caps() {
+    const usize page = 0x4ffffff000;
+    if (*(page as *u32) == 0x4b564453) *((page + 64) as *u32) else 0
+}

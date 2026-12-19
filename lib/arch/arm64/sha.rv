@@ -1,0 +1,11 @@
+// rivr - SHA compression rounds, arm64
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.aes;
+import arch.armsha;
+
+pub fn u32 sha_caps() {
+    u64 caps = arm_hwcap();
+    ((caps >> 5 & 1) << 4 | (caps >> 6 & 1) << 2 | (caps >> 21 & 1) << 3) as u32
+}

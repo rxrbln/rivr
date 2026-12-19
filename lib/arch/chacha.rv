@@ -1,0 +1,8 @@
+// rivr - portable ChaCha20 fallback
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn bool chacha_rounds(*u32 state) return false;
+
+pub inline fn bool poly_products(*u32 r, *u64 d, u64 h0, u64 h1, u64 h2, u64 h3,
+    u64 h4) return false;

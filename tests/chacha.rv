@@ -1,0 +1,28 @@
+// RFC 8439 sections 2.3.2 and 2.5.2
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// modes: soft obj jit
+import lib.testing;
+import std.crypto.chacha;
+
+fn main() {
+    [32]u8 key;
+    for (isize i = 0; i < 32; i += 1)
+        key[i] = i as u8;
+    [12]u8 nonce = [0, 0, 0, 9, 0, 0, 0, 0x4a, 0, 0, 0, 0];
+    [65]u8 out;
+    chacha20_block(&key[0], 1, &nonce[0], &out[1]);
+    print_hex(&out[1], 64);
+
+    [32]u8 mac_key = [
+        0x85, 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33, 0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5, 0x06,
+        0xa8,
+        0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd, 0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5,
+        0x1b,
+    ];
+    Poly1305 p;
+    poly1305_init(&p, &mac_key[0]);
+    poly1305_update(&p, "Cryptographic Forum Research Group", 34);
+    poly1305_final(&p, &out[1]);
+    print_hex(&out[1], 16);
+}

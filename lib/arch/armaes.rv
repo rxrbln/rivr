@@ -2,6 +2,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import arch.gfreduce;
+import std.int;
+
 pub fn aes_encrypt_hw(*u8 keys, *u8 src, *u8 dst) {
     // LDR Q0, X3 walks the keys, X4 counts nine AESE/AESMC rounds.
     // LDP keys 9 and 10, AESE, EOR, STR Q0.
@@ -9,4 +12,23 @@ pub fn aes_encrypt_hw(*u8 keys, *u8 src, *u8 dst) {
         0x4e284820 as u32, 0x4e286800 as u32, 0xf1000484 as u32, 0x54ffff81 as u32,
         0xad400861 as u32, 0x4e284820 as u32, 0x6e221c00 as u32, 0x3d800040 as u32 : : "x0"(keys),
         "x1"(src), "x2"(dst) : "x3", "x4", "d0", "d1", "d2", "cc", "memory");
+}
+
+pub fn bool aes_encrypt_pair_hw(*u8 keys, *u8 src, *u8 dst) return false;
+
+pub fn bool ghash_hw(*u8 y, *u8 h) {
+    if (!pmull_available())
+        return false;
+
+    [4]u64 x;
+    [6]u64 z;
+    ghash_operands(&x[0], y, h);
+
+    // PMULL/PMULL2 low and high products, EXT swaps lanes for the two cross products.
+    asm volatile(0xad400400 as u32, 0x0ee1e002 as u32, 0x4ee1e003 as u32, 0x6e004000 as u32,
+        0x0ee1e004 as u32, 0x4ee1e005 as u32, 0x6e251c84 as u32, 0xad000c22 as u32,
+        0x3d800824 as u32 : : "x0"(&x[0]), "x1"(&z[0]) : "d0", "d1", "d2", "d3", "d4", "d5",
+        "memory");
+    ghash_finish(y, &x[0], &z[0]);
+    true
 }
