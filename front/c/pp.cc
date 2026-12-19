@@ -197,7 +197,7 @@ struct Lexer {
       pre = 1;
     else if (c == 'u')
       pre = (p + 1 < end && p[1] == '8') ? 2 : 1;
-    if (pre && p + pre < end && (p[pre] == '"' || (p[pre] == '\'' && pre == 1))) {
+    if (pre && p + pre < end && (p[pre] == '"' || p[pre] == '\'')) {
       p += pre;
       c = *p;
     } else {
@@ -381,7 +381,7 @@ struct PP {
   u32 counter = 0, depth = 0, macroDepth = 0;
   Sym punctSym[C_OTHER + 1] = {};
   Sym sDefined, sVaArgs, sVaOpt, sHasInclude, sHasNext;
-  Sym sIf, sIfdef, sIfndef, sElif, sElse, sEndif;
+  Sym sIf, sIfdef, sIfndef, sElif, sElifdef, sElifndef, sElse, sEndif;
   Sym sInclude, sIncludeNext, sImport, sDefine, sUndef, sPragma, sOnce, sError, sWarning, sLine, sIdent;
   bool unsignedChar = false;
   bool c23 = false;
@@ -398,6 +398,8 @@ struct PP {
     sIfdef = strtab.intern("ifdef");
     sIfndef = strtab.intern("ifndef");
     sElif = strtab.intern("elif");
+    sElifdef = strtab.intern("elifdef");
+    sElifndef = strtab.intern("elifndef");
     sElse = strtab.intern("else");
     sEndif = strtab.intern("endif");
     sInclude = strtab.intern("include");
@@ -957,8 +959,15 @@ struct PP {
           a.v = a.v && b.v;
         else if (op == T_OROR)
           a.v = a.v || b.v;
-        else
-          foldTokInt((Tok)op, a.v, b.v, 64, op == T_SHR ? !a.uns : !u, a.v);
+        else if (!foldTokInt((Tok)op, a.v, b.v, 64, op == T_SHR ? !a.uns : !u, a.v)) {
+          if (op == T_SHL || op == T_SHR)
+            a.v = (op == T_SHR && !a.uns && (i64)a.v < 0) ? ~(u64)0 : 0;
+          else {
+            if (eval)
+              cError(opLoc, "invalid operation in #if");
+            a.v = 0;
+          }
+        }
         if (op != T_SHL && op != T_SHR)
           a.uns = u && p != cPrec(T_EQ) && p != cPrec(T_LT) && op != T_ANDAND && op != T_OROR;
       }
@@ -1058,7 +1067,7 @@ struct PP {
           f->conds.pop();
           return;
         }
-      } else if (!nest && (isSym(d, sElif) || isSym(d, sElse))) {
+      } else if (!nest && (isSym(d, sElif) || isSym(d, sElifdef) || isSym(d, sElifndef) || isSym(d, sElse))) {
         if (f->conds.back().els)
           cError(d.loc, "#%s after #else", S(d.s));
         if (f->conds.n == 1 && f->guardState == 1)
@@ -1069,12 +1078,25 @@ struct PP {
             f->conds.back().taken = true;
             return;
           }
-        } else if (!f->conds.back().taken && condition(d.loc)) {
-          f->conds.back().taken = true;
-          return;
+        } else if (!f->conds.back().taken) {
+          bool yes = isSym(d, sElif) ? condition(d.loc) : ifdefCond(d, isSym(d, sElifdef));
+          if (yes) {
+            f->conds.back().taken = true;
+            return;
+          }
         }
       }
     }
+  }
+
+  bool ifdefCond(const CTok& d, bool isDef, Sym* nameOut = nullptr) {
+    Vec<CTok> v;
+    restOfLine(v);
+    if (!v.n || v[0].k != T_IDENT)
+      cError(d.loc, "#%s needs a name", S(d.s));
+    if (nameOut)
+      *nameOut = v[0].s;
+    return (macro(v[0].s) || v[0].s == sHasInclude || v[0].s == sHasNext) == isDef;
   }
 
   void defineLine(Vec<CTok>& v, const Loc& l) {
@@ -1084,23 +1106,44 @@ struct PP {
     u32 k = 1;
     if (k < v.n && v[k].k == T_LPAREN && !v[k].sp) {
       m->func = true;
-      for (k++; k < v.n && v[k].k != T_RPAREN; k++) {
-        if (v[k].k == T_COMMA)
-          continue;
-        if (v[k].k == T_ELLIPSIS) {
-          m->dots = true;
-          // GNU: "args..." names them
-          if (k && v[k - 1].k == T_IDENT && m->params.n)
-            continue;
-          m->params.push(sVaArgs);
-        } else if (v[k].k == T_IDENT) {
-          m->params.push(v[k].s);
-        } else {
-          cError(v[k].loc, "expected a parameter name");
+      k++;
+      if (k < v.n && v[k].k != T_RPAREN) {
+        for (;;) {
+          if (k >= v.n)
+            break;
+          if (v[k].k == T_ELLIPSIS) {
+            m->dots = true;
+            m->params.push(sVaArgs);
+            k++;
+          } else if (v[k].k == T_IDENT) {
+            Sym ps = v[k].s;
+            for (Sym prev : m->params)
+              if (prev == ps)
+                cError(v[k].loc, "duplicate macro parameter '%s'", S(ps));
+            m->params.push(ps);
+            k++;
+            // GNU: "args..." names them
+            if (k < v.n && v[k].k == T_ELLIPSIS) {
+              m->dots = true;
+              k++;
+            }
+          } else {
+            cError(v[k].loc, "expected a parameter name");
+            break;
+          }
+          if (k < v.n && v[k].k == T_RPAREN)
+            break;
+          if (m->dots)
+            cError(k < v.n ? v[k].loc : l, "'...' must be the last macro parameter");
+          if (k >= v.n || v[k].k != T_COMMA)
+            cError(k < v.n ? v[k].loc : l, "expected ',' or ')' in macro parameter list");
+          k++;
         }
       }
-      if (k++ >= v.n)
+      if (k >= v.n || v[k].k != T_RPAREN)
         cError(l, "expected ')' after the parameters of macro '%s'", S(v[0].s));
+      else
+        k++;
     }
     for (; k < v.n; k++) {
       if (v[k].k == C_PASTE)
@@ -1125,13 +1168,11 @@ struct PP {
       if (isSym(d, sIf)) {
         yes = condition(d.loc, canGuard ? &candGuard : nullptr);
       } else {
-        restOfLine(v);
-        if (!v.n || v[0].k != T_IDENT)
-          cError(d.loc, "#%s needs a name", S(d.s));
         bool isDef = isSym(d, sIfdef);
+        Sym nm = 0;
+        yes = ifdefCond(d, isDef, &nm);
         if (canGuard && !isDef)
-          candGuard = v[0].s;
-        yes = (macro(v[0].s) || v[0].s == sHasInclude || v[0].s == sHasNext) == isDef;
+          candGuard = nm;
       }
       if (canGuard) {
         if (candGuard) {
@@ -1146,7 +1187,7 @@ struct PP {
       f->conds.push(File::Cond{yes, false});
       if (!yes)
         skip();
-    } else if (isSym(d, sElif) || isSym(d, sElse)) {
+    } else if (isSym(d, sElif) || isSym(d, sElifdef) || isSym(d, sElifndef) || isSym(d, sElse)) {
       if (!f->conds.n)
         cError(d.loc, "#%s without #if", S(d.s));
       if (f->conds.back().els)
@@ -1334,7 +1375,8 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd) {
                                                    : "unsigned int");
   def("__PTRDIFF_TYPE__", l64 ? "long" : w64 ? "long long"
                                              : "int");
-  def("__WCHAR_TYPE__", "int");
+  def("__WCHAR_TYPE__", T.pe ? "unsigned short" : isTarget("arm") ? "unsigned int"
+                                                                  : "int");
   def("__ORDER_LITTLE_ENDIAN__", "1234");
   def("__ORDER_BIG_ENDIAN__", "4321");
   def("__BYTE_ORDER__", T.bigEndian ? "4321" : "1234");

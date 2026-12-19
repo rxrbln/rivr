@@ -766,6 +766,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   fOffOv.assign(o.funcs.n, 0);
   for (u32 i = 0; i < o.funcs.n; i++)
     fOffOv[i] = o.funcs[i].off;
+  u32 fAl = o.usedAlign ? o.usedAlign : 4;
   if (filterText) {
     // Strip custom-section functions out of .text so libbpf does not see duplicate code.
     Vec<u8>& tbuf = e.owned[ownText];
@@ -775,8 +776,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     for (u32 i = 0; i < o.funcs.n; i++) {
       if (!o.funcs[i].emitted || o.funcs[i].section)
         continue;
-      while (tbuf.n & 7)
-        tbuf.push(0);
+      while (tbuf.n & (fAl - 1))
+        tbuf.push(o.padByte);
       fOffOv[i] = tbuf.n;
       for (u32 b = 0; b < o.funcs[i].size; b++)
         tbuf.push(o.text[o.funcs[i].off + b]);
@@ -790,8 +791,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     for (u32 i = 0; i < o.funcs.n; i++) {
       if (!o.funcs[i].emitted || o.funcs[i].section != cCodeSyms[c])
         continue;
-      while (buf.n & 7)
-        buf.push(0);
+      while (buf.n & (fAl - 1))
+        buf.push(o.padByte);
       fOffOv[i] = buf.n;
       for (u32 b = 0; b < o.funcs[i].size; b++)
         buf.push(o.text[o.funcs[i].off + b]);
@@ -1580,7 +1581,8 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
         if (getN(w, W, T.bigEndian) != dataAddr(o, L, g))
           fatal("internal: %s: GOT entry of '%s'", T.name, S(o.dataName[g]));
       }
-    tag(DT_PLTGOT, gotVA);
+    if (!nplt && !T.dynGp)
+      tag(DT_PLTGOT, gotVA);
     tag(DT_MIPS_RLD_VERSION, 1);
     tag(DT_MIPS_FLAGS, RHF_NOTPOT);
     tag(DT_MIPS_BASE_ADDRESS, 0);

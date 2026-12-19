@@ -2611,8 +2611,15 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
         sawNonPhi = true;
       if (i->ty > IT_VF16)
         fail("invalid IR type", b, i);
-      if (i->op == Op::Const && isVecTy(i->ty))
-        fail("vector-typed Const", b, i);
+      if (i->op == Op::Const && (i->ty == IT_VOID || isVecTy(i->ty)))
+        fail("invalid Const type", b, i);
+      if (i->op == Op::VLoad && (i->args.n != 2 || i->imm < 0))
+        fail("malformed VLoad", b, i);
+      if (i->op == Op::VStore) {
+        u32 expect = (i->imm && i->aux != 4) ? (u32)i->imm + 2 : 3;
+        if (i->imm < 0 || i->args.n != expect)
+          fail("malformed VStore", b, i);
+      }
       if ((i->op == Op::Slot || i->op == Op::SlotEnd) && (u64)i->imm >= f->slots.n)
         fail("slot index out of range", b, i);
       if (i->op == Op::Global) {

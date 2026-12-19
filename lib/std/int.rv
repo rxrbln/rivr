@@ -132,3 +132,10 @@ pub fn bool ct_eq(*u8 a, *u8 b, isize n) {
         diff |= a[i] ^ b[i];
     diff == 0
 }
+
+// zero memory through a volatile pointer so dead-store elimination cannot remove it
+pub fn wipe_bytes(*u8 p, isize n) {
+    *volatile u8 vp = p as *volatile u8;
+    for (isize i = 0; i < n; i += 1)
+        vp[i] = 0;
+}

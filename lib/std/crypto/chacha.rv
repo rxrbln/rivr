@@ -10,9 +10,7 @@ pub const isize CHACHA_NONCE_SIZE = 12;
 pub const isize POLY1305_TAG_SIZE = 16;
 pub const isize X25519_SIZE = 32;
 
-fn u32 rotl32(u32 v, u32 n) {
-    (v << n) | (v >> (32 - n))
-}
+inline fn u32 rotl32(u32 v, u32 n) return v <<< n;
 
 fn qr(*u32 x, isize a, isize b, isize c, isize d) {
     x[a] += x[b];
@@ -58,10 +56,18 @@ pub fn chacha20_block(*u8 key, u32 counter, *u8 nonce, *u8 out) {
 
     for (isize i = 0; i < 16; i += 1)
         store_le32(&out[i * 4], x[i] + st[i]);
+    wipe_bytes(&st[0] as *u8, sizeof(st));
+    wipe_bytes(&x[0] as *u8, sizeof(x));
 }
 
 // RFC 8439 Section 2.4: ChaCha20 XOR stream cipher
 pub fn chacha20_xor(*u8 key, u32 counter, *u8 nonce, *u8 inp, *u8 out, isize n) {
+    if (n <= 0)
+        return;
+    // Reject lengths that would wrap the 32-bit block counter (RFC 8439 Section 2.4)
+    u64 blocks = (n as u64 + 63) / 64;
+    if (blocks > (1 as u64 << 32) - counter as u64)
+        return;
     [64]u8 blk;
     isize off = 0;
     u32 ctr = counter;
@@ -75,6 +81,7 @@ pub fn chacha20_xor(*u8 key, u32 counter, *u8 nonce, *u8 inp, *u8 out, isize n) 
             out[off + i] = inp[off + i] ^ blk[i];
         off += chunk;
     }
+    wipe_bytes(&blk[0], sizeof(blk));
 }
 
 // --- Poly1305 MAC (RFC 8439 Section 2.5, 5x26-bit limbs mod 2^130 - 5) ---
@@ -85,6 +92,14 @@ pub struct Poly1305 {
     [4]u32 pad;
     [16]u8 buf;
     isize leftover;
+
+    ~Poly1305() {
+        wipe_bytes(&r[0] as *u8, sizeof(r));
+        wipe_bytes(&h[0] as *u8, sizeof(h));
+        wipe_bytes(&pad[0] as *u8, sizeof(pad));
+        wipe_bytes(&buf[0], sizeof(buf));
+        leftover = 0;
+    }
 }
 
 pub fn poly1305_init(*Poly1305 st, *u8 key32) {
@@ -275,6 +290,7 @@ pub fn poly1305_final(*Poly1305 st, *u8 tag16) {
     store_le32(&tag16[4], f1 as u32);
     store_le32(&tag16[8], f2 as u32);
     store_le32(&tag16[12], f3 as u32);
+    wipe_bytes(st as *u8, sizeof(Poly1305));
 }
 
 // --- RFC 8439 Section 2.8: ChaCha20-Poly1305 AEAD ---
@@ -284,6 +300,7 @@ fn aead_mac(*u8 key, *u8 nonce, *u8 aad, isize aad_len, *u8 ct, isize ct_len, *u
     chacha20_block(key, 0, nonce, &otk[0]);
     Poly1305 p;
     poly1305_init(&p, &otk[0]);
+    wipe_bytes(&otk[0], sizeof(otk));
     if aad_len > 0 {
         poly1305_update(&p, aad, aad_len);
         poly1305_pad16(&p, aad_len);

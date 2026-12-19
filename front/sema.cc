@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "sema.h"
 #include "codegen/target.h"
-#include <cfenv>
 #include <charconv>
 #include <cmath>
 
@@ -918,23 +917,61 @@ bool Sema::floatBits(std::string_view text, bool neg, Type* t, u64& out) {
   return true;
 }
 
+// digits s without leading and trailing zeros, the point pt digits after the first
+static void decimalNorm(std::string& s, int& pt) {
+  size_t z = s.find_first_not_of('0');
+  if (z == std::string::npos)
+    return s.clear();
+  s.erase(0, z);
+  pt -= (int)z;
+  s.erase(s.find_last_not_of('0') + 1);
+}
+
+// the sign of the decimal text minus d, exact: d is a multiple of 2^-25
+// below 65536, a finite decimal fraction (no host rounding modes)
+static int decimalCmp(std::string_view text, double d) {
+  std::string a, b;
+  int pa = 0, pb, ex = 0;
+  size_t i = 0, n = text.size();
+  for (; i < n && text[i] >= '0' && text[i] <= '9'; i++, pa++)
+    a += text[i];
+  if (i < n && text[i] == '.')
+    for (i++; i < n && text[i] >= '0' && text[i] <= '9'; i++)
+      a += text[i];
+  if (i < n && (text[i] == 'e' || text[i] == 'E')) {
+    bool m = ++i < n && text[i] == '-';
+    i += i < n && (text[i] == '-' || text[i] == '+');
+    std::from_chars(text.data() + i, text.data() + n, ex);
+    pa += m ? -ex : ex;
+  }
+  u64 ip = (u64)d, f = (u64)((d - (double)ip) * 33554432.0);
+  b = std::to_string(ip);
+  pb = (int)b.size();
+  for (; f; f &= (1u << 25) - 1) {
+    f *= 10;
+    b += (char)('0' + (f >> 25));
+  }
+  decimalNorm(a, pa);
+  decimalNorm(b, pb);
+  if (a.empty() || b.empty())
+    return b.empty() - a.empty();
+  if (pa != pb)
+    return pa < pb ? -1 : 1;
+  int c = a.compare(b);
+  return (c > 0) - (c < 0);
+}
+
 // f16 through double rounds twice: a d on a midpoint of f16 values
-// becomes the decimal's rounding down or up, the side it lies on
+// becomes the double next to it on the side the decimal lies
 double Sema::halfMidpoint(std::string_view text, double d) {
   int e;
   frexp(d, &e);
   double ulp = ldexp(1.0, e - 11 < -24 ? -24 : e - 11);
   if (!(d < 65536.0) || fmod(d, ulp) != ulp / 2)
     return d;
-  StrBuf z;
-  z.put(text);
-  std::fesetround(FE_DOWNWARD);
-  double lo = strtod(z.c_str(), nullptr);
-  std::fesetround(FE_UPWARD);
-  double hi = strtod(z.c_str(), nullptr);
-  std::fesetround(FE_TONEAREST);
-  return lo < d ? lo : hi > d ? hi
-                              : d;
+  int c = decimalCmp(text, d);
+  return c < 0 ? nextafter(d, 0.0) : c > 0 ? nextafter(d, 2 * d)
+                                           : d;
 }
 
 Type* Sema::floatLitType(Expr* e, Type* ex) {
@@ -1350,10 +1387,14 @@ RIVR_NOINLINE void Sema::mangleType(Type* t, StrBuf& out) {
     break;
   case Type::Ptr:
     out.put('p');
+    if (t->elem->vol)
+      out.put('v');
     mangleType(t->elem, out);
     break;
   case Type::Array:
     out.put('a').putU64(t->len).put('_');
+    if (t->elem->vol)
+      out.put('v');
     mangleType(t->elem, out);
     break;
   case Type::Struct: {
@@ -1362,12 +1403,16 @@ RIVR_NOINLINE void Sema::mangleType(Type* t, StrBuf& out) {
     break;
   }
   case Type::Fn:
-    out.put("fn");
+    out.put("fn").putU64(t->params.n);
     for (Type* p : t->params) {
       out.put('_');
+      if (p->vol)
+        out.put('v');
       mangleType(p, out);
     }
     out.put('_');
+    if (t->elem->vol)
+      out.put('v');
     mangleType(t->elem, out);
     break;
   default: out.put("err"); break;
@@ -1770,16 +1815,24 @@ Sema::Sema(Module& mod) : m(mod) {
 }
 
 Sema::Outside::Outside(Sema& x)
-    : s(x), fn(x.fn), file(x.curFile), base(x.scopeBase), depth(x.depth), deferDepth(x.deferDepth), scopeDepth(x.scopeDepth) {
+    : s(x), fn(x.fn), file(x.curFile), base(x.scopeBase), depth(x.depth), loops(x.loops), breaks(x.breaks),
+      deferDepth(x.deferDepth), uneval(x.uneval), scopeDepth(x.scopeDepth), inAddrOf(x.inAddrOf), cfail(x.cfail) {
   for (u32 i = x.scope.n; i-- > 0;)
     x.localHead[x.scope[i].name] = x.scope[i].prev;
   scope = static_cast<Vec<ScopeEnt>&&>(x.scope);
+  breakStack = static_cast<Vec<LoopState*>&&>(x.breakStack);
   moved = static_cast<Vec<u8>&&>(x.moved);
   varDepth = static_cast<Vec<u16>&&>(x.varDepth);
+  moveLocals = static_cast<Vec<u32>&&>(x.moveLocals);
   defers = static_cast<Vec<Stmt*>&&>(x.defers);
   x.scopeBase = 0;
+  x.loops = 0;
+  x.breaks = 0;
   x.deferDepth = 0;
+  x.uneval = 0;
   x.scopeDepth = 0;
+  x.inAddrOf = false;
+  x.cfail = false;
   x.depth++;
 }
 
@@ -1789,13 +1842,20 @@ Sema::Outside::~Outside() {
   s.curFile = file;
   s.scopeBase = base;
   s.depth = depth;
+  s.loops = loops;
+  s.breaks = breaks;
   s.deferDepth = deferDepth;
+  s.uneval = uneval;
   s.scopeDepth = scopeDepth;
+  s.inAddrOf = inAddrOf;
+  s.cfail = cfail;
   s.scope = static_cast<Vec<ScopeEnt>&&>(scope);
   for (u32 i = 0; i < s.scope.n; i++)
     s.localHead[s.scope[i].name] = (i32)i;
+  s.breakStack = static_cast<Vec<LoopState*>&&>(breakStack);
   s.moved = static_cast<Vec<u8>&&>(moved);
   s.varDepth = static_cast<Vec<u16>&&>(varDepth);
+  s.moveLocals = static_cast<Vec<u32>&&>(moveLocals);
   s.defers = static_cast<Vec<Stmt*>&&>(defers);
 }
 

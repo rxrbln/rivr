@@ -40,6 +40,7 @@ struct Sema {
   Vec<u16> varDepth;           // per-local lexical scope depth in fn
   u16 scopeDepth = 0;          // current lexical scope depth in fn
   bool inAddrOf = false;       // inside &expr (no memory dereference)
+  int uneval = 0;              // inside unevaluated sizeof/alignof/countof operand
   Vec<u32> moveLocals;         // locals declared within active loops during deferred move checks
   Vec<Stmt*> defers;           // active deferred statements in fn, checked at scope exit
   Sym symMain, symThis, symBase, symVptr, symDiscard, symF128;
@@ -213,6 +214,7 @@ struct Sema {
   Type* ctorCall(Expr* e, StructDecl* d);
   Type* memberCall(Expr* e);
   static bool pure(Expr* x);
+  static bool hasVol(Expr* x);
   Type* virtualCall(Expr* e, Expr* b, Type* bt, Func* f);
   int implicitField(Expr* e);
   Expr* mkCall(Func* f, Expr* self, const Loc& l);
@@ -238,11 +240,14 @@ struct Sema {
     Sema& s;
     Func* fn;
     u32 file, base, depth;
-    int deferDepth;
+    int loops, breaks, deferDepth, uneval;
     u16 scopeDepth;
+    bool inAddrOf, cfail;
     Vec<ScopeEnt> scope;
+    Vec<LoopState*> breakStack;
     Vec<u8> moved;
     Vec<u16> varDepth;
+    Vec<u32> moveLocals;
     Vec<Stmt*> defers;
     explicit Outside(Sema& x);
     ~Outside();

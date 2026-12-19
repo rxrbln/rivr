@@ -477,7 +477,7 @@ struct Sched {
       for (u32 k = old; k < slotHead.n; k++)
         slotHead[k] = NONE;
     }
-    u32 dataMask = 0;
+    u32 dataMask = dataKeys.n ? dataKeys.n - 1 : 0;
     auto initDataMap = [&](u32 cap) {
       dataKeys.assign(cap, NONE);
       dataHead.assign(cap, NONE);

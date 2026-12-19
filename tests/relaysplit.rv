@@ -1,0 +1,163 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// a vreg split around a loop got the spill slot of the copy it relays as
+// well: its stores and reloads at the loop read a slot nothing filled (arm
+// without features)
+// modes: soft
+// flags: -Wno-unused-variable
+// exit: 0
+import std;
+volatile u64 vseed = 4000120;
+u64 gsum, gd;
+
+fn note(i64 id, u64 v) {
+    gsum = ((gsum ^ v) * 1099511628211);
+}
+
+struct V0 {
+    u64 k;
+    V0(u64 x) {
+        k = x;
+    }
+    virtual fn u64 vf(u64 x) {
+        k + x
+    }
+}
+
+struct V1 : V0 {
+    V1(u64 x) : V0(x + 1) {}
+}
+
+struct V3 : V1 {
+    V3(u64 x) : V1(x ^ 5) {}
+}
+
+fn u64 vcall(*V0 p, u64 x) {
+    p.vf(x)
+}
+
+struct P0 {
+    i16 m0;
+    i64 m1;
+    [8]u32 m5;
+    fn u64 mix() {
+        u64 h = 1;
+        h = ((h * 31) + (m0 as u64));
+        h = ((h * 31) + (m1 as u64));
+        h
+    }
+}
+
+struct P1 {
+    P0 m2;
+    fn u64 mix() {
+        u64 h = 2;
+        h
+    }
+}
+
+P1 gs_1;
+
+struct P2 {
+    P0 m1;
+    P1 m2;
+    fn u64 mix() {
+        u64 h = 3;
+        h = ((h * 31) + m1.mix());
+        h = ((h * 31) + m2.mix());
+        h
+    }
+}
+
+fn P2 mk_P2(u64 x) {
+    P2 r;
+    r
+}
+
+fn u64 hash_P2(P2 s) {
+    s.mix()
+}
+
+P2 gs_2;
+i64 g_i64_0 = 0;
+const i64 K_i64 = 3669138333;
+[64]i64 ga_i64_0;
+const [16]i64 kt_i64 = [67108864, 10, 2305843009213693951, 9223372036854775807, 6, 6571844379,
+    144115188075855871, 134217728, 1, 4294967296, 323806004, 183849, 2947, 96121,
+    9223372036854775807, 9223372036854775807];
+u64 g_u64_1 = 87010299442637872;
+const u64 K_u64 = 9223372036854775808;
+f32 g_f32_0 = 120.0;
+const bool K_bool = false;
+
+fn u64 gstate() {
+    u64 r = gsum;
+    r
+}
+
+fn bool, f64 f1(u32 p0, i64 p1, f32 p2, *i64 p3, f64 p4, i64 p5) {
+    u64 h = 18446744073709551612;
+    return ((h & 1) == 1), (((h ^ (h >> 4)) & 511) as f64);
+}
+
+fn u64 f9(i64 p0, *i64 p1, f64 p2, u64 p3) {
+    u64 h = 0x8000000000000000;
+    h = ((h <<< 15) + (((((-2) as i64) <<< p3) % (((p3 as i64) & 140737488355327) + 1)) as u64));
+    switch ((ctz((p3 | 1)) as u64) & 7) {
+    case 6, 1:
+        {
+            p0 *= K_i64;
+        }
+    case 2, 5:
+        {
+            switch g_i64_0 & 31 {
+            case 2, 8:
+                {}
+            case 25:
+                {
+                    p3 += h;
+                }
+            case 7:
+                {}
+            }
+        }
+    case 4:
+        {}
+    default:
+        {
+            V3 o12_0(((~p3) % ((ga_i64_0[45] as u64) | 1)));
+            V1 o12_1((((0x80 as u64) + p3) >> ((15 as i16) & 63)));
+            [3]*V0 p13 = [&o12_0, &o12_1, &o12_0];
+            for (isize i14 = 0; i14 < 3; i14 += 1)
+                h = ((h * 31) ^ p13[i14].vf(h));
+            h ^= vcall(&o12_1, (((9223372036854775807 as u64) + p3) / 360836820809356377));
+        }
+    }
+    u64 v15 = clmul((0 - K_u64), ((0 as u64) <<< 7));
+    V0 o16_0(bswap((h >>> gs_1.m2.m5[3])));
+    V1 o16_1((hash_P2(mk_P2(9223372036854775809)) - (ctz(((~(9223372036854775806 as u64)) |
+        1)) as u64)));
+    V3 o16_2(((g_u64_1 <<< gs_2.m1.m0) & p3));
+    [3]*V0 p17 = [&o16_0, &o16_0, &o16_0];
+    for (isize i18 = 0; i18 < 3; i18 += 1)
+        h = ((h * 31) ^ p17[i18].vf(h));
+    h ^= vcall(&o16_2, min(h, v15));
+    h = ((h ^ (((p0 >> (h & 63)) << 29) as u64)) * 1099511628211);
+    h
+}
+
+fn drv0() {
+    u64 x = vseed + 0;
+    auto a, b = f1(65536, (K_i64 ^ K_i64), (if (K_bool) g_f32_0 else ((x & 7) as f32)),
+        &ga_i64_0[0], (17.0 * ((x & 1) as f64)), (gs_2.m2.m2.m1 <<< 58));
+    u64 r = f9(kt_i64[6], &ga_i64_0[0], (((x & 1) as f64) * ((g_i64_0 & 1) as f64)),
+        (x >> (x & 63)));
+    note(9, r * 31 + gstate());
+    if (gsum != 7261698798877868890)
+        exit(1);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    drv0();
+    0
+}
