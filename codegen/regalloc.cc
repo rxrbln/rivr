@@ -3157,7 +3157,7 @@ struct Holds {
   }
   RIVR_NOINLINE void clobberCall() {
     for (u32 r = 0; r < NPHYS; r++)
-      if (slot[r] >= 0 && (!T.ri.calleeSaved.has(r) || T.ri.vecClobbered.has(r)))
+      if (slot[r] >= 0 && !f.callPreserved.has(r) && (!T.ri.calleeSaved.has(r) || T.ri.vecClobbered.has(r)))
         forget(r);
   }
   RIVR_NOINLINE void forget(u32 r) {
@@ -3188,7 +3188,7 @@ struct Holds {
     if (clobber)
       clobberCall();
     for (u32 d : defs)
-      if (d < NPHYS)
+      if (d < NPHYS && !(clobber && f.callPreserved.has(d)))
         forget(d);
   }
 };
@@ -3461,13 +3461,14 @@ struct CopyTracker {
       copy[active[i]] = -1;
     activeN = 0;
   }
-  RIVR_NOINLINE void clobberCallCopy() {
+  RIVR_NOINLINE void clobberCallCopy(const RegSet& preserved) {
     u32 k = 0;
     for (u32 i = 0; i < activeN; i++) {
       u16 a = active[i];
       u32 b = (u32)copy[a];
-      if (!T.ri.calleeSaved.has(a) || T.ri.vecClobbered.has(a) ||
-          !T.ri.calleeSaved.has(b) || T.ri.vecClobbered.has(b))
+      bool ka = !preserved.has(a) && (!T.ri.calleeSaved.has(a) || T.ri.vecClobbered.has(a));
+      bool kb = !preserved.has(b) && (!T.ri.calleeSaved.has(b) || T.ri.vecClobbered.has(b));
+      if (ka || kb)
         copy[a] = -1;
       else
         active[k++] = a;
@@ -3801,10 +3802,10 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
           if (hasSpills)
             h.clobberCall();
           if (ct.activeN)
-            ct.clobberCallCopy();
+            ct.clobberCallCopy(f.callPreserved);
         }
         for (u32 d : defs)
-          if (d < NPHYS) {
+          if (d < NPHYS && !(clobber && f.callPreserved.has(d))) {
             if (hasSpills)
               h.forget(d);
             if (ct.activeN)
