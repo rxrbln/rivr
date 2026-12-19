@@ -523,6 +523,11 @@ See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i
 - `front/` — lexer, parser, semantic analysis, generics/RAII, SSA lowering, formatter; `front/c/` the C front end
 - `comp/` — SSA IR, optimizer passes, loop/SLP vectorizer, ABI, expansion, legalization, CLI driver
 - `codegen/` — target-independent ISel, regalloc, LICM, scheduler, delay slots, ELF/DWARF/JIT, and per-ISA backends
+- `lib/arch/` — `import arch.foo` selects `arch/<target>/foo.rv` with `arch/foo.rv` as the portable fallback.
+  AES-128 block encryption in SSH and AES-GCM uses AES-NI on x86-64 and Armv8 AES on arm64
+  when available. Linux uses CPUID or the AArch64 hardware capabilities in `/proc/self/auxv`.
+  The krnl targets read the AES bit in the vDSO page. Other targets and systems without a
+  reported AES capability use software rounds. Key expansion and GHASH remain portable.
 - `lib/` — standard library (`std.*`), per-target Linux syscall layers (`sys/`) and C headers (`c/`)
 - `tests/` — compiler/runtime/IR/scheduler/error test suites, benchmark harnesses (`tests/bench/`), and 131 Unix tool ports (`tests/tools/`)
 

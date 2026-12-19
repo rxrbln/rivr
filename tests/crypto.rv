@@ -53,6 +53,14 @@ fn main() {
     aes128_encrypt_block(&aes_key[0], &aes_pt[0], &aes_ct[0]);
     print_hex(&aes_ct[0], sizeof(aes_ct));
 
+    // Unaligned, in-place input with an expanded key.
+    Aes128 aes;
+    aes.init(&aes_key[0]);
+    [17]u8 buf;
+    mem_copy(&buf[1], &aes_pt[0], 16);
+    aes.encrypt_block(&buf[1], &buf[1]);
+    printf("aes_inplace=%d\n", ct_eq(&buf[1], &aes_ct[0], 16) as i64);
+
     // 5. AES-128-GCM (NIST SP 800-38D Test Case 4)
     [16]u8 gcm_key = [
         0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c, 0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83,

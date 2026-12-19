@@ -1,9 +1,10 @@
 // rivr - std.crypto.aes: AES-128 (FIPS 197) and AES-128-GCM (NIST SP 800-38D);
-// freestanding (no OS or allocator)
+// Portable rounds with runtime dispatch to target-specific AES instructions.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.int;
+import arch.aes;
 
 pub const isize AES128_KEY_SIZE = 16;
 pub const isize AES_BLOCK_SIZE = 16;
@@ -50,6 +51,7 @@ fn u32 sub_word(u32 w) {
 
 pub struct Aes128 {
     [44]u32 rk;
+    bool hardware;
 
     ~Aes128() {
         wipe_bytes(&rk[0] as *u8, sizeof(rk));
@@ -64,9 +66,19 @@ pub struct Aes128 {
                 t = sub_word(t <<< 8) ^ (AES_RCON[i / 4 - 1] as u32 << 24);
             rk[i] = rk[i - 4] ^ t;
         }
+        hardware = aes_available();
+        if hardware {
+            // The vector rounds consume key bytes in AES order.
+            for (isize i = 0; i < countof(rk); i += 1)
+                rk[i] = to_be32(rk[i]);
+        }
     }
 
     fn encrypt_block(*u8 src, *u8 dst) {
+        if hardware {
+            aes_encrypt_hw(&rk[0] as *u8, src, dst);
+            return;
+        }
         [AES_BLOCK_SIZE]u8 s;
         copy_bytes(&s[0], src, AES_BLOCK_SIZE);
         for (isize c = 0; c < 4; c += 1) {

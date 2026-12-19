@@ -1,0 +1,11 @@
+// rivr - krnl AES capability
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.aesni;
+
+// The read-only vDSO page holds the common CPU features after the clock.
+pub fn bool aes_available() {
+    const usize page = 0x4ffffff000;
+    (*(page as *u32) == 0x4b564453) && ((*((page + 64) as *u32) & 1) != 0)
+}

@@ -1,0 +1,7 @@
+// rivr - portable AES fallback
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn bool aes_available() return false;
+
+pub fn aes_encrypt_hw(*u8 keys, *u8 src, *u8 dst) {}

@@ -175,8 +175,14 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
       else
         rel.put(p).put(".rv");
       bool found = false;
+      // arch.foo selects lib/arch/<target>/foo.rv before the portable arch/foo.rv.
+      if (!libDir.empty() && svSub(p, 0, 5) == "arch/") {
+        path.clear();
+        path.put(libDir.sv()).put("/arch/").put(tn).put('/').put(svSub(rel.sv(), 5));
+        found = loadOnce(m, path.c_str(), true, true);
+      }
       // a system's own modules first: lib/krnl/, lib/windows/
-      if (osDir) {
+      if (!found && osDir) {
         path.clear();
         path.put(libDir.sv()).put('/').put(os).put('/').put(rel.sv());
         if (loadOnce(m, path.c_str(), true, true)) {
