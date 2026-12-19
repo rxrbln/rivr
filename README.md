@@ -32,7 +32,9 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 - **Code generator (`codegen/`)**: shared instruction selection driver, linear-scan register allocator with splitting/coalescing/rematerialization, machine LICM/CSE, shrink-wrapping, sibling tail calls, CPU-model list scheduler, delay-slot filler, ELF/DWARF/unwinder emitter, and JIT (with gdb JIT debug registration).
 - **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex` (lazy DFAs with a Pike VM for groups; POSIX, Perl and UTF-8 syntax), `deflate`, `crypto`/`tls` (with X.509 certificate, RSA/ECDSA signature, hostname/SAN, and CA chain verification), `net`/`http2`, `uring`, IEEE `math`, and 131 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `tmux`, `rurl`, `ssh`, `sshd`, `tar`, `gzip`, `make`, `fdisk`, …).
   The SSH-2 server signs the exchange hash with an ephemeral ECDSA P-256
-  host key and accepts remote commands from OpenSSH clients.
+  host key. OpenSSH and rivr clients can run commands or start a `/bin/sh`
+  session. A PTY request gives the shell a controlling terminal with the
+  client's `TERM` and window size. The server handles window changes.
 
 The `fround` and `prefetch` builtins take constant integer modes. Semantic
 analysis folds the mode before lowering, so `2.0 as i32` selects the same

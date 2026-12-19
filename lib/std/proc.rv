@@ -20,6 +20,16 @@ pub struct Rusage {
     [14]isize rest;
 }
 
+pub fn i64 setsid() {
+    if (NR_OPENAT == 257)
+        return syscall(112);  // x86-64
+    if (NR_OPENAT == 56)
+        return syscall(157);  // arm64, rv64 (asm-generic)
+    if (NR_OPENAT == 286 || NR_OPENAT == 295 || NR_OPENAT == 322)
+        return syscall(66);  // ppc, i386, arm
+    -1
+}
+
 pub fn i64 fork() return syscall(NR_CLONE, SIGCHLD, 0, 0, 0, 0);
 
 pub fn i64 waitpid(i64 pid, *i32 status, i64 opts) return syscall(NR_WAIT4, pid, status, opts, 0);
