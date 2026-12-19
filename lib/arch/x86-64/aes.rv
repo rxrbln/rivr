@@ -1,0 +1,12 @@
+// rivr - x86-64 AES capability
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.aesni;
+
+pub fn bool aes_available() {
+    u32 flags = 0;
+    // CPUID leaf 1, ECX bit 25.
+    asm(0x0f, 0xa2 : "rcx"(flags) : "rax"(1) : "rax", "rbx", "rdx");
+    (flags & (1 << 25)) != 0
+}

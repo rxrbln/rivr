@@ -1,0 +1,12 @@
+// rivr - AES-128 with Armv8 Crypto Extensions
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn aes_encrypt_hw(*u8 keys, *u8 src, *u8 dst) {
+    // LDR Q0, X3 walks the keys, X4 counts nine AESE/AESMC rounds.
+    // LDP keys 9 and 10, AESE, EOR, STR Q0.
+    asm volatile(0x3dc00020 as u32, 0xaa0003e3 as u32, 0xd2800124 as u32, 0x3cc10461 as u32,
+        0x4e284820 as u32, 0x4e286800 as u32, 0xf1000484 as u32, 0x54ffff81 as u32,
+        0xad400861 as u32, 0x4e284820 as u32, 0x6e221c00 as u32, 0x3d800040 as u32 : : "x0"(keys),
+        "x1"(src), "x2"(dst) : "x3", "x4", "d0", "d1", "d2", "cc", "memory");
+}
