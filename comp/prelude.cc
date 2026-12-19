@@ -377,15 +377,17 @@ void preludeSoft(StrBuf& s, u32 wordBits, bool mul, bool wideMul, bool div, bool
     instantiate(s, softDiv, 32);
 }
 
-// targets without a square root instruction: fdlibm 5.3's __ieee754_sqrt
-// (Sun Microsystems 1993, freely distributable), bit by bit and correctly
-// rounded; float through it (53 >= 2 * 24 + 2 bits round once)
-static const char* softSqrt = R"RIVR(
+static const char* softBits = R"RIVR(
 union __RvF64 { f64 d; u64 u; }
 fn u64 __rv_bits(f64 x) { __RvF64 b; b.d = x; b.u }
 fn f64 __rv_float(u64 u) { __RvF64 b; b.u = u; b.d }
 
-fn f64 __rv_sqrt(f64 x) {
+)RIVR";
+
+// targets without a square root instruction: fdlibm 5.3's __ieee754_sqrt
+// (Sun Microsystems 1993, freely distributable), bit by bit and correctly
+// rounded; float through it (53 >= 2 * 24 + 2 bits round once)
+static const char* softSqrt = R"RIVR(fn f64 __rv_sqrt(f64 x) {
     i32 sign = (0x80000000 as u32) as i32;
     u64 bx = __rv_bits(x);
     i32 ix0 = (bx >> 32) as i32;
@@ -461,12 +463,7 @@ fn f32 __rv_sqrtf(f32 x) { __rv_sqrt(x as f64) as f32 }
 // targets without fused multiply-add: musl's fma, fmaf and scalbn (MIT
 // license, Copyright 2005-2020 Rich Felker et al.), rounded once; the
 // floating-point environment's underflow flag is not raised
-static const char* softFma = R"RIVR(
-union __RvF64 { f64 d; u64 u; }
-fn u64 __rv_bits(f64 x) { __RvF64 b; b.d = x; b.u }
-fn f64 __rv_float(u64 u) { __RvF64 b; b.u = u; b.d }
-
-fn f64 __rv_scalbn(f64 x, i32 n) {
+static const char* softFma = R"RIVR(fn f64 __rv_scalbn(f64 x, i32 n) {
     f64 y = x;
     if n > 1023 {
         y *= __rv_float(0x7fe0000000000000);
@@ -720,15 +717,12 @@ fn f32 __rv_rintf(f32 x) { __rv_fround(x as f64, 4) as f32 }
 void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round) {
   if (round)
     s.put(softRound);
+  if (sqrt || fma)
+    s.put(softBits);
   if (fma)
     s.put(softFma);
-  if (sqrt) {
-    std::string_view q = softSqrt;
-    // the bit casts once
-    if (fma)
-      q = svSub(q, q.find("fn f64 __rv_sqrt"));
-    s.put(q);
-  }
+  if (sqrt)
+    s.put(softSqrt);
 }
 
 // IEEE 754-2019 binary16 conversions (libgcc's names) of targets without
