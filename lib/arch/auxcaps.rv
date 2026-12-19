@@ -11,10 +11,17 @@ fn u64 read_caps(u64 kind) {
         return 0;
     defer syscall(NR_CLOSE, fd);
     [64]u64 aux;
-    i64 n = syscall(NR_READ, fd, &aux[0], sizeof(aux));
-    for (isize i = 0; i < n as isize / 16; i += 1)
-        if (aux[2 * i] == kind)
-            return aux[2 * i + 1];
+    while true {
+        i64 n = syscall(NR_READ, fd, &aux[0], sizeof(aux));
+        if (n <= 0)
+            break;
+        for (isize i = 0; i < n as isize / 16; i += 1) {
+            if (aux[2 * i] == kind)
+                return aux[2 * i + 1];
+            if (aux[2 * i] == 0)
+                return 0;
+        }
+    }
     0
 }
 

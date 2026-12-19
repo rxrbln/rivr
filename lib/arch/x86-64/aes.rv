@@ -22,9 +22,9 @@ fn u32 x86_leaf7_ebx() {
     flags
 }
 
-fn u32 wide_caps(u32 flags) {
-    // AVX, OSXSAVE and XCR0.XMM/YMM before any VEX vector operation.
-    if ((flags & 0x18000000) != 0x18000000)
+fn u32 wide_caps(u32 flags, u32 ebx7) {
+    // AVX, OSXSAVE, XCR0.XMM/YMM and AVX2 (vbroadcasti128) before VEX VAES/VPCLMULQDQ.
+    if ((flags & 0x18000000) != 0x18000000 || (ebx7 & (1 << 5)) == 0)
         return 0;
     u32 state = 0;
     asm(0x0f, 0x01, 0xd0 : "rax"(state) : "rcx"(0) : "rdx");
@@ -42,8 +42,10 @@ pub fn u32 x86_crypto_caps() {
     if cap == 0 {
         u32 f = cpuid1();
         cap = 1 | (f & 0x2000002);
-        if (max_leaf() >= 7)
-            cap |= (x86_leaf7_ebx() & (1 << 29)) | wide_caps(f);
+        if max_leaf() >= 7 {
+            u32 ebx7 = x86_leaf7_ebx();
+            cap |= (ebx7 & (1 << 29)) | wide_caps(f, ebx7);
+        }
         atomic_xchg(&cached_x86_caps, cap);
     }
     cap

@@ -78,6 +78,9 @@ fn bool server_exchange_banners(*SshConn conn, *String client_ver) {
 struct HostKey {
     [P256_SIZE]u8 priv;
     SshBuf blob;
+    ~HostKey() {
+        wipe_bytes(&priv[0], P256_SIZE);
+    }
 }
 
 fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
@@ -546,7 +549,8 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
                     client_closed = true;
                     break;
                 }
-                bool ok = tty && ch == 0 && kind.eq_c("window-change") && resize_pty(child_out, &r);
+                bool ok = tty && child_out >= 0 && ch == 0 && kind.eq_c("window-change") &&
+                    resize_pty(child_out, &r);
                 if (reply && !send_chan_reply(conn, rchan, ok))
                     client_closed = true;
             case SSH_MSG_CHANNEL_EOF:

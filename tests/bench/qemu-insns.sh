@@ -30,7 +30,7 @@ printf "%-10s %14s\n" test insns
 for t in $TESTS; do
 	f="$(sed -n 's,^// flags: *,,p' tests/$t.rv) $(sed -n "s,^// flags-$T: *,,p" tests/$t.rv)"
 	[ -z "$NOFLAGS" ] || f=$(printf "%s\n" "$f" | sed "s,$NOFLAGS,,g")
-	src="-I . lib/sys/$T.rv lib/std.rv $f tests/$t.rv"
+	src="-I . -I lib lib/sys/$T.rv lib/std.rv $f tests/$t.rv"
 	$RIVR --target $T $OPT $RIVR_FLAGS $src -o $D/$t || exit 1
 	$Q -plugin $D/insns.so${PROFILE:+,profile=$D/$t.raw} -d plugin -D $D/$t.log $D/$t > $D/$t.out
 	rc=$?

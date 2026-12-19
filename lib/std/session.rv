@@ -52,7 +52,8 @@ pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *
         if (setsid() < 0 || !tcsetctty(slave) || dup2(slave, stdin) < 0 ||
                 dup2(slave, stdout) < 0 || dup2(slave, stderr) < 0)
             exit(127);
-        close(slave);
+        if (slave > stderr)
+            close(slave);
         exec_shell(sock, cmd, envp, term);
     }
     pid
@@ -64,12 +65,18 @@ pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32
         dup2(in_p[0] as i64, stdin);
         dup2(out_p[1] as i64, stdout);
         dup2(err_p[1] as i64, stderr);
-        close(in_p[0] as i64);
-        close(in_p[1] as i64);
-        close(out_p[0] as i64);
-        close(out_p[1] as i64);
-        close(err_p[0] as i64);
-        close(err_p[1] as i64);
+        if (in_p[0] as i64 > stderr)
+            close(in_p[0] as i64);
+        if (in_p[1] as i64 > stderr)
+            close(in_p[1] as i64);
+        if (out_p[0] as i64 > stderr)
+            close(out_p[0] as i64);
+        if (out_p[1] as i64 > stderr)
+            close(out_p[1] as i64);
+        if (err_p[0] as i64 > stderr)
+            close(err_p[0] as i64);
+        if (err_p[1] as i64 > stderr)
+            close(err_p[1] as i64);
         exec_shell(sock, cmd, envp, null);
     }
 

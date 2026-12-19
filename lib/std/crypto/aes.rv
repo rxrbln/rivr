@@ -158,9 +158,9 @@ fn gcm_gctr(*Aes128 aes, *u8 icb, *u8 src, *u8 dst, isize len) {
     [32]u8 cb, ks;
     copy_bytes(&cb[0], icb, AES_BLOCK_SIZE);
     isize off = 0;
-    if (aes.hardware && len >= 32) {
+    if aes.hardware && len >= 32 {
         copy_bytes(&cb[16], icb, 12);
-        while (len - off >= 32) {
+        while len - off >= 32 {
             u32 ctr = load_be32(&cb[12]);
             store_be32(&cb[28], ctr + 1);
             if (!aes_encrypt_pair_hw(&aes.rk[0] as *u8, &cb[0], &ks[0]))

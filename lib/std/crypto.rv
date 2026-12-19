@@ -608,6 +608,7 @@ fn fn_inv(*Fe r, *Fe a) {
 // FIPS 186-5 section 6.4.1: sign a SHA-256 digest with a fresh random scalar.
 pub fn bool p256_ecdsa_sign_sha256(*u8 priv, *u8 digest, *u8 r_be, *u8 s_be) {
     Fe d, z;
+    defer wipe_bytes(&d.v[0] as *u8, sizeof(d.v));
     fe_from_be(&d, priv);
     if (fe_is_zero(&d) || limbs_ge(&d.v[0], &P256_N[0]))
         return false;
@@ -617,10 +618,16 @@ pub fn bool p256_ecdsa_sign_sha256(*u8 priv, *u8 digest, *u8 r_be, *u8 s_be) {
 
     [P256_SIZE]u8 nonce;
     [P256_PUB_SIZE]u8 point;
+    defer wipe_bytes(&nonce[0], P256_SIZE);
     while true {
         if (!p256_keygen(&nonce[0], &point[0]))
             return false;
         Fe r, k, inv, t, s;
+        defer {
+            wipe_bytes(&k.v[0] as *u8, sizeof(k.v));
+            wipe_bytes(&inv.v[0] as *u8, sizeof(inv.v));
+            wipe_bytes(&t.v[0] as *u8, sizeof(t.v));
+        }
         fe_from_be(&r, &point[1]);
         if (limbs_ge(&r.v[0], &P256_N[0]))
             sub_n_once(&r);

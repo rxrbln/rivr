@@ -85,5 +85,7 @@ pub fn bool ghash_hw(*u8 y, *u8 h) {
         mul64(x[1], b, &p[6]);
     }
     ghash_reduce(y, p[0], p[1] ^ p[2] ^ p[4], p[3] ^ p[5] ^ p[6], p[7]);
+    wipe_bytes(&x[0] as *u8, sizeof(x));
+    wipe_bytes(&p[0] as *u8, sizeof(p));
     true
 }

@@ -455,7 +455,6 @@ fn krnl_copy(*u8 dst, *u8 src, i64 n) {
 
 // Terminal controls use a shared 8-byte ABI record and wait for the server.
 pub fn i64 krnl_tty_attributes(i64 fd, u32 command, *u8 data, bool writing) {
-    const u8 tty_control = 64;
     if (fd < 0 || fd >= KRNL_FDS)
         return -9;
     if (!krnl_ensure_shm())
@@ -464,8 +463,8 @@ pub fn i64 krnl_tty_attributes(i64 fd, u32 command, *u8 data, bool writing) {
         krnl_copy(g_krnl_shm_buf, data, 8);
     i64 r = KRNL_ERR_AGAIN;
     while (r == KRNL_ERR_AGAIN)
-        r = krnl_ring_call_flags(tty_control, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY, fd as u32, 0, 8,
-            command, 0, g_krnl_shm_id as u64, 0);
+        r = krnl_ring_call_flags(KRNL_OP_TTY_CONTROL, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY, fd as u32,
+            0, 8, command, 0, g_krnl_shm_id as u64, 0);
     if r == 0 {
         g_krnl_tty[fd] = true;
         if (!writing)
@@ -477,7 +476,7 @@ pub fn i64 krnl_tty_attributes(i64 fd, u32 command, *u8 data, bool writing) {
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     u64 at = 0;
     if (n <= 0 || fd < 0 || fd >= KRNL_FDS || g_krnl_tty[fd] || fd == g_krnl_cons_fd ||
-        krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
+            krnl_position(fd, KRNL_POSITION_HOLD, &at) != 0)
         return krnl_read_at(fd, buf, n, 0);
     i64 r = krnl_read_at(fd, buf, n, at);
     if (r > 0)

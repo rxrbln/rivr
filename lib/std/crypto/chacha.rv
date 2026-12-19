@@ -42,7 +42,7 @@ pub fn chacha20_block(*u8 key, u32 counter, *u8 nonce, *u8 out) {
     for (isize i = 0; i < 16; i += 1)
         x[i] = st[i];
 
-    if (!chacha_rounds(&x[0])) {
+    if !chacha_rounds(&x[0]) {
         for (isize r = 0; r < 10; r += 1) {
             // Column rounds
             qr(&x[0], 0, 4, 8, 12);
@@ -144,7 +144,7 @@ fn poly1305_block(*Poly1305 st, *u8 m, bool final_partial) {
     u64 h4 = (st.h[4] + (t3 >> 8) + hibit) as u64;
 
     [5]u64 d;
-    if (!poly_products(&st.r[0], &d[0], h0, h1, h2, h3, h4)) {
+    if !poly_products(&st.r[0], &d[0], h0, h1, h2, h3, h4) {
         u64 r0 = st.r[0] as u64;
         u64 r1 = st.r[1] as u64;
         u64 r2 = st.r[2] as u64;
@@ -187,6 +187,7 @@ fn poly1305_block(*Poly1305 st, *u8 m, bool final_partial) {
     st.h[2] = h2 as u32;
     st.h[3] = h3 as u32;
     st.h[4] = h4 as u32;
+    wipe_bytes(&d[0] as *u8, sizeof(d));
 }
 
 pub fn poly1305_update(*Poly1305 st, *u8 data, isize n) {
