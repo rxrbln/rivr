@@ -27,6 +27,17 @@ struct ExtEntry {
   u64 features;
 };
 
+// Generic helper families the target supplies. MUL and DIV use the target word size.
+enum HelperOp : u8 { RH_MUL = 1,
+                     RH_MUL64 = 2,
+                     RH_DIV = 4,
+                     RH_SQRT = 8 };
+
+struct RuntimeHelpers {
+  u8 provides;
+  const char* source;
+};
+
 struct FrameSpec;
 struct FrameResult;
 struct StdFrameOps;
@@ -127,9 +138,7 @@ struct Target : TargetCost, ObjTarget {
   void markCalleeSavedDefs(MFunc& f, u32 watchReg = ~0u, bool* watchSeen = nullptr);
   // a target option -mNAME (as GCC's -m options); false if the target has none such
   virtual bool machineOption(std::string_view name) { return false; }
-  // rivr source of the target's own runtime helpers for operations it
-  // lacks (FDiv, FSqrt, word division), in place of the generic ones
-  virtual const char* helpers() { return nullptr; }
+  virtual RuntimeHelpers helpers() { return {}; }
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
   static bool stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u32>& defs, bool& clobber, bool pushExplicit = true);

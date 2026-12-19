@@ -535,15 +535,15 @@ void HPPA::schedInfo(const MInst& m, SchedInfo& s) {
 
 // 32-bit: division by its operation in the helpers, which the generic
 // expansion calls; square roots for --no-feature
-const char* HPPA::helpers() {
+RuntimeHelpers HPPA::helpers() {
   if (w64)
-    return nullptr;
-  return "fn u32 __udivsi3(u32 a, u32 b) { a / b }\n"
-         "fn u32 __umodsi3(u32 a, u32 b) { a % b }\n"
-         "fn i32 __divsi3(i32 a, i32 b) { a / b }\n"
-         "fn i32 __modsi3(i32 a, i32 b) { a % b }\n"
-         "fn f64 __rv_sqrt(f64 a) { sqrt(a) }\n"
-         "fn f32 __rv_sqrtf(f32 a) { sqrt(a) }\n";
+    return {};
+  return {RH_DIV | RH_SQRT, "fn u32 __udivsi3(u32 a, u32 b) { a / b }\n"
+                            "fn u32 __umodsi3(u32 a, u32 b) { a % b }\n"
+                            "fn i32 __divsi3(i32 a, i32 b) { a / b }\n"
+                            "fn i32 __modsi3(i32 a, i32 b) { a % b }\n"
+                            "fn f64 __rv_sqrt(f64 a) { sqrt(a) }\n"
+                            "fn f32 __rv_sqrtf(f32 a) { sqrt(a) }\n"};
 }
 
 MInst HPPA::spillLoad(u32 reg, u32 slot, u8 cls) {

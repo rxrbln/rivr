@@ -220,7 +220,7 @@ struct IA64 : Target {
   bool invariant(const MInst& m) override {
     return m.op == MOVI || m.op == P_LA || m.op == P_LAF || m.op == SETFS || m.op == SETFD || (m.op == ADDS && (m.flags & MF_FRAME));
   }
-  const char* helpers() override;
+  RuntimeHelpers helpers() override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
