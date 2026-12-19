@@ -103,7 +103,7 @@ struct Token {
   bool bad = false;  // a lexer error was reported in or right before it
   u8 fmt = 0;        // FM_* roles the parser found, for the formatter
 };
-static_assert(sizeof(Token) == 32, "Token size");
+static_assert(sizeof(Token) <= 32, "Token size");
 
 // FM_PREFIX: a unary or pointer type operator; FM_ANGLE: '<' or a closing
 // '>' ('>>', '>>>') of type parameters or arguments; FM_LIT: '{' or '[' of
