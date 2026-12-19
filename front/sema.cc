@@ -76,12 +76,14 @@ Type* Types::ptr(Type* e) {
 }
 
 // a volatile array is an array of volatile elements
-RIVR_NOINLINE Type* Types::volat(Type* t) {
-  if (t->vol || t->isErr() || t->kind == Type::Void)
+RIVR_NOINLINE Type* Types::volat(Type* t, bool atom) {
+  if ((t->vol && (t->atom || !atom)) || t->isErr() || t->kind == Type::Void)
     return t;
   if (t->kind == Type::Array)
-    return array(volat(t->elem), t->len);
-  if (!t->volTo) {
+    return array(volat(t->elem, atom), t->len);
+  t = t->plain();
+  Type*& to = atom ? t->atomTo : t->volTo;
+  if (!to) {
     Type* q = A.make<Type>();
     q->kind = t->kind;
     q->bits = t->bits;
@@ -94,10 +96,11 @@ RIVR_NOINLINE Type* Types::volat(Type* t) {
     for (Type* p : t->params)
       q->params.push(p);
     q->vol = true;
+    q->atom = atom;
     q->base = t;
-    t->volTo = q;
+    to = q;
   }
-  return t->volTo;
+  return to;
 }
 
 bool Type::anyVol() const {

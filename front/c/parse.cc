@@ -565,7 +565,7 @@ struct CParser {
 
   void specifiers(Spec& sp) {
     u32 nlong = 0, nshort = 0, nchar = 0, nint = 0, sign = 0, uns = 0, flt = 0, dbl = 0, boolean = 0, vd = 0;
-    bool vol = false;
+    bool vol = false, atom = false;
     Type* ty = nullptr;
     Loc l = loc();
     for (;; at++) {
@@ -618,7 +618,7 @@ struct CParser {
           expect(T_RPAREN);
           at--;
         }
-        vol = true;
+        atom = true;
         continue;
       case K__Thread_local: {
         if (sp.tls)
@@ -700,7 +700,8 @@ struct CParser {
       else if (nchar && !sign && !uns)
         sp.rank = 3;
     }
-    sp.ty = vol ? types.volat(ty) : ty;
+    sp.ty = atom ? atomicType(ty, l) : vol ? types.volat(ty)
+                                           : ty;
   }
 
   Type* enumType() {
@@ -1045,7 +1046,9 @@ struct CParser {
       for (;; at++)
         if (key() == K_const)
           cnst = true;
-        else if (key() == K_volatile || key() == K__Atomic)
+        else if (key() == K__Atomic)
+          t = atomicType(t, loc());
+        else if (key() == K_volatile)
           t = types.volat(t);
         else if (key() != K_restrict)
           break;
@@ -1334,6 +1337,8 @@ struct CParser {
       return retype(vlaPtr(e), types.ptr(e->ty->elem));
     if (e->ty->kind == Type::Array)
       return addrOf(e, types.ptr(e->ty->elem));
+    if (e->ty->atom && isLval(e))
+      return atomLoad(addrOf(e, types.ptr(e->ty)), e->ty->plain(), e->loc);
     if (isBits(e)) {
       const BitRef& r = bitRefs[(u32)e->ival];
       if (r.byByte) {
@@ -1898,6 +1903,15 @@ struct CParser {
     if (r->k == EK::Name && r->var && !r->var->mut)
       cError(l->loc, "assignment to read-only variable");
   }
+  // C11 _Atomic objects (6.2.6.1, 7.17.7): scalars of 1, 2, 4 or 8 bytes whose
+  // loads, stores and compound assignments are sequentially consistent
+  Type* atomicType(Type* t, const Loc& l) {
+    Type* p = t->plain();
+    u64 s = p->isNum() || p->kind == Type::Bool || p->kind == Type::Ptr ? p->size() : 0;
+    if (!s || s > 8 || (s & (s - 1)))
+      cError(l, "'_Atomic' %s is not supported yet", tn(t));
+    return types.volat(t, true);
+  }
   // the object's bits as an unsigned integer and back
   Type* atomRep(Type* t) {
     u64 s = t->size();
@@ -1928,6 +1942,36 @@ struct CParser {
     return e;
   }
   Stmt* atomFence(const Loc& l) { return exprStmt(atomCall(BI_ATOMIC_FENCE, types.tvoid, nullptr, nullptr, nullptr, l)); }
+  // the object at pointer p of type t: through the lock where wider than the
+  // word, else a load between fences
+  Expr* atomLoad(Expr* p, Type* t, const Loc& l) {
+    Type* r = atomRep(t);
+    if (t->size() > types.ptrBytes)
+      return atomBits(atomCall(BI_ATOMIC_LOAD, r, retype(p, types.ptr(r)), nullptr, nullptr, l), t);
+    Vec<Stmt*> ss;
+    ss.push(atomFence(l));
+    Var* v = newVar(0, t, l);
+    ss.push(let(v, deref(retype(p, types.ptr(types.volat(t))), l), l));
+    ss.push(atomFence(l));
+    return seq(ss, nameOf(v, l));
+  }
+  Expr* atomicAssign(Expr* l, Expr* r, const Loc& at_) {
+    Type* t = l->ty->plain();
+    r = convert(r, t, "assignment");
+    Vec<Stmt*> ss;
+    Var* v = newVar(0, t, at_);
+    ss.push(let(v, r, at_));
+    Expr* p = addrOf(l, types.ptr(l->ty));
+    Type* rt = atomRep(t);
+    if (t->size() >= 4 || t->size() > types.ptrBytes || (T.features & FT_ATOMIC_CALLS)) {
+      ss.push(exprStmt(retypeVoid(atomCall(BI_ATOMIC_XCHG, rt, retype(p, types.ptr(rt)), atomBits(nameOf(v, at_), rt), nullptr, at_))));
+    } else {
+      ss.push(atomFence(at_));
+      ss.push(store(deref(retype(p, types.ptr(types.volat(t))), at_), nameOf(v, at_)));
+      ss.push(atomFence(at_));
+    }
+    return seq(ss, nameOf(v, at_));
+  }
   // *p op= x on the object of type t at p (T_TILDE: GCC's nand, ~(old & x)),
   // the old value (post) or the new: integers' + - | & ^ by the fetch
   // operations, the others by a compare-exchange loop of the object's bits
@@ -1970,6 +2014,9 @@ struct CParser {
     loop->e = nameOf(again, at_);
     ss.push(loop);
     return seq(ss, post ? atomBits(nameOf(old, at_), t) : nameOf(nw, at_));
+  }
+  Expr* atomicUpdate(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
+    return atomRmw(op, addrOf(l, types.ptr(l->ty)), l->ty->plain(), rv(r), post, at_);
   }
   // GCC's __atomic and __sync builtins (GCC manual, "Built-in Functions for
   // Memory Model Aware Atomic Operations" and "Legacy __sync Built-in
@@ -2158,6 +2205,8 @@ struct CParser {
   }
   Expr* assign(Expr* l, Expr* r, const Loc& at_) {
     modifiable(l);
+    if (l->ty->atom)
+      return atomicAssign(l, r, at_);
     r = convert(r, l->ty, "assignment");
     Vec<Stmt*> ss;
     l = once(l, ss);
@@ -2183,6 +2232,8 @@ struct CParser {
   // l op= r; post: the value is the one before
   Expr* update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
     modifiable(l);
+    if (l->ty->atom)
+      return atomicUpdate(op, l, r, post, at_);
     Vec<Stmt*> ss;
     l = once(l, ss);
     Expr* old = rv(l);
