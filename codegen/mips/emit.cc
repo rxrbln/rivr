@@ -194,6 +194,11 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
     ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
   }
+  static_assert(OP_COUNT <= 512, "mipsImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits mipsImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      MUL, SYSCALL, ATOMIC_RMW, ATOMIC_CAS};
+  impOpBits = mipsImpOps.w;
 }
 
 // MIPS32r1/r2 and MIPS64r1/r2: r1 adds 3-register mul, clz, conditional moves

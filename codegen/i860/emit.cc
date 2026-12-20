@@ -146,6 +146,16 @@ I860::I860() {
   initRegs(RC_FP, forder, countof(forder), F0, F0 + 28, F0 + 30, 3);
   for (u32 k = 2; k <= 6; k += 2)
     ri.calleeSaved.set(F0 + k);
+  static_assert(OP_COUNT <= 512, "i860ImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits i860ImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      FLDQ, FSTQ, SYSCALL,
+      // FP/vector ops may reference odd singles (isFOdd) aliasing an even pair
+      FLDL, FLDD, FSTL, FSTD, MUL, IXFR, FXFR, IXFRH, FXFRH,
+      FADD, FSUB, FMUL, PFADD, PFSUB, PFMUL, PFAM, PFSM, P_KR,
+      FNEG, FABS, FCVTSD, FCVTDS, VADD32, VSUB32, VFADD, VFSUB, VFMUL,
+      VSPLATF, VFNEG, FZCHKS, FZCHKL, FISUB64, FTRUNC, CMPBR, SETCC, P_FMV};
+  impOpBits = i860ImpOps.w;
 }
 
 // division and square root: correctly rounded from multiplications and

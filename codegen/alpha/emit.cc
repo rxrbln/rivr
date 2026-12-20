@@ -355,6 +355,11 @@ Alpha::Alpha() {
   ri.directCall = P_CALL;
   ri.tailCall = P_TAIL;
   ri.entry = P_ENTRY;
+  static_assert(OP_COUNT <= 512, "alphaImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits alphaImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      P_SYS, ATOMIC_CAS, ATOMIC_RMW};
+  impOpBits = alphaImpOps.w;
 }
 
 void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

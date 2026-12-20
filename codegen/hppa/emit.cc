@@ -377,6 +377,11 @@ HPPA::HPPA(bool wide) : w64(wide) {
   static const u8 forder[] = {8, 9, 10, 11, 22, 23, 24, 25, 26, 27, 28, 29, 4, 5, 6, 7,
                               12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
   initRegs(RC_FP, forder, countof(forder), F0, FR30, FR31, 3);
+  static_assert(OP_COUNT <= 512, "hppaImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits hppaImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      ATOMIC_CAS, P_SC, DIVS, DIVU, REMS, REMU};
+  impOpBits = hppaImpOps.w;
 }
 
 // PA-RISC 2.0 Architecture (Kane, 1996): fmpyfadd and MAX-2 are in the base

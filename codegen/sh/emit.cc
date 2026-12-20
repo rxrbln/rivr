@@ -178,6 +178,18 @@ SH4::SH4() {
     ri.alias[D0 + k].push(FO0 + k);
     ri.alias[FO0 + k].push(D0 + k);
   }
+  static_assert(OP_COUNT <= 512, "sh4ImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits sh4ImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      ATOMIC_RMW, ATOMIC_CAS, TRAPA, P_LA, P_LAF, P_LAB,
+      ANDI, ORI, XORI, SHL, SHRL, SHRA, CMPEQI, SUBC, P_FLI, P_FPSCR,
+      ADDI, SHLI, SHRLI, SHRAI,
+      LDB, LDW, LDL, LDUB, LDUW, STB, STW, STL, FLDS, FSTS, FLDD, FSTD, VLD, VST,
+      // FP/vector ops may reference odd singles (isFO) or quads (isFV)
+      FSEL, FADD, FSUB, FMUL, FDIV, FMAC, FADDV, FNEG, FABS, FSQRT,
+      FCMPEQ, FCMPGT, FCMPLE, FLOAT, FADDU, FTRC, FCNVSD, FCNVDS,
+      FMOVSR, FMOVRS, VSPLAT, VMV, VEXT, FIPR, P_FMV};
+  impOpBits = sh4ImpOps.w;
 }
 
 // an access without a displacement for r0: indexed, at @Rn or mov.l's

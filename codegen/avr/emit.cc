@@ -101,6 +101,10 @@ AVR::AVR() {
   ri.calleeSaved.set(1);
   ri.calleeSaved.set(Y);
   setScratch(RC_INT, X, P1, 3);
+  static_assert(OP_COUNT <= 512, "avrImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits avrImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET};
+  impOpBits = avrImpOps.w;
 }
 
 void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

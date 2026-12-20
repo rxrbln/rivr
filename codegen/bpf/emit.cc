@@ -133,6 +133,11 @@ BPF::BPF(bool be) {
   initRegs(RC_INT, order, countof(order), 0, R8, R9, 3);
   setRange(ri.callerSaved, R0, R5);
   setRange(ri.calleeSaved, R6, R9);
+  static_assert(OP_COUNT <= 512, "bpfImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits bpfImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      CALL_HELPER, ATOMIC_CMPXCHG32, ATOMIC_CMPXCHG64};
+  impOpBits = bpfImpOps.w;
 }
 
 bool BPF::enableExt(ExtQuery q) {

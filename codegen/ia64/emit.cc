@@ -215,6 +215,12 @@ IA64::IA64() {
   // psad1: a sum of the 8 bytes' absolute differences (not run on hardware yet)
   vec.accw = 8;
   vec.sad = true;
+  static_assert(OP_COUNT <= 512, "ia64ImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits ia64ImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      SYSCALL, IDIVS, IDIVU, IREMS, IREMU,
+      FDIVD, FDIVS, FSQRTD, FSQRTS};
+  impOpBits = ia64ImpOps.w;
 }
 
 // division and square root: the operation itself, Intel's sequences

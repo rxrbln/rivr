@@ -198,6 +198,11 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64), krnl(krnl) {
     setRange(ri.sub[1], F0, F0 + 15);
   }
   setScratch(RC_FP, F14, F15, 3);
+  static_assert(OP_COUNT <= 512, "sparcImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits sparcImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      P_FMV, FPACK16, TA, ATOMIC_RMW, ATOMIC_CAS, FLUSHW};
+  impOpBits = sparcImpOps.w;
 }
 
 // VIS 1 (UltraSPARC I): 8-byte vectors in the doubles, 16 and 32-bit adds

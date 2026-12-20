@@ -181,6 +181,11 @@ M68K::M68K() {
   setScratch(RC_INT, D6, D7, 3);
   setScratch(RC_ADDR, A5, A6, 3);
   setScratch(RC_FP, FP6, FP7, 3);
+  static_assert(OP_COUNT <= 512, "m68kImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits m68kImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      TRAP, ATOMIC_CAS, ATOMIC_RMW};
+  impOpBits = m68kImpOps.w;
 }
 
 void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

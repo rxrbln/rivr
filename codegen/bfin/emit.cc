@@ -157,6 +157,11 @@ BFIN::BFIN() {
   // P5 stays reserved: the encoder builds offsets out of reach in it
   setScratch(RC_INT, R6, R7, 3);
   setScratch(RC_ADDR, P4, P5, 1);
+  static_assert(OP_COUNT <= 512, "bfinImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits bfinImpOps = {
+      P_ENTRY, CALL, CALLR, P_TAIL, P_RET,
+      SADROW, SAA, EXCPT};
+  impOpBits = bfinImpOps.w;
 }
 
 bool BFIN::enableExt(ExtQuery q) {

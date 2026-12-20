@@ -383,7 +383,7 @@ void addSymbols(ElfFile& e, const Obj& o, u32 textIdx, const u32* secIdx, u64 te
     for (u32 g = 0; g < o.dataOff.n; g++)
       if ((bool)o.dataExport[g] == global && o.dataSec[g] != Global::NONE) {
         u32 si = (dSecOv && (*dSecOv)[g]) ? (*dSecOv)[g] : secIdx[o.dataSec[g]];
-        u64 va = (dSecOv && (*dSecOv)[g]) ? (*dOffOv)[g] : dataAddr(o, L, g);
+        u64 va = dOffOv ? (*dOffOv)[g] : dataAddr(o, L, g);
         u8 st = (g < o.dataTls.n && o.dataTls[g]) ? STT_TLS : STT_OBJECT;
         u32 idx = global ? e.globalIndex(e.globalC(S(o.dataName[g]), o.dataExport[g] == 2 ? STB_WEAK : STB_GLOBAL, st, si, va, o.dataSize[g]))
                          : e.localC(S(o.dataName[g]), st, si, va, o.dataSize[g]);
@@ -831,6 +831,20 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       dCustomIdx[g] = found;
     }
 
+  bool hasCore[Global::NONE] = {}, hasCustom[Global::NONE] = {}, compactCore[Global::NONE] = {};
+  u32 ownCoreData[Global::NONE] = {}, nCompactBuf = 0;
+  if (cDataSyms.n) {
+    for (u32 g = 0; g < o.dataOff.n; g++)
+      if (o.dataSec[g] != Global::NONE)
+        (dCustomIdx[g] >= 0 ? hasCustom : hasCore)[o.dataSec[g]] = true;
+    for (u32 k = 0; k < Global::NONE; k++)
+      if (secIdx[k] && hasCore[k] && hasCustom[k]) {
+        compactCore[k] = true;
+        if (k != Global::BSS && k != Global::TBSS)
+          ownCoreData[k] = nCompactBuf++;
+      }
+  }
+
   enum { OWN_RELA_TEXT = 0,
          OWN_RELA_DBG = 1,
          OWN_RELA_DATA = 1 + DS_COUNT,
@@ -844,7 +858,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   u32 ownBtf = ownCData + cDataSyms.n;
   u32 ownCDataRela = ownBtf + (emitBtf ? 2 : 0);
   u32 ownGroup = ownCDataRela + cDataSyms.n;
-  e.owned.resize(ownGroup + nComdat);  // sized up front, sections point into it
+  u32 ownCoreBase = ownGroup + nComdat;
+  e.owned.resize(ownCoreBase + nCompactBuf);  // sized up front, sections point into it
 
   Vec<u32> fSecOv;
   Vec<u32> fOffOv;
@@ -916,6 +931,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   Vec<u32> cDataGrpOwn;
   dSecOv.assign(o.dataOff.n, 0);
   dOffOv.assign(o.dataOff.n, 0);
+  for (u32 g = 0; g < o.dataOff.n; g++)
+    dOffOv[g] = o.dataOff[g];
   cDataGrp.assign(cDataSyms.n, 0);
   cDataGrpOwn.assign(cDataSyms.n, 0);
   for (u32 c = 0; c < cDataSyms.n; c++) {
@@ -976,18 +993,53 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     }
   }
 
-  // Clear core data sections that contain only custom-section globals so libbpf
-  // does not see spurious .data/.rodata/.bss sections.
+  // Clear core data sections that contain only custom-section globals, and
+  // compact core sections that share bytes with split custom/COMDAT globals.
   if (cDataSyms.n) {
-    bool hasCore[Global::NONE] = {};
-    for (u32 g = 0; g < o.dataOff.n; g++)
-      if (o.dataSec[g] != Global::NONE && !dSecOv[g])
-        hasCore[o.dataSec[g]] = true;
-    for (u32 k = 0; k < Global::NONE; k++)
-      if (secIdx[k] && !hasCore[k]) {
+    for (u32 k = 0; k < Global::NONE; k++) {
+      if (!secIdx[k])
+        continue;
+      if (!hasCore[k]) {
         e.secs[secIdx[k]].data = nullptr;
         e.secs[secIdx[k]].size = 0;
+        continue;
       }
+      if (!compactCore[k])
+        continue;
+      Vec<u32> coreG;
+      for (u32 g = 0; g < o.dataOff.n; g++)
+        if (o.dataSec[g] == k && dCustomIdx[g] < 0)
+          coreG.push(g);
+      msort(coreG, [&](u32 a, u32 b) { return o.dataOff[a] < o.dataOff[b]; });
+      if (k == Global::BSS || k == Global::TBSS) {
+        u64 cur = 0;
+        for (u32 g : coreG) {
+          u32 al = (o.ir && g < o.ir->globals.n && o.ir->globals[g].align) ? o.ir->globals[g].align : 1;
+          cur = alignUp(cur, al);
+          dOffOv[g] = cur;
+          cur += o.dataSize[g];
+        }
+        e.secs[secIdx[k]].size = cur;
+        continue;
+      }
+      const Vec<u8>& src = k == Global::RODATA ? o.rodata : k == Global::DATA ? o.data
+                                                        : k == Global::RELRO  ? o.relro
+                                                                              : o.tdata;
+      Vec<u8>& buf = e.owned[ownCoreBase + ownCoreData[k]];
+      for (u32 g : coreG) {
+        u32 al = (o.ir && g < o.ir->globals.n && o.ir->globals[g].align) ? o.ir->globals[g].align : 1;
+        while (buf.n & (al - 1))
+          buf.push(0);
+        dOffOv[g] = buf.n;
+        u64 sz = o.dataSize[g];
+        u32 at = buf.n;
+        buf.resize(at + (u32)sz);
+        if (sz)
+          memcpy(&buf[at], &src[(u32)o.dataOff[g]], (size_t)sz);
+      }
+      e.secs[secIdx[k]].data = buf.n ? &buf : nullptr;
+      e.secs[secIdx[k]].size = buf.n;
+    }
   }
 
   u32 dbgIdx[DS_COUNT] = {};
@@ -1026,13 +1078,14 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   Vec<DSpan> dSpans;
   if (cDataIdx.n) {
     for (u32 g = 0; g < o.dataOff.n; g++)
-      if (dCustomIdx[g] >= 0 && o.dataSize[g])
+      if ((dCustomIdx[g] >= 0 || (o.dataSec[g] != Global::NONE && compactCore[o.dataSec[g]])) && o.dataSize[g])
         dSpans.push(DSpan{o.dataSec[g], o.dataOff[g], o.dataOff[g] + o.dataSize[g], dOffOv[g], dCustomIdx[g]});
     msort(dSpans, [](const DSpan& a, const DSpan& b) {
       return a.sect != b.sect ? a.sect < b.sect : a.off < b.off;
     });
   }
   auto routeData = [&](u8 sect, u64 off, i64& outOff) -> i32 {
+    outOff = (i64)off;
     if (!dSpans.n)
       return -1;
     u32 lo = (u32)(std::lower_bound(dSpans.p, dSpans.p + dSpans.n, off, [&](const DSpan& s, u64 v) {
@@ -1197,7 +1250,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       bool tls = !fn && r.sym < o.dataTls.n && o.dataTls[r.sym];
       bool customD = !fn && (dSecOv[r.sym] != 0 || o.dataSec[r.sym] == Global::NONE || o.dataExport[r.sym] == 2);
       bool own = !fn && (customD || tls || (T.elfRel && dataSym[r.sym]));
-      i64 a = r.addend + x.addend + (fn || own ? 0 : (i64)o.dataOff[r.sym]);
+      i64 a = r.addend + x.addend + (fn || own ? 0 : (i64)dOffOv[r.sym]);
       u32 s = r.skind == RS_LAYOUT ? gpSym : fn ? funcSym[r.sym]
                                          : own  ? dataSym[r.sym]
                                                 : secSym[o.dataSec[r.sym]];
@@ -1230,7 +1283,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       u32 type = r.skind == RS_FDESC ? T.elfFptrWord : T.elfAbsWord;
       u32 s = fn ? funcSym[r.sym] : customD ? dataSym[r.sym]
                                             : secSym[o.dataSec[r.sym]];
-      i64 a = r.addend + (fn || customD ? 0 : (i64)o.dataOff[r.sym]);
+      i64 a = r.addend + (fn || customD ? 0 : (i64)dOffOv[r.sym]);
       i64 siteOff = 0;
       i32 sc = routeData(sect, r.off, siteOff);
       if (sc >= 0) {
@@ -1239,9 +1292,10 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
         e.owned[ownCDataRela + (u32)sc] = std::move(cr.b);
         continue;
       }
-      Vec<u8>& secBuf = k == 0 ? o.data : k == 1 ? o.relro
-                                                 : o.tdata;
-      rela(rd, T, r.off, s, type, a, secBuf, T.wordBits() / 8);
+      Vec<u8>& secBuf = compactCore[sect] ? e.owned[ownCoreBase + ownCoreData[sect]] : k == 0 ? o.data
+                                                                                   : k == 1   ? o.relro
+                                                                                              : o.tdata;
+      rela(rd, T, (u64)siteOff, s, type, a, secBuf, T.wordBits() / 8);
     }
     e.owned[OWN_RELA_DATA + k] = std::move(rd.b);
     relaSec(k == 0 ? ".data" : k == 1 ? ".data.rel.ro"
@@ -1274,6 +1328,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
           a = off;
         } else {
           s = secSym[sect];
+          a = off;
         }
       } else {
         s = dbgSym[f.target];

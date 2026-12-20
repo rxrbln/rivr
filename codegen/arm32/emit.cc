@@ -250,6 +250,15 @@ ARM32::ARM32() {
   ri.directCall = P_CALL;
   ri.tailCall = P_TAIL;
   ri.entry = P_ENTRY;
+  static_assert(OP_COUNT <= 512, "arm32ImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits arm32ImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      SVC, ATOMIC_RMW, ATOMIC_CAS,
+      // VFP ops may reference odd single registers (isSOdd) aliasing a D register
+      VLDRS, VLDRD, VSTRS, VSTRD, VADD, VSUB, VMUL, VDIV, VFMA, VMLA, VMLS, VNMLS,
+      VNEG, VABS, VSQRT, VRINT, VCMP, VCVTDS, VCVTSD, VCVTSH, VCVTHS, VCVTFI, VCVTIF,
+      VMOVSR, VMOVRS, VMOVDRR, VMOVI, NDUPS, FSEL, P_FMV};
+  impOpBits = arm32ImpOps.w;
 }
 
 // idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma, vcvtb; neon: the
