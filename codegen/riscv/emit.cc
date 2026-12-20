@@ -1470,7 +1470,6 @@ static bool fitsB(i64 d) { return d >= -4096 && d < 4096; }
 // GNU as compresses; RISC-V unprivileged ISA, chapter "C" Standard
 // Extension for Compressed Instructions) ---
 static bool rvc(u32 r) { return r >= 8 && r < 16; }
-static bool fits6(i64 v) { return v >= -32 && v < 32; }
 static u32 bit(i64 v, u32 b) { return (u32)(v >> b) & 1; }
 static u32 bits(i64 v, u32 hi, u32 lo) { return (u32)(v >> lo) & ((1u << (hi - lo + 1)) - 1); }
 static u32 ci(u32 f3, i64 imm, u32 rd, u32 op) { return f3 << 13 | bit(imm, 5) << 12 | rd << 7 | bits(imm, 4, 0) << 2 | op; }

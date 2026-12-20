@@ -305,8 +305,6 @@ static constexpr char names[] =
     "tail\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
-static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
-
 PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   froundModes = 0x0f;  // frin rounds halves away from zero, none to even
   name = w32 ? (krnl ? "ppc-krnl" : "ppc") : be ? (krnl ? "ppc64-krnl" : "ppc64be")

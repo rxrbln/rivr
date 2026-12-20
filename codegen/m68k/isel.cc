@@ -6,8 +6,6 @@
 
 namespace m68k {
 
-static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
-
 namespace {
 
 struct Sel : ISel {

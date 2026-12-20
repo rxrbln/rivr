@@ -141,9 +141,6 @@ static constexpr char names[] =
     "entry\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
-static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
-static bool fits22(i64 v) { return v >= -(1 << 21) && v < (1 << 21); }
-
 IA64::IA64(bool krnl) : krnl(krnl) {
   name = krnl ? "ia64-krnl" : "ia64";
   elfMachine = 50;  // EM_IA_64

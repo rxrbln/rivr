@@ -375,9 +375,6 @@ static const char regNames[] =
     "r8\0r9\0r10\0r11\0r12\0r13\0r14\0r15\0";
 static const char regNames32[] = "eax\0ecx\0edx\0ebx\0esp\0ebp\0esi\0edi\0";
 
-static bool fits8(i64 v) { return v >= -128 && v <= 127; }
-static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
-
 X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   prefetchAhead = 256;
   prefetchLine = 64;

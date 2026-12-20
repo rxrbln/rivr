@@ -120,8 +120,6 @@ static const VxForm vxForms[] = {
     {::Op::FMax, VFMAX_VF, 0, 0, true, true},
 };
 
-static bool fits5(i64 v) { return v >= -16 && v <= 15; }
-
 RIVR_NOINLINE static bool splatFolded(Inst* s) {
   auto isSplat = [](Inst* x) { return x->op == ::Op::VSplat; };
   bool sfl = isFloatTy(s->args[0]->ty);

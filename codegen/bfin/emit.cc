@@ -89,8 +89,6 @@ static constexpr char names[] =
     "nop\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
-static bool fits7(i64 v) { return v >= -64 && v <= 63; }
-static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 // SP += imm in one or two imm7 additions
 static bool spShort(i64 v) { return fits7(v) || (fits7(v / 2) && fits7(v - v / 2)); }
 // the access size field of a load or store: 0 for 32, 1 for 16, 2 for 8 bits

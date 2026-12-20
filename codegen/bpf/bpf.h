@@ -194,8 +194,6 @@ enum RelKind : u16 {
   REL_JA = 3,     // 16-bit PC-relative ja offset in insns (baseline tail call)
 };
 
-inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
-inline bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 inline bool fits32w(i64 v, bool w32) { return w32 ? (fits32(v) || (u64)v <= UINT32_MAX) : fits32(v); }
 
 struct BPF : Target {

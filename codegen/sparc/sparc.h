@@ -220,10 +220,6 @@ enum AddrModel : u8 { AM_LOW,
                       AM_ANY,
                       AM_PC };
 
-inline bool fits13(i64 v) { return v >= -4096 && v <= 4095; }
-inline bool fits11(i64 v) { return v >= -1024 && v <= 1023; }
-inline bool fits10(i64 v) { return v >= -512 && v <= 511; }
-
 struct SPARC : Target {
   explicit SPARC(bool v9, bool krnl = false);
   bool enableExt(ExtQuery q) override;

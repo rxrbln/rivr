@@ -187,7 +187,6 @@ struct OpInfo {
 };
 extern const OpInfo info[OP_COUNT];
 
-inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 inline bool fitsLit(i64 v) { return v >= 0 && v <= 255; }
 // v = hi << 16 + lo with signed 16-bit halves, false beyond them
 inline bool hiLo(i64 v, i64& hi, i64& lo) {

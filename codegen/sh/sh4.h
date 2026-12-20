@@ -179,7 +179,6 @@ inline MInst mC(u16 op, u32 a, u32 b) {
   m.r[1] = b;
   return m;
 }
-inline bool fits8(i64 v) { return v >= -128 && v <= 127; }
 
 struct SH4 : Target {
   SH4();

@@ -458,8 +458,6 @@ struct OpInfo {
 };  // rs2: fixed for F_R1, F_VM; lumop of F_VL
 extern const OpInfo info[];
 
-inline bool fits12(i64 v) { return v >= -2048 && v <= 2047; }
-
 inline MInst mB(u16 op, u32 a, u32 b, u32 blk) {
   MInst m;
   m.op = op;

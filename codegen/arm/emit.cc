@@ -1409,8 +1409,9 @@ void ARM::finalize(MFunc& f) {
 // x0..x30 and sp are 0..31, v0..v31 are 64..95
 u32 ARM::dwarfReg(u32 r) { return r >= V0 ? 64 + r - V0 : r; }
 
-static bool fits19(i64 d) { return d >= -(1 << 20) && d < (1 << 20); }
-static bool fits26(i64 d) { return d >= -(1 << 27) && d < (1 << 27); }
+// byte distances within a 19- and a 26-bit word displacement
+static bool reach19(i64 d) { return d >= -(1 << 20) && d < (1 << 20); }
+static bool reach26(i64 d) { return d >= -(1 << 27) && d < (1 << 27); }
 
 namespace {
 struct A64Emitter : Emitter {
@@ -1438,15 +1439,15 @@ struct A64Emitter : Emitter {
   }
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == P_J) {
-      if (!fits26(d))
+      if (!reach26(d))
         fatal("branch out of range in '%s'", S(f.name));
       return 0;
     }
     // tbz and tbnz reach 32 KiB
-    bool fits = (m.op == TBZ || m.op == TBNZ) ? (d >= -(1 << 15) && d < (1 << 15)) : fits19(d);
+    bool fits = (m.op == TBZ || m.op == TBNZ) ? (d >= -(1 << 15) && d < (1 << 15)) : reach19(d);
     if (fits)
       return 0;
-    if (!fits26(d - 4))
+    if (!reach26(d - 4))
       fatal("branch out of range in '%s'", S(f.name));
     return 1;
   }
@@ -2336,7 +2337,7 @@ void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   a = (u32)getN(&o.text[r.off], 4, bigEndian);
   if (r.kind == REL_CALL26 || r.kind == REL_JUMP26) {
     i64 d = (i64)(S - P);
-    if (!fits26(d))
+    if (!reach26(d))
       fatal("call relocation out of range");
     a |= (u32)((d >> 2) & 0x3ffffff);
   } else if (r.kind == REL_TLSLE) {

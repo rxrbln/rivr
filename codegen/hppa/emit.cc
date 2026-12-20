@@ -106,11 +106,9 @@ static constexpr char names[] =
     "syscall\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
-static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
-static bool fits5(i64 v) { return v >= -16 && v <= 15; }
-static bool fits12(i64 d) { return d >= -8192 && d <= 8188; }  // conditional branches, in bytes
-static bool fits17(i64 d) { return d >= -262144 && d <= 262140; }
-static bool fits22(i64 d) { return d >= -8388608 && d <= 8388604; }
+static bool reach12(i64 d) { return d >= -8192 && d <= 8188; }  // conditional branches, in bytes
+static bool reach17(i64 d) { return d >= -262144 && d <= 262140; }
+static bool reach22(i64 d) { return d >= -8388608 && d <= 8388604; }
 
 // immediates are "low sign extended": the sign in the field's lowest bit
 static u32 im14(i64 d) { return ((u32)d & 0x1fff) << 1 | (d < 0 ? 1u : 0u); }
@@ -836,22 +834,22 @@ struct HppaEmitter : Emitter {
   // nop); out of range, the inverted condition skips an unconditional branch
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == P_J || m.op == FBR) {
-      if (!fits17(d - (m.op == FBR ? 16 : 8)))
+      if (!reach17(d - (m.op == FBR ? 16 : 8)))
         fatal("branch out of range in '%s'", S(f.name));
       return 0;
     }
     if (m.ds & DS_SLOT) {
-      if (fits12(d - 8))
+      if (reach12(d - 8))
         return 0;
-      if (!fits17(d - 12))
+      if (!reach17(d - 12))
         fatal("branch out of range in '%s'", S(f.name));
       return 2;
     }
-    if (d >= 8 && fits12(d - 8))
+    if (d >= 8 && reach12(d - 8))
       return 0;
-    if (fits12(d - 8))
+    if (reach12(d - 8))
       return 1;
-    if (!fits17(d - 12))
+    if (!reach17(d - 12))
       fatal("branch out of range in '%s'", S(f.name));
     return 2;
   }
@@ -1648,7 +1646,7 @@ void HPPA::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     // the reach the islands are placed for, between offsets as they measure it
     // (--call-reach shortens it for tests)
     i64 span = (i64)(S - P);
-    if (r.kind == REL_PCREL17 ? !fits17(d) || (callReach && (span > callReach || -span > callReach)) : !fits22(d))
+    if (r.kind == REL_PCREL17 ? !reach17(d) || (callReach && (span > callReach || -span > callReach)) : !reach22(d))
       fatal("call relocation out of range");
     setN(&o.text[r.off], a | (r.kind == REL_PCREL17 ? w17(d) : w22(d)), 4, true);
     return;

@@ -6,6 +6,21 @@
 #include "obj.h"
 #include <initializer_list>
 
+// immediates in signed fields of N bits, fitsU16 in an unsigned one
+inline bool fits5(i64 v) { return v >= -16 && v <= 15; }
+inline bool fits6(i64 v) { return v >= -32 && v <= 31; }
+inline bool fits7(i64 v) { return v >= -64 && v <= 63; }
+inline bool fits8(i64 v) { return v >= -128 && v <= 127; }
+inline bool fits10(i64 v) { return v >= -512 && v <= 511; }
+inline bool fits11(i64 v) { return v >= -1024 && v <= 1023; }
+inline bool fits12(i64 v) { return v >= -2048 && v <= 2047; }
+inline bool fits13(i64 v) { return v >= -4096 && v <= 4095; }
+inline bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
+inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
+inline bool fits22(i64 v) { return v >= -(1 << 21) && v < (1 << 21); }
+inline bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
+inline bool fitsU16(i64 v) { return v >= 0 && v <= 0xffff; }
+
 struct ImpOpBits {
   u64 w[8] = {};
   constexpr ImpOpBits(std::initializer_list<u16> ops) {

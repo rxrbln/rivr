@@ -6,9 +6,6 @@
 
 namespace bfin {
 
-static bool fits7(i64 v) { return v >= -64 && v <= 63; }
-static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
-
 namespace {
 
 struct Sel : ISel {

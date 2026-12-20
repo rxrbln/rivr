@@ -596,7 +596,7 @@ static u32 opl(u32 opc, u32 fn, u32 ra, i64 lit, u32 rc) {
   return opc << 26 | (ra & 31) << 21 | ((u32)lit & 255) << 13 | 1u << 12 | fn << 5 | (rc & 31);
 }
 static u32 jmp(u32 fn, u32 ra, u32 rb, u32 hint) { return 0x1Au << 26 | (ra & 31) << 21 | (rb & 31) << 16 | fn << 14 | hint; }
-static bool fits21(i64 words) { return words >= -(1 << 20) && words < (1 << 20); }
+static bool reach21(i64 words) { return words >= -(1 << 20) && words < (1 << 20); }
 static const u32 OP_LDA = 0x08, OP_LDAH = 0x09, OP_BR = 0x30, OP_BSR = 0x34;
 
 namespace {
@@ -609,7 +609,7 @@ struct AlphaEmitter : Emitter {
   bool isCondBr(const MInst& m) override { return m.op < OP_COUNT && info[m.op].fmt == F_BR; }
   void invert(MInst& m) override { m.op = (u16)(BEQ + ((m.op - BEQ) ^ 1)); }
   // 0: the direct branch (+-4 MB); 1: through $at (the inverted branch over it)
-  u8 relax(const MInst& m, i64 d) override { return fits21((d - 4) >> 2) ? 0 : 1; }
+  u8 relax(const MInst& m, i64 d) override { return reach21((d - 4) >> 2) ? 0 : 1; }
 
   // d from the start of the sequence: br $at, ldah and lda of the rest, jmp
   RIVR_NOINLINE void longJump(i64 d) {
@@ -817,7 +817,7 @@ static void patch16(Obj& o, u32 off, i64 v) {
 void Alpha::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   if (r.kind == REL_BRADDR) {
     i64 d = (i64)(S - (P + 4)) >> 2;
-    if (!fits21(d))
+    if (!reach21(d))
       fatal("call relocation out of range");
     u32 w = (u32)getN(&o.text[r.off], 4, false);
     setN(&o.text[r.off], (w & ~0x1fffffu) | ((u32)d & 0x1fffff), 4, false);

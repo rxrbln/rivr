@@ -154,9 +154,6 @@ enum RelKind : u16 { REL_26,
 enum Ext : u32 { EXT_R1 = 1u << 0,
                  EXT_R2 = 1u << 1 };
 
-inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
-inline bool fitsU16(i64 v) { return v >= 0 && v <= 0xffff; }
-
 inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 
 // registers per file in the aux masks of P_ENTRY, P_CALL and P_RET: the

@@ -7,8 +7,6 @@
 
 namespace x86 {
 
-static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
-
 // 3DNow!'s f32 pairs, the integer rows, SSE's floats: MMX units take the
 // first two parts, SSE and AVX the last two; two-address without VEX (vecPut).
 // 3DNow! (AMD 21928): pfmin and pfmax are a < b ? a : b and a > b ? a : b

@@ -6,10 +6,6 @@
 
 namespace hppa {
 
-static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
-static bool fits11(i64 v) { return v >= -1024 && v <= 1023; }
-static bool fits5(i64 v) { return v >= -16 && v <= 15; }
-
 // halfword lanes (MAX-1, MAX-2) and the logic of the integer registers
 static const VecForm vecForms[] = {
     {::Op::Add, VL_16, VS_BIN, HADD},

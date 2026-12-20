@@ -6,9 +6,6 @@
 
 namespace ppc {
 
-static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
-static bool fitsU16(i64 v) { return v >= 0 && v <= 0xffff; }
-
 RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v) {
   auto orImm = [&](u16 op, u32 imm) {
     pushI(out, op, rd, rd, imm);

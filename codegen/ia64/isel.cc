@@ -6,9 +6,6 @@
 
 namespace ia64 {
 
-static bool fits8(i64 v) { return v >= -128 && v <= 127; }
-static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
-
 // imm: log2 lane bytes (shifts: << 8); the logic of general registers
 static const VecForm vecForms[] = {
     {::Op::Add, VL_8, VS_BIN, PADD, 0},

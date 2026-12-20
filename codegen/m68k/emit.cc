@@ -139,9 +139,6 @@ static constexpr char names[] =
     "cfi\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
-static bool fits8(i64 v) { return v >= -128 && v <= 127; }
-static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
-
 M68K::M68K() {
   name = "m68k";
   dwarfSP = SP;
