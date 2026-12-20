@@ -153,7 +153,6 @@ enum Op : u16 {
   P_TAIL,
   P_RET,
   P_ENTRY,
-  P_CFI,  // no code, call frame information only
   OP_COUNT
 };
 

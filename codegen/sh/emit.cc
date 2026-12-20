@@ -113,8 +113,7 @@ static constexpr char names[] =
     "call\0"
     "tail\0"
     "rts\0"
-    "entry\0"
-    "cfi\0";
+    "entry\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 SH4::SH4() {
@@ -476,9 +475,11 @@ void SH4::finalize(MFunc& f) {
         m.r[0] = r;
       } else if (op == FPUSH || op == FPOP)
         m.imm = imm;
+      // the CFA moves, the register is saved at CFA - at or restored (one instruction, as i386)
       at += save ? 4 : -4;
-      markCfiDef(m, at);
-      pushCfi(out, P_CFI, dreg, save ? -at : 0, save);
+      m.cfi = CFI_DEF | (save ? CFI_SAVE : CFI_RESTORE);
+      m.creg = dreg;
+      m.coff = at;
     };
     for (u32 r : saved)
       step(pro, PUSH, r, 0, dwarfReg(r), true);
@@ -581,13 +582,13 @@ void SH4::fpscrModes(MFunc& f) {
   for (u32 b = 0; b < nb; b++) {
     const Vec<MInst>& is = f.blocks[b].insts;
     u32 k = is.n, r = is.n, real = 0;
-    while (r && ((is[r - 1].flags & MF_DBG) || is[r - 1].op == P_CFI))
+    while (r && (is[r - 1].flags & MF_DBG))
       r--;
-    while (k && ((is[k - 1].flags & MF_DBG) || is[k - 1].op == P_CFI || isBranch(is[k - 1])))
+    while (k && ((is[k - 1].flags & MF_DBG) || isBranch(is[k - 1])))
       k--;
     br[b] = r && isBranch(is[r - 1]);
     for (const MInst& m : is)
-      real += !(m.flags & MF_DBG) && m.op != P_CFI;
+      real += !(m.flags & MF_DBG);
     jo[b] = b && real == 1 && is[r - 1].op == P_J;
     first[b] = last[b] = 0;
     for (u32 j = 0; j < k; j++)
@@ -713,7 +714,7 @@ void SH4::fpscrModes(MFunc& f) {
     if (single && mb.insts.n && ends(0))
       sw(mb.insts[0], true, live[0]);
     u32 tail = mb.insts.n;
-    while (tail && ((mb.insts[tail - 1].flags & MF_DBG) || mb.insts[tail - 1].op == P_CFI || isBranch(mb.insts[tail - 1])))
+    while (tail && ((mb.insts[tail - 1].flags & MF_DBG) || isBranch(mb.insts[tail - 1])))
       tail--;
     for (u32 k = 0; k < mb.insts.n; k++) {
       const MInst& m = mb.insts[k];
@@ -1489,8 +1490,7 @@ struct ShEmitter : Emitter {
       if (!(m.imm & 1))
         h(0x0009);
       break;
-    case P_ENTRY:
-    case P_CFI: break;
+    case P_ENTRY: break;
     default: fatal("internal: cannot encode '%s'", nthStr(names, m.op));
     }
   }
@@ -1566,7 +1566,7 @@ struct ShEmitter : Emitter {
     }
   }
   // The delay slots of rts, jsr, jmp and bra take the instruction before
-  // (past debug markers and the call frame notes after it, which move
+  // (past the debug markers after it, which move
   // along) when it is slotable, keeps r0 for a call or bra (their target
   // or offset) and the register of jsr and jmp. The transfer is marked
   // filled (imm bit 0); its CFI_RESTATE goes to the end of the slot.
@@ -1580,7 +1580,7 @@ struct ShEmitter : Emitter {
         if (!transfer(t))
           continue;
         i32 x = (i32)k - 1;
-        while (x >= 0 && ((in[(u32)x].flags & MF_DBG) || in[(u32)x].op == P_CFI))
+        while (x >= 0 && (in[(u32)x].flags & MF_DBG))
           x--;
         if (x < 0 || x == slot || !slotable(in[(u32)x]))
           continue;
