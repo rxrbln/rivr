@@ -8,6 +8,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 cd "$(dirname "$0")/.." || exit 1
+. tests/targets.sh
 RIVR_BIN=${RIVR:-build/rivr}
 # a compile that loops ends after RIVR_TIMEOUT seconds and fails its test
 RIVR="timeout ${RIVR_TIMEOUT:-300} $RIVR_BIN"
@@ -60,68 +61,6 @@ gdb_log() {
 	grep -v 'auto-load\|Auto-loading\|^To \|^line to \|^For more \|^	\(info\|set\|add-auto-load\) \|^$' $1 | tail -n 25 | sed 's/^/  /'
 }
 
-runner() {
-	case $1 in
-	rv64) m=riscv64 ;;
-	arm64) m=aarch64 ;;
-	x86-64) m=x86_64 ;;
-	i386) m=i386 ;;
-	ppc64) m=ppc64le ;;
-	ppc64be) m=ppc64 ;;
-	ppc) m=ppc ;;
-	ia64) m=ia64 ;;
-	arm) m=arm ;;
-	alpha) m=alpha ;;
-	mips|mipsel|mips64|mips64el) m=$1 ;;
-	sparc) m=sparc ;;
-	sparc64) m=sparc64 ;;
-	m68k) m=m68k ;;
-	hppa) m=parisc ;;
-	sh4) m=sh4 ;;
-	i860) m=i860 ;;
-	hppa64) m=parisc64 ;;
-	avr) echo "build/avrrun -t 300"; return ;;
-	# Windows programs run under Wine, on Windows (MSYS2, Cygwin) by themselves
-	x86-64-windows|i386-windows)
-		case " $NORUN " in *" $1 "*) echo -; return ;; esac
-		case $(uname -s) in MINGW*|MSYS*|CYGWIN*) echo "" ;; *) echo "${WINE:-wine}" ;; esac; return ;;
-	bfin) echo "build/bfinrun -t 300"; return ;;
-	bpf|bpfel|bpfeb) echo "build/bpfrun -t 300"; return ;;
-	esac
-	# "-": compile only, for targets nothing here runs (and those in NORUN)
-	case " $NORUN " in *" $1 "*) echo -; return ;; esac
-	# 32-bit ARM machines name their architecture version
-	hm=$(uname -m) rm=$REMOTE_M
-	case $hm in armv7*|armv8l) hm=arm ;; esac
-	case $rm in armv7*|armv8l) rm=arm ;; esac
-	# 64-bit SPARC machines run 32-bit SPARC programs (V7, V8 and V8+)
-	[ $m = sparc ] && [ "$rm" = sparc64 ] && rm=sparc
-	# 64-bit PA-RISC kernels run 32-bit hppa programs
-	[ $m = parisc ] && [ "$rm" = parisc64 ] && rm=parisc
-	# 64-bit big-endian PowerPC kernels run 32-bit ppc programs (COMPAT)
-	[ $m = ppc ] && [ "$rm" = ppc64 ] && rm=ppc
-	if [ -n "$REMOTE" ] && [ "$rm" = "$m" ]; then echo tests/remote.sh
-	elif [ "$hm" = "$m" ]; then echo ""
-	elif [ $m = i860 ]; then echo batch
-	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-objs/qemu-ia64/build/qemu-ia64}"
-	# VIS 2's bshuffle needs a qemu with T2's bshuffle fix (README), else the system's
-	elif [ $m = sparc64 ]; then
-		q=${QEMU_SPARC64:-objs/qemu-sparc64/build/qemu-sparc64}
-		[ -x "$q" ] || command -v "$q" > /dev/null || q=qemu-sparc64
-		echo "$q"
-	# fipr needs a qemu that takes it with FPSCR.PR 0 (from 11.1), else the system's
-	elif [ $m = sh4 ]; then
-		q=${QEMU_SH4:-objs/qemu-sh4/build/qemu-sh4}
-		[ -x "$q" ] || command -v "$q" > /dev/null || q=qemu-sh4
-		echo "$q"
-	elif [ $m = parisc ]; then echo qemu-hppa
-	# no host runs PA 2.0 wide mode code: hppa64 as ELF32 in narrow mode
-	# (tests/narrow.sh), else compile only
-	elif [ $m = parisc64 ] && qemu-hppa -cpu help 2>/dev/null | grep -q pa-8700; then echo tests/narrow.sh
-	elif [ $m = parisc64 ]; then echo -
-	else echo "qemu-$m"; fi
-}
-
 # image base above 4 GB (2 GB on 32-bit): the code must not depend on
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit);
@@ -133,33 +72,6 @@ high_base() {
 	mips|mipsel|sh4|i386-windows) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
 
-# qemu CPU models of the baselines and of the ext mode: the G3 for 32-bit
-# PowerPC (classic FPU without fcfid or VSX), the G4 for AltiVec; the
-# Cortex-A8 for ARM (ARMv7-A, VFPv3 without idiv and VFPv4), qemu's max CPU
-# (ARMv8-A) for idiv, VFPv4, NEON and FP-ARMv8; the EV56 for Alpha (BWX without FIX, CIX and MVI), the
-# EV67 for them; for n64 the 5Kf (MIPS64r1: qemu's MIPS IV CPU, the
-# VR5432, refuses the COP1X madd.fmt and ldxc1 in user mode, as its XX bit
-# stays clear), MIPS64r2 for its extension.
-# qemu-mips has no MIPS II CPU with an FPU, o32 runs on the 24Kf (MIPS32r2);
-# the 68020 for m68k (qemu's model has the 68881 FPU); the PA-7300LC for
-# PA-RISC 1.1, where PA 2.0 instructions fault; the SH7750R for SH-4 (not
-# the SH-4A of the SH7785); the 486 for i386 (no cmov, MMX or SSE),
-# Haswell without TSX for all its extensions (cmov, SSE2, BMI1, BMI2, LZCNT;
-# the first Intel CPU with the three; plain Haswell warns of TSX under TCG);
-# the e5500 for 64-bit PowerPC
-# big endian (no fsqrt, AltiVec or ISA 2.06 conversions; POWER5+ lacks isel),
-# POWER7 for little endian (the first qemu runs little endian), POWER10 for
-# their extensions (ISA 3.0); the MB86904 without V8's multiply and divide for 32-bit
-# SPARC (V7; qemu has no V7 CPU), with them for +v8; the UltraSPARC II
-# without VIS 2 (qemu gives its models VIS 2) for sparc64, the T2 with VIS 3
-# (qemu has no T4) for its extensions; the PA-8700 for PA-RISC's (fmpyfadd,
-# MAX-1 and MAX-2 in narrow mode: qemu runs MAX-1 on PA 2.0 CPUs only)
-qemu_cpu() {
-	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc) echo Fujitsu-MB86904,-mul,-div,-fsmuld ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
-}
-qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power10 ;; arm) echo max ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo Haswell-noTSX ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3,+fmaf ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
-}
 # rivr built for the target (make cross) may need more: the host's 32-bit
 # libraries (glibc, libstdc++) need more than the 486
 qemu_cpu_host() {
@@ -1048,7 +960,7 @@ run_job() {
 	TARGET=${1%%/*}
 	steps=$(printf "%s\n" "${1#*/}" | tr + ' ')
 	if [ "$TARGET" != - ]; then
-		RUN=$(runner $TARGET)
+		RUN=$(target_runner $TARGET)
 		case $RUN in -) how=" (compile only)" ;; tests/narrow.sh) how=" (narrow mode)" ;; *) how= ;; esac
 	fi
 	for s in $steps; do
@@ -1108,7 +1020,7 @@ for TARGET in $TARGETS; do
 		mkdir -p tmp/tests/$TARGET$OPT
 		steps="$steps${steps:++}$OPT:level"
 	done
-	if [ "$(runner $TARGET)" = tests/remote.sh ]; then
+	if [ "$(target_runner $TARGET)" = tests/remote.sh ]; then
 		jobs="$jobs $TARGET/$steps"
 	else
 		for s in $(printf "%s\n" "$steps" | tr + ' '); do jobs="$jobs $TARGET/$s"; done

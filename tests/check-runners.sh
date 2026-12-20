@@ -8,7 +8,7 @@ mkdir -p tmp
 d=$(mktemp -d "$PWD/tmp/runners.XXXXXXXX")
 trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/build" "$d/tests/opt" "$d/tests/fuzz" "$d/tmp/tests/ir"
-ln -s "$PWD/tests/run.sh" "$d/tests/"
+ln -s "$PWD/tests/run.sh" "$PWD/tests/targets.sh" "$d/tests/"
 ln -s "$PWD/tests/fuzz/run.sh" "$PWD/tests/fuzz/common.sh" "$d/tests/fuzz/"
 cd "$d"
 

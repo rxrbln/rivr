@@ -4,23 +4,19 @@
 # build/bench/insns-TARGET/TEST.prof: compares builds of one target, not
 # clocks. TARGET as for --target; QEMU_CPU picks the CPU model, RIVR_FLAGS
 # adds options (-mieee, --cpu +EXT ...), NOFLAGS (a sed pattern) drops some
-# of a test's own (-ffp-contract=off, to measure contraction), QEMU_SPARC64
-# another qemu-sparc64 with its plugin header in QEMU_INC, QEMU any other
-# qemu (qemu-sparc32plus for 32-bit SPARC V8+).
+# of a test's own (-ffp-contract=off, to measure contraction). The qemu is
+# tests/targets.sh's (objs/ builds of qemu-ia64, qemu-sparc64 and qemu-sh4
+# where present), QEMU any other (qemu-sparc32plus for 32-bit SPARC V8+);
+# QEMU_INC the plugin header of a qemu that is not the system's.
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 T=${1:?usage: qemu-insns.sh TARGET}
 RIVR=${RIVR:-build/rivr}
 OPT=${BENCH_OPT:--O2}
 TESTS=${TESTS:-sha256 dhrystone coremark richards linpack scimark image utf8 adler32 vector mul32}
-case $T in
-x86-64) Q=qemu-x86_64 ;; i386) Q=qemu-i386 ;; arm64) Q=qemu-aarch64 ;; rv64) Q=qemu-riscv64 ;; ppc64) Q=qemu-ppc64le ;;
-ppc64be) Q=qemu-ppc64 ;; ppc) Q=qemu-ppc ;; arm) Q=qemu-arm ;; alpha) Q=qemu-alpha ;;
-mips|mipsel|mips64|mips64el|sparc|m68k|sh4) Q=qemu-$T ;;
-sparc64) Q=${QEMU_SPARC64:-qemu-sparc64} ;; hppa) Q=qemu-hppa ;;
-ia64) Q=${QEMU_IA64:-objs/qemu-ia64/build/qemu-ia64} ;;
-*) echo "qemu-insns.sh: no qemu for $T" >&2; exit 1 ;;
-esac
+. tests/targets.sh
+case $T in avr | bfin | bpf* | i860 | hppa64 | *-windows | *-krnl | *-macos) echo "qemu-insns.sh: no qemu for $T" >&2; exit 1 ;; esac
+Q=$(qemu_of $T)
 [ -n "$QEMU" ] && Q=$QEMU
 D=build/bench/insns-$T
 mkdir -p $D
