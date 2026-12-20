@@ -1449,13 +1449,6 @@ struct Sel : ISel {
       putR(i->op == ::Op::DivS ? SDIV : UDIV, v(i), ra, rb);
       break;
     }
-    case ::Op::RemS:
-    case ::Op::RemU: {
-      u32 ra = reg(a), rb = reg(b), q = newV();
-      putR(i->op == ::Op::RemS ? SDIV : UDIV, q, ra, rb);
-      putR3(MLS, v(i), q, rb, ra);
-      break;
-    }
     case ::Op::And: {
       if (folded[i->id])
         break;

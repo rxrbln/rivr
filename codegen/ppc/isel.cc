@@ -2448,17 +2448,11 @@ struct Sel : ISel {
       bool w = w32 || i->imm == 32, s = i->op == ::Op::DivS || i->op == ::Op::RemS;
       bool ext = !w32 && w && !(i->lowBits && i->lowBits <= 32);
       u32 ra = reg(a), rb = reg(b), d = ext ? newV() : v(i);
-      if (i->op >= ::Op::RemS && isa3()) {
+      // a remainder without ISA 3.0 is a - (a / b) * b (expand.cc)
+      if (i->op >= ::Op::RemS)
         putR(w ? (s ? MODSW : MODUW) : (s ? MODSD : MODUD), d, ra, rb);
-      } else {
-        u32 q = newV();
-        putR(w ? (s ? DIVW : DIVWU) : (s ? DIVD : DIVDU), i->op <= ::Op::DivU ? d : q, ra, rb);
-        if (i->op >= ::Op::RemS) {
-          u32 p = newV();
-          putR(w ? MULLW : MULLD, p, q, rb);
-          putR(SUBF, d, p, ra);
-        }
-      }
+      else
+        putR(w ? (s ? DIVW : DIVWU) : (s ? DIVD : DIVDU), d, ra, rb);
       if (ext)
         putI(s ? EXTSW : CLRLDI, v(i), d, s ? 0 : 32);
       break;

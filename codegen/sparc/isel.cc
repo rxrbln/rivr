@@ -1357,14 +1357,6 @@ struct Sel : ISel {
       break;
     case ::Op::DivS:
     case ::Op::DivU: divide(i, a, b, v(i)); break;
-    case ::Op::RemS:
-    case ::Op::RemU: {
-      u32 q = newV(), p = newV(), rb = reg(b);
-      divide(i, a, b, q);
-      putR(v9 ? MULX : SMUL, p, q, rb);
-      putR(SUB, v(i), reg(a), p);
-      break;
-    }
     case ::Op::And:
       if (Inst* x = low32(i))
         putI(SRL, v(i), reg(x), 0);

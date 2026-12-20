@@ -700,7 +700,7 @@ struct Sel : ISel {
   // a signed 32-bit division's W form result (zero extended) sign extended
   // where its users read more than the low half
   void sext32(Inst* i) {
-    if (i->imm == 32 && (i->op == ::Op::DivS || i->op == ::Op::RemS) && !(i->lowBits && i->lowBits <= 32))
+    if (i->imm == 32 && i->op == ::Op::DivS && !(i->lowBits && i->lowBits <= 32))
       putI(SBFM, v(i), v(i), 31 << 8);
   }
 
@@ -2748,17 +2748,6 @@ struct Sel : ISel {
     case ::Op::MulHS: {
       u32 ra = reg(a), rb = reg(b);
       putR(i->op == ::Op::MulHS ? SMULH : UMULH, v(i), ra, rb);
-      break;
-    }
-    case ::Op::RemS:
-    case ::Op::RemU: {
-      u32 ra = reg(a), rb = reg(b), q = newV(), w = i->imm == 32;
-      putRA(i->op == ::Op::RemS ? SDIV : UDIV, q, ra, rb, w);
-      MInst& x = putR(MSUB, v(i), q, rb);
-      x.nu = 3;
-      x.r[3] = ra;
-      x.aux = w;
-      sext32(i);
       break;
     }
     case ::Op::Shl:
