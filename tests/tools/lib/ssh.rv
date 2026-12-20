@@ -218,10 +218,18 @@ pub enum CipherMode { None, Aes128Ctr, Aes128Gcm }
 pub struct CipherState {
     CipherMode mode;
     Aes128 aes;
+    Aes128Gcm gcm;
     [AES128_KEY_SIZE]u8 key;
     [AES_BLOCK_SIZE]u8 iv;
     [SHA256_SIZE]u8 mac_key;
     u32 seq;
+
+    ~CipherState() {
+        wipe_bytes(&key[0], sizeof(key));
+        wipe_bytes(&iv[0], sizeof(iv));
+        wipe_bytes(&mac_key[0], sizeof(mac_key));
+        wipe_bytes(&gcm as *u8, sizeof(Aes128Gcm));
+    }
 }
 
 pub fn bool read_exact_fd(i64 fd, *u8 dst, isize n) {
@@ -246,6 +254,7 @@ fn ctr_inc(*u8 iv) {
 
 fn aes_ctr_crypt(*CipherState cs, *u8 buf, isize len) {
     [AES_BLOCK_SIZE]u8 ks;
+    defer wipe_bytes(&ks[0], sizeof(ks));
     isize off = 0;
     while off < len {
         cs.aes.encrypt_block(&cs.iv[0], &ks[0]);
@@ -323,6 +332,7 @@ pub fn hash_str(*Sha256 h, *u8 s, isize len) {
 // RFC 4253 section 7.2 key derivation
 pub fn derive_key(*u8 k_mpint, isize k_len, *u8 h_val, u8 letter, *u8 sid, *u8 out, isize need) {
     [SHA256_SIZE]u8 blk;
+    defer wipe_bytes(&blk[0], sizeof(blk));
     Sha256 st;
     st.init();
     st.update(k_mpint, k_len);
@@ -458,8 +468,8 @@ pub struct SshConn {
                 return false;
         case CipherMode.Aes128Gcm:
             [GCM_TAG_SIZE]u8 tag;
-            aes128_gcm_seal(&tx.key[0], &tx.iv[0], wire.p, 4, &wire.p[4], pkt_len, &wire.p[4],
-                &tag[0]);
+            if (!tx.gcm.seal(&tx.iv[0], wire.p, 4, &wire.p[4], pkt_len, &wire.p[4], &tag[0]))
+                return false;
             gcm_iv_inc(&tx.iv[0]);
             wire.put_bytes(&tag[0], GCM_TAG_SIZE);
             if (!write_all(fd, wire.p, wire.n))
@@ -532,8 +542,7 @@ pub struct SshConn {
             [GCM_TAG_SIZE]u8 tag;
             if (!read_exact_fd(fd, wire.p, pkt_len) || !read_exact_fd(fd, &tag[0], GCM_TAG_SIZE))
                 return false;
-            if (!aes128_gcm_open(&rx.key[0], &rx.iv[0], &aad[0], 4, wire.p, pkt_len, &tag[0],
-                    wire.p))
+            if (!rx.gcm.open(&rx.iv[0], &aad[0], 4, wire.p, pkt_len, &tag[0], wire.p))
                 return false;
             gcm_iv_inc(&rx.iv[0]);
             pad = wire.p[0] as isize;
@@ -686,6 +695,10 @@ pub struct SshConn {
 
         // ephemeral NIST P-256 ECDH (RFC 5656)
         [P256_SIZE]u8 priv, shared;
+        defer {
+            wipe_bytes(&priv[0], sizeof(priv));
+            wipe_bytes(&shared[0], sizeof(shared));
+        }
         [P256_PUB_SIZE]u8 qc;
         if (!p256_keygen(&priv[0], &qc[0]))
             return false;
@@ -711,6 +724,8 @@ pub struct SshConn {
             print_host_fingerprint(prog_name(), ks, ks_len);
 
         SshBuf k_mpint;
+        defer if (k_mpint.p != null)
+            wipe_bytes(k_mpint.p, k_mpint.cap);
         k_mpint.put_mpint(&shared[0], P256_SIZE);
 
         [SHA256_SIZE]u8 h_val;
@@ -750,8 +765,14 @@ pub struct SshConn {
         derive_key(k_mpint.p, k_mpint.n, &h_val[0], 'F', &session_id[0], &rx.mac_key[0],
             SHA256_SIZE);
 
-        tx.aes.init(&tx.key[0]);
-        rx.aes.init(&rx.key[0]);
+        if (tx_mode == CipherMode.Aes128Gcm)
+            tx.gcm.init(&tx.key[0]);
+        else
+            tx.aes.init(&tx.key[0]);
+        if (rx_mode == CipherMode.Aes128Gcm)
+            rx.gcm.init(&rx.key[0]);
+        else
+            rx.aes.init(&rx.key[0]);
         tx.mode = tx_mode;
         rx.mode = rx_mode;
         if (verbose)

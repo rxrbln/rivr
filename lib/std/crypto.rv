@@ -84,12 +84,14 @@ fn fe_to_be(*Fe a, *u8 b) {
         store_be32(&b[i * 4], a.v[7 - i]);
 }
 
-fn bool fe_is_zero(*Fe a) {
+fn u32 fe_is_zero_mask(*Fe a) {
     u32 x = 0;
     for (isize i = 0; i < 8; i += 1)
         x |= a.v[i];
-    x == 0
+    ((x | (0 - x)) >> 31) - 1
 }
+
+fn bool fe_is_zero(*Fe a) return fe_is_zero_mask(a) != 0;
 
 fn bool limbs_ge(*u32 a, *u32 b) {
     for (isize i = 7; i >= 0; i -= 1)
@@ -314,10 +316,6 @@ struct P256Point {
 }
 
 fn p256_double(*P256Point out, *P256Point p) {
-    if p.inf || fe_is_zero(&p.y) {
-        out.inf = true;
-        return;
-    }
     Fe delta, gamma, beta, alpha, t1, t2, x3, y3, z3;
     fe_sqr(&delta, &p.z);
     fe_sqr(&gamma, &p.y);
@@ -348,22 +346,16 @@ fn p256_double(*P256Point out, *P256Point p) {
     fe_add(&t2, &t2, &t2);  // 8 * gamma^2
     fe_sub(&y3, &y3, &t2);
 
+    u32 is_inf = (0 - (if (p.inf) 1 as u32 else 0)) | fe_is_zero_mask(&p.y);
     out.x = x3;
     out.y = y3;
     out.z = z3;
-    out.inf = false;
+    out.inf = is_inf != 0;
 }
 
 fn p256_add(*P256Point out, *P256Point p, *P256Point q) {
-    if p.inf {
-        *out = *q;
-        return;
-    }
-    if q.inf {
-        *out = *p;
-        return;
-    }
-    Fe z1z1, z2z2, u1, u2, s1, s2, h, r, hh, hhh, v, x3, y3, z3, t;
+    Fe z1z1, z2z2, u1, u2, s1, s2, h, r, hh, hhh, v, t;
+    P256Point res, dbl, inf_pt;
     fe_sqr(&z1z1, &p.z);
     fe_sqr(&z2z2, &q.z);
     fe_mul(&u1, &p.x, &z2z2);
@@ -375,35 +367,41 @@ fn p256_add(*P256Point out, *P256Point p, *P256Point q) {
 
     fe_sub(&h, &u2, &u1);
     fe_sub(&r, &s2, &s1);
-    if fe_is_zero(&h) {
-        if (fe_is_zero(&r))
-            p256_double(out, p);
-        else
-            out.inf = true;
-        return;
-    }
 
     fe_sqr(&hh, &h);
     fe_mul(&hhh, &h, &hh);
     fe_mul(&v, &u1, &hh);
 
-    fe_sqr(&x3, &r);
-    fe_sub(&x3, &x3, &hhh);
+    fe_sqr(&res.x, &r);
+    fe_sub(&res.x, &res.x, &hhh);
     fe_add(&t, &v, &v);
-    fe_sub(&x3, &x3, &t);
+    fe_sub(&res.x, &res.x, &t);
 
-    fe_sub(&t, &v, &x3);
-    fe_mul(&y3, &r, &t);
+    fe_sub(&t, &v, &res.x);
+    fe_mul(&res.y, &r, &t);
     fe_mul(&t, &s1, &hhh);
-    fe_sub(&y3, &y3, &t);
+    fe_sub(&res.y, &res.y, &t);
 
     fe_mul(&t, &p.z, &q.z);
-    fe_mul(&z3, &h, &t);
+    fe_mul(&res.z, &h, &t);
+    res.inf = false;
 
-    out.x = x3;
-    out.y = y3;
-    out.z = z3;
-    out.inf = false;
+    p256_double(&dbl, p);
+    fe_zero(&inf_pt.x);
+    fe_zero(&inf_pt.y);
+    fe_zero(&inf_pt.z);
+    inf_pt.inf = true;
+
+    u32 h_zero = fe_is_zero_mask(&h);
+    u32 r_zero = fe_is_zero_mask(&r);
+    u32 p_inf = 0 - (if (p.inf) 1 as u32 else 0);
+    u32 q_inf = 0 - (if (q.inf) 1 as u32 else 0);
+
+    p256_point_cmov(&res, &inf_pt, h_zero & ~r_zero);
+    p256_point_cmov(&res, &dbl, h_zero & r_zero);
+    p256_point_cmov(&res, p, q_inf);
+    p256_point_cmov(&res, q, p_inf);
+    *out = res;
 }
 
 fn p256_point_cmov(*P256Point dst, *P256Point src, u32 mask) {
@@ -492,6 +490,7 @@ pub fn bool p256_base_mul(*u8 priv, *u8 pubkey) {
 // generate an ephemeral P-256 keypair (32-byte priv, 65-byte uncompressed pubkey)
 pub fn bool p256_keygen(*u8 priv, *u8 pubkey) {
     Fe s;
+    defer wipe_bytes(&s.v[0] as *u8, sizeof(s.v));
     for (isize tries = 0; tries < 64; tries += 1) {
         if (!rand_bytes(priv, P256_SIZE))
             return false;
@@ -505,10 +504,15 @@ pub fn bool p256_keygen(*u8 priv, *u8 pubkey) {
 // compute 32-byte BE shared secret X from 32-byte priv and 65-byte peer_pub
 pub fn bool p256_ecdh(*u8 priv, *u8 peer_pub, *u8 shared) {
     P256Point peer, q;
+    defer wipe_bytes(&q as *u8, sizeof(P256Point));
     if (!p256_point_from_bytes(&peer, peer_pub))
         return false;
     p256_scalarmul(&q, priv, &peer);
     Fe x, y;
+    defer {
+        wipe_bytes(&x.v[0] as *u8, sizeof(x.v));
+        wipe_bytes(&y.v[0] as *u8, sizeof(y.v));
+    }
     if (!p256_to_affine(&q, &x, &y))
         return false;
     fe_to_be(&x, shared);
@@ -532,8 +536,14 @@ fn fn_add(*Fe r, *Fe a, *Fe b) {
         r.v[i] = c as u32;
         c >>= 32;
     }
-    while (c != 0 || limbs_ge(&r.v[0], &P256_N[0]))
-        c -= sub_n_once(r);
+    for (isize k = 0; k < 2; k += 1) {
+        Fe tmp = *r;
+        u64 borrow = sub_n_once(&tmp);
+        u64 under = borrow & (c ^ 1);
+        u32 mask = under as u32 - 1;
+        fe_cmov(r, &tmp, mask);
+        c -= borrow & (mask as u64 & 1);
+    }
 }
 
 const u32 P256_N_INV = 0xee00bc4f;
@@ -576,8 +586,11 @@ fn fn_mon_mul(*Fe r, *Fe a, *Fe b) {
     }
     for (isize i = 0; i < 8; i += 1)
         r.v[i] = t[i];
-    if (t[8] != 0 || limbs_ge(&r.v[0], &P256_N[0]))
-        sub_n_once(r);
+    Fe tmp = *r;
+    u64 borrow = sub_n_once(&tmp);
+    u64 has_c = ((t[8] | (0 - t[8])) >> 31) as u64;
+    u64 under = borrow & (has_c ^ 1);
+    fe_cmov(r, &tmp, under as u32 - 1);
 }
 
 fn fn_mul(*Fe r, *Fe a, *Fe b) {

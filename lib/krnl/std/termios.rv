@@ -83,6 +83,7 @@ pub struct Tty {
     }
 
     fn bool open_mode(bool raw) {
+        restore();
         if (!isatty(stdout))
             return false;
         fd = stdin;

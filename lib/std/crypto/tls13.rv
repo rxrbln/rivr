@@ -37,14 +37,15 @@ pub fn hkdf_expand_label_sha256(*u8 secret32, *u8 label, isize llen, *u8 ctx, is
     store_be16(&hdr[0], olen as u16);
     hdr[2] = (6 + llen) as u8;
     u8 clen_b = clen as u8;
-    HmacSha256 base;
+    HmacSha256 base, hm;
     base.init(secret32, 32);
 
     [32]u8 prev;
+    defer wipe_bytes(&prev[0], sizeof(prev));
     isize pos = 0;
     u8 ctr = 1;
     while pos < olen {
-        HmacSha256 hm = base;
+        hm.copy_from(&base);
         if (ctr > 1)
             hm.update(&prev[0], 32);
         hm.update(&hdr[0], sizeof(hdr));
@@ -126,8 +127,9 @@ pub fn isize tls13_seal_record(*u8 key32, *u8 iv12, u64 seq, u8 inner_type, *u8 
 
     [12]u8 nonce;
     tls13_record_nonce(iv12, seq, &nonce[0]);
-    chacha20_poly1305_seal(key32, &nonce[0], rec_out, 5, &rec_out[5], pt_len + 1, &rec_out[5],
-        &rec_out[5 + pt_len + 1]);
+    if (!chacha20_poly1305_seal(key32, &nonce[0], rec_out, 5, &rec_out[5], pt_len + 1, &rec_out[5],
+            &rec_out[5 + pt_len + 1]))
+        return -1;
     5 + ct_len
 }
 

@@ -83,6 +83,11 @@ struct HostKey {
     }
 }
 
+fn Str namelist_first(Str list) {
+    isize comma = list.find_byte(',', 0);
+    if (comma < 0) list else list.slice(0, comma)
+}
+
 fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
     SshBuf is_buf;
     is_buf.put_u8(SSH_MSG_KEXINIT);
@@ -148,6 +153,11 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
         fprintf(stderr, "sshd: kex=%.*s cipher=%.*s/%.*s\n", neg_kex.n as i64, neg_kex.p,
             neg_c2s.n as i64, neg_c2s.p, neg_s2c.n as i64, neg_s2c.p);
 
+    if (first_follows && (!namelist_first(c_kex).eq(srv_kex) ||
+            !namelist_first(c_host).eq(srv_host)))
+        if (!conn.recv_packet())
+            return false;
+
     if (!conn.recv_packet() || conn.rx_pkt.p[0] != SSH_MSG_KEX_ECDH_INIT)
         return false;
     SshReader kr(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
@@ -157,6 +167,10 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
         return false;
 
     [P256_SIZE]u8 ep_priv, shared;
+    defer {
+        wipe_bytes(&ep_priv[0], sizeof(ep_priv));
+        wipe_bytes(&shared[0], sizeof(shared));
+    }
     [P256_PUB_SIZE]u8 qs;
     if (!p256_keygen(&ep_priv[0], &qs[0]))
         return false;
@@ -164,6 +178,8 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
         return false;
 
     SshBuf k_mpint;
+    defer if (k_mpint.p != null)
+        wipe_bytes(k_mpint.p, k_mpint.cap);
     k_mpint.put_mpint(&shared[0], P256_SIZE);
 
     [SHA256_SIZE]u8 h_val;
@@ -226,8 +242,14 @@ fn bool server_kex(*SshConn conn, Str client_ver, *HostKey host_key) {
     derive_key(k_mpint.p, k_mpint.n, &h_val[0], 'F', &conn.session_id[0], &conn.tx.mac_key[0],
         SHA256_SIZE);
 
-    conn.rx.aes.init(&conn.rx.key[0]);
-    conn.tx.aes.init(&conn.tx.key[0]);
+    if (rx_mode == CipherMode.Aes128Gcm)
+        conn.rx.gcm.init(&conn.rx.key[0]);
+    else
+        conn.rx.aes.init(&conn.rx.key[0]);
+    if (tx_mode == CipherMode.Aes128Gcm)
+        conn.tx.gcm.init(&conn.tx.key[0]);
+    else
+        conn.tx.aes.init(&conn.tx.key[0]);
     conn.rx.mode = rx_mode;
     conn.tx.mode = tx_mode;
     if (conn.verbose)
@@ -263,15 +285,25 @@ fn bool server_auth(*SshConn conn, *u8 allow_user, *u8 allow_pass) {
         if (!r.get_s(&user) || !r.get_s(&req_svc) || !r.get_s(&method))
             return false;
 
-        bool user_ok = allow_user == null || user.eq_c(allow_user), authed = false;
+        bool user_ok = req_svc.eq_c("ssh-connection") &&
+            (allow_user == null || user.eq_c(allow_user)), authed = false;
 
         if !need_pass && method.eq_c("none") {
             authed = user_ok;
         } else if need_pass && method.eq_c("password") {
             bool change_pw = false;
             Str pw;
-            if (r.get_bool(&change_pw) && r.get_s(&pw))
-                authed = user_ok && !change_pw && pw.n == pass_len && ct_eq(pw.p, allow_pass, pw.n);
+            if r.get_bool(&change_pw) && r.get_s(&pw) {
+                [SHA256_SIZE]u8 got_h, exp_h;
+                defer {
+                    wipe_bytes(&got_h[0], sizeof(got_h));
+                    wipe_bytes(&exp_h[0], sizeof(exp_h));
+                }
+                sha256(pw.p, pw.n, &got_h[0]);
+                sha256(allow_pass, pass_len, &exp_h[0]);
+                bool pw_ok = ct_eq(&got_h[0], &exp_h[0], SHA256_SIZE);
+                authed = user_ok && !change_pw && pw_ok;
+            }
         }
 
         if authed {
@@ -427,7 +459,7 @@ fn bool run_session(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, *u8 cmd, **u8
 
 fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_in, i64 child_out,
         i64 child_err, bool want_reply, i64 status_fd = -1) {
-    bool tty = child_in == child_out, last_cr = false;
+    bool tty = child_in == child_out, last_cr = false, child_exited = false;
     defer if (status_fd >= 0)
         close(status_fd);
     u32 lwin = SSH_INIT_WINDOW;
@@ -448,7 +480,7 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
             nfds += 1;
         }
         // PTYs merge stderr into stdout, leaving the third slot for process exit.
-        if (child_err >= 0 || status_fd >= 0) && *rwin > 0 {
+        if (tty && status_fd >= 0 && !child_exited) || (!tty && child_err >= 0 && *rwin > 0) {
             idx_aux = nfds;
             pfds[nfds].fd = if (tty) status_fd as i32 else child_err as i32;
             pfds[nfds].events = if (tty) 0 else POLLIN;
@@ -460,11 +492,14 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
         if pr < 0 {
             if (pr == -EINTR)
                 continue;
+            client_closed = true;
             break;
         }
 
-        bool exited = tty && idx_aux >= 0 && (pfds[idx_aux].revents & POLLHUP) != 0;
-        if idx_out >= 0 && (exited || (pfds[idx_out].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+        if (tty && idx_aux >= 0 && (pfds[idx_aux].revents & (POLLHUP | POLLERR)) != 0)
+            child_exited = true;
+        if idx_out >= 0 && (child_exited || (pfds[idx_out].revents &
+                (POLLIN | POLLHUP | POLLERR)) != 0) {
             isize lim = min(IO_BUF as u32, min(*rwin, rmax)) as isize;
             i64 nr = if (tty) terminal_read(child_out, &buf[0], lim, &last_cr) else read(child_out,
                 &buf[0], lim as i64);
@@ -473,10 +508,12 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
                 conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_DATA);
                 conn.tx_pkt.put_u32(rchan);
                 conn.tx_pkt.put_str(&buf[0], nr as isize);
-                if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+                if !conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n) {
+                    client_closed = true;
                     break;
+                }
                 *rwin -= nr as u32;
-            } else if nr != -EINTR && (nr != 0 || status_fd < 0 || exited) {
+            } else if nr != -EINTR && (nr != 0 || status_fd < 0 || child_exited) {
                 if (tty)
                     child_in = -1;
                 close(child_out);
@@ -494,8 +531,10 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
                 conn.tx_pkt.put_u32(rchan);
                 conn.tx_pkt.put_u32(SSH_EXTENDED_DATA_STDERR);
                 conn.tx_pkt.put_str(&buf[0], nr as isize);
-                if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+                if !conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n) {
+                    client_closed = true;
                     break;
+                }
                 *rwin -= nr as u32;
             } else if nr == 0 || nr != -EINTR {
                 close(child_err);
@@ -514,7 +553,7 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
             case SSH_MSG_CHANNEL_DATA:
                 u32 ch = 0;
                 Str payload;
-                if r.get_u32(&ch) && r.get_s(&payload) {
+                if r.get_u32(&ch) && r.get_s(&payload) && ch == 0 {
                     if child_in >= 0 && payload.n > 0 {
                         if !write_all(child_in, payload.p, payload.n) {
                             if (!tty)
@@ -532,15 +571,21 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
                         conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_WINDOW_ADJUST);
                         conn.tx_pkt.put_u32(rchan);
                         conn.tx_pkt.put_u32(add);
-                        if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
+                        if !conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n) {
+                            client_closed = true;
                             break;
+                        }
                         lwin += add;
                     }
                 }
             case SSH_MSG_CHANNEL_WINDOW_ADJUST:
                 u32 ch = 0, add = 0;
-                if (r.get_u32(&ch) && r.get_u32(&add))
-                    *rwin += add;
+                if r.get_u32(&ch) && r.get_u32(&add) && ch == 0 {
+                    if (add > 0xffffffff - *rwin)
+                        *rwin = 0xffffffff;
+                    else
+                        *rwin += add;
+                }
             case SSH_MSG_CHANNEL_REQUEST:
                 u32 ch;
                 Str kind;
@@ -554,7 +599,8 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
                 if (reply && !send_chan_reply(conn, rchan, ok))
                     client_closed = true;
             case SSH_MSG_CHANNEL_EOF:
-                if child_in >= 0 {
+                u32 ch = 0;
+                if r.get_u32(&ch) && ch == 0 && child_in >= 0 {
                     if tty {
                         u8 eof = 4;
                         write_all(child_in, &eof, 1);
@@ -564,7 +610,9 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
                     child_in = -1;
                 }
             case SSH_MSG_CHANNEL_CLOSE:
-                client_closed = true;
+                u32 ch = 0;
+                if (r.get_u32(&ch) && ch == 0)
+                    client_closed = true;
             default:
             }
         }
@@ -607,8 +655,12 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
     while !client_closed {
         if (!conn.recv_packet())
             break;
-        if (conn.rx_pkt.p[0] == SSH_MSG_CHANNEL_CLOSE)
-            client_closed = true;
+        if conn.rx_pkt.p[0] == SSH_MSG_CHANNEL_CLOSE {
+            SshReader cr(&conn.rx_pkt.p[1], conn.rx_pkt.n - 1);
+            u32 ch = 0;
+            if (cr.get_u32(&ch) && ch == 0)
+                client_closed = true;
+        }
     }
     true
 }
@@ -677,7 +729,9 @@ fn bool server_session(*SshConn conn, **u8 envp) {
             if (want_reply && !send_chan_reply(conn, rchan, ok))
                 return false;
         case SSH_MSG_CHANNEL_CLOSE:
-            return true;
+            u32 ch = 0;
+            if (chan_open && r.get_u32(&ch) && ch == 0)
+                return true;
         default:
         }
     }

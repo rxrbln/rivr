@@ -525,14 +525,28 @@ pub fn sha512_256(*u8 p, isize n, *u8 out) {
 pub struct HmacSha256 {
     Sha256 inner, outer;
 
+    ~HmacSha256() {
+        wipe_bytes(&inner as *u8, sizeof(Sha256));
+        wipe_bytes(&outer as *u8, sizeof(Sha256));
+    }
+
+    fn copy_from(*HmacSha256 src) {
+        inner = src.inner;
+        outer = src.outer;
+    }
+
     fn init(*u8 key, isize klen) {
-        [BLOCK]u8 kb;
+        [BLOCK]u8 kb, ipad, opad;
+        defer {
+            wipe_bytes(&kb[0], sizeof(kb));
+            wipe_bytes(&ipad[0], sizeof(ipad));
+            wipe_bytes(&opad[0], sizeof(opad));
+        }
         zero_bytes(&kb[0], BLOCK);
         if (klen > BLOCK)
             sha256(key, klen, &kb[0]);
         else if (klen > 0)
             copy_bytes(&kb[0], key, klen);
-        [BLOCK]u8 ipad, opad;
         for (isize i = 0; i < BLOCK; i += 1) {
             ipad[i] = kb[i] ^ 0x36;
             opad[i] = kb[i] ^ 0x5c;
@@ -550,6 +564,7 @@ pub struct HmacSha256 {
 
     fn finish(*u8 out) {
         [SHA256_SIZE]u8 digest;
+        defer wipe_bytes(&digest[0], sizeof(digest));
         inner.finish(&digest[0]);
         outer.update(&digest[0], SHA256_SIZE);
         outer.finish(out);
@@ -568,18 +583,22 @@ pub fn tls12_prf_sha256(*u8 secret, isize slen, *u8 label, isize llen, *u8 seed,
         *u8 out, isize out_len) {
     if (out_len <= 0)
         return;
-    HmacSha256 base;
+    HmacSha256 base, hm;
     base.init(secret, slen);
 
     [SHA256_SIZE]u8 a, chunk;
-    HmacSha256 hm = base;
+    defer {
+        wipe_bytes(&a[0], sizeof(a));
+        wipe_bytes(&chunk[0], sizeof(chunk));
+    }
+    hm.copy_from(&base);
     hm.update(label, llen);
     hm.update(seed, seed_len);
     hm.finish(&a[0]);
 
     isize pos = 0;
     while pos < out_len {
-        hm = base;
+        hm.copy_from(&base);
         hm.update(&a[0], SHA256_SIZE);
         hm.update(label, llen);
         hm.update(seed, seed_len);
@@ -590,7 +609,7 @@ pub fn tls12_prf_sha256(*u8 secret, isize slen, *u8 label, isize llen, *u8 seed,
         pos += take;
 
         if pos < out_len {
-            hm = base;
+            hm.copy_from(&base);
             hm.update(&a[0], SHA256_SIZE);
             hm.finish(&a[0]);
         }
