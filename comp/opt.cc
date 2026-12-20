@@ -57,7 +57,15 @@ struct ConstCache {
     b->insts.insert(pos, k);
     return k;
   }
-  Inst* getOrInsert(IRFunc* fn, Block* b, i64 v, u8 ty) {
+  // whether c still comes before at, in b: passes that order a block's
+  // work (earlyCallTargets, phiUsesFirst) move instructions above constants
+  static bool before(Block* b, Inst* c, Inst* at) {
+    for (Inst* i : b->insts)
+      if (i == c || i == at)
+        return i == c;
+    return false;
+  }
+  Inst* getOrInsert(IRFunc* fn, Block* b, i64 v, u8 ty, Inst* at) {
     if (f != fn || entry != b)
       reset(fn, b);
     if (!tab.n)
@@ -76,7 +84,7 @@ struct ConstCache {
       }
       if (e.v == v && e.ty == ty) {
         Inst* c = e.inst;
-        if (!c->dead && c->op == Op::Const && c->ty == ty && c->imm == v && c->bb == b)
+        if (!c->dead && c->op == Op::Const && c->ty == ty && c->imm == v && c->bb == b && (at->bb != b || before(b, c, at)))
           return c;
         e.inst = insertEntry(fn, b, v, ty);
         return e.inst;
@@ -157,7 +165,7 @@ RIVR_NOINLINE Inst* Opt::constBefore(Inst* at, i64 v, u8 ty) {
 
 static Inst* entryConst(IRFunc* f, Inst* at, i64 v, u8 ty) {
   if (!isFloatTy(ty) && f->blocks.n && f->blocks[0]->insts.n)
-    return optConstCache.getOrInsert(f, f->blocks[0], v, ty);
+    return optConstCache.getOrInsert(f, f->blocks[0], v, ty, at);
   Inst* k = f->newConst(v, ty, at->bb, at->loc);
   at->bb->insts.insert(Opt::indexOf(at->bb, at), k);
   return k;
