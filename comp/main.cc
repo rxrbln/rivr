@@ -22,7 +22,7 @@ static void usage() {
           "                for C sources the headers\n"
           "  -D NAME[=V]   C sources: define a macro (1 without V); -U NAME undefines one\n"
           "  -include FILE C sources: pre-include FILE before each input\n"
-          "  -x c          treat inputs (including '-' for stdin) as C sources\n"
+          "  -x c|c++      treat inputs (including '-' for stdin) as C or C++ sources\n"
           "  -std=STD      C dialect (c89/c99/c11/c17/c23, gnu*)\n"
           "  -c            relocatable ELF object (default FILE.o of the first input);\n"
           "                all functions are exported, main is optional\n"
@@ -182,8 +182,11 @@ int main(int argc, char** argv) {
       in = "a";
     if (size_t sl = in.rfind('/'); sl != std::string_view::npos)
       in.remove_prefix(sl + 1);
-    if (size_t dot = in.rfind('.'); dot != std::string_view::npos && dot && (svSub(in, dot) == ".rv" || svSub(in, dot) == ".c"))
-      in.remove_suffix(in.size() - dot);
+    if (size_t dot = in.rfind('.'); dot != std::string_view::npos && dot) {
+      std::string_view ex = svSub(in, dot);
+      if (ex == ".rv" || ex == ".c" || ex == ".cc" || ex == ".cpp" || ex == ".cxx" || ex == ".C")
+        in.remove_suffix(in.size() - dot);
+    }
     dst.put(in).put(ext);
   };
   enum : u8 { CK_BOOL,
@@ -290,9 +293,11 @@ int main(int argc, char** argv) {
     else if (a == "-x") {
       std::string_view lang = need("-x");
       if (lang == "c")
-        opt.forceC = true;
+        opt.forceC = true, opt.forceCxx = false;
+      else if (lang == "c++")
+        opt.forceCxx = true, opt.forceC = false;
       else if (lang == "none")
-        opt.forceC = false;
+        opt.forceC = opt.forceCxx = false;
       else
         fatal("unsupported language '%.*s' for -x", (int)lang.size(), lang.data());
     } else if (a == "-")
@@ -309,9 +314,13 @@ int main(int argc, char** argv) {
         opt.cStd = 2017;
       else if (s == "c23" || s == "gnu23")
         opt.cStd = 2023;
+      else if (s == "c++98" || s == "c++03" || s == "gnu++98" || s == "gnu++03")
+        opt.cxxStd = 1998;
+      else if (s == "c++11" || s == "gnu++11")
+        opt.cxxStd = 2011;
       else
-        fatal("unsupported C standard '%.*s'", (int)s.size(), s.data());
-    } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math")
+        fatal("unsupported C/C++ standard '%.*s'", (int)s.size(), s.data());
+    } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-exceptions" || a == "-fno-rtti")
       continue;
     else if (a == "-l" || (a.size() > 2 && a.substr(0, 2) == "-l")) {
       std::string_view name = a.size() > 2 ? svSub(a, 2) : std::string_view(need("-l"));

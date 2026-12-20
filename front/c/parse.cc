@@ -4484,13 +4484,28 @@ struct CParser {
 
     RegSet clobMask;
     bool basic = true;  // without operands: no %-substitution in the template
-    if (accept(T_COLON)) {
+    // C_DCOLON ('::') in asm(...) splits into two empty ':' sections (e.g. '::: "memory"')
+    bool pendingColon = false;
+    auto asmColon = [&]() -> bool {
+      if (pendingColon) {
+        pendingColon = false;
+        return true;
+      }
+      if (accept(C_DCOLON)) {
+        pendingColon = true;
+        return true;
+      }
+      return accept(T_COLON);
+    };
+    if (asmColon()) {
       basic = false;
-      parseOpList(true);
-      if (accept(T_COLON)) {
-        parseOpList(false);
-        if (accept(T_COLON)) {
-          if (k() != T_COLON && k() != T_RPAREN) {
+      if (!pendingColon)
+        parseOpList(true);
+      if (asmColon()) {
+        if (!pendingColon)
+          parseOpList(false);
+        if (asmColon()) {
+          if (k() != T_COLON && k() != C_DCOLON && k() != T_RPAREN) {
             do {
               Loc cl = loc();
               Sym nm = string()->sym;
@@ -5564,19 +5579,28 @@ struct CParser {
 
 void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const char*>& dirs,
               const Vec<const char*>& defines, const Vec<const char*>& includes, bool object, Module& m,
-              bool allowUndef, u32 cStd) {
+              bool allowUndef, u32 cStd, const Vec<u8>* isCxx, u32 cxxStd) {
   CParser p(T, m, object, allowUndef);
-  StrBuf d;
-  cPredefine(T, d, cStd);
-  for (std::string_view x : defines) {
-    if (x.size() > 1 && x[0] == '-') {
-      d.put("- ").put(x.substr(1)).put('\n');
-      continue;
+  auto mkDefs = [&](bool isCpp) {
+    StrBuf d;
+    cPredefine(T, d, cStd, isCpp, cxxStd);
+    for (std::string_view x : defines) {
+      if (x.size() > 1 && x[0] == '-') {
+        d.put("- ").put(x.substr(1)).put('\n');
+        continue;
+      }
+      size_t eq = x.find('=');
+      d.put(x.substr(0, eq)).put(' ').put(eq == std::string_view::npos ? std::string_view("1") : x.substr(eq + 1)).put('\n');
     }
-    size_t eq = x.find('=');
-    d.put(x.substr(0, eq)).put(' ').put(eq == std::string_view::npos ? std::string_view("1") : x.substr(eq + 1)).put('\n');
+    return d;
+  };
+  StrBuf dC, dCxx;
+  for (u32 i = 0; i < paths.n; i++) {
+    bool isCpp = isCxx && i < isCxx->n && (*isCxx)[i] != 0;
+    StrBuf& d = isCpp ? dCxx : dC;
+    if (!d.size())
+      d = mkDefs(isCpp);
+    p.file(paths[i], d.sv(), dirs, includes, !isCpp && cStd >= 2023);
   }
-  for (const char* path : paths)
-    p.file(path, d.sv(), dirs, includes, cStd >= 2023);
   p.finishAll();
 }

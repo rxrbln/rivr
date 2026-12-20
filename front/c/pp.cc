@@ -50,7 +50,7 @@ struct Punct {
   u16 k;
 };
 constexpr Punct puncts[] = {
-    {"...", T_ELLIPSIS}, {"<<=", T_SHLEQ}, {">>=", T_SHREQ}, {"->", C_ARROW}, {"++", C_INC}, {"--", C_DEC}, {"<<", T_SHL}, {">>", T_SHR}, {"<=", T_LE}, {">=", T_GE}, {"==", T_EQ}, {"!=", T_NE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"*=", T_STAREQ}, {"/=", T_SLASHEQ}, {"%=", T_PERCENTEQ}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ}, {"&=", T_AMPEQ}, {"^=", T_CARETEQ}, {"|=", T_PIPEEQ}, {"##", C_PASTE}, {"[", T_LBRACK}, {"]", T_RBRACK}, {"(", T_LPAREN}, {")", T_RPAREN}, {"{", T_LBRACE}, {"}", T_RBRACE}, {".", T_DOT}, {"&", T_AMP}, {"*", T_STAR}, {"+", T_PLUS}, {"-", T_MINUS}, {"~", T_TILDE}, {"!", T_BANG}, {"/", T_SLASH}, {"%", T_PERCENT}, {"<", T_LT}, {">", T_GT}, {"^", T_CARET}, {"|", T_PIPE}, {"?", C_QUEST}, {":", T_COLON}, {";", T_SEMI}, {"=", T_ASSIGN}, {",", T_COMMA}, {"#", C_HASH}};
+    {"...", T_ELLIPSIS}, {"<<=", T_SHLEQ}, {">>=", T_SHREQ}, {"->", C_ARROW}, {"++", C_INC}, {"--", C_DEC}, {"<<", T_SHL}, {">>", T_SHR}, {"<=", T_LE}, {">=", T_GE}, {"==", T_EQ}, {"!=", T_NE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"*=", T_STAREQ}, {"/=", T_SLASHEQ}, {"%=", T_PERCENTEQ}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ}, {"&=", T_AMPEQ}, {"^=", T_CARETEQ}, {"|=", T_PIPEEQ}, {"##", C_PASTE}, {"::", C_DCOLON}, {"[", T_LBRACK}, {"]", T_RBRACK}, {"(", T_LPAREN}, {")", T_RPAREN}, {"{", T_LBRACE}, {"}", T_RBRACE}, {".", T_DOT}, {"&", T_AMP}, {"*", T_STAR}, {"+", T_PLUS}, {"-", T_MINUS}, {"~", T_TILDE}, {"!", T_BANG}, {"/", T_SLASH}, {"%", T_PERCENT}, {"<", T_LT}, {">", T_GT}, {"^", T_CARET}, {"|", T_PIPE}, {"?", C_QUEST}, {":", T_COLON}, {";", T_SEMI}, {"=", T_ASSIGN}, {",", T_COMMA}, {"#", C_HASH}};
 
 struct PunctTab {
   static constexpr u32 N = sizeof(puncts) / sizeof(puncts[0]);
@@ -1354,7 +1354,7 @@ void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>
     out.push(t);
 }
 
-void cPredefine(const Target& T, StrBuf& out, u32 cStd) {
+void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   auto def = [&](const char* n, const char* v = "1") { out.put(n).put(' ').put(v).put('\n'); };
   std::string_view n = T.name;
   auto isTarget = [&](std::string_view p) {
@@ -1372,7 +1372,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd) {
     out.put(orders[k]).put(' ').putU64(k).put('\n');
   // stdatomic.h's lock-free: atomic instructions (SPARC V7/V8's helpers take a lock)
   def("__rivr_atomic_lock_free", T.features & (FT_ATOMIC | FT_CAS) ? "2" : "0");
-  def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : "201112L");
+  if (cxx)
+    def("__cplusplus", cxxStd >= 2011 ? "201103L" : "199711L");
+  else
+    def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : "201112L");
   def("__CHAR_BIT__", "8");
   if (T.pe) {
     def("_WIN32");

@@ -409,8 +409,8 @@ run_test() {
 	flags="$(sed -n 's,^// flags: *,,p' $t) $(sed -n "s,^// flags-$arch: *,,p" $t) $(target_flags $TARGET) -I ."
 	[ $arch = $TARGET ] || flags="$(sed -n "s,^// flags-$TARGET: *,,p" $t) $flags"
 	srcs="lib/sys/$TARGET.rv lib/std.rv $t"
-	# C: printing through tests/c/rt.rv, "// with: FILE" names a second source
-	case $t in *.c) srcs="$srcs tests/c/rt.rv $(sed -n 's,^// with: *,,p' $t)" ;; esac
+	# C/C++: printing through tests/c/rt.rv, "// with: FILE" names a second source
+	case $t in *.c|*.cc) srcs="$srcs tests/c/rt.rv $(sed -n 's,^// with: *,,p' $t)" ;; esac
 	# "// args: words" are the program's arguments (a batch runner passes none)
 	args=$(sed -n 's,^// args: *,,p' $t)
 	# "// driver: SCRIPT" runs the program (the words in PROG) on its own
@@ -525,10 +525,10 @@ tally() {
 # (all programs with ALL_MODES=1 or ALL=1)
 run_all() {
 	pending=
-	for t in tests/*.rv tests/opt/*.rv tests/codegen/*.rv $(ls tests/c/*.expect | sed 's/expect$/c/'); do
+	for t in tests/*.rv tests/opt/*.rv tests/codegen/*.rv $(ls tests/c/*.expect | sed 's/expect$/c/') $(ls tests/cxx/*.expect 2>/dev/null | sed 's/expect$/cc/'); do
 		[ -e "$t" ] || continue
 		n=$(basename ${t%.*})
-		case $t in tests/opt/*) n=opt-$n ;; tests/codegen/*) n=codegen-$n ;; tests/c/*) n=c-$n ;; esac
+		case $t in tests/opt/*) n=opt-$n ;; tests/codegen/*) n=codegen-$n ;; tests/c/*) n=c-$n ;; tests/cxx/*) n=cxx-$n ;; esac
 		[ -f tests/$TARGET.tests ] && ! grep -qx "$n" tests/$TARGET.tests && continue
 		only=$(sed -n 's,^// only: *,,p' $t)
 		[ -n "$only" ] && case " $only " in *" $TARGET "*) ;; *) continue ;; esac
@@ -597,7 +597,8 @@ part_plain() {
 		fi
 	fi
 
-	for t in tests/err/*.rv tests/c/err/*.c; do
+	for t in tests/err/*.rv tests/c/err/*.c tests/cxx/err/*.cc; do
+		[ -f "$t" ] || continue
 		[ -e "$t" ] || continue
 		n=err-$(basename $t .rv)
 		# "// not-on: TARGET ..." leaves it out there

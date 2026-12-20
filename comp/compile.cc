@@ -1806,11 +1806,20 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     clearGenerics();
     loadPreludes(m, T, features, own);
     Vec<const char*> cFiles;
+    Vec<u8> cIsCxx;
+    auto isCxxExt = [](std::string_view p) {
+      return (p.size() > 3 && svSub(p, p.size() - 3) == ".cc") ||
+             (p.size() > 4 && (svSub(p, p.size() - 4) == ".cpp" || svSub(p, p.size() - 4) == ".cxx")) ||
+             (p.size() > 2 && svSub(p, p.size() - 2) == ".C");
+    };
     for (const char* path : inputs) {
       if (isIRFile(path))
         fatal("cannot combine a binary IR file with other inputs");
-      if (std::string_view p = path; opt.forceC || p == "-" || (p.size() > 2 && svSub(p, p.size() - 2) == ".c")) {
+      std::string_view p = path;
+      bool cxxFile = opt.forceCxx || (!opt.forceC && isCxxExt(p));
+      if (cxxFile || opt.forceC || p == "-" || (p.size() > 2 && svSub(p, p.size() - 2) == ".c")) {
         cFiles.push(path);
+        cIsCxx.push(cxxFile ? 1 : 0);
         continue;
       }
       if (!loadOnce(m, path))
@@ -1844,7 +1853,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
 #endif
         dirs.push("/usr/include");
       }
-      cCompile(cFiles, T, dirs, opt.defines, opt.includes, lib, m, opt.dynamic, opt.cStd);
+      cCompile(cFiles, T, dirs, opt.defines, opt.includes, lib, m, opt.dynamic, opt.cStd, &cIsCxx, opt.cxxStd);
       exitOnErrors();
     }
 

@@ -17,6 +17,7 @@ enum CTokKind : u16 {
   C_QUEST,
   C_HASH,
   C_PASTE,
+  C_DCOLON,
   C_OTHER,  // a character that is no token
 };
 
@@ -45,9 +46,9 @@ void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>
 // nothing defines is an error, for an object a symbol the linker finds
 void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const char*>& dirs,
               const Vec<const char*>& defines, const Vec<const char*>& includes, bool object, Module& m,
-              bool allowUndef = false, u32 cStd = 2011);
+              bool allowUndef = false, u32 cStd = 2011, const Vec<u8>* isCxx = nullptr, u32 cxxStd = 1998);
 // the macros defined before a source's first line
-void cPredefine(const Target& T, StrBuf& out, u32 cStd = 2011);
+void cPredefine(const Target& T, StrBuf& out, u32 cStd = 2011, bool cxx = false, u32 cxxStd = 1998);
 bool cUnsignedChar(const Target& T);
 
 [[noreturn]] void cError(const Loc& l, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
