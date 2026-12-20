@@ -425,6 +425,18 @@ inline bool operator==(const ArgLoc& a, const ArgLoc& b) {
 }
 inline bool operator!=(const ArgLoc& a, const ArgLoc& b) { return !(a == b); }
 bool sameCallSig(const CallSig& a, const CallSig& b);
+inline void copyCallSig(CallSig& d, const CallSig& s) {
+  for (ArgLoc x : s.locs)
+    d.locs.push(x);
+  for (ArgLoc x : s.rets)
+    d.rets.push(x);
+  for (u32 x : s.locFirst)
+    d.locFirst.push(x);
+  for (u8 x : s.retTy)
+    d.retTy.push(x);
+  d.argStack = s.argStack;
+  d.pop = s.pop;
+}
 enum CallConv : u8 { CC_SYSV_X64,
                      CC_AAPCS64,
                      CC_LP64D,
