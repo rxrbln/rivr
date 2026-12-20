@@ -124,7 +124,7 @@ fn isize main() {
     // the return addresses of the calls here (how many is the inliner's
     // choice), then one in kernel32.dll, which called the start code, and one
     // in ntdll.dll: each in the function table entry of its image
-    usize image = syscall("kernel32.dll!GetModuleHandleW", 0) as usize;
+    image = syscall("kernel32.dll!GetModuleHandleW", 0) as usize;
     i64 here = 0, found = 0;
     [2]usize outer;
     for (i64 k = 0; k < frames; k += 1) {
