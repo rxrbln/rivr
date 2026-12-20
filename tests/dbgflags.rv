@@ -1,0 +1,81 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// -g changed i386's atom code: a compare's flags were taken as written by the
+// last instruction before its users (here a load: kept and ordered as
+// volatile), with -g a debug marker (found by the fuzzer)
+// flags: -Wno-unused-variable
+// modes: cpu
+// exit: 0
+import std;
+volatile u64 vseed = 5500013;
+u64 gsum, gd;
+
+fn u64 vsum<>(...args) {
+    u64 s = 0;
+    inline for (auto a : args)
+        s = s * 31 + a as u64;
+    s
+}
+
+fn T gsel<T>(T a, T b, bool c) {
+    if (c) a else b
+}
+
+struct P0 {
+    u16 m0;
+    i64 m1;
+    u64 m6;
+}
+
+P0 gs_0;
+
+struct P1 {
+    P0 m0;
+    P0 m3;
+}
+
+P1 gs_1;
+
+struct P2 {
+    u64 m2;
+}
+
+P2 gs_2;
+i8 g_i8_1 = (-29);
+u8 g_u8_0 = 0x4d;
+u16 g_u16_1 = 0;
+[64]u16 ga_u16_0;
+i32 g_i32_1 = 0;
+u64 g_u64_0 = 0;
+bool g_bool_0 = true;
+bool g_bool_1 = false;
+
+fn u16, i64 f3(u64 p0, P2 p1, u64 p2, i16 p3) {
+    u64 h = 14;
+    return ((h ^ (h >> 36)) as u16), ((h ^ (h >> 10)) as i64);
+}
+
+fn i16 f25(*P1 p0, i64 p1, bool p2, i32 p3, *u16 p4, i8 p5, *P0 p6, *P2 p7, f64 p8, u8 p9) {
+    u64 h = 744;
+    p2 = (bitrev(g_u8_0) == ((p9 ^ p9) & (vsum(gs_0.m1, ((-4) as i8), g_u16_1, p0.m3.m0,
+        p0.m0.m6) as u8)));
+    [16]u64 a13 = [gsel<u64>(p0.m0.m6, p7.m2, p2), h, g_u64_0, p0.m3.m6,
+        ((~(9223372036854775806 as u64)) & p0.m3.m6), ({
+        u64 t14 = p0.m0.m6;
+        (t14 * 13)
+    }), 27901554198318049];
+    (h as i16)
+}
+
+fn drv0() {
+    u64 x = vseed + 0;
+    auto a, b = f3(gsel<u64>(x, x, g_bool_1), gs_2, x,
+        f25(&gs_1, 100358032086778022, g_bool_0, g_i32_1, &ga_u16_0[0], g_i8_1, &gs_0, &gs_2, 296.0,
+        g_u8_0));
+    printf("d0 %u\n", gsum);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    drv0();
+    0
+}

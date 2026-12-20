@@ -21,7 +21,14 @@ void ISel::flagsSet(Inst* c, u8 cc) {
     return;
   flagsCond = c;
   flagsCc = cc;
-  flagsIdx = cb->insts.n ? cb->insts.n - 1 : ~0u;
+  // the instruction that wrote them: operand loads, moves and debug markers
+  // may come after it
+  flagsIdx = ~0u;
+  for (u32 k = cb->insts.n; k-- > 0;)
+    if (!(cb->insts[k].flags & MF_DBG) && writesFlags(cb->insts[k])) {
+      flagsIdx = k;
+      break;
+    }
 }
 
 MInst mP(u16 op) {
