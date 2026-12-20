@@ -607,6 +607,10 @@ struct Sel : ISel {
       putR(ADDUW, rd, ra, ZERO);
       return;
     }
+    if (thbb()) {
+      putI(TH_EXTU, rd, ra, 31 << 6);
+      return;
+    }
     u32 t = newV();
     putI(SLLI, t, ra, 32);
     putI(SRLI, rd, t, 32);
@@ -643,6 +647,10 @@ struct Sel : ISel {
     }
     if (zbb() && (bits == 16 || sign)) {
       putI(bits == 16 ? (sign ? SEXTH : ZEXTH) : SEXTB, rd, ra, 0);
+      return;
+    }
+    if (thbb()) {  // XTheadBb: the field's bits msb..0
+      putI(sign ? TH_EXT : TH_EXTU, rd, ra, (bits - 1) << 6);
       return;
     }
     u32 t = newV();
