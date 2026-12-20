@@ -72,6 +72,18 @@ struct Filler {
       return;
     }
     e.dsInfo(m, d);
+    regsOnly(d.uses, d.defs);
+  }
+  void early(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) {
+    e.dsEarly(m, uses, defs);
+    regsOnly(uses, defs);
+  }
+  // the sets here hold registers: a resource (schedInfo's RES0 + k) would drop out
+  static void regsOnly(const Vec<u32>& uses, const Vec<u32>& defs) {
+    for (const Vec<u32>* v : {&uses, &defs})
+      for (u32 r : *v)
+        if (r >= NPHYS)
+          fatal("internal: delay slot operand %u is not a register", r);
   }
   RIVR_NOINLINE u32 bytes(const MInst& m) {
     if (m.flags & MF_DBG)
@@ -166,7 +178,7 @@ struct Filler {
           if (j < in.n) {
             eu.clear();
             ed.clear();
-            e.dsEarly(m, eu, ed);
+            early(m, eu, ed);
             for (u32 r : eu)
               use(b, r);
             step(b, in[j], !(m.ds & DS_ANNUL));
@@ -317,7 +329,7 @@ struct Filler {
   RIVR_NOINLINE bool fromBefore(u32 b, u32 k) {
     Vec<MInst>& in = f.blocks[b].insts;
     Vec<u32> eu, ed;
-    e.dsEarly(in[k], eu, ed);
+    early(in[k], eu, ed);
     RegSet yu, yd, early, edSet, addSet;
     i64 addOff[NPHYS] = {};
     for (u32 r : eu)
@@ -554,7 +566,7 @@ struct Filler {
     if (y.cfi)
       return false;
     Vec<u32> eu, ed;
-    e.dsEarly(in[k], eu, ed);
+    early(in[k], eu, ed);
     info(y, xi);
     for (u32 r : xi.defs)
       for (u32 q : eu)

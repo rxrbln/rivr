@@ -21,7 +21,7 @@ enum FillWay : u8 { FILL_BEFORE = 1,
 
 // an instruction as the delay slot filler sees it
 struct DsInfo {
-  Vec<u32> uses, defs;   // registers and implicit resources (condition codes)
+  Vec<u32> uses, defs;   // registers, implicit ones (condition codes) as pseudo registers below NPHYS
   bool barrier = false;  // transfers, calls, system calls: nothing moves across it
   bool load = false, store = false;
   bool slot = false;  // may sit in a slot (no transfer, not PC-relative); one word is checked by encoding
