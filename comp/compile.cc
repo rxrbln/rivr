@@ -3,9 +3,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "comp/abi.h"
 #include "comp/compile.h"
+#include "comp/diag.h"
 #include "comp/ir_io.h"
+#ifndef RIVR_NO_FRONT
 #include "front/ast.h"
 #include "front/c/c.h"
+#endif
 #include "codegen/emit.h"
 #include "codegen/cpu.h"
 #include "codegen/dwarf.h"
@@ -17,6 +20,7 @@
 #include <mach-o/dyld.h>
 #endif
 
+#ifndef RIVR_NO_FRONT
 static char* dupStr(const char* p, size_t n) {
   char* s = (char*)malloc(n + 1);
   if (!s)
@@ -26,6 +30,7 @@ static char* dupStr(const char* p, size_t n) {
   s[n] = 0;
   return s;
 }
+#endif
 
 char* readFile(const char* path, u32& len) {
   bool isStdin = std::string_view(path) == "-";
@@ -54,6 +59,7 @@ char* readFile(const char* path, u32& len) {
   return s;
 }
 
+#ifndef RIVR_NO_FRONT
 // every source's tokens, parsed once all are read (the names of generics
 // are known before parsing any file)
 static Vec<Vec<Token>> srcToks;
@@ -233,6 +239,7 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
 void preludeSoft(StrBuf& s, u32 wordBits, bool mul, bool wideMul, bool div, bool recip);
 void preludeDiv64(StrBuf& s, bool recip);
 void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round);
+#endif
 
 // every virtual register an instruction reads is defined somewhere in the
 // function: a read without one would take a physical register's old value.
@@ -874,6 +881,7 @@ RIVR_NOINLINE static void releaseBody(IRFunc* f) {
   f->A.reset();
 }
 
+#ifndef RIVR_NO_FRONT
 RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool& own) {
   u32 W = T.wordBits();
   bool recip = W == 32 && (features & FT_MUL);
@@ -923,6 +931,8 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
     }
   }
 }
+
+#endif
 
 RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const CompileOptions& opt, u64 features, bool own) {
   u32 W = T.wordBits();
@@ -1791,7 +1801,7 @@ RIVR_NOINLINE static void wrapMainLibcExit(IRModule& M) {
   w->abi.pop = orig->abi.pop;
   Block* b = w->newBlock();
   auto emit = [&](Op op, u8 ty, Inst* a = nullptr) {
-    Inst* i = w->newInst(op, ty, b, noLoc, a);
+    Inst* i = w->newInst(op, ty, b, Loc{}, a);
     b->insts.push(i);
     return i;
   };
@@ -1822,6 +1832,127 @@ RIVR_NOINLINE static void wrapMainLibcExit(IRModule& M) {
   M.mainIdx = w->index;
 }
 
+static void fillDefaultAbi(const IRModule& M, IRFunc* f) {
+  if (f->abi.locFirst.n >= f->nparams && (!f->retVal || f->abi.rets.n))
+    return;
+  auto scalarArg = [&](AbiArg& a, u8 ty) {
+    a.ty = ty;
+    if (ty == IT_VOID)
+      a.size = 0;
+    else if (isFloatTy(ty))
+      a.size = floatBits(ty) / 8;
+    else if (ty == IT_I64)
+      a.size = 8;
+    else if (ty == IT_I32)
+      a.size = 4;
+    else
+      a.size = M.wordBits / 8;
+  };
+  Vec<AbiArg> params;
+  params.resize(f->nparams);
+  for (u32 k = 0; k < f->nparams; k++)
+    scalarArg(params[k], f->paramTy[k]);
+  AbiArg ret;
+  scalarArg(ret, f->retTy);
+  AbiSig sig;
+  abiSignature(M, params, ret, sig);
+  f->abi.locs = std::move(sig.locs);
+  f->abi.rets = std::move(sig.rets);
+  f->abi.locFirst = std::move(sig.locFirst);
+  f->abi.retTy.clear();
+  if (f->retTy != IT_VOID)
+    f->abi.retTy.push(f->retTy);
+  f->abi.argStack = sig.argStack;
+  f->abi.pop = sig.pop;
+}
+
+void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool configured) {
+  u64 features = T.features & ~opt.noFeatures;
+  u32 W = T.wordBits();
+  bool lib = opt.object || opt.shared || !M.hasMain;
+  if (!configured) {
+    configureIRModule(M, T, opt, features, false);
+    for (IRFunc* f : M.funcs)
+      fillDefaultAbi(M, f);
+  }
+  if (opt.libcExit && opt.startStub && M.hasMain && !T.pe && !T.macho)
+    wrapMainLibcExit(M);
+  if ((opt.shared || opt.dynamic) && !T.pe)
+    o.got = indirectExported(M, opt.shared, opt.shared && T.mipsDynamic);
+  verifyIR(M, opt, "lower");
+  Vec<u8> live, done;
+  if (!opt.dumpIr) {
+    reach(M, lib, true, live);
+    for (u32 k = 0; k < live.n; k++)
+      if (!live[k])
+        releaseBody(M.funcs[k]);
+  }
+  if (opt.optLevel && !opt.noInline) {
+    u32 firstNew = M.funcs.n;
+    inlineCalls(M, !lib, !opt.dumpIr);
+    promoteArgs(M, firstNew);
+    verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
+  }
+  escapeAnalysis(M, !lib && !opt.dynamic);
+  // without floating point, functions with float operations that nothing
+  // reaches are left out (the runtime's printing), the others are errors
+  reach(M, lib, true, live);
+  done.resize(M.funcs.n);
+  if (opt.dumpIr)
+    for (u32 k = 0; k < M.funcs.n; k++)
+      done[k] = M.funcs[k]->blocks.n ? 1 : 0;
+  else
+    for (u32 k = 0; k < live.n; k++) {
+      done[k] = live[k] && M.funcs[k]->blocks.n;  // not those other objects define
+      if (!live[k])
+        releaseBody(M.funcs[k]);
+    }
+  if (!T.fpu || !hasAtomics(M.features))
+    unsupportedOps(M, T, live, done);
+  if (T.softFloat) {
+    for (IRFunc* f : M.funcs)
+      if (done[f->index]) {
+        expandHalf(M, f);
+        lowerSoftFloat(M, f);
+      }
+    for (CallSig& s : M.sigs) {
+      for (ArgLoc& l : s.locs)
+        l.fp = false;
+      for (ArgLoc& l : s.rets)
+        l.fp = false;
+      for (u8& t : s.retTy)
+        if (isFloatTy(t))
+          t = t == IT_F64 ? (W == 64 ? (u8)IT_W : (u8)IT_I64) : t == IT_F32 ? (W >= 32 ? (u8)IT_W : (u8)IT_I32)
+                                                                            : (u8)IT_W;
+    }
+    verifyIR(M, opt, "softfp", &done);
+  }
+  if (W < 64) {
+    for (IRFunc* f : M.funcs)
+      if (done[f->index])
+        legalize(M, f);
+    verifyIR(M, opt, "legalize", &done);
+  }
+  if (opt.optLevel)
+    inferPureConst(M, done);
+  if (T.gpWindow && opt.startStub && M.hasMain && !opt.object)
+    nearGlobals(M, T, done, o);
+  // Fuse optimize -> expand -> isel -> releaseBody -> emit per function so
+  // each function's IR arena is freed before the next function expands it.
+  bool fuse = !opt.dumpIr && M.cc != CC_I386 && (M.features & FT_DIV);
+  if (fuse)
+    compileFused(M, T, opt, o, lib, done, live);
+  else
+    compileBatch(M, T, opt, o, lib, done, live);
+  for (u32 k = 0; k < M.funcs.n; k++)
+    if (!o.funcs[k].emitted)
+      o.funcs[k].name = M.funcs[k]->name;
+  callIslands(T, o, true);
+  T.finishText(o);
+  emitDataSections(M, T, opt, o, lib);
+}
+
+#ifndef RIVR_NO_FRONT
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
   // the syntax tree is freed by the exit, with --free-at-exit on return
   Module& m = *new Module;
@@ -1920,79 +2051,6 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       return;
     }
   }
-  if (opt.libcExit && opt.startStub && M.hasMain && !T.pe && !T.macho)
-    wrapMainLibcExit(M);
-  if ((opt.shared || opt.dynamic) && !T.pe)
-    o.got = indirectExported(M, opt.shared, opt.shared && T.mipsDynamic);
-  verifyIR(M, opt, "lower");
-  Vec<u8> live, done;
-  if (!opt.dumpIr) {
-    reach(M, lib, true, live);
-    for (u32 k = 0; k < live.n; k++)
-      if (!live[k])
-        releaseBody(M.funcs[k]);
-  }
-  if (opt.optLevel && !opt.noInline) {
-    u32 firstNew = M.funcs.n;
-    inlineCalls(M, !lib, !opt.dumpIr);
-    promoteArgs(M, firstNew);
-    verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
-  }
-  escapeAnalysis(M, !lib && !opt.dynamic);
-  // without floating point, functions with float operations that nothing
-  // reaches are left out (the runtime's printing), the others are errors
-  reach(M, lib, true, live);
-  done.resize(M.funcs.n);
-  if (opt.dumpIr)
-    for (u32 k = 0; k < M.funcs.n; k++)
-      done[k] = M.funcs[k]->blocks.n ? 1 : 0;
-  else
-    for (u32 k = 0; k < live.n; k++) {
-      done[k] = live[k] && M.funcs[k]->blocks.n;  // not those other objects define
-      if (!live[k])
-        releaseBody(M.funcs[k]);
-    }
-  if (!T.fpu || !hasAtomics(M.features))
-    unsupportedOps(M, T, live, done);
-  if (T.softFloat) {
-    for (IRFunc* f : M.funcs)
-      if (done[f->index]) {
-        expandHalf(M, f);
-        lowerSoftFloat(M, f);
-      }
-    for (CallSig& s : M.sigs) {
-      for (ArgLoc& l : s.locs)
-        l.fp = false;
-      for (ArgLoc& l : s.rets)
-        l.fp = false;
-      for (u8& t : s.retTy)
-        if (isFloatTy(t))
-          t = t == IT_F64 ? (W == 64 ? (u8)IT_W : (u8)IT_I64) : t == IT_F32 ? (W >= 32 ? (u8)IT_W : (u8)IT_I32)
-                                                                            : (u8)IT_W;
-    }
-    verifyIR(M, opt, "softfp", &done);
-  }
-  if (W < 64) {
-    for (IRFunc* f : M.funcs)
-      if (done[f->index])
-        legalize(M, f);
-    verifyIR(M, opt, "legalize", &done);
-  }
-  if (opt.optLevel)
-    inferPureConst(M, done);
-  if (T.gpWindow && opt.startStub && M.hasMain && !opt.object)
-    nearGlobals(M, T, done, o);
-  // Fuse optimize -> expand -> isel -> releaseBody -> emit per function so
-  // each function's IR arena is freed before the next function expands it.
-  bool fuse = !opt.dumpIr && M.cc != CC_I386 && (M.features & FT_DIV);
-  if (fuse)
-    compileFused(M, T, opt, o, lib, done, live);
-  else
-    compileBatch(M, T, opt, o, lib, done, live);
-  for (u32 k = 0; k < M.funcs.n; k++)
-    if (!o.funcs[k].emitted)
-      o.funcs[k].name = M.funcs[k]->name;
-  callIslands(T, o, true);
-  T.finishText(o);
-  emitDataSections(M, T, opt, o, lib);
+  compileIR(M, T, opt, o, true);
 }
+#endif

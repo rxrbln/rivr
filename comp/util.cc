@@ -7,9 +7,35 @@
 StrTab strtab;
 Vec<SrcFile> srcFiles;
 
+static jmp_buf* trapEnv = nullptr;
+static StrBuf* trapBuf = nullptr;
+
+void setFatalTrap(jmp_buf* env, StrBuf* err) {
+  trapEnv = env;
+  trapBuf = err;
+}
+void clearFatalTrap() {
+  trapEnv = nullptr;
+  trapBuf = nullptr;
+}
+jmp_buf* fatalTrapEnv() { return trapEnv; }
+StrBuf* fatalTrapBuf() { return trapBuf; }
+
 void fatal(const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
+  if (trapEnv) {
+    if (trapBuf) {
+      char buf[512];
+      int n = vsnprintf(buf, sizeof buf, fmt, ap);
+      trapBuf->put("rivr: ");
+      if (n > 0)
+        trapBuf->put(std::string_view(buf, (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1));
+      trapBuf->put('\n');
+    }
+    va_end(ap);
+    longjmp(*trapEnv, 1);
+  }
   fprintf(stderr, "rivr: ");
   vfprintf(stderr, fmt, ap);
   fputc('\n', stderr);

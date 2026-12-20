@@ -37,5 +37,6 @@ bool warnEnabled(Warn w);
 bool diagOption(std::string_view opt);
 void setErrorLimit(u32 n);
 u32 errorCount();
-// prints the error summary and exits when errors were reported
+void resetDiagErrors();
+// prints the error summary and exits when errors were reported (or longjmps if trapped)
 void exitOnErrors();

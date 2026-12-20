@@ -4,8 +4,18 @@
 #pragma once
 #include "codegen/link.h"
 
+struct CompileOptions;
+struct IRModule;
+struct Target;
+
 // the target name of this host, nullptr when rivr cannot run code here
 const char* hostTarget();
+
+// host-provided symbol binding for in-process JIT (checked before dlsym)
+struct JitSym {
+  const char* name;
+  void* addr;
+};
 
 // code and read-only data mapped into this process, linked at their
 // addresses; with debug info also registered with the GDB JIT interface
@@ -24,9 +34,16 @@ struct JitImage {
   JitImage(const JitImage&) = delete;
   JitImage& operator=(const JitImage&) = delete;
   ~JitImage();
-  void load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed = nullptr);
+  void load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed = nullptr,
+            const Vec<JitSym>* hostSyms = nullptr);
   void* func(const Obj& o, u32 idx) const { return (void*)(uintptr_t)funcAddr(o, L, idx); }
+  void* lookup(const Obj& o, const char* name) const;
 };
+
+// Thread-safe, non-fatal in-process IR -> JitImage compilation.
+// Returns true on success; on failure writes diagnostics to err (if non-null) and returns false.
+bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err = nullptr,
+                  const Vec<JitSym>* hostSyms = nullptr, const Vec<const char*>* needed = nullptr);
 
 // calls rivr main, function idx of o, with args its (isize argc, **u8
 // argv), the result widened per its type

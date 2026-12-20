@@ -37,6 +37,23 @@ $(BUILD)/.compile $(BUILD)/.link: FORCE
 	@printf '%s\n' "$$RIVR_COMMAND" >$@.tmp && \
 		if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
+AR ?= ar
+LIB_SRC := $(filter-out comp/main.cc comp/compile.cc comp/prelude.cc,$(sort $(wildcard comp/*.cc))) \
+           $(sort $(wildcard codegen/*.cc)) \
+           $(sort $(foreach b,$(BACKENDS),$(wildcard codegen/$(b)/*.cc)))
+LIB_OBJ := $(LIB_SRC:%.cc=$(BUILD)/%.o) $(BUILD)/lib/comp/compile.o
+
+$(BUILD)/lib/comp/compile.o: comp/compile.cc $(BUILD)/.compile
+	@mkdir -p $(dir $@)
+	$(CXX) $(RIVR_CXXFLAGS) -DRIVR_NO_FRONT -MMD -MP -c -o $@ $<
+
+$(BUILD)/librivr.a: $(LIB_OBJ)
+	rm -f $@
+	$(AR) rcs $@ $(LIB_OBJ)
+
+.PHONY: librivr
+librivr: $(BUILD)/librivr.a
+
 $(BUILD)/rivr: $(OBJ) $(BUILD)/.link
 	$(CXX) $(LDFLAGS) -o $@ $(OBJ)
 
@@ -93,6 +110,12 @@ endif
 bench-deflate:
 	@mkdir -p build/bench
 	BENCH_OPT="$(BENCH_OPT)" tests/bench/deflate.sh
+
+.PHONY: test-jit-api
+test test-all: test-jit-api
+test-jit-api: $(BUILD)/librivr.a tests/jit_api.cc
+	$(CXX) $(RIVR_CXXFLAGS) -o $(BUILD)/jit_api tests/jit_api.cc $(BUILD)/librivr.a $(LDFLAGS)
+	$(BUILD)/jit_api
 
 .PHONY: test-codegen
 test test-all: test-codegen

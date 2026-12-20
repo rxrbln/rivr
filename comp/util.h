@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include <csetjmp>
 #include <cstdint>
 #include <cstddef>
 #include <cstdlib>
@@ -54,7 +55,13 @@ const char* nthStr(const char* pool, u32 idx);
 #endif
 #endif
 
+struct StrBuf;
 [[noreturn]] void fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+// Non-fatal error trap for in-process library/JIT callers (instead of exit(1)).
+void setFatalTrap(jmp_buf* env, StrBuf* err);
+void clearFatalTrap();
+jmp_buf* fatalTrapEnv();
+StrBuf* fatalTrapBuf();
 
 // a Vec's storage grown to at least c elements of sz bytes; out of line, so
 // a push carries no growth code

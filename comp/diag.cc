@@ -52,6 +52,17 @@ const char* esc(const char* c) { return st.color ? c : ""; }
 
 void report(const char* kind, const char* color, const Loc& l, const char* flag, const char* fmt, va_list ap) {
   st.setup();
+  if (StrBuf* tb = fatalTrapBuf()) {
+    char buf[512];
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    tb->put("rivr: ").put(kind).put(": ");
+    if (n > 0)
+      tb->put(std::string_view(buf, (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1));
+    if (flag)
+      tb->put(" [").put(flag).put(']');
+    tb->put('\n');
+    return;
+  }
   bool src = l.line > 0 && l.file < srcFiles.n;
   if (src)
     fprintf(stderr, "%s%s:%u:%u: ", esc("\033[1m"), srcFiles[l.file].name, l.line, l.col);
@@ -89,7 +100,10 @@ void report(const char* kind, const char* color, const Loc& l, const char* flag,
 
 void countError() {
   if (++st.errors >= st.limit && st.limit) {
-    fprintf(stderr, "rivr: too many errors emitted, stopping now\n");
+    if (StrBuf* tb = fatalTrapBuf())
+      tb->put("rivr: too many errors emitted, stopping now\n");
+    else
+      fprintf(stderr, "rivr: too many errors emitted, stopping now\n");
     exitOnErrors();
   }
 }
@@ -174,10 +188,20 @@ bool diagOption(std::string_view opt) {
 
 void setErrorLimit(u32 n) { st.limit = n; }
 u32 errorCount() { return st.errors; }
+void resetDiagErrors() {
+  st.errors = 0;
+  st.warnings = 0;
+}
 
 void exitOnErrors() {
   if (!st.errors)
     return;
+  if (jmp_buf* env = fatalTrapEnv()) {
+    if (StrBuf* tb = fatalTrapBuf())
+      tb->putU64(st.errors).put(st.errors == 1 ? " error generated.\n" : " errors generated.\n");
+    st.errors = 0;
+    longjmp(*env, 1);
+  }
   fprintf(stderr, "%u error%s generated.\n", st.errors, st.errors == 1 ? "" : "s");
   exit(1);
 }

@@ -6,8 +6,12 @@
 // targets reaches the data. The mapping is never writable and executable
 // at once: it is linked while writable, then protected.
 #include "codegen/jit.h"
+#include "codegen/target.h"
+#include "comp/compile.h"
+#include "comp/diag.h"
 #include "comp/ir.h"
 #include <algorithm>
+#include <atomic>
 #ifdef _MSC_VER
 #include <float.h>
 #endif
@@ -150,18 +154,32 @@ static void bindImports(const Obj& o, u8* iat) {
 }
 #endif
 
+static void* resolveHostSym(const Vec<JitSym>* hostSyms, const char* name) {
+  if (!hostSyms)
+    return nullptr;
+  std::string_view sv(name);
+  for (const JitSym& s : *hostSyms)
+    if (s.name && sv == s.name)
+      return s.addr;
+  return nullptr;
+}
+
+static void* resolveExt(const Vec<JitSym>* hostSyms, const Vec<void*>& libs, const char* name) {
+  if (void* p = resolveHostSym(hostSyms, name))
+    return p;
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
-static void* resolveExt(const Vec<void*>& libs, const char* name) {
   for (void* h : libs)
     if (void* p = dlsym(h, name))
       return p;
   if (void* p = dlsym(RTLD_DEFAULT, name))
     return p;
+#else
+  (void)libs;
+#endif
   fatal("%s: undefined external symbol in JIT", name);
 }
-#endif
 
-void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed) {
+void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed, const Vec<JitSym>* hostSyms) {
   if (base)
     fatal("internal: JitImage already loaded");
   if (hasTlsData(o))
@@ -199,9 +217,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     }
     if (!extFns.n && !extDataSyms.n)
       return;
-#if defined(_WIN32) || defined(RIVR_NO_DLOPEN)
-    fatal("external dynamic symbols are not supported in this JIT build");
-#else
+#if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
     if (needed)
       for (const char* lib : *needed) {
         void* h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
@@ -209,14 +225,17 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
           fatal("cannot load '%s': %s", lib, dlerror());
         dlHandles.push(h);
       }
+#else
+    (void)needed;
+#endif
     extFnAddrs.resize(extFns.n);
     for (u32 k = 0; k < extFns.n; k++)
-      extFnAddrs[k] = resolveExt(dlHandles, S(o.funcs[extFns[k]].name));
+      extFnAddrs[k] = resolveExt(hostSyms, dlHandles, S(o.funcs[extFns[k]].name));
     if (extDataSyms.n) {
       extDataAddrs.assign(o.dataOff.n, nullptr);
       for (u32 sym : extDataSyms)
         if (!extDataAddrs[sym])
-          extDataAddrs[sym] = resolveExt(dlHandles, S(o.dataName[sym]));
+          extDataAddrs[sym] = resolveExt(hostSyms, dlHandles, S(o.dataName[sym]));
     }
     if (extFns.n) {
       if (!pltEnt)
@@ -227,7 +246,6 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
         if (fnSlot[s] >= 0)
           o.funcs[s].off = pltBase + (u32)fnSlot[s] * pltEnt;
     }
-#endif
   };
   collectExt();
 
@@ -438,6 +456,38 @@ static i64 callMain(void* code, u8 retTy, bool is64, A... a) {
   if (retTy == IT_I64 && !is64)
     return fnPtr<long long(JIT_CALL*)(A...)>(code)(a...);
   return (i64)fnPtr<intptr_t(JIT_CALL*)(A...)>(code)(a...);
+}
+
+void* JitImage::lookup(const Obj& o, const char* name) const {
+  if (!base || !name)
+    return nullptr;
+  std::string_view sv(name);
+  for (u32 k = 0; k < o.funcs.n; k++)
+    if (o.funcs[k].emitted && sv == S(o.funcs[k].name))
+      return func(o, k);
+  return nullptr;
+}
+
+static std::atomic_flag jitCompileLock = ATOMIC_FLAG_INIT;
+
+bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err,
+                  const Vec<JitSym>* hostSyms, const Vec<const char*>* needed) {
+  while (jitCompileLock.test_and_set(std::memory_order_acquire))
+    ;
+  struct Unlock {
+    ~Unlock() {
+      clearFatalTrap();
+      jitCompileLock.clear(std::memory_order_release);
+    }
+  } guard;
+  resetDiagErrors();
+  jmp_buf jb;
+  setFatalTrap(&jb, err);
+  if (setjmp(jb) != 0)
+    return false;
+  compileIR(M, T, opt, o, false);
+  img.load(o, T, opt.debug, needed, hostSyms);
+  return true;
 }
 
 i64 jitCallMain(const JitImage& img, const Obj& o, u32 idx, u8 retTy, bool is64, bool args, intptr_t argc, char** argv) {
