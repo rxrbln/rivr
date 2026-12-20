@@ -493,17 +493,6 @@ static const char* softFma = R"RIVR(fn f64 __rv_scalbn(f64 x, i32 n) {
     y * __rv_float(((0x3ff + n) as u64) << 52)
 }
 
-fn i32 __rv_clz64(u64 x) {
-    i32 n = 0;
-    if x >> 32 == 0 { n += 32; x <<= 32; }
-    if x >> 48 == 0 { n += 16; x <<= 16; }
-    if x >> 56 == 0 { n += 8; x <<= 8; }
-    if x >> 60 == 0 { n += 4; x <<= 4; }
-    if x >> 62 == 0 { n += 2; x <<= 2; }
-    if x >> 63 == 0 { n += 1; }
-    n
-}
-
 // m with the top 10 bits and the last bit 0, e, sign
 struct __RvNum { u64 m; i32 e; i32 sign; }
 fn __rv_normalize(f64 x, *__RvNum r) {
@@ -609,10 +598,10 @@ fn f64 __rv_fma(f64 x, f64 y, f64 z) {
     // rhi the top 63 bits of the result (the last bit sticky)
     if nonzero {
         e += 64;
-        d = __rv_clz64(rhi) - 1;
+        d = clz(rhi) as i32 - 1;
         rhi = rhi << d as u64 | rlo >> (64 - d) as u64 | (rlo << d as u64 != 0) as u64;
     } else if rlo != 0 {
-        d = __rv_clz64(rlo) - 1;
+        d = clz(rlo) as i32 - 1;
         if d < 0 { rhi = rlo >> 1 | (rlo & 1); } else { rhi = rlo << d as u64; }
     } else {
         // exactly +-0

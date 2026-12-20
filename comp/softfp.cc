@@ -378,22 +378,9 @@ fn u64 __rv_i32_to_f64(i32 a) {
 )RIVR";
 
 const char* preludeSoftFloat64 = R"RIVR(
-// leading zeros of x != 0 by halving steps: 6 tests, not up to 63 shifts
-fn u32 __rv_clz64(u64 a) {
-    u64 x = a;
-    u32 n = 0;
-    if (x & 0xffff_ffff_0000_0000) == 0 { n += 32; x <<= 32; }
-    if (x & 0xffff_0000_0000_0000) == 0 { n += 16; x <<= 16; }
-    if (x & 0xff00_0000_0000_0000) == 0 { n += 8; x <<= 8; }
-    if (x & 0xf000_0000_0000_0000) == 0 { n += 4; x <<= 4; }
-    if (x & 0xc000_0000_0000_0000) == 0 { n += 2; x <<= 2; }
-    if (x & 0x8000_0000_0000_0000) == 0 { n += 1; }
-    n
-}
-
 fn u64 __floatundidf(u64 a) {
     if a == 0 { return 0; }
-    u32 z = __rv_clz64(a);
+    u32 z = clz(a) as u32;
     i32 e = 1023 + 63 - (z as i32);
     u64 x = a << z;
     u64 sig = (x >> 8) | (if (x & 0xff) != 0 { 1 } else { 0 });
@@ -408,7 +395,7 @@ fn u64 __floatdidf(i64 a) {
 
 fn u32 __floatundisf(u64 a) {
     if a == 0 { return 0; }
-    u32 z = __rv_clz64(a);
+    u32 z = clz(a) as u32;
     i32 e = 127 + 63 - (z as i32);
     u64 x = a << z;
     u32 sig = ((x >> 37) as u32) | (if (x & 0x1f_ffff_ffff) != 0 { 1 } else { 0 });
