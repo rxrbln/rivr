@@ -1,0 +1,244 @@
+/* rivr C++ <iostream>
+ * Copyright (C) 2026 René Rebe <rene@exactco.de>
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+#ifndef _RIVR_CXX_IOSTREAM
+#define _RIVR_CXX_IOSTREAM
+#include <cstddef>
+#include <cstdio>
+#include <string>
+#include <string_view>
+namespace std {
+
+struct __endl_t {};
+struct __flush_t {};
+struct __ends_t {};
+inline constexpr __endl_t endl{};
+inline constexpr __flush_t flush{};
+inline constexpr __ends_t ends{};
+
+struct ostream {
+  int which_;
+  bool fail_;
+  FILE* fp() const { return which_ == 1 ? stdout : stderr; }
+  ostream& put(char c) {
+    if (fputc((unsigned char)c, fp()) == EOF) fail_ = true;
+    return *this;
+  }
+  ostream& write(const char* s, size_t n) {
+    if (n && fwrite(s, 1, n, fp()) != n) fail_ = true;
+    return *this;
+  }
+  ostream& flush() {
+    if (fflush(fp()) != 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(const char* s) {
+    if (!s) {
+      fail_ = true;
+    } else if (fputs(s, fp()) == EOF) {
+      fail_ = true;
+    }
+    return *this;
+  }
+  ostream& operator<<(char c) { return put(c); }
+  ostream& operator<<(signed char c) { return put((char)c); }
+  ostream& operator<<(unsigned char c) { return put((char)c); }
+  ostream& operator<<(bool b) { return put(b ? '1' : '0'); }
+  ostream& operator<<(short v) {
+    if (fprintf(fp(), "%hd", v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(unsigned short v) {
+    if (fprintf(fp(), "%hu", v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(int v) {
+    if (fprintf(fp(), "%d", v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(unsigned int v) {
+    if (fprintf(fp(), "%u", v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(long v) {
+    if (fprintf(fp(), "%ld", v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(unsigned long v) {
+    if (fprintf(fp(), "%lu", v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(long long v) {
+    if (fprintf(fp(), "%lld", v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(unsigned long long v) {
+    if (fprintf(fp(), "%llu", v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(float v) {
+    if (fprintf(fp(), "%g", (double)v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(double v) {
+    if (fprintf(fp(), "%g", v) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(const void* p) {
+    if (fprintf(fp(), "%p", p) < 0) fail_ = true;
+    return *this;
+  }
+  ostream& operator<<(string_view sv) { return write(sv.data(), sv.size()); }
+  ostream& operator<<(const string& s) { return write(s.data(), s.size()); }
+  ostream& operator<<(__endl_t) {
+    put('\n');
+    return flush();
+  }
+  ostream& operator<<(__flush_t) { return flush(); }
+  ostream& operator<<(__ends_t) { return put('\0'); }
+  bool good() const { return !fail_; }
+  bool fail() const { return fail_; }
+  explicit operator bool() const { return !fail_; }
+};
+
+struct istream {
+  bool fail_;
+  bool eof_;
+  static bool is_space(int c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+  }
+  int get() {
+    int c = fgetc(stdin);
+    if (c == EOF) {
+      eof_ = true;
+      fail_ = true;
+    }
+    return c;
+  }
+  istream& get(char& out) {
+    int c = get();
+    if (c != EOF) out = (char)c;
+    return *this;
+  }
+  istream& operator>>(char& out) {
+    int c;
+    while ((c = fgetc(stdin)) != EOF && is_space(c)) {}
+    if (c == EOF) {
+      eof_ = true;
+      fail_ = true;
+    } else {
+      out = (char)c;
+    }
+    return *this;
+  }
+  istream& operator>>(int& v) {
+    int r = fscanf(stdin, "%d", &v);
+    if (r != 1) {
+      fail_ = true;
+      if (r == EOF) eof_ = true;
+    }
+    return *this;
+  }
+  istream& operator>>(unsigned int& v) {
+    int r = fscanf(stdin, "%u", &v);
+    if (r != 1) {
+      fail_ = true;
+      if (r == EOF) eof_ = true;
+    }
+    return *this;
+  }
+  istream& operator>>(long& v) {
+    int r = fscanf(stdin, "%ld", &v);
+    if (r != 1) {
+      fail_ = true;
+      if (r == EOF) eof_ = true;
+    }
+    return *this;
+  }
+  istream& operator>>(unsigned long& v) {
+    int r = fscanf(stdin, "%lu", &v);
+    if (r != 1) {
+      fail_ = true;
+      if (r == EOF) eof_ = true;
+    }
+    return *this;
+  }
+  istream& operator>>(long long& v) {
+    int r = fscanf(stdin, "%lld", &v);
+    if (r != 1) {
+      fail_ = true;
+      if (r == EOF) eof_ = true;
+    }
+    return *this;
+  }
+  istream& operator>>(unsigned long long& v) {
+    int r = fscanf(stdin, "%llu", &v);
+    if (r != 1) {
+      fail_ = true;
+      if (r == EOF) eof_ = true;
+    }
+    return *this;
+  }
+  istream& operator>>(double& v) {
+    int r = fscanf(stdin, "%lf", &v);
+    if (r != 1) {
+      fail_ = true;
+      if (r == EOF) eof_ = true;
+    }
+    return *this;
+  }
+  istream& operator>>(float& v) {
+    int r = fscanf(stdin, "%f", &v);
+    if (r != 1) {
+      fail_ = true;
+      if (r == EOF) eof_ = true;
+    }
+    return *this;
+  }
+  istream& operator>>(string& s) {
+    s.clear();
+    int c;
+    while ((c = fgetc(stdin)) != EOF && is_space(c)) {}
+    if (c == EOF) {
+      eof_ = true;
+      fail_ = true;
+      return *this;
+    }
+    while (c != EOF && !is_space(c)) {
+      s.push_back((char)c);
+      c = fgetc(stdin);
+    }
+    if (c != EOF) ungetc(c, stdin);
+    else eof_ = true;
+    return *this;
+  }
+  bool good() const { return !fail_ && !eof_; }
+  bool eof() const { return eof_; }
+  bool fail() const { return fail_; }
+  explicit operator bool() const { return !fail_; }
+  void set_eof() { eof_ = true; }
+  void set_fail() { fail_ = true; }
+};
+
+inline istream& getline(istream& is, string& s, char delim = '\n') {
+  s.clear();
+  bool any = false;
+  int c;
+  while ((c = fgetc(stdin)) != EOF) {
+    any = true;
+    if ((char)c == delim) return is;
+    s.push_back((char)c);
+  }
+  is.set_eof();
+  if (!any) is.set_fail();
+  return is;
+}
+
+inline ostream cout = {1, false};
+inline ostream cerr = {2, false};
+inline ostream clog = {2, false};
+inline istream cin = {false, false};
+
+}
+#endif
