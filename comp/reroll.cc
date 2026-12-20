@@ -233,8 +233,7 @@ struct Reroller {
     Inst* x = make(a, c ? Op::CondBr : Op::Br, IT_VOID, c);
     x->tgt[0] = t;
     x->tgt[1] = e;
-    a->succs.push(t);
-    t->preds.push(a);
+    irAddEdge(a, t);
   }
   Inst* mapped(Inst* x) { return x->id < map.n && map[x->id] ? map[x->id] : x; }
 
@@ -326,8 +325,7 @@ struct Reroller {
         xk.push(q);
     Block* Z = splitEdges(M, f, X, xk, nullptr, cmp->loc);
     RH->insts.back()->tgt[1] = Z;
-    RH->succs.push(Z);
-    Z->preds.push(RH);
+    irAddEdge(RH, Z);
     Vec<Inst*> outs, users;
     outs.push(iv);
     for (Inst* x : reds)
@@ -350,16 +348,7 @@ struct Reroller {
         continue;
       }
       Inst* p = f->emitAt(Z, 0, Op::Phi, v->ty, v->loc, v, mapped(v));
-      for (Inst* w : users) {
-        for (Inst*& a : w->args)
-          if (a == v) {
-            a = p;
-            p->users.push(w);
-          }
-        for (u32 q = v->users.n; q-- > 0;)
-          if (v->users[q] == w)
-            v->users.erase(q);
-      }
+      irRewriteUsers(v, p, users);
     }
     for (Block* b : {H, B})
       for (Inst* v : b->insts)

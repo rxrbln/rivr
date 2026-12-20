@@ -3328,13 +3328,19 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
     if (!order || (es > 1 && ((order == 2) != M.bigEndian)))
       continue;
     // no store or call from the first load on
-    bool started = false, clob = false;
-    for (u32 q = 0; q < j && !clob; q++) {
+    bool clob = false;
+    u32 rem = n;
+    for (u32 q = j; q-- > 0 && rem;) {
       Inst* y = b->insts[q];
-      for (u32 k = 0; k < n && !started; k++)
-        started = y == ld[k];
-      if (started && clobbers(y))
+      if (clobbers(y)) {
         clob = true;
+        break;
+      }
+      for (u32 k = 0; k < n; k++)
+        if (y == ld[k]) {
+          rem--;
+          break;
+        }
     }
     if (clob)
       continue;

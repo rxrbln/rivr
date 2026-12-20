@@ -325,22 +325,9 @@ struct Unroller {
     f->cfgEpoch++;
     return b;
   }
-  RIVR_NOINLINE void edge(Block* a, Block* b) {
-    a->succs.push(b);
-    b->preds.push(a);
-  }
-  RIVR_NOINLINE void br(Block* a, Block* t) {
-    Inst* x = make(a, Op::Br, IT_VOID);
-    x->tgt[0] = t;
-    edge(a, t);
-  }
-  RIVR_NOINLINE void condbr(Block* a, Inst* c, Block* t, Block* e) {
-    Inst* x = make(a, Op::CondBr, IT_VOID, c);
-    x->tgt[0] = t;
-    x->tgt[1] = e;
-    edge(a, t);
-    edge(a, e);
-  }
+  void edge(Block* a, Block* b) { irAddEdge(a, b); }
+  void br(Block* a, Block* t) { irEmitBr(f, a, t, loc); }
+  void condbr(Block* a, Inst* c, Block* t, Block* e) { irEmitCondBr(f, a, c, t, e, loc); }
   RIVR_NOINLINE static void replace(SmallVec<Block*, 2>& v, Block* from, Block* to) {
     for (Block*& b : v)
       if (b == from) {
@@ -462,18 +449,7 @@ struct Unroller {
     }
   }
 
-  RIVR_NOINLINE static void rewriteUsers(Inst* from, Inst* to, const Vec<Inst*>& users) {
-    for (Inst* u : users) {
-      for (Inst*& a : u->args)
-        if (a == from) {
-          a = to;
-          to->users.push(u);
-        }
-      for (u32 q = from->users.n; q-- > 0;)
-        if (from->users[q] == u)
-          from->users.erase(q);
-    }
-  }
+  static void rewriteUsers(Inst* from, Inst* to, const Vec<Inst*>& users) { irRewriteUsers(from, to, users); }
 
   RIVR_NOINLINE void transform(u32 K, i32 room, bool exact) {
     loc = L->term()->loc;

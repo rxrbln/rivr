@@ -51,8 +51,7 @@ struct Lower {
     return b;
   }
   RIVR_NOINLINE void edge(Block* from, Block* to) {
-    from->succs.push(to);
-    to->preds.push(from);
+    irAddEdge(from, to);
     for (auto& pv : phiVals)
       if (pv.first->bb == to)
         addArg(pv.first, pv.second);
@@ -351,8 +350,7 @@ struct Lower {
     }
     Inst* j = make(to, Op::Br, IT_VOID);
     j->tgt[0] = J;
-    to->succs.push(J);
-    J->preds.push(to);
+    irAddEdge(to, J);
     for (u32 m = 0; m < phis.n; m++)
       addArg(phis[m], loads[m]);
     return true;

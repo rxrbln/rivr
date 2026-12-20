@@ -73,6 +73,16 @@ bool isRodataAddr(const IRModule& M, Inst* p) {
   return p->op == Op::Global && (u64)p->imm < M.globals.n && M.globals[(u32)p->imm].sect == Global::RODATA;
 }
 
+bool hasOwnFrame(const IRFunc* g) {
+  if (g->variadic || g->hasAlloca)
+    return true;
+  for (Block* b : g->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && (i->op == Op::Bsp || i->op == Op::Alloca || i->op == Op::StackSave || i->op == Op::StackRestore))
+        return true;
+  return false;
+}
+
 RIVR_NOINLINE u32 instCost(const IRModule& M, Inst* i) {
   switch (i->op) {
   case Op::DbgValue:
@@ -805,14 +815,13 @@ struct Inliner {
       u32 gc = cost(M, g);
       if (gc <= SMALL || gc > SPEC_MAX)
         continue;
+      if (g->noinline || hasOwnFrame(g))
+        continue;
       u64 mask = 0, branches = 0, forwarded = 0, repeated = 0;
-      bool bsp = g->variadic || g->hasAlloca || g->noinline;
       for (Block* b : g->blocks)
         for (Inst* i : b->insts) {
           if (i->dead)
             continue;
-          if (i->op == Op::Bsp || i->op == Op::Alloca || i->op == Op::StackSave || i->op == Op::StackRestore)
-            bsp = true;
           if (i->op == Op::CallInd && i->args.n && i->args[0]->op == Op::Arg && (u64)i->args[0]->imm < 64)
             mask |= 1ull << (u32)i->args[0]->imm;
           if (i->op == Op::CondBr || i->op == Op::Switch) {
@@ -831,8 +840,7 @@ struct Inliner {
             for (Inst* a : i->args)
               forwarded |= paramBit(a);
         }
-      if (!bsp)
-        candidates[gi] = {mask, branches, forwarded, repeated, gc, 0};
+      candidates[gi] = {mask, branches, forwarded, repeated, gc, 0};
     }
     Vec<Vec<SpecEntry>> clones;
     clones.resize(origN);
@@ -982,13 +990,7 @@ struct Inliner {
     for (u32 gi = 0; gi < origN; gi++) {
       IRFunc* g = M.funcs[gi];
       if (rec[gi] || !internalCalls[gi] || inlineable[gi] || g->inlineHint || g->noinline || (M.hasMain && gi == M.mainIdx) ||
-          g->sret || g->variadic || g->hasAlloca || g->abi.pop || g->abi.retTy.n > 1 || g->blocks.n < 3 || gCost[gi] <= SMALL)
-        continue;
-      bool hasBsp = false;
-      for (Block* b : g->blocks)
-        for (Inst* i : b->insts)
-          hasBsp |= !i->dead && (i->op == Op::Bsp || i->op == Op::Alloca || i->op == Op::StackSave || i->op == Op::StackRestore);
-      if (hasBsp)
+          g->sret || g->abi.pop || g->abi.retTy.n > 1 || g->blocks.n < 3 || gCost[gi] <= SMALL || hasOwnFrame(g))
         continue;
       Block* b0 = g->blocks[0];
       if (b0->preds.n != 0)
@@ -1286,13 +1288,8 @@ struct Inliner {
     }
     // functions that read their register stack frame (Op::Bsp) keep it
     Vec<u8> own;
-    for (IRFunc* f : M.funcs) {
-      bool b = f->variadic || f->hasAlloca;
-      for (Block* x : f->blocks)
-        for (Inst* i : x->insts)
-          b |= !i->dead && (i->op == Op::Bsp || i->op == Op::Alloca || i->op == Op::StackSave || i->op == Op::StackRestore);
-      own.push(b);
-    }
+    for (IRFunc* f : M.funcs)
+      own.push(hasOwnFrame(f));
     Vec<u64> slotBytes;
     isLeaf.resize(M.funcs.n);
     slotBytes.resize(M.funcs.n);

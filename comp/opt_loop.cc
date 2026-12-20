@@ -408,14 +408,12 @@ bool Opt::strengthReduce() {
 
 RIVR_NOINLINE Inst* Opt::clone(Inst* i, Block* b) { return irCloneInst(f, i, b, nullptr, true); }
 
-RIVR_NOINLINE Block* Opt::blockAfter(Block* after) {
-  Block* b = f->newBlock(true, false);
-  u32 at = 0;
-  while (f->blocks[at] != after)
-    at++;
-  f->blocks.insert(at + 1, b);
-  f->cfgEpoch++;
-  return b;
+static bool sameBaseOff(Inst* a, Inst* b) {
+  if (sameAddr(a, b))
+    return true;
+  i64 oa = 0, ob = 0;
+  Inst *ba = addrBase(a, oa), *bb = addrBase(b, ob);
+  return oa == ob && sameAddr(ba, bb);
 }
 
 // the predecessors ps of H jump to a new block after the last of them
@@ -2458,7 +2456,26 @@ bool Opt::hoistInvariants(bool pureOnly) {
       }
       return true;
     };
-    for (Block* b : rpoBlocks) {
+    Vec<u8> blkMayTrap, blkHasBackedge;
+    if (hasLoad || hasConstCall) {
+      blkMayTrap.assign(rpoBlocks.n, 0);
+      blkHasBackedge.assign(rpoBlocks.n, 0);
+      for (u32 yi = 0; yi < rpoBlocks.n; yi++) {
+        Block* y = rpoBlocks[yi];
+        for (Block* s : y->succs)
+          if (L.in[s->id] && order[s->id] <= order[y->id]) {
+            blkHasBackedge[yi] = 1;
+            break;
+          }
+        for (Inst* i : y->insts)
+          if (mayTrap(i)) {
+            blkMayTrap[yi] = 1;
+            break;
+          }
+      }
+    }
+    for (u32 bi = 0; bi < rpoBlocks.n; bi++) {
+      Block* b = rpoBlocks[bi];
       bool uncondBlock = false;
       if ((hasLoad && hoistedLoads < loadCap) || hasConstCall) {
         bool domAll = true;
@@ -2474,41 +2491,42 @@ bool Opt::hoistInvariants(bool pureOnly) {
           }
         if (domAll) {
           uncondBlock = true;
-          for (Block* y : rpoBlocks) {
-            if (dominates(b, y))
+          for (u32 yi = 0; yi < rpoBlocks.n; yi++) {
+            if (dominates(b, rpoBlocks[yi]))
               continue;
-            for (Block* s : y->succs)
-              if (L.in[s->id] && order[s->id] <= order[y->id]) {
-                uncondBlock = false;
-                break;
-              }
-            for (Inst* i : y->insts)
-              if (uncondBlock && mayTrap(i)) {
-                uncondBlock = false;
-                break;
-              }
-            if (!uncondBlock)
+            if (blkHasBackedge[yi] || blkMayTrap[yi]) {
+              uncondBlock = false;
               break;
+            }
           }
         }
       }
       xs.clear();
       for (Inst* x : b->insts)
         xs.push(x);
-      bool trapped = false;
+      bool trapped = false, hoistedInB = false;
       for (Inst* x : xs) {
         if (x->dead)
           continue;
         if (invariantOp(L, x, uncondBlock && !trapped)) {
           hoistExpr(L, x, L.P);
-          any = true;
+          any = hoistedInB = true;
         } else if (!pureOnly && x->op == Op::Load && canHoistLoad(x, uncondBlock && !trapped)) {
           hoistExpr(L, x, L.P);
           hoistedLoads++;
-          any = true;
+          any = hoistedInB = true;
         } else if (uncondBlock && !trapped) {
           trapped |= mayTrap(x);
         }
+      }
+      if (hoistedInB && blkMayTrap.n) {
+        u8 mt = 0;
+        for (Inst* i : b->insts)
+          if (mayTrap(i)) {
+            mt = 1;
+            break;
+          }
+        blkMayTrap[bi] = mt;
       }
     }
     // Sink loop-exit-only narrow/extend ops to a single loop-dominated exit block.
@@ -3763,13 +3781,7 @@ RIVR_NOINLINE void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u3
   Repair r(*this, ty);
   r.define(pre, v0);
   auto at = [&](Inst* i) {
-    if (i->dead || (i->op != load && i->op != store))
-      return false;
-    if (sameAddr(i->args[0], X))
-      return true;
-    i64 o = 0;
-    Inst* b = addrBase(i->args[0], o);
-    return o == xOff && sameAddr(b, xBase);
+    return !i->dead && (i->op == load || i->op == store) && sameBaseOff(i->args[0], X);
   };
   for (Block* b : bs)
     for (Inst* i : b->insts)
@@ -4478,13 +4490,6 @@ bool Opt::sinkLoopStores() {
             inner = false;
     if (!inner)
       continue;
-    auto sameBaseOff = [](Inst* a, Inst* b) {
-      if (sameAddr(a, b))
-        return true;
-      i64 oa = 0, ob = 0;
-      Inst *ba = addrBase(a, oa), *bb = addrBase(b, ob);
-      return oa == ob && sameAddr(ba, bb);
-    };
     Vec<Inst*> cands;
     for (Block* b : body)
       for (Inst* s : b->insts) {

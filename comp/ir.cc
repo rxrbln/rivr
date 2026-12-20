@@ -715,6 +715,52 @@ void replaceAllUses(Inst* old, Inst* nw) {
   old->users.clear();
 }
 
+void irRewriteUsers(Inst* from, Inst* to, const Vec<Inst*>& users) {
+  if (from == to || !users.n)
+    return;
+  irEpoch++;
+  bool mem = isMemOrAddrOp(from->op) || isMemOrAddrOp(to->op);
+  for (Inst* u : users) {
+    mem |= isMemOrAddrOp(u->op);
+    for (Inst*& a : u->args)
+      if (a == from) {
+        a = to;
+        to->users.push(u);
+      }
+    for (u32 q = from->users.n; q-- > 0;)
+      if (from->users[q] == u)
+        from->users.erase(q);
+  }
+  if (mem)
+    memEpoch++;
+}
+
+Inst* irEmitBr(IRFunc* f, Block* from, Block* to, const Loc& loc) {
+  Inst* x = f->emitEnd(from, Op::Br, IT_VOID, loc);
+  x->tgt[0] = to;
+  irAddEdge(from, to);
+  return x;
+}
+
+Inst* irEmitCondBr(IRFunc* f, Block* from, Inst* cond, Block* t, Block* e, const Loc& loc) {
+  Inst* x = f->emitEnd(from, Op::CondBr, IT_VOID, loc, cond);
+  x->tgt[0] = t;
+  x->tgt[1] = e;
+  irAddEdge(from, t);
+  irAddEdge(from, e);
+  return x;
+}
+
+Block* irBlockAfter(IRFunc* f, Block* after) {
+  Block* b = f->newBlock(true, false);
+  u32 at = 0;
+  while (at < f->blocks.n && f->blocks[at] != after)
+    at++;
+  f->blocks.insert(at < f->blocks.n ? at + 1 : f->blocks.n, b);
+  f->cfgEpoch++;
+  return b;
+}
+
 void clearDbg(Inst* u) {
   for (Inst* a : u->args)
     removeUser(a, u);

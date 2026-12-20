@@ -968,6 +968,14 @@ void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
 void removeDeadUsers(Inst* v);
 void replaceAllUses(Inst* old, Inst* nw);
+void irRewriteUsers(Inst* from, Inst* to, const Vec<Inst*>& users);
+inline void irAddEdge(Block* from, Block* to) {
+  from->succs.push(to);
+  to->preds.push(from);
+}
+Inst* irEmitBr(IRFunc* f, Block* from, Block* to, const Loc& loc);
+Inst* irEmitCondBr(IRFunc* f, Block* from, Inst* cond, Block* t, Block* e, const Loc& loc);
+Block* irBlockAfter(IRFunc* f, Block* after);
 Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm = nullptr, bool push = false);
 void clearDbg(Inst* u);
 // a block of its own, after `after` in f's blocks (null: last), for the edges into b

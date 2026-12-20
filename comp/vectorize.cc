@@ -163,10 +163,7 @@ struct VecBase {
   static u32 lg(u32 sz) { return sz == 1 ? 0 : sz == 2 ? 1
                                            : sz == 4   ? 2
                                                        : 3; }
-  RIVR_NOINLINE static void edge(Block* a, Block* b) {
-    a->succs.push(b);
-    b->preds.push(a);
-  }
+  static void edge(Block* a, Block* b) { irAddEdge(a, b); }
   u32 caps() const { return U.caps[lane - IT_V8]; }
 
   virtual bool inLoop(Inst* x) = 0;
@@ -5803,14 +5800,9 @@ struct EarlyExit : VecBase {
     return s ? (a + s - 1) / s : 1;
   }
   Vec<Block*> made;  // the vector loops' blocks
-  RIVR_NOINLINE Block* blockAfter(Block* after) {
-    Block* b = f->newBlock(true, false);
+  Block* blockAfter(Block* after) {
+    Block* b = irBlockAfter(f, after);
     made.push(b);
-    u32 at = 0;
-    while (f->blocks[at] != after)
-      at++;
-    f->blocks.insert(at + 1, b);
-    f->cfgEpoch++;
     return b;
   }
   // an invariant in P: constants, slots and globals of the loop are copied
@@ -6491,20 +6483,13 @@ bool Opt::hoistOuterVRed() {
             return k;
         return blk->insts.n;
       };
-      auto rmUser = [](Inst* val, Inst* u) {
-        for (u32 k = 0; k < val->users.n; k++)
-          if (val->users[k] == u) {
-            val->users.erase(k);
-            return;
-          }
-      };
       if (hoistVl) {
         Inst* vlArg = vl->args[0];
         if (vlArg->bb == B) {
           Inst* nc = f->newInst(Op::Const, IT_W, nullptr, vlArg->loc);
           nc->imm = vlArg->imm;
           insPre(nc);
-          rmUser(vl->args[0], vl);
+          removeUser(vl->args[0], vl);
           vl->args[0] = nc;
           nc->users.push(vl);
         }
@@ -6524,7 +6509,7 @@ bool Opt::hoistOuterVRed() {
       idx++;
       Inst* vacc1 = nullptr;
       if (foldAccW) {
-        rmUser(v->args[0], v);
+        removeUser(v->args[0], v);
         v->args[0] = vacc;
         vacc->users.push(v);
         vacc1 = v;
@@ -6578,7 +6563,7 @@ bool Opt::hoistOuterVRed() {
             u->args[k] = sOut;
             sOut->users.push(u);
           }
-        rmUser(backVal, u);
+        removeUser(backVal, u);
       }
       if (backVal != s1)
         killInst(backVal);

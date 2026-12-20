@@ -557,7 +557,7 @@ struct Legalizer {
     case Op::Ret: {
       Vec<Inst*> xs;
       for (Inst* x : i->args) {
-        if (x->ty != WT && !(x->op == Op::Load && wordsOf(x))) {
+        if (x->ty != WT && !(i->op == Op::DbgValue && x->op == Op::Load && wordsOf(x))) {
           xs.push(x);
           continue;
         }

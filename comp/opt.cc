@@ -8856,42 +8856,28 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     irCleanup(f, false);
   }
   if (slotsMerged) {
-    auto slotAddr = [](Inst* p, u32& s, i64& off) -> bool {
-      if (p->op == Op::Slot) {
-        s = (u32)p->imm;
-        off = 0;
-        return true;
-      }
-      if (p->op == Op::Add) {
-        if (p->args[0]->op == Op::Slot && p->args[1]->op == Op::Const) {
-          s = (u32)p->args[0]->imm;
-          off = p->args[1]->imm;
-          return true;
-        }
-        if (p->args[1]->op == Op::Slot && p->args[0]->op == Op::Const) {
-          s = (u32)p->args[1]->imm;
-          off = p->args[0]->imm;
-          return true;
-        }
-      }
-      return false;
-    };
     bool killed = false;
     for (Block* b : f->blocks) {
       for (u32 j = 0; j < b->insts.n; j++) {
         Inst* st = b->insts[j];
         if (st->dead || st->vol || (st->op != Op::Store && st->op != Op::VStore))
           continue;
+        u32 stSz = irAccessBytes(st);
+        if (!stSz)
+          continue;
         Inst* ld = st->args[1];
         if (ld->dead || ld->vol || ld->bb != b)
           continue;
-        if (st->op == Op::Store ? (ld->op != Op::Load || ld->size != st->size)
-                                : (ld->op != Op::VLoad || ld->size != st->size || ld->ty != st->ty))
+        if (st->op == Op::Store
+                ? (ld->op != Op::Load || ld->size != st->size)
+                : (ld->op != Op::VLoad || ld->size != st->size || ld->ty != st->args[1]->ty ||
+                   ld->imm != st->imm || ld->aux != st->aux || !sameAddr(ld->args[1], st->args[2])))
           continue;
-        u32 s1 = 0, s2 = 0;
         i64 o1 = 0, o2 = 0;
-        if (!slotAddr(st->args[0], s1, o1) || !slotAddr(ld->args[0], s2, o2) || s1 != s2 || o1 != o2)
+        Inst *b1 = addrBase(st->args[0], o1), *b2 = addrBase(ld->args[0], o2);
+        if (b1->op != Op::Slot || b2->op != Op::Slot || b1->imm != b2->imm || o1 != o2)
           continue;
+        u32 s1 = (u32)b1->imm;
         bool safe = true;
         for (u32 k = j; k-- > 0;) {
           Inst* m = b->insts[k];
@@ -8900,9 +8886,10 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
           if (m->dead)
             continue;
           if (m->op == Op::Store || m->op == Op::VStore) {
-            u32 ms = 0;
             i64 mo = 0;
-            if (!slotAddr(m->args[0], ms, mo) || (ms == s1 && mo < o1 + (i64)st->size && o1 < mo + (i64)m->size)) {
+            Inst* mb = addrBase(m->args[0], mo);
+            u32 msz = irAccessBytes(m);
+            if (mb->op != Op::Slot || !msz || ((u32)mb->imm == s1 && constOffsetsOverlap(mo, msz, o1, stSz))) {
               safe = false;
               break;
             }
