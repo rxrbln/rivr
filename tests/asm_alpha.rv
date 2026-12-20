@@ -1,0 +1,17 @@
+// inline assembly between trapping float operations under -mieee: the trap
+// shadows end before an asm statement, whose contents they cannot see
+// only: alpha
+// flags-alpha: -mieee
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn f64 scaled(f64 a, f64 b) {
+    f64 s = a * b + 1.0;
+    // nop (bis $31, $31, $31)
+    asm volatile(0x47ff041f as u32 : : : "memory");
+    s / b
+}
+
+fn isize main() {
+    if (scaled(3.0, 2.0) == 3.5) 0 else 1
+}

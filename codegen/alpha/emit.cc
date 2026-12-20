@@ -456,15 +456,16 @@ static bool isLoad(u16 op) { return op >= LDBU && op <= LDT; }
 static bool usesAt(const MInst& m) {
   if (m.op == PREFETCH)
     return (m.flags & MF_DATA) || !fits16(m.imm);
-  if (info[m.op].fmt != F_MEM || m.op == LDA || m.op == LDAH)
+  if (m.op == OP_ASM || info[m.op].fmt != F_MEM || m.op == LDA || m.op == LDAH)
     return false;
   if (!(m.flags & MF_DATA) && fits16(m.imm))
     return false;
   return isStore(m.op) || m.op == LDS || m.op == LDT;
 }
-// instructions that transfer control or contain a branch
+// instructions that transfer control or contain a branch, and inline
+// assembly, whose contents the shadows cannot see
 static bool control(u16 op) {
-  return info[op].fmt == F_BR || op == P_J || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == P_JR ||
+  return op == OP_ASM || info[op].fmt == F_BR || op == P_J || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == P_JR ||
          op == P_SYS || op == ATOMIC_RMW || op == ATOMIC_CAS || op == P_FSET || op == P_UFLOAT || op == P_GP || op == P_LAB;
 }
 
