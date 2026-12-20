@@ -130,12 +130,16 @@ fn i64 parse_url(Str raw, *Url u) {
     0
 }
 
-// resolve a redirect Location against the current URL
+// resolve a redirect Location against the current URL (HTTP/HTTPS only)
 fn i64 apply_location(Str loc, *Url u) {
     isize sep = loc.find_byte(':', 0), sl = loc.find_byte('/', 0);
-    if (sep > 0 && (sl < 0 || sep < sl) && sep + 2 < loc.n && loc.p[sep + 1] == '/' &&
-            loc.p[sep + 2] == '/')
-        return parse_url(loc, u);
+    if sep > 0 && (sl < 0 || sep < sl) && sep + 2 < loc.n && loc.p[sep + 1] == '/' &&
+            loc.p[sep + 2] == '/' {
+        i64 r = parse_url(loc, u);
+        if (r == 0 && u.proto != Proto.Http && u.proto != Proto.Https)
+            return -1;
+        return r;
+    }
     if loc.n >= 2 && loc.p[0] == '/' && loc.p[1] == '/' {
         String full;
         full.append(if (u.proto == Proto.Https) "https:" else "http:");
@@ -1178,10 +1182,20 @@ fn isize run_tftp(*Url url, *Config cfg) {
 
 // --- HTTP/1.1 & HTTPS ---
 
+fn bool is_sensitive_header(*u8 hdr) {
+    Str h(hdr);
+    isize col = h.find_byte(':', 0);
+    if (col <= 0)
+        return false;
+    Str name = h.slice(0, col).trim();
+    name.cmp_icase(Str("Authorization")) == 0 || name.cmp_icase(Str("Cookie")) == 0
+}
+
 fn isize run_http(*Url url, *Config cfg) {
     *u8 method = if (cfg.req_method !=
         null) cfg.req_method else if (cfg.head) "HEAD" else if (cfg.data != null) "POST" else "GET";
     *u8 body = cfg.data, agent = if (cfg.ua != null) cfg.ua else "rurl/0.1";
+    bool cross_origin = false;
 
     for (isize redir = 0; redir <= MAX_REDIRECTS; redir += 1) {
         bool is_tls = url.proto == Proto.Https;
@@ -1228,8 +1242,11 @@ fn isize run_http(*Url url, *Config cfg) {
                 fmt(&auth, "%s:%u", url.host.view(), url.port);
 
             Vec<*u8> h2_hdrs;
-            for (isize i = 0; i < cfg.headers.len(); i += 1)
-                h2_hdrs.push(cfg.headers.data()[i]);
+            for (isize i = 0; i < cfg.headers.len(); i += 1) {
+                *u8 h = cfg.headers.data()[i];
+                if (!cross_origin || !is_sensitive_header(h))
+                    h2_hdrs.push(h);
+            }
             if (cfg.compressed && !has_header(cfg.headers, "Accept-Encoding"))
                 h2_hdrs.push("Accept-Encoding: gzip");
             if cfg.resume_offset > 0 && !has_header(cfg.headers, "Range") {
@@ -1300,6 +1317,10 @@ fn isize run_http(*Url url, *Config cfg) {
                             MAX_REDIRECTS as i64);
                     return 47;
                 }
+                Proto prev_proto = url.proto;
+                u16 prev_port = url.port;
+                String prev_host;
+                prev_host.append(url.host.view());
                 i64 lr = apply_location(loc, url);
                 if lr == -1 {
                     if (!cfg.quiet())
@@ -1311,6 +1332,9 @@ fn isize run_http(*Url url, *Config cfg) {
                         fprintf(stderr, "rurl: malformed redirect URL: %.*s\n", loc.n, loc.p);
                     return 3;
                 }
+                if (url.proto != prev_proto || url.port != prev_port ||
+                        url.host.view().cmp_icase(prev_host.view()) != 0)
+                    cross_origin = true;
                 if status == 303 || ((status == 301 || status == 302) && body != null) {
                     method = "GET";
                     body = null;
@@ -1415,8 +1439,11 @@ fn isize run_http(*Url url, *Config cfg) {
             if (cfg.resume_offset > 0 && !has_header(cfg.headers, "Range"))
                 fmt(&req, "Range: bytes=%d-\r\n", cfg.resume_offset);
             req.append("Connection: close\r\n");
-            for (isize i = 0; i < cfg.headers.len(); i += 1)
-                fmt(&req, "%s\r\n", cfg.headers.data()[i]);
+            for (isize i = 0; i < cfg.headers.len(); i += 1) {
+                *u8 h = cfg.headers.data()[i];
+                if (!cross_origin || !is_sensitive_header(h))
+                    fmt(&req, "%s\r\n", h);
+            }
             Str mstr(method);
             bool send_body = body != null && !mstr.eq_c("GET") && !mstr.eq_c("HEAD");
             if send_body {
@@ -1496,6 +1523,10 @@ fn isize run_http(*Url url, *Config cfg) {
                         MAX_REDIRECTS as i64);
                 return 47;
             }
+            Proto prev_proto = url.proto;
+            u16 prev_port = url.port;
+            String prev_host;
+            prev_host.append(url.host.view());
             i64 lr = apply_location(loc_hdr.view(), url);
             if lr == -1 {
                 if (!cfg.quiet())
@@ -1507,6 +1538,9 @@ fn isize run_http(*Url url, *Config cfg) {
                     fprintf(stderr, "rurl: malformed redirect URL: %s\n", loc_hdr.c());
                 return 3;
             }
+            if (url.proto != prev_proto || url.port != prev_port ||
+                    url.host.view().cmp_icase(prev_host.view()) != 0)
+                cross_origin = true;
             if status == 303 || ((status == 301 || status == 302) && body != null) {
                 method = "GET";
                 body = null;

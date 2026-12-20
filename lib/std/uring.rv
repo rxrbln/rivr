@@ -190,11 +190,11 @@ pub struct Ring {
 
     fn u32 pending() return if (ring_fd < 0) 0 else sq_local_tail - *sq_tail;
 
-    fn u32 cq_ready() return if (ring_fd < 0) 0 else *cq_tail - *cq_head;
+    fn u32 cq_ready() return if (ring_fd < 0) 0 else atomic_load(cq_tail) - *cq_head;
 
     // claim the next free 64-byte SQE, zero it, and return null if the SQ is full
     fn *IoUringSqe get_sqe() {
-        if (ring_fd < 0 || sq_local_tail - *sq_head >= sq_entries)
+        if (ring_fd < 0 || sq_local_tail - atomic_load(sq_head) >= sq_entries)
             return null;
         u32 idx = sq_local_tail & sq_mask;
         sq_array[idx as isize] = idx;
@@ -335,7 +335,7 @@ pub struct Ring {
             return err;
         u32 to_submit = sq_local_tail - *sq_tail;
         if (to_submit > 0)
-            *sq_tail = sq_local_tail;
+            atomic_store(sq_tail, sq_local_tail);
         if (to_submit == 0 && wait_nr == 0)
             return 0;
         u32 flags = if (wait_nr > 0) IORING_ENTER_GETEVENTS else 0;
@@ -354,10 +354,10 @@ pub struct Ring {
         if (ring_fd < 0)
             return false;
         u32 head = *cq_head;
-        if (head == *cq_tail)
+        if (head == atomic_load(cq_tail))
             return false;
         *out = cqes[(head & cq_mask) as isize];
-        *cq_head = head + 1;
+        atomic_store(cq_head, head + 1);
         true
     }
 

@@ -181,19 +181,6 @@ fn conn_destroy(*Conn c) {
     free(c as *u8);
 }
 
-fn i32 hex_val(u8 c) {
-    switch c {
-    case '0'..'9':
-        (c - '0') as i32
-    case 'a'..'f':
-        (c - 'a' + 10) as i32
-    case 'A'..'F':
-        (c - 'A' + 10) as i32
-    default:
-        -1
-    }
-}
-
 // URL percent-decoding; rejects malformed %XX and embedded NUL
 fn bool url_decode(Str raw, *String out) {
     out.clear();
@@ -208,7 +195,7 @@ fn bool url_decode(Str raw, *String out) {
             c = ((hi << 4) | lo) as u8;
             i += 2;
         }
-        if (c == 0)
+        if (c == 0 || c == '\r' || c == '\n')
             return false;
         out.push(c);
     }
@@ -651,19 +638,44 @@ fn bool flush_stream(*Conn c) {
     true
 }
 
-fn http_try_dispatch(*Conn c) {
+fn bool http_dispatch_one(*Conn c) {
     isize idx = c.inbuf.view().find(Str("\r\n\r\n"), 0);
     if idx < 0 {
         if c.inbuf.n >= MAX_REQ_HDR {
             c.keep_alive = false;
             http_send_error(c, 400, "Bad Request", null, false);
+            return true;
         }
-        return;
+        return false;
     }
     String req(c.inbuf.p, idx);
     c.inbuf.consume(idx + 4);
     http_handle_request(c, req.view());
-    http_on_write(c);
+    true
+}
+
+fn http_on_write(*Conn c) {
+    while !c.dead {
+        if !flush_stream(c) {
+            c.dead = true;
+            return;
+        }
+        if (c.out_off < c.outbuf.n || c.file_left > 0)
+            return;
+        conn_close_file(c);
+        c.sending = false;
+        if !c.keep_alive {
+            c.dead = true;
+            return;
+        }
+        if (c.inbuf.n == 0 || !http_dispatch_one(c))
+            return;
+    }
+}
+
+fn http_try_dispatch(*Conn c) {
+    if (http_dispatch_one(c))
+        http_on_write(c);
 }
 
 fn http_on_read(*Conn c) {
@@ -691,21 +703,6 @@ fn http_on_read(*Conn c) {
     }
 }
 
-fn http_on_write(*Conn c) {
-    if !flush_stream(c) {
-        c.dead = true;
-        return;
-    }
-    if c.out_off == c.outbuf.n && c.file_left == 0 {
-        conn_close_file(c);
-        c.sending = false;
-        if (!c.keep_alive)
-            c.dead = true;
-        else if (c.inbuf.n > 0)
-            http_try_dispatch(c);
-    }
-}
-
 fn ftp_reply(*Conn c, *u8 msg) {
     c.outbuf.append_c(msg);
 }
@@ -716,21 +713,6 @@ fn ftp_close_data(*Conn c) {
         c.peer.dead = true;
         c.peer = null;
     }
-}
-
-fn format_mode(*u8 out, u32 mode) {
-    u32 t = mode & S_IFMT;
-    out[0] = if (t == S_IFDIR) 'd' else if (t == S_IFLNK) 'l' else '-';
-    out[1] = if ((mode & 0o400) != 0) 'r' else '-';
-    out[2] = if ((mode & 0o200) != 0) 'w' else '-';
-    out[3] = if ((mode & 0o100) != 0) 'x' else '-';
-    out[4] = if ((mode & 0o040) != 0) 'r' else '-';
-    out[5] = if ((mode & 0o020) != 0) 'w' else '-';
-    out[6] = if ((mode & 0o010) != 0) 'x' else '-';
-    out[7] = if ((mode & 0o004) != 0) 'r' else '-';
-    out[8] = if ((mode & 0o002) != 0) 'w' else '-';
-    out[9] = if ((mode & 0o001) != 0) 'x' else '-';
-    out[10] = 0;
 }
 
 fn ftp_open_pasv(*Conn c, bool extended) {
@@ -794,12 +776,12 @@ fn ftp_cmd_list(*Conn c, Str arg) {
         }
         for (isize i = 0; i < ents.len(); i += 1) {
             *DirEnt e = ents.at(i);
-            format_mode(&mbuf[0], e.st.mode);
+            format_mode(e.st.mode, &mbuf[0]);
             fmt(&list, "%s 1 ftp ftp %u Jan 01 00:00 %s\r\n", &mbuf[0], e.st.size, e.name);
         }
         free_dirents(&ents);
     } else {
-        format_mode(&mbuf[0], st.mode);
+        format_mode(st.mode, &mbuf[0]);
         Str vv = vpath.view();
         isize sl = vv.rfind_byte('/');
         Str base = vv;

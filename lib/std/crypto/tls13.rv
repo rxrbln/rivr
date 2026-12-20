@@ -85,6 +85,7 @@ pub fn tls13_early_secret(*u8 early32) {
 pub fn tls13_handshake_secrets(*u8 early32, *u8 shared32, *u8 ch_sh_hash32, *u8 hs_secret32,
         *u8 c_hs32, *u8 s_hs32) {
     [32]u8 empty_hash, derived;
+    defer wipe_bytes(&derived[0], sizeof(derived));
     [1]u8 empty;
     sha256(&empty[0], 0, &empty_hash[0]);
     tls13_derive_secret(early32, "derived", 7, &empty_hash[0], &derived[0]);
@@ -95,6 +96,10 @@ pub fn tls13_handshake_secrets(*u8 early32, *u8 shared32, *u8 ch_sh_hash32, *u8 
 
 pub fn tls13_app_secrets(*u8 hs_secret32, *u8 full_hs_hash32, *u8 c_app32, *u8 s_app32) {
     [32]u8 empty_hash, z, derived, master;
+    defer {
+        wipe_bytes(&derived[0], sizeof(derived));
+        wipe_bytes(&master[0], sizeof(master));
+    }
     [1]u8 empty;
     mem_set(&z[0], 0, 32);
     sha256(&empty[0], 0, &empty_hash[0]);

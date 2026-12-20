@@ -40,54 +40,6 @@ fn bool read_file_all(*u8 path, *String out) {
     false
 }
 
-fn mkdir_p(*u8 path, i64 mode) {
-    String cur;
-    isize n = strlen(path) as isize;
-    for (isize i = 0; i < n; i += 1) {
-        if (i > 0 && path[i] == '/')
-            mkdir(cur.c(), mode);
-        cur.push(path[i]);
-    }
-    if (cur.len() > 0)
-        mkdir(cur.c(), mode);
-}
-
-fn mkdir_parents(*u8 path) {
-    isize n = strlen(path) as isize, last = -1;
-    for (isize i = 0; i < n; i += 1)
-        if (path[i] == '/')
-            last = i;
-    if last > 0 {
-        String p;
-        p.append(path, last);
-        mkdir_p(p.c(), MODE_DIR);
-    }
-}
-
-// sanitize archive entry path: strip leading '/' and reject '..' components
-fn bool safe_path(*u8 raw, *String out) {
-    out.clear();
-    isize i = 0;
-    while (raw[i] == '/')
-        i += 1;
-    isize n = strlen(raw) as isize;
-    if (i >= n)
-        return false;
-    isize seg = i;
-    for (isize k = i; k <= n; k += 1) {
-        if k == n || raw[k] == '/' {
-            isize slen = k - seg;
-            if (slen == 2 && raw[seg] == '.' && raw[seg + 1] == '.')
-                return false;
-            seg = k + 1;
-        }
-    }
-    out.append(&raw[i], n - i);
-    while (out.len() > 1 && out.at(out.len() - 1) == '/')
-        out.set_len(out.len() - 1);
-    out.len() > 0
-}
-
 struct CdEntry {
     isize name_off, name_len;
     isize local_off;

@@ -281,7 +281,7 @@ static void handle_client(int fd, int mode) {
     RAND_bytes(cookie, 16);
     b_bytes(&is_buf, cookie, 16);
     b_cstr(&is_buf, "ecdh-sha2-nistp256");
-    b_cstr(&is_buf, "ssh-ed25519");
+    b_cstr(&is_buf, "ecdsa-sha2-nistp256");
     const char *cipher = (mode == 2) ? "aes128-gcm@openssh.com" : "aes128-ctr";
     b_cstr(&is_buf, cipher);
     b_cstr(&is_buf, cipher);
@@ -335,14 +335,16 @@ static void handle_client(int fd, int mode) {
     EVP_PKEY_free(skey);
     if (slen != 32) return;
 
-    // Dummy host key blob and signature
+    // Real P-256 host key blob and signature (RFC 5656)
+    EVP_PKEY *hkey = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256");
+    unsigned char hpub[65];
+    size_t hpub_len = sizeof(hpub);
+    if (!hkey || !EVP_PKEY_get_octet_string_param(hkey, OSSL_PKEY_PARAM_PUB_KEY, hpub, sizeof(hpub), &hpub_len))
+        return;
     Buf ks = {0}, sig = {0};
-    b_cstr(&ks, "ssh-ed25519");
-    unsigned char pub32[32] = {1, 2, 3, 4};
-    b_str(&ks, pub32, 32);
-    b_cstr(&sig, "ssh-ed25519");
-    unsigned char sig64[64] = {5, 6, 7, 8};
-    b_str(&sig, sig64, 64);
+    b_cstr(&ks, "ecdsa-sha2-nistp256");
+    b_cstr(&ks, "nistp256");
+    b_str(&ks, hpub, hpub_len);
 
     Buf kmp = {0};
     b_mpint(&kmp, shared, 32);
@@ -360,6 +362,26 @@ static void handle_client(int fd, int mode) {
     unsigned char H[32];
     unsigned int hlen = 32;
     EVP_Digest(h_in.b, h_in.n, H, &hlen, EVP_sha256(), NULL);
+
+    unsigned char der_sig[128];
+    size_t der_len = sizeof(der_sig);
+    EVP_MD_CTX *mctx = EVP_MD_CTX_new();
+    EVP_DigestSignInit(mctx, NULL, EVP_sha256(), NULL, hkey);
+    EVP_DigestSign(mctx, der_sig, &der_len, H, 32);
+    EVP_MD_CTX_free(mctx);
+    EVP_PKEY_free(hkey);
+    size_t dpos = 2;
+    if (der_sig[1] & 0x80) dpos += (der_sig[1] & 0x7f);
+    size_t rlen = der_sig[dpos + 1];
+    const unsigned char *rp = der_sig + dpos + 2;
+    dpos += 2 + rlen;
+    size_t slen2 = der_sig[dpos + 1];
+    const unsigned char *sp = der_sig + dpos + 2;
+    Buf sig_inner = {0};
+    b_mpint(&sig_inner, rp, rlen);
+    b_mpint(&sig_inner, sp, slen2);
+    b_cstr(&sig, "ecdsa-sha2-nistp256");
+    b_str(&sig, sig_inner.b, sig_inner.n);
 
     Buf reply = {0};
     b_u8(&reply, 31);

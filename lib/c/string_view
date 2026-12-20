@@ -40,8 +40,8 @@ class string_view {
   }
   size_t find(string_view s, size_t pos = 0) const {
     if (s.n_ == 0) return pos <= n_ ? pos : npos;
-    if (s.n_ > n_) return npos;
-    for (size_t i = pos; i + s.n_ <= n_; i++)
+    if (s.n_ > n_ || pos > n_ - s.n_) return npos;
+    for (size_t i = pos; i <= n_ - s.n_; i++)
       if (std::memcmp(p_ + i, s.p_, s.n_) == 0) return i;
     return npos;
   }

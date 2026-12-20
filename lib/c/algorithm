@@ -5,6 +5,9 @@
 #ifndef _RIVR_CXX_ALGORITHM
 #define _RIVR_CXX_ALGORITHM
 #include <cstddef>
+#include <cstdlib>
+#include <new>
+#include <type_traits>
 #include <utility>
 namespace std {
 template <typename T>
@@ -74,18 +77,18 @@ void sort(It first, It last, Comp comp) {
     return;
   }
   auto pivot = first[n / 2];
-  It i = first, j = last - 1;
+  ptrdiff_t i = 0, j = n - 1;
   while (i <= j) {
-    while (comp(*i, pivot)) ++i;
-    while (comp(pivot, *j)) --j;
+    while (comp(first[i], pivot)) ++i;
+    while (comp(pivot, first[j])) --j;
     if (i <= j) {
-      std::swap(*i, *j);
+      std::swap(first[i], first[j]);
       ++i;
       --j;
     }
   }
-  if (first < j) sort(first, j + 1, comp);
-  if (i < last) sort(i, last, comp);
+  if (0 < j) sort(first, first + j + 1, comp);
+  if (i < n) sort(first + i, last, comp);
 }
 
 template <typename It>
@@ -93,10 +96,55 @@ void sort(It first, It last) {
   sort(first, last, [](const auto& a, const auto& b) { return a < b; });
 }
 
+template <typename It, typename T, typename Comp>
+void __rivr_merge_sort(It first, ptrdiff_t n, T* buf, Comp comp) {
+  if (n <= 16) {
+    if (n > 1)
+      __rivr_ins_sort(first, first + n, comp);
+    return;
+  }
+  ptrdiff_t mid = n / 2;
+  __rivr_merge_sort(first, mid, buf, comp);
+  __rivr_merge_sort(first + mid, n - mid, buf, comp);
+  if (!comp(first[mid], first[mid - 1]))
+    return;
+  for (ptrdiff_t i = 0; i < mid; ++i)
+    ::new ((void*)(buf + i)) T(std::move(first[i]));
+  ptrdiff_t i = 0, j = mid, k = 0;
+  while (i < mid && j < n) {
+    if (comp(first[j], buf[i]))
+      first[k++] = std::move(first[j++]);
+    else
+      first[k++] = std::move(buf[i++]);
+  }
+  while (i < mid)
+    first[k++] = std::move(buf[i++]);
+  for (ptrdiff_t m = 0; m < mid; ++m)
+    buf[m].~T();
+}
+
 template <typename It, typename Comp>
 void stable_sort(It first, It last, Comp comp) {
-  if (last - first > 1)
+  ptrdiff_t n = last - first;
+  if (n <= 16) {
+    if (n > 1)
+      __rivr_ins_sort(first, last, comp);
+    return;
+  }
+  using T = typename remove_cv<typename remove_reference<decltype(*first)>::type>::type;
+  ptrdiff_t half = n / 2;
+  T* buf = (T*)std::malloc((size_t)half * sizeof(T));
+  if (!buf) {
     __rivr_ins_sort(first, last, comp);
+    return;
+  }
+  __rivr_merge_sort(first, n, buf, comp);
+  std::free(buf);
+}
+
+template <typename It>
+void stable_sort(It first, It last) {
+  stable_sort(first, last, [](const auto& a, const auto& b) { return a < b; });
 }
 }
 #endif

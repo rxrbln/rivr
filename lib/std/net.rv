@@ -105,7 +105,8 @@ fn bool dns_query(Str host, u32 ns_ip, *u32 out) {
     false
 }
 
-fn bool lookup_dns(Str host, *u32 out) {
+// parse IPv4 nameservers from /etc/resolv.conf into out
+fn bool read_nameservers(*Vec<u32> out) {
     String text;
     if (!read_file("/etc/resolv.conf", &text))
         return false;
@@ -125,10 +126,20 @@ fn bool lookup_dns(Str host, *u32 out) {
             while (sp < rest.n && !is_space(rest.p[sp]))
                 sp += 1;
             u32 ns_ip = 0;
-            if (parse_ipv4(rest.slice(0, sp), &ns_ip) && dns_query(host, ns_ip, out))
-                return true;
+            if (parse_ipv4(rest.slice(0, sp), &ns_ip))
+                out.push(ns_ip);
         }
     }
+    out.len() > 0
+}
+
+fn bool lookup_dns(Str host, *u32 out) {
+    Vec<u32> nss;
+    if (!read_nameservers(&nss))
+        return false;
+    for (isize i = 0; i < nss.len(); i += 1)
+        if (dns_query(host, nss.data()[i], out))
+            return true;
     false
 }
 
@@ -392,29 +403,11 @@ pub fn *u8 dns_type_name(u16 t) {
 }
 
 pub fn bool default_nameserver(*u32 out) {
-    String text;
-    if (!read_file("/etc/resolv.conf", &text))
+    Vec<u32> nss;
+    if (!read_nameservers(&nss))
         return false;
-    Str s = text.view();
-    Str key("nameserver");
-    isize pos = 0;
-    while pos < s.n {
-        isize nl = s.find_byte('\n', pos);
-        isize end = if (nl < 0) s.n else nl;
-        Str raw = s.slice(pos, end);
-        Str line = raw.trim();
-        pos = if (nl < 0) s.n else nl + 1;
-        if line.starts_with(key) && line.n > key.n && is_space(line.p[key.n]) {
-            Str after = line.from(key.n);
-            Str rest = after.trim();
-            isize sp = 0;
-            while (sp < rest.n && !is_space(rest.p[sp]))
-                sp += 1;
-            if (parse_ipv4(rest.slice(0, sp), out))
-                return true;
-        }
-    }
-    false
+    *out = nss.data()[0];
+    true
 }
 
 // decode a RFC 1035 wire-format domain name (with compression pointers); returns next offset

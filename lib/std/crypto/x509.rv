@@ -575,14 +575,6 @@ fn i64, bool parse_digits(*u8 p, isize n) {
     return v, true;
 }
 
-fn i64 days_in_month(i64 y, i64 m) {
-    if (m == 2)
-        return if (is_leap_year(y)) 29 else 28;
-    if (m == 4 || m == 6 || m == 9 || m == 11)
-        return 30;
-    31
-}
-
 fn bool parse_x509_time(*DerReader r, *i64 out) {
     u8 tag = 0;
     DerSlice v;
@@ -1097,16 +1089,6 @@ pub fn bool x509_dns_match(*u8 pat, isize plen, *u8 host, isize hlen) {
     ascii_eq_ci(pat, plen, host, hlen)
 }
 
-fn i32 hex_val(u8 c) {
-    if (c >= '0' && c <= '9')
-        return (c - '0') as i32;
-    if (c >= 'a' && c <= 'f')
-        return (c - 'a' + 10) as i32;
-    if (c >= 'A' && c <= 'F')
-        return (c - 'A' + 10) as i32;
-    -1
-}
-
 // parse IPv6 literal (RFC 4291 / RFC 5952, including "::" and embedded IPv4) into 16 BE bytes
 fn bool parse_ipv6(Str s, *u8 out16) {
     if (s.n < 2)
@@ -1256,6 +1238,9 @@ struct X509Range {
 pub struct X509TrustStore {
     Vec<u8> der_buf;
     Vec<X509Range> certs;
+    Vec<X509Cert> parsed;
+    *u8 parsed_base;
+    isize parsed_n;
 
     fn isize count() return certs.len();
 
@@ -1263,6 +1248,20 @@ pub struct X509TrustStore {
         *X509Range r = certs.at(i);
         DerSlice s = { .p = &der_buf.data()[r.off], .n = r.len };
         s
+    }
+
+    fn ensure_parsed() {
+        if (parsed_n == certs.len() && parsed_base == der_buf.data())
+            return;
+        parsed.clear();
+        for (isize i = 0; i < certs.len(); i += 1) {
+            DerSlice ca_der = cert_at(i);
+            X509Cert ca;
+            if (x509_parse(ca_der.p, ca_der.n, &ca))
+                parsed.push(ca);
+        }
+        parsed_base = der_buf.data();
+        parsed_n = certs.len();
     }
 
     fn bool add_der(*u8 der, isize len) {
@@ -1276,18 +1275,17 @@ pub struct X509TrustStore {
     }
 
     fn bool load_pem(*u8 pem, isize len) {
-        const *u8 BEGIN_MARK = "-----BEGIN CERTIFICATE-----";
-        const isize BEGIN_LEN = 27;
-        const *u8 END_MARK = "-----END CERTIFICATE-----";
-        const isize END_LEN = 25;
+        Str pem_s(pem, len);
+        Str begin_s("-----BEGIN CERTIFICATE-----");
+        Str end_s("-----END CERTIFICATE-----");
 
         isize pos = 0, added = 0;
-        while pos + BEGIN_LEN <= len {
-            isize bpos = find_sub(pem, len, pos, BEGIN_MARK, BEGIN_LEN);
+        while pos + begin_s.n <= len {
+            isize bpos = pem_s.find(begin_s, pos);
             if (bpos < 0)
                 break;
-            isize body_start = bpos + BEGIN_LEN;
-            isize epos = find_sub(pem, len, body_start, END_MARK, END_LEN);
+            isize body_start = bpos + begin_s.n;
+            isize epos = pem_s.find(end_s, body_start);
             if (epos < 0)
                 break;
             isize off = der_buf.len();
@@ -1299,8 +1297,10 @@ pub struct X509TrustStore {
             } else {
                 der_buf.truncate(off);
             }
-            pos = epos + END_LEN;
+            pos = epos + end_s.n;
         }
+        if (added > 0)
+            ensure_parsed();
         added > 0
     }
 
@@ -1334,21 +1334,6 @@ pub struct X509TrustStore {
             return true;
         load_file("/etc/ssl/cert.pem")
     }
-}
-
-fn isize find_sub(*u8 hay, isize hlen, isize from, *u8 needle, isize nlen) {
-    for (isize i = from; i + nlen <= hlen; i += 1) {
-        bool eq = true;
-        for (isize j = 0; j < nlen; j += 1) {
-            if hay[i + j] != needle[j] {
-                eq = false;
-                break;
-            }
-        }
-        if (eq)
-            return i;
-    }
-    -1
 }
 
 fn i32 b64_val(u8 c) {
@@ -1416,6 +1401,7 @@ pub fn *X509TrustStore x509_system_store() {
     if !s.load_system() {
         free(s.der_buf.data());
         free(s.certs.data() as *u8);
+        free(s.parsed.data() as *u8);
         free(s as *u8);
         return null;
     }
@@ -1443,11 +1429,9 @@ fn bool x509_verify_chain_dfs(*X509Cert cur, *DerSlice peer_certs, isize n_peer,
         *isize sig_budget, *bool hit_depth) {
     // 1. Check if cur is signed by a trusted CA in store
     if store != null {
-        for (isize i = 0; i < store.count(); i += 1) {
-            DerSlice ca_der = store.cert_at(i);
-            X509Cert ca;
-            if (!x509_parse(ca_der.p, ca_der.n, &ca))
-                continue;
+        store.ensure_parsed();
+        for (isize i = 0; i < store.parsed.len(); i += 1) {
+            *X509Cert ca = store.parsed.at(i);
             if (!der_eq(cur.issuer, ca.subject))
                 continue;
             if (now < ca.not_before || now > ca.not_after)
@@ -1456,12 +1440,12 @@ fn bool x509_verify_chain_dfs(*X509Cert cur, *DerSlice peer_certs, isize n_peer,
                 continue;
             if (ca.has_path_len && depth as i64 > ca.path_len)
                 continue;
-            if (!x509_ca_usage_ok(&ca))
+            if (!x509_ca_usage_ok(ca))
                 continue;
             if (*sig_budget <= 0)
                 return false;
             *sig_budget -= 1;
-            if (x509_verify_cert_sig(cur, &ca))
+            if (x509_verify_cert_sig(cur, ca))
                 return true;
         }
     }

@@ -22,6 +22,16 @@ inline bool isinf(float x) {
   v.f = x;
   return (v.u & 0x7fffffffU) == 0x7f800000U;
 }
+inline bool isfinite(double x) {
+  union { double d; unsigned long long u; } v;
+  v.d = x;
+  return (v.u & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
+}
+inline bool isfinite(float x) {
+  union { float f; unsigned int u; } v;
+  v.f = x;
+  return (v.u & 0x7f800000U) != 0x7f800000U;
+}
 inline bool signbit(double x) {
   union { double d; unsigned long long u; } v;
   v.d = x;

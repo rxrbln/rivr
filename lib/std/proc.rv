@@ -206,24 +206,6 @@ pub struct ProcInfo {
     [32]u8 comm;
 }
 
-fn append_dec(*String s, i64 v) {
-    if v == 0 {
-        s.push('0');
-        return;
-    }
-    [24]u8 tmp;
-    isize n = 0;
-    while v > 0 {
-        tmp[n] = ('0' + (v % 10) as u8);
-        v /= 10;
-        n += 1;
-    }
-    while n > 0 {
-        n -= 1;
-        s.push(tmp[n]);
-    }
-}
-
 fn bool proc_read_buf(*u8 path, *u8 buf, isize cap, *isize out_n) {
     i64 fd = open(path);
     if (fd < 0)
@@ -262,7 +244,7 @@ fn i64 proc_next_int(Str s, *isize pos) {
 pub fn bool read_proc_info(i64 pid, *ProcInfo out) {
     String path;
     path.append("/proc/");
-    append_dec(&path, pid);
+    path.append_i64(pid);
     isize dir_len = path.len();
     path.append("/stat");
 
@@ -312,7 +294,7 @@ pub fn bool read_proc_cmdline(i64 pid, *String out) {
     out.clear();
     String path;
     path.append("/proc/");
-    append_dec(&path, pid);
+    path.append_i64(pid);
     path.append("/cmdline");
     i64 fd = open(path.c(), O_RDONLY, 0);
     if (fd < 0)

@@ -71,12 +71,16 @@ pub struct Vec<T> {
             return;
         if (k > (~0 as usize >> 2) as isize - n)
             throw "std.vector: capacity overflow";
+        bool alias = p != null && (src as usize) >= (p as usize) &&
+            (src as usize) < (&p[cap] as usize);
+        usize off = if (alias) (src as usize) - (p as usize) else 0;
         isize need = n + k;
         if need > cap {
             isize grown = if (cap > (~0 as usize >> 2) as isize) need else max(cap * 2, 8);
             reserve(max(grown, need));
         }
-        mem_copy(&p[n] as *u8, src as *u8, k * sizeof(T));
+        *u8 s = if (alias) &((p as *u8)[off]) else src as *u8;
+        mem_move(&p[n] as *u8, s, k * sizeof(T));
         n = need;
     }
 

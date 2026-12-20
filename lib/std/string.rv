@@ -273,6 +273,17 @@ pub fn bool is_cntrl(u8 c) return (ascii_class(c) & CC_ALLCNTRL) != 0;
 pub fn bool is_print(u8 c) return (ascii_class(c) & CC_PRINT) != 0;
 pub fn bool is_graph(u8 c) return (ascii_class(c) & CC_GRAPH) != 0;
 
+// numeric value of a hex digit (0-15), or -1 if not a hex digit
+pub fn i32 hex_val(u8 c) {
+    if (c >= '0' && c <= '9')
+        return (c - '0') as i32;
+    if (c >= 'a' && c <= 'f')
+        return (c - 'a' + 10) as i32;
+    if (c >= 'A' && c <= 'F')
+        return (c - 'A' + 10) as i32;
+    -1
+}
+
 // a view of n bytes at p, not necessarily followed by a 0 (the views of a
 // whole String and of a C string are); copied freely, valid while the
 // bytes are. Positions are clamped to the bytes (as Lua's string.sub

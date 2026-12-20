@@ -22,8 +22,6 @@ const [12]*u8 MONTH_NAMES = [
     "July", "August", "September", "October", "November", "December",
 ];
 
-const [12]i64 MONTH_LEN = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
 struct Opts {
     bool monday, julian, year, three;
 }
@@ -39,11 +37,6 @@ const []Opt OPTS = [
     "display Monday as first day of the week" },
     { 'y', "year", null, Kind.Flag, { .flag = &o.year }, "display a calendar for the whole year" },
 ];
-
-fn i64 days_in_month(i64 y, i64 m) {
-    i64 d = MONTH_LEN[(m - 1) as isize];
-    if (m == 2 && is_leap_year(y)) d + 1 else d
-}
 
 // 0 = Sunday .. 6 = Saturday
 fn isize weekday_of(i64 y, i64 m, i64 d) {

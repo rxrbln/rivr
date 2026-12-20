@@ -48,19 +48,6 @@ fn bool is_zero_block(*u8 h) {
     true
 }
 
-fn i64 read_exact(i64 fd, *u8 buf, isize n) {
-    isize got = 0;
-    while got < n {
-        i64 r = read(fd, &buf[got], (n - got) as i64);
-        if (r < 0)
-            return r;
-        if (r == 0)
-            break;
-        got += r as isize;
-    }
-    got as i64
-}
-
 fn bool skip_bytes(i64 fd, u64 n) {
     IoBuf iob;
     while n > 0 {
@@ -222,38 +209,6 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
     true
 }
 
-fn mkdir_p(*u8 path, i64 mode) {
-    String cur;
-    isize n = strlen(path) as isize;
-    for (isize i = 0; i < n; i += 1) {
-        if (i > 0 && path[i] == '/')
-            mkdir(cur.c(), mode);
-        cur.push(path[i]);
-    }
-    if (cur.len() > 0)
-        mkdir(cur.c(), mode);
-}
-
-fn mkdir_parents(*u8 path) {
-    isize n = strlen(path) as isize, last = -1;
-    for (isize i = 0; i < n; i += 1)
-        if (path[i] == '/')
-            last = i;
-    if last > 0 {
-        String p;
-        p.append(path, last);
-        mkdir_p(p.c(), 0x1ed);  // 0755
-    }
-}
-
-fn format_mode(u8 tflag, u64 mode, *u8 out) {
-    out[0] = if (tflag == '5') 'd' else if (tflag == '2') 'l' else '-';
-    *u8 bits = "rwxrwxrwx";
-    for (isize i = 0; i < 9; i += 1)
-        out[1 + i] = if ((mode >> (8 - i) as u64) & 1 != 0) bits[i] else '-';
-    out[10] = 0;
-}
-
 fn isize strnlen_c(*u8 p, isize max_n) {
     isize i = 0;
     while (i < max_n && p[i] != 0)
@@ -278,28 +233,6 @@ fn bool strip_path(Str in, i64 n, *String out) {
     }
     out.append(&in.p[i], in.n - i);
     true
-}
-
-// sanitize archive entry path: strip leading '/' and reject '..' components
-fn bool safe_path(*u8 raw, *String out) {
-    out.clear();
-    isize i = 0;
-    while (raw[i] == '/')
-        i += 1;
-    isize n = strlen(raw) as isize;
-    if (i >= n)
-        return false;
-    isize seg = i;
-    for (isize k = i; k <= n; k += 1) {
-        if k == n || raw[k] == '/' {
-            isize slen = k - seg;
-            if (slen == 2 && raw[seg] == '.' && raw[seg + 1] == '.')
-                return false;
-            seg = k + 1;
-        }
-    }
-    out.append(&raw[i], n - i);
-    out.len() > 0
 }
 
 fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components) {
@@ -333,6 +266,10 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
 
         // GNU long name ('L') or PAX extended header ('x'/'g')
         if tflag == 'L' {
+            if size > 64 * 1024 {
+                fprintf(stderr, "tar: long name too large\n");
+                return false;
+            }
             long_name.clear();
             [IO_BUF]u8 buf;
             u64 left = size;
@@ -375,7 +312,8 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
         if !extract {
             if verbose {
                 [11]u8 ms;
-                format_mode(tflag, mode, &ms[0]);
+                u32 ftype = if (tflag == '5') S_IFDIR else if (tflag == '2') S_IFLNK else S_IFREG;
+                format_mode(ftype | mode as u32, &ms[0]);
                 if (tflag == '2')
                     printf("%s %u/%u %u %s -> %s\n", &ms[0], uid, gid, size, name.c(), link.c());
                 else
@@ -411,19 +349,42 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
         }
 
         if (verbose)
-            printf("%s\n", path.c());
+            printf("%s%s\n", path.c(), if (tflag == '5') "/" else "");
 
         // strip trailing slashes for filesystem calls
         while (path.len() > 1 && path.at(path.len() - 1) == '/')
             path.set_len(path.len() - 1);
 
+        if has_symlink_parent(path.c()) {
+            fprintf(stderr, "tar: refusing to extract through symlink: %s\n", path.c());
+            ok = false;
+            if (!skip_bytes(in_fd, size + pad))
+                return false;
+            continue;
+        }
+
         if tflag == '5' {
+            Stat dst_st;
+            if lstat(path.c(), &dst_st) == 0 && dst_st.is_link() {
+                fprintf(stderr, "tar: refusing to extract directory over symlink: %s\n", path.c());
+                ok = false;
+                if (!skip_bytes(in_fd, size + pad))
+                    return false;
+                continue;
+            }
             mkdir_p(path.c(), 0x1ed);
             if (mode != 0)
                 chmod(path.c(), mode as i64);
             if (!skip_bytes(in_fd, size + pad))
                 return false;
         } else if tflag == '2' {
+            if !safe_link_target(path.view(), link.view()) {
+                fprintf(stderr, "tar: skipping unsafe symlink: %s -> %s\n", path.c(), link.c());
+                ok = false;
+                if (!skip_bytes(in_fd, size + pad))
+                    return false;
+                continue;
+            }
             mkdir_parents(path.c());
             unlink(path.c());
             i64 sr = symlink(link.c(), path.c());

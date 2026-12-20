@@ -61,6 +61,8 @@ pub struct TlsConn {
     }
 
     fn wipe_secrets() {
+        wipe_bytes(&client_gcm as *u8, sizeof(Aes128Gcm));
+        wipe_bytes(&server_gcm as *u8, sizeof(Aes128Gcm));
         wipe_bytes(&client_iv[0], sizeof(client_iv));
         wipe_bytes(&server_iv[0], sizeof(server_iv));
         wipe_bytes(&rbuf[0], sizeof(rbuf));
@@ -81,18 +83,13 @@ pub struct TlsConn {
 }
 
 // read exactly n bytes; returns 1 on success, 0 on clean EOF at start, -1 on error/short read
-fn i64 read_exact(i64 fd, *u8 p, isize n) {
-    isize off = 0;
-    while off < n {
-        i64 r = read(fd, &p[off], (n - off) as i64);
-        if (r > 0)
-            off += r as isize;
-        else if (r == 0)
-            return if (off == 0) 0 else -1;
-        else if (r != -EINTR)
-            return -1;
-    }
-    1
+fn i64 tls_read_exact(i64 fd, *u8 p, isize n) {
+    i64 r = read_exact(fd, p, n);
+    if (r == n as i64)
+        return 1;
+    if (r == 0)
+        return 0;
+    -1
 }
 
 fn bool send_record_plain(i64 fd, u8 ctype, *u8 payload, isize len) {
@@ -153,7 +150,7 @@ fn bool send_record_enc(*TlsConn c, u8 ctype, *u8 pt, isize pt_len) {
 // read one raw TLS record into buf; returns 1 on success, 0 on clean EOF, -1 on error
 fn i64 recv_record_raw(i64 fd, *u8 ctype_out, *u8 buf, isize cap, *isize len_out) {
     [TLS_RECORD_HDR]u8 hdr;
-    i64 r = read_exact(fd, &hdr[0], TLS_RECORD_HDR);
+    i64 r = tls_read_exact(fd, &hdr[0], TLS_RECORD_HDR);
     if (r <= 0)
         return r;
     if (hdr[1] != 0x03)
@@ -161,7 +158,7 @@ fn i64 recv_record_raw(i64 fd, *u8 ctype_out, *u8 buf, isize cap, *isize len_out
     isize rlen = load_be16(&hdr[3]) as isize;
     if (rlen > cap)
         return -1;
-    if (rlen > 0 && read_exact(fd, buf, rlen) != 1)
+    if (rlen > 0 && tls_read_exact(fd, buf, rlen) != 1)
         return -1;
     *ctype_out = hdr[0];
     *len_out = rlen;
@@ -176,7 +173,7 @@ fn i64 recv_record_enc(*TlsConn c, *u8 ctype_out, *u8 out, *isize pt_len_out) {
         return -1;
     if c.is_tls13 {
         [TLS_RECORD_HDR]u8 hdr;
-        i64 r = read_exact(c.fd, &hdr[0], TLS_RECORD_HDR);
+        i64 r = tls_read_exact(c.fd, &hdr[0], TLS_RECORD_HDR);
         if (r <= 0)
             return r;
         if (hdr[1] != 0x03)
@@ -187,7 +184,7 @@ fn i64 recv_record_enc(*TlsConn c, *u8 ctype_out, *u8 out, *isize pt_len_out) {
             if (rlen != 1)
                 return -1;
             [1]u8 ccs;
-            if (read_exact(c.fd, &ccs[0], 1) != 1 || ccs[0] != 1)
+            if (tls_read_exact(c.fd, &ccs[0], 1) != 1 || ccs[0] != 1)
                 return -1;
             *ctype_out = CT_CCS;
             *pt_len_out = 0;
@@ -197,7 +194,7 @@ fn i64 recv_record_enc(*TlsConn c, *u8 ctype_out, *u8 out, *isize pt_len_out) {
             return -1;
         [TLS_MAX_CIPHER]u8 rec;
         mem_copy(&rec[0], &hdr[0], TLS_RECORD_HDR);
-        if (read_exact(c.fd, &rec[TLS_RECORD_HDR], rlen) != 1)
+        if (tls_read_exact(c.fd, &rec[TLS_RECORD_HDR], rlen) != 1)
             return -1;
         u8 inner_ct = 0;
         isize pt_len = tls13_open_record(&c.t13_skey[0], &c.t13_siv[0], c.server_seq, &rec[0],

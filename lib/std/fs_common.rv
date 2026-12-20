@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.fs;
+import std.str;
 import std.string;
 
 pub const u32 S_IFMT = 0xf000;
@@ -115,4 +116,127 @@ pub fn path_join(*String out, *u8 dir, Str name) {
     if (out.len() > 0 && out.at(out.len() - 1) != '/')
         out.push('/');
     out.append(name);
+}
+
+// create path and any missing parent directories
+pub fn mkdir_p(*u8 path, i64 mode) {
+    String cur;
+    isize n = strlen(path) as isize;
+    for (isize i = 0; i < n; i += 1) {
+        if (i > 0 && path[i] == '/')
+            mkdir(cur.c(), mode);
+        cur.push(path[i]);
+    }
+    if (cur.len() > 0)
+        mkdir(cur.c(), mode);
+}
+
+// create any missing parent directories of path
+pub fn mkdir_parents(*u8 path, i64 mode = 0o755) {
+    isize n = strlen(path) as isize, last = -1;
+    for (isize i = 0; i < n; i += 1)
+        if (path[i] == '/')
+            last = i;
+    if last > 0 {
+        String p;
+        p.append(path, last);
+        mkdir_p(p.c(), mode);
+    }
+}
+
+// sanitize archive entry path: strip leading '/' and reject '..' components
+pub fn bool safe_path(*u8 raw, *String out) {
+    out.clear();
+    isize i = 0;
+    while (raw[i] == '/')
+        i += 1;
+    isize n = strlen(raw) as isize;
+    if (i >= n)
+        return false;
+    isize seg = i;
+    for (isize k = i; k <= n; k += 1) {
+        if k == n || raw[k] == '/' {
+            isize slen = k - seg;
+            if (slen == 2 && raw[seg] == '.' && raw[seg + 1] == '.')
+                return false;
+            seg = k + 1;
+        }
+    }
+    out.append(&raw[i], n - i);
+    while (out.len() > 1 && out.at(out.len() - 1) == '/')
+        out.set_len(out.len() - 1);
+    out.len() > 0
+}
+
+// reject absolute symlink targets or relative ones escaping the extraction root
+pub fn bool safe_link_target(Str link_path, Str target) {
+    if (target.n == 0 || target.p[0] == '/')
+        return false;
+    for (isize k = 0; k < target.n; k += 1)
+        if (target.p[k] == 0)
+            return false;
+    isize last = -1;
+    for (isize i = 0; i < link_path.n; i += 1)
+        if (link_path.p[i] == '/')
+            last = i;
+    isize depth = 0, seg = 0;
+    for (isize k = 0; k <= last; k += 1) {
+        if k == last || link_path.p[k] == '/' {
+            isize slen = k - seg;
+            if (slen > 0 && !(slen == 1 && link_path.p[seg] == '.'))
+                depth += 1;
+            seg = k + 1;
+        }
+    }
+    seg = 0;
+    for (isize k = 0; k <= target.n; k += 1) {
+        if k == target.n || target.p[k] == '/' {
+            isize slen = k - seg;
+            if slen == 2 && target.p[seg] == '.' && target.p[seg + 1] == '.' {
+                depth -= 1;
+                if (depth < 0)
+                    return false;
+            } else if slen > 0 && !(slen == 1 && target.p[seg] == '.') {
+                depth += 1;
+            }
+            seg = k + 1;
+        }
+    }
+    true
+}
+
+// whether any parent directory component of path is a symlink
+pub fn bool has_symlink_parent(*u8 path) {
+    String cur;
+    isize n = strlen(path) as isize;
+    for (isize i = 0; i < n; i += 1) {
+        if i > 0 && path[i] == '/' {
+            Stat st;
+            if (lstat(cur.c(), &st) == 0 && st.is_link())
+                return true;
+        }
+        cur.push(path[i]);
+    }
+    false
+}
+
+// format POSIX mode bits into a 10-character ls-style string plus NUL (11 bytes)
+pub fn format_mode(u32 mode, *u8 out) {
+    u32 t = mode & S_IFMT;
+    out[0] = if (t == S_IFDIR) 'd' else if (t == S_IFLNK) 'l' else if (t ==
+        0x2000) 'c' else if (t == 0x6000) 'b' else if (t == 0x1000) 'p' else if (t ==
+        0xc000) 's' else '-';
+    out[1] = if ((mode & 0o400) != 0) 'r' else '-';
+    out[2] = if ((mode & 0o200) != 0) 'w' else '-';
+    out[3] = if ((mode & 0o4000) != 0) (if ((mode & 0o100) !=
+        0) 's' else 'S') else (if ((mode & 0o100) != 0) 'x' else '-');
+    out[4] = if ((mode & 0o040) != 0) 'r' else '-';
+    out[5] = if ((mode & 0o020) != 0) 'w' else '-';
+    out[6] = if ((mode & 0o2000) != 0) (if ((mode & 0o010) !=
+        0) 's' else 'S') else (if ((mode & 0o010) != 0) 'x' else '-');
+    out[7] = if ((mode & 0o004) != 0) 'r' else '-';
+    out[8] = if ((mode & 0o002) != 0) 'w' else '-';
+    out[9] = if ((mode & 0o1000) != 0) (if ((mode & 0o001) !=
+        0) 't' else 'T') else (if ((mode & 0o001) != 0) 'x' else '-');
+    out[10] = 0;
 }

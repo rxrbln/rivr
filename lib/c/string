@@ -45,15 +45,17 @@ class string {
     return *this;
   }
   void assign(const char* s, size_t n) {
+    bool alias = p_ && n && (size_t)s >= (size_t)p_ && (size_t)s < (size_t)(p_ + c_);
+    size_t off = alias ? (size_t)(s - p_) : 0;
     grow(n);
-    if (n) std::memcpy(p_, s, n);
+    if (n) std::memmove(p_, alias ? p_ + off : s, n);
     p_[n] = 0;
     n_ = n;
   }
   void clear() { n_ = 0; if (p_) p_[0] = 0; }
   string& erase(size_t pos = 0, size_t cnt = npos) {
     if (pos < n_) {
-      size_t k = (cnt == npos || pos + cnt > n_) ? n_ - pos : cnt;
+      size_t k = (cnt == npos || cnt > n_ - pos) ? n_ - pos : cnt;
       std::memmove(p_ + pos, p_ + pos + k, n_ - pos - k);
       n_ -= k;
       p_[n_] = 0;
@@ -63,8 +65,10 @@ class string {
   void push_back(char ch) { grow(n_ + 1); p_[n_++] = ch; p_[n_] = 0; }
   void append(const char* s, size_t n) {
     if (!n) return;
+    bool alias = p_ && (size_t)s >= (size_t)p_ && (size_t)s < (size_t)(p_ + c_);
+    size_t off = alias ? (size_t)(s - p_) : 0;
     grow(n_ + n);
-    std::memcpy(p_ + n_, s, n);
+    std::memmove(p_ + n_, alias ? p_ + off : s, n);
     n_ += n;
     p_[n_] = 0;
   }

@@ -8,6 +8,7 @@ import std;
 import std.crypto;
 import std.crypto.aes;
 import std.crypto.sha;
+import std.crypto.x509;
 import std.errno;
 import std.int;
 import std.io;
@@ -24,7 +25,7 @@ const u32 WIN_ADJUST_THRESH = 64 * 1024;
 
 const *u8 CLIENT_BANNER = "SSH-2.0-rivr_0.1";
 pub const *u8 KEX_ALGOS = "ecdh-sha2-nistp256";
-const *u8 HOST_KEY_ALGOS = "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-256,rsa-sha2-512,ssh-rsa";
+const *u8 HOST_KEY_ALGOS = "ecdsa-sha2-nistp256,rsa-sha2-256,rsa-sha2-512";
 pub const *u8 CIPHER_ALGOS = "aes128-ctr,aes128-gcm@openssh.com";
 pub const *u8 MAC_ALGOS = "hmac-sha2-256";
 pub const *u8 COMP_ALGOS = "none";
@@ -188,7 +189,7 @@ pub struct SshReader {
         if (!get_u32(&l))
             return false;
         isize sz = l as isize;
-        if (sz < 0 || pos + sz > n)
+        if (sz < 0 || sz > n - pos)
             return false;
         *out = &p[pos];
         *len = sz;
@@ -225,6 +226,7 @@ pub struct CipherState {
     u32 seq;
 
     ~CipherState() {
+        wipe_bytes(&aes as *u8, sizeof(Aes128));
         wipe_bytes(&key[0], sizeof(key));
         wipe_bytes(&iv[0], sizeof(iv));
         wipe_bytes(&mac_key[0], sizeof(mac_key));
@@ -233,15 +235,7 @@ pub struct CipherState {
 }
 
 pub fn bool read_exact_fd(i64 fd, *u8 dst, isize n) {
-    isize got = 0;
-    while got < n {
-        i64 r = read(fd, &dst[got], (n - got) as i64);
-        if (r > 0)
-            got += r as isize;
-        else if (r != -EINTR)
-            return false;
-    }
-    true
+    read_exact(fd, dst, n) == n as i64
 }
 
 fn ctr_inc(*u8 iv) {
@@ -363,6 +357,88 @@ fn print_host_fingerprint(*u8 prog, *u8 ks, isize ks_len) {
     for (isize i = 0; i < SHA256_SIZE; i += 1)
         fprintf(stderr, "%02x", fp[i] as u64);
     fprintf(stderr, "\n");
+}
+
+fn bool mpint_to_unsigned(Str mp, *DerSlice out) {
+    if (mp.n <= 0 || (mp.p[0] & 0x80) != 0)
+        return false;
+    isize off = 0;
+    while (off < mp.n && mp.p[off] == 0)
+        off += 1;
+    if (off >= mp.n)
+        return false;
+    out.p = &mp.p[off];
+    out.n = mp.n - off;
+    true
+}
+
+fn bool mpint_to_fixed(Str mp, *u8 out, isize out_len) {
+    DerSlice u;
+    if (!mpint_to_unsigned(mp, &u) || u.n > out_len)
+        return false;
+    mem_set(out, 0, out_len);
+    mem_copy(&out[out_len - u.n], u.p, u.n);
+    true
+}
+
+fn bool verify_host_sig(Str neg_host, *u8 ks, isize ks_len, *u8 sig, isize sig_len, *u8 h_val) {
+    SshReader sr(sig, sig_len);
+    Str sig_alg, sig_blob;
+    if (!sr.get_s(&sig_alg) || !sr.get_s(&sig_blob) || sr.pos != sr.n)
+        return false;
+    if (!sig_alg.eq(neg_host))
+        return false;
+
+    SshReader kr(ks, ks_len);
+    Str key_type;
+    if (!kr.get_s(&key_type))
+        return false;
+
+    if neg_host.eq_c("ecdsa-sha2-nistp256") {
+        if (!key_type.eq_c("ecdsa-sha2-nistp256"))
+            return false;
+        Str curve, q;
+        if (!kr.get_s(&curve) || !kr.get_s(&q) || kr.pos != kr.n)
+            return false;
+        if (!curve.eq_c("nistp256") || q.n != P256_PUB_SIZE)
+            return false;
+        SshReader br(sig_blob.p, sig_blob.n);
+        Str mr, ms;
+        if (!br.get_s(&mr) || !br.get_s(&ms) || br.pos != br.n)
+            return false;
+        [P256_SIZE]u8 r_be, s_be;
+        if (!mpint_to_fixed(mr, &r_be[0], P256_SIZE) || !mpint_to_fixed(ms, &s_be[0], P256_SIZE))
+            return false;
+        [SHA256_SIZE]u8 digest;
+        sha256(h_val, SHA256_SIZE, &digest[0]);
+        return p256_ecdsa_verify_raw(q.p, &digest[0], SHA256_SIZE, &r_be[0], &s_be[0]);
+    }
+
+    if neg_host.eq_c("rsa-sha2-256") || neg_host.eq_c("rsa-sha2-512") {
+        if (!key_type.eq_c("ssh-rsa"))
+            return false;
+        Str me, mn;
+        if (!kr.get_s(&me) || !kr.get_s(&mn) || kr.pos != kr.n)
+            return false;
+        DerSlice e_sl, n_sl;
+        if (!mpint_to_unsigned(me, &e_sl) || !mpint_to_unsigned(mn, &n_sl))
+            return false;
+        if (n_sl.n > 512 || sig_blob.n <= 0 || sig_blob.n > n_sl.n)
+            return false;
+        [512]u8 s_pad;
+        mem_set(&s_pad[0], 0, n_sl.n);
+        mem_copy(&s_pad[n_sl.n - sig_blob.n], sig_blob.p, sig_blob.n);
+        if neg_host.eq_c("rsa-sha2-256") {
+            [SHA256_SIZE]u8 digest;
+            sha256(h_val, SHA256_SIZE, &digest[0]);
+            return rsa_pkcs1_verify(n_sl, e_sl, &s_pad[0], n_sl.n, &digest[0], SHA256_SIZE);
+        }
+        [SHA512_SIZE]u8 digest;
+        sha512(h_val, SHA256_SIZE, &digest[0]);
+        return rsa_pkcs1_verify(n_sl, e_sl, &s_pad[0], n_sl.n, &digest[0], SHA512_SIZE);
+    }
+
+    false
 }
 
 fn bool prompt_password(Str user, Str host, *String out) {
@@ -741,6 +817,11 @@ pub struct SshConn {
         st.update(k_mpint.p, k_mpint.n);
         st.finish(&h_val[0]);
 
+        if !verify_host_sig(neg_host, ks, ks_len, sig, sig_len, &h_val[0]) {
+            fprintf(stderr, "%s: host key signature verification failed\n", prog_name());
+            return false;
+        }
+
         if !has_session_id {
             mem_copy(&session_id[0], &h_val[0], SHA256_SIZE);
             has_session_id = true;
@@ -845,7 +926,8 @@ pub struct SshConn {
                 return true;
             SshReader r(&rx_pkt.p[1], rx_pkt.n - 1);
             u32 nprompts = 0;
-            if (!r.skip_str() || !r.skip_str() || !r.skip_str() || !r.get_u32(&nprompts))
+            if (!r.skip_str() || !r.skip_str() || !r.skip_str() || !r.get_u32(&nprompts) ||
+                    nprompts > 64)
                 return false;
             tx_pkt.clear();
             tx_pkt.put_u8(SSH_MSG_USERAUTH_INFO_RESPONSE);
@@ -868,6 +950,8 @@ pub struct SshConn {
             return false;
 
         String methods, pass;
+        defer if (pass.len() > 0)
+            wipe_bytes(pass.c(), pass.len());
         bool ok = false;
 
         if env_pass != null {

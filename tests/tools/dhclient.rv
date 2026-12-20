@@ -83,19 +83,6 @@ fn *u8 dhcp_msg_name(u8 t) {
     }
 }
 
-fn i32 hex_digit(u8 c) {
-    switch c {
-    case '0'..'9':
-        (c - '0') as i32
-    case 'a'..'f':
-        (c - 'a' + 10) as i32
-    case 'A'..'F':
-        (c - 'A' + 10) as i32
-    default:
-        -1
-    }
-}
-
 fn bool parse_mac(Str s, *u8 out) {
     Str t = s.trim();
     if (t.n != 17)
@@ -104,7 +91,7 @@ fn bool parse_mac(Str s, *u8 out) {
         isize off = i * 3;
         if (i > 0 && t.p[off - 1] != ':')
             return false;
-        i32 hi = hex_digit(t.p[off]), lo = hex_digit(t.p[off + 1]);
+        i32 hi = hex_val(t.p[off]), lo = hex_val(t.p[off + 1]);
         if (hi < 0 || lo < 0)
             return false;
         out[i] = (hi << 4 | lo) as u8;
