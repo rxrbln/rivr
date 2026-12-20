@@ -175,14 +175,15 @@ struct Expr {
   EK k = EK::Int;
   bool neg = false;  // negated numeric literal
   Tok op = T_EOF;
-  u8 builtin = 0;    // a Builtin
-  bool multiOk : 1;  // Call: may give several results (taken apart)
-  bool ro : 1;       // read-only memory access (vtable lookup)
-  u8 lit : 2;        // Unary, Binary: Sema::isLit once asked, 1 no, 2 yes
-  u8 cRank : 2;      // C integer rank for _Generic (1: long, 2: long long, 3: plain char)
-  bool cConst : 1;   // C++ const-qualified lvalue
-  bool cXval : 1;    // C++ xvalue (rvalue reference result)
-  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false) {}
+  u8 builtin = 0;      // a Builtin
+  bool multiOk : 1;    // Call: may give several results (taken apart)
+  bool ro : 1;         // read-only memory access (vtable lookup)
+  u8 lit : 2;          // Unary, Binary: Sema::isLit once asked, 1 no, 2 yes
+  u8 cRank : 2;        // C integer rank for _Generic (1: long, 2: long long, 3: plain char)
+  bool cConst : 1;     // C++ const-qualified lvalue
+  bool cXval : 1;      // C++ xvalue (rvalue reference result)
+  bool cPtrConst : 1;  // C++ pointer-to-const (const T*)
+  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), cPtrConst(false) {}
   Loc loc;
   Sym sym = 0;
   Type* ty = nullptr;
@@ -439,8 +440,8 @@ struct Func {
   bool checked = false;
   bool inlineHint = false;
   bool noinline = false;  // 'inline fn'
-  bool cConv = false;       // 'fn cdecl'
-  bool variadic = false;    // C function defined with '...'
+  bool cConv = false;     // 'fn cdecl'
+  bool variadic = false;  // C function defined with '...'
   bool isConst = false, isPure = false;
   Sym section = 0;           // custom ELF section name, 0 = default
   bool pub = false;          // exported, visible in every file

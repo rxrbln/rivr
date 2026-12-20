@@ -429,6 +429,7 @@ struct PP {
   u32 counter = 0, depth = 0, macroDepth = 0;
   Sym punctSym[C_OTHER + 1] = {};
   Sym sDefined, sVaArgs, sVaOpt, sHasInclude, sHasNext;
+  Sym sHasBuiltin, sHasAttr, sHasCppAttr, sHasFeature, sHasExt, sIsIdent;
   Sym sIf, sIfdef, sIfndef, sElif, sElifdef, sElifndef, sElse, sEndif;
   Sym sInclude, sIncludeNext, sImport, sDefine, sUndef, sPragma, sOnce, sError, sWarning, sLine, sIdent;
   bool unsignedChar = false;
@@ -443,6 +444,12 @@ struct PP {
     sVaOpt = strtab.intern("__VA_OPT__");
     sHasInclude = strtab.intern("__has_include");
     sHasNext = strtab.intern("__has_include_next");
+    sHasBuiltin = strtab.intern("__has_builtin");
+    sHasAttr = strtab.intern("__has_attribute");
+    sHasCppAttr = strtab.intern("__has_cpp_attribute");
+    sHasFeature = strtab.intern("__has_feature");
+    sHasExt = strtab.intern("__has_extension");
+    sIsIdent = strtab.intern("__is_identifier");
     sIf = strtab.intern("if");
     sIfdef = strtab.intern("ifdef");
     sIfndef = strtab.intern("ifndef");
@@ -1060,6 +1067,11 @@ struct PP {
       return c.v ? a : b;
     }
   };
+  bool isFeatureOp(Sym s) const {
+    return s == sHasInclude || s == sHasNext || s == sHasBuiltin || s == sHasAttr || s == sHasCppAttr ||
+           s == sHasFeature || s == sHasExt || s == sIsIdent;
+  }
+
   bool condition(const Loc& l, Sym* guardOut = nullptr) {
     Vec<CTok> v, w, e;
     restOfLine(v);
@@ -1070,43 +1082,118 @@ struct PP {
                v[3].k == T_IDENT && v[4].k == T_RPAREN)
         *guardOut = v[3].s;
     }
-    for (u32 k = 0; k < v.n; k++) {
-      bool def = v[k].k == T_IDENT && v[k].s == sDefined, after = v[k].k == T_IDENT && v[k].s == sHasNext,
-           inc = after || (v[k].k == T_IDENT && v[k].s == sHasInclude);
-      if (!def && !inc) {
-        w.push(v[k]);
-        continue;
-      }
-      CTok at = v[k];
-      bool paren = k + 1 < v.n && v[k + 1].k == T_LPAREN, yes;
-      k += 1 + paren;
-      if (def) {
-        if (k >= v.n || v[k].k != T_IDENT)
-          cError(at.loc, "expected a name after 'defined'");
-        yes = macro(v[k].s) || v[k].s == sHasInclude || v[k].s == sHasNext;
-        if (paren) {
-          k++;
-          if (k >= v.n || v[k].k != T_RPAREN)
-            cError(at.loc, "expected ')' after 'defined('");
+    auto hasBuiltin = [](std::string_view n) -> bool {
+      static const char* const bs[] = {
+          "__builtin_expect",
+          "__builtin_unreachable",
+          "__builtin_trap",
+          "__builtin_clz",
+          "__builtin_clzl",
+          "__builtin_clzll",
+          "__builtin_ctz",
+          "__builtin_ctzl",
+          "__builtin_ctzll",
+          "__builtin_popcount",
+          "__builtin_popcountl",
+          "__builtin_popcountll",
+          "__builtin_bswap16",
+          "__builtin_bswap32",
+          "__builtin_bswap64",
+          "__builtin_memcpy",
+          "__builtin_memmove",
+          "__builtin_memset",
+          "__builtin_memcmp",
+          "__builtin_strlen",
+          "__builtin_alloca",
+          "__builtin_offsetof",
+          "__builtin_add_overflow",
+          "__builtin_sub_overflow",
+          "__builtin_mul_overflow",
+          "__builtin_constant_p",
+          "__builtin_prefetch",
+          "__builtin_huge_val",
+          "__builtin_huge_valf",
+          "__builtin_inf",
+          "__builtin_inff",
+          "__builtin_nan",
+          "__builtin_nanf",
+          "__builtin_fabs",
+          "__builtin_fabsf",
+          "__builtin_sqrt",
+          "__builtin_sqrtf",
+      };
+      for (const char* b : bs)
+        if (n == b)
+          return true;
+      return false;
+    };
+    auto hasAttr = [](std::string_view n) -> bool {
+      if (n.size() > 4 && n.substr(0, 2) == "__" && n.substr(n.size() - 2) == "__")
+        n = n.substr(2, n.size() - 4);
+      static const char* const as[] = {"packed", "aligned", "always_inline", "noinline", "unused", "noreturn",
+                                       "constructor", "destructor", "section", "deprecated", "visibility"};
+      for (const char* a : as)
+        if (n == a)
+          return true;
+      return false;
+    };
+    auto foldFeatureOps = [&](const Vec<CTok>& in, Vec<CTok>& out) {
+      for (u32 k = 0; k < in.n; k++) {
+        bool def = in[k].k == T_IDENT && in[k].s == sDefined;
+        bool fop = in[k].k == T_IDENT && isFeatureOp(in[k].s);
+        if (!def && !fop) {
+          out.push(in[k]);
+          continue;
         }
-      } else {
-        Vec<CTok> h;
-        for (u32 nest = 0; k < v.n && (v[k].k != T_RPAREN || nest); k++) {
-          nest += v[k].k == T_LPAREN;
-          nest -= v[k].k == T_RPAREN;
-          h.push(v[k]);
+        CTok at = in[k];
+        bool paren = k + 1 < in.n && in[k + 1].k == T_LPAREN, yes = false;
+        k += 1 + paren;
+        if (def) {
+          if (k >= in.n || in[k].k != T_IDENT)
+            cError(at.loc, "expected a name after 'defined'");
+          yes = macro(in[k].s) || isFeatureOp(in[k].s);
+          if (paren) {
+            k++;
+            if (k >= in.n || in[k].k != T_RPAREN)
+              cError(at.loc, "expected ')' after 'defined('");
+          }
+        } else if (at.s == sHasInclude || at.s == sHasNext) {
+          Vec<CTok> h;
+          for (u32 nest = 0; k < in.n && (in[k].k != T_RPAREN || nest); k++) {
+            nest += in[k].k == T_LPAREN;
+            nest -= in[k].k == T_RPAREN;
+            h.push(in[k]);
+          }
+          StrBuf name;
+          bool quote = false;
+          yes = headerName(h, name, quote) && find(name.sv(), quote, curFile()->path, at.s == sHasNext);
+        } else {
+          Sym arg = 0;
+          for (u32 nest = 0; k < in.n && (in[k].k != T_RPAREN || nest); k++) {
+            nest += in[k].k == T_LPAREN;
+            nest -= in[k].k == T_RPAREN;
+            if (!arg && in[k].k == T_IDENT)
+              arg = in[k].s;
+          }
+          std::string_view sv = arg ? S(arg) : std::string_view();
+          if (at.s == sHasBuiltin)
+            yes = hasBuiltin(sv);
+          else if (at.s == sHasAttr)
+            yes = hasAttr(sv);
+          else if (at.s == sIsIdent)
+            yes = true;
         }
-        StrBuf name;
-        bool quote = false;
-        yes = headerName(h, name, quote) && find(name.sv(), quote, curFile()->path, after);
+        out.push(mkTok(at, C_NUM, yes ? "1" : "0"));
       }
-      w.push(mkTok(at, C_NUM, yes ? "1" : "0"));
-    }
+    };
+    foldFeatureOps(v, w);
     expandAll(w, e);
-    Cond c{e, 0, l, 0, unsignedChar, c23};
+    Vec<CTok> e2;
+    foldFeatureOps(e, e2);
+    Cond c{e2, 0, l, 0, unsignedChar, c23};
     Val r = c.tern(true);
-    if (c.at < e.n)
-      cError(e[c.at].loc, "'%s' is not valid in #if", S(e[c.at].s));
+    if (c.at < e2.n)
+      cError(e2[c.at].loc, "'%s' is not valid in #if", S(e2[c.at].s));
     return r.v != 0;
   }
   // skips to the branch of the conditional that is taken, or its end
@@ -1169,7 +1256,7 @@ struct PP {
       cError(d.loc, "#%s needs a name", S(d.s));
     if (nameOut)
       *nameOut = v[0].s;
-    return (macro(v[0].s) || v[0].s == sHasInclude || v[0].s == sHasNext) == isDef;
+    return (macro(v[0].s) || isFeatureOp(v[0].s)) == isDef;
   }
 
   void defineLine(Vec<CTok>& v, const Loc& l) {
@@ -1431,11 +1518,31 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     out.put(orders[k]).put(' ').putU64(k).put('\n');
   // stdatomic.h's lock-free: atomic instructions (SPARC V7/V8's helpers take a lock)
   def("__rivr_atomic_lock_free", T.features & (FT_ATOMIC | FT_CAS) ? "2" : "0");
-  if (cxx)
+  if (cxx) {
     def("__cplusplus", cxxStd >= 2017 ? "201703L" : cxxStd >= 2014 ? "201402L"
                                                 : cxxStd >= 2011   ? "201103L"
                                                                    : "199711L");
-  else
+    if (cxxStd >= 2011) {
+      def("__cpp_rvalue_references", "200610L");
+      def("__cpp_variadic_templates", "200704L");
+      def("__cpp_alias_templates", "200704L");
+      def("__cpp_decltype", "200707L");
+      def("__cpp_lambdas", "200907L");
+      def("__cpp_range_based_for", "200907L");
+      def("__cpp_static_assert", cxxStd >= 2017 ? "201411L" : "200410L");
+      def("__cpp_constexpr", cxxStd >= 2017 ? "201603L" : cxxStd >= 2014 ? "201304L"
+                                                                         : "200704L");
+    }
+    if (cxxStd >= 2014) {
+      def("__cpp_generic_lambdas", "201304L");
+      def("__cpp_return_type_deduction", "201304L");
+    }
+    if (cxxStd >= 2017) {
+      def("__cpp_inline_variables", "201606L");
+      def("__cpp_if_constexpr", "201606L");
+      def("__cpp_structured_bindings", "201606L");
+    }
+  } else
     def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : "201112L");
   def("__CHAR_BIT__", "8");
   if (T.pe) {
@@ -1460,6 +1567,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
                                                    : "unsigned int");
   def("__PTRDIFF_TYPE__", l64 ? "long" : w64 ? "long long"
                                              : "int");
+  def("__UINTPTR_TYPE__", l64 ? "unsigned long" : w64 ? "unsigned long long"
+                                                      : "unsigned int");
+  def("__INTPTR_TYPE__", l64 ? "long" : w64 ? "long long"
+                                            : "int");
   def("__WCHAR_TYPE__", T.pe ? "unsigned short" : isTarget("arm") ? "unsigned int"
                                                                   : "int");
   def("__ORDER_LITTLE_ENDIAN__", "1234");
