@@ -148,6 +148,7 @@ enum Op : u16 {
   P_TAIL,
   P_RET,
   P_ENTRY,
+  P_FENCE,  // atomic_fence: RFC 9669 defines no memory ordering, so it only orders the compiler (MF_SIDE), no code
   OP_COUNT,
 };
 

@@ -425,7 +425,7 @@ struct Sel : ISel {
     c.imm = id;
     c.aux = (u16)mask;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       putI(P_MV, v(i), R0);
   }
 
@@ -558,9 +558,12 @@ struct Sel : ISel {
       break;
     case ::Op::Syscall: selectSyscall(i); break;
     case ::Op::AtomicRmw: {
-      if (i->imm == 0xf0)
+      if (i->imm == 0xf0) {
+        MInst& f = putP(P_FENCE);
+        f.flags = MF_SIDE;
         break;
-      bool fetch = i->users.n != 0 || i->imm == 0xe0;
+      }
+      bool fetch = hasRealUser(i) || i->imm == 0xe0;
       MInst m;
       m.op = i->size == 4 ? ATOMIC32 : ATOMIC64;
       m.coff = (i32)(i->imm | (fetch ? 1 : 0));
@@ -590,7 +593,7 @@ struct Sel : ISel {
       addBase(m, i->args[0], i->size);
       m.r[m.nd + m.nu++] = des;
       put(m);
-      if (i->users.n)
+      if (hasRealUser(i))
         putI(P_MV, v(i), R0);
       break;
     }

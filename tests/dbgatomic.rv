@@ -1,0 +1,20 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// -g changed x86 code: an atomic operation whose result only a debug marker
+// used was taken as used (a compare-exchange loop instead of lock xor)
+// flags: -Wno-unused-variable
+// exit: 0
+u64 g = 6;
+u32 h = 6;
+
+fn flip(u64 m) {
+    u64 old = atomic_xor(&g, m);
+    u64 ored = atomic_or(&g, m << 8);
+    u64 anded = atomic_and(&g, ~(m << 16));
+    u32 x = atomic_xor(&h, m as u32);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    flip(3);
+    if (g == 0x305 && h == 5) 0 else 1
+}

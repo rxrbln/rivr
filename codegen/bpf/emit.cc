@@ -104,7 +104,8 @@ static constexpr char names[] =
     "callx\0"
     "tail\0"
     "exit\0"
-    "entry\0";
+    "entry\0"
+    "fence\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 BPF::BPF(bool be) {
@@ -325,7 +326,8 @@ struct BpfEmitter : Emitter {
         insn((u8)(cls | op | BPF_K), m.r[0], 0, off, (i32)m.imm);
     };
     switch (m.op) {
-    case P_ENTRY: break;
+    case P_ENTRY:
+    case P_FENCE: break;
     case P_MV:
       if (m.r[0] != m.r[1])
         insn(BPF_ALU64 | 0xb0 | BPF_X, m.r[0], m.r[1], 0, 0);
