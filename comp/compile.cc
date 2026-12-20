@@ -323,11 +323,43 @@ static bool inlineHelper(IRModule& M, u32 fn) {
   return n == "__muldi3" || n == "__udivdi3" || n == "__divdi3" || n == "__umoddi3" || n == "__moddi3";
 }
 
+template <class PushFn>
+static void markGlobalLive(IRModule& M, u32 gi, Vec<u8>& liveGlob, Vec<u8>& liveFn, PushFn&& pushFn) {
+  if (gi >= M.globals.n)
+    return;
+  if (liveGlob.n < M.globals.n) {
+    u32 old = liveGlob.n;
+    liveGlob.resize(M.globals.n);
+    memset(liveGlob.p + old, 0, M.globals.n - old);
+  }
+  if (liveGlob[gi])
+    return;
+  Vec<u32> gwork;
+  liveGlob[gi] = 1;
+  gwork.push(gi);
+  while (gwork.n) {
+    const Global& g = M.globals[gwork.back()];
+    gwork.pop();
+    for (const GlobalRef& r : g.refs) {
+      if (r.func) {
+        if (!liveFn[r.index]) {
+          liveFn[r.index] = 1;
+          pushFn(r.index);
+        }
+      } else if (r.index < M.globals.n && !liveGlob[r.index]) {
+        liveGlob[r.index] = 1;
+        gwork.push(r.index);
+      }
+    }
+  }
+}
+
 // a program reaches the functions main calls, an object those its pub
-// functions call, both those whose addresses are in data; helpers: and the
-// builtin ones
-static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Vec<u32>& work) {
+// functions call, both those whose addresses are in non-weak data; weak
+// globals (e.g. C++ vtables) are traced lazily when live code references them
+static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Vec<u8>& liveGlob, Vec<u32>& work) {
   live.assign(M.funcs.n, 0);
+  liveGlob.assign(M.globals.n, 0);
   // the runtime function of main's arguments, where main takes them (Target::argsFn)
   IRFunc* argsFn = nullptr;
   if (M.argsFn && M.hasMain && M.funcs[M.mainIdx]->nparams)
@@ -340,26 +372,31 @@ static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Ve
       live[f->index] = 1;
       work.push(f->index);
     }
-  for (const Global& g : M.globals)
-    for (const GlobalRef& r : g.refs)
-      if (r.func && !live[r.index]) {
-        live[r.index] = 1;
-        work.push(r.index);
-      }
+  auto pushFn = [&](u32 fi) { work.push(fi); };
+  for (u32 gi = 0; gi < M.globals.n; gi++)
+    if (!M.globals[gi].weak)
+      markGlobalLive(M, gi, liveGlob, live, pushFn);
 }
 
 static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
   Vec<u32> work;
-  reachRoots(M, object, helpers, live, work);
+  Vec<u8> liveGlob;
+  reachRoots(M, object, helpers, live, liveGlob, work);
+  auto pushFn = [&](u32 fi) { work.push(fi); };
   while (work.n) {
     IRFunc* f = M.funcs[work.back()];
     work.pop();
     for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && !live[i->imm] && !(i->op == Op::Call && inlineHelper(M, (u32)i->imm))) {
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm] && !(i->op == Op::Call && inlineHelper(M, (u32)i->imm))) {
           live[i->imm] = 1;
           work.push((u32)i->imm);
+        } else if (i->op == Op::Global) {
+          markGlobalLive(M, (u32)i->imm, liveGlob, live, pushFn);
         }
+      }
   }
 }
 
@@ -1304,7 +1341,8 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
   for (IRFunc* g : M.funcs)
     if (done[g->index])
       fnSize[g->index] = irSize(g);
-  reachRoots(M, lib, false, live, fnWork);
+  Vec<u8> liveGlob;
+  reachRoots(M, lib, false, live, liveGlob, fnWork);
   // min-heap by IR size (excluding DbgValue so -g cannot change order) so
   // small functions release their IR before the largest function peaks
   auto fnBetter = [&](u32 a, u32 b) {
@@ -1370,12 +1408,17 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
     if (opt.verifyIr)
       irVerify(M, f, "expand");
     for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && !live[i->imm] &&
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm] &&
             !(i->op == Op::Call && inlineHelper(M, (u32)i->imm))) {
           live[i->imm] = 1;
           heapPush((u32)i->imm);
+        } else if (i->op == Op::Global) {
+          markGlobalLive(M, (u32)i->imm, liveGlob, live, heapPush);
         }
+      }
     if (!f->exported && f->nparams && f->blocks.n) {
       if (f->noCapture.n < f->nparams)
         f->noCapture.resize(f->nparams);
@@ -1502,12 +1545,12 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   };
   u32 nexport = 0;
   if (lib)
-    for (u32 gi = 0; gi < M.globals.n; gi++)
-      if (M.globals[gi].exported || M.globals[gi].section) {
+    for (u32 gi = 0; gi < M.globals.n; gi++) {
+      if ((M.globals[gi].exported && !M.globals[gi].weak) || M.globals[gi].section)
         use(gi);
-        if (M.globals[gi].exported)
-          nexport++;
-      }
+      if (M.globals[gi].exported)
+        nexport++;
+    }
   // the MIPS GOT: its reserved words and the words of all exported data after them
   if (o.got >= 0)
     for (u32 gi = (u32)o.got; gi <= (u32)o.got + nexport; gi++)

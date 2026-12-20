@@ -23,7 +23,7 @@ struct OptEpochs {
   u64 simpEpoch = 0, simpCfgEpoch = 0;
   u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
   u64 domCondEpoch = 0, domCondCfgEpoch = 0;
-  u64 domEpoch = 0, loopHeadersEpoch = 0;
+  u64 domEpoch = 0, domKidsEpoch = ~0ull, loopHeadersEpoch = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
   u32 writersAt = 0;  // memoryAt's index: IRFunc::writerGen + 1 when built
   u64 aoEpoch = 0;
@@ -57,6 +57,8 @@ struct Opt : OptEpochs {
     rpo = {};
     order = {};
     idom = {};
+    domIn = {};
+    domOut = {};
   }
   // -Os and -O1: no transformations that copy code
   bool lean() const { return M.size || M.level < 2; }
@@ -205,8 +207,9 @@ struct Opt : OptEpochs {
   Vec<Block*> loopHeaders;     // natural loop headers in rpo order
   Slice<i32> order, idom;      // by block id
   Vec<i32> firstKid, nextSib;  // dominator tree children as intrusive sibling lists
-  Vec<u32> domIn, domOut;      // Euler-tour timestamps on the dominator tree
+  Slice<u32> domIn, domOut;    // Euler-tour timestamps on the dominator tree
   void dominators();
+  void ensureDomKids();
   void ensureLoopHeaders();
   bool hasLoops() {
     ensureLoopHeaders();
@@ -357,6 +360,7 @@ struct Opt : OptEpochs {
   Vec<ExtStep> extPath;
   bool extendedFrom(Inst* x, u32 b, bool sign, u32 depth = 4);
   bool below(Inst* c, bool truth, Inst* v, u32 b, bool sign, bool dec, u32 depth);
+  bool guardedBelowBlk(Block* B, Inst* p, u32 b, bool sign, bool dec, u32 depth);
   bool guardedBelow(Inst* x, Inst* p, u32 b, bool sign, bool dec, u32 depth);
   bool edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign, bool dec, u32 depth);
   bool fitsIncrement(Inst* x, u32 b, bool sign, u32 depth);
@@ -498,6 +502,7 @@ struct Opt : OptEpochs {
   bool recognizeCrc32Bit(bool& hasCrc);
   bool widenCrc32Loops();
   bool recognizeCrc32();
+  i32 memmoveFn = -2;
   bool recognizeMemLoops();
   bool rotate(Block* H);
   Block* splitEdge(Block* S, u32 k);
@@ -781,7 +786,7 @@ struct Opt : OptEpochs {
   void costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Group>& gs, Block* T);
   bool dies(Inst* v, Inst* iv, Inst* cmp, const Vec<u8>& gone, u32 depth = 0, const Loop* L = nullptr, const Loop* X = nullptr,
             Inst* xs = nullptr);
-  bool testMoves(const Loop& L, Block* T, Inst* x, i64 c, u32 mask, bool sc, const Vec<Group>& gs);
+  bool testMoves(const Loop& L, Block* T, Inst* x, i64 c, u32 mask, bool sc, const Vec<Group>& gs, bool testPre = false);
 
   // an address constant, materialized anywhere
   static bool symbolic(Inst* x) { return x->op == Op::Global || x->op == Op::Func; }

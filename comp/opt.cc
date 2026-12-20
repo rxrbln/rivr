@@ -3989,29 +3989,26 @@ bool Opt::collapsePhiBlocks() {
 
 RIVR_NOINLINE void Opt::dominators() {
   if (domEpoch == f->cfgEpoch && rpo.n && idom.n == f->blocks.n && rpo.p == f->rpo.p && idom.p == f->domIdom.p &&
-      firstKid.n == f->blocks.n)
+      domIn.p == f->domIn.p && domOut.p == f->domOut.p)
     return;
   ensureDominators(f);
-  u32 nb = f->blocks.n;
   rpo = Slice<Block*>{f->rpo.p, f->rpo.n};
   order = Slice<i32>{f->domOrder.p, f->domOrder.n};
   idom = Slice<i32>{f->domIdom.p, f->domIdom.n};
-  if (nb <= 1) {
-    firstKid.resize(nb);
-    nextSib.resize(nb);
-    domIn.resize(nb);
-    domOut.resize(nb);
-    if (nb) {
-      firstKid[0] = -1;
-      nextSib[0] = -1;
-      domIn[0] = 1;
-      domOut[0] = 2;
-    }
+  domIn = Slice<u32>{f->domIn.p, f->domIn.n};
+  domOut = Slice<u32>{f->domOut.p, f->domOut.n};
+  if (f->blocks.n <= 1) {
     loopHeaders.clear();
     loopHeadersEpoch = f->cfgEpoch;
-    domEpoch = f->cfgEpoch;
-    return;
   }
+  domEpoch = f->cfgEpoch;
+}
+
+RIVR_NOINLINE void Opt::ensureDomKids() {
+  dominators();
+  u32 nb = f->blocks.n;
+  if (domKidsEpoch == f->cfgEpoch && firstKid.n == nb)
+    return;
   firstKid.assign(nb, -1);
   nextSib.assign(nb, -1);
   for (u32 k = rpo.n; k-- > 0;) {
@@ -4022,35 +4019,7 @@ RIVR_NOINLINE void Opt::dominators() {
       firstKid[p] = (i32)b->id;
     }
   }
-  domIn.resize(nb);
-  domOut.resize(nb);
-  domIn.fill(0);
-  domOut.fill(0);
-  if (rpo.n) {
-    static Vec<Pair<u32, i32>> stk;
-    stk.reserve(nb);
-    Pair<u32, i32>* stkP = stk.p;
-    u32 stkN = 0;
-    u32 t = 1;
-    u32 root = rpo[0]->id;
-    domIn[root] = t++;
-    stkP[stkN++] = makePair(root, firstKid[root]);
-    while (stkN) {
-      auto& top = stkP[stkN - 1];
-      u32 u = top.first;
-      i32 v = top.second;
-      if (v >= 0) {
-        top.second = nextSib[v];
-        domIn[v] = t++;
-        stkP[stkN++] = makePair((u32)v, firstKid[v]);
-      } else {
-        domOut[u] = t;
-        stkN--;
-      }
-    }
-    trimScratchVec(stk);
-  }
-  domEpoch = f->cfgEpoch;
+  domKidsEpoch = f->cfgEpoch;
 }
 
 RIVR_NOINLINE void Opt::ensureLoopHeaders() {
@@ -4173,7 +4142,7 @@ void Opt::cse() {
   u64 e0 = irEpoch, c0 = f->cfgEpoch;
   bool keepW = wEpoch == irEpoch;
   if (f->blocks.n > 1)
-    dominators();
+    ensureDomKids();
   else {
     firstKid.resize(1);
     firstKid[0] = -1;
@@ -5178,7 +5147,7 @@ void Opt::dominatingConditions() {
   if (domCondEpoch == irEpoch && domCondCfgEpoch == f->cfgEpoch)
     return;
   u64 e0 = irEpoch, c0 = f->cfgEpoch;
-  dominators();
+  ensureDomKids();
   if (!rpo.n)
     return;
   struct Frame {
@@ -6537,14 +6506,23 @@ void Opt::splitPhis(const Vec<u8>& dem) {
       if (!p->dead && p->ty == IT_W)
         phis.push(p);
     }
-  // each instruction's mask once per phi (selects that share operands were
-  // walked exponentially often); the pass adds and rewires instructions
-  Vec<u32> memo;
+  // each instruction's mask once across phis until a rewrite mutates the IR
+  Vec<u32> memo, memoStamp;
+  memo.resize(f->nextId);
+  memoStamp.assign(f->nextId, 0);
+  u32 curStamp = 1;
   for (Inst* p : phis) {
-    memo.assign(f->nextId, ~0u);
+    if (p->dead)
+      continue;
+    if (f->nextId > memo.n) {
+      u32 old = memo.n;
+      memo.resize(f->nextId);
+      memoStamp.resize(f->nextId);
+      memset(memoStamp.p + old, 0, (f->nextId - old) * sizeof(u32));
+    }
     // only an extension among its operands gains: counters have none
     auto extMask = [&](Inst* a, auto& self) -> u32 {
-      if (memo[a->id] != ~0u)
+      if (memoStamp[a->id] == curStamp)
         return memo[a->id];
       u32 m = 0;
       if (a->op == Op::SExt || a->op == Op::ZExt) {
@@ -6554,6 +6532,7 @@ void Opt::splitPhis(const Vec<u8>& dem) {
       } else if (a->op == Op::Select) {
         m = self(a->args[1], self) | self(a->args[2], self);
       }
+      memoStamp[a->id] = curStamp;
       return memo[a->id] = m;
     };
     u32 mask = 0;
@@ -6676,6 +6655,10 @@ void Opt::splitPhis(const Vec<u8>& dem) {
     };
     for (Inst* w : web)
       unwrap(w, unwrap);
+    if (++curStamp == 0) {
+      memset(memoStamp.p, 0, memoStamp.n * sizeof(u32));
+      curStamp = 1;
+    }
   }
 }
 
@@ -8527,7 +8510,7 @@ void Opt::run() {
       tidy();
     }
   }
-  if ((M.features & FT_REP_MEM) && (M.size || (M.level >= 2 && (M.features & (FT_ERMS | FT_FSRM)))) && recognizeMemLoops()) {
+  if ((M.level >= 2 || ((M.features & FT_REP_MEM) && M.size)) && recognizeMemLoops()) {
     irCleanup(f, false);
     fixpoint();
   }
@@ -8725,8 +8708,6 @@ void Opt::trimScratch() {
       TRIM_VEC(loopHeaders),
       TRIM_VEC(firstKid),
       TRIM_VEC(nextSib),
-      TRIM_VEC(domIn),
-      TRIM_VEC(domOut),
       TRIM_VEC(ents),
       TRIM_VEC(heads),
       TRIM_VEC(dfaMade),
