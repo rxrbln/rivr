@@ -948,10 +948,12 @@ u32 findGlobal(const IRModule& m, Sym name);
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
 inline bool isCall(Op o) { return o == Op::Call || o == Op::CallInd; }
 inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
+// writes to memory besides Store and VStore (the atomics also read)
 inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg || o == Op::VaStart; }
-inline bool isMemOp(Op o) { return o == Op::MemCopy || o == Op::MemSet || o == Op::AtomicRmw || o == Op::AtomicCmpXchg || o == Op::VaStart; }
+// effects on memory: calls, system calls, inline assembly and the writes above
+inline bool isMemEffect(Op o) { return isCall(o) || o == Op::Syscall || o == Op::Asm || isMemWrite(o); }
 inline bool isStackOp(Op o) { return o == Op::Alloca || o == Op::StackSave || o == Op::StackRestore; }
-inline bool isMemBarrier(Op o) { return isCall(o) || o == Op::Syscall || o == Op::Asm || isMemOp(o) || isStackOp(o); }
+inline bool isMemBarrier(Op o) { return isMemEffect(o) || isStackOp(o); }
 inline bool wantMemOp(const IRModule& m, Op o, i64 constLen) {
   (void)o;
   if (!(m.features & FT_REP_MEM))

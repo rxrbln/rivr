@@ -2726,7 +2726,7 @@ struct Sel : ISel {
         }
       }
       if ((kind == 1 && (w->op == ::Op::Load || w->op == ::Op::VLoad)) || w->op == ::Op::Store || w->op == ::Op::VStore ||
-          w->op == ::Op::Call || w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || isMemOp(w->op) || w->vol)
+          isMemEffect(w->op) || w->vol)
         break;
     }
     return nullptr;

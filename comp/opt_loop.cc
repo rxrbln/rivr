@@ -614,7 +614,7 @@ RIVR_NOINLINE bool Opt::known(const EVal& a, u32 n, u64& v) {
 // its constant offset in it when known (-1 otherwise)
 RIVR_NOINLINE bool Opt::writes(Inst* i, bool slot, u32 obj, i64& off) {
   off = -1;
-  if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op))
+  if (isMemEffect(i->op))
     return !slot || (objAt == OBJ_ANALYSIS ? !slotPrivateAt(obj, i->bb) : objAt == OBJ_MARK ? objMark[i->bb->id] != 0
                                                                                             : objAt == OBJ_NONE);
   if (i->op != Op::Store && i->op != Op::VStore)
@@ -651,7 +651,7 @@ void Opt::writerIndex() {
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op))
+      if (isMemEffect(i->op))
         sideInsts.push(i);
       else if (i->op == Op::Slot || i->op == Op::Global)
         objAddrs.push(ObjAddr{(u64)(i->op == Op::Global) << 32 | (u32)i->imm, i});
@@ -934,7 +934,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
     for (Inst* i : b->insts) {
       if (i->dead || i->op == Op::DbgValue || i->op == Op::Phi)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->op == Op::VLen || isVecTy(i->ty))
+      if (isMemEffect(i->op) || i->op == Op::VLen || isVecTy(i->ty))
         return true;
     }
     Inst* t = b->term();
@@ -1084,7 +1084,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
         }
         if (++insts > (driven ? 16 * MAXINSTS : MAXINSTS))
           return false;
-        if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->op == Op::VLen || isVecTy(i->ty))
+        if (isMemEffect(i->op) || i->op == Op::VLen || isVecTy(i->ty))
           return false;
         env[i->id] = evalInst(i, inMark, inGen, env);
         residual += i != b->term() && !isC(i) && env[i->id].k == EV_NONE;
@@ -1369,7 +1369,7 @@ RIVR_NOINLINE bool Opt::splitTrips() {
     for (Inst* i : b->insts) {
       if (i->dead || i->op == Op::DbgValue)
         continue;
-      if (isCall(i->op) || i->op == Op::CallRes || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op))
+      if (isMemEffect(i->op) || i->op == Op::CallRes)
         return false;
       ops += i->op != Op::Phi && !isC(i);
     }
@@ -2650,7 +2650,7 @@ RIVR_NOINLINE bool Opt::countable(const Loop& L) {
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      if ((M.cloop & CL_NOCALL) && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || expandCalls(M, i)))
+      if ((M.cloop & CL_NOCALL) && (isMemEffect(i->op) || expandCalls(M, i)))
         return false;
       if ((M.cloop & CL_NOJUMP) && (i->op == Op::Switch || i->op == Op::JumpTable))
         return false;

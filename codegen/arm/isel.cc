@@ -176,9 +176,8 @@ struct Sel : ISel {
     return (a->op == ::Op::Slot || a->op == ::Op::Global) && (b->op == ::Op::Slot || b->op == ::Op::Global) &&
            (a->op != b->op || a->imm != b->imm);
   }
-  static bool isMemBarrier(::Op op) {
-    return op == ::Op::Load || op == ::Op::Store || op == ::Op::Call || op == ::Op::CallInd || op == ::Op::Syscall ||
-           isMemOp(op) || op == ::Op::Asm;
+  static bool touchesMemory(::Op op) {
+    return op == ::Op::Load || op == ::Op::Store || isMemEffect(op);
   }
   static u32 narrowPairSign(Inst* a, Inst* c, u32 L) {
     if (narrowFit(a, L, false) && narrowFit(c, L, false))
@@ -484,7 +483,7 @@ struct Sel : ISel {
             if (o.base == lbase ? (loff < o.off0 + sbytes && loff + lbytes > o.off0) : !disjSlotGlobal(o.base, lbase))
               open[k] = open[--open.n];
           }
-        } else if (isMemBarrier(i->op)) {
+        } else if (touchesMemory(i->op)) {
           open.clear();
         }
         bool isLd = i->op == ::Op::VLoad && i->imm < 2 && i->size == laneBytes(i->ty) && realUsers(i) > 0;
@@ -522,7 +521,7 @@ struct Sel : ISel {
             if (!matched && !(off & 15) && off >= -1024 && off <= 1008)
               qopen.push(QOpen{base, i, off, isSt, i->ptr});
           }
-        } else if (i->op == ::Op::VLoad || i->op == ::Op::VStore || isMemBarrier(i->op)) {
+        } else if (i->op == ::Op::VLoad || i->op == ::Op::VStore || touchesMemory(i->op)) {
           qopen.clear();
         }
       }

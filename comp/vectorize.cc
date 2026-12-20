@@ -1526,8 +1526,7 @@ struct Vectorizer : VecBase {
         seenFirst = true;
       if (cand->dead || !seenFirst)
         continue;
-      if (cand->op == Op::Store || cand->op == Op::VStore || isCall(cand->op) || cand->op == Op::Syscall ||
-          cand->op == Op::Asm || isMemOp(cand->op) || cand->vol)
+      if (cand->op == Op::Store || cand->op == Op::VStore || isMemEffect(cand->op) || cand->vol)
         break;
       if (!isLin(cand))
         continue;
@@ -2533,7 +2532,7 @@ struct Vectorizer : VecBase {
     }
     // memory accesses first, they fix the lane type and the address nodes
     for (Inst* x : seq) {
-      if (isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm || isMemOp(x->op))
+      if (isMemEffect(x->op))
         return false;
       if ((x->op == Op::Load || x->op == Op::Store) && (x->vol || !access(x)))
         return false;
@@ -5583,7 +5582,7 @@ struct EarlyExit : VecBase {
           continue;
         if (x->op == Op::Phi && x != iv)
           return false;
-        if (x->op == Op::Store || isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm || isMemOp(x->op) || x->op == Op::VLoad || x->op == Op::VStore)
+        if (x->op == Op::Store || isMemEffect(x->op) || x->op == Op::VLoad || x->op == Op::VStore)
           return false;
         if (x->op != Op::Load)
           continue;
@@ -7714,7 +7713,7 @@ struct SLP {
         end = pos[r->id];
     for (u32 j = pos[st->id] + 1; j < end; j++) {
       Op op = B->insts[j]->op;
-      if (isCall(op) || op == Op::Syscall || op == Op::Asm || isMemOp(op))
+      if (isMemEffect(op))
         return false;
     }
     Loc loc = results[0]->loc;

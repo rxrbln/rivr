@@ -551,7 +551,7 @@ Inst* IRFunc::newInst(Op op, u8 ty, Block* bb, const Loc& loc) {
   i->ty = ty;
   i->id = nextId++;
   realIds += op != Op::DbgValue;
-  writerGen += isCall(op) || op == Op::Syscall || op == Op::Asm || isMemOp(op) || op == Op::Slot || op == Op::Global ||
+  writerGen += isMemEffect(op) || op == Op::Slot || op == Op::Global ||
                op == Op::Alloca || op == Op::StackSave || op == Op::StackRestore;
   i->bb = bb;
   i->loc = loc;

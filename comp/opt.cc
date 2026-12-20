@@ -8817,8 +8817,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
               safe = false;
               break;
             }
-          } else if (isCall(m->op) || isMemBarrier(m->op) || isMemWrite(m->op) || m->op == Op::Asm ||
-                     m->op == Op::Syscall) {
+          } else if (isMemBarrier(m->op)) {
             safe = false;
             break;
           }

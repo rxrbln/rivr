@@ -1019,9 +1019,8 @@ struct Inliner {
         for (Inst* i : fb->insts) {
           if (i->dead)
             continue;
-          if (i != ft && (i->op == Op::Call || i->op == Op::CallInd || i->op == Op::Syscall || i->op == Op::Slot ||
-                          i->op == Op::SlotEnd || i->op == Op::Phi || i->op == Op::Bsp || i->op == Op::Asm ||
-                          i->op == Op::Alloca || i->op == Op::StackSave || i->op == Op::StackRestore || isMemOp(i->op)))
+          if (i != ft && (isMemBarrier(i->op) || i->op == Op::Slot || i->op == Op::SlotEnd || i->op == Op::Phi ||
+                          i->op == Op::Bsp))
             return false;
           fc += instCost(M, i);
         }

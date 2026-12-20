@@ -202,8 +202,7 @@ struct Expander : Rewriter {
       if (x->op == Op::Store) {
         if (mayAlias(M, x->args[0], x->size, ld->args[0], ld->size, [](Inst*) { return false; }, x->tc, ld->tc))
           return false;
-      } else if (x->op == Op::VStore || isMemWrite(x->op) || isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm ||
-                 x->op == Op::Bsp || x->op == Op::Alloca || x->op == Op::StackSave || x->op == Op::StackRestore || x->vol) {
+      } else if (x->op == Op::VStore || isMemBarrier(x->op) || x->op == Op::Bsp || x->vol) {
         return false;
       }
     }
