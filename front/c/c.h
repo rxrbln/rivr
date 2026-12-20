@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include "front/ast.h"
+#include <setjmp.h>
 
 struct IRModule;
 struct Target;
@@ -51,4 +52,5 @@ void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const ch
 void cPredefine(const Target& T, StrBuf& out, u32 cStd = 2011, bool cxx = false, u32 cxxStd = 1998);
 bool cUnsignedChar(const Target& T);
 
+extern jmp_buf* cSfinaeJmp;
 [[noreturn]] void cError(const Loc& l, const char* fmt, ...) __attribute__((format(printf, 2, 3)));

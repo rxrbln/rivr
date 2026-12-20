@@ -181,7 +181,8 @@ struct Expr {
   u8 lit : 2;        // Unary, Binary: Sema::isLit once asked, 1 no, 2 yes
   u8 cRank : 2;      // C integer rank for _Generic (1: long, 2: long long, 3: plain char)
   bool cConst : 1;   // C++ const-qualified lvalue
-  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false) {}
+  bool cXval : 1;    // C++ xvalue (rvalue reference result)
+  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false) {}
   Loc loc;
   Sym sym = 0;
   Type* ty = nullptr;

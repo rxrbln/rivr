@@ -5,6 +5,10 @@
 #ifndef _RIVR_CXX_CMATH
 #define _RIVR_CXX_CMATH
 #include <math.h>
+#undef isnan
+#undef isinf
+#undef isfinite
+#undef signbit
 namespace std {
 inline bool isnan(double x) { return x != x; }
 inline bool isnan(float x) { return x != x; }

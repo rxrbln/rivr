@@ -23,9 +23,12 @@ namespace {
   X(true)                                                                                                           \
   X(false)                                                                                                          \
   X(nullptr)                                                                                                        \
-  X(class) X(public) X(private) X(protected) X(this) X(virtual) X(namespace)                                        \
+  X(class)                                                                                                          \
+  X(public)                                                                                                         \
+  X(private) X(protected) X(this) X(virtual) X(namespace)                                                           \
       X(using) X(new) X(delete) X(operator) X(template) X(typename) X(explicit) X(mutable) X(friend) X(static_cast) \
-          X(reinterpret_cast) X(const_cast) X(static_assert)
+          X(reinterpret_cast) X(const_cast) X(static_assert) X(constexpr) X(decltype) X(noexcept) X(alignof)        \
+              X(alignas) X(thread_local) X(char16_t) X(char32_t)
 
 enum Kw : u8 {
   K_NONE,
@@ -77,10 +80,14 @@ struct CxxScope;
 struct CxxFunc;
 struct CxxClassTmpl;
 struct CxxFuncTmpl;
+struct CxxAliasTmpl;
+struct CxxVarTmpl;
 
 struct CxxTmplParam {
   Sym name = 0;
   bool isType = true;
+  bool isPack = false;
+  Sym depTyParam = 0;  // non-type param whose type is an earlier type param (e.g. template <typename T, T V>)
   Type* valTy = nullptr;
   u8 valRank = 0;
   u32 defStart = 0;
@@ -90,11 +97,33 @@ struct CxxTmplParam {
 
 struct CxxTmplArg {
   bool isType = true;
+  bool isPack = false;
   Type* ty = nullptr;
   bool cnst = false;
+  bool isRef = false;
+  bool isRvalRef = false;
   u8 rank = 0;
   i64 val = 0;
   Type* valTy = nullptr;
+  Vec<CxxTmplArg>* packElems = nullptr;
+};
+
+struct CxxAliasTmpl {
+  Sym name = 0;
+  CxxScope* scope = nullptr;
+  Vec<CxxTmplParam> params;
+  u32 rhsTok = 0;
+  Loc loc;
+};
+
+struct CxxVarTmpl {
+  Sym name = 0;
+  CxxScope* scope = nullptr;
+  Vec<CxxTmplParam> params;
+  u32 typeTok = 0;
+  u32 initTok = 0;
+  Loc loc;
+  Vec<Pair<Sym, Ent*>> instances;
 };
 
 struct CxxOutOfLineMember {
@@ -138,6 +167,11 @@ struct CxxFuncTmpl {
   CxxScope* scope = nullptr;
   CStruct* owner = nullptr;
   u8 access = 0;
+  bool isGenericLambda = false;
+  bool lamMutable = false;
+  Type* lamRetTy = nullptr;
+  bool lamRetRef = false;
+  bool lamRetConst = false;
   Vec<CxxTmplParam> params;
   u32 declTok = 0;
   u32 paramStartTok = 0;  // token right after '('
@@ -195,8 +229,10 @@ struct CxxScope {
 
 struct CxxParam {
   Sym name = 0;
+  Sym packName = 0;    // non-zero if expanded from a function parameter pack
   Type* ty = nullptr;  // logical type (for T&, this is T, not ptr(T))
   bool isRef = false;
+  bool isRvalRef = false;
   bool isConst = false;
   bool ptrConst = false;
   u8 rank = 0;
@@ -220,15 +256,21 @@ struct CxxFunc {
   bool isExternC = false;
   bool isVariadic = false;
   bool retRef = false;
+  bool retRvalRef = false;
   bool retConst = false;
   bool defined = false;
   bool isImplicit = false;
   bool isCopyCtor = false;
+  bool isDeleted = false;
+  bool isDefaulted = false;
+  bool isConvOp = false;
+  bool autoRet = false;
   bool isTmplInst = false;
   Sym tmplArgsMangled = 0;
   u32 vslot = 0;
   Type* retTy = nullptr;  // logical return type (for T&, this is T)
   Vec<CxxParam> params;
+  Vec<Sym> emptyPacks;  // parameter pack names expanded with 0 arguments
   u32 initListTok = 0;  // ctor initializer list start (':' token), 0 if none
   u32 bodyTok = 0;      // deferred inline body '{' token, 0 if none
   Loc loc;
@@ -249,9 +291,11 @@ struct Member_ {
   bool isBit = false;
   bool packed = false;
   bool isRef = false;
+  bool isRvalRef = false;
   bool isConst = false;
   bool isMutable = false;
   u8 access = 0;
+  u32 defInitTok = 0;  // C++11 in-class default member initializer ('=' or '{'), 0 if none
 };
 struct CStruct : StructDecl {
   Vec<Member_> members;
@@ -260,6 +304,8 @@ struct CStruct : StructDecl {
   u8 baseAccess = 0;
   Vec<CxxFunc*> methods;
   Vec<CxxFunc*> ctors;
+  Vec<CxxFuncTmpl*> ctorTmpls;
+  Vec<CxxFunc*> convOps;
   CxxFunc* dtorFn = nullptr;
   CxxFunc* defCtor = nullptr;
   CxxFunc* copyCtor = nullptr;
@@ -288,10 +334,15 @@ struct Ent {
                 Enum,
                 Tag,
                 Overload,
-                ClassTmpl } k = Var_;
+                ClassTmpl,
+                AliasTmpl,
+                VarTmpl,
+                Pack,
+                ValPack } k = Var_;
   Type* ty = nullptr;
   bool cnst = false;
   bool isRef = false;
+  bool isRvalRef = false;
   bool ptrConst = false;
   bool isTmplParam = false;
   u8 tag = 0;
@@ -303,7 +354,13 @@ struct Ent {
   Vec<CxxFunc*>* overloads = nullptr;
   Vec<CxxFuncTmpl*>* ftmpls = nullptr;
   CxxClassTmpl* ctmpl = nullptr;
+  CxxAliasTmpl* atmpl = nullptr;
+  CxxVarTmpl* vtmpl = nullptr;
+  Vec<CxxTmplArg>* packElems = nullptr;
+  Vec<Ent*>* valPack = nullptr;
+  CxxScope* enumScope = nullptr;
   u32 depth = 0;
+  u32 fnBaseDepth = 0;
   Loc loc;
 };
 
@@ -323,10 +380,12 @@ struct Param_ {
   Loc loc;
   u8 rank = 0;
   bool isRef = false;
+  bool isRvalRef = false;
   bool isConst = false;
   bool ptrConst = false;
   u32 defStart = 0;
   u32 defEnd = 0;
+  Sym packName = 0;
 };
 struct Declor {
   Sym name = 0;
@@ -334,6 +393,7 @@ struct Declor {
   Type* ty = nullptr;
   bool cnst = false;
   bool isRef = false;
+  bool isRvalRef = false;
   bool ptrConst = false;
   bool isConstMethod = false;
   bool isPure = false;
@@ -341,11 +401,13 @@ struct Declor {
   bool isOp = false;
   CxxScope* qualScope = nullptr;  // for out-of-line Cls::method or ns::func
   Vec<Param_> params;
+  Vec<Sym> emptyPacks;
 };
 struct Spec {
   Type* ty = nullptr;
   bool cnst = false, inl = false, ctor = false, dtor = false, packed = false, isConst = false, isPure = false,
-       tls = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false;
+       tls = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
+       isRef = false, isRvalRef = false, isAuto = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
   u8 store = K_NONE, rank = 0;
@@ -369,6 +431,7 @@ struct CParser {
   };
   Vec<Undo> undo;
   u32 depth = 0;
+  u32 fnBaseDepth = 0;
   CxxScope* globalNs = nullptr;
   CxxScope* curNs = nullptr;
   CStruct* curClass = nullptr;
@@ -715,12 +778,18 @@ struct CParser {
     visited.push(sc);
     if (CxxScope* sub = sc->findSubNs(s))
       return sub;
-    if (Ent* t = sc->findTag(s))
+    if (Ent* t = sc->findTag(s)) {
       if (t->ty && t->ty->kind == Type::Struct && ((CStruct*)t->ty->sd)->scope)
         return ((CStruct*)t->ty->sd)->scope;
-    if (Ent* td = sc->findEnt(s))
+      if (t->tag == K_enum && t->enumScope)
+        return t->enumScope;
+    }
+    if (Ent* td = sc->findEnt(s)) {
       if (td->k == Ent::Typedef && td->ty && td->ty->kind == Type::Struct && ((CStruct*)td->ty->sd)->scope)
         return ((CStruct*)td->ty->sd)->scope;
+      if (td->k == Ent::Typedef && td->enumScope)
+        return td->enumScope;
+    }
     if (sc->isClass && sc->cls && sc->cls->cxxBase && sc->cls->cxxBase->scope)
       if (CxxScope* b = cxxLookupScopeIn(sc->cls->cxxBase->scope, s, visited))
         return b;
@@ -799,19 +868,25 @@ struct CParser {
       if (CxxScope* r = cxxLookupScopeIn(sc, s, vis))
         return r;
     }
-    if (Ent* t = get(tags, s))
+    if (Ent* t = get(tags, s)) {
       if (t->ty && t->ty->kind == Type::Struct && ((CStruct*)t->ty->sd)->scope)
         return ((CStruct*)t->ty->sd)->scope;
-    if (Ent* td = get(names, s))
+      if (t->tag == K_enum && t->enumScope)
+        return t->enumScope;
+    }
+    if (Ent* td = get(names, s)) {
       if (td->k == Ent::Typedef && td->ty && td->ty->kind == Type::Struct && ((CStruct*)td->ty->sd)->scope)
         return ((CStruct*)td->ty->sd)->scope;
+      if (td->k == Ent::Typedef && td->enumScope)
+        return td->enumScope;
+    }
     return nullptr;
   }
   Ent* cxxLookupName(Sym s) const {
     if (!cxx)
       return get(names, s);
     Ent* loc = get(names, s);
-    if (loc && (loc->depth > 1 || loc->isTmplParam))
+    if (loc && (loc->isTmplParam || (fn && loc->depth >= fnBaseDepth)))
       return loc;
     if (curClass && curClass->scope)
       if (Ent* m = cxxLookupInScope(curClass->scope, s, false))
@@ -921,6 +996,23 @@ struct CParser {
         return nullptr;
       Sym s = peek(i).s;
       Ent* e = cxxLookupInScope(sc, s, false);
+      if (e && e->k == Ent::AliasTmpl && k(i + 1) == T_LT) {
+        TokPos saved = savePos();
+        at += i + 1;
+        pendingGt = false;
+        u32 startAt = at;
+        Vec<CxxTmplArg> targs;
+        parseTemplateArgs(targs, &e->atmpl->params);
+        Ent* inst = instantiateAliasTmpl(e->atmpl, targs, toks[startAt - 1].loc);
+        u32 consumed = at - startAt;
+        bool split = pendingGt;
+        restorePos(saved);
+        if (afterOff)
+          *afterOff = i + 1 + consumed;
+        if (outSplitGt)
+          *outSplitGt = split;
+        return inst;
+      }
       if (e && e->k == Ent::ClassTmpl && k(i + 1) == T_LT) {
         TokPos saved = savePos();
         at += i + 1;
@@ -956,6 +1048,23 @@ struct CParser {
     Sym s = peek(i).s;
     Ent* e = cxxLookupName(s);
     if (e) {
+      if (e->k == Ent::AliasTmpl && k(i + 1) == T_LT) {
+        TokPos saved = savePos();
+        at += i + 1;
+        pendingGt = false;
+        u32 startAt = at;
+        Vec<CxxTmplArg> targs;
+        parseTemplateArgs(targs, &e->atmpl->params);
+        Ent* inst = instantiateAliasTmpl(e->atmpl, targs, toks[startAt - 1].loc);
+        u32 consumed = at - startAt;
+        bool split = pendingGt;
+        restorePos(saved);
+        if (afterOff)
+          *afterOff = i + 1 + consumed;
+        if (outSplitGt)
+          *outSplitGt = split;
+        return inst;
+      }
       if (e->k == Ent::ClassTmpl && k(i + 1) == T_LT) {
         TokPos saved = savePos();
         at += i + 1;
@@ -1065,7 +1174,13 @@ struct CParser {
     case K_explicit:
     case K_mutable:
     case K_friend:
-    case K_typename: return true;
+    case K_typename:
+    case K_constexpr:
+    case K_decltype:
+    case K_alignas:
+    case K_thread_local:
+    case K_char16_t:
+    case K_char32_t: return true;
     default: return false;
     }
     if (cxx)
@@ -1079,7 +1194,19 @@ struct CParser {
   // attributes that only advise are skipped; layout/linkage ones are parsed
   // or rejected when unsupported
   void attributes(Spec* sp = nullptr) {
-    while (key() == K___attribute__) {
+    while (key() == K___attribute__ || (cxx && k() == T_LBRACK && k(1) == T_LBRACK)) {
+      if (cxx && k() == T_LBRACK && k(1) == T_LBRACK) {
+        at += 2;
+        u32 d = 2;
+        while (d && k() != T_EOF) {
+          if (k() == T_LBRACK)
+            d++;
+          else if (k() == T_RBRACK)
+            d--;
+          at++;
+        }
+        continue;
+      }
       at++;
       if (!accept(T_LPAREN))
         continue;
@@ -1172,16 +1299,26 @@ struct CParser {
         break;
       attributes(&sp);
       switch (key()) {
+      case K_auto:
+        if (cxx) {
+          sp.isAuto = true;
+          ty = types.tvoid;
+          continue;
+        }
+        // fall through
       case K_typedef:
       case K_extern:
       case K_static:
-      case K_auto:
       case K_register:
         if (sp.store)
           cError(loc(), "more than one storage class");
         sp.store = key();
         continue;
       case K_inline: sp.inl = true; continue;
+      case K_constexpr:
+        sp.isConstexpr = true;
+        sp.inl = true;
+        continue;
       case K_const: sp.cnst = true; continue;
       case K_volatile: vol = true; continue;
       case K_virtual: sp.isVirtual = true; continue;
@@ -1205,7 +1342,10 @@ struct CParser {
       case K_void: vd++; continue;
       case K___builtin_va_list: ty = tvalist; continue;
       case K__Float16: ty = types.tf16; continue;
-      case K__Alignas: {
+      case K_char16_t: ty = types.tu16; continue;
+      case K_char32_t: ty = types.tu32; continue;
+      case K__Alignas:
+      case K_alignas: {
         Loc al = loc();
         at++;
         expect(T_LPAREN);
@@ -1227,7 +1367,8 @@ struct CParser {
         }
         atom = true;
         continue;
-      case K__Thread_local: {
+      case K__Thread_local:
+      case K_thread_local: {
         if (sp.tls)
           cError(loc(), "duplicate '_Thread_local'");
         std::string_view tn_ = T.name;
@@ -1248,10 +1389,12 @@ struct CParser {
         ty = enumType();
         at--;
         continue;
-      case K___typeof__: {
+      case K___typeof__:
+      case K_decltype: {
+        bool isDecltype = key() == K_decltype;
         at++;
         expect(T_LPAREN);
-        if (isType()) {
+        if (!isDecltype && isType()) {
           ty = typeName_(&sp.rank);
         } else {
           unevalDepth++;
@@ -1275,6 +1418,10 @@ struct CParser {
             if (e->k == Ent::Typedef) {
               sp.cnst |= e->cnst;
               sp.rank = e->rank;
+              if (e->isRef) {
+                sp.isRef = true;
+                sp.isRvalRef = e->isRvalRef;
+              }
             }
             at += after - 1;
             if (splitGt)
@@ -1334,13 +1481,38 @@ struct CParser {
   Type* enumType() {
     at++;
     attributes();
+    bool scoped = cxx && (acceptKey(K_class) || acceptKey(K_struct));
     Loc l = loc();
     Sym tag = k() == T_IDENT && !key() ? toks[at++].s : 0;
+    Type* under = nullptr;
+    if (cxx && accept(T_COLON))
+      under = typeName_();
     if (!accept(T_LBRACE)) {
-      Ent* e = tag ? get(tags, tag) : nullptr;
+      Ent* e = tag ? (cxx ? cxxLookupTag(tag) : get(tags, tag)) : nullptr;
+      if (!e && cxx && tag && under) {
+        e = bind(tag, Ent::Tag, under, l);
+        e->tag = K_enum;
+        CxxScope* esc = A.make<CxxScope>();
+        esc->name = tag;
+        esc->parent = curClass ? curClass->scope : curNs;
+        e->enumScope = esc;
+        cxxRecordScope(tag, e, true);
+        return under;
+      }
       if (!e || e->tag != K_enum)
         cError(l, "unknown enum '%s'", S(tag));
       return e->ty;
+    }
+    CxxScope* esc = nullptr;
+    if (cxx && tag) {
+      Ent* prev = curClass ? curClass->scope->findTag(tag) : (fn ? get(tags, tag) : curNs->findTag(tag));
+      if (prev && prev->tag == K_enum && prev->enumScope)
+        esc = prev->enumScope;
+      else {
+        esc = A.make<CxxScope>();
+        esc->name = tag;
+        esc->parent = curClass ? curClass->scope : curNs;
+      }
     }
     // 6.7.2.2: the constants are int, the type is one that holds them
     i64 v = 0;
@@ -1352,23 +1524,61 @@ struct CParser {
       attributes();
       if (accept(T_ASSIGN))
         v = constInt("an enumeration constant's value");
-      if (v < INT32_MIN || v > (i64)UINT32_MAX)
+      if (!under && (v < INT32_MIN || v > (i64)UINT32_MAX))
         cError(nl, "the value of '%s' does not fit an int", S(s));
       neg |= v < 0;
-      Ent* e = bind(s, Ent::Enum, v > INT32_MAX ? types.tu32 : types.ti32, nl);
-      e->val = v++;
-      cxxRecordScope(s, e, false);
+      Type* ety = under ? under : (v > INT32_MAX ? types.tu32 : types.ti32);
+      Ent* e = nullptr;
+      if (scoped) {
+        e = A.make<Ent>();
+        e->k = Ent::Enum;
+        e->ty = ety;
+        e->val = v++;
+        e->depth = depth;
+        e->loc = nl;
+        if (esc)
+          esc->setEnt(s, e);
+      } else {
+        if (cxx && !fn && (curClass || curNs != globalNs)) {
+          e = A.make<Ent>();
+          e->k = Ent::Enum;
+          e->ty = ety;
+          e->val = v++;
+          e->depth = depth;
+          e->loc = nl;
+          cxxRecordScope(s, e, false);
+        } else {
+          e = bind(s, Ent::Enum, ety, nl);
+          e->val = v++;
+          cxxRecordScope(s, e, false);
+        }
+        if (esc)
+          esc->setEnt(s, e);
+      }
       es.push(e);
       if (!accept(T_COMMA))
         break;
     }
     expect(T_RBRACE);
     attributes();
-    Type* t = neg ? types.ti32 : types.tu32;
+    Type* t = under ? under : (neg ? types.ti32 : types.tu32);
     if (tag) {
-      Ent* e = bind(tag, Ent::Tag, t, l);
-      e->tag = K_enum;
-      cxxRecordScope(tag, e, true);
+      Ent* e = nullptr;
+      if (cxx && !fn && (curClass || curNs != globalNs)) {
+        e = A.make<Ent>();
+        e->k = Ent::Tag;
+        e->ty = t;
+        e->tag = K_enum;
+        e->enumScope = esc;
+        e->depth = depth;
+        e->loc = l;
+        cxxRecordScope(tag, e, true);
+      } else {
+        e = bind(tag, Ent::Tag, t, l);
+        e->tag = K_enum;
+        e->enumScope = esc;
+        cxxRecordScope(tag, e, true);
+      }
     }
     return t;
   }
@@ -1378,7 +1588,22 @@ struct CParser {
     u8 what = key();
     at++;
     Spec ssp;
-    attributes(&ssp);
+    for (;;) {
+      attributes(&ssp);
+      if (cxx && (key() == K_alignas || key() == K__Alignas)) {
+        Loc al = loc();
+        at++;
+        expect(T_LPAREN);
+        i64 n = isType() ? (i64)typeName_()->align() : constInt("an alignment");
+        if (n < 0 || (n & (n - 1)) || n > 4096)
+          cError(al, "not an alignment");
+        expect(T_RPAREN);
+        if ((u32)n > ssp.align)
+          ssp.align = (u32)n;
+        continue;
+      }
+      break;
+    }
     Loc l = loc();
     Sym tag = k() == T_IDENT && !key() ? toks[at++].s : 0;
     bool isFinal = false;
@@ -1685,6 +1910,22 @@ struct CParser {
         attributes(&msp);
         x.align = msp.align;
         x.packed = msp.packed;
+        if (cxx && (k() == T_ASSIGN || k() == T_LBRACE)) {
+          x.defInitTok = at;
+          if (k() == T_LBRACE) {
+            skipBraces();
+          } else {
+            at++;
+            u32 nest = 0;
+            while (at < toks.n && (nest || (k() != T_COMMA && k() != T_SEMI))) {
+              if (k() == T_LPAREN || k() == T_LBRACK || k() == T_LBRACE)
+                nest++;
+              else if (k() == T_RPAREN || k() == T_RBRACK || k() == T_RBRACE)
+                nest--;
+              at++;
+            }
+          }
+        }
         place(x, msp.packed);
       } while (accept(T_COMMA));
       expect(T_SEMI);
@@ -1750,13 +1991,14 @@ struct CParser {
     }
   }
 
-  Type* typeName_(u8* rankOut = nullptr, bool* isRefOut = nullptr, bool* isConstOut = nullptr) {
+  Type* typeName_(u8* rankOut = nullptr, bool* isRefOut = nullptr, bool* isConstOut = nullptr,
+                  bool* isRvalRefOut = nullptr) {
     Spec sp;
     specifiers(sp);
     if (sp.store || sp.tls)
       cError(loc(), "a type name has no storage class");
     Declor d;
-    declarator(sp.ty, sp.cnst, d);
+    declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
     if (d.name)
       cError(d.loc, "unexpected name '%s'", S(d.name));
     if (rankOut)
@@ -1765,26 +2007,33 @@ struct CParser {
       *isRefOut = d.isRef;
     if (isConstOut)
       *isConstOut = d.cnst;
+    if (isRvalRefOut)
+      *isRvalRefOut = d.isRvalRef;
     return d.ty;
   }
 
   // 6.7.6; a nested declarator is read again once the type around it is known
-  void declarator(Type* t, bool cnst, Declor& d) {
+  void declarator(Type* t, bool cnst, Declor& d, bool initRef = false, bool initRvalRef = false) {
     Depth _d(*this, loc());
     if (pendingGt) {
       d.loc = loc();
       d.ty = t;
       d.cnst = cnst;
+      d.isRef = initRef;
+      d.isRvalRef = initRvalRef;
       return;
     }
     bool ptrConst = false;
-    bool isRef = false;
+    bool isRef = initRef;
+    bool isRvalRef = initRvalRef;
     for (;;) {
       attributes();
       if (accept(T_STAR)) {
         ptrConst = cnst;
         t = ptrTo(t);
         cnst = false;
+        isRef = false;
+        isRvalRef = false;
         for (;; at++)
           if (key() == K_const)
             cnst = true;
@@ -1796,8 +2045,16 @@ struct CParser {
             break;
         continue;
       }
+      if (cxx && accept(T_ANDAND)) {
+        if (!isRef) {
+          isRef = true;
+          isRvalRef = true;
+        }
+        continue;
+      }
       if (cxx && accept(T_AMP)) {
         isRef = true;
+        isRvalRef = false;
         continue;
       }
       break;
@@ -1839,6 +2096,7 @@ struct CParser {
     }
     d.params.clear();
     d.isRef = isRef;
+    d.isRvalRef = isRvalRef;
     d.ptrConst = ptrConst;
     d.ty = suffix(t, &d.params, cnst, false, isRef, &d);
     d.cnst = cnst;
@@ -1902,6 +2160,77 @@ struct CParser {
             ts.push(tdots);
             break;
           }
+          // C++11 parameter pack expansion: [const] Pack [*|&|&&] ... [name]
+          if (cxx) {
+            u32 pSave = at;
+            bool pConst = false;
+            while (key() == K_const || key() == K_volatile || key() == K_typename) {
+              if (key() == K_const)
+                pConst = true;
+              at++;
+            }
+            Ent* pkEnt = (k() == T_IDENT && !key()) ? cxxLookupName(peek().s) : nullptr;
+            if (pkEnt && pkEnt->k == Ent::Pack) {
+              at++;
+              u32 ptrs = 0;
+              bool pRef = false, pRval = false;
+              for (;;) {
+                if (accept(T_STAR)) {
+                  ptrs++;
+                  pRef = false;
+                  pRval = false;
+                } else if (accept(T_ANDAND)) {
+                  if (!pRef) {
+                    pRef = true;
+                    pRval = true;
+                  }
+                } else if (accept(T_AMP)) {
+                  pRef = true;
+                  pRval = false;
+                } else if (key() == K_const) {
+                  pConst = true;
+                  at++;
+                } else {
+                  break;
+                }
+              }
+              if (accept(T_ELLIPSIS)) {
+                Sym pName = (k() == T_IDENT && !key()) ? toks[at++].s : 0;
+                u32 nElem = pkEnt->packElems ? pkEnt->packElems->n : 0;
+                if (nElem == 0 && pName && decl)
+                  decl->emptyPacks.push(pName);
+                for (u32 pi = 0; pi < nElem; pi++) {
+                  const CxxTmplArg& ea = (*pkEnt->packElems)[pi];
+                  Type* et = ea.ty;
+                  bool eRef = ea.isRef, eRval = ea.isRvalRef, eCnst = ea.cnst || pConst;
+                  for (u32 j = 0; j < ptrs; j++) {
+                    et = ptrTo(et);
+                    eRef = false;
+                    eRval = false;
+                  }
+                  if (pRef) {
+                    if (pRval) {
+                      if (!eRef) {
+                        eRef = true;
+                        eRval = true;
+                      }
+                    } else {
+                      eRef = true;
+                      eRval = false;
+                    }
+                  }
+                  if (!eRef)
+                    et = et->kind == Type::Array ? types.ptr(et->elem) : isFnType(et) ? et->elem
+                                                                                      : et;
+                  Sym elemName = pName ? strtab.internf("%s__%u", S(pName), pi) : 0;
+                  ps.push(Param_{elemName, et, l, ea.rank, eRef, eRval, eCnst, false, 0, 0, pName});
+                  ts.push(eRef ? types.ptr(et->plain()) : et->plain());
+                }
+                continue;
+              }
+            }
+            at = pSave;
+          }
           if (!isType())
             cError(loc(), "expected a parameter's type, found '%s'", S(peek().s));
           Spec sp;
@@ -1909,7 +2238,7 @@ struct CParser {
           if (sp.tls)
             cError(loc(), "'_Thread_local' is not allowed on a parameter");
           Declor d;
-          paramDeclarator(sp.ty, sp.cnst, d);
+          paramDeclarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
           Type* p = d.ty;
           if (!d.isRef)
             p = p->kind == Type::Array ? types.ptr(p->elem) : isFnType(p) ? p->elem
@@ -1933,21 +2262,37 @@ struct CParser {
           } else if (sawDef) {
             cError(d.loc, "missing default argument on parameter");
           }
-          ps.push(Param_{d.name, p, d.loc, p == sp.ty ? sp.rank : (u8)0, d.isRef, d.cnst, d.ptrConst, defStart, defEnd});
+          ps.push(Param_{d.name, p, d.loc, p == sp.ty ? sp.rank : (u8)0, d.isRef, d.isRvalRef, d.cnst, d.ptrConst,
+                         defStart, defEnd});
           ts.push(d.isRef ? types.ptr(p->plain()) : p->plain());
         } while (accept(T_COMMA));
       }
       expect(T_RPAREN);
       leave(mark);
       if (cxx && decl) {
-        while (key() == K_const || isCtxKey("override") || isCtxKey("final")) {
+        while (key() == K_const || key() == K_noexcept || isCtxKey("override") || isCtxKey("final")) {
           if (key() == K_const)
             decl->isConstMethod = true;
+          else if (key() == K_noexcept) {
+            at++;
+            if (k() == T_LPAREN)
+              skipParens();
+            continue;
+          }
           at++;
         }
         if (k() == T_ASSIGN && k(1) == C_NUM && std::string_view(S(peek(1).s)) == "0") {
           decl->isPure = true;
           at += 2;
+        }
+        // C++11 trailing return type: auto f(...) -> Ret
+        if (accept(C_ARROW)) {
+          bool rRef = false, rCnst = false, rRval = false;
+          t = typeName_(nullptr, &rRef, &rCnst, &rRval);
+          retRef = rRef;
+          decl->isRef = rRef;
+          decl->isRvalRef = rRval;
+          cnst = rCnst;
         }
       }
       if (params)
@@ -1966,14 +2311,14 @@ struct CParser {
     return t;
   }
   // T name[n]: the outermost length of a parameter may be anything
-  void paramDeclarator(Type* t, bool cnst, Declor& d) {
+  void paramDeclarator(Type* t, bool cnst, Declor& d, bool initRef = false, bool initRvalRef = false) {
     u32 i = at;
     while (k() == T_STAR || key() == K_const || key() == K_volatile || key() == K_restrict || key() == K__Atomic)
       at++;
     bool arr = k() == T_LBRACK || (k() == T_IDENT && !key() && k(1) == T_LBRACK);
     at = i;
     if (!arr) {
-      declarator(t, cnst, d);
+      declarator(t, cnst, d, initRef, initRvalRef);
       return;
     }
     for (;;)
@@ -2097,6 +2442,8 @@ struct CParser {
   static bool isBits(Expr* e) { return e->k == EK::Field && e->op == T_COLON; }
   static bool isFnName(Expr* e) { return e->k == EK::Name && e->fn; }
   bool isLval(Expr* e) {
+    if (e->cXval)
+      return false;
     if (isVla(e->ty))
       return true;
     switch (e->k) {
@@ -2148,6 +2495,8 @@ struct CParser {
   // the value of an operand: arrays and functions as pointers, bit-fields
   // extracted
   Expr* rv(Expr* e) {
+    if (cxx && e->k == EK::Name && e->var && e->var->value && e->var->value->k == EK::Int)
+      return num(e->var->value->ival, e->ty->plain(), e->loc);
     if (isVla(e->ty))
       return retype(vlaPtr(e), types.ptr(e->ty->elem));
     if (e->ty->kind == Type::Array)
@@ -2234,6 +2583,10 @@ struct CParser {
     e = rv(e);
     if (e->ty->kind == Type::Bool)
       return e;
+    if (cxx && e->ty->plain()->kind == Type::Struct) {
+      if (Expr* c = cxxTryConvOp(e, types.tbool, true, e->loc))
+        return c;
+    }
     if (e->k == EK::Cast && e->a->ty->kind == Type::Bool && e->ty->isInt())
       return e->a;
     if (!isScalar(e->ty))
@@ -2255,6 +2608,14 @@ struct CParser {
     noLongDouble(t, e->loc);
     if (t->kind == Type::Void)
       return retypeVoid(e);
+    if (cxx && f->kind == Type::Struct) {
+      if (Expr* c = cxxTryConvOp(e, t, true, e->loc))
+        return c;
+    }
+    if (cxx && t->kind == Type::Struct) {
+      if (Expr* c = cxxTryConvCtor(e, (CStruct*)t->sd, true, e->loc))
+        return c;
+    }
     if (!isScalar(f) || !isScalar(t) || (f->isFloat() && isPtr(t)) || (isPtr(f) && t->isFloat()))
       cError(e->loc, "cannot convert %s to %s", tn(f), tn(t));
     if (t->kind == Type::Bool)
@@ -2300,6 +2661,14 @@ struct CParser {
         t->elem->plain()->kind == Type::Struct && f->elem->plain()->kind == Type::Struct &&
         isBaseOf((CStruct*)t->elem->plain()->sd, (CStruct*)f->elem->plain()->sd))
       return retype(e, t);
+    if (cxx && f->kind == Type::Struct) {
+      if (Expr* c = cxxTryConvOp(e, t, false, e->loc))
+        return c;
+    }
+    if (cxx && t->kind == Type::Struct) {
+      if (Expr* c = cxxTryConvCtor(e, (CStruct*)t->sd, false, e->loc))
+        return c;
+    }
     if (t->kind == Type::Struct || f->kind == Type::Struct || f->kind == Type::Void || t->kind == Type::Void)
       cError(e->loc, "%s: expected %s, found %s", what, tn(t), tn(f));
     if ((isPtr(t) && !isPtr(f) && !isNullConst(e)) || (isPtr(f) && !isPtr(t) && t->kind != Type::Bool))
@@ -2381,6 +2750,12 @@ struct CParser {
     case EK::Int:
     case EK::Bool: v = (i64)e->ival; return true;
     case EK::Null: v = 0; return true;
+    case EK::Name:
+      if (e->var && e->var->value && e->var->value->k == EK::Int) {
+        v = (i64)e->var->value->ival;
+        return true;
+      }
+      return false;
     case EK::AddrOf: {
       Address a;
       if (!lvAddress(e->a, a) || a.any())
@@ -2408,6 +2783,21 @@ struct CParser {
     if (e->k != EK::Int || !isInt(e->ty))
       cError(l, "%s has to be an integer constant", what);
     return (i64)e->ival;
+  }
+  bool isStaticConstExpr(Expr* e) {
+    if (!e)
+      return true;
+    if (e->k == EK::ArrayLit || e->k == EK::StructLit) {
+      for (Expr* x : e->args)
+        if (x && !isStaticConstExpr(x))
+          return false;
+      return true;
+    }
+    e = fold(e);
+    if (e->k == EK::Int || e->k == EK::Float)
+      return true;
+    Address a;
+    return e->ty->size() == types.ptrBytes && !e->ty->isFloat() && address(e, a);
   }
   // an initializer of static storage as literals and addresses
   Expr* constant(Expr* e) {
@@ -3391,6 +3781,17 @@ struct CParser {
   Expr* sizeofExpr(bool align) {
     Loc l = loc();
     at++;
+    if (cxx && !align && accept(T_ELLIPSIS)) {
+      expect(T_LPAREN);
+      Sym nm = ident("parameter pack");
+      expect(T_RPAREN);
+      Ent* e = cxxLookupName(nm);
+      if (e && e->k == Ent::Pack)
+        return num(e->packElems ? e->packElems->n : 0, tuintptr(), l);
+      if (e && e->k == Ent::ValPack)
+        return num(e->valPack ? e->valPack->n : 0, tuintptr(), l);
+      cError(l, "'%s' is not a parameter pack", S(nm));
+    }
     Type* t;
     if (k() == T_LPAREN && isType(1)) {
       at++;
@@ -3469,8 +3870,8 @@ struct CParser {
       return cxxDeleteExpr(l);
     if (acceptKey(K___extension__))
       return castExpr();
-    if (key() == K_sizeof || key() == K__Alignof)
-      return sizeofExpr(key() == K__Alignof);
+    if (key() == K_sizeof || key() == K__Alignof || key() == K_alignof)
+      return sizeofExpr(key() == K__Alignof || key() == K_alignof);
     return postfix(primary());
   }
   // the member, its offset added to off; anonymous members are searched too
@@ -3668,6 +4069,15 @@ struct CParser {
           cError(l, arrow ? "'->' of %s, not a pointer" : "'.' of %s, not a struct", tn(e->ty));
         if (cxx) {
           Type* st = arrow ? e->ty->elem->plain() : e->ty->plain();
+          if (st->kind != Type::Struct && accept(T_TILDE)) {
+            // Pseudo-destructor call on scalar/pointer type: p[i].~T()
+            if (k() == T_IDENT)
+              at++;
+            expect(T_LPAREN);
+            expect(T_RPAREN);
+            e = retypeVoid(num(0, types.ti32, l));
+            break;
+          }
           if (st->kind == Type::Struct) {
             CStruct* cls = (CStruct*)st->sd;
             needComplete(st, l);
@@ -3887,6 +4297,8 @@ struct CParser {
       return num((u64)e->val, e->ty, l);
     if (e->k == Ent::Typedef)
       cError(l, "unexpected type name '%s'", S(s));
+    if (e->k == Ent::Pack || e->k == Ent::ValPack)
+      cError(l, "unexpanded parameter pack '%s'", S(s));
     if (e->k == Ent::Overload && e->overloads && e->overloads->n) {
       CxxFunc* cf = (*e->overloads)[0];
       x = mk(EK::Name, cf->fn->ty, l);
@@ -3989,6 +4401,8 @@ struct CParser {
     default: break;
     }
     if (cxx) {
+      if (k() == T_LBRACK && k(1) != T_LBRACK)
+        return cxxLambdaExpr(l);
       switch (key()) {
       case K_true: at++; return num(1, types.tbool, l);
       case K_false: at++; return num(0, types.tbool, l);
@@ -4001,6 +4415,15 @@ struct CParser {
       case K_static_cast:
       case K_reinterpret_cast:
       case K_const_cast: return cxxCastExpr(key(), l);
+      default: break;
+      }
+      if (k() == T_IDENT && !key() && k(1) == T_LPAREN) {
+        std::string_view tr = S(peek().s);
+        if (tr == "__is_trivially_copyable" || tr == "__is_trivially_destructible" ||
+            tr == "__is_trivially_constructible")
+          return cxxEvalTypeTrait(tr, l);
+      }
+      switch (key()) {
       case K_bool:
       case K_char:
       case K_short:
@@ -4013,11 +4436,14 @@ struct CParser {
       case K_void: {
         Spec sp;
         specifiers(sp);
-        expect(T_LPAREN);
-        if (accept(T_RPAREN))
+        bool braced = accept(T_LBRACE);
+        if (!braced)
+          expect(T_LPAREN);
+        u16 endTok = braced ? T_RBRACE : T_RPAREN;
+        if (accept(endTok))
           return sp.ty->kind == Type::Void ? retypeVoid(num(0, types.ti32, l)) : zero(sp.ty, l);
-        Expr* arg = expr();
-        expect(T_RPAREN);
+        Expr* arg = braced ? assignment() : expr();
+        expect(endTok);
         Expr* r = cast(rv(arg), sp.ty);
         r->cRank = sp.rank;
         return r;
@@ -4030,16 +4456,28 @@ struct CParser {
       if (peekScopePrefix(0, qsc, nextOff)) {
         u32 after = 0;
         if (Ent* te = cxxLookupTypeAt(0, &after)) {
-          if (k(after) == T_LPAREN) {
+          if (k(after) == T_LPAREN || k(after) == T_LBRACE) {
+            bool braced = k(after) == T_LBRACE;
+            if (braced && te->ty->plain()->kind == Type::Struct && !((CStruct*)te->ty->plain()->sd)->hasUserCtor) {
+              at += after;
+              Type* tty = te->ty;
+              Vec<Stmt*> pre;
+              Expr* lit = initializer(tty, l, &pre);
+              Var* tmp = newVar(strtab.internf("__agg_%u", statics++), tty, l);
+              tmp->mem = true;
+              pre.push(let(tmp, lit, l));
+              return seq(pre, nameOf(tmp, l));
+            }
             at += after + 1;
+            u16 endTok = braced ? T_RBRACE : T_RPAREN;
             Vec<Expr*> args;
-            if (k() != T_RPAREN)
+            if (k() != endTok)
               do {
                 args.push(assignment());
               } while (accept(T_COMMA));
-            expect(T_RPAREN);
+            expect(endTok);
             if (te->ty->plain()->kind == Type::Struct)
-              return cxxTempConstruct((CStruct*)te->ty->plain()->sd, args, l);
+              return cxxTempConstruct((CStruct*)te->ty->plain()->sd, args, l, braced);
             return args.n ? cast(rv(args[0]), te->ty) : zero(te->ty, l);
           }
         }
@@ -4057,13 +4495,7 @@ struct CParser {
             expect(T_LPAREN);
             Vec<Expr*> args;
             Vec<bool> lv, cs;
-            if (k() != T_RPAREN)
-              do {
-                Expr* a = assignment();
-                lv.push(isLval(a));
-                cs.push((bool)a->cConst);
-                args.push(a);
-              } while (accept(T_COMMA));
+            cxxParseArgList(args, &lv, &cs, T_RPAREN);
             expect(T_RPAREN);
             CxxFunc* cf = cxxResolveCall(mcands, mftmpls, explArgs, hasExpl, args, lv, cs, l, S(nm), false, thisConst);
             if (cf->member == MK_STATIC)
@@ -4077,6 +4509,11 @@ struct CParser {
             if (cxxFindField(qsc->cls, nm, off))
               return member(retype(nameOf(thisVar, l), types.ptr(qsc->cls->ty)), nm, l);
           }
+          if (unevalDepth) {
+            u64 off = 0;
+            if (cxxFindField(qsc->cls, nm, off))
+              return member(mk(EK::Null, types.ptr(qsc->cls->ty), l), nm, l);
+          }
           if (Ent* se = cxxLookupInScope(qsc, nm, false))
             return use(se, nm, l);
           cError(l, "'%s' is not a member of '%s'", S(nm), S(qsc->name));
@@ -4086,6 +4523,11 @@ struct CParser {
           e = get(names, nm);
         if (!e)
           cError(l, "'%s' is not declared in scope", S(nm));
+        if (e->k == Ent::VarTmpl && k() == T_LT) {
+          Vec<CxxTmplArg> targs;
+          parseTemplateArgs(targs, &e->vtmpl->params);
+          return use(instantiateVarTmpl(e->vtmpl, targs, l), nm, l);
+        }
         if (e->k == Ent::Overload) {
           static const Vec<CxxFuncTmpl*> emptyTmpls;
           const Vec<CxxFuncTmpl*>& ftmpls = e->ftmpls ? *e->ftmpls : emptyTmpls;
@@ -4097,13 +4539,7 @@ struct CParser {
             expect(T_LPAREN);
             Vec<Expr*> args;
             Vec<bool> lv, cs;
-            if (k() != T_RPAREN)
-              do {
-                Expr* a = assignment();
-                lv.push(isLval(a));
-                cs.push((bool)a->cConst);
-                args.push(a);
-              } while (accept(T_COMMA));
+            cxxParseArgList(args, &lv, &cs, T_RPAREN);
             expect(T_RPAREN);
             static const Vec<CxxFunc*> emptyFns;
             CxxFunc* cf = cxxResolveCall(e->overloads ? *e->overloads : emptyFns, ftmpls, explArgs, hasExpl, args, lv, cs, l, S(nm));
@@ -4112,19 +4548,31 @@ struct CParser {
         }
         return use(e, nm, l);
       }
-      // Unqualified type functional cast / temporary construction: T(args)
+      // Unqualified type functional cast / temporary construction: T(args) or T{args}
       u32 after = 0;
       if (Ent* te = cxxLookupTypeAt(0, &after)) {
-        if (k(after) == T_LPAREN) {
+        if (k(after) == T_LPAREN || k(after) == T_LBRACE) {
+          bool braced = k(after) == T_LBRACE;
+          if (braced && te->ty->plain()->kind == Type::Struct && !((CStruct*)te->ty->plain()->sd)->hasUserCtor) {
+            at += after;
+            Type* tty = te->ty;
+            Vec<Stmt*> pre;
+            Expr* lit = initializer(tty, l, &pre);
+            Var* tmp = newVar(strtab.internf("__agg_%u", statics++), tty, l);
+            tmp->mem = true;
+            pre.push(let(tmp, lit, l));
+            return seq(pre, nameOf(tmp, l));
+          }
           at += after + 1;
+          u16 endTok = braced ? T_RBRACE : T_RPAREN;
           Vec<Expr*> args;
-          if (k() != T_RPAREN)
+          if (k() != endTok)
             do {
               args.push(assignment());
             } while (accept(T_COMMA));
-          expect(T_RPAREN);
+          expect(endTok);
           if (te->ty->plain()->kind == Type::Struct)
-            return cxxTempConstruct((CStruct*)te->ty->plain()->sd, args, l);
+            return cxxTempConstruct((CStruct*)te->ty->plain()->sd, args, l, braced);
           return args.n ? cast(rv(args[0]), te->ty) : zero(te->ty, l);
         }
       }
@@ -4381,7 +4829,7 @@ struct CParser {
     }
     if (cxx) {
       Ent* locE = get(names, t.s);
-      if (locE && (locE->depth > 1 || locE->isTmplParam)) {
+      if (locE && (locE->isTmplParam || (fn && locE->depth >= fnBaseDepth))) {
         at++;
         return use(locE, t.s, l);
       }
@@ -4398,13 +4846,7 @@ struct CParser {
           expect(T_LPAREN);
           Vec<Expr*> args;
           Vec<bool> lv, cs;
-          if (k() != T_RPAREN)
-            do {
-              Expr* a = assignment();
-              lv.push(isLval(a));
-              cs.push((bool)a->cConst);
-              args.push(a);
-            } while (accept(T_COMMA));
+          cxxParseArgList(args, &lv, &cs, T_RPAREN);
           expect(T_RPAREN);
           CxxFunc* cf = cxxResolveCall(mcands, mftmpls, explArgs, hasExpl, args, lv, cs, l, S(t.s), false, thisConst);
           if (cf->member == MK_STATIC)
@@ -4424,6 +4866,12 @@ struct CParser {
         }
       }
       if (Ent* e = cxxLookupName(t.s)) {
+        if (e->k == Ent::VarTmpl && k(1) == T_LT) {
+          at++;
+          Vec<CxxTmplArg> targs;
+          parseTemplateArgs(targs, &e->vtmpl->params);
+          return use(instantiateVarTmpl(e->vtmpl, targs, l), t.s, l);
+        }
         if (e->k == Ent::Overload) {
           static const Vec<CxxFuncTmpl*> emptyTmpls;
           const Vec<CxxFuncTmpl*>& ftmpls = e->ftmpls ? *e->ftmpls : emptyTmpls;
@@ -4436,13 +4884,7 @@ struct CParser {
             expect(T_LPAREN);
             Vec<Expr*> args;
             Vec<bool> lv, cs;
-            if (k() != T_RPAREN)
-              do {
-                Expr* a = assignment();
-                lv.push(isLval(a));
-                cs.push((bool)a->cConst);
-                args.push(a);
-              } while (accept(T_COMMA));
+            cxxParseArgList(args, &lv, &cs, T_RPAREN);
             expect(T_RPAREN);
             static const Vec<CxxFunc*> emptyFns;
             CxxFunc* cf = cxxResolveCall(e->overloads ? *e->overloads : emptyFns, ftmpls, explArgs, hasExpl, args, lv, cs, l, S(t.s));
@@ -5057,9 +5499,13 @@ struct CParser {
     bool stat = sp.store == K_static || (old && old->k == Ent::Func_ && !old->fn->pub);
     if (old && old->k == Ent::Func_)
       f = old->fn;
-    Sym link = asmName(d.name);
+    Sym link = d.name;
     Spec lsp = sp;
-    attributes(&lsp);
+    while (key() == K___attribute__ || key() == K___asm__ || (cxx && k() == T_LBRACK && k(1) == T_LBRACK))
+      if (key() == K___asm__)
+        link = asmName(link);
+      else
+        attributes(&lsp);
     u8 hooks = (old && old->k == Ent::Func_ ? old->hooks : 0) | (lsp.ctor ? 1 : 0) | (lsp.dtor ? 2 : 0);
     Extern* x = stat ? nullptr : ext(link);
     if (!f && x && x->fn) {
@@ -5167,6 +5613,7 @@ struct CParser {
     bitRefs.clear();
     vlaTypes.clear();
     u32 mark = enter();
+    fnBaseDepth = depth;
     Vec<Param> ps;
     for (Param_& p : d.params) {
       needComplete(p.ty, p.loc);
@@ -5213,6 +5660,8 @@ struct CParser {
 
   // true if a declaration was read; the statements of local ones in out
   void declaration(Vec<Stmt*>* out) {
+    Spec leadAttr;
+    attributes(&leadAttr);
     if (key() == K__Static_assert || (cxx && key() == K_static_assert)) {
       staticAssert();
       return;
@@ -5266,13 +5715,98 @@ struct CParser {
         }
       }
     }
-    Spec sp;
+    Spec sp = leadAttr;
     specifiers(sp);
     if (accept(T_SEMI))
       return;
+    // C++17 structured bindings: [const] auto [&|&&] [a, b, ...] = expr;
+    if (cxx && out && sp.isAuto) {
+      u32 sbSave = at;
+      bool sbRef = false, sbRval = false;
+      if (accept(T_ANDAND)) {
+        sbRef = true;
+        sbRval = true;
+      } else if (accept(T_AMP)) {
+        sbRef = true;
+      }
+      if (accept(T_LBRACK)) {
+        Loc sbl = loc();
+        Vec<Sym> bnames;
+        do {
+          bnames.push(ident("structured binding name"));
+        } while (accept(T_COMMA));
+        expect(T_RBRACK);
+        Expr* ie = nullptr;
+        if (accept(T_ASSIGN))
+          ie = assignment();
+        else if (accept(T_LPAREN)) {
+          ie = assignment();
+          expect(T_RPAREN);
+        } else if (accept(T_LBRACE)) {
+          ie = assignment();
+          expect(T_RBRACE);
+        } else {
+          cError(loc(), "structured binding requires an initializer");
+        }
+        expect(T_SEMI);
+        Type* ity = ie->ty->plain();
+        Expr* baseObj = nullptr;
+        if (sbRef && isLval(ie)) {
+          Var* pv = newVar(strtab.internf("__sb_%u", statics++), types.ptr(ity), sbl);
+          out->push(let(pv, addrOf(ie, types.ptr(ity)), sbl));
+          baseObj = deref(nameOf(pv, sbl), sbl);
+        } else {
+          Var* bv = newVar(strtab.internf("__sb_%u", statics++), ity, sbl);
+          bv->mem = true;
+          out->push(let(bv, rv(ie), sbl));
+          baseObj = nameOf(bv, sbl);
+        }
+        if (ity->kind == Type::Array) {
+          if (bnames.n != ity->len)
+            cError(sbl, "structured binding count does not match array length");
+          for (u32 bi = 0; bi < bnames.n; bi++) {
+            Expr* el = index(baseObj, num(bi, types.ti64, sbl), sbl);
+            Var* rv_ = newVar(bnames[bi], types.ptr(ity->elem->plain()), sbl);
+            rv_->mut = false;
+            out->push(let(rv_, addrOf(el, types.ptr(ity->elem->plain())), sbl));
+            Ent* be = bind(bnames[bi], Ent::Var_, ity->elem->plain(), sbl);
+            be->var = rv_;
+            be->isRef = true;
+            be->cnst = sp.cnst;
+          }
+        } else if (ity->kind == Type::Struct) {
+          CStruct* cs = (CStruct*)ity->sd;
+          Vec<const Member_*> flds;
+          for (const Member_& mb : cs->members)
+            if (mb.name && mb.name != strtab.intern(".base") && mb.name != strtab.intern(".vptr"))
+              flds.push(&mb);
+          if (bnames.n != flds.n)
+            cError(sbl, "structured binding count does not match member count of '%s'", S(cs->name));
+          Expr* bptr = addrOf(baseObj, types.ptr(ity));
+          for (u32 bi = 0; bi < bnames.n; bi++) {
+            const Member_* mb = flds[bi];
+            Type* fty = mb->ty->plain();
+            Expr* fl = field(bptr, mb->isRef ? types.ptr(fty) : fty, mb->off, sbl);
+            Expr* fptr = mb->isRef ? rv(fl) : addrOf(fl, types.ptr(fty));
+            Var* rv_ = newVar(bnames[bi], types.ptr(fty), sbl);
+            rv_->mut = false;
+            out->push(let(rv_, fptr, sbl));
+            Ent* be = bind(bnames[bi], Ent::Var_, fty, sbl);
+            be->var = rv_;
+            be->isRef = true;
+            be->cnst = sp.cnst || mb->isConst;
+          }
+        } else {
+          cError(sbl, "cannot decompose type %s in structured binding", tn(ity));
+        }
+        (void)sbRval;
+        return;
+      }
+      at = sbSave;
+    }
     for (bool first = true;; first = false) {
       Declor d;
-      declarator(sp.ty, sp.cnst, d);
+      declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
       if (!d.name)
         cError(d.loc, "expected a name, found '%s'", S(peek().s));
       if (sp.store == K_typedef) {
@@ -5290,6 +5824,8 @@ struct CParser {
           td = bind(d.name, Ent::Typedef, d.ty, d.loc);
         }
         td->cnst = d.cnst;
+        td->isRef = d.isRef;
+        td->isRvalRef = d.isRvalRef;
         if (d.ty == sp.ty)
           td->rank = sp.rank;
         cxxRecordScope(d.name, td, false);
@@ -5297,18 +5833,36 @@ struct CParser {
         if (sp.tls)
           cError(d.loc, "'_Thread_local' cannot be applied to a function");
         Spec lsp = sp;
-        if (first && !out)
-          attributes(&lsp);
         if (cxx) {
+          Sym asmLink = 0;
+          while (key() == K___attribute__ || key() == K___asm__ || (k() == T_LBRACK && k(1) == T_LBRACK))
+            if (key() == K___asm__)
+              asmLink = asmName(d.name);
+            else
+              attributes(&lsp);
           CxxScope* fsc = d.qualScope ? d.qualScope : curNs;
           CStruct* owner = (d.qualScope && d.qualScope->isClass) ? d.qualScope->cls : nullptr;
           u8 mk = owner ? MK_METHOD : MK_NONE;
           CxxFunc* cf = cxxDeclareFunc(d, lsp, fsc, owner, mk, 0);
+          if (sp.isAuto && d.ty->elem->elem == types.tvoid)
+            cf->autoRet = true;
+          if (asmLink && cf->fn) {
+            cf->mangled = asmLink;
+            cf->fn->name = asmLink;
+          }
+          if (first && !out && k() == T_ASSIGN && key(1) == K_delete) {
+            cf->isDeleted = true;
+            at += 2;
+            expect(T_SEMI);
+            return;
+          }
           if (first && !out && k() == T_LBRACE) {
             cxxDefineFunc(cf, false);
             return;
           }
         } else {
+          if (first && !out)
+            attributes(&lsp);
           if (first && !out && k() == T_LBRACE) {
             define(d, lsp);
             return;
@@ -5316,6 +5870,8 @@ struct CParser {
           declareFunc(d, lsp);
         }
       } else {
+        if (sp.isConstexpr)
+          d.cnst = true;
         variable(d, sp, out);
       }
       if (!accept(T_COMMA))
@@ -5332,7 +5888,7 @@ struct CParser {
     Spec lsp = sp;
     attributes(&lsp);
     noLongDouble(d.ty, d.loc);
-    if (d.ty->kind == Type::Void)
+    if (d.ty->kind == Type::Void && !(cxx && sp.isAuto))
       cError(d.loc, "'%s' is void", S(d.name));
     if (out && lsp.store != K_extern) {
       localVar(d, lsp, *out);
@@ -5416,6 +5972,8 @@ struct CParser {
       v->ty = e->ty = t;
       v->mut = !d.cnst || t->anyVol();
       v->loc = d.loc;
+      if ((d.cnst || sp.isConstexpr) && x->init && x->init->k == EK::Int)
+        v->value = x->init;
     }
   }
   Vec<Extern*> statObjs;
@@ -5458,6 +6016,83 @@ struct CParser {
       return;
     }
     materializeVla(d.ty, out, d.loc);
+    if (cxx && sp.isAuto) {
+      // C++11 auto variable type deduction
+      Expr* ie = nullptr;
+      if (accept(T_ASSIGN)) {
+        ie = assignment();
+      } else if (accept(T_LPAREN)) {
+        ie = assignment();
+        expect(T_RPAREN);
+      } else if (accept(T_LBRACE)) {
+        ie = assignment();
+        expect(T_RBRACE);
+      } else {
+        cError(d.loc, "'auto' variable '%s' requires an initializer", S(d.name));
+      }
+      Type* ity = ie->ty->plain();
+      if (d.ty->kind == Type::Ptr) {
+        if (ity->kind != Type::Ptr)
+          cError(d.loc, "cannot deduce 'auto*' from non-pointer %s", tn(ity));
+        d.ty = ity;
+      } else if (d.isRef) {
+        if (d.isRvalRef && isLval(ie)) {
+          d.isRvalRef = false;
+          d.cnst |= ie->cConst;
+        }
+        d.ty = ity;
+      } else {
+        d.ty = ity->kind == Type::Array ? types.ptr(ity->elem) : ity;
+      }
+      if (d.isRef) {
+        Expr* rptr = cxxBindRef(ie, d.ty, d.cnst, out, d.loc, d.isRvalRef);
+        Var* v = newVar(d.name, types.ptr(d.ty->plain()), d.loc);
+        v->mut = false;
+        v->align = sp.align;
+        Ent* e = bind(d.name, Ent::Var_, d.ty, d.loc);
+        e->var = v;
+        e->isRef = true;
+        e->isRvalRef = d.isRvalRef;
+        e->cnst = d.cnst;
+        e->ptrConst = d.ptrConst;
+        out.push(let(v, rptr, d.loc));
+        return;
+      }
+      Var* v = newVar(d.name, d.ty, d.loc);
+      v->mut = !d.cnst;
+      v->align = sp.align;
+      Ent* e = bind(d.name, Ent::Var_, d.ty, d.loc);
+      e->var = v;
+      e->cnst = d.cnst;
+      e->ptrConst = d.ptrConst;
+      e->rank = ie->cRank;
+      if (d.ty->plain()->kind == Type::Struct) {
+        CStruct* cs = (CStruct*)d.ty->plain()->sd;
+        v->mem = true;
+        out.push(let(v, nullptr, d.loc));
+        if (!cs->copyCtor) {
+          out.push(store(nameOf(v, d.loc), rv(ie)));
+        } else {
+          Vec<Expr*> args;
+          args.push(ie);
+          cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, out);
+        }
+        if (cs->dtorFn) {
+          Stmt* def = mkS(SK::Defer, d.loc);
+          def->then_ = cxxDestruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), d.loc, false);
+          out.push(def);
+        }
+        return;
+      }
+      Expr* iv = rv(ie);
+      if (d.cnst || sp.isConstexpr) {
+        Expr* fi = fold(iv);
+        if (fi->k == EK::Int)
+          v->value = fi;
+      }
+      out.push(let(v, iv, d.loc));
+      return;
+    }
     if (sp.store == K_static) {
       Var* v = global(strtab.internf("%s.%u", S(d.name), statics++), d.ty, d.loc);
       v->tls = sp.tls;
@@ -5467,14 +6102,47 @@ struct CParser {
       if (d.ty == sp.ty)
         e->rank = sp.rank;
       Expr* init = nullptr;
+      bool dynInit = false;
       if (accept(T_ASSIGN)) {
-        init = constant(initializer(d.ty, d.loc));
+        Expr* raw = initializer(d.ty, d.loc, &out);
         v->ty = e->ty = d.ty;
         v->mut = !d.cnst || d.ty->anyVol();
+        if (cxx && !isStaticConstExpr(raw)) {
+          dynInit = true;
+          v->mut = true;
+          init = raw;
+        } else {
+          init = constant(raw);
+          if ((d.cnst || sp.isConstexpr) && init->k == EK::Int)
+            v->value = init;
+        }
       }
       needComplete(v->ty, d.loc);
       v->align = sp.align;
-      addGlobal(v, init);
+      if (dynInit) {
+        addGlobal(v, nullptr);
+        Var* g = global(strtab.internf("__guard.%u", statics++), types.tbool, d.loc);
+        g->mut = true;
+        addGlobal(g, nullptr);
+        Vec<Stmt*> gs;
+        gs.push(store(nameOf(g, d.loc), num(1, types.tbool, d.loc)));
+        if (init->k == EK::ArrayLit || init->k == EK::StructLit) {
+          Var* tmp = newVar(strtab.internf("__sinit_%u", statics++), v->ty, d.loc);
+          tmp->mem = true;
+          gs.push(let(tmp, init, d.loc));
+          gs.push(store(nameOf(v, d.loc), nameOf(tmp, d.loc)));
+        } else {
+          gs.push(store(nameOf(v, d.loc), init));
+        }
+        Stmt* gb = mkS(SK::Block, d.loc);
+        gb->body = A.slice(gs);
+        Stmt* ifs = mkS(SK::If, d.loc);
+        ifs->e = unary(T_BANG, nameOf(g, d.loc), d.loc);
+        ifs->then_ = gb;
+        out.push(ifs);
+      } else {
+        addGlobal(v, init);
+      }
       return;
     }
     if (sp.tls)
@@ -5489,13 +6157,14 @@ struct CParser {
       } else {
         cError(d.loc, "reference '%s' must be initialized", S(d.name));
       }
-      Expr* rptr = cxxBindRef(ie, d.ty, d.cnst, out, d.loc);
+      Expr* rptr = cxxBindRef(ie, d.ty, d.cnst, out, d.loc, d.isRvalRef);
       Var* v = newVar(d.name, types.ptr(d.ty->plain()), d.loc);
       v->mut = false;
       v->align = sp.align;
       Ent* e = bind(d.name, Ent::Var_, d.ty, d.loc);
       e->var = v;
       e->isRef = true;
+      e->isRvalRef = d.isRvalRef;
       e->cnst = d.cnst;
       e->ptrConst = d.ptrConst;
       out.push(let(v, rptr, d.loc));
@@ -5525,6 +6194,21 @@ struct CParser {
         expect(T_RPAREN);
         out.push(let(v, nullptr, d.loc));
         cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, out);
+      } else if (k() == T_LBRACE) {
+        if (!cs->hasUserCtor) {
+          Expr* init = initializer(d.ty, d.loc, &out);
+          out.push(let(v, init, d.loc));
+        } else {
+          at++;
+          Vec<Expr*> args;
+          if (k() != T_RBRACE)
+            do {
+              args.push(assignment());
+            } while (accept(T_COMMA));
+          expect(T_RBRACE);
+          out.push(let(v, nullptr, d.loc));
+          cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, out, false, true);
+        }
       } else if (accept(T_ASSIGN)) {
         if (k() == T_LBRACE) {
           Expr* init = initializer(d.ty, d.loc, &out);
@@ -5562,6 +6246,14 @@ struct CParser {
       Expr* ie = k() == T_RPAREN ? zero(d.ty, d.loc) : convert(assignment(), d.ty, "initializer");
       expect(T_RPAREN);
       init = ie;
+    } else if (cxx && k() == T_LBRACE) {
+      init = initializer(d.ty, d.loc, &out);
+      v->ty = e->ty = d.ty;
+    }
+    if (init && (d.cnst || sp.isConstexpr)) {
+      Expr* fi = fold(init);
+      if (fi->k == EK::Int)
+        v->value = fi;
     }
     needComplete(d.ty, d.loc);
     out.push(let(v, init, d.loc));
@@ -5576,12 +6268,27 @@ struct CParser {
     while (k() != T_RBRACE) {
       if (at >= toks.n)
         cError(b->loc, "'{' without '}'");
-      bool isDecl = (isType() && k(1) != T_COLON) || key() == K__Static_assert ||
-                    (cxx && (key() == K_static_assert || key() == K_using));
-      if (cxx && isDecl && key() != K_static_assert && key() != K__Static_assert && key() != K_using) {
-        // Distinguish 'T(args)...' temporary/functional-cast expression from declaration
+      u32 skipAttr = 0;
+      if (cxx) {
+        while (k(skipAttr) == T_LBRACK && k(skipAttr + 1) == T_LBRACK) {
+          u32 d = 2;
+          skipAttr += 2;
+          while (d && k(skipAttr) != T_EOF) {
+            if (k(skipAttr) == T_LBRACK)
+              d++;
+            else if (k(skipAttr) == T_RBRACK)
+              d--;
+            skipAttr++;
+          }
+        }
+      }
+      bool isDecl = (isType(skipAttr) && k(skipAttr + 1) != T_COLON) || key(skipAttr) == K__Static_assert ||
+                    (cxx && (key(skipAttr) == K_static_assert || key(skipAttr) == K_using));
+      if (cxx && isDecl && key(skipAttr) != K_static_assert && key(skipAttr) != K__Static_assert &&
+          key(skipAttr) != K_using) {
+        // Distinguish 'T(args)...' or 'T{args}...' temporary/functional-cast expression from declaration
         u32 after = 0;
-        if (cxxLookupTypeAt(0, &after) && k(after) == T_LPAREN)
+        if (cxxLookupTypeAt(skipAttr, &after) && (k(skipAttr + after) == T_LPAREN || k(skipAttr + after) == T_LBRACE))
           isDecl = false;
       }
       if (isDecl)
@@ -5664,18 +6371,63 @@ struct CParser {
     }
     switch (key()) {
     case K_if: {
+      // C++17 if constexpr (cond)
+      if (cxx && key(1) == K_constexpr) {
+        at += 2;
+        expect(T_LPAREN);
+        u32 mark = enter();
+        Vec<Stmt*> pre;
+        if (cxxHasTopSemiInParen()) {
+          if (isType())
+            declaration(&pre);
+          else if (!accept(T_SEMI)) {
+            pre.push(effect(expr()));
+            expect(T_SEMI);
+          }
+        }
+        i64 cv = constInt("if constexpr condition");
+        expect(T_RPAREN);
+        if (cv) {
+          pre.push(one());
+          if (acceptKey(K_else))
+            cxxSkipStmt();
+        } else {
+          cxxSkipStmt();
+          if (acceptKey(K_else))
+            pre.push(one());
+        }
+        leave(mark);
+        if (pre.n == 1) {
+          out.push(pre[0]);
+        } else if (pre.n > 1) {
+          Stmt* b = mkS(SK::Block, l);
+          b->body = A.slice(pre);
+          out.push(b);
+        }
+        return;
+      }
+      // C++17 if (init; cond) or C++98 if (T x = expr)
       if (cxx && k(1) == T_LPAREN) {
         u32 save = at;
         at += 2;
-        bool cd = isCxxCondDecl();
+        bool hasInit = cxxHasTopSemiInParen();
+        bool cd = !hasInit && isCxxCondDecl();
         at = save;
-        if (cd) {
+        if (hasInit || cd) {
           at++;
           expect(T_LPAREN);
           u32 mark = enter();
           Vec<Stmt*> ss;
+          if (hasInit) {
+            if (isType())
+              declaration(&ss);
+            else if (!accept(T_SEMI)) {
+              ss.push(effect(expr()));
+              expect(T_SEMI);
+            }
+          }
           Stmt* s = mkS(SK::If, l);
-          s->e = cxxCondDecl(ss);
+          s->e = isCxxCondDecl() ? cxxCondDecl(ss) : isTrue(expr());
           expect(T_RPAREN);
           s->then_ = one();
           if (acceptKey(K_else))
@@ -5697,6 +6449,24 @@ struct CParser {
         if (!acceptKey(K_else))
           break;
         if (key() == K_if) {
+          if (cxx && (key(1) == K_constexpr || (k(1) == T_LPAREN && [&]() {
+                        u32 sv = at;
+                        at += 2;
+                        bool sp = cxxHasTopSemiInParen() || isCxxCondDecl();
+                        at = sv;
+                        return sp;
+                      }()))) {
+            Vec<Stmt*> es;
+            statement(es);
+            if (es.n == 1)
+              s->else_ = es[0];
+            else if (es.n > 1) {
+              Stmt* b = mkS(SK::Block, loc());
+              b->body = A.slice(es);
+              s->else_ = b;
+            }
+            break;
+          }
           Stmt* next = mkS(SK::If, loc());
           s->else_ = next;
           s = next;
@@ -5758,6 +6528,14 @@ struct CParser {
     case K_for: {
       at++;
       expect(T_LPAREN);
+      // C++11 range-based for: for (decl : range) body
+      if (cxx) {
+        u32 colonPos = cxxFindRangeColon();
+        if (colonPos) {
+          cxxRangeFor(l, colonPos, out);
+          return;
+        }
+      }
       u32 mark = enter();
       Vec<Stmt*> ss;
       if (isType())
@@ -5839,13 +6617,48 @@ struct CParser {
       at++;
       Stmt* s = mkS(SK::Return, l);
       if (k() != T_SEMI) {
-        Expr* e = expr();
-        if (fn->ret->kind == Type::Void)
-          out.push(effect(e));
-        else if (cxx && curCxxFn && curCxxFn->retRef)
-          s->e = cxxBindRef(e, curCxxFn->retTy, curCxxFn->retConst, out, l);
-        else
-          s->e = convert(e, fn->ret, "return");
+        if (cxx && k() == T_LBRACE && fn->ret->kind != Type::Void) {
+          Type* rt = fn->ret->plain();
+          if (rt->kind == Type::Struct) {
+            CStruct* cs = (CStruct*)rt->sd;
+            if (!cs->hasUserCtor) {
+              Expr* lit = initializer(rt, l, &out);
+              Var* tmp = newVar(strtab.internf("__ret_%u", statics++), rt, l);
+              tmp->mem = true;
+              out.push(let(tmp, lit, l));
+              s->e = nameOf(tmp, l);
+            } else {
+              at++;
+              Vec<Expr*> args;
+              if (k() != T_RBRACE)
+                do {
+                  args.push(assignment());
+                } while (accept(T_COMMA));
+              expect(T_RBRACE);
+              s->e = cxxTempConstruct(cs, args, l, true);
+            }
+          } else {
+            at++;
+            Expr* e = k() == T_RBRACE ? zero(rt, l) : convert(assignment(), rt, "return");
+            expect(T_RBRACE);
+            s->e = e;
+          }
+        } else {
+          Expr* e = expr();
+          if (cxx && curCxxFn && curCxxFn->autoRet) {
+            Type* dt = e->ty->plain();
+            fn->ret = dt;
+            curCxxFn->retTy = dt;
+            fn->ty = types.fn(dt, fn->ty->params);
+            curCxxFn->autoRet = false;
+          }
+          if (fn->ret->kind == Type::Void)
+            out.push(effect(e));
+          else if (cxx && curCxxFn && curCxxFn->retRef)
+            s->e = cxxBindRef(e, curCxxFn->retTy, curCxxFn->retConst, out, l, curCxxFn->retRvalRef);
+          else
+            s->e = convert(e, fn->ret, "return");
+        }
       } else if (fn->ret->kind != Type::Void) {
         s->e = zero(fn->ret, l);
       }
@@ -6887,6 +7700,18 @@ struct CParser {
     Loc l = loc();
     at++;
     expect(T_LPAREN);
+    u32 initMark = 0;
+    bool hasInit = cxx && cxxHasTopSemiInParen();
+    Vec<Stmt*> initStmts;
+    if (hasInit) {
+      initMark = enter();
+      if (isType())
+        declaration(&initStmts);
+      else if (!accept(T_SEMI)) {
+        initStmts.push(effect(expr()));
+        expect(T_SEMI);
+      }
+    }
     Expr* e = promote(expr());
     expect(T_RPAREN);
     if (!e->ty->isInt())
@@ -6949,7 +7774,15 @@ struct CParser {
         cases.push(c);
       }
       s->cases = A.slice(cases);
-      out.push(s);
+      if (hasInit) {
+        leave(initMark);
+        initStmts.push(s);
+        Stmt* ib = mkS(SK::Block, l);
+        ib->body = A.slice(initStmts);
+        out.push(ib);
+      } else {
+        out.push(s);
+      }
       return;
     }
     // any other form: jumps into the body
@@ -6978,9 +7811,19 @@ struct CParser {
       b->k = SK::Goto;
       b->then_ = end;
     }
-    out.push(s);
-    out.push(body);
-    out.push(end);
+    if (hasInit) {
+      leave(initMark);
+      initStmts.push(s);
+      initStmts.push(body);
+      initStmts.push(end);
+      Stmt* ib = mkS(SK::Block, l);
+      ib->body = A.slice(initStmts);
+      out.push(ib);
+    } else {
+      out.push(s);
+      out.push(body);
+      out.push(end);
+    }
   }
   // the cases are at the top of the body, without declarations there, and
   // none falls through to the next
@@ -7081,10 +7924,11 @@ struct CParser {
     if (sc->isClass && sc->cls && sc->cls->tmplArgsMangled)
       b.put(S(sc->cls->tmplArgsMangled));
   }
-  void mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrConst, u8 rank) const {
+  void mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrConst, u8 rank,
+                  bool isRvalRef = false) const {
     t = t->plain();
     if (isRef) {
-      b.put('R');
+      b.put(isRvalRef ? 'O' : 'R');
       if (isConst)
         b.put('K');
     }
@@ -7194,7 +8038,7 @@ struct CParser {
       b.put('v');
     } else {
       for (const CxxParam& p : cf->params)
-        mangleType(b, p.ty, p.isRef, p.isConst, p.ptrConst, p.rank);
+        mangleType(b, p.ty, p.isRef, p.isConst, p.ptrConst, p.rank, p.isRvalRef);
       if (cf->isVariadic)
         b.put('z');
     }
@@ -7215,7 +8059,7 @@ struct CParser {
       return false;
     for (u32 i = 0; i < a->params.n; i++) {
       const CxxParam &pa = a->params[i], &pb = b->params[i];
-      if (pa.ty->plain() != pb.ty->plain() || pa.isRef != pb.isRef)
+      if (pa.ty->plain() != pb.ty->plain() || pa.isRef != pb.isRef || pa.isRvalRef != pb.isRvalRef)
         return false;
       if (pa.isRef && pa.isConst != pb.isConst)
         return false;
@@ -7293,14 +8137,17 @@ struct CParser {
     cand->isExternC = !owner && (externCDepth > 0 || (cand->scope == globalNs && std::string_view(S(d.name)) == "main"));
     cand->isVariadic = variadic(ft);
     cand->retRef = d.isRef;
+    cand->retRvalRef = d.isRvalRef;
     cand->retConst = d.cnst;
     cand->retTy = d.isRef ? ft->elem->elem : ft->elem;
     cand->loc = d.loc;
     for (const Param_& p : d.params) {
       CxxParam cp;
       cp.name = p.name;
+      cp.packName = p.packName;
       cp.ty = p.ty;
       cp.isRef = p.isRef;
+      cp.isRvalRef = p.isRvalRef;
       cp.isConst = p.isConst;
       cp.ptrConst = p.ptrConst;
       cp.rank = p.rank;
@@ -7399,6 +8246,22 @@ struct CParser {
     if (from->kind == Type::Array && !(p.isRef && to->kind == Type::Array))
       from = types.ptr(from->elem);
     if (p.isRef) {
+      if (p.isRvalRef) {
+        if (argLval)
+          return -1;
+        if (from == to)
+          return 0;
+        if (from->kind == Type::Struct && to->kind == Type::Struct && isBaseOf((CStruct*)to->sd, (CStruct*)from->sd))
+          return 4;
+        if (isScalar(from) && isScalar(to) && !(from->isFloat() && isPtr(to)) && !(isPtr(from) && to->isFloat())) {
+          if (isPtr(to) && !isPtr(from) && !isNullConst(arg))
+            return -1;
+          if (isPtr(from) && !isPtr(to) && to->kind != Type::Bool)
+            return -1;
+          return 4;
+        }
+        return -1;
+      }
       if (from == to) {
         if (!p.isConst) {
           if (!argLval || argConst)
@@ -7414,7 +8277,7 @@ struct CParser {
       }
       if (!p.isConst)
         return -1;
-      // const T& can bind to temporary via standard conversion
+      // const T& can bind to temporary via standard or user-defined conversion
       if (isScalar(from) && isScalar(to) && !(from->isFloat() && isPtr(to)) && !(isPtr(from) && to->isFloat())) {
         if (isPtr(to) && !isPtr(from) && !isNullConst(arg))
           return -1;
@@ -7422,6 +8285,10 @@ struct CParser {
           return -1;
         return 4;
       }
+      if (from->kind == Type::Struct && cxxHasConvOp((CStruct*)from->sd, to, false))
+        return 4;
+      if (to->kind == Type::Struct && cxxHasConvCtor((CStruct*)to->sd, arg, argLval, argConst, false))
+        return 4;
       return -1;
     }
     if (from == to) {
@@ -7429,6 +8296,8 @@ struct CParser {
         return 3;
       return 0;
     }
+    if (isPtr(to) && isNullConst(arg))
+      return 3;
     if (from->kind == Type::Ptr && to->kind == Type::Ptr) {
       Type *fe = from->elem->plain(), *te = to->elem->plain();
       if (fe == te)
@@ -7439,10 +8308,12 @@ struct CParser {
         return 4;
       return -1;
     }
-    if (isPtr(to) && isNullConst(arg))
-      return 3;
     if (isPtr(from) && to->kind == Type::Bool)
       return 3;
+    if (from->kind == Type::Struct && cxxHasConvOp((CStruct*)from->sd, to, false))
+      return 4;
+    if (to->kind == Type::Struct && cxxHasConvCtor((CStruct*)to->sd, arg, argLval, argConst, false))
+      return 4;
     if (from->kind == Type::Struct || to->kind == Type::Struct || from->kind == Type::Void || to->kind == Type::Void)
       return -1;
     if (isPtr(from) || isPtr(to))
@@ -7522,22 +8393,107 @@ struct CParser {
       }
     return viable[best].cf;
   }
-  Expr* cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>& pre, const Loc& l) {
+  bool cxxHasConvOp(CStruct* from, Type* to, bool allowExplicit) const {
+    to = to->plain();
+    for (CStruct* c = from; c; c = c->cxxBase) {
+      for (CxxFunc* op : c->convOps) {
+        if (op->isExplicit && !allowExplicit)
+          continue;
+        Type* rt = op->retTy->plain();
+        if (rt == to)
+          return true;
+        if (isScalar(rt) && isScalar(to) && !(rt->isFloat() && isPtr(to)) && !(isPtr(rt) && to->isFloat()))
+          return true;
+      }
+    }
+    return false;
+  }
+  bool cxxHasConvCtor(CStruct* to, Expr* arg, bool argLval, bool argConst, bool allowExplicit) const {
+    if (arg->ty->plain() == to->ty)
+      return false;
+    for (CxxFunc* ctor : to->ctors) {
+      if (ctor->isExplicit && !allowExplicit)
+        continue;
+      if (!ctor->params.n)
+        continue;
+      if (ctor->params.n > 1 && !ctor->params[1].defStart)
+        continue;
+      if (ctor->params[0].ty->plain() == to->ty)
+        continue;
+      // Avoid recursive user-defined conversions
+      Type* pt = ctor->params[0].ty->plain();
+      Type* ft = arg->ty->plain();
+      if (ft->kind == Type::Array && !(ctor->params[0].isRef && pt->kind == Type::Array))
+        ft = types.ptr(ft->elem);
+      if (pt->kind == Type::Struct && ft->kind != Type::Struct)
+        continue;
+      if (cxxRankArg(arg, argLval, argConst, ctor->params[0]) >= 0)
+        return true;
+    }
+    return false;
+  }
+  Expr* cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l) {
+    to = to->plain();
+    CStruct* from = (CStruct*)e->ty->plain()->sd;
+    CxxFunc* best = nullptr;
+    for (CStruct* c = from; c; c = c->cxxBase) {
+      for (CxxFunc* op : c->convOps) {
+        if (op->isExplicit && !allowExplicit)
+          continue;
+        Type* rt = op->retTy->plain();
+        if (rt == to) {
+          best = op;
+          break;
+        }
+        if (!best && isScalar(rt) && isScalar(to) && !(rt->isFloat() && isPtr(to)) && !(isPtr(rt) && to->isFloat()))
+          best = op;
+      }
+      if (best && best->retTy->plain() == to)
+        break;
+    }
+    if (!best)
+      return nullptr;
+    Vec<Stmt*> pre;
+    Expr* thisPtr = isLval(e) ? addrOf(e, types.ptr(from->ty)) : cxxBindRef(e, from->ty, true, pre, l);
+    Vec<Expr*> none;
+    Expr* res = cxxCallFunc(best, thisPtr, none, l);
+    if (res->ty->plain() != to)
+      res = cast(rv(res), to);
+    return pre.n ? seq(pre, res) : res;
+  }
+  Expr* cxxTryConvCtor(Expr* e, CStruct* to, bool allowExplicit, const Loc& l) {
+    if (e->ty->plain() == to->ty)
+      return nullptr;
+    bool lv = isLval(e), cs = (bool)e->cConst;
+    if (!cxxHasConvCtor(to, e, lv, cs, allowExplicit))
+      return nullptr;
+    Vec<Expr*> args;
+    args.push(e);
+    return cxxTempConstruct(to, args, l);
+  }
+  Expr* cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>& pre, const Loc& l, bool isRvalRef = false) {
     targetTy = targetTy->plain();
     Type* from = arg->ty->plain();
+    if (isRvalRef && arg->cXval && arg->k == EK::Deref) {
+      if (from == targetTy)
+        return arg->a;
+      if (from->kind == Type::Struct && targetTy->kind == Type::Struct &&
+          isBaseOf((CStruct*)targetTy->sd, (CStruct*)from->sd))
+        return retype(arg->a, types.ptr(targetTy));
+    }
     if (isLval(arg)) {
       if (from == targetTy) {
-        if (!isConstRef && arg->cConst)
+        if (!isConstRef && !isRvalRef && arg->cConst)
           cError(l, "cannot bind non-const reference to const object");
         return addrOf(arg, types.ptr(targetTy));
       }
       if (from->kind == Type::Struct && targetTy->kind == Type::Struct && isBaseOf((CStruct*)targetTy->sd, (CStruct*)from->sd)) {
-        if (!isConstRef && arg->cConst)
+        if (!isConstRef && !isRvalRef && arg->cConst)
           cError(l, "cannot bind non-const reference to const object");
         return retype(addrOf(arg, types.ptr(from)), types.ptr(targetTy));
       }
     }
-    if (!isConstRef)
+    if (!isConstRef && !isRvalRef)
       cError(l, "cannot bind non-const reference to rvalue");
     Expr* val = convert(arg, targetTy, "reference binding");
     Var* tmp = newVar(strtab.internf("__reftmp_%u", statics++), targetTy, l);
@@ -7558,6 +8514,10 @@ struct CParser {
     return e;
   }
   Expr* cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs, const Loc& l, bool nonVirtual = false) {
+    if (cf->isDeleted)
+      cError(l, "use of deleted function '%s'", S(cf->name));
+    if (!cf->defined && cf->bodyTok && cf->owner && cf->owner->tmpl)
+      cxxInstantiateClassTmplMethod(cf);
     Vec<Stmt*> pre;
     Vec<Expr*> av;
     Vec<Type*> ts;
@@ -7584,7 +8544,7 @@ struct CParser {
       if (i < np) {
         const CxxParam& p = cf->params[i];
         if (p.isRef) {
-          a = cxxBindRef(a, p.ty, p.isConst, pre, l);
+          a = cxxBindRef(a, p.ty, p.isConst, pre, l, p.isRvalRef);
           ts.push(types.ptr(p.ty->plain()));
         } else {
           a = convert(a, p.ty, "argument");
@@ -7637,8 +8597,12 @@ struct CParser {
     }
     e->args = A.slice(av);
     Expr* res = cf->retRef ? deref(e, l) : e;
-    if (cf->retRef && cf->retConst)
-      res->cConst = true;
+    if (cf->retRef) {
+      if (cf->retConst)
+        res->cConst = true;
+      if (cf->retRvalRef)
+        res->cXval = true;
+    }
     if (pre.n) {
       if (cf->retRef) {
         // Keep reference lvalue by storing pointer in temp before dereferencing outside seq
@@ -7647,6 +8611,7 @@ struct CParser {
         Expr* blk = seq(pre, nameOf(rp, l));
         Expr* d = deref(blk, l);
         d->cConst = cf->retConst;
+        d->cXval = cf->retRvalRef;
         return d;
       }
       return seq(pre, res);
@@ -7688,6 +8653,7 @@ struct CParser {
     bool savedThisConst = thisConst;
     CxxScope* savedNs = curNs;
     bool savedJumps = jumps;
+    u32 savedFnBaseDepth = fnBaseDepth;
     Vec<LabelRef> savedLabels = std::move(labels);
     Vec<Stmt*> savedHoisted = std::move(hoisted);
     Vec<BitRef> savedBitRefs = std::move(bitRefs);
@@ -7707,6 +8673,7 @@ struct CParser {
     vlaTypes.clear();
 
     u32 mark = enter();
+    fnBaseDepth = depth;
     Vec<Param> ps;
     if (cf->owner && cf->member != MK_STATIC) {
       Type* thisTy = types.ptr(cf->owner->ty);
@@ -7736,10 +8703,23 @@ struct CParser {
         Ent* e = bind(cp.name, Ent::Var_, cp.ty, cp.loc);
         e->var = v;
         e->isRef = cp.isRef;
+        e->isRvalRef = cp.isRvalRef;
         e->cnst = cp.isConst;
         e->ptrConst = cp.ptrConst;
         e->rank = cp.rank;
+        if (cp.packName) {
+          Ent* vp = get(names, cp.packName);
+          if (!vp || vp->k != Ent::ValPack || vp->depth != depth) {
+            vp = bind(cp.packName, Ent::ValPack, types.tvoid, cp.loc);
+            vp->valPack = A.make<Vec<Ent*>>();
+          }
+          vp->valPack->push(e);
+        }
       }
+    }
+    for (Sym ep : cf->emptyPacks) {
+      Ent* vp = bind(ep, Ent::ValPack, types.tvoid, cf->loc);
+      vp->valPack = A.make<Vec<Ent*>>();
     }
     f->params = A.slice(ps);
 
@@ -7756,12 +8736,15 @@ struct CParser {
             at = skipAngleBrackets(at);
           if (cf->owner->cxxBase && mi.name == cf->owner->cxxBase->name)
             mi.isBase = true;
-          expect(T_LPAREN);
-          if (k() != T_RPAREN)
+          bool braced = accept(T_LBRACE);
+          if (!braced)
+            expect(T_LPAREN);
+          u16 endTok = braced ? T_RBRACE : T_RPAREN;
+          if (k() != endTok)
             do {
               mi.args.push(assignment());
             } while (accept(T_COMMA));
-          expect(T_RPAREN);
+          expect(endTok);
           minits.push(std::move(mi));
         } while (accept(T_COMMA));
       }
@@ -7813,6 +8796,8 @@ struct CParser {
             Expr* iv = found->args.n ? convert(found->args[0], mb.ty, "member initializer") : zero(mb.ty, found->loc);
             prologue.push(store(fld, iv));
           }
+        } else if (mb.defInitTok) {
+          cxxEmitMemberDefInit(mb, fld, prologue, cf->loc);
         } else if (!mb.isRef && mb.ty->plain()->kind == Type::Struct) {
           CStruct* ms = (CStruct*)mb.ty->plain()->sd;
           if (ms->defCtor || ms->hasVptr) {
@@ -7870,6 +8855,7 @@ struct CParser {
     thisConst = savedThisConst;
     curNs = savedNs;
     jumps = savedJumps;
+    fnBaseDepth = savedFnBaseDepth;
     labels = std::move(savedLabels);
     hoisted = std::move(savedHoisted);
     bitRefs = std::move(savedBitRefs);
@@ -7896,11 +8882,19 @@ struct CParser {
   }
   const Member_* cxxFindField(CStruct* d, Sym s, u64& outOff) const {
     for (CStruct* c = d; c; c = c->cxxBase) {
-      for (const Member_& x : c->members)
+      for (const Member_& x : c->members) {
         if (x.name == s) {
           outOff = x.off;
           return &x;
         }
+        if (!x.name && x.ty->plain()->kind == Type::Struct) {
+          u64 subOff = 0;
+          if (const Member_* sub = cxxFindField((CStruct*)x.ty->plain()->sd, s, subOff)) {
+            outOff = x.off + subOff;
+            return sub;
+          }
+        }
+      }
     }
     return nullptr;
   }
@@ -7922,26 +8916,66 @@ struct CParser {
       }
     }
   }
-  void cxxEmitSynthCtor(CStruct* d) {
-    CxxFunc* cf = A.make<CxxFunc>();
-    cf->name = d->name;
-    cf->scope = d->scope;
-    cf->owner = d;
-    cf->member = MK_CTOR;
-    cf->retTy = types.tvoid;
-    cf->isImplicit = true;
-    cf->loc = d->loc;
-    cf->mangled = mangleFunc(cf);
-    Vec<Type*> ps;
-    ps.push(types.ptr(d->ty));
-    Func* f = A.make<Func>();
-    f->name = cf->mangled;
-    f->loc = d->loc;
-    f->pub = !isInAnonNs(d->scope);
-    f->ty = types.fn(types.tvoid, ps);
-    f->ret = types.tvoid;
+  void cxxEmitMemberDefInit(const Member_& mb, Expr* fld, Vec<Stmt*>& out, const Loc& l) {
+    TokPos saved = savePos();
+    at = mb.defInitTok;
+    pendingGt = false;
+    inTmplArg = false;
+    if (accept(T_ASSIGN)) {
+      if (mb.isRef) {
+        out.push(store(fld, cxxBindRef(assignment(), mb.ty, mb.isConst, out, l, mb.isRvalRef)));
+      } else if (k() == T_LBRACE) {
+        Type* mty = mb.ty;
+        Expr* lit = initializer(mty, l, &out);
+        if (lit->k == EK::ArrayLit || lit->k == EK::StructLit) {
+          Var* tmp = newVar(strtab.internf("__mi_%u", statics++), mty, l);
+          tmp->mem = true;
+          out.push(let(tmp, lit, l));
+          out.push(store(fld, nameOf(tmp, l)));
+        } else {
+          out.push(store(fld, lit));
+        }
+      } else if (mb.ty->plain()->kind == Type::Struct) {
+        CStruct* ms = (CStruct*)mb.ty->plain()->sd;
+        Expr* iv = assignment();
+        if (iv->ty->plain() == ms->ty && !ms->copyCtor) {
+          out.push(store(fld, rv(iv)));
+        } else {
+          Vec<Expr*> args;
+          args.push(iv);
+          cxxConstruct(ms, addrOf(fld, types.ptr(ms->ty)), args, l, out);
+        }
+      } else {
+        out.push(store(fld, convert(assignment(), mb.ty, "member initializer")));
+      }
+    } else if (k() == T_LBRACE) {
+      if (mb.ty->plain()->kind == Type::Struct && ((CStruct*)mb.ty->plain()->sd)->hasUserCtor) {
+        at++;
+        Vec<Expr*> args;
+        if (k() != T_RBRACE)
+          do {
+            args.push(assignment());
+          } while (accept(T_COMMA));
+        expect(T_RBRACE);
+        cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), args, l, out);
+      } else {
+        Type* mty = mb.ty;
+        Expr* lit = initializer(mty, l, &out);
+        if (lit->k == EK::ArrayLit || lit->k == EK::StructLit) {
+          Var* tmp = newVar(strtab.internf("__mi_%u", statics++), mty, l);
+          tmp->mem = true;
+          out.push(let(tmp, lit, l));
+          out.push(store(fld, nameOf(tmp, l)));
+        } else {
+          out.push(store(fld, lit));
+        }
+      }
+    }
+    restorePos(saved);
+  }
+  void cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf) {
+    Func* f = cf->fn;
     f->checked = true;
-    cf->fn = f;
     cf->defined = true;
     if (f->pub) {
       Extern* x = ext(f->name);
@@ -7950,10 +8984,14 @@ struct CParser {
     }
     addFunc(f);
     Func* savedFn = fn;
+    CStruct* savedCls = curClass;
+    Var* savedThis = thisVar;
     fn = f;
+    curClass = d;
     Var* tv = newVar(strtab.intern("this"), types.ptr(d->ty), d->loc);
     tv->param = true;
     tv->mut = false;
+    thisVar = tv;
     Vec<Param> fps;
     Param q;
     q.name = tv->name;
@@ -7975,9 +9013,12 @@ struct CParser {
       ss.push(store(deref(retype(vpLoc, types.ptr(vtblPtrTy)), d->loc), vaddr));
     }
     for (const Member_& mb : d->members) {
-      if (!mb.name || mb.isRef || mb.name == strtab.intern(".base") || mb.name == strtab.intern(".vptr"))
+      if (!mb.name || mb.name == strtab.intern(".base") || mb.name == strtab.intern(".vptr"))
         continue;
-      if (mb.ty->plain()->kind == Type::Struct) {
+      if (mb.defInitTok) {
+        Expr* fld = field(nameOf(tv, d->loc), mb.isRef ? types.ptr(mb.ty->plain()) : mb.ty, mb.off, d->loc);
+        cxxEmitMemberDefInit(mb, fld, ss, d->loc);
+      } else if (!mb.isRef && mb.ty->plain()->kind == Type::Struct) {
         CStruct* ms = (CStruct*)mb.ty->plain()->sd;
         if (ms->defCtor || ms->hasVptr) {
           Expr* fld = field(nameOf(tv, d->loc), mb.ty, mb.off, d->loc);
@@ -7989,7 +9030,96 @@ struct CParser {
     Stmt* b = mkS(SK::Block, d->loc);
     b->body = A.slice(ss);
     f->body = b;
+    thisVar = savedThis;
+    curClass = savedCls;
     fn = savedFn;
+  }
+  void cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
+    if (cf->member == MK_CTOR && !cf->params.n) {
+      cxxEmitSynthCtorBody(d, cf);
+      return;
+    }
+    Func* f = cf->fn;
+    f->checked = true;
+    cf->defined = true;
+    if (f->pub) {
+      Extern* x = ext(f->name);
+      x->fn = f;
+      x->defined = true;
+    }
+    addFunc(f);
+    Func* savedFn = fn;
+    fn = f;
+    Var* tv = newVar(strtab.intern("this"), types.ptr(d->ty), cf->loc);
+    tv->param = true;
+    tv->mut = false;
+    Vec<Param> fps;
+    Param q;
+    q.name = tv->name;
+    q.loc = cf->loc;
+    q.var = tv;
+    fps.push(q);
+    Var* other = nullptr;
+    for (const CxxParam& cp : cf->params) {
+      Type* pty = cp.isRef ? types.ptr(cp.ty->plain()) : cp.ty->plain();
+      Var* v = newVar(cp.name ? cp.name : strtab.intern("__o"), pty, cp.loc);
+      v->param = true;
+      v->mut = false;
+      Param pq;
+      pq.name = v->name;
+      pq.loc = cp.loc;
+      pq.var = v;
+      fps.push(pq);
+      if (!other)
+        other = v;
+    }
+    f->params = A.slice(fps);
+    Vec<Stmt*> ss;
+    if (cf->member == MK_DTOR) {
+      for (u32 i = d->members.n; i-- > 0;) {
+        const Member_& mb = d->members[i];
+        if (!mb.name || mb.isRef || mb.name == strtab.intern(".base") || mb.name == strtab.intern(".vptr"))
+          continue;
+        if (mb.ty->plain()->kind == Type::Struct && ((CStruct*)mb.ty->plain()->sd)->dtorFn) {
+          Expr* fld = field(nameOf(tv, cf->loc), mb.ty, mb.off, cf->loc);
+          ss.push(cxxDestruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), cf->loc, false));
+        }
+      }
+      if (d->cxxBase && d->cxxBase->dtorFn)
+        ss.push(cxxDestruct(d->cxxBase, retype(nameOf(tv, cf->loc), types.ptr(d->cxxBase->ty)), cf->loc, false));
+    } else if (other && (cf->member == MK_CTOR || cf->name == strtab.intern("operator="))) {
+      ss.push(store(deref(nameOf(tv, cf->loc), cf->loc), rv(deref(nameOf(other, cf->loc), cf->loc))));
+      if (cf->name == strtab.intern("operator=")) {
+        Stmt* rs = mkS(SK::Return, cf->loc);
+        rs->e = nameOf(tv, cf->loc);
+        ss.push(rs);
+      }
+    }
+    Stmt* b = mkS(SK::Block, cf->loc);
+    b->body = A.slice(ss);
+    f->body = b;
+    fn = savedFn;
+  }
+  void cxxEmitSynthCtor(CStruct* d) {
+    CxxFunc* cf = A.make<CxxFunc>();
+    cf->name = d->name;
+    cf->scope = d->scope;
+    cf->owner = d;
+    cf->member = MK_CTOR;
+    cf->retTy = types.tvoid;
+    cf->isImplicit = true;
+    cf->loc = d->loc;
+    cf->mangled = mangleFunc(cf);
+    Vec<Type*> ps;
+    ps.push(types.ptr(d->ty));
+    Func* f = A.make<Func>();
+    f->name = cf->mangled;
+    f->loc = d->loc;
+    f->pub = !isInAnonNs(d->scope);
+    f->ty = types.fn(types.tvoid, ps);
+    f->ret = types.tvoid;
+    cf->fn = f;
+    cxxEmitSynthCtorBody(d, cf);
     d->defCtor = cf;
     d->ctors.push(cf);
     allCxxFuncs.push(cf);
@@ -8085,9 +9215,11 @@ struct CParser {
     // Pass 1: collect fields, nested types, static members, and method/ctor/dtor declarations
     Vec<Member_> dataMembers;
     Vec<CxxFunc*> deferredBodies;
+    Vec<CxxFunc*> defaultedFns;
     while (!accept(T_RBRACE)) {
       if (at >= toks.n)
         cError(d->loc, "'{' without '}' in class '%s'", S(d->name));
+      attributes();
       if (accept(T_SEMI))
         continue;
       if (key() == K_static_assert || key() == K__Static_assert) {
@@ -8096,6 +9228,10 @@ struct CParser {
       }
       if (key() == K_template) {
         cxxParseTemplateDecl(true, curAccess);
+        continue;
+      }
+      if (key() == K_using) {
+        cxxUsing(nullptr);
         continue;
       }
       if ((key() == K_public || key() == K_protected || key() == K_private) && k(1) == T_COLON) {
@@ -8133,7 +9269,17 @@ struct CParser {
         Spec dsp;
         dsp.isVirtual = dtorVirtual;
         CxxFunc* cf = cxxDeclareFunc(dc, dsp, d->scope, d, MK_DTOR, curAccess);
-        if (k() == T_LBRACE) {
+        if (k() == T_ASSIGN && (key(1) == K_default || key(1) == K_delete)) {
+          bool isDel = key(1) == K_delete;
+          at += 2;
+          expect(T_SEMI);
+          if (isDel)
+            cf->isDeleted = true;
+          else {
+            cf->isDefaulted = true;
+            defaultedFns.push(cf);
+          }
+        } else if (k() == T_LBRACE) {
           cf->bodyTok = at;
           skipBraces();
           deferredBodies.push(cf);
@@ -8142,13 +9288,75 @@ struct CParser {
         }
         continue;
       }
-      // Check for constructor: [explicit] [inline] Cls(...)
+      // Check for constructor: [explicit] [inline] [constexpr] Cls(...)
       at = save;
-      bool ctorExplicit = false, ctorInline = false;
-      while (key() == K_explicit || key() == K_inline) {
+      bool ctorExplicit = false, ctorInline = false, ctorVirtual = false;
+      while (key() == K_explicit || key() == K_inline || key() == K_constexpr || key() == K_virtual) {
         ctorExplicit |= key() == K_explicit;
-        ctorInline |= key() == K_inline;
+        ctorInline |= key() == K_inline || key() == K_constexpr;
+        ctorVirtual |= key() == K_virtual;
         at++;
+      }
+      // Check for conversion operator: [explicit] [inline] [constexpr] [virtual] operator Type() [const]
+      if (key() == K_operator) {
+        Loc ol = loc();
+        at++;
+        Spec tsp;
+        specifiers(tsp);
+        Type* convTy = tsp.ty;
+        bool isCnst = tsp.cnst, isRef = tsp.isRef, isRval = tsp.isRvalRef;
+        for (;;) {
+          if (accept(T_STAR)) {
+            convTy = ptrTo(convTy);
+            isCnst = false;
+            isRef = false;
+            isRval = false;
+            while (key() == K_const || key() == K_volatile || key() == K_restrict) {
+              if (key() == K_const)
+                isCnst = true;
+              at++;
+            }
+          } else if (accept(T_ANDAND)) {
+            if (!isRef) {
+              isRef = true;
+              isRval = true;
+            }
+          } else if (accept(T_AMP)) {
+            isRef = true;
+            isRval = false;
+          } else {
+            break;
+          }
+        }
+        Declor dc;
+        dc.name = strtab.internf("operator %s", typeName(convTy->plain()));
+        dc.loc = ol;
+        dc.isOp = true;
+        dc.isRef = isRef;
+        dc.isRvalRef = isRval;
+        dc.cnst = isCnst;
+        dc.ty = suffix(convTy, &dc.params, isCnst, false, isRef, &dc);
+        Spec osp;
+        osp.isExplicit = ctorExplicit;
+        osp.inl = ctorInline;
+        osp.isVirtual = ctorVirtual;
+        CxxFunc* cf = cxxDeclareFunc(dc, osp, d->scope, d, MK_METHOD, curAccess);
+        cf->isConvOp = true;
+        d->convOps.push(cf);
+        if (k() == T_ASSIGN && (key(1) == K_default || key(1) == K_delete)) {
+          bool isDel = key(1) == K_delete;
+          at += 2;
+          expect(T_SEMI);
+          if (isDel)
+            cf->isDeleted = true;
+        } else if (k() == T_LBRACE) {
+          cf->bodyTok = at;
+          skipBraces();
+          deferredBodies.push(cf);
+        } else {
+          expect(T_SEMI);
+        }
+        continue;
       }
       if (k() == T_IDENT && peek().s == d->name && k(1) == T_LPAREN) {
         Loc cl = loc();
@@ -8161,12 +9369,24 @@ struct CParser {
         csp.isExplicit = ctorExplicit;
         csp.inl = ctorInline;
         CxxFunc* cf = cxxDeclareFunc(dc, csp, d->scope, d, MK_CTOR, curAccess);
-        if (k() == T_COLON || k() == T_LBRACE) {
+        if (k() == T_ASSIGN && (key(1) == K_default || key(1) == K_delete)) {
+          bool isDel = key(1) == K_delete;
+          at += 2;
+          expect(T_SEMI);
+          if (isDel)
+            cf->isDeleted = true;
+          else {
+            cf->isDefaulted = true;
+            defaultedFns.push(cf);
+          }
+        } else if (k() == T_COLON || k() == T_LBRACE) {
           if (k() == T_COLON) {
             cf->initListTok = at;
             while (at < toks.n && k() != T_LBRACE)
               if (k() == T_LPAREN)
                 skipParens();
+              else if (k() == T_LBRACE)
+                break;
               else
                 at++;
           }
@@ -8181,8 +9401,18 @@ struct CParser {
       at = save;
       Spec sp;
       specifiers(sp);
-      if (accept(T_SEMI))
+      if (accept(T_SEMI)) {
+        // Anonymous struct or union member: union { ... };
+        if (sp.ty && sp.ty->kind == Type::Struct && std::string_view(S(((CStruct*)sp.ty->sd)->name)) == "anonymous") {
+          Member_ mb;
+          mb.name = 0;
+          mb.loc = loc();
+          mb.ty = sp.ty;
+          mb.access = curAccess;
+          dataMembers.push(mb);
+        }
         continue;
+      }
       if (sp.store == K_typedef) {
         do {
           Declor dc;
@@ -8207,6 +9437,18 @@ struct CParser {
         if (isFnType(dc.ty)) {
           u8 mk = sp.store == K_static ? MK_STATIC : MK_METHOD;
           CxxFunc* cf = cxxDeclareFunc(dc, sp, d->scope, d, mk, curAccess);
+          if (first && k() == T_ASSIGN && (key(1) == K_default || key(1) == K_delete)) {
+            bool isDel = key(1) == K_delete;
+            at += 2;
+            expect(T_SEMI);
+            if (isDel)
+              cf->isDeleted = true;
+            else {
+              cf->isDefaulted = true;
+              defaultedFns.push(cf);
+            }
+            break;
+          }
           if (first && k() == T_LBRACE) {
             cf->bodyTok = at;
             skipBraces();
@@ -8238,7 +9480,7 @@ struct CParser {
           if (accept(T_ASSIGN)) {
             Expr* iv = constant(initializer(dc.ty, dc.loc));
             gv->ty = e->ty = dc.ty;
-            if (dc.cnst && iv->k == EK::Int) {
+            if ((dc.cnst || sp.isConstexpr) && iv->k == EK::Int) {
               gv->value = iv;
               e->k = Ent::Enum;
               e->val = (i64)iv->ival;
@@ -8279,6 +9521,23 @@ struct CParser {
         attributes(&msp);
         mb.align = msp.align;
         mb.packed = msp.packed;
+        mb.isRvalRef = dc.isRvalRef;
+        if (k() == T_ASSIGN || k() == T_LBRACE) {
+          mb.defInitTok = at;
+          if (k() == T_LBRACE) {
+            skipBraces();
+          } else {
+            at++;
+            u32 nest = 0;
+            while (at < toks.n && (nest || (k() != T_COMMA && k() != T_SEMI))) {
+              if (k() == T_LPAREN || k() == T_LBRACK || k() == T_LBRACE)
+                nest++;
+              else if (k() == T_RPAREN || k() == T_RBRACK || k() == T_RBRACE)
+                nest--;
+              at++;
+            }
+          }
+        }
         dataMembers.push(mb);
         if (!accept(T_COMMA)) {
           expect(T_SEMI);
@@ -8413,23 +9672,81 @@ struct CParser {
     bool needSynthCtor = !d->hasUserCtor && (d->hasVptr || (d->cxxBase && d->cxxBase->defCtor));
     if (!needSynthCtor && !d->hasUserCtor)
       for (const Member_& mb : dataMembers)
-        if (!mb.isRef && mb.ty->plain()->kind == Type::Struct && ((CStruct*)mb.ty->plain()->sd)->defCtor)
+        if (mb.defInitTok || (!mb.isRef && mb.ty->plain()->kind == Type::Struct && ((CStruct*)mb.ty->plain()->sd)->defCtor))
           needSynthCtor = true;
     if (needSynthCtor)
       cxxEmitSynthCtor(d);
+    for (CxxFunc* df : defaultedFns)
+      cxxEmitDefaultedFn(d, df);
 
     // Pass 2: parse deferred inline method/ctor/dtor bodies
+    // For class template instances, lazily instantiate non-virtual methods on first use (C++ [temp.inst]/2)
     u32 savedAt = at;
     for (CxxFunc* cf : deferredBodies) {
+      if (d->tmpl && !cf->isVirtual && cf->member != MK_DTOR)
+        continue;
       at = cf->initListTok ? cf->initListTok : cf->bodyTok;
       cxxDefineFunc(cf, cf->initListTok != 0);
     }
     at = savedAt;
     curClass = savedCls;
   }
-  void cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out, bool isBaseSubobj = false) {
+  void cxxInstantiateClassTmplMethod(CxxFunc* cf) {
+    TokPos savedPos = savePos();
+    CxxScope* savedNs = curNs;
+    curNs = cf->owner->tmpl->scope;
+    u32 mark = enter();
+    for (const auto& b : cf->owner->tmplBindings)
+      cxxBindTmplArg(b.first, b.second, cf->owner->loc);
+    at = cf->initListTok ? cf->initListTok : cf->bodyTok;
+    pendingGt = false;
+    inTmplArg = false;
+    cxxDefineFunc(cf, cf->initListTok != 0);
+    leave(mark);
+    curNs = savedNs;
+    restorePos(savedPos);
+  }
+  void cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out,
+                    bool isBaseSubobj = false, bool fromBraced = false) {
     if (!isBaseSubobj)
       cxxCheckAbstract(d->ty, l);
+    if (fromBraced && d->ctors.n) {
+      // Check for a constructor taking std::initializer_list<E>
+      for (CxxFunc* ctor : d->ctors) {
+        if (ctor->params.n >= 1 && (ctor->params.n == 1 || ctor->params[1].defStart)) {
+          Type* pt = ctor->params[0].ty->plain();
+          if (pt->kind == Type::Struct && std::string_view(S(((CStruct*)pt->sd)->name)) == "initializer_list") {
+            CStruct* il = (CStruct*)pt->sd;
+            if (il->tmplArgs.n == 1 && il->tmplArgs[0].isType) {
+              Type* ety = il->tmplArgs[0].ty->plain();
+              Expr* arrPtr = nullptr;
+              if (args.n) {
+                Type* aty = types.array(ety, args.n);
+                Var* arr = newVar(strtab.internf("__ilist_%u", statics++), aty, l);
+                arr->mem = true;
+                Vec<Expr*> elems;
+                for (Expr* a : args)
+                  elems.push(convert(a, ety, "initializer_list element"));
+                Expr* lit = mk(EK::ArrayLit, aty, l);
+                lit->args = A.slice(elems);
+                out.push(let(arr, lit, l));
+                arrPtr = rv(nameOf(arr, l));
+              } else {
+                arrPtr = mk(EK::Null, types.ptr(ety), l);
+              }
+              Vec<Expr*> ilArgs;
+              ilArgs.push(arrPtr);
+              ilArgs.push(num(args.n, tuintptr(), l));
+              Expr* ilVal = cxxTempConstruct(il, ilArgs, l);
+              Vec<Expr*> cargs;
+              cargs.push(ilVal);
+              out.push(exprStmt(cxxCallFunc(ctor, objPtr, cargs, l, true)));
+              return;
+            }
+          }
+        }
+      }
+    }
     if (!args.n) {
       if (d->defCtor) {
         Vec<Expr*> none;
@@ -8437,13 +9754,14 @@ struct CParser {
       }
       return;
     }
-    if (d->ctors.n) {
+    if (d->ctors.n || d->ctorTmpls.n) {
       Vec<bool> lv, cs;
       for (Expr* a : args) {
         lv.push(isLval(a));
         cs.push((bool)a->cConst);
       }
-      CxxFunc* ctor = cxxResolveOverload(d->ctors, args, lv, cs, l, S(d->name), true);
+      Vec<CxxTmplArg> noExpl;
+      CxxFunc* ctor = cxxResolveCall(d->ctors, d->ctorTmpls, noExpl, false, args, lv, cs, l, S(d->name), true);
       if (ctor) {
         out.push(exprStmt(cxxCallFunc(ctor, objPtr, args, l, true)));
         return;
@@ -8462,35 +9780,45 @@ struct CParser {
     Vec<Expr*> none;
     return exprStmt(cxxCallFunc(d->dtorFn, objPtr, none, l, !virt));
   }
-  Expr* cxxTempConstruct(CStruct* d, Vec<Expr*>& args, const Loc& l) {
+  Expr* cxxTempConstruct(CStruct* d, Vec<Expr*>& args, const Loc& l, bool fromBraced = false) {
     cxxCheckAbstract(d->ty, l);
     Vec<Stmt*> ss;
     Var* tmp = newVar(strtab.internf("__tmp_%u", statics++), d->ty, l);
     tmp->mem = true;
     ss.push(let(tmp, nullptr, l));
-    cxxConstruct(d, addrOf(nameOf(tmp, l), types.ptr(d->ty)), args, l, ss);
+    cxxConstruct(d, addrOf(nameOf(tmp, l), types.ptr(d->ty)), args, l, ss, false, fromBraced);
     return seq(ss, nameOf(tmp, l));
   }
 
   // --- C++ Tier 2 Templates ---
+  void mangleTmplArgOne(StrBuf& b, const CxxTmplArg& a) const {
+    if (a.isPack) {
+      b.put('J');
+      if (a.packElems)
+        for (const CxxTmplArg& e : *a.packElems)
+          mangleTmplArgOne(b, e);
+      b.put('E');
+    } else if (a.isType) {
+      if (a.isRef)
+        b.put(a.isRvalRef ? 'O' : 'R');
+      if (a.cnst)
+        b.put('K');
+      mangleType(b, a.ty, false, false, false, a.rank);
+    } else {
+      b.put('L');
+      mangleType(b, a.valTy ? a.valTy : types.ti32, false, false, false, 0);
+      if (a.val < 0)
+        b.put('n').putU64((u64)(-a.val));
+      else
+        b.putU64((u64)a.val);
+      b.put('E');
+    }
+  }
   Sym mangleTmplArgs(const Vec<CxxTmplArg>& args) const {
     StrBuf b;
     b.put('I');
-    for (const CxxTmplArg& a : args) {
-      if (a.isType) {
-        if (a.cnst)
-          b.put('K');
-        mangleType(b, a.ty, false, false, false, a.rank);
-      } else {
-        b.put('L');
-        mangleType(b, a.valTy ? a.valTy : types.ti32, false, false, false, 0);
-        if (a.val < 0)
-          b.put('n').putU64((u64)(-a.val));
-        else
-          b.putU64((u64)a.val);
-        b.put('E');
-      }
-    }
+    for (const CxxTmplArg& a : args)
+      mangleTmplArgOne(b, a);
     b.put('E');
     return b.intern();
   }
@@ -8505,14 +9833,31 @@ struct CParser {
       p.loc = loc();
       if (acceptKey(K_typename) || acceptKey(K_class)) {
         p.isType = true;
+        if (accept(T_ELLIPSIS))
+          p.isPack = true;
         if (k() == T_IDENT && !key())
           p.name = toks[at++].s;
       } else {
         p.isType = false;
-        Spec sp;
-        specifiers(sp);
-        p.valTy = sp.ty;
-        p.valRank = sp.rank;
+        // Dependent non-type template parameter whose type is an earlier type param: template <typename T, T V>
+        bool isDep = false;
+        if (k() == T_IDENT && !key()) {
+          for (const CxxTmplParam& prev : params)
+            if (prev.isType && prev.name && prev.name == peek().s) {
+              p.depTyParam = prev.name;
+              at++;
+              isDep = true;
+              break;
+            }
+        }
+        if (!isDep) {
+          Spec sp;
+          specifiers(sp);
+          p.valTy = sp.ty;
+          p.valRank = sp.rank;
+        }
+        if (accept(T_ELLIPSIS))
+          p.isPack = true;
         if (k() == T_IDENT && !key())
           p.name = toks[at++].s;
       }
@@ -8561,15 +9906,21 @@ struct CParser {
     }
     for (u32 idx = 0;; idx++) {
       CxxTmplArg a;
-      bool wantType = (expectedParams && idx < expectedParams->n) ? (*expectedParams)[idx].isType : isType();
+      bool wantType = (expectedParams && idx < expectedParams->n)
+                          ? (*expectedParams)[idx].isType
+                          : (expectedParams && expectedParams->n && (*expectedParams)[expectedParams->n - 1].isPack
+                                 ? (*expectedParams)[expectedParams->n - 1].isType
+                                 : isType());
       if (wantType) {
         a.isType = true;
         bool savedInTmpl = inTmplArg;
         inTmplArg = false;
-        bool isRef = false, isConst = false;
+        bool isRef = false, isConst = false, isRvalRef = false;
         u8 rk = 0;
-        a.ty = typeName_(&rk, &isRef, &isConst);
+        a.ty = typeName_(&rk, &isRef, &isConst, &isRvalRef);
         a.cnst = isConst;
+        a.isRef = isRef;
+        a.isRvalRef = isRvalRef;
         a.rank = rk;
         inTmplArg = savedInTmpl;
       } else {
@@ -8581,7 +9932,19 @@ struct CParser {
         if (e->k != EK::Int)
           cError(e->loc, "non-type template argument must be an integer constant");
         a.val = (i64)e->ival;
-        a.valTy = e->ty;
+        Type* vty = e->ty;
+        if (expectedParams && idx < expectedParams->n) {
+          if ((*expectedParams)[idx].valTy)
+            vty = (*expectedParams)[idx].valTy;
+          else if ((*expectedParams)[idx].depTyParam) {
+            for (u32 j = 0; j < idx && j < args.n; j++)
+              if ((*expectedParams)[j].name == (*expectedParams)[idx].depTyParam && args[j].isType) {
+                vty = args[j].ty;
+                break;
+              }
+          }
+        }
+        a.valTy = vty;
       }
       args.push(a);
       if (!pendingGt && accept(T_COMMA))
@@ -8593,9 +9956,15 @@ struct CParser {
   void cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l) {
     if (!name)
       return;
-    if (arg.isType) {
+    if (arg.isPack) {
+      Ent* e = bind(name, Ent::Pack, types.tvoid, l);
+      e->packElems = arg.packElems;
+      e->isTmplParam = true;
+    } else if (arg.isType) {
       Ent* e = bind(name, Ent::Typedef, arg.ty, l);
       e->cnst = arg.cnst;
+      e->isRef = arg.isRef;
+      e->isRvalRef = arg.isRvalRef;
       e->rank = arg.rank;
       e->isTmplParam = true;
     } else {
@@ -8617,10 +9986,12 @@ struct CParser {
     if (p.isType) {
       a.isType = true;
       inTmplArg = false;
-      bool isRef = false, isConst = false;
+      bool isRef = false, isConst = false, isRvalRef = false;
       u8 rk = 0;
-      a.ty = typeName_(&rk, &isRef, &isConst);
+      a.ty = typeName_(&rk, &isRef, &isConst, &isRvalRef);
       a.cnst = isConst;
+      a.isRef = isRef;
+      a.isRvalRef = isRvalRef;
       a.rank = rk;
     } else {
       a.isType = false;
@@ -8640,8 +10011,46 @@ struct CParser {
     if (a.isType != b.isType)
       return false;
     if (a.isType)
-      return a.ty->plain() == b.ty->plain();
+      return a.ty->plain() == b.ty->plain() && a.isRef == b.isRef && a.isRvalRef == b.isRvalRef && a.cnst == b.cnst;
     return a.val == b.val;
+  }
+  Type* parseTypeAtNoThrow(u32 tokPos, CxxScope* scope, bool* isRefOut, bool* isConstOut, bool* isRvalRefOut) {
+    at = tokPos;
+    pendingGt = false;
+    inTmplArg = false;
+    curNs = scope;
+    return typeName_(nullptr, isRefOut, isConstOut, isRvalRefOut);
+  }
+  bool sfinaeTypeName(u32 tokPos, CxxScope* scope, Type** outTy, bool* isRefOut = nullptr, bool* isConstOut = nullptr,
+                      bool* isRvalRefOut = nullptr) {
+    TokPos saved = savePos();
+    CxxScope* savedNs = curNs;
+    Func* savedFn = fn;
+    CxxFunc* savedCxxFn = curCxxFn;
+    CStruct* savedCls = curClass;
+    Var* savedThis = thisVar;
+    bool savedThisConst = thisConst;
+    u32 savedParseDepth = parseDepth;
+    u32 mark = enter();
+    jmp_buf jb;
+    jmp_buf* prevJmp = cSfinaeJmp;
+    cSfinaeJmp = &jb;
+    volatile bool ok = false;
+    if (setjmp(jb) == 0) {
+      *outTy = parseTypeAtNoThrow(tokPos, scope, isRefOut, isConstOut, isRvalRefOut);
+      ok = true;
+    }
+    cSfinaeJmp = prevJmp;
+    parseDepth = savedParseDepth;
+    leave(mark);
+    fn = savedFn;
+    curCxxFn = savedCxxFn;
+    curClass = savedCls;
+    thisVar = savedThis;
+    thisConst = savedThisConst;
+    curNs = savedNs;
+    restorePos(saved);
+    return ok;
   }
   void cxxSplitAngleArgs(u32 ltPos, Vec<Pair<u32, u32>>& out) const {
     if (ltPos >= toks.n || toks[ltPos].k != T_LT)
@@ -8745,8 +10154,12 @@ struct CParser {
         return K_NONE;
       return kw[toks[idx].s];
     };
-    while (s < e && (kwAt(s) == K_const || kwAt(s) == K_volatile || kwAt(s) == K_typename))
+    bool patConst = false;
+    while (s < e && (kwAt(s) == K_const || kwAt(s) == K_volatile || kwAt(s) == K_typename)) {
+      if (kwAt(s) == K_const)
+        patConst = true;
       s++;
+    }
     if (s >= e)
       return false;
 
@@ -8784,13 +10197,20 @@ struct CParser {
         e--;
     }
 
-    // Check trailing '&' (reference)
-    bool isRef = false;
+    // Check trailing '&' or '&&' (reference)
+    bool isRef = false, isRvalRef = false;
     while (e > s) {
-      if (toks[e - 1].k == T_AMP) {
+      if (toks[e - 1].k == T_ANDAND) {
         isRef = true;
+        isRvalRef = true;
+        e--;
+      } else if (toks[e - 1].k == T_AMP) {
+        isRef = true;
+        isRvalRef = false;
         e--;
       } else if (toks[e - 1].k == T_IDENT && toks[e - 1].s < kw.n && (kw[toks[e - 1].s] == K_const || kw[toks[e - 1].s] == K_volatile)) {
+        if (kw[toks[e - 1].s] == K_const)
+          patConst = true;
         e--;
       } else {
         break;
@@ -8798,6 +10218,19 @@ struct CParser {
     }
     if (s >= e)
       return false;
+
+    if (!isFuncParam) {
+      if (isRef) {
+        if (!actual.isRef || actual.isRvalRef != isRvalRef)
+          return false;
+        actual.isRef = false;
+        actual.isRvalRef = false;
+      } else if (actual.isRef) {
+        // Pattern without '&' can still match a bare template type parameter T (binding T to U&/U&&)
+        if (!(e - s == 1 && toks[s].k == T_IDENT && cxxFindTmplParam(toks[s].s, tparams) >= 0))
+          return false;
+      }
+    }
 
     // Decay array argument for non-reference function parameters
     if (isFuncParam && !isRef && actual.ty->plain()->kind == Type::Array)
@@ -8824,20 +10257,40 @@ struct CParser {
     }
     // Strip trailing const again (e.g. `const T*`)
     while (e > s && toks[e - 1].k == T_IDENT && toks[e - 1].s < kw.n &&
-           (kw[toks[e - 1].s] == K_const || kw[toks[e - 1].s] == K_volatile))
+           (kw[toks[e - 1].s] == K_const || kw[toks[e - 1].s] == K_volatile)) {
+      if (kw[toks[e - 1].s] == K_const)
+        patConst = true;
       e--;
+    }
     if (s >= e)
       return false;
+
+    if (!isFuncParam && patConst && !ptrs && !isRef) {
+      if (!actual.cnst)
+        return false;
+      actual.cnst = false;
+    }
 
     // Single identifier: template type param or concrete type
     if (e - s == 1 && toks[s].k == T_IDENT) {
       i32 idx = cxxFindTmplParam(toks[s].s, tparams);
       if (idx >= 0 && tparams[idx].isType) {
+        CxxTmplArg cand = actual;
+        if (isFuncParam) {
+          if (isRvalRef && !patConst && !ptrs && actual.isRef) {
+            // Forwarding reference U&& with lvalue argument -> deduce U = T& (preserving const)
+            cand.isRef = true;
+            cand.isRvalRef = false;
+          } else {
+            cand.isRef = false;
+            cand.isRvalRef = false;
+            cand.cnst = false;
+          }
+        }
         if (bound[idx])
-          return deduced[idx].ty->plain() == actual.ty->plain();
+          return cxxTmplArgEq(deduced[idx], cand);
         bound[idx] = true;
-        deduced[idx] = actual;
-        deduced[idx].cnst = false;
+        deduced[idx] = cand;
         return true;
       }
     }
@@ -8862,22 +10315,25 @@ struct CParser {
         i += 2;
       }
       if (i + 1 < e && toks[i].k == T_IDENT && toks[i + 1].k == T_LT) {
-        CxxClassTmpl* ct = cxxLookupClassTmpl(qsc ? qsc : scope, toks[i].s);
-        if (ct) {
-          Type* aty = actual.ty->plain();
-          if (aty->kind != Type::Struct)
-            return false;
-          CStruct* cs = (CStruct*)aty->sd;
-          if (cs->tmpl != ct)
-            return false;
-          Vec<Pair<u32, u32>> patArgs;
-          cxxSplitAngleArgs(i + 1, patArgs);
-          if (patArgs.n > cs->tmplArgs.n)
-            return false;
-          for (u32 k = 0; k < patArgs.n; k++)
-            if (!cxxMatchPattern(patArgs[k].first, patArgs[k].second, cs->tmplArgs[k], tparams, bound, deduced, scope, false))
+        u32 afterAng = skipAngleBrackets(i + 1);
+        if (afterAng == e || (e < toks.n && toks[e].k == T_SHR && afterAng == e + 1)) {
+          CxxClassTmpl* ct = cxxLookupClassTmpl(qsc ? qsc : scope, toks[i].s);
+          if (ct) {
+            Type* aty = actual.ty->plain();
+            if (aty->kind != Type::Struct)
               return false;
-          return true;
+            CStruct* cs = (CStruct*)aty->sd;
+            if (cs->tmpl != ct)
+              return false;
+            Vec<Pair<u32, u32>> patArgs;
+            cxxSplitAngleArgs(i + 1, patArgs);
+            if (patArgs.n > cs->tmplArgs.n)
+              return false;
+            for (u32 k = 0; k < patArgs.n; k++)
+              if (!cxxMatchPattern(patArgs[k].first, patArgs[k].second, cs->tmplArgs[k], tparams, bound, deduced, scope, false))
+                return false;
+            return true;
+          }
         }
       }
     }
@@ -8885,17 +10341,178 @@ struct CParser {
     // Non-dependent type: for function params, let overload ranking check convertibility
     if (isFuncParam)
       return true;
-    // For partial specialization, concrete type must match exactly
-    TokPos saved = savePos();
+    // For partial specialization, evaluate concrete or SFINAE-dependent type with already-deduced params bound
+    u32 mark = enter();
+    for (u32 j = 0; j < tparams.n; j++)
+      if (bound[j])
+        cxxBindTmplArg(tparams[j].name, deduced[j], tparams[j].loc);
+    Type* cty = nullptr;
+    bool cRef = false, cConst = false, cRval = false;
+    bool ok = sfinaeTypeName(pStart, scope, &cty, &cRef, &cConst, &cRval);
+    leave(mark);
+    if (!ok || !cty)
+      return false;
+    return cty->plain() == actual.ty->plain() && cRef == actual.isRef && cRval == actual.isRvalRef;
+  }
+  static bool cxxIsTriviallyDestructible(Type* t) {
+    t = t->plain();
+    if (t->kind == Type::Array)
+      return cxxIsTriviallyDestructible(t->elem);
+    if (t->kind != Type::Struct)
+      return true;
+    CStruct* cs = (CStruct*)t->sd;
+    return cs->dtorFn == nullptr;
+  }
+  static bool cxxIsTriviallyCopyable(Type* t) {
+    t = t->plain();
+    if (t->kind == Type::Array)
+      return cxxIsTriviallyCopyable(t->elem);
+    if (t->kind != Type::Struct)
+      return true;
+    CStruct* cs = (CStruct*)t->sd;
+    if (cs->isPolymorphic || cs->dtorFn || cs->copyCtor)
+      return false;
+    if (cs->cxxBase && !cxxIsTriviallyCopyable(cs->cxxBase->ty))
+      return false;
+    for (const Member_& mb : cs->members) {
+      if (!mb.name || mb.name == strtab.intern(".base") || mb.name == strtab.intern(".vptr"))
+        continue;
+      if (!mb.isRef && !cxxIsTriviallyCopyable(mb.ty))
+        return false;
+    }
+    return true;
+  }
+  static bool cxxIsTriviallyConstructible(Type* t) {
+    t = t->plain();
+    if (t->kind == Type::Array)
+      return cxxIsTriviallyConstructible(t->elem);
+    if (t->kind != Type::Struct)
+      return true;
+    CStruct* cs = (CStruct*)t->sd;
+    if (cs->isPolymorphic || cs->hasUserCtor || cs->defCtor)
+      return false;
+    if (cs->cxxBase && !cxxIsTriviallyConstructible(cs->cxxBase->ty))
+      return false;
+    for (const Member_& mb : cs->members) {
+      if (!mb.name || mb.name == strtab.intern(".base") || mb.name == strtab.intern(".vptr"))
+        continue;
+      if (mb.defInitTok)
+        return false;
+      if (!mb.isRef && !cxxIsTriviallyConstructible(mb.ty))
+        return false;
+    }
+    return true;
+  }
+  Expr* cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
+    at++;  // consume trait name
+    expect(T_LPAREN);
+    bool isRef = false, isConst = false, isRval = false;
+    Type* ty = typeName_(nullptr, &isRef, &isConst, &isRval);
+    while (accept(T_COMMA))
+      typeName_();
+    expect(T_RPAREN);
+    bool res = false;
+    if (tr == "__is_trivially_copyable")
+      res = !isRef && cxxIsTriviallyCopyable(ty);
+    else if (tr == "__is_trivially_destructible")
+      res = isRef || cxxIsTriviallyDestructible(ty);
+    else if (tr == "__is_trivially_constructible")
+      res = !isRef && cxxIsTriviallyConstructible(ty);
+    return num(res ? 1 : 0, types.tbool, l);
+  }
+  Ent* instantiateAliasTmpl(CxxAliasTmpl* at_, Vec<CxxTmplArg>& args, const Loc& l) {
+    if (args.n > at_->params.n)
+      cError(l, "too many template arguments for alias template '%s'", S(at_->name));
+    while (args.n < at_->params.n) {
+      const CxxTmplParam& p = at_->params[args.n];
+      if (!p.defStart)
+        cError(l, "too few template arguments for alias template '%s'", S(at_->name));
+      args.push(cxxEvalTmplDefault(p, at_->params, args, at_->scope));
+    }
+    TokPos savedPos = savePos();
     CxxScope* savedNs = curNs;
-    curNs = scope;
-    at = s;
+    curNs = at_->scope;
+    u32 mark = enter();
+    for (u32 i = 0; i < at_->params.n; i++)
+      cxxBindTmplArg(at_->params[i].name, args[i], at_->loc);
+    at = at_->rhsTok;
     pendingGt = false;
     inTmplArg = false;
-    Type* cty = typeName_();
+    u8 rk = 0;
+    bool isRef = false, isCnst = false, isRval = false;
+    Type* ty = typeName_(&rk, &isRef, &isCnst, &isRval);
+    leave(mark);
     curNs = savedNs;
-    restorePos(saved);
-    return cty->plain() == actual.ty->plain();
+    restorePos(savedPos);
+    Ent* e = A.make<Ent>();
+    e->k = Ent::Typedef;
+    e->ty = ty;
+    e->cnst = isCnst;
+    e->isRef = isRef;
+    e->isRvalRef = isRval;
+    e->rank = rk;
+    e->loc = l;
+    return e;
+  }
+  Ent* instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Loc& l) {
+    if (args.n > vt->params.n)
+      cError(l, "too many template arguments for variable template '%s'", S(vt->name));
+    while (args.n < vt->params.n) {
+      const CxxTmplParam& p = vt->params[args.n];
+      if (!p.defStart)
+        cError(l, "too few template arguments for variable template '%s'", S(vt->name));
+      args.push(cxxEvalTmplDefault(p, vt->params, args, vt->scope));
+    }
+    Sym key = mangleTmplArgs(args);
+    for (const auto& inst : vt->instances)
+      if (inst.first == key)
+        return inst.second;
+    TokPos savedPos = savePos();
+    CxxScope* savedNs = curNs;
+    curNs = vt->scope;
+    u32 mark = enter();
+    for (u32 i = 0; i < vt->params.n; i++)
+      cxxBindTmplArg(vt->params[i].name, args[i], vt->loc);
+    at = vt->typeTok;
+    pendingGt = false;
+    inTmplArg = false;
+    Spec sp;
+    specifiers(sp);
+    at = vt->initTok;
+    Expr* iv = fold(assignment());
+    leave(mark);
+    curNs = savedNs;
+    restorePos(savedPos);
+    Ent* e = A.make<Ent>();
+    if ((sp.cnst || sp.isConstexpr) && iv->k == EK::Int) {
+      e->k = Ent::Enum;
+      e->ty = sp.ty;
+      e->val = (i64)iv->ival;
+      e->loc = l;
+    } else {
+      StrBuf nm;
+      nm.put("_Z");
+      if (vt->scope && vt->scope != globalNs) {
+        nm.put('N');
+        mangleScopeChain(nm, vt->scope);
+        mangleNamePart(nm, S(vt->name));
+        nm.put(S(key)).put('E');
+      } else {
+        mangleNamePart(nm, S(vt->name));
+        nm.put(S(key));
+      }
+      Var* gv = global(nm.intern(), sp.ty, l);
+      gv->pub = false;
+      gv->mut = !(sp.cnst || sp.isConstexpr);
+      addGlobal(gv, constant(iv));
+      e->k = Ent::Var_;
+      e->ty = sp.ty;
+      e->cnst = sp.cnst || sp.isConstexpr;
+      e->var = gv;
+      e->loc = l;
+    }
+    vt->instances.push(makePair(key, e));
+    return e;
   }
   void cxxReplayOutOfLineMember(CxxOutOfLineMember* om, CStruct* inst) {
     TokPos savedPos = savePos();
@@ -8906,6 +10523,7 @@ struct CParser {
     bool savedThisConst = thisConst;
     CxxScope* savedNs = curNs;
     bool savedJumps = jumps;
+    u32 savedFnBaseDepth = fnBaseDepth;
     Vec<LabelRef> savedLabels = std::move(labels);
     Vec<Stmt*> savedHoisted = std::move(hoisted);
     Vec<BitRef> savedBitRefs = std::move(bitRefs);
@@ -8939,6 +10557,7 @@ struct CParser {
     thisConst = savedThisConst;
     curNs = savedNs;
     jumps = savedJumps;
+    fnBaseDepth = savedFnBaseDepth;
     labels = std::move(savedLabels);
     hoisted = std::move(savedHoisted);
     bitRefs = std::move(savedBitRefs);
@@ -8987,7 +10606,13 @@ struct CParser {
           continue;
         Vec<Pair<u32, u32>> patArgs;
         cxxSplitAngleArgs(sp->specArgsStart, patArgs);
-        if (patArgs.n != args.n)
+        if (patArgs.n > args.n)
+          continue;
+        bool defOk = true;
+        for (u32 i = patArgs.n; i < args.n; i++)
+          if (i >= ct->params.n || !ct->params[i].defStart)
+            defOk = false;
+        if (!defOk)
           continue;
         Vec<bool> bound;
         Vec<CxxTmplArg> deduced;
@@ -9068,6 +10693,7 @@ struct CParser {
     bool savedThisConst = thisConst;
     CxxScope* savedNs = curNs;
     bool savedJumps = jumps;
+    u32 savedFnBaseDepth = fnBaseDepth;
     Vec<LabelRef> savedLabels = std::move(labels);
     Vec<Stmt*> savedHoisted = std::move(hoisted);
     Vec<BitRef> savedBitRefs = std::move(bitRefs);
@@ -9132,6 +10758,7 @@ struct CParser {
     thisConst = savedThisConst;
     curNs = savedNs;
     jumps = savedJumps;
+    fnBaseDepth = savedFnBaseDepth;
     labels = std::move(savedLabels);
     hoisted = std::move(savedHoisted);
     bitRefs = std::move(savedBitRefs);
@@ -9154,16 +10781,21 @@ struct CParser {
     cf->isExternC = false;
     cf->isVariadic = variadic(ft);
     cf->retRef = d.isRef;
+    cf->retRvalRef = d.isRvalRef;
     cf->retConst = d.cnst;
     cf->retTy = d.isRef ? ft->elem->elem : ft->elem;
     cf->isTmplInst = true;
     cf->tmplArgsMangled = tmplKey;
     cf->loc = d.loc;
+    for (Sym ep : d.emptyPacks)
+      cf->emptyPacks.push(ep);
     for (const Param_& p : d.params) {
       CxxParam cp;
       cp.name = p.name;
+      cp.packName = p.packName;
       cp.ty = p.ty;
       cp.isRef = p.isRef;
+      cp.isRvalRef = p.isRvalRef;
       cp.isConst = p.isConst;
       cp.ptrConst = p.ptrConst;
       cp.rank = p.rank;
@@ -9206,13 +10838,38 @@ struct CParser {
   }
   bool cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                          Vec<CxxTmplArg>& outDeduced) {
-    if (explicitArgs.n > ft->params.n)
+    if (ft->isGenericLambda) {
+      if (args.n != ft->params.n)
+        return false;
+      outDeduced.clear();
+      for (u32 k = 0; k < args.n; k++) {
+        CxxTmplArg a;
+        a.isType = true;
+        a.ty = args[k]->ty->plain();
+        a.rank = args[k]->cRank;
+        outDeduced.push(a);
+      }
+      return true;
+    }
+    i32 packIdx = -1;
+    for (u32 i = 0; i < ft->params.n; i++)
+      if (ft->params[i].isPack)
+        packIdx = (i32)i;
+    if (packIdx < 0 && explicitArgs.n > ft->params.n)
       return false;
     Vec<bool> bound;
     outDeduced.clear();
     bound.resize(ft->params.n);
     outDeduced.resize(ft->params.n);
-    for (u32 i = 0; i < explicitArgs.n; i++) {
+    for (u32 i = 0; i < explicitArgs.n && i < ft->params.n; i++) {
+      if ((i32)i == packIdx) {
+        bound[i] = true;
+        outDeduced[i].isPack = true;
+        outDeduced[i].packElems = A.make<Vec<CxxTmplArg>>();
+        for (u32 j = i; j < explicitArgs.n; j++)
+          outDeduced[i].packElems->push(explicitArgs[j]);
+        break;
+      }
       bound[i] = true;
       outDeduced[i] = explicitArgs[i];
     }
@@ -9249,9 +10906,22 @@ struct CParser {
       else if (!(i - start == 1 && toks[start].k == T_IDENT && toks[start].s < kw.n && kw[toks[start].s] == K_void))
         paramRanges.push(makePair(start, i));
     }
-    // Count required parameters (those without '=')
+    // Check if last parameter range is a pack expansion (contains '...')
+    bool hasPackParam = false;
+    u32 packEllipsisPos = 0;
+    if (packIdx >= 0 && paramRanges.n) {
+      auto& last = paramRanges.back();
+      for (u32 j = last.first; j < last.second; j++)
+        if (toks[j].k == T_ELLIPSIS) {
+          hasPackParam = true;
+          packEllipsisPos = j;
+          break;
+        }
+    }
+    // Count required parameters (those without '=' and not a pack param)
+    u32 fixedParamCount = hasPackParam ? paramRanges.n - 1 : paramRanges.n;
     u32 minParams = 0;
-    for (u32 k = 0; k < paramRanges.n; k++) {
+    for (u32 k = 0; k < fixedParamCount; k++) {
       bool hasDef = false;
       u32 p2 = 0, a2 = 0;
       for (u32 j = paramRanges[k].first; j < paramRanges[k].second; j++) {
@@ -9274,20 +10944,49 @@ struct CParser {
       if (!hasDef)
         minParams = k + 1;
     }
-    if (args.n < minParams || (args.n > paramRanges.n && !isVar))
+    if (args.n < minParams || (args.n > fixedParamCount && !isVar && !hasPackParam))
       return false;
-    u32 nmatch = args.n < paramRanges.n ? args.n : paramRanges.n;
+    u32 nmatch = args.n < fixedParamCount ? args.n : fixedParamCount;
     for (u32 k = 0; k < nmatch; k++) {
       CxxTmplArg actual;
       actual.isType = true;
       actual.ty = args[k]->ty->plain();
       actual.rank = args[k]->cRank;
+      actual.cnst = args[k]->cConst;
+      actual.isRef = isLval(args[k]);
       if (!cxxMatchPattern(paramRanges[k].first, paramRanges[k].second, actual, ft->params, bound, outDeduced, ft->scope, true))
         return false;
+    }
+    if (hasPackParam && packIdx >= 0 && !bound[packIdx]) {
+      bound[packIdx] = true;
+      outDeduced[packIdx].isPack = true;
+      outDeduced[packIdx].packElems = A.make<Vec<CxxTmplArg>>();
+      u32 pStart = paramRanges.back().first;
+      for (u32 k = fixedParamCount; k < args.n; k++) {
+        CxxTmplArg actual;
+        actual.isType = true;
+        actual.ty = args[k]->ty->plain();
+        actual.rank = args[k]->cRank;
+        actual.cnst = args[k]->cConst;
+        actual.isRef = isLval(args[k]);
+        Vec<bool> pb;
+        Vec<CxxTmplArg> pd;
+        pb.resize(ft->params.n);
+        pd.resize(ft->params.n);
+        if (!cxxMatchPattern(pStart, packEllipsisPos, actual, ft->params, pb, pd, ft->scope, true))
+          return false;
+        outDeduced[packIdx].packElems->push(pd[packIdx]);
+      }
     }
     // Fill default template arguments for any remaining unbound parameters
     for (u32 k = 0; k < ft->params.n; k++) {
       if (!bound[k]) {
+        if (ft->params[k].isPack) {
+          bound[k] = true;
+          outDeduced[k].isPack = true;
+          outDeduced[k].packElems = A.make<Vec<CxxTmplArg>>();
+          continue;
+        }
         if (!ft->params[k].defStart)
           return false;
         Vec<CxxTmplParam> prevP;
@@ -9316,6 +11015,7 @@ struct CParser {
     bool savedThisConst = thisConst;
     CxxScope* savedNs = curNs;
     bool savedJumps = jumps;
+    u32 savedFnBaseDepth = fnBaseDepth;
     Vec<LabelRef> savedLabels = std::move(labels);
     Vec<Stmt*> savedHoisted = std::move(hoisted);
     Vec<BitRef> savedBitRefs = std::move(bitRefs);
@@ -9344,18 +11044,80 @@ struct CParser {
       cxxBindTmplArg(ft->params[i].name, args[i], ft->params[i].loc);
 
     at = ft->declTok;
-    Spec sp;
-    specifiers(sp);
-    Declor d;
-    declarator(sp.ty, sp.cnst, d);
-    if (!isFnType(d.ty))
-      cError(l, "expected function template definition for '%s'", S(ft->name));
-    u8 mk = ft->owner ? (sp.store == K_static ? MK_STATIC : MK_METHOD) : MK_NONE;
-    CxxFunc* cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, mk, ft->access, key);
-    // Cache before compiling body so recursive template calls resolve to cf
-    ft->instances.push(makePair(key, cf));
-    if (k() == T_LBRACE)
+    CxxFunc* cf = nullptr;
+    if (ft->isGenericLambda) {
+      at = ft->paramStartTok;
+      Declor d;
+      d.name = ft->name;
+      d.loc = ft->loc;
+      d.isConstMethod = !ft->lamMutable;
+      d.isRef = ft->lamRetRef;
+      d.cnst = ft->lamRetConst;
+      Vec<Type*> ts;
+      u32 pi = 0;
+      if (at < ft->paramEndTok) {
+        for (;;) {
+          Spec psp;
+          specifiers(psp);
+          Type* pty = psp.isAuto && pi < args.n ? args[pi].ty : psp.ty;
+          Declor pd;
+          paramDeclarator(pty, psp.cnst, pd, psp.isRef, psp.isRvalRef);
+          Type* pt = pd.ty;
+          if (!pd.isRef)
+            pt = pt->kind == Type::Array ? types.ptr(pt->elem) : isFnType(pt) ? pt->elem
+                                                                              : pt;
+          d.params.push(Param_{pd.name, pt, pd.loc, 0, pd.isRef, pd.isRvalRef, pd.cnst, pd.ptrConst, 0, 0, 0});
+          ts.push(pd.isRef ? types.ptr(pt->plain()) : pt->plain());
+          pi++;
+          if (!accept(T_COMMA))
+            break;
+        }
+      }
+      Type* retTy = ft->lamRetTy ? ft->lamRetTy : types.tvoid;
+      Type* retAst = ft->lamRetRef ? types.ptr(retTy->plain()) : retTy->plain();
+      d.ty = fnTypeOf(types.fn(retAst, ts));
+      Spec sp;
+      sp.inl = true;
+      cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, key);
+      if (!ft->lamRetTy)
+        cf->autoRet = true;
+      ft->instances.push(makePair(key, cf));
+      at = ft->declTok;
       cxxDefineFunc(cf, false);
+    } else if (ft->owner && ft->name == ft->owner->name) {
+      // Templated constructor
+      Spec sp;
+      while (this->key() == K_explicit || this->key() == K_inline || this->key() == K_constexpr) {
+        sp.isExplicit |= this->key() == K_explicit;
+        sp.inl |= this->key() == K_inline || this->key() == K_constexpr;
+        at++;
+      }
+      Loc cl = loc();
+      at++;  // consume class name
+      Declor d;
+      d.name = ft->name;
+      d.loc = cl;
+      d.ty = suffix(types.tvoid, &d.params, false, false, false, &d);
+      cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_CTOR, ft->access, key);
+      ft->instances.push(makePair(key, cf));
+      if (k() == T_COLON || k() == T_LBRACE)
+        cxxDefineFunc(cf, k() == T_COLON);
+    } else {
+      Spec sp;
+      specifiers(sp);
+      Declor d;
+      declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
+      if (!isFnType(d.ty))
+        cError(l, "expected function template definition for '%s'", S(ft->name));
+      u8 mk = ft->owner ? (sp.store == K_static ? MK_STATIC : MK_METHOD) : MK_NONE;
+      cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, mk, ft->access, key);
+      if (sp.isAuto && d.ty->elem->elem == types.tvoid)
+        cf->autoRet = true;
+      // Cache before compiling body so recursive template calls resolve to cf
+      ft->instances.push(makePair(key, cf));
+      if (k() == T_LBRACE)
+        cxxDefineFunc(cf, false);
+    }
 
     leave(mark);
 
@@ -9366,6 +11128,7 @@ struct CParser {
     thisConst = savedThisConst;
     curNs = savedNs;
     jumps = savedJumps;
+    fnBaseDepth = savedFnBaseDepth;
     labels = std::move(savedLabels);
     hoisted = std::move(savedHoisted);
     bitRefs = std::move(savedBitRefs);
@@ -9406,7 +11169,53 @@ struct CParser {
     at++;  // consume 'template'
     Vec<CxxTmplParam> params;
     parseTemplateParams(params);
+    attributes();
     CxxScope* sc = inClass ? curClass->scope : curNs;
+
+    // 0. Alias template: template <...> using Name = Type;
+    if (key() == K_using) {
+      at++;
+      Sym name = ident("alias template name");
+      attributes();
+      expect(T_ASSIGN);
+      CxxAliasTmpl* atm = A.make<CxxAliasTmpl>();
+      atm->name = name;
+      atm->scope = sc;
+      atm->params = std::move(params);
+      atm->rhsTok = at;
+      atm->loc = l;
+      u32 par = 0, ang = 0;
+      while (at < toks.n && (par || ang || k() != T_SEMI)) {
+        u16 tk = k();
+        if (tk == T_LPAREN || tk == T_LBRACK)
+          par++;
+        else if ((tk == T_RPAREN || tk == T_RBRACK) && par > 0)
+          par--;
+        else if (par == 0) {
+          if (tk == T_LT)
+            ang++;
+          else if (tk == T_GT && ang > 0)
+            ang--;
+          else if (tk == T_SHR && ang > 0)
+            ang = ang >= 2 ? ang - 2 : 0;
+        }
+        at++;
+      }
+      expect(T_SEMI);
+      Ent* e = A.make<Ent>();
+      e->k = Ent::AliasTmpl;
+      e->atmpl = atm;
+      e->depth = depth;
+      e->loc = l;
+      sc->setEnt(name, e);
+      if (!inClass && sc == globalNs) {
+        if (names.n <= name)
+          names.resize(name + 1);
+        undo.push(Undo{name, false, names[name]});
+        names[name] = e;
+      }
+      return;
+    }
 
     // 1. Class template (primary, explicit specialization, or partial specialization)
     if (key() == K_class || key() == K_struct || key() == K_union) {
@@ -9543,6 +11352,63 @@ struct CParser {
       }
     }
 
+    // 2b. Variable template: template <...> [static] [constexpr] Type name = expr;
+    if (params.n > 0) {
+      u32 scan = at;
+      u32 eqPos = 0;
+      u32 par = 0, ang = 0;
+      bool sawParen = false;
+      while (scan < toks.n && toks[scan].k != T_LBRACE && toks[scan].k != T_SEMI) {
+        u16 tk = toks[scan].k;
+        if (tk == T_LPAREN) {
+          if (par == 0 && ang == 0)
+            sawParen = true;
+          par++;
+        } else if (tk == T_RPAREN && par > 0) {
+          par--;
+        } else if (par == 0) {
+          if (tk == T_LT)
+            ang++;
+          else if (tk == T_GT && ang > 0)
+            ang--;
+          else if (tk == T_SHR && ang > 0)
+            ang = ang >= 2 ? ang - 2 : 0;
+          else if (tk == T_ASSIGN && ang == 0) {
+            eqPos = scan;
+            break;
+          }
+        }
+        scan++;
+      }
+      if (eqPos && !sawParen && eqPos > at && toks[eqPos - 1].k == T_IDENT) {
+        Sym name = toks[eqPos - 1].s;
+        CxxVarTmpl* vt = A.make<CxxVarTmpl>();
+        vt->name = name;
+        vt->scope = sc;
+        vt->params = std::move(params);
+        vt->typeTok = at;
+        vt->initTok = eqPos + 1;
+        vt->loc = l;
+        at = eqPos + 1;
+        while (at < toks.n && k() != T_SEMI)
+          at++;
+        expect(T_SEMI);
+        Ent* e = A.make<Ent>();
+        e->k = Ent::VarTmpl;
+        e->vtmpl = vt;
+        e->depth = depth;
+        e->loc = l;
+        sc->setEnt(name, e);
+        if (!inClass && sc == globalNs) {
+          if (names.n <= name)
+            names.resize(name + 1);
+          undo.push(Undo{name, false, names[name]});
+          names[name] = e;
+        }
+        return;
+      }
+    }
+
     // 3. Explicit function template specialization: template <> ret name<args>(params) { ... }
     if (params.n == 0) {
       Spec sp;
@@ -9664,6 +11530,11 @@ struct CParser {
     ft->paramEndTok = paramEnd;
     ft->endTok = at;
     ft->loc = l;
+    if (inClass && curClass && fnName == curClass->name) {
+      curClass->ctorTmpls.push(ft);
+      curClass->hasUserCtor = true;
+      return;
+    }
     Ent* ov = cxxEnsureOverloadEnt(sc, fnName, l);
     if (!ov->ftmpls)
       ov->ftmpls = A.make<Vec<CxxFuncTmpl*>>();
@@ -9853,15 +11724,17 @@ struct CParser {
     Type* ta = a->ty->plain();
     Sym opSym = strtab.intern("operator()");
     Vec<CxxFunc*> mcands;
-    cxxCollectMethods((CStruct*)ta->sd, opSym, mcands);
-    if (!mcands.n)
+    Vec<CxxFuncTmpl*> mftmpls;
+    cxxCollectMethods((CStruct*)ta->sd, opSym, mcands, &mftmpls);
+    if (!mcands.n && !mftmpls.n)
       cError(l, "object of type '%s' is not callable", tn(ta));
     Vec<bool> lv, cs;
     for (Expr* x : args) {
       lv.push(isLval(x));
       cs.push((bool)x->cConst);
     }
-    CxxFunc* cf = cxxResolveOverload(mcands, args, lv, cs, l, "operator()", false, a->cConst);
+    Vec<CxxTmplArg> noExpl;
+    CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, args, lv, cs, l, "operator()", false, a->cConst);
     Vec<Stmt*> pre;
     Expr* thisPtr = isLval(a) ? addrOf(a, types.ptr(ta)) : cxxBindRef(a, ta, true, pre, l);
     Expr* res = cxxCallFunc(cf, thisPtr, args, l);
@@ -10043,16 +11916,18 @@ struct CParser {
       }
       return seq(ss, nameOf(ptrV, l));
     }
-    // Single object new T[(args)]
+    // Single object new T[(args)] or new T{args}
     Vec<Expr*> initArgs;
-    bool hasParens = false;
+    bool hasParens = false, fromBraced = false;
     if (accept(T_LPAREN)) {
       hasParens = true;
-      if (k() != T_RPAREN)
-        do {
-          initArgs.push(assignment());
-        } while (accept(T_COMMA));
+      cxxParseArgList(initArgs, nullptr, nullptr, T_RPAREN);
       expect(T_RPAREN);
+    } else if (accept(T_LBRACE)) {
+      hasParens = true;
+      fromBraced = true;
+      cxxParseArgList(initArgs, nullptr, nullptr, T_RBRACE);
+      expect(T_RBRACE);
     }
     Vec<Stmt*> ss;
     Expr* raw = placeArgs.n ? retype(rv(placeArgs[0]), types.ptr(types.tvoid))
@@ -10060,7 +11935,11 @@ struct CParser {
     Var* ptrV = newVar(strtab.internf("__new_p_%u", statics++), types.ptr(elemTy), l);
     ss.push(let(ptrV, retype(raw, types.ptr(elemTy)), l));
     if (elemTy->plain()->kind == Type::Struct) {
-      cxxConstruct((CStruct*)elemTy->plain()->sd, nameOf(ptrV, l), initArgs, l, ss);
+      CStruct* cs = (CStruct*)elemTy->plain()->sd;
+      if (hasParens && !initArgs.n && !cs->defCtor && !cs->hasUserCtor && !cs->hasVptr)
+        ss.push(store(deref(nameOf(ptrV, l), l), zero(elemTy, l)));
+      else
+        cxxConstruct(cs, nameOf(ptrV, l), initArgs, l, ss, false, fromBraced);
     } else if (hasParens) {
       Expr* iv = initArgs.n ? convert(initArgs[0], elemTy, "new initializer") : zero(elemTy, l);
       ss.push(store(deref(nameOf(ptrV, l), l), iv));
@@ -10131,19 +12010,29 @@ struct CParser {
   Expr* cxxCastExpr(u8 kind, const Loc& l) {
     at++;  // consume *_cast
     expect(T_LT);
-    bool isRef = false, isConst = false;
+    bool isRef = false, isConst = false, isRvalRef = false;
     u8 rk = 0;
-    Type* t = typeName_(&rk, &isRef, &isConst);
+    Type* t = typeName_(&rk, &isRef, &isConst, &isRvalRef);
     consumeTemplateGt();
     expect(T_LPAREN);
     Expr* e = expr();
     expect(T_RPAREN);
     if (isRef) {
-      if (!isLval(e))
+      Expr* p = nullptr;
+      Vec<Stmt*> pre;
+      if (e->cXval && e->k == EK::Deref)
+        p = retype(e->a, types.ptr(t->plain()));
+      else if (isLval(e))
+        p = retype(addrOf(e, types.ptr(e->ty->plain())), types.ptr(t->plain()));
+      else if (isRvalRef || isConst)
+        p = cxxBindRef(e, t, isConst, pre, l, isRvalRef);
+      else
         cError(l, "cast to reference requires an lvalue");
-      Expr* p = retype(addrOf(e, types.ptr(e->ty->plain())), types.ptr(t->plain()));
+      if (pre.n)
+        p = seq(pre, p);
       Expr* d = deref(p, l);
       d->cConst = isConst;
+      d->cXval = isRvalRef;
       return d;
     }
     e = rv(e);
@@ -10203,6 +12092,49 @@ struct CParser {
         blockUsedNs.push(makePair(depth, target));
       else
         curNs->usedNs.push(target);
+      return;
+    }
+    // Type alias: using Alias = Type;
+    if (k() == T_IDENT && !key() && (k(1) == T_ASSIGN || (k(1) == T_LBRACK && k(2) == T_LBRACK))) {
+      Sym alias = toks[at++].s;
+      attributes();
+      expect(T_ASSIGN);
+      u8 rk = 0;
+      bool isRef = false, isCnst = false, isRvalRef = false;
+      Type* ty = typeName_(&rk, &isRef, &isCnst, &isRvalRef);
+      expect(T_SEMI);
+      Ent* td = nullptr;
+      if (curClass) {
+        td = A.make<Ent>();
+        td->k = Ent::Typedef;
+        td->ty = ty;
+        td->cnst = isCnst;
+        td->isRef = isRef;
+        td->isRvalRef = isRvalRef;
+        td->rank = rk;
+        td->depth = depth;
+        td->loc = l;
+        curClass->scope->setEnt(alias, td);
+      } else if (!out && curNs != globalNs) {
+        td = A.make<Ent>();
+        td->k = Ent::Typedef;
+        td->ty = ty;
+        td->cnst = isCnst;
+        td->isRef = isRef;
+        td->isRvalRef = isRvalRef;
+        td->rank = rk;
+        td->depth = depth;
+        td->loc = l;
+        curNs->setEnt(alias, td);
+      } else {
+        td = bind(alias, Ent::Typedef, ty, l);
+        td->cnst = isCnst;
+        td->isRef = isRef;
+        td->isRvalRef = isRvalRef;
+        td->rank = rk;
+        if (!out)
+          cxxRecordScope(alias, td, false);
+      }
       return;
     }
     // using [::] scope::name;
@@ -10273,6 +12205,744 @@ struct CParser {
     }
     if (isC)
       externCDepth--;
+  }
+  bool cxxHasTopSemiInParen() const {
+    u32 i = at, par = 0, brk = 0, brc = 0;
+    while (i < toks.n) {
+      u16 tk = toks[i].k;
+      if (tk == T_LPAREN)
+        par++;
+      else if (tk == T_RPAREN) {
+        if (par == 0)
+          return false;
+        par--;
+      } else if (tk == T_LBRACK)
+        brk++;
+      else if (tk == T_RBRACK && brk > 0)
+        brk--;
+      else if (tk == T_LBRACE)
+        brc++;
+      else if (tk == T_RBRACE && brc > 0)
+        brc--;
+      else if (tk == T_SEMI && par == 0 && brk == 0 && brc == 0)
+        return true;
+      i++;
+    }
+    return false;
+  }
+  void cxxSkipStmt() {
+    attributes();
+    if (k() == T_LBRACE) {
+      skipBraces();
+      return;
+    }
+    if (key() == K_if) {
+      at++;
+      if (key() == K_constexpr)
+        at++;
+      if (k() == T_LPAREN)
+        skipParens();
+      cxxSkipStmt();
+      if (acceptKey(K_else))
+        cxxSkipStmt();
+      return;
+    }
+    if (key() == K_for || key() == K_while || key() == K_switch) {
+      at++;
+      if (k() == T_LPAREN)
+        skipParens();
+      cxxSkipStmt();
+      return;
+    }
+    if (key() == K_do) {
+      at++;
+      cxxSkipStmt();
+      if (acceptKey(K_while) && k() == T_LPAREN)
+        skipParens();
+      accept(T_SEMI);
+      return;
+    }
+    while (at < toks.n && k() != T_SEMI && k() != T_RBRACE)
+      if (k() == T_LPAREN)
+        skipParens();
+      else if (k() == T_LBRACE)
+        skipBraces();
+      else
+        at++;
+    accept(T_SEMI);
+  }
+  u32 cxxFindRangeColon() const {
+    u32 i = at, par = 0, brk = 0, brc = 0;
+    while (i < toks.n) {
+      u16 tk = toks[i].k;
+      if (tk == T_LPAREN)
+        par++;
+      else if (tk == T_RPAREN) {
+        if (par == 0)
+          return 0;
+        par--;
+      } else if (tk == T_LBRACK)
+        brk++;
+      else if (tk == T_RBRACK && brk > 0)
+        brk--;
+      else if (tk == T_LBRACE)
+        brc++;
+      else if (tk == T_RBRACE && brc > 0)
+        brc--;
+      else if (par == 0 && brk == 0 && brc == 0) {
+        if (tk == T_SEMI)
+          return 0;
+        if (tk == T_COLON)
+          return i;
+      }
+      i++;
+    }
+    return 0;
+  }
+  void cxxRangeFor(const Loc& l, u32 colonPos, Vec<Stmt*>& out) {
+    u32 declStart = at;
+    at = colonPos + 1;
+    Expr* rng = expr();
+    expect(T_RPAREN);
+    u32 bodyStart = at;
+    u32 mark = enter();
+    Vec<Stmt*> ss;
+    Type* rty = rng->ty->plain();
+    Expr* rObj = nullptr;
+    bool rConst = rng->cConst;
+    if (isLval(rng)) {
+      if (rty->kind == Type::Array) {
+        rObj = rng;
+      } else {
+        Var* rp = newVar(strtab.internf("__rng_%u", statics++), types.ptr(rty), l);
+        ss.push(let(rp, addrOf(rng, types.ptr(rty)), l));
+        rObj = deref(nameOf(rp, l), l);
+        rObj->cConst = rConst;
+      }
+    } else {
+      Var* rv_ = newVar(strtab.internf("__rng_%u", statics++), rty, l);
+      rv_->mem = true;
+      ss.push(let(rv_, rv(rng), l));
+      rObj = nameOf(rv_, l);
+      rObj->cConst = rConst;
+    }
+    Expr *beginE = nullptr, *endE = nullptr;
+    if (rty->kind == Type::Array) {
+      beginE = rv(rObj);
+      endE = advance(beginE, num(rty->len, tintptr(), l), false, l);
+    } else if (rty->kind == Type::Struct) {
+      CStruct* rcs = (CStruct*)rty->sd;
+      auto callMem = [&](const char* mname) -> Expr* {
+        Vec<CxxFunc*> mcands;
+        Vec<CxxFuncTmpl*> mftmpls;
+        cxxCollectMethods(rcs, strtab.intern(mname), mcands, &mftmpls);
+        Vec<Expr*> none;
+        Vec<bool> nl, nc;
+        Vec<CxxTmplArg> ne;
+        CxxFunc* cf = cxxResolveCall(mcands, mftmpls, ne, false, none, nl, nc, l, mname, false, rConst);
+        return cxxCallFunc(cf, addrOf(rObj, types.ptr(rty)), none, l);
+      };
+      beginE = callMem("begin");
+      endE = callMem("end");
+    } else {
+      cError(l, "cannot iterate over type %s in range-based for", tn(rty));
+    }
+    Type* itTy = beginE->ty->plain();
+    Var* itV = newVar(strtab.internf("__it_%u", statics++), itTy, l);
+    Var* endV = newVar(strtab.internf("__end_%u", statics++), endE->ty->plain(), l);
+    if (itTy->kind == Type::Struct) {
+      itV->mem = true;
+      endV->mem = true;
+    }
+    ss.push(let(itV, rv(beginE), l));
+    ss.push(let(endV, rv(endE), l));
+    Stmt* loop = mkS(SK::While, l);
+    loop->e = isTrue(binary(T_NE, nameOf(itV, l), nameOf(endV, l), l));
+    // Step: ++it
+    if (itTy->kind == Type::Struct) {
+      Expr* inc = cxxTryUnaryOp("operator++", nameOf(itV, l), false, l);
+      if (!inc)
+        cError(l, "iterator type %s has no operator++", tn(itTy));
+      loop->else_ = effect(inc);
+    } else {
+      loop->else_ = store(nameOf(itV, l), advance(nameOf(itV, l), num(1, tintptr(), l), false, l));
+    }
+    // Loop body: bind loop variable from *it, then parse body
+    u32 bodyMark = enter();
+    Vec<Stmt*> lb;
+    Expr* elemE = nullptr;
+    if (itTy->kind == Type::Struct) {
+      elemE = cxxTryUnaryOp("operator*", nameOf(itV, l), false, l);
+      if (!elemE)
+        cError(l, "iterator type %s has no operator*", tn(itTy));
+    } else {
+      elemE = deref(nameOf(itV, l), l);
+    }
+    // Parse loop variable declaration at [declStart, colonPos)
+    at = declStart;
+    Spec sp;
+    specifiers(sp);
+    bool sbDone = false;
+    if (sp.isAuto) {
+      u32 sbSave = at;
+      bool sbRef = false;
+      if (accept(T_ANDAND) || accept(T_AMP))
+        sbRef = true;
+      if (accept(T_LBRACK)) {
+        Vec<Sym> bnames;
+        do {
+          bnames.push(ident("structured binding name"));
+        } while (accept(T_COMMA));
+        expect(T_RBRACK);
+        Type* ety = elemE->ty->plain();
+        Expr* baseObj = nullptr;
+        if (sbRef && isLval(elemE)) {
+          Var* pv = newVar(strtab.internf("__sb_%u", statics++), types.ptr(ety), l);
+          lb.push(let(pv, addrOf(elemE, types.ptr(ety)), l));
+          baseObj = deref(nameOf(pv, l), l);
+        } else {
+          Var* bv = newVar(strtab.internf("__sb_%u", statics++), ety, l);
+          bv->mem = true;
+          lb.push(let(bv, rv(elemE), l));
+          baseObj = nameOf(bv, l);
+        }
+        if (ety->kind == Type::Struct) {
+          CStruct* cs = (CStruct*)ety->sd;
+          Vec<const Member_*> flds;
+          for (const Member_& mb : cs->members)
+            if (mb.name && mb.name != strtab.intern(".base") && mb.name != strtab.intern(".vptr"))
+              flds.push(&mb);
+          Expr* bptr = addrOf(baseObj, types.ptr(ety));
+          for (u32 bi = 0; bi < bnames.n && bi < flds.n; bi++) {
+            const Member_* mb = flds[bi];
+            Type* fty = mb->ty->plain();
+            Expr* fl = field(bptr, mb->isRef ? types.ptr(fty) : fty, mb->off, l);
+            Var* rv_ = newVar(bnames[bi], types.ptr(fty), l);
+            rv_->mut = false;
+            lb.push(let(rv_, mb->isRef ? rv(fl) : addrOf(fl, types.ptr(fty)), l));
+            Ent* be = bind(bnames[bi], Ent::Var_, fty, l);
+            be->var = rv_;
+            be->isRef = true;
+            be->cnst = sp.cnst || mb->isConst;
+          }
+        }
+        sbDone = true;
+      } else {
+        at = sbSave;
+      }
+    }
+    if (!sbDone) {
+      Declor d;
+      declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
+      if (sp.isAuto) {
+        Type* ety = elemE->ty->plain();
+        if (d.isRef) {
+          if (d.isRvalRef && isLval(elemE)) {
+            d.isRvalRef = false;
+            d.cnst |= elemE->cConst;
+          }
+          d.ty = ety;
+        } else {
+          d.ty = ety->kind == Type::Array ? types.ptr(ety->elem) : ety;
+        }
+      }
+      if (d.isRef) {
+        Expr* rptr = cxxBindRef(elemE, d.ty, d.cnst, lb, d.loc, d.isRvalRef);
+        Var* v = newVar(d.name, types.ptr(d.ty->plain()), d.loc);
+        v->mut = false;
+        Ent* e = bind(d.name, Ent::Var_, d.ty, d.loc);
+        e->var = v;
+        e->isRef = true;
+        e->isRvalRef = d.isRvalRef;
+        e->cnst = d.cnst;
+        lb.push(let(v, rptr, d.loc));
+      } else {
+        Var* v = newVar(d.name, d.ty, d.loc);
+        v->mut = !d.cnst;
+        Ent* e = bind(d.name, Ent::Var_, d.ty, d.loc);
+        e->var = v;
+        e->cnst = d.cnst;
+        if (d.ty->plain()->kind == Type::Struct) {
+          CStruct* cs = (CStruct*)d.ty->plain()->sd;
+          v->mem = true;
+          lb.push(let(v, nullptr, d.loc));
+          if (elemE->ty->plain() == cs->ty && !cs->copyCtor) {
+            lb.push(store(nameOf(v, d.loc), rv(elemE)));
+          } else {
+            Vec<Expr*> cargs;
+            cargs.push(elemE);
+            cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, lb);
+          }
+          if (cs->dtorFn) {
+            Stmt* def = mkS(SK::Defer, d.loc);
+            def->then_ = cxxDestruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), d.loc, false);
+            lb.push(def);
+          }
+        } else {
+          lb.push(let(v, convert(elemE, d.ty, "range-for element"), d.loc));
+        }
+      }
+    }
+    at = bodyStart;
+    ctl.push(nullptr);
+    lb.push(one());
+    ctl.pop();
+    leave(bodyMark);
+    Stmt* bodyBlk = mkS(SK::Block, l);
+    bodyBlk->body = A.slice(lb);
+    loop->then_ = bodyBlk;
+    leave(mark);
+    ss.push(loop);
+    Stmt* outerBlk = mkS(SK::Block, l);
+    outerBlk->body = A.slice(ss);
+    out.push(outerBlk);
+  }
+  void cxxParseArgList(Vec<Expr*>& args, Vec<bool>* lv, Vec<bool>* cs, u16 endTok) {
+    if (k() == endTok)
+      return;
+    do {
+      u32 argStart = at;
+      u32 scan = at, par = 0, ang = 0;
+      u32 ellPos = 0;
+      while (scan < toks.n) {
+        u16 tk = toks[scan].k;
+        if (tk == T_LPAREN || tk == T_LBRACK || tk == T_LBRACE)
+          par++;
+        else if (tk == T_RPAREN || tk == T_RBRACK || tk == T_RBRACE) {
+          if (par == 0)
+            break;
+          par--;
+        } else if (par == 0) {
+          if (tk == T_COMMA && ang == 0)
+            break;
+          if (tk == T_ELLIPSIS && ang == 0) {
+            ellPos = scan;
+            break;
+          }
+        }
+        scan++;
+      }
+      if (ellPos) {
+        Vec<Pair<Sym, Ent*>> packs;
+        i32 packLen = -1;
+        for (u32 j = argStart; j < ellPos; j++) {
+          if (toks[j].k != T_IDENT)
+            continue;
+          Sym s = toks[j].s;
+          Ent* e = cxxLookupName(s);
+          if (!e || (e->k != Ent::Pack && e->k != Ent::ValPack))
+            continue;
+          bool dup = false;
+          for (const auto& p : packs)
+            if (p.first == s)
+              dup = true;
+          if (!dup) {
+            packs.push(makePair(s, e));
+            i32 n = e->k == Ent::Pack ? (e->packElems ? (i32)e->packElems->n : 0)
+                                      : (e->valPack ? (i32)e->valPack->n : 0);
+            if (packLen < 0)
+              packLen = n;
+          }
+        }
+        if (packLen < 0)
+          cError(toks[ellPos].loc, "pack expansion contains no parameter packs");
+        for (i32 idx = 0; idx < packLen; idx++) {
+          u32 mark = enter();
+          for (const auto& p : packs) {
+            if (p.second->k == Ent::Pack) {
+              cxxBindTmplArg(p.first, (*p.second->packElems)[idx], toks[argStart].loc);
+            } else {
+              Ent* elem = (*p.second->valPack)[idx];
+              if (names.n <= p.first)
+                names.resize(p.first + 1);
+              undo.push(Undo{p.first, false, names[p.first]});
+              names[p.first] = elem;
+            }
+          }
+          at = argStart;
+          Expr* a = assignment();
+          leave(mark);
+          if (lv)
+            lv->push(isLval(a));
+          if (cs)
+            cs->push((bool)a->cConst);
+          args.push(a);
+        }
+        at = ellPos + 1;
+      } else {
+        Expr* a = assignment();
+        if (lv)
+          lv->push(isLval(a));
+        if (cs)
+          cs->push((bool)a->cConst);
+        args.push(a);
+      }
+    } while (accept(T_COMMA));
+  }
+  struct LamCap {
+    Sym name = 0;
+    bool byRef = false;
+    bool isThis = false;
+    Type* ty = nullptr;
+    bool cnst = false;
+    Expr* initExpr = nullptr;
+  };
+  Expr* cxxLambdaExpr(const Loc& l) {
+    expect(T_LBRACK);
+    u8 defCap = 0;  // 0=none, 1=val (=), 2=ref (&)
+    Vec<LamCap> caps;
+    auto hasCap = [&](Sym s) {
+      for (const LamCap& c : caps)
+        if (c.name == s)
+          return true;
+      return false;
+    };
+    if (k() != T_RBRACK) {
+      if (accept(T_ASSIGN)) {
+        defCap = 1;
+        accept(T_COMMA);
+      } else if (accept(T_AMP)) {
+        if (k() == T_RBRACK || k() == T_COMMA) {
+          defCap = 2;
+          accept(T_COMMA);
+        } else {
+          // [&x] explicit ref capture
+          at--;
+        }
+      }
+      while (k() != T_RBRACK && k() != T_EOF) {
+        bool byRef = accept(T_AMP);
+        if (acceptKey(K_this)) {
+          if (!thisVar)
+            cError(l, "'this' captured outside member function");
+          LamCap lc;
+          lc.name = strtab.intern("__this");
+          lc.isThis = true;
+          lc.ty = thisVar->ty;
+          lc.initExpr = nameOf(thisVar, l);
+          caps.push(lc);
+        } else {
+          Sym nm = ident("capture name");
+          LamCap lc;
+          lc.name = nm;
+          lc.byRef = byRef;
+          if (accept(T_ASSIGN)) {
+            lc.initExpr = assignment();
+            lc.ty = lc.initExpr->ty->plain();
+          } else {
+            Ent* e = get(names, nm);
+            if (!e || e->k != Ent::Var_)
+              cError(l, "cannot capture '%s'", S(nm));
+            lc.ty = e->ty->plain();
+            lc.cnst = e->cnst;
+            lc.initExpr = use(e, nm, l);
+          }
+          caps.push(lc);
+        }
+        if (!accept(T_COMMA))
+          break;
+      }
+    }
+    expect(T_RBRACK);
+    // Optional parameter list
+    u32 paramStart = 0, paramEnd = 0;
+    bool isGeneric = false;
+    u32 genParamCount = 0;
+    Vec<Param_> params;
+    Vec<Type*> paramTys;
+    if (accept(T_LPAREN)) {
+      paramStart = at;
+      u32 scan = at, par = 0;
+      while (scan < toks.n && (par || toks[scan].k != T_RPAREN)) {
+        if (toks[scan].k == T_LPAREN)
+          par++;
+        else if (toks[scan].k == T_RPAREN)
+          par--;
+        else if (par == 0 && toks[scan].k == T_IDENT && toks[scan].s < kw.n && kw[toks[scan].s] == K_auto)
+          isGeneric = true;
+        scan++;
+      }
+      paramEnd = scan;
+      if (isGeneric) {
+        // Count comma-separated parameters
+        if (paramStart < paramEnd) {
+          genParamCount = 1;
+          u32 p2 = 0;
+          for (u32 j = paramStart; j < paramEnd; j++)
+            if (toks[j].k == T_LPAREN)
+              p2++;
+            else if (toks[j].k == T_RPAREN && p2 > 0)
+              p2--;
+            else if (p2 == 0 && toks[j].k == T_COMMA)
+              genParamCount++;
+        }
+        at = paramEnd;
+        expect(T_RPAREN);
+      } else {
+        if (k() != T_RPAREN) {
+          do {
+            Spec psp;
+            specifiers(psp);
+            Declor pd;
+            paramDeclarator(psp.ty, psp.cnst, pd, psp.isRef, psp.isRvalRef);
+            Type* pt = pd.ty;
+            if (!pd.isRef)
+              pt = pt->kind == Type::Array ? types.ptr(pt->elem) : isFnType(pt) ? pt->elem
+                                                                                : pt;
+            params.push(Param_{pd.name, pt, pd.loc, pt == psp.ty ? psp.rank : (u8)0, pd.isRef, pd.isRvalRef, pd.cnst,
+                               pd.ptrConst, 0, 0, 0});
+            paramTys.push(pd.isRef ? types.ptr(pt->plain()) : pt->plain());
+          } while (accept(T_COMMA));
+        }
+        expect(T_RPAREN);
+      }
+    }
+    bool isMut = false;
+    while (key() == K_mutable || key() == K_constexpr || key() == K_noexcept) {
+      if (key() == K_mutable)
+        isMut = true;
+      else if (key() == K_noexcept) {
+        at++;
+        if (k() == T_LPAREN)
+          skipParens();
+        continue;
+      }
+      at++;
+    }
+    Type* retTy = nullptr;
+    bool retRef = false, retConst = false, retRval = false;
+    if (accept(C_ARROW))
+      retTy = typeName_(nullptr, &retRef, &retConst, &retRval);
+    u32 bodyTok = at;
+    skipBraces();
+    u32 bodyEnd = at;
+
+    // Implicit captures for [=] or [&]
+    if (defCap != 0) {
+      for (u32 j = bodyTok; j < bodyEnd; j++) {
+        if (toks[j].k == T_IDENT && toks[j].s < kw.n && kw[toks[j].s] == K_this) {
+          if (thisVar && !hasCap(strtab.intern("__this"))) {
+            LamCap lc;
+            lc.name = strtab.intern("__this");
+            lc.isThis = true;
+            lc.ty = thisVar->ty;
+            lc.initExpr = nameOf(thisVar, l);
+            caps.push(lc);
+          }
+          continue;
+        }
+        if (toks[j].k != T_IDENT)
+          continue;
+        Sym s = toks[j].s;
+        if (s < kw.n && kw[s])
+          continue;
+        if (hasCap(s))
+          continue;
+        // Skip parameter names of this lambda
+        bool isPar = false;
+        for (const Param_& p : params)
+          if (p.name == s)
+            isPar = true;
+        if (isPar)
+          continue;
+        Ent* e = get(names, s);
+        if (e && e->k == Ent::Var_ && e->depth > 0 && e->var && !e->var->global) {
+          LamCap lc;
+          lc.name = s;
+          lc.byRef = defCap == 2;
+          lc.ty = e->ty->plain();
+          lc.cnst = e->cnst;
+          lc.initExpr = use(e, s, l);
+          caps.push(lc);
+        }
+      }
+    }
+
+    // Create anonymous closure struct
+    CStruct* lam = A.make<CStruct>();
+    lam->name = strtab.internf("__lambda_%u", statics++);
+    lam->loc = l;
+    Type* lamTy = types.A.make<Type>();
+    lamTy->kind = Type::Struct;
+    lamTy->sd = lam;
+    lam->ty = lamTy;
+    lam->scope = A.make<CxxScope>();
+    lam->scope->name = lam->name;
+    lam->scope->isClass = true;
+    lam->scope->cls = lam;
+    lam->scope->parent = curClass ? curClass->scope : curNs;
+
+    for (const LamCap& lc : caps) {
+      Member_ mb;
+      mb.name = lc.name;
+      mb.loc = l;
+      mb.ty = lc.byRef ? types.ptr(lc.ty->plain()) : lc.ty->plain();
+      mb.isRef = lc.byRef;
+      mb.isConst = lc.cnst;
+      lam->members.push(mb);
+    }
+    layoutStruct(lam, false);
+    for (u32 ci = 0; ci < caps.n; ci++)
+      if (caps[ci].byRef)
+        lam->members[ci].ty = caps[ci].ty->plain();
+    if (!lam->size)
+      lam->size = 1;
+    lam->state = 2;
+
+    Sym opCall = strtab.intern("operator()");
+    if (isGeneric) {
+      CxxFuncTmpl* ft = A.make<CxxFuncTmpl>();
+      ft->name = opCall;
+      ft->scope = lam->scope;
+      ft->owner = lam;
+      ft->isGenericLambda = true;
+      ft->lamMutable = isMut;
+      ft->lamRetTy = retTy;
+      ft->lamRetRef = retRef;
+      ft->lamRetConst = retConst;
+      ft->declTok = bodyTok;
+      ft->paramStartTok = paramStart;
+      ft->paramEndTok = paramEnd;
+      ft->endTok = bodyEnd;
+      ft->loc = l;
+      for (u32 gi = 0; gi < genParamCount; gi++) {
+        CxxTmplParam tp;
+        tp.isType = true;
+        tp.name = strtab.internf("__lt%u", gi);
+        tp.loc = l;
+        ft->params.push(tp);
+      }
+      Ent* ov = cxxEnsureOverloadEnt(lam->scope, opCall, l);
+      if (!ov->ftmpls)
+        ov->ftmpls = A.make<Vec<CxxFuncTmpl*>>();
+      ov->ftmpls->push(ft);
+    } else {
+      Declor dc;
+      dc.name = opCall;
+      dc.loc = l;
+      dc.isOp = true;
+      dc.isConstMethod = !isMut;
+      dc.isRef = retRef;
+      dc.isRvalRef = retRval;
+      dc.cnst = retConst;
+      dc.params = std::move(params);
+      Type* rty = retTy ? retTy : types.tvoid;
+      Type* rAst = retRef ? types.ptr(rty->plain()) : rty->plain();
+      dc.ty = fnTypeOf(types.fn(rAst, paramTys));
+      Spec osp;
+      osp.inl = true;
+      CxxFunc* cf = cxxDeclareFunc(dc, osp, lam->scope, lam, MK_METHOD, 0);
+      if (!retTy)
+        cf->autoRet = true;
+      TokPos saved = savePos();
+      at = bodyTok;
+      cxxDefineFunc(cf, false);
+      restorePos(saved);
+
+      // Captureless lambda: emit static thunk & conversion operator to function pointer
+      if (!caps.n) {
+        Type* fnPtrTy = types.fn(cf->fn->ret, paramTys);
+        Func* inv = A.make<Func>();
+        inv->name = strtab.internf("%s_inv", S(lam->name));
+        inv->loc = l;
+        inv->pub = false;
+        inv->ty = fnPtrTy;
+        inv->ret = cf->fn->ret;
+        inv->checked = true;
+        addFunc(inv);
+        Func* savedFn = fn;
+        fn = inv;
+        Vec<Param> fps;
+        Vec<Expr*> cargs;
+        cargs.push(mk(EK::Null, types.ptr(lamTy), l));
+        for (u32 pi = 0; pi < cf->params.n; pi++) {
+          Type* pty = cf->params[pi].isRef ? types.ptr(cf->params[pi].ty->plain()) : cf->params[pi].ty->plain();
+          Var* pv = newVar(strtab.internf("__p%u", pi), pty, l);
+          pv->param = true;
+          Param pq;
+          pq.name = pv->name;
+          pq.loc = l;
+          pq.var = pv;
+          fps.push(pq);
+          cargs.push(nameOf(pv, l));
+        }
+        inv->params = A.slice(fps);
+        Expr* call = mk(EK::Call, cf->fn->ret, l);
+        call->fn = cf->fn;
+        call->args = A.slice(cargs);
+        addFunc(cf->fn);
+        Vec<Stmt*> invBody;
+        if (cf->fn->ret->kind == Type::Void) {
+          invBody.push(exprStmt(call));
+        } else {
+          Stmt* rs = mkS(SK::Return, l);
+          rs->e = call;
+          invBody.push(rs);
+        }
+        Stmt* ib = mkS(SK::Block, l);
+        ib->body = A.slice(invBody);
+        inv->body = ib;
+        fn = savedFn;
+
+        // Conversion operator: operator fnPtrTy() const { return &inv; }
+        Declor cdc;
+        cdc.name = strtab.internf("operator %s", typeName(fnPtrTy));
+        cdc.loc = l;
+        cdc.isOp = true;
+        cdc.isConstMethod = true;
+        Vec<Type*> noParams;
+        cdc.ty = fnTypeOf(types.fn(fnPtrTy, noParams));
+        Spec csp;
+        csp.inl = true;
+        CxxFunc* conv = cxxDeclareFunc(cdc, csp, lam->scope, lam, MK_METHOD, 0);
+        conv->isConvOp = true;
+        conv->defined = true;
+        conv->fn->pub = false;
+        conv->fn->checked = true;
+        addFunc(conv->fn);
+        lam->convOps.push(conv);
+        fn = conv->fn;
+        Var* tv = newVar(strtab.intern("this"), types.ptr(lamTy), l);
+        tv->param = true;
+        Vec<Param> cfps;
+        Param cpq;
+        cpq.name = tv->name;
+        cpq.loc = l;
+        cpq.var = tv;
+        cfps.push(cpq);
+        conv->fn->params = A.slice(cfps);
+        Expr* fnAddr = mk(EK::Name, fnPtrTy, l);
+        fnAddr->fn = inv;
+        Stmt* crs = mkS(SK::Return, l);
+        crs->e = fnAddr;
+        Vec<Stmt*> cbody;
+        cbody.push(crs);
+        Stmt* cb = mkS(SK::Block, l);
+        cb->body = A.slice(cbody);
+        conv->fn->body = cb;
+        fn = savedFn;
+      }
+    }
+
+    // Materialize closure object
+    if (!caps.n)
+      return zero(lamTy, l);
+    Vec<Stmt*> pre;
+    Var* cv = newVar(strtab.internf("__lam_%u", statics++), lamTy, l);
+    cv->mem = true;
+    pre.push(let(cv, nullptr, l));
+    Expr* cptr = addrOf(nameOf(cv, l), types.ptr(lamTy));
+    for (u32 ci = 0; ci < caps.n; ci++) {
+      const Member_& mb = lam->members[ci];
+      Expr* fld = field(cptr, mb.isRef ? types.ptr(mb.ty->plain()) : mb.ty, mb.off, l);
+      if (caps[ci].byRef) {
+        Expr* rp = cxxBindRef(caps[ci].initExpr, caps[ci].ty, caps[ci].cnst, pre, l);
+        pre.push(store(fld, rp));
+      } else {
+        pre.push(store(fld, rv(caps[ci].initExpr)));
+      }
+    }
+    return seq(pre, nameOf(cv, l));
   }
   // True if tokens at current position inside '(' look like 'T x = expr'
   bool isCxxCondDecl() {

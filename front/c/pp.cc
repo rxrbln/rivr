@@ -7,7 +7,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+jmp_buf* cSfinaeJmp = nullptr;
+
 void cError(const Loc& l, const char* fmt, ...) {
+  if (cSfinaeJmp)
+    longjmp(*cSfinaeJmp, 1);
   va_list ap;
   va_start(ap, fmt);
   verrorAt(l, fmt, ap);
@@ -1373,7 +1377,9 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   // stdatomic.h's lock-free: atomic instructions (SPARC V7/V8's helpers take a lock)
   def("__rivr_atomic_lock_free", T.features & (FT_ATOMIC | FT_CAS) ? "2" : "0");
   if (cxx)
-    def("__cplusplus", cxxStd >= 2017 ? "201703L" : cxxStd >= 2014 ? "201402L" : cxxStd >= 2011 ? "201103L" : "199711L");
+    def("__cplusplus", cxxStd >= 2017 ? "201703L" : cxxStd >= 2014 ? "201402L"
+                                                : cxxStd >= 2011   ? "201103L"
+                                                                   : "199711L");
   else
     def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : "201112L");
   def("__CHAR_BIT__", "8");
