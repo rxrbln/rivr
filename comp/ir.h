@@ -1146,10 +1146,10 @@ void reversePostorder(IRFunc* f, Vec<Block*>& rpo);
 i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed = false, bool liveThrough = true);
 // removes one CFG edge and the matching phi operands
 void removeEdge(IRFunc* f, Block* from, Block* to);
-// moves one edge p -> from to p -> to at the same successor position (a
-// Switch keeps its order); from loses the edge's phi operands, to's phis
+// moves the edge p -> oldSucc to p -> newSucc at the same successor position (a
+// Switch keeps its order); oldSucc loses the edge's phi operands, newSucc's phis
 // are the caller's
-void moveEdge(IRFunc* f, Block* p, Block* from, Block* to);
+void moveEdge(IRFunc* f, Block* p, Block* oldSucc, Block* newSucc);
 // the target of terminator t when its condition (Switch: value) is v
 Block* decided(Inst* t, i64 v);
 // Switch terminators become compare trees and jump tables (comp/switch.cc)

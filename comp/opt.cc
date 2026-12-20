@@ -48,7 +48,7 @@ struct ConstCache {
     u32 pos = 0;
     while (pos < b->insts.n) {
       Op op = b->insts[pos]->op;
-      if (op == Op::Arg || op == Op::Slot || op == Op::Phi)
+      if (op == Op::Arg || op == Op::Slot || op == Op::Phi || op == Op::DbgValue)  // -g must not move it
         pos++;
       else
         break;
@@ -7611,18 +7611,6 @@ void Opt::layout() {
     out[k]->id = k;
   }
   f->cfgEpoch++;
-}
-
-// an empty block after block a in the layout
-Block* Opt::newBlock(Block* a) {
-  Block* B = f->newBlock(true, false);
-  u32 at = 0;
-  while (f->blocks[at] != a)
-    at++;
-  f->blocks.insert(at + 1, B);
-  B->id = f->blocks.n - 1;
-  f->cfgEpoch++;
-  return B;
 }
 
 // Collapse strongly connected components of Phi nodes whose only external

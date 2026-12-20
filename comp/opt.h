@@ -905,7 +905,6 @@ struct Opt : OptEpochs {
   bool prefetchLoops();
   static bool below(Inst* x, u32 b, u32 W);
   bool countedLoops();
-  Block* newBlock(Block* a);
   void tidy();
   void collapsePhiCycles();
   void fixpoint(bool late = false);

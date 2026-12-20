@@ -5550,8 +5550,8 @@ bool Opt::countedLoops() {
     any = true;
     if (!split)
       continue;
-    Block* X = newBlock(T);
-    Block* Xr = newBlock(f->blocks.back());
+    Block* X = blockAfter(T);
+    Block* Xr = blockAfter(f->blocks.back());
     Inst* rr = make(Op::Phi, nullptr, nullptr, H, loc);
     for (Block* p : H->preds)
       addArg(rr, p == P ? r0 : rr);

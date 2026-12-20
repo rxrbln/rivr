@@ -760,6 +760,7 @@ Block* irBlockAfter(IRFunc* f, Block* after) {
   while (at < f->blocks.n && f->blocks[at] != after)
     at++;
   f->blocks.insert(at < f->blocks.n ? at + 1 : f->blocks.n, b);
+  b->id = f->blocks.n - 1;
   f->cfgEpoch++;
   return b;
 }
@@ -2397,14 +2398,14 @@ bool irFindLatchEdge(CountedLoop& cl) {
   return true;
 }
 
-void moveEdge(IRFunc* f, Block* p, Block* from, Block* to) {
+void moveEdge(IRFunc* f, Block* p, Block* oldSucc, Block* newSucc) {
   irEpoch++;
   f->cfgEpoch++;
-  for (u32 k = 0; k < from->preds.n; k++) {
-    if (from->preds[k] != p)
+  for (u32 k = 0; k < oldSucc->preds.n; k++) {
+    if (oldSucc->preds[k] != p)
       continue;
-    from->preds.erase(k);
-    for (Inst* i : from->insts) {
+    oldSucc->preds.erase(k);
+    for (Inst* i : oldSucc->insts) {
       if (i->op != Op::Phi || i->dead)
         continue;
       removeUser(i->args[k], i);
@@ -2413,18 +2414,18 @@ void moveEdge(IRFunc* f, Block* p, Block* from, Block* to) {
     break;
   }
   for (Block*& s : p->succs)
-    if (s == from) {
-      s = to;
+    if (s == oldSucc) {
+      s = newSucc;
       break;
     }
   if (Inst* t = p->term())
     if (hasTgt(t->op))
       for (u32 q = 0; q < countof(t->tgt); q++)
-        if (t->tgt[q] == from) {
-          t->tgt[q] = to;
+        if (t->tgt[q] == oldSucc) {
+          t->tgt[q] = newSucc;
           break;
         }
-  to->preds.push(p);
+  newSucc->preds.push(p);
 }
 
 Block* decided(Inst* t, i64 v) {

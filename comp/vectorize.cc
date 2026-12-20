@@ -6103,7 +6103,7 @@ struct EarlyExit : VecBase {
     Inst* j = iv->args[pk];
     // the chain's first test i < n: one bound for both, min(n, lim)
     Inst* t0 = H->term()->op == Op::CondBr ? H->term()->args[0] : nullptr;
-    bool one = t0 && role[t0->id] == 4 && t0->args[0] == iv && !t0->imm && t0->users.n == 1 && in[H->term()->tgt[0]->id];
+    bool one = t0 && role[t0->id] == 4 && t0->args[0] == iv && !t0->imm && irSoleUser(t0) == H->term() && in[H->term()->tgt[0]->id];
     Inst *n = one ? inv(t0->args[1]) : nullptr, *lim = nullptr;
     u32 peel = kc > 2 * PEEL ? PEEL : 0;
     bool all = false;
