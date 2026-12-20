@@ -350,7 +350,7 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
         u16 si = (dSecOv && (*dSecOv)[g]) ? (*dSecOv)[g] : secIdx[o.dataSec[g]];
         u64 va = (dSecOv && (*dSecOv)[g]) ? (*dOffOv)[g] : dataAddr(o, L, g);
         u8 st = (g < o.dataTls.n && o.dataTls[g]) ? STT_TLS : STT_OBJECT;
-        u32 idx = global ? e.globalIndex(e.globalC(S(o.dataName[g]), STB_GLOBAL, st, si, va, o.dataSize[g]))
+        u32 idx = global ? e.globalIndex(e.globalC(S(o.dataName[g]), o.dataExport[g] == 2 ? STB_WEAK : STB_GLOBAL, st, si, va, o.dataSize[g]))
                          : e.localC(S(o.dataName[g]), st, si, va, o.dataSize[g]);
         if (dataSym)
           (*dataSym)[g] = idx;
@@ -359,7 +359,7 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
       if (o.funcs[i].emitted && (bool)o.funcs[i].local != global) {
         u16 si = (fSecOv && (*fSecOv)[i]) ? (*fSecOv)[i] : textIdx;
         u64 va = fOffOv ? (*fOffOv)[i] : textVA + o.funcs[i].off;
-        u32 idx = global ? e.globalIndex(e.globalC(S(o.funcs[i].name), STB_GLOBAL, STT_FUNC, si, va,
+        u32 idx = global ? e.globalIndex(e.globalC(S(o.funcs[i].name), o.funcs[i].weak ? STB_WEAK : STB_GLOBAL, STT_FUNC, si, va,
                                                    o.funcs[i].size, (u8)(funcOther | o.funcs[i].other)))
                          : e.localC(S(o.funcs[i].name), STT_FUNC, si, va, o.funcs[i].size, o.funcs[i].other);
         if (funcSym)
@@ -1064,7 +1064,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       }
       bool fn = r.skind != RS_DATA;
       bool tls = !fn && r.sym < o.dataTls.n && o.dataTls[r.sym];
-      bool customD = !fn && (dSecOv[r.sym] != 0 || o.dataSec[r.sym] == Global::NONE);
+      bool customD = !fn && (dSecOv[r.sym] != 0 || o.dataSec[r.sym] == Global::NONE || o.dataExport[r.sym] == 2);
       bool own = !fn && (customD || tls || (T.elfRel && dataSym[r.sym]));
       i64 a = r.addend + x.addend + (fn || own ? 0 : (i64)o.dataOff[r.sym]);
       u32 s = r.skind == RS_LAYOUT ? gpSym : fn ? funcSym[r.sym]
@@ -1092,7 +1092,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       if (r.sect != sect)
         continue;
       bool fn = r.skind != RS_DATA;
-      bool customD = !fn && (dSecOv[r.sym] != 0 || o.dataSec[r.sym] == Global::NONE);
+      bool customD = !fn && (dSecOv[r.sym] != 0 || o.dataSec[r.sym] == Global::NONE || o.dataExport[r.sym] == 2);
       u32 type = r.skind == RS_FDESC ? T.elfFptrWord : T.elfAbsWord;
       u32 s = fn ? funcSym[r.sym] : customD ? dataSym[r.sym]
                                             : secSym[o.dataSec[r.sym]];

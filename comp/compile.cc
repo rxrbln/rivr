@@ -1128,6 +1128,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
             S(f->name), ops, branches, spill.stores, spill.loads, (long long)mf.frameSize, o.funcs[f->index].size, spill.folded,
             stats->before, stats->after, expanded, vectors, f->index);
   o.funcs[f->index].local = !f->exported;
+  o.funcs[f->index].weak = f->weak;
   o.funcs[f->index].section = f->section;
   callIslands(T, o, false);
 }
@@ -1561,7 +1562,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
     o.dataName[gi] = g.name;
     bool small = opt.object && keep[gi] && !g.section && (g.sect == Global::BSS || g.sect == Global::DATA) && g.size <= T.smallData;
     o.dataSection[gi] = !small ? g.section : strtab.intern(g.sect == Global::BSS ? ".sbss" : ".sdata");
-    o.dataExport[gi] = g.exported;
+    o.dataExport[gi] = g.exported ? (g.weak ? 2 : 1) : 0;
     o.dataTls[gi] = g.tls;
     if (!keep[gi])
       continue;

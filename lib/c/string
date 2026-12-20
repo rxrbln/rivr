@@ -28,7 +28,7 @@ class string {
     if (s) assign(s, std::strlen(s));
   }
   string(const char* s, size_t n) : p_(nullptr), n_(0), c_(0) { assign(s, n); }
-  string(string_view sv) : p_(nullptr), n_(0), c_(0) { assign(sv.data(), sv.size()); }
+  explicit string(string_view sv) : p_(nullptr), n_(0), c_(0) { assign(sv.data(), sv.size()); }
   string(const string& o) : p_(nullptr), n_(0), c_(0) { assign(o.data(), o.size()); }
   string(string&& o) : p_(o.p_), n_(o.n_), c_(o.c_) { o.p_ = nullptr; o.n_ = o.c_ = 0; }
   ~string() { std::free(p_); }
@@ -51,6 +51,15 @@ class string {
     n_ = n;
   }
   void clear() { n_ = 0; if (p_) p_[0] = 0; }
+  string& erase(size_t pos = 0, size_t cnt = npos) {
+    if (pos < n_) {
+      size_t k = (cnt == npos || pos + cnt > n_) ? n_ - pos : cnt;
+      std::memmove(p_ + pos, p_ + pos + k, n_ - pos - k);
+      n_ -= k;
+      p_[n_] = 0;
+    }
+    return *this;
+  }
   void push_back(char ch) { grow(n_ + 1); p_[n_++] = ch; p_[n_] = 0; }
   void append(const char* s, size_t n) {
     if (!n) return;
@@ -78,6 +87,15 @@ class string {
   }
   size_t find(char ch, size_t pos = 0) const { return string_view(data(), n_).find(ch, pos); }
   size_t rfind(char ch, size_t pos = npos) const { return string_view(data(), n_).rfind(ch, pos); }
+  size_t find_first_of(string_view chars, size_t pos = 0) const { return string_view(data(), n_).find_first_of(chars, pos); }
+  size_t find_first_of(char ch, size_t pos = 0) const { return find(ch, pos); }
+  size_t find_first_not_of(string_view chars, size_t pos = 0) const { return string_view(data(), n_).find_first_not_of(chars, pos); }
+  size_t find_first_not_of(char ch, size_t pos = 0) const { return string_view(data(), n_).find_first_not_of(ch, pos); }
+  size_t find_last_of(string_view chars, size_t pos = npos) const { return string_view(data(), n_).find_last_of(chars, pos); }
+  size_t find_last_of(char ch, size_t pos = npos) const { return rfind(ch, pos); }
+  size_t find_last_not_of(string_view chars, size_t pos = npos) const { return string_view(data(), n_).find_last_not_of(chars, pos); }
+  size_t find_last_not_of(char ch, size_t pos = npos) const { return string_view(data(), n_).find_last_not_of(ch, pos); }
+  int compare(string_view o) const { return string_view(data(), n_).compare(o); }
 };
 inline string operator+(const string& a, const string& b) { string r(a); r += b; return r; }
 inline string operator+(const string& a, const char* b) { string r(a); r += b; return r; }
@@ -98,5 +116,7 @@ inline string to_string(unsigned long long v) {
 }
 inline string to_string(int v) { return to_string((long long)v); }
 inline string to_string(unsigned v) { return to_string((unsigned long long)v); }
+inline string to_string(long v) { return to_string((long long)v); }
+inline string to_string(unsigned long v) { return to_string((unsigned long long)v); }
 }
 #endif

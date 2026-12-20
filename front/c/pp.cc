@@ -86,8 +86,10 @@ struct Lexer {
   const char* line;
   const Sym* punctSym;
   StrBuf buf;
+  bool cxx = false;
 
-  Lexer(const char* t, u32 n, u32 file, const Sym* ps) : p(t), end(t + n), line(t), punctSym(ps) {
+  Lexer(const char* t, u32 n, u32 file, const Sym* ps, bool cxx = false)
+      : p(t), end(t + n), line(t), punctSym(ps), cxx(cxx) {
     loc.file = (u16)file;
     loc.line = 1;
   }
@@ -195,12 +197,54 @@ struct Lexer {
     t.loc = loc;
     const char* s = p;
     char c = *p;
-    // a string's or character's prefix
+    // a string's or character's prefix (including C++ raw strings R"delim(...)delim")
     u32 pre = 0;
     if (c == 'L' || c == 'U')
       pre = 1;
     else if (c == 'u')
       pre = (p + 1 < end && p[1] == '8') ? 2 : 1;
+    if (cxx && p + pre + 1 < end && p[pre] == 'R' && p[pre + 1] == '"') {
+      const char* q = p + pre + 2;
+      const char* ds = q;
+      while (q < end && *q != '(' && *q != ')' && *q != '\\' && *q != ' ' && *q != '\t' && *q != '\n' && *q != '\r' &&
+             (q - ds) < 16)
+        q++;
+      if (q < end && *q == '(') {
+        std::string_view delim(ds, (size_t)(q - ds));
+        q++;
+        buf.clear();
+        buf.put(std::string_view(s, pre));
+        buf.put('"');
+        while (q < end) {
+          if (*q == ')' && (size_t)(end - q) > delim.size() + 1 &&
+              std::string_view(q + 1, delim.size()) == delim && q[1 + delim.size()] == '"') {
+            q += 2 + delim.size();
+            break;
+          }
+          char ch = *q++;
+          if (ch == '\r') {
+            if (q < end && *q == '\n')
+              q++;
+            loc.line++;
+            line = q;
+            buf.put("\\n");
+          } else if (ch == '\n') {
+            loc.line++;
+            line = q;
+            buf.put("\\n");
+          } else if (ch == '"' || ch == '\\') {
+            buf.put('\\').put(ch);
+          } else {
+            buf.put(ch);
+          }
+        }
+        buf.put('"');
+        p = q;
+        t.k = T_STR;
+        t.s = buf.intern();
+        return true;
+      }
+    }
     if (pre && p + pre < end && (p[pre] == '"' || p[pre] == '\'')) {
       p += pre;
       c = *p;
@@ -343,8 +387,8 @@ struct File {
   };
   Vec<Cond> conds;
 
-  File(const char* path, Sym pathSym, const char* text, u32 len, u32 fileIdx, const Sym* ps)
-      : path(path), pathSym(pathSym), lx(text, len, fileIdx, ps) {}
+  File(const char* path, Sym pathSym, const char* text, u32 len, u32 fileIdx, const Sym* ps, bool cxx = false)
+      : path(path), pathSym(pathSym), lx(text, len, fileIdx, ps, cxx) {}
   bool nextTok(CTok& t) {
     if (hasPeek) {
       hasPeek = false;
@@ -389,6 +433,7 @@ struct PP {
   Sym sInclude, sIncludeNext, sImport, sDefine, sUndef, sPragma, sOnce, sError, sWarning, sLine, sIdent;
   bool unsignedChar = false;
   bool c23 = false;
+  bool cxx = false;
 
   explicit PP(const Vec<const char*>& d) : dirs(d) {
     for (const Punct& x : puncts)
@@ -499,12 +544,21 @@ struct PP {
     }
   }
 
+  static Sym pathKey(const char* path) {
+    struct stat st;
+    if (stat(path, &st) == 0) {
+      char buf[48];
+      snprintf(buf, sizeof buf, "%llu:%llu", (unsigned long long)st.st_dev, (unsigned long long)st.st_ino);
+      return strtab.intern(buf);
+    }
+    return strtab.intern(path);
+  }
   void include(const char* path, const Loc& l) {
     // a header of mutually including files without guards
     const u32 maxDepth = 200;
     if (++depth > maxDepth)
       cError(l, "#include nested too deeply");
-    Sym pathSym = strtab.intern(path);
+    Sym pathSym = pathKey(path);
     SrcFile sf;
     sf.name = path;
     u32 len;
@@ -515,7 +569,7 @@ struct PP {
     if (srcFiles.n >= 65535)
       cError(l, "too many included files");
     srcFiles.push(sf);
-    File* f = A.make<File>(path, pathSym, sf.text, sf.len, srcFiles.n - 1, punctSym);
+    File* f = A.make<File>(path, pathSym, sf.text, sf.len, srcFiles.n - 1, punctSym, cxx);
     Src& s = srcs.add();
     s.f = f;
   }
@@ -1233,7 +1287,7 @@ struct PP {
       const char* path = find(name.sv(), quote, f->path, isSym(d, sIncludeNext));
       if (!path)
         cError(d.loc, "'%s' not found", name.c_str());
-      Sym p = strtab.intern(path);
+      Sym p = pathKey(path);
       Sym g = getGuard(p);
       if (g == ONCE_GUARD || (g && macro(g)))
         return;
@@ -1325,9 +1379,10 @@ u32 cEscape(const char*& p) {
 }
 
 void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-                 const Vec<const char*>& includes, Vec<CTok>& out, bool c23) {
+                 const Vec<const char*>& includes, Vec<CTok>& out, bool c23, bool cxx) {
   PP pp(dirs);
   pp.c23 = c23;
+  pp.cxx = cxx;
   Lexer lx(defs.data(), (u32)defs.size(), 0, pp.punctSym);
   Vec<CTok> line;
   CTok t;

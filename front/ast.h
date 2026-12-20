@@ -402,6 +402,7 @@ struct Var {
   Stmt* decl = nullptr;   // a global's declaration, checked on first use
   u8 state = 0;           // global: 0 unchecked, 1 in progress, 2 done
   bool pub = false;       // global: exported, visible in every file
+  bool weak = false;      // ELF STB_WEAK linkage (C++ inline/template)
   u32 align = 0;          // at least this alignment (C's _Alignas)
   bool undef = false;     // global: declared only, a symbol another object defines
   bool tls = false;       // global: thread-local storage (_Thread_local / __thread)
@@ -436,12 +437,14 @@ struct Func {
   u32 index = 0;
   bool used = false;
   bool checked = false;
-  bool inlineHint = false;  // 'inline fn'
+  bool inlineHint = false;
+  bool noinline = false;  // 'inline fn'
   bool cConv = false;       // 'fn cdecl'
   bool variadic = false;    // C function defined with '...'
   bool isConst = false, isPure = false;
   Sym section = 0;           // custom ELF section name, 0 = default
   bool pub = false;          // exported, visible in every file
+  bool weak = false;         // ELF STB_WEAK linkage (C++ inline/template)
   Func* nextSame = nullptr;  // other functions of the name, in other files
   Vec<Var*> vars;
   Type* ty = nullptr;  // its function type

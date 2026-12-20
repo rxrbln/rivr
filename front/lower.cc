@@ -1281,6 +1281,7 @@ struct Lower {
         g.section = v->section;
         g.align = v->align > v->ty->align() ? v->align : v->ty->align();
         g.exported = v->pub;
+        g.weak = v->weak;
         g.undef = v->undef;
         g.tls = v->tls;
         g.size = sz;
@@ -2439,7 +2440,7 @@ struct Lower {
     case SK::Assign: {
       u32 tm = tempDtors.n;
       if (s->list.n && s->op == T_ASSIGN) {
-        if (s->e->ty->kind == Type::Struct) {
+        if (s->e->ty->kind == Type::Struct || s->e->ty->kind == Type::Array) {
           Inst* src = addr(s->e);
           bool su = inUnion(s->e);
           for (u32 k = s->list.n; k--;)
@@ -2489,7 +2490,7 @@ struct Lower {
         }
         writeVar(l->var->id, cur, val);
         dbgValue(l->var->id, val);
-      } else if (l->ty->kind == Type::Struct) {
+      } else if (l->ty->kind == Type::Struct || l->ty->kind == Type::Array) {
         Inst* src = addr(s->e);
         copyMem(addr(l), src, l->ty, s->e->ty, inUnion(l), inUnion(s->e));
       } else {
@@ -2868,9 +2869,11 @@ struct Lower {
     f->variadic = fn->variadic;
     f->nparams = fn->params.n;
     f->inlineHint = fn->inlineHint;
+    f->noinline = fn->noinline;
     f->isConst = fn->isConst;
     f->isPure = fn->isPure;
     f->exported = fn->pub;
+    f->weak = fn->weak;
     // main without a result exits with 0, also when a C runtime calls it
     mainVoid = fn->ret->kind == Type::Void && std::string_view(S(fn->name)) == "main";
     f->retVal = fn->ret->kind != Type::Void || mainVoid;

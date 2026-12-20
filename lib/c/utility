@@ -4,6 +4,7 @@
  */
 #ifndef _RIVR_CXX_UTILITY
 #define _RIVR_CXX_UTILITY
+#include <initializer_list>
 #include <type_traits>
 namespace std {
 template <typename T>

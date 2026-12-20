@@ -496,7 +496,9 @@ struct IRFunc {
   Vec<BlockWeight> blockWeights;
   Vec<double> edgeWeights;
   bool inlineHint = false;
+  bool noinline = false;
   bool exported = false;   // pub (and main): a global symbol, a root of objects
+  bool weak = false;       // STB_WEAK linkage
   bool cConv = false;      // 'fn cdecl': the C convention where the default is another
   bool sret = false;       // the result through memory, the first argument its address
   bool variadic = false;   // C function defined with '...'
@@ -554,6 +556,7 @@ struct Global {
   u8 sect = RODATA;
   u64 size = 0;
   bool exported = false;
+  bool weak = false;
   bool undef = false;  // defined by another object
   bool near = false;   // in the window around gp (ObjTarget::gpWindow)
   bool tls = false;    // thread-local storage (.tdata / .tbss)

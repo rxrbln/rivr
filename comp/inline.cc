@@ -806,7 +806,7 @@ struct Inliner {
       if (gc <= SMALL || gc > SPEC_MAX)
         continue;
       u64 mask = 0, branches = 0, forwarded = 0, repeated = 0;
-      bool bsp = g->variadic || g->hasAlloca;
+      bool bsp = g->variadic || g->hasAlloca || g->noinline;
       for (Block* b : g->blocks)
         for (Inst* i : b->insts) {
           if (i->dead)
@@ -981,7 +981,7 @@ struct Inliner {
     }
     for (u32 gi = 0; gi < origN; gi++) {
       IRFunc* g = M.funcs[gi];
-      if (rec[gi] || !internalCalls[gi] || inlineable[gi] || g->inlineHint || (M.hasMain && gi == M.mainIdx) ||
+      if (rec[gi] || !internalCalls[gi] || inlineable[gi] || g->inlineHint || g->noinline || (M.hasMain && gi == M.mainIdx) ||
           g->sret || g->variadic || g->hasAlloca || g->abi.pop || g->abi.retTy.n > 1 || g->blocks.n < 3 || gCost[gi] <= SMALL)
         continue;
       bool hasBsp = false;
@@ -1397,7 +1397,7 @@ struct Inliner {
           if (call->dead || !call->bb->reachable)
             continue;
           IRFunc* g = M.funcs[(u32)call->imm];
-          if (own[g->index] || coldFn[g->index] || !g->blocks.n)
+          if (own[g->index] || coldFn[g->index] || !g->blocks.n || g->noinline)
             continue;
           // don't pull a multi-page frame from a conditional call into the caller
           if (!g->inlineHint && !entry && slotBytes[g->index] >= 4096)

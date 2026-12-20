@@ -108,6 +108,7 @@ struct ObjFunc {
   u32 off = 0, size = 0;
   bool emitted = false;
   bool local = false;  // not exported from an object, like built-in helpers
+  bool weak = false;   // STB_WEAK linkage
   u8 other = 0;        // ELF st_other bits beyond the visibility (ELFv2: the local entry point)
   u32 line = 0, file = 0;
   Vec<CfiEvent> cfi;

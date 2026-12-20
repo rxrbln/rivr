@@ -38,7 +38,7 @@ u32 cEscape(const char*& p);  // the character of an escape sequence at p, p aft
 // and macros expanded; defs: "NAME VALUE" (or "- NAME" to undef) lines defined
 // before the file; includes: headers pre-included in order before path
 void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-                 const Vec<const char*>& includes, Vec<CTok>& out, bool c23 = false);
+                 const Vec<const char*>& includes, Vec<CTok>& out, bool c23 = false, bool cxx = false);
 
 // C sources (and the headers they name, looked for in dirs), typed and
 // checked, with defines (NAME or NAME=VALUE, -NAME to undef) and pre-includes,

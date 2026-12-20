@@ -4,6 +4,7 @@
  */
 #ifndef _RIVR_CXX_STRING_VIEW
 #define _RIVR_CXX_STRING_VIEW
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 namespace std {
@@ -49,6 +50,59 @@ class string_view {
     size_t i = pos < n_ ? pos : n_ - 1;
     for (;; i--) {
       if (p_[i] == c) return i;
+      if (i == 0) break;
+    }
+    return npos;
+  }
+  size_t find_first_of(string_view chars, size_t pos = 0) const {
+    for (size_t i = pos; i < n_; i++)
+      for (size_t j = 0; j < chars.n_; j++)
+        if (p_[i] == chars.p_[j]) return i;
+    return npos;
+  }
+  size_t find_first_of(char c, size_t pos = 0) const { return find(c, pos); }
+  size_t find_first_not_of(string_view chars, size_t pos = 0) const {
+    for (size_t i = pos; i < n_; i++) {
+      bool hit = false;
+      for (size_t j = 0; j < chars.n_; j++)
+        if (p_[i] == chars.p_[j]) { hit = true; break; }
+      if (!hit) return i;
+    }
+    return npos;
+  }
+  size_t find_first_not_of(char c, size_t pos = 0) const {
+    for (size_t i = pos; i < n_; i++)
+      if (p_[i] != c) return i;
+    return npos;
+  }
+  size_t find_last_of(string_view chars, size_t pos = npos) const {
+    if (n_ == 0 || chars.n_ == 0) return npos;
+    size_t i = pos < n_ ? pos : n_ - 1;
+    for (;; i--) {
+      for (size_t j = 0; j < chars.n_; j++)
+        if (p_[i] == chars.p_[j]) return i;
+      if (i == 0) break;
+    }
+    return npos;
+  }
+  size_t find_last_of(char c, size_t pos = npos) const { return rfind(c, pos); }
+  size_t find_last_not_of(string_view chars, size_t pos = npos) const {
+    if (n_ == 0) return npos;
+    size_t i = pos < n_ ? pos : n_ - 1;
+    for (;; i--) {
+      bool hit = false;
+      for (size_t j = 0; j < chars.n_; j++)
+        if (p_[i] == chars.p_[j]) { hit = true; break; }
+      if (!hit) return i;
+      if (i == 0) break;
+    }
+    return npos;
+  }
+  size_t find_last_not_of(char c, size_t pos = npos) const {
+    if (n_ == 0) return npos;
+    size_t i = pos < n_ ? pos : n_ - 1;
+    for (;; i--) {
+      if (p_[i] != c) return i;
       if (i == 0) break;
     }
     return npos;
