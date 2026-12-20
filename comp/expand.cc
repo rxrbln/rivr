@@ -758,7 +758,8 @@ struct Expander {
     cur = exit;
     if (cas) {
       // failed compare-exchange may skip AtomicCmpXchg; fence for acquire/seq_cst
-      Inst* fnc = addBlkInst(exit, Op::AtomicRmw, IT_VOID);
+      Inst* fnc = raw(Op::AtomicRmw, nullptr, nullptr);
+      fnc->ty = IT_VOID;
       fnc->imm = 0xf0;
     }
     f->cfgEpoch++;
@@ -1341,7 +1342,7 @@ struct Expander {
           continue;
         loc = i->loc;
         // without atomic operations the program runs on one processor: no fences
-        if ((i->op == Op::Prefetch && !has(FT_PREFETCH)) || (i->op == Op::AtomicRmw && !hasAtomics(M.features))) {
+        if ((i->op == Op::Prefetch && !has(FT_PREFETCH)) || (i->op == Op::AtomicRmw && i->ty == IT_VOID && !hasAtomics(M.features))) {
           dead.push(i);
           continue;
         }

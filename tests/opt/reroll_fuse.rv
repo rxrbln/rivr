@@ -1,0 +1,104 @@
+// exit: 0
+// Prefix-loop fusion in reroll.cc: fuses `for (i = 0; i < m; i++)` with a
+// rerolled `for (i = m; i < n; i += K)` into `for (i = 0; i < n; i++)` when
+// sound, and falls back to the original loops for out-of-range m, non-multiple
+// (n - m), or early-exit mismatch.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn daxpy_ur(isize n, f64 da, *f64 dx, *f64 dy) {
+    if (n <= 0)
+        return;
+    isize m = n % 4;
+    if m != 0 {
+        for (isize i = 0; i < m; i += 1)
+            dy[i] = dy[i] + da * dx[i];
+        if (n < 4)
+            return;
+    }
+    for (isize i = m; i < n; i = i + 4) {
+        dy[i] = dy[i] + da * dx[i];
+        dy[i + 1] = dy[i + 1] + da * dx[i + 1];
+        dy[i + 2] = dy[i + 2] + da * dx[i + 2];
+        dy[i + 3] = dy[i + 3] + da * dx[i + 3];
+    }
+}
+
+fn daxpy_gen(isize n, isize m, f64 da, *f64 dx, *f64 dy) {
+    if m != 0 {
+        for (isize i = 0; i < m; i += 1)
+            dy[i] = dy[i] + da * dx[i];
+        if (n < 4)
+            return;
+    }
+    for (isize i = m; i < n; i = i + 4) {
+        dy[i] = dy[i] + da * dx[i];
+        dy[i + 1] = dy[i + 1] + da * dx[i + 1];
+        dy[i + 2] = dy[i + 2] + da * dx[i + 2];
+        dy[i + 3] = dy[i + 3] + da * dx[i + 3];
+    }
+}
+
+fn daxpy_unguarded(isize n, isize m, f64 da, *f64 dx, *f64 dy) {
+    for (isize i = 0; i < m; i += 1)
+        dy[i] = dy[i] + da * dx[i];
+    for (isize i = m; i < n; i = i + 4) {
+        dy[i] = dy[i] + da * dx[i];
+        dy[i + 1] = dy[i + 1] + da * dx[i + 1];
+        dy[i + 2] = dy[i + 2] + da * dx[i + 2];
+        dy[i + 3] = dy[i + 3] + da * dx[i + 3];
+    }
+}
+
+fn isize main() {
+    const isize N = 72;
+    [N]f64 x, y, r;
+    isize bad = 0;
+    for (isize n = -2; n <= 64; n += 1) {
+        for (isize i = 0; i < N; i += 1) {
+            x[i] = (i * 11 % 53) as f64 - 20.0;
+            y[i] = (i * 5 % 29) as f64 * 0.25;
+            r[i] = y[i];
+        }
+        daxpy_ur(n, 0.5, &x[0], &y[0]);
+        for (isize i = 0; i < n; i += 1)
+            r[i] = r[i] + 0.5 * x[i];
+        for (isize i = 0; i < N; i += 1)
+            bad += (y[i] != r[i]) as isize;
+    }
+    // edge case: m = 1, n = 2 with early exit (n < 4) -> must only update i = 0
+    for (isize i = 0; i < N; i += 1) {
+        y[i] = 1.0;
+        x[i] = 2.0;
+    }
+    daxpy_gen(2, 1, 3.0, &x[0], &y[0]);
+    bad += (y[0] != 7.0 || y[1] != 1.0 || y[2] != 1.0) as isize;
+    // edge case: m = -1, n = 8 -> prefix skips, main runs -1, 3, 7 -> start at offset
+    for (isize i = 0; i < N; i += 1) {
+        y[i] = 1.0;
+        x[i] = 2.0;
+    }
+    daxpy_gen(8, -1, 3.0, &x[4], &y[4]);
+    for (isize i = 3; i < 15; i += 1)
+        bad += (y[i] != 7.0) as isize;
+    bad += (y[2] != 1.0 || y[15] != 1.0) as isize;
+    // edge case: unguarded prefix with exact multiple (n - m) % 4 == 0
+    for (isize i = 0; i < N; i += 1) {
+        y[i] = 1.0;
+        x[i] = (i + 1) as f64;
+    }
+    daxpy_unguarded(23, 3, 2.0, &x[0], &y[0]);
+    for (isize i = 0; i < 23; i += 1)
+        bad += (y[i] != 1.0 + 2.0 * x[i]) as isize;
+    bad += (y[23] != 1.0) as isize;
+    // edge case: unguarded prefix with m > n (only 0..m-1 runs)
+    for (isize i = 0; i < N; i += 1) {
+        y[i] = 1.0;
+        x[i] = 2.0;
+    }
+    daxpy_unguarded(4, 10, 3.0, &x[0], &y[0]);
+    for (isize i = 0; i < 10; i += 1)
+        bad += (y[i] != 7.0) as isize;
+    bad += (y[10] != 1.0) as isize;
+    bad
+}

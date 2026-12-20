@@ -1,0 +1,75 @@
+// exit: 0
+// Store-store strict non-overlap check allows packed narrow stores (VNarrow)
+// when output pointers are disjoint, and takes the scalar fallback when they
+// alias (including qa == pa).
+// ir-target: x86-64
+// ir-flags: --cpu x86-64-v2
+// ir-count: 8 :v8 = vnarrow
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn split3(*u8 a, *u8 b, *u8 c, *u8 src, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        i32 x = src[i] as i32;
+        a[i] = ((x * 3 + 7) >> 2) as u8;
+        b[i] = ((x * 5 + 11) >> 3) as u8;
+        c[i] = ((x * 7 + 13) >> 4) as u8;
+    }
+}
+
+fn i32 id(i32 x) {
+    x
+}
+
+fn split3_ref(*u8 a, *u8 b, *u8 c, *u8 src, isize n) {
+    fn i32(i32) f = id;
+    for (isize i = 0; i < n; i += 1) {
+        i32 x = f(src[i] as i32);
+        a[i] = ((x * 3 + 7) >> 2) as u8;
+        b[i] = ((x * 5 + 11) >> 3) as u8;
+        c[i] = ((x * 7 + 13) >> 4) as u8;
+    }
+}
+
+fn isize main() {
+    const isize N = 80;
+    [N]u8 src, a, b, c, ra, rb, rc;
+    for (isize i = 0; i < N; i += 1)
+        src[i] = ((i * 19 + 5) & 255) as u8;
+    isize bad = 0;
+    fn (*u8, *u8, *u8, *u8, isize) run = split3;
+    // disjoint outputs: packed vector path
+    run(&a[0], &b[0], &c[0], &src[0], N);
+    split3_ref(&ra[0], &rb[0], &rc[0], &src[0], N);
+    for (isize i = 0; i < N; i += 1)
+        bad += (a[i] != ra[i] || b[i] != rb[i] || c[i] != rc[i]) as isize;
+    // exact alias qa == pa (a == b): must take scalar fallback so b wins
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = 0;
+        c[i] = 0;
+        ra[i] = 0;
+        rc[i] = 0;
+    }
+    run(&a[0], &a[0], &c[0], &src[0], N);
+    split3_ref(&ra[0], &ra[0], &rc[0], &src[0], N);
+    for (isize i = 0; i < N; i += 1)
+        bad += (a[i] != ra[i] || c[i] != rc[i]) as isize;
+    // partial forward and backward overlap between stores
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = 0;
+        ra[i] = 0;
+    }
+    run(&a[0], &a[3], &a[6], &src[0], 64);
+    split3_ref(&ra[0], &ra[3], &ra[6], &src[0], 64);
+    for (isize i = 0; i < N; i += 1)
+        bad += (a[i] != ra[i]) as isize;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = 0;
+        ra[i] = 0;
+    }
+    run(&a[6], &a[3], &a[0], &src[0], 64);
+    split3_ref(&ra[6], &ra[3], &ra[0], &src[0], 64);
+    for (isize i = 0; i < N; i += 1)
+        bad += (a[i] != ra[i]) as isize;
+    bad
+}

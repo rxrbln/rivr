@@ -470,10 +470,11 @@ struct Vectorizer : VecBase {
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
-  u32 rolled = 1;     // the copies of a step of a loop re-rolled (comp/reroll.cc)
-  u32 peel = ~0u;     // the access the scalar loop steps to an aligned address, ~0u none
-  u32 nov = 0;        // the overlap checks, before the alignment checks
-  bool unal = false;  // the vector loops of non-congruent arrays (alignOpt): unaligned accesses
+  u32 rolled = 1;            // the copies of a step of a loop re-rolled (comp/reroll.cc)
+  bool rolledFused = false;  // fused with a prefix loop: trip count is not a multiple of rolled
+  u32 peel = ~0u;            // the access the scalar loop steps to an aligned address, ~0u none
+  u32 nov = 0;               // the overlap checks, before the alignment checks
+  bool unal = false;         // the vector loops of non-congruent arrays (alignOpt): unaligned accesses
   // realignment (units with realign): the loads of arrays not congruent to the
   // peeled one read the aligned vectors around each (Eichenberger, Wu and
   // O'Brien, PLDI 2004), a step's last that of the next (s.prev, carried)
@@ -2956,12 +2957,11 @@ struct Vectorizer : VecBase {
             }
         }
         i64 pExtra = pHi - pLo;
-        if (q.rev || p.rev || q.sz != p.sz || q.st > 1 || p.st > 1 || cls(o) == 2 || (pExtra && (st || cls(o)))) {
-          // elements of other sizes or strides (groups from their start), an
-          // order of the path: the bytes from i0 on do not overlap, qa < pa +
-          // ep and pa < qa + eq, as qa - pa + eq - 1 <u eq + ep - 1
-          if (st || cls(o))
-            noAliasPair = false;
+        if (st || q.rev || p.rev || q.sz != p.sz || q.st > 1 || p.st > 1 || cls(o) == 2 || (pExtra && cls(o))) {
+          // two stores, elements of other sizes or strides (groups from their
+          // start), or an order of the path: strict non-overlap of the byte
+          // ranges from i0 on, qa < pa + ep and pa < qa + eq, as
+          // qa - pa + eq - 1 <u eq + ep - 1
           Mem gq = q, gp = p;
           if (grp[s] != ~0u)
             gq.disp = groups[grp[s]].start;
@@ -2978,9 +2978,9 @@ struct Vectorizer : VecBase {
           unsafe.push(mkW(G, Op::LtU, d, make(G, Op::Sub, IT_W, make(G, Op::Add, IT_W, eq, ep), k(G, 1))));
           continue;
         }
-        // unsafe if 0 < q - p < span, both ways for two stores and for an
-        // access after the store (it would read what a later element stored)
-        if (st || cls(o))
+        // unsafe if 0 < q - p < span, both ways for an access after the store
+        // (it would read what a later element stored; allows qa == pa)
+        if (cls(o))
           noAliasPair = false;
         Inst*& span = spans[lg(q.sz)];
         if (!span)
@@ -2996,7 +2996,7 @@ struct Vectorizer : VecBase {
           Inst* apart = mkW(b, Op::LtU, span, mkW(b, Op::Sub, pa, qa));
           repeatTail = mkW(b, Op::And, repeatTail, apart);
         }
-        for (u32 dir = 0; dir < (st || cls(o) ? 2u : 1u); dir++) {
+        for (u32 dir = 0; dir < (cls(o) ? 2u : 1u); dir++) {
           Inst* d = dir ? mkW(G, Op::Sub, pa, qa) : mkW(G, Op::Sub, qa, pa);
           unsafe.push(mkW(G, Op::LtU, make(G, Op::Sub, IT_W, d, k(G, 1)), sp));
         }
@@ -3804,7 +3804,7 @@ struct Vectorizer : VecBase {
       if (q == j)
         continue;
       const Mem& p = mem[q];
-      bool apart = (inVecLoop && (noAliasPair || p.sz != m.sz || p.st != 1)) || !mayAliasBase(M, m.base, p.base, true);
+      bool apart = (inVecLoop && (noAliasPair || p.sz != m.sz || p.st != 1)) || !mayAliasBase(M, m.base, p.base, p.op->op == Op::Load);
       if ((p.op->op == Op::Load || p.op->op == Op::Store) && (sameBase(m, p) || !apart))
         return 1;
     }
@@ -5170,7 +5170,7 @@ struct Vectorizer : VecBase {
     bool repeat = canRepeatTail();
     if (repeat && nchecks && !ivOut)
       cleanup = block();
-    bool halfExact = !tail && useHalf() && rolled % (vbytes() / S / 2) == 0;
+    bool halfExact = !tail && !rolledFused && useHalf() && rolled % (vbytes() / S / 2) == 0;
     bool phis = false;
     for (Inst* x : X->insts)
       phis |= !x->dead && x->op == Op::Phi;
@@ -6643,6 +6643,7 @@ bool Opt::vectorizeLoops() {
     any = true;
     Vectorizer w(m, f);
     w.rolled = r.copies;
+    w.rolledFused = r.fused;
     if (w.analyze(r.head) && w.feasible() && w.profitable())
       w.transform();
     else
@@ -6775,7 +6776,7 @@ struct SLP {
       Inst* m = B->insts[k];
       pos[m->id] = k;
       seg[m->id] = s;
-      if (!m->dead && (isMemBarrier(m->op) || m->op == Op::SlotEnd)) {
+      if (!m->dead && (isMemBarrier(m->op) || m->op == Op::SlotEnd || m->vol)) {
         s++;
         segStart.push(m);
       }
@@ -6783,7 +6784,7 @@ struct SLP {
   }
 
   static bool adjacentAt(const Addr& a, const Addr& b, i64 delta) {
-    return sameObject(a.base, b.base) && a.idx == b.idx && a.sh == b.sh && b.off - a.off == delta;
+    return sameObject(a.base, b.base) && a.idx == b.idx && a.sh == b.sh && (u64)b.off - (u64)a.off == (u64)delta;
   }
 
   bool mayAlias(Inst* a, u32 szA, u8 tcA, Inst* b, u32 szB, u8 tcB) const {
