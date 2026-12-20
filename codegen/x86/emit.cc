@@ -2679,7 +2679,7 @@ struct X64Emitter : Emitter {
   }
   // i386 encodings that differ from x86-64's (absolute addresses, byte
   // registers only in eax-ebx, x87); false for the shared ones
-  RIVR_NOINLINE bool enc32(const MInst& m, u32 r0, u32 r1, u32 mb, u32 mv, u8 st, i64 here) {
+  RIVR_NOINLINE bool enc32(const MInst& m, u32 r0, u32 r1, u32 mb, u32 mv, u8 reach, i64 here) {
     switch (m.op) {
     // a byte operand in ebp, esi or edi goes through al, exchanged with eax
     case ST8:
@@ -2696,7 +2696,7 @@ struct X64Emitter : Emitter {
         e.r[j] = m.r[j] == RAX ? mv : m.r[j] == mv ? (u32)RAX
                                                    : m.r[j];
       b8(0x90 + mv);
-      encode(e, st, here + 1);
+      encode(e, reach, here + 1);
       b8(0x90 + mv);
       return true;
     }
@@ -2892,7 +2892,7 @@ struct X64Emitter : Emitter {
     }
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     u32 r0 = m.r[0], r1 = m.r[1], r2 = m.r[2];
     xreg = m.index ? m.r[m.index] : NONE;
     xshift = m.shift;
@@ -2923,11 +2923,11 @@ struct X64Emitter : Emitter {
     u32 mb = data ? 0 : m.r[m.op <= CMOVCCM ? 2 : m.op <= CVTTF2SIM ? 1
                                                                     : 0],
         mv = m.r[data ? 0 : 1];
-    if (m32 && enc32(m, r0, r1, mb, mv, st, here))
+    if (m32 && enc32(m, r0, r1, mb, mv, reach, here))
       return;
     cur = &m;
     // fmt high 4 bits: 1=rr2(op,r0/r2), 2=rrext(op,ext,r0), 3=rrext+i8,
-    // 4=rr1(pfx,w,op,r0,r1,byte), 5=rm(0,w,op,r0,r1/mb,imm), 6=st, 7=aluImm,
+    // 4=rr1(pfx,w,op,r0,r1,byte), 5=rm(0,w,op,r0,r1/mb,imm), 6=reach, 7=aluImm,
     // 8=sx, 9=vx, 10=3DNow!, 11=vshift, 12=fixed 1-2B; low 4 bits: flags/ext
     static constexpr EncTable16<OP_COUNT> encTab = {
         // 1: rr(0, !aux, op, r0, r2) [fl: 1=swap r2/r0, 2=+i8, 4=r0/r0]
@@ -3522,7 +3522,7 @@ struct X64Emitter : Emitter {
       break;
     case JCC: {
       i64 d = dest(m) - here;
-      if (st == 0) {
+      if (reach == 0) {
         b8(0x70 + (u32)m.imm);
         b8((u32)(d - 2));
       } else {
@@ -3534,7 +3534,7 @@ struct X64Emitter : Emitter {
     }
     case P_J: {
       i64 d = dest(m) - here;
-      if (st == 0) {
+      if (reach == 0) {
         b8(0xEB);
         b8((u32)(d - 2));
       } else {

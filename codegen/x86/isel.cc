@@ -3437,15 +3437,15 @@ struct Sel : ISel {
   RIVR_NOINLINE void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore                                                                                                ? b->ty
-           : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract || i->op == ::Op::VMask ? a->ty
-                                                                                                                                    : i->ty;
-    u32 k = t == IT_V8 ? 0 : t == IT_V16 ? 1
-                         : t == IT_V32   ? 2
-                                         : 3;  // integer lane index
-    bool fl = isVecFloat(t), f64 = t == IT_VF64;
+    u8 vt = i->op == ::Op::VStore                                                                                                    ? b->ty
+            : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract || i->op == ::Op::VMask ? a->ty
+                                                                                                                                     : i->ty;
+    u32 k = vt == IT_V8 ? 0 : vt == IT_V16 ? 1
+                          : vt == IT_V32   ? 2
+                                           : 3;  // integer lane index
+    bool fl = isVecFloat(vt), f64 = vt == IT_VF64;
     vfl = fl;
-    lane = i->op == ::Op::VLen ? 0 : lgBytes(laneBytes(t));
+    lane = i->op == ::Op::VLen ? 0 : lgBytes(laneBytes(vt));
     if (i->op == ::Op::FDiv && i->aux == 1 && fl && !f64 && !mmx() && one(a)) {
       if (b->op == ::Op::FSqrt) {
         // Fast ~23-bit rsqrtps + 1 Newton-Raphson step: x0 * (1.5 - 0.5 * x * x0 * x0)
@@ -3480,7 +3480,8 @@ struct Sel : ISel {
     if (i->op == ::Op::Select) {
       u32 rmk = reg(a), rtv = reg(b), rev = reg(i->args[2]);
       if (sse41() || vex()) {
-        u16 bop = t == IT_VF32 ? BLENDVPS : t == IT_VF64 ? BLENDVPD : PBLENDVB;
+        u16 bop = vt == IT_VF32 ? BLENDVPS : vt == IT_VF64 ? BLENDVPD
+                                                           : PBLENDVB;
         if (vex()) {
           MInst& bm = putP(bop);
           bm.nd = 1;
@@ -3504,7 +3505,7 @@ struct Sel : ISel {
       return;
     }
     if (i->op == ::Op::VMask) {
-      if (t == IT_V8) {
+      if (vt == IT_V8) {
         putVmRR(PMOVMSKB, v(i), reg(a));
       } else {
         MInst& pm = putRR(PMOVMSKB, v(i), reg(a));
@@ -3520,7 +3521,7 @@ struct Sel : ISel {
         km.nu = 2;
         km.r[0] = ra;
         km.r[1] = rb;
-        km.imm = 4; // NEQ_UQ
+        km.imm = 4;  // NEQ_UQ
         km.aux = (f64 ? (u32)X_W : 0u) | (kr << X_KREG);
         vpmovm2(v(i), kr, f64 ? 3 : 2);
       } else {
@@ -3555,8 +3556,8 @@ struct Sel : ISel {
     {
       BitMux bm;
       if (matchVecBitMux(i, bm)) {
-        u16 bop = t == IT_VF32 ? BLENDVPS : t == IT_VF64 ? BLENDVPD
-                                                         : PBLENDVB;
+        u16 bop = vt == IT_VF32 ? BLENDVPS : vt == IT_VF64 ? BLENDVPD
+                                                           : PBLENDVB;
         u32 rev = reg(bm.ev), rtv = reg(bm.tv), rmk = reg(bm.m);
         if (vex()) {
           auto _h0 = v(i);
@@ -3611,7 +3612,7 @@ struct Sel : ISel {
     }
     switch (i->op) {
     case ::Op::VLoad:
-    case ::Op::VStore: vmem(i, a, b, t, fl); break;
+    case ::Op::VStore: vmem(i, a, b, vt, fl); break;
     // pshufb in each 128-bit block (a constant control read from memory),
     // or'ed with the third operand
     case ::Op::VPerm: {

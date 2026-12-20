@@ -718,9 +718,9 @@ struct I860Emitter : Emitter {
   }
 
   // an FP half carries the D bit of dual-instruction mode
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     u32 at = buf->n;
-    encodeOp(m, st, here);
+    encodeOp(m, reach, here);
     if ((m.aux & AUX_D) && fpHalf(m.op))
       (*buf)[at + 1] |= D_BIT >> 8;
   }
@@ -961,7 +961,7 @@ struct I860Emitter : Emitter {
     dual[b] = 1;
   }
 
-  void encodeOp(const MInst& m, u8 st, i64 here) {
+  void encodeOp(const MInst& m, u8 reach, i64 here) {
     // fmt: 1=rrr(op<<26, b, a, d), 2=rrr(op<<26, a, b, d), 3=rri(op<<26, im, a, d),
     // 4=fop(v, m.r[1], m.r[2], m.r[0]), 5=fop(v, m.r[1], F0, m.r[0])
     static constexpr EncTable16<OP_COUNT> encTab = {
@@ -1090,7 +1090,7 @@ struct I860Emitter : Emitter {
     case FTRUNC: b32(fop(F_TRUNCSD | (single ? 0 : 0x100), m.r[1], F0, m.r[0])); break;
     case CMPBR: {
       bool set = m.aux >> 4 & 1;
-      if (bteForm(m) && st == 0) {
+      if (bteForm(m) && reach == 0) {
         i64 off = (dest(m) - here - 4) >> 2;
         u32 s1 = m.nu == 2 ? gr(m.r[1]) : (u32)m.imm;
         u32 op = (set ? O_BTE : O_BTNE) | (m.nu == 2 ? 0 : 0x04000000);
@@ -1114,7 +1114,7 @@ struct I860Emitter : Emitter {
     }
     // beyond 16 bits, bla goes to a br before it, which the way in jumps over
     case BLA:
-      if (st == 0) {
+      if (reach == 0) {
         bla(m.r[1], m.r[0], (dest(m) + skip(m) - here - 4) >> 2);
         slotNop(m);
         break;

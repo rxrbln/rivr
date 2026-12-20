@@ -733,7 +733,7 @@ struct M68kEmitter : Emitter {
     land(end);
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     // fmt: 1=b16(op|d), 2=b16(op|d)+b32(imm), 3=b16(op|reg(s)<<9|d),
     // 4=b16(op|d<<9|s), 5=b16(op|d<<9|eaR(s)), 6=fgen(op,d,s), 7=fgen(op,d,a), 8=b16(op)
     static constexpr EncTable16<OP_COUNT> encTab = {
@@ -911,9 +911,9 @@ struct M68kEmitter : Emitter {
     case P_J: {
       u32 cc = m.op == P_J ? (u32)CT : (u32)m.imm;
       i64 dd = dest(m) - (here + 2);
-      if (st == 0)
+      if (reach == 0)
         b16(0x6000 | cc << 8 | ((u32)dd & 0xff));
-      else if (st == 1) {
+      else if (reach == 1) {
         b16(0x6000 | cc << 8);
         b16((u32)dd);
       } else {
@@ -924,7 +924,7 @@ struct M68kEmitter : Emitter {
     }
     case FBCC: {
       i64 dd = dest(m) - (here + 2);
-      if (st == 0) {
+      if (reach == 0) {
         b16(0xF280 | (u32)m.imm);
         b16((u32)dd);
       } else {
@@ -1080,7 +1080,7 @@ struct M68kEmitter : Emitter {
                                  : m.imm == 0x50   ? 0xC481
                                  : m.imm == 0xa0   ? 0xB382
                                                    : 0x2401);  // add/or/and/eor.l d1, d2; move.l d1, d2
-        b16(cas);                                              // cas d0, d2, (a0)
+        b16(cas);                                            // cas d0, d2, (a0)
         b16(0x0080);
       }
       b16(0x66F6);  // bne.s the move to d2

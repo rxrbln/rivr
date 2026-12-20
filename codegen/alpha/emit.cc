@@ -631,7 +631,7 @@ struct AlphaEmitter : Emitter {
     b32(mem(OP_LDA, d, d, lo));
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     const OpInfo& in = info[m.op];
     switch (in.fmt) {
     case F_MEM: {
@@ -674,7 +674,7 @@ struct AlphaEmitter : Emitter {
     case F_FOP: b32(opr(in.opc, ieee || !traps(m.op) ? in.fn : in.fn & ~0x500u, m.r[1], m.r[2], m.r[0])); break;
     case F_BR: {
       i64 d = dest(m) - here;
-      if (st == 0) {
+      if (reach == 0) {
         b32(bra(in.opc, m.r[0], (d - 4) >> 2));
         break;
       }
@@ -710,7 +710,7 @@ struct AlphaEmitter : Emitter {
       }
       case P_J: {
         i64 d = dest(m) - here;
-        if (st == 0)
+        if (reach == 0)
           b32(bra(OP_BR, ZERO, (d - 4) >> 2));
         else
           longJump(d);

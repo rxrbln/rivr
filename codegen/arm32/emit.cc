@@ -1393,7 +1393,7 @@ struct A32Emitter : Emitter {
   // shifts: imm6 (with L for 64-bit lanes) is lane bits + count left, 2 * lane bits - count right
   RIVR_NOINLINE void nshift(u32 bits, u32 d, u32 a, u32 imm6) { b32(bits | 0x40 | imm6 << 16 | dd(qLow(d)) | dm(qLow(a))); }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     u32 cc = m.pred ? (u32)(m.pred - 1) : (u32)AL;
     // an update form's store: the value after the base

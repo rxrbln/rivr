@@ -864,7 +864,7 @@ struct BfinEmit : Emitter {
     e32((u16)(0xE200 | (off24 >> 16)), (u16)(off24 & 0xFFFF));
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     enum : u8 { EF_ALU3 = 1,
                 EF_ALU2,
                 EF_UN,
@@ -1041,7 +1041,7 @@ struct BfinEmit : Emitter {
     case BRCC: {
       i64 dist = dest(m) - here;
       u32 T = (u32)m.imm & 1;
-      if (st == 0) {
+      if (reach == 0) {
         e16((u16)(0x1000 | (T << 11) | (m.imm & BP ? 0x400 : 0) | (((u32)(dist >> 1)) & 0x3FF)));
       } else {
         // IF !cond JUMP +6; JUMP.L target
@@ -1052,7 +1052,7 @@ struct BfinEmit : Emitter {
     }
     case P_J: {
       i64 dist = dest(m) - here;
-      if (st == 0)
+      if (reach == 0)
         e16((u16)(0x2000 | (((u32)(dist >> 1)) & 0xFFF)));
       else
         jumpL(dist);
@@ -1092,7 +1092,7 @@ struct BfinEmit : Emitter {
           // (its last hardware instruction, where the macro is several)
           if (k >= 0 && off[k] >= (u32)topPC) {
             u32 saved = lastInstOff;
-            aside([&] { encode(*list[k], state[k], off[k]); });
+            aside([&] { encode(*list[k], reaches[k], off[k]); });
             botPC = off[k] + lastInstOff;
             lastInstOff = saved;
           }
@@ -1108,7 +1108,7 @@ struct BfinEmit : Emitter {
         break;  // 0-byte hardware loop end!
       countDown();
       i64 dist = dest(m) - (here + countBytes);
-      if (st == 0) {
+      if (reach == 0) {
         e16((u16)(0x1000 | (m.imm & BP ? 0x400 : 0) | (((u32)(dist >> 1)) & 0x3FF)));  // IF !CC JUMP
       } else {
         e16((u16)(0x1800 | 3));  // IF CC JUMP +6

@@ -990,7 +990,7 @@ struct SparcEmitter : Emitter {
       b32(fpop(0x34, 0x01, d + 1, 0, a + 1));
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     enum : u8 { EF_ALU = 1,
                 EF_LD,
@@ -1229,7 +1229,7 @@ struct SparcEmitter : Emitter {
     case CBCOND: {
       i64 dd = dest(m) - here;
       u32 c = (u32)m.imm & 15, x = m.imm & CC_X ? 1u << 21 : 0;
-      if (st == 0) {
+      if (reach == 0) {
         u32 w = (u32)(dd >> 2) & 0x3ff;
         b32((c >> 3) << 29 | 1u << 28 | (c & 7) << 25 | 3u << 22 | x | (w >> 8) << 19 | m.r[0] << 14 | (w & 0xff) << 5 |
             (m.nu == 2 ? m.r[1] : 1u << 13 | (m.aux & 31)));
@@ -1238,7 +1238,7 @@ struct SparcEmitter : Emitter {
         break;
       }
       b32(m.nu == 2 ? f3(2, G0, 0x14, m.r[0], m.r[1]) : f3i(2, G0, 0x14, m.r[0], (i32)m.aux));
-      if (st == 1) {
+      if (reach == 1) {
         br((u32)m.imm & (15 | CC_X), dd - 4);
         b32(NOP);
         break;
@@ -1250,7 +1250,7 @@ struct SparcEmitter : Emitter {
     }
     case BPR: {
       i64 dd = dest(m) - here;
-      if (st == 0) {
+      if (reach == 0) {
         bpr((u32)m.imm, d, dd, m.ds & DS_ANNUL);
         slotNop(m);
         break;
@@ -1262,7 +1262,7 @@ struct SparcEmitter : Emitter {
     }
     case BICC: {
       i64 dd = dest(m) - here;
-      if (st == 0) {
+      if (reach == 0) {
         br((u32)m.imm, dd, m.ds & DS_ANNUL);
         slotNop(m);
         break;

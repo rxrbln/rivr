@@ -1775,9 +1775,9 @@ struct RvEmitter : Emitter {
     return fitsJ(d - 4) ? 2 : 3;
   }
   // the 16-bit form of a single 32-bit instruction without relocation
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     u32 at = buf->n, nr = rel->n;
-    encode32(m, st, here);
+    encode32(m, reach, here);
     if (!c || rel->n != nr || buf->n - at != 4 || info[m.op].fmt == F_B || m.op == P_J)
       return;
     u32 w = (u32)getN(&(*buf)[at], 4, false), h = compress(w);
@@ -1829,7 +1829,7 @@ struct RvEmitter : Emitter {
     }
   }
 
-  RIVR_NOINLINE void encode32(const MInst& m, u8 st, i64 here) {
+  RIVR_NOINLINE void encode32(const MInst& m, u8 reach, i64 here) {
     const OpInfo& in = info[m.op];
     switch (in.fmt) {
     case F_R: b32(encR(in, m.r[0], m.r[1], m.r[2])); break;
@@ -1949,16 +1949,16 @@ struct RvEmitter : Emitter {
     case F_B: {
       i64 d = dest(m) - here;
       u32 r;
-      if (st == 0 && cbz(m, r)) {
+      if (reach == 0 && cbz(m, r)) {
         b16(cbeqz(m.op == BNE, r, d));
         break;
       }
-      if (st <= 1) {
+      if (reach <= 1) {
         b32(encB(in.f3, m.r[0], m.r[1], d));
         break;
       }
       // inverted condition skips the long jump
-      if (st == 2) {
+      if (reach == 2) {
         b32(encB(in.f3 ^ 1, m.r[0], m.r[1], 8));
         b32(encJ(ZERO, d - 4));
       } else {
@@ -2065,11 +2065,11 @@ struct RvEmitter : Emitter {
       }
       case P_J: {
         i64 d = dest(m) - here;
-        if (st == 0 && c) {
+        if (reach == 0 && c) {
           b16(cj(d));
           break;
         }
-        if (st <= 1) {
+        if (reach <= 1) {
           b32(encJ(ZERO, d));
           break;
         }

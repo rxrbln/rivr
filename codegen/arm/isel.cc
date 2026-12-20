@@ -2041,10 +2041,10 @@ struct Sel : ISel {
     }
     if (vecForm(i))
       return;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VMask ? a->ty
-                                                                                                               : i->ty;
-    u32 sz = lg(laneBytes(t)), bits = 8 * laneBytes(t);
-    bool fl = isVecFloat(t);
+    u8 vt = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VMask ? a->ty
+                                                                                                                                        : i->ty;
+    u32 sz = lg(laneBytes(vt)), bits = 8 * laneBytes(vt);
+    bool fl = isVecFloat(vt);
     // NEON float size: 0 S, 1 D; SVE: the lane size
     u32 fsz = sve ? sz : sz == 1 ? 3
                                  : sz - 2;  // NEON 3: H (FP16)
@@ -2159,15 +2159,15 @@ struct Sel : ISel {
             putP(SETFFR);
           ffr = true;
         }
-        bool narrow = i->size < laneBytes(t), cvt = narrow && isVecFloat(t);
+        bool narrow = i->size < laneBytes(vt), cvt = narrow && isVecFloat(vt);
         // narrower floats: loaded into the low part of the lanes, converted
         u32 d = cvt ? newV(RC_VEC) : v(i);
         MInst m = mI(ff ? ZLDFF1 : ZLD1, d, 0, ff ? lg(i->size) : lg(i->size) | sz << 2 | (narrow && i->sign ? 16u : 0u));
         zmem(m, a, i->size, 1);
         put(m);
         if (cvt)
-          putI(t == IT_VF64 ? ZFCVTSD : ZFCVTHS, v(i), d, 0);
-      } else if (i->size < laneBytes(t)) {
+          putI(vt == IT_VF64 ? ZFCVTSD : ZFCVTHS, v(i), d, 0);
+      } else if (i->size < laneBytes(vt)) {
         neonExtLoad(i, a, sz);
       } else if (vqSkip.n && vqSkip[i->id]) {
         break;
@@ -2184,7 +2184,7 @@ struct Sel : ISel {
         segStore(i);
         break;
       }
-      if (!sve && i->size < laneBytes(t)) {
+      if (!sve && i->size < laneBytes(vt)) {
         neonTruncStore(i, a, b, sz);
         break;
       }
@@ -2197,9 +2197,9 @@ struct Sel : ISel {
       u32 rv = reg(b);
       if (sve) {
         // narrower floats: converted into the low part of the lanes, stored truncated
-        if (i->size < laneBytes(t) && isVecFloat(t)) {
+        if (i->size < laneBytes(vt) && isVecFloat(vt)) {
           u32 c = newV(RC_VEC);
-          putI(t == IT_VF64 ? ZFCVTDS : ZFCVTSH, c, rv, 0);
+          putI(vt == IT_VF64 ? ZFCVTDS : ZFCVTSH, c, rv, 0);
           rv = c;
         }
         MInst m = mS(ZST1, 0, rv, lg(i->size) | sz << 2);
@@ -2307,7 +2307,7 @@ struct Sel : ISel {
     }
     case ::Op::VMask: {
       u32 s = newV(RC_VEC);
-      u32 nb = laneBytes(t);
+      u32 nb = laneBytes(vt);
       putI(VUSHR, s, reg(a), (i64)(nb * 8 - 1)).aux = nb * 8;
       u32 nlanes = 16 / nb;
       u32 acc = newV();
@@ -2339,9 +2339,9 @@ struct Sel : ISel {
     // NEON: pairwise faddp for floats, addv/uaddlv/addp for integer sums
     case ::Op::VRed: {
       if (!sve) {
-        if (isVecFloat(t)) {
-          u32 cur = reg(a), steps = t == IT_VF64 ? 1 : t == IT_VF32 ? 2
-                                                                    : 3;
+        if (isVecFloat(vt)) {
+          u32 cur = reg(a), steps = vt == IT_VF64 ? 1 : vt == IT_VF32 ? 2
+                                                                      : 3;
           for (u32 k = 0; k < steps; k++) {
             u32 d = k + 1 == steps ? v(i) : newV(RC_VEC);
             putVm(VFADDP, d, cur, cur, fsz);
@@ -2361,7 +2361,7 @@ struct Sel : ISel {
         putI(FMOV_XF, v(i), t2, sz == 3 || (sz == 2 && i->aux) ? 1 : 0);
         break;
       }
-      if (isVecFloat(t)) {
+      if (isVecFloat(vt)) {
         u16 op = i->imm == (i64)::Op::FMax ? ZFMAXV : ZFADDV;
         if (i->imm == (i64)::Op::FMin)
           op = ZFMINV;

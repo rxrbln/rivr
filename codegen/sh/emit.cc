@@ -1063,7 +1063,7 @@ struct ShEmitter : Emitter {
     return -1;
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     n0 = buf->n;
     here0 = here;
     curPool = curEnt = -1;
@@ -1321,11 +1321,11 @@ struct ShEmitter : Emitter {
     case BCC: {
       bool t = m.imm & 1;
       i64 to = target(m);
-      if (st == 0) {
+      if (reach == 0) {
         bcond(t, (to - here - 4) / 2);
         break;
       }
-      if (st == 1) {
+      if (reach == 1) {
         bcond(!t, 1);
         h(0xA000 | ((u32)((to - here - 6) / 2) & 0xfff));
         h(0x0009);
@@ -1338,7 +1338,7 @@ struct ShEmitter : Emitter {
     }
     case P_J: {
       i64 to = target(m);
-      if (st == 0)
+      if (reach == 0)
         h(0xA000 | ((u32)((to - here - 4) / 2) & 0xfff));
       else
         far(to, here);

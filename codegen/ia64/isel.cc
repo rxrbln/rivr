@@ -1017,9 +1017,9 @@ struct Sel : ISel {
       return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
-    u32 k = lg(laneBytes(t));
-    bool fl = isVecFloat(t);
+    u8 vt = i->op == ::Op::VStore ? b->ty : i->ty;
+    u32 k = lg(laneBytes(vt));
+    bool fl = isVecFloat(vt);
     switch (i->op) {
     case ::Op::VUnpack: {
       u32 lb = laneBytes(i->ty), sz = i->size, part = (u32)i->imm, src = reg(a);

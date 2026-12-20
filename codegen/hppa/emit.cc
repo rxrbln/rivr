@@ -1105,7 +1105,7 @@ struct HppaEmitter : Emitter {
       b32(copy(t, d));
   }
 
-  RIVR_NOINLINE void encodeBranch(const MInst& m, u8 st, i64 here, u32 d, u32 a) {
+  RIVR_NOINLINE void encodeBranch(const MInst& m, u8 reach, i64 here, u32 d, u32 a) {
     i64 dd = dest(m) - here;
     auto br = [&](u32 c, i64 disp, bool n) {
       if (m.op == ADDIB)
@@ -1115,17 +1115,17 @@ struct HppaEmitter : Emitter {
     };
     u32 inv = m.op == ADDIB ? m.aux ^ 8 : negate(m.aux);
     bool slot = m.ds & DS_SLOT;
-    if (st == 0) {
+    if (reach == 0) {
       br(m.aux, dd - 8, !slot);
       return;
     }
-    const MInst* h = st == 1 && dd < 0 ? first(m.sym) : nullptr;
+    const MInst* h = reach == 1 && dd < 0 ? first(m.sym) : nullptr;
     if (h && oneWord(*h, w64, pa20) && !h->cfi) {
       br(m.aux, dd - 4, true);
       encode(*h, 0, here + 4);
       return;
     }
-    if (st == 1) {
+    if (reach == 1) {
       br(m.aux, dd - 8, false);
       b32(NOP);
       return;
@@ -1134,7 +1134,7 @@ struct HppaEmitter : Emitter {
     b32(bl(R0, dd - 12, !slot));
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     enum : u8 { EF_ARITH = 1,
                 EF_FOP0,
                 EF_FOP3,
@@ -1354,7 +1354,7 @@ struct HppaEmitter : Emitter {
       break;
     case CMPB:
     case CMPIB:
-    case ADDIB: encodeBranch(m, st, here, d, a); break;
+    case ADDIB: encodeBranch(m, reach, here, d, a); break;
     // loads into r0 prefetch, for writes ldd, and never interrupt (PA-RISC
     // 2.0 Architecture, 6-11 and table 6-10)
     case PREFETCH:

@@ -1164,7 +1164,7 @@ struct PpcEmitter : Emitter {
     b32(xform(rt, ra, R0, xxo));
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     xreg = m.index ? m.r[m.index] : NONE;
     cur = &m;
@@ -1665,7 +1665,7 @@ struct PpcEmitter : Emitter {
     }
     case BC: {
       i64 dd = dest(m) - here;
-      if (st == 0) {
+      if (reach == 0) {
         bc((u32)m.imm, dd);
         break;
       }

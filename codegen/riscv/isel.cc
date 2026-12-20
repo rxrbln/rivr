@@ -1688,8 +1688,8 @@ struct Sel : ISel {
     if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || fusedNarrowClip(i, clipDummy) ||
         fusedNarrowRoundAdd(i) || vxForm(i) || vecForm(i))
       return;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
-                                                                                                               : i->ty;
+    u8 vt = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
+                                                                                                                : i->ty;
     auto emitMaskVec = [&](Inst* dst) {
       if (vecNeed < mf.order[RC_VEC].n) {
         Block* bb = dst->bb;
@@ -1808,12 +1808,12 @@ struct Sel : ISel {
     // the mask into v0, then all ones lanes where it is set
     // the identity into element 0, the active lanes reduced onto it
     case ::Op::VRed: {
-      if (i->aux == 1 && laneBytes(t) < 8) {
-        exactSum(i, lg(laneBytes(t)));
+      if (i->aux == 1 && laneBytes(vt) < 8) {
+        exactSum(i, lg(laneBytes(vt)));
         break;
       }
       // float sums: vfredosum.vs onto acc (aux 2, ordered IEEE-754) or vfredusum.vs onto +0.0
-      if (isVecFloat(t)) {
+      if (isVecFloat(vt)) {
         u32 x = reg(a), z = newV(RC_VEC), r = newV(RC_VEC);
         if (i->imm == (i64)::Op::FMin || i->imm == (i64)::Op::FMax) {
           putR(i->imm == (i64)::Op::FMin ? VFREDMIN_VS : VFREDMAX_VS, r, x, x);
@@ -2001,9 +2001,9 @@ struct Sel : ISel {
     case ::Op::VSplat: {
       if (splatFolded(i))
         break;
-      u32 rs = reg(a), L = lg(laneBytes(t));
+      u32 rs = reg(a), L = lg(laneBytes(vt));
       putI(VSETVLI, T1, ZERO, vtype(L, (i32)lmul));
-      putI(isVecFloat(t) ? VFMV_V_F : VMV_V_X, v(i), rs, 0);
+      putI(isVecFloat(vt) ? VFMV_V_F : VMV_V_X, v(i), rs, 0);
       if (slpSew >= 0) {
         slpSew = (i32)L;
         slpVl = 0;
@@ -2011,8 +2011,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VPack: {
-      bool fl = isVecFloat(t);
-      u32 n = i->args.n, L = lg(laneBytes(t));
+      bool fl = isVecFloat(vt);
+      u32 n = i->args.n, L = lg(laneBytes(vt));
       setSlpVl(L, n);
       u32 cur = newV(RC_VEC);
       putI(fl ? VFMV_V_F : VMV_V_X, cur, reg(i->args[n - 1]), 0);
@@ -2024,7 +2024,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VSwap: {
-      u32 L = lg(laneBytes(t));
+      u32 L = lg(laneBytes(vt));
       setSlpVl(L, 2);
       u32 d = v(i), ra = reg(a);
       putI(VSLIDEDOWN_VI, d, ra, 1);

@@ -1560,7 +1560,7 @@ struct A64Emitter : Emitter {
     EF_CMP,
   };
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     static constexpr EncTable<OP_COUNT> encTab = {
         {ADD, 0x8B000000, EF_ALU},
         {SUB, 0xCB000000, EF_ALU},
@@ -2123,7 +2123,7 @@ struct A64Emitter : Emitter {
         else
           b32(((op == CBNZ ? 0xB5000000u : 0xB4000000u) & (m.aux ? 0x7fffffffu : ~0u)) | o19 | E(m.r[0]));
       };
-      if (st == 0) {
+      if (reach == 0) {
         enc(m.op, m.imm, d);
         break;
       }

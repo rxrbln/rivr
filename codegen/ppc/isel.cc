@@ -1973,9 +1973,9 @@ struct Sel : ISel {
       return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
-                                                                                                               : i->ty;
-    u32 k = lg(laneBytes(t));
+    u8 vt = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
+                                                                                                                : i->ty;
+    u32 k = lg(laneBytes(vt));
     switch (i->op) {
     case ::Op::VLoad: {
       if (narrow(i)) {
@@ -2114,18 +2114,18 @@ struct Sel : ISel {
         putI(SRWI, v(i), e, k);
       break;
     }
-    case ::Op::VRed: vred(i, a, t); break;
-    case ::Op::VSplat: vsplat(i, a, t, k); break;
+    case ::Op::VRed: vred(i, a, vt); break;
+    case ::Op::VSplat: vsplat(i, a, vt, k); break;
     case ::Op::VPack: {
       bool firstHi = be || (!isa3() && !swapLE);
       auto laneReg = [&](Inst* x) {
         u32 r = reg(x);
-        if (t == IT_VF64)
+        if (vt == IT_VF64)
           return r;
         u32 tv = newV(RC_VEC);
-        if (t == IT_VF32) {
+        if (vt == IT_VF32) {
           putI(XSCVDPSPN, tv, r, 0);
-        } else if (t == IT_V64) {
+        } else if (vt == IT_V64) {
           putI(MTVSRD, tv, r, 0);
         } else {
           u32 s = newV(RC_VEC);

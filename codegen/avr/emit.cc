@@ -365,7 +365,7 @@ struct AVREmitter : Emitter {
     }
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     enum : u8 { EF_RR2 = 1,
                 EF_CMP,
@@ -543,19 +543,19 @@ struct AVREmitter : Emitter {
       break;
     case BCC: {
       i64 dist = dest(m) - here;
-      if (st == 0) {
+      if (reach == 0) {
         br((u32)m.imm, (i32)((dist - 2) >> 1));
         break;
       }
-      br((u32)m.imm ^ 1, st == 1 ? 1 : 2);
-      if (st == 1)
+      br((u32)m.imm ^ 1, reach == 1 ? 1 : 2);
+      if (reach == 1)
         rjmp((i32)((dist - 4) >> 1));
       else
         jmpTo(m.sym);
       break;
     }
     case P_J:
-      if (st == 0)
+      if (reach == 0)
         rjmp((i32)((dest(m) - here - 2) >> 1));
       else
         jmpTo(m.sym);

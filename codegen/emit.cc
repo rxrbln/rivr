@@ -846,7 +846,7 @@ void Emitter::run() {
   from.fill(0);
   off.resize(list.n);
   size.resize(list.n);
-  state.resize(list.n);
+  reaches.resize(list.n);
   Vec<u8> tmp;
   Vec<Reloc> dummy;
   buf = &tmp;
@@ -962,7 +962,7 @@ void Emitter::run() {
           for (u8 byte : (*f.asms)[list[k]->sym].bytes)
             b8(byte);
         else if (!(list[k]->flags & MF_DBG))
-          encode(*list[k], state[k], pos);
+          encode(*list[k], reaches[k], pos);
         if (round && tmp.n != size[k])
           changed = 1;
         off[k] = pos;
@@ -990,8 +990,8 @@ void Emitter::run() {
       if ((m.flags & MF_DBG) || m.op == OP_TABLE || m.op == OP_ASM || (!isJump(m) && !isCondBr(m)))
         continue;
       u8 need = relax(m, dest(m) - (i64)off[i]);
-      if (need > state[i]) {
-        state[i] = need;
+      if (need > reaches[i]) {
+        reaches[i] = need;
         changed = 1;
       }
     }
@@ -1167,7 +1167,7 @@ void Emitter::run() {
       for (u8 byte : (*f.asms)[m.sym].bytes)
         b8(byte);
     else
-      encode(m, state[k], off[k]);
+      encode(m, reaches[k], off[k]);
     if (m.flags & MF_HERE)
       for (u32 r = nrel; r < o.relocs.n; r++)
         o.relocs[r].addend += before - start;

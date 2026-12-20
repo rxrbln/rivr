@@ -321,7 +321,7 @@ struct BpfEmitter : Emitter {
     fatal("bpf: branch offset out of 16-bit range (try --cpu +v4)");
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode(const MInst& m, u8 reach, i64 here) override {
     if (m.op == OP_DBG || (m.flags & MF_DBG))
       return;
     auto alu = [&](u8 cls, u8 op, bool regSrc, i16 off = 0) {
@@ -438,7 +438,7 @@ struct BpfEmitter : Emitter {
     // Branches & materialized compares
     case P_J: {
       i64 rel = (boff[m.sym] - (here + 8)) / 8;
-      if (st == 0)
+      if (reach == 0)
         insn(BPF_JMP | 0x00, 0, 0, (i16)rel, 0);
       else
         insn(BPF_JMP32 | 0x00, 0, 0, 0, (i32)rel);
@@ -453,13 +453,13 @@ struct BpfEmitter : Emitter {
         i64 rel = (boff[m.sym] - (here + 16)) / 8;
         insn((u8)(jcls | CSET | (regSrc ? BPF_X : BPF_K)), m.r[0], regSrc ? m.r[1] : 0, 1,
              regSrc ? 0 : (i32)m.imm);
-        if (st == 0)
+        if (reach == 0)
           insn(BPF_JMP | 0x00, 0, 0, (i16)rel, 0);
         else
           insn(BPF_JMP32 | 0x00, 0, 0, 0, (i32)rel);
         break;
       }
-      if (st == 0) {
+      if (reach == 0) {
         i64 rel = (boff[m.sym] - (here + 8)) / 8;
         insn((u8)(jcls | cond | (regSrc ? BPF_X : BPF_K)), m.r[0], regSrc ? m.r[1] : 0, (i16)rel,
              regSrc ? 0 : (i32)m.imm);

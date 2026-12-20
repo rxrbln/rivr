@@ -36,7 +36,7 @@ struct Emitter {
   Obj& o;
   Vec<MInst*> list;
   Vec<u32> off, size, boff, pad;
-  Vec<u8> state;
+  Vec<u8> reaches;  // per instruction, as relax() chose
   Vec<u8>* buf = nullptr;
   Vec<Reloc>* rel = nullptr;
   u32 base = 0;
@@ -55,8 +55,8 @@ struct Emitter {
   virtual bool isCondBr(const MInst& m) = 0;
   virtual void invert(MInst& m) = 0;
   virtual bool invertible(const MInst& m) { return true; }
-  virtual u8 relax(const MInst& m, i64 dist) = 0;  // encoding state needed for a branch distance
-  virtual void encode(const MInst& m, u8 state, i64 here) = 0;
+  virtual u8 relax(const MInst& m, i64 dist) = 0;  // the reach (branch form) a distance needs, 0 the shortest
+  virtual void encode(const MInst& m, u8 reach, i64 here) = 0;
   virtual u32 funcAlign() { return 4; }
   virtual u32 codeAlign() { return 4; }  // what instructions need
   virtual u8 padByte() { return 0; }
