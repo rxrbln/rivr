@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "x86.h"
+#include "codegen/cfg.h"
 #include "codegen/isel.h"
 #include "comp/abi.h"
 

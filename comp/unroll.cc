@@ -327,7 +327,6 @@ struct Unroller {
     f->cfgEpoch++;
     return b;
   }
-  void edge(Block* a, Block* b) { irAddEdge(a, b); }
   void br(Block* a, Block* t) { irEmitBr(f, a, t, loc); }
   void condbr(Block* a, Inst* c, Block* t, Block* e) { irEmitCondBr(f, a, c, t, e, loc); }
   RIVR_NOINLINE static void replace(SmallVec<Block*, 2>& v, Block* from, Block* to) {

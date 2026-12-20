@@ -332,8 +332,6 @@ struct SpillStats {
 void regalloc(MFunc& f, Target& T, SpillStats* stats = nullptr);
 // moves invariant constants and addresses out of loops (codegen/licm.cc)
 void hoistInvariants(MFunc& f, Target& T);
-// loop nesting depth of each block (codegen/regalloc.cc)
-void loopDepth(const MFunc& f, Vec<u32>& depth);
 struct CpuModel;
 // list scheduling of each block for in-order CPU model C (codegen/sched.cc),
 // false if C is none such; the model's cycle estimates before and after add to est

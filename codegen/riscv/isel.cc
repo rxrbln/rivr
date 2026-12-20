@@ -1102,9 +1102,6 @@ struct Sel : ISel {
     put(m);
   }
 
-  // an integer lane compare that only VAll and VFirst take (also through
-  // a not): each compares into v0 again, no vector mask
-  static bool tests(Inst* x) { return vecTestsOnly(x); }
   bool fusedMaskAcc(Inst* e) const {
     if (!vecFusedMaskAcc(e))
       return false;

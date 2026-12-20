@@ -144,12 +144,6 @@ struct Sel : ISel {
   void toSlot(u16 op, u32 r, i64 off = 0) { atSlot(putS(op, SP, r, 0), off); }
   void fromSlot(u16 op, u32 d, i64 off = 0) { atSlot(putI(op, d, SP, 0), off); }
 
-  RIVR_NOINLINE void sethi(u32 d, u64 v) {
-    MInst& m = putP(SETHI);
-    m.nd = 1;
-    m.r[0] = d;
-    m.imm = (i64)((v >> 10) & 0x3fffff);
-  }
   RIVR_NOINLINE void li(u32 d, i64 v) {
     u32 from = cb->insts.n;
     u32 tmp = !fits13(v) && v9 && (v < INT32_MIN || v > 0xffffffffll) && (u32)v >= 4096 ? newV() : 0;

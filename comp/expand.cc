@@ -676,7 +676,7 @@ struct Expander : Rewriter {
       off = w(Op::Xor, off, k(4 - i->size));
     Inst* sh = w(Op::Shl, off, k(3));
     Inst* mask = w(Op::Shl, k(low), sh);
-    Inst* nmask = w(Op::Xor, mask, k(W == 64 ? 0xffffffff : -1));
+    Inst* nmask = w(Op::Xor, mask, k(0xffffffff));
     Inst* v = w(Op::Shl, w(Op::And, i->args[1], k(low)), sh);
     Inst* d = cas ? w(Op::Shl, w(Op::And, i->args[2], k(low)), sh) : nullptr;
     Inst* m32 = W == 64 ? k(0xffffffff) : nullptr;

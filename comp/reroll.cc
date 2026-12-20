@@ -43,7 +43,6 @@ struct Reroller {
         return (i32)k;
     return -1;
   }
-  bool constInt(Inst* x, i64 v) { return x->op == Op::Const && x->ty == IT_W && x->imm == v; }
 
   // the chain r op x0 op x1 ... of reduction phi r ending in its latch value,
   // through operand p of each operation
