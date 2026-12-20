@@ -108,6 +108,8 @@ struct ISel {
   const CallSig& callSig(Inst* call) { return call->op == Op::CallInd ? M.sigs[(u32)call->imm] : M.funcs[(u32)call->imm]->abi; }
   static bool isC(Inst* i) { return i->op == Op::Const; }
   static bool isK0(Inst* i) { return isC(i) && !isFloatTy(i->ty) && !i->imm; }
+  // n for a word constant of n low ones (2^n - 1), else 0
+  static u32 maskWidthOf(Inst* c) { return isC(c) && c->ty == IT_W ? maskWidth((u64)c->imm) : 0; }
   // the AddC or SubC reading the carry of s, right after it (comp/expand.cc)
   static Inst* carryUser(Inst* s);
   Vec<Inst*> products;
@@ -190,7 +192,6 @@ struct ISel {
   virtual bool insertOk(const Insert&) { return false; }
   // not a condition its user computes or an operand it reads from memory
   bool inReg(Inst* x) { return !folded[x->id] || folded[x->id] == F_EXT32; }
-  static u64 lowOnes(u32 n) { return n >= 64 ? ~0ull : (1ull << n) - 1; }
   // a source candidate: b's bits at V are those of y shifted left by sh
   struct InsSrc {
     Inst* y;

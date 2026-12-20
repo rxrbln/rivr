@@ -733,6 +733,8 @@ inline void setN(u8* p, u64 v, u32 bytes, bool be) {
     p[i] = (u8)(v >> (8 * (be ? bytes - 1 - i : i)));
 }
 inline u64 alignUp(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
+// the low bits ones
+inline u64 lowMask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
 inline bool isPow2(u64 v) { return v && !(v & (v - 1)); }
 inline u32 log2u(u64 v) {
   u32 r = 0;
@@ -741,4 +743,10 @@ inline u32 log2u(u64 v) {
     r++;
   }
   return r;
+}
+// n for the low mask v = 2^n - 1 (lowMask(n)), else 0
+inline u32 maskWidth(u64 v) {
+  if (v & (v + 1))
+    return 0;
+  return v == ~0ull ? 64 : log2u(v + 1);
 }

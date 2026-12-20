@@ -1745,7 +1745,7 @@ struct Sel : ISel {
       bool w32 = !m32 && mk->op == ::Op::ZExt && mk->imm == 32;
       if (w32)
         mk = mk->args[0];
-      if (mk->op != ::Op::Add || !isC(mk->args[1]) || ((u64)mk->args[1]->imm & lowOnes(W)) != lowOnes(W))
+      if (mk->op != ::Op::Add || !isC(mk->args[1]) || ((u64)mk->args[1]->imm & lowMask(W)) != lowMask(W))
         continue;
       Inst* s = mk->args[0];
       if (s->op != ::Op::Shl || !isC(s->args[0]) || s->args[0]->imm != 1)
@@ -2360,7 +2360,7 @@ struct Sel : ISel {
       return false;
     u32 lb = laneBytes(x->ty);
     u64 val = m32 && x->ty == IT_V64 ? (u64)(u32)x->args[0]->imm : (u64)x->args[0]->imm;
-    u64 mask = lb == 8 ? ~0ull : (1ull << (8 * lb)) - 1;
+    u64 mask = lowMask(8 * lb);
     return (val & mask) == 0;
   }
   RIVR_NOINLINE bool splatPoolOk(Inst* x, const Block* bb = nullptr) const {
@@ -2810,7 +2810,7 @@ struct Sel : ISel {
       Inst* src = b;
       if (b->op == ::Op::UMin && b->bb == i->bb && realUsers(b) == 1) {
         u64 lim = (1ull << (8u << s)) - 1;
-        u64 lmask = L == 3 ? ~0ull : (1ull << (8u << L)) - 1;
+        u64 lmask = lowMask(8u << L);
         for (u32 k = 2; k--;) {
           Inst* y = b->args[k];
           if (y->op == ::Op::VSplat && isC(y->args[0]) && ((u64)y->args[0]->imm & lmask) == lim) {
@@ -3967,7 +3967,7 @@ struct Sel : ISel {
     if (x->op == ::Op::And || x->op == ::Op::Or || x->op == ::Op::Xor)
       return isLaneMask(x->args[0], depth + 1) && isLaneMask(x->args[1], depth + 1);
     if (x->op == ::Op::VSplat && isC(x->args[0])) {
-      u64 mask = laneBytes(x->ty) >= 8 ? ~0ull : (1ull << (8 * laneBytes(x->ty))) - 1;
+      u64 mask = lowMask(8 * laneBytes(x->ty));
       u64 val = (u64)x->args[0]->imm & mask;
       return val == 0 || val == mask;
     }

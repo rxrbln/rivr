@@ -115,11 +115,8 @@ static void detachArgs(Opt& O, Inst* i, bool doKill) {
       oldArgs.push(a);
   if (doKill)
     killInst(i);
-  else {
-    for (Inst* a : i->args)
-      removeUser(a, i);
-    i->args.clear();
-  }
+  else
+    dropArgs(i);
   for (Inst* a : oldArgs)
     if (!a->dead && irRealUsers(a, 3) <= 2)
       for (Inst* u : a->users)
@@ -306,9 +303,7 @@ RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
     if (rodataFunc(b, off, fnIdx, 0, seen, 0)) {
       i->op = Op::Func;
       i->imm = fnIdx;
-      for (Inst* a : i->args)
-        removeUser(a, i);
-      i->args.clear();
+      dropArgs(i);
       i->size = 0;
       changed = true;
       return true;
@@ -431,7 +426,7 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValB
   case Op::Sub: {  // c - x of an x at most c is at most c
     Opt::ValBounds a = arg(0), b = arg(1);
     Inst* c = x->args[0];
-    if (Opt::isC(c) && c->imm >= 0 && b.u < W && (u64)c->imm >= Opt::lowMask(b.u))
+    if (Opt::isC(c) && c->imm >= 0 && b.u < W && (u64)c->imm >= lowMask(b.u))
       u = bitsOf((u64)c->imm);
     s = max2(a.s, b.s) + 1;
     break;
@@ -532,7 +527,7 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValB
     u32 r = x->imm ? (u32)x->imm : W, a = arg(0).u, b = arg(1).u;
     if (Opt::isC(x->args[1])) {
       u32 w = x->imm ? (u32)x->imm : W;
-      u64 dv = (u64)x->args[1]->imm & Opt::lowMask(w);
+      u64 dv = (u64)x->args[1]->imm & lowMask(w);
       if (dv > 0) {
         u32 bw = bitsOf(dv - 1);
         if (bw < r)
@@ -1166,7 +1161,7 @@ static RIVR_NOINLINE bool isUAddSatComp(Inst* d, Inst* v, u32 w, u32 W, i64 km) 
 static RIVR_NOINLINE bool matchUAddSatArm(Opt& o, Inst* c, Inst* sat, Inst* sum, bool onTrue, u32& outW, Inst*& outX,
                                           Inst*& outY) {
   u32 W = o.M.wordBits;
-  u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
+  u64 wmask = lowMask(W);
   if (!Opt::isC(sat))
     return false;
   u64 u = (u64)sat->imm & wmask;
@@ -1176,7 +1171,7 @@ static RIVR_NOINLINE bool matchUAddSatArm(Opt& o, Inst* c, Inst* sat, Inst* sum,
                                                 : 0;
   if (!w || w > W)
     return false;
-  u64 m = w >= 64 ? ~0ull : (1ull << w) - 1;
+  u64 m = lowMask(w);
   Inst* add = sum;
   bool wrapped = false;
   if (w < W && ((sum->op == Op::ZExt && sum->imm == w) ||
@@ -1230,9 +1225,7 @@ RIVR_NOINLINE bool Opt::foldUAddSat(Inst* i) {
   Inst *x = nullptr, *y = nullptr;
   if (!matchUAddSatArm(*this, c, t, e, true, w, x, y) && !matchUAddSatArm(*this, c, e, t, false, w, x, y))
     return false;
-  for (Inst* a : i->args)
-    removeUser(a, i);
-  i->args.clear();
+  dropArgs(i);
   i->op = Op::UAddSat;
   i->imm = w;
   addArg(i, x);
@@ -1291,7 +1284,7 @@ RIVR_NOINLINE bool Opt::foldAbsMinMax(Inst* i) {
   u32 W = M.wordBits;
   i64 wmin = W >= 64 ? INT64_MIN : -(1ll << (W - 1));
   i64 wmax = W >= 64 ? INT64_MAX : (1ll << (W - 1)) - 1;
-  u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
+  u64 wmask = lowMask(W);
   auto canDec = [&](i64 k) { return sg ? k > wmin : ((u64)k & wmask) > 0; };
   auto canInc = [&](i64 k) { return sg ? k < wmax : ((u64)k & wmask) < wmask; };
   // through u64: an unsigned bound at the signed limit steps over it
@@ -1468,7 +1461,7 @@ RIVR_NOINLINE bool Opt::simplifySelect(Inst* i) {
     if (isK(i->args[1], 0) && isK(i->args[2], 1) && (isCmp(c->op) || isFCmp(c->op)) && irRealUsers(c, 2) == 1 && invert(c)) {
       for (u32 k = c->users.n; k-- > 0;)
         if (c->users[k]->op == Op::DbgValue)
-          clearDbg(c->users[k]);
+          dropArgs(c->users[k]);
       replace(i, c);
       return true;
     }
@@ -1678,7 +1671,7 @@ bool Opt::simplifyInst(Inst* i) {
     if ((s->op != Op::ShrL && s->op != Op::ShrA) || s->ty != IT_W || !isC(s->args[1]))
       return false;
     u32 W = M.wordBits;
-    u64 wmask = w >= 64 ? ~0ull : (1ull << w) - 1;
+    u64 wmask = lowMask(w);
     u64 m = a->op == Op::And ? ((u64)a->args[1]->imm & wmask) : (((1ull << a->imm) - 1) & wmask);
     u64 k = (u64)s->args[1]->imm;
     for (Inst* u : a->users)
@@ -1749,7 +1742,7 @@ bool Opt::simplifyInst(Inst* i) {
       if (intScalar && (isCmp(a->op) || isFCmp(a->op)) && irRealUsers(a, 2) == 1 && invert(a)) {
         for (u32 k = a->users.n; k-- > 0;)
           if (a->users[k]->op == Op::DbgValue)
-            clearDbg(a->users[k]);
+            dropArgs(a->users[k]);
         replace(i, a);
         return true;
       }
@@ -2798,9 +2791,7 @@ RIVR_NOINLINE void Opt::foldSwitch(Block* b, Inst* t) {
     }
     removeEdge(f, b, s);
   }
-  for (Inst* a : t->args)
-    removeUser(a, t);
-  t->args.clear();
+  dropArgs(t);
   t->op = Op::Br;
   t->tgt[0] = keep;
   changed = true;
@@ -3602,7 +3593,7 @@ bool Opt::joinConditions() {
   auto noDbg = [](Inst* x) {
     for (u32 q = x->users.n; q-- > 0;)
       if (x->users[q]->op == Op::DbgValue)
-        clearDbg(x->users[q]);
+        dropArgs(x->users[q]);
   };
   for (Block* b : f->blocks)
     for (u32 j = 0; j < b->insts.n; j++) {
@@ -4604,7 +4595,7 @@ RIVR_NOINLINE void Opt::Repair::rewrite(Inst* v, const Vec<u8>* skip) {
       if (c)
         o.swapArg(u, v, c);
       else
-        clearDbg(u);
+        dropArgs(u);
     }
     return;
   }
@@ -4635,7 +4626,7 @@ RIVR_NOINLINE void Opt::Repair::rewrite(Inst* v, const Vec<u8>* skip) {
       continue;
     Inst* r = atEntry(u->bb, false);
     if (!r)
-      clearDbg(u);
+      dropArgs(u);
     else if (r != v)
       o.swapArg(u, v, r);
   }
@@ -4649,7 +4640,7 @@ void Opt::Repair::copied(Block* b, Inst* x, Block* c, Inst* nx) {
   if (!outside) {
     for (u32 q = x->users.n; q-- > 0;)
       if (x->users[q]->op == Op::DbgValue && x->users[q]->bb != b)
-        clearDbg(x->users[q]);
+        dropArgs(x->users[q]);
     return;
   }
   if (x->op == Op::Const) {
@@ -4681,7 +4672,7 @@ void Opt::Repair::copied(Block* b, Inst* x, Block* c, Inst* nx) {
       continue;
     Inst* r = atEntry(c, false);
     if (!r)
-      clearDbg(u);
+      dropArgs(u);
     else if (r != x)
       o.swapArg(u, x, r);
   }
@@ -5009,7 +5000,7 @@ RIVR_NOINLINE bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a
   if (!cmpConst(op, a0, a1, x, c, sw))
     return false;
   u32 w = imm == 32 ? 32 : M.wordBits;
-  u64 mask = w >= 64 ? ~0ull : (1ull << w) - 1;
+  u64 mask = lowMask(w);
   auto sx = [&](i64 v) { return w >= 64 ? v : (i64)((u64)v << (64 - w)) >> (64 - w); };
   Known K{w >= 64 ? INT64_MIN : -(1ll << (w - 1)), w >= 64 ? INT64_MAX : (1ll << (w - 1)) - 1, 0, mask, {}, 0};
   for (u32 fi = 0; fi < nf; fi++) {
@@ -5382,7 +5373,7 @@ void Opt::dominatingConditions() {
       }
       if (cz) {
         Inst* a = i->args[0];
-        u64 mask = i->imm >= 64 ? ~0ull : (1ull << i->imm) - 1;
+        u64 mask = lowMask(i->imm);
         bool nz = a->op == Op::Or && a->args.n == 2 &&
                   ((isC(a->args[0]) && ((u64)a->args[0]->imm & mask)) ||
                    (isC(a->args[1]) && ((u64)a->args[1]->imm & mask)));
@@ -7272,11 +7263,8 @@ void Opt::sinkCompares() {
       // its debug markers say the variable is unavailable
       for (u32 k = c->users.n; k-- > 0;) {
         Inst* u = c->users[k];
-        if (u->op == Op::DbgValue) {
-          for (Inst* a : u->args)
-            removeUser(a, u);
-          u->args.clear();
-        }
+        if (u->op == Op::DbgValue)
+          dropArgs(u);
       }
       for (Inst* u : c->users)
         if (u->op == Op::CondBr) {
@@ -7341,7 +7329,7 @@ void Opt::sinkCompares() {
         for (u32 m = i->users.n; m-- > 0;) {
           Inst* d = i->users[m];
           if (d->op == Op::DbgValue && !dominates(target, d->bb))
-            clearDbg(d);
+            dropArgs(d);
         }
         u32 at = 0;
         while (at < target->insts.n && target->insts[at]->op == Op::Phi)

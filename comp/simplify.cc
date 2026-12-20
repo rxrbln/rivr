@@ -18,7 +18,7 @@ static u64 zeroBits(Inst* i, u32 wordBits, u32 depth, u32& left) {
   if (!i || depth >= ZERO_DEPTH || !left)
     return 0;
   left--;
-  u64 wmask = wordBits >= 64 ? ~0ull : (1ull << wordBits) - 1;
+  u64 wmask = lowMask(wordBits);
   switch (i->op) {
   case Op::Const:
     return ~(u64)i->imm & wmask;
@@ -207,7 +207,7 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
     }
   }
   if (op == Op::UAddSat) {
-    u64 m = imm >= 64 ? ~0ull : (1ull << imm) - 1;
+    u64 m = lowMask(imm);
     if ((isC(a) && ((u64)a->imm & m) == m) || (isC(b) && ((u64)b->imm & m) == m)) {
       s.known = true;
       s.k = canonTy((i64)m, a->ty, wordBits);
@@ -268,7 +268,7 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
   }
   if ((op == Op::Shl || op == Op::ShrL) && isC(b) && (u64)b->imm > 0 && (u64)b->imm < W) {
     u32 c = (u32)b->imm;
-    u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
+    u64 wmask = lowMask(W);
     u64 m = op == Op::Shl ? (1ull << (W - c)) - 1 : (~0ull << c) & wmask;
     if ((knownZeroBits(a, W) & m) == m) {
       s.known = true;

@@ -994,7 +994,8 @@ Inst* irEmitBr(IRFunc* f, Block* from, Block* to, const Loc& loc);
 Inst* irEmitCondBr(IRFunc* f, Block* from, Inst* cond, Block* t, Block* e, const Loc& loc);
 Block* irBlockAfter(IRFunc* f, Block* after);
 Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm = nullptr, bool push = false);
-void clearDbg(Inst* u);
+// detaches u from its operands
+void dropArgs(Inst* u);
 // a block of its own, after `after` in f's blocks (null: last), for the edges into b
 // from its predecessors ks (ascending), in the place of the first: b's phis take their
 // values from it, merged by phis there where they differ (LLVM's SplitBlockPredecessors)

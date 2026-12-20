@@ -597,24 +597,10 @@ struct Sel : ISel {
     }
   }
 
-  // n for a constant of n low ones (2^n - 1), else 0
-  RIVR_NOINLINE static u32 lowOnes(Inst* c) {
-    if (!isC(c) || c->ty != IT_W || !c->imm)
-      return 0;
-    u64 v = (u64)c->imm;
-    if (v & (v + 1))
-      return 0;
-    u32 n = 0;
-    while (v) {
-      v >>= 1;
-      n++;
-    }
-    return n;
-  }
   RIVR_NOINLINE static Inst* zext32Of(Inst* x) {
     if (x->op == ::Op::ZExt && x->imm == 32)
       return x->args[0];
-    if (x->op == ::Op::And && lowOnes(x->args[1]) == 32)
+    if (x->op == ::Op::And && maskWidthOf(x->args[1]) == 32)
       return x->args[0];
     return nullptr;
   }
@@ -1390,7 +1376,7 @@ struct Sel : ISel {
   // conservative inclusive upper bound on unsigned lane values of vector x
   RIVR_NOINLINE u64 vecMaxVal(Inst* x, u32 depth = 0) const {
     u32 lb = laneBytes(x->ty);
-    u64 lmask = lb == 8 ? ~0ull : (1ull << (8u * lb)) - 1;
+    u64 lmask = lowMask(8 * lb);
     if (depth > 16)
       return lmask;
     switch (x->op) {
@@ -1434,7 +1420,7 @@ struct Sel : ISel {
       return false;
     u32 lb = laneBytes(add->ty);
     u64 sh = (u64)shr->args[1]->imm, bias = 1ull << (sh - 1);
-    u64 lmask = lb == 8 ? ~0ull : (1ull << (8u * lb)) - 1;
+    u64 lmask = lowMask(8 * lb);
     u64 dstMax = (1ull << (8u * st->size)) - 1;
     auto isBias = [&](Inst* y) { return splat(y) && isC(y->args[0]) && ((u64)y->args[0]->imm & lmask) == bias; };
     Inst* x = isBias(add->args[1]) ? add->args[0] : isBias(add->args[0]) ? add->args[1]
@@ -1484,7 +1470,7 @@ struct Sel : ISel {
       return false;
     u32 lb = laneBytes(x->ty);
     u64 lim = (1ull << (8u * u->size)) - 1;
-    u64 lmask = lb == 8 ? ~0ull : (1ull << (8u * lb)) - 1;
+    u64 lmask = lowMask(8 * lb);
     auto isLim = [&](Inst* y) { return splat(y) && isC(y->args[0]) && ((u64)y->args[0]->imm & lmask) == lim; };
     if (isLim(x->args[1])) {
       src = x->args[0];
@@ -2296,7 +2282,7 @@ struct Sel : ISel {
       if (bitExt(i, a, b) || bitOp(i, a, b, BCLR, BCLRI, true) || logicNot(ANDN, i, a, b))
         break;
       // a low mask beyond andi's immediate: zero extension by zext.h / add.uw / shifts
-      u32 lo = lowOnes(b);
+      u32 lo = maskWidthOf(b);
       if (lo == 16 && zbb()) {
         putI(ZEXTH, v(i), reg(a), 0);
         break;

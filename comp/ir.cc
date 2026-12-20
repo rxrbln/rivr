@@ -764,7 +764,7 @@ Block* irBlockAfter(IRFunc* f, Block* after) {
   return b;
 }
 
-void clearDbg(Inst* u) {
+void dropArgs(Inst* u) {
   for (Inst* a : u->args)
     removeUser(a, u);
   u->args.clear();
@@ -1056,9 +1056,7 @@ void killInst(Inst* i) {
   bump(i);
   if (isMemOrAddrOp(i->op))
     memEpoch++;
-  for (Inst* a : i->args)
-    removeUser(a, i);
-  i->args.clear();
+  dropArgs(i);
   // its debug markers lose their value (as irCleanup's of a value it finds dead)
   for (Inst* u : i->users)
     if (u->op == Op::DbgValue && !u->dead) {
@@ -1261,7 +1259,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
             for (u32 q = i->users.n; q-- > 0;) {
               Inst* u = i->users[q];
               if (u->op == Op::DbgValue && !u->dead && u->bb->reachable)
-                clearDbg(u);
+                dropArgs(u);
             }
             i->users.reset();
             i->dead = true;

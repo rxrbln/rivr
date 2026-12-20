@@ -1159,7 +1159,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
       else
         for (u32 q = i->users.n; q-- > 0;)
           if (i->users[q]->op == Op::DbgValue && inMark[i->users[q]->bb->id] != inGen)
-            clearDbg(i->users[q]);
+            dropArgs(i->users[q]);
     }
   }
   Vec<Vec<Pair<Block*, Inst*>>> defs;
@@ -1606,7 +1606,7 @@ RIVR_NOINLINE bool Opt::rotate(Block* H) {
     if (!outsideUse) {
       for (u32 q = i->users.n; q-- > 0;)
         if (i->users[q]->op == Op::DbgValue && i->users[q]->bb != H && i->users[q]->bb != H2)
-          clearDbg(i->users[q]);
+          dropArgs(i->users[q]);
       continue;
     }
     r.reset(i->ty);
@@ -3647,7 +3647,7 @@ bool Opt::lftr() {
       bool testPre = neSafe && (cmp->args[0] == iv || cmp->args[1] == iv);
       i64 step = sr ? 0 : x->args[1]->imm;
       u64 astep = step < 0 ? 0 - (u64)step : (u64)step;
-      u64 wmask = M.wordBits == 64 ? ~0ull : (1ull << M.wordBits) - 1;
+      u64 wmask = lowMask(M.wordBits);
       auto isMult = [&](Inst* y, u64 s) {
         bool p2 = (s & (s - 1)) == 0;
         if (isC(y) && ((u64)y->imm & wmask) % s == 0)
@@ -3943,7 +3943,7 @@ RIVR_NOINLINE void Opt::cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Blo
         else
           for (u32 q = x->users.n; q-- > 0;)
             if (x->users[q]->op == Op::DbgValue && idx[x->users[q]->bb->id] < 0)
-              clearDbg(x->users[q]);
+              dropArgs(x->users[q]);
       }
   auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] ? map[a->id] : a; };
   for (u32 q = 0; q < body.n; q++) {
@@ -4299,7 +4299,7 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
     if (emit)
       tm1.push(sub(ls[l].down ? sub(i0, n) : sub(n, i0), K(1)));
   }
-  u64 wm = M.wordBits == 64 ? ~0ull : (1ull << M.wordBits) - 1;
+  u64 wm = lowMask(M.wordBits);
   bad = nullptr;
   auto addBad = [&](Inst* c) { bad = bad ? op2(Op::Or, bad, c, G, j, loc) : c; };
   // the bytes [lo, lo + len) at x (size sz) over the iterations: each

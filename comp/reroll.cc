@@ -344,7 +344,7 @@ struct Reroller {
         }
       if (!realOut) {
         for (Inst* w : users)
-          clearDbg(w);
+          dropArgs(w);
         continue;
       }
       Inst* p = f->emitAt(Z, 0, Op::Phi, v->ty, v->loc, v, mapped(v));
@@ -355,7 +355,7 @@ struct Reroller {
         if (!v->dead)
           for (u32 q = v->users.n; q-- > 0;)
             if (q < v->users.n && dbg(v->users[q]) && v->users[q]->bb != H && v->users[q]->bb != B)
-              clearDbg(v->users[q]);
+              dropArgs(v->users[q]);
     irEpoch++;
     return RH;
   }

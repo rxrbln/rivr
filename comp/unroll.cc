@@ -256,7 +256,7 @@ struct Unroller {
       return true;
     if (n->op != Op::Const)
       return false;
-    u64 mask = M.wordBits >= 64 ? ~0ull : (1ull << M.wordBits) - 1;
+    u64 mask = lowMask(M.wordBits);
     if (lt == Op::LtU)
       return ((u64)n->imm & mask) <= mask - (u64)(step - 1);
     i64 maxS = (i64)(mask >> 1);
@@ -268,7 +268,7 @@ struct Unroller {
     i64 ok = 0;
     if (down || i0->op != Op::Const || n->op != Op::Const || !foldBinary(lt, IT_W, i0->imm, n->imm, M.wordBits, ok) || !ok || !noWrap())
       return 0;
-    u64 mask = M.wordBits >= 64 ? ~0ull : (1ull << M.wordBits) - 1;
+    u64 mask = lowMask(M.wordBits);
     u64 d = ((u64)n->imm - (u64)i0->imm) & mask;
     return ((d - 1) >> log2u((u64)step)) + 1;
   }
@@ -517,7 +517,7 @@ struct Unroller {
         }
         if (!realOut) {
           for (Inst* u : users)
-            clearDbg(u);
+            dropArgs(u);
           continue;
         }
         Inst* p = make(XE, Op::Phi, v->ty);

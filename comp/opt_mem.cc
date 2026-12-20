@@ -1132,7 +1132,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
       }
     }
     if (ps == pl) {
-      u64 wm = M.wordBits == 64 ? ~0ull : (1ull << M.wordBits) - 1;
+      u64 wm = lowMask(M.wordBits);
       return (((u64)(da - db)) & wm) < nb || (((u64)(db - da)) & wm) < na;
     }
     Inst* diffAdd = nullptr;
@@ -1160,7 +1160,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
       }
       if (k && stride && (__int128)db + nb - da <= (__int128)stride) {
         u32 W = M.wordBits;
-        u64 wmask = W == 64 ? ~0ull : (1ull << W) - 1;
+        u64 wmask = lowMask(W);
         auto clampMin = [](u64& a, u64 b) {
           if (b < a)
             a = b;
@@ -1361,9 +1361,7 @@ RIVR_NOINLINE bool Opt::forwardStore(Inst* l, Inst* s) {
       toExt(l, bc);
       return true;
     }
-    for (Inst* a : l->args)
-      removeUser(a, l);
-    l->args.clear();
+    dropArgs(l);
     l->op = Op::Bitcast;
     l->imm = 0;
     l->size = 0;
@@ -1402,9 +1400,7 @@ RIVR_NOINLINE bool Opt::forwardStore(Inst* l, Inst* s) {
 
 // a narrow load becomes the extension of v from the load's width
 RIVR_NOINLINE void Opt::toExt(Inst* l, Inst* v) {
-  for (Inst* a : l->args)
-    removeUser(a, l);
-  l->args.clear();
+  dropArgs(l);
   l->op = l->sign ? Op::SExt : Op::ZExt;
   l->imm = l->size * 8;
   l->size = 0;
@@ -3718,9 +3714,7 @@ void Opt::contract() {
         }
         if (sub && j == 0)
           c = negate(c, b, k);
-        for (Inst* a : i->args)
-          removeUser(a, i);
-        i->args.clear();
+        dropArgs(i);
         i->op = Op::FMA;
         i->aux = !isVecTy(i->ty) && !hasFMA(M.features, i->ty);
         addArg(i, x);

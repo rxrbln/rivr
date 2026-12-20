@@ -751,13 +751,6 @@ struct Sel : ISel {
     putBr(P_J, t->tgt[1]->id);
   }
 
-  // n for a constant of n low ones (2^n - 1), else 0
-  static u32 lowOnes(Inst* c) {
-    if (!isC(c) || c->ty != IT_W || !c->imm)
-      return 0;
-    u64 v = (u64)c->imm;
-    return v & (v + 1) ? 0 : 64 - (u32)__builtin_clzll(v);
-  }
   // V9: the low word of x zero extended (ZExt 32 or a mask), else null
   RIVR_NOINLINE Inst* low32(Inst* x) {
     if (!v9)
@@ -766,7 +759,7 @@ struct Sel : ISel {
       return x->args[0];
     if (x->op == ::Op::And)
       for (u32 j = 0; j < 2; j++)
-        if (lowOnes(x->args[1 - j]) == 32)
+        if (maskWidthOf(x->args[1 - j]) == 32)
           return x->args[j];
     return nullptr;
   }
@@ -1056,7 +1049,7 @@ struct Sel : ISel {
     u32 S = laneBytes(i->ty), w = 8 * S;
     Inst* a = i->args[0];
     if (isC(a)) {
-      u64 x = (u64)a->imm & (w == 64 ? ~0ull : (1ull << w) - 1);
+      u64 x = (u64)a->imm & lowMask(w);
       for (u32 s = w; s < 64; s *= 2)
         x |= x << s;
       poolLoad(v(i), x, false);

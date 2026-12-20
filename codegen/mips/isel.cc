@@ -198,20 +198,9 @@ struct Sel : ISel {
     putR(opr, v(d), ra, rb);
   }
 
-  // n for a constant of n low ones (2^n - 1), else 0
-  RIVR_NOINLINE u32 lowOnes(Inst* c) {
-    if (!cI(c) || !cv(c))
-      return 0;
-    u64 v = (u64)cv(c) & (w64 ? ~0ull : 0xffffffffull);
-    if (v & (v + 1))
-      return 0;
-    u32 n = 0;
-    while (v) {
-      v >>= 1;
-      n++;
-    }
-    return n;
-  }
+  // n for a constant of n low ones (2^n - 1) in the word, else 0
+  u32 maskWidthOf(Inst* c) { return cI(c) && cv(c) ? maskWidth((u64)cv(c) & lowMask(w64 ? 64 : 32)) : 0; }
+
   // the low n bits of a, zero extended
   RIVR_NOINLINE void zext(u32 d, u32 a, u32 n) {
     if (n <= 16) {
@@ -817,7 +806,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::And: {
-      u32 n = lowOnes(cI(a) ? a : b);
+      u32 n = maskWidthOf(cI(a) ? a : b);
       if (n > 16) {
         zext(v(i), reg(cI(a) ? b : a), n);
         break;

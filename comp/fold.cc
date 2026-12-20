@@ -10,7 +10,7 @@ i64 extConst(i64 v, u32 bits, bool sign) {
 }
 
 i64 foldRot(Op op, i64 a, i64 n, u32 w) {
-  u64 m = w == 64 ? ~0ull : (1ull << w) - 1, x = (u64)a & m;
+  u64 m = lowMask(w), x = (u64)a & m;
   u32 s = (u32)n & (w - 1);
   if (op == Op::RotR)
     s = (w - s) & (w - 1);
@@ -181,7 +181,7 @@ bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
     return false;
   if (op == Op::UAddSat) {
     u32 w = cmpBits ? cmpBits : intBits(ty, wordBits);
-    u64 m = w >= 64 ? ~0ull : (1ull << w) - 1;
+    u64 m = lowMask(w);
     u64 ua = (u64)a & m, ub = (u64)b & m, s = ua + ub;
     u64 v = (w < 64 ? s > m : s < ua) ? m : s;
     r = canonTy((i64)v, ty, wordBits);
@@ -189,7 +189,7 @@ bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
   }
   if (op == Op::Clmul || op == Op::ClmulH) {
     u32 w = cmpBits ? cmpBits : intBits(ty, wordBits);
-    u64 m = w >= 64 ? ~0ull : (1ull << w) - 1;
+    u64 m = lowMask(w);
     u64 ua = (u64)a & m, ub = (u64)b & m, lo = 0, hi = 0;
     for (u32 k = 0; k < w; k++)
       if (ub >> k & 1) {

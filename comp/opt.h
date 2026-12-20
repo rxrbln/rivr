@@ -86,7 +86,7 @@ struct Opt : OptEpochs {
     bool fitsU(u32 b) const { return u <= b; }
     bool fitsS(u32 b) const { return s <= b; }
     bool fits(u32 b, bool sign) const { return sign ? s <= b : u <= b; }
-    u64 uMask() const { return u >= 64 ? ~0ull : (1ull << u) - 1; }
+    u64 uMask() const { return lowMask(u); }
   };
   // upper bounds on the unsigned and signed bit widths of word x from its
   // operands' bounds (argFn(operand, ctx), or {W, W} if argFn is null)
@@ -100,7 +100,6 @@ struct Opt : OptEpochs {
   RIVR_NOINLINE ValBounds boundsTo(Inst* x, u32 depth);
   u32 width(Inst* x) { return bounds(x).u; }
   u32 signWidth(Inst* x) { return bounds(x).s; }
-  static u64 lowMask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
   bool foldMaskedCmp(Inst* i);
   bool foldRemZero(Inst* i);
   bool knownBits(Inst* i);

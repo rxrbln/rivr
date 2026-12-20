@@ -490,9 +490,7 @@ struct Lower {
           break;
         removeEdge(f, b, s);
       }
-    for (Inst* a : t->args)
-      removeUser(a, t);
-    t->args.clear();
+    dropArgs(t);
     t->dead = true;
     irEpoch++;
     b->insts.pop();

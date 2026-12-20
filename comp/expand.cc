@@ -9,8 +9,6 @@
 // runtime helpers of the builtin soft prelude (libgcc names).
 #include "simplify.h"
 
-static u64 lowMask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
-
 // the bits of x as an unsigned value: its known zero high bits
 static u32 unsignedBits(Inst* x, u32 W) {
   u32 b = x->zeroAbove ? x->zeroAbove : W;
@@ -70,7 +68,6 @@ struct Expander : Rewriter {
     return raw(op, a, b);
   }
   [[gnu::noinline]] Inst* at(Inst* addr, u32 off) { return off ? w(Op::Add, addr, k(off)) : addr; }
-  static u64 mask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
 
   // x << s | x >> (-s mod w) on the low w bits, counts stay below w. A
   // value rotated twice or more in the block on a word of twice its width
@@ -99,15 +96,15 @@ struct Expander : Rewriter {
         Inst* hi = w(Op::Shl, x0, k(wb));
         Inst* lo = (x0->zeroAbove && x0->zeroAbove <= wb) ? x0
                    : 2 * wb == W                          ? w(Op::ShrL, hi, k(wb))
-                                                          : w(Op::And, x0, k((i64)mask(wb)));
+                                                          : w(Op::And, x0, k((i64)lowMask(wb)));
         d = w(Op::Or, hi, lo);
         doubled.push(Doubled{x0, d, wb});
       }
-      return w(Op::And, w(Op::ShrL, d, r), k((i64)mask(wb)));
+      return w(Op::And, w(Op::ShrL, d, r), k((i64)lowMask(wb)));
     }
-    Inst* x = wb < W ? w(Op::And, x0, k((i64)mask(wb))) : x0;
+    Inst* x = wb < W ? w(Op::And, x0, k((i64)lowMask(wb))) : x0;
     Inst* v = w(Op::Or, w(Op::Shl, x, s), w(Op::ShrL, x, r));
-    return wb < W ? w(Op::And, v, k((i64)mask(wb))) : v;
+    return wb < W ? w(Op::And, v, k((i64)lowMask(wb))) : v;
   }
 
   RIVR_NOINLINE Inst* bswap(Inst* x, u32 bytes) {
@@ -180,7 +177,7 @@ struct Expander : Rewriter {
     u64 v;
     u32 n = knownLow(m->args[0], v);
     bool w = (m->op == Op::Load ? m->ty : m->args[1]->ty) == IT_W;
-    return w && !m->vol && m->size > 1 && (v & (m->size - 1u) & mask(n));
+    return w && !m->vol && m->size > 1 && (v & (m->size - 1u) & lowMask(n));
   }
   // a misaligned load that its byte swap reads in reversed order
   bool swappedLoad(Inst* ld, Inst* next) {
@@ -276,7 +273,7 @@ struct Expander : Rewriter {
   // a product with a constant by at most budget instructions: the odd
   // part's chain and a shift, or the negated constant's and a negation
   RIVR_NOINLINE Inst* mulConst(Inst* x, u64 c, u32 budget) {
-    u64 neg = (0 - c) & mask(W);
+    u64 neg = (0 - c) & lowMask(W);
     u32 t = (u32)__builtin_ctzll(c), tn = (u32)__builtin_ctzll(neg);
     u32 cp = mulCost(c >> t, budget) + (t > 0), cn = mulCost(neg >> tn, budget) + (tn > 0) + 1;
     if (cp > budget && cn > budget)
@@ -309,11 +306,11 @@ struct Expander : Rewriter {
       return nullptr;
     Inst *a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
-    u64 c = b->op == Op::Const ? (u64)b->imm & mask(W) : 0;
+    u64 c = b->op == Op::Const ? (u64)b->imm & lowMask(W) : 0;
     if (!c)
       return nullptr;
     bool negd = sign && c >> (W - 1) & 1;
-    u64 ad = negd ? (0 - c) & mask(W) : c;
+    u64 ad = negd ? (0 - c) & lowMask(W) : c;
     // a nonnegative dividend (known zero high bits) divides unsigned
     if (sign && !negd && a->zeroAbove)
       sign = false;
@@ -432,7 +429,7 @@ struct Expander : Rewriter {
           if (i->op == Op::Call && helper(M.funcs[i->imm]))
             return true;
           bool div = i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU;
-          if (div && i->ty == IT_W && !(i->args[1]->op == Op::Const && (u64)i->args[1]->imm & mask(W)))
+          if (div && i->ty == IT_W && !(i->args[1]->op == Op::Const && (u64)i->args[1]->imm & lowMask(W)))
             return true;
         }
     }
@@ -453,14 +450,14 @@ struct Expander : Rewriter {
   RIVR_NOINLINE Inst* clz(Inst* x, u32 n) {
     Inst* norm;
     if (n < W)
-      return clzSearch(w(Op::Or, w(Op::Shl, x, k(W - n)), k((i64)mask(W - n))), norm);
+      return clzSearch(w(Op::Or, w(Op::Shl, x, k(W - n)), k((i64)lowMask(W - n))), norm);
     Inst* s = clzSearch(x, norm);
     return w(Op::Add, s, w(Op::Xor, w(Op::ShrL, norm, k(W - 1)), k(1)));
   }
   // trailing zeros via clz(x & -x): x == 0 ? n : (n - 1) - clz(x & -x, n)
   RIVR_NOINLINE Inst* ctz(Inst* x, u32 n) {
     if (n < W)
-      x = w(Op::And, x, k((i64)mask(n)));
+      x = w(Op::And, x, k((i64)lowMask(n)));
     Inst* lsb = w(Op::And, x, w(Op::Neg, x));
     Inst* c;
     if (has(FT_CLZ)) {
@@ -481,10 +478,10 @@ struct Expander : Rewriter {
   // branchless SWAR parallel bit-count (Hacker's Delight, 2nd ed., Fig. 5-2)
   RIVR_NOINLINE Inst* popcnt(Inst* x, u32 n) {
     if (n < W)
-      x = w(Op::And, x, k((i64)mask(n)));
-    u64 m1 = 0x5555555555555555ull & mask(n);
-    u64 m2 = 0x3333333333333333ull & mask(n);
-    u64 m4 = 0x0f0f0f0f0f0f0f0full & mask(n);
+      x = w(Op::And, x, k((i64)lowMask(n)));
+    u64 m1 = 0x5555555555555555ull & lowMask(n);
+    u64 m2 = 0x3333333333333333ull & lowMask(n);
+    u64 m4 = 0x0f0f0f0f0f0f0f0full & lowMask(n);
     x = w(Op::Sub, x, w(Op::And, w(Op::ShrL, x, k(1)), k((i64)m1)));
     x = w(Op::Add, w(Op::And, x, k((i64)m2)), w(Op::And, w(Op::ShrL, x, k(2)), k((i64)m2)));
     x = w(Op::And, w(Op::Add, x, w(Op::ShrL, x, k(4))), k((i64)m4));
@@ -509,9 +506,9 @@ struct Expander : Rewriter {
     } else if (n < W) {
       x = w(Op::And, x, k(0xff));
     }
-    u64 m1 = 0x5555555555555555ull & mask(n);
-    u64 m2 = 0x3333333333333333ull & mask(n);
-    u64 m4 = 0x0f0f0f0f0f0f0f0full & mask(n);
+    u64 m1 = 0x5555555555555555ull & lowMask(n);
+    u64 m2 = 0x3333333333333333ull & lowMask(n);
+    u64 m4 = 0x0f0f0f0f0f0f0f0full & lowMask(n);
     x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m1)), k(1)), w(Op::And, w(Op::ShrL, x, k(1)), k((i64)m1)));
     x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m2)), k(2)), w(Op::And, w(Op::ShrL, x, k(2)), k((i64)m2)));
     return w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m4)), k(4)), w(Op::And, w(Op::ShrL, x, k(4)), k((i64)m4)));
@@ -535,7 +532,7 @@ struct Expander : Rewriter {
   // high word of unsigned word product without hardware multiply
   RIVR_NOINLINE Inst* mulHU(Inst* a, Inst* b) {
     u32 h = W / 2;
-    Inst* hm = k((i64)mask(h));
+    Inst* hm = k((i64)lowMask(h));
     const char* fn = W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
                                                     : "__mulhi3";
     Inst *a0 = w(Op::And, a, hm), *a1 = w(Op::ShrL, a, k(h));
@@ -549,8 +546,8 @@ struct Expander : Rewriter {
   // carry-less multiplication over GF(2) by an inline loop over the multiplier's bits
   RIVR_NOINLINE Inst* clmul(Inst* a, Inst* b, u32 n, bool hi) {
     if (n < W) {
-      a = w(Op::And, a, k((i64)mask(n)));
-      b = w(Op::And, b, k((i64)mask(n)));
+      a = w(Op::And, a, k((i64)lowMask(n)));
+      b = w(Op::And, b, k((i64)lowMask(n)));
     }
     Inst* inits[3] = {hi ? w(Op::ShrL, b, k(1)) : b, k(0), hi ? k(1) : a};
     Inst* phis[3] = {};
@@ -569,7 +566,7 @@ struct Expander : Rewriter {
       nx[1] = addBlkInst(body, Op::Xor, IT_W, p[1], addBlkInst(body, Op::And, IT_W, term, msk));
       nx[0] = addBlkInst(body, Op::ShrL, IT_W, p[0], k1);
     });
-    return !hi && n < W ? w(Op::And, phis[1], k((i64)mask(n))) : phis[1];
+    return !hi && n < W ? w(Op::And, phis[1], k((i64)lowMask(n))) : phis[1];
   }
 
   RIVR_NOINLINE bool wordAligned(Inst* a) const {
@@ -943,11 +940,11 @@ struct Expander : Rewriter {
     bool top = false;
     for (u32 j = 2 * N; j-- > 0;) {
       bool carry = r >> (N - 1) & 1;
-      r = ((r << 1) | (j >= N ? hi >> (j - N) & 1 : lo >> j & 1)) & mask(N);
+      r = ((r << 1) | (j >= N ? hi >> (j - N) & 1 : lo >> j & 1)) & lowMask(N);
       top = top || (q >> (N - 1) & 1);
-      q = q << 1 & mask(N);
+      q = q << 1 & lowMask(N);
       if (carry || r >= d) {
-        r = (r - d) & mask(N);
+        r = (r - d) & lowMask(N);
         q |= 1;
       }
     }
@@ -1037,7 +1034,7 @@ struct Expander : Rewriter {
   // else floor(m * n / 2^W) as MULUH(m, n) minus m where n is negative
   // (m < 2^W: also its form with MULSH(m - 2^W, n) + n)
   RIVR_NOINLINE Inst* divSigned(Inst* n, i64 d) {
-    u64 ad = d < 0 ? (0 - (u64)d) & mask(W) : (u64)d;
+    u64 ad = d < 0 ? (0 - (u64)d) & lowMask(W) : (u64)d;
     u32 s = signedBits(n), sh;
     Inst *neg = w(Op::ShrA, n, k(W - 1)), *q;
     Wide m;
@@ -1165,14 +1162,14 @@ struct Expander : Rewriter {
       if (i->ty != IT_W || has(FT_UADDSAT))
         return nullptr;
       u32 wb = (u32)i->imm;
-      Inst* x = wb < W && unsignedBits(a) > wb ? w(Op::And, a, k((i64)mask(wb))) : a;
-      Inst* y = wb < W && unsignedBits(i->args[1]) > wb ? w(Op::And, i->args[1], k((i64)mask(wb))) : i->args[1];
+      Inst* x = wb < W && unsignedBits(a) > wb ? w(Op::And, a, k((i64)lowMask(wb))) : a;
+      Inst* y = wb < W && unsignedBits(i->args[1]) > wb ? w(Op::And, i->args[1], k((i64)lowMask(wb))) : i->args[1];
       Inst* s = w(Op::Add, x, y);
       if (wb >= W) {
         Inst* ov = w(Op::LtU, s, x);
         return w(Op::Or, s, w(Op::Neg, ov));
       }
-      Inst* m = k((i64)mask(wb));
+      Inst* m = k((i64)lowMask(wb));
       if (has(FT_SELECT)) {
         Inst* sel = raw(Op::Select, w(Op::LtU, m, s), m);
         addArg(sel, s);
@@ -1230,7 +1227,7 @@ struct Expander : Rewriter {
         return w(Op::And, x, y);
       bool bit = x->zeroAbove == 1 && (!has(FT_MUL) || (!M.size && (!M.latMul || M.latMul > 2 * M.latAlu)));
       if (y->op == Op::Const) {
-        u64 c = (u64)y->imm & mask(W);
+        u64 c = (u64)y->imm & lowMask(W);
         if (Inst* r = bit && c ? mulConst(x, c, 1) : mulK(x, c))
           return r;
       }

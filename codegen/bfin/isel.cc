@@ -332,7 +332,7 @@ struct Sel : ISel {
   static u64 mag(Inst* x, bool sgn) {
     if (isC(x))
       return sgn && (i32)x->imm < 0 ? -(i64)(i32)x->imm : (u32)x->imm;
-    return x->zeroAbove ? lowOnes(x->zeroAbove) : 0x8000;
+    return x->zeroAbove ? lowMask(x->zeroAbove) : 0x8000;
   }
 
   // an SAA chain over streams (the Programming Reference's SAD loop, 18-39):

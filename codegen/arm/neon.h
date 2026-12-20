@@ -13,7 +13,7 @@ struct NeonShrn {
 RIVR_NOINLINE inline bool neonSplatConst(Inst* x, u32 bits, u64 want) {
   if (x->op != ::Op::VSplat || !ISel::isC(x->args[0]))
     return false;
-  u64 mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+  u64 mask = lowMask(bits);
   return ((u64)x->args[0]->imm & mask) == (want & mask);
 }
 
@@ -80,7 +80,7 @@ RIVR_NOINLINE inline bool neonNarrowFit(Inst* x, u32 L, bool sgn) {
     return s < L - 1 ? (sgn || !x->sign) : (bool)x->sign == sgn;
   }
   if (x->op == ::Op::VSplat && ISel::isC(x->args[0])) {
-    u64 mask = 2 * N >= 64 ? ~0ull : (1ull << (2 * N)) - 1;
+    u64 mask = lowMask(2 * N);
     u64 v = (u64)x->args[0]->imm & mask;
     if (!sgn)
       return v < (1ull << N);

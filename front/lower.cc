@@ -367,7 +367,7 @@ struct Lower {
     if (isC(b)) {
       u32 w = a->ty == IT_I64 ? 64 : a->ty == IT_I32 ? 32
                                                      : M.wordBits;
-      u64 uv = (u64)b->imm & (w == 64 ? ~0ull : (1ull << w) - 1);
+      u64 uv = (u64)b->imm & lowMask(w);
       if (uv > 1 && isPow2(uv)) {
         if (op == Op::Mul)
           return bin(Op::Shl, a, icnst(log2u(uv), a->ty));

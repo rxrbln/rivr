@@ -431,7 +431,7 @@ inline i32 logImm(u64 v, bool w32) {
       break;
     size = h;
   }
-  u64 mask = size == 64 ? ~0ull : (1ull << size) - 1;
+  u64 mask = lowMask(size);
   v &= mask;
   auto shifted = [](u64 x) { return x && !(((x | (x - 1)) + 1) & (x | (x - 1))); };
   u32 rot, ones = (u32)__builtin_popcountll(v);

@@ -1299,7 +1299,7 @@ static void checkPureConstFunc(const IRModule& M, IRFunc* f, const Vec<u32>* scc
         if (allConst) {
           Inst* d = i->args[1];
           u32 w = i->imm ? (u32)i->imm : M.wordBits;
-          u64 m = w >= 64 ? ~0ull : (1ull << w) - 1;
+          u64 m = lowMask(w);
           u64 dv = d->op == Op::Const ? (u64)d->imm & m : 0;
           if (d->op != Op::Const || !dv || ((o == Op::DivS || o == Op::RemS) && dv == m))
             allConst = false;

@@ -415,9 +415,7 @@ struct Inliner {
         irEpoch++;
       }
       Inst* val = hasRealUser(call) && hasRet ? result(0, call->ty) : nullptr;
-      for (Inst* a : call->args)
-        removeUser(a, call);
-      call->args.clear();
+      dropArgs(call);
       if (val)
         replaceAllUses(call, val);
       else {
@@ -1219,9 +1217,7 @@ struct Inliner {
       for (Block* b : g->blocks)
         if (b != b0 && b != fast)
           for (Inst* i : b->insts) {
-            for (Inst* a : i->args)
-              removeUser(a, i);
-            i->args.clear();
+            dropArgs(i);
             i->dead = true;
           }
       g->blocks.clear();

@@ -267,7 +267,7 @@ struct VecBase {
     u32 bits = 8 * S;
     u64 half = 1ull << (bits - 1);
     i64 smin = bits == 64 ? INT64_MIN : -(i64)half, smax = (i64)(half - 1);
-    u64 umax = bits == 64 ? ~0ull : (1ull << bits) - 1;
+    u64 umax = lowMask(bits);
     auto splatAdj = [&](Inst* orig, i64 v) RIVR_NOINLINE {
       if (isRemat(orig))
         return mkV(b, Op::VSplat, k(b, v));
@@ -810,7 +810,7 @@ struct Vectorizer : VecBase {
       // a - ((a + t) & -2^k), a remainder's expansion: ((a + t) mod 2^k) - t
       Inst* m = x->args[1];
       if (x->op == Op::Sub && m->op == Op::And && m->args[1]->op == Op::Const) {
-        u64 low = ~(u64)m->args[1]->imm & (W >= 64 ? ~0ull : (1ull << W) - 1);
+        u64 low = ~(u64)m->args[1]->imm & lowMask(W);
         Inst *a = x->args[0], *b = m->args[0];
         Range t = b == a ? mkRange(0, 0) : Range();
         if (b->op == Op::Add && (b->args[0] == a || b->args[1] == a))
@@ -2235,7 +2235,7 @@ struct Vectorizer : VecBase {
         return 0;
       per += (u64)a.hi * group;
     }
-    u64 at = per ? (bits >= 64 ? ~0ull : (1ull << bits) - 1) / per : ~0u;
+    u64 at = per ? lowMask(bits) / per : ~0u;
     return at >= 4 ? (u32)(at < ~0u ? at : ~0u - 1) : 0;
   }
 
@@ -3567,7 +3567,7 @@ struct Vectorizer : VecBase {
   // t where mask m is set, else e (or the vector ev): e ^ ((t ^ e) & m), an
   // and when one side is 0, the mask itself for all ones and 0
   RIVR_NOINLINE Inst* blend(Block* b, Inst* m, Inst* t, Inst* e, Inst* ev = nullptr) {
-    u64 ones = S >= 8 ? ~0ull : (1ull << (8 * S)) - 1;
+    u64 ones = lowMask(8 * S);
     // p < q ? p : q is FMin(p, q), p < q ? q : p FMax(q, p) (their definitions)
     bool neg = m->op == Op::Not && m->bb == b;
     Inst* c = neg ? m->args[0] : m;
@@ -5397,7 +5397,7 @@ struct Vectorizer : VecBase {
         }
       if (!realOut) {
         for (Inst* u : out)
-          clearDbg(u);
+          dropArgs(u);
         return;
       }
       Inst* p = make(X, Op::Phi, r->ty);
@@ -7959,7 +7959,7 @@ struct SLP {
           at->insts.insert(p, e);
           for (u32 j = x->users.n; j-- > 0;)
             if (x->users[j]->op == Op::DbgValue && !irDominates(f, at, x->users[j]->bb))
-              clearDbg(x->users[j]);
+              dropArgs(x->users[j]);
           replaceAllUses(x, e);
           killInst(x);
         }
