@@ -1141,7 +1141,7 @@ void knownZeros(IRModule& m, IRFunc* f);
 void formCarries(IRModule& m, IRFunc* f);
 // slots of disjoint lifetimes share memory, SlotEnd markers go (end of -O1);
 // emptied marks the blocks that lost some (by id), true if any
-bool colorSlots(IRFunc* f, Vec<u8>& emptied);
+bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged = nullptr);
 // a Bswap the target performs within a load or within its stores
 bool swapLoad(Inst* bswap);
 bool swapStores(Inst* bswap);

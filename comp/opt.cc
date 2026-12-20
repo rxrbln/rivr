@@ -5702,7 +5702,7 @@ void Opt::splitCallExit() {
   for (Inst* i : t->insts) {
     if (i->dead || i->op == Op::Phi || i->op == Op::DbgValue || i->op == Op::Const || i->op == Op::Ret)
       continue;
-    if (++ops > 4 || (!numberable(i) && i->op != Op::Load && i->op != Op::Store))
+    if (++ops > 8 || (!numberable(i) && i->op != Op::Load && i->op != Op::Store))
       return;
   }
   for (u32 k = 0; k < t->preds.n; k++)
@@ -8842,9 +8842,76 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   }
   // the edge blocks kept for slot ends are bypassed where they are empty now
   Vec<u8> emptied;
-  if (colorSlots(f, emptied)) {
+  bool slotsMerged = false;
+  if (colorSlots(f, emptied, &slotsMerged)) {
     o.forward(&emptied);
     irCleanup(f, false);
+  }
+  if (slotsMerged) {
+    auto slotAddr = [](Inst* p, u32& s, i64& off) -> bool {
+      if (p->op == Op::Slot) {
+        s = (u32)p->imm;
+        off = 0;
+        return true;
+      }
+      if (p->op == Op::Add) {
+        if (p->args[0]->op == Op::Slot && p->args[1]->op == Op::Const) {
+          s = (u32)p->args[0]->imm;
+          off = p->args[1]->imm;
+          return true;
+        }
+        if (p->args[1]->op == Op::Slot && p->args[0]->op == Op::Const) {
+          s = (u32)p->args[1]->imm;
+          off = p->args[0]->imm;
+          return true;
+        }
+      }
+      return false;
+    };
+    bool killed = false;
+    for (Block* b : f->blocks) {
+      for (u32 j = 0; j < b->insts.n; j++) {
+        Inst* st = b->insts[j];
+        if (st->dead || st->vol || (st->op != Op::Store && st->op != Op::VStore))
+          continue;
+        Inst* ld = st->args[1];
+        if (ld->dead || ld->vol || ld->bb != b)
+          continue;
+        if (st->op == Op::Store ? (ld->op != Op::Load || ld->size != st->size)
+                                : (ld->op != Op::VLoad || ld->size != st->size || ld->ty != st->ty))
+          continue;
+        u32 s1 = 0, s2 = 0;
+        i64 o1 = 0, o2 = 0;
+        if (!slotAddr(st->args[0], s1, o1) || !slotAddr(ld->args[0], s2, o2) || s1 != s2 || o1 != o2)
+          continue;
+        bool safe = true;
+        for (u32 k = j; k-- > 0;) {
+          Inst* m = b->insts[k];
+          if (m == ld)
+            break;
+          if (m->dead)
+            continue;
+          if (m->op == Op::Store || m->op == Op::VStore) {
+            u32 ms = 0;
+            i64 mo = 0;
+            if (!slotAddr(m->args[0], ms, mo) || (ms == s1 && mo < o1 + (i64)st->size && o1 < mo + (i64)m->size)) {
+              safe = false;
+              break;
+            }
+          } else if (isCall(m->op) || isMemBarrier(m->op) || isMemWrite(m->op) || m->op == Op::Asm ||
+                     m->op == Op::Syscall) {
+            safe = false;
+            break;
+          }
+        }
+        if (safe) {
+          o.kill(st);
+          killed = true;
+        }
+      }
+    }
+    if (killed)
+      irCleanup(f, false);
   }
   if (o.collapsePhiBlocks())
     irCleanup(f, false);
@@ -8878,7 +8945,7 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
 // whose address only loads and stores use also only up to its last use.
 // Slots live at one point interfere (Chaitin et al., "Register allocation
 // via coloring", 1981), colored greedily, the largest slot first.
-bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
+bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged) {
   u32 ns = f->slots.n, nb = f->blocks.n;
   if (!ns)
     return false;
@@ -9060,6 +9127,8 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
       if (rep[k] == slot[c])
         continue;
       to[slot[c]] = rep[k];
+      if (merged)
+        *merged = true;
       r.align = r.align > s.align ? r.align : s.align;
       s = Slot{0, 1};
     }

@@ -1252,7 +1252,7 @@ struct Inliner {
           pinned[r.index] = 1;
     hasBuildError = false;
     for (IRFunc* f : M.funcs) {
-      if ((!program && f->exported) || (M.hasMain && f->index == M.mainIdx) ||
+      if ((!program && f->exported && !f->weak) || (M.hasMain && f->index == M.mainIdx) ||
           (M.argsFn && S(f->name) == std::string_view(M.argsFn)) ||
           (f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>"))
         pinned[f->index] = 1;
@@ -1411,7 +1411,7 @@ struct Inliner {
             return inLoop[call->bb->id] != 0;
           };
           // A single call moves the body unless the caller itself is copied.
-          bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint &&
+          bool once = (program || !g->exported || g->weak) && sites[g->index] == 1 && !f->inlineHint &&
                       !(M.hasMain && g->index == M.mainIdx);
           // Keep large conditional loops separate unless the call itself repeats
           // and the callee can disappear.
