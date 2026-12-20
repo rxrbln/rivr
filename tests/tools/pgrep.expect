@@ -19,3 +19,5 @@ list_a=ok
 == errors
 -- exit 2
 err_no=ok
+-- exit 2
+err_uid=ok

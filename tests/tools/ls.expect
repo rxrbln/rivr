@@ -91,3 +91,7 @@ run
 sub
 == missing fails
 -- exit 2
+== -l setuid, setgid, sticky
+-rw-r-Sr-- sgid
+-rwsr-xr-- suid
+drwxrwxrwt tmp

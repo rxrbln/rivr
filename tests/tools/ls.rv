@@ -116,37 +116,6 @@ fn bool cmp_entry(*Entry a, *Entry b) {
     c < 0
 }
 
-fn u8 type_char(u32 mode) {
-    u32 t = mode & S_IFMT;
-    if (t == S_IFDIR)
-        return 'd';
-    if (t == S_IFLNK)
-        return 'l';
-    if (t == 0x2000)
-        return 'c';
-    if (t == 0x6000)
-        return 'b';
-    if (t == 0x1000)
-        return 'p';
-    if (t == 0xc000)
-        return 's';
-    '-'
-}
-
-fn fmt_mode(u32 mode, *u8 out) {
-    out[0] = type_char(mode);
-    out[1] = if (mode & 0x100 != 0) 'r' else '-';
-    out[2] = if (mode & 0x80 != 0) 'w' else '-';
-    out[3] = if (mode & 0x40 != 0) 'x' else '-';
-    out[4] = if (mode & 0x20 != 0) 'r' else '-';
-    out[5] = if (mode & 0x10 != 0) 'w' else '-';
-    out[6] = if (mode & 0x8 != 0) 'x' else '-';
-    out[7] = if (mode & 0x4 != 0) 'r' else '-';
-    out[8] = if (mode & 0x2 != 0) 'w' else '-';
-    out[9] = if (mode & 0x1 != 0) 'x' else '-';
-    out[10] = 0;
-}
-
 fn fmt_time(i64 sec, *u8 out, isize n) {
     CivilDate dt = civil_from_epoch(sec);
     const [12]*u8 MON = [
@@ -285,7 +254,7 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
             snprintf(&ibuf[0], sizeof(ibuf), "%*u ", wino, e.st.ino);
             w.put(&ibuf[0]);
         }
-        fmt_mode(e.st.mode, &mbuf[0]);
+        format_mode(e.st.mode, &mbuf[0]);
         *u8 un = id_to_name(g_users, e.st.uid, &ubuf[0], sizeof(ubuf));
         *u8 gn = id_to_name(g_groups, e.st.gid, &gbuf[0], sizeof(gbuf));
         fmt_time(e.st.mtime_sec, &tbuf[0], sizeof(tbuf));

@@ -89,4 +89,13 @@ echo "== missing fails"
 $PROG "$d/nope" 2>/dev/null
 echo "-- exit $?"
 
+echo "== -l setuid, setgid, sticky"
+mkdir "$d/sp" "$d/sp/tmp"
+: > "$d/sp/suid"
+: > "$d/sp/sgid"
+chmod 4754 "$d/sp/suid"
+chmod 2644 "$d/sp/sgid"
+chmod 1777 "$d/sp/tmp"
+$PROG -l "$d/sp" | awk 'NF > 2 {print $1, $NF}'
+
 rm -rf "$d"
