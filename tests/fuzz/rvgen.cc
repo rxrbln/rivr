@@ -874,7 +874,7 @@ static void asmStmt(int ind) {
   if (v && v->mut && E.chance(60))
     ins = outs = reg() + "(" + v->name + ")";
   for (unsigned k = vs.empty() ? 0 : E.below(3); k && free > 1; k--)
-    ins += (ins.empty() ? "" : ", ") + reg() + "(" + vs[E.below((unsigned)vs.size())]->name + ")";
+    ins += cat({ins.empty() ? "" : ", ", reg(), "(", vs[E.below((unsigned)vs.size())]->name, ")"});
   for (unsigned k = E.below(4); k && free; k--)
     clobs += (clobs.empty() ? "" : ", ") + reg();
   if (E.chance(30))

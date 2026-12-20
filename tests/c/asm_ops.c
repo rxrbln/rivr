@@ -1,5 +1,7 @@
 // only: x86-64 i386
 // modes: obj jit
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
 /* GNU extended inline assembly: memory operands, byte registers, lock, operand sizes */
 #include <stdint.h>
 #include "rt.h"

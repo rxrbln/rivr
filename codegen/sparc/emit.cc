@@ -255,6 +255,7 @@ bool SPARC::enableExt(ExtQuery q) {
   if (!v9 && (ext & S_V8P) && !v8plus) {
     v8plus = true;
     features |= FT_ATOMIC | FT_SELECT | FT_MULDIV64 | FT_BSWAP_MEM | FT_UADDSAT;
+    features &= ~(u64)FT_ATOMIC_CALLS;
     // 64-bit values only in %g and %o: Linux keeps their upper halves for
     // 32-bit tasks (signal32.c), window spills store words (ttable.h)
     for (u32 r = 0; r < 6; r++)
@@ -620,11 +621,22 @@ void SPARC::finalize(MFunc& f) {
     for (MBlock& b : f.blocks)
       for (MInst& m : b.insts)
         leaf &= m.op != P_LA && m.op != P_LAF && m.op != P_LAB;
-  i64 bias = v9 ? BIAS64 : 0, F = 0;
+  bool hasFence = false;
+  if (!isa9())
+    for (MBlock& b : f.blocks)
+      for (MInst& m : b.insts)
+        hasFence |= m.op == ATOMIC_RMW;
+  if (hasFence)
+    leaf = false;
+  i64 bias = v9 ? BIAS64 : 0, F = 0, fenceOff = 0;
   if (!leaf) {
     // the register window save area, V8's aggregate result word, the
     // argument dump area, outgoing arguments, then the slots
     i64 off = (v9 ? 176 : 92) + f.outArgs;
+    if (hasFence) {
+      fenceOff = off;
+      off += 4;
+    }
     for (MSlot& s : f.slots) {
       off = alignUp(off, s.align);
       s.offset = bias + off;
@@ -636,6 +648,8 @@ void SPARC::finalize(MFunc& f) {
   f.frameSize = F;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
+      if (hasFence && m.op == ATOMIC_RMW)
+        m.coff = (i32)fenceOff;
       if (m.flags & MF_FRAME)
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
@@ -1298,8 +1312,8 @@ struct SparcEmitter : Emitter {
     case ATOMIC_CAS: {
       if (!isa9) {
         if (T.v8)
-          b32(0x8143C000);              // stbar
-        b32(f3i(3, G0, 0x0D, SP, -1));  // ldstub [%sp - 1], %g0
+          b32(0x8143C000);                  // stbar
+        b32(f3i(3, G0, 0x0D, SP, m.coff));  // ldstub [%sp + fenceOff], %g0
         break;
       }
       const u32 MEMBAR = 0x8143E00F;  // membar #LoadLoad | #StoreLoad | #LoadStore | #StoreStore

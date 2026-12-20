@@ -1778,6 +1778,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
                                                  : i->imm == 0xa0   ? "xor"
                                                  : i->imm == 0xe0   ? "xchg"
                                                  : i->imm == 0x10   ? "load"
+                                                 : i->imm == 0xf0   ? "fence"
                                                                     : "?";
           fprintf(out, "%u %s", i->size * 8, sub);
           break;

@@ -1,5 +1,7 @@
 // only: arm64
 // modes: obj jit
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
 /* GNU extended inline assembly on AArch64: barriers, hints, system registers */
 #include <stdint.h>
 #include "rt.h"

@@ -308,7 +308,7 @@ int main(int argc, char** argv) {
   // rivr: function fI on line I+1, the empty function fE after them; a
   // rejected line's function becomes empty until the file compiles
   Str c = dir + "/t.c", s = dir + "/t.s";
-  for (unsigned round = 0;; round++) {
+  for (;;) {
     Str src;
     for (unsigned i = 0; i < count; i++) {
       Str t;

@@ -558,6 +558,8 @@ struct Sel : ISel {
       break;
     case ::Op::Syscall: selectSyscall(i); break;
     case ::Op::AtomicRmw: {
+      if (i->imm == 0xf0)
+        break;
       bool fetch = i->users.n != 0 || i->imm == 0xe0;
       MInst m;
       m.op = i->size == 4 ? ATOMIC32 : ATOMIC64;

@@ -756,6 +756,11 @@ struct Expander {
     addArg(old, ld);
     addArg(old, got);
     cur = exit;
+    if (cas) {
+      // failed compare-exchange may skip AtomicCmpXchg; fence for acquire/seq_cst
+      Inst* fnc = addBlkInst(exit, Op::AtomicRmw, IT_VOID);
+      fnc->imm = 0xf0;
+    }
     f->cfgEpoch++;
     return w(Op::And, w(Op::ShrL, old, sh), k(low));
   }

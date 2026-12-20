@@ -1704,7 +1704,7 @@ struct IaEmitter : Emitter {
     }
     case OP_ASM: {
       const AsmBlob& b = (*f.asms)[m.sym];
-      if (!b.bytes.n || b.bytes.n % 16)
+      if (b.bytes.n % 16)
         fatal("ia64: inline assembly of %u bytes in '%s', not whole bundles of 16", b.bytes.n, S(f.name));
       Ins& x = add(U_B, 0);
       x.flags = SF_BARRIER | SF_FIRST;
@@ -2697,6 +2697,7 @@ struct IaEmitter : Emitter {
     case SYSCALL:
     case MF:
     case ATOMIC_CAS:
+    case OP_ASM:
     case ALLOC:
     case FDIVD:
     case FDIVS:
@@ -3334,7 +3335,7 @@ struct IaEmitter : Emitter {
         MInst& m = in[k];
         if (m.flags & MF_DBG)
           continue;
-        if (m.op == CLOOP || m.op == CTOP || m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL || m.op == P_RET || m.op == P_TAIL || m.op == P_JR || m.op == OP_TABLE)
+        if (m.op == CLOOP || m.op == CTOP || m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL || m.op == P_RET || m.op == P_TAIL || m.op == P_JR || m.op == OP_TABLE || m.op == OP_ASM)
           bad = true;
         else if (m.op == BRC)
           if (brIdx >= 0 || m.sym != h)
@@ -5580,8 +5581,11 @@ struct IaEmitter : Emitter {
         // the user's bundle, with a stop after the last (a group of its own)
         const Ins& x = ins[(u32)bu.raw];
         const Vec<u8>& bs = (*f.asms)[(u32)x.blob].bytes;
-        if (x.line && !bu.rawOff)
+        if (x.line && !bu.rawOff && (x.line != lastLine || x.file != lastFile)) {
           o.lines.push(LineRow{start0 + 16 * bi, x.file, x.line});
+          lastLine = x.line;
+          lastFile = x.file;
+        }
         for (u32 j = 0; j < 16; j++)
           o.text.push((u8)(bs[bu.rawOff + j] | (!j && bu.rawOff + 16 == bs.n)));
         continue;

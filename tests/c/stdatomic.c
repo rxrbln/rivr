@@ -34,6 +34,11 @@ int main(void) {
   NL;
   I(d += 2.25);
   I(d * 4);
+  atomic_store(&d, 4.5);
+  I(atomic_load(&d) * 2);
+  double de = 4.5;
+  I(atomic_compare_exchange_strong(&d, &de, 6.25));
+  I(atomic_exchange(&d, 1.0) * 4);
   I(ap++ - arr);
   I(++ap - arr);
   _Atomic _Bool b = 0;

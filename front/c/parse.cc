@@ -2028,7 +2028,8 @@ struct CParser {
     bool sync = s.substr(0, 7) == "__sync_", c11 = s.substr(0, 13) == "__c11_atomic_";
     if (!sync && !c11 && s.substr(0, 9) != "__atomic_")
       return nullptr;
-    std::string_view n = s.substr(sync ? 7 : c11 ? 13 : 9);
+    std::string_view n = s.substr(sync ? 7 : c11 ? 13
+                                                 : 9);
     // fetch_OP and OP_fetch (__sync_: fetch_and_OP and OP_and_fetch)
     static const struct {
       const char* name;
@@ -2084,44 +2085,66 @@ struct CParser {
     Type* vt = p->ty->plain()->elem->plain();
     u64 vs = vt->size();
     bool word = (vt->isInt() || vt->kind == Type::Ptr || vt->kind == Type::Bool) && vs && vs <= 8 && !(vs & (vs - 1));
-    if (n == "load_n")
-      return done(atomBuiltinLoad(p, vt, word, order(), l));
+    bool scalar = word || (vt->isFloat() && vs && vs <= 8 && !(vs & (vs - 1)));
+    if (n == "load_n") {
+      if (!scalar)
+        cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
+      return done(atomBuiltinLoad(p, vt, order(), l));
+    }
     if (n == "store_n") {
+      if (!scalar)
+        cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
       Expr* v = convert(arg(), vt, "argument");
-      return done(atomBuiltinStore(p, vt, word, v, order(), l));
+      return done(atomBuiltinStore(p, vt, v, order(), l));
     }
     if (n == "clear")
-      return done(atomBuiltinStore(p, vt, true, num(0, vt, l), order(), l));
-    if (n == "lock_release")
-      return done(atomBuiltinStore(p, vt, word, num(0, vt, l), 3, l));
-    if (!word)
-      cError(p->loc, "atomic builtin requires an integer or pointer operand of 1, 2, 4 or 8 bytes");
+      return done(atomBuiltinStore(p, vt, num(0, vt, l), order(), l));
+    if (n == "lock_release") {
+      if (!word)
+        cError(p->loc, "atomic builtin requires an integer or pointer operand of 1, 2, 4 or 8 bytes");
+      return done(atomBuiltinStore(p, vt, num(0, vt, l), 3, l));
+    }
     // the generic forms: values through pointers
-    auto val = [&]() { return deref(rv(arg()), l); };
+    auto ptrArg = [&]() {
+      Expr* e = rv(arg());
+      if (!isPtr(e->ty))
+        cError(e->loc, "expected pointer in __atomic_%.*s", (int)n.size(), n.data());
+      return e;
+    };
+    auto val = [&]() { return deref(ptrArg(), l); };
     if (n == "load") {
-      Expr* r = rv(arg());
-      order();
-      return done(retypeVoid(assign(deref(r, l), atomBuiltinLoad(p, vt, word, 5, l), l)));
+      if (!scalar)
+        cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
+      Expr* r = ptrArg();
+      i64 mo = order();
+      return done(retypeVoid(assign(deref(r, l), atomBuiltinLoad(p, vt, mo, l), l)));
     }
     if (n == "store") {
-      Expr* v = val();
-      return done(atomBuiltinStore(p, vt, word, v, order(), l));
+      if (!scalar)
+        cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
+      Expr* v = convert(val(), vt, "argument");
+      return done(atomBuiltinStore(p, vt, v, order(), l));
     }
     if (n == "exchange_n" || n == "exchange" || n == "lock_test_and_set" || n == "test_and_set") {
-      Expr* v = n == "exchange" ? val() : n == "test_and_set" ? num(1, vt, l)
-                                                              : convert(arg(), vt, "argument");
-      Expr* r = n == "exchange" ? rv(arg()) : nullptr;
+      if (n == "exchange_n" || n == "exchange" ? !scalar : !word)
+        cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
+      Expr* v = n == "exchange" ? convert(val(), vt, "argument") : n == "test_and_set" ? num(1, vt, l)
+                                                                                       : convert(arg(), vt, "argument");
+      Expr* r = n == "exchange" ? ptrArg() : nullptr;
       if (!sync)
         order();
-      Expr* x = atomCall(BI_ATOMIC_XCHG, vt, p, v, nullptr, l);
+      Type* rt = vt->isFloat() ? atomRep(vt) : vt;
+      Expr* x = atomCall(BI_ATOMIC_XCHG, rt, vt->isFloat() ? retype(p, types.ptr(rt)) : p, atomBits(v, rt), nullptr, l);
+      if (vt->isFloat())
+        x = atomBits(x, vt);
       if (r)
         return done(retypeVoid(assign(deref(r, l), x, l)));
       return done(n == "test_and_set" ? cast(x, types.tbool) : x);
     }
     if (n == "compare_exchange_n" || n == "compare_exchange") {
-      Expr* ep = rv(arg());
-      if (!isPtr(ep->ty))
-        cError(ep->loc, "expected pointer in __atomic_%.*s", (int)n.size(), n.data());
+      if (!scalar)
+        cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
+      Expr* ep = ptrArg();
       needComplete(ep->ty->plain()->elem, ep->loc);
       Expr* des = n == "compare_exchange" ? val() : convert(arg(), vt, "argument");
       arg();  // weak
@@ -2129,23 +2152,26 @@ struct CParser {
       order();
       expect(T_RPAREN);
       // old = cas(p, *ep, des); if (old != *ep) *ep = old; old == *ep
+      Type* rt = vt->isFloat() ? atomRep(vt) : vt;
       Vec<Stmt*> ss;
-      Var* pv = newVar(0, p->ty->plain(), l);
+      Var* pv = newVar(0, types.ptr(rt), l);
       Var* ev = newVar(0, ep->ty->plain(), l);
-      ss.push(let(pv, p, l));
+      ss.push(let(pv, vt->isFloat() ? retype(p, types.ptr(rt)) : p, l));
       ss.push(let(ev, ep, l));
-      Var* exp = newVar(0, vt, l);
-      ss.push(let(exp, deref(nameOf(ev, l), l), l));
-      Var* old = newVar(0, vt, l);
-      ss.push(let(old, atomCall(BI_ATOMIC_CMPXCHG, vt, nameOf(pv, l), nameOf(exp, l), convert(des, vt, "argument"), l), l));
+      Var* exp = newVar(0, rt, l);
+      ss.push(let(exp, atomBits(convert(deref(nameOf(ev, l), l), vt, "argument"), rt), l));
+      Var* old = newVar(0, rt, l);
+      ss.push(let(old, atomCall(BI_ATOMIC_CMPXCHG, rt, nameOf(pv, l), nameOf(exp, l), atomBits(convert(des, vt, "argument"), rt), l), l));
       Var* ok = newVar(0, types.tbool, l);
       ss.push(let(ok, isTrue(binary(T_EQ, nameOf(old, l), nameOf(exp, l), l)), l));
       Stmt* ifs = mkS(SK::If, l);
       ifs->e = isTrue(binary(T_NE, nameOf(old, l), nameOf(exp, l), l));
-      ifs->then_ = exprStmt(assign(deref(nameOf(ev, l), l), nameOf(old, l), l));
+      ifs->then_ = exprStmt(assign(deref(nameOf(ev, l), l), atomBits(nameOf(old, l), vt), l));
       ss.push(ifs);
       return seq(ss, nameOf(ok, l));
     }
+    if (!word)
+      cError(p->loc, "atomic builtin requires an integer or pointer operand of 1, 2, 4 or 8 bytes");
     if (n == "val_compare_and_swap" || n == "bool_compare_and_swap") {
       Expr* exp = convert(arg(), vt, "argument");
       Expr* des = convert(arg(), vt, "argument");
@@ -2174,9 +2200,12 @@ struct CParser {
   // than the word, seq_cst stores of words and every store where the
   // operations take a lock exchanges, else accesses between the fences of
   // their order
-  Expr* atomBuiltinLoad(Expr* p, Type* vt, bool word, i64 mo, const Loc& l) {
-    if (word && vt->size() > types.ptrBytes)
-      return atomCall(BI_ATOMIC_LOAD, vt, p, nullptr, nullptr, l);
+  Expr* atomBuiltinLoad(Expr* p, Type* vt, i64 mo, const Loc& l) {
+    if (vt->size() > types.ptrBytes) {
+      Type* rt = vt->isFloat() ? atomRep(vt) : vt;
+      Expr* r = atomCall(BI_ATOMIC_LOAD, rt, vt->isFloat() ? retype(p, types.ptr(rt)) : p, nullptr, nullptr, l);
+      return vt->isFloat() ? atomBits(r, vt) : r;
+    }
     Expr* ld = deref(retype(p, types.ptr(types.volat(vt))), l);
     if (mo == 0)
       return ld;
@@ -2188,9 +2217,11 @@ struct CParser {
     ss.push(atomFence(l));
     return seq(ss, nameOf(res, l));
   }
-  Expr* atomBuiltinStore(Expr* p, Type* vt, bool word, Expr* v, i64 mo, const Loc& l) {
-    if (word && ((mo >= 5 && vt->size() >= 4) || vt->size() > types.ptrBytes || (T.features & FT_ATOMIC_CALLS)))
-      return retypeVoid(atomCall(BI_ATOMIC_XCHG, vt, p, v, nullptr, l));
+  Expr* atomBuiltinStore(Expr* p, Type* vt, Expr* v, i64 mo, const Loc& l) {
+    if ((mo >= 5 && vt->size() >= 4) || vt->size() > types.ptrBytes || (T.features & FT_ATOMIC_CALLS)) {
+      Type* rt = vt->isFloat() ? atomRep(vt) : vt;
+      return retypeVoid(atomCall(BI_ATOMIC_XCHG, rt, vt->isFloat() ? retype(p, types.ptr(rt)) : p, atomBits(v, rt), nullptr, l));
+    }
     Vec<Stmt*> ss;
     if (mo != 0)
       ss.push(atomFence(l));
@@ -4716,7 +4747,7 @@ struct CParser {
         n.remove_suffix(1);
       r.rex8 = r.width == 1;
       i64 v;
-      return n[0] != '0' && number(n, v) && v >= 8 && v < 16 && (r.reg = (u32)v, true);
+      return n.size() && n[0] != '0' && number(n, v) && v >= 8 && v < 16 && (r.reg = (u32)v, true);
     };
     // a register: %%name, or an operand reference (also an immediate or memory operand)
     auto xRegOp = [&](std::string_view s, XOp& r) -> bool {
@@ -4778,7 +4809,7 @@ struct CParser {
           bad("displacement out of range", t);
         for (u32 j = 0; j < part.n && j < 2; j++) {
           XOp g;
-          if (part[j].empty() && j == 0)
+          if (part[j].empty() && j == 0 && part.n > 1)
             continue;
           if (!xRegOp(part[j], g) || g.k != XOp::Reg || g.hi8 || g.width < 4 || (r.aw && r.aw != g.width))
             bad("invalid address register", t);
@@ -4870,7 +4901,7 @@ struct CParser {
       i64 v;
       if (s == "xzr" || s == "wzr")
         return w32 = s[0] == 'w', 31;
-      if (s.size() > 1 && (s[0] == 'x' || s[0] == 'w') && (s.size() == 2 || s[1] != '0') && number(s.substr(1), v) && v < 31)
+      if (s.size() > 1 && (s[0] == 'x' || s[0] == 'w') && (s.size() == 2 || s[1] != '0') && number(s.substr(1), v) && v >= 0 && v < 31)
         return w32 = s[0] == 'w', (u32)v;
       bad("invalid register", s);
       return 0;
@@ -4885,7 +4916,7 @@ struct CParser {
           bad("not a general register operand", s);
         return p.phys;
       }
-      if (s.size() > 1 && s[0] == 'x' && (s.size() == 2 || s[1] != '0') && number(s.substr(1), v) && v < 32)
+      if (s.size() > 1 && s[0] == 'x' && (s.size() == 2 || s[1] != '0') && number(s.substr(1), v) && v >= 0 && v < 32)
         return (u32)v;
       u32 r = s == "fp" ? 8 : T.regByName(s);
       if (r >= 32)

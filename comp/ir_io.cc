@@ -353,9 +353,12 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::VNarrow:
   case Op::VPack:
   case Op::UAvg:
-  case Op::AtomicRmw:
   case Op::VaStart:
   case Op::UAbd: lo = hi = 2; return;
+  case Op::AtomicRmw:
+    lo = 0;
+    hi = 2;
+    return;
   case Op::VRed:
   case Op::VPerm:
   case Op::VDotB:
