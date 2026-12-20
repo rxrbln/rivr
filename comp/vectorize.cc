@@ -6576,6 +6576,297 @@ bool Opt::hoistOuterVRed() {
   return any;
 }
 
+// Factor common power-of-two shifts and shared signed pairs across vector
+// integer linear-combination trees (exact in modular two's-complement lanes).
+RIVR_NOINLINE void factorVecLinear(IRModule& M, IRFunc* f) {
+  struct Term {
+    Inst* v;
+    i32 sign;
+    u32 sh;
+    u32 root;
+  };
+  auto isVecInt = [](u8 ty) { return ty >= IT_V8 && ty <= IT_V64; };
+  Vec<Inst*> roots, workV, pos, neg, gpos, gneg, created;
+  Vec<i32> workS;
+  Vec<u32> workSh, shifts;
+  Vec<u8> changed;
+  Vec<Term> terms;
+  for (Block* b : f->blocks) {
+    roots.clear();
+    changed.clear();
+    terms.clear();
+    for (Inst* r : b->insts) {
+      if (r->dead || (r->op != Op::Add && r->op != Op::Sub) || !isVecInt(r->ty) ||
+          !(M.vec.caps[r->ty - IT_V8] & VC_ADD))
+        continue;
+      u32 bits = 8u << (r->ty - IT_V8);
+      Inst* su = irSoleUser(r);
+      if (su && su->bb == b && su->ty == r->ty &&
+          (su->op == Op::Add || su->op == Op::Sub || su->op == Op::Neg ||
+           (su->op == Op::Shl && su->args[0] == r && su->args[1]->op == Op::Const)))
+        continue;
+      u32 start = terms.n;
+      u32 ri = roots.n;
+      workV.clear();
+      workS.clear();
+      workSh.clear();
+      workV.push(r);
+      workS.push(1);
+      workSh.push(0);
+      bool overflow = false;
+      while (workV.n) {
+        Inst* x = workV.back();
+        i32 sg = workS.back();
+        u32 sh = workSh.back();
+        workV.pop();
+        workS.pop();
+        workSh.pop();
+        if (x->bb == b && x->ty == r->ty && (x == r || irSoleUser(x) != nullptr)) {
+          if (x->op == Op::Add || x->op == Op::Sub) {
+            workV.push(x->args[1]);
+            workS.push(x->op == Op::Sub ? -sg : sg);
+            workSh.push(sh);
+            workV.push(x->args[0]);
+            workS.push(sg);
+            workSh.push(sh);
+            continue;
+          }
+          if (x->op == Op::Neg) {
+            workV.push(x->args[0]);
+            workS.push(-sg);
+            workSh.push(sh);
+            continue;
+          }
+          if (x->op == Op::Shl && x->args[1]->op == Op::Const && x->args[1]->imm > 0 &&
+              (u64)x->args[1]->imm < bits && sh + (u32)x->args[1]->imm < bits) {
+            workV.push(x->args[0]);
+            workS.push(sg);
+            workSh.push(sh + (u32)x->args[1]->imm);
+            continue;
+          }
+        }
+        if (terms.n - start >= 64) {
+          overflow = true;
+          break;
+        }
+        terms.push(Term{x, sg, sh, ri});
+      }
+      if (overflow) {
+        terms.n = start;
+        continue;
+      }
+      // Cancel opposite identical (v, sh) pairs.
+      bool mod = false;
+      for (u32 i = start; i < terms.n; i++) {
+        if (!terms[i].sign)
+          continue;
+        for (u32 j = i + 1; j < terms.n; j++)
+          if (terms[j].sign == -terms[i].sign && terms[j].v == terms[i].v && terms[j].sh == terms[i].sh) {
+            terms[i].sign = terms[j].sign = 0;
+            mod = true;
+            break;
+          }
+      }
+      u32 dst = start;
+      for (u32 i = start; i < terms.n; i++)
+        if (terms[i].sign)
+          terms[dst++] = terms[i];
+      terms.n = dst;
+      if (terms.n - start < 3 && !mod) {
+        terms.n = start;
+        continue;
+      }
+      // Phase 1: check if any shift > 0 has >= 2 terms to factor.
+      for (u32 i = start; i < terms.n && !mod; i++)
+        if (terms[i].sh > 0)
+          for (u32 j = i + 1; j < terms.n; j++)
+            if (terms[j].sh == terms[i].sh) {
+              mod = true;
+              break;
+            }
+      roots.push(r);
+      changed.push(mod ? 1 : 0);
+    }
+    if (!roots.n)
+      continue;
+    auto instPos = [&](Inst* x) -> u32 {
+      if (x->bb != b) {
+        u32 p = 0;
+        while (p < b->insts.n && b->insts[p]->op == Op::Phi)
+          p++;
+        return p;
+      }
+      for (u32 k = 0; k < b->insts.n; k++)
+        if (b->insts[k] == x)
+          return k + 1;
+      return b->insts.n;
+    };
+    // Phase 2: extract shared signed pairs among unshifted terms across roots.
+    for (u32 iter = 0; iter < 64 && roots.n >= 2; iter++) {
+      Inst *bestU = nullptr, *bestV = nullptr;
+      bool bestSame = false;
+      u8 bestTy = IT_VOID;
+      u32 bestCnt = 1;
+      for (u32 i = 0; i < terms.n; i++) {
+        if (terms[i].sh != 0 || !terms[i].sign)
+          continue;
+        u32 ri = terms[i].root;
+        u8 ty = roots[ri]->ty;
+        for (u32 j = i + 1; j < terms.n && terms[j].root == ri; j++) {
+          if (terms[j].sh != 0 || !terms[j].sign || terms[i].v == terms[j].v)
+            continue;
+          Inst *u = terms[i].v, *v = terms[j].v;
+          if (u->id > v->id)
+            std::swap(u, v);
+          bool same = terms[i].sign == terms[j].sign;
+          u32 cnt = 1;
+          for (u32 rj = ri + 1; rj < roots.n; rj++) {
+            if (roots[rj]->ty != ty)
+              continue;
+            i32 su = 0, sv = 0;
+            for (u32 k = 0; k < terms.n; k++) {
+              if (terms[k].root != rj || terms[k].sh != 0 || !terms[k].sign)
+                continue;
+              if (terms[k].v == u && !su)
+                su = terms[k].sign;
+              else if (terms[k].v == v && !sv)
+                sv = terms[k].sign;
+            }
+            if (su && sv && (su == sv) == same)
+              cnt++;
+          }
+          if (cnt > bestCnt) {
+            bestCnt = cnt;
+            bestU = u;
+            bestV = v;
+            bestSame = same;
+            bestTy = ty;
+          }
+        }
+      }
+      if (bestCnt < 2)
+        break;
+      u32 pu = instPos(bestU), pv = instPos(bestV);
+      u32 insAt = pu > pv ? pu : pv;
+      Inst* pair = f->newInst(bestSame ? Op::Add : Op::Sub, bestTy, b, bestU->loc, bestU, bestV);
+      b->insts.insert(insAt, pair);
+      for (u32 ri = 0; ri < roots.n; ri++) {
+        if (roots[ri]->ty != bestTy)
+          continue;
+        u32 iu = ~0u, iv = ~0u;
+        for (u32 k = 0; k < terms.n; k++) {
+          if (terms[k].root != ri || terms[k].sh != 0 || !terms[k].sign)
+            continue;
+          if (terms[k].v == bestU && iu == ~0u)
+            iu = k;
+          else if (terms[k].v == bestV && iv == ~0u)
+            iv = k;
+        }
+        if (iu != ~0u && iv != ~0u && (terms[iu].sign == terms[iv].sign) == bestSame) {
+          terms[iu].v = pair;
+          terms[iv].sign = 0;
+          changed[ri] = 1;
+        }
+      }
+    }
+    // Phase 3: rebuild each modified root in place before r.
+    auto sumTree = [&](Vec<Inst*>& xs, u8 ty, Loc loc, Vec<Inst*>& out) -> Inst* {
+      while (xs.n > 1) {
+        u32 n = 0;
+        for (u32 k = 0; k + 1 < xs.n; k += 2) {
+          Inst* a = f->newInst(Op::Add, ty, b, loc, xs[k], xs[k + 1]);
+          out.push(a);
+          xs[n++] = a;
+        }
+        if (xs.n & 1)
+          xs[n++] = xs.back();
+        xs.n = n;
+      }
+      return xs[0];
+    };
+    for (u32 ri = 0; ri < roots.n; ri++) {
+      if (!changed[ri])
+        continue;
+      Inst* r = roots[ri];
+      u8 ty = r->ty;
+      shifts.clear();
+      for (u32 k = 0; k < terms.n; k++) {
+        if (terms[k].root != ri || !terms[k].sign)
+          continue;
+        bool seen = false;
+        for (u32 s : shifts)
+          if (s == terms[k].sh) {
+            seen = true;
+            break;
+          }
+        if (!seen)
+          shifts.push(terms[k].sh);
+      }
+      pos.clear();
+      neg.clear();
+      created.clear();
+      for (u32 sh : shifts) {
+        gpos.clear();
+        gneg.clear();
+        for (u32 k = 0; k < terms.n; k++)
+          if (terms[k].root == ri && terms[k].sign && terms[k].sh == sh)
+            (terms[k].sign > 0 ? gpos : gneg).push(terms[k].v);
+        if (sh == 0) {
+          for (Inst* v : gpos)
+            pos.push(v);
+          for (Inst* v : gneg)
+            neg.push(v);
+          continue;
+        }
+        Inst* shK = f->newInst(Op::Const, IT_W, b, r->loc);
+        shK->imm = (i64)sh;
+        if (gpos.n && gneg.n) {
+          Inst* ps = sumTree(gpos, ty, r->loc, created);
+          Inst* ns = sumTree(gneg, ty, r->loc, created);
+          Inst* d = f->newInst(Op::Sub, ty, b, r->loc, ps, ns);
+          Inst* s = f->newInst(Op::Shl, ty, b, r->loc, d, shK);
+          created.push(d);
+          created.push(shK);
+          created.push(s);
+          pos.push(s);
+        } else {
+          bool isPos = gpos.n > 0;
+          Inst* gs = sumTree(isPos ? gpos : gneg, ty, r->loc, created);
+          Inst* s = f->newInst(Op::Shl, ty, b, r->loc, gs, shK);
+          created.push(shK);
+          created.push(s);
+          (isPos ? pos : neg).push(s);
+        }
+      }
+      Inst* res;
+      if (pos.n && neg.n) {
+        Inst* ps = sumTree(pos, ty, r->loc, created);
+        Inst* ns = sumTree(neg, ty, r->loc, created);
+        res = f->newInst(Op::Sub, ty, b, r->loc, ps, ns);
+        created.push(res);
+      } else if (pos.n) {
+        res = sumTree(pos, ty, r->loc, created);
+      } else if (neg.n) {
+        Inst* ns = sumTree(neg, ty, r->loc, created);
+        res = f->newInst(Op::Neg, ty, b, r->loc, ns);
+        created.push(res);
+      } else {
+        Inst* z = f->newInst(Op::Const, IT_W, b, r->loc);
+        z->imm = 0;
+        res = f->newInst(Op::VSplat, ty, b, r->loc, z);
+        created.push(z);
+        created.push(res);
+      }
+      u32 rpos = 0;
+      while (rpos < b->insts.n && b->insts[rpos] != r)
+        rpos++;
+      for (Inst* c : created)
+        b->insts.insert(rpos++, c);
+      replaceAllUses(r, res);
+    }
+  }
+}
+
 bool Opt::vectorize() {
   u32 regs = M.vec.regs;
   if (M.vec.halfRegs)
@@ -6658,8 +6949,10 @@ bool Opt::vectorizeLoops() {
       }
     }
   }
-  if (any)
+  if (any) {
+    factorVecLinear(m, f);
     irCleanup(f);
+  }
   return any;
 }
 
