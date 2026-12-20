@@ -1,0 +1,24 @@
+/* rivr C++ <initializer_list>
+ * Copyright (C) 2026 René Rebe <rene@exactco.de>
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+#ifndef _RIVR_CXX_INITIALIZER_LIST
+#define _RIVR_CXX_INITIALIZER_LIST
+#include <cstddef>
+namespace std {
+template <typename T>
+class initializer_list {
+  const T* p_;
+  size_t n_;
+ public:
+  typedef T value_type;
+  typedef const T* iterator;
+  typedef const T* const_iterator;
+  constexpr initializer_list() : p_(nullptr), n_(0) {}
+  constexpr initializer_list(const T* p, size_t n) : p_(p), n_(n) {}
+  constexpr size_t size() const { return n_; }
+  constexpr const T* begin() const { return p_; }
+  constexpr const T* end() const { return p_ + n_; }
+};
+}
+#endif

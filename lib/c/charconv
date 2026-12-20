@@ -1,0 +1,60 @@
+/* rivr C++ <charconv>
+ * Copyright (C) 2026 René Rebe <rene@exactco.de>
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+#ifndef _RIVR_CXX_CHARCONV
+#define _RIVR_CXX_CHARCONV
+#include <cerrno>
+#include <cstddef>
+namespace std {
+enum class errc : int {
+  invalid_argument = 22,
+  result_out_of_range = 34
+};
+struct from_chars_result {
+  const char* ptr;
+  errc ec;
+};
+template <typename T>
+from_chars_result from_chars(const char* first, const char* last, T& value, int base = 10) {
+  from_chars_result r;
+  r.ptr = first;
+  r.ec = (errc)0;
+  if (first >= last) {
+    r.ec = errc::invalid_argument;
+    return r;
+  }
+  bool neg = false;
+  const char* p = first;
+  if (((T)-1 < (T)0) && *p == '-') {
+    neg = true;
+    p++;
+  }
+  unsigned long long acc = 0;
+  bool any = false, ovf = false;
+  while (p < last) {
+    unsigned d = 255;
+    if (*p >= '0' && *p <= '9') d = (unsigned)(*p - '0');
+    else if (*p >= 'a' && *p <= 'z') d = (unsigned)(*p - 'a' + 10);
+    else if (*p >= 'A' && *p <= 'Z') d = (unsigned)(*p - 'A' + 10);
+    if (d >= (unsigned)base) break;
+    any = true;
+    unsigned long long next = acc * (unsigned)base + d;
+    if (next < acc) ovf = true;
+    acc = next;
+    p++;
+  }
+  if (!any) {
+    r.ec = errc::invalid_argument;
+    return r;
+  }
+  r.ptr = p;
+  if (ovf) {
+    r.ec = errc::result_out_of_range;
+    return r;
+  }
+  value = neg ? (T)(-(long long)acc) : (T)acc;
+  return r;
+}
+}
+#endif

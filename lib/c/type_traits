@@ -1,0 +1,49 @@
+/* rivr C++ <type_traits>
+ * Copyright (C) 2026 René Rebe <rene@exactco.de>
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+#ifndef _RIVR_CXX_TYPE_TRAITS
+#define _RIVR_CXX_TYPE_TRAITS
+namespace std {
+template <typename T, T V>
+struct integral_constant {
+  static constexpr T value = V;
+  typedef T value_type;
+  typedef integral_constant<T, V> type;
+};
+typedef integral_constant<bool, true> true_type;
+typedef integral_constant<bool, false> false_type;
+
+template <typename T, typename U> struct is_same : false_type {};
+template <typename T> struct is_same<T, T> : true_type {};
+template <typename T, typename U> static constexpr bool is_same_v = is_same<T, U>::value;
+
+template <typename T> struct remove_reference { typedef T type; };
+template <typename T> struct remove_reference<T&> { typedef T type; };
+template <typename T> struct remove_reference<T&&> { typedef T type; };
+template <typename T> using remove_reference_t = typename remove_reference<T>::type;
+
+template <typename T> struct remove_const { typedef T type; };
+template <typename T> struct remove_const<const T> { typedef T type; };
+template <typename T> struct remove_volatile { typedef T type; };
+template <typename T> struct remove_volatile<volatile T> { typedef T type; };
+template <typename T> struct remove_cv { typedef typename remove_const<typename remove_volatile<T>::type>::type type; };
+template <typename T> using remove_cv_t = typename remove_cv<T>::type;
+template <typename T> struct decay { typedef typename remove_cv<typename remove_reference<T>::type>::type type; };
+template <typename T> using decay_t = typename decay<T>::type;
+
+template <typename T> struct is_lvalue_reference : false_type {};
+template <typename T> struct is_lvalue_reference<T&> : true_type {};
+
+template <bool B, typename T = void> struct enable_if {};
+template <typename T> struct enable_if<true, T> { typedef T type; };
+template <bool B, typename T = void> using enable_if_t = typename enable_if<B, T>::type;
+
+template <typename T> struct is_signed : integral_constant<bool, ((T)-1 < (T)0)> {};
+template <typename T> static constexpr bool is_signed_v = is_signed<T>::value;
+
+template <typename T> struct is_trivially_copyable : integral_constant<bool, __is_trivially_copyable(T)> {};
+template <typename T> struct is_trivially_destructible : integral_constant<bool, __is_trivially_destructible(T)> {};
+template <typename T> struct is_trivially_default_constructible : integral_constant<bool, __is_trivially_constructible(T)> {};
+}
+#endif

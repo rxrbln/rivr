@@ -1,0 +1,35 @@
+/* rivr C++ <utility>
+ * Copyright (C) 2026 René Rebe <rene@exactco.de>
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+#ifndef _RIVR_CXX_UTILITY
+#define _RIVR_CXX_UTILITY
+#include <type_traits>
+namespace std {
+template <typename T>
+constexpr typename remove_reference<T>::type&& move(T&& t) {
+  return static_cast<typename remove_reference<T>::type&&>(t);
+}
+template <typename T>
+constexpr T&& forward(typename remove_reference<T>::type& t) {
+  return static_cast<T&&>(t);
+}
+template <typename T>
+constexpr T&& forward(typename remove_reference<T>::type&& t) {
+  return static_cast<T&&>(t);
+}
+template <typename T>
+void swap(T& a, T& b) {
+  T tmp = std::move(a);
+  a = std::move(b);
+  b = std::move(tmp);
+}
+template <typename A, typename B>
+struct pair {
+  A first;
+  B second;
+  pair() : first(), second() {}
+  pair(const A& a, const B& b) : first(a), second(b) {}
+};
+}
+#endif

@@ -8,5 +8,6 @@
 namespace std {
 using ::size_t;
 using ::ptrdiff_t;
+typedef long double max_align_t;
 }
 #endif

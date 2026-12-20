@@ -318,9 +318,13 @@ int main(int argc, char** argv) {
         opt.cxxStd = 1998;
       else if (s == "c++11" || s == "gnu++11")
         opt.cxxStd = 2011;
+      else if (s == "c++14" || s == "gnu++14")
+        opt.cxxStd = 2014;
+      else if (s == "c++17" || s == "gnu++17")
+        opt.cxxStd = 2017;
       else
         fatal("unsupported C/C++ standard '%.*s'", (int)s.size(), s.data());
-    } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-exceptions" || a == "-fno-rtti")
+    } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-exceptions" || a == "-fno-rtti" || a == "-fno-threadsafe-statics")
       continue;
     else if (a == "-l" || (a.size() > 2 && a.substr(0, 2) == "-l")) {
       std::string_view name = a.size() > 2 ? svSub(a, 2) : std::string_view(need("-l"));

@@ -1,0 +1,23 @@
+/* rivr C++ <cstdlib>
+ * Copyright (C) 2026 René Rebe <rene@exactco.de>
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+#ifndef _RIVR_CXX_CSTDLIB
+#define _RIVR_CXX_CSTDLIB
+#include <stdlib.h>
+namespace std {
+using ::malloc;
+using ::calloc;
+using ::realloc;
+using ::free;
+using ::abort;
+using ::exit;
+using ::strtod;
+using ::strtol;
+using ::strtoul;
+using ::strtoll;
+using ::strtoull;
+using ::abs;
+using ::qsort;
+}
+#endif

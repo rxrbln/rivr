@@ -1,0 +1,26 @@
+/* rivr C++ <cstdio>
+ * Copyright (C) 2026 René Rebe <rene@exactco.de>
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+#ifndef _RIVR_CXX_CSTDIO
+#define _RIVR_CXX_CSTDIO
+#include <stdio.h>
+namespace std {
+using ::FILE;
+using ::fopen;
+using ::fclose;
+using ::fread;
+using ::fwrite;
+using ::fseek;
+using ::ftell;
+using ::fflush;
+using ::printf;
+using ::fprintf;
+using ::snprintf;
+using ::vsnprintf;
+using ::vfprintf;
+using ::puts;
+using ::fputs;
+using ::fputc;
+}
+#endif

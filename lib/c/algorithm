@@ -1,0 +1,102 @@
+/* rivr C++ <algorithm>
+ * Copyright (C) 2026 René Rebe <rene@exactco.de>
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+#ifndef _RIVR_CXX_ALGORITHM
+#define _RIVR_CXX_ALGORITHM
+#include <cstddef>
+#include <utility>
+namespace std {
+template <typename T>
+constexpr const T& min(const T& a, const T& b) { return b < a ? b : a; }
+template <typename T>
+constexpr const T& max(const T& a, const T& b) { return a < b ? b : a; }
+
+template <typename It, typename T>
+It lower_bound(It first, It last, const T& val) {
+  size_t count = (size_t)(last - first);
+  while (count > 0) {
+    size_t step = count / 2;
+    It it = first + step;
+    if (*it < val) {
+      first = it + 1;
+      count -= step + 1;
+    } else {
+      count = step;
+    }
+  }
+  return first;
+}
+
+template <typename It, typename T, typename Comp>
+It lower_bound(It first, It last, const T& val, Comp comp) {
+  size_t count = (size_t)(last - first);
+  while (count > 0) {
+    size_t step = count / 2;
+    It it = first + step;
+    if (comp(*it, val)) {
+      first = it + 1;
+      count -= step + 1;
+    } else {
+      count = step;
+    }
+  }
+  return first;
+}
+
+template <typename It1, typename It2>
+bool equal(It1 first1, It1 last1, It2 first2) {
+  for (; first1 != last1; ++first1, ++first2)
+    if (!(*first1 == *first2))
+      return false;
+  return true;
+}
+
+template <typename It, typename Comp>
+void __rivr_ins_sort(It first, It last, Comp comp) {
+  for (It i = first + 1; i < last; ++i) {
+    auto v = std::move(*i);
+    It j = i;
+    while (j > first && comp(v, *(j - 1))) {
+      *j = std::move(*(j - 1));
+      --j;
+    }
+    *j = std::move(v);
+  }
+}
+
+template <typename It, typename Comp>
+void sort(It first, It last, Comp comp) {
+  ptrdiff_t n = last - first;
+  if (n <= 16) {
+    if (n > 1)
+      __rivr_ins_sort(first, last, comp);
+    return;
+  }
+  auto pivot = first[n / 2];
+  It i = first, j = last - 1;
+  while (i <= j) {
+    while (comp(*i, pivot)) ++i;
+    while (comp(pivot, *j)) --j;
+    if (i <= j) {
+      std::swap(*i, *j);
+      ++i;
+      --j;
+    }
+  }
+  if (first < j) sort(first, j + 1, comp);
+  if (i < last) sort(i, last, comp);
+}
+
+template <typename It>
+void sort(It first, It last) {
+  sort(first, last, [](const auto& a, const auto& b) { return a < b; });
+}
+
+template <typename It, typename Comp>
+void stable_sort(It first, It last, Comp comp) {
+  if (last - first > 1)
+    __rivr_ins_sort(first, last, comp);
+}
+}
+#endif
