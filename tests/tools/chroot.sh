@@ -20,10 +20,18 @@ $PROG $d/no_such_dir /bin/true > $d/out 2> $d/err
 echo "-- exit $?"
 grep -q '^chroot: cannot change root directory to ' $d/err && echo "err_ok"
 
-printf '== eperm\n'
-$PROG / /bin/true > $d/out 2> $d/err
+printf '== enotdir\n'
+: > $d/file
+$PROG $d/file /bin/true > $d/out 2> $d/err
 echo "-- exit $?"
 grep -q '^chroot: cannot change root directory to ' $d/err && echo "err_ok"
+
+printf '== root runs, others eperm\n'
+if [ "$(id -u)" = 0 ]; then
+	$PROG / /bin/echo ok
+elif ! $PROG / /bin/true 2> $d/err; then
+	grep -q '^chroot: cannot change root directory to ' $d/err && echo ok
+fi
 
 printf '== -x\n'
 $PROG -x > $d/out 2> $d/err

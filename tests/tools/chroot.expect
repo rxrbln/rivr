@@ -8,9 +8,11 @@ E: Try 'chroot --help' for more information.
 == enoent
 -- exit 1
 err_ok
-== eperm
+== enotdir
 -- exit 1
 err_ok
+== root runs, others eperm
+ok
 == -x
 -- exit 1
 E: chroot: invalid option -- 'x'
