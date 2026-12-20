@@ -23,6 +23,7 @@ enum FillWay : u8 { FILL_BEFORE = 1,
 struct DsInfo {
   Vec<u32> uses, defs;   // registers, implicit ones (condition codes) as pseudo registers below NPHYS
   bool barrier = false;  // transfers, calls, system calls: nothing moves across it
+  bool call = false;     // a call or system call: execution comes back after it (and its slot)
   bool load = false, store = false;
   bool slot = false;  // may sit in a slot (no transfer, not PC-relative); one word is checked by encoding
   bool spec = false;  // may run on a path that did not run it: no store, cannot trap

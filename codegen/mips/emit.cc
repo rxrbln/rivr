@@ -526,6 +526,7 @@ struct MipsEmitter : Emitter {
     if (m.op == MOVT)
       d.uses.push(FCC);
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
+    d.call = clob;
     d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1 || m.op == LWXC1 || m.op == LDXC1;
     d.store = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1 || m.op == SWXC1 || m.op == SDXC1;
     d.slot = !d.barrier && m.op != P_NOP && !(m.flags & MF_DATA);

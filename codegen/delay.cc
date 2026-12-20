@@ -58,7 +58,7 @@ struct Filler {
   RIVR_NOINLINE void info(const MInst& m, DsInfo& d) {
     d.uses.clear();
     d.defs.clear();
-    d.barrier = d.load = d.store = d.slot = d.spec = false;
+    d.barrier = d.call = d.load = d.store = d.slot = d.spec = false;
     if (m.op == OP_ASM) {
       const AsmBlob& b = (*f.asms)[m.sym];
       for (u32 r : b.inRegs)
@@ -330,15 +330,17 @@ struct Filler {
     Vec<MInst>& in = f.blocks[b].insts;
     Vec<u32> eu, ed;
     early(in[k], eu, ed);
-    RegSet yu, yd, early, edSet, addSet;
+    RegSet yu, yd, earlySet, edSet, addSet;
     i64 addOff[NPHYS] = {};
     for (u32 r : eu)
-      early.set(r);
+      earlySet.set(r);
     for (u32 r : ed) {
-      early.set(r);
+      earlySet.set(r);
       edSet.set(r);
       yd.set(r);
     }
+    info(in[k], xi);
+    bool call = xi.call;
     bool yload = false, ystore = false, yvol = false, ycfi = false;
     for (u32 i = k; i-- > 0;) {
       const MInst& x = in[i];
@@ -351,7 +353,7 @@ struct Filler {
       bool dep = (xi.load && ystore) || (xi.store && (yload || ystore)) ||
                  (xvol && (yload || ystore || yvol)) || ((xi.load || xi.store) && yvol);
       for (u32 r : xi.defs)
-        dep |= isLive(yu, r) || isLive(yd, r) || isLive(early, r);
+        dep |= isLive(yu, r) || isLive(yd, r) || isLive(earlySet, r);
       u32 adjR = NPHYS;
       for (u32 r : xi.uses) {
         if (!isLive(yd, r))
@@ -364,7 +366,7 @@ struct Filler {
       MInst m = x;
       if (!dep && adjR < NPHYS && !e.dsAdjMem(m, adjR, -addOff[adjR]))
         dep = true;
-      if (!dep && xi.slot && cfiOK(x, in[k], ycfi) && bytes(m) == e.slotBytes() && hazardFree(b, i, k)) {
+      if (!dep && xi.slot && cfiOK(x, in[k], call, ycfi) && bytes(m) == e.slotBytes() && hazardFree(b, i, k)) {
         MInst& br = in[k];
         u8 a = br.cfi & CFI_AFTER;
         if (a & ~CFI_RESTATE) {
@@ -417,9 +419,10 @@ struct Filler {
     return false;
   }
   // frame events: an instruction's own only into the slot of a transfer
-  // out of the function's blocks, none passed; the transfer's move with it
-  bool cfiOK(const MInst& x, const MInst& br, bool passed) {
-    if (x.cfi && (passed || e.isJump(br) || e.isCondBr(br)))
+  // out of the function's blocks, none passed; the transfer's move with it.
+  // A call's return address unwinds by the row before its slot: no CFA change there
+  bool cfiOK(const MInst& x, const MInst& br, bool call, bool passed) {
+    if (x.cfi && (passed || e.isJump(br) || e.isCondBr(br) || (call && (x.cfi & (CFI_DEF | CFI_WINDOW | CFI_CFAREG)))))
       return false;
     u8 a = br.cfi & CFI_AFTER;
     return !a || (a == CFI_RESTATE ? !(x.cfi & (CFI_RESTATE | CFI_WINDOW | CFI_CFAREG)) : !x.cfi);

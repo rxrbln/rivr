@@ -804,6 +804,7 @@ struct HppaEmitter : Emitter {
     if (m.op == ADDC || m.op == SUBB)
       d.uses.push(CARRY);
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == ATOMIC_CAS || m.op == SYNC || (m.flags & (MF_VOL | MF_HERE));
+    d.call = clob;
     d.load = (m.op >= LDB && m.op <= LDD) || m.op == FLDW || m.op == FLDD;
     d.store = (m.op >= STB && m.op <= STD) || m.op == FSTW || m.op == FSTD;
     d.slot = !d.barrier && !(m.flags & MF_DATA) && m.op != PREFETCH && m.op != P_LA && m.op != P_LAF && m.op != P_LAB;

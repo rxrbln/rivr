@@ -756,6 +756,7 @@ struct SparcEmitter : Emitter {
     if (m.op == FALIGNDATA || m.op == BSHUFFLE || m.op == FPACK16)
       d.uses.push(GSR);
     d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY || m.op == WRGSR || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
+    d.call = clob;
     d.load = (m.op >= LDUB && m.op <= LDX) || m.op == LDF || m.op == LDDF;
     d.store = (m.op >= STB && m.op <= STX) || m.op == STF || m.op == STDF;
     d.slot = !d.barrier;

@@ -1589,6 +1589,7 @@ struct ShEmitter : Emitter {
     d.store = s.store || push || atomic;
     // fmov and the float loads depend on the mode lds sets in fpscr
     d.barrier = clob || transfer(m) || atomic || m.op == TRAPA || m.op == P_FPSCR || m.op == P_ENTRY;
+    d.call = clob;
     d.slot = slotable(m);
     d.spec = d.slot && !d.load && !d.store;
   }

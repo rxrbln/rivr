@@ -477,6 +477,7 @@ struct I860Emitter : Emitter {
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
     d.barrier = clob || xfer(m) || m.op == CMPBR || m.op == P_ENTRY || m.op == SYSCALL;
+    d.call = clob;
     d.load = m.op >= LDB && m.op <= LDLX;
     d.store = m.op >= STB && m.op <= FSTQ;
     d.slot = !d.barrier;
