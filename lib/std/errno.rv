@@ -1,7 +1,9 @@
-// rivr - std.errno: Linux architecture-independent errno constants (1..34)
+// rivr - std.errno: errno constants 1..34 common to the targets (EAGAIN from lib/sys)
 // and texts of system call errors, as glibc's strerror
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
 
 pub const i64 EPERM = 1;
 pub const i64 ENOENT = 2;
@@ -13,7 +15,6 @@ pub const i64 E2BIG = 7;
 pub const i64 ENOEXEC = 8;
 pub const i64 EBADF = 9;
 pub const i64 ECHILD = 10;
-pub const i64 EAGAIN = 11;
 pub const i64 ENOMEM = 12;
 pub const i64 EACCES = 13;
 pub const i64 EFAULT = 14;
@@ -38,9 +39,9 @@ pub const i64 EPIPE = 32;
 pub const i64 EDOM = 33;
 pub const i64 ERANGE = 34;
 
-// the text of errno e (or of -e, as the system calls return it); the
-// numbers 1 to 34 are those of every Linux architecture, others are
-// "Unknown error" (their numbers differ between architectures)
+// the text of errno e (or of -e, as the system calls return it): the
+// numbers 1 to 34 the targets share and EAGAIN (11, 35 on Alpha and Darwin,
+// where 11 is EDEADLK); others are "Unknown error"
 pub fn *u8 strerror(i64 e) {
     switch abs(e) {
     case EPERM:

@@ -1,4 +1,4 @@
-// rivr - std.sigtab: OS-independent POSIX signal numbers, table and name parsing
+// rivr - std.sigtab: signal names and parsing (the target-varying numbers from lib/sys)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -11,25 +11,12 @@ pub const i64 SIGQUIT = 3;
 pub const i64 SIGILL = 4;
 pub const i64 SIGTRAP = 5;
 pub const i64 SIGABRT = 6;
-pub const i64 SIGBUS = 7;
 pub const i64 SIGFPE = 8;
 pub const i64 SIGKILL = 9;
 pub const i64 SIGSEGV = 11;
 pub const i64 SIGPIPE = 13;
 pub const i64 SIGALRM = 14;
 pub const i64 SIGTERM = 15;
-pub const i64 SIGCONT = 18;
-pub const i64 SIGSTOP = 19;
-pub const i64 SIGTSTP = 20;
-pub const i64 SIGTTIN = 21;
-pub const i64 SIGTTOU = 22;
-pub const i64 SIGURG = 23;
-pub const i64 SIGXCPU = 24;
-pub const i64 SIGXFSZ = 25;
-pub const i64 SIGVTALRM = 26;
-pub const i64 SIGPROF = 27;
-pub const i64 SIGIO = 29;
-pub const i64 SIGSYS = 31;
 
 struct SigName {
     i64 num;

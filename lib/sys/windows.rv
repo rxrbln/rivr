@@ -28,6 +28,20 @@ pub const i64 SIGUSR1 = 10;
 pub const i64 SIGUSR2 = 12;
 pub const i64 SIGCHLD = 17;
 pub const i64 SIGWINCH = 28;
+pub const i64 SIGBUS = 7;
+pub const i64 SIGCONT = 18;
+pub const i64 SIGSTOP = 19;
+pub const i64 SIGTSTP = 20;
+pub const i64 SIGTTIN = 21;
+pub const i64 SIGTTOU = 22;
+pub const i64 SIGURG = 23;
+pub const i64 SIGXCPU = 24;
+pub const i64 SIGXFSZ = 25;
+pub const i64 SIGVTALRM = 26;
+pub const i64 SIGPROF = 27;
+pub const i64 SIGIO = 29;
+pub const i64 SIGSYS = 31;
+pub const i64 EAGAIN = 11;
 pub const i64 SA_RESTART = 0x10000000;
 pub const i64 SIGSET_SIZE = 8;
 
@@ -116,7 +130,6 @@ const isize E2BIG = 7;
 const isize ENOEXEC = 8;
 const isize EBADF = 9;
 const isize ECHILD = 10;
-const isize EAGAIN = 11;
 const isize ENOMEM = 12;
 const isize EACCES = 13;
 const isize EBUSY = 16;
@@ -505,7 +518,7 @@ fn isize wfail() {
     if (e == 10064 || e == 10065)
         return 9952 - e;
     if (e == 10035)
-        return -EAGAIN;
+        return -(EAGAIN as isize);
     if (e == 10037)
         return -EALREADY;
     if (e == 10004 || e == 10009 || e == 10013 || e == 10014 || e == 10022 || e == 10024)
@@ -525,7 +538,7 @@ fn isize waits(isize s, isize flags, i16 event) {
     one[0] = s;
     one[1] = event as isize;
     if ((flags & MSG_DONTWAIT) != 0 && syscall("ws2_32.dll!WSAPoll", &one[0], 1, 0) as u32 == 0)
-        return -EAGAIN;
+        return -(EAGAIN as isize);
     0
 }
 
@@ -598,7 +611,7 @@ fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     // WSAEWOULDBLOCK of a connection that is started is Linux's EINPROGRESS
     if nr == NR_CONNECT as isize {
         isize r = wdone(syscall("ws2_32.dll!connect", s, b, c));
-        return if (r == -EAGAIN) -EINPROGRESS else r;
+        return if (r == -(EAGAIN as isize)) -EINPROGRESS else r;
     }
     if (nr == NR_LISTEN as isize)
         return wdone(syscall("ws2_32.dll!listen", s, b));

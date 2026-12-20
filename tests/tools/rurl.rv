@@ -18,7 +18,6 @@ import std.string;
 import std.tls;
 import std.vector;
 
-const i64 EWOULDBLOCK_ALT = 35;
 const isize MAX_REDIRECTS = 10;
 
 const u16 TFTP_RRQ = 1;
@@ -885,7 +884,7 @@ fn i64 udp_recv_timeout(i64 fd, *u8 buf, isize cap, i64 timeout_ms, *u32 from_ip
         i64 r = udp_recvfrom(fd, buf, cap, MSG_DONTWAIT, from_ip, from_port);
         if (r >= 0)
             return r;
-        if (r != -EINTR && r != -EAGAIN && r != -EWOULDBLOCK_ALT)
+        if (r != -EINTR && r != -EAGAIN)
             return r;
         if (now_ms() >= deadline)
             return -EAGAIN;
