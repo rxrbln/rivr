@@ -333,6 +333,7 @@ struct CxxFunc {
   bool isDefaulted = false;
   bool isConvOp = false;
   bool autoRet = false;
+  u8 hooks = 0;  // 1 = constructor, 2 = destructor attribute
   bool isTmplInst = false;
   u32 tmplSpecScore = 0;
   Sym tmplArgsMangled = 0;
@@ -451,7 +452,7 @@ struct Ent {
   bool ptrConst = false;
   bool isTmplParam = false;
   u8 tag = 0;
-  u8 hooks = 0;  // bit 1 = constructor, bit 2 = destructor
+  u8 hooks = 0;  // 1 = constructor, 2 = destructor
   u8 rank = 0;
   i64 val = 0;
   Var* var = nullptr;
@@ -516,7 +517,7 @@ struct Declor {
 };
 struct Spec {
   Type* ty = nullptr;
-  bool cnst = false, inl = false, noinline = false, ctor = false, dtor = false, packed = false, isConst = false, isPure = false,
+  bool cnst = false, inl = false, alwaysInline = false, noinline = false, ctor = false, dtor = false, packed = false, isConst = false, isPure = false,
        tls = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
        isRef = false, isRvalRef = false, isAuto = false, ptrConst = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
@@ -1795,7 +1796,7 @@ struct CParser {
             sp->dtor = true;
         } else if (s == "always_inline") {
           if (sp)
-            sp->inl = true;
+            sp->alwaysInline = true;
         } else if (s == "noinline") {
           if (sp)
             sp->noinline = true;
@@ -8292,6 +8293,30 @@ struct CParser {
     }
     return s;
   }
+  // a declaration's function attributes, accumulated over redeclarations (C and C++)
+  void fnAttrs(Func* f, const Spec& sp) {
+    f->isConst |= sp.isConst;
+    f->isPure |= sp.isPure;
+    f->noinline |= sp.noinline;
+    if (sp.section)
+      f->section = sp.section;
+  }
+  // the constructor (1) and destructor (2) attributes: the definition's address in .init_array, .fini_array
+  void addHooks(Func* f, u8 hooks, const Loc& loc) {
+    if (hooks & 1)
+      addHook(f, ".init_array", loc);
+    if (hooks & 2)
+      addHook(f, ".fini_array", loc);
+  }
+  void addHook(Func* f, const char* sec, const Loc& loc) {
+    StrBuf nb;
+    nb.put("__rivr_").put(sec + 1).put('_').putU64(statics++);
+    Var* gv = global(nb.intern(), f->ty, loc);
+    gv->section = strtab.intern(sec);
+    Expr* fnRef = mk(EK::Addr, f->ty, loc);
+    fnRef->fn = f;
+    addGlobal(gv, fnRef);
+  }
   Func* declareFunc(Declor& d, const Spec& sp) {
     Type* ft = d.ty->elem;
     Ent* old = get(names, d.name);
@@ -8322,14 +8347,7 @@ struct CParser {
       f->loc = d.loc;
       f->pub = !stat;
     }
-    if (lsp.isConst)
-      f->isConst = true;
-    if (lsp.isPure)
-      f->isPure = true;
-    if (lsp.noinline)
-      f->noinline = true;
-    if (lsp.section)
-      f->section = lsp.section;
+    fnAttrs(f, lsp);
     // glibc <sys/cdefs.h> erases __attribute__((__const__)) when __GNUC__ is undefined.
     if (!f->isConst && ft->params.n == 0) {
       std::string_view fnm = S(link);
@@ -8394,26 +8412,9 @@ struct CParser {
     f->ret = ft->elem;
     f->loc = d.loc;
     f->checked = true;
-    f->inlineHint = sp.inl;
-    if (sp.noinline)
-      f->noinline = true;
+    f->inlineHint = sp.inl || sp.alwaysInline;
     addFunc(f);
-    u8 hooks = get(names, d.name)->hooks;
-    if (hooks) {
-      auto addHook = [&](const char* sec) {
-        StrBuf nb;
-        nb.put("__rivr_").put(sec + 1).put('_').putU64(statics++);
-        Var* gv = global(nb.intern(), f->ty, d.loc);
-        gv->section = strtab.intern(sec);
-        Expr* fnRef = mk(EK::Addr, f->ty, d.loc);
-        fnRef->fn = f;
-        addGlobal(gv, fnRef);
-      };
-      if (hooks & 1)
-        addHook(".init_array");
-      if (hooks & 2)
-        addHook(".fini_array");
-    }
+    addHooks(f, get(names, d.name)->hooks, d.loc);
     fn = f;
     jumps = false;
     labels.clear();
@@ -11704,6 +11705,9 @@ struct CParser {
             if (cand->params[i].name)
               ex->params[i].name = cand->params[i].name;
           }
+          if (ex->fn)
+            fnAttrs(ex->fn, sp);
+          ex->hooks |= (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
           return ex;
         }
       }
@@ -11734,11 +11738,13 @@ struct CParser {
       f->weak = !isStat && (sp.inl || (owner && owner->tmpl));
       f->ty = astFt;
       f->ret = astRet;
-      f->inlineHint = sp.inl;
-      f->noinline = sp.noinline || std::string_view(S(cand->mangled)) == "__jit_debug_register_code";
+      f->inlineHint = sp.inl || sp.alwaysInline;
+      f->noinline = std::string_view(S(cand->mangled)) == "__jit_debug_register_code";
       if (x)
         x->fn = f;
     }
+    fnAttrs(f, sp);
+    cand->hooks = (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
     cand->fn = f;
     if (list)
       list->push(cand);
@@ -12898,6 +12904,7 @@ struct CParser {
     }
     f->checked = true;
     addFunc(f);
+    addHooks(f, cf->hooks, cf->loc);
     SavedFnState sv(*this, false, true);
 
     fn = f;
@@ -14315,7 +14322,8 @@ struct CParser {
     while (!accept(T_RBRACE)) {
       if (at >= toks.n)
         cError(d->loc, "'{' without '}' in class '%s'", S(d->name));
-      attributes();
+      Spec asp;
+      attributes(&asp);
       if (accept(T_SEMI))
         continue;
       if (key() == K_static_assert || key() == K__Static_assert) {
@@ -14418,7 +14426,8 @@ struct CParser {
         dc.loc = dl;
         dc.isDtor = true;
         dc.ty = suffix(types.tvoid, &dc.params, false, false, false, &dc);
-        Spec dsp;
+        Spec dsp = asp;
+        attributes(&dsp);
         dsp.isVirtual = dtorVirtual;
         CxxFunc* cf = cxxDeclareFunc(dc, dsp, d->scope, d, MK_DTOR, curAccess);
         if (k() == T_ASSIGN && (key(1) == K_default || key(1) == K_delete)) {
@@ -14501,7 +14510,8 @@ struct CParser {
         dc.isRvalRef = isRval;
         dc.cnst = isCnst;
         dc.ty = suffix(convTy, &dc.params, isCnst, false, isRef, &dc);
-        Spec osp;
+        Spec osp = asp;
+        attributes(&osp);
         osp.isExplicit = ctorExplicit;
         osp.inl = ctorInline;
         osp.isVirtual = ctorVirtual;
@@ -14530,7 +14540,8 @@ struct CParser {
         dc.name = d->name;
         dc.loc = cl;
         dc.ty = suffix(types.tvoid, &dc.params, false, false, false, &dc);
-        Spec csp;
+        Spec csp = asp;
+        attributes(&csp);
         csp.isExplicit = ctorExplicit;
         csp.inl = ctorInline;
         CxxFunc* cf = cxxDeclareFunc(dc, csp, d->scope, d, MK_CTOR, curAccess);
@@ -14571,7 +14582,7 @@ struct CParser {
         continue;
       }
       at = save;
-      Spec sp;
+      Spec sp = asp;
       specifiers(sp);
       if (accept(T_SEMI)) {
         // Anonymous struct or union member: union { ... };
@@ -14616,7 +14627,9 @@ struct CParser {
           dc.ty = sp.ty, dc.loc = loc();
         if (isFnType(dc.ty)) {
           u8 mk = sp.store == K_static ? MK_STATIC : MK_METHOD;
-          CxxFunc* cf = cxxDeclareFunc(dc, sp, d->scope, d, mk, curAccess);
+          Spec fsp = sp;
+          attributes(&fsp);
+          CxxFunc* cf = cxxDeclareFunc(dc, fsp, d->scope, d, mk, curAccess);
           if (first && k() == T_ASSIGN && (key(1) == K_default || key(1) == K_delete)) {
             bool isDel = key(1) == K_delete;
             at += 2;
@@ -17483,11 +17496,12 @@ struct CParser {
       f->weak = !isStat;
       f->ty = astFt;
       f->ret = astRet;
-      f->inlineHint = sp.inl;
-      f->noinline = sp.noinline;
+      f->inlineHint = sp.inl || sp.alwaysInline;
       if (x)
         x->fn = f;
     }
+    fnAttrs(f, sp);
+    cf->hooks = (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
     cf->fn = f;
     return cf;
   }
@@ -21216,11 +21230,7 @@ struct CParser {
       initFn->body = blk;
       cxxGlobalInits.clear();
       addFunc(initFn);
-      Var* hook = global(strtab.internf("__rivr_init_array_%u", statics++), initFn->ty, gl);
-      hook->section = strtab.intern(".init_array");
-      Expr* fnRef = mk(EK::Addr, initFn->ty, gl);
-      fnRef->fn = initFn;
-      addGlobal(hook, fnRef);
+      addHooks(initFn, 1, gl);
     }
     leave(mark);
     for (Extern* x : statObjs)

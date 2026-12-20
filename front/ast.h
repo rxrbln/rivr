@@ -450,7 +450,7 @@ struct Func {
   bool used = false;
   bool checked = false;
   bool inlineHint = false;
-  bool noinline = false;  // 'inline fn'
+  bool noinline = false;  // never inlined (C noinline attribute)
   bool cConv = false;     // 'fn cdecl'
   bool variadic = false;  // C function defined with '...'
   bool isConst = false, isPure = false;
