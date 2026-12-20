@@ -2328,31 +2328,8 @@ struct Sel : ISel {
       putS(w32 ? STW : STD, R1, bc, 0);
       break;
     }
-    case ::Op::AtomicRmw: {
-      if (i->imm == 0xf0) {
-        MInst& m = putP(ATOMIC_RMW);
-        m.imm = 0xf0;
-        break;
-      }
-      u32 ptr = reg(i->args[0]), val = reg(i->args[1]);
-      putMov(R3, ptr);
-      putMov(R3 + 1, val);
-      MInst& m = putP(ATOMIC_RMW);
-      m.aux = i->size;
-      m.imm = i->imm;
-      putMov(v(i), R3);
-      break;
-    }
-    case ::Op::AtomicCmpXchg: {
-      u32 ptr = reg(i->args[0]), exp = reg(i->args[1]), des = reg(i->args[2]);
-      putMov(R3, ptr);
-      putMov(R3 + 1, exp);
-      putMov(R3 + 2, des);
-      MInst& m = putP(ATOMIC_CAS);
-      m.aux = i->size;
-      putMov(v(i), R3);
-      break;
-    }
+    case ::Op::AtomicRmw:
+    case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, R3, R3 + 1, R3 + 1, R3 + 2, R3}); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:

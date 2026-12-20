@@ -135,6 +135,8 @@ struct Sel : ISel {
   void selFConst(u32 d, Inst* i) override { fconst(d, i); }
   void selLa(u32 d, Inst* i) override { la(d, (u32)i->imm, i->op == ::Op::Func); }
   void selMov(u32 d, u32 s, u8 ty) override { putMov(d, s, ty == IT_F32); }
+  // lld compares a 32-bit expected value sign extended
+  u32 casExpected(Inst* i) override { return w64 && i->size == 4 ? sext32(i->args[1]) : reg(i->args[1]); }
 
   // a word product of the low 32 bits: mult, for the low half only
   bool mul32(Inst* i) const { return w64 && i->op == ::Op::Mul && i->lowBits && i->lowBits <= 32; }
@@ -895,26 +897,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::AtomicRmw:
-      if (i->imm == 0xf0) {
-        putP(ATOMIC_RMW).imm = 0xf0;
-        break;
-      }
-      putI(P_MV, A0, reg(i->args[0]));
-      putI(P_MV, A0 + 1, reg(i->args[1]));
-      {
-        MInst& m = putP(ATOMIC_RMW);
-        m.aux = i->size;
-        m.imm = i->imm;
-      }
-      putI(P_MV, v(i), V0);
-      break;
-    case ::Op::AtomicCmpXchg:
-      putI(P_MV, A0, reg(i->args[0]));
-      putI(P_MV, A0 + 1, w64 && i->size == 4 ? sext32(i->args[1]) : reg(i->args[1]));
-      putI(P_MV, A0 + 2, reg(i->args[2]));
-      putP(ATOMIC_CAS).aux = i->size;
-      putI(P_MV, v(i), V0);
-      break;
+    case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, A0, A0 + 1, A0 + 1, A0 + 2, V0}); break;
     case ::Op::Br: {
       putBr(P_J, i->tgt[0]->id);
       break;

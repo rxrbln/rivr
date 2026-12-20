@@ -139,6 +139,14 @@ struct Sel : ISel {
     m.sym = (u32)i->imm;
   }
   void selMov(u32 d, u32 s, u8) override { putMov(d, s); }
+  // ldl_l sign extends: a 32-bit expected value too (addl)
+  u32 casExpected(Inst* i) override {
+    if (i->size != 4)
+      return reg(i->args[1]);
+    u32 t = newV();
+    putR(ADDL, t, ZERO, reg(i->args[1]));
+    return t;
+  }
 
   // arguments in slots k = 0..5: $16+k or $f16+k; results in $0, $f0, $f1,
   // rivr's further ones in a0-a5, $f16-$f21; mask bits by maskBit
@@ -851,29 +859,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::AtomicRmw:
-      if (i->imm == 0xf0) {
-        putP(ATOMIC_RMW).imm = 0xf0;
-        break;
-      }
-      putMov(A0, reg(i->args[0]));
-      putMov(A0 + 1, reg(i->args[1]));
-      {
-        MInst& m = putP(ATOMIC_RMW);
-        m.aux = i->size;
-        m.imm = i->imm;
-      }
-      putMov(v(i), V0);
-      break;
-    case ::Op::AtomicCmpXchg:
-      putMov(A0, reg(i->args[0]));
-      if (i->size == 4)
-        putR(ADDL, A0 + 1, ZERO, reg(i->args[1]));
-      else
-        putMov(A0 + 1, reg(i->args[1]));
-      putMov(A0 + 2, reg(i->args[2]));
-      putP(ATOMIC_CAS).aux = i->size;
-      putMov(v(i), V0);
-      break;
+    case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, A0, A0 + 1, A0 + 1, A0 + 2, V0}); break;
     case ::Op::Br: {
       putBr(P_J, i->tgt[0]->id);
       break;

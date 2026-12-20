@@ -1622,26 +1622,8 @@ struct Sel : ISel {
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
-    case ::Op::AtomicRmw: {
-      if (i->imm == 0xf0) {
-        putP(ATOMIC_RMW).imm = 0xf0;
-        break;
-      }
-      putMov(R0, reg(i->args[0]), false);
-      putMov(R0 + 1, reg(i->args[1]), false);
-      MInst& m = putP(ATOMIC_RMW);
-      m.imm = i->imm;
-      m.aux = i->size;
-      putMov(v(i), R0, false);
-      break;
-    }
-    case ::Op::AtomicCmpXchg:
-      putMov(R0, reg(i->args[0]), false);
-      putMov(R0 + 1, reg(i->args[1]), false);
-      putMov(R0 + 2, reg(i->args[2]), false);
-      putP(ATOMIC_CAS).aux = i->size;
-      putMov(v(i), R0, false);
-      break;
+    case ::Op::AtomicRmw:
+    case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, R0, R0 + 1, R0 + 1, R0 + 2, R0}); break;
     case ::Op::Br: {
       putBr(P_J, i->tgt[0]->id);
       break;

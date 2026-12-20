@@ -2547,31 +2547,8 @@ struct Sel : ISel {
     }
     case ::Op::StackSave: putI(ADDI, v(i), SP, 0); break;
     case ::Op::StackRestore: putI(ADDI, SP, reg(a), 0).flags |= MF_SIDE; break;
-    case ::Op::AtomicRmw: {
-      if (i->imm == 0xf0) {
-        MInst& m = putP(ATOMIC_RMW);
-        m.imm = 0xf0;
-        break;
-      }
-      u32 ptr = reg(i->args[0]), val = reg(i->args[1]);
-      putMov(X0, ptr);
-      putMov(X0 + 1, val);
-      MInst& m = putP(ATOMIC_RMW);
-      m.aux = i->size;
-      m.imm = i->imm;
-      putMov(v(i), X0);
-      break;
-    }
-    case ::Op::AtomicCmpXchg: {
-      u32 ptr = reg(i->args[0]), exp = reg(i->args[1]), des = reg(i->args[2]);
-      putMov(X0, ptr);
-      putMov(X0 + 1, exp);
-      putMov(X0 + 2, des);
-      MInst& m = putP(ATOMIC_CAS);
-      m.aux = i->size;
-      putMov(v(i), X0);
-      break;
-    }
+    case ::Op::AtomicRmw:
+    case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, X0, X0 + 1, X0 + 1, X0 + 2, X0}); break;
     case ::Op::VaStart: {
       u32 ap = reg(i->args[0]), save = reg(i->args[1]);
       u32 ov = newV();

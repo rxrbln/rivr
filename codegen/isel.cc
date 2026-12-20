@@ -2706,6 +2706,24 @@ u32 ISel::abiMoveArgs(Inst* i, u32 first, const Vec<u32>& av, const Vec<ArgLoc>&
   return aux;
 }
 
+void ISel::stdAtomic(Inst* i, const AtomicRegs& r) {
+  bool isRmw = i->op == ::Op::AtomicRmw;
+  if (isRmw && i->imm == 0xf0) {
+    putP(r.rmw).imm = 0xf0;
+    return;
+  }
+  u32 ptr = reg(i->args[0]), x = isRmw ? reg(i->args[1]) : casExpected(i), des = isRmw ? 0 : reg(i->args[2]);
+  selMov(r.ptr, ptr, IT_W);
+  selMov(isRmw ? r.val : r.exp, x, IT_W);
+  if (!isRmw)
+    selMov(r.des, des, IT_W);
+  MInst& m = putP(isRmw ? r.rmw : r.cas);
+  m.aux = i->size;
+  if (isRmw)
+    m.imm = i->imm;
+  selMov(v(i), r.ret, IT_W);
+}
+
 void ISel::stdSyscall(Inst* i, u16 op, u16 mvOp, u32 nrReg, u32 retReg, const u32* sysRegs, u32 nRegs, u32 lastReg) {
   Vec<u32> av;
   for (Inst* a : i->args)
