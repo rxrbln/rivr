@@ -810,7 +810,7 @@ void PPC::afterAlloc(MFunc& f) {
     PPC& T;
     u16 cmpOp;
     SchedInfo si;
-    Fold(PPC& t, u16 c) : T(t), cmpOp(c) {}
+    Fold(PPC& t, u16 c) : T(t), cmpOp(c) { scanUses = false; }
     bool isCmp(const MBlock& mb, u32 k, u32& r0, u32&) override {
       const MInst& m = mb.insts[k];
       if (m.op != cmpOp || m.imm != 0)

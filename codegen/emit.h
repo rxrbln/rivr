@@ -135,8 +135,19 @@ inline bool hasSchedRes(const Vec<u32>& v, u32 r) {
   return false;
 }
 
-// Post-RA backward intra-block compare-to-zero folding driver (ARM, PPC).
+// Post-RA backward intra-block compare-to-zero folding driver (ARM, PPC,
+// SPARC). Before tryFold the driver scans the compare's flag users up to
+// the next writer: are all of them EQ/NE tests, all signed or equality ones.
+enum CmpUse : u8 { CU_OTHER,
+                   CU_EQNE,
+                   CU_SIGNED };
 struct CmpFold {
+  bool allEqNe = false, allSignedOrEq = false;
+  bool scanUses = true;  // classify the flags' users (condUse) for allEqNe and allSignedOrEq
+  // the condition flags user u tests
+  virtual u8 condUse(const MInst& u) { return CU_OTHER; }
+  // op ends the compare's flags (calls, system calls, returns)
+  virtual bool endsFlags(u16 op) { return false; }
   virtual bool isCmp(const MBlock& mb, u32 k, u32& r0, u32& r1) = 0;
   virtual bool isBarrier(u16 op) = 0;
   // returns 1 if folded (kills k), -1 to stop scanning, 0 to continue

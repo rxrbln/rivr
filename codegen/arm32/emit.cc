@@ -916,40 +916,21 @@ void ARM32::afterAlloc(MFunc& f) {
   // 3. fold cmp r, #0 (or cmp a, b) into a preceding flag-setting ALU/shift op
   const u32 FLAGS = RES0;
   struct Fold : CmpFold {
-    ARM32& T;
-    SchedInfo si;
-    bool allEqNe = false;
-    Fold(ARM32& t) : T(t) {}
+    u8 condUse(const MInst& u) override {
+      u8 cc = 0xff;
+      if (u.op == BCC || u.op == SETCC || u.op == SEL)
+        cc = (u8)u.imm;
+      else if (u.op == FSEL)
+        cc = (u8)(u.imm & 15);
+      else if (u.pred)
+        cc = (u8)(u.pred - 1);
+      return cc == EQ || cc == NE ? CU_EQNE : CU_OTHER;
+    }
+    bool endsFlags(u16 op) override { return op == P_CALL || op == P_CALLR || op == SVC || op == P_TAIL || op == P_RET; }
     bool isCmp(const MBlock& mb, u32 k, u32& r0, u32& r1) override {
       const MInst& m = mb.insts[k];
       if ((m.op != CMPR && m.op != CMPI && m.op != CMNI) || m.pred)
         return false;
-      allEqNe = true;
-      for (u32 t = k + 1; t < mb.insts.n; t++) {
-        const MInst& u = mb.insts[t];
-        if (u.flags & MF_DBG)
-          continue;
-        if (u.op == OP_ASM) {
-          allEqNe = false;
-          break;
-        }
-        si = SchedInfo{};
-        T.schedInfo(u, si);
-        if (hasSchedRes(si.uses, FLAGS)) {
-          u8 cc = 0xff;
-          if (u.op == BCC || u.op == SETCC || u.op == SEL)
-            cc = (u8)u.imm;
-          else if (u.op == FSEL)
-            cc = (u8)(u.imm & 15);
-          else if (u.pred)
-            cc = (u8)(u.pred - 1);
-          if (cc != EQ && cc != NE)
-            allEqNe = false;
-        }
-        if (hasSchedRes(si.defs, FLAGS) || u.op == P_CALL || u.op == P_CALLR || u.op == SVC || u.op == P_TAIL ||
-            u.op == P_RET)
-          break;
-      }
       r0 = m.r[0];
       if (m.op == CMPR)
         r1 = m.r[1];
@@ -991,7 +972,7 @@ void ARM32::afterAlloc(MFunc& f) {
       }
       return 0;
     }
-  } cf(*this);
+  } cf;
   foldCmpZero(*this, f, FLAGS, cf);
 }
 

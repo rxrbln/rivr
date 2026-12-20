@@ -540,38 +540,19 @@ MInst SPARC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 void SPARC::finalize(MFunc& f) {
   const u32 CCR = RES0;
   struct Fold : CmpFold {
-    SPARC& T;
-    SchedInfo si;
-    bool allEqNe = false, allSignedOrEq = false;
-    Fold(SPARC& t) : T(t) {}
+    u8 condUse(const MInst& u) override {
+      u8 cc = 0xff;
+      if ((u.op == BICC || u.op == SETCC || u.op == MOVCC || u.op == FMOVCC) && !(u.imm & CC_F))
+        cc = (u8)(u.imm & 15);
+      return cc == C_E || cc == C_NE                              ? CU_EQNE
+             : cc == C_L || cc == C_GE || cc == C_LE || cc == C_G ? CU_SIGNED
+                                                                  : CU_OTHER;
+    }
+    bool endsFlags(u16 op) override { return op == P_CALL || op == P_CALLR || op == TA || op == P_TAIL || op == P_RET; }
     bool isCmp(const MBlock& mb, u32 k, u32& r0, u32& r1) override {
       const MInst& m = mb.insts[k];
       if (m.op != CMP)
         return false;
-      allEqNe = allSignedOrEq = true;
-      for (u32 t = k + 1; t < mb.insts.n; t++) {
-        const MInst& u = mb.insts[t];
-        if (u.flags & MF_DBG)
-          continue;
-        if (u.op == OP_ASM) {
-          allEqNe = allSignedOrEq = false;
-          break;
-        }
-        si = SchedInfo{};
-        T.schedInfo(u, si);
-        if (hasSchedRes(si.uses, CCR)) {
-          u8 cc = 0xff;
-          if ((u.op == BICC || u.op == SETCC || u.op == MOVCC || u.op == FMOVCC) && !(u.imm & CC_F))
-            cc = (u8)(u.imm & 15);
-          if (cc != C_E && cc != C_NE)
-            allEqNe = false;
-          if (cc != C_E && cc != C_NE && cc != C_L && cc != C_GE && cc != C_LE && cc != C_G)
-            allSignedOrEq = false;
-        }
-        if (hasSchedRes(si.defs, CCR) || u.op == P_CALL || u.op == P_CALLR || u.op == TA || u.op == P_TAIL ||
-            u.op == P_RET)
-          break;
-      }
       r0 = m.r[0];
       if (m.nu == 2)
         r1 = m.r[1];
@@ -606,7 +587,7 @@ void SPARC::finalize(MFunc& f) {
       }
       return 0;
     }
-  } cf(*this);
+  } cf;
   foldCmpZero(*this, f, CCR, cf);
   RegSet used;
   Vec<u32> uses, defs;

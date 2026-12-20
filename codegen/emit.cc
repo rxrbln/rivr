@@ -1468,6 +1468,25 @@ void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
       u32 r0 = ~0u, r1 = ~0u;
       if (!cf.isCmp(mb, k, r0, r1))
         continue;
+      cf.allEqNe = cf.allSignedOrEq = true;
+      for (u32 j = k + 1; cf.scanUses && j < mb.insts.n; j++) {
+        const MInst& u = mb.insts[j];
+        if (u.flags & MF_DBG)
+          continue;
+        if (u.op == OP_ASM) {
+          cf.allEqNe = cf.allSignedOrEq = false;
+          break;
+        }
+        si = SchedInfo{};
+        t.schedInfo(u, si);
+        if (hasSchedRes(si.uses, flagsRes)) {
+          u8 c = cf.condUse(u);
+          cf.allEqNe &= c == CU_EQNE;
+          cf.allSignedOrEq &= c != CU_OTHER;
+        }
+        if (hasSchedRes(si.defs, flagsRes) || cf.endsFlags(u.op))
+          break;
+      }
       for (u32 j = k; j-- > 0;) {
         MInst& p = mb.insts[j];
         if (kill[j] || (p.flags & MF_DBG))

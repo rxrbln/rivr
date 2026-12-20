@@ -956,40 +956,21 @@ bool ARM::isCopy(const MInst& m, u32& d, u32& s) {
 void ARM::afterAlloc(MFunc& f) {
   const u32 FLAGS = RES0;
   struct Fold : CmpFold {
-    ARM& T;
-    SchedInfo si;
-    bool allEqNe = false, allSignedOrEq = false;
-    Fold(ARM& t) : T(t) {}
+    u8 condUse(const MInst& u) override {
+      u8 cc = 0xff;
+      if (u.op == BCC || u.op == CSET || u.op == CSEL || u.op == CSINC || u.op == CSINV || u.op == CSNEG)
+        cc = (u8)u.imm;
+      else if (u.op == FCSEL)
+        cc = (u8)(u.imm >> 4);
+      return cc == EQ || cc == NE                                       ? CU_EQNE
+             : cc == MI || cc == LT || cc == GE || cc == LE || cc == GT ? CU_SIGNED
+                                                                        : CU_OTHER;
+    }
+    bool endsFlags(u16 op) override { return op == P_CALL || op == P_CALLR || op == SVC || op == P_TAIL || op == P_RET; }
     bool isCmp(const MBlock& mb, u32 k, u32& r0, u32& r1) override {
       const MInst& m = mb.insts[k];
       if (m.op != CMP && m.op != CMPI)
         return false;
-      allEqNe = allSignedOrEq = true;
-      for (u32 t = k + 1; t < mb.insts.n; t++) {
-        const MInst& u = mb.insts[t];
-        if (u.flags & MF_DBG)
-          continue;
-        if (u.op == OP_ASM) {
-          allEqNe = allSignedOrEq = false;
-          break;
-        }
-        si = SchedInfo{};
-        T.schedInfo(u, si);
-        if (hasSchedRes(si.uses, FLAGS)) {
-          u8 cc = 0xff;
-          if (u.op == BCC || u.op == CSET || u.op == CSEL || u.op == CSINC || u.op == CSINV || u.op == CSNEG)
-            cc = (u8)u.imm;
-          else if (u.op == FCSEL)
-            cc = (u8)(u.imm >> 4);
-          if (cc != EQ && cc != NE)
-            allEqNe = false;
-          if (cc != EQ && cc != NE && cc != MI && cc != LT && cc != GE && cc != LE && cc != GT)
-            allSignedOrEq = false;
-        }
-        if (hasSchedRes(si.defs, FLAGS) || u.op == P_CALL || u.op == P_CALLR || u.op == SVC || u.op == P_TAIL ||
-            u.op == P_RET)
-          break;
-      }
       r0 = m.r[0];
       if (m.op == CMP)
         r1 = m.r[1];
@@ -1030,7 +1011,7 @@ void ARM::afterAlloc(MFunc& f) {
       }
       return 0;
     }
-  } cf(*this);
+  } cf;
   foldCmpZero(*this, f, FLAGS, cf);
   if (ext & EXT_SVE) {
     // Forward dataflow on p0 (known ptrue lane size 0..3) and self-movprfx elision
