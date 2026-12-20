@@ -547,6 +547,10 @@ void SPARC::finalize(MFunc& f) {
         const MInst& u = mb.insts[t];
         if (u.flags & MF_DBG)
           continue;
+        if (u.op == OP_ASM) {
+          allEqNe = allSignedOrEq = false;
+          break;
+        }
         si = SchedInfo{};
         T.schedInfo(u, si);
         if (hasSchedRes(si.uses, CCR)) {

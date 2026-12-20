@@ -3975,7 +3975,7 @@ struct Sel : ISel {
         putP(MFENCE);
         break;
       }
-      bool dead = i->imm != 0xe0 && !i->users.n;
+      bool dead = i->imm != 0xe0 && !hasRealUser(i);
       u32 ptr = reg(a), val = reg(b);
       putMov(RDI, ptr);
       putMov(RCX, val);

@@ -362,6 +362,15 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   addRange(RC_VEC, V0 + 2, V0 + 19, false, true, 1);
   addRange(RC_VEC, V0 + 20, V0 + 31, false, true, -1);
   setScratch(RC_VEC, V0, V0 + 1, 3);
+  if (!krnl) {
+    // r0 is the emitter's scratch; r11-r12 are ri.scratch / ELFv2 TOC
+    setRange(ri.localRegs, R3, R3 + 7);
+    setRange(ri.localRegs, F0 + 1, F0 + 13);
+    setRange(ri.localRegs, V0 + 2, V0 + 19);
+    ri.directCall = P_CALL;
+    ri.tailCall = P_TAIL;
+    ri.entry = P_ENTRY;
+  }
 }
 
 void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -1686,44 +1695,9 @@ struct PpcEmitter : Emitter {
       if (m.imm == 0xf0)
         break;
       u32 sz = m.aux;
-      if (w32 && sz == 8)
-        fatal("internal: 64-bit atomic on 32-bit ppc");
+      if (sz < 4 || (w32 && sz == 8))
+        fatal("internal: unsupported atomic size %u on ppc", sz);
       u32 r4 = R3 + 1, r5 = R3 + 2, r6 = R3 + 3;
-      if (sz < 4) {
-        u32 r7 = R3 + 4, r8 = R3 + 5, r9 = R3 + 6, r10 = R3 + 7;
-        u32 mask = sz == 1 ? 0xffu : 0xffffu;
-        b32(dform(28, R3, r7, 3));  // andi. r7, r3, 3
-        if (be)
-          b32(dform(26, r7, r7, 4 - sz));  // xori r7, r7, 4-sz
-        b32(rlwinm(r7, r7, 3, 0, 28));     // slwi r7, r7, 3
-        b32(dform(14, r8, 0, -4));         // li r8, -4
-        b32(xform(R3, r8, r8, 28));        // and r8, r3, r8
-        b32(dform(14, r9, 0, 0));          // li r9, 0
-        b32(dform(24, r9, r9, mask));      // ori r9, r9, mask
-        b32(xform(r9, r9, r7, 24));        // slw r9, r9, r7
-        b32(xform(r5, 0, r8, 20));         // lwarx r5, 0, r8
-        b32(xform(r5, r10, r7, 536));      // srw r10, r5, r7
-        b32(dform(28, r10, r10, mask));    // andi. r10, r10, mask
-        if (m.imm == 0x00)
-          b32(xform(r6, r10, r4, 266));  // add r6, r10, r4
-        else if (m.imm == 0x40)
-          b32(xform(r10, r6, r4, 444));  // or r6, r10, r4
-        else if (m.imm == 0x50)
-          b32(xform(r10, r6, r4, 28));  // and r6, r10, r4
-        else if (m.imm == 0xa0)
-          b32(xform(r10, r6, r4, 316));  // xor r6, r10, r4
-        else
-          b32(xform(r4, r6, r4, 444));   // mr r6, r4
-        b32(xform(r6, r6, r7, 24));      // slw r6, r6, r7
-        b32(xform(r6, r6, r9, 28));      // and r6, r6, r9
-        b32(xform(r5, r5, r9, 60));      // andc r5, r5, r9
-        b32(xform(r5, r6, r6, 444));     // or r6, r5, r6
-        b32(xform(r6, 0, r8, 150) | 1);  // stwcx. r6, 0, r8
-        bc(CR_EQ, -36);                  // bne- -36
-        b32(0x4C00012C);                 // isync
-        b32(xform(r10, R3, r10, 444));   // mr r3, r10
-        break;
-      }
       bool d64 = sz == 8;
       b32(xform(r5, 0, R3, d64 ? 84 : 20));  // ldarx/lwarx r5, 0, r3
       if (m.imm == 0x00)
@@ -1744,37 +1718,10 @@ struct PpcEmitter : Emitter {
     }
     case ATOMIC_CAS: {
       u32 sz = m.aux;
-      if (w32 && sz == 8)
-        fatal("internal: 64-bit atomic on 32-bit ppc");
+      if (sz < 4 || (w32 && sz == 8))
+        fatal("internal: unsupported atomic size %u on ppc", sz);
       u32 r4 = R3 + 1, r5 = R3 + 2, r6 = R3 + 3;
       b32(0x7C0004AC);  // sync
-      if (sz < 4) {
-        u32 r7 = R3 + 4, r8 = R3 + 5, r9 = R3 + 6, r10 = R3 + 7;
-        u32 mask = sz == 1 ? 0xffu : 0xffffu;
-        b32(dform(28, R3, r7, 3));  // andi. r7, r3, 3
-        if (be)
-          b32(dform(26, r7, r7, 4 - sz));  // xori r7, r7, 4-sz
-        b32(rlwinm(r7, r7, 3, 0, 28));     // slwi r7, r7, 3
-        b32(dform(14, r8, 0, -4));         // li r8, -4
-        b32(xform(R3, r8, r8, 28));        // and r8, r3, r8
-        b32(dform(14, r9, 0, 0));          // li r9, 0
-        b32(dform(24, r9, r9, mask));      // ori r9, r9, mask
-        b32(xform(r9, r9, r7, 24));        // slw r9, r9, r7
-        b32(xform(r5, r10, r7, 24));       // slw r10, r5, r7
-        b32(xform(r10, r10, r9, 28));      // and r10, r10, r9
-        b32(dform(28, r4, R0, mask));      // andi. r0, r4, mask
-        b32(xform(r6, 0, r8, 20));         // lwarx r6, 0, r8
-        b32(xform(r6, R3, r7, 536));       // srw r3, r6, r7
-        b32(dform(28, R3, R3, mask));      // andi. r3, r3, mask
-        b32(xform(0, R3, R0, 0));          // cmpw r3, r0
-        bc(CR_EQ, 20);                     // bne +20 (.done)
-        b32(xform(r6, r6, r9, 60));        // andc r6, r6, r9
-        b32(xform(r6, r6, r10, 444));      // or r6, r6, r10
-        b32(xform(r6, 0, r8, 150) | 1);    // stwcx. r6, 0, r8
-        bc(CR_EQ, -32);                    // bne- -32 (.loop)
-        b32(0x4C00012C);                   // isync
-        break;
-      }
       bool d64 = sz == 8;
       b32(xform(r6, 0, R3, d64 ? 84 : 20));              // ldarx/lwarx r6, 0, r3
       b32(xform(0, r6, r4, 0) | (d64 ? 1u << 21 : 0u));  // cmpd/cmpw r6, r4

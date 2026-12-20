@@ -245,6 +245,11 @@ ARM32::ARM32() {
     ri.alias[D0 + k / 2].push(S0 + k);
   }
   setScratch(RC_FP, D14, D15, 3);
+  // r12 and lr are scratch; d0-d7 alias odd singles s1-s15
+  setRange(ri.localRegs, R0, R0 + 3);
+  ri.directCall = P_CALL;
+  ri.tailCall = P_TAIL;
+  ri.entry = P_ENTRY;
 }
 
 // idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma, vcvtb; neon: the
@@ -294,6 +299,7 @@ bool ARM32::enableExt(ExtQuery q) {
     ri.scratch[RC_VEC][0] = Q0 + 14;
     ri.scratch[RC_VEC][1] = Q0 + 15;
     ri.scratchFree[RC_VEC] = 3;
+    setRange(ri.localRegs, Q8, Q0 + 13);
   }
   return true;
 }
@@ -914,6 +920,10 @@ void ARM32::afterAlloc(MFunc& f) {
         const MInst& u = mb.insts[t];
         if (u.flags & MF_DBG)
           continue;
+        if (u.op == OP_ASM) {
+          allEqNe = false;
+          break;
+        }
         si = SchedInfo{};
         T.schedInfo(u, si);
         if (hasSchedRes(si.uses, FLAGS)) {

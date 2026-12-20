@@ -479,6 +479,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   addRange(RC_FP, XMM0 + scr, XMM0 + scr + 1, false, false, 1);
   setScratch(RC_FP, XMM0 + scr, XMM0 + scr + 1, 3);
   setScratch(RC_VEC, XMM0 + scr, XMM0 + scr + 1, 3);
+  if (!windows && !macos && !krnl)
+    setRange(ri.localRegs, XMM0, XMM0 + 15);
   addRange(RC_VEC, MM0, MM0 + 7, false, false, 1);
   setRange(ri.allocatable, MM0, MM0 + 7);
   addRange(RC_VEC, ZMM16, ZMM16 + 15, false, false, 1);
@@ -952,7 +954,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   if (applySched(m, s, tbl.e, OP_COUNT, true)) {
     if ((m.aux & (X_MASK | X_KMASK)) && s.cls == OC_VALU)
       s.cls = OC_NONE;
-    if (m.op == P_TLS && pic)
+    if (m.op == P_TLS && pic && object)
       s.defs.push(FLAGS);
   } else {
     switch (m.op) {
@@ -1564,9 +1566,15 @@ bool X86::enableExt64(ExtQuery q) {
       vec.caps[2] |= VC_SMIN | VC_UMIN;
     }
     vec.fpBytes = (ext & EXT_AVX) && !(ext & EXT_AVX2) ? 32 : 0;
+    if (ext & EXT_AVX)
+      for (u32 r = XMM0; r < XMM0 + 16; r++)
+        ri.localRegs.clr(r);
     return true;
   }
   ext = (ext & (EXT_SCALAR | EXT_AVX512VNNI)) | p->extAdd;
+  if (ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512))
+    for (u32 r = XMM0; r < XMM0 + 16; r++)
+      ri.localRegs.clr(r);
   vec.bytes = p->bytes;
   vec.fpBytes = 0;
   vec.entry = 0;
@@ -1619,7 +1627,7 @@ RIVR_NOINLINE u8 X86::flagsRW(const MInst& m) {
   if (m.op == OP_ASM)
     return 2;
   if (m.op == P_TLS)
-    return pic ? 2 : 0;
+    return pic && object ? 2 : 0;
   if (m.op == MOVZX8R || m.op == MOVSX8R)
     return m32 && m.r[1] >= 4 ? 2 : 0;
   if (m.op == XCMP)
@@ -2386,7 +2394,7 @@ struct X64Emitter : Emitter {
   // base); ps: SSE without SSE2's packed doubles
   bool m32, ps, macos, krnl;
   // FMA4 in place of FMA3 (AMD's Family 15h before the Piledriver)
-  bool fma4 = false, pic = false, pe = false;
+  bool fma4 = false, pic = false, gottpoff = false, pe = false;
   const MInst* cur = nullptr;
   X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false, bool m = false, bool k = false)
       : Emitter(fn, ob), vexAll(v), m32(i386), ps(p), macos(m), krnl(k) {}
@@ -2587,7 +2595,7 @@ struct X64Emitter : Emitter {
     }
     if (data) {
       b8((reg & 7) << 3 | 5);
-      reloc(REL_PC32, RS_DATA, dataSym, disp - 4 - (i64)tail);
+      reloc((u16)(REL_PC32 + tail), RS_DATA, dataSym, disp - 4 - (i64)tail);
       b32(0);
       return;
     }
@@ -3927,7 +3935,7 @@ struct X64Emitter : Emitter {
       b8(0x04 | (r0 & 7) << 3);
       b8(0x25);
       b32(0);
-      if (pic) {
+      if (gottpoff) {
         rex(true, r0, 0);  // add sym@GOTTPOFF(%rip), %reg
         b8(0x03);
         b8(0x05 | (r0 & 7) << 3);
@@ -3974,6 +3982,7 @@ void X86::emit(MFunc& f, Obj& o) {
   X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2), macho, krnl);
   e.fma4 = ext & EXT_FMA4;
   e.pic = pic;
+  e.gottpoff = pic && object;
   e.pe = pe;
   // the thunk of the PC base (the anchor of the code that precedes it in
   // the layout is the previous sizing round's, unchanged in the last one)
@@ -4228,6 +4237,8 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(&o.text[r.off], (u32)d, 4, bigEndian);
     return;
   }
+  if (r.kind == REL_GOTTPOFF)
+    fatal("internal: GOTTPOFF TLS relocation in direct link");
   i64 d = (i64)(S - P);
   if (!fits32(d) && !m32)
     fatal("relocation out of range");
@@ -4235,11 +4246,16 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   setN(&o.text[r.off], v, 4, bigEndian);
 }
 
-// IMAGE_REL_I386_DIR32 and REL32, IMAGE_REL_AMD64_ADDR32 and REL32: relative
-// to the end of the field
+// IMAGE_REL_I386_DIR32 and REL32, IMAGE_REL_AMD64_ADDR32 and REL32..REL32_5:
+// relative to the end of the field (plus trailing immediate bytes)
 u16 X86::coffReloc(const Reloc& r, i64& addend) {
   if (r.kind == REL_ABS32)
     return m32 ? 6 : 2;
+  if (!m32 && r.kind >= REL_PC32 && r.kind <= REL_PC32_5) {
+    u32 tail = r.kind - REL_PC32;
+    addend += 4 + tail;
+    return (u16)(4 + tail);
+  }
   addend += 4;
   return m32 ? 20 : 4;
 }

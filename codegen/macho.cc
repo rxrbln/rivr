@@ -74,6 +74,9 @@ enum {
   X86_64_RELOC_UNSIGNED = 0u,
   X86_64_RELOC_SIGNED = 1u,
   X86_64_RELOC_BRANCH = 2u,
+  X86_64_RELOC_SIGNED_1 = 6u,
+  X86_64_RELOC_SIGNED_2 = 7u,
+  X86_64_RELOC_SIGNED_4 = 8u,
 };
 
 // Self-contained SHA-256 (FIPS 180-4) for ad-hoc LC_CODE_SIGNATURE and LC_UUID
@@ -1005,16 +1008,24 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     u32 s = symIdx(r.skind, r.sym);
     if (x64) {
       i64 add = r.addend + 4;
+      u32 rtype;
+      if (r.kind == x86::REL_CALL32) {
+        rtype = X86_64_RELOC_BRANCH;
+      } else if (r.kind >= x86::REL_PC32 && r.kind <= x86::REL_PC32_5) {
+        u32 tail = r.kind - x86::REL_PC32;
+        if (tail == 1 || tail == 2 || tail == 4) {
+          add += tail;
+          rtype = tail == 1 ? X86_64_RELOC_SIGNED_1 : tail == 2 ? X86_64_RELOC_SIGNED_2
+                                                                : X86_64_RELOC_SIGNED_4;
+        } else {
+          rtype = X86_64_RELOC_SIGNED;
+        }
+      } else {
+        fatal("internal: unsupported x86-64 mach-o relocation kind %u", r.kind);
+      }
       if (add < INT32_MIN || add > INT32_MAX)
         fatal("x86-64 mach-o relocation addend out of range");
       setN(&o.text[r.off], (u64)(u32)add, 4, false);
-      u32 rtype;
-      if (r.kind == x86::REL_CALL32)
-        rtype = X86_64_RELOC_BRANCH;
-      else if (r.kind == x86::REL_PC32)
-        rtype = X86_64_RELOC_SIGNED;
-      else
-        fatal("internal: unsupported x86-64 mach-o relocation kind %u", r.kind);
       textRels.push(mkRel(r.off, s, 1, 2, 1, rtype));
     } else if (r.kind == arm::REL_CALL26 || r.kind == arm::REL_JUMP26) {
       textRels.push(mkRel(r.off, s, 1, 2, 1, ARM64_RELOC_BRANCH26));

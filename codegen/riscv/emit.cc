@@ -869,7 +869,11 @@ RISCV::RISCV(bool krnl) {
   setRange(ri.calleeSaved, 18, 27);
   if (!krnl) {
     // T0-T1 are ri.scratch and T2 is the emitter's scratch register
+    setRange(ri.localRegs, A0, A0 + 7);
     setRange(ri.localRegs, T3, T6);
+    setRange(ri.localRegs, F0, F0 + 7);
+    setRange(ri.localRegs, F0 + 10, F0 + 17);
+    setRange(ri.localRegs, F0 + 28, F0 + 29);
     ri.directCall = P_CALL;
     ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
@@ -2024,51 +2028,18 @@ struct RvEmitter : Emitter {
           b32(f5 << 27 | 3u << 25 | (rs2 & 31) << 20 | (rs1 & 31) << 15 | f3 << 12 | (rd & 31) << 7 | 0x2fu);
         };
         u32 sz = m.aux;
-        if (sz >= 4) {
-          u32 f3 = sz == 8 ? 3u : 2u;
-          u32 f5 = m.imm == 0x00 ? 0x00u : m.imm == 0x40 ? 0x08u
-                                       : m.imm == 0x50   ? 0x0cu
-                                       : m.imm == 0xa0   ? 0x04u
-                                                         : 0x01u;
-          amo(f5, f3, A0, A0, A0 + 1);
-          if (sz == 4) {
-            b32(encI(0x13, 1, A0, A0, 32));  // slli a0, a0, 32
-            b32(encI(0x13, 5, A0, A0, 32));  // srli a0, a0, 32
-          }
-          break;
+        if (sz < 4)
+          fatal("internal: narrow atomic on riscv");
+        u32 f3 = sz == 8 ? 3u : 2u;
+        u32 f5 = m.imm == 0x00 ? 0x00u : m.imm == 0x40 ? 0x08u
+                                     : m.imm == 0x50   ? 0x0cu
+                                     : m.imm == 0xa0   ? 0x04u
+                                                       : 0x01u;
+        amo(f5, f3, A0, A0, A0 + 1);
+        if (sz == 4) {
+          b32(encI(0x13, 1, A0, A0, 32));  // slli a0, a0, 32
+          b32(encI(0x13, 5, A0, A0, 32));  // srli a0, a0, 32
         }
-        u32 a1 = A0 + 1, a2 = A0 + 2, a3 = A0 + 3, a4 = A0 + 4, a5 = A0 + 5, a6 = A0 + 6;
-        b32(encI(0x13, 7, a2, A0, -4));  // andi a2, a0, -4
-        b32(encI(0x13, 7, a3, A0, 3));   // andi a3, a0, 3
-        b32(encI(0x13, 1, a3, a3, 3));   // slli a3, a3, 3
-        if (sz == 1) {
-          b32(encI(0x13, 0, a4, ZERO, 0xff));  // li a4, 0xff
-        } else {
-          b32(encU(0x37, a4, 0x10));       // lui a4, 0x10
-          b32(encI(0x13, 0, a4, a4, -1));  // addi a4, a4, -1 (0xffff)
-        }
-        b32(encR(info[SLLW], a5, a4, a3));  // sllw a5, a4, a3
-        amo(0x02, 2, A0, a2, ZERO);         // lr.w.aqrl a0, (a2)
-        b32(encR(info[SRLW], a6, A0, a3));  // srlw a6, a0, a3
-        b32(encR(info[AND], a6, a6, a4));   // and a6, a6, a4
-        if (m.imm == 0x00)
-          b32(encR(info[ADD], T0, a6, a1));
-        else if (m.imm == 0x40)
-          b32(encR(info[OR], T0, a6, a1));
-        else if (m.imm == 0x50)
-          b32(encR(info[AND], T0, a6, a1));
-        else if (m.imm == 0xa0)
-          b32(encR(info[XOR], T0, a6, a1));
-        else
-          b32(encI(0x13, 0, T0, a1, 0));
-        b32(encR(info[AND], T0, T0, a4));   // and t0, t0, a4
-        b32(encR(info[SLLW], T0, T0, a3));  // sllw t0, t0, a3
-        b32(encI(0x13, 4, T1, a5, -1));     // not t1, a5
-        b32(encR(info[AND], A0, A0, T1));   // and a0, a0, t1
-        b32(encR(info[OR], T0, A0, T0));    // or t0, a0, t0
-        amo(0x03, 2, T1, a2, T0);           // sc.w.aqrl t1, t0, (a2)
-        b32(encB(1, T1, ZERO, -40));        // bne t1, zero, -40
-        b32(encI(0x13, 0, A0, a6, 0));      // mv a0, a6
         break;
       }
       case ATOMIC_CAS: {
@@ -2076,46 +2047,22 @@ struct RvEmitter : Emitter {
           b32(f5 << 27 | 3u << 25 | (rs2 & 31) << 20 | (rs1 & 31) << 15 | f3 << 12 | (rd & 31) << 7 | 0x2fu);
         };
         u32 sz = m.aux, a1 = A0 + 1, a2 = A0 + 2, a3 = A0 + 3;
-        if (sz >= 4) {
-          u32 f3 = sz == 8 ? 3u : 2u, cmpReg = a1;
-          if (sz == 4) {
-            b32(encI(0x1b, 0, T0, a1, 0));  // sext.w t0, a1
-            cmpReg = T0;
-          }
-          amo(0x02, f3, a3, A0, ZERO);    // lr.{w,d}.aqrl a3, (a0)
-          b32(encB(1, a3, cmpReg, 12));   // bne a3, cmpReg, +12
-          amo(0x03, f3, T1, A0, a2);      // sc.{w,d}.aqrl t1, a2, (a0)
-          b32(encB(1, T1, ZERO, -12));    // bne t1, zero, -12
-          b32(encI(0x13, 0, A0, a3, 0));  // mv a0, a3
-          if (sz == 4) {
-            b32(encI(0x13, 1, A0, A0, 32));  // slli a0, a0, 32
-            b32(encI(0x13, 5, A0, A0, 32));  // srli a0, a0, 32
-          }
-          break;
+        if (sz < 4)
+          fatal("internal: narrow atomic on riscv");
+        u32 f3 = sz == 8 ? 3u : 2u, cmpReg = a1;
+        if (sz == 4) {
+          b32(encI(0x1b, 0, T0, a1, 0));  // sext.w t0, a1
+          cmpReg = T0;
         }
-        u32 a4 = A0 + 4, a5 = A0 + 5, a6 = A0 + 6, a7 = A0 + 7;
-        b32(encI(0x13, 7, a3, A0, -4));  // andi a3, a0, -4
-        b32(encI(0x13, 7, a4, A0, 3));   // andi a4, a0, 3
-        b32(encI(0x13, 1, a4, a4, 3));   // slli a4, a4, 3
-        if (sz == 1) {
-          b32(encI(0x13, 0, a5, ZERO, 0xff));  // li a5, 0xff
-        } else {
-          b32(encU(0x37, a5, 0x10));       // lui a5, 0x10
-          b32(encI(0x13, 0, a5, a5, -1));  // addi a5, a5, -1
+        amo(0x02, f3, a3, A0, ZERO);    // lr.{w,d}.aqrl a3, (a0)
+        b32(encB(1, a3, cmpReg, 12));   // bne a3, cmpReg, +12
+        amo(0x03, f3, T1, A0, a2);      // sc.{w,d}.aqrl t1, a2, (a0)
+        b32(encB(1, T1, ZERO, -12));    // bne t1, zero, -12
+        b32(encI(0x13, 0, A0, a3, 0));  // mv a0, a3
+        if (sz == 4) {
+          b32(encI(0x13, 1, A0, A0, 32));  // slli a0, a0, 32
+          b32(encI(0x13, 5, A0, A0, 32));  // srli a0, a0, 32
         }
-        b32(encR(info[SLLW], a6, a5, a4));  // sllw a6, a5, a4
-        b32(encR(info[AND], a7, a1, a5));   // and a7, a1, a5
-        b32(encR(info[AND], T0, a2, a5));   // and t0, a2, a5
-        b32(encR(info[SLLW], T0, T0, a4));  // sllw t0, t0, a4
-        amo(0x02, 2, T1, a3, ZERO);         // lr.w.aqrl t1, (a3)
-        b32(encR(info[SRLW], A0, T1, a4));  // srlw a0, t1, a4
-        b32(encR(info[AND], A0, A0, a5));   // and a0, a0, a5
-        b32(encB(1, A0, a7, 24));           // bne a0, a7, +24 (.done)
-        b32(encI(0x13, 4, T2, a6, -1));     // not t2, a6
-        b32(encR(info[AND], T1, T1, T2));   // and t1, t1, t2
-        b32(encR(info[OR], T1, T1, T0));    // or t1, t1, t0
-        amo(0x03, 2, T2, a3, T1);           // sc.w.aqrl t2, t1, (a3)
-        b32(encB(1, T2, ZERO, -32));        // bne t2, zero, -32 (.loop)
         break;
       }
       // ORI with rd x0 (RISC-V CMO 1.0, Zicbop): offset imm[11:5], imm[4:0] 1 (.r) or 3 (.w)

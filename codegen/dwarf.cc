@@ -633,12 +633,15 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
       putN(w.b, g.value, g.constSize, w.be);
       continue;
     }
+    bool tls = g.global < o.dataTls.n && o.dataTls[g.global];
+    if (c.T.object && tls)
+      continue;
     w.uleb(AB_GVAR);
     w.str(S(g.name));
     w.uleb(g.loc.file + 1);
     w.uleb(g.loc.line);
     w.u32_(tref[g.type]);
-    if (g.global < o.dataTls.n && o.dataTls[g.global]) {
+    if (tls) {
       w.uleb(2 + w.asz);
       w.u8_(w.asz == 8 ? DW_OP_const8u : w.asz == 4 ? DW_OP_const4u
                                                     : DW_OP_const2u);

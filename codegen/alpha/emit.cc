@@ -346,6 +346,15 @@ Alpha::Alpha() {
   addRange(RC_FP, F0 + 2, F0 + 9, false, false, -1);
   addRange(RC_FP, F0 + 10, F0 + 30, false, false, 1);
   ri.cls[F0 + 31] = RC_FP;
+  // t8-t9 and fs0-fs1 are ri.scratch; at and f28 are emitter scratch; pv is procedure value
+  setRange(ri.localRegs, 0, 8);
+  setRange(ri.localRegs, 16, 21);
+  setRange(ri.localRegs, 24, 25);
+  setRange(ri.localRegs, F0, F0 + 1);
+  setRange(ri.localRegs, F0 + 10, F0 + 27);
+  ri.directCall = P_CALL;
+  ri.tailCall = P_TAIL;
+  ri.entry = P_ENTRY;
 }
 
 void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

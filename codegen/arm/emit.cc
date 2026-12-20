@@ -397,7 +397,9 @@ ARM::ARM(bool macos, bool krnl) {
   setRange(ri.calleeSaved, 19, 29);
   if (!macos && !krnl) {
     // X15 is the emitter's scratch register; X16-X17 are ri.scratch
-    setRange(ri.localRegs, 9, 14);
+    setRange(ri.localRegs, 0, 14);
+    setRange(ri.localRegs, V0, V0 + 7);
+    setRange(ri.localRegs, V0 + 16, V0 + 29);
     ri.directCall = P_CALL;
     ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
@@ -959,6 +961,10 @@ void ARM::afterAlloc(MFunc& f) {
         const MInst& u = mb.insts[t];
         if (u.flags & MF_DBG)
           continue;
+        if (u.op == OP_ASM) {
+          allEqNe = allSignedOrEq = false;
+          break;
+        }
         si = SchedInfo{};
         T.schedInfo(u, si);
         if (hasSchedRes(si.uses, FLAGS)) {

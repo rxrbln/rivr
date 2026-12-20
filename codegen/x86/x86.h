@@ -538,6 +538,11 @@ enum Cond : u8 { CB = 2,
                  CG = 15 };
 inline u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : 0; }  // f16 needs AVX512-FP16, f128 a library
 enum RelKind : u16 { REL_PC32,
+                     REL_PC32_1,
+                     REL_PC32_2,
+                     REL_PC32_3,
+                     REL_PC32_4,
+                     REL_PC32_5,
                      REL_CALL32,
                      REL_ABS32,
                      REL_TPOFF32,
