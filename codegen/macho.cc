@@ -22,6 +22,7 @@ enum {
   MH_NOUNDEFS = 0x1u,
   MH_DYLDLINK = 0x4u,
   MH_TWOLEVEL = 0x80u,
+  MH_WEAK_DEFINES = 0x8000u,
   MH_NO_REEXPORTED_DYLIBS = 0x100000u,
   MH_PIE = 0x200000u,
 };
@@ -63,6 +64,7 @@ enum {
   N_UNDF = 0x00u,
   N_EXT = 0x01u,
   N_SECT = 0x0eu,
+  N_WEAK_DEF = 0x0080u,
 };
 
 enum {
@@ -220,6 +222,23 @@ RIVR_NOINLINE void putName16(Vec<u8>& b, const char* s) {
   appendBytes(b, buf, 16);
 }
 
+u32 alignPow2(u64 al) {
+  u32 p = 0;
+  while ((1ull << p) < al)
+    p++;
+  return p;
+}
+
+struct MachoAligns {
+  u64 text, ro, relro, data, dataSec, bss;
+};
+
+MachoAligns machoAligns(const Obj& o) {
+  u64 relro = sectAlign(o, Global::RELRO), data = sectAlign(o, Global::DATA);
+  return {std::max<u64>(o.textAlign, 16), sectAlign(o, Global::RODATA), relro, data, std::max(relro, data),
+          sectAlign(o, Global::BSS)};
+}
+
 RIVR_NOINLINE void mergeMachoData(const Obj& o, Vec<u8>& dataBuf, u64 dataOff) {
   if (o.relro.n)
     appendBytes(dataBuf, o.relro.p, o.relro.n);
@@ -252,15 +271,15 @@ static void buildMachoNLists(const Obj& o, ObjTarget& T, const Layout& L, u8 tex
     funcSym->assign(o.funcs.n, ~0u);
   if (dataSym)
     dataSym->assign(o.dataSec.n, ~0u);
-  auto emit = [&](u32 nm, u8 sc, u64 addr, bool ext, Vec<u32>* map, u32 idx) {
+  auto emit = [&](u32 nm, u8 sc, u64 addr, bool ext, bool weak, Vec<u32>* map, u32 idx) {
     u32 tag = ext ? (0x40000000u | extdefs.n) : locals.n;
-    (ext ? extdefs : locals).push(NList{nm, (u8)(ext ? (N_SECT | N_EXT) : N_SECT), sc, 0, addr});
+    (ext ? extdefs : locals).push(NList{nm, (u8)(ext ? (N_SECT | N_EXT) : N_SECT), sc, (u16)(ext && weak ? N_WEAK_DEF : 0), addr});
     if (map)
       (*map)[idx] = tag;
   };
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted)
-      emit(putSymName(strtab, T, S(o.funcs[i].name)), textSect, L.textVA + o.funcs[i].off, !o.funcs[i].local, funcSym, i);
+      emit(putSymName(strtab, T, S(o.funcs[i].name)), textSect, L.textVA + o.funcs[i].off, !o.funcs[i].local, o.funcs[i].weak, funcSym, i);
   for (u32 i = 0; i < o.dataSec.n; i++) {
     u8 sec = o.dataSec[i];
     if (sec == Global::NONE || (!synthAnon && !o.dataName[i]))
@@ -277,7 +296,7 @@ static void buildMachoNLists(const Obj& o, ObjTarget& T, const Layout& L, u8 tex
       snprintf(buf, sizeof buf, "L_g%u", i);
       nm = putZStr(strtab, buf);
     }
-    emit(nm, sc, sectAddr(L, sec) + o.dataOff[i], o.dataExport[i] && o.dataName[i], dataSym, i);
+    emit(nm, sc, sectAddr(L, sec) + o.dataOff[i], o.dataExport[i] && o.dataName[i], o.dataExport[i] == 2, dataSym, i);
   }
 }
 
@@ -672,28 +691,17 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     cmdsSize += idSz;
   }
 
-  auto alignPow2 = [](u64 al) -> u32 {
-    u32 p = 0;
-    while ((1ull << p) < al)
-      p++;
-    return p;
-  };
-  u64 textAl = std::max<u64>(o.textAlign, 16);
-  u64 roAl = sectAlign(o, Global::RODATA);
-  u64 relroAl = sectAlign(o, Global::RELRO);
-  u64 dataAl = sectAlign(o, Global::DATA);
-  u64 dataSecAl = std::max(relroAl, dataAl);
-  u64 bssAl = sectAlign(o, Global::BSS);
-  u64 textOff = alignUp(32 + cmdsSize + 72 + DS_COUNT * 80, std::max<u64>(0x1000, textAl));
-  u64 roOff = alignUp(textOff + o.text.n, roAl);
+  MachoAligns al = machoAligns(o);
+  u64 textOff = alignUp(32 + cmdsSize + 72 + DS_COUNT * 80, std::max<u64>(0x1000, al.text));
+  u64 roOff = alignUp(textOff + o.text.n, al.ro);
   u64 textSegSize = alignUp(roOff + o.rodata.n, page);
 
   Layout L;
   L.textVA = base + textOff;
   L.roVA = base + roOff;
   L.relroVA = base + textSegSize;
-  L.dataVA = L.relroVA + (o.relro.n ? alignUp(o.relro.n, dataAl) : 0);
-  L.bssVA = alignUp(L.dataVA + o.data.n, bssAl);
+  L.dataVA = L.relroVA + (o.relro.n ? alignUp(o.relro.n, al.data) : 0);
+  L.bssVA = alignUp(L.dataVA + o.data.n, al.bss);
   L.loadVA = L.roVA;
   link(o, T, L);
 
@@ -783,10 +791,15 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   u8 uuid[32];
   sha256(o.text.n ? o.text.p : (const u8*)"", o.text.n, uuid);
 
+  bool hasWeak = false;
+  for (const NList& s : extdefs)
+    hasWeak |= (s.desc & N_WEAK_DEF) != 0;
+
   Vec<u8> img;
   putMachHdr(img, x64, isExec ? MH_EXECUTE : MH_DYLIB, ncmds, cmdsSize,
-             isExec ? (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE)
-                    : (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_NO_REEXPORTED_DYLIBS));
+             (isExec ? (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE)
+                     : (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_NO_REEXPORTED_DYLIBS)) |
+                 (hasWeak ? MH_WEAK_DEFINES : 0u));
 
   // Load commands
   Vec<MachSec> emptySecs;
@@ -794,18 +807,18 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     putSegment(img, "__PAGEZERO", 0, base, 0, 0, 0, 0, emptySecs);
 
   Vec<MachSec> tSecs;
-  tSecs.push(MachSec{"__text", "__TEXT", L.textVA, o.text.n, (u32)textOff, alignPow2(textAl), 0, 0,
+  tSecs.push(MachSec{"__text", "__TEXT", L.textVA, o.text.n, (u32)textOff, alignPow2(al.text), 0, 0,
                      S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS});
   if (hasRo)
-    tSecs.push(MachSec{"__const", "__TEXT", L.roVA, o.rodata.n, (u32)roOff, alignPow2(roAl), 0, 0, S_REGULAR});
+    tSecs.push(MachSec{"__const", "__TEXT", L.roVA, o.rodata.n, (u32)roOff, alignPow2(al.ro), 0, 0, S_REGULAR});
   putSegment(img, "__TEXT", base, textSegSize, 0, textSegSize, 5, 5, tSecs);
 
   if (hasData) {
     Vec<MachSec> dSecs;
     if (dataBuf.n)
-      dSecs.push(MachSec{"__data", "__DATA", L.relroVA, dataBuf.n, (u32)dataFileOff, alignPow2(dataSecAl), 0, 0, S_REGULAR});
+      dSecs.push(MachSec{"__data", "__DATA", L.relroVA, dataBuf.n, (u32)dataFileOff, alignPow2(al.dataSec), 0, 0, S_REGULAR});
     if (o.bss)
-      dSecs.push(MachSec{"__bss", "__DATA", L.bssVA, o.bss, 0, alignPow2(bssAl), 0, 0, S_ZEROFILL});
+      dSecs.push(MachSec{"__bss", "__DATA", L.bssVA, o.bss, 0, alignPow2(al.bss), 0, 0, S_ZEROFILL});
     putSegment(img, "__DATA", L.relroVA, dataVmSize, dataFileOff, dataFileSize, 3, 3, dSecs);
   }
   if (hasDwarf)
@@ -898,30 +911,18 @@ bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname
 bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   if (hasTlsData(o))
     fatal("TLS is not supported on Mach-O (%s)", T.name);
-  checkDefined(o, T);
   const bool x64 = T.elfMachine == 62;
   bool hasRo = o.rodata.n != 0;
   bool hasData = o.relro.n || o.data.n;
   bool hasBss = o.bss != 0;
 
-  auto alignPow2 = [](u64 al) -> u32 {
-    u32 p = 0;
-    while ((1ull << p) < al)
-      p++;
-    return p;
-  };
-  u64 textAl = std::max<u64>(o.textAlign, 16);
-  u64 roAl = sectAlign(o, Global::RODATA);
-  u64 relroAl = sectAlign(o, Global::RELRO);
-  u64 dataAl = sectAlign(o, Global::DATA);
-  u64 dataSecAl = std::max(relroAl, dataAl);
-  u64 bssAl = sectAlign(o, Global::BSS);
+  MachoAligns al = machoAligns(o);
 
   // Assemble merged __DATA,__data (relro + data)
   Vec<u8> dataBuf;
   u64 dataOffInSeg = 0;
   if (hasData) {
-    dataOffInSeg = o.relro.n ? alignUp(o.relro.n, dataAl) : 0;
+    dataOffInSeg = o.relro.n ? alignUp(o.relro.n, al.data) : 0;
     mergeMachoData(o, dataBuf, dataOffInSeg);
   }
 
@@ -934,9 +935,9 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
 
   // Virtual addresses in the single unnamed MH_OBJECT segment
   u64 textVA = 0;
-  u64 roVA = alignUp(o.text.n, roAl);
-  u64 dataVA = alignUp(roVA + o.rodata.n, dataSecAl);
-  u64 bssVA = alignUp(dataVA + dataBuf.n, bssAl);
+  u64 roVA = alignUp(o.text.n, al.ro);
+  u64 dataVA = alignUp(roVA + o.rodata.n, al.dataSec);
+  u64 bssVA = alignUp(dataVA + dataBuf.n, al.bss);
 
   Layout L;
   L.textVA = textVA;
@@ -1062,7 +1063,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   // Load commands: LC_SEGMENT_64 + LC_BUILD_VERSION + LC_SYMTAB + LC_DYSYMTAB
   u32 segCmdSz = 72 + nsects * 80;
   u32 cmdsSize = segCmdSz + 24 + 24 + 80;
-  u32 fileBase = (u32)alignUp(32 + cmdsSize, std::max(textAl, std::max(roAl, dataSecAl)));
+  u32 fileBase = (u32)alignUp(32 + cmdsSize, std::max(al.text, std::max(al.ro, al.dataSec)));
   u32 textOff = fileBase;
   u32 roOff = (u32)(fileBase + roVA);
   u32 dataOff = (u32)(fileBase + dataVA);
@@ -1098,18 +1099,22 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   u32 nsyms = locals.n + extdefs.n + undefs.n;
   u32 strOff = symOff + nsyms * 16;
 
+  bool hasWeak = false;
+  for (const NList& s : extdefs)
+    hasWeak |= (s.desc & N_WEAK_DEF) != 0;
+
   Vec<u8> img;
-  putMachHdr(img, x64, MH_OBJECT, 4, cmdsSize, 0);
+  putMachHdr(img, x64, MH_OBJECT, 4, cmdsSize, hasWeak ? MH_WEAK_DEFINES : 0u);
 
   Vec<MachSec> secs;
-  secs.push(MachSec{"__text", "__TEXT", textVA, o.text.n, textOff, alignPow2(textAl), textRelOff, textRels.n,
+  secs.push(MachSec{"__text", "__TEXT", textVA, o.text.n, textOff, alignPow2(al.text), textRelOff, textRels.n,
                     S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS});
   if (hasRo)
-    secs.push(MachSec{"__const", "__TEXT", roVA, o.rodata.n, roOff, alignPow2(roAl), 0, 0, S_REGULAR});
+    secs.push(MachSec{"__const", "__TEXT", roVA, o.rodata.n, roOff, alignPow2(al.ro), 0, 0, S_REGULAR});
   if (hasData)
-    secs.push(MachSec{"__data", "__DATA", dataVA, dataBuf.n, dataOff, alignPow2(dataSecAl), dataRelOff, dataRels.n, S_REGULAR});
+    secs.push(MachSec{"__data", "__DATA", dataVA, dataBuf.n, dataOff, alignPow2(al.dataSec), dataRelOff, dataRels.n, S_REGULAR});
   if (hasBss)
-    secs.push(MachSec{"__bss", "__DATA", bssVA, o.bss, 0, alignPow2(bssAl), 0, 0, S_ZEROFILL});
+    secs.push(MachSec{"__bss", "__DATA", bssVA, o.bss, 0, alignPow2(al.bss), 0, 0, S_ZEROFILL});
   for (u32 k = 0; k < dsecs.n; k++)
     if (dsecs[k].data.n)
       secs.push(MachSec{dwarfSectNames[k], "__DWARF", dbgVA[k], dsecs[k].data.n, dbgOff[k], 0, dbgRelOff[k], dbgRels[k].n, S_ATTR_DEBUG});

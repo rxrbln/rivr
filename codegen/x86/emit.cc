@@ -487,14 +487,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   setRange(ri.allocatable, ZMM16, ZMM16 + 15);
   setRange(ri.sub[1], XMM0, XMM0 + 15);  // VEX operands with AVX-512 (vpmovmskb)
   static_assert(OP32_END <= 512, "x64ImpOps covers opcodes 0..511");
-  struct ImpBits {
-    u64 w[8] = {};
-    constexpr ImpBits(std::initializer_list<u16> ops) {
-      for (u16 op : ops)
-        w[op >> 6] |= 1ull << (op & 63);
-    }
-  };
-  static constexpr ImpBits x64ImpOps = {
+  static constexpr ImpOpBits x64ImpOps = {
       P_ENTRY, P_TAIL, P_CALL, P_CALLR, WINCALL, SYSCALL, INT80,
       SHL, SHR, SAR, ROL, ROR, BLENDVPS, BLENDVPD, PBLENDVB,
       CQO, IDIV, DIV, MULW, IMULW, REPMOVSB, REPMOVSW, REPSTOSB,

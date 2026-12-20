@@ -24,6 +24,7 @@ enum : u32 {
   SCN_BSS = 0x80,
   SCN_INFO = 0x200,
   SCN_REMOVE = 0x800,
+  SCN_COMDAT = 0x1000,
   SCN_ALIGN = 1 << 20,  // times 1 + log2 of the bytes
   SCN_MANY_RELOCS = 0x01000000,
   SCN_DISCARDABLE = 0x02000000,
@@ -87,8 +88,9 @@ enum : u8 { UWOP_ALLOC_LARGE = 1,
             UWOP_SAVE_XMM128 = 8,
             UWOP_SAVE_XMM128_FAR = 9 };
 const u32 PROLOG_MAX = 255;
-// symbols: a function (type), external or static (storage class)
+// symbols: a function (type), external or static (storage class), COMDAT selection
 const u32 SYM_FUNCTION = 0x20, SYM_EXTERNAL = 2, SYM_STATIC = 3;
+const u8 COMDAT_SELECT_ANY = 2;
 // an object's relocation types: an address word (IMAGE_REL_AMD64_ADDR64,
 // IMAGE_REL_I386_DIR32), x86-64's 32-bit address without the image base, the
 // offset in the symbol's section; a relocation's bytes; the most relocations
@@ -117,19 +119,19 @@ RIVR_NOINLINE void putU32Dec(Vec<u8>& b, u32 v) {
   putStr(b, sb.sv());
 }
 
-RIVR_NOINLINE u32 putCoffSym(Vec<u8>& syms, u32& nsyms, u32 off, u32 value, u32 sect, u32 type, u32 cls) {
+RIVR_NOINLINE u32 putCoffSym(Vec<u8>& syms, u32& nsyms, u32 off, u32 value, u32 sect, u32 type, u32 cls, u8 naux = 0) {
   put32(syms, 0);
   put32(syms, off);
   put32(syms, value);
   put16(syms, sect);
   put16(syms, type);
   put8(syms, cls);
-  put8(syms, 0);
+  put8(syms, naux);
   return nsyms++;
 }
 
 RIVR_NOINLINE u32 putPeSym(Vec<u8>& syms, Vec<u8>& strs, u32& nsyms, std::string_view p1, std::string_view p2,
-                           std::string_view name, i32 atVal, u32 value, u32 sect, u32 type, u32 cls) {
+                           std::string_view name, i32 atVal, u32 value, u32 sect, u32 type, u32 cls, u8 naux = 0) {
   u32 off = strs.n;
   putStr(strs, p1);
   putStr(strs, p2);
@@ -139,7 +141,7 @@ RIVR_NOINLINE u32 putPeSym(Vec<u8>& syms, Vec<u8>& strs, u32& nsyms, std::string
     putU32Dec(strs, (u32)atVal);
   }
   put8(strs, 0);
-  return putCoffSym(syms, nsyms, off, value, sect, type, cls);
+  return putCoffSym(syms, nsyms, off, value, sect, type, cls, naux);
 }
 
 RIVR_NOINLINE void appendCoffSyms(Vec<u8>& img, Vec<u8>& syms, Vec<u8>& strs) {
@@ -703,15 +705,15 @@ struct ObjSect {
   static constexpr bool relocatable = true;
   const char* name = "";
   Vec<u8>* raw = nullptr;
-  u32 size = 0, flags = 0, sym = 0, nrel = 0;
+  u32 size = 0, flags = 0, sym = 0, nrel = 0, auxOff = 0;
   Vec<u8> rel;
 };
 
-RIVR_NOINLINE u32 addObjSect(Vec<ObjSect>& secs, const char* name, Vec<u8>* raw, u64 size, u32 flags, u32 align) {
+RIVR_NOINLINE u32 addObjSect(Vec<ObjSect>& secs, const char* name, Vec<u8>* raw, u64 size, u32 flags, u64 align) {
   if (size >> 32)
     fatal("section %s of %llu bytes: a COFF object has 32-bit sizes", name, (unsigned long long)size);
   u32 log = 0;
-  while ((1u << log) < align)
+  while (log < 13 && (1ull << log) < align)
     log++;
   ObjSect& s = secs.add();
   s.name = name;
@@ -835,19 +837,84 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   }
 
   Vec<ObjSect> secs;
-  auto section = [&](const char* name, Vec<u8>* raw, u64 size, u32 flags, u32 align) {
+  auto section = [&](const char* name, Vec<u8>* raw, u64 size, u32 flags, u64 align) {
     return addObjSect(secs, name, raw, size, flags, align);
   };
   u32 text = section(".text", &o.text, o.text.n, SCN_CODE | SCN_EXEC | SCN_READ, o.textAlign);
   u32 sec[Global::NONE] = {}, dsec[DS_COUNT] = {}, xsec = 0, psec = 0, esec = 0;
   if (o.rodata.n)
-    sec[Global::RODATA] = section(".rdata", &o.rodata, o.rodata.n, SCN_DATA | SCN_READ, 16);
+    sec[Global::RODATA] = section(".rdata", &o.rodata, o.rodata.n, SCN_DATA | SCN_READ, sectAlign(o, Global::RODATA));
   if (o.data.n)
-    sec[Global::DATA] = section(".data", &o.data, o.data.n, SCN_DATA | SCN_READ | SCN_WRITE, 16);
+    sec[Global::DATA] = section(".data", &o.data, o.data.n, SCN_DATA | SCN_READ | SCN_WRITE, sectAlign(o, Global::DATA));
   if (o.bss)
-    sec[Global::BSS] = section(".bss", nullptr, o.bss, SCN_BSS | SCN_READ | SCN_WRITE, 16);
+    sec[Global::BSS] = section(".bss", nullptr, o.bss, SCN_BSS | SCN_READ | SCN_WRITE, sectAlign(o, Global::BSS));
   if (o.relro.n)
-    sec[Global::RELRO] = section(".rdata", &o.relro, o.relro.n, SCN_DATA | SCN_READ, 16);
+    sec[Global::RELRO] = section(".rdata", &o.relro, o.relro.n, SCN_DATA | SCN_READ, sectAlign(o, Global::RELRO));
+  // COMDAT sections for weak exported functions and globals
+  u32 nComdatBufs = 0;
+  for (u32 i = 0; i < o.funcs.n; i++)
+    if (o.funcs[i].emitted && !o.funcs[i].local && o.funcs[i].weak && o.funcs[i].name)
+      nComdatBufs++;
+  for (u32 g = 0; g < o.dataOff.n; g++)
+    if (o.dataSec[g] != Global::NONE && g < o.dataExport.n && o.dataExport[g] == 2 && o.dataName[g] &&
+        o.dataSec[g] != Global::BSS)
+      nComdatBufs++;
+  Vec<Vec<u8>> comdatBufs;
+  comdatBufs.resize(nComdatBufs);
+  u32 nextBuf = 0;
+  Vec<u32> funcSec, dataComdatSec;
+  funcSec.assign(o.funcs.n, 0);
+  dataComdatSec.assign(o.dataOff.n, 0);
+  struct WeakSpan {
+    u64 off, end;
+    u32 idx, sect;
+    u8 kind;
+  };
+  Vec<WeakSpan> weakFnSpans, weakDataSpans;
+  for (u32 i = 0; i < o.funcs.n; i++) {
+    if (!o.funcs[i].emitted || o.funcs[i].local || !o.funcs[i].weak || !o.funcs[i].name)
+      continue;
+    Vec<u8>& buf = comdatBufs[nextBuf++];
+    buf.resize(o.funcs[i].size);
+    if (o.funcs[i].size)
+      memcpy(buf.p, &o.text[o.funcs[i].off], o.funcs[i].size);
+    u32 si = section(".text", &buf, buf.n, SCN_CODE | SCN_EXEC | SCN_READ | SCN_COMDAT, o.textAlign);
+    funcSec[i] = si;
+    weakFnSpans.push(WeakSpan{o.funcs[i].off, o.funcs[i].off + o.funcs[i].size, i, si, 0});
+  }
+  if (weakFnSpans.n)
+    std::sort(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n,
+              [](const WeakSpan& a, const WeakSpan& b) { return a.off < b.off; });
+  for (u32 g = 0; g < o.dataOff.n; g++) {
+    if (o.dataSec[g] == Global::NONE || g >= o.dataExport.n || o.dataExport[g] != 2 || !o.dataName[g])
+      continue;
+    u8 gs = o.dataSec[g];
+    u64 al = (o.ir && g < o.ir->globals.n && o.ir->globals[g].align) ? o.ir->globals[g].align : 1;
+    const char* sname = gs == Global::DATA ? ".data" : gs == Global::BSS ? ".bss"
+                                                                         : ".rdata";
+    u32 sflags = (gs == Global::DATA  ? (SCN_DATA | SCN_READ | SCN_WRITE)
+                  : gs == Global::BSS ? (SCN_BSS | SCN_READ | SCN_WRITE)
+                                      : (SCN_DATA | SCN_READ)) |
+                 SCN_COMDAT;
+    Vec<u8>* raw = nullptr;
+    if (gs != Global::BSS) {
+      Vec<u8>& buf = comdatBufs[nextBuf++];
+      const Vec<u8>& src = gs == Global::DATA ? o.data : gs == Global::RELRO ? o.relro
+                                                                             : o.rodata;
+      buf.resize((u32)o.dataSize[g]);
+      if (o.dataSize[g])
+        memcpy(buf.p, &src[(u32)o.dataOff[g]], (size_t)o.dataSize[g]);
+      raw = &buf;
+    }
+    u32 si = section(sname, raw, o.dataSize[g], sflags, al);
+    dataComdatSec[g] = si;
+    if (gs != Global::BSS && o.dataSize[g])
+      weakDataSpans.push(WeakSpan{o.dataOff[g], o.dataOff[g] + o.dataSize[g], g, si, gs});
+  }
+  if (weakDataSpans.n)
+    std::sort(weakDataSpans.p, weakDataSpans.p + weakDataSpans.n, [](const WeakSpan& a, const WeakSpan& b) {
+      return a.kind != b.kind ? a.kind < b.kind : a.off < b.off;
+    });
   if (pdata.n) {
     xsec = section(".xdata", &xdata, xdata.n, SCN_DATA | SCN_READ, 4);
     psec = section(".pdata", &pdata, pdata.n, SCN_DATA | SCN_READ, 4);
@@ -866,14 +933,29 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   u32 nsyms = 0;
   put32(strs, 0);
   auto symPre = [&](std::string_view p1, std::string_view p2, std::string_view name, i32 atVal,
-                    u32 value, u32 sect, u32 type, u32 cls) {
-    return putPeSym(syms, strs, nsyms, p1, p2, name, atVal, value, sect, type, cls);
+                    u32 value, u32 sect, u32 type, u32 cls, u8 naux = 0) {
+    return putPeSym(syms, strs, nsyms, p1, p2, name, atVal, value, sect, type, cls, naux);
   };
-  auto symbol = [&](std::string_view name, u32 value, u32 sect, u32 type, u32 cls) {
-    return symPre("", "", name, -1, value, sect, type, cls);
+  auto symbol = [&](std::string_view name, u32 value, u32 sect, u32 type, u32 cls, u8 naux = 0) {
+    return symPre("", "", name, -1, value, sect, type, cls, naux);
   };
-  for (u32 k = 0; k < secs.n; k++)
-    secs[k].sym = symbol(secs[k].name, 0, k + 1, 0, SYM_STATIC);
+  for (u32 k = 0; k < secs.n; k++) {
+    bool comdat = (secs[k].flags & SCN_COMDAT) != 0;
+    secs[k].sym = symbol(secs[k].name, 0, k + 1, 0, SYM_STATIC, comdat ? 1 : 0);
+    if (comdat) {
+      secs[k].auxOff = syms.n;
+      put32(syms, secs[k].size);
+      put16(syms, 0);  // NumberOfRelocations, patched below
+      put16(syms, 0);  // NumberOfLinenumbers
+      put32(syms, 0);  // CheckSum
+      put16(syms, 0);  // Number
+      put8(syms, COMDAT_SELECT_ANY);
+      put8(syms, 0);
+      put8(syms, 0);
+      put8(syms, 0);
+      nsyms++;
+    }
+  }
   if (!w64)
     symbol("@feat.00", 1, 0xFFFF, 0, SYM_STATIC);
   Vec<u32> funcSym, extDataSym, impSym;
@@ -884,14 +966,21 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       i32 atVal = !w64 && o.ir && i < o.ir->funcs.n && !o.ir->funcs[i]->cConv
                       ? (i32)(o.ir->funcs[i]->abi.argStack - (o.ir->funcs[i]->sret ? w : 0))
                       : -1;
-      funcSym[i] = symPre(pre, "", S(o.funcs[i].name), atVal, o.funcs[i].off, text, SYM_FUNCTION,
+      u32 fsec = funcSec[i] ? funcSec[i] : text;
+      u32 foff = funcSec[i] ? 0 : o.funcs[i].off;
+      funcSym[i] = symPre(pre, "", S(o.funcs[i].name), atVal, foff, fsec, SYM_FUNCTION,
                           o.funcs[i].local ? SYM_STATIC : SYM_EXTERNAL);
     }
   if (o.startSize)
     symPre(pre, "", "mainCRTStartup", -1, o.startOff, text, SYM_FUNCTION, SYM_EXTERNAL);
   for (u32 g = 0; g < o.dataOff.n; g++)
-    if (o.dataExport[g] && o.dataSec[g] != Global::NONE)
-      symPre(pre, "", S(o.dataName[g]), -1, (u32)o.dataOff[g], sec[o.dataSec[g]], 0, SYM_EXTERNAL);
+    if (o.dataExport[g] && o.dataSec[g] != Global::NONE) {
+      u32 dsi = dataComdatSec[g] ? dataComdatSec[g] : sec[o.dataSec[g]];
+      u32 doff = dataComdatSec[g] ? 0 : (u32)o.dataOff[g];
+      u32 sidx = symPre(pre, "", S(o.dataName[g]), -1, doff, dsi, 0, SYM_EXTERNAL);
+      if (dataComdatSec[g])
+        extDataSym[g] = sidx;
+    }
   for (u32 k = 0; k < o.imports.n; k++) {
     std::string_view f = S(o.imports[k]);
     size_t bang = f.find('!');
@@ -926,25 +1015,56 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   // relocations: offset, symbol, type
   auto reloc = [&](u32 s, u64 off, u32 sym, u16 type) { addObjReloc(secs, s, off, sym, type); };
   auto dataSym = [&](u32 g) {
-    return o.dataSec[g] == Global::NONE ? extDataSym[g] : secs[sec[o.dataSec[g]] - 1].sym;
+    return (o.dataSec[g] == Global::NONE || dataComdatSec[g]) ? extDataSym[g] : secs[sec[o.dataSec[g]] - 1].sym;
   };
   for (const Reloc& r : o.relocs) {
     if (r.skind != RS_FUNC && r.skind != RS_DATA && r.skind != RS_IMPORT)
       fatal("internal: %s: a layout relocation in an object", T.name);
-    i64 a = r.addend + (r.skind == RS_DATA && o.dataSec[r.sym] != Global::NONE ? (i64)o.dataOff[r.sym] : 0);
+    bool ownData = r.skind == RS_DATA && (o.dataSec[r.sym] == Global::NONE || dataComdatSec[r.sym]);
+    i64 a = r.addend + (r.skind == RS_DATA && !ownData ? (i64)o.dataOff[r.sym] : 0);
     u16 type = T.coffReloc(r, a);
     if (!type)
       fatal("internal: %s: a relocation without a COFF type", T.name);
-    setN(&o.text[r.off], (u64)a, 4, false);
-    reloc(text, r.off, r.skind == RS_FUNC ? funcSym[r.sym] : r.skind == RS_IMPORT ? impSym[r.sym]
-                                                                                  : dataSym(r.sym),
+    u32 dstSec = text;
+    u64 dstOff = r.off;
+    Vec<u8>* dstBuf = &o.text;
+    if (weakFnSpans.n) {
+      u32 lo = (u32)(std::lower_bound(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n, (u64)r.off,
+                                      [](const WeakSpan& s, u64 v) { return s.end <= v; }) -
+                     weakFnSpans.p);
+      if (lo < weakFnSpans.n && r.off >= weakFnSpans[lo].off && r.off < weakFnSpans[lo].end) {
+        dstSec = weakFnSpans[lo].sect;
+        dstOff = r.off - weakFnSpans[lo].off;
+        dstBuf = secs[dstSec - 1].raw;
+      }
+    }
+    setN(&(*dstBuf)[(u32)dstOff], (u64)a, 4, false);
+    reloc(dstSec, dstOff, r.skind == RS_FUNC ? funcSym[r.sym] : r.skind == RS_IMPORT ? impSym[r.sym]
+                                                                                     : dataSym(r.sym),
           type);
   }
   for (const DataReloc& r : o.dataRelocs) {
     bool fn = r.skind != RS_DATA;
-    i64 a = r.addend + (!fn && o.dataSec[r.sym] != Global::NONE ? (i64)o.dataOff[r.sym] : 0);
-    setN(&(r.sect == Global::RELRO ? o.relro : o.data)[(u32)r.off], (u64)a, w, false);
-    reloc(sec[r.sect], r.off, fn ? funcSym[r.sym] : dataSym(r.sym), w64 ? REL_ADDR64 : REL_DIR32);
+    bool ownData = !fn && (o.dataSec[r.sym] == Global::NONE || dataComdatSec[r.sym]);
+    i64 a = r.addend + (!fn && !ownData ? (i64)o.dataOff[r.sym] : 0);
+    u32 dstSec = sec[r.sect];
+    u64 dstOff = r.off;
+    Vec<u8>* dstBuf = &(r.sect == Global::RELRO ? o.relro : o.data);
+    if (weakDataSpans.n) {
+      u32 lo = (u32)(std::lower_bound(weakDataSpans.p, weakDataSpans.p + weakDataSpans.n, r.off,
+                                      [&](const WeakSpan& s, u64 v) {
+                                        return s.kind < r.sect || (s.kind == r.sect && s.end <= v);
+                                      }) -
+                     weakDataSpans.p);
+      if (lo < weakDataSpans.n && weakDataSpans[lo].kind == r.sect && r.off >= weakDataSpans[lo].off &&
+          r.off < weakDataSpans[lo].end) {
+        dstSec = weakDataSpans[lo].sect;
+        dstOff = r.off - weakDataSpans[lo].off;
+        dstBuf = secs[dstSec - 1].raw;
+      }
+    }
+    setN(&(*dstBuf)[(u32)dstOff], (u64)a, w, false);
+    reloc(dstSec, dstOff, fn ? funcSym[r.sym] : dataSym(r.sym), w64 ? REL_ADDR64 : REL_DIR32);
   }
   // a backtrace's names: the image's addresses, the frame table's word of it
   for (u32 v : values)
@@ -975,6 +1095,10 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
             !addr ? REL_SECREL : w64 ? REL_ADDR64
                                      : REL_DIR32);
     }
+
+  for (const ObjSect& s : secs)
+    if (s.auxOff)
+      setN(&syms[s.auxOff + 4], s.nrel > RELOCS_MAX ? RELOCS_MAX : s.nrel, 2, false);
 
   // the file: header, section headers, each section's bytes and
   // relocations (more than its header counts: their number in a first

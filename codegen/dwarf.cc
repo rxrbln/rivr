@@ -507,15 +507,20 @@ struct FuncInfo {
   }
 };
 
+static bool isSplitCode(const Obj& o) {
+  for (const ObjFunc& f : o.funcs)
+    if (f.emitted && (f.section || (!f.local && f.weak && f.name)))
+      return true;
+  return false;
+}
+
 void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
   Obj& o = c.o;
   Vec<u8>& loc = lc.data;
   W w{in.data, c.be, c.asz, &in.fixes, &c.L, &c.o}, lw{loc, c.be, c.asz, &lc.fixes, &c.L, &c.o};
   W rw{rg.data, c.be, c.asz, &rg.fixes, &c.L, &c.o};
   const IRModule& M = *o.ir;
-  bool split = false;
-  for (const ObjFunc& f : o.funcs)
-    split |= f.emitted && f.section;
+  bool split = isSplitCode(o);
   u32 len = w.lengthStart();
   w.u16_(4);
   w.secOff(0, DS_ABBREV);
@@ -719,11 +724,9 @@ void line(DebugSection& s, Obj& o, ObjTarget& T, const Layout& L) {
   }
   w.u8_(0);
   w.lengthEnd(hdr);
-  // with custom code sections (section("...")) functions land in different
-  // ELF sections: one sequence per function, each from its own set_address
-  bool split = false;
-  for (const ObjFunc& f : o.funcs)
-    split |= f.emitted && f.section;
+  // with custom code sections (section("...")) or COMDAT weak functions,
+  // functions land in different ELF sections: one sequence per function, each from its own set_address
+  bool split = isSplitCode(o);
   if (split) {
     struct Span {
       u32 off, end;

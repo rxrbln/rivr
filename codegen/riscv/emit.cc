@@ -896,6 +896,11 @@ RISCV::RISCV(bool krnl) {
   addRange(RC_VEC, V0 + 24, V0 + 24, false, false, 1);
   addRange(RC_VEC, V0 + 25, V0 + 31, false, true, 1);
   setScratch(RC_VEC, V0 + 16, V0 + 24, 3);
+  static_assert(OP_COUNT <= 512, "rvImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits rvImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      ECALL, ATOMIC_RMW, ATOMIC_CAS, VSETVLI, CSRWI_VXRM};
+  impOpBits = rvImpOps.w;
 }
 
 void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

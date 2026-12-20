@@ -4,6 +4,15 @@
 #pragma once
 #include "mir.h"
 #include "obj.h"
+#include <initializer_list>
+
+struct ImpOpBits {
+  u64 w[8] = {};
+  constexpr ImpOpBits(std::initializer_list<u16> ops) {
+    for (u16 op : ops)
+      w[op >> 6] |= 1ull << (op & 63);
+  }
+};
 
 // For discovery, collect the same names that extension selection tests.
 struct ExtQuery {

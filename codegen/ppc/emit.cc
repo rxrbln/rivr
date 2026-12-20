@@ -371,6 +371,11 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
     ri.tailCall = P_TAIL;
     ri.entry = P_ENTRY;
   }
+  static_assert(OP_COUNT <= 512, "ppcImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits ppcImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      ISEL, SC, ATOMIC_RMW, ATOMIC_CAS};
+  impOpBits = ppcImpOps.w;
 }
 
 void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

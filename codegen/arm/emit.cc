@@ -415,6 +415,12 @@ ARM::ARM(bool macos, bool krnl) {
   addRange(RC_FP, V0 + 16, V0 + 31, false, false, 1);
   // NEON vectors spill through the floats' pair too
   setScratch(RC_VEC, V30, V31, 3);
+  static_assert(OP_COUNT <= 512, "armImpOps covers opcodes 0..511");
+  static constexpr ImpOpBits armImpOps = {
+      P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+      VLDSEG, ZLDSEG, VLDSEGL, VSTSEG, ZSTSEG, VSTSEGL,
+      MOPSCOPY, MOPSSET, ATOMIC_RMW, ATOMIC_CAS, SVC};
+  impOpBits = armImpOps.w;
 }
 
 void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
