@@ -3056,17 +3056,8 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       if (r != 16 && r != 24)  // the scratch registers
         mf.order[RC_VEC].push(V0 + r);
   }
-  if (f.hasAlloca) {
-    Vec<u32>& o = mf.order[RC_INT];
-    if (!o.n)
-      for (u32 r : ri.order[RC_INT])
-        o.push(r);
-    u32 k = 0;
-    for (u32 r : o)
-      if (r != S0)
-        o[k++] = r;
-    o.resize(k);
-  }
+  if (f.hasAlloca)
+    reserveRegs(mf, RC_INT, S0);
   s.run();
   if (s.usesVxrm && mf.blocks.n) {
     MInst vx = mI(CSRWI_VXRM, ZERO, ZERO, 0x00A);

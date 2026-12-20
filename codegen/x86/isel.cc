@@ -5522,17 +5522,8 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
   s.initMuxFold();
   s.findLoops();
-  if (f.hasAlloca) {
-    Vec<u32>& o = mf.order[RC_INT];
-    if (!o.n)
-      for (u32 r : ri.order[RC_INT])
-        o.push(r);
-    u32 k = 0;
-    for (u32 r : o)
-      if (r != RBP)
-        o[k++] = r;
-    o.resize(k);
-  }
+  if (f.hasAlloca)
+    reserveRegs(mf, RC_INT, RBP);
   s.run();
   if (s.pcb)
     placePcBase(f, mf, s.pcb);

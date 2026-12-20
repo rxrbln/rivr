@@ -2779,17 +2779,8 @@ struct Sel : ISel {
 }  // namespace
 
 void PPC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  if (f.hasAlloca) {
-    Vec<u32>& o = mf.order[RC_INT];
-    if (!o.n)
-      for (u32 r : ri.order[RC_INT])
-        o.push(r);
-    u32 k = 0;
-    for (u32 r : o)
-      if (r != R31)
-        o[k++] = r;
-    o.resize(k);
-  }
+  if (f.hasAlloca)
+    reserveRegs(mf, RC_INT, R31);
   Sel s(m, f, mf, *this, w32 && this->pic);
   s.run();
 }

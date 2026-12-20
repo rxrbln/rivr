@@ -2273,8 +2273,6 @@ void X86::finalize(MFunc& f) {
     for (auto& s : savedX)
       regs.set(s.first);
     frameNeed(f, *this, regs, need);
-    if (f.hasAlloca && need.n)
-      need[0] = 1;
   }
 
   patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_PCREL);
@@ -2311,18 +2309,8 @@ void X86::finalize(MFunc& f) {
     if (local)
       markCfiDef(push2i(pro, SUBI, RSP, local), F + W);
     if (f.hasAlloca) {
-      MInst& mv = pushP(pro, P_MV);
-      mv.nd = 1;
-      mv.nu = 1;
-      mv.r[0] = RBP;
-      mv.r[1] = RSP;
-      markCfiCfaReg(mv, dwarfReg(RBP), F + W);
-      MInst& rmv = pushP(epi, P_MV);
-      rmv.nd = 1;
-      rmv.nu = 1;
-      rmv.r[0] = RSP;
-      rmv.r[1] = RBP;
-      markCfiCfaReg(rmv, dwarfReg(RSP), F + W);
+      markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), F + W);
+      markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), F + W);
     }
     if (local)
       markCfiDef(push2i(epi, ADDI, RSP, local), W + (i64)saved.n * W);
@@ -2348,18 +2336,8 @@ void X86::finalize(MFunc& f) {
     markCfiSave(m, dwarfReg(s.first), s.second - F - W);
   }
   if (f.hasAlloca) {
-    MInst& mv = pushP(pro, P_MV);
-    mv.nd = 1;
-    mv.nu = 1;
-    mv.r[0] = RBP;
-    mv.r[1] = RSP;
-    markCfiCfaReg(mv, dwarfReg(RBP), F + W);
-    MInst& rmv = pushP(epi, P_MV);
-    rmv.nd = 1;
-    rmv.nu = 1;
-    rmv.r[0] = RSP;
-    rmv.r[1] = RBP;
-    markCfiCfaReg(rmv, dwarfReg(RSP), F + W);
+    markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), F + W);
+    markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), F + W);
   }
   for (auto& s : savedX) {
     MInst& m = pushLd(epi, MOVDQU_LD, s.first, RSP, s.second);

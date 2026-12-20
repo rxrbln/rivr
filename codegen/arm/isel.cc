@@ -3113,17 +3113,8 @@ void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     for (u32 r = 8; r < 16; r++)
       mf.order[RC_FP].push(V0 + r);
   }
-  if (f.hasAlloca) {
-    Vec<u32>& o = mf.order[RC_INT];
-    if (!o.n)
-      for (u32 r : ri.order[RC_INT])
-        o.push(r);
-    u32 k = 0;
-    for (u32 r : o)
-      if (r != X29)
-        o[k++] = r;
-    o.resize(k);
-  }
+  if (f.hasAlloca)
+    reserveRegs(mf, RC_INT, X29);
   Sel s(m, f, mf, ext);
   s.tgt = this;
   s.supportsTls = !macho;

@@ -1253,16 +1253,8 @@ void ARM::finalize(MFunc& f) {
   for (MSlot& s : f.slots)
     if (!s.size && s.align >= 16)
       s.offset = nVec++;
-  if (f.hasAlloca) {
-    f.usedRegs.set(X29);
-    for (MBlock& b : f.blocks)
-      for (MInst& m : b.insts)
-        if ((m.flags & (MF_FRAME | MF_INARG)) && !(m.flags & MF_DBG)) {
-          u32 base = m.nd == 0 ? 0u : (u32)m.nd;
-          if (base < (u32)m.nd + m.nu && m.r[base] == SP)
-            m.r[base] = X29;
-        }
-  }
+  if (f.hasAlloca)
+    framePointer(f, SP, X29);
   FrameSpec spec;
   spec.sp = SP;
   spec.nPhys = NPHYS;
@@ -1373,8 +1365,6 @@ void ARM::finalize(MFunc& f) {
   }
   if (!nVec && !fr.F)
     return;
-  if (f.hasAlloca && fr.need.n)
-    fr.need[0] = 1;
   Vec<MInst> pro, epi;
   if (nVec)
     pushI(pro, ADDVL, SP, SP, -nVec);

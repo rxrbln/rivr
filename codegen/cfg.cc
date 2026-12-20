@@ -954,6 +954,26 @@ void Target::computeFrameNeed(MFunc& f, u32 sp, const Vec<Pair<u32, i64>>& saved
   frameNeed(f, *this, regs, need);
 }
 
+void Target::reserveRegs(MFunc& f, u32 rc, u32 r, u32 r2) {
+  Vec<u32>& o = f.order[rc];
+  if (!o.n)
+    for (u32 x : ri.order[rc])
+      o.push(x);
+  u32 k = 0;
+  for (u32 x : o)
+    if (x != r && x != r2)
+      o[k++] = x;
+  o.resize(k);
+}
+
+void framePointer(MFunc& f, u32 sp, u32 fp) {
+  f.usedRegs.set(fp);
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts)
+      if ((m.flags & (MF_FRAME | MF_INARG)) && !(m.flags & MF_DBG) && m.nu && m.r[m.nd] == sp)
+        m.r[m.nd] = fp;
+}
+
 void Target::computeFrameNeedRegs(MFunc& f, u32 sp, const Vec<u32>& saved, const Vec<u32>* saved2, Vec<u8>& need) {
   RegSet regs;
   if (sp != ~0u)

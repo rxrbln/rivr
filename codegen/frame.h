@@ -28,6 +28,10 @@ u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const V
 // included; debug markers do not count
 void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need, bool stopOnEntry = false);
 
+// With alloca sp moves: frame slots and stack arguments are addressed from
+// fp (their base operand r[nd]), which holds sp after the prologue
+void framePointer(MFunc& f, u32 sp, u32 fp);
+
 // Resolve MF_FRAME and MF_INARG immediate offsets and mask instruction flags
 void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags);
 

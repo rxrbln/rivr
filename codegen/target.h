@@ -144,6 +144,8 @@ struct Target : TargetCost, ObjTarget {
                          const Vec<MInst>* epiHead = nullptr);
   void computeFrameNeed(MFunc& f, u32 sp, const Vec<Pair<u32, i64>>& saved, Vec<u8>& need);
   void computeFrameNeedRegs(MFunc& f, u32 sp, const Vec<u32>& saved, const Vec<u32>* saved2, Vec<u8>& need);
+  // takes r (and r2) out of class rc's allocation order of f
+  void reserveRegs(MFunc& f, u32 rc, u32 r, u32 r2 = ~0u);
   void markCalleeSavedDefs(MFunc& f, u32 watchReg = ~0u, bool* watchSeen = nullptr);
   // a target option -mNAME (as GCC's -m options); false if the target has none such
   virtual bool machineOption(std::string_view name) { return false; }

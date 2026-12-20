@@ -1353,17 +1353,7 @@ void RISCV::afterAlloc(MFunc& f) {
 }
 
 // s0 keeps the fixed frame's stack pointer, t6 a vector slot's address
-void RISCV::reserveScalable(MFunc& f) {
-  Vec<u32>& o = f.order[RC_INT];
-  if (!o.n)
-    for (u32 r : ri.order[RC_INT])
-      o.push(r);
-  u32 k = 0;
-  for (u32 r : o)
-    if (r != S0 && r != T6)
-      o[k++] = r;
-  o.resize(k);
-}
+void RISCV::reserveScalable(MFunc& f) { reserveRegs(f, RC_INT, S0, T6); }
 
 // Vector spill slots are vlenb bytes per register of a group (RVV 1.0, 3.4.2):
 // below the fixed frame, slot j at s0 - its end * vlenb, the outgoing
@@ -1386,20 +1376,10 @@ void RISCV::finalize(MFunc& f) {
       if (f.slots[s].scalable && used[s])
         f.slots[s].offset = units += regs;
   }
-  if (units || f.hasAlloca) {
-    f.usedRegs.set(S0);
-    for (MBlock& b : f.blocks)
-      for (MInst& m : b.insts)
-        if ((m.flags & (MF_FRAME | MF_INARG)) && !(m.flags & MF_DBG)) {
-          u32 base = m.nd == 0 ? 0u : (u32)m.nd;
-          if (base < (u32)m.nd + m.nu && m.r[base] == SP)
-            m.r[base] = S0;
-        }
-  }
+  if (units || f.hasAlloca)
+    framePointer(f, SP, S0);
   FrameResult fr;
   layoutFrame(f, spec, fr);
-  if (f.hasAlloca && fr.need.n)
-    fr.need[0] = 1;
   Vec<MInst> pro, epi;
   if (units || f.hasAlloca) {
     // s0 = the stack pointer of the fixed frame, then units * vlenb and the outgoing arguments below it
