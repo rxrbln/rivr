@@ -601,7 +601,7 @@ struct AlphaEmitter : Emitter {
   u32 funcAlign() override { return 16; }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
-  bool isCondBr(const MInst& m) override { return info[m.op].fmt == F_BR; }
+  bool isCondBr(const MInst& m) override { return m.op < OP_COUNT && info[m.op].fmt == F_BR; }
   void invert(MInst& m) override { m.op = (u16)(BEQ + ((m.op - BEQ) ^ 1)); }
   // 0: the direct branch (+-4 MB); 1: through $at (the inverted branch over it)
   u8 relax(const MInst& m, i64 d) override { return fits21((d - 4) >> 2) ? 0 : 1; }
@@ -841,7 +841,7 @@ const char* Alpha::regName(u32 r, char* buf) {
 }
 
 u8 Alpha::symKind(u16 op) {
-  return stdSymKind(op, op == P_J || op == P_LAB || info[op].fmt == F_BR, P_CALL, P_TAIL, P_LAF, P_LA);
+  return stdSymKind(op, op == P_J || op == P_LAB || (op < OP_COUNT && info[op].fmt == F_BR), P_CALL, P_TAIL, P_LAF, P_LA);
 }
 
 // BRADDR for bsr; GPDISP from the ldah to its lda 4 bytes on; the gp
