@@ -30,12 +30,15 @@ enum { SHT_PROGBITS = 1,
        SHT_DYNAMIC = 6,
        SHT_NOBITS = 8,
        SHT_REL = 9,
-       SHT_DYNSYM = 11 };
+       SHT_DYNSYM = 11,
+       SHT_GROUP = 17 };
 enum { SHF_WRITE = 1,
        SHF_ALLOC = 2,
        SHF_EXECINSTR = 4,
        SHF_INFO_LINK = 0x40,
+       SHF_GROUP = 0x200,
        SHF_TLS = 0x400 };
+enum { GRP_COMDAT = 1 };
 enum { STB_LOCAL = 0,
        STB_GLOBAL = 1,
        STB_WEAK = 2 };
@@ -261,7 +264,7 @@ struct ElfFile {
       symbol(st, s);
     u32 symIdx = secs.n;
     for (Sec& s : secs)
-      if ((s.type == SHT_RELA || s.type == SHT_REL) && !s.link)
+      if ((s.type == SHT_RELA || s.type == SHT_REL || s.type == SHT_GROUP) && !s.link)
         s.link = symIdx;
     Sec& sy = secs[section(".symtab", SHT_SYMTAB, 0, 0, st.b.n, 8, &st.b)];
     sy.link = symIdx + 1;
@@ -706,44 +709,94 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     for (DwarfFix& f : s.fixes)
       setN(&s.data[f.off], 0, f.size, T.bigEndian);
   const char* rel = T.elfRel ? ".rel" : ".rela";
+  // Custom ELF sections from section("...") attributes, plus per-symbol COMDAT
+  // sections (.text.<sym> / .<sec>.<sym>) for STB_WEAK C++ inline/template symbols.
+  Vec<u32> fSecName, dSecName;
+  fSecName.assign(o.funcs.n, 0);
+  for (u32 i = 0; i < o.funcs.n; i++) {
+    if (!o.funcs[i].emitted)
+      continue;
+    if (o.funcs[i].section) {
+      fSecName[i] = o.funcs[i].section;
+    } else if (!o.funcs[i].local && o.funcs[i].weak && o.funcs[i].name) {
+      StrBuf sn;
+      sn.put(".text.").put(S(o.funcs[i].name));
+      fSecName[i] = sn.intern();
+    }
+  }
+  dSecName.assign(o.dataOff.n, 0);
+  for (u32 g = 0; g < o.dataOff.n; g++) {
+    if (o.dataSec[g] == Global::NONE)
+      continue;
+    if (g < o.dataSection.n && o.dataSection[g]) {
+      dSecName[g] = o.dataSection[g];
+    } else if (g < o.dataExport.n && o.dataExport[g] == 2 && o.dataName[g]) {
+      static const char* const pfx[] = {".rodata.", ".data.", ".bss.", ".data.rel.ro.", ".tdata.", ".tbss."};
+      StrBuf sn;
+      sn.put(pfx[o.dataSec[g]]).put(S(o.dataName[g]));
+      dSecName[g] = sn.intern();
+    }
+  }
   // loop heads align within it (Emitter::loopAlign)
-  // linker relaxation: not with code lengths in tables (DWARF, frames)
+  // linker relaxation: not with code lengths in tables (DWARF, frames) or split sections
   bool relax = T.linkRelax && !debug && o.ehSyms < 0;
-  for (const ObjFunc& fn : o.funcs)
-    relax &= !fn.emitted || !fn.section;
+  for (u32 i = 0; i < o.funcs.n; i++)
+    relax &= !o.funcs[i].emitted || !fSecName[i];
   u16 secIdx[Global::NONE] = {};  // by Global::Sect
   // gp's range as the linker counts it shrinks by the largest section alignment
   u16 textIdx = e.addCoreSections(o, L0, T.linkRelax ? o.usedAlign : o.textAlign, secIdx, 1);
 
-  // Custom ELF sections from section("...") attributes on functions and globals.
   Vec<u32> cCodeSyms, cDataSyms;
+  Vec<i32> cCodeWeakFn, cDataWeakGlob;
+  Vec<i32> fCustomIdx, dCustomIdx;
   Vec<u8> cDataWrite;
+  fCustomIdx.assign(o.funcs.n, -1);
+  dCustomIdx.assign(o.dataOff.n, -1);
+  u32 nComdat = 0;
   for (u32 i = 0; i < o.funcs.n; i++)
-    if (o.funcs[i].emitted && o.funcs[i].section) {
-      bool seen = false;
-      for (u32 s : cCodeSyms)
-        seen |= s == o.funcs[i].section;
-      if (!seen)
-        cCodeSyms.push(o.funcs[i].section);
+    if (o.funcs[i].emitted && fSecName[i]) {
+      bool isComdat = !o.funcs[i].section && !o.funcs[i].local && o.funcs[i].weak;
+      i32 found = -1;
+      if (!isComdat)
+        for (u32 k = 0; k < cCodeSyms.n; k++)
+          if (cCodeWeakFn[k] < 0 && cCodeSyms[k] == fSecName[i]) {
+            found = (i32)k;
+            break;
+          }
+      if (found < 0) {
+        found = (i32)cCodeSyms.n;
+        cCodeSyms.push(fSecName[i]);
+        cCodeWeakFn.push(isComdat ? (i32)i : -1);
+        if (isComdat)
+          nComdat++;
+      }
+      fCustomIdx[i] = found;
     }
   for (u32 g = 0; g < o.dataOff.n; g++)
-    if (o.dataSec[g] != Global::NONE && g < o.dataSection.n && o.dataSection[g]) {
+    if (o.dataSec[g] != Global::NONE && dSecName[g]) {
+      bool isComdat = !(g < o.dataSection.n && o.dataSection[g]) && g < o.dataExport.n && o.dataExport[g] == 2;
       bool wr = o.dataSec[g] == Global::DATA || o.dataSec[g] == Global::BSS ||
-                o.dataSec[g] == Global::TDATA || o.dataSec[g] == Global::TBSS;
+                o.dataSec[g] == Global::RELRO || o.dataSec[g] == Global::TDATA || o.dataSec[g] == Global::TBSS;
       bool tls = o.dataSec[g] == Global::TDATA || o.dataSec[g] == Global::TBSS;
       u8 fl = (u8)((wr ? 1 : 0) | (tls ? 2 : 0));
       i32 found = -1;
-      for (u32 k = 0; k < cDataSyms.n; k++)
-        if (cDataSyms[k] == o.dataSection[g]) {
-          found = (i32)k;
-          break;
-        }
+      if (!isComdat)
+        for (u32 k = 0; k < cDataSyms.n; k++)
+          if (cDataWeakGlob[k] < 0 && cDataSyms[k] == dSecName[g]) {
+            found = (i32)k;
+            break;
+          }
       if (found < 0) {
-        cDataSyms.push(o.dataSection[g]);
+        found = (i32)cDataSyms.n;
+        cDataSyms.push(dSecName[g]);
         cDataWrite.push(fl);
+        cDataWeakGlob.push(isComdat ? (i32)g : -1);
+        if (isComdat)
+          nComdat++;
       } else {
         cDataWrite[(u32)found] |= fl;
       }
+      dCustomIdx[g] = found;
     }
 
   enum { OWN_RELA_TEXT = 0,
@@ -758,7 +811,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   u32 ownCData = ownCRela + cCodeSyms.n;
   u32 ownBtf = ownCData + cDataSyms.n;
   u32 ownCDataRela = ownBtf + (emitBtf ? 2 : 0);
-  e.owned.resize(ownCDataRela + cDataSyms.n);  // sized up front, sections point into it
+  u32 ownGroup = ownCDataRela + cDataSyms.n;
+  e.owned.resize(ownGroup + nComdat);  // sized up front, sections point into it
 
   Vec<u16> fSecOv;
   Vec<u32> fOffOv;
@@ -768,13 +822,13 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     fOffOv[i] = o.funcs[i].off;
   u32 fAl = o.usedAlign ? o.usedAlign : 4;
   if (filterText) {
-    // Strip custom-section functions out of .text so libbpf does not see duplicate code.
+    // Strip custom-section and COMDAT functions out of .text.
     Vec<u8>& tbuf = e.owned[ownText];
     if (o.startSize)
       for (u32 b = 0; b < o.startSize; b++)
         tbuf.push(o.text[o.startOff + b]);
     for (u32 i = 0; i < o.funcs.n; i++) {
-      if (!o.funcs[i].emitted || o.funcs[i].section)
+      if (!o.funcs[i].emitted || fSecName[i])
         continue;
       while (tbuf.n & (fAl - 1))
         tbuf.push(o.padByte);
@@ -785,11 +839,31 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     e.secs[textIdx].data = tbuf.n ? &tbuf : nullptr;
     e.secs[textIdx].size = tbuf.n;
   }
-  Vec<u16> cCodeIdx;
+  Vec<u16> cCodeIdx, cCodeGrp;
+  Vec<u32> cCodeGrpOwn;
+  cCodeGrp.assign(cCodeSyms.n, 0);
+  cCodeGrpOwn.assign(cCodeSyms.n, 0);
+  u32 nextGrp = 0;
   for (u32 c = 0; c < cCodeSyms.n; c++) {
     Vec<u8>& buf = e.owned[ownCCode + c];
+    if (cCodeWeakFn[c] >= 0) {
+      u32 fi = (u32)cCodeWeakFn[c];
+      fOffOv[fi] = 0;
+      buf.resize(o.funcs[fi].size);
+      if (o.funcs[fi].size)
+        memcpy(buf.p, &o.text[o.funcs[fi].off], o.funcs[fi].size);
+      u32 go = ownGroup + nextGrp++;
+      u16 gs = e.section(".group", SHT_GROUP, 0, 0, 0, 4, &e.owned[go]);
+      e.secs[gs].entsize = 4;
+      cCodeGrp[c] = gs;
+      cCodeGrpOwn[c] = go;
+      u16 si = e.section(S(cCodeSyms[c]), SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR | SHF_GROUP, 0, buf.n, o.textAlign, &buf);
+      cCodeIdx.push(si);
+      fSecOv[fi] = si;
+      continue;
+    }
     for (u32 i = 0; i < o.funcs.n; i++) {
-      if (!o.funcs[i].emitted || o.funcs[i].section != cCodeSyms[c])
+      if (!o.funcs[i].emitted || fCustomIdx[i] != (i32)c)
         continue;
       while (buf.n & (fAl - 1))
         buf.push(o.padByte);
@@ -800,21 +874,23 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     u16 si = e.section(S(cCodeSyms[c]), SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, buf.n, o.textAlign, &buf);
     cCodeIdx.push(si);
     for (u32 i = 0; i < o.funcs.n; i++)
-      if (o.funcs[i].emitted && o.funcs[i].section == cCodeSyms[c])
+      if (o.funcs[i].emitted && fCustomIdx[i] == (i32)c)
         fSecOv[i] = si;
   }
 
   Vec<u16> dSecOv;
   Vec<u64> dOffOv;
-  Vec<u16> cDataIdx;
+  Vec<u16> cDataIdx, cDataGrp;
+  Vec<u32> cDataGrpOwn;
   dSecOv.assign(o.dataOff.n, 0);
   dOffOv.assign(o.dataOff.n, 0);
+  cDataGrp.assign(cDataSyms.n, 0);
+  cDataGrpOwn.assign(cDataSyms.n, 0);
   for (u32 c = 0; c < cDataSyms.n; c++) {
     Vec<u8>& buf = e.owned[ownCData + c];
     u32 secAl = 8;
-    for (u32 g = 0; g < o.dataOff.n; g++) {
-      if (o.dataSec[g] == Global::NONE || g >= o.dataSection.n || o.dataSection[g] != cDataSyms[c])
-        continue;
+    bool zero = true;
+    auto copyGlob = [&](u32 g) {
       u32 al = (o.ir && g < o.ir->globals.n && o.ir->globals[g].align) ? o.ir->globals[g].align : 1;
       if (al > secAl)
         secAl = al;
@@ -833,23 +909,39 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
         memcpy(&buf[at], &(*src)[(u32)o.dataOff[g]], (size_t)sz);
       else if (sz)
         memset(&buf[at], 0, (size_t)sz);
+      zero &= o.dataSec[g] == Global::BSS || o.dataSec[g] == Global::TBSS;
+    };
+    if (cDataWeakGlob[c] >= 0) {
+      copyGlob((u32)cDataWeakGlob[c]);
+    } else {
+      for (u32 g = 0; g < o.dataOff.n; g++)
+        if (dCustomIdx[g] == (i32)c)
+          copyGlob(g);
     }
-    u64 fl = SHF_ALLOC | ((cDataWrite[c] & 1) ? SHF_WRITE : 0) | ((cDataWrite[c] & 2) ? SHF_TLS : 0);
-    bool zero = true;
-    for (u32 g = 0; g < o.dataOff.n; g++)
-      zero &= o.dataSec[g] == Global::BSS || o.dataSec[g] == Global::TBSS ||
-              o.dataSec[g] == Global::NONE || o.dataSection[g] != cDataSyms[c];
+    u64 fl = SHF_ALLOC | ((cDataWrite[c] & 1) ? SHF_WRITE : 0) | ((cDataWrite[c] & 2) ? SHF_TLS : 0) |
+             (cDataWeakGlob[c] >= 0 ? (u64)SHF_GROUP : 0);
     std::string_view sn = S(cDataSyms[c]);
     u32 sht = zero ? SHT_NOBITS : SHT_PROGBITS;
     if (!zero && (sn == ".init_array" || sn.substr(0, 12) == ".init_array."))
       sht = 14;  // SHT_INIT_ARRAY
     else if (!zero && (sn == ".fini_array" || sn.substr(0, 12) == ".fini_array."))
       sht = 15;  // SHT_FINI_ARRAY
+    if (cDataWeakGlob[c] >= 0) {
+      u32 go = ownGroup + nextGrp++;
+      u16 gs = e.section(".group", SHT_GROUP, 0, 0, 0, 4, &e.owned[go]);
+      e.secs[gs].entsize = 4;
+      cDataGrp[c] = gs;
+      cDataGrpOwn[c] = go;
+    }
     u16 si = e.section(S(cDataSyms[c]), sht, fl, 0, buf.n, secAl, zero ? nullptr : &buf);
     cDataIdx.push(si);
-    for (u32 g = 0; g < o.dataOff.n; g++)
-      if (o.dataSec[g] != Global::NONE && g < o.dataSection.n && o.dataSection[g] == cDataSyms[c])
-        dSecOv[g] = si;
+    if (cDataWeakGlob[c] >= 0) {
+      dSecOv[(u32)cDataWeakGlob[c]] = si;
+    } else {
+      for (u32 g = 0; g < o.dataOff.n; g++)
+        if (dCustomIdx[g] == (i32)c)
+          dSecOv[g] = si;
+    }
   }
 
   // Clear core data sections that contain only custom-section globals so libbpf
@@ -901,18 +993,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   };
   Vec<DSpan> dSpans;
   if (cDataIdx.n) {
-    for (u32 g = 0; g < o.dataOff.n; g++) {
-      if (!dSecOv[g] || !o.dataSize[g])
-        continue;
-      i32 cIdx = -1;
-      for (u32 c = 0; c < cDataIdx.n; c++)
-        if (cDataIdx[c] == dSecOv[g]) {
-          cIdx = (i32)c;
-          break;
-        }
-      if (cIdx >= 0)
-        dSpans.push(DSpan{o.dataSec[g], o.dataOff[g], o.dataOff[g] + o.dataSize[g], dOffOv[g], cIdx});
-    }
+    for (u32 g = 0; g < o.dataOff.n; g++)
+      if (dCustomIdx[g] >= 0 && o.dataSize[g])
+        dSpans.push(DSpan{o.dataSec[g], o.dataOff[g], o.dataOff[g] + o.dataSize[g], dOffOv[g], dCustomIdx[g]});
     msort(dSpans, [](const DSpan& a, const DSpan& b) {
       return a.sect != b.sect ? a.sect < b.sect : a.off < b.off;
     });
@@ -937,18 +1020,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   };
   Vec<FSpan> fSpans;
   if (filterText) {
-    for (u32 fi = 0; fi < o.funcs.n; fi++) {
-      if (!o.funcs[fi].emitted)
-        continue;
-      i32 cIdx = -1;
-      if (fSecOv[fi])
-        for (u32 c = 0; c < cCodeIdx.n; c++)
-          if (cCodeIdx[c] == fSecOv[fi]) {
-            cIdx = (i32)c;
-            break;
-          }
-      fSpans.push(FSpan{o.funcs[fi].off, o.funcs[fi].off + o.funcs[fi].size, fi, cIdx});
-    }
+    for (u32 fi = 0; fi < o.funcs.n; fi++)
+      if (o.funcs[fi].emitted)
+        fSpans.push(FSpan{o.funcs[fi].off, o.funcs[fi].off + o.funcs[fi].size, fi, fCustomIdx[fi]});
     std::sort(fSpans.p, fSpans.p + fSpans.n, [](const FSpan& a, const FSpan& b) { return a.off < b.off; });
   }
   auto routeCode = [&](u32 off, i32& cIdx, i64& cDelta) {
@@ -1034,14 +1108,25 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       gpSym = e.globalIndex(e.global(T.gpSym, STB_GLOBAL, STT_NOTYPE, 0, 0, 0));
     }
 
-  auto relaSec = [&](const char* sfx, u16 target, Vec<u8>& data) {
+  auto relaSec = [&](const char* sfx, u16 target, Vec<u8>& data, bool inGroup = false) -> u16 {
     if (!data.n)
-      return;
+      return 0;
     StrBuf name;
     name.put(rel).put(sfx);
-    u16 s = e.section(name.c_str(), T.elfRel ? SHT_REL : SHT_RELA, SHF_INFO_LINK, 0, data.n, e.is64 ? 8 : 4, &data);
+    u16 s = e.section(name.c_str(), T.elfRel ? SHT_REL : SHT_RELA, SHF_INFO_LINK | (inGroup ? (u64)SHF_GROUP : 0), 0, data.n, e.is64 ? 8 : 4, &data);
     e.secs[s].info = target;
     e.secs[s].entsize = (e.is64 ? 8 : 4) * (T.elfRel ? 2 : 3);
+    return s;
+  };
+  auto fillGroup = [&](u16 grpSec, u32 grpOwn, u32 sigSym, u16 memSec, u16 relSec) {
+    e.secs[grpSec].info = sigSym;
+    Out g{Vec<u8>(), e.be, e.is64};
+    g.u32_(GRP_COMDAT);
+    g.u32_(memSec);
+    if (relSec)
+      g.u32_(relSec);
+    e.owned[grpOwn] = std::move(g.b);
+    e.secs[grpSec].size = e.owned[grpOwn].n;
   };
   Out rt{Vec<u8>(), e.be, e.is64};
   for (u32 i = 0; i < o.relocs.n; i++) {
@@ -1049,7 +1134,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     i32 cIdx;
     i64 cDelta;
     routeCode(r.off, cIdx, cDelta);
-    Out cTmp{cIdx >= 0 ? std::move(e.owned[ownCRela + (u32)cIdx]) : Vec<u8>(), e.be, e.is64};
+    Out cTmp{Vec<u8>(), e.be, e.is64};
+    if (cIdx >= 0)
+      cTmp.b = std::move(e.owned[ownCRela + (u32)cIdx]);
     Out& dstR = cIdx >= 0 ? cTmp : rt;
     Vec<u8>& dstBytes = cIdx >= 0 ? e.owned[ownCCode + (u32)cIdx] : (filterText ? e.owned[ownText] : o.text);
     for (ElfReloc& x : perReloc[i]) {
@@ -1081,8 +1168,11 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     sortRelas(rt);
   e.owned[OWN_RELA_TEXT] = std::move(rt.b);
   relaSec(".text", textIdx, e.owned[OWN_RELA_TEXT]);
-  for (u32 c = 0; c < cCodeSyms.n; c++)
-    relaSec(S(cCodeSyms[c]), cCodeIdx[c], e.owned[ownCRela + c]);
+  for (u32 c = 0; c < cCodeSyms.n; c++) {
+    u16 rs = relaSec(S(cCodeSyms[c]), cCodeIdx[c], e.owned[ownCRela + c], cCodeGrp[c] != 0);
+    if (cCodeGrp[c])
+      fillGroup(cCodeGrp[c], cCodeGrpOwn[c], funcSym[(u32)cCodeWeakFn[c]], cCodeIdx[c], rs);
+  }
   // address words in data (sites inside custom-section globals go to .rela<sec>)
   for (u32 k = 0; k < 3; k++) {
     u8 sect = k == 0 ? Global::DATA : k == 1 ? Global::RELRO
@@ -1114,8 +1204,11 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
                                       : ".tdata",
             secIdx[sect], e.owned[OWN_RELA_DATA + k]);
   }
-  for (u32 c = 0; c < cDataIdx.n; c++)
-    relaSec(S(cDataSyms[c]), cDataIdx[c], e.owned[ownCDataRela + c]);
+  for (u32 c = 0; c < cDataIdx.n; c++) {
+    u16 rs = relaSec(S(cDataSyms[c]), cDataIdx[c], e.owned[ownCDataRela + c], cDataGrp[c] != 0);
+    if (cDataGrp[c])
+      fillGroup(cDataGrp[c], cDataGrpOwn[c], dataSym[(u32)cDataWeakGlob[c]], cDataIdx[c], rs);
+  }
   for (u32 k = 0; k < dbg.n; k++) {
     Out rd{Vec<u8>(), e.be, e.is64};
     for (DwarfFix& f : dbg[k].fixes) {
