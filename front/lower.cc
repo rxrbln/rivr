@@ -1819,7 +1819,13 @@ struct Lower {
     case T_LE: return bin(u ? Op::LeU : Op::LeS, a, b);
     case T_GT: return bin(u ? Op::LtU : Op::LtS, b, a);
     case T_GE: return bin(u ? Op::LeU : Op::LeS, b, a);
-    default: return arith(e->op, a, b, t);
+    default: {
+      Inst* r = arith(e->op, a, b, t);
+      // only this division: a simplification may give another value
+      if (e->exact && (r->op == Op::DivS || r->op == Op::DivU) && r->args[0] == a && r->args[1] == b)
+        r->ptr = true;
+      return r;
+    }
     }
   }
 

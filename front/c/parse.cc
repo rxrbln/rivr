@@ -4198,14 +4198,20 @@ struct CParser {
           Type* t = tintptr();
           Expr* d = mkBin(T_MINUS, cast(a, t), cast(b, t), t, l);
           Type* vt = av ? a->ty->elem : b->ty->elem;
-          return mkBin(T_SLASH, d, cast(vlaSize(vt, l), t), t, l);
+          Expr* q = mkBin(T_SLASH, d, cast(vlaSize(vt, l), t), t, l);
+          q->exact = true;
+          return q;
         }
         u64 es = stride(a->ty, l);
         if (es != stride(b->ty, l))
           cError(l, "the pointers point to different types");
         Type* t = tintptr();
         Expr* d = mkBin(T_MINUS, cast(a, t), cast(b, t), t, l);
-        return es > 1 ? mkBin(T_SLASH, d, num(es, t, l), t, l) : d;
+        if (es <= 1)
+          return d;
+        Expr* q = mkBin(T_SLASH, d, num(es, t, l), t, l);
+        q->exact = true;
+        return q;
       }
       cError(l, "invalid operands %s and %s", tn(a->ty), tn(b->ty));
     }

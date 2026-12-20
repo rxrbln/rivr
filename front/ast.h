@@ -184,7 +184,8 @@ struct Expr {
   bool cConst : 1;     // C++ const-qualified lvalue
   bool cXval : 1;      // C++ xvalue (rvalue reference result)
   bool cPtrConst : 1;  // C++ pointer-to-const (const T*)
-  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), cPtrConst(false) {}
+  bool exact : 1;      // Binary T_SLASH: no remainder (a pointer difference)
+  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), cPtrConst(false), exact(false) {}
   Loc loc;
   Sym sym = 0;
   Type* ty = nullptr;

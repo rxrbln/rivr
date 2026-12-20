@@ -312,6 +312,21 @@ struct Expander : Rewriter {
     if (ad == 1)
       return rem ? k(0) : negd ? w(Op::Neg, a)
                                : a;
+    // an exact quotient (ptr: a pointer difference): the divisor's power of
+    // two shifted out, then a product with the inverse of its odd part modulo
+    // 2^W (Hacker's Delight, 2nd ed., 10-15)
+    u32 tz = (u32)__builtin_ctzll(ad);
+    u64 odd = ad >> tz;
+    if (i->ptr && !rem && (odd == 1 || has(FT_MUL))) {
+      Inst* q = tz ? w(sign ? Op::ShrA : Op::ShrL, a, k(tz)) : a;
+      if (odd > 1) {
+        u64 inv = odd;  // correct in 3 bits, each step doubles them
+        for (u32 b = 3; b < W; b *= 2)
+          inv *= 2 - odd * inv;
+        q = w(Op::Mul, q, k((i64)(inv & lowMask(W))));
+      }
+      return negd ? w(Op::Neg, q) : q;
+    }
     if (!(ad & (ad - 1))) {
       u32 sh = (u32)__builtin_ctzll(ad);
       if (!sign)
