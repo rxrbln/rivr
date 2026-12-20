@@ -6,9 +6,7 @@
 # (PROG=hexdump tests/tools/hexdump.sh DIR > tests/tools/hexdump.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'Hello, World!\n\000\001\007\010\011\012\013\014\015\177\200\377' > $d/bin
 printf '0123456789abcdef0123456789abcdef0123456789abcdefXYZ' > $d/rep
@@ -19,18 +17,8 @@ printf 'def' > $d/b
 : > $d/empty
 
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > ${to:-$d/out} 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() { cat $d/out; sed "s|$d/||g; s/^/E: /" $d/err; }
 case_() { run "$@"; show; }

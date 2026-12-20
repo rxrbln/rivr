@@ -5,9 +5,8 @@
 # patch (PROG=patch tests/tools/patch.sh DIR > tests/tools/patch.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
+. "$(dirname "$0")/driver.sh"
 mkdir -p $d/sub || exit 1
-export LC_ALL=C
 
 printf 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n' > $d/orig
 printf 'one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nNINE\nten\neleven\n' > $d/mod
@@ -24,18 +23,8 @@ diff -u $d/empty $d/bad > $d/add.patch
 diff -u --label a/sub/target --label b/sub/target $d/orig $d/mod > $d/p1.patch
 
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > $d/out 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() {
 	sed "s|$d/||g" $d/out

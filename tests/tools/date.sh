@@ -2,17 +2,9 @@
 # rivr - the cases of tests/tools/date.rv
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
-run() {
-	printf '== %s\n' "$*"
-	$PROG "$@" > $d/out 2> $d/err
-	echo "-- exit $?"
-	cat $d/out
-	sed 's/^/E: /' $d/err
-}
+run() { run_words "$@"; }
 
 run -u -d @0
 run -u -d @1700000000

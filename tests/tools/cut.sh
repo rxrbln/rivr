@@ -5,9 +5,7 @@
 # cut (PROG=cut tests/tools/cut.sh DIR > tests/tools/cut.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'one\ttwo\tthree\nfour\tfive\n\nno tab here\n\t\tx\t\n' > $d/tabs
 printf 'a:b:c:d:e\n:x::y:\nnone\n::\nabcdef\n' > $d/colon
@@ -24,18 +22,8 @@ awk 'BEGIN { for (i = 1; i <= 15000; i++) printf "%d,", i; print "end"; print "s
 # the input file, then the arguments (@name: the file name in $d); the
 # output into $d/out, or into the file $to
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > ${to:-$d/out} 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() { cat $d/out; sed "s|$d/||; s/^/E: /" $d/err; }
 case_() { run "$@"; show; }

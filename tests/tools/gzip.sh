@@ -7,9 +7,7 @@
 # matches but for the cases marked "(GNU: ...)"
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 : > $d/empty
 printf 'x' > $d/one
@@ -59,18 +57,8 @@ mkdir -p $d/dir
 # the input file, then the arguments (@name: the file name in $d); the
 # output into $d/out, or into the file $to
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > ${to:-$d/out} 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 errs() { sed "s|$d/||; s|^[^ :]*gzip:|gzip:|; /^$/d; s/^/E: /" $d/err; }
 # decompressed output

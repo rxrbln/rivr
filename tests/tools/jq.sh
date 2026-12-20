@@ -5,9 +5,7 @@
 # jq (PROG=jq tests/tools/jq.sh DIR > tests/tools/jq.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 cat > $d/obj.json <<'EOF'
 {"z":1,"a":[10,20,30],"nested":{"k":"hello\n\"world\"\t\\","empty_arr":[],"empty_obj":{}},"flag":true,"nil":null,"neg":-42,"pi":3.14}
@@ -29,18 +27,8 @@ printf 'hello\nworld\nfoo bar\n' > $d/lines.txt
 : > $d/empty
 
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > $d/out 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() {
 	sed "s|$d/||g" $d/out

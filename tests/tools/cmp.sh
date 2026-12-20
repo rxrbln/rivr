@@ -2,9 +2,7 @@
 # rivr - the cases of tests/tools/cmp.rv (PROG=cmp tests/tools/cmp.sh DIR > tests/tools/cmp.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'abc\ndef\nghi\n' > $d/a
 printf 'abc\ndef\nghi\n' > $d/a2
@@ -16,19 +14,8 @@ printf '0123456789abcdef\n' > $d/long1
 printf '0123456789AbcdeF\n' > $d/long2
 
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
-	$PROG "$@" < $d/$in > $d/out 2> $d/err
-	echo "-- exit $?"
-	sed "s|$d/||g" $d/out
-	sed "s|$d/||g; s/^/E: /" $d/err
+	case_run "$@"
+	show
 }
 
 run a @a @a2

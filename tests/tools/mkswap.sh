@@ -2,9 +2,7 @@
 # rivr - the cases of tests/tools/mkswap.rv
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 dd if=/dev/zero of=$d/swap bs=1024 count=64 2>/dev/null
 printf '== -L TESTSWAP\n'

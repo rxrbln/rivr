@@ -2,17 +2,9 @@
 # rivr - the cases of tests/tools/cal.rv (PROG=cal tests/tools/cal.sh DIR > tests/tools/cal.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
-run() {
-	printf '== %s\n' "$*"
-	$PROG "$@" > $d/out 2> $d/err
-	echo "-- exit $?"
-	cat $d/out
-	sed 's/^/E: /' $d/err
-}
+run() { run_words "$@"; }
 
 # leap year 2024, Sunday-first vs Monday-first
 run 2 2024

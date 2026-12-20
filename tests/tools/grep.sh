@@ -5,9 +5,7 @@
 # grep (PROG=/bin/grep tests/tools/grep.sh DIR > tests/tools/grep.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'Hello, World!\nhello again\nabc 123\naaab\nx*y\n(a|b)\na+b?\ndone.\n\n{2}\n\tTab\n' > $d/text
 printf 'one\ntwo\nthree\n' > $d/nums
@@ -30,18 +28,8 @@ awk 'BEGIN { for (i = 1; i <= 15000; i++) printf "%d,", i; print "end"; print "s
 # the input file, then the arguments (@name: the file name in $d); the
 # output into $d/out, or into the file $to
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > ${to:-$d/out} 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() { sed "s|$d/||" $d/out; sed "s|$d/||; s|^[^ :]*grep:|grep:|; s/^/E: /" $d/err; }
 case_() { run "$@"; show; }

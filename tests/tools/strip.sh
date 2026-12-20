@@ -2,9 +2,7 @@
 # rivr - the cases of tests/tools/strip.rv (PROG=strip tests/tools/strip.sh DIR > tests/tools/strip.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 RIVR_BIN=${RIVR:-build/rivr}
 [ -x "$RIVR_BIN" ] || RIVR_BIN=/home/ai/src/rivr/build/rivr

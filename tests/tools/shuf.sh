@@ -2,9 +2,7 @@
 # rivr - the cases of tests/tools/shuf.rv (PROG=shuf tests/tools/shuf.sh DIR > tests/tools/shuf.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'alpha\nbeta\ngamma\ndelta\nepsilon\n' > $d/a
 printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' > $d/seed

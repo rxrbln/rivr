@@ -2,9 +2,8 @@
 # rivr - the cases of tests/tools/file.rv (PROG=file tests/tools/file.sh DIR > tests/tools/file.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
+. "$(dirname "$0")/driver.sh"
 mkdir -p $d/sub || exit 1
-export LC_ALL=C
 
 : > $d/empty
 printf 'hello world\n' > $d/ascii.txt
@@ -51,17 +50,8 @@ printf '\317\372\355\376\007\000\000\001' > $d/test.macho
 printf 'MZ\220\000\003\000' > $d/test.exe
 
 run() {
-	printf '== %s\n' "$*"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
-	$PROG "$@" > $d/out 2> $d/err
-	echo "-- exit $?"
-	sed "s|$d/||g" $d/out
-	sed "s|$d/||g; s/^/E: /" $d/err
+	case_run "" "$@"
+	show
 }
 
 run @sub @empty @ascii.txt @utf8.txt @sh.script @py.script @raw.bin @link @pipe

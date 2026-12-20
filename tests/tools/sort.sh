@@ -5,9 +5,7 @@
 # sort (PROG=sort tests/tools/sort.sh DIR > tests/tools/sort.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'pear\napple\nBanana\n10\n9\n-3\napple\n\nzebra\n' > $d/words
 printf '3.5\n-2\n10\n007\n3.50\n-0\n0\nabc\n-10.25\n 4\n1e3\n.5\n' > $d/nums
@@ -28,18 +26,8 @@ awk 'BEGIN { for (i = 1; i <= 15000; i++) printf "%d,", i; print "end"; print "s
 
 # the input file, then the arguments (@name: the file name in $d)
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > $d/out 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() { cat $d/out; sed "s|$d/||; s/^/E: /" $d/err; }
 case_() { run "$@"; show; }

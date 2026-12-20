@@ -5,9 +5,7 @@
 # join (PROG=join tests/tools/join.sh DIR > tests/tools/join.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'a 1\nb 2\nb 3\nd 4\n' > $d/f1
 printf 'b x\nb y\nc z\nd\n' > $d/f2
@@ -22,18 +20,8 @@ printf '\ta\tx\n' > $d/b2
 : > $d/empty
 
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > ${to:-$d/out} 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() { cat $d/out; sed "s|$d/||g; s/^/E: /" $d/err; }
 case_() { run "$@"; show; }

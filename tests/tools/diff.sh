@@ -5,9 +5,7 @@
 # diff (PROG=diff tests/tools/diff.sh DIR > tests/tools/diff.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'alpha\nbeta\ngamma\ndelta\nepsilon\n' > $d/a
 printf 'alpha\nBETA\ngamma\nzeta\nepsilon\neta\n' > $d/b
@@ -36,18 +34,8 @@ printf 'sub a\n' > $d/d3/sub/f
 printf 'left only\n' > $d/d3/only1
 
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > $d/out 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() {
 	sed "s|$d/||g; s/^\(--- \|+++ \)\([^	]*\)	.*/\1\2/" $d/out

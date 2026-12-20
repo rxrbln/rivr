@@ -2,9 +2,7 @@
 # rivr - the cases of tests/tools/uname.rv
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 cmp_gnu() {
 	printf '== %s\n' "$*"

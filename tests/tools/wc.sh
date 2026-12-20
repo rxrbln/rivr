@@ -5,9 +5,7 @@
 # wc (PROG=wc tests/tools/wc.sh DIR > tests/tools/wc.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'hello world\nfoo\tbar\n' > $d/text
 printf 'one\ntwo\nthree\nfour\n' > $d/lines
@@ -19,18 +17,8 @@ mkdir -p $d/dir
 awk 'BEGIN { for (i = 1; i <= 15000; i++) printf "%d ", i; print "end" }' > $d/long
 
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > ${to:-$d/out} 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() { sed "s|$d/||g" $d/out; sed "s|$d/||g; s/^/E: /" $d/err; }
 case_() { run "$@"; show; }

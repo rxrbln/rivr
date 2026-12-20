@@ -5,9 +5,7 @@
 # comm (PROG=comm tests/tools/comm.sh DIR > tests/tools/comm.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-d=$1
-mkdir -p $d || exit 1
-export LC_ALL=C
+. "$(dirname "$0")/driver.sh"
 
 printf 'apple\nbanana\ncherry\ndate\n' > $d/f1
 printf 'banana\ncherry\nelderberry\nfig\n' > $d/f2
@@ -20,18 +18,8 @@ printf 'beta\ngamma' > $d/nonl2
 : > $d/empty
 
 run() {
-	in=$1
-	shift
-	printf '== %s <%s\n' "$*" "$in"
-	n=$#
-	for a; do
-		case $a in @*) a=$d/${a#@} ;; esac
-		set -- "$@" "$a"
-	done
-	shift $n
 	: > $d/out
-	$PROG "$@" < $d/$in > ${to:-$d/out} 2> $d/err
-	echo "-- exit $?"
+	case_run "$@"
 }
 show() { cat $d/out; sed "s|$d/||g; s/^/E: /" $d/err; }
 case_() { run "$@"; show; }
