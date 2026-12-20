@@ -248,7 +248,7 @@ pub fn format_size(u64 bytes, *u8 buf, isize n) {
         snprintf(buf, n, "%u", bytes);
         return;
     }
-    const [4]u8 SUF = ['K', 'M', 'G', 'T'];
+    const [6]u8 SUF = ['K', 'M', 'G', 'T', 'P', 'E'];
     u64 unit = 1024;
     isize idx = 0;
     while idx < countof(SUF) - 1 && bytes >= unit * 1024 {
@@ -256,11 +256,11 @@ pub fn format_size(u64 bytes, *u8 buf, isize n) {
         idx += 1;
     }
     // tenths rounded up, matching GNU human_readable(human_ceiling)
-    u64 tenths = (bytes * 10 + unit - 1) / unit;
+    u64 tenths = bytes / unit * 10 + ((bytes % unit) * 10 + unit - 1) / unit;
     if tenths < 100 {
         snprintf(buf, n, "%u.%u%c", tenths / 10, tenths % 10, SUF[idx]);
     } else {
-        u64 whole = (bytes + unit - 1) / unit;
+        u64 whole = bytes / unit + (if (bytes % unit != 0) 1 else 0);
         snprintf(buf, n, "%u%c", whole, SUF[idx]);
     }
 }
