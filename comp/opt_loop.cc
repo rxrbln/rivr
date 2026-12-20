@@ -2104,7 +2104,7 @@ bool Opt::balanceSums() {
 RIVR_NOINLINE Inst* Opt::scaleK(Inst* x, i64 m, Block* b, u32& j, const Loc& loc) {
   if (m == 1)
     return x;
-  u32 s = log2of(m);
+  u32 s = exactLog2(m);
   // a shift of a shift by constants: one shift
   if (s < 64 && x->op == Op::Shl && x->ty == IT_W && !x->imm && isC(x->args[1]) && (u64)x->args[1]->imm + s < M.wordBits) {
     s += (u32)x->args[1]->imm;
@@ -2115,7 +2115,7 @@ RIVR_NOINLINE Inst* Opt::scaleK(Inst* x, i64 m, Block* b, u32& j, const Loc& loc
 }
 
 // log2 of a power of two m > 0, else 64
-u32 Opt::log2of(i64 m) {
+u32 Opt::exactLog2(i64 m) {
   if (m <= 0 || (m & (m - 1)))
     return 64;
   u32 s = 0;
@@ -3138,7 +3138,7 @@ RIVR_NOINLINE static bool collectIVGroups(Opt& O, const Opt::Loop& L, Inst* iv, 
           g = &gs.add();
           g->b = base;
           g->m = m;
-          g->s = Opt::log2of(m);
+          g->s = Opt::exactLog2(m);
           g->sym.clear();
           for (Opt::Sym& t : sym)
             g->sym.push(t);
@@ -3329,7 +3329,7 @@ RIVR_NOINLINE static bool pickIVPlan(Opt& O, const Opt::Loop& L, Inst* iv, Inst*
       // a pointer is no spill candidate (more than 8 registers)
       u32 muls = 0;
       for (i64 e : ms)
-        muls += !sc && Opt::log2of(e) == 64 && O.M.addr.intRegs > 8;
+        muls += !sc && Opt::exactLog2(e) == 64 && O.M.addr.intRegs > 8;
       cost = cost * 16 + muls;
       if (regs > slack || (bestCost >= 0 && (cost > bestCost || (cost == bestCost && regs >= bestRegs))))
         continue;
@@ -3706,7 +3706,7 @@ bool Opt::lftr() {
           else if (st->op == Op::Shl && st->args[0] == sr && isC(st->args[1]) && st->args[1]->imm > 0 && st->args[1]->imm < 63)
             e = (u32)st->args[1]->imm;
           else if (st->op == Op::Mul && st->args[0] == sr && isC(st->args[1]))
-            e = log2of(st->args[1]->imm);
+            e = exactLog2(st->args[1]->imm);
           if (e >= 63 || e >= k || (!everyIteration(L, p) && !everyIteration(L, s)))
             continue;
           Inst* p0 = p->args[L.pk];

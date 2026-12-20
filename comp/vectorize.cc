@@ -160,9 +160,6 @@ struct VecBase {
 
   static bool isC(Inst* x) { return x->op == Op::Const; }
   static bool constLike(Inst* x) { return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global; }
-  static u32 lg(u32 sz) { return sz == 1 ? 0 : sz == 2 ? 1
-                                           : sz == 4   ? 2
-                                                       : 3; }
   static void edge(Block* a, Block* b) { irAddEdge(a, b); }
   u32 caps() const { return U.caps[lane - IT_V8]; }
 
@@ -249,7 +246,7 @@ struct VecBase {
     edge(a, t);
     edge(a, e);
   }
-  RIVR_NOINLINE Inst* scaled(Block* b, Inst* idx, u32 sz) { return sz == 1 ? idx : mkW(b, Op::Shl, idx, k(b, lg(sz))); }
+  RIVR_NOINLINE Inst* scaled(Block* b, Inst* idx, u32 sz) { return sz == 1 ? idx : mkW(b, Op::Shl, idx, k(b, log2u(sz))); }
   RIVR_NOINLINE Inst* splatKAt(Block* b, Inst*& s, i64 v) {
     if (!s)
       s = mkV(b, Op::VSplat, k(b, v));
@@ -2807,7 +2804,7 @@ struct Vectorizer : VecBase {
     for (const Mem& c : bodyAddr)
       if (same(c, m) && c.disp == disp && c.sz == m.sz)
         return c.op;
-    Inst*& sc = bodyScaled[lg(m.sz)];
+    Inst*& sc = bodyScaled[log2u(m.sz)];
     if (!sc)
       sc = scaled(b, idx, m.sz);
     Inst* a = mkW(b, m.rev ? Op::Sub : Op::Add, arr(b, m), sc);
@@ -2977,7 +2974,7 @@ struct Vectorizer : VecBase {
         // (it would read what a later element stored; allows qa == pa)
         if (cls(o))
           noAliasPair = false;
-        Inst*& span = spans[lg(q.sz)];
+        Inst*& span = spans[log2u(q.sz)];
         if (!span)
           span = mkW(G, Op::Sub, scaled(G, cnt, q.sz), k(G, 1));
         Mem gp = p;
@@ -3947,7 +3944,7 @@ struct Vectorizer : VecBase {
     u32 w = 8 * g.sz, whole = g.st * w, bits = 8 * S;
     auto at = [&](u32 pos) { return w * (M.bigEndian ? g.st - 1 - pos : pos); };
     auto mask = [&](u32 lb) -> Inst* {
-      Inst*& m = fieldMask[lg(lb)][lg(g.sz)];
+      Inst*& m = fieldMask[log2u(lb)][log2u(g.sz)];
       if (!m)
         m = make(G, Op::VSplat, laneType(lb), k(G, (i64)((1ull << w) - 1)));
       return m;
@@ -4658,7 +4655,7 @@ struct Vectorizer : VecBase {
     x.fl = flushAt && copies;
     x.i = i;
     x.lv = x.whole ? vlen(cur) : nullptr;
-    x.stepV = x.whole && copies > 1 ? (copies == 2 ? mkW(cur, Op::Add, x.lv, x.lv) : mkW(cur, Op::Shl, x.lv, k(cur, lg(copies)))) : x.lv;
+    x.stepV = x.whole && copies > 1 ? (copies == 2 ? mkW(cur, Op::Add, x.lv, x.lv) : mkW(cur, Op::Shl, x.lv, k(cur, log2u(copies)))) : x.lv;
     // A scalar tail or live-out counter needs the actual number of active lanes.
     Inst* adv = nullptr;
     if (!copies && U.exact && !tail && !ivOut) {
@@ -5957,7 +5954,7 @@ struct EarlyExit : VecBase {
     if (VC) {
       if (!aligned) {
         Inst* m = misalign(VC, al, vn, lanes * S);
-        vn = mkW(VC, Op::Sub, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, lg(S))));
+        vn = mkW(VC, Op::Sub, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, log2u(S))));
       }
       br(VC, back);
     }

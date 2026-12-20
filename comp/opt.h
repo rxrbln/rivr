@@ -732,7 +732,7 @@ struct Opt : OptEpochs {
   void sumLeaves(Inst* x, Vec<Inst*>& out, u32& depth, u32 d = 1);
   bool balanceSums();
   Inst* scaleK(Inst* x, i64 m, Block* b, u32& j, const Loc& loc);
-  static u32 log2of(i64 m);
+  static u32 exactLog2(i64 m);
 
   // a loop: header H, preheader P (H's one predecessor from outside, pk
   // its index), latches and blocks
