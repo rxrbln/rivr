@@ -394,9 +394,7 @@ struct Lower {
   // --- floating point ---
   RIVR_NOINLINE u8 ity(Type* t) {
     if (t->isFloat())
-      return t->bits == 16 ? IT_F16 : t->bits == 32 ? IT_F32
-                                  : t->bits == 64   ? IT_F64
-                                                    : IT_F128;
+      return floatTy(t->bits);
     if (t->isInt() && t->bits > M.wordBits)
       return t->bits > 32 ? IT_I64 : IT_I32;
     return t->kind == Type::Void ? IT_VOID : IT_W;

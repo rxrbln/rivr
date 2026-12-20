@@ -234,7 +234,6 @@ struct Sema {
   // module-level name, so it is local to objects.
   static const u32 MAX_DEPTH = 1u << 6;
   bool instance(Sym s, Slice<TypeExpr*> targs, const Loc& l, bool isStruct, Generic*& g, Vec<Type*>& args, Generic::Inst*& out);
-  Sym instName(Generic* g, const Vec<Type*>& args);
   // the checker's state around making an instance in the middle of others
   struct Outside {
     Sema& s;

@@ -2487,65 +2487,6 @@ struct CParser {
   void members(CStruct* d, bool structPacked) {
     d->state = 1;
     expect(T_LBRACE);
-    u64 bit = 0, size = 0;
-    Vec<Field> fs;
-    u64 packed = 0;  // bytes of bit-fields already among the fields
-    auto place = [&](Member_& x, bool mPacked) {
-      Type* t = x.ty;
-      bool pk = structPacked || mPacked;
-      u32 al = pk ? 1u : t->align();
-      if (x.align > al)
-        al = x.align;
-      if (d->isUnion)
-        bit = 0;
-      if (x.bits) {
-        u64 unit = t->size() * 8;
-        if (!pk && bit / unit != (bit + x.bits - 1) / unit)
-          bit = alignUp(bit, unit);
-        if (bit > MAX_OBJ_BITS || x.bits > MAX_OBJ_BITS - bit)
-          cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
-        x.bit = (u32)bit;
-        if (d->isUnion) {
-          Field f;
-          f.ty = unitType(t);
-          x.field = (i32)fs.n;
-          fs.push(f);
-        }
-        u64 lo = d->isUnion ? (bit + x.bits + 7) / 8 : bit / 8 > packed ? bit / 8
-                                                                        : packed;
-        bit += x.bits;
-        for (u64 b = lo; b < (bit + 7) / 8; b++) {
-          Field f;
-          f.name = strtab.intern("");
-          f.ty = types.tu8;
-          f.off = b;
-          fs.push(f);
-        }
-        if ((bit + 7) / 8 > packed)
-          packed = (bit + 7) / 8;
-      } else {
-        u64 byteOff = alignUp(alignUp(bit, 8) / 8, al);
-        u64 msz = t->size();
-        if (byteOff > MAX_OBJ_SIZE || msz > MAX_OBJ_SIZE - byteOff)
-          cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
-        bit = byteOff * 8;
-        x.off = byteOff;
-        x.field = (i32)fs.n;
-        Field f;
-        f.name = x.name;
-        f.ty = t;
-        f.off = x.off;
-        fs.push(f);
-        bit += msz * 8;
-        if (!d->isUnion)
-          packed = bit / 8;
-      }
-      if (x.name || !x.bits)
-        d->align = d->align > al ? d->align : al;
-      if ((bit + 7) / 8 > size)
-        size = (bit + 7) / 8;
-      d->members.push(x);
-    };
     while (!accept(T_RBRACE)) {
       if (key() == K__Static_assert) {
         staticAssert();
@@ -2562,7 +2503,8 @@ struct CParser {
           Member_ x;
           x.ty = sp.ty;
           x.align = sp.align;
-          place(x, sp.packed);
+          x.packed = sp.packed;
+          d->members.push(x);
         }
         continue;
       }
@@ -2583,20 +2525,12 @@ struct CParser {
           i64 w = constInt("a bit-field's width");
           if (!isInt(x.ty) || w < 0 || w > (x.ty->kind == Type::Bool ? 1 : (i64)x.ty->bits) || (!w && x.name))
             cError(dc.loc, "not a valid bit-field");
+          x.isBit = true;
+          x.bits = (u32)w;
           if (!w) {
-            if (!d->isUnion) {
-              bit = alignUp(bit, x.ty->size() * 8);
-              if (bit > MAX_OBJ_BITS)
-                cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
-            }
-            if ((bit + 7) / 8 > size)
-              size = (bit + 7) / 8;
-            x.isBit = true;
             d->members.push(x);
             continue;
           }
-          x.isBit = true;
-          x.bits = (u32)w;
         } else if (x.ty->kind == Type::Array && !x.ty->len && k() == T_SEMI && k(1) == T_RBRACE) {
           needComplete(x.ty->elem, dc.loc);  // a flexible array member
         } else {
@@ -2622,16 +2556,12 @@ struct CParser {
             }
           }
         }
-        place(x, msp.packed);
+        d->members.push(x);
       } while (accept(T_COMMA));
       expect(T_SEMI);
     }
     symSet.checkDups(d->members, [](const Member_& m) { cError(m.loc, "duplicate member '%s'", S(m.name)); });
-    d->fields = A.slice(fs);
-    u64 finalSize = alignUp(size, d->align);
-    if (finalSize > MAX_OBJ_SIZE)
-      cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
-    d->size = finalSize;
+    layoutStruct(d, structPacked);
     d->state = 2;
   }
 
@@ -3180,24 +3110,19 @@ struct CParser {
   static u64 wrap(u64 v, Type* t) {
     u32 b = t->kind == Type::Bool ? 8 : isPtr(t) ? types.ptrBytes * 8
                                                  : t->bits;
-    if (b >= 64)
-      return v;
-    u64 low = v & ((1ull << b) - 1);
-    return t->sign && (low >> (b - 1)) ? low | ~0ull << b : low;
+    return b >= 64 ? v : (u64)extConst((i64)v, b, t->sign);
   }
   Expr* num(u64 v, Type* t, const Loc& l) {
     Expr* e = mk(EK::Int, t, l);
     e->ival = wrap(v, t);
     return e;
   }
-  static u8 floatTy(Type* t) { return t->bits == 16 ? IT_F16 : t->bits == 32 ? IT_F32
-                                                                             : IT_F64; }
   Expr* fnum(double v, Type* t, const Loc& l) {
     Expr* e = mk(EK::Float, t, l);
-    e->ival = (u64)encodeFloat(floatTy(t), v);
+    e->ival = (u64)encodeFloat(floatTy(t->bits), v);
     return e;
   }
-  static double fval(Expr* e) { return decodeFloat(floatTy(e->ty), (i64)e->ival); }
+  static double fval(Expr* e) { return decodeFloat(floatTy(e->ty->bits), (i64)e->ival); }
   Expr* zero(Type* t, const Loc& l) {
     t = t->plain();
     if (t->kind == Type::Array)
@@ -3513,9 +3438,9 @@ struct CParser {
     if (e->k == EK::Int && !isPtr(t)) {
       if (!t->isFloat())
         return num(e->ival, t, e->loc);
-      // one rounding to the float type (through double would round twice)
+      // one rounding to the float type (through double would round twice); long double constants are doubles
       i64 r;
-      foldUnary(Op::IToF, floatTy(t), IT_I64, (i64)e->ival, 0, f->sign, 64, r);
+      foldUnary(Op::IToF, floatTy(t->bits > 64 ? 64 : t->bits), IT_I64, (i64)e->ival, 0, f->sign, 64, r);
       Expr* x = mk(EK::Float, t, e->loc);
       x->ival = (u64)r;
       return x;

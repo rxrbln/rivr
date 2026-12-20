@@ -759,18 +759,6 @@ RIVR_NOINLINE bool Sema::instance(Sym s, Slice<TypeExpr*> targs, const Loc& l, b
   return true;
 }
 
-RIVR_NOINLINE Sym Sema::instName(Generic* g, const Vec<Type*>& args) {
-  StrBuf n;
-  n.put(S(g->name)).put('<');
-  for (u32 k = 0; k < args.n; k++) {
-    if (k)
-      n.put(", ");
-    n.put(typeName(args[k]));
-  }
-  n.put('>');
-  return n.intern();
-}
-
 static Sym boundedInstName(Generic* g, const Vec<Type*>& args, const Loc& l) {
   constexpr u32 MAX_INST_NAME = 4096;
   StrBuf n;

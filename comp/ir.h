@@ -274,6 +274,10 @@ inline u8 laneTy(u8 t) { return t == IT_VF16 ? (u8)IT_F16 : t == IT_VF32 ? (u8)I
 inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32
                                                    : t == IT_F64   ? 64
                                                                    : 128; }
+// the float type of a width
+inline u8 floatTy(u32 bits) { return bits == 16 ? IT_F16 : bits == 32 ? IT_F32
+                                                       : bits == 64   ? IT_F64
+                                                                      : IT_F128; }
 // type-based alias analysis (Diwan, McKinley and Moss, PLDI 1998): the
 // class of a load's or store's source type; accesses of different classes
 // never overlap, TC_ANY (bytes, unions, copies, unknown) overlaps all

@@ -334,40 +334,13 @@ RIVR_NOINLINE u64 Sema::wrap(u64 v, Type* t) {
     return v != 0;
   u32 w = t->kind == Type::Ptr || t->kind == Type::Fn ? types.ptrBytes * 8 : t->isInt() ? t->bits
                                                                                         : 64;
-  if (w >= 64)
-    return v;
-  u32 sh = 64 - w;
-  return t->sign && t->isInt() ? (u64)((i64)(v << sh) >> sh) : (v << sh) >> sh;
+  return w >= 64 ? v : (u64)extConst((i64)v, w, t->sign && t->isInt());
 }
 
-double Sema::fval(u64 v, Type* t) {
-  if (t->bits == 16)
-    return decodeFloat(IT_F16, (i64)v);
-  if (t->bits == 32) {
-    float f;
-    u32 u = (u32)v;
-    memcpy(&f, &u, 4);
-    return f;
-  }
-  double d;
-  memcpy(&d, &v, 8);
-  return d;
-}
+double Sema::fval(u64 v, Type* t) { return decodeFloat(floatTy(t->bits), (i64)v); }
 
 // a double rounded to t, exact for f64
-u64 Sema::fbits(double d, Type* t) {
-  if (t->bits == 16)
-    return (u64)encodeFloat(IT_F16, d);
-  if (t->bits == 32) {
-    float f = (float)d;
-    u32 u;
-    memcpy(&u, &f, 4);
-    return u;
-  }
-  u64 u;
-  memcpy(&u, &d, 8);
-  return u;
-}
+u64 Sema::fbits(double d, Type* t) { return (u64)encodeFloat(floatTy(t->bits), d); }
 
 RIVR_NOINLINE bool Sema::eval(Expr* e, CVal& c) {
   Type* t = e->ty;
