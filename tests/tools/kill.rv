@@ -31,13 +31,16 @@ fn bool parse_pid(*u8 s, *i64 out) {
 
 fn isize list_signals(isize argc, **u8 argv, isize idx) {
     if idx >= argc {
-        isize n = signal_count();
-        for (isize i = 0; i < n; i += 1) {
-            *u8 name = null;
-            signal_at(i, &name);
-            if (i > 0)
+        // by number, which differs between targets
+        bool first = true;
+        for (i64 sig = 1; sig <= SIG_MAX; sig += 1) {
+            *u8 name = signal_name(sig);
+            if (name == null)
+                continue;
+            if (!first)
                 printf(" ");
             printf("%s", name);
+            first = false;
         }
         printf("\n");
         return 0;

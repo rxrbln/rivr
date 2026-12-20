@@ -108,14 +108,14 @@ pub fn i64 ficlone(i64 dst_fd, i64 src_fd) {
 
 // directory iterator over getdents64; raw is u64-aligned for linux_dirent64
 pub struct Dir {
-    i64 fd, err;
+    i64 fd, err;  // err: -errno of the open or the last read, 0
     private [512]u64 raw;
     private isize pos, len;
 
     Dir(*u8 path) {
         fd = open(path);
         if fd < 0 {
-            err = -fd;
+            err = fd;
             fd = -1;
         }
     }
@@ -135,7 +135,7 @@ pub struct Dir {
             i64 n = syscall(NR_GETDENTS64, fd, buf, sizeof(raw) as i64);
             if n <= 0 {
                 if (n < 0)
-                    err = -n;
+                    err = n;
                 return false;
             }
             pos = 0;

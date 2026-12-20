@@ -102,25 +102,6 @@ fn make_tmp_path(*String out, *u8 dst) {
     fmt(out, ".rsync.%d.%u", getpid(), tmp_seq);
 }
 
-// read up to n bytes from fd into buf, retrying on EINTR and short reads
-fn bool read_exact(i64 fd, *u8 buf, isize n, *isize got, *i64 err) {
-    isize off = 0;
-    while off < n {
-        i64 r = read(fd, &buf[off], (n - off) as i64);
-        if r > 0 {
-            off += r as isize;
-        } else if r == 0 {
-            break;
-        } else if r != -EINTR {
-            *err = r;
-            *got = off;
-            return false;
-        }
-    }
-    *got = off;
-    true
-}
-
 fn bool file_sha256(*u8 path, *u8 digest) {
     i64 fd = open(path);
     if (fd < 0)
@@ -348,11 +329,10 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
     sigs.reserve(nblocks);
     i64 boff = 0;
     while true {
-        isize got = 0;
-        i64 rerr = 0;
-        if (!read_exact(bfd, bblk, bsize, &got, &rerr))
+        i64 got = read_full(bfd, bblk, bsize);
+        if (got < 0)
             return sync_file_whole(src, dst, src_st);
-        if (got < bsize)
+        if (got < bsize as i64)
             break;
         BlockSig sig;
         u32 s1 = 0, s2 = 0;
@@ -461,9 +441,7 @@ fn bool sync_file_delta(*u8 src, *u8 dst, *Stat src_st, *Stat dst_st) {
                     }
                     bfd_pos = match_off;
                 }
-                isize got = 0;
-                i64 rerr = 0;
-                if !read_exact(bfd, bblk, bsize, &got, &rerr) || got != bsize {
+                if read_full(bfd, bblk, bsize) != bsize as i64 {
                     fprintf(stderr, "rsync: error reading basis '%s'\n", dst);
                     ok = false;
                     break;

@@ -397,7 +397,7 @@ pub struct Dir {
     Dir(*u8 path) {
         fd = open(path);
         if fd < 0 {
-            err = 2;
+            err = -2;
             fd = -1;
         }
     }

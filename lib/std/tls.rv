@@ -83,7 +83,7 @@ pub struct TlsConn {
 
 // read exactly n bytes; returns 1 on success, 0 on clean EOF at start, -1 on error/short read
 fn i64 tls_read_exact(i64 fd, *u8 p, isize n) {
-    i64 r = read_exact(fd, p, n);
+    i64 r = read_full(fd, p, n);
     if (r == n as i64)
         return 1;
     if (r == 0)

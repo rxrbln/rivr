@@ -72,7 +72,7 @@ fn bool skip_bytes(i64 fd, u64 n) {
     IoBuf iob;
     while n > 0 {
         isize want = if (n > iob.size.n as u64) iob.size.n else n as isize;
-        if (read_exact(fd, iob.get(), want) != want as i64)
+        if (read_full(fd, iob.get(), want) != want as i64)
             return false;
         n -= want as u64;
     }
@@ -193,7 +193,7 @@ fn bool archive_file(i64 out_fd, Format fmt, *u8 path, bool verbose, *u64 writte
         u64 left = fsize;
         while left > 0 {
             isize want = if (left > cap as u64) cap else left as isize;
-            i64 r = read_exact(fd, buf, want);
+            i64 r = read_full(fd, buf, want);
             if r != want as i64 {
                 fprintf(stderr, "cpio: %s: short read\n", path);
                 return false;
@@ -263,13 +263,13 @@ struct Entry {
 
 fn bool read_hdr(i64 fd, *Entry e) {
     [6]u8 magic;
-    i64 r = read_exact(fd, &magic[0], 6);
+    i64 r = read_full(fd, &magic[0], 6);
     if (r != 6)
         return false;
     if mem_eq(&magic[0], "070701", 6) || mem_eq(&magic[0], "070702", 6) {
         e.fmt = Format.Newc;
         [NEWC_HDR - 6]u8 rest;
-        if (read_exact(fd, &rest[0], sizeof(rest) as isize) != sizeof(rest) as i64)
+        if (read_full(fd, &rest[0], sizeof(rest) as isize) != sizeof(rest) as i64)
             return false;
         u64 dummy = 0;
         return parse_hex(&rest[0], 8, &dummy) && parse_hex(&rest[8], 8, &e.mode) &&
@@ -280,7 +280,7 @@ fn bool read_hdr(i64 fd, *Entry e) {
     if mem_eq(&magic[0], "070707", 6) {
         e.fmt = Format.Odc;
         [ODC_HDR - 6]u8 rest;
-        if (read_exact(fd, &rest[0], sizeof(rest) as isize) != sizeof(rest) as i64)
+        if (read_full(fd, &rest[0], sizeof(rest) as isize) != sizeof(rest) as i64)
             return false;
         u64 dummy = 0;
         return parse_oct(&rest[0], 6, &dummy) && parse_oct(&rest[6], 6, &dummy) &&
@@ -310,7 +310,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
         u64 nleft = e.namesize;
         while nleft > 0 {
             isize want = if (nleft > sizeof(nbuf) as u64) sizeof(nbuf) as isize else nleft as isize;
-            if read_exact(in_fd, &nbuf[0], want) != want as i64 {
+            if read_full(in_fd, &nbuf[0], want) != want as i64 {
                 fprintf(stderr, "cpio: unexpected EOF reading name\n");
                 return false;
             }
@@ -340,7 +340,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
                 format_mode(e.mode as u32, &ms[0]);
                 if ftype == S_IFLNK && e.fsize <= LINK_MAX as u64 {
                     [LINK_MAX]u8 lbuf;
-                    if read_exact(in_fd, &lbuf[0], e.fsize as isize) != e.fsize as i64 {
+                    if read_full(in_fd, &lbuf[0], e.fsize as isize) != e.fsize as i64 {
                         fprintf(stderr, "cpio: unexpected EOF\n");
                         return false;
                     }
@@ -395,7 +395,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
             u64 left = e.fsize;
             while left > 0 {
                 isize want = if (left > sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
-                if read_exact(in_fd, &buf[0], want) != want as i64 {
+                if read_full(in_fd, &buf[0], want) != want as i64 {
                     fprintf(stderr, "cpio: unexpected EOF\n");
                     return false;
                 }
@@ -445,7 +445,7 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
             u64 left = e.fsize;
             while left > 0 {
                 isize want = if (left > cap as u64) cap else left as isize;
-                if read_exact(in_fd, buf, want) != want as i64 {
+                if read_full(in_fd, buf, want) != want as i64 {
                     fprintf(stderr, "cpio: unexpected EOF\n");
                     return false;
                 }

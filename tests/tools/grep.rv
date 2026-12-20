@@ -277,7 +277,7 @@ fn bool grep_path(*Grep g, *u8 path, bool top, *Writer w) {
                 Dir d(path);
                 if !d.ok() {
                     if (!g.silent)
-                        fprintf(stderr, "grep: %s: %s\n", path, strerror(-d.err));
+                        fprintf(stderr, "grep: %s: %s\n", path, strerror(d.err));
                     return false;
                 }
                 *u8 ename;

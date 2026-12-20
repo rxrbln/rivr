@@ -103,6 +103,7 @@ pub const i64 SIGVTALRM = 26;
 pub const i64 SIGPROF = 27;
 pub const i64 SIGIO = 23;
 pub const i64 SIGSYS = 12;
+pub const i64 SIG_MAX = 31;  // the highest signal number
 pub const i64 EAGAIN = 35;
 pub const i64 SA_RESTART = 0x2;
 pub const i64 SIGSET_SIZE = 4;

@@ -235,7 +235,7 @@ pub struct CipherState {
 }
 
 pub fn bool read_exact_fd(i64 fd, *u8 dst, isize n) {
-    read_exact(fd, dst, n) == n as i64
+    read_full(fd, dst, n) == n as i64
 }
 
 fn ctr_inc(*u8 iv) {
@@ -1302,17 +1302,6 @@ pub struct SshChannel {
             rpos = 0;
         }
         take
-    }
-
-    fn bool read_exact(*u8 dst, isize n) {
-        isize got = 0;
-        while got < n {
-            isize r = read_data(&dst[got], n - got);
-            if (r <= 0)
-                return false;
-            got += r;
-        }
-        true
     }
 
     fn bool read_byte(*u8 out) return read_data(out, 1) == 1;

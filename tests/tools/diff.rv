@@ -429,7 +429,7 @@ fn isize diff_pair(*Writer w, *u8 n1, *u8 n2, bool empty1, bool empty2, bool in_
 fn bool read_dir_sorted(*u8 path, *StrArena arena, *Vec<*u8> out) {
     Dir d(path);
     if !d.ok() {
-        fprintf(stderr, "diff: %s: %s\n", path, strerror(-d.err));
+        fprintf(stderr, "diff: %s: %s\n", path, strerror(d.err));
         return false;
     }
     *u8 ename;

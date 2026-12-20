@@ -52,7 +52,7 @@ fn bool skip_bytes(i64 fd, u64 n) {
     IoBuf iob;
     while n > 0 {
         isize want = if (n > iob.size.n as u64) iob.size.n else n as isize;
-        i64 r = read_exact(fd, iob.get(), want);
+        i64 r = read_full(fd, iob.get(), want);
         if (r != want as i64)
             return false;
         n -= want as u64;
@@ -153,7 +153,7 @@ fn bool add_entry(i64 out_fd, *u8 path, bool verbose) {
         u64 left = size;
         while left > 0 {
             isize want = if (left > cap as u64) cap else left as isize;
-            i64 r = read_exact(fd, buf, want);
+            i64 r = read_full(fd, buf, want);
             if r != want as i64 {
                 fprintf(stderr, "tar: %s: short read\n", path);
                 return false;
@@ -240,7 +240,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
     String long_name;
     bool ok = true;
     while true {
-        i64 r = read_exact(in_fd, &h[0], BLOCK);
+        i64 r = read_full(in_fd, &h[0], BLOCK);
         if (r == 0)
             break;
         if r < BLOCK as i64 {
@@ -276,7 +276,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
             while left > 0 {
                 isize want_b = if (left >
                     sizeof(buf) as u64) sizeof(buf) as isize else left as isize;
-                if (read_exact(in_fd, &buf[0], want_b) != want_b as i64)
+                if (read_full(in_fd, &buf[0], want_b) != want_b as i64)
                     return false;
                 long_name.append(&buf[0], want_b);
                 left -= want_b as u64;
@@ -409,7 +409,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
             u64 left = size;
             while left > 0 {
                 isize want_b = if (left > cap as u64) cap else left as isize;
-                i64 n = read_exact(in_fd, buf, want_b);
+                i64 n = read_full(in_fd, buf, want_b);
                 if n != want_b as i64 {
                     fprintf(stderr, "tar: unexpected EOF in archive\n");
                     return false;

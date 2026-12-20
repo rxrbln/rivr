@@ -18,6 +18,20 @@ pub fn i64 read(i64 fd, *u8 p, i64 n) {
     r
 }
 
+// read n bytes from fd, fewer only at EOF; the byte count or a negative error
+pub fn i64 read_full(i64 fd, *u8 buf, isize n) {
+    isize got = 0;
+    while got < n {
+        i64 r = read(fd, &buf[got], (n - got) as i64);
+        if (r < 0)
+            return r;
+        if (r == 0)
+            break;
+        got += r as isize;
+    }
+    got as i64
+}
+
 pub fn i64 write(i64 fd, *u8 p, i64 n) return krnl_write(fd, p, n);
 pub fn i64 readfile(*u8 path, *u8 p, i64 n) return krnl_readfile(path, p, n);
 pub fn i64 writefile(*u8 path, *u8 p, i64 n, i64 mode = 0o666) return krnl_writefile(path, p, n);

@@ -54,9 +54,9 @@ pub fn i64 writefile(*u8 path, *u8 p, i64 n, i64 mode = 0o666) {
     if (ok) n else err
 }
 
-// read up to n bytes from fd until n bytes are read or EOF, retrying on EINTR;
+// read n bytes from fd, fewer only at EOF, retrying on EINTR;
 // returns byte count read (0..n) or -errno on error
-pub fn i64 read_exact(i64 fd, *u8 buf, isize n) {
+pub fn i64 read_full(i64 fd, *u8 buf, isize n) {
     isize got = 0;
     while got < n {
         i64 r = read(fd, &buf[got], (n - got) as i64);
