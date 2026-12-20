@@ -2324,33 +2324,17 @@ RIVR_NOINLINE void Opt::ranks() {
     }
 }
 
-// by block id: the header of the outermost natural loop around it, -1 none.
-// Loops of different headers are disjoint or nested, so the first header in
-// reverse postorder whose loop reaches a block is its outermost one's.
+// by block id: the header of the outermost natural loop around it (its root
+// loop in loopForest), -1 none
 RIVR_NOINLINE void Opt::outerLoops() {
   outerLoop.assign(f->blocks.n, -1);
-  Vec<Block*> work;
-  for (Block* h : rpo) {
-    if (outerLoop[h->id] >= 0)
-      continue;
-    for (Block* p : h->preds)
-      if (order[p->id] >= 0 && dominates(h, p)) {
-        outerLoop[h->id] = (i32)h->id;
-        if (outerLoop[p->id] < 0) {
-          outerLoop[p->id] = (i32)h->id;
-          work.push(p);
-        }
-      }
-    while (work.n) {
-      Block* x = work.back();
-      work.pop();
-      for (Block* p : x->preds)
-        if (order[p->id] >= 0 && outerLoop[p->id] < 0) {
-          outerLoop[p->id] = (i32)h->id;
-          work.push(p);
-        }
-    }
-  }
+  if (!hasLoops())
+    return;
+  loopForest();
+  for (u32 l = 0; l < loopParent.n; l++)
+    if (loopParent[l] < 0)
+      for (u32 k : loopBlocks[l])
+        outerLoop[k] = (i32)loopBlocks[l][0];
 }
 
 // the phis r feeds through operations of the same iteration: a recurrence
@@ -7149,38 +7133,18 @@ void Opt::loopDepth(Vec<u32>& depth) {
   depth.assign(nb, 0);
   if (!hasLoops())
     return;
-  Vec<u32> in;
-  in.assign(nb, 0);
-  u32 gen = 0;
-  Vec<Block*> work;
-  for (Block* h : loopHeaders) {
-    bool hasBack = false;
-    for (Block* p : h->preds)
-      if (p != h && order[p->id] >= 0 && dominates(h, p)) {
-        hasBack = true;
-        break;
-      }
-    if (!hasBack)
+  loopForest();
+  // a header whose only back edge is its own makes no level
+  for (Block* h : rpo) {
+    i32 l = loopOfHead[h->id];
+    if (l < 0)
       continue;
-    gen++;
-    in[h->id] = gen;
-    depth[h->id]++;
+    bool back = false;
     for (Block* p : h->preds)
-      if (order[p->id] >= 0 && dominates(h, p) && in[p->id] != gen) {
-        in[p->id] = gen;
-        depth[p->id]++;
-        work.push(p);
-      }
-    while (work.n) {
-      Block* x = work.back();
-      work.pop();
-      for (Block* p : x->preds)
-        if (order[p->id] >= 0 && in[p->id] != gen) {
-          in[p->id] = gen;
-          depth[p->id]++;
-          work.push(p);
-        }
-    }
+      back |= p != h && order[p->id] >= 0 && dominates(h, p);
+    if (back)
+      for (u32 k : loopBlocks[(u32)l])
+        depth[k]++;
   }
 }
 
@@ -7360,27 +7324,22 @@ void Opt::preheaders() {
   Vec<Block*>& latches = scrBlocks;
   Vec<Block*>& outside = scrBlocks2;
   for (Block* H : loopHeaders) {
-    latches.clear();
-    outside.clear();
-    for (Block* p : H->preds)
-      (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+    splitPreds(H, latches, outside);
     if (latches.n && outside.n && (outside.n > 1 || outside[0]->succs.n > 1))
       funnel(H, outside);
   }
 }
 
-void Opt::layout() {
+// the natural loops (after dominators()), one per header with all its back
+// edges: their blocks (the header first), enclosing loops, each block's innermost
+void Opt::loopForest() {
   u32 nb = f->blocks.n;
-  if (nb < 3)
-    return;
-  dominators();
-  // natural loops of the back edges, by header
   innermost.assign(nb, -1);
   u32 nLoops = 0;
   for (Vec<u32>& v : loopBlocks)
     v.clear();
   loopOfHead.assign(nb, -1);
-  Vec<u32>& lmark = scrU32;
+  Vec<u32>& lmark = loopMark;
   lmark.assign(nb, 0);
   u32 lgen = 0;
   Vec<Block*> loopHeads, latches, work;
@@ -7446,6 +7405,14 @@ void Opt::layout() {
         loopParent[(u32)c] = (i32)l;
     }
   }
+}
+
+void Opt::layout() {
+  u32 nb = f->blocks.n;
+  if (nb < 3)
+    return;
+  dominators();
+  loopForest();
   postDominators();
   branchProbs();
   // frequencies in reverse postorder over the forward edges

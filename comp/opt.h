@@ -710,9 +710,18 @@ struct Opt : OptEpochs {
   void branchProbs();
   double edgeProb(Block* b, u32 k) { return prob[b->id][k]; }
   void sinkFromLoops();
+  Vec<u32> loopMark;
+  void loopForest();
   void loopDepth(Vec<u32>& depth);
   void sinkCompares();
   void preheaders();
+  // a header's predecessors: the latches (back edges) and the others
+  void splitPreds(Block* H, Vec<Block*>& latches, Vec<Block*>& outside) {
+    latches.clear();
+    outside.clear();
+    for (Block* p : H->preds)
+      (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+  }
   void layout();
   Inst* make(Op op, Inst* a, Inst* b, Block* bb, const Loc& loc);
   static void putAt(Block* b, u32 j, Inst* x) { b->insts.insert(j, x); }

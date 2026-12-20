@@ -62,13 +62,6 @@ struct ScopeExit {
 template <class F>
 ScopeExit(F) -> ScopeExit<F>;
 
-static void splitLoopPreds(Opt& O, Block* H, Vec<Block*>& latches, Vec<Block*>& outside) {
-  latches.clear();
-  outside.clear();
-  for (Block* p : H->preds)
-    (O.order[p->id] >= 0 && O.dominates(H, p) ? latches : outside).push(p);
-}
-
 static bool hasInnerLoop(Opt& O, const Opt::Loop& L) {
   for (Block* b : L.blocks)
     if (b != L.H)
@@ -934,7 +927,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
     trimScratchVec(starts);
     trimScratchVec(stay);
   }};
-  splitLoopPreds(*this, H, latches, outside);
+  splitPreds(H, latches, outside);
   if (!latches.n || !outside.n)
     return false;
   auto hasDisq = [](Block* b) {
@@ -1043,7 +1036,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
       funnel(H, latches);
     dominators();
     stale = false;
-    splitLoopPreds(*this, H, latches, outside);
+    splitPreds(H, latches, outside);
     if (latches.n != 1 || outside.n != 1)
       return false;
   }
@@ -1522,7 +1515,7 @@ RIVR_NOINLINE bool Opt::rotate(Block* H) {
     trimScratchVec(outside);
     trimScratchVec(work);
   }};
-  splitLoopPreds(*this, H, latches, outside);
+  splitPreds(H, latches, outside);
   if (!latches.n || !outside.n)
     return false;
   // the loop: blocks that reach a latch without passing H
