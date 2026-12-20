@@ -3510,8 +3510,16 @@ struct CParser {
       cError(e->loc, "cannot convert %s to %s", tn(f), tn(t));
     if (t->kind == Type::Bool)
       return isTrue(e);
-    if (e->k == EK::Int && !isPtr(t))
-      return t->isFloat() ? fnum(f->sign ? (double)(i64)e->ival : (double)e->ival, t, e->loc) : num(e->ival, t, e->loc);
+    if (e->k == EK::Int && !isPtr(t)) {
+      if (!t->isFloat())
+        return num(e->ival, t, e->loc);
+      // one rounding to the float type (through double would round twice)
+      i64 r;
+      foldUnary(Op::IToF, floatTy(t), IT_I64, (i64)e->ival, 0, f->sign, 64, r);
+      Expr* x = mk(EK::Float, t, e->loc);
+      x->ival = (u64)r;
+      return x;
+    }
     if (e->k == EK::Float) {
       double v = fval(e);
       if (t->isFloat())

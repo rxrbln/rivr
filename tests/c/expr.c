@@ -88,7 +88,8 @@ static void floats(double d, float f, int i) {
   putd(d + f); putd(f * f); putd(i / 2 + i / 2.0); putd(-d); putd((float)d);
   I((int)d); I((unsigned char)200.7); I((long long)(d * 1e12)); U((unsigned long long)1e19);
   I(d > f); I(d != d); I(!d); I(f ? 1 : 0); putd(0x1.8p3); putd(1e-3); putd(.5f); putd(i);
-  putd((unsigned)i * 1.0); putd((unsigned long long)-1); NL;
+  putd((unsigned)i * 1.0); putd((unsigned long long)-1);
+  putd((float)0x8000008000000001ull); putd((float)0x4000004000000001ll); NL;
 }
 
 static void consts(void) {
