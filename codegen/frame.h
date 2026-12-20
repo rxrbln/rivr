@@ -32,6 +32,11 @@ void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need, bool stop
 // fp (their base operand r[nd]), which holds sp after the prologue
 void framePointer(MFunc& f, u32 sp, u32 fp);
 
+// stack slot placement from off (smallFirst: 0 order, 1 <=8 first, 2 <=8
+// then <=16 first; slots sized at run time are not placed), its end; size check
+i64 placeSlots(MFunc& f, i64 off, u32 smallFirst = 0);
+void checkFrameSize(const MFunc& f, i64 F, i64 maxFrame = INT32_MAX - 0x10000);
+
 // Resolve MF_FRAME and MF_INARG immediate offsets and mask instruction flags
 void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags);
 

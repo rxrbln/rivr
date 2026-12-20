@@ -208,6 +208,7 @@ struct MIPS : Target {
                                                                                                   : 2)
                                                                                 : 1; }
   void finalize(MFunc& f) override;
+  void savedCfi(Vec<MInst>& out, u32 r, u32 dw, i64 off, bool save) override;
   u32 hazard(const MInst* a, const MInst* b) override;
   void hazards(MFunc& f);
   void emit(MFunc& f, Obj& o) override;

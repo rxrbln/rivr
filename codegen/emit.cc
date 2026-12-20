@@ -1582,26 +1582,3 @@ void callIslands(Target& T, Obj& o, bool last, bool now) {
   o.farSeen = o.relocs.n;
   farWait.clear();
 }
-
-i64 placeSlots(MFunc& f, i64 off, u32 smallFirst) {
-  u32 passes = smallFirst + 1;
-  for (u32 pass = 0; pass < passes; pass++)
-    for (MSlot& s : f.slots) {
-      if (!s.size || s.scalable)
-        continue;
-      u32 p = !smallFirst ? 0 : s.size <= 8                    ? 0
-                            : (smallFirst > 1 && s.size <= 16) ? 1
-                                                               : smallFirst;
-      if (p != pass)
-        continue;
-      off = alignUp(off, s.align);
-      s.offset = off;
-      off += s.size;
-    }
-  return off;
-}
-
-void checkFrameSize(const MFunc& f, i64 F, i64 maxFrame) {
-  if (F > maxFrame)
-    fatal("stack frame of '%s' too large", S(f.name));
-}

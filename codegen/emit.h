@@ -179,7 +179,3 @@ void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf);
 
 // branch islands for calls of short reach (codegen/emit.cc)
 void callIslands(Target& T, Obj& o, bool last, bool now = false);
-
-// stack slot placement (smallFirst: 0 order, 1 <=8 first, 2 <=8 then <=16 first) and size check
-i64 placeSlots(MFunc& f, i64 off, u32 smallFirst = 0);
-void checkFrameSize(const MFunc& f, i64 F, i64 maxFrame = INT32_MAX - 0x10000);

@@ -1011,17 +1011,32 @@ void Target::markCalleeSavedDefs(MFunc& f, u32 watchReg, bool* watchSeen) {
     }
 }
 
-void Target::layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res) {
-  i64 off = spec.baseOff + alignUp(f.outArgs, spec.outAlign);
-  auto placeSlots = [&]() {
+i64 placeSlots(MFunc& f, i64 off, u32 smallFirst) {
+  u32 passes = smallFirst + 1;
+  for (u32 pass = 0; pass < passes; pass++)
     for (MSlot& s : f.slots) {
-      if (!s.size)
+      if (!s.size || s.scalable)
+        continue;
+      u32 p = !smallFirst ? 0 : s.size <= 8                    ? 0
+                            : (smallFirst > 1 && s.size <= 16) ? 1
+                                                               : smallFirst;
+      if (p != pass)
         continue;
       off = alignUp(off, s.align);
       s.offset = off;
       off += s.size;
     }
-  };
+  return off;
+}
+
+void checkFrameSize(const MFunc& f, i64 F, i64 maxFrame) {
+  if (F > maxFrame)
+    fatal("stack frame of '%s' too large", S(f.name));
+}
+
+void Target::layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res) {
+  i64 off = spec.baseOff + alignUp(f.outArgs, spec.outAlign);
+  auto slots = [&]() { off = ::placeSlots(f, off); };
   auto placeSaved = [&]() {
     for (u32 r = 0; r < spec.nPhys; r++) {
       if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
@@ -1041,28 +1056,34 @@ void Target::layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res) {
     }
   };
   if (spec.order == FO_SLOTS_SAVED_RA) {
-    placeSlots();
+    slots();
     placeSaved();
     placeRA();
   } else if (spec.order == FO_SAVED_RA_SLOTS) {
     placeSaved();
     placeRA();
-    placeSlots();
+    slots();
   } else {
     placeRA();
     placeSaved();
-    placeSlots();
+    slots();
   }
   bool leaf = spec.leafZero && !f.hasCalls && !f.slots.n && !res.saved.n;
   i64 F = leaf ? 0 : alignUp(off, spec.frameAlign);
-  if (F > spec.maxFrame)
-    fatal("stack frame of '%s' too large", S(f.name));
+  checkFrameSize(f, F, spec.maxFrame);
   f.frameSize = F;
   res.F = F;
   if (F)
     computeFrameNeed(f, spec.sp, res.saved, res.need);
   if (spec.patch)
     patchFrame(f, F, spec.keepFlags);
+}
+
+void Target::savedCfi(Vec<MInst>& out, u32 r, u32 dw, i64 off, bool save) {
+  if (save)
+    markCfiSave(out.back(), dw, off);
+  else
+    markCfiRestore(out.back(), dw);
 }
 
 void Target::emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameOps& ops, const Vec<MInst>* proTail,
@@ -1076,16 +1097,16 @@ void Target::emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameO
   if (res.raOff >= 0)
     markCfiSave(pushS(pro, ops.stRa, ops.sp, ops.ra, res.raOff), dw(ops.ra), res.raOff - F);
   for (auto& s : res.saved) {
-    bool fp = ri.cls[s.first] == RC_FP;
-    markCfiSave(pushS(pro, fp ? ops.stFp : ops.stInt, ops.sp, s.first, s.second), dw(s.first), s.second - F);
+    pushS(pro, ri.cls[s.first] == RC_FP ? ops.stFp : ops.stInt, ops.sp, s.first, s.second);
+    savedCfi(pro, s.first, dw(s.first), s.second - F, true);
   }
   for (u32 k = 0; proTail && k < proTail->n; k++)
     pro.push((*proTail)[k]);
   for (u32 k = 0; epiHead && k < epiHead->n; k++)
     epi.push((*epiHead)[k]);
   for (auto& s : res.saved) {
-    bool fp = ri.cls[s.first] == RC_FP;
-    markCfiRestore(pushI(epi, fp ? ops.ldFp : ops.ldInt, s.first, ops.sp, s.second), dw(s.first));
+    pushI(epi, ri.cls[s.first] == RC_FP ? ops.ldFp : ops.ldInt, s.first, ops.sp, s.second);
+    savedCfi(epi, s.first, dw(s.first), 0, false);
   }
   if (res.raOff >= 0)
     markCfiRestore(pushI(epi, ops.ldRa, ops.ra, ops.sp, res.raOff), dw(ops.ra));

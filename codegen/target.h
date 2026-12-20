@@ -142,6 +142,8 @@ struct Target : TargetCost, ObjTarget {
   // proTail runs after the prologue's saves, epiHead before the epilogue's restores
   void emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameOps& ops, const Vec<MInst>* proTail = nullptr,
                          const Vec<MInst>* epiHead = nullptr);
+  // the CFI of a callee saved register r (DWARF number dw) that out.back() saves at CFA + off or restores
+  virtual void savedCfi(Vec<MInst>& out, u32 r, u32 dw, i64 off, bool save);
   void computeFrameNeed(MFunc& f, u32 sp, const Vec<Pair<u32, i64>>& saved, Vec<u8>& need);
   void computeFrameNeedRegs(MFunc& f, u32 sp, const Vec<u32>& saved, const Vec<u32>* saved2, Vec<u8>& need);
   // takes r (and r2) out of class rc's allocation order of f

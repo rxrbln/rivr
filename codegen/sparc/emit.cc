@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "sparc.h"
 #include "codegen/emit.h"
+#include "codegen/frame.h"
 
 namespace sparc {
 

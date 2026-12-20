@@ -391,42 +391,20 @@ void MIPS::finalize(MFunc& f) {
   spec.keepFlags = MF_HERE | MF_DBG | MF_DATA | MF_VOL;
   FrameResult fr;
   layoutFrame(f, spec, fr);
-  if (w64) {
+  if (w64)
     emitStandardFrame(f, fr, StdFrameOps{ADDIU, SD, LD, SDC1, LDC1, SD, LD, P_RET, P_TAIL, SP, RA, true});
-    return;
-  }
-  i64 F = fr.F, raOff = fr.raOff;
-  if (F) {
-    // an o32 double register is a pair: the odd one holds the high word
-    auto cfiPair = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
-      pushCfi(out, P_NOP, dwarfReg(r) + 1, at + (bigEndian ? 0 : 4) - F, save);
-      out.back().imm = 1;
-    };
-    auto saveOp = [&](u32 r, bool load) {
-      bool fpr = ri.cls[r] == RC_FP;
-      return load ? (fpr ? LDC1 : LW) : (fpr ? SDC1 : SW);
-    };
-    Vec<MInst> pro, epi;
-    markCfiDef(pushI(pro, ADDIU, SP, SP, -F), F);
-    if (raOff >= 0)
-      markCfiSave(pushS(pro, SW, SP, RA, raOff), RA, raOff - F);
-    for (auto& s : fr.saved) {
-      // the even register holds the low word, the second one on big endian
-      bool pair = ri.cls[s.first] == RC_FP;
-      i64 lo = pair && bigEndian ? 4 : 0;
-      markCfiSave(pushS(pro, saveOp(s.first, false), SP, s.first, s.second), dwarfReg(s.first), s.second + lo - F);
-      if (pair)
-        cfiPair(pro, s.first, s.second, true);
-    }
-    for (auto& s : fr.saved) {
-      markCfiRestore(pushI(epi, saveOp(s.first, true), s.first, SP, s.second), dwarfReg(s.first));
-      if (ri.cls[s.first] == RC_FP)
-        cfiPair(epi, s.first, s.second, false);
-    }
-    if (raOff >= 0)
-      markCfiRestore(pushI(epi, LW, RA, SP, raOff), RA);
-    markCfiDef(pushI(epi, ADDIU, SP, SP, F), 0);
-    insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
+  else
+    emitStandardFrame(f, fr, StdFrameOps{ADDIU, SW, LW, SDC1, LDC1, SW, LW, P_RET, P_TAIL, SP, RA, true});
+}
+
+// an o32 double register is a pair: the even one holds the low word (the
+// second on big endian), the odd one the high word
+void MIPS::savedCfi(Vec<MInst>& out, u32 r, u32 dw, i64 off, bool save) {
+  bool pair = !w64 && ri.cls[r] == RC_FP;
+  Target::savedCfi(out, r, dw, off + (pair && bigEndian ? 4 : 0), save);
+  if (pair) {
+    pushCfi(out, P_NOP, dw + 1, off + (bigEndian ? 0 : 4), save);
+    out.back().imm = 1;
   }
 }
 

@@ -2220,16 +2220,10 @@ void X86::finalize(MFunc& f) {
     }
     b.insts = std::move(out);
   }
-  i64 off = alignUp(f.outArgs, W);
+  i64 off = alignUp(placeSlots(f, alignUp(f.outArgs, W)), W);
   u32 maxSlotAlign = W;
-  for (MSlot& s : f.slots) {
-    off = alignUp(off, s.align);
-    s.offset = off;
-    off += s.size;
-    if (s.align > maxSlotAlign)
-      maxSlotAlign = s.align;
-  }
-  off = alignUp(off, W);
+  for (MSlot& s : f.slots)
+    maxSlotAlign = std::max(maxSlotAlign, s.align);
   if (f.hasAlloca) {
     f.usedRegs.set(RBP);
     for (MBlock& b : f.blocks)
@@ -2261,8 +2255,7 @@ void X86::finalize(MFunc& f) {
     }
   i64 F = m32 ? ((f.hasCalls || f.hasAlloca || maxSlotAlign > W) ? (i64)alignUp(off + W, 16) - W : off)
               : ((off || f.hasCalls) ? (i64)alignUp(off + W, 16) - W : 0);
-  if (F > INT32_MAX - 0x1000)
-    fatal("stack frame of '%s' too large", S(f.name));
+  checkFrameSize(f, F, INT32_MAX - 0x1000);
   f.frameSize = F;
   Vec<u8> need;
   if (F) {

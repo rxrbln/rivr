@@ -413,12 +413,7 @@ void IA64::finalize(MFunc& f) {
     prs = rename(prs);
   }
 
-  i64 off = calls ? 16 + alignUp(f.outArgs, 8) : 0;
-  for (MSlot& s : f.slots) {
-    off = alignUp(off, s.align);
-    s.offset = off;
-    off += s.size;
-  }
+  i64 off = placeSlots(f, calls ? 16 + alignUp(f.outArgs, 8) : 0);
   Vec<Pair<u32, i64>> saved;
   for (u32 r = F16; r <= F31; r++)
     if (f.usedRegs.has(r)) {
@@ -427,8 +422,7 @@ void IA64::finalize(MFunc& f) {
       off += 16;
     }
   i64 F = alignUp(off, 16);
-  if (F > INT32_MAX - 0x10000)
-    fatal("stack frame of '%s' too large", S(f.name));
+  checkFrameSize(f, F);
   f.frameSize = F;
 
   // the blocks that need each part of the frame (shrink-wrapped below):
