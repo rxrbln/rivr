@@ -1,12 +1,21 @@
-// rivr - std.time: UTC civil calendar date and Unix epoch conversions
+// rivr - std.time: UTC civil calendar date and Unix epoch conversions, a monotonic clock
 // (Howard Hinnant, chrono-Compatible Low-Level Date Algorithms)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.str;
+import std.sys;
+import std.alloc;
 
 pub const i64 SECONDS_PER_DAY = 24 * 3600;
 pub const i64 NS_PER_SEC = 1000 * 1000 * 1000;
+
+// the monotonic clock in nanoseconds, for intervals
+pub fn i64 now_ns() {
+    i64 s = 0, ns = 0;
+    clock_gettime(CLOCK_MONOTONIC, &s, &ns);
+    s * NS_PER_SEC + ns
+}
 
 const [12]i64 MONTH_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
 

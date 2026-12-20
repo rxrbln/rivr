@@ -10,16 +10,6 @@ import std.errno;
 
 fn bool is_oct(u8 c) return c >= '0' && c <= '7';
 
-fn i32 hex_dig(u8 c) {
-    if (c >= '0' && c <= '9')
-        return (c - '0') as i32;
-    if (c >= 'a' && c <= 'f')
-        return (c - 'a' + 10) as i32;
-    if (c >= 'A' && c <= 'F')
-        return (c - 'A' + 10) as i32;
-    -1
-}
-
 // decode one backslash escape at s[i] (after '\'); returns new index and sets
 // *stop = true if \c was seen (only when b_mode is true)
 fn isize decode_escape(*Sink out, *u8 s, isize i, bool b_mode, *bool stop) {
@@ -60,13 +50,13 @@ fn isize decode_escape(*Sink out, *u8 s, isize i, bool b_mode, *bool stop) {
             out.byte('c');
         }
     case 'x':
-        i32 d1 = hex_dig(s[i]);
+        i32 d1 = hex_val(s[i]);
         if d1 < 0 {
             out.byte('\\');
             out.byte('x');
         } else {
             i += 1;
-            i32 v = d1, d2 = hex_dig(s[i]);
+            i32 v = d1, d2 = hex_val(s[i]);
             if d2 >= 0 {
                 v = (v << 4) | d2;
                 i += 1;
@@ -125,7 +115,7 @@ fn i64, bool parse_i64_arg(*u8 s) {
     isize start = i;
     u64 v = 0;
     while s[i] != 0 {
-        i32 d = hex_dig(s[i]);
+        i32 d = hex_val(s[i]);
         if (d < 0 || d as u64 >= base)
             break;
         v = v * base + d as u64;

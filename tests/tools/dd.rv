@@ -11,12 +11,6 @@ import std.time;
 
 enum Status { Default, None, Noxfer, Progress }
 
-fn i64 now_ns() {
-    i64 s = 0, ns = 0;
-    clock_gettime(CLOCK_MONOTONIC, &s, &ns);
-    s * NS_PER_SEC + ns
-}
-
 fn print_xfer(u64 total, i64 elapsed_ns, bool cr) {
     f64 secs = elapsed_ns as f64 / NS_PER_SEC as f64;
     f64 rate = if (secs > 0.0) total as f64 / secs else 0.0;

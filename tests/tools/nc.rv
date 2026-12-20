@@ -12,21 +12,6 @@ import std.net;
 import std.signal;
 import std.errno;
 
-fn bool parse_u16(*u8 s, *u16 out) {
-    if (s[0] < '0' || s[0] > '9')
-        return false;
-    u64 v = 0;
-    for (isize i = 0; s[i] != 0; i += 1) {
-        if (s[i] < '0' || s[i] > '9')
-            return false;
-        v = v * 10 + (s[i] - '0') as u64;
-        if (v > 65535)
-            return false;
-    }
-    *out = v as u16;
-    true
-}
-
 fn bool parse_timeout_ms(*u8 s, *i64 out_ms) {
     if (s[0] < '0' || s[0] > '9')
         return false;

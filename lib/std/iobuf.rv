@@ -5,14 +5,13 @@
 
 import std.io;
 import std.sys;
+import std.errno;
 
 // 64 KiB at most, the start on 64-bit targets; 16 KiB at the start on
 // 32-bit ones; 4 KiB at least (256, 256 and 16 bytes on 16-bit AVR)
 pub const isize IO_BUF_MAX = 256 << (8 * (sizeof(usize) > 2) as isize);
 pub const isize IO_BUF_START = IO_BUF_MAX >> (2 * (sizeof(usize) == 4) as isize);
 pub const isize IO_BUF_MIN = IO_BUF_MAX >> 4;
-
-const i64 EINTR = 4;
 
 // bytes per read from a stream: IO_BUF_START, halved down to IO_BUF_MIN after a
 // short read that more data follows (pipes, ttys, sockets), doubled back by full reads

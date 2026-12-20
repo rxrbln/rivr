@@ -34,33 +34,11 @@ const []Opt OPTS = [
     "display only a total for each argument" },
 ];
 
-fn fmt_human(u64 bytes, *u8 buf, isize n) {
-    if bytes < 1024 {
-        snprintf(buf, n, "%u", bytes);
-        return;
-    }
-    const [4]u8 SUF = ['K', 'M', 'G', 'T'];
-    u64 unit = 1024;
-    isize idx = 0;
-    while idx < countof(SUF) - 1 && bytes >= unit * 1024 {
-        unit *= 1024;
-        idx += 1;
-    }
-    // tenths rounded up, matching GNU human_readable(human_ceiling)
-    u64 tenths = (bytes * 10 + unit - 1) / unit;
-    if tenths < 100 {
-        snprintf(buf, n, "%u.%u%c", tenths / 10, tenths % 10, SUF[idx]);
-    } else {
-        u64 whole = (bytes + unit - 1) / unit;
-        snprintf(buf, n, "%u%c", whole, SUF[idx]);
-    }
-}
-
 fn emit_size(*Writer w, u64 units, *u8 path) {
     [64]u8 buf;
     if o.human {
         u64 bytes = if (o.bytes) units else units * 512;
-        fmt_human(bytes, &buf[0], sizeof(buf));
+        format_size(bytes, &buf[0], sizeof(buf));
     } else if o.bytes {
         snprintf(&buf[0], sizeof(buf), "%u", units);
     } else {

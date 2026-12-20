@@ -7,6 +7,7 @@ import std.io;
 import std.sys;
 import std.string;
 import std.vector;
+import std.errno;
 
 // the format's bounds (RFC 1951)
 pub const isize WSIZE = 1 << 15;  // the window, the farthest distance
@@ -43,7 +44,6 @@ const [BL_CODES]u8 BLEXT = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3
 const isize BYTES = 256;
 const isize CRC_SLICES = 8;
 const u32 CRC_POLY = 0xedb88320;  // x^32 + x^26 + ... + 1, reflected
-const i64 EINTR = 4;
 
 pub const isize SLACK = sizeof(u64);  // room after a buffer for word accesses
 pub const isize OBUF = 64 * 1024;

@@ -320,16 +320,6 @@ fn set_ss(u64 ss) {
 const []u8 GUID_ORDER = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
 const isize GUID_TEXT = 36;
 
-fn i32 hexval(u8 c) {
-    if (c >= '0' && c <= '9')
-        return (c - '0') as i32;
-    if (c >= 'a' && c <= 'f')
-        return (c - 'a' + 10) as i32;
-    if (c >= 'A' && c <= 'F')
-        return (c - 'A' + 10) as i32;
-    -1
-}
-
 fn bool is_dash_pos(isize i) return i == 8 || i == 13 || i == 18 || i == 23;
 
 fn bool parse_guid(Str s, *u8 out) {
@@ -344,7 +334,7 @@ fn bool parse_guid(Str s, *u8 out) {
             i += 1;
             continue;
         }
-        i32 hi = hexval(s.p[i]), lo = hexval(s.at(i + 1));
+        i32 hi = hex_val(s.p[i]), lo = hex_val(s.at(i + 1));
         if (hi < 0 || lo < 0 || is_dash_pos(i + 1))
             return false;
         t[k] = (hi * 16 + lo) as u8;
@@ -677,7 +667,7 @@ fn bool parse_number(Str s, u64 lim, *u64 out) {
     u64 v = 0;
     if s.starts_with(Str("0x")) && s.n > 2 {
         for (isize i = 2; i < s.n; i += 1) {
-            i32 h = hexval(s.p[i]);
+            i32 h = hex_val(s.p[i]);
             if (h < 0 || v > (lim >> 4))
                 return false;
             v = v * 16 + h as u64;

@@ -12,23 +12,6 @@ import std.regex;
 import std.signal;
 import std.errno;
 
-fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
-
-fn bool parse_uid(*u8 s, *u32 out) {
-    if (s[0] < '0' || s[0] > '9')
-        return false;
-    u64 v = 0;
-    for (isize i = 0; s[i] != 0; i += 1) {
-        if (s[i] < '0' || s[i] > '9')
-            return false;
-        v = v * 10 + (s[i] - '0') as u64;
-        if (v > 0xffffffff)
-            return false;
-    }
-    *out = v as u32;
-    true
-}
-
 fn isize main(isize argc, **u8 argv) {
     bool full = false, exact = false, icase = false, invert = false;
     bool count = false, newest = false, oldest = false, has_uid = false;
@@ -70,7 +53,7 @@ fn isize main(isize argc, **u8 argv) {
                     fprintf(stderr, "pkill: option requires an argument -- 'u'\n");
                     return 2;
                 }
-                if !parse_uid(argv[i], &want_uid) {
+                if !parse_u32(argv[i], &want_uid) {
                     fprintf(stderr, "pkill: invalid user ID '%s'\n", argv[i]);
                     return 2;
                 }
@@ -113,7 +96,7 @@ fn isize main(isize argc, **u8 argv) {
                         fprintf(stderr, "pkill: option requires an argument -- 'u'\n");
                         return 2;
                     }
-                    if !parse_uid(us, &want_uid) {
+                    if !parse_u32(us, &want_uid) {
                         fprintf(stderr, "pkill: invalid user ID '%s'\n", us);
                         return 2;
                     }

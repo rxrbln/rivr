@@ -5,6 +5,7 @@
 import sys;
 import std.io;
 import std.sys;
+import std.errno;
 
 // io_uring opcodes (enum io_uring_op)
 pub const u8 IORING_OP_NOP = 0;
@@ -35,8 +36,6 @@ pub const u32 IORING_FEAT_SINGLE_MMAP = 1;
 pub const i64 IORING_OFF_SQ_RING = 0;
 pub const i64 IORING_OFF_CQ_RING = 0x8000000;
 pub const i64 IORING_OFF_SQES = 0x10000000;
-
-const i64 URING_EINTR = 4;
 
 // struct __kernel_timespec (always 64-bit sec/nsec on every architecture)
 pub struct Timespec {
@@ -343,7 +342,7 @@ pub struct Ring {
         while true {
             r = syscall(NR_IO_URING_ENTER, ring_fd, to_submit as i64, wait_nr as i64, flags as i64,
                 0, SIGSET_SIZE);
-            if (r != -URING_EINTR)
+            if (r != -EINTR)
                 break;
         }
         r

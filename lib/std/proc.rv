@@ -5,6 +5,7 @@
 import sys;
 import std.sys;
 import std.io;
+import std.errno;
 import std.fs;
 import std.string;
 import std.vector;
@@ -114,18 +115,18 @@ pub fn i64 start_command(*u8 cmd, **u8 argv, **u8 envp) {
             write(errp[1] as i64, (&r) as *u8, sizeof(r) as i64);
             close(errp[1] as i64);
         }
-        exit(if (r == -2) 127 else 126);
+        exit(if (r == -ENOENT) 127 else 126);
     }
     if has_pipe {
         close(errp[1] as i64);
         i64 err = 0;
-        i64 n = -4;
-        while (n == -4)
+        i64 n = -EINTR;
+        while (n == -EINTR)
             n = read(errp[0] as i64, (&err) as *u8, sizeof(err) as i64);
         close(errp[0] as i64);
         if n == sizeof(err) as i64 {
             i32 st = 0;
-            while waitpid(pid, &st, 0) == -4 {}
+            while waitpid(pid, &st, 0) == -EINTR {}
             return err;
         }
     }
@@ -177,7 +178,7 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
     i32 status = 0;
     while true {
         i64 r = waitpid(pid, &status, 0);
-        if (r == -4)
+        if (r == -EINTR)
             continue;
         if (r < 0)
             return r;
@@ -205,6 +206,9 @@ pub struct ProcInfo {
     u8 state;
     [32]u8 comm;
 }
+
+// for sort: ascending process IDs
+pub fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
 
 fn bool proc_read_buf(*u8 path, *u8 buf, isize cap, *isize out_n) {
     i64 fd = open(path);

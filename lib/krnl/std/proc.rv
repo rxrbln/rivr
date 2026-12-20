@@ -262,6 +262,9 @@ pub struct ProcInfo {
     [32]u8 comm;
 }
 
+// for sort: ascending process IDs
+pub fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
+
 pub fn bool list_procs(*Vec<ProcInfo> out) {
     [512]u8 buf;
     i64 fd = krnl_open("/proc/ps", O_RDONLY);

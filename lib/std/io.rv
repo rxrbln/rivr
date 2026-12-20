@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.errno;
 
 pub const i64 stdin = 0, stdout = 1, stderr = 2;
 
@@ -33,7 +34,7 @@ pub fn i64 readfile(*u8 path, *u8 p, i64 n) {
             off += r;
         } else if r == 0 {
             break;
-        } else if r != -IO_EINTR {
+        } else if r != -EINTR {
             close(fd);
             return r;
         }
@@ -53,15 +54,13 @@ pub fn i64 writefile(*u8 path, *u8 p, i64 n, i64 mode = 0o666) {
     if (ok) n else err
 }
 
-const i64 IO_EINTR = 4;
-
 // read up to n bytes from fd until n bytes are read or EOF, retrying on EINTR;
 // returns byte count read (0..n) or -errno on error
 pub fn i64 read_exact(i64 fd, *u8 buf, isize n) {
     isize got = 0;
     while got < n {
         i64 r = read(fd, &buf[got], (n - got) as i64);
-        if (r == -IO_EINTR)
+        if (r == -EINTR)
             continue;
         if (r < 0)
             return r;
@@ -84,7 +83,7 @@ pub fn bool write_all(i64 fd, *u8 p, isize n, *i64 err) {
         i64 r = write(fd, &p[off], (n - off) as i64);
         if r > 0 {
             off += r as isize;
-        } else if r != -IO_EINTR {
+        } else if r != -EINTR {
             *err = r;
             return false;
         }

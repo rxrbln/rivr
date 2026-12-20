@@ -11,8 +11,7 @@ import std.string;
 import std.sys;
 import std.tls;
 import std.vector;
-
-const i64 EINTR = 4;
+import std.errno;
 
 const u8 H2_DATA = 0;
 const u8 H2_HEADERS = 1;

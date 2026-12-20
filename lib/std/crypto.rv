@@ -7,11 +7,10 @@ import std.crypto.aes;
 import std.crypto.sha;
 import std.int;
 import std.io;
+import std.errno;
 
 pub const isize P256_SIZE = 32;
 pub const isize P256_PUB_SIZE = 65;
-
-const i64 EINTR = 4;
 
 // fill buf with n cryptographically random bytes from /dev/urandom
 pub fn bool rand_bytes(*u8 buf, isize n) {

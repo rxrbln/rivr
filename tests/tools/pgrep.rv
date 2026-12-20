@@ -33,23 +33,6 @@ const []Opt OPTS = [
     { 'u', "euid", "UID", Kind.Str, { .str = &o.uid_s }, "match by effective UID" },
 ];
 
-fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
-
-fn bool parse_uid(*u8 s, *u32 out) {
-    if (s[0] < '0' || s[0] > '9')
-        return false;
-    u64 v = 0;
-    for (isize i = 0; s[i] != 0; i += 1) {
-        if (s[i] < '0' || s[i] > '9')
-            return false;
-        v = v * 10 + (s[i] - '0') as u64;
-        if (v > 0xffffffff)
-            return false;
-    }
-    *out = v as u32;
-    true
-}
-
 fn isize main(isize argc, **u8 argv) {
     usage_status = 2;
     Args a("pgrep", "[OPTION]... PATTERN", "Look up processes based on name and other attributes.",
@@ -62,7 +45,7 @@ fn isize main(isize argc, **u8 argv) {
     bool has_uid = false;
     u32 want_uid = 0;
     if o.uid_s != null {
-        if (!parse_uid(o.uid_s, &want_uid))
+        if (!parse_u32(o.uid_s, &want_uid))
             usage_error("invalid user ID '%s'", o.uid_s);
         has_uid = true;
     }

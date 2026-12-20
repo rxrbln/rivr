@@ -27,30 +27,9 @@ const []Opt OPTS = [
     { 'P', "portability", null, Kind.Flag, { .flag = &o.posix }, "use the POSIX output format" },
 ];
 
-fn fmt_human(u64 bytes, *u8 buf, isize n) {
-    if bytes < 1024 {
-        snprintf(buf, n, "%u", bytes);
-        return;
-    }
-    const [4]u8 SUF = ['K', 'M', 'G', 'T'];
-    u64 unit = 1024;
-    isize idx = 0;
-    while idx < countof(SUF) - 1 && bytes >= unit * 1024 {
-        unit *= 1024;
-        idx += 1;
-    }
-    u64 tenths = (bytes * 10 + unit - 1) / unit;
-    if tenths < 100 {
-        snprintf(buf, n, "%u.%u%c", tenths / 10, tenths % 10, SUF[idx]);
-    } else {
-        u64 whole = (bytes + unit - 1) / unit;
-        snprintf(buf, n, "%u%c", whole, SUF[idx]);
-    }
-}
-
 fn fmt_val(u64 v, bool human_bytes, *u8 buf, isize n) {
     if (human_bytes)
-        fmt_human(v, buf, n);
+        format_size(v, buf, n);
     else
         snprintf(buf, n, "%u", v);
 }

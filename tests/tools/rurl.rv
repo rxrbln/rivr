@@ -15,6 +15,7 @@ import std.http2;
 import std.int;
 import std.net;
 import std.string;
+import std.time;
 import std.tls;
 import std.vector;
 
@@ -872,11 +873,7 @@ fn isize run_ftp(*Url url, *Config cfg) {
 
 // --- TFTP (RFC 1350) ---
 
-fn i64 now_ms() {
-    i64 sec = 0, nsec = 0;
-    clock_gettime(CLOCK_MONOTONIC, &sec, &nsec);
-    sec * 1000 + nsec / (1000 * 1000)
-}
+fn i64 now_ms() return now_ns() / 1000000;
 
 fn i64 udp_recv_timeout(i64 fd, *u8 buf, isize cap, i64 timeout_ms, *u32 from_ip, *u16 from_port) {
     i64 deadline = now_ms() + timeout_ms;

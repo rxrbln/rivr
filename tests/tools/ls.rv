@@ -149,27 +149,6 @@ fn isize u64_width(u64 v) {
     w
 }
 
-fn fmt_human(u64 bytes, *u8 buf, isize n) {
-    if bytes < 1024 {
-        snprintf(buf, n, "%u", bytes);
-        return;
-    }
-    const [4]u8 SUF = ['K', 'M', 'G', 'T'];
-    u64 unit = 1024;
-    isize idx = 0;
-    while idx < countof(SUF) - 1 && bytes >= unit * 1024 {
-        unit *= 1024;
-        idx += 1;
-    }
-    u64 tenths = (bytes * 10 + unit - 1) / unit;
-    if tenths < 100 {
-        snprintf(buf, n, "%u.%u%c", tenths / 10, tenths % 10, SUF[idx]);
-    } else {
-        u64 whole = (bytes + unit - 1) / unit;
-        snprintf(buf, n, "%u%c", whole, SUF[idx]);
-    }
-}
-
 fn *u8 color_code(*Stat st) {
     if (st.is_dir())
         return "\x1b[01;34m";
@@ -227,7 +206,7 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
         wuser = max(wuser, strlen(un) as isize);
         wgroup = max(wgroup, strlen(gn) as isize);
         if o.human {
-            fmt_human(e.st.size, &sbuf[0], sizeof(sbuf));
+            format_size(e.st.size, &sbuf[0], sizeof(sbuf));
             wsize = max(wsize, strlen(&sbuf[0]) as isize);
         } else {
             wsize = max(wsize, u64_width(e.st.size));
@@ -237,7 +216,7 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
     [256]u8 line;
     if show_total {
         if o.human {
-            fmt_human(total_blocks * 512, &sbuf[0], sizeof(sbuf));
+            format_size(total_blocks * 512, &sbuf[0], sizeof(sbuf));
             snprintf(&line[0], sizeof(line), "total %s\n", &sbuf[0]);
         } else {
             snprintf(&line[0], sizeof(line), "total %u\n", (total_blocks + 1) / 2);
@@ -259,7 +238,7 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
         *u8 gn = id_to_name(g_groups, e.st.gid, &gbuf[0], sizeof(gbuf));
         fmt_time(e.st.mtime_sec, &tbuf[0], sizeof(tbuf));
         if o.human {
-            fmt_human(e.st.size, &sbuf[0], sizeof(sbuf));
+            format_size(e.st.size, &sbuf[0], sizeof(sbuf));
             snprintf(&line[0], sizeof(line), "%s %*u %-*s %-*s %*s %s ", &mbuf[0], wnlink,
                 e.st.nlink, wuser, un, wgroup, gn, wsize, &sbuf[0], &tbuf[0]);
         } else {

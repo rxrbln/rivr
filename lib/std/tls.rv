@@ -12,8 +12,7 @@ import std.io;
 import std.net;
 import std.string;
 import std.vector;
-
-const i64 EINTR = 4;
+import std.errno;
 
 const u8 CT_CCS = 20;
 const u8 CT_ALERT = 21;

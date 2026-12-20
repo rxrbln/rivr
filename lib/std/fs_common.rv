@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+import std;
 import std.fs;
 import std.str;
 import std.string;
@@ -239,4 +240,27 @@ pub fn format_mode(u32 mode, *u8 out) {
     out[9] = if ((mode & 0o1000) != 0) (if ((mode & 0o001) !=
         0) 't' else 'T') else (if ((mode & 0o001) != 0) 'x' else '-');
     out[10] = 0;
+}
+
+// bytes as ls -h, df -h and du -h print them: 1023, 1.0K, 12K, 1.5M
+pub fn format_size(u64 bytes, *u8 buf, isize n) {
+    if bytes < 1024 {
+        snprintf(buf, n, "%u", bytes);
+        return;
+    }
+    const [4]u8 SUF = ['K', 'M', 'G', 'T'];
+    u64 unit = 1024;
+    isize idx = 0;
+    while idx < countof(SUF) - 1 && bytes >= unit * 1024 {
+        unit *= 1024;
+        idx += 1;
+    }
+    // tenths rounded up, matching GNU human_readable(human_ceiling)
+    u64 tenths = (bytes * 10 + unit - 1) / unit;
+    if tenths < 100 {
+        snprintf(buf, n, "%u.%u%c", tenths / 10, tenths % 10, SUF[idx]);
+    } else {
+        u64 whole = (bytes + unit - 1) / unit;
+        snprintf(buf, n, "%u%c", whole, SUF[idx]);
+    }
 }

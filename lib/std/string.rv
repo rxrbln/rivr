@@ -284,6 +284,24 @@ pub fn i32 hex_val(u8 c) {
     -1
 }
 
+// the unsigned decimal of a C string (Str.to_uint) in 16 or 32 bits (a port, a
+// uid); out is left on failure
+pub fn bool parse_u16(*u8 s, *u16 out) {
+    Str t(s);
+    u64 v, bool ok = t.to_uint(0xffff);
+    if (ok)
+        *out = v as u16;
+    ok
+}
+
+pub fn bool parse_u32(*u8 s, *u32 out) {
+    Str t(s);
+    u64 v, bool ok = t.to_uint(0xffffffff);
+    if (ok)
+        *out = v as u32;
+    ok
+}
+
 // a view of n bytes at p, not necessarily followed by a 0 (the views of a
 // whole String and of a C string are); copied freely, valid while the
 // bytes are. Positions are clamped to the bytes (as Lua's string.sub
@@ -447,6 +465,22 @@ pub struct Str {
         if (neg)
             return (0 - v) as i64, true;
         return v as i64, true;
+    }
+
+    // the unsigned decimal of all bytes: digits only, at least one, at most max
+    fn u64, bool to_uint(u64 max) {
+        if (n == 0)
+            return 0, false;
+        u64 v = 0;
+        for (isize i = 0; i < n; i += 1) {
+            if (p[i] < '0' || p[i] > '9')
+                return 0, false;
+            u64 d = (p[i] - '0') as u64;
+            if (d > max || v > (max - d) / 10)
+                return 0, false;
+            v = v * 10 + d;
+        }
+        return v, true;
     }
 }
 

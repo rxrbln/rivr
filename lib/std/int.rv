@@ -1,7 +1,9 @@
-// rivr - std.int: freestanding byte swapping, host/endianness conversions,
+// rivr - std.int: host/endianness conversions (bswap16/32/64 from std.bits),
 // and unaligned big-endian and little-endian integer loads and stores
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+
+import std.bits;
 
 // target byte order (folds to a constant at -O2)
 pub inline fn bool is_big_endian() {
@@ -10,18 +12,6 @@ pub inline fn bool is_big_endian() {
 }
 
 pub inline fn bool is_little_endian() return !is_big_endian();
-
-// byte-order reversal
-pub inline fn u16 bswap16(u16 x) return x >> 8 | x << 8;
-
-pub inline fn u32 bswap32(u32 x) {
-    x >> 24 | (x >> 8 & 0xff00) | (x & 0xff00) << 8 | x << 24
-}
-
-pub inline fn u64 bswap64(u64 x) {
-    x >> 56 | (x >> 40 & 0xff00) | (x >> 24 & 0xff0000) | (x >> 8 & 0xff000000) |
-        (x & 0xff000000) << 8 | (x & 0xff0000) << 24 | (x & 0xff00) << 40 | x << 56
-}
 
 // host <-> big-endian conversions
 pub inline fn u16 to_be16(u16 x) return if (is_big_endian()) x else bswap16(x);

@@ -12,8 +12,6 @@ import std.bufio;
 
 enum u8 Col { Pid, Ppid, Uid, Stat, Nice, Vsz, Rss, Tty, Time, Comm, Args }
 
-fn bool proc_pid_less(*ProcInfo a, *ProcInfo b) return a.pid < b.pid;
-
 fn format_time(i64 ticks, *String out) {
     i64 secs = ticks / 100, h = secs / 3600, m = (secs % 3600) / 60, s = secs % 60;
     [32]u8 buf;

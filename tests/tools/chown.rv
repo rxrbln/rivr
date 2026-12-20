@@ -25,11 +25,9 @@ const []Opt OPTS = [
     "operate on files and directories recursively" },
 ];
 
-fn u32, bool parse_u32(Str s) {
-    i64 v, bool ok = s.to_i64();
-    if (!ok || v < 0 || v > 0xffffffff || s.p[0] == '+')
-        return 0, false;
-    return v as u32, true;
+fn u32, bool parse_id(Str s) {
+    u64 v, bool ok = s.to_uint(0xffffffff);
+    return v as u32, ok;
 }
 
 // look up name in colon-delimited /etc/passwd or /etc/group (field 2 is id)
@@ -53,13 +51,13 @@ fn u32, bool lookup_etc(*u8 file, Str name) {
         isize c3 = line.find_byte(':', c2 + 1);
         if (c3 < 0)
             c3 = line.n;
-        return parse_u32(line.slice(c2 + 1, c3));
+        return parse_id(line.slice(c2 + 1, c3));
     }
     return 0, false;
 }
 
 fn u32, bool resolve_id(*u8 file, Str s) {
-    u32 id, bool ok = parse_u32(s);
+    u32 id, bool ok = parse_id(s);
     if (ok)
         return id, true;
     lookup_etc(file, s)
