@@ -446,11 +446,6 @@ struct SoftFP : Rewriter {
     return ty;
   }
 
-  RIVR_NOINLINE Inst* kc(u8 ty, i64 v) {
-    Inst* c = mk(Op::Const, ty);
-    c->imm = canonTy(v, ty, M.wordBits);
-    return c;
-  }
   RIVR_NOINLINE Inst* fcmp(bool is32, Inst* a, Inst* b) {
     u8 rt = M.wordBits == 16 ? (u8)IT_I32 : (u8)IT_W;
     Inst* c = call(is32 ? "__rv_fcmpf" : "__rv_fcmp", rt, a, b);
@@ -476,9 +471,9 @@ struct SoftFP : Rewriter {
       }
       return a;
     case Op::FNeg:
-      return mk(Op::Xor, wt, a, kc(wt, i->ty == IT_F32 ? (i64)0x80000000u : (i64)0x8000000000000000ull));
+      return mk(Op::Xor, wt, a, konst(wt, i->ty == IT_F32 ? (i64)0x80000000u : (i64)0x8000000000000000ull));
     case Op::FAbs:
-      return mk(Op::And, wt, a, kc(wt, i->ty == IT_F32 ? (i64)0x7fffffffu : (i64)0x7fffffffffffffffull));
+      return mk(Op::And, wt, a, konst(wt, i->ty == IT_F32 ? (i64)0x7fffffffu : (i64)0x7fffffffffffffffull));
     case Op::FAdd:
       return call(i->ty == IT_F32 ? "__rv_faddf" : "__rv_fadd", wt, a, b);
     case Op::FSub:
@@ -500,7 +495,7 @@ struct SoftFP : Rewriter {
     case Op::FMax: {
       // a < b ? a : b (or a > b ? a : b); note: compares are already lowered
       Inst* c = fcmp(i->ty == IT_F32, a, b);
-      Inst* cond = mk(Op::Eq, IT_W, c, kc(IT_W, i->op == Op::FMin ? 0 : 2));
+      Inst* cond = mk(Op::Eq, IT_W, c, konst(IT_W, i->op == Op::FMin ? 0 : 2));
       Inst* sel = mk(Op::Select, wt, cond, a);
       addArg(sel, b);
       return sel;
@@ -512,12 +507,12 @@ struct SoftFP : Rewriter {
       u8 ot = arg0Orig[i->id];
       Inst* c = fcmp(ot != IT_F64 && ot != IT_I64, a, b);
       if (i->op == Op::FEq)
-        return mk(Op::Eq, IT_W, c, kc(IT_W, 1));
+        return mk(Op::Eq, IT_W, c, konst(IT_W, 1));
       if (i->op == Op::FNe)
-        return mk(Op::Ne, IT_W, c, kc(IT_W, 1));
+        return mk(Op::Ne, IT_W, c, konst(IT_W, 1));
       if (i->op == Op::FLt)
-        return mk(Op::Eq, IT_W, c, kc(IT_W, 0));
-      return mk(Op::LeU, IT_W, c, kc(IT_W, 1));
+        return mk(Op::Eq, IT_W, c, konst(IT_W, 0));
+      return mk(Op::LeU, IT_W, c, konst(IT_W, 1));
     }
     case Op::FConv:
       if (i->ty == IT_F64)

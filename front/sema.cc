@@ -323,7 +323,7 @@ void Sema::global(Var* v) {
   v->state = 2;
 }
 
-bool Sema::cerror(const Loc& l, const char* msg) {
+bool Sema::constError(const Loc& l, const char* msg) {
   errorAt(l, "%s in a constant expression", msg);
   cfail = true;
   return false;
@@ -528,12 +528,12 @@ bool Sema::binaryConst(Expr* e, Type* t, CVal& c) {
   u32 w = t->bits;
   if (op == T_SLASH || op == T_PERCENT) {
     if (!b.v)
-      return cerror(e->b->loc, "division by zero");
+      return constError(e->b->loc, "division by zero");
     if (t->sign && (i64)b.v == -1 && (i64)a.v == (i64)wrap(1ull << (w - 1), t))
-      return cerror(e->loc, "overflow of a division");
+      return constError(e->loc, "overflow of a division");
   } else if (op == T_SHL || op == T_SHR) {
     if ((e->b->ty->sign && (i64)b.v < 0) || b.v >= w)
-      return cerror(e->b->loc, "shift count out of range");
+      return constError(e->b->loc, "shift count out of range");
   }
   return foldTokInt(op, a.v, b.v, w, t->sign, c.v);
 }

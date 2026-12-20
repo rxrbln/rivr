@@ -49,11 +49,7 @@ struct Expander : Rewriter {
   }
 
   Inst* raw(Op op, Inst* a, Inst* b) { return mk(op, IT_W, a, b); }
-  [[gnu::noinline]] Inst* k(i64 v) {
-    Inst* c = raw(Op::Const, nullptr, nullptr);
-    c->imm = canonW(v, W);
-    return c;
-  }
+  Inst* k(i64 v) { return konst(IT_W, v); }
   // word operation, folded when its operands allow
   [[gnu::noinline]] Inst* w(Op op, Inst* a, Inst* b = nullptr) {
     if (b) {

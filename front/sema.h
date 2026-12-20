@@ -126,7 +126,7 @@ struct Sema {
     Sym str = 0;
   };
   bool cfail = false;  // an error was reported while evaluating
-  bool cerror(const Loc& l, const char* msg);
+  bool constError(const Loc& l, const char* msg);
   static u64 wrap(u64 v, Type* t);
   static double fval(u64 v, Type* t);
   static u64 fbits(double d, Type* t);

@@ -1134,6 +1134,7 @@ struct Rewriter {
   Vec<Inst*> out, dead;
   Rewriter(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
   Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr);
+  Inst* konst(u8 ty, i64 v);  // a constant of ty, canonical
   Inst* call(const char* name, u8 ty, Inst* a, Inst* b = nullptr, Inst* c = nullptr);
   // out becomes cur's instructions
   void place();

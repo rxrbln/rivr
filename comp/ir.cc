@@ -1075,6 +1075,12 @@ Inst* Rewriter::mk(Op op, u8 ty, Inst* a, Inst* b) {
   return i;
 }
 
+Inst* Rewriter::konst(u8 ty, i64 v) {
+  Inst* c = mk(Op::Const, ty);
+  c->imm = canonTy(v, ty, M.wordBits);
+  return c;
+}
+
 Inst* Rewriter::call(const char* name, u8 ty, Inst* a, Inst* b, Inst* c) {
   Inst* r = mk(Op::Call, ty, a, b);
   if (c)
