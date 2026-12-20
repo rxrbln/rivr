@@ -1113,7 +1113,6 @@ bool unrollRuntime(IRModule& m, IRFunc* f);
 struct Rerolled {
   Block *head, *guard, *loop;
   u32 copies;
-  bool fused = false;
 };
 bool reroll(IRModule& m, IRFunc* f, Block* h, Rerolled& out);
 void unreroll(IRFunc* f, Rerolled& r);

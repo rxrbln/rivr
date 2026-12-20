@@ -470,11 +470,10 @@ struct Vectorizer : VecBase {
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
-  u32 rolled = 1;            // the copies of a step of a loop re-rolled (comp/reroll.cc)
-  bool rolledFused = false;  // fused with a prefix loop: trip count is not a multiple of rolled
-  u32 peel = ~0u;            // the access the scalar loop steps to an aligned address, ~0u none
-  u32 nov = 0;               // the overlap checks, before the alignment checks
-  bool unal = false;         // the vector loops of non-congruent arrays (alignOpt): unaligned accesses
+  u32 rolled = 1;     // the copies of a step of a loop re-rolled (comp/reroll.cc)
+  u32 peel = ~0u;     // the access the scalar loop steps to an aligned address, ~0u none
+  u32 nov = 0;        // the overlap checks, before the alignment checks
+  bool unal = false;  // the vector loops of non-congruent arrays (alignOpt): unaligned accesses
   // realignment (units with realign): the loads of arrays not congruent to the
   // peeled one read the aligned vectors around each (Eichenberger, Wu and
   // O'Brien, PLDI 2004), a step's last that of the next (s.prev, carried)
@@ -5170,7 +5169,7 @@ struct Vectorizer : VecBase {
     bool repeat = canRepeatTail();
     if (repeat && nchecks && !ivOut)
       cleanup = block();
-    bool halfExact = !tail && !rolledFused && useHalf() && rolled % (vbytes() / S / 2) == 0;
+    bool halfExact = !tail && useHalf() && rolled % (vbytes() / S / 2) == 0;
     bool phis = false;
     for (Inst* x : X->insts)
       phis |= !x->dead && x->op == Op::Phi;
@@ -6643,7 +6642,6 @@ bool Opt::vectorizeLoops() {
     any = true;
     Vectorizer w(m, f);
     w.rolled = r.copies;
-    w.rolledFused = r.fused;
     if (w.analyze(r.head) && w.feasible() && w.profitable())
       w.transform();
     else
