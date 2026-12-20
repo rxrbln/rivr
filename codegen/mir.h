@@ -223,7 +223,7 @@ struct MSlot {
   i64 offset;
   bool taken = false;
   bool temp = false;      // a value through memory within one block (shareTempSlots)
-  bool scalable = false;  // sized at run time (Target::scalableSpills): offset counts those units
+  bool scalable = false;  // sized at run time (spillSize 0): offset counts those units
 };
 
 struct MFunc {
@@ -239,7 +239,8 @@ struct MFunc {
   Vec<u8> vsub;    // by vreg: its RegInfo::sub restriction, 0 none (absent: none)
   Vec<MSlot> slots;
   u32 outArgs = 0;
-  bool hasCalls = false;
+  bool hasCalls = false;          // calls, or other writes of the return address register (32-bit
+                                  // PowerPC pic, i860): it is saved, the function no leaf
   bool hasAlloca = false;         // dynamic stack allocation (Op::Alloca): forces a frame pointer
   bool hasEh = false;             // C++ exception handling landing pads / LSDA
   bool scalableSlots = false;     // spill slots sized at run time (Target::reserveScalable done)

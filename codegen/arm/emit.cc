@@ -1232,7 +1232,7 @@ RIVR_NOINLINE static void pairLoadsStores(ARM& T, MFunc& f, MBlock& b, Vec<MInst
 void ARM::finalize(MFunc& f) {
   i64 nVec = 0;
   for (MSlot& s : f.slots)
-    if (!s.size && s.align >= 16)
+    if (s.scalable)
       s.offset = nVec++;
   if (f.hasAlloca)
     framePointer(f, SP, X29);

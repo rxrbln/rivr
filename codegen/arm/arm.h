@@ -469,7 +469,8 @@ struct ARM : Target {
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
   bool fullCopy(const MInst& m) override;
-  // NEON's q registers (16 bytes); SVE's scalable slots are marked by size 0, align 16
+  // NEON's q registers (16 bytes); SVE's slots are sized at run time (size 0, MSlot::scalable),
+  // addressed in vector lengths without registers reserved for it
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? (ext & EXT_SVE ? 0 : 16) : 8; }
   u32 spillAlign(u8 cls) override { return cls == RC_VEC ? 16 : 8; }
   bool vecSpills() override { return true; }

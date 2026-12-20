@@ -538,7 +538,7 @@ static RIVR_NOINLINE u32 cloneVreg(MFunc& f, u32 x) {
 
 static RIVR_NOINLINE u32 allocSpillSlot(MFunc& f, Target& T, u8 c) {
   f.slots.push(MSlot{T.spillSize(c), T.spillAlign(c), 0});
-  f.slots.back().scalable = c == RC_VEC && !T.vecSpills();
+  f.slots.back().scalable = !T.spillSize(c);  // sized at run time
   return f.slots.n - 1;
 }
 
@@ -2978,7 +2978,7 @@ void Allocator::rewriteOperands() {
           if (emergency[nb] < 0 || (!sz) != (!f.slots[(u32)emergency[nb]].size) ||
               f.slots[(u32)emergency[nb]].size < sz || f.slots[(u32)emergency[nb]].align < al) {
             f.slots.push(MSlot{sz, al, 0});
-            f.slots.back().scalable = fbCls == RC_VEC && !T.vecSpills();
+            f.slots.back().scalable = !sz;
             emergency[nb] = (i32)f.slots.n - 1;
           }
           emitStore(out, fbSave, (u32)emergency[nb], fbCls, m);

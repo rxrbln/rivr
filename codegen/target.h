@@ -192,8 +192,8 @@ struct Target : TargetCost, ObjTarget {
   // below the size where the stack is aligned less (x86's 32 and 64-byte
   // vectors through unaligned moves)
   virtual u32 spillAlign(u8 cls) { return spillSize(cls); }
-  // vector registers of a fixed size spill, scalable ones (SVE, RISC-V V) where scalableSpills:
-  // in slots sized at run time, the allocation again after reserveScalable took their addressing's registers
+  // vector registers spill (spillSize 0: in slots sized at run time, MSlot::scalable) without what
+  // scalableSpills needs: the allocation again after reserveScalable took their addressing's registers
   virtual bool vecSpills() { return false; }
   virtual bool scalableSpills() { return false; }
   virtual void reserveScalable(MFunc& f) {}
