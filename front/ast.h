@@ -175,10 +175,12 @@ struct Expr {
   EK k = EK::Int;
   bool neg = false;  // negated numeric literal
   Tok op = T_EOF;
-  u8 builtin = 0;        // a Builtin
-  bool multiOk = false;  // Call: may give several results (taken apart)
-  bool ro = false;       // read-only memory access (vtable lookup)
-  u8 lit = 0;            // Unary, Binary: Sema::isLit once asked, 1 no, 2 yes
+  u8 builtin = 0;    // a Builtin
+  bool multiOk : 1;  // Call: may give several results (taken apart)
+  bool ro : 1;       // read-only memory access (vtable lookup)
+  u8 lit : 2;        // Unary, Binary: Sema::isLit once asked, 1 no, 2 yes
+  u8 cRank : 2;      // C integer rank for _Generic (1: long, 2: long long, 3: plain char)
+  Expr() : multiOk(false), ro(false), lit(0), cRank(0) {}
   Loc loc;
   Sym sym = 0;
   Type* ty = nullptr;

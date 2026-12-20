@@ -46,12 +46,31 @@ typedef _Atomic long atomic_long;
 typedef _Atomic unsigned long atomic_ulong;
 typedef _Atomic long long atomic_llong;
 typedef _Atomic unsigned long long atomic_ullong;
+typedef _Atomic wchar_t atomic_wchar_t;
 typedef _Atomic size_t atomic_size_t;
 typedef _Atomic ptrdiff_t atomic_ptrdiff_t;
 typedef _Atomic intptr_t atomic_intptr_t;
 typedef _Atomic uintptr_t atomic_uintptr_t;
 typedef _Atomic intmax_t atomic_intmax_t;
 typedef _Atomic uintmax_t atomic_uintmax_t;
+#define __RIVR_AT(T) typedef _Atomic T atomic_##T
+__RIVR_AT(int_least8_t);
+__RIVR_AT(uint_least8_t);
+__RIVR_AT(int_least16_t);
+__RIVR_AT(uint_least16_t);
+__RIVR_AT(int_least32_t);
+__RIVR_AT(uint_least32_t);
+__RIVR_AT(int_least64_t);
+__RIVR_AT(uint_least64_t);
+__RIVR_AT(int_fast8_t);
+__RIVR_AT(uint_fast8_t);
+__RIVR_AT(int_fast16_t);
+__RIVR_AT(uint_fast16_t);
+__RIVR_AT(int_fast32_t);
+__RIVR_AT(uint_fast32_t);
+__RIVR_AT(int_fast64_t);
+__RIVR_AT(uint_fast64_t);
+#undef __RIVR_AT
 
 typedef struct {
   _Atomic unsigned int __val;
@@ -61,6 +80,8 @@ typedef struct {
 #define ATOMIC_VAR_INIT(v) (v)
 
 #define atomic_init(obj, val) ((void)(*(obj) = (val)))
+#define atomic_is_lock_free(obj) __atomic_is_lock_free(sizeof(*(obj)), (obj))
+#define kill_dependency(y) (y)
 #define atomic_thread_fence(mo) __atomic_thread_fence(mo)
 #define atomic_signal_fence(mo) __atomic_signal_fence(mo)
 

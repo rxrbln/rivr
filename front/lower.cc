@@ -284,8 +284,19 @@ struct Lower {
     i64 k;
     if (reassociate(op, a, b, M.wordBits, x, k))
       return bin(op, x, cnst(k));
-    if (op == Op::Mul && isC(b) && b->imm > 1 && isPow2((u64)b->imm))
-      return bin(Op::Shl, a, icnst(log2u((u64)b->imm), a->ty));
+    if (isC(b)) {
+      u32 w = a->ty == IT_I64 ? 64 : a->ty == IT_I32 ? 32
+                                                     : M.wordBits;
+      u64 uv = (u64)b->imm & (w == 64 ? ~0ull : (1ull << w) - 1);
+      if (uv > 1 && isPow2(uv)) {
+        if (op == Op::Mul)
+          return bin(Op::Shl, a, icnst(log2u(uv), a->ty));
+        if (op == Op::DivU)
+          return bin(Op::ShrL, a, icnst(log2u(uv), a->ty));
+        if (op == Op::RemU)
+          return bin(Op::And, a, icnst((i64)(uv - 1), a->ty));
+      }
+    }
     // x - c is x + -c, so equal sums are numbered alike
     if (op == Op::Sub && isC(b))
       return bin(Op::Add, a, icnst((i64)(0 - (u64)b->imm), a->ty));
@@ -366,6 +377,8 @@ struct Lower {
   RIVR_NOINLINE Inst* select(Inst* c, Inst* x, Inst* y, u8 ty) {
     if (isC(c))
       return c->imm ? x : y;
+    if (vnSameArg(x, y))
+      return x;
     Inst* i = emit(Op::Select, c, x);
     addArg(i, y);
     i->ty = ty;
@@ -647,9 +660,19 @@ struct Lower {
       return cnst(extConst(v->imm, bits, sign));
     if (v->op == op && v->imm <= bits)
       return v;
+    if (sign && v->op == Op::ZExt && v->imm < bits)
+      return v;
     if (!sign && (v->op == Op::RotL || v->op == Op::RotR) && v->imm <= bits)
       return v;
-    if (v->op == Op::Load && v->size * 8u <= bits && v->sign == sign)
+    if (v->op == Op::Load && (v->sign == sign ? v->size * 8u <= bits : (!v->sign && v->size * 8u < bits)))
+      return v;
+    if (v->op == Op::And && isC(v->args[1])) {
+      u32 lim = sign ? bits - 1 : bits;
+      u64 allowed = lim ? ((1ull << lim) - 1) : 0;
+      if (((u64)v->args[1]->imm & ~allowed) == 0)
+        return v;
+    }
+    if ((isCmp(v->op) || isFCmp(v->op)) && (!sign || bits > 1))
       return v;
     return vnEmit(op, v, nullptr, IT_W, bits);
   }
@@ -1457,8 +1480,10 @@ struct Lower {
     if (known)
       mem.push(MemEnt{sl, off, size, v, i});
   }
-  RIVR_NOINLINE u32 newSlot(Type* t) {
+  RIVR_NOINLINE u32 newSlot(Type* t, u32 minAlign = 0) {
     u32 sz = (u32)alignUp(t->size(), 8), al = t->align() > 8 ? t->align() : 8;
+    if (minAlign > al)
+      al = minAlign;
     f->slots.push(Slot{sz, al});
     isVar.push((u8)0);
     if (M.level)
@@ -1466,7 +1491,7 @@ struct Lower {
     return f->slots.n - 1;
   }
   RIVR_NOINLINE void varSlot(Var* v) {
-    slotOf[v->id] = newSlot(v->ty);
+    slotOf[v->id] = newSlot(v->ty, v->align);
     isVar.back() = 1;
     if (M.debug)
       f->dbgVars[v->id].slot = (i32)slotOf[v->id];

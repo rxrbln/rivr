@@ -70,6 +70,7 @@ struct Member_ {
   u32 bit = 0;     // its first bit from the start of the struct, in memory order
   u32 bits = 0;
   u32 align = 0;  // explicit member alignment (_Alignas / __attribute__((aligned)))
+  u8 rank = 0;
   bool isBit = false;
   bool packed = false;
 };
@@ -87,6 +88,7 @@ struct Ent {
   bool cnst = false;
   u8 tag = 0;
   u8 hooks = 0;  // bit 1 = constructor, bit 2 = destructor
+  u8 rank = 0;
   i64 val = 0;
   Var* var = nullptr;
   Func* fn = nullptr;
@@ -108,6 +110,7 @@ struct Param_ {
   Sym name;
   Type* ty;
   Loc loc;
+  u8 rank = 0;
 };
 struct Declor {
   Sym name = 0;
@@ -644,10 +647,12 @@ struct CParser {
         at++;
         expect(T_LPAREN);
         if (isType()) {
-          ty = typeName_();
+          ty = typeName_(&sp.rank);
         } else {
           unevalDepth++;
-          ty = expr()->ty;
+          Expr* te = expr();
+          ty = te->ty;
+          sp.rank = te->cRank;
           unevalDepth--;
         }
         if (k() != T_RPAREN)
@@ -661,6 +666,7 @@ struct CParser {
         if (e && e->k == Ent::Typedef) {
           ty = e->ty;
           sp.cnst |= e->cnst;
+          sp.rank = e->rank;
           continue;
         }
       }
@@ -980,7 +986,10 @@ struct CParser {
         x.name = dc.name;
         x.loc = dc.loc;
         x.ty = dc.ty;
+        x.rank = dc.ty == sp.ty ? sp.rank : 0;
         if (accept(T_COLON)) {
+          if (x.ty->atom)
+            cError(dc.loc, "'_Atomic' bit-field is not allowed");
           i64 w = constInt("a bit-field's width");
           if (!isInt(x.ty) || w < 0 || w > (x.ty->kind == Type::Bool ? 1 : (i64)x.ty->bits) || (!w && x.name))
             cError(dc.loc, "not a valid bit-field");
@@ -1141,7 +1150,7 @@ struct CParser {
           if (p->kind == Type::Void)
             cError(d.loc, "a parameter of type void");
           attributes();
-          ps.push(Param_{d.name, p, d.loc});
+          ps.push(Param_{d.name, p, d.loc, p == sp.ty ? sp.rank : (u8)0});
           ts.push(p->plain());
         } while (accept(T_COMMA));
       }
@@ -1173,12 +1182,23 @@ struct CParser {
       return;
     }
     for (;;)
-      if (accept(T_STAR))
+      if (accept(T_STAR)) {
         t = ptrTo(t);
-      else if (key() == K_const || key() == K_volatile || key() == K_restrict || key() == K__Atomic)
+        cnst = false;
+      } else if (key() == K_const) {
+        cnst = true;
         at++;
-      else
+      } else if (key() == K__Atomic) {
+        t = atomicType(t, loc());
+        at++;
+      } else if (key() == K_volatile) {
+        t = types.volat(t);
+        at++;
+      } else if (key() == K_restrict) {
+        at++;
+      } else {
         break;
+      }
     d.loc = loc();
     if (k() == T_IDENT)
       d.name = toks[at++].s;
@@ -1898,7 +1918,7 @@ struct CParser {
       cError(l->loc, "not a modifiable lvalue");
     needComplete(l->ty, l->loc);
     Expr* r = l;
-    while (!isBits(r) && (r->k == EK::Field || r->k == EK::Index) && r->a && !isPtr(r->a->ty))
+    while ((r->k == EK::Field || r->k == EK::Index) && r->a && !isPtr(r->a->ty))
       r = r->a;
     if (r->k == EK::Name && r->var && !r->var->mut)
       cError(l->loc, "assignment to read-only variable");
@@ -1946,7 +1966,7 @@ struct CParser {
   // word, else a load between fences
   Expr* atomLoad(Expr* p, Type* t, const Loc& l) {
     Type* r = atomRep(t);
-    if (t->size() > types.ptrBytes)
+    if (t->size() > types.ptrBytes || ((T.features & FT_ATOMIC_CALLS) && t->size() > 1))
       return atomBits(atomCall(BI_ATOMIC_LOAD, r, retype(p, types.ptr(r)), nullptr, nullptr, l), t);
     Vec<Stmt*> ss;
     ss.push(atomFence(l));
@@ -2060,14 +2080,25 @@ struct CParser {
       expect(T_COMMA);
       return assignment();
     };
+    Vec<Stmt*> side;
+    auto evalSide = [&](Expr* e) {
+      i64 v = 0;
+      if (!evalInt(e, v))
+        side.push(exprStmt(rv(e)));
+      return v;
+    };
     auto order = [&]() {
+      Expr* e = arg();
       i64 mo = 5;
-      evalInt(arg(), mo);
+      if (!evalInt(e, mo)) {
+        side.push(exprStmt(rv(e)));
+        mo = 5;
+      }
       return mo;
     };
     auto done = [&](Expr* e) {
       expect(T_RPAREN);
-      return e;
+      return side.n ? seq(side, e) : e;
     };
     if (n == "always_lock_free" || n == "is_lock_free") {
       i64 sz = constInt("a size");
@@ -2109,6 +2140,7 @@ struct CParser {
       Expr* e = rv(arg());
       if (!isPtr(e->ty))
         cError(e->loc, "expected pointer in __atomic_%.*s", (int)n.size(), n.data());
+      needComplete(e->ty->plain()->elem, e->loc);
       return e;
     };
     auto val = [&]() { return deref(ptrArg(), l); };
@@ -2145,12 +2177,10 @@ struct CParser {
       if (!scalar)
         cError(p->loc, "atomic builtin requires a scalar operand of 1, 2, 4 or 8 bytes");
       Expr* ep = ptrArg();
-      needComplete(ep->ty->plain()->elem, ep->loc);
       Expr* des = n == "compare_exchange" ? val() : convert(arg(), vt, "argument");
-      arg();  // weak
+      evalSide(arg());  // weak
       order();
       order();
-      expect(T_RPAREN);
       // old = cas(p, *ep, des); if (old != *ep) *ep = old; old == *ep
       Type* rt = vt->isFloat() ? atomRep(vt) : vt;
       Vec<Stmt*> ss;
@@ -2168,7 +2198,7 @@ struct CParser {
       ifs->e = isTrue(binary(T_NE, nameOf(old, l), nameOf(exp, l), l));
       ifs->then_ = exprStmt(assign(deref(nameOf(ev, l), l), atomBits(nameOf(old, l), vt), l));
       ss.push(ifs);
-      return seq(ss, nameOf(ok, l));
+      return done(seq(ss, nameOf(ok, l)));
     }
     if (!word)
       cError(p->loc, "atomic builtin requires an integer or pointer operand of 1, 2, 4 or 8 bytes");
@@ -2187,21 +2217,20 @@ struct CParser {
     Expr* v = arg();
     if (!sync)
       order();
-    expect(T_RPAREN);
     if (vt->kind == Type::Ptr) {
       Expr* d = convert(v, tintptr(), "argument");
       if (c11)
         d = binary(T_STAR, d, num(stride(vt, l), tintptr(), l), l);
-      return cast(atomRmw(op, p, tuintptr(), d, post, l), vt);
+      return done(cast(atomRmw(op, p, tuintptr(), d, post, l), vt));
     }
-    return atomRmw(op, p, vt, convert(v, vt, "argument"), post, l);
+    return done(atomRmw(op, p, vt, convert(v, vt, "argument"), post, l));
   }
   // __atomic_load_n's and __atomic_store_n's: through the lock where wider
   // than the word, seq_cst stores of words and every store where the
   // operations take a lock exchanges, else accesses between the fences of
   // their order
   Expr* atomBuiltinLoad(Expr* p, Type* vt, i64 mo, const Loc& l) {
-    if (vt->size() > types.ptrBytes) {
+    if (vt->size() > types.ptrBytes || ((T.features & FT_ATOMIC_CALLS) && vt->size() > 1)) {
       Type* rt = vt->isFloat() ? atomRep(vt) : vt;
       Expr* r = atomCall(BI_ATOMIC_LOAD, rt, vt->isFloat() ? retype(p, types.ptr(rt)) : p, nullptr, nullptr, l);
       return vt->isFloat() ? atomBits(r, vt) : r;
@@ -2462,14 +2491,17 @@ struct CParser {
     Loc l = loc();
     Depth _d(*this, l);
     at++;
-    Type* t = typeName_();
+    u8 rk = 0;
+    Type* t = typeName_(&rk);
     expect(T_RPAREN);
     if (k() == T_LBRACE)
       return postfix(compound(t, l));
     Expr* e = rv(castExpr());
     if (t->kind == Type::Struct && t->plain() == e->ty->plain())
       return e;
-    return cast(e, t);
+    Expr* r = cast(e, t);
+    r->cRank = rk;
+    return r;
   }
   // 6.5.2.5: an object of the enclosing block; within a struct, so arrays
   // are assigned like one
@@ -2610,6 +2642,7 @@ struct CParser {
         return bitMember(e, *x, vol, l);
       e = field(e, vol ? types.volat(x->ty) : x->ty, x->off, l);
       e->sym = x->name;
+      e->cRank = x->rank;
       vol = e->ty->vol;
     }
     return e;
@@ -2872,6 +2905,7 @@ struct CParser {
     } else {
       x = nameOf(e->var, l);
       x->ty = e->ty;
+      x->cRank = e->rank;
     }
     x->sym = s;
     if (e->fn ? e->fn->pub : e->var->global && e->var->pub) {
@@ -2935,8 +2969,9 @@ struct CParser {
       Expr* ctrl = assignment();
       unevalDepth--;
       Type* ct = ctrl->ty->plain();
+      u8 crk = ctrl->cRank;
       if (ct->kind == Type::Array)
-        ct = types.ptr(ct->elem);
+        ct = types.ptr(ct->elem), crk = 0;
       Expr* match = nullptr;
       Expr* def = nullptr;
       u32 defPos = 0;
@@ -2962,7 +2997,7 @@ struct CParser {
             if (prev.ty == ty && prev.rank == rk)
               cError(l, "duplicate type %s in _Generic", tn(ty));
           seen.push(SeenTy{ty, rk});
-          bool hit = ty == ct;
+          bool hit = ty == ct && rk == crk;
           if (!hit)
             unevalDepth++;
           Expr* e = assignment();
@@ -3237,9 +3272,13 @@ struct CParser {
       at++;
       expect(T_LPAREN);
       i64 mo = 5;
+      Vec<Stmt*> side;
       if (s != "__sync_synchronize") {
         Expr* me = assignment();
-        evalInt(me, mo);
+        if (!evalInt(me, mo)) {
+          side.push(exprStmt(rv(me)));
+          mo = 5;
+        }
       }
       expect(T_RPAREN);
       if (s == "__atomic_signal_fence" || mo == 0) {
@@ -3251,17 +3290,16 @@ struct CParser {
         a->clobs = A.slice(clobs);
         Stmt* sm = mkS(SK::Asm, l);
         sm->asm_ = a;
-        Vec<Stmt*> ss;
-        ss.push(sm);
+        side.push(sm);
         Stmt* bl = mkS(SK::Block, l);
-        bl->body = A.slice(ss);
+        bl->body = A.slice(side);
         Expr* e = mk(EK::Block, types.tvoid, l);
         e->st = bl;
         return e;
       }
       Expr* e = mk(EK::Call, types.tvoid, l);
       e->builtin = BI_ATOMIC_FENCE;
-      return e;
+      return side.n ? seq(side, e) : e;
     }
     if (Expr* e = atomicBuiltin(s, l))
       return e;
@@ -3320,10 +3358,16 @@ struct CParser {
       Type* c = cand[i];
       if ((u && c->sign) || (!u && dec && !c->sign))
         continue;
-      if (c->bits == 64 ? !c->sign || (i64)v >= 0 : v >> (c->bits - c->sign) == 0)
-        return num(v, c, t.loc);
+      if (c->bits == 64 ? !c->sign || (i64)v >= 0 : v >> (c->bits - c->sign) == 0) {
+        Expr* r = num(v, c, t.loc);
+        r->cRank = i >= 4 ? 2 : i >= 2 ? 1
+                                       : 0;
+        return r;
+      }
     }
-    return num(v, types.tu64, t.loc);
+    Expr* r = num(v, types.tu64, t.loc);
+    r->cRank = 2;
+    return r;
   }
   Expr* string() {
     Loc l = loc();
@@ -3892,6 +3936,7 @@ struct CParser {
       if (p.name) {
         Ent* e = bind(p.name, Ent::Var_, p.ty, p.loc);
         e->var = v;
+        e->rank = p.rank;
       }
     }
     f->params = A.slice(ps);
@@ -3940,7 +3985,10 @@ struct CParser {
         attributes();
         if (out)
           materializeVla(d.ty, *out, d.loc);
-        bind(d.name, Ent::Typedef, d.ty, d.loc)->cnst = d.cnst;
+        Ent* td = bind(d.name, Ent::Typedef, d.ty, d.loc);
+        td->cnst = d.cnst;
+        if (d.ty == sp.ty)
+          td->rank = sp.rank;
       } else if (isFnType(d.ty)) {
         if (sp.tls)
           cError(d.loc, "'_Thread_local' cannot be applied to a function");
@@ -4007,6 +4055,8 @@ struct CParser {
     // the type as declared here, with the length known from before
     Ent* e = bind(d.name, Ent::Var_, d.ty->kind == Type::Array && !d.ty->len ? v->ty : d.ty, d.loc);
     e->var = v;
+    if (d.ty == sp.ty)
+      e->rank = sp.rank;
     if (lsp.align > v->align)
       v->align = lsp.align;
     if (lsp.section)
@@ -4071,6 +4121,8 @@ struct CParser {
       v->mut = !d.cnst || d.ty->anyVol();
       Ent* e = bind(d.name, Ent::Var_, d.ty, d.loc);
       e->var = v;
+      if (d.ty == sp.ty)
+        e->rank = sp.rank;
       Expr* init = nullptr;
       if (accept(T_ASSIGN)) {
         init = constant(initializer(d.ty, d.loc));
@@ -4084,12 +4136,13 @@ struct CParser {
     }
     if (sp.tls)
       cError(d.loc, "block-scope '_Thread_local' variable must be 'static' or 'extern'");
-    if (sp.align > d.ty->align())
-      cError(d.loc, "_Alignas of automatic variables is not supported yet");
     Var* v = newVar(d.name, d.ty, d.loc);
     v->mut = !d.cnst;
+    v->align = sp.align;
     Ent* e = bind(d.name, Ent::Var_, d.ty, d.loc);
     e->var = v;
+    if (d.ty == sp.ty)
+      e->rank = sp.rank;
     Expr* init = nullptr;
     if (accept(T_ASSIGN)) {
       init = initializer(d.ty, d.loc, &out);
@@ -4398,6 +4451,7 @@ struct CParser {
       bool isMem = false;
       bool isXmm = false;
       bool isQ = false;
+      bool hasTie = false;
       i64 immVal = 0;
       i32 tiedTo = -1;
       u32 phys = ~0u;
@@ -4495,9 +4549,22 @@ struct CParser {
     };
     RegSet usedOut, usedIn, earlyClobMask;
 
+    auto checkRegType = [&](Type* t, bool xmm, Loc rl) {
+      Type* p = t->plain();
+      if (xmm) {
+        if (!p->isFloat())
+          cError(rl, "floating-point operand required for inline assembly constraint");
+      } else {
+        if (!(p->isInt() || p->kind == Type::Bool || p->kind == Type::Ptr) || p->size() > types.ptrBytes)
+          cError(rl, "scalar word-sized operand required for inline assembly constraint");
+      }
+    };
+
     // Pass 1: parse constraint letters & assign fixed registers
     for (u32 idx = 0; idx < ops.n; idx++) {
       ParsedOp& op = ops[idx];
+      if (isBits(op.e))
+        cError(op.loc, "bit-field in inline assembly operand");
       if (op.isOut)
         modifiable(op.e);
       std::string_view cs = op.constr;
@@ -4520,7 +4587,17 @@ struct CParser {
           cError(op.loc, "tied operand %u out of range", ti);
         if (ops[ti].isMem || ops[ti].isImm)
           cError(op.loc, "cannot tie input operand to memory or immediate output %u", ti);
+        if (ops[ti].hasTie || ops[ti].isRW)
+          cError(op.loc, "duplicate tied operand for output %u", ti);
+        ops[ti].hasTie = true;
+        if (ops[ti].phys != ~0u) {
+          if (usedIn.has(ops[ti].phys))
+            cError(op.loc, "tied operand conflicts with fixed input register");
+          usedIn.set(ops[ti].phys);
+        }
+        op.isXmm = ops[ti].isXmm;
         op.e = rv(op.e);
+        checkRegType(op.e->ty, op.isXmm, op.loc);
         op.tiedTo = (i32)ti;
         continue;
       }
@@ -4544,32 +4621,49 @@ struct CParser {
         }
       }
       if (fixed != ~0u) {
+        if (clobMask.has(fixed))
+          cError(op.loc, "inline assembly operand conflicts with clobber");
         op.phys = fixed;
         if (op.isOut) {
+          if (usedOut.has(fixed))
+            cError(op.loc, "duplicate fixed output register in inline assembly");
+          if (op.isRW && usedIn.has(fixed))
+            cError(op.loc, "duplicate fixed input register in inline assembly");
+          checkRegType(op.e->ty, false, op.loc);
           usedOut.set(fixed);
           if (op.isRW)
             usedIn.set(fixed);
           if (op.earlyClob)
             earlyClobMask.set(fixed);
         } else {
+          if (usedIn.has(fixed))
+            cError(op.loc, "duplicate fixed input register in inline assembly");
+          if (earlyClobMask.has(fixed))
+            cError(op.loc, "fixed input register conflicts with early-clobber output");
           op.e = rv(op.e);
+          checkRegType(op.e->ty, false, op.loc);
           usedIn.set(fixed);
         }
       } else if (!op.isOut && hasImm && evalInt(op.e, op.immVal)) {
         op.isImm = true;
       } else if (hasMem && !hasReg && !hasXmm) {
+        if (!op.isOut && !isLval(op.e))
+          cError(op.loc, "memory operand in inline assembly must be an lvalue");
         op.isMem = true;
       } else if (hasXmm && !hasReg) {
         if (!op.isOut)
           op.e = rv(op.e);
+        checkRegType(op.e->ty, true, op.loc);
         op.isXmm = true;
       } else if (hasQ) {
         if (!op.isOut)
           op.e = rv(op.e);
+        checkRegType(op.e->ty, false, op.loc);
         op.isQ = true;
       } else if (hasReg) {
         if (!op.isOut)
           op.e = rv(op.e);
+        checkRegType(op.e->ty, false, op.loc);
       } else {
         cError(op.loc, "unsupported inline assembly constraint '%.*s'", (int)op.constr.size(), op.constr.data());
       }
@@ -4589,12 +4683,12 @@ struct CParser {
       if (op.phys != ~0u)
         continue;
       RegSet forbid = orSet(clobMask, usedOut);
-      if (op.earlyClob || op.isRW || op.isMem)
+      if (op.earlyClob || op.isRW || op.isMem || op.hasTie)
         forbid = orSet(forbid, usedIn);
       const Vec<u32>& pool = op.isXmm ? xmmPool : (op.isQ && qPool.n ? qPool : gpPool);
       op.phys = allocReg(pool, forbid, op.loc);
       usedOut.set(op.phys);
-      if (op.isRW || op.isMem)
+      if (op.isRW || op.isMem || op.hasTie)
         usedIn.set(op.phys);
       if (op.earlyClob)
         earlyClobMask.set(op.phys);

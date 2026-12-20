@@ -727,8 +727,23 @@ struct PP {
           if (b[e].k == T_RPAREN && !--nest)
             break;
         }
+        Vec<CTok> v;
         if (av.back().n)
-          subst(m, k + 2, e, av, out);
+          subst(m, k + 2, e, av, v);
+        if (!v.n) {
+          nothing = e + 1 < to && b[e + 1].k == C_PASTE && !(glue && out.n && !nothing);
+          glue = false;
+        } else {
+          for (u32 j = 0; j < v.n; j++) {
+            CTok x = v[j];
+            if (!j) {
+              x.sp = t.sp;
+              add(x);
+            } else {
+              out.push(x);
+            }
+          }
+        }
         k = e;
         continue;
       }
