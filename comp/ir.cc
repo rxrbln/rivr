@@ -1070,6 +1070,47 @@ void killInst(Inst* i) {
   i->dead = true;
 }
 
+Inst* Rewriter::mk(Op op, u8 ty, Inst* a, Inst* b) {
+  Inst* i = f->newInst(op, ty, cur, loc, a, b);
+  out.push(i);
+  return i;
+}
+
+Inst* Rewriter::call(const char* name, u8 ty, Inst* a, Inst* b, Inst* c) {
+  Inst* r = mk(Op::Call, ty, a, b);
+  if (c)
+    addArg(r, c);
+  r->imm = helperFunc(M, name);
+  return r;
+}
+
+void Rewriter::place() {
+  cur->insts.clear();
+  for (Inst* i : out) {
+    i->bb = cur;
+    cur->insts.push(i);
+  }
+}
+
+void Rewriter::sweep() {
+  if (!dead.n)
+    return;
+  for (Inst* i : dead)
+    i->dead = true;
+  Vec<u8> done;
+  done.resize(f->nextId);
+  for (Inst* i : dead) {
+    for (Inst* a : i->args)
+      if (!done[a->id]) {
+        done[a->id] = 1;
+        removeDeadUsers(a);
+      }
+    i->args.clear();
+    irEpoch++;
+  }
+  dead.clear();
+}
+
 // Block::reachable from the entry; returns count of reachable blocks
 u32 markReachable(IRFunc* f) {
   u32 nb = f->blocks.n;

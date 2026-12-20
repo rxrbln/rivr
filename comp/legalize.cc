@@ -20,27 +20,17 @@ struct Pair {
   Inst* hi = nullptr;
 };
 
-struct Legalizer {
-  IRModule& M;
-  IRFunc* f;
+struct Legalizer : Rewriter {
   u8 WT, HT;        // the type split, and the type of its halves
   u32 H, lgH;       // bits of a half, log2
   Vec<Pair> parts;  // by instruction id
   Vec<i64> resIdx;  // new CallRes slot index by instruction id
-  Vec<Inst*> out;   // rebuilt instruction list of the current block
-  Block* cur = nullptr;
-  Loc loc;  // of the instruction being expanded
 
-  Legalizer(IRModule& m, IRFunc* fn, u8 wt, u8 ht) : M(m), f(fn), WT(wt), HT(ht) {
+  Legalizer(IRModule& m, IRFunc* fn, u8 wt, u8 ht) : Rewriter(m, fn), WT(wt), HT(ht) {
     H = intBits(wt, m.wordBits) / 2;
     lgH = H == 32 ? 5 : 4;
   }
 
-  RIVR_NOINLINE Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
-    Inst* i = f->newInst(op, ty, cur, loc, a, b);
-    out.push(i);
-    return i;
-  }
   RIVR_NOINLINE Inst* kw(i64 v) {
     Inst* c = mk(Op::Const, IT_W);
     c->imm = canonW(v, M.wordBits);
@@ -745,7 +735,6 @@ struct Legalizer {
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::CallRes)
           resIdx[i->id] = mapCallRes(i->args[0], i->imm);
-    Vec<Inst*> dead;
     for (Block* b : rpo) {
       cur = b;
       out.clear();
@@ -774,9 +763,7 @@ struct Legalizer {
           replaceAllUses(i, r);
         dead.push(i);
       }
-      b->insts.clear();
-      for (Inst* i : out)
-        b->insts.push(i);
+      place();
     }
     // constant phi operands get their halves in the entry block after Op::Arg
     Block* entry = f->blocks[0];
@@ -803,13 +790,7 @@ struct Legalizer {
         addArg(parts[p->id].lo, x.lo);
         addArg(parts[p->id].hi, x.hi);
       }
-    for (Inst* i : dead) {
-      for (Inst* a : i->args)
-        removeUser(a, i);
-      i->args.clear();
-      i->dead = true;
-      irEpoch++;
-    }
+    sweep();
   }
 };
 

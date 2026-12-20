@@ -12,29 +12,14 @@
 
 namespace {
 
-struct Half {
-  IRModule& M;
-  IRFunc* f;
+struct Half : Rewriter {
   bool conv;
-  Block* cur = nullptr;
-  Loc loc;
-  Vec<Inst*> out, wides;  // the block's new instructions, f32 values by f16 value id
-  Vec<u8> words;          // f16 values replaced by words, by id
+  Vec<Inst*> wides;  // f32 values by f16 value id
+  Vec<u8> words;     // f16 values replaced by words, by id
 
-  Half(IRModule& m, IRFunc* fn) : M(m), f(fn), conv(m.features & FT_F16CVT) {}
+  Half(IRModule& m, IRFunc* fn) : Rewriter(m, fn), conv(m.features & FT_F16CVT) {}
 
   bool half(Inst* x) const { return x->ty == IT_F16 || (x->id < words.n && words[x->id]); }
-
-  RIVR_NOINLINE Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
-    Inst* i = f->newInst(op, ty, cur, loc, a, b);
-    out.push(i);
-    return i;
-  }
-  Inst* call(const char* name, u8 ty, Inst* a) {
-    Inst* c = mk(Op::Call, ty, a);
-    c->imm = helperFunc(M, name);
-    return c;
-  }
 
   // the f32 value of f16 x, once per block
   RIVR_NOINLINE Inst* wide(Inst* x) {
@@ -139,7 +124,6 @@ struct Half {
   }
 
   void run() {
-    Vec<Inst*> dead;
     for (Block* b : f->blocks) {
       cur = b;
       out.clear();
@@ -162,17 +146,9 @@ struct Half {
         }
         dead.push(i);
       }
-      b->insts.clear();
-      for (Inst* i : out)
-        b->insts.push(i);
+      place();
     }
-    for (Inst* i : dead) {
-      for (Inst* a : i->args)
-        removeUser(a, i);
-      i->args.clear();
-      i->dead = true;
-      irEpoch++;
-    }
+    sweep();
     // without conversions the remaining values (constants, loads, phis) are words
     if (!conv)
       for (Block* b : f->blocks)

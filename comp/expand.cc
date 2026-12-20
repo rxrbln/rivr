@@ -33,18 +33,12 @@ namespace {
 
 using DivHelpers = const char* const[4];  // div, udiv, mod, umod
 
-struct Expander {
-  IRModule& M;
-  IRFunc* f;
-  Vec<Inst*> out;   // rebuilt instruction list of the current block
+struct Expander : Rewriter {
   Vec<Inst*> orig;  // original instructions of the current block before splits
-  Vec<Inst*> dead;  // replaced instructions removed after the block walk
-  Block* cur = nullptr;
   u32 curIdx = 0;
-  Loc loc;
   u32 W;
 
-  Expander(IRModule& m, IRFunc* fn) : M(m), f(fn), W(m.wordBits) {}
+  Expander(IRModule& m, IRFunc* fn) : Rewriter(m, fn), W(m.wordBits) {}
 
   bool has(u64 ft) const { return (M.features & ft) != 0; }
   // the target's own helper of the word or the double word product: its
@@ -56,11 +50,7 @@ struct Expander {
                             (W < 64 && n == "__muldi3"));
   }
 
-  [[gnu::noinline]] Inst* raw(Op op, Inst* a, Inst* b) {
-    Inst* i = f->newInst(op, IT_W, cur, loc, a, b);
-    out.push(i);
-    return i;
-  }
+  Inst* raw(Op op, Inst* a, Inst* b) { return mk(op, IT_W, a, b); }
   [[gnu::noinline]] Inst* k(i64 v) {
     Inst* c = raw(Op::Const, nullptr, nullptr);
     c->imm = canonW(v, W);
@@ -81,12 +71,6 @@ struct Expander {
   }
   [[gnu::noinline]] Inst* at(Inst* addr, u32 off) { return off ? w(Op::Add, addr, k(off)) : addr; }
   static u64 mask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
-
-  RIVR_NOINLINE Inst* call(const char* name, Inst* a, Inst* b) {
-    Inst* c = raw(Op::Call, a, b);
-    c->imm = helperFunc(M, name);
-    return c;
-  }
 
   // x << s | x >> (-s mod w) on the low w bits, counts stay below w. A
   // value rotated twice or more in the block on a word of twice its width
@@ -426,7 +410,7 @@ struct Expander {
         fatal("internal: signed division in '%s'", S(f->name));
       return divCalled(names[2]) ? divRecip(a, b, rem) : nullptr;
     }
-    return call(h, a, b);
+    return call(h, IT_W, a, b);
   }
   static bool divHelper(IRFunc* g, const DivHelpers& names) {
     for (const char* n : names)
@@ -556,8 +540,8 @@ struct Expander {
                                                     : "__mulhi3";
     Inst *a0 = w(Op::And, a, hm), *a1 = w(Op::ShrL, a, k(h));
     Inst *b0 = w(Op::And, b, hm), *b1 = w(Op::ShrL, b, k(h));
-    Inst *p00 = call(fn, a0, b0), *p01 = call(fn, a0, b1);
-    Inst *p10 = call(fn, a1, b0), *p11 = call(fn, a1, b1);
+    Inst *p00 = call(fn, IT_W, a0, b0), *p01 = call(fn, IT_W, a0, b1);
+    Inst *p10 = call(fn, IT_W, a1, b0), *p11 = call(fn, IT_W, a1, b1);
     Inst* mid = w(Op::Add, w(Op::Add, w(Op::ShrL, p00, k(h)), w(Op::And, p01, hm)), w(Op::And, p10, hm));
     return w(Op::Add, w(Op::Add, p11, w(Op::Add, w(Op::ShrL, p01, k(h)), w(Op::ShrL, p10, k(h)))),
              w(Op::ShrL, mid, k(h)));
@@ -1142,10 +1126,7 @@ struct Expander {
       char buf[40];
       snprintf(buf, sizeof buf, "%s_%u", n, i->size);
       Inst* last = i->op == Op::AtomicCmpXchg ? i->args[2] : k(5);  // before the call
-      Inst* c = call(buf, a, i->args[1]);
-      addArg(c, last);
-      c->ty = i->ty;
-      return c;
+      return call(buf, i->ty, a, i->args[1], last);
     }
     case Op::Bswap:
       if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && irSoleUser(a) == i && canSinkLoad(a, i))
@@ -1259,7 +1240,7 @@ struct Expander {
         return nullptr;
       return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
                                                  : "__mulhi3",
-                  i->args[0], i->args[1]);
+                  IT_W, i->args[0], i->args[1]);
     }
     // square root, fused multiply-add and division without instructions:
     // the helpers, those of the target are its sequences for the operation
@@ -1276,11 +1257,7 @@ struct Expander {
                                          : (sg ? "__rv_fdivf" : "__rv_fdiv");
       if (S(f->name) == std::string_view(h))
         return nullptr;
-      Inst* c = call(h, a, i->args.n > 1 ? i->args[1] : nullptr);
-      if (i->args.n > 2)
-        addArg(c, i->args[2]);
-      c->ty = i->ty;
-      return c;
+      return call(h, i->ty, a, i->args.n > 1 ? i->args[1] : nullptr, i->args.n > 2 ? i->args[2] : nullptr);
     }
     // rounding to integral values: the prelude's integer code per mode
     case Op::FRound: {
@@ -1291,9 +1268,7 @@ struct Expander {
       const char* h = hs[i->ty == IT_F32][i->imm];
       if (S(f->name) == std::string_view(h))
         return nullptr;
-      Inst* c = call(h, a, nullptr);
-      c->ty = i->ty;
-      return c;
+      return call(h, i->ty, a);
     }
     // without register moves: stored and loaded back through a stack slot
     case Op::Bitcast: {
@@ -1438,30 +1413,9 @@ struct Expander {
         replaceAllUses(i, r);
         dead.push(i);
       }
-      cur->insts.clear();
-      for (Inst* i : out) {
-        i->bb = cur;
-        cur->insts.push(i);
-      }
+      place();
     }
     sweep();
-  }
-  // the dead first, then each operand's users at once (a value of thousands of
-  // users loses many)
-  void sweep() {
-    for (Inst* i : dead)
-      i->dead = true;
-    Vec<u8> done;
-    done.resize(f->nextId);
-    for (Inst* i : dead) {
-      for (Inst* a : i->args)
-        if (!done[a->id]) {
-          done[a->id] = 1;
-          removeDeadUsers(a);
-        }
-      i->args.clear();
-      irEpoch++;
-    }
     irCleanup(f);
   }
   // A byte swap that stayed for its swapped load or stores (FT_BSWAP_MEM) and
@@ -1490,12 +1444,12 @@ struct Expander {
         replaceAllUses(i, bswap(i->args[0], (u32)i->imm / 8));
         dead.push(i);
       }
-      b->insts.clear();
-      for (Inst* i : out)
-        b->insts.push(i);
+      place();
     }
-    if (dead.n)
+    if (dead.n) {
       sweep();
+      irCleanup(f);
+    }
   }
 };
 

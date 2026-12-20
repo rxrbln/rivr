@@ -1107,6 +1107,25 @@ bool irFindLatchEdge(CountedLoop& cl);
 bool irMatchConstStep(Inst* inc, Inst* iv, i64& step);
 // marks i dead and detaches it from its operands' user lists
 void killInst(Inst* i);
+
+// a pass that rebuilds each block's instructions, replacing some (expand,
+// legalize, softfp, half): new ones go to out in block cur at loc, the
+// replaced ones to dead
+struct Rewriter {
+  IRModule& M;
+  IRFunc* f;
+  Block* cur = nullptr;
+  Loc loc;
+  Vec<Inst*> out, dead;
+  Rewriter(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+  Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr);
+  Inst* call(const char* name, u8 ty, Inst* a, Inst* b = nullptr, Inst* c = nullptr);
+  // out becomes cur's instructions
+  void place();
+  // removes the dead: all marked first, then each operand's dead users at
+  // once (a value of thousands of users loses many)
+  void sweep();
+};
 // the reachable blocks in reverse postorder, block ids unchanged
 const Vec<Block*>& irRPO(IRFunc* f);
 void reversePostorder(IRFunc* f, Vec<Block*>& rpo);

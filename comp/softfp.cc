@@ -446,15 +446,10 @@ fn i64 __fixsfdi(u32 a) { __fixdfdi(__rv_f32_to_f64(a)) }
 
 namespace {
 
-struct SoftFP {
-  IRModule& M;
-  IRFunc* f;
-  Block* cur = nullptr;
-  Loc loc;
-  Vec<Inst*> out;
+struct SoftFP : Rewriter {
   Vec<u8> arg0Orig;
 
-  SoftFP(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+  SoftFP(IRModule& m, IRFunc* fn) : Rewriter(m, fn) {}
 
   RIVR_NOINLINE u8 intTy(u8 ty) const {
     if (ty == IT_F32)
@@ -464,24 +459,11 @@ struct SoftFP {
     return ty;
   }
 
-  RIVR_NOINLINE Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
-    Inst* i = f->newInst(op, ty, cur, loc, a, b);
-    out.push(i);
-    return i;
-  }
   RIVR_NOINLINE Inst* kc(u8 ty, i64 v) {
     Inst* c = mk(Op::Const, ty);
     c->imm = canonTy(v, ty, M.wordBits);
     return c;
   }
-  RIVR_NOINLINE Inst* call(const char* name, u8 ty, Inst* a, Inst* b = nullptr, Inst* c = nullptr) {
-    Inst* r = mk(Op::Call, ty, a, b);
-    if (c)
-      addArg(r, c);
-    r->imm = helperFunc(M, name);
-    return r;
-  }
-
   RIVR_NOINLINE Inst* fcmp(bool is32, Inst* a, Inst* b) {
     u8 rt = M.wordBits == 16 ? (u8)IT_I32 : (u8)IT_W;
     Inst* c = call(is32 ? "__rv_fcmpf" : "__rv_fcmp", rt, a, b);
@@ -604,7 +586,6 @@ struct SoftFP {
     for (u8& t : f->abi.retTy)
       if (isFloatTy(t))
         t = intTy(t);
-    Vec<Inst*> dead;
     for (Block* b : f->blocks) {
       cur = b;
       out.clear();
@@ -620,12 +601,9 @@ struct SoftFP {
         replaceAllUses(i, r);
         dead.push(i);
       }
-      b->insts.clear();
-      for (Inst* i : out)
-        b->insts.push(i);
+      place();
     }
-    for (Inst* i : dead)
-      killInst(i);
+    sweep();
     irCleanup(f);
   }
 };
