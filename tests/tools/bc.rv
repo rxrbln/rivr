@@ -1,10 +1,10 @@
 // driver: tests/tools/bc.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// flags: lib/math.rv
 // bc: arbitrary-scale calculator language, as POSIX and GNU bc
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import lib.math;
 import std;
 import std.string;
 import std.vector;
@@ -40,11 +40,11 @@ fn f64 m_pow10(isize n) {
 
 fn f64 m_trunc_scale(f64 x, isize sc) {
     if (sc <= 0)
-        return m_trunc(x);
+        return trunc(x);
     isize s = min(sc, 15);
     f64 p = m_pow10(s);
     // add tiny guard for binary representation error (e.g. 0.3 * 10 = 2.9999999999999996)
-    f64 y = x * p, r = m_trunc(y + if (y >= 0.0) 1e-12 else -1e-12);
+    f64 y = x * p, r = trunc(y + if (y >= 0.0) 1e-12 else -1e-12);
     r / p
 }
 
@@ -137,17 +137,17 @@ struct Env {
 
     fn set_var(Str name, Num val) {
         if name.eq_c("scale") {
-            g_scale = max(0, m_trunc(val.v) as isize);
+            g_scale = max(0, trunc(val.v) as isize);
             return;
         }
         if name.eq_c("ibase") {
-            isize b = m_trunc(val.v) as isize;
+            isize b = trunc(val.v) as isize;
             if (b >= 2 && b <= 16)
                 g_ibase = b;
             return;
         }
         if name.eq_c("obase") {
-            isize b = m_trunc(val.v) as isize;
+            isize b = trunc(val.v) as isize;
             if (b >= 2)
                 g_obase = b;
             return;
@@ -445,7 +445,7 @@ fn Num parse_bc_num(Str s, isize ibase) {
 
 fn print_num(*Writer w, Num x, isize obase) {
     f64 v = x.v;
-    if (m_abs(v) < 1e-15 && x.sc == 0)
+    if (abs(v) < 1e-15 && x.sc == 0)
         v = 0.0;
     if v < 0.0 {
         w.byte('-');
@@ -453,7 +453,7 @@ fn print_num(*Writer w, Num x, isize obase) {
     }
     if obase != 10 {
         const *u8 DIGS = "0123456789ABCDEF";
-        u64 iv = m_trunc(v + 1e-12) as u64;
+        u64 iv = trunc(v + 1e-12) as u64;
         [64]u64 ds;
         isize nd = 0;
         if iv == 0 {
@@ -482,13 +482,13 @@ fn print_num(*Writer w, Num x, isize obase) {
     isize sc = min(x.sc, 15);
     if sc <= 0 {
         // integer output
-        u64 iv = m_trunc(v + 1e-9) as u64;
+        u64 iv = trunc(v + 1e-9) as u64;
         w.put(iv);
         return;
     }
-    f64 p = m_pow10(sc), scaled = m_trunc(v * p + 1e-9);
-    u64 whole = m_trunc(scaled / p + 1e-9) as u64;
-    u64 frac = m_trunc(scaled - whole as f64 * p + 0.5) as u64;
+    f64 p = m_pow10(sc), scaled = trunc(v * p + 1e-9);
+    u64 whole = trunc(scaled / p + 1e-9) as u64;
+    u64 frac = trunc(scaled - whole as f64 * p + 0.5) as u64;
     if (whole > 0)
         w.put(whole);
     if whole == 0 && frac == 0 {
@@ -532,7 +532,7 @@ fn print_escaped(*Writer w, Str s) {
 }
 
 fn Num pow_num(*Env e, Num base, Num exp) {
-    i64 n = m_trunc(exp.v) as i64;
+    i64 n = trunc(exp.v) as i64;
     if (n == 0)
         return num(1.0, 0);
     bool neg = n < 0;
@@ -664,14 +664,18 @@ fn Num eval_primary(*Env e, *bool was_assign) {
             if (args.len() > 0)
                 a0 = *args.at(0);
             if name.eq_c("sqrt") {
+                if a0.v < 0.0 {
+                    fprintf(stderr, "Runtime error: Square root of a negative number\n");
+                    return num(0.0, 0);
+                }
                 isize sc = max(e.g_scale, a0.sc);
-                return num(m_trunc_scale(m_sqrt(a0.v), sc), sc);
+                return num(m_trunc_scale(sqrt(a0.v), sc), sc);
             }
             if (name.eq_c("scale"))
                 return num(a0.sc as f64, 0);
             if name.eq_c("length") {
-                f64 av = m_abs(a0.v);
-                isize int_d = if (av < 1.0) 0 else digits(m_trunc(av) as u64), tot = int_d + a0.sc;
+                f64 av = abs(a0.v);
+                isize int_d = if (av < 1.0) 0 else digits(trunc(av) as u64), tot = int_d + a0.sc;
                 if (tot == 0)
                     tot = 1;
                 return num(tot as f64, 0);
@@ -679,15 +683,15 @@ fn Num eval_primary(*Env e, *bool was_assign) {
             if e.mathlib {
                 isize sc = e.g_scale;
                 if (name.eq_c("s"))
-                    return num(m_trunc_scale(m_sin(a0.v), sc), sc);
+                    return num(m_trunc_scale(sin(a0.v), sc), sc);
                 if (name.eq_c("c"))
-                    return num(m_trunc_scale(m_cos(a0.v), sc), sc);
+                    return num(m_trunc_scale(cos(a0.v), sc), sc);
                 if (name.eq_c("a"))
-                    return num(m_trunc_scale(m_atan(a0.v), sc), sc);
+                    return num(m_trunc_scale(atan(a0.v), sc), sc);
                 if (name.eq_c("l"))
-                    return num(m_trunc_scale(m_ln(a0.v), sc), sc);
+                    return num(if (a0.v > 0.0) m_trunc_scale(log(a0.v), sc) else 0.0, sc);
                 if (name.eq_c("e"))
-                    return num(m_trunc_scale(m_exp(a0.v), sc), sc);
+                    return num(m_trunc_scale(exp(a0.v), sc), sc);
             }
             for (isize i = 0; i < e.funcs.len(); i += 1) {
                 *FuncDef fd = e.funcs.at(i);
@@ -702,7 +706,7 @@ fn Num eval_primary(*Env e, *bool was_assign) {
         if nx == TokKind.LBrack {
             e.pos += 2;
             bool d = false;
-            i64 idx = m_trunc(eval_expr(e, &d).v) as i64;
+            i64 idx = trunc(eval_expr(e, &d).v) as i64;
             e.eat(TokKind.RBrack);
             TokKind op = e.peek().kind;
             if op == TokKind.PlusPlus || op == TokKind.MinusMinus {

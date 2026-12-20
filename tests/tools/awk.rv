@@ -1,16 +1,27 @@
 // driver: tests/tools/awk.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// flags: lib/math.rv
 // awk: pattern scanning and processing language, as POSIX awk
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-import lib.math;
 import std;
 import std.string;
 import std.vector;
 import std.bufio;
 import std.regex;
 import std.errno;
+
+// x truncated, NaN as 0 and out of range values as the nearest end (casts differ by target)
+fn i64 to_int(f64 x) {
+    if (x != x)
+        return 0;
+    if (x >= 9223372036854775807.0)
+        return 0x7fffffffffffffff;
+    if (x <= -9223372036854775808.0)
+        return -0x7fffffffffffffff - 1;
+    trunc(x) as i64
+}
 
 // --- Tokens & Lexer ---
 
@@ -444,8 +455,8 @@ struct Env {
             return v;
         [64]u8 b;
         Sink snk = { .buf = &b[0], .cap = sizeof(b), .fd = -1 };
-        f64 t = m_trunc(v.num);
-        if (t == v.num && m_abs(v.num) < 1e15)
+        f64 t = trunc(v.num);
+        if (t == v.num && abs(v.num) < 1e15)
             snk.int_((t as i64) as u64, 'd', Flag.Signed, 0, -1);
         else
             snk.float_(v.num, 'g', 0, 0, 6);
@@ -547,15 +558,15 @@ struct Env {
         val = persist(val);
         if name.n >= 2 && name.p[0] >= 'F' && name.p[0] <= 'S' {
             if name.eq_c("NR") {
-                nr = m_trunc(get_num(val)) as i64;
+                nr = to_int(get_num(val));
                 return;
             }
             if name.eq_c("FNR") {
-                fnr = m_trunc(get_num(val)) as i64;
+                fnr = to_int(get_num(val));
                 return;
             }
             if name.eq_c("NF") {
-                nf = max(0, m_trunc(get_num(val)) as i64);
+                nf = max(0, to_int(get_num(val)));
                 return;
             }
             if name.eq_c("FS") {
@@ -910,7 +921,7 @@ fn format_printf(*Env e, Str fmt, *Vec<Val> args, isize arg_start, *String out) 
                 av = *args.at(ai);
                 ai += 1;
             }
-            w = m_trunc(e.get_num(av)) as isize;
+            w = to_int(e.get_num(av)) as isize;
             if w < 0 {
                 fl |= Flag.Left;
                 w = -w;
@@ -932,7 +943,7 @@ fn format_printf(*Env e, Str fmt, *Vec<Val> args, isize arg_start, *String out) 
                     av = *args.at(ai);
                     ai += 1;
                 }
-                isize pv = m_trunc(e.get_num(av)) as isize;
+                isize pv = to_int(e.get_num(av)) as isize;
                 pr = if (pv < 0) -1 else pv;
             } else {
                 while i < fmt.n && fmt.p[i] >= '0' && fmt.p[i] <= '9' {
@@ -955,16 +966,16 @@ fn format_printf(*Env e, Str fmt, *Vec<Val> args, isize arg_start, *String out) 
             Str sv = e.get_str(av);
             snk.str_n(sv.p, sv.n, fl, w, pr);
         case 'c':
-            u8 ch = if (av.is_num) m_trunc(av.num) as u8 else {
+            u8 ch = if (av.is_num) to_int(av.num) as u8 else {
                 Str sv = e.get_str(av);
                 if (sv.n > 0) sv.p[0] else 0
             };
             snk.str_n(&ch, 1, fl, w, -1);
         case 'd', 'i':
-            i64 iv = m_trunc(e.get_num(av)) as i64;
+            i64 iv = to_int(e.get_num(av));
             snk.int_(iv as u64, conv, fl | Flag.Signed, w, pr);
         case 'u', 'o', 'x', 'X':
-            u64 uv = m_trunc(e.get_num(av)) as i64 as u64;
+            u64 uv = to_int(e.get_num(av)) as u64;
             snk.int_(uv, conv, fl, w, pr);
         case 'f', 'F', 'e', 'E', 'g', 'G':
             snk.float_(e.get_num(av), conv, fl, w, pr);
@@ -1159,7 +1170,7 @@ fn Val call_builtin(*Env e, Bi b) {
             Tok tt = e.peek();
             if tt.kind == TokKind.Dollar {
                 e.pos += 1;
-                isize fidx = m_trunc(e.get_num(eval_unary(e))) as isize;
+                isize fidx = to_int(e.get_num(eval_unary(e))) as isize;
                 String tgt_buf(e.get_str(e.get_field(fidx)));
                 Val nv = do_sub(e, pat, repl, tgt_buf.view(), global, &cnt);
                 e.set_field(fidx, nv);
@@ -1229,10 +1240,10 @@ fn Val call_builtin(*Env e, Bi b) {
         if (args.len() < 2)
             return v_empty();
         Val sv = e.to_str_val(*args.at(0));
-        isize st = max(m_trunc(e.get_num(*args.at(1))) as isize - 1, 0);
+        isize st = max(to_int(e.get_num(*args.at(1))) as isize - 1, 0);
         if (st >= sv.len)
             return v_empty();
-        isize len = if (args.len() >= 3) m_trunc(e.get_num(*args.at(2))) as isize else sv.len - st;
+        isize len = if (args.len() >= 3) to_int(e.get_num(*args.at(2))) as isize else sv.len - st;
         if (len <= 0)
             return v_empty();
         return { .off = sv.off + st, .len = min(sv.len - st, len), .has_str = true,
@@ -1260,19 +1271,19 @@ fn Val call_builtin(*Env e, Bi b) {
         format_printf(e, fmt_buf.view(), &args, 1, &out);
         return e.v_str(out.view());
     case Bi.Int:
-        return v_num(m_trunc(arg_num(e, &args, 0)));
+        return v_num(trunc(arg_num(e, &args, 0)));
     case Bi.Sqrt:
-        return v_num(m_sqrt(arg_num(e, &args, 0)));
+        return v_num(sqrt(arg_num(e, &args, 0)));
     case Bi.Sin:
-        return v_num(m_sin(arg_num(e, &args, 0)));
+        return v_num(sin(arg_num(e, &args, 0)));
     case Bi.Cos:
-        return v_num(m_cos(arg_num(e, &args, 0)));
+        return v_num(cos(arg_num(e, &args, 0)));
     case Bi.Atan2:
-        return v_num(m_atan2(arg_num(e, &args, 0), arg_num(e, &args, 1)));
+        return v_num(atan2(arg_num(e, &args, 0), arg_num(e, &args, 1)));
     case Bi.Exp:
-        return v_num(m_exp(arg_num(e, &args, 0)));
+        return v_num(exp(arg_num(e, &args, 0)));
     case Bi.Log:
-        return v_num(m_ln(arg_num(e, &args, 0)));
+        return v_num(log(arg_num(e, &args, 0)));
     default:
         return v_empty();
     }
@@ -1321,9 +1332,9 @@ fn Val apply_assign(*Env e, TokKind op, Val cur, Val rhs) {
     case TokKind.SlashEq:
         return v_num(if (b == 0.0) 0.0 else a / b);
     case TokKind.PercentEq:
-        return v_num(if (b == 0.0) 0.0 else a - m_trunc(a / b) * b);
+        return v_num(if (b == 0.0) 0.0 else a - trunc(a / b) * b);
     case TokKind.CaretEq:
-        return v_num(m_pow(a, b));
+        return v_num(pow(a, b));
     default:
         return rhs;
     }
@@ -1356,8 +1367,8 @@ fn Val eval_primary(*Env e) {
         isize idx = if e.peek_kind() == TokKind.Num {
             f64 x = e.peek().num;
             e.pos += 1;
-            m_trunc(x) as isize
-        } else { m_trunc(e.get_num(eval_unary(e))) as isize };
+            to_int(x) as isize
+        } else { to_int(e.get_num(eval_unary(e))) as isize };
         TokKind op = e.peek_kind();
         if op == TokKind.PlusPlus || op == TokKind.MinusMinus {
             e.pos += 1;
@@ -1484,7 +1495,7 @@ fn Val eval_pow(*Env e) {
     Val lhs = eval_unary(e);
     if e.eat(TokKind.Caret) {
         Val rhs = eval_pow(e);
-        return v_num(m_pow(e.get_num(lhs), e.get_num(rhs)));
+        return v_num(pow(e.get_num(lhs), e.get_num(rhs)));
     }
     lhs
 }
@@ -1503,7 +1514,7 @@ fn Val eval_mul(*Env e) {
         else if (k == TokKind.Slash)
             lhs = v_num(if (b == 0.0) 0.0 else a / b);
         else
-            lhs = v_num(if (b == 0.0) 0.0 else a - m_trunc(a / b) * b);
+            lhs = v_num(if (b == 0.0) 0.0 else a - trunc(a / b) * b);
     }
     lhs
 }
@@ -1839,7 +1850,7 @@ fn exec_stmt(*Env e) {
         e.pos += 1;
         if (e.peek().kind != TokKind.Semi && e.peek().kind != TokKind.Nl &&
                 e.peek().kind != TokKind.RBrace && e.peek().kind != TokKind.Eof)
-            e.exit_code = m_trunc(e.get_num(eval_expr(e))) as isize;
+            e.exit_code = to_int(e.get_num(eval_expr(e))) as isize;
         e.do_exit = true;
         return;
     case TokKind.KwDelete:
