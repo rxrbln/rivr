@@ -771,8 +771,9 @@ struct ShEmitter : Emitter {
   u32 n0 = 0;
   i64 here0 = 0;
 
+  SH4& T;
   bool pic;  // addresses from literals of S - . (mova), calls by jsr @r1
-  ShEmitter(MFunc& fn, Obj& ob, bool p) : Emitter(fn, ob), pic(p) {}
+  ShEmitter(SH4& t, MFunc& fn, Obj& ob, bool p) : Emitter(fn, ob), T(t), pic(p) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC; }
@@ -1341,7 +1342,7 @@ struct ShEmitter : Emitter {
         h(0xA000 | ((u32)((to - here - 4) / 2) & 0xfff));
       else
         far(to, here);
-      if (!(m.imm & 1))
+      if (!(m.ds & DS_SLOT))
         h(0x0009);
       break;
     }
@@ -1461,12 +1462,12 @@ struct ShEmitter : Emitter {
     // a nop in the delay slot unless filled
     case P_JR:
       h(0x402B | d << 8);
-      if (!(m.imm & 1))
+      if (!(m.ds & DS_SLOT))
         h(0x0009);
       break;
     case P_CALLR:
       h(0x400B | d << 8);
-      if (!(m.imm & 1))
+      if (!(m.ds & DS_SLOT))
         h(0x0009);
       break;
     case P_CALL:
@@ -1481,13 +1482,13 @@ struct ShEmitter : Emitter {
         litLoad(R0, false);
         h(jmp);
       }
-      if (!(m.imm & 1))
+      if (!(m.ds & DS_SLOT))
         h(0x0009);
       break;
     }
     case P_RET:
       h(0x000B);
-      if (!(m.imm & 1))
+      if (!(m.ds & DS_SLOT))
         h(0x0009);
       break;
     case P_ENTRY: break;
@@ -1521,7 +1522,7 @@ struct ShEmitter : Emitter {
     return !(m.flags & MF_DBG) &&
            (m.op == P_J || m.op == P_RET || m.op == P_JR || m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL);
   }
-  static bool filled(const MInst& m) { return transfer(m) && (m.imm & 1); }
+  static bool filled(const MInst& m) { return transfer(m) && (m.ds & DS_SLOT); }
   static bool barrier(const MInst& m) { return transfer(m) && m.op != P_CALL && m.op != P_CALLR; }
 
   // one 16-bit instruction that may run in a delay slot: no transfer, no
@@ -1565,55 +1566,42 @@ struct ShEmitter : Emitter {
     default: return false;
     }
   }
-  // The delay slots of rts, jsr, jmp and bra take the instruction before
-  // (past the debug markers after it, which move
-  // along) when it is slotable, keeps r0 for a call or bra (their target
-  // or offset) and the register of jsr and jmp. The transfer is marked
-  // filled (imm bit 0); its CFI_RESTATE goes to the end of the slot.
-  RIVR_NOINLINE void fill(u32 tb) {
-    Vec<MInst> moved, dbg;
-    for (u32 b = 0; b < tb; b++) {
-      Vec<MInst>& in = f.blocks[b].insts;
-      i32 slot = -1;
-      for (u32 k = 0; k < in.n; k++) {
-        MInst& t = in[k];
-        if (!transfer(t))
-          continue;
-        i32 x = (i32)k - 1;
-        while (x >= 0 && (in[(u32)x].flags & MF_DBG))
-          x--;
-        if (x < 0 || x == slot || !slotable(in[(u32)x]))
-          continue;
-        const MInst& m = in[(u32)x];
-        bool ok = true;
-        for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
-          ok &= t.op == P_RET || m.r[j] != R0;
-          ok &= !(pic && (t.op == P_CALL || t.op == P_TAIL) && m.r[j] == R1);
-          ok &= !((t.op == P_CALLR || t.op == P_JR) && j < m.nd && m.r[j] == t.r[0]);
-        }
-        if (!ok)
-          continue;
-        moved.clear();
-        dbg.clear();
-        for (u32 j = (u32)x; j < k; j++)
-          (in[j].flags & MF_DBG ? dbg : moved).push(in[j]);
-        MInst tr = t;
-        tr.imm |= 1;
-        if (tr.cfi & CFI_RESTATE) {
-          tr.cfi &= ~CFI_RESTATE;
-          moved.back().cfi |= CFI_RESTATE;
-        }
-        u32 at = (u32)x;
-        for (const MInst& d : dbg)
-          in[at++] = d;
-        in[at++] = tr;
-        slot = (i32)at;
-        for (const MInst& d : moved)
-          in[at++] = d;
-        k = at - 1;
-      }
+  // The delay slots of rts, jsr, jmp and bra (codegen/delay.cc): a slotable
+  // instruction from before the transfer; calls and long jumps load r0 (pic:
+  // and r1) before their slot, jsr and jmp read their register
+  u8 delaySlot(const MInst& m) override { return transfer(m) ? FILL_BEFORE : 0; }
+  void dsInfo(const MInst& m, DsInfo& d) override {
+    bool clob = false;
+    T.operands(m, d.uses, d.defs, clob);
+    SchedInfo s;
+    T.schedInfo(m, s);
+    for (u32 r : s.uses)
+      d.uses.push(r < NPHYS ? r : TBIT);
+    for (u32 r : s.defs)
+      d.defs.push(r < NPHYS ? r : TBIT);
+    bool pop = m.op == POP || m.op == FPOP || m.op == POPPR, push = m.op == PUSH || m.op == FPUSH || m.op == PUSHPR;
+    if (pop || push || m.op == SPADJ) {
+      d.uses.push(SP);
+      d.defs.push(SP);
     }
+    bool atomic = m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
+    d.load = s.load || pop || atomic;
+    d.store = s.store || push || atomic;
+    // fmov and the float loads depend on the mode lds sets in fpscr
+    d.barrier = clob || transfer(m) || atomic || m.op == TRAPA || m.op == P_FPSCR || m.op == P_ENTRY;
+    d.slot = slotable(m);
+    d.spec = d.slot && !d.load && !d.store;
   }
+  void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
+    if (m.op == P_CALL || m.op == P_TAIL || m.op == P_J)
+      defs.push(R0);
+    if (pic && (m.op == P_CALL || m.op == P_TAIL))
+      defs.push(R1);
+    if (m.op == P_CALLR || m.op == P_JR)
+      uses.push(m.r[0]);
+  }
+  u32 slotBytes() override { return 2; }
+  const RegInfo* regInfo() override { return &T.ri; }
 
   // Literal pools after the code that loads from them (mov.l and mova reach
   // 1020 bytes forward), placed by maximal instruction sizes so that the
@@ -1628,7 +1616,6 @@ struct ShEmitter : Emitter {
           tb = b;
           break;
         }
-    fill(tb);
     struct At {
       u32 b, j;
     };
@@ -1772,7 +1759,7 @@ struct ShEmitter : Emitter {
 }  // namespace
 
 void SH4::emit(MFunc& f, Obj& o) {
-  ShEmitter e(f, o, pic);
+  ShEmitter e(*this, f, o, pic);
   e.run();
 }
 

@@ -123,6 +123,11 @@ static long long wide(long long v) {
   }
 }
 
+// a condition (SH: movt) passed beside a shift that sets the flag anew
+static int pick(int t, unsigned v) { return t * 10 + (int)v; }
+static int (*volatile pickp)(int, unsigned) = pick;
+static int flagArg(int a, int b, unsigned c) { return pickp(a == b, c >> 1); }
+
 int main() {
   I(loops(20)); I(loops(5)); NL;
   for (int i = -8; i < 6; i++)
@@ -136,4 +141,7 @@ int main() {
   putstr(b); NL;
   I(inner(13)); I(jumps(5)); I(jumps(30)); I(jumps(2)); NL;
   I(wide(0x100000000ll)); I(wide(0)); I(wide(1)); I(wide(-1)); NL;
+  volatile int x = 3, y = 3, w = 4;
+  volatile unsigned z = 5;
+  I(flagArg(x, y, z)); I(flagArg(x, w, z)); NL;
 }

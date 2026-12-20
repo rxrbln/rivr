@@ -28,8 +28,9 @@ enum Reg : u32 {
   D5 = 21,
   D6 = 22,
   D7 = 23,
-  FO0 = 24,  // FO0 + k: fr2k+1
-  FV0 = 32,  // FV0 + k: fr4k-fr4k+3
+  FO0 = 24,   // FO0 + k: fr2k+1
+  FV0 = 32,   // FV0 + k: fr4k-fr4k+3
+  TBIT = 36,  // the T bit (schedInfo's RES0) for the delay slot filler
 };
 constexpr u32 NDR = 8;  // the double registers dr0-dr14, pairs of fr0-fr15
 constexpr u32 NFV = 4;  // the quads FV0-FV12
