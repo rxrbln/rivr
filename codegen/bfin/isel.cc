@@ -478,20 +478,14 @@ struct Sel : ISel {
   }
 
   // SIGNBITS counts a word's sign bits less one, the leading zeros of half its
-  // value: a narrower field goes to the top with a one below it, so that 0
-  // counts its width; a whole word's 0 is counted by a compare
+  // value; 0 is counted by a compare unless the word is known nonzero (narrower
+  // fields expand.cc's, FT_CLZNZ)
   RIVR_NOINLINE void clz(Inst* i) {
-    u32 n = (u32)i->imm, x = toR(i->args[0]), t = newV(), c = newV();
+    u32 x = toR(i->args[0]), t = newV(), c = newV();
     putI(P_MV, t, x);
-    if (n < 32) {
-      putI(SHLI, t, t, 1);
-      putI(ADDI, t, t, 1);
-      if (n < 31)
-        putI(SHLI, t, t, 31 - n);
-    }
     putI(SHRLI, t, t, 1);
     putI(SIGNBITS, c, t);
-    if (n < 32) {
+    if (i->sign) {
       putI(ZEXTW, v(i), c);
       return;
     }

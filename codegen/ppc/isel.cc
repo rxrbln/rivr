@@ -2529,42 +2529,19 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::Clz: {
-      u32 n = (u32)i->imm, ra = reg(a);
-      if (n == 64 || n == 32) {
-        putI(n == 64 ? CNTLZD : CNTLZW, v(i), ra, 0);
-      } else {
-        u32 t = ra, c = newV();
-        if (!a->zeroAbove || a->zeroAbove > n) {
-          t = newV();
-          putI(CLRLWI, t, ra, 32 - n);
-        }
-        putI(CNTLZW, c, t, 0);
-        putI(ADDI, v(i), c, -(i64)(32 - n));
-      }
-      break;
-    }
-    case ::Op::Ctz: {
-      u32 n = (u32)i->imm, src = reg(a);
-      if (n < 32 && !i->sign) {
-        // A set bit just above the input makes zero count n.
-        u32 t = newV();
-        putI(n == 16 ? ORIS : ORI, t, src, 1u << (n & 15));
-        src = t;
-      }
-      putI(n == 64 ? CNTTZD : CNTTZW, v(i), src, 0);
-      break;
-    }
+    // n 32 or 64, narrower counts are expand.cc's
+    case ::Op::Clz: putI(i->imm == 64 ? CNTLZD : CNTLZW, v(i), reg(a), 0); break;
+    case ::Op::Ctz: putI(i->imm == 64 ? CNTTZD : CNTTZW, v(i), reg(a), 0); break;
     case ::Op::Popcnt: {
       u32 n = (u32)i->imm, ra = reg(a);
       if (n == 64) {
         putI(POPCNTD, v(i), ra, 0);
-      } else if ((w32 && n == 32) || (a->zeroAbove && a->zeroAbove <= n)) {
+      } else if (w32 || (a->zeroAbove && a->zeroAbove <= n)) {
         putI(POPCNTW, v(i), ra, 0);
       } else {
         // popcntw counts both 32-bit halves independently, so zero-extend through clrlwi first
         u32 t = newV();
-        putI(CLRLWI, t, ra, 32 - n);
+        putI(CLRLWI, t, ra, 0);
         putI(POPCNTW, v(i), t, 0);
       }
       break;

@@ -126,7 +126,7 @@ BFIN::BFIN() {
   // 32-bit multiply, conditional move (Select), hardware counted loop (LSETUP),
   // leading zeros (SIGNBITS), 2x16-bit DSP SIMD in R0-R7. No hardware divider
   // or FPU.
-  features = FT_MUL | FT_SELECT | FT_CLOOP | FT_VEC | FT_CLZ;
+  features = FT_MUL | FT_SELECT | FT_CLOOP | FT_VEC | FT_CLZ | FT_CLZNZ;
   // ABS saturates at 0x80000000 (Programming Reference 15-3)
   satAbs = true;
   cloop = CL_NOCALL | CL_DEC | CL_LATCH;

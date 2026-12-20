@@ -449,20 +449,50 @@ struct Expander : Rewriter {
     Inst* s = clzSearch(x, norm);
     return w(Op::Add, s, w(Op::Xor, w(Op::ShrL, norm, k(W - 1)), k(1)));
   }
-  // trailing zeros via clz(x & -x): x == 0 ? n : (n - 1) - clz(x & -x, n)
+  // the width of the target's count for n bits: 32 by FT_COUNT32, else the word
+  u32 countWidth(u32 n) const { return n <= 32 && has(FT_COUNT32) ? 32 : W; }
+  Inst* count(Op op, Inst* x, u32 n, bool nonzero) {
+    Inst* c = raw(op, x, nullptr);
+    c->imm = n;
+    c->sign = nonzero;
+    return c;
+  }
+  // a count of the low n bits by the target's count of countWidth(n) bits:
+  // the field zero extended (Clz less the bits above it), for Ctz a set bit
+  // above it, so zero counts n; FT_CLZNZ: the field shifted to the top with
+  // a set bit below it, never zero (Hacker's Delight, 2nd ed., 5-3)
+  RIVR_NOINLINE Inst* wideCount(Op op, Inst* x, u32 n, bool nonzero) {
+    u32 cn = countWidth(n);
+    if (op == Op::Ctz)
+      return count(Op::Ctz, nonzero ? x : w(Op::Or, x, k((i64)1 << n)), cn, true);
+    if (op == Op::Clz && has(FT_CLZNZ)) {
+      x = w(Op::Shl, x, k(cn - n));
+      return count(Op::Clz, nonzero ? x : w(Op::Or, x, k((i64)1 << (cn - n - 1))), cn, true);
+    }
+    if (unsignedBits(x) > n) {
+      x = raw(Op::ZExt, x, nullptr);
+      x->imm = n;
+      x->zeroAbove = (u8)n;
+    }
+    Inst* c = count(op, x, cn, nonzero);
+    return op == Op::Clz ? w(Op::Sub, c, k(cn - n)) : c;
+  }
+  // trailing zeros via clz(x & -x): x == 0 ? n : (c - 1) - clz(x & -x, c), c the
+  // width of that count
   RIVR_NOINLINE Inst* ctz(Inst* x, u32 n) {
     if (n < W)
       x = w(Op::And, x, k((i64)lowMask(n)));
     Inst* lsb = w(Op::And, x, w(Op::Neg, x));
+    u32 cn = n;
     Inst* c;
-    if (has(FT_CLZ)) {
-      c = raw(Op::Clz, lsb, nullptr);
-      c->imm = n;
-    } else {
+    if (!has(FT_CLZ))
       c = clz(lsb, n);
-    }
+    else if (has(FT_CLZNZ) && n < countWidth(n))
+      c = wideCount(Op::Clz, lsb, n, false);
+    else  // lsb has no bits above n
+      c = count(Op::Clz, lsb, cn = countWidth(n), false);
     Inst* isz = w(Op::Eq, x, k(0));
-    Inst* nz = w(Op::Sub, k(n - 1), c);
+    Inst* nz = w(Op::Sub, k(cn - 1), c);
     if (has(FT_SELECT)) {
       Inst* sel = raw(Op::Select, isz, k(n));
       addArg(sel, nz);
@@ -1129,17 +1159,17 @@ struct Expander : Rewriter {
         return nullptr;
       return bswap(a, (u32)i->imm / 8);
     case Op::Clz:
-      if (i->ty != IT_W || has(FT_CLZ))
-        return nullptr;
-      return clz(a, (u32)i->imm);
     case Op::Ctz:
-      if (i->ty != IT_W || has(FT_CTZ))
+    case Op::Popcnt: {
+      u32 n = i->imm ? (u32)i->imm : W;
+      if (i->ty != IT_W)
         return nullptr;
-      return ctz(a, (u32)i->imm);
-    case Op::Popcnt:
-      if (i->ty != IT_W || has(FT_POPCNT))
-        return nullptr;
-      return popcnt(a, (u32)i->imm);
+      if (has(i->op == Op::Clz ? FT_CLZ : i->op == Op::Ctz ? FT_CTZ
+                                                           : FT_POPCNT))
+        return n < countWidth(n) ? wideCount(i->op, a, n, i->sign) : nullptr;
+      return i->op == Op::Clz ? clz(a, n) : i->op == Op::Ctz ? ctz(a, n)
+                                                             : popcnt(a, n);
+    }
     case Op::BitRev:
       if (i->ty != IT_W || has(FT_BITREV))
         return nullptr;

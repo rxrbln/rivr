@@ -232,6 +232,8 @@ const char* featureName(u64 bit) {
   case FT_FSRM: return "fsrm";
   case FT_CCMP: return "ccmp";
   case FT_ANDN: return "andn";
+  case FT_COUNT32: return "count32";
+  case FT_CLZNZ: return "clznz";
   default: return "?";
   }
 }

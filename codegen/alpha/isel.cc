@@ -730,46 +730,10 @@ struct Sel : ISel {
       break;
     }
     // CIX: ctlz, cttz, ctpop
-    case ::Op::Clz: {
-      u32 n = (u32)i->imm, x = reg(a);
-      if (n == 64) {
-        putR(CTLZ, v(i), ZERO, x);
-        break;
-      }
-      u32 z = newV(), c = newV();
-      if (n == 8)
-        putI(AND, z, x, 255);
-      else
-        putI(ZAPNOT, z, x, n == 16 ? 3 : 15);
-      putR(CTLZ, c, ZERO, z);
-      putI(SUBQ, v(i), c, 64 - n);
-      break;
-    }
-    case ::Op::Ctz: {
-      u32 n = (u32)i->imm, x = reg(a);
-      if (n == 64 || i->sign) {
-        putR(CTTZ, v(i), ZERO, x);
-        break;
-      }
-      u32 bit = newV(), z = newV();
-      liv(bit, (i64)(1ull << n));
-      putR(BIS, z, x, bit);
-      putR(CTTZ, v(i), ZERO, z);
-      break;
-    }
-    case ::Op::Popcnt: {
-      u32 n = (u32)i->imm, x = reg(a);
-      if (n < 64 && (!a->zeroAbove || a->zeroAbove > n)) {
-        u32 z = newV();
-        if (n == 8)
-          putI(AND, z, x, 255);
-        else
-          putI(ZAPNOT, z, x, n == 16 ? 3 : 15);
-        x = z;
-      }
-      putR(CTPOP, v(i), ZERO, x);
-      break;
-    }
+    // whole words, narrower counts are expand.cc's
+    case ::Op::Clz: putR(CTLZ, v(i), ZERO, reg(a)); break;
+    case ::Op::Ctz: putR(CTTZ, v(i), ZERO, reg(a)); break;
+    case ::Op::Popcnt: putR(CTPOP, v(i), ZERO, reg(a)); break;
     case ::Op::Neg: putR(SUBQ, v(i), ZERO, reg(a)); break;
     case ::Op::Not: putR(ORNOT, v(i), ZERO, reg(a)); break;
     case ::Op::Eq:

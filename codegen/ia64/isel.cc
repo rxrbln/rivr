@@ -1403,16 +1403,8 @@ struct Sel : ISel {
       break;
     case ::Op::Neg: putR(SUB, v(i), R0, reg(a)); break;
     case ::Op::Not: putI(XORI, v(i), reg(a), -1); break;
-    case ::Op::Popcnt: {
-      u32 bits = (u32)i->imm, x = reg(a);
-      if (bits < 64 && (!a->zeroAbove || a->zeroAbove > bits)) {
-        u32 z = newV();
-        putI(EXTRU, z, x, bits << 8);
-        x = z;
-      }
-      putI(POPCNT, v(i), x, 0);
-      break;
-    }
+    // of words, narrower ones expand.cc's
+    case ::Op::Popcnt: putI(POPCNT, v(i), reg(a), 0); break;
     case ::Op::Bswap: {
       u32 bits = (u32)i->imm;
       if (bits == 64) {

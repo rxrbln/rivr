@@ -2365,63 +2365,15 @@ struct Sel : ISel {
         putI(SRLI, v(i), t, 64 - i->imm);
       break;
     }
+    // n 64 or with Zbb 32, narrower counts are expand.cc's
     case ::Op::Clz: {
-      u32 n = (u32)i->imm, ra = reg(a);
-      if (thbb()) {
-        u32 t = ra, c = n == 64 ? v(i) : newV();
-        if (n < 64 && (!a->zeroAbove || a->zeroAbove > n)) {
-          t = newV();
-          putI(TH_EXTU, t, ra, (n - 1) << 6);
-        }
-        putI(TH_FF1, c, t, 0);
-        if (n < 64)
-          putI(ADDI, v(i), c, -(i64)(64 - n));
-      } else if (n == 64 || n == 32) {
-        putI(n == 64 ? CLZ : CLZW, v(i), ra, 0);
-      } else {
-        u32 t = ra, c = newV();
-        if (!a->zeroAbove || a->zeroAbove > n) {
-          t = newV();
-          if (n == 8)
-            putI(ANDI, t, ra, 255);
-          else
-            putI(ZEXTH, t, ra, 0);
-        }
-        putI(CLZW, c, t, 0);
-        putI(ADDI, v(i), c, -(i64)(32 - n));
-      }
+      u16 op = i->imm == 32 ? CLZW : thbb() ? TH_FF1
+                                            : CLZ;
+      putI(op, v(i), reg(a), 0);
       break;
     }
-    case ::Op::Ctz: {
-      u32 n = (u32)i->imm, ra = reg(a);
-      if (n == 64 || n == 32 || i->sign) {
-        putI(n == 64 ? CTZ : CTZW, v(i), ra, 0);
-      } else {
-        u32 t = newV();
-        if (n == 8) {
-          putI(ORI, t, ra, 0x100);
-        } else if (zbs()) {
-          putI(BSETI, t, ra, 16);
-        } else {
-          u32 k = newV();
-          putU(LUI, k, 16);
-          putR(OR, t, ra, k);
-        }
-        putI(CTZW, v(i), t, 0);
-      }
-      break;
-    }
-    case ::Op::Popcnt: {
-      u32 n = (u32)i->imm, ra = reg(a);
-      if (n == 64 || n == 32 || (a->zeroAbove && a->zeroAbove <= n)) {
-        putI(n == 64 ? CPOP : CPOPW, v(i), ra, 0);
-      } else {
-        u32 t = newV();
-        putI(n == 8 ? ANDI : ZEXTH, t, ra, n == 8 ? 255 : 0);
-        putI(CPOPW, v(i), t, 0);
-      }
-      break;
-    }
+    case ::Op::Ctz: putI(i->imm == 64 ? CTZ : CTZW, v(i), reg(a), 0); break;
+    case ::Op::Popcnt: putI(i->imm == 64 ? CPOP : CPOPW, v(i), reg(a), 0); break;
     case ::Op::Clmul:
     case ::Op::ClmulH: {
       u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);

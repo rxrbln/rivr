@@ -668,7 +668,9 @@ enum Feature : u64 {
   FT_CAS = 1ull << 47,            // of the atomics only AtomicCmpXchg (and fences): the others by a loop of it
   FT_ATOMIC_NARROW = 1ull << 48,  // AtomicRmw and AtomicCmpXchg of 1 and 2 bytes in the backend (else a word's loop)
   FT_ATOMIC_CALLS = 1ull << 49,   // word atomics by the target's own runtime helpers (helpers())
-  FT_LAST = FT_ATOMIC_CALLS,
+  FT_COUNT32 = 1ull << 50,        // Clz, Ctz and Popcnt of the low 32 bits of 64-bit words (imm 32)
+  FT_CLZNZ = 1ull << 51,          // Clz costs more where its operand may be zero (x86 bsr, Blackfin signbits)
+  FT_LAST = FT_CLZNZ,
 };
 // a fused multiply-add instruction for float type ty
 // atomic operations of words: the target's or its runtime helpers'

@@ -346,7 +346,7 @@ ARM::ARM(bool macos, bool krnl) {
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
   features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |
-             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CLZ | FT_CTZ | FT_POPCNT | FT_ABS | FT_MULHS | FT_FSELECT |
+             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CLZ | FT_CTZ | FT_POPCNT | FT_COUNT32 | FT_ABS | FT_MULHS | FT_FSELECT |
              FT_CCMP | FT_ANDN;
   // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
   addr.index(1, true);

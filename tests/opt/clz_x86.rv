@@ -6,7 +6,7 @@
 // asm-count: 3 bsr	r
 // asm-count: 2 cmov	rax <- rax, r9, 4
 // asm: xori	rax <- rax, 63
-// asm: ori	rax <- rax, 32768
+// asm: ori	rdi <- rdi, 32768
 // asm-not: lzcnt
 // asm-not: setcc
 // asm-not: shri

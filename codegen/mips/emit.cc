@@ -207,8 +207,8 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
 bool MIPS::enableExt(ExtQuery q) {
   static constexpr ExtEntry exts[] = {
       {"pref", 0, FT_PREFETCH},
-      {"r1", EXT_R1, FT_SELECT | FT_CLZ},
-      {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_CLZ | FT_MADD | FT_INDEXED},
+      {"r1", EXT_R1, FT_SELECT | FT_CLZ | FT_COUNT32},
+      {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_CLZ | FT_COUNT32 | FT_MADD | FT_INDEXED},
   };
   if (!enableExtTable(q, exts, countof(exts)))
     return false;

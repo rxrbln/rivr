@@ -2787,42 +2787,18 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::Clz: {
-      u32 bits = (u32)i->imm, ra = reg(a);
-      if (bits == 64 || bits == 32) {
-        putIA(CLZ, v(i), ra, 0, bits == 32);
-      } else {
-        u32 src = ra, c = newV();
-        if (!a->zeroAbove || a->zeroAbove > bits) {
-          src = newV();
-          putIA(UBFM, src, ra, (bits - 1) << 8, 1);
-        }
-        putIA(CLZ, c, src, 0, 1);
-        putIA(SUBI, v(i), c, 32 - bits, 1);
-      }
-      break;
-    }
+    // n 32 or 64, narrower counts are expand.cc's
+    case ::Op::Clz: putIA(CLZ, v(i), reg(a), 0, i->imm == 32); break;
     case ::Op::Ctz: {
-      u32 bits = (u32)i->imm, ra = reg(a);
-      u32 src = ra;
-      if (bits < 32 && !i->sign) {
-        src = newV();
-        putIA(ORRI, src, ra, logImm(1ull << bits, true), 1);
-      }
-      u32 t = newV();
-      putIA(RBIT, t, src, 0, bits < 64);
-      putIA(CLZ, v(i), t, 0, bits < 64);
+      u32 t = newV(), w32 = i->imm == 32;
+      putIA(RBIT, t, reg(a), 0, w32);
+      putIA(CLZ, v(i), t, 0, w32);
       break;
     }
+    // a 32-bit fmov clears the upper half
     case ::Op::Popcnt: {
-      u32 bits = (u32)i->imm, ra = reg(a);
-      u32 src = ra;
-      if (bits < 32 && (!a->zeroAbove || a->zeroAbove > bits)) {
-        src = newV();
-        putIA(UBFM, src, ra, (bits - 1) << 8, 1);
-      }
       u32 vt = newV(RC_FP), vc = newV(RC_FP), vs = newV(RC_FP);
-      putI(FMOV_FX, vt, src, bits == 64 ? 1 : 0);
+      putI(FMOV_FX, vt, reg(a), i->imm == 64);
       putI(VCNT, vc, vt, 0);
       putI(VADDV, vs, vc, 0);
       putI(VUMOV, v(i), vs, 1);

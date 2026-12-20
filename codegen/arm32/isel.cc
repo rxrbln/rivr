@@ -1542,34 +1542,19 @@ struct Sel : ISel {
     }
     case ::Op::Neg: putI(RSBI, v(i), reg(a), 0); break;
     case ::Op::Not: putI(MVNR, v(i), reg(a), 0); break;
+    // Ctz of 32 bits (narrower ones expand.cc's), BitRev of n bits
     case ::Op::BitRev:
     case ::Op::Ctz: {
       bool count = i->op == ::Op::Ctz;
-      u32 n = (u32)i->imm, src = reg(a), rev = count || n < 32 ? newV() : v(i);
-      if (count && n < 32 && !i->sign) {
-        u32 t = newV();
-        putI(ORRI, t, src, 1u << n);
-        src = t;
-      }
-      putI(RBIT, rev, src);
+      u32 n = (u32)i->imm, rev = count || n < 32 ? newV() : v(i);
+      putI(RBIT, rev, reg(a));
       if (count)
         putI(CLZ, v(i), rev);
       else if (n < 32)
         putI(LSRI, v(i), rev, 32 - n);
       break;
     }
-    case ::Op::Clz: {
-      // a narrower field goes to the top, with a one below it so that 0 counts its width
-      u32 n = (u32)i->imm, ra = reg(a);
-      if (n < 32) {
-        u32 t = newV(), s = newV();
-        putI(LSLI, t, ra, 32 - n);
-        putI(ORRI, s, t, 1u << (31 - n));
-        ra = s;
-      }
-      putI(CLZ, v(i), ra, 0);
-      break;
-    }
+    case ::Op::Clz: putI(CLZ, v(i), reg(a), 0); break;
     case ::Op::Bswap:
       if (i->imm == 16) {
         u32 t = newV();

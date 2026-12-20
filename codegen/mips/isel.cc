@@ -836,16 +836,10 @@ struct Sel : ISel {
     case ::Op::RotL:
     case ::Op::RotR: rotate(i); break;
     case ::Op::Bswap: bswap(i); break;
+    // n the word or 32, narrower counts are expand.cc's
     case ::Op::Clz: {
-      u32 n = (u32)i->imm, ra = reg(a);
-      if (n == W() || (w64 && n == 32)) {
-        putIA(CLZ, v(i), w64 && n == 32 ? sext32(a) : ra, 0, n == 32);
-      } else {
-        u32 t = newV(), c = newV();
-        putI(ANDI, t, ra, (1ll << n) - 1);
-        putIA(CLZ, c, t, 0, 1);
-        putI(ADDIU, v(i), c, -(i64)(32 - n));
-      }
+      bool n32 = i->imm == 32;
+      putIA(CLZ, v(i), w64 && n32 ? sext32(a) : reg(a), 0, n32);
       break;
     }
     case ::Op::Neg: putR(SUBU, v(i), ZERO, reg(a)); break;

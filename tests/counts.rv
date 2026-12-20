@@ -1,0 +1,91 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ctz, popcount and clz of narrow integers whose register holds other bits
+// above them (sums that wrap), and under a check of zero (counts known
+// nonzero), against reference loops
+// modes: soft ext cpu
+fn i64 rclz(u64 x, i64 bits) {
+    i64 n = 0;
+    while (n < bits && (x >> (bits - 1 - n) as u64) & 1 == 0)
+        n += 1;
+    n
+}
+
+fn i64 rctz(u64 x, i64 bits) {
+    i64 n = 0;
+    while (n < bits && (x >> n as u64) & 1 == 0)
+        n += 1;
+    n
+}
+
+fn i64 rpop(u64 x, i64 bits) {
+    i64 n = 0;
+    for (i64 b = 0; b < bits; b += 1)
+        n += ((x >> b as u64) & 1) as i64;
+    n
+}
+
+fn i64 t8(u8 a, u8 b) {
+    u8 x = a + b;
+    clz(x) as i64 + ctz(x) as i64 * 100 + popcount(x) as i64 * 10000
+}
+
+fn i64 t16(u16 a, u16 b) {
+    u16 x = a + b;
+    clz(x) as i64 + ctz(x) as i64 * 100 + popcount(x) as i64 * 10000
+}
+
+fn i64 t32(u32 a, u32 b) {
+    u32 x = a + b;
+    clz(x) as i64 + ctz(x) as i64 * 100 + popcount(x) as i64 * 10000
+}
+
+fn i64 nz8(u8 a, u8 b) {
+    u8 x = a + b;
+    if (x == 0)
+        return -1;
+    clz(x) as i64 + ctz(x) as i64 * 100
+}
+
+fn i64 nz16(i16 a, i16 b) {
+    i16 x = a + b;
+    if (x == 0)
+        return -1;
+    clz(x) as i64 + ctz(x) as i64 * 100
+}
+
+fn i64 want(u64 x, i64 bits) {
+    rclz(x, bits) + rctz(x, bits) * 100 + rpop(x, bits) * 10000
+}
+
+fn i64 wantnz(u64 x, i64 bits) {
+    if (x == 0) -1 else rclz(x, bits) + rctz(x, bits) * 100
+}
+
+fn main() {
+    i64 bad = 0;
+    u64 h = 0;
+    u64 st = 0x9e37_79b9_7f4a_7c15;
+    for (isize k = 0; k < 3000; k += 1) {
+        st ^= st << 13;
+        st ^= st >> 7;
+        st ^= st << 17;
+        u64 x = st >> (k % 64) as u64;
+        u64 y = st >> 40;
+        if (k % 65 == 64)
+            y = 0 - x;
+        u64 s = x + y;
+        if (t8(x as u8, y as u8) != want(s & 0xff, 8) ||
+                nz8(x as u8, y as u8) != wantnz(s & 0xff, 8))
+            bad += 1;
+        if (t16(x as u16, y as u16) != want(s & 0xffff, 16) ||
+                nz16(x as i16, y as i16) != wantnz(s & 0xffff, 16))
+            bad += 1;
+        if (t32(x as u32, y as u32) != want(s & 0xffff_ffff, 32))
+            bad += 1;
+        h = h * 31 + (t8(x as u8, y as u8) + t16(x as u16, y as u16) * 7 +
+            t32(x as u32, y as u32) * 13) as u64;
+    }
+    printf("%d\n", bad);
+    printf("%d\n", h as i64);
+}

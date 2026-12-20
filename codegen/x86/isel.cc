@@ -1764,21 +1764,13 @@ struct Sel : ISel {
     return false;
   }
   // d = clz of the low n bits of x by the 386's bsr, whose destination is
-  // undefined for 0 (Intel SDM; AMD's leaves it): (n - 1) - bsr as an xor.
-  // Below 32 bits x shifted to the top over a sentinel bit (31 - n, n's
-  // index for 0); 0 of a word takes 2n - 1 by cmov (LLVM's ctlz), without
-  // cmov -1 by an or of -(x == 0) from sbb, n - 1 - -1 = n
+  // undefined for 0 (Intel SDM; AMD's leaves it): (n - 1) - bsr as an xor,
+  // n 32 or 64; 0 takes 2n - 1 by cmov (LLVM's ctlz), without cmov -1 by
+  // an or of -(x == 0) from sbb, n - 1 - -1 = n
   RIVR_NOINLINE void clzBsr(u32 d, u32 x, u32 n) {
     MInst b = mRR(BSR, d, d);
-    b.aux = n <= 32;
-    if (n < 32) {
-      putMv(d, x);
-      MInst& s = put2i(SHLI, d, 32 - n);
-      s.aux = 1;
-      MInst& o = put2i(ORI, d, 1 << (31 - n));
-      o.aux = 1;
-      put(b);
-    } else if (!m32 || (unit & EXT_CMOV)) {
+    b.aux = n == 32;
+    if (!m32 || (unit & EXT_CMOV)) {
       u32 k = newV();
       putU(MOVRI, k, 2 * n - 1);
       b.r[1] = x;
@@ -1800,7 +1792,7 @@ struct Sel : ISel {
       put2i(ADDI, d, n - 1);
       return;
     }
-    MInst& r = put2i(XORI, d, n < 32 ? 31 : n - 1);
+    MInst& r = put2i(XORI, d, n - 1);
     r.aux = 1;
   }
   // --- single bits by the 386's bt, bts, btr and btc on registers, whose bit
@@ -4411,7 +4403,7 @@ struct Sel : ISel {
       }
       break;
     }
-    // LZCNT (ABM); 8 and 16 bits zero-extended, less the bits above them
+    // whole words (and 32 bits), narrower counts are expand.cc's
     case ::Op::Clz:
     case ::Op::Ctz:
     case ::Op::Popcnt:
@@ -4596,66 +4588,34 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void bitOp(Inst* i, Inst* a, Inst* b) {
     switch (i->op) {
+    // n 32 or 64, narrower counts are expand.cc's
     case ::Op::Clz: {
       u32 n = (u32)i->imm, x = reg(a);
-      if (!(T->ext & EXT_LZCNT)) {
-        if (i->sign && n >= 32) {
-          MInst& b0 = putRR(BSR, v(i), x);
-          b0.aux = n <= 32;
-          MInst& r = put2i(XORI, v(i), n - 1);
-          r.aux = 1;
-          return;
-        }
+      if (T->ext & EXT_LZCNT) {
+        putRR(LZCNT, v(i), x).aux = n == 32;
+      } else if (i->sign) {
+        putRR(BSR, v(i), x).aux = n == 32;
+        put2i(XORI, v(i), n - 1).aux = 1;
+      } else {
         clzBsr(v(i), x, n);
-        return;
       }
-      if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
-        u32 t = newV();
-        putRR(n == 8 ? MOVZX8R : MOVZX16R, t, x);
-        x = t;
-      }
-      putRR(LZCNT, v(i), x).aux = n <= 32;
-      if (n < 32)
-        put2i(SUBI, v(i), 32 - n).aux = 1;
       return;
     }
     case ::Op::Ctz: {
       u32 n = (u32)i->imm, x = reg(a);
-      if (!bmi()) {
-        if (n < 32 && !i->sign) {
-          u32 t = newV();
-          putMv(t, x);
-          put2i(ORI, t, 1ll << n).aux = 1;
-          putRR(BSF, v(i), t).aux = 1;
-        } else if (i->sign) {
-          putRR(BSF, v(i), x).aux = n <= 32;
-        } else {
-          u32 k = newV();
-          putU(MOVRI, k, n);
-          putRR(BSF, v(i), x).aux = n <= 32;
-          put2(CMOVCC, v(i), k).imm = CE;
-        }
-        return;
+      if (bmi()) {
+        putRR(TZCNT, v(i), x).aux = n == 32;
+      } else if (i->sign) {
+        putRR(BSF, v(i), x).aux = n == 32;
+      } else {
+        u32 k = newV();
+        putU(MOVRI, k, n);
+        putRR(BSF, v(i), x).aux = n == 32;
+        put2(CMOVCC, v(i), k).imm = CE;
       }
-      if (n < 32 && !i->sign) {
-        u32 t = newV();
-        putMv(t, x);
-        put2i(ORI, t, 1ll << n).aux = 1;
-        x = t;
-      }
-      putRR(TZCNT, v(i), x).aux = n <= 32;
       return;
     }
-    case ::Op::Popcnt: {
-      u32 n = (u32)i->imm, x = reg(a);
-      if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
-        u32 t = newV();
-        putRR(n == 8 ? MOVZX8R : MOVZX16R, t, x);
-        x = t;
-      }
-      putRR(POPCNT, v(i), x).aux = n <= 32;
-      return;
-    }
+    case ::Op::Popcnt: putRR(POPCNT, v(i), reg(a)).aux = i->imm == 32; return;
     case ::Op::Clmul:
     case ::Op::ClmulH: {
       u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);

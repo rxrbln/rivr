@@ -1362,51 +1362,24 @@ struct Sel : ISel {
     case ::Op::ShrL:
     case ::Op::ShrA: shift(i, a, b); break;
     case ::Op::Neg: putR(SUB, v(i), G0, reg(a)); break;
-    // VIS 3 (FT_CLZ): lzcnt of the zero-extended value, less the bits above it
+    // VIS 3 (FT_CLZ): lzcnt of 64 bits, 32-bit SPARC's (V8+) words zero
+    // extended and less the bits above them; narrower counts are expand.cc's
     case ::Op::Clz: {
-      u32 n = (u32)i->imm, x = reg(a);
-      if (n == 64) {
-        putI(LZCNT, v(i), x, 0);
+      if (v9) {
+        putI(LZCNT, v(i), reg(a), 0);
         break;
       }
-      u32 z = newV(), c = newV();
-      if (n == 8)
-        putI(AND, z, x, 255);
-      else if (n == 32)
-        putI(SRL, z, x, 0);
-      else {
-        u32 t = newV();
-        if (v9) {
-          putI(SLLX, t, x, 64 - n);
-          putI(SRLX, z, t, 64 - n);
-        } else {
-          putI(SLL, t, x, 32 - n);
-          putI(SRL, z, t, 32 - n);
-        }
+      u32 z = reg(a), c = newV();
+      if (a->op != ::Op::ZExt) {  // and, srl: the upper half clear
+        z = newV();
+        putI(SRL, z, reg(a), 0);
       }
       putI(LZCNT, c, z, 0);
-      putI(ADD, v(i), c, (i64)n - 64);
+      putI(ADD, v(i), c, -32);
       break;
     }
-    case ::Op::Popcnt: {
-      u32 n = (u32)i->imm, x = reg(a);
-      if (n == 64) {
-        putI(POPC, v(i), x, 0);
-      } else {
-        u32 z = newV();
-        if (n == 8) {
-          putI(AND, z, x, 255);
-        } else if (n == 32) {
-          putI(SRL, z, x, 0);
-        } else {
-          u32 t = newV();
-          putI(SLLX, t, x, 64 - n);
-          putI(SRLX, z, t, 64 - n);
-        }
-        putI(POPC, v(i), z, 0);
-      }
-      break;
-    }
+    // 64-bit SPARC's words
+    case ::Op::Popcnt: putI(POPC, v(i), reg(a), 0); break;
     // VIS 3 (FT_FMOVE): moves between the register files
     case ::Op::Bitcast: {
       bool single = (isFloatTy(i->ty) ? i->ty : a->ty) == IT_F32;

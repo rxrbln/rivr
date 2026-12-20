@@ -709,7 +709,7 @@ static_assert(countStrs(abiNames) == 32, "abiNames");
 bool RISCV::enableExt(ExtQuery q) {
   static const ExtEntry exts[] = {
       {"zba", EXT_ZBA, 0},
-      {"zbb", EXT_ZBB, FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_CTZ | FT_POPCNT | FT_MINMAX | FT_ABS | FT_ANDN},
+      {"zbb", EXT_ZBB, FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_CTZ | FT_POPCNT | FT_COUNT32 | FT_MINMAX | FT_ABS | FT_ANDN},
       {"zbc", EXT_ZBC, FT_CLMUL},
       {"zbs", EXT_ZBS, 0},
       {"zcb", EXT_ZCB, 0},

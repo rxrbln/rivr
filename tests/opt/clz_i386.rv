@@ -5,8 +5,8 @@
 // ir-target: i386
 // asm-count: 5 bsr	e
 // asm: addi	eax <- eax, 31
-// asm: ori	eax <- eax, 32768
-// asm: ori	eax <- eax, 8388608
+// asm: ori	ecx <- ecx, 32768
+// asm: ori	ecx <- ecx, 8388608
 // asm-not: cmov
 // asm-not: setcc
 // asm-not: shri
