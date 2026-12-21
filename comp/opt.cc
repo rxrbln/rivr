@@ -8729,6 +8729,7 @@ static Opt& getOpt(IRModule& m, IRFunc* f) {
   Opt& o = *pool;
   o.f = f;
   o.resetEpochs();
+  optConstCache.clear();
   if (o.stamp > 0x7fffffffu) {
     o.fedAt.fill(0);
     o.seenAt.fill(0);
