@@ -1333,12 +1333,14 @@ static const auto& targetRegistry() {
       {"ppc64", "ppc", targetPPC64},
       {"ppc64be", "ppc", targetPPC64BE},
       {"ppc64-krnl", "ppc", targetPPC64Krnl},
+      {"ppc64le-krnl", "ppc", targetPPC64LEKrnl},
       {"ppc", "ppc", targetPPC32},
       {"ppc-krnl", "ppc", targetPPC32Krnl},
 #else
       {"ppc64", "ppc", nullptr},
       {"ppc64be", "ppc", nullptr},
       {"ppc64-krnl", "ppc", nullptr},
+      {"ppc64le-krnl", "ppc", nullptr},
       {"ppc", "ppc", nullptr},
       {"ppc-krnl", "ppc", nullptr},
 #endif
@@ -1351,8 +1353,10 @@ static const auto& targetRegistry() {
 #endif
 #ifdef RIVR_BACKEND_ARM32
       {"arm", "arm32", targetARM32},
+      {"arm-krnl", "arm32", targetARM32Krnl},
 #else
       {"arm", "arm32", nullptr},
+      {"arm-krnl", "arm32", nullptr},
 #endif
 #ifdef RIVR_BACKEND_ALPHA
       {"alpha", "alpha", targetAlpha},
@@ -1374,10 +1378,12 @@ static const auto& targetRegistry() {
 #endif
 #ifdef RIVR_BACKEND_SPARC
       {"sparc", "sparc", targetSPARC},
+      {"sparc-krnl", "sparc", targetSPARCKrnl},
       {"sparc64", "sparc", targetSPARC64},
       {"sparc64-krnl", "sparc", targetSPARC64Krnl},
 #else
       {"sparc", "sparc", nullptr},
+      {"sparc-krnl", "sparc", nullptr},
       {"sparc64", "sparc", nullptr},
       {"sparc64-krnl", "sparc", nullptr},
 #endif

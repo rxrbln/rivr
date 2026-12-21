@@ -254,7 +254,8 @@ inline i32 armImm(u32 v) {
 }
 
 struct ARM32 : Target {
-  ARM32();
+  bool krnl = false;
+  explicit ARM32(bool krnl = false);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;

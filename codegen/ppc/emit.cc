@@ -308,7 +308,7 @@ static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   froundModes = 0x0f;  // frin rounds halves away from zero, none to even
   name = w32 ? (krnl ? "ppc-krnl" : "ppc") : be ? (krnl ? "ppc64-krnl" : "ppc64be")
-                                                : "ppc64";
+                                                : (krnl ? "ppc64le-krnl" : "ppc64");
   dwarfSP = R1;
   dwarfRA = LR_DWARF;
   bigEndian = be;
@@ -1957,6 +1957,7 @@ u8 PPC::symKind(u16 op) { return stdSymKind(op, op == P_J || op == BC || op == P
 Target* targetPPC64() { return new ppc::PPC(false, false); }
 Target* targetPPC64BE() { return new ppc::PPC(true, false, false); }
 Target* targetPPC64Krnl() { return new ppc::PPC(true, false, true); }
+Target* targetPPC64LEKrnl() { return new ppc::PPC(false, false, true); }
 Target* targetPPC32() { return new ppc::PPC(true, true, false); }
 Target* targetPPC32Krnl() { return new ppc::PPC(true, true, true); }
 

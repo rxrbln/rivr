@@ -190,15 +190,15 @@ enum : u32 { DP_AND = 0,
              DP_BIC = 14,
              DP_MVN = 15 };
 
-ARM32::ARM32() {
-  name = "arm";
+ARM32::ARM32(bool krnl) : krnl(krnl) {
+  name = krnl ? "arm-krnl" : "arm";
   is64 = false;
   elfMachine = 40;        // EM_ARM
   elfFlags = 0x05000400;  // EABI version 5, hard-float
   dwarfSP = SP;
   dwarfRA = LR;
   pageSize = 4096;
-  baseAddr = 0x10000;
+  baseAddr = krnl ? 0x10000000u : 0x10000u;
   elfAbs32 = elfAbsWord = 2;  // R_ARM_ABS32
   elfRelative = 23;           // R_ARM_RELATIVE, in REL dynamic relocations
   dynRel = true;
@@ -247,11 +247,13 @@ ARM32::ARM32() {
     ri.alias[D0 + k / 2].push(S0 + k);
   }
   setScratch(RC_FP, D14, D15, 3);
-  // r12 and lr are scratch; d0-d7 alias odd singles s1-s15
-  setRange(ri.localRegs, R0, R0 + 3);
-  ri.directCall = P_CALL;
-  ri.tailCall = P_TAIL;
-  ri.entry = P_ENTRY;
+  if (!krnl) {
+    // r12 and lr are scratch; d0-d7 alias odd singles s1-s15
+    setRange(ri.localRegs, R0, R0 + 3);
+    ri.directCall = P_CALL;
+    ri.tailCall = P_TAIL;
+    ri.entry = P_ENTRY;
+  }
   static_assert(OP_COUNT <= 512, "arm32ImpOps covers opcodes 0..511");
   static constexpr ImpOpBits arm32ImpOps = {
       P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
@@ -1854,6 +1856,39 @@ void ARM32::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   o.relocs.push(Reloc{o.text.n, REL_CALL, RS_FUNC, mainIdx, 0});
   putN(o.text, 0xEB000000, 4, false);  // bl main
+  if (krnl) {
+    putN(o.text, mainTy == IT_VOID ? 0xE3A04000u : 0xE1A04000u, 4, false);  // mov r4, #0 / mov r4, r0
+    static constexpr u32 krnlExit[] = {
+        0xE3CDD03Fu,  // bic sp, sp, #63
+        0xE24DDC05u,  // sub sp, sp, #1280
+        0xE24DD040u,  // sub sp, sp, #64 (total 1344 = sizeof(abi::IoRing))
+        0xE3A01000u,  // mov r1, #0
+        0xE3A02000u,  // mov r2, #0
+        0xE3A03C05u,  // mov r3, #1280
+        0xE2833040u,  // add r3, r3, #64
+        0xE78D1002u,  // str r1, [sp, r2]
+        0xE2822004u,  // add r2, r2, #4
+        0xE1520003u,  // cmp r2, r3
+        0x1AFFFFFBu,  // bne -12
+        0xE3A01001u,  // mov r1, #1
+        0xE58D1004u,  // str r1, [sp, #4]   (sq_tail = 1)
+        0xE3A01010u,  // mov r1, #16
+        0xE58D1010u,  // str r1, [sp, #16]  (sq_size = 16)
+        0xE3A0100Fu,  // mov r1, #15
+        0xE58D1014u,  // str r1, [sp, #20]  (sq_mask = 15)
+        0xE3A01005u,  // mov r1, #5         (OpCode::kExit)
+        0xE5CD1040u,  // strb r1, [sp, #64] (sq[0].opcode)
+        0xE58D405Cu,  // str r4, [sp, #92]  (sq[0].op_flags = exit code)
+        0xE1A0000Du,  // mov r0, sp
+        0xE3A01000u,  // mov r1, #0
+        0xE3A07001u,  // mov r7, #1         (Syscall::kRingEnter)
+        0xEF000000u,  // svc #0
+        0xEAFFFFFEu,  // b .
+    };
+    putWords(o.text, krnlExit);
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   if (mainTy == IT_VOID)
     putN(o.text, 0xE3A00000, 4, false);  // mov r0, #0
   putN(o.text, 0xE3A07001, 4, false);    // mov r7, #1 (exit)
@@ -1944,3 +1979,4 @@ u8 ARM32::symKind(u16 op) { return stdSymKind(op, op == P_J || op == BCC || op =
 }  // namespace arm32
 
 Target* targetARM32() { return new arm32::ARM32(); }
+Target* targetARM32Krnl() { return new arm32::ARM32(true); }

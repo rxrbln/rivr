@@ -141,8 +141,8 @@ const u32 GSR = NPHYS - 2;  // VIS's graphics status register, the same way
 
 const u32 YREG = NPHYS - 3;  // %y, the same way
 
-SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64), krnl(krnl) {
-  name = v9 ? (krnl ? "sparc64-krnl" : "sparc64") : "sparc";
+SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
+  name = v9 ? (krnl ? "sparc64-krnl" : "sparc64") : (krnl ? "sparc-krnl" : "sparc");
   bigEndian = true;
   is64 = v9;
   elfMachine = v9 ? 43 : 2;   // EM_SPARCV9, EM_SPARC
@@ -151,8 +151,8 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64), krnl(krnl) {
   elfAbsWord = v9 ? 54 : 23;  // R_SPARC_UA64
   elfRelative = 22;           // R_SPARC_RELATIVE (V8: with pic)
   elfDynWord = v9 ? 32 : 3;   // R_SPARC_64, R_SPARC_32
-  pageSize = 0x2000;          // the UltraSPARC's 8 KB pages, also for 32-bit programs on 64-bit kernels
-  baseAddr = (v9 && krnl) ? 0x10000000ULL : 0x100000ULL;
+  pageSize = (!v9 && krnl) ? 0x1000 : 0x2000;  // SRMMU 4 KB on SPARC32 krnl; UltraSPARC 8 KB
+  baseAddr = krnl ? 0x10000000ULL : 0x100000ULL;
   prefetchAhead = 256;
   prefetchLine = 64;
   cc = v9 ? CC_SPARC64 : CC_SPARC32;
@@ -1293,7 +1293,7 @@ struct SparcEmitter : Emitter {
     // the annulled delay slot of the branch taken on errors only (V9 64-bit
     // processes: the carry of xcc, as glibc tests it)
     case TA:
-      b32(0x91d02000 | (v9 ? 0x6d : 0x10));
+      b32(0x91d02000 | ((v9 || T.krnl) ? 0x6d : 0x10));
       if (!T.krnl) {
         br(C_CS | (v9 ? CC_X : 0), 8, true);
         b32(f3(2, O0, 0x04, G0, O0));
@@ -1479,26 +1479,29 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   i64 argc = v9 ? 2047 + 128 : 64, frame = v9 ? 192 : 96;
   if (krnl) {
     if (args)
-      put(f3i(3, O0, 0x0b, SP, argc));  // ldx [sp + argc], o0
+      put(f3i(3, O0, v9 ? 0x0b : 0x00, SP, argc));  // ldx/ld [sp + argc], o0
     put(f3i(2, SP, 0x00, SP, -frame));
     o.relocs.push(Reloc{o.text.n, REL_WDISP30, RS_FUNC, mainIdx, 0});
     put(1u << 30);
-    put(args ? f3i(2, O0 + 1, 0x00, SP, frame + argc + 8) : NOP);
-    // Save main's return code in %g2 (0 if void)
+    put(args ? f3i(2, O0 + 1, 0x00, SP, frame + argc + (v9 ? 8 : 4)) : NOP);
+    // Save main's return code in %g2 (0 if void; low word in %o1 for 32-bit i64)
     if (mainTy == IT_VOID)
       put(f3i(2, G2, 0x02, G0, 0));
     else
-      put(f3(2, G2, 0x02, G0, O0));  // mov %o0, %g2
-    // Compute 64-byte-aligned 1344-byte abi::IoRing on stack (unbiased %o0 = ((%sp + 2047) - 1344) & ~63)
-    static constexpr u32 krnlExit[] = {
-        f3i(2, O0, 0x00, SP, 2047 - 1344),
+      put(f3(2, G2, 0x02, G0, (mainTy == IT_I64 && !v9) ? (O0 + 1) : O0));  // mov %o0/%o1, %g2
+    // Compute 64-byte-aligned 1344-byte abi::IoRing on stack
+    const i32 bias = v9 ? 2047 : 0;
+    const u32 brLoop = v9 ? (0x12600000u | (((u32)(-3)) & 0x7FFFFu))
+                          : (0x0a800000u | (((u32)(-3)) & 0x3FFFFFu));  // bpcs (v9) / blu (v8) -3
+    const u32 krnlExit[] = {
+        f3i(2, O0, 0x00, SP, bias - 1344),
         f3i(2, O0, 0x01, O0, -64),
         f3i(2, G3, 0x02, G0, 0),
         f3i(2, G4, 0x02, G0, 1344),
         f3(3, G0, 0x04, O0, G3),
         f3i(2, G3, 0x00, G3, 4),
         f3(2, G0, 0x14, G3, G4),
-        0x12600000u | (((u32)(-3)) & 0x7FFFFu),
+        brLoop,
         NOP,
         f3i(2, G3, 0x02, G0, 1),
         f3i(3, G3, 0x04, O0, 4),
@@ -1619,5 +1622,6 @@ u8 SPARC::symKind(u16 op) {
 }  // namespace sparc
 
 Target* targetSPARC() { return new sparc::SPARC(false); }
+Target* targetSPARCKrnl() { return new sparc::SPARC(false, true); }
 Target* targetSPARC64() { return new sparc::SPARC(true); }
 Target* targetSPARC64Krnl() { return new sparc::SPARC(true, true); }
