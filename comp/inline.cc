@@ -1619,7 +1619,8 @@ struct Inliner {
             return inLoop[call->bb->id] != 0;
           };
           // A single call moves the body unless the caller itself is copied.
-          bool once = (program || !g->exported || g->weak) && sites[g->index] == 1 && !f->inlineHint &&
+          bool once = (program || !g->exported || g->weak) && sites[g->index] == 1 &&
+                      (!f->inlineHint || (f->weak && g->weak && gc <= 4 * SMALL)) &&
                       !(M.hasMain && g->index == M.mainIdx);
           // Keep large conditional loops separate unless the call itself repeats
           // and the callee can disappear.

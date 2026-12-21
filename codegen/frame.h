@@ -46,7 +46,8 @@ void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags);
 // (tailOp). Each epilogue remembers the body state and the return restores
 // it, so code after an early return unwinds like the body; blocks laid out
 // across the frame's region switch the CFI state (MFunc::frameAt).
-void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp, const Vec<u8>& need);
+void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp, const Vec<u8>& need,
+                 u16 jmpOp = 0);
 
 enum FrameOrder : u8 {
   FO_SLOTS_SAVED_RA,

@@ -3,7 +3,7 @@
 // exit: 42
 // ir-target: x86-64
 // asm-count: 4 ret
-// asm-count: 2 addi	rsp <- rsp
+// asm-count: 1 addi	rsp <- rsp
 // Only the callback path in choose and main need to restore the stack.
 
 pub fn isize choose(isize x, fn isize(isize) cb, *volatile isize visits) {

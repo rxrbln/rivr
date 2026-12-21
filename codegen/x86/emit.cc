@@ -2338,7 +2338,7 @@ void X86::finalize(MFunc& f) {
       p.creg = dwarfReg(saved[k].first);
       p.coff = W + (i64)k * W;
     }
-    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+    insertFrame(f, pro, epi, P_RET, P_TAIL, need, P_J);
     return;
   }
   probe(F);

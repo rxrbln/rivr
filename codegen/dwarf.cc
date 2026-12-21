@@ -857,7 +857,21 @@ void advance(W& w, u64 d) {
 // 5.0, "Exception Frames"), the functions' start words at eh's offsets.
 // Uses data alignment factor -1 so negative save offsets use compact 1-byte
 // DW_CFA_offset + ULEB128.
-static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f) {
+static i64 chooseDataAlign(const Obj& o, const ObjTarget& T, u32 asz) {
+  if (T.stackUp || T.word16 || asz <= 1 || (T.cfaEntry % (i32)asz) != 0)
+    return -1;
+  for (u32 fi = 0; fi < o.funcs.n; fi++) {
+    if (!o.funcs[fi].emitted)
+      continue;
+    for (const CfiEvent& e : o.funcs[fi].cfi)
+      if ((e.kind == CFI_SAVE || ((e.kind == CFI_DEF || e.kind == CFI_CFAREG) && e.val < 0)) &&
+          (e.val % (i64)asz) != 0)
+        return -1;
+  }
+  return -(i64)asz;
+}
+
+static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f, i64 dAlign) {
   u64 at = f.off;
   for (const CfiEvent& e : f.cfi) {
     advance(w, e.off - at);
@@ -866,7 +880,7 @@ static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f) {
     case CFI_DEF:
       if (e.val < 0) {
         w.u8_(DW_CFA_def_cfa_offset_sf);
-        w.sleb(-e.val);
+        w.sleb(e.val / dAlign);
       } else {
         w.u8_(DW_CFA_def_cfa_offset);
         w.uleb((u64)e.val);
@@ -875,15 +889,15 @@ static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f) {
     case CFI_SAVE:
       if (e.val <= 0 && e.reg < 64) {
         w.u8_((u8)(DW_CFA_offset | e.reg));
-        w.uleb((u64)(-e.val));
+        w.uleb((u64)(e.val / dAlign));
       } else if (e.val <= 0) {
         w.u8_(DW_CFA_offset_extended);
         w.uleb(e.reg);
-        w.uleb((u64)(-e.val));
+        w.uleb((u64)(e.val / dAlign));
       } else {
         w.u8_(DW_CFA_offset_extended_sf);
         w.uleb(e.reg);
-        w.sleb(-e.val);
+        w.sleb(e.val / dAlign);
       }
       break;
     case CFI_RESTORE:
@@ -913,7 +927,7 @@ static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f) {
       if (e.val < 0) {
         w.u8_(DW_CFA_def_cfa_sf);
         w.uleb(e.reg);
-        w.sleb(-e.val);
+        w.sleb(e.val / dAlign);
       } else {
         w.u8_(DW_CFA_def_cfa);
         w.uleb(e.reg);
@@ -925,13 +939,14 @@ static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f) {
 }
 
 RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
+  i64 dAlign = chooseDataAlign(o, T, w.asz);
   u32 cie = w.lengthStart();
   w.u32_(eh ? 0 : 0xffffffff);  // CIE id
   bool v1 = eh && T.dwarfRA < 256;
   w.u8_(v1 ? 1 : 3);  // version: .eh_frame's where the column fits its byte
   w.u8_(0);           // no augmentation
   w.uleb(1);          // code alignment, offsets are in bytes
-  w.sleb(-1);         // data alignment
+  w.sleb(dAlign);     // data alignment
   if (v1)
     w.u8_(T.dwarfRA);
   else
@@ -940,13 +955,14 @@ RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
   w.uleb(T.dwarfSP);
   w.uleb((u64)T.cfaEntry);
   if (T.raOnStack) {
+    u64 raFact = (u64)(-(i64)T.cfaEntry / dAlign);
     if (T.dwarfRA < 64) {
       w.u8_((u8)(DW_CFA_offset | T.dwarfRA));
-      w.uleb((u64)T.cfaEntry);
+      w.uleb(raFact);
     } else {
       w.u8_(DW_CFA_offset_extended);
       w.uleb(T.dwarfRA);
-      w.uleb((u64)T.cfaEntry);
+      w.uleb(raFact);
     }
   }
   pad(w, cie);
@@ -965,7 +981,7 @@ RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
       w.text(f.off);
     }
     w.addr(f.size);
-    emitCfiEvents(w, T, f);
+    emitCfiEvents(w, T, f, dAlign);
     pad(w, fde);
     w.lengthEnd(fde);
   }
@@ -1096,6 +1112,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
       appendBytes(exceptTab, actBuf);
     }
   }
+  i64 dAlign = chooseDataAlign(o, T, ew.asz);
   auto emitCie = [&](bool withPers) -> u32 {
     u32 cie = ew.lengthStart();
     bool v3 = T.dwarfRA >= 256;
@@ -1112,8 +1129,8 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
       ew.u8_('R');
       ew.u8_(0);
     }
-    ew.uleb(1);   // code alignment factor
-    ew.sleb(-1);  // data alignment factor
+    ew.uleb(1);       // code alignment factor
+    ew.sleb(dAlign);  // data alignment factor
     if (v3)
       ew.uleb(T.dwarfRA);
     else
@@ -1133,13 +1150,14 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     ew.uleb(T.dwarfSP);
     ew.uleb((u64)T.cfaEntry);
     if (T.raOnStack) {
+      u64 raFact = (u64)(-(i64)T.cfaEntry / dAlign);
       if (T.dwarfRA < 64) {
         ew.u8_((u8)(DW_CFA_offset | T.dwarfRA));
-        ew.uleb((u64)T.cfaEntry);
+        ew.uleb(raFact);
       } else {
         ew.u8_(DW_CFA_offset_extended);
         ew.uleb(T.dwarfRA);
-        ew.uleb((u64)T.cfaEntry);
+        ew.uleb(raFact);
       }
     }
     pad(ew, cie);
@@ -1166,7 +1184,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     } else {
       ew.uleb(0);
     }
-    emitCfiEvents(ew, T, f);
+    emitCfiEvents(ew, T, f, dAlign);
     pad(ew, fde);
     ew.lengthEnd(fde);
   }

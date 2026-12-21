@@ -837,7 +837,8 @@ void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags) {
     }
 }
 
-void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp, const Vec<u8>& need) {
+void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp, const Vec<u8>& need,
+                 u16 jmpOp) {
   Vec<i32> idom;
   Vec<u32> domIn, domOut;
   blockDominators(f, idom);
@@ -858,10 +859,68 @@ void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 ret
     m.file = file;
     e.insts.insert((s ? 0 : 1) + k, m);
   }
+  // Share a single epilogue block when multiple plain returns share a non-trivial epilogue
+  u32 sharedEpi = ~0u;
+  if (jmpOp && epi.n >= 3) {
+    auto isPlainRetBlock = [&](const MBlock& mb) -> u32 {
+      if (!mb.insts.n)
+        return ~0u;
+      if (mb.succs.n > 1 || (mb.succs.n == 1 && (i32)mb.succs[0] != mb.ehPad))
+        return ~0u;
+      u32 last = mb.insts.n;
+      while (last > 0 && (mb.insts[last - 1].flags & MF_DBG))
+        last--;
+      if (!last)
+        return ~0u;
+      const MInst& m = mb.insts[last - 1];
+      if (m.op == retOp && !m.pred && !m.imm && !m.nd)
+        return last - 1;
+      return ~0u;
+    };
+    u32 nPlainRets = 0;
+    for (u32 b = 0; b < nb; b++)
+      if (blockDominates(domIn, domOut, s, b) && isPlainRetBlock(f.blocks[b]) != ~0u)
+        nPlainRets++;
+    if (nPlainRets >= 2) {
+      sharedEpi = f.blocks.n;
+      MBlock& eb = f.blocks.add();
+      for (u32 j = 0; j < epi.n; j++) {
+        MInst m = epi[j];
+        m.line = line;
+        m.file = file;
+        if (!j)
+          m.cfi |= CFI_REMEMBER;
+        eb.insts.push(m);
+      }
+      MInst rm = mP(retOp);
+      rm.line = line;
+      rm.file = file;
+      rm.cfi |= CFI_RESTATE;
+      eb.insts.push(rm);
+    }
+  }
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     if (!blockDominates(domIn, domOut, s, b))
       continue;
+    if (sharedEpi != ~0u && mb.insts.n &&
+        (mb.succs.n == 0 || (mb.succs.n == 1 && (i32)mb.succs[0] == mb.ehPad))) {
+      u32 last = mb.insts.n;
+      while (last > 0 && (mb.insts[last - 1].flags & MF_DBG))
+        last--;
+      if (last > 0) {
+        MInst& m = mb.insts[last - 1];
+        if (m.op == retOp && !m.pred && !m.imm && !m.nd) {
+          u32 rline = m.line, rfile = m.file;
+          m = mP(jmpOp);
+          m.sym = sharedEpi;
+          m.line = rline;
+          m.file = rfile;
+          mb.succs.push(sharedEpi);
+          continue;
+        }
+      }
+    }
     for (u32 k = 0; k < mb.insts.n; k++) {
       if ((mb.insts[k].op != retOp && mb.insts[k].op != tailOp) || (mb.insts[k].flags & MF_DBG))
         continue;
@@ -889,6 +948,8 @@ void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 ret
     f.frameAt.push(idom[b] < 0 ? FA_NONE : b == s                            ? FA_SAVE
                                        : blockDominates(domIn, domOut, s, b) ? FA_IN
                                                                              : FA_OUT);
+  if (sharedEpi != ~0u)
+    f.frameAt.push(FA_IN);
   // the events from the entry state to the body's and back
   auto events = [](const Vec<MInst>& seq, Vec<CfiEvent>& out) {
     for (const MInst& m : seq) {
