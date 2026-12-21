@@ -1486,6 +1486,17 @@ bool X86::enableExt64(ExtQuery q) {
       {"3dnow", EXT_3DNOW, 8, 8, false, false, false, false, true, 0},
       {"3dnowext", EXT_3DNOW | EXT_3DNOWEXT, 8, 8, false, false, false, false, true, 0},
   };
+  // FMA3 (with AVX, keeping 16-byte 4-lane vector width):
+  if (q.match("fma")) {
+    if (!(ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)) && !enableExt({"avx"}))
+      return false;
+    if (!(features & FT_FMA)) {
+      features |= FT_FMA;
+      vec.caps[4] |= VC_FMA;
+      vec.caps[5] |= VC_FMA;
+    }
+    return true;
+  }
   // FMA4 (with AVX): the fused multiply-adds of AMD's Family 15h, in place
   // of FMA3 where the unit has none
   if (q.match("fma4")) {

@@ -72,6 +72,44 @@ const char* hostTarget() {
 #endif
 }
 
+void enableHostExts(Target& T, bool allowWide) {
+#if defined(__x86_64__)
+  uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+  __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+  const bool hasSse41 = (ecx & (1u << 19)) != 0;
+  const bool hasSse42 = (ecx & (1u << 20)) != 0;
+  const bool hasOsxsave = (ecx & (1u << 27)) != 0;
+  const bool hasAvx = (ecx & (1u << 28)) != 0;
+  bool osAvx = false;
+  if (hasOsxsave && hasAvx) {
+    uint32_t xlo = 0, xhi = 0;
+    __asm__ volatile("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0));
+    osAvx = (xlo & 6u) == 6u;
+  }
+  bool hasAvx2 = false;
+  if (osAvx && allowWide) {
+    uint32_t maxLeaf = 0;
+    __asm__ volatile("cpuid" : "=a"(maxLeaf), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0), "c"(0));
+    if (maxLeaf >= 7) {
+      __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
+      hasAvx2 = (ebx & (1u << 5)) != 0;
+    }
+  }
+  // Note: avoid enabling VEX (AVX/FMA) for in-process 128-bit JIT unless allowWide is set,
+  // because mixing legacy SSE host code with VEX without vzeroupper incurs SSE-AVX transition penalties.
+  if (hasAvx2) {
+    T.enableExt({"avx2"});
+  } else if (hasSse42) {
+    T.enableExt({"sse4.2"});
+  } else if (hasSse41) {
+    T.enableExt({"sse4.1"});
+  }
+#else
+  (void)T;
+  (void)allowWide;
+#endif
+}
+
 // GDB JIT interface, the names and layout are fixed by gdb
 extern "C" {
 struct jit_code_entry {

@@ -170,6 +170,10 @@ enum Op : u16 {
   VFRINTA,
   VFCVTZS,
   VSCVTF,
+  VFRSQRTE,
+  VFRSQRTS,
+  VFRECPE,
+  VFRECPS,
   VSHL,
   VUSHR,
   VSSHR,  // d, n; imm = count, aux = lane bits

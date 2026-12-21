@@ -1937,6 +1937,41 @@ struct Sel : ISel {
       bindVec(i, reg(a));
       return;
     }
+    if (!sve && i->op == ::Op::FDiv && i->aux == 1 && i->ty == IT_VF32 && a->op == ::Op::VSplat && a->args[0]->op == ::Op::Const &&
+        (u32)a->args[0]->imm == 0x3f800000u) {
+      if (b->op == ::Op::FSqrt) {
+        // Fast ~23-bit NEON frsqrte + 1 Newton-Raphson step: x0 * frsqrts(x, x0 * x0)
+        u32 rx = reg(b->args[0]), x0 = newV(RC_VEC), sq = newV(RC_VEC), step = newV(RC_VEC);
+        putI(VFRSQRTE, x0, rx, 0);
+        putVm(VFMUL, sq, x0, x0, 0);
+        putR(VFRSQRTS, step, rx, sq);
+        putVm(VFMUL, v(i), x0, step, 0);
+        return;
+      }
+      // Fast ~23-bit NEON frecpe + 1 Newton-Raphson step: x0 * frecps(x, x0)
+      u32 rx = reg(b), x0 = newV(RC_VEC), step = newV(RC_VEC);
+      putI(VFRECPE, x0, rx, 0);
+      putR(VFRECPS, step, rx, x0);
+      putVm(VFMUL, v(i), x0, step, 0);
+      return;
+    }
+    if (!sve && i->op == ::Op::VLoad && i->aux == 5) {
+      u32 rPtr = reg(a), rPitch = reg(i->args[1]), rPtr1 = newV();
+      putR(ADD, rPtr1, rPtr, rPitch);
+      u32 lo = newV(RC_VEC), hi = newV(RC_VEC);
+      putI(LDRD, lo, rPtr, 0);
+      putI(LDRD, hi, rPtr1, 0);
+      putVm(VZIP1, v(i), lo, hi, 3);
+      return;
+    }
+    if (!sve && i->op == ::Op::VStore && i->aux == 5) {
+      u32 rPtr = reg(a), rv = reg(b), rPitch = reg(i->args[2]), rPtr1 = newV(), hi = newV(RC_VEC);
+      putR(ADD, rPtr1, rPtr, rPitch);
+      putS(STRD, rv, rPtr, 0);
+      putVm(VEXT, hi, rv, rv, 8);
+      putS(STRD, hi, rPtr1, 0);
+      return;
+    }
     if (!sve && neonSignLts(i) && neonSignFused(i)) {
       bindVec(i, reg(b));
       return;

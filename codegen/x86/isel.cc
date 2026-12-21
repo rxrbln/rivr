@@ -3071,6 +3071,28 @@ struct Sel : ISel {
         putAddrSt(MOVDQU_ST, a, c, 32, X_EVEX | X_V256 | X_FLT | (2u << X_LANE) | (part ? (u32)X_MASK : 0u));
       return;
     }
+    if (i->aux == 5) {
+      // 2x64-bit strided quad load/store: args = {ptr, pitch} (load) or {ptr, val, pitch} (store).
+      // Keeps 2x2 quads 100% in XMM registers with zero stack spills.
+      u32 rPtr = reg(a);
+      u32 rPitch = reg(i->args[st ? 2 : 1]);
+      u32 rPtr1 = newV();
+      putMov(rPtr1, rPtr);
+      put2(ADD, rPtr1, rPitch);
+      if (!st) {
+        u32 lo = newV(RC_VEC), hi = newV(RC_VEC);
+        putLd(LDF, lo, rPtr, 0).aux = fprec(IT_F64);
+        putLd(LDF, hi, rPtr1, 0).aux = fprec(IT_F64);
+        vshuf2(SHUFPS, v(i), lo, hi, 0x44, x128());
+      } else {
+        u32 rv = reg(b), hi = newV(RC_VEC);
+        putSt(MOVQ_ST, rPtr, rv, 0);
+        MInst& sw = putI(PSHUFD, hi, rv, 0x4e);
+        sw.aux = x128();
+        putSt(MOVQ_ST, rPtr1, hi, 0);
+      }
+      return;
+    }
     if (i->aux == 4) {
       if (st)
         blockStore(i, a, b);

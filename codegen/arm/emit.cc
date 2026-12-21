@@ -141,6 +141,10 @@ static constexpr char names[] =
     "frinta.v\0"
     "fcvtzs.v\0"
     "scvtf.v\0"
+    "frsqrte.v\0"
+    "frsqrts.v\0"
+    "frecpe.v\0"
+    "frecps.v\0"
     "shl.v\0"
     "ushr.v\0"
     "sshr.v\0"
@@ -651,6 +655,10 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
       {VFMLAL, scOp(OC_VFP)},
       {VFCVTZS, scOp(OC_VFP)},
       {VSCVTF, scOp(OC_VFP)},
+      {VFRSQRTE, scOp(OC_VFP)},
+      {VFRSQRTS, scOp(OC_VFP)},
+      {VFRECPE, scOp(OC_VFP)},
+      {VFRECPS, scOp(OC_VFP)},
       {VFCVTL, scOp(OC_VFP)},
       {VFCVTN, scOp(OC_VFP)},
       {ZFADD, scOp(OC_VFP)},
@@ -1597,6 +1605,10 @@ struct A64Emitter : Emitter {
         {VNEG, 0x6E20B800, EF_RD_RN_SZ},
         {VFCVTZS, 0x4EA1B800, EF_RD_RN},
         {VSCVTF, 0x4E21D800, EF_RD_RN},
+        {VFRSQRTE, 0x6EA1D800, EF_RD_RN},
+        {VFRSQRTS, 0x4EA0FC00, EF_RD_RN_RM},
+        {VFRECPE, 0x4EA1D800, EF_RD_RN},
+        {VFRECPS, 0x4E20FC00, EF_RD_RN_RM},
         {VZIP1, 0x4E003800, EF_RD_RN_RM_SZ},
         {VUZP1, 0x4E001800, EF_RD_RN_RM_SZ},
         {VUZP2, 0x4E005800, EF_RD_RN_RM_SZ},

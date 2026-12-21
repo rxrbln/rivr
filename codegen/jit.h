@@ -11,6 +11,10 @@ struct Target;
 // the target name of this host, nullptr when rivr cannot run code here
 const char* hostTarget();
 
+// Probes the host CPU (via CPUID/xgetbv on x86-64) and enables supported
+// extensions on T (e.g. sse4.1, avx, fma; plus avx2 when allowWide is true).
+void enableHostExts(Target& T, bool allowWide = false);
+
 // host-provided symbol binding for in-process JIT (checked before dlsym)
 struct JitSym {
   const char* name;
