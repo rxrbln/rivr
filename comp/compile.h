@@ -32,18 +32,20 @@ struct CompileOptions {
   bool libcExit = false;  // linked with -lc: call libc exit() after main so stdio flushes
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
   bool verifyMir = false;
-  const char* emitIr = nullptr;   // --emit-ir: write binary SSA IR after lowering and stop
-  bool verifyIr = false;          // --verify-ir: check SSA IR invariants between passes
-  u64 noFeatures = 0;             // target features to replace by generic code
-  bool freeAtExit = false;        // destroy what compile() allocates (leak checkers)
-  Vec<const char*> importDirs;    // -I: where imports are looked for after the importer's directory
-  Vec<const char*> defines;       // -D/-U: macros of C sources (NAME[=VALUE], or -NAME to undef)
-  Vec<const char*> includes;      // -include: headers pre-included before each C source
-  const CpuModel* cpu = nullptr;  // --cpu: the list scheduler's model
-  bool schedStats = false;        // print the model's cycle estimates of each function
-  bool optStats = false;          // per-function IR, register allocation and code size
-  i32 unroll = -1;                // --unroll: runtime unrolling factor, -1: 4
-  u32 vecRegs = 0;                // --vec-regs: the vectorizer's register budget, 0: the unit's
+  const char* emitIr = nullptr;      // --emit-ir: write binary SSA IR after lowering and stop
+  bool verifyIr = false;             // --verify-ir: check SSA IR invariants between passes
+  u64 noFeatures = 0;                // target features to replace by generic code
+  bool freeAtExit = false;           // destroy what compile() allocates (leak checkers)
+  Vec<const char*> importDirs;       // -I: where imports are looked for after the importer's directory
+  Vec<const char*> defines;          // -D/-U: macros of C sources (NAME[=VALUE], or -NAME to undef)
+  Vec<const char*> includes;         // -include: headers pre-included before each C source
+  const CpuModel* cpu = nullptr;     // --cpu: the list scheduler's model
+  bool schedStats = false;           // print the model's cycle estimates of each function
+  bool optStats = false;             // per-function IR, register allocation and code size
+  i32 unroll = -1;                   // --unroll: runtime unrolling factor, -1: 4
+  u32 vecRegs = 0;                   // --vec-regs: the vectorizer's register budget, 0: the unit's
+  const char* profileGen = nullptr;  // -fprofile-generate[=FILE]: instrument for PGO
+  const char* profileUse = nullptr;  // -fprofile-use[=FILE]: apply PGO profile data
 };
 
 // source files to machine code and read-only data in o, which refers to M

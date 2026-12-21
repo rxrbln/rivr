@@ -111,6 +111,11 @@ bench-deflate:
 	@mkdir -p build/bench
 	BENCH_OPT="$(BENCH_OPT)" tests/bench/deflate.sh
 
+.PHONY: test-pgo
+test test-all: test-pgo
+test-pgo: $(BUILD)/rivr
+	RIVR=$< tests/pgo/run.sh
+
 .PHONY: test-jit-api
 test test-all: test-jit-api
 test-jit-api: $(BUILD)/librivr.a tests/jit_api.cc

@@ -1,0 +1,62 @@
+// rivr - end-to-end PGO test (branch layout, switch peeling, indirect-call devirt, cold ordering)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn i64 hot_op(i64 x) {
+    return x * 3 + 7;
+}
+
+fn i64 cold_op(i64 x) {
+    return x * 11 - 5;
+}
+
+fn i64 cold_unused(i64 x) {
+    i64 s = x;
+    for (i64 i = 0; i < 16; i += 1)
+        s = s * 17 + i;
+    return s;
+}
+
+fn i64 dispatch(i64 op, i64 x) {
+    switch op {
+    case 0:
+        return x + 1;
+    case 1:
+        return x + 2;
+    case 2:
+        return x + 3;
+    case 3:
+        return x + 4;
+    case 4:
+        return x + 5;
+    case 5:
+        return x + 6;
+    case 6:
+        return x + 7;
+    case 7:
+        return x * 5 + 13;
+    case 8:
+        return x + 9;
+    default:
+        return x - 1;
+    }
+}
+
+fn i64 run_ind(fn i64(i64) f, i64 x) {
+    return f(x);
+}
+
+fn isize main() {
+    i64 acc = 0;
+    for (i64 i = 0; i < 1000; i += 1) {
+        i64 op = if (i % 20 == 0) i % 10 else 7;
+        acc += dispatch(op, i);
+        fn i64(i64) fp = if (i % 50 == 0) cold_op else hot_op;
+        acc += run_ind(fp, i);
+    }
+    if (acc == -1)
+        acc += cold_unused(acc);
+    if (acc == 3993160)
+        return 0;
+    return 1;
+}

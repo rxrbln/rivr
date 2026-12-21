@@ -1147,6 +1147,7 @@ struct Inliner {
           v.slot = -1;
       }
       M.funcs.push(cold);
+      cold->cold = true;
       if (coldFn.n <= cold->index)
         coldFn.resize(cold->index + 1);
       coldFn[cold->index] = 1;
@@ -1232,10 +1233,188 @@ struct Inliner {
     }
   }
 
+  // Outlines single-block cold tails (throw/abort paths or PGO/hinted <= 5%
+  // unlikely exits) into cold=true noinline helpers so hot functions pack tightly.
+  RIVR_NOINLINE void outlineColdBlocks(Vec<u8>& coldFn) {
+    if (M.size || M.level < 2)
+      return;
+    u32 origN = M.funcs.n;
+    u32 outIdx = 0;
+    for (u32 fi = 0; fi < origN; fi++) {
+      IRFunc* f = M.funcs[fi];
+      if (!f->blocks.n || f->blocks.n < 3 || f->cold || f->hasEh || f->hasAlloca || f->variadic || f->sret ||
+          f->abi.pop || f->abi.retTy.n > 1 || hasOwnFrame(f))
+        continue;
+      bool hasPgo = M.hasPgo && f->pgoCounts.n == f->blocks.n && f->pgoEntry >= 64;
+      for (u32 bi = 1; bi < f->blocks.n; bi++) {
+        Block* b = f->blocks[bi];
+        if (b->succs.n != 0 || b->preds.n != 1)
+          continue;
+        Inst* term = b->term();
+        if (!term || term->op != Op::Ret)
+          continue;
+        bool isCold = coldTrap(b);
+        if (!isCold && hasPgo && f->pgoCounts[bi] == 0)
+          isCold = true;
+        if (!isCold) {
+          Block* p = b->preds[0];
+          Inst* pt = p->term();
+          if (pt && pt->op == Op::CondBr && pt->aux && pt->tgt[0] != pt->tgt[1]) {
+            u32 prob = pt->tgt[0] == b ? (pt->aux - 1) : (1000 - (pt->aux - 1));
+            if (prob <= 50)
+              isCold = true;
+          }
+        }
+        if (!isCold)
+          continue;
+        u32 bc = 0;
+        bool ok = true;
+        Vec<Inst*> liveIn, localConsts;
+        Vec<u8> seenIn;
+        seenIn.assign(f->nextId, 0);
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op == Op::DbgValue)
+            continue;
+          if (i->op == Op::Phi || i->op == Op::Slot || i->op == Op::SlotEnd || i->op == Op::Asm ||
+              i->op == Op::BuildError || i->op == Op::CallRes || i->op == Op::Sp || i->op == Op::Pc ||
+              i->op == Op::Bsp || i->op == Op::Fp || isStackOp(i->op) || i->op == Op::VaStart ||
+              (i->op == Op::Call && std::string_view(S(M.funcs[(u32)i->imm]->name)) == "__rv_throw")) {
+            ok = false;
+            break;
+          }
+          bc += instCost(M, i);
+          for (Inst* a : i->args) {
+            if (a->bb == b)
+              continue;
+            if (a->op == Op::Slot || isVecTy(a->ty)) {
+              ok = false;
+              break;
+            }
+            if (a->op == Op::Const || a->op == Op::Global || a->op == Op::Func) {
+              if (!seenIn[a->id]) {
+                seenIn[a->id] = 1;
+                localConsts.push(a);
+              }
+              continue;
+            }
+            if (!seenIn[a->id]) {
+              seenIn[a->id] = 1;
+              liveIn.push(a);
+            }
+          }
+          if (!ok || liveIn.n > 4) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok || bc < 10)
+          continue;
+        // Build outlined cold helper function
+        IRFunc* cold = M.A.make<IRFunc>();
+        StrBuf nm;
+        nm.put("__cold_").put(S(f->name)).put('_').putU64(outIdx++);
+        cold->name = nm.intern();
+        cold->loc = b->insts.n ? b->insts[0]->loc : f->loc;
+        cold->index = M.funcs.n;
+        cold->nparams = liveIn.n;
+        cold->retVal = term->args.n != 0;
+        cold->retTy = cold->retVal ? f->retTy : (u8)IT_VOID;
+        cold->noinline = true;
+        cold->cold = true;
+        for (Inst* p : liveIn)
+          cold->paramTy.push(p->ty);
+        Vec<AbiArg> abiP;
+        abiP.resize(liveIn.n);
+        for (u32 k = 0; k < liveIn.n; k++) {
+          u8 ty = liveIn[k]->ty;
+          abiP[k].ty = ty;
+          abiP[k].size = isFloatTy(ty) ? floatBits(ty) / 8 : (ty == IT_I64 ? 8 : ty == IT_I32 ? 4
+                                                                                              : M.wordBits / 8);
+        }
+        AbiArg abiR;
+        abiR.ty = cold->retTy;
+        abiR.size = cold->retTy == IT_VOID ? 0 : isFloatTy(cold->retTy) ? floatBits(cold->retTy) / 8
+                                             : cold->retTy == IT_I64    ? 8
+                                             : cold->retTy == IT_I32    ? 4
+                                                                        : M.wordBits / 8;
+        AbiSig sig;
+        abiSignature(M, abiP, abiR, sig);
+        cold->abi.locs = std::move(sig.locs);
+        cold->abi.rets = std::move(sig.rets);
+        cold->abi.locFirst = std::move(sig.locFirst);
+        if (cold->retTy != IT_VOID)
+          cold->abi.retTy.push(cold->retTy);
+        cold->abi.argStack = sig.argStack;
+        cold->abi.pop = sig.pop;
+        M.funcs.push(cold);
+        if (coldFn.n <= cold->index)
+          coldFn.resize(cold->index + 1);
+        coldFn[cold->index] = 1;
+
+        Block* cb = block(cold);
+        cb->id = 0;
+        cold->blocks.push(cb);
+        Vec<Inst*> im;
+        im.resize(f->nextId);
+        for (u32 k = 0; k < liveIn.n; k++) {
+          Inst* a = make(cold, cb, Op::Arg, liveIn[k]->ty, liveIn[k]->loc);
+          a->imm = k;
+          im[liveIn[k]->id] = a;
+          cb->insts.push(a);
+        }
+        for (Inst* c0 : localConsts) {
+          Inst* c = make(cold, cb, c0->op, c0->ty, c0->loc);
+          c->imm = c0->imm;
+          c->aux = c0->aux;
+          im[c0->id] = c;
+          cb->insts.push(c);
+        }
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op == Op::DbgValue)
+            continue;
+          Inst* c = make(cold, cb, i->op, i->ty, i->loc);
+          c->size = i->size;
+          c->sign = i->sign;
+          c->vol = i->vol;
+          c->ptr = i->ptr;
+          c->tc = i->tc;
+          c->imm = i->imm;
+          c->aux = i->aux;
+          for (Inst* a : i->args)
+            addArg(c, im[a->id]);
+          im[i->id] = c;
+          cb->insts.push(c);
+        }
+        // Replace b's body with Call(cold, liveIn...) + Ret
+        bool trap = coldTrap(b);
+        Loc cloc = b->insts.n ? b->insts[0]->loc : f->loc;
+        for (Inst* i : b->insts) {
+          dropArgs(i);
+          i->dead = true;
+        }
+        b->insts.clear();
+        Inst* call = make(f, b, Op::Call, cold->retTy, cloc);
+        call->imm = cold->index;
+        for (Inst* p : liveIn)
+          addArg(call, p);
+        b->insts.push(call);
+        Inst* ret = make(f, b, Op::Ret, IT_VOID, cloc);
+        if (trap)
+          ret->imm = RET_NEVER;
+        else if (cold->retVal)
+          addArg(ret, call);
+        b->insts.push(ret);
+        f->cfgEpoch++;
+        irEpoch++;
+      }
+    }
+  }
+
   RIVR_NOINLINE void run(bool program, bool release) {
     specializeCalls();
     Vec<u8> coldFn;
     splitEarlyReturn(coldFn);
+    outlineColdBlocks(coldFn);
     coldFn.resize(M.funcs.n);
     Vec<u32> comp, sites, remSites;
     Vec<Vec<u32>> sccs;
@@ -1327,14 +1506,40 @@ struct Inliner {
             }
           }
         }
-        // Process smallest callees first in large callers so tiny helpers
-        // inline before larger callees consume growthCap.
+        // Identify cold call sites (dominated by <=5% hinted/PGO branch or 0 PGO hits)
+        Vec<u8> coldBlk;
+        coldBlk.assign(f->blocks.n, 0);
+        bool hasPgo = M.hasPgo && f->pgoCounts.n == f->blocks.n && f->pgoEntry > 0;
+        for (Block* b : f->blocks) {
+          if (hasPgo && f->pgoCounts[b->id] == 0) {
+            coldBlk[b->id] = 1;
+            continue;
+          }
+          if (b->preds.n == 1) {
+            Inst* pt = b->preds[0]->term();
+            if (pt && pt->op == Op::CondBr && pt->aux && pt->tgt[0] != pt->tgt[1]) {
+              u32 prob = pt->tgt[0] == b ? (pt->aux - 1) : (1000 - (pt->aux - 1));
+              if (prob <= 50)
+                coldBlk[b->id] = 1;
+            }
+          }
+        }
+        // Process hot sites first, then smallest callees in large callers so hot
+        // helpers inline before cold/larger callees consume growthCap.
         if (calls.n > 1 && costs[fi] >= GROWTH / 2) {
           Vec<u32> ord;
           ord.resize(calls.n);
           for (u32 k = 0; k < calls.n; k++)
             ord[k] = k;
           msort(ord, [&](u32 a, u32 b) {
+            u8 caCold = coldBlk[calls[a]->bb->id], cbCold = coldBlk[calls[b]->bb->id];
+            if (caCold != cbCold)
+              return caCold < cbCold;
+            if (hasPgo) {
+              u64 fa = f->pgoCounts[calls[a]->bb->id], fb = f->pgoCounts[calls[b]->bb->id];
+              if ((fa >= 4 * f->pgoEntry) != (fb >= 4 * f->pgoEntry))
+                return fa > fb;
+            }
             u32 ca = costs[(u32)calls[a]->imm], cb = costs[(u32)calls[b]->imm];
             return ca != cb ? ca < cb : a < b;
           });
@@ -1391,13 +1596,18 @@ struct Inliner {
           if (call->dead || !call->bb->reachable)
             continue;
           IRFunc* g = M.funcs[(u32)call->imm];
-          if (own[g->index] || coldFn[g->index] || !g->blocks.n || g->noinline)
+          if (own[g->index] || coldFn[g->index] || g->cold || !g->blocks.n || g->noinline)
             continue;
+          bool isColdSite = call->bb->id < coldBlk.n && coldBlk[call->bb->id] != 0;
           // don't pull a multi-page frame from a conditional call into the caller
           if (!g->inlineHint && !entry && slotBytes[g->index] >= 4096)
             continue;
           u32 gc = callCost(g, call, costs[g->index]);
+          if (isColdSite && !g->inlineHint && gc > SIZE_SMALL)
+            continue;
           auto loopSite = [&]() {
+            if (hasPgo && call->bb->id < f->pgoCounts.n && f->pgoCounts[call->bb->id] >= 4 * f->pgoEntry)
+              return true;
             if (!cyclicValid) {
               cyclic(f, inLoop);
               cyclicValid = true;

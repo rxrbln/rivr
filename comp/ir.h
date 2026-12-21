@@ -533,6 +533,9 @@ struct IRFunc {
   bool isPure = false;            // __attribute__((pure)): no memory write or side effects
   bool hasAlloca = false;         // dynamic stack allocation (Op::Alloca): forces a frame pointer
   bool hasEh = false;             // C++ exception handling landing pads / LSDA
+  bool cold = false;              // cold/outlined/rarely-executed function (placed at end of .text)
+  u64 pgoEntry = 0;               // PGO: profiled entry execution count (0 if unprofiled or never entered)
+  Vec<u64> pgoCounts;             // PGO: per-block execution counts indexed by Block::id (empty if unprofiled)
   u32 vaSaveSlot = ~0u;           // stack slot holding the saved register arguments of a variadic function
   Vec<InlineSite> sites;          // Loc::site - 1
   Vec<Block*> ehPads;             // landing-pad blocks referenced by Block::ehPadIdx (1-based)
@@ -955,6 +958,7 @@ struct IRModule {
   bool balance = false;             // sums as balanced trees (wide in-order issue)
   u8 unroll = 0;                    // runtime unrolling of small loops by up to this factor (--unroll)
   bool unrollKnown = false;         // only those of constant trip counts
+  bool hasPgo = false;              // profile-guided optimization data loaded (-fprofile-use)
   i8 mainCalled = -1;               // -1 unknown, 0 main never called/addressed, 1 called/addressed
   mutable Vec<u32> funcBySym;       // by Sym: func index + 1 (0 none)
   mutable u32 funcBySymN = 0;

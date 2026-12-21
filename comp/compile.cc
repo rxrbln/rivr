@@ -5,6 +5,7 @@
 #include "comp/compile.h"
 #include "comp/diag.h"
 #include "comp/ir_io.h"
+#include "comp/pgo.h"
 #ifndef RIVR_NO_FRONT
 #include "front/ast.h"
 #include "front/c/c.h"
@@ -1356,16 +1357,26 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
   }
   Vec<RegSet> known;
   initObj(M, T, opt, o);
-  Vec<u32> fnWork, fnSize;
+  Vec<u32> fnWork, fnSize, fnRank;
   fnSize.assign(M.funcs.n, 0);
   for (IRFunc* g : M.funcs)
     if (done[g->index])
       fnSize[g->index] = irSize(g);
+  bool useCallOrder = opt.optLevel >= 2 || M.hasPgo;
+  if (useCallOrder) {
+    Vec<u32> ord;
+    orderFunctions(M, done, ord);
+    fnRank.assign(M.funcs.n, ~0u);
+    for (u32 k = 0; k < ord.n; k++)
+      fnRank[ord[k]] = k;
+  }
   Vec<u8> liveGlob;
   reachRoots(M, lib, false, live, liveGlob, fnWork);
-  // min-heap by IR size (excluding DbgValue so -g cannot change order) so
-  // small functions release their IR before the largest function peaks
+  // At -O2+ / PGO: Pettis-Hansen / C3 call-graph order (hot clusters first, cold last);
+  // otherwise min-heap by IR size (excluding DbgValue so -g cannot change order).
   auto fnBetter = [&](u32 a, u32 b) {
+    if (useCallOrder && fnRank[a] != fnRank[b])
+      return fnRank[a] < fnRank[b];
     u32 sa = fnSize[a], sb = fnSize[b];
     return sa != sb ? sa < sb : a < b;
   };
@@ -1499,9 +1510,17 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
   for (IRFunc* f : M.funcs)
     if (!live[f->index])
       releaseBody(f);
-  for (IRFunc* f : M.funcs)
-    if (live[f->index] && f->blocks.n)
-      codegenFunc(M, T, opt, o, f, opt.optStats ? &stats[f->index] : nullptr, known);
+  if (opt.optLevel >= 2 || M.hasPgo) {
+    Vec<u32> ord;
+    orderFunctions(M, live, ord);
+    for (u32 fi : ord)
+      if (live[fi] && M.funcs[fi]->blocks.n)
+        codegenFunc(M, T, opt, o, M.funcs[fi], opt.optStats ? &stats[fi] : nullptr, known);
+  } else {
+    for (IRFunc* f : M.funcs)
+      if (live[f->index] && f->blocks.n)
+        codegenFunc(M, T, opt, o, f, opt.optStats ? &stats[f->index] : nullptr, known);
+  }
 }
 
 // the small writable globals the code uses are placed around gp, the
@@ -1933,6 +1952,12 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     for (IRFunc* f : M.funcs)
       fillDefaultAbi(M, f);
   }
+  if (opt.profileGen && opt.profileUse)
+    fatal("cannot combine -fprofile-generate and -fprofile-use");
+  if (opt.profileGen)
+    pgoInstrument(M, opt.profileGen);
+  else if (opt.profileUse)
+    pgoApply(M, opt.profileUse);
   if (M.hasMain && !opt.shared)
     wrapMain(M, opt.libcExit && opt.startStub && !T.pe && !T.macho);
   if ((opt.shared || opt.dynamic) && !T.pe)

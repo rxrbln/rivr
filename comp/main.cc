@@ -59,6 +59,10 @@ static void usage() {
           "  -f[no-]strict-aliasing  accesses of different scalar types (integers\n"
           "                and pointers by width, floats by width; not bytes or union\n"
           "                members) never overlap, from -O2 on (default there)\n"
+          "  -fprofile-generate[=FILE]  instrument blocks and indirect calls, writing\n"
+          "                profile counts to FILE (default rivr.prof) on exit\n"
+          "  -fprofile-use[=FILE]  apply profile data from FILE (default rivr.prof)\n"
+          "                for branch layout, switch peeling, devirtualization and call clustering\n"
           "  -S            print assembly after register allocation\n"
           "  --emit-ir     write binary SSA IR after lowering (default FILE.rvir);\n"
           "                the output can be passed back as input for AOT or --jit\n"
@@ -328,7 +332,15 @@ int main(int argc, char** argv) {
         opt.cxxStd = 2023;
       else
         fatal("unsupported C/C++ standard '%.*s'", (int)s.size(), s.data());
-    } else if (a == "-pthread") {
+    } else if (a == "-fprofile-generate")
+      opt.profileGen = "rivr.prof";
+    else if (a.size() > 19 && a.substr(0, 19) == "-fprofile-generate=")
+      opt.profileGen = argv[i] + 19;
+    else if (a == "-fprofile-use")
+      opt.profileUse = "rivr.prof";
+    else if (a.size() > 14 && a.substr(0, 14) == "-fprofile-use=")
+      opt.profileUse = argv[i] + 14;
+    else if (a == "-pthread") {
       opt.defines.push("_REENTRANT=1");
       continue;
     } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-exceptions" || a == "-fno-rtti" || a == "-fno-threadsafe-statics")
