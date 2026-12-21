@@ -86,9 +86,10 @@ pub struct Tty {
         restore();
         if (!isatty(stdout))
             return false;
+        // With piped input, the shell's read/write terminal on stdout supplies keys.
         fd = stdin;
-        if (fd < 0)
-            return false;
+        if (!isatty(stdin))
+            fd = stdout;
         if tcgetattr(fd, &orig) != 0 {
             fd = -1;
             return false;
