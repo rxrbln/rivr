@@ -214,6 +214,10 @@ __asm__(".globl _start\n_start:\n ldo 128(%sp),%sp\n ldil L%__gp,%r27\n ldo R%__
 __asm__(".globl _start\n_start:\n add %sp, -192, %sp\n call check\n nop\n mov 1, %g1\n ta 0x6d\n");
 #elif defined(__sparc__)
 __asm__(".globl _start\n_start:\n add %sp, -96, %sp\n call check\n nop\n mov 1, %g1\n ta 0x10\n");
+#elif defined(__alpha__)
+// C code addresses data through gp, set from pv ($27) by the callee
+__asm__(".globl _start\n.ent _start\n_start:\n br $29, 1f\n1: ldgp $29, 0($29)\n jsr $26, check\n"
+        " mov $0, $16\n lda $0, 1($31)\n callsys\n.end _start\n");
 #elif defined(__i860__)
 __asm__(".globl _start\n_start:\n call check\n nop\n adds 93,%r0,%r28\n trap %r0,%r0,%r0\n");
 #elif defined(__bfin__)
