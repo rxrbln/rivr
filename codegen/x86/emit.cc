@@ -2226,11 +2226,13 @@ void X86::finalize(MFunc& f) {
   u32 maxSlotAlign = W;
   for (MSlot& s : f.slots)
     maxSlotAlign = std::max(maxSlotAlign, s.align);
-  if (f.hasAlloca) {
+  bool realign = !f.hasAlloca && maxSlotAlign > 16 && (m32 || !pe);
+  if (f.hasAlloca || realign) {
+    u32 mask = realign ? MF_INARG : (MF_FRAME | MF_INARG);
     f.usedRegs.set(RBP);
     for (MBlock& b : f.blocks)
       for (MInst& m : b.insts)
-        if ((m.flags & (MF_FRAME | MF_INARG)) && !(m.flags & MF_DBG)) {
+        if ((m.flags & mask) && !(m.flags & MF_DBG)) {
           if (m.op == ST64 || m.op == ST32 || m.op == ST16 || m.op == ST8) {
             if (m.nu && m.r[0] == RSP)
               m.r[0] = RBP;
@@ -2256,7 +2258,7 @@ void X86::finalize(MFunc& f) {
       off += 16;
     }
   // SysV x86-64 128-byte red zone for small leaf functions (not Windows or kernel)
-  if (!m32 && !pe && !krnl && !f.hasCalls && !f.hasAlloca && !f.hasEh && !saved.n && !savedX.n && off > 0) {
+  if (!m32 && !pe && !krnl && !realign && !f.hasCalls && !f.hasAlloca && !f.hasEh && !saved.n && !savedX.n && off > 0) {
     i64 rzOff = maxSlotAlign > W ? (i64)alignUp(off, 16) + 8 : (i64)alignUp(off, W);
     if (rzOff <= 128) {
       for (MSlot& s : f.slots)
@@ -2279,7 +2281,7 @@ void X86::finalize(MFunc& f) {
     frameNeed(f, *this, regs, need);
   }
 
-  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_PCREL);
+  patchFrame(f, realign ? (i64)saved.n * W : F, MF_HERE | MF_DBG | MF_DATA | MF_PCREL);
   if (!F)
     return;
   // the CFA is rsp + W at entry, above the return address
@@ -2309,15 +2311,25 @@ void X86::finalize(MFunc& f) {
       p.creg = dwarfReg(s.first);
       p.coff = cfa;
     }
-    probe(local);
-    if (local)
-      markCfiDef(push2i(pro, SUBI, RSP, local), F + W);
-    if (f.hasAlloca) {
-      markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), F + W);
-      markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), F + W);
+    if (realign) {
+      i64 alLocal = alignUp(local, maxSlotAlign);
+      markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), cfa);
+      push2i(pro, ANDI, RSP, -(i64)maxSlotAlign);
+      probe(alLocal);
+      if (alLocal)
+        push2i(pro, SUBI, RSP, alLocal);
+      markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), cfa);
+    } else {
+      probe(local);
+      if (local)
+        markCfiDef(push2i(pro, SUBI, RSP, local), F + W);
+      if (f.hasAlloca) {
+        markCfiCfaReg(pushI(pro, P_MV, RBP, RSP), dwarfReg(RBP), F + W);
+        markCfiCfaReg(pushI(epi, P_MV, RSP, RBP), dwarfReg(RSP), F + W);
+      }
+      if (local)
+        markCfiDef(push2i(epi, ADDI, RSP, local), W + (i64)saved.n * W);
     }
-    if (local)
-      markCfiDef(push2i(epi, ADDI, RSP, local), W + (i64)saved.n * W);
     for (u32 k = saved.n; k-- > 0;) {
       MInst& p = pushP(epi, POP);
       p.nd = 1;

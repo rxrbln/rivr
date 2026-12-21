@@ -3189,6 +3189,341 @@ void CParser::cxxSkipRequiresClause() {
   }
 }
 
+void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, CxxScope* sc, bool inClass, const Loc& l) {
+  u32 clsStart = at;
+  u8 what = key();
+  at++;
+  attributes();
+  CxxScope* qsc = nullptr;
+  u32 qoff = 0;
+  if (k(1) != T_LT && peekScopePrefix(0, qsc, qoff)) {
+    sc = qsc;
+    at += qoff;
+  }
+  Sym name = ident("template class name");
+  if (k() == T_LT) {
+    u32 angStart = at;
+    u32 afterAng = skipAngleBrackets(at);
+    if (afterAng < toks.n && toks[afterAng].k == C_DCOLON) {
+      // Out-of-line nested class definition: template <...> class Cls<T>::Nested { ... };
+      CxxClassTmpl* ct = cxxLookupClassTmpl(sc, name);
+      if (!ct)
+        ct = cxxLookupClassTmpl(nullptr, name);
+      CxxOutOfLineMember* om = A.make<CxxOutOfLineMember>();
+      om->specArgsStart = angStart;
+      Vec<Pair<u32, u32>> aargs;
+      cxxSplitAngleArgs(angStart, aargs);
+      if (aargs.n != params.n) {
+        om->isPartialSpec = true;
+      } else {
+        for (u32 ai = 0; ai < aargs.n; ai++) {
+          u32 as = aargs[ai].first, ae = aargs[ai].second;
+          if (ae > as && toks[ae - 1].k == T_ELLIPSIS)
+            ae--;
+          if (ae != as + 1 || toks[as].k != T_IDENT || toks[as].s != params[ai].name) {
+            om->isPartialSpec = true;
+            break;
+          }
+        }
+      }
+      om->params = std::move(params);
+      om->scope = sc;
+      om->startTok = clsStart;
+      om->loc = l;
+      at = clsStart;
+      cxxSkipDeclOrBody();
+      om->endTok = at;
+      if (ct) {
+        ct->outMembers.push(om);
+        for (u32 ii = 0; ii < ct->instances.n; ii++)
+          if (ct->instances[ii].second->state == 2)
+            cxxReplayOutOfLineMember(om, ct->instances[ii].second);
+      }
+      return;
+    }
+    // Explicit or partial specialization: template <...> class Name<...> { ... };
+    CxxClassTmpl* ct = cxxLookupClassTmpl(sc, name);
+    if (!ct)
+      cError(l, "no class template '%s' to specialize", S(name));
+    CxxClassSpec* sp = A.make<CxxClassSpec>();
+    sp->params = std::move(params);
+    sp->specArgsStart = at;
+    at = skipAngleBrackets(at);
+    sp->specArgsEnd = at;
+    sp->reqTok = reqTok;
+    sp->what = what;
+    sp->isClass = what == K_class;
+    sp->loc = l;
+    if (isCtxKey("final")) {
+      sp->isFinal = true;
+      at++;
+    }
+    if (accept(T_SEMI))
+      return;
+    sp->bodyTok = at;
+    while (at < toks.n && k() != T_LBRACE && k() != T_SEMI) {
+      if (key() == K_requires) {
+        at++;
+        if (k() == T_LPAREN)
+          skipParens();
+        if (k() == T_LBRACE)
+          skipBraces();
+        continue;
+      }
+      if (k() == T_LPAREN) {
+        skipParens();
+        continue;
+      }
+      at++;
+    }
+    if (k() == T_LBRACE)
+      skipBraces();
+    sp->endTok = at;
+    accept(T_SEMI);
+    ct->specs.push(sp);
+    return;
+  }
+  // Primary class template
+  bool isFinal = false;
+  if (isCtxKey("final")) {
+    isFinal = true;
+    at++;
+  }
+  CxxClassTmpl* ct = cxxLookupClassTmpl(sc, name);
+  if (!ct) {
+    ct = A.make<CxxClassTmpl>();
+    ct->name = name;
+    ct->scope = sc;
+    ct->loc = l;
+    Ent* e = A.make<Ent>();
+    e->k = Ent::ClassTmpl;
+    e->ctmpl = ct;
+    e->depth = depth;
+    e->loc = l;
+    sc->setEnt(name, e);
+    if (!inClass && sc == globalNs) {
+      if (names.n <= name)
+        names.resize(name + 1);
+      undo.push(Undo{name, false, names[name]});
+      names[name] = e;
+    }
+  }
+  if (accept(T_SEMI)) {
+    if (!ct->hasBody) {
+      if (ct->params.n == params.n)
+        for (u32 i = 0; i < params.n; i++)
+          if (!params[i].defStart && ct->params[i].defStart) {
+            params[i].defStart = ct->params[i].defStart;
+            params[i].defEnd = ct->params[i].defEnd;
+          }
+      ct->params = std::move(params);
+      ct->what = what;
+      ct->isClass = what == K_class;
+      ct->isFinal = isFinal;
+    }
+    return;
+  }
+  if (ct->params.n == params.n)
+    for (u32 i = 0; i < params.n; i++)
+      if (!params[i].defStart && ct->params[i].defStart) {
+        params[i].defStart = ct->params[i].defStart;
+        params[i].defEnd = ct->params[i].defEnd;
+      }
+  ct->params = std::move(params);
+  ct->what = what;
+  ct->isClass = what == K_class;
+  ct->isFinal = isFinal;
+  ct->defTok = at;
+  u32 par = 0;
+  while (at < toks.n && (par || (k() != T_LBRACE && k() != T_SEMI))) {
+    if (k() == T_LPAREN)
+      par++;
+    else if (k() == T_RPAREN && par)
+      par--;
+    at++;
+  }
+  if (k() == T_LBRACE)
+    skipBraces();
+  ct->endTok = at;
+  ct->hasBody = true;
+  accept(T_SEMI);
+  return;
+}
+
+void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l) {
+  // Explicit specialization of class template constructor/destructor: template<> Cls<T>::~Cls();
+  {
+    CxxScope* cdQsc = nullptr;
+    u32 cdOff = 0;
+    if (peekScopePrefix(0, cdQsc, cdOff) && cdQsc->isClass && cdQsc->cls) {
+      CStruct* cls = cdQsc->cls;
+      bool isDtorSpec = k(cdOff) == T_TILDE && k(cdOff + 1) == T_IDENT && peek(cdOff + 1).s == cls->name;
+      bool isCtorSpec = !isDtorSpec && k(cdOff) == T_IDENT && peek(cdOff).s == cls->name && k(cdOff + 1) == T_LPAREN;
+      if (isDtorSpec || isCtorSpec) {
+        Loc cdl = loc();
+        at += cdOff + (isDtorSpec ? 2 : 1);
+        Declor dc;
+        dc.name = cls->name;
+        dc.loc = cdl;
+        dc.isDtor = isDtorSpec;
+        CStruct* savedCls = curClass;
+        curClass = cls;
+        dc.ty = suffix(types.tvoid, &dc.params, false, false, false, &dc);
+        curClass = savedCls;
+        Spec csp;
+        CxxFunc* cf = isDtorSpec ? cls->dtorFn : cxxDeclareFunc(dc, csp, cls->scope, cls, MK_CTOR, 0);
+        if (accept(T_SEMI))
+          return;
+        if (cf && k() == T_LBRACE) {
+          cxxDefineFunc(cf, false);
+          return;
+        }
+        cxxSkipDeclOrBody();
+        return;
+      }
+    }
+  }
+  Spec sp;
+  specifiers(sp);
+  Type* retTy = sp.ty;
+  bool retConst = sp.cnst, retRef = false, ptrConst = false;
+  for (;;) {
+    if (accept(T_STAR)) {
+      ptrConst = retConst;
+      retTy = ptrTo(retTy);
+      retConst = false;
+      while (key() == K_const || key() == K_volatile || key() == K_restrict) {
+        if (key() == K_const)
+          retConst = true;
+        at++;
+      }
+      continue;
+    }
+    if (accept(T_AMP)) {
+      retRef = true;
+      continue;
+    }
+    break;
+  }
+  CxxScope* qsc = nullptr;
+  u32 nextOff = 0;
+  if (peekScopePrefix(0, qsc, nextOff))
+    at += nextOff;
+  CxxScope* fsc = qsc ? qsc : sc;
+  CStruct* owner = (qsc && qsc->isClass) ? qsc->cls : (inClass ? curClass : nullptr);
+  Loc nl = loc();
+  Sym nm = key() == K_operator ? parseOperatorName() : ident("function template specialization name");
+  if (Ent* specEnt = cxxLookupInScope(fsc, nm, false);
+      specEnt && specEnt->k == Ent::VarTmpl && specEnt->vtmpl && k() == T_LT) {
+    Vec<CxxTmplArg> vargs;
+    parseTemplateArgs(vargs, &specEnt->vtmpl->params);
+    if (accept(T_ASSIGN)) {
+      Expr* iv = fold(assignment());
+      expect(T_SEMI);
+      Sym key = mangleTmplArgs(vargs);
+      Ent* ve = A.make<Ent>();
+      ve->k = Ent::Var_;
+      ve->ty = retTy;
+      ve->cnst = retConst;
+      Var* v = newVar(strtab.internf("%s_%s", S(nm), S(key)), retTy, nl);
+      v->global = true;
+      v->value = iv;
+      ve->var = v;
+      specEnt->vtmpl->addInst(key, ve);
+      return;
+    }
+  }
+  Vec<CxxTmplArg> explArgs;
+  if (k() == T_LT)
+    parseTemplateArgs(explArgs);
+  Declor d;
+  d.name = nm;
+  d.loc = nl;
+  d.qualScope = qsc;
+  d.isRef = retRef;
+  d.ptrConst = ptrConst;
+  CStruct* savedCls = curClass;
+  if (owner)
+    curClass = owner;
+  d.ty = suffix(retTy, &d.params, retConst, false, retRef, &d);
+  curClass = savedCls;
+  d.cnst = retConst;
+  if (!isFnType(d.ty)) {
+    Ent* ov = cxxLookupInScope(fsc, nm, false);
+    if (ov && ov->k == Ent::VarTmpl && (k() == T_ASSIGN || k() == T_LBRACE)) {
+      Expr* iv = nullptr;
+      if (accept(T_ASSIGN)) {
+        iv = fold(assignment());
+      } else {
+        expect(T_LBRACE);
+        iv = k() != T_RBRACE ? fold(assignment()) : num(0, d.ty, nl);
+        expect(T_RBRACE);
+      }
+      expect(T_SEMI);
+      Sym key = mangleTmplArgs(explArgs);
+      Ent* e = A.make<Ent>();
+      if ((sp.cnst || sp.isConstexpr) && iv->k == EK::Int) {
+        e->k = Ent::Enum;
+        e->ty = d.ty;
+        e->val = (i64)iv->ival;
+        e->loc = nl;
+      } else {
+        e->k = Ent::Var_;
+        e->ty = d.ty;
+        e->cnst = sp.cnst || sp.isConstexpr;
+        e->loc = nl;
+      }
+      ov->vtmpl->addInst(key, e);
+      return;
+    }
+    if (owner) {
+      // Explicit specialization of a static data member of a class template
+      if (accept(T_ASSIGN))
+        cxxSkipDeclOrBody();
+      else
+        accept(T_SEMI);
+      return;
+    }
+    cError(nl, "expected function specialization for '%s'", S(nm));
+  }
+  Ent* ov = cxxLookupInScope(fsc, nm, false);
+  if (fsc && fsc->isClass && fsc->cls && (!ov || ov->k != Ent::Overload || !ov->ftmpls || !ov->ftmpls->n)) {
+    // Explicit specialization of a member function of a class template:
+    // template<> ret Cls<Args>::method(...) { ... }
+    CxxFunc* cf = cxxDeclareFunc(d, sp, fsc, fsc->cls, sp.store == K_static ? MK_STATIC : MK_METHOD, 0);
+    if (k() == T_LBRACE) {
+      if (cf->defined) {
+        cf->defined = false;
+        cf->fn->checked = false;
+        cf->fn->body = nullptr;
+        if (Extern* x = cf->fn->pub ? ext(cf->fn->name) : nullptr)
+          x->defined = false;
+      }
+      cxxDefineFunc(cf, false);
+    } else {
+      accept(T_SEMI);
+    }
+    return;
+  }
+  if (!ov || ov->k != Ent::Overload || !ov->ftmpls || !ov->ftmpls->n)
+    cError(nl, "no function template '%s' to specialize", S(nm));
+  CxxFuncTmpl* targetFt = (*ov->ftmpls)[0];
+  for (CxxFuncTmpl* ft : *ov->ftmpls)
+    if (ft->params.n == explArgs.n) {
+      targetFt = ft;
+      break;
+    }
+  Sym key = mangleTmplArgs(explArgs);
+  u8 mk = owner ? (sp.store == K_static ? MK_STATIC : MK_METHOD) : MK_NONE;
+  CxxFunc* cf = cxxMakeTmplFunc(d, sp, fsc, owner, mk, access, key);
+  targetFt->addInst(key, cf);
+  if (k() == T_LBRACE)
+    cxxDefineFunc(cf, false);
+  else
+    expect(T_SEMI);
+  return;
+}
+
 void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
   Loc l = loc();
   at++;  // consume 'template'
@@ -3331,163 +3666,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
 
   // 1. Class template (primary, explicit specialization, or partial specialization)
   if (key() == K_class || key() == K_struct || key() == K_union) {
-    u32 clsStart = at;
-    u8 what = key();
-    at++;
-    attributes();
-    CxxScope* qsc = nullptr;
-    u32 qoff = 0;
-    if (k(1) != T_LT && peekScopePrefix(0, qsc, qoff)) {
-      sc = qsc;
-      at += qoff;
-    }
-    Sym name = ident("template class name");
-    if (k() == T_LT) {
-      u32 angStart = at;
-      u32 afterAng = skipAngleBrackets(at);
-      if (afterAng < toks.n && toks[afterAng].k == C_DCOLON) {
-        // Out-of-line nested class definition: template <...> class Cls<T>::Nested { ... };
-        CxxClassTmpl* ct = cxxLookupClassTmpl(sc, name);
-        if (!ct)
-          ct = cxxLookupClassTmpl(nullptr, name);
-        CxxOutOfLineMember* om = A.make<CxxOutOfLineMember>();
-        om->specArgsStart = angStart;
-        Vec<Pair<u32, u32>> aargs;
-        cxxSplitAngleArgs(angStart, aargs);
-        if (aargs.n != params.n) {
-          om->isPartialSpec = true;
-        } else {
-          for (u32 ai = 0; ai < aargs.n; ai++) {
-            u32 as = aargs[ai].first, ae = aargs[ai].second;
-            if (ae > as && toks[ae - 1].k == T_ELLIPSIS)
-              ae--;
-            if (ae != as + 1 || toks[as].k != T_IDENT || toks[as].s != params[ai].name) {
-              om->isPartialSpec = true;
-              break;
-            }
-          }
-        }
-        om->params = std::move(params);
-        om->scope = sc;
-        om->startTok = clsStart;
-        om->loc = l;
-        at = clsStart;
-        cxxSkipDeclOrBody();
-        om->endTok = at;
-        if (ct) {
-          ct->outMembers.push(om);
-          for (u32 ii = 0; ii < ct->instances.n; ii++)
-            if (ct->instances[ii].second->state == 2)
-              cxxReplayOutOfLineMember(om, ct->instances[ii].second);
-        }
-        return;
-      }
-      // Explicit or partial specialization: template <...> class Name<...> { ... };
-      CxxClassTmpl* ct = cxxLookupClassTmpl(sc, name);
-      if (!ct)
-        cError(l, "no class template '%s' to specialize", S(name));
-      CxxClassSpec* sp = A.make<CxxClassSpec>();
-      sp->params = std::move(params);
-      sp->specArgsStart = at;
-      at = skipAngleBrackets(at);
-      sp->specArgsEnd = at;
-      sp->reqTok = reqTok;
-      sp->what = what;
-      sp->isClass = what == K_class;
-      sp->loc = l;
-      if (isCtxKey("final")) {
-        sp->isFinal = true;
-        at++;
-      }
-      if (accept(T_SEMI))
-        return;
-      sp->bodyTok = at;
-      while (at < toks.n && k() != T_LBRACE && k() != T_SEMI) {
-        if (key() == K_requires) {
-          at++;
-          if (k() == T_LPAREN)
-            skipParens();
-          if (k() == T_LBRACE)
-            skipBraces();
-          continue;
-        }
-        if (k() == T_LPAREN) {
-          skipParens();
-          continue;
-        }
-        at++;
-      }
-      if (k() == T_LBRACE)
-        skipBraces();
-      sp->endTok = at;
-      accept(T_SEMI);
-      ct->specs.push(sp);
-      return;
-    }
-    // Primary class template
-    bool isFinal = false;
-    if (isCtxKey("final")) {
-      isFinal = true;
-      at++;
-    }
-    CxxClassTmpl* ct = cxxLookupClassTmpl(sc, name);
-    if (!ct) {
-      ct = A.make<CxxClassTmpl>();
-      ct->name = name;
-      ct->scope = sc;
-      ct->loc = l;
-      Ent* e = A.make<Ent>();
-      e->k = Ent::ClassTmpl;
-      e->ctmpl = ct;
-      e->depth = depth;
-      e->loc = l;
-      sc->setEnt(name, e);
-      if (!inClass && sc == globalNs) {
-        if (names.n <= name)
-          names.resize(name + 1);
-        undo.push(Undo{name, false, names[name]});
-        names[name] = e;
-      }
-    }
-    if (accept(T_SEMI)) {
-      if (!ct->hasBody) {
-        if (ct->params.n == params.n)
-          for (u32 i = 0; i < params.n; i++)
-            if (!params[i].defStart && ct->params[i].defStart) {
-              params[i].defStart = ct->params[i].defStart;
-              params[i].defEnd = ct->params[i].defEnd;
-            }
-        ct->params = std::move(params);
-        ct->what = what;
-        ct->isClass = what == K_class;
-        ct->isFinal = isFinal;
-      }
-      return;
-    }
-    if (ct->params.n == params.n)
-      for (u32 i = 0; i < params.n; i++)
-        if (!params[i].defStart && ct->params[i].defStart) {
-          params[i].defStart = ct->params[i].defStart;
-          params[i].defEnd = ct->params[i].defEnd;
-        }
-    ct->params = std::move(params);
-    ct->what = what;
-    ct->isClass = what == K_class;
-    ct->isFinal = isFinal;
-    ct->defTok = at;
-    u32 par = 0;
-    while (at < toks.n && (par || (k() != T_LBRACE && k() != T_SEMI))) {
-      if (k() == T_LPAREN)
-        par++;
-      else if (k() == T_RPAREN && par)
-        par--;
-      at++;
-    }
-    if (k() == T_LBRACE)
-      skipBraces();
-    ct->endTok = at;
-    ct->hasBody = true;
-    accept(T_SEMI);
+    cxxParseTemplateClassDecl(params, reqTok, sc, inClass, l);
     return;
   }
 
@@ -3767,176 +3946,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
 
   // 3. Explicit function template specialization: template <> ret name<args>(params) { ... }
   if (params.n == 0) {
-    // Explicit specialization of class template constructor/destructor: template<> Cls<T>::~Cls();
-    {
-      CxxScope* cdQsc = nullptr;
-      u32 cdOff = 0;
-      if (peekScopePrefix(0, cdQsc, cdOff) && cdQsc->isClass && cdQsc->cls) {
-        CStruct* cls = cdQsc->cls;
-        bool isDtorSpec = k(cdOff) == T_TILDE && k(cdOff + 1) == T_IDENT && peek(cdOff + 1).s == cls->name;
-        bool isCtorSpec = !isDtorSpec && k(cdOff) == T_IDENT && peek(cdOff).s == cls->name && k(cdOff + 1) == T_LPAREN;
-        if (isDtorSpec || isCtorSpec) {
-          Loc cdl = loc();
-          at += cdOff + (isDtorSpec ? 2 : 1);
-          Declor dc;
-          dc.name = cls->name;
-          dc.loc = cdl;
-          dc.isDtor = isDtorSpec;
-          CStruct* savedCls = curClass;
-          curClass = cls;
-          dc.ty = suffix(types.tvoid, &dc.params, false, false, false, &dc);
-          curClass = savedCls;
-          Spec csp;
-          CxxFunc* cf = isDtorSpec ? cls->dtorFn : cxxDeclareFunc(dc, csp, cls->scope, cls, MK_CTOR, 0);
-          if (accept(T_SEMI))
-            return;
-          if (cf && k() == T_LBRACE) {
-            cxxDefineFunc(cf, false);
-            return;
-          }
-          cxxSkipDeclOrBody();
-          return;
-        }
-      }
-    }
-    Spec sp;
-    specifiers(sp);
-    Type* retTy = sp.ty;
-    bool retConst = sp.cnst, retRef = false, ptrConst = false;
-    for (;;) {
-      if (accept(T_STAR)) {
-        ptrConst = retConst;
-        retTy = ptrTo(retTy);
-        retConst = false;
-        while (key() == K_const || key() == K_volatile || key() == K_restrict) {
-          if (key() == K_const)
-            retConst = true;
-          at++;
-        }
-        continue;
-      }
-      if (accept(T_AMP)) {
-        retRef = true;
-        continue;
-      }
-      break;
-    }
-    CxxScope* qsc = nullptr;
-    u32 nextOff = 0;
-    if (peekScopePrefix(0, qsc, nextOff))
-      at += nextOff;
-    CxxScope* fsc = qsc ? qsc : sc;
-    CStruct* owner = (qsc && qsc->isClass) ? qsc->cls : (inClass ? curClass : nullptr);
-    Loc nl = loc();
-    Sym nm = key() == K_operator ? parseOperatorName() : ident("function template specialization name");
-    if (Ent* specEnt = cxxLookupInScope(fsc, nm, false);
-        specEnt && specEnt->k == Ent::VarTmpl && specEnt->vtmpl && k() == T_LT) {
-      Vec<CxxTmplArg> vargs;
-      parseTemplateArgs(vargs, &specEnt->vtmpl->params);
-      if (accept(T_ASSIGN)) {
-        Expr* iv = fold(assignment());
-        expect(T_SEMI);
-        Sym key = mangleTmplArgs(vargs);
-        Ent* ve = A.make<Ent>();
-        ve->k = Ent::Var_;
-        ve->ty = retTy;
-        ve->cnst = retConst;
-        Var* v = newVar(strtab.internf("%s_%s", S(nm), S(key)), retTy, nl);
-        v->global = true;
-        v->value = iv;
-        ve->var = v;
-        specEnt->vtmpl->addInst(key, ve);
-        return;
-      }
-    }
-    Vec<CxxTmplArg> explArgs;
-    if (k() == T_LT)
-      parseTemplateArgs(explArgs);
-    Declor d;
-    d.name = nm;
-    d.loc = nl;
-    d.qualScope = qsc;
-    d.isRef = retRef;
-    d.ptrConst = ptrConst;
-    CStruct* savedCls = curClass;
-    if (owner)
-      curClass = owner;
-    d.ty = suffix(retTy, &d.params, retConst, false, retRef, &d);
-    curClass = savedCls;
-    d.cnst = retConst;
-    if (!isFnType(d.ty)) {
-      Ent* ov = cxxLookupInScope(fsc, nm, false);
-      if (ov && ov->k == Ent::VarTmpl && (k() == T_ASSIGN || k() == T_LBRACE)) {
-        Expr* iv = nullptr;
-        if (accept(T_ASSIGN)) {
-          iv = fold(assignment());
-        } else {
-          expect(T_LBRACE);
-          iv = k() != T_RBRACE ? fold(assignment()) : num(0, d.ty, nl);
-          expect(T_RBRACE);
-        }
-        expect(T_SEMI);
-        Sym key = mangleTmplArgs(explArgs);
-        Ent* e = A.make<Ent>();
-        if ((sp.cnst || sp.isConstexpr) && iv->k == EK::Int) {
-          e->k = Ent::Enum;
-          e->ty = d.ty;
-          e->val = (i64)iv->ival;
-          e->loc = nl;
-        } else {
-          e->k = Ent::Var_;
-          e->ty = d.ty;
-          e->cnst = sp.cnst || sp.isConstexpr;
-          e->loc = nl;
-        }
-        ov->vtmpl->addInst(key, e);
-        return;
-      }
-      if (owner) {
-        // Explicit specialization of a static data member of a class template
-        if (accept(T_ASSIGN))
-          cxxSkipDeclOrBody();
-        else
-          accept(T_SEMI);
-        return;
-      }
-      cError(nl, "expected function specialization for '%s'", S(nm));
-    }
-    Ent* ov = cxxLookupInScope(fsc, nm, false);
-    if (fsc && fsc->isClass && fsc->cls && (!ov || ov->k != Ent::Overload || !ov->ftmpls || !ov->ftmpls->n)) {
-      // Explicit specialization of a member function of a class template:
-      // template<> ret Cls<Args>::method(...) { ... }
-      CxxFunc* cf = cxxDeclareFunc(d, sp, fsc, fsc->cls, sp.store == K_static ? MK_STATIC : MK_METHOD, 0);
-      if (k() == T_LBRACE) {
-        if (cf->defined) {
-          cf->defined = false;
-          cf->fn->checked = false;
-          cf->fn->body = nullptr;
-          if (Extern* x = cf->fn->pub ? ext(cf->fn->name) : nullptr)
-            x->defined = false;
-        }
-        cxxDefineFunc(cf, false);
-      } else {
-        accept(T_SEMI);
-      }
-      return;
-    }
-    if (!ov || ov->k != Ent::Overload || !ov->ftmpls || !ov->ftmpls->n)
-      cError(nl, "no function template '%s' to specialize", S(nm));
-    CxxFuncTmpl* targetFt = (*ov->ftmpls)[0];
-    for (CxxFuncTmpl* ft : *ov->ftmpls)
-      if (ft->params.n == explArgs.n) {
-        targetFt = ft;
-        break;
-      }
-    Sym key = mangleTmplArgs(explArgs);
-    u8 mk = owner ? (sp.store == K_static ? MK_STATIC : MK_METHOD) : MK_NONE;
-    CxxFunc* cf = cxxMakeTmplFunc(d, sp, fsc, owner, mk, access, key);
-    targetFt->addInst(key, cf);
-    if (k() == T_LBRACE)
-      cxxDefineFunc(cf, false);
-    else
-      expect(T_SEMI);
+    cxxParseTemplateExplicitSpec(sc, inClass, access, l);
     return;
   }
 

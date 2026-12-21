@@ -5,357 +5,7 @@
 
 namespace rivr_c {
 
-CParser::EvalFlow CParser::evalConstStmt(Stmt* s, ConstEnv& env, i64& retVal, bool& hasRet) {
-  if (!s || ++env.steps > 10000)
-    return EvalFlow::Fail;
-  switch (s->k) {
-  case SK::Block: {
-    u32 mark = env.vars.n;
-    for (Stmt* sub : s->body) {
-      EvalFlow fl = evalConstStmt(sub, env, retVal, hasRet);
-      if (fl != EvalFlow::Next) {
-        env.vars.n = mark;
-        return fl;
-      }
-    }
-    env.vars.n = mark;
-    return EvalFlow::Next;
-  }
-  case SK::Let: {
-    i64 v = 0;
-    if (s->e) {
-      if (!evalConstExpr(s->e, env, v)) {
-        if (s->e->ty && s->e->ty->plain()->kind == Type::Struct && s->e->ty->plain()->sd->fields.n == 0)
-          v = 0;
-        else
-          return EvalFlow::Fail;
-      }
-    }
-    if (s->var)
-      env.vars.push(makePair(s->var, v));
-    return EvalFlow::Next;
-  }
-  case SK::Expr: {
-    i64 v = 0;
-    if (s->e) {
-      if ((s->e->k == EK::Call || s->e->k == EK::Block) && s->e->ty && s->e->ty->plain()->kind == Type::Void) {
-        evalConstExpr(s->e, env, v);
-      } else if (s->e->ty && s->e->ty->plain()->kind != Type::Void) {
-        if (!evalConstExpr(s->e, env, v)) {
-          if (!(s->e->ty->plain()->kind == Type::Struct && s->e->ty->plain()->sd->fields.n == 0))
-            return EvalFlow::Fail;
-        }
-      }
-    }
-    return EvalFlow::Next;
-  }
-  case SK::Assign: {
-    i64 rv_ = 0;
-    if (!evalConstExpr(s->e, env, rv_)) {
-      if (s->e && s->e->ty && s->e->ty->plain()->kind == Type::Struct && s->e->ty->plain()->sd->fields.n == 0)
-        rv_ = 0;
-      else
-        return EvalFlow::Fail;
-    }
-    Expr* dst = s->lhs;
-    while (dst && dst->k == EK::Field)
-      dst = dst->a;
-    if (dst && dst->k == EK::Deref) {
-      i64 ptrVal = 0;
-      if (evalConstExpr(dst->a, env, ptrVal) && ptrVal) {
-        env.set((Var*)(uintptr_t)ptrVal, rv_);
-        return EvalFlow::Next;
-      }
-      return EvalFlow::Fail;
-    }
-    if (dst && dst->k == EK::Name && dst->var) {
-      Var* target = dst->var;
-      i64 ptrVal = 0;
-      if (s->lhs != dst && target->ty->plain()->kind == Type::Ptr && env.find(target, ptrVal) && ptrVal)
-        target = (Var*)(uintptr_t)ptrVal;
-      env.set(target, rv_);
-      return EvalFlow::Next;
-    }
-    return EvalFlow::Fail;
-  }
-  case SK::If: {
-    i64 c = 0;
-    if (!evalConstExpr(s->e, env, c))
-      return EvalFlow::Fail;
-    if (s->tail)
-      c = !c;  // C++23 if [!] consteval: invert runtime condition for constexpr eval
-    return c ? evalConstStmt(s->then_, env, retVal, hasRet)
-             : (s->else_ ? evalConstStmt(s->else_, env, retVal, hasRet) : EvalFlow::Next);
-  }
-  case SK::While: {
-    for (;;) {
-      if (++env.steps > 10000)
-        return EvalFlow::Fail;
-      if (!s->tail && s->e) {
-        i64 c = 0;
-        if (!evalConstExpr(s->e, env, c))
-          return EvalFlow::Fail;
-        if (!c)
-          break;
-      }
-      EvalFlow fl = evalConstStmt(s->then_, env, retVal, hasRet);
-      if (fl == EvalFlow::Return || fl == EvalFlow::Fail)
-        return fl;
-      if (fl == EvalFlow::Break)
-        break;
-      if (s->else_) {
-        EvalFlow sfl = evalConstStmt(s->else_, env, retVal, hasRet);
-        if (sfl == EvalFlow::Fail)
-          return sfl;
-      }
-      if (s->tail && s->e) {
-        i64 c = 0;
-        if (!evalConstExpr(s->e, env, c))
-          return EvalFlow::Fail;
-        if (!c)
-          break;
-      }
-    }
-    return EvalFlow::Next;
-  }
-  case SK::Break: return EvalFlow::Break;
-  case SK::Continue: return EvalFlow::Continue;
-  case SK::Return: {
-    if (s->e) {
-      if (!evalConstExpr(s->e, env, retVal)) {
-        if (s->e->ty && s->e->ty->plain()->kind == Type::Struct && s->e->ty->plain()->sd->fields.n == 0)
-          retVal = 0;
-        else
-          return EvalFlow::Fail;
-      }
-      hasRet = true;
-    }
-    return EvalFlow::Return;
-  }
-  default: return EvalFlow::Fail;
-  }
-}
-
-bool CParser::evalConstExpr(Expr* e, ConstEnv& env, i64& v) {
-  if (!e || ++env.steps > 10000)
-    return false;
-  switch (e->k) {
-  case EK::Int:
-  case EK::Bool: v = (i64)e->ival; return true;
-  case EK::Null: v = 0; return true;
-  case EK::Index: {
-    Expr* base = e->a;
-    while (base && (base->k == EK::AddrOf || base->k == EK::Cast))
-      base = base->a;
-    if (base && base->k == EK::Str) {
-      i64 idx = 0;
-      if (evalConstExpr(e->b, env, idx) && idx >= 0) {
-        std::string_view sv = strtab.str(base->sym);
-        if ((u64)idx <= sv.size()) {
-          u8 ch = (u64)idx < sv.size() ? (u8)sv[(size_t)idx] : 0;
-          v = (e->ty && e->ty->plain()->sign) ? (i64)(i8)ch : (i64)ch;
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-  case EK::Name:
-    if (e->var && env.find(e->var, v))
-      return true;
-    if (e->var && e->var->value && e->var->value->k == EK::Int) {
-      v = (i64)e->var->value->ival;
-      return true;
-    }
-    return false;
-  case EK::AddrOf: {
-    if (e->a && e->a->k == EK::Name && e->a->var) {
-      v = (i64)(uintptr_t)e->a->var;
-      return true;
-    }
-    if (e->a && (e->a->k == EK::Call || e->a->k == EK::Block || e->a->k == EK::StructLit)) {
-      i64 rv_ = 0;
-      if (evalConstExpr(e->a, env, rv_)) {
-        Var* synth = (Var*)e->a;
-        env.vars.push(makePair(synth, rv_));
-        v = (i64)(uintptr_t)synth;
-        return true;
-      }
-    }
-    Address a;
-    if (lvAddress(e->a, a) && !a.any()) {
-      v = a.off;
-      return true;
-    }
-    return false;
-  }
-  case EK::Deref: {
-    i64 p = 0;
-    if (evalConstExpr(e->a, env, p) && p)
-      return env.find((Var*)(uintptr_t)p, v);
-    return false;
-  }
-  case EK::Field: {
-    if (e->a && e->a->ty && e->a->ty->plain()->kind == Type::Ptr) {
-      i64 p = 0;
-      if (evalConstExpr(e->a, env, p) && p)
-        return env.find((Var*)(uintptr_t)p, v);
-      return false;
-    }
-    return evalConstExpr(e->a, env, v);
-  }
-  case EK::StructLit: {
-    if (!e->args.n) {
-      v = 0;
-      return true;
-    }
-    if (e->args.n == 1)
-      return e->args[0] ? evalConstExpr(e->args[0], env, v) : (v = 0, true);
-    return false;
-  }
-  case EK::Cast:
-    if (e->a->ty->isFloat() || e->ty->isFloat() || !evalConstExpr(e->a, env, v))
-      return false;
-    v = (i64)wrap((u64)v, e->ty);
-    return true;
-  case EK::Unary: {
-    i64 a = 0;
-    if (!evalConstExpr(e->a, env, a))
-      return false;
-    if (e->op == T_MINUS)
-      v = (i64)wrap((u64)-a, e->ty);
-    else if (e->op == T_TILDE)
-      v = (i64)wrap(~(u64)a, e->ty);
-    else if (e->op == T_BANG)
-      v = a == 0 ? 1 : 0;
-    else
-      return false;
-    return true;
-  }
-  case EK::Binary: {
-    i64 a = 0, b = 0;
-    if (!evalConstExpr(e->a, env, a))
-      return false;
-    if (e->op == T_ANDAND) {
-      if (!a) {
-        v = 0;
-        return true;
-      }
-      if (!evalConstExpr(e->b, env, b))
-        return false;
-      v = b != 0 ? 1 : 0;
-      return true;
-    }
-    if (e->op == T_OROR) {
-      if (a) {
-        v = 1;
-        return true;
-      }
-      if (!evalConstExpr(e->b, env, b))
-        return false;
-      v = b != 0 ? 1 : 0;
-      return true;
-    }
-    if (!evalConstExpr(e->b, env, b))
-      return false;
-    bool uns = e->a->ty && !e->a->ty->plain()->sign;
-    u64 ua = (u64)a, ub = (u64)b;
-    switch (e->op) {
-    case T_PLUS: v = (i64)wrap(ua + ub, e->ty); return true;
-    case T_MINUS: v = (i64)wrap(ua - ub, e->ty); return true;
-    case T_STAR: v = (i64)wrap(ua * ub, e->ty); return true;
-    case T_SLASH:
-      if (!b || (!uns && a == INT64_MIN && b == -1))
-        return false;
-      v = uns ? (i64)wrap(ua / ub, e->ty) : (i64)wrap((u64)(a / b), e->ty);
-      return true;
-    case T_PERCENT:
-      if (!b || (!uns && a == INT64_MIN && b == -1))
-        return false;
-      v = uns ? (i64)wrap(ua % ub, e->ty) : (i64)wrap((u64)(a % b), e->ty);
-      return true;
-    case T_AMP: v = (i64)wrap(ua & ub, e->ty); return true;
-    case T_PIPE: v = (i64)wrap(ua | ub, e->ty); return true;
-    case T_CARET: v = (i64)wrap(ua ^ ub, e->ty); return true;
-    case T_SHL: v = (i64)wrap(ua << (ub & 63), e->ty); return true;
-    case T_SHR: v = uns ? (i64)wrap(ua >> (ub & 63), e->ty) : (i64)wrap((u64)(a >> (ub & 63)), e->ty); return true;
-    case T_EQ: v = a == b; return true;
-    case T_NE: v = a != b; return true;
-    case T_LT: v = uns ? (ua < ub) : (a < b); return true;
-    case T_LE: v = uns ? (ua <= ub) : (a <= b); return true;
-    case T_GT: v = uns ? (ua > ub) : (a > b); return true;
-    case T_GE: v = uns ? (ua >= ub) : (a >= b); return true;
-    default: return false;
-    }
-  }
-  case EK::If: {
-    if (!e->st || e->st->k != SK::If)
-      return false;
-    i64 c = 0;
-    if (!evalConstExpr(e->st->e, env, c))
-      return false;
-    Stmt* br = c ? e->st->then_ : e->st->else_;
-    if (!br || br->k != SK::Expr || !br->e)
-      return false;
-    return evalConstExpr(br->e, env, v);
-  }
-  case EK::Block: {
-    if (!e->st || e->st->k != SK::Block || !e->st->body.n)
-      return false;
-    u32 n = e->st->body.n;
-    for (u32 i = 0; i + 1 < n; i++) {
-      i64 dummy = 0;
-      bool hasRet = false;
-      if (evalConstStmt(e->st->body[i], env, dummy, hasRet) == EvalFlow::Fail)
-        return false;
-    }
-    Stmt* last = e->st->body[n - 1];
-    return last->k == SK::Expr && last->e && evalConstExpr(last->e, env, v);
-  }
-  case EK::Call: {
-    Func* fn_ = e->fn ? e->fn : (e->a && e->a->k == EK::Name ? e->a->fn : nullptr);
-    if (e->builtin || !fn_ || !fn_->body || env.depth >= 64)
-      return false;
-    if (fn_->params.n != e->args.n)
-      return false;
-    Vec<i64> avals;
-    for (u32 i = 0; i < e->args.n; i++) {
-      i64 av = 0;
-      Type* pt = fn_->params[i].var->ty->plain();
-      if (!evalConstExpr(e->args[i], env, av)) {
-        if ((pt->kind == Type::Struct && pt->sd->fields.n == 0) ||
-            (i == 0 && pt->kind == Type::Ptr && pt->elem && pt->elem->plain()->kind == Type::Struct &&
-             pt->elem->plain()->sd->fields.n == 0 && e->args[0]->k != EK::Call))
-          av = 0;
-        else
-          return false;
-      }
-      avals.push(av);
-    }
-    u32 mark = env.vars.n;
-    for (u32 i = 0; i < fn_->params.n; i++)
-      env.vars.push(makePair(fn_->params[i].var, avals[i]));
-    env.depth++;
-    i64 rv_ = 0;
-    bool hasRet = false;
-    EvalFlow fl = evalConstStmt(fn_->body, env, rv_, hasRet);
-    env.depth--;
-    env.vars.n = mark;
-    if (fl == EvalFlow::Return && hasRet) {
-      v = rv_;
-      return true;
-    }
-    if (fl == EvalFlow::Next || (fl == EvalFlow::Return && !hasRet)) {
-      v = 0;
-      return fn_->ty->elem->plain()->kind == Type::Void;
-    }
-    return false;
-  }
-  default: return false;
-  }
-}
-
-bool CParser::evalInt(Expr* e, i64& v) {
+bool CParser::evalInt(Expr* e, i64& v) const {
   switch (e->k) {
   case EK::Int:
   case EK::Bool: v = (i64)e->ival; return true;
@@ -396,10 +46,7 @@ bool CParser::evalInt(Expr* e, i64& v) {
     v = (i64)wrap((u64)v, e->ty);
     return true;
   case EK::Call:
-  case EK::Block: {
-    ConstEnv env;
-    return evalConstExpr(e, env, v);
-  }
+  case EK::Block: return cxxEvalConstExpr(e, v);
   default: return false;
   }
 }
@@ -502,6 +149,7 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
     case EK::Bool: val = CVal{(i64)e->ival, nullptr, 0}; return true;
     case EK::Null: val = CVal{0, nullptr, 0}; return true;
     case EK::Str:
+    case EK::StructLit:
     case EK::ArrayLit: val = CVal{0, e, 0}; return true;
     case EK::Name: return getVar(fr, e->var, val);
     case EK::AddrOf:
@@ -524,6 +172,16 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         if (!selfE(selfE, selfS, fr, e->a->a, b) || !selfE(selfE, selfS, fr, e->a->b, idx))
           return false;
         val = CVal{0, b.arr, b.off + idx.i, b.obj};
+        return true;
+      }
+      if (e->a && (e->a->k == EK::Call || e->a->k == EK::Block || e->a->k == EK::StructLit)) {
+        if (!selfE(selfE, selfS, fr, e->a, val))
+          return false;
+        if (!val.arr && val.obj < 0) {
+          i32 oid = st.newObj();
+          st.setField((u32)oid, 0, val);
+          val = CVal{0, nullptr, 0, oid};
+        }
         return true;
       }
       if (e->a && e->a->k == EK::Field) {
@@ -606,7 +264,8 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         }
         return false;
       }
-      if (!e->fn || !e->fn->body || e->fn->params.n != e->args.n || st.callDepth >= 64)
+      Func* fn_ = e->fn ? e->fn : (e->a && e->a->k == EK::Name ? e->a->fn : nullptr);
+      if (e->builtin || !fn_ || !fn_->body || fn_->params.n != e->args.n || st.callDepth >= 64)
         return false;
       Frame child;
       if (e->ty->plain()->kind == Type::Struct)
@@ -615,10 +274,10 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         CVal av;
         if (!selfE(selfE, selfS, fr, e->args[i], av))
           av.valid = false;
-        child.env.push(makePair(e->fn->params[i].var, av));
+        child.env.push(makePair(fn_->params[i].var, av));
       }
       st.callDepth++;
-      bool ok = selfS(selfS, selfE, child, e->fn->body, nullptr);
+      bool ok = selfS(selfS, selfE, child, fn_->body, nullptr);
       st.callDepth--;
       if (!ok)
         return false;

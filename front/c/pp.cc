@@ -376,7 +376,7 @@ enum Special : u8 { SP_NONE,
                     SP_TIME };
 
 struct Macro {
-  bool func = false, dots = false, busy = false, hasPaste = false;
+  bool func = false, dots = false, hasPaste = false;
   u8 special = SP_NONE;
   Vec<Sym> params;  // the last one takes the variable arguments (dots)
   Vec<CTok> body;
@@ -429,7 +429,6 @@ struct PP {
     static constexpr bool relocatable = true;
     const CTok* p = nullptr;
     u32 n = 0, at = 0;
-    Macro* m = nullptr;
     File* f = nullptr;
     bool barrier = false;
   };
@@ -485,6 +484,92 @@ struct PP {
     special("__COUNTER__", SP_COUNTER);
     special("__DATE__", SP_DATE);
     special("__TIME__", SP_TIME);
+    hideSets.add();  // index 0 = empty hide set
+  }
+  Vec<Slice<Sym>> hideSets;
+  bool hideHas(u32 hs, Sym s) const {
+    if (!hs)
+      return false;
+    for (Sym x : hideSets[hs])
+      if (x == s)
+        return true;
+    return false;
+  }
+  u32 hideMake(Vec<Sym>& v) {
+    if (!v.n)
+      return 0;
+    Slice<Sym> sl = A.slice(v);
+    u32 id = hideSets.n;
+    hideSets.push(sl);
+    return id;
+  }
+  u32 hideAdd(u32 hs, Sym s) {
+    if (hideHas(hs, s))
+      return hs;
+    Vec<Sym> v;
+    bool ins = false;
+    for (Sym x : hideSets[hs]) {
+      if (!ins && s < x) {
+        v.push(s);
+        ins = true;
+      }
+      v.push(x);
+    }
+    if (!ins)
+      v.push(s);
+    return hideMake(v);
+  }
+  u32 hideUnion(u32 a, u32 b) {
+    if (!a)
+      return b;
+    if (!b || a == b)
+      return a;
+    Slice<Sym> sa = hideSets[a], sb = hideSets[b];
+    Vec<Sym> v;
+    u32 ia = 0, ib = 0;
+    while (ia < sa.n && ib < sb.n) {
+      if (sa[ia] == sb[ib]) {
+        v.push(sa[ia++]);
+        ib++;
+      } else if (sa[ia] < sb[ib]) {
+        v.push(sa[ia++]);
+      } else {
+        v.push(sb[ib++]);
+      }
+    }
+    while (ia < sa.n)
+      v.push(sa[ia++]);
+    while (ib < sb.n)
+      v.push(sb[ib++]);
+    if (v.n == sa.n)
+      return a;
+    if (v.n == sb.n)
+      return b;
+    return hideMake(v);
+  }
+  u32 hideIntersect(u32 a, u32 b) {
+    if (!a || !b)
+      return 0;
+    if (a == b)
+      return a;
+    Slice<Sym> sa = hideSets[a], sb = hideSets[b];
+    Vec<Sym> v;
+    u32 ia = 0, ib = 0;
+    while (ia < sa.n && ib < sb.n) {
+      if (sa[ia] == sb[ib]) {
+        v.push(sa[ia++]);
+        ib++;
+      } else if (sa[ia] < sb[ib]) {
+        ia++;
+      } else {
+        ib++;
+      }
+    }
+    if (v.n == sa.n)
+      return a;
+    if (v.n == sb.n)
+      return b;
+    return hideMake(v);
   }
   void special(const char* n, u8 k) {
     Macro* m = A.make<Macro>();
@@ -507,15 +592,12 @@ struct PP {
   static bool isSym(const CTok& t, Sym s) { return t.k == T_IDENT && t.s == s; }
 
   // --- input ---
-  void push(Vec<CTok>& v, Macro* m, bool barrier = false) {
+  void push(Vec<CTok>& v, bool barrier = false) {
     Src& s = srcs.add();
     Slice<CTok> k = A.slice(v);
     s.p = k.p;
     s.n = k.n;
-    s.m = m;
     s.barrier = barrier;
-    if (m)
-      m->busy = true;
   }
   void back(const CTok& t) {
     Src& s = srcs.add();
@@ -540,14 +622,12 @@ struct PP {
       }
       if (s.at < s.n) {
         CTok t = s.p[s.at++];
-        if (s.at == s.n && !s.barrier && !s.m)
+        if (s.at == s.n && !s.barrier)
           srcs.pop();
         return t;
       }
       if (s.barrier)
         break;
-      if (s.m)
-        s.m->busy = false;
       srcs.pop();
     }
     return CTok();
@@ -715,6 +795,7 @@ struct PP {
     t.loc = a.loc;
     t.sp = a.sp;
     t.nl = a.nl;
+    t.hide = hideIntersect(a.hide, b.hide);
     a = t;
   }
   // v with all its macros replaced, as if it were the rest of the input
@@ -726,21 +807,20 @@ struct PP {
     u32 base = srcs.n;
     for (CTok t = next(); t.k != T_EOF; t = next())
       out.push(t);
-    while (srcs.n >= base) {
-      if (srcs.back().m)
-        srcs.back().m->busy = false;
+    while (srcs.n >= base)
       srcs.pop();
-    }
   }
-  void args(Macro* m, const CTok& name, Vec<Vec<CTok>>& out) {
+  void args(Macro* m, const CTok& name, Vec<Vec<CTok>>& out, CTok& rparen) {
     out.add();
     u32 nest = 0;
     for (;;) {
       CTok t = raw();
       if (t.k == T_EOF)
         cError(name.loc, "unterminated call of macro '%s'", S(name.s));
-      if (t.k == T_RPAREN && !nest)
+      if (t.k == T_RPAREN && !nest) {
+        rparen = t;
         break;
+      }
       if (t.k == T_COMMA && !nest && !(m->dots && out.n == m->params.n)) {
         out.add();
         continue;
@@ -884,18 +964,18 @@ struct PP {
       u32 n = m->body.n;
       if (!n)
         return true;
+      u32 hs = hideAdd(t.hide, t.s);
       Slice<CTok> k = A.slice(m->body);
       for (u32 j = 0; j < n; j++) {
         k.p[j].loc = t.loc;
         k.p[j].nl = false;
+        k.p[j].hide = hideUnion(k.p[j].hide, hs);
       }
       k.p[0].sp = t.sp;
       k.p[0].nl = t.nl;
       Src& s = srcs.add();
       s.p = k.p;
       s.n = n;
-      s.m = m;
-      m->busy = true;
       return true;
     }
     if (macroDepth >= 256)
@@ -907,6 +987,7 @@ struct PP {
     } _md(macroDepth);
     Vec<CTok> out;
     Vec<Vec<CTok>> av;
+    CTok rparen;
     if (m->func) {
       CTok n = raw();
       if (n.k != T_LPAREN) {
@@ -914,16 +995,18 @@ struct PP {
           back(n);
         return false;
       }
-      args(m, t, av);
+      args(m, t, av, rparen);
     }
+    u32 hs = hideAdd(m->func ? hideIntersect(t.hide, rparen.hide) : t.hide, t.s);
     subst(m, 0, m->body.n, av, out);
     for (CTok& x : out) {
       x.loc = t.loc;
       x.nl = false;
+      x.hide = hideUnion(x.hide, hs);
     }
     if (out.n)
       out[0].sp = t.sp, out[0].nl = t.nl;
-    push(out, m);
+    push(out);
     return true;
   }
   static void spoilGuard(File* f) {
@@ -943,7 +1026,7 @@ struct PP {
       Macro* m = t.k == T_IDENT && !t.noexp ? macro(t.s) : nullptr;
       if (!m)
         return t;
-      if (m->busy) {
+      if (hideHas(t.hide, t.s)) {
         t.noexp = true;
         return t;
       }

@@ -1036,6 +1036,224 @@ Expr* CParser::call(Expr* f) {
   return e;
 }
 
+Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
+  if (key() == K__Generic) {
+    at++;
+    expect(T_LPAREN);
+    unevalDepth++;
+    Expr* ctrl = assignment();
+    unevalDepth--;
+    Type* ct = ctrl->ty->plain();
+    u8 crk = ctrl->cRank;
+    if (ct->kind == Type::Array)
+      ct = types.ptr(ct->elem), crk = 0;
+    Expr* match = nullptr;
+    Expr* def = nullptr;
+    u32 defPos = 0;
+    struct SeenTy {
+      Type* ty;
+      u8 rank;
+    };
+    Vec<SeenTy> seen;
+    while (accept(T_COMMA)) {
+      if (acceptKey(K_default)) {
+        expect(T_COLON);
+        if (def)
+          cError(l, "duplicate default in _Generic");
+        defPos = at;
+        unevalDepth++;
+        def = assignment();
+        unevalDepth--;
+      } else {
+        u8 rk = 0;
+        Type* ty = typeName_(&rk)->plain();
+        expect(T_COLON);
+        for (SeenTy prev : seen)
+          if (prev.ty == ty && prev.rank == rk)
+            cError(l, "duplicate type %s in _Generic", tn(ty));
+        seen.push(SeenTy{ty, rk});
+        bool hit = ty == ct && rk == crk;
+        if (!hit)
+          unevalDepth++;
+        Expr* e = assignment();
+        if (!hit)
+          unevalDepth--;
+        if (hit && !match)
+          match = e;
+      }
+    }
+    expect(T_RPAREN);
+    if (!match && def && !unevalDepth) {
+      u32 end = at;
+      at = defPos;
+      def = assignment();
+      at = end;
+    }
+    Expr* res = match ? match : def;
+    if (!res)
+      cError(l, "no matching type %s in _Generic", tn(ct));
+    return res;
+  }
+  if (key() == K___builtin_va_start || key() == K___builtin_va_end ||
+      key() == K___builtin_va_copy || key() == K___builtin_va_arg) {
+    u8 bk = key();
+    at++;
+    expect(T_LPAREN);
+    if (T.cc != CC_SYSV_X64 && T.cc != CC_AAPCS64)
+      cError(l, "stdarg builtins are not supported on this target yet");
+    auto vaPtr = [&](Expr* e) -> Expr* {
+      if (T.cc == CC_AAPCS64 && e->ty->plain() == tvaTag) {
+        taken(e);
+        Expr* a = mk(EK::AddrOf, types.ptr(tvaTag), e->loc);
+        a->a = e;
+        return a;
+      }
+      e = rv(e);
+      if (e->ty->plain() != types.ptr(tvaTag))
+        cError(e->loc, "expected va_list");
+      return e;
+    };
+    auto vaField = [&](Var* pv, u32 idx) -> Expr* {
+      const Field& fd = tvaTag->sd->fields[idx];
+      Expr* f = mk(EK::Field, fd.ty, l);
+      f->a = nameOf(pv, l);
+      f->sym = fd.name;
+      f->ival = (i64)fd.off;
+      return f;
+    };
+    if (bk == K___builtin_va_start) {
+      if (!fn || !fn->variadic)
+        cError(l, "va_start used in a non-variadic function");
+      Expr* ap = vaPtr(assignment());
+      expect(T_COMMA);
+      assignment();
+      expect(T_RPAREN);
+      Expr* c = mk(EK::Call, types.tvoid, l);
+      c->builtin = BI_VASTART;
+      Vec<Expr*> a;
+      a.push(ap);
+      c->args = A.slice(a);
+      return c;
+    }
+    if (bk == K___builtin_va_end) {
+      Expr* ap = vaPtr(assignment());
+      expect(T_RPAREN);
+      return retypeVoid(ap);
+    }
+    if (bk == K___builtin_va_copy) {
+      Expr* d = vaPtr(assignment());
+      expect(T_COMMA);
+      Expr* s = vaPtr(assignment());
+      expect(T_RPAREN);
+      return retypeVoid(assign(deref(d, l), deref(s, l), l));
+    }
+    // __builtin_va_arg(ap, T): System V AMD64 ABI 3.5.7
+    Expr* ap = vaPtr(assignment());
+    expect(T_COMMA);
+    Type* ty = typeName_();
+    expect(T_RPAREN);
+    needComplete(ty, l);
+    noLongDouble(ty, l);
+    if (ty->kind == Type::Struct || ty->kind == Type::Array)
+      cError(l, "va_arg of aggregate type is not supported yet");
+    bool isFp = ty->isFloat();
+    Type* pu8 = types.ptr(types.tu8);
+    Vec<Stmt*> ss;
+    Var* pv = newVar(0, types.ptr(tvaTag), l);
+    ss.push(let(pv, ap, l));
+    Var* av = newVar(0, pu8, l);
+    ss.push(let(av, nullptr, l));
+    if (T.cc == CC_AAPCS64) {
+      u32 offField = isFp ? 4 : 3;
+      u32 topField = isFp ? 2 : 1;
+      i64 step = isFp ? 16 : 8;
+      Var* ov = newVar(0, types.ti32, l);
+      ss.push(let(ov, vaField(pv, offField), l));
+      // then: a = p->top + (isize)o; p->offs = o + step;
+      Vec<Stmt*> th;
+      Expr* ptrAdd = mk(EK::Binary, pu8, l);
+      ptrAdd->op = T_PLUS;
+      ptrAdd->a = vaField(pv, topField);
+      ptrAdd->b = cast(nameOf(ov, l), tintptr());
+      th.push(exprStmt(assign(nameOf(av, l), ptrAdd, l)));
+      th.push(exprStmt(assign(vaField(pv, offField), binary(T_PLUS, nameOf(ov, l), num(step, types.ti32, l), l), l)));
+      // else: a = p->__stack; p->__stack = a + 8;
+      Vec<Stmt*> el;
+      el.push(exprStmt(assign(nameOf(av, l), vaField(pv, 0), l)));
+      Expr* ovAdd = mk(EK::Binary, pu8, l);
+      ovAdd->op = T_PLUS;
+      ovAdd->a = nameOf(av, l);
+      ovAdd->b = num(8, tintptr(), l);
+      el.push(exprStmt(assign(vaField(pv, 0), ovAdd, l)));
+      Stmt* ifs = mkS(SK::If, l);
+      ifs->e = binary(T_LT, nameOf(ov, l), num(0, types.ti32, l), l);
+      ifs->then_ = mkS(SK::Block, l);
+      ifs->then_->body = A.slice(th);
+      ifs->else_ = mkS(SK::Block, l);
+      ifs->else_->body = A.slice(el);
+      ss.push(ifs);
+      return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
+    }
+    u32 offField = isFp ? 1 : 0;
+    i64 limit = isFp ? 160 : 40;
+    i64 step = isFp ? 16 : 8;
+    Var* ov = newVar(0, types.tu32, l);
+    ss.push(let(ov, vaField(pv, offField), l));
+    // then: a = p->reg_save_area + o; p->offset = o + step;
+    Vec<Stmt*> th;
+    Expr* ptrAdd = mk(EK::Binary, pu8, l);
+    ptrAdd->op = T_PLUS;
+    ptrAdd->a = vaField(pv, 3);
+    ptrAdd->b = cast(nameOf(ov, l), tintptr());
+    th.push(exprStmt(assign(nameOf(av, l), ptrAdd, l)));
+    th.push(exprStmt(assign(vaField(pv, offField), binary(T_PLUS, nameOf(ov, l), num(step, types.tu32, l), l), l)));
+    // else: a = p->overflow_arg_area; p->overflow_arg_area = a + 8;
+    Vec<Stmt*> el;
+    el.push(exprStmt(assign(nameOf(av, l), vaField(pv, 2), l)));
+    Expr* ovAdd = mk(EK::Binary, pu8, l);
+    ovAdd->op = T_PLUS;
+    ovAdd->a = nameOf(av, l);
+    ovAdd->b = num(8, tintptr(), l);
+    el.push(exprStmt(assign(vaField(pv, 2), ovAdd, l)));
+    Stmt* ifs = mkS(SK::If, l);
+    ifs->e = binary(T_LE, nameOf(ov, l), num(limit, types.tu32, l), l);
+    ifs->then_ = mkS(SK::Block, l);
+    ifs->then_->body = A.slice(th);
+    ifs->else_ = mkS(SK::Block, l);
+    ifs->else_->body = A.slice(el);
+    ss.push(ifs);
+    return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
+  }
+  if (key() == K___builtin_offsetof) {
+    at++;
+    expect(T_LPAREN);
+    Type* s = typeName_();
+    expect(T_COMMA);
+    Expr* e = deref(mk(EK::Null, types.ptr(s), l), l);
+    Sym n = ident("a member's name");
+    e = member(e, n, l);
+    while (k() == T_DOT || k() == T_LBRACK) {
+      if (accept(T_DOT)) {
+        e = member(e, ident("a member's name"), l);
+      } else {
+        at++;
+        Expr* idx = fold(expr());
+        expect(T_RBRACK);
+        if (e->ty->kind != Type::Array && e->ty->kind != Type::Ptr)
+          cError(l, "%s cannot be indexed", tn(e->ty));
+        needComplete(e->ty->elem, l);
+        e = index(e, idx, l);
+      }
+    }
+    expect(T_RPAREN);
+    Address a;
+    if (!lvAddress(e, a))
+      cError(l, "not a constant offset");
+    return num((u64)a.off, tuintptr(), l);
+  }
+  return nullptr;
+}
+
 Expr* CParser::primary() {
   Depth _d(*this, loc());
   Loc l = loc();
@@ -1623,220 +1841,8 @@ Expr* CParser::primary() {
       }
     }
   }
-  if (key() == K__Generic) {
-    at++;
-    expect(T_LPAREN);
-    unevalDepth++;
-    Expr* ctrl = assignment();
-    unevalDepth--;
-    Type* ct = ctrl->ty->plain();
-    u8 crk = ctrl->cRank;
-    if (ct->kind == Type::Array)
-      ct = types.ptr(ct->elem), crk = 0;
-    Expr* match = nullptr;
-    Expr* def = nullptr;
-    u32 defPos = 0;
-    struct SeenTy {
-      Type* ty;
-      u8 rank;
-    };
-    Vec<SeenTy> seen;
-    while (accept(T_COMMA)) {
-      if (acceptKey(K_default)) {
-        expect(T_COLON);
-        if (def)
-          cError(l, "duplicate default in _Generic");
-        defPos = at;
-        unevalDepth++;
-        def = assignment();
-        unevalDepth--;
-      } else {
-        u8 rk = 0;
-        Type* ty = typeName_(&rk)->plain();
-        expect(T_COLON);
-        for (SeenTy prev : seen)
-          if (prev.ty == ty && prev.rank == rk)
-            cError(l, "duplicate type %s in _Generic", tn(ty));
-        seen.push(SeenTy{ty, rk});
-        bool hit = ty == ct && rk == crk;
-        if (!hit)
-          unevalDepth++;
-        Expr* e = assignment();
-        if (!hit)
-          unevalDepth--;
-        if (hit && !match)
-          match = e;
-      }
-    }
-    expect(T_RPAREN);
-    if (!match && def && !unevalDepth) {
-      u32 end = at;
-      at = defPos;
-      def = assignment();
-      at = end;
-    }
-    Expr* res = match ? match : def;
-    if (!res)
-      cError(l, "no matching type %s in _Generic", tn(ct));
-    return res;
-  }
-  if (key() == K___builtin_va_start || key() == K___builtin_va_end ||
-      key() == K___builtin_va_copy || key() == K___builtin_va_arg) {
-    u8 bk = key();
-    at++;
-    expect(T_LPAREN);
-    if (T.cc != CC_SYSV_X64 && T.cc != CC_AAPCS64)
-      cError(l, "stdarg builtins are not supported on this target yet");
-    auto vaPtr = [&](Expr* e) -> Expr* {
-      if (T.cc == CC_AAPCS64 && e->ty->plain() == tvaTag) {
-        taken(e);
-        Expr* a = mk(EK::AddrOf, types.ptr(tvaTag), e->loc);
-        a->a = e;
-        return a;
-      }
-      e = rv(e);
-      if (e->ty->plain() != types.ptr(tvaTag))
-        cError(e->loc, "expected va_list");
-      return e;
-    };
-    auto vaField = [&](Var* pv, u32 idx) -> Expr* {
-      const Field& fd = tvaTag->sd->fields[idx];
-      Expr* f = mk(EK::Field, fd.ty, l);
-      f->a = nameOf(pv, l);
-      f->sym = fd.name;
-      f->ival = (i64)fd.off;
-      return f;
-    };
-    if (bk == K___builtin_va_start) {
-      if (!fn || !fn->variadic)
-        cError(l, "va_start used in a non-variadic function");
-      Expr* ap = vaPtr(assignment());
-      expect(T_COMMA);
-      assignment();
-      expect(T_RPAREN);
-      Expr* c = mk(EK::Call, types.tvoid, l);
-      c->builtin = BI_VASTART;
-      Vec<Expr*> a;
-      a.push(ap);
-      c->args = A.slice(a);
-      return c;
-    }
-    if (bk == K___builtin_va_end) {
-      Expr* ap = vaPtr(assignment());
-      expect(T_RPAREN);
-      return retypeVoid(ap);
-    }
-    if (bk == K___builtin_va_copy) {
-      Expr* d = vaPtr(assignment());
-      expect(T_COMMA);
-      Expr* s = vaPtr(assignment());
-      expect(T_RPAREN);
-      return retypeVoid(assign(deref(d, l), deref(s, l), l));
-    }
-    // __builtin_va_arg(ap, T): System V AMD64 ABI 3.5.7
-    Expr* ap = vaPtr(assignment());
-    expect(T_COMMA);
-    Type* ty = typeName_();
-    expect(T_RPAREN);
-    needComplete(ty, l);
-    noLongDouble(ty, l);
-    if (ty->kind == Type::Struct || ty->kind == Type::Array)
-      cError(l, "va_arg of aggregate type is not supported yet");
-    bool isFp = ty->isFloat();
-    Type* pu8 = types.ptr(types.tu8);
-    Vec<Stmt*> ss;
-    Var* pv = newVar(0, types.ptr(tvaTag), l);
-    ss.push(let(pv, ap, l));
-    Var* av = newVar(0, pu8, l);
-    ss.push(let(av, nullptr, l));
-    if (T.cc == CC_AAPCS64) {
-      u32 offField = isFp ? 4 : 3;
-      u32 topField = isFp ? 2 : 1;
-      i64 step = isFp ? 16 : 8;
-      Var* ov = newVar(0, types.ti32, l);
-      ss.push(let(ov, vaField(pv, offField), l));
-      // then: a = p->top + (isize)o; p->offs = o + step;
-      Vec<Stmt*> th;
-      Expr* ptrAdd = mk(EK::Binary, pu8, l);
-      ptrAdd->op = T_PLUS;
-      ptrAdd->a = vaField(pv, topField);
-      ptrAdd->b = cast(nameOf(ov, l), tintptr());
-      th.push(exprStmt(assign(nameOf(av, l), ptrAdd, l)));
-      th.push(exprStmt(assign(vaField(pv, offField), binary(T_PLUS, nameOf(ov, l), num(step, types.ti32, l), l), l)));
-      // else: a = p->__stack; p->__stack = a + 8;
-      Vec<Stmt*> el;
-      el.push(exprStmt(assign(nameOf(av, l), vaField(pv, 0), l)));
-      Expr* ovAdd = mk(EK::Binary, pu8, l);
-      ovAdd->op = T_PLUS;
-      ovAdd->a = nameOf(av, l);
-      ovAdd->b = num(8, tintptr(), l);
-      el.push(exprStmt(assign(vaField(pv, 0), ovAdd, l)));
-      Stmt* ifs = mkS(SK::If, l);
-      ifs->e = binary(T_LT, nameOf(ov, l), num(0, types.ti32, l), l);
-      ifs->then_ = mkS(SK::Block, l);
-      ifs->then_->body = A.slice(th);
-      ifs->else_ = mkS(SK::Block, l);
-      ifs->else_->body = A.slice(el);
-      ss.push(ifs);
-      return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
-    }
-    u32 offField = isFp ? 1 : 0;
-    i64 limit = isFp ? 160 : 40;
-    i64 step = isFp ? 16 : 8;
-    Var* ov = newVar(0, types.tu32, l);
-    ss.push(let(ov, vaField(pv, offField), l));
-    // then: a = p->reg_save_area + o; p->offset = o + step;
-    Vec<Stmt*> th;
-    Expr* ptrAdd = mk(EK::Binary, pu8, l);
-    ptrAdd->op = T_PLUS;
-    ptrAdd->a = vaField(pv, 3);
-    ptrAdd->b = cast(nameOf(ov, l), tintptr());
-    th.push(exprStmt(assign(nameOf(av, l), ptrAdd, l)));
-    th.push(exprStmt(assign(vaField(pv, offField), binary(T_PLUS, nameOf(ov, l), num(step, types.tu32, l), l), l)));
-    // else: a = p->overflow_arg_area; p->overflow_arg_area = a + 8;
-    Vec<Stmt*> el;
-    el.push(exprStmt(assign(nameOf(av, l), vaField(pv, 2), l)));
-    Expr* ovAdd = mk(EK::Binary, pu8, l);
-    ovAdd->op = T_PLUS;
-    ovAdd->a = nameOf(av, l);
-    ovAdd->b = num(8, tintptr(), l);
-    el.push(exprStmt(assign(vaField(pv, 2), ovAdd, l)));
-    Stmt* ifs = mkS(SK::If, l);
-    ifs->e = binary(T_LE, nameOf(ov, l), num(limit, types.tu32, l), l);
-    ifs->then_ = mkS(SK::Block, l);
-    ifs->then_->body = A.slice(th);
-    ifs->else_ = mkS(SK::Block, l);
-    ifs->else_->body = A.slice(el);
-    ss.push(ifs);
-    return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
-  }
-  if (key() == K___builtin_offsetof) {
-    at++;
-    expect(T_LPAREN);
-    Type* s = typeName_();
-    expect(T_COMMA);
-    Expr* e = deref(mk(EK::Null, types.ptr(s), l), l);
-    Sym n = ident("a member's name");
-    e = member(e, n, l);
-    while (k() == T_DOT || k() == T_LBRACK) {
-      if (accept(T_DOT)) {
-        e = member(e, ident("a member's name"), l);
-      } else {
-        at++;
-        Expr* idx = fold(expr());
-        expect(T_RBRACK);
-        if (e->ty->kind != Type::Array && e->ty->kind != Type::Ptr)
-          cError(l, "%s cannot be indexed", tn(e->ty));
-        needComplete(e->ty->elem, l);
-        e = index(e, idx, l);
-      }
-    }
-    expect(T_RPAREN);
-    Address a;
-    if (!lvAddress(e, a))
-      cError(l, "not a constant offset");
-    return num((u64)a.off, tuintptr(), l);
-  }
+  if (Expr* b = cxxPrimaryBuiltin(l))
+    return b;
   if (t.k != T_IDENT || key())
     cError(l, "expected an expression, found '%s'", at < toks.n ? S(t.s) : "end of file");
   std::string_view s = S(t.s);

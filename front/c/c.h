@@ -29,6 +29,7 @@ struct CTok {
   bool sp = false;     // white space before it
   bool noexp = false;  // a macro's name met within its own expansion
   Sym s = 0;           // its spelling
+  u32 hide = 0;        // Prosser hide-set index (0 = empty)
   Loc loc;
 };
 

@@ -44,7 +44,8 @@ namespace rivr_c {
   X(const_cast)                                                                                              \
   X(dynamic_cast)                                                                                            \
   X(typeid)                                                                                                  \
-  X(try) X(catch) X(throw)                                                                                   \
+  X(try)                                                                                                     \
+  X(catch) X(throw)                                                                                          \
       X(static_assert) X(constexpr) X(consteval) X(constinit) X(decltype)                                    \
           X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
               X(wchar_t) X(concept) X(requires)
@@ -1644,7 +1645,7 @@ struct CParser {
     i64 off = 0;
     bool any() const { return fn || var || str; }
   };
-  static bool lvAddress(Expr* e, Address& a) {
+  bool lvAddress(Expr* e, Address& a) const {
     switch (e->k) {
     case EK::Name:
       if (e->fn || !e->var->global || e->var->tls)
@@ -1667,7 +1668,7 @@ struct CParser {
     default: return false;
     }
   }
-  static bool address(Expr* e, Address& a) {
+  bool address(Expr* e, Address& a) const {
     switch (e->k) {
     case EK::Str:
       a.str = true;
@@ -1683,35 +1684,7 @@ struct CParser {
     default: return false;
     }
   }
-  struct ConstEnv {
-    Vec<Pair<Var*, i64>> vars;
-    u32 steps = 0;
-    u32 depth = 0;
-    bool find(Var* v, i64& out) const {
-      for (u32 i = vars.n; i-- > 0;)
-        if (vars[i].first == v) {
-          out = vars[i].second;
-          return true;
-        }
-      return false;
-    }
-    void set(Var* v, i64 val) {
-      for (u32 i = vars.n; i-- > 0;)
-        if (vars[i].first == v) {
-          vars[i].second = val;
-          return;
-        }
-      vars.push(makePair(v, val));
-    }
-  };
-  enum class EvalFlow : u8 { Next,
-                             Return,
-                             Break,
-                             Continue,
-                             Fail };
-  static EvalFlow evalConstStmt(Stmt* s, ConstEnv& env, i64& retVal, bool& hasRet);
-  static bool evalConstExpr(Expr* e, ConstEnv& env, i64& v);
-  static bool evalInt(Expr* e, i64& v);
+  bool evalInt(Expr* e, i64& v) const;
   // an integer constant expression as its literal; the operators fold theirs
   Expr* fold(Expr* e) {
     e = rv(e);
@@ -2186,6 +2159,7 @@ struct CParser {
   Expr* use(Ent* e, Sym s, const Loc& l);
   u32 valueDepth = 0;  // the block that gives a value, 0 for none
   Expr* primary();
+  Expr* cxxPrimaryBuiltin(const Loc& l);
   // 6.4.4.1 and 6.4.4.2
   Expr* number(const CTok& t);
   Expr* string();
@@ -3201,6 +3175,8 @@ struct CParser {
   Expr* cxxRequiresExpr(const Loc& l);
   void cxxSkipRequiresClause();
   void cxxParseTemplateDecl(bool inClass, u8 access);
+  void cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, CxxScope* sc, bool inClass, const Loc& l);
+  void cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l);
 
   // --- C++ Operator Overloading ---
   static const char* tokToOpName(u16 op);
