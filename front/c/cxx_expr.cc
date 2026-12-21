@@ -966,30 +966,7 @@ Expr* CParser::call(Expr* f) {
     do {
       Expr* a = assignment();
       if (av.n < np) {
-        Type* pt = ft->params[av.n];
-        if (pt->plain()->kind == Type::Ptr) {
-          Type* pe = pt->plain()->elem->plain();
-          Type* ae = a->ty->plain();
-          u64 boff = 0;
-          if (isLval(a)) {
-            if (ae == pe)
-              a = addrOf(a, pt);
-            else if (ae->kind == Type::Struct && pe->kind == Type::Struct &&
-                     baseOffset((CStruct*)ae->sd, (CStruct*)pe->sd, boff))
-              a = cxxPtrAdjust(addrOf(a, types.ptr(ae)), pt, (i64)boff, l);
-            else
-              a = convert(a, pt, "argument");
-          } else if (ae == pe && !isPtr(ae)) {
-            Vec<Stmt*> tmpSs;
-            a = cxxBindRef(a, pe, true, tmpSs, l);
-            if (tmpSs.n)
-              a = seq(tmpSs, a);
-          } else {
-            a = convert(a, pt, "argument");
-          }
-        } else {
-          a = convert(a, pt, "argument");
-        }
+        a = convert(a, ft->params[av.n], "argument");
       } else {
         // 6.5.2.2: the default argument promotions
         a = promote(a);
