@@ -307,6 +307,8 @@ Target* targetBPF();
 Target* targetBPFEB();
 void listTargets();
 Target* targetByName(std::string_view name);
+// Embedded JIT callers use the safe baseline when no host probing is available.
+inline void enableHostExts(Target&, bool) {}
 struct SpillStats {
   u32 stores = 0, loads = 0, folded = 0;
 };
