@@ -315,7 +315,7 @@ struct Lexer {
           p++;
           if (e && p < end && (*p == '+' || *p == '-'))
             p++;
-        } else if (ch == '\\' && isSplice()) {
+        } else if ((ch == '\\' && isSplice()) || (ch == '\'' && p + 1 < end && idCont(p[1]))) {
           spliced = true;
           break;
         } else {
@@ -327,8 +327,15 @@ struct Lexer {
       } else {
         buf.clear();
         buf.put(std::string_view(s, (size_t)(p - s)));
-        while (idCont(cur()) || *p == '.') {
-          bool e = *p == 'e' || *p == 'E' || *p == 'p' || *p == 'P';
+        for (;;) {
+          char ch = cur();
+          if (ch == '\'' && p + 1 < end && idCont(p[1])) {
+            p++;
+            continue;
+          }
+          if (!idCont(ch) && ch != '.')
+            break;
+          bool e = ch == 'e' || ch == 'E' || ch == 'p' || ch == 'P';
           take();
           if (e && (cur() == '+' || *p == '-'))
             take();
@@ -1135,6 +1142,7 @@ struct PP {
           "__builtin_abort",
           "__builtin_vsnprintf",
           "__builtin_addressof",
+          "__builtin_source_location",
           "__is_same",
           "__is_same_as",
           "__is_base_of",
@@ -1541,8 +1549,34 @@ void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>
     pp.include(found, Loc());
   }
   out.reserve(4096);
-  for (t = pp.next(); t.k != T_EOF; t = pp.next())
+  for (t = pp.next(); t.k != T_EOF; t = pp.next()) {
+    if (cxx && t.k == T_IDENT) {
+      std::string_view sv = S(t.s);
+      if (sv == "and")
+        t.k = T_ANDAND;
+      else if (sv == "or")
+        t.k = T_OROR;
+      else if (sv == "not")
+        t.k = T_BANG;
+      else if (sv == "bitand")
+        t.k = T_AMP;
+      else if (sv == "bitor")
+        t.k = T_PIPE;
+      else if (sv == "xor")
+        t.k = T_CARET;
+      else if (sv == "compl")
+        t.k = T_TILDE;
+      else if (sv == "and_eq")
+        t.k = T_AMPEQ;
+      else if (sv == "or_eq")
+        t.k = T_PIPEEQ;
+      else if (sv == "xor_eq")
+        t.k = T_CARETEQ;
+      else if (sv == "not_eq")
+        t.k = T_NE;
+    }
     out.push(t);
+  }
 }
 
 void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
@@ -1568,6 +1602,7 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("__EXCEPTIONS", "1");
     def("__cpp_exceptions", "199711L");
     def("__GXX_RTTI", "1");
+    def("__GXX_WEAK__", "1");
     def("__cpp_rtti", "199711L");
     def("__cplusplus", cxxStd >= 2023   ? "202302L"
                        : cxxStd >= 2020 ? "202002L"
@@ -1740,6 +1775,15 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__LDBL_HAS_INFINITY__", "1");
   def("__LDBL_HAS_QUIET_NAN__", "1");
   def("__LDBL_HAS_DENORM__", "1");
+  def("__SIZE_WIDTH__", w64 ? "64" : "32");
+  def("__PTRDIFF_WIDTH__", w64 ? "64" : "32");
+  def("__INTPTR_WIDTH__", w64 ? "64" : "32");
+  def("__UINTPTR_WIDTH__", w64 ? "64" : "32");
+  def("__SCHAR_WIDTH__", "8");
+  def("__SHRT_WIDTH__", "16");
+  def("__INT_WIDTH__", "32");
+  def("__LONG_WIDTH__", l64 ? "64" : "32");
+  def("__LONG_LONG_WIDTH__", "64");
   def("__WCHAR_TYPE__", T.pe ? "unsigned short" : isTarget("arm") ? "unsigned int"
                                                                   : "int");
   def("__ORDER_LITTLE_ENDIAN__", "1234");

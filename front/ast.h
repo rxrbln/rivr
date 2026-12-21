@@ -180,7 +180,7 @@ struct Expr {
   bool multiOk : 1;    // Call: may give several results (taken apart)
   bool ro : 1;         // read-only memory access (vtable lookup)
   u8 lit : 2;          // Unary, Binary: Sema::isLit once asked, 1 no, 2 yes
-  u8 cRank : 2;        // C integer rank for _Generic (1: long, 2: long long, 3: plain char)
+  u8 cRank : 3;        // C integer rank (1: long, 2: long long, 3: plain char, 4: char8/16/32_t, 5: wchar_t)
   bool cConst : 1;     // C++ const-qualified lvalue
   bool cXval : 1;      // C++ xvalue (rvalue reference result)
   bool cPtrConst : 1;  // C++ pointer-to-const (const T*)

@@ -40,6 +40,7 @@ struct Lower {
     u32 flag = 0;  // SSA var id + 1 for guarded dtor (0 = unguarded)
   };
   Vec<TempDtor> tempDtors;
+  u32 inExprBlock = 0;
   Vec<Inst*> callBuf, phiWork;
   RIVR_NOINLINE void emitDtor(const TempDtor& td) {
     if (cur->term())
@@ -2027,7 +2028,7 @@ struct Lower {
 
   RIVR_NOINLINE Inst* addr(Expr* e) {
     switch (e->k) {
-    case EK::Name: return slotAddr(e->var);
+    case EK::Name: return e->fn ? vnEmit(Op::Func, nullptr, nullptr, IT_W, e->fn->index) : slotAddr(e->var);
     case EK::Call: {
       Inst* a = call(e);
       if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
@@ -2078,6 +2079,10 @@ struct Lower {
         tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
       return a;
     }
+    case EK::Cast:
+      if (e->a && e->ty && e->ty->plain()->kind == Type::Struct)
+        return addr(e->a);
+      fatal("internal: expression is not addressable");
     default: fatal("internal: expression is not addressable");
     }
   }
@@ -2148,21 +2153,22 @@ struct Lower {
         storeStruct(dst, s->e, dstTy, dstAl);
       else
         v = rval(s->e);
-      runTempDtors(tm);
+      if (!inExprBlock)
+        runTempDtors(tm);
       return v;
     }
     case SK::Block: {
       Inst* v = nullptr;
-      u32 smark = scoped.n, vmark = scopedVars.n, mark = defers.n;
+      u32 vmark = scopedVars.n, mark = defers.n;
+      inExprBlock++;
       for (u32 k = 0; k < s->body.n; k++)
         if (k + 1 == s->body.n && s->tail && (!dst || s->body[k]->ty))
           v = evalStmt(s->body[k], dst, dstTy, dstAl);
         else
           stmt(s->body[k]);
+      inExprBlock--;
       runDefers(mark);
       defers.resize(mark);
-      endSlots(smark, false);
-      scoped.resize(smark);
       endVars(vmark);
       scopedVars.resize(vmark);
       return v;
@@ -2174,22 +2180,46 @@ struct Lower {
       Block* e0 = cur;
       u32 d0 = defs;
       Block *th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
+      Block* pre = cur;
+      Inst* zero = cnst(0);
       branch(s->e, th, el);
       seal(th);
       seal(el);
       for (int k = 0; k < 2; k++) {
         cur = k ? el : th;
         Stmt* arm = k ? s->else_ : s->then_;
+        u32 tm = tempDtors.n;
         if (dst) {
           if (arm->ty) {
             evalStmt(arm, dst, dstTy, dstAl);
+            for (u32 j = tm; j < tempDtors.n; j++) {
+              if (tempDtors[j].flag) {
+                writeVar(tempDtors[j].flag - 1, pre, zero);
+              } else {
+                u32 df = newTemp(IT_W);
+                writeVar(df, pre, zero);
+                writeVar(df, cur, cnst(1));
+                tempDtors[j].flag = df + 1;
+              }
+            }
             br(join);
           } else {
             stmt(arm);
+            runTempDtors(tm);
           }
         } else {
           if (Inst* v = evalStmt(arm))
             writeVar(tv, cur, v);
+          for (u32 j = tm; j < tempDtors.n; j++) {
+            if (tempDtors[j].flag) {
+              writeVar(tempDtors[j].flag - 1, pre, zero);
+            } else {
+              u32 df = newTemp(IT_W);
+              writeVar(df, pre, zero);
+              writeVar(df, cur, cnst(1));
+              tempDtors[j].flag = df + 1;
+            }
+          }
           br(join);
         }
       }
@@ -2521,7 +2551,8 @@ struct Lower {
         scopedVars.push(v->id);
         dbgValue(v->id, val);
       }
-      runTempDtors(tm);
+      if (!inExprBlock)
+        runTempDtors(tm);
       break;
     }
     case SK::Assign: {
@@ -2592,7 +2623,8 @@ struct Lower {
         }
         store(a, val, (u32)l->ty->size(), l->ty->vol, lvClass(l));
       }
-      runTempDtors(tm);
+      if (!inExprBlock)
+        runTempDtors(tm);
       break;
     }
     case SK::Expr: {
@@ -2601,7 +2633,8 @@ struct Lower {
         addr(s->e);
       else
         rval(s->e);
-      runTempDtors(tm);
+      if (!inExprBlock)
+        runTempDtors(tm);
       break;
     }
     case SK::If: {
@@ -2616,7 +2649,9 @@ struct Lower {
         if (el)
           seal(el);
         cur = th;
+        u32 tm = tempDtors.n;
         stmt(curIf->then_);
+        runTempDtors(tm);
         br(join);
         if (!el)
           break;
@@ -2625,7 +2660,9 @@ struct Lower {
           curIf = curIf->else_;
           continue;
         }
+        tm = tempDtors.n;
         stmt(curIf->else_);
+        runTempDtors(tm);
         br(join);
         break;
       }
@@ -3115,6 +3152,7 @@ struct Lower {
     loops.clear();
     defers.clear();
     tempDtors.clear();
+    inExprBlock = 0;
     ehScopes.clear();
     curEhPad = 0;
     curEhAction = 0;

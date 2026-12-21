@@ -3956,7 +3956,7 @@ void X86::emit(MFunc& f, Obj& o) {
   X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2), macho, krnl);
   e.fma4 = ext & EXT_FMA4;
   e.pic = pic;
-  e.gottpoff = pic && object;
+  e.gottpoff = object;
   e.pe = pe;
   // the thunk of the PC base (the anchor of the code that precedes it in
   // the layout is the previous sizing round's, unchanged in the last one)
