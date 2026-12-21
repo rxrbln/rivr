@@ -38,7 +38,18 @@ TCC=${TCC:-}
 VEC=1
 if [ -z "$RIVR_OBJ_DIR" ]; then
 	T=$($RIVR --host-target)
-	case $T in x86-64) X=${EXTS-avx2 avx512} ;; arm64) X=${EXTS-sve sve2} ;; rv64) X=${EXTS-v} ;; *) X=${EXTS-} ;; esac
+	case $T in
+	x86-64) X=${EXTS-avx2 avx512} ;;
+	arm64) if [ "${EXTS+set}" != set ]; then
+		f=" $(sed -n 's/^Features[^:]*: *//p' /proc/cpuinfo 2>/dev/null | head -1) " X=
+		case $f in *" asimddp "*) X="$X dotprod" ;; esac
+		case $f in *" sve "*) X="$X sve" ;; esac
+		case $f in *" sve2 "*) X="$X sve2" ;; esac
+		X=${X# }
+	else X=$EXTS; fi ;;
+	rv64) X=${EXTS-v} ;;
+	*) X=${EXTS-} ;;
+	esac
 	tests/bench/novec.sh "$RIVR $OPT" "" && VEC=
 	[ -z "$VEC" ] && tests/bench/novec.sh "$RIVR $OPT" "$X" && BENCH_SCALAR=1
 fi

@@ -38,7 +38,14 @@ x86-64) if [ "${EXTS+set}" != set ]; then
 	case $f in *" avx512f "*) case $f in *" avx512bw "*) case $f in *" avx512vl "*) EXTS="$EXTS avx512" ;; esac ;; esac ;; esac
 	EXTS=${EXTS# }
 fi ;;
-arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; mips64*) EXTS=${EXTS-pref} ;; sparc) EXTS=${EXTS-v8$([ "$(tests/remote.sh -m)" = sparc64 ] && echo " v8plus vis2")} ;; sparc64) EXTS=${EXTS-$(tests/remote.sh -c | tr , "\n" | grep -x -E "vis[23]" | tail -1)} ;; *) EXTS=${EXTS-} ;;
+arm64) if [ "${EXTS+set}" != set ]; then
+	f=" $(tests/remote.sh -c) " EXTS=
+	case $f in *" asimddp "*) EXTS="$EXTS dotprod" ;; esac
+	case $f in *" sve "*) EXTS="$EXTS sve" ;; esac
+	case $f in *" sve2 "*) EXTS="$EXTS sve2" ;; esac
+	EXTS=${EXTS# }
+fi ;;
+rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; mips64*) EXTS=${EXTS-pref} ;; sparc) EXTS=${EXTS-v8$([ "$(tests/remote.sh -m)" = sparc64 ] && echo " v8plus vis2")} ;; sparc64) EXTS=${EXTS-$(tests/remote.sh -c | tr , "\n" | grep -x -E "vis[23]" | tail -1)} ;; *) EXTS=${EXTS-} ;;
 esac
 SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards nn16}
 # rivr-vec only where the vector unit of the baseline changes the code; on a
