@@ -414,9 +414,11 @@ pub struct Dir {
         isize k = 0;
         bool any = false;
         while true {
-            if (pos >= len) {
-                i64 n = read(fd, &raw[0], 2048);
-                if (n <= 0) {
+            if pos >= len {
+                i64 n = read(fd, &raw[0], countof(raw) as i64);
+                if n <= 0 {
+                    if (n < 0)
+                        err = n;
                     if (!any)
                         return false;
                     break;
@@ -432,7 +434,7 @@ pub struct Dir {
                 break;
             }
             any = true;
-            if (k < 255) {
+            if k < countof(ent) - 1 {
                 ent[k] = c;
                 k += 1;
             }

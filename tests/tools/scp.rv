@@ -589,13 +589,12 @@ fn bool raw_send(*u8 buf, isize n) {
     isize off = 0;
     while off < n {
         i64 r = write(1, &buf[off], (n - off) as i64);
-        if (r > 0) {
+        if (r > 0)
             off += r as isize;
-        } else if (r == -EINTR) {
+        else if (r == -EINTR)
             continue;
-        } else {
+        else
             return false;
-        }
     }
     true
 }
@@ -604,13 +603,12 @@ fn bool raw_read_exact(*u8 buf, isize n) {
     isize off = 0;
     while off < n {
         i64 r = read(0, &buf[off], (n - off) as i64);
-        if (r > 0) {
+        if (r > 0)
             off += r as isize;
-        } else if (r == -EINTR) {
+        else if (r == -EINTR)
             continue;
-        } else {
+        else
             return false;
-        }
     }
     true
 }
@@ -647,7 +645,7 @@ fn bool raw_read_ack() {
         return false;
     if (b == 0)
         return true;
-    if (b == 1 || b == 2) {
+    if b == 1 || b == 2 {
         String msg;
         if (raw_read_line(&msg, MAX_LINE) && msg.len() > 0)
             fprintf(stderr, "%s\n", msg.c());
@@ -658,7 +656,7 @@ fn bool raw_read_ack() {
 }
 
 fn bool raw_sink(*u8 target, bool target_is_dir, *u8 buf, isize depth) {
-    if (depth > MAX_DEPTH) {
+    if depth > MAX_DEPTH {
         raw_send_err(2, "scp: directory nesting too deep");
         return false;
     }
@@ -671,20 +669,20 @@ fn bool raw_sink(*u8 target, bool target_is_dir, *u8 buf, isize depth) {
         u8 code = 0;
         if (!raw_read_exact(&code, 1))
             return depth == 0;
-        if (code == 1 || code == 2) {
+        if code == 1 || code == 2 {
             String msg;
             if (raw_read_line(&msg, MAX_LINE) && msg.len() > 0)
                 fprintf(stderr, "%s\n", msg.c());
             return false;
         }
         String line;
-        if (!raw_read_line(&line, MAX_LINE)) {
+        if !raw_read_line(&line, MAX_LINE) {
             raw_send_err(2, "scp: truncated header");
             return false;
         }
         switch code {
         case 'T':
-            if (!parse_time_line(line.view(), &mtime, &atime)) {
+            if !parse_time_line(line.view(), &mtime, &atime) {
                 raw_send_err(2, "scp: invalid time header");
                 return false;
             }
@@ -692,7 +690,7 @@ fn bool raw_sink(*u8 target, bool target_is_dir, *u8 buf, isize depth) {
             if (!raw_send_ack())
                 return false;
         case 'E':
-            if (depth == 0) {
+            if depth == 0 {
                 raw_send_err(2, "scp: unexpected end of directory");
                 return false;
             }
@@ -703,11 +701,11 @@ fn bool raw_sink(*u8 target, bool target_is_dir, *u8 buf, isize depth) {
             u32 mode = 0;
             u64 sz = 0;
             Str name;
-            if (!parse_cd_line(line.view(), &mode, &sz, &name) || !is_safe_basename(name)) {
+            if !parse_cd_line(line.view(), &mode, &sz, &name) || !is_safe_basename(name) {
                 raw_send_err(2, "scp: invalid directory name");
                 return false;
             }
-            if (!o.recursive) {
+            if !o.recursive {
                 raw_send_err(2, "scp: directory without -r");
                 return false;
             }
@@ -737,7 +735,7 @@ fn bool raw_sink(*u8 target, bool target_is_dir, *u8 buf, isize depth) {
             u32 mode = 0;
             u64 sz = 0;
             Str name;
-            if (!parse_cd_line(line.view(), &mode, &sz, &name) || !is_safe_basename(name)) {
+            if !parse_cd_line(line.view(), &mode, &sz, &name) || !is_safe_basename(name) {
                 raw_send_err(2, "scp: invalid file name");
                 return false;
             }
@@ -747,11 +745,11 @@ fn bool raw_sink(*u8 target, bool target_is_dir, *u8 buf, isize depth) {
             else
                 dest.append(target);
             i64 fd = open(dest.c(), O_WRONLY | O_CREAT | O_TRUNC, (mode & 0xfff) as i64);
-            if (fd < 0) {
+            if fd < 0 {
                 raw_send_err(1, "scp: open failed");
                 return false;
             }
-            if (!raw_send_ack()) {
+            if !raw_send_ack() {
                 close(fd);
                 return false;
             }
@@ -759,7 +757,7 @@ fn bool raw_sink(*u8 target, bool target_is_dir, *u8 buf, isize depth) {
             bool wr_err = false;
             while rem > 0 {
                 isize want = if (rem > SCP_CHUNK as u64) SCP_CHUNK else (rem as isize);
-                if (!raw_read_exact(buf, want)) {
+                if !raw_read_exact(buf, want) {
                     close(fd);
                     return false;
                 }
@@ -770,7 +768,7 @@ fn bool raw_sink(*u8 target, bool target_is_dir, *u8 buf, isize depth) {
             close(fd);
             if (!raw_read_ack())
                 return false;
-            if (wr_err) {
+            if wr_err {
                 raw_send_err(1, "scp: write error");
                 return false;
             }
@@ -790,15 +788,21 @@ fn bool raw_sink(*u8 target, bool target_is_dir, *u8 buf, isize depth) {
 }
 
 fn bool raw_send_entry(*u8 path, *u8 buf, isize depth) {
-    if (depth > MAX_DEPTH)
+    if depth > MAX_DEPTH {
+        raw_send_err(2, "scp: directory nesting too deep");
         return false;
+    }
     Stat st;
-    if (stat(path, &st) < 0)
+    if stat(path, &st) < 0 {
+        raw_send_err(1, "scp: stat failed");
         return false;
+    }
     String hdr;
     if st.is_dir() {
-        if (!o.recursive)
+        if !o.recursive {
+            raw_send_err(1, "scp: not a regular file");
             return false;
+        }
         hdr.push('D');
         append_mode4(&hdr, st.mode);
         hdr.append(" 0 ");
@@ -807,7 +811,8 @@ fn bool raw_send_entry(*u8 path, *u8 buf, isize depth) {
         if (!raw_send(hdr.c(), hdr.len()) || !raw_read_ack())
             return false;
         Dir dir(path);
-        if (!dir.ok()) {
+        if !dir.ok() {
+            raw_send_err(1, "scp: opendir failed");
             return false;
         }
         *u8 name = null;
@@ -822,11 +827,13 @@ fn bool raw_send_entry(*u8 path, *u8 buf, isize depth) {
             return false;
         return true;
     }
-    if (!st.is_reg()) {
+    if !st.is_reg() {
+        raw_send_err(1, "scp: not a regular file");
         return false;
     }
     i64 fd = open(path);
-    if (fd < 0) {
+    if fd < 0 {
+        raw_send_err(1, "scp: open failed");
         return false;
     }
     hdr.push('C');
@@ -836,7 +843,7 @@ fn bool raw_send_entry(*u8 path, *u8 buf, isize depth) {
     hdr.push(' ');
     hdr.append(base_name(Str(path)));
     hdr.push('\n');
-    if (!raw_send(hdr.c(), hdr.len()) || !raw_read_ack()) {
+    if !raw_send(hdr.c(), hdr.len()) || !raw_read_ack() {
         close(fd);
         return false;
     }
@@ -846,7 +853,10 @@ fn bool raw_send_entry(*u8 path, *u8 buf, isize depth) {
         isize want = if (rem > SCP_CHUNK as u64) SCP_CHUNK else (rem as isize);
         i64 nr = read(fd, buf, want as i64);
         if nr > 0 {
-            if (!raw_send(buf, nr as isize)) { err = true; break; }
+            if !raw_send(buf, nr as isize) {
+                err = true;
+                break;
+            }
             rem -= nr as u64;
         } else if nr == -EINTR {
             continue;
@@ -856,7 +866,8 @@ fn bool raw_send_entry(*u8 path, *u8 buf, isize depth) {
         }
     }
     close(fd);
-    if (err) {
+    if err {
+        raw_send_err(1, "scp: read error");
         return false;
     }
     if (!raw_send_ack() || !raw_read_ack())
@@ -873,16 +884,18 @@ fn isize main(isize argc, **u8 argv) {
 
     if (o.port < 1 || o.port > 65535)
         usage_error("invalid port '%d'", o.port);
-    if (o.to_server || o.from_server) {
+    if o.to_server || o.from_server {
         if (a.operands < 1)
             usage_error("need target");
         *u8 target = a.operand(0);
         [SCP_CHUNK]u8 buf;
-        if (o.to_server) {
+        if o.to_server {
             Stat st;
             bool is_dir = o.target_dir || (stat(target, &st) == 0 && st.is_dir());
             return if (raw_sink(target, is_dir, &buf[0], 0)) 0 else 1;
         }
+        if (!raw_read_ack())
+            return 1;
         return if (raw_send_entry(target, &buf[0], 0)) 0 else 1;
     }
     if (a.operands < 2)
