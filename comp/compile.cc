@@ -133,6 +133,10 @@ static void defaultLibDir(StrBuf& out) {
     exe.resize(exe.n * 2);
   }
 #endif
+  if (hasStd("/lib/rivr")) {
+    out.put("/lib/rivr");
+    return;
+  }
 }
 static Vec<u8> loadedPath;  // by the interned real path
 static bool loadOnce(Module& m, const char* path, bool imported = false, bool fromLib = false) {

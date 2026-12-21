@@ -26,7 +26,9 @@
 #endif
 
 const char* hostTarget() {
-#if defined(_WIN64) && (defined(_M_X64) || defined(__x86_64__))
+#if defined(RIVR_HOST_TARGET)
+  return RIVR_HOST_TARGET;
+#elif defined(_WIN64) && (defined(_M_X64) || defined(__x86_64__))
   return "x86-64-windows";
 #elif defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
   return "i386-windows";

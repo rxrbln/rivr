@@ -48,21 +48,6 @@ pub fn i64 clock_gettime(i64 clk, *i64 sec, *i64 nsec) {
     if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC)
         return -22;
     bool rtc = clk == CLOCK_REALTIME;
-    if rtc {
-        [32]u8 pbuf;
-        i64 pn = krnl_readfile("/proc/rtc", &pbuf[0], 31);
-        if pn > 0 && pbuf[0] >= '0' && pbuf[0] <= '9' {
-            i64 s = 0;
-            isize pi = 0;
-            while pi < pn as isize && pbuf[pi] >= '0' && pbuf[pi] <= '9' {
-                s = s * 10 + (pbuf[pi] - '0') as i64;
-                pi += 1;
-            }
-            *sec = s;
-            *nsec = 0;
-            return 0;
-        }
-    }
     i64 fd = krnl_open(if (rtc) "/dev/rtc" else "/dev/time", O_RDONLY);
     if (fd < 0)
         return fd;
@@ -114,7 +99,7 @@ pub fn i64 clock_settime(i64 clk, i64 sec, i64 nsec) {
     }
     buf[len] = '\n';
     len = len + 1;
-    if (krnl_writefile("/proc/rtc", &buf[0], len) < 0)
+    if (krnl_writefile("/dev/rtc", &buf[0], len) < 0)
         return -5;
     0
 }

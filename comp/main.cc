@@ -119,6 +119,9 @@ static void usage() {
 
 int formatMain(int argc, char** argv);
 
+#ifdef RIVR_HOST_TARGET
+extern "C"
+#endif
 int main(int argc, char** argv) {
 #ifdef _MSC_VER
   // the output's bytes as they are: no CR before each LF, in files open()
