@@ -8608,6 +8608,16 @@ void Opt::run() {
   }
   if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops())
     irCleanup(f, false);
+  if (f->hasEh && pruneDeadEh(f)) {
+    irCleanup(f);
+    if (!f->hasEh && M.level >= 2) {
+      changed = false;
+      deadSlots();
+      simplify();
+      if (changed)
+        irCleanup(f);
+    }
+  }
   verify("opt-memory");
   if (!lean() && slpVectorize(M, f)) {
     irCleanup(f, false);

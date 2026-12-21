@@ -1482,6 +1482,25 @@ struct Inliner {
     }
     Vec<u8> preOpted;
     preOpted.assign(M.funcs.n, 0);
+    Vec<u8> noThrow;
+    noThrow.assign(M.funcs.n, 0);
+    auto computeNoThrow = [&](IRFunc* f) -> u8 {
+      if (!f->blocks.n || f->hasEh)
+        return 0;
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts) {
+          if (i->dead)
+            continue;
+          if (i->op == Op::CallInd || i->op == Op::Asm)
+            return 0;
+          if (i->op == Op::Call) {
+            u32 ci = (u32)i->imm;
+            if (ci >= noThrow.n || !noThrow[ci])
+              return 0;
+          }
+        }
+      return 1;
+    };
     Vec<Inst*> calls;
     Vec<u8> atEntry;
     Vec<u8> inLoop;
@@ -1735,6 +1754,13 @@ struct Inliner {
             sb += s.size;
           slotBytes[fi] = sb;
         }
+        if (f->hasEh && pruneDeadEh(f, &noThrow)) {
+          irCleanup(f);
+          own[fi] = hasOwnFrame(f);
+          costs[fi] = cost(M, f);
+          isLeaf[fi] = leaf(f);
+        }
+        noThrow[fi] = computeNoThrow(f);
       }
   }
 };

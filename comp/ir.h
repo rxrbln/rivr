@@ -1058,6 +1058,7 @@ inline bool isMemOrAddrOp(Op o) {
 }
 u32 markReachable(IRFunc* f);
 void irCleanup(IRFunc* f, bool cyclicDce = true);
+bool pruneDeadEh(IRFunc* f, const Vec<u8>* noThrow = nullptr);
 // unreachable blocks lose their edges out (also cycles of them), so walks
 // over predecessors see only reachable blocks
 void cutUnreachable(IRFunc* f);

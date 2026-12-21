@@ -2577,11 +2577,13 @@ struct Lower {
     if (s->k != SK::Block)
       curLoc = s->loc;
     stmtOf(s);
-    endSlots(mark, s->k != SK::Block);
-    if (s->k == SK::Block) {
-      scoped.resize(mark);
-      endVars(vmark);
-      scopedVars.resize(vmark);
+    if (!inExprBlock) {
+      endSlots(mark, s->k != SK::Block);
+      if (s->k == SK::Block) {
+        scoped.resize(mark);
+        endVars(vmark);
+        scopedVars.resize(vmark);
+      }
     }
   }
   RIVR_NOINLINE void stmtOf(Stmt* s) {

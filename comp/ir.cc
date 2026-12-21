@@ -2239,6 +2239,51 @@ void ensureDominators(IRFunc* f) {
     irRPO(f);
 }
 
+// Clear ehPadIdx on blocks that cannot throw; drop f->hasEh when none remain.
+bool pruneDeadEh(IRFunc* f, const Vec<u8>* noThrow) {
+  if (!f->hasEh)
+    return false;
+  bool changed = false;
+  bool anyEh = false;
+  for (Block* b : f->blocks) {
+    if (!b->ehPadIdx)
+      continue;
+    bool canThrow = false;
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      if (i->op == Op::CallInd || i->op == Op::Asm) {
+        canThrow = true;
+        break;
+      }
+      if (i->op == Op::Call) {
+        u32 ci = (u32)i->imm;
+        if (!noThrow || ci >= noThrow->n || !(*noThrow)[ci]) {
+          canThrow = true;
+          break;
+        }
+      }
+    }
+    if (!canThrow) {
+      b->ehPadIdx = 0;
+      b->ehAction = 0;
+      changed = true;
+    } else {
+      anyEh = true;
+    }
+  }
+  if (!anyEh) {
+    f->ehPads.clear();
+    f->ehTypes.clear();
+    f->ehActions.clear();
+    f->hasEh = false;
+    changed = true;
+  }
+  if (changed)
+    f->cfgEpoch++;
+  return changed;
+}
+
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom) {
   ensureDominators(f);
   u32 nb = f->blocks.n;
