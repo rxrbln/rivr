@@ -79,8 +79,33 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
         for (isize j = 0; j < len; j += 1)
             args[j] = path[j];
     }
+    String old_env;
+    bool had_env = false;
+    if envp != null {
+        i64 efd = krnl_open("/proc/env", O_RDONLY);
+        if efd >= 0 {
+            [512]u8 eb;
+            while true {
+                i64 en = krnl_read(efd, &eb[0], countof(eb) as i64);
+                if (en <= 0)
+                    break;
+                old_env.append(&eb[0], en as isize);
+            }
+            krnl_close(efd);
+            had_env = true;
+        }
+        String new_env;
+        for (isize i = 0; envp[i] != null; i += 1) {
+            isize n = strlen(envp[i]) as isize;
+            new_env.append(envp[i], n);
+            new_env.push(0);
+        }
+        krnl_writefile("/proc/env", new_env.c(), new_env.len() as i64);
+    }
     i64 r = krnl_ring_call(KRNL_OP_EXEC, 0, elf_buf as usize as u64, total as u32,
         KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, (&args[0]) as usize as u64, len as u64);
+    if (envp != null && had_env)
+        krnl_writefile("/proc/env", old_env.c(), old_env.len() as i64);
     free(elf_buf);
     r
 }

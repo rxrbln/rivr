@@ -10,6 +10,7 @@ import std.io;
 import std.sys;
 import std.fs;
 import std.proc;
+import std.signal;
 import std.str;
 import std.string;
 import std.bufio;
@@ -569,6 +570,12 @@ struct SavedFd {
 
 const isize MAX_TRAPS = 32;
 
+struct Job {
+    i64 id, pid;
+    *u8 cmd;
+    bool stopped;
+}
+
 struct Shell {
     *Map<StrKey, Var> vars;
     *Map<StrKey, *Node> funcs;
@@ -576,6 +583,8 @@ struct Shell {
     Vec<*u8> args;  // positional parameters $1..$N
     Vec<LocalFrame> locals;
     Vec<i64> bg_pids;
+    Vec<Job> jobs;
+    i64 next_job_id;
     [MAX_TRAPS]*u8 traps;
     *u8 arg0;
     i64 last_status, last_bg_pid;
@@ -595,6 +604,40 @@ struct Shell {
         aliases = a;
         arg0 = dup_cstr("sh");
         last_optind = 1;
+        next_job_id = 1;
+    }
+
+    fn i64 add_job(i64 pid, *u8 cmd, bool stopped) {
+        i64 id = next_job_id;
+        next_job_id += 1;
+        Job j = { .id = id, .pid = pid, .cmd = dup_cstr(if (cmd != null) cmd else "job"), .stopped = stopped };
+        jobs.push(j);
+        id
+    }
+
+    fn remove_job_idx(isize idx) {
+        free(jobs.at(idx).cmd);
+        for (isize k = idx + 1; k < jobs.len(); k += 1)
+            jobs.data()[k - 1] = *jobs.at(k);
+        jobs.pop();
+        if (jobs.len() == 0)
+            next_job_id = 1;
+    }
+
+    fn reap_jobs(bool notify) {
+        isize i = 0;
+        while i < jobs.len() {
+            *Job j = jobs.at(i);
+            i32 st = 0;
+            i64 w = waitpid(j.pid, &st, WNOHANG);
+            if w > 0 || w < 0 {
+                if (notify && interactive)
+                    fprintf(stderr, "[%d] Done  %s\n", j.id, j.cmd);
+                remove_job_idx(i);
+                continue;
+            }
+            i += 1;
+        }
     }
 
     fn clear_traps() {
@@ -806,17 +849,56 @@ struct Shell {
     }
 
     fn load_env(**u8 envp) {
-        if (envp == null)
-            return;
-        for (isize i = 0; envp[i] != null; i += 1) {
-            *u8 e = envp[i];
-            isize eq = 0;
-            while (e[eq] != 0 && e[eq] != '=')
-                eq += 1;
-            if e[eq] == '=' && eq > 0 {
-                *u8 k = dup_bytes(e, eq);
-                set_var(k, &e[eq + 1], true, false);
-                free(k);
+        bool loaded = false;
+        if envp != null {
+            for (isize i = 0; envp[i] != null; i += 1) {
+                *u8 e = envp[i];
+                isize eq = 0;
+                while (e[eq] != 0 && e[eq] != '=')
+                    eq += 1;
+                if e[eq] == '=' && eq > 0 {
+                    *u8 k = dup_bytes(e, eq);
+                    set_var(k, &e[eq + 1], true, false);
+                    free(k);
+                    loaded = true;
+                }
+            }
+        }
+        // On krnl, inherited environment is exposed via /proc/env (NUL-delimited NAME=value).
+        if !loaded {
+            i64 efd = open("/proc/env");
+            if efd >= 0 {
+                String raw;
+                [512]u8 eb;
+                while true {
+                    i64 n = read(efd, &eb[0], sizeof(eb) as i64);
+                    if (n <= 0)
+                        break;
+                    raw.append(&eb[0], n as isize);
+                }
+                close(efd);
+                *u8 p = raw.c();
+                isize pos = 0;
+                isize total = raw.len();
+                while pos < total {
+                    isize start = pos;
+                    while (pos < total && p[pos] != 0)
+                        pos += 1;
+                    isize elen = pos - start;
+                    if elen > 0 {
+                        isize eq = 0;
+                        while (eq < elen && p[start + eq] != '=')
+                            eq += 1;
+                        if eq > 0 && eq < elen {
+                            *u8 k = dup_bytes(&p[start], eq);
+                            *u8 v = dup_bytes(&p[start + eq + 1], elen - eq - 1);
+                            set_var(k, v, true, false);
+                            free(k);
+                            free(v);
+                        }
+                    }
+                    pos += 1;
+                }
             }
         }
         if (get_var("IFS") == null)
@@ -3620,7 +3702,8 @@ fn bool is_builtin(*u8 name) {
         strcmp(name, "exec") == 0 || strcmp(name, "exit") == 0 || strcmp(name, "return") == 0 ||
         strcmp(name, "break") == 0 || strcmp(name, "continue") == 0 || strcmp(name, ".") == 0 ||
         strcmp(name, "source") == 0 || strcmp(name, "type") == 0 || strcmp(name, "command") == 0 ||
-        strcmp(name, "wait") == 0 || strcmp(name, "umask") == 0 || strcmp(name, "let") == 0 ||
+        strcmp(name, "wait") == 0 || strcmp(name, "jobs") == 0 || strcmp(name, "fg") == 0 ||
+        strcmp(name, "bg") == 0 || strcmp(name, "umask") == 0 || strcmp(name, "let") == 0 ||
         strcmp(name, "alias") == 0 || strcmp(name, "unalias") == 0 || strcmp(name, "trap") == 0 ||
         strcmp(name, "getopts") == 0
 }
@@ -4601,6 +4684,78 @@ fn i64 bi_wait(*Shell sh, isize argc, **u8 argv) {
         }
     }
     sh.bg_pids.clear();
+    sh.reap_jobs(false);
+    0
+}
+
+fn isize find_job_arg(*Shell sh, isize argc, **u8 argv) {
+    if (sh.jobs.len() == 0)
+        return -1;
+    if (argc < 2)
+        return sh.jobs.len() - 1;
+    *u8 s = argv[1];
+    if (s[0] == '%')
+        s = &s[1];
+    if (s[0] == 0 || s[0] == '+' || s[0] == '%')
+        return sh.jobs.len() - 1;
+    Str st(s);
+    i64 want, bool ok = st.to_i64();
+    if (!ok)
+        return -1;
+    for (isize i = 0; i < sh.jobs.len(); i += 1)
+        if (sh.jobs.at(i).id == want || sh.jobs.at(i).pid == want)
+            return i;
+    -1
+}
+
+fn i64 bi_jobs(*Shell sh) {
+    sh.reap_jobs(false);
+    for (isize i = 0; i < sh.jobs.len(); i += 1) {
+        *Job j = sh.jobs.at(i);
+        *u8 state = if (j.stopped) "Stopped" else "Running";
+        printf("[%d] %s  %d  %s\n", j.id, state, j.pid, j.cmd);
+    }
+    0
+}
+
+fn i64 bi_fg(*Shell sh, isize argc, **u8 argv) {
+    sh.reap_jobs(false);
+    isize idx = find_job_arg(sh, argc, argv);
+    if idx < 0 {
+        fprintf(stderr, "sh: fg: no such job\n");
+        return 1;
+    }
+    i64 pid = sh.jobs.at(idx).pid;
+    bool stopped = sh.jobs.at(idx).stopped;
+    if (sh.interactive)
+        printf("%s\n", sh.jobs.at(idx).cmd);
+    if (stopped)
+        kill(pid, SIGCONT);
+    sh.remove_job_idx(idx);
+    i32 status = 0;
+    while true {
+        i64 w = waitpid(pid, &status, 0);
+        if (w == -EINTR)
+            continue;
+        if (w < 0)
+            return 1;
+        break;
+    }
+    i64 sig = (status & 0x7f) as i64;
+    if (sig != 0) 128 + sig else ((status >> 8) & 0xff) as i64
+}
+
+fn i64 bi_bg(*Shell sh, isize argc, **u8 argv) {
+    sh.reap_jobs(false);
+    isize idx = find_job_arg(sh, argc, argv);
+    if idx < 0 {
+        fprintf(stderr, "sh: bg: no such job\n");
+        return 1;
+    }
+    *Job j = sh.jobs.at(idx);
+    kill(j.pid, SIGCONT);
+    j.stopped = false;
+    printf("[%d] %s &\n", j.id, j.cmd);
     0
 }
 
@@ -5117,6 +5272,12 @@ fn i64 run_builtin(*Shell sh, isize argc, **u8 argv, *Redir redirs, *Vec<*u8> en
     }
     if (strcmp(cmd, "wait") == 0)
         return bi_wait(sh, argc, argv);
+    if (strcmp(cmd, "jobs") == 0)
+        return bi_jobs(sh);
+    if (strcmp(cmd, "fg") == 0)
+        return bi_fg(sh, argc, argv);
+    if (strcmp(cmd, "bg") == 0)
+        return bi_bg(sh, argc, argv);
     if (strcmp(cmd, "umask") == 0)
         return bi_umask(argc, argv);
     if (strcmp(cmd, "let") == 0)
@@ -5509,6 +5670,11 @@ fn i64 exec_node(*Shell sh, *Node n, bool no_errexit) {
         if pid > 0 {
             sh.last_bg_pid = pid;
             sh.bg_pids.push(pid);
+            *u8 label = if (n.left != null && n.left.kind == NodeKind.Simple && n.left.nwords > 0)
+                n.left.words[0] else "job";
+            i64 jid = sh.add_job(pid, label, false);
+            if (sh.interactive)
+                fprintf(stderr, "[%d] %d\n", jid, pid);
         }
         sh.last_status = 0;
         return 0;
@@ -5817,7 +5983,7 @@ fn tab_complete(*Shell sh, *u8 ps1, *String line, *isize cur) {
 
     if is_cmd && slash < 0 {
         *u8 builtins =
-            "cd pwd echo printf export unset set shift exit return eval exec read test true false type alias unalias umask trap wait kill local readonly source";
+            "cd pwd echo printf export unset set shift exit return eval exec read test true false type alias unalias umask trap wait jobs fg bg kill local readonly source";
         isize bi = 0;
         while builtins[bi] != 0 {
             while (builtins[bi] == ' ')
@@ -6254,11 +6420,14 @@ fn isize main(isize argc, **u8 argv) {
         Vec<*u8> hist;
         String line;
         while !sh.exiting {
+            sh.reap_jobs(true);
             if (!read_interactive_line(&sh, &hist, &line))
                 break;
             hist_push(&hist, line.c());
             eval_string(&sh, line.c());
         }
+        for (isize ji = 0; ji < sh.jobs.len(); ji += 1)
+            free(sh.jobs.at(ji).cmd);
         for (isize hi = 0; hi < hist.len(); hi += 1)
             free(*hist.at(hi));
         return run_exit_trap(&sh) as isize;
