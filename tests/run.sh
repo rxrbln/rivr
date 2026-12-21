@@ -190,8 +190,8 @@ vector_variants() {
 # the linker and C compiler of objects: ld.lld and clang, for IA-64 and
 # m68k (which they lack) the cross binutils and gcc in $IA64_CROSS and
 # $M68K_CROSS, for Alpha $ALPHA_LD and $ALPHA_CC, for 32-bit SPARC (ld.lld
-# lacks it) a GNU ld in $SPARC32_LD, for PA-RISC those of $HPPA_CROSS, for
-# SuperH (neither has it) $SH4_LD and $SH4_CC, for i860 the port's binutils
+# lacks it) a GNU ld in $SPARC32_LD, for PA-RISC those of $HPPA_CROSS
+# (32-bit with libgcc's $$dyncall), for SuperH (neither has it) $SH4_LD and $SH4_CC, for i860 the port's binutils
 # and gcc in $I860_CROSS, for Blackfin (neither has it) GNU ld and gcc in
 # $BFIN_LD and $BFIN_CC, its C caller with libgcc's soft floats and run by
 # the GNU simulator in $BFIN_SIM (rivr's runner decodes only the
@@ -245,7 +245,7 @@ obj_cc() {
 	esac
 }
 # libraries of the C compiler's code and its runner, where not the target's
-obj_libs() { case $1 in bfin) $BFIN_CC -print-libgcc-file-name ;; esac; }
+obj_libs() { case $1 in bfin) $BFIN_CC -print-libgcc-file-name ;; hppa) ${HPPA_CROSS}gcc -print-libgcc-file-name ;; esac; }
 obj_run() { case $1 in bfin) echo "$BFIN_SIM" ;; *) echo "$RUN" ;; esac; }
 
 # the C compiler of programs using rivr shared objects and the target's
