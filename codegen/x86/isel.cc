@@ -5498,7 +5498,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   bool over = false;
   for (Slot& sl : f.slots)
     over |= sl.align > 16;
-  if (f.hasAlloca || (over && (m32 || !pe)))
+  if (f.hasAlloca || (over && realign))
     reserveRegs(mf, RC_INT, RBP);
   s.run();
   if (s.pcb)

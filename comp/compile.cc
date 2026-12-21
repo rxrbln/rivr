@@ -951,6 +951,8 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.cc = T.cc;
   M.regStack = T.regStack;
   M.framePtr = T.framePtr;
+  M.stackAlign = T.stackAlign;
+  M.slotAlign = T.realign ? 1u << 30 : std::max(T.stackAlign, 8u);
   M.features = features;
   M.vec = T.vec;
   if (!(features & FT_VEC) && T.wordLanes && !(opt.noFeatures & FT_VEC)) {
@@ -1994,6 +1996,9 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       if (!live[k])
         releaseBody(M.funcs[k]);
     }
+  for (IRFunc* f : M.funcs)
+    if (done[f->index])
+      alignSlots(M, f);
   if (!T.fpu || !hasAtomics(M.features))
     unsupportedOps(M, T, live, done);
   if (T.softFloat) {

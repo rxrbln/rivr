@@ -914,6 +914,9 @@ struct IRModule {
   bool fast = false;         // -ffast-math: approximate division and square root (VC_FAPPROX)
   bool strictAlias = false;  // -fstrict-aliasing: TypeClass disambiguates (-O2)
   u32 wordBits = 64;         // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
+  // the alignment frames keep, and that slots may claim (larger where the
+  // backend realigns frames without alloca): above it alignSlots' rounding
+  u32 stackAlign = 16, slotAlign = 16;
   bool bigEndian = false;
   u8 abiExt = 0;  // AbiExt of the target
   // constant products of at most this many signed digits become shifts and
@@ -1205,6 +1208,7 @@ bool reroll(IRModule& m, IRFunc* f, Block* h, Rerolled& out);
 void unreroll(IRFunc* f, Rerolled& r);
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
+void alignSlots(IRModule& m, IRFunc* f);
 // binary16 operations the target lacks: in f32, rounded back (comp/half.cc)
 void expandHalf(IRModule& m, IRFunc* f);
 // IEEE 754 soft-float lowering for targets without an FPU (comp/softfp.cc)

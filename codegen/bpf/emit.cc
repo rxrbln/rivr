@@ -109,6 +109,7 @@ static constexpr char names[] =
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 BPF::BPF(bool be) {
+  stackAlign = 8;
   name = be ? "bpfeb" : "bpfel";
   bigEndian = be;
   is64 = true;

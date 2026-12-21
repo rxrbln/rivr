@@ -106,6 +106,7 @@ constexpr u32 MAX_INST_BYTES = 12;
 constexpr u32 LSETUP_REACH = 2046, LSETUP_START = 30, LSETUP_BYTES = 4;
 
 BFIN::BFIN() {
+  stackAlign = 4;
   name = "bfin";
   dwarfSP = SP;
   dwarfRA = DWARF_RETS;

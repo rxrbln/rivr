@@ -97,6 +97,7 @@ static constexpr char names[] =
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 I860::I860() {
+  stackAlign = 8;
   name = "i860";
   is64 = false;
   elfMachine = 7;  // EM_860

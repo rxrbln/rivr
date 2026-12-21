@@ -1823,11 +1823,56 @@ bool expandCalls(const IRModule& m, const Inst* i) {
 }
 
 void expand(IRModule& m, IRFunc* f) {
+  alignSlots(m, f);
   expandHalf(m, f);
   lowerSwitches(m, f);
   lowerWordVectors(m, f);
   Expander e(m, f);
   e.run();
+}
+
+// slots aligned beyond the types' 8 bytes and what the frames keep: grown by
+// the difference, their address rounded up at run time (with alloca the frame
+// is not realigned)
+void alignSlots(IRModule& m, IRFunc* f) {
+  u32 keep = m.stackAlign, lim = f->hasAlloca ? std::max(keep, 8u) : m.slotAlign;
+  Vec<u32> want;
+  want.resize(f->slots.n);
+  bool any = false;
+  for (u32 k = 0; k < f->slots.n; k++) {
+    Slot& s = f->slots[k];
+    want[k] = s.align > lim ? s.align : 0;
+    if (want[k]) {
+      s.size += s.align - keep;
+      s.align = keep;
+      any = true;
+    }
+  }
+  if (!any)
+    return;
+  for (Block* b : f->blocks)
+    for (u32 j = 0; j < b->insts.n; j++) {
+      Inst* i = b->insts[j];
+      if (i->dead || i->op != Op::Slot || !want[(u32)i->imm])
+        continue;
+      i64 a = want[(u32)i->imm];
+      Inst *c = f->newInst(Op::Const, IT_W, b, i->loc), *t = f->newInst(Op::Add, IT_W, b, i->loc);
+      Inst *n = f->newInst(Op::Const, IT_W, b, i->loc), *r = f->newInst(Op::And, IT_W, b, i->loc);
+      c->imm = a - 1;
+      n->imm = -a;
+      replaceAllUses(i, r);
+      addArg(t, i);
+      addArg(t, c);
+      addArg(r, t);
+      addArg(r, n);
+      Inst* seq[] = {c, t, n, r};
+      for (Inst* x : seq)
+        b->insts.insert(++j, x);
+    }
+  // the variable's offset in its slot is known at run time only
+  for (DbgVar& v : f->dbgVars)
+    if (v.slot >= 0 && want[(u32)v.slot])
+      v.slot = -1;
 }
 
 void lowerWordVectors(IRModule& m, IRFunc* f) {

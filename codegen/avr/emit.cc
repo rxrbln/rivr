@@ -71,6 +71,7 @@ enum : u32 { IO_RAMPZ = 0x3b,
              RAMEND = 0x21ff };
 
 AVR::AVR() {
+  stackAlign = 1;
   name = "avr";
   is64 = false;
   word16 = true;

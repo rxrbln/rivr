@@ -191,6 +191,7 @@ enum : u32 { DP_AND = 0,
              DP_MVN = 15 };
 
 ARM32::ARM32(bool krnl) : krnl(krnl) {
+  stackAlign = 8;  // AAPCS at public interfaces
   name = krnl ? "arm-krnl" : "arm";
   is64 = false;
   elfMachine = 40;        // EM_ARM

@@ -139,6 +139,7 @@ static constexpr char names[] =
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 M68K::M68K() {
+  stackAlign = 4;
   name = "m68k";
   dwarfSP = SP;
   dwarfRA = RA_DWARF;

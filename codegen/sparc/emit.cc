@@ -142,6 +142,7 @@ const u32 GSR = NPHYS - 2;  // VIS's graphics status register, the same way
 const u32 YREG = NPHYS - 3;  // %y, the same way
 
 SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
+  stackAlign = w64 ? 16 : 8;
   name = v9 ? (krnl ? "sparc64-krnl" : "sparc64") : (krnl ? "sparc-krnl" : "sparc");
   bigEndian = true;
   is64 = v9;
