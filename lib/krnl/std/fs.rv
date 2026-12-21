@@ -56,6 +56,21 @@ fn isize find_key(*u8 buf, *u8 key, isize klen) {
     -1
 }
 
+fn *u8 ext2_ctl_path(*u8 path, **u8 rel_out) {
+    if has_prefix(path, "/ext2/", 6) && path[6] != 0 {
+        *rel_out = &path[6];
+        return "/ext2/.ctl";
+    }
+    if path[0] == '/' && path[1] != 0 &&
+        !has_prefix(path, "/proc/", 6) && !has_prefix(path, "/dev/", 5) &&
+        !has_prefix(path, "/tmp/", 5) && !has_prefix(path, "/boot/", 6) &&
+        !has_prefix(path, "/srv/", 5) && !has_prefix(path, "/fs/", 4) {
+        *rel_out = &path[1];
+        return "/.ctl";
+    }
+    null
+}
+
 pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     KrnlStatInfo info;
     i64 r = KRNL_ERR_AGAIN;
@@ -69,20 +84,22 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     sx.nlink = 1;
     sx.uid = 0;
     sx.gid = 0;
-    sx.mode = (ftype | (if (info.kind == 2) 0o755 else 0o644)) as u16;
+    sx.mode = (ftype | (if (info.kind == 2 || (info.kind == 1 && has_prefix(path, "/boot/", 6))) 0o755 else 0o644)) as u16;
     sx.ino = info.inode as u64;
     sx.size = info.size as u64;
     sx.blocks = info.blocks as u64;
     sx.mtime_sec = 0;
     sx.mtime_nsec = 0;
 
-    // For /ext2/* paths, query real mode/nlink/size/mtime in one batched 4-SQE /ext2/.ctl transaction.
-    if info.kind != 3 && has_prefix(path, "/ext2/", 6) && path[6] != 0 {
+    // For ext2 paths (mounted at / or /ext2), query real mode/nlink/size/mtime in one batched 4-SQE .ctl transaction.
+    *u8 rel = null;
+    *u8 ctl = if (info.kind != 3) ext2_ctl_path(path, &rel) else null;
+    if ctl != null && rel != null {
         [104]u8 cmd;
         isize cl = buf_append(&cmd[0], 0, countof(cmd), "stat ");
-        cl = buf_append(&cmd[0], cl, countof(cmd), &path[6]);
+        cl = buf_append(&cmd[0], cl, countof(cmd), rel);
         [128]u8 resp;
-        i64 rn = krnl_ctl_query("/ext2/.ctl", &cmd[0], cl as i64, &resp[0], countof(resp));
+        i64 rn = krnl_ctl_query(ctl, &cmd[0], cl as i64, &resp[0], countof(resp));
         if rn > 5 && has_prefix(&resp[0], "mode=", 5) {
             u64 perm = parse_num_base(&resp[0], 5, 8);
             sx.mode = (ftype | (perm as u32 & 0o7777)) as u16;
@@ -122,11 +139,13 @@ pub fn i64 chmod(*u8 path, i64 mode) {
     oct[4] = ' ';
     oct[5] = 0;
     [104]u8 cmd;
-    if has_prefix(path, "/ext2/", 6) {
+    *u8 rel = null;
+    *u8 ctl = ext2_ctl_path(path, &rel);
+    if ctl != null && rel != null {
         isize cl = buf_append(&cmd[0], 0, 104, "chmod ");
         cl = buf_append(&cmd[0], cl, 104, &oct[0]);
-        cl = buf_append(&cmd[0], cl, 104, &path[6]);
-        return if (krnl_writefile("/ext2/.ctl", &cmd[0], cl as i64) > 0) 0 else -1;
+        cl = buf_append(&cmd[0], cl, 104, rel);
+        return if (krnl_writefile(ctl, &cmd[0], cl as i64) > 0) 0 else -1;
     }
     if has_prefix(path, "/fs/", 4) {
         isize cl = buf_append(&cmd[0], 0, 104, "chmod ");

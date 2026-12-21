@@ -4545,8 +4545,8 @@ fn *u8 find_in_path(*Shell sh, *u8 cmd) {
         return null;
     }
     *u8 path = sh.get_var("PATH");
-    if (path == null)
-        path = "/usr/local/bin:/usr/bin:/bin";
+    if (path == null || path[0] == 0)
+        path = "/bin:/boot:/ext2/bin:/usr/bin";
     isize i = 0, n = strlen(path) as isize;
     while i <= n {
         isize st = i;
@@ -6000,7 +6000,7 @@ fn tab_complete(*Shell sh, *u8 ps1, *String line, *isize cur) {
         }
         *u8 path = sh.get_var("PATH");
         if (path == null || path[0] == 0)
-            path = "/ext2/bin:/boot:/bin:/usr/bin";
+            path = "/bin:/boot:/ext2/bin:/usr/bin";
         isize pi = 0;
         while path[pi] != 0 {
             isize ps = pi;
