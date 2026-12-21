@@ -207,7 +207,8 @@ enum RelKind : u16 { REL_IMM64,
                      REL_GPREL22 };  // REL_PCREL21B, REL_GPREL22 | slot << 4
 
 struct IA64 : Target {
-  IA64();
+  bool krnl;
+  IA64(bool krnl = false);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;

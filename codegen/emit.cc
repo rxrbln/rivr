@@ -1318,8 +1318,10 @@ static const auto& targetRegistry() {
 #endif
 #ifdef RIVR_BACKEND_IA64
       {"ia64", "ia64", targetIA64},
+      {"ia64-krnl", "ia64", targetIA64Krnl},
 #else
       {"ia64", "ia64", nullptr},
+      {"ia64-krnl", "ia64", nullptr},
 #endif
 #ifdef RIVR_BACKEND_ARM32
       {"arm", "arm32", targetARM32},

@@ -144,8 +144,8 @@ static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
 static bool fits22(i64 v) { return v >= -(1 << 21) && v < (1 << 21); }
 
-IA64::IA64() {
-  name = "ia64";
+IA64::IA64(bool krnl) : krnl(krnl) {
+  name = krnl ? "ia64-krnl" : "ia64";
   elfMachine = 50;  // EM_IA_64
   elfFlags = 0x10;  // EF_IA_64_ABI64
   // the frame table's CFA on the register stack (gdb's numbers): ar.bsp plus the
@@ -153,8 +153,8 @@ IA64::IA64() {
   dwarfSP = 351;
   dwarfRA = 320;
   regStack = true;
-  pageSize = 0x10000;
-  baseAddr = 0x4000000000000000ull;  // region 2, the text region of Linux
+  pageSize = krnl ? 4096 : 0x10000;
+  baseAddr = krnl ? 0x1000000000ull : 0x4000000000000000ull;
   cc = CC_IA64;
   abiExt = ABI_EXT_NONE;
   // multiplication in the float unit, division and square root by helpers;
@@ -271,7 +271,7 @@ void IA64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   case SYSCALL:
     uses.push(R15);
     for (u32 k = 0; k < m.aux; k++)
-      uses.push(OUT0 + k);
+      uses.push(krnl ? (16u + k) : (OUT0 + k));
     defs.push(R8);
     clobber = true;
     break;
@@ -830,9 +830,9 @@ struct Bundle {
 };
 
 struct IaEmitter : Emitter {
-  Target& T;
+  IA64& T;
   bool gpRel22 = false;
-  IaEmitter(MFunc& fn, Obj& ob, Target& t) : Emitter(fn, ob), T(t) {
+  IaEmitter(MFunc& fn, Obj& ob, IA64& t) : Emitter(fn, ob), T(t) {
     u64 bytes = T.object ? 0 : ob.text.n;
     if (ob.ir)
       for (const Global& g : ob.ir->globals)
@@ -1599,8 +1599,17 @@ struct IaEmitter : Emitter {
       x.lat = 2;
       break;
     }
-    // the error flag r10 is -1 with the error number in r8
+    // the error flag r10 is -1 with the error number in r8 (Linux); krnl uses break 0x80000 with direct r8 return
     case SYSCALL: {
+      if (T.krnl) {
+        Ins& x = add(U_M, breakM(0x80000));
+        x.r(R15);
+        for (u32 k = 0; k < m.aux; k++)
+          x.r(16u + k);
+        x.w(R8);
+        x.flags = SF_BARRIER;
+        break;
+      }
       Ins& x = add(U_M, breakM(0x100000));
       x.r(R15);
       x.w(R8);
@@ -5682,7 +5691,7 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     o.text.push(0);
   o.startOff = o.text.n;
   if (args)
-    bundle(o.text, 0x01, allocOp(R2, 2, 0), adds(33, 16, SP), adds(SP, -16, SP));
+    bundle(o.text, 0x01, allocOp(R2, 2, 0), adds(33, krnl ? 0 : 16, SP), adds(SP, -16, SP));
   else
     bundle(o.text, 0x01, allocOp(R2, 1, 0), adds(SP, -16, SP), NOP[U_I]);
   // gp for gp-relative globals and pic: movl gp = __gp (or start of text)
@@ -5694,6 +5703,29 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   o.relocs.push(Reloc{o.text.n, REL_PCREL21B | 2 << 4, RS_FUNC, mainIdx, 0});
   bundle(o.text, 0x11, args ? inc9(opc(5) | fld(3, 30, 6) | fld(32, 6, 7) | fld(33, 20, 7), 8, false) : NOP[U_M], NOP[U_I], brCall(0));
+  if (krnl) {
+    auto st = [](u32 x6, u32 ad, u32 val) { return opc(4) | fld(x6, 30, 6) | fld(val, 13, 7) | fld(ad, 20, 7); };
+    // r14 = exit_code; SP = (SP & ~63) - 1344
+    bundle(o.text, 0x01, mainTy != IT_VOID ? adds(14, 0, R8) : addl(14, 0), aImm8(0xb, 0, SP, -64, SP), NOP[U_I]);
+    bundle(o.text, 0x01, adds(SP, -1344, SP), NOP[U_I], NOP[U_I]);
+    // r15 = SP, r16 = SP + 1344; zero 1344 bytes (abi::IoRing)
+    bundle(o.text, 0x01, adds(R15, 0, SP), adds(16, 1344, SP), NOP[U_I]);
+    bundle(o.text, 0x01, inc9(opc(5) | fld(0x33, 30, 6) | fld(0, 13, 7) | fld(R15, 20, 7), 8, true), NOP[U_I], NOP[U_I]);
+    bundle(o.text, 0x01, NOP[U_M], cmpOp(CMP_LTU, false, false, 6, 7, R15, 16), NOP[U_I]);
+    bundle(o.text, 0x11, NOP[U_M], NOP[U_I], disp21(brCond() | fld(6, 0, 6), -2));
+    // Populate IoRing: [SP+4]=1, [SP+16]=16, [SP+20]=15, [SP+64]=5 (kExit), [SP+92]=r14
+    bundle(o.text, 0x01, adds(17, 4, SP), addl(18, 1), NOP[U_I]);
+    bundle(o.text, 0x01, st(0x32, 17, 18), adds(17, 16, SP), addl(18, 16));
+    bundle(o.text, 0x01, st(0x32, 17, 18), adds(17, 20, SP), addl(18, 15));
+    bundle(o.text, 0x01, st(0x32, 17, 18), adds(17, 64, SP), addl(18, 5));
+    bundle(o.text, 0x01, st(0x30, 17, 18), adds(17, 92, SP), NOP[U_I]);
+    bundle(o.text, 0x01, st(0x32, 17, 14), addl(R15, 1), adds(16, 0, SP));
+    bundle(o.text, 0x01, addl(17, 0), NOP[U_I], NOP[U_I]);
+    bundle(o.text, 0x01, breakM(0x80000), NOP[U_I], NOP[U_I]);
+    bundle(o.text, 0x11, NOP[U_M], NOP[U_I], disp21(brCond(), 0));
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   bundle(o.text, 0x01, mainTy != IT_VOID ? adds(32, 0, R8) : addl(32, 0), addl(R15, 1025), NOP[U_I]);
   bundle(o.text, 0x01, breakM(0x100000), NOP[U_I], NOP[U_I]);
   o.startSize = o.text.n - o.startOff;
@@ -5793,4 +5825,5 @@ u8 IA64::symKind(u16 op) {
 
 }  // namespace ia64
 
-Target* targetIA64() { return new ia64::IA64(); }
+Target* targetIA64() { return new ia64::IA64(false); }
+Target* targetIA64Krnl() { return new ia64::IA64(true); }

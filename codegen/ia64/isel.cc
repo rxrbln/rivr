@@ -39,8 +39,8 @@ static const VecForm vecForms[] = {
 namespace {
 
 struct Sel : ISel {
-  bool saveGp;
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool gp) : ISel(m, fn, out), saveGp(gp) {
+  bool saveGp, krnl;
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool gp, bool k) : ISel(m, fn, out), saveGp(gp), krnl(k) {
     vec = vecForms;
     nvec = countof(vecForms);
     zeroReg = R0;
@@ -557,7 +557,7 @@ struct Sel : ISel {
     for (Inst* a : i->args)
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
-      putMov(OUT0 + k - 1, av[k]);
+      putMov(krnl ? (16u + k - 1) : (OUT0 + k - 1), av[k]);
     putMov(R15, av[0]);
     MInst& c = putP(SYSCALL);
     c.aux = av.n - 1;
@@ -1506,7 +1506,7 @@ struct Sel : ISel {
 }  // namespace
 
 void IA64::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, pic || object);
+  Sel s(m, f, mf, pic || object, krnl);
   s.run();
 }
 
