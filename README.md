@@ -393,6 +393,7 @@ build/rivr --target arm64 -O2 prog.rv -o p   # cross-compile to another target
 build/rivr --cpu +avx2 -O2 prog.rv -o prog   # select CPU model or ISA extension (+EXT / -EXT)
 build/rivr --jit -O2 prog.rv                 # compile and execute in-process
 build/rivr -c -O2 lib.rv -o lib.o            # relocatable object for system linker
+build/rivr --pic -c lib.c -o lib.o         # x86-64 ELF object with interposable exports
 build/rivr -shared -O2 lib.rv -o libx.so     # shared library
 build/rivr -g -O2 prog.rv -o prog            # DWARF debug info (-g never changes generated code)
 build/rivr --format -i prog.rv               # format source per STYLE.md

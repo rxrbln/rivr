@@ -779,6 +779,17 @@ part_shared() {
 	[ -n "$root" ] && srun="$RUN -L $root"
 	case $RUN in tests/*|-|batch) scc= ;; esac
 	if [ -n "$scc" ] && command -v ${scc%% *} > /dev/null && { [ -z "$root" ] || [ -d "$root" ]; }; then
+		if [ "$TARGET" = x86-64 ]; then
+			if $RIVR --target "$TARGET" "$OPT" --pic -c tests/shared/interpose.c -o "$OUT/interpose.o" &&
+				$scc -shared -o "$OUT/libinterpose.so" "$OUT/interpose.o" &&
+				$scc -DDRIVER tests/shared/interpose.c -L"$OUT" -linterpose -Wl,-rpath,"$PWD/$OUT" -o "$OUT/interpose" &&
+				$srun "$OUT/interpose"; then
+				pass=$((pass+1))
+			else
+				echo "FAIL $TARGET $OPT shared (ELF interposition)"
+				fail=$((fail+1))
+			fi
+		fi
 		for v in main pie dl; do
 			case $v in
 			main) $scc -O2 -o $OUT/shared-$v tests/shared/main.c -L$OUT -lshared -Wl,-rpath,$PWD/$OUT ;;

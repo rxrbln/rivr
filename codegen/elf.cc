@@ -1356,7 +1356,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       bool fn = r.skind != RS_DATA;
       bool tls = !fn && r.sym < o.dataTls.n && o.dataTls[r.sym];
       bool customD = !fn && (dSecOv[r.sym] != 0 || o.dataSec[r.sym] == Global::NONE || o.dataExport[r.sym] == 2);
-      bool own = !fn && (customD || tls || (T.elfRel && dataSym[r.sym]));
+      bool own = !fn && (customD || tls || x.named || (T.elfRel && dataSym[r.sym]));
       i64 a = r.addend + x.addend + (fn || own ? 0 : (i64)dOffOv[r.sym]);
       u32 s = r.skind == RS_LAYOUT ? gpSym : fn ? funcSym[r.sym]
                                          : own  ? dataSym[r.sym]
@@ -1385,7 +1385,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       if (r.sect != sect)
         continue;
       bool fn = r.skind != RS_DATA;
-      bool customD = !fn && (dSecOv[r.sym] != 0 || o.dataSec[r.sym] == Global::NONE || o.dataExport[r.sym] == 2);
+      bool customD = !fn && (dSecOv[r.sym] != 0 || o.dataSec[r.sym] == Global::NONE || o.dataExport[r.sym] == 2 ||
+                             (T.pic && o.dataExport[r.sym]));
       u32 type = r.skind == RS_FDESC ? T.elfFptrWord : T.elfAbsWord;
       u32 s = fn ? funcSym[r.sym] : customD ? dataSym[r.sym]
                                             : secSym[o.dataSec[r.sym]];

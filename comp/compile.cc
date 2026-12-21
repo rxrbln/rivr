@@ -1970,6 +1970,11 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       if (!live[k])
         releaseBody(M.funcs[k]);
   }
+  // A PIC object's exported calls may resolve to another definition at load time.
+  if (opt.object && T.pic && !T.pe && !T.macho)
+    for (IRFunc* f : M.funcs)
+      if (f->exported)
+        f->noinline = true;
   if (opt.optLevel && !opt.noInline) {
     u32 firstNew = M.funcs.n;
     inlineCalls(M, !lib, !opt.dumpIr);

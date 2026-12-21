@@ -116,6 +116,7 @@ struct Sel : ISel {
   };
   Vec<FMask> fmasks;
   bool m32 = false;  // i386
+  bool picObject = false;
   // a float type in SSE registers (i386: by the extensions in scal, none
   // where vectors hold the xmm registers; else the x87)
   u32 scal = 0;
@@ -464,6 +465,9 @@ struct Sel : ISel {
 
   void selImm(u32 d, i64 v) override { putU(MOVRI, d, v); }
   void selFConst(u32 d, Inst* i) override { fconst(d, i); }
+  bool globalViaGot(u32 index) const {
+    return picObject && (M.globals[index].exported || M.globals[index].undef);
+  }
   u32 selSym(Inst* i) override {
     if (laBlock != cb) {
       laBlock = cb;
@@ -482,6 +486,10 @@ struct Sel : ISel {
     m.nd = 1;
     m.r[0] = t;
     m.sym = (u32)i->imm;
+    if (op == P_LA)
+      m.imm = globalViaGot(m.sym);
+    else if (op == P_LAF && !here && picObject)
+      m.imm = M.funcs[m.sym]->exported;
     if (pcb) {
       m.nu = 1;
       m.r[1] = pcb;
@@ -769,7 +777,8 @@ struct Sel : ISel {
     if (pcb)
       return false;
     Addr r = address(a, size);
-    if ((r.index && (!m32 || !idx)) || !r.base || r.base->op != ::Op::Global || M.globals[(u32)r.base->imm].tls)
+    if ((r.index && (!m32 || !idx)) || !r.base || r.base->op != ::Op::Global ||
+        M.globals[(u32)r.base->imm].tls || globalViaGot((u32)r.base->imm))
       return false;
     m.flags = MF_DATA;
     m.sym = (u32)r.base->imm;
@@ -2901,7 +2910,7 @@ struct Sel : ISel {
   // a permute control loaded from a global, read by the permutes from memory
   bool ctlMem(Inst* c) const {
     return !evex() && !pcb && c->op == ::Op::VLoad && c->aux == 2 && c->args[0]->op == ::Op::Global &&
-           !M.globals[(u32)c->args[0]->imm].tls;
+           !M.globals[(u32)c->args[0]->imm].tls && !globalViaGot((u32)c->args[0]->imm);
   }
   RIVR_NOINLINE static bool onlyCtl(Inst* c) {
     for (Inst* u : c->users)
@@ -5475,6 +5484,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       mf.order[RC_FP].push(XMM0 + (r + 6) % 14);
   }
   s.m32 = m32;
+  s.picObject = object && pic && !m32 && !pe && !macho;
   s.scal = vec && !(ext & (EXT_MMX | EXT_3DNOW)) ? 0 : ext;
   s.T = this;
   s.tgt = this;
