@@ -14,7 +14,6 @@ import std.net;
 import std.uring;
 
 const i64 URING_EPERM = 1;
-const i64 URING_ENOSYS = 38;
 
 fn bool check_sizes() {
     if sizeof(IoSqringOffsets) != 40 || sizeof(IoCqringOffsets) != 40 ||
@@ -267,7 +266,7 @@ fn isize main() {
         return 1;
     Ring r(32);
     if !r.ok() {
-        if (r.err == -URING_ENOSYS || r.err == -URING_EPERM)
+        if (r.err == -ENOSYS || r.err == -URING_EPERM)
             return 0;
         fprintf(stderr, "uring: Ring setup failed err=%d\n", r.err);
         return 1;

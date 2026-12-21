@@ -43,6 +43,8 @@ pub const i64 SIGIO = 29;
 pub const i64 SIGSYS = 31;
 pub const i64 SIG_MAX = 64;  // the highest signal number
 pub const i64 EAGAIN = 11;
+pub const i64 ENOSYS = 38;
+pub const i64 EADDRINUSE = 98;
 pub const i64 SA_RESTART = 0x10000000;
 pub const i64 SIGSET_SIZE = 8;
 
@@ -142,7 +144,6 @@ const isize ENOSPC = 28;
 const isize EPIPE = 32;
 const isize ERANGE = 34;
 const isize ENAMETOOLONG = 36;
-const isize ENOSYS = 38;
 const isize ENOTEMPTY = 39;
 const isize EOVERFLOW = 75;
 const isize EALREADY = 114;
@@ -565,7 +566,7 @@ fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
             [WSADATA_BYTES]u8 data;
             // version 2.2
             if ((syscall("ws2_32.dll!WSAStartup", 0x0202, &data[0]) as u32) != 0)
-                return -ENOSYS;
+                return -(ENOSYS as isize);
             sockets = net;
         }
         s = syscall("ws2_32.dll!socket", a, b, c) as isize;
@@ -633,7 +634,7 @@ fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
         return wdone(syscall("ws2_32.dll!setsockopt", s, b, c, d, e));
     }
     if (nr != NR_PPOLL as isize)
-        return -ENOSYS;
+        return -(ENOSYS as isize);
     // the sockets among the b records at a, for c ms (-1: no limit). select
     // waits, as it tells a connection that failed on every Windows (WSAPoll
     // as of Windows 10 2004); its sets are a count and that many sockets
@@ -994,7 +995,7 @@ fn isize path_op(isize nr, isize a, isize b, isize c) {
     if (nr == NR_CHDIR as isize)
         return done(syscall("kernel32.dll!SetCurrentDirectoryW", &w[0]));
     if (a != AT_FDCWD as isize)
-        return -ENOSYS;
+        return -(ENOSYS as isize);
     if (nr == NR_MKDIRAT as isize)
         return done(syscall("kernel32.dll!CreateDirectoryW", &w[0], 0));
     done(if ((c & AT_REMOVEDIR as isize) != 0) syscall("kernel32.dll!RemoveDirectoryW",
@@ -1005,7 +1006,7 @@ fn isize path_op(isize nr, isize a, isize b, isize c) {
 fn isize rename_op(isize a, isize b, isize c, isize d) {
     [PATH_UNITS]u16 from, to;
     if (a != AT_FDCWD as isize || c != AT_FDCWD as isize)
-        return -ENOSYS;
+        return -(ENOSYS as isize);
     if (!wide(b, &from[0]) || !wide(d, &to[0]))
         return -ENAMETOOLONG;
     done(syscall("kernel32.dll!MoveFileExW", &from[0], &to[0], 1))
@@ -1038,7 +1039,7 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     if (nr == NR_EXIT as isize)
         syscall("kernel32.dll!ExitProcess", a);
     if (nr == NR_OPENAT as isize)
-        return if (a == AT_FDCWD as isize) open(b, c as i64) else -ENOSYS;
+        return if (a == AT_FDCWD as isize) open(b, c as i64) else -(ENOSYS as isize);
     if (nr == NR_CLOSE as isize)
         return done(syscall("kernel32.dll!CloseHandle", handle(a)));
     if nr == NR_LSEEK as isize {
@@ -1052,7 +1053,7 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     // anonymous memory only (MEM_COMMIT | MEM_RESERVE)
     if nr == NR_MMAP as isize {
         if ((d & MAP_ANONYMOUS as isize) == 0)
-            return -ENOSYS;
+            return -(ENOSYS as isize);
         isize p = syscall("kernel32.dll!VirtualAlloc", a, b, 0x3000, protection(c)) as isize;
         return if (p == 0) -ENOMEM else p;
     }
@@ -1097,7 +1098,7 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     if (nr == NR_GETCWD as isize)
         return getcwd_op(a, b);
     if (nr == NR_STATX as isize)
-        return if (a == AT_FDCWD as isize) stat(b, c, e as usize as *u8) else -ENOSYS;
+        return if (a == AT_FDCWD as isize) stat(b, c, e as usize as *u8) else -(ENOSYS as isize);
     if (nr == NR_GETDENTS64 as isize)
         return entries(a, b as usize as *u8, c);
     // handles fit Linux's two ints: only their low 32 bits are significant
@@ -1130,13 +1131,13 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     }
     // F_DUPFD: any free descriptor
     if (nr == NR_FCNTL as isize)
-        return if (b == 0) dup(a) else -ENOSYS;
+        return if (b == 0) dup(a) else -(ENOSYS as isize);
     // FileEndOfFileInfo
     if nr == NR_FTRUNCATE as isize {
         i64 end = b as i64;
         return done(syscall("kernel32.dll!SetFileInformationByHandle", handle(a), 6, &end, 8));
     }
-    -ENOSYS
+    -(ENOSYS as isize)
 }
 
 // the library's system calls. Inlined (not at -O0), a call's number selects

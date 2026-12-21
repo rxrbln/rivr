@@ -11,7 +11,7 @@ fn main() {
     i64 l = tcp_listen(lo, 0);
     u16 port = sock_local_port(l);
     printf("listen=%d port=%d taken=%d\n", (l >= 0) as i64, (port != 0) as i64,
-        tcp_listen(lo, port));
+        (tcp_listen(lo, port) == -EADDRINUSE) as i64);
 
     PollFd p = { .fd = l as i32, .events = POLLIN };
     printf("idle=%d", poll(&p, 1, 20));
@@ -34,9 +34,10 @@ fn main() {
     buf[n] = 0;
     printf(" read=%d %s", n, &buf[0]);
     set_nonblock(c, true);
-    printf(" empty=%d", read(c, &buf[0], 1));
+    printf(" empty=%d", (read(c, &buf[0], 1) == -EAGAIN) as i64);
     set_nonblock(c, false);
-    printf(" dontwait=%d", syscall(NR_RECVFROM, c, &buf[0], 1, MSG_DONTWAIT, 0, 0));
+    i64 dw = syscall(NR_RECVFROM, c, &buf[0], 1, MSG_DONTWAIT, 0, 0);
+    printf(" dontwait=%d", (dw == -EAGAIN) as i64);
     sock_shutdown(c, SHUT_WR);
     printf(" end=%d", read(s, &buf[0], 1));
     i64 gone = tcp_listen(lo, 0);
