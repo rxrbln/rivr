@@ -225,6 +225,8 @@ enum class Op : u8 {
   // VAccW(acc, v[, b]): acc plus v's byte lanes (or their absolute differences
   // from b's), each of acc's wider lanes a group of them, modulo its width (VecUnit::accw)
   VAccW,
+  // VMask(v): extracts one sign bit per vector lane into the low N bits of IT_W
+  VMask,
   // C++ Itanium exception handling landing-pad register reads (exception pointer, selector)
   EhPtr,
   EhSel,
@@ -944,7 +946,7 @@ inline bool wantMemOp(const IRModule& m, Op o, i64 constLen) {
     return constLen >= 2048;
   return false;
 }
-static_assert((u32)Op::COUNT <= 128, "Op::COUNT exceeds 128-bit mask");
+static_assert((u32)Op::COUNT <= 192, "Op::COUNT exceeds 192-bit mask");
 inline bool isPure(Op o) {
   constexpr auto m = [](u32 hi) constexpr -> u64 {
     auto b = [&](Op x) -> u64 {
@@ -959,7 +961,7 @@ inline bool isPure(Op o) {
            b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) | b(Op::VaStart) |
            b(Op::Alloca) | b(Op::StackSave) | b(Op::StackRestore) | b(Op::EhPtr) | b(Op::EhSel);
   };
-  static constexpr u64 IMPURE[2] = {m(0), m(1)};
+  static constexpr u64 IMPURE[3] = {m(0), m(1), m(2)};
   u32 v = (u32)o;
   return !(IMPURE[v >> 6] & (1ull << (v & 63)));
 }

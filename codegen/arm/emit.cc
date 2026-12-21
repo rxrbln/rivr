@@ -140,6 +140,7 @@ static constexpr char names[] =
     "frintz.v\0"
     "frinta.v\0"
     "fcvtzs.v\0"
+    "scvtf.v\0"
     "shl.v\0"
     "ushr.v\0"
     "sshr.v\0"
@@ -649,6 +650,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
       {VFMLA, scOp(OC_VFP)},
       {VFMLAL, scOp(OC_VFP)},
       {VFCVTZS, scOp(OC_VFP)},
+      {VSCVTF, scOp(OC_VFP)},
       {VFCVTL, scOp(OC_VFP)},
       {VFCVTN, scOp(OC_VFP)},
       {ZFADD, scOp(OC_VFP)},
@@ -1643,6 +1645,7 @@ struct A64Emitter : Emitter {
         {VNOT, 0x6E205800, EF_RD_RN},
         {VNEG, 0x6E20B800, EF_RD_RN_SZ},
         {VFCVTZS, 0x4EA1B800, EF_RD_RN},
+        {VSCVTF, 0x4E21D800, EF_RD_RN},
         {VZIP1, 0x4E003800, EF_RD_RN_RM_SZ},
         {VUZP1, 0x4E001800, EF_RD_RN_RM_SZ},
         {VUZP2, 0x4E005800, EF_RD_RN_RM_SZ},

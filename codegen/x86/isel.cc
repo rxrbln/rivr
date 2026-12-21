@@ -79,6 +79,7 @@ static const VecForm vecForms[] = {
     {::Op::RotL, VL_32 | VL_64, VS_ROTL, VPROLI},
     {::Op::RotR, VL_32 | VL_64, VS_ROTL, VPROLI},
     {::Op::FToI, VL_32, VS_UN, CVTTPS2DQ},
+    {::Op::IToF, VL_F32, VS_UN, CVTDQ2PS},
     {::Op::FAdd, VL_F32, VS_BIN, ADDPS},
     {::Op::FAdd, VL_F64, VS_BIN, ADDPD},
     {::Op::FSub, VL_F32, VS_BIN, SUBPS},
@@ -3437,15 +3438,111 @@ struct Sel : ISel {
   RIVR_NOINLINE void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore                                                                            ? b->ty
-           : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract ? a->ty
-                                                                                                            : i->ty;
+    u8 t = i->op == ::Op::VStore                                                                                                ? b->ty
+           : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract || i->op == ::Op::VMask ? a->ty
+                                                                                                                                    : i->ty;
     u32 k = t == IT_V8 ? 0 : t == IT_V16 ? 1
                          : t == IT_V32   ? 2
                                          : 3;  // integer lane index
     bool fl = isVecFloat(t), f64 = t == IT_VF64;
     vfl = fl;
     lane = i->op == ::Op::VLen ? 0 : lgBytes(laneBytes(t));
+    if (i->op == ::Op::FDiv && i->aux == 1 && fl && !f64 && !mmx() && one(a)) {
+      if (b->op == ::Op::FSqrt) {
+        // Fast ~23-bit rsqrtps + 1 Newton-Raphson step: x0 * (1.5 - 0.5 * x * x0 * x0)
+        u32 rx = reg(b->args[0]), x0 = newV(RC_VEC), sq = newV(RC_VEC), half = newV(RC_VEC), threeHalf = newV(RC_VEC);
+        u32 sHalf = newV(RC_VEC), sThreeHalf = newV(RC_VEC), t1 = newV(RC_VEC), t2 = newV(RC_VEC);
+        putVmRR(RSQRTPS, x0, rx);
+        putPoolLoad(LDF, sHalf, 0x3f000000u, 4);
+        putPoolLoad(LDF, sThreeHalf, 0x3fc00000u, 4);
+        vshuf2(SHUFPS, half, sHalf, sHalf, 0, vaux());
+        vshuf2(SHUFPS, threeHalf, sThreeHalf, sThreeHalf, 0, vaux());
+        vbin(MULPS, sq, x0, x0);
+        vbin(MULPS, t1, half, rx);
+        vbin(MULPS, t2, t1, sq);
+        vbin(SUBPS, t1, threeHalf, t2);
+        vbin(MULPS, v(i), x0, t1);
+        return;
+      }
+      // Fast ~23-bit rcpps + 1 Newton-Raphson step: x0 * (2.0 - x * x0)
+      u32 rx = reg(b), x0 = newV(RC_VEC), sTwo = newV(RC_VEC), two = newV(RC_VEC), t1 = newV(RC_VEC), t2 = newV(RC_VEC);
+      putVmRR(RCPPS, x0, rx);
+      putPoolLoad(LDF, sTwo, 0x40000000u, 4);
+      vshuf2(SHUFPS, two, sTwo, sTwo, 0, vaux());
+      vbin(MULPS, t1, rx, x0);
+      vbin(SUBPS, t2, two, t1);
+      vbin(MULPS, v(i), x0, t2);
+      return;
+    }
+    if (i->op == ::Op::Bitcast) {
+      vcopy(v(i), reg(a));
+      return;
+    }
+    if (i->op == ::Op::Select) {
+      u32 rmk = reg(a), rtv = reg(b), rev = reg(i->args[2]);
+      if (sse41() || vex()) {
+        u16 bop = t == IT_VF32 ? BLENDVPS : t == IT_VF64 ? BLENDVPD : PBLENDVB;
+        if (vex()) {
+          MInst& bm = putP(bop);
+          bm.nd = 1;
+          bm.nu = 3;
+          bm.r[0] = v(i);
+          bm.r[1] = rev;
+          bm.r[2] = rtv;
+          bm.r[3] = rmk;
+          bm.aux = vaux();
+        } else {
+          vcopy(v(i), rev);
+          vcopy(XMM0, rmk);
+          put2(bop, v(i), rtv);
+        }
+      } else {
+        u32 t1 = newV(RC_VEC), t2 = newV(RC_VEC);
+        vbin(PAND, t1, rtv, rmk);
+        vbin(PANDN, t2, rmk, rev);
+        vbin(POR, v(i), t1, t2);
+      }
+      return;
+    }
+    if (i->op == ::Op::VMask) {
+      if (t == IT_V8) {
+        putVmRR(PMOVMSKB, v(i), reg(a));
+      } else {
+        MInst& pm = putRR(PMOVMSKB, v(i), reg(a));
+        pm.aux = vaux() | X_FLT | (lane << X_LANE);
+      }
+      return;
+    }
+    if (i->op == ::Op::FNe) {
+      u32 ra = reg(a), rb = reg(b);
+      if (evex()) {
+        u32 kr = kreg++ & 3;
+        MInst& km = putP(KCMPF);
+        km.nu = 2;
+        km.r[0] = ra;
+        km.r[1] = rb;
+        km.imm = 4; // NEQ_UQ
+        km.aux = (f64 ? (u32)X_W : 0u) | (kr << X_KREG);
+        vpmovm2(v(i), kr, f64 ? 3 : 2);
+      } else {
+        vshuf2(f64 ? CMPPD : CMPPS, v(i), ra, rb, 4, vaux());
+      }
+      return;
+    }
+    if (i->op == ::Op::Ne) {
+      static const u16 eq[] = {PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ};
+      u32 ra = reg(a), rb = reg(b), eqR = newV(RC_VEC);
+      if (k < 3 || sse41()) {
+        vbin(eq[k], eqR, ra, rb);
+      } else {
+        u32 e = newV(RC_VEC), s = newV(RC_VEC);
+        vbin(PCMPEQD, e, ra, rb);
+        putVmRRi(PSHUFD, s, e, 0xb1);
+        vbin(PAND, eqR, e, s);
+      }
+      vbin(PXOR, v(i), eqR, vconst(VONES));
+      return;
+    }
     if (i->op == ::Op::Mul && k == 2 && !mmx() && (mul16(i, a, b) || (!evex() && !sse41()))) {
       mul32(i, a, b);
       return;
@@ -3938,7 +4035,7 @@ struct Sel : ISel {
     if ((muxFold.n && muxFold[i->id] == 1) || (vredFold.n && vredFold[i->id] == 1))
       return;
     if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
-        i->op == ::Op::VFirst || i->op == ::Op::VRed) {
+        i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VMask) {
       vinst(i);
       return;
     }

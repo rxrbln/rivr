@@ -177,6 +177,7 @@ static constexpr char opNames[] =
     "stackrestore\0"
     "uabd\0"
     "vaccw\0"
+    "vmask\0"
     "ehptr\0"
     "ehsel\0";
 static_assert(countStrs(opNames) == (u32)Op::COUNT, "opNames out of sync");

@@ -288,6 +288,7 @@ Target* targetPPC64Krnl();
 Target* targetPPC32();
 Target* targetPPC32Krnl();
 Target* targetIA64();
+Target* targetIA64Krnl();
 Target* targetARM32();
 Target* targetAlpha();
 Target* targetMIPS(bool bigEndian, bool n64);
