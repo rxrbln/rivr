@@ -1,0 +1,33 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// a search of bytes in integer words on Alpha: the zero and the equal bytes
+// by cmpbge, their masks or'ed (lanes where the search stops)
+// ir-target: alpha
+// asm: cmpbge
+// asm: bis
+
+const isize N = 96;
+
+[N]u8 buf;
+
+pub fn isize upto(*u8 p) {
+    isize i = 0;
+    while (p[i] != 0 && p[i] != '=')
+        i += 1;
+    i
+}
+
+fn isize main() {
+    isize bad = 0;
+    for (isize off = 0; off < 17; off += 1) {
+        for (isize stop = 0; stop < 60; stop += 1) {
+            for (isize i = 0; i < N; i += 1)
+                buf[i] = (0x41 + i % 26) as u8;
+            buf[N - 1] = 0;
+            buf[off + stop] = if (stop % 2 != 0) '=' else 0;
+            bad += (upto(&buf[off]) != stop) as isize;
+        }
+    }
+    bad
+}

@@ -78,6 +78,7 @@ static constexpr char opNames[] =
     "ctz\0"
     "popcnt\0"
     "bitrev\0"
+    "zbytes\0"
     "crc32\0"
     "clmul\0"
     "clmulh\0"
@@ -234,6 +235,7 @@ const char* featureName(u64 bit) {
   case FT_ANDN: return "andn";
   case FT_COUNT32: return "count32";
   case FT_CLZNZ: return "clznz";
+  case FT_ZBYTES: return "zbytes";
   default: return "?";
   }
 }

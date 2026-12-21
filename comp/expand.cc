@@ -1490,6 +1490,213 @@ struct Expander : Rewriter {
   }
 };
 
+// Vectors of a unit in integer registers (VecUnit::words) as words of lanes
+// (SWAR). Lane masks stay in sign form, the top bit of each true lane: a lane
+// of d is nonzero where ((d & L) + L | d) has its top bit set, L the lanes'
+// 0x7f.. (exact, no carries between lanes: Hacker's Delight, 2nd ed., 6-1).
+// With ZBytes, byte masks that only masks, VAll and VFirst take are bits,
+// bit j for lane j (by significance), set where the lane is false.
+struct WordLanes : Expander {
+  enum Form : u8 { WORD,
+                   SIGN,
+                   BITS };
+  Vec<Inst*> rep;  // by id: the vector's word in its form
+  Vec<u8> form;    // by id: Form
+  WordLanes(IRModule& m, IRFunc* fn) : Expander(m, fn) {}
+
+  static u32 laneBits(Inst* x) { return 8 * laneBytes(x->ty); }
+  Inst* lanes(u32 lb, u64 v) { return k((i64)((v & lowMask(lb)) * (lowMask(W) / lowMask(lb)))); }
+  Inst* top(u32 lb) { return lanes(lb, 1ull << (lb - 1)); }
+  Inst* truth(u8 fm, u32 lb) { return fm == BITS ? k((i64)lowMask(W / 8)) : top(lb); }
+  // the false lanes: set bits of the bits form, top bits of the sign form
+  Inst* falseLanes(Inst* x, u8 fm) { return fm == BITS ? as(x, BITS) : w(Op::Xor, as(x, SIGN), top(laneBits(x))); }
+  Inst* nonzero(Inst* d, u32 lb) {
+    Inst* l = lanes(lb, lowMask(lb - 1));
+    return w(Op::And, w(Op::Or, w(Op::Add, w(Op::And, d, l), l), d), top(lb));
+  }
+  Inst* zeroBytes(Inst* d) { return w(Op::ZBytes, d); }
+  // x's word in form fm: a sign mask's lanes all ones where set, any value's
+  // nonzero lanes as a mask
+  RIVR_NOINLINE Inst* as(Inst* x, u8 fm) {
+    Inst* r = rep[x->id];
+    u32 lb = laneBits(x);
+    if (form[x->id] == fm)
+      return r;
+    if (fm == BITS)
+      return zeroBytes(r);
+    if (fm == SIGN)
+      return nonzero(r, lb);
+    return w(Op::Or, w(Op::Sub, r, w(Op::ShrL, r, k(lb - 1))), r);
+  }
+
+  RIVR_NOINLINE Inst* lower(Inst* x) {
+    Inst* a = x->args.n ? x->args[0] : nullptr;
+    Inst* b = x->args.n > 1 ? x->args[1] : nullptr;
+    u8 fm = isVecTy(x->ty) ? form[x->id] : (u8)WORD;
+    u32 lb = laneBits(x->op == Op::VAll || x->op == Op::VFirst ? a : x);
+    switch (x->op) {
+    case Op::VLoad:
+    case Op::VStore: {
+      Inst* m = x->op == Op::VLoad ? raw(Op::Load, a, nullptr) : raw(Op::Store, a, as(b, WORD));
+      m->ty = x->op == Op::VLoad ? (u8)IT_W : (u8)IT_VOID;
+      m->size = W / 8;
+      m->tc = x->tc;
+      return m;
+    }
+    case Op::VSplat: {
+      if (a->op == Op::Const)
+        return lanes(lb, (u64)a->imm);
+      Inst* v = w(Op::And, a, k((i64)lowMask(lb)));
+      for (u32 s = lb; s < W; s *= 2)
+        v = w(Op::Or, v, w(Op::Shl, v, k(s)));
+      return v;
+    }
+    case Op::SExt:
+    case Op::ZExt: return as(a, fm);
+    case Op::Not: return fm == WORD ? w(Op::Not, rep[a->id]) : w(Op::Xor, as(a, fm), truth(fm, lb));
+    case Op::And:
+    case Op::Or:
+    case Op::Xor: {
+      // bits: false where either (and) or both (or) are, xor where they are the same
+      Op op = fm != BITS || x->op == Op::Xor ? x->op : x->op == Op::And ? Op::Or
+                                                                        : Op::And;
+      Inst* r = w(op, as(a, fm), as(b, fm));
+      return fm == BITS && x->op == Op::Xor ? w(Op::Xor, r, truth(fm, lb)) : r;
+    }
+    case Op::Eq:
+    case Op::Ne: {
+      Inst* d = w(Op::Xor, as(a, WORD), as(b, WORD));
+      Inst* ne = fm == BITS ? zeroBytes(d) : nonzero(d, lb);
+      return x->op == Op::Ne ? ne : w(Op::Xor, ne, truth(fm, lb));
+    }
+    // the false lanes among the first n (all without n); the first in memory
+    // order: the low one, the high one big endian
+    case Op::VAll:
+    case Op::VFirst: {
+      u8 af = form[a->id] == BITS ? (u8)BITS : (u8)SIGN;
+      u32 n = (u32)x->imm, nl = W / lb, eb = af == BITS ? 1 : lb;
+      Inst* fl = falseLanes(a, af);
+      if (n && n < nl)
+        fl = w(Op::And, fl, k((i64)(M.bigEndian ? lowMask(nl * eb) & ~lowMask((nl - n) * eb) : lowMask(n * eb))));
+      if (x->op == Op::VAll)
+        return w(Op::Eq, fl, k(0));
+      Inst* c = raw(M.bigEndian ? Op::Clz : Op::Ctz, fl, nullptr);
+      c->imm = nl * eb;
+      return w(Op::ShrL, c, k(__builtin_ctz(eb)));
+    }
+    default: fatal("internal: no word form of vector '%s'", opName(x->op));
+    }
+  }
+
+  static bool vectorOp(Inst* x) { return isVecTy(x->ty) || x->op == Op::VStore || x->op == Op::VAll || x->op == Op::VFirst; }
+  static bool maskOp(Op op) {
+    return op == Op::Eq || op == Op::Ne || op == Op::Not || op == Op::And || op == Op::Or || op == Op::Xor || op == Op::SExt ||
+           op == Op::ZExt || op == Op::Phi;
+  }
+
+  // masks: compares, and logic and phis of masks only; bits: byte masks
+  // whose users are VAll, VFirst and such masks (both greatest fixpoints)
+  RIVR_NOINLINE void forms(const Vec<Inst*>& vs) {
+    for (bool again = true; again;) {
+      again = false;
+      for (Inst* x : vs) {
+        if (!form[x->id] || x->op == Op::Eq || x->op == Op::Ne)
+          continue;
+        for (Inst* a : x->args)
+          if (!form[a->id]) {
+            form[x->id] = WORD;
+            again = true;
+            break;
+          }
+      }
+    }
+    if (!has(FT_ZBYTES))
+      return;
+    for (Inst* x : vs)
+      if (form[x->id] && x->ty == IT_V8)
+        form[x->id] = BITS;
+    for (bool again = true; again;) {
+      again = false;
+      for (Inst* x : vs) {
+        if (form[x->id] != BITS)
+          continue;
+        for (Inst* u : x->users)
+          if (!u->dead && u->op != Op::DbgValue && u->op != Op::VAll && u->op != Op::VFirst &&
+              (form[u->id] != BITS || u->op == Op::Eq || u->op == Op::Ne)) {
+            form[x->id] = SIGN;
+            again = true;
+            break;
+          }
+      }
+    }
+  }
+
+  void run() {
+    rep.assign(f->nextId, nullptr);
+    form.assign(f->nextId, WORD);
+    Vec<Inst*> vs;
+    for (Block* bb : f->blocks)
+      for (Inst* x : bb->insts)
+        if (!x->dead && isVecTy(x->ty)) {
+          vs.push(x);
+          form[x->id] = maskOp(x->op) ? SIGN : WORD;
+        }
+    if (!vs.n)
+      return;
+    forms(vs);
+    const Vec<Block*>& rpo = irRPO(f);
+    Vec<Inst*> phis;
+    for (Block* bb : rpo) {
+      cur = bb;
+      out.clear();
+      orig.clear();
+      for (Inst* x : bb->insts)
+        orig.push(x);
+      for (Inst* x : orig) {
+        if (x->dead)
+          continue;
+        if (!vectorOp(x)) {
+          bool vecDbg = false;
+          for (Inst* a : x->args)
+            vecDbg |= x->op == Op::DbgValue && isVecTy(a->ty);
+          if (vecDbg)
+            dead.push(x);
+          else
+            out.push(x);
+          continue;
+        }
+        loc = x->loc;
+        Inst* r;
+        if (x->op == Op::Phi) {
+          r = mk(Op::Phi, IT_W);
+          phis.push(x);
+        } else {
+          r = lower(x);
+        }
+        if (isVecTy(x->ty))
+          rep[x->id] = r;
+        else if (x->op != Op::VStore)
+          replaceAllUses(x, r);
+        dead.push(x);
+      }
+      place();
+    }
+    // phi operands in the phi's form, converted at the end of the predecessor
+    for (Inst* x : phis)
+      for (u32 j = 0; j < x->args.n; j++) {
+        Block* pred = x->bb->preds[j];
+        cur = pred;
+        loc = pred->term()->loc;
+        out.clear();
+        addArg(rep[x->id], as(x->args[j], form[x->id]));
+        for (Inst* y : out)
+          pred->insts.insert(pred->insts.n - 1, y);
+      }
+    sweep();
+    irCleanup(f);
+  }
+};
+
 }  // namespace
 
 RIVR_NOINLINE bool swapLoad(Inst* s) {
@@ -1545,8 +1752,16 @@ bool expandCalls(const IRModule& m, const Inst* i) {
 void expand(IRModule& m, IRFunc* f) {
   expandHalf(m, f);
   lowerSwitches(m, f);
+  lowerWordVectors(m, f);
   Expander e(m, f);
   e.run();
+}
+
+void lowerWordVectors(IRModule& m, IRFunc* f) {
+  if (m.vec.words) {
+    WordLanes l(m, f);
+    l.run();
+  }
 }
 
 void expandLoneSwaps(IRModule& m, IRFunc* f) {

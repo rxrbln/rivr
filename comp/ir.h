@@ -34,6 +34,7 @@ enum class Op : u8 {
   Ctz,      // trailing zeros of the low imm bits (imm for 0), higher bits ignored
   Popcnt,   // population count of the low imm bits, higher bits ignored
   BitRev,   // reverses the low imm bits, zero extended
+  ZBytes,   // bit j set where byte j (by significance) of the word is zero (FT_ZBYTES)
   Crc32,    // CRC-32 step of low 32 bits of args[0] with size (1, 2, 4 or 8) low bytes of args[1]; aux 0 IEEE, 1 Castagnoli
   Clmul,    // low imm bits of carry-less product of low imm bits of args[0] and args[1], zero extended
   ClmulH,   // high imm bits of carry-less product of low imm bits of args[0] and args[1], zero extended
@@ -670,7 +671,8 @@ enum Feature : u64 {
   FT_ATOMIC_CALLS = 1ull << 49,   // word atomics by the target's own runtime helpers (helpers())
   FT_COUNT32 = 1ull << 50,        // Clz, Ctz and Popcnt of the low 32 bits of 64-bit words (imm 32)
   FT_CLZNZ = 1ull << 51,          // Clz costs more where its operand may be zero (x86 bsr, Blackfin signbits)
-  FT_LAST = FT_CLZNZ,
+  FT_ZBYTES = 1ull << 52,         // ZBytes (Alpha cmpbge)
+  FT_LAST = FT_ZBYTES,
 };
 // a fused multiply-add instruction for float type ty
 // atomic operations of words: the target's or its runtime helpers'
@@ -851,8 +853,19 @@ struct VecUnit {
   bool permMem = false;                 // VPerm reads a constant control from memory (no register)
   bool earlyUnroll = false;             // unroll fixed-width EarlyExit loops 4x
   u8 entry = 0;                         // bytes of an EarlyExit loop's single vectors ahead of its aligned loop, 0 = bytes
+  bool words = false;                   // vectors in integer registers, lowered to word operations (lowerWordVectors)
   u32 width(u8 ty) const { return isVecFloat(ty) && fpBytes ? (u32)fpBytes : bytes; }
   u32 maxBytes() const { return fpBytes > bytes ? (u32)fpBytes : bytes; }
+  // lanes narrower than the word in integer registers: logic, equality masks
+  // and search loops of aligned words
+  void setWords(u32 wordBytes, u32 nregs) {
+    bytes = align = wordBytes;
+    regs = nregs;
+    words = alignSearch = true;
+    cmpCost = 5;
+    for (u32 k = 0; 1u << k < wordBytes; k++)
+      caps[k] = VC_LOGIC | VC_CMP;
+  }
 };
 
 // costs of a target's instructions that the generic passes weigh (codegen's
@@ -1197,6 +1210,8 @@ void shrinkConstants(IRModule& m, IRFunc* f);
 // byte swaps left without the swapped load or stores they stayed for (FT_BSWAP_MEM)
 // expanded, after the passes that follow the expansion
 void expandLoneSwaps(IRModule& m, IRFunc* f);
+// vectors of a unit in integer words (VecUnit::words) as word operations
+void lowerWordVectors(IRModule& m, IRFunc* f);
 // zeroAbove of f's instructions computed again
 void knownZeros(IRModule& m, IRFunc* f);
 // add with carry and subtract with borrow from the carries of wide sums (FT_CARRY)

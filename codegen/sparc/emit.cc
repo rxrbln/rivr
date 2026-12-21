@@ -170,6 +170,8 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64), krnl(krnl) {
   // generic helpers divide. V8 umul/smul/udiv/sdiv with %y (+v8), V9
   // mulx/udivx/sdivx and conditional moves on icc, xcc and fcc0; 32-bit
   // words carry in icc (addcc, addx)
+  // without a vector unit: lanes in integer words
+  wordLanes = 10;
   features = FT_ANDN | FT_FSQRT | FT_FDIV | FT_INDEXED | (v8 ? (u64)(FT_MUL | FT_DIV) : (u64)FT_MULSTEP) | (v9 ? 0ull : (u64)(FT_CARRY | FT_ATOMIC_CALLS));
   // [rs1 + rs2] or [rs1 + simm13]
   addr.index(1);

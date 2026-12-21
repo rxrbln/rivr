@@ -46,6 +46,7 @@ static constexpr char opNames[] =
     "cmple\0"
     "cmpult\0"
     "cmpule\0"
+    "cmpbge\0"
     "and\0"
     "bic\0"
     "bis\0"
@@ -173,6 +174,7 @@ const OpInfo info[OP_COUNT] = {
     {F_OPR, 0x10, 0x6D},
     {F_OPR, 0x10, 0x1D},
     {F_OPR, 0x10, 0x3D},
+    {F_OPR, 0x10, 0x0F},
     {F_OPR, 0x11, 0x00},
     {F_OPR, 0x11, 0x08},
     {F_OPR, 0x11, 0x20},
@@ -323,6 +325,9 @@ Alpha::Alpha() {
   elfAbsWord = 2;                                                 // R_ALPHA_REFQUAD
   elfRelative = 27;                                               // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
   hashEnt = 8;                                                    // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
+  // without a vector unit: lanes in integer words, byte masks by cmpbge
+  wordLanes = 12;
+  features |= FT_ZBYTES;
   pageSize = 8192;
   // the 21164's 32-byte Dcache blocks (21164 Hardware Reference Manual 2.1.6.1)
   prefetchAhead = 256;

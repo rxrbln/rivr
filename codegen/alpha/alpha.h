@@ -67,6 +67,7 @@ enum Op : u16 {
   CMPLE,
   CMPULT,
   CMPULE,
+  CMPBGE,  // bit j of Rc: byte j of Ra >= byte j of Rb, unsigned
   AND,
   BIC,
   BIS,

@@ -253,6 +253,13 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
     r = __builtin_popcountll(v);
     return true;
   }
+  case Op::ZBytes: {
+    u64 v = 0;
+    for (u32 k = 0; k < wordBits / 8; k++)
+      v |= (u64) !((u64)a >> 8 * k & 0xff) << k;
+    r = (i64)v;
+    return true;
+  }
   case Op::BitRev: {
     u32 n = (u32)imm;
     u64 v = 0;

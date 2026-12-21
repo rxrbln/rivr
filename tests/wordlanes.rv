@@ -1,0 +1,69 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// lanes in integer words (targets without a vector unit): selects by the
+// nonzero lanes of a value, searches of bytes, halves and words that stop
+// at every lane of a word, from every alignment
+const isize N = 80;
+
+fn sel(*u8 r, *u8 a, *u8 b, *u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        r[i] = if (a[i] != 0) b[i] else c[i];
+}
+
+fn isize span(*u8 a, *u8 b) {
+    isize i = 0;
+    while (a[i] != 0 && a[i] != b[i])
+        i += 1;
+    i
+}
+
+fn isize find16(*u16 p, isize n, u16 x) {
+    isize i = 0;
+    while (i < n && p[i] != x)
+        i += 1;
+    i
+}
+
+fn isize find32(*u32 p, isize n, u32 x) {
+    isize i = 0;
+    while (i < n && p[i] != x)
+        i += 1;
+    i
+}
+
+fn isize main() {
+    [N]u8 a, b, c, r;
+    [N]u16 h;
+    [N]u32 w;
+    isize bad = 0;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = (i % 3) as u8;
+        b[i] = (i + 7) as u8;
+        c[i] = (200 - i) as u8;
+    }
+    sel(&r[0], &a[0], &b[0], &c[0], N);
+    for (isize i = 0; i < N; i += 1)
+        bad += (r[i] != if (i % 3 != 0) (i + 7) as u8 else (200 - i) as u8) as isize;
+    for (isize off = 0; off < 9; off += 1) {
+        for (isize stop = 0; stop < 40; stop += 1) {
+            for (isize i = 0; i < N; i += 1) {
+                a[i] = (0x41 + i % 50) as u8;
+                b[i] = 0x20;
+                h[i] = (0x100 + i) as u16;
+                w[i] = (0x10000 + i) as u32;
+            }
+            a[off + stop] = 0;
+            bad += (span(&a[off], &b[off]) != stop) as isize;
+            a[off + stop] = 0x7f;
+            b[off + stop] = 0x7f;
+            a[N - 1] = 0;
+            bad += (span(&a[off], &b[off]) != stop) as isize;
+            h[off + stop] = 0x8000;
+            w[off + stop] = 0x80000000;
+            bad += (find16(&h[off], N - off, 0x8000) != stop) as isize;
+            bad += (find32(&w[off], N - off, 0x80000000) != stop) as isize;
+            bad += (find16(&h[off], stop, 0x8000) != stop) as isize;
+        }
+    }
+    bad
+}

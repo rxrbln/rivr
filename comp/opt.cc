@@ -463,6 +463,7 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValB
   case Op::Clz:
   case Op::Ctz:
   case Op::Popcnt: u = bitsOf((u64)x->imm); break;
+  case Op::ZBytes: u = W / 8; break;
   case Op::Crc32: u = 32; break;
   case Op::UMin: {
     Opt::ValBounds a = arg(0), b = arg(1);

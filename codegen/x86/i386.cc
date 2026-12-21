@@ -18,6 +18,8 @@ void X86::init32() {
   cfaEntry = 4;
   elfMachine = 3;  // EM_386
   // the x87 converts 64-bit integers (fild, fistp m64) on every level
+  // without a vector unit: lanes in integer words
+  wordLanes = 5;
   features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY |
              FT_CLZ | FT_CLZNZ | FT_FCVT64 | FT_UADDSAT | FT_MULHS | FT_REP_MEM;
   cc = CC_I386;

@@ -766,6 +766,7 @@ bool RISCV::enableExt(ExtQuery q) {
       ext &= ~EXT_XTHEADVECTOR;
     }
     ext |= EXT_V;
+    features |= FT_VEC;
     vec.bytes = vec.align = 0;
     vec.minBytes = ext & EXT_ZVE32F ? 4 : 16;  // Zvl32b of Zve32*, V's Zvl128b (RVV 1.0 18.2, 18.3)
     vec.partial = true;
@@ -838,11 +839,8 @@ RISCV::RISCV(bool krnl) {
   cc = CC_LP64D;
   features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV | FT_MULHS;  // RV64G (C: baseExts); Zbb adds rotates and byte reversal
   features |= FT_DIV32;                                                                                 // divw, divuw, remw, remuw
-  // bitwise logic of 8, 16 and 32-bit lanes in doublewords, until V
-  features |= FT_VEC;
-  vec.bytes = vec.align = 8;
-  vec.regs = 12;
-  vec.caps[0] = vec.caps[1] = vec.caps[2] = VC_LOGIC;
+  // lanes of 8, 16 and 32 bits in doublewords, until V
+  wordLanes = 12;
   addr.dispLo = -2048;
   addr.dispHi = 2047;
   elfAbs32 = 1;    // R_RISCV_32

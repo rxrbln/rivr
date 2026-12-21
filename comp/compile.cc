@@ -948,6 +948,10 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.framePtr = T.framePtr;
   M.features = features;
   M.vec = T.vec;
+  if (!(features & FT_VEC) && T.wordLanes && !(opt.noFeatures & FT_VEC)) {
+    M.features |= FT_VEC;
+    M.vec.setWords(W / 8, T.wordLanes);
+  }
   if (opt.vecRegs && (T.vecSpills() || T.scalableSpills()))
     M.vec.regs = opt.vecRegs;
   if (opt.noLoopVec)

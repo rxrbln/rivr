@@ -181,7 +181,7 @@ struct Sel : ISel {
     putIA(single ? LDF : LDDF, d, t, 0, 1);
   }
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
-    if (!c->imm && (M.features & FT_VEC)) {
+    if (!c->imm && (M.features & FT_VEC) && !M.vec.words) {
       MInst& m = putP(FZERO);
       m.nd = 1;
       m.r[0] = d;

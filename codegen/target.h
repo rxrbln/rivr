@@ -120,6 +120,7 @@ struct Target : TargetCost, ObjTarget {
   u8 cc = CC_SYSV_X64;                      // CallConv
   u64 features = 0;                         // Feature bits
   VecUnit vec;                              // vector unit for the loop vectorizer (FT_VEC)
+  u8 wordLanes = 0;                         // without FT_VEC: lanes in integer words, registers for their values
   u32 ext = 0;                              // enabled optional ISA extensions, target specific bits
   bool fpu = true;                          // floating point (without: float operations are an error)
   bool softFloat = false;                   // lower f32/f64 to integer soft-float helpers before legalize

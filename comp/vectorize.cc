@@ -6948,6 +6948,7 @@ bool Opt::vectorizeLoops() {
   if (any) {
     factorVecLinear(m, f);
     irCleanup(f);
+    lowerWordVectors(m, f);
   }
   return any;
 }

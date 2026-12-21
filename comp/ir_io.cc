@@ -271,6 +271,7 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::Ctz:
   case Op::Popcnt:
   case Op::BitRev:
+  case Op::ZBytes:
   case Op::Abs:
   case Op::SExt:
   case Op::ZExt:

@@ -734,6 +734,7 @@ struct Sel : ISel {
     case ::Op::Clz: putR(CTLZ, v(i), ZERO, reg(a)); break;
     case ::Op::Ctz: putR(CTTZ, v(i), ZERO, reg(a)); break;
     case ::Op::Popcnt: putR(CTPOP, v(i), ZERO, reg(a)); break;
+    case ::Op::ZBytes: putR(CMPBGE, v(i), ZERO, reg(a)); break;
     case ::Op::Neg: putR(SUBQ, v(i), ZERO, reg(a)); break;
     case ::Op::Not: putR(ORNOT, v(i), ZERO, reg(a)); break;
     case ::Op::Eq:
