@@ -61,7 +61,7 @@ pub fn bool resolve_ipv4(Str host, *u32 out) {
         return true;
     }
     // Query /net/dns if available
-    i64 fd = krnl_open("/net/dns", O_RDWR);
+    i64 fd = krnl_open("/dev/net/dns", O_RDWR);
     if (fd < 0)
         return false;
     [128]u8 q;
@@ -92,7 +92,7 @@ fn i64 parse_conn(*u8 s) {
 }
 
 pub fn i64 tcp_connect(u32 ip, u16 port) {
-    i64 cfd = krnl_open("/net/tcp/clone", O_RDWR);
+    i64 cfd = krnl_open("/dev/net/tcp/clone", O_RDWR);
     if (cfd < 0)
         return cfd;
     [16]u8 cid;
@@ -111,12 +111,12 @@ pub fn i64 tcp_connect(u32 ip, u16 port) {
     }
 
     [64]u8 ctl_path;
-    isize p = append_cstr(&ctl_path[0], 0, 64, "/net/tcp/");
+    isize p = append_cstr(&ctl_path[0], 0, 64, "/dev/net/tcp/");
     p = append_cstr(&ctl_path[0], p, 64, &cid[0]);
     append_cstr(&ctl_path[0], p, 64, "/ctl");
 
     [64]u8 data_path;
-    p = append_cstr(&data_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&data_path[0], 0, 64, "/dev/net/tcp/");
     p = append_cstr(&data_path[0], p, 64, &cid[0]);
     append_cstr(&data_path[0], p, 64, "/data");
 
@@ -149,7 +149,7 @@ pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
 pub fn isize resolve_ipv6(Str host, *u8 out_buf, isize cap) {
     if (host.n <= 0 || cap < 4)
         return -1;
-    i64 fd = krnl_open("/net/dns", O_RDWR);
+    i64 fd = krnl_open("/dev/net/dns", O_RDWR);
     if (fd < 0)
         return -1;
     [96]u8 q;
@@ -180,7 +180,7 @@ pub fn isize resolve_ipv6(Str host, *u8 out_buf, isize cap) {
 }
 
 pub fn i64 tcp_connect_v6(Str ip6, u16 port) {
-    i64 cfd = krnl_open("/net/tcp/clone", O_RDWR);
+    i64 cfd = krnl_open("/dev/net/tcp/clone", O_RDWR);
     if (cfd < 0)
         return cfd;
     [16]u8 cid;
@@ -195,12 +195,12 @@ pub fn i64 tcp_connect_v6(Str ip6, u16 port) {
     cid[clen] = 0;
 
     [64]u8 ctl_path;
-    isize p = append_cstr(&ctl_path[0], 0, 64, "/net/tcp/");
+    isize p = append_cstr(&ctl_path[0], 0, 64, "/dev/net/tcp/");
     p = append_cstr(&ctl_path[0], p, 64, &cid[0]);
     append_cstr(&ctl_path[0], p, 64, "/ctl");
 
     [64]u8 data_path;
-    p = append_cstr(&data_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&data_path[0], 0, 64, "/dev/net/tcp/");
     p = append_cstr(&data_path[0], p, 64, &cid[0]);
     append_cstr(&data_path[0], p, 64, "/data");
 
@@ -232,7 +232,7 @@ pub fn i64 tcp_connect_v6(Str ip6, u16 port) {
 }
 
 pub fn i64 tcp_listen(u32 ip, u16 port) {
-    i64 cfd = krnl_open("/net/tcp/clone", O_RDWR);
+    i64 cfd = krnl_open("/dev/net/tcp/clone", O_RDWR);
     if (cfd < 0)
         return cfd;
     [16]u8 cid;
@@ -247,12 +247,12 @@ pub fn i64 tcp_listen(u32 ip, u16 port) {
     cid[clen] = 0;
 
     [64]u8 ctl_path;
-    isize p = append_cstr(&ctl_path[0], 0, 64, "/net/tcp/");
+    isize p = append_cstr(&ctl_path[0], 0, 64, "/dev/net/tcp/");
     p = append_cstr(&ctl_path[0], p, 64, &cid[0]);
     append_cstr(&ctl_path[0], p, 64, "/ctl");
 
     [64]u8 listen_path;
-    p = append_cstr(&listen_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&listen_path[0], 0, 64, "/dev/net/tcp/");
     p = append_cstr(&listen_path[0], p, 64, &cid[0]);
     append_cstr(&listen_path[0], p, 64, "/listen");
 
@@ -298,7 +298,7 @@ pub fn i64 tcp_accept(i64 lfd) {
     cid[clen] = 0;
 
     [64]u8 data_path;
-    isize p = append_cstr(&data_path[0], 0, 64, "/net/tcp/");
+    isize p = append_cstr(&data_path[0], 0, 64, "/dev/net/tcp/");
     p = append_cstr(&data_path[0], p, 64, &cid[0]);
     append_cstr(&data_path[0], p, 64, "/data");
     krnl_tcp_open(&data_path[0], parse_conn(&cid[0]))
@@ -309,7 +309,7 @@ pub fn i64 sock_shutdown(i64 fd, i64 how) {
     if (conn < 0 || how == SHUT_RD)
         return 0;
     [64]u8 path;
-    isize p = append_cstr(&path[0], 0, 64, "/net/tcp/");
+    isize p = append_cstr(&path[0], 0, 64, "/dev/net/tcp/");
     p = append_u32(&path[0], p, 64, conn as u32);
     append_cstr(&path[0], p, 64, "/ctl");
     i64 ctl = krnl_open(&path[0], O_RDWR);

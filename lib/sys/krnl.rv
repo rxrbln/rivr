@@ -150,7 +150,7 @@ pub fn i64 krnl_tcp_readable(i64 fd) {
 }
 
 pub fn i64 krnl_udp_socket() {
-    i64 fd = krnl_open("/net/udp/datagram", O_RDWR);
+    i64 fd = krnl_open("/dev/net/udp/datagram", O_RDWR);
     if (fd >= 0 && fd < KRNL_FDS)
         g_krnl_udp[fd] = true;
     fd
