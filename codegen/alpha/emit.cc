@@ -564,7 +564,23 @@ void Alpha::trapShadows(MFunc& f) {
 
 void Alpha::finalize(MFunc& f) {
   // P_KEEP goes, with the reloads of its spilled operands into the scratch
-  // registers right before it
+  // registers right before it, unless a later instruction reads the reload
+  Vec<u32> uses, defs;
+  auto readLater = [&](const MBlock& b, u32 from, u32 r) {
+    for (u32 j = from; j < b.insts.n; j++) {
+      bool clob;
+      uses.clear();
+      defs.clear();
+      operands(b.insts[j], uses, defs, clob);
+      for (u32 u : uses)
+        if (u == r)
+          return true;
+      for (u32 d : defs)
+        if (d == r)
+          return false;
+    }
+    return false;  // scratch registers do not live across blocks
+  };
   for (MBlock& b : f.blocks) {
     u32 k = 0;
     for (u32 j = 0; j < b.insts.n; j++) {
@@ -574,7 +590,7 @@ void Alpha::finalize(MFunc& f) {
         continue;
       }
       while (k && b.insts[k - 1].op == LDT && (b.insts[k - 1].flags & MF_FRAME) &&
-             (b.insts[k - 1].r[0] == FS0 || b.insts[k - 1].r[0] == FS1))
+             (b.insts[k - 1].r[0] == FS0 || b.insts[k - 1].r[0] == FS1) && !readLater(b, j + 1, b.insts[k - 1].r[0]))
         k--;
     }
     b.insts.resize(k);
