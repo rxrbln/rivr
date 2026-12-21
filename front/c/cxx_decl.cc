@@ -971,24 +971,62 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
         isDelegating = true;
     }
     Var* ctorOk = nullptr;
+    bool emptyCtorBody = k() == T_LBRACE && k(1) == T_RBRACE;
+    u32 lastMayThrow = 0;
+    {
+      u32 idx = 0;
+      for (const CStruct::BaseSub& bs : cf->owner->cxxBases) {
+        idx++;
+        if (bs.base->defCtor || bs.base->ctorTmpls.n || bs.base->hasVptr)
+          lastMayThrow = idx;
+      }
+      if (!cf->owner->isUnion)
+        for (const Member_& mb : cf->owner->members) {
+          if (!mb.name || isSynthMember(mb.name))
+            continue;
+          idx++;
+          Type* mt = mb.ty->plain();
+          if (mt->kind == Type::Struct || mt->kind == Type::Array)
+            lastMayThrow = idx;
+          else
+            for (const CxxMemInit& mi : minits)
+              if (!mi.isBase && mi.name == mb.name) {
+                for (Expr* a : mi.args)
+                  if (a && a->k != EK::Int && a->k != EK::Bool && a->k != EK::Float && a->k != EK::Null &&
+                      a->k != EK::Name && a->k != EK::Str)
+                    lastMayThrow = idx;
+                break;
+              }
+        }
+      if (!emptyCtorBody)
+        lastMayThrow = idx + 1;
+    }
     if (!isDelegating && m.emitEhFrame) {
       bool anyDtor = false;
-      for (const CStruct::BaseSub& bs : cf->owner->cxxBases)
-        if (bs.base->dtorFn)
+      u32 idx = 0;
+      for (const CStruct::BaseSub& bs : cf->owner->cxxBases) {
+        idx++;
+        if (bs.base->dtorFn && idx < lastMayThrow)
           anyDtor = true;
+      }
       if (!anyDtor && !cf->owner->isUnion)
-        for (const Member_& mb : cf->owner->members)
-          if (mb.name && !isSynthMember(mb.name) && !mb.isRef && cxxNeedsMemberDtor(mb.ty->plain())) {
+        for (const Member_& mb : cf->owner->members) {
+          if (!mb.name || isSynthMember(mb.name))
+            continue;
+          idx++;
+          if (!mb.isRef && cxxNeedsMemberDtor(mb.ty->plain()) && idx < lastMayThrow) {
             anyDtor = true;
             break;
           }
+        }
       if (anyDtor) {
         ctorOk = newVar(strtab.internf("__ctor_ok_%u", statics++), types.tbool, cf->loc);
         prologue.push(let(ctorOk, num(0, types.tbool, cf->loc), cf->loc));
       }
     }
+    u32 subobjIdx = 0;
     auto pushCtorEhDefer = [&](Stmt* dtorStmt) {
-      if (!ctorOk)
+      if (!ctorOk || subobjIdx >= lastMayThrow)
         return;
       Stmt* cond = mkS(SK::If, cf->loc);
       cond->e = unary(T_BANG, nameOf(ctorOk, cf->loc), cf->loc);
@@ -1018,6 +1056,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
           }
         if (foundBase || base->defCtor || base->ctorTmpls.n || base->hasVptr)
           cxxConstruct(base, basePtr, bargs, cf->loc, prologue, true, baseBraced);
+        subobjIdx++;
         if (base->dtorFn)
           pushCtorEhDefer(cxxDestruct(base, cxxPtrAdjust(nameOf(thisVar, cf->loc), types.ptr(base->ty), (i64)bs.off, cf->loc),
                                       cf->loc, false));
@@ -1106,6 +1145,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
                    (mb.ty->plain()->kind == Type::Struct || mb.ty->plain()->kind == Type::Array)) {
           cxxConstructMember(mb.ty->plain(), fld, prologue, cf->loc);
         }
+        subobjIdx++;
         if (ctorOk && !cf->owner->isUnion && !mb.isRef && cxxNeedsMemberDtor(mb.ty->plain())) {
           Vec<Stmt*> ds;
           cxxDestructMember(mb.ty->plain(), field(nameOf(thisVar, cf->loc), mb.ty, mb.off, cf->loc), ds, cf->loc);

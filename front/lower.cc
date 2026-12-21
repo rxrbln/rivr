@@ -3262,9 +3262,72 @@ struct Lower {
     inEhCleanup = false;
     if (hasEhStmt(fn->body) && mod.fnUnwindResume) {
       f->hasEh = true;
-      for (Var* v : fn->vars)
-        if (v->ty && v->ty->kind != Type::Void)
+      bool hasTry = false;
+      auto markVar = [](Var* v) {
+        if (v && !v->global && v->ty && v->ty->kind != Type::Void)
           v->mem = true;
+      };
+      auto markE = [&](auto& selfE, auto& selfS, Expr* e, bool inH) -> void {
+        if (!e)
+          return;
+        if (inH && (e->k == EK::Name || e->k == EK::Addr) && !e->fn && e->var)
+          markVar(e->var);
+        selfE(selfE, selfS, e->a, inH);
+        if (e->k == EK::Binary || e->k == EK::Index)
+          selfE(selfE, selfS, e->b, inH);
+        for (Expr* a : e->args)
+          selfE(selfE, selfS, a, inH);
+        if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
+          selfS(selfS, selfE, e->st, inH);
+      };
+      auto markS = [&](auto& selfS, auto& selfE, Stmt* s, bool inH) -> void {
+        if (!s)
+          return;
+        switch (s->k) {
+        case SK::Defer:
+          selfS(selfS, selfE, s->then_, true);
+          return;
+        case SK::Try:
+          hasTry = true;
+          return;
+        case SK::Block:
+          for (Stmt* b : s->body)
+            selfS(selfS, selfE, b, inH);
+          return;
+        case SK::If:
+        case SK::While:
+          selfE(selfE, selfS, s->e, inH);
+          selfS(selfS, selfE, s->then_, inH);
+          selfS(selfS, selfE, s->else_, inH);
+          return;
+        case SK::Switch:
+          selfE(selfE, selfS, s->e, inH);
+          for (Case& c : s->cases) {
+            for (Expr* v : c.labels)
+              selfE(selfE, selfS, v, inH);
+            selfS(selfS, selfE, c.body, inH);
+          }
+          return;
+        case SK::Assign:
+          selfE(selfE, selfS, s->lhs, inH);
+          selfE(selfE, selfS, s->e, inH);
+          return;
+        case SK::Let:
+          if (inH && s->var)
+            markVar(s->var);
+          selfE(selfE, selfS, s->e, inH);
+          return;
+        case SK::Expr:
+        case SK::Return:
+          selfE(selfE, selfS, s->e, inH);
+          return;
+        default: return;
+        }
+      };
+      markS(markS, markE, fn->body, false);
+      if (hasTry)
+        for (Var* v : fn->vars)
+          markVar(v);
       u32 wb = M.wordBits / 8;
       ehPtrSlot = f->slots.n;
       f->slots.push(Slot{wb, wb});
