@@ -149,7 +149,8 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
     Reader r(fd);
     i64 n = 0, selected = 0;
     bool fast = !g.no_pats && !g.whole && !g.word && !g.only && !g.invert && !g.number &&
-        !g.color && !g.list_no && g.before == 0 && g.after == 0 && g.max_count < 0 && g.re.can_block_scan();
+        !g.color && !g.list_no && g.before == 0 && g.after == 0 && g.max_count < 0 &&
+        g.re.can_block_scan();
     if fast {
         Str blk;
         while r.lines_block('\n', &blk) {

@@ -610,7 +610,8 @@ struct Shell {
     fn i64 add_job(i64 pid, *u8 cmd, bool stopped) {
         i64 id = next_job_id;
         next_job_id += 1;
-        Job j = { .id = id, .pid = pid, .cmd = dup_cstr(if (cmd != null) cmd else "job"), .stopped = stopped };
+        Job j = { .id = id, .pid = pid, .cmd = dup_cstr(if (cmd != null) cmd else "job"),
+            .stopped = stopped };
         jobs.push(j);
         id
     }
@@ -5670,8 +5671,8 @@ fn i64 exec_node(*Shell sh, *Node n, bool no_errexit) {
         if pid > 0 {
             sh.last_bg_pid = pid;
             sh.bg_pids.push(pid);
-            *u8 label = if (n.left != null && n.left.kind == NodeKind.Simple && n.left.nwords > 0)
-                n.left.words[0] else "job";
+            *u8 label = if (n.left != null && n.left.kind == NodeKind.Simple &&
+                n.left.nwords > 0) n.left.words[0] else "job";
             i64 jid = sh.add_job(pid, label, false);
             if (sh.interactive)
                 fprintf(stderr, "[%d] %d\n", jid, pid);
@@ -5920,7 +5921,7 @@ fn add_completion(*Vec<*u8> out, *u8 s) {
 }
 
 fn collect_dir_matches(*Vec<*u8> out, *u8 dir_path, *u8 pfx, isize pfx_len, bool dirs_slash,
-                       bool exec_only) {
+        bool exec_only) {
     Dir d(dir_path);
     if (!d.ok())
         return;
@@ -5982,8 +5983,7 @@ fn tab_complete(*Shell sh, *u8 ps1, *String line, *isize cur) {
     isize pfx_len = tok_len;
 
     if is_cmd && slash < 0 {
-        *u8 builtins =
-            "cd pwd echo printf export unset set shift exit return eval exec read test true false type alias unalias umask trap wait jobs fg bg kill local readonly source";
+        *u8 builtins = "cd pwd echo printf export unset set shift exit return eval exec read test true false type alias unalias umask trap wait jobs fg bg kill local readonly source";
         isize bi = 0;
         while builtins[bi] != 0 {
             while (builtins[bi] == ' ')

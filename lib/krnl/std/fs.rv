@@ -61,10 +61,10 @@ fn *u8 ext2_ctl_path(*u8 path, **u8 rel_out) {
         *rel_out = &path[6];
         return "/ext2/.ctl";
     }
-    if path[0] == '/' && path[1] != 0 &&
-        !has_prefix(path, "/proc/", 6) && !has_prefix(path, "/dev/", 5) &&
-        !has_prefix(path, "/tmp/", 5) && !has_prefix(path, "/boot/", 6) &&
-        !has_prefix(path, "/srv/", 5) && !has_prefix(path, "/fs/", 4) {
+    if path[0] == '/' && path[1] != 0 && !has_prefix(path, "/proc/", 6) &&
+            !has_prefix(path, "/dev/", 5) && !has_prefix(path, "/tmp/", 5) &&
+            !has_prefix(path, "/boot/", 6) && !has_prefix(path, "/srv/", 5) &&
+            !has_prefix(path, "/fs/", 4) {
         *rel_out = &path[1];
         return "/.ctl";
     }
@@ -84,7 +84,8 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     sx.nlink = 1;
     sx.uid = 0;
     sx.gid = 0;
-    sx.mode = (ftype | (if (info.kind == 2 || (info.kind == 1 && has_prefix(path, "/boot/", 6))) 0o755 else 0o644)) as u16;
+    sx.mode = (ftype | (if (info.kind == 2 || (info.kind == 1 &&
+        has_prefix(path, "/boot/", 6))) 0o755 else 0o644)) as u16;
     sx.ino = info.inode as u64;
     sx.size = info.size as u64;
     sx.blocks = info.blocks as u64;
