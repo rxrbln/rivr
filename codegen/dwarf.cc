@@ -952,6 +952,229 @@ void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<Pair<u32, u32>>& start
   frame(w, o, T, &starts);
 }
 
+void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
+                Vec<u8>& exceptTab, Vec<EhReloc>& exceptRelocs) {
+  W ew{ehFrame, T.bigEndian, T.is64 ? 8u : 4u};
+  W xw{exceptTab, T.bigEndian, T.is64 ? 8u : 4u};
+  Vec<i32> lsdaOff;
+  lsdaOff.assign(o.funcs.n, -1);
+  bool anyLsda = false;
+  for (u32 fi = 0; fi < o.funcs.n; fi++) {
+    ObjFunc& f = o.funcs[fi];
+    if (!f.emitted || !f.ehSites.n)
+      continue;
+    anyLsda = true;
+    while (exceptTab.n & 3)
+      xw.u8_(0);
+    lsdaOff[fi] = (i32)exceptTab.n;
+    // Build action table first to know exact byte offsets for call sites
+    Vec<u8> actBuf;
+    W aw{actBuf, T.bigEndian, 4};
+    Vec<u32> actOff;
+    actOff.resize(f.ehActions.n);
+    // Two-pass encoding for action table (1st pass computes offsets, 2nd writes relative displacements)
+    Vec<u32> fltLen;
+    fltLen.resize(f.ehActions.n);
+    for (u32 pass = 0; pass < 2; pass++) {
+      actBuf.clear();
+      for (u32 ai = 0; ai < f.ehActions.n; ai++) {
+        actOff[ai] = actBuf.n;
+        u32 before = actBuf.n;
+        aw.sleb(f.ehActions[ai].first);
+        fltLen[ai] = actBuf.n - before;
+        i32 nxt = f.ehActions[ai].second;
+        if (!nxt) {
+          aw.sleb(0);
+        } else {
+          i64 disp = pass ? (i64)actOff[(u32)(nxt - 1)] - (i64)actBuf.n : 0;
+          aw.sleb(disp);
+        }
+      }
+    }
+    // Build call-site table covering [0, f.size) with no gaps
+    Vec<u8> csBuf;
+    W cw{csBuf, T.bigEndian, 4};
+    u32 cur = 0;
+    for (const EhSite& s : f.ehSites) {
+      if (s.start > cur) {
+        cw.uleb(cur);
+        cw.uleb(s.start - cur);
+        cw.uleb(0);
+        cw.uleb(0);
+      }
+      cw.uleb(s.start);
+      cw.uleb(s.len);
+      cw.uleb(s.lp);
+      cw.uleb(s.action ? actOff[s.action - 1] + 1 : 0);
+      cur = s.start + s.len;
+    }
+    if (cur < f.size) {
+      cw.uleb(cur);
+      cw.uleb(f.size - cur);
+      cw.uleb(0);
+      cw.uleb(0);
+    }
+    // Emit LSDA header: LPStart = omit (0xff)
+    xw.u8_(0xff);
+    bool hasTypes = f.ehTypes.n > 0;
+    // TType encoding: DW_EH_PE_indirect | DW_EH_PE_pcrel | DW_EH_PE_sdata4 (0x9b)
+    xw.u8_(hasTypes ? 0x9b : 0xff);
+    Vec<u8> csLenBuf;
+    W clw{csLenBuf, T.bigEndian, 4};
+    clw.uleb(csBuf.n);
+    u32 bodyBeforeTtype = 1 + csLenBuf.n + csBuf.n + actBuf.n;
+    if (hasTypes) {
+      // Compute ULEB128 size of ttypeBaseOff (including alignment padding to 4 bytes)
+      u32 ulebBytes = 1, padBytes = 0, ttOff = 0;
+      for (u32 it = 0; it < 3; it++) {
+        u32 ttypeStart = exceptTab.n + ulebBytes + bodyBeforeTtype;
+        padBytes = (4 - (ttypeStart & 3)) & 3;
+        ttOff = bodyBeforeTtype + padBytes + f.ehTypes.n * 4;
+        Vec<u8> tmp;
+        W tw{tmp, T.bigEndian, 4};
+        tw.uleb(ttOff);
+        if (tmp.n == ulebBytes)
+          break;
+        ulebBytes = tmp.n;
+      }
+      xw.uleb(ttOff);
+      xw.u8_(0x01);  // call-site encoding: uleb128
+      appendBytes(exceptTab, csLenBuf);
+      appendBytes(exceptTab, csBuf);
+      appendBytes(exceptTab, actBuf);
+      for (u32 p = 0; p < padBytes; p++)
+        xw.u8_(0);
+      // TType table in reverse order: 1-based index k is at ttypeEnd - 4*k
+      for (u32 k = f.ehTypes.n; k-- > 0;) {
+        i32 gi = f.ehTypes[k];
+        if (gi >= 0)
+          exceptRelocs.push(EhReloc{exceptTab.n, 3, (u32)gi, 0});
+        xw.u32_(0);
+      }
+    } else {
+      xw.u8_(0x01);  // call-site encoding: uleb128
+      appendBytes(exceptTab, csLenBuf);
+      appendBytes(exceptTab, csBuf);
+      appendBytes(exceptTab, actBuf);
+    }
+  }
+  auto emitCie = [&](bool withPers) -> u32 {
+    u32 cie = ew.lengthStart();
+    ew.u32_(0);  // CIE id
+    ew.u8_(1);   // version 1
+    if (withPers) {
+      ew.u8_('z');
+      ew.u8_('P');
+      ew.u8_('L');
+      ew.u8_('R');
+      ew.u8_(0);
+    } else {
+      ew.u8_('z');
+      ew.u8_('R');
+      ew.u8_(0);
+    }
+    ew.uleb(1);  // code alignment factor
+    ew.sleb(1);  // data alignment factor
+    ew.u8_(T.dwarfRA);
+    if (withPers) {
+      ew.uleb(7);    // augmentation data length: 1 + 4 + 1 + 1
+      ew.u8_(0x9b);  // personality encoding: indirect | pcrel | sdata4
+      ehRelocs.push(EhReloc{ehFrame.n, 2, 0, 0});
+      ew.u32_(0);
+      ew.u8_(0x1b);  // LSDA encoding: pcrel | sdata4
+      ew.u8_(0x1b);  // FDE encoding: pcrel | sdata4
+    } else {
+      ew.uleb(1);
+      ew.u8_(0x1b);  // FDE encoding: pcrel | sdata4
+    }
+    ew.u8_(DW_CFA_def_cfa);
+    ew.uleb(T.dwarfSP);
+    ew.uleb((u64)T.cfaEntry);
+    if (T.raOnStack) {
+      ew.u8_(DW_CFA_offset_extended_sf);
+      ew.uleb(T.dwarfRA);
+      ew.sleb(-(i64)T.cfaEntry);
+    }
+    pad(ew, cie);
+    ew.lengthEnd(cie);
+    return cie;
+  };
+  u32 cie0 = emitCie(false);
+  u32 cie1 = anyLsda ? emitCie(true) : 0;
+  for (u32 fi = 0; fi < o.funcs.n; fi++) {
+    ObjFunc& f = o.funcs[fi];
+    if (!f.emitted)
+      continue;
+    bool hasL = lsdaOff[fi] >= 0;
+    u32 cie = hasL ? cie1 : cie0;
+    u32 fde = ew.lengthStart();
+    ew.u32_(ehFrame.n - cie);
+    ehRelocs.push(EhReloc{ehFrame.n, 0, fi, 0});
+    ew.u32_(0);       // pc_begin (PC32)
+    ew.u32_(f.size);  // pc_range
+    if (hasL) {
+      ew.uleb(4);
+      ehRelocs.push(EhReloc{ehFrame.n, 1, 0, lsdaOff[fi]});
+      ew.u32_(0);
+    } else {
+      ew.uleb(0);
+    }
+    u64 at = f.off;
+    for (CfiEvent& e : f.cfi) {
+      advance(ew, e.off - at);
+      at = e.off;
+      switch (e.kind) {
+      case CFI_DEF:
+        if (e.val < 0) {
+          ew.u8_(DW_CFA_def_cfa_offset_sf);
+          ew.sleb(e.val);
+        } else {
+          ew.u8_(DW_CFA_def_cfa_offset);
+          ew.uleb((u64)e.val);
+        }
+        break;
+      case CFI_SAVE:
+        ew.u8_(DW_CFA_offset_extended_sf);
+        ew.uleb(e.reg);
+        ew.sleb(e.val);
+        break;
+      case CFI_RESTORE:
+        ew.u8_(DW_CFA_restore_extended);
+        ew.uleb(e.reg);
+        break;
+      case CFI_REMEMBER: ew.u8_(DW_CFA_remember_state); break;
+      case CFI_RESTATE: ew.u8_(DW_CFA_restore_state); break;
+      case CFI_WINDOW:
+        ew.u8_(DW_CFA_def_cfa_register);
+        ew.uleb(e.reg);
+        ew.u8_(DW_CFA_GNU_window_save);
+        ew.u8_(DW_CFA_register);
+        ew.uleb(T.dwarfRA);
+        ew.uleb((u64)e.val);
+        break;
+      case CFI_REG:
+        ew.u8_(DW_CFA_register);
+        ew.uleb(e.reg);
+        ew.uleb((u64)e.val);
+        break;
+      case CFI_CFAREG:
+        if (e.val < 0) {
+          ew.u8_(DW_CFA_def_cfa_sf);
+          ew.uleb(e.reg);
+          ew.sleb(e.val);
+        } else {
+          ew.u8_(DW_CFA_def_cfa);
+          ew.uleb(e.reg);
+          ew.uleb((u64)e.val);
+        }
+        break;
+      }
+    }
+    pad(ew, fde);
+    ew.lengthEnd(fde);
+  }
+}
+
 void buildDwarf(Obj& o, ObjTarget& T, const Layout& L, Vec<DebugSection>& out) {
   Ctx c{o, T, L, T.bigEndian, T.is64 ? 8u : 4u};
   // sized up front, references stay valid

@@ -1565,6 +1565,10 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__rivr_atomic_lock_free", T.features & (FT_ATOMIC | FT_CAS) ? "2" : "0");
   if (cxx) {
     def("_GNU_SOURCE", "1");
+    def("__EXCEPTIONS", "1");
+    def("__cpp_exceptions", "199711L");
+    def("__GXX_RTTI", "1");
+    def("__cpp_rtti", "199711L");
     def("__cplusplus", cxxStd >= 2023   ? "202302L"
                        : cxxStd >= 2020 ? "202002L"
                        : cxxStd >= 2017 ? "201703L"

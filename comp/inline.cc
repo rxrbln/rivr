@@ -74,7 +74,7 @@ bool isRodataAddr(const IRModule& M, Inst* p) {
 }
 
 bool hasOwnFrame(const IRFunc* g) {
-  if (g->variadic || g->hasAlloca)
+  if (g->variadic || g->hasAlloca || g->hasEh)
     return true;
   for (Block* b : g->blocks)
     for (Inst* i : b->insts)
@@ -1309,6 +1309,8 @@ struct Inliner {
     for (Vec<u32>& c : sccs)
       for (u32 fi : c) {
         IRFunc* f = M.funcs[fi];
+        if (f->hasEh)
+          continue;
         // A function that starts larger than GROWTH still gets a bounded budget
         // for small callees; zero-growth callees (<= SIZE_SMALL) are always
         // eligible because they do not increase caller size.

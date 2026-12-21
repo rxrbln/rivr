@@ -18,6 +18,8 @@
 // zeroing of a declaration) becomes one per field, of its bytes there.
 // Its debug variable becomes unavailable.
 void Opt::sroa() {
+  if (f->hasEh)
+    return;
   if (sroaEpoch == irEpoch)
     return;
   u64 e0 = irEpoch;
@@ -380,7 +382,7 @@ void Opt::sroa() {
 }
 
 void Opt::promote() {
-  if (promoteEpoch == irEpoch)
+  if (f->hasEh || promoteEpoch == irEpoch)
     return;
   u64 e0 = irEpoch;
   u32 ns = f->slots.n;
@@ -548,6 +550,8 @@ void Opt::promote() {
 // A slot that is only written, at its address plus constants (nothing
 // reads it, its address does not escape), needs none of its stores.
 void Opt::deadSlots() {
+  if (f->hasEh)
+    return;
   if (deadSlotsEpoch == irEpoch)
     return;
   u64 e0 = irEpoch;
@@ -2624,6 +2628,8 @@ RIVR_NOINLINE void Opt::deadStoresTo() {
 }
 
 void Opt::deadStores() {
+  if (f->hasEh)
+    return;
   ensureBlkMem();
   if (!(fnMemFlags & BM_NONVOL_STORE))
     return;

@@ -3951,6 +3951,8 @@ struct Sel : ISel {
     case ::Op::Func: break;
     case ::Op::CallRes: retCopy(v(i), callSig(i->args[0]).rets[(u32)i->imm], i->ty); break;
     case ::Op::Sp: putMov(v(i), RSP); break;
+    case ::Op::EhPtr: putMov(v(i), RAX); break;
+    case ::Op::EhSel: putMov(v(i), RDX); break;
     case ::Op::Alloca: {
       u32 out = (mf.outArgs + 15) & ~15u;
       u32 sz = newV();

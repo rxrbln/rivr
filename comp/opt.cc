@@ -3773,7 +3773,7 @@ void Opt::mergeBlocks() {
       if (!t || t->op != Op::Br)
         break;
       Block* s = t->tgt[0];
-      if (s == b || s == f->blocks[0] || s->preds.n != 1)
+      if (s == b || s == f->blocks[0] || s->preds.n != 1 || s->isEhPad || b->ehPadIdx != s->ehPadIdx || b->ehAction != s->ehAction)
         break;
       for (Inst* p : s->insts)
         if (p->op == Op::Phi && !p->dead)
@@ -3810,7 +3810,7 @@ RIVR_NOINLINE void Opt::forward(const Vec<u8>* only) {
     return;
   for (Block* X : f->blocks) {
     Inst* t = X->term();
-    if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n || (only && !(*only)[X->id]))
+    if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n || X->isEhPad || (only && !(*only)[X->id]))
       continue;
     Block* S = t->tgt[0];
     if (S == X)
@@ -8922,6 +8922,18 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
 // Slots live at one point interfere (Chaitin et al., "Register allocation
 // via coloring", 1981), colored greedily, the largest slot first.
 bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged) {
+  if (f->hasEh) {
+    emptied.assign(f->blocks.n, 0);
+    bool any = false;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::SlotEnd) {
+          i->dead = true;
+          irEpoch++;
+          any = true;
+        }
+    return any;
+  }
   u32 ns = f->slots.n, nb = f->blocks.n;
   if (!ns)
     return false;

@@ -104,13 +104,93 @@ struct Lower {
     }
   }
   Vec<u32> strGlobal;  // Sym -> global index + 1
+  struct EhScope {
+    Block* dispatch = nullptr;
+    u16 action = 0;
+    u16 padIdx = 0;
+  };
+  Vec<EhScope> ehScopes;
+  u16 curEhPad = 0, curEhAction = 0;
+  u32 ehPtrSlot = ~0u, ehSelSlot = ~0u;
+  bool inEhCleanup = false;
 
   Lower(IRModule& m, Module& a) : M(m), mod(a) {}
 
   RIVR_NOINLINE Block* newBlock(bool sealed) {
     Block* b = f->newBlock(sealed);
     b->reachable = false;
+    b->ehPadIdx = curEhPad;
+    b->ehAction = curEhAction;
     return b;
+  }
+  u16 addEhType(Var* ti) {
+    i32 gi = ti ? (i32)ti->id : -1;
+    for (u32 i = 0; i < f->ehTypes.n; i++)
+      if (f->ehTypes[i] == gi)
+        return (u16)(i + 1);
+    f->ehTypes.push(gi);
+    return (u16)f->ehTypes.n;
+  }
+  u16 addEhAction(i32 filter, u16 next) {
+    f->ehActions.push(makePair(filter, (i32)next));
+    return (u16)f->ehActions.n;
+  }
+  u16 regEhPad(Block* lp) {
+    lp->isEhPad = true;
+    lp->ehPadIdx = 0;
+    lp->ehAction = 0;
+    f->ehPads.push(lp);
+    return (u16)f->ehPads.n;
+  }
+  void setEhState(u16 pad, u16 act) {
+    if (curEhPad == pad && curEhAction == act)
+      return;
+    curEhPad = pad;
+    curEhAction = act;
+    if (!cur->term()) {
+      Block* nb = newBlock(true);
+      br(nb);
+      cur = nb;
+    }
+  }
+  void emitEhResume(Block* outerDisp) {
+    if (outerDisp) {
+      br(outerDisp);
+    } else {
+      Inst* exPtr = emit(Op::Load, slotAt(ehPtrSlot));
+      exPtr->size = M.wordBits / 8;
+      Inst* c = emit(Op::Call, exPtr);
+      c->imm = mod.fnUnwindResume->index;
+      c->ty = IT_VOID;
+      memSync();
+      mem.clear();
+      Inst* r = emit(Op::Ret);
+      r->ty = IT_VOID;
+      r->imm = RET_NEVER;
+    }
+    deadBlock();
+  }
+  bool hasEhStmt(Stmt* s) const {
+    if (!s)
+      return false;
+    switch (s->k) {
+    case SK::Try: return true;
+    case SK::Defer: return mod.emitEhFrame;
+    case SK::Block:
+    case SK::Inline:
+      for (Stmt* b : s->body)
+        if (hasEhStmt(b))
+          return true;
+      return false;
+    case SK::If:
+    case SK::While: return hasEhStmt(s->then_) || hasEhStmt(s->else_);
+    case SK::Switch:
+      for (const Case& c : s->cases)
+        if (hasEhStmt(c.body))
+          return true;
+      return false;
+    default: return false;
+    }
   }
   RIVR_NOINLINE void toEnd(Block* b) {
     u32 k = 0;
@@ -2708,13 +2788,127 @@ struct Lower {
     }
     case SK::Block: {
       u32 mark = defers.n;
+      u32 ehMark = ehScopes.n;
       for (Stmt* b : s->body)
         stmt(b);
+      if (ehScopes.n > ehMark) {
+        ehScopes.resize(ehMark);
+        u16 op = ehScopes.n ? ehScopes.back().padIdx : 0;
+        u16 oa = ehScopes.n ? ehScopes.back().action : 0;
+        setEhState(op, oa);
+      }
       runDefers(mark);
       defers.resize(mark);
       break;
     }
-    case SK::Defer: defers.push(s->then_); break;
+    case SK::Defer: {
+      defers.push(s->then_);
+      if (f->hasEh && !inEhCleanup && mod.fnUnwindResume) {
+        u16 outerPad = curEhPad, outerAct = curEhAction;
+        Block* outerDisp = ehScopes.n ? ehScopes.back().dispatch : nullptr;
+        u16 act = outerAct ? addEhAction(0, outerAct) : 0;
+        Block* savedCur = cur;
+        curEhPad = 0;
+        curEhAction = 0;
+        Block* lp = newBlock(true);
+        Block* disp = newBlock(false);
+        u16 padIdx = regEhPad(lp);
+        cur = lp;
+        Inst* ep = emit(Op::EhPtr);
+        Inst* es = emit(Op::EhSel);
+        Inst* stP = emit(Op::Store, slotAt(ehPtrSlot), ep);
+        stP->size = M.wordBits / 8;
+        Inst* stS = emit(Op::Store, slotAt(ehSelSlot), es);
+        stS->size = M.wordBits / 8;
+        br(disp);
+        cur = disp;
+        inEhCleanup = true;
+        stmt(s->then_);
+        inEhCleanup = false;
+        if (!cur->term())
+          emitEhResume(outerDisp);
+        seal(disp);
+        cur = savedCur;
+        curEhPad = outerPad;
+        curEhAction = outerAct;
+        ehScopes.push(EhScope{disp, act, padIdx});
+        setEhState(padIdx, act);
+      }
+      break;
+    }
+    case SK::Try: {
+      u16 outerPad = curEhPad, outerAct = curEhAction;
+      Block* outerDisp = ehScopes.n ? ehScopes.back().dispatch : nullptr;
+      u16 nextAct = outerAct;
+      Vec<i32> filters;
+      filters.resize(s->catches.n);
+      for (u32 ci = s->catches.n; ci-- > 0;) {
+        i32 filt = (i32)addEhType(s->catches[ci].typeInfo);
+        filters[ci] = filt;
+        nextAct = addEhAction(filt, nextAct);
+      }
+      Block* savedCur = cur;
+      curEhPad = 0;
+      curEhAction = 0;
+      Block* lp = newBlock(true);
+      Block* disp = newBlock(false);
+      u16 padIdx = regEhPad(lp);
+      cur = lp;
+      Inst* ep = emit(Op::EhPtr);
+      Inst* es = emit(Op::EhSel);
+      Inst* stP = emit(Op::Store, slotAt(ehPtrSlot), ep);
+      stP->size = M.wordBits / 8;
+      Inst* stS = emit(Op::Store, slotAt(ehSelSlot), es);
+      stS->size = M.wordBits / 8;
+      br(disp);
+      cur = savedCur;
+      ehScopes.push(EhScope{disp, nextAct, padIdx});
+      curEhPad = padIdx;
+      curEhAction = nextAct;
+      if (!cur->term()) {
+        Block* tryBlk = newBlock(true);
+        br(tryBlk);
+        cur = tryBlk;
+      }
+      stmt(s->then_);
+      ehScopes.pop();
+      curEhPad = outerPad;
+      curEhAction = outerAct;
+      Block* afterTry = newBlock(false);
+      if (!cur->term())
+        br(afterTry);
+      cur = disp;
+      Inst* sel = emit(Op::Load, slotAt(ehSelSlot));
+      sel->size = M.wordBits / 8;
+      for (u32 ci = 0; ci < s->catches.n; ci++) {
+        Block* matchBlk = newBlock(true);
+        Block* nextChk = newBlock(true);
+        Inst* eq = emit(Op::Eq, sel, cnst(filters[ci]));
+        condbr(eq, matchBlk, nextChk);
+        cur = matchBlk;
+        Inst* exPtr = emit(Op::Load, slotAt(ehPtrSlot));
+        exPtr->size = M.wordBits / 8;
+        Inst* obj = emit(Op::Call, exPtr);
+        obj->imm = mod.fnCxaBeginCatch->index;
+        obj->ty = IT_W;
+        memSync();
+        mem.clear();
+        if (s->catches[ci].ptrVar) {
+          varSlot(s->catches[ci].ptrVar);
+          Inst* sv = emit(Op::Store, slotAddr(s->catches[ci].ptrVar), obj);
+          sv->size = M.wordBits / 8;
+        }
+        stmt(s->catches[ci].body);
+        if (!cur->term())
+          br(afterTry);
+        cur = nextChk;
+      }
+      emitEhResume(outerDisp);
+      seal(disp);
+      seal(afterTry);
+      cur = afterTry;
+      break;
+    }
     // the runtime's call, which does not return
     case SK::Throw: {
       u32 tm = tempDtors.n;
@@ -2845,6 +3039,11 @@ struct Lower {
       for (const Case& c : s->cases)
         collectLabelDefers(c.body, curD);
       break;
+    case SK::Try:
+      collectLabelDefers(s->then_, curD);
+      for (const CatchClause& c : s->catches)
+        collectLabelDefers(c.body, curD);
+      break;
     case SK::Inline:
       for (Stmt* b : s->body)
         collectLabelDefers(b, curD);
@@ -2912,6 +3111,23 @@ struct Lower {
     loops.clear();
     defers.clear();
     tempDtors.clear();
+    ehScopes.clear();
+    curEhPad = 0;
+    curEhAction = 0;
+    ehPtrSlot = ~0u;
+    ehSelSlot = ~0u;
+    inEhCleanup = false;
+    if (hasEhStmt(fn->body) && mod.fnUnwindResume) {
+      f->hasEh = true;
+      for (Var* v : fn->vars)
+        if (!v->param && v->ty && v->ty->kind != Type::Void)
+          v->mem = true;
+      u32 wb = M.wordBits / 8;
+      ehPtrSlot = f->slots.n;
+      f->slots.push(Slot{wb, wb});
+      ehSelSlot = f->slots.n;
+      f->slots.push(Slot{wb, wb});
+    }
     labelDefers.clear();
     labelDeferBuf.clear();
     {
@@ -3040,6 +3256,7 @@ struct Lower {
 }  // namespace
 
 void lowerModule(Module& m, IRModule& M) {
+  M.emitEhFrame = m.emitEhFrame;
   Lower L(M, m);
   L.globals(m);
   Sym mainSym = strtab.intern("main");

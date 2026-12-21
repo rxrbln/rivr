@@ -1177,6 +1177,12 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   o.funcs[f->index].local = !f->exported;
   o.funcs[f->index].weak = f->weak;
   o.funcs[f->index].section = f->section;
+  if (f->hasEh) {
+    for (i32 gi : f->ehTypes)
+      o.funcs[f->index].ehTypes.push(gi);
+    for (auto a : f->ehActions)
+      o.funcs[f->index].ehActions.push(a);
+  }
   callIslands(T, o, false);
 }
 
@@ -1568,6 +1574,11 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   for (const Reloc& r : o.relocs)
     if (r.skind == RS_DATA)
       use(r.sym);
+  for (const ObjFunc& of : o.funcs)
+    for (i32 gi : of.ehTypes)
+      if (gi >= 0)
+        use((u32)gi);
+  o.emitEhFrame = M.emitEhFrame;
   while (work.n) {
     const Global& g = M.globals[work.back()];
     work.pop();

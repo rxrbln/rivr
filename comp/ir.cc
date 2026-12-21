@@ -176,7 +176,9 @@ static constexpr char opNames[] =
     "stacksave\0"
     "stackrestore\0"
     "uabd\0"
-    "vaccw\0";
+    "vaccw\0"
+    "ehptr\0"
+    "ehsel\0";
 static_assert(countStrs(opNames) == (u32)Op::COUNT, "opNames out of sync");
 
 const char* opName(Op o) { return nthStr(opNames, (int)o); }
@@ -1091,6 +1093,14 @@ u32 markReachable(IRFunc* f) {
         wp[wn++] = s;
       }
     }
+    if (b->ehPadIdx) {
+      Block* ep = f->ehPads[b->ehPadIdx - 1];
+      if (!ep->reachable) {
+        ep->reachable = true;
+        reached++;
+        wp[wn++] = ep;
+      }
+    }
   }
   trimVec(work);
   return reached;
@@ -1863,7 +1873,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
   }
 }
 
-static u32 postorder(Block* entry, u32 mark, u32 maxBlocks, Vec<Block*>& out) {
+static u32 postorder(Block* entry, u32 mark, u32 maxBlocks, Vec<Block*>& out, Block* const* ehPads = nullptr) {
   // explicit stack, deep CFGs must not overflow the native stack
   struct Frame {
     Block* b;
@@ -1880,14 +1890,15 @@ static u32 postorder(Block* entry, u32 mark, u32 maxBlocks, Vec<Block*>& out) {
   Block* cur = entry;
   u32 idx = 0;
   for (;;) {
-    u32 ns = cur->succs.n;
+    u32 ns = cur->succs.n + (cur->ehPadIdx ? 1 : 0);
     Block** ss = cur->succs.p;
     bool pushed = false;
     while (idx < ns) {
-      Block* s = ss[idx++];
+      Block* s = idx < cur->succs.n ? ss[idx] : ehPads[cur->ehPadIdx - 1];
+      idx++;
       if (s->visit != mark) {
         s->visit = mark;
-        if (s->succs.n) {
+        if (s->succs.n || s->ehPadIdx) {
           stP[stN++] = Frame{cur, idx};
           cur = s;
           idx = 0;
@@ -1920,7 +1931,7 @@ const Vec<Block*>& irRPO(IRFunc* f) {
       b->visit = 0;
   }
   static Vec<Block*> po;
-  u32 n = postorder(f->blocks[0], rpoMark, f->blocks.n, po);
+  u32 n = postorder(f->blocks[0], rpoMark, f->blocks.n, po, f->ehPads.p);
   f->rpo.resize(n);
   Block** dst = f->rpo.p;
   Block** src = po.p;
@@ -2018,18 +2029,19 @@ void ensureDominators(IRFunc* f) {
     Block* cur = bp[0];
     u32 idx = 0, curD = 1;
     for (;;) {
-      u32 ns = cur->succs.n;
+      u32 ns = cur->succs.n + (cur->ehPadIdx ? 1 : 0);
       Block** ss = cur->succs.p;
       bool pushed = false;
       while (idx < ns) {
-        Block* s = ss[idx++];
+        Block* s = idx < cur->succs.n ? ss[idx] : f->ehPads[cur->ehPadIdx - 1];
+        idx++;
         u32 sid = s->id;
         if (!dfnumP[sid]) {
           u32 d = ++N;
           dfnumP[sid] = d;
           vertexP[d] = sid;
           snP[d] = SemiNode{d, 0, d, curD};
-          if (s->succs.n) {
+          if (s->succs.n || s->ehPadIdx) {
             stP[stN++] = DfsFrame{cur, idx, curD};
             cur = s;
             idx = 0;

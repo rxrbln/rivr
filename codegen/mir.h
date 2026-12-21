@@ -211,6 +211,9 @@ struct MBlock {
   Vec<u32> succs;
   Vec<double> weight;  // each successor edge's estimated frequency (Block::weight), empty: unknown
   bool rem = false;    // a remainder loop's block (Block::rem): its head is not aligned
+  bool isEhPad = false;
+  i32 ehPad = -1;
+  u32 ehAction = 0;
 };
 
 // taken: its address is a value (else only frame accesses reach it)
@@ -238,6 +241,7 @@ struct MFunc {
   u32 outArgs = 0;
   bool hasCalls = false;
   bool hasAlloca = false;         // dynamic stack allocation (Op::Alloca): forces a frame pointer
+  bool hasEh = false;             // C++ exception handling landing pads / LSDA
   bool scalableSlots = false;     // spill slots sized at run time (Target::reserveScalable done)
   RegSet window;                  // registers whose first use saves a register window for all (SPARC leaf functions)
   u8 size = 0;                    // 1: -Os, 2: -Oz: no alignment padding

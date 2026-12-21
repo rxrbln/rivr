@@ -124,6 +124,8 @@ struct Unroller {
         case Op::Pc:
         case Op::Fp:
         case Op::Bsp:
+        case Op::EhPtr:
+        case Op::EhSel:
         case Op::Alloca:
         case Op::StackSave:
         case Op::StackRestore:

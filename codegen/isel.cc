@@ -2225,6 +2225,7 @@ void ISel::run() {
   mf.line = f.loc.line;
   mf.file = f.loc.file;
   mf.hasAlloca = f.hasAlloca;
+  mf.hasEh = f.hasEh;
   if (mf.hasAlloca)
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
@@ -2363,7 +2364,7 @@ void ISel::run() {
   for (Block* b : order) {
     cb = &mf.blocks[b->id];
     flagsCond = nullptr;
-    Inst* tail = sibling(b);
+    Inst* tail = b->ehPadIdx ? nullptr : sibling(b);
     if (tail) {
       if (!tailEnd.n)
         tailEnd.assign(f.blocks.n, 0);
@@ -2483,6 +2484,21 @@ void ISel::run() {
       }
     }
     cb->rem = b->rem;
+    cb->isEhPad = b->isEhPad;
+    Block* ep = b->ehPadIdx ? f.ehPads[b->ehPadIdx - 1] : nullptr;
+    cb->ehPad = ep ? (i32)ep->id : -1;
+    cb->ehAction = b->ehAction;
+    if (ep) {
+      u32 sid = ep->id;
+      u32 j = 0;
+      for (; j < cb->succs.n && cb->succs[j] != sid; j++)
+        ;
+      if (j == cb->succs.n) {
+        cb->succs.push(sid);
+        if (cb->weight.n)
+          cb->weight.push(0.0);
+      }
+    }
   }
   // a return block that only sibling calls reached is left empty
   if (anyTail)

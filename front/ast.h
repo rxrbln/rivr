@@ -222,7 +222,8 @@ enum class SK : u8 { Let,
                      Throw,
                      Asm,
                      Label,
-                     Goto };
+                     Goto,
+                     Try };
 
 struct AsmCode {
   Expr* e = nullptr;
@@ -256,6 +257,13 @@ struct Case {
   Loc loc;
   Slice<Expr*> labels;
   Slice<TypeExpr*> types;  // of a type switch
+  Stmt* body = nullptr;
+};
+
+struct CatchClause {
+  Loc loc;
+  Var* typeInfo = nullptr;  // _ZTI... global, nullptr for catch (...)
+  Var* ptrVar = nullptr;    // local void* receiving __cxa_begin_catch(exPtr)
   Stmt* body = nullptr;
 };
 
@@ -296,6 +304,7 @@ struct Stmt {
     Slice<Expr*> cargs;
     // several results: Return the values, Assign the targets ('_' discards)
     Slice<Expr*> list;
+    Slice<CatchClause> catches;  // Try: catch clauses in order
   };
 };
 static_assert(sizeof(Stmt) <= 112, "Stmt size");
@@ -489,6 +498,9 @@ struct Module {
   Vec<Stmt*> globals;  // top-level declarations (SK::Let)
   Vec<Pair<Stmt*, Sym>> globalSections;
   Vec<Generic*> generics;
+  bool emitEhFrame = false;
+  Func* fnCxaBeginCatch = nullptr;
+  Func* fnUnwindResume = nullptr;
 };
 
 // generics: the names declared generic in toks, before any file is parsed

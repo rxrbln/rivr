@@ -261,6 +261,8 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::Bsp:
   case Op::SlotEnd:
   case Op::Fp:
+  case Op::EhPtr:
+  case Op::EhSel:
   case Op::StackSave: lo = hi = 0; return;
   case Op::Neg:
   case Op::Not:

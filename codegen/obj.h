@@ -100,6 +100,10 @@ struct VarRange {
   i64 val[DBG_PIECES];
 };
 
+struct EhSite {
+  u32 start, len, lp, action;
+};
+
 struct ObjFunc {
   static constexpr bool relocatable = true;
   static constexpr bool zeroInit = true;
@@ -115,6 +119,9 @@ struct ObjFunc {
   Vec<VarRange> vars;
   Vec<SiteRange> sites;
   Vec<i64> slotFb;  // frame base offset of each stack slot
+  Vec<EhSite> ehSites;
+  Vec<i32> ehTypes;
+  Vec<Pair<i32, i32>> ehActions;
 };
 
 // an address word in a data section (Global::Sect) at off
@@ -170,6 +177,7 @@ struct Obj {
   u64 nearOff = 0, gpVA = 0;      // gpVA: its address once linked
   u64 tdataVA = 0, tlsMemsz = 0;  // linked TLS image base and total memory size
   i64 ehSyms = -1;                // relro offset of the frame table's word of the symbols' image, -1 none
+  bool emitEhFrame = false;       // emit standard ELF .eh_frame section in object files (C++ exceptions)
   const IRModule* ir = nullptr;   // debug descriptions
 };
 

@@ -150,7 +150,9 @@ void Emitter::fallthrough() {
       // merge a single-predecessor fall-through block into b so delay-slot
       // filling can reach across the elided jump
       if (t == b + 1 && nx == b + 1 && !refs[nx] && !blockAlign(nx) && (prev < 0 || !cond(in[(u32)prev])) &&
-          (!f.frameAt.n || f.frameAt[b] == f.frameAt[nx])) {
+          (!f.frameAt.n || f.frameAt[b] == f.frameAt[nx]) &&
+          !f.blocks[nx].isEhPad && f.blocks[b].ehPad == f.blocks[nx].ehPad &&
+          f.blocks[b].ehAction == f.blocks[nx].ehAction) {
         Vec<MInst>& ni = f.blocks[nx].insts;
         bool hasTab = false;
         for (const MInst& m : ni)
@@ -474,6 +476,8 @@ void placeBlocks(MFunc& f, Target& T) {
   for (MBlock& b : f.blocks) {
     for (u32& x : b.succs)
       x = pos[x];
+    if (b.ehPad >= 0)
+      b.ehPad = (i32)pos[(u32)b.ehPad];
     for (MInst& m : b.insts)
       if (!(m.flags & MF_DBG) && m.op != OP_ASM && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
         m.sym = pos[m.sym];
@@ -1201,6 +1205,22 @@ void Emitter::run() {
   of.emitted = true;
   of.line = f.line;
   of.file = f.file;
+  if (f.hasEh) {
+    for (u32 b = 0; b < nb; b++) {
+      const MBlock& mb = f.blocks[b];
+      if (mb.ehPad < 0)
+        continue;
+      u32 s = boff[b], len = boff[b + 1] - s;
+      if (!len)
+        continue;
+      u32 lp = boff[(u32)mb.ehPad];
+      if (of.ehSites.n && of.ehSites.back().start + of.ehSites.back().len == s &&
+          of.ehSites.back().lp == lp && of.ehSites.back().action == mb.ehAction)
+        of.ehSites.back().len += len;
+      else
+        of.ehSites.push(EhSite{s, len, lp, mb.ehAction});
+    }
+  }
 }
 
 void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {

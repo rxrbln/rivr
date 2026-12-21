@@ -225,6 +225,9 @@ enum class Op : u8 {
   // VAccW(acc, v[, b]): acc plus v's byte lanes (or their absolute differences
   // from b's), each of acc's wider lanes a group of them, modulo its width (VecUnit::accw)
   VAccW,
+  // C++ Itanium exception handling landing-pad register reads (exception pointer, selector)
+  EhPtr,
+  EhSel,
   COUNT,
 };
 
@@ -322,6 +325,9 @@ struct Block {
   bool sealed = false;
   bool reachable = false;
   bool rem = false;  // a remainder loop's block (vector, unrolled loops): not unrolled
+  bool isEhPad = false;
+  u16 ehPadIdx = 0;  // 1-based index into IRFunc::ehPads, 0 = none
+  u16 ehAction = 0;  // 1-based index into IRFunc::ehActions, 0 = cleanup only
   Inst* term() const {
     if (!insts.n)
       return nullptr;
@@ -497,16 +503,20 @@ struct IRFunc {
   Vec<double> edgeWeights;
   bool inlineHint = false;
   bool noinline = false;
-  bool exported = false;   // pub (and main): a global symbol, a root of objects
-  bool weak = false;       // STB_WEAK linkage
-  bool cConv = false;      // 'fn cdecl': the C convention where the default is another
-  bool sret = false;       // the result through memory, the first argument its address
-  bool variadic = false;   // C function defined with '...'
-  bool isConst = false;    // __attribute__((const)): no memory read/write or side effects
-  bool isPure = false;     // __attribute__((pure)): no memory write or side effects
-  bool hasAlloca = false;  // dynamic stack allocation (Op::Alloca): forces a frame pointer
-  u32 vaSaveSlot = ~0u;    // stack slot holding the saved register arguments of a variadic function
-  Vec<InlineSite> sites;   // Loc::site - 1
+  bool exported = false;          // pub (and main): a global symbol, a root of objects
+  bool weak = false;              // STB_WEAK linkage
+  bool cConv = false;             // 'fn cdecl': the C convention where the default is another
+  bool sret = false;              // the result through memory, the first argument its address
+  bool variadic = false;          // C function defined with '...'
+  bool isConst = false;           // __attribute__((const)): no memory read/write or side effects
+  bool isPure = false;            // __attribute__((pure)): no memory write or side effects
+  bool hasAlloca = false;         // dynamic stack allocation (Op::Alloca): forces a frame pointer
+  bool hasEh = false;             // C++ exception handling landing pads / LSDA
+  u32 vaSaveSlot = ~0u;           // stack slot holding the saved register arguments of a variadic function
+  Vec<InlineSite> sites;          // Loc::site - 1
+  Vec<Block*> ehPads;             // landing-pad blocks referenced by Block::ehPadIdx (1-based)
+  Vec<i32> ehTypes;               // global indices of _ZTI... typeinfo symbols (1-based in ehActions)
+  Vec<Pair<i32, i32>> ehActions;  // (ttypeFilter: >0 1-based ehTypes, 0 catch-all, -1 cleanup; next: 1-based or 0)
 
   ~IRFunc();
   static const Loc zeroLoc;
@@ -904,6 +914,7 @@ struct IRModule {
   bool pe = false;                  // Target::pe
   Vec<Sym> imports;                 // pe: the functions system calls name, "dll!function"
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
+  bool emitEhFrame = false;         // emit standard ELF .eh_frame section in object files (C++ exceptions)
   bool regStack = false;            // IA-64 register stack or SPARC windows: Op::Bsp flushes them
   bool framePtr = false;            // Op::Fp reads the frame pointer (frame_pointer(), else 0)
   bool balance = false;             // sums as balanced trees (wide in-order issue)
@@ -946,7 +957,7 @@ inline bool isPure(Op o) {
            b(Op::VLen) | b(Op::VStore) | b(Op::VLoaded) | b(Op::Prefetch) |
            b(Op::BuildError) | b(Op::SlotEnd) | b(Op::Bsp) | b(Op::Fp) | b(Op::Pc) | b(Op::MemCopy) |
            b(Op::MemSet) | b(Op::Asm) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) | b(Op::VaStart) |
-           b(Op::Alloca) | b(Op::StackSave) | b(Op::StackRestore);
+           b(Op::Alloca) | b(Op::StackSave) | b(Op::StackRestore) | b(Op::EhPtr) | b(Op::EhSel);
   };
   static constexpr u64 IMPURE[2] = {m(0), m(1)};
   u32 v = (u32)o;

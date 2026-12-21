@@ -2294,7 +2294,8 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
   }
   case SK::Switch: switchStmt(s); break;
   case SK::Label:
-  case SK::Goto: break;  // only C has them
+  case SK::Goto:
+  case SK::Try: break;  // only C/C++ has them
   case SK::TypeSwitch: typeSwitch(s); break;
   case SK::Return:
     if (deferDepth)

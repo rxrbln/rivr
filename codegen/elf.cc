@@ -848,7 +848,13 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   enum { OWN_RELA_TEXT = 0,
          OWN_RELA_DBG = 1,
          OWN_RELA_DATA = 1 + DS_COUNT,
-         OWN_BASE = OWN_RELA_DATA + 3 };
+         OWN_EH_FRAME = OWN_RELA_DATA + 3,
+         OWN_RELA_EH,
+         OWN_EXCEPT,
+         OWN_RELA_EXCEPT,
+         OWN_EH_REF,
+         OWN_RELA_EH_REF,
+         OWN_BASE };
   bool emitBtf = T.elfMachine == 247;  // EM_BPF: emit .BTF + .BTF.ext for libbpf/kernel
   bool filterText = cCodeSyms.n != 0;
   u32 ownText = OWN_BASE;
@@ -1176,6 +1182,48 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       litMap.push(makePair(cIdx >= 0 ? cCodeIdx[(u32)cIdx] : textIdx, (u32)((i64)off + cDelta)));
     }
   }
+  bool anyEhSites = false;
+  for (const ObjFunc& of : o.funcs)
+    if (of.emitted && of.ehSites.n) {
+      anyEhSites = true;
+      break;
+    }
+  Vec<EhReloc> ehRelocs, exceptRelocs;
+  bool needPers = false;
+  Vec<u32> refGlobals;
+  auto refSlot = [&](u32 gi) -> u32 {
+    for (u32 i = 0; i < refGlobals.n; i++)
+      if (refGlobals[i] == gi)
+        return (needPers ? 8u : 0u) + i * 8u;
+    u32 off = (needPers ? 8u : 0u) + refGlobals.n * 8u;
+    refGlobals.push(gi);
+    return off;
+  };
+  u32 ehRefSec = 0, ehRefSym = 0, exceptSec = 0, exceptSym = 0, ehSec = 0;
+  if ((o.emitEhFrame || anyEhSites) && T.elfMachine == 62) {
+    buildObjEh(o, T, e.owned[OWN_EH_FRAME], ehRelocs, e.owned[OWN_EXCEPT], exceptRelocs);
+    for (const EhReloc& r : ehRelocs)
+      if (r.kind == 2)
+        needPers = true;
+    for (const EhReloc& r : exceptRelocs)
+      if (r.kind == 3)
+        refSlot(r.sym);
+    if (needPers || refGlobals.n) {
+      u32 nSlots = (needPers ? 1u : 0u) + refGlobals.n;
+      e.owned[OWN_EH_REF].assign(nSlots * 8u, 0);
+      ehRefSec = e.section(".data.rel.ro.local", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 0, e.owned[OWN_EH_REF].n, 8,
+                           &e.owned[OWN_EH_REF]);
+      ehRefSym = e.local("", STT_SECTION, ehRefSec, 0, 0);
+    }
+    if (e.owned[OWN_EXCEPT].n) {
+      exceptSec = e.section(".gcc_except_table", SHT_PROGBITS, SHF_ALLOC, 0, e.owned[OWN_EXCEPT].n, 4,
+                            &e.owned[OWN_EXCEPT]);
+      exceptSym = e.local("", STT_SECTION, exceptSec, 0, 0);
+    }
+    if (e.owned[OWN_EH_FRAME].n)
+      ehSec = e.section(".eh_frame", 0x70000001u /* SHT_X86_64_UNWIND */, SHF_ALLOC, 0, e.owned[OWN_EH_FRAME].n, 8,
+                        &e.owned[OWN_EH_FRAME]);
+  }
   Vec<u32> funcSym, dataSym;
   addSymbols(e, o, textIdx, secIdx, 0, L0, STB_WEAK, &funcSym, &dataSym, STV_DEFAULT, &fSecOv, &fOffOv, &dSecOv, &dOffOv,
              filterText ? 0u : ~0u, filterText ? &litMap : nullptr);
@@ -1337,6 +1385,49 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     }
     e.owned[OWN_RELA_DBG + k] = std::move(rd.b);
     relaSec(dbg[k].name, dbgIdx[k], e.owned[OWN_RELA_DBG + k]);
+  }
+  if (ehRefSec) {
+    for (u32 gi : refGlobals)
+      undefined(RS_DATA, gi);
+    Out rr{Vec<u8>(), e.be, e.is64};
+    if (needPers) {
+      u32 pSym = e.globalIndex(e.global("__gxx_personality_v0", STB_GLOBAL, STT_NOTYPE, 0, 0, 0));
+      rela(rr, T, 0, pSym, T.elfAbsWord, 0, e.owned[OWN_EH_REF], 8);
+    }
+    for (u32 i = 0; i < refGlobals.n; i++) {
+      u32 off = (needPers ? 8u : 0u) + i * 8u;
+      u32 gi = refGlobals[i];
+      u32 gs = dataSym[gi] ? dataSym[gi] : secSym[o.dataSec[gi]];
+      i64 ga = dataSym[gi] ? 0 : (i64)dOffOv[gi];
+      rela(rr, T, off, gs, T.elfAbsWord, ga, e.owned[OWN_EH_REF], 8);
+    }
+    e.owned[OWN_RELA_EH_REF] = std::move(rr.b);
+    relaSec(".data.rel.ro.local", ehRefSec, e.owned[OWN_RELA_EH_REF]);
+  }
+  if (exceptSec && exceptRelocs.n) {
+    Out rx{Vec<u8>(), e.be, e.is64};
+    for (const EhReloc& r : exceptRelocs)
+      rela(rx, T, r.off, ehRefSym, 2u /* R_X86_64_PC32 */, (i64)refSlot(r.sym), e.owned[OWN_EXCEPT], 4);
+    e.owned[OWN_RELA_EXCEPT] = std::move(rx.b);
+    relaSec(".gcc_except_table", exceptSec, e.owned[OWN_RELA_EXCEPT]);
+  }
+  if (ehSec) {
+    Out re{Vec<u8>(), e.be, e.is64};
+    for (const EhReloc& r : ehRelocs) {
+      if (r.kind == 0) {
+        i32 ci;
+        i64 cd;
+        routeCode(o.funcs[r.sym].off, ci, cd);
+        u32 s = ci >= 0 ? cCodeSecSym[(u32)ci] : textSym;
+        rela(re, T, r.off, s, 2u /* R_X86_64_PC32 */, (i64)o.funcs[r.sym].off + cd, e.owned[OWN_EH_FRAME], 4);
+      } else if (r.kind == 1) {
+        rela(re, T, r.off, exceptSym, 2u /* R_X86_64_PC32 */, r.addend, e.owned[OWN_EH_FRAME], 4);
+      } else if (r.kind == 2) {
+        rela(re, T, r.off, ehRefSym, 2u /* R_X86_64_PC32 */, 0, e.owned[OWN_EH_FRAME], 4);
+      }
+    }
+    e.owned[OWN_RELA_EH] = std::move(re.b);
+    relaSec(".eh_frame", ehSec, e.owned[OWN_RELA_EH]);
   }
   e.finish(out, ET_REL, 0, Vec<Seg>());
 }
