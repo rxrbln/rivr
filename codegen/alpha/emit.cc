@@ -292,7 +292,10 @@ bool Alpha::enableExt(ExtQuery q) {
     vec.bytes = vec.align = 8;
     vec.realign = true;
     vec.regs = 16;
-    vec.caps[0] = VC_LOGIC | VC_SMIN | VC_UMIN | VC_USAT;
+    // byte compares and search loops by the base ISA's cmpbge (and cttz with CIX)
+    vec.caps[0] = VC_LOGIC | VC_SMIN | VC_UMIN | VC_USAT | VC_CMP;
+    vec.alignSearch = true;
+    vec.cmpCost = 4;
     vec.caps[1] = VC_LOGIC | VC_SMIN | VC_UMIN | VC_USAT;
     vec.caps[2] = VC_LOGIC;
     // PERR (Alpha Architecture Reference Manual 4.13.2): a sum of absolute differences

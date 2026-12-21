@@ -565,6 +565,15 @@ struct Sel : ISel {
       putR(ADDQ, v(i), reg(a), t);
       break;
     }
+    // byte lanes equal: cmpbge's bits of the zero bytes of a ^ b, zapnot makes them 0xff
+    case ::Op::Eq: {
+      u32 x = newV(), z = newV(), ones = newV();
+      putR(XOR, x, reg(a), reg(i->args[1]));
+      putR(CMPBGE, z, ZERO, x);
+      putR(ORNOT, ones, ZERO, ZERO);
+      putR(ZAPNOT, v(i), ones, z);
+      break;
+    }
     // realignment control: address mod 8; when 0, lo is the previous quadword so take hi
     case ::Op::VAlignCtl: putI(AND, v(i), reg(a), 7); break;
     case ::Op::VRealign: {
@@ -735,6 +744,40 @@ struct Sel : ISel {
     case ::Op::Ctz: putR(CTTZ, v(i), ZERO, reg(a)); break;
     case ::Op::Popcnt: putR(CTPOP, v(i), ZERO, reg(a)); break;
     case ::Op::ZBytes: putR(CMPBGE, v(i), ZERO, reg(a)); break;
+    // MVI byte lanes (no partial forms): cmpbge's bits of the zero lanes
+    case ::Op::VAll:
+    case ::Op::VFirst: {
+      if (i->imm)
+        fatal("internal: no Alpha form of a partial '%s'", opName(i->op));
+      u32 z = newV();
+      putR(CMPBGE, z, ZERO, reg(a));
+      if (i->op == ::Op::VAll) {
+        putI(CMPEQ, v(i), z, 0);
+      } else if (M.features & FT_CTZ) {
+        putR(CTTZ, v(i), ZERO, z);
+      } else {
+        // the lowest of the 8 bits (one is set) by halving: where z's low s
+        // bits are 0 (s = 4, 2, 1), r += s and z >>= s
+        u32 r = ZERO;
+        for (u32 s = 4; s; s /= 2) {
+          u32 t = newV(), c = newV(), n = newV(), z2 = newV();
+          putI(AND, t, z, (i64)lowMask(s));
+          putI(CMPEQ, c, t, 0);
+          if (s > 1)
+            putI(SLL, n, c, s / 2);
+          else
+            n = c;
+          u32 r2 = s == 1 ? v(i) : newV();
+          putR(ADDQ, r2, r, n);
+          r = r2;
+          if (s > 1) {
+            putR(SRL, z2, z, n);
+            z = z2;
+          }
+        }
+      }
+      break;
+    }
     case ::Op::Neg: putR(SUBQ, v(i), ZERO, reg(a)); break;
     case ::Op::Not: putR(ORNOT, v(i), ZERO, reg(a)); break;
     case ::Op::Eq:

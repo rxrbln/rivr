@@ -1,0 +1,34 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// a search of bytes with Alpha's MVI vector unit (ev6, no CIX): equal
+// bytes by cmpbge made lane masks by zapnot, the stop lane by halving
+// ir-target: alpha
+// ir-flags: --cpu ev6
+// asm: cmpbge
+// asm: zapnot
+
+const isize N = 96;
+
+[N]u8 buf;
+
+pub fn isize upto(*u8 p) {
+    isize i = 0;
+    while (p[i] != 0 && p[i] != '=')
+        i += 1;
+    i
+}
+
+fn isize main() {
+    isize bad = 0;
+    for (isize off = 0; off < 17; off += 1) {
+        for (isize stop = 0; stop < 60; stop += 1) {
+            for (isize i = 0; i < N; i += 1)
+                buf[i] = (0x41 + i % 26) as u8;
+            buf[N - 1] = 0;
+            buf[off + stop] = if (stop % 2 != 0) '=' else 0;
+            bad += (upto(&buf[off]) != stop) as isize;
+        }
+    }
+    bad
+}
