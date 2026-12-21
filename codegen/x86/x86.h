@@ -332,8 +332,11 @@ enum Op : u16 {
   PABSD,
   PABSQ,
   CVTTPS2DQ,
+  CVTDQ2PS,
   SQRTPS,
   SQRTPD,
+  RSQRTPS,
+  RCPPS,
   ROUNDPS,  // SSE4.1 roundps, roundpd d, s; imm = the rounding control byte
   ROUNDPD,
   PMINSB,

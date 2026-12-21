@@ -234,8 +234,11 @@ static constexpr char names[] =
     "pabsd\0"
     "pabsq\0"
     "cvttps2dq\0"
+    "cvtdq2ps\0"
     "sqrtps\0"
     "sqrtpd\0"
+    "rsqrtps\0"
+    "rcpps\0"
     "roundps\0"
     "roundpd\0"
     "pminsb\0"
@@ -785,6 +788,9 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
       {VCVTUSI2F, scOp(OC_FADD)},
       {CVTTF2SI, scOp(OC_FADD)},
       {CVTTPS2DQ, scOp(OC_FADD)},
+      {CVTDQ2PS, scOp(OC_FADD)},
+      {RSQRTPS, scOp(OC_FADD)},
+      {RCPPS, scOp(OC_FADD)},
       {CVTF2F, scOp(OC_FADD)},
       {ROUNDS, scOp(OC_FADD)},
       {CMPS, scOp(OC_FADD)},
@@ -3139,8 +3145,11 @@ struct X64Emitter : Emitter {
         {PHADDW, vxB(0x66, 2, 0x01), 9 << 4},
         {PSADBW, vxB(0x66, 1, 0xF6), 9 << 4},
         {CVTTPS2DQ, vxB(0xF3, 1, 0x5B), (9 << 4) | 1},
+        {CVTDQ2PS, vxB(0, 1, 0x5B), (9 << 4) | 1},
         {SQRTPS, vxB(0, 1, 0x51), (9 << 4) | 1},
         {SQRTPD, vxB(0x66, 1, 0x51), (9 << 4) | 1},
+        {RSQRTPS, vxB(0, 1, 0x52), (9 << 4) | 1},
+        {RCPPS, vxB(0, 1, 0x53), (9 << 4) | 1},
         {ROUNDPS, vxB(0x66, 3, 0x08), (9 << 4) | 5},
         {ROUNDPD, vxB(0x66, 3, 0x09), (9 << 4) | 5},
         {SHUFPS, vxB(0, 1, 0xC6), (9 << 4) | 4},
@@ -3674,7 +3683,7 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     case PMOVMSKB:
-      if ((m.aux & X_FLT) && (m.aux & X_VEX))
+      if (m.aux & X_FLT)
         vxr(vxB((m.aux >> X_LANE & 3) == 3 ? 0x66 : 0, 1, 0x50), r0, 0, r1);
       else
         vxr(vxB(0x66, 1, 0xD7), r0, 0, r1);

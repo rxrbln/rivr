@@ -290,6 +290,7 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::VSplat:
   case Op::VAll:
   case Op::VFirst:
+  case Op::VMask:
   case Op::VLoaded:
   case Op::VAlignCtl:
   case Op::VUnpack:

@@ -772,19 +772,47 @@ struct Expander {
       return;
     u32 wb = W / 8;
     bool wordMode = val->op == Op::Const && len->op == Op::Const && len->imm > 0 && ((u64)len->imm % wb) == 0 && (has(FT_MISALIGNED) || wordAligned(dst));
-    u32 step = wordMode ? wb : 1;
-    Inst* sv = val;
-    if (wordMode) {
-      sv = k((i64)((u64)(u8)val->imm * 0x0101010101010101ull));
-      if ((u64)len->imm <= 64) {
-        for (u64 off = 0; off < (u64)len->imm; off += wb) {
-          Inst* st = raw(Op::Store, at(dst, (u32)off), sv);
-          st->ty = IT_VOID;
-          st->size = (u8)wb;
-        }
-        return;
+    if (wordMode && (u64)len->imm <= 64) {
+      Inst* sv = k((i64)((u64)(u8)val->imm * 0x0101010101010101ull));
+      for (u64 off = 0; off < (u64)len->imm; off += wb) {
+        Inst* st = raw(Op::Store, at(dst, (u32)off), sv);
+        st->ty = IT_VOID;
+        st->size = (u8)wb;
       }
+      return;
     }
+    if (has(FT_VEC) && M.vec.width(IT_V32) == 16 && !M.bigEndian && has(FT_MISALIGNED)) {
+      Inst* b8 = w(Op::And, val, k(0xff));
+      Inst* w32 = w(Op::Mul, b8, k(0x01010101));
+      Inst* vval = raw(Op::VSplat, w32, nullptr);
+      vval->ty = IT_V32;
+      Inst* vl = raw(Op::VLen, k(4), nullptr);
+      vl->imm = 4;
+      Inst* nvec = w(Op::ShrL, len, k(4));
+      Inst* tail = w(Op::And, len, k(15));
+      Inst *vInits[2] = {nvec, dst}, *vPhis[2] = {};
+      buildLoop(vInits, vPhis, [&](Block* body, Inst*(&p)[2], Inst*(&nx)[2]) {
+        Inst* st = addBlkInst(body, Op::VStore, IT_VOID, p[1], vval);
+        addArg(st, vl);
+        st->size = 4;
+        Inst* k1 = f->emitConstEnd(body, 1, IT_W, loc);
+        Inst* k16 = f->emitConstEnd(body, 16, IT_W, loc);
+        nx[0] = addBlkInst(body, Op::Sub, IT_W, p[0], k1);
+        nx[1] = addBlkInst(body, Op::Add, IT_W, p[1], k16);
+      });
+      if (!(len->op == Op::Const && ((u64)len->imm & 15) == 0)) {
+        Inst *tInits[2] = {tail, vPhis[1]}, *tPhis[2] = {};
+        buildLoop(tInits, tPhis, [&](Block* body, Inst*(&p)[2], Inst*(&nx)[2]) {
+          addBlkInst(body, Op::Store, IT_VOID, p[1], val)->size = 1;
+          Inst* k1 = f->emitConstEnd(body, 1, IT_W, loc);
+          nx[0] = addBlkInst(body, Op::Sub, IT_W, p[0], k1);
+          nx[1] = addBlkInst(body, Op::Add, IT_W, p[1], k1);
+        });
+      }
+      return;
+    }
+    u32 step = wordMode ? wb : 1;
+    Inst* sv = wordMode ? k((i64)((u64)(u8)val->imm * 0x0101010101010101ull)) : val;
     Inst *inits[2] = {len, dst}, *phis[2] = {};
     buildLoop(inits, phis, [&](Block* body, Inst*(&p)[2], Inst*(&nx)[2]) {
       addBlkInst(body, Op::Store, IT_VOID, p[1], sv)->size = (u8)step;
@@ -800,7 +828,6 @@ struct Expander {
       return;
     u32 wb = W / 8;
     bool wordMode = len->op == Op::Const && len->imm > 0 && ((u64)len->imm % wb) == 0 && (has(FT_MISALIGNED) || (wordAligned(dst) && wordAligned(src)));
-    u32 step = wordMode ? wb : 1;
     if (wordMode && (u64)len->imm <= 64) {
       for (u64 off = 0; off < (u64)len->imm; off += wb) {
         Inst* ld = raw(Op::Load, at(src, (u32)off), nullptr);
@@ -811,6 +838,39 @@ struct Expander {
       }
       return;
     }
+    if (has(FT_VEC) && M.vec.width(IT_V32) == 16 && !M.bigEndian && has(FT_MISALIGNED)) {
+      Inst* vl = raw(Op::VLen, k(4), nullptr);
+      vl->imm = 4;
+      Inst* nvec = w(Op::ShrL, len, k(4));
+      Inst* tail = w(Op::And, len, k(15));
+      Inst *vInits[3] = {nvec, dst, src}, *vPhis[3] = {};
+      buildLoop(vInits, vPhis, [&](Block* body, Inst*(&p)[3], Inst*(&nx)[3]) {
+        Inst* ld = addBlkInst(body, Op::VLoad, IT_V32, p[2], vl);
+        ld->size = 4;
+        Inst* st = addBlkInst(body, Op::VStore, IT_VOID, p[1], ld);
+        addArg(st, vl);
+        st->size = 4;
+        Inst* k1 = f->emitConstEnd(body, 1, IT_W, loc);
+        Inst* k16 = f->emitConstEnd(body, 16, IT_W, loc);
+        nx[0] = addBlkInst(body, Op::Sub, IT_W, p[0], k1);
+        nx[1] = addBlkInst(body, Op::Add, IT_W, p[1], k16);
+        nx[2] = addBlkInst(body, Op::Add, IT_W, p[2], k16);
+      });
+      if (!(len->op == Op::Const && ((u64)len->imm & 15) == 0)) {
+        Inst *tInits[3] = {tail, vPhis[1], vPhis[2]}, *tPhis[3] = {};
+        buildLoop(tInits, tPhis, [&](Block* body, Inst*(&p)[3], Inst*(&nx)[3]) {
+          Inst* ld = addBlkInst(body, Op::Load, IT_W, p[2]);
+          ld->size = 1;
+          addBlkInst(body, Op::Store, IT_VOID, p[1], ld)->size = 1;
+          Inst* k1 = f->emitConstEnd(body, 1, IT_W, loc);
+          nx[0] = addBlkInst(body, Op::Sub, IT_W, p[0], k1);
+          nx[1] = addBlkInst(body, Op::Add, IT_W, p[1], k1);
+          nx[2] = addBlkInst(body, Op::Add, IT_W, p[2], k1);
+        });
+      }
+      return;
+    }
+    u32 step = wordMode ? wb : 1;
     Inst *inits[3] = {len, dst, src}, *phis[3] = {};
     buildLoop(inits, phis, [&](Block* body, Inst*(&p)[3], Inst*(&nx)[3]) {
       Inst* ld = addBlkInst(body, Op::Load, IT_W, p[2]);

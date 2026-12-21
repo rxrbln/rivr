@@ -176,7 +176,8 @@ static constexpr char opNames[] =
     "stacksave\0"
     "stackrestore\0"
     "uabd\0"
-    "vaccw\0";
+    "vaccw\0"
+    "vmask\0";
 static_assert(countStrs(opNames) == (u32)Op::COUNT, "opNames out of sync");
 
 const char* opName(Op o) { return nthStr(opNames, (int)o); }

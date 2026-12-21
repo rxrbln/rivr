@@ -73,6 +73,7 @@ static const VecForm neonForms[] = {
     {::Op::FAbs, VL_FLOAT | VL_F16, VS_UN, VFABS},
     {::Op::FSqrt, VL_FLOAT | VL_F16, VS_UN, VFSQRT},
     {::Op::FToI, VL_32, VS_UN, VFCVTZS},
+    {::Op::IToF, VL_F32, VS_UN, VSCVTF},
     {::Op::Shl, VL_INT, VS_SHIFT, VSHL},
     {::Op::ShrL, VL_INT, VS_SHIFT, VUSHR},
     {::Op::ShrA, VL_INT, VS_SHIFT, VSSHR},
@@ -2041,7 +2042,7 @@ struct Sel : ISel {
     }
     if (vecForm(i))
       return;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VMask ? a->ty
                                                                                                                : i->ty;
     u32 sz = lg(laneBytes(t)), bits = 8 * laneBytes(t);
     bool fl = isVecFloat(t);
@@ -2282,6 +2283,53 @@ struct Sel : ISel {
       putVm(op, v(i), eq ? ra : rb, eq ? rb : ra, sz);
       break;
     }
+    case ::Op::Bitcast:
+      vmove(v(i), reg(a));
+      break;
+    case ::Op::Ne: {
+      u32 eq = newV(RC_VEC);
+      putVm(sve ? ZCMPEQ : VCMEQ, eq, reg(a), reg(b), sz);
+      putI(sve ? ZNOT : VNOT, v(i), eq, 0);
+      break;
+    }
+    case ::Op::Select: {
+      u32 rm = reg(a), rtv = reg(b), rev = reg(i->args[2]);
+      if (!sve) {
+        vmove(v(i), rm);
+        putR3(VBSL, v(i), v(i), rtv, rev);
+      } else {
+        u32 t1 = newV(RC_VEC), t2 = newV(RC_VEC), nm = newV(RC_VEC);
+        putVm(ZAND, t1, rtv, rm, 0);
+        putI(ZNOT, nm, rm, 0);
+        putVm(ZAND, t2, rev, nm, 0);
+        putVm(ZORR, v(i), t1, t2, 0);
+      }
+      break;
+    }
+    case ::Op::VMask: {
+      u32 s = newV(RC_VEC);
+      u32 nb = laneBytes(t);
+      putI(VUSHR, s, reg(a), (i64)(nb * 8 - 1)).aux = nb * 8;
+      u32 nlanes = 16 / nb;
+      u32 acc = newV();
+      li(cb->insts, acc, 0);
+      for (u32 l = 0; l < nlanes; l++) {
+        u32 laneV = newV();
+        MInst& ex = putI(VUMOV, laneV, s, (2 * l + 1) * nb);
+        ex.aux = nb == 8;
+        if (l) {
+          u32 sh = newV();
+          putI(UBFM, sh, laneV, ((64 - l) & 63) | (63 - l) << 8);
+          u32 nx = newV();
+          putR(ORR, nx, acc, sh);
+          acc = nx;
+        } else {
+          acc = laneV;
+        }
+      }
+      putMov(v(i), acc);
+      break;
+    }
     case ::Op::FNe: {
       u32 ra = reg(a), rb = reg(b), eq = newV(RC_VEC);
       putVm(VFCMEQ, eq, ra, rb, fsz);
@@ -2459,7 +2507,7 @@ struct Sel : ISel {
 
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
-        i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VLanes || i->op == ::Op::VRed) {
+        i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VLanes || i->op == ::Op::VRed || i->op == ::Op::VMask) {
       vinst(i);
       return;
     }

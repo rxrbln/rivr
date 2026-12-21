@@ -225,6 +225,8 @@ enum class Op : u8 {
   // VAccW(acc, v[, b]): acc plus v's byte lanes (or their absolute differences
   // from b's), each of acc's wider lanes a group of them, modulo its width (VecUnit::accw)
   VAccW,
+  // VMask(v): extracts one sign bit per vector lane into the low N bits of IT_W
+  VMask,
   COUNT,
 };
 
