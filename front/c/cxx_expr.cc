@@ -4370,7 +4370,10 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
 
   // Create anonymous closure struct
   CStruct* lam = A.make<CStruct>();
-  lam->name = strtab.internf("__lambda_%u", statics++);
+  u32 lamSeq = 0;
+  u64 lamH = cxxLocalHash(lamSeq);
+  lam->name = lamH ? strtab.internf("__lambda_%llx_%u", (unsigned long long)lamH, lamSeq)
+                   : strtab.internf("__lambda_%u", lamSeq);
   lam->loc = l;
   lam->isLambda = true;
   Type* lamTy = types.A.make<Type>();

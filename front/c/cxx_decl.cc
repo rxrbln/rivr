@@ -415,9 +415,9 @@ void CParser::mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrC
         return;
       }
       if (cs->localId) {
-        char buf[64];
-        snprintf(buf, sizeof buf, "L%u_%s", cs->localId, S(cs->name));
-        mangleNamePart(b, buf);
+        StrBuf lbuf;
+        lbuf.put('L').putU64(cs->localId).put('_').put(S(cs->name));
+        mangleNamePart(b, lbuf.c_str());
       } else if (mangleIsStdAllocator(cs)) {
         b.put("Sa");
         if (cs->tmplArgs.n)
@@ -464,9 +464,9 @@ void CParser::mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrC
       return;
     }
     if (cs->localId) {
-      char buf[64];
-      snprintf(buf, sizeof buf, "L%u_%s", cs->localId, S(cs->name));
-      mangleNamePart(b, buf);
+      StrBuf lbuf;
+      lbuf.put('L').putU64(cs->localId).put('_').put(S(cs->name));
+      mangleNamePart(b, lbuf.c_str());
     } else if (mangleIsStdAllocator(cs)) {
       b.put("Sa");
       if (cs->tmplArgs.n)

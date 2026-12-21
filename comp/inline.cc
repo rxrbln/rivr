@@ -1498,12 +1498,16 @@ struct Inliner {
         // not on a path that throws: cold, and throw's runtime keeps its frame;
         // collect each block's calls last to first so multi-block splits move only the tail
         for (Block* b : f->blocks) {
-          if (b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER)
-            continue;
+          bool isNever = b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER;
           bool entry = b == f->blocks[0];
           for (u32 ii = b->insts.n; ii-- > 0;) {
             Inst* i = b->insts[ii];
             if (!i->dead && i->op == Op::Call && comp[(u32)i->imm] != comp[fi]) {
+              // In RET_NEVER (throw / EH cleanup) blocks, only inline trivial
+              // callees (e.g. empty destructors) so throw frames stay intact
+              // while dead trivial weak destructors disappear.
+              if (isNever && costs[(u32)i->imm] > TINY_SMALL)
+                continue;
               calls.push(i);
               atEntry.push(entry);
             }

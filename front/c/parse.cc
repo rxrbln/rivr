@@ -1205,7 +1205,7 @@ Type* CParser::structType() {
     d->ty = t;
     if (cxx) {
       if (fn)
-        d->localId = ++statics;
+        d->localId = cxxLocalStructId();
       d->scope = A.make<CxxScope>();
       d->scope->name = d->name;
       d->scope->isClass = true;
@@ -1225,7 +1225,7 @@ Type* CParser::structType() {
       cError(l, "redefinition of '%s'", S(tag));
     CStruct* d = (CStruct*)t->sd;
     if (cxx && fn && !d->localId)
-      d->localId = ++statics;
+      d->localId = cxxLocalStructId();
     d->isFinal = isFinal;
     if (cxx && !fn && tag && curClass && (curClass->tmpl || curClass->deferredOwner)) {
       d->deferredBodyTok = at;

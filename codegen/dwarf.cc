@@ -999,11 +999,14 @@ void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<Pair<u32, u32>>& start
 }
 
 void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
-                Vec<u8>& exceptTab, Vec<EhReloc>& exceptRelocs) {
+                Vec<u8>& exceptTab, Vec<EhReloc>& exceptRelocs,
+                Vec<Pair<u32, u32>>* lsdaSpan) {
   W ew{ehFrame, T.bigEndian, T.is64 ? 8u : 4u};
   W xw{exceptTab, T.bigEndian, T.is64 ? 8u : 4u};
   Vec<i32> lsdaOff;
   lsdaOff.assign(o.funcs.n, -1);
+  if (lsdaSpan)
+    lsdaSpan->assign(o.funcs.n, makePair(0u, 0u));
   bool anyLsda = false;
   for (u32 fi = 0; fi < o.funcs.n; fi++) {
     ObjFunc& f = o.funcs[fi];
@@ -1102,7 +1105,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
       for (u32 k = f.ehTypes.n; k-- > 0;) {
         i32 gi = f.ehTypes[k];
         if (gi >= 0)
-          exceptRelocs.push(EhReloc{exceptTab.n, 3, (u32)gi, 0});
+          exceptRelocs.push(EhReloc{exceptTab.n, 3, (u32)gi, (i64)fi});
         xw.u32_(0);
       }
     } else {
@@ -1111,6 +1114,8 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
       appendBytes(exceptTab, csBuf);
       appendBytes(exceptTab, actBuf);
     }
+    if (lsdaSpan)
+      (*lsdaSpan)[fi] = makePair((u32)lsdaOff[fi], exceptTab.n - (u32)lsdaOff[fi]);
   }
   i64 dAlign = chooseDataAlign(o, T, ew.asz);
   auto emitCie = [&](bool withPers) -> u32 {
@@ -1179,7 +1184,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     ew.u32_(f.size);  // pc_range
     if (hasL) {
       ew.uleb(4);
-      ehRelocs.push(EhReloc{ehFrame.n, 1, 0, lsdaOff[fi]});
+      ehRelocs.push(EhReloc{ehFrame.n, 1, fi, lsdaOff[fi]});
       ew.u32_(0);
     } else {
       ew.uleb(0);

@@ -45,7 +45,8 @@ namespace rivr_c {
   X(dynamic_cast)                                                                                            \
   X(typeid)                                                                                                  \
   X(try)                                                                                                     \
-  X(catch) X(throw)                                                                                          \
+  X(catch)                                                                                                   \
+  X(throw)                                                                                                   \
       X(static_assert) X(constexpr) X(consteval) X(constinit) X(decltype)                                    \
           X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
               X(wchar_t) X(concept) X(requires)
@@ -447,7 +448,7 @@ struct CStruct : StructDecl {
   Var* cxxVtable = nullptr;
   u64 vptrOff = 0;
   Vec<SecVtable> secVtables;
-  u32 localId = 0;
+  u64 localId = 0;
   CStruct* lamOuterClass = nullptr;
   u64 lamThisOff = 0;
   bool lamHasThis = false;
@@ -660,6 +661,28 @@ struct CParser {
     return nullptr;
   }
   u32 statics = 0;
+  Vec<u32> fnLocalSeq;
+  u64 cxxLocalHash(u32& seqOut) {
+    if (fn && fn->name && (fn->weak || fn->pub)) {
+      if (fn->name >= fnLocalSeq.n)
+        fnLocalSeq.resize(fn->name + 1);
+      seqOut = ++fnLocalSeq[fn->name];
+      u64 h = 14695981039346656037ull;
+      for (const char* p = S(fn->name); *p; p++)
+        h = (h ^ (u8)*p) * 1099511628211ull;
+      return h ? h : 1ull;
+    }
+    seqOut = ++statics;
+    return 0;
+  }
+  u64 cxxLocalStructId() {
+    u32 seq = 0;
+    u64 h = cxxLocalHash(seq);
+    if (!h)
+      return seq;
+    h = (h ^ seq) * 1099511628211ull;
+    return h ? h : 1ull;
+  }
   Type* srcLocImplTy = nullptr;
   Loc srcLocSite{};
   bool inExternCDecl = false;

@@ -857,6 +857,19 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
          OWN_BASE };
   bool emitBtf = T.elfMachine == EM_BPF;  // emit .BTF + .BTF.ext for libbpf/kernel
   bool filterText = cCodeSyms.n != 0;
+  u32 ehPcRel32 = T.elfMachine == EM_X86_64    ? 2u    // R_X86_64_PC32
+                  : T.elfMachine == EM_386     ? 2u    // R_386_PC32
+                  : T.elfMachine == EM_AARCH64 ? 261u  // R_AARCH64_PREL32
+                  : T.elfMachine == EM_RISCV   ? 57u   // R_RISCV_32_PCREL
+                  : T.elfMachine == EM_PPC64   ? 26u   // R_PPC64_REL32
+                                               : 0u;
+  Vec<i32> cLsdaSlot;
+  cLsdaSlot.assign(cCodeSyms.n, -1);
+  u32 nComdatLsda = 0;
+  if (ehPcRel32)
+    for (u32 c = 0; c < cCodeSyms.n; c++)
+      if (cCodeWeakFn[c] >= 0 && o.funcs[(u32)cCodeWeakFn[c]].ehSites.n)
+        cLsdaSlot[c] = (i32)nComdatLsda++;
   u32 ownText = OWN_BASE;
   u32 ownCCode = ownText + (filterText ? 1 : 0);
   u32 ownCRela = ownCCode + cCodeSyms.n;
@@ -864,7 +877,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   u32 ownBtf = ownCData + cDataSyms.n;
   u32 ownCDataRela = ownBtf + (emitBtf ? 2 : 0);
   u32 ownGroup = ownCDataRela + cDataSyms.n;
-  u32 ownCoreBase = ownGroup + nComdat;
+  u32 ownComdatLsda = ownGroup + nComdat;
+  u32 ownComdatLsdaRela = ownComdatLsda + nComdatLsda;
+  u32 ownCoreBase = ownComdatLsdaRela + nComdatLsda;
   e.owned.resize(ownCoreBase + nCompactBuf);  // sized up front, sections point into it
 
   Vec<u32> fSecOv;
@@ -1203,15 +1218,17 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     refGlobals.push(gi);
     return (needPers ? ehWord : 0u) + idx * ehWord;
   };
-  u32 ehPcRel32 = T.elfMachine == EM_X86_64    ? 2u    // R_X86_64_PC32
-                  : T.elfMachine == EM_386     ? 2u    // R_386_PC32
-                  : T.elfMachine == EM_AARCH64 ? 261u  // R_AARCH64_PREL32
-                  : T.elfMachine == EM_RISCV   ? 57u   // R_RISCV_32_PCREL
-                  : T.elfMachine == EM_PPC64   ? 26u   // R_PPC64_REL32
-                                               : 0u;
   u32 ehRefSec = 0, ehRefSym = 0, exceptSec = 0, exceptSym = 0, ehSec = 0;
+  Vec<Pair<u32, u32>> lsdaSpan;
+  Vec<u32> cLsdaSec, cLsdaSym, nonComdatLsdaOff;
+  Vec<::Sym> cLsdaName;
+  cLsdaSec.assign(cCodeSyms.n, 0);
+  cLsdaSym.assign(cCodeSyms.n, 0);
+  cLsdaName.assign(cCodeSyms.n, 0);
+  nonComdatLsdaOff.assign(o.funcs.n, 0);
   if ((o.emitEhFrame || anyEhSites) && ehPcRel32) {
-    buildObjEh(o, T, e.owned[OWN_EH_FRAME], ehRelocs, e.owned[OWN_EXCEPT], exceptRelocs);
+    Vec<u8> allExcept;
+    buildObjEh(o, T, e.owned[OWN_EH_FRAME], ehRelocs, allExcept, exceptRelocs, &lsdaSpan);
     for (const EhReloc& r : ehRelocs)
       if (r.kind == 2)
         needPers = true;
@@ -1225,10 +1242,38 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
                            &e.owned[OWN_EH_REF]);
       ehRefSym = e.local("", STT_SECTION, ehRefSec, 0, 0);
     }
-    if (e.owned[OWN_EXCEPT].n) {
-      exceptSec = e.section(".gcc_except_table", SHT_PROGBITS, SHF_ALLOC, 0, e.owned[OWN_EXCEPT].n, 4,
-                            &e.owned[OWN_EXCEPT]);
-      exceptSym = e.local("", STT_SECTION, exceptSec, 0, 0);
+    if (allExcept.n) {
+      Vec<u8>& coreEx = e.owned[OWN_EXCEPT];
+      for (u32 fi = 0; fi < o.funcs.n; fi++) {
+        u32 len = lsdaSpan[fi].second;
+        if (!len)
+          continue;
+        u32 srcOff = lsdaSpan[fi].first;
+        i32 ci = fCustomIdx[fi];
+        if (ci >= 0 && cLsdaSlot[(u32)ci] >= 0) {
+          u32 slot = (u32)cLsdaSlot[(u32)ci];
+          Vec<u8>& lbuf = e.owned[ownComdatLsda + slot];
+          lbuf.resize(len);
+          memcpy(lbuf.p, &allExcept[srcOff], len);
+          StrBuf sn;
+          sn.put(".gcc_except_table.").put(S(o.funcs[fi].name));
+          cLsdaName[(u32)ci] = sn.intern();
+          u32 ls = e.section(S(cLsdaName[(u32)ci]), SHT_PROGBITS, SHF_ALLOC | SHF_GROUP, 0, lbuf.n, 4, &lbuf);
+          cLsdaSec[(u32)ci] = ls;
+          cLsdaSym[(u32)ci] = e.local("", STT_SECTION, ls, 0, 0);
+        } else {
+          while (coreEx.n & 3)
+            coreEx.push(0);
+          nonComdatLsdaOff[fi] = coreEx.n;
+          u32 at = coreEx.n;
+          coreEx.resize(at + len);
+          memcpy(&coreEx[at], &allExcept[srcOff], len);
+        }
+      }
+      if (coreEx.n) {
+        exceptSec = e.section(".gcc_except_table", SHT_PROGBITS, SHF_ALLOC, 0, coreEx.n, 4, &coreEx);
+        exceptSym = e.local("", STT_SECTION, exceptSec, 0, 0);
+      }
     }
     if (e.owned[OWN_EH_FRAME].n)
       ehSec = e.section(".eh_frame", T.elfMachine == EM_X86_64 ? 0x70000001u : (u32)SHT_PROGBITS, SHF_ALLOC, 0,
@@ -1273,13 +1318,17 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     e.secs[s].entsize = (e.is64 ? 8 : 4) * (T.elfRel ? 2 : 3);
     return s;
   };
-  auto fillGroup = [&](u32 grpSec, u32 grpOwn, u32 sigSym, u32 memSec, u32 relSec) {
+  auto fillGroup = [&](u32 grpSec, u32 grpOwn, u32 sigSym, u32 memSec, u32 relSec, u32 memSec2 = 0, u32 relSec2 = 0) {
     e.secs[grpSec].info = sigSym;
     Out g{Vec<u8>(), e.be, e.is64};
     g.u32_(GRP_COMDAT);
     g.u32_(memSec);
     if (relSec)
       g.u32_(relSec);
+    if (memSec2)
+      g.u32_(memSec2);
+    if (relSec2)
+      g.u32_(relSec2);
     e.owned[grpOwn] = std::move(g.b);
     e.secs[grpSec].size = e.owned[grpOwn].n;
   };
@@ -1323,11 +1372,10 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     sortRelas(rt);
   e.owned[OWN_RELA_TEXT] = std::move(rt.b);
   relaSec(".text", textIdx, e.owned[OWN_RELA_TEXT]);
-  for (u32 c = 0; c < cCodeSyms.n; c++) {
-    u32 rs = relaSec(S(cCodeSyms[c]), cCodeIdx[c], e.owned[ownCRela + c], cCodeGrp[c] != 0);
-    if (cCodeGrp[c])
-      fillGroup(cCodeGrp[c], cCodeGrpOwn[c], funcSym[(u32)cCodeWeakFn[c]], cCodeIdx[c], rs);
-  }
+  Vec<u32> cCodeRelaSec;
+  cCodeRelaSec.assign(cCodeSyms.n, 0);
+  for (u32 c = 0; c < cCodeSyms.n; c++)
+    cCodeRelaSec[c] = relaSec(S(cCodeSyms[c]), cCodeIdx[c], e.owned[ownCRela + c], cCodeGrp[c] != 0);
   // address words in data (sites inside custom-section globals go to .rela<sec>)
   for (u32 k = 0; k < 3; k++) {
     u8 sect = k == 0 ? Global::DATA : k == 1 ? Global::RELRO
@@ -1414,12 +1462,33 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     e.owned[OWN_RELA_EH_REF] = std::move(rr.b);
     relaSec(".data.rel.ro.local", ehRefSec, e.owned[OWN_RELA_EH_REF]);
   }
-  if (exceptSec && exceptRelocs.n) {
+  if (exceptRelocs.n) {
     Out rx{Vec<u8>(), e.be, e.is64};
-    for (const EhReloc& r : exceptRelocs)
-      rela(rx, T, r.off, ehRefSym, ehPcRel32, (i64)refSlot(r.sym), e.owned[OWN_EXCEPT], 4);
-    e.owned[OWN_RELA_EXCEPT] = std::move(rx.b);
-    relaSec(".gcc_except_table", exceptSec, e.owned[OWN_RELA_EXCEPT]);
+    for (const EhReloc& r : exceptRelocs) {
+      u32 fi = (u32)r.addend;
+      i32 ci = fCustomIdx[fi];
+      u32 relOff = r.off - lsdaSpan[fi].first;
+      if (ci >= 0 && cLsdaSlot[(u32)ci] >= 0) {
+        u32 slot = (u32)cLsdaSlot[(u32)ci];
+        Out crx{std::move(e.owned[ownComdatLsdaRela + slot]), e.be, e.is64};
+        rela(crx, T, relOff, ehRefSym, ehPcRel32, (i64)refSlot(r.sym), e.owned[ownComdatLsda + slot], 4);
+        e.owned[ownComdatLsdaRela + slot] = std::move(crx.b);
+      } else if (exceptSec) {
+        rela(rx, T, nonComdatLsdaOff[fi] + relOff, ehRefSym, ehPcRel32, (i64)refSlot(r.sym), e.owned[OWN_EXCEPT], 4);
+      }
+    }
+    if (exceptSec && rx.b.n) {
+      e.owned[OWN_RELA_EXCEPT] = std::move(rx.b);
+      relaSec(".gcc_except_table", exceptSec, e.owned[OWN_RELA_EXCEPT]);
+    }
+  }
+  for (u32 c = 0; c < cCodeSyms.n; c++) {
+    if (!cCodeGrp[c])
+      continue;
+    u32 lrs = 0;
+    if (cLsdaSec[c] && cLsdaSlot[c] >= 0)
+      lrs = relaSec(S(cLsdaName[c]), cLsdaSec[c], e.owned[ownComdatLsdaRela + (u32)cLsdaSlot[c]], true);
+    fillGroup(cCodeGrp[c], cCodeGrpOwn[c], funcSym[(u32)cCodeWeakFn[c]], cCodeIdx[c], cCodeRelaSec[c], cLsdaSec[c], lrs);
   }
   if (ehSec) {
     Out re{Vec<u8>(), e.be, e.is64};
@@ -1431,7 +1500,12 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
         u32 s = ci >= 0 ? cCodeSecSym[(u32)ci] : textSym;
         rela(re, T, r.off, s, ehPcRel32, (i64)o.funcs[r.sym].off + cd, e.owned[OWN_EH_FRAME], 4);
       } else if (r.kind == 1) {
-        rela(re, T, r.off, exceptSym, ehPcRel32, r.addend, e.owned[OWN_EH_FRAME], 4);
+        u32 fi = r.sym;
+        i32 ci = fCustomIdx[fi];
+        if (ci >= 0 && cLsdaSym[(u32)ci])
+          rela(re, T, r.off, cLsdaSym[(u32)ci], ehPcRel32, 0, e.owned[OWN_EH_FRAME], 4);
+        else
+          rela(re, T, r.off, exceptSym, ehPcRel32, (i64)nonComdatLsdaOff[fi], e.owned[OWN_EH_FRAME], 4);
       } else if (r.kind == 2) {
         rela(re, T, r.off, ehRefSym, ehPcRel32, 0, e.owned[OWN_EH_FRAME], 4);
       }
