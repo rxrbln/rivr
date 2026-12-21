@@ -1008,7 +1008,7 @@ void Emitter::run() {
         }
         // Padding at last + 1 still counts towards the preceding loop's span.
         if (u32 g = host[h]; g > prevEnd && g < h && pad[h]) {
-          carry[g] += pad[h];
+          carry[g] = (carry[g] + pad[h]) % ll;
           changed = 1;
         }
         prevEnd = last[h] + 1;
