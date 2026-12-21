@@ -503,6 +503,8 @@ struct Inliner {
 
     // the instructions after the call continue in a new block; g->blocks[0] merges into b
     Block* cont = block(f);
+    cont->ehPadIdx = b->ehPadIdx;
+    cont->ehAction = b->ehAction;
     u32 tailN = b->insts.n - (at + 1);
     if (tailN)
       cont->insts.reserve(tailN);
@@ -533,7 +535,10 @@ struct Inliner {
     bm.push(b);
     for (u32 k = 1; k < g->blocks.n; k++) {
       g->blocks[k]->id = k;
-      bm.push(block(f));
+      Block* nb = block(f);
+      nb->ehPadIdx = b->ehPadIdx;
+      nb->ehAction = b->ehAction;
+      bm.push(nb);
     }
     Vec<Pair<Block*, Inst*>>& rets = inlRets;
     rets.clear();
@@ -1483,8 +1488,6 @@ struct Inliner {
     for (Vec<u32>& c : sccs)
       for (u32 fi : c) {
         IRFunc* f = M.funcs[fi];
-        if (f->hasEh)
-          continue;
         // A function that starts larger than GROWTH still gets a bounded budget
         // for small callees; zero-growth callees (<= SIZE_SMALL) are always
         // eligible because they do not increase caller size.
@@ -1599,11 +1602,12 @@ struct Inliner {
           if (own[g->index] || coldFn[g->index] || g->cold || !g->blocks.n || g->noinline)
             continue;
           bool isColdSite = call->bb->id < coldBlk.n && coldBlk[call->bb->id] != 0;
+          bool hardHint = g->inlineHint && !g->weak;
           // don't pull a multi-page frame from a conditional call into the caller
-          if (!g->inlineHint && !entry && slotBytes[g->index] >= 4096)
+          if (!hardHint && !entry && slotBytes[g->index] >= 4096)
             continue;
           u32 gc = callCost(g, call, costs[g->index]);
-          if (isColdSite && !g->inlineHint && gc > SIZE_SMALL)
+          if (isColdSite && !hardHint && gc > SIZE_SMALL)
             continue;
           auto loopSite = [&]() {
             if (hasPgo && call->bb->id < f->pgoCounts.n && f->pgoCounts[call->bb->id] >= 4 * f->pgoEntry)
@@ -1622,14 +1626,14 @@ struct Inliner {
           if (once && !entry && gc > 2 * SMALL && hasLoop(g))
             once = !M.size && M.level >= 2 && gc <= SITE_MAX && !pinned[g->index] && loopSite();
           // a leaf called in a loop: the -O3 budget (its call is all the overhead)
-          bool hot = !M.size && M.level < 3 && !g->inlineHint && !once && gc > SMALL && gc <= 2 * SMALL &&
+          bool hot = !M.size && M.level < 3 && !hardHint && !once && gc > SMALL && gc <= 2 * SMALL &&
                      isLeaf[g->index] && loopSite();
-          bool tailLeaf = !M.size && M.level >= 2 && M.level < 3 && !g->inlineHint && !once && !hot &&
+          bool tailLeaf = !M.size && M.level >= 2 && M.level < 3 && !hardHint && !once && !hot &&
                           isLeaf[g->index] && gc <= 3 * SMALL / 2 && isTailCall(call);
-          u32 lim = M.size >= 2 ? TINY_SMALL : M.size            ? SIZE_SMALL
-                                           : M.level >= 3 || hot ? 2 * SMALL
-                                           : tailLeaf            ? 3 * SMALL / 2
-                                                                 : SMALL;
+          u32 lim = M.size >= 2 ? TINY_SMALL : M.size                             ? SIZE_SMALL
+                                           : M.level >= 3 || hot || g->inlineHint ? 2 * SMALL
+                                           : tailLeaf                             ? 3 * SMALL / 2
+                                                                                  : SMALL;
           // a single-block callee passed a stack slot (e.g. a small constructor)
           // lets SROA remove the slot, its zeroing, address and reload
           if (M.size && g->blocks.n == 1)
@@ -1639,8 +1643,8 @@ struct Inliner {
                 break;
               }
           bool zeroGrowth = gc <= lim && gc <= SIZE_SMALL;
-          bool want = g->inlineHint ? zeroGrowth || costs[fi] + gc <= hintCap
-                                    : zeroGrowth || ((gc <= lim || once) && costs[fi] + gc <= growthCap);
+          bool want = hardHint ? zeroGrowth || costs[fi] + gc <= hintCap
+                               : zeroGrowth || ((gc <= lim || once) && costs[fi] + gc <= growthCap);
           if (!want)
             continue;
           if (M.level >= 2 && sites[g->index] > 1 && !preOpted[g->index] && g->blocks.n) {

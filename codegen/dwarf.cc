@@ -89,7 +89,11 @@ enum {
   DW_CFA_advance_loc1 = 0x02,
   DW_CFA_advance_loc2 = 0x03,
   DW_CFA_advance_loc4 = 0x04,
+  DW_CFA_offset_extended = 0x05,
   DW_CFA_restore_extended = 0x06,
+  DW_CFA_advance_loc = 0x40,
+  DW_CFA_offset = 0x80,
+  DW_CFA_restore = 0xc0,
   DW_CFA_remember_state = 0x0a,
   DW_CFA_restore_state = 0x0b,
   DW_CFA_def_cfa = 0x0c,
@@ -834,7 +838,9 @@ void pad(W& w, u32 start) {
 void advance(W& w, u64 d) {
   if (!d)
     return;
-  if (d < 0x100) {
+  if (d < 64) {
+    w.u8_((u8)(DW_CFA_advance_loc | d));
+  } else if (d < 0x100) {
     w.u8_(DW_CFA_advance_loc1);
     w.u8_(d);
   } else if (d < 0x10000) {
@@ -848,7 +854,9 @@ void advance(W& w, u64 d) {
 
 // one CIE with the entry state, then an FDE per function from its events
 // (DWARF 4, 6.4 Call Frame Information); eh: the layout of .eh_frame (LSB
-// 5.0, "Exception Frames"), the functions' start words at eh's offsets
+// 5.0, "Exception Frames"), the functions' start words at eh's offsets.
+// Uses data alignment factor -1 so negative save offsets use compact 1-byte
+// DW_CFA_offset + ULEB128.
 static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f) {
   u64 at = f.off;
   for (const CfiEvent& e : f.cfi) {
@@ -858,20 +866,33 @@ static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f) {
     case CFI_DEF:
       if (e.val < 0) {
         w.u8_(DW_CFA_def_cfa_offset_sf);
-        w.sleb(e.val);
+        w.sleb(-e.val);
       } else {
         w.u8_(DW_CFA_def_cfa_offset);
         w.uleb((u64)e.val);
       }
       break;
     case CFI_SAVE:
-      w.u8_(DW_CFA_offset_extended_sf);
-      w.uleb(e.reg);
-      w.sleb(e.val);
+      if (e.val <= 0 && e.reg < 64) {
+        w.u8_((u8)(DW_CFA_offset | e.reg));
+        w.uleb((u64)(-e.val));
+      } else if (e.val <= 0) {
+        w.u8_(DW_CFA_offset_extended);
+        w.uleb(e.reg);
+        w.uleb((u64)(-e.val));
+      } else {
+        w.u8_(DW_CFA_offset_extended_sf);
+        w.uleb(e.reg);
+        w.sleb(-e.val);
+      }
       break;
     case CFI_RESTORE:
-      w.u8_(DW_CFA_restore_extended);
-      w.uleb(e.reg);
+      if (e.reg < 64) {
+        w.u8_((u8)(DW_CFA_restore | e.reg));
+      } else {
+        w.u8_(DW_CFA_restore_extended);
+        w.uleb(e.reg);
+      }
       break;
     case CFI_REMEMBER: w.u8_(DW_CFA_remember_state); break;
     case CFI_RESTATE: w.u8_(DW_CFA_restore_state); break;
@@ -892,7 +913,7 @@ static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f) {
       if (e.val < 0) {
         w.u8_(DW_CFA_def_cfa_sf);
         w.uleb(e.reg);
-        w.sleb(e.val);
+        w.sleb(-e.val);
       } else {
         w.u8_(DW_CFA_def_cfa);
         w.uleb(e.reg);
@@ -910,7 +931,7 @@ RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
   w.u8_(v1 ? 1 : 3);  // version: .eh_frame's where the column fits its byte
   w.u8_(0);           // no augmentation
   w.uleb(1);          // code alignment, offsets are in bytes
-  w.sleb(1);          // data alignment
+  w.sleb(-1);         // data alignment
   if (v1)
     w.u8_(T.dwarfRA);
   else
@@ -919,9 +940,14 @@ RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
   w.uleb(T.dwarfSP);
   w.uleb((u64)T.cfaEntry);
   if (T.raOnStack) {
-    w.u8_(DW_CFA_offset_extended_sf);
-    w.uleb(T.dwarfRA);
-    w.sleb(-(i64)T.cfaEntry);
+    if (T.dwarfRA < 64) {
+      w.u8_((u8)(DW_CFA_offset | T.dwarfRA));
+      w.uleb((u64)T.cfaEntry);
+    } else {
+      w.u8_(DW_CFA_offset_extended);
+      w.uleb(T.dwarfRA);
+      w.uleb((u64)T.cfaEntry);
+    }
   }
   pad(w, cie);
   w.lengthEnd(cie);
@@ -1086,8 +1112,8 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
       ew.u8_('R');
       ew.u8_(0);
     }
-    ew.uleb(1);  // code alignment factor
-    ew.sleb(1);  // data alignment factor
+    ew.uleb(1);   // code alignment factor
+    ew.sleb(-1);  // data alignment factor
     if (v3)
       ew.uleb(T.dwarfRA);
     else
@@ -1107,9 +1133,14 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     ew.uleb(T.dwarfSP);
     ew.uleb((u64)T.cfaEntry);
     if (T.raOnStack) {
-      ew.u8_(DW_CFA_offset_extended_sf);
-      ew.uleb(T.dwarfRA);
-      ew.sleb(-(i64)T.cfaEntry);
+      if (T.dwarfRA < 64) {
+        ew.u8_((u8)(DW_CFA_offset | T.dwarfRA));
+        ew.uleb((u64)T.cfaEntry);
+      } else {
+        ew.u8_(DW_CFA_offset_extended);
+        ew.uleb(T.dwarfRA);
+        ew.uleb((u64)T.cfaEntry);
+      }
     }
     pad(ew, cie);
     ew.lengthEnd(cie);

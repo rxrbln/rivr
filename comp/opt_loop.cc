@@ -4519,7 +4519,7 @@ bool Opt::promoteLoops() {
 // the loop and on exit edges; sound when every may-write barrier is killed
 // by an exact store in the same block, profitable when flushes < stores.
 bool Opt::sinkLoopStores() {
-  if (!hasLoops())
+  if (f->hasEh || !hasLoops())
     return false;
   Vec<Block*> heads;
   for (Block* b : loopHeaders)
