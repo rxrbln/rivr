@@ -386,13 +386,12 @@ pub fn i64 ioctl(i64 fd, u64 req, *u8 arg) {
 
 pub fn i64 ficlone(i64 dst_fd, i64 src_fd) return -38;
 
-// Directory iterator over krnl's newline/space-delimited directory reads
+// Directory iterator over krnl's NUL-delimited directory reads
 pub struct Dir {
     i64 fd, err;
     private [2048]u8 raw;
     private [256]u8 ent;
     private isize pos, len;
-    private bool loaded;
 
     Dir(*u8 path) {
         fd = open(path);
@@ -412,27 +411,31 @@ pub struct Dir {
     fn bool next(**u8 name, *u8 dtype) {
         if (fd < 0)
             return false;
-        if !loaded {
-            loaded = true;
-            i64 n = read(fd, &raw[0], 2047);
-            if (n <= 0)
-                return false;
-            raw[n as isize] = 0;
-            len = n as isize;
-            pos = 0;
-        }
-        while (pos < len && (raw[pos] == ' ' || raw[pos] == '\n' || raw[pos] == '\r'))
-            pos += 1;
-        if (pos >= len || raw[pos] == 0)
-            return false;
         isize k = 0;
-        while pos < len && raw[pos] != ' ' && raw[pos] != '\n' && raw[pos] != '\r' &&
-                raw[pos] != 0 {
-            if k < 255 {
-                ent[k] = raw[pos];
+        bool any = false;
+        while true {
+            if (pos >= len) {
+                i64 n = read(fd, &raw[0], 2048);
+                if (n <= 0) {
+                    if (!any)
+                        return false;
+                    break;
+                }
+                pos = 0;
+                len = n as isize;
+            }
+            u8 c = raw[pos];
+            pos += 1;
+            if c == 0 {
+                if (!any)
+                    continue;
+                break;
+            }
+            any = true;
+            if (k < 255) {
+                ent[k] = c;
                 k += 1;
             }
-            pos += 1;
         }
         u8 dt = DT_REG;
         if k > 0 && ent[k - 1] == '/' {
