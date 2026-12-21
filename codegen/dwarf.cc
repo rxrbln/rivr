@@ -849,6 +849,60 @@ void advance(W& w, u64 d) {
 // one CIE with the entry state, then an FDE per function from its events
 // (DWARF 4, 6.4 Call Frame Information); eh: the layout of .eh_frame (LSB
 // 5.0, "Exception Frames"), the functions' start words at eh's offsets
+static void emitCfiEvents(W& w, const ObjTarget& T, const ObjFunc& f) {
+  u64 at = f.off;
+  for (const CfiEvent& e : f.cfi) {
+    advance(w, e.off - at);
+    at = e.off;
+    switch (e.kind) {
+    case CFI_DEF:
+      if (e.val < 0) {
+        w.u8_(DW_CFA_def_cfa_offset_sf);
+        w.sleb(e.val);
+      } else {
+        w.u8_(DW_CFA_def_cfa_offset);
+        w.uleb((u64)e.val);
+      }
+      break;
+    case CFI_SAVE:
+      w.u8_(DW_CFA_offset_extended_sf);
+      w.uleb(e.reg);
+      w.sleb(e.val);
+      break;
+    case CFI_RESTORE:
+      w.u8_(DW_CFA_restore_extended);
+      w.uleb(e.reg);
+      break;
+    case CFI_REMEMBER: w.u8_(DW_CFA_remember_state); break;
+    case CFI_RESTATE: w.u8_(DW_CFA_restore_state); break;
+    case CFI_WINDOW:
+      w.u8_(DW_CFA_def_cfa_register);
+      w.uleb(e.reg);
+      w.u8_(DW_CFA_GNU_window_save);
+      w.u8_(DW_CFA_register);
+      w.uleb(T.dwarfRA);
+      w.uleb((u64)e.val);
+      break;
+    case CFI_REG:
+      w.u8_(DW_CFA_register);
+      w.uleb(e.reg);
+      w.uleb((u64)e.val);
+      break;
+    case CFI_CFAREG:
+      if (e.val < 0) {
+        w.u8_(DW_CFA_def_cfa_sf);
+        w.uleb(e.reg);
+        w.sleb(e.val);
+      } else {
+        w.u8_(DW_CFA_def_cfa);
+        w.uleb(e.reg);
+        w.uleb((u64)e.val);
+      }
+      break;
+    }
+  }
+}
+
 RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
   u32 cie = w.lengthStart();
   w.u32_(eh ? 0 : 0xffffffff);  // CIE id
@@ -885,57 +939,7 @@ RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
       w.text(f.off);
     }
     w.addr(f.size);
-    u64 at = f.off;
-    for (CfiEvent& e : f.cfi) {
-      advance(w, e.off - at);
-      at = e.off;
-      switch (e.kind) {
-      case CFI_DEF:
-        if (e.val < 0) {
-          w.u8_(DW_CFA_def_cfa_offset_sf);
-          w.sleb(e.val);
-        } else {
-          w.u8_(DW_CFA_def_cfa_offset);
-          w.uleb((u64)e.val);
-        }
-        break;
-      case CFI_SAVE:
-        w.u8_(DW_CFA_offset_extended_sf);
-        w.uleb(e.reg);
-        w.sleb(e.val);
-        break;
-      case CFI_RESTORE:
-        w.u8_(DW_CFA_restore_extended);
-        w.uleb(e.reg);
-        break;
-      case CFI_REMEMBER: w.u8_(DW_CFA_remember_state); break;
-      case CFI_RESTATE: w.u8_(DW_CFA_restore_state); break;
-      case CFI_WINDOW:
-        w.u8_(DW_CFA_def_cfa_register);
-        w.uleb(e.reg);
-        w.u8_(DW_CFA_GNU_window_save);
-        w.u8_(DW_CFA_register);
-        w.uleb(T.dwarfRA);
-        w.uleb((u64)e.val);
-        break;
-      case CFI_REG:
-        w.u8_(DW_CFA_register);
-        w.uleb(e.reg);
-        w.uleb((u64)e.val);
-        break;
-      case CFI_CFAREG:
-        if (e.val < 0) {
-          w.u8_(DW_CFA_def_cfa_sf);
-          w.uleb(e.reg);
-          w.sleb(e.val);
-        } else {
-          w.u8_(DW_CFA_def_cfa);
-          w.uleb(e.reg);
-          w.uleb((u64)e.val);
-        }
-        break;
-      }
-    }
+    emitCfiEvents(w, T, f);
     pad(w, fde);
     w.lengthEnd(fde);
   }
@@ -967,28 +971,36 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     while (exceptTab.n & 3)
       xw.u8_(0);
     lsdaOff[fi] = (i32)exceptTab.n;
-    // Build action table first to know exact byte offsets for call sites
+    // Build action table with fixed-point iteration for SLEB128 relative displacements
     Vec<u8> actBuf;
     W aw{actBuf, T.bigEndian, 4};
-    Vec<u32> actOff;
-    actOff.resize(f.ehActions.n);
-    // Two-pass encoding for action table (1st pass computes offsets, 2nd writes relative displacements)
-    Vec<u32> fltLen;
-    fltLen.resize(f.ehActions.n);
-    for (u32 pass = 0; pass < 2; pass++) {
+    Vec<u32> actOff, prevOff;
+    actOff.assign(f.ehActions.n, 0);
+    prevOff.assign(f.ehActions.n, 0);
+    for (u32 pass = 0; pass < 16; pass++) {
+      for (u32 ai = 0; ai < actOff.n; ai++)
+        prevOff[ai] = actOff[ai];
       actBuf.clear();
       for (u32 ai = 0; ai < f.ehActions.n; ai++) {
         actOff[ai] = actBuf.n;
-        u32 before = actBuf.n;
         aw.sleb(f.ehActions[ai].first);
-        fltLen[ai] = actBuf.n - before;
         i32 nxt = f.ehActions[ai].second;
         if (!nxt) {
           aw.sleb(0);
         } else {
-          i64 disp = pass ? (i64)actOff[(u32)(nxt - 1)] - (i64)actBuf.n : 0;
+          i64 disp = pass ? (i64)prevOff[(u32)(nxt - 1)] - (i64)actBuf.n : 0;
           aw.sleb(disp);
         }
+      }
+      if (pass > 0 && actOff.n == prevOff.n) {
+        bool same = true;
+        for (u32 ai = 0; ai < actOff.n; ai++)
+          if (actOff[ai] != prevOff[ai]) {
+            same = false;
+            break;
+          }
+        if (same)
+          break;
       }
     }
     // Build call-site table covering [0, f.size) with no gaps
@@ -1060,8 +1072,9 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
   }
   auto emitCie = [&](bool withPers) -> u32 {
     u32 cie = ew.lengthStart();
-    ew.u32_(0);  // CIE id
-    ew.u8_(1);   // version 1
+    bool v3 = T.dwarfRA >= 256;
+    ew.u32_(0);            // CIE id
+    ew.u8_(v3 ? 3u : 1u);  // version 1 (or 3 for uleb128 RA reg)
     if (withPers) {
       ew.u8_('z');
       ew.u8_('P');
@@ -1075,7 +1088,10 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     }
     ew.uleb(1);  // code alignment factor
     ew.sleb(1);  // data alignment factor
-    ew.u8_(T.dwarfRA);
+    if (v3)
+      ew.uleb(T.dwarfRA);
+    else
+      ew.u8_(T.dwarfRA);
     if (withPers) {
       ew.uleb(7);    // augmentation data length: 1 + 4 + 1 + 1
       ew.u8_(0x9b);  // personality encoding: indirect | pcrel | sdata4
@@ -1119,57 +1135,7 @@ void buildObjEh(Obj& o, ObjTarget& T, Vec<u8>& ehFrame, Vec<EhReloc>& ehRelocs,
     } else {
       ew.uleb(0);
     }
-    u64 at = f.off;
-    for (CfiEvent& e : f.cfi) {
-      advance(ew, e.off - at);
-      at = e.off;
-      switch (e.kind) {
-      case CFI_DEF:
-        if (e.val < 0) {
-          ew.u8_(DW_CFA_def_cfa_offset_sf);
-          ew.sleb(e.val);
-        } else {
-          ew.u8_(DW_CFA_def_cfa_offset);
-          ew.uleb((u64)e.val);
-        }
-        break;
-      case CFI_SAVE:
-        ew.u8_(DW_CFA_offset_extended_sf);
-        ew.uleb(e.reg);
-        ew.sleb(e.val);
-        break;
-      case CFI_RESTORE:
-        ew.u8_(DW_CFA_restore_extended);
-        ew.uleb(e.reg);
-        break;
-      case CFI_REMEMBER: ew.u8_(DW_CFA_remember_state); break;
-      case CFI_RESTATE: ew.u8_(DW_CFA_restore_state); break;
-      case CFI_WINDOW:
-        ew.u8_(DW_CFA_def_cfa_register);
-        ew.uleb(e.reg);
-        ew.u8_(DW_CFA_GNU_window_save);
-        ew.u8_(DW_CFA_register);
-        ew.uleb(T.dwarfRA);
-        ew.uleb((u64)e.val);
-        break;
-      case CFI_REG:
-        ew.u8_(DW_CFA_register);
-        ew.uleb(e.reg);
-        ew.uleb((u64)e.val);
-        break;
-      case CFI_CFAREG:
-        if (e.val < 0) {
-          ew.u8_(DW_CFA_def_cfa_sf);
-          ew.uleb(e.reg);
-          ew.sleb(e.val);
-        } else {
-          ew.u8_(DW_CFA_def_cfa);
-          ew.uleb(e.reg);
-          ew.uleb((u64)e.val);
-        }
-        break;
-      }
-    }
+    emitCfiEvents(ew, T, f);
     pad(ew, fde);
     ew.lengthEnd(fde);
   }

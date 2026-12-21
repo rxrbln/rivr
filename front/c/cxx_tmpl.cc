@@ -1616,10 +1616,31 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
   CStruct* savedCls = curClass;
   curNs = vt->scope;
   curClass = vt->scope && vt->scope->isClass ? vt->scope->cls : nullptr;
-  // Match partial specializations of variable templates
+  // Match full specializations first (cached), then partial specializations of variable templates
   CxxVarSpec* chosenSpec = nullptr;
   Vec<Pair<Sym, CxxTmplArg>> chosenBindings;
   for (CxxVarSpec* vsp : vt->specs) {
+    if (vsp->params.n != 0)
+      continue;
+    if (!vsp->fullSpecKey) {
+      TokPos saved = savePos();
+      at = vsp->specArgsStart;
+      pendingGt = false;
+      Vec<CxxTmplArg> spArgs;
+      parseTemplateArgs(spArgs, &vt->params);
+      restorePos(saved);
+      while (spArgs.n < vt->params.n && vt->params[spArgs.n].defStart)
+        spArgs.push(cxxEvalTmplDefault(vt->params[spArgs.n], vt->params, spArgs, vt->scope));
+      vsp->fullSpecKey = mangleTmplArgs(spArgs);
+    }
+    if (vsp->fullSpecKey == key) {
+      chosenSpec = vsp;
+      break;
+    }
+  }
+  for (CxxVarSpec* vsp : vt->specs) {
+    if (chosenSpec || vsp->params.n == 0)
+      continue;
     Vec<Pair<u32, u32>> patArgs;
     cxxSplitAngleArgs(vsp->specArgsStart, patArgs);
     if (patArgs.n != args.n)
@@ -1882,18 +1903,21 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
   for (CxxClassSpec* sp : ct->specs) {
     if (sp->params.n != 0)
       continue;
-    TokPos saved = savePos();
-    CxxScope* savedNs = curNs;
-    curNs = ct->scope;
-    at = sp->specArgsStart;
-    pendingGt = false;
-    Vec<CxxTmplArg> spArgs;
-    parseTemplateArgs(spArgs, &ct->params);
-    curNs = savedNs;
-    restorePos(saved);
-    while (spArgs.n < ct->params.n && ct->params[spArgs.n].defStart)
-      spArgs.push(cxxEvalTmplDefault(ct->params[spArgs.n], ct->params, spArgs, ct->scope));
-    if (mangleTmplArgs(spArgs) == key) {
+    if (!sp->fullSpecKey) {
+      TokPos saved = savePos();
+      CxxScope* savedNs = curNs;
+      curNs = ct->scope;
+      at = sp->specArgsStart;
+      pendingGt = false;
+      Vec<CxxTmplArg> spArgs;
+      parseTemplateArgs(spArgs, &ct->params);
+      curNs = savedNs;
+      restorePos(saved);
+      while (spArgs.n < ct->params.n && ct->params[spArgs.n].defStart)
+        spArgs.push(cxxEvalTmplDefault(ct->params[spArgs.n], ct->params, spArgs, ct->scope));
+      sp->fullSpecKey = mangleTmplArgs(spArgs);
+    }
+    if (sp->fullSpecKey == key) {
       chosenSpec = sp;
       break;
     }
@@ -2421,6 +2445,9 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
         u32 savedUneval = unevalDepth;
         u32 instMark = sfinaeInsts.n;
         u32 smark = enter();
+        TokPos savedP = savePos();
+        CxxScope* savedNs = curNs;
+        CStruct* savedCls = curClass;
         jmp_buf jb;
         jmp_buf* prevJmp = cSfinaeJmp;
         cSfinaeJmp = &jb;
@@ -2428,9 +2455,6 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
         if (setjmp(jb) == 0) {
           if (ft->params[k].depTypeStart) {
             // SFINAE-check dependent non-type template parameter type (e.g. __enable_if_t<..., bool> = true)
-            TokPos savedP = savePos();
-            CxxScope* savedNs = curNs;
-            CStruct* savedCls = curClass;
             curClass = ft->owner;
             curNs = ft->scope;
             u32 tmark = enter();
@@ -2451,6 +2475,10 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
           }
           outDeduced[k] = cxxEvalTmplDefault(ft->params[k], prevP, prevA, ft->scope, ft->owner);
           ok = true;
+        } else {
+          curClass = savedCls;
+          curNs = savedNs;
+          restorePos(savedP);
         }
         cSfinaeJmp = prevJmp;
         unevalDepth = savedUneval;

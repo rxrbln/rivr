@@ -3233,7 +3233,7 @@ static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
       src.push(c >= 0 ? c - (i32)first : -1);
     }
   }
-  if (!cp.n)
+  if (!cp.n && ns <= 16)
     return;
   Vec<u32> depth;
   loopDepth(f, depth);
@@ -3373,7 +3373,7 @@ static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
   };
   auto join = [&](u32 a, u32 b) {
     const MSlot &sa = f.slots[first + a], &sb = f.slots[first + b];
-    if (a == b || !known[a] || !known[b] || sa.size != sb.size || sa.align != sb.align)
+    if (a == b || !known[a] || !known[b] || sa.size != sb.size || sa.align != sb.align || sa.scalable != sb.scalable)
       return false;
     u64 *ra = row.p + (size_t)a * W, *rb = row.p + (size_t)b * W;
     u64 *ma = mem.p + (size_t)a * W, *mb = mem.p + (size_t)b * W;
@@ -4155,11 +4155,18 @@ static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
       site = m.site;
       break;
     }
-  for (u32 k = 0; k < copies.n; k++) {
-    copies[k].line = line;
-    copies[k].file = file;
-    copies[k].site = site;
-    sb.insts.insert(k, copies[k]);
+  if (copies.n) {
+    Vec<MInst> merged;
+    merged.reserve(copies.n + sb.insts.n);
+    for (MInst& c : copies) {
+      c.line = line;
+      c.file = file;
+      c.site = site;
+      merged.push(c);
+    }
+    for (const MInst& m : sb.insts)
+      merged.push(m);
+    sb.insts = std::move(merged);
   }
 }
 

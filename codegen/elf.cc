@@ -1191,16 +1191,26 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   Vec<EhReloc> ehRelocs, exceptRelocs;
   bool needPers = false;
   Vec<u32> refGlobals;
+  Vec<i32> refGlobalSlot;
+  refGlobalSlot.assign(o.dataName.n, -1);
+  u32 ehWord = e.is64 ? 8u : 4u;
   auto refSlot = [&](u32 gi) -> u32 {
-    for (u32 i = 0; i < refGlobals.n; i++)
-      if (refGlobals[i] == gi)
-        return (needPers ? 8u : 0u) + i * 8u;
-    u32 off = (needPers ? 8u : 0u) + refGlobals.n * 8u;
+    if (gi < refGlobalSlot.n && refGlobalSlot[gi] >= 0)
+      return (needPers ? ehWord : 0u) + (u32)refGlobalSlot[gi] * ehWord;
+    u32 idx = refGlobals.n;
+    if (gi < refGlobalSlot.n)
+      refGlobalSlot[gi] = (i32)idx;
     refGlobals.push(gi);
-    return off;
+    return (needPers ? ehWord : 0u) + idx * ehWord;
   };
+  u32 ehPcRel32 = T.elfMachine == 62    ? 2u    // R_X86_64_PC32
+                  : T.elfMachine == 3   ? 2u    // R_386_PC32
+                  : T.elfMachine == 183 ? 261u  // R_AARCH64_PREL32
+                  : T.elfMachine == 243 ? 57u   // R_RISCV_32_PCREL
+                  : T.elfMachine == 21  ? 26u   // R_PPC64_REL32
+                                        : 0u;
   u32 ehRefSec = 0, ehRefSym = 0, exceptSec = 0, exceptSym = 0, ehSec = 0;
-  if ((o.emitEhFrame || anyEhSites) && T.elfMachine == 62) {
+  if ((o.emitEhFrame || anyEhSites) && ehPcRel32) {
     buildObjEh(o, T, e.owned[OWN_EH_FRAME], ehRelocs, e.owned[OWN_EXCEPT], exceptRelocs);
     for (const EhReloc& r : ehRelocs)
       if (r.kind == 2)
@@ -1210,8 +1220,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
         refSlot(r.sym);
     if (needPers || refGlobals.n) {
       u32 nSlots = (needPers ? 1u : 0u) + refGlobals.n;
-      e.owned[OWN_EH_REF].assign(nSlots * 8u, 0);
-      ehRefSec = e.section(".data.rel.ro.local", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 0, e.owned[OWN_EH_REF].n, 8,
+      e.owned[OWN_EH_REF].assign(nSlots * ehWord, 0);
+      ehRefSec = e.section(".data.rel.ro.local", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 0, e.owned[OWN_EH_REF].n, ehWord,
                            &e.owned[OWN_EH_REF]);
       ehRefSym = e.local("", STT_SECTION, ehRefSec, 0, 0);
     }
@@ -1221,8 +1231,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       exceptSym = e.local("", STT_SECTION, exceptSec, 0, 0);
     }
     if (e.owned[OWN_EH_FRAME].n)
-      ehSec = e.section(".eh_frame", 0x70000001u /* SHT_X86_64_UNWIND */, SHF_ALLOC, 0, e.owned[OWN_EH_FRAME].n, 8,
-                        &e.owned[OWN_EH_FRAME]);
+      ehSec = e.section(".eh_frame", T.elfMachine == 62 ? 0x70000001u : (u32)SHT_PROGBITS, SHF_ALLOC, 0,
+                        e.owned[OWN_EH_FRAME].n, ehWord, &e.owned[OWN_EH_FRAME]);
   }
   Vec<u32> funcSym, dataSym;
   addSymbols(e, o, textIdx, secIdx, 0, L0, STB_WEAK, &funcSym, &dataSym, STV_DEFAULT, &fSecOv, &fOffOv, &dSecOv, &dOffOv,
@@ -1392,14 +1402,14 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     Out rr{Vec<u8>(), e.be, e.is64};
     if (needPers) {
       u32 pSym = e.globalIndex(e.global("__gxx_personality_v0", STB_GLOBAL, STT_NOTYPE, 0, 0, 0));
-      rela(rr, T, 0, pSym, T.elfAbsWord, 0, e.owned[OWN_EH_REF], 8);
+      rela(rr, T, 0, pSym, T.elfAbsWord, 0, e.owned[OWN_EH_REF], ehWord);
     }
     for (u32 i = 0; i < refGlobals.n; i++) {
-      u32 off = (needPers ? 8u : 0u) + i * 8u;
+      u32 off = (needPers ? ehWord : 0u) + i * ehWord;
       u32 gi = refGlobals[i];
       u32 gs = dataSym[gi] ? dataSym[gi] : secSym[o.dataSec[gi]];
       i64 ga = dataSym[gi] ? 0 : (i64)dOffOv[gi];
-      rela(rr, T, off, gs, T.elfAbsWord, ga, e.owned[OWN_EH_REF], 8);
+      rela(rr, T, off, gs, T.elfAbsWord, ga, e.owned[OWN_EH_REF], ehWord);
     }
     e.owned[OWN_RELA_EH_REF] = std::move(rr.b);
     relaSec(".data.rel.ro.local", ehRefSec, e.owned[OWN_RELA_EH_REF]);
@@ -1407,7 +1417,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   if (exceptSec && exceptRelocs.n) {
     Out rx{Vec<u8>(), e.be, e.is64};
     for (const EhReloc& r : exceptRelocs)
-      rela(rx, T, r.off, ehRefSym, 2u /* R_X86_64_PC32 */, (i64)refSlot(r.sym), e.owned[OWN_EXCEPT], 4);
+      rela(rx, T, r.off, ehRefSym, ehPcRel32, (i64)refSlot(r.sym), e.owned[OWN_EXCEPT], 4);
     e.owned[OWN_RELA_EXCEPT] = std::move(rx.b);
     relaSec(".gcc_except_table", exceptSec, e.owned[OWN_RELA_EXCEPT]);
   }
@@ -1419,11 +1429,11 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
         i64 cd;
         routeCode(o.funcs[r.sym].off, ci, cd);
         u32 s = ci >= 0 ? cCodeSecSym[(u32)ci] : textSym;
-        rela(re, T, r.off, s, 2u /* R_X86_64_PC32 */, (i64)o.funcs[r.sym].off + cd, e.owned[OWN_EH_FRAME], 4);
+        rela(re, T, r.off, s, ehPcRel32, (i64)o.funcs[r.sym].off + cd, e.owned[OWN_EH_FRAME], 4);
       } else if (r.kind == 1) {
-        rela(re, T, r.off, exceptSym, 2u /* R_X86_64_PC32 */, r.addend, e.owned[OWN_EH_FRAME], 4);
+        rela(re, T, r.off, exceptSym, ehPcRel32, r.addend, e.owned[OWN_EH_FRAME], 4);
       } else if (r.kind == 2) {
-        rela(re, T, r.off, ehRefSym, 2u /* R_X86_64_PC32 */, 0, e.owned[OWN_EH_FRAME], 4);
+        rela(re, T, r.off, ehRefSym, ehPcRel32, 0, e.owned[OWN_EH_FRAME], 4);
       }
     }
     e.owned[OWN_RELA_EH] = std::move(re.b);
@@ -1760,10 +1770,13 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
                                                                                   : STT_OBJECT)),
                           0, 0, 0});
     else if (d.func)
-      e.symbol(sy, ElfSym{d.name, STB_GLOBAL << 4 | STT_FUNC, textIdx, funcAddr(o, L, d.idx), o.funcs[d.idx].size,
-                          (u8)(defFuncOther | o.funcs[d.idx].other)});
+      e.symbol(sy, ElfSym{d.name, (u8)((o.funcs[d.idx].weak ? STB_WEAK : STB_GLOBAL) << 4 | STT_FUNC), textIdx,
+                          funcAddr(o, L, d.idx), o.funcs[d.idx].size, (u8)(defFuncOther | o.funcs[d.idx].other)});
     else
-      e.symbol(sy, ElfSym{d.name, (u8)(STB_GLOBAL << 4 | (tls ? STT_TLS : STT_OBJECT)), secIdx[o.dataSec[d.idx]],
+      e.symbol(sy, ElfSym{d.name,
+                          (u8)(((d.idx < o.dataExport.n && o.dataExport[d.idx] == 2) ? STB_WEAK : STB_GLOBAL) << 4 |
+                               (tls ? STT_TLS : STT_OBJECT)),
+                          secIdx[o.dataSec[d.idx]],
                           tls ? dataAddr(o, L, d.idx) - L.tdataVA : dataAddr(o, L, d.idx), o.dataSize[d.idx]});
     if (!d.undef) {
       u32 b = elfHash((const char*)&dynstr[d.name]) % nbucket;

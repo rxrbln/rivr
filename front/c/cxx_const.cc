@@ -707,12 +707,12 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       case T_MINUS: r = ua - ub; break;
       case T_STAR: r = ua * ub; break;
       case T_SLASH:
-        if (!ub)
+        if (!ub || (sg && a.i == INT64_MIN && b.i == -1))
           return false;
         r = sg ? (u64)(a.i / b.i) : ua / ub;
         break;
       case T_PERCENT:
-        if (!ub)
+        if (!ub || (sg && a.i == INT64_MIN && b.i == -1))
           return false;
         r = sg ? (u64)(a.i % b.i) : ua % ub;
         break;
@@ -821,7 +821,10 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       CVal c;
       if (!selfE(selfE, selfS, fr, s->e, c))
         return false;
-      if (c.arr || c.obj >= 0 || c.i)
+      bool take = c.arr || c.obj >= 0 || c.i;
+      if (!tailOut && s->tail)
+        take = !take;  // C++23 if [!] consteval: invert runtime condition for constexpr eval
+      if (take)
         return selfS(selfS, selfE, fr, s->then_, tailOut);
       if (s->else_)
         return selfS(selfS, selfE, fr, s->else_, tailOut);

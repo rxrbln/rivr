@@ -540,7 +540,8 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     } else {
       for (u32 k = 0; k < 16; k++)
         if (m.aux >> k & 1)
-          up[un++] = k < 8 ? argRegOf(pe, k) : XMM0 + k - 8;
+          up[un++] = k == 7 ? (u32)RAX : k < 8 ? argRegOf(pe, k)
+                                               : XMM0 + k - 8;
       if (m.op == P_TAIL)
         break;
       // the result registers
@@ -2254,6 +2255,15 @@ void X86::finalize(MFunc& f) {
       savedX.push(makePair(r, off));
       off += 16;
     }
+  // SysV x86-64 128-byte red zone for small leaf functions (not Windows or kernel)
+  if (!m32 && !pe && !krnl && !f.hasCalls && !f.hasAlloca && !f.hasEh && !saved.n && !savedX.n && off > 0) {
+    i64 rzOff = maxSlotAlign > W ? (i64)alignUp(off, 16) + 8 : (i64)alignUp(off, W);
+    if (rzOff <= 128) {
+      for (MSlot& s : f.slots)
+        s.offset -= rzOff;
+      off = 0;
+    }
+  }
   i64 F = m32 ? ((f.hasCalls || f.hasAlloca || maxSlotAlign > W) ? (i64)alignUp(off + W, 16) - W : off)
               : ((off || f.hasCalls) ? (i64)alignUp(off + W, 16) - W : 0);
   checkFrameSize(f, F, INT32_MAX - 0x1000);
@@ -2287,7 +2297,7 @@ void X86::finalize(MFunc& f) {
     for (i64 d = (i64)pageSize; d < n + (i64)pageSize; d += (i64)pageSize)
       pushSt(pro, m32 ? ST32 : ST64, RSP, RSP, -(d < n ? d : n));
   };
-  if (m32) {
+  if (m32 || (!pe && !savedX.n)) {
     i64 local = F - (i64)saved.n * W;
     i64 cfa = W;
     for (auto& s : saved) {
@@ -3946,7 +3956,11 @@ struct X64Emitter : Emitter {
       break;
     case P_ENTRY: break;
     case PUSH:
-    case POP: b8((u32)((m.op == PUSH ? 0x50 : 0x58) + (r0 & 7))); break;
+    case POP:
+      if (!m32 && (r0 & 8))
+        b8(0x41);
+      b8((u32)((m.op == PUSH ? 0x50 : 0x58) + (r0 & 7)));
+      break;
     }
   }
 };

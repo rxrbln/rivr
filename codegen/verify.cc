@@ -114,6 +114,8 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
       if (m.op == T.ri.tailCall && !m.pred)
         ended = true;
 
+      if (m.pred)
+        reg(m.pred);
       for (u32 k = 0; k < n; k++)
         reg(m.r[k]);
       // Include implicit registers, but only after checking the explicit layout.

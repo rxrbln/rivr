@@ -548,12 +548,14 @@ struct Sched {
       memEvs.push(Ev{j, head});
       head = memEvs.n - 1;
     };
+    bool dataHasStore = false;
     auto clearData = [&]() {
       for (u32 pos : dataTouched) {
         dataKeys[pos] = NONE;
         dataHead[pos] = NONE;
       }
       dataTouched.clear();
+      dataHasStore = false;
     };
     u32 lastVol = NONE, unkBarrier = NONE;
     for (u32 j = s; j < e; j++) {
@@ -602,19 +604,21 @@ struct Sched {
       }
       if (unkBarrier != NONE)
         addMemEdge(unkBarrier, j);
-      if (b.mem == MK_DATA) {
+      if (b.mem == MK_DATA && !(b.store && (unkStores.n >= 32 || unkLoads.n >= 64 || dataTouched.n >= 64))) {
         for (u32 i : unkStores)
           if (mayAlias(nodes[i], b))
             addMemEdge(i, j);
-        if (b.store)
+        if (b.store) {
           for (u32 i : unkLoads)
             if (mayAlias(nodes[i], b))
               addMemEdge(i, j);
+          dataHasStore = true;
+        }
         u32 pos = dataSlot(b.sym);
         walkChain(dataHead[pos], j);
         continue;
       }
-      if (b.store && (b.mem == MK_ANY || unkStores.n >= 32 || unkLoads.n >= 64 ||
+      if (b.store && (b.mem == MK_ANY || b.mem == MK_DATA || unkStores.n >= 32 || unkLoads.n >= 64 ||
                       (b.mem >= MK_BASE && dataTouched.n >= 32))) {
         for (u32 i : unkStores)
           addMemEdge(i, j);
@@ -646,7 +650,7 @@ struct Sched {
       checkPool(unkStores);
       if (b.store)
         checkPool(unkLoads);
-      if (b.mem >= MK_BASE) {
+      if (b.mem >= MK_BASE && (b.store || dataHasStore)) {
         for (u32 pos : dataTouched)
           for (u32 eIdx = dataHead[pos]; eIdx != NONE; eIdx = memEvs[eIdx].next) {
             u32 i = memEvs[eIdx].node;

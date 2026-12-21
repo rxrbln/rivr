@@ -41,7 +41,9 @@ namespace rivr_c {
   X(friend)                                                                                                  \
   X(static_cast)                                                                                             \
   X(reinterpret_cast)                                                                                        \
-  X(const_cast) X(dynamic_cast) X(typeid) X(try) X(catch) X(throw)                                           \
+  X(const_cast)                                                                                              \
+  X(dynamic_cast)                                                                                            \
+  X(typeid) X(try) X(catch) X(throw)                                                                         \
       X(static_assert) X(constexpr) X(consteval) X(constinit) X(decltype)                                    \
           X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
               X(wchar_t) X(concept) X(requires)
@@ -151,6 +153,7 @@ struct CxxVarSpec {
   u32 specArgsStart = 0;
   u32 specArgsEnd = 0;
   u32 initTok = 0;
+  Sym fullSpecKey = 0;
   Loc loc;
 };
 
@@ -237,6 +240,7 @@ struct CxxClassSpec {
   u32 reqTok = 0;         // C++20 requires-clause expression start, 0 if none
   u32 bodyTok = 0;        // ':' or '{'
   u32 endTok = 0;
+  Sym fullSpecKey = 0;
   bool isClass = false;
   bool isFinal = false;
   bool isEmptyClass = false;
@@ -1742,14 +1746,23 @@ struct CParser {
   }
   // an initializer of static storage as literals and addresses
   Expr* tryConstant(Expr* raw) {
+    TokPos savedP = savePos();
+    CxxScope* savedNs = curNs;
+    CStruct* savedCls = curClass;
     u32 savedUneval = unevalDepth;
     u32 savedParseDepth = parseDepth;
     jmp_buf jb;
     jmp_buf* prevJmp = cSfinaeJmp;
     cSfinaeJmp = &jb;
-    Expr* iv = nullptr;
-    if (setjmp(jb) == 0)
+    Expr* volatile iv = nullptr;
+    if (setjmp(jb) == 0) {
       iv = constant(raw);
+    } else {
+      curNs = savedNs;
+      curClass = savedCls;
+      restorePos(savedP);
+      iv = nullptr;
+    }
     cSfinaeJmp = prevJmp;
     unevalDepth = savedUneval;
     parseDepth = savedParseDepth;
@@ -2830,7 +2843,10 @@ struct CParser {
     d->defCtor = cf;
     d->ctors.push(cf);
   }
-  Func* cxxEmitVtableThunk(CStruct* d, CxxFunc* s, i64 delta);
+  Func* cxxEmitVtableThunk(CStruct* d, Func* targetFn, i64 delta);
+  Func* cxxEmitDeletingDtor(CStruct* d, CxxFunc* s);
+  void cxxCollectAdl(Sym name, const Vec<Type*>& argTypes, const Vec<Expr*>* argExprs, Vec<CxxFunc*>& cands,
+                     Vec<CxxFuncTmpl*>* tmpls, bool skipClassScopes = true) const;
   void cxxInitVptrs(CStruct* d, Var* tv, Vec<Stmt*>& ss, const Loc& l) {
     Type* pu8 = types.ptr(types.tu8);
     Type* vtblPtrTy = types.ptr(pu8);

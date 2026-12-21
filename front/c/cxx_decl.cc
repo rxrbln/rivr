@@ -1605,18 +1605,18 @@ void CParser::cxxSynthesizeSpecialMembers(CStruct* d) {
   }
 }
 
-Func* CParser::cxxEmitVtableThunk(CStruct* d, CxxFunc* s, i64 delta) {
+Func* CParser::cxxEmitVtableThunk(CStruct* d, Func* targetFn, i64 delta) {
   Func* f = A.make<Func>();
-  f->name = strtab.internf("_ZThn%lld_%s_%u", (long long)(delta < 0 ? -delta : delta), S(s->fn->name), statics++);
+  f->name = strtab.internf("_ZThn%lld_%s_%u", (long long)(delta < 0 ? -delta : delta), S(targetFn->name), statics++);
   f->loc = d->loc;
   f->pub = false;
-  f->ty = s->fn->ty;
-  f->ret = s->fn->ret;
+  f->ty = targetFn->ty;
+  f->ret = targetFn->ret;
   f->checked = true;
   addFunc(f);
-  addFunc(s->fn);
-  if (s->fn->pub) {
-    Extern* g = ext(s->fn->name);
+  addFunc(targetFn);
+  if (targetFn->pub) {
+    Extern* g = ext(targetFn->name);
     if (!g->used)
       g->useLoc = d->loc;
     g->used = true;
@@ -1636,23 +1636,65 @@ Func* CParser::cxxEmitVtableThunk(CStruct* d, CxxFunc* s, i64 delta) {
     fps.push(q);
     if (i == 0) {
       Expr* adj = advance(retype(nameOf(pv, d->loc), pu8), num((u64)delta, tintptr(), d->loc), false, d->loc);
-      callArgs.push(retype(adj, s->fn->ty->params[0]));
+      callArgs.push(retype(adj, targetFn->ty->params[0]));
     } else {
       callArgs.push(nameOf(pv, d->loc));
     }
   }
   f->params = A.slice(fps);
-  Expr* call = mk(EK::Call, s->fn->ret, d->loc);
-  call->fn = s->fn;
+  Expr* call = mk(EK::Call, targetFn->ret, d->loc);
+  call->fn = targetFn;
   call->args = A.slice(callArgs);
   Vec<Stmt*> ss;
-  if (s->fn->ret->kind == Type::Void) {
+  if (targetFn->ret->kind == Type::Void) {
     ss.push(effect(call));
   } else {
     Stmt* rs = mkS(SK::Return, d->loc);
     rs->e = call;
     ss.push(rs);
   }
+  Stmt* b = mkS(SK::Block, d->loc);
+  b->body = A.slice(ss);
+  f->body = b;
+  fn = savedFn;
+  return f;
+}
+
+Func* CParser::cxxEmitDeletingDtor(CStruct* d, CxxFunc* s) {
+  Func* f = A.make<Func>();
+  f->name = strtab.internf("__d0_%s_%u", S(s->fn->name), statics++);
+  f->loc = d->loc;
+  f->pub = false;
+  f->ty = s->fn->ty;
+  f->ret = types.tvoid;
+  f->checked = true;
+  addFunc(f);
+  addFunc(s->fn);
+  if (s->fn->pub) {
+    Extern* g = ext(s->fn->name);
+    if (!g->used)
+      g->useLoc = d->loc;
+    g->used = true;
+  }
+  Func* savedFn = fn;
+  fn = f;
+  Var* pv = newVar(strtab.intern("__this"), f->ty->params[0], d->loc);
+  pv->param = true;
+  Param q;
+  q.name = pv->name;
+  q.loc = d->loc;
+  q.var = pv;
+  Vec<Param> fps;
+  fps.push(q);
+  f->params = A.slice(fps);
+  Vec<Expr*> callArgs;
+  callArgs.push(nameOf(pv, d->loc));
+  Expr* dtorCall = mk(EK::Call, types.tvoid, d->loc);
+  dtorCall->fn = s->fn;
+  dtorCall->args = A.slice(callArgs);
+  Vec<Stmt*> ss;
+  ss.push(effect(dtorCall));
+  ss.push(cxxFreeCall(nameOf(pv, d->loc), false, d->loc));
   Stmt* b = mkS(SK::Block, d->loc);
   b->body = A.slice(ss);
   f->body = b;
@@ -1991,14 +2033,17 @@ Var* CParser::cxxEmitOneVtable(CStruct* d, Sym name, const Vec<CxxFunc*>& slots,
     ta->var = zti;
     elems.push(ta);
   }
-  for (CxxFunc* s : slots) {
+  for (u32 si = 0; si < slots.n; si++) {
+    CxxFunc* s = slots[si];
     if (s->isPure) {
       elems.push(num(0, pu8, d->loc));
     } else {
+      bool isD0 = si > 0 && s->member == MK_DTOR && slots[si - 1] == s;
+      Func* baseFn = isD0 ? cxxEmitDeletingDtor(d, s) : s->fn;
       u64 ownerOff = 0;
       baseOffset(d, s->owner, ownerOff);
       i64 delta = (i64)ownerOff - (i64)vpOff;
-      Func* target = delta ? cxxEmitVtableThunk(d, s, delta) : s->fn;
+      Func* target = delta ? cxxEmitVtableThunk(d, baseFn, delta) : baseFn;
       addFunc(target);
       if (target->pub) {
         Extern* g = ext(target->name);

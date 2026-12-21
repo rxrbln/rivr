@@ -2058,71 +2058,42 @@ Expr* CParser::primary() {
           for (CxxFuncTmpl* ft : ftmpls)
             allTmpls.push(ft);
           // C++ [basic.lookup.argdep]: merge ADL candidates from argument types
-          auto addAdlScope = [&](CxxScope* sc) {
-            if (!sc)
-              return;
-            Ent* ae = cxxLookupInScope(sc, t.s, false);
-            if (ae && ae->k == Ent::Overload) {
-              if (ae->overloads)
-                for (CxxFunc* f : *ae->overloads) {
-                  bool dup = false;
-                  for (CxxFunc* ex : cands)
-                    if (ex == f)
-                      dup = true;
-                  if (!dup)
-                    cands.push(f);
-                }
-              if (ae->ftmpls)
-                for (CxxFuncTmpl* ft : *ae->ftmpls) {
-                  bool dup = false;
-                  for (CxxFuncTmpl* ex : allTmpls)
-                    if (ex == ft)
-                      dup = true;
-                  if (!dup)
-                    allTmpls.push(ft);
-                }
-            }
-          };
           if (blockUsedNs.n) {
-            for (u32 bi = blockUsedNs.n; bi-- > 0;)
-              addAdlScope(blockUsedNs[bi].second);
-            for (CxxScope* sc = curNs; sc; sc = sc->parent)
-              addAdlScope(sc);
-            addAdlScope(globalNs);
-          }
-          auto addAdlCls = [&](auto& self, CStruct* cs) -> void {
-            if (!cs)
-              return;
-            if (cs->scope)
-              for (CxxScope* ns = cs->scope->parent; ns; ns = ns->parent)
-                if (!ns->isClass)
-                  addAdlScope(ns);
-            for (const auto& b : cs->cxxBases)
-              self(self, b.base);
-          };
-          for (Expr* a : args) {
-            Type* aty = a->ty->plain();
-            if (aty->kind == Type::Ptr)
-              aty = aty->elem->plain();
-            if (aty->kind == Type::Struct)
-              addAdlCls(addAdlCls, (CStruct*)aty->sd);
-            else if (aty->kind == Type::Int) {
-              Sym es = getExprEnum(a);
-              if (!es && a->k == EK::Int && a->sym)
-                es = a->sym;
-              if (es) {
-                CxxScope* esc = nullptr;
-                if (Ent* te = cxxLookupTag(es); te && te->enumScope)
-                  esc = te->enumScope;
-                else
-                  esc = cxxLookupScope(es);
-                if (esc)
-                  for (CxxScope* ns = esc->parent; ns; ns = ns->parent)
-                    if (!ns->isClass)
-                      addAdlScope(ns);
+            auto addScope = [&](CxxScope* sc) {
+              if (!sc)
+                return;
+              Ent* ae = cxxLookupInScope(sc, t.s, false);
+              if (ae && ae->k == Ent::Overload) {
+                if (ae->overloads)
+                  for (CxxFunc* f : *ae->overloads) {
+                    bool dup = false;
+                    for (CxxFunc* ex : cands)
+                      if (ex == f)
+                        dup = true;
+                    if (!dup)
+                      cands.push(f);
+                  }
+                if (ae->ftmpls)
+                  for (CxxFuncTmpl* ft : *ae->ftmpls) {
+                    bool dup = false;
+                    for (CxxFuncTmpl* ex : allTmpls)
+                      if (ex == ft)
+                        dup = true;
+                    if (!dup)
+                      allTmpls.push(ft);
+                  }
               }
-            }
+            };
+            for (u32 bi = blockUsedNs.n; bi-- > 0;)
+              addScope(blockUsedNs[bi].second);
+            for (CxxScope* sc = curNs; sc; sc = sc->parent)
+              addScope(sc);
+            addScope(globalNs);
           }
+          Vec<Type*> argTys;
+          for (Expr* a : args)
+            argTys.push(a->ty);
+          cxxCollectAdl(t.s, argTys, &args, cands, &allTmpls, true);
           CxxFunc* cf = cxxResolveCall(cands, allTmpls, explArgs, hasExpl, args, lv, cs, l, S(t.s));
           return cxxCallFunc(cf, nullptr, args, l);
         }
@@ -2676,62 +2647,10 @@ Expr* CParser::primary() {
     expect(T_RPAREN);
     Vec<CxxFunc*> fcands;
     Vec<CxxFuncTmpl*> fftmpls;
-    Vec<CStruct*> adlVisited;
-    auto addAdlType = [&](auto& self, Type* aty) -> void {
-      if (!aty)
-        return;
-      aty = aty->plain();
-      while (aty->kind == Type::Ptr || aty->kind == Type::Array)
-        aty = aty->elem->plain();
-      if (aty->kind == Type::Fn) {
-        self(self, aty->elem);
-        for (Type* pt : aty->params)
-          self(self, pt);
-        return;
-      }
-      if (aty->kind == Type::Struct) {
-        CStruct* cls = (CStruct*)aty->sd;
-        for (CStruct* v : adlVisited)
-          if (v == cls)
-            return;
-        adlVisited.push(cls);
-        for (CxxScope* ns = cls->scope ? cls->scope->parent : nullptr; ns; ns = ns->parent) {
-          if (Ent* fe = cxxLookupInScope(ns, t.s, false); fe && fe->k == Ent::Overload) {
-            if (fe->overloads)
-              for (CxxFunc* cf : *fe->overloads) {
-                bool dup = false;
-                for (CxxFunc* ex : fcands)
-                  if (ex == cf)
-                    dup = true;
-                if (!dup)
-                  fcands.push(cf);
-              }
-            if (fe->ftmpls)
-              for (CxxFuncTmpl* ft : *fe->ftmpls) {
-                bool dup = false;
-                for (CxxFuncTmpl* ex : fftmpls)
-                  if (ex == ft)
-                    dup = true;
-                if (!dup)
-                  fftmpls.push(ft);
-              }
-          }
-        }
-        for (const CStruct::BaseSub& bs : cls->cxxBases)
-          self(self, bs.base->ty);
-        for (const CxxTmplArg& ta : cls->tmplArgs) {
-          if (ta.isPack && ta.packElems) {
-            for (const CxxTmplArg& pe : *ta.packElems)
-              if (pe.isType && pe.ty)
-                self(self, pe.ty);
-          } else if (ta.isType && ta.ty) {
-            self(self, ta.ty);
-          }
-        }
-      }
-    };
+    Vec<Type*> argTys;
     for (Expr* a : args)
-      addAdlType(addAdlType, a->ty);
+      argTys.push(a->ty);
+    cxxCollectAdl(t.s, argTys, &args, fcands, &fftmpls, false);
     if (fcands.n || fftmpls.n) {
       Vec<CxxTmplArg> noExpl;
       CxxFunc* cf = cxxResolveCall(fcands, fftmpls, noExpl, false, args, lv, cs, l, S(t.s));
@@ -2922,7 +2841,7 @@ CxxFunc* CParser::tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l) {
   u32 savedUndo = undo.n;
   u32 savedUneval = unevalDepth;
   cSfinaeJmp = &jb;
-  CxxFunc* inst = nullptr;
+  CxxFunc* volatile inst = nullptr;
   if (setjmp(jb) == 0) {
     for (u32 pi = 1; pi < ft->params.n; pi++) {
       if (!ft->params[pi].defStart) {
@@ -3373,19 +3292,118 @@ void CParser::cxxCollectFreeOps(Sym opSym, Type* t1, Type* t2, Vec<CxxFunc*>& ou
     addFromScope(sc);
   for (u32 i = blockUsedNs.n; i-- > 0;)
     addFromScope(blockUsedNs[i].second);
-  // ADL: namespace of operand class types and their base classes
-  auto addAssocCls = [&](auto& self, CStruct* cs) -> void {
-    if (!cs)
+  // ADL: associated namespaces of operand types (classes, bases, template args, enums)
+  Vec<Type*> opTys;
+  if (t1)
+    opTys.push(t1);
+  if (t2)
+    opTys.push(t2);
+  cxxCollectAdl(opSym, opTys, nullptr, out, outTmpls, false);
+}
+
+void CParser::cxxCollectAdl(Sym name, const Vec<Type*>& argTypes, const Vec<Expr*>* argExprs, Vec<CxxFunc*>& cands,
+                            Vec<CxxFuncTmpl*>* tmpls, bool skipClassScopes) const {
+  Vec<CStruct*> visited;
+  auto collectType = [&](auto& self, Type* aty) -> void {
+    if (!aty)
       return;
-    if (cs->scope)
-      for (CxxScope* ns = cs->scope->parent; ns; ns = ns->parent)
-        addFromScope(ns);
-    for (const auto& b : cs->cxxBases)
-      self(self, b.base);
+    aty = aty->plain();
+    while (aty->kind == Type::Ptr || aty->kind == Type::Array)
+      aty = aty->elem->plain();
+    if (aty->kind == Type::Fn) {
+      self(self, aty->elem);
+      for (Type* pt : aty->params)
+        self(self, pt);
+      return;
+    }
+    if (aty->kind == Type::Struct) {
+      CStruct* cls = (CStruct*)aty->sd;
+      if (!cls)
+        return;
+      for (CStruct* v : visited)
+        if (v == cls)
+          return;
+      visited.push(cls);
+      if (cls->scope && cls->scope->parent && cls->scope->parent->isClass && cls->scope->parent->cls)
+        self(self, cls->scope->parent->cls->ty);
+      for (const CStruct::BaseSub& bs : cls->cxxBases)
+        if (bs.base)
+          self(self, bs.base->ty);
+      for (const CxxTmplArg& ta : cls->tmplArgs) {
+        if (ta.isPack && ta.packElems) {
+          for (const CxxTmplArg& pe : *ta.packElems)
+            if (pe.isType && pe.ty)
+              self(self, pe.ty);
+        } else if (ta.isType && ta.ty) {
+          self(self, ta.ty);
+        }
+      }
+    }
   };
-  for (Type* t : {t1, t2})
-    if (t && t->plain()->kind == Type::Struct)
-      addAssocCls(addAssocCls, (CStruct*)t->plain()->sd);
+  for (Type* aty : argTypes)
+    collectType(collectType, aty);
+  auto addFromScope = [&](CxxScope* sc) {
+    if (!sc)
+      return;
+    Ent* ae = cxxLookupInScope(sc, name, false);
+    if (!ae || ae->k != Ent::Overload)
+      return;
+    if (ae->overloads)
+      for (CxxFunc* f : *ae->overloads) {
+        bool dup = false;
+        for (CxxFunc* ex : cands)
+          if (ex == f)
+            dup = true;
+        if (!dup)
+          cands.push(f);
+      }
+    if (tmpls && ae->ftmpls)
+      for (CxxFuncTmpl* ft : *ae->ftmpls) {
+        if (ft->friendClass) {
+          bool assoc = false;
+          for (CStruct* ac : visited)
+            if (ac == ft->friendClass || (ac->tmpl && ac->tmpl == ft->friendClass->tmpl)) {
+              assoc = true;
+              break;
+            }
+          if (!assoc)
+            continue;
+        }
+        bool dup = false;
+        for (CxxFuncTmpl* ex : *tmpls)
+          if (ex == ft)
+            dup = true;
+        if (!dup)
+          tmpls->push(ft);
+      }
+  };
+  for (CStruct* cls : visited)
+    for (CxxScope* ns = cls->scope ? cls->scope->parent : nullptr; ns; ns = ns->parent)
+      if (!skipClassScopes || !ns->isClass)
+        addFromScope(ns);
+  if (argExprs) {
+    for (Expr* a : *argExprs) {
+      Type* aty = a->ty->plain();
+      if (aty->kind == Type::Ptr)
+        aty = aty->elem->plain();
+      if (aty->kind == Type::Int) {
+        Sym es = getExprEnum(a);
+        if (!es && a->k == EK::Int && a->sym)
+          es = a->sym;
+        if (es) {
+          CxxScope* esc = nullptr;
+          if (Ent* te = cxxLookupTag(es); te && te->enumScope)
+            esc = te->enumScope;
+          else
+            esc = cxxLookupScope(es);
+          if (esc)
+            for (CxxScope* ns = esc->parent; ns; ns = ns->parent)
+              if (!skipClassScopes || !ns->isClass)
+                addFromScope(ns);
+        }
+      }
+    }
+  }
 }
 
 Expr* CParser::cxxNewExpr(const Loc& l) {

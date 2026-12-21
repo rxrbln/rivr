@@ -1296,17 +1296,26 @@ struct Sel : ISel {
     MInst c = mP(op);
     c.sym = sym;
     c.imm = imm;
+    bool isVar = op == P_CALL && sym < M.funcs.n && M.funcs[sym]->variadic;
+    u32 fpArgs = 0;
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) {
         putMov(argReg(al[k]), av[k]);
         c.aux |= argBit(argReg(al[k]));
+        if (al[k].fp)
+          fpArgs++;
         // Microsoft x64: a variadic function reads a float's integer register
-        if (op == WINCALL && al[k].fp) {
+        if ((op == WINCALL || (T->pe && isVar)) && al[k].fp) {
           MInst& m = putRR(MOVQ_XF, winRegs[al[k].reg], av[k]);
           m.imm = i->args[k + first]->ty == IT_F32;
           c.aux |= argBit(winRegs[al[k].reg]);
         }
       }
+    // System V x86-64 ABI §3.5.7: %al holds the count of vector/XMM arguments (0..8)
+    if (!m32 && !T->pe && isVar) {
+      putU(MOVRI, RAX, fpArgs > 8 ? 8u : fpArgs);
+      c.aux |= 1u << 7;
+    }
     if (first) {
       c.nu = 1;
       if (callMem) {
