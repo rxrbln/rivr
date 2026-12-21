@@ -32,8 +32,9 @@ struct Type {
   // volatile: every access of an object of this type happens as written;
   // base is the unqualified type of a qualified one (arrays: their elements)
   bool vol = false;
-  bool atom = false;  // C _Atomic (volatile too): accesses are atomic operations
-  bool word = false;  // isize, usize: of the pointer's width, distinct from the fixed ones
+  bool atom = false;      // C _Atomic (volatile too): accesses are atomic operations
+  bool word = false;      // isize, usize: of the pointer's width, distinct from the fixed ones
+  bool variadic = false;  // Fn: C variadic call signature (for ABI %al / Win64 float shadow)
   Type* base = nullptr;
   Type* volTo = nullptr;
   Type* atomTo = nullptr;
@@ -59,8 +60,8 @@ struct Types {
   void init(u32 ptrBytes, u32 maxAlign);
   Type* ptr(Type* e);
   Type* array(Type* e, u64 n);
-  Type* volat(Type* t, bool atom = false);        // atom: C's _Atomic
-  Type* fn(Type* ret, const Vec<Type*>& params);  // interned, equal ones are one
+  Type* volat(Type* t, bool atom = false);                               // atom: C's _Atomic
+  Type* fn(Type* ret, const Vec<Type*>& params, bool variadic = false);  // interned, equal ones are one
   Vec<Type*> fns;
   // the results of a function with several: a hidden struct of them, interned
   Type* multi(const Vec<Type*>& results);

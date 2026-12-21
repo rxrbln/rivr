@@ -1296,7 +1296,7 @@ struct Sel : ISel {
     MInst c = mP(op);
     c.sym = sym;
     c.imm = imm;
-    bool isVar = op == P_CALL && sym < M.funcs.n && M.funcs[sym]->variadic;
+    bool isVar = (op == P_CALL && sym < M.funcs.n && M.funcs[sym]->variadic) || g.variadic;
     u32 fpArgs = 0;
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) {

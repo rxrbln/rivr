@@ -69,22 +69,22 @@ void link(Obj& o, ObjTarget& T, const Layout& L) {
 
 u32 pltStubSize(const ObjTarget& T) {
   switch (T.elfMachine) {
-  case 62:   // x86-64
-  case 3:    // i386
-  case 183:  // arm64
-  case 243:  // rv64
-  case 20:   // ppc (32-bit)
-  case 40:   // arm (32-bit)
-  case 2:    // sparc (32-bit)
-  case 18:   // sparc32plus
-  case 42:   // sh4
-  case 4:    // m68k
+  case EM_X86_64:
+  case EM_386:
+  case EM_AARCH64:
+  case EM_RISCV:
+  case EM_PPC:
+  case EM_ARM:
+  case EM_SPARC:
+  case EM_SPARC32PLUS:
+  case EM_SH:
+  case EM_68K:
     return 16;
-  case 8:  // mips (o32: 16, n64: 32)
+  case EM_MIPS:
     return T.is64 ? 32 : 16;
-  case 21:      // ppc64 / ppc64be
-  case 43:      // sparc64
-  case 0x9026:  // alpha
+  case EM_PPC64:
+  case EM_SPARCV9:
+  case EM_ALPHA:
     return 32;
   default: return 0;
   }
@@ -93,7 +93,7 @@ u32 pltStubSize(const ObjTarget& T) {
 bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
   auto w32 = [&](u32 v) { putN(plt, v, 4, T.bigEndian); };
   switch (T.elfMachine) {
-  case 62: {  // x86-64: jmp *[rip + disp32]
+  case EM_X86_64: {  // x86-64: jmp *[rip + disp32]
     i64 disp = (i64)gotSlotVA - (i64)(pltVA + 6);
     if (disp < INT32_MIN || disp > INT32_MAX)
       fatal("PLT relocation out of range");
@@ -104,7 +104,7 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
       plt.push(0x90);
     return true;
   }
-  case 3: {  // i386: jmp *[abs32]
+  case EM_386: {  // i386: jmp *[abs32]
     plt.push(0xff);
     plt.push(0x25);
     putN(plt, (u32)gotSlotVA, 4, false);
@@ -112,7 +112,7 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
       plt.push(0x90);
     return true;
   }
-  case 183: {  // arm64: adrp x16; ldr x17, [x16, lo]; add x16, x16, lo; br x17
+  case EM_AARCH64: {  // arm64: adrp x16; ldr x17, [x16, lo]; add x16, x16, lo; br x17
     i64 pg = (i64)(gotSlotVA >> 12) - (i64)(pltVA >> 12);
     if (pg < -(1 << 20) || pg >= (1 << 20))
       fatal("PLT relocation out of range");
@@ -123,7 +123,7 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0xd61f0220u);
     return true;
   }
-  case 243: {  // rv64: auipc t3; ld t3, lo(t3); jr t3; nop
+  case EM_RISCV: {  // rv64: auipc t3; ld t3, lo(t3); jr t3; nop
     i64 d = (i64)gotSlotVA - (i64)pltVA;
     if (d < INT32_MIN || d > INT32_MAX - 0x800)
       fatal("PLT relocation out of range");
@@ -134,7 +134,7 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0x00000013u);
     return true;
   }
-  case 20: {  // ppc (32-bit): lis r12, ha; lwz r12, lo(r12); mtctr r12; bctr
+  case EM_PPC: {  // ppc (32-bit): lis r12, ha; lwz r12, lo(r12); mtctr r12; bctr
     u32 lo = (u32)(gotSlotVA & 0xffff), hi = (u32)(((gotSlotVA + 0x8000) >> 16) & 0xffff);
     w32(0x3d800000u | hi);
     w32(0x818c0000u | lo);
@@ -142,7 +142,7 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0x4e800420u);
     return true;
   }
-  case 21: {  // ppc64 / ppc64be (ELFv2): load 64-bit gotSlotVA -> r12; ld r12, lo(r12); mtctr r12; bctr
+  case EM_PPC64: {  // ppc64 / ppc64be (ELFv2): load 64-bit gotSlotVA -> r12; ld r12, lo(r12); mtctr r12; bctr
     u64 g = gotSlotVA + (gotSlotVA & 0x8000 ? 0x10000ull : 0);
     w32(0x3d800000u | (u32)((g >> 48) & 0xffff));
     w32(0x618c0000u | (u32)((g >> 32) & 0xffff));
@@ -154,14 +154,14 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0x60000000u);  // nop
     return true;
   }
-  case 40: {  // arm (A32): ldr ip, [pc, #4]; ldr pc, [ip]; nop; .word gotSlotVA
-    w32(0xe59fc004u);
-    w32(0xe59cf000u);
-    w32(0xe1a00000u);
-    w32((u32)gotSlotVA);
+  case EM_ARM: {       // arm (A32) PC-relative: ldr ip, [pc, #4]; ldr pc, [pc, ip]; nop; .word (gotSlotVA - (pltVA + 12))
+    w32(0xe59fc004u);  // ldr ip, [pc, #4]  (loads offset at pltVA+12)
+    w32(0xe79fc00cu);  // ldr pc, [pc, ip]  (pc = pltVA+12, loads *(pltVA+12+ip) = *gotSlotVA)
+    w32(0xe1a00000u);  // nop
+    w32((u32)((i64)gotSlotVA - (i64)(pltVA + 12)));
     return true;
   }
-  case 8: {  // mips o32 / n64: load gotSlotVA -> $t9; lw/ld $t9; jr $t9; nop
+  case EM_MIPS: {  // mips o32 / n64: load gotSlotVA -> $t9; lw/ld $t9; jr $t9; nop
     if (!T.is64) {
       u32 lo = (u32)(gotSlotVA & 0xffff), hi = (u32)(((gotSlotVA + 0x8000) >> 16) & 0xffff);
       w32(0x3c190000u | hi);
@@ -187,24 +187,25 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     }
     return true;
   }
-  case 0x9026: {  // alpha: bsr $27, .+4; ldq $27, 12($27); ldq $27, 0($27); jmp ($27); .quad gotSlotVA
-    w32(0xd3600000u);
-    w32(0xa77b000cu);
-    w32(0xa77b0000u);
-    w32(0x6bfb0000u);
-    putN(plt, gotSlotVA, 8, false);
-    putN(plt, 0, 8, false);
+  case EM_ALPHA: {     // alpha PC-relative: bsr $27,.+4; ldq $28,12($27); addq $27,$28,$27; ldq $27,0($27); jmp ($27); .quad off
+    w32(0xd3600000u);  // bsr $27, .+4  ($27 = pltVA + 4)
+    w32(0xa79b0014u);  // ldq $28, 20($27)  (loads offset at pltVA + 24)
+    w32(0x437c041bu);  // addq $27, $28, $27  ($27 = gotSlotVA)
+    w32(0xa77b0000u);  // ldq $27, 0($27)
+    w32(0x6bfb0000u);  // jmp ($27)
+    w32(0x47ff041fu);  // nop
+    putN(plt, (u64)((i64)gotSlotVA - (i64)(pltVA + 4)), 8, false);
     return true;
   }
-  case 2:
-  case 18: {  // sparc (32-bit): sethi %hi, %g1; ld [%g1 + %lo], %g1; jmpl %g1, %g0; nop
+  case EM_SPARC:
+  case EM_SPARC32PLUS: {  // sparc (32-bit): sethi %hi, %g1; ld [%g1 + %lo], %g1; jmpl %g1, %g0; nop
     w32(0x03000000u | (u32)((gotSlotVA >> 10) & 0x3fffff));
     w32(0xc2006000u | (u32)(gotSlotVA & 0x3ff));
     w32(0x81c04000u);
     w32(0x01000000u);
     return true;
   }
-  case 43: {  // sparc64: 64-bit gotSlotVA -> %g1; ldx [%g1 + %lo], %g1; jmpl %g1, %g0; nop
+  case EM_SPARCV9: {  // sparc64: 64-bit gotSlotVA -> %g1; ldx [%g1 + %lo], %g1; jmpl %g1, %g0; nop
     w32(0x03000000u | (u32)((gotSlotVA >> 42) & 0x3fffff));
     w32(0x82106000u | (u32)((gotSlotVA >> 32) & 0x3ff));
     w32(0x83287020u);  // sllx %g1, 32, %g1
@@ -215,17 +216,17 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0x01000000u);
     return true;
   }
-  case 42: {  // sh4: mov.l @(4, pc), r0; mov.l @r0, r0; jmp @r0; nop; .long gotSlotVA; nop; nop
-    putN(plt, 0xd001u, 2, false);
-    putN(plt, 0x6002u, 2, false);
-    putN(plt, 0x402bu, 2, false);
-    putN(plt, 0x0009u, 2, false);
-    putN(plt, (u32)gotSlotVA, 4, false);
-    putN(plt, 0x0009u, 2, false);
-    putN(plt, 0x0009u, 2, false);
+  case EM_SH: {                    // sh4 PC-relative: mova @(4,pc),r0; mov.l @(8,pc),r1; mov.l @(r0,r1),r0; jmp @r0; nop; nop; .long off
+    putN(plt, 0xc701u, 2, false);  // mova @(4,pc), r0  (r0 = pltVA + 8)
+    putN(plt, 0xd102u, 2, false);  // mov.l @(8,pc), r1 (loads offset at pltVA + 12)
+    putN(plt, 0x001eu, 2, false);  // mov.l @(r0, r1), r0
+    putN(plt, 0x402bu, 2, false);  // jmp @r0
+    putN(plt, 0x0009u, 2, false);  // nop
+    putN(plt, 0x0009u, 2, false);  // nop (align to +12)
+    putN(plt, (u32)((i64)gotSlotVA - (i64)(pltVA + 8)), 4, false);
     return true;
   }
-  case 4: {  // m68k: movea.l (gotSlotVA).l, %a0; jmp (%a0); 4x nop
+  case EM_68K: {  // m68k PC-relative: movea.l (disp32, pc), %a0; jmp (%a0) (or abs if needed)
     putN(plt, 0x2079u, 2, true);
     putN(plt, (u32)gotSlotVA, 4, true);
     putN(plt, 0x4ed0u, 2, true);

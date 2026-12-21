@@ -38,6 +38,7 @@ struct Lower {
     Func* dtor;
     Inst* ptr;
     u32 flag = 0;  // SSA var id + 1 for guarded dtor (0 = unguarded)
+    bool hasEhScope = false;
   };
   Vec<TempDtor> tempDtors;
   u32 inExprBlock = 0;
@@ -47,12 +48,10 @@ struct Lower {
       return;
     auto fire = [&]() {
       Inst* p = td.ptr;
-      if (td.flag) {
-        if (p->op == Op::Slot)
-          p = slotAt((u32)p->imm);
-        else if (p->op == Op::Global)
-          p = vnEmit(Op::Global, nullptr, nullptr, IT_W, p->imm);
-      }
+      if (p->op == Op::Slot)
+        p = slotAt((u32)p->imm);
+      else if (p->op == Op::Global)
+        p = vnEmit(Op::Global, nullptr, nullptr, IT_W, p->imm);
       Inst* c = emit(Op::Call, p);
       c->imm = td.dtor->index;
       c->ty = IT_VOID;
@@ -85,10 +84,56 @@ struct Lower {
     for (u32 k = tempDtors.n; k-- > to;)
       emitDtor(tempDtors[k]);
   }
+  RIVR_NOINLINE void popTempEhScope(TempDtor& td) {
+    if (td.hasEhScope && ehScopes.n && ehScopes.back().isTemp) {
+      ehScopes.pop();
+      u16 op = ehScopes.n ? ehScopes.back().padIdx : 0;
+      u16 oa = ehScopes.n ? ehScopes.back().action : 0;
+      setEhState(op, oa);
+      td.hasEhScope = false;
+    }
+  }
+  RIVR_NOINLINE void pushTempDtor(Func* dtor, Inst* ptr) {
+    TempDtor td{dtor, ptr};
+    if (f->hasEh && !inEhCleanup && !cur->term() && ptr->op == Op::Slot && ehPtrSlot != ~0u) {
+      u16 outerPad = curEhPad, outerAct = curEhAction;
+      Block* outerDisp = ehScopes.n ? ehScopes.back().dispatch : nullptr;
+      u16 act = outerAct ? addEhAction(0, outerAct) : 0;
+      Block* savedCur = cur;
+      curEhPad = 0;
+      curEhAction = 0;
+      Block* lp = newBlock(true);
+      Block* disp = newBlock(false);
+      u16 padIdx = regEhPad(lp);
+      cur = lp;
+      Inst* ep = emit(Op::EhPtr);
+      Inst* es = emit(Op::EhSel);
+      Inst* stP = emit(Op::Store, slotAt(ehPtrSlot), ep);
+      stP->size = M.wordBits / 8;
+      Inst* stS = emit(Op::Store, slotAt(ehSelSlot), es);
+      stS->size = M.wordBits / 8;
+      br(disp);
+      cur = disp;
+      inEhCleanup = true;
+      emitDtor(td);
+      inEhCleanup = false;
+      if (!cur->term())
+        emitEhResume(outerDisp);
+      seal(disp);
+      cur = savedCur;
+      curEhPad = outerPad;
+      curEhAction = outerAct;
+      ehScopes.push(EhScope{disp, act, padIdx, ~0u, true});
+      setEhState(padIdx, act);
+      td.hasEhScope = true;
+    }
+    tempDtors.push(td);
+  }
   RIVR_NOINLINE void runTempDtors(u32 to) {
     while (tempDtors.n > to) {
       TempDtor td = tempDtors.back();
       tempDtors.pop();
+      popTempEhScope(td);
       emitDtor(td);
     }
   }
@@ -123,6 +168,7 @@ struct Lower {
     u16 action = 0;
     u16 padIdx = 0;
     u32 deferIdx = ~0u;
+    bool isTemp = false;
   };
   Vec<EhScope> ehScopes;
   u16 curEhPad = 0, curEhAction = 0;
@@ -1217,7 +1263,9 @@ struct Lower {
       AbiSig& s = *M.A.make<AbiSig>();
       typeSigs.push(&s);
       signature(ft, false, s);
-      callSig(s, M.sigs.add());
+      CallSig& cs = M.sigs.add();
+      callSig(s, cs);
+      cs.variadic = ft->variadic;
       ft->sigIndex = M.sigs.n;
     }
     return ft->sigIndex - 1;
@@ -1748,6 +1796,8 @@ struct Lower {
     cur = rhs;
     u32 tm = tempDtors.n;
     Inst* b = rval(e->b);
+    for (u32 k = tempDtors.n; k-- > tm;)
+      popTempEhScope(tempDtors[k]);
     for (u32 k = tm; k < tempDtors.n; k++) {
       if (tempDtors[k].flag) {
         writeVar(tempDtors[k].flag - 1, pre, zero);
@@ -2046,7 +2096,7 @@ struct Lower {
     case EK::Call: {
       Inst* a = call(e);
       if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
-        tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
+        pushTempDtor(e->ty->plain()->sd->dtor, a);
       return a;
     }
     case EK::Deref: return rval(e->a);
@@ -2080,7 +2130,7 @@ struct Lower {
       Inst* a = slotAt(sl);
       constructAt(a, e, f->slots[sl].align);
       if (e->ty->sd->dtor)
-        tempDtors.push(TempDtor{e->ty->sd->dtor, a});
+        pushTempDtor(e->ty->sd->dtor, a);
       return a;
     }
     case EK::If:
@@ -2094,7 +2144,7 @@ struct Lower {
       if (e->k == EK::Block)
         inExprBlock--;
       if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
-        tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
+        pushTempDtor(e->ty->plain()->sd->dtor, a);
       return a;
     }
     case EK::Cast:
@@ -2138,7 +2188,7 @@ struct Lower {
     case EK::Call: {
       Inst* a = call(e);
       if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
-        tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
+        pushTempDtor(e->ty->plain()->sd->dtor, a);
       return a;
     }
     case EK::Index:
@@ -2213,6 +2263,8 @@ struct Lower {
         if (dst) {
           if (arm->ty) {
             evalStmt(arm, dst, dstTy, dstAl);
+            for (u32 j = tempDtors.n; j-- > tm;)
+              popTempEhScope(tempDtors[j]);
             for (u32 j = tm; j < tempDtors.n; j++) {
               if (tempDtors[j].flag) {
                 writeVar(tempDtors[j].flag - 1, pre, zero);
@@ -2231,6 +2283,8 @@ struct Lower {
         } else {
           if (Inst* v = evalStmt(arm))
             writeVar(tv, cur, v);
+          for (u32 j = tempDtors.n; j-- > tm;)
+            popTempEhScope(tempDtors[j]);
           for (u32 j = tm; j < tempDtors.n; j++) {
             if (tempDtors[j].flag) {
               writeVar(tempDtors[j].flag - 1, pre, zero);
@@ -2379,6 +2433,7 @@ struct Lower {
       } else
         ptr = rval(s->e);
       while (tempDtors.n > tm) {
+        popTempEhScope(tempDtors.back());
         swTemps.push(tempDtors.back());
         tempDtors.pop();
       }
@@ -3208,7 +3263,7 @@ struct Lower {
     if (hasEhStmt(fn->body) && mod.fnUnwindResume) {
       f->hasEh = true;
       for (Var* v : fn->vars)
-        if (!v->param && v->ty && v->ty->kind != Type::Void)
+        if (v->ty && v->ty->kind != Type::Void)
           v->mem = true;
       u32 wb = M.wordBits / 8;
       ehPtrSlot = f->slots.n;

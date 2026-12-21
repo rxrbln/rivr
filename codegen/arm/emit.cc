@@ -1234,38 +1234,19 @@ void ARM::finalize(MFunc& f) {
   for (MSlot& s : f.slots)
     if (s.scalable)
       s.offset = nVec++;
-  if (f.hasAlloca)
+  if (f.hasAlloca || nVec)
     framePointer(f, SP, X29);
   FrameSpec spec;
   spec.sp = SP;
   spec.nPhys = NPHYS;
   spec.maxFrame = INT32_MAX;
   spec.order = FO_SLOTS_SAVED_RA;
-  spec.patch = !nVec;
+  spec.patch = true;
   spec.keepFlags = MF_HERE | MF_DBG | MF_DATA | MF_VOL;
   FrameResult fr;
   layoutFrame(f, spec, fr);
-  if (nVec) {
-    if (!fr.F)
-      computeFrameNeed(f, SP, fr.saved, fr.need);
-    for (MBlock& b : f.blocks) {
-      Vec<MInst> out;
-      out.reserve(b.insts.n);
-      for (MInst m : b.insts) {
-        if (m.flags & MF_FRAME)
-          m.imm += f.slots[m.sym].offset;
-        else if (m.flags & MF_INARG) {
-          pushI(out, ADDI, X15, f.hasAlloca ? X29 : SP, fr.F + m.imm);
-          pushI(out, ADDVL, X15, X15, nVec);
-          m.r[isStore(m.op) ? 0 : 1] = X15;
-          m.imm = 0;
-        }
-        m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
-        out.push(m);
-      }
-      b.insts = std::move(out);
-    }
-  }
+  if (nVec && !fr.F)
+    computeFrameNeed(f, SP, fr.saved, fr.need);
   Vec<u32> uses, defs;
   Vec<u8> consumed;
   for (MBlock& b : f.blocks) {
@@ -1347,8 +1328,6 @@ void ARM::finalize(MFunc& f) {
   if (!nVec && !fr.F)
     return;
   Vec<MInst> pro, epi;
-  if (nVec)
-    pushI(pro, ADDVL, SP, SP, -nVec);
   if (fr.F)
     markCfiDef(pushI(pro, ADDI, SP, SP, -fr.F), fr.F);
   Vec<Pair<u32, i64>> gpr, fpr;
@@ -1393,16 +1372,16 @@ void ARM::finalize(MFunc& f) {
   };
   emitPairs(gpr, STRX, STPX, LDRX, LDPX, true);
   emitPairs(fpr, STRD, STPD, LDRD, LDPD, true);
-  if (f.hasAlloca) {
+  if (f.hasAlloca || nVec) {
     markCfiCfaReg(pushI(pro, ADDI, X29, SP, 0), dwarfReg(X29), fr.F);
+    if (nVec)
+      pushI(pro, ADDVL, SP, SP, -nVec);
     markCfiCfaReg(pushI(epi, ADDI, SP, X29, 0), dwarfReg(SP), fr.F);
   }
   emitPairs(fpr, STRD, STPD, LDRD, LDPD, false);
   emitPairs(gpr, STRX, STPX, LDRX, LDPX, false);
   if (fr.F)
     markCfiDef(pushI(epi, ADDI, SP, SP, fr.F), 0);
-  if (nVec)
-    pushI(epi, ADDVL, SP, SP, nVec);
   insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
 }
 

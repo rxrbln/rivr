@@ -855,7 +855,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
          OWN_EH_REF,
          OWN_RELA_EH_REF,
          OWN_BASE };
-  bool emitBtf = T.elfMachine == 247;  // EM_BPF: emit .BTF + .BTF.ext for libbpf/kernel
+  bool emitBtf = T.elfMachine == EM_BPF;  // emit .BTF + .BTF.ext for libbpf/kernel
   bool filterText = cCodeSyms.n != 0;
   u32 ownText = OWN_BASE;
   u32 ownCCode = ownText + (filterText ? 1 : 0);
@@ -1203,12 +1203,12 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     refGlobals.push(gi);
     return (needPers ? ehWord : 0u) + idx * ehWord;
   };
-  u32 ehPcRel32 = T.elfMachine == 62    ? 2u    // R_X86_64_PC32
-                  : T.elfMachine == 3   ? 2u    // R_386_PC32
-                  : T.elfMachine == 183 ? 261u  // R_AARCH64_PREL32
-                  : T.elfMachine == 243 ? 57u   // R_RISCV_32_PCREL
-                  : T.elfMachine == 21  ? 26u   // R_PPC64_REL32
-                                        : 0u;
+  u32 ehPcRel32 = T.elfMachine == EM_X86_64    ? 2u    // R_X86_64_PC32
+                  : T.elfMachine == EM_386     ? 2u    // R_386_PC32
+                  : T.elfMachine == EM_AARCH64 ? 261u  // R_AARCH64_PREL32
+                  : T.elfMachine == EM_RISCV   ? 57u   // R_RISCV_32_PCREL
+                  : T.elfMachine == EM_PPC64   ? 26u   // R_PPC64_REL32
+                                               : 0u;
   u32 ehRefSec = 0, ehRefSym = 0, exceptSec = 0, exceptSym = 0, ehSec = 0;
   if ((o.emitEhFrame || anyEhSites) && ehPcRel32) {
     buildObjEh(o, T, e.owned[OWN_EH_FRAME], ehRelocs, e.owned[OWN_EXCEPT], exceptRelocs);
@@ -1231,7 +1231,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       exceptSym = e.local("", STT_SECTION, exceptSec, 0, 0);
     }
     if (e.owned[OWN_EH_FRAME].n)
-      ehSec = e.section(".eh_frame", T.elfMachine == 62 ? 0x70000001u : (u32)SHT_PROGBITS, SHF_ALLOC, 0,
+      ehSec = e.section(".eh_frame", T.elfMachine == EM_X86_64 ? 0x70000001u : (u32)SHT_PROGBITS, SHF_ALLOC, 0,
                         e.owned[OWN_EH_FRAME].n, ehWord, &e.owned[OWN_EH_FRAME]);
   }
   Vec<u32> funcSym, dataSym;
@@ -1458,39 +1458,39 @@ static u32 elfHash(const char* s) {
 // default ELF PT_INTERP path on Linux for each target architecture
 static const char* defaultElfInterp(const ObjTarget& T) {
   switch (T.elfMachine) {
-  case 62: return "/lib64/ld-linux-x86-64.so.2";
-  case 183: return "/lib/ld-linux-aarch64.so.1";
-  case 243: return "/lib/ld-linux-riscv64-lp64d.so.1";
-  case 3: return "/lib/ld-linux.so.2";
-  case 20: return "/lib/ld.so.1";
-  case 21: return "/lib64/ld64.so.2";
-  case 40: return "/lib/ld-linux-armhf.so.3";
-  case 0x9026: return "/lib/ld-linux.so.2";
-  case 8: return T.is64 ? "/lib64/ld.so.1" : "/lib/ld.so.1";
-  case 2:
-  case 18: return "/lib/ld-linux.so.2";
-  case 43: return "/lib64/ld-linux.so.2";
-  case 4:
-  case 15: return "/lib/ld.so.1";
-  case 42: return "/lib/ld-linux.so.2";
-  case 50: return "/lib/ld-linux-ia64.so.2";
+  case EM_X86_64: return "/lib64/ld-linux-x86-64.so.2";
+  case EM_AARCH64: return "/lib/ld-linux-aarch64.so.1";
+  case EM_RISCV: return "/lib/ld-linux-riscv64-lp64d.so.1";
+  case EM_386: return "/lib/ld-linux.so.2";
+  case EM_PPC: return "/lib/ld.so.1";
+  case EM_PPC64: return "/lib64/ld64.so.2";
+  case EM_ARM: return "/lib/ld-linux-armhf.so.3";
+  case EM_ALPHA: return "/lib/ld-linux.so.2";
+  case EM_MIPS: return T.is64 ? "/lib64/ld.so.1" : "/lib/ld.so.1";
+  case EM_SPARC:
+  case EM_SPARC32PLUS: return "/lib/ld-linux.so.2";
+  case EM_SPARCV9: return "/lib64/ld-linux.so.2";
+  case EM_68K:
+  case EM_PARISC: return "/lib/ld.so.1";
+  case EM_SH: return "/lib/ld-linux.so.2";
+  case EM_IA_64: return "/lib/ld-linux-ia64.so.2";
   default: return nullptr;
   }
 }
 
 static u32 pltRelocType(const ObjTarget& T) {
   switch (T.elfMachine) {
-  case 62: return 7;      // R_X86_64_JUMP_SLOT
-  case 183: return 1026;  // R_AARCH64_JUMP_SLOT
-  case 243: return 5;     // R_RISCV_JUMP_SLOT
+  case EM_X86_64: return 7;      // R_X86_64_JUMP_SLOT
+  case EM_AARCH64: return 1026;  // R_AARCH64_JUMP_SLOT
+  case EM_RISCV: return 5;       // R_RISCV_JUMP_SLOT
   default: return 0;
   }
 }
 
 static u32 globDatRelocType(const ObjTarget& T) {
   switch (T.elfMachine) {
-  case 62: return 6;      // R_X86_64_GLOB_DAT
-  case 183: return 1025;  // R_AARCH64_GLOB_DAT
+  case EM_X86_64: return 6;      // R_X86_64_GLOB_DAT
+  case EM_AARCH64: return 1025;  // R_AARCH64_GLOB_DAT
   default: return 0;
   }
 }
@@ -1635,7 +1635,7 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
     if (!sym)
       nrelative++;
   }
-  u32 nplt = pltFuncs.n, pltEnt = pltStubSize(T) ? pltStubSize(T) : 16, gotRes = T.elfMachine == 243 ? 2 : 3;
+  u32 nplt = pltFuncs.n, pltEnt = pltStubSize(T) ? pltStubSize(T) : 16, gotRes = T.elfMachine == EM_RISCV ? 2 : 3;
   u64 pltSize = (u64)nplt * pltEnt, gotPltSize = nplt ? (u64)(gotRes + nplt) * W : 0;
   u64 dtFlags = nplt ? DF_BIND_NOW : 0;
   u64 dtFlags1 = (opt.pie ? DF_1_PIE : 0) | (nplt ? DF_1_NOW : 0);

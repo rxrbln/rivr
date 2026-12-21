@@ -765,7 +765,7 @@ struct Licm {
 }  // namespace
 
 void hoistInvariants(MFunc& f, Target& T) {
-  static LicmScratch sc;
+  static thread_local LicmScratch sc;
   Licm licm(f, T, sc);
   if (f.blocks.n > 1)
     licm.run();

@@ -462,9 +462,9 @@ struct Sched {
     }
     u32 sl = C.of(OC_STORE).lat, fsl = C.of(OC_FSTORE).lat;
     lhs.clear();
-    static Vec<Ev> memEvs;
-    static Vec<u32> slotHead, slotTouched, dataKeys, dataHead, dataTouched;
-    static Vec<u32> unkStores, unkLoads, roLoads;
+    static thread_local Vec<Ev> memEvs;
+    static thread_local Vec<u32> slotHead, slotTouched, dataKeys, dataHead, dataTouched;
+    static thread_local Vec<u32> unkStores, unkLoads, roLoads;
     memEvs.clear();
     slotTouched.clear();
     dataTouched.clear();
@@ -1192,7 +1192,7 @@ struct Sched {
 bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est) {
   if (!C.cost || (C.ooo && !(C.tune & (CT_VEC_INORDER | CT_FP_INORDER)) && !C.group))
     return false;
-  static SchedPool pool;
+  static thread_local SchedPool pool;
   Sched s(f, T, C, pool);
   s.run(est);
   return true;

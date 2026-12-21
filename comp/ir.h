@@ -419,6 +419,7 @@ struct CallSig {
   Vec<u8> retTy;  // return piece types before legalization
   u32 argStack = 0;
   u32 pop = 0;
+  bool variadic = false;
 };
 inline bool operator==(const ArgLoc& a, const ArgLoc& b) {
   return a.stack == b.stack && a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte &&
@@ -437,6 +438,7 @@ inline void copyCallSig(CallSig& d, const CallSig& s) {
     d.retTy.push(x);
   d.argStack = s.argStack;
   d.pop = s.pop;
+  d.variadic = s.variadic;
 }
 enum CallConv : u8 { CC_SYSV_X64,
                      CC_AAPCS64,

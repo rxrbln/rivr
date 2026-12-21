@@ -1073,8 +1073,22 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     reloc(sec[Global::RELRO], (u64)o.ehSyms, secs[esec - 1].sym, w64 ? REL_ADDR64 : REL_DIR32);
   // a table entry: where its code begins and ends, its unwind info
   auto entry = [&](u32 s, u32 at) {
-    reloc(s, at, secs[text - 1].sym, REL_ADDR32NB);
-    reloc(s, at + 4, secs[text - 1].sym, REL_ADDR32NB);
+    u32 csym = secs[text - 1].sym;
+    if (weakFnSpans.n) {
+      Vec<u8>& buf = s == psec ? pdata : xdata;
+      u32 beg = (u32)buf[at] | ((u32)buf[at + 1] << 8) | ((u32)buf[at + 2] << 16) | ((u32)buf[at + 3] << 24);
+      u32 lo = (u32)(std::lower_bound(weakFnSpans.p, weakFnSpans.p + weakFnSpans.n, (u64)beg,
+                                      [](const WeakSpan& ws, u64 v) { return ws.end <= v; }) -
+                     weakFnSpans.p);
+      if (lo < weakFnSpans.n && beg >= weakFnSpans[lo].off && beg < weakFnSpans[lo].end) {
+        u32 end = (u32)buf[at + 4] | ((u32)buf[at + 5] << 8) | ((u32)buf[at + 6] << 16) | ((u32)buf[at + 7] << 24);
+        setN(&buf[at], beg - weakFnSpans[lo].off, 4, false);
+        setN(&buf[at + 4], end - weakFnSpans[lo].off, 4, false);
+        csym = secs[weakFnSpans[lo].sect - 1].sym;
+      }
+    }
+    reloc(s, at, csym, REL_ADDR32NB);
+    reloc(s, at + 4, csym, REL_ADDR32NB);
     reloc(s, at + 8, secs[xsec - 1].sym, REL_ADDR32NB);
   };
   for (u32 c : chains)

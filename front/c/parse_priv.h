@@ -43,7 +43,8 @@ namespace rivr_c {
   X(reinterpret_cast)                                                                                        \
   X(const_cast)                                                                                              \
   X(dynamic_cast)                                                                                            \
-  X(typeid) X(try) X(catch) X(throw)                                                                         \
+  X(typeid)                                                                                                  \
+  X(try) X(catch) X(throw)                                                                                   \
       X(static_assert) X(constexpr) X(consteval) X(constinit) X(decltype)                                    \
           X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
               X(wchar_t) X(concept) X(requires)
@@ -2868,8 +2869,8 @@ struct CParser {
     }
   }
   void cxxAssignVslots(CStruct* d);
-  Vec<Pair<Sym, Var*>> cxxTypeInfos;
-  Vec<Pair<Sym, Var*>> cxxExtGlobals;
+  SymMap<Var*> cxxTypeInfos;
+  SymMap<Var*> cxxExtGlobals;
   bool cxxHasRtti() {
     if (m.emitEhFrame)
       return true;
@@ -2880,9 +2881,8 @@ struct CParser {
   }
   Var* cxxExtGlobal(const char* nm, Type* ty, const Loc& l) {
     Sym s = strtab.intern(nm);
-    for (auto& p : cxxExtGlobals)
-      if (p.first == s)
-        return p.second;
+    if (Var* v = cxxExtGlobals.find(s))
+      return v;
     Var* v = global(s, ty, l);
     v->pub = true;
     v->mut = false;
@@ -2890,7 +2890,7 @@ struct CParser {
     x->var = v;
     x->used = true;
     x->useLoc = l;
-    cxxExtGlobals.push(makePair(s, v));
+    cxxExtGlobals.set(s, v);
     return v;
   }
   Func* cxxEhFn(const char* nm, Type* ret, std::initializer_list<Type*> ps, const Loc& l) {

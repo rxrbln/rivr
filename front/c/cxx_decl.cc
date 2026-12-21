@@ -970,6 +970,33 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
                (CStruct*)te->ty->plain()->sd == cf->owner)
         isDelegating = true;
     }
+    Var* ctorOk = nullptr;
+    if (!isDelegating && m.emitEhFrame) {
+      bool anyDtor = false;
+      for (const CStruct::BaseSub& bs : cf->owner->cxxBases)
+        if (bs.base->dtorFn)
+          anyDtor = true;
+      if (!anyDtor && !cf->owner->isUnion)
+        for (const Member_& mb : cf->owner->members)
+          if (mb.name && !isSynthMember(mb.name) && !mb.isRef && cxxNeedsMemberDtor(mb.ty->plain())) {
+            anyDtor = true;
+            break;
+          }
+      if (anyDtor) {
+        ctorOk = newVar(strtab.internf("__ctor_ok_%u", statics++), types.tbool, cf->loc);
+        prologue.push(let(ctorOk, num(0, types.tbool, cf->loc), cf->loc));
+      }
+    }
+    auto pushCtorEhDefer = [&](Stmt* dtorStmt) {
+      if (!ctorOk)
+        return;
+      Stmt* cond = mkS(SK::If, cf->loc);
+      cond->e = unary(T_BANG, nameOf(ctorOk, cf->loc), cf->loc);
+      cond->then_ = dtorStmt;
+      Stmt* def = mkS(SK::Defer, cf->loc);
+      def->then_ = cond;
+      prologue.push(def);
+    };
     if (isDelegating) {
       cxxConstruct(cf->owner, nameOf(thisVar, cf->loc), minits[0].args, minits[0].loc, prologue, false,
                    minits[0].braced);
@@ -991,6 +1018,9 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
           }
         if (foundBase || base->defCtor || base->ctorTmpls.n || base->hasVptr)
           cxxConstruct(base, basePtr, bargs, cf->loc, prologue, true, baseBraced);
+        if (base->dtorFn)
+          pushCtorEhDefer(cxxDestruct(base, cxxPtrAdjust(nameOf(thisVar, cf->loc), types.ptr(base->ty), (i64)bs.off, cf->loc),
+                                      cf->loc, false));
       }
       // 2. Initialize vtable pointers
       cxxInitVptrs(cf->owner, thisVar, prologue, cf->loc);
@@ -1076,7 +1106,75 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
                    (mb.ty->plain()->kind == Type::Struct || mb.ty->plain()->kind == Type::Array)) {
           cxxConstructMember(mb.ty->plain(), fld, prologue, cf->loc);
         }
+        if (ctorOk && !cf->owner->isUnion && !mb.isRef && cxxNeedsMemberDtor(mb.ty->plain())) {
+          Vec<Stmt*> ds;
+          cxxDestructMember(mb.ty->plain(), field(nameOf(thisVar, cf->loc), mb.ty, mb.off, cf->loc), ds, cf->loc);
+          Stmt* db = mkS(SK::Block, cf->loc);
+          db->body = A.slice(ds);
+          pushCtorEhDefer(db);
+        }
       }
+    }
+    if (ctorOk) {
+      // Mark construction complete before normal returns or fallthrough
+      Stmt* body = block(false);
+      leave(mark);
+      auto markReturns = [&](auto& self, Stmt* s) -> void {
+        if (!s)
+          return;
+        if (s->k == SK::Block) {
+          Vec<Stmt*> nb;
+          bool changed = false;
+          for (Stmt* x : s->body) {
+            if (x->k == SK::Return) {
+              nb.push(store(nameOf(ctorOk, x->loc), num(1, types.tbool, x->loc)));
+              changed = true;
+            } else {
+              self(self, x);
+            }
+            nb.push(x);
+          }
+          if (changed)
+            s->body = A.slice(nb);
+          return;
+        }
+        auto wrapRet = [&](Stmt*& ch) {
+          if (ch && ch->k == SK::Return) {
+            Vec<Stmt*> nb;
+            nb.push(store(nameOf(ctorOk, ch->loc), num(1, types.tbool, ch->loc)));
+            nb.push(ch);
+            Stmt* blk = mkS(SK::Block, ch->loc);
+            blk->body = A.slice(nb);
+            ch = blk;
+          } else {
+            self(self, ch);
+          }
+        };
+        wrapRet(s->then_);
+        wrapRet(s->else_);
+        for (Case& c : s->cases)
+          wrapRet(c.body);
+        for (auto& c : s->catches)
+          wrapRet(c.body);
+      };
+      markReturns(markReturns, body);
+      Vec<Stmt*> ss;
+      for (Stmt* h : hoisted)
+        ss.push(h);
+      for (Stmt* p : prologue)
+        ss.push(p);
+      for (Stmt* s : body->body)
+        ss.push(s);
+      ss.push(store(nameOf(ctorOk, body->end), num(1, types.tbool, body->end)));
+      body->body = A.slice(ss);
+      f->body = body;
+      for (LabelRef& r : labels)
+        if (!r.defined)
+          cError(r.loc, "the label '%s' is not defined", S(r.name));
+      if (jumps)
+        for (Var* v : f->vars)
+          v->mem = true;
+      return;
     }
   } else if (cf->member == MK_DTOR && cf->owner) {
     // C++ [class.cdtor]/4: reset vptrs to this class before running dtor body
@@ -1707,9 +1805,8 @@ Var* CParser::cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, C
   StrBuf mb;
   mangleType(mb, t, false, isConst, ptrConst, rank, false, enumScope, nullptr);
   Sym ztiSym = strtab.internf("_ZTI%s", mb.c_str());
-  for (auto& p : cxxTypeInfos)
-    if (p.first == ztiSym)
-      return p.second;
+  if (Var* v = cxxTypeInfos.find(ztiSym))
+    return v;
   Type* pu8 = types.ptr(types.tu8);
   // Fundamental types, pointers to fundamental types, and polymorphic classes with external key function live in libstdc++
   bool isExt = false;
@@ -1724,7 +1821,7 @@ Var* CParser::cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, C
   }
   if (isExt) {
     Var* v = cxxExtGlobal(S(ztiSym), types.array(pu8, 2), l);
-    cxxTypeInfos.push(makePair(ztiSym, v));
+    cxxTypeInfos.set(ztiSym, v);
     return v;
   }
   // Emit weak _ZTS<mangled>
@@ -1803,7 +1900,7 @@ Var* CParser::cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, C
   Expr* zlit = mk(EK::ArrayLit, zty, l);
   zlit->args = A.slice(elems);
   addGlobal(zti, zlit);
-  cxxTypeInfos.push(makePair(ztiSym, zti));
+  cxxTypeInfos.set(ztiSym, zti);
   return zti;
 }
 

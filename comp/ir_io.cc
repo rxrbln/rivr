@@ -194,6 +194,7 @@ struct Codec {
   RIVR_NOINLINE void sig(CallSig& s) {
     s.argStack = u32v(s.argStack);
     s.pop = u32v(s.pop);
+    s.variadic = u8b(s.variadic ? 1 : 0) != 0;
     argLocs(s.locs);
     argLocs(s.rets);
     u32Vec(s.locFirst);

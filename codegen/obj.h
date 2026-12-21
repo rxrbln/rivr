@@ -181,6 +181,26 @@ struct Obj {
   const IRModule* ir = nullptr;   // debug descriptions
 };
 
+enum ElfMachine : u16 {
+  EM_SPARC = 2,
+  EM_386 = 3,
+  EM_68K = 4,
+  EM_MIPS = 8,
+  EM_PARISC = 15,
+  EM_SPARC32PLUS = 18,
+  EM_PPC = 20,
+  EM_PPC64 = 21,
+  EM_ARM = 40,
+  EM_SH = 42,
+  EM_SPARCV9 = 43,
+  EM_IA_64 = 50,
+  EM_X86_64 = 62,
+  EM_AARCH64 = 183,
+  EM_RISCV = 243,
+  EM_BPF = 247,
+  EM_ALPHA = 0x9026,
+};
+
 // Object-format, relocation, DWARF and linking view of a target (inherited by Target).
 struct ObjTarget {
   const char* name = "";

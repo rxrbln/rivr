@@ -2852,8 +2852,8 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
 }
 
 bool sameCallSig(const CallSig& a, const CallSig& b) {
-  if (a.argStack != b.argStack || a.pop != b.pop || a.locs.n != b.locs.n || a.rets.n != b.rets.n ||
-      a.retTy.n != b.retTy.n || a.locFirst.n != b.locFirst.n)
+  if (a.argStack != b.argStack || a.pop != b.pop || a.variadic != b.variadic || a.locs.n != b.locs.n ||
+      a.rets.n != b.rets.n || a.retTy.n != b.retTy.n || a.locFirst.n != b.locFirst.n)
     return false;
   for (u32 k = 0; k < a.locs.n; k++)
     if (a.locs[k] != b.locs[k])

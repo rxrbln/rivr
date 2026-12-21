@@ -262,7 +262,7 @@ struct RegallocScratch {
   Vec<u8> over;
   Split sp;
 };
-static RegallocScratch rsc;
+static thread_local RegallocScratch rsc;
 
 // removes instructions whose defs are all vregs no other instruction reads,
 // like address arithmetic that selection folded into its loads; stores,
@@ -850,9 +850,9 @@ struct AllocScratch {
   Vec<Inact> inactByReg[NPHYS];
 };
 
-static AllocScratch asc;
-static Ranges fixedReg[NPHYS], fixedNoCallReg[NPHYS], callRanges, nonSplitCallRanges;
-static RegSet prevAllocSet;
+static thread_local AllocScratch asc;
+static thread_local Ranges fixedReg[NPHYS], fixedNoCallReg[NPHYS], callRanges, nonSplitCallRanges;
+static thread_local RegSet prevAllocSet;
 
 static RIVR_NOINLINE void trimRegallocScratch() {
   const TrimVec rVecs[] = {

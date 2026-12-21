@@ -1011,7 +1011,7 @@ Expr* CParser::call(Expr* f) {
     // a call through the type of just these arguments
     if (dots)
       varArgs(av, ts, np, l);
-    Type* t = types.fn(ft->elem, ts);
+    Type* t = types.fn(ft->elem, ts, dots);
     if (dots && isFnName(f) && !f->fn->checked && f->fn->pub)
       e->fn = variant(f->fn, t);
     else

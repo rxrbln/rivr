@@ -115,9 +115,9 @@ bool Type::anyVol() const {
   return false;
 }
 
-Type* Types::fn(Type* ret, const Vec<Type*>& ps) {
+Type* Types::fn(Type* ret, const Vec<Type*>& ps, bool variadic) {
   for (Type* f : fns) {
-    bool same = f->elem == ret && f->params.n == ps.n;
+    bool same = f->elem == ret && f->variadic == variadic && f->params.n == ps.n;
     for (u32 k = 0; same && k < ps.n; k++)
       same = f->params[k] == ps[k];
     if (same)
@@ -126,6 +126,7 @@ Type* Types::fn(Type* ret, const Vec<Type*>& ps) {
   Type* t = A.make<Type>();
   t->kind = Type::Fn;
   t->elem = ret;
+  t->variadic = variadic;
   for (Type* p : ps)
     t->params.push(p);
   fns.push(t);

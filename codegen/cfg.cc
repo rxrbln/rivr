@@ -970,7 +970,8 @@ void framePointer(MFunc& f, u32 sp, u32 fp) {
   f.usedRegs.set(fp);
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts)
-      if ((m.flags & (MF_FRAME | MF_INARG)) && !(m.flags & MF_DBG) && m.nu && m.r[m.nd] == sp)
+      if ((m.flags & (MF_FRAME | MF_INARG)) && !(m.flags & MF_DBG) && m.nu && m.r[m.nd] == sp &&
+          (!(m.flags & MF_FRAME) || !f.slots[m.sym].scalable))
         m.r[m.nd] = fp;
 }
 

@@ -48,6 +48,8 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
   for (; b < f.blocks.n; b++) {
     const MBlock& B = f.blocks[b];
     i = 0;
+    if (B.ehPad >= 0 && (u32)B.ehPad >= f.blocks.n)
+      fail("invalid exception landing pad");
     if (B.weight.n && B.weight.n != B.succs.n)
       fail("inconsistent successor weights");
     for (u32 s : B.succs) {
