@@ -991,11 +991,10 @@ void Emitter::run() {
         changed = 1;
       }
     }
-    // Move whole alignment units from a fall-through inner loop to the outer entry.
-    // Keep intervening short loops within their lines and relax branches again.
+    // Move padding off fall-through paths once placement settles, then relax branches again.
     if (!changed && !moved && !shrink && round + 1 < placementRounds && !fw && la && ll > la) {
       moved = true;
-      u32 outer = 0;
+      u32 outer = 0, prevEnd = 0;
       for (u32 h = 1; h < nb; h++) {
         if (!head[h] || f.blocks[h].rem)
           continue;
@@ -1003,6 +1002,13 @@ void Emitter::run() {
           outer = h;
           continue;
         }
+        // Padding at last + 1 still counts towards the preceding loop's span.
+        if (u32 g = host[h]; g > prevEnd && g < h && pad[h]) {
+          carry[g] += pad[h];
+          changed = 1;
+        }
+        prevEnd = last[h] + 1;
+        // Without a gap, move whole alignment units to the outer entry.
         if (!outer || last[outer] < last[h] || host[h] != ~0u || pad[h] < la)
           continue;
         u32 shift = pad[h] / la * la;
