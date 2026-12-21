@@ -60,6 +60,10 @@ static long long mixed(const char *tag, ...) {
 
 static long long fwd_sum(int n, ...);
 
+static __attribute__((noinline)) int ignore_va(int value, ...) {
+  return value + 7;
+}
+
 int main(void) {
   static const char *const opts[] = { "a", "b", "c", 0 };
   /* 9 ints (>6 GP regs -> exercises overflow_arg_area) */
@@ -71,6 +75,10 @@ int main(void) {
   I((int)sizeof(union MaxAlign));
   I(DBL_MAX_10_EXP);
   I(fwd_sum(4, 10, 20, 30, 40));
+  NL;
+  int (*volatile fn)(int, ...) = ignore_va;
+  I(fn(35, 1.0, 2));
+  putstr("without va_start");
   NL;
   return 0;
 }
