@@ -376,7 +376,7 @@ fn isize main(isize argc, **u8 argv) {
     for (isize i = 1; i < argc; i += 1) {
         if (strcmp(argv[i], "--") == 0)
             break;
-        if (strcmp(argv[i], "--color") == 0 || strcmp(argv[i], "--colour") == 0)
+        if (strcmp(argv[i], "--color") == 0)
             argv[i] = "--color=always";
     }
     Grep g;
@@ -430,7 +430,6 @@ fn isize main(isize argc, **u8 argv) {
         "print NUM lines of output context" },
         { 0, "color", "WHEN", Kind.Str, { .str = &color_arg },
         "use markers to highlight the matching strings; WHEN is 'always', 'never', or 'auto'" },
-        { 0, "colour", "WHEN", Kind.Str, { .str = &color_arg }, "likewise" },
     ];
     Args a("grep", "[OPTION]... PATTERNS [FILE]...",
         "Search for PATTERNS in each FILE.\nPATTERNS can contain multiple patterns separated by newlines.",
