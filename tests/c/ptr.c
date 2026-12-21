@@ -58,6 +58,7 @@ static int rows(int (*m)[4], int n) {
   return s;
 }
 static volatile int vol = 5;
+static int absent(const int* p) { return p == 0; }
 
 int main(void) {
   int v[] = {5, -2, 9, 0, 33, 7, -40, 2, 2};
@@ -78,5 +79,7 @@ int main(void) {
   vol += 2; I(vol++); I(vol); I(*(volatile int*)&vol);
   uintptr_t a = (uintptr_t)&v[3]; I(*(int*)(a - sizeof(int)) == v[2]); I(&v[4] > &v[2]); NL;
   I(__builtin_clz(1000)); I(__builtin_ctzll(1ull << 40)); I(__builtin_popcount(0xf0f0)); U(__builtin_bswap32(0x01020304)); NL;
+  int (*fn)(const int*) = absent;
+  if (!absent(0) || !fn(1 - 1) || absent(v)) return 1;
   return length(__func__) - 4;
 }
