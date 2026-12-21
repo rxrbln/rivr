@@ -138,11 +138,14 @@ int check(void) {
   if (takeUF(uf) != 21.0) return 35;
 #if defined(__sparc__) && defined(__arch64__)
   // the V9 ABI (GCC) passes and returns unions in integer registers, clang
-  // unions of a float member in float registers: called as their images
-  if (((long long (*)(long long))takeUD)(ud.i) != 42) return 36;
+  // unions of a float member in float registers: called as their images,
+  // through pointers the compiler cannot resolve to the prototyped callee
+  long long (*volatile ud_fn)(long long) = (long long (*)(long long))takeUD;
+  double (*volatile ufd_fn)(long long) = (double (*)(long long))takeUFD;
+  if (ud_fn(ud.i) != 42) return 36;
   union { union UFD u; long long i; } pun;
   pun.u = ufd;
-  if (((double (*)(long long))takeUFD)(pun.i) != 3.0) return 37;
+  if (ufd_fn(pun.i) != 3.0) return 37;
 #else
   if (takeUD(ud) != 42) return 36;
   if (takeUFD(ufd) != 3.0) return 37;
