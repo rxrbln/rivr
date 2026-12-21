@@ -51,7 +51,9 @@ static bool testScalarAndVec(Target& T) {
   }
 
   // 4-lane vector: void vfma4(const float* a, const float* b, const float* c, float* out)
-  bool hasVec = (T.features & FT_VEC) && T.vec.width(IT_VF32) >= 16;
+  // fixed units of exactly four lanes, or partial ones of at least four
+  u32 w = T.vec.width(IT_VF32);
+  bool hasVec = (T.features & FT_VEC) && (T.vec.partial ? w >= 16 : w == 16);
   if (hasVec) {
     IRFunc* f = addFunc(M, "vfma4", IT_VOID, {IT_W, IT_W, IT_W, IT_W}, true);
     Block* b = f->newBlock();
@@ -70,9 +72,13 @@ static bool testScalarAndVec(Target& T) {
 
     Inst* rem = f->newConst(4, IT_W, b);
     b->insts.push(rem);
-    Inst* vl = f->newInst(Op::VLen, IT_W, b, IRFunc::zeroLoc, rem);
-    vl->imm = 4;
-    b->insts.push(vl);
+    // VLen only on units with partial vectors; fixed ones take the lanes
+    Inst* vl = rem;
+    if (T.vec.partial) {
+      vl = f->newInst(Op::VLen, IT_W, b, IRFunc::zeroLoc, rem);
+      vl->imm = 4;
+      b->insts.push(vl);
+    }
 
     Inst* va = f->newInst(Op::VLoad, IT_VF32, b, IRFunc::zeroLoc, pa, vl);
     va->size = 4;
