@@ -35,8 +35,6 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
         return -13;
     if (st.size < 52)
         return -8;
-    if (st.size > 0xffffffff)
-        return -7;
     i64 total = st.size as i64;
     *u8 elf_buf = alloc(total);
     if (elf_buf == null)
@@ -168,8 +166,6 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1) {
         return -13;
     if (st.size < 52)
         return -8;
-    if (st.size > 0xffffffff)
-        return -7;
     i64 total = st.size as i64;
     *u8 elf_buf = alloc(total);
     if (elf_buf == null)
