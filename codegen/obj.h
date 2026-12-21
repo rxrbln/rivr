@@ -75,6 +75,7 @@ struct ElfReloc {
   i64 addend;
   bool atLabel;
   bool relax = false;
+  bool named = false;  // use the named symbol even for data defined in this object
 };
 
 // a PC-relative branch or jump within a function, from and to text offsets
