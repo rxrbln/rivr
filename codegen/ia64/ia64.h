@@ -72,6 +72,7 @@ enum Op : u16 {
   SHRP,     // d, a, b, imm: (a:b) >> imm
   MUX1REV,  // d, a: byte reversal
   POPCNT,   // d, a: population count (I9)
+  CZXR,     // d, a, imm: index of the lowest zero lane (czx{1,2}.r, k = 0, 1), the lanes if none
   UNPACKL,  // d, a, b, imm: unpack{1,2,4}.l (k = 0, 1, 2)
   UNPACKH,  // d, a, b, imm: unpack{1,2,4}.h (k = 0, 1, 2)
   FMIN,
@@ -81,6 +82,7 @@ enum Op : u16 {
   PADD,
   PADDUS,    // d, a, b: unsigned saturating add (padd{1,2}.uuu)
   PSUB,      // d, a, b
+  PCMPEQ,    // d, a, b: lanes all ones where equal, else zero (pcmp{1,2,4}.eq)
   PMPY2,     // d, a, b: 16-bit lanes' low products
   PMPYU16,   // d, a, b: their high halves, unsigned
   PMPY2R,    // d, a, b: signed 16-bit lanes' 32-bit products (pmpy2.r)

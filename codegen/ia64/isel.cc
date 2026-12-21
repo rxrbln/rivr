@@ -1017,7 +1017,8 @@ struct Sel : ISel {
       return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 vt = i->op == ::Op::VStore ? b->ty : i->ty;
+    u8 vt = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty
+                                                                                         : i->ty;
     u32 k = lg(laneBytes(vt));
     bool fl = isVecFloat(vt);
     switch (i->op) {
@@ -1164,6 +1165,29 @@ struct Sel : ISel {
       putR(ADD, v(i), reg(i->args[0]), t);
       break;
     }
+    // lane masks by pcmp.eq; the first zero lane by czx.r (8 and 16-bit lanes),
+    // the lanes if none: VAll is that count's bit log2(lanes)
+    case ::Op::Eq:
+    case ::Op::Ne:
+      putRI(PCMPEQ, v(i), reg(a), reg(b), k);
+      if (i->op == ::Op::Ne)
+        putI(XORI, v(i), v(i), -1);
+      break;
+    case ::Op::VAll:
+    case ::Op::VFirst: {
+      u32 t = i->op == ::Op::VFirst ? v(i) : newV(), n = 8 >> k;
+      if (i->imm && (u32)i->imm < n) {
+        u32 m = newV(), o = newV();
+        li(o, (i64)~lowMask(8 * ((u32)i->imm << k)));
+        putR(OR, m, reg(a), o);
+        putI(CZXR, t, m, k);
+      } else {
+        putI(CZXR, t, reg(a), k);
+      }
+      if (i->op == ::Op::VAll)
+        putI(EXTRU, v(i), t, lg(n) | 1 << 8);
+      break;
+    }
     case ::Op::VSplat: {
       u32 x = reg(a);
       if (fl) {
@@ -1230,7 +1254,7 @@ struct Sel : ISel {
   bool insertOk(const Insert& r) override { return r.bits == 64 && r.y && r.width <= 16; }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore) {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst) {
       vinst(i);
       return;
     }

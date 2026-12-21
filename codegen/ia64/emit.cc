@@ -40,6 +40,7 @@ static constexpr char names[] =
     "shrp\0"
     "mux1.rev\0"
     "popcnt\0"
+    "czx.r\0"
     "unpack.l\0"
     "unpack.h\0"
     "fmin\0"
@@ -47,6 +48,7 @@ static constexpr char names[] =
     "padd\0"
     "padd.uuu\0"
     "psub\0"
+    "pcmp.eq\0"
     "pmpyshr2\0"
     "pmpyshr2.u\0"
     "pmpy2.r\0"
@@ -205,8 +207,10 @@ IA64::IA64(bool krnl) : krnl(krnl) {
   vec.align = 8;
   vec.regs = 16;
   vec.unpack = true;
-  vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
-  vec.caps[1] = VC_INT | VC_MUL | VC_WIDEN | VC_USAT;
+  vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT | VC_CMP;
+  vec.caps[1] = VC_INT | VC_MUL | VC_WIDEN | VC_USAT | VC_CMP;
+  // search loops: pcmp.eq lane masks, czx.r for the first zero lane
+  vec.alignSearch = true;
   vec.caps[2] = VC_INT | VC_MUL | VC_WIDEN;
   vec.caps[4] = VC_FADD | VC_FMUL;
   // psad1: a sum of the 8 bytes' absolute differences (not run on hardware yet)
@@ -1289,6 +1293,7 @@ struct IaEmitter : Emitter {
     case SHRP: addRW(U_I, shrp(d, a, b, (u32)m.imm), d, a, b, 1); break;
     case MUX1REV: addRW(U_I, mux1rev(d, a), d, a, ~0u, 3); break;
     case POPCNT: addRW(U_I, popcnt(d, a), d, a, ~0u, 3); break;
+    case CZXR: addRW(U_I, opc(0) | fld(m.imm ? 0x1d : 0x1c, 27, 6) | fld(d, 6, 7) | fld(a, 20, 7), d, a, ~0u, 0); break;
     case UNPACKL:
     case UNPACKH: {
       u32 k = (u32)m.imm;
@@ -1297,9 +1302,14 @@ struct IaEmitter : Emitter {
     }
     case PADD:
     case PADDUS:
-    case PSUB: {
+    case PSUB:
+    case PCMPEQ: {
       u32 k = (u32)m.imm;
-      addRW(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB, 29, 4) | fld(m.op == PADDUS ? 2 : 0, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 2);
+      addRW(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB ? 1 : m.op == PCMPEQ ? 9
+                                                                                                                          : 0,
+                                                                                        29, 4) |
+                     fld(m.op == PADDUS ? 2 : 0, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7),
+            d, a, b, 2);
       break;
     }
     case DEP: {
@@ -2456,6 +2466,7 @@ struct IaEmitter : Emitter {
     case SHRP:
     case MUX1REV:
     case POPCNT:
+    case CZXR:
     case UNPACKL:
     case UNPACKH:
     case FMIN:
@@ -2463,6 +2474,7 @@ struct IaEmitter : Emitter {
     case PADD:
     case PADDUS:
     case PSUB:
+    case PCMPEQ:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
@@ -2961,6 +2973,7 @@ struct IaEmitter : Emitter {
     case PADD:
     case PADDUS:
     case PSUB:
+    case PCMPEQ:
     case SHL:
     case SHR:
     case SHRU: return 4;
@@ -2988,6 +3001,7 @@ struct IaEmitter : Emitter {
     case PADD:
     case PADDUS:
     case PSUB:
+    case PCMPEQ:
     case SHL:
     case SHR:
     case SHRU: return true;
@@ -3021,6 +3035,7 @@ struct IaEmitter : Emitter {
     case GETFSIG:
     case GETFD:
     case GETFS: return 2;
+    case CZXR: return 3;
     case EXTR:
     case EXTRU: {
       u32 pos = (u32)m.imm & 255, len = (u32)(m.imm >> 8) & 255;
@@ -3130,6 +3145,7 @@ struct IaEmitter : Emitter {
     case SHRP:
     case MUX1REV:
     case POPCNT:
+    case CZXR:
     case UNPACKL:
     case UNPACKH:
     case FMIN:
@@ -3137,6 +3153,7 @@ struct IaEmitter : Emitter {
     case PADD:
     case PADDUS:
     case PSUB:
+    case PCMPEQ:
     case PMPY2:
     case PMPYU16:
     case PMPY2R:
