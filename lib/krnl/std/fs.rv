@@ -428,7 +428,7 @@ pub struct Dir {
             }
             u8 c = raw[pos];
             pos += 1;
-            if c == 0 {
+            if c == 0 || c == ' ' || c == '\n' {
                 if (!any)
                     continue;
                 break;
