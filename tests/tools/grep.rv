@@ -14,11 +14,12 @@ import std.args;
 import std.errno;
 import std.regex;
 import std.fs;
+import std.termios;
 
 struct Grep {
     *Regex re;
     bool no_pats, invert, whole, word, only, count, list, list_no, number, quiet, silent, name;
-    bool recursive, deref_rec;
+    bool recursive, deref_rec, color;
     bool any, printed_any;  // a line was selected / any output line was printed
     i64 before, after, max_count;
 }
@@ -33,20 +34,72 @@ struct Span {
     isize at, n;
 }
 
-fn prefix(*Writer w, *u8 name, bool show, u8 sep) {
+fn put_sep(*Writer w, *Grep g, u8 sep) {
+    if g.color {
+        w.put("\x1b[36m");
+        w.byte(sep);
+        w.put("\x1b[m");
+    } else {
+        w.byte(sep);
+    }
+}
+
+fn prefix(*Writer w, *Grep g, *u8 name, bool show, u8 sep) {
     if (!show)
         return;
-    w.put(name);
-    w.byte(sep);
+    if g.color {
+        w.put("\x1b[35m");
+        w.put(name);
+        w.put("\x1b[m");
+    } else {
+        w.put(name);
+    }
+    put_sep(w, g, sep);
+}
+
+fn print_prefix(*Writer w, *Grep g, *u8 name, i64 lineno, u8 sep) {
+    prefix(w, g, name, g.name, sep);
+    if g.number {
+        if g.color {
+            w.put("\x1b[32m");
+            w.put(lineno);
+            w.put("\x1b[m");
+        } else {
+            w.put(lineno);
+        }
+        put_sep(w, g, sep);
+    }
 }
 
 fn print_line(*Writer w, *Grep g, *u8 name, i64 lineno, Str text, u8 sep) {
-    prefix(w, name, g.name, sep);
-    if g.number {
-        w.put(lineno);
-        w.byte(sep);
+    print_prefix(w, g, name, lineno, sep);
+    if g.color && sep == ':' && !g.invert && !g.no_pats {
+        if g.only {
+            w.put("\x1b[01;31m");
+            w.put(text);
+            w.put("\x1b[m");
+        } else {
+            isize pos = 0, printed = 0;
+            while pos <= text.n && match_at(g, text, pos) {
+                isize ms = g.re.start(0), me = g.re.end(0);
+                if me > ms {
+                    if (ms > printed)
+                        w.put(text.slice(printed, ms));
+                    w.put("\x1b[01;31m");
+                    w.put(text.slice(ms, me));
+                    w.put("\x1b[m");
+                    printed = me;
+                    pos = me;
+                } else {
+                    pos = ms + 1;
+                }
+            }
+            if (printed < text.n)
+                w.put(text.slice(printed, text.n));
+        }
+    } else {
+        w.put(text);
     }
-    w.put(text);
     w.byte('\n');
 }
 
@@ -96,7 +149,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
     Reader r(fd);
     i64 n = 0, selected = 0;
     bool fast = !g.no_pats && !g.whole && !g.word && !g.only && !g.invert && !g.number &&
-        !g.list_no && g.before == 0 && g.after == 0 && g.max_count < 0 && g.re.can_block_scan();
+        !g.color && !g.list_no && g.before == 0 && g.after == 0 && g.max_count < 0 && g.re.can_block_scan();
     if fast {
         Str blk;
         while r.lines_block('\n', &blk) {
@@ -115,7 +168,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
                 if !g.count {
                     Str head = blk.slice(0, m);
                     isize ls = head.rfind_byte('\n') + 1;
-                    prefix(w, name, g.name, ':');
+                    prefix(w, g, name, g.name, ':');
                     w.put(blk.slice(ls, le));
                     w.byte('\n');
                 }
@@ -182,7 +235,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
                             if me > ms {
                                 if (first_m && ctx && g.printed_any &&
                                         (!file_printed || n > last_printed + 1))
-                                    w.put("--\n");
+                                    w.put(if (g.color) "\x1b[36m--\x1b[m\n" else "--\n");
                                 first_m = false;
                                 print_line(w, g, name, n, text.slice(ms, me), ':');
                                 last_printed = n;
@@ -204,7 +257,7 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
                         }
                     }
                     if (ctx && g.printed_any && (!file_printed || first_ln > last_printed + 1))
-                        w.put("--\n");
+                        w.put(if (g.color) "\x1b[36m--\x1b[m\n" else "--\n");
                     for (isize k = 0; k < rlen; k += 1) {
                         *RingLine rl = &ring[(first_idx + k) % rcap];
                         if rl.lineno > last_printed {
@@ -239,17 +292,29 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
         return false;
     }
     if g.count && !g.list && !g.list_no {
-        prefix(w, name, g.name, ':');
+        prefix(w, g, name, g.name, ':');
         w.put(selected);
         w.byte('\n');
     }
     if g.list && selected > 0 {
-        w.put(name);
-        w.byte('\n');
+        if g.color {
+            w.put("\x1b[35m");
+            w.put(name);
+            w.put("\x1b[m\n");
+        } else {
+            w.put(name);
+            w.byte('\n');
+        }
     }
     if g.list_no && selected == 0 {
-        w.put(name);
-        w.byte('\n');
+        if g.color {
+            w.put("\x1b[35m");
+            w.put(name);
+            w.put("\x1b[m\n");
+        } else {
+            w.put(name);
+            w.byte('\n');
+        }
     }
     true
 }
@@ -308,10 +373,17 @@ fn bool grep_path(*Grep g, *u8 path, bool top, *Writer w) {
 }
 
 fn isize main(isize argc, **u8 argv) {
+    for (isize i = 1; i < argc; i += 1) {
+        if (strcmp(argv[i], "--") == 0)
+            break;
+        if (strcmp(argv[i], "--color") == 0 || strcmp(argv[i], "--colour") == 0)
+            argv[i] = "--color=always";
+    }
     Grep g;
     g.max_count = -1;
     i64 after = -1, before = -1, context = -1;
     bool ext, fixed, basic, icase, noname, withname;
+    *u8 color_arg = null;
     Vec<*u8> exprs, patfiles;
     usage_status = 2;
     []Opt opts = [
@@ -356,6 +428,9 @@ fn isize main(isize argc, **u8 argv) {
         "print NUM lines of leading context" },
         { 'C', "context", "NUM", Kind.Int, { .int = &context },
         "print NUM lines of output context" },
+        { 0, "color", "WHEN", Kind.Str, { .str = &color_arg },
+        "use markers to highlight the matching strings; WHEN is 'always', 'never', or 'auto'" },
+        { 0, "colour", "WHEN", Kind.Str, { .str = &color_arg }, "likewise" },
     ];
     Args a("grep", "[OPTION]... PATTERNS [FILE]...",
         "Search for PATTERNS in each FILE.\nPATTERNS can contain multiple patterns separated by newlines.",
@@ -381,6 +456,18 @@ fn isize main(isize argc, **u8 argv) {
     }
     g.after = if (after < 0) 0 else after;
     g.before = if (before < 0) 0 else before;
+    if color_arg != null {
+        switch color_arg {
+        case "always", "yes", "force":
+            g.color = true;
+        case "auto", "tty", "if-tty":
+            g.color = isatty(stdout);
+        case "never", "no", "none":
+            g.color = false;
+        default:
+            usage_error("invalid argument '%s' for '--color'", color_arg);
+        }
+    }
 
     isize first = 0;
     if exprs.len() == 0 && patfiles.len() == 0 {
