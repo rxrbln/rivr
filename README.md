@@ -263,8 +263,8 @@ The krnl overlay uses `kFtruncate` for file resizing.
 `uptime` reads `/proc/uptime` and `/proc/loadavg`. The process helpers for
 `time`, `timeout` and `watch` use native spawn and wait operations. With
 `kWaitCpuTicks`, `time` reports combined CPU time in 10 ms increments.
-`less` and `more` use `kIsatty` to detect terminal output and read keys
-from `/dev/cons` independently of piped data.
+`less` and `more` read keys from the terminal on standard input. With piped
+input, they use the shell's read/write terminal on standard output.
 
 IPv4 UDP uses krnl's `/net/udp/datagram` service. The overlay supports
 binding, sender addresses, timed polling, nonblocking receive and limited
