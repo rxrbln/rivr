@@ -837,8 +837,8 @@ RISCV::RISCV(bool krnl) {
   framePtr = true;   // s0 below vector spills (finalize)
   abiExt = ABI_EXT_SEXT32;
   cc = CC_LP64D;
-  features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV | FT_MULHS;  // RV64G (C: baseExts); Zbb adds rotates and byte reversal
-  features |= FT_DIV32;                                                                                 // divw, divuw, remw, remuw
+  features = FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV | FT_MULHS;  // RV64G (C: baseExts); Zbb adds rotates and byte reversal
+  features |= FT_DIV32;                                                                                                       // divw, divuw, remw, remuw
   // lanes of 8, 16 and 32 bits in doublewords, until V
   wordLanes = 12;
   addr.dispLo = -2048;

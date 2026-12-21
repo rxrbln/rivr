@@ -218,17 +218,10 @@ fn f32 __floatdisf(i64 x) {
     return __floatundisf(x as u64);
 }
 
-fn u32 __fixunsdfsi(f64 x) {
-    if (x >= 2147483648.0) return (x - 2147483648.0) as i32 as u32 | 0x8000_0000;
-    return x as i32 as u32;
-}
-
-fn u32 __fixunssfsi(f32 x) return __fixunsdfsi(x as f64);
-
 fn u64 __fixunsdfdi(f64 x) {
-    if (x < 4294967296.0) return __fixunsdfsi(x) as u64;
-    u32 hi = __fixunsdfsi(x / 4294967296.0);
-    return (hi as u64) << 32 | __fixunsdfsi(x - hi as f64 * 4294967296.0) as u64;
+    if (x < 4294967296.0) return x as u32 as u64;
+    u32 hi = (x / 4294967296.0) as u32;
+    return (hi as u64) << 32 | (x - hi as f64 * 4294967296.0) as u32 as u64;
 }
 
 fn i64 __fixdfdi(f64 x) {

@@ -388,31 +388,11 @@ struct Sel : ISel {
         putSse1(CVTSI2F, v(i), s, q);
         break;
       }
-      if (evex()) {
-        if (memLoad(a))
-          putMemLoad(VCVTUSI2FM, v(i), a, q);
-        else
-          putSse1(VCVTUSI2F, v(i), reg(a), q);
-        break;
-      }
-      u32 s = reg(a);
-      // u64: halve with the low bit kept for rounding when the top bit is set, then select
-      u32 h = newV(), lo = newV(), big = newV(RC_FP), small = newV(RC_FP), m = newV(), xm = newV(RC_FP);
-      putMv(h, s);
-      put2i(SHRI, h, 1);
-      putMv(lo, s);
-      put2i(ANDI, lo, 1);
-      put2(OR, h, lo);
-      putSse1(CVTSI2F, big, h, q);
-      putSse(FADD, big, big, q);
-      putSse1(CVTSI2F, small, s, q);
-      putMv(m, s);
-      put2i(SARI, m, 63);
-      putRR(MOVQ_FX, xm, m);
-      putSse(FAND, big, xm, q);
-      putSse(FANDN, xm, small, q);
-      putSse(FOR, big, xm, q);
-      putMov(v(i), big);
+      // unsigned words: AVX-512's (FT_UITOF), else expand.cc's
+      if (memLoad(a))
+        putMemLoad(VCVTUSI2FM, v(i), a, q);
+      else
+        putSse1(VCVTUSI2F, v(i), reg(a), q);
       break;
     }
     case ::Op::FToI: {
@@ -425,16 +405,16 @@ struct Sel : ISel {
         putSse1(CVTTF2SI, v(i), s, p);
         break;
       }
-      // u64 (i386: u32): values from 2^63 (2^31) convert as x - 2^63 and get the top bit back
+      // i386's u32 (x86-64's unsigned words are expand.cc's): values from
+      // 2^31 convert as x - 2^31 and get the top bit back
       u32 r0 = newV(), r1 = newV(), t = newV(RC_FP), top = newV();
-      u64 w64 = p ? 0x43E0000000000000ull : 0x5F000000ull, w32 = p ? 0x41E0000000000000ull : 0x4F000000ull;
-      u32 c = fbits(m32 ? w32 : w64);
+      u32 c = fbits(p ? 0x41E0000000000000ull : 0x4F000000ull);
       putSse1(CVTTF2SI, r0, s, p);
       putMov(t, s);
       putSse(FSUB, t, c, p);
       putSse1(CVTTF2SI, r1, t, p);
       putMv(top, r0);
-      put2i(SARI, top, m32 ? 31 : 63);
+      put2i(SARI, top, 31);
       put2(AND, r1, top);
       put2(OR, r0, r1);
       putMv(v(i), r0);

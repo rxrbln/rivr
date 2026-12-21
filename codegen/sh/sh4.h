@@ -115,7 +115,6 @@ enum Op : u16 {
   FCMPGT,  // a, b: T = a == b, a > b; imm 1 for double
   FCMPLE,  // a, b: T = a <= b (ordered); imm 1 for double
   FLOAT,   // d (double), a: signed word
-  FADDU,   // d, d, c (2^32), a: d += c where the word a is negative
   FTRC,    // d, a (double): toward zero
   FCNVSD,
   FCNVDS,  // d, a: single to double, double to single

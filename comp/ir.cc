@@ -236,6 +236,8 @@ const char* featureName(u64 bit) {
   case FT_COUNT32: return "count32";
   case FT_CLZNZ: return "clznz";
   case FT_ZBYTES: return "zbytes";
+  case FT_UITOF: return "uitof";
+  case FT_UFTOI: return "uftoi";
   default: return "?";
   }
 }

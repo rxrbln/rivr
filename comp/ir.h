@@ -643,7 +643,7 @@ enum Feature : u64 {
   FT_MULDIV64 = 1ull << 25,
   FT_FMAF = 1ull << 26,  // fused multiply-add of f32 only (SH-4 fmac)
   // conversions between floats and integers of two words (IToF of a pair,
-  // FToI halves) and unsigned words, kept by legalization (i386's x87)
+  // FToI halves), kept by legalization (i386's x87)
   FT_FCVT64 = 1ull << 27,
   FT_UADDSAT = 1ull << 28,  // scalar unsigned saturating add (UAddSat)
   FT_ABS = 1ull << 29,      // scalar integer absolute value (Abs)
@@ -677,7 +677,9 @@ enum Feature : u64 {
   FT_COUNT32 = 1ull << 50,        // Clz, Ctz and Popcnt of the low 32 bits of 64-bit words (imm 32)
   FT_CLZNZ = 1ull << 51,          // Clz costs more where its operand may be zero (x86 bsr, Blackfin signbits)
   FT_ZBYTES = 1ull << 52,         // ZBytes (Alpha cmpbge)
-  FT_LAST = FT_ZBYTES,
+  FT_UITOF = 1ull << 53,          // IToF of an unsigned word (else expanded)
+  FT_UFTOI = 1ull << 54,          // FToI to an unsigned word (else expanded)
+  FT_LAST = FT_UFTOI,
 };
 // a fused multiply-add instruction for float type ty
 // atomic operations of words: the target's or its runtime helpers'

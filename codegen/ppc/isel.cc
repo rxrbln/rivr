@@ -359,29 +359,13 @@ struct Sel : ISel {
     putR(XOR, d, x, u);
   }
 
-  // 64-bit conversions to f32 or from u64 without ISA 2.06's fcfids,
-  // fcfidu and fcfidus, from the signed fcfid (POWER4, e5500)
+  // i64 to f32 without ISA 2.06's fcfids, from fcfid (POWER4, e5500)
   RIVR_NOINLINE void itof(Inst* i) {
-    u32 x = reg(i->args[0]);
-    bool sg = i->ty == IT_F32;
-    u32 y = x, e = 0;
-    // unsigned from 2^63 on: half of it, the dropped bit kept as a sticky
-    // bit, doubled after the conversion
-    if (!i->sign) {
-      u32 h = newV(), l = newV(), hs = newV(), m = newV();
-      putI(SRDI, h, x, 1);
-      putI(CLRLDI, l, x, 63);
-      putR(OR, hs, h, l);
-      putI(SRADI, m, x, 63);
-      y = newV();
-      blend(y, x, hs, m);
-      e = newV();
-      putI(SRDI, e, x, 63);
-    }
+    u32 y = reg(i->args[0]);
     // singles: outside [-2^53, 2^53) rounded to odd at bit 11, so fcfid is
     // exact and the rounding to single the only one (rounding to odd: Boldo
     // and Melquiond, IEEE Trans. Computers 57(4), 2008)
-    if (sg) {
+    {
       u32 t = newV(), t1 = newV(), t2 = newV(), t3 = newV(), m = newV();
       putI(SRADI, t, y, 53);
       putI(ADDI, t1, t, 1);
@@ -399,29 +383,7 @@ struct Sel : ISel {
     }
     u32 c = newV(RC_FP);
     putI(FCFID, c, toFpr(y), 0);
-    if (!i->sign) {
-      u32 ec = newV(RC_FP);
-      putI(FCFID, ec, toFpr(e), 0);
-      // c * e + c: doubled from 2^63 on, exact, rounded once to single
-      putR3(FMADD, v(i), c, ec, c).imm = sg;
-    } else
-      putI(FRSP, v(i), c, 0);
-  }
-  // unsigned: from 2^63 on fctidz saturates to 2^63 - 1, then the
-  // conversion of x - 2^63 plus 2^63
-  RIVR_NOINLINE void ftou(Inst* i) {
-    u32 x = reg(i->args[0]), a = newV(RC_FP), c = newV(RC_FP), s = newV(RC_FP), b = newV(RC_FP);
-    putI(FCTIDZ, a, x, 0);
-    poolLoad(c, 0x43e0000000000000ull, false);
-    putR(FSUB, s, x, c);
-    putI(FCTIDZ, b, s, 0);
-    u32 ga = toGpr(a, newV()), gb = toGpr(b, newV()), t = newV(), m = newV(), u = newV(), u1 = newV(), u2 = newV();
-    putI(ADDI, t, ga, 1);
-    putI(SRADI, m, t, 63);
-    putR(ADD, u, gb, t);
-    putR(SUBF, u1, ga, u);
-    putR(AND, u2, u1, m);
-    putR(ADD, v(i), u2, ga);
+    putI(FRSP, v(i), c, 0);
   }
 
   // the table holds the targets' offsets from its start; its address is
@@ -884,23 +846,20 @@ struct Sel : ISel {
         if (i->ty == IT_F32)
           putI(FRSP, v(i), r, 0);
         break;
-      } else if (!fpcvt() && (!i->sign || i->ty == IT_F32)) {
+      } else if (!fpcvt() && i->ty == IT_F32) {
         itof(i);
         break;
       } else {
         putI(FCFID, v(i), toFpr(reg(a)), (i->ty == IT_F32) | (i->sign ? 0 : 2));
         break;
       }
-    // 32-bit: signed only, unsigned conversions are runtime helpers
+    // unsigned words without fpcvt are expand.cc's
     case ::Op::FToI:
       if (w32) {
         u32 t = newV(RC_FP), sl = cvtSlot();
         putI(FCTIWZ, t, reg(a), 0);
         atSlot(putS(STFD, R1, t, 0), 0, sl);
         atSlot(putI(LWZ, v(i), R1, 0), be ? 4 : 0, sl);
-        break;
-      } else if (!fpcvt() && !i->sign) {
-        ftou(i);
         break;
       } else {
         u32 t = newV(RC_FP);

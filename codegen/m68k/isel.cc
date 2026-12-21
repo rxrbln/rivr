@@ -647,12 +647,9 @@ struct Sel : ISel {
       s.imm = p;
       break;
     }
-    // words convert exactly; unsigned ones add 2^32 where they are negative
+    // words convert exactly (unsigned ones are expand.cc's)
     case ::Op::IToF: {
-      u32 x = dr(a);
-      putI(FFROMI, v(i), x);
-      if (!i->sign)
-        put2(FADDU32, v(i), x);
+      putI(FFROMI, v(i), dr(a));
       if (i->ty == IT_F32)
         round(v(i), i->ty);
       break;

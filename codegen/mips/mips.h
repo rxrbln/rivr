@@ -104,8 +104,6 @@ enum Op : u16 {
   DMFC1,  // d, a: moves between register files
   MOVN,
   MOVZ,        // d, a, c, d: d = a if c != 0 (== 0), MIPS IV
-  FMOVN,       // d, a, c, d: FPRs moved if GPR c != 0; imm = single
-  MOVT,        // d, a, d: d = a if FCC0 is set
   SYSCALL,     // aux = arguments; -errno on errors
   ATOMIC_RMW,  // fixed A0=ptr, A1=val -> V0=old, clobbers V1; aux=size (4|8), imm=subOp (0xf0: sync only)
   ATOMIC_CAS,  // fixed A0=ptr, A1=exp (sign extended), A2=des -> V0=old, clobbers V1; aux=size

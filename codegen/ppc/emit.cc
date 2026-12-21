@@ -318,7 +318,7 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
   // without a vector unit: lanes in integer words
   wordLanes = 12;
-  features = FT_ATOMIC | FT_ANDN | FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
+  features = (w32 ? (u64)FT_UITOF : 0ull) | FT_ATOMIC | FT_ANDN | FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
              FT_FDIV | FT_INDEXED | FT_CLOOP | FT_CLZ | FT_COUNT32 | FT_MULHS | (w32 ? (u64)FT_CARRY : 0ull);
   // X-form indexed accesses: the index unscaled
   addr.index(1);
@@ -903,7 +903,7 @@ bool PPC::enableExt(ExtQuery q) {
       {"altivec", EXT_ALTIVEC, 0},
       {"vsx", EXT_VSX | EXT_ALTIVEC, FT_FMOVE},
       {"isel", EXT_ISEL, FT_SELECT},
-      {"fpcvt", EXT_FPCVT, 0},
+      {"fpcvt", EXT_FPCVT, FT_UITOF | FT_UFTOI},
       {"popcntd", 0, FT_POPCNT},
       {"ldbrx", EXT_LDBRX, 0},
       {"fsqrt", EXT_FSQRT, FT_FSQRT},

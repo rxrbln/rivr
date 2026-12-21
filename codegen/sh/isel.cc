@@ -350,23 +350,16 @@ struct Sel : ISel {
       if (!folded[i->id])
         setT(i);
       break;
-    // in double precision: words convert exactly, unsigned ones add 2^32
-    // where negative; a single is the double rounded once
+    // in double precision: words convert exactly (unsigned ones are
+    // expand.cc's); a single is the double rounded once
     case ::Op::IToF: {
       u32 ra = reg(a), d = i->ty == IT_F64 ? v(i) : newV(RC_FP);
       putI(FLOAT, d, ra, 0);
-      if (!i->sign) {
-        u32 c = newV(RC_FP);
-        fbits(c, 0x41f0000000000000ull);
-        MInst& m = put2(FADDU, d, c);
-        m.nu = 3;
-        m.r[3] = ra;
-      }
       if (i->ty == IT_F32)
         putI(FCNVDS, v(i), d, 0);
       break;
     }
-    // signed words (unsigned ones are a helper), truncated in double
+    // signed words (unsigned ones are expand.cc's), truncated in double
     // precision: a single converts exactly
     case ::Op::FToI: {
       u32 ra = reg(a);

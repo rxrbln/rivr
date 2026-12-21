@@ -617,11 +617,10 @@ struct Expander : Rewriter {
            a->args[1]->op == Op::Const && ((u64)a->args[1]->imm % wb) == 0;
   }
 
-  RIVR_NOINLINE Block* splitForLoop(Block*& hdr, Block*& body) {
-    Block* pre = cur;
-    hdr = f->newBlock();
-    body = f->newBlock();
-    Block* exit = f->newBlock();
+  // the current block ends with the expansion so far (its terminator t,
+  // targets the caller's); the rest and the successors move to the result
+  RIVR_NOINLINE Block* splitHere(Inst* t) {
+    Block *pre = cur, *exit = f->newBlock();
     for (Block* s : pre->succs) {
       exit->succs.push(s);
       for (u32 p = 0; p < s->preds.n; p++)
@@ -629,10 +628,7 @@ struct Expander : Rewriter {
           s->preds[p] = exit;
     }
     pre->succs.clear();
-    pre->succs.push(hdr);
-    Inst* pbr = raw(Op::Br, nullptr, nullptr);
-    pbr->ty = IT_VOID;
-    pbr->tgt[0] = hdr;
+    t->ty = IT_VOID;
     pre->insts.clear();
     for (Inst* x : out) {
       x->bb = pre;
@@ -640,6 +636,17 @@ struct Expander : Rewriter {
     }
     out.clear();
     doubled.clear();
+    return exit;
+  }
+
+  RIVR_NOINLINE Block* splitForLoop(Block*& hdr, Block*& body) {
+    Block* pre = cur;
+    hdr = f->newBlock();
+    body = f->newBlock();
+    Inst* pbr = raw(Op::Br, nullptr, nullptr);
+    pbr->tgt[0] = hdr;
+    Block* exit = splitHere(pbr);
+    pre->succs.push(hdr);
     hdr->preds.push(pre);
     hdr->preds.push(body);
     hdr->succs.push(body);
@@ -673,6 +680,68 @@ struct Expander : Rewriter {
     }
     cur = exit;
     f->cfgEpoch++;
+  }
+
+  // a branch on c to a new block that falls into the rest (join, cur after
+  // it; phi operands: from before first, then from the side block)
+  RIVR_NOINLINE Block* sideBranch(Inst* c, Block*& join) {
+    Block *pre = cur, *side = f->newBlock();
+    Inst* cbr = raw(Op::CondBr, c, nullptr);
+    cbr->tgt[0] = side;
+    join = splitHere(cbr);
+    cbr->tgt[1] = join;
+    pre->succs.push(side);
+    pre->succs.push(join);
+    side->preds.push(pre);
+    side->succs.push(join);
+    join->preds.push(pre);
+    join->preds.push(side);
+    cur = join;
+    f->cfgEpoch++;
+    return side;
+  }
+  // the phi of the join of a side branch: a from before, b from the side
+  Inst* joined(Block* side, Block* join, u8 ty, Inst* a, Inst* b) {
+    addBlkInst(side, Op::Br, IT_VOID)->tgt[0] = join;
+    Inst* r = mk(Op::Phi, ty);
+    addArg(r, a);
+    addArg(r, b);
+    return r;
+  }
+  Inst* conv(Block* b, Op op, u8 ty, Inst* x) {
+    Inst* c = b ? addBlkInst(b, op, ty, x) : mk(op, ty, x);
+    c->sign = true;
+    return c;
+  }
+
+  // unsigned word to float without the target's own: converted signed; with
+  // the top bit set 2^W added where the float holds the word exactly (f64 of
+  // 32 bits), else halved (the low bit kept, sticky for the rounding),
+  // converted and doubled
+  RIVR_NOINLINE Inst* uToF(Inst* i) {
+    Inst *x = i->args[0], *one = k(1), *c = conv(nullptr, Op::IToF, i->ty, x), *wrap = nullptr;
+    if (i->ty == IT_F64 && W < 53) {
+      wrap = mk(Op::Const, IT_F64);
+      wrap->imm = encodeFloat(IT_F64, (double)(1ull << W));
+    }
+    Block* join;
+    Block* side = sideBranch(w(Op::LtS, x, k(0)), join);
+    if (wrap)
+      return joined(side, join, i->ty, c, addBlkInst(side, Op::FAdd, i->ty, c, wrap));
+    Inst* h = addBlkInst(side, Op::Or, IT_W, addBlkInst(side, Op::ShrL, IT_W, x, one), addBlkInst(side, Op::And, IT_W, x, one));
+    Inst* hc = conv(side, Op::IToF, i->ty, h);
+    return joined(side, join, i->ty, c, addBlkInst(side, Op::FAdd, i->ty, hc, hc));
+  }
+  // float to unsigned word without the target's own: below 2^(W-1)
+  // converted signed, from it on 2^(W-1) less converted, the top bit set
+  RIVR_NOINLINE Inst* fToU(Inst* i) {
+    Inst *x = i->args[0], *top = k((i64)(1ull << (W - 1))), *lim = mk(Op::Const, x->ty);
+    lim->imm = encodeFloat(x->ty, (double)(1ull << (W - 1)));
+    Inst* s = conv(nullptr, Op::FToI, IT_W, x);
+    Block* join;
+    Block* side = sideBranch(mk(Op::FLe, IT_W, lim, x), join);
+    Inst* t = conv(side, Op::FToI, IT_W, addBlkInst(side, Op::FSub, x->ty, x, lim));
+    return joined(side, join, IT_W, s, addBlkInst(side, Op::Xor, IT_W, t, top));
   }
 
   // old = *p; loop: got = cas(p, old, old op v) until got == old (Herlihy,
@@ -1307,6 +1376,10 @@ struct Expander : Rewriter {
         return nullptr;
       return call(h, i->ty, a);
     }
+    case Op::IToF:
+      return i->sign || a->ty != IT_W || has(FT_UITOF) ? nullptr : uToF(i);
+    case Op::FToI:
+      return i->sign || i->ty != IT_W || has(FT_UFTOI) ? nullptr : fToU(i);
     // without register moves: stored and loaded back through a stack slot
     case Op::Bitcast: {
       if (has(FT_FMOVE))

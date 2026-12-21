@@ -91,7 +91,6 @@ static constexpr char names[] =
     "fscc\0"
     "ffromi\0"
     "ftoi\0"
-    "faddu32\0"
     "trap\0"
     "atomic.rmw\0"
     "atomic.cas\0"
@@ -1086,15 +1085,6 @@ struct M68kEmitter : Emitter {
         b16(0x0080);
       }
       b16(0x66F6);  // bne.s the move to d2
-      break;
-    // tst.l s; bpl.s over; fadd.d #2^32, fpd
-    case FADDU32:
-      b16(0x4A80 | s);
-      b16(0x6A0C);
-      b16(0xF23C);
-      b16(0x4000 | 5u << 10 | reg(d) << 7 | 0x22);
-      b32(0x41F00000);
-      b32(0);
       break;
     // lea (bd32, pc), An: the extension word is the PC
     case LEAB:

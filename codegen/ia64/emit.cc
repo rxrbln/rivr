@@ -161,7 +161,7 @@ IA64::IA64(bool krnl) : krnl(krnl) {
   mulDigits = 4;
   shAdd = 0x1e;  // shladd
   balance = true;
-  features = FT_CAS | FT_ANDN | FT_MUL | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_POPCNT | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP | FT_FMINMAX | FT_PREFETCH;
+  features = FT_UITOF | FT_UFTOI | FT_CAS | FT_ANDN | FT_MUL | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_POPCNT | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP | FT_FMINMAX | FT_PREFETCH;
   // no displacements; post-increments by 9 bits
   addr.dispLo = addr.dispHi = 0;
   addr.post = 0xff;

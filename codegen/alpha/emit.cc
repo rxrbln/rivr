@@ -136,7 +136,6 @@ static constexpr char opNames[] =
     "atomic.rmw\0"
     "atomic.cas\0"
     "fset\0"
-    "ufloat\0"
     "keep\0"
     "prefetch\0";
 static_assert(countStrs(opNames) == OP_COUNT, "opNames out of sync");
@@ -267,7 +266,6 @@ const OpInfo info[OP_COUNT] = {
     {F_P, 0, 0},
     {F_P, 0, 0},
     {F_P, 0, 0},
-    {F_P, 0, 0},
 };
 
 static constexpr char intNames[] =
@@ -330,7 +328,7 @@ Alpha::Alpha() {
   hashEnt = 8;                                                    // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
   // without a vector unit: lanes in integer words, byte masks by cmpbge
   wordLanes = 12;
-  features |= FT_ZBYTES;
+  features |= FT_ZBYTES | FT_UFTOI;
   pageSize = 8192;
   // the 21164's 32-byte Dcache blocks (21164 Hardware Reference Manual 2.1.6.1)
   prefetchAhead = 256;
@@ -479,7 +477,7 @@ static bool usesAt(const MInst& m) {
 // assembly, whose contents the shadows cannot see
 static bool control(u16 op) {
   return op == OP_ASM || info[op].fmt == F_BR || op == P_J || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == P_JR ||
-         op == P_SYS || op == ATOMIC_RMW || op == ATOMIC_CAS || op == P_FSET || op == P_UFLOAT || op == P_GP || op == P_LAB;
+         op == P_SYS || op == ATOMIC_RMW || op == ATOMIC_CAS || op == P_FSET || op == P_GP || op == P_LAB;
 }
 
 // Software completion of IEEE exceptions (Alpha Architecture Handbook,
@@ -784,11 +782,6 @@ struct AlphaEmitter : Emitter {
         b32(opl(0x11, 0x20, ZERO, 1, m.r[0]));
         b32(bra(m.imm ? 0x35 : 0x31, m.r[1], 1));
         b32(opr(0x11, 0x20, ZERO, ZERO, m.r[0]));
-        break;
-      // exact, so without trap qualifiers
-      case P_UFLOAT:
-        b32(bra(0x3E, m.r[1], 1));
-        b32(opr(0x16, m.imm ? 0x080 : 0x0A0, m.r[0], m.r[0], m.r[0]));
         break;
       }
       break;

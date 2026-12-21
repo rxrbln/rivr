@@ -85,8 +85,6 @@ static constexpr char names[] =
     "dmfc1\0"
     "movn\0"
     "movz\0"
-    "movn.fmt\0"
-    "movt\0"
     "syscall\0"
     "atomic.rmw\0"
     "atomic.cas\0"
@@ -342,7 +340,6 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
       {FABS, scOp(OC_FADD)},
       {CVT, scOp(OC_FADD)},
       {TRUNC, scOp(OC_FADD)},
-      {FMOVN, scOp(OC_FADD)},
       {P_FMV, scOp(OC_FADD)},
       {FMUL, scOp(OC_FMUL)},
       {FMADD, scOp(OC_FMUL)},
@@ -353,7 +350,6 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
       {FSQRT, scOp(OC_FDIV)},
       {FCMP, scOp(OC_FADD, 0, 1)},
       {FSET, scOp(OC_FADD, 0, 1)},
-      {MOVT, scOp(OC_ALU, 1, 0)},
       {BC1T, scOp(OC_NONE, 1, 0)},
       {BC1F, scOp(OC_NONE, 1, 0)},
   };
@@ -530,8 +526,6 @@ struct MipsEmitter : Emitter {
     dsEarly(m, d.uses, d.defs);
     if (m.op == FCMP || m.op == FSET)
       d.defs.push(FCC);
-    if (m.op == MOVT)
-      d.uses.push(FCC);
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
     d.call = clob;
     d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1 || m.op == LWXC1 || m.op == LDXC1;
@@ -849,8 +843,6 @@ struct MipsEmitter : Emitter {
       break;
     }
     case TRUNC: b32(cop1((u32)im & 0xff, 0, fpr(m.r[1]), fpr(m.r[0]), im & 0x100 ? 9 : 13)); break;
-    case FMOVN: b32(cop1(fmt, b, fpr(m.r[1]), fpr(m.r[0]), 0x13)); break;
-    case MOVT: b32(rtype(a, 1, d, 0, 0x01)); break;
     case PREF: mem(51, m.aux, d, m); break;
     // errors come back as a positive errno with a3 set: -errno like elsewhere
     case SYSCALL:

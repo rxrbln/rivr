@@ -75,7 +75,6 @@ static constexpr char names[] =
     "fcmp/gt\0"
     "fcmp/le\0"
     "float\0"
-    "faddu\0"
     "ftrc\0"
     "fcnvsd\0"
     "fcnvds\0"
@@ -186,7 +185,7 @@ SH4::SH4() {
       LDB, LDW, LDL, LDUB, LDUW, STB, STW, STL, FLDS, FSTS, FLDD, FSTD, VLD, VST,
       // FP/vector ops may reference odd singles (isFO) or quads (isFV)
       FSEL, FADD, FSUB, FMUL, FDIV, FMAC, FADDV, FNEG, FABS, FSQRT,
-      FCMPEQ, FCMPGT, FCMPLE, FLOAT, FADDU, FTRC, FCNVSD, FCNVDS,
+      FCMPEQ, FCMPGT, FCMPLE, FLOAT, FTRC, FCNVSD, FCNVDS,
       FMOVSR, FMOVRS, VSPLAT, VMV, VEXT, FIPR, P_FMV};
   impOpBits = sh4ImpOps.w;
 }
@@ -371,7 +370,6 @@ void SH4::schedInfo(const MInst& m, SchedInfo& s) {
       {FCMPEQ, scOp(OC_FADD, 0, 1)},
       {FCMPGT, scOp(OC_FADD, 0, 1)},
       {FCMPLE, scOp(OC_FADD, 0, 1)},
-      {FADDU, scOp(OC_FADD, 0, 1)},
       {FMUL, scOp(OC_FMUL)},
       {FMAC, scOp(OC_FMUL)},
       {FIPR, scOp(OC_FMUL)},
@@ -547,7 +545,6 @@ static int fpMode(const MInst& m) {
   case FNEG:
   case FABS: return m.imm & 1 ? 2 : 0;
   case FLOAT:
-  case FADDU:
   case FTRC:
   case FCNVSD:
   case FCNVDS:
@@ -1403,11 +1400,6 @@ struct ShEmitter : Emitter {
       h(0xF005 | frOf(a) << 8 | frOf(d) << 4);
       bcond(true, 0);
       h(0xF004 | frOf(d) << 8 | frOf(a) << 4);
-      break;
-    case FADDU:
-      h(0x4011 | m.r[3] << 8);
-      bcond(true, 0);
-      h(0xF000 | frOf(d) << 8 | frOf(b) << 4);
       break;
     case FPUSH: h(0xFF0B | (u32)m.imm << 4); break;
     case FPOP: h(0xF0F9 | (u32)m.imm << 8); break;

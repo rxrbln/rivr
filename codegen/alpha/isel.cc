@@ -293,27 +293,10 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::IToF: {
-      u32 x = reg(a), y = x;
-      bool sg = i->ty == IT_F32;
-      // unsigned from 2^63: halved with the low bit kept for rounding, and
-      // doubled after the conversion
-      if (!i->sign) {
-        u32 h = newV(), l = newV(), hl = newV();
-        y = newV();
-        putI(SRL, h, x, 1);
-        putI(AND, l, x, 1);
-        putR(BIS, hl, h, l);
-        putI(P_MV, y, x);
-        MInst& c = putR(CMOVLT, y, x, hl);
-        c.nu = 3;
-        c.r[3] = y;
-      }
-      putR(sg ? CVTQS : CVTQT, v(i), FZERO, toFloat(y));
-      if (!i->sign)
-        putRI(P_UFLOAT, v(i), x, v(i), sg);
+    // unsigned words are expand.cc's
+    case ::Op::IToF:
+      putR(i->ty == IT_F32 ? CVTQS : CVTQT, v(i), FZERO, toFloat(reg(a)));
       break;
-    }
     // cvttq keeps the low 64 bits of the integer: unsigned ones from 2^63 too
     case ::Op::FToI: {
       u32 t = newV(RC_FP);

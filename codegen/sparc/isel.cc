@@ -568,19 +568,6 @@ struct Sel : ISel {
     }
   }
 
-  // 2^52 + x as a double from its two words, minus 2^52: x exactly
-  RIVR_NOINLINE void u32ToF(Inst* i, u32 x) {
-    u32 hi = newV();
-    li(hi, 0x43300000);
-    toSlot(STW, hi, 0);
-    toSlot(STW, x, 4);
-    u32 d = newV(RC_FP), c = newV(RC_FP), r = i->ty == IT_F32 ? newV(RC_FP) : v(i);
-    fromSlot(LDDF, d);
-    poolLoad(c, 0x4330000000000000ull, false);
-    putR(FSUB, r, d, c);
-    if (i->ty == IT_F32)
-      putI(FDTOS, v(i), r, 0);
-  }
   // the 64-bit integer x as a float in a new FPR
   u32 xToF(u32 x, bool single) {
     u32 t = newV(RC_FP), d = newV(RC_FP);
@@ -642,33 +629,15 @@ struct Sel : ISel {
     case ::Op::IToF: {
       bool sg = i->ty == IT_F32;
       u32 x = reg(a);
+      // unsigned words are expand.cc's
       if (!v9) {
-        if (!i->sign) {
-          u32ToF(i, x);
-          break;
-        }
         u32 t = newV(RC_FP);
         toSlot(STW, x);
         fromSlot(LDF, t);
         putI(FITO, v(i), t, sg);
         break;
       }
-      u32 s = xToF(x, sg);
-      if (i->sign) {
-        putMov(v(i), s, i->ty);
-        break;
-      }
-      // u64 from 2^63: halved with the low bit kept for rounding, doubled
-      u32 h = newV(), l = newV(), o = newV(), b2 = newV(RC_FP);
-      putI(SRLX, h, x, 1);
-      putI(AND, l, x, 1);
-      putR(OR, o, h, l);
-      u32 bg = xToF(o, sg);
-      putRI(FADD, b2, bg, bg, sg);
-      MInst& c = putP(CMP);
-      c.nu = 1;
-      c.r[0] = x;
-      putRI(FMOVCC, v(i), b2, s, (C_L | CC_X) | (sg ? 0x100 : 0));
+      putMov(v(i), xToF(x, sg), i->ty);
       break;
     }
     case ::Op::FToI: {
@@ -680,24 +649,7 @@ struct Sel : ISel {
         fromSlot(LDUW, v(i));
         break;
       }
-      u32 r0 = fToX(x, single);
-      if (i->sign) {
-        putI(P_MV, v(i), r0, 0);
-        break;
-      }
-      // u64 from 2^63 on: x - 2^63 converted, the top bit set again
-      u32 c = newV(RC_FP), u = newV(RC_FP), k = newV(), r2 = newV();
-      poolLoad(c, single ? 0x5f000000ull : 0x43e0000000000000ull, single);
-      putRI(FSUB, u, x, c, single);
-      u32 r1 = fToX(u, single);
-      li(k, INT64_MIN);
-      putR(XOR, r2, r1, k);
-      MInst& fc = putP(FCMP);
-      fc.nu = 2;
-      fc.r[0] = x;
-      fc.r[1] = c;
-      fc.imm = single;
-      putRI(MOVCC, v(i), r2, r0, FC_GE | CC_F);
+      putI(P_MV, v(i), fToX(x, single), 0);
       break;
     }
     case ::Op::FConv:

@@ -302,7 +302,7 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // change with the PSW W bit) for counted loops
   mulDigits = 5;
   shAdd = 0xe;  // shladd
-  features = FT_CAS | FT_ANDN | FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED | FT_VEC | FT_ABS;
+  features = FT_UITOF | FT_CAS | FT_ANDN | FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED | FT_VEC | FT_ABS;
   // 8-bit SWAR bitwise logic in words (hppa64: doublewords); MAX-1/2 add halfword lanes
   vec.bytes = vec.align = w64 ? 8 : 4;
   vec.regs = 12;
@@ -328,7 +328,7 @@ HPPA::HPPA(bool wide) : w64(wide) {
   addr.updHi = 15;
   // 32-bit word pairs carry in the PSW's C/B bits (add,c and sub,b)
   if (w64) {
-    features |= FT_ROT64 | FT_CMP32;
+    features |= FT_ROT64 | FT_CMP32 | FT_UFTOI;
     enableExt({"all"});
     features &= ~FT_PREFETCH;  // opt-in (--cpu +prefetch)
   } else {

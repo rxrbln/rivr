@@ -326,11 +326,10 @@ struct Legalizer : Rewriter {
     for (Inst* a : i->args)
       if (a->ty == WT)
         return true;
-    // unsigned conversion to a 32-bit word is a helper too
-    return i->op == Op::FToI && !i->sign && i->ty == IT_W && HT == IT_W && H == 32 && !cvt(i->args[0]->ty);
+    return false;
   }
-  // a conversion between a float and an integer of two words (or an
-  // unsigned word) the target keeps as an operation (FT_FCVT64)
+  // a conversion between a float and an integer of two words the target
+  // keeps as an operation (FT_FCVT64)
   bool cvt(u8 ft) {
     return (M.features & FT_FCVT64) && HT == IT_W && (ft == IT_F32 || ft == IT_F64);
   }
@@ -612,8 +611,6 @@ struct Legalizer : Rewriter {
     case Op::FToI: {
       Inst* src = a->ty == IT_F16 ? mk(Op::FConv, IT_F32, a) : a;
       const char* fm = src->ty == IT_F32 ? "sf" : "df";
-      if (i->ty != WT)
-        return call(helper("__fixuns", fm, "si"), &src, 1, IT_W, i, nullptr);
       if (cvt(src->ty)) {
         Inst *lo = h(Op::FToI, src), *hi = h(Op::FToI, src);
         lo->sign = hi->sign = i->sign;

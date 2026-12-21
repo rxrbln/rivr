@@ -115,7 +115,6 @@ enum Op : u16 {
   FSCC,  // FBCC imm = predicate, sym = block / FSCC d, imm
   FFROMI,
   FTOI,        // fp d from data s (fmove.l), data d from fp s
-  FADDU32,     // d, d, s: + 2^32 where the integer s is negative
   TRAP,        // trap #0; aux = arguments
   ATOMIC_RMW,  // fixed A0=ptr, D1=val -> D0=old, clobbers D2; imm=subOp (0xf0: nop only)
   ATOMIC_CAS,  // fixed A0=ptr, D0=exp, D1=des -> D0=old (68020 cas.l)

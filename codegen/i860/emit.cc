@@ -111,7 +111,7 @@ I860::I860() {
   abiExt = ABI_EXT_NONE;
   // multiplication through the FP unit (fmlow), constant products as
   // shifts and adds; no division, square root or FP division instructions
-  features = FT_ANDN | FT_MUL | FT_ROT32 | FT_FMOVE | FT_CLOOP | FT_INDEXED | FT_VEC;
+  features = FT_UITOF | FT_ANDN | FT_MUL | FT_ROT32 | FT_FMOVE | FT_CLOOP | FT_INDEXED | FT_VEC;
   // vectors of 8 aligned bytes in FP pairs, each half on its own: word
   // lanes added and subtracted by the graphics unit (fiadd.ss, fisub.ss),
   // single lanes by the adder and multiplier; nothing else is lane-wise

@@ -564,42 +564,7 @@ struct Sel : ISel {
     }
     case ::Op::IToF: {
       u32 to = i->ty == IT_F32 ? FMT_S : FMT_D;
-      if (!w64 && !i->sign) {
-        // o32 u32: 2^52 + x built in memory minus 2^52 is x exactly
-        u32 h = newV(), x = newV(RC_FP), c = newV(RC_FP), r = to == FMT_S ? newV(RC_FP) : v(i);
-        MInst& hi = putI(LUI, h, 0, 0x4330);
-        hi.nu = 0;
-        atSlot(putS(SW, SP, h, 0), be ? 0 : 4);
-        atSlot(putS(SW, SP, reg(a), 0), be ? 4 : 0);
-        atSlot(putI(LDC1, x, SP, 0), 0);
-        atSlot(putS(SW, SP, ZERO, 0), be ? 4 : 0);
-        atSlot(putI(LDC1, c, SP, 0), 0);
-        putR(FSUB, r, x, c);
-        if (to == FMT_S)
-          putI(CVT, v(i), r, FMT_S | FMT_D << 8);
-        break;
-      }
-      // n64 u64: below 2^63 directly, else half of it (the dropped bit
-      // kept as a sticky bit, so it rounds once) doubled
-      if (w64 && !i->sign) {
-        u32 x = reg(a), h = newV(), lb = newV(), hs = newV(), c = newV();
-        u32 fa = newV(RC_FP), ca = newV(RC_FP), da = newV(RC_FP), fb = newV(RC_FP), cb2 = newV(RC_FP);
-        putI(SRL, h, x, 1);
-        putI(ANDI, lb, x, 1);
-        putR(OR, hs, h, lb);
-        putI(DMTC1, fa, hs, 0);
-        putI(CVT, ca, fa, to | FMT_L << 8);
-        putRI(FADD, da, ca, ca, to == FMT_S);
-        putI(DMTC1, fb, x, 0);
-        putI(CVT, cb2, fb, to | FMT_L << 8);
-        putR(SLT, c, x, ZERO);
-        putMov(v(i), cb2, to == FMT_S);
-        MInst& m = putR(FMOVN, v(i), da, c);
-        m.nu = 3;
-        m.r[3] = v(i);
-        m.imm = to == FMT_S;
-        break;
-      }
+      // unsigned words are expand.cc's
       u32 t = newV(RC_FP);
       putI(w64 ? DMTC1 : MTC1, t, reg(a), 0);
       putI(CVT, v(i), t, to | (w64 ? FMT_L : FMT_W) << 8);
@@ -607,32 +572,6 @@ struct Sel : ISel {
     }
     case ::Op::FToI: {
       u32 from = single ? FMT_S : FMT_D;
-      // n64 to u64: from 2^63 on, the conversion of x - 2^63 with the top bit set
-      if (w64 && !i->sign) {
-        u32 x = reg(a), k = newV(RC_FP), y = newV(RC_FP), ta = newV(RC_FP), tb = newV(RC_FP);
-        u32 ra = newV(), rb = newV(), top = newV(), rc = newV();
-        Inst two63;
-        two63.op = ::Op::Const;
-        two63.ty = a->ty;
-        two63.imm = single ? 0x5f000000 : 0x43e0000000000000;
-        fconst(k, &two63);
-        putI(TRUNC, ta, x, from | 0x100);
-        putI(DMFC1, ra, ta, 0);
-        putRI(FSUB, y, x, k, single);
-        putI(TRUNC, tb, y, from | 0x100);
-        putI(DMFC1, rb, tb, 0);
-        li(cb->insts, top, INT64_MIN, true);
-        putR(XOR, rc, rb, top);
-        MInst& c = putP(FCMP);
-        c.nu = 2;
-        c.r[0] = x;
-        c.r[1] = k;
-        c.imm = C_OLT | (single ? 0x10 : 0);
-        putI(P_MV, v(i), rc);
-        MInst& m = putR(MOVT, v(i), ra, v(i));
-        m.nu = 2;
-        break;
-      }
       u32 t = newV(RC_FP);
       putI(TRUNC, t, reg(a), from | (w64 ? 0x100 : 0));
       putI(w64 ? DMFC1 : MFC1, v(i), t, 0);
