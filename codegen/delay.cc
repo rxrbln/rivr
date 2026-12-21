@@ -72,6 +72,14 @@ struct Filler {
       return;
     }
     e.dsInfo(m, d);
+    // a call keeps what its callees leave alone (the allocator's view)
+    if (d.call) {
+      u32 n = 0;
+      for (u32 r : d.defs)
+        if (!f.callPreserved.has(r))
+          d.defs[n++] = r;
+      d.defs.resize(n);
+    }
     // the backends speculate only frame loads (SP or FP plus imm, slots
     // resolved): not one that its displacement misaligns
     if (d.spec && d.load) {

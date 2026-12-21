@@ -1,0 +1,90 @@
+// a register the call's callee leaves alone (callPreserved) stays live across
+// it: the delay slot filler took the call as clobbering it and let the loop's
+// decrement into the slot of its exit branch (MIPS64 -Os)
+// flags: -Os -Wno-unused-variable
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+enum E1 { A0, A1, A2, A3, A4, A5, A6, A7 }
+volatile u64 vseed = 9300176;
+u64 gsum, gd;
+bool verbose;
+
+fn note(i64 id, u64 v) {
+    gsum = ((gsum ^ v) * 1099511628211);
+    if (verbose)
+        printf("f%d %u\n", id, v);
+}
+
+struct P1 {
+    u8 m1;
+}
+
+P1 gs_1;
+
+struct P2 {
+    i8 m0;
+    [8]i64 m1;
+}
+
+fn P2 mk_P2(u64 x) {
+    P2 r;
+    r
+}
+
+P2 gs_2;
+[64]i8 ga_i8_0;
+u8 g_u8_1 = 0;
+[64]u8 ga_u8_0;
+[64]i32 ga_i32_0;
+const u64 K_u64 = 9223372036854775808;
+
+fn init2() {
+    u64 x = vseed ^ 2;
+    gs_2 = mk_P2(x + 2);
+}
+
+fn u64 gstate() {
+    u64 r = gsum;
+    r
+}
+
+pub fn f32, f32 f1(i32 p0, *i8 p1, *P1 p2) {
+    u64 h = 0xfffffffffffffffe;
+    isize i4 = 3;
+    while i4 > 0 {
+        i4 -= 1;
+        atomic_xchg(&g_u8_1, bitrev(p2.m1));
+    }
+    P2 s7 = mk_P2((popcount(K_u64) as u64));
+    h ^= ((i4 as i8) as u64);
+    return (((h ^ (h >> 13)) & 511) as f32), ((h & 511) as f32);
+}
+
+fn u8 f3(u16 p0, i16 p1) {
+    u64 h = 1879076700551851340;
+    switch (({
+        i32 t2 = (if ((ga_u8_0[17] >= g_u8_1)) (1074560474 as i32) else ((-2147483648) as i32));
+        (t2 ^ 1538426508)
+    }) & 7) as E1 {
+    default:
+        {
+            auto r10, r11 = f1(ga_i32_0[10], &ga_i8_0[0], &gs_1);
+        }
+    }
+    (h as u8)
+}
+
+fn drv0() {
+    auto a, b = f1((((-1410411105) as i32) | 16), &ga_i8_0[0], &gs_1);
+    u64 r = ((a as i64) as u64) ^ ((b as i64) as u64);
+    note(1, r * 31 + gstate());
+    u64 r = (f3(bitrev((0x8001 as u16)), (((-32767) as i16) >> 13)) as u64);
+}
+
+fn isize main(isize argc, **u8 argv) {
+    init2();
+    drv0();
+    printf("%u %u\n", gsum, gd);
+    0
+}
