@@ -102,9 +102,10 @@ trailing zeros. Power ISA 3.0 uses `cnttzw` and `cnttzd`. On ARM and i386,
 one unsigned multiply supplies both halves of a 32×32-bit product.
 On x86-64 with AVX-512, `vcvtusi2ss` and `vcvtusi2sd` convert an unsigned
 64-bit integer from a register or memory directly to a float.
-For nested loops, the emitter can move alignment padding to the outer loop
-entry so the inner loop stays within a fetch line without executing that
-padding on every outer iteration. On x86-64, inner loops with more than
+After branch relaxation, the emitter can move inner loop alignment padding
+to an earlier gap that execution skips, keeping the previous loop's fetch
+span intact. Without a gap, it can move whole alignment units to the outer
+loop entry. On x86-64, inner loops with more than
 12 instructions are shifted so no 64-byte op-cache window exceeds that limit.
 On x86-64, linear scan prefers bases that can encode scaled accesses
 with no displacement byte when the offset is zero.
