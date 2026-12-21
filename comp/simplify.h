@@ -54,8 +54,9 @@ inline u32 valueEffAux(const Inst* i) {
 }
 
 inline u64 valueHash(Inst* i) {
+  bool hasPtr = i->op == Op::Add || i->op == Op::DivS || i->op == Op::DivU;
   u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign ^
-          ((u64)(i->op == Op::Add && i->ptr) << 16) ^ (u64)valueEffAux(i) * 131u;
+          ((u64)(hasPtr && i->ptr) << 16) ^ (u64)valueEffAux(i) * 131u;
   if (!i->args.n)
     return h;
   if (i->args.n > 2) {

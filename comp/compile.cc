@@ -1863,12 +1863,14 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libcExit) {
     args.push(a);
   }
   for (const Hook& h : init)
-    call(h.fn, IT_VOID);
+    if (!M.funcs[h.fn]->nparams)
+      call(h.fn, M.funcs[h.fn]->retTy);
   Inst* callMain = call(orig->index, orig->retTy);
   for (Inst* a : args)
     addArg(callMain, a);
   for (u32 k = fini.n; k-- > 0;)
-    call(fini[k].fn, IT_VOID);
+    if (!M.funcs[fini[k].fn]->nparams)
+      call(fini[k].fn, M.funcs[fini[k].fn]->retTy);
   if (libcExit) {
     Inst* code = callMain;
     if (orig->retTy == IT_VOID) {

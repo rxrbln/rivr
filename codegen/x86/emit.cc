@@ -2931,7 +2931,7 @@ struct X64Emitter : Emitter {
       return;
     cur = &m;
     // fmt high 4 bits: 1=rr2(op,r0/r2), 2=rrext(op,ext,r0), 3=rrext+i8,
-    // 4=rr1(pfx,w,op,r0,r1,byte), 5=rm(0,w,op,r0,r1/mb,imm), 6=reach, 7=aluImm,
+    // 4=rr1(pfx,w,op,r0,r1,byte), 5=rm(0,w,op,r0,r1/mb,imm), 6=st, 7=aluImm,
     // 8=sx, 9=vx, 10=3DNow!, 11=vshift, 12=fixed 1-2B; low 4 bits: flags/ext
     static constexpr EncTable16<OP_COUNT> encTab = {
         // 1: rr(0, !aux, op, r0, r2) [fl: 1=swap r2/r0, 2=+i8, 4=r0/r0]

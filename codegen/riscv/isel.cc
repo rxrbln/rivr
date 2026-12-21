@@ -618,7 +618,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void ext(Inst* d, Inst* a, bool sign) {
     u32 bits = (u32)d->imm, rd = v(d);
-    if (!sign && bits == 16 && !zbb() && (a->op == ::Op::ShrL || a->op == ::Op::ShrA) && isC(a->args[1])) {
+    if (!sign && bits == 16 && !zbb() && !thbb() && (a->op == ::Op::ShrL || a->op == ::Op::ShrA) && isC(a->args[1])) {
       u32 s = (u32)a->args[1]->imm & 63;
       if (s && s + 16 <= 64) {
         u32 rx = reg(a->args[0]);

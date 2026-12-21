@@ -201,6 +201,7 @@ bool Opt::unary(Op o) {
   case Op::Popcnt:
   case Op::BitRev:
   case Op::Abs:
+  case Op::ZBytes:
     return true;
   default: return false;
   }

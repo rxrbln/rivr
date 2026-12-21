@@ -1584,6 +1584,10 @@ struct ShEmitter : Emitter {
       d.uses.push(SP);
       d.defs.push(SP);
     }
+    if (m.op == FPUSH)
+      d.uses.push((m.imm & 1 ? FO0 : D0) + ((u32)m.imm >> 1));
+    else if (m.op == FPOP)
+      d.defs.push((m.imm & 1 ? FO0 : D0) + ((u32)m.imm >> 1));
     bool atomic = m.op == ATOMIC_RMW || m.op == ATOMIC_CAS;
     d.load = s.load || pop || atomic;
     d.store = s.store || push || atomic;

@@ -37,7 +37,8 @@ namespace {
   X(template)                                                                                                    \
   X(typename)                                                                                                    \
   X(explicit)                                                                                                    \
-  X(mutable) X(friend) X(static_cast)                                                                            \
+  X(mutable)                                                                                                     \
+  X(friend) X(static_cast)                                                                                       \
       X(reinterpret_cast) X(const_cast) X(dynamic_cast) X(typeid) X(try) X(catch) X(throw)                       \
           X(static_assert) X(constexpr) X(consteval) X(constinit) X(decltype)                                    \
               X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
@@ -3387,6 +3388,14 @@ struct CParser {
     c->b = isPtr(e->ty) ? mk(EK::Null, e->ty, e->loc) : zero(e->ty, e->loc);
     return c;
   }
+  Expr* intToFloatConst(Expr* e, Type* t) {
+    // one rounding to the float type (through double would round twice); long double constants are doubles
+    i64 r;
+    foldUnary(Op::IToF, floatTy(t->bits > 64 ? 64 : t->bits), IT_I64, (i64)e->ival, 0, e->ty->plain()->sign, 64, r);
+    Expr* x = mk(EK::Float, t, e->loc);
+    x->ival = (u64)r;
+    return x;
+  }
   // a value to type t, explicitly or with the checks done
   Expr* cast(Expr* e, Type* t) {
     t = t->plain();
@@ -3394,11 +3403,11 @@ struct CParser {
     if (f == t)
       return e;
     if (e->k == EK::Float && t->isFloat())
-      return fnum(decodeFloat(floatTy(f), (i64)e->ival), t, e->loc);
+      return fnum(fval(e), t, e->loc);
     if (e->k == EK::Int && t->isFloat())
-      return fnum(f->sign ? (double)(i64)e->ival : (double)e->ival, t, e->loc);
+      return intToFloatConst(e, t);
     if (e->k == EK::Float && t->isInt()) {
-      double dv = decodeFloat(floatTy(f), (i64)e->ival);
+      double dv = fval(e);
       return num(t->sign ? (u64)(i64)dv : (u64)dv, t, e->loc);
     }
     noLongDouble(t, e->loc);
@@ -3439,12 +3448,7 @@ struct CParser {
     if (e->k == EK::Int && !isPtr(t)) {
       if (!t->isFloat())
         return num(e->ival, t, e->loc);
-      // one rounding to the float type (through double would round twice); long double constants are doubles
-      i64 r;
-      foldUnary(Op::IToF, floatTy(t->bits > 64 ? 64 : t->bits), IT_I64, (i64)e->ival, 0, f->sign, 64, r);
-      Expr* x = mk(EK::Float, t, e->loc);
-      x->ival = (u64)r;
-      return x;
+      return intToFloatConst(e, t);
     }
     if (e->k == EK::Float) {
       double v = fval(e);
@@ -3485,11 +3489,11 @@ struct CParser {
     if (f == t)
       return e;
     if (e->k == EK::Float && t->isFloat())
-      return fnum(decodeFloat(floatTy(f), (i64)e->ival), t, e->loc);
+      return fnum(fval(e), t, e->loc);
     if (e->k == EK::Int && t->isFloat())
-      return fnum(f->sign ? (double)(i64)e->ival : (double)e->ival, t, e->loc);
+      return intToFloatConst(e, t);
     if (e->k == EK::Float && t->isInt()) {
-      double dv = decodeFloat(floatTy(f), (i64)e->ival);
+      double dv = fval(e);
       return num(t->sign ? (u64)(i64)dv : (u64)dv, t, e->loc);
     }
     if (Type* te = complexElemOf(t))
@@ -8304,6 +8308,7 @@ struct CParser {
     f->isConst |= sp.isConst;
     f->isPure |= sp.isPure;
     f->noinline |= sp.noinline;
+    f->inlineHint |= sp.alwaysInline;
     if (sp.section)
       f->section = sp.section;
   }
