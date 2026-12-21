@@ -738,6 +738,12 @@ struct SparcEmitter : Emitter {
       return 0;
     return xfer(m) ? FILL_BEFORE : 0;
   }
+  u32 memBytes(const MInst& m) override {
+    SchedInfo s;
+    T.schedInfo(m, s);
+    return s.bytes;
+  }
+  i64 stackBias() override { return v9 ? BIAS64 : 0; }
   void dsInfo(const MInst& m, DsInfo& d) override {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);

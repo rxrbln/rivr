@@ -1,0 +1,102 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu
+// a vector loop's first load of a byte array at offset 3 (sparc64 VIS 2:
+// 4 bytes widened) speculated into the delay slot of the branch that skips
+// the loop for that misalignment: SIGBUS (a reduced fuzz program)
+fn T gsel<T>(T a, T b, bool c) {
+    if (c) a else b
+}
+
+fn u64 ghash<T>(*T p) {
+    p.mix()
+}
+
+fn u64 rtail(u64 x, u64 acc, i32 d) {
+    if (d <= 0)
+        return acc ^ x;
+    rtail(x <<< 5, acc * 33 + x, d - 1)
+}
+
+fn u64 reven(u64 x, i32 d) {
+    if (d <= 0)
+        return x;
+    rodd(x + d as u64, d - 1)
+}
+
+fn u64 rodd(u64 x, i32 d) {
+    if (d <= 0)
+        return ~x;
+    reven(x * 3, d - 1)
+}
+
+struct P0 {}
+
+P0 gs_0;
+
+struct P1 {
+    fn u64 mix() {
+        u64 h = 2;
+        h
+    }
+}
+
+P1 gs_1;
+
+struct P2 {
+    fn u64 mix() {
+        u64 h = 3;
+        h
+    }
+}
+
+P2 gs_2;
+i16 g_i16_2 = 0;
+const i16 K_i16 = (-3);
+[256]i16 ga_i16_1;
+const u16 K_u16 = 0x0;
+[64]u16 ga_u16_0;
+[16]u16 ga_u16_1;
+i32 g_i32_0 = 0;
+i32 g_i32_2 = 0;
+[64]u32 ga_u32_0;
+const u64 K_u64 = 29498860;
+[64]u64 ga_u64_0;
+f64 g_f64_1 = 0.0;
+
+fn f32 f4() {
+    u64 h = 2661570;
+    h = ((h ^ ((rtail((popcount((0x7ffff as u64)) as u64), (K_u64 * K_u64),
+        ((g_i32_2 + (-469598404)) & 15)) as u32) as u64)) * 1099511628211);
+    (((h ^ (h >> 24)) & 511) as f32)
+}
+
+fn f64 f17(u16 p0, u32 p1, *P0 p2, u16 p3, *P1 p4, u16 p5, u8 p6, i16 p7) {
+    u64 h = 7;
+    f4();
+    ((h & 511) as f64)
+}
+
+fn i8 f26(*u64 p0, i32 p1) {
+    u64 h = 117103028;
+    [32]u8 a2;
+    for (isize i3 = 0; i3 < 32; i3 += 1)
+        a2[i3] = ((i3 as u8) * 0xb7);
+    g_f64_1 = f17((K_u16 >> ((ghash<P2>(&gs_2) as u32) & 15)),
+        gsel<u32>(ga_u32_0[9], (ghash<P1>(&gs_1) as u32), (g_i16_2 == K_i16)), &gs_0,
+        ((if (((0x3d as u8) != a2[7])) K_u16 else ga_u16_0[56]) + ((0x2b72 as u16) | K_u16)), &gs_1,
+        (ga_u16_1[11] * K_u16), ((a2[16] % 11) * a2[24]), ((K_i16 << 10) >> 0));
+    for (isize i4 = 3; i4 < 32; i4 += 1)
+        ga_i16_1[i4] = (a2[i4] as i16);
+    ((h ^ (h >> 33)) as i8)
+}
+
+fn drv0() {
+    f26(&ga_u64_0[0], ((13 as i32) * g_i32_0));
+}
+
+fn isize main(isize argc, **u8 argv) {
+    drv0();
+    0
+}

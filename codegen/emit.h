@@ -100,6 +100,10 @@ struct Emitter {
   virtual u8 delaySlot(const MInst& m) { return 0; }
   virtual void dsInfo(const MInst& m, DsInfo& d) {}
   virtual void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) {}
+  // the bytes a load or store accesses (0 unknown) and the stack pointer's
+  // bias: a load runs speculatively in a delay slot only where aligned
+  virtual u32 memBytes(const MInst& m) { return 0; }
+  virtual i64 stackBias() { return 0; }
   // base register increment r += d, and adjusting a load/store's displacement by d
   virtual bool dsBaseAdd(const MInst& m, u32& r, i64& d) { return false; }
   virtual bool dsAdjMem(MInst& m, u32 r, i64 d) { return false; }

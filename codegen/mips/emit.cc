@@ -519,6 +519,11 @@ struct MipsEmitter : Emitter {
       return FILL_BEFORE | FILL_TARGET;
     return xfer(m) ? FILL_BEFORE : 0;
   }
+  u32 memBytes(const MInst& m) override {
+    SchedInfo s;
+    T.schedInfo(m, s);
+    return s.bytes;
+  }
   void dsInfo(const MInst& m, DsInfo& d) override {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);

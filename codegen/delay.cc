@@ -72,6 +72,12 @@ struct Filler {
       return;
     }
     e.dsInfo(m, d);
+    // the backends speculate only frame loads (SP or FP plus imm, slots
+    // resolved): not one that its displacement misaligns
+    if (d.spec && d.load) {
+      u32 n = e.memBytes(m);
+      d.spec = n && (m.imm - e.stackBias()) % n == 0;
+    }
     regsOnly(d.uses, d.defs);
   }
   void early(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) {
