@@ -1,0 +1,1017 @@
+// rivr - C/C++ front end (GNU extended inline assembly)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "parse_priv.h"
+
+namespace rivr_c {
+
+void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
+  at++;
+  bool vol = false, isGoto = false;
+  while (key() == K_volatile || key() == K_inline || key() == K_goto) {
+    vol |= key() == K_volatile;
+    isGoto |= key() == K_goto;
+    at++;
+  }
+  if (isGoto)
+    cError(l, "'asm goto' is not supported");
+  expect(T_LPAREN);
+  std::string_view tmpl = S(string()->sym);
+  AsmStmt* a = A.make<AsmStmt>();
+  Vec<AsmCode> code;
+  Vec<AsmOp> outs, ins;
+  Vec<AsmClob> clobs;
+
+  bool isX86 = T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64 || T.cc == CC_I386;
+  bool isX64 = T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64;
+  bool isArm64 = T.cc == CC_AAPCS64;
+  bool isRv64 = T.cc == CC_LP64D;
+
+  auto mapRegName = [&](std::string_view r, Loc rl) -> u32 {
+    if (r.size() && r[0] == '%')
+      r.remove_prefix(1);
+    std::string_view rn = r;
+    if (isX86) {
+      if (r == "a" || r == "al" || r == "ah" || r == "ax" || r == "eax" || r == "rax")
+        rn = isX64 ? "rax" : "eax";
+      else if (r == "b" || r == "bl" || r == "bh" || r == "bx" || r == "ebx" || r == "rbx")
+        rn = isX64 ? "rbx" : "ebx";
+      else if (r == "c" || r == "cl" || r == "ch" || r == "cx" || r == "ecx" || r == "rcx")
+        rn = isX64 ? "rcx" : "ecx";
+      else if (r == "d" || r == "dl" || r == "dh" || r == "dx" || r == "edx" || r == "rdx")
+        rn = isX64 ? "rdx" : "edx";
+      else if (r == "S" || r == "si" || r == "sil" || r == "esi" || r == "rsi")
+        rn = isX64 ? "rsi" : "esi";
+      else if (r == "D" || r == "di" || r == "dil" || r == "edi" || r == "rdi")
+        rn = isX64 ? "rdi" : "edi";
+      else if (r == "bp" || r == "ebp" || r == "rbp")
+        rn = isX64 ? "rbp" : "ebp";
+      else if (r == "sp" || r == "esp" || r == "rsp")
+        rn = isX64 ? "rsp" : "esp";
+      else if (isX64 && r.size() >= 3 && r[0] == 'r' && (r.back() == 'd' || r.back() == 'w' || r.back() == 'b'))
+        rn = r.substr(0, r.size() - 1);
+    }
+    u32 p = T.regByName(rn);
+    if (p == ~0u)
+      cError(rl, "unsupported inline assembly register '%.*s'", (int)r.size(), r.data());
+    return p;
+  };
+
+  struct ParsedOp {
+    Sym symName = 0;
+    std::string_view constr;
+    Loc loc;
+    Expr* e = nullptr;
+    bool isOut = false;
+    bool isRW = false;
+    bool earlyClob = false;
+    bool isImm = false;
+    bool isMem = false;
+    bool isXmm = false;
+    bool isQ = false;
+    bool hasTie = false;
+    i64 immVal = 0;
+    i32 tiedTo = -1;
+    u32 phys = ~0u;
+  };
+  Vec<ParsedOp> ops;
+  u32 nOuts = 0;
+
+  auto parseOpList = [&](bool isOut) {
+    if (k() == T_COLON || k() == T_RPAREN)
+      return;
+    do {
+      ParsedOp op;
+      op.loc = loc();
+      op.isOut = isOut;
+      if (accept(T_LBRACK)) {
+        if (k() != T_IDENT)
+          cError(loc(), "expected symbolic operand name");
+        op.symName = toks[at++].s;
+        expect(T_RBRACK);
+      }
+      op.constr = S(string()->sym);
+      expect(T_LPAREN);
+      op.e = assignment();
+      expect(T_RPAREN);
+      ops.push(op);
+      if (isOut)
+        nOuts++;
+    } while (accept(T_COMMA));
+  };
+
+  RegSet clobMask;
+  bool basic = true;  // without operands: no %-substitution in the template
+  // C_DCOLON ('::') in asm(...) splits into two empty ':' sections (e.g. '::: "memory"')
+  bool pendingColon = false;
+  auto asmColon = [&]() -> bool {
+    if (pendingColon) {
+      pendingColon = false;
+      return true;
+    }
+    if (accept(C_DCOLON)) {
+      pendingColon = true;
+      return true;
+    }
+    return accept(T_COLON);
+  };
+  if (asmColon()) {
+    basic = false;
+    if (!pendingColon)
+      parseOpList(true);
+    if (asmColon()) {
+      if (!pendingColon)
+        parseOpList(false);
+      if (asmColon()) {
+        if (k() != T_COLON && k() != C_DCOLON && k() != T_RPAREN) {
+          do {
+            Loc cl = loc();
+            Sym nm = string()->sym;
+            std::string_view cs = S(nm);
+            if (cs == "memory") {
+              a->clobMem = true;
+              clobs.push(AsmClob{nm, cl, 0});
+            } else if (cs == "cc") {
+              a->clobCC = true;
+              clobs.push(AsmClob{nm, cl, 0});
+            } else {
+              u32 phys = mapRegName(cs, cl);
+              clobMask.set(phys);
+              clobs.push(AsmClob{nm, cl, phys});
+            }
+          } while (accept(T_COMMA));
+        }
+      }
+    }
+  }
+  expect(T_RPAREN);
+  expect(T_SEMI);
+
+  // Register pools for general-purpose and XMM allocation
+  Vec<u32> gpPool, qPool, xmmPool;
+  if (isX64) {
+    for (const char* rn : {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"})
+      gpPool.push(T.regByName(rn));
+    for (const char* rn : {"rax", "rcx", "rdx", "rbx"})
+      qPool.push(T.regByName(rn));
+    for (const char* rn : {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"})
+      xmmPool.push(T.regByName(rn));
+  } else if (isX86) {
+    for (const char* rn : {"eax", "ecx", "edx", "esi", "edi", "ebx"})
+      gpPool.push(T.regByName(rn));
+    for (const char* rn : {"eax", "ecx", "edx", "ebx"})
+      qPool.push(T.regByName(rn));
+    for (const char* rn : {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5"})
+      xmmPool.push(T.regByName(rn));
+  } else if (isArm64) {
+    for (const char* rn : {"x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11", "x12"})
+      gpPool.push(T.regByName(rn));
+  } else if (isRv64) {
+    for (const char* rn : {"a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3"})
+      gpPool.push(T.regByName(rn));
+  } else {
+    for (u32 r : T.ri.order[RC_INT])
+      if (T.ri.callerSaved.has(r))
+        gpPool.push(r);
+  }
+
+  auto orSet = [](RegSet x, const RegSet& y) -> RegSet {
+    for (u32 i = 0; i < NPHYS / 64; i++)
+      x.w[i] |= y.w[i];
+    return x;
+  };
+  RegSet usedOut, usedIn, earlyClobMask;
+
+  auto checkRegType = [&](Type* t, bool xmm, Loc rl) {
+    Type* p = t->plain();
+    if (xmm) {
+      if (!p->isFloat())
+        cError(rl, "floating-point operand required for inline assembly constraint");
+    } else {
+      if (!(p->isInt() || p->kind == Type::Bool || p->kind == Type::Ptr) || p->size() > types.ptrBytes)
+        cError(rl, "scalar word-sized operand required for inline assembly constraint");
+    }
+  };
+
+  // Pass 1: parse constraint letters & assign fixed registers
+  for (u32 idx = 0; idx < ops.n; idx++) {
+    ParsedOp& op = ops[idx];
+    if (isBits(op.e))
+      cError(op.loc, "bit-field in inline assembly operand");
+    if (op.isOut)
+      modifiable(op.e);
+    std::string_view cs = op.constr;
+    while (cs.size() && (cs[0] == '=' || cs[0] == '+' || cs[0] == '&' || cs[0] == '%')) {
+      if (cs[0] == '+')
+        op.isRW = true;
+      else if (cs[0] == '&')
+        op.earlyClob = true;
+      cs.remove_prefix(1);
+    }
+    if (cs.empty())
+      cError(op.loc, "empty inline assembly constraint");
+    if (!op.isOut && cs[0] >= '0' && cs[0] <= '9') {
+      u32 ti = 0;
+      while (cs.size() && cs[0] >= '0' && cs[0] <= '9') {
+        ti = ti * 10 + (u32)(cs[0] - '0');
+        cs.remove_prefix(1);
+      }
+      if (ti >= nOuts)
+        cError(op.loc, "tied operand %u out of range", ti);
+      if (ops[ti].isMem || ops[ti].isImm)
+        cError(op.loc, "cannot tie input operand to memory or immediate output %u", ti);
+      if (ops[ti].hasTie || ops[ti].isRW)
+        cError(op.loc, "duplicate tied operand for output %u", ti);
+      ops[ti].hasTie = true;
+      if (ops[ti].phys != ~0u) {
+        if (usedIn.has(ops[ti].phys))
+          cError(op.loc, "tied operand conflicts with fixed input register");
+        usedIn.set(ops[ti].phys);
+      }
+      op.isXmm = ops[ti].isXmm;
+      op.e = rv(op.e);
+      checkRegType(op.e->ty, op.isXmm, op.loc);
+      op.tiedTo = (i32)ti;
+      continue;
+    }
+    bool hasReg = false, hasMem = false, hasImm = false, hasXmm = false, hasQ = false;
+    u32 fixed = ~0u;
+    for (char ch : cs) {
+      if (isX86 && (ch == 'a' || ch == 'b' || ch == 'c' || ch == 'd' || ch == 'S' || ch == 'D')) {
+        char buf[2] = {ch, 0};
+        fixed = mapRegName(std::string_view(buf, 1), op.loc);
+      } else if (ch == 'r' || ch == 'g' || ch == 'w') {
+        hasReg = true;
+      } else if (ch == 'q') {
+        hasQ = true;
+        hasReg = true;
+      } else if (ch == 'x') {
+        hasXmm = true;
+      } else if (ch == 'm') {
+        hasMem = true;
+      } else if (ch == 'i' || ch == 'n' || ch == 'I' || ch == 'N') {
+        hasImm = true;
+      }
+    }
+    if (fixed != ~0u) {
+      if (clobMask.has(fixed))
+        cError(op.loc, "inline assembly operand conflicts with clobber");
+      op.phys = fixed;
+      if (op.isOut) {
+        if (usedOut.has(fixed))
+          cError(op.loc, "duplicate fixed output register in inline assembly");
+        if (op.isRW && usedIn.has(fixed))
+          cError(op.loc, "duplicate fixed input register in inline assembly");
+        checkRegType(op.e->ty, false, op.loc);
+        usedOut.set(fixed);
+        if (op.isRW)
+          usedIn.set(fixed);
+        if (op.earlyClob)
+          earlyClobMask.set(fixed);
+      } else {
+        if (usedIn.has(fixed))
+          cError(op.loc, "duplicate fixed input register in inline assembly");
+        if (earlyClobMask.has(fixed))
+          cError(op.loc, "fixed input register conflicts with early-clobber output");
+        op.e = rv(op.e);
+        checkRegType(op.e->ty, false, op.loc);
+        usedIn.set(fixed);
+      }
+    } else if (!op.isOut && hasImm && evalInt(op.e, op.immVal)) {
+      op.isImm = true;
+    } else if (hasMem && !hasReg && !hasXmm) {
+      if (!op.isOut && !isLval(op.e))
+        cError(op.loc, "memory operand in inline assembly must be an lvalue");
+      op.isMem = true;
+    } else if (hasXmm && !hasReg) {
+      if (!op.isOut)
+        op.e = rv(op.e);
+      checkRegType(op.e->ty, true, op.loc);
+      op.isXmm = true;
+    } else if (hasQ) {
+      if (!op.isOut)
+        op.e = rv(op.e);
+      checkRegType(op.e->ty, false, op.loc);
+      op.isQ = true;
+    } else if (hasReg) {
+      if (!op.isOut)
+        op.e = rv(op.e);
+      checkRegType(op.e->ty, false, op.loc);
+    } else {
+      cError(op.loc, "unsupported inline assembly constraint '%.*s'", (int)op.constr.size(), op.constr.data());
+    }
+  }
+
+  auto allocReg = [&](const Vec<u32>& pool, const RegSet& forbid, Loc rl) -> u32 {
+    for (u32 r : pool)
+      if (!forbid.has(r))
+        return r;
+    cError(rl, "no free register available for inline assembly operand");
+    return 0;
+  };
+
+  // Pass 2: assign registers to non-fixed outputs
+  for (u32 idx = 0; idx < nOuts; idx++) {
+    ParsedOp& op = ops[idx];
+    if (op.phys != ~0u)
+      continue;
+    RegSet forbid = orSet(clobMask, usedOut);
+    if (op.earlyClob || op.isRW || op.isMem || op.hasTie)
+      forbid = orSet(forbid, usedIn);
+    const Vec<u32>& pool = op.isXmm ? xmmPool : (op.isQ && qPool.n ? qPool : gpPool);
+    op.phys = allocReg(pool, forbid, op.loc);
+    usedOut.set(op.phys);
+    if (op.isRW || op.isMem || op.hasTie)
+      usedIn.set(op.phys);
+    if (op.earlyClob)
+      earlyClobMask.set(op.phys);
+  }
+
+  // Pass 3a: assign tied inputs before free inputs so free inputs never collide with tied targets
+  for (u32 idx = nOuts; idx < ops.n; idx++) {
+    ParsedOp& op = ops[idx];
+    if (op.tiedTo >= 0) {
+      op.phys = ops[(u32)op.tiedTo].phys;
+      usedIn.set(op.phys);
+    }
+  }
+
+  // Pass 3b: assign registers to non-fixed, non-tied inputs
+  for (u32 idx = nOuts; idx < ops.n; idx++) {
+    ParsedOp& op = ops[idx];
+    if (op.isImm || op.phys != ~0u)
+      continue;
+    RegSet forbid = orSet(orSet(clobMask, usedIn), earlyClobMask);
+    const Vec<u32>& pool = op.isXmm ? xmmPool : (op.isQ && qPool.n ? qPool : gpPool);
+    op.phys = allocReg(pool, forbid, op.loc);
+    usedIn.set(op.phys);
+  }
+
+  // Build AsmOp lists for lowering
+  for (u32 idx = 0; idx < ops.n; idx++) {
+    ParsedOp& op = ops[idx];
+    if (op.isImm)
+      continue;
+    Sym cs = strtab.intern(op.constr);
+    if (op.isOut) {
+      if (op.isMem) {
+        a->clobMem = true;
+        ins.push(AsmOp{cs, op.loc, addrOf(op.e, types.ptr(types.tu8)), op.phys});
+      } else {
+        if (op.isRW)
+          op.e = once(op.e, out);
+        outs.push(AsmOp{cs, op.loc, op.e, op.phys});
+        if (op.isRW)
+          ins.push(AsmOp{cs, op.loc, rv(op.e), op.phys});
+      }
+    } else {
+      Expr* ie = op.isMem ? addrOf(op.e, types.ptr(types.tu8)) : op.e;
+      ins.push(AsmOp{cs, op.loc, ie, op.phys});
+    }
+  }
+
+  // Assemble the template: GNU syntax (x86 in AT&T order); a literal register
+  // is %%name in extended asm, %name in basic asm
+  auto trim = [](std::string_view s) -> std::string_view {
+    while (s.size() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
+      s.remove_prefix(1);
+    while (s.size() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
+      s.remove_suffix(1);
+    return s;
+  };
+  auto emitB = [&](u8 b) { code.push(AsmCode{nullptr, b, 1}); };
+  auto emitN = [&](u64 v, u32 n) {
+    for (u32 k = 0; k < n; k++)
+      emitB((u8)(v >> (k * 8)));
+  };
+  auto emit32 = [&](u32 v) { emitN(v, 4); };
+  auto bad = [&](const char* what, std::string_view s) {
+    cError(l, "%s in inline assembly: '%.*s'", what, (int)s.size(), s.data());
+  };
+  // a number as GNU as reads it: 0x hex, 0b binary, a leading 0 octal, '-' negates
+  auto number = [&](std::string_view s, i64& v) -> bool {
+    bool neg = s.size() && s[0] == '-';
+    if (neg)
+      s.remove_prefix(1);
+    u32 base = 10;
+    if (s.size() > 2 && s[0] == '0' && (s[1] | 32) == 'x')
+      base = 16, s.remove_prefix(2);
+    else if (s.size() > 2 && s[0] == '0' && (s[1] | 32) == 'b')
+      base = 2, s.remove_prefix(2);
+    else if (s.size() > 1 && s[0] == '0')
+      base = 8, s.remove_prefix(1);
+    u64 u = 0;
+    for (char ch : s) {
+      u32 d = ch >= '0' && ch <= '9' ? (u32)(ch - '0') : (ch | 32) >= 'a' && (ch | 32) <= 'f' ? (u32)((ch | 32) - 'a' + 10)
+                                                                                              : 99;
+      if (d >= base || u > (~0ull - d) / base)
+        return false;
+      u = u * base + d;
+    }
+    v = (i64)(neg ? 0 - u : u);
+    return s.size() > 0;
+  };
+  // an operand reference after '%': an optional modifier letter, then N or [name]
+  auto opRef = [&](std::string_view s, char& mod) -> const ParsedOp& {
+    std::string_view t = s;
+    mod = 0;
+    if (t.size() > 1 && (t[0] | 32) >= 'a' && (t[0] | 32) <= 'z' && (t[1] == '[' || (t[1] >= '0' && t[1] <= '9')))
+      mod = t[0], t.remove_prefix(1);
+    u32 oi = ~0u;
+    if (t.size() > 2 && t[0] == '[' && t.back() == ']') {
+      Sym nm = strtab.intern(t.substr(1, t.size() - 2));
+      for (u32 j = 0; j < ops.n; j++)
+        if (ops[j].symName == nm)
+          oi = j;
+    } else if (t.size() && t.size() < 4 && t.find_first_not_of("0123456789") == std::string_view::npos) {
+      oi = 0;
+      for (char ch : t)
+        oi = oi * 10 + (u32)(ch - '0');
+    }
+    if (oi >= ops.n)
+      bad("invalid operand reference", s);
+    return ops[oi];
+  };
+  std::string_view pct = basic ? "%" : "%%";
+  bool lock = false;  // x86: the line's instruction has the lock prefix
+
+  // an x86 operand: a register (hardware number, bytes; high byte %ah..%bh or a
+  // byte register that needs REX), an immediate, memory disp(base,index,scale)
+  struct XOp {
+    enum K : u8 { None,
+                  Reg,
+                  Mem,
+                  Imm } k = None;
+    u32 reg = 0, width = 0, scale = 1, aw = 0;
+    bool hi8 = false, rex8 = false;
+    i32 base = -1, index = -1;
+    i64 imm = 0;  // Imm: the value, Mem: the displacement
+  };
+  auto x86Reg = [&](std::string_view n, XOp& r) -> bool {
+    static const char* const r16[] = {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di"};
+    static const char* const r8[] = {"al", "cl", "dl", "bl", "ah", "ch", "dh", "bh", "spl", "bpl", "sil", "dil"};
+    r.k = XOp::Reg;
+    for (u32 i = 0; i < countof(r8); i++)
+      if (n == r8[i]) {
+        r.reg = i < 8 ? i : i - 4, r.width = 1, r.hi8 = i >= 4 && i < 8, r.rex8 = i >= 8;
+        return isX64 || !r.rex8;
+      }
+    for (u32 i = 0; i < countof(r16); i++) {
+      std::string_view s = r16[i];
+      r.reg = i;
+      if (n == s)
+        return r.width = 2, true;
+      if (n.size() == 3 && n.substr(1) == s && (n[0] == 'e' || (n[0] == 'r' && isX64)))
+        return r.width = n[0] == 'e' ? 4 : 8, true;
+    }
+    if (!isX64 || n.size() < 2 || n[0] != 'r')
+      return false;
+    n.remove_prefix(1);
+    r.width = n.back() == 'd' ? 4 : n.back() == 'w' ? 2
+                                : n.back() == 'b'   ? 1
+                                                    : 8;
+    if (r.width != 8)
+      n.remove_suffix(1);
+    r.rex8 = r.width == 1;
+    i64 v;
+    return n.size() && n[0] != '0' && number(n, v) && v >= 8 && v < 16 && (r.reg = (u32)v, true);
+  };
+  // a register: %%name, or an operand reference (also an immediate or memory operand)
+  auto xRegOp = [&](std::string_view s, XOp& r) -> bool {
+    if (s.substr(0, pct.size()) == pct) {
+      if (!x86Reg(s.substr(pct.size()), r))
+        bad("unknown register", s);
+      return true;
+    }
+    if (basic || s.size() < 2 || s[0] != '%')
+      return false;
+    char mod;
+    const ParsedOp& p = opRef(s.substr(1), mod);
+    if (p.isImm) {
+      r.k = XOp::Imm, r.imm = p.immVal;
+      return true;
+    }
+    if (p.isXmm || p.phys >= (isX64 ? 16u : 8u))
+      bad("not a general register operand", s);
+    if (p.isMem) {
+      r.k = XOp::Mem, r.base = (i32)p.phys, r.aw = isX64 ? 8 : 4;
+      return true;
+    }
+    r.k = XOp::Reg, r.reg = p.phys;
+    r.width = mod == 'b' || mod == 'h' ? 1 : mod == 'w' ? 2
+                                         : mod == 'k'   ? 4
+                                         : mod == 'q'   ? 8
+                                                        : (u32)p.e->ty->size();
+    r.hi8 = mod == 'h';
+    if (r.hi8 && r.reg >= 4)
+      bad("no high byte register for", s);
+    r.hi8 ? r.reg += 4 : 0;
+    r.rex8 = r.width == 1 && !r.hi8 && r.reg >= 4;
+    if ((r.width != 1 && r.width != 2 && r.width != 4 && r.width != 8) || (r.width == 8 && !isX64) || (r.rex8 && !isX64))
+      bad("no register of the operand's size for", s);
+    return true;
+  };
+  auto xOp = [&](std::string_view t) -> XOp {
+    XOp r;
+    if (t.size() > 1 && t[0] == '$') {
+      t.remove_prefix(1);
+      if (number(t, r.imm) || (t[0] == '%' && xRegOp(t, r) && r.k == XOp::Imm))
+        return r.k = XOp::Imm, r;
+      bad("invalid immediate", t);
+    }
+    size_t lp = t.find('(');
+    if (lp != std::string_view::npos && t.back() == ')') {
+      std::string_view d = trim(t.substr(0, lp)), in = t.substr(lp + 1, t.size() - lp - 2);
+      if (d.size() && !number(d, r.imm))
+        bad("invalid displacement", t);
+      Vec<std::string_view> part;
+      for (size_t c; (c = in.find(',')) != std::string_view::npos; in.remove_prefix(c + 1))
+        part.push(trim(in.substr(0, c)));
+      part.push(trim(in));
+      i64 sc = 1;
+      if (part.n > 3 || (part.n == 3 && (!number(part[2], sc) || (sc != 1 && sc != 2 && sc != 4 && sc != 8))))
+        bad("invalid memory operand", t);
+      r.scale = (u32)sc;
+      if (isX64 ? r.imm != (i32)r.imm : r.imm < INT32_MIN || r.imm > (i64)UINT32_MAX)
+        bad("displacement out of range", t);
+      for (u32 j = 0; j < part.n && j < 2; j++) {
+        XOp g;
+        if (part[j].empty() && j == 0 && part.n > 1)
+          continue;
+        if (!xRegOp(part[j], g) || g.k != XOp::Reg || g.hi8 || g.width < 4 || (r.aw && r.aw != g.width))
+          bad("invalid address register", t);
+        r.aw = g.width;
+        (j ? r.index : r.base) = (i32)g.reg;
+      }
+      r.k = XOp::Mem;
+      return r;
+    }
+    if (xRegOp(t, r))
+      return r;
+    if (number(t, r.imm) && (isX64 ? r.imm == (i32)r.imm : r.imm >= INT32_MIN && r.imm <= (i64)UINT32_MAX))
+      return r.k = XOp::Mem, r;
+    bad("unsupported operand", t);
+    return r;
+  };
+  // [67] [66] [legacy prefix] [REX] opcode (plus m's register number when plus)
+  // and the ModRM byte of m with the reg field from ro or ext, then the immediate
+  auto xEnc = [&](u32 w, u8 legacy, u32 opc, const XOp* ro, u32 ext, const XOp& m, bool plus, i64 imm, u32 nimm) {
+    u32 rr = ro ? ro->reg : ext, b = m.k == XOp::Reg ? m.reg : m.base < 0 ? 0
+                                                                          : (u32)m.base,
+        x = m.index < 0 ? 0 : (u32)m.index;
+    u8 rex = (u8)((w == 8 ? 8 : 0) | (rr >> 3 & 1) << 2 | (x >> 3 & 1) << 1 | (b >> 3 & 1));
+    bool force = (ro && ro->rex8) || (m.k == XOp::Reg && m.rex8), hi = (ro && ro->hi8) || (m.k == XOp::Reg && m.hi8);
+    if ((rex || force) && hi)
+      bad("a high byte register in an instruction with REX", tmpl);
+    if (m.k == XOp::Mem && isX64 && m.aw == 4)
+      emitB(0x67);
+    if (w == 2)
+      emitB(0x66);
+    if (lock)
+      emitB(0xF0);
+    if (legacy)
+      emitB(legacy);
+    if (rex || force)
+      emitB(0x40 | rex);
+    for (u32 s = opc > 0xFFFF ? 16 : opc > 0xFF ? 8
+                                                : 0;
+         ; s -= 8) {
+      emitB((u8)((opc >> s) + (plus && !s ? b & 7 : 0)));
+      if (!s)
+        break;
+    }
+    if (m.k == XOp::Reg && !plus)
+      emitB((u8)(0xC0 | (rr & 7) << 3 | (b & 7)));
+    else if (m.k == XOp::Mem) {
+      i64 d = isX64 ? m.imm : (i64)(i32)m.imm;
+      u32 ss = m.scale == 1 ? 0 : m.scale == 2 ? 1
+                              : m.scale == 4   ? 2
+                                               : 3;
+      if (m.index >= 0 && x == 4)
+        bad("an invalid index register", tmpl);
+      if (m.base < 0 && m.index < 0 && !isX64) {
+        emitB((u8)((rr & 7) << 3 | 5));
+        emitN((u64)d, 4);
+      } else if (m.base < 0) {
+        emitB((u8)((rr & 7) << 3 | 4));
+        emitB((u8)(ss << 6 | (m.index < 0 ? 4 : x & 7) << 3 | 5));
+        emitN((u64)d, 4);
+      } else {
+        u32 mod = d == 0 && (b & 7) != 5 ? 0 : d >= -128 && d <= 127 ? 1
+                                                                     : 2;
+        bool sib = m.index >= 0 || (b & 7) == 4;
+        emitB((u8)(mod << 6 | (rr & 7) << 3 | (sib ? 4 : b & 7)));
+        if (sib)
+          emitB((u8)(ss << 6 | (m.index < 0 ? 4 : x & 7) << 3 | (b & 7)));
+        emitN((u64)d, mod == 1 ? 1 : mod == 2 ? 4
+                                              : 0);
+      }
+    }
+    emitN((u64)imm, nimm);
+  };
+  // an immediate of an operation of w bytes (8: sign-extended from 32 bits)
+  auto fits = [](i64 v, u32 w) { return w == 8 ? v == (i32)v : w == 4 ? v >= INT32_MIN && v <= (i64)UINT32_MAX
+                                                                      : v >= -(1ll << (w * 8 - 1)) && v < (1ll << w * 8); };
+  auto sext = [](i64 v, u32 w) { return w == 8 ? v : (i64)((u64)v << (64 - 8 * w)) >> (64 - 8 * w); };
+
+  // an AArch64 register x0..x30, xzr (w forms with w32) or a register operand
+  auto aReg = [&](std::string_view s, bool& w32) -> u32 {
+    char mod = 0;
+    w32 = false;
+    if (!basic && s.size() > 1 && s[0] == '%') {
+      const ParsedOp& p = opRef(s.substr(1), mod);
+      if (p.isImm || p.isMem || p.isXmm || (p.phys >= 31 && p.phys != T.regByName("xzr")))
+        bad("not a general register operand", s);
+      w32 = mod == 'w' || (mod != 'x' && p.e->ty->size() <= 4);
+      return p.phys & 31;
+    }
+    i64 v;
+    if (s == "xzr" || s == "wzr")
+      return w32 = s[0] == 'w', 31;
+    if (s.size() > 1 && (s[0] == 'x' || s[0] == 'w') && (s.size() == 2 || s[1] != '0') && number(s.substr(1), v) && v >= 0 && v < 31)
+      return w32 = s[0] == 'w', (u32)v;
+    bad("invalid register", s);
+    return 0;
+  };
+  // an RV64 register x0..x31, its ABI name, or a register operand
+  auto rReg = [&](std::string_view s) -> u32 {
+    char mod;
+    i64 v;
+    if (!basic && s.size() > 1 && s[0] == '%') {
+      const ParsedOp& p = opRef(s.substr(1), mod);
+      if (p.isImm || p.isMem || p.phys >= 32)
+        bad("not a general register operand", s);
+      return p.phys;
+    }
+    if (s.size() > 1 && s[0] == 'x' && (s.size() == 2 || s[1] != '0') && number(s.substr(1), v) && v >= 0 && v < 32)
+      return (u32)v;
+    u32 r = s == "fp" ? 8 : T.regByName(s);
+    if (r >= 32)
+      bad("invalid register", s);
+    return r;
+  };
+
+  u32 nInsts = 0;
+  size_t pos = 0;
+  while (pos < tmpl.size()) {
+    size_t end = pos;
+    while (end < tmpl.size() && tmpl[end] != '\n' && tmpl[end] != ';')
+      end++;
+    std::string_view line = tmpl.substr(pos, end - pos);
+    pos = end < tmpl.size() ? end + 1 : end;
+    // Strip line comments (//, and # on non-ARM64 where # is not an immediate prefix)
+    if (auto c = line.find("//"); c != std::string_view::npos)
+      line = line.substr(0, c);
+    if (!isArm64)
+      if (auto c = line.find('#'); c != std::string_view::npos)
+        line = line.substr(0, c);
+    line = trim(line);
+    lock = isX86 && line.substr(0, 4) == "lock" && (line.size() == 4 || line[4] == ' ' || line[4] == '\t');
+    if (lock)
+      line = trim(line.substr(4));
+    if (lock && line.empty())
+      emitB(0xF0);
+    if (line.empty())
+      continue;
+    nInsts++;
+
+    size_t sp = 0;
+    while (sp < line.size() && line[sp] != ' ' && line[sp] != '\t')
+      sp++;
+    std::string_view mn = line.substr(0, sp);
+    std::string_view rest = trim(line.substr(sp));
+    Vec<std::string_view> argStrs;
+    for (size_t i = 0, depth = 0, from = 0; i <= rest.size() && rest.size(); i++)
+      if (i == rest.size() || (rest[i] == ',' && !depth)) {
+        argStrs.push(trim(rest.substr(from, i - from)));
+        from = i + 1;
+      } else if (rest[i] == '(')
+        depth++;
+      else if (rest[i] == ')' && depth)
+        depth--;
+    u32 na = argStrs.n;
+
+    if (isX86) {
+      // instructions without operands: the opcode bytes and the modes that have them
+      static const struct {
+        const char* mn;
+        u32 opc;
+        u8 n, mode;  // mode: 0 both, 1 only 64-bit, 2 only 32-bit
+      } plain[] = {{"nop", 0x90, 1, 0}, {"pause", 0xF390, 2, 0}, {"mfence", 0x0FAEF0, 3, 0}, {"lfence", 0x0FAEE8, 3, 0}, {"sfence", 0x0FAEF8, 3, 0}, {"cpuid", 0x0FA2, 2, 0}, {"rdtsc", 0x0F31, 2, 0}, {"rdtscp", 0x0F01F9, 3, 0}, {"syscall", 0x0F05, 2, 0}, {"ud2", 0x0F0B, 2, 0}, {"ret", 0xC3, 1, 0}, {"retq", 0xC3, 1, 1}, {"retl", 0xC3, 1, 2}, {"hlt", 0xF4, 1, 0}, {"cli", 0xFA, 1, 0}, {"sti", 0xFB, 1, 0}, {"cld", 0xFC, 1, 0}, {"std", 0xFD, 1, 0}, {"clc", 0xF8, 1, 0}, {"stc", 0xF9, 1, 0}, {"cmc", 0xF5, 1, 0}, {"int3", 0xCC, 1, 0}, {"leave", 0xC9, 1, 0}, {"cltd", 0x99, 1, 0}, {"cwtl", 0x98, 1, 0}, {"cltq", 0x4898, 2, 1}, {"cqto", 0x4899, 2, 1}};
+      bool done = false;
+      for (const auto& p : plain)
+        if (mn == p.mn && !na && !lock && p.mode != (isX64 ? 2 : 1)) {
+          for (u32 s = p.n * 8; s; s -= 8)
+            emitB((u8)(p.opc >> (s - 8)));
+          done = true;
+        }
+      if (done)
+        continue;
+      // the operations with operands; ALU 0-7 and shifts 8-15 by their ModRM extension
+      enum { ADD,
+             OR,
+             ADC,
+             SBB,
+             AND,
+             SUB,
+             XOR,
+             CMP,
+             ROL,
+             ROR,
+             RCL,
+             RCR,
+             SHL,
+             SHR,
+             SAL,
+             SAR,
+             TEST,
+             NOT,
+             NEG,
+             MUL,
+             IMUL,
+             DIV,
+             IDIV,
+             INC,
+             DEC,
+             MOV,
+             XCHG,
+             LEA,
+             BSF,
+             BSR,
+             POPCNT,
+             LZCNT,
+             TZCNT,
+             BSWAP,
+             PUSH,
+             POP,
+             XADD,
+             CMPXCHG,
+             NOPS };
+      static const char* const names[] = {"add", "or", "adc", "sbb", "and", "sub", "xor", "cmp", "rol", "ror", "rcl", "rcr", "shl", "shr", "sal", "sar", "test", "not", "neg", "mul", "imul", "div", "idiv", "inc", "dec", "mov", "xchg", "lea", "bsf", "bsr", "popcnt", "lzcnt", "tzcnt", "bswap", "push", "pop", "xadd", "cmpxchg"};
+      static_assert(countof(names) == NOPS, "names of x86 operations");
+      auto find = [&](std::string_view s) -> u32 {
+        for (u32 i = 0; i < NOPS; i++)
+          if (s == names[i])
+            return i;
+        return NOPS;
+      };
+      u32 op = find(mn), w = 0;
+      if (op == NOPS && mn.size() > 1) {
+        char c = mn.back();
+        w = c == 'b' ? 1 : c == 'w'        ? 2
+                       : c == 'l'          ? 4
+                       : c == 'q' && isX64 ? 8
+                                           : 0;
+        op = w ? find(mn.substr(0, mn.size() - 1)) : (u32)NOPS;
+      }
+      if (op == NOPS || na > 3)
+        bad("unsupported instruction", line);
+      Vec<XOp> a;
+      for (std::string_view s : argStrs)
+        a.push(xOp(s));
+      bool shift = op >= ROL && op <= SAR;
+      // the operation's size from its suffix and register operands (not a shift count)
+      for (u32 j = shift && na == 2 ? 1 : op == LEA ? 1
+                                                    : 0;
+           j < na; j++)
+        if (a[j].k == XOp::Reg && !(op == IMUL && na == 3 && j == 0)) {
+          if (w && w != a[j].width)
+            bad("operand size mismatch", line);
+          w = a[j].width;
+        }
+      if (!w)
+        w = (op == PUSH || op == POP) && isX64 ? 8 : 4;
+      bool memDst = na && a[na - 1].k == XOp::Mem, lockable = (op < CMP || (op >= NOT && op <= NEG) || op == INC || op == DEC || op == XCHG || op == XADD || op == CMPXCHG);
+      if (lock && (!lockable || !(memDst || (op == XCHG && na == 2 && a[0].k == XOp::Mem))))
+        bad("lock on an instruction that cannot be locked", line);
+      bool b8 = w == 1;
+      if ((b8 && ((op >= LEA && op <= POP) || (op == IMUL && na > 1))) || (op == BSWAP && w == 2) || ((op == PUSH || op == POP) && w == (isX64 ? 4u : 8u)))
+        bad("invalid operand size", line);
+      u32 pw = (op == PUSH || op == POP) && w == 8 ? 4 : w;  // push and pop are 64-bit without REX.W
+      auto isAcc = [](const XOp& o) { return o.k == XOp::Reg && o.reg == 0 && !o.hi8; };
+      auto immOk = [&](const XOp& o, u32 bytes) {
+        if (!fits(o.imm, bytes))
+          bad("immediate out of range", line);
+        return sext(o.imm, bytes);
+      };
+      u32 nimm = b8 ? 1 : w == 2 ? 2
+                                 : 4;
+      XOp none;
+      const XOp *s0 = na ? &a[0] : &none, *s1 = na > 1 ? &a[1] : &none;
+      bool rmDst = s1->k == XOp::Reg || s1->k == XOp::Mem;
+      if (op <= CMP && na == 2 && s0->k == XOp::Imm && rmDst) {
+        i64 v = immOk(*s0, w);
+        if (!b8 && v >= -128 && v <= 127)
+          xEnc(w, 0, 0x83, nullptr, op, *s1, false, v, 1);
+        else if (isAcc(*s1))
+          xEnc(w, 0, op * 8 + (b8 ? 4 : 5), nullptr, 0, none, false, v, nimm);
+        else
+          xEnc(w, 0, b8 ? 0x80 : 0x81, nullptr, op, *s1, false, v, nimm);
+      } else if ((op <= CMP || op == MOV || op == TEST || op == XCHG) && na == 2 && s0->k == XOp::Reg && rmDst && !(op == XCHG && s1->k == XOp::Reg && !b8 && (isAcc(*s0) || isAcc(*s1)))) {
+        u32 opc = op == MOV ? 0x88 : op == TEST ? 0x84
+                                 : op == XCHG   ? 0x86
+                                                : op * 8;
+        if (op == MOV && !isX64 && isAcc(*s0) && s1->k == XOp::Mem && s1->base < 0 && s1->index < 0)
+          xEnc(w, 0, b8 ? 0xA2 : 0xA3, nullptr, 0, none, false, s1->imm, 4);
+        else
+          xEnc(w, 0, opc + !b8, s0, 0, *s1, false, 0, 0);
+      } else if ((op <= CMP || op == MOV || op == TEST || op == XCHG) && na == 2 && s0->k == XOp::Mem && s1->k == XOp::Reg) {
+        u32 opc = op == MOV ? 0x8A : op == TEST ? 0x84
+                                 : op == XCHG   ? 0x86
+                                                : op * 8 + 2;
+        if (op == MOV && !isX64 && isAcc(*s1) && s0->base < 0 && s0->index < 0)
+          xEnc(w, 0, b8 ? 0xA0 : 0xA1, nullptr, 0, none, false, s0->imm, 4);
+        else
+          xEnc(w, 0, opc + !b8, s1, 0, *s0, false, 0, 0);
+      } else if (op == XCHG && na == 2 && s0->k == XOp::Reg && s1->k == XOp::Reg) {
+        const XOp& o = isAcc(*s0) ? *s1 : *s0;  // the short form with the accumulator
+        if (isAcc(o) && w == 4 && isX64)
+          xEnc(w, 0, 0x87, &o, 0, o, false, 0, 0);
+        else
+          xEnc(isAcc(o) && w == 8 ? 4 : w, 0, 0x90, nullptr, 0, o, true, 0, 0);
+      } else if (op == MOV && na == 2 && s0->k == XOp::Imm && s1->k == XOp::Reg) {
+        if (w == 8 && fits(s0->imm, 8))
+          xEnc(w, 0, 0xC7, nullptr, 0, *s1, false, s0->imm, 4);
+        else
+          xEnc(w, 0, b8 ? 0xB0 : 0xB8, nullptr, 0, *s1, true, w == 8 ? s0->imm : immOk(*s0, w), w == 8 ? 8 : nimm);
+      } else if (op == MOV && na == 2 && s0->k == XOp::Imm && s1->k == XOp::Mem) {
+        xEnc(w, 0, b8 ? 0xC6 : 0xC7, nullptr, 0, *s1, false, immOk(*s0, w), nimm);
+      } else if (op == TEST && na == 2 && s0->k == XOp::Imm && rmDst) {
+        i64 v = immOk(*s0, w);
+        if (isAcc(*s1))
+          xEnc(w, 0, b8 ? 0xA8 : 0xA9, nullptr, 0, none, false, v, nimm);
+        else
+          xEnc(w, 0, b8 ? 0xF6 : 0xF7, nullptr, 0, *s1, false, v, nimm);
+      } else if (shift && (na == 1 || na == 2) && (na == 1 ? s0 : s1)->k >= XOp::Reg && (na == 1 ? s0 : s1)->k <= XOp::Mem) {
+        const XOp& d = na == 1 ? *s0 : *s1;
+        u32 ext = op == SAL ? 4 : op - ROL;
+        if (na == 1 || (s0->k == XOp::Imm && immOk(*s0, 1) == 1))
+          xEnc(w, 0, b8 ? 0xD0 : 0xD1, nullptr, ext, d, false, 0, 0);
+        else if (s0->k == XOp::Imm)
+          xEnc(w, 0, b8 ? 0xC0 : 0xC1, nullptr, ext, d, false, s0->imm, 1);
+        else if (s0->k == XOp::Reg && s0->reg == 1 && s0->width == 1 && !s0->hi8)
+          xEnc(w, 0, b8 ? 0xD2 : 0xD3, nullptr, ext, d, false, 0, 0);
+        else
+          bad("invalid shift count", line);
+      } else if (op >= NOT && op <= IDIV && na == 1 && (s0->k == XOp::Reg || s0->k == XOp::Mem)) {
+        xEnc(w, 0, b8 ? 0xF6 : 0xF7, nullptr, op - TEST + 1, *s0, false, 0, 0);
+      } else if (op == IMUL && na >= 2 && a[na - 1].k == XOp::Reg && (a[na - 2].k == XOp::Reg || a[na - 2].k == XOp::Mem) && (na == 2 || a[0].k == XOp::Imm)) {
+        i64 v = na == 3 ? immOk(a[0], w) : 0;
+        if (na == 2)
+          xEnc(w, 0, 0x0FAF, &a[1], 0, a[0], false, 0, 0);
+        else if (v >= -128 && v <= 127)
+          xEnc(w, 0, 0x6B, &a[2], 0, a[1], false, v, 1);
+        else
+          xEnc(w, 0, 0x69, &a[2], 0, a[1], false, v, nimm);
+      } else if ((op == INC || op == DEC) && na == 1 && (s0->k == XOp::Reg || s0->k == XOp::Mem)) {
+        if (!isX64 && !b8 && s0->k == XOp::Reg)
+          xEnc(w, 0, op == INC ? 0x40 : 0x48, nullptr, 0, *s0, true, 0, 0);
+        else
+          xEnc(w, 0, b8 ? 0xFE : 0xFF, nullptr, op - INC, *s0, false, 0, 0);
+      } else if (op == LEA && na == 2 && s0->k == XOp::Mem && s1->k == XOp::Reg) {
+        xEnc(w, 0, 0x8D, s1, 0, *s0, false, 0, 0);
+      } else if (op >= BSF && op <= TZCNT && na == 2 && (s0->k == XOp::Reg || s0->k == XOp::Mem) && s1->k == XOp::Reg) {
+        static const u32 opc[] = {0x0FBC, 0x0FBD, 0x0FB8, 0x0FBD, 0x0FBC};
+        xEnc(w, op >= POPCNT ? 0xF3 : 0, opc[op - BSF], s1, 0, *s0, false, 0, 0);
+      } else if (op == BSWAP && na == 1 && s0->k == XOp::Reg) {
+        xEnc(w, 0, 0x0FC8, nullptr, 0, *s0, true, 0, 0);
+      } else if ((op == PUSH || op == POP) && na == 1 && s0->k == XOp::Reg) {
+        xEnc(pw, 0, op == PUSH ? 0x50 : 0x58, nullptr, 0, *s0, true, 0, 0);
+      } else if ((op == PUSH || op == POP) && na == 1 && s0->k == XOp::Mem) {
+        xEnc(pw, 0, op == PUSH ? 0xFF : 0x8F, nullptr, op == PUSH ? 6 : 0, *s0, false, 0, 0);
+      } else if (op == PUSH && na == 1 && s0->k == XOp::Imm) {
+        i64 v = immOk(*s0, w);
+        if (v >= -128 && v <= 127)
+          xEnc(pw, 0, 0x6A, nullptr, 0, none, false, v, 1);
+        else
+          xEnc(pw, 0, 0x68, nullptr, 0, none, false, v, w == 2 ? 2 : 4);
+      } else if ((op == XADD || op == CMPXCHG) && na == 2 && s0->k == XOp::Reg && rmDst) {
+        xEnc(w, 0, (op == XADD ? 0x0FC0 : 0x0FB0) + !b8, s0, 0, *s1, false, 0, 0);
+      } else
+        bad("unsupported operands", line);
+      continue;
+    }
+    if (isArm64) {
+      static const struct {
+        const char* mn;
+        u32 enc;
+      } plain[] = {{"nop", 0xD503201F}, {"yield", 0xD503203F}, {"wfe", 0xD503205F}, {"wfi", 0xD503207F}, {"sev", 0xD503209F}, {"sevl", 0xD50320BF}};
+      bool done = false;
+      for (const auto& p : plain)
+        if (mn == p.mn && !na)
+          emit32(p.enc), done = true;
+      if (done)
+        continue;
+      // a barrier's option: a name or #0..#15 (isb and clrex: only sy or a number)
+      auto option = [&](std::string_view s, bool names) -> u32 {
+        static const char* const opt[] = {"", "oshld", "oshst", "osh", "", "nshld", "nshst", "nsh", "", "ishld", "ishst", "ish", "", "ld", "st", "sy"};
+        i64 v;
+        for (u32 i = 0; i < countof(opt); i++)
+          if (s == opt[i] && *opt[i] && (names || i == 15))
+            return i;
+        if (s.size() > 1 && s[0] == '#' && number(s.substr(1), v) && v >= 0 && v < 16)
+          return (u32)v;
+        bad("invalid barrier option", s);
+        return 0;
+      };
+      if ((mn == "dmb" || mn == "dsb") && na == 1) {
+        emit32((mn == "dmb" ? 0xD50330BFu : 0xD503309Fu) | option(argStrs[0], true) << 8);
+        continue;
+      }
+      if ((mn == "isb" || mn == "clrex") && na <= 1) {
+        emit32((mn == "isb" ? 0xD50330DFu : 0xD503305Fu) | (na ? option(argStrs[0], false) : 15) << 8);
+        continue;
+      }
+      if ((mn == "mrs" || mn == "msr") && na == 2) {
+        // system registers: op0, op1, CRn, CRm, op2
+        static const struct {
+          const char* name;
+          u8 op0, op1, crn, crm, op2;
+        } sys[] = {{"nzcv", 3, 3, 4, 2, 0}, {"daif", 3, 3, 4, 2, 1}, {"fpcr", 3, 3, 4, 4, 0}, {"fpsr", 3, 3, 4, 4, 1}, {"tpidr_el0", 3, 3, 13, 0, 2}, {"tpidrro_el0", 3, 3, 13, 0, 3}, {"cntfrq_el0", 3, 3, 14, 0, 0}, {"cntpct_el0", 3, 3, 14, 0, 1}, {"cntvct_el0", 3, 3, 14, 0, 2}, {"ctr_el0", 3, 3, 0, 0, 1}, {"dczid_el0", 3, 3, 0, 0, 7}, {"midr_el1", 3, 0, 0, 0, 0}, {"mpidr_el1", 3, 0, 0, 0, 5}};
+        bool rd = mn == "mrs", w32;
+        std::string_view name = argStrs[rd ? 1 : 0];
+        u32 rt = aReg(argStrs[rd ? 0 : 1], w32), f = ~0u;
+        for (const auto& s : sys)
+          if (name == s.name)
+            f = (u32)s.op0 << 19 | (u32)s.op1 << 16 | (u32)s.crn << 12 | (u32)s.crm << 8 | (u32)s.op2 << 5;
+        if (f == ~0u || w32)
+          bad("unsupported system register or register", line);
+        emit32((rd ? 0xD5200000u : 0xD5000000u) | f | rt);
+        continue;
+      }
+      bad("unsupported instruction", line);
+    }
+    if (isRv64) {
+      static const struct {
+        const char* mn;
+        u32 enc;
+      } plain[] = {{"nop", 0x00000013}, {"fence.i", 0x0000100F}, {"fence.tso", 0x8330000F}, {"ecall", 0x00000073}, {"ebreak", 0x00100073}};
+      bool done = false;
+      for (const auto& p : plain)
+        if (mn == p.mn && !na)
+          emit32(p.enc), done = true;
+      if (done)
+        continue;
+      // fence's sets: letters of i, o, r, w in that order
+      auto set = [&](std::string_view s) -> u32 {
+        u32 v = 0, at = 0;
+        for (char ch : s) {
+          size_t i = std::string_view("iorw").find(ch, at);
+          if (i == std::string_view::npos)
+            bad("invalid fence set", s);
+          v |= 8u >> i, at = (u32)i + 1;
+        }
+        if (!v)
+          bad("invalid fence set", s);
+        return v;
+      };
+      if (mn == "fence" && (na == 0 || na == 2)) {
+        emit32((na ? set(argStrs[0]) << 24 | set(argStrs[1]) << 20 : 0x0FF00000u) | 0x0F);
+        continue;
+      }
+      auto csr = [&](std::string_view s) -> u32 {
+        static const struct {
+          const char* name;
+          u32 n;
+        } names[] = {{"fflags", 1}, {"frm", 2}, {"fcsr", 3}, {"cycle", 0xC00}, {"time", 0xC01}, {"instret", 0xC02}};
+        i64 v;
+        for (const auto& c : names)
+          if (s == c.name)
+            return c.n;
+        if (!number(s, v) || v < 0 || v > 0xFFF)
+          bad("unsupported CSR", s);
+        return (u32)v;
+      };
+      std::string_view rdc = mn == "rdcycle" ? "cycle" : mn == "rdtime"  ? "time"
+                                                     : mn == "rdinstret" ? "instret"
+                                                                         : "";
+      if (rdc.size() && na == 1) {
+        emit32(csr(rdc) << 20 | 2u << 12 | rReg(argStrs[0]) << 7 | 0x73);
+        continue;
+      }
+      if (mn == "csrr" && na == 2) {
+        emit32(csr(argStrs[1]) << 20 | 2u << 12 | rReg(argStrs[0]) << 7 | 0x73);
+        continue;
+      }
+      if ((mn == "csrw" || mn == "csrs" || mn == "csrc") && na == 2) {
+        emit32(csr(argStrs[0]) << 20 | rReg(argStrs[1]) << 15 | (mn == "csrw" ? 1u : mn == "csrs" ? 2u
+                                                                                                  : 3u)
+                                                                    << 12 |
+               0x73);
+        continue;
+      }
+    }
+    bad("unsupported instruction", line);
+  }
+
+  a->vol = vol || !nInsts || outs.n == 0;
+  a->code = A.slice(code);
+  a->outs = A.slice(outs);
+  a->ins = A.slice(ins);
+  a->clobs = A.slice(clobs);
+  Stmt* s = mkS(SK::Asm, l);
+  s->asm_ = a;
+  out.push(s);
+}
+
+}  // namespace rivr_c

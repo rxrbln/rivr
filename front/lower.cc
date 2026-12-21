@@ -93,9 +93,20 @@ struct Lower {
     }
   }
   // the deferred statements above 'to', the last first (they stay pending
-  // for the other ways out)
+  // for the other ways out). Steps curEhPad/curEhAction past each defer
+  // before running it so a throwing destructor never double-destroys itself
+  // and still unwinds outer defers/catches.
   RIVR_NOINLINE void runDefers(u32 to) {
+    u16 savedPad = curEhPad, savedAct = curEhAction;
+    u32 ehIdx = ehScopes.n;
     for (u32 k = defers.n; k-- > to;) {
+      if (f->hasEh && !inEhCleanup) {
+        while (ehIdx > 0 && ehScopes[ehIdx - 1].deferIdx != ~0u && ehScopes[ehIdx - 1].deferIdx >= k)
+          ehIdx--;
+        u16 op = ehIdx ? ehScopes[ehIdx - 1].padIdx : 0;
+        u16 oa = ehIdx ? ehScopes[ehIdx - 1].action : 0;
+        setEhState(op, oa);
+      }
       u32 dmark = defers.n;
       stmt(defers[k]);
       if (defers.n > dmark) {
@@ -103,12 +114,15 @@ struct Lower {
         defers.resize(dmark);
       }
     }
+    if (f->hasEh && !inEhCleanup && !cur->term())
+      setEhState(savedPad, savedAct);
   }
   Vec<u32> strGlobal;  // Sym -> global index + 1
   struct EhScope {
     Block* dispatch = nullptr;
     u16 action = 0;
     u16 padIdx = 0;
+    u32 deferIdx = ~0u;
   };
   Vec<EhScope> ehScopes;
   u16 curEhPad = 0, curEhAction = 0;
@@ -1832,7 +1846,7 @@ struct Lower {
 
   // a call's value; for an aggregate result the address of a copy
   // pieces: several results in registers are given there, not in a slot
-  RIVR_NOINLINE Inst* call(Expr* e, Vec<Inst*>* pieces = nullptr) {
+  RIVR_NOINLINE Inst* call(Expr* e, Vec<Inst*>* pieces = nullptr, Inst* sretDst = nullptr) {
     if (e->builtin && e->builtin != BI_SYSCALL)
       return builtin(e);
     if (e->builtin) {
@@ -1884,7 +1898,7 @@ struct Lower {
       callBuf.push(rval(e->a));
     Inst* res = nullptr;
     if (s.sret) {
-      res = slotAt(newSlot(ret));
+      res = sretDst ? sretDst : slotAt(newSlot(ret));
       callBuf.push(res);
     }
     for (u32 k = 0; k < e->args.n; k++)
@@ -2074,7 +2088,11 @@ struct Lower {
     case EK::Switch: {
       u32 sl = newSlot(e->ty);
       Inst* a = slotAt(sl);
+      if (e->k == EK::Block)
+        inExprBlock++;
       storeStmt(a, e->st, e->ty, f->slots[sl].align);
+      if (e->k == EK::Block)
+        inExprBlock--;
       if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
         tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
       return a;
@@ -2128,8 +2146,13 @@ struct Lower {
     case EK::Field: return load(addr(e), e->ty, e->ro ? (u8)TC_RO : lvClass(e));
     case EK::AddrOf: return addr(e->a);
     case EK::Cast: return cast(e);
+    case EK::Block: {
+      inExprBlock++;
+      Inst* r = e->ty->kind == Type::Struct ? addr(e) : valueOf(e->st);
+      inExprBlock--;
+      return r;
+    }
     case EK::If:
-    case EK::Block:
     case EK::Switch: return e->ty->kind == Type::Struct ? addr(e) : valueOf(e->st);
     case EK::Ctor: return addr(e);
     // literals are stored into memory, storeLit
@@ -2160,13 +2183,11 @@ struct Lower {
     case SK::Block: {
       Inst* v = nullptr;
       u32 vmark = scopedVars.n, mark = defers.n;
-      inExprBlock++;
       for (u32 k = 0; k < s->body.n; k++)
         if (k + 1 == s->body.n && s->tail && (!dst || s->body[k]->ty))
           v = evalStmt(s->body[k], dst, dstTy, dstAl);
         else
           stmt(s->body[k]);
-      inExprBlock--;
       runDefers(mark);
       defers.resize(mark);
       endVars(vmark);
@@ -2241,9 +2262,18 @@ struct Lower {
       storeLit(dst, e, t, al, dstUnion);
     else if (e->k == EK::Ctor)
       constructAt(dst, e, al);
-    else if (e->k == EK::Call)
-      copyMem(dst, call(e), t, e->ty, dstUnion, false);
-    else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
+    else if (e->k == EK::Call) {
+      Type* ft = e->fn ? e->fn->ty : e->a->ty->plain();
+      bool isSret = (e->fn ? sigOf(e->fn) : *typeSigs[sigOfType(ft)]).sret;
+      if (isSret && e->ty->plain() == t->plain() && !dstUnion)
+        call(e, nullptr, dst);
+      else
+        copyMem(dst, call(e), t, e->ty, dstUnion, false);
+    } else if (e->k == EK::Block) {
+      inExprBlock++;
+      storeStmt(dst, e->st, t, al);
+      inExprBlock--;
+    } else if (e->k == EK::If || e->k == EK::Switch)
       storeStmt(dst, e->st, t, al);
     else
       copyMem(dst, addr(e), t, e->ty, dstUnion, inUnion(e));
@@ -2787,6 +2817,21 @@ struct Lower {
         deadBlock();
         break;
       }
+      if (s->e && s->e->k == EK::Call && fn->ret->kind == Type::Struct && sigOf(fn).sret &&
+          s->e->ty->plain() == fn->ret->plain()) {
+        Type* ft = s->e->fn ? s->e->fn->ty : s->e->a->ty->plain();
+        bool isSret = (s->e->fn ? sigOf(s->e->fn) : *typeSigs[sigOfType(ft)]).sret;
+        if (isSret) {
+          call(s->e, nullptr, sretPtr);
+          runTempDtors(tm);
+          emitTempDtors(0);
+          runDefers(0);
+          Inst* r = sigOf(fn).retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
+          r->ty = IT_VOID;
+          deadBlock();
+          break;
+        }
+      }
       if (s->e && fn->ret->kind == Type::Struct) {
         u32 sl = newSlot(fn->ret);
         Inst* tmp = slotAt(sl);
@@ -2832,17 +2877,18 @@ struct Lower {
       u32 ehMark = ehScopes.n;
       for (Stmt* b : s->body)
         stmt(b);
+      runDefers(mark);
+      defers.resize(mark);
       if (ehScopes.n > ehMark) {
         ehScopes.resize(ehMark);
         u16 op = ehScopes.n ? ehScopes.back().padIdx : 0;
         u16 oa = ehScopes.n ? ehScopes.back().action : 0;
         setEhState(op, oa);
       }
-      runDefers(mark);
-      defers.resize(mark);
       break;
     }
     case SK::Defer: {
+      u32 dIdx = defers.n;
       defers.push(s->then_);
       if (f->hasEh && !inEhCleanup && mod.fnUnwindResume) {
         u16 outerPad = curEhPad, outerAct = curEhAction;
@@ -2872,7 +2918,7 @@ struct Lower {
         cur = savedCur;
         curEhPad = outerPad;
         curEhAction = outerAct;
-        ehScopes.push(EhScope{disp, act, padIdx});
+        ehScopes.push(EhScope{disp, act, padIdx, dIdx});
         setEhState(padIdx, act);
       }
       break;

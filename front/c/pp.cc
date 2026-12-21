@@ -215,10 +215,12 @@ struct Lexer {
         buf.clear();
         buf.put(std::string_view(s, pre));
         buf.put('"');
+        bool closed = false;
         while (q < end) {
           if (*q == ')' && (size_t)(end - q) > delim.size() + 1 &&
               std::string_view(q + 1, delim.size()) == delim && q[1 + delim.size()] == '"') {
             q += 2 + delim.size();
+            closed = true;
             break;
           }
           char ch = *q++;
@@ -238,6 +240,8 @@ struct Lexer {
             buf.put(ch);
           }
         }
+        if (!closed)
+          cError(t.loc, "unterminated raw string literal");
         buf.put('"');
         p = q;
         t.k = T_STR;
@@ -704,7 +708,7 @@ struct PP {
     StrBuf s;
     s.put(S(a.s)).put(S(b.s));
     const char* text = S(s.intern());
-    Lexer lx(text, s.size(), a.loc.file, punctSym);
+    Lexer lx(text, s.size(), a.loc.file, punctSym, cxx);
     CTok t, more;
     if (!lx.next(t) || lx.next(more))
       cError(a.loc, "pasting \"%s\" and \"%s\" does not give a token", S(a.s), S(b.s));
@@ -800,8 +804,12 @@ struct PP {
             break;
         }
         Vec<CTok> v;
-        if (av.back().n)
-          subst(m, k + 2, e, av, v);
+        if (av.back().n) {
+          Vec<CTok> vaExp;
+          expandAll(av.back(), vaExp);
+          if (vaExp.n)
+            subst(m, k + 2, e, av, v);
+        }
         if (!v.n) {
           nothing = e + 1 < to && b[e + 1].k == C_PASTE && !(glue && out.n && !nothing);
           glue = false;
@@ -956,6 +964,7 @@ struct PP {
     u32 depth = 0;
     bool unsignedChar = false;
     bool c23 = false;
+    bool cxx = false;
     struct Depth {
       Cond& c;
       Depth(Cond& x) : c(x) {
@@ -991,9 +1000,9 @@ struct PP {
         r.v = !prim(eval).v;
         return r;
       case T_IDENT:
-        if (c23 && std::string_view(S(x.s)) == "true")
+        if ((c23 || cxx) && std::string_view(S(x.s)) == "true")
           r.v = 1;
-        return r;  // not a macro: 0 (C23: true is 1, false is 0)
+        return r;  // not a macro: 0 (C23/C++: true is 1, false is 0)
       case C_NUM: {
         const char* s = S(x.s);
         bool bin = s[0] == '0' && (s[1] == 'b' || s[1] == 'B');
@@ -1242,7 +1251,30 @@ struct PP {
     expandAll(w, e);
     Vec<CTok> e2;
     foldFeatureOps(e, e2);
-    Cond c{e2, 0, l, 0, unsignedChar, c23};
+    if (cxx) {
+      for (CTok& tk : e2) {
+        if (tk.k != T_IDENT)
+          continue;
+        std::string_view sv = S(tk.s);
+        if (sv == "and")
+          tk.k = T_ANDAND;
+        else if (sv == "or")
+          tk.k = T_OROR;
+        else if (sv == "not")
+          tk.k = T_BANG;
+        else if (sv == "bitand")
+          tk.k = T_AMP;
+        else if (sv == "bitor")
+          tk.k = T_PIPE;
+        else if (sv == "xor")
+          tk.k = T_CARET;
+        else if (sv == "compl")
+          tk.k = T_TILDE;
+        else if (sv == "not_eq")
+          tk.k = T_NE;
+      }
+    }
+    Cond c{e2, 0, l, 0, unsignedChar, c23, cxx};
     Val r = c.tern(true);
     if (c.at < e2.n)
       cError(e2[c.at].loc, "'%s' is not valid in #if", S(e2[c.at].s));
@@ -1449,7 +1481,21 @@ struct PP {
       StrBuf b;
       spell(v, b);
       cError(d.loc, "#error %s", b.c_str());
-    } else if (isSym(d, sWarning) || isSym(d, sLine) || isSym(d, sIdent) || d.k == C_NUM) {
+    } else if (isSym(d, sLine)) {
+      restOfLine(v);
+      Vec<CTok> ev;
+      expandAll(v, ev);
+      if (ev.n && ev[0].k == C_NUM) {
+        u32 ln = (u32)strtoul(S(ev[0].s), nullptr, 10);
+        if (ln)
+          f->lx.loc.line = ln;
+        if (ev.n >= 2 && ev[1].k == T_STR) {
+          std::string_view sv = S(ev[1].s);
+          if (sv.size() >= 2 && sv.front() == '"' && sv.back() == '"')
+            f->lx.loc.file = strtab.intern(sv.substr(1, sv.size() - 2));
+        }
+      }
+    } else if (isSym(d, sWarning) || isSym(d, sIdent) || d.k == C_NUM) {
       restOfLine(v);
     } else {
       cError(d.loc, "unknown directive #%s", S(d.s));
