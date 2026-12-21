@@ -3865,6 +3865,7 @@ void CParser::define(Declor& d, const Spec& sp) {
   if (x)
     x->defined = true;
   Type* ft = d.ty->elem;
+  checkReturnAbi(ft->elem, d.loc);
   if (variadic(ft)) {
     if (T.cc != CC_SYSV_X64 && T.cc != CC_AAPCS64)
       cError(d.loc, "definitions of functions with '...' are not supported yet");

@@ -915,6 +915,7 @@ Expr* CParser::call(Expr* f) {
   if (f->ty->kind != Type::Fn)
     cError(l, "a call of %s, not a function", tn(f->ty));
   Type* ft = f->ty->plain();
+  checkReturnAbi(ft->elem, l);
   bool dots = variadic(ft), open = noproto(ft);
   u32 np = ft->params.n - (dots || open);
   Vec<Expr*> av;
@@ -2569,14 +2570,10 @@ Expr* CParser::primary() {
       } else if (s == "__builtin_ceilf" || s == "__builtin_floorf") {
         ps.push(types.tf32);
         rt = types.tf32;
-      } else if (s == "__builtin_frexp" || s == "__builtin_frexpl") {
-        ps.push(types.tf64);
+      } else if (s == "__builtin_frexp" || s == "__builtin_frexpf" || s == "__builtin_frexpl") {
+        rt = s.back() == 'l' ? tldouble : s.back() == 'f' ? types.tf32 : types.tf64;
+        ps.push(rt);
         ps.push(ptrTo(types.ti32));
-        rt = types.tf64;
-      } else if (s == "__builtin_frexpf") {
-        ps.push(types.tf32);
-        ps.push(ptrTo(types.ti32));
-        rt = types.tf32;
       } else {
         rt = types.tvoid;
       }

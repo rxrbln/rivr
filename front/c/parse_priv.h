@@ -1373,6 +1373,15 @@ struct CParser {
       cError(l, "long double is not supported yet");
   }
 
+  void checkReturnAbi(Type* t, const Loc& l) {
+    if (unevalDepth)
+      return;
+    if (complexElemOf(t) == tldouble)
+      cError(l, "returning complex long double is not supported yet");
+    if (t->plain() == tldouble)
+      cError(l, "long double is not supported yet");
+  }
+
   bool isType(u32 n = 0);
 
   // attributes that only advise are skipped; layout/linkage ones are parsed
