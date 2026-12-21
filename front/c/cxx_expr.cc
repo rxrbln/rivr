@@ -941,7 +941,7 @@ Expr* CParser::call(Expr* f) {
               a = cxxPtrAdjust(addrOf(a, types.ptr(ae)), pt, (i64)boff, l);
             else
               a = convert(a, pt, "argument");
-          } else if (ae == pe && !isPtr(ae)) {
+          } else if (ae == pe && !isPtr(ae) && !isNullConst(a)) {
             Vec<Stmt*> tmpSs;
             a = cxxBindRef(a, pe, true, tmpSs, l);
             if (tmpSs.n)
