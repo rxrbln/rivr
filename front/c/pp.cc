@@ -1103,7 +1103,12 @@ struct PP {
           "__builtin_memmove",
           "__builtin_memset",
           "__builtin_memcmp",
+          "__builtin_memchr",
           "__builtin_strlen",
+          "__builtin_strcmp",
+          "__builtin_strncmp",
+          "__builtin_strcpy",
+          "__builtin_strchr",
           "__builtin_alloca",
           "__builtin_offsetof",
           "__builtin_add_overflow",
@@ -1119,8 +1124,47 @@ struct PP {
           "__builtin_nanf",
           "__builtin_fabs",
           "__builtin_fabsf",
+          "__builtin_fabsl",
           "__builtin_sqrt",
           "__builtin_sqrtf",
+          "__builtin_sqrtl",
+          "__builtin_ceil",
+          "__builtin_ceilf",
+          "__builtin_floor",
+          "__builtin_floorf",
+          "__builtin_abort",
+          "__builtin_vsnprintf",
+          "__builtin_addressof",
+          "__is_same",
+          "__is_same_as",
+          "__is_base_of",
+          "__is_class",
+          "__is_enum",
+          "__is_union",
+          "__is_empty",
+          "__is_polymorphic",
+          "__is_abstract",
+          "__is_final",
+          "__is_pod",
+          "__is_trivial",
+          "__is_standard_layout",
+          "__is_literal_type",
+          "__is_aggregate",
+          "__is_trivially_copyable",
+          "__is_trivially_destructible",
+          "__is_trivially_constructible",
+          "__is_trivially_assignable",
+          "__has_trivial_constructor",
+          "__has_trivial_copy",
+          "__has_trivial_assign",
+          "__has_trivial_destructor",
+          "__has_virtual_destructor",
+          "__has_unique_object_representations",
+          "__is_constructible",
+          "__is_assignable",
+          "__is_nothrow_constructible",
+          "__is_nothrow_assignable",
+          "__is_convertible",
       };
       for (const char* b : bs)
         if (n == b)
@@ -1519,6 +1563,7 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   // stdatomic.h's lock-free: atomic instructions (SPARC V7/V8's helpers take a lock)
   def("__rivr_atomic_lock_free", T.features & (FT_ATOMIC | FT_CAS) ? "2" : "0");
   if (cxx) {
+    def("_GNU_SOURCE", "1");
     def("__cplusplus", cxxStd >= 2017 ? "201703L" : cxxStd >= 2014 ? "201402L"
                                                 : cxxStd >= 2011   ? "201103L"
                                                                    : "199711L");
@@ -1545,6 +1590,17 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   } else
     def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : "201112L");
   def("__CHAR_BIT__", "8");
+  def("__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "1");
+  def("__GCC_ATOMIC_BOOL_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_CHAR_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_CHAR16_T_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_CHAR32_T_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_WCHAR_T_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_SHORT_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_INT_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_LONG_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_LLONG_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_POINTER_LOCK_FREE", "2");
   if (T.pe) {
     def("_WIN32");
     if (w64)
@@ -1571,6 +1627,61 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
                                                       : "unsigned int");
   def("__INTPTR_TYPE__", l64 ? "long" : w64 ? "long long"
                                             : "int");
+  def("__INTMAX_TYPE__", l64 ? "long" : "long long");
+  def("__UINTMAX_TYPE__", l64 ? "unsigned long" : "unsigned long long");
+  def("__INTMAX_MAX__", l64 ? "9223372036854775807L" : "9223372036854775807LL");
+  def("__UINTMAX_MAX__", l64 ? "18446744073709551615UL" : "18446744073709551615ULL");
+  def("__SCHAR_MAX__", "127");
+  def("__SHRT_MAX__", "32767");
+  def("__INT_MAX__", "2147483647");
+  def("__LONG_MAX__", l64 ? "9223372036854775807L" : "2147483647L");
+  def("__LONG_LONG_MAX__", "9223372036854775807LL");
+  def("__WCHAR_MAX__", T.pe ? "65535" : isTarget("arm") ? "4294967295U"
+                                                        : "2147483647");
+  def("__SIZE_MAX__", l64 ? "18446744073709551615UL" : w64 ? "18446744073709551615ULL"
+                                                           : "4294967295U");
+  def("__PTRDIFF_MAX__", l64 ? "9223372036854775807L" : w64 ? "9223372036854775807LL"
+                                                            : "2147483647");
+  def("__FLT_RADIX__", "2");
+  def("__FLT_MANT_DIG__", "24");
+  def("__FLT_DIG__", "6");
+  def("__FLT_MIN_EXP__", "(-125)");
+  def("__FLT_MAX_EXP__", "128");
+  def("__FLT_MIN_10_EXP__", "(-37)");
+  def("__FLT_MAX_10_EXP__", "38");
+  def("__FLT_MIN__", "1.17549435082228750796873653722224568e-38F");
+  def("__FLT_MAX__", "3.40282346638528859811704183484516925e+38F");
+  def("__FLT_EPSILON__", "1.19209289550781250000000000000000000e-7F");
+  def("__FLT_DENORM_MIN__", "1.40129846432481707092372958328991613e-45F");
+  def("__FLT_HAS_INFINITY__", "1");
+  def("__FLT_HAS_QUIET_NAN__", "1");
+  def("__FLT_HAS_DENORM__", "1");
+  def("__DBL_MANT_DIG__", "53");
+  def("__DBL_DIG__", "15");
+  def("__DBL_MIN_EXP__", "(-1021)");
+  def("__DBL_MAX_EXP__", "1024");
+  def("__DBL_MIN_10_EXP__", "(-307)");
+  def("__DBL_MAX_10_EXP__", "308");
+  def("__DBL_MIN__", "2.22507385850720138309023271733240406e-308");
+  def("__DBL_MAX__", "1.79769313486231570814527423731704357e+308");
+  def("__DBL_EPSILON__", "2.22044604925031308084726333618164062e-16");
+  def("__DBL_DENORM_MIN__", "4.94065645841246544176568792868221372e-324");
+  def("__DBL_HAS_INFINITY__", "1");
+  def("__DBL_HAS_QUIET_NAN__", "1");
+  def("__DBL_HAS_DENORM__", "1");
+  def("__LDBL_MANT_DIG__", "53");
+  def("__LDBL_DIG__", "15");
+  def("__LDBL_MIN_EXP__", "(-1021)");
+  def("__LDBL_MAX_EXP__", "1024");
+  def("__LDBL_MIN_10_EXP__", "(-307)");
+  def("__LDBL_MAX_10_EXP__", "308");
+  def("__LDBL_MIN__", "2.22507385850720138309023271733240406e-308L");
+  def("__LDBL_MAX__", "1.79769313486231570814527423731704357e+308L");
+  def("__LDBL_EPSILON__", "2.22044604925031308084726333618164062e-16L");
+  def("__LDBL_DENORM_MIN__", "4.94065645841246544176568792868221372e-324L");
+  def("__LDBL_HAS_INFINITY__", "1");
+  def("__LDBL_HAS_QUIET_NAN__", "1");
+  def("__LDBL_HAS_DENORM__", "1");
   def("__WCHAR_TYPE__", T.pe ? "unsigned short" : isTarget("arm") ? "unsigned int"
                                                                   : "int");
   def("__ORDER_LITTLE_ENDIAN__", "1234");
