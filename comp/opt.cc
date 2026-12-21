@@ -8909,6 +8909,7 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged) {
   head.assign(f->nextId, 0);
   Vec<Pair<u32, u32>> link;
   link.add();
+  bool keepVaSave = false;
   for (u32 k = 0; k < addrs.n; k++) {
     u32 s = (u32)addrs[k]->imm, mark = s + 1;
     stamp[addrs[k]->id] = mark;
@@ -8928,6 +8929,12 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged) {
     }
     if ((k + 1 < addrs.n && addrs[k + 1]->imm == (i64)s) || !occs.n)
       continue;
+    if (s == f->vaSaveSlot) {
+      // The prologue writes this slot before any IR use.
+      keepVaSave = true;
+      occs.clear();
+      continue;
+    }
     cand[s] = (i32)slot.n;
     slot.push(s);
     esc.push((u8)0);
@@ -9079,8 +9086,10 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied, bool* merged) {
   if (slot.n >= 2)
     color();
   // slots nothing uses need no memory
+  if (!keepVaSave)
+    f->vaSaveSlot = ~0u;
   for (u32 s = 0; s < ns; s++)
-    if (cand[s] < 0)
+    if (s != f->vaSaveSlot && cand[s] < 0)
       f->slots[s] = Slot{0, 1};
   for (DbgVar& v : f->dbgVars)
     if (v.slot >= 0)

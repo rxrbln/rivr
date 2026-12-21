@@ -581,7 +581,13 @@ struct Lower {
     }
     if (e->builtin == BI_VASTART) {
       Inst* ap = rval(e->args[0]);
-      Inst* s = emit(Op::VaStart, ap, vaSave ? vaSave : ap);
+      Inst* save = ap;
+      if (M.cc != CC_I386) {
+        if (f->vaSaveSlot == ~0u)
+          f->vaSaveSlot = addSlot(M.cc == CC_AAPCS64 ? 192u : 176u, 16);
+        save = slotAt(f->vaSaveSlot);
+      }
+      Inst* s = emit(Op::VaStart, ap, save);
       s->ty = IT_VOID;
       memSync();
       mem.clear();
@@ -1190,7 +1196,6 @@ struct Lower {
   Vec<AbiSig> sigs;
   Vec<u8> sigDone;
   Inst* sretPtr = nullptr;  // the hidden result pointer of this function
-  Inst* vaSave = nullptr;   // register save area slot of a variadic function
 
   // scalar fields of an aggregate at their offsets, overlapping in unions;
   // depth 1 are its own fields, in marks those within arrays (1) and unions (2)
@@ -3457,13 +3462,6 @@ struct Lower {
     };
     sretPtr = sig.sret ? arg(IT_W) : nullptr;
     f->sret = sig.sret;
-    vaSave = nullptr;
-    // (i386: all arguments are in memory)
-    if (f->variadic && M.cc != CC_I386) {
-      u32 id = addSlot(M.cc == CC_AAPCS64 ? 192u : 176u, 16);
-      f->vaSaveSlot = id;
-      vaSave = slotAt(id);
-    }
     for (AbiPart& p : sig.params)
       for (AbiPiece& x : p.pieces)
         pargs.push(arg(x.ty));
