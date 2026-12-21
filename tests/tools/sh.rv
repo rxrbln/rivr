@@ -15,6 +15,7 @@ import std.string;
 import std.bufio;
 import std.vector;
 import std.map;
+import std.term;
 import std.termios;
 
 // --- string and dynamic buffer helpers (POD, safe inside Vec/Map) ---
@@ -5718,10 +5719,453 @@ fn i64 eval_string(*Shell sh, *u8 src) {
     sh.last_status
 }
 
+// --- interactive line editor, history and tab completion ---
+
+const isize HIST_MAX = 128;
+
+fn bool is_delim_ch(u8 c) {
+    c == ' ' || c == '\t' || c == ';' || c == '|' || c == '&' || c == '<' || c == '>' || c == '(' ||
+        c == ')'
+}
+
+fn redraw_line(*u8 ps1, *String line, isize cur) {
+    String out;
+    out.push('\r');
+    if (ps1 != null)
+        out.append(ps1);
+    if (line.len() > 0)
+        out.append(line.c(), line.len());
+    out.append(TERM_CLEAR_EOL);
+    isize tail = line.len() - cur;
+    if tail > 0 {
+        [32]u8 esc;
+        isize n = snprintf(&esc[0], sizeof(esc) as isize, "\x1b[%dD", tail as i64);
+        if (n > 0)
+            out.append(&esc[0], n);
+    }
+    write(stderr, out.c(), out.len() as i64);
+}
+
+fn add_completion(*Vec<*u8> out, *u8 s) {
+    for (isize i = 0; i < out.len(); i += 1)
+        if (strcmp(*out.at(i), s) == 0)
+            return;
+    out.push(dup_cstr(s));
+}
+
+fn collect_dir_matches(*Vec<*u8> out, *u8 dir_path, *u8 pfx, isize pfx_len, bool dirs_slash,
+                       bool exec_only) {
+    Dir d(dir_path);
+    if (!d.ok())
+        return;
+    *u8 name = null;
+    u8 dtype = 0;
+    while d.next(&name, &dtype) {
+        if (name[0] == '.' && (pfx_len == 0 || pfx[0] != '.'))
+            continue;
+        isize nlen = strlen(name) as isize;
+        if (nlen < pfx_len || mem_cmp(name, pfx, pfx_len) != 0)
+            continue;
+        bool is_d = dtype == DT_DIR;
+        if !is_d && (dirs_slash || exec_only) {
+            String full;
+            full.append(dir_path);
+            if (full.len() > 0 && full.c()[full.len() - 1] != '/')
+                full.push('/');
+            full.append(name, nlen);
+            Stat st;
+            if stat(full.c(), &st) == 0 {
+                if (st.is_dir())
+                    is_d = true;
+                else if (exec_only && (st.mode & 0o111) == 0)
+                    continue;
+            }
+        }
+        if (exec_only && is_d)
+            continue;
+        String cand;
+        cand.append(name, nlen);
+        if (dirs_slash && is_d)
+            cand.push('/');
+        add_completion(out, cand.c());
+    }
+}
+
+fn tab_complete(*Shell sh, *u8 ps1, *String line, *isize cur) {
+    isize c = *cur;
+    isize tok_start = c;
+    while (tok_start > 0 && !is_delim_ch(line.c()[tok_start - 1]))
+        tok_start -= 1;
+    isize tok_len = c - tok_start;
+    *u8 tok = &line.c()[tok_start];
+
+    // Check if this token is in command position (only spaces or a command separator before it).
+    isize p = tok_start;
+    while (p > 0 && (line.c()[p - 1] == ' ' || line.c()[p - 1] == '\t'))
+        p -= 1;
+    bool is_cmd = p == 0 || line.c()[p - 1] == ';' || line.c()[p - 1] == '|' ||
+        line.c()[p - 1] == '&' || line.c()[p - 1] == '(';
+
+    isize slash = -1;
+    for (isize i = 0; i < tok_len; i += 1)
+        if (tok[i] == '/')
+            slash = i;
+
+    Vec<*u8> matches;
+    isize replace_from = tok_start;
+    isize pfx_len = tok_len;
+
+    if is_cmd && slash < 0 {
+        *u8 builtins =
+            "cd pwd echo printf export unset set shift exit return eval exec read test true false type alias unalias umask trap wait kill local readonly source";
+        isize bi = 0;
+        while builtins[bi] != 0 {
+            while (builtins[bi] == ' ')
+                bi += 1;
+            isize bs = bi;
+            while (builtins[bi] != 0 && builtins[bi] != ' ')
+                bi += 1;
+            isize bl = bi - bs;
+            if bl >= tok_len && mem_cmp(&builtins[bs], tok, tok_len) == 0 {
+                *u8 nm = dup_bytes(&builtins[bs], bl);
+                add_completion(&matches, nm);
+                free(nm);
+            }
+        }
+        *u8 path = sh.get_var("PATH");
+        if (path == null || path[0] == 0)
+            path = "/ext2/bin:/boot:/bin:/usr/bin";
+        isize pi = 0;
+        while path[pi] != 0 {
+            isize ps = pi;
+            while (path[pi] != 0 && path[pi] != ':')
+                pi += 1;
+            isize pl = pi - ps;
+            *u8 dir = if (pl > 0) dup_bytes(&path[ps], pl) else dup_cstr(".");
+            collect_dir_matches(&matches, dir, tok, tok_len, false, true);
+            free(dir);
+            if (path[pi] == ':')
+                pi += 1;
+        }
+    } else {
+        *u8 dir = null;
+        if slash < 0 {
+            dir = dup_cstr(".");
+            replace_from = tok_start;
+            pfx_len = tok_len;
+        } else {
+            dir = if (slash == 0) dup_cstr("/") else dup_bytes(tok, slash);
+            replace_from = tok_start + slash + 1;
+            pfx_len = tok_len - slash - 1;
+        }
+        collect_dir_matches(&matches, dir, &line.c()[replace_from], pfx_len, true, false);
+        free(dir);
+    }
+
+    if (matches.len() == 0)
+        return;
+
+    // Insertion-sort matches lexicographically.
+    for (isize i = 1; i < matches.len(); i += 1) {
+        *u8 key = *matches.at(i);
+        isize j = i - 1;
+        while j >= 0 && strcmp(*matches.at(j), key) > 0 {
+            matches.data()[j + 1] = *matches.at(j);
+            j -= 1;
+        }
+        matches.data()[j + 1] = key;
+    }
+
+    // Find longest common prefix across all matches.
+    *u8 first = *matches.at(0);
+    isize lcp = strlen(first) as isize;
+    for (isize i = 1; i < matches.len(); i += 1) {
+        *u8 m = *matches.at(i);
+        isize k = 0;
+        while (k < lcp && m[k] != 0 && first[k] == m[k])
+            k += 1;
+        lcp = k;
+    }
+
+    if lcp > pfx_len || matches.len() == 1 {
+        String next;
+        if (replace_from > 0)
+            next.append(line.c(), replace_from);
+        next.append(first, lcp);
+        bool add_sp = matches.len() == 1 && (lcp == 0 || first[lcp - 1] != '/');
+        if (add_sp)
+            next.push(' ');
+        isize new_cur = next.len();
+        if (c < line.len())
+            next.append(&line.c()[c], line.len() - c);
+        line.clear();
+        line.append(next.c(), next.len());
+        *cur = new_cur;
+        redraw_line(ps1, line, *cur);
+    } else {
+        write(stderr, "\r\n", 2);
+        for (isize i = 0; i < matches.len(); i += 1) {
+            if (i > 0)
+                write(stderr, "  ", 2);
+            *u8 m = *matches.at(i);
+            write(stderr, m, strlen(m));
+        }
+        write(stderr, "\r\n", 2);
+        redraw_line(ps1, line, *cur);
+    }
+
+    for (isize i = 0; i < matches.len(); i += 1)
+        free(*matches.at(i));
+}
+
+fn hist_push(*Vec<*u8> hist, *u8 s) {
+    isize n = strlen(s) as isize;
+    while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r'))
+        n -= 1;
+    if (n == 0)
+        return;
+    if hist.len() > 0 {
+        *u8 last = *hist.at(hist.len() - 1);
+        if (strlen(last) as isize == n && mem_cmp(last, s, n) == 0)
+            return;
+    }
+    if hist.len() >= HIST_MAX {
+        free(*hist.at(0));
+        for (isize i = 1; i < hist.len(); i += 1)
+            hist.data()[i - 1] = *hist.at(i);
+        hist.pop();
+    }
+    hist.push(dup_bytes(s, n));
+}
+
+fn bool read_interactive_line(*Shell sh, *Vec<*u8> hist, *String out) {
+    out.clear();
+    *u8 ps1 = sh.get_var("PS1");
+    if (ps1 == null)
+        ps1 = "$ ";
+
+    Tty tty;
+    if !tty.enter_raw() {
+        write(stderr, ps1, strlen(ps1));
+        bool got = false;
+        [1]u8 ch;
+        while true {
+            i64 r = read(stdin, &ch[0], 1);
+            if (r == -EINTR)
+                continue;
+            if (r <= 0)
+                break;
+            got = true;
+            out.push(ch[0]);
+            if (ch[0] == '\n')
+                break;
+        }
+        return got;
+    }
+
+    String line;
+    String draft;
+    isize cur = 0;
+    isize hpos = hist.len();
+    redraw_line(ps1, &line, cur);
+
+    while true {
+        i32 k = tty.read_key();
+        if k == KEY_EOF {
+            if (line.len() == 0)
+                return false;
+            write(stderr, "\r\n", 2);
+            out.append(line.c(), line.len());
+            out.push('\n');
+            return true;
+        }
+        if k == '\r' || k == '\n' {
+            write(stderr, "\r\n", 2);
+            out.append(line.c(), line.len());
+            out.push('\n');
+            return true;
+        }
+        if k == KEY_CTRL_C {
+            write(stderr, "^C\r\n", 4);
+            sh.last_status = 130;
+            line.clear();
+            cur = 0;
+            hpos = hist.len();
+            redraw_line(ps1, &line, cur);
+            continue;
+        }
+        if k == KEY_CTRL_D {
+            if line.len() == 0 {
+                write(stderr, "\r\n", 2);
+                return false;
+            }
+            if cur < line.len() {
+                String next;
+                if (cur > 0)
+                    next.append(line.c(), cur);
+                if (cur + 1 < line.len())
+                    next.append(&line.c()[cur + 1], line.len() - cur - 1);
+                line.clear();
+                line.append(next.c(), next.len());
+                redraw_line(ps1, &line, cur);
+            }
+            continue;
+        }
+        if k == KEY_BS || k == KEY_DEL_BS {
+            if cur > 0 {
+                String next;
+                if (cur > 1)
+                    next.append(line.c(), cur - 1);
+                if (cur < line.len())
+                    next.append(&line.c()[cur], line.len() - cur);
+                line.clear();
+                line.append(next.c(), next.len());
+                cur -= 1;
+                redraw_line(ps1, &line, cur);
+            }
+            continue;
+        }
+        if k == KEY_DEL {
+            if cur < line.len() {
+                String next;
+                if (cur > 0)
+                    next.append(line.c(), cur);
+                if (cur + 1 < line.len())
+                    next.append(&line.c()[cur + 1], line.len() - cur - 1);
+                line.clear();
+                line.append(next.c(), next.len());
+                redraw_line(ps1, &line, cur);
+            }
+            continue;
+        }
+        if k == KEY_LEFT || k == KEY_CTRL_B {
+            if cur > 0 {
+                cur -= 1;
+                write(stderr, "\x1b[D", 3);
+            }
+            continue;
+        }
+        if k == KEY_RIGHT || k == KEY_CTRL_F {
+            if cur < line.len() {
+                cur += 1;
+                write(stderr, "\x1b[C", 3);
+            }
+            continue;
+        }
+        if k == KEY_HOME || k == 1 {  // Home / Ctrl-A
+            cur = 0;
+            redraw_line(ps1, &line, cur);
+            continue;
+        }
+        if k == KEY_END || k == 5 {  // End / Ctrl-E
+            cur = line.len();
+            redraw_line(ps1, &line, cur);
+            continue;
+        }
+        if k == KEY_CTRL_U {  // Kill to start of line
+            if cur > 0 {
+                String next;
+                if (cur < line.len())
+                    next.append(&line.c()[cur], line.len() - cur);
+                line.clear();
+                line.append(next.c(), next.len());
+                cur = 0;
+                redraw_line(ps1, &line, cur);
+            }
+            continue;
+        }
+        if k == 11 {  // Ctrl-K: kill to end of line
+            if cur < line.len() {
+                String next;
+                if (cur > 0)
+                    next.append(line.c(), cur);
+                line.clear();
+                line.append(next.c(), next.len());
+                redraw_line(ps1, &line, cur);
+            }
+            continue;
+        }
+        if k == 23 {  // Ctrl-W: delete previous word
+            if cur > 0 {
+                isize p = cur;
+                while (p > 0 && line.c()[p - 1] == ' ')
+                    p -= 1;
+                while (p > 0 && line.c()[p - 1] != ' ')
+                    p -= 1;
+                String next;
+                if (p > 0)
+                    next.append(line.c(), p);
+                if (cur < line.len())
+                    next.append(&line.c()[cur], line.len() - cur);
+                line.clear();
+                line.append(next.c(), next.len());
+                cur = p;
+                redraw_line(ps1, &line, cur);
+            }
+            continue;
+        }
+        if k == 12 {  // Ctrl-L: clear screen and redraw
+            write(stderr, TERM_CLEAR_SCREEN, strlen(TERM_CLEAR_SCREEN));
+            redraw_line(ps1, &line, cur);
+            continue;
+        }
+        if k == KEY_UP || k == 16 {  // Up / Ctrl-P
+            if hpos > 0 {
+                if hpos == hist.len() {
+                    draft.clear();
+                    draft.append(line.c(), line.len());
+                }
+                hpos -= 1;
+                line.clear();
+                line.append(*hist.at(hpos));
+                cur = line.len();
+                redraw_line(ps1, &line, cur);
+            }
+            continue;
+        }
+        if k == KEY_DOWN || k == 14 {  // Down / Ctrl-N
+            if hpos < hist.len() {
+                hpos += 1;
+                line.clear();
+                if (hpos < hist.len())
+                    line.append(*hist.at(hpos));
+                else
+                    line.append(draft.c(), draft.len());
+                cur = line.len();
+                redraw_line(ps1, &line, cur);
+            }
+            continue;
+        }
+        if k == '\t' {
+            tab_complete(sh, ps1, &line, &cur);
+            continue;
+        }
+        if k >= 32 && k < 127 {
+            if cur == line.len() {
+                line.push(k as u8);
+                cur += 1;
+                u8 b = k as u8;
+                write(stderr, &b, 1);
+            } else {
+                String next;
+                if (cur > 0)
+                    next.append(line.c(), cur);
+                next.push(k as u8);
+                next.append(&line.c()[cur], line.len() - cur);
+                line.clear();
+                line.append(next.c(), next.len());
+                cur += 1;
+                redraw_line(ps1, &line, cur);
+            }
+        }
+    }
+    false
+}
+
 // --- main ---
 
 fn isize main(isize argc, **u8 argv) {
-    **u8 envp = &argv[argc + 1];
+    **u8 envp = if (argv != null) &argv[argc + 1] else null;
     Map<StrKey, Var> vars(hash_strkey, eq_strkey);
     Map<StrKey, *Node> funcs(hash_strkey, eq_strkey);
     Map<StrKey, *u8> aliases(hash_strkey, eq_strkey);
@@ -5807,28 +6251,16 @@ fn isize main(isize argc, **u8 argv) {
         sh.interactive = true;
         if (sh.get_var("PS1") == null)
             sh.set_var("PS1", "$ ", false, false);
+        Vec<*u8> hist;
+        String line;
         while !sh.exiting {
-            *u8 ps1 = sh.get_var("PS1");
-            if (ps1 != null)
-                write(stderr, ps1, strlen(ps1));
-            String line;
-            bool got = false;
-            [1]u8 ch;
-            while true {
-                i64 r = read(stdin, &ch[0], 1);
-                if (r == -EINTR)
-                    continue;
-                if (r <= 0)
-                    break;
-                got = true;
-                line.push(ch[0]);
-                if (ch[0] == '\n')
-                    break;
-            }
-            if (!got)
+            if (!read_interactive_line(&sh, &hist, &line))
                 break;
+            hist_push(&hist, line.c());
             eval_string(&sh, line.c());
         }
+        for (isize hi = 0; hi < hist.len(); hi += 1)
+            free(*hist.at(hi));
         return run_exit_trap(&sh) as isize;
     }
 
