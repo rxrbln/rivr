@@ -1531,6 +1531,9 @@ static u32 elfHash(const char* s) {
 
 // default ELF PT_INTERP path on Linux for each target architecture
 static const char* defaultElfInterp(const ObjTarget& T) {
+  std::string_view tn(T.name ? T.name : "");
+  if (tn.size() > 5 && svSub(tn, tn.size() - 5) == "-krnl")
+    return "/boot/ld.so";
   switch (T.elfMachine) {
   case EM_X86_64: return "/lib64/ld-linux-x86-64.so.2";
   case EM_AARCH64: return "/lib/ld-linux-aarch64.so.1";

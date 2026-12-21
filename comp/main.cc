@@ -582,6 +582,23 @@ int main(int argc, char** argv) {
   opt.object = object;
   opt.shared = shared;
   opt.dynamic = (dynElf && !shared) || (jit && needed.n && !T->pe);
+  std::string_view tn(T->name ? T->name : "");
+  if (tn.size() > 5 && svSub(tn, tn.size() - 5) == "-krnl" && needed.n) {
+    bool hasLibc = false;
+    u32 w = 0;
+    for (u32 k = 0; k < needed.n; k++) {
+      std::string_view n(needed[k]);
+      if (n == "libc.so.6" || n == "libm.so.6" || n == "libc.so") {
+        if (!hasLibc) {
+          needed[w++] = "libc.so";
+          hasLibc = true;
+        }
+      } else {
+        needed[w++] = needed[k];
+      }
+    }
+    needed.n = w;
+  }
   for (const char* n : needed)
     if (std::string_view(n).substr(0, 7) == "libc.so")
       opt.libcExit = opt.dynamic && !jit;
