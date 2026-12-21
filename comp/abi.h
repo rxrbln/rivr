@@ -24,11 +24,12 @@ struct AbiArg {
   static constexpr bool zeroInit = true;
   u8 ty = IT_VOID;
   u32 size = 0;
-  u32 align = 0;        // of the aggregate (AAPCS32 places 8-byte aligned ones at even registers)
-  bool unions = false;  // holds a union
-  bool multi = false;   // several results: each in its own register, like arguments
-  bool ptr = false;     // a pointer scalar
-  bool count = false;   // the vector registers used by a call of '...' (x86-64: in al)
+  u32 align = 0;            // of the aggregate (AAPCS32 places 8-byte aligned ones at even registers)
+  bool unions = false;      // holds a union
+  bool multi = false;       // several results: each in its own register, like arguments
+  bool nonTrivial = false;  // C++ non-trivial return: always via sret
+  bool ptr = false;         // a pointer scalar
+  bool count = false;       // the vector registers used by a call of '...' (x86-64: in al)
   Vec<AbiLeaf> leaves;
 };
 

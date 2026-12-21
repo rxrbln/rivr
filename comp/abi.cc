@@ -1103,7 +1103,7 @@ struct Abi {
   void run(const Vec<AbiArg>& params, const AbiArg& ret) {
     // the result's registers, or a hidden pointer to its memory first
     if (ret.ty == IT_VOID && ret.size) {
-      if (!(ret.multi ? retMulti(ret, sig.ret) : retAggregate(ret, sig.ret))) {
+      if (ret.nonTrivial || !(ret.multi ? retMulti(ret, sig.ret) : retAggregate(ret, sig.ret))) {
         sig.ret.pieces.clear();
         sig.sret = true;
         sig.retPtr = M.cc == CC_SYSV_X64 || M.cc == CC_MS_X64 || M.cc == CC_O32 || M.cc == CC_N64 || M.cc == CC_I860 || M.cc == CC_I386;

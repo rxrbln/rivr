@@ -146,6 +146,7 @@ enum Builtin : u8 { BI_NONE,
                     BI_STACK_RESTORE,
                     BI_ATOMIC_LOAD,
                     BI_ATOMIC_STORE,
+                    BI_SRET_ADDR,
                     BI_COUNT };
 enum class EK : u8 { Int,
                      Float,
@@ -342,7 +343,8 @@ struct StructDecl {
   u32 align = 1;
   u8 state = 0;  // layout: 0 not yet, 1 in progress, 2 done
   bool isUnion = false;
-  bool multi = false;  // the hidden struct of a function's results
+  bool multi = false;       // the hidden struct of a function's results
+  bool nonTrivial = false;  // C++ non-trivial copy/move/dtor: returned via sret
   bool pub = false;
   StructDecl* nextSame = nullptr;  // other declarations of the name
   Generic* gen = nullptr;          // an instance: its generic and arguments

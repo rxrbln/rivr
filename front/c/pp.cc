@@ -54,7 +54,7 @@ struct Punct {
   u16 k;
 };
 constexpr Punct puncts[] = {
-    {"...", T_ELLIPSIS}, {"<<=", T_SHLEQ}, {">>=", T_SHREQ}, {"->", C_ARROW}, {"++", C_INC}, {"--", C_DEC}, {"<<", T_SHL}, {">>", T_SHR}, {"<=", T_LE}, {">=", T_GE}, {"==", T_EQ}, {"!=", T_NE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"*=", T_STAREQ}, {"/=", T_SLASHEQ}, {"%=", T_PERCENTEQ}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ}, {"&=", T_AMPEQ}, {"^=", T_CARETEQ}, {"|=", T_PIPEEQ}, {"##", C_PASTE}, {"::", C_DCOLON}, {"[", T_LBRACK}, {"]", T_RBRACK}, {"(", T_LPAREN}, {")", T_RPAREN}, {"{", T_LBRACE}, {"}", T_RBRACE}, {".", T_DOT}, {"&", T_AMP}, {"*", T_STAR}, {"+", T_PLUS}, {"-", T_MINUS}, {"~", T_TILDE}, {"!", T_BANG}, {"/", T_SLASH}, {"%", T_PERCENT}, {"<", T_LT}, {">", T_GT}, {"^", T_CARET}, {"|", T_PIPE}, {"?", C_QUEST}, {":", T_COLON}, {";", T_SEMI}, {"=", T_ASSIGN}, {",", T_COMMA}, {"#", C_HASH}};
+    {"...", T_ELLIPSIS}, {"<=>", C_SPACESHIP}, {"<<=", T_SHLEQ}, {">>=", T_SHREQ}, {"->", C_ARROW}, {"++", C_INC}, {"--", C_DEC}, {"<<", T_SHL}, {">>", T_SHR}, {"<=", T_LE}, {">=", T_GE}, {"==", T_EQ}, {"!=", T_NE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"*=", T_STAREQ}, {"/=", T_SLASHEQ}, {"%=", T_PERCENTEQ}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ}, {"&=", T_AMPEQ}, {"^=", T_CARETEQ}, {"|=", T_PIPEEQ}, {"##", C_PASTE}, {"::", C_DCOLON}, {"[", T_LBRACK}, {"]", T_RBRACK}, {"(", T_LPAREN}, {")", T_RPAREN}, {"{", T_LBRACE}, {"}", T_RBRACE}, {".", T_DOT}, {"&", T_AMP}, {"*", T_STAR}, {"+", T_PLUS}, {"-", T_MINUS}, {"~", T_TILDE}, {"!", T_BANG}, {"/", T_SLASH}, {"%", T_PERCENT}, {"<", T_LT}, {">", T_GT}, {"^", T_CARET}, {"|", T_PIPE}, {"?", C_QUEST}, {":", T_COLON}, {";", T_SEMI}, {"=", T_ASSIGN}, {",", T_COMMA}, {"#", C_HASH}};
 
 struct PunctTab {
   static constexpr u32 N = sizeof(puncts) / sizeof(puncts[0]);
@@ -1464,13 +1464,14 @@ int cPrec(u16 k) {
   case T_LE:
   case T_GT:
   case T_GE: return 7;
+  case C_SPACESHIP: return 8;
   case T_SHL:
-  case T_SHR: return 8;
+  case T_SHR: return 9;
   case T_PLUS:
-  case T_MINUS: return 9;
+  case T_MINUS: return 10;
   case T_STAR:
   case T_SLASH:
-  case T_PERCENT: return 10;
+  case T_PERCENT: return 11;
   default: return 0;
   }
 }
@@ -1564,9 +1565,12 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   def("__rivr_atomic_lock_free", T.features & (FT_ATOMIC | FT_CAS) ? "2" : "0");
   if (cxx) {
     def("_GNU_SOURCE", "1");
-    def("__cplusplus", cxxStd >= 2017 ? "201703L" : cxxStd >= 2014 ? "201402L"
-                                                : cxxStd >= 2011   ? "201103L"
-                                                                   : "199711L");
+    def("__cplusplus", cxxStd >= 2023   ? "202302L"
+                       : cxxStd >= 2020 ? "202002L"
+                       : cxxStd >= 2017 ? "201703L"
+                       : cxxStd >= 2014 ? "201402L"
+                       : cxxStd >= 2011 ? "201103L"
+                                        : "199711L");
     if (cxxStd >= 2011) {
       def("__cpp_rvalue_references", "200610L");
       def("__cpp_variadic_templates", "200704L");
@@ -1575,24 +1579,74 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
       def("__cpp_lambdas", "200907L");
       def("__cpp_range_based_for", "200907L");
       def("__cpp_static_assert", cxxStd >= 2017 ? "201411L" : "200410L");
-      def("__cpp_constexpr", cxxStd >= 2017 ? "201603L" : cxxStd >= 2014 ? "201304L"
-                                                                         : "200704L");
+      def("__cpp_constexpr", cxxStd >= 2023   ? "202211L"
+                             : cxxStd >= 2020 ? "201907L"
+                             : cxxStd >= 2017 ? "201603L"
+                             : cxxStd >= 2014 ? "201304L"
+                                              : "200704L");
     }
     if (cxxStd >= 2014) {
       def("__cpp_generic_lambdas", "201304L");
       def("__cpp_return_type_deduction", "201304L");
+      def("__cpp_variable_templates", "201304L");
     }
     if (cxxStd >= 2017) {
       def("__cpp_inline_variables", "201606L");
       def("__cpp_if_constexpr", "201606L");
       def("__cpp_structured_bindings", "201606L");
+      def("__cpp_fold_expressions", "201603L");
+      def("__cpp_deduction_guides", "201703L");
+      def("__cpp_nontype_template_parameter_auto", "201606L");
+    }
+    if (cxxStd >= 2020) {
+      def("__cpp_concepts", "202002L");
+      def("__cpp_consteval", "201811L");
+      def("__cpp_constinit", "201907L");
+      def("__cpp_constexpr_dynamic_alloc", "201907L");
+      def("__cpp_char8_t", "201811L");
+      def("__cpp_impl_three_way_comparison", "201907L");
+      def("__cpp_designated_initializers", "201707L");
+      def("__cpp_using_enum", "201907L");
+    }
+    if (cxxStd >= 2023) {
+      def("__cpp_if_consteval", "202106L");
+      def("__cpp_size_t_suffix", "202011L");
     }
   } else
     def("__STDC_VERSION__", cStd >= 2023 ? "202311L" : "201112L");
+  def("__INT8_TYPE__", "signed char");
+  def("__INT16_TYPE__", "short int");
+  def("__INT32_TYPE__", "int");
+  def("__INT64_TYPE__", l64 ? "long int" : "long long int");
+  def("__UINT8_TYPE__", "unsigned char");
+  def("__UINT16_TYPE__", "short unsigned int");
+  def("__UINT32_TYPE__", "unsigned int");
+  def("__UINT64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
+  def("__INT_LEAST8_TYPE__", "signed char");
+  def("__INT_LEAST16_TYPE__", "short int");
+  def("__INT_LEAST32_TYPE__", "int");
+  def("__INT_LEAST64_TYPE__", l64 ? "long int" : "long long int");
+  def("__UINT_LEAST8_TYPE__", "unsigned char");
+  def("__UINT_LEAST16_TYPE__", "short unsigned int");
+  def("__UINT_LEAST32_TYPE__", "unsigned int");
+  def("__UINT_LEAST64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
+  def("__INT_FAST8_TYPE__", "signed char");
+  def("__INT_FAST16_TYPE__", l64 ? "long int" : "int");
+  def("__INT_FAST32_TYPE__", l64 ? "long int" : "int");
+  def("__INT_FAST64_TYPE__", l64 ? "long int" : "long long int");
+  def("__UINT_FAST8_TYPE__", "unsigned char");
+  def("__UINT_FAST16_TYPE__", l64 ? "long unsigned int" : "unsigned int");
+  def("__UINT_FAST32_TYPE__", l64 ? "long unsigned int" : "unsigned int");
+  def("__UINT_FAST64_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
+  def("__INTMAX_TYPE__", l64 ? "long int" : "long long int");
+  def("__UINTMAX_TYPE__", l64 ? "long unsigned int" : "long long unsigned int");
+  def("__INTPTR_TYPE__", l64 ? "long int" : "int");
+  def("__UINTPTR_TYPE__", l64 ? "long unsigned int" : "unsigned int");
   def("__CHAR_BIT__", "8");
   def("__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "1");
   def("__GCC_ATOMIC_BOOL_LOCK_FREE", "2");
   def("__GCC_ATOMIC_CHAR_LOCK_FREE", "2");
+  def("__GCC_ATOMIC_CHAR8_T_LOCK_FREE", "2");
   def("__GCC_ATOMIC_CHAR16_T_LOCK_FREE", "2");
   def("__GCC_ATOMIC_CHAR32_T_LOCK_FREE", "2");
   def("__GCC_ATOMIC_WCHAR_T_LOCK_FREE", "2");

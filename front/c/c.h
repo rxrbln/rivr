@@ -19,6 +19,7 @@ enum CTokKind : u16 {
   C_HASH,
   C_PASTE,
   C_DCOLON,
+  C_SPACESHIP,
   C_OTHER,  // a character that is no token
 };
 

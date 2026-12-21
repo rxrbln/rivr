@@ -322,8 +322,15 @@ int main(int argc, char** argv) {
         opt.cxxStd = 2014;
       else if (s == "c++17" || s == "gnu++17")
         opt.cxxStd = 2017;
+      else if (s == "c++20" || s == "gnu++20" || s == "c++2a" || s == "gnu++2a")
+        opt.cxxStd = 2020;
+      else if (s == "c++23" || s == "gnu++23" || s == "c++2b" || s == "gnu++2b")
+        opt.cxxStd = 2023;
       else
         fatal("unsupported C/C++ standard '%.*s'", (int)s.size(), s.data());
+    } else if (a == "-pthread") {
+      opt.defines.push("_REENTRANT=1");
+      continue;
     } else if (a == "-fno-asynchronous-unwind-tables" || a == "-fno-signed-zeros" || a == "-fno-trapping-math" || a == "-fno-exceptions" || a == "-fno-rtti" || a == "-fno-threadsafe-statics")
       continue;
     else if (a == "-l" || (a.size() > 2 && a.substr(0, 2) == "-l")) {

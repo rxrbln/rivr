@@ -524,6 +524,8 @@ struct Lower {
       p->imm = rw && isC(rw) ? rw->imm : 0;
       return nullptr;
     }
+    if (e->builtin == BI_SRET_ADDR)
+      return sretPtr;
     if (e->builtin == BI_UNREACHABLE) {
       Inst* r = emit(Op::Ret);
       r->ty = IT_VOID;
@@ -1069,6 +1071,7 @@ struct Lower {
     a.size = (u32)t->size();
     a.align = (u32)t->align();
     a.multi = t->sd->multi;
+    a.nonTrivial = t->sd->nonTrivial;
     if (a.size <= 64 || a.multi)
       abiLeaves(t, 0, a);
   }
@@ -2650,6 +2653,15 @@ struct Lower {
         deadBlock();
         break;
       }
+      if (s->e && s->e->k == EK::Call && s->e->builtin == BI_SRET_ADDR) {
+        runTempDtors(tm);
+        emitTempDtors(0);
+        runDefers(0);
+        Inst* r = sigOf(fn).retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
+        r->ty = IT_VOID;
+        deadBlock();
+        break;
+      }
       if (s->e && fn->ret->kind == Type::Struct && retCall(s->e)) {
         deadBlock();
         break;
@@ -3032,7 +3044,7 @@ void lowerModule(Module& m, IRModule& M) {
   L.globals(m);
   Sym mainSym = strtab.intern("main");
   for (Func* fn : m.funcs) {
-    if (!fn->checked) {
+    if (!fn->checked || !fn->body) {
       IRFunc* stub = M.A.make<IRFunc>();
       stub->name = fn->name;
       stub->section = fn->section;
