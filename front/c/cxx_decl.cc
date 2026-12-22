@@ -837,20 +837,12 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
       e->isRef = byPtr;
       e->isRvalRef = cp.isRvalRef;
       e->cnst = cp.isConst;
-      if (cp.packName) {
-        Ent* vp = get(names, cp.packName);
-        if (!vp || vp->k != Ent::ValPack || vp->depth != depth) {
-          vp = bind(cp.packName, Ent::ValPack, types.tvoid, cp.loc);
-          vp->valPack = A.make<Vec<Ent*>>();
-        }
-        vp->valPack->push(e);
-      }
+      if (cp.packName)
+        cxxBindPack(cp.packName, e, cp.loc);
     }
   }
-  for (Sym ep : cf->emptyPacks) {
-    Ent* vp = bind(ep, Ent::ValPack, types.tvoid, cf->loc);
-    vp->valPack = A.make<Vec<Ent*>>();
-  }
+  for (Sym ep : cf->emptyPacks)
+    cxxBindPack(ep, nullptr, cf->loc);
   f->params = A.slice(ps);
   if (refreshFnTy && f->ty) {
     Vec<Type*> fpt;
@@ -2146,7 +2138,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   expect(T_LBRACE);
 
   // Pass 1: collect fields, nested types, static members, and method/ctor/dtor declarations
-  Vec<Member_> dataMembers;
+  Vec<Member_>& dataMembers = *A.make<Vec<Member_>>();
+  d->pending = &dataMembers;
   Vec<CxxFunc*> deferredBodies;
   Vec<CxxFunc*> defaultedFns;
   Vec<u32> deferredAsserts;
@@ -2714,6 +2707,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   }
 
   cxxMarkVirtual(d);
+  d->pending = nullptr;
   cxxLayoutClass(d, dataMembers, sp);
   cxxAssignVslots(d);
   d->keyFn = cxxKeyFn(d);
@@ -3874,7 +3868,22 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
     }
     return;
   }
-  // using [::] scope::name;
+  // using [::] scope::name [...], ...;
+  do {
+    const u32 s = at, e = cxxFindTop(T_COMMA, s, cxxFindTop(T_SEMI, s, toks.n));
+    Packs packs;
+    if (toks[e - 1].k == T_ELLIPSIS && cxxPacksIn(s, e - 1, packs)) {
+      cxxExpand(packs, s, [&] { cxxUsingName(out, l); });
+      at = e;
+    } else {
+      cxxUsingName(out, l);
+    }
+  } while (accept(T_COMMA));
+  expect(T_SEMI);
+}
+
+void CParser::cxxUsingName(Vec<Stmt*>* out, const Loc& l) {
+  acceptKey(K_typename);
   CxxScope* sc = nullptr;
   u32 nextOff = 0;
   if (!peekScopePrefix(0, sc, nextOff))
@@ -3885,14 +3894,12 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
     if (isType(1)) {
       at++;
       typeName_();
-      expect(T_SEMI);
       return;
     }
     nm = parseOperatorName();
   } else {
     nm = ident("a name");
   }
-  expect(T_SEMI);
   bool isBaseCtor = sc->isClass && sc->cls && sc->cls->name == nm;
   if (!isBaseCtor && sc->isClass && sc->cls) {
     if (Ent* te = cxxLookupName(nm); te && te->k == Ent::Typedef && te->ty && te->ty->plain() == sc->cls->ty)

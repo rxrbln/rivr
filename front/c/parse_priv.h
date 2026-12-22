@@ -513,6 +513,7 @@ struct CStruct : StructDecl {
   };
   Var* cxxVtt = nullptr;
   Vec<VttEntry> vttPtrs, vttSubs;
+  const Vec<Member_>* pending = nullptr;  // the data members so far, while the class is read
   u64 localId = 0;
   Vec<Pair<Sym, Ent*>>* env = nullptr;  // of a local class: the names of the functions around it
   CStruct* lamOuterClass = nullptr;
@@ -1152,6 +1153,30 @@ struct CParser {
   // a scope in sc, with the template arguments of its classes, not in the current
   // one, whose local names it does not see
   u32 cxxEnter(const CxxScope* sc);
+  void cxxBindPack(Sym pack, Ent* e, const Loc& l);
+  // the parameters of a function for operands in its declaration
+  template <class P>
+  void cxxBindParams(const Vec<P>& ps, const Vec<Sym>& emptyPacks) {
+    for (const P& p : ps) {
+      if (!p.name)
+        continue;
+      Ent* e = bind(p.name, Ent::Var_, p.ty, p.loc);
+      e->var = A.make<Var>();
+      e->var->name = p.name;
+      e->var->ty = full(p.ty, p.isConst, p.isRef, p.isRvalRef)->unqual();
+      e->var->loc = p.loc;
+      e->cnst = p.isConst;
+      e->isRef = p.isRef;
+      e->isRvalRef = p.isRvalRef;
+      e->isTmplParam = true;
+      if (p.packName)
+        cxxBindPack(p.packName, e, p.loc);
+    }
+    for (Sym s : emptyPacks)
+      cxxBindPack(s, nullptr, {});
+  }
+  // [expr.prim.this]/2: 'this' behind the parameters of a member function of curClass
+  void cxxDeclThis(bool isConst, bool isVolatile);
   void cxxKeepEnv(CStruct* d);
   void leave(u32 mark) {
     if (named.n)
@@ -2631,6 +2656,8 @@ struct CParser {
   Expr* cxxBracedExpr(Type* rt, const Loc& l, Vec<Stmt*>* keep = nullptr);
   Expr* cxxRightFirst(Expr* l, Expr* r, Vec<Stmt*>& ss);
   Expr* assignment();
+  Expr* assignWith(u16 op, Expr* l, Expr* r, const Loc& at_);
+  static u16 assignedOp(u16 op);
   Expr* conditional();
   Expr* binaries(int min);
   Expr* castExpr();
@@ -3975,6 +4002,26 @@ struct CParser {
   bool sfinaeTypeName(u32 tokPos, CxxScope* scope, Type** outTy, bool* isRefOut = nullptr, bool* isConstOut = nullptr,
                       bool* isRvalRefOut = nullptr, TypeForm form = TypeId);
   void cxxSplitAngleArgs(u32 ltPos, Vec<Pair<u32, u32>>& out) const;
+  Expr* cxxPendingField(const CStruct* d, Sym s, bool cnst, const Loc& l);
+  u32 cxxFold(u32 i) const;
+  // [temp.variadic]: the packs that the '...' behind [s, e) expands, and their length
+  struct Packs {
+    Vec<Pair<Sym, Ent*>> names;
+    u32 n = 0;
+  };
+  bool cxxPacksIn(u32 s, u32 e, Packs& p) const;
+  u32 cxxEnterElem(const Packs& p, u32 i, const Loc& l);
+  template <class F>
+  void cxxExpand(const Packs& p, u32 s, F&& read) {
+    const Loc l = toks[s].loc;
+    for (u32 i = 0; i < p.n; i++) {
+      u32 mark = cxxEnterElem(p, i, l);
+      at = s;
+      read();
+      leave(mark);
+    }
+  }
+  CxxClassTmpl* cxxClassTmplAt(u32 i) const;
   u32 cxxTmplNameAt(u32 i, u32 e, CxxScope* scope, CxxScope*& qsc) const;
   Ent* cxxTmplEnt(Sym s, CxxScope* qsc, CxxScope* scope) const;
   bool cxxDeduces(u32 s, u32 e, const Vec<CxxTmplParam>& ps, const Vec<bool>* given, CxxScope* scope) const;
@@ -4203,6 +4250,7 @@ struct CParser {
   Expr* cxxRefCast(u8 kind, Expr* e, Type* t, bool isConst, bool isRvalRef, const Loc& l);
   void cxxNamespace();
   void cxxUsing(Vec<Stmt*>* out);
+  void cxxUsingName(Vec<Stmt*>* out, const Loc& l);
   void cxxExternC() {
     at++;  // consume 'extern'
     Expr* s = string();

@@ -450,22 +450,45 @@ Expr* CParser::cxxRightFirst(Expr* l, Expr* r, Vec<Stmt*>& ss) {
   return x;
 }
 
+// the operator of the assignment op, T_ASSIGN of '=', else 0
+u16 CParser::assignedOp(u16 op) {
+  switch (op) {
+  case T_ASSIGN: return T_ASSIGN;
+  case T_PLUSEQ: return T_PLUS;
+  case T_MINUSEQ: return T_MINUS;
+  case T_STAREQ: return T_STAR;
+  case T_SLASHEQ: return T_SLASH;
+  case T_PERCENTEQ: return T_PERCENT;
+  case T_AMPEQ: return T_AMP;
+  case T_PIPEEQ: return T_PIPE;
+  case T_CARETEQ: return T_CARET;
+  case T_SHLEQ: return T_SHL;
+  case T_SHREQ: return T_SHR;
+  default: return 0;
+  }
+}
+
 Expr* CParser::assignment() {
   Depth _d(*this, loc());
   if (cxx && acceptKey(K_throw))
     return cxxThrowExpr(loc());
   Expr* l = conditional();
   Loc at_ = loc();
-  Tok op;
-  Tok rawOp = (Tok)k();
+  u16 op = k();
+  if (!assignedOp(op))
+    return l;
+  at++;
+  Expr* r = cxx && op == T_ASSIGN && k() == T_LBRACE ? cxxBracedExpr(l->ty->unqual(), at_) : assignment();
+  return assignWith(op, l, r, at_);
+}
+
+Expr* CParser::assignWith(u16 op, Expr* l, Expr* r, const Loc& at_) {
   Vec<Stmt*> first;
   auto after = [&](Expr* x) { return first.n ? seq(first, x) : x; };
-  switch (k()) {
-  case T_ASSIGN: {
-    at++;
-    Expr* r = (cxx && k() == T_LBRACE) ? cxxBracedExpr(l->ty->unqual(), at_) : assignment();
+  if (cxx)
+    r = cxxRightFirst(l, r, first);
+  if (op == T_ASSIGN) {
     if (cxx) {
-      r = cxxRightFirst(l, r, first);
       if (Expr* ov = cxxTryAssignOp(l, r, at_))
         return after(ov);
       if (l->ty->plain()->kind == Type::Struct && ((CStruct*)l->ty->plain()->sd)->isEmptyClass) {
@@ -479,27 +502,13 @@ Expr* CParser::assignment() {
     }
     return after(assign(l, r, at_));
   }
-  case T_PLUSEQ: op = T_PLUS; break;
-  case T_MINUSEQ: op = T_MINUS; break;
-  case T_STAREQ: op = T_STAR; break;
-  case T_SLASHEQ: op = T_SLASH; break;
-  case T_PERCENTEQ: op = T_PERCENT; break;
-  case T_AMPEQ: op = T_AMP; break;
-  case T_PIPEEQ: op = T_PIPE; break;
-  case T_CARETEQ: op = T_CARET; break;
-  case T_SHLEQ: op = T_SHL; break;
-  case T_SHREQ: op = T_SHR; break;
-  default: return l;
-  }
-  at++;
-  Expr* r = assignment();
   if (cxx) {
-    Expr* ops[] = {l, cxxRightFirst(l, r, first)};
-    if (Expr* ov = cxxOperator(tokToOpName(rawOp), ops, countof(ops), at_, rawOp))
+    Expr* ops[] = {l, r};
+    if (Expr* ov = cxxOperator(tokToOpName(op), ops, countof(ops), at_, op))
       return after(ov);
     r = ops[1];
   }
-  return after(update(op, l, r, false, at_));
+  return after(update((Tok)assignedOp(op), l, r, false, at_));
 }
 
 Expr* CParser::conditional() {
@@ -620,33 +629,36 @@ Expr* CParser::binaries(int min) {
   }
 }
 
+// a data member of the class d whose body is being read, only for its type
+Expr* CParser::cxxPendingField(const CStruct* d, Sym s, bool cnst, const Loc& l) {
+  for (u32 i = 0; d->pending && i < d->pending->n; i++)
+    if (const Member_& m = (*d->pending)[i]; m.name == s) {
+      Expr* e = deref(retype(num(0, tuintptr(), l), types.ptr(m.ty)), l);
+      e->cConst = m.isConst || (cnst && !m.isMutable);
+      return e;
+    }
+  return nullptr;
+}
+
+// the '...' of the fold expression in the parentheses at i, or 0
+u32 CParser::cxxFold(u32 i) const {
+  const u32 e = skipGroup(i) - 1;
+  for (u32 j = i + 1; j < e; j++) {
+    u16 tk = toks[j].k, before = toks[j - 1].k;
+    if (tk == T_LPAREN || tk == T_LBRACK || tk == T_LBRACE)
+      j = skipGroup(j) - 1;
+    else if (tk != T_ELLIPSIS)
+      continue;
+    else if (j == i + 1 ? j + 1 < e : before == T_COMMA || assignedOp(before) || (cPrec(before) && ((before != T_GT && before != T_SHR) || cxxFindTop(tk, i + 1, e) == j)))
+      return j;
+  }
+  return 0;
+}
+
 Expr* CParser::castExpr() {
-  if (k() != T_LPAREN || !isType(1))
+  if (k() != T_LPAREN || (cxx && cxxFold(at)) || !isType(1))
     return unaryExpr();
   if (cxx) {
-    // C++17 fold expression '(pat op ...)' is never a C-style cast
-    {
-      u32 scan = at + 1, par = 0, brc = 0;
-      while (scan < toks.n) {
-        u16 tk = toks[scan].k;
-        if (tk == T_LPAREN || tk == T_LBRACK)
-          par++;
-        else if (tk == T_RPAREN) {
-          if (par == 0 && brc == 0)
-            break;
-          if (par > 0)
-            par--;
-        } else if (tk == T_RBRACK && par > 0)
-          par--;
-        else if (tk == T_LBRACE)
-          brc++;
-        else if (tk == T_RBRACE && brc > 0)
-          brc--;
-        else if (par == 0 && brc == 0 && tk == T_ELLIPSIS)
-          return unaryExpr();
-        scan++;
-      }
-    }
     // Distinguish '(T(expr))' parenthesized functional cast from '(T)expr' C-style cast
     if (!cxxCastType(1) && k(1) == T_IDENT && !key(1)) {
       if (Ent* e = cxxLookupName(peek(1).s); e && e->k == Ent::Pack)
@@ -938,6 +950,11 @@ Expr* CParser::postfix(Expr* e) {
         Type* st = arrow ? e->ty->elem->plain() : e->ty->plain();
         if (st->kind == Type::Struct) {
           CStruct* cls = (CStruct*)st->sd;
+          if (Expr* f = k() == T_IDENT ? cxxPendingField(cls, peek().s, objConst, l) : nullptr) {
+            at++;
+            e = f;
+            continue;
+          }
           needComplete(st, l);
           // Explicit destructor call: obj.~Cls() or p->~Cls()
           if (accept(T_TILDE)) {
@@ -1534,36 +1551,9 @@ Expr* CParser::primary() {
     if (cxx) {
       // C++17 fold expressions: (pat op ...), (... op pat), (init op ... op pat), (pat op ... op init)
       {
-        u32 scan = at, par = 0, brc = 0, elPos = 0, endPos = 0;
-        while (scan < toks.n) {
-          u16 tk = toks[scan].k;
-          if (tk == T_LPAREN || tk == T_LBRACK)
-            par++;
-          else if (tk == T_RPAREN) {
-            if (par == 0 && brc == 0) {
-              endPos = scan;
-              break;
-            }
-            if (par > 0)
-              par--;
-          } else if (tk == T_RBRACK && par > 0)
-            par--;
-          else if (tk == T_LBRACE)
-            brc++;
-          else if (tk == T_RBRACE && brc > 0)
-            brc--;
-          else if (par == 0 && brc == 0 && tk == T_ELLIPSIS)
-            elPos = scan;
-          scan++;
-        }
-        if (elPos && endPos > at) {
-          auto hasPackIn = [&](u32 s, u32 e) -> bool {
-            for (u32 j = s; j < e; j++)
-              if (toks[j].k == T_IDENT && !(toks[j].s < kw.n && kw[toks[j].s]))
-                if (Ent* pe = cxxLookupName(toks[j].s); pe && (pe->k == Ent::Pack || pe->k == Ent::ValPack))
-                  return true;
-            return false;
-          };
+        const u32 elPos = cxxFold(at - 1), endPos = elPos ? skipGroup(at - 1) - 1 : 0;
+        if (elPos) {
+          Packs right;
           u32 patS = 0, patE = 0, initS = 0, initE = 0;
           u16 foldOp = 0;
           bool leftFold = false;
@@ -1579,7 +1569,7 @@ Expr* CParser::primary() {
             patE = elPos - 1;
           } else if (elPos >= at + 2 && elPos + 2 < endPos) {
             foldOp = toks[elPos - 1].k;
-            if (hasPackIn(elPos + 2, endPos)) {
+            if (cxxPacksIn(elPos + 2, endPos, right)) {
               leftFold = true;
               initS = at;
               initE = elPos - 1;
@@ -1594,31 +1584,15 @@ Expr* CParser::primary() {
             }
           }
           if (foldOp && patS < patE) {
-            Vec<Pair<Sym, Ent*>> packs;
-            u32 packLen = 0;
-            bool foundPack = false;
-            for (u32 j = patS; j < patE; j++)
-              if (toks[j].k == T_IDENT && !(toks[j].s < kw.n && kw[toks[j].s]))
-                if (Ent* pe = cxxLookupName(toks[j].s); pe && (pe->k == Ent::Pack || pe->k == Ent::ValPack)) {
-                  bool dup = false;
-                  for (const auto& pp : packs)
-                    if (pp.first == toks[j].s)
-                      dup = true;
-                  if (!dup) {
-                    packs.push(makePair(toks[j].s, pe));
-                    packLen = pe->k == Ent::Pack ? (pe->packElems ? pe->packElems->n : 0)
-                                                 : (pe->valPack ? pe->valPack->n : 0);
-                    foundPack = true;
-                  }
-                }
-            if (foundPack) {
+            Packs packs;
+            if (cxxPacksIn(patS, patE, packs)) {
               auto evalSlice = [&](u32 s) -> Expr* {
                 TokPos sv = savePos();
                 at = s;
                 pendingGt = false;
                 inTmplArg = false;
                 Expr* r = castExpr();
-                if (k() != foldOp && k() != T_RPAREN) {
+                if (k() != foldOp && k() != T_RPAREN && cPrec(foldOp)) {
                   at = s;
                   r = binaries(cPrec(foldOp) + 1);
                 }
@@ -1631,25 +1605,10 @@ Expr* CParser::primary() {
                   ss.push(effect(lhs));
                   return seq(ss, rhs);
                 }
-                return binary((Tok)foldOp, lhs, rhs, l);
+                return assignedOp(foldOp) ? assignWith(foldOp, lhs, rhs, l) : binary((Tok)foldOp, lhs, rhs, l);
               };
               Vec<Expr*> elems;
-              for (u32 pi = 0; pi < packLen; pi++) {
-                u32 mk = enter();
-                for (const auto& pp : packs) {
-                  if (pp.second->k == Ent::Pack) {
-                    cxxBindTmplArg(pp.first, (*pp.second->packElems)[pi], l);
-                  } else {
-                    Ent* ve = (*pp.second->valPack)[pi];
-                    if (names.n <= pp.first)
-                      names.resize(pp.first + 1);
-                    undo.push(Undo{pp.first, false, names[pp.first]});
-                    names[pp.first] = ve;
-                  }
-                }
-                elems.push(evalSlice(patS));
-                leave(mk);
-              }
+              cxxExpand(packs, patS, [&] { elems.push(evalSlice(patS)); });
               Expr* res = nullptr;
               if (initS < initE) {
                 Expr* iv = evalSlice(initS);
@@ -2214,6 +2173,15 @@ Expr* CParser::primary() {
       if (clsThis && cxxFindField(cls, t.s, off)) {
         at++;
         return member(clsThis, t.s, l);
+      }
+      // [expr.prim.id]/2: a member's name in an operand that is not evaluated
+      if (Expr* e = cxxPendingField(cls, t.s, thisConst, l)) {
+        at++;
+        return e;
+      }
+      if (unevalDepth && !cls->pending && cxxFindField(cls, t.s, off)) {
+        at++;
+        return member(retype(num(0, tuintptr(), l), types.ptr(cls->ty)), t.s, l);
       }
       if (Ent* cm = cxxLookupInScope(cls->scope, t.s, false)) {
         if (cm->k == Ent::VarTmpl && k(1) == T_LT) {
@@ -4302,51 +4270,17 @@ void CParser::cxxParseArgList(Vec<Expr*>& args, Vec<bool>* lv, Vec<bool>* cs, u1
       scan++;
     }
     if (ellPos) {
-      Vec<Pair<Sym, Ent*>> packs;
-      i32 packLen = -1;
-      for (u32 j = argStart; j < ellPos; j++) {
-        if (toks[j].k != T_IDENT)
-          continue;
-        Sym s = toks[j].s;
-        Ent* e = cxxLookupName(s);
-        if (!e || (e->k != Ent::Pack && e->k != Ent::ValPack))
-          continue;
-        bool dup = false;
-        for (const auto& p : packs)
-          if (p.first == s)
-            dup = true;
-        if (!dup) {
-          packs.push(makePair(s, e));
-          i32 n = e->k == Ent::Pack ? (e->packElems ? (i32)e->packElems->n : 0)
-                                    : (e->valPack ? (i32)e->valPack->n : 0);
-          if (packLen < 0)
-            packLen = n;
-        }
-      }
-      if (packLen < 0)
+      Packs packs;
+      if (!cxxPacksIn(argStart, ellPos, packs))
         cError(toks[ellPos].loc, "pack expansion contains no parameter packs");
-      for (i32 idx = 0; idx < packLen; idx++) {
-        u32 mark = enter();
-        for (const auto& p : packs) {
-          if (p.second->k == Ent::Pack) {
-            cxxBindTmplArg(p.first, (*p.second->packElems)[idx], toks[argStart].loc);
-          } else {
-            Ent* elem = (*p.second->valPack)[idx];
-            if (names.n <= p.first)
-              names.resize(p.first + 1);
-            undo.push(Undo{p.first, false, names[p.first]});
-            names[p.first] = elem;
-          }
-        }
-        at = argStart;
+      cxxExpand(packs, argStart, [&] {
         Expr* a = assignment();
-        leave(mark);
         if (lv)
           lv->push(isLval(a) || (a->k == EK::Name && a->fn));
         if (cs)
           cs->push((bool)a->cConst);
         args.push(a);
-      }
+      });
       at = ellPos + 1;
     } else if (k() == T_LBRACE) {
       Loc bl = loc();
@@ -4490,6 +4424,8 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
     } else {
       if (k() != T_RPAREN) {
         do {
+          if (k() == T_ELLIPSIS)
+            break;
           Spec psp;
           specifiers(psp);
           Declor pd;
@@ -4528,6 +4464,8 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
           params.push(Param_{pd.name, pt, pd.loc, 0, pd.isRef, pd.isRvalRef, pd.cnst, defStart, defEnd, 0});
           paramTys.push(pd.isRef ? full(pt, pd.cnst, true, pd.isRvalRef) : pt->unqual());
         } while (accept(T_COMMA));
+        if (accept(T_ELLIPSIS))
+          paramTys.push(tdots);
       }
       expect(T_RPAREN);
     }
@@ -4550,7 +4488,10 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
   Type* retTy = nullptr;
   bool retRef = false, retConst = false, retRval = false, retAuto = false;
   if (accept(C_ARROW)) {
+    u32 mark = enter();
+    cxxBindParams(params, {});
     retTy = typeName_(nullptr, &retRef, &retConst, &retRval, &retAuto);
+    leave(mark);
     if (retAuto && retTy->plain() == types.tvoid)
       retTy = nullptr;
   }
@@ -4713,7 +4654,7 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
     restorePos(saved);
 
     // Captureless lambda: emit static thunk & conversion operator to function pointer
-    if (!caps.n) {
+    if (!caps.n && !cf->isVariadic) {
       Type* fnPtrTy = types.fn(cf->fn->ret, paramTys);
       Func* inv = A.make<Func>();
       inv->name = strtab.internf("%s_inv", S(lam->name));

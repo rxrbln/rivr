@@ -1556,22 +1556,17 @@ bool CParser::cxxNothrow(const CxxFunc* cf) {
     u32 mark = cxxEnter(o ? o->scope : f->scope);
     for (const auto& b : f->tmplBindings)
       cxxBindTmplArg(b.first, b.second, f->loc);
-    for (const CxxParam& p : f->params)
-      if (p.name) {
-        Ent* e = bind(p.name, Ent::Var_, p.ty, p.loc);
-        e->var = A.make<Var>();
-        e->var->name = p.name;
-        e->var->ty = argTy(p);
-        e->var->loc = p.loc;
-        e->cnst = p.isConst;
-        e->isRef = p.isRef;
-        e->isRvalRef = p.isRvalRef;
-        e->isTmplParam = true;
-      }
+    cxxBindParams(f->params, f->emptyPacks);
     CStruct* savedCls = curClass;
     curClass = c ? c : f->friendClass;
+    Var* savedThis = thisVar;
+    const bool savedThisConst = thisConst;
+    if (c)
+      cxxDeclThis(f->isConstMethod, f->isVolatileMethod);
     r = cxxEvalRequiresClause(f->noexcTok, f->scope, nullptr, nullptr, f->loc);
     curClass = savedCls;
+    thisVar = savedThis;
+    thisConst = savedThisConst;
     leave(mark);
   } else if (c && f == c->dtorFn) {
     r = cxxNothrowMembers(c, &CStruct::dtorFn);

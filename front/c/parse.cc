@@ -19,64 +19,45 @@ void CParser::cxxParseBaseList(CStruct* d) {
       isVirt = true;
     Loc bl = loc();
     Type* baseTy = nullptr;
-    if (k() == T_IDENT && !key() && k(1) == T_ELLIPSIS) {
-      Ent* pe = cxxLookupName(peek().s);
-      if (pe && pe->k == Ent::Pack && pe->packElems) {
-        at += 2;
-        for (const CxxTmplArg& pa : *pe->packElems) {
-          if (!pa.isType || !pa.ty || pa.ty->plain()->kind != Type::Struct)
-            cError(bl, "expected a base class name");
-          CStruct* base = (CStruct*)pa.ty->plain()->sd;
-          if (base->tmpl && !complete(base->ty) && !base->instantiating)
-            instantiateClassTmpl(base->tmpl, base->tmplArgs, bl, false);
-          needComplete(base->ty, bl);
-          if (base->isFinal)
-            cError(bl, "cannot inherit from final class '%s'", S(base->name));
-          CStruct::BaseSub bs;
-          bs.base = base;
-          bs.access = ba;
-          bs.isVirtual = isVirt;
-          d->cxxBases.push(bs);
-          if (!d->cxxBase) {
-            d->cxxBase = base;
-            d->baseAccess = ba;
-          }
-        }
-        if (!accept(T_COMMA))
-          break;
-        continue;
+    auto one = [&] {
+      if (acceptKey(K_decltype) || acceptKey(K___decltype)) {
+        expect(T_LPAREN);
+        unevalDepth++;
+        baseTy = expr()->ty->plain();
+        unevalDepth--;
+        expect(T_RPAREN);
+      } else {
+        u32 after = 0;
+        Ent* be = cxxLookupTypeAt(0, &after);
+        if (be && be->ty)
+          baseTy = be->ty->plain();
+        at += after;
       }
-    }
-    if (acceptKey(K_decltype) || acceptKey(K___decltype)) {
-      expect(T_LPAREN);
-      unevalDepth++;
-      Expr* te = expr();
-      baseTy = te->ty->plain();
-      unevalDepth--;
-      expect(T_RPAREN);
+      if (!baseTy || baseTy->kind != Type::Struct)
+        cError(bl, "expected a base class name");
+      CStruct* base = (CStruct*)baseTy->sd;
+      if (base->tmpl && !complete(base->ty) && !base->instantiating)
+        instantiateClassTmpl(base->tmpl, base->tmplArgs, bl, false);
+      needComplete(base->ty, bl);
+      if (base->isFinal)
+        cError(bl, "cannot inherit from final class '%s'", S(base->name));
+      CStruct::BaseSub bs;
+      bs.base = base;
+      bs.access = ba;
+      bs.isVirtual = isVirt;
+      d->cxxBases.push(bs);
+      if (!d->cxxBase) {
+        d->cxxBase = base;
+        d->baseAccess = ba;
+      }
+    };
+    const u32 s = at, body = cxxFindTop(T_LBRACE, s, toks.n), e = cxxFindTop(T_COMMA, s, body);
+    Packs packs;
+    if (e > s && toks[e - 1].k == T_ELLIPSIS && cxxPacksIn(s, e - 1, packs)) {
+      cxxExpand(packs, s, one);
+      at = e;
     } else {
-      u32 after = 0;
-      Ent* be = cxxLookupTypeAt(0, &after);
-      if (be && be->ty)
-        baseTy = be->ty->plain();
-      at += after;
-    }
-    if (!baseTy || baseTy->kind != Type::Struct)
-      cError(bl, "expected a base class name");
-    CStruct* base = (CStruct*)baseTy->sd;
-    if (base->tmpl && !complete(base->ty) && !base->instantiating)
-      instantiateClassTmpl(base->tmpl, base->tmplArgs, bl, false);
-    needComplete(base->ty, bl);
-    if (base->isFinal)
-      cError(bl, "cannot inherit from final class '%s'", S(base->name));
-    CStruct::BaseSub bs;
-    bs.base = base;
-    bs.access = ba;
-    bs.isVirtual = isVirt;
-    d->cxxBases.push(bs);
-    if (!d->cxxBase) {
-      d->cxxBase = base;
-      d->baseAccess = ba;
+      one();
     }
   } while (accept(T_COMMA));
   cxxCollectVbases(d);
@@ -111,6 +92,25 @@ u32 CParser::cxxEnter(const CxxScope* sc) {
     break;
   }
   return mark;
+}
+
+// e as the next element of the function parameter pack, null: which is empty
+void CParser::cxxBindPack(Sym pack, Ent* e, const Loc& l) {
+  Ent* vp = get(names, pack);
+  if (!vp || vp->k != Ent::ValPack || vp->depth != depth) {
+    vp = bind(pack, Ent::ValPack, types.tvoid, l);
+    vp->isTmplParam = true;
+    vp->valPack = A.make<Vec<Ent*>>();
+  }
+  if (e)
+    vp->valPack->push(e);
+}
+
+void CParser::cxxDeclThis(bool isConst, bool isVolatile) {
+  thisVar = A.make<Var>();
+  thisVar->name = strtab.intern("this");
+  thisVar->ty = types.ptr(full(isVolatile ? types.volat(curClass->ty) : curClass->ty, isConst));
+  thisConst = isConst;
 }
 
 void CParser::cxxKeepEnv(CStruct* d) {
@@ -2088,20 +2088,11 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
         CStruct* savedArrowCls = curClass;
         if (decl && decl->qualScope && decl->qualScope->isClass && decl->qualScope->cls)
           curClass = decl->qualScope->cls;
-        for (const Param_& pm : ps) {
-          if (!pm.name)
-            continue;
-          Ent* pe = bind(pm.name, Ent::Var_, pm.ty, pm.loc);
-          Var* pv = A.make<Var>();
-          pv->name = pm.name;
-          pv->ty = full(pm.ty, pm.isConst, pm.isRef, pm.isRvalRef)->unqual();
-          pv->loc = pm.loc;
-          pe->var = pv;
-          pe->cnst = pm.isConst;
-          pe->isRef = pm.isRef;
-          pe->isRvalRef = pm.isRvalRef;
-          pe->isTmplParam = true;
-        }
+        Var* savedThis = thisVar;
+        const bool savedThisConst = thisConst;
+        if (curClass)
+          cxxDeclThis(decl->isConstMethod, decl->isVolatileMethod);
+        cxxBindParams(ps, decl->emptyPacks);
         bool rRef = false, rCnst = false, rRval = false;
         t = typeName_(nullptr, &rRef, &rCnst, &rRval);
         retRef = rRef;
@@ -2111,6 +2102,8 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
         decl->cnst = rCnst;
         cnst = rCnst;
         curClass = savedArrowCls;
+        thisVar = savedThis;
+        thisConst = savedThisConst;
         while (isCtxKey("override") || isCtxKey("final"))
           at++;
         if (k() == T_ASSIGN && k(1) == C_NUM && std::string_view(S(peek(1).s)) == "0") {
@@ -3768,52 +3761,18 @@ void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
           scan++;
         }
         if (ellPos) {
-          Vec<Pair<Sym, Ent*>> packs;
-          i32 packLen = -1;
-          for (u32 j = argStart; j < ellPos; j++) {
-            if (toks[j].k != T_IDENT)
-              continue;
-            Sym s = toks[j].s;
-            Ent* pe = cxxLookupName(s);
-            if (!pe || (pe->k != Ent::Pack && pe->k != Ent::ValPack))
-              continue;
-            bool dup = false;
-            for (const auto& p : packs)
-              if (p.first == s)
-                dup = true;
-            if (!dup) {
-              packs.push(makePair(s, pe));
-              i32 pn = pe->k == Ent::Pack ? (pe->packElems ? (i32)pe->packElems->n : 0)
-                                          : (pe->valPack ? (i32)pe->valPack->n : 0);
-              if (packLen < 0)
-                packLen = pn;
-            }
-          }
-          if (packLen < 0)
+          Packs packs;
+          if (!cxxPacksIn(argStart, ellPos, packs))
             cError(toks[ellPos].loc, "pack expansion contains no parameter packs");
-          for (i32 idx = 0; idx < packLen; idx++) {
+          cxxExpand(packs, argStart, [&] {
             while (t->kind == Type::Struct && n < max && !takesInit(((CStruct*)t->sd)->members[n]))
               n++;
             if (n >= max)
               cError(loc(), "too many initializers");
-            u32 mark = enter();
-            for (const auto& p : packs) {
-              if (p.second->k == Ent::Pack) {
-                cxxBindTmplArg(p.first, (*p.second->packElems)[idx], toks[argStart].loc);
-              } else {
-                Ent* elem = (*p.second->valPack)[idx];
-                if (names.n <= p.first)
-                  names.resize(p.first + 1);
-                undo.push(Undo{p.first, false, names[p.first]});
-                names[p.first] = elem;
-              }
-            }
-            at = argStart;
             CtadGuard ctadGuard{*this, ctadInit, ctadLams.n};  // a lambda is another one per element
             initOf(subType(t, n), subInit(i, n));
-            leave(mark);
             n++;
-          }
+          });
           at = ellPos + 1;
           continue;
         }

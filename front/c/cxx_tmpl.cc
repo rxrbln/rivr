@@ -1658,6 +1658,71 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
   return e;
 }
 
+bool CParser::cxxPacksIn(u32 s, u32 e, Packs& p) const {
+  for (u32 i = s; i < e; i++) {
+    u16 tk = toks[i].k;
+    u32 end = 0;
+    if (kwAt(i) == K_sizeof && i + 2 < e && toks[i + 1].k == T_ELLIPSIS)
+      i = skipGroup(i + 2) - 1;
+    else if (tk == T_LPAREN || tk == T_LBRACK || tk == T_LBRACE)
+      end = skipGroup(i);
+    else if (tk == T_LT && i > s && toks[i - 1].k == T_IDENT)
+      end = skipAngleBrackets(i);
+    if (end && end <= e) {
+      // what has a '...' of its own is not expanded again
+      Vec<Pair<u32, u32>> parts;
+      cxxSplitList(i + 1, end - 1, parts);
+      for (const auto& x : parts)
+        if (x.first < x.second && toks[x.second - 1].k != T_ELLIPSIS && !(tk == T_LPAREN && cxxFold(i)))
+          cxxPacksIn(x.first, x.second, p);
+      i = end - 1;
+      continue;
+    }
+    if (tk != T_IDENT || kwAt(i))
+      continue;
+    Ent* pe = cxxLookupName(toks[i].s);
+    if (!pe || (pe->k != Ent::Pack && pe->k != Ent::ValPack))
+      continue;
+    bool dup = false;
+    for (const auto& x : p.names)
+      dup |= x.first == toks[i].s;
+    if (dup)
+      continue;
+    if (!p.names.n)
+      p.n = pe->k == Ent::Pack ? (pe->packElems ? pe->packElems->n : 0) : pe->valPack ? pe->valPack->n
+                                                                                      : 0;
+    p.names.push(makePair(toks[i].s, pe));
+  }
+  return p.names.n;
+}
+
+// a scope with the elements i of the packs
+u32 CParser::cxxEnterElem(const Packs& p, u32 i, const Loc& l) {
+  u32 mark = enter();
+  for (const auto& x : p.names) {
+    if (x.second->k == Ent::Pack) {
+      if (i < (x.second->packElems ? x.second->packElems->n : 0))
+        cxxBindTmplArg(x.first, (*x.second->packElems)[i], l);
+    } else if (i < x.second->valPack->n) {
+      undo.push(Undo{x.first, false, names[x.first]});
+      names[x.first] = (*x.second->valPack)[i];
+    }
+  }
+  return mark;
+}
+
+// the class template whose name, maybe qualified, ends at token i
+CxxClassTmpl* CParser::cxxClassTmplAt(u32 i) const {
+  u32 s = i;
+  while (s >= 2 && toks[s - 1].k == C_DCOLON && toks[s - 2].k == T_IDENT && !kwAt(s - 2))
+    s -= 2;
+  if (s == i)
+    return cxxLookupClassTmpl(nullptr, toks[i].s);
+  CxxScope* qsc = nullptr;
+  Ent* e = cxxTmplNameAt(s, i + 2, curClass ? curClass->scope : curNs, qsc) == i ? cxxTmplEnt(toks[i].s, qsc, nullptr) : nullptr;
+  return e ? entAsClassTmpl(e) : nullptr;
+}
+
 void CParser::cxxReplayOutOfLineMember(CxxOutOfLineMember* om, CStruct* inst) {
   if (om->isPartialSpec != inst->isTmplSpec)
     return;
@@ -1680,10 +1745,22 @@ void CParser::cxxReplayOutOfLineMember(CxxOutOfLineMember* om, CStruct* inst) {
       if (!bound[i])
         return;
   } else {
-    if (om->params.n != inst->tmplArgs.n)
-      return;
-    for (u32 i = 0; i < inst->tmplArgs.n; i++)
-      boundArgs.push(inst->tmplArgs[i]);
+    const Vec<CxxTmplArg>& args = inst->tmplArgs;
+    for (u32 i = 0; i < om->params.n; i++) {
+      if (!om->params[i].isPack || (i < args.n && args[i].isPack)) {
+        if (i >= args.n)
+          return;
+        boundArgs.push(args[i]);
+        continue;
+      }
+      CxxTmplArg pk;
+      pk.isType = om->params[i].isType;
+      pk.isPack = true;
+      pk.packElems = A.make<Vec<CxxTmplArg>>();
+      for (u32 j = i; j < args.n; j++)
+        pk.packElems->push(args[j]);
+      boundArgs.push(pk);
+    }
   }
   SavedFnState sv(*this, true, true);
   bool savedReplay = inOutOfLineReplay;
@@ -3315,7 +3392,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
     u32 outAngStart = 0;
     while (scan < toks.n && toks[scan].k != T_LBRACE && toks[scan].k != T_SEMI && toks[scan].k != T_LPAREN) {
       if (toks[scan].k == T_IDENT && scan + 1 < toks.n && toks[scan + 1].k == T_LT) {
-        CxxClassTmpl* cand = cxxLookupClassTmpl(nullptr, toks[scan].s);
+        CxxClassTmpl* cand = cxxClassTmplAt(scan);
         if (cand) {
           u32 afterAng = skipAngleBrackets(scan + 1);
           if (afterAng < toks.n && toks[afterAng].k == C_DCOLON) {
@@ -3424,7 +3501,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
         break;
       }
       if (tk == T_IDENT && scan + 1 < toks.n && toks[scan + 1].k == T_LT) {
-        CxxClassTmpl* cand = cxxLookupClassTmpl(nullptr, toks[scan].s);
+        CxxClassTmpl* cand = cxxClassTmplAt(scan);
         if (cand) {
           u32 afterAng = skipAngleBrackets(scan + 1);
           if (afterAng < toks.n && toks[afterAng].k == C_DCOLON) {
