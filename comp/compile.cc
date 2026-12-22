@@ -1236,6 +1236,8 @@ static void expandFunc(IRModule& M, IRFunc* f, u32 optLevel) {
     shrinkConstants(M, f);
   expandLoneSwaps(M, f);
   formCarries(M, f);
+  if (f->hasEh)
+    demoteOverPads(M, f);
 }
 
 static void initObj(IRModule& M, Target& T, const CompileOptions& opt, Obj& o) {

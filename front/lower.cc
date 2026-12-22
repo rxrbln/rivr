@@ -3755,6 +3755,8 @@ struct Lower {
     labels.clear();
     nullChecks();
     irCleanup(f);
+    if (f->hasEh)
+      demoteOverPads(M, f);
     for (Block* b : f->blocks) {
       Inst* t = b->term();
       if (t && t->op == Op::Ret && t->imm == 1)

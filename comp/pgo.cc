@@ -722,6 +722,8 @@ void pgoApply(IRModule& M, const char* path) {
       f->cfgEpoch++;
       irEpoch++;
     }
+    if (f->hasEh)
+      demoteOverPads(M, f);
   }
 }
 

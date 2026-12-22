@@ -1756,6 +1756,8 @@ struct Inliner {
           costs[fi] = cost(M, f);
           isLeaf[fi] = leaf(f);
         }
+        if (inlined && f->hasEh)
+          demoteOverPads(M, f);
         noThrow[fi] = computeNoThrow(f);
       }
   }

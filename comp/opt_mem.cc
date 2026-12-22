@@ -823,13 +823,16 @@ void Opt::slotEscapeAnalysis() {
         Block* b = wp[--wn];
         Block** sp = b->succs.p;
         u32 sn = b->succs.n;
-        for (u32 k = 0; k < sn; k++) {
-          Block* x = sp[k];
+        auto reach = [&](Block* x) {
           if (!rp[x->id]) {
             rp[x->id] = 1;
             wp[wn++] = x;
           }
-        }
+        };
+        for (u32 k = 0; k < sn; k++)
+          reach(sp[k]);
+        if (Block* x = f->padOf(b))
+          reach(x);
       }
       trimScratchVec(work);
     } else if (cands.n > 1) {
@@ -863,17 +866,21 @@ void Opt::slotEscapeAnalysis() {
       for (bool ch = true; ch;) {
         ch = false;
         for (Block* b : ord) {
-          u64* rb = rp + b->id * W;
-          for (Block* p : b->preds) {
-            const u64* rq = rp + p->id * W;
+          auto join = [&](Block* to, Block* from) {
+            u64* rt = rp + to->id * W;
+            const u64* rq = rp + from->id * W;
             for (u32 w = 0; w < W; w++) {
-              u64 nv = rb[w] | rq[w];
-              if (nv != rb[w]) {
-                rb[w] = nv;
+              u64 nv = rt[w] | rq[w];
+              if (nv != rt[w]) {
+                rt[w] = nv;
                 ch = true;
               }
             }
-          }
+          };
+          for (Block* p : b->preds)
+            join(b, p);
+          if (Block* x = f->padOf(b))
+            join(x, b);
         }
       }
       trimScratchVec(ord);

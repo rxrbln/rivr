@@ -2007,6 +2007,8 @@ void reversePostorder(IRFunc* f, Vec<Block*>& rpo) {
 
 // Georgiadis, Tarjan, Werneck: "Finding Dominators in Practice" (ACM JEA, 2006)
 // Semi-NCA with a packed 16-byte node table and fused RPO DFS when stale.
+// A landing pad is entered out of the middle of the blocks it covers: for the
+// dominators from the function's entry, so no value but the entry's reaches it.
 void ensureDominators(IRFunc* f) {
   u32 nb = f->blocks.n;
   bool rpoFresh = f->rpoEpoch == f->cfgEpoch && f->rpoBlocks == nb && f->rpo.n;
@@ -2096,6 +2098,7 @@ void ensureDominators(IRFunc* f) {
           dfnumP[sid] = d;
           vertexP[d] = sid;
           snP[d] = SemiNode{d, 0, d, curD};
+          hasJoin |= s->isEhPad;
           if (s->succs.n || s->ehPadIdx) {
             stP[stN++] = DfsFrame{cur, idx, curD};
             cur = s;
@@ -2160,7 +2163,7 @@ void ensureDominators(IRFunc* f) {
           Block* bw = bp[vertexP[w]];
           u32 np = bw->preds.n;
           Block** pp = bw->preds.p;
-          u32 sw = w;
+          u32 sw = bw->isEhPad ? 1 : w;
           for (u32 pi = 0; pi < np; pi++) {
             u32 v = dfnumP[pp[pi]->id];
             if (!v)
@@ -2710,6 +2713,75 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
   trimVec(delta);
   trimVec(vals);
   return inv + most;
+}
+
+// A value used where a way through a landing pad goes around its definition (a try
+// inside an expression, a split entry) is stored there and loaded for each such use.
+void demoteOverPads(const IRModule& m, IRFunc* f) {
+  ensureDominators(f);
+  auto at = [](Inst* u, u32 k) { return u->op == Op::Phi ? u->bb->preds[k] : u->bb; };
+  auto around = [&](Inst* x, Inst* u) {
+    for (u32 k = 0; k < u->args.n; k++)
+      if (u->args[k] == x && !irDominates(f, x->bb, at(u, k)))
+        return true;
+    return false;
+  };
+  Vec<Inst*> vals, us;
+  for (Block* b : f->blocks)
+    for (Inst* x : b->insts) {
+      bool need = false;
+      for (u32 q = x->users.n; q-- > 0;) {
+        Inst* u = x->users[q];
+        if (u->op != Op::DbgValue)
+          need = need || around(x, u);
+        else if (around(x, u))
+          dropArgs(u);
+      }
+      if (need)
+        vals.push(x);
+    }
+  for (Inst* x : vals) {
+    bool copy = x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global || x->op == Op::Func;
+    u32 slot = f->slots.n, size = isFloatTy(x->ty) ? floatBits(x->ty) / 8 : x->ty == IT_W ? m.wordBits / 8
+                                                                        : x->ty == IT_I64 ? 8
+                                                                                          : 4;
+    us.clear();
+    for (Inst* u : x->users)
+      us.push(u);
+    if (!copy) {
+      f->slots.push(Slot{size, size});
+      Block* b = x->bb;
+      u32 j = 0;
+      while (b->insts[j] != x)
+        j++;
+      for (j++; b->insts[j]->op == Op::Phi || b->insts[j]->op == Op::CallRes;)
+        j++;
+      Inst* s = f->emitAt(b, j, Op::Slot, IT_W, x->loc);
+      s->imm = slot;
+      f->emitAt(b, j + 1, Op::Store, IT_VOID, x->loc, s, x)->size = (u8)size;
+    }
+    for (Inst* u : us) {
+      for (u32 k = 0; k < u->args.n; k++) {
+        Block* b = at(u, k);
+        if (u->args[k] != x || irDominates(f, x->bb, b))
+          continue;
+        u32 j = b->insts.n - 1;
+        while (u->op != Op::Phi && b->insts[j] != u)
+          j--;
+        Inst* y = f->emitAt(b, j, copy ? x->op : Op::Slot, copy ? x->ty : (u8)IT_W, u->loc);
+        y->imm = copy ? x->imm : slot;
+        if (copy)
+          irCopyMeta(y, x);
+        else {
+          y = f->emitAt(b, j + 1, Op::Load, x->ty, u->loc, y);
+          y->size = (u8)size;
+        }
+        removeUser(x, u);
+        u->args[k] = y;
+        y->users.push(u);
+      }
+    }
+  }
 }
 
 void irVerify(const IRModule& m, IRFunc* f, const char* stage) {

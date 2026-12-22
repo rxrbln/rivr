@@ -1210,6 +1210,8 @@ void promoteArgs(IRModule& m, u32 firstNew);
 void irPrint(IRModule& m, FILE* out, const Vec<u8>* only = nullptr);
 // verifies SSA invariants on f (fatals on violation)
 void irVerify(const IRModule& m, IRFunc* f, const char* stage);
+// values live past a landing pad go through stack slots
+void demoteOverPads(const IRModule& m, IRFunc* f);
 void legalize(IRModule& m, IRFunc* f);
 // misaligned loads and stores of floats as those of integers
 void misalignedFloats(IRModule& m, IRFunc* f);
