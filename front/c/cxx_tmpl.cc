@@ -1223,6 +1223,36 @@ bool CParser::cxxConstructible(const CxxTmplArg& to, const Vec<Expr*>& args, boo
          (direct && !to.isRef && to.ty->kind == Type::Bool && isNullptr(args[0]->ty));
 }
 
+bool CParser::cxxTrivial(Type* t, u32 what) {
+  t = t->plain();
+  while (t->kind == Type::Array)
+    t = t->elem;
+  if (t->kind != Type::Struct)
+    return true;
+  const CStruct* c = (const CStruct*)t->sd;
+  auto user = [](const CxxFunc* f) { return f && !f->isDefaulted && !f->isImplicit; };
+  auto provided = [&](const CxxFunc* f) { return user(f) && !f->isDeleted; };
+  if (((what & TrivDtor) && c->dtorFn && (user(c->dtorFn) || c->dtorFn->isVirtual)) ||
+      ((what & TrivCopy) && (provided(c->copyCtor) || provided(c->moveCtor))) ||
+      ((what & TrivAssign) && (provided(c->copyAssign) || provided(c->moveAssign))) ||
+      ((what & ~TrivDtor) && c->isPolymorphic))
+    return false;
+  if (what & TrivCtor) {
+    bool def = !c->hasUserCtor;
+    for (const CxxFunc* f : c->ctors)
+      def |= !f->params.n && f->isDefaulted;
+    if (!def)
+      return false;
+  }
+  for (const CStruct::BaseSub& bs : c->cxxBases)
+    if (!cxxTrivial(bs.base->ty, what))
+      return false;
+  for (const Member_& mb : c->members)
+    if (!isSynthMember(mb.name) && (((what & TrivCtor) && mb.defInitTok) || (!mb.isRef && !cxxTrivial(mb.ty, what))))
+      return false;
+  return true;
+}
+
 Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
   at++;  // consume trait name
   expect(T_LPAREN);
@@ -1284,29 +1314,31 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
   else if (tr == "__has_virtual_destructor")
     res = !isRef && cs && cs->dtorFn && cs->dtorFn->isVirtual;
   else if (tr == "__is_trivially_copyable" || tr == "__has_trivial_copy")
-    res = !isRef && cxxIsTriviallyCopyable(ty);
+    res = !isRef && cxxTrivial(ty, TrivDtor | TrivCopy | TrivAssign);
   else if (tr == "__is_trivially_destructible" || tr == "__has_trivial_destructor")
-    res = isRef || cxxIsTriviallyDestructible(ty);
-  else if (tr == "__is_trivially_constructible" || tr == "__has_trivial_constructor")
-    res = !isRef && cxxIsTriviallyConstructible(ty);
-  else if (tr == "__is_trivially_assignable" || tr == "__has_trivial_assign")
-    res = !isRef && cxxIsTriviallyCopyable(ty);
+    res = isRef || cxxTrivial(ty, TrivDtor);
+  else if (tr == "__has_trivial_constructor")
+    res = !isRef && cxxTrivial(ty, TrivCtor | TrivDtor);
+  else if (tr == "__has_trivial_assign")
+    res = !isRef && !a0.cnst && cxxTrivial(ty, TrivAssign);
   else if (tr == "__is_trivial" || tr == "__is_pod" || tr == "__is_literal_type")
-    res = !isRef && cxxIsTriviallyCopyable(ty) && cxxIsTriviallyConstructible(ty);
+    res = !isRef && cxxTrivial(ty, TrivDtor | TrivCopy | TrivAssign | TrivCtor);
   else if (tr == "__is_standard_layout")
     res = !isRef && (!cs || !cs->isPolymorphic);
   else if (tr == "__is_aggregate")
     res = !isRef && (p->kind == Type::Array || (cs && !cs->hasUserCtor && !cs->isPolymorphic));
   else if (tr == "__has_unique_object_representations")
     res = !isRef && (p->kind == Type::Int || p->kind == Type::Bool || p->kind == Type::Ptr);
-  else if (tr == "__is_constructible" || tr == "__is_nothrow_constructible") {
+  else if (std::string_view ctor = "__is_trivially_constructible"; tr == ctor || tr == "__is_constructible" || tr == "__is_nothrow_constructible") {
     Vec<Expr*> args;
     for (u32 i = 1; i < targs.n; i++)
       args.push(cxxDeclval(targs[i], l));
     res = cxxConstructible(a0, args, true);
     if (tr == "__is_nothrow_constructible")
       res = res && cxxNothrowInit(a0, args, l);
-  } else if (tr == "__is_assignable" || tr == "__is_nothrow_assignable") {
+    if (tr == ctor && cs && !isRef)
+      res = res && targs.n < 3 && (!a1 || ty2->unqual() == p) && cxxTrivial(p, (a1 ? TrivCopy : TrivCtor) | TrivDtor);
+  } else if (std::string_view assign = "__is_trivially_assignable"; tr == assign || tr == "__is_assignable" || tr == "__is_nothrow_assignable") {
     Expr* v = cxxDeclval(*a1, l);
     CxxTmplArg to;
     to.isType = true;
@@ -1338,6 +1370,8 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
     } else {
       res = isRef && !a0.isRvalRef && !a0.cnst && cxxConstructible(to, args, false);
     }
+    if (tr == assign && cs)
+      res = res && ty2->unqual() == p && cxxTrivial(p, TrivAssign);
     if (res && tr == "__is_nothrow_assignable")
       res = cxxQuiet([&] {
         Expr* o = cxxDeclval(a0, l);

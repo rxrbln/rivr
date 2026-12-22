@@ -1642,7 +1642,7 @@ void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
 void CParser::cxxEmitCopyOrMoveOne(Type* t, Expr* dst, Expr* src, bool isMove, bool isAssign, Vec<Stmt*>& ss, const Loc& l,
                                    Expr* vtt) {
   if (t->kind == Type::Array) {
-    if (cxxIsTriviallyCopyable(t)) {
+    if (cxxTrivial(t, isAssign ? TrivAssign : TrivCopy)) {
       ss.push(store(dst, src));
       return;
     }

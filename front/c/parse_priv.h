@@ -3966,57 +3966,12 @@ struct CParser {
   Expr* cxxDeclval(const CxxTmplArg& a, const Loc& l);
   bool cxxConstructible(const CxxTmplArg& to, const Vec<Expr*>& args, bool direct);
   bool cxxNothrowInit(const CxxTmplArg& to, Vec<Expr*>& args, const Loc& l);
-  static bool cxxIsTriviallyDestructible(Type* t) {
-    t = t->plain();
-    if (t->kind == Type::Array)
-      return cxxIsTriviallyDestructible(t->elem);
-    if (t->kind != Type::Struct)
-      return true;
-    CStruct* cs = (CStruct*)t->sd;
-    return cs->dtorFn == nullptr;
-  }
-  static bool cxxIsTriviallyCopyable(Type* t) {
-    t = t->plain();
-    if (t->kind == Type::Array)
-      return cxxIsTriviallyCopyable(t->elem);
-    if (t->kind != Type::Struct)
-      return true;
-    CStruct* cs = (CStruct*)t->sd;
-    if (cs->isPolymorphic || cs->dtorFn || cs->copyCtor || cs->moveCtor || cs->copyAssign || cs->moveAssign)
-      return false;
-    for (const CStruct::BaseSub& bs : cs->cxxBases)
-      if (!cxxIsTriviallyCopyable(bs.base->ty))
-        return false;
-    for (const Member_& mb : cs->members) {
-      if (isSynthMember(mb.name))
-        continue;
-      if (!mb.isRef && !cxxIsTriviallyCopyable(mb.ty))
-        return false;
-    }
-    return true;
-  }
-  static bool cxxIsTriviallyConstructible(Type* t) {
-    t = t->plain();
-    if (t->kind == Type::Array)
-      return cxxIsTriviallyConstructible(t->elem);
-    if (t->kind != Type::Struct)
-      return true;
-    CStruct* cs = (CStruct*)t->sd;
-    if (cs->isPolymorphic || cs->hasUserCtor || cs->defCtor)
-      return false;
-    for (const CStruct::BaseSub& bs : cs->cxxBases)
-      if (!cxxIsTriviallyConstructible(bs.base->ty))
-        return false;
-    for (const Member_& mb : cs->members) {
-      if (isSynthMember(mb.name))
-        continue;
-      if (mb.defInitTok)
-        return false;
-      if (!mb.isRef && !cxxIsTriviallyConstructible(mb.ty))
-        return false;
-    }
-    return true;
-  }
+  // [class.prop]: whether these special member functions of t are trivial
+  enum : u32 { TrivDtor = 1,
+               TrivCopy = 2,
+               TrivAssign = 4,
+               TrivCtor = 8 };
+  static bool cxxTrivial(Type* t, u32 what);
   static bool cxxIsTypeTraitName(std::string_view tr);
   Expr* cxxEvalTypeTrait(std::string_view tr, const Loc& l);
   Ent* instantiateAliasTmpl(CxxAliasTmpl* at_, Vec<CxxTmplArg>& args, const Loc& l);
