@@ -1,0 +1,112 @@
+// by-value arguments already built are destroyed once when a later argument
+// leaves the function or loop, and by the callee otherwise
+// modes: soft jit
+import std;
+
+struct H {
+    i64 id;
+    H(i64 x) {
+        id = x;
+        printf("+%d ", x);
+    }
+    ~H() {
+        printf("-%d ", id);
+    }
+    fn i64 get() {
+        id
+    }
+}
+
+struct Q {
+    i64 s;
+    Q(H h, i64 k) {
+        s = h.id + k;
+    }
+}
+
+fn i64 consume(H h, i64 k) {
+    k
+}
+
+fn i64 two(H a, H b) {
+    a.id + b.id
+}
+
+fn i64 ct(bool e) {
+    Q q(H(5), {
+        if (e)
+            return 99;
+        1
+    });
+    q.s
+}
+
+fn i64 ct2(bool e) {
+    Q(H(5), {
+        if (e)
+            return 99;
+        1
+    }).s
+}
+
+fn i64 nest(bool e) {
+    two(H(1), H(two(H(2), {
+        if (e)
+            return 7;
+        H(3)
+    })))
+}
+
+fn i64 mv(bool e) {
+    H a(1);
+    two(move a, {
+        if (e)
+            return 7;
+        H(3)
+    })
+}
+
+fn i64 lp(bool e) {
+    i64 s = 0;
+    for (i64 i = 0; i < 2; i += 1)
+        s += consume(H(i), {
+            if (e)
+                continue;
+            4
+        });
+    s
+}
+
+fn i64 cnd(bool c, bool e) {
+    consume(if (c) H(1) else H(2), {
+        if (e)
+            return 7;
+        1
+    })
+}
+
+fn i64 cnd2(bool c, bool e) {
+    if c {
+        consume(H(1), {
+            if (e)
+                return 7;
+            1
+        })
+    } else {
+        3
+    }
+}
+
+fn isize main() {
+    for (i64 e = 0; e < 2; e += 1) {
+        bool b = e == 1;
+        printf(" ct %d\n", ct(b));
+        printf(" ct2 %d\n", ct2(b));
+        printf(" nest %d\n", nest(b));
+        printf(" mv %d\n", mv(b));
+        printf(" lp %d\n", lp(b));
+        printf(" cnd %d\n", cnd(true, b));
+        printf(" cnd2 %d\n", cnd2(true, b));
+    }
+    0
+}

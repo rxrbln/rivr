@@ -40,6 +40,7 @@ struct Lower {
     u32 defers;    // deferred statements pending when it was made
     u32 flag = 0;  // SSA var id + 1 for guarded dtor (0 = unguarded)
     bool hasEhScope = false;
+    bool arg = false;  // a by-value argument, the callee's from the call on
   };
   Vec<TempDtor> tempDtors;
   // who ends the temporaries of a statement: itself, the full expression around
@@ -1384,12 +1385,25 @@ struct Lower {
     u32 sl = newSlot(t);
     Inst* tmp = slotAt(sl);
     storeStruct(tmp, e, t, f->slots[sl].align);
+    if (Func* dtor = fn->cxx ? nullptr : t->plain()->sd->dtor) {
+      TempDtor td{dtor, tmp, defers.n};
+      td.arg = true;
+      tempDtors.push(td);
+    }
     if (p.indirect) {
       out.push(tmp);
       return;
     }
     for (const AbiPiece& x : p.pieces)
       out.push(loadPiece(tmp, x));
+  }
+  // the call is made: the arguments above 'from' are the callee's
+  void dropArgs(u32 from) {
+    u32 n = from;
+    for (u32 k = from; k < tempDtors.n; k++)
+      if (!tempDtors[k].arg)
+        tempDtors[n++] = tempDtors[k];
+    tempDtors.resize(n);
   }
   // result k of the results mt at src
   Inst* result(Inst* src, Type* mt, u32 k) {
@@ -2078,8 +2092,10 @@ struct Lower {
       res = sretDst ? sretDst : slotAt(newSlot(ret));
       callBuf.push(res);
     }
+    u32 tm = tempDtors.n;
     for (u32 k = 0; k < e->args.n; k++)
       argPieces(e->args[k], ft->params[k], s.params[k], callBuf);
+    dropArgs(tm);
     // (a call with '...' goes through the address)
     const Expr* callee = e->fn ? e : e->a;
     while (callee->k == EK::Cast)
@@ -2207,10 +2223,11 @@ struct Lower {
     Func* cf = e->fn;
     Type* ft = cf->ty;
     AbiSig& s = sigOf(cf);
-    u32 base = callBuf.n;
+    u32 base = callBuf.n, tm = tempDtors.n;
     callBuf.push(dst);
     for (u32 k = 0; k < e->args.n; k++)
       argPieces(e->args[k], ft->params[k + 1], s.params[k + 1], callBuf);
+    dropArgs(tm);
     zeroRange(dst, 0, e->ty->size(), al, e->ty->anyVol());
     Inst* c = emit(Op::Call);
     for (u32 k = base; k < callBuf.n; k++)
