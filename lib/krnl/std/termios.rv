@@ -15,6 +15,7 @@ struct KrnlTtyAttributes {
 
 const u32 TTY_GET = 0;
 const u32 TTY_SET = 1;
+const u32 TTY_GET_WINDOW = 3;
 
 pub fn i64 tcgetattr(i64 fd, *Termios t) {
     KrnlTtyAttributes attrs;
@@ -59,14 +60,17 @@ pub fn bool isatty(i64 fd) {
 }
 
 pub fn bool winsize(i64 fd, *Winsize ws) {
-    ws.ws_row = 24;
-    ws.ws_col = 80;
-    ws.ws_xpixel = 0;
-    ws.ws_ypixel = 0;
-    true
+    krnl_tty_control(fd, TTY_GET_WINDOW, ws as *u8, sizeof(Winsize) as u32, false) == 0
 }
 
 pub fn isize, isize term_size(i64 fd, isize def_rows, isize def_cols) {
+    Winsize ws;
+    if winsize(fd, &ws) {
+        if (ws.ws_row != 0)
+            def_rows = ws.ws_row as isize;
+        if (ws.ws_col != 0)
+            def_cols = ws.ws_col as isize;
+    }
     return def_rows, def_cols;
 }
 

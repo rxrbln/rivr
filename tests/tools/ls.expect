@@ -4,6 +4,17 @@ beta
 link
 run
 sub
+== terminal columns
+alpha run
+beta sub
+link
+alpha beta link run sub
+== terminal -1
+alpha
+beta
+link
+run
+sub
 == -a
 .
 ..
