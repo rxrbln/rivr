@@ -1,0 +1,147 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Conditions joined by && and || as values and as branches: compares of one
+// value with constants as a set, bit tests and zero tests as one test.
+// exit: 0
+// codegen: x86-64 - digit !cmov ops<=6
+// codegen: x86-64 - both_zero !cmov ops<=5
+// codegen: x86-64 - bits_all !cmov ops<=6
+// codegen: x86-64 - space ops<=9
+// codegen: rv64 - digit ops<=4
+// codegen: rv64 - no_digit ops<=4
+// codegen: ppc - bits_any ops<=5
+
+pub fn bool digit(i32 c) {
+    c >= 48 && c <= 57
+}
+
+pub fn bool no_digit(i32 c) {
+    c < 48 || c > 57
+}
+
+pub fn bool pair(i32 c) {
+    c == 97 || c == 99
+}
+
+pub fn bool space(i32 c) {
+    c == 32 || c == 9 || c == 10
+}
+
+pub fn bool vowel(i32 c) {
+    c == 97 || c == 101 || c == 105 || c == 111 || c == 117
+}
+
+pub fn bool consonant(i32 c) {
+    c >= 97 && c <= 122 && c != 97 && c != 101 && c != 105 && c != 111 && c != 117
+}
+
+pub fn bool never(i32 c) {
+    c > 5 && c < 3
+}
+
+pub fn bool always(i32 c) {
+    c > 3 || c < 5
+}
+
+pub fn bool both_zero(i32 a, i32 b) {
+    a == 0 && b == 0
+}
+
+pub fn bool any_set(i64 a, i64 b) {
+    a != 0 || b != 0
+}
+
+pub fn bool bits_all(i32 f) {
+    (f & 4) != 0 && (f & 16) != 0
+}
+
+pub fn bool bits_any(i32 f) {
+    (f & 4) != 0 || (f & 32) != 0
+}
+
+pub fn bool bits_mixed(i32 f) {
+    (f & 4) != 0 && (f & 16) == 0
+}
+
+pub fn bool bits_differ(i32 f) {
+    (f & 6) == 2 && (f & 12) == 4
+}
+
+pub fn bool mask_or_value(i32 f) {
+    (f & 7) == 3 || f == 8
+}
+
+// branches; the calls keep their order and number
+i32 calls;
+
+fn hit(i32 k) {
+    calls = calls * 3 + k;
+}
+
+pub fn branch_zero(i32 a, i32 b, i32 c) {
+    if (a == 0 && b == 0 && c == 0)
+        hit(1);
+    else
+        hit(2);
+}
+
+pub fn branch_bits(i32 f) {
+    if ((f & 4) != 0 || (f & 32) != 0)
+        hit(1);
+}
+
+// the second condition is not free to run early
+pub fn i32 guarded(*i32 p, i32 a) {
+    if (a == 0 && p[0] == 0) 1 else 2
+}
+
+fn i32 count(fn bool(i32) f, i32 lo, i32 hi) {
+    i32 n = 0;
+    for (i32 k = lo; k <= hi; k += 1)
+        if (f(k))
+            n += 1000 + k;
+    n
+}
+
+fn isize main() {
+    if (count(digit, -300, 300) != 10525 || count(no_digit, 0, 99) != 94425)
+        return 1;
+    if (count(pair, -300, 300) != 2196 || count(space, -300, 300) != 3051)
+        return 2;
+    if (count(vowel, -300, 300) != 5531 || count(consonant, -300, 300) != 23316)
+        return 3;
+    if (count(never, -9, 9) != 0 || count(always, -9, 9) != 19000)
+        return 4;
+    // 20 to 23, 28 to 31
+    if (count(bits_all, 0, 31) != 8204)
+        return 5;
+    // 4 to 7, 12 to 15; 4 to 7, 12 to 15, 20 to 23, 28 to 31, 32 to 39
+    if (count(bits_mixed, 0, 31) != 8076 || count(bits_any, 0, 39) != 24564)
+        return 6;
+    if (count(bits_differ, 0, 63) != 0 || count(mask_or_value, 0, 15) != 3022)
+        return 7;
+    fn bool(i32, i32) z = both_zero;
+    if (!z(0, 0) || z(1, 0) || z(0, -2147483648) || z(1, -1))
+        return 8;
+    fn bool(i64, i64) s = any_set;
+    if (s(0, 0) || !s(1 << 40, 0) || !s(0, 1 << 63))
+        return 9;
+    fn (i32, i32, i32) bz = branch_zero;
+    bz(0, 0, 0);
+    bz(0, 0, 4);
+    bz(1, 0, 0);
+    if (calls != 17)
+        return 10;
+    fn (i32) bb = branch_bits;
+    bb(3);
+    bb(32);
+    bb(-37);
+    bb(36);
+    if (calls != 157)
+        return 11;
+    fn i32(*i32, i32) g = guarded;
+    *i32 none = null;
+    if (g(none, 1) != 2 || g(&calls, 0) != 2)
+        return 12;
+    0
+}

@@ -1454,6 +1454,13 @@ RIVR_NOINLINE bool Opt::simplifySelect(Inst* i) {
   }
   if (i->ty == IT_W && foldSelectArms(i))
     return true;
+  // an arm that is the 0 or 1 condition itself
+  for (u32 k = 1; k <= 2; k++)
+    if (i->args[k] == c && c->ty == IT_W && bounds(c).isBool()) {
+      setArg(i, k, entryConst(f, i, k == 1, IT_W));
+      changed = true;
+      return true;
+    }
   // of 1 and 0 on a 0 or 1 condition: the condition, or its inverse
   if (i->ty == IT_W && c->ty == IT_W && bounds(c).isBool()) {
     if (isK(i->args[1], 1) && isK(i->args[2], 0)) {
@@ -1468,7 +1475,7 @@ RIVR_NOINLINE bool Opt::simplifySelect(Inst* i) {
       return true;
     }
   }
-  if (foldUAddSat(i) || foldAbsMinMax(i) || foldBitToggle(i))
+  if (foldUAddSat(i) || foldAbsMinMax(i) || foldBitToggle(i) || joinTests(i))
     return true;
   // select(c, ext_b(u), ext_b(v)) -> ext_b(select(c, u, v))
   if (i->ty == IT_W) {
@@ -2097,6 +2104,8 @@ bool Opt::simplifyInst(Inst* i) {
           return mutate2K(i, Op::Shl, a->args[0], log2u(u));
         }
       }
+      if (joinTests(i))
+        return true;
       break;
     case Op::Or:
       if (i->ty != IT_W)
@@ -2106,7 +2115,7 @@ bool Opt::simplifyInst(Inst* i) {
       // A following OR restores every bit the AND could clear.
       if (isC(b) && a->op == Op::And && isC(a->args[1]) && !(bounds(a->args[0]).uMask() & ~(u64)(a->args[1]->imm | b->imm)))
         return mutate2(i, Op::Or, a->args[0], b);
-      if (!expanded && (byteTree(i) || rotation(i)))
+      if ((!expanded && (byteTree(i) || rotation(i))) || joinTests(i))
         return true;
       // (y ^ c1) | c2 -> y ^ (c1 | c2) when bits of c2 are known zero in y and c1
       if (isC(b) && a->op == Op::Xor && a->ty == IT_W && isC(a->args[1])) {
@@ -3320,15 +3329,11 @@ RIVR_NOINLINE bool Opt::unite(Ival a, Ival b, Ival& u) {
   return false;
 }
 
-// x in s as a compare before the terminator of A
-RIVR_NOINLINE Inst* Opt::inSet(Block* A, Inst* x, Ival s) {
+// x in s as a compare before at
+RIVR_NOINLINE Inst* Opt::inSet(Inst* at, Inst* x, Ival s) {
   u64 m = wmask();
-  Inst* t = A->term();
-  auto k = [&](u64 v) { return entryConst(f, t, canonW((i64)(v & m), M.wordBits), IT_W); };
-  auto op = [&](Op o, Inst* a, Inst* b) {
-    Inst* i = insertAt(A, A->insts.n - 1, o, IT_W, t->loc, a, b);
-    return i;
-  };
+  auto k = [&](u64 v) { return wordBefore(at, v); };
+  auto op = [&](Op o, Inst* a, Inst* b) { return opBefore(at, o, a, b); };
   if (!s.len)
     return op(Op::Eq, x, k(s.lo));
   if (!s.lo)
@@ -3396,10 +3401,12 @@ RIVR_NOINLINE bool Opt::asIval(const Vec<Range>& r, Ival& s) {
   return false;
 }
 
-Inst* Opt::opBeforeTerm(Block* A, Op o, Inst* a, Inst* b) {
-  Inst* t = A->term();
-  Inst* i = insertAt(A, A->insts.n - 1, o, IT_W, t->loc, a, b);
-  return i;
+Inst* Opt::opBefore(Inst* at, Op o, Inst* a, Inst* b) {
+  return insertAt(at->bb, indexOf(at->bb, at), o, IT_W, at->loc, a, b);
+}
+
+Inst* Opt::wordBefore(Inst* at, u64 v) {
+  return entryConst(f, at, canonW((i64)(v & wmask()), M.wordBits), IT_W);
 }
 
 // the set as such tests: intervals (one wrapping around the end), pairs
@@ -3425,19 +3432,221 @@ RIVR_NOINLINE void Opt::testsOf(const Vec<Range>& r, Vec<Test>& t) {
   }
 }
 
-// one test before A's terminator: an interval, or a pair
-// (x - lo) & ~d == 0, x & ~d == lo where lo lacks d
-RIVR_NOINLINE Inst* Opt::emitTest(Block* A, Inst* x, const Test& te) {
+// one test before at: an interval, or a pair
+// (x - lo) & ~d == 0, x & ~d == lo where lo lacks d; x has the bits m
+RIVR_NOINLINE Inst* Opt::emitTest(Inst* at, Inst* x, const Test& te, u64 m) {
   if (!te.d)
-    return inSet(A, x, te.iv);
+    return inSet(at, x, te.iv);
   u64 lo = te.iv.lo, d = te.d;
   Inst* v = x;
   if (lo & d) {
-    v = opBeforeTerm(A, Op::Add, x, kBefore(A, 0 - lo));
+    v = opBefore(at, Op::Add, x, wordBefore(at, 0 - lo));
     lo = 0;
   }
-  Inst *km = kBefore(A, ~d), *kl = kBefore(A, lo);
-  return opBeforeTerm(A, Op::Eq, opBeforeTerm(A, Op::And, v, km), kl);
+  // the mask within x's bits, which lanes of its width hold
+  m = te.iv.lo + d <= m ? m : wmask();
+  return opBefore(at, Op::Eq, opBefore(at, Op::And, v, wordBefore(at, m & ~d)), wordBefore(at, lo));
+}
+
+// The values of x where the 0 or 1 of c holds, c an expression of compares
+// of x with constants, each used once; n counts them.
+RIVR_NOINLINE bool Opt::setOf(Inst* c, Inst*& x, Vec<Range>& r, u32& n, u32 depth) {
+  r.clear();
+  if (isC(c)) {
+    if (c->imm == 1)
+      r.push(Range{0, wmask()});
+    return (u64)c->imm <= 1;
+  }
+  if (!depth || c->ty != IT_W || (n && irRealUsers(c, 2) != 1))
+    return false;
+  if (isCmp(c->op)) {
+    Inst* v;
+    Ival s;
+    if (!condSet(c, v, s) || isC(v))
+      return false;
+    // a pair, as emitTest makes it
+    u64 d = v->op == Op::And && isC(v->args[1]) ? ~(u64)v->args[1]->imm & wmask() : 0, m = wmask();
+    if (d && !isPow2(d)) {
+      m = bounds(v->args[0]->op == Op::Add && isC(v->args[0]->args[1]) ? v->args[0]->args[0] : v->args[0]).uMask();
+      d = (u64)v->args[1]->imm & ~m ? 0 : d & m;
+    }
+    bool pair = d && isPow2(d) && (c->op == Op::Eq || c->op == Op::Ne) && v == c->args[0];
+    if (pair) {
+      if (c->op == Op::Ne)
+        s = complement(s);
+      if (s.lo & d)
+        return false;
+      v = v->args[0];
+      if (v->op == Op::Add && isC(v->args[1])) {
+        s.lo -= (u64)v->args[1]->imm;
+        v = v->args[0];
+      }
+      s.lo &= m;
+    }
+    if (x && x != v)
+      return false;
+    x = v;
+    n++;
+    toRanges(s, r);
+    if (pair) {
+      Vec<Range> q;
+      toRanges(Ival{(s.lo + d) & m, 0}, q);
+      uniteRanges(r, q);
+      if (c->op == Op::Ne) {
+        complementRanges(r, q);
+        r = std::move(q);
+      }
+    }
+    return true;
+  }
+  bool sel = c->op == Op::Select;
+  if (!sel && c->op != Op::And && c->op != Op::Or && !(c->op == Op::Xor && isK(c->args[1], 1)))
+    return false;
+  n += !n;  // the root's users keep its value
+  Vec<Range> a, b, q;
+  u32 leaves = 0;
+  auto part = [&](Inst* v, Vec<Range>& to) {
+    u32 k = 1;
+    bool ok = setOf(v, x, to, k, depth - 1);
+    leaves += k - 1;
+    return ok;
+  };
+  if (!part(c->args[0], a) || !part(c->args[1], b))
+    return false;
+  // the complement of a & b, or of a | b's parts
+  auto both = [&](const Vec<Range>& u, const Vec<Range>& v, Vec<Range>& to) {
+    Vec<Range> nv;
+    complementRanges(u, to);
+    complementRanges(v, nv);
+    uniteRanges(to, nv);
+    complementRanges(to, nv);
+    to = std::move(nv);
+  };
+  if (c->op == Op::Xor) {
+    complementRanges(a, r);
+  } else if (c->op == Op::Or) {
+    uniteRanges(a, b);
+    r = std::move(a);
+  } else {
+    both(a, b, r);
+    if (sel) {
+      if (!part(c->args[2], b))
+        return false;
+      complementRanges(a, q);
+      both(q, b, a);
+      uniteRanges(r, a);
+    }
+  }
+  n += leaves;
+  return true;
+}
+
+// c, inverted for neg, as (x & m) == k
+RIVR_NOINLINE bool Opt::maskTest(Inst* c, bool neg, MaskTest& t) {
+  if ((c->op != Op::Eq && c->op != Op::Ne) || c->imm || c->ptr || c->args[0]->ty != IT_W || !isC(c->args[1]) || isC(c->args[0]))
+    return false;
+  t = MaskTest{c->args[0], wmask(), (u64)c->args[1]->imm & wmask()};
+  if (t.x->op == Op::And && isC(t.x->args[1])) {
+    t.m = (u64)t.x->args[1]->imm & wmask();
+    t.x = t.x->args[0];
+  }
+  if ((c->op == Op::Eq) == neg) {
+    if (!isPow2(t.m) || (t.k && t.k != t.m))
+      return false;
+    t.k ^= t.m;
+  }
+  return !(t.k & ~t.m);
+}
+
+// a and b as one test: of the same value, or both of zero
+RIVR_NOINLINE bool Opt::joinMasks(const MaskTest& a, const MaskTest& b) {
+  return a.x == b.x || (!a.k && !b.k && a.m == b.m);
+}
+
+// both of them before at, inverted for neg
+RIVR_NOINLINE Inst* Opt::emitMasks(Inst* at, const MaskTest& a, const MaskTest& b, bool neg) {
+  if (a.x == b.x && ((a.k ^ b.k) & a.m & b.m))
+    return wordBefore(at, neg);
+  u64 m = a.m | b.m;
+  Inst* v = a.x == b.x ? a.x : opBefore(at, Op::Or, a.x, b.x);
+  if (m != wmask())
+    v = opBefore(at, Op::And, v, wordBefore(at, m));
+  return opBefore(at, neg ? Op::Ne : Op::Eq, v, wordBefore(at, a.k | b.k));
+}
+
+// A 0 or 1 made of compares (a select, and, or): fewer tests of the set
+// where all are of one value, one mask test for two of bits or of zero.
+RIVR_NOINLINE bool Opt::joinTests(Inst* i) {
+  auto truth = [](Inst* c) { return isCmp(c->op) || c->op == Op::Select || c->op == Op::And || c->op == Op::Or || c->op == Op::Xor || isC(c); };
+  if (!postVec)  // lanes compute the compares themselves
+    return false;
+  Inst *c = i->args[0], *d = i->args[1];
+  bool sel = i->op == Op::Select, neg = false, any = i->op == Op::Or;
+  if (i->ty != IT_W || c->ty != IT_W || !truth(c) || !truth(d) || (sel && !truth(i->args[2])) || (isC(c) || (!sel && isC(d))))
+    return false;
+  if (!bounds(i).isBool())
+    return false;
+  constexpr u32 DEPTH = 8;
+  Inst* x = nullptr;
+  Vec<Range> r, q;
+  u32 n = 0;
+  if (setOf(i, x, r, n, DEPTH) && x) {
+    n--;
+    if (!r.n || (r[0].lo == 0 && r[0].hi == wmask())) {
+      replace(i, wordBefore(i, r.n));
+      return true;
+    }
+    Vec<Test> ts, tn;
+    complementRanges(r, q);
+    testsOf(r, ts);
+    testsOf(q, tn);
+    bool in = ts.n <= tn.n;
+    Vec<Test>& t = in ? ts : tn;
+    u64 m = bounds(x).uMask();
+    if (t.n < n) {
+      Inst* v = nullptr;
+      for (Test& te : t) {
+        // where the complement's tests are fewer, none of them holds
+        Inst* w = in || te.d ? emitTest(i, x, te, m) : inSet(i, x, complement(te.iv));
+        if (!in && te.d)
+          w->op = Op::Ne;
+        v = v ? opBefore(i, in ? Op::Or : Op::And, v, w) : w;
+      }
+      replace(i, v);
+      return true;
+    }
+    // several tests within a word's bits: one bit of a mask
+    in = r.back().hi - r[0].lo < M.wordBits;
+    Vec<Range>& s = in ? r : q;
+    if (t.n > 2 && s.back().hi - s[0].lo < M.wordBits) {
+      u64 bits = 0, lo = s.back().hi < M.wordBits ? 0 : s[0].lo;
+      for (Range& e : s)
+        bits |= (lowMask((u32)(e.hi - e.lo) + 1)) << (e.lo - lo);
+      Inst* y = lo ? opBefore(i, Op::Add, x, wordBefore(i, 0 - lo)) : x;
+      Inst* bit = opBefore(i, Op::ShrL, wordBefore(i, bits), y);
+      Inst* v = opBefore(i, Op::And, opBefore(i, Op::LtU, y, wordBefore(i, M.wordBits)), bit);
+      replace(i, in ? v : opBefore(i, Op::Xor, v, wordBefore(i, 1)));
+      return true;
+    }
+    return false;
+  }
+  if (sel) {
+    // c & d, c | e, !c & e, !c | d
+    Inst* e = i->args[2];
+    if (!isC(d) && !isC(e))
+      return false;
+    Inst* k = isC(d) ? d : e;
+    any = k->imm;
+    neg = (k == d) != any;
+    d = k == d ? e : d;
+    if (isC(d))
+      return false;
+  }
+  MaskTest a, b;
+  if (irRealUsers(c, 2) != 1 || irRealUsers(d, 2) != 1 || !maskTest(c, neg != any, a) || !maskTest(d, any, b) || !joinMasks(a, b))
+    return false;
+  replace(i, emitMasks(i, a, b, any));
+  return true;
 }
 
 // A chain of branches on compares of x with constants, each to O or to
@@ -3548,6 +3757,7 @@ void Opt::mergeConditions() {
       if (!best)
         continue;
       u32 n = best;
+      u64 mx = bounds(x).uMask();  // (not among half changed edges)
       complementRanges(sets[n - 1], neg);
       testsOf(sets[n - 1], ts);
       testsOf(neg, tn);
@@ -3615,8 +3825,8 @@ void Opt::mergeConditions() {
       };
       Block* b = A;
       for (u32 k = 0; k < tests.n; k++) {
-        Inst* c = emitTest(b, x, tests[k]);
         Inst* t = b->term();
+        Inst* c = emitTest(t, x, tests[k], mx);
         addArg(t, c);
         t->tgt[0] = T;
         edge(b, T, vt);
@@ -3661,6 +3871,15 @@ bool Opt::joinLeaf(Inst* c, Block* b, bool zero) {
   return zero || !own;
 }
 
+static constexpr u32 joinMax = 4;
+
+// the debug markers of a value that goes or is inverted
+static void noDbg(Inst* x) {
+  for (u32 q = x->users.n; q-- > 0;)
+    if (x->users[q]->op == Op::DbgValue)
+      dropArgs(x->users[q]);
+}
+
 // the leaves of a condition joinConditions made in b (an And or Or of one
 // before and a leaf), 0: another value
 u32 Opt::joinChain(Inst* c, Block* b, bool zero) {
@@ -3683,16 +3902,9 @@ u32 Opt::joinChain(Inst* c, Block* b, bool zero) {
 // compare is inverted where the arms or targets come the other way round.
 // Chains grow leaf by leaf up to joinMax.
 bool Opt::joinConditions() {
-  const u32 joinMax = 4;
   if (!(M.features & FT_CCMP))
     return false;
   bool any = false;
-  // the debug markers of a value that goes or is inverted
-  auto noDbg = [](Inst* x) {
-    for (u32 q = x->users.n; q-- > 0;)
-      if (x->users[q]->op == Op::DbgValue)
-        dropArgs(x->users[q]);
-  };
   for (Block* b : f->blocks)
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* s = b->insts[j];
@@ -3728,8 +3940,16 @@ bool Opt::joinConditions() {
           break;
       }
     }
+  return joinBranches(true) || any;
+}
+
+// Two branches to a common block O, the second alone in its block B with
+// its compare: one branch, on a conditional compare (ccmp) or on both
+// conditions as one mask or zero test.
+bool Opt::joinBranches(bool ccmp) {
   if (f->blocks.n <= 2)
-    return any;
+    return false;
+  bool any = false;
   Vec<Inst*> vo, vt;
   for (u32 ai = 0; ai < f->blocks.n; ai++) {
     Block* A = f->blocks[ai];
@@ -3737,7 +3957,7 @@ bool Opt::joinConditions() {
     if ((A != f->blocks[0] && !A->preds.n) || !ta || ta->op != Op::CondBr || ta->tgt[0] == ta->tgt[1])
       continue;
     Inst* c1 = ta->args[0];
-    u32 n1 = joinChain(c1, A, false);
+    u32 n1 = ccmp ? joinChain(c1, A, false) : isCmp(c1->op);
     if (!n1 || n1 >= joinMax)
       continue;
     for (u32 bi = 0; bi < 2; bi++) {
@@ -3764,9 +3984,12 @@ bool Opt::joinConditions() {
       Block* Ob = tb->tgt[oi];
       J = Ob == O ? O : J;
       Inst* c2 = tb->args[0];
-      bool only = T != A && T != B && joinLeaf(c2, B, false);
+      bool h1 = bi == 0, h2 = oi == 1;
+      MaskTest m1, m2;
+      bool only = T != A && T != B && (ccmp ? joinLeaf(c2, B, false) : irRealUsers(c2, 2) == 1 && maskTest(c1, !h1, m1) && maskTest(c2, !h2, m2) && joinMasks(m1, m2));
+      Inst* mask = only && !ccmp && c2->args[0]->op == Op::And && irRealUsers(c2->args[0], 2) == 1 ? c2->args[0] : nullptr;
       for (Inst* i : B->insts)
-        only &= i->dead || i == tb || i == c2 || isC(i) || i->op == Op::DbgValue;
+        only &= i->dead || i == tb || i == c2 || i == mask || isC(i) || i->op == Op::DbgValue;
       if (!only)
         continue;
       // the phis there take the same value either way
@@ -3784,8 +4007,7 @@ bool Opt::joinConditions() {
       if (!same)
         continue;
       // on to T where c1 is h1 and c2 is h2: both alike after an inversion
-      bool h1 = bi == 0, h2 = oi == 1;
-      if (h1 != h2) {
+      if (ccmp && h1 != h2) {
         if (invert(c2)) {
           h2 = !h2;
           noDbg(c2);
@@ -3823,13 +4045,15 @@ bool Opt::joinConditions() {
         i->bb = A;
       }
       kill(tb);
+      Inst* c = ccmp ? opBefore(ta, h1 ? Op::And : Op::Or, c1, c2) : emitMasks(ta, m1, m2, false);
+      h1 |= !ccmp;
       removeEdge(f, B, Ob);
       removeEdge(f, B, T);
       removeEdge(f, A, B);
       removeEdge(f, A, O);
       removeUser(c1, ta);
       ta->args.clear();
-      addArg(ta, opBeforeTerm(A, h1 ? Op::And : Op::Or, c1, c2));
+      addArg(ta, c);
       ta->tgt[0] = h1 ? T : O;
       ta->tgt[1] = h1 ? O : T;
       ta->aux = pa && pb ? (h1 ? pT : 1000 - pT) + 1 : 0;
@@ -6771,6 +6995,13 @@ bool Opt::narrowCompares() {
       if (i->dead || !isCmp(i->op) || i->imm || i->args[0]->ty != IT_W)
         continue;
       Inst *a = i->args[0], *b = i->args[1];
+      // a bit by its number is a test of the word
+      auto bit = [](Inst* x) {
+        x = x->op == Op::ZExt ? x->args[0] : x;
+        return x->op == Op::Shl && isK(x->args[0], 1);
+      };
+      if (a->op == Op::And && (bit(a->args[0]) || bit(a->args[1])))
+        continue;
       bool s = extendedFrom(a, 32, true) && extendedFrom(b, 32, true);
       bool z = !s && extendedFrom(a, 32, false) && extendedFrom(b, 32, false);
       // range check (x + c) <u k or <=u k (or swapped) where x is 32-bit
@@ -8372,6 +8603,7 @@ RIVR_NOINLINE void Opt::fixpoint(bool late) {
     u64 c4 = f->cfgEpoch;
     boundedIncrements();
     mergeConditions();
+    changed |= joinBranches(false);
     ifConvert();
     if (f->cfgEpoch != c4)
       clean();
@@ -8551,6 +8783,7 @@ void Opt::run() {
     if (M.verifyIr)
       irVerify(M, f, stage);
   };
+  postVec = false;
   fixpoint();
   verify("opt-scalar");
   i32 unswitchBudget = -1;
@@ -8582,6 +8815,17 @@ void Opt::run() {
     setZeroAbove();
   bool dirty = !lean() && vectorize();
   postVec = true;
+  if (!lean()) {
+    changed = false;
+    for (Block* b : f->blocks)
+      for (u32 k = 0; k < b->insts.n; k++)
+        if (Inst* i = b->insts[k]; !i->dead && (i->op == Op::Select || i->op == Op::And || i->op == Op::Or))
+          joinTests(i);
+    if (changed) {
+      irCleanup(f, false);
+      dirty = true;
+    }
+  }
   if (!lean() && (M.features & FT_FSELECT)) {
     changed = false;
     ifConvert();

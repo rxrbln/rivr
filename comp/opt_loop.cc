@@ -106,6 +106,12 @@ RIVR_NOINLINE bool Opt::extendedFrom(Inst* x, u32 b, bool sign, u32 depth) {
   case Op::SMax:
   case Op::UMin:
   case Op::UMax: return depth && extendedFrom(x->args[0], b, sign, depth - 1) && extendedFrom(x->args[1], b, sign, depth - 1);
+  case Op::And:
+    if (depth && !sign && (extendedFrom(x->args[0], b, sign, depth - 1) || extendedFrom(x->args[1], b, sign, depth - 1)))
+      return true;
+    [[fallthrough]];
+  case Op::Or:
+  case Op::Xor: return depth && extendedFrom(x->args[0], b, sign, depth - 1) && extendedFrom(x->args[1], b, sign, depth - 1);
   case Op::Add:
   case Op::Sub: return depth && fitsIncrement(x, b, sign, depth - 1);
   default: return false;

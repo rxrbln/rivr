@@ -173,7 +173,7 @@ struct Opt : OptEpochs {
   bool condSet(Inst* c, Inst*& x, Ival& s);
   Ival complement(Ival s);
   bool unite(Ival a, Ival b, Ival& u);
-  Inst* inSet(Block* A, Inst* x, Ival s);
+  Inst* inSet(Inst* at, Inst* x, Ival s);
   // a set of words as sorted intervals [lo, hi], disjoint and not adjacent
   struct Range {
     u64 lo, hi;
@@ -182,7 +182,8 @@ struct Opt : OptEpochs {
   void uniteRanges(Vec<Range>& a, const Vec<Range>& b);
   void complementRanges(const Vec<Range>& a, Vec<Range>& c);
   bool asIval(const Vec<Range>& r, Ival& s);
-  Inst* opBeforeTerm(Block* A, Op o, Inst* a, Inst* b);
+  Inst* opBefore(Inst* at, Op o, Inst* a, Inst* b);
+  Inst* wordBefore(Inst* at, u64 v);
   Inst* kBefore(Block* A, u64 v) { return constBefore(A->term(), canonW((i64)(v & wmask()), M.wordBits), IT_W); }
   // a test of one compare: an interval, or the values lo and lo + d (a
   // power of two)
@@ -191,11 +192,22 @@ struct Opt : OptEpochs {
     u64 d;
   };
   void testsOf(const Vec<Range>& r, Vec<Test>& t);
-  Inst* emitTest(Block* A, Inst* x, const Test& te);
+  Inst* emitTest(Inst* at, Inst* x, const Test& te, u64 m);
+  bool setOf(Inst* c, Inst*& x, Vec<Range>& r, u32& n, u32 depth);
+  // (x & m) == k
+  struct MaskTest {
+    Inst* x;
+    u64 m, k;
+  };
+  bool maskTest(Inst* c, bool neg, MaskTest& t);
+  static bool joinMasks(const MaskTest& a, const MaskTest& b);
+  Inst* emitMasks(Inst* at, const MaskTest& a, const MaskTest& b, bool neg);
+  bool joinTests(Inst* i);
   void mergeConditions();
   static bool joinLeaf(Inst* c, Block* b, bool zero);
   static u32 joinChain(Inst* c, Block* b, bool zero);
   bool joinConditions();
+  bool joinBranches(bool ccmp);
   void mergeBlocks();
   void forward(const Vec<u8>* only = nullptr);
   bool collapsePhiBlocks();
