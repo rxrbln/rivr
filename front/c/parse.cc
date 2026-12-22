@@ -6173,11 +6173,11 @@ bool CParser::tryEvalNonTypePattern(u32 s, CxxScope* scope, CxxTmplArg& out) {
   u32 smark = enter();
   u32 savedUneval = unevalDepth;
   u32 enterDepth = depth;
-  jmp_buf jb;
-  jmp_buf* prevJmp = cSfinaeJmp;
+  CTry jb;
+  CTry* prevJmp = cSfinaeJmp;
   cSfinaeJmp = &jb;
   volatile bool ok = false;
-  if (setjmp(jb) == 0) {
+  if (setjmp(jb.buf) == 0) {
     curNs = scope;
     at = s;
     pendingGt = false;

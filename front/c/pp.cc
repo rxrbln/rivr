@@ -12,11 +12,15 @@ bool cNativeLongDouble(const Target& T) {
   return T.is64 && T.elfMachine == 62 && !T.pe && !T.macho && LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384;
 }
 
-jmp_buf* cSfinaeJmp = nullptr;
+CTry* cSfinaeJmp = nullptr;
+CSaved* cSaved = nullptr;
 
 void cError(const Loc& l, const char* fmt, ...) {
-  if (cSfinaeJmp)
-    longjmp(*cSfinaeJmp, 1);
+  if (cSfinaeJmp) {
+    while (cSaved != cSfinaeJmp->saved)
+      cSaved->undo(cSaved);
+    longjmp(cSfinaeJmp->buf, 1);
+  }
   va_list ap;
   va_start(ap, fmt);
   verrorAt(l, fmt, ap);

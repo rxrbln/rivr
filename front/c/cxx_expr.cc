@@ -569,11 +569,11 @@ Expr* CParser::binaries(int min) {
       u32 instMark = sfinaeInsts.n;
       u32 savedUneval = unevalDepth;
       u32 smark = enter();
-      jmp_buf jb;
-      jmp_buf* prevJmp = cSfinaeJmp;
+      CTry jb;
+      CTry* prevJmp = cSfinaeJmp;
       cSfinaeJmp = &jb;
       volatile bool rhsOk = false;
-      if (setjmp(jb) == 0) {
+      if (setjmp(jb.buf) == 0) {
         b = binaries(p + 1);
         rhsOk = true;
       }
@@ -2834,8 +2834,8 @@ CxxFunc* CParser::tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l) {
   ta.isType = true;
   ta.ty = to;
   targs.push(ta);
-  jmp_buf jb;
-  jmp_buf* prevJmp = cSfinaeJmp;
+  CTry jb;
+  CTry* prevJmp = cSfinaeJmp;
   TokPos savedP = savePos();
   CxxScope* savedNs = curNs;
   CStruct* savedCls = curClass;
@@ -2847,7 +2847,7 @@ CxxFunc* CParser::tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l) {
   u32 savedUneval = unevalDepth;
   cSfinaeJmp = &jb;
   CxxFunc* volatile inst = nullptr;
-  if (setjmp(jb) == 0) {
+  if (setjmp(jb.buf) == 0) {
     for (u32 pi = 1; pi < ft->params.n; pi++) {
       if (!ft->params[pi].defStart) {
         cSfinaeJmp = prevJmp;
@@ -2862,9 +2862,9 @@ CxxFunc* CParser::tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l) {
       inst = instantiateFuncTmpl(ft, targs, l);
   } else {
     rollbackSfinaeInsts(instMark);
+    leave(savedUndo);
     depth = savedDepth;
     blockUsedNs.resize(savedBlockUsedNs);
-    leave(savedUndo);
     curNs = savedNs;
     curClass = savedCls;
     restorePos(savedP);

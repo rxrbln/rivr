@@ -72,5 +72,18 @@ void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const ch
 void cPredefine(const Target& T, StrBuf& out, u32 cStd = 2011, bool cxx = false, u32 cxxStd = 1998);
 bool cUnsignedChar(const Target& T);
 
-extern jmp_buf* cSfinaeJmp;
+// parser state to restore, also when an error leaves its scope for a CTry
+struct CSaved {
+  CSaved* up;
+  void (*undo)(CSaved*) = nullptr;
+  CSaved();
+};
+extern CSaved* cSaved;  // the innermost
+inline CSaved::CSaved() : up(cSaved) { cSaved = this; }
+// what may fail: an error jumps to buf after undoing what was saved since
+struct CTry {
+  jmp_buf buf;
+  CSaved* saved = cSaved;
+};
+extern CTry* cSfinaeJmp;
 [[noreturn]] void cError(const Loc& l, const char* fmt, ...) __attribute__((format(printf, 2, 3)));

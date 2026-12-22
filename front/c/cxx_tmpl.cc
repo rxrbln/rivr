@@ -1589,11 +1589,11 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
       u32 instMark = sfinaeInsts.n;
       u32 savedUneval = unevalDepth;
       u32 smark = enter();
-      jmp_buf jb;
-      jmp_buf* prevJmp = cSfinaeJmp;
+      CTry jb;
+      CTry* prevJmp = cSfinaeJmp;
       cSfinaeJmp = &jb;
       volatile bool ok = false;
-      if (setjmp(jb) == 0) {
+      if (setjmp(jb.buf) == 0) {
         iv = foldConst(assignment());
         ok = true;
       }
@@ -1799,11 +1799,11 @@ bool CParser::cxxEvalRequiresClause(u32 reqTok, CxxScope* sc, const Vec<CxxTmplP
   if (params && args)
     for (u32 i = 0; i < params->n && i < args->n; i++)
       cxxBindTmplArg((*params)[i].name, (*args)[i], l);
-  jmp_buf jb;
-  jmp_buf* prevJmp = cSfinaeJmp;
+  CTry jb;
+  CTry* prevJmp = cSfinaeJmp;
   cSfinaeJmp = &jb;
   volatile bool reqOk = false;
-  if (setjmp(jb) == 0) {
+  if (setjmp(jb.buf) == 0) {
     at = reqTok;
     pendingGt = false;
     inTmplArg = false;
@@ -2302,11 +2302,11 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
         TokPos savedP = savePos();
         CxxScope* savedNs = curNs;
         CStruct* savedCls = curClass;
-        jmp_buf jb;
-        jmp_buf* prevJmp = cSfinaeJmp;
+        CTry jb;
+        CTry* prevJmp = cSfinaeJmp;
         cSfinaeJmp = &jb;
         volatile bool ok = false;
-        if (setjmp(jb) == 0) {
+        if (setjmp(jb.buf) == 0) {
           if (ft->params[k].depTypeStart) {
             // SFINAE-check dependent non-type template parameter type (e.g. __enable_if_t<..., bool> = true)
             curClass = ft->owner;
@@ -2371,11 +2371,11 @@ CStruct* CParser::cxxCtadDeduce(CxxClassTmpl* ct, const Vec<Expr*>& args, const 
     at = g->declTok;
     u32 savedUneval = unevalDepth;
     pendingGt = false;
-    jmp_buf jb;
-    jmp_buf* prevJmp = cSfinaeJmp;
+    CTry jb;
+    CTry* prevJmp = cSfinaeJmp;
     cSfinaeJmp = &jb;
     Type* volatile retTy = nullptr;
-    if (setjmp(jb) == 0)
+    if (setjmp(jb.buf) == 0)
       retTy = typeName_();
     cSfinaeJmp = prevJmp;
     unevalDepth = savedUneval;
@@ -2751,10 +2751,10 @@ Expr* CParser::cxxRequiresExpr(const Loc& l) {
     }
   }
   u32 savedUneval = unevalDepth;
-  jmp_buf jb;
-  jmp_buf* prevJmp = cSfinaeJmp;
+  CTry jb;
+  CTry* prevJmp = cSfinaeJmp;
   cSfinaeJmp = &jb;
-  if (setjmp(jb) == 0) {
+  if (setjmp(jb.buf) == 0) {
     while (at < toks.n && k() != T_RBRACE) {
       if (acceptKey(K_typename)) {
         typeName_();

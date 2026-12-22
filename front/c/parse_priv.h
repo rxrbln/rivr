@@ -1413,7 +1413,7 @@ struct CParser {
       p.restorePos(pos);
     }
   };
-  struct SavedFnState {
+  struct SavedFnState : CSaved {
     CParser& p;
     TokPos pos;
     Func* fn;
@@ -1460,6 +1460,7 @@ struct CParser {
           fnSets(std::move(p_.fnSets)),
           pmfBound(std::move(p_.pmfBound)),
           restoreTokPos(resetPos) {
+      undo = [](CSaved* s) { ((SavedFnState*)s)->restore(); };
       p.extendInit = p.staticTemps = false;
       p.ctl.clear();
       p.labels.clear();
@@ -1482,7 +1483,9 @@ struct CParser {
         p.pendingGt = false;
       }
     }
-    ~SavedFnState() {
+    ~SavedFnState() { restore(); }
+    void restore() {
+      cSaved = up;
       p.fn = fn;
       p.curCxxFn = curCxxFn;
       p.curClass = curClass;
@@ -2287,11 +2290,11 @@ struct CParser {
     CStruct* savedCls = curClass;
     u32 savedUneval = unevalDepth;
     u32 savedParseDepth = parseDepth;
-    jmp_buf jb;
-    jmp_buf* prevJmp = cSfinaeJmp;
+    CTry jb;
+    CTry* prevJmp = cSfinaeJmp;
     cSfinaeJmp = &jb;
     Expr* volatile iv = nullptr;
-    if (setjmp(jb) == 0) {
+    if (setjmp(jb.buf) == 0) {
       iv = constant(raw);
     } else {
       curNs = savedNs;
@@ -3978,11 +3981,11 @@ struct CParser {
     bool savedNoexc = noexcOperand;
     u32 savedParseDepth = parseDepth, savedDepth = depth, savedBlockUsedNs = blockUsedNs.n;
     u32 instMark = sfinaeInsts.n, savedUneval = unevalDepth, mark = enter();
-    jmp_buf jb;
-    jmp_buf* prevJmp = cSfinaeJmp;
+    CTry jb;
+    CTry* prevJmp = cSfinaeJmp;
     cSfinaeJmp = &jb;
     volatile bool ok = false;
-    if (setjmp(jb) == 0) {
+    if (setjmp(jb.buf) == 0) {
       f();
       ok = true;
     }
