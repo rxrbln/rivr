@@ -6,6 +6,7 @@
 // codegen: x86-64 - clamped !movsxd
 // codegen: x86-64 - pixels !movsxd
 // codegen: x86-64 - high !mov32
+// codegen: x86-64 - filter !test ops<=25
 #include "rt.h"
 
 #define FN __attribute__((noinline))
@@ -22,6 +23,9 @@ FN void clamped(int a, int b, int* p) {
 FN void pixels(unsigned char* d, unsigned a, unsigned b) {
   d[0] = clip((int)(a + b) >> 20);
   d[1] = clip((int)(a - b) >> 20);
+}
+FN void filter(unsigned char* d, const unsigned char* s) {
+  d[0] = clip(((s[0] + s[1]) * 20 - (s[2] + s[3]) * 5 + (s[4] + s[5]) + 16) >> 5);
 }
 FN void high(unsigned a, unsigned b, unsigned* p) { *p = (a + b) >> 12; }
 FN long long wide(unsigned a, unsigned b) { return (int)(a + b) >> 3; }
@@ -49,6 +53,9 @@ int main() {
       pixels(d, a, b);
       high(a, b, &h);
       long long t = both(a, b, p + 2);
+      unsigned char s[] = {a, b, a >> 8, b >> 8, a >> 24, b >> 24}, f;
+      filter(&f, s);
+      I(f);
       I(p[0]);
       I(p[1]);
       I(p[2]);

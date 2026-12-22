@@ -682,7 +682,7 @@ void Opt::narrowLoads() {
         }
         if (sext && !zext) {
           i->sign = true;
-          i->zeroAbove = 0;
+          i->zeroAbove = i->signBits = 0;
           irEpoch++;
           memEpoch++;
           changed = true;

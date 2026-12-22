@@ -150,7 +150,7 @@ RIVR_NOINLINE void Opt::toConst(Inst* i, i64 v, u8 ty) {
   i->op = Op::Const;
   i->ty = ty;
   i->imm = ty == IT_W ? canonW(v, M.wordBits) : v;
-  i->zeroAbove = 0;
+  i->zeroAbove = i->signBits = 0;
   changed = true;
 }
 
@@ -1486,7 +1486,7 @@ bool Opt::foldSelectArms(Inst* i) {
 
 RIVR_NOINLINE bool Opt::mutate1(Inst* i, Op op, Inst* a) {
   i->op = op;
-  i->zeroAbove = 0;
+  i->zeroAbove = i->signBits = 0;
   i->aux = 0;
   i->ptr = false;
   if (i->args[0] != a)
@@ -1497,7 +1497,7 @@ RIVR_NOINLINE bool Opt::mutate1(Inst* i, Op op, Inst* a) {
 
 RIVR_NOINLINE bool Opt::mutate2(Inst* i, Op op, Inst* a, Inst* b) {
   i->op = op;
-  i->zeroAbove = 0;
+  i->zeroAbove = i->signBits = 0;
   i->aux = 0;
   i->ptr = false;
   if (i->args[0] != a)
@@ -1514,7 +1514,7 @@ RIVR_NOINLINE bool Opt::mutate2K(Inst* i, Op op, Inst* a, i64 k, u8 ty) {
 
 RIVR_NOINLINE bool Opt::toUnary(Inst* i, Op op, Inst* a) {
   i->op = op;
-  i->zeroAbove = 0;
+  i->zeroAbove = i->signBits = 0;
   i->aux = 0;
   i->ptr = false;
   for (u32 k = i->args.n; k-- > 1;) {
@@ -6676,8 +6676,9 @@ void Opt::setZeroAbove() {
     for (Inst* i : bb->insts) {
       if (i->dead || i->ty != IT_W)
         continue;
-      u32 wd = bounds(i).u;
-      i->zeroAbove = wd && wd < W ? (u8)wd : 0;
+      ValBounds v = bounds(i);
+      i->zeroAbove = v.u < W ? v.u : 0;
+      i->signBits = v.s < W ? v.s : 0;
     }
   zeroEpoch = irEpoch;
 }
