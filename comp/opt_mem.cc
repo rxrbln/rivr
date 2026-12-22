@@ -2846,7 +2846,7 @@ RIVR_NOINLINE void Opt::promoteAllocas() {
           continue;
         bool onlyRestore = true;
         for (Inst* u : i->users)
-          if (!u->dead && u->op != Op::StackRestore) {
+          if (!u->dead && u->op != Op::StackRestore && u->op != Op::DbgValue) {
             onlyRestore = false;
             break;
           }

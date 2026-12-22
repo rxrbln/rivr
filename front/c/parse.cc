@@ -1687,10 +1687,14 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
         nest += k() == T_LBRACK;
         nest -= k() == T_RBRACK;
       }
+    } else if (paramDepth && k() == T_STAR && k(1) == T_RBRACK) {
+      // of unspecified length, in a prototype
+      at++;
+      vlaLen = num(1, tuintptr(), l);
     } else if (k() != T_RBRACK) {
       Expr* e = fold(assignment());
       if (e->k != EK::Int) {
-        if (!fn)
+        if (!fn && !paramDepth)
           cError(l, "variably modified type at file scope");
         vlaLen = e;
       } else {
@@ -1730,6 +1734,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
       at++;
     } else {
       bool sawDef = false;
+      paramDepth += !cxx;
       do {
         if (accept(T_ELLIPSIS)) {
           ts.push(tdots);
@@ -1846,8 +1851,21 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
                        d.isRef, d.isRvalRef, d.cnst,
                        d.ptrConst || (p == sp.ty && sp.ptrConst), defStart, defEnd, 0,
                        p == sp.ty ? sp.enumScope : nullptr});
-        ts.push(d.isRef ? types.ptr(p->plain()) : p->plain());
+        if (!cxx) {
+          Param_& q = ps.back();
+          q.ptrConst |= d.ty->kind == Type::Array && d.cnst;
+          // the arrays' lengths after it may use it
+          q.var = A.make<Var>();
+          q.var->name = d.name;
+          q.var->ty = p;
+          q.var->loc = d.loc;
+          q.var->mut = q.var->param = true;
+          if (d.name)
+            bindParam(q);
+        }
+        ts.push(d.isRef ? types.ptr(p->plain()) : fixedType(p->plain()));
       } while (accept(T_COMMA));
+      paramDepth -= !cxx;
     }
     expect(T_RPAREN);
     if (cxx && decl) {
@@ -4016,30 +4034,30 @@ void CParser::define(Declor& d, const Spec& sp) {
   labels.clear();
   hoisted.clear();
   bitRefs.clear();
-  vlaTypes.clear();
   u32 mark = enter();
   fnBaseDepth = depth;
   Vec<Param> ps;
   for (Param_& p : d.params) {
     needComplete(p.ty, p.loc);
     noLongDouble(p.ty, p.loc);
-    Var* v = newVar(p.name, p.ty, p.loc);
-    v->param = true;
+    Var* v = p.var;
+    v->id = fn->vars.n;
+    v->mem = p.ty->kind == Type::Struct || p.ty->vol;
+    fn->vars.push(v);
     Param q;
     q.name = p.name;
     q.loc = p.loc;
     q.var = v;
     ps.push(q);
-    if (p.name) {
-      Ent* e = bind(p.name, Ent::Var_, p.ty, p.loc);
-      e->var = v;
-      e->rank = p.rank;
-    }
+    if (p.name)
+      bindParam(p);
   }
   f->params = A.slice(ps);
+  Vec<Stmt*> ss;
+  for (Param_& p : d.params)
+    materializeVla(p.ty, ss, p.loc);
   Stmt* body = block(false);
   leave(mark);
-  Vec<Stmt*> ss;
   for (Stmt* h : hoisted)
     ss.push(h);
   for (Stmt* s : body->body)
@@ -4061,6 +4079,7 @@ void CParser::define(Declor& d, const Spec& sp) {
     for (Var* v : f->vars)
       v->mem = true;
   fn = nullptr;
+  vlaTypes.clear();
 }
 
 void CParser::declaration(Vec<Stmt*>* out) {

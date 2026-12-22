@@ -546,6 +546,7 @@ struct Param_ {
   u32 defEnd = 0;
   Sym packName = 0;
   CxxScope* enumScope = nullptr;
+  Var* var = nullptr;  // C
 };
 struct Declor {
   Sym name = 0;
@@ -743,6 +744,23 @@ struct CParser {
     return nullptr;
   }
   bool isVla(Type* t) { return vlaOf(t) != nullptr; }
+  u32 paramDepth = 0;  // in C's parameter lists
+  // t with arrays of unknown length for those of variable length, for function types
+  Type* fixedType(Type* t) {
+    if (t->kind != Type::Ptr && t->kind != Type::Array)
+      return t;
+    Type* e = fixedType(t->elem);
+    return isVla(t) ? types.array(e, 0) : e == t->elem       ? t
+                                      : t->kind == Type::Ptr ? types.ptr(e)
+                                                             : types.array(e, t->len);
+  }
+  void bindParam(const Param_& p) {
+    Ent* e = bind(p.name, Ent::Var_, p.ty, p.loc);
+    e->var = p.var;
+    e->rank = p.rank;
+    e->ptrConst = p.ptrConst;
+    e->cnst = p.isConst && p.ty->kind != Type::Ptr;
+  }
   Type* vlaArray(Type* elem, Expr* lenExpr) {
     Type* t = types.A.make<Type>();
     t->kind = Type::Array;
