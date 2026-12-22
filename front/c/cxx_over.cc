@@ -25,6 +25,9 @@ CParser::Conv CParser::cxxStdConv(Type* from, Type* to, bool null) const {
   const MemberPtrInfo *mf = findMemberPtr(from), *mt = findMemberPtr(to);
   if (!mf && !mt && from->kind == Type::Struct && to->kind == Type::Struct && isBaseOf((CStruct*)to->sd, (CStruct*)from->sd))
     return is(Conv::Conversion);
+  auto arith = [](Type* t) { return wideOf(t) || isInt(t); };
+  if ((wideOf(from) || wideOf(to)) && arith(from) && arith(to) && (wideOf(from) || !from->ed || !enumOf(from)->scoped) && !to->ed)
+    return is(Conv::Conversion);
   if ((!isScalar(from) && !mf) || (!isScalar(to) && !mt))
     return r;
   if (isPtr(to) || mt)
@@ -644,7 +647,7 @@ Expr* CParser::cxxChosen(Expr* e, Type* t) {
 void CParser::cxxCopyConstruct(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, Vec<Stmt*>& out) {
   CxxFunc* ctor = nullptr;
   Type* f = e->ty->unqual();
-  if (!d->isMemberFn && (f->kind != Type::Struct || !isBaseOf(d, (CStruct*)f->sd))) {
+  if (!d->isMemberFn && !d->wide && (f->kind != Type::Struct || !isBaseOf(d, (CStruct*)f->sd))) {
     CxxParam p;
     p.ty = d->ty;
     Conv c = cxxUserConv(e, isLval(e), e->cConst, p);

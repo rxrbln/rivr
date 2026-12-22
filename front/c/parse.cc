@@ -561,6 +561,9 @@ bool CParser::isType(u32 n) {
   case K__Thread_local:
   case K__Atomic:
   case K__Complex:
+  case K___int128:
+  case K___int128_t:
+  case K___uint128_t:
   case K___attribute__:
   case K___extension__:
   case K___typeof__:
@@ -682,7 +685,7 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     static constexpr struct {
       std::string_view s;
       u32 bytes;
-    } modes[] = {{"QI", 1}, {"byte", 1}, {"HI", 2}, {"SI", 4}, {"DI", 8}};
+    } modes[] = {{"QI", 1}, {"byte", 1}, {"HI", 2}, {"SI", 4}, {"DI", 8}, {"TI", 16}};
     std::string_view m = S(ident("a mode"));
     if (m.size() > 4 && m.substr(0, 2) == "__" && m.substr(m.size() - 2) == "__")
       m = m.substr(2, m.size() - 4);
@@ -728,10 +731,11 @@ Type* CParser::typedefType(Type* t, const Spec& sp, const Loc& l) {
     if (!t->isInt())
       cError(l, "the attribute 'mode' needs an integer type");
     bool sg = t->plain()->sign;
-    t = sp.mode == 1 ? sg ? types.ti8 : types.tu8 : sp.mode == 2 ? sg ? types.ti16 : types.tu16
-                                                : sp.mode == 4   ? sg ? types.ti32 : types.tu32
-                                                : sg             ? types.ti64
-                                                                 : types.tu64;
+    t = sp.mode == 16 ? wideType(sg, l) : sp.mode == 1 ? sg ? types.ti8 : types.tu8
+                                      : sp.mode == 2   ? sg ? types.ti16 : types.tu16
+                                      : sp.mode == 4   ? sg ? types.ti32 : types.tu32
+                                      : sg             ? types.ti64
+                                                       : types.tu64;
   }
   if (sp.align && t->kind != Type::Void)
     t = types.aligned(t, sp.align);
@@ -786,7 +790,7 @@ void CParser::attributes(Spec* sp) {
 }
 
 void CParser::specifiers(Spec& sp) {
-  u32 nlong = 0, nshort = 0, nchar = 0, nint = 0, sign = 0, uns = 0, flt = 0, dbl = 0, boolean = 0, vd = 0;
+  u32 nlong = 0, nshort = 0, nchar = 0, nint = 0, sign = 0, uns = 0, flt = 0, dbl = 0, boolean = 0, vd = 0, wide = 0;
   bool vol = false, atom = false, cplx = false, outerConst = false, refConst = false;
   Type* ty = nullptr;
   Loc l = loc();
@@ -904,6 +908,9 @@ void CParser::specifiers(Spec& sp) {
       continue;
     }
     case K__Complex: cplx = true; continue;
+    case K___int128: wide++; continue;
+    case K___int128_t:
+    case K___uint128_t: ty = wideType(key() == K___int128_t, loc()); continue;
     case K_struct:
     case K_class:
     case K_union:
@@ -963,7 +970,7 @@ void CParser::specifiers(Spec& sp) {
     }
     default: break;
     }
-    if (!ty && !(nlong | nshort | nchar | nint | sign | uns | flt | dbl | boolean | vd)) {
+    if (!ty && !(nlong | nshort | nchar | nint | sign | uns | flt | dbl | boolean | vd | wide)) {
       if (cxx && k() == T_IDENT && std::string_view(S(peek().s)) == "__underlying_type" && k(1) == T_LPAREN) {
         at += 2;
         ty = typeName_()->unqual();
@@ -1038,7 +1045,7 @@ void CParser::specifiers(Spec& sp) {
   }
   if (sp.tls && sp.store && sp.store != K_static && sp.store != K_extern)
     cError(l, "'_Thread_local' can only be combined with 'static' or 'extern'");
-  u32 basic = nlong + nshort + nchar + nint + sign + uns + flt + dbl + boolean + vd;
+  u32 basic = nlong + nshort + nchar + nint + sign + uns + flt + dbl + boolean + vd + wide;
   if (cplx && !ty && !basic)
     dbl = 1, basic = 1;
   if (ty ? basic : !basic)
@@ -1049,13 +1056,14 @@ void CParser::specifiers(Spec& sp) {
       ok &= basic == 1;
     if (dbl)
       ok &= basic == 1 + nlong && nlong <= 1;
-    if (nchar)
+    if (nchar || wide)
       ok &= basic == 1 + sign + uns;
     if (nshort)
       ok &= !nlong;
     if (!ok)
       cError(l, "not a combination of type specifiers");
-    ty = vd           ? types.tvoid
+    ty = wide         ? wideType(!uns, l)
+         : vd         ? types.tvoid
          : boolean    ? types.tbool
          : flt        ? types.tf32
          : dbl        ? (nlong ? tldouble : types.tf64)
@@ -2327,6 +2335,10 @@ Expr* CParser::castRep(Expr* e, Type* t) {
     if (to != from && isBaseOf(from, to))
       return cxxToDerived(e, to, e->loc, true);
   }
+  if (wideOf(t))
+    return toWide(e, t);
+  if (wideOf(f))
+    return fromWide(e, t);
   if (Type* te = complexElemOf(t))
     return makeComplex(e, t, te, e->loc);
   if (Type* fe = complexElemOf(f)) {
@@ -2402,6 +2414,10 @@ Expr* CParser::convertRep(Expr* e, Type* t, const char* what) {
     long double dv = fval(e);
     return num(t->sign ? (u64)(i64)dv : (u64)dv, t, e->loc);
   }
+  if (wideOf(t))
+    return toWide(e, t);
+  if (wideOf(f))
+    return fromWide(e, t);
   if (Type* te = complexElemOf(t))
     return makeComplex(e, t, te, e->loc);
   if (Type* fe = complexElemOf(f)) {
@@ -2464,6 +2480,8 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
       }
     }
   }
+  if ((wideOf(a->ty) || wideOf(b->ty)) && op != T_ANDAND && op != T_OROR)
+    return wideBinary(op, a, b, l);
   if (complexElemOf(a->ty) || complexElemOf(b->ty))
     return complexBinary(op, a, b, l);
   if (cxx && (u16)op == C_SPACESHIP) {
@@ -3664,7 +3682,7 @@ void CParser::initOf(Type* t, Init* i) {
   i->whole = true;
   if (strInit(t, i))
     return;
-  bool parts = (t->kind == Type::Array || t->kind == Type::Struct) && !findMemberPtr(t);
+  bool parts = (t->kind == Type::Array || t->kind == Type::Struct) && !findMemberPtr(t) && !wideOf(t);
   if (accept(T_LBRACE)) {
     if (parts) {
       if (cxx && t->kind == Type::Struct) {

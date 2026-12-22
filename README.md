@@ -436,7 +436,14 @@ ELF objects support `__attribute__((weak))` on C and C++ functions: an absent
 one has a null address, and another object's strong definition replaces a weak
 one, so the compiler assumes nothing about its body (`Func::replaceable`; among
 files compiled together a strong definition is chosen at once). Weak variables
-are not supported yet. The driver accepts
+are not supported yet.
+
+`__int128` (C and C++, 64-bit targets) is a structure of two words in the front
+end (`front/c/wide.cc`), passed as the ABIs pass such a structure (checked
+against GCC on x86-64 and AArch64); division and conversions from and to
+floating point are not supported yet, so `__SIZEOF_INT128__` is not defined.
+
+The driver accepts
 `-fPIC`, `-fpic`, `-fPIE` and `-fpie` as aliases for `--pic`.
 
 Common invocations:

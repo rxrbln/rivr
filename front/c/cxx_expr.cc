@@ -106,6 +106,8 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
       if (Expr* ov = cxxOperator(on, &e, 1, l, op))
         return ov;
   }
+  if (wideOf(e->ty))
+    return wideUnary(op, e, l);
   if (Type* ce = complexElemOf(e->ty)) {
     if (op == T_BANG)
       return cast(mkBin(T_EQ, isTrue(e), num(0, types.tbool, l), types.tbool, l), cxx ? types.tbool : types.ti32);
@@ -255,6 +257,11 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
       a = convert(a, b->ty, "conditional");
     else
       b = convert(b, a->ty, "conditional");
+  }
+  if (u8 wa = wideOf(a->ty), wb = wideOf(b->ty); wa != wb && isInt(a->ty) + isInt(b->ty) + !!wa + !!wb == 2) {
+    Type* w = wideType(wa != 2 && wb != 2, l);
+    a = toWide(a, w);
+    b = toWide(b, w);
   }
   Type *x = a->ty->unqual(), *y = b->ty->unqual(), *t;
   if (cxx && x == y && (x->isNum() || x->kind == Type::Bool)) {
@@ -794,7 +801,7 @@ Expr* CParser::unaryExpr() {
   case T_PLUS: {
     at++;
     Expr* e = castExpr();
-    return complexElemOf(e->ty) ? rv(e) : promote(e);
+    return complexElemOf(e->ty) || wideOf(e->ty) ? rv(e) : promote(e);
   }
   case T_MINUS:
   case T_TILDE:

@@ -248,7 +248,7 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
   bool isFn = t->kind == Type::Void && t->elem, cv = t->vol || t->id.vol || t->id.cnst;
   const MemberPtrInfo* mi = findMemberPtr(t);
   bool simple = !cv && ((t->isNum() && !t->ed && !mi) || t->kind == Type::Bool || (t->kind == Type::Void && !isFn) ||
-                        t->id.rank == 6);
+                        t->id.rank == 6 || wideOf(t));
   Sym ks = 0;
   if (subs && !simple && (cv || mi || t->kind != Type::Struct || complexElemOf(t))) {
     StrBuf key;
@@ -356,6 +356,10 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
   }
   if (t->kind == Type::Struct) {
     CStruct* cs = (CStruct*)t->sd;
+    if (cs->wide) {
+      b.put(cs->wide == 1 ? 'n' : 'o');
+      return;
+    }
     if (cs->complexElem) {
       b.put('C');
       mangleType(b, cs->complexElem, subs);
@@ -3037,7 +3041,7 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
     return;
   }
   TempsOf temps(*this);
-  if (d->isMemberFn) {
+  if (d->isMemberFn || d->wide) {
     if (args.n)
       out.push(store(deref(objPtr, l), convert(args[0], d->ty, "initializer")));
     return;

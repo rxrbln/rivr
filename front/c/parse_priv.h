@@ -17,7 +17,8 @@ namespace rivr_c {
   X(sizeof) X(static) X(struct) X(switch) X(typedef) X(union) X(unsigned) X(void) X(volatile) X(while) \
   X(_Alignas) X(_Alignof) X(_Bool) X(_Noreturn) X(_Static_assert) X(_Thread_local) X(_Atomic) X(_Complex) \
   X(_Generic) X(__attribute__) X(__asm__) X(__extension__) X(__typeof__) X(__builtin_offsetof) X(__builtin_va_list) \
-  X(__builtin_va_start) X(__builtin_va_end) X(__builtin_va_arg) X(__builtin_va_copy) X(_Float16) X(__real__) X(__imag__)
+  X(__builtin_va_start) X(__builtin_va_end) X(__builtin_va_arg) X(__builtin_va_copy) X(_Float16) X(__real__) X(__imag__) \
+  X(__int128) X(__int128_t) X(__uint128_t)
 
 #define CXX_KEYWORDS(X)                                                    \
   X(bool)                                                                  \
@@ -541,6 +542,7 @@ struct CStruct : StructDecl {
   bool isTmplSpec = false;
   bool instantiating = false;
   Type* complexElem = nullptr;
+  u8 wide = 0;  // 1 __int128, 2 unsigned __int128
   Sym tmplArgsMangled = 0;
   CxxClassTmpl* tmpl = nullptr;
   Vec<CxxTmplArg> tmplArgs;
@@ -2043,6 +2045,8 @@ struct CParser {
     e = rv(e);
     if (e->ty->kind == Type::Bool)
       return e;
+    if (wideOf(e->ty))
+      return fromWide(e, types.tbool);
     if (cxx && findMemberPtr(e->ty))
       return unary(T_BANG, cxxMemberPtrEq(e, zero(e->ty, e->loc), e->loc), e->loc);
     if (cxx && e->ty->ed)
@@ -2499,6 +2503,23 @@ struct CParser {
     return seq(ss, nameOf(rv_, l));
   }
   Expr* complexBinary(Tok op, Expr* a, Expr* b, const Loc& l);
+  // __int128 (wide.cc): CStruct::wide, 0 for other types
+  Type* wideTypes[2] = {};
+  static u8 wideOf(Type* t) {
+    t = t->plain();
+    return t->kind == Type::Struct && t->sd ? ((CStruct*)t->sd)->wide : 0;
+  }
+  Type* wideType(bool sign, const Loc& l);
+  struct Words {
+    Var *lo, *hi;
+  };
+  Var* wideVar(Expr* e, Vec<Stmt*>& ss);
+  Words wideWords(Expr* e, Vec<Stmt*>& ss);
+  Expr* wideOfWords(Type* t, Expr* lo, Expr* hi, Vec<Stmt*>& ss, const Loc& l);
+  Expr* toWide(Expr* e, Type* t);
+  Expr* fromWide(Expr* e, Type* t);
+  Expr* wideUnary(Tok op, Expr* e, const Loc& l);
+  Expr* wideBinary(Tok op, Expr* a, Expr* b, const Loc& l);
   Type* atomicType(Type* t, const Loc& l) {
     Type* p = t->plain();
     u64 s = p->isNum() || p->kind == Type::Bool || p->kind == Type::Ptr ? p->size() : 0;
