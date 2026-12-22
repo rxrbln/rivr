@@ -1,0 +1,47 @@
+// structs and variadic functions between rivr and the C compiler: compiled by both, by one as the
+// functions and by the other (CALLER) as check(), which gives the number of the failing check
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include <stdarg.h>
+
+// F(signature, body): defined by the callee, declared to the caller
+#ifdef CALLER
+#define F(sig, ...) sig;
+#else
+#define F(sig, ...) sig { __VA_ARGS__ }
+#endif
+
+// va_start after a result through memory and after structs on the stack, which end the registers
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__)
+#define VARIADIC
+struct Big { long a[4]; };
+struct H3 { double a, b, c; };
+struct L2 { long a, b; };
+F(struct Big vaRet(int x, ...),
+  va_list ap; va_start(ap, x); struct Big r; r.a[0] = x; r.a[1] = va_arg(ap, int);
+  r.a[2] = va_arg(ap, long); r.a[3] = (long)va_arg(ap, double); va_end(ap); return r;)
+F(double vaHfa(struct H3 x, struct H3 y, struct H3 z, ...),
+  va_list ap; va_start(ap, z); double r = x.a + y.b * 10 + z.c * 100 + va_arg(ap, double) * 1000;
+  r += va_arg(ap, int) * 10000; va_end(ap); return r;)
+F(long vaCore(long a, long b, long c, long d, long e, long f, long g, struct L2 s, ...),
+  va_list ap; va_start(ap, s); long r = a + g * 10 + s.b * 100 + va_arg(ap, long) * 1000;
+  r += (long)va_arg(ap, double) * 10000; va_end(ap); return r;)
+#endif
+
+#ifdef CALLER
+// a value the compiler cannot see, so arguments really pass in registers
+static volatile int opaque = 1;
+
+int check(void) {
+  int k = opaque;
+#ifdef VARIADIC
+  struct Big big = vaRet(1 * k, 2, 3l, 4.0);
+  if (big.a[0] != 1 || big.a[1] != 2 || big.a[2] != 3 || big.a[3] != 4) return 1;
+  struct H3 h; h.a = 1 * k; h.b = 2; h.c = 3;
+  if (vaHfa(h, h, h, 4.0, 5) != 54321) return 2;
+  struct L2 l; l.a = 0; l.b = 3 * k;
+  if (vaCore(1, 0, 0, 0, 0, 0, 2 * k, l, 4l, 5.0) != 54321) return 3;
+#endif
+  return 0;
+}
+#endif

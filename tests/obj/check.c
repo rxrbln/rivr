@@ -1,8 +1,10 @@
 // rivr - freestanding C caller of tests/obj/lib.rv for every target:
-// exits with the number of the first failing check, 0 when all pass
+// exits with the number of the first failing check, 0 when all pass;
+// ENTRY: only the process entry, for the check() of cabi.c
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+#ifndef ENTRY
 long long add3(long long a, long long b, long long c);
 long long widen(int k);
 long long widenu(unsigned k);
@@ -168,6 +170,7 @@ int check(void) {
                 11.0f, 12.0f, 13.0f, 14.0f, 15.0f, 16.0f, 1.5f, 2.5f) != 1.0f + 90.0f + 150.0f + 2500.0f) return 44;
   return 0;
 }
+#endif
 
 // process entry: call check, exit with its result
 #if defined(_WIN32)

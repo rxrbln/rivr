@@ -420,6 +420,7 @@ struct CallSig {
   Vec<u8> retTy;  // return piece types before legalization
   u32 argStack = 0;
   u32 pop = 0;
+  u8 ngr = 0, nfr = 0;  // argument registers used up by the parameters (va_start)
   bool variadic = false;
 };
 inline bool operator==(const ArgLoc& a, const ArgLoc& b) {
@@ -439,6 +440,8 @@ inline void copyCallSig(CallSig& d, const CallSig& s) {
     d.retTy.push(x);
   d.argStack = s.argStack;
   d.pop = s.pop;
+  d.ngr = s.ngr;
+  d.nfr = s.nfr;
   d.variadic = s.variadic;
 }
 enum CallConv : u8 { CC_SYSV_X64,

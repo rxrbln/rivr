@@ -2591,14 +2591,6 @@ struct Sel : ISel {
       putS(STRX, ap, ov, 0);
       if (tgt->macho)
         break;
-      u32 nInt = 0, nFp = 0;
-      for (const ArgLoc& l : f.abi.locs)
-        if (!l.stack) {
-          if (l.fp)
-            nFp = std::max(nFp, (u32)l.reg + 1);
-          else
-            nInt = std::max(nInt, (u32)l.reg + 1);
-        }
       u32 gt = newV();
       putI(ADDI, gt, save, 64);
       putS(STRX, ap, gt, 8);
@@ -2606,10 +2598,10 @@ struct Sel : ISel {
       putI(ADDI, vt, save, 192);
       putS(STRX, ap, vt, 16);
       u32 go = newV();
-      li(cb->insts, go, -(i64)((8 - nInt) * 8));
+      li(cb->insts, go, -(i64)((8 - f.abi.ngr) * 8));
       putS(STRW, ap, go, 24);
       u32 vo = newV();
-      li(cb->insts, vo, -(i64)((8 - nFp) * 16));
+      li(cb->insts, vo, -(i64)((8 - f.abi.nfr) * 16));
       putS(STRW, ap, vo, 28);
       break;
     }

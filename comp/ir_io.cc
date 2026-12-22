@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 6;
+constexpr u32 RVIR_VERSION = 7;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -194,6 +194,8 @@ struct Codec {
   RIVR_NOINLINE void sig(CallSig& s) {
     s.argStack = u32v(s.argStack);
     s.pop = u32v(s.pop);
+    s.ngr = u8b(s.ngr);
+    s.nfr = u8b(s.nfr);
     s.variadic = u8b(s.variadic ? 1 : 0) != 0;
     argLocs(s.locs);
     argLocs(s.rets);

@@ -719,9 +719,7 @@ struct Inliner {
     nf->retTy = g->retTy;
     for (u8 t : g->paramTy)
       nf->paramTy.push(t);
-    copyAbiMeta(nf->abi, g->abi.locs, g->abi.rets, g->abi.locFirst, g->abi.argStack, g->abi.pop);
-    for (u8 t : g->abi.retTy)
-      nf->abi.retTy.push(t);
+    copyCallSig(nf->abi, g->abi);
     for (DbgVar v : g->dbgVars)
       nf->dbgVars.push(v);
     nf->dbgRet = g->dbgRet;

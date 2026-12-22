@@ -659,6 +659,28 @@ part_ext() {
 	summary "$TARGET $OPT ext$exthow"
 }
 
+# cabi.c by rivr (r) and the C compiler (c), one as the caller (c-), the
+# other as the functions (f-)
+obj_cabi() {
+	set -- -ffreestanding -fno-pic -fno-stack-protector -c
+	if $occ -O2 "$@" -DENTRY tests/obj/check.c -o $OUT/cabi.o 2> $OUT/cabi.cerr \
+			&& $occ -O2 "$@" tests/obj/cabi.c -o $OUT/cabi-fc.o 2>> $OUT/cabi.cerr \
+			&& $occ -O2 "$@" -DCALLER tests/obj/cabi.c -o $OUT/cabi-cc.o 2>> $OUT/cabi.cerr \
+			&& $RIVR -c --target $TARGET $OPT tests/obj/cabi.c -o $OUT/cabi-fr.o 2>> $OUT/cabi.cerr \
+			&& $RIVR -c --target $TARGET $OPT -DCALLER tests/obj/cabi.c -o $OUT/cabi-cr.o 2>> $OUT/cabi.cerr; then
+		for p in cr-fc cc-fr; do
+			$(obj_ld $TARGET) -static -o $OUT/cabi-$p $OUT/cabi.o $OUT/cabi-${p%-*}.o $OUT/cabi-${p#*-}.o $(obj_libs $TARGET) 2> $OUT/cabi.cerr \
+				&& $(obj_run $TARGET) $OUT/cabi-$p
+			code=$?
+			if [ $code = 0 ]; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT obj cabi.c $p $code"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
+			fi
+		done
+	else
+		echo "FAIL $TARGET $OPT obj cabi.c (build)"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
+	fi
+}
+
 # relocatable objects: the programs through ld.lld, C calling a rivr
 # library on every target, gcc and libc natively, and debug info
 part_obj() {
@@ -694,6 +716,7 @@ part_obj() {
 		else
 			echo "FAIL $TARGET $OPT obj C ABI (build)"; sed 's/^/  /' $OUT/check.cerr | head -5; fail=$((fail+1))
 		fi
+		case $RUN in -|batch) ;; *) obj_cabi ;; esac
 	fi
 	if [ -z "$host" ] && command -v cc > /dev/null; then
 		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \

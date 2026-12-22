@@ -65,6 +65,7 @@ struct AbiSig {
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
   u32 argStack = 0, pop = 0;
+  u8 ngr = 0, nfr = 0;  // integer and float argument registers used up
 };
 
 void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig);

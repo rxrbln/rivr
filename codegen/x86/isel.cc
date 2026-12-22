@@ -4155,25 +4155,17 @@ struct Sel : ISel {
         putSt(m32 ? ST32 : ST64, ap, ov, 0);
         break;
       }
-      u32 nInt = 0, nFp = 0;
-      for (const ArgLoc& l : f.abi.locs)
-        if (!l.stack) {
-          if (l.fp)
-            nFp = std::max(nFp, (u32)l.reg + 1);
-          else
-            nInt = std::max(nInt, (u32)l.reg + 1);
-        }
       u32 t = newV();
       MInst& m1 = putP(MOVRI);
       m1.nd = 1;
       m1.r[0] = t;
-      m1.imm = (i64)(nInt * 8);
+      m1.imm = (i64)(f.abi.ngr * 8);
       putSt(ST32, ap, t, 0);
       u32 t2 = newV();
       MInst& m2 = putP(MOVRI);
       m2.nd = 1;
       m2.r[0] = t2;
-      m2.imm = (i64)(48 + nFp * 16);
+      m2.imm = (i64)(48 + f.abi.nfr * 16);
       putSt(ST32, ap, t2, 4);
       u32 ov = newV();
       MInst& lea = putP(LEA);

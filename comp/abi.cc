@@ -1179,6 +1179,8 @@ struct Abi {
         k += pieceWords(x.ty);
       }
     }
+    sig.ngr = (u8)g;
+    sig.nfr = (u8)fr;
     const CCDesc& cc = ccDesc[M.cc];
     u32 raw = cc.sk == SK_ELFV2      ? (anyStack ? 8 * dw : 0)
               : cc.sk == SK_DW_ABOVE ? (dw > cc.nreg ? cc.word * (dw - cc.nreg) : 0)

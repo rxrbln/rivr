@@ -1369,6 +1369,8 @@ struct Lower {
       c.retTy.push(p.ty);
     c.argStack = s.argStack;
     c.pop = s.pop;
+    c.ngr = s.ngr;
+    c.nfr = s.nfr;
   }
   // the signature of calls through a function type, its locations in
   // M.sigs; arena allocated, nested calls add more while one is in use
