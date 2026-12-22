@@ -63,6 +63,12 @@ F(int floatBits(struct FloatBits s, struct FloatTwo t, int k),
   return (int)s.f + (int)s.b * 10 + (int)t.f * 100 + (t.a + t.b) * 1000 + k * 10000;)
 F(struct FloatBits floatRet(int k), struct FloatBits r; r.f = (float)k; r.b = k + 1u; return r;)
 
+// quadword aligned structs from an even slot, in registers and on the stack
+struct __attribute__((aligned(16))) Quad { long long a, b; };
+F(int evenReg(int x, struct Quad s, int y), return x + (int)s.a * 10 + (int)s.b * 100 + y * 1000;)
+F(int evenStack(long a, long b, long c, long d, long e, long f, long g, long h, long i, struct Quad s, int y),
+  return (int)(a + i * 10 + s.a * 100 + s.b * 1000) + y * 10000;)
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -100,6 +106,10 @@ int check(void) {
   if (floatBits(fb, ft, 5) != 54321) return 10;
   fb = floatRet(7 * k);
   if (fb.f != 7 || fb.b != 8) return 11;
+  struct Quad q; q.a = 2 * k; q.b = 3;
+  if (evenReg(1, q, 4) != 4321) return 12;
+  q.a = 3; q.b = 4 * k;
+  if (evenStack(1, 0, 0, 0, 0, 0, 0, 0, 2 * k, q, 5) != 54321) return 13;
   return 0;
 }
 #endif

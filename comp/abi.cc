@@ -170,6 +170,8 @@ struct Abi {
   }
   static u8 floatTy(u32 size) { return size == 2 ? (u8)IT_F16 : size == 4 ? (u8)IT_F32
                                                                           : (u8)IT_F64; }
+  // quadword aligned aggregates start at an even doubleword
+  void evenSlot(const AbiArg& a) { dw += a.align >= 16 && (dw & 1); }
   RIVR_NOINLINE void slot(u32 k, u32 nreg, bool fp, i32 base, u32 scale, u32 reg = ~0u) {
     if (k < nreg)
       loc(sig.locs, false, fp, reg == ~0u ? k : reg, 0);
@@ -360,6 +362,8 @@ struct Abi {
         return;
       }
       imageWords(a, p);
+      if (g >= 8 && a.align >= 16)
+        st = (u32)alignUp(st, 16);
       for (u32 k = 0; k < p.pieces.n; k++)
         place(false);
       return;
@@ -380,6 +384,7 @@ struct Abi {
         return;
       }
       imageWords(a, p);
+      evenSlot(a);
       for (u32 k = 0; k < p.pieces.n; k++) {
         if (dw < 8)
           loc(sig.locs, false, false, dw, 0);
@@ -449,6 +454,7 @@ struct Abi {
     }
     case CC_N64:
       // doubles filling a doubleword in the float register of their slot
+      evenSlot(a);
       for (u32 k = 0; k < words(a.size); k++) {
         bool d = false;
         for (const AbiLeaf& l : a.leaves)
@@ -462,6 +468,7 @@ struct Abi {
         indirect(p);
         return;
       }
+      evenSlot(a);
       sparc64Agg(a, p, dw, 16, true);
       dw += words(a.size);
       return;
