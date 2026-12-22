@@ -348,6 +348,27 @@ struct Sema {
     if (anyLive)
       restoreMoved(joined);
   }
+  // the copies of an inline for's body in order: continue goes on with the
+  // next one, break and a return leave the others unreached
+  template <class B>
+  void walkInlineMoves(Stmt* s, LoopState& ls, B&& onCopy) {
+    bool live = true;
+    for (Stmt* c : s->body) {
+      Vec<u8> before = saveMoved();
+      ls.hasCont = false;
+      onCopy(c);
+      bool ends = terminates(c);
+      if (ls.hasCont && !ends)
+        joinMoved(ls.contMoved);
+      else if (ls.hasCont || ends)
+        restoreMoved(ls.hasCont ? ls.contMoved : before);
+      live &= ls.hasCont || !ends;
+    }
+    if (ls.hasBreak && live)
+      joinMoved(ls.breakMoved);
+    else if (ls.hasBreak)
+      restoreMoved(ls.breakMoved);
+  }
   template <class B>
   void walkSwitchMoves(Stmt* s, bool trackBreaks, B&& onArm) {
     Vec<u8> before = saveMoved(), joined;

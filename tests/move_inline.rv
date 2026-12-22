@@ -1,0 +1,72 @@
+// moves in the copies of an inline for left by break, continue and return
+// modes: soft jit
+import std;
+
+struct H {
+    i64 id;
+    H(i64 x) {
+        id = x;
+        printf("+%d ", x);
+    }
+    ~H() {
+        printf("-%d ", id);
+    }
+}
+
+fn consume(H h) {}
+
+fn once<>(i64 c, ...xs) {
+    H h(9);
+    inline for (auto x : xs) {
+        if c == x {
+            consume(move h);
+            break;
+        }
+        printf("no %d ", x);
+    }
+}
+
+fn first<>(...xs) {
+    H h(8);
+    inline for (auto x : xs) {
+        printf("%d ", x);
+        consume(move h);
+        break;
+    }
+}
+
+fn again<>(...xs) {
+    H h(7);
+    inline for (auto x : xs) {
+        consume(move h);
+        h = H(x);
+        if (x == 2)
+            continue;
+        printf("%d ", h.id);
+    }
+    printf("%d ", h.id);
+}
+
+fn ret<>(i64 c, ...xs) {
+    H h(6);
+    inline for (auto x : xs) {
+        if x == c {
+            consume(move h);
+            return;
+        }
+    }
+    printf("%d ", h.id);
+}
+
+fn isize main() {
+    once(2, 1, 2, 3);
+    printf("\n");
+    first(1, 2);
+    printf("\n");
+    again(1, 2, 3);
+    printf("\n");
+    ret(2, 1, 2);
+    ret(5, 1, 2);
+    printf("\n");
+    0
+}

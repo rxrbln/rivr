@@ -1,0 +1,49 @@
+// error: use of moved variable 'h'
+// error: use of moved variable 'h'
+// error: use of moved variable 'd'
+// runtime
+import std;
+
+struct H {
+    i64 id;
+    H(i64 x) {
+        id = x;
+    }
+    ~H() {
+        id = 0;
+    }
+}
+
+fn consume(H h) {}
+
+// after the first copy's continue
+fn next<>(i64 c, ...xs) {
+    H h(9);
+    inline for (auto x : xs) {
+        if c == x {
+            consume(move h);
+            continue;
+        }
+        h.id += x;
+    }
+    h = H(1);
+}
+
+// in a deferred statement
+fn late<>(...xs) {
+    H d(8);
+    defer {
+        inline for (auto x : xs) {
+            if x == 1 {
+                consume(move d);
+                continue;
+            }
+        }
+        d.id = 1;
+    }
+}
+
+fn main() {
+    next(1, 1, 2);
+    late(1);
+}

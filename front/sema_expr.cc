@@ -2029,11 +2029,8 @@ RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
     ls.stmt = s;
     ls.defers = defers.n;
     breakStack.push(&ls);
-    for (Stmt* c : s->body)
-      checkMovesStmt(c);
+    walkInlineMoves(s, ls, [&](Stmt* c) { checkMovesStmt(c); });
     breakStack.pop();
-    if (ls.hasBreak)
-      joinMoved(ls.breakMoved);
     break;
   }
   case SK::Switch:
@@ -2294,8 +2291,6 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
     ls.stmt = s;
     ls.defers = defers.n;
     loopBody(s, nullptr, &ls);
-    if (ls.hasBreak)
-      joinMoved(ls.breakMoved);
     break;
   }
   case SK::Switch: switchStmt(s); break;
@@ -2574,8 +2569,8 @@ void Sema::loopBody(Stmt* loop, Stmt* body, LoopState* ls) {
   breakStack.push(ls);
   if (body)
     stmt(body);
-  for (Stmt* c : loop->k == SK::Inline ? loop->body : Slice<Stmt*>())
-    stmt(c);
+  if (loop->k == SK::Inline)
+    walkInlineMoves(loop, *ls, [&](Stmt* c) { stmt(c); });
   breakStack.pop();
   loops--;
   breaks--;
