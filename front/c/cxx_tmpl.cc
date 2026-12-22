@@ -689,11 +689,19 @@ bool CParser::cxxMatchPattern(u32 pStart, u32 pEnd, CxxTmplArg actual, const Vec
   if (s >= e)
     return false;
 
-  // Check function type / function pointer pattern: <ret> ( * [name] ) ( <params> ) or <ret> ( <params> )
+  // Check function type / function pointer pattern: <ret> ( * [name] ) ( <params> ) or <ret> ( <params> ),
+  // or a member function's <ret> ( <class> :: * [name] ) ( <params> ) [const]
+  const MemberPtrInfo* memFn = findMemberPtr(actual.ty);
+  if (memFn && !isFnType(memFn->elem))
+    memFn = nullptr;
+  if (memFn && isFuncParam && e >= s + 3 && kwAt(e - 1) == K_const && toks[e - 2].k == T_RPAREN)
+    e--;
   if (e >= s + 3 && toks[e - 1].k == T_RPAREN) {
     Type* fpt = actual.ty->plain();
     bool isFnPtr = (fpt->kind == Type::Ptr || fpt->kind == Type::Void) && fpt->elem && fpt->elem->plain()->kind == Type::Fn;
-    if (isFnPtr)
+    if (memFn)
+      fpt = memFn->elem->elem;
+    else if (isFnPtr)
       fpt = fpt->elem->plain();
     if (fpt->kind == Type::Fn) {
       // Find matching '(' for the trailing parameter list '(...)'
@@ -709,13 +717,24 @@ bool CParser::cxxMatchPattern(u32 pStart, u32 pEnd, CxxTmplArg actual, const Vec
         }
       }
       u32 retEnd = 0;
-      if (isFuncParam && pOpen > s + 2 && toks[pOpen - 1].k == T_RPAREN) {
+      if ((isFuncParam || memFn) && pOpen > s + 2 && toks[pOpen - 1].k == T_RPAREN) {
         u32 ptrOpen = pOpen - 1;
         while (ptrOpen > s && toks[ptrOpen].k != T_LPAREN)
           ptrOpen--;
-        if (ptrOpen > s && toks[ptrOpen + 1].k == T_STAR)
+        if (ptrOpen > s && !memFn && toks[ptrOpen + 1].k == T_STAR)
           retEnd = ptrOpen;
-      } else if (!isFuncParam && pOpen > s && pOpen < e) {
+        if (memFn) {
+          u32 dc = pOpen;
+          while (dc > ptrOpen && toks[dc].k != C_DCOLON)
+            dc--;
+          CxxTmplArg clsArg;
+          clsArg.isType = true;
+          clsArg.ty = memFn->cls->ty;
+          if (dc == ptrOpen || !cxxMatchPattern(ptrOpen + 1, dc, clsArg, tparams, bound, deduced, scope, false))
+            return false;
+          retEnd = ptrOpen;
+        }
+      } else if (!isFuncParam && !memFn && pOpen > s && pOpen < e) {
         retEnd = pOpen;
       }
       if (retEnd > s) {
@@ -744,6 +763,8 @@ bool CParser::cxxMatchPattern(u32 pStart, u32 pEnd, CxxTmplArg actual, const Vec
         }
         if (ps < e - 1)
           ppats.push(makePair(ps, e - 1));
+        if (e - ps > 3 && toks[e - 2].k == T_ELLIPSIS && toks[e - 3].k == T_ELLIPSIS)
+          return false;
         bool hasPackParam = ppats.n && toks[ppats.back().second - 1].k == T_ELLIPSIS;
         u32 fixedN = hasPackParam ? ppats.n - 1 : ppats.n;
         if (fpt->params.n < fixedN || (!hasPackParam && fpt->params.n != fixedN))
@@ -844,8 +865,10 @@ bool CParser::cxxMatchPattern(u32 pStart, u32 pEnd, CxxTmplArg actual, const Vec
     }
   }
 
-  // Pointer-to-member pattern: <T> <C> :: *
-  if (!isFuncParam && e >= s + 4 && toks[e - 1].k == T_STAR && toks[e - 2].k == C_DCOLON) {
+  // Pointer-to-member pattern: <T> <C> :: * [name]
+  if (isFuncParam && e >= s + 5 && toks[e - 1].k == T_IDENT && kwAt(e - 1) == K_NONE && toks[e - 2].k == T_STAR && toks[e - 3].k == C_DCOLON)
+    e--;
+  if (e >= s + 4 && toks[e - 1].k == T_STAR && toks[e - 2].k == C_DCOLON) {
     const MemberPtrInfo* mi = findMemberPtr(actual.ty);
     if (!mi || !mi->cls)
       return false;
@@ -1321,7 +1344,7 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
   u32 extraArgs = allTraitArgs.n > 1 ? allTraitArgs.n - 1 : 0;
   expect(T_RPAREN);
   Type* p = ty->plain();
-  CStruct* cs = p->kind == Type::Struct ? (CStruct*)p->sd : nullptr;
+  CStruct* cs = p->kind == Type::Struct && !findMemberPtr(p) ? (CStruct*)p->sd : nullptr;
   auto normRank = [&](Type* t, u8 rk) -> u8 {
     if (!rk && t->kind == Type::Int && t->bits == 64 && types.ptrBytes == 8 && !T.pe)
       return 1;
@@ -1433,7 +1456,7 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
         Vec<CxxTmplArg> noExpl;
         CxxFunc* cf = cxxResolveCall(cs->ctors, cs->ctorTmpls, noExpl, false, synArgs, lv, csv, l, S(cs->name), true);
         res = cf && !cf->isDeleted;
-      } else if (res && !cs && ty2 && !extraArgs && ty2->plain()->kind == Type::Struct) {
+      } else if (res && !cs && ty2 && !extraArgs && ty2->plain()->kind == Type::Struct && !findMemberPtr(ty2)) {
         res = cxxHasConvOp((CStruct*)ty2->plain()->sd, p, p->kind == Type::Bool);
       }
     }
@@ -1468,31 +1491,34 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
             break;
           }
       }
-    } else if (res && !cs && ty2 && ty2->plain()->kind == Type::Struct) {
+    } else if (res && !cs && ty2 && ty2->plain()->kind == Type::Struct && !findMemberPtr(ty2)) {
       res = cxxHasConvOp((CStruct*)ty2->plain()->sd, p, false);
     }
   } else if (tr == "__is_convertible") {
     Type* p2 = ty2 ? ty2->plain() : nullptr;
     bool convCtor = false;
-    if (p2 && p2->kind == Type::Struct && p != p2) {
+    if (p2 && p2->kind == Type::Struct && p != p2 && !findMemberPtr(p2)) {
       Expr* dummy = mk(EK::Name, p, l);
       dummy->cRank = rk1;
       dummy->cConst = isConst;
       convCtor = cxxHasConvCtor((CStruct*)p2->sd, dummy, isRef && !isRval, isConst, false);
     }
-    if (!convCtor && p2 && p->kind == Type::Struct && p != p2)
+    if (!convCtor && p2 && p->kind == Type::Struct && p != p2 && !findMemberPtr(p))
       convCtor = cxxHasConvOp((CStruct*)p->sd, p2, false);
-    res = p2 && (p == p2 || ((p->isNum() || p->kind == Type::Bool) && (p2->isNum() || p2->kind == Type::Bool)) ||
-                 (p->kind == Type::Ptr && p2->kind == Type::Bool) ||
-                 (p->kind == Type::Ptr && p2->kind == Type::Ptr &&
-                  (p2->elem->plain()->kind == Type::Void || p->elem->plain()->kind == Type::Void)) ||
-                 (p->kind == Type::Array && p2->kind == Type::Ptr &&
-                  (p->elem->plain() == p2->elem->plain() || p2->elem->plain()->kind == Type::Void)) ||
-                 (p->kind == Type::Struct && p2->kind == Type::Struct && isBaseOf((CStruct*)p2->sd, (CStruct*)p->sd)) ||
-                 (p->kind == Type::Ptr && p2->kind == Type::Ptr && p->elem->plain()->kind == Type::Struct &&
-                  p2->elem->plain()->kind == Type::Struct &&
-                  isBaseOf((CStruct*)p2->elem->plain()->sd, (CStruct*)p->elem->plain()->sd)) ||
-                 (p->kind == Type::Struct && cxxHasConvOp((CStruct*)p->sd, p2, false)) || convCtor);
+    if (p2 && (findMemberPtr(p) || findMemberPtr(p2)))
+      res = p == p2 || convCtor || p2->kind == Type::Bool;
+    else
+      res = p2 && (p == p2 || ((p->isNum() || p->kind == Type::Bool) && (p2->isNum() || p2->kind == Type::Bool)) ||
+                   (p->kind == Type::Ptr && p2->kind == Type::Bool) ||
+                   (p->kind == Type::Ptr && p2->kind == Type::Ptr &&
+                    (p2->elem->plain()->kind == Type::Void || p->elem->plain()->kind == Type::Void)) ||
+                   (p->kind == Type::Array && p2->kind == Type::Ptr &&
+                    (p->elem->plain() == p2->elem->plain() || p2->elem->plain()->kind == Type::Void)) ||
+                   (p->kind == Type::Struct && p2->kind == Type::Struct && isBaseOf((CStruct*)p2->sd, (CStruct*)p->sd)) ||
+                   (p->kind == Type::Ptr && p2->kind == Type::Ptr && p->elem->plain()->kind == Type::Struct &&
+                    p2->elem->plain()->kind == Type::Struct &&
+                    isBaseOf((CStruct*)p2->elem->plain()->sd, (CStruct*)p->elem->plain()->sd)) ||
+                   (p->kind == Type::Struct && cxxHasConvOp((CStruct*)p->sd, p2, false)) || convCtor);
   }
   return num(res ? 1 : 0, types.tbool, l);
 }
@@ -2135,10 +2161,14 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
   for (const auto& b : d->tmplBindings)
     cxxBindTmplArg(b.first, b.second, d->loc);
 
+  Spec bsp;
+  at = chosenSpec ? chosenSpec->attrTok : ct->attrTok;
+  if (at)
+    classAttrs(bsp);
   at = bodyTok;
   if (accept(T_COLON))
     cxxParseBaseList(d);
-  cxxClassBody(d, false);
+  cxxClassBody(d, bsp);
 
   leave(mark);
 
@@ -3170,7 +3200,13 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
   u32 clsStart = at;
   u8 what = key();
   at++;
+  u32 attrTok = at;
   attributes();
+  while (key() == K_alignas) {
+    at++;
+    skipParens();
+    attributes();
+  }
   CxxScope* qsc = nullptr;
   u32 qoff = 0;
   if (k(1) != T_LT && peekScopePrefix(0, qsc, qoff)) {
@@ -3238,6 +3274,7 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
     if (accept(T_SEMI))
       return;
     sp->bodyTok = at;
+    sp->attrTok = attrTok;
     while (at < toks.n && k() != T_LBRACE && k() != T_SEMI) {
       if (key() == K_requires) {
         at++;
@@ -3311,6 +3348,7 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
   ct->isClass = what == K_class;
   ct->isFinal = isFinal;
   ct->defTok = at;
+  ct->attrTok = attrTok;
   u32 par = 0;
   while (at < toks.n && (par || (k() != T_LBRACE && k() != T_SEMI))) {
     if (k() == T_LPAREN)

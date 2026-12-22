@@ -17,3 +17,31 @@ int boxes(space::Box<int>& a, space::Box<char>& b, space::Box<int>::Inner c, spa
 }
 int nested(Pair<space::Box<int>>* a, Pair<space::Box<Pair<int>>>* b) { return a->a.v + b->a.v.b; }
 int vsum(int n, va_list a, va_list* b) { return n + va_arg(a, int) * 10 + va_arg(*b, int) * 100; }
+
+int Left::left() { return l + 100; }
+Left::~Left() { printf("~L "); }
+Both* Both::self() { return this; }
+int Both::right() { return r + b * 10; }
+Root::Root(int x) : n(x) { printf("R%d ", id()); }
+int Root::id() { return 10; }
+Root::~Root() { printf("~R%d ", id()); }
+ArmA::ArmA() : Root(60) { printf("A%d ", id()); }
+int ArmA::id() { return 20 + a; }
+Diamond::Diamond(int x) : Root(x) { printf("D%d ", id()); }
+Diamond::~Diamond() { printf("~D%d ", id()); }
+int Diamond::id() { return 40 + d; }
+Diamond* Diamond::self() { return this; }
+Diamond* makeDiamond(int x) { return new Diamond(x); }
+int useParts(Left& a, Right& b, Root& c) {
+  Both* t = dynamic_cast<Both*>(&c);
+  return a.left() + b.self()->right() + c.id() * 1000 + (t == dynamic_cast<Both*>(&a) ? 0 : 7) + (b.self() == &b ? 0 : 5);
+}
+int useMember(Diamond* d, int (Diamond::*f)(), int (Right::*g)(), char Diamond::*m) { return (d->*f)() + (d->*g)() * 100 + d->*m * 10000; }
+int (Diamond::*memberOf(int i))() { return i ? (int (Diamond::*)()) & Diamond::right : &Diamond::id; }
+Diamond copyOf(const Diamond& d) { return d; }
+void sizes(int* out) {
+  *out++ = sizeof(Both), *out++ = sizeof(ArmA), *out++ = sizeof(ArmB), *out++ = sizeof(Diamond), *out++ = sizeof(Tight);
+  static Diamond d(1);
+  static Tight t;
+  *out++ = (char*)&d.d - (char*)&d, *out++ = (char*)&d.n - (char*)&d, *out++ = (char*)&d.k - (char*)&d, *out++ = (char*)&t.t - (char*)&t;
+}

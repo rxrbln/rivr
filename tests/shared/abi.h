@@ -45,3 +45,58 @@ int pairs(const Pair<int>& a, Pair<char>& b, Pair<Pair<int>, Pair<char>>* c, con
 int boxes(space::Box<int>& a, space::Box<char>& b, space::Box<int>::Inner c, space::Box<space::Point> d, space::Point* e,
           space::Box<char>::Inner& f);
 int nested(Pair<space::Box<int>>* a, Pair<space::Box<Pair<int>>>* b);
+
+// tables, thunks and layout of multiple and virtual inheritance; Left, Root and
+// ArmA have their tables where their first virtual function is defined
+struct Left {
+  int l = 1;
+  virtual int left();
+  virtual ~Left();
+};
+struct Right {
+  int r = 2;
+  char s = 3;
+  virtual Right* self() { return this; }
+  virtual int right() { return r; }
+  virtual ~Right() {}
+};
+struct Both : Left, Right {
+  char b = 4;
+  Both* self() override;
+  int right() override;
+};
+struct Root {
+  int n;
+  char c = 5;
+  Root(int x);
+  virtual int id();
+  virtual ~Root();
+};
+struct ArmA : virtual Root {
+  char a = 6;
+  ArmA();
+  int id() override;
+};
+struct ArmB : virtual Root, Both {
+  char k = 7;
+  ArmB() : Root(70) { printf("B%d ", id()); }
+  int id() override { return 30 + k; }
+};
+struct Diamond : ArmA, ArmB {
+  char d = 8;
+  Diamond(int x);
+  ~Diamond();
+  int id() override;
+  Diamond* self() override;
+};
+struct Empty {};
+struct Tight : Right, Empty {
+  [[no_unique_address]] Empty e;
+  char t = 9;
+};
+Diamond* makeDiamond(int x);
+int useParts(Left& a, Right& b, Root& c);
+int useMember(Diamond* d, int (Diamond::*f)(), int (Right::*g)(), char Diamond::*m);
+int (Diamond::*memberOf(int i))();
+Diamond copyOf(const Diamond& d);
+void sizes(int* out);

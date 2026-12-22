@@ -79,6 +79,7 @@ void CParser::cxxParseBaseList(CStruct* d) {
       d->baseAccess = ba;
     }
   } while (accept(T_COMMA));
+  cxxCollectVbases(d);
 }
 
 CxxScope* CParser::cxxLookupScope(Sym s) const {
@@ -455,7 +456,10 @@ void CParser::needComplete(Type* t, const Loc& l) {
       cs->instantiating = true;
       if (accept(T_COLON))
         cxxParseBaseList(cs);
-      cxxClassBody(cs, cs->deferredPacked);
+      Spec sp;
+      sp.packed = cs->deferredPacked;
+      sp.align = cs->deferredAlign;
+      cxxClassBody(cs, sp);
       cs->instantiating = false;
       leave(mark);
       fn = savedF;
@@ -569,7 +573,7 @@ static const char* const adviceAttrs[] = {
     "error", "exclude_from_explicit_instantiation", "externally_visible", "fallthrough", "fd_arg", "fd_arg_read", "fd_arg_write",
     "flatten", "format", "format_arg", "gcc_struct", "hot", "internal_linkage", "leaf", "likely", "malloc", "maybe_unused",
     "no_icf", "no_instrument_function", "no_profile_instrument_function", "no_reorder", "no_sanitize", "no_sanitize_address",
-    "no_sanitize_thread", "no_sanitize_undefined", "no_split_stack", "no_stack_limit", "no_stack_protector", "no_unique_address",
+    "no_sanitize_thread", "no_sanitize_undefined", "no_split_stack", "no_stack_limit", "no_stack_protector",
     "nocf_check", "noclone", "nodebug", "nodiscard", "noescape", "noinit", "noipa", "nonnull", "nonstring", "noplt", "noreturn",
     "nothrow", "null_terminated_string_arg", "optimize", "reproducible", "retain", "returns_nonnull", "sentinel", "simd",
     "stack_protect", "sysv_abi", "tls_model", "type_visibility", "unavailable", "uninitialized", "unlikely", "unsequenced",
@@ -588,7 +592,7 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
   static constexpr struct {
     std::string_view s;
     bool Spec::* flag;
-  } flags[] = {{"constructor", &Spec::ctor}, {"destructor", &Spec::dtor}, {"always_inline", &Spec::alwaysInline}, {"noinline", &Spec::noinline}, {"returns_twice", &Spec::returnsTwice}, {"const", &Spec::isConst}, {"pure", &Spec::isPure}, {"packed", &Spec::packed}, {"may_alias", &Spec::mayAlias}, {"gnu_inline", &Spec::gnuInline}};
+  } flags[] = {{"constructor", &Spec::ctor}, {"destructor", &Spec::dtor}, {"always_inline", &Spec::alwaysInline}, {"noinline", &Spec::noinline}, {"returns_twice", &Spec::returnsTwice}, {"const", &Spec::isConst}, {"pure", &Spec::isPure}, {"packed", &Spec::packed}, {"may_alias", &Spec::mayAlias}, {"gnu_inline", &Spec::gnuInline}, {"no_unique_address", &Spec::overlaps}};
   for (auto& f : flags)
     if (s == f.s) {
       if (sp)
@@ -1136,27 +1140,29 @@ Type* CParser::enumType() {
   return t;
 }
 
+// the attributes and alignas of a class, before its name
+void CParser::classAttrs(Spec& sp) {
+  attributes(&sp);
+  while (cxx && (key() == K_alignas || key() == K__Alignas)) {
+    Loc al = loc();
+    at++;
+    expect(T_LPAREN);
+    i64 n = isType() ? (i64)typeName_()->align() : constInt("an alignment");
+    if (n < 0 || (n & (n - 1)) || n > 4096)
+      cError(al, "not an alignment");
+    expect(T_RPAREN);
+    if ((u32)n > sp.align)
+      sp.align = (u32)n;
+    attributes(&sp);
+  }
+}
+
 Type* CParser::structType() {
   Depth _d(*this, loc());
   u8 what = key();
   at++;
   Spec ssp;
-  for (;;) {
-    attributes(&ssp);
-    if (cxx && (key() == K_alignas || key() == K__Alignas)) {
-      Loc al = loc();
-      at++;
-      expect(T_LPAREN);
-      i64 n = isType() ? (i64)typeName_()->align() : constInt("an alignment");
-      if (n < 0 || (n & (n - 1)) || n > 4096)
-        cError(al, "not an alignment");
-      expect(T_RPAREN);
-      if ((u32)n > ssp.align)
-        ssp.align = (u32)n;
-      continue;
-    }
-    break;
-  }
+  classAttrs(ssp);
   Loc l = loc();
   if (cxx) {
     CxxScope* qsc = nullptr;
@@ -1214,7 +1220,7 @@ Type* CParser::structType() {
         d->isFinal = qFinal;
         if (accept(T_COLON))
           cxxParseBaseList(d);
-        cxxClassBody(d, ssp.packed);
+        cxxClassBody(d, ssp);
         curClass = savedCls;
         curNs = savedNs;
       }
@@ -1286,6 +1292,7 @@ Type* CParser::structType() {
       d->deferredOwner = curClass;
       d->deferredNs = curNs;
       d->deferredPacked = ssp.packed;
+      d->deferredAlign = ssp.align;
       if (accept(T_COLON)) {
         u32 ang = 0, par = 0;
         while (at < toks.n && (ang || par || k() != T_LBRACE)) {
@@ -1308,14 +1315,15 @@ Type* CParser::structType() {
     }
     if (cxx && accept(T_COLON))
       cxxParseBaseList(d);
-    if (cxx)
-      cxxClassBody(d, ssp.packed);
-    else
+    if (cxx) {
+      cxxClassBody(d, ssp);
+    } else {
       members(d, ssp.packed);
-    bool wasPacked = ssp.packed;
-    attributes(&ssp);
-    if (ssp.packed && !wasPacked)
-      layoutStruct(d, true);
+      bool wasPacked = ssp.packed;
+      attributes(&ssp);
+      if (ssp.packed && !wasPacked)
+        layoutStruct(d, true);
+    }
     u32 keep = 0;
     for (u32 i = 0; i < d->members.n; i++)
       if (d->members[i].name || !d->members[i].isBit)
@@ -1333,28 +1341,82 @@ Type* CParser::structType() {
   return t;
 }
 
-void CParser::layoutStruct(CStruct* d, bool structPacked) {
+void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
   // AAPCS32 5.3 and AAPCS64 5.9: unnamed bit-fields align their struct too
   bool unnamed = (T.cc == CC_AAPCS32 || T.cc == CC_AAPCS64) && !T.macho;
-  u64 bit = 0, size = 0, packed = 0;
+  u64 bit = 0, size = 0, packed = 0, whole = 0;
   Vec<Field> fs;
-  d->align = 1;
-  for (Member_& x : d->members) {
+  d->align = minAlign;
+  bool parts = false;
+  // the end of what is not a virtual base
+  auto endParts = [&]() {
+    parts = true;
+    d->nvSize = size;
+    d->nvAlign = d->align;
+    if (!cxx || d->layoutPod)
+      return;
+    StructDecl* pd = A.make<StructDecl>();
+    pd->name = d->name;
+    pd->loc = d->loc;
+    pd->isUnion = d->isUnion;
+    if (!d->isEmptyClass) {
+      pd->size = size;
+      pd->fields = A.slice(fs);
+    }
+    pd->align = d->align;
+    pd->state = 2;
+    d->partTy = types.A.make<Type>();
+    d->partTy->kind = Type::Struct;
+    d->partTy->sd = pd;
+    pd->ty = d->partTy;
+  };
+  for (u32 i = 0; i < d->members.n; i++) {
+    Member_& x = d->members[i];
     Type* t = x.ty;
-    bool pk = structPacked || x.packed;
+    if (x.isVirtBase && !parts)
+      endParts();
+    bool pk = (structPacked || x.packed) && (!cxx || t->plain()->kind != Type::Struct || ((CStruct*)t->plain()->sd)->layoutPod);
     // #pragma pack replaces a bit-field's packed attribute
     u32 al = pk && !(x.isBit && (!x.bits || d->pack)) ? 1u : t->align();
     if (x.align > al)
       al = x.align;
-    if (d->pack && al > d->pack)
-      al = d->pack;
     if (d->isUnion)
       bit = 0;
-    if (x.isEmptyBase) {
-      x.off = 0;
-      x.field = -1;
-      d->align = d->align > al ? d->align : al;
-      continue;
+    CStruct* part = cxx && (x.isBase || x.overlaps) && !x.isBit && t->plain()->kind == Type::Struct ? (CStruct*)t->plain()->sd : nullptr;
+    if (x.isBase)
+      al = part->layoutPod ? part->align : part->nvAlign;
+    if (d->pack && al > d->pack)
+      al = d->pack;
+    if (cxx && !x.isBit) {
+      // Itanium C++ ABI 2.4: a part that may overlap others without its tail
+      // padding, an empty one at 0 if it can be; no two objects of a class at one place
+      bool empty = part && part->isEmptyClass;
+      u64 at = empty ? 0 : alignUp((bit + 7) / 8, al);
+      if (!d->isUnion)
+        for (u64 next = alignUp((bit + 7) / 8, al); cxxPartConflict(d, i, at, size); next += al)
+          at = next;
+      if (part && at <= MAX_OBJ_SIZE) {
+        u64 n = empty || part->layoutPod                   ? part->size
+                : x.overlaps && part->dSize > part->nvSize ? part->dSize
+                                                           : part->nvSize;
+        x.off = at;
+        x.field = empty ? -1 : (i32)fs.n;
+        size = size > at + n ? size : at + n;
+        if (x.overlaps && at + part->size > whole)
+          whole = at + part->size;
+        d->align = d->align > al ? d->align : al;
+        if (!empty) {
+          Field f;
+          f.name = x.name;
+          f.ty = part->vbases.n && !x.isBase ? t : cxxPartTy(part);
+          f.off = at;
+          fs.push(f);
+          bit = (at + n) * 8;
+          packed = at + n;
+        }
+        continue;
+      }
+      bit = at * 8;
     }
     if (x.isBit && !x.bits) {
       if (!d->isUnion) {
@@ -1369,11 +1431,23 @@ void CParser::layoutStruct(CStruct* d, bool structPacked) {
       continue;
     }
     if (x.bits) {
+      u64 unit = t->size() * 8, pad = 0;
+      if (cxx && x.bits > unit) {
+        // wider than its type (ABI 2.4): aligned as the largest integer it holds, the rest padding
+        u32 big = types.ptrBytes;
+        while (big * 8 > x.bits)
+          big /= 2;
+        al = pk ? al : al > big ? al
+                                : big;
+        bit = alignUp(bit, (u64)al * 8);
+        pad = x.bits - unit;
+        x.bits = (u32)unit;
+      }
       // within the span of its type from a multiple of the type's alignment,
       // with #pragma pack right after the one before
       if (x.align)
         bit = alignUp(bit, (d->pack && x.align > d->pack ? d->pack : x.align) * 8);
-      if (!pk && !d->pack && bit % (t->align() * 8) + x.bits > t->size() * 8)
+      if (!pk && !d->pack && bit % (t->align() * 8) + x.bits > unit)
         bit = alignUp(bit, t->align() * 8);
       if (bit > MAX_OBJ_BITS || x.bits > MAX_OBJ_BITS - bit)
         cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
@@ -1398,6 +1472,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked) {
         f.begins = b == first;
         fs.push(f);
       }
+      bit += pad;
       if ((bit + 7) / 8 > packed)
         packed = (bit + 7) / 8;
     } else {
@@ -1423,8 +1498,11 @@ void CParser::layoutStruct(CStruct* d, bool structPacked) {
       size = (bit + 7) / 8;
   }
   d->natAlign = d->align;
+  if (!parts)
+    endParts();
+  d->dSize = d->isUnion ? size : (bit + 7) / 8;
   d->fields = A.slice(fs);
-  u64 finalSize = alignUp(size, d->align);
+  u64 finalSize = alignUp(size > whole ? size : whole, d->align);
   if (finalSize > MAX_OBJ_SIZE)
     cError(d->loc, "%s '%s' is too large", d->what(), S(d->name));
   d->size = finalSize;
@@ -1480,7 +1558,7 @@ Sym CParser::parseOperatorName() {
   case C_DEC: return strtab.intern("operator--");
   case T_BANG: return strtab.intern("operator!");
   case T_TILDE: return strtab.intern("operator~");
-  case C_ARROW: return strtab.intern("operator->");
+  case C_ARROW: return strtab.intern(accept(T_STAR) ? "operator->*" : "operator->");
   case T_SHL: return strtab.intern("operator<<");
   case T_SHR: return strtab.intern("operator>>");
   case T_AMP: return strtab.intern("operator&");
@@ -2109,6 +2187,9 @@ Expr* CParser::cast(Expr* e, Type* t) {
   Type* f = e->ty->plain();
   if (f == t)
     return e;
+  if (cxx)
+    if (Expr* c = cxxMemberPtrCast(e, t, true))
+      return c;
   checkFloatCast(f, t, e->loc);
   if (e->k == EK::Float && t->isFloat())
     return fnum(fval(e), t, e->loc);
@@ -2120,6 +2201,13 @@ Expr* CParser::cast(Expr* e, Type* t) {
   }
   if (t->kind == Type::Void)
     return retypeVoid(e);
+  if (cxx && t->kind == Type::Ptr && f->kind == Type::Ptr && t->elem->plain()->kind == Type::Struct && f->elem->plain()->kind == Type::Struct) {
+    CStruct *to = (CStruct*)t->elem->plain()->sd, *from = (CStruct*)f->elem->plain()->sd;
+    if (to != from && isBaseOf(to, from))
+      return cxxToBase(e, to, e->loc, true);
+    if (to != from && isBaseOf(from, to))
+      return cxxToDerived(e, to, e->loc, true);
+  }
   if (Type* te = complexElemOf(t))
     return makeComplex(e, t, te, e->loc);
   if (Type* fe = complexElemOf(f)) {
@@ -2129,15 +2217,14 @@ Expr* CParser::cast(Expr* e, Type* t) {
       return cast(field(e, fe, 0, e->loc), t);
   }
   if (cxx && t->kind == Type::Struct && f->kind == Type::Struct) {
-    u64 off = 0;
-    if (baseOffset((CStruct*)f->sd, (CStruct*)t->sd, off)) {
+    if (isBaseOf((CStruct*)t->sd, (CStruct*)f->sd)) {
       if (isLval(e))
-        return deref(cxxPtrAdjust(addrOf(e, types.ptr(f)), types.ptr(t), (i64)off, e->loc), e->loc);
+        return deref(cxxToBase(addrOf(e, types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc);
       Vec<Stmt*> pre;
       Var* tmp = newVar(strtab.internf("__sl_%u", statics++), f, e->loc);
       tmp->mem = true;
       pre.push(let(tmp, e, e->loc));
-      return seq(pre, deref(cxxPtrAdjust(addrOf(nameOf(tmp, e->loc), types.ptr(f)), types.ptr(t), (i64)off, e->loc), e->loc));
+      return seq(pre, deref(cxxToBase(addrOf(nameOf(tmp, e->loc), types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc));
     }
   }
   if (cxx && f->kind == Type::Struct) {
@@ -2181,6 +2268,9 @@ Expr* CParser::convert(Expr* e, Type* t, const char* what) {
   Type* f = e->ty->plain();
   if (f == t)
     return e;
+  if (cxx)
+    if (Expr* c = cxxMemberPtrCast(e, t, false))
+      return c;
   checkFloatCast(f, t, e->loc);
   if (e->k == EK::Float && t->isFloat())
     return fnum(fval(e), t, e->loc);
@@ -2200,20 +2290,18 @@ Expr* CParser::convert(Expr* e, Type* t, const char* what) {
   }
   if (cxx && t->kind == Type::Ptr && f->kind == Type::Ptr &&
       t->elem->plain()->kind == Type::Struct && f->elem->plain()->kind == Type::Struct) {
-    u64 off = 0;
-    if (baseOffset((CStruct*)f->elem->plain()->sd, (CStruct*)t->elem->plain()->sd, off))
-      return cxxPtrAdjust(e, t, (i64)off, e->loc, true);
+    if (isBaseOf((CStruct*)t->elem->plain()->sd, (CStruct*)f->elem->plain()->sd))
+      return cxxToBase(e, (CStruct*)t->elem->plain()->sd, e->loc, true);
   }
   if (cxx && t->kind == Type::Struct && f->kind == Type::Struct) {
-    u64 off = 0;
-    if (baseOffset((CStruct*)f->sd, (CStruct*)t->sd, off)) {
+    if (isBaseOf((CStruct*)t->sd, (CStruct*)f->sd)) {
       if (isLval(e))
-        return deref(cxxPtrAdjust(addrOf(e, types.ptr(f)), types.ptr(t), (i64)off, e->loc), e->loc);
+        return deref(cxxToBase(addrOf(e, types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc);
       Vec<Stmt*> pre;
       Var* tmp = newVar(strtab.internf("__sl_%u", statics++), f, e->loc);
       tmp->mem = true;
       pre.push(let(tmp, e, e->loc));
-      return seq(pre, deref(cxxPtrAdjust(addrOf(nameOf(tmp, e->loc), types.ptr(f)), types.ptr(t), (i64)off, e->loc), e->loc));
+      return seq(pre, deref(cxxToBase(addrOf(nameOf(tmp, e->loc), types.ptr(f)), (CStruct*)t->sd, e->loc), e->loc));
     }
   }
   if (cxx && f->kind == Type::Struct) {
@@ -2226,8 +2314,6 @@ Expr* CParser::convert(Expr* e, Type* t, const char* what) {
   }
   if (t->kind == Type::Struct || f->kind == Type::Struct || f->kind == Type::Void || t->kind == Type::Void)
     cError(e->loc, "%s: expected %s, found %s", what, tn(t), tn(f));
-  if (cxx && findMemberPtr(t) && f->kind == Type::Fn)
-    return cast(e, t);
   if ((isPtr(t) && !isPtr(f) && !isNullConst(e)) || (isPtr(f) && !isPtr(t) && t->kind != Type::Bool))
     cError(e->loc, "%s: %s from %s needs a cast", what, tn(t), tn(f));
   return cast(e, t);
@@ -2235,6 +2321,10 @@ Expr* CParser::convert(Expr* e, Type* t, const char* what) {
 
 Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
   if (cxx) {
+    if ((op == T_EQ || op == T_NE) && memberPtrs.n && (findMemberPtr(a->ty) || findMemberPtr(b->ty))) {
+      Expr* r = cxxMemberPtrEq(rv(a), rv(b), l);
+      return op == T_EQ ? r : unary(T_BANG, r, l);
+    }
     if (Expr* ov = cxxTryBinaryOp((u16)op, a, b, l))
       return ov;
     bool aSt = a->ty->plain()->kind == Type::Struct, bSt = b->ty->plain()->kind == Type::Struct;
@@ -2840,7 +2930,7 @@ Expr* CParser::assign(Expr* l, Expr* r, const Loc& at_) {
     // a temporary is destroyed after it is copied
     if (cxx && !isLval(r) && cxxNeedsMemberDtor(l->ty->plain()) && l->ty->kind == Type::Struct)
       r = deref(addrOf(r, types.ptr(r->ty->plain())), at_);
-    ss.push(store(l, r));
+    ss.push(store(partOf(l), r));
     ss.back()->loc = at_;
     return seq(ss, l);
   }
@@ -3525,8 +3615,9 @@ void CParser::initOf(Type* t, Init* i) {
   i->whole = true;
   if (strInit(t, i))
     return;
+  bool parts = (t->kind == Type::Array || t->kind == Type::Struct) && !findMemberPtr(t);
   if (accept(T_LBRACE)) {
-    if (t->kind == Type::Array || t->kind == Type::Struct) {
+    if (parts) {
       if (cxx && t->kind == Type::Struct) {
         needComplete(t, loc());
         if (((CStruct*)t->sd)->hasUserCtor) {
@@ -3589,7 +3680,7 @@ void CParser::initOf(Type* t, Init* i) {
     expect(T_RBRACE);
     return;
   }
-  if (t->kind != Type::Array && t->kind != Type::Struct) {
+  if (!parts) {
     i->e = convert(assignment(), t, "initializer");
     return;
   }
@@ -3836,6 +3927,8 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
       Expr* x = literal(t->elem, s, l);
       es.push(x ? x : zero(t->elem, l));
     }
+    while (es.n && es.n < t->len && hasMemberPtr(t->elem))
+      es.push(zero(t->elem, l));
     e->args = A.slice(es);
     return e;
   }
@@ -6112,100 +6205,6 @@ bool CParser::cxxHasConvCtor(CStruct* to, Expr* arg, bool argLval, bool argConst
   return false;
 }
 
-void CParser::cxxAssignVslots(CStruct* d) {
-  for (const CStruct::BaseSub& bs : d->cxxBases)
-    if (!bs.isVirtual && bs.base->hasVptr) {
-      d->vptrBase = bs.base;
-      break;
-    }
-  if (d->vptrBase) {
-    d->isPolymorphic = true;
-    d->hasVptr = true;
-    for (CxxFunc* s : d->vptrBase->vslots)
-      d->vslots.push(s);
-  }
-  for (const CStruct::BaseSub& bs : d->cxxBases) {
-    if (bs.base != d->vptrBase && bs.base->hasVptr) {
-      CStruct::SecVtable sv;
-      sv.base = bs.base;
-      for (CxxFunc* s : bs.base->vslots)
-        sv.vslots.push(s);
-      d->secVtables.push(std::move(sv));
-    }
-    for (const CStruct::SecVtable& bsv : bs.base->secVtables) {
-      CStruct::SecVtable sv;
-      sv.base = bsv.base;
-      for (CxxFunc* s : bsv.vslots)
-        sv.vslots.push(s);
-      d->secVtables.push(std::move(sv));
-    }
-  }
-  auto processMethod = [&](CxxFunc* cf) {
-    if (cf->member == MK_STATIC || cf->member == MK_CTOR)
-      return;
-    bool over = false;
-    for (u32 k = 0; k < d->vslots.n; k++) {
-      CxxFunc* b = d->vslots[k];
-      bool match = (cf->member == MK_DTOR && b->member == MK_DTOR) ||
-                   (cf->member == MK_METHOD && b->member == MK_METHOD && b->name == cf->name && cxxSameSig(b, cf));
-      if (match) {
-        cf->isVirtual = true;
-        cf->vslot = k;
-        d->vslots[k] = cf;
-        if (cf->member == MK_DTOR && k + 1 < d->vslots.n && d->vslots[k + 1]->member == MK_DTOR)
-          d->vslots[k + 1] = cf;
-        over = true;
-        break;
-      }
-    }
-    for (CStruct::SecVtable& sv : d->secVtables) {
-      for (u32 k = 0; k < sv.vslots.n; k++) {
-        CxxFunc* b = sv.vslots[k];
-        bool match = (cf->member == MK_DTOR && b->member == MK_DTOR) ||
-                     (cf->member == MK_METHOD && b->member == MK_METHOD && b->name == cf->name && cxxSameSig(b, cf));
-        if (match) {
-          cf->isVirtual = true;
-          sv.vslots[k] = cf;
-          if (cf->member == MK_DTOR && k + 1 < sv.vslots.n && sv.vslots[k + 1]->member == MK_DTOR)
-            sv.vslots[k + 1] = cf;
-          break;
-        }
-      }
-    }
-    if (!over && cf->isVirtual) {
-      cf->vslot = d->vslots.n;
-      d->vslots.push(cf);
-      if (cf->member == MK_DTOR)
-        d->vslots.push(cf);  // Itanium ABI: D1 (complete) + D0 (deleting) dtor slots
-    }
-    if (cf->isVirtual)
-      d->isPolymorphic = true;
-  };
-  bool dtorDone = !d->dtorFn;
-  for (CxxFunc* cf : d->methods) {
-    if (!dtorDone && !d->dtorFn->isImplicit && d->dtorFn->loc.file == cf->loc.file &&
-        (d->dtorFn->loc.line < cf->loc.line ||
-         (d->dtorFn->loc.line == cf->loc.line && d->dtorFn->loc.col < cf->loc.col))) {
-      processMethod(d->dtorFn);
-      dtorDone = true;
-    }
-    processMethod(cf);
-  }
-  if (!dtorDone)
-    processMethod(d->dtorFn);
-  if (!d->isPolymorphic)
-    return;
-  d->hasVptr = true;
-  d->ownsVptr = d->vptrBase == nullptr;
-  for (CxxFunc* s : d->vslots)
-    if (s->isPure)
-      d->isAbstract = true;
-  for (const CStruct::SecVtable& sv : d->secVtables)
-    for (CxxFunc* s : sv.vslots)
-      if (s->isPure)
-        d->isAbstract = true;
-}
-
 void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef, bool sbConst, const Loc& sbl,
                                    Vec<Stmt*>& out) {
   Type* ity = ie->ty->plain();
@@ -6576,6 +6575,7 @@ CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStru
 
 const char* CParser::tokToOpName(u16 op) {
   switch (op) {
+  case C_ARROW: return "operator->*";
   case T_PLUS: return "operator+";
   case T_MINUS: return "operator-";
   case T_STAR: return "operator*";
@@ -6844,6 +6844,9 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   exprEnums.clear();
   exprTmplSets.clear();
   pmfBound.clear();
+  cxxTypeInfos.clear();
+  cxxExtGlobals.clear();
+  thunks.clear();
   curNs = globalNs;
   curClass = nullptr;
   curCxxFn = nullptr;

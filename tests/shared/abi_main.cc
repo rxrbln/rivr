@@ -21,6 +21,43 @@ static int sum(int n, ...) {
   return r;
 }
 
+struct Last : Diamond {
+  Last() : Root(90), Diamond(1) { printf("Z%d ", id()); }
+  int id() override { return 50 + d; }
+  int right() override { return 11; }
+  Last* self() override { return this; }
+};
+static void inherit() {
+  int mine[9], theirs[9];
+  Diamond here(2);
+  Tight t;
+  mine[0] = sizeof(Both), mine[1] = sizeof(ArmA), mine[2] = sizeof(ArmB), mine[3] = sizeof(Diamond), mine[4] = sizeof(Tight);
+  mine[5] = (char*)&here.d - (char*)&here, mine[6] = (char*)&here.n - (char*)&here, mine[7] = (char*)&here.k - (char*)&here;
+  mine[8] = (char*)&t.t - (char*)&t;
+  sizes(theirs);
+  for (int i = 0; i < 9; i++)
+    if (mine[i] != theirs[i])
+      printf("size %d: %d, %d\n", i, mine[i], theirs[i]);
+  printf("\n");
+  Diamond* d = makeDiamond(3);
+  printf("%d %d\n", useParts(*d, *d, *d), d->n);
+  Root* r = d;
+  delete r;
+  printf("\n");
+  {
+    Last z, c = z;
+    printf("| %d %d %d\n", useParts(z, z, z), z.self() == &z, c.n);
+    printf("%d %d %d\n", useMember(&z, &Diamond::id, &Right::right, &Diamond::k), (z.*memberOf(0))(), (z.*memberOf(1))());
+    printf("%d ", copyOf(z).n);
+    try {
+      throw z;
+    } catch (Right& q) {
+      printf("| %d ", q.right());
+    }
+  }
+  printf("\n");
+}
+
 int main() {
   {
     Square s;
@@ -40,4 +77,5 @@ int main() {
   Pair<space::Box<Pair<int>>> y{{{7, 8}}, 9};
   printf("\n%d %d %d\n", pairs(i, c, &both, i), boxes(a, b, {5}, {{6}}, &pt, in), nested(&x, &y));
   printf("%d\n", sum(3, 4));
+  inherit();
 }
