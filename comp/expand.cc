@@ -2075,6 +2075,40 @@ void formCarries(IRModule& m, IRFunc* f) {
     irCleanup(f);
 }
 
+void misalignedFloats(IRModule& M, IRFunc* f) {
+  auto wide = [](Inst* i) { return !i->dead && i->aux == 1 && (i->op == Op::Load || i->op == Op::Store); };
+  Rewriter r(M, f);
+  for (Block* b : f->blocks) {
+    bool any = false;
+    for (Inst* i : b->insts)
+      any |= wide(i) && isFloatTy(i->op == Op::Load ? i->ty : i->args[1]->ty);
+    if (!any)
+      continue;
+    r.cur = b;
+    r.out.clear();
+    for (Inst* i : b->insts) {
+      r.loc = i->loc;
+      u8 ty = !wide(i) ? (u8)IT_W : i->op == Op::Load ? i->ty
+                                                      : i->args[1]->ty;
+      u8 ity = i->size * 8u > M.wordBits ? IT_I64 : IT_W;
+      if (isFloatTy(ty) && i->op == Op::Store) {
+        Inst* v = r.mk(Op::Bitcast, ity, i->args[1]);
+        removeUser(i->args[1], i);
+        i->args.n = 1;
+        addArg(i, v);
+      }
+      r.out.push(i);
+      if (isFloatTy(ty) && i->op == Op::Load) {
+        Inst* v = r.mk(Op::Bitcast, ty);
+        replaceAllUses(i, v);
+        addArg(v, i);
+        i->ty = ity;
+      }
+    }
+    r.place();
+  }
+}
+
 u32 crc32Table(IRModule& M, bool castagnoli) {
   Sym nm = strtab.intern(castagnoli ? ".Lcrc32_c" : ".Lcrc32_ieee");
   u32 gi = findGlobal(M, nm);

@@ -24,6 +24,8 @@ RIVR_NOINLINE u64 Type::size() const {
 }
 
 u32 Type::align() const {
+  if (al)
+    return al;
   switch (kind) {
   case Array: return elem->align();
   case Struct: return sd->align;
@@ -74,32 +76,59 @@ Type* Types::ptr(Type* e) {
   return e->ptrTo;
 }
 
+RIVR_NOINLINE Type* Types::qual(Type* t, bool vol, bool atom, bool any, u32 al) {
+  t = t->plain();
+  if (al == t->align())
+    al = 0;
+  any |= t->any;
+  if (!(vol || any != t->any || al) || t->isErr() || t->kind == Type::Void)
+    return t;
+  for (Type* q = t->quals; q; q = q->nextQual)
+    if (q->vol == vol && q->atom == atom && q->any == any && q->al == al)
+      return q;
+  Type* q = A.make<Type>();
+  q->kind = t->kind;
+  q->bits = t->bits;
+  q->sign = t->sign;
+  q->word = t->word;
+  q->elem = t->elem;
+  q->len = t->len;
+  q->sd = t->sd;
+  q->ed = t->ed;
+  for (Type* p : t->params)
+    q->params.push(p);
+  q->vol = vol;
+  q->atom = atom;
+  q->any = any;
+  q->al = al;
+  q->base = t;
+  q->nextQual = t->quals;
+  t->quals = q;
+  return q;
+}
+
 // a volatile array is an array of volatile elements
 RIVR_NOINLINE Type* Types::volat(Type* t, bool atom) {
-  if ((t->vol && (t->atom || !atom)) || t->isErr() || t->kind == Type::Void)
+  if (t->vol && (t->atom || !atom))
     return t;
   if (t->kind == Type::Array)
-    return array(volat(t->elem, atom), t->len);
-  t = t->plain();
-  Type*& to = atom ? t->atomTo : t->volTo;
-  if (!to) {
-    Type* q = A.make<Type>();
-    q->kind = t->kind;
-    q->bits = t->bits;
-    q->sign = t->sign;
-    q->word = t->word;
-    q->elem = t->elem;
-    q->len = t->len;
-    q->sd = t->sd;
-    q->ed = t->ed;
-    for (Type* p : t->params)
-      q->params.push(p);
-    q->vol = true;
-    q->atom = atom;
-    q->base = t;
-    to = q;
-  }
-  return to;
+    return aligned(array(volat(t->elem, atom), t->len), t->align());
+  return qual(t, true, atom || t->atom, t->any, t->al);
+}
+
+Type* Types::aliasing(Type* t) {
+  if (t->kind == Type::Array)
+    return aligned(array(aliasing(t->elem), t->len), t->align());
+  return qual(t, t->vol, t->atom, true, t->al);
+}
+
+// an array's elements are aligned no better than the array
+Type* Types::aligned(Type* t, u32 al) {
+  if (al == t->align())
+    return t;
+  if (t->kind == Type::Array && al < t->elem->align())
+    return array(aligned(t->elem, al), t->len);
+  return qual(t, t->vol, t->atom, t->any, al);
 }
 
 bool Type::anyVol() const {

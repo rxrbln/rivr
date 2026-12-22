@@ -2965,9 +2965,10 @@ Expr* CParser::sizeofExpr(bool align) {
 Expr* CParser::bitMember(Expr* e, const Member_& x, bool vol, const Loc& l) {
   Type* st = e->ty->kind == Type::Ptr ? e->ty->elem : e->ty;
   u64 ssize = st->sd->size;
+  u32 salign = st->align();
   u32 n = (u32)x.ty->size();
   auto fits = [&](u32 u) {
-    return u <= st->sd->align && u * 8 >= x.bits && x.bit / (u * 8) == (x.bit + x.bits - 1) / (u * 8) &&
+    return u <= salign && u * 8 >= x.bits && x.bit / (u * 8) == (x.bit + x.bits - 1) / (u * 8) &&
            (x.bit / (u * 8)) * u + u <= ssize;
   };
   if (!fits(n)) {

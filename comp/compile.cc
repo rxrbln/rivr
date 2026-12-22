@@ -924,6 +924,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.halfFromDouble = T.halfFromDouble;
   M.excess = T.excessFloat;
   M.satAbs = T.satAbs;
+  M.fpAligned = T.fpAligned;
   M.addr = T.addr;
   M.addr.intRegs = M.addr.fpRegs = 0;
   u8 x87 = 0;
@@ -2161,6 +2162,10 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     }
     verifyIR(M, opt, "softfp", &done);
   }
+  if (T.fpAligned || !(M.features & FT_MISALIGNED))
+    for (IRFunc* f : M.funcs)
+      if (done[f->index])
+        misalignedFloats(M, f);
   if (W < 64) {
     for (IRFunc* f : M.funcs)
       if (done[f->index])

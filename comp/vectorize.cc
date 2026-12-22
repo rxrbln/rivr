@@ -40,6 +40,10 @@ namespace {
 constexpr u32 DOT_BYTES = 4;   // byte products per word in a four-way dot product
 constexpr u32 ELEM_SIZES = 4;  // element sizes of 1, 2, 4 and 8 bytes, by log2
 
+// a misaligned element: vector accesses need the elements' alignment, but where
+// the target has misaligned accesses
+bool offElem(const IRModule& M, const Inst* x) { return x->aux == 1 && !(M.features & FT_MISALIGNED); }
+
 RIVR_NOINLINE u32 rodataGlobal(IRModule& M, Vec<u8>&& data, u32 align, std::string_view pfx) {
   u32 gi = 0;
   for (; gi < M.globals.n; gi++) {
@@ -2532,7 +2536,7 @@ struct Vectorizer : VecBase {
     for (Inst* x : seq) {
       if (isMemEffect(x->op))
         return false;
-      if ((x->op == Op::Load || x->op == Op::Store) && (x->vol || !access(x)))
+      if ((x->op == Op::Load || x->op == Op::Store) && (x->vol || offElem(M, x) || !access(x)))
         return false;
     }
     if (!mem.n)
@@ -5584,7 +5588,7 @@ struct EarlyExit : VecBase {
           return false;
         if (x->op != Op::Load)
           continue;
-        if (x->vol)
+        if (x->vol || x->aux == 1)
           return false;
         // integers, or f32 and f64 elements compared in float lanes
         bool flt = x->ty == IT_F32 || x->ty == IT_F64;
@@ -7095,7 +7099,7 @@ struct SLP {
   RIVR_NOINLINE bool canGroupLoads(Inst* const* ls, u32 w) const {
     for (u32 k = 0; k < w; k++) {
       Inst* l = ls[k];
-      if (l->op != Op::Load || l->dead || l->vol || l->ty != curScalarTy || l->size != curElemBytes || l->bb != B ||
+      if (l->op != Op::Load || l->dead || l->vol || offElem(M, l) || l->ty != curScalarTy || l->size != curElemBytes || l->bb != B ||
           seg[l->id] != curSeg)
         return false;
       for (u32 j = 0; j < k; j++)
@@ -7846,7 +7850,7 @@ struct SLP {
   RIVR_NOINLINE bool runConfig(Block* b, u8 scalarTy, u8 vecTy, u8 elemBytes, u8 w) {
     Vec<Inst*> stores;
     for (Inst* a : b->insts)
-      if (!a->dead && a->op == Op::Store && !a->vol && a->size == elemBytes && a->args[1]->ty == scalarTy)
+      if (!a->dead && a->op == Op::Store && !a->vol && !offElem(M, a) && a->size == elemBytes && a->args[1]->ty == scalarTy)
         stores.push(a);
     if (stores.n < w)
       return false;

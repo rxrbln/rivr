@@ -951,6 +951,7 @@ struct IRModule {
   bool halfFromDouble = true;  // FT_F16CVT: f64 to f16 in one rounding (else __truncdfhf2)
   bool excess = false;         // Target::excessFloat: a cast to the same float type is an FConv
   bool satAbs = false;         // Target::satAbs: Abs aux 1 without expansion
+  bool fpAligned = false;      // Target::fpAligned: misaligned float accesses as integers
   AddrModes addr;              // the target's address modes
   u8 cc = 0;                   // CallConv of the target
   u64 features = 0;            // Feature bits of the target
@@ -1205,6 +1206,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only = nullptr);
 // verifies SSA invariants on f (fatals on violation)
 void irVerify(const IRModule& m, IRFunc* f, const char* stage);
 void legalize(IRModule& m, IRFunc* f);
+// misaligned loads and stores of floats as those of integers
+void misalignedFloats(IRModule& m, IRFunc* f);
 bool slpVectorize(IRModule& m, IRFunc* f);
 // small counted loops of unknown trip counts unrolled with a remainder loop (comp/unroll.cc)
 bool unrollRuntime(IRModule& m, IRFunc* f);

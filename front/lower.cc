@@ -1418,7 +1418,7 @@ struct Lower {
   RIVR_NOINLINE void bind(Var* v, Inst* val) {
     if (v->mem) {
       varSlot(v);
-      store(slotAddr(v), val, (u32)v->ty->size(), v->ty->vol, typeClass(v->ty));
+      store(slotAddr(v), val, v->ty, typeClass(v->ty));
     } else {
       writeVar(v->id, cur, val);
       dbgValue(v->id, val);
@@ -1595,7 +1595,7 @@ struct Lower {
       storeStruct(a, e, t, al, dstUnion);
       return;
     }
-    store(a, rval(e), (u32)t->size(), t->vol, dstUnion ? (u8)TC_ANY : typeClass(t));
+    store(a, rval(e), t, dstUnion ? (u8)TC_ANY : typeClass(t), al);
   }
   static u32 subAlign(u32 al, u64 off) {
     while (off % al)
@@ -1635,7 +1635,7 @@ struct Lower {
   // and floats by width; bytes and bools access anything
   RIVR_NOINLINE static u8 typeClass(Type* t) {
     u32 n = (u32)t->size();
-    if (n < 2 || !(t->isInt() || t->isFloat() || t->kind == Type::Ptr))
+    if (n < 2 || t->any || !(t->isInt() || t->isFloat() || t->kind == Type::Ptr))
       return TC_ANY;
     return (u8)((t->isFloat() ? TC_FLOAT : TC_INT) + __builtin_ctz(n));
   }
@@ -1690,11 +1690,16 @@ struct Lower {
     i->ty = ity(t);
     i->vol = t->vol;
     i->tc = tc;
+    i->aux = t->align() < t->plain()->align();
     if (known)
       mem.push(MemEnt{sl, off, size, i, nullptr});
     return i;
   }
-  RIVR_NOINLINE void store(Inst* a, Inst* v, u32 size, bool vol = false, u8 tc = TC_ANY) {
+  // of a scalar of type t at an address aligned to al, if less than t
+  void store(Inst* a, Inst* v, Type* t, u8 tc, u32 al = ~0u) {
+    store(a, v, (u32)t->size(), t->vol, tc, (t->align() < al ? t->align() : al) < t->plain()->align());
+  }
+  RIVR_NOINLINE void store(Inst* a, Inst* v, u32 size, bool vol = false, u8 tc = TC_ANY, bool misaligned = false) {
     memSync();
     u32 sl;
     i64 off;
@@ -1724,6 +1729,7 @@ struct Lower {
     i->size = (u8)size;
     i->vol = vol;
     i->tc = tc;
+    i->aux = misaligned;
     if (known)
       mem.push(MemEnt{sl, off, size, v, i});
   }
@@ -2178,8 +2184,8 @@ struct Lower {
     return v;
   }
 
-  // struct copy in chunks of its alignment, at most a word; struct sizes
-  // are multiples of their alignment; volatile parts make all accesses so
+  // struct copy in chunks of its alignment (words where the target loads them
+  // at any address), at most a word; volatile parts make all accesses so
   RIVR_NOINLINE void copyMem(Inst* dst, Inst* src, Type* t, Type* from, bool dstUnion = false, bool srcUnion = false) {
     bool dv = t->anyVol(), sv = from->anyVol();
     if (!dv && !sv && t->size() > 64 && wantMemOp(M, Op::MemCopy, (i64)t->size())) {
@@ -2191,17 +2197,20 @@ struct Lower {
       m->ty = IT_VOID;
       return;
     }
-    u32 chunk = t->align() < M.wordBits / 8 ? t->align() : M.wordBits / 8;
-    Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16
-                                    : chunk == 4   ? types.tu32
-                                                   : types.tu64;
-    if (sv)
-      ct = types.volat(ct);
+    u32 al = t->align() < from->align() ? t->align() : from->align();
+    u32 chunk = al < M.wordBits / 8 && (dv || sv || !(M.features & FT_MISALIGNED)) ? al : M.wordBits / 8;
     for (u64 off = 0; off < t->size(); off += chunk) {
+      while (off + chunk > t->size())
+        chunk /= 2;
+      Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16
+                                      : chunk == 4   ? types.tu32
+                                                     : types.tu64;
+      ct = types.qual(ct, sv, false, false, al < ct->align() ? al : 0);
       Inst* s = off ? bin(Op::Add, src, cnst((i64)off)) : src;
       Inst* d = off ? bin(Op::Add, dst, cnst((i64)off)) : dst;
       u8 tc = classAt(t, off, chunk);
-      store(d, load(s, ct, srcUnion ? (u8)TC_ANY : tc), chunk, dv, dstUnion ? (u8)TC_ANY : tc);
+      Inst* v = load(s, ct, srcUnion ? (u8)TC_ANY : tc);
+      store(d, v, chunk, dv, dstUnion ? (u8)TC_ANY : tc, al < ct->plain()->align());
     }
   }
   // the TypeClass of the scalar field of t at exactly bytes [off, off + n),
@@ -2787,7 +2796,7 @@ struct Lower {
         } else if (s->e) {
           Inst* val = rval(s->e);
           Inst* a = slotAddr(v);
-          store(a, val, (u32)v->ty->size(), v->ty->vol, typeClass(v->ty));
+          store(a, val, v->ty, typeClass(v->ty));
         } else if (v->inRet) {
           zeroRange(sretPtr, 0, v->ty->size(), v->ty->align(), v->ty->anyVol());
         } else if (v->ty->kind == Type::Array || v->ty->kind == Type::Struct) {
@@ -2795,7 +2804,7 @@ struct Lower {
         } else {
           // a scalar: one zero of its type, like its other stores
           Inst* z = v->ty->isFloat() ? fcnst(0, ity(v->ty)) : icnst(0, ity(v->ty));
-          store(slotAddr(v), z, (u32)v->ty->size(), v->ty->vol, typeClass(v->ty));
+          store(slotAddr(v), z, v->ty, typeClass(v->ty));
         }
       } else {
         Inst* val = s->e ? rval(s->e) : v->ty->isFloat() ? fcnst(0, ity(v->ty))
@@ -2824,7 +2833,7 @@ struct Lower {
               writeVar(l->var->id, cur, val);
               dbgValue(l->var->id, val);
             } else {
-              store(addr(l), val, (u32)l->ty->size(), l->ty->vol, lvClass(l));
+              store(addr(l), val, l->ty, lvClass(l));
             }
           }
         }
@@ -2844,7 +2853,7 @@ struct Lower {
             writeVar(t->var->id, cur, val);
             dbgValue(t->var->id, val);
           } else
-            store(addr(t), val, (u32)t->ty->size(), t->ty->vol, lvClass(t));
+            store(addr(t), val, t->ty, lvClass(t));
         }
         runTempDtors(tm);
         break;
@@ -2876,7 +2885,7 @@ struct Lower {
         } else {
           val = rval(s->e);
         }
-        store(a, val, (u32)l->ty->size(), l->ty->vol, lvClass(l));
+        store(a, val, l->ty, lvClass(l));
       }
       if (tempEnd == OWN)
         runTempDtors(tm);
@@ -3018,7 +3027,7 @@ struct Lower {
         for (u32 k = 0; k < s->list.n; k++) {
           const Field& fl = fn->ret->sd->fields[k];
           Inst* v = rval(s->list[k]);
-          store(fl.off ? bin(Op::Add, tmp, cnst((i64)fl.off)) : tmp, v, (u32)fl.ty->size(), false, typeClass(fl.ty));
+          store(fl.off ? bin(Op::Add, tmp, cnst((i64)fl.off)) : tmp, v, fl.ty, typeClass(fl.ty));
         }
         leaveFn(tm);
         retPieces(tmp, fn->ret, fn->ret);
@@ -3271,7 +3280,7 @@ struct Lower {
           writeVar(l->var->id, cur, val);
           dbgValue(l->var->id, val);
         } else {
-          store(addr(l), val, (u32)l->ty->size(), l->ty->vol, lvClass(l));
+          store(addr(l), val, l->ty, lvClass(l));
         }
       }
       runTempDtors(tm);
@@ -3663,7 +3672,7 @@ struct Lower {
       if (v->mem) {
         varSlot(v);
         Inst* sa = slotAddr(v);
-        store(sa, a, (u32)v->ty->size(), v->ty->vol, typeClass(v->ty));
+        store(sa, a, v->ty, typeClass(v->ty));
       } else {
         writeVar(v->id, cur, a);
         dbgValue(v->id, a);

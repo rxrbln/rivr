@@ -2200,7 +2200,18 @@ struct CParser {
     return nullptr;
   }
   Expr* member(Expr* e, Sym s, const Loc& l);
+  // aligned as its struct is at off, its accesses alias what the struct's do
   Expr* field(Expr* a, Type* t, u64 off, const Loc& l) {
+    Type* o = a->ty->kind == Type::Ptr ? a->ty->elem : a->ty;
+    if (o->kind == Type::Struct) {
+      u32 al = o->align();
+      while (off % al)
+        al /= 2;
+      if (al < t->align())
+        t = types.aligned(t, al);
+      if (o->any)
+        t = types.aliasing(t);
+    }
     Expr* f = mk(EK::Field, t, l);
     f->a = a;
     f->ival = off;

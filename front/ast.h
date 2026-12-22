@@ -34,11 +34,12 @@ struct Type {
   // base is the unqualified type of a qualified one (arrays: their elements)
   bool vol = false;
   bool atom = false;      // C _Atomic (volatile too): accesses are atomic operations
+  bool any = false;       // C may_alias: its accesses alias every type
   bool word = false;      // isize, usize: of the pointer's width, distinct from the fixed ones
   bool variadic = false;  // Fn: C variadic call signature (for ABI %al / Win64 float shadow)
+  u32 al = 0;             // an alignment that is not its layout's (C aligned, packed members)
   Type* base = nullptr;
-  Type* volTo = nullptr;
-  Type* atomTo = nullptr;
+  Type *quals = nullptr, *nextQual = nullptr;  // of an unqualified type: its qualified ones
   Type* plain() { return base ? base : this; }
   bool anyVol() const;  // volatile, or holds volatile elements or fields
   u64 size() const;
@@ -61,7 +62,11 @@ struct Types {
   void init(u32 ptrBytes, u32 maxAlign);
   Type* ptr(Type* e);
   Type* array(Type* e, u64 n);
-  Type* volat(Type* t, bool atom = false);                               // atom: C's _Atomic
+  // t with these qualifiers and no others
+  Type* qual(Type* t, bool vol, bool atom, bool any, u32 al);
+  Type* volat(Type* t, bool atom = false);  // atom: C's _Atomic
+  Type* aliasing(Type* t);                  // C's may_alias
+  Type* aligned(Type* t, u32 al);
   Type* fn(Type* ret, const Vec<Type*>& params, bool variadic = false);  // interned, equal ones are one
   // the results of a function with several: a hidden struct of them, interned
   Type* multi(const Vec<Type*>& results);
