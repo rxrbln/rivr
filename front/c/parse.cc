@@ -1190,6 +1190,12 @@ Type* CParser::enumType() {
       cxxRecordScope(tag, e, true);
       return e->ty;
     }
+    // GNU C: declared before its definition, for pointers
+    if (!e && !cxx && tag) {
+      e = bind(tag, Ent::Tag, types.tu32, l);
+      e->tag = K_enum;
+      e->val = ENUM_AHEAD;
+    }
     if (!e || e->tag != K_enum)
       cError(l, "unknown enum '%s'", S(tag));
     return e->ty;
@@ -1290,6 +1296,9 @@ Type* CParser::enumType() {
                                   : types.ti64;
   if (ed)
     t = ed->ty ? ed->ty : cxxEnumType(ed, under, esp.packed ? t : nullptr, neg, most);
+  if (Ent* e = !cxx && tag && t != types.tu32 ? get(tags, tag) : nullptr)
+    if (e->tag == K_enum && e->val == ENUM_AHEAD && e->depth == depth)
+      cError(l, "an enum of %s declared before its definition is not supported yet", tn(t));
   if (cxx || (!under && (t->bits == 64 || (t->bits == 32 && !t->sign && most > INT32_MAX))))
     for (Ent* ee : es)
       ee->ty = t;

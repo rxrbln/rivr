@@ -581,6 +581,7 @@ struct CStruct : StructDecl {
 };
 
 struct Extern;
+enum { ENUM_AHEAD = 1 };
 struct Ent {
   enum K : u8 { Var_,
                 Func_,
@@ -606,7 +607,7 @@ struct Ent {
               HOOK_DEFINED = 8 };      // and defined in it
   u8 hooks = 0;                        // 1 = constructor, 2 = destructor, and these
   u8 rank = 0;                         // C, as Expr::cRank
-  i64 val = 0;
+  i64 val = 0;                         // a Tag: ENUM_AHEAD for an enum not yet defined
   Var* var = nullptr;
   Extern* stat = nullptr;  // of a file's static object
   Func* fn = nullptr;
@@ -2636,7 +2637,7 @@ struct CParser : ConstHooks {
   Expr* wideBinary(Tok op, Expr* a, Expr* b, const Loc& l);
   Type* atomicType(Type* t, const Loc& l) {
     Type* p = t->plain();
-    u64 s = p->isNum() || p->kind == Type::Bool || p->kind == Type::Ptr ? p->size() : 0;
+    u64 s = p->isNum() || p->kind == Type::Bool || p->kind == Type::Ptr || p->kind == Type::Fn ? p->size() : 0;
     if (!s || s > 8 || (s & (s - 1)))
       cError(l, "'_Atomic' %s is not supported yet", tn(t));
     return types.volat(t, true);

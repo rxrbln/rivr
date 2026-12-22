@@ -12,6 +12,14 @@ static unsigned long long g64 = 0x123456789abcdef0ull;
 static unsigned g32 = 7;
 static int arr[4];
 
+static int twice(int x) {
+  return 2 * x;
+}
+static int next(int x) {
+  return x + 1;
+}
+static int (*_Atomic step)(int) = twice;
+
 int main(void) {
   unsigned long long l = 0;
   U(__atomic_load_n(&g64, __ATOMIC_RELAXED));
@@ -102,6 +110,13 @@ int main(void) {
   I(__atomic_always_lock_free(sizeof(int), 0) == (ATOMIC_INT_LOCK_FREE == 2));
   I(__atomic_is_lock_free(1, 0) == (ATOMIC_CHAR_LOCK_FREE == 2));
   I(__atomic_always_lock_free(16, 0));
+  NL;
+  I(step(20));
+  step = next;
+  I(step(20));
+  I(step == next);
+  step = 0;
+  I(!step);
   NL;
   return 0;
 }
