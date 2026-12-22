@@ -16,6 +16,9 @@ extern char** environ;
 static int compares;
 
 #undef __attribute__
+#ifdef TEST_ELF_OBJECT
+extern int optional_libc_check(void) __attribute__((weak));
+#endif
 struct __attribute__((packed)) PkPre { char a; int b; short c; };
 struct PkSuf { char a; int b; short c; } __attribute__((packed));
 struct AlMem { char a; int b __attribute__((aligned(16))); } __attribute__((aligned(32)));
@@ -89,6 +92,9 @@ int main(int argc, char** argv) {
   __asm__ volatile("" ::: "memory");
   if (al_glob < 0)
     __builtin_unreachable();
+#ifdef TEST_ELF_OBJECT
+  printf("weak %d\n", optional_libc_check ? optional_libc_check() : -1);
+#endif
   printf("attrs %zu %zu %zu %zu %d %d\n", sizeof(struct PkPre), sizeof(struct PkSuf), sizeof(struct AlMem),
          _Alignof(struct AlMem), ((uintptr_t)&al_glob & 63) == 0, add1(41));
   double dv = 1.5;

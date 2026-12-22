@@ -3928,9 +3928,9 @@ struct X64Emitter : Emitter {
     case P_LA:
     case P_LAF:
       rex(true, r0, 0);
-      b8(0x8D);
+      b8(m.imm ? 0x8B : 0x8D);
       b8(0x05 | (r0 & 7) << 3);  // rip relative
-      reloc(REL_PC32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, -4);
+      reloc(m.imm ? REL_GOTPCREL : REL_PC32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, -4);
       b32(0);
       break;
     case P_TLS:
@@ -4248,8 +4248,8 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(&o.text[r.off], (u32)d, 4, bigEndian);
     return;
   }
-  if (r.kind == REL_GOTTPOFF)
-    fatal("internal: GOTTPOFF TLS relocation in direct link");
+  if (r.kind == REL_GOTTPOFF || r.kind == REL_GOTPCREL)
+    fatal("internal: GOT relocation in direct link");
   i64 d = (i64)(S - P);
   if (!fits32(d) && !m32)
     fatal("relocation out of range");
@@ -4309,7 +4309,7 @@ Target* targetX86_64MacOS() { return new x86::X86(false, true); }
 Target* targetX86_64Krnl() { return new x86::X86(false, false, true); }
 Target* targetX86_64Windows() { return new x86::X86(false, false, false, true); }
 
-// R_X86_64_PLT32 for calls, R_X86_64_PC32 for data and function addresses;
+// AMD64 psABI: PLT32 for calls, PC32 for local addresses, GOTPCREL for interposable addresses.
 // i386: R_386_32 for absolute addresses, R_386_PC32 for calls
 void x86::X86::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (m32) {
@@ -4318,6 +4318,7 @@ void x86::X86::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   }
   u32 type = r.kind == REL_CALL32 ? 4u : r.kind == REL_TPOFF32 ? 23u
                                      : r.kind == REL_GOTTPOFF  ? 22u
+                                     : r.kind == REL_GOTPCREL  ? 9u
                                                                : 2u;
   out.push(ElfReloc{r.off, type, 0, false});
 }

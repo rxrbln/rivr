@@ -2032,8 +2032,10 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   else
     compileBatch(M, T, opt, o, lib, done, live);
   for (u32 k = 0; k < M.funcs.n; k++)
-    if (!o.funcs[k].emitted)
+    if (!o.funcs[k].emitted) {
       o.funcs[k].name = M.funcs[k]->name;
+      o.funcs[k].weak = M.funcs[k]->weak;
+    }
   callIslands(T, o, true);
   T.finishText(o);
   emitDataSections(M, T, opt, o, lib);

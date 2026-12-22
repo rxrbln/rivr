@@ -1292,7 +1292,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     ::Sym name = fn ? o.funcs[sym].name : o.dataName[sym];
     (fn ? funcSym : dataSym)[sym] = internUndef(undefs, name, [&]() {
       u8 st = (!fn && sym < o.dataTls.n && o.dataTls[sym]) ? STT_TLS : STT_NOTYPE;
-      return e.globalIndex(e.globalC(S(name), STB_GLOBAL, st, 0, 0, 0));
+      u8 bind = fn && o.funcs[sym].weak ? STB_WEAK : STB_GLOBAL;
+      return e.globalIndex(e.globalC(S(name), bind, st, 0, 0, 0));
     });
   };
   for (const Reloc& r : o.relocs)

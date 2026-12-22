@@ -641,6 +641,8 @@ void CParser::attributes(Spec* sp) {
         }
         if (sp && n > sp->align)
           sp->align = n;
+      } else if (!cxx && s == "weak" && sp) {
+        sp->weak = true;
       } else if (s == "section") {
         if (accept(T_LPAREN)) {
           if (k() != T_STR)
@@ -3832,6 +3834,9 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
     f->loc = d.loc;
     f->pub = !stat;
   }
+  if (lsp.weak && (stat || f->checked))
+    cError(d.loc, "weak requires an external function declaration");
+  f->weak |= lsp.weak;
   fnAttrs(f, lsp);
   // glibc <sys/cdefs.h> erases __attribute__((__const__)) when __GNUC__ is undefined.
   if (!f->isConst && ft->params.n == 0) {
@@ -3859,6 +3864,8 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
 
 void CParser::define(Declor& d, const Spec& sp) {
   Func* f = declareFunc(d, sp);
+  if (!cxx && f->weak)
+    cError(d.loc, "weak function definitions are not supported yet");
   Extern* x = f->pub ? ext(f->name) : nullptr;
   if (f->checked || (x && x->defined))
     cError(d.loc, "redefinition of '%s'", S(d.name));
@@ -4284,6 +4291,8 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   }
   Spec lsp = sp;
   attributes(&lsp);
+  if (lsp.weak)
+    cError(d.loc, "weak requires an external function declaration");
   noLongDouble(d.ty, d.loc);
   if (cxx && sp.ctadTmpl && d.ty->kind == Type::Void && (k() == T_LBRACE || k() == T_LPAREN)) {
     TokPos sv = savePos();

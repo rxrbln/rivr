@@ -3476,6 +3476,7 @@ void lowerModule(Module& m, IRModule& M) {
       stub->loc = fn->loc;
       stub->index = fn->index;
       stub->exported = fn->pub;
+      stub->weak = fn->weak;
       stub->isConst = fn->isConst;
       stub->isPure = fn->isPure;
       // a C function another object defines

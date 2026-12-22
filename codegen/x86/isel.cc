@@ -486,6 +486,9 @@ struct Sel : ISel {
       m.nu = 1;
       m.r[1] = pcb;
     }
+    // An unresolved weak function has a null address, even outside PIC.
+    if (op == P_LAF && !here && T->object && !m32 && !T->pe && !T->macho && M.funcs[m.sym]->weak)
+      m.imm = 1;
     put(m);
     if (!here)
       laCache.push(LaEntry{op, (u32)i->imm, t});

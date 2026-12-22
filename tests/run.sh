@@ -700,9 +700,9 @@ part_obj() {
 			echo "FAIL $TARGET $OPT obj C with libc"; diff tests/obj/main.expect $OUT/cmain.out | sed 's/^/  /'; fail=$((fail+1))
 		fi
 		# C with the system's headers, as the system's compiler has it
-		$RIVR -c --target $TARGET $OPT tests/c/libc.c -o $OUT/libc-c.o \
+		$RIVR -c --target $TARGET $OPT -DTEST_ELF_OBJECT tests/c/libc.c -o $OUT/libc-c.o \
 			&& cc -o $OUT/libc-c $OUT/libc-c.o -lm && $OUT/libc-c a > $OUT/libc-c.out
-		cc -w -o $OUT/libc-cc tests/c/libc.c -lm && $OUT/libc-cc a > $OUT/libc-c.want
+		cc -w -DTEST_ELF_OBJECT -o $OUT/libc-cc tests/c/libc.c -lm && $OUT/libc-cc a > $OUT/libc-c.want
 		if cmp -s $OUT/libc-c.out $OUT/libc-c.want; then pass=$((pass+1)); else
 			echo "FAIL $TARGET $OPT C with the system's headers"; diff $OUT/libc-c.want $OUT/libc-c.out | sed 's/^/  /'; fail=$((fail+1))
 		fi
