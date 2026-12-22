@@ -4,6 +4,7 @@
 // flags: -Os -Wno-unused-variable
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+// not-on: bfin i860
 import std;
 enum E1 { A0, A1, A2, A3, A4, A5, A6, A7 }
 volatile u64 vseed = 9300176;

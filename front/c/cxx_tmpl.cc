@@ -509,6 +509,23 @@ void CParser::cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l) {
   }
 }
 
+// the defaults of an earlier declaration, which may name its parameters differently
+void CParser::takeDefaults(Vec<CxxTmplParam>& to, const Vec<CxxTmplParam>& from) {
+  Vec<Sym>* names = nullptr;
+  for (u32 i = 0; i < to.n && i < from.n; i++) {
+    if (to[i].defStart || !from[i].defStart)
+      continue;
+    if (!names) {
+      names = A.make<Vec<Sym>>();
+      for (const CxxTmplParam& p : from)
+        names->push(p.name);
+    }
+    to[i].defStart = from[i].defStart;
+    to[i].defEnd = from[i].defEnd;
+    to[i].defNames = from[i].defNames ? from[i].defNames : names;
+  }
+}
+
 CxxTmplArg CParser::cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplParam>& prevParams, const Vec<CxxTmplArg>& prevArgs, CxxScope* sc, CStruct* owner) {
   TokPos savedPos = savePos();
   CxxScope* savedNs = curNs;
@@ -517,7 +534,7 @@ CxxTmplArg CParser::cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplP
   curNs = sc;
   u32 mark = cxxEnter(owner ? owner->scope : sc);
   for (u32 i = 0; i < prevArgs.n && i < prevParams.n; i++)
-    cxxBindTmplArg(prevParams[i].name, prevArgs[i], prevParams[i].loc);
+    cxxBindTmplArg(p.defNames && i < p.defNames->n ? (*p.defNames)[i] : prevParams[i].name, prevArgs[i], prevParams[i].loc);
   at = p.defStart;
   pendingGt = false;
   CxxTmplArg a;
@@ -2481,7 +2498,7 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& gi
   if (CxxFunc* cached = ft->instMap.find(key)) {
     if (!deferBody && !uneval && !cached->defined && (cached->bodyTok || cached->initListTok))
       cxxDefineTmplFuncBody(cached);
-    if (deferBody || uneval || cached->defined)
+    if (deferBody || uneval || cached->defined || cached->isSpec)
       return cached;
   }
 
@@ -2994,11 +3011,7 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
   if (accept(T_SEMI)) {
     if (!ct->hasBody) {
       if (ct->params.n == params.n)
-        for (u32 i = 0; i < params.n; i++)
-          if (!params[i].defStart && ct->params[i].defStart) {
-            params[i].defStart = ct->params[i].defStart;
-            params[i].defEnd = ct->params[i].defEnd;
-          }
+        takeDefaults(params, ct->params);
       ct->params = std::move(params);
       ct->what = what;
       ct->isClass = what == K_class;
@@ -3007,11 +3020,7 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
     return;
   }
   if (ct->params.n == params.n)
-    for (u32 i = 0; i < params.n; i++)
-      if (!params[i].defStart && ct->params[i].defStart) {
-        params[i].defStart = ct->params[i].defStart;
-        params[i].defEnd = ct->params[i].defEnd;
-      }
+    takeDefaults(params, ct->params);
   ct->params = std::move(params);
   ct->what = what;
   ct->isClass = what == K_class;
@@ -3249,6 +3258,7 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
   Sym key = mangleTmplArgs(args);
   u8 mk = owner ? (sp.store == K_static ? MK_STATIC : MK_METHOD) : MK_NONE;
   CxxFunc* cf = cxxMakeTmplFunc(d, sp, fsc, owner, mk, access, targetFt, args, key);
+  cf->isSpec = true;
   targetFt->addInst(key, cf);
   if (k() == T_LBRACE)
     cxxDefineFunc(cf, false);
@@ -3277,7 +3287,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
       return;
     }
     friendCls = curClass;
-    sc = curNs;
+    sc = cxxNamespaceOf(curNs);
     inClass = false;
   }
 
@@ -3840,10 +3850,17 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
     return;
   }
   Vec<CxxFuncTmpl*>* targetList = nullptr;
+  bool hidden = false;
   if (isCtorTmpl) {
     targetList = &ftOwner->ctorTmpls;
   } else {
-    Ent* ov = cxxEnsureOverloadEnt(ftScope, fnName, l);
+    if (friendCls && !ftOwner) {
+      hidden = true;
+      if (Ent* e = ftScope->findEnt(fnName); e && e->k == Ent::Overload && e->ftmpls)
+        for (CxxFuncTmpl* ex : *e->ftmpls)
+          hidden &= ex->params.n != ft->params.n || !cxxSameParams(ex, ft);
+    }
+    Ent* ov = cxxEnsureOverloadEnt(hidden ? cxxFriends(ftScope) : ftScope, fnName, l);
     if (!ov->ftmpls)
       ov->ftmpls = A.make<Vec<CxxFuncTmpl*>>();
     targetList = ov->ftmpls;
@@ -3854,11 +3871,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
       if (!exHasBody && ex->params.n == ft->params.n && ex->owner == ft->owner) {
         if (!cxxSameParams(ex, ft))
           continue;
-        for (u32 i = 0; i < ft->params.n; i++)
-          if (!ft->params[i].defStart && ex->params[i].defStart) {
-            ft->params[i].defStart = ex->params[i].defStart;
-            ft->params[i].defEnd = ex->params[i].defEnd;
-          }
+        takeDefaults(ft->params, ex->params);
         if (!ex->declParamStart) {
           ex->declParamStart = ex->paramStartTok;
           ex->declParamEnd = ex->paramEndTok;
@@ -3884,7 +3897,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
           if (bpos < ex->endTok && toks[bpos].k == T_LBRACE) {
             for (auto& inst : ex->instances) {
               CxxFunc* icf = inst.second;
-              if (!icf || icf->defined)
+              if (!icf || icf->defined || icf->isSpec)
                 continue;
               for (u32 bi = 0; bi < ex->params.n && bi < icf->tmplBindings.n; bi++)
                 icf->tmplBindings[bi].first = ex->params[bi].name;
@@ -3929,7 +3942,7 @@ void CParser::cxxParseTemplateDecl(bool inClass, u8 access) {
     }
   }
   targetList->push(ft);
-  if (isCtorTmpl)
+  if (isCtorTmpl || hidden)
     return;
   for (CxxScope* psc = ftScope; psc && psc->isInline && psc->parent; psc = psc->parent) {
     Ent* existing = psc->parent->findEnt(ft->name);

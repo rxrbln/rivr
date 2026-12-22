@@ -411,6 +411,62 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
   b.put('v');
 }
 
+static bool scopeHasCxx11(const CxxScope* sc) {
+  for (; sc; sc = sc->parent)
+    if (sc->name && std::string_view(S(sc->name)) == "__cxx11")
+      return true;
+  return false;
+}
+
+static bool typeHasCxx11(Type* t) {
+  if (!t)
+    return false;
+  t = t->plain();
+  while (t->kind == Type::Ptr || t->kind == Type::Array)
+    t = t->elem->plain();
+  if (t->kind != Type::Struct || !t->sd)
+    return false;
+  CStruct* cs = (CStruct*)t->sd;
+  if (scopeHasCxx11(cs->scope))
+    return true;
+  for (const CxxTmplArg& a : cs->tmplArgs)
+    if (a.isType && typeHasCxx11(a.ty))
+      return true;
+  return false;
+}
+
+// a name in sc of something of type t whose tag no part of the name shows
+static bool needsCxx11Tag(Type* t, const CxxScope* sc) {
+  if (!typeHasCxx11(t) || scopeHasCxx11(sc))
+    return false;
+  for (; sc && sc->isClass && sc->cls; sc = sc->parent)
+    if (typeHasCxx11(sc->cls->ty))
+      return false;
+  return true;
+}
+
+Sym CParser::mangleGlobal(Sym name, CxxScope* sc, Type* t) const {
+  const char* tag = needsCxx11Tag(t, sc) ? "B5cxx11" : "";
+  if (externCDepth || ((!sc || sc == globalNs) && !*tag))
+    return name;
+  StrBuf b;
+  if (!sc || sc == globalNs) {
+    b.put("_Z");
+    mangleNamePart(b, S(name));
+    return b.put(tag).intern();
+  }
+  if ((!sc->parent || sc->parent == globalNs) && !sc->isClass && std::string_view(S(sc->name)) == "std") {
+    b.put("_ZSt");
+    mangleNamePart(b, S(name));
+    return b.put(tag).intern();
+  }
+  b.put("_ZN");
+  mangleScopeChain(b, sc);
+  mangleNamePart(b, S(name));
+  b.put(tag).put('E');
+  return b.intern();
+}
+
 // variant of a constructor or destructor: 1 complete object, 2 base class part
 Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
   std::string_view nm = S(cf->name);
@@ -459,41 +515,12 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
     mangleNamePart(b, nm);
   }
   // Itanium C++ ABI: propagate [abi:cxx11] ("B5cxx11") from return type when not already in scope/params
-  if (!cf->tmpl && cf->member != MK_CTOR && cf->member != MK_DTOR && cf->retTy) {
-    auto scopeHasCxx11 = [&](CxxScope* sc) -> bool {
-      for (; sc; sc = sc->parent)
-        if (sc->name && std::string_view(S(sc->name)) == "__cxx11")
-          return true;
-      return false;
-    };
-    auto typeHasCxx11 = [&](auto& self, Type* t) -> bool {
-      if (!t)
-        return false;
-      t = t->plain();
-      while (t->kind == Type::Ptr || t->kind == Type::Array)
-        t = t->elem->plain();
-      if (t->kind != Type::Struct || !t->sd)
-        return false;
-      CStruct* cs = (CStruct*)t->sd;
-      if (scopeHasCxx11(cs->scope))
-        return true;
-      for (const CxxTmplArg& a : cs->tmplArgs)
-        if (a.isType && self(self, a.ty))
-          return true;
-      return false;
-    };
-    if (typeHasCxx11(typeHasCxx11, cf->retTy) && !scopeHasCxx11(cf->owner ? cf->owner->scope : cf->scope)) {
-      bool inParam = false;
-      for (CxxScope* sc = cf->owner ? cf->owner->scope : nullptr; sc && sc->isClass && sc->cls; sc = sc->parent)
-        inParam |= typeHasCxx11(typeHasCxx11, sc->cls->ty);
-      for (const CxxParam& p : cf->params)
-        if (typeHasCxx11(typeHasCxx11, p.ty)) {
-          inParam = true;
-          break;
-        }
-      if (!inParam)
-        b.put("B5cxx11");
-    }
+  if (!cf->tmpl && cf->member != MK_CTOR && cf->member != MK_DTOR && needsCxx11Tag(cf->retTy, cf->owner ? cf->owner->scope : cf->scope)) {
+    bool inParam = false;
+    for (const CxxParam& p : cf->params)
+      inParam |= typeHasCxx11(p.ty);
+    if (!inParam)
+      b.put("B5cxx11");
   }
   if (cf->tmpl) {
     if (Sym t = cf->tmpl->sig ? 0 : cf->tmpl->sigText) {
@@ -521,7 +548,7 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
   return b.intern();
 }
 
-CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access) {
+CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, bool friend_) {
   Type* ft = d.ty->elem;
   // [class.free]: static also without the word
   if (std::string_view n = S(d.name); owner && (n.substr(0, 12) == "operator new" || n.substr(0, 15) == "operator delete"))
@@ -578,8 +605,24 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
     cp.loc = d.loc;
     cand->params.push(cp);
   }
+  // in the namespaces around an inline one too
+  auto expose = [&](CxxFunc* f) {
+    for (CxxScope* psc = f->scope; psc && psc->isInline && psc->parent; psc = psc->parent) {
+      Ent* existing = psc->parent->findEnt(d.name);
+      if (existing && existing->k != Ent::Overload && existing->k != Ent::Func_)
+        continue;
+      Ent* pov = cxxEnsureOverloadEnt(psc->parent, d.name, d.loc);
+      bool dup = false;
+      for (CxxFunc* ex : *pov->overloads)
+        if (ex == f)
+          dup = true;
+      if (!dup)
+        pov->overloads->push(f);
+    }
+  };
   // Check existing overload with identical signature
   Vec<CxxFunc*>* list = nullptr;
+  bool hidden = false;
   if (owner) {
     if (member == MK_CTOR)
       list = &owner->ctors;
@@ -594,8 +637,26 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
       list = ov->overloads;
     }
   } else {
-    Ent* ov = cxxEnsureOverloadEnt(cand->scope, d.name, d.loc);
-    list = ov->overloads;
+    CxxScope* ns = cand->scope;
+    auto among = [&](const Vec<CxxFunc*>* fs) {
+      u32 i = 0;
+      while (fs && i < fs->n && !cxxSameSig((*fs)[i], cand))
+        i++;
+      return fs && i < fs->n ? (i32)i : -1;
+    };
+    Ent* e = ns->findEnt(d.name);
+    if (!friend_ || (e && (e->k == Ent::Overload || e->k == Ent::Func_)))
+      list = cxxEnsureOverloadEnt(ns, d.name, d.loc)->overloads;
+    if (friend_ && among(list) < 0) {
+      list = cxxEnsureOverloadEnt(cxxFriends(ns), d.name, d.loc)->overloads;
+      hidden = true;
+    } else if (Ent* f = !friend_ && ns->friends ? ns->friends->findEnt(d.name) : nullptr) {
+      if (i32 i = among(f->overloads); i >= 0) {
+        expose((*f->overloads)[(u32)i]);
+        list->push((*f->overloads)[(u32)i]);
+        f->overloads->erase((u32)i);
+      }
+    }
   }
   if (list) {
     for (CxxFunc* ex : *list) {
@@ -679,20 +740,8 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   cand->fn = f;
   if (list)
     list->push(cand);
-  if (!owner) {
-    for (CxxScope* psc = cand->scope; psc && psc->isInline && psc->parent; psc = psc->parent) {
-      Ent* existing = psc->parent->findEnt(d.name);
-      if (existing && existing->k != Ent::Overload && existing->k != Ent::Func_)
-        continue;
-      Ent* pov = cxxEnsureOverloadEnt(psc->parent, d.name, d.loc);
-      bool dup = false;
-      for (CxxFunc* ex : *pov->overloads)
-        if (ex == cand)
-          dup = true;
-      if (!dup)
-        pov->overloads->push(cand);
-    }
-  }
+  if (!owner && !hidden)
+    expose(cand);
   if (owner) {
     auto specialReqOk = [&]() -> bool {
       return !cand->reqTok || cxxEvalRequiresClause(cand->reqTok, owner->scope, nullptr, nullptr, cand->loc);
@@ -2217,11 +2266,10 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         Declor fdc;
         declarator(fsp.ty, fsp.cnst, fdc, fsp.isRef, fsp.isRvalRef);
         if (isFnType(fdc.ty) && fdc.name) {
-          CxxScope* ns = curNs;
-          while (ns->isClass)
-            ns = ns->parent;
-          CxxFunc* cf = cxxDeclareFunc(fdc, fsp, ns, nullptr, MK_NONE, 0);
-          cf->friendClass = d;
+          CxxFunc* cf = cxxDeclareFunc(fdc, fsp, cxxNamespaceOf(curNs), nullptr, MK_NONE, 0, true);
+          cf->manyFriends |= cf->friendClass && cf->friendClass != d;
+          if (!cf->friendClass || k() == T_LBRACE)
+            cf->friendClass = d;
           if (k() == T_LBRACE) {
             if (cf->fn && cf->fn->pub)
               cf->fn->weak = true;
@@ -2540,7 +2588,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       if (sp.store == K_static) {
         // Static data member
         attributes(&msp);
-        Sym link = mangleGlobal(dc.name, d->scope);
+        Sym link = mangleGlobal(dc.name, d->scope, dc.ty);
         Type* rt = dc.isRef ? dc.ty->plain() : nullptr;
         if (rt)
           dc.ty = types.ptr(rt);
@@ -3136,7 +3184,12 @@ void CParser::cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u3
       cxxInitAs(p, zero(t, l), l, out);
     return;
   }
-  if (a && !braces && t->kind == Type::Array && a->ty->plain()->kind != Type::Array) {
+  // (a string is an array for one of characters only)
+  Type* from = a ? a->ty->plain() : nullptr;
+  bool whole = from && from->kind == Type::Array && t->kind == Type::Array &&
+               (from->elem->plain() == t->elem->plain() ||
+                (from->elem->isNum() && t->elem->isNum() && from->elem->size() == t->elem->size()));
+  if (a && !braces && t->kind == Type::Array && !whole) {
     u64 k = 0;
     for (; k < t->len && i < args.n; k++)
       cxxElement(index(p, num(k, tuintptr(), l), l), t->elem->unqual(), false, args, i, l, out);
@@ -3786,7 +3839,7 @@ void CParser::mangleTmplArgOne(StrBuf& b, const CxxTmplArg& a, MangleSubs* subs)
     b.put('L');
     Type* vt = a.valTy ? a.valTy : types.ti32;
     mangleType(b, vt->unqual(), subs);
-    if (a.val < 0)
+    if (a.val < 0 && vt->plain()->sign)
       b.put('n').putU64((u64)(-a.val));
     else
       b.putU64((u64)a.val);

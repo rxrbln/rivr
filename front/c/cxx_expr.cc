@@ -3344,30 +3344,35 @@ void CParser::cxxCollectAdl(Sym name, const Vec<Type*>& types, Vec<CxxFunc*>& ca
   };
   for (Type* t : types)
     collect(collect, t);
-  auto from = [&](CxxScope* sc) {
-    Ent* e = cxxLookupInScope(sc, name, false);
+  auto from = [&](const Ent* e, bool friends) {
+    auto found = [&](const CStruct* f) {
+      bool r = !friends || !f;
+      for (const CStruct* c : classes)
+        r |= c == f || (c->tmpl && f && c->tmpl == f->tmpl);
+      return r;
+    };
     if (!e || e->k != Ent::Overload)
       return;
     if (e->overloads)
       for (CxxFunc* f : *e->overloads)
-        add(cands, f);
+        if (f->manyFriends || found(f->friendClass))
+          add(cands, f);
     if (tmpls && e->ftmpls)
-      for (CxxFuncTmpl* ft : *e->ftmpls) {
-        bool found = !ft->friendClass;
-        for (const CStruct* c : classes)
-          found |= c == ft->friendClass || (c->tmpl && ft->friendClass && c->tmpl == ft->friendClass->tmpl);
-        if (found)
+      for (CxxFuncTmpl* ft : *e->ftmpls)
+        if (found(ft->friendClass))
           add(*tmpls, ft);
-      }
   };
   if (lexical) {
     for (CxxScope* sc = curNs; sc; sc = sc->parent)
-      from(sc);
+      from(cxxLookupInScope(sc, name, false), false);
     for (u32 i = blockUsedNs.n; i-- > 0;)
-      from(blockUsedNs[i].second);
+      from(cxxLookupInScope(blockUsedNs[i].second, name, false), false);
   }
-  for (CxxScope* sc : scopes)
-    from(sc);
+  for (CxxScope* sc : scopes) {
+    from(cxxLookupInScope(sc, name, false), false);
+    if (sc->friends)
+      from(sc->friends->findEnt(name), true);
+  }
 }
 
 // the functions 'operator new' or 'operator delete' for t; true: of its class ([expr.new]/9, [expr.delete]/10)

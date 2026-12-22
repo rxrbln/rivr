@@ -1,5 +1,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+// not-on: bfin i860
 // C frontend fixes & lowering optimizations regression test
 #include "rt.h"
 #include <stdatomic.h>

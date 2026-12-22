@@ -4585,7 +4585,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   Sym link = asmName(d.name);
   if (cxx && !out) {
     CxxScope* vsc = d.qualScope ? d.qualScope : curNs;
-    link = mangleGlobal(d.name, vsc);
+    link = mangleGlobal(d.name, vsc, d.ty);
   }
   Spec lsp = sp;
   attributes(&lsp);

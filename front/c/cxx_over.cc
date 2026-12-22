@@ -233,7 +233,9 @@ CParser::Conv CParser::cxxListConv(Expr* a, const CxxParam& p, bool user) {
     self.ty = t;
     if (!fits(fits, self, true) || i < els.n)
       return r;
+    // an aggregate: without a constructor
     r.kind = Conv::User;
+    r.from = r.to = t;
     return done(r);
   }
   // [over.match.list]
@@ -284,9 +286,10 @@ CxxFunc* CParser::cxxConvFn(Expr* a, bool lv, bool cs, const CxxParam& p, bool e
   cxxConvFns((CStruct*)a->ty->sd, p.ty, fns, a->loc);
   CxxFunc* best = nullptr;
   bool ambig = false;
+  Conv obj;
   for (CxxFunc* f : fns) {
-    if ((f->isExplicit && !expl) || (cs && !f->isConstMethod) || (a->ty->vol && !f->isVolatileMethod) ||
-        (f->refQual == 1 && !lv && !f->isConstMethod) || (f->refQual == 2 && lv))
+    Conv o = cxxObjConv(f, a->ty->unqual(), lv, cs, a->ty->vol);
+    if ((f->isExplicit && !expl) || !o.kind)
       continue;
     CxxTmplArg r;
     r.ty = f->retTy;
@@ -297,18 +300,17 @@ CxxFunc* CParser::cxxConvFn(Expr* a, bool lv, bool cs, const CxxParam& p, bool e
     Conv c = cxxConvSeq(v, isLval(v), v->cConst, p, false);
     if (!c.kind || (f->isExplicit && c.rank))
       continue;
-    i32 o = best ? best->isConstMethod - f->isConstMethod : 1;
-    if (!cs && lv && o)
-      o = o > 0 ? 1 : -1;
-    else
-      o = best ? -cxxCmpConv(c, second) : 1;
-    if (!o && best && best->isTmplInst != f->isTmplInst)
-      o = best->isTmplInst ? 1 : -1;
-    if (o > 0) {
+    i32 order = best ? cxxCmpConv(o, obj) : -1;
+    if (!order)
+      order = cxxCmpConv(c, second);
+    if (!order && best->isTmplInst != f->isTmplInst)
+      order = best->isTmplInst ? -1 : 1;
+    if (order < 0) {
       best = f;
       second = c;
+      obj = o;
       ambig = false;
-    } else if (!o) {
+    } else if (!order) {
       ambig = true;
     }
   }
@@ -354,7 +356,7 @@ i32 CParser::cxxCmpConv(const Conv& a, const Conv& b) const {
     return a.kind < b.kind ? -1 : 1;
   if (a.list != b.list)
     return a.list ? -1 : 1;
-  if (a.kind == Conv::Ellipsis || (a.kind == Conv::User && (a.conv != b.conv || !a.conv)))
+  if (a.kind == Conv::Ellipsis || (a.kind == Conv::User && (a.conv != b.conv || (!a.conv && a.to != b.to))))
     return 0;
   if (a.rank != b.rank)
     return a.rank < b.rank ? -1 : 1;
@@ -455,7 +457,7 @@ bool CParser::cxxBetter(const CxxMatch& a, const CxxMatch& b) {
   }
   if (a.cf->owner && b.cf->owner && a.cf->owner != b.cf->owner && isBaseOf(b.cf->owner, a.cf->owner))
     return true;
-  return !a.rev && b.rev;
+  return a.rev < b.rev;
 }
 
 // the index of the best one in v; -1 without one, -2 where it is ambiguous
@@ -487,6 +489,15 @@ void CParser::cxxAddMatch(CxxFunc* cf, const Vec<Expr*>& args, const Vec<bool>& 
   if (args.n < minArgs || (args.n > cf->params.n && !cf->isVariadic) || (obj && !obj->kind) ||
       (implicit && cf->isExplicit))
     return;
+  // [over.match.viable]/3: before any conversion
+  if (cf->reqTok && !cf->tmpl) {
+    CStruct* cls = cf->owner ? cf->owner : cf->friendClass;
+    u32 mark = cxxEnter(cls ? cls->scope : cf->scope);
+    bool ok = cxxEvalRequiresClause(cf->reqTok, cls && cls->scope ? cls->scope : cf->scope, nullptr, nullptr, cf->loc);
+    leave(mark);
+    if (!ok)
+      return;
+  }
   CxxMatch m;
   m.cf = cf;
   m.args = args.n;
@@ -505,14 +516,6 @@ void CParser::cxxAddMatch(CxxFunc* cf, const Vec<Expr*>& args, const Vec<bool>& 
     if (!c.kind)
       return;
     m.seq.push(c);
-  }
-  if (cf->reqTok && !cf->tmpl) {
-    CStruct* cls = cf->owner ? cf->owner : cf->friendClass;
-    u32 mark = cxxEnter(cls ? cls->scope : cf->scope);
-    bool ok = cxxEvalRequiresClause(cf->reqTok, cls && cls->scope ? cls->scope : cf->scope, nullptr, nullptr, cf->loc);
-    leave(mark);
-    if (!ok)
-      return;
   }
   out.push(std::move(m));
 }
@@ -1340,13 +1343,21 @@ CParser::Conv CParser::cxxBuiltinOperand(Expr* x, bool cond) {
   Type* t = x->ty->unqual();
   if (t->kind == Type::Struct && !findMemberPtr(t)) {
     Vec<CxxFunc*> fns;
+    Conv obj;
     cxxConvFns((CStruct*)t->sd, types.tbool, fns, x->loc);
     for (CxxFunc* f : fns) {
       Type* r = f->retTy->unqual();
-      if (!isScalar(r) || (f->isExplicit && !(cond && r->kind == Type::Bool)) || (x->cConst && !f->isConstMethod))
+      Conv o = cxxObjConv(f, t, isLval(x), x->cConst, x->ty->vol);
+      if (!isScalar(r) || (f->isExplicit && !(cond && r->kind == Type::Bool)) || !o.kind)
         continue;
-      if (c.conv)
-        return Conv();
+      if (c.conv) {
+        i32 order = cxxCmpConv(o, obj);
+        if (c.from != r || !order)
+          return Conv();
+        if (order > 0)
+          continue;
+      }
+      obj = o;
       c.kind = Conv::User;
       c.conv = f;
       c.from = r;

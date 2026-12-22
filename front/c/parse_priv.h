@@ -126,6 +126,7 @@ struct CxxTmplParam {
   u32 conceptArgsStart = 0;
   u32 defStart = 0;
   u32 defEnd = 0;
+  const Vec<Sym>* defNames = nullptr;  // the parameters' where the default is of another declaration
   u32 depTypeStart = 0;
   Loc loc;
 };
@@ -331,6 +332,7 @@ struct CxxScope {
   SymMap<Ent*> tags;
   SymMap<CxxScope*> subNs;
   Vec<CxxScope*> usedNs;
+  CxxScope* friends = nullptr;  // functions only declared as friends: found by their arguments ([namespace.memdef]/3)
   Ent* findEnt(Sym s) const { return entries.find(s); }
   Ent* findTag(Sym s) const { return tags.find(s); }
   CxxScope* findSubNs(Sym s) const { return subNs.find(s); }
@@ -358,6 +360,7 @@ struct CxxFunc {
   CxxScope* scope = nullptr;
   CStruct* owner = nullptr;
   CStruct* friendClass = nullptr;
+  bool manyFriends = false;  // of further classes
   u8 member = MK_NONE;  // MK_NONE, MK_METHOD, MK_STATIC, MK_CTOR, MK_DTOR
   u8 access = 0;        // 0=public, 1=protected, 2=private
   bool isVirtual = false;
@@ -385,6 +388,7 @@ struct CxxFunc {
   u8 nothrow = 0;    // cxxNothrow(): 0 not known, 1 no, 2 yes
   u32 noexcTok = 0;  // the condition of its noexcept-specifier
   bool isTmplInst = false;
+  bool isSpec = false;  // an explicit specialization, no instance of the template's body
   CxxFuncTmpl* tmpl = nullptr;  // of an instance
   Vec<CxxTmplArg> tmplArgs;
   Sym tmplArgsMangled = 0;
@@ -3195,21 +3199,7 @@ struct CParser {
   void mangleFnType(StrBuf& b, Type* f, MangleSubs* subs) const;
   void mangleType(StrBuf& b, Type* t, MangleSubs* subs = nullptr) const;
   Sym mangleFunc(const CxxFunc* cf, char variant = '1') const;
-  Sym mangleGlobal(Sym name, CxxScope* sc) const {
-    if (externCDepth || !sc || sc == globalNs)
-      return name;
-    StrBuf b;
-    if ((!sc->parent || sc->parent == globalNs) && !sc->isClass && std::string_view(S(sc->name)) == "std") {
-      b.put("_ZSt");
-      mangleNamePart(b, S(name));
-      return b.intern();
-    }
-    b.put("_ZN");
-    mangleScopeChain(b, sc);
-    mangleNamePart(b, S(name));
-    b.put('E');
-    return b.intern();
-  }
+  Sym mangleGlobal(Sym name, CxxScope* sc, Type* t) const;
   static bool cxxSameSig(const CxxFunc* a, const CxxFunc* b) {
     if (a->params.n != b->params.n || a->isVariadic != b->isVariadic || a->isConstMethod != b->isConstMethod ||
         a->isVolatileMethod != b->isVolatileMethod || a->refQual != b->refQual || a->reqTok != b->reqTok)
@@ -3234,7 +3224,17 @@ struct CParser {
     return pt && pt->kind == Type::Struct && pt->sd && ((CStruct*)pt->sd)->nonTrivial;
   }
   static bool cxxByHiddenPtr(const CxxParam& cp) { return cp.isRef || cxxIsNonTrivialByVal(cp.ty); }
-  CxxFunc* cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access);
+  CxxFunc* cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, bool friend_ = false);
+  static CxxScope* cxxNamespaceOf(CxxScope* sc) {
+    while (sc->isClass)
+      sc = sc->parent;
+    return sc;
+  }
+  CxxScope* cxxFriends(CxxScope* ns) {
+    if (!ns->friends)
+      ns->friends = A.make<CxxScope>();
+    return ns->friends;
+  }
   // an argument {..}, parsed for each parameter that it is for
   static bool isBraces(const Expr* a) { return a->k == EK::Block && !a->st && a->ty->kind == Type::Void; }
   // [expr.unary.noexcept]: evaluations seen that may throw, counted in an operand of noexcept
@@ -3928,6 +3928,7 @@ struct CParser {
   void parseTemplateParams(Vec<CxxTmplParam>& params);
   void parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* expectedParams = nullptr);
   void cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l);
+  void takeDefaults(Vec<CxxTmplParam>& to, const Vec<CxxTmplParam>& from);
   CxxTmplArg cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplParam>& prevParams, const Vec<CxxTmplArg>& prevArgs, CxxScope* sc, CStruct* owner = nullptr);
   static bool cxxTmplArgEq(const CxxTmplArg& a, const CxxTmplArg& b) {
     if (a.isType != b.isType || a.isPack != b.isPack)
