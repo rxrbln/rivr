@@ -195,8 +195,10 @@ void CParser::parseTemplateParams(Vec<CxxTmplParam>& params) {
       if (k() == T_IDENT && !key()) {
         for (const CxxTmplParam& prev : params)
           if (prev.isType && prev.name && prev.name == peek().s) {
-            p.depTyParam = prev.name;
-            at++;
+            if (k(1) == T_IDENT || k(1) == T_ASSIGN || k(1) == T_COMMA || k(1) == T_ELLIPSIS || k(1) == T_GT)
+              p.depTyParam = toks[at++].s;
+            else
+              p.typeTok = at;
             isDep = true;
             break;
           }
@@ -243,23 +245,30 @@ void CParser::parseTemplateParams(Vec<CxxTmplParam>& params) {
             at++;
           }
         } else {
-          Spec sp;
-          specifiers(sp);
-          p.valTy = sp.ty;
-          while (accept(T_STAR) || accept(T_AMP)) {
-            p.valTy = ptrTo(p.valTy);
-            while (key() == K_const || key() == K_volatile)
-              at++;
-          }
-          if (k() == T_IDENT && !key() && k(1) == C_DCOLON && k(2) == T_STAR) {
-            at += 3;
-            p.valTy = tuintptr();
-          }
+          p.typeTok = at;
         }
+      }
+      if (p.typeTok) {
+        const u32 start = at = p.typeTok, mark = cxxBindUnique(params);
+        Spec sp;
+        Declor d;
+        specifiers(sp);
+        declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
+        leave(mark);
+        p.valTy = isFnType(d.ty) ? d.ty->elem : d.ty;
+        p.isRef = d.isRef;
+        p.name = d.name;
+        bool dep = false;
+        for (u32 t = start; t < at; t++)
+          dep |= toks[t].k == T_IDENT && toks[t].s != p.name && cxxFindTmplParam(toks[t].s, params) >= 0;
+        if (dep)
+          p.valTy = nullptr;
+        else
+          p.typeTok = 0;
       }
       if (accept(T_ELLIPSIS))
         p.isPack = true;
-      if (!pendingGt && k() == T_IDENT && !key())
+      if (!pendingGt && !p.name && k() == T_IDENT && !key())
         p.name = toks[at++].s;
     }
     bool closedByShr = false;
@@ -431,20 +440,9 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
                 a.ty = cxxDots(full(a.ty, a.cnst, a.isRef, a.isRvalRef)), a.cnst = a.isRef = a.isRvalRef = false;
             } else if (depSig && cxxDepArg(ellPos, a, true)) {
             } else {
-              a.isType = false;
-              bool savedInTmpl = inTmplArg;
-              inTmplArg = true;
-              Expr* e = fold(assignment());
-              inTmplArg = savedInTmpl;
-              if (e->k != EK::Int && isInt(e->ty)) {
-                i64 cv = 0;
-                if (cxxEvalConstExpr(e, cv))
-                  e = num((u64)cv, e->ty->unqual(), e->loc);
-              }
-              if (e->k != EK::Int)
-                cError(e->loc, "non-type template argument must be an integer constant");
-              a.val = (i64)e->ival;
-              a.valTy = e->ty;
+              bool isRef = false;
+              Type* want = expectedParams ? cxxValueType(*expectedParams, aidx, args, isRef) : nullptr;
+              cxxValueArg(a, want, isRef);
             }
             leave(mark);
             restorePos(saved);
@@ -489,40 +487,9 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
       part(a, typeId());
       inTmplArg = savedInTmpl;
     } else if (!depSig || !cxxDepArg(argEnd, a)) {
-      a.isType = false;
-      bool savedInTmpl = inTmplArg;
-      inTmplArg = true;
-      Expr* e = fold(assignment());
-      inTmplArg = savedInTmpl;
-      if (e->k != EK::Int && e->ty->plain()->kind == Type::Struct) {
-        Type* want = (expectedParams && idx < expectedParams->n && (*expectedParams)[idx].valTy)
-                         ? (*expectedParams)[idx].valTy
-                         : types.tbool;
-        if (Expr* cv = cxxTryConvOp(e, want, false, e->loc))
-          e = fold(cv);
-      }
-      if (e->k != EK::Int && isInt(e->ty)) {
-        i64 cv = 0;
-        if (cxxEvalConstExpr(e, cv))
-          e = num((u64)cv, e->ty->unqual(), e->loc);
-      }
-      if (e->k != EK::Int)
-        cError(e->loc, "non-type template argument must be an integer constant");
-      a.val = (i64)e->ival;
-      Type* vty = e->ty;
-      if (expectedParams && idx < expectedParams->n) {
-        if ((*expectedParams)[idx].valTy) {
-          if ((*expectedParams)[idx].valTy->kind != Type::Void)
-            vty = (*expectedParams)[idx].valTy;
-        } else if ((*expectedParams)[idx].depTyParam) {
-          for (u32 j = 0; j < idx && j < args.n; j++)
-            if ((*expectedParams)[j].name == (*expectedParams)[idx].depTyParam && args[j].isType) {
-              vty = args[j].ty;
-              break;
-            }
-        }
-      }
-      a.valTy = vty;
+      bool isRef = false;
+      Type* want = expectedParams ? cxxValueType(*expectedParams, idx, args, isRef) : nullptr;
+      cxxValueArg(a, want, isRef);
     }
     args.push(a);
     if (!pendingGt && accept(T_COMMA))
@@ -553,6 +520,8 @@ void CParser::cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l) {
   } else {
     Ent* e = bind(name, Ent::Enum, arg.valTy ? arg.valTy : types.ti32, l);
     e->val = arg.val;
+    if (arg.obj)
+      e->arg = A.make<CxxTmplArg>(arg);
     e->isTmplParam = true;
   }
 }
@@ -577,18 +546,14 @@ CxxTmplArg CParser::cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplP
     inTmplArg = false;
     part(a, typeId());
   } else if (!depSig || !cxxDepArg(p.defEnd, a)) {
-    a.isType = false;
-    inTmplArg = true;
-    Expr* e = fold(assignment());
-    if (e->k != EK::Int && isInt(e->ty)) {
-      i64 cv = 0;
-      if (cxxEvalConstExpr(e, cv))
-        e = num((u64)cv, e->ty->plain(), e->loc);
-    }
-    if (e->k != EK::Int)
-      cError(p.loc, "default non-type template argument must be an integer constant");
-    a.val = (i64)e->ival;
-    a.valTy = p.valTy && p.valTy->kind != Type::Void ? p.valTy : e->ty;
+    bool isRef = false;
+    u32 i = 0;
+    while (i < prevParams.n && &prevParams[i] != &p)
+      i++;
+    Type* want = i < prevParams.n ? cxxValueType(prevParams, i, prevArgs, isRef) : p.valTy;
+    if (want && want->kind == Type::Void)
+      want = nullptr;
+    cxxValueArg(a, want, i < prevParams.n ? isRef : p.isRef);
   }
   leave(mark);
   curClass = savedCls;
@@ -795,9 +760,9 @@ bool CParser::cxxMatchArg(u32 s, u32 e, const CxxTmplArg& a, TmplDeduct& d, bool
       Ent* te = cxxLookupInScope(d.scope, toks[s].s, false);
       return e - s == 1 && te && te->ctmpl == a.tmplEnt->ctmpl && te->atmpl == a.tmplEnt->atmpl;
     }
-    i64 v = 0;
+    CxxTmplArg v;
     u32 mark = cxxBindDeduced(d);
-    bool ok = tryEvalNonTypePattern(s, d.scope, v) && v == a.val;
+    bool ok = tryEvalNonTypePattern(s, d.scope, v) && cxxTmplArgEq(v, a);
     leave(mark);
     return ok;
   }
@@ -1508,6 +1473,7 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
       cError(l, "too few template arguments for variable template '%s'", S(vt->name));
     args.push(cxxEvalTmplDefault(p, vt->params, args, vt->scope));
   }
+  cxxTypeValues(vt->params, args);
   Sym key = mangleTmplArgs(args);
   if (Ent* cached = vt->instMap.find(key))
     return cached;
@@ -1742,13 +1708,86 @@ bool CParser::cxxEvalRequiresClause(u32 reqTok, CxxScope* sc, const Vec<CxxTmplP
   return reqOk;
 }
 
-// [temp.arg.nontype]: a value has the type of its parameter
-static void typeValues(const Vec<CxxTmplParam>& ps, Vec<CxxTmplArg>& args, const Type* dep) {
+// the type of the value parameter i with the arguments before it, null: any (auto)
+Type* CParser::cxxValueType(const Vec<CxxTmplParam>& ps, u32 i, const Vec<CxxTmplArg>& args, bool& isRef) {
+  if (!ps.n)
+    return nullptr;
+  const CxxTmplParam& p = ps[i < ps.n ? i : ps.n - 1];
+  isRef = p.isRef;
+  if (p.valTy)
+    return p.valTy->kind == Type::Void ? nullptr : p.valTy;
+  if (p.depTyParam) {
+    i32 j = cxxFindTmplParam(p.depTyParam, ps);
+    if (j < 0 || (u32)j >= args.n || !args[(u32)j].isType || args[(u32)j].isPack)
+      return nullptr;
+    isRef = args[(u32)j].isRef;
+    return args[(u32)j].ty;
+  }
+  Type* t = nullptr;
+  if (p.typeTok)
+    sfinae([&] {
+      for (u32 j = 0; j < args.n && j < i && j < ps.n; j++)
+        cxxBindTmplArg(ps[j].name, args[j], p.loc);
+      Spec sp;
+      Declor d;
+      at = p.typeTok;
+      pendingGt = inTmplArg = false;
+      specifiers(sp);
+      declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
+      t = isFnType(d.ty) ? d.ty->elem : d.ty;
+      isRef = d.isRef;
+    });
+  return t;
+}
+
+// [temp.arg.nontype]: the constant expression here, for a parameter of the type want
+void CParser::cxxValueArg(CxxTmplArg& a, Type* want, bool isRef) {
+  const bool saved = inTmplArg;
+  inTmplArg = true;
+  Expr* e = assignment();
+  inTmplArg = saved;
+  a.isType = false;
+  if (want && fnSetOf(e))
+    e = cxxChosen(e, isFnType(want) ? want->elem : want);
+  if (want && e->ty->plain()->kind == Type::Struct && !isRef)
+    if (Expr* c = cxxTryConvOp(e, want, false, e->loc))
+      e = c;
+  Expr* o = isRef || isFnName(e) ? e : fold(e);
+  while (o->k == EK::Cast && (o->ty->kind == Type::Ptr || o->ty->kind == Type::Fn || findMemberPtr(o->ty)))
+    o = o->a;
+  const bool addr = o->k == EK::AddrOf || (o->k == EK::Index && isRef);
+  if (o->k == EK::AddrOf)
+    o = o->a;
+  if (o->k == EK::Name && (o->fn || (o->var && o->var->global && (addr || isRef || e->ty->kind == Type::Array)))) {
+    a.obj = o;
+    a.refTo = isRef;
+    a.valTy = want ? want : e->ty->unqual();
+    return;
+  }
+  e = fold(e);
+  if (e->k != EK::Int && isInt(e->ty)) {
+    i64 v = 0;
+    if (cxxEvalConstExpr(e, v))
+      e = num((u64)v, e->ty->unqual(), e->loc);
+  }
+  if (e->k == EK::Null)
+    e = num(0, e->ty, e->loc);
+  if (e->k != EK::Int)
+    cError(e->loc, "non-type template argument must be an integer constant");
+  a.val = (i64)e->ival;
+  a.valTy = want ? want->unqual() : e->ty;
+}
+
+// a value has the type of its parameter
+void CParser::cxxTypeValues(const Vec<CxxTmplParam>& ps, Vec<CxxTmplArg>& args) {
   for (u32 i = 0; i < args.n && ps.n; i++) {
-    Type* t = ps[i < ps.n ? i : ps.n - 1].valTy;
+    if (args[i].isType && !args[i].isPack)
+      continue;
+    bool isRef = false;
+    Type* t = cxxValueType(ps, i, args, isRef);
     auto set = [&](CxxTmplArg& a) {
-      if (!a.isType && !a.isPack && t && t->kind != Type::Void && a.valTy != dep)
-        a.valTy = t;
+      if (!a.isType && !a.isPack && t && a.valTy != tdep)
+        a.valTy = t->unqual();
     };
     set(args[i]);
     for (u32 j = 0; args[i].isPack && args[i].packElems && j < args[i].packElems->n; j++)
@@ -1766,7 +1805,7 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
       cError(l, "too few template arguments for class template '%s'", S(ct->name));
     args.push(cxxEvalTmplDefault(p, ct->params, args, ct->scope));
   }
-  typeValues(ct->params, args, tdep);
+  cxxTypeValues(ct->params, args);
   Sym key = mangleTmplArgs(args);
   CStruct* existing = ct->instMap.find(key);
   if (existing && (fwdOnly || complete(existing->ty) || existing->instantiating))
@@ -2277,7 +2316,7 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& gi
   Vec<CxxTmplArg> args;
   for (const CxxTmplArg& a : given)
     args.push(a);
-  typeValues(ft->params, args, tdep);
+  cxxTypeValues(ft->params, args);
   Sym key = mangleTmplArgs(args);
   if (CxxFunc* cached = ft->instMap.find(key)) {
     if (!deferBody && !uneval && !cached->defined && (cached->bodyTok || cached->initListTok))
@@ -2839,7 +2878,41 @@ void CParser::cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, C
   return;
 }
 
-void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l) {
+// defined here, also without a use
+void CParser::cxxInstFunc(CxxFunc* cf) {
+  if (!cf || cf->isDeleted || cf->isPure || cf->isImplicit || cf->isDefaulted || !(cf->defined || cf->bodyTok || cf->initListTok))
+    return;
+  cxxEnsureFuncDefined(cf);
+  if (cf->fn)
+    cf->fn->weak = false;
+}
+
+// 'template' declaration ([temp.explicit])
+void CParser::cxxExplicitInst() {
+  Loc l = loc();
+  at++;
+  if (key() != K_class && key() != K_struct && key() != K_union) {
+    cxxParseTemplateExplicitSpec(curNs, false, 0, l, true);
+    return;
+  }
+  at++;
+  attributes();
+  u32 after = 0;
+  Ent* e = cxxLookupTypeAt(0, &after);
+  if (!e || !e->ty || e->ty->plain()->kind != Type::Struct)
+    cError(loc(), "expected a class template's specialization");
+  at += after;
+  CStruct* c = (CStruct*)e->ty->plain()->sd;
+  needComplete(c->ty, l);
+  expect(T_SEMI);
+  for (const Vec<CxxFunc*>* fs : {&c->ctors, &c->methods})
+    for (u32 i = 0; i < fs->n; i++)
+      if (CxxFunc* f = (*fs)[i]; !f->reqTok || cxxEvalRequiresClause(f->reqTok, c->scope, nullptr, nullptr, l))
+        cxxInstFunc(f);
+  cxxInstFunc(c->dtorFn);
+}
+
+void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l, bool inst) {
   // Explicit specialization of class template constructor/destructor: template<> Cls<T>::~Cls();
   {
     CxxScope* cdQsc = nullptr;
@@ -2861,6 +2934,8 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
         curClass = savedCls;
         Spec csp;
         CxxFunc* cf = isDtorSpec ? cls->dtorFn : cxxDeclareFunc(dc, csp, cls->scope, cls, MK_CTOR, 0);
+        if (inst)
+          cxxInstFunc(cf);
         if (accept(T_SEMI))
           return;
         if (cf && k() == T_LBRACE) {
@@ -2988,6 +3063,8 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
       }
       cxxDefineFunc(cf, false);
     } else {
+      if (inst)
+        cxxInstFunc(cf);
       accept(T_SEMI);
     }
     return;
@@ -3008,6 +3085,11 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
   }
   if (!targetFt)
     cError(nl, "no function template '%s' has this specialization", S(nm));
+  if (inst) {
+    expect(T_SEMI);
+    cxxInstFunc(instantiateFuncTmpl(targetFt, args, l));
+    return;
+  }
   Sym key = mangleTmplArgs(args);
   u8 mk = owner ? (sp.store == K_static ? MK_STATIC : MK_METHOD) : MK_NONE;
   CxxFunc* cf = cxxMakeTmplFunc(d, sp, fsc, owner, mk, access, targetFt, args, key);

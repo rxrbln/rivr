@@ -120,6 +120,8 @@ struct CxxTmplParam {
   bool isTmplTmpl = false;
   Sym depTyParam = 0;  // non-type param whose type is an earlier type param (e.g. template <typename T, T V>)
   Type* valTy = nullptr;
+  bool isRef = false;
+  u32 typeTok = 0;  // its type refers to parameters before it
   CxxVarTmpl* conceptTmpl = nullptr;
   u32 conceptArgsStart = 0;
   u32 defStart = 0;
@@ -139,6 +141,8 @@ struct CxxTmplArg {
   bool isRvalRef = false;
   i64 val = 0;
   Type* valTy = nullptr;
+  Expr* obj = nullptr;  // the object or function whose address it is
+  bool refTo = false;   // for a parameter that is a reference
   Vec<CxxTmplArg>* packElems = nullptr;
 };
 
@@ -563,6 +567,7 @@ struct Ent {
   i64 val = 0;
   Var* var = nullptr;
   Func* fn = nullptr;
+  const CxxTmplArg* arg = nullptr;  // Enum: of a template, an address
   Vec<CxxFunc*>* overloads = nullptr;
   Vec<CxxFuncTmpl*>* ftmpls = nullptr;
   CxxClassTmpl* ctmpl = nullptr;
@@ -2017,7 +2022,7 @@ struct CParser {
     x->st = b;
     return x;
   }
-  static bool isNullConst(Expr* e) { return e->k == EK::Null || (e->k == EK::Int && isInt(e->ty) && !e->ival) || (e->k == EK::Cast && e->ty->kind == Type::Ptr && e->ty->elem->kind == Type::Void && e->a->k == EK::Int && !e->a->ival); }
+  bool isNullConst(Expr* e) const { return e->k == EK::Null || (e->k == EK::Int && isInt(e->ty) && !e->ival && !(cxx && findMemberPtr(e->ty))) || (e->k == EK::Cast && e->ty->kind == Type::Ptr && e->ty->elem->kind == Type::Void && e->a->k == EK::Int && !e->a->ival); }
   // as by assignment (6.5.16.1)
   Expr* convert(Expr* e, Type* t, const char* what);
   Expr* convertRep(Expr* e, Type* t, const char* what);
@@ -2796,6 +2801,7 @@ struct CParser {
   Expr* literal(Type* t, Init* i, const Loc& l);
   // reads an initializer; completes an array's length
   Expr* initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre = nullptr);
+  void nullMembers(Expr* e);
 
   // --- declarations (6.7) ---
   void staticAssert() {
@@ -3867,7 +3873,7 @@ struct CParser {
         return a.tmplEnt && b.tmplEnt && a.tmplEnt->ctmpl == b.tmplEnt->ctmpl && a.tmplEnt->atmpl == b.tmplEnt->atmpl;
       return a.ty == b.ty && a.isRef == b.isRef && a.isRvalRef == b.isRvalRef && a.cnst == b.cnst;
     }
-    return a.val == b.val;
+    return a.val == b.val && (a.obj ? b.obj && a.obj->var == b.obj->var && a.obj->fn == b.obj->fn : !b.obj);
   }
   // a type-id, only its specifiers, a parameter's declaration
   enum TypeForm : u8 { TypeId,
@@ -3934,7 +3940,10 @@ struct CParser {
         return (i32)i;
     return -1;
   }
-  bool tryEvalNonTypePattern(u32 s, CxxScope* scope, i64& outVal);
+  Type* cxxValueType(const Vec<CxxTmplParam>& ps, u32 i, const Vec<CxxTmplArg>& args, bool& isRef);
+  void cxxValueArg(CxxTmplArg& a, Type* want, bool isRef);
+  void cxxTypeValues(const Vec<CxxTmplParam>& ps, Vec<CxxTmplArg>& args);
+  bool tryEvalNonTypePattern(u32 s, CxxScope* scope, CxxTmplArg& out);
   // the template parameters that a match deduces, their names seen from scope
   struct TmplDeduct {
     const Vec<CxxTmplParam>& params;
@@ -4039,7 +4048,9 @@ struct CParser {
   void cxxSkipRequiresClause();
   void cxxParseTemplateDecl(bool inClass, u8 access);
   void cxxParseTemplateClassDecl(Vec<CxxTmplParam>& params, u32 reqTok, CxxScope* sc, bool inClass, const Loc& l);
-  void cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l);
+  void cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access, const Loc& l, bool inst = false);
+  void cxxExplicitInst();
+  void cxxInstFunc(CxxFunc* cf);
 
   // --- C++ Operator Overloading ---
   static const char* tokToOpName(u16 op);

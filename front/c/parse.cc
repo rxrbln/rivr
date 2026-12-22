@@ -3212,9 +3212,15 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
 
 Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
   Expr* x;
-  if (e->k == Ent::Enum) {
-    return num((u64)e->val, e->ty, l);
+  if (e->k == Ent::Enum && e->arg) {
+    x = A.make<Expr>(*e->arg->obj);
+    x->loc = l;
+    if (e->arg->refTo || isFnName(x))
+      return e->arg->refTo ? x : retype(x, e->ty);
+    return retype(x->ty->kind == Type::Array && x->ty->elem->plain() == e->ty->elem->plain() ? rv(x) : addrOf(x, types.ptr(full(x->ty, x->cConst))), e->ty);
   }
+  if (e->k == Ent::Enum)
+    return num((u64)e->val, e->ty, l);
   if (e->k == Ent::Typedef)
     cError(l, "unexpected type name '%s'", S(s));
   if (e->k == Ent::Pack || e->k == Ent::ValPack)
@@ -3977,6 +3983,24 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
   return v;
 }
 
+// the pointers to data members that a literal does not name are null, not 0
+void CParser::nullMembers(Expr* e) {
+  Type* t = e->ty->plain();
+  if ((e->k != EK::ArrayLit && e->k != EK::StructLit) || (t->kind == Type::Struct && ((CStruct*)t->sd)->isUnion))
+    return;
+  Vec<Expr*> es;
+  es.resize(e->k == EK::ArrayLit ? (u32)t->len : t->sd->fields.n);
+  for (u32 i = 0; i < es.n; i++) {
+    es[i] = i < e->args.n ? e->args[i] : nullptr;
+    Type* m = e->k == EK::ArrayLit ? t->elem : t->sd->fields[i].ty;
+    if (es[i])
+      nullMembers(es[i]);
+    else if (hasMemberPtr(m))
+      es[i] = zero(m, e->loc);
+  }
+  e->args = A.slice(es);
+}
+
 Expr* CParser::initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre) {
   if (!(t->kind == Type::Array && !t->len))
     needComplete(t, l);
@@ -4000,6 +4024,8 @@ Expr* CParser::initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre) {
   flexInit = false;
   if (!e)
     e = zero(t, l);
+  if (cxx && memberPtrs.n && hasMemberPtr(t))
+    nullMembers(e);
   if (initPre.n > preMark) {
     if (pre) {
       for (u32 k = preMark; k < initPre.n; k++)
@@ -4228,7 +4254,10 @@ void CParser::declaration(Vec<Stmt*>* out) {
     return;
   }
   if (cxx && !out && key() == K_template) {
-    cxxParseTemplateDecl(false, 0);
+    if (k(1) == T_LT)
+      cxxParseTemplateDecl(false, 0);
+    else
+      cxxExplicitInst();
     return;
   }
   if (cxx && !out && (key() == K_namespace || (key() == K_inline && key(1) == K_namespace))) {
@@ -6121,7 +6150,7 @@ void CParser::cxxSplitAngleArgs(u32 ltPos, Vec<Pair<u32, u32>>& out) const {
   }
 }
 
-bool CParser::tryEvalNonTypePattern(u32 s, CxxScope* scope, i64& outVal) {
+bool CParser::tryEvalNonTypePattern(u32 s, CxxScope* scope, CxxTmplArg& out) {
   TokPos saved = savePos();
   CxxScope* savedNs = curNs;
   CStruct* savedCls = curClass;
@@ -6135,17 +6164,12 @@ bool CParser::tryEvalNonTypePattern(u32 s, CxxScope* scope, i64& outVal) {
   jmp_buf* prevJmp = cSfinaeJmp;
   cSfinaeJmp = &jb;
   volatile bool ok = false;
-  volatile i64 val = 0;
   if (setjmp(jb) == 0) {
     curNs = scope;
     at = s;
     pendingGt = false;
-    inTmplArg = true;
-    Expr* ce = fold(assignment());
-    if (ce->k == EK::Int) {
-      val = (i64)ce->ival;
-      ok = true;
-    }
+    cxxValueArg(out, nullptr, false);
+    ok = true;
   }
   cSfinaeJmp = prevJmp;
   unevalDepth = savedUneval;
@@ -6159,8 +6183,6 @@ bool CParser::tryEvalNonTypePattern(u32 s, CxxScope* scope, i64& outVal) {
   curNs = savedNs;
   curClass = savedCls;
   restorePos(saved);
-  if (ok)
-    outVal = val;
   return ok;
 }
 

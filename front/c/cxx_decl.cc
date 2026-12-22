@@ -3780,6 +3780,16 @@ void CParser::mangleTmplArgOne(StrBuf& b, const CxxTmplArg& a, MangleSubs* subs)
     mangleType(b, full(a.ty, a.cnst, a.isRef, a.isRvalRef), subs);
   } else if (a.valTy == tdep) {
     b.put('X').put(S(depVals[(u32)a.val])).put('E');
+  } else if (a.obj) {
+    std::string_view n = S(a.obj->var ? a.obj->var->name : a.obj->fn->name);
+    b.put(a.refTo ? "L" : "XadL");
+    if (n.substr(0, 2) != "_Z") {
+      b.put("_Z");
+      mangleNamePart(b, n);
+    } else {
+      b.put(n);
+    }
+    b.put(a.refTo ? "E" : "EE");
   } else {
     b.put('L');
     Type* vt = a.valTy ? a.valTy : types.ti32;

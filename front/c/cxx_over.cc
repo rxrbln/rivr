@@ -810,6 +810,8 @@ Sym CParser::cxxDepText(u32 s, u32 e, bool& dep) {
       a.isRvalRef = n->isRvalRef;
       a.val = n->val;
       a.valTy = n->ty;
+      if (!a.isType && n->arg)
+        a = *n->arg;
       a.tmplEnt = n->k == Ent::ClassTmpl || n->k == Ent::AliasTmpl ? n : nullptr;
       dep |= cxxDependent(a);
       if (s + 1 == e && a.valTy == tdep && !a.isType)
