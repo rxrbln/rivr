@@ -5138,7 +5138,7 @@ struct IaEmitter : Emitter {
         continue;
       u32 base = f.blocks.n, len = x - t + 1;
       for (u32 q = t; q <= x; q++) {
-        MBlock c;
+        MBlock c = f.blocks[q].covered();
         for (const MInst& m : f.blocks[q].insts)
           c.insts.push(m);
         for (u32 s : f.blocks[q].succs) {

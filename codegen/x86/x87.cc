@@ -939,7 +939,7 @@ struct EmmsPlacer {
   // the edge from p to s through a new block of emms and a jump
   RIVR_NOINLINE void split(u32 p, u32 s) {
     u32 n = f.blocks.n;
-    MBlock N;
+    MBlock N = f.blocks[p].covered();
     N.insts.push(emmsAt(f.blocks[p], tail[p]));
     MInst j = N.insts[0];
     j.op = P_J;

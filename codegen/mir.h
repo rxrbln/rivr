@@ -214,6 +214,13 @@ struct MBlock {
   bool isEhPad = false;
   i32 ehPad = -1;
   u32 ehAction = 0;
+  // an empty block that the same landing pad covers: for a copy or a split off part
+  MBlock covered() const {
+    MBlock b;
+    b.ehPad = ehPad;
+    b.ehAction = ehAction;
+    return b;
+  }
 };
 
 // taken: its address is a value (else only frame accesses reach it)

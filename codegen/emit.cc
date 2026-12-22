@@ -605,7 +605,8 @@ void duplicateTails(MFunc& f, Target& T) {
     }
     if (hazard)
       continue;
-    MBlock& C = copies.add();
+    copies.push(S.covered());
+    MBlock& C = copies.back();
     for (const MInst& m : S.insts)
       C.insts.push(m);
     for (u32 k = 0; k < S.succs.n; k++) {
@@ -673,6 +674,8 @@ void duplicateTails(MFunc& f, Target& T) {
   for (MBlock& B : blocks) {
     for (u32& x : B.succs)
       x = pos[x];
+    if (B.ehPad >= 0)
+      B.ehPad = (i32)pos[(u32)B.ehPad];
     for (MInst& m : B.insts)
       if (real(m) && m.op != OP_ASM && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
         m.sym = pos[m.sym];
