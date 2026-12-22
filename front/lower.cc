@@ -3178,7 +3178,8 @@ struct Lower {
     case SK::Try: {
       u16 outerPad = curEhPad, outerAct = curEhAction;
       Block* outerDisp = ehScopes.n ? ehScopes.back().dispatch : nullptr;
-      u16 nextAct = outerAct;
+      // past an outer scope with only cleanups the chain still ends in one
+      u16 nextAct = outerPad && !outerAct ? addEhAction(0, 0) : outerAct;
       Vec<i32> filters;
       filters.resize(s->catches.n);
       for (u32 ci = s->catches.n; ci-- > 0;) {
