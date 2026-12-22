@@ -85,7 +85,8 @@ enum class Op : u8 {
   FLe,  // ordered compares, FNe is true for unordered
   // sign: signed integer side, FToI truncates; with FT_FCVT64 after
   // legalization IToF(lo, hi) converts the integer of two words, FToI imm 1
-  // and 2 are the low and high word of the conversion to one
+  // and 2 are the low and high word of the conversion to one; size 4: the
+  // result is an integer of at most 32 bits, others are unspecified
   IToF,
   FToI,
   FConv,  // float to float of another width (IRModule::excess: also the same, a rounding)

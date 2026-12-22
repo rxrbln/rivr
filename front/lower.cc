@@ -2473,7 +2473,9 @@ struct Lower {
     i64 r;
     if (foldable(v) && foldUnary(Op::FToI, rty, v->ty, v->imm, 0, !uns, M.wordBits, r))
       return norm(icnst(r, rty), to);
-    return norm(conv(Op::FToI, v, rty, !uns), to);
+    // size 4: to at most 32 bits, vectors may convert to lanes of them
+    bool narrow = to->bits < 32 || (to->bits == 32 && to->sign);
+    return norm(vnEmit(Op::FToI, v, nullptr, rty, 0, narrow ? 4 : 0, !uns), to);
   }
 
   // in a constant expression a signed result that does not fit and a shift by

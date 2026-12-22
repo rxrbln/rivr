@@ -1171,7 +1171,7 @@ struct Vectorizer : VecBase {
     }
     case Op::FToI:
       return mixed && x->ty == IT_W && x->sign && !x->imm && x->args[0]->ty == laneTy(lane) &&
-             (M.wordBits == bits ? (fc & (VC_CVT | VC_FTOI)) : (fc & VC_FTOI) && fitsI32(x->args[0]));
+             (M.wordBits == bits ? (fc & (VC_CVT | VC_FTOI)) : (fc & VC_FTOI) && (x->size == 4 || fitsI32(x->args[0])));
     // f16 to and from f32 lanes, f32 to and from f64 lanes: the accesses convert
     case Op::FConv:
       return (c & VC_HALF) && ((x->ty == laneTy(lane) && x->args[0]->ty == halfTy()) ||
@@ -2819,7 +2819,7 @@ struct Vectorizer : VecBase {
       u32 sz = x->size;
       for (u32 w = sz; w && w < S && (!isVecFloat(lane) || mixed); w *= 2)
         c += U.widenCost;
-    } else if (x->op == Op::FToI && M.wordBits > 8 * S) {
+    } else if (x->op == Op::FToI && M.wordBits > 8 * S && x->size != 4) {
       c += U.cmpCost + 1;
     } else if (x->op == Op::Bswap && !narrow[x->id] && !U.perm) {
       c = U.bswap ? 1 + (x->imm < 8 * S) : x->imm < 8 * S ? 4
@@ -3690,7 +3690,7 @@ struct Vectorizer : VecBase {
       return s ? make(b, Op::ShrL, t, h, k(b, s)) : h;
     }
     // A NaN converted to a signed 64-bit word has zero low bits on these units.
-    if (x->op == Op::FToI && M.wordBits > 8 * S)
+    if (x->op == Op::FToI && M.wordBits > 8 * S && x->size != 4)
       a = mkV(b, Op::And, make(b, Op::FEq, lane, a, a), a);
     if (x->op == Op::UAddSat && x->imm < 8 * S) {
       Inst* s = make(b, Op::Add, t, a, vec(x->args[1]));
