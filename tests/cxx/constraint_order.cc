@@ -46,6 +46,28 @@ struct Eq {
   bool operator==(int x) const { return v == x; }
 };
 
+// their names are those at the templates
+namespace N {
+namespace D {
+template <class I>
+concept It = requires(I i) { *i; };
+template <class I>
+concept In = It<I> && requires(I i) { ++i; };
+}  // namespace D
+template <class T, class U>
+struct P;
+template <class T>
+  requires D::It<T>
+struct P<T, void> {
+  enum { v = 1 };
+};
+template <class T>
+  requires D::In<T>
+struct P<T, void> {
+  enum { v = 2 };
+};
+}  // namespace N
+
 int main() {
   I(f(1.0));
   I(f(1));
@@ -59,5 +81,6 @@ int main() {
   I(M<double>().h());
   I(3 == Eq{3});
   I(3 != Eq{3});
+  I((N::P<int*, void>::v));
   NL;
 }

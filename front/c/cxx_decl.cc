@@ -250,7 +250,7 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
   bool simple = !cv && ((t->isNum() && !t->ed && !mi) || t->kind == Type::Bool || (t->kind == Type::Void && !isFn) ||
                         t->id.rank == 6);
   Sym ks = 0;
-  if (subs && !simple && (cv || mi || t->kind != Type::Struct)) {
+  if (subs && !simple && (cv || mi || t->kind != Type::Struct || complexElemOf(t))) {
     StrBuf key;
     mangleType(key, t, nullptr);
     ks = key.intern();
@@ -2217,7 +2217,10 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         Declor fdc;
         declarator(fsp.ty, fsp.cnst, fdc, fsp.isRef, fsp.isRvalRef);
         if (isFnType(fdc.ty) && fdc.name) {
-          CxxFunc* cf = cxxDeclareFunc(fdc, fsp, curNs, nullptr, MK_NONE, 0);
+          CxxScope* ns = curNs;
+          while (ns->isClass)
+            ns = ns->parent;
+          CxxFunc* cf = cxxDeclareFunc(fdc, fsp, ns, nullptr, MK_NONE, 0);
           cf->friendClass = d;
           if (k() == T_LBRACE) {
             if (cf->fn && cf->fn->pub)
@@ -2564,11 +2567,10 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
           Expr* raw = rt          ? cxxStaticRef(dc, rt, nullptr, sp.isAuto, pre)
                       : sp.isAuto ? rv(assignment())
                                   : cxxStaticInit(dc.ty, dc.loc, pre);
-          if (rt) {
+          if (rt)
             e->ty = rt;
-          } else if (sp.isAuto) {
+          else if (sp.isAuto)
             dc.ty = cxxAutoType(dc.ty, raw->ty->unqual(), dc.loc);
-          }
           gv->ty = dc.ty;
           if (!rt)
             e->ty = dc.ty;
@@ -3590,7 +3592,8 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
   } else {
     Vec<Expr*> args;
     args.push(e);
-    cxxConstruct((CStruct*)t->sd, addrOf(dst, types.ptr(t)), args, l, out);
+    CStruct* d = cxxClassOf(t);
+    cxxConstruct(d, addrOf(dst, types.ptr(d->ty)), args, l, out);
   }
   if (!built) {
     for (Stmt* s : out)

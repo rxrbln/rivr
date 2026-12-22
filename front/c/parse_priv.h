@@ -1706,9 +1706,7 @@ struct CParser {
   void checkReturnAbi(Type* t, const Loc& l) {
     if (unevalDepth)
       return;
-    if (complexElemOf(t) == tldouble)
-      cError(l, "returning complex long double is not supported yet");
-    if (t->plain() == tldouble && !longDouble())
+    if ((t->plain() == tldouble || complexElemOf(t) == tldouble) && !longDouble())
       cError(l, "long double is not supported yet");
   }
 
@@ -2092,8 +2090,11 @@ struct CParser {
     bool bits = isBits(e);
     u32 w = bits ? bitRefs[(u32)e->ival].bits : 0;
     e = rv(e);
-    if (cxx && !bits && isScalar(e->ty))
-      return e->ty->ed || promoted(e->ty) != e->ty ? cast(e, promoted(e->ty)) : e;
+    if (cxx && !bits && isScalar(e->ty)) {
+      Type* p = promoted(e->ty);
+      // a scoped enumeration of bool: compared as its values
+      return e->ty->ed || p != e->ty ? cast(e, p->kind == Type::Bool ? types.ti32 : p) : e;
+    }
     if (cxx && e->ty->ed)
       return enumOf(e->ty)->scoped ? e : cast(e, enumOf(e->ty)->promo);
     if (bits && w <= 32 && e->ty->isInt())
@@ -3373,7 +3374,7 @@ struct CParser {
   void cxxTokText(u32 s, u32 e, const Vec<Pair<Sym, Sym>>& map, StrBuf& t) const;
   u32 cxxNormal(u32 s, u32 e, const Vec<Pair<Sym, Sym>>& map, Vec<Constraint>& out);
   u32 cxxNormalConcept(CxxVarTmpl* c, const Vec<Sym>& args, Vec<Constraint>& out);
-  i32 cxxCmpConstraints(const Vec<CxxTmplParam>* pa, u32 ra, const Vec<CxxTmplParam>* pb, u32 rb);
+  i32 cxxCmpConstraints(const Vec<CxxTmplParam>* pa, u32 ra, CxxScope* sa, const Vec<CxxTmplParam>* pb, u32 rb, CxxScope* sb);
   Expr* cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u16 op, bool post = false);
   CxxFunc* tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l);
   Expr* cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l);
@@ -3668,8 +3669,8 @@ struct CParser {
     return s;
   }
   Expr* cxxPartPtr(CStruct* d, const CStruct::BaseSub& b, Var* tv, const Loc& l);
-  void cxxCollectAdl(Sym name, const Vec<Type*>& argTypes, const Vec<Expr*>* argExprs, Vec<CxxFunc*>& cands,
-                     Vec<CxxFuncTmpl*>* tmpls, bool skipClassScopes = true) const;
+  void cxxCollectAdl(Sym name, const Vec<Type*>& types, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls,
+                     bool lexical = false) const;
   void cxxInitVptrs(CStruct* d, Var* tv, Vec<Stmt*>& ss, const Loc& l);
   void cxxMarkVirtual(CStruct* d);
   void cxxAssignVslots(CStruct* d);

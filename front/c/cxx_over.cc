@@ -438,6 +438,10 @@ bool CParser::cxxBetter(const CxxMatch& a, const CxxMatch& b) {
   }
   if (any)
     return true;
+  auto scopeOf = [](const CxxFunc* f) {
+    const CStruct* c = f->owner ? f->owner : f->friendClass;
+    return c ? c->scope : f->scope;
+  };
   // a null function is a built-in operator, hidden by a declared one of the same parameters
   if (!a.cf || !b.cf)
     return a.cf ? !a.cf->tmpl : b.cf && b.cf->tmpl;
@@ -446,7 +450,7 @@ bool CParser::cxxBetter(const CxxMatch& a, const CxxMatch& b) {
   if (a.cf->tmpl) {
     if (i32 o = cxxOrder(a.cf->tmpl, b.cf->tmpl, a.args))
       return o < 0;
-  } else if (i32 o = cxxCmpConstraints(nullptr, a.cf->reqTok, nullptr, b.cf->reqTok)) {
+  } else if (i32 o = cxxCmpConstraints(nullptr, a.cf->reqTok, scopeOf(a.cf), nullptr, b.cf->reqTok, scopeOf(b.cf))) {
     return o < 0;
   }
   if (a.cf->owner && b.cf->owner && a.cf->owner != b.cf->owner && isBaseOf(b.cf->owner, a.cf->owner))
@@ -1071,7 +1075,7 @@ i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
     return r;
   if (!dots[0] != !dots[1])
     return dots[1] ? -1 : 1;
-  return cxxCmpConstraints(&f->params, f->reqTok, &g->params, g->reqTok);
+  return cxxCmpConstraints(&f->params, f->reqTok, f->scope, &g->params, g->reqTok, g->scope);
 }
 
 // the same for the partial specializations with the arguments at the '<' as and bs
@@ -1099,7 +1103,7 @@ i32 CParser::cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmpl
   }
   if (ok[0] != ok[1])
     return ok[0] ? -1 : 1;
-  return ok[0] ? cxxCmpConstraints(&a.params, a.reqTok, &b.params, b.reqTok) : 0;
+  return ok[0] ? cxxCmpConstraints(&a.params, a.reqTok, scope, &b.params, b.reqTok, scope) : 0;
 }
 
 bool CParser::cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args,
@@ -1231,7 +1235,11 @@ u32 CParser::cxxNormalConcept(CxxVarTmpl* c, const Vec<Sym>& args, Vec<Constrain
       t.put(S(args[k]));
     map.push(makePair(c->params[i].name, t.intern()));
   }
-  return cxxNormal(c->initTok, cxxFindTop(T_SEMI, c->initTok, toks.n), map, out);
+  CxxScope* savedNs = curNs;
+  curNs = c->scope;
+  u32 r = cxxNormal(c->initTok, cxxFindTop(T_SEMI, c->initTok, toks.n), map, out);
+  curNs = savedNs;
+  return r;
 }
 
 // whether q holds wherever all of todo and the atoms known do
@@ -1268,11 +1276,15 @@ static bool implies(const Vec<Constraint>& cs, Vec<u32>& todo, Vec<Sym>& known, 
 }
 
 // below 0 where a's constraints, those of its parameters and its requires-clause, are the stronger ones
-i32 CParser::cxxCmpConstraints(const Vec<CxxTmplParam>* pa, u32 ra, const Vec<CxxTmplParam>* pb, u32 rb) {
+i32 CParser::cxxCmpConstraints(const Vec<CxxTmplParam>* pa, u32 ra, CxxScope* sa, const Vec<CxxTmplParam>* pb, u32 rb, CxxScope* sb) {
   Vec<Constraint> cs;
-  auto normal = [&](const Vec<CxxTmplParam>* ps, u32 req) {
+  // names mean what they do at the declaration
+  auto normal = [&](const Vec<CxxTmplParam>* ps, u32 req, CxxScope* scope) {
     Vec<Pair<Sym, Sym>> map;
     u32 all = 0;
+    CxxScope* savedNs = curNs;
+    const u32 mark = cxxEnter(scope);
+    curNs = scope;
     auto add = [&](u32 c) {
       if (all)
         cs.push(Constraint{T_ANDAND, all - 1, c, 0});
@@ -1303,9 +1315,11 @@ i32 CParser::cxxCmpConstraints(const Vec<CxxTmplParam>* pa, u32 ra, const Vec<Cx
       restorePos(sv);
       add(cxxNormal(req, e, map, cs));
     }
+    leave(mark);
+    curNs = savedNs;
     return all;
   };
-  u32 a = normal(pa, ra), b = normal(pb, rb);
+  u32 a = normal(pa, ra, sa), b = normal(pb, rb, sb);
   if (!a || !b)
     return a ? -1 : b ? 1
                       : 0;
