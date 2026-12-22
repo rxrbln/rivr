@@ -737,11 +737,30 @@ struct Expander : Rewriter {
   RIVR_NOINLINE Inst* fToU(Inst* i) {
     Inst *x = i->args[0], *top = k((i64)(1ull << (W - 1))), *lim = mk(Op::Const, x->ty);
     lim->imm = encodeFloat(x->ty, (double)(1ull << (W - 1)));
-    Inst* s = conv(nullptr, Op::FToI, IT_W, x);
-    Block* join;
-    Block* side = sideBranch(mk(Op::FLe, IT_W, lim, x), join);
-    Inst* t = conv(side, Op::FToI, IT_W, addBlkInst(side, Op::FSub, x->ty, x, lim));
-    return joined(side, join, IT_W, s, addBlkInst(side, Op::Xor, IT_W, t, top));
+    Block *pre = cur, *hi = f->newBlock(), *lo = f->newBlock();
+    Inst* cbr = raw(Op::CondBr, mk(Op::FLe, IT_W, lim, x), nullptr);
+    cbr->tgt[0] = hi;
+    cbr->tgt[1] = lo;
+    Block* join = splitHere(cbr);
+    pre->succs.push(hi);
+    pre->succs.push(lo);
+    hi->preds.push(pre);
+    lo->preds.push(pre);
+    hi->succs.push(join);
+    lo->succs.push(join);
+    join->preds.push(hi);
+    join->preds.push(lo);
+    Inst* t = conv(hi, Op::FToI, IT_W, addBlkInst(hi, Op::FSub, x->ty, x, lim));
+    Inst* hiRes = addBlkInst(hi, Op::Xor, IT_W, t, top);
+    addBlkInst(hi, Op::Br, IT_VOID)->tgt[0] = join;
+    Inst* loRes = conv(lo, Op::FToI, IT_W, x);
+    addBlkInst(lo, Op::Br, IT_VOID)->tgt[0] = join;
+    cur = join;
+    f->cfgEpoch++;
+    Inst* r = mk(Op::Phi, IT_W);
+    addArg(r, hiRes);
+    addArg(r, loRes);
+    return r;
   }
 
   // old = *p; loop: got = cas(p, old, old op v) until got == old (Herlihy,
@@ -1375,9 +1394,9 @@ struct Expander : Rewriter {
       return call(h, i->ty, a);
     }
     case Op::IToF:
-      return i->sign || a->ty != IT_W || has(FT_UITOF) ? nullptr : uToF(i);
+      return i->sign || a->ty != IT_W || i->args.n != 1 || has(FT_UITOF) ? nullptr : uToF(i);
     case Op::FToI:
-      return i->sign || i->ty != IT_W || has(FT_UFTOI) ? nullptr : fToU(i);
+      return i->sign || i->ty != IT_W || i->imm != 0 || has(FT_UFTOI) ? nullptr : fToU(i);
     // without register moves: stored and loaded back through a stack slot
     case Op::Bitcast: {
       if (has(FT_FMOVE))

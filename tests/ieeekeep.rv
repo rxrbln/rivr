@@ -1,3 +1,5 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
 // The scratch reloads before an -mieee keep stay when later code reads them
 // flags: -Wno-duplicated-branches -Wno-unused-variable
 import std;

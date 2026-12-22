@@ -1887,6 +1887,7 @@ RIVR_NOINLINE static void dllHooks(IRModule& M, Obj& o) {
   for (u32 k = 0; k < f->nparams; k++)
     f->paramTy.push(IT_W);
   f->retTy = IT_W;
+  f->retVal = true;
   fillDefaultAbi(M, f);
   M.funcs.push(f);
   Block* b = f->newBlock();

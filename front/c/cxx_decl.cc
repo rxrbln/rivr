@@ -3085,7 +3085,8 @@ void CParser::cxxClassBody(CStruct* d, bool structPacked) {
 
 // are the classes around the member cf complete (its body may use all of them)?
 bool CParser::cxxClassesDone(const CxxFunc* cf) {
-  for (CxxScope* sc = cf->owner ? cf->owner->scope : nullptr; sc; sc = sc->parent)
+  CStruct* cls = cf->owner ? cf->owner : cf->friendClass;
+  for (CxxScope* sc = cls ? cls->scope : nullptr; sc; sc = sc->parent)
     if (sc->isClass && sc->cls && sc->cls->state != 2)
       return false;
   return true;
@@ -3095,6 +3096,8 @@ bool CParser::cxxClassesDone(const CxxFunc* cf) {
 // complete, or null at the end of the file. A template instance defines only
 // its own, others would be parsed among its names and in what tries it
 void CParser::cxxDefinePending(const CStruct* d) {
+  CStruct* savedCls = curClass;
+  u32 savedAt = at;
   bool all = !d || (!d->tmpl && !cSfinaeJmp);
   for (bool done = true; done && cxxPendingBodies.n;) {
     Vec<CxxFunc*> batch = std::move(cxxPendingBodies);
@@ -3103,8 +3106,9 @@ void CParser::cxxDefinePending(const CStruct* d) {
     for (CxxFunc* cf : batch) {
       if (cf->defined)
         continue;
+      CStruct* cls = cf->owner ? cf->owner : cf->friendClass;
       bool own = all;
-      for (CxxScope* sc = cf->owner->scope; sc && !own; sc = sc->parent)
+      for (CxxScope* sc = cls ? cls->scope : nullptr; sc && !own; sc = sc->parent)
         own = sc->cls == d;
       if (!own || !cxxClassesDone(cf)) {
         cxxPendingBodies.push(cf);
@@ -3120,6 +3124,8 @@ void CParser::cxxDefinePending(const CStruct* d) {
       done = true;
     }
   }
+  curClass = savedCls;
+  at = savedAt;
 }
 
 // a temporary e that initializes a d is the object itself (C++17's copy elision)
@@ -3156,6 +3162,8 @@ bool CParser::cxxInitFrom(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, Vec<S
   if (e->k != EK::Block || !e->st || !e->st->body.n || !e->st->tail)
     return false;
   Slice<Stmt*> body = e->st->body;
+  if (body[body.n - 1]->k != SK::Expr || !body[body.n - 1]->e)
+    return false;
   Expr* v = body[body.n - 1]->e;
   auto construct = [&](Expr* x, Vec<Stmt*>& to) {
     Vec<Expr*> one;
@@ -3660,7 +3668,7 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
     for (u32 k = 0; k < e->args.n; k++)
       if (e->args[k] || !cs->isUnion)
         part(field(dst, cs->fields[k].ty, cs->fields[k].off, l), e->args[k], k);
-  } else if (t->kind == Type::Array && isLval(e)) {
+  } else if (t->kind == Type::Array && (isLval(e) || e->cXval)) {
     Var* src = newVar(strtab.internf("__src_%u", statics++), types.ptr(t), l);
     out.push(let(src, addrOf(e, types.ptr(t)), l));
     cxxEmitCopyOrMoveOne(t, dst, deref(nameOf(src, l), l), e->cXval, false, out, l);

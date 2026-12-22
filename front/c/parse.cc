@@ -738,7 +738,11 @@ void CParser::specifiers(Spec& sp) {
     case K__Bool:
     case K_bool: boolean++; continue;
     case K_void: vd++; continue;
-    case K___builtin_va_list: ty = tvalist; continue;
+    case K___builtin_va_list:
+      ty = tvalist;
+      if (T.cc == CC_I386)
+        sp.rank = 3;
+      continue;
     case K__Float16: ty = types.tf16; continue;
     case K_char8_t:
       ty = types.tu8;
@@ -6565,6 +6569,7 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   cxx = isCpp;
   globalNs = A.make<CxxScope>();
   srcLocImplTy = nullptr;
+  fnLocalSeq.clear();
   exprEnums.clear();
   exprTmplSets.clear();
   pmfBound.clear();

@@ -18,38 +18,40 @@ namespace rivr_c {
   X(_Generic) X(__attribute__) X(__asm__) X(__extension__) X(__typeof__) X(__builtin_offsetof) X(__builtin_va_list) \
   X(__builtin_va_start) X(__builtin_va_end) X(__builtin_va_arg) X(__builtin_va_copy) X(_Float16) X(__real__) X(__imag__)
 
-#define CXX_KEYWORDS(X)                                                                                      \
-  X(bool)                                                                                                    \
-  X(true)                                                                                                    \
-  X(false)                                                                                                   \
-  X(nullptr)                                                                                                 \
-  X(class)                                                                                                   \
-  X(public)                                                                                                  \
-  X(private)                                                                                                 \
-  X(protected)                                                                                               \
-  X(this)                                                                                                    \
-  X(virtual)                                                                                                 \
-  X(namespace)                                                                                               \
-  X(using)                                                                                                   \
-  X(new)                                                                                                     \
-  X(delete)                                                                                                  \
-  X(operator)                                                                                                \
-  X(template)                                                                                                \
-  X(typename)                                                                                                \
-  X(explicit)                                                                                                \
-  X(mutable)                                                                                                 \
-  X(friend)                                                                                                  \
-  X(static_cast)                                                                                             \
-  X(reinterpret_cast)                                                                                        \
-  X(const_cast)                                                                                              \
-  X(dynamic_cast)                                                                                            \
-  X(typeid)                                                                                                  \
-  X(try)                                                                                                     \
-  X(catch)                                                                                                   \
-  X(throw)                                                                                                   \
-      X(static_assert) X(constexpr) X(consteval) X(constinit) X(decltype)                                    \
-          X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
-              X(wchar_t) X(concept) X(requires)
+#define CXX_KEYWORDS(X)                                                                                  \
+  X(bool)                                                                                                \
+  X(true)                                                                                                \
+  X(false)                                                                                               \
+  X(nullptr)                                                                                             \
+  X(class)                                                                                               \
+  X(public)                                                                                              \
+  X(private)                                                                                             \
+  X(protected)                                                                                           \
+  X(this)                                                                                                \
+  X(virtual)                                                                                             \
+  X(namespace)                                                                                           \
+  X(using)                                                                                               \
+  X(new)                                                                                                 \
+  X(delete)                                                                                              \
+  X(operator)                                                                                            \
+  X(template)                                                                                            \
+  X(typename)                                                                                            \
+  X(explicit)                                                                                            \
+  X(mutable)                                                                                             \
+  X(friend)                                                                                              \
+  X(static_cast)                                                                                         \
+  X(reinterpret_cast)                                                                                    \
+  X(const_cast)                                                                                          \
+  X(dynamic_cast)                                                                                        \
+  X(typeid)                                                                                              \
+  X(try)                                                                                                 \
+  X(catch)                                                                                               \
+  X(throw)                                                                                               \
+  X(static_assert)                                                                                       \
+  X(constexpr)                                                                                           \
+  X(consteval) X(constinit) X(decltype)                                                                  \
+      X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
+          X(wchar_t) X(concept) X(requires)
 
 enum Kw : u8 {
   K_NONE,
@@ -2197,6 +2199,7 @@ struct CParser {
     v->name = f->name;
     v->loc = f->loc;
     v->pub = v->variant = true;
+    v->returnsTwice = f->returnsTwice;
     v->ty = t;
     v->ret = t->elem;
     addFunc(v);
@@ -3578,12 +3581,30 @@ struct CParser {
   }
   // each file has its own copies of C++ functions and variables, with its own
   // types; joinCopies() makes them one, as a linker
+  static bool hasStruct(Type* t) {
+    if (!t)
+      return false;
+    t = t->plain();
+    if (t->kind == Type::Struct)
+      return true;
+    if (t->kind == Type::Ptr || t->kind == Type::Array)
+      return hasStruct(t->elem);
+    if (t->kind == Type::Fn) {
+      if (hasStruct(t->elem))
+        return true;
+      for (Type* p : t->params)
+        if (hasStruct(p))
+          return true;
+    }
+    return false;
+  }
   void nextFile() {
     for (Extern* x : externs) {
       if (!x || (!x->fn && !x->var))
         continue;
       bool weak = (x->fn && x->fn->weak) || (x->var && x->var->weak);
-      if (!weak && !isCxxName(x->name))
+      bool cls = cxx && ((x->fn && hasStruct(x->fn->ty)) || (x->var && hasStruct(x->var->ty)));
+      if (!weak && !isCxxName(x->name) && !cls)
         continue;
       finish(x);
       Extern y;

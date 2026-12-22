@@ -2140,8 +2140,14 @@ struct Lower {
     }
     Inst* a = addr(v);
     inExprBlock--;
-    if (own)
+    if (own) {
       pushTempDtor(v->ty->plain()->sd->dtor, a);
+      u32 dst = mark;
+      for (u32 k = mark; k < defers.n; k++)
+        if (!defers[k] || defers[k]->var != v->var)
+          defers[dst++] = defers[k];
+      defers.resize(dst);
+    }
     runDefers(mark);
     defers.resize(mark);
     endVars(vmark);

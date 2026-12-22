@@ -201,6 +201,16 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
     case EK::StructLit: {
       const StructDecl* sd = e->ty->plain()->sd;
       i32 oid = st.newObj();
+      auto poison = [&](auto& self, u64 off, Type* ft) -> void {
+        if (isStruct(ft)) {
+          for (const Field& fl : ft->plain()->sd->fields)
+            self(self, off + fl.off, fl.ty);
+        } else {
+          CVal bad;
+          bad.valid = false;
+          st.setField((u32)oid, off, bad);
+        }
+      };
       for (u32 k = 0; k < e->args.n && k < sd->fields.n; k++) {
         CVal v;
         if (!e->args[k])
@@ -210,8 +220,7 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         if (!selfE(selfE, selfS, fr, e->args[k], v) || !put(oid, sd->fields[k].off, v, sd->fields[k].ty)) {
           if (st.writes != w)
             return false;
-          v.valid = false;
-          st.setField((u32)oid, sd->fields[k].off, v);
+          poison(poison, sd->fields[k].off, sd->fields[k].ty);
         }
       }
       val = CVal{0, nullptr, 0, oid};
