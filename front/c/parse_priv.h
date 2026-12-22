@@ -4029,7 +4029,8 @@ struct CParser {
     bool sfinae = allowFail || (ftmpls.n + nonTmpls.n > 1) || cSfinaeJmp != nullptr;
     cxxAddInstances(ftmpls, explicitArgs, args, l, sfinae, implicit, allCands);
     CxxFunc* best = cxxResolveOverload(allCands, args, lv, cs, l, name, allowFail, objConst, objVol, objRval, implicit);
-    if (best && best->isTmplInst && !best->defined && (best->bodyTok || best->initListTok))
+    // (a constructor by its call: this may be a candidate's conversion)
+    if (best && best->member != MK_CTOR && best->isTmplInst && !best->defined && best->bodyTok)
       cxxDefineTmplFuncBody(best);
     return best;
   }

@@ -47,6 +47,16 @@ struct F {
   friend bool operator==(const F& a, const F& b) { return a.v == b.v; }
 };
 
+// a candidate's converting constructor is not defined before it is chosen
+struct Any {
+  int v;
+  template <class T>
+  Any(T t) : v((int)t) {}
+};
+struct Opaque {};
+bool operator<(Any a, Any b) { return a.v < b.v; }
+bool operator<(Opaque, Opaque) { return true; }
+
 int main() {
   O o;
   const O c;
@@ -83,5 +93,8 @@ int main() {
   I(*(r + 2));
   I(F(3) == 3);
   I(4 == F(3));
+  NL;
+  I(Opaque() < Opaque());
+  I(Any(3) < 2.5);
   NL;
 }
