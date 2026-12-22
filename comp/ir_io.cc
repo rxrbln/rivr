@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 4;
+constexpr u32 RVIR_VERSION = 5;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -415,7 +415,8 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
   u32 ffl = c.u32v((f->retVal ? 1u : 0) | (f->inlineHint ? 2u : 0) | (f->exported ? 4u : 0) |
                    (f->cConv ? 8u : 0) | (f->sret ? 16u : 0) | (f->hasAlloca ? 32u : 0) |
                    (f->variadic ? 64u : 0) | (f->isConst ? 128u : 0) | (f->isPure ? 256u : 0) |
-                   (f->returnsTwice ? 512u : 0));
+                   (f->returnsTwice ? 512u : 0) | (f->weak ? 1024u : 0) | (f->noinline ? 2048u : 0) |
+                   (f->undef ? 4096u : 0));
   if (!c.write) {
     c.chk(f->index == fi && f->retTy <= IT_VF16);
     f->retVal = (ffl & 1) != 0;
@@ -428,6 +429,9 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
     f->isConst = (ffl & 128) != 0;
     f->isPure = (ffl & 256) != 0;
     f->returnsTwice = (ffl & 512) != 0;
+    f->weak = (ffl & 1024) != 0;
+    f->noinline = (ffl & 2048) != 0;
+    f->undef = (ffl & 4096) != 0;
   }
   f->dbgRet = (i32)c.svar(f->dbgRet);
   if (!c.write && hasDbg)
@@ -621,6 +625,8 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
           c.chk(na == b->preds.n);
         else if (i->op == Op::Switch)
           c.chk(na == b->succs.n);
+        else if (i->op == Op::Syscall)
+          c.chk(na || M.imports.n);
         c.argCounts.push(na);
         for (u32 j = 0; j < na; j++)
           c.argIds.push(c.u32v());
@@ -688,7 +694,7 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
     a.clobCC = (fl & 4) != 0;
   }
 
-  u32 nglob = c.cnt(M.globals.n, 8);
+  u32 nglob = c.cnt(M.globals.n, 10);
   if (!c.write)
     M.globals.resize(nglob);
   for (u32 k = 0; k < nglob; k++) {
@@ -697,6 +703,8 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
     g.section = c.sym(g.section);
     g.sect = c.u8b(g.sect);
     g.exported = c.flag(g.exported);
+    g.weak = c.flag(g.weak);
+    g.hidden = c.flag(g.hidden);
     g.undef = c.flag(g.undef);
     g.tls = c.flag(g.tls);
     g.align = c.u32v(g.align);
