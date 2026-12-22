@@ -670,6 +670,12 @@ struct Sel : ISel {
       putU(CSET, v(i), fcmp(i));
       break;
     case ::Op::IToF: putI(i->sign ? SCVTF : UCVTF, v(i), reg(a), ftype(i->ty)); break;
+    case ::Op::FRint: {  // frinti, fcvtzs
+      u32 r = newV(RC_FP);
+      putI(FRINT, r, reg(a), t | 15 << 4);
+      putI(FCVTZS, v(i), r, t);
+      break;
+    }
     case ::Op::FToI: putI(i->sign ? FCVTZS : FCVTZU, v(i), reg(a), t); break;
     case ::Op::FConv: putI(FCVT, v(i), reg(a), ftype(i->ty) | t << 4); break;
     default: fatal("internal: bad float operation");

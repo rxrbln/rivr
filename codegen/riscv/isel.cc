@@ -539,6 +539,7 @@ struct Sel : ISel {
     }
     case ::Op::IToF: putI(FCVT_FI, v(i), reg(a), fpFmt(i->ty) | (i->sign ? 0 : 0x10)); break;
     case ::Op::FToI: putI(FCVT_IF, v(i), reg(a), fmt | (i->sign ? 0 : 0x10)); break;
+    case ::Op::FRint: putI(FCVT_IF, v(i), reg(a), fmt | 0x20); break;  // the dynamic mode
     case ::Op::FConv: putI(FCVT_FF, v(i), reg(a), fpFmt(i->ty) | fmt << 4); break;
     default: fatal("internal: bad float operation");
     }

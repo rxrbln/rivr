@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 11;
+constexpr u32 RVIR_VERSION = 12;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -291,6 +291,7 @@ RIVR_NOINLINE void opArgBounds(Op op, u32& lo, u32& hi) {
   case Op::FSqrt:
   case Op::FAbs:
   case Op::FRound:
+  case Op::FRint:
   case Op::Bitcast:
   case Op::Ext64:
   case Op::Trunc64:

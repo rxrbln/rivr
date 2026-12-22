@@ -100,6 +100,8 @@ enum class Op : u8 {
   // args[0] rounded to an integral value of its float type by the FRoundMode
   // imm (IEEE 754 roundToIntegral: NaN, infinities and signed zeros kept)
   FRound,
+  // args[0] as a signed word, rounded in the current rounding mode (C's lrint, FT_FRINT)
+  FRint,
   // the bits of args[0] as ty: a float as the integer of its width (zero
   // extended in a word), or an integer's low bits as the float ty
   Bitcast,
@@ -721,7 +723,8 @@ enum Feature : u64 {
   FT_UITOF = 1ull << 53,          // IToF of an unsigned word (else expanded)
   FT_UFTOI = 1ull << 54,          // FToI to an unsigned word (else expanded)
   FT_PREFETCH_OP = 1ull << 55,    // Prefetch written in the source (FT_PREFETCH: also made for loops)
-  FT_LAST = FT_PREFETCH_OP,
+  FT_FRINT = 1ull << 56,          // FRint
+  FT_LAST = FT_FRINT,
 };
 // a fused multiply-add instruction for float type ty
 // atomic operations of words: the target's or its runtime helpers'
@@ -977,6 +980,7 @@ struct IRModule {
   bool minMax = true;        // float minima and maxima in lanes, a zero result's sign any (but -fno-associative-math)
   bool fast = false;         // -ffast-math: approximate division and square root (VC_FAPPROX)
   bool wrapv = false;        // -fwrapv: signed overflow is defined in C
+  bool mathErrno = true;     // C's sqrt sets errno for negative arguments
   bool strictAlias = false;  // -fstrict-aliasing: TypeClass disambiguates (-O2)
   u32 wordBits = 64;         // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   // the width of addresses (ObjTarget::ptrBits): narrower than the word, a
@@ -1053,7 +1057,7 @@ u32 findGlobal(const IRModule& m, Sym name);
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
 inline bool isCall(Op o) { return o == Op::Call || o == Op::CallInd; }
 inline bool isFloatOp(Op o) {
-  return (o >= Op::FAdd && o <= Op::FLe) || (o >= Op::IToF && o <= Op::FConv) || (o >= Op::FSqrt && o <= Op::FMA) || o == Op::FRound;
+  return (o >= Op::FAdd && o <= Op::FLe) || (o >= Op::IToF && o <= Op::FConv) || (o >= Op::FSqrt && o <= Op::FMA) || o == Op::FRound || o == Op::FRint;
 }
 inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
 // writes to memory besides Store and VStore (the atomics also read)

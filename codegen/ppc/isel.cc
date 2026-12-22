@@ -851,18 +851,21 @@ struct Sel : ISel {
       }
     // unsigned words without fpcvt are expand.cc's
     case ::Op::FToI:
+    case ::Op::FRint: {
+      bool rnd = i->op == ::Op::FRint;
       if (w32) {
         u32 t = newV(RC_FP), sl = cvtSlot();
-        putI(FCTIWZ, t, reg(a), 0);
+        putI(rnd ? FCTIW : FCTIWZ, t, reg(a), 0);
         atSlot(putS(STFD, R1, t, 0), 0, sl);
         atSlot(putI(LWZ, v(i), R1, 0), be ? 4 : 0, sl);
         break;
       } else {
         u32 t = newV(RC_FP);
-        putI(FCTIDZ, t, reg(a), i->sign ? 0 : 2);
+        putI(rnd ? FCTID : FCTIDZ, t, reg(a), rnd || i->sign ? 0 : 2);
         toGpr(t, v(i));
         break;
       }
+    }
     // singles already are in double format
     case ::Op::FConv:
       if (i->ty == IT_F32)

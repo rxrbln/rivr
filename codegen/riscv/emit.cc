@@ -699,7 +699,7 @@ static constexpr char fpNames[] =
     "fs8\0fs9\0fs10\0fs11\0ft8\0ft9\0ft10\0ft11\0";
 static_assert(countStrs(fpNames) == 32, "fpNames");
 
-static constexpr u64 floatOps = FT_UITOF | FT_UFTOI | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;
+static constexpr u64 floatOps = FT_UITOF | FT_UFTOI | FT_FRINT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;
 
 static constexpr char abiNames[] =
     "zero\0ra\0sp\0gp\0tp\0t0\0t1\0t2\0"
@@ -2133,7 +2133,8 @@ struct RvEmitter : Emitter {
       default: rs2 = m.r[2];
       }
       // fli: the table index in the rs1 field
-      u32 rs1 = m.op == FLI ? (u32)(m.imm >> 8) : m.r[1], rm = m.op == FROUND ? (u32)(m.imm >> 4) & 7 : in.f3;
+      u32 rs1 = m.op == FLI ? (u32)(m.imm >> 8) : m.r[1], rm = m.op == FROUND ? (u32)(m.imm >> 4) & 7 : m.op == FCVT_IF && m.imm & 0x20 ? 7
+                                                                                                                                        : in.f3;
       b32(0x53 | (m.r[0] & 31) << 7 | rm << 12 | (rs1 & 31) << 15 | (rs2 & 31) << 20 |
           ((u32)in.f7 << 2 | fmt) << 25);
       break;

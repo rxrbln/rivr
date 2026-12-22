@@ -16,6 +16,7 @@ struct CompileOptions {
   bool contract = true;    // -ffp-contract=fast (off: false)
   i8 assoc = -1;           // -f[no-]associative-math; -1: from -O3 on, or -ffast-math
   bool fast = false;       // -ffast-math
+  bool mathErrno = true;   // -fno-math-errno: C's sqrt need not set errno
   bool noInline = false;   // -fno-inline
   bool noLoopVec = false;  // -fno-tree-vectorize
   bool noSlp = false;      // -fno-tree-slp-vectorize

@@ -1086,8 +1086,7 @@ struct Lower {
     case BI_ABS:
       if (!s)
         return a;
-      return ty == IT_W ? norm(un(Op::Abs, a), t)
-                        : norm(select(bin(Op::LtS, a, icnst(0, ty)), un(Op::Neg, a), a, ty), t);
+      return intAbs(a, t);
     case BI_MIN:
       return ty == IT_W ? bin(s ? Op::SMin : Op::UMin, a, b)
                         : select(bin(s ? Op::LtS : Op::LtU, a, b), a, b, ty);
@@ -1095,6 +1094,115 @@ struct Lower {
       return ty == IT_W ? bin(s ? Op::SMax : Op::UMax, a, b)
                         : select(bin(s ? Op::LtS : Op::LtU, b, a), a, b, ty);
     }
+  }
+
+  Inst* intAbs(Inst* a, Type* t) {
+    u8 ty = ity(t);
+    return norm(ty == IT_W ? un(Op::Abs, a) : select(bin(Op::LtS, a, icnst(0, ty)), un(Op::Neg, a), a, ty), t);
+  }
+
+  // C library functions that are an operation of the target, by name and type
+  struct LibOp {
+    const char* name;
+    Op op;
+    u8 ty, nargs;
+    u8 mode;  // FRoundMode
+  };
+  static constexpr LibOp libOps[] = {
+      {"abs", Op::Abs, IT_W, 1, 0},
+      {"labs", Op::Abs, IT_W, 1, 0},
+      {"llabs", Op::Abs, IT_W, 1, 0},
+      {"fabs", Op::FAbs, IT_F64, 1, 0},
+      {"fabsf", Op::FAbs, IT_F32, 1, 0},
+      {"sqrt", Op::FSqrt, IT_F64, 1, 0},
+      {"sqrtf", Op::FSqrt, IT_F32, 1, 0},
+      {"fma", Op::FMA, IT_F64, 3, 0},
+      {"fmaf", Op::FMA, IT_F32, 3, 0},
+      {"lrint", Op::FRint, IT_F64, 1, 0},
+      {"lrintf", Op::FRint, IT_F32, 1, 0},
+      {"llrint", Op::FRint, IT_F64, 1, 0},
+      {"llrintf", Op::FRint, IT_F32, 1, 0},
+      {"trunc", Op::FRound, IT_F64, 1, FR_TRUNC},
+      {"truncf", Op::FRound, IT_F32, 1, FR_TRUNC},
+      {"floor", Op::FRound, IT_F64, 1, FR_FLOOR},
+      {"floorf", Op::FRound, IT_F32, 1, FR_FLOOR},
+      {"ceil", Op::FRound, IT_F64, 1, FR_CEIL},
+      {"ceilf", Op::FRound, IT_F32, 1, FR_CEIL},
+      {"round", Op::FRound, IT_F64, 1, FR_ROUND},
+      {"roundf", Op::FRound, IT_F32, 1, FR_ROUND},
+  };
+  Vec<u8> libOf;  // by name: its index in libOps + 1
+  RIVR_NOINLINE const LibOp* libOp(Func* g) {
+    if (!libOf.n)
+      for (u32 k = 0; k < countof(libOps); k++) {
+        ::Sym s = strtab.intern(libOps[k].name);
+        if (libOf.n <= s)
+          libOf.resize(s + 1);
+        libOf[s] = (u8)(k + 1);
+      }
+    if (g->name >= libOf.n || !libOf[g->name])
+      return nullptr;
+    const LibOp& o = libOps[libOf[g->name] - 1];
+    Type* ft = g->ty;
+    if (ft->params.n != o.nargs)
+      return nullptr;
+    Type *t = ft->params[0], *r = ft->elem;
+    if (o.op == Op::FRint ? !r->isInt() || ity(r) != IT_W : r != t)
+      return nullptr;
+    for (Type* p : ft->params)
+      if (p != t)
+        return nullptr;
+    if (o.op == Op::Abs)
+      return t->isInt() && t->sign && t->bits >= 32 ? &o : nullptr;
+    if (!t->isFloat() || ity(t) != o.ty)
+      return nullptr;
+    bool has = o.op == Op::FSqrt    ? (M.features & FT_FSQRT) != 0
+               : o.op == Op::FMA    ? hasFMA(M.features, o.ty)
+               : o.op == Op::FRound ? (M.features & FT_FROUND) && M.froundModes >> o.mode & 1
+               : o.op == Op::FRint  ? (M.features & FT_FRINT) != 0
+                                    : true;
+    return has ? &o : nullptr;
+  }
+  // null: the call itself (sqrt sets errno for negative arguments, only they
+  // need it then)
+  RIVR_NOINLINE Inst* libCall(Expr* e) {
+    const LibOp* o = libOp(e->fn);
+    if (!o || (o->op == Op::FSqrt && M.mathErrno && M.size))
+      return nullptr;
+    Inst* a[3] = {};
+    for (u32 k = 0; k < o->nargs; k++)
+      a[k] = rval(e->args[k]);
+    if (o->op == Op::Abs)
+      return intAbs(a[0], e->fn->ty->elem);
+    if (o->op == Op::FSqrt && M.mathErrno) {
+      u32 tv = newTemp(o->ty);
+      Block* e0 = cur;
+      u32 d0 = defs;
+      Block *lib = newBlock(false), *join = newBlock(false);
+      Inst* r = emit(Op::FSqrt, a[0]);
+      r->ty = o->ty;
+      writeVar(tv, cur, r);
+      condbr(fbin(Op::FLt, a[0], fconst(0, o->ty)), lib, join);
+      seal(lib);
+      cur = lib;
+      Inst* c = emit(Op::Call, a[0]);
+      c->imm = e->fn->index;
+      c->ty = o->ty;
+      writeVar(tv, cur, c);
+      br(join);
+      region(e0, d0, join);
+      seal(join);
+      cur = join;
+      return readVar(tv, join);
+    }
+    if (o->op == Op::FRint)
+      return norm(emit(Op::FRint, a[0]), e->fn->ty->elem);
+    Inst* i = emit(o->op, a[0], a[1]);
+    if (a[2])
+      addArg(i, a[2]);
+    i->ty = o->ty;
+    i->imm = o->mode;
+    return i;
   }
 
   // value conversions between integer and float, and between float widths
@@ -2485,6 +2593,9 @@ struct Lower {
       mem.clear();
       return isWideTy(ity(e->ty)) ? conv(Op::Ext64, c, ity(e->ty), true) : c;
     }
+    if (e->fn && !e->fn->body)
+      if (Inst* r = libCall(e))
+        return r;
     // direct, or through a function value (its target first)
     Type* ft = e->fn ? e->fn->ty : e->a->ty->plain();
     u32 si = e->fn ? 0 : sigOfType(ft);

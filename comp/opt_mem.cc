@@ -2683,10 +2683,6 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
   ::Sym sStrcmp = strtab.intern("strcmp");
   ::Sym sStrncmp = strtab.intern("strncmp");
   ::Sym sStrchr = strtab.intern("strchr");
-  ::Sym sFabs = strtab.intern("fabs");
-  ::Sym sFabsf = strtab.intern("fabsf");
-  ::Sym sFma = strtab.intern("fma");
-  ::Sym sFmaf = strtab.intern("fmaf");
 
   auto roString = [&](Inst* p, const u8*& data, u64& len) -> bool {
     i64 off = 0;
@@ -2749,23 +2745,6 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
       if (callee->blocks.n)
         continue;
       ::Sym nm = callee->name;
-      if ((nm == sFabs && i->ty == IT_F64 && i->args.n == 1 && i->args[0]->ty == IT_F64) ||
-          (nm == sFabsf && i->ty == IT_F32 && i->args.n == 1 && i->args[0]->ty == IT_F32)) {
-        Inst* r = insertAt(b, j, Op::FAbs, i->ty, i->loc, i->args[0]);
-        j++;
-        replace(i, r);
-        continue;
-      }
-      if ((M.features & FT_FMA) &&
-          ((nm == sFma && i->ty == IT_F64 && i->args.n == 3 && i->args[0]->ty == IT_F64 && i->args[1]->ty == IT_F64 &&
-            i->args[2]->ty == IT_F64) ||
-           (nm == sFmaf && i->ty == IT_F32 && i->args.n == 3 && i->args[0]->ty == IT_F32 && i->args[1]->ty == IT_F32 &&
-            i->args[2]->ty == IT_F32))) {
-        Inst* r = insertAt(b, j, Op::FMA, i->ty, i->loc, i->args[0], i->args[1], i->args[2]);
-        j++;
-        replace(i, r);
-        continue;
-      }
       if (i->ty != IT_W)
         continue;
       bool isCopy = nm == sMemcpy && i->args.n == 3;

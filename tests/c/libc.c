@@ -1,6 +1,7 @@
 /* C with the system's headers and library, as an object for the system's linker */
 #include <ctype.h>
 #include <errno.h>
+#include <fenv.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -58,6 +59,28 @@ static int byLength(const void* a, const void* b) {
   compares++;
   size_t n = strlen(x), m = strlen(y);
   return n != m ? (n > m) - (n < m) : strcmp(x, y);
+}
+
+/* library functions that are operations: sqrt sets errno, memory is the call's */
+__attribute__((noinline)) static double root(double* p, double y) {
+  p[0] = y;
+  double r = sqrt(p[1]);
+  p[0] += r != r ? 1 : r;
+  return p[0] * 2;
+}
+__attribute__((noinline)) static float rootf(float x) { return sqrtf(x) + 1; }
+__attribute__((noinline)) static void rounds(double x) {
+  float f = (float)x;
+  double m[2] = {0, x};
+  errno = 0;
+  double r = root(m, 3);
+  int e = errno == EDOM;
+  errno = 0;
+  float rf = rootf(f);
+  printf("%.9g %.6g %d %d", r, rf != rf ? 0 : rf, e, errno == EDOM);
+  printf(" %g %g %g %g %g", trunc(x), floor(x), ceil(x), round(x), fabs(x));
+  printf(" %ld %ld %lld %lld", lrint(x), lrintf(f < 1e9f ? f : 0), llrint(x * 3), llrintf(f / 3));
+  printf(" %g %g %g %g %g %g\n", truncf(f), floorf(f), ceilf(f), roundf(f), fabsf(f), fma(x, x, 1));
 }
 
 typedef struct Entry {
@@ -178,6 +201,12 @@ int main(int argc, char** argv) {
            (strcmp("abc", "abd") < 0) + (strcmp("abd", "abc") > 0) * 2 + (strcmp("abc", "abc") == 0) * 4);
   }
   printf("copies %d\n", copies());
+  fesetround(FE_UPWARD);
+  printf("up %ld %ld\n", lrint(ctor_sum + 0.25), lrintf(-1.75f));
+  fesetround(FE_TONEAREST);
+  static const double ds[] = {0.0, -0.0, 2.25, -2.5, 0.5, -0.5, 1e10, 7.75, 3.5, -1.5};
+  for (size_t i = 0; i < sizeof ds / sizeof *ds; i++)
+    rounds(ds[i]);
   fputs("done\n", stdout);
   return fflush(stdout) ? EXIT_FAILURE : 0;
 }

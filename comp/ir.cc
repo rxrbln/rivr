@@ -129,6 +129,7 @@ static constexpr char opNames[] =
     "fmax\0"
     "fma\0"
     "fround\0"
+    "frint\0"
     "bitcast\0"
     "ext64\0"
     "trunc64\0"
@@ -241,6 +242,7 @@ const char* featureName(u64 bit) {
   case FT_ZBYTES: return "zbytes";
   case FT_UITOF: return "uitof";
   case FT_UFTOI: return "uftoi";
+  case FT_FRINT: return "frint";
   default: return "?";
   }
 }

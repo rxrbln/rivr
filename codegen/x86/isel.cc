@@ -404,6 +404,7 @@ struct Sel : ISel {
         putSse1(VCVTUSI2F, v(i), reg(a), q);
       break;
     }
+    case ::Op::FRint: putSse1(CVTF2SI, v(i), reg(a), p); break;
     case ::Op::FToI: {
       if (i->sign && memLoad(a)) {
         putMemLoad(CVTTF2SIM, v(i), a, p);

@@ -63,6 +63,8 @@ static void usage() {
           "                and approximate division and square root: a last-bit\n"
           "                difference, infinities, NaNs, denormals and the sign of\n"
           "                zero not as IEEE (vector lanes of 3DNow!; default off)\n"
+          "  -f[no-]math-errno  C's sqrt sets errno for negative arguments (default\n"
+          "                on, off with -ffast-math)\n"
           "  -f[no-]strict-aliasing  accesses of different scalar types (integers\n"
           "                and pointers by width, floats by width; not bytes or union\n"
           "                members) never overlap, from -O2 on (default there)\n"
@@ -252,6 +254,8 @@ extern "C"
       {"-ffp-contract=off", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.contract)},
       {"-ffast-math", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.fast)},
       {"-fno-fast-math", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.fast)},
+      {"-fmath-errno", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.mathErrno)},
+      {"-fno-math-errno", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.mathErrno)},
       {"-fno-inline", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.noInline)},
       {"-fno-tree-vectorize", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.noLoopVec)},
       {"-fno-tree-slp-vectorize", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.noSlp)},

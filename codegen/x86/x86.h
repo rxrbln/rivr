@@ -172,6 +172,7 @@ enum Op : u16 {
   CVTSI2F,
   VCVTUSI2F,  // AVX-512F: u64 to f32 or f64
   CVTTF2SI,   // d, s with a 64-bit integer side
+  CVTF2SI,    // rounded in the current mode
   CVTF2F,     // d, s; imm = source precision
   MOVQ_FX,
   MOVQ_XF,  // bit moves between register files

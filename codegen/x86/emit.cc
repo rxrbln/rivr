@@ -87,6 +87,7 @@ static constexpr char names[] =
     "cvtsi2f\0"
     "vcvtusi2f\0"
     "cvttf2si\0"
+    "cvtf2si\0"
     "cvtf2f\0"
     "movq.fx\0"
     "movq.xf\0"
@@ -429,7 +430,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   elfMachine = 62;  // EM_X86_64
   // FT_ANDN: two-operand code gains nothing from the form without it
   fences = FENCES_TSO;
-  features = FT_PREFETCH_OP | FT_ATOMIC | FT_ATOMIC_NARROW | FT_ANDN | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CLZNZ | FT_CTZ | FT_COUNT32 | FT_UADDSAT | FT_ABS | FT_MULHS | FT_REP_MEM | FT_CARRY;
+  features = FT_PREFETCH_OP | FT_FRINT | FT_ATOMIC | FT_ATOMIC_NARROW | FT_ANDN | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CLZNZ | FT_CTZ | FT_COUNT32 | FT_UADDSAT | FT_ABS | FT_MULHS | FT_REP_MEM | FT_CARRY;
   // SSE2, baseline x86-64: no byte shifts, no 64-bit multiplication, less
   // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
   vec.bytes = 16;
@@ -808,6 +809,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
       {CVTSI2F, scOp(OC_FADD)},
       {VCVTUSI2F, scOp(OC_FADD)},
       {CVTTF2SI, scOp(OC_FADD)},
+      {CVTF2SI, scOp(OC_FADD)},
       {CVTTPS2DQ, scOp(OC_FADD)},
       {CVTDQ2PS, scOp(OC_FADD)},
       {RSQRTPS, scOp(OC_FADD)},
@@ -3205,6 +3207,7 @@ struct X64Emitter : Emitter {
         {CVTSI2F, 0x2A, (8 << 4) | 7},
         {CVTSI2FM, 0x2A, (8 << 4) | 8},
         {CVTTF2SI, 0x2C, (8 << 4) | 9},
+        {CVTF2SI, 0x2D, (8 << 4) | 9},
         {CVTTF2SIM, 0x2C, (8 << 4) | 10},
         {STF, 0x11, (8 << 4) | 11},
         {MOVQ_ST, 0xD6, (8 << 4) | 12},

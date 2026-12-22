@@ -101,7 +101,7 @@ enum Op : u16 {
   FLE,      // int rd
   FCVT_FF,  // imm = dst fmt | src fmt << 4
   FCVT_FI,
-  FCVT_IF,  // float from int, int from float; imm = fmt | unsigned << 4
+  FCVT_IF,  // float from int, int from float; imm = fmt | unsigned << 4 | rounded << 5
   FMV_FX,
   FMV_XF,  // bit moves between register files
   FLI,     // Zfa: d = table entry; imm = fmt | index << 8

@@ -83,6 +83,7 @@ static constexpr char names[] =
     "fcmpu\0"
     "fcfid\0"
     "fctidz\0"
+    "fctid\0"
     "mtvsrd\0"
     "mfvsrd\0"
     "mullw\0"
@@ -110,6 +111,7 @@ static constexpr char names[] =
     "cmplwi\0"
     "xoris\0"
     "fctiwz\0"
+    "fctiw\0"
     "stwu\0"
     "rotlw\0"
     "rotld\0"
@@ -324,7 +326,7 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   // without a vector unit: lanes in integer words
   wordLanes = 12;
   fences = FENCES_ALL & ~(1u << FENCE_POST_STORE);
-  features = FT_PREFETCH_OP | (w32 ? (u64)FT_UITOF : 0ull) | FT_ATOMIC | FT_ANDN | FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
+  features = FT_PREFETCH_OP | FT_FRINT | (w32 ? (u64)FT_UITOF : 0ull) | FT_ATOMIC | FT_ANDN | FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
              FT_FDIV | FT_INDEXED | FT_CLOOP | FT_CLZ | FT_COUNT32 | FT_MULHS | (w32 ? (u64)FT_CARRY : 0ull);
   // X-form indexed accesses: the index unscaled
   addr.index(1);
@@ -660,7 +662,9 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
       {FRSP, scOp(OC_FADD)},
       {FCFID, scOp(OC_FADD)},
       {FCTIDZ, scOp(OC_FADD)},
+      {FCTID, scOp(OC_FADD)},
       {FCTIWZ, scOp(OC_FADD)},
+      {FCTIW, scOp(OC_FADD)},
       {FRI, scOp(OC_FADD)},
       {P_FMV, scOp(OC_FADD)},
       {FCMPU, scOp(OC_FADD, 0, 1)},
@@ -1299,10 +1303,12 @@ struct PpcEmitter : Emitter {
         {FABS, 264, EF_FP1},
         {FRSP, 12, EF_FP1},
         {FCTIWZ, 15, EF_FP1},
+        {FCTIW, 14, EF_FP1},
         {P_FMV, 72, EF_FP1},
         {FSQRT, 22 | 1 << 10, EF_FP1},
         {FCFID, 846 | 3 << 10, EF_FP1},
         {FCTIDZ, 815 | 2 << 10, EF_FP1},
+        {FCTID, 814, EF_FP1},
         {FRI, 392 | 4 << 10, EF_FP1},
         {FADD, 21, EF_FP2},
         {FSUB, 20, EF_FP2},

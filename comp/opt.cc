@@ -193,6 +193,7 @@ bool Opt::unary(Op o) {
   case Op::FSqrt:
   case Op::FAbs:
   case Op::FRound:
+  case Op::FRint:
   case Op::Ext64:
   case Op::Trunc64:
   case Op::Bitcast:

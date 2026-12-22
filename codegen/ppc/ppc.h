@@ -98,6 +98,7 @@ enum Op : u16 {
   FCMPU,  // a, b into cr0
   FCFID,
   FCTIDZ,  // d, a in FPRs; imm = single | unsigned << 1
+  FCTID,   // rounded in the current mode
   MTVSRD,
   MFVSRD,  // bit moves between register files (POWER8)
   // 32-bit words (classic 32-bit PowerPC)
@@ -126,7 +127,8 @@ enum Op : u16 {
   CMPLWI,  // a, b / a, imm
   XORIS,   // d, a, uimm
   FCTIWZ,  // d, a in FPRs
-  STWU,    // frame allocation
+  FCTIW,
+  STWU,  // frame allocation
   ROTLW,
   ROTLD,  // d, a, b (rlwnm, rldcl), rotlw zero extends
   ROTLWI,
