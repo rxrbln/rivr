@@ -93,6 +93,21 @@ const char* CParser::mangleOpCode(std::string_view op, bool unary) {
   return nullptr;
 }
 
+// the name of the template that the class of scope sc is of, a substitution of its own
+void CParser::mangleTmplName(StrBuf& b, CxxScope* parent, Sym name, MangleSubs* subs) const {
+  StrBuf key;
+  mangleScopeChain(key, parent, nullptr, false);
+  mangleNamePart(key, S(name));
+  Sym ks = key.intern();
+  if (i32 idx = subs->find(ks); idx >= 0) {
+    MangleSubs::emitRef(b, (u32)idx);
+    return;
+  }
+  mangleScopeChain(b, parent, subs, false);
+  mangleNamePart(b, S(name));
+  subs->add(ks);
+}
+
 void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool isLast) const {
   if (!sc || sc == globalNs)
     return;
@@ -124,16 +139,14 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
       }
       return;
     }
-    mangleScopeChain(b, sc->parent, subs, false);
-    mangleNamePart(b, S(sc->name));
     if (sc->isClass && sc->cls && sc->cls->tmplArgs.n) {
-      StrBuf preKey;
-      mangleScopeChain(preKey, sc->parent, nullptr, false);
-      mangleNamePart(preKey, S(sc->name));
-      subs->add(preKey.intern());
+      mangleTmplName(b, sc->parent, sc->name, subs);
       mangleTmplArgsTo(b, sc->cls->tmplArgs, subs);
-    } else if (sc->isClass && sc->cls && sc->cls->tmplArgsMangled) {
-      b.put(S(sc->cls->tmplArgsMangled));
+    } else {
+      mangleScopeChain(b, sc->parent, subs, false);
+      mangleNamePart(b, S(sc->name));
+      if (sc->isClass && sc->cls && sc->cls->tmplArgsMangled)
+        b.put(S(sc->cls->tmplArgsMangled));
     }
     if (sc->isClass && sc->cls && sc->cls->localId)
       b.put("_L").putU64(sc->cls->localId);
@@ -147,19 +160,7 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
     return;
   }
   if (subs && sc->isClass && sc->cls && sc->cls->tmplArgs.n) {
-    StrBuf preKey;
-    mangleScopeChain(preKey, sc->parent, nullptr, false);
-    mangleNamePart(preKey, S(sc->name));
-    Sym pks = preKey.intern();
-    i32 pidx = subs->find(pks);
-    if (pidx >= 0) {
-      MangleSubs::emitRef(b, (u32)pidx);
-      mangleTmplArgsTo(b, sc->cls->tmplArgs, subs);
-      return;
-    }
-    mangleScopeChain(b, sc->parent, subs, false);
-    mangleNamePart(b, S(sc->name));
-    subs->add(pks);
+    mangleTmplName(b, sc->parent, sc->name, subs);
     mangleTmplArgsTo(b, sc->cls->tmplArgs, subs);
     return;
   }
@@ -425,18 +426,7 @@ void CParser::mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrC
       } else if (cs->scope && cs->scope->parent && cs->scope->parent != globalNs) {
         if (mangleIsDirectStd(cs->scope->parent)) {
           if (cs->tmplArgs.n) {
-            StrBuf preKey;
-            preKey.put("St");
-            mangleNamePart(preKey, S(cs->name));
-            Sym pks = preKey.intern();
-            i32 pidx = subs->find(pks);
-            if (pidx >= 0) {
-              MangleSubs::emitRef(b, (u32)pidx);
-            } else {
-              b.put("St");
-              mangleNamePart(b, S(cs->name));
-              subs->add(pks);
-            }
+            mangleTmplName(b, cs->scope->parent, cs->name, subs);
             mangleTmplArgsTo(b, cs->tmplArgs, subs);
           } else {
             b.put("St");
@@ -449,16 +439,13 @@ void CParser::mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrC
           mangleScopeChain(b, cs->scope, subs, true);
           b.put('E');
         }
+      } else if (cs->tmplArgs.n) {
+        mangleTmplName(b, nullptr, cs->name, subs);
+        mangleTmplArgsTo(b, cs->tmplArgs, subs);
       } else {
         mangleNamePart(b, S(cs->name));
-        if (cs->tmplArgs.n) {
-          StrBuf preKey;
-          mangleNamePart(preKey, S(cs->name));
-          subs->add(preKey.intern());
-          mangleTmplArgsTo(b, cs->tmplArgs, subs);
-        } else if (cs->tmplArgsMangled) {
+        if (cs->tmplArgsMangled)
           b.put(S(cs->tmplArgsMangled));
-        }
       }
       subs->add(ks);
       return;
@@ -507,7 +494,8 @@ void CParser::mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrC
   b.put('v');
 }
 
-Sym CParser::mangleFunc(const CxxFunc* cf) const {
+// variant of a constructor or destructor: 1 complete object, 2 base class part
+Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
   std::string_view nm = S(cf->name);
   if (cf->isExternC)
     return cf->name;
@@ -534,9 +522,9 @@ Sym CParser::mangleFunc(const CxxFunc* cf) const {
   }
   bool unaryOp = (cf->member == MK_METHOD && cf->params.n == 0) || (!cf->owner && cf->params.n == 1);
   if (cf->member == MK_CTOR)
-    b.put("C1");
+    b.put('C').put(variant);
   else if (cf->member == MK_DTOR)
-    b.put("D1");
+    b.put('D').put(variant);
   else if (const char* oc = mangleOpCode(nm, unaryOp))
     b.put(oc);
   else if (cf->isConvOp || (nm.size() > 9 && nm.substr(0, 9) == "operator ")) {
@@ -819,6 +807,21 @@ Expr* CParser::cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l)
   return pre.n ? seq(pre, res) : res;
 }
 
+// what other compilers' objects expect of the one that defines the member cf, if it is not
+// inline: a constructor or destructor for a base class part too, and the class's vtable
+void CParser::cxxDefinedHere(CxxFunc* cf) {
+  CStruct* d = cf->owner;
+  if (!d || !cf->fn->pub || cf->fn->weak)
+    return;
+  bool virtBase = false;
+  for (const CStruct::BaseSub& bs : d->cxxBases)
+    virtBase |= bs.isVirtual;
+  if ((cf->member == MK_CTOR || cf->member == MK_DTOR) && !virtBase)
+    cf->fn->alias = mangleFunc(cf, '2');
+  if (cf->isVirtual && d->cxxVtable && !d->secVtables.n)
+    d->cxxVtable->keep = true;
+}
+
 void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   Func* f = cf->fn;
   Extern* x = f->pub ? ext(f->name) : nullptr;
@@ -837,6 +840,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   f->checked = true;
   addFunc(f);
   addHooks(f, cf->hooks, cf->loc);
+  cxxDefinedHere(cf);
   SavedFnState sv(*this, false, true);
 
   fn = f;
@@ -1465,6 +1469,7 @@ void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf) {
 }
 
 void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
+  cxxDefinedHere(cf);
   if (cf->member == MK_CTOR && !cf->params.n) {
     cxxEmitSynthCtorBody(d, cf);
     return;

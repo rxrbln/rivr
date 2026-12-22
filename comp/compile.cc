@@ -386,7 +386,7 @@ static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Ve
     }
   auto pushFn = [&](u32 fi) { work.push(fi); };
   for (u32 gi = 0; gi < M.globals.n; gi++)
-    if (!M.globals[gi].weak)
+    if (!M.globals[gi].weak || (object && M.globals[gi].keep))
       markGlobalLive(M, gi, liveGlob, live, pushFn);
 }
 
@@ -1187,6 +1187,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
             stats->before, stats->after, expanded, vectors, f->index);
   o.funcs[f->index].local = !f->exported;
   o.funcs[f->index].weak = f->weak;
+  o.funcs[f->index].alias = f->alias;
   o.funcs[f->index].section = f->section;
   if (f->hasEh) {
     for (i32 gi : f->ehTypes)
@@ -1591,7 +1592,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   u32 nexport = 0;
   if (lib)
     for (u32 gi = 0; gi < M.globals.n; gi++) {
-      if ((M.globals[gi].exported && !M.globals[gi].weak) || M.globals[gi].section)
+      if ((M.globals[gi].exported && (!M.globals[gi].weak || M.globals[gi].keep)) || M.globals[gi].section)
         use(gi);
       if (M.globals[gi].exported)
         nexport++;

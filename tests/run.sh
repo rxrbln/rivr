@@ -822,6 +822,16 @@ part_shared() {
 					echo "FAIL $TARGET $OPT unwind $v"; head -5 $OUT/unwind.err | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			done
+			# objects of rivr (r) and the host's compiler (h) in one program
+			for f in abi abi_main; do
+				$RIVR $OPT -c tests/shared/$f.cc -o $OUT/$f-r.o && ${CXX:-g++} -O2 -c tests/shared/$f.cc -o $OUT/$f-h.o
+			done 2> $OUT/abi.err
+			for v in r-h h-r r-r; do
+				if ${CXX:-g++} $OUT/abi-${v%-*}.o $OUT/abi_main-${v#*-}.o -o $OUT/abi-$v 2>> $OUT/abi.err && $OUT/abi-$v > $OUT/abi-$v.out \
+					&& cmp -s $OUT/abi-$v.out tests/shared/abi.expect; then pass=$((pass+1)); else
+					echo "FAIL $TARGET $OPT C++ ABI $v"; head -5 $OUT/abi.err | sed 's/^/  /'; fail=$((fail+1))
+				fi
+			done
 		fi
 	elif sld=$(shared_ld $TARGET) && [ -n "$sld" ] && command -v ${sld%% *} > /dev/null \
 		&& scc=$(obj_cc $TARGET) && [ -n "$scc" ] && command -v ${scc%% *} > /dev/null; then

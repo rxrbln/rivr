@@ -1447,6 +1447,7 @@ struct Lower {
         g.align = v->align > v->ty->align() ? v->align : v->ty->align();
         g.exported = v->pub;
         g.weak = v->weak;
+        g.keep = v->keep;
         g.hidden = v->hidden;
         g.undef = v->undef;
         g.tls = v->tls;
@@ -3314,6 +3315,7 @@ struct Lower {
     f->isPure = fn->isPure;
     f->exported = fn->pub;
     f->weak = fn->weak;
+    f->alias = fn->alias;
     // main without a result exits with 0, also when a C runtime calls it
     mainVoid = fn->ret->kind == Type::Void && std::string_view(S(fn->name)) == "main";
     f->retVal = fn->ret->kind != Type::Void || mainVoid;

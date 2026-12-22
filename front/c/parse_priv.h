@@ -838,7 +838,7 @@ struct CParser {
     tldouble->bits = 128;
     if (T.cc == CC_SYSV_X64 || T.cc == CC_AAPCS64) {
       CStruct* vs = A.make<CStruct>();
-      vs->name = strtab.intern("__rivr_va_tag");
+      vs->name = strtab.intern(T.cc == CC_AAPCS64 ? "__va_list" : "__va_list_tag");
       vs->size = T.cc == CC_AAPCS64 ? 32 : 24;
       vs->align = 8;
       vs->state = 2;
@@ -873,9 +873,17 @@ struct CParser {
       tvaTag->kind = Type::Struct;
       tvaTag->sd = vs;
       vs->ty = tvaTag;
+      if (T.cc == CC_AAPCS64) {  // std::__va_list to C++ (AAPCS64 10.1.5)
+        CxxScope *sc = vs->scope = A.make<CxxScope>(), *stdSc = A.make<CxxScope>();
+        stdSc->name = strtab.intern("std");
+        sc->name = vs->name;
+        sc->isClass = true;
+        sc->cls = vs;
+        sc->parent = stdSc;
+      }
       tvalist = T.cc == CC_AAPCS64 ? tvaTag : types.array(tvaTag, 1);
     } else {
-      tvalist = types.ptr(types.tvoid);
+      tvalist = types.ptr(T.cc == CC_I386 ? tchar : types.tvoid);
     }
     // rivr's exported functions and globals are visible to C
     for (Func* f : m.funcs)
@@ -2601,9 +2609,10 @@ struct CParser {
     b.put('E');
   }
   void mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs = nullptr, bool isLast = false) const;
+  void mangleTmplName(StrBuf& b, CxxScope* parent, Sym name, MangleSubs* subs) const;
   void mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrConst, u8 rank,
                   bool isRvalRef = false, CxxScope* enumScope = nullptr, MangleSubs* subs = nullptr) const;
-  Sym mangleFunc(const CxxFunc* cf) const;
+  Sym mangleFunc(const CxxFunc* cf, char variant = '1') const;
   Sym mangleGlobal(Sym name, CxxScope* sc) const {
     if (externCDepth || !sc || sc == globalNs)
       return name;
@@ -2756,6 +2765,7 @@ struct CParser {
     Loc loc;
   };
   void cxxDefineFunc(CxxFunc* cf, bool hasInitList = false);
+  void cxxDefinedHere(CxxFunc* cf);
 
   void cxxCheckAbstract(Type* t, const Loc& l) const {
     if (!cxx || !t)

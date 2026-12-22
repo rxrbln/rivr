@@ -403,6 +403,8 @@ void addSymbols(ElfFile& e, const Obj& o, u32 textIdx, const u32* secIdx, u64 te
         u32 idx = global ? e.globalIndex(e.globalC(S(o.funcs[i].name), o.funcs[i].weak ? STB_WEAK : STB_GLOBAL, STT_FUNC, si, va,
                                                    o.funcs[i].size, (u8)(funcOther | o.funcs[i].other)))
                          : e.localC(S(o.funcs[i].name), STT_FUNC, si, va, o.funcs[i].size, o.funcs[i].other);
+        if (global && funcSym && o.funcs[i].alias)
+          e.globalC(S(o.funcs[i].alias), o.funcs[i].weak ? STB_WEAK : STB_GLOBAL, STT_FUNC, si, va, o.funcs[i].size, (u8)(funcOther | o.funcs[i].other));
         if (funcSym)
           (*funcSym)[i] = idx;
       }

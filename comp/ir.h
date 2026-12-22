@@ -526,6 +526,7 @@ struct IRFunc {
   bool noinline = false;
   bool exported = false;          // pub (and main): a global symbol, a root of objects
   bool weak = false;              // STB_WEAK linkage
+  Sym alias = 0;                  // Func::alias
   bool undef = false;             // Func::undef
   bool dropped = false;           // nothing reaches it and the program has no body for it: no new calls
   bool cConv = false;             // 'fn cdecl': the C convention where the default is another
@@ -594,6 +595,7 @@ struct Global {
   u64 size = 0;
   bool exported = false;
   bool weak = false;
+  bool keep = false;    // Var::keep
   bool hidden = false;  // Var::hidden
   bool undef = false;   // defined by another object
   bool near = false;    // in the window around gp (ObjTarget::gpWindow)

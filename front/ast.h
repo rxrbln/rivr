@@ -418,6 +418,7 @@ struct Var {
   u8 state = 0;           // global: 0 unchecked, 1 in progress, 2 done
   bool pub = false;       // global: exported, visible in every file
   bool weak = false;      // ELF STB_WEAK linkage (C++ inline/template)
+  bool keep = false;      // weak, but emitted without a use (C++ vtables)
   bool hidden = false;    // shared by the objects of one program or library only
   u32 align = 0;          // at least this alignment (C's _Alignas)
   bool undef = false;     // global: declared only, a symbol another object defines
@@ -464,6 +465,7 @@ struct Func {
   Sym section = 0;            // custom ELF section name, 0 = default
   bool pub = false;           // exported, visible in every file
   bool weak = false;          // ELF STB_WEAK linkage (C++ inline/template)
+  Sym alias = 0;              // a second symbol in ELF objects (constructors as a base's)
   bool undef = false;         // C++: used at loc, defined nowhere: an error where the program reaches it
   Func* nextSame = nullptr;   // other functions of the name, in other files
   Vec<Var*> vars;

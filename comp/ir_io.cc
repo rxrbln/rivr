@@ -9,7 +9,7 @@
 namespace {
 
 constexpr u8 RVIR_MAGIC[4] = {'R', 'V', 'I', 'R'};
-constexpr u32 RVIR_VERSION = 5;
+constexpr u32 RVIR_VERSION = 6;
 
 enum InstFlag : u8 {
   IF_SIGN = 1u << 0,
@@ -407,6 +407,7 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
   if (!c.write)
     M.funcs.push(f);
   f->name = c.sym(f->name);
+  f->alias = c.sym(f->alias);
   f->section = c.sym(f->section);
   c.loc(f->loc);
   f->index = c.u32v(f->index);
@@ -694,7 +695,7 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
     a.clobCC = (fl & 4) != 0;
   }
 
-  u32 nglob = c.cnt(M.globals.n, 10);
+  u32 nglob = c.cnt(M.globals.n, 11);
   if (!c.write)
     M.globals.resize(nglob);
   for (u32 k = 0; k < nglob; k++) {
@@ -704,6 +705,7 @@ RIVR_NOINLINE void codecBody(Codec& c, IRModule& M, u32 ptrBytes, bool hasDbg, b
     g.sect = c.u8b(g.sect);
     g.exported = c.flag(g.exported);
     g.weak = c.flag(g.weak);
+    g.keep = c.flag(g.keep);
     g.hidden = c.flag(g.hidden);
     g.undef = c.flag(g.undef);
     g.tls = c.flag(g.tls);
