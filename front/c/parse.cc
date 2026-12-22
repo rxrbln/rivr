@@ -3200,6 +3200,8 @@ Expr* CParser::assign(Expr* l, Expr* r, const Loc& at_) {
   modifiable(l);
   if (l->ty->atom)
     return atomicAssign(l, r, at_);
+  // a constant literal needs no object of its own
+  bool lit = r == constLit && l->ty->kind == Type::Struct;
   r = convert(r, l->ty, "assignment");
   if (l->k == EK::Name && l->var && l->var->restr) {
     // p += n keeps what p points into, another pointer's value does not
@@ -3214,7 +3216,8 @@ Expr* CParser::assign(Expr* l, Expr* r, const Loc& at_) {
     // a temporary is destroyed after it is copied
     if (cxx && !isLval(r) && cxxNeedsMemberDtor(l->ty->plain()) && l->ty->kind == Type::Struct)
       r = deref(addrOf(r, types.ptr(r->ty->plain())), at_);
-    ss.push(store(partOf(l), r));
+    ss.push(store(partOf(l), lit ? constInit : r));
+    ss.back()->ctor |= lit;
     ss.back()->loc = at_;
     if (!cxx && l->ty->vol) {
       // the value is not read again
@@ -3311,6 +3314,7 @@ Expr* CParser::cxxBracedExpr(Type* rt, const Loc& l, Vec<Stmt*>* keep) {
 Expr* CParser::compound(Type* t, const Loc& l) {
   Vec<Stmt*> ss;
   Expr* init = initializer(t, l, &ss);
+  bool whole = !ss.n;
   if (!fn) {
     Var* g = global(strtab.internf(".compound.%u", statics++), t, l);
     addGlobal(g, constant(init));
@@ -3343,6 +3347,10 @@ Expr* CParser::compound(Type* t, const Loc& l) {
   Var* p = newVar(0, types.ptr(w), l);
   ss.push(let(p, addrOf(nameOf(v, l), p->ty), l));
   Expr* o = deref(cast(seq(ss, nameOf(p, l)), types.ptr(t)), l);
+  if (whole && !cxx && isStaticConstExpr(init)) {
+    constLit = o;
+    constInit = init;
+  }
   return o;
 }
 

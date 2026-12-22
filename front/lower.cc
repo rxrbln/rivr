@@ -1972,14 +1972,23 @@ struct Lower {
     bool vol = t->anyVol();
     if (e->k == EK::ArrayLit) {
       u64 es = p->elem->size();
-      if (e->names.n)
+      if (e->names.n) {
         zeroRange(a, 0, p->size(), al, vol);
-      for (u32 k = 0; k < e->args.n; k++) {
-        u64 off = litPlace(e, k) * es;
-        storeLit(at(off), e->args[k], p->elem, subAlign(al, off), dstUnion);
+        for (u32 k = 0; k < e->args.n; k++) {
+          u64 off = litPlace(e, k) * es;
+          storeLit(at(off), e->args[k], p->elem, subAlign(al, off), dstUnion);
+        }
+        return;
       }
-      if (!e->names.n)
-        zeroRange(a, e->args.n * es, p->size(), al, vol);
+      u32 k = 0;
+      for (u32 n = 0; n < e->args.n; k = ++n) {
+        while (n < e->args.n && allZero(e->args[n]))
+          n++;
+        zeroRange(a, k * es, n * es, al, vol);
+        if (n < e->args.n)
+          storeLit(at(n * es), e->args[n], p->elem, subAlign(al, n * es), dstUnion);
+      }
+      zeroRange(a, e->args.n * es, p->size(), al, vol);
       return;
     }
     if (e->k == EK::StructLit) {
@@ -2728,6 +2737,34 @@ struct Lower {
     }
     u32 al = t->align() < from->align() ? t->align() : from->align();
     u32 chunk = al < M.wordBits / 8 && (dv || sv || !(M.features & FT_MISALIGNED)) ? al : M.wordBits / 8;
+    auto chunkType = [&](u32 n) {
+      Type* ct = n == 1 ? types.tu8 : n == 2 ? types.tu16
+                                  : n == 4   ? types.tu32
+                                             : types.tu64;
+      return types.qual(ct, sv, false, false, al < ct->align() ? al : 0);
+    };
+    u64 off = 0;
+    // a long one by a counted loop, for the vectorizer or as a call
+    if (t->size() > 32 * (M.wordBits / 8)) {
+      mem.clear();
+      Type* ct = chunkType(chunk);
+      u32 iv = newTemp(IT_W);
+      writeVar(iv, cur, cnst(0));
+      Block *body = newBlock(false), *exit = newBlock(false);
+      br(body);
+      cur = body;
+      Inst* i = readVar(iv, body);
+      Inst* o = bin(Op::Shl, i, cnst(__builtin_ctz(chunk)));
+      Inst* v = load(bin(Op::Add, src, o), ct, (u8)TC_ANY);
+      store(bin(Op::Add, dst, o), v, chunk, dv, (u8)TC_ANY, al < ct->plain()->align());
+      Inst* next = bin(Op::Add, i, cnst(1));
+      writeVar(iv, cur, next);
+      condbr(emit(Op::LtU, next, cnst((i64)(t->size() / chunk))), body, exit);
+      seal(body);
+      seal(exit);
+      cur = exit;
+      off = t->size() / chunk * chunk;
+    }
     // a group's loads before its stores: the straight-line vectorizer joins them
     struct Piece {
       Inst* v;
@@ -2736,15 +2773,12 @@ struct Lower {
       u8 tc;
       bool mis;
     } part[4];
-    for (u64 off = 0; off < t->size();) {
+    while (off < t->size()) {
       u32 n = 0;
       for (; n < countof(part) && off < t->size(); off += chunk) {
         while (off + chunk > t->size())
           chunk /= 2;
-        Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16
-                                        : chunk == 4   ? types.tu32
-                                                       : types.tu64;
-        ct = types.qual(ct, sv, false, false, al < ct->align() ? al : 0);
+        Type* ct = chunkType(chunk);
         u8 tc = classAt(t, off, chunk);
         Inst* v = load(off ? bin(Op::Add, src, cnst((i64)off)) : src, ct, srcUnion ? (u8)TC_ANY : tc);
         part[n++] = Piece{v, off, chunk, dstUnion ? (u8)TC_ANY : tc, al < ct->plain()->align()};

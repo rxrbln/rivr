@@ -853,6 +853,8 @@ struct CParser : ConstHooks {
   void gotoTable(Vec<Stmt*>& ss, const Loc& l);
   bool jumps = false;
   Vec<Stmt*> hoisted;
+  // the last compound literal of constants, and its initializer
+  Expr *constLit = nullptr, *constInit = nullptr;
   SymSet symSet;
   // a bit-field as an lvalue: of the struct, or pointer to it, base (as Member_)
   struct BitRef {
@@ -3127,18 +3129,6 @@ struct CParser : ConstHooks {
     s->var = v;
     s->e = init;
     m.globals.push(s);
-  }
-  static bool allZero(Expr* e) {
-    if (e->k == EK::ArrayLit || e->k == EK::StructLit) {
-      // (the elements of a flexible array member are not in the type's size)
-      if (e->k == EK::ArrayLit && !e->ty->len && e->args.n)
-        return false;
-      for (Expr* x : e->args)
-        if (x && !allZero(x))
-          return false;
-      return true;
-    }
-    return (e->k == EK::Int || (e->k == EK::Float && !e->sym)) && !e->ival;
   }
   // "name" after a declarator names its symbol
   Sym asmName(Sym s) {
