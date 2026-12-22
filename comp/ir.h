@@ -121,7 +121,8 @@ enum class Op : u8 {
   // partial vectors; VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
   // (all of them on fixed width units), elements of size bytes (narrower
   // than the lanes: extended by sign, truncated; VC_WIDEN; VStore sign:
-  // lane values fit unsigned [0, 2^(8*size) - 1]; f16 elements of
+  // lane values fit unsigned [0, 2^(8*size) - 1]; VecUnit::packSat: sign and
+  // noOvf saturate to the unsigned and signed range; f16 elements of
   // f32 lanes converted, VC_HALF); a VLoad with
   // aux 1 is first-faulting (units with ff): only its first lane faults, aux
   // 2 (VLoad, VStore) an address aligned to the vector size (narrower
@@ -172,7 +173,8 @@ enum class Op : u8 {
   VPerm,
   // VNarrow(a, b) (VC_NARROW): narrows two integer vectors of 2 * S byte
   // lanes into one of S byte lanes (a low half, b high half). aux 1 or 2
-  // means the lanes fit signed or unsigned 8 * S bits respectively.
+  // means the lanes fit signed or unsigned 8 * S bits respectively, or
+  // saturate to them (VecUnit::packSat).
   VNarrow,
   // VDotB(v0[, v1], coeff): weighted byte dot-product of interleaved
   // structures of imm (2 or 4) bytes into i16 lanes; aux 0: v unsigned, coeff
@@ -310,7 +312,7 @@ struct Inst {
   u32 id = 0;
   u8 lowBits = 0;      // -O1: users read only this many low bits, 0 if unknown
   u8 zeroAbove = 0;    // -O1: the bits from this one up are zero, 0 if unknown
-  bool noOvf = false;  // DivS, RemS: not of the least 32-bit value by -1; SExt: its operand is its own extension (lowering); only for evalConst, of imm bits: Add, Sub, Mul signed, shifts by less
+  bool noOvf = false;  // DivS, RemS: not of the least 32-bit value by -1; SExt: its operand is its own extension (lowering); VStore: saturates; only for evalConst, of imm bits: Add, Sub, Mul signed, shifts by less
   Block* bb = nullptr;
   SmallVec<Inst*, 2> args;
   union {
@@ -887,6 +889,7 @@ struct VecUnit {
   bool ralSad = false;       // realigned only operands of fused VAccW (sad), all loads, no peel; lo the vector at a
   u8 fround[2] = {};         // the FRoundMode bits of FRound in f32 and f64 lanes
   bool unpack = false;       // realigned whole vectors of narrower elements, unpacked (VUnpack)
+  bool packSat = false;      // VNarrow aux 1 and 2, VStore noOvf and sign saturate (signed, unsigned)
   u8 xfer = 0;               // instructions' worth of a word from vector lanes (VAll, VFirst, VLoaded)
   u8 widenCost = 1;          // extra vector cost per halving of a widening load / narrowing store
   u8 cmpCost = 2;            // vector cost of a lane compare

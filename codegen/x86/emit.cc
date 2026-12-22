@@ -452,6 +452,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] |= VC_LT | VC_NARROW;
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
+  vec.packSat = true;
   // f32 elements in f64 lanes (cvtps2pd, cvtpd2ps)
   vec.caps[5] |= VC_HALF;
   vec.caps[4] |= VC_FTOI | VC_CVT;
@@ -1621,6 +1622,7 @@ bool X86::enableExt64(ExtQuery q) {
     // short scans by ymm: a k register's mask costs latency, zmm loads split lines
     vec.entry = 32;
     vec.partial = true;
+    vec.packSat = false;
     vec.slp = true;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_NARROW;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_DOTB | VC_NARROW;

@@ -2793,6 +2793,23 @@ struct Vectorizer : VecBase {
     return interleave() && predicated() && chooseLane();
   }
 
+  // x of a store of min(max(x, lo), hi) to narrower elements of those bounds,
+  // where the unit's packs saturate to them
+  RIVR_NOINLINE Inst* clamped(Inst* st, bool& uns) {
+    Inst* v = st->args[1];
+    u32 bits = 8 * st->size;
+    if (!U.packSat || S > 4 || st->size >= S || isVecFloat(lane))
+      return nullptr;
+    // of what is not negative the minimum is an unsigned one
+    auto isMin = [](Inst* v) { return v->op == Op::SMin || v->op == Op::UMin; };
+    Inst* w = isMin(v) || v->op == Op::SMax ? v->args[0] : nullptr;
+    if (!w || (isMin(v) ? w->op != Op::SMax : w->op != Op::SMin) || !isC(v->args[1]) || !isC(w->args[1]))
+      return nullptr;
+    i64 hi = (isMin(v) ? v : w)->args[1]->imm, lo = (isMin(v) ? w : v)->args[1]->imm;
+    uns = !lo && bits == 8 && hi == 255;
+    return uns || (v->op != Op::UMin && lo == -hi - 1 && hi == (i64)lowMask(bits - 1)) ? w->args[0] : nullptr;
+  }
+
   // the cost model, as LLVM LoopVectorize's (VectorCost(VF) / VF against
   // the scalar cost; the runtime checks against a known small trip count):
   // operations cost one, widening accesses one per halving of the lanes,
@@ -4601,6 +4618,10 @@ struct Vectorizer : VecBase {
           } else {
             v = vec(x->args[1]);
           }
+          bool clUns = false;
+          Inst* cl = slast[j] == ~0u && !bm ? clamped(x, clUns) : nullptr;
+          if (cl)
+            v = vec(cl);
           if (mem[j].rev) {
             v = make(b, Op::VReverse, v->ty, v);
             v->size = (u8)vbytes();
@@ -4622,8 +4643,9 @@ struct Vectorizer : VecBase {
               vs.push(packed[j * S + q]);
             Range r = range(x->args[1]);
             for (u32 cur = S / 2; cur >= mem[j].sz; cur /= 2) {
-              u8 fit = fits(r, 8 * cur, true) ? 1 : fits(r, 8 * cur, false) ? 2
-                                                                            : 0;
+              u8 fit = cl ? (clUns && cur == mem[j].sz ? 2 : 1) : fits(r, 8 * cur, true) ? 1
+                                                              : fits(r, 8 * cur, false)  ? 2
+                                                                                         : 0;
               for (u32 q = 0; q < vs.n / 2; q++) {
                 vs[q] = make(b, Op::VNarrow, laneType(cur), vs[2 * q], vs[2 * q + 1]);
                 vs[q]->aux = fit;
@@ -4654,7 +4676,8 @@ struct Vectorizer : VecBase {
             } else {
               ufit = fits(range(x->args[1]), 8 * mem[j].sz, false);
             }
-            st->sign = ufit;
+            st->sign = cl ? clUns : ufit;
+            st->noOvf = cl && !clUns;
           }
           if (deferStores) {
             b->insts.pop();

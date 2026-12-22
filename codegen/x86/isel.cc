@@ -2888,7 +2888,7 @@ struct Sel : ISel {
       Addr ai = address(a, 16);
       bool rev = false;
       Inst* pair = findMemPair(i, ai, pairBytes, 1, pairLanes, rev);
-      if (pair) {
+      if (pair && pair->sign == i->sign) {
         Addr base = ai;
         if (rev)
           base.disp -= pairBytes;
@@ -2899,8 +2899,8 @@ struct Sel : ISel {
           u32 lo = reg(loB), hi = reg(hiB);
           bool fast = (loI->sign || (s == 0 && knownByte(loB))) && (hiI->sign || (s == 0 && knownByte(hiB)));
           if (!fast) {
-            lo = xsxt(lo, L, s, avxPair);
-            hi = xsxt(hi, L, s, avxPair);
+            lo = loI->noOvf ? lo : xsxt(lo, L, s, avxPair);
+            hi = hiI->noOvf ? hi : xsxt(hi, L, s, avxPair);
           }
           u16 packOp = fast ? (s == 0 ? PACKUSWB : PACKUSDW) : (s == 0 ? PACKSSWB : PACKSSDW);
           lo = xop(packOp, lo, hi, 0, avxPair);
@@ -2914,7 +2914,7 @@ struct Sel : ISel {
         }
       }
     }
-    bool preShift = avx() && L < 3 && L > s && !packFast;
+    bool preShift = avx() && L < 3 && L > s && !packFast && !i->noOvf;
     if (preShift)
       x = xsxt(x, L, s, true);
     u32 lo = x, hi = avx() ? vextract(VEXTRACTI128, x, 0, X_VEX) : 0;
@@ -2924,7 +2924,7 @@ struct Sel : ISel {
       L = 2;
     }
     if (L > s) {
-      if (!packFast && !preShift) {
+      if (!packFast && !preShift && !i->noOvf) {
         lo = xsxt(lo, L, s);
         if (hi)
           hi = xsxt(hi, L, s);

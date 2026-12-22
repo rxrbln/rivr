@@ -140,6 +140,7 @@ bool X86::enableExt32(ExtQuery q) {
   vec.perm = 0;
   vec.permPart = vec.permMem = false;
   vec.cvtBits = 0;
+  vec.packSat = sse2 || all;
   vec.splatLocal = false;
   features &= ~FT_FROUND;
   if (mm) {

@@ -2,7 +2,10 @@
 // maxima (vector lanes in loops); not where the compare or the shift sees another value
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// codegen: x86-64 - bytes packuswb
+// codegen: x86-64 - bytes packuswb !pcmpgtd
+// codegen: x86-64 - shorts packssdw !pcmpgtd
+// codegen: x86-64 - plain packuswb !pcmpgtd
+// codegen: x86-64 - plain2 packsswb !pcmpgtd
 // codegen: x86-64 - toInts cvttps2dq
 // codegen: arm64 - shorts smax.v
 #include "rt.h"
