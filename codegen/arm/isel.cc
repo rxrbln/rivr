@@ -2303,6 +2303,10 @@ struct Sel : ISel {
       m.aux = i->size == 8;
       break;
     }
+    case ::Op::Bswap: putI(i->imm == 16 ? VREV16 : i->imm == 32 ? VREV32
+                                                                : VREV64,
+                           v(i), reg(a), 0);
+        break;
     case ::Op::VReverse:
     case ::Op::VSwap: {
       u32 ra = reg(a);

@@ -189,6 +189,8 @@ enum Op : u16 {
   VUABAL,   // d, d, n, m: halfwords plus the low bytes' absolute differences
   VUABAL2,  // the high bytes'
   VREV64,
+  VREV32,
+  VREV16,
   VEXT,   // d, n, m: ext vd.16b, vn.16b, vm.16b, #imm
   VCMEQ,  // d, n, m: lane masks of equality
   VUMINV,

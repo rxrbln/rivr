@@ -883,6 +883,7 @@ struct VecUnit {
   enum Dot4 : u8 { NONE,
                    U8S8,
                    U8U8 } dot4 = NONE;  // four products accumulated in a word
+  bool bswap = false;                   // Bswap of 16-, 32- and 64-bit lanes
   bool permPart = false;                // VStore aux 4 of fewer bytes than a block
   bool slp = false;                     // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;                 // VPerm reads a constant control from memory (no register)
@@ -1246,6 +1247,32 @@ struct Rerolled {
 };
 bool reroll(IRModule& m, IRFunc* f, Block* h, Rerolled& out);
 void unreroll(IRFunc* f, Rerolled& r);
+// the loop at header H over a counter, its stepped variables in closed form
+// (comp/linear.cc), and what unlinearize restores
+struct Linear {
+  struct Var {
+    Inst *phi = nullptr, *init = nullptr, *next = nullptr;
+    i64 d = 0;
+    Inst* ext = nullptr;  // the extension each step goes through
+    Inst* via = nullptr;  // the phi's extension that the loop uses in its place
+    Inst *val = nullptr, *last[2] = {};  // in the loop, and after it (of phi and via)
+  };
+  struct Taken {  // an instruction out of its block
+    Inst* inst;
+    Block* b;
+    u32 at;
+    Inst* args[2];
+  };
+  Block *H = nullptr, *X = nullptr, *Z = nullptr;
+  Inst* cmp = nullptr;
+  bool own = false;  // a new counter
+  Vec<Var> vars;
+  Vec<Taken> taken;
+  Vec<Inst*> made;
+  Vec<Pair<Inst*, Inst*>> marks;  // debug markers without their value
+};
+bool linearize(IRModule& m, IRFunc* f, Block* h, Linear& out);
+void unlinearize(IRFunc* f, Linear& r);
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
 void alignSlots(IRModule& m, IRFunc* f);

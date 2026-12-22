@@ -368,6 +368,13 @@ struct Vectorizer : VecBase {
     bool rev = false;  // base + (ix - iv) * sz + disp
   };
   Vec<Mem> mem;  // loads and stores in body order
+  // indices ext(sign * at), with at = base + offset +- iv
+  struct Wrap {
+    Inst* ext;
+    Affine at;
+    i32 sign;
+  };
+  Vec<Wrap> wraps;
   bool reverse = false;
   Vec<Inst*> inG;         // by original id
   Vec<Inst*> masks;       // by original id: the lane masks of compares
@@ -493,6 +500,8 @@ struct Vectorizer : VecBase {
   Block* cleanup = nullptr;    // tail checks reached only when the unrolled loop leaves work
   bool noAliasPair = false;    // distinct bases in guarded vector loop are disjoint across unrolled copies
   bool halfPeelBaseInLoop = false;
+  Vec<u8> narrow;       // by id: the element bytes of a value computed before its lanes widen (narrowTrees), 0
+  Vec<Inst*> nvec;      // by id: its vector of this step, an invariant's splat of these elements
   Vec<Inst*> whole;     // by mem index: the unpacked load's whole vector of this step, a packed store's address
   Vec<Inst*> packed;    // by mem index * S + part: a packed store's values
   u32 nld = 0;          // the alignment checks of loads that may realign, from here on
@@ -553,8 +562,18 @@ struct Vectorizer : VecBase {
       t = t->args[0];
     }
     Affine af;
-    if (!decomposeUnitIndex(t, iv, sign, invCb, this, af, &role, 4) || !af.scale)
+    // an extended sum: itself while it does not wrap (checks)
+    Inst* e = (t->op == Op::SExt || t->op == Op::ZExt) && inLoop(t) && t->imm < M.wordBits ? t : nullptr;
+    if (!decomposeUnitIndex(e ? e->args[0] : t, iv, sign, invCb, this, af, &role, 4) || !af.scale)
       return false;
+    if (e) {
+      bool seen = false;
+      for (const Wrap& w : wraps)
+        seen |= w.ext == e;
+      if (!seen)
+        wraps.push(Wrap{e, af, sign});
+      role[e->id] = 2;
+    }
     if (s)
       role[s->id] = 2;
     m.ix = af.base;
@@ -792,6 +811,7 @@ struct Vectorizer : VecBase {
     }
     switch (x->op) {
     case Op::Const: return mkRange(x->imm, x->imm);
+    case Op::Bswap: return bitsRange((u32)x->imm, false);
     case Op::Load:
     case Op::Arg: return x->size ? bitsRange(x->size * 8u, x->sign) : Range();
     case Op::ZExt:
@@ -1076,6 +1096,7 @@ struct Vectorizer : VecBase {
       bool sign = x->op == Op::ShrA;
       return !fl && x->ty == IT_W && cnt && (avgSum(x) || ((c & (sign ? VC_SHRA : VC_SHRL)) && exact(x->args[0], sign)));
     }
+    case Op::Bswap: return !fl && x->ty == IT_W && x->imm <= bits && swapFits(x, lt, S);
     case Op::RotL:
     case Op::RotR:
       return !fl && x->ty == IT_W && x->imm == bits && x->args[1]->op == Op::Const &&
@@ -1155,6 +1176,90 @@ struct Vectorizer : VecBase {
                                (x->ty == halfTy() && x->args[0]->ty == laneTy(lane) && halfStoreOnly(x)));
     default: return false;
     }
+  }
+  // Bswap x in lanes of type t (w bytes): the unit's, its byte permutes, or
+  // of halves by shifts
+  RIVR_NOINLINE bool swapFits(Inst* x, u8 t, u32 w) {
+    u32 c = U.caps[t - IT_V8], need = VC_SHL | VC_SHRL | VC_LOGIC;
+    return U.bswap || U.perm || (x->imm == 16 && (c & need) == need && fits(range(x->args[0]), 16, false)) ||
+           (x->imm == 16 && w == 2 && (c & need) == need);
+  }
+  // its control: the low imm bits of each w-byte lane reversed, zero above
+  RIVR_NOINLINE void swapCtl(u32 imm, u32 w, Vec<u8>& c) {
+    u32 n = imm / 8;
+    c.clear();
+    for (u32 k = 0; k < U.perm; k++) {
+      u32 j = k % w, sig = M.bigEndian ? w - 1 - j : j, from = n - 1 - sig;
+      c.push((u8)(sig < n ? k - j + (M.bigEndian ? w - 1 - from : from) : 0x80 + U.perm));
+    }
+  }
+  RIVR_NOINLINE Inst* swap(Block* b, Inst* x, Inst* a, u8 t, u32 w) {
+    u32 imm = (u32)x->imm, bits = 8 * w;
+    if (U.bswap) {
+      a = make(b, Op::Bswap, t, a);
+      a->imm = bits;
+      return imm < bits ? make(b, Op::ShrL, t, a, k(b, bits - imm)) : a;
+    }
+    if (U.perm) {
+      Vec<u8> c;
+      swapCtl(imm, w, c);
+      return make(b, Op::VPerm, t, a, ctl(c));
+    }
+    Inst* s = make(b, Op::Or, t, make(b, Op::Shl, t, a, k(b, 8)), make(b, Op::ShrL, t, a, k(b, 8)));
+    return imm < bits ? make(b, Op::And, t, s, splatK(splats[x->id], 0xffff)) : s;
+  }
+  // values computed in vectors of the narrow elements w bytes wide that they
+  // are loaded from, one for S / w steps, and widened then (VUnpack): trees
+  // of logic with a byte swap over zero extending loads and invariants
+  RIVR_NOINLINE void narrowTrees() {
+    narrow.assign(f->nextId, 0);
+    if (!U.unpack || !U.bytes || isVecFloat(lane))
+      return;
+    for (Inst* x : seq) {
+      if (role[x->id] != 1 || x->dead || aff[x->id])
+        continue;
+      auto width = [&](Inst* y) {
+        u32 j = y->op == Op::Load && inLoop(y) && !y->sign ? memIdx(y) : ~0u;
+        return j != ~0u && parts(j) > 1 ? mem[j].sz : y->id < narrow.n ? narrow[y->id]
+                                                                       : 0u;
+      };
+      u32 w = width(x->args[0]);
+      if (x->op == Op::Bswap) {
+        if (w && x->imm == 8 * w && swapFits(x, laneType(w), w))
+          narrow[x->id] = (u8)w;
+      } else if (x->op == Op::And || x->op == Op::Or || x->op == Op::Xor) {
+        Inst *p = x->args[0], *q = x->args[1];
+        if (!w || !narrow[p->id]) {
+          std::swap(p, q);
+          w = width(p);
+        }
+        if (w && narrow[p->id] && (U.caps[laneType(w) - IT_V8] & VC_LOGIC) &&
+            (width(q) == w || (!laneValue(q) && (x->op == Op::And || fits(range(q), 8 * w, false)))))
+          narrow[x->id] = (u8)w;
+      }
+    }
+  }
+  // tree value x for the vector at off
+  RIVR_NOINLINE Inst* narrowed(Block* b, Inst* x, i64 off) {
+    u32 w = narrow[x->id], part = (u32)(off / (vbytes() / S)) % (S / w);
+    u8 t = laneType(w);
+    if (!part) {
+      auto arg = [&](Inst* y) {
+        if (y->op == Op::Load && laneValue(y))
+          return whole[memIdx(y)];
+        if (laneValue(y))
+          return nvec[y->id];
+        if (!nvec[y->id])
+          nvec[y->id] = make(G, Op::VSplat, t, use(y, G));
+        return nvec[y->id];
+      };
+      Inst* a = arg(x->args[0]);
+      nvec[x->id] = x->op == Op::Bswap ? swap(b, x, a, t, w) : make(b, x->op, t, a, arg(x->args[1]));
+    }
+    Inst* u = mkV(b, Op::VUnpack, nvec[x->id]);
+    u->imm = part;
+    u->size = (u8)w;
+    return u;
   }
   // the half-width float type whose elements the lanes take converted (VC_HALF)
   u8 halfTy() const {
@@ -1816,6 +1921,13 @@ struct Vectorizer : VecBase {
         if (permCtl(g, pos, !g.store && top(g, mem[j].op), q, c))
           ctlIndex(c);
     }
+    for (Inst* x : seq)
+      if (!x->dead && x->op == Op::Bswap && U.perm && !U.bswap)
+        for (u32 w : {S, (u32)narrow[x->id]})
+          if (w) {
+            swapCtl((u32)x->imm, w, c);
+            ctlIndex(c);
+          }
     return ctlInst.n;
   }
   bool anyPerm() const {
@@ -2645,6 +2757,9 @@ struct Vectorizer : VecBase {
         c += U.widenCost;
     } else if (x->op == Op::FToI && M.wordBits > 8 * S) {
       c += U.cmpCost + 1;
+    } else if (x->op == Op::Bswap && !narrow[x->id] && !U.perm) {
+      c = U.bswap ? 1 + (x->imm < 8 * S) : x->imm < 8 * S ? 4
+                                                          : 3;
     } else if (anyCmp(x->op)) {
       c = U.cmpCost;
     } else if (x->op == Op::Select || (x->op == Op::Phi && x->bb != H)) {
@@ -2894,6 +3009,24 @@ struct Vectorizer : VecBase {
   RIVR_NOINLINE bool checks(bool emit, Vec<Inst*>& unsafe) {
     if (emit)
       noAliasPair = true;
+    // extended indices that wrap around: the first or last one changes, or
+    // more elements than they count
+    for (const Wrap& w : wraps) {
+      if (!emit) {
+        nchecks++;
+        continue;
+      }
+      Inst *first = use(i0, G), *last = mkW(G, Op::Sub, use(n, G), k(G, 1));
+      unsafe.push(mkW(G, Op::LtU, k(G, (i64)((1ull << w.ext->imm) - 1)), mkW(G, Op::Sub, last, first)));
+      for (Inst* x : {first, last}) {
+        Inst* c = k(G, (i64)((u64)w.at.offset * (u64)(i64)w.sign));
+        Inst* b = w.at.base ? use(w.at.base, G) : nullptr;
+        Inst* y = mkW(G, w.at.scale * w.sign < 0 ? Op::Sub : Op::Add, b ? mkW(G, Op::Add, b, c) : c, x);
+        Inst* z = mkW(G, w.ext->op, y);
+        z->imm = w.ext->imm;
+        unsafe.push(mkW(G, Op::Ne, y, z));
+      }
+    }
     Inst* spans[ELEM_SIZES] = {};
     Vec<u32> vp;
     vp.resize(mem.n);
@@ -3185,6 +3318,7 @@ struct Vectorizer : VecBase {
     bool anySad = false, ops = false;  // fused VAccW nodes; other lane operations
     bool zero = false;                 // conditions of values: their compare with 0
     affine();
+    narrowTrees();
     // chain nodes of reductions are lane values (what their paths add)
     auto lv = [&](Inst* y) { return laneValue(y) || (inLoop(y) && role[y->id] == 5); };
     for (u32 j = 0; j < nb; j++) {
@@ -3436,6 +3570,8 @@ struct Vectorizer : VecBase {
       if (Inst* sum = avgSum(x))
         return make(b, Op::UAvg, t, vec(sum->args[0]), vec(sum->args[1]));
     Inst* a = vec(x->args[0]);
+    if (x->op == Op::Bswap)
+      return swap(b, x, a, t, S);
     // (v + (v >> k)) >> (16 - k) = high16(v * (2^k + 1)).
     // laneOp proved both logical shifts exact at this width.
     if (U.mulhi16 && t == IT_V16 && x->op == Op::ShrL && x->args[0]->op == Op::Add && a->op == Op::Add && x->args[1]->imm) {
@@ -4443,6 +4579,8 @@ struct Vectorizer : VecBase {
         } else if (role[x->id] == 1 && anyCmp(x->op)) {
           masks[x->id] = cmpMask(b, x);
           vmap[x->id] = nullptr;
+        } else if (role[x->id] == 1 && narrow[x->id] && curCopies >= S / narrow[x->id] && curCopies % (S / narrow[x->id]) == 0) {
+          vmap[x->id] = narrowed(b, x, off);
         } else if (role[x->id] == 1) {
           vmap[x->id] = dotOnly() && x->op == Op::FMul ? nullptr : lane1(b, x);
         }
@@ -5165,6 +5303,7 @@ struct Vectorizer : VecBase {
     packed.resize(mem.n * S);
     splats.resize(f->nextId);
     masks.resize(f->nextId);
+    nvec.resize(f->nextId);
     inG.resize(f->nextId);
     bmask.resize(R.n);
     emask.resize(eoff.back());
@@ -5243,6 +5382,7 @@ struct Vectorizer : VecBase {
       Block *GA = G, *us = block(), *uc = us;
       vmap.fill(nullptr);
       splats.fill(nullptr);
+      nvec.fill(nullptr);
       inG.fill(nullptr);
       signSplat = zeroSplat = oneSplat = nullptr;
       dotSign = nullptr;
@@ -6917,6 +7057,44 @@ bool Opt::vectorizeLoops() {
       v.transform();
       any = true;
       continue;
+    }
+    // pointers and further counters as functions of one counter
+    Linear ln;
+    if (linearize(m, f, h, ln)) {
+      Vectorizer w(m, f);
+      if (w.analyze(h) && w.feasible() && w.profitable()) {
+        w.transform();
+        any = true;
+        continue;
+      }
+      unlinearize(f, ln);
+    }
+    // a value kept in memory in a register, in a copy of the loop
+    Inst* enter = nullptr;
+    if (Block* c = o.promotedCopy(h, enter)) {
+      Linear lc;
+      Vectorizer w(m, f);
+      bool ok = w.analyze(c) && w.feasible() && w.profitable();
+      if (ok)
+        w.transform();
+      else if (linearize(m, f, c, lc)) {
+        Vectorizer x(m, f);
+        ok = x.analyze(c) && x.feasible() && x.profitable();
+        if (ok)
+          x.transform();
+      }
+      if (ok) {
+        enter->imm = 0;
+        h->rem = any = true;
+        continue;
+      }
+    }
+    if (enter) {
+      any = true;
+      o.foldBranches();
+      irCleanup(f, false);
+      if (!hasBackEdge(h))
+        continue;
     }
     // a loop unrolled by hand, rolled up again for the vector loop
     Rerolled r;

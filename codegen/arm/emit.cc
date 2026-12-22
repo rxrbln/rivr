@@ -160,6 +160,8 @@ static constexpr char names[] =
     "uabal.v\0"
     "uabal2.v\0"
     "rev64.v\0"
+    "rev32.v\0"
+    "rev16.v\0"
     "ext.v\0"
     "cmeq.v\0"
     "uminv.v\0"
@@ -377,7 +379,7 @@ ARM::ARM(bool macos, bool krnl) {
   // frintz, frintm, frintp, frinta, frintn
   vec.fround[0] = vec.fround[1] = 0x1f;
   vec.splatLocal = true;
-  vec.unpack = true;
+  vec.unpack = vec.bswap = true;
   vec.slp = true;
   vec.earlyUnroll = true;
   for (u32 k = 0; k < 4; k++)
@@ -606,6 +608,8 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
       {VUABAL, scOp(OC_VALU)},
       {VUABAL2, scOp(OC_VALU)},
       {VREV64, scOp(OC_VALU)},
+      {VREV32, scOp(OC_VALU)},
+      {VREV16, scOp(OC_VALU)},
       {VEXT, scOp(OC_VALU)},
       {VCMEQ, scOp(OC_VALU)},
       {VCMGT, scOp(OC_VALU)},
@@ -938,7 +942,7 @@ bool ARM::enableExt(ExtQuery q) {
   vec.sad = true;
   vec.dot4 = VecUnit::NONE;
   vec.reverse = false;
-  vec.unpack = false;
+  vec.unpack = vec.bswap = false;
   vec.slp = false;
   vec.earlyUnroll = false;
   vec.partial = true;
@@ -1625,6 +1629,8 @@ struct A64Emitter : Emitter {
         {VUABAL, 0x2E205000, EF_R320},
         {VUABAL2, 0x6E205000, EF_R320},
         {VREV64, 0x4E200800, EF_RD_RN_SZ},
+        {VREV32, 0x6E200800, EF_RD_RN_SZ},
+        {VREV16, 0x4E201800, EF_RD_RN_SZ},
         {VCMEQ, 0x6E208C00, EF_RD_RN_RM_SZ},
         {VCMGT, 0x4E203400, EF_RD_RN_RM_SZ},
         {VCMHI, 0x6E203400, EF_RD_RN_RM_SZ},

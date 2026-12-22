@@ -4356,7 +4356,10 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
   return true;
 }
 
-RIVR_NOINLINE bool Opt::promoteLoop(Loop& L) {
+// with G, a loop tested in its header (before rotation): G, the only
+// predecessor of its preheader, enters it where nothing overlaps and an
+// iteration runs, else other
+RIVR_NOINLINE bool Opt::promoteLoop(Loop& L, Block* G, Block* other) {
   Block* H = L.H;
   const Vec<Block*>& body = L.blocks;
   Vec<Inst*> acc;
@@ -4381,7 +4384,22 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L) {
     return false;
   // the counted exit test as the only exit: checks over T iterations
   Inst *i0 = nullptr, *n = nullptr;
-  bool down = false, counted = countedTest(L, i0, n, down);
+  bool down = false, counted;
+  CountedLoop cl;
+  if (G) {
+    i64 d;
+    cl.L = L.latches[0];
+    counted = L.latches.n == 1 && irMatchHeaderTest(H, cl) && (cl.L = L.latches[0]) && irFindLatchEdge(cl) && cl.init &&
+              invariant(L, cl.bound) && irMatchConstStep(cl.inc, cl.iv, d) && d == 1;
+    for (Block* b : body)
+      for (Block* x : b->succs)
+        counted &= L.in[x->id] || b == H;
+    if (!counted)
+      return false;
+    i0 = cl.init;
+    n = cl.bound;
+  } else
+    counted = countedTest(L, i0, n, down);
   Vec<Promo> ps;
   Vec<Inst*> chk;
   for (Inst* s : acc) {
@@ -4429,10 +4447,10 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L) {
       }
       Inst* v = i->op == Op::Store ? i->args[1] : i;
       ok &= i->size == p.sz && v->ty == p.ty && v != X;
-      bool all = i->op == Op::Store;
+      bool all = i->op == Op::Store && (!G || dominates(i->bb, cl.L));
       for (Block* b : body)
         for (Block* x : b->succs)
-          all &= L.in[x->id] || dominates(i->bb, b);
+          all &= G || L.in[x->id] || dominates(i->bb, b);
       sure |= all;
     }
     // affine accesses of every iteration, at most 8 checks (LLVM's
@@ -4444,7 +4462,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L) {
       ok &= counted && dominates(i->bb, L.latches[0]) && affineOf(&L, nullptr, 1, i->args[0], a, st, false, nullptr, j);
     }
     p.cn = chk.n - p.c0;
-    if (ok && sure && chk.n <= 8)
+    if (ok && sure && chk.n <= 8 && !(p.cn && H->rem))
       ps.push(p);
     else
       while (chk.n > p.c0)
@@ -4456,6 +4474,36 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L) {
   Vec<Level> ls;
   u32 m = 1, j = 0;
   Inst* bad = nullptr;
+  if (G) {
+    Level& z = ls.add();
+    loopAt(H, z.L);
+    z.i0 = i0;
+    z.n = n;
+    z.g = nullptr;
+    z.down = false;
+    if (vectors || !nestCheck(ls, 1, ps, chk, false, nullptr, j, bad))
+      return false;
+    Inst* t = G->term();
+    j = G->insts.n - 1;
+    nestCheck(ls, 1, ps, chk, true, G, j, bad);
+    // the bounds' copies for constants and addresses of the loop
+    auto at = [&](Inst* x) { return L.in[x->bb->id] ? fixedCopy(x, G, j) : x; };
+    Inst *hi = at(n), *lo = at(i0);
+    Inst* none = op2(cl.lt == Op::LtS ? Op::LeS : Op::LeU, hi, lo, G, j, t->loc);
+    bad = bad ? op2(Op::Or, bad, none, G, j, t->loc) : none;
+    t->op = Op::CondBr;
+    addArg(t, bad);
+    t->tgt[1] = t->tgt[0];
+    t->tgt[0] = other;
+    G->succs.clear();
+    G->succs.push(other);
+    G->succs.push(L.P);
+    other->preds.push(G);
+    f->cfgEpoch++;
+    for (Promo& p : ps)
+      promoteIn(body, L.P, p.X, p.sz, p.ty, p.tc, p.aux);
+    return true;
+  }
   if (chk.n) {
     nest(L, i0, n, down, ls);
     if (!nestCheck(ls, 1, ps, chk, false, nullptr, j, bad))
@@ -4473,7 +4521,7 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L) {
   }
   // the checks before that loop (or P), then P enters the loop (P1) or
   // the copy that promotes (P2)
-  Block* G = m > 1 ? ls[m - 1].L.P : L.P;
+  G = m > 1 ? ls[m - 1].L.P : L.P;
   if (G->succs.n != 1)
     G = splitEdge(ls[m - 1].L.H, ls[m - 1].L.pk);
   j = G->insts.n - 1;
@@ -4487,6 +4535,56 @@ RIVR_NOINLINE bool Opt::promoteLoop(Loop& L) {
     promoteIn(cb, P2, p.X, p.sz, p.ty, p.tc, p.aux);
   }
   return true;
+}
+
+// The vectorizer's view of a loop that keeps a value in memory: a copy of
+// the counted loop at H with the value in a register, not entered as long
+// as the constant test in enter is not cleared; its header, nullptr if none
+RIVR_NOINLINE Block* Opt::promotedCopy(Block* H, Inst*& enter) {
+  Loop L;
+  dominators();
+  if (H->rem || order[H->id] < 0 || !loopAt(H, L) || L.latches.n != 1 || hasInnerLoop(*this, L))
+    return nullptr;
+  bool cand = false;
+  u32 ops = 0;
+  for (Block* b : L.blocks)
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op == Op::DbgValue)
+        continue;
+      ops += i->op != Op::Phi && !isC(i);
+      if (i->vol || i->op == Op::VLoad || i->op == Op::VStore || (i->op != Op::Store && isMemBarrier(i->op)))
+        return nullptr;
+      cand |= i->op == Op::Store && (invariant(L, i->args[0]) || invOp(L, i->args[0])) && dominates(b, L.latches[0]);
+    }
+  if (!cand || ops > 64)
+    return nullptr;
+  Vec<Block*> cb, body;
+  for (Block* b : L.blocks)
+    body.push(b);
+  if (L.P->succs.n != 1)
+    L.P = splitEdge(H, L.pk);
+  Block *P = L.P, *P1, *P2;
+  enter = constBefore(P->term(), 1, IT_W);
+  versionLoop(L, body, enter, P1, P2, cb);
+  f->cfgEpoch++;
+  Block* C = P2->succs[0];
+  dominators();
+  if (loopAt(C, L))
+    for (Block* b : L.blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Add && invOp(L, i)) {
+          u32 j = P2->insts.n - 1;
+          replace(i, invCopy(L, i, P2, j));
+        }
+  Linear ln;
+  linearize(M, f, C, ln);
+  u32 k = 0;
+  while (C->preds[k] != P2)
+    k++;
+  splitEdge(C, k);
+  dominators();
+  slotEscapeAnalysis();
+  return loopAt(C, L) && promoteLoop(L, P2, P1) ? C : nullptr;
 }
 
 bool Opt::promoteLoops() {

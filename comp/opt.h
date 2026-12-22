@@ -894,7 +894,8 @@ struct Opt : OptEpochs {
     return affineOf(nullptr, &ls, m, x, a, s, emit, G, j, depth);
   }
   bool nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>& ps, const Vec<Inst*>& chk, bool emit, Block* G, u32& j, Inst*& bad);
-  bool promoteLoop(Loop& L);
+  bool promoteLoop(Loop& L, Block* G = nullptr, Block* other = nullptr);
+  Block* promotedCopy(Block* H, Inst*& enter);
   bool promoteLoops();
   bool sinkLoopStores();
 
