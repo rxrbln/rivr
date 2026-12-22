@@ -537,6 +537,7 @@ struct CStruct : StructDecl {
   bool hasUserCtor = false;
   bool hasVptr = false;
   bool ownsVptr = false;
+  bool transparent = false;  // __attribute__((transparent_union)): a parameter takes any of its pointers
   bool isTmplSpec = false;
   bool instantiating = false;
   Type* complexElem = nullptr;
@@ -571,7 +572,9 @@ struct Ent {
   bool isRvalRef = false;
   bool isTmplParam = false;
   u8 tag = 0;
-  u8 hooks = 0;  // 1 = constructor, 2 = destructor
+  enum : u8 { HOOK_WEAK = 4,       // a C function: declared weak in this file
+              HOOK_DEFINED = 8 };  // and defined in it
+  u8 hooks = 0;                    // 1 = constructor, 2 = destructor, and these
   u8 rank = 0;   // C, as Expr::cRank
   i64 val = 0;
   Var* var = nullptr;
@@ -647,7 +650,7 @@ struct Spec {
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, overlaps = false, isConst = false, isPure = false,
        tls = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
        isRef = false, isRvalRef = false, isAuto = false,
-       mayAlias = false, gnuInline = false;
+       mayAlias = false, gnuInline = false, transparent = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
   bool weak = false;
@@ -1722,6 +1725,7 @@ struct CParser {
   // or rejected when unsupported
   void attributes(Spec* sp = nullptr);
   void attribute(Sym name, const Loc& al, Spec* sp);
+  void transparentUnion(Type* t, const Loc& l);
   Type* typedefType(Type* t, const Spec& sp, const Loc& l);
   u8 modeRank(const Spec& sp) const { return sp.mode != 8 ? 0 : types.ptrBytes == 8 ? 1
                                                                                     : 2; }

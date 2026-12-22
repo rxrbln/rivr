@@ -671,7 +671,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       line = trim(line.substr(4));
     if (lock && line.empty())
       emitB(0xF0);
-    if (line.empty())
+    // alignment of the code around: only its speed
+    if (line.empty() || line.substr(0, 8) == ".p2align" || line.substr(0, 7) == ".balign")
       continue;
     nInsts++;
 
@@ -708,14 +709,31 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
       if (done)
         continue;
       static const char* const conds[][3] = {{"o"}, {"no"}, {"b", "c", "nae"}, {"ae", "nb", "nc"}, {"e", "z"}, {"ne", "nz"}, {"be", "na"}, {"a", "nbe"}, {"s"}, {"ns"}, {"p", "pe"}, {"np", "po"}, {"l", "nge"}, {"ge", "nl"}, {"le", "ng"}, {"g", "nle"}};
-      if (mn.substr(0, 3) == "set" && na == 1 && !lock) {
-        u32 cc = 0;
-        for (; cc < countof(conds); cc++)
-          if (mn.substr(3) == conds[cc][0] || (conds[cc][1] && mn.substr(3) == conds[cc][1]) || (conds[cc][2] && mn.substr(3) == conds[cc][2]))
-            break;
+      auto cond = [&](std::string_view n) -> u32 {
+        for (u32 cc = 0; cc < countof(conds); cc++)
+          for (const char* c : conds[cc])
+            if (c && n == c)
+              return cc;
+        return countof(conds);
+      };
+      if (u32 cc = countof(conds); mn.substr(0, 3) == "set" && na == 1 && !lock && (cc = cond(mn.substr(3))) < countof(conds)) {
         XOp o = xOp(argStrs[0]);
-        if (cc < countof(conds) && (o.k == XOp::Mem || (o.k == XOp::Reg && o.width == 1))) {
+        if (o.k == XOp::Mem || (o.k == XOp::Reg && o.width == 1)) {
           xEnc(1, 0, 0x0F90 + cc, nullptr, 0, o, false, 0, 0);
+          continue;
+        }
+      }
+      if (mn.substr(0, 4) == "cmov" && na == 2 && !lock) {
+        u32 cc = cond(mn.substr(4)), w = 0;
+        if (cc == countof(conds)) {  // with a size suffix
+          cc = cond(mn.substr(4, mn.size() - 5));
+          w = mn.back() == 'w' ? 2 : mn.back() == 'l' ? 4
+                                 : mn.back() == 'q'   ? 8
+                                                      : 1;
+        }
+        XOp s = xOp(argStrs[0]), d = xOp(argStrs[1]);
+        if (cc < countof(conds) && d.k == XOp::Reg && d.width > 1 && (!w || w == d.width) && (s.k == XOp::Mem || (s.k == XOp::Reg && s.width == d.width))) {
+          xEnc(d.width, 0, 0x0F40 + cc, &d, 0, s, false, 0, 0);
           continue;
         }
       }

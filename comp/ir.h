@@ -540,6 +540,7 @@ struct IRFunc {
   bool noinline = false;
   bool exported = false;          // pub (and main): a global symbol, a root of objects
   bool weak = false;              // STB_WEAK linkage
+  bool replaceable = false;       // Func::replaceable: a root, its uses in this object are of an external one
   Sym alias = 0;                  // Func::alias
   bool undef = false;             // Func::undef
   bool imported = false;          // no body here: another object's or library's

@@ -826,7 +826,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   if (cf->defined || f->checked || (x && x->defined))
     cError(cf->loc, "redefinition of '%s'", S(cf->name));
   if (cf->weakAttr)
-    cError(cf->loc, "weak function definitions are not supported yet");
+    f->replaceable = object;
   cf->defined = true;
   if (x)
     x->defined = true;
@@ -2221,6 +2221,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       cxxParseTemplateDecl(true, curAccess);
       continue;
     }
+    if (key() == K___extension__ && key(1) == K_using)
+      at++;
     if (key() == K_using) {
       cxxUsing(nullptr);
       continue;

@@ -635,7 +635,7 @@ static const char* const adviceAttrs[] = {
 static const char* const missingAttrs[] = {
     "address_space", "alias", "cleanup", "dllexport", "dllimport", "fastcall", "ifunc", "interrupt", "mode", "ms_abi",
     "ms_struct", "naked", "pcs", "regparm", "scalar_storage_order", "signal", "stdcall", "symver", "target_clones", "thiscall",
-    "transparent_union", "vector_size", "weak", "weakref"};
+    "vector_size", "weakref"};
 
 // one attribute, its name read already, with its arguments
 void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
@@ -645,7 +645,7 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
   static constexpr struct {
     std::string_view s;
     bool Spec::* flag;
-  } flags[] = {{"constructor", &Spec::ctor}, {"destructor", &Spec::dtor}, {"always_inline", &Spec::alwaysInline}, {"noinline", &Spec::noinline}, {"returns_twice", &Spec::returnsTwice}, {"const", &Spec::isConst}, {"pure", &Spec::isPure}, {"packed", &Spec::packed}, {"may_alias", &Spec::mayAlias}, {"gnu_inline", &Spec::gnuInline}, {"no_unique_address", &Spec::overlaps}};
+  } flags[] = {{"constructor", &Spec::ctor}, {"destructor", &Spec::dtor}, {"always_inline", &Spec::alwaysInline}, {"noinline", &Spec::noinline}, {"returns_twice", &Spec::returnsTwice}, {"const", &Spec::isConst}, {"pure", &Spec::isPure}, {"packed", &Spec::packed}, {"may_alias", &Spec::mayAlias}, {"gnu_inline", &Spec::gnuInline}, {"no_unique_address", &Spec::overlaps}, {"transparent_union", &Spec::transparent}};
   for (auto& f : flags)
     if (s == f.s) {
       if (sp)
@@ -711,6 +711,17 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     skipParens();
 }
 
+// a parameter of this union is passed as its first member (GNU C), here always a pointer
+void CParser::transparentUnion(Type* t, const Loc& l) {
+  bool ok = t->plain()->kind == Type::Struct && ((CStruct*)t->plain()->sd)->isUnion;
+  CStruct* cs = ok ? (CStruct*)t->plain()->sd : nullptr;
+  for (u32 i = 0; ok && i < cs->members.n; i++)
+    ok = isPtr(cs->members[i].ty);
+  if (!ok || !cs->members.n)
+    cError(l, "the attribute 'transparent_union' needs a union of pointers");
+  cs->transparent = true;
+}
+
 // t with the attributes of a typedef
 Type* CParser::typedefType(Type* t, const Spec& sp, const Loc& l) {
   if (sp.mode) {
@@ -724,6 +735,8 @@ Type* CParser::typedefType(Type* t, const Spec& sp, const Loc& l) {
   }
   if (sp.align && t->kind != Type::Void)
     t = types.aligned(t, sp.align);
+  if (sp.transparent)
+    transparentUnion(t, l);
   return sp.mayAlias ? types.aliasing(t) : t;
 }
 
@@ -1448,6 +1461,8 @@ Type* CParser::structType() {
         d->members[keep++] = d->members[i];
     d->members.n = keep;
     t->any |= ssp.mayAlias;
+    if (ssp.transparent)
+      transparentUnion(t, l);
     if (ssp.align > d->align) {
       d->align = ssp.align;
       u64 sz = alignUp(d->size, d->align);
@@ -1997,6 +2012,8 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
           if (!d.isRef)
             p = p->kind == Type::Array ? types.ptr(full(p, d.cnst)->elem) : isFnType(p) ? p->elem
                                                                                         : p;
+          if (!d.isRef && p->plain()->kind == Type::Struct && ((CStruct*)p->plain()->sd)->transparent)
+            p = types.ptr(types.tvoid);
           if (p->kind == Type::Void && !(d.isRef && isFnType(p)))
             cError(d.loc, "a parameter of type void");
           leave(patMark);
@@ -4119,7 +4136,7 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
       link = asmName(link);
     else
       attributes(&lsp);
-  u8 hooks = (old && old->k == Ent::Func_ ? old->hooks : 0) | (lsp.ctor ? 1 : 0) | (lsp.dtor ? 2 : 0);
+  u8 hooks = (old && old->k == Ent::Func_ ? old->hooks : 0) | (lsp.ctor ? 1 : 0) | (lsp.dtor ? 2 : 0) | (lsp.weak ? Ent::HOOK_WEAK : 0);
   Extern* x = stat ? nullptr : ext(link);
   if (!f && x && x->fn) {
     f = x->fn;
@@ -4133,9 +4150,9 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
     f->loc = d.loc;
     f->pub = !stat;
   }
-  if (lsp.weak && (stat || f->checked))
+  if (lsp.weak && (stat || hooks & Ent::HOOK_DEFINED))
     cError(d.loc, "weak requires an external function declaration");
-  f->weak |= lsp.weak;
+  f->weak |= lsp.weak && !f->checked;
   fnAttrs(f, lsp);
   if (std::string_view(S(link)) == "__jit_debug_register_code")
     f->noinline = true;
@@ -4160,11 +4177,26 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
 
 void CParser::define(Declor& d, const Spec& sp) {
   Func* f = declareFunc(d, sp);
-  if (f->weak)
-    cError(d.loc, "weak function definitions are not supported yet");
+  Ent* self = get(names, d.name);
+  bool weak = self->hooks & Ent::HOOK_WEAK, again = self->hooks & Ent::HOOK_DEFINED;
+  self->hooks |= Ent::HOOK_DEFINED;
+  if (weak && object && (T.pe || T.macho))
+    cError(d.loc, "weak function definitions require ELF object output");
   Extern* x = f->pub ? ext(f->name) : nullptr;
-  if (f->checked || (x && x->defined))
+  if (f->checked && x && !again && (weak || f->weak)) {
+    // of the files compiled together a strong definition is used, else the first
+    if (weak) {
+      f = A.make<Func>();
+      f->name = d.name;
+      f->index = ~0u;
+      f->used = true;
+    }
+    f->vars.clear();
+    weak = false;
+  } else if (f->checked || (x && x->defined))
     cError(d.loc, "redefinition of '%s'", S(d.name));
+  f->weak = weak;
+  f->replaceable = weak && object;
   if (x)
     x->defined = true;
   Type* ft = d.ty->elem;
@@ -4297,6 +4329,8 @@ void CParser::declaration(Vec<Stmt*>* out) {
     cxxNamespace();
     return;
   }
+  if (cxx && key() == K___extension__ && key(1) == K_using)
+    at++;
   if (cxx && key() == K_using) {
     cxxUsing(out);
     return;

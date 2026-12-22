@@ -380,7 +380,7 @@ static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Ve
       if (S(f->name) == std::string_view(M.argsFn))
         argsFn = f;
   for (IRFunc* f : M.funcs)
-    if ((M.hasMain && f->index == M.mainIdx) || (object ? f->exported && !f->weak : argsFn && f == argsFn) ||
+    if ((M.hasMain && f->index == M.mainIdx) || (object ? f->exported && (!f->weak || f->replaceable) : argsFn && f == argsFn) ||
         (helpers && f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")) {
       live[f->index] = 1;
       work.push(f->index);

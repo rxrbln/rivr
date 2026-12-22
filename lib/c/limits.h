@@ -32,7 +32,10 @@
 #define LLONG_MAX 9223372036854775807LL
 #define LLONG_MIN (-LLONG_MAX - 1LL)
 #define ULLONG_MAX 18446744073709551615ULL
-/* the system's own limits (PATH_MAX) */
+/* the system's own limits (PATH_MAX); glibc's include the compiler's unless this is defined */
+#ifndef _GCC_LIMITS_H_
+#define _GCC_LIMITS_H_
+#endif
 #if __has_include_next(<limits.h>)
 #include_next <limits.h>
 #endif

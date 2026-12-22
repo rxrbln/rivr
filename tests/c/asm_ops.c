@@ -27,6 +27,16 @@ static uint32_t cas(uint32_t* p, uint32_t old, uint32_t nw) {
   return old;
 }
 
+static uint32_t above(uint32_t a, uint32_t b) {
+  asm(".p2align 4\n\tcmpl %1, %0\n\tcmova %1, %0" : "+r"(a) : "r"(b) : "cc");
+  return a;
+}
+
+static uint32_t below(uint32_t a, uint32_t b) {
+  asm("cmpl %1, %0\n\tcmovbl %1, %0" : "+r"(a) : "rm"(b) : "cc");
+  return a;
+}
+
 static uint32_t lea_imul(uint32_t a, uint32_t b) {
   uint32_t r;
   asm("leal 3(%1,%2,2), %0\n\t"
@@ -80,6 +90,7 @@ int main(void) {
   I(add8(200, 100));
   uint32_t m[3] = {0, 0x0f, 0};
   I(alu_mem(m));
+  I(above(3, 9)), I(above(9, 4)), I(below(3, 9)), I(below(9, 4));
   NL;
   return 0;
 }

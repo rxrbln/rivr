@@ -432,8 +432,11 @@ after allocation and target fixups. Failures identify the target, stage,
 function, block and instruction. Use `--dump-mir` to inspect the input
 to register allocation.
 
-ELF objects support `__attribute__((weak))` on external C function declarations.
-On x86-64 an absent weak function has a null address. The driver accepts
+ELF objects support `__attribute__((weak))` on C and C++ functions: an absent
+one has a null address, and another object's strong definition replaces a weak
+one, so the compiler assumes nothing about its body (`Func::replaceable`; among
+files compiled together a strong definition is chosen at once). Weak variables
+are not supported yet. The driver accepts
 `-fPIC`, `-fpic`, `-fPIE` and `-fpie` as aliases for `--pic`.
 
 Common invocations:

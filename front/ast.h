@@ -511,6 +511,7 @@ struct Func {
   Sym section = 0;            // custom ELF section name, 0 = default
   bool pub = false;           // exported, visible in every file
   bool weak = false;          // ELF STB_WEAK linkage (C++ inline/template)
+  bool replaceable = false;   // a weak definition in an object: another object's may be used instead
   Sym alias = 0;              // a second symbol in ELF objects (constructors as a base's)
   bool undef = false;         // C++: used at loc, defined nowhere: an error where the program reaches it
   Func* nextSame = nullptr;   // other functions of the name, in other files

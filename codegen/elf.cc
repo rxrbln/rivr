@@ -1293,6 +1293,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   // functions and data the code uses that another object defines, one
   // symbol for the declarations of a name
   Vec<u32> undefs;  // by name: its symbol
+  for (u32 i = 0; i < o.funcs.n; i++)
+    if (o.funcs[i].emitted && o.funcs[i].weak && !o.funcs[i].local)
+      internUndef(undefs, o.funcs[i].name, [&]() { return funcSym[i]; });  // uses of a replaceable one
   auto undefined = [&](u8 skind, u32 sym) {
     bool fn = skind == RS_FUNC || skind == RS_FDESC;
     if (fn ? o.funcs[sym].emitted || funcSym[sym] : skind != RS_DATA || o.dataSec[sym] != Global::NONE || dataSym[sym])

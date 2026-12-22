@@ -3925,8 +3925,11 @@ void lowerModule(Module& m, IRModule& M) {
   Lower L(M, m);
   L.globals(m);
   Sym mainSym = strtab.intern("main");
+  Vec<IRFunc*> weakDefs;
   for (Func* fn : m.funcs) {
-    if (!fn->checked || !fn->body) {
+    if (fn->replaceable && fn->checked && fn->body)
+      weakDefs.push(L.lowerFn(fn));
+    if (!fn->checked || !fn->body || fn->replaceable) {
       IRFunc* stub = M.A.make<IRFunc>();
       stub->name = fn->name;
       stub->section = fn->section;
@@ -3938,7 +3941,7 @@ void lowerModule(Module& m, IRModule& M) {
       stub->isConst = fn->isConst;
       stub->isPure = fn->isPure;
       // a C function another object defines
-      if (fn->used && fn->ty && !fn->body)
+      if (fn->used && fn->ty && (!fn->body || fn->replaceable))
         L.callSig(L.sigOf(fn), stub->abi);
       M.funcs.push(stub);
     } else {
@@ -3948,6 +3951,11 @@ void lowerModule(Module& m, IRModule& M) {
       M.mainIdx = fn->index;
       M.hasMain = true;
     }
+  }
+  for (IRFunc* f : weakDefs) {
+    f->index = M.funcs.n;
+    f->replaceable = true;
+    M.funcs.push(f);
   }
   Vec<StaticInit> inits;
   for (const Module::StaticInit& s : m.staticInits)

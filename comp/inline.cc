@@ -1429,7 +1429,7 @@ struct Inliner {
           pinned[r.index] = 1;
     hasBuildError = false;
     for (IRFunc* f : M.funcs) {
-      if ((!program && f->exported && !f->weak) || (M.hasMain && f->index == M.mainIdx) ||
+      if ((!program && f->exported && (!f->weak || f->replaceable)) || (M.hasMain && f->index == M.mainIdx) ||
           (M.argsFn && S(f->name) == std::string_view(M.argsFn)) ||
           (f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>"))
         pinned[f->index] = 1;
