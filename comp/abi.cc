@@ -201,7 +201,8 @@ struct Abi {
         extended |= l.size == 16;
         sse |= l.size != 16;
       } else {
-        integers[l.off / 8] = true;
+        for (u32 b = l.off / 8; b < (l.off + l.size + 7) / 8 && b < 2; b++)
+          integers[b] = true;
       }
     x87 = extended && !sse && !integers[0] && !integers[1];
     return extended && !(integers[0] && integers[1]);

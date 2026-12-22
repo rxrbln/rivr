@@ -6060,6 +6060,10 @@ struct Completion {
     Vec<*u8> matches;
     isize start, index;
 
+    ~Completion() {
+        reset();
+    }
+
     fn reset() {
         free_cstr_vec(&matches);
         index = 0;

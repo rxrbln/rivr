@@ -5368,7 +5368,7 @@ struct Sel : ISel {
         putSlotSt(XST, x, slot, 0, XK_I64);
         putSlotSt(XLDCW, 0, slot, 8).nu = 1;
       }
-      putSlotLd(i->ty == IT_I32 ? LD32U : LD64, d, slot);
+      putSlotLd(i->ty == IT_I32 ? (i->sign ? LD32S : LD32U) : LD64, d, slot);
       if (high)
         put2(OR, d, high);
       break;

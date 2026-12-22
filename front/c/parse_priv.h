@@ -50,7 +50,8 @@ namespace rivr_c {
   X(throw)                                                                                               \
   X(static_assert)                                                                                       \
   X(constexpr)                                                                                           \
-  X(consteval) X(constinit) X(decltype)                                                                  \
+  X(consteval)                                                                                           \
+  X(constinit) X(decltype)                                                                               \
       X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
           X(wchar_t) X(concept) X(requires)
 
@@ -1490,7 +1491,7 @@ struct CParser {
     return e;
   }
   Expr* fnum(long double v, Type* t, const Loc& l) {
-    Expr* e = mk(EK::Float, t, l);
+    Expr* e = mk(EK::Float, t == tldouble && !longDouble() ? types.tf64 : t, l);
     if (t == tldouble && longDouble()) {
       // x87 extended precision: separate sign/exponent and explicit integer bit.
       e->sym = __builtin_signbit(v) ? 0x8000 : 0;

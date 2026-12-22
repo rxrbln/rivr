@@ -10,7 +10,16 @@ import std.string;
 
 pub const bool CAN_CHOWN = false, CAN_SET_TIMES = false;
 
-pub fn i64 open_noclobber(*u8 path, i64 mode) return open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
+pub fn i64 open_noclobber(*u8 path, i64 mode) {
+    i64 fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
+    if (fd != -EEXIST)
+        return fd;
+    Statx sx;
+    if (has_prefix(path, "/dev/", 5) || (statx(path, false, &sx) == 0 &&
+            (sx.mode as u32 & S_IFMT) != S_IFREG))
+        return open(path, O_WRONLY);
+    -EEXIST
+}
 
 fn bool has_prefix(*u8 s, *u8 pfx, isize n) {
     for (isize i = 0; i < n; i += 1)

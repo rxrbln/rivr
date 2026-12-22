@@ -1872,15 +1872,14 @@ Expr* CParser::primary() {
       Vec<Stmt*> ss;
       Var* v = newVar(0, ft, l);
       ss.push(let(v, a, l));
-      Expr* x = nameOf(v, l);
       if (s == "__builtin_signbit") {
-        Expr* bytes = cast(addrOf(x, types.ptr(ft)), types.ptr(types.tu8));
+        Expr* bytes = cast(addrOf(nameOf(v, l), types.ptr(ft)), types.ptr(types.tu8));
         Expr* hi = deref(advance(bytes, num(9, tintptr(), l), false, l), l);
         return seq(ss, binary(T_SHR, hi, num(7, types.ti32, l), l));
       }
       bool finite = s == "__builtin_isfinite";
-      Expr* lo = binary(finite ? T_GT : T_EQ, x, fnum(-__builtin_infl(), ft, l), l);
-      Expr* hi = binary(finite ? T_LT : T_EQ, x, fnum(__builtin_infl(), ft, l), l);
+      Expr* lo = binary(finite ? T_GT : T_EQ, nameOf(v, l), fnum(-(long double)HUGE_VAL, ft, l), l);
+      Expr* hi = binary(finite ? T_LT : T_EQ, nameOf(v, l), fnum((long double)HUGE_VAL, ft, l), l);
       return seq(ss, binary(finite ? T_ANDAND : T_OROR, lo, hi, l));
     }
     Type* ut = ft->bits == 32 ? types.tu32 : types.tu64;
