@@ -372,6 +372,8 @@ struct CxxFunc {
   bool isConvOp = false;
   bool autoRet = false;
   u8 hooks = 0;  // 1 = constructor, 2 = destructor attribute
+  u8 nothrow = 0;    // cxxNothrow(): 0 not known, 1 no, 2 yes
+  u32 noexcTok = 0;  // the condition of its noexcept-specifier
   bool isTmplInst = false;
   CxxFuncTmpl* tmpl = nullptr;  // of an instance
   Sym tmplArgsMangled = 0;
@@ -603,6 +605,8 @@ struct Declor {
   bool isPure = false;
   bool isDtor = false;
   bool isOp = false;
+  bool noexc = false;             // 'noexcept' without a condition or 'throw()'
+  u32 noexcTok = 0;               // its condition
   CxxScope* qualScope = nullptr;  // for out-of-line Cls::method or ns::func
   Vec<Param_> params;
   Vec<Sym> emptyPacks;
@@ -1350,7 +1354,7 @@ struct CParser {
     CxxScope* curNs;
     bool jumps;
     u32 fnBaseDepth;
-    u32 unevalDepth;
+    u32 unevalDepth, throwing;
     bool extendInit, staticTemps;
     Vec<Sw*> ctl;
     Vec<LabelRef> labels;
@@ -1375,6 +1379,7 @@ struct CParser {
           jumps(p_.jumps),
           fnBaseDepth(p_.fnBaseDepth),
           unevalDepth(p_.unevalDepth),
+          throwing(p_.throwing),
           extendInit(p_.extendInit),
           staticTemps(p_.staticTemps),
           ctl(std::move(p_.ctl)),
@@ -1422,6 +1427,7 @@ struct CParser {
       p.unevalDepth = unevalDepth;
       p.extendInit = extendInit;
       p.staticTemps = staticTemps;
+      p.throwing = throwing;
       p.ctl = std::move(ctl);
       p.labels = std::move(labels);
       p.hoisted = std::move(hoisted);
@@ -1561,7 +1567,7 @@ struct CParser {
     return cf->retRef ? full(cf->retTy, cf->retConst, true, cf->retRvalRef) : cf->retTy->unqual();
   }
   // f's type as declared, in place of its Func's (with 'this', objects by address)
-  Type* fnTy(const CxxFunc* cf) const {
+  Type* fnTy(const CxxFunc* cf) {
     Vec<Type*> ps;
     for (const CxxParam& p : cf->params)
       ps.push(full(p.ty->unqual(), p.isRef && p.isConst, p.isRef, p.isRvalRef));
@@ -1569,7 +1575,8 @@ struct CParser {
       ps.push(tdots);
     u8 quals = (cf->isConstMethod ? FQ_CONST : 0) | (cf->isVolatileMethod ? FQ_VOLATILE : 0) |
                (cf->refQual == 1 ? FQ_LREF : cf->refQual == 2 ? FQ_RREF
-                                                              : 0);
+                                                              : 0) |
+               (cxxStd >= 2017 && cxxNothrow(cf) ? FQ_NOEXCEPT : 0);
     return fnQuals(types.fn(full(cf->retTy, cf->retConst, cf->retRef, cf->retRvalRef), ps), quals);
   }
   static bool isNullptr(Type* t) { return t->unqual()->id.rank == 6; }
@@ -3122,6 +3129,25 @@ struct CParser {
   CxxFunc* cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access);
   // an argument {..}, parsed for each parameter that it is for
   static bool isBraces(const Expr* a) { return a->k == EK::Block && !a->st && a->ty->kind == Type::Void; }
+  // [expr.unary.noexcept]: evaluations seen that may throw, counted in an operand of noexcept
+  u32 throwing = 0;
+  bool noexcOperand = false;
+  bool cxxNothrow(const CxxFunc* f);
+  bool cxxNothrowMembers(CStruct* c, CxxFunc* CStruct::* f);
+  // whether nothing f generates may throw
+  template <class F>
+  bool cxxQuiet(F&& f) {
+    u32 saved = throwing;
+    bool was = noexcOperand;
+    noexcOperand = true;
+    unevalDepth++;
+    f();
+    unevalDepth--;
+    noexcOperand = was;
+    bool quiet = throwing == saved;
+    throwing = saved;
+    return quiet;
+  }
   // an implicit conversion sequence ([over.best.ics])
   struct Conv {
     enum : u8 { None,
@@ -3547,8 +3573,8 @@ struct CParser {
   Func* cxxEhFn(const char* nm, Type* ret, std::initializer_list<Type*> ps, const Loc& l) {
     Sym s = strtab.intern(nm);
     Extern* x = ext(s);
+    x->used |= !unevalDepth;
     if (x->fn) {
-      x->used = true;
       addFunc(x->fn);
       return x->fn;
     }
@@ -3563,13 +3589,12 @@ struct CParser {
     f->ty = ft;
     f->ret = ret;
     x->fn = f;
-    x->used = true;
     x->useLoc = l;
     addFunc(f);
     return f;
   }
   void cxxEnableEh() {
-    if (m.emitEhFrame)
+    if (m.emitEhFrame || unevalDepth)
       return;
     m.emitEhFrame = T.exceptions;
     Loc l = loc();
@@ -3753,6 +3778,7 @@ struct CParser {
     tempArgs.set(tmp->name, A.make<TempArgs>(TempArgs{{}, nullptr, A.slice(args), fromBraced, zeroed, nullptr, ctor}));
     ss.push(let(tmp, zeroed ? zero(d->ty, l) : nullptr, l));
     cxxConstruct(d, addrOf(nameOf(tmp, l), types.ptr(d->ty)), args, l, ss, false, fromBraced, nullptr, ctor);
+    throwing += noexcOperand && d->dtorFn && !cxxNothrow(d->dtorFn);
     Expr* res = seq(ss, nameOf(tmp, l));
     res->cXval = true;
     return res;
@@ -3825,6 +3851,7 @@ struct CParser {
   template <class F>
   bool sfinae(F&& f) {
     SavedFnState sv(*this, true, false);
+    bool savedNoexc = noexcOperand;
     u32 savedParseDepth = parseDepth, savedDepth = depth, savedBlockUsedNs = blockUsedNs.n;
     u32 instMark = sfinaeInsts.n, savedUneval = unevalDepth, mark = enter();
     jmp_buf jb;
@@ -3836,6 +3863,7 @@ struct CParser {
       ok = true;
     }
     cSfinaeJmp = prevJmp;
+    noexcOperand = savedNoexc;
     unevalDepth = savedUneval;
     parseDepth = savedParseDepth;
     if (!ok)
@@ -3887,6 +3915,7 @@ struct CParser {
                        Vec<bool>& bound, Vec<CxxTmplArg>& deduced, CxxScope* scope, bool isFuncParam);
   Expr* cxxDeclval(const CxxTmplArg& a, const Loc& l);
   bool cxxConstructible(const CxxTmplArg& to, const Vec<Expr*>& args, bool direct);
+  bool cxxNothrowInit(const CxxTmplArg& to, Vec<Expr*>& args, const Loc& l);
   static bool cxxIsTriviallyDestructible(Type* t) {
     t = t->plain();
     if (t->kind == Type::Array)

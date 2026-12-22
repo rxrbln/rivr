@@ -1038,6 +1038,7 @@ Expr* CParser::call(Expr* f) {
     cError(l, "%u arguments, the function takes %u", av.n, np);
   if (ft->elem->kind != Type::Void)
     needComplete(ft->elem, l);
+  throwing += !(ft->id.quals & FQ_NOEXCEPT);
   Expr* e = mk(EK::Call, ft->elem, l);
   if (dots || open) {
     // a call through the type of just these arguments
@@ -1708,9 +1709,10 @@ Expr* CParser::primary() {
     }
     case K_noexcept:
       if (k(1) == T_LPAREN) {
-        at++;
-        skipParens();
-        return num(1, types.tbool, l);
+        at += 2;
+        bool quiet = cxxQuiet([&] { expr(); });
+        expect(T_RPAREN);
+        return num(quiet, types.tbool, l);
       }
       break;
     case K_requires: return cxxRequiresExpr(l);
@@ -3106,6 +3108,10 @@ Expr* CParser::cxxPassArg(Expr* a, const CxxParam& p, Vec<Stmt*>& pre, const Loc
 Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs, const Loc& l, bool nonVirtual, Expr* vtt) {
   if (cf->isDeleted)
     cError(l, "use of deleted function '%s'", S(cf->name));
+  if (noexcOperand) {
+    const CStruct* rs = !cf->retRef && cf->retTy->kind == Type::Struct ? (CStruct*)cf->retTy->sd : nullptr;
+    throwing += !cxxNothrow(cf) || (rs && rs->dtorFn && !cxxNothrow(rs->dtorFn));
+  }
   cxxDefineUsed(cf);
   if (!cf->retRef && !cf->isVirtual && cf->defined && cf->fn && cf->fn->body &&
       cf->fn->body->k == SK::Block && cf->fn->body->body.n >= 1 && cf->fn->body->body[0]->k == SK::Return &&
@@ -3687,6 +3693,7 @@ Expr* CParser::cxxRefCast(u8 kind, Expr* e, Type* t, bool isConst, bool isRvalRe
       Func* dcFn = cxxEhFn("__dynamic_cast", types.ptr(types.tvoid),
                            {types.ptr(types.tvoid), types.ptr(types.tvoid), types.ptr(types.tvoid), tintptr()}, l);
       Func* badCast = cxxEhFn("__cxa_bad_cast", types.tvoid, {}, l);
+      throwing++;
       Vec<Expr*> cargs;
       cargs.push(retype(basePtr, types.ptr(types.tvoid)));
       Expr* sa = mk(EK::Addr, types.ptr(types.tvoid), l);
@@ -4295,13 +4302,16 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
       expect(T_RPAREN);
     }
   }
-  bool isMut = false;
+  bool isMut = false, noexc = false;
+  u32 noexcTok = 0;
   while (key() == K_mutable || key() == K_constexpr || key() == K_consteval || key() == K_noexcept) {
     if (key() == K_mutable)
       isMut = true;
     else if (key() == K_noexcept) {
       at++;
-      if (k() == T_LPAREN)
+      noexc = k() != T_LPAREN;
+      noexcTok = noexc ? 0 : at + 1;
+      if (!noexc)
         skipParens();
       continue;
     }
@@ -4452,6 +4462,8 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
     dc.loc = l;
     dc.isOp = true;
     dc.isConstMethod = !isMut;
+    dc.noexc = noexc;
+    dc.noexcTok = noexcTok;
     dc.isRef = retRef;
     dc.isRvalRef = retRval;
     dc.cnst = retConst;

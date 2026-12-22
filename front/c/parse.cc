@@ -868,7 +868,9 @@ void CParser::specifiers(Spec& sp) {
       } else {
         bool isBareId = k() == T_IDENT && k(1) == T_RPAREN;
         unevalDepth++;
+        u32 savedThrowing = throwing;
         Expr* te = expr();
+        throwing = savedThrowing;
         ty = te->ty;
         sp.rank = te->cRank;
         if (isDecltype) {
@@ -1965,7 +1967,12 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
           decl->refQual = 2;
         else if (key() == K_noexcept || key() == K_throw) {
           at++;
-          if (k() == T_LPAREN)
+          decl->noexc = k() != T_LPAREN || k(1) == T_RPAREN;
+          decl->noexcTok = decl->noexc ? 0 : at + 1;
+          if (k() == T_LPAREN && !decl->name && !decl->noexc)
+            // of a type
+            decl->noexc = constInt("noexcept");
+          else if (k() == T_LPAREN)
             skipParens();
           continue;
         } else if (key() == K_requires) {
@@ -2034,7 +2041,8 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     if (cxx && decl) {
       u8 quals = (decl->isConstMethod ? FQ_CONST : 0) | (decl->isVolatileMethod ? FQ_VOLATILE : 0) |
                  (decl->refQual == 1 ? FQ_LREF : decl->refQual == 2 ? FQ_RREF
-                                                                    : 0);
+                                                                    : 0) |
+                 (decl->noexc && cxxStd >= 2017 ? FQ_NOEXCEPT : 0);
       fnPtr = fnQuals(fnPtr, quals);
     }
     return fnTypeOf(fnPtr);
@@ -3059,7 +3067,9 @@ Expr* CParser::sizeofExpr(bool align) {
   if (!type || (k() == T_LBRACE && !align)) {
     at = from;
     unevalDepth++;
+    u32 savedThrowing = throwing;
     Expr* e = type ? castExpr() : unaryExpr();
+    throwing = savedThrowing;
     unevalDepth--;
     if (isBits(e))
       cError(l, "sizeof of a bit-field");
@@ -6198,6 +6208,9 @@ CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStru
   cf->isVirtual = sp.isVirtual;
   cf->isPure = d.isPure;
   cf->isConstMethod = d.isConstMethod;
+  cf->isVolatileMethod = d.isVolatileMethod;
+  cf->nothrow = d.noexc ? 2 : 0;
+  cf->noexcTok = d.noexc ? 0 : d.noexcTok;
   cf->refQual = d.refQual;
   cf->isConstexpr = sp.isConstexpr;
   cf->isExplicit = sp.isExplicit;

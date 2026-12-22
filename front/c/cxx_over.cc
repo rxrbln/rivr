@@ -1327,4 +1327,102 @@ Expr* CParser::cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u1
   Expr* zero = num(0, types.ti32, l);
   return rev > 1 ? binary((Tok)op, zero, r, l) : binary((Tok)op, r, zero, l);
 }
+// --- what may throw ([except.spec]) ---
+
+// f, the implicit or defaulted function of c, by its bases and members
+bool CParser::cxxNothrowMembers(CStruct* c, CxxFunc* CStruct::* f) {
+  auto quiet = [&](Type* t) {
+    while (t->kind == Type::Array)
+      t = t->elem;
+    if (t->kind != Type::Struct)
+      return true;
+    CStruct* s = (CStruct*)t->sd;
+    if (!(s->*f) && f == &CStruct::moveCtor)
+      return s->copyCtor ? cxxNothrow(s->copyCtor) : cxxNothrowMembers(s, f);
+    if (!(s->*f) && f == &CStruct::moveAssign)
+      return s->copyAssign ? cxxNothrow(s->copyAssign) : cxxNothrowMembers(s, f);
+    return s->*f ? cxxNothrow(s->*f) : cxxNothrowMembers(s, f);
+  };
+  for (const CStruct::BaseSub& b : c->cxxBases)
+    if (!quiet(b.base->ty))
+      return false;
+  for (const Member_& m : c->members) {
+    if (f == &CStruct::defCtor && m.defInitTok && toks[m.defInitTok].k == T_ASSIGN) {
+      bool ok = true;
+      bool parsed = sfinae([&] {
+        curClass = c;
+        curNs = c->scope;
+        at = m.defInitTok + 1;
+        ok = k() == T_LBRACE || cxxQuiet([&] { assignment(); });
+      });
+      if (!parsed || !ok)
+        return false;
+      continue;
+    }
+    if (!m.isRef && !quiet(m.ty))
+      return false;
+  }
+  return true;
+}
+
+bool CParser::cxxNothrow(const CxxFunc* cf) {
+  CxxFunc* f = const_cast<CxxFunc*>(cf);
+  if (f->nothrow)
+    return f->nothrow == 2;
+  f->nothrow = 2;  // within its own condition
+  CStruct* c = f->owner;
+  bool r = false;
+  if (f->noexcTok) {
+    u32 mark = enter();
+    if (CStruct* o = c ? c : f->friendClass)
+      for (const auto& b : o->tmplBindings)
+        cxxBindTmplArg(b.first, b.second, f->loc);
+    for (const auto& b : f->tmplBindings)
+      cxxBindTmplArg(b.first, b.second, f->loc);
+    for (const CxxParam& p : f->params)
+      if (p.name) {
+        Ent* e = bind(p.name, Ent::Var_, p.ty, p.loc);
+        e->var = A.make<Var>();
+        e->var->name = p.name;
+        e->var->ty = argTy(p);
+        e->var->loc = p.loc;
+        e->cnst = p.isConst;
+        e->isRef = p.isRef;
+        e->isRvalRef = p.isRvalRef;
+        e->isTmplParam = true;
+      }
+    CStruct* savedCls = curClass;
+    curClass = c ? c : f->friendClass;
+    r = cxxEvalRequiresClause(f->noexcTok, f->scope, nullptr, nullptr, f->loc);
+    curClass = savedCls;
+    leave(mark);
+  } else if (c && f == c->dtorFn) {
+    r = cxxNothrowMembers(c, &CStruct::dtorFn);
+  } else if (c && (f->isImplicit || f->isDefaulted)) {
+    CxxFunc* CStruct::* const kinds[] = {&CStruct::defCtor, &CStruct::copyCtor, &CStruct::moveCtor, &CStruct::copyAssign, &CStruct::moveAssign};
+    for (CxxFunc* CStruct::* k : kinds)
+      if (c->*k == f)
+        r = cxxNothrowMembers(c, k);
+  }
+  f->nothrow = 1 + r;
+  return r;
+}
+
+// whether an object of the type to is initialized with args and destroyed without
+bool CParser::cxxNothrowInit(const CxxTmplArg& to, Vec<Expr*>& args, const Loc& l) {
+  bool quiet = false;
+  return sfinae([&] {
+           quiet = cxxQuiet([&] {
+             Vec<Stmt*> pre;
+             if (to.isRef)
+               cxxBindRef(args[0], to.ty, to.cnst, pre, l, to.isRvalRef);
+             else if (to.ty->kind == Type::Struct)
+               cxxTempConstruct((CStruct*)to.ty->sd, args, l);
+             else if (args.n)
+               prvalue(args[0], to.ty);
+           });
+         }) &&
+         quiet;
+}
+
 }  // namespace rivr_c

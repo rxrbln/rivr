@@ -505,6 +505,8 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   if (sp.isAuto && !d.hasTrailingRet)
     cand->autoRet = true;
   cand->reqTok = d.reqTok;
+  cand->nothrow = d.noexc ? 2 : 0;
+  cand->noexcTok = d.noexc ? 0 : d.noexcTok;
   cand->loc = d.loc;
   for (const Param_& p : d.params) {
     CxxParam cp;
@@ -1827,6 +1829,7 @@ Var* CParser::cxxLocalObj(Expr* e) const {
 
 Expr* CParser::cxxThrowExpr(const Loc& l) {
   cxxEnableEh();
+  throwing++;
   if (k() == T_SEMI || k() == T_RPAREN || k() == T_COMMA || k() == T_COLON || k() == T_RBRACE) {
     Func* rth = cxxEhFn("__cxa_rethrow", types.tvoid, {}, l);
     Vec<Expr*> none;
@@ -2080,6 +2083,7 @@ Expr* CParser::cxxTypeidExpr(const Loc& l) {
       ss.push(let(pv, objPtr, l));
       if (e->k == EK::Deref) {
         Func* badTid = cxxEhFn("__cxa_bad_typeid", types.tvoid, {}, l);
+        throwing++;
         Expr* btCall = mk(EK::Call, types.tvoid, l);
         btCall->fn = badTid;
         Stmt* chk = mkS(SK::If, l);

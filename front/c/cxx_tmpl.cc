@@ -1299,6 +1299,8 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
     for (u32 i = 1; i < targs.n; i++)
       args.push(cxxDeclval(targs[i], l));
     res = cxxConstructible(a0, args, true);
+    if (tr == "__is_nothrow_constructible")
+      res = res && cxxNothrowInit(a0, args, l);
   } else if (tr == "__is_assignable" || tr == "__is_nothrow_assignable") {
     Expr* v = cxxDeclval(*a1, l);
     CxxTmplArg to;
@@ -1331,6 +1333,13 @@ Expr* CParser::cxxEvalTypeTrait(std::string_view tr, const Loc& l) {
     } else {
       res = isRef && !a0.isRvalRef && !a0.cnst && cxxConstructible(to, args, false);
     }
+    if (res && tr == "__is_nothrow_assignable")
+      res = cxxQuiet([&] {
+        Expr* o = cxxDeclval(a0, l);
+        Expr* ops[2] = {o, v};
+        if (!cxxOperator("operator=", ops, countof(ops), l, T_ASSIGN) && !cs)
+          convert(v, p, "assignment");
+      });
   } else if (tr == "__is_convertible") {
     auto isVoid = [](const CxxTmplArg& a) { return !a.isRef && a.ty->kind == Type::Void && !a.ty->elem; };
     Vec<Expr*> args;
