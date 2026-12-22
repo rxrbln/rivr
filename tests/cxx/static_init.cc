@@ -50,6 +50,11 @@ int main() {
   else
     int unused = 1;
   Z local(Z(33)), list[2] = {Z(34), Z(35)};
+  goto label;
+label:
+  Z(36);
+  int whole(int(3.5));
+  puti(whole);
   putstr("end\n");
   return 0;
 }

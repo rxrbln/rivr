@@ -22,6 +22,11 @@ struct Square : Shape {
 
 inline Shape unit(1);  // constructed once
 inline int total = 5;
+struct Ended {
+  const char* s;
+  ~Ended() { putstr(s); }
+};
+inline Ended ended{"ended\n"};  // destroyed once
 
 inline int calls(int x) {
   static int n;

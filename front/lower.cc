@@ -231,9 +231,25 @@ struct Lower {
     }
     deadBlock();
   }
+  // temporaries with destructors, or blocks with deferred statements
+  bool hasEhExpr(Expr* e) const {
+    if (!e)
+      return false;
+    if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
+      return true;
+    if (hasEhExpr(e->a) || ((e->k == EK::Binary || e->k == EK::Index) && hasEhExpr(e->b)) ||
+        ((e->k == EK::If || e->k == EK::Block || e->k == EK::Switch) && hasEhStmt(e->st)))
+      return true;
+    for (Expr* a : e->args)
+      if (hasEhExpr(a))
+        return true;
+    return false;
+  }
   bool hasEhStmt(Stmt* s) const {
     if (!s)
       return false;
+    if (mod.emitEhFrame && (hasEhExpr(s->e) || hasEhExpr(s->lhs)))
+      return true;
     switch (s->k) {
     case SK::Try: return true;
     case SK::Defer: return mod.emitEhFrame;
@@ -2098,6 +2114,28 @@ struct Lower {
     mem.clear();
   }
 
+  // the object with a destructor that is a block's value, in place: one of
+  // the block's own is a temporary of the full expression
+  RIVR_NOINLINE Inst* blockTemp(Stmt* b) {
+    u32 vmark = scopedVars.n, mark = defers.n, n = b->body.n - 1;
+    Expr* v = b->body[n]->e;
+    bool own = false;
+    inExprBlock++;
+    for (u32 k = 0; k < n; k++) {
+      own |= v->k == EK::Name && b->body[k]->k == SK::Let && b->body[k]->var == v->var;
+      stmt(b->body[k]);
+    }
+    Inst* a = addr(v);
+    inExprBlock--;
+    if (own)
+      pushTempDtor(v->ty->plain()->sd->dtor, a);
+    runDefers(mark);
+    defers.resize(mark);
+    endVars(vmark);
+    scopedVars.resize(vmark);
+    return a;
+  }
+
   RIVR_NOINLINE Inst* addr(Expr* e) {
     switch (e->k) {
     case EK::Name: return e->fn ? vnEmit(Op::Func, nullptr, nullptr, IT_W, e->fn->index) : slotAddr(e->var);
@@ -2144,6 +2182,9 @@ struct Lower {
     case EK::If:
     case EK::Block:
     case EK::Switch: {
+      if (fn->cxx && e->k == EK::Block && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor && e->st->body.n &&
+          e->st->body[e->st->body.n - 1]->k == SK::Expr)
+        return blockTemp(e->st);
       u32 sl = newSlot(e->ty);
       Inst* a = slotAt(sl);
       if (e->k == EK::Block)
@@ -2703,6 +2744,8 @@ struct Lower {
         }
         writeVar(l->var->id, cur, val);
         dbgValue(l->var->id, val);
+      } else if (s->ctor) {
+        storeStruct(addr(l), s->e, l->ty, l->ty->align());
       } else if (l->ty->kind == Type::Struct || l->ty->kind == Type::Array) {
         Inst* src = addr(s->e);
         copyMem(addr(l), src, l->ty, s->e->ty, inUnion(l), inUnion(s->e));

@@ -286,7 +286,7 @@ struct Stmt {
   bool pub = false;         // a top-level declaration: exported
   bool tail = false;        // Block: the last statement gives its value; Expr: no ';'
   bool exhaustive = false;  // Switch: has default or covers all enum/bool values
-  bool ctor = false;
+  bool ctor = false;        // Assign: lhs is a new object
   Loc loc;
   Sym name = 0;
   Loc end;             // closing brace of a block
@@ -455,6 +455,7 @@ struct Func {
   bool inlineHint = false;
   bool noinline = false;  // never inlined (C noinline attribute)
   bool cConv = false;     // 'fn cdecl'
+  bool cxx = false;       // C++: a block's value may be an object that lives on
   bool variadic = false;  // C function defined with '...'
   bool variant = false;   // the declaration of one with '...' for the calls of one signature
   bool isConst = false, isPure = false;

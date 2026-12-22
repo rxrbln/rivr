@@ -1556,7 +1556,8 @@ struct CParser {
     }
     if (e->k == EK::Deref)
       return retype(e->a, t);
-    if (e->k == EK::Block && e->st && e->st->body.n && e->st->body[e->st->body.n - 1]->tail &&
+    // (an object with a destructor is a temporary: Lower::blockTemp())
+    if (e->k == EK::Block && e->st && e->st->body.n && !cxxNeedsMemberDtor(e->ty->plain()) && e->st->body[e->st->body.n - 1]->tail &&
         e->st->body[e->st->body.n - 1]->e) {
       Vec<Stmt*> ss;
       for (u32 i = 0; i + 1 < e->st->body.n; i++)
@@ -1876,6 +1877,12 @@ struct CParser {
   }
   // l = v, v converted to l's type
   Stmt* store(Expr* l, Expr* v);
+  // l is a new object with v's bytes, no copy that v's destructor is called for
+  Stmt* initStore(Expr* l, Expr* v) {
+    Stmt* s = store(l, v);
+    s->ctor = true;
+    return s;
+  }
   void modifiable(Expr* l) {
     if (!isLval(l) || l->ty->kind == Type::Array)
       cError(l->loc, "not a modifiable lvalue");
@@ -2301,6 +2308,7 @@ struct CParser {
     if (f->index < m.funcs.n && m.funcs[f->index] == f)
       return;
     f->used = true;
+    f->cxx = cxx;
     f->index = m.funcs.n;
     m.funcs.push(f);
   }
@@ -2353,7 +2361,7 @@ struct CParser {
     f->inlineHint |= sp.alwaysInline;
     std::string_view n = S(f->name);
     f->returnsTwice |= sp.returnsTwice || n == "setjmp" || n == "_setjmp" || n == "sigsetjmp" || n == "__sigsetjmp" ||
-                       n == "vfork";
+                       n == "getcontext" || n == "savectx" || n == "vfork";
     if (sp.section)
       f->section = sp.section;
   }
@@ -2405,6 +2413,15 @@ struct CParser {
 
   // --- statements (6.8) ---
   Stmt* block(bool scope = true);
+  // the first part of a for, if or switch, with its ';'
+  void initStatement(Vec<Stmt*>& ss) {
+    if (declAt(0)) {
+      declaration(&ss);
+    } else if (!accept(T_SEMI)) {
+      ss.push(effect(expr()));
+      expect(T_SEMI);
+    }
+  }
   Stmt* one() {
     Vec<Stmt*> ss;
     Loc l = loc();
@@ -3036,6 +3053,35 @@ struct CParser {
       t = t->elem->plain();
     return t->kind == Type::Struct && ((CStruct*)t->sd)->dtorFn != nullptr;
   }
+  // objects of t, or in it, are constructed, not copied as bytes
+  static bool cxxByCtor(Type* t) {
+    t = t->plain();
+    while (t->kind == Type::Array)
+      t = t->elem->plain();
+    if (t->kind != Type::Struct)
+      return false;
+    CStruct* cs = (CStruct*)t->sd;
+    if (cs->dtorFn || cs->copyCtor || cs->moveCtor || cxxNeedsMemberCtor(t))
+      return true;
+    for (const Field& f : cs->fields)
+      if (cxxByCtor(f.ty))
+        return true;
+    return false;
+  }
+  static bool cxxOmitted(Type* t, Expr* e);
+  static bool cxxOmits(Expr* e);
+  void cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& out);
+  void letInit(Var* v, Expr* init, const Loc& l, Vec<Stmt*>& out) {
+    bool ctors = cxx && init && cxxByCtor(v->ty);
+    out.push(let(v, ctors ? nullptr : init, l));
+    if (ctors)
+      cxxInitAs(nameOf(v, l), init, l, out);
+  }
+  void cxxInitOnce(Var* v, u32 from, const Loc& l);
+  Var* cxxUndoParts(const Vec<Stmt*>& parts, SK k, const Loc& l, Vec<Stmt*>& out, Var* n = nullptr);
+  Var* cxxUndo(Expr* dst, const Loc& l, Vec<Stmt*>& out);
+  Var* cxxLocalObj(Expr* e) const;
+  u32 tryDepth = 0;  // of the innermost try block
   void cxxConstructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l);
   void cxxDestructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l);
   Var* exits = nullptr;  // the list of the static objects to destroy, the last one first
@@ -3043,23 +3089,39 @@ struct CParser {
   void cxxDynInit(Var* v, Expr* init, const Vec<Stmt*>& pre, Vec<Stmt*>& out);
   void cxxDeferDestroy(Var* v, const Loc& l, Vec<Stmt*>& out);
   bool declAt(u32 i);
+  u32 cxxCastType(u32 i);
   bool cxxTempAt(u32 i);
+  bool cxxArgsAt(u32 i);
   void cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out);
   void cxxExitHook();
   void cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef, bool sbConst, const Loc& sbl,
                             Vec<Stmt*>& out);
-  void cxxAggregateInit(CStruct* cs, Expr* dst, const Loc& l, Vec<Stmt*>& out);
-  // by a temporary's expression: what it is constructed from
+  // what the variable of a temporary's expression holds: T(args), or
+  // c ? args[0] : args[1]
   struct TempArgs {
+    Slice<Stmt*> pre;
+    Expr* init = nullptr;  // an aggregate's, after the statements pre
     Slice<Expr*> args;
-    bool braced, zeroed;
+    bool braced = false, zeroed = false;
+    Expr* c = nullptr;
   };
   SymMap<TempArgs*> tempArgs;  // by the variable's name
-  TempArgs* tempArgsOf(Expr* e) const {
-    if (e->k != EK::Block || !e->st || e->st->body.n < 2)
-      return nullptr;
-    Stmt *s = e->st->body[0], *r = e->st->body[e->st->body.n - 1];
-    return s->k == SK::Let && r->e && r->e->k == EK::Name && r->e->var == s->var ? tempArgs.find(s->var->name) : nullptr;
+  bool cxxInitFrom(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, Vec<Stmt*>& out, bool isBaseSubobj = false);
+  // a temporary t of the initializer init, after the statements ss
+  Expr* cxxTempInit(Type* t, Expr* init, Vec<Stmt*>& ss, const Loc& l) {
+    Var* tmp = newVar(strtab.internf("__agg_%u", statics++), t, l);
+    tmp->mem = true;
+    if (cxxByCtor(t))
+      tempArgs.set(tmp->name, A.make<TempArgs>(TempArgs{A.slice(ss), init, {}}));
+    letInit(tmp, init, l, ss);
+    Expr* res = seq(ss, nameOf(tmp, l));
+    res->cXval = true;
+    return res;
+  }
+  Expr* cxxTempAggregate(Type* t, const Loc& l) {
+    Vec<Stmt*> ss;
+    Expr* init = initializer(t, l, &ss);
+    return cxxTempInit(t, init, ss, l);
   }
   Expr* cxxTempConstruct(CStruct* d, Vec<Expr*>& args, const Loc& l, bool fromBraced = false) {
     cxxCheckAbstract(d->ty, l);
@@ -3077,9 +3139,9 @@ struct CParser {
     Vec<Stmt*> ss;
     Var* tmp = newVar(strtab.internf("__tmp_%u", statics++), d->ty, l);
     tmp->mem = true;
-    TempArgs* ta = A.make<TempArgs>(TempArgs{A.slice(args), fromBraced, !args.n && !d->hasUserCtor});
-    tempArgs.set(tmp->name, ta);
-    ss.push(let(tmp, ta->zeroed ? zero(d->ty, l) : nullptr, l));
+    bool zeroed = !args.n && !d->hasUserCtor;
+    tempArgs.set(tmp->name, A.make<TempArgs>(TempArgs{{}, nullptr, A.slice(args), fromBraced, zeroed}));
+    ss.push(let(tmp, zeroed ? zero(d->ty, l) : nullptr, l));
     cxxConstruct(d, addrOf(nameOf(tmp, l), types.ptr(d->ty)), args, l, ss, false, fromBraced);
     Expr* res = seq(ss, nameOf(tmp, l));
     res->cXval = true;
