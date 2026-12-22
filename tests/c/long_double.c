@@ -58,6 +58,8 @@ int main(void) {
   I(__builtin_isfinite(LDBL_MAX));
   I(__builtin_isinf(__builtin_infl()));
   I(__builtin_signbit(-0.0L));
+  I(__builtin_fabsl(-fraction) == fraction && __builtin_fabsl(one + 0x1p-63L) != one);
+  I(__builtin_sqrtl(1 + 0x1p-62L) == 1 + 0x1p-63L);
   putstr("ok");
   NL;
 }

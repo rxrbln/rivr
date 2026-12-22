@@ -95,12 +95,12 @@ inline const KwName kwNames[] = {
 struct BuiltinName {
   const char* s;
   u8 bi;
-  u8 bits;  // of the operand, 0 for long
+  u8 bits;  // of the operand, 0 for long, 80 for long double
   bool fp;
   bool same;  // the result has the operand's type, else int
 };
 inline const BuiltinName builtinNames[] = {
-    {"__builtin_clz", BI_CLZ, 32, false, false}, {"__builtin_clzl", BI_CLZ, 0, false, false}, {"__builtin_clzll", BI_CLZ, 64, false, false}, {"__builtin_ctz", BI_CTZ, 32, false, false}, {"__builtin_ctzl", BI_CTZ, 0, false, false}, {"__builtin_ctzll", BI_CTZ, 64, false, false}, {"__builtin_popcount", BI_POPCOUNT, 32, false, false}, {"__builtin_popcountl", BI_POPCOUNT, 0, false, false}, {"__builtin_popcountll", BI_POPCOUNT, 64, false, false}, {"__builtin_bswap16", BI_BSWAP, 16, false, true}, {"__builtin_bswap32", BI_BSWAP, 32, false, true}, {"__builtin_bswap64", BI_BSWAP, 64, false, true}, {"__builtin_sqrt", BI_SQRT, 64, true, true}, {"__builtin_sqrtf", BI_SQRT, 32, true, true}, {"__builtin_sqrtl", BI_SQRT, 64, true, true}, {"__builtin_fabs", BI_ABS, 64, true, true}, {"__builtin_fabsf", BI_ABS, 32, true, true}, {"__builtin_fabsl", BI_ABS, 64, true, true}};
+    {"__builtin_clz", BI_CLZ, 32, false, false}, {"__builtin_clzl", BI_CLZ, 0, false, false}, {"__builtin_clzll", BI_CLZ, 64, false, false}, {"__builtin_ctz", BI_CTZ, 32, false, false}, {"__builtin_ctzl", BI_CTZ, 0, false, false}, {"__builtin_ctzll", BI_CTZ, 64, false, false}, {"__builtin_popcount", BI_POPCOUNT, 32, false, false}, {"__builtin_popcountl", BI_POPCOUNT, 0, false, false}, {"__builtin_popcountll", BI_POPCOUNT, 64, false, false}, {"__builtin_bswap16", BI_BSWAP, 16, false, true}, {"__builtin_bswap32", BI_BSWAP, 32, false, true}, {"__builtin_bswap64", BI_BSWAP, 64, false, true}, {"__builtin_sqrt", BI_SQRT, 64, true, true}, {"__builtin_sqrtf", BI_SQRT, 32, true, true}, {"__builtin_sqrtl", BI_SQRT, 80, true, true}, {"__builtin_fabs", BI_ABS, 64, true, true}, {"__builtin_fabsf", BI_ABS, 32, true, true}, {"__builtin_fabsl", BI_ABS, 80, true, true}};
 
 struct CStruct;
 struct Ent;
@@ -2569,7 +2569,7 @@ struct CParser {
     at++;
     expect(T_LPAREN);
     u32 w = b.bits ? b.bits : tulong->bits;
-    Type* t = b.fp ? (w == 32 ? types.tf32 : types.tf64) : w == 16 ? types.tu16
+    Type* t = b.fp ? (w == 32 ? types.tf32 : w == 80 && longDouble() ? tldouble : types.tf64) : w == 16 ? types.tu16
                                                        : w == 32   ? types.tu32
                                                                    : types.tu64;
     Vec<Expr*> av;
