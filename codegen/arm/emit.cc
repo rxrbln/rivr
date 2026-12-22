@@ -390,7 +390,7 @@ ARM::ARM(bool macos, bool krnl) {
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
-  vec.caps[4] |= VC_FTOI;
+  vec.caps[4] |= VC_CVT | VC_FTOI;
   vec.caps[1] |= VC_EXTRACT;
   vec.caps[3] |= VC_EXTRACT;
   // fcvtl, fcvtn (ARMv8.0): f16 elements in f32 lanes, f32 in f64 lanes

@@ -241,6 +241,7 @@ enum Op : u16 {
   VFSGNJN_VV,
   VFSGNJX_VV,
   VFSQRT_V,
+  VREV8_V,  // Zvbb
   VFADD_VF,
   VFSUB_VF,
   VFRSUB_VF,

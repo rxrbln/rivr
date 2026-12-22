@@ -89,6 +89,7 @@ static const VecForm vecForms[] = {
     {::Op::ShrA, VL_INT, VS_SHIFT, VSRA_VI},
     {::Op::RotL, VL_INT, VS_ROTR, VROR_VI},
     {::Op::RotR, VL_INT, VS_ROTR, VROR_VI},
+    {::Op::Bswap, VL_16 | VL_32 | VL_64, VS_UN, VREV8_V},
     {::Op::FAdd, VL_FLOAT | VL_F16, VS_BIN, VFADD_VV},
     {::Op::FSub, VL_FLOAT | VL_F16, VS_BIN, VFSUB_VV},
     {::Op::FMul, VL_FLOAT | VL_F16, VS_BIN, VFMUL_VV},

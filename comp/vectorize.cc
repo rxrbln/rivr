@@ -207,6 +207,8 @@ struct VecBase {
     bool uns = x->op == Op::LtU || x->op == Op::LeU, eq = x->op == Op::Eq || x->op == Op::Ne;
     auto both = [&](u32 bits, bool sign) { return fitsVal(x->args[0], bits, sign) && fitsVal(x->args[1], bits, sign); };
     u32 bits = 8 * S;
+    if (bits == 32 && M.wordBits == 32 && x->args[0]->ty == IT_W)
+      return true;
     // a negative operand wraps above the constant in words and in lanes
     if (uns && isC(x->args[1]) && bits <= 32) {
       Range a = range(x->args[0]);
@@ -1395,7 +1397,7 @@ struct Vectorizer : VecBase {
         return false;
     }
     if (a.rev) {
-      if (!U.bytes || !U.reverse || (U.align && !U.alignOpt))
+      if (!U.bytes || !(U.reverse || U.perm == U.bytes) || (U.align && !U.alignOpt))
         return false;
       reverse = true;
     }
@@ -1879,7 +1881,7 @@ struct Vectorizer : VecBase {
   // fields of sz bytes into lanes of S: floats as they are, integers extended
   // (signed ones placed at the lanes' top and shifted back) or truncated
   RIVR_NOINLINE bool permFits(const Group& g) {
-    if (!U.perm || !U.bytes || S > U.perm || g.sz > S || mixed || (isVecFloat(lane) && U.fpBytes))
+    if (!U.perm || U.realign || !U.bytes || S > U.perm || g.sz > S || mixed || (isVecFloat(lane) && U.fpBytes))
       return false;
     if (g.store && window(g) < U.perm && !U.permPart)
       return false;
@@ -1974,12 +1976,28 @@ struct Vectorizer : VecBase {
     ctlInst.push(nullptr);
     return n;
   }
-  // the controls of the permuted groups
+  // the control that reverses the lanes of a block
+  RIVR_NOINLINE Vec<u8> revCtl() const {
+    Vec<u8> c;
+    for (u32 k = 0; k < U.perm; k++)
+      c.push((u8)((U.perm - S - k / S * S) + k % S));
+    return c;
+  }
+  RIVR_NOINLINE Inst* reversed(Block* b, Inst* v) {
+    if (!U.reverse)
+      return make(b, Op::VPerm, v->ty, v, ctl(revCtl()));
+    Inst* r = make(b, Op::VReverse, v->ty, v);
+    r->size = (u8)vbytes();
+    return r;
+  }
+  // the controls of the permutes
   RIVR_NOINLINE u32 permCtls() {
     ctlBytes.clear();
     ctlInst.clear();
     Vec<u8> c;
     for (u32 j = 0; j < mem.n; j++) {
+      if (mem[j].rev && !U.reverse)
+        ctlIndex(revCtl());
       if (grp[j] == ~0u || !groups[grp[j]].perm)
         continue;
       const Group& g = groups[grp[j]];
@@ -4829,13 +4847,7 @@ struct Vectorizer : VecBase {
             if (inVecLoop && curCopies >= 2 && noAliasPair)
               v->ptr = true;
           }
-          if (m.rev) {
-            Inst* r = make(b, Op::VReverse, v->ty, v);
-            r->size = (u8)vbytes();
-            vmap[x->id] = r;
-          } else {
-            vmap[x->id] = v;
-          }
+          vmap[x->id] = m.rev ? reversed(b, v) : v;
         } else if (x->op == Op::Store) {
           u32 j = memIdx(x);
           Inst* v;
@@ -4853,10 +4865,8 @@ struct Vectorizer : VecBase {
           Inst* cl = slast[j] == ~0u && !bm ? clamped(x, clUns) : nullptr;
           if (cl)
             v = vec(cl);
-          if (mem[j].rev) {
-            v = make(b, Op::VReverse, v->ty, v);
-            v->size = (u8)vbytes();
-          }
+          if (mem[j].rev)
+            v = reversed(b, v);
           Inst *sa = vectorAddr(b, mem[j], idx, off), *svl = vl;
           u32 np = bm ? 1 : packs(j);
           bool pack = np > 1 && curCopies >= np && curCopies % np == 0;

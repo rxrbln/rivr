@@ -207,6 +207,7 @@ static constexpr char opNames[] =
     "vfsgnjn.vv\0"
     "vfsgnjx.vv\0"
     "vfsqrt.v\0"
+    "vrev8.v\0"
     "vfadd.vf\0"
     "vfsub.vf\0"
     "vfrsub.vf\0"
@@ -551,6 +552,7 @@ const OpInfo info[] = {
     {F_V, 0x57, 1, 0x09},
     {F_V, 0x57, 1, 0x0A},
     {F_VM, 0x57, 1, 0x13, 0},
+    {F_VM, 0x57, 2, 0x12, 9},
     {F_V, 0x57, 5, 0x00},
     {F_V, 0x57, 5, 0x02},
     {F_V, 0x57, 5, 0x27},
@@ -792,17 +794,20 @@ bool RISCV::enableExt(ExtQuery q) {
     vec.segUsed = true;
     vec.redMax = true;
     vec.mulhi16 = true;  // vmulhu.vv
+    vec.bswap = false;
     // a word from the lanes (vcpop.m, csrr vl): measured on the SpacemiT
     // X100, UTF-8 validation of mixed text best from 18 scalar steps on
     vec.xfer = 32;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT |
-                                VC_OREDF | (ext & EXT_XTHEADVECTOR ? 0u : (u32)VC_CVT);
+                                VC_OREDF | (ext & EXT_XTHEADVECTOR ? 0u : (u32)(VC_CVT | VC_FTOI));
   }
-  // vector rotates
-  if (all || zvbb) {
+  if (all || zvbb)
     ext |= EXT_ZVBB;
+  // vector rotates and byte swaps
+  if (ext & EXT_ZVBB) {
+    vec.bswap = true;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] |= VC_ROT;
   }
@@ -1154,6 +1159,7 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
       {VFDIV_VF, scOp(OC_FDIV)},
       {VFRDIV_VF, scOp(OC_FDIV)},
       {VFSQRT_V, scOp(OC_FDIV)},
+      {VREV8_V, scOp(OC_VALU)},
       {P_FMV, scOp(OC_FADD)},
       {VSETVLI, scOp(OC_ALU, 0, 1)},
       {CSRWI_VXRM, scOp(OC_ALU, 0, 1)},

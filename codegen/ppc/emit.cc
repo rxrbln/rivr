@@ -936,6 +936,7 @@ bool PPC::enableExt(ExtQuery q) {
   vec.accw = 4;
   vec.dotw = true;
   vec.mulhi16 = true;  // vmuleuh, vmulouh
+  vec.perm = 16;       // vperm
   vec.dot4 = VecUnit::U8U8;
   // AltiVec and VSX: v2..v31 (v20..v31 saved by the callees)
   vec.regs = 30;
@@ -947,8 +948,7 @@ bool PPC::enableExt(ExtQuery q) {
     vec.caps[5] |= VC_HALF;
     vec.caps[4] |= VC_CMP | VC_LT | VC_FMIN | VC_CVT | VC_FTOI;
     vec.fround[0] = vec.fround[1] = 0x1f;
-    // vperm of 16 bytes, misaligned loads (lxvd2x) of the blocks
-    vec.perm = 16;
+    // misaligned loads (lxvd2x) of the permuted blocks
     vec.permPart = vec.unpack = vec.earlyUnroll = vec.slp = true;
     return true;
   }

@@ -34,9 +34,12 @@ static const VecForm neonForms[] = {
     {::Op::And, VL_W | VL_F32, VS_BIN, NAND},
     {::Op::Or, VL_W | VL_F32, VS_BIN, NORR},
     {::Op::Xor, VL_W | VL_F32, VS_BIN, NEOR},
+    {::Op::UAddSat, VL_W, VS_BIN, NQADDU},
     {::Op::Eq, VL_W, VS_BIN, NCEQ},
+    {::Op::LtU, VL_W, VS_REV, NCGTU},
     {::Op::Not, VL_W | VL_F32, VS_UN, NMVN},
     {::Op::Neg, VL_W, VS_UN, NNEG},
+    {::Op::Bswap, VL_16 | VL_32, VS_UN, NREVB},
     {::Op::Abs, VL_W, VS_UN, NABS},
     {::Op::SMin, VL_W, VS_BIN, NMIN},
     {::Op::SMax, VL_W, VS_BIN, NMAX},
@@ -50,6 +53,13 @@ static const VecForm neonForms[] = {
     {::Op::FMul, VL_F32, VS_BIN, NFMUL},
     {::Op::FNeg, VL_F32, VS_UN, NFNEG},
     {::Op::FAbs, VL_F32, VS_UN, NFABS},
+    {::Op::FEq, VL_F32, VS_BIN, NFCEQ},
+    {::Op::FLt, VL_F32, VS_REV, NFCGT},
+    {::Op::FLe, VL_F32, VS_REV, NFCGE},
+    {::Op::FMin, VL_F32, VS_BIN, NFMIN},
+    {::Op::FMax, VL_F32, VS_BIN, NFMAX},
+    {::Op::IToF, VL_F32, VS_UN, NCVTFS},
+    {::Op::FToI, VL_32, VS_UN, NCVTSF},
 };
 
 using Shrn = NeonShrn;
@@ -1220,6 +1230,13 @@ struct Sel : ISel {
         x.imm = i->args.n > 2 ? 4 | h << 3 : 0;
         put(x);
       }
+      break;
+    }
+    // the lanes of each half reversed, then the halves exchanged
+    case ::Op::VReverse: {
+      u32 r = newV(RC_VEC);
+      putI(NREV, r, reg(a), lanes(t));
+      putR(NEXT8, v(i), r, r);
       break;
     }
     // a float from the low half of its d register

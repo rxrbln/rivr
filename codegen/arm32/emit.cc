@@ -97,9 +97,19 @@ static constexpr char names[] =
     "veor\0"
     "vceq.i\0"
     "vcgt.s\0"
+    "vcgt.u\0"
+    "vqadd.u\0"
     "vadd.f32\0"
     "vsub.f32\0"
     "vmul.f32\0"
+    "vceq.f32\0"
+    "vcgt.f32\0"
+    "vcge.f32\0"
+    "vmin.f32\0"
+    "vmax.f32\0"
+    "vrev.8\0"
+    "vrev64\0"
+    "vext.8\0"
     "vmla.i\0"
     "vmls.i\0"
     "vmull\0"
@@ -118,6 +128,8 @@ static constexpr char names[] =
     "vabs.s\0"
     "vneg.f32\0"
     "vabs.f32\0"
+    "vcvt.f32.s32\0"
+    "vcvt.s32.f32\0"
     "vmin.s\0"
     "vmax.s\0"
     "vmin.u\0"
@@ -317,7 +329,7 @@ bool ARM32::enableExt(ExtQuery q) {
     halfFromDouble = false;
   if ((ext & EXT_NEON) && !hadNeon) {
     vec.bytes = 16;
-    vec.avg = true;
+    vec.avg = vec.reverse = vec.bswap = true;
     vec.abd = 1 | 2 | 4;
     vec.mulhi16 = true;  // vmull.u16, vshrn
     // byte sums in halfwords (vpadal.u8, vabal.u8)
@@ -326,8 +338,8 @@ bool ARM32::enableExt(ExtQuery q) {
     vec.regs = 8;
     vec.splatLocal = true;
     for (u32 k = 0; k < 3; k++)
-      vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_LT | VC_ABS | VC_SMIN | VC_UMIN | (k ? (u32)VC_WIDEN : 0u);
-    vec.caps[4] = VC_FADD | VC_FMUL | VC_LOGIC;
+      vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | (k ? (u32)VC_WIDEN : 0u);
+    vec.caps[4] = VC_FADD | VC_FMUL | VC_LOGIC | VC_CMP | VC_LT | VC_FMIN | VC_CVT | VC_FTOI;
     for (u32 r = Q8; r < Q0 + 16; r++) {
       ri.cls[r] = RC_VEC;
       if (r < Q0 + 14) {
@@ -501,6 +513,8 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
       {NEOR, scOp(OC_VALU)},
       {NCEQ, scOp(OC_VALU)},
       {NCGT, scOp(OC_VALU)},
+      {NCGTU, scOp(OC_VALU)},
+      {NQADDU, scOp(OC_VALU)},
       {NMVN, scOp(OC_VALU)},
       {NNEG, scOp(OC_VALU)},
       {NABS, scOp(OC_VALU)},
@@ -537,6 +551,16 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
       {NFMLS, scOp(OC_VFP)},
       {NFNEG, scOp(OC_VFP)},
       {NFABS, scOp(OC_VFP)},
+      {NFCEQ, scOp(OC_VFP)},
+      {NFCGT, scOp(OC_VFP)},
+      {NFCGE, scOp(OC_VFP)},
+      {NFMIN, scOp(OC_VFP)},
+      {NFMAX, scOp(OC_VFP)},
+      {NREVB, scOp(OC_VALU)},
+      {NREV, scOp(OC_VALU)},
+      {NEXT8, scOp(OC_VALU)},
+      {NCVTFS, scOp(OC_VFP)},
+      {NCVTSF, scOp(OC_VFP)},
   };
   if (!applySched(m, s, tbl.e, OP_COUNT)) {
     auto mem = [&](u8 cls, bool st, u8 bytes) {
@@ -1488,6 +1512,8 @@ struct A32Emitter : Emitter {
         {NMUL, 0xF2000910, EF_NQ_SZ},
         {NCEQ, 0xF3000810, EF_NQ_SZ},
         {NCGT, 0xF2000300, EF_NQ_SZ},
+        {NCGTU, 0xF3000300, EF_NQ_SZ},
+        {NQADDU, 0xF3000010, EF_NQ_SZ},
         {NAND, 0xF2000110, EF_NQ},
         {NORR, 0xF2200110, EF_NQ},
         {NEOR, 0xF3000110, EF_NQ},
@@ -1503,6 +1529,15 @@ struct A32Emitter : Emitter {
         {NABS, 0xF3B10300, EF_NQ1_SZ},
         {NFNEG, 0xF3B90780, EF_NQ1},
         {NFABS, 0xF3B90700, EF_NQ1},
+        {NFCEQ, 0xF2000E00, EF_NQ},
+        {NFCGT, 0xF3200E00, EF_NQ},
+        {NFCGE, 0xF3000E00, EF_NQ},
+        {NFMIN, 0xF2200F00, EF_NQ},
+        {NFMAX, 0xF2000F00, EF_NQ},
+        {NREV, 0xF3B00000, EF_NQ1_SZ},
+        {NEXT8, 0xF2B00800, EF_NQ},
+        {NCVTFS, 0xF3BB0600, EF_NQ1},
+        {NCVTSF, 0xF3BB0700, EF_NQ1},
         {NMIN, 0xF2000610, EF_NQ_SZ},
         {NMAX, 0xF2000600, EF_NQ_SZ},
         {NMINU, 0xF3000610, EF_NQ_SZ},
@@ -1757,6 +1792,7 @@ struct A32Emitter : Emitter {
       b32((m.aux & 64 ? 0xF2800850 : 0xF2800810) | imm6 << 16 | dd(qLow(d) + (m.aux >> 7 & 1)) | dm(qLow(a)));
       break;
     }
+    case NREVB: nq(0xF3B00000 | (3 - (u32)m.imm) << 7, d, Q0, a); break;
     case VMOVRRD: w(AL, 0x0C500B10 | m.r[1] << 16 | d << 12 | dm(qLow(m.r[2]))); break;
     // d = cond ? a : b
     case SEL:

@@ -150,10 +150,20 @@ enum Op : u16 {
   NORR,
   NEOR,
   NCEQ,
-  NCGT,  // d, a, b: signed a > b
+  NCGT,
+  NCGTU,   // d, a, b: signed, unsigned a > b
+  NQADDU,  // d, a, b: vqadd.u
   NFADD,
   NFSUB,
-  NFMUL,  // d, a, b: f32 lanes
+  NFMUL,
+  NFCEQ,
+  NFCGT,
+  NFCGE,
+  NFMIN,
+  NFMAX,  // d, a, b: f32 lanes
+  NREVB,  // d, a: the bytes of lanes of 1 << imm bytes reversed (vrev16.8 .. vrev64.8)
+  NREV,   // d, a: vrev64 of lanes of 1 << imm bytes
+  NEXT8,  // d, a, b: a's high d register, b's low one
   NMLA,
   NMLS,
   NMULL,
@@ -171,7 +181,9 @@ enum Op : u16 {
   NNEG,
   NABS,
   NFNEG,
-  NFABS,  // d, a
+  NFABS,
+  NCVTFS,
+  NCVTSF,  // d, a: vcvt.f32.s32, vcvt.s32.f32
   NMIN,
   NMAX,
   NMINU,
