@@ -1203,7 +1203,7 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
       ss.push(ifs);
       return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
     }
-    if (ty == tldouble && longDouble()) {
+    if (ty->plain() == tldouble && longDouble()) {
       Expr* p = vaField(pv, 2);
       Type* ut = tuintptr();
       Expr* aligned = binary(T_AMP, binary(T_PLUS, cast(p, ut), num(15, ut, l), l), num(~15ull, ut, l), l);
@@ -2208,7 +2208,8 @@ Expr* CParser::primary() {
       s == "__builtin_infl" || s == "__builtin_huge_vall") {
     bool extended = s == "__builtin_infl" || s == "__builtin_huge_vall";
     bool single = s == "__builtin_inff" || s == "__builtin_huge_valf";
-    Type* ft = extended && longDouble() ? tldouble : single ? types.tf32 : types.tf64;
+    Type* ft = extended && longDouble() ? tldouble : single ? types.tf32
+                                                            : types.tf64;
     at++;
     expect(T_LPAREN);
     expect(T_RPAREN);
@@ -2611,7 +2612,8 @@ Expr* CParser::primary() {
         ps.push(types.tf32);
         rt = types.tf32;
       } else if (s == "__builtin_frexp" || s == "__builtin_frexpf" || s == "__builtin_frexpl") {
-        rt = s.back() == 'l' ? tldouble : s.back() == 'f' ? types.tf32 : types.tf64;
+        rt = s.back() == 'l' ? tldouble : s.back() == 'f' ? types.tf32
+                                                          : types.tf64;
         ps.push(rt);
         ps.push(ptrTo(types.ti32));
       } else {

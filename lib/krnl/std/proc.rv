@@ -157,8 +157,7 @@ fn u64 spawn_stdio(i64 input, i64 output, i64 error) {
     flags
 }
 
-fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1,
-        u32 flags = 0) {
+fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1, u32 flags = 0) {
     if (path == null)
         return -22;
     [128]u8 full;
@@ -210,8 +209,8 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1,
     // kSpawn selects the inherited descriptors in aux[2].
     i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, elf_buf as usize as u64, total as u32,
         2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV | flags,
-        if ((flags & KRNL_SPAWN_TTY) != 0) input as u64 else 0, args.c() as usize as u64, args.len() as u64,
-        spawn_stdio(input as i64, output, error));
+        if ((flags & KRNL_SPAWN_TTY) != 0) input as u64 else 0, args.c() as usize as u64,
+        args.len() as u64, spawn_stdio(input as i64, output, error));
     free(elf_buf);
     tid
 }

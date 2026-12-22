@@ -1394,9 +1394,9 @@ struct Expander : Rewriter {
       return call(h, i->ty, a);
     }
     case Op::IToF:
-      return i->sign || a->ty != IT_W || i->args.n != 1 || has(FT_UITOF) ? nullptr : uToF(i);
+      return i->sign || a->ty != IT_W || i->ty == IT_F128 || i->args.n != 1 || has(FT_UITOF) ? nullptr : uToF(i);
     case Op::FToI:
-      return i->sign || i->ty != IT_W || i->imm != 0 || has(FT_UFTOI) ? nullptr : fToU(i);
+      return i->sign || i->ty != IT_W || a->ty == IT_F128 || i->imm != 0 || has(FT_UFTOI) ? nullptr : fToU(i);
     // without register moves: stored and loaded back through a stack slot
     case Op::Bitcast: {
       if (has(FT_FMOVE))

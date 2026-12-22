@@ -454,7 +454,7 @@ struct Sel : ISel {
   void selImm(u32 d, i64 v) override { putU(MOVRI, d, v); }
   void selFConst(u32 d, Inst* i) override { fconst(d, i); }
   bool globalViaGot(u32 index) const {
-    return picObject && (M.globals[index].exported || M.globals[index].undef);
+    return picObject && !M.globals[index].hidden && (M.globals[index].exported || M.globals[index].undef);
   }
   u32 selSym(Inst* i) override {
     if (laBlock != cb) {
@@ -477,7 +477,7 @@ struct Sel : ISel {
     if (op == P_LA)
       m.imm = globalViaGot(m.sym);
     else if (op == P_LAF && !here && picObject)
-      m.imm = M.funcs[m.sym]->exported;
+      m.imm = M.funcs[m.sym]->exported || !M.funcs[m.sym]->blocks.n;
     if (pcb) {
       m.nu = 1;
       m.r[1] = pcb;
@@ -5261,6 +5261,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void xchoose(u32 d, u32 x, u32 y, u8 cc) {
     u32 slot = tmpSlot(32), a = newV(), b = newV();
+    mf.slots[slot].temp = false;  // address escapes through LEA to XLD
     putSlotSt(XST, x, slot, 0, XK_F80);
     putSlotSt(XST, y, slot, 16, XK_F80);
     putSlotLd(LEA, a, slot, 16);

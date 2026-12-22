@@ -81,8 +81,8 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     mtime.nsec = 0;
     i64 r = KRNL_ERR_AGAIN;
     while (r == KRNL_ERR_AGAIN)
-        r = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path),
-            flags, 0, (&info) as usize as u64, (&mtime) as usize as u64);
+        r = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), flags, 0,
+            (&info) as usize as u64, (&mtime) as usize as u64);
     if (r < 0)
         return -2;
     u32 ftype = if (info.kind == 2) S_IFDIR else if (info.kind == 3) S_IFLNK else S_IFREG;
@@ -99,7 +99,7 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     sx.mtime_nsec = mtime.nsec;
 
     // Older kernels and servers without mode information return zero.
-    if (r as u32 & KRNL_STAT_MODE_VALID) != 0
+    if ((r as u32 & KRNL_STAT_MODE_VALID) != 0)
         sx.mode = (ftype | (r as u32 & 0o7777)) as u16;
 
     // For ext2 paths (mounted at / or /ext2), query real mode/nlink/size/mtime in one batched 4-SQE .ctl transaction.

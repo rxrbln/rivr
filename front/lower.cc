@@ -1768,11 +1768,12 @@ struct Lower {
     u32 gi = M.globals.n;
     Global& g = M.globals.add();
     g.name = strtab.internf(".Lldbl%u", gi);
+    g.sect = Global::RODATA;
     g.align = 16;
     g.size = 16;
     g.data.resize(g.size);
     encode(e, e->ty, gi, 0);
-    return load(vnEmit(Op::Global, nullptr, nullptr, IT_W, gi), e->ty, typeClass(e->ty));
+    return load(vnEmit(Op::Global, nullptr, nullptr, IT_W, gi), e->ty, TC_RO);
   }
 
   // --- expressions ---
@@ -1874,6 +1875,8 @@ struct Lower {
       // the same type: a rounding where values may hold more
       if (from->bits == to->bits)
         return M.excess && from->bits >= 32 && !foldable(v) ? conv(Op::FConv, v, ity(to), true) : v;
+      if ((from->bits == 16 && to->bits == 128) || (from->bits == 128 && to->bits == 16))
+        return fcast(fcast(v, from, types.tf32), types.tf32, to);
       if (foldable(v) && to->bits != 128)
         return fconst(fval(v), ity(to));
       return conv(Op::FConv, v, ity(to), true);
