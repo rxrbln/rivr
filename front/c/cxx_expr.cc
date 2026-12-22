@@ -990,7 +990,7 @@ Expr* CParser::call(Expr* f) {
       varArgs(av, ts, np, l);
     Type* t = types.fn(ft->elem, ts, dots);
     if (dots && isFnName(f) && !f->fn->checked && f->fn->pub)
-      e->fn = variant(f->fn, t);
+      callVariant(e, f->fn, t);
     else
       e->a = retype(f, t);
   } else if (isFnName(f)) {
@@ -3150,7 +3150,7 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
     varArgs(av, ts, np + (cf->owner && cf->member != MK_STATIC ? 1u : 0u), l);
     Type* callFnTy = types.fn(astRet, ts);
     if (!cf->fn->checked && cf->fn->pub)
-      e->fn = variant(cf->fn, callFnTy);
+      callVariant(e, cf->fn, callFnTy);
     else {
       Expr* fnExpr = mk(EK::Name, cf->fn->ty, l);
       fnExpr->fn = cf->fn;

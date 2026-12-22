@@ -3827,7 +3827,7 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
   if (!f && x && x->fn) {
     f = x->fn;
     // rivr's function, or the one of another file
-    if (f->ty != ft && !sameAbi(f->ty, ft))
+    if (f->ty != ft && !sameAbi(f->ty, f->variadic ? fixedPart(ft) : ft))
       cError(d.loc, "'%s' is defined with another type", S(link));
   }
   if (!f) {
@@ -3873,10 +3873,7 @@ void CParser::define(Declor& d, const Spec& sp) {
     if (!vaDefs())
       cError(d.loc, "definitions of functions with '...' are not supported yet");
     f->variadic = true;
-    Vec<Type*> fixed;
-    for (u32 k = 0; k + 1 < ft->params.n; k++)
-      fixed.push(ft->params[k]);
-    ft = types.fn(ft->elem, fixed);
+    ft = fixedPart(ft);
   }
   if (noproto(ft)) {
     Vec<Type*> none;

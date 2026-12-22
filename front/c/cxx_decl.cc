@@ -827,11 +827,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
     if (!vaDefs())
       cError(cf->loc, "definitions of functions with '...' are not supported yet");
     f->variadic = true;
-    Vec<Type*> fixed;
-    for (u32 k = 0; k + 1 < ft->params.n; k++)
-      fixed.push(ft->params[k]);
-    ft = types.fn(ft->elem, fixed);
-    f->ty = ft;
+    f->ty = ft = fixedPart(ft);
   }
   f->checked = true;
   addFunc(f);

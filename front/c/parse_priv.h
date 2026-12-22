@@ -2161,6 +2161,22 @@ struct CParser {
     variants.push(v);
     return v;
   }
+  // the calls through one, of functions a later file may define: those go
+  // through the definition's address (finishAll())
+  Vec<Pair<Expr*, Func*>> variantCalls;
+  void callVariant(Expr* e, Func* f, Type* t) {
+    e->fn = variant(f, t);
+    variantCalls.push(makePair(e, f));
+  }
+  // the type of a function without its '...'
+  Type* fixedPart(Type* ft) {
+    if (!variadic(ft))
+      return ft;
+    Vec<Type*> fixed;
+    for (u32 k = 0; k + 1 < ft->params.n; k++)
+      fixed.push(ft->params[k]);
+    return types.fn(ft->elem, fixed);
+  }
   // how the ABIs pass the arguments of '...' other than as declared ones
   void varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l);
   Expr* builtinCall(const BuiltinName& b) {
@@ -3432,6 +3448,13 @@ struct CParser {
     addGlobal(x->var, x->init);
   }
   void finishAll() {
+    for (auto& c : variantCalls)
+      if (c.second->checked) {
+        Expr* f = mk(EK::Name, c.second->ty, c.first->loc);
+        f->fn = c.second;
+        c.first->a = retype(f, c.first->fn->ty);
+        c.first->fn = nullptr;
+      }
     for (Extern* x : externs) {
       if (!x)
         continue;
