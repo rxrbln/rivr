@@ -690,7 +690,13 @@ static void vtTable(CParser& p, VtGroup& g, CStruct* c, u64 at, bool virt) {
   const Loc& l = g.cls->loc;
   Type* pu8 = types.ptr(types.tu8);
   auto word = [&](i64 v) { g.elems.push(p.num((u64)v, pu8, l)); };
-  bool many = false;
+  auto final = [&](CxxFunc* f, u64 to) {
+    bool many = false;
+    VtGroup::Over o = g.overrider(f, to, many);
+    if (many && g.cls == g.whole)
+      cError(l, "the virtual function '%s' of '%s' has no unique final overrider in '%s'", S(f->name), S(f->owner->name), S(g.cls->name));
+    return o;
+  };
   Vec<VNeg> negs;
   vtableNegs(c, virt, negs);
   for (u32 i = negs.n; i-- > 0;) {
@@ -698,7 +704,7 @@ static void vtTable(CParser& p, VtGroup& g, CStruct* c, u64 at, bool virt) {
       word((i64)(g.virtOff(negs[i].vbase) - at));
       continue;
     }
-    VtGroup::Over o = g.overrider(negs[i].fn, at + negs[i].off, many);
+    VtGroup::Over o = final(negs[i].fn, at + negs[i].off);
     word(o.fn ? (i64)(o.off - at) : 0);
   }
   word(-(i64)(at - g.off));
@@ -719,9 +725,9 @@ static void vtTable(CParser& p, VtGroup& g, CStruct* c, u64 at, bool virt) {
     CxxFunc *f = c->vslots[k], *as = c->vslotOf[k];
     VtGroup::Over o;
     if (shares(f->owner))
-      o = g.overrider(f, at, many);
-    if (many && g.cls == g.whole)
-      cError(l, "the virtual function '%s' of '%s' has no unique final overrider in '%s'", S(f->name), S(f->owner->name), S(g.cls->name));
+      o = final(f, at);
+    if (as != f && shares(as->owner))
+      final(as, at);
     if (o.fn && o.fn->isPure && g.cls == g.whole)
       g.cls->isAbstract = true;
     if (!o.fn || o.fn->isPure || o.fn->isDeleted || g.mode == VtGroup::Layout || (g.of && g.of != o.fn)) {
