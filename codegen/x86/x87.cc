@@ -13,7 +13,7 @@
 // live into any of their blocks; the first block to leave or enter a
 // bundle fixes it, the others shuffle to it before their terminators
 // (missing registers get a dummy 0, dead ones are popped). Calls and
-// returns see an empty stack, a float result in st(0) only.
+// returns see an empty stack, float results in st(0) and st(1) only.
 #include "x86.h"
 #include "codegen/frame.h"
 
@@ -428,14 +428,15 @@ struct Stackifier {
       break;
     }
     default:
-      if (u || (d & ~bit(FP0)) || ((d & bit(FP0)) && m.op != P_CALL && m.op != P_CALLR && m.op != WINCALL))
+      if (u || (d & ~(bit(FP0) | bit(FP0 + 1))) || (d && m.op != P_CALL && m.op != P_CALLR && m.op != WINCALL))
         fatal("internal: unexpected x87 operands of '%s'", T.opName(m.op));
       if (m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) {
         if (stk.n)
           fatal("internal: x87 values live across a call in '%s'", S(f.name));
         out->push(m);
-        if (d)
-          push(FP0);
+        for (u32 r = FP0 + 2; r-- > FP0;)
+          if (d & bit(r))
+            push(r);
       } else {
         out->push(m);
       }
@@ -511,7 +512,10 @@ struct Stackifier {
         continue;
       }
       if (m.op == P_RET) {
-        adjust(m.aux & RET_X87 ? bit(FP0) : 0);
+        const u8 rets = (u8)(m.aux / RET_X87 & 3);
+        adjust(rets);
+        if (rets & bit(FP0))
+          toTop(FP0);
         res.push(m);
         continue;
       }
@@ -1019,7 +1023,7 @@ void X86::stackify(MFunc& f) {
         continue;
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
         any |= isX87(m.r[j]);
-      any |= (m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) && (m.aux & RET_X87);
+      any |= (m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) && (m.aux & 3 * RET_X87);
     }
   if (!any)
     return;

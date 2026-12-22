@@ -59,3 +59,12 @@ Pair2 makePair2(float x) {
   return p;
 }
 NoData makeNoData(double x) { return NoData(x); }
+LComplex makeComplex(long double r, long double i) {
+  LComplex c;
+  __real__ c = r;
+  __imag__ c = i;
+  return c;
+}
+LComplex chain(int n, LComplex c, LComplex (*make)(long double, long double)) {
+  return n ? c + chain(n - 1, make(__imag__ c, __real__ c), make) : c;
+}

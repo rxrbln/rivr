@@ -131,3 +131,8 @@ double byValue(int k, FloatInt a, Packed b, NoData c, Pair2 d, int z);
 Packed makePacked(int x);
 Pair2 makePair2(float x);
 NoData makeNoData(double x);
+
+// class COMPLEX_X87: in st(0) and st(1)
+typedef long double _Complex LComplex;
+LComplex makeComplex(long double r, long double i);
+LComplex chain(int n, LComplex c, LComplex (*make)(long double, long double));

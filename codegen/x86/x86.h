@@ -697,6 +697,6 @@ struct X86 : Target {
 // i386 results: eax, edx (a pair's high word), ecx; P_RET and P_CALL aux
 // bits 0-2 for them, bit 3 for st(0); P_RET imm: argument bytes it pops
 inline constexpr u32 retRegs32[] = {RAX, RDX, RCX};
-const u32 RET_X87 = 1u << 16;
+const u32 RET_X87 = 1u << 16;  // st(0), the bit above it st(1)
 
 }  // namespace x86

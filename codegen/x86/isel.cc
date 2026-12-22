@@ -194,14 +194,14 @@ struct Sel : ISel {
   // results in rax, rdx and xmm0, xmm1; P_RET and P_CALL aux bits 1, 4 and 2, 8
   u32 retReg(const ArgLoc& l, u8 ty) {
     if (ty == IT_F128)
-      return FP0;
+      return FP0 + l.reg;
     if (m32)
       return l.fp ? (u32)FP0 : retRegs32[l.reg];
     return l.fp ? XMM0 + l.reg : retRegOf(T->pe, l.reg);
   }
   u32 retBit(const ArgLoc& l, u8 ty) {
     if (ty == IT_F128)
-      return RET_X87;
+      return RET_X87 << l.reg;
     if (m32)
       return l.fp ? RET_X87 : 1u << l.reg;
     return l.fp ? 2u << (2 * l.reg) : 1u << (2 * l.reg);
@@ -1331,9 +1331,9 @@ struct Sel : ISel {
     if (m32)
       for (const ArgLoc& l : g.rets)
         c.aux |= l.fp ? RET_X87 : 0;
-    for (u8 ty : g.retTy)
-      if (ty == IT_F128)
-        c.aux |= RET_X87;
+    for (u32 k = 0; k < g.retTy.n; k++)
+      if (g.retTy[k] == IT_F128)
+        c.aux |= retBit(g.rets[k], IT_F128);
     // i386: the call itself brings esp back (X64Emitter::callEnd), so that
     // nothing placed after it addresses the frame from a moved esp
     if (keep) {

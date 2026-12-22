@@ -83,4 +83,6 @@ int main() {
   NoData n = makeNoData(23);
   printf("%d %d %d %d %d %d %d\n", p.n, p.c, p.p, (int)p.g, (int)q.a, (int)q.b, (int)(n.d + n.f));
   printf("%.1f\n", byValue(1, FloatInt(), p, n, q, 5));
+  LComplex c1 = makeComplex(1e4000L, 1 + 0x1p-63L), c2 = chain(4, makeComplex(1.5L, -4), makeComplex);
+  printf("%La %La %La %La\n", __real__ c1, __imag__ c1, __real__ c2, __imag__ c2);
 }

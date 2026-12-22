@@ -992,6 +992,12 @@ struct Abi {
   RIVR_NOINLINE bool retAggregate(const AbiArg& a, AbiPart& p) {
     switch (M.cc) {
     case CC_SYSV_X64: {
+      // class COMPLEX_X87: the parts in st(0) and st(1)
+      if (a.complex && a.size == 32) {
+        for (u32 k = 0; k < 2; k++)
+          p.pieces.push(piece(IT_F128, 16, false, 16 * k));
+        return true;
+      }
       if (a.size > 16 || x64Unaligned(a))
         return false;
       bool x87;

@@ -558,8 +558,9 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
         dp[dn++] = retRegOf(pe, k);
       for (u32 k = 0; k < (pe ? countof(winRegs) : 8); k++)
         dp[dn++] = XMM0 + k;
-      if (m.aux & RET_X87)
-        dp[dn++] = FP0;
+      for (u32 k = 0; k < 2; k++)
+        if (m.aux & RET_X87 << k)
+          dp[dn++] = FP0 + k;
     }
     clobber = true;
     break;
@@ -664,8 +665,9 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       for (u32 k = 0; k < 16; k++)
         if (m.aux >> k & 1)
           up[un++] = k & 1 ? XMM0 + k / 2 : retRegOf(pe, k / 2);
-      if (m.aux & RET_X87)
-        up[un++] = FP0;
+      for (u32 k = 0; k < 2; k++)
+        if (m.aux & RET_X87 << k)
+          up[un++] = FP0 + k;
     }
     break;
   default: break;
