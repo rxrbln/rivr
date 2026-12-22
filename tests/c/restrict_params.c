@@ -4,6 +4,7 @@
 // Accesses through a restrict parameter do not overlap those through others.
 // codegen: x86-64 - sums ops<=9
 // codegen: x86-64 - advanced ops<=16
+// codegen: x86-64 - stepped ops<=10
 #include "rt.h"
 
 #define FN __attribute__((noinline))
@@ -27,6 +28,12 @@ FN void advanced(int* restrict d, const int* restrict s, int n, int m) {
   s += m;
   *d++ = s[1];
   *d++ = ~s[1];
+}
+FN void stepped(int* restrict d, const int* restrict s) {
+  *d++ = s[0];
+  *d++ = s[0];
+  *d++ = s[0] + 1;
+  *d++ = s[0];
 }
 int g = 5;
 FN int global(int* restrict p) {
@@ -96,6 +103,9 @@ int main() {
     I(d[i]);
   NL;
   int a = 0, b = 0, v[4] = {1, 2, 3, 4};
+  int t[4];
+  stepped(t, v);
+  I(t[0] + t[1] * 10 + t[2] * 100 + t[3] * 1000);
   I(global(&a));
   I(taken(&a, &b));
   I(taken(&a, &a));

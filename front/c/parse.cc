@@ -3263,7 +3263,10 @@ Expr* CParser::update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
     old = nameOf(v, at_);
     old->cRank = l->cRank;
   }
+  Var* p = l->k == EK::Name && l->var && l->var->restr ? l->var : nullptr;
   Expr* x = assign(l, binary(op, old, r, at_), at_);
+  if (p)
+    p->restr = true;
   if (!post && !ss.n)
     return x;
   if (!post)
