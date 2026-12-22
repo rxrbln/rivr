@@ -2691,13 +2691,15 @@ struct Vectorizer : VecBase {
     return tripBound(t) && t < m;
   }
   RIVR_NOINLINE bool profitable() {
-    u64 sc = 2, vc = 2, L = (vbytes() ? vbytes() : 16) / S, K = rolled;
+    u64 sc = 2, vc = 2, ctl = 2, L = (vbytes() ? vbytes() : 16) / S, K = rolled;
     for (Inst* x : seq) {
       if (dbg(x) || x->op == Op::Const || x->op == Op::Br || (x->op == Op::Phi && x->bb == H) || x == inc || x == cmp ||
           x->op == Op::CondBr)
         continue;
       sc++;
-      vc += role[x->id] == 2 || role[x->id] == 3 ? 1 : vcost(x);
+      bool addr = role[x->id] == 2 || role[x->id] == 3;
+      ctl += addr;
+      vc += addr ? 1 : vcost(x);
     }
     // scalable: the VLen of each step, a reduction per vector of reductions
     // not in lanes (VRed, the move to a word, the add)
@@ -2718,6 +2720,10 @@ struct Vectorizer : VecBase {
         min = 1;
       if (U.align && !U.alignOpt && t < min * (i64)L)
         return false;
+      // a known count below two steps unrolls: no branches, constant addresses
+      Range a = initRange(16), b = range(n);
+      if (t < 2 * (i64)L && a.lo == a.hi && b.lo == b.hi)
+        sc -= ctl;
       u64 setup = 4 + 6 * (u64)nchecks + nsplats, steps = (u64)t / L;
       return setup + steps * vc + ((u64)t - steps * L) * sc < (u64)t * sc;
     }

@@ -19,6 +19,7 @@ const u32 GROWTH = 4000;           // a caller grows to at most this cost
 const u32 HINT_GROWTH = 20000;     // and for 'inline' hints
 const u32 SIZE_SMALL = 8;          // -Os: about what a call sequence costs
 const u32 TINY_SMALL = 5;          // -Oz: only trivial getters/wrappers
+const u32 PTR_DEPTH = 4;           // calls an address is followed through
 const u32 SPEC_MAX = 400;          // max callee cost for specialization
 const u32 SPEC_CLONES = 4;         // max specialized clones per callee
 
@@ -672,6 +673,32 @@ struct Inliner {
       if (v)
         return true;
     return false;
+  }
+
+  // Inlining leaves only loads and stores at the address p: `visit` sees
+  // its function's accesses and calls at fixed offsets of p.
+  template <class C, class V>
+  bool localAfterInline(Inst* p, C&& inlines, V&& visit, bool fixed = true, u32 depth = 0) {
+    for (Inst* u : p->users) {
+      if (u->dead || u->op == Op::DbgValue)
+        continue;
+      if (u->op == Op::Add) {
+        if (!localAfterInline(u, inlines, visit, fixed && u->args[1]->op == Op::Const, depth))
+          return false;
+        continue;
+      }
+      if (u->op == Op::Call && depth < PTR_DEPTH && inlines(M.funcs[(u32)u->imm])) {
+        for (Inst* a : M.funcs[(u32)u->imm]->blocks[0]->insts)
+          if (!a->dead && a->op == Op::Arg && (u64)a->imm < u->args.n && u->args[(u32)a->imm] == p &&
+              !localAfterInline(a, inlines, visit, fixed, depth + 1))
+            return false;
+      } else if (u->vol || !(u->op == Op::Load || (u->op == Op::Store && u->args[1] != p) ||
+                             ((u->op == Op::MemSet || u->op == Op::MemCopy) && u->args[2]->op == Op::Const)))
+        return false;
+      if (!depth && fixed)
+        visit(u);
+    }
+    return true;
   }
 
   // strongly connected components of the call graph, callees first (Tarjan)
@@ -1497,6 +1524,26 @@ struct Inliner {
         }
       return 1;
     };
+    auto preOpt = [&](IRFunc* g) {
+      if (preOpted[g->index])
+        return;
+      preOpted[g->index] = 1;
+      Opt opt(M, g);
+      opt.inlineMemCalls();
+      opt.sroa();
+      opt.promote();
+      opt.deadSlots();
+      opt.simplify();
+      u64 c0 = g->cfgEpoch;
+      opt.foldBranches();
+      if (g->cfgEpoch != c0) {
+        irCleanup(g);
+        opt.changed = false;
+      }
+      opt.mergeBlocks();
+      if (opt.changed)
+        irCleanup(g);
+    };
     Vec<Inst*> calls;
     Vec<u8> atEntry;
     Vec<u8> inLoop;
@@ -1628,14 +1675,16 @@ struct Inliner {
           u32 gc = callCost(g, call, costs[g->index]);
           if (isColdSite && !hardHint && gc > SIZE_SMALL)
             continue;
-          auto loopSite = [&]() {
-            if (hasPgo && call->bb->id < f->pgoCounts.n && f->pgoCounts[call->bb->id] >= 4 * f->pgoEntry)
-              return true;
+          auto inCycle = [&](Block* b) {
             if (!cyclicValid) {
               cyclic(f, inLoop);
               cyclicValid = true;
             }
-            return inLoop[call->bb->id] != 0;
+            return inLoop[b->id] != 0;
+          };
+          auto loopSite = [&]() {
+            return (hasPgo && call->bb->id < f->pgoCounts.n && f->pgoCounts[call->bb->id] >= 4 * f->pgoEntry) ||
+                   inCycle(call->bb);
           };
           // A single call moves the body unless the caller itself is copied.
           bool once = (program || !g->exported || g->weak) && sites[g->index] == 1 &&
@@ -1653,9 +1702,39 @@ struct Inliner {
           bool soft = g->softInline && g->inlineHint && !g->weak;
           // C's 'inline' functions called in a loop: the call-site analysis' limit
           bool softHot = soft && !M.size && M.level >= 2 && gc > SOFT_SMALL && gc <= SITE_MAX && loopSite();
+          // a local structure used in a loop leaves memory with its last calls
+          auto frees = [&]() {
+            auto inlines = [&](IRFunc* t) {
+              if (!t->blocks.n || own[t->index] || t->noinline || comp[t->index] == comp[fi] ||
+                  (costs[t->index] > SITE_MAX && (!t->inlineHint || t->weak || t->softInline)))
+                return false;
+              preOpt(t);
+              return true;
+            };
+            for (Inst* a : call->args) {
+              i64 off;
+              Inst* s = addrBase(a, off);
+              if (s->op != Op::Slot)
+                continue;
+              bool scalar = true, loop = false;
+              auto visit = [&](Inst* u) { loop = loop || inCycle(u->bb); };
+              for (Block* b : f->blocks)
+                for (Inst* i : b->insts)
+                  if (scalar && !i->dead && i->op == Op::Slot && i->imm == s->imm)
+                    scalar = localAfterInline(i, inlines, visit);
+              if (scalar && loop)
+                return true;
+            }
+            return false;
+          };
+          bool local = !M.size && M.level >= 2 && !hardHint && !once && gc > SMALL && gc <= SITE_MAX && frees();
+          if (local) {
+            preOpt(g);
+            gc = std::min(gc, cost(M, g));
+          }
           u32 lim = M.size >= 2 ? TINY_SMALL : M.size                             ? SIZE_SMALL
                                            : softHot                              ? SITE_MAX
-                                           : soft                                 ? SOFT_SMALL
+                                           : soft || local                        ? SOFT_SMALL
                                            : M.level >= 3 || hot || g->inlineHint ? 2 * SMALL
                                            : tailLeaf                             ? 3 * SMALL / 2
                                                                                   : SMALL;
@@ -1672,24 +1751,8 @@ struct Inliner {
                                : zeroGrowth || ((gc <= lim || once) && costs[fi] + gc <= growthCap);
           if (!want)
             continue;
-          if (M.level >= 2 && sites[g->index] > 1 && !preOpted[g->index] && g->blocks.n) {
-            preOpted[g->index] = 1;
-            Opt opt(M, g);
-            opt.inlineMemCalls();
-            opt.sroa();
-            opt.promote();
-            opt.deadSlots();
-            opt.simplify();
-            u64 c0 = g->cfgEpoch;
-            opt.foldBranches();
-            if (g->cfgEpoch != c0) {
-              irCleanup(g);
-              opt.changed = false;
-            }
-            opt.mergeBlocks();
-            if (opt.changed)
-              irCleanup(g);
-          }
+          if (M.level >= 2 && sites[g->index] > 1 && g->blocks.n)
+            preOpt(g);
           u32 oldN = f->blocks.n;
           u8 bIn = cyclicValid ? inLoop[call->bb->id] : 0;
           u32 cc = instCost(M, call);
