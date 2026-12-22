@@ -485,6 +485,7 @@ struct Vectorizer : VecBase {
     u8 dotC[DOT_BYTES] = {};
     i64 dotOff = 0;
     Inst *dotRoot = nullptr, *dotVec = nullptr, *dotOffVec = nullptr;
+    Inst* ctl = nullptr;  // perm: the VAlignCtl of windows of whole vectors
   };
   Vec<Group> groups;
   Vec<u32> grp;     // by mem index: its group, ~0u none
@@ -1935,7 +1936,7 @@ struct Vectorizer : VecBase {
   // fields of sz bytes into lanes of S: floats as they are, integers extended
   // (signed ones placed at the lanes' top and shifted back) or truncated
   RIVR_NOINLINE bool permFits(const Group& g) {
-    if (!U.perm || U.realign || !U.bytes || S > U.perm || g.sz > S || mixed || (isVecFloat(lane) && U.fpBytes))
+    if (!U.perm || (U.realign && g.store) || !U.bytes || S > U.perm || g.sz > S || mixed || (isVecFloat(lane) && U.fpBytes))
       return false;
     if (g.store && window(g) < U.perm && !U.permPart)
       return false;
@@ -3448,7 +3449,8 @@ struct Vectorizer : VecBase {
     // the first vector of every array aligned; full vectors keep it so. With equal steps,
     // arrays congruent modulo align (Larsen, Witchel and Amarasinghe, PACT 2002) peel to it;
     // two checked accesses of one array apart by no multiple of it never pass
-    auto checked = [&](u32 j) { return (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start) && !(ralFree && realignable(j)); };
+    auto permuted = [&](u32 j) { return U.realign && grp[j] != ~0u && groups[grp[j]].perm; };
+    auto checked = [&](u32 j) { return !permuted(j) && (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start) && !(ralFree && realignable(j)); };
     for (u32 j = 0; U.align && !U.alignOpt && j < mem.n; j++)
       for (u32 k = 0; k < j; k++)
         if (checked(j) && checked(k) && same(mem[j], mem[k]) && mem[j].st == mem[k].st &&
@@ -3463,7 +3465,7 @@ struct Vectorizer : VecBase {
     u32 lead = ~0u;
     bool even = true;
     for (u32 j = 0; j < mem.n; j++)
-      if (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start)
+      if (!permuted(j) && (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start))
         al.push(j);
     for (u32 pass = 0; pass < 2 && lead == ~0u; pass++)
       for (u32 j : al)
@@ -4370,6 +4372,9 @@ struct Vectorizer : VecBase {
   // peeled array, their permute controls (the address modulo the vector)
   RIVR_NOINLINE void openStreams(Inst* i) {
     streams.clear();
+    for (Group& g : groups)
+      if (g.perm && U.realign && window(g) % U.bytes == 0)
+        g.ctl = make(G, Op::VAlignCtl, IT_V8, saddr(G, g.base, g.st * g.sz, g.start, i, 0));
     for (u32 j = 0; ral && j < mem.n; j++) {
       Mem m = streamOf(j);
       bool dup = !realignable(j) || (peel != ~0u && sameAt(m, streamOf(peel)));
@@ -4668,12 +4673,28 @@ struct Vectorizer : VecBase {
     auto at = [&](u32 q) { return srcOff(g, q) ? mkW(b, Op::Add, a, k(b, srcOff(g, q))) : a; };
     Vec<u8> c;
     if (x->op == Op::Load) {
+      Inst *hi = nullptr, *ctl0 = nullptr;
       for (u32 q = 0; x == g.first && q < pieces(g); q++) {
-        Inst* v = make(b, Op::VLoad, IT_V8, at(q), k(b, U.bytes));
-        v->size = 1;
-        v->aux = 4;
+        auto load = [&](Inst* p, u8 aux) {
+          Inst* v = make(b, Op::VLoad, IT_V8, p, k(b, U.bytes));
+          v->size = 1;
+          v->aux = aux;
+          v->tc = gtc;
+          return v;
+        };
+        if (U.realign) {
+          // the aligned vectors of the block's first and last byte, the last one the next block's first
+          Inst* p = at(q);
+          bool next = q && srcOff(g, q) == q * U.perm;
+          Inst* lo = next ? hi : load(p, 3);
+          if (!next)
+            ctl0 = g.ctl ? g.ctl : make(b, Op::VAlignCtl, IT_V8, p);
+          hi = load(mkW(b, Op::Add, a, k(b, srcOff(g, q) + U.perm - 1)), 3);
+          psrc[g.src + q] = make(b, Op::VRealign, IT_V8, lo, hi, ctl0);
+          continue;
+        }
+        Inst* v = load(at(q), 4);
         v->imm = window(g);
-        v->tc = gtc;
         psrc[g.src + q] = v;
       }
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
