@@ -13,7 +13,7 @@ import std.errno;
 import std.fs;
 
 struct Opts {
-    bool number, nonblank, squeeze, ends, tabs;
+    bool number, nonblank, squeeze, ends, tabs, unbuffered;
 }
 
 Opts o;
@@ -26,6 +26,7 @@ const []Opt OPTS = [
     { 's', "squeeze-blank", null, Kind.Flag, { .flag = &o.squeeze },
     "suppress repeated empty output lines" },
     { 'T', "show-tabs", null, Kind.Flag, { .flag = &o.tabs }, "display TAB characters as ^I" },
+    { 'u', null, null, Kind.Flag, { .flag = &o.unbuffered }, "write each block as it is read" },
 ];
 
 fn put_lineno(*Writer w, u64 v) {
@@ -57,42 +58,44 @@ fn bool cat_fd(*Writer w, *Opts opt, *State st, i64 fd, *u8 name, bool plain) {
     while r.chunk(&blk) {
         if plain {
             w.put(blk);
-            continue;
-        }
-        for (isize i = 0; i < blk.n; i += 1) {
-            u8 b = blk.p[i];
-            if b == '\n' {
-                if st.at_bol {
-                    st.empty_run += 1;
-                    if (opt.squeeze && st.empty_run > 1)
-                        continue;
-                    if opt.number && !opt.nonblank {
-                        put_lineno(w, st.line_no);
-                        st.line_no += 1;
+        } else {
+            for (isize i = 0; i < blk.n; i += 1) {
+                u8 b = blk.p[i];
+                if b == '\n' {
+                    if st.at_bol {
+                        st.empty_run += 1;
+                        if (opt.squeeze && st.empty_run > 1)
+                            continue;
+                        if opt.number && !opt.nonblank {
+                            put_lineno(w, st.line_no);
+                            st.line_no += 1;
+                        }
+                    } else {
+                        st.at_bol = true;
                     }
+                    if (opt.ends)
+                        w.byte('$');
+                    w.byte('\n');
                 } else {
-                    st.at_bol = true;
-                }
-                if (opt.ends)
-                    w.byte('$');
-                w.byte('\n');
-            } else {
-                if st.at_bol {
-                    st.empty_run = 0;
-                    if opt.number || opt.nonblank {
-                        put_lineno(w, st.line_no);
-                        st.line_no += 1;
+                    if st.at_bol {
+                        st.empty_run = 0;
+                        if opt.number || opt.nonblank {
+                            put_lineno(w, st.line_no);
+                            st.line_no += 1;
+                        }
+                        st.at_bol = false;
                     }
-                    st.at_bol = false;
-                }
-                if opt.tabs && b == '\t' {
-                    w.byte('^');
-                    w.byte('I');
-                } else {
-                    w.byte(b);
+                    if opt.tabs && b == '\t' {
+                        w.byte('^');
+                        w.byte('I');
+                    } else {
+                        w.byte(b);
+                    }
                 }
             }
         }
+        if (opt.unbuffered)
+            w.flush();
     }
     if r.err != 0 {
         fprintf(stderr, "cat: %s: %s\n", name, strerror(r.err));
@@ -110,7 +113,7 @@ fn isize main(isize argc, **u8 argv) {
     Writer w(1);
     State st = { .line_no = 1, .at_bol = true };
     bool ok = true;
-    if plain && a.operands > 0 {
+    if plain && !o.unbuffered && a.operands > 0 {
         [2048]u8 sbuf;
         for (isize i = 0; i < a.operands; i += 1) {
             *u8 name = a.operand(i);

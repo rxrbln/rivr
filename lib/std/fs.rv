@@ -6,6 +6,7 @@
 import sys;
 import std.fs_common;
 import std.io;
+import std.errno;
 import std.string;
 
 const i64 STATX_BASIC_STATS = 0x7ff;
@@ -15,6 +16,24 @@ pub const bool CAN_CHOWN = true, CAN_SET_TIMES = true;
 pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
     i64 flags = if (nofollow) AT_SYMLINK_NOFOLLOW else 0;
     syscall(NR_STATX, AT_FDCWD, path, flags, STATX_BASIC_STATS, sx)
+}
+
+pub fn i64 open_noclobber(*u8 path, i64 mode) {
+    i64 fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
+    if (fd != -EEXIST)
+        return fd;
+
+    // Allow devices and FIFOs. Check the opened descriptor to avoid a path race.
+    fd = open(path, O_WRONLY);
+    if (fd < 0)
+        return fd;
+    const i64 AT_EMPTY_PATH = 0x1000;
+    Statx sx;
+    i64 rc = syscall(NR_STATX, fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &sx);
+    if (rc == 0 && (sx.mode as u32 & S_IFMT) != S_IFREG)
+        return fd;
+    close(fd);
+    if (rc < 0) rc else -EEXIST
 }
 
 pub fn i64 mkdir(*u8 path, i64 mode) return syscall(NR_MKDIRAT, AT_FDCWD, path, mode);

@@ -19,7 +19,7 @@ struct Line {
 }
 
 // the options, read by the comparison
-bool numeric, human, version, reverse, fold, unique, stable, check;
+bool numeric, human, version, reverse, fold, unique, stable, check, quiet_check;
 i64 key_from, key_to;  // fields from 1, 0: the whole line, the line's end
 u8 sep, eol;
 bool has_sep;
@@ -438,6 +438,7 @@ bool zero;
 
 const []Opt OPTS = [
     { 'c', "check", null, Kind.Flag, { .flag = &check }, "check for sorted input; do not sort" },
+    { 'C', null, null, Kind.Flag, { .flag = &quiet_check }, "check without reporting disorder" },
     { 'f', "ignore-case", null, Kind.Flag, { .flag = &fold },
     "fold lower case to upper case characters" },
     { 'h', "human-numeric-sort", null, Kind.Flag, { .flag = &human },
@@ -508,7 +509,7 @@ fn isize main(isize argc, **u8 argv) {
             status = 2;
     }
 
-    if check {
+    if check || quiet_check {
         if (status != 0)
             return status;
         Str all = text.view();
@@ -527,6 +528,8 @@ fn isize main(isize argc, **u8 argv) {
             if has_prev {
                 i32 c = order(&prev, &cur);
                 if c > 0 || (unique && keys(&prev, &cur) == 0) {
+                    if (quiet_check)
+                        return 1;
                     fprintf(stderr, "sort: %s:%d: disorder: %.*s\n", check_name, lno, cur.s.n,
                         cur.s.p);
                     return 1;

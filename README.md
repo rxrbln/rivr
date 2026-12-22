@@ -275,6 +275,11 @@ In raw mode, the krnl console obtains the terminal dimensions from an ANSI
 cursor position report. `vi` clears the display on entry and uses 24 rows
 and 80 columns if the terminal does not answer.
 
+The shell supports `set -C` (noclobber) to protect regular files from
+`>` redirection. Use `>|` to override it. `cat -u` writes each block as it
+arrives, `sort -C` checks order silently and `xargs -E` stops at a logical
+end-of-input marker after quote removal.
+
 `xargs` splits command lines at krnl's byte and argument limits. On krnl,
 `install` rejects ownership and timestamp options before copying because
 the filesystem services cannot apply them.

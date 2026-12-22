@@ -43,4 +43,9 @@ echo "== quotes and escapes in default mode"
 printf '"hello world" '\''single quoted'\'' back\\ space\n' | $PROG -n 1 printf '<%s>\n'
 echo "-- exit $?"
 
+echo "== logical EOF"
+printf 'one "STOP" two\n' | $PROG -E STOP printf '[%s]\n'
+printf 'one two\nSTOP\nlast\n' | $PROG -ESTOP -I {} printf '[%s]\n' {}
+printf 'one "" two\n' | $PROG -E '' printf '[%s]\n'
+
 rm -rf "$d"

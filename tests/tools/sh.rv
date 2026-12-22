@@ -595,7 +595,7 @@ struct Shell {
     isize optind_off;
     bool had_cmdsub;
     bool returning, exiting;
-    bool opt_e, opt_x, opt_u, opt_f;
+    bool opt_e, opt_x, opt_u, opt_f, opt_noclobber;
     bool interactive;
 
     Shell(*Map<StrKey, Var> v, *Map<StrKey, *Node> f, *Map<StrKey, *u8> a) {
@@ -2711,6 +2711,8 @@ fn *u8 lookup_param(*Shell sh, *u8 name, *bool is_set) {
                     fl.push('u');
                 if (sh.opt_f)
                     fl.push('f');
+                if (sh.opt_noclobber)
+                    fl.push('C');
                 return dup_bytes(fl.c(), fl.len());
             }
         case '*', '@':
@@ -3559,6 +3561,12 @@ fn restore_fds(*Vec<SavedFd> saved) {
     saved.clear();
 }
 
+fn i64 open_output(*Shell sh, *u8 path, bool force) {
+    if (sh.opt_noclobber && !force)
+        return open_noclobber(path, 0o666);
+    open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o666)
+}
+
 fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
     for (*Redir r = list; r != null; r = r.next) {
         if (saved != null)
@@ -3572,7 +3580,7 @@ fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
                 free(path);
                 return false;
             }
-            i64 fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0x1b6);
+            i64 fd = open_output(sh, path, false);
             if fd < 0 {
                 fprintf(stderr, "sh: cannot open %s\n", path);
                 free(path);
@@ -3671,12 +3679,13 @@ fn bool apply_redirs(*Shell sh, *Redir list, *Vec<SavedFd> saved) {
             free(target);
             continue;
         }
-        i64 flags = O_RDONLY;
+        i64 fd;
         if (r.kind == RedirKind.Out || r.kind == RedirKind.Clobber)
-            flags = O_WRONLY | O_CREAT | O_TRUNC;
+            fd = open_output(sh, target, r.kind == RedirKind.Clobber);
         else if (r.kind == RedirKind.Append)
-            flags = O_WRONLY | O_CREAT | O_APPEND;
-        i64 fd = open(target, flags, 0x1b6);
+            fd = open(target, O_WRONLY | O_CREAT | O_APPEND, 0o666);
+        else
+            fd = open(target);
         if fd < 0 {
             fprintf(stderr, "sh: cannot open %s\n", target);
             free(target);
@@ -4383,6 +4392,22 @@ fn i64 bi_unset(*Shell sh, isize argc, **u8 argv) {
     st
 }
 
+fn bool set_named_option(*Shell sh, *u8 name, bool on) {
+    if (strcmp(name, "errexit") == 0)
+        sh.opt_e = on;
+    else if (strcmp(name, "xtrace") == 0)
+        sh.opt_x = on;
+    else if (strcmp(name, "nounset") == 0)
+        sh.opt_u = on;
+    else if (strcmp(name, "noglob") == 0)
+        sh.opt_f = on;
+    else if (strcmp(name, "noclobber") == 0)
+        sh.opt_noclobber = on;
+    else
+        return false;
+    true
+}
+
 fn i64 bi_set(*Shell sh, isize argc, **u8 argv) {
     if argc == 1 {
         for (isize i = 0; i < sh.vars.capacity(); i += 1) {
@@ -4408,14 +4433,7 @@ fn i64 bi_set(*Shell sh, isize argc, **u8 argv) {
         bool on = a[0] == '-';
         if a[1] == 'o' && a[2] == 0 && i + 1 < argc {
             i += 1;
-            if (strcmp(argv[i], "errexit") == 0)
-                sh.opt_e = on;
-            else if (strcmp(argv[i], "xtrace") == 0)
-                sh.opt_x = on;
-            else if (strcmp(argv[i], "nounset") == 0)
-                sh.opt_u = on;
-            else if (strcmp(argv[i], "noglob") == 0)
-                sh.opt_f = on;
+            set_named_option(sh, argv[i], on);
             i += 1;
             continue;
         }
@@ -4428,6 +4446,8 @@ fn i64 bi_set(*Shell sh, isize argc, **u8 argv) {
                 sh.opt_u = on;
             else if (a[j] == 'f')
                 sh.opt_f = on;
+            else if (a[j] == 'C')
+                sh.opt_noclobber = on;
         }
         i += 1;
     }
@@ -6361,6 +6381,12 @@ fn isize main(isize argc, **u8 argv) {
                 }
                 cmd_str = argv[i];
                 i += 1;
+            case 'o':
+                if i >= argc || !set_named_option(&sh, argv[i], true) {
+                    fprintf(stderr, "sh: -o: expected a valid option name\n");
+                    return 2;
+                }
+                i += 1;
             case 's':
                 read_stdin = true;
             case 'e':
@@ -6371,6 +6397,8 @@ fn isize main(isize argc, **u8 argv) {
                 sh.opt_u = true;
             case 'f':
                 sh.opt_f = true;
+            case 'C':
+                sh.opt_noclobber = true;
             default:
                 fprintf(stderr, "sh: unknown option: -%c\n", a[j]);
                 return 2;

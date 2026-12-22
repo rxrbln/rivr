@@ -89,3 +89,6 @@ case_ outorder -c
 case_ inorder -c @inorder
 case_ outorder -c @outorder
 case_ dups -c -u
+case_ inorder -C
+case_ outorder -C
+case_ dups -C -u
