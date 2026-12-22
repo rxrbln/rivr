@@ -208,6 +208,30 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
   }
   if (cxx && isLval(a) && isLval(b) && a->cXval == b->cXval && a->ty->unqual() == b->ty->unqual() && !isBits(a) &&
       !isBits(b)) {
+    Type* ut = a->ty->unqual();
+    if (ut->kind != Type::Struct && ut->kind != Type::Array && !a->ty->atom && !b->ty->atom && !isVla(ut) &&
+        !isFnType(ut)) {
+      c = isTrue(c);
+      Type* rt = full(a->ty->vol ? a->ty : b->ty, a->cConst || b->cConst);
+      bool anyC = a->cConst || b->cConst;
+      if (c->k == EK::Int) {
+        Expr* r = c->ival ? a : b;
+        if (r->ty == rt && r->cConst == anyC)
+          return r;
+      }
+      Stmt* s = mkS(SK::If, l);
+      s->e = c;
+      s->then_ = exprStmt(a);
+      s->else_ = exprStmt(b);
+      s->ty = s->then_->ty = s->else_->ty = rt;
+      s->then_->tail = s->else_->tail = true;
+      Expr* r = mk(EK::If, rt, l);
+      r->st = s;
+      r->cXval = a->cXval;
+      r->cConst = anyC;
+      r->cRank = a->cRank;
+      return r;
+    }
     Type* pt = types.ptr(full(a->ty->vol ? a->ty : b->ty, a->cConst || b->cConst));
     Expr* p = select(c, retype(addrOf(a, types.ptr(a->ty)), pt), retype(addrOf(b, types.ptr(b->ty)), pt), l);
     Expr* d = deref(p, l);

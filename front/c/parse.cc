@@ -2173,6 +2173,23 @@ void CParser::paramDeclarator(Type* t, bool cnst, Declor& d, bool initRef, bool 
 }
 
 Expr* CParser::rv(Expr* e) {
+  if (cxx && e->k == EK::If && e->st && e->st->then_ && e->st->then_->tail && e->st->then_->e && e->st->else_ &&
+      e->st->else_->tail && e->st->else_->e) {
+    Expr *a = rv(e->st->then_->e), *b = rv(e->st->else_->e);
+    if (a != e->st->then_->e || b != e->st->else_->e) {
+      Type* rt = e->ty->unqual();
+      Stmt* s = mkS(SK::If, e->loc);
+      s->e = e->st->e;
+      s->then_ = exprStmt(a);
+      s->else_ = exprStmt(b);
+      s->ty = s->then_->ty = s->else_->ty = rt;
+      s->then_->tail = s->else_->tail = true;
+      Expr* r = mk(EK::If, rt, e->loc);
+      r->st = s;
+      r->cRank = e->cRank;
+      return r;
+    }
+  }
   if (e->k == EK::Index && e->a && e->a->k == EK::Str && e->b && e->b->k == EK::Int) {
     i64 idx = (i64)e->b->ival;
     std::string_view sv = strtab.str(e->a->sym);

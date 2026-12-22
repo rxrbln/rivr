@@ -19,42 +19,44 @@ namespace rivr_c {
   X(_Generic) X(__attribute__) X(__asm__) X(__extension__) X(__typeof__) X(__builtin_offsetof) X(__builtin_va_list) \
   X(__builtin_va_start) X(__builtin_va_end) X(__builtin_va_arg) X(__builtin_va_copy) X(_Float16) X(__real__) X(__imag__)
 
-#define CXX_KEYWORDS(X)                                                                                  \
-  X(bool)                                                                                                \
-  X(true)                                                                                                \
-  X(false)                                                                                               \
-  X(nullptr)                                                                                             \
-  X(class)                                                                                               \
-  X(public)                                                                                              \
-  X(private)                                                                                             \
-  X(protected)                                                                                           \
-  X(this)                                                                                                \
-  X(virtual)                                                                                             \
-  X(namespace)                                                                                           \
-  X(using)                                                                                               \
-  X(new)                                                                                                 \
-  X(delete)                                                                                              \
-  X(operator)                                                                                            \
-  X(template)                                                                                            \
-  X(typename)                                                                                            \
-  X(explicit)                                                                                            \
-  X(mutable)                                                                                             \
-  X(friend)                                                                                              \
-  X(static_cast)                                                                                         \
-  X(reinterpret_cast)                                                                                    \
-  X(const_cast)                                                                                          \
-  X(dynamic_cast)                                                                                        \
-  X(typeid)                                                                                              \
-  X(try)                                                                                                 \
-  X(catch)                                                                                               \
-  X(throw)                                                                                               \
-  X(static_assert)                                                                                       \
-  X(constexpr)                                                                                           \
-  X(consteval)                                                                                           \
-  X(constinit)                                                                                           \
-  X(decltype)                                                                                            \
-      X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
-          X(wchar_t) X(concept) X(requires)
+#define CXX_KEYWORDS(X)                                                    \
+  X(bool)                                                                  \
+  X(true)                                                                  \
+  X(false)                                                                 \
+  X(nullptr)                                                               \
+  X(class)                                                                 \
+  X(public)                                                                \
+  X(private)                                                               \
+  X(protected)                                                             \
+  X(this)                                                                  \
+  X(virtual)                                                               \
+  X(namespace)                                                             \
+  X(using)                                                                 \
+  X(new)                                                                   \
+  X(delete)                                                                \
+  X(operator)                                                              \
+  X(template)                                                              \
+  X(typename)                                                              \
+  X(explicit)                                                              \
+  X(mutable)                                                               \
+  X(friend)                                                                \
+  X(static_cast)                                                           \
+  X(reinterpret_cast)                                                      \
+  X(const_cast)                                                            \
+  X(dynamic_cast)                                                          \
+  X(typeid)                                                                \
+  X(try)                                                                   \
+  X(catch)                                                                 \
+  X(throw)                                                                 \
+  X(static_assert)                                                         \
+  X(constexpr)                                                             \
+  X(consteval)                                                             \
+  X(constinit)                                                             \
+  X(decltype)                                                              \
+  X(__decltype)                                                            \
+  X(noexcept)                                                              \
+  X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
+      X(wchar_t) X(concept) X(requires)
 
 enum Kw : u8 {
   K_NONE,
@@ -252,7 +254,7 @@ struct CxxOutOfLineMember {
 
 struct CxxClassSpec : CxxSpec {
   u32 bodyTok = 0;  // ':' or '{'
-  u32 attrTok = 0;        // attributes and alignas
+  u32 attrTok = 0;  // attributes and alignas
   u32 endTok = 0;
   bool isClass = false;
   bool isFinal = false;
@@ -384,7 +386,7 @@ struct CxxFunc {
   bool isDefaulted = false;
   bool isConvOp = false;
   bool autoRet = false;
-  u8 hooks = 0;  // 1 = constructor, 2 = destructor attribute
+  u8 hooks = 0;      // 1 = constructor, 2 = destructor attribute
   u8 nothrow = 0;    // cxxNothrow(): 0 not known, 1 no, 2 yes
   u32 noexcTok = 0;  // the condition of its noexcept-specifier
   bool isTmplInst = false;
@@ -453,7 +455,7 @@ struct CStruct : StructDecl {
     u64 off = 0;
   };
   Vec<Member_> members;
-  u32 pack = 0;         // #pragma pack: the largest alignment of a member
+  u32 pack = 0;  // #pragma pack: the largest alignment of a member
   // in place of a template parameter, in a template's own signature 1 + its number
   u32 uniq = 0;
   enum : u32 { UniqMember = ~0u,  // the member of a type that depends on parameters
@@ -1943,6 +1945,9 @@ struct CParser {
     case EK::Block:
       return cxx && e->st && e->st->body.n && e->st->body[e->st->body.n - 1]->tail &&
              e->st->body[e->st->body.n - 1]->e && isLval(e->st->body[e->st->body.n - 1]->e);
+    case EK::If:
+      return cxx && e->st && e->st->then_ && e->st->then_->tail && e->st->then_->e && e->st->else_ &&
+             e->st->else_->tail && e->st->else_->e && isLval(e->st->then_->e) && isLval(e->st->else_->e);
     default: return false;
     }
   }
@@ -1971,6 +1976,18 @@ struct CParser {
       for (u32 i = 0; i + 1 < e->st->body.n; i++)
         ss.push(e->st->body[i]);
       return seq(ss, addrOf(e->st->body[e->st->body.n - 1]->e, t));
+    }
+    if (e->k == EK::If && e->st && e->st->then_ && e->st->then_->tail && e->st->then_->e && e->st->else_ &&
+        e->st->else_->tail && e->st->else_->e) {
+      Stmt* s = mkS(SK::If, e->loc);
+      s->e = e->st->e;
+      s->then_ = exprStmt(addrOf(e->st->then_->e, t));
+      s->else_ = exprStmt(addrOf(e->st->else_->e, t));
+      s->ty = s->then_->ty = s->else_->ty = t;
+      s->then_->tail = s->else_->tail = true;
+      Expr* r = mk(EK::If, t, e->loc);
+      r->st = s;
+      return r;
     }
     taken(e);
     Expr* x = mk(EK::AddrOf, t, e->loc);
@@ -2650,11 +2667,17 @@ struct CParser {
       ss.push(exprStmt(rv(e)));
       dropValue(ss[0]);
       if (cxx && isLval(r) && !isBits(r) && r->ty->plain()->kind != Type::Array) {
-        Expr* p = seq(ss, addrOf(r, types.ptr(r->ty->unqual())));
-        Expr* d = deref(p, r->loc);
-        d->cConst = r->cConst;
-        d->cXval = r->cXval;
-        e = d;
+        if (r->ty->plain()->kind != Type::Struct && !r->ty->atom && !isVla(r->ty) && !isFnType(r->ty)) {
+          e = seq(ss, r);
+          e->cConst = r->cConst;
+          e->cXval = r->cXval;
+        } else {
+          Expr* p = seq(ss, addrOf(r, types.ptr(r->ty->unqual())));
+          Expr* d = deref(p, r->loc);
+          d->cConst = r->cConst;
+          d->cXval = r->cXval;
+          e = d;
+        }
       } else {
         e = seq(ss, rv(r));
       }
