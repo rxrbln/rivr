@@ -3095,11 +3095,8 @@ void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
   if (n.substr(0, 6) == "x86-64" && !T.pe) {
     // al bounds the vector registers used (System V x86-64 ABI 3.5.7)
     u32 fp = 0;
-    for (Type* t : ts) {
-      if (t->kind == Type::Struct)
-        cError(l, "a struct as an argument of '...' is not supported yet");
-      fp += t->isFloat();
-    }
+    for (Type* t : ts)
+      fp += t->kind == Type::Struct ? 2 : t->isFloat();
     av.push(num(fp < 8 ? fp : 8, types.tcount, l));
     ts.push(types.tcount);
     return;

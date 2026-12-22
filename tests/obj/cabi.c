@@ -28,6 +28,15 @@ F(long vaCore(long a, long b, long c, long d, long e, long f, long g, struct L2 
   r += (long)va_arg(ap, double) * 10000; va_end(ap); return r;)
 #endif
 
+// structs as arguments of '...', read by the C compiler's va_arg
+#if defined(__x86_64__) && (defined(CALLER) ? defined(__rivr__) : !defined(__rivr__))
+#define VASTRUCT
+struct DL { double d; long l; };
+F(long vaStruct(int n, ...),
+  va_list ap; va_start(ap, n); struct DL x = va_arg(ap, struct DL); struct Big y = va_arg(ap, struct Big);
+  long r = n + (long)x.d * 10 + x.l * 100 + y.a[3] * 1000 + va_arg(ap, int) * 10000; va_end(ap); return r;)
+#endif
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -41,6 +50,10 @@ int check(void) {
   if (vaHfa(h, h, h, 4.0, 5) != 54321) return 2;
   struct L2 l; l.a = 0; l.b = 3 * k;
   if (vaCore(1, 0, 0, 0, 0, 0, 2 * k, l, 4l, 5.0) != 54321) return 3;
+#endif
+#ifdef VASTRUCT
+  struct DL dl; dl.d = 2 * k; dl.l = 3;
+  if (vaStruct(1, dl, big, 5) != 54321) return 4;
 #endif
   return 0;
 }
