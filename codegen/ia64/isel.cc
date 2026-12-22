@@ -510,13 +510,13 @@ struct Sel : ISel {
     m.imm = 0;
     m.aux = CMP_EQ | CMP_IMM | CMP_NOT;
   }
-  RIVR_NOINLINE static bool bitMask(Inst* c) {
+  RIVR_NOINLINE static bool bitMask(Inst* c, u64 most = ~0ull) {
     if (c->op != ::Op::And || c->ty != IT_W)
       return false;
     Inst* k = isC(c->args[1]) ? c->args[1] : isC(c->args[0]) ? c->args[0]
                                                              : nullptr;
     u64 v = k ? (u64)k->imm : 0;
-    return v && !(v & (v - 1));
+    return v && v <= most && !(v & (v - 1));
   }
   bool foldsBranch(Inst* c) override {
     return isCmp(c->op) || isFCmp(c->op) || bitMask(c) || parTree(c, c->op, c->bb);
@@ -536,7 +536,8 @@ struct Sel : ISel {
   }
   bool hasFoldsUse() override { return true; }
   bool foldsUse(Inst* c, Inst* u) override {
-    return u->ty == IT_W && u->op == ::Op::Add && u->args[0] != u->args[1] && (isCmp(c->op) || isFCmp(c->op) || bitMask(c));
+    return u->ty == IT_W && u->op == ::Op::Add && u->args[0] != u->args[1] &&
+           (isCmp(c->op) || isFCmp(c->op) || bitMask(c, 1));
   }
 
   RIVR_NOINLINE void branch(Inst* t) {
