@@ -1086,7 +1086,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
           } else if (mb.ty->plain()->kind == Type::Struct) {
             if (!found->args.n)
               cxxValueInit((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), found->loc, prologue);
-            cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), const_cast<Vec<Expr*>&>(found->args), found->loc, prologue, false, found->braced);
+            cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), const_cast<Vec<Expr*>&>(found->args), found->loc, prologue, mb.overlaps, found->braced);
           } else if (mb.ty->plain()->kind == Type::Array) {
             Type* aty = mb.ty->plain();
             Type* ety = aty->elem->plain();
@@ -1274,7 +1274,7 @@ void CParser::cxxEmitMemberDefInit(const Member_& mb, Expr* fld, Vec<Stmt*>& out
         Vec<Expr*> args;
         cxxParseArgList(args, nullptr, nullptr, T_RBRACE);
         expect(T_RBRACE);
-        cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), args, l, out, false, true);
+        cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), args, l, out, mb.overlaps, true);
       } else {
         Type* mty = mb.ty;
         Expr* lit = initializer(mty, l, &out);
@@ -1284,11 +1284,11 @@ void CParser::cxxEmitMemberDefInit(const Member_& mb, Expr* fld, Vec<Stmt*>& out
       CStruct* ms = (CStruct*)mb.ty->plain()->sd;
       Expr* iv = assignment();
       if (iv->ty->plain() == ms->ty && !ms->copyCtor && !ms->moveCtor) {
-        out.push(store(fld, rv(iv)));
+        out.push(store(mb.overlaps ? partOf(fld) : fld, rv(iv)));
       } else {
         Vec<Expr*> args;
         args.push(iv);
-        cxxConstruct(ms, addrOf(fld, types.ptr(ms->ty)), args, l, out);
+        cxxConstruct(ms, addrOf(fld, types.ptr(ms->ty)), args, l, out, mb.overlaps);
       }
     } else {
       out.push(store(fld, convert(assignment(), mb.ty, "member initializer")));

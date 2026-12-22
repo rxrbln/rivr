@@ -1471,7 +1471,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
     parts = true;
     d->nvSize = size;
     d->nvAlign = d->align;
-    if (!cxx || d->layoutPod)
+    if (!cxx || (d->layoutPod && !d->isEmptyClass))
       return;
     StructDecl* pd = A.make<StructDecl>();
     pd->name = d->name;
