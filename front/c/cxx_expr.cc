@@ -3219,6 +3219,7 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
   }
   e->args = A.slice(av);
   Expr* res = cf->retRef ? deref(e, l) : e;
+  res->cConst = cf->retConst && astRet->kind == Type::Struct;
   if (cf->retRef) {
     if (cf->retConst)
       res->cConst = true;
