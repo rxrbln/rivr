@@ -1970,11 +1970,16 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     o.got = indirectExported(M, opt.shared, opt.shared && T.mipsDynamic);
   verifyIR(M, opt, "lower");
   Vec<u8> live, done;
+  // a library may define the functions without a body
+  auto drop = [&](IRFunc* f) {
+    f->dropped |= f->blocks.n || !(lib || opt.dynamic);
+    releaseBody(f);
+  };
   if (!opt.dumpIr) {
     reach(M, lib, true, live);
     for (u32 k = 0; k < live.n; k++)
       if (!live[k])
-        releaseBody(M.funcs[k]);
+        drop(M.funcs[k]);
   }
   if (opt.optLevel && !opt.noInline) {
     u32 firstNew = M.funcs.n;
@@ -1998,7 +2003,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     for (u32 k = 0; k < live.n; k++) {
       done[k] = live[k] && M.funcs[k]->blocks.n;  // not those other objects define
       if (!live[k])
-        releaseBody(M.funcs[k]);
+        drop(M.funcs[k]);
     }
   for (IRFunc* f : M.funcs)
     if (done[f->index])

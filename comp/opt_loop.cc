@@ -6328,7 +6328,7 @@ bool Opt::recognizeMemLoops() {
     ::Sym sMemmove = strtab.intern("memmove");
     for (u32 i = 0; i < M.funcs.n; i++) {
       IRFunc* g = M.funcs[i];
-      if (g->name != sMemmove || g->variadic || g->sret)
+      if (g->name != sMemmove || g->variadic || g->sret || g->dropped)
         continue;
       bool okSig = false;
       if (g->blocks.n)
