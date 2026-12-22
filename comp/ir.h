@@ -905,7 +905,7 @@ struct VecUnit {
   u8 accw = 0;               // VAccW: byte lanes summed into lanes of these bytes (0 none)
   bool sad = false;          // VAccW of the absolute differences of two byte vectors
   bool dotw = false;         // VAccW of the products of two vectors of signed halfwords into words
-  bool mulhi16 = false;      // MulHU on 16-bit lanes
+  u8 mulhi = 0;              // MulHU on lanes of these bytes (2 | 4)
   enum Dot4 : u8 { NONE,
                    U8S8,
                    U8U8 } dot4 = NONE;  // four products accumulated in a word
@@ -1363,6 +1363,17 @@ struct SumIds {     // by id, for all blocks of a function
 bool rollSums(IRModule& m, IRFunc* f, Block* b, u32 slots, SumIds& ids, bool (*vectorize)(IRModule&, IRFunc*, const Rerolled&));
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
+// a multiplier of N + 1 bits: top is bit N
+struct Wide {
+  bool top;
+  u64 lo;
+};
+u32 ceilLog2(u64 d);
+// the multiplier m and the shift sh of a division by d (Granlund and
+// Montgomery, PLDI 1994, figure 6.2) for N-bit words, 1 < d < 2^N, d <= 2^prec:
+// n / d = m * n >> (N + sh) for every n < 2^prec; every multiplier above low
+// up to m does (theorem 4.2)
+Wide chooseMultiplier(u64 d, u32 N, u32 prec, u32& sh, Wide* low = nullptr);
 void alignSlots(IRModule& m, IRFunc* f);
 // binary16 operations the target lacks: in f32, rounded back (comp/half.cc)
 void expandHalf(IRModule& m, IRFunc* f);

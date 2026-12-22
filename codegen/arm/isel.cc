@@ -112,7 +112,7 @@ static const VecForm sveForms[] = {
     {::Op::FMax, VL_FLOAT, VS_BIN, ZFMAX, 1},
     {::Op::UAbd, VL_8 | VL_16 | VL_32, VS_BIN, ZUABD, 1},
     {::Op::UAvg, VL_8 | VL_16, VS_BIN, ZURHADD, 1},
-    {::Op::MulHU, VL_16, VS_BIN, ZUMULH, 1},
+    {::Op::MulHU, VL_16 | VL_32, VS_BIN, ZUMULH, 1},
 };
 
 namespace {
@@ -2098,10 +2098,11 @@ struct Sel : ISel {
     }
     // NEON high halves of 16-bit products: umull, umull2, the odd halves by uzp2
     if (!sve && i->op == ::Op::MulHU) {
+      u32 sz = lg(laneBytes(i->ty));
       u32 ra = reg(a), rb = reg(b), lo = newV(RC_VEC), hi = newV(RC_VEC);
-      putVm(VMULL, lo, ra, rb, 1 | 4);
-      putVm(VMULL, hi, ra, rb, 1 | 4 | 8);
-      putVm(VUZP2, v(i), lo, hi, 1);
+      putVm(VMULL, lo, ra, rb, sz | 4);
+      putVm(VMULL, hi, ra, rb, sz | 4 | 8);
+      putVm(VUZP2, v(i), lo, hi, sz);
       return;
     }
     // SVE conversions between integer and float lanes of a width; unsigned

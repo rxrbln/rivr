@@ -378,7 +378,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
   vec.avg = true;
   vec.abd = 1 | 2 | 4;
-  vec.mulhi16 = true;  // umull, umull2, uzp2 (SVE: umulh)
+  vec.mulhi = 2 | 4;  // umull, umull2, uzp2 (SVE: umulh)
   vec.accw = 2;
   vec.sad = true;
   // frintz, frintm, frintp, frinta, frintn

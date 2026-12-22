@@ -1088,14 +1088,15 @@ struct Sel : ISel {
     // high halves of 16-bit products: vmull.u16 of the low and the high d
     // registers, vshrn.i32 #16 of each into the low and the high d register
     if (i->op == ::Op::MulHU) {
+      u32 bits = 8 * laneBytes(i->ty), sz = bits / 16;
       u32 ra = reg(i->args[0]), rb = reg(i->args[1]), lo = newV(RC_VEC), hi = newV(RC_VEC);
-      putR(NMULL, lo, ra, rb).imm = 1 | 4;
-      putR(NMULL, hi, ra, rb).imm = 1 | 4 | 8;
-      MInst& n = putI(NSHRN, v(i), lo, 16);
-      n.aux = 16;
+      putR(NMULL, lo, ra, rb).imm = sz | 4;
+      putR(NMULL, hi, ra, rb).imm = sz | 4 | 8;
+      MInst& n = putI(NSHRN, v(i), lo, bits);
+      n.aux = (u8)bits;
       MInst x = mR(NSHRN, v(i), hi, v(i));
-      x.imm = 16;
-      x.aux = 16 | 128;
+      x.imm = bits;
+      x.aux = (u8)(bits | 128);
       put(x);
       return;
     }

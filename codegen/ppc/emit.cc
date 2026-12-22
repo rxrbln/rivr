@@ -138,6 +138,9 @@ static constexpr char names[] =
     "vxor\0"
     "vnor\0"
     "vmuluwm\0"
+    "vmuleuw\0"
+    "vmulouw\0"
+    "vmrgew\0"
     "vslb\0"
     "vslh\0"
     "vslw\0"
@@ -705,6 +708,9 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
       {LVSL, scOp(OC_VALU)},
       {LVSR, scOp(OC_VALU)},
       {VMULUWM, scOp(OC_VMUL)},
+      {VMULEUW, scOp(OC_VMUL)},
+      {VMULOUW, scOp(OC_VMUL)},
+      {VMRGEW, scOp(OC_VALU)},
       {VMULOUH, scOp(OC_VMUL)},
       {VMULEUH, scOp(OC_VMUL)},
       {VMULOSH, scOp(OC_VMUL)},
@@ -935,8 +941,8 @@ bool PPC::enableExt(ExtQuery q) {
   vec.abd = ext & EXT_ABSDU ? 1 | 2 | 4 : 0;
   vec.accw = 4;
   vec.dotw = true;
-  vec.mulhi16 = true;  // vmuleuh, vmulouh
-  vec.perm = 16;       // vperm
+  vec.mulhi = ext & EXT_VSX ? 2 | 4 : 2;  // vmuleuh, vmulouh; vmuleuw, vmulouw
+  vec.perm = 16;                          // vperm
   vec.dot4 = VecUnit::U8U8;
   // AltiVec and VSX: v2..v31 (v20..v31 saved by the callees)
   vec.regs = 30;
@@ -1344,6 +1350,9 @@ struct PpcEmitter : Emitter {
         {VXOR, 1220, EF_VX},
         {VNOR, 1284, EF_VX},
         {VMULUWM, 137, EF_VX},
+        {VMULEUW, 648, EF_VX},
+        {VMULOUW, 136, EF_VX},
+        {VMRGEW, 1932, EF_VX},
         {VSLB, 260, EF_VX},
         {VSLH, 324, EF_VX},
         {VSLW, 388, EF_VX},

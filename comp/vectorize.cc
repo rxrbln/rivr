@@ -156,7 +156,7 @@ struct VecBase {
   u8 lane = IT_VOID;  // vector type of the loop
   u32 S = 0;          // lane bytes
   Vec<u8> role;
-  Vec<Inst*> vmap, splats;
+  Vec<Inst*> vmap, splats, divisors;
   Inst* signSplat = nullptr;
   Loc loc{};
 
@@ -1020,26 +1020,77 @@ struct Vectorizer : VecBase {
     return s->op == Op::Add && laneValue(s) && !dotDead[s->id] && exact(s->args[0], false) && exact(s->args[1], false) ? s : nullptr;
   }
 
-  // an unsigned division by a constant in 16-bit lanes (MulHU, Granlund and
-  // Montgomery, PLDI 1994): m and s with (x * m) >> (16 + s) == x / d for every x
-  // the range holds, checked one by one (at most 2^16)
-  RIVR_NOINLINE bool divLanes(Inst* x, u32& m, u32& s) {
-    if (S != 2 || !U.mulhi16 || x->ty != IT_W || !isC(x->args[1]) || x->args[1]->imm <= 1 || !fits(range(x->args[0]), 16, false))
+  // a division or remainder by a constant in lanes: by shifts for powers of
+  // two, else by the high half of a product (Granlund and Montgomery, PLDI
+  // 1994, figures 4.2 and 5.2)
+  struct LaneDiv {
+    bool sign, rem, neg, add;  // add: the multiplier has bit 8 * S too
+    u32 pre, sh;
+    u64 d, m;  // m 0: d is a power of two
+  };
+  RIVR_NOINLINE bool divLanes(Inst* x, LaneDiv& v) {
+    u32 bits = 8 * S, c = caps();
+    if (x->ty != IT_W || !isC(x->args[1]) || S < 2)
       return false;
-    u64 d = (u64)x->args[1]->imm, xmax = (u64)range(x->args[0]).hi;
-    for (s = 0; s < 16; s++) {
-      u64 mm = ((1ull << (16 + s)) + d - 1) / d;
-      if (mm >> 16)
-        return false;
-      bool ok = true;
-      for (u64 v = 0; v <= xmax && ok; v++)
-        ok = (v * mm) >> (16 + s) == v / d;
-      if (ok) {
-        m = (u32)mm;
-        return true;
-      }
+    v = {};
+    v.sign = x->op == Op::DivS || x->op == Op::RemS;
+    v.rem = x->op == Op::RemS || x->op == Op::RemU;
+    if (!exact(x->args[0], v.sign) && !(x->imm == 32 && bits == 32))
+      return false;
+    i64 d = x->args[1]->imm;
+    u32 w = x->imm ? (u32)x->imm : M.wordBits;
+    d = v.sign ? canonW(d, w) : (i64)((u64)d & lowMask(w));
+    v.neg = v.sign && d < 0;
+    v.d = v.neg ? 0 - (u64)d : (u64)d;
+    if (v.d < 2 || v.d > lowMask(bits - v.sign))
+      return false;
+    bool pow2 = !(v.d & (v.d - 1));
+    u32 need = VC_SHRL | (v.sign ? (u32)(VC_SHRA | VC_ADD | VC_LOGIC) : 0u) | (v.rem ? VC_ADD | (pow2 ? VC_SHL : VC_MUL) : 0u);
+    if (pow2) {
+      v.sh = ceilLog2(v.d);
+      return (c & need) == need;
     }
-    return false;
+    if (!(U.mulhi & S))
+      return false;
+    u32 p = bits - v.sign;
+    Range r = range(x->args[0]);
+    if (!v.sign && r.ok && r.lo >= 0 && r.hi && (u64)r.hi <= lowMask(bits))
+      p = 64 - (u32)__builtin_clzll((u64)r.hi);
+    // (an unsigned quotient of 0 or 1 is a compare)
+    if (ceilLog2(v.d) >= p + v.sign)
+      return false;
+    Wide m = chooseMultiplier(v.d, bits, p, v.sh);
+    if (m.top && !(v.d & 1)) {
+      v.pre = (u32)__builtin_ctzll(v.d);
+      m = chooseMultiplier(v.d >> v.pre, bits, p - v.pre, v.sh);
+    }
+    v.add = m.top;
+    v.m = m.lo;
+    need |= v.add ? VC_ADD : 0u;
+    return (c & need) == need;
+  }
+  RIVR_NOINLINE Inst* divInst(Block* b, Inst* x, const LaneDiv& v) {
+    u8 t = vty(x);
+    u32 bits = 8 * S;
+    Inst *n = vec(x->args[0]), *q = n;
+    auto op = [&](Op o, Inst* l, Inst* r) { return make(b, o, t, l, r); };
+    auto shift = [&](Op o, Inst* l, u32 s) { return s ? op(o, l, k(b, s)) : l; };
+    Inst* neg = v.sign ? shift(Op::ShrA, n, bits - 1) : nullptr;
+    if (!v.m) {
+      q = v.sign ? shift(Op::ShrA, op(Op::Add, n, shift(Op::ShrL, neg, bits - v.sh)), v.sh) : shift(Op::ShrL, n, v.sh);
+    } else {
+      Inst* m = splatK(splats[x->id], canonW((i64)v.m, bits));
+      q = op(Op::MulHU, shift(Op::ShrL, n, v.pre), m);
+      if (v.sign)
+        q = op(Op::Sub, shift(Op::ShrA, op(Op::Sub, q, op(Op::And, neg, m)), v.sh), neg);
+      else if (v.add)
+        q = shift(Op::ShrL, op(Op::Add, q, op(Op::ShrL, op(Op::Sub, n, q), k(b, 1))), v.sh - 1);
+      else
+        q = shift(Op::ShrL, q, v.sh);
+    }
+    if (v.rem)
+      return op(Op::Sub, n, v.m ? op(Op::Mul, q, splatK(divisors[x->id], (i64)v.d)) : shift(Op::Shl, q, v.sh));
+    return v.neg ? make(b, Op::Neg, t, q) : q;
   }
   // |a - b| of unsigned values that fit the lanes, though the difference does
   // not: Abs of the difference (sign extended), or a select of a - b where
@@ -1119,9 +1170,12 @@ struct Vectorizer : VecBase {
         return true;
       return (c & VC_LT) && (c & VC_LOGIC);
     case Op::Mul: return !fl && x->ty == IT_W && (c & (mulShift(x) >= 0 ? VC_SHL : VC_MUL));
-    case Op::DivU: {
-      u32 m, s;
-      return !fl && divLanes(x, m, s) && (c & VC_SHRL);
+    case Op::DivS:
+    case Op::DivU:
+    case Op::RemS:
+    case Op::RemU: {
+      LaneDiv v;
+      return !fl && divLanes(x, v);
     }
     case Op::And:
     case Op::Or:
@@ -2976,6 +3030,8 @@ struct Vectorizer : VecBase {
                                                           : 3;
     } else if (anyCmp(x->op)) {
       c = U.cmpCost;
+    } else if (x->op >= Op::DivS && x->op <= Op::RemU && S == 4 && U.bytes) {
+      c = 3;  // products of the even and the odd lanes
     } else if (x->op == Op::Select || (x->op == Op::Phi && x->bb != H)) {
       c = 2;
     } else if (isExt(x) && !extIsLane(x)) {
@@ -3911,24 +3967,20 @@ struct Vectorizer : VecBase {
     if (x->op == Op::ShrL || x->op == Op::ShrA)
       if (Inst* sum = avgSum(x))
         return make(b, Op::UAvg, t, vec(sum->args[0]), vec(sum->args[1]));
+    if (LaneDiv v; x->op >= Op::DivS && x->op <= Op::RemU && divLanes(x, v))
+      return divInst(b, x, v);
     Inst* a = vec(x->args[0]);
     if (x->op == Op::Bswap)
       return swap(b, x, a, t, S);
     // (v + (v >> k)) >> (16 - k) = high16(v * (2^k + 1)).
     // laneOp proved both logical shifts exact at this width.
-    if (U.mulhi16 && t == IT_V16 && x->op == Op::ShrL && x->args[0]->op == Op::Add && a->op == Op::Add && x->args[1]->imm) {
+    if ((U.mulhi & 2) && t == IT_V16 && x->op == Op::ShrL && x->args[0]->op == Op::Add && a->op == Op::Add && x->args[1]->imm) {
       u32 k = 16 - (u32)x->args[1]->imm;
       for (u32 j = 0; j < 2; j++) {
         Inst *v = a->args[j], *r = a->args[1 - j];
         if (r->op == Op::ShrL && r->args[0] == v && isC(r->args[1]) && r->args[1]->imm == k)
           return make(b, Op::MulHU, t, v, splatK(splats[x->id], (1u << k) + 1));
       }
-    }
-    if (x->op == Op::DivU) {
-      u32 m, s;
-      divLanes(x, m, s);
-      Inst* h = make(b, Op::MulHU, t, a, splatK(splats[x->id], m));
-      return s ? make(b, Op::ShrL, t, h, k(b, s)) : h;
     }
     // A NaN converted to a signed 64-bit word has zero low bits on these units.
     if (x->op == Op::FToI && M.wordBits > 8 * S && x->size != 4)
@@ -5657,6 +5709,7 @@ struct Vectorizer : VecBase {
     whole.resize(mem.n);
     packed.resize(mem.n * S);
     splats.resize(f->nextId);
+    divisors.resize(f->nextId);
     masks.resize(f->nextId);
     nvec.resize(f->nextId);
     inG.resize(f->nextId);
@@ -5742,6 +5795,7 @@ struct Vectorizer : VecBase {
       vmap.fill(nullptr);
       splats.fill(nullptr);
       nvec.fill(nullptr);
+      divisors.fill(nullptr);
       inG.fill(nullptr);
       signSplat = zeroSplat = oneSplat = nullptr;
       dotSign = nullptr;

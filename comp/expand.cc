@@ -27,6 +27,44 @@ static bool fewSteps(Inst* x, Inst* y, u32 W) {
   return x->op == Op::Const || y->op == Op::Const || unsignedBits(x, W) <= 16 || unsignedBits(y, W) <= 16;
 }
 
+// floor((hi * 2^N + lo) / d) for d < 2^N, the quotient at most N + 1 bits
+static Wide divWide(u64 hi, u64 lo, u64 d, u32 N) {
+  u64 r = 0, q = 0;
+  bool top = false;
+  for (u32 j = 2 * N; j-- > 0;) {
+    bool carry = r >> (N - 1) & 1;
+    r = ((r << 1) | (j >= N ? hi >> (j - N) & 1 : lo >> j & 1)) & lowMask(N);
+    top = top || (q >> (N - 1) & 1);
+    q = q << 1 & lowMask(N);
+    if (carry || r >= d) {
+      r = (r - d) & lowMask(N);
+      q |= 1;
+    }
+  }
+  return {top, q};
+}
+RIVR_NOINLINE u32 ceilLog2(u64 d) {
+  u32 l = 0;
+  while (l < 64 && (1ull << l) < d)
+    l++;
+  return l;
+}
+static Wide half(Wide v, u32 N) { return Wide{false, v.lo >> 1 | (u64)v.top << (N - 1)}; }
+RIVR_NOINLINE Wide chooseMultiplier(u64 d, u32 N, u32 prec, u32& sh, Wide* low) {
+  u32 l = ceilLog2(d), x = N + l - prec;
+  sh = l;
+  Wide lo = divWide(1ull << l, 0, d, N);
+  Wide hi = divWide((1ull << l) + (x >= N ? 1ull << (x - N) : 0), x >= N ? 0 : 1ull << x, d, N);
+  while (sh > 0 && half(lo, N).lo < half(hi, N).lo) {
+    lo = half(lo, N);
+    hi = half(hi, N);
+    sh--;
+  }
+  if (low)
+    *low = lo;
+  return hi;
+}
+
 namespace {
 
 using DivHelpers = const char* const[4];  // div, udiv, mod, umod
@@ -1079,51 +1117,6 @@ struct Expander : Rewriter {
       return w(Op::Or, q, z);
     r = w(Op::ShrL, r, s);
     return w(Op::Xor, r, w(Op::And, w(Op::Xor, r, n), z));
-  }
-  // a value of N + 1 bits: top is bit N
-  struct Wide {
-    bool top;
-    u64 lo;
-  };
-  // floor((hi * 2^N + lo) / d) for d < 2^N, the quotient at most N + 1 bits
-  static Wide divWide(u64 hi, u64 lo, u64 d, u32 N) {
-    u64 r = 0, q = 0;
-    bool top = false;
-    for (u32 j = 2 * N; j-- > 0;) {
-      bool carry = r >> (N - 1) & 1;
-      r = ((r << 1) | (j >= N ? hi >> (j - N) & 1 : lo >> j & 1)) & lowMask(N);
-      top = top || (q >> (N - 1) & 1);
-      q = q << 1 & lowMask(N);
-      if (carry || r >= d) {
-        r = (r - d) & lowMask(N);
-        q |= 1;
-      }
-    }
-    return {top, q};
-  }
-  RIVR_NOINLINE static u32 ceilLog2(u64 d) {
-    u32 l = 0;
-    while (l < 64 && (1ull << l) < d)
-      l++;
-    return l;
-  }
-  static Wide half(Wide v, u32 N) { return Wide{false, v.lo >> 1 | (u64)v.top << (N - 1)}; }
-  // CHOOSE_MULTIPLIER (figure 6.2) for N-bit words, 1 < d < 2^N, d <= 2^prec:
-  // the multiplier m of N + 1 bits and the shift sh, n / d = m * n >> (N + sh)
-  // for every n < 2^prec; every multiplier above low up to m does (theorem 4.2)
-  RIVR_NOINLINE static Wide chooseMultiplier(u64 d, u32 N, u32 prec, u32& sh, Wide* low = nullptr) {
-    u32 l = ceilLog2(d), x = N + l - prec;
-    sh = l;
-    Wide lo = divWide(1ull << l, 0, d, N);
-    Wide hi = divWide((1ull << l) + (x >= N ? 1ull << (x - N) : 0), x >= N ? 0 : 1ull << x, d, N);
-    while (sh > 0 && half(lo, N).lo < half(hi, N).lo) {
-      lo = half(lo, N);
-      hi = half(hi, N);
-      sh--;
-    }
-    if (low)
-      *low = lo;
-    return hi;
   }
   u32 constCost(u64 v) const { return M.cost ? M.cost->constCost(canonW((i64)v, W)) : 1; }
   // the multiplier of the lowest constant cost in (lo, hi]: hi with low bits

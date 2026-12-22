@@ -2323,12 +2323,16 @@ struct Sel : ISel {
       vbin(PMADDWD, v(i), t, reg(b));
       return;
     }
+    mulEvenOdd(i, a, b, 0xe8);
+  }
+  // the products' low (0xe8) or high (0xed) halves
+  RIVR_NOINLINE void mulEvenOdd(Inst* i, Inst* a, Inst* b, u32 half) {
     u32 d = v(i), ra = reg(a), rb = reg(b), e = newV(RC_VEC), o = newV(RC_VEC), el = newV(RC_VEC), ol = newV(RC_VEC);
     u32 oa = odd(a, ra), ob = b == a ? oa : odd(b, rb);
     vbin(PMULUDQ, e, ra, rb);
     vbin(PMULUDQ, o, oa, ob);
-    putVmRRi(PSHUFD, el, e, 0xe8);
-    putVmRRi(PSHUFD, ol, o, 0xe8);
+    putVmRRi(PSHUFD, el, e, half);
+    putVmRRi(PSHUFD, ol, o, half);
     vbin(PUNPCKLDQ, d, el, ol);
   }
   // a splat's odd lanes are its even ones
@@ -3655,6 +3659,10 @@ struct Sel : ISel {
     }
     if (i->op == ::Op::Mul && k == 2 && !mmx() && (mul16(i, a, b) || (!evex() && !sse41()))) {
       mul32(i, a, b);
+      return;
+    }
+    if (i->op == ::Op::MulHU && k == 2) {
+      mulEvenOdd(i, a, b, 0xed);
       return;
     }
     if (isTernlogFolded(i))

@@ -136,7 +136,8 @@ bool X86::enableExt32(ExtQuery q) {
   for (u32& c : vec.caps)
     c = 0;
   vec.partial = false;
-  vec.avg = vec.mulhi16 = vec.dotw = false;
+  vec.avg = vec.dotw = false;
+  vec.mulhi = 0;
   vec.perm = 0;
   vec.permPart = vec.permMem = false;
   vec.cvtBits = 0;
@@ -163,7 +164,8 @@ bool X86::enableExt32(ExtQuery q) {
   } else {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE | EXT_SSE2;
     features = (features | FT_FMOVE) & ~(u64)FT_MADD;
-    vec.avg = vec.mulhi16 = vec.dotw = true;
+    vec.avg = vec.dotw = true;
+    vec.mulhi = 2 | 4;
     vec.bytes = 16;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT | VC_UMIN | VC_NARROW;

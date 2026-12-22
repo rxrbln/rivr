@@ -435,7 +435,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32) {
   // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
   vec.bytes = 16;
   vec.reverse = true;
-  vec.avg = vec.mulhi16 = true;
+  vec.avg = true;
+  vec.mulhi = 2 | 4;
   vec.accw = 8;
   vec.sad = vec.dotw = true;
   // the register file: its spill scratch pair is allocated where nothing spills
@@ -1562,7 +1563,8 @@ bool X86::enableExt64(ExtQuery q) {
     halfFromDouble = false;
     vec.caps[4] |= VC_HALF;
   }
-  vec.avg = vec.mulhi16 = !p->isMmx;
+  vec.avg = !p->isMmx;
+  vec.mulhi = p->isMmx ? 0 : 2 | 4;
   vec.accw = p->isMmx ? 0 : 8;
   vec.sad = vec.dotw = !p->isMmx;
   vec.dot4 = !p->isMmx && (ext & EXT_AVX512VNNI) ? VecUnit::U8S8 : VecUnit::NONE;

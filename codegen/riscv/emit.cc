@@ -793,7 +793,7 @@ bool RISCV::enableExt(ExtQuery q) {
     vec.seg = 8;  // strided vlse and vsse per field
     vec.segUsed = true;
     vec.redMax = true;
-    vec.mulhi16 = true;  // vmulhu.vv
+    vec.mulhi = 2 | 4;  // vmulhu.vv
     vec.bswap = false;
     // a word from the lanes (vcpop.m, csrr vl): measured on the SpacemiT
     // X100, UTF-8 validation of mixed text best from 18 scalar steps on

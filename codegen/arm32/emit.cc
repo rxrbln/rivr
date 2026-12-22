@@ -331,7 +331,7 @@ bool ARM32::enableExt(ExtQuery q) {
     vec.bytes = 16;
     vec.avg = vec.reverse = vec.bswap = true;
     vec.abd = 1 | 2 | 4;
-    vec.mulhi16 = true;  // vmull.u16, vshrn
+    vec.mulhi = 2 | 4;  // vmull, vshrn
     // byte sums in halfwords (vpadal.u8, vabal.u8)
     vec.accw = 2;
     vec.sad = true;

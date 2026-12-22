@@ -2162,6 +2162,13 @@ struct Sel : ISel {
     // (vmuleuh) keep theirs in place, the odd ones' (vmulouh) shifted down
     // into the low halves (by position, either byte order)
     case ::Op::MulHU: {
+      if (k == 2) {
+        u32 ra = reg(a), rb = reg(b), e = newV(RC_VEC), o = newV(RC_VEC);
+        putR(VMULEUW, e, ra, rb);
+        putR(VMULOUW, o, ra, rb);
+        putR(VMRGEW, v(i), e, o);
+        break;
+      }
       u32 ra = reg(a), rb = reg(b), s = vsplti(2, -16), e = newV(RC_VEC), o = newV(RC_VEC), eh = newV(RC_VEC),
           el = newV(RC_VEC), oh = newV(RC_VEC);
       putR(VMULEUH, e, ra, rb);
