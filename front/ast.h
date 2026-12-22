@@ -22,13 +22,14 @@ struct Type {
   bool sign = false;
   Type* elem = nullptr;  // Fn: the result type
   u64 len = 0;
-  Vec<Type*> params;         // Fn: parameter types
-  u32 sigIndex = 0;          // Fn: IRModule::sigs index + 1 after lowering
-  Type* ptrTo = nullptr;     // cached pointer type
-  Vec<Type*> arrays;         // cached array types of this element
-  u32 dbgIndex = 0;          // DbgType index + 1, with -g
-  StructDecl* sd = nullptr;  // Struct: its declaration and layout
-  EnumDecl* ed = nullptr;    // an enum: an Int of its base type, no arithmetic
+  Vec<Type*> params;                       // Fn: parameter types
+  u32 sigIndex = 0;                        // Fn: IRModule::sigs index + 1 after lowering
+  Type* ptrTo = nullptr;                   // cached pointer type
+  Vec<Type*> arrays;                       // cached array types of this element
+  Type *fns = nullptr, *nextFn = nullptr;  // the function types whose first parameter (or result) this is
+  u32 dbgIndex = 0;                        // DbgType index + 1, with -g
+  StructDecl* sd = nullptr;                // Struct: its declaration and layout
+  EnumDecl* ed = nullptr;                  // an enum: an Int of its base type, no arithmetic
   // volatile: every access of an object of this type happens as written;
   // base is the unqualified type of a qualified one (arrays: their elements)
   bool vol = false;
@@ -62,7 +63,6 @@ struct Types {
   Type* array(Type* e, u64 n);
   Type* volat(Type* t, bool atom = false);                               // atom: C's _Atomic
   Type* fn(Type* ret, const Vec<Type*>& params, bool variadic = false);  // interned, equal ones are one
-  Vec<Type*> fns;
   // the results of a function with several: a hidden struct of them, interned
   Type* multi(const Vec<Type*>& results);
   Vec<Type*> multis;

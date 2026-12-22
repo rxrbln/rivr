@@ -34,7 +34,6 @@ u32 Type::align() const {
 }
 
 RIVR_NOINLINE void Types::init(u32 pb, u32 ma) {
-  fns.clear();
   multis.clear();
   A.reset();
   ptrBytes = pb;
@@ -116,7 +115,8 @@ bool Type::anyVol() const {
 }
 
 Type* Types::fn(Type* ret, const Vec<Type*>& ps, bool variadic) {
-  for (Type* f : fns) {
+  Type*& first = (ps.n ? ps[0] : ret)->fns;
+  for (Type* f = first; f; f = f->nextFn) {
     bool same = f->elem == ret && f->variadic == variadic && f->params.n == ps.n;
     for (u32 k = 0; same && k < ps.n; k++)
       same = f->params[k] == ps[k];
@@ -129,7 +129,8 @@ Type* Types::fn(Type* ret, const Vec<Type*>& ps, bool variadic) {
   t->variadic = variadic;
   for (Type* p : ps)
     t->params.push(p);
-  fns.push(t);
+  t->nextFn = first;
+  first = t;
   return t;
 }
 
