@@ -7,7 +7,7 @@
 // error: 'f64' value out of range of 'u8' in a constant expression
 // error: index out of bounds for '[2]i64'
 // error: a global's initializer must be a constant expression
-// error: a global's initializer must be a constant expression
+// error: a global's initializer or a default argument cannot be a block or 'switch'
 // error: a global's initializer must be a constant expression
 // error: a case label must be a constant
 auto a = a + 1;

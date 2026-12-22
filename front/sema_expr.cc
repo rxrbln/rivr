@@ -1165,7 +1165,7 @@ RIVR_NOINLINE Type* Sema::expr(Expr* e, Type* ex) {
       break;
     }
     if (!fn) {
-      errorAt(e->loc, "a global's initializer must be a constant expression");
+      errorAt(e->loc, "a global's initializer or a default argument cannot be a block or 'switch'");
       break;
     }
     t = valueOf(e->st, ex);
