@@ -43,7 +43,11 @@ fn main(isize argc, **u8 argv) {
     printf("getcwd=%d\n", (cwdr > 0 && cwd[0] == '/') as i64);
 
     StatFs sf;
-    printf("statfs=%d ok=%d\n", statfs(".", &sf), (sf.f_bsize > 0 && sf.f_blocks > 0) as i64);
+    printf("statfs=%d ok=%d\n", statfs(".", &sf), (sf.f_bsize >= 512 && sf.f_bsize <= 1 << 24 &&
+        (sf.f_bsize & (sf.f_bsize - 1)) == 0 && sf.f_blocks > sf.f_bfree &&
+        sf.f_bfree >= sf.f_bavail) as i64);
+    i64 excl = open(&file[0], O_WRONLY | O_CREAT | O_EXCL, 0x180);
+    printf("excl=%d\n", (excl == -17) as i64);  // EEXIST
 
     Utsname u;
     printf("uname=%d linux=%d\n", uname(&u), (strcmp(&u.sysname[0], "Linux") == 0) as i64);

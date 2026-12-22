@@ -86,14 +86,6 @@ pub fn i64 ftruncate(i64 fd, i64 len) return syscall(NR_FTRUNCATE, fd, len);
 pub fn i64 mknod(*u8 path, u32 mode, u64 dev) return syscall(NR_MKNODAT, AT_FDCWD, path,
     mode as i64, dev as i64);
 
-// Linux UAPI struct statfs (isize/usize words on 32- and 64-bit)
-struct RawStatFs {
-    usize f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
-    [2]i32 f_fsid;
-    usize f_namelen, f_frsize, f_flags;
-    [4]usize f_spare;
-}
-
 pub fn i64 statfs(*u8 path, *StatFs out) {
     RawStatFs raw;
     i64 r = syscall(NR_STATFS, path, &raw);

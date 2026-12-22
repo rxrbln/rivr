@@ -117,3 +117,15 @@ pub const i64 SO_REUSEADDR = 0x4;
 pub const i64 SO_BROADCAST = 0x20;
 
 pub const usize RA_FLAGS = 0;
+
+// struct statfs with 64-bit inodes (sys/mount.h)
+pub struct RawStatFs {
+    u32 f_bsize;
+    i32 f_iosize;
+    u64 f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    [2]i32 f_fsid;
+    u32 f_owner, f_type, f_flags, f_fssubtype;
+    [16]u8 f_fstypename;
+    [1024]u8 f_mntonname, f_mntfromname;
+    [8]u32 f_reserved;
+}

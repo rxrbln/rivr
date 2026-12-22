@@ -1,0 +1,11 @@
+// rivr - the statfs structure of Linux (uapi asm-generic/statfs.h); Alpha,
+// MIPS and Darwin have their own
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub struct RawStatFs {
+    usize f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    [2]i32 f_fsid;
+    usize f_namelen, f_frsize, f_flags;
+    [4]usize f_spare;
+}

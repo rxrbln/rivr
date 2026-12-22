@@ -51,3 +51,11 @@ pub const i64 SO_BROADCAST = 0x0020;
 
 // the bits of a return address that are not part of it
 pub const usize RA_FLAGS = 0;
+
+// arch/mips/include/uapi/asm/statfs.h
+pub struct RawStatFs {
+    usize f_type, f_bsize, f_frsize, f_blocks, f_bfree, f_files, f_ffree, f_bavail;
+    [2]i32 f_fsid;
+    usize f_namelen, f_flags;
+    [5]usize f_spare;
+}

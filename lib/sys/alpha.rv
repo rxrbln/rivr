@@ -117,3 +117,11 @@ pub const i64 SO_BROADCAST = 0x0020;
 
 // the bits of a return address that are not part of it
 pub const usize RA_FLAGS = 0;
+
+// asm-generic/statfs.h with the 32-bit words of arch/alpha/include/uapi/asm/statfs.h
+pub struct RawStatFs {
+    u32 f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    [2]i32 f_fsid;
+    u32 f_namelen, f_frsize, f_flags;
+    [4]u32 f_spare;
+}
