@@ -3269,55 +3269,117 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
       return;
     }
   }
-  // Aggregate braced initialization of a struct/base without user constructors
-  if (fromBraced && !d->hasUserCtor && !d->base) {
-    Vec<const Member_*> elems;
-    for (const Member_& mb : d->members)
-      if (mb.isBase || (mb.name ? !isSynthMember(mb.name) : !mb.isBit))
-        elems.push(&mb);
-    // the elements of the only member, an array
-    if (elems.n == 1 && elems[0]->ty->plain()->kind == Type::Array && args.n <= elems[0]->ty->plain()->len) {
-      Type* aty = elems[0]->ty->plain();
-      Type* ety = aty->elem->plain();
-      Expr* afp = field(deref(objPtr, l), aty, elems[0]->off, l);
-      for (u64 i = 0; i < aty->len; i++) {
-        Expr* ef = index(afp, num(i, tuintptr(), l), l);
-        if (ety->kind == Type::Struct) {
-          Vec<Expr*> ea;
-          if (i < args.n)
-            ea.push(args[i]);
-          cxxConstruct((CStruct*)ety->sd, addrOf(ef, types.ptr(ety)), ea, l, out);
-        } else {
-          Expr* iv = i < args.n ? convert(args[i], ety, "initializer") : zero(ety, l);
-          out.push(store(ef, iv));
-        }
-      }
-      return;
+  if (fromBraced && !d->hasUserCtor && !d->hasVptr) {
+    u32 used = 0;
+    cxxAggregate(d, deref(objPtr, l), args, used, l, out);
+    if (used < args.n)
+      cError(l, "too many initializers");
+    return;
+  }
+  cError(l, "no matching constructor for '%s'", S(d->name));
+}
+
+// the members and bases of the aggregate object o of class d from args, from i on [dcl.init.aggr]
+void CParser::cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out) {
+  Vec<const Member_*> elems;
+  for (const Member_& mb : d->members)
+    if (takesInit(mb) && (!d->isUnion || !elems.n))
+      elems.push(&mb);
+  auto place = [&](const Member_& mb) { return mb.isBase || !mb.name ? field(o, mb.ty, mb.off, l) : memberField(o, mb, l); };
+  Vec<Stmt*> parts;
+  for (const Member_* mb : elems) {
+    Vec<Stmt*> ds;
+    if (m.emitEhFrame && !d->isUnion && mb != elems.back() && !mb->isRef)
+      cxxDestructMember(mb->ty->plain(), place(*mb), ds, l);
+    Stmt* b = mkS(SK::Block, l);
+    b->body = A.slice(ds);
+    parts.push(ds.n ? b : nullptr);
+  }
+  Var* built = cxxUndoParts(parts, SK::If, l, out);
+  u64 done = 0;
+  for (const Member_* mb : elems) {
+    Expr* p = place(*mb);
+    if (i >= args.n && mb->defInitTok) {
+      cxxEmitMemberDefInit(*mb, p, out, l);
+    } else if (mb->isRef) {
+      if (i >= args.n)
+        cError(l, "reference member '%s' requires one initializer", S(mb->name));
+      out.push(store(p, cxxBindRef(args[i++], mb->ty, mb->isConst, out, l, mb->isRvalRef)));
+    } else {
+      cxxElement(p, mb->ty->plain(), mb->isBase, args, i, l, out);
     }
-    if (args.n <= (d->isUnion ? elems.n != 0 : elems.n)) {
-      for (u32 i = 0; i < (d->isUnion ? 1 : elems.n); i++) {
-        const Member_& mb = *elems[i];
-        Type* fty = mb.ty->plain();
-        Expr* fp = mb.isBase || !mb.name ? field(deref(objPtr, l), mb.ty, mb.off, l) : memberField(objPtr, mb, l);
-        if (i >= args.n && mb.defInitTok) {
-          cxxEmitMemberDefInit(mb, fp, out, l);
-        } else if (mb.isRef) {
-          if (i >= args.n)
-            cError(l, "reference member '%s' requires one initializer", S(mb.name));
-          out.push(store(fp, cxxBindRef(args[i], mb.ty, mb.isConst, out, l, mb.isRvalRef)));
-        } else if (fty->kind == Type::Struct) {
-          Vec<Expr*> fa;
-          if (i < args.n)
-            fa.push(args[i]);
-          cxxConstruct((CStruct*)fty->sd, addrOf(fp, types.ptr(fty)), fa, l, out, mb.isBase, i >= args.n);
-        } else {
-          out.push(store(fp, i < args.n ? convert(args[i], mb.ty, "initializer") : zero(mb.ty, l)));
-        }
-      }
+    if (built)
+      out.push(store(nameOf(built, l), num(++done == elems.n ? 0 : done, tuintptr(), l)));
+  }
+}
+
+// one element: its own argument, or several where the braces around them are omitted
+void CParser::cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out) {
+  Expr* a = i < args.n ? args[i] : nullptr;
+  bool braces = a && isBraces(a);
+  CStruct* cs = t->kind == Type::Struct && !findMemberPtr(t) ? (CStruct*)t->sd : nullptr;
+  if (!a && !cs) {
+    if (cxxByCtor(t))
+      cxxConstructMember(t, p, out, l);
+    else
+      cxxInitAs(p, zero(t, l), l, out);
+    return;
+  }
+  if (a && !braces && t->kind == Type::Array && a->ty->plain()->kind != Type::Array) {
+    u64 k = 0;
+    for (; k < t->len && i < args.n; k++)
+      cxxElement(index(p, num(k, tuintptr(), l), l), t->elem->plain(), false, args, i, l, out);
+    if (k < t->len) {
+      Type* rest = types.array(t->elem, t->len - k);
+      p = deref(retype(addrOf(index(p, num(k, tuintptr(), l), l), types.ptr(t->elem)), types.ptr(rest)), l);
+      cxxElement(p, rest, false, args, i, l, out);
+    }
+    return;
+  }
+  if (a && !braces && cs && !cs->hasUserCtor && !cs->hasVptr && !isInitList(cs)) {
+    needComplete(t, l);
+    CxxParam to;
+    to.ty = t;
+    if (cxxRankArg(a, isLval(a), (bool)a->cConst, to) < 0) {
+      cxxAggregate(cs, p, args, i, l, out);
       return;
     }
   }
-  cError(l, "no matching constructor for '%s'", S(d->name));
+  i += a != nullptr;
+  TokPos sv = savePos();
+  if (braces)
+    at = (u32)a->ival;
+  if (cs) {
+    Vec<Expr*> one;
+    if (braces) {
+      expect(T_LBRACE);
+      cxxParseArgList(one, nullptr, nullptr, T_RBRACE);
+      expect(T_RBRACE);
+    } else if (a) {
+      one.push(a);
+    }
+    cxxConstruct(cs, addrOf(p, types.ptr(t)), one, l, out, base, braces || !a);
+  } else if (braces && t->kind == Type::Array) {
+    cxxInitAs(p, initializer(t, l, &out), l, out);
+  } else if (t->kind == Type::Array) {
+    std::string_view s;
+    if (a->k == EK::Str && a->ty->plain()->elem->size() == 1)
+      s = std::string_view(S(a->sym), strtab.len(a->sym));
+    if (!s.data() || t->elem->size() != 1 || s.size() > t->len)
+      cError(l, "invalid initializer for %s", tn(t));
+    Expr* lit = mk(EK::ArrayLit, t, l);
+    Vec<Expr*> cs;
+    for (char c : s)
+      cs.push(num((u8)c, t->elem->plain(), l));
+    if (s.size() < t->len)
+      cs.push(num(0, t->elem->plain(), l));
+    lit->args = A.slice(cs);
+    cxxInitAs(p, lit, l, out);
+  } else {
+    out.push(store(p, braces ? cxxBracedExpr(t, l) : convert(a, t, "initializer")));
+  }
+  if (braces)
+    restorePos(sv);
 }
 
 void CParser::cxxConstructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l) {
@@ -3424,7 +3486,7 @@ Var* CParser::cxxListArray(Type* ety, const Vec<Expr*>& args, const Loc& l, Vec<
     out.push(let(arr, nullptr, l));
   for (u32 i = 0; i < args.n; i++) {
     Expr *el = index(nameOf(arr, l), num(i, types.ti64, l), l), *a = args[i];
-    bool braces = a->k == EK::Block && !a->st && a->ty->kind == Type::Void;
+    bool braces = isBraces(a);
     TokPos sv = savePos();
     if (braces)
       at = (u32)a->ival;

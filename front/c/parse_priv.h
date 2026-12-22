@@ -1135,6 +1135,8 @@ struct CParser {
     return 0;
   }
   static bool isSynthMember(Sym s) { return !s || S(s)[0] == '.'; }
+  // has an initializer in an aggregate's list
+  static bool takesInit(const Member_& m) { return m.isBase || (m.name ? !isSynthMember(m.name) : !m.isBit); }
   // where a class has a base class part: in it or in its virtual base virt
   struct BasePart {
     CStruct* virt = nullptr;
@@ -2586,6 +2588,13 @@ struct CParser {
       i->sub[n] = A.make<Init>();
     return i->sub[n];
   }
+  // an aggregate whose bases are not all values: initialized by its constructors' code
+  static bool ctorBases(const CStruct* d) {
+    for (const CStruct::BaseSub& b : d->cxxBases)
+      if (b.base->hasUserCtor || b.base->nonTrivial)
+        return true;
+    return false;
+  }
   static u32 numSubs(Type* t) { return t->kind == Type::Struct ? ((CStruct*)t->sd)->members.n : t->len ? (u32)t->len
                                                                                                        : UINT32_MAX; }
   static Type* subType(Type* t, u32 n) { return t->kind == Type::Struct ? ((CStruct*)t->sd)->members[n].ty : t->elem; }
@@ -2987,6 +2996,10 @@ struct CParser {
   CxxFunc* cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access);
   // Rank conversion of argument expression to CxxParam (-1 = not viable).
   CxxFunc* cxxResolveTmplFnPtr(Ent* ts, Type* fnPtrTy, const Loc& l);
+  // an argument {..}, parsed for each parameter that it is for
+  static bool isBraces(const Expr* a) { return a->k == EK::Block && !a->st && a->ty->kind == Type::Void; }
+  void cxxBraceElems(const Expr* arg, Vec<Expr*>& es);
+  i32 cxxRankList(Expr* arg, const CxxParam& p);
   i32 cxxRankArg(Expr* arg, bool argLval, bool argConst, const CxxParam& p, CStruct* skipConvCtorFor = nullptr);
   struct CxxMatch {
     static constexpr bool relocatable = true;
@@ -3467,6 +3480,8 @@ struct CParser {
       out.push(s);
   }
   void cxxInitOnce(Var* v, u32 from, const Loc& l);
+  void cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
+  void cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
   Var* cxxUndoParts(const Vec<Stmt*>& parts, SK k, const Loc& l, Vec<Stmt*>& out, Var* n = nullptr);
   Var* cxxUndo(Expr* dst, const Loc& l, Vec<Stmt*>& out);
   Var* cxxLocalObj(Expr* e) const;

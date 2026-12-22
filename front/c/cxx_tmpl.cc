@@ -2411,11 +2411,28 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
       }
       if (!mentionsParam)
         continue;
-      if (args[k]->k == EK::Block && !args[k]->st && args[k]->ty->kind == Type::Void)
-        continue;
+      Type* listTy = nullptr;
+      if (isBraces(args[k])) {
+        // [temp.deduct.call]/1: an array or initializer_list parameter from equal elements
+        bool arr = false, il = false;
+        for (u32 ti = paramRanges[k].first; ti < paramRanges[k].second; ti++) {
+          arr |= toks[ti].k == T_LBRACK;
+          il |= toks[ti].k == T_IDENT && std::string_view(S(toks[ti].s)) == "initializer_list";
+        }
+        if (!arr && !il)
+          continue;
+        Vec<Expr*> es;
+        cxxBraceElems(args[k], es);
+        bool same = es.n;
+        for (Expr* e : es)
+          same &= !isBraces(e) && rv(e)->ty->plain() == rv(es[0])->ty->plain();
+        if (!same)
+          continue;
+        listTy = il ? cxxListClass(es, args[k]->loc)->ty : types.array(rv(es[0])->ty->plain(), es.n);
+      }
       CxxTmplArg actual;
       actual.isType = true;
-      actual.ty = args[k]->ty->plain();
+      actual.ty = listTy ? listTy : args[k]->ty->plain();
       actual.rank = args[k]->cRank;
       actual.cnst = args[k]->cConst;
       actual.ptrConst = args[k]->cPtrConst;

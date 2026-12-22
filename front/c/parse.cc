@@ -3027,7 +3027,7 @@ Expr* CParser::cxxBracedExpr(Type* rt, const Loc& l, Vec<Stmt*>* keep) {
       expect(T_RBRACE);
       return cxxListExpr(cs, args, l, keep);
     }
-    if (!cs->hasUserCtor && !(k() == T_LBRACE && k(1) == T_RBRACE && cs->defCtor))
+    if (!cs->hasUserCtor && !ctorBases(cs) && !(k() == T_LBRACE && k(1) == T_RBRACE && cs->defCtor))
       return cxxTempAggregate(rt, l);
     expect(T_LBRACE);
     Vec<Expr*> args;
@@ -3608,7 +3608,7 @@ void CParser::initOf(Type* t, Init* i) {
     if (parts) {
       if (cxx && t->kind == Type::Struct) {
         needComplete(t, loc());
-        if (((CStruct*)t->sd)->hasUserCtor) {
+        if (((CStruct*)t->sd)->hasUserCtor || ctorBases((CStruct*)t->sd)) {
           at--;
           i->sub.clear();
           i->e = cxxBracedExpr(t, loc(), extendInit ? &initPre : nullptr);
@@ -3760,7 +3760,7 @@ void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
           if (packLen < 0)
             cError(toks[ellPos].loc, "pack expansion contains no parameter packs");
           for (i32 idx = 0; idx < packLen; idx++) {
-            while (t->kind == Type::Struct && n < max && isSynthMember(((CStruct*)t->sd)->members[n].name))
+            while (t->kind == Type::Struct && n < max && !takesInit(((CStruct*)t->sd)->members[n]))
               n++;
             if (n >= max)
               cError(loc(), "too many initializers");
@@ -3786,7 +3786,7 @@ void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
           continue;
         }
       }
-      while (cxx && t->kind == Type::Struct && n < max && isSynthMember(((CStruct*)t->sd)->members[n].name))
+      while (cxx && t->kind == Type::Struct && n < max && !takesInit(((CStruct*)t->sd)->members[n]))
         n++;
       if (n >= max)
         cError(loc(), "too many initializers");
@@ -3925,7 +3925,7 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
   CStruct* d = (CStruct*)t->sd;
   Expr* e = zero(t, l);
   bool flex = flexInit;
-  Vec<Pair<const Member_*, Expr*>> late;  // bit-fields with values of run time
+  Vec<Pair<const Member_*, Expr*>> late;  // bit-fields with values of run time, and bases
   for (u32 n = 0; n < (cxx && !d->isUnion ? d->members.n : i->sub.n); n++) {
     const Member_& x = d->members[n];
     flexInit = flex && n + 1 == d->members.n;
@@ -3954,6 +3954,19 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
     }
     if (!v || (d->isUnion && i->which != (i32)n))
       continue;
+    if (x.isBase) {
+      if (((CStruct*)x.ty->plain()->sd)->nonTrivial)
+        cError(l, "the base class '%s' needs braces around its initializer", S(x.ty->plain()->sd->name));
+      if (v->k != EK::StructLit) {
+        late.push(makePair(&x, v));
+      } else if (x.field >= 0) {
+        Expr* p = mk(EK::StructLit, d->fields[(u32)x.field].ty, l);
+        p->args = v->args;
+        p->args.n = p->ty->sd->fields.n;
+        e->args[(u32)x.field] = p;
+      }
+      continue;
+    }
     if (!x.bits) {
       e->args[(u32)x.field] = v;
       continue;
@@ -3984,7 +3997,12 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
     return e;
   Expr* v = object(e);
   for (auto& b : late)
-    initPre.push(store(bitMember(v, *b.first, false, l), b.second));
+    if (!b.first->isBase)
+      initPre.push(store(bitMember(v, *b.first, false, l), b.second));
+    else if (b.first->field < 0)
+      initPre.push(effect(b.second));
+    else
+      initPre.push(store(partOf(field(v, b.first->ty, b.first->off, l)), rv(b.second)));
   return v;
 }
 

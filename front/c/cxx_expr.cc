@@ -2897,15 +2897,94 @@ Expr* CParser::primary() {
   cError(l, "'%s' is not declared", S(t.s));
 }
 
-i32 CParser::cxxRankArg(Expr* arg, bool argLval, bool argConst, const CxxParam& p, CStruct* skipConvCtorFor) {
-  if (arg->k == EK::Block && !arg->st && arg->ty->kind == Type::Void) {
-    if (p.isRef && !p.isConst && !p.isRvalRef)
-      return -1;
-    if (p.ty->plain()->kind == Type::Struct &&
-        std::string_view(S(((CStruct*)p.ty->plain()->sd)->name)) == "initializer_list")
-      return 1;
-    return 2;
+void CParser::cxxBraceElems(const Expr* arg, Vec<Expr*>& es) {
+  TokPos sv = savePos();
+  at = (u32)arg->ival;
+  unevalDepth++;
+  expect(T_LBRACE);
+  cxxParseArgList(es, nullptr, nullptr, T_RBRACE);
+  unevalDepth--;
+  restorePos(sv);
+}
+
+// the conversion of {..} to a parameter [over.ics.list]
+i32 CParser::cxxRankList(Expr* arg, const CxxParam& p) {
+  if (p.isRef && !p.isConst && !p.isRvalRef)
+    return -1;
+  Type* to = p.ty->plain();
+  Vec<Expr*> es;
+  cxxBraceElems(arg, es);
+  auto rank = [&](Expr* e, Type* t) {
+    CxxParam q;
+    q.ty = t;
+    return cxxRankArg(e, isLval(e), (bool)e->cConst, q);
+  };
+  auto all = [&](Type* t) {
+    for (Expr* e : es)
+      if (rank(e, t) < 0)
+        return -1;
+    return 1;
+  };
+  if (to->kind == Type::Array)
+    return to->len && es.n > to->len ? -1 : all(to->elem->plain());
+  if (to->kind != Type::Struct || findMemberPtr(to))
+    return es.n > 1 ? -1 : es.n ? rank(es[0], to)
+                                : 0;
+  needComplete(to, arg->loc);
+  CStruct* cs = (CStruct*)to->sd;
+  if (isInitList(cs))
+    return all(cs->tmplArgs[0].ty->plain());
+  i32 user = p.isRef && !p.isRvalRef ? 6 : 5;
+  if (es.n == 1 && es[0]->ty->plain()->kind == Type::Struct && rank(es[0], to) >= 0)
+    return user;
+  if (!cs->hasUserCtor) {
+    // the elements in their order, braces may be omitted
+    u32 i = 0;
+    auto fits = [&](auto& self, Type* t, bool top) -> bool {
+      if (i == es.n)
+        return true;
+      CStruct* c = t->kind == Type::Struct && !findMemberPtr(t) ? (CStruct*)t->sd : nullptr;
+      if (!top && rank(es[i], t) >= 0)
+        return ++i;
+      if (!top && isBraces(es[i]))
+        return false;
+      if (t->kind == Type::Array) {
+        for (u64 k = 0; k < t->len && i < es.n; k++)
+          if (!self(self, t->elem->plain(), false))
+            return false;
+        return true;
+      }
+      if (!c || c->hasUserCtor || c->hasVptr)
+        return false;
+      bool any = false;
+      for (const Member_& mb : c->members)
+        if (takesInit(mb) && !(c->isUnion && any)) {
+          any = true;
+          if (!self(self, mb.ty->plain(), false))
+            return false;
+        }
+      return true;
+    };
+    return fits(fits, to, true) && i == es.n ? user : -1;
   }
+  if (!es.n && cs->defCtor)
+    return user;
+  Vec<bool> lv, cnst;
+  for (Expr* e : es) {
+    lv.push(isLval(e));
+    cnst.push((bool)e->cConst);
+  }
+  for (const CxxFunc* c : cs->ctors)
+    if (c->params.n && (c->params.n == 1 || c->params[1].defStart) && c->params[0].ty->plain()->kind == Type::Struct &&
+        isInitList((CStruct*)c->params[0].ty->plain()->sd) && rank(arg, c->params[0].ty) >= 0)
+      return user;
+  Vec<CxxTmplArg> none;
+  return cxxResolveCall(cs->ctors, cs->ctorTmpls, none, false, es, lv, cnst, arg->loc, S(cs->name), true) ? user : -1;
+}
+
+i32 CParser::cxxRankArg(Expr* arg, bool argLval, bool argConst, const CxxParam& p, CStruct* skipConvCtorFor) {
+  if (isBraces(arg))
+    return cxxRankList(arg, p);
   if (arg->k == EK::Name && arg->ty->kind == Type::Void) {
     if (Ent* ts = getExprTmplSet(arg)) {
       if (cxxResolveTmplFnPtr(ts, p.ty, arg->loc))
@@ -3182,7 +3261,7 @@ Expr* CParser::cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>
       return cxxToBase(dp, (CStruct*)targetTy->sd, l);
     }
   }
-  Expr* val = convert(arg, targetTy, "reference binding");
+  Expr* val = from == targetTy && from->kind == Type::Array ? arg : convert(arg, targetTy, "reference binding");
   if (!extendLife && targetTy->kind == Type::Struct && ((CStruct*)targetTy->sd)->dtorFn) {
     cxxEnsureFuncDefined(((CStruct*)targetTy->sd)->dtorFn);
     return addrOf(val, types.ptr(targetTy));
@@ -3416,7 +3495,7 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
     Expr* a = i < rawArgs.n ? rawArgs[i] : cxxEvalDefaultArg(cf->params[i], cf, l);
     if (i < np) {
       const CxxParam& p = cf->params[i];
-      if (a->k == EK::Block && !a->st && a->ty->kind == Type::Void) {
+      if (isBraces(a)) {
         TokPos sv = savePos();
         at = (u32)a->ival;
         a = cxxBracedExpr(p.ty, a->loc);
