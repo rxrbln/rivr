@@ -459,7 +459,7 @@ struct Abi {
       for (u32 k = 0; k < words(a.size); k++) {
         bool d = false;
         for (const AbiLeaf& l : a.leaves)
-          d |= !a.unions && l.field && l.kind == AK_FLOAT && l.size == 8 && l.off == 8 * k;
+          d |= l.field && !(l.in & 2) && l.kind == AK_FLOAT && l.size == 8 && l.off == 8 * k;
         p.pieces.push(piece(d ? (u8)IT_F64 : (u8)IT_W, 8, false, 8 * k));
         slot(dw++, 8, d, -64, 8);
       }

@@ -74,6 +74,16 @@ struct F1 { float f; };
 F(double lateFloat(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j,
                    double k, double l, double m, struct F1 s), return a + m * 10 + s.f * 100;)
 
+// MIPS n64: doubles of the first eight doublewords in float registers, whatever the size and
+// further unions
+#if defined(__mips__) && defined(__LP64__)
+#define N64
+struct Long { double a; long b[6]; double c; };
+struct WithUnion { double d; union { int i; float f; } u; };
+F(double longStruct(struct Long s), return s.a + s.b[5] * 10 + s.c * 100;)
+F(double withUnion(struct WithUnion s, double x), return s.d + s.u.i * 10 + x * 100;)
+#endif
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -117,6 +127,12 @@ int check(void) {
   if (evenStack(1, 0, 0, 0, 0, 0, 0, 0, 2 * k, q, 5) != 54321) return 13;
   struct F1 f1; f1.f = 3 * (float)k;
   if (lateFloat(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 * k, f1) != 321) return 14;
+#ifdef N64
+  struct Long lg; lg.a = 1 * k; lg.b[5] = 2; lg.c = 3 * k;
+  if (longStruct(lg) != 321) return 15;
+  struct WithUnion wu; wu.d = 1 * k; wu.u.i = 2;
+  if (withUnion(wu, 3) != 321) return 16;
+#endif
   return 0;
 }
 #endif

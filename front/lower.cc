@@ -1288,6 +1288,7 @@ struct Lower {
   Vec<u8> sigDone;
   Inst* sretPtr = nullptr;  // the hidden result pointer of this function
 
+  static constexpr u32 MAX_CLASSIFIED = 64;
   // scalar fields of an aggregate at their offsets, overlapping in unions;
   // depth 1 are its own fields, in marks those within arrays (1) and unions (2)
   RIVR_NOINLINE void abiLeaves(Type* t, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
@@ -1297,13 +1298,15 @@ struct Lower {
     case Type::Struct:
       a.unions |= t->sd->isUnion;
       for (Field& fl : t->sd->fields) {
+        if (base + fl.off >= MAX_CLASSIFIED && !a.multi)
+          break;
         abiLeaves(fl.ty, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0));
         if (fl.begins != 1)
           out.back().begins = fl.begins;
       }
       break;
     case Type::Array:
-      for (u64 k = 0; k < t->len; k++)
+      for (u64 k = 0; k < t->len && (a.multi || base + k * t->elem->size() < MAX_CLASSIFIED); k++)
         abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a, depth + 1, in | 1);
       break;
     // f16 passes as its bits (no C ABI for _Float16 yet)
@@ -1315,7 +1318,8 @@ struct Lower {
     default: break;
     }
   }
-  // the conventions classify aggregates of up to 64 bytes by their fields
+  // the conventions classify aggregates of up to 64 bytes by their fields,
+  // MIPS n64 the first eight doublewords of any
   RIVR_NOINLINE void abiArg(Type* t, AbiArg& a) {
     if (t->kind != Type::Struct) {
       a.ty = t->kind == Type::Void ? (u8)IT_VOID : t->isFloat() && t->bits == 16 ? (u8)IT_W
@@ -1330,7 +1334,7 @@ struct Lower {
     a.natAlign = t->sd->natAlign ? t->sd->natAlign : a.align;
     a.multi = t->sd->multi;
     a.nonTrivial = t->sd->nonTrivial;
-    if (a.size <= 64 || a.multi)
+    if (a.size <= MAX_CLASSIFIED || a.multi || M.cc == CC_N64)
       abiLeaves(t, 0, a);
   }
   RIVR_NOINLINE AbiSig& sigOf(Func* g) {
