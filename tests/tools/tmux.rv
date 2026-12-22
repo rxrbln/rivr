@@ -14,6 +14,7 @@ import std.vector;
 import std.proc;
 import std.signal;
 import std.termios;
+import std.session;
 import std.errno;
 
 const *u8 VERSION = "tmux (rivr) 0.1";
@@ -363,47 +364,24 @@ fn pane_close(*Pane p, bool send_hup) {
 fn *Pane pane_spawn(*Mux m, isize rows, isize cols) {
     i64 mfd = -1;
     String spath;
-    if (!pty_open(&mfd, &spath))
+    if (!session_open(&mfd, &spath))
         return null;
     isize r = max(1, rows), c = max(1, cols);
-    set_winsize(mfd, r, c);
+    session_size(mfd, r, c);
 
-    i64 pid = fork();
+    Vec<*u8> av;
+    for (isize i = 0; i < m.cmd_argc; i += 1)
+        av.push(m.cmd_argv[i]);
+    if m.cmd_argc == 0 {
+        *u8 sh = getenv(m.envp, "SHELL");
+        if (sh != null && sh[0] != 0)
+            av.push(sh);
+    }
+    av.push(null);
+    i64 pid = start_pane(mfd, spath.c(), av.data(), m.envp);
     if pid < 0 {
         close(mfd);
         return null;
-    }
-    if pid == 0 {
-        close(mfd);
-        setsid();
-        i64 sfd = open(spath.c(), O_RDWR);
-        if (sfd < 0)
-            exit(127);
-        tcsetctty(sfd);
-        set_winsize(sfd, r, c);
-        dup2(sfd, stdin);
-        dup2(sfd, stdout);
-        dup2(sfd, stderr);
-        if (sfd > 2)
-            close(sfd);
-        signal_default(SIGPIPE);
-
-        if m.cmd_argc > 0 {
-            Vec<*u8> av;
-            for (isize i = 0; i < m.cmd_argc; i += 1)
-                av.push(m.cmd_argv[i]);
-            av.push(null);
-            execvp(av.data()[0], av.data(), m.envp);
-        } else {
-            *u8 sh = getenv(m.envp, "SHELL");
-            if (sh == null || sh[0] == 0)
-                sh = "/bin/sh";
-            [2]*u8 av;
-            av[0] = sh;
-            av[1] = null;
-            execvp(av[0], &av[0], m.envp);
-        }
-        exit(127);
     }
 
     set_nonblock(mfd, true);
@@ -502,7 +480,7 @@ fn node_layout(*LayoutNode node, isize x, isize y, isize w, isize h) {
         if p.rows != h || p.cols != w {
             pane_alloc_grid(p, h, w);
             if (p.master_fd >= 0)
-                set_winsize(p.master_fd, p.rows, p.cols);
+                session_size(p.master_fd, p.rows, p.cols);
         }
         return;
     }
@@ -1021,7 +999,7 @@ fn isize main(isize argc, **u8 argv) {
 
         i64 timeout_ms = if (m.tty_mode) 100 else 50;
         i64 pr = poll(pfds.data(), pfds.len(), timeout_ms);
-        if (pr <= 0)
+        if (pr < 0)
             continue;
 
         isize pstart = 0;
@@ -1046,8 +1024,6 @@ fn isize main(isize argc, **u8 argv) {
         Vec<*Pane> dead;
         for (isize idx = pstart; idx < pfds.len(); idx += 1) {
             i16 rev = pfds.at(idx).revents;
-            if (rev == 0)
-                continue;
             isize mi = idx - pstart;
             isize wi = *map_w.at(mi), pi = *map_p.at(mi);
             if (wi >= m.wins.len())
@@ -1059,14 +1035,18 @@ fn isize main(isize argc, **u8 argv) {
             if (p.master_fd != pfds.at(idx).fd as i64)
                 continue;
 
-            bool closed = false;
+            bool closed = pane_exited(p.pid);
+            if (closed)
+                p.pid = -1;
+            if (rev == 0 && !closed)
+                continue;
             while true {
                 i64 r = read(p.master_fd, &buf[0], sizeof(buf) as i64);
                 if r > 0 {
                     pane_feed(p, &buf[0], r as isize);
                     if (wi == m.active_win)
                         m.dirty = true;
-                } else if r == -EAGAIN || r == -EINTR {
+                } else if r == 0 || r == -EAGAIN || r == -EINTR {
                     break;
                 } else {
                     closed = true;
@@ -1091,8 +1071,7 @@ fn isize main(isize argc, **u8 argv) {
                 }
             }
         }
-        i32 wst = 0;
-        while waitpid(-1, &wst, WNOHANG) > 0 {}
+        reap_panes();
     }
 
     if (!m.tty_mode && !m.snapshot_done && !m.wins.empty())

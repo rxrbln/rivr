@@ -105,6 +105,25 @@ pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) {
     out as i64
 }
 
+pub fn i64 start_pane(i64 master, *u8 path, **u8 argv, **u8 envp) {
+    i64 fd = session_slave(path);
+    if (fd < 0)
+        return fd;
+    defer close(fd);
+    if (argv[0] == null)
+        return spawn_shell(null, fd, fd, fd, KRNL_SPAWN_TTY);
+    start_command(argv[0], argv, envp, fd)
+}
+
+// An empty master returns zero even when its child is still running.
+pub fn bool pane_exited(i64 pid) {
+    i32 status;
+    waitpid(pid, &status, WNOHANG) == pid
+}
+
+// pane_exited already reaps each child by PID.
+pub fn reap_panes() {}
+
 pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *u8 path, *u8 term,
         *i64 done) {
     i64 pid = spawn_shell(cmd, slave, slave, slave, KRNL_SPAWN_TTY);
