@@ -4004,6 +4004,7 @@ struct CParser {
   void cxxSplitAngleArgs(u32 ltPos, Vec<Pair<u32, u32>>& out) const;
   Expr* cxxPendingField(const CStruct* d, Sym s, bool cnst, const Loc& l);
   u32 cxxFold(u32 i) const;
+  Pair<u32, u32> cxxRetPat(const CxxFuncTmpl* ft) const;
   // [temp.variadic]: the packs that the '...' behind [s, e) expands, and their length
   struct Packs {
     Vec<Pair<Sym, Ent*>> names;

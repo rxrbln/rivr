@@ -2070,6 +2070,17 @@ void CParser::cxxParamPats(u32 s, u32 e, Vec<Pair<u32, u32>>& out, bool& isVar) 
     out.pop();
 }
 
+// the tokens of the return type of ft's declaration
+Pair<u32, u32> CParser::cxxRetPat(const CxxFuncTmpl* ft) const {
+  u32 s = ft->paramEndTok + 1, e = cxxFindTop(T_SEMI, s, cxxFindTop(T_LBRACE, s, toks.n));
+  if (u32 t = cxxFindTop(C_ARROW, s, e); t < e)
+    return makePair(t + 1, e);
+  for (s = ft->declTok; kwAt(s) == K_inline || kwAt(s) == K_static || kwAt(s) == K_constexpr || kwAt(s) == K_extern || kwAt(s) == K_friend;)
+    s++;
+  e = ft->paramStartTok - 1;
+  return makePair(s, e > s ? e - 1 : s);
+}
+
 bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                                 Vec<CxxTmplArg>& outDeduced, Type* fty) {
   i32 packIdx = -1;
@@ -2129,6 +2140,18 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
       TmplDeduct d{ft->params, bound, outDeduced, ft->scope};
       if (fty->params.n - ps.n != isVar || !cxxMatchArgs(pats, ps, d, true))
         return false;
+      bool all = true;
+      for (u32 k = 0; k < ft->params.n; k++)
+        all &= k < bound.n && bound[k];
+      if (!all) {
+        Vec<Pair<u32, u32>> ret;
+        Vec<CxxTmplArg> to;
+        CxxTmplArg a;
+        ret.push(cxxRetPat(ft));
+        part(a, fty->elem);
+        to.push(a);
+        cxxMatchArgs(ret, to, d, false);
+      }
     }
   } else if (args.n < minParams || (args.n > fixed && !isVar && !dots))
     return false;

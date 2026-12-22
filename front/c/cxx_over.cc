@@ -552,8 +552,7 @@ CxxFunc* CParser::cxxResolveOverload(const Vec<CxxFunc*>& cands, const Vec<Expr*
 // --- the address of an overloaded function ([over.over]) ---
 
 Expr* CParser::cxxFnName(CxxFunc* f, const Loc& l) {
-  if (!f->defined && (f->bodyTok || f->initListTok) && (f->owner || f->friendClass))
-    cxxInstantiateClassTmplMethod(f);
+  cxxDefineUsed(f);
   Expr* x = mk(EK::Name, fnTy(f), l);
   x->fn = f->fn;
   x->sym = f->name;
@@ -630,8 +629,6 @@ Expr* CParser::cxxChosen(Expr* e, Type* t) {
   CxxFunc* f = cxxFromSet(*set, t, e->loc);
   if (!f)
     cError(e->loc, "no function '%s' has the type %s", S(e->sym), tn(t));
-  if (f->tmpl && !f->defined && (f->bodyTok || f->initListTok))
-    cxxDefineTmplFuncBody(f);
   Expr* x = cxxFnName(f, e->loc);
   return f->member == MK_METHOD ? cxxMemberFnPtr(f, e->loc) : x;
 }
