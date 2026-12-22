@@ -398,6 +398,58 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
   return e;
 }
 
+// whether evaluating e may change something
+static bool changes(const Expr* e) {
+  switch (e->k) {
+  case EK::Int:
+  case EK::Float:
+  case EK::Bool:
+  case EK::Str:
+  case EK::Name:
+  case EK::SizeOf:
+  case EK::Addr:
+  case EK::Null: return false;
+  case EK::Binary:
+  case EK::Index: return changes(e->a) || changes(e->b);
+  case EK::Unary:
+  case EK::Deref:
+  case EK::AddrOf:
+  case EK::Cast:
+  case EK::Field: return changes(e->a);
+  default: return true;
+  }
+}
+
+// an object whose place no evaluation changes
+static bool isPlace(const Expr* e) {
+  if (e->k == EK::Field || e->k == EK::Index)
+    return e->a->ty->kind != Type::Ptr && isPlace(e->a) && (e->k == EK::Field || e->b->k == EK::Int);
+  return e->k == EK::Name || (e->k == EK::Deref && e->a->k == EK::Name && e->a->var && !e->a->var->mut);
+}
+
+// [expr.ass]/1, C++17: the right operand r is sequenced before l; into ss where that matters
+Expr* CParser::cxxRightFirst(Expr* l, Expr* r, Vec<Stmt*>& ss) {
+  bool cls = l->ty->kind == Type::Struct;
+  if (cxxStd < 2017 || unevalDepth || r->ty->kind == Type::Void || r->k == EK::Int || r->k == EK::Float || r->k == EK::Null || r->k == EK::Str ||
+      isFnName(r) || !(changes(l) || (changes(r) && !isPlace(l))))
+    return r;
+  if (r->ty->kind != Type::Struct && !(cls && isLval(r))) {
+    Var* v = newVar(strtab.internf("__right_%u", statics++), rv(r)->ty->unqual(), r->loc);
+    ss.push(let(v, rv(r), r->loc));
+    Expr* x = nameOf(v, r->loc);
+    x->cRank = r->cRank;
+    x->cXval = true;
+    return x;
+  }
+  Type* t = types.ptr(full(r->ty, r->cConst));
+  Var* v = newVar(strtab.internf("__right_%u", statics++), t, r->loc);
+  ss.push(let(v, isLval(r) ? addrOf(r, t) : retype(cxxBindRef(r, r->ty, true, ss, r->loc), t), r->loc));
+  Expr* x = deref(nameOf(v, r->loc), r->loc);
+  x->cConst = r->cConst;
+  x->cXval = !isLval(r);
+  return x;
+}
+
 Expr* CParser::assignment() {
   Depth _d(*this, loc());
   if (cxx && acceptKey(K_throw))
@@ -406,23 +458,26 @@ Expr* CParser::assignment() {
   Loc at_ = loc();
   Tok op;
   Tok rawOp = (Tok)k();
+  Vec<Stmt*> first;
+  auto after = [&](Expr* x) { return first.n ? seq(first, x) : x; };
   switch (k()) {
   case T_ASSIGN: {
     at++;
     Expr* r = (cxx && k() == T_LBRACE) ? cxxBracedExpr(l->ty->unqual(), at_) : assignment();
     if (cxx) {
+      r = cxxRightFirst(l, r, first);
       if (Expr* ov = cxxTryAssignOp(l, r, at_))
-        return ov;
+        return after(ov);
       if (l->ty->plain()->kind == Type::Struct && ((CStruct*)l->ty->plain()->sd)->isEmptyClass) {
         Vec<Stmt*> ss;
         Expr* lp = addrOf(l, types.ptr(l->ty->plain()));
         Var* pv = newVar(strtab.internf("__ea_%u", statics++), lp->ty, at_);
         ss.push(let(pv, lp, at_));
         ss.push(effect(r));
-        return deref(seq(ss, nameOf(pv, at_)), at_);
+        return after(deref(seq(ss, nameOf(pv, at_)), at_));
       }
     }
-    return assign(l, r, at_);
+    return after(assign(l, r, at_));
   }
   case T_PLUSEQ: op = T_PLUS; break;
   case T_MINUSEQ: op = T_MINUS; break;
@@ -439,12 +494,12 @@ Expr* CParser::assignment() {
   at++;
   Expr* r = assignment();
   if (cxx) {
-    Expr* ops[] = {l, r};
+    Expr* ops[] = {l, cxxRightFirst(l, r, first)};
     if (Expr* ov = cxxOperator(tokToOpName(rawOp), ops, countof(ops), at_, rawOp))
-      return ov;
+      return after(ov);
     r = ops[1];
   }
-  return update(op, l, r, false, at_);
+  return after(update(op, l, r, false, at_));
 }
 
 Expr* CParser::conditional() {

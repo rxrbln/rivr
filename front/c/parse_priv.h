@@ -2569,6 +2569,7 @@ struct CParser {
     return e;
   }
   Expr* cxxBracedExpr(Type* rt, const Loc& l, Vec<Stmt*>* keep = nullptr);
+  Expr* cxxRightFirst(Expr* l, Expr* r, Vec<Stmt*>& ss);
   Expr* assignment();
   Expr* conditional();
   Expr* binaries(int min);
