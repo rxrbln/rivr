@@ -22,7 +22,9 @@ void blockPreds(const MFunc& f, Vec<Vec<u32>>& preds) {
       preds[s].push(b);
 }
 
-// Georgiadis: "Linear-Time Algorithms for Dominators and Related Problems" (2005), Semi-NCA
+// Georgiadis: "Linear-Time Algorithms for Dominators and Related Problems" (2005), Semi-NCA.
+// A landing pad is entered out of the middle of a block it covers, whose
+// predecessors get the edge: what the block defines does not reach the pad.
 void blockDominators(const MFunc& f, Vec<i32>& idom, Vec<i32>* place) {
   u32 n = f.blocks.n;
   idom.resize(n);
@@ -73,11 +75,19 @@ void blockDominators(const MFunc& f, Vec<i32>& idom, Vec<i32>* place) {
   u32 cur = 0, idx = 0, curD = 1;
   for (;;) {
     const Vec<u32>& succs = f.blocks[cur].succs;
-    u32 ns = succs.n;
+    u32 ns = succs.n * 2;
     const u32* ss = succs.p;
+    i32 own = cur ? f.blocks[cur].ehPad : -1;
     bool pushed = false;
     while (idx < ns) {
-      u32 s = ss[idx++];
+      u32 s = ss[idx / 2];
+      if (idx++ & 1) {
+        if (f.blocks[s].ehPad < 0)
+          continue;
+        s = (u32)f.blocks[s].ehPad;
+      } else if ((i32)s == own) {
+        continue;
+      }
       u32 sd = dfnumP[s];
       if (!sd) {
         sd = ++N;
@@ -795,7 +805,7 @@ void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need, bool stop
     for (const MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
-      if ((m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)) {
+      if (f.blocks[b].isEhPad || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)) {
         need[b] = 1;
         break;
       }

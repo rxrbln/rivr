@@ -838,7 +838,7 @@ struct AllocScratch {
   Vec<CopyHint> copies;
   Vec<i32> rdefIdx, assign, spill;
   Vec<MInst> rematDefs;
-  Vec<u8> pinned, remat, callSplit, zeroBase;
+  Vec<u8> pinned, remat, callSplit, zeroBase, intoPad;
   Vec<CallSite> callSites;
   Vec<u32> starts[RC_COUNT], ordS[RC_COUNT];
   Vec<u32> hintAt, hints, fill, order, restricted;
@@ -892,6 +892,7 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.rematDefs),
       TRIM_VEC(asc.pinned),
       TRIM_VEC(asc.zeroBase),
+      TRIM_VEC(asc.intoPad),
       TRIM_VEC(asc.remat),
       TRIM_VEC(asc.callSplit),
       TRIM_VEC(asc.callSites),
@@ -1145,6 +1146,10 @@ void Allocator::buildLiveRanges() {
   rematDefs.clear();
   pinned.assign(nv, 0);
   sc.zeroBase.assign(nv, 0);
+  sc.intoPad.assign(nv, 0);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 k = sc.lv.inOff[b]; f.blocks[b].isEhPad && k < sc.lv.inOff[b + 1]; k++)
+      sc.intoPad[sc.lv.in[k]] = 1;
   Vec<CallSite>& callSites = sc.callSites;
   callSites.clear();
   RegSet allocSet = ri.allocatable;
@@ -1475,9 +1480,10 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
     }
 
   // A split around calls competes with both spilling x and evicting
-  // the cheapest occupants of a register preserved across the calls.
+  // the cheapest occupants of a register preserved across the calls. A call
+  // that throws does not return to the reload after it: not into a landing pad.
   if (budget > 0 && (pick < 0 || weight[x] != HUGE_VAL)) {
-    if (f.level > 0 && !sp.temp[x] && callSites.n && callHit &&
+    if (f.level > 0 && !sp.temp[x] && !sc.intoPad[x] && callSites.n && callHit &&
         (sc.remat[x] || c != RC_VEC || T.vecSpills())) {
       u32 lo = lowerBoundIdx(0, callSites.n, [&](u32 m) { return callSites[m].pd < pos; });
       double callFreq = 0;
