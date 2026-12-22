@@ -138,7 +138,7 @@ struct Sel : ISel {
   RIVR_NOINLINE void putSse3(u16 op, u32 d, u32 a, u32 b, u32 prec) {
     if (!vexScalar())
       putMov(d, a);
-    MInst& m = putSse(op, d, b, prec);
+    MInst& m = putSse(op, d, a == b && !vexScalar() ? d : b, prec);  // (a square: its operand may end at the copy)
     if (vexScalar())
       m.r[1] = a;
   }
@@ -240,6 +240,21 @@ struct Sel : ISel {
     return true;
   }
 
+  // The two-address form of a commutative i takes b's register rather than a's:
+  // b dies here (of two that do the phi), or i is what the loop carries in it.
+  RIVR_NOINLINE bool takes(Inst* b, Inst* a, Inst* i) const {
+    auto carried = [&](Inst* x) {
+      if (x->op == ::Op::Phi)
+        for (Inst* y : x->args)
+          if (y == i)
+            return true;
+      return false;
+    };
+    if (carried(a) != carried(b))
+      return carried(b);
+    return diesHere(b, i) && (!diesHere(a, i) || (b->op == ::Op::Phi && a->op != ::Op::Phi));
+  }
+
   bool vexScalar() const { return !m32 && (T->ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)); }
   bool fpoolOk(Inst* c) const {
     return !m32 && !curInLoop() && isC(c) && (c->ty == IT_F32 || c->ty == IT_F64) && c->imm != 0;
@@ -302,11 +317,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
-      // commutative: the copy into the destination is of the operand that
-      // dies here, so it coalesces away
-      // (both dying: the loop-carried phi, so the recurrence keeps its register)
-      if ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && diesHere(b, i) &&
-          (!diesHere(a, i) || (b->op == ::Op::Phi && a->op != ::Op::Phi)))
+      if ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && takes(b, a, i))
         std::swap(a, b);
       if (memLoad(a) || ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && fpoolOk(a) && !memLoad(b) && !fpoolOk(b)))
         std::swap(a, b);
@@ -516,12 +527,11 @@ struct Sel : ISel {
         flagsSet(d, CNE);
       return;
     }
-    if (commut && !isC(b) && diesHere(b, d) &&
-        (isC(a) || !diesHere(a, d) || (b->op == ::Op::Phi && a->op != ::Op::Phi)))
+    if (commut && !isC(b) && (takes(b, a, d) || (isC(a) && diesHere(b, d))))
       std::swap(a, b);
     u32 ra = reg(a), rb = reg(b);
     putMv(v(d), ra);
-    put2(rr, v(d), rb);
+    put2(rr, v(d), ra == rb ? v(d) : rb);
     if (rr == ADD || rr == SUB || rr == AND || rr == OR || rr == XOR)
       flagsSet(d, CNE);
   }
@@ -2502,13 +2512,15 @@ struct Sel : ISel {
     if (!vex() && !evex() && f.shape != VS_UN) {
       if (f.shape == VS_BIN && vecCommut(i->op)) {
         Inst *a = i->args[0], *b = i->args[1];
-        if (diesHere(b, i) && (!diesHere(a, i) || (b->op == ::Op::Phi && a->op != ::Op::Phi))) {
+        if (takes(b, a, i)) {
           u32 t = m.r[1];
           m.r[1] = m.r[2];
           m.r[2] = t;
         }
       }
       vcopy(m.r[0], m.r[1]);
+      if (f.shape == VS_BIN && m.r[2] == m.r[1])
+        m.r[2] = m.r[0];
       m.r[1] = m.r[0];
     }
     put(vm(m));
@@ -4921,8 +4933,7 @@ struct Sel : ISel {
     }
     u8 cc = condFlags(a);
     Inst* y = i->args[2];
-    if (!isC(b) && diesHere(b, i) &&
-        (isC(y) || !diesHere(y, i) || (b->op == ::Op::Phi && y->op != ::Op::Phi))) {
+    if (!isC(b) && (takes(b, y, i) || (isC(y) && diesHere(b, i)))) {
       std::swap(rx, ry);
       cc ^= 1;
     }
