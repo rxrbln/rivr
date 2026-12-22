@@ -1,4 +1,4 @@
-// [*this] holds a copy, T(x) in sizeof and class arguments of '...'
+// [*this] holds a copy, T(x) in sizeof is a value
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "tests/c/rt.h"
@@ -35,15 +35,6 @@ struct Z {
   char c[N];
   Z(int = 0) {}
 };
-int sum(int n, ...) {
-  __builtin_va_list ap;
-  __builtin_va_start(ap, n);
-  T* t = __builtin_va_arg(ap, T*);
-  int r = t->k + __builtin_va_arg(ap, int);
-  __builtin_va_end(ap);
-  return r;
-}
-
 int main() {
   L l;
   auto a = l.f();
@@ -52,9 +43,6 @@ int main() {
   auto d = l.i();
   l.v = 9, l.t.k = 50;
   I(a()), I(b()), I(b()), I(c()), I(d(7));
-  T t(1);
-  int r = sum(1, t, 5), s = sum(1, T(3), 6);
-  I(r), I(s);
   int x = 3, y = 0;
   I(sizeof(Z<3>(1))), I(sizeof(Z<4>{})), I(sizeof(int (*)(int)) == sizeof(void*)), I(sizeof(char (&)[7]));
   I(sizeof(Z<5>(Z<5>(2)))), I(sizeof(short(x))), I((char(x)) + (int(3)));

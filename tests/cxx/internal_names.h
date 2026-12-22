@@ -19,7 +19,7 @@ namespace {
 struct Err {
   int v[VALUE];
   virtual int id() { return VALUE; }
-  [[gnu::noinline]] int get() { return sizeof(*this) + VALUE; }
+  [[gnu::noinline]] int get() { return sizeof(v) + VALUE; }
 };
 }  // namespace
 

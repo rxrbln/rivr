@@ -78,6 +78,16 @@ void run(F g) try {
   printf("| double %g\n", d);
 }
 
+// a class argument of '...' that is not trivial for calls is the address of a copy
+int variadic(int n, ...) {
+  __builtin_va_list ap;
+  __builtin_va_start(ap, n);
+  M* m = __builtin_va_arg(ap, M*);
+  n += __builtin_va_arg(ap, int);
+  __builtin_va_end(ap);
+  return n > 5 ? throw m->k : m->k + n;
+}
+
 const M& pick(const M& a, int x) { return x ? a : throw x; }
 M make(int x) { return x > 1 ? throw x : M(x); }
 int num(int x) { return x > 1 ? throw x : x + 5; }
@@ -104,5 +114,10 @@ int main() {
     (a ? b : throw 1) = 7;
     a ? b : a = 3;
     printf("%d %d ", a, b);
+  });
+  run([&] {
+    int r = variadic(1, m, 2);
+    printf("%d ", r);
+    variadic(1, m, 5);
   });
 }
