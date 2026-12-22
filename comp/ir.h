@@ -594,9 +594,10 @@ struct Global {
   u64 size = 0;
   bool exported = false;
   bool weak = false;
-  bool undef = false;  // defined by another object
-  bool near = false;   // in the window around gp (ObjTarget::gpWindow)
-  bool tls = false;    // thread-local storage (.tdata / .tbss)
+  bool hidden = false;  // Var::hidden
+  bool undef = false;   // defined by another object
+  bool near = false;    // in the window around gp (ObjTarget::gpWindow)
+  bool tls = false;     // thread-local storage (.tdata / .tbss)
 };
 struct DbgGlobal {
   Sym name;

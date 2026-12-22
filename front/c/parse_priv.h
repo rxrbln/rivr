@@ -2401,7 +2401,7 @@ struct CParser {
         return x;
     return nullptr;
   }
-  void localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out);
+  void localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoInit = nullptr);
 
   // --- statements (6.8) ---
   Stmt* block(bool scope = true);
@@ -2409,9 +2409,13 @@ struct CParser {
     Vec<Stmt*> ss;
     Loc l = loc();
     u32 mark = enter();
-    statement(ss);
+    bool decl = cxx && declAt(0);
+    if (decl)
+      declaration(&ss);
+    else
+      statement(ss);
     leave(mark);
-    if (ss.n == 1)
+    if (ss.n == 1 && !decl)
       return ss[0];
     Stmt* b = mkS(SK::Block, l);
     b->body = A.slice(ss);
@@ -3034,9 +3038,29 @@ struct CParser {
   }
   void cxxConstructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l);
   void cxxDestructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l);
+  Var* exits = nullptr;  // the list of the static objects to destroy, the last one first
+  Func* cxxSynthFunc(const char* name, const Loc& l);
+  void cxxDynInit(Var* v, Expr* init, const Vec<Stmt*>& pre, Vec<Stmt*>& out);
+  void cxxDeferDestroy(Var* v, const Loc& l, Vec<Stmt*>& out);
+  bool declAt(u32 i);
+  bool cxxTempAt(u32 i);
+  void cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out);
+  void cxxExitHook();
   void cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef, bool sbConst, const Loc& sbl,
                             Vec<Stmt*>& out);
   void cxxAggregateInit(CStruct* cs, Expr* dst, const Loc& l, Vec<Stmt*>& out);
+  // by a temporary's expression: what it is constructed from
+  struct TempArgs {
+    Slice<Expr*> args;
+    bool braced, zeroed;
+  };
+  SymMap<TempArgs*> tempArgs;  // by the variable's name
+  TempArgs* tempArgsOf(Expr* e) const {
+    if (e->k != EK::Block || !e->st || e->st->body.n < 2)
+      return nullptr;
+    Stmt *s = e->st->body[0], *r = e->st->body[e->st->body.n - 1];
+    return s->k == SK::Let && r->e && r->e->k == EK::Name && r->e->var == s->var ? tempArgs.find(s->var->name) : nullptr;
+  }
   Expr* cxxTempConstruct(CStruct* d, Vec<Expr*>& args, const Loc& l, bool fromBraced = false) {
     cxxCheckAbstract(d->ty, l);
     if (!args.n && !d->fields.n && !d->isPolymorphic && !d->cxxBases.n && !d->dtorFn) {
@@ -3053,7 +3077,9 @@ struct CParser {
     Vec<Stmt*> ss;
     Var* tmp = newVar(strtab.internf("__tmp_%u", statics++), d->ty, l);
     tmp->mem = true;
-    ss.push(let(tmp, !args.n && !d->hasUserCtor ? zero(d->ty, l) : nullptr, l));
+    TempArgs* ta = A.make<TempArgs>(TempArgs{A.slice(args), fromBraced, !args.n && !d->hasUserCtor});
+    tempArgs.set(tmp->name, ta);
+    ss.push(let(tmp, ta->zeroed ? zero(d->ty, l) : nullptr, l));
     cxxConstruct(d, addrOf(nameOf(tmp, l), types.ptr(d->ty)), args, l, ss, false, fromBraced);
     Expr* res = seq(ss, nameOf(tmp, l));
     res->cXval = true;
@@ -3522,6 +3548,8 @@ struct CParser {
     for (Extern* x : externs)
       if (x)
         finish(x);
+    if (exits)
+      cxxExitHook();
     joinCopies();
     for (auto& c : variantCalls) {
       Extern* x = splitOf(c.second->name, true);

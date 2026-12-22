@@ -1428,6 +1428,7 @@ struct Lower {
         g.align = v->align > v->ty->align() ? v->align : v->ty->align();
         g.exported = v->pub;
         g.weak = v->weak;
+        g.hidden = v->hidden;
         g.undef = v->undef;
         g.tls = v->tls;
         g.size = sz;

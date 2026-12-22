@@ -2656,7 +2656,8 @@ void CParser::cxxClassBody(CStruct* d, bool structPacked) {
           e->enumName = sp.enumScope->name;
         d->scope->setEnt(dc.name, e);
         if (accept(T_ASSIGN) || k() == T_LBRACE) {
-          Expr* raw = sp.isAuto ? rv(assignment()) : initializer(dc.ty, dc.loc);
+          Vec<Stmt*> pre;
+          Expr* raw = sp.isAuto ? rv(assignment()) : initializer(dc.ty, dc.loc, &pre);
           if (sp.isAuto) {
             dc.ty = raw->ty->plain();
             if (!e->enumName) {
@@ -2666,7 +2667,7 @@ void CParser::cxxClassBody(CStruct* d, bool structPacked) {
             }
           }
           gv->ty = e->ty = dc.ty;
-          Expr* iv = tryConstant(raw);
+          Expr* iv = pre.n ? nullptr : tryConstant(raw);
           if (iv) {
             if ((dc.cnst || sp.isConstexpr) && iv->k == EK::Int) {
               gv->value = iv;
@@ -2686,13 +2687,20 @@ void CParser::cxxClassBody(CStruct* d, bool structPacked) {
               x->tentative = true;
             else
               addGlobal(gv, nullptr);
-            globalInits(x).push(effect(assign(nameOf(gv, dc.loc), raw, dc.loc)));
+            cxxDynInit(gv, raw, pre, globalInits(x));
           }
+          cxxAtExit(gv, dc.loc, globalInits(x));
         } else if (sp.inl) {
           if (x)
             x->tentative = true;
           else
             addGlobal(gv, nullptr);
+          if (cxxNeedsMemberCtor(dc.ty->plain())) {
+            needComplete(dc.ty, dc.loc);
+            gv->mut = true;
+            cxxConstructMember(dc.ty->plain(), nameOf(gv, dc.loc), globalInits(x), dc.loc);
+          }
+          cxxAtExit(gv, dc.loc, globalInits(x));
         }
         if (!accept(T_COMMA)) {
           expect(T_SEMI);
@@ -3058,6 +3066,17 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
     instantiateClassTmpl(d->tmpl, d->tmplArgs, l, false);
   if (!isBaseSubobj)
     cxxCheckAbstract(d->ty, l);
+  // a temporary T(...) that initializes a T is the object itself (C++17's copy elision)
+  if (args.n == 1 && args[0]->ty->plain() == d->ty)
+    if (TempArgs* t = tempArgsOf(args[0])) {
+      if (t->zeroed)
+        out.push(store(deref(objPtr, l), zero(d->ty, l)));
+      Vec<Expr*> targs;
+      for (Expr* a : t->args)
+        targs.push(a);
+      cxxConstruct(d, objPtr, targs, l, out, isBaseSubobj, t->braced);
+      return;
+    }
   if (fromBraced && d->ctors.n) {
     // Check for a constructor taking std::initializer_list<E>
     for (CxxFunc* ctor : d->ctors) {
@@ -3294,6 +3313,121 @@ void CParser::cxxDestructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l
       ss.push(wh);
     }
   }
+}
+
+// v is destroyed at the end of its scope
+void CParser::cxxDeferDestroy(Var* v, const Loc& l, Vec<Stmt*>& out) {
+  if (!cxxNeedsMemberDtor(v->ty->plain()))
+    return;
+  Vec<Stmt*> ss;
+  cxxDestructMember(v->ty->plain(), nameOf(v, l), ss, l);
+  Stmt* def = mkS(SK::Defer, l);
+  def->then_ = mkS(SK::Block, l);
+  def->then_->body = A.slice(ss);
+  out.push(def);
+}
+
+// a temporary T(...) or T{...} i tokens ahead, not a parameter: T(x), T(*p), T()
+bool CParser::cxxTempAt(u32 i) {
+  u32 n = 0;
+  if (!cxxLookupTypeAt(i, &n))
+    return false;
+  u8 c = k(n + 1);
+  return k(n) == T_LBRACE || (k(n) == T_LPAREN && c != T_RPAREN && c != T_STAR && c != T_AMP && c != T_ANDAND &&
+                              c != T_ELLIPSIS && !isType(n + 1) && !(c == T_IDENT && k(n + 2) == T_RPAREN));
+}
+
+// v = init while the program runs, after the statements init needs
+void CParser::cxxDynInit(Var* v, Expr* init, const Vec<Stmt*>& pre, Vec<Stmt*>& out) {
+  for (Stmt* s : pre)
+    out.push(s);
+  auto set = [&](auto& self, Expr* dst, Expr* e) -> void {
+    if (e->k == EK::ArrayLit) {
+      for (u32 k = 0; k < e->args.n; k++)
+        if (e->args[k])
+          self(self, index(dst, num(k, tuintptr(), v->loc), v->loc), e->args[k]);
+    } else if (e->k == EK::StructLit) {
+      Var* tmp = newVar(strtab.internf("__sinit_%u", statics++), dst->ty, v->loc);
+      tmp->mem = true;
+      out.push(let(tmp, e, v->loc));
+      out.push(store(dst, nameOf(tmp, v->loc)));
+    } else if (cxxNeedsMemberDtor(dst->ty->plain()) && dst->ty->kind != Type::Array && e->ty->plain() == dst->ty->plain()) {
+      Vec<Expr*> args;
+      args.push(e);
+      cxxConstruct((CStruct*)dst->ty->plain()->sd, addrOf(dst, types.ptr(dst->ty->plain())), args, v->loc, out);
+    } else {
+      out.push(store(dst, e));
+    }
+  };
+  set(set, nameOf(v, v->loc), init);
+}
+
+Func* CParser::cxxSynthFunc(const char* name, const Loc& l) {
+  Func* f = A.make<Func>();
+  f->name = strtab.internf("%s_%u", name, statics++);
+  f->loc = l;
+  f->pub = false;
+  Vec<Type*> none;
+  f->ty = types.fn(types.tvoid, none);
+  f->ret = types.tvoid;
+  f->checked = true;
+  addFunc(f);
+  return f;
+}
+
+// v, a constructed object of static storage duration, is destroyed at exit:
+// a record of the function that does it goes on a list, which any number of
+// objects share (their function-local ones are constructed in any order)
+void CParser::cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out) {
+  if (v->tls || !cxxNeedsMemberDtor(v->ty->plain()))
+    return;
+  v->mut = true;
+  Type *pu8 = types.ptr(types.tu8), *recTy = types.array(pu8, 2);
+  if (!exits) {
+    exits = global(strtab.intern("__rivr_exits"), pu8, l);
+    exits->pub = exits->weak = exits->hidden = true;
+    addGlobal(exits, nullptr);
+  }
+  Func *f = cxxSynthFunc("__cxx_destroy", l), *savedFn = fn;
+  fn = f;
+  Vec<Stmt*> ss;
+  cxxDestructMember(v->ty->plain(), nameOf(v, l), ss, l);
+  f->body = mkS(SK::Block, l);
+  f->body->body = A.slice(ss);
+  fn = savedFn;
+  Var* rec = global(strtab.internf("__exit_%u", statics++), recTy, l);
+  addGlobal(rec, nullptr);
+  Expr* fa = mk(EK::Addr, f->ty, l);
+  fa->fn = f;
+  out.push(store(index(nameOf(rec, l), num(0, tuintptr(), l), l), nameOf(exits, l)));
+  out.push(store(index(nameOf(rec, l), num(1, tuintptr(), l), l), retype(fa, pu8)));
+  out.push(store(nameOf(exits, l), retype(addrOf(nameOf(rec, l), types.ptr(recTy)), pu8)));
+}
+
+// while exits { r = exits; exits = r[0]; r[1](); }: a destructor may construct more
+void CParser::cxxExitHook() {
+  Loc l = exits->loc;
+  Type* pu8 = types.ptr(types.tu8);
+  Func *f = cxxSynthFunc("__cxx_exit", l), *savedFn = fn;
+  fn = f;
+  Var* r = newVar(strtab.intern("r"), types.ptr(pu8), l);
+  auto word = [&](u32 k) { return index(nameOf(r, l), num(k, tuintptr(), l), l); };
+  Expr* call = mk(EK::Call, types.tvoid, l);
+  call->a = retype(word(1), f->ty);
+  Vec<Stmt*> ss;
+  ss.push(let(r, retype(nameOf(exits, l), types.ptr(pu8)), l));
+  ss.push(store(nameOf(exits, l), word(0)));
+  ss.push(exprStmt(call));
+  Stmt* wh = mkS(SK::While, l);
+  wh->e = mkBin(T_NE, nameOf(exits, l), num(0, pu8, l), types.tbool, l);
+  wh->then_ = mkS(SK::Block, l);
+  wh->then_->body = A.slice(ss);
+  ss.clear();
+  ss.push(wh);
+  f->body = mkS(SK::Block, l);
+  f->body->body = A.slice(ss);
+  fn = savedFn;
+  addHooks(f, 2, l);
 }
 
 void CParser::cxxAggregateInit(CStruct* cs, Expr* dst, const Loc& l, Vec<Stmt*>& out) {

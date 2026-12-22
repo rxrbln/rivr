@@ -1652,7 +1652,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
   if (k() == T_LPAREN) {
     // In C++, 'T x(expr)' is direct-initialization, not a function declarator.
     if (cxx && !param && (fn || !curClass || decl->qualScope) && decl && decl->name && !decl->isOp && k(1) != T_RPAREN && k(1) != T_ELLIPSIS &&
-        !(k(1) == T_LBRACK && k(2) == T_LBRACK) && key(1) != K___attribute__ && !isType(1))
+        !(k(1) == T_LBRACK && k(2) == T_LBRACK) && key(1) != K___attribute__ && (!isType(1) || cxxTempAt(1)))
       return t;
     at++;
     Vec<Param_> ps;
@@ -4400,6 +4400,16 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     v->section = lsp.section;
   if (sp.store != K_extern || init)
     x->tentative = true;
+  struct ExitGuard {
+    CParser& p;
+    Var* v;
+    Extern* x;
+    Loc l;
+    ~ExitGuard() {
+      if (v)
+        p.cxxAtExit(v, l, p.globalInits(x));
+    }
+  } eg{*this, cxx && !out && (sp.store != K_extern || init) ? v : nullptr, x, d.loc};
   struct QualInitGuard {
     CParser& p;
     CxxScope* sns;
@@ -4467,6 +4477,13 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       return;
     }
   }
+  if (cxx && !out && sp.store != K_extern && !init && d.ty->kind == Type::Array && k() != T_LBRACE && cxxNeedsMemberCtor(d.ty)) {
+    needComplete(d.ty, d.loc);
+    v->mut = true;
+    x->tentative = true;
+    cxxConstructMember(d.ty, nameOf(v, d.loc), globalInits(x), d.loc);
+    return;
+  }
   if (init || (cxx && (k() == T_LPAREN || k() == T_LBRACE))) {
     bool parenInit = !init && accept(T_LPAREN);
     bool braceInit = !init && !parenInit && k() == T_LBRACE;
@@ -4475,22 +4492,32 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     if (x->defined)
       cError(d.loc, "redefinition of '%s'", S(d.name));
     Type* t = d.ty;
+    Vec<Stmt*> pre;
+    bool dynInit = false;
+    auto set = [&](Expr* raw) {
+      if (cxx && !sp.isConstexpr && !v->tls && (pre.n || !(x->init = tryConstant(raw)))) {
+        dynInit = true;
+        cxxDynInit(v, raw, pre, globalInits(x));
+      } else if (!x->init) {
+        x->init = constant(raw);
+      }
+    };
     if (braceInit) {
       at++;
       if (accept(T_RBRACE)) {
         x->init = zero(t, d.loc);
       } else {
-        x->init = constant(initializer(t, d.loc));
+        set(initializer(t, d.loc, cxx ? &pre : nullptr));
         expect(T_RBRACE);
       }
     } else {
-      x->init = constant(autoInit ? autoInit : initializer(t, d.loc));
+      set(autoInit ? autoInit : initializer(t, d.loc, cxx ? &pre : nullptr));
       if (parenInit)
         expect(T_RPAREN);
     }
-    x->defined = true;
+    x->defined = !dynInit;
     v->ty = e->ty = t;
-    v->mut = !d.cnst || t->anyVol();
+    v->mut = !d.cnst || t->anyVol() || dynInit;
     v->loc = d.loc;
     if ((d.cnst || sp.isConstexpr) && x->init &&
         (x->init->k == EK::Int || x->init->k == EK::Float || x->init->k == EK::Str ||
@@ -4499,7 +4526,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   }
 }
 
-void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
+void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoInit) {
   if (isVla(d.ty)) {
     if (sp.store == K_static)
       cError(d.loc, "variable-length array cannot be static");
@@ -4532,7 +4559,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
     return;
   }
   materializeVla(d.ty, out, d.loc);
-  if (cxx && sp.isAuto) {
+  if (cxx && sp.isAuto && !autoInit) {
     // C++11 auto variable type deduction
     Expr* ie = nullptr;
     if (accept(T_ASSIGN)) {
@@ -4579,6 +4606,10 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
       out.push(let(v, rptr, d.loc));
       return;
     }
+    if (sp.store == K_static) {
+      localVar(d, sp, out, ie);
+      return;
+    }
     Var* v = newVar(d.name, d.ty, d.loc);
     v->mut = !d.cnst;
     v->align = sp.align;
@@ -4602,11 +4633,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
         args.push(ie);
         cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, out);
       }
-      if (cs->dtorFn) {
-        Stmt* def = mkS(SK::Defer, d.loc);
-        def->then_ = cxxDestruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), d.loc, false);
-        out.push(def);
-      }
+      cxxDeferDestroy(v, d.loc, out);
       return;
     }
     Expr* iv = rv(ie);
@@ -4662,24 +4689,38 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
       e->rank = sp.rank;
       e->enumScope = sp.enumScope;
     }
+    // gs when control first passes here, the object v destroyed at exit
+    auto guard = [&](Vec<Stmt*>& gs) {
+      Var* g = global(gSym, types.tbool, d.loc);
+      g->pub = g->weak = weakLocal;
+      addGlobal(g, nullptr);
+      gs.push(store(nameOf(g, d.loc), num(1, types.tbool, d.loc)));
+      return g;
+    };
+    auto once = [&](Var* g, Vec<Stmt*>& gs) {
+      cxxAtExit(v, d.loc, gs);
+      Stmt* gb = mkS(SK::Block, d.loc);
+      gb->body = A.slice(gs);
+      Stmt* ifs = mkS(SK::If, d.loc);
+      ifs->e = unary(T_BANG, nameOf(g, d.loc), d.loc);
+      ifs->then_ = gb;
+      out.push(ifs);
+    };
     if (cxx && d.ty->plain()->kind == Type::Struct) {
       needComplete(d.ty, d.loc);
       CStruct* cs = (CStruct*)d.ty->plain()->sd;
-      bool hasInit = k() == T_ASSIGN || k() == T_LPAREN || k() == T_LBRACE;
+      bool hasInit = autoInit || k() == T_ASSIGN || k() == T_LPAREN || k() == T_LBRACE;
       if (cs->hasUserCtor || (!hasInit && (cs->defCtor || cs->hasVptr))) {
         v->mut = true;
         v->align = sp.align;
         addGlobal(v, nullptr);
-        Var* g = global(gSym, types.tbool, d.loc);
-        g->mut = true;
-        g->pub = weakLocal;
-        g->weak = weakLocal;
-        addGlobal(g, nullptr);
         Vec<Stmt*> gs;
-        gs.push(store(nameOf(g, d.loc), num(1, types.tbool, d.loc)));
+        Var* g = guard(gs);
         Vec<Expr*> args;
         bool fromBraced = false;
-        if (accept(T_LPAREN)) {
+        if (autoInit) {
+          args.push(autoInit);
+        } else if (accept(T_LPAREN)) {
           cxxParseArgList(args, nullptr, nullptr, T_RPAREN);
           expect(T_RPAREN);
         } else if (accept(T_LBRACE)) {
@@ -4696,20 +4737,25 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
           }
         }
         cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, gs, false, fromBraced);
-        Stmt* gb = mkS(SK::Block, d.loc);
-        gb->body = A.slice(gs);
-        Stmt* ifs = mkS(SK::If, d.loc);
-        ifs->e = unary(T_BANG, nameOf(g, d.loc), d.loc);
-        ifs->then_ = gb;
-        out.push(ifs);
+        once(g, gs);
         return;
       }
+    }
+    if (cxx && d.ty->kind == Type::Array && k() != T_ASSIGN && k() != T_LBRACE && cxxNeedsMemberCtor(d.ty)) {
+      needComplete(d.ty, d.loc);
+      v->mut = true;
+      addGlobal(v, nullptr);
+      Vec<Stmt*> gs;
+      Var* g = guard(gs);
+      cxxConstructMember(d.ty, nameOf(v, d.loc), gs, d.loc);
+      once(g, gs);
+      return;
     }
     Expr* init = nullptr;
     bool dynInit = false;
     Vec<Stmt*> initPre;
-    if (accept(T_ASSIGN)) {
-      Expr* raw = initializer(d.ty, d.loc, &initPre);
+    if (autoInit || accept(T_ASSIGN)) {
+      Expr* raw = autoInit ? autoInit : initializer(d.ty, d.loc, &initPre);
       v->ty = e->ty = d.ty;
       v->mut = !d.cnst || d.ty->anyVol();
       if (cxx && (initPre.n || !isStaticConstExpr(raw))) {
@@ -4742,46 +4788,16 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
     }
     needComplete(v->ty, d.loc);
     v->align = sp.align;
-    if (dynInit) {
-      addGlobal(v, nullptr);
-      Var* g = global(gSym, types.tbool, d.loc);
-      g->mut = true;
-      g->pub = weakLocal;
-      g->weak = weakLocal;
-      addGlobal(g, nullptr);
+    if (dynInit || (cxx && !v->tls && cxxNeedsMemberDtor(v->ty->plain()))) {
+      addGlobal(v, dynInit ? nullptr : init);
       Vec<Stmt*> gs;
-      gs.push(store(nameOf(g, d.loc), num(1, types.tbool, d.loc)));
-      for (Stmt* ps : initPre)
-        gs.push(ps);
-      if (init->k == EK::ArrayLit) {
-        auto emitArr = [&](auto& self, Expr* dst, Expr* lit) -> void {
-          if (lit->k == EK::ArrayLit) {
-            for (u32 ai = 0; ai < lit->args.n; ai++)
-              self(self, index(dst, num(ai, tuintptr(), d.loc), d.loc), lit->args[ai]);
-          } else if (lit->k == EK::StructLit) {
-            Var* tmp = newVar(strtab.internf("__sinit_%u", statics++), dst->ty, d.loc);
-            tmp->mem = true;
-            gs.push(let(tmp, lit, d.loc));
-            gs.push(store(dst, nameOf(tmp, d.loc)));
-          } else {
-            gs.push(store(dst, lit));
-          }
-        };
-        emitArr(emitArr, nameOf(v, d.loc), init);
-      } else if (init->k == EK::StructLit) {
-        Var* tmp = newVar(strtab.internf("__sinit_%u", statics++), v->ty, d.loc);
-        tmp->mem = true;
-        gs.push(let(tmp, init, d.loc));
-        gs.push(store(nameOf(v, d.loc), nameOf(tmp, d.loc)));
-      } else {
-        gs.push(store(nameOf(v, d.loc), init));
+      Var* g = guard(gs);
+      if (!dynInit) {
+        once(g, gs);
+        return;
       }
-      Stmt* gb = mkS(SK::Block, d.loc);
-      gb->body = A.slice(gs);
-      Stmt* ifs = mkS(SK::If, d.loc);
-      ifs->e = unary(T_BANG, nameOf(g, d.loc), d.loc);
-      ifs->then_ = gb;
-      out.push(ifs);
+      cxxDynInit(v, init, initPre, gs);
+      once(g, gs);
     } else {
       addGlobal(v, init);
     }
@@ -4889,11 +4905,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
         cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), none, d.loc, out);
       }
     }
-    if (cs->dtorFn) {
-      Stmt* def = mkS(SK::Defer, d.loc);
-      def->then_ = cxxDestruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), d.loc, false);
-      out.push(def);
-    }
+    cxxDeferDestroy(v, d.loc, out);
     return;
   }
   if (cxx && d.ty->plain()->kind == Type::Array && k() != T_ASSIGN && k() != T_LBRACE &&
@@ -4903,15 +4915,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
     out.push(let(v, nullptr, d.loc));
     if (cxxNeedsMemberCtor(d.ty->plain()))
       cxxConstructMember(d.ty->plain(), nameOf(v, d.loc), out, d.loc);
-    if (cxxNeedsMemberDtor(d.ty->plain())) {
-      Vec<Stmt*> ds;
-      cxxDestructMember(d.ty->plain(), nameOf(v, d.loc), ds, d.loc);
-      Stmt* db = mkS(SK::Block, d.loc);
-      db->body = A.slice(ds);
-      Stmt* def = mkS(SK::Defer, d.loc);
-      def->then_ = db;
-      out.push(def);
-    }
+    cxxDeferDestroy(v, d.loc, out);
     return;
   }
   Expr* init = nullptr;
@@ -4933,6 +4937,25 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out) {
   }
   needComplete(d.ty, d.loc);
   out.push(let(v, init, d.loc));
+  if (v->ty->plain()->kind == Type::Array)
+    cxxDeferDestroy(v, d.loc, out);
+}
+
+// a declaration i tokens ahead, not an expression that begins with a type
+bool CParser::declAt(u32 i) {
+  bool isDecl = (isType(i) && !(key(i) == K_NONE && k(i + 1) == T_COLON)) ||
+                key(i) == K__Static_assert ||
+                (cxx && (key(i) == K_static_assert || key(i) == K_using));
+  if (cxx && isDecl && key(i) != K_static_assert && key(i) != K__Static_assert &&
+      key(i) != K_using) {
+    // Distinguish 'T(args)...' or 'T{args}...' temporary/functional-cast expression from declaration
+    u32 after = 0;
+    if (cxxLookupTypeAt(i, &after) &&
+        (k(after) == T_LPAREN || k(after) == T_LBRACE ||
+         k(after) == T_DOT || k(after) == C_ARROW))
+      isDecl = false;
+  }
+  return isDecl;
 }
 
 Stmt* CParser::block(bool scope) {
@@ -4957,18 +4980,7 @@ Stmt* CParser::block(bool scope) {
         }
       }
     }
-    bool isDecl = (isType(skipAttr) && !(key(skipAttr) == K_NONE && k(skipAttr + 1) == T_COLON)) ||
-                  key(skipAttr) == K__Static_assert ||
-                  (cxx && (key(skipAttr) == K_static_assert || key(skipAttr) == K_using));
-    if (cxx && isDecl && key(skipAttr) != K_static_assert && key(skipAttr) != K__Static_assert &&
-        key(skipAttr) != K_using) {
-      // Distinguish 'T(args)...' or 'T{args}...' temporary/functional-cast expression from declaration
-      u32 after = 0;
-      if (cxxLookupTypeAt(skipAttr, &after) &&
-          (k(after) == T_LPAREN || k(after) == T_LBRACE ||
-           k(after) == T_DOT || k(after) == C_ARROW))
-        isDecl = false;
-    }
+    bool isDecl = declAt(skipAttr);
     if (cxx && !isDecl && k(skipAttr) == T_IDENT && !key(skipAttr) && k(skipAttr + 1) == T_IDENT &&
         !key(skipAttr + 1) && (k(skipAttr + 2) == T_LBRACE || k(skipAttr + 2) == T_LPAREN)) {
       if (Ent* cte = cxxLookupName(peek(skipAttr).s))
@@ -5008,11 +5020,7 @@ Stmt* CParser::block(bool scope) {
           } else {
             cxxConstruct(cs, addrOf(nameOf(v, dl), types.ptr(cs->ty)), cargs, dl, ss, false, braced);
           }
-          if (cs->dtorFn) {
-            Stmt* def = mkS(SK::Defer, dl);
-            def->then_ = cxxDestruct(cs, addrOf(nameOf(v, dl), types.ptr(cs->ty)), dl, false);
-            ss.push(def);
-          }
+          cxxDeferDestroy(v, dl, ss);
           continue;
         }
     }
@@ -6039,22 +6047,10 @@ void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef,
       } else {
         out.push(let(bv, rv(ie), sbl));
       }
-      if (cs->dtorFn) {
-        Stmt* def = mkS(SK::Defer, sbl);
-        def->then_ = cxxDestruct(cs, addrOf(nameOf(bv, sbl), types.ptr(ity)), sbl, false);
-        out.push(def);
-      }
+      cxxDeferDestroy(bv, sbl, out);
     } else if (ity->kind == Type::Array) {
       out.push(let(bv, ie, sbl));
-      if (cxxNeedsMemberDtor(ity)) {
-        Vec<Stmt*> ds;
-        cxxDestructMember(ity, nameOf(bv, sbl), ds, sbl);
-        Stmt* db = mkS(SK::Block, sbl);
-        db->body = A.slice(ds);
-        Stmt* def = mkS(SK::Defer, sbl);
-        def->then_ = db;
-        out.push(def);
-      }
+      cxxDeferDestroy(bv, sbl, out);
     } else {
       out.push(let(bv, rv(ie), sbl));
     }

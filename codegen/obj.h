@@ -164,6 +164,7 @@ struct Obj {
   Vec<u8> dataSec;
   Vec<u64> dataOff, dataSize;
   Vec<u8> dataExport;
+  Vec<u8> dataHidden;  // STV_HIDDEN
   Vec<u8> dataTls;
   Vec<Sym> dataName;
   Vec<Sym> dataSection;

@@ -1639,6 +1639,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   o.dataSection.resize(M.globals.n);
   o.dataExport.resize(M.globals.n);
   o.dataTls.assign(M.globals.n, 0);
+  o.dataHidden.assign(M.globals.n, 0);
   o.dataOff.assign(M.globals.n, 0);
   o.dataSize.assign(M.globals.n, 0);
   Vec<u32> order;
@@ -1657,6 +1658,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
     o.dataSection[gi] = !small ? g.section : strtab.intern(g.sect == Global::BSS ? ".sbss" : ".sdata");
     o.dataExport[gi] = g.exported ? (g.weak ? 2 : 1) : 0;
     o.dataTls[gi] = g.tls;
+    o.dataHidden[gi] = g.hidden;
     if (!keep[gi])
       continue;
     if (g.tls && g.align > o.tlsAlign)
@@ -1966,6 +1968,10 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     pgoApply(M, opt.profileUse);
   if (M.hasMain && !opt.shared)
     wrapMain(M, opt.libcExit && opt.startStub && !T.pe && !T.macho);
+  if (!opt.object)
+    for (Global& g : M.globals)
+      if (g.hidden)
+        g.exported = g.weak = false;
   if ((opt.shared || opt.dynamic) && !T.pe)
     o.got = indirectExported(M, opt.shared, opt.shared && T.mipsDynamic);
   verifyIR(M, opt, "lower");

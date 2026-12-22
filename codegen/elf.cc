@@ -51,6 +51,7 @@ enum { STT_NOTYPE = 0,
        STT_SECTION = 3,
        STT_TLS = 6 };
 enum { STV_DEFAULT = 0,
+       STV_HIDDEN = 2,
        STV_PROTECTED = 3 };
 enum { DT_NULL = 0,
        DT_NEEDED = 1,
@@ -385,7 +386,8 @@ void addSymbols(ElfFile& e, const Obj& o, u32 textIdx, const u32* secIdx, u64 te
         u32 si = (dSecOv && (*dSecOv)[g]) ? (*dSecOv)[g] : secIdx[o.dataSec[g]];
         u64 va = dOffOv ? (*dOffOv)[g] : dataAddr(o, L, g);
         u8 st = (g < o.dataTls.n && o.dataTls[g]) ? STT_TLS : STT_OBJECT;
-        u32 idx = global ? e.globalIndex(e.globalC(S(o.dataName[g]), o.dataExport[g] == 2 ? STB_WEAK : STB_GLOBAL, st, si, va, o.dataSize[g]))
+        u32 idx = global ? e.globalIndex(e.globalC(S(o.dataName[g]), o.dataExport[g] == 2 ? STB_WEAK : STB_GLOBAL, st, si, va, o.dataSize[g],
+                                                   o.dataHidden[g] ? STV_HIDDEN : STV_DEFAULT))
                          : e.localC(S(o.dataName[g]), st, si, va, o.dataSize[g]);
         if (dataSym)
           (*dataSym)[g] = idx;
