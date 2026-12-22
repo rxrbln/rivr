@@ -716,8 +716,13 @@ struct CParser {
     Stmt* label;
     bool defined;
     Loc loc;
+    u32 number = 0;  // its address
   };
   Vec<LabelRef> labels;
+  u32 labelNumbers = 0;
+  Var* gotoTarget = nullptr;  // of 'goto *', and the jump by it
+  Stmt* gotoLabel = nullptr;
+  void gotoTable(Vec<Stmt*>& ss, const Loc& l);
   bool jumps = false;
   Vec<Stmt*> hoisted;
   SymSet symSet;

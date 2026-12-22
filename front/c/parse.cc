@@ -4068,6 +4068,7 @@ void CParser::define(Declor& d, const Spec& sp) {
     r->e = std::string_view(S(f->name)) == "main" ? num(0, f->ret, body->end) : zero(f->ret, body->end);
     ss.push(r);
   }
+  gotoTable(ss, body->end);
   body->body = A.slice(ss);
   f->body = body;
   for (LabelRef& r : labels)
@@ -4080,6 +4081,41 @@ void CParser::define(Declor& d, const Spec& sp) {
       v->mem = true;
   fn = nullptr;
   vlaTypes.clear();
+}
+
+// 'goto *p' (GNU C): p is the number of a label whose address is taken, one
+// switch at the function's end jumps to it
+void CParser::gotoTable(Vec<Stmt*>& ss, const Loc& l) {
+  if (!gotoTarget)
+    return;
+  if (fn->ret->kind == Type::Void)
+    ss.push(mkS(SK::Return, l));
+  ss.push(gotoLabel);
+  Stmt* s = mkS(SK::Switch, l);
+  s->e = nameOf(gotoTarget, l);
+  Vec<Case> cases;
+  auto add = [&](Slice<Expr*> labels, Stmt* st) {
+    Case c;
+    c.loc = l;
+    c.labels = labels;
+    Vec<Stmt*> one;
+    one.push(st);
+    c.body = mkS(SK::Block, l);
+    c.body->body = A.slice(one);
+    cases.push(c);
+  };
+  for (LabelRef& r : labels)
+    if (r.number) {
+      Vec<Expr*> v;
+      v.push(num(r.number, tuintptr(), l));
+      add(A.slice(v), jump(r.label, l));
+    }
+  Expr* none = mk(EK::Call, types.tvoid, l);
+  none->builtin = BI_UNREACHABLE;
+  add({}, exprStmt(none));
+  s->cases = A.slice(cases);
+  ss.push(s);
+  gotoTarget = nullptr;
 }
 
 void CParser::declaration(Vec<Stmt*>* out) {
@@ -5479,6 +5515,19 @@ void CParser::statement(Vec<Stmt*>& out) {
   }
   case K_goto: {
     at++;
+    if (!cxx && accept(T_STAR)) {
+      Expr* e = cast(expr(), tuintptr());
+      if (!gotoTarget) {
+        gotoTarget = newVar(0, tuintptr(), l);
+        gotoLabel = mkS(SK::Label, l);
+        hoisted.push(let(gotoTarget, nullptr, l));
+        jumps = true;
+      }
+      out.push(store(nameOf(gotoTarget, l), e));
+      out.push(jump(gotoLabel, l));
+      expect(T_SEMI);
+      return;
+    }
     Sym s = ident("a label");
     out.push(jump(labelRef(s, l).label, l));
     expect(T_SEMI);

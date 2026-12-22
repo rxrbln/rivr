@@ -632,6 +632,16 @@ Expr* CParser::unaryExpr() {
       r->cRank = e->cRank;
     return r;
   }
+  case T_ANDAND: {
+    if (cxx || !fn)
+      break;
+    // the address of a label (GNU C): its number, see gotoTable()
+    at++;
+    LabelRef& r = labelRef(ident("a label"), l);
+    if (!r.number)
+      r.number = ++labelNumbers;
+    return cast(num(r.number, tuintptr(), l), types.ptr(types.tvoid));
+  }
   case T_PLUS: {
     at++;
     Expr* e = castExpr();
