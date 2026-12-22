@@ -3134,6 +3134,7 @@ struct CParser {
   struct FieldAt {
     const Member_* m = nullptr;
     CStruct* cls = nullptr;  // the class that has it, a base class part of the searched one
+    const CStruct* in = nullptr;  // that, or the anonymous one in it
     BasePart at;
     u64 off = 0;
     bool many = false;

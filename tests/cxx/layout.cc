@@ -40,6 +40,17 @@ struct alignas(16) Wide {
 struct WideMore : Wide { int i; };
 struct Arr : E { E e[2]; char c; };
 
+// bit-fields of a part that is not at 0
+struct BitP { int p; };
+struct BitQ { int a : 3, b : 7; };
+struct BitR : BitP, BitQ {
+  int z;
+  struct { int s, t : 5; };
+};
+struct BitS : virtual BitQ, BitP {
+  union { int u : 6; char c; };
+};
+
 #define S(t) I(sizeof(t)), putstr(" ")
 #define O(t, m) I((char*)&((t*)buf)->m - buf), putstr(" ")
 
@@ -59,4 +70,11 @@ int main() {
   e = d;
   (Tail&)e = t;
   I(e.a), I(e.b), I(e.c), I(e.d), NL;
+  BitR r{{1}, {2, 3}, 4, {5, 6}};
+  I(r.a), I(r.b), I(r.z), I(r.t);
+  r.b = 33, r.t = 7;
+  I(((BitQ&)r).b), I(r.b), I(r.t), I(r.s);
+  BitS bs;
+  bs.b = 9, bs.u = 17;
+  I(((BitQ&)bs).b), I(bs.b), I(bs.u), NL;
 }

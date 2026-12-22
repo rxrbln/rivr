@@ -1136,15 +1136,17 @@ i64 CParser::cxxCastHint(const CStruct* from, const CStruct* to) {
 // of its base classes, on any path to a virtual one
 CParser::FieldAt CParser::cxxFieldAt(CStruct* d, Sym s) const {
   Vec<FieldAt> hits;
-  auto own = [&](auto& self, const CStruct* c, u64& off) -> const Member_* {
+  auto own = [&](auto& self, const CStruct* c, u64& off, const CStruct*& in) -> const Member_* {
     for (const Member_& m : c->members) {
       Type* t = m.ty->plain();
       const Member_* x = m.name == s ? &m : nullptr;
       u64 sub = 0;
       if (!x && !m.name && !m.isBase && t->kind == Type::Struct)
-        x = self(self, (CStruct*)t->sd, sub);
+        x = self(self, (CStruct*)t->sd, sub, in);
       if (x) {
-        off = m.off + sub;
+        if (x == &m)
+          in = c;
+        off = (m.isBit ? 0 : m.off) + sub;
         return x;
       }
     }
@@ -1152,7 +1154,7 @@ CParser::FieldAt CParser::cxxFieldAt(CStruct* d, Sym s) const {
   };
   auto walk = [&](auto& self, CStruct* c, CStruct* virt, u64 off) -> void {
     FieldAt f;
-    f.m = own(own, c, f.off);
+    f.m = own(own, c, f.off, f.in);
     if (f.m) {
       f.cls = c;
       f.at = BasePart{virt, off};

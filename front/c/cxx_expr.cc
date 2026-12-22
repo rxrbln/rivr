@@ -729,7 +729,7 @@ Expr* CParser::member(Expr* e, Sym s, const Loc& l) {
       } else if (at.at.virt)
         off += cxxVbaseOff((CStruct*)t->sd, at.at.virt);
       if (x->bits)
-        return bitMember(e, *x, vol, l);
+        return bitMember(off ? field(e, at.in->ty, off, l) : e, *x, vol, l);
       if (x->isRef) {
         Expr* fp = field(e, types.ptr(x->ty->plain()), off, l);
         fp->sym = x->name;
