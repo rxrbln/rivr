@@ -50,6 +50,44 @@ void X86::init32() {
   setRange(ri.allocatable, MM0, MM0 + 7);
 }
 
+// cmpxchg8b where CPUID reports it, as the C compilers' code from i586 on
+// uses it, else the lock; quadword loads of the x87 are atomic from the
+// Pentium on (Intel SDM vol. 3, 8.1.1), without the store of cmpxchg8b
+#define I386_CAS64                                                                                           \
+  "u8 __rv_cx8 = 0;\n"                                                                                       \
+  "fn bool __rv_has_cx8() {\n"                                                                               \
+  "    if __rv_cx8 == 0 {\n"                                                                                 \
+  "        u32 id = 0, d = 0;\n"                                                                             \
+  "        // CPUID exists if EFLAGS.ID toggles: pushf; pushf; xorl $1 << 21, (%esp); popf; pushf;\n"        \
+  "        // pop %eax; xor (%esp), %eax; popf\n"                                                            \
+  "        asm volatile(0x9c, 0x9c, 0x81, 0x34, 0x24, 0x200000 as u32, 0x9d, 0x9c, 0x58, 0x33,\n"            \
+  "            0x04, 0x24, 0x9d : \"eax\"(id) : : \"cc\", \"memory\");\n"                                    \
+  "        if (id & 0x200000 != 0)\n"                                                                        \
+  "            asm volatile(0x0f, 0xa2 : \"edx\"(d) : \"eax\"(1 as u32) : \"eax\", \"ebx\", \"ecx\");\n"     \
+  "        __rv_cx8 = if (d & 0x100 != 0) 1 else 2;\n"                                                       \
+  "    }\n"                                                                                                  \
+  "    return __rv_cx8 == 1;\n"                                                                              \
+  "}\n"                                                                                                      \
+  "fn u64 __rv_cas_8(*u64 p, u64 e, u64 d) {\n"                                                              \
+  "    if (!__rv_has_cx8())\n"                                                                               \
+  "        return __rv_lock_cas_8(p, e, d);\n"                                                               \
+  "    u32 lo = 0, hi = 0;\n"                                                                                \
+  "    asm volatile(0xf0, 0x0f, 0xc7, 0x0f : \"eax\"(lo), \"edx\"(hi) : \"edi\"(p), \"eax\"(e as u32),\n"    \
+  "        \"edx\"((e >> 32) as u32), \"ebx\"(d as u32), \"ecx\"((d >> 32) as u32) : \"cc\", \"memory\");\n" \
+  "    return hi as u64 << 32 | lo as u64;\n"                                                                \
+  "}\n"                                                                                                      \
+  "fn u64 __rv_load_8(*u64 p) {\n"
+const char* X86::atomic64() {
+  if (krnl)  // no x87 in the kernel
+    return I386_CAS64 "    return __rv_cas_8(p, 0, 0);\n}\n";
+  return I386_CAS64 "    if (!__rv_has_cx8())\n"
+                    "        return __rv_lock_load_8(p);\n"
+                    "    u64 v = 0;\n"
+                    "    asm volatile(0xdf, 0x2f, 0xdf, 0x3e : : \"edi\"(p), \"esi\"(&v) : \"memory\");\n"
+                    "    return v;\n"
+                    "}\n";
+}
+
 // cmov (P6): word selects and fucomi. The vector units of the CPUs that had
 // them, the last one named holding the vectors: MMX (Pentium MMX, 8 bytes
 // in mm registers, which alias the x87 stack), 3DNow! (K6-2, MMX with f32

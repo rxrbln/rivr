@@ -173,6 +173,8 @@ struct Target : TargetCost, ObjTarget {
   // a target option -mNAME (as GCC's -m options); false if the target has none such
   virtual bool machineOption(std::string_view name) { return false; }
   virtual RuntimeHelpers helpers() { return {}; }
+  // 32-bit: the source of __rv_cas_8 and __rv_load_8, null: under the lock of comp/prelude.cc
+  virtual const char* atomic64() { return nullptr; }
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
   static bool stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u32>& defs, bool& clobber, bool pushExplicit = true);

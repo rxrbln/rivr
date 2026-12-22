@@ -681,6 +681,25 @@ obj_cabi() {
 	fi
 }
 
+# atomic64.c: 64-bit atomics of two objects, of rivr and the C compiler on
+# the host; the lock of 32-bit targets is one symbol for the program
+obj_atomic64() {
+	local a=$OUT/atomic64 ccs="" p
+	case $TARGET in x86-64|i386) ccs=$(shared_cc $TARGET) ;; esac
+	if $RIVR -c --target $TARGET $OPT -DMAIN tests/obj/atomic64.c -o $a-rm.o \
+			&& $RIVR -c --target $TARGET $OPT tests/obj/atomic64.c -o $a-rw.o \
+			&& $(obj_ld $TARGET) -r -o $a-r.o $a-rm.o $a-rw.o \
+			&& [ $(llvm-nm $a-r.o | grep -c __rv_atomic_lock) -le 1 ]; then pass=$((pass+1)); else
+		echo "FAIL $TARGET $OPT obj atomic64.c (one lock)"; fail=$((fail+1))
+	fi
+	[ -n "$ccs" ] && $ccs -O2 -DMAIN -c tests/obj/atomic64.c -o $a-cm.o && $ccs -O2 -c tests/obj/atomic64.c -o $a-cw.o || return
+	for p in rm-rw rm-cw cm-rw; do
+		if $ccs -pthread -o $a $a-${p%-*}.o $a-${p#*-}.o && timeout ${RIVR_TIMEOUT:-300} $a; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT obj atomic64.c $p"; fail=$((fail+1))
+		fi
+	done
+}
+
 # relocatable objects: the programs through ld.lld, C calling a rivr
 # library on every target, gcc and libc natively, and debug info
 part_obj() {
@@ -718,6 +737,7 @@ part_obj() {
 		fi
 		case $RUN in -|batch) ;; *) obj_cabi ;; esac
 	fi
+	case $TARGET in *-windows|avr|bfin|i860|bpf*) ;; *) obj_atomic64 ;; esac
 	if [ -z "$host" ] && command -v cc > /dev/null; then
 		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
 			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out

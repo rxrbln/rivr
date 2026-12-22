@@ -267,6 +267,29 @@ ARM32::ARM32(bool krnl) : krnl(krnl) {
   impOpBits = arm32ImpOps.w;
 }
 
+// ldrexd and strexd between barriers (ARM DDI 0406C, A3.4); a lone ldrexd is
+// a single-copy atomic load. ARMv6 has neither dmb nor, before v6K, ldrexd
+const char* ARM32::atomic64() {
+  if (ext & EXT_V6)
+    return nullptr;
+  return "fn u64 __rv_cas_8(*u64 p, u64 e, u64 d) {\n"
+         "    u32 lo = 0, hi = 0;\n"
+         "    // dmb ish; 0: ldrexd r4, r5, [r0]; cmp r4, r2; cmpeq r5, r3; bne 1f;\n"
+         "    // strexd r1, r6, r7, [r0]; cmp r1, #0; bne 0b; 1: dmb ish\n"
+         "    asm volatile(0xf57ff05b as u32, 0xe1b04f9f as u32, 0xe1540002 as u32, 0x01550003 as u32,\n"
+         "        0x1a000002 as u32, 0xe1a01f96 as u32, 0xe3510000 as u32, 0x1afffff8 as u32,\n"
+         "        0xf57ff05b as u32 : \"r4\"(lo), \"r5\"(hi) : \"r0\"(p), \"r2\"(e as u32),\n"
+         "        \"r3\"((e >> 32) as u32), \"r6\"(d as u32), \"r7\"((d >> 32) as u32) : \"r1\", \"cc\", \"memory\");\n"
+         "    return hi as u64 << 32 | lo as u64;\n"
+         "}\n"
+         "fn u64 __rv_load_8(*u64 p) {\n"
+         "    u32 lo = 0, hi = 0;\n"
+         "    // ldrexd r2, r3, [r0]; dmb ish\n"
+         "    asm volatile(0xe1b02f9f as u32, 0xf57ff05b as u32 : \"r2\"(lo), \"r3\"(hi) : \"r0\"(p) : \"memory\");\n"
+         "    return hi as u64 << 32 | lo as u64;\n"
+         "}\n";
+}
+
 // idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma, vcvtb; neon: the
 // ARMv7 Advanced SIMD unit with 32 d registers (ARM DDI 0406C, A7.4): integer
 // lanes of 8 to 32 bits (64-bit ones do not arise on 32-bit words), f32 add,

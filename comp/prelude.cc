@@ -117,85 +117,57 @@ fn i64 __moddi3(i64 a, i64 b) {
 }
 )RIVR";
 
-// 64-bit libatomic helpers for 32-bit targets without native 64-bit atomics
-const char* prelude32Atomic = R"RIVR(
+// 64-bit atomics of 32-bit targets: the primitives under a lock (one for the
+// program, compile()) unless the target has its own (Target::atomic64)
+const char* prelude32Lock = R"RIVR(
 u32 __rv_atomic_lock = 0;
 
-fn __rv_atomic_acquire() {
+fn u64 __rv_lock_cas_8(*u64 p, u64 e, u64 d) {
     while (atomic_xchg(&__rv_atomic_lock, 1 as u32) != 0) {}
-}
-
-fn __rv_atomic_release() {
+    u64 old = *p;
+    if (old == e)
+        *p = d;
     atomic_xchg(&__rv_atomic_lock, 0 as u32);
+    return old;
 }
 
-fn u64 __atomic_load_8(*u64 ptr, i32 _model) {
-    __rv_atomic_acquire();
-    u64 v = *ptr;
-    __rv_atomic_release();
+fn u64 __rv_lock_load_8(*u64 p) {
+    while (atomic_xchg(&__rv_atomic_lock, 1 as u32) != 0) {}
+    u64 v = *p;
+    atomic_xchg(&__rv_atomic_lock, 0 as u32);
     return v;
 }
-
-fn u64 __atomic_fetch_add_8(*u64 ptr, u64 val, i32 _model) {
-    __rv_atomic_acquire();
-    u64 old = *ptr;
-    *ptr = old + val;
-    __rv_atomic_release();
-    return old;
-}
-
-fn u64 __atomic_fetch_sub_8(*u64 ptr, u64 val, i32 _model) {
-    __rv_atomic_acquire();
-    u64 old = *ptr;
-    *ptr = old - val;
-    __rv_atomic_release();
-    return old;
-}
-
-fn u64 __atomic_fetch_and_8(*u64 ptr, u64 val, i32 _model) {
-    __rv_atomic_acquire();
-    u64 old = *ptr;
-    *ptr = old & val;
-    __rv_atomic_release();
-    return old;
-}
-
-fn u64 __atomic_fetch_or_8(*u64 ptr, u64 val, i32 _model) {
-    __rv_atomic_acquire();
-    u64 old = *ptr;
-    *ptr = old | val;
-    __rv_atomic_release();
-    return old;
-}
-
-fn u64 __atomic_fetch_xor_8(*u64 ptr, u64 val, i32 _model) {
-    __rv_atomic_acquire();
-    u64 old = *ptr;
-    *ptr = old ^ val;
-    __rv_atomic_release();
-    return old;
-}
-
-fn u64 __atomic_exchange_8(*u64 ptr, u64 val, i32 _model) {
-    __rv_atomic_acquire();
-    u64 old = *ptr;
-    *ptr = val;
-    __rv_atomic_release();
-    return old;
-}
-
-fn bool __atomic_compare_exchange_8(*u64 ptr, *u64 exp, u64 des, i32 _sm, i32 _fm) {
-    __rv_atomic_acquire();
-    u64 cur = *ptr;
-    bool ok = cur == *exp;
-    if (ok)
-        *ptr = des;
-    else
-        *exp = cur;
-    __rv_atomic_release();
-    return ok;
-}
 )RIVR";
+const char* prelude32Locked = R"RIVR(
+fn u64 __rv_cas_8(*u64 p, u64 e, u64 d) return __rv_lock_cas_8(p, e, d);
+fn u64 __rv_load_8(*u64 p) return __rv_lock_load_8(p);
+)RIVR";
+
+// the libatomic operations by compare and exchange
+void preludeAtomic64(StrBuf& b) {
+  static constexpr struct {
+    const char *name, *value;
+  } ops[] = {{"fetch_add", "old + val"}, {"fetch_sub", "old - val"}, {"fetch_and", "old & val"}, {"fetch_or", "old | val"}, {"fetch_xor", "old ^ val"}, {"exchange", "val"}};
+  b.put("fn u64 __atomic_load_8(*u64 p, i32 _model) return __rv_load_8(p);\n"
+        "fn bool __atomic_compare_exchange_8(*u64 p, *u64 exp, u64 des, i32 _sm, i32 _fm) {\n"
+        "    u64 e = *exp, old = __rv_cas_8(p, e, des);\n"
+        "    if (old != e)\n"
+        "        *exp = old;\n"
+        "    return old == e;\n"
+        "}\n");
+  for (const auto& o : ops)
+    b.put("fn u64 __atomic_").put(o.name).put("_8(*u64 p, u64 val, i32 _model) {\n"
+                                              "    u64 old = __rv_load_8(p);\n"
+                                              "    while true {\n"
+                                              "        u64 got = __rv_cas_8(p, old, ")
+        .put(o.value)
+        .put(");\n"
+             "        if (got == old)\n"
+             "            return old;\n"
+             "        old = got;\n"
+             "    }\n"
+             "}\n");
+}
 
 // int/float conversions, for targets with floating point
 const char* prelude32Float = R"RIVR(

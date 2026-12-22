@@ -585,6 +585,7 @@ struct X86 : Target {
   bool krnl = false;  // krnl microkernel: int $0x80 IoRing ABI, baseAddr 0x1000000000
   explicit X86(bool i386 = false, bool macos = false, bool krnl = false, bool windows = false);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  const char* atomic64() override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
   u32 flagsRes() override { return RES0; }

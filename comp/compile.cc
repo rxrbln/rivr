@@ -243,6 +243,7 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
 
 void preludeSoft(StrBuf& s, u32 wordBits, bool mul, bool wideMul, bool div, bool recip);
 void preludeDiv64(StrBuf& s, bool recip);
+void preludeAtomic64(StrBuf& s);
 void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round);
 #endif
 
@@ -793,11 +794,14 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
   // targets of narrower words get the runtime helpers for 64-bit integers
   StrBuf rt;
   if (W < 64) {
-    extern const char *prelude32, *prelude32Atomic, *prelude32Float;
+    extern const char *prelude32, *prelude32Lock, *prelude32Locked, *prelude32Float;
     preludeDiv64(rt, recip);
     rt.put(prelude32);
-    if (W == 32 && hasAtomics(features))  // its lock takes the word exchange
-      rt.put(prelude32Atomic);
+    if (W == 32 && hasAtomics(features)) {  // the lock takes the word exchange
+      const char* own64 = T.atomic64();
+      rt.put(prelude32Lock).put(own64 ? own64 : prelude32Locked);
+      preludeAtomic64(rt);
+    }
     if (T.fpu)
       rt.put(prelude32Float);
   }
@@ -2278,6 +2282,11 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       exitOnErrors();
     }
 
+    // the helpers' variables (locks) are one for the program, not one an
+    // object; synthesized globals have no line
+    for (Stmt* s : m.globals)
+      if (s->var && s->var->mut && s->loc.line && std::string_view(srcFiles[s->loc.file].name) == "<builtin>")
+        s->var->pub = s->var->weak = true;
     configureIRModule(M, T, opt, features, own);
     lowerModule(m, M);
     exitOnErrors();
