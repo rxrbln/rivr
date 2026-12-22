@@ -590,8 +590,13 @@ struct Sel : ISel {
       return self ? (u8)CNE : cond(c->op);
     }
     Inst *a = c->args[0], *b = c->args[1];
-    u32 cw = c->imm == 32 || m32 ? 32 : 64;
+    auto low = [](Inst* x) { return isC(x) ? (u64)x->imm >> 32 == 0 : x->zeroAbove && x->zeroAbove <= 32; };
     u8 cc = cond(c->op);
+    bool w32 = c->imm == 32 || (c->op != ::Op::LtS && c->op != ::Op::LeS && low(a) && low(b) && ((isC(a) && !cImm(a)) || (isC(b) && !cImm(b))));
+    u32 cw = w32 || m32 ? 32 : 64;
+    // the low 32 bits compare with any constant
+    auto cImm = [&](Inst* x) { return isC(x) && (cw == 32 || fits32(x->imm)); };
+    auto val = [&](Inst* x) { return cw == 32 ? (i64)(i32)x->imm : x->imm; };
     // Comparing with the unsigned midpoint tests only the sign bit.
     if (cc == CB && isC(b) && (cw == 32 ? (u32)b->imm == 0x80000000u : (u64)b->imm == (1ull << 63)) && !memLoad(a)) {
       cmpOps(a, nullptr, 0, cw == 32);
@@ -606,28 +611,28 @@ struct Sel : ISel {
     };
     // a cmov keeps a condition of one flag (two run at half throughput on Zen 5)
     if ((memLoad(b) && b->size < 4) ||
-        (cImm(a) && !cImm(b) && (!cmov || !a->imm || one((u8)swappedCc(cc)) || canInc((u8)swappedCc(cc), a->imm) || !one(cc)))) {
+        (cImm(a) && !cImm(b) && (!cmov || !val(a) || one((u8)swappedCc(cc)) || canInc((u8)swappedCc(cc), val(a)) || !one(cc)))) {
       std::swap(a, b);
       cc = (u8)swappedCc(cc);
     }
     // reuse flags of a flag-setting ALU/logic op for == 0 / != 0
     u8 fcc;
-    if ((c->op == ::Op::Eq || c->op == ::Op::Ne) && cImm(b) && !b->imm && flagsHold(a, fcc) && fcc == CNE &&
-        (m32 || c->imm != 32 || (a->zeroAbove && a->zeroAbove <= 32) || (a->lowBits && a->lowBits <= 32)))
+    if ((c->op == ::Op::Eq || c->op == ::Op::Ne) && cImm(b) && !val(b) && flagsHold(a, fcc) && fcc == CNE &&
+        (cw == 64 || m32 || (a->zeroAbove && a->zeroAbove <= 32) || (a->lowBits && a->lowBits <= 32)))
       return cc;
     // compare with 0 clears OF: SF alone for < 0 / >= 0
-    if (cImm(b) && !b->imm) {
+    if (cImm(b) && !val(b)) {
       if (cc == CL)
         cc = CS;
       else if (cc == CGE)
         cc = CNS;
     }
-    i64 k = cImm(b) ? b->imm : 0;
+    i64 k = cImm(b) ? val(b) : 0;
     if (cmov && cImm(b) && !(memLoad(a) && a->size < 4) && canInc(cc, k)) {
       k++;
       cc = cc == CA ? (u8)CAE : (u8)CB;
     }
-    cmpOps(a, cImm(b) ? nullptr : b, k, c->imm == 32);
+    cmpOps(a, cImm(b) ? nullptr : b, k, w32);
     return cc;
   }
   // the flags of a - b, of a - k without b
@@ -4407,10 +4412,10 @@ struct Sel : ISel {
       }
       if (aluMem(IMULM, i, a, b, true))
         break;
-      if (cImm(a))
+      if (isC(a))
         std::swap(a, b);
-      if (cImm(b))
-        putI(IMUL3, v(i), reg(a), b->imm);
+      if (cImm(b) || (isC(b) && !m32 && low32(i)))
+        putI(IMUL3, v(i), reg(a), (i32)b->imm);
       else
         alu(IMUL, OP_COUNT, i, a, b, true);
       break;
