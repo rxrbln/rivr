@@ -2827,12 +2827,14 @@ bool CParser::cxxClassesDone(const CxxFunc* cf) {
 }
 
 // the member functions that waited for the classes around them: d, just
-// complete, or null at the end of the file. A template instance defines only
-// its own, others would be parsed among its names and in what tries it
+// complete, or null at the end of the file. What tries whether d can be formed
+// defines only its own
 void CParser::cxxDefinePending(const CStruct* d) {
+  if (d && cxxInstOpen())
+    return;
   CStruct* savedCls = curClass;
   u32 savedAt = at;
-  bool all = !d || (!d->tmpl && !cSfinaeJmp);
+  bool all = !d || !cSfinaeJmp;
   for (bool done = true; done && cxxPendingBodies.n;) {
     Vec<CxxFunc*> batch = std::move(cxxPendingBodies);
     cxxPendingBodies.clear();
@@ -2848,13 +2850,7 @@ void CParser::cxxDefinePending(const CStruct* d) {
         cxxPendingBodies.push(cf);
         continue;
       }
-      curClass = cf->owner;
-      at = cf->initListTok ? cf->initListTok : cf->bodyTok;
-      u32 savedUneval = unevalDepth;
-      if (cf->autoRet)
-        unevalDepth = 0;
-      cxxDefineFunc(cf, cf->initListTok != 0);
-      unevalDepth = savedUneval;
+      cxxDefineBody(cf);
       done = true;
     }
   }

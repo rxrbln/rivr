@@ -870,6 +870,14 @@ struct CParser {
   }
   u32 parseDepth = 0;
   Vec<CxxFunc*> cxxPendingBodies;
+  // the template instances whose definition is read, with their scope's depth
+  Vec<Pair<CStruct*, u32>> openInsts;
+  bool cxxInstOpen() const {
+    for (const auto& o : openInsts)
+      if (o.first->state != 2)
+        return true;
+    return false;
+  }
   static bool cxxClassesDone(const CxxFunc* cf);
   void cxxDefinePending(const CStruct* d);
   Vec<Stmt*> cxxGlobalInits;
@@ -1155,6 +1163,8 @@ struct CParser {
     }
     while (hidden.n && hidden.back() > undo.n)
       hidden.pop();
+    while (openInsts.n && openInsts.back().second >= depth)
+      openInsts.pop();
     while (blockUsedNs.n && blockUsedNs.back().first == depth)
       blockUsedNs.pop();
     depth--;
@@ -3393,12 +3403,17 @@ struct CParser {
     bool body = cf->bodyTok || cf->initListTok;
     if (cf->isDefaulted && (cf->owner || cf->friendClass))
       cxxEmitDefaultedFn(cf->owner ? cf->owner : cf->friendClass, cf);
-    else if (body && cf->isTmplInst)
-      cxxDefineTmplFuncBody(cf);
-    else if (body && (cf->autoRet || ((cf->owner || cf->friendClass) && cxxClassesDone(cf))))
-      cxxInstantiateClassTmplMethod(cf);
-    else if (body && cf->owner)
+    else if (body && !cf->autoRet && (cxxInstOpen() || !cxxClassesDone(cf)))
+      // [temp.point]/8: the body may need classes that are not complete yet
       cxxPendingBodies.push(cf);
+    else if (body)
+      cxxDefineBody(cf);
+  }
+  void cxxDefineBody(CxxFunc* cf) {
+    if (cf->isTmplInst)
+      cxxDefineTmplFuncBody(cf);
+    else if (cf->autoRet || cf->owner || cf->friendClass)
+      cxxInstantiateClassTmplMethod(cf);
   }
   void cxxEnsureFuncDefined(CxxFunc* cf) {
     if (!cf)

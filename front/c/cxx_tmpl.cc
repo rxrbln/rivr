@@ -1955,6 +1955,7 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
   curNs = ct->scope;
 
   u32 mark = cxxEnter(d->scope);
+  openInsts.push(makePair(d, depth));
 
   Spec bsp;
   at = chosenSpec ? chosenSpec->attrTok : ct->attrTok;
@@ -1977,6 +1978,7 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
   if (trackedSfinae && sfinaeInsts.n && sfinaeInsts.back().first == ct && sfinaeInsts.back().second == d)
     sfinaeInsts.pop();
   d->instantiating = false;
+  cxxDefinePending(d);
   return d;
 }
 

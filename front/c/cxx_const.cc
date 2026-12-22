@@ -357,6 +357,11 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         return false;
       }
       Func* fn_ = e->fn ? e->fn : (e->a && e->a->k == EK::Name ? e->a->fn : nullptr);
+      for (u32 i = 0; fn_ && !fn_->body && manifest && i < cxxPendingBodies.n; i++)
+        if (cxxPendingBodies[i]->fn == fn_) {
+          const_cast<CParser*>(this)->cxxDefineBody(cxxPendingBodies[i]);
+          break;
+        }
       if (e->builtin || !fn_ || !fn_->body || fn_->params.n != e->args.n || st.callDepth >= 64)
         return false;
       Frame child;
