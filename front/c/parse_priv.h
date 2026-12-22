@@ -430,6 +430,7 @@ struct Member_ {
   u8 access = 0;
   CxxScope* enumScope = nullptr;
   u32 defInitTok = 0;  // C++11 in-class default member initializer ('=' or '{'), 0 if none
+  u32 defInitEnd = 0;
 };
 struct CStruct : StructDecl {
   struct BaseSub {
@@ -1320,13 +1321,31 @@ struct CParser {
     u32 at;
     bool pendingGt;
     bool inTmplArg;
+    u32 fnBaseDepth;
   };
-  TokPos savePos() const { return {at, pendingGt, inTmplArg}; }
+  TokPos savePos() const { return {at, pendingGt, inTmplArg, fnBaseDepth}; }
   void restorePos(TokPos p) {
     at = p.at;
     pendingGt = p.pendingGt;
     inTmplArg = p.inTmplArg;
+    fnBaseDepth = p.fnBaseDepth;
   }
+  // where a default member initializer of the class c is parsed: its names
+  // are not those of the function that needs it
+  struct MemberInitScope {
+    CParser& p;
+    TokPos pos;
+    CStruct* cls;
+    CxxScope* ns;
+    u32 mark;
+    MemberInitScope(CParser& p_, CStruct* c, const Member_& x);
+    ~MemberInitScope() {
+      p.leave(mark);
+      p.curClass = cls;
+      p.curNs = ns;
+      p.restorePos(pos);
+    }
+  };
   struct SavedFnState {
     CParser& p;
     TokPos pos;
@@ -2207,10 +2226,10 @@ struct CParser {
   // the class object l to write: without its tail padding, which others may
   // use, unless it is a whole variable
   Expr* partOf(Expr* l) {
-    if (!cxx || l->k == EK::Name || l->ty->plain()->kind != Type::Struct || !((CStruct*)l->ty->plain()->sd)->partTy)
+    if (!cxx || l->k == EK::Name || l->ty->plain()->kind != Type::Struct || !cxxClassOf(l->ty)->partTy)
       return l;
     Expr* p = A.make<Expr>(*l);
-    p->ty = ((CStruct*)l->ty->plain()->sd)->partTy;
+    p->ty = cxxClassOf(l->ty)->partTy;
     return p;
   }
   // l is a new object with v's bytes, no copy that v's destructor is called for
@@ -3146,7 +3165,7 @@ struct CParser {
   }
   struct FieldAt {
     const Member_* m = nullptr;
-    CStruct* cls = nullptr;  // the class that has it, a base class part of the searched one
+    CStruct* cls = nullptr;       // the class that has it, a base class part of the searched one
     const CStruct* in = nullptr;  // that, or the anonymous one in it
     BasePart at;
     u64 off = 0;
@@ -3423,6 +3442,11 @@ struct CParser {
   void cxxClassBody(CStruct* d, Spec& sp);
   void cxxLayoutClass(CStruct* d, const Vec<Member_>& data, const Spec& sp);
   static bool cxxLayoutPod(const CStruct* d, const Vec<Member_>& data);
+  // the class of an object or base class part of type t
+  static CStruct* cxxClassOf(Type* t) {
+    StructDecl* s = t->plain()->sd;
+    return (CStruct*)(s->partOf ? s->partOf : s);
+  }
   static Type* cxxPartTy(const CStruct* d) { return d->partTy ? d->partTy : d->ty; }
   void cxxInstantiateClassTmplMethod(CxxFunc* cf);
   void cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out,
@@ -3438,13 +3462,20 @@ struct CParser {
       t = t->elem->plain();
     if (t->kind != Type::Struct)
       return false;
-    CStruct* ms = (CStruct*)t->sd;
+    CStruct* ms = cxxClassOf(t);
     return ms->defCtor || ms->ctorTmpls.n || ms->hasVptr;
+  }
+  // a class whose implicit default constructor only initializes its members
+  static bool cxxImplicitInit(Type* t) {
+    if (t->plain()->kind != Type::Struct)
+      return false;
+    const CStruct* cs = cxxClassOf(t);
+    return cs->defCtor && !cs->hasUserCtor && !cs->hasVptr;
   }
   static bool cxxNeedsMemberDtor(Type* t) {
     while (t->kind == Type::Array)
       t = t->elem->plain();
-    return t->kind == Type::Struct && ((CStruct*)t->sd)->dtorFn != nullptr;
+    return t->kind == Type::Struct && cxxClassOf(t)->dtorFn != nullptr;
   }
   // objects of t, or in it, are constructed, not copied as bytes
   static bool cxxByCtor(Type* t) {
@@ -3453,7 +3484,7 @@ struct CParser {
       t = t->elem->plain();
     if (t->kind != Type::Struct)
       return false;
-    CStruct* cs = (CStruct*)t->sd;
+    CStruct* cs = cxxClassOf(t);
     if (cs->dtorFn || cs->copyCtor || cs->moveCtor || cxxNeedsMemberCtor(t))
       return true;
     for (const Field& f : cs->fields)
@@ -3533,6 +3564,8 @@ struct CParser {
     TempsOf temps(*this, true, true);
     return initializer(t, l, &pre);
   }
+  bool cxxInitUsesObj(CStruct* d, const Member_& x) const;
+  Expr* cxxDefaultConst(Type* t, const Loc& l);
   Expr* cxxTempAggregate(Type* t, const Loc& l) {
     TempsOf temps(*this);
     Vec<Stmt*> ss;

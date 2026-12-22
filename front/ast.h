@@ -361,6 +361,7 @@ struct StructDecl {
   Var* vtable = nullptr;
   u8 life = 0;  // needs a destructor: 0 unknown, 1 checking, 2 yes, 3 no
   Type* ty = nullptr;
+  StructDecl* partOf = nullptr;  // the C++ class whose base class part this is
   u64 size = 0;
   u32 align = 1;
   u32 natAlign = 0;  // of the members where the struct's own attribute raised align

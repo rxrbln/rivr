@@ -1403,6 +1403,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
     d->partTy->kind = Type::Struct;
     d->partTy->sd = pd;
     pd->ty = d->partTy;
+    pd->partOf = d;
   };
   for (u32 i = 0; i < d->members.n; i++) {
     Member_& x = d->members[i];
@@ -3932,12 +3933,12 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
     Expr* v = n < i->sub.n ? literal(x.ty, i->sub[n], l) : nullptr;
     flexInit = flex;
     if (!v && cxx && !d->isUnion && x.defInitTok && !x.isRef) {
-      TokPos saved = savePos();
-      CStruct* savedCls = curClass;
-      curClass = d;
-      at = x.defInitTok;
-      pendingGt = false;
-      inTmplArg = false;
+      if (cxxInitUsesObj(d, x)) {
+        if (!i->sub.n)
+          return zero(t, l);  // the default constructor's work
+        cError(l, "'%s' is initialized by other members, not supported next to given values", S(x.name));
+      }
+      MemberInitScope scope(*this, d, x);
       if (accept(T_ASSIGN)) {
         if (k() == T_LBRACE) {
           Type* mty = x.ty;
@@ -3949,9 +3950,9 @@ Expr* CParser::literal(Type* t, Init* i, const Loc& l) {
         Type* mty = x.ty;
         v = initializer(mty, l);
       }
-      curClass = savedCls;
-      restorePos(saved);
     }
+    if (!v && cxx && !d->isUnion && !x.isRef && cxxImplicitInit(x.ty))
+      v = literal(x.ty, A.make<Init>(), l);
     if (!v || (d->isUnion && i->which != (i32)n))
       continue;
     if (x.isBase) {
@@ -4042,6 +4043,35 @@ Expr* CParser::initializer(Type*& t, const Loc& l, Vec<Stmt*>* pre) {
     initPre.n = preMark;
   }
   return e;
+}
+
+// does the default initializer of d's member x name non-static members?
+bool CParser::cxxInitUsesObj(CStruct* d, const Member_& x) const {
+  for (u32 i = x.defInitTok; i < x.defInitEnd; i++) {
+    u16 before = toks[i - 1].k;
+    Sym s = toks[i].s;
+    if (toks[i].k != T_IDENT || before == T_DOT || before == C_ARROW || before == C_DCOLON)
+      continue;
+    if ((s < kw.n && kw[s] == K_this) || cxxFieldAt(d, s).m)
+      return true;
+    for (const CStruct* c = d; c; c = c->cxxBase)
+      for (const CxxFunc* f : c->methods)
+        if (f->name == s && f->member == MK_METHOD)
+          return true;
+  }
+  return false;
+}
+
+// the value of an object of static storage 'T x;', null unless T's implicit
+// constructor only applies constants
+Expr* CParser::cxxDefaultConst(Type* t, const Loc& l) {
+  if (!cxxImplicitInit(t) || cxxNeedsMemberDtor(t->plain()))
+    return nullptr;
+  u32 mark = initPre.n;
+  Expr* e = literal(t, A.make<Init>(), l);
+  bool dyn = initPre.n > mark;
+  initPre.n = mark;
+  return dyn || cxxOmits(e) ? nullptr : tryConstant(e);
 }
 
 Func* CParser::declareFunc(Declor& d, const Spec& sp) {
@@ -4758,6 +4788,12 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     needComplete(d.ty, d.loc);
     CStruct* cs = (CStruct*)d.ty->plain()->sd;
     bool hasArgs = k() == T_LPAREN || k() == T_LBRACE;
+    if (Expr* c = hasArgs || x->defined ? nullptr : cxxDefaultConst(d.ty, d.loc)) {
+      x->init = c;
+      x->defined = true;
+      v->mut = !d.cnst || d.ty->anyVol();
+      return;
+    }
     if (!aggregate(cs, 0) && (hasArgs || cs->defCtor || cs->ctorTmpls.n || cs->hasVptr)) {
       Vec<Expr*> cargs;
       bool fromBraced = false;
@@ -4828,12 +4864,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     };
     flexInit = !autoInit;
     if (braceInit) {
-      if (k(1) == T_RBRACE) {
-        at += 2;
-        x->init = zero(t, d.loc);
-      } else {
-        set(cxxStaticInit(t, d.loc, pre));
-      }
+      set(cxxStaticInit(t, d.loc, pre));
     } else {
       set(autoInit ? autoInit : cxx ? cxxStaticInit(t, d.loc, pre)
                                     : initializer(t, d.loc));
@@ -5061,6 +5092,11 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       needComplete(d.ty, d.loc);
       CStruct* cs = (CStruct*)d.ty->plain()->sd;
       bool hasInit = autoInit || k() == T_ASSIGN || k() == T_LPAREN || k() == T_LBRACE;
+      if (Expr* c = hasInit ? nullptr : cxxDefaultConst(d.ty, d.loc)) {
+        v->align = sp.align;
+        addGlobal(v, c);
+        return;
+      }
       if (cs->hasUserCtor || (!hasInit && (cs->defCtor || cs->hasVptr))) {
         v->mut = true;
         v->align = sp.align;
@@ -5105,7 +5141,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     Expr* init = nullptr;
     bool dynInit = false;
     Vec<Stmt*> initPre;
-    if (autoInit || accept(T_ASSIGN)) {
+    if (autoInit || accept(T_ASSIGN) || (cxx && k() == T_LBRACE)) {
       flexInit = !autoInit;
       Expr* raw = autoInit ? autoInit : cxx ? cxxStaticInit(d.ty, d.loc, initPre)
                                             : initializer(d.ty, d.loc);
@@ -5119,24 +5155,6 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
         init = constant(raw);
         if ((d.cnst || sp.isConstexpr) && !d.ty->anyVol() && init->k == EK::Int)
           v->value = init;
-      }
-    } else if (cxx && accept(T_LBRACE)) {
-      v->ty = e->ty = d.ty;
-      v->mut = !d.cnst || d.ty->anyVol();
-      if (accept(T_RBRACE)) {
-        init = zero(d.ty, d.loc);
-      } else {
-        Expr* raw = cxxStaticInit(d.ty, d.loc, initPre);
-        expect(T_RBRACE);
-        if (initPre.n || cxxOmits(raw) || !isStaticConstExpr(raw)) {
-          dynInit = true;
-          v->mut = true;
-          init = raw;
-        } else {
-          init = constant(raw);
-          if ((d.cnst || sp.isConstexpr) && !d.ty->anyVol() && init->k == EK::Int)
-            v->value = init;
-        }
       }
     }
     needComplete(v->ty, d.loc);

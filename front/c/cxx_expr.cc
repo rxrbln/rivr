@@ -87,6 +87,7 @@ void CParser::members(CStruct* d, bool structPacked) {
             at++;
           }
         }
+        x.defInitEnd = at;
       }
       d->members.push(x);
     } while (accept(T_COMMA));
@@ -3412,13 +3413,14 @@ Expr* CParser::cxxEvalDefaultArg(const CxxParam& p, CxxFunc* cf, const Loc& call
   u32 saved = at;
   CStruct* savedCls = curClass;
   CxxScope* savedNs = curNs;
+  u32 savedBase = fnBaseDepth;
   Loc savedSite = srcLocSite;
   if (!srcLocSite.line && callLoc.line)
     srcLocSite = callLoc;
   u32 mark = enter();
   if (cf) {
-    if (cf->owner || cf->friendClass)
-      curClass = cf->owner ? cf->owner : cf->friendClass;
+    fnBaseDepth = depth;  // no names of the caller
+    curClass = cf->owner ? cf->owner : cf->friendClass;
     if (cf->scope)
       curNs = cf->scope;
     if (cf->owner && cf->owner->tmplBindings.n)
@@ -3432,6 +3434,7 @@ Expr* CParser::cxxEvalDefaultArg(const CxxParam& p, CxxFunc* cf, const Loc& call
   Expr* e = k() == T_LBRACE ? cxxBracedExpr(p.ty, loc()) : assignment();
   leave(mark);
   at = saved;
+  fnBaseDepth = savedBase;
   curClass = savedCls;
   curNs = savedNs;
   srcLocSite = savedSite;
