@@ -311,8 +311,16 @@ TARGETS="x86-64 ppc" make test               # run compiler & runtime test suite
 make test                                    # run all targets (natively or under qemu)
 make test-all                                # full sweep across -O0, -O1, -O2, -O3
 make test-tools                              # test the Unix tool ports against recorded and local results
+make test-posix                              # shared POSIX.1-2024 utility cases
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
+
+`make test-posix` builds the host utilities and runs `tests/posix/cases.sh`.
+The same script runs on krnl with the utility directory, shell path and
+scratch directory as arguments. Each case checks stdout byte for byte,
+diagnostic presence and exit status. `XFAIL` records a known deviation.
+A different failure or an unexpected pass (`XPASS`) fails the run. Remove
+the known result when the fix passes on both targets.
 
 The optimizer checks in `tests/opt/` require successful compilation and
 matching test functions in each requested listing, even for negative
