@@ -16,6 +16,7 @@
 // warning: use of pointer after 'free'
 // warning: double free of pointer
 // warning: pointer dereferenced before null check
+// runtime
 [4]u8 gbuf;
 volatile isize gfree = 0;
 

@@ -3,7 +3,7 @@
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
-ulimit -d "${RIVR_MEMLIMIT:-2097152}"
+ulimit -d "${RIVR_MEMLIMIT:-2097152}" || :  # not on Windows
 bin=${1:-${RIVR:-build/rivr}}
 rivr() { timeout "${RIVR_TIMEOUT:-300}" "$bin" "$@"; }
 fail() { echo "discovery: $*" >&2; exit 1; }

@@ -3,7 +3,8 @@
 // closed descriptor fail with -EBADF, files open (or -ENOENT), read,
 // write and close (twice: -EBADF), memory from alloc is usable and
 // returned by free, pages map, protect and unmap (a misaligned address is
-// -EINVAL)
+// -EINVAL); Wine opens the host's /dev/zero
+// not-on: wine
 // modes: jit
 const i64 PAGE = 4096, MAPPED = 2 * PAGE;
 

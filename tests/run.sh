@@ -444,8 +444,8 @@ run_all() {
 		[ -f tests/$TARGET.tests ] && ! grep -qx "$n" tests/$TARGET.tests && continue
 		only=$(sed -n 's,^// only: *,,p' $t)
 		[ -n "$only" ] && case " $only " in *" $TARGET "*) ;; *) continue ;; esac
-		# "// not-on: TARGET ..." leaves it out there
-		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
+		# "// not-on: TARGET ..." leaves it out there, also a runner (wine)
+		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*|*" ${RUN:-native} "*) continue ;; esac
 		[ -n "$MODE" ] && [ -z "$ALL_MODES$ALL" ] && ! sed -n 's,^// modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
 		# "// not-modes: MODE ..." leaves it out of those, also with ALL_MODES
 		[ -n "$MODE" ] && sed -n 's,^// not-modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
@@ -532,7 +532,9 @@ part_plain() {
 		[ -e "$t" ] || continue
 		n=warn-$(basename $t .rv)
 		flags=$(sed -n 's,^// flags: *,,p' $t)
-		if ! $RIVR --target $TARGET $OPT $flags $t -o $OUT/$n 2> $OUT/$n.cerr; then
+		rt=
+		grep -q "^// runtime$" $t && rt="lib/sys/$TARGET.rv lib/std.rv"
+		if ! $RIVR --target $TARGET $OPT $flags $rt $t -o $OUT/$n 2> $OUT/$n.cerr; then
 			echo "FAIL $TARGET $OPT $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
 		fi
 		if ! expect_diags $t warning $OUT/$n.cerr; then
@@ -839,6 +841,8 @@ part_jit() {
 		else
 			echo "FAIL $TARGET $OPT jit emit-ir"; cat $OUT/ir_jit.err; fail=$((fail+1))
 		fi
+		# (Windows has no C headers of its own)
+		case $TARGET in *-windows) summary "$TARGET $OPT jit"; return ;; esac
 		if $RIVR --jit --target $TARGET $OPT -lc -lm tests/c/libc.c -- a > $OUT/jit-libc.out 2> $OUT/jit-libc.err \
 			&& $RIVR --target $TARGET $OPT -lc -lm tests/c/libc.c -o $OUT/aot-libc 2>> $OUT/jit-libc.err \
 			&& $OUT/aot-libc a > $OUT/aot-libc.out \
@@ -1047,13 +1051,15 @@ else
 	mkfifo $D/done && exec 3<> $D/done || exit 1
 	# a job is this script in a session of its own (no terminal), its wrapper
 	# ends it with all its processes and reports its end
+	# (a plain process where the system has no setsid: Git Bash, macOS)
+	command -v setsid > /dev/null || setsid() { shift; exec "$@"; }
 	trap 'k=0; while [ $k -lt $started ]; do k=$((k+1)); eval p=\$pid$k; [ -n "$p" ] && kill $p; done 2> /dev/null; wait; exit 130' INT TERM HUP
 	started=0 running=0 ended=0
 	while [ $ended -lt $# ]; do
 		while [ $running -lt $JOBS ] && [ $started -lt $# ]; do
 			started=$((started+1))
 			eval j=\${$started}
-			( trap 'kill -TERM -$! 2> /dev/null; exit 1' INT TERM HUP
+			( trap 'kill -TERM -$! 2> /dev/null || kill $!; exit 1' INT TERM HUP
 				RIVR="$RIVR_BIN" RIVR_JOB=$j RIVR_RES=$D/$started.res setsid -w tests/${0##*/} > $D/$started.log 2>&1 < /dev/null 3>&- &
 				wait $!; echo $started >&3 ) &
 			eval pid$started=$!

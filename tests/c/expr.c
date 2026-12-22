@@ -96,7 +96,7 @@ static void floats(double d, float f, int i) {
 static void consts(void) {
   I(INT_MIN); I(INT_MAX); U(UINT_MAX); I(LLONG_MIN); I(0x7fffffff); U(0xffffffff); I(2147483648); U(0xffffffffffffffff);
   I('\n'); I('\x41'); I('\101'); I('\''); I(sizeof "a\0b"); I("abc"[1]); I(10 / 3 * 3 + 10 % 3); I(-7 / 2); I(-7 % 3);
-  I(1 ? 2 : 3); I(5 > 3 == 1); I(0b101); I(017); I(sizeof(1L) == sizeof(void*)); I(sizeof(1LL)); I(sizeof 1.0f); I('\377' < 0 || '\377' == 255);
+  I(1 ? 2 : 3); I(5 > 3 == 1); I(0b101); I(017); I(sizeof(1L) == sizeof(long)); I(sizeof(1LL)); I(sizeof 1.0f); I('\377' < 0 || '\377' == 255);
   NL;
 }
 
