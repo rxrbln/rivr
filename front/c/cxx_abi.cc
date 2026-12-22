@@ -1096,11 +1096,14 @@ void CParser::cxxMemInitName(CStruct* d, CxxMemInit& mi) {
 
 // value-initialization [dcl.init.general]/9: without a provided default
 // constructor the object is zeroed before the default one runs
-void CParser::cxxValueInit(CStruct* d, Expr* ptr, const Loc& l, Vec<Stmt*>& to) {
+bool CParser::cxxZeroed(const CStruct* d) {
   for (const CxxFunc* c : d->ctors)
-    if (!c->isImplicit && !c->isDefaulted && (!c->params.n || c->params[0].defStart))
-      return;
-  if (!d->isEmptyClass)
+    if (c->owner == d && !c->isImplicit && !c->isDefaulted && (!c->params.n || c->params[0].defStart))
+      return false;
+  return !d->isEmptyClass;
+}
+void CParser::cxxValueInit(CStruct* d, Expr* ptr, const Loc& l, Vec<Stmt*>& to) {
+  if (cxxZeroed(d))
     to.push(store(partOf(deref(ptr, l)), zero(cxxPartTy(d), l)));
 }
 

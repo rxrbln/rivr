@@ -1133,6 +1133,8 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
             Expr* rptr = cxxBindRef(found->args[0], mb.ty, mb.isConst, prologue, found->loc, mb.isRvalRef);
             prologue.push(store(fld, rptr));
           } else if (mb.ty->plain()->kind == Type::Struct) {
+            if (!found->args.n)
+              cxxValueInit((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), found->loc, prologue);
             cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), const_cast<Vec<Expr*>&>(found->args), found->loc, prologue, false, found->braced);
           } else if (mb.ty->plain()->kind == Type::Array) {
             Type* aty = mb.ty->plain();
@@ -1372,7 +1374,7 @@ void CParser::cxxEmitMemberDefInit(const Member_& mb, Expr* fld, Vec<Stmt*>& out
       Vec<Expr*> args;
       cxxParseArgList(args, nullptr, nullptr, T_RBRACE);
       expect(T_RBRACE);
-      cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), args, l, out);
+      cxxConstruct((CStruct*)mb.ty->plain()->sd, addrOf(fld, types.ptr(mb.ty->plain())), args, l, out, false, true);
     } else {
       Type* mty = mb.ty;
       Expr* lit = initializer(mty, l, &out);
@@ -1385,7 +1387,9 @@ void CParser::cxxEmitMemberDefInit(const Member_& mb, Expr* fld, Vec<Stmt*>& out
   restorePos(saved);
 }
 
-void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf) {
+// the default constructor, or the one that passes its parameters to that of the
+// class byBase, 'by' [class.inhctor.init]
+void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf, CxxFunc* by, CStruct* byBase) {
   Func* f = cxxPartFn(cf);
   f->checked = true;
   cf->defined = true;
@@ -1414,6 +1418,26 @@ void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf) {
   VttScope vs(*this);
   if (f != cf->fn)
     cxxVttParam(cf, fps, ss);
+  Vec<Expr*> given;
+  if (by)
+    for (const CxxParam& p : by->params) {
+      bool ptr = cxxByHiddenPtr(p);
+      Var* v = newVar(strtab.internf("__arg_%u", statics++), ptr ? types.ptr(p.ty->plain()) : p.ty->plain(), d->loc);
+      v->param = true;
+      q.name = v->name;
+      q.var = v;
+      fps.push(q);
+      Expr* e = nameOf(v, d->loc);
+      if (ptr)
+        e = deref(e, d->loc);
+      e->cXval = !p.isRef || p.isRvalRef;
+      e->cConst = p.isConst;
+      e->cPtrConst = p.ptrConst;
+      e->cRank = p.rank;
+      if (p.enumScope)
+        setExprEnum(e, p.enumScope->name);
+      given.push(e);
+    }
   f->params = A.slice(fps);
   if (f != cf->fn)
     cxxWholeFn(cf);
@@ -1457,7 +1481,24 @@ void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf) {
   };
   auto construct = [&](CStruct* b, Expr* ptr, Expr* vtt, Vec<Stmt*>& to) {
     Vec<Expr*> none;
-    if (b->defCtor || b->ctorTmpls.n || b->hasVptr)
+    if (b == byBase) {
+      // a class parameter is passed on, not copied
+      cxxDefineUsed(by);
+      CxxFunc pass;
+      pass.fn = by->fn;
+      pass.partFn = cxxPartFn(by);
+      pass.name = by->name;
+      pass.owner = by->owner;
+      pass.member = MK_CTOR;
+      pass.retTy = types.tvoid;
+      pass.defined = true;
+      for (const CxxParam& p : by->params) {
+        pass.params.push(p);
+        if (!p.isRef && cxxByHiddenPtr(p))
+          pass.params.back().isRef = pass.params.back().isRvalRef = true;
+      }
+      to.push(exprStmt(cxxCallFunc(&pass, ptr, given, d->loc, true, vtt)));
+    } else if (b->defCtor || b->ctorTmpls.n || b->hasVptr)
       cxxConstruct(b, ptr, none, d->loc, to, true, false, vtt);
   };
   for (CStruct* v : virt) {
@@ -1509,6 +1550,50 @@ void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf) {
   thisVar = savedThis;
   curClass = savedCls;
   fn = savedFn;
+}
+
+// the constructor of d that is inherited from a base class, 'by' is that one
+CxxFunc* CParser::cxxInheritCtor(CStruct* d, CxxFunc* by) {
+  if (by->owner == d)
+    return by;
+  for (const auto& p : d->inherited)
+    if (p.first == by)
+      return p.second;
+  CStruct* base = nullptr;
+  for (const CStruct::BaseSub& b : d->cxxBases)
+    if (b.base == by->owner || isBaseOf(by->owner, b.base))
+      base = b.base;
+  if (by->isVariadic || !base)
+    cError(d->loc, "inheriting this constructor of '%s' is not supported", S(by->owner->name));
+  CxxFunc* direct = cxxInheritCtor(base, by);
+  CxxFunc* cf = A.make<CxxFunc>();
+  cf->name = d->name;
+  cf->scope = d->scope;
+  cf->owner = d;
+  cf->member = MK_CTOR;
+  cf->retTy = types.tvoid;
+  cf->loc = d->loc;
+  cf->mangled = strtab.internf("%s_inherited_%u", S(d->name), statics++);
+  Vec<Type*> ps;
+  ps.push(types.ptr(d->ty));
+  for (const CxxParam& p : by->params) {
+    cf->params.push(p);
+    ps.push(cxxByHiddenPtr(p) ? types.ptr(p.ty->plain()) : p.ty->plain());
+  }
+  Func* f = cf->fn = A.make<Func>();
+  f->name = cf->mangled;
+  f->loc = d->loc;
+  f->pub = false;
+  f->inlineHint = true;
+  f->ty = types.fn(types.tvoid, ps);
+  f->ret = types.tvoid;
+  d->inherited.push(makePair(by, cf));
+  SavedFnState sv(*this, true, true);
+  u32 mark = enter();
+  fnBaseDepth = depth;
+  cxxEmitSynthCtorBody(d, cf, direct, base);
+  leave(mark);
+  return cf;
 }
 
 void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
@@ -2739,8 +2824,23 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
   for (const CStruct::BaseSub& bs : d->cxxBases)
     if (bs.base->defCtor)
       anyBaseDefCtor = true;
-  bool needSynthCtor = !d->hasUserCtor && (d->hasVptr || anyBaseDefCtor);
-  if (!needSynthCtor && !d->hasUserCtor)
+  // inherited constructors do not replace it, those with an own one's parameters are hidden
+  bool ownCtor = false;
+  for (const CxxFunc* c : d->ctors)
+    ownCtor |= c->owner == d;
+  for (const CxxFuncTmpl* c : d->ctorTmpls)
+    ownCtor |= c->owner == d;
+  u32 kept = 0;
+  for (u32 i = 0; i < d->ctors.n; i++) {
+    bool hidden = false;
+    for (const CxxFunc* o : d->ctors)
+      hidden |= o->owner == d && d->ctors[i]->owner != d && cxxSameSig(o, d->ctors[i]);
+    if (!hidden)
+      d->ctors[kept++] = d->ctors[i];
+  }
+  d->ctors.resize(kept);
+  bool needSynthCtor = !ownCtor && (d->hasVptr || anyBaseDefCtor);
+  if (!needSynthCtor && !ownCtor)
     for (const Member_& mb : dataMembers) {
       if (mb.defInitTok || (!mb.isRef && cxxNeedsMemberCtor(mb.ty->plain())))
         needSynthCtor = true;
@@ -2995,13 +3095,15 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
             continue;
           Vec<Expr*> cargs;
           cargs.push(cxxListExpr(il, args, l));
-          out.push(exprStmt(cxxCallFunc(ctor, objPtr, cargs, l, true, vtt)));
+          out.push(exprStmt(cxxCallFunc(cxxInheritCtor(d, ctor), objPtr, cargs, l, true, vtt)));
           return;
         }
       }
     }
   }
   if (!args.n) {
+    if (fromBraced)
+      cxxValueInit(d, objPtr, l, out);
     if (d->defCtor) {
       Vec<Expr*> none;
       out.push(exprStmt(cxxCallFunc(d->defCtor, objPtr, none, l, true, vtt)));
@@ -3031,6 +3133,11 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
           args[0]->ty->plain()->kind == Type::Struct)
         if (Expr* cv = cxxTryConvOp(args[0], d->ty, true, l); cv && cxxInitFrom(d, objPtr, cv, l, out, isBaseSubobj, vtt))
           return;
+      if (ctor->owner != d) {
+        while (args.n < ctor->params.n)
+          args.push(cxxEvalDefaultArg(ctor->params[args.n], ctor, l));
+        ctor = cxxInheritCtor(d, ctor);
+      }
       out.push(exprStmt(cxxCallFunc(ctor, objPtr, args, l, true, vtt)));
       return;
     }
@@ -3460,9 +3567,14 @@ void CParser::cxxInitAs(Expr* dst, Expr* e, const Loc& l, Vec<Stmt*>& to) {
   }
   Var* built = nullptr;
   auto part = [&](Expr* d, Expr* x, u64 k) {
-    if (cxxOmitted(d->ty, x))
+    if (cxxOmitted(d->ty, x)) {
+      Type* one = d->ty->plain();
+      while (one->kind == Type::Array)
+        one = one->elem->plain();
+      if (cxxZeroed((CStruct*)one->sd))
+        plain(d, zero(d->ty, l));
       cxxConstructMember(d->ty->plain(), d, out, l);
-    else if (x)
+    } else if (x)
       cxxInitAs(d, x, l, out);
     else
       plain(d, zero(d->ty, l));
@@ -3952,12 +4064,10 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
     // C++11 inheriting constructors: using Base::Base;
     CStruct* base = sc->cls;
     for (CxxFunc* bc : base->ctors) {
-      if (bc == base->copyCtor || bc == base->moveCtor)
+      if (bc == base->copyCtor || bc == base->moveCtor || !bc->params.n)
         continue;
       curClass->ctors.push(bc);
       curClass->hasUserCtor = true;
-      if (bc == base->defCtor && !curClass->defCtor)
-        curClass->defCtor = bc;
     }
     for (CxxFuncTmpl* bt : base->ctorTmpls) {
       curClass->ctorTmpls.push(bt);

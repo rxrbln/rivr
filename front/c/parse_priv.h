@@ -443,7 +443,8 @@ struct CStruct : StructDecl {
   u8 baseAccess = 0;
   Vec<BaseSub> cxxBases;
   Vec<CxxFunc*> methods;
-  Vec<CxxFunc*> ctors;
+  Vec<CxxFunc*> ctors;  // with inherited ones of a base class
+  Vec<Pair<CxxFunc*, CxxFunc*>> inherited;  // constructors of bases, and this class's by them
   Vec<CxxFuncTmpl*> ctorTmpls;
   Vec<CxxFunc*> convOps;
   Vec<CxxFuncTmpl*> convOpTmpls;
@@ -3135,7 +3136,9 @@ struct CParser {
   }
   void cxxCollectMethods(CStruct* d, Sym s, Vec<CxxFunc*>& out, Vec<CxxFuncTmpl*>* outTmpls = nullptr);
   void cxxEmitMemberDefInit(const Member_& mb, Expr* fld, Vec<Stmt*>& out, const Loc& l);
-  void cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf);
+  void cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf, CxxFunc* by = nullptr, CStruct* byBase = nullptr);
+  CxxFunc* cxxInheritCtor(CStruct* d, CxxFunc* by);
+  static bool cxxZeroed(const CStruct* d);
   void cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf);
   bool cxxNeedsMemberMoveCtor(Type* t) const {
     if (t->kind == Type::Array)
@@ -3522,7 +3525,7 @@ struct CParser {
     Vec<Stmt*> ss;
     Var* tmp = newVar(strtab.internf("__tmp_%u", statics++), d->ty, l);
     tmp->mem = true;
-    bool zeroed = !args.n && !d->hasUserCtor;
+    bool zeroed = !args.n && !fromBraced && cxxZeroed(d);
     tempArgs.set(tmp->name, A.make<TempArgs>(TempArgs{{}, nullptr, A.slice(args), fromBraced, zeroed}));
     ss.push(let(tmp, zeroed ? zero(d->ty, l) : nullptr, l));
     cxxConstruct(d, addrOf(nameOf(tmp, l), types.ptr(d->ty)), args, l, ss, false, fromBraced);
