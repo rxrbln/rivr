@@ -1898,9 +1898,12 @@ void X86::afterAlloc(MFunc& f) {
       MInst& m = mb.insts[k];
       if (k + 1 < mb.insts.n && m.op == P_MV && !m.flags && m.nd == 1 && m.nu == 1 && m.r[0] != m.r[1] &&
           m.r[0] < 16 && m.r[1] < 16 && m.aux <= 1) {
-        MInst& nx = mb.insts[k + 1];
+        u32 j = k + 1;
+        while (j + 1 < mb.insts.n && (mb.insts[j].flags & MF_DBG))
+          j++;
+        MInst& nx = mb.insts[j];
         u32 d = m.r[0], s = m.r[1];
-        if (!live[k + 1] && !nx.flags && !nx.sym && nx.nd == 1 && nx.r[0] == d && nx.r[1] == d &&
+        if (!live[j] && !nx.flags && !nx.sym && nx.nd == 1 && nx.r[0] == d && nx.r[1] == d &&
             nx.aux <= 1 && (!m.aux || nx.aux == 1)) {
           MInst lea = {};
           lea.op = LEA;
@@ -1945,8 +1948,15 @@ void X86::afterAlloc(MFunc& f) {
             ok = true;
           }
           if (ok) {
+            // debug values in the copy's register are in its source
+            for (k++; k < j; k++) {
+              MInst v = mb.insts[k];
+              for (u32 p = 0; p < dbgPieces(v); p++)
+                if (dbgKind(v, p) == DK_REG && v.r[p] == d)
+                  v.r[p] = s;
+              mb.insts[out++] = v;
+            }
             mb.insts[out++] = lea;
-            k++;
             continue;
           }
         }

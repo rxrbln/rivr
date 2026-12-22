@@ -1,0 +1,24 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// a copy and the shift or addition after it become one lea on x86, also with
+// the debug marker of a variable between them (-g never changes the code)
+import lib.testing;
+
+volatile u64 seed = 1000;
+
+fn u64 same(u64 x) return x;
+fn u64 inc(u64 x) return x + 1;
+const [2]fn u64(u64) Fns = [same, inc];
+
+fn u64 halves(u64 h, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        h = h / (Fns[i & 1](b[i]) | 1);
+        h <<= 1;
+    }
+    h
+}
+
+fn main() {
+    [3]u64 b = [3, 4, 6];
+    printf("%u\n", halves(seed, &b[0], 3));
+}
