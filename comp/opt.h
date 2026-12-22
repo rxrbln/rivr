@@ -525,6 +525,7 @@ struct Opt : OptEpochs {
   bool memoryAt(KnownMem& km);
   bool unroll(Block* H);
   bool splitTrips();
+  bool peelShort(Block* H);
   bool unrollLoops();
   bool recognizeCrc32Bit(bool& hasCrc);
   bool widenCrc32Loops();

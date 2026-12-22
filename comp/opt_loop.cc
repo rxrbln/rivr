@@ -1318,6 +1318,102 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
   return true;
 }
 
+// A counted loop of a few steps with branches in its body, which unroll's
+// single paths do not follow, runs as copies of the whole body ahead of the
+// loop, which is left with its last test, decided.
+RIVR_NOINLINE bool Opt::peelShort(Block* H) {
+  const u32 MAXTRIPS = 4, MAXOPS = M.level >= 3 ? 128 : 64;
+  if (lean() || !M.unroll)
+    return false;
+  if (stale) {
+    dominators();
+    stale = false;
+  }
+  Loop L;
+  if (!loopAt(H, L) || !L.P || L.latches.n != 1)
+    return false;
+  Block *T = nullptr, *latch = L.latches[0];
+  u32 ops = 0;
+  for (Block* b : L.blocks) {
+    Inst* t = b->term();
+    if (b->rem || !t || (t->op != Op::Br && t->op != Op::CondBr) || (b != H && irLoopHeader(f, b)))
+      return false;
+    for (Block* s : b->succs)
+      if (!L.in[s->id]) {
+        if (T)
+          return false;
+        T = b;
+      }
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op == Op::Phi || i->op == Op::DbgValue || isC(i))
+        continue;
+      if (isMemEffect(i->op) || i->op == Op::VLen || isVecTy(i->ty))
+        return false;
+      ops++;
+    }
+  }
+  if (!T || !dominates(T, latch))
+    return false;
+  // the test compares a counter from a constant, or its next value, with a constant
+  Inst *t = T->term(), *c = t->args[0];
+  if (!isCmp(c->op) || c->args[0]->ty != IT_W)
+    return false;
+  u32 s = isC(c->args[0]);
+  Inst *v = c->args[s], *ext = v->op == Op::SExt || v->op == Op::ZExt ? v : nullptr;
+  Inst* iv = ext ? v->args[0] : v;
+  if (iv->op != Op::Phi)
+    iv = iv->args.n ? iv->args[0] : iv;
+  if (!isC(c->args[1 - s]) || iv->op != Op::Phi || iv->bb != H || !isC(iv->args[L.pk]))
+    return false;
+  Inst *next = iv->args[1 - L.pk], *wrap = next->op == Op::SExt || next->op == Op::ZExt ? next : nullptr;
+  Inst* add = wrap ? wrap->args[0] : next;
+  i64 step;
+  if (H->preds.n != 2 || !irMatchConstStep(add, iv, step) || (v != iv && v != add && v != wrap && (!ext || (ext->args[0] != iv && ext->args[0] != add))))
+    return false;
+  auto extend = [](Inst* e, i64 x) { return e ? extConst(x, (u32)e->imm, e->op == Op::SExt) : x; };
+  u32 trips = 0;
+  for (i64 x = iv->args[L.pk]->imm;; trips++) {
+    i64 y = canonW((i64)((u64)x + (u64)step), M.wordBits), r;
+    i64 z = extend(ext, v == iv || (ext && ext->args[0] == iv) ? x : y), k = c->args[1 - s]->imm;
+    if (!foldBinary(c->op, IT_W, s ? k : z, s ? z : k, M.wordBits, r, (u32)c->imm))
+      return false;
+    if (!L.in[decided(t, r)->id])
+      break;
+    if (trips == MAXTRIPS)
+      return false;
+    x = extend(wrap, y);
+  }
+  if (ops * (trips + (T == latch)) > MAXOPS)
+    return false;
+  for (u32 n = 0; n < trips; n++) {
+    Block *P = L.P, *P2 = blockAfter(P);
+    f->emitEnd(P2, Op::Br, IT_VOID, P->term()->loc);
+    Vec<Block*> cb;
+    cloneLoop(L.blocks, H, L.pk, P2, cb);
+    moveEdge(f, P, H, P2);
+    Block *H2 = nullptr, *last = nullptr;
+    for (u32 q = 0; q < cb.n; q++) {
+      H2 = L.blocks[q] == H ? cb[q] : H2;
+      last = L.blocks[q] == latch ? cb[q] : last;
+    }
+    // the copy goes on to the loop
+    Vec<Inst*> vals;
+    for (Inst* x : H2->insts)
+      if (!x->dead && x->op == Op::Phi)
+        vals.push(x->args[H2->preds[0] == last ? 0 : 1]);
+    moveEdge(f, last, H2, H);
+    u32 q = 0;
+    for (Inst* x : H->insts)
+      if (!x->dead && x->op == Op::Phi)
+        addArg(x, vals[q++]);
+    L.P = last;
+    L.pk = H->preds.n - 1;
+  }
+  f->cfgEpoch++;
+  stale = changed = true;
+  return true;
+}
+
 // The bound of a short counted loop is a phi of constants in J, a join
 // before it: the blocks J dominates are copied per predecessor of J, where
 // the loop's trips and the tests of J's other constants are decided. Their
@@ -1494,7 +1590,7 @@ bool Opt::unrollLoops() {
         }
       if (!back)
         continue;
-      if (unroll(h)) {
+      if (unroll(h) || peelShort(h)) {
         roundAny = true;
         any = true;
       }
