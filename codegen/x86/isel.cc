@@ -4490,10 +4490,13 @@ struct Sel : ISel {
     case ::Op::ShrL:
     case ::Op::ShrA: {
       int k = (int)i->op - (int)::Op::Shl;
-      u32 ra = reg(a);
+      // of an extended word, where the low half is read: the 32-bit shift needs no extension
+      bool w32 = !m32 && isC(b) && (u64)b->imm < 32 && a->op == (k == 1 ? ::Op::ZExt : ::Op::SExt) && k && a->imm == 32 &&
+                 realUsers(a) == 1 && inReg(a->args[0]) && low32(i);
+      u32 ra = reg(w32 ? a->args[0] : a);
       if (isC(b)) {
         putMv(v(i), ra);
-        put2i((u16)(SHLI + k), v(i), b->imm & (M.wordBits - 1));
+        put2i((u16)(SHLI + k), v(i), b->imm & (M.wordBits - 1)).aux = w32;
       } else if (bmi2()) {
         // BMI2: three operands, the count in any register
         putR((u16)(SHLX + k), v(i), ra, reg(count(b)));

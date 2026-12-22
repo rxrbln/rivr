@@ -7107,8 +7107,10 @@ bool Opt::narrowCompares() {
       };
       if (a->op == Op::And && (bit(a->args[0]) || bit(a->args[1])))
         continue;
-      bool s = extendedFrom(a, 32, true) && extendedFrom(b, 32, true);
-      bool z = !s && extendedFrom(a, 32, false) && extendedFrom(b, 32, false);
+      auto fits = [&](bool sign) {
+        return (extendedFrom(a, 32, sign) || bounds(a).fits(32, sign)) && (extendedFrom(b, 32, sign) || bounds(b).fits(32, sign));
+      };
+      bool s = fits(true), z = !s && fits(false);
       // range check (x + c) <u k or <=u k (or swapped) where x is 32-bit
       // extended and [lo, hi] fits in its 32-bit range: 32-bit compare matches
       auto range32 = [&](Inst* sum, Inst* kc, bool strict) {
@@ -9047,6 +9049,10 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     if (o.hoistInvariants())
       irCleanup(f, false);
     o.placeLate();
+    if (o.narrowCompares()) {  // of expanded minima
+      o.narrow();
+      irCleanup(f, false);
+    }
   }
   // the edge blocks kept for slot ends are bypassed where they are empty now
   Vec<u8> emptied;
