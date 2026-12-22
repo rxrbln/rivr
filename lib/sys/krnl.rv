@@ -62,6 +62,8 @@ pub const u32 KRNL_OPEN_EXCLUSIVE = 32;
 pub const u32 KRNL_CREATE_MODE = 64;
 pub const u32 KRNL_CREATE_MODE_SHIFT = 8;
 pub const u32 KRNL_STAT_NOFOLLOW = 1;
+pub const u32 KRNL_STAT_MODE = 4;
+pub const u32 KRNL_STAT_MODE_VALID = 4096;
 
 // krnl abi::PositionOp
 const u32 KRNL_POSITION_HOLD = 1;

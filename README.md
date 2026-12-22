@@ -251,6 +251,10 @@ real and monotonic time. It requires krnl support for `kSqeFlagWaitReply`,
 exclusive creation, creation modes, no-follow stat and packed `kSpawnArgv`
 arguments. Child processes inherit the kernel environment.
 
+On krnl, `statx` uses permission bits supplied by the filesystem through
+`kStatMode`, so shell PATH searches respect NFS execute bits. On kernels
+without this extension the existing boot and ext2 lookups still apply.
+
 On krnl, `statfs` reads block and inode counts from `/ext2/.statfs` for
 ext2 and sector and inode counts from `/fs/statfs` for KPFS. As in the
 shell, `df` without a path reports KPFS. Use `df /ext2` or `df -i /ext2`
