@@ -1420,7 +1420,117 @@ struct Inliner {
     }
   }
 
+  // parameters of private functions that every call passes the same constant
+  // are that constant (interprocedural constant propagation: Callahan, Cooper,
+  // Kennedy and Torczon, SIGPLAN 1986), also through calls of its own
+  RIVR_NOINLINE void constantParams() {
+    u32 nf = M.funcs.n;
+    Vec<u8> known;
+    for (IRFunc* f : M.funcs)
+      known.push(!f->exported && !f->weak && f->blocks.n &&
+                 !(f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>"));
+    for (const Global& gl : M.globals)
+      for (const GlobalRef& r : gl.refs)
+        if (r.func)
+          known[r.index] = 0;
+    for (IRFunc* f : M.funcs)
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Func)
+            known[(u32)i->imm] = 0;
+    // a parameter: the arguments not known to be its constant v, and the
+    // parameters it is passed on to
+    struct Param {
+      Inst* p;
+      u32 fn, at, open, to;
+      i64 v;
+      bool has, no;
+    };
+    struct Edge {
+      u32 to, next;
+    };
+    Vec<Param> ps;
+    Vec<Edge> edges;
+    Vec<u32> first, ids, wl;
+    for (IRFunc* f : M.funcs) {
+      first.push(ps.n);
+      if (known[f->index])
+        for (Block* b : f->blocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && i->op == Op::Arg)
+              ps.push(Param{i, f->index, (u32)i->imm, 0, ~0u, 0, false, i->aux != 0});
+    }
+    first.push(ps.n);
+    auto meet = [](Param& q, i64 v) {
+      q.no |= q.has && q.v != v;
+      q.has = true;
+      q.v = v;
+    };
+    for (IRFunc* f : M.funcs) {
+      ids.assign(f->nextId, ~0u);
+      for (u32 k = first[f->index]; k < first[f->index + 1]; k++)
+        ids[ps[k].p->id] = k;
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op != Op::Call)
+            continue;
+          u32 g = (u32)i->imm;
+          for (u32 k = first[g]; k < first[g + 1]; k++) {
+            Param& q = ps[k];
+            Inst* a = q.at < i->args.n ? i->args[q.at] : nullptr;
+            if (a && f->index == g && a->op == Op::Arg && (u32)a->imm == q.at)
+              continue;
+            if (a && a->op == Op::Const && a->ty == q.p->ty) {
+              meet(q, a->imm);
+            } else if (a && a->op == Op::Arg && a->ty == q.p->ty && ids[a->id] != ~0u) {
+              Param& from = ps[ids[a->id]];
+              edges.push(Edge{k, from.to});
+              from.to = edges.n - 1;
+              q.open++;
+            } else {
+              q.no = true;
+            }
+          }
+        }
+    }
+    Vec<u8> touched;
+    touched.assign(nf, 0);
+    auto settle = [&](u32 k) {
+      Param& q = ps[k];
+      if (q.open || !q.has || q.no)
+        return;
+      q.p->op = Op::Const;
+      q.p->imm = q.v;
+      q.p->size = 0;
+      q.p->sign = false;
+      touched[q.fn] = 1;
+      irEpoch++;
+      wl.push(k);
+    };
+    for (u32 k = 0; k < ps.n; k++)
+      settle(k);
+    while (wl.n) {
+      const Param q = ps[wl.back()];
+      wl.pop();
+      for (u32 e = q.to; e != ~0u; e = edges[e].next) {
+        Param& t = ps[edges[e].to];
+        meet(t, q.v);
+        t.open--;
+        settle(edges[e].to);
+      }
+    }
+    for (u32 g = 0; g < nf; g++)
+      if (touched[g]) {
+        Opt opt(M, M.funcs[g]);
+        opt.simplify();
+        opt.foldBranches();
+        irCleanup(M.funcs[g]);
+      }
+  }
+
   RIVR_NOINLINE void run(bool program, bool release) {
+    if (release)  // (--dump-ir shows the functions as written)
+      constantParams();
     specializeCalls();
     Vec<u8> coldFn;
     splitEarlyReturn(coldFn);
@@ -1803,27 +1913,33 @@ struct Inliner {
             remSites[g->index]--;
           bool discard = release && !remSites[g->index] && !pinned[g->index];
           bool revisit = M.level >= 2 && !M.size && !isLeaf[g->index];
-          if (!discard || revisit)
-            for (Block* gb : g->blocks)
-              for (Inst* gi : gb->insts) {
-                if (gi->dead || gi->op != Op::Call)
-                  continue;
-                u32 t = (u32)gi->imm;
-                if (!discard)
-                  remSites[t]++;
-                // Revisit a leaf when inlining the wrapper exposed a constant argument.
-                if (!revisit || !isLeaf[t] || costs[t] <= SIZE_SMALL || costs[t] > SITE_MAX || coldTrap(gb) ||
-                    comp[t] == comp[fi] || comp[t] == comp[g->index])
-                  continue;
-                Inst* copy = inlIm[gi->id];
-                i64 v;
-                for (u32 k = 0; k < gi->args.n; k++)
-                  if (paramBit(gi->args[k]) && constantArg(copy->args[k], v)) {
-                    calls.push(copy);
-                    atEntry.push(copy->bb == f->blocks[0]);
-                    break;
-                  }
+          for (Block* gb : g->blocks)
+            for (Inst* gi : gb->insts) {
+              if (gi->dead || gi->op != Op::Call)
+                continue;
+              u32 t = (u32)gi->imm;
+              if (!discard)
+                remSites[t]++;
+              if (coldTrap(gb) || comp[t] == comp[fi] || comp[t] == comp[g->index])
+                continue;
+              Inst* copy = inlIm[gi->id];
+              // a function's only call that moved here with its wrapper
+              if (discard && remSites[t] == 1 && !pinned[t]) {
+                calls.push(copy);
+                atEntry.push(copy->bb == f->blocks[0]);
+                continue;
               }
+              // Revisit a leaf when inlining the wrapper exposed a constant argument.
+              if (!revisit || !isLeaf[t] || costs[t] <= SIZE_SMALL || costs[t] > SITE_MAX)
+                continue;
+              i64 v;
+              for (u32 k = 0; k < gi->args.n; k++)
+                if (paramBit(gi->args[k]) && constantArg(copy->args[k], v)) {
+                  calls.push(copy);
+                  atEntry.push(copy->bb == f->blocks[0]);
+                  break;
+                }
+            }
           if (discard) {
             g->blocks.reset();
             g->slots.reset();
