@@ -12,6 +12,7 @@ import std.args;
 import std.errno;
 import std.fs;
 import std.time;
+import std.term;
 import std.termios;
 
 struct Opts {
@@ -22,6 +23,7 @@ struct Opts {
 
 Opts o;
 bool use_color;
+isize line_width;
 
 const []Opt OPTS = [
     { 'a', "all", null, Kind.Flag, { .flag = &o.all }, "do not ignore entries starting with ." },
@@ -168,6 +170,15 @@ fn put_name(*Writer w, *Entry e) {
         w.put("\x1b[0m");
 }
 
+fn isize entry_width(*Entry e, isize wino) {
+    isize width = strlen(e.name) as isize;
+    if (o.inode)
+        width += wino + 1;
+    if (o.classify && e.has_stat && classify_char(&e.st) != 0)
+        width += 1;
+    width
+}
+
 fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
     sort(ents.data(), ents.len(), cmp_entry);
     isize wino = 1;
@@ -177,17 +188,30 @@ fn print_entries(*Writer w, *Vec<Entry> ents, bool show_total) {
 
     [64]u8 ibuf;
     if !o.long_fmt {
-        for (isize i = 0; i < ents.len(); i += 1) {
-            *Entry e = ents.at(i);
-            if o.inode {
-                snprintf(&ibuf[0], sizeof(ibuf), "%*u ", wino, e.st.ino);
-                w.put(&ibuf[0]);
-            }
-            put_name(w, e);
-            if o.classify && e.has_stat {
-                u8 c = classify_char(&e.st);
-                if (c != 0)
-                    w.byte(c);
+        isize rows = ents.len(), stride = 0;
+        if line_width > 0 && rows > 1 {
+            for (isize i = 0; i < ents.len(); i += 1)
+                stride = max(stride, entry_width(ents.at(i), wino) + 2);
+            isize cols = max(1, (line_width + 2) / stride);
+            rows = (ents.len() + cols - 1) / cols;
+        }
+        // Keep the sorted order down each column.
+        for (isize row = 0; row < rows; row += 1) {
+            for (isize i = row; i < ents.len(); i += rows) {
+                *Entry e = ents.at(i);
+                if o.inode {
+                    snprintf(&ibuf[0], sizeof(ibuf), "%*u ", wino, e.st.ino);
+                    w.put(&ibuf[0]);
+                }
+                put_name(w, e);
+                if o.classify && e.has_stat {
+                    u8 c = classify_char(&e.st);
+                    if (c != 0)
+                        w.byte(c);
+                }
+                if (i + rows < ents.len())
+                    for (isize j = entry_width(e, wino); j < stride; j += 1)
+                        w.byte(' ');
             }
             w.byte('\n');
         }
@@ -322,6 +346,11 @@ fn isize main(isize argc, **u8 argv) {
     Args a("ls", "[OPTION]... [FILE]...", "List information about the FILEs.", &OPTS[0],
         countof(OPTS));
     a.parse(argc, argv);
+
+    if !o.one_col && !o.long_fmt && isatty(stdout) {
+        Winsize ws;
+        line_width = if (winsize(stdout, &ws) && ws.ws_col != 0) ws.ws_col as isize else 80;
+    }
 
     if o.color != null {
         switch o.color {
