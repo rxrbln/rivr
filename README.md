@@ -38,6 +38,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
   `TERM` for PTY sessions. On krnl, it spawns the native `sh` boot module
   for commands and interactive PTYs, and `/ext2/bin/sh` for piped shells.
   Both systems handle terminal window changes.
+  `scp --help` lists the server modes for receiving (`-t`) and sending
+  (`-f`) files and the directory target flag (`-d`).
 
 The `fround` and `prefetch` builtins take constant integer modes. Semantic
 analysis folds the mode before lowering, so `2.0 as i32` selects the same
