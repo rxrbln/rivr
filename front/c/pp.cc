@@ -644,12 +644,16 @@ struct PP {
 
   static Sym pathKey(const char* path) {
     struct stat st;
-    if (stat(path, &st) == 0) {
+    if (stat(path, &st) == 0 && st.st_ino) {
       char buf[48];
       snprintf(buf, sizeof buf, "%llu:%llu", (unsigned long long)st.st_dev, (unsigned long long)st.st_ino);
       return strtab.intern(buf);
     }
-    return strtab.intern(path);
+    // Windows' stat() has no inode numbers
+    char* r = realpath(path, nullptr);
+    Sym s = strtab.intern(r ? r : path);
+    free(r);
+    return s;
   }
   void include(const char* path, const Loc& l) {
     // a header of mutually including files without guards
