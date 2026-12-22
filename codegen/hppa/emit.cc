@@ -832,27 +832,14 @@ struct HppaEmitter : Emitter {
   // compare and branch: a forward branch nullifies its delay slot when
   // taken (,n), so the next instruction runs only when it falls through;
   // a backward one runs the target's first instruction in its slot (or a
-  // nop); out of range, the inverted condition skips an unconditional branch
+  // nop); out of range, the inverted condition skips an unconditional branch,
+  // by address where the function is longer than bl's reach
   u8 relax(const MInst& m, i64 d) override {
-    if (m.op == P_J || m.op == FBR) {
-      if (!reach17(d - (m.op == FBR ? 16 : 8)))
-        fatal("branch out of range in '%s'", S(f.name));
-      return 0;
-    }
-    if (m.ds & DS_SLOT) {
-      if (reach12(d - 8))
-        return 0;
-      if (!reach17(d - 12))
-        fatal("branch out of range in '%s'", S(f.name));
-      return 2;
-    }
-    if (d >= 8 && reach12(d - 8))
-      return 0;
+    if (m.op == P_J || m.op == FBR)
+      return reach17(d - (m.op == FBR ? 16 : 8)) ? 0 : 3;
     if (reach12(d - 8))
-      return 1;
-    if (!reach17(d - 12))
-      fatal("branch out of range in '%s'", S(f.name));
-    return 2;
+      return d >= 8 || (m.ds & DS_SLOT) ? 0 : 1;
+    return reach17(d - 12) ? 2 : 3;
   }
 
   // r1 = b + d
@@ -869,6 +856,19 @@ struct HppaEmitter : Emitter {
   RIVR_NOINLINE void pcBase(u32 r) {
     b32(bl(r, 0, false));
     b32(depi(true, 0, r, 31, 2));
+  }
+  // to d bytes from here by address (in r1), a delay slot after it if slot
+  u32 jumpWords() { return w64 ? 4 : 5; }
+  RIVR_NOINLINE void jumpFar(i64 d, bool slot) {
+    if (w64)
+      b32(mfia(R1));
+    else {
+      pcBase(R1);
+      d -= 8;
+    }
+    b32(addil(R1, d));
+    b32(ldo(R1, R1, rsel(d)));
+    b32(bv(R0, R1, !slot));
   }
   // the access being encoded is to a global (MF_DATA): sym plus d
   const MInst* data = nullptr;
@@ -1130,8 +1130,11 @@ struct HppaEmitter : Emitter {
       b32(NOP);
       return;
     }
-    br(inv, 0, true);
-    b32(bl(R0, dd - 12, !slot));
+    br(inv, reach == 3 ? (jumpWords() - 1) * 4 : 0, true);
+    if (reach == 3)
+      jumpFar(dd - 4, slot);
+    else
+      b32(bl(R0, dd - 12, !slot));
   }
 
   void encode(const MInst& m, u8 reach, i64 here) override {
@@ -1420,11 +1423,14 @@ struct HppaEmitter : Emitter {
       b32(ldo(R0, d, 0));
       break;
     // the branch runs when the inverted compare fails
-    case FBR:
-      b32(sgl ? fcmpr(d, a, 30 - m.aux) : fcmp((u32)m.imm, d, a, 30 - m.aux));
+    case FBR: {
+      u32 c = reach == 3 ? m.aux : 30 - m.aux;  // true, the next instruction is nullified
+      b32(sgl ? fcmpr(d, a, c) : fcmp((u32)m.imm, d, a, c));
       b32(FTEST);
-      b32(bl(R0, dest(m) - (here + 16), true));
-      break;
+      b32(bl(R0, reach == 3 ? (jumpWords() - 1) * 4 : dest(m) - (here + 16), true));
+      if (reach == 3)
+        jumpFar(dest(m) - (here + 12), false);
+    } break;
     case P_LA:
     case P_LAF:
       if (w64) {
@@ -1461,7 +1467,12 @@ struct HppaEmitter : Emitter {
       b32(ldo(R1, d, rsel(off)));
       break;
     }
-    case P_J: b32(bl(R0, dest(m) - (here + 8), !(m.ds & DS_SLOT))); break;
+    case P_J:
+      if (reach == 3)
+        jumpFar(dest(m) - here, m.ds & DS_SLOT);
+      else
+        b32(bl(R0, dest(m) - (here + 8), !(m.ds & DS_SLOT)));
+      break;
     case P_JR: b32(bv(R0, d, !(m.ds & DS_SLOT))); break;
     case P_CALL:
       if (longCalls) {

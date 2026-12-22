@@ -1,0 +1,86 @@
+// only: hppa hppa64
+// a function longer than the reach of a branch (PA-RISC's bl, 256 KB): jumps
+// and integer and float compare branches past the long body, both ways
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// 64 bytes of nop
+inline fn pad64() {
+    asm volatile(0x08000240 as u32, 0x08000240 as u32, 0x08000240 as u32, 0x08000240 as u32,
+        0x08000240 as u32, 0x08000240 as u32, 0x08000240 as u32, 0x08000240 as u32,
+        0x08000240 as u32, 0x08000240 as u32, 0x08000240 as u32, 0x08000240 as u32,
+        0x08000240 as u32, 0x08000240 as u32, 0x08000240 as u32, 0x08000240 as u32 : : : "memory");
+}
+
+inline fn pad512() {
+    pad64();
+    pad64();
+    pad64();
+    pad64();
+    pad64();
+    pad64();
+    pad64();
+    pad64();
+}
+
+inline fn pad4k() {
+    pad512();
+    pad512();
+    pad512();
+    pad512();
+    pad512();
+    pad512();
+    pad512();
+    pad512();
+}
+
+inline fn pad32k() {
+    pad4k();
+    pad4k();
+    pad4k();
+    pad4k();
+    pad4k();
+    pad4k();
+    pad4k();
+    pad4k();
+}
+
+inline fn pad256k() {
+    pad32k();
+    pad32k();
+    pad32k();
+    pad32k();
+    pad32k();
+    pad32k();
+    pad32k();
+    pad32k();
+}
+
+fn i64 f(i64 k, *i64 a, f64 x) {
+    i64 r = 0;
+    for (i64 i = 0; i < 6; i += 1) {
+        a[i] += r;
+        if (k == i)
+            continue;
+        if x * (i as f64) > 3.5 {
+            r += 1000003;
+            pad256k();
+            r ^= a[i + 1];
+        } else {
+            r += 7;
+        }
+        if (r == 12345)
+            break;
+    }
+    r
+}
+
+fn main() {
+    [8]i64 a;
+    for (isize i = 0; i < countof(a); i += 1)
+        a[i] = i as i64;
+    printf("%x\n", f(1, &a[0], 1.0));
+    printf("%x\n", f(9, &a[0], 0.0 / 0.0));
+    printf("%x\n", f(5, &a[0], 2.0));
+    printf("%x\n", a[3]);
+}
