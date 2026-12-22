@@ -162,6 +162,7 @@ struct Obj {
   u32 tlsAlign = 1;      // max alignment of TLS globals
   // a shared object's hooks: the globals with their addresses
   i32 initArray = -1, finiArray = -1;
+  i32 dllMain = -1;  // PE: the function a DLL is entered at
   // per global: Global::Sect, offset in that section, size, exported
   Vec<u8> dataSec;
   Vec<u64> dataOff, dataSize;

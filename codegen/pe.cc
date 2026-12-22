@@ -5,7 +5,7 @@
 // names as GNU ld writes them; x86-64: the function table (.pdata) with its
 // unwind infos (.xdata). Objects (-c) are COFF files of the same sections
 // with relocations, the imports as undefined __imp_ symbols. A DLL
-// (-shared) is an image without start code and with an export directory.
+// (-shared) is an image with an export directory, entered only for its hooks.
 // Images list their address words (.reloc), so the loader places them where
 // it likes; x86-64's code needs none, i386's has absolute addresses
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
@@ -1246,6 +1246,9 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   auto sym = [&](const char* name, u32 at, u32 cls) {
     putPeSym(syms, strs, nsyms, "", "", name, -1, at, 1, SYM_FUNCTION, cls);
   };
+  u32 entry = o.startSize ? (u32)(L.textVA + o.startOff - base) : 0;
+  if (o.dllMain >= 0)
+    entry = (u32)(L.textVA + o.funcs[(u32)o.dllMain].off - base);
   if (o.startSize)
     sym(T.startSym, o.startOff, SYM_EXTERNAL);
   for (const ObjFunc& f : o.funcs)
@@ -1257,7 +1260,7 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
     u32 ch = FILE_EXEC | (fixed ? FILE_FIXED : 0) | (shared ? FILE_DLL : 0) | (w64 ? FILE_LARGE : FILE_32BIT);
     u32 hw[] = {0x40, 0x4550, (w64 ? 0x8664u : 0x14Cu) | (secs.n << 16), 0, off, nsyms,
                 optHeader | (ch << 16), w64 ? 0x20Bu : 0x10Bu, codeBytes, dataBytes, 0,
-                o.startSize ? (u32)(L.textVA + o.startOff - base) : 0u, (u32)(L.textVA - base)};
+                entry, (u32)(L.textVA - base)};
     putWords(img, hw);
   }
   // PE32 only: the start of the data; then the fields of the word's size

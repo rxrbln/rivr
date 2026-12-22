@@ -746,6 +746,11 @@ part_shared() {
 		else
 			echo "FAIL $TARGET $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
 		fi
+		if $RIVR --target $TARGET $OPT -shared lib/sys/$TARGET.rv lib/std.rv tests/shared/puts.rv tests/shared/hooks.cc -o $OUT/hooks.dll 2> $OUT/shared-hooks.err \
+			&& $RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/shared/hooks_win.rv -o $OUT/shared-hooks 2>> $OUT/shared-hooks.err \
+			&& { [ "$RUN" = - ] || $RUN $OUT/shared-hooks $OUT/hooks.dll 2>> $OUT/shared-hooks.err > $OUT/shared-hooks.out && cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; }; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
+		fi
 		summary "$TARGET $OPT shared"
 		return ;;
 	esac

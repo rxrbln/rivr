@@ -1,0 +1,9 @@
+// loads and closes hooks.cc's DLL
+fn isize main(isize argc, **u8 argv) {
+    isize dll = syscall("kernel32.dll!LoadLibraryA", argv[1]) as isize;
+    printf("%s\n", if (dll != 0) "open" else "not loaded");
+    if (dll != 0)
+        syscall("kernel32.dll!FreeLibrary", dll);
+    printf("closed\n");
+    0
+}

@@ -1872,6 +1872,62 @@ RIVR_NOINLINE static void hookArrays(IRModule& M, Obj& o) {
 
 static void fillDefaultAbi(const IRModule& M, IRFunc* f);
 
+// a DLL's hooks are called at its entry, i32 (handle, u32 reason, reserved),
+// for the reasons 1, loaded into the process, and 0, unloaded or its end
+RIVR_NOINLINE static void dllHooks(IRModule& M, Obj& o) {
+  Vec<Hook> hooks[2];
+  collectHooks(M, hooks[1], hooks[0], true);
+  if (!hooks[0].n && !hooks[1].n)
+    return;
+  IRFunc* f = M.A.make<IRFunc>();
+  f->name = strtab.intern("__rivr_dll_main");
+  f->index = M.funcs.n;
+  f->nparams = 3;
+  for (u32 k = 0; k < f->nparams; k++)
+    f->paramTy.push(IT_W);
+  f->retTy = IT_W;
+  fillDefaultAbi(M, f);
+  M.funcs.push(f);
+  Block* b = f->newBlock();
+  Inst* reason = nullptr;
+  for (u32 k = 0; k < f->nparams; k++) {
+    Inst* a = f->emitEnd(b, Op::Arg);
+    a->imm = k;
+    if (k == 1)
+      reason = a;
+  }
+  reason = f->emitEnd(b, Op::And, IT_W, Loc{}, reason, f->emitConstEnd(b, 0xFFFFFFFF));
+  auto branch = [](Block* from, Block* to) {
+    from->succs.push(to);
+    to->preds.push(from);
+  };
+  for (u32 r = 0; r < countof(hooks); r++) {
+    Block *run = f->newBlock(), *next = f->newBlock();
+    Inst* br = f->emitEnd(b, Op::CondBr, IT_VOID, Loc{}, f->emitEnd(b, Op::Eq, IT_W, Loc{}, reason, f->emitConstEnd(b, r)));
+    br->tgt[0] = run;
+    br->tgt[1] = next;
+    branch(b, run);
+    branch(b, next);
+    for (u32 k = 0; k < hooks[r].n; k++) {
+      u32 fn = hooks[r][r ? k : hooks[r].n - 1 - k].fn;
+      if (!M.funcs[fn]->nparams)
+        f->emitEnd(run, Op::Call, M.funcs[fn]->retTy)->imm = fn;
+    }
+    f->emitEnd(run, Op::Br, IT_VOID)->tgt[0] = next;
+    branch(run, next);
+    b = next;
+  }
+  f->emitEnd(b, Op::Ret, IT_VOID, Loc{}, f->emitConstEnd(b, 1));
+  o.dllMain = (i32)f->index;
+  // its address in data: it stays, with the convention of its callers
+  Global& g = M.globals.add();
+  g.name = strtab.intern("__rivr_dll_entry");
+  g.sect = Global::RELRO;
+  g.size = g.align = M.wordBits / 8;
+  g.data.assign((u32)g.size, 0);
+  g.refs.push(GlobalRef{0, true, f->index, 0});
+}
+
 // C++ exceptions where no system linker makes .eh_frame_hdr: a first hook
 // passes the tables, which emitDataSections() fills in, to the unwinder (libgcc_s)
 RIVR_NOINLINE static void registerFrames(IRModule& M, bool shared) {
@@ -2125,7 +2181,9 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     bool libc = opt.libc && !T.pe && !T.macho;
     wrapMain(M, libc, libc && opt.dynamic && opt.startStub);
   }
-  if (opt.shared && !T.pe && !T.macho)
+  if (opt.shared && T.pe)
+    dllHooks(M, o);
+  else if (opt.shared && !T.macho)
     hookArrays(M, o);
   if (!opt.object)
     for (Global& g : M.globals)

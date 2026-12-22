@@ -1,0 +1,9 @@
+// hooks.cc's output without a C library
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std;
+
+pub fn i32 puts(*u8 s) {
+    printf("%s\n", s);
+    0
+}
