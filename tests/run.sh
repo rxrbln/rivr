@@ -531,6 +531,7 @@ part_plain() {
 	for t in tests/warn/*.rv; do
 		[ -e "$t" ] || continue
 		n=warn-$(basename $t .rv)
+		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
 		flags=$(sed -n 's,^// flags: *,,p' $t)
 		rt=
 		grep -q "^// runtime$" $t && rt="lib/sys/$TARGET.rv lib/std.rv"

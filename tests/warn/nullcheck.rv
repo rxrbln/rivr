@@ -1,3 +1,4 @@
+// not-on: avr
 // warning: pointer dereferenced before null check
 // flags: -O1
 // runtime

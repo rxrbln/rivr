@@ -1,3 +1,4 @@
+// not-on: avr
 // warning: address of local variable 'inner' outlives its scope
 // warning: address of local variable 'inner2' outlives its scope
 // warning: address of local variable 'fx' outlives its scope

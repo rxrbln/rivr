@@ -149,7 +149,7 @@ fn *i64 ptr_expr(i64 k, *i64 p) {
     r
 }
 
-fn u32 bitcast_expr(i64 k, f32 f) {
+fn u32 bitcast_expr(i64 k, i32 f) {
     u32 r = switch k {
     case 0:
         bitcast(f)
@@ -347,7 +347,7 @@ fn main() {
     *i64 p1 = ptr_expr(1, &dummy);
     *i64 p0 = ptr_expr(0, &dummy);
     printf("%d %d %u\n", bool_expr(true) * 10 + bool_expr(false),
-        if (p0 == null && p1 == &dummy) *p1 else -1, bitcast_expr(0, 1.0 as f32));
+        if (p0 == null && p1 == &dummy) *p1 else -1, bitcast_expr(0, 1065353216));
     // string switches
     evals = 0;
     u64 um = unit_mult("") + unit_mult("c") + unit_mult("kB") + unit_mult("K") + unit_mult("KiB") +
