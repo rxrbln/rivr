@@ -1,5 +1,5 @@
 // GNU statement expressions: every statement ends its temporaries, a loop's
-// body each time; an exception leaves none of the block's objects behind twice
+// body each time; a condition's and ?:'s live to the end of all of it
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "tests/c/rt.h"
@@ -48,6 +48,28 @@ int arm(int k) {
     r;
   });
 }
+int leave(int k) {
+  int r = 0;
+  while (r < 3)
+    r += H(1).get() + ({
+           H l(2);
+           if (k == 1)
+             break;
+           if (k == 2)
+             return 9;
+           3;
+         });
+  return r;
+}
+int cond(int k) {
+  int r = 0;
+  if (H(k).get() == 1 && H(2).get() == 2)
+    r = 1;
+  if (H(k).get() == 1 || H(3).get() == 3)
+    r += 2;
+  return r;
+}
+int choose(int k) { return H(1).get() == k ? H(2).get() : H(3).get(); }
 
 static void show(int (*f)(int), int a) {
   trace = 0;
@@ -66,5 +88,11 @@ int main() {
   show(arm, 1);
   show(arm, 2);
   show(arm, 3);
+  for (int k = 1; k < 4; k++)
+    show(leave, k);
+  show(cond, 1);
+  show(cond, 4);
+  show(choose, 1);
+  show(choose, 2);
   return 0;
 }

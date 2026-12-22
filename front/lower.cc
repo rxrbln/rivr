@@ -37,6 +37,7 @@ struct Lower {
   struct TempDtor {
     Func* dtor;
     Inst* ptr;
+    u32 defers;    // deferred statements pending when it was made
     u32 flag = 0;  // SSA var id + 1 for guarded dtor (0 = unguarded)
     bool hasEhScope = false;
   };
@@ -86,10 +87,6 @@ struct Lower {
     seal(skip);
     cur = skip;
   }
-  RIVR_NOINLINE void emitTempDtors(u32 to) {
-    for (u32 k = tempDtors.n; k-- > to;)
-      emitDtor(tempDtors[k]);
-  }
   RIVR_NOINLINE void popTempEhScope(TempDtor& td) {
     if (td.hasEhScope && ehScopes.n && ehScopes.back().isTemp) {
       ehScopes.pop();
@@ -136,7 +133,7 @@ struct Lower {
     }
   }
   void pushTempDtor(Func* dtor, Inst* ptr) {
-    TempDtor td{dtor, ptr};
+    TempDtor td{dtor, ptr, defers.n};
     protectTemp(td);
     tempDtors.push(td);
   }
@@ -158,8 +155,11 @@ struct Lower {
   // above 'from' live on
   RIVR_NOINLINE void leaveBlock(u32 from, u32 mark, u32 ehMark, u32 vmark) {
     bool eh = ehScopes.n > ehMark;
-    for (u32 k = tempDtors.n; eh && k-- > from;)
-      popTempEhScope(tempDtors[k]);
+    for (u32 k = tempDtors.n; k-- > from;) {
+      tempDtors[k].defers = mark;
+      if (eh)
+        popTempEhScope(tempDtors[k]);
+    }
     runDefers(mark);
     defers.resize(mark);
     endVars(vmark);
@@ -184,13 +184,18 @@ struct Lower {
   // for the other ways out). Steps curEhPad/curEhAction past each defer
   // before running it so a throwing destructor never double-destroys itself
   // and still unwinds outer defers/catches.
-  // kept: the destructor of the variable that is the result is not
-  RIVR_NOINLINE void runDefers(u32 to, Var* kept = nullptr) {
+  // kept: the destructor of the variable that is the result is not; the
+  // temporaries above 'temps' are destroyed in turn, the last made first
+  RIVR_NOINLINE void runDefers(u32 to, Var* kept = nullptr, u32 temps = UINT32_MAX) {
     u16 savedPad = curEhPad, savedAct = curEhAction;
     TempEnd savedEnd = tempEnd;
     tempEnd = OWN;
-    u32 ehIdx = ehScopes.n;
-    for (u32 k = defers.n; k-- > to;) {
+    u32 ehIdx = ehScopes.n, t = tempDtors.n;
+    for (u32 k = defers.n;;) {
+      while (t > temps && tempDtors[t - 1].defers >= k)
+        emitDtor(tempDtors[--t]);
+      if (k-- <= to)
+        break;
       if (f->hasEh && !inEhCleanup) {
         while (ehIdx > 0 && ehScopes[ehIdx - 1].deferIdx != ~0u && ehScopes[ehIdx - 1].deferIdx >= k)
           ehIdx--;
@@ -210,6 +215,11 @@ struct Lower {
     tempEnd = savedEnd;
     if (f->hasEh && !inEhCleanup && !cur->term())
       setEhState(savedPad, savedAct);
+  }
+  // a return's way out: its own temporaries above tm, then all others
+  void leaveFn(u32 tm, Var* kept = nullptr) {
+    runTempDtors(tm);
+    runDefers(0, kept, 0);
   }
   Vec<u32> strGlobal;  // Sym -> global index + 1
   struct EhScope {
@@ -1406,9 +1416,7 @@ struct Lower {
     call(e, &vs);
     for (u32 k = 0; k < vs.n; k++)
       vs[k] = toAbi(vs[k], fn->ret->sd->fields[k].ty);
-    runTempDtors(tm);
-    emitTempDtors(0);
-    runDefers(0);
+    leaveFn(tm);
     Inst* r = emit(Op::Ret);
     r->ty = IT_VOID;
     for (Inst* v : vs)
@@ -1855,22 +1863,51 @@ struct Lower {
     return norm(vnEmit(op, a, b, a->ty, w), t);
   }
 
+  // whether evaluating e may leave a temporary with a destructor
+  RIVR_NOINLINE bool makesTemp(Expr* e) const {
+    if (!e)
+      return false;
+    bool block = e->k == EK::If || e->k == EK::Block || e->k == EK::Switch;
+    if ((block || e->k == EK::Call || e->k == EK::Ctor) && e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
+      return true;
+    if (makesTemp(e->a) || ((e->k == EK::Binary || e->k == EK::Index) && makesTemp(e->b)) || (block && makesTempIn(e->st)))
+      return true;
+    for (Expr* a : e->args)
+      if (makesTemp(a))
+        return true;
+    return false;
+  }
+  RIVR_NOINLINE bool makesTempIn(Stmt* s) const {
+    if (!s)
+      return false;
+    bool found = makesTemp(s->e) || makesTemp(s->lhs);
+    if (s->k == SK::If)
+      found = found || makesTempIn(s->then_) || makesTempIn(s->else_);
+    if (s->k == SK::Block)
+      for (Stmt* b : s->body)
+        found = found || makesTempIn(b);
+    if (s->k == SK::Switch)
+      for (const Case& c : s->cases)
+        found = found || makesTempIn(c.body);
+    return found;
+  }
+
   // branches on condition e: && and || short-circuit into the targets
-  // without a boolean value, ! swaps them
-  RIVR_NOINLINE void branch(Expr* e, Block* t, Block* el) {
-    if (e->k == EK::Binary && (e->op == T_ANDAND || e->op == T_OROR)) {
+  // without a boolean value (plain: none leaves a temporary), ! swaps them
+  RIVR_NOINLINE void branch(Expr* e, Block* t, Block* el, bool plain = false) {
+    if (e->k == EK::Binary && (e->op == T_ANDAND || e->op == T_OROR) && (plain || !makesTemp(e))) {
       Block* mid = newBlockAfter(cur);
       if (e->op == T_ANDAND)
-        branch(e->a, mid, el);
+        branch(e->a, mid, el, true);
       else
-        branch(e->a, t, mid);
+        branch(e->a, t, mid, true);
       seal(mid);
       cur = mid;
-      branch(e->b, t, el);
+      branch(e->b, t, el, true);
       return;
     }
     if (e->k == EK::Unary && e->op == T_BANG) {
-      branch(e->a, el, t);
+      branch(e->a, el, t, plain);
       return;
     }
     u32 tm = tempDtors.n;
@@ -2366,7 +2403,11 @@ struct Lower {
       Block *th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
       Block* pre = cur;
       Inst* zero = cnst(0);
-      branch(s->e, th, el);
+      // (the temporaries of a ?:'s condition live on)
+      if (fn->cxx && makesTemp(s->e))
+        condbr(rval(s->e), th, el);
+      else
+        branch(s->e, th, el);
       seal(th);
       seal(el);
       for (int k = 0; k < 2; k++) {
@@ -2949,9 +2990,7 @@ struct Lower {
         Vec<Inst*> vs;
         for (u32 k = 0; k < s->list.n; k++)
           vs.push(toAbi(rval(s->list[k]), fn->ret->sd->fields[k].ty));
-        runTempDtors(tm);
-        emitTempDtors(0);
-        runDefers(0);
+        leaveFn(tm);
         Inst* r = emit(Op::Ret);
         r->ty = IT_VOID;
         for (Inst* v : vs)
@@ -2966,17 +3005,13 @@ struct Lower {
           Inst* v = rval(s->list[k]);
           store(fl.off ? bin(Op::Add, tmp, cnst((i64)fl.off)) : tmp, v, (u32)fl.ty->size(), false, typeClass(fl.ty));
         }
-        runTempDtors(tm);
-        emitTempDtors(0);
-        runDefers(0);
+        leaveFn(tm);
         retPieces(tmp, fn->ret, fn->ret);
         deadBlock();
         break;
       }
       if (s->e && ((s->e->k == EK::Call && s->e->builtin == BI_SRET_ADDR) || (s->e->k == EK::Name && s->e->var && s->e->var->inRet))) {
-        runTempDtors(tm);
-        emitTempDtors(0);
-        runDefers(0, s->lhs ? s->lhs->var : nullptr);
+        leaveFn(tm, s->lhs ? s->lhs->var : nullptr);
         Inst* r = sigOf(fn).retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
         r->ty = IT_VOID;
         deadBlock();
@@ -2993,9 +3028,7 @@ struct Lower {
         bool isSret = (s->e->fn ? sigOf(s->e->fn) : *typeSigs[sigOfType(ft)]).sret;
         if (isSret) {
           call(s->e, nullptr, sretPtr);
-          runTempDtors(tm);
-          emitTempDtors(0);
-          runDefers(0);
+          leaveFn(tm);
           Inst* r = sigOf(fn).retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
           r->ty = IT_VOID;
           deadBlock();
@@ -3006,18 +3039,14 @@ struct Lower {
         u32 sl = newSlot(fn->ret);
         Inst* tmp = slotAt(sl);
         storeStruct(tmp, s->e, fn->ret, f->slots[sl].align);
-        runTempDtors(tm);
-        emitTempDtors(0);
-        runDefers(0);
+        leaveFn(tm);
         retPieces(tmp, fn->ret, fn->ret);
         deadBlock();
         break;
       }
       Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0)
                                                              : nullptr;
-      runTempDtors(tm);
-      emitTempDtors(0);
-      runDefers(0);
+      leaveFn(tm);
       Inst* r = emit(Op::Ret, v);
       r->ty = IT_VOID;
       deadBlock();
@@ -3034,8 +3063,7 @@ struct Lower {
         while (!c->loop)
           c--;
       LoopCtx lc = *c;
-      emitTempDtors(lc.tempDtors);
-      runDefers(lc.defers);
+      runDefers(lc.defers, nullptr, lc.tempDtors);
       endSlots(lc.scoped);
       endVars(lc.scopedVars);
       br(s->k == SK::Break ? lc.exit : lc.head);

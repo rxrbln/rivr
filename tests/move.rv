@@ -242,11 +242,11 @@ fn isize main() {
 
     // 14. Temporary destructors for call/if/block field access and break/continue/return
     {
-        i64 d0 = dropped;
-        if (make_handle(10).id != 10 || live != 0 || dropped != d0 + 1)
+        i64 d0 = dropped, id = make_handle(10).id;
+        if (id != 10 || live != 0 || dropped != d0 + 1)
             return 23;
-        if ((if (true) make_handle(11) else make_handle(12)).id != 11 || live != 0 ||
-                dropped != d0 + 2)
+        id = (if (true) make_handle(11) else make_handle(12)).id;
+        if (id != 11 || live != 0 || dropped != d0 + 2)
             return 24;
         if true {
             make_handle(13)
@@ -255,7 +255,8 @@ fn isize main() {
         }
         if (live != 0 || dropped != d0 + 3)
             return 25;
-        if (({ make_handle(15) }).id != 15 || live != 0 || dropped != d0 + 4)
+        id = ({ make_handle(15) }).id;
+        if (id != 15 || live != 0 || dropped != d0 + 4)
             return 26;
         while true {
             i64 tmp = Handle(16).id + {
@@ -282,6 +283,11 @@ fn isize main() {
         if (ret_with_temp(true) != 99 || live != 0 || dropped != d0 + 8)
             return 29;
         if (ret_with_temp(false) != 19 || live != 0 || dropped != d0 + 9)
+            return 30;
+        // the operands of a condition are one full expression
+        if (make_handle(20).id != 20 || live != 1 || make_handle(21).id != 21 || live != 2)
+            return 30;
+        if (live != 0 || dropped != d0 + 11)
             return 30;
     }
 
@@ -323,7 +329,8 @@ fn isize main() {
         if (live != 0 || dropped != d0 + 1)
             return 37;
         Handle m2(32);
-        if ((move m2).id != 32 || live != 0 || dropped != d0 + 2)
+        i64 id = (move m2).id;
+        if (id != 32 || live != 0 || dropped != d0 + 2)
             return 38;
         BasePtr pt = { 42 };
         pt;

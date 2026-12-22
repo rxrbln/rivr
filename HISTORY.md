@@ -7637,9 +7637,9 @@ fn isize main() {
   `T<U>(args)` constructs a value directly in an expression (in place into a
   destination slot when initializing a local or passing/returning a struct;
   otherwise in a temporary slot whose destructor runs at the end of the
-  enclosing full expression, of a block, `if` or `switch` used as a value
-  only those of its last expression, its other statements destroy their
-  own); member functions may also be called on
+  enclosing full expression, a condition with all its operands; of a
+  block, `if` or `switch` used as a value only those of its last
+  expression, its other statements destroy their own); member functions may also be called on
   temporary struct values (`names.view().slice(a, b)`). A destructor runs
   when the variable's block is left, as a `defer` placed after the
   declaration, so on every way out, the last constructed first. Fields of

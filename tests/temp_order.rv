@@ -1,0 +1,93 @@
+// temporaries and locals are destroyed in the reverse order of their making:
+// on every way out of a block expression, and after a whole condition
+// modes: soft jit
+import std;
+
+struct H {
+    i64 id;
+    H(i64 x) {
+        id = x;
+        printf(" +%d", x);
+    }
+    ~H() {
+        printf(" -%d", id);
+    }
+    fn i64 get() {
+        id
+    }
+}
+
+fn i64 leave(i64 k) {
+    i64 r = 0;
+    for (i64 i = 0; i < 2; i += 1) {
+        H a(1);
+        r += H(2).get() + {
+            H b(3);
+            if (k == 0)
+                return 7;
+            H(4).get() + {
+                H c(5);
+                if (k == 1)
+                    break;
+                if (k == 2)
+                    continue;
+                c.get()
+            }
+        };
+    }
+    r
+}
+
+fn i64 deferred(bool e) {
+    H(1).get() + {
+        defer printf(" d");
+        H(2).get() + {
+            if (e)
+                return 5;
+            3
+        }
+    }
+}
+
+// the first block's value lives on in the second, whose local is newer
+fn i64 args(i64 a, i64 b) {
+    a + b
+}
+
+fn i64 siblings(bool e) {
+    args({
+        H l(1);
+        H(2).get()
+    }, {
+        H m(3);
+        if (e)
+            return 5;
+        3
+    })
+}
+
+fn cond(i64 a, i64 b) {
+    if (H(a).get() == 1 && H(b).get() == 2)
+        printf(" and");
+    if (H(a).get() == 1 || H(b).get() == 2)
+        printf(" or");
+    if (!(H(a).get() == 1 && (H(b).get() == 3 || H(9).get() == 9)))
+        printf(" not");
+    i64 k = 0;
+    while (k < 2 && H(k).get() < 5)
+        k += 1;
+    printf("\n");
+}
+
+fn isize main() {
+    for (i64 k = 0; k < 4; k += 1)
+        printf(" = %d\n", leave(k));
+    printf(" = %d\n", deferred(true));
+    printf(" = %d\n", deferred(false));
+    printf(" = %d\n", siblings(true));
+    printf(" = %d\n", siblings(false));
+    cond(1, 2);
+    cond(2, 2);
+    cond(1, 3);
+    0
+}

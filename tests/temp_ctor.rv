@@ -324,9 +324,9 @@ fn isize main() {
     reset_log();
     if (Guard(1).ok() && Guard(2).ok())
         ev(500);
-    // expect: +1, 101, -1, +2, 102, -2, 500
-    if (log_n != 7 || log_ev[0] != 1 || log_ev[1] != 101 || log_ev[2] != -1 || log_ev[3] != 2 ||
-            log_ev[4] != 102 || log_ev[5] != -2 || log_ev[6] != 500)
+    // expect: +1, 101, +2, 102, -2, -1, 500
+    if (log_n != 7 || log_ev[0] != 1 || log_ev[1] != 101 || log_ev[2] != 2 || log_ev[3] != 102 ||
+            log_ev[4] != -2 || log_ev[5] != -1 || log_ev[6] != 500)
         return 31;
 
     // While condition temporary: constructed and destroyed each iteration
