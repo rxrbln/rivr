@@ -1148,22 +1148,24 @@ struct Vectorizer : VecBase {
     case Op::LtU:
     case Op::LeU:
       return !fl && !mixed && cmpFits(x) && (c & VC_LT) && (c & VC_LOGIC) && (c & VC_ADD);
-    // float compares as masks of the float lanes, for branches only (no
-    // integer lanes beside them)
+    // float compares as masks of the float lanes, for branches or, beside
+    // integer lanes (mixed), their selects only
     case Op::FEq:
     case Op::FNe:
     case Op::FLt:
     case Op::FLe:
       if (f16Max)
         return x->args[0]->ty == IT_F16 && x->args[1]->ty == IT_F16 && branchesOnly(x);
-      return fl && !mixed &&
+      if (mixed)
+        return U.bytes && x->args[0]->ty == laneTy(lane) && (fc & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) && choosesOnly(x);
+      return fl &&
              (x->args[0]->ty == laneTy(lane) || (x->args[0]->ty == halfTy() && (c & VC_HALF))) &&
              (c & VC_LOGIC) && (c & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) && branchesOnly(x);
     // selects by their condition's mask, phis of joins by their edges'
     case Op::Select: return !fl && x->ty == IT_W && cond(x->args[0]) &&
-                            (!mixed || (bits == 32 && (fc & VC_FTOI) && (c & VC_ADD) && decrementNegative(x)));
-    case Op::Phi: return !mixed && (f16Max ? x->ty == IT_F16 : fl ? ft || (x->ty == halfTy() && (c & VC_HALF))
-                                                                  : x->ty == IT_W) &&
+                            (!mixed || (isFCmp(x->args[0]->op) && (c & VC_LOGIC)) || (bits == 32 && (fc & VC_FTOI) && (c & VC_ADD) && decrementNegative(x)));
+    case Op::Phi: return (!mixed || U.bytes) && (f16Max ? x->ty == IT_F16 : fl ? ft || (x->ty == halfTy() && (c & VC_HALF))
+                                                                               : x->ty == IT_W) &&
                          (c & VC_LOGIC);
     case Op::FAdd:
     case Op::FSub:
@@ -1297,6 +1299,12 @@ struct Vectorizer : VecBase {
         return false;
     return true;
   }
+  RIVR_NOINLINE static bool choosesOnly(Inst* x) {
+    for (Inst* u : x->users)
+      if (!dbg(u) && u->op != Op::CondBr && (u->op != Op::Select || u->ty != IT_W || u->args[1] == x || u->args[2] == x))
+        return false;
+    return true;
+  }
   // a select's or branch's condition as a lane mask: a compare's, or the
   // nonzero lanes of a value that fits them
   RIVR_NOINLINE bool cond(Inst* x) {
@@ -1418,7 +1426,7 @@ struct Vectorizer : VecBase {
         return false;
     }
     // Mixed loops use full-width or widening integer loads and may truncate integer stores.
-    if (mixed && (!(caps() & (VC_CVT | VC_FTOI)) || masked || ivLane || groups.n))
+    if (mixed && (!(caps() & (VC_CVT | VC_FTOI)) || (masked && !U.bytes) || ivLane || groups.n))
       return false;
     // lane masks: the logic of the lanes
     if (masked && !(caps() & VC_LOGIC))
@@ -1429,6 +1437,8 @@ struct Vectorizer : VecBase {
       if ((role[x->id] == 1 && !(dotDead.n && dotDead[x->id]) && !laneOp(x)) || (sel && !cond(x->args[0])))
         return false;
       // a switch's cases as equality masks of the value and the constants
+      if (x->op == Op::Switch && mixed)
+        return false;
       for (u32 k = 1; x->op == Op::Switch && k < x->args.n; k++) {
         Range a = range(x->args[0]), c = range(x->args[k]);
         u32 bits = 8 * S;
@@ -3965,7 +3975,7 @@ struct Vectorizer : VecBase {
   // with the sign bits flipped unless both fit below them
   RIVR_NOINLINE Inst* cmpMask(Block* b, Inst* x) {
     Inst *a = x->args[0], *c = x->args[1];
-    if (mixed)
+    if (mixed && !isFCmp(x->op))
       return make(b, Op::ShrA, vty(x), vec(a), k(b, 8 * S - 1));
     // floats: a != b (true unordered) as not a == b (ordered)
     if (isFCmp(x->op)) {
@@ -3984,9 +3994,11 @@ struct Vectorizer : VecBase {
     return mkV(b, Op::Not, make(b, Op::Eq, lane, vec(c), splatK(zeroSplat, 0)));
   }
   // t where mask m is set, else e (or the vector ev): e ^ ((t ^ e) & m), an
-  // and when one side is 0, the mask itself for all ones and 0
+  // and when one side is 0, the mask itself for all ones and 0, -e as (e ^ m)
+  // - m; in t's lanes, which in mixed loops are not the mask's
   RIVR_NOINLINE Inst* blend(Block* b, Inst* m, Inst* t, Inst* e, Inst* ev = nullptr) {
     u64 ones = lowMask(8 * S);
+    u8 ty = vty(t);
     // p < q ? p : q is FMin(p, q), p < q ? q : p FMax(q, p) (their definitions)
     bool neg = m->op == Op::Not && m->bb == b;
     Inst* c = neg ? m->args[0] : m;
@@ -4007,10 +4019,12 @@ struct Vectorizer : VecBase {
     if (!ev && e->op == Op::Const && e->imm == 0) {
       if (t->op == Op::Const && ((u64)t->imm & ones) == ones)
         return m;
-      return mkV(b, Op::And, m, vec(t));
+      return make(b, Op::And, ty, m, vec(t));
     }
     if (t->op == Op::Const && t->imm == 0)
-      return mkV(b, Op::And, notMask(b, m), ev ? ev : vec(e));
+      return make(b, Op::And, ty, notMask(b, m), ev ? ev : vec(e));
+    if (!neg && !ev && t->op == Op::Neg && t->args[0] == e)
+      return make(b, Op::Sub, ty, make(b, Op::Xor, ty, vec(e), m), m);
     Inst* tv = vec(t);
     if (!ev)
       ev = vec(e);
@@ -4019,13 +4033,13 @@ struct Vectorizer : VecBase {
       m = m->args[0];
       std::swap(tv, ev);
     }
-    return mkV(b, Op::Xor, ev, make(b, Op::And, lane, make(b, Op::Xor, lane, tv, ev), m));
+    return make(b, Op::Xor, ty, ev, make(b, Op::And, ty, make(b, Op::Xor, ty, tv, ev), m));
   }
   RIVR_NOINLINE Inst* select(Block* b, Inst* x) {
     if (absDiffOp(x))
       return absDiffInst(b, x);
     Inst* m = condMask(b, x->args[0]);
-    return mixed ? make(b, Op::Add, vty(x), vec(x->args[2]), m) : blend(b, m, x->args[1], x->args[2]);
+    return mixed && !isFCmp(x->args[0]->op) ? make(b, Op::Add, vty(x), vec(x->args[2]), m) : blend(b, m, x->args[1], x->args[2]);
   }
 
   // the mask of the edges from p to s in the body being emitted
