@@ -3948,7 +3948,7 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
   if (old && old->k == Ent::Func_ && old->ty != d.ty && !noproto(old->ty->elem) && !noproto(ft))
     cError(d.loc, "'%s' is declared with another type", S(d.name));
   Func* f = nullptr;
-  bool stat = sp.store == K_static || (old && old->k == Ent::Func_ && !old->fn->pub);
+  bool stat = sp.store == K_static || (old && old->k == Ent::Func_ && !old->fn->pub) || inlineOnly(d.name);
   if (old && old->k == Ent::Func_)
     f = old->fn;
   Sym link = d.name;
@@ -4411,7 +4411,12 @@ void CParser::declaration(Vec<Stmt*>* out) {
         if (first && !out)
           attributes(&lsp);
         if (first && !out && k() == T_LBRACE) {
-          define(d, lsp);
+          if (inlineSkipped(d.name) && lsp.inl && lsp.gnuInline) {
+            declareFunc(d, lsp);
+            skipBraces();
+          } else {
+            define(d, lsp);
+          }
           return;
         }
         declareFunc(d, lsp);
@@ -6723,6 +6728,60 @@ u32 CParser::cxxFindRangeColon() const {
   return 0;
 }
 
+// what the file's declarations say of its inline functions (6.7.4p7): whether a
+// definition is an external one depends on those after it
+void CParser::inlineNames(bool gnu89) {
+  inlineKinds.clear();
+  bool any = false;
+  for (at = 0; !cxx && !any && at < toks.n; at++)
+    any = key() == K_inline;
+  if (!any)
+    return;
+  for (at = 0; at < toks.n;) {
+    bool stat = false, ext = false, inl = false, gnu = gnu89, init = false, def = false;
+    Vec<Sym> fns;
+    while (at < toks.n && !def && k() != T_SEMI) {
+      u8 w = key();
+      stat |= w == K_static;
+      ext |= w == K_extern;
+      inl |= w == K_inline;
+      if (w == K___attribute__) {
+        u32 from = ++at;
+        skipParens();
+        for (; from < at; from++)
+          gnu |= toks[from].k == T_IDENT && (toks[from].s == symGnuInline || toks[from].s == symGnuInline_);
+      } else if (w == K_struct || w == K_union || w == K_enum) {
+        for (at++; key() == K___attribute__;) {
+          at++;
+          skipParens();
+        }
+        at += k() == T_IDENT && !key();
+        if (k() == T_LBRACE)
+          skipBraces();
+      } else if (k() == T_LPAREN) {
+        skipParens();
+      } else if (k() == T_LBRACE) {
+        def = !init;
+        skipBraces();
+      } else {
+        init = k() == T_ASSIGN || (init && k() != T_COMMA);
+        if (k() == T_IDENT && !w && k(1) == T_LPAREN && !init)
+          fns.push(peek().s);
+        at++;
+      }
+    }
+    at += !def;
+    for (Sym f : fns) {
+      while (inlineKinds.n <= f)
+        inlineKinds.push(u8(0));
+      inlineKinds[f] |= stat                  ? IN_STATIC
+                        : gnu && inl && ext   ? (def ? IN_GNU : 0)
+                        : inl && !ext && !gnu ? (def ? IN_DEF : 0)
+                                              : IN_EXTERN | (def ? IN_REAL : 0);
+    }
+  }
+}
+
 void CParser::file(const char* path, std::string_view defs, const Vec<const char*>& dirs,
                    const Vec<const char*>& includes, u32 cStd, bool isCpp) {
   nextFile();
@@ -6748,6 +6807,7 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
       cxxEnableEh();
       break;
     }
+  inlineNames(cStd < 1999);
   at = 0;
   u32 mark = enter();
   while (at < toks.n)

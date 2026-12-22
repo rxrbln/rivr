@@ -761,6 +761,20 @@ struct CParser {
     e->ptrConst = p.ptrConst;
     e->cnst = p.isConst && p.ty->kind != Type::Ptr;
   }
+  enum : u8 { IN_STATIC = 1,
+              IN_EXTERN = 2,
+              IN_DEF = 4,  // a definition that is only an inline one
+              IN_GNU = 8,  // the same by gnu_inline, another may follow it
+              IN_REAL = 16 };
+  Vec<u8> inlineKinds;  // by name, of file-scope functions
+  Sym symGnuInline = strtab.intern("gnu_inline"), symGnuInline_ = strtab.intern("__gnu_inline__");
+  void inlineNames(bool gnu89);
+  // without an external definition: the file gets a copy of its own
+  bool inlineOnly(Sym s) const {
+    u8 f = s < inlineKinds.n ? inlineKinds[s] : 0;
+    return !(f & IN_STATIC) && ((f & IN_DEF && !(f & IN_EXTERN)) || (f & IN_GNU && !(f & IN_REAL)));
+  }
+  bool inlineSkipped(Sym s) const { return s < inlineKinds.n && inlineKinds[s] & IN_GNU && inlineKinds[s] & IN_REAL; }
   Type* vlaArray(Type* elem, Expr* lenExpr) {
     Type* t = types.A.make<Type>();
     t->kind = Type::Array;
