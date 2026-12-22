@@ -466,6 +466,10 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   }
   for (u32 r : {RBX, RBP, R12, R13, R14, R15})
     ri.calleeSaved.set(r);
+  addRange(RC_X87, FP0 + 1, FP0 + 4, true, true, 1);
+  addRange(RC_X87, FP0, FP0, true, true, 1);
+  addRange(RC_X87, FP0 + 5, FP0 + NFP - 1, false, false, 1);
+  setScratch(RC_X87, FP0 + 5, FP0 + 6, 3);
   // all SSE registers are caller saved in the System V ABI; the spill
   // scratch pair is the last two of those that calls do not keep
   u32 volat = windows ? 6 : 16, scr = volat - 2;
@@ -549,6 +553,8 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
         dp[dn++] = retRegOf(pe, k);
       for (u32 k = 0; k < (pe ? countof(winRegs) : 8); k++)
         dp[dn++] = XMM0 + k;
+      if (m.aux & RET_X87)
+        dp[dn++] = FP0;
     }
     clobber = true;
     break;
@@ -653,6 +659,8 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       for (u32 k = 0; k < 16; k++)
         if (m.aux >> k & 1)
           up[un++] = k & 1 ? XMM0 + k / 2 : retRegOf(pe, k / 2);
+      if (m.aux & RET_X87)
+        up[un++] = FP0;
     }
     break;
   default: break;
@@ -2180,8 +2188,7 @@ void X86::finalize(MFunc& f) {
       }
     }
   }
-  if (m32)
-    stackify(f);
+  stackify(f);
   if (m32 || pe) {
     // the scratch registers and system call arguments are callee saved too
     Vec<u32> uses, defs;
@@ -2873,20 +2880,6 @@ struct X64Emitter : Emitter {
       b8(0x58);                   // pop eax
       return true;
     }
-    case XSTK:
-      if (m.aux > 0xff) {
-        b8(m.aux >> 8);
-        b8((m.aux & 0xff) + (u32)m.imm);
-      } else
-        b8(m.aux);
-      return true;
-    case XMEM: rm(0, false, (u8)m.aux, m.aux >> 8, mb, m.imm); return true;
-    case XLDCW:
-    case XSTCW: rm(0, false, 0xD9, m.op == XLDCW ? 5 : 7, mb, m.imm); return true;
-    case FNSTSW:
-      b8(0xDF);
-      b8(0xE0);
-      return true;
     // SSE without SSE2: the ps forms of moves, bit operations and the splat
     case MOVDQU_LD:
     case MOVDQU_ST:
@@ -3289,6 +3282,20 @@ struct X64Emitter : Emitter {
       }
     }
     switch (m.op) {
+    case XSTK:
+      if (m.aux > 0xff) {
+        b8(m.aux >> 8);
+        b8((m.aux & 0xff) + (u32)m.imm);
+      } else
+        b8(m.aux);
+      break;
+    case XMEM: rm(0, false, (u8)m.aux, m.aux >> 8, mb, m.imm); break;
+    case XLDCW:
+    case XSTCW: rm(0, false, 0xD9, m.op == XLDCW ? 5 : 7, mb, m.imm); break;
+    case FNSTSW:
+      b8(0xDF);
+      b8(0xE0);
+      break;
     case CMOVCCM: rm(0, !(m.aux & 1), ((u32)(0x0F) << 8 | (u8)((u8)(0x40 + (m.aux >> 1)))), r0, mb, m.imm); break;
     // 8-bit forms one below, 16-bit ones after 66
     case CMPMR:

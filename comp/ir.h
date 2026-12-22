@@ -682,7 +682,7 @@ enum Feature : u64 {
 // a fused multiply-add instruction for float type ty
 // atomic operations of words: the target's or its runtime helpers'
 inline bool hasAtomics(u64 features) { return (features & (FT_ATOMIC | FT_CAS | FT_ATOMIC_CALLS)) != 0; }
-inline bool hasFMA(u64 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }
+inline bool hasFMA(u64 features, u8 ty) { return ty != IT_F128 && ((features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF))); }
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)
 enum FRoundMode : u8 { FR_TRUNC,

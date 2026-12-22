@@ -915,6 +915,7 @@ Expr* CParser::call(Expr* f) {
   if (f->ty->kind != Type::Fn)
     cError(l, "a call of %s, not a function", tn(f->ty));
   Type* ft = f->ty->plain();
+  checkReturnAbi(ft->elem, l);
   bool dots = variadic(ft), open = noproto(ft);
   u32 np = ft->params.n - (dots || open);
   Vec<Expr*> av;
@@ -1169,6 +1170,14 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
       ifs->else_ = mkS(SK::Block, l);
       ifs->else_->body = A.slice(el);
       ss.push(ifs);
+      return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
+    }
+    if (ty == tldouble && longDouble()) {
+      Expr* p = vaField(pv, 2);
+      Type* ut = tuintptr();
+      Expr* aligned = binary(T_AMP, binary(T_PLUS, cast(p, ut), num(15, ut, l), l), num(~15ull, ut, l), l);
+      ss.push(exprStmt(assign(nameOf(av, l), cast(aligned, pu8), l)));
+      ss.push(exprStmt(assign(p, advance(nameOf(av, l), num(16, tintptr(), l), false, l), l)));
       return seq(ss, deref(retype(nameOf(av, l), types.ptr(ty)), l));
     }
     u32 offField = isFp ? 1 : 0;
@@ -1834,16 +1843,30 @@ Expr* CParser::primary() {
     bool isF = s == "__isnanf" || s == "__isinff" || s == "__isfinitef" || s == "__signbitf";
     bool isGen = s.size() > 10 && s.substr(0, 10) == "__builtin_";
     Type* ft = isGen && a->ty->plain()->isFloat() ? a->ty->plain() : (isF ? types.tf32 : types.tf64);
-    if (ft == tldouble) {
-      noLongDouble(ft, l);
+    noLongDouble(ft, l);
+    if (ft == tldouble && !longDouble())
       ft = types.tf64;
-    }
     a = convert(a, ft, "argument");
     if (s == "__isnan" || s == "__isnanf" || s == "__builtin_isnan") {
       Vec<Stmt*> ss;
       Var* v = newVar(0, ft, l);
       ss.push(let(v, a, l));
       return seq(ss, cast(binary(T_NE, nameOf(v, l), nameOf(v, l), l), types.ti32));
+    }
+    if (ft == tldouble) {
+      Vec<Stmt*> ss;
+      Var* v = newVar(0, ft, l);
+      ss.push(let(v, a, l));
+      Expr* x = nameOf(v, l);
+      if (s == "__builtin_signbit") {
+        Expr* bytes = cast(addrOf(x, types.ptr(ft)), types.ptr(types.tu8));
+        Expr* hi = deref(advance(bytes, num(9, tintptr(), l), false, l), l);
+        return seq(ss, binary(T_SHR, hi, num(7, types.ti32, l), l));
+      }
+      bool finite = s == "__builtin_isfinite";
+      Expr* lo = binary(finite ? T_GT : T_EQ, x, fnum(-__builtin_infl(), ft, l), l);
+      Expr* hi = binary(finite ? T_LT : T_EQ, x, fnum(__builtin_infl(), ft, l), l);
+      return seq(ss, binary(finite ? T_ANDAND : T_OROR, lo, hi, l));
     }
     Type* ut = ft->bits == 32 ? types.tu32 : types.tu64;
     Vec<Expr*> ba;
@@ -2168,21 +2191,24 @@ Expr* CParser::primary() {
   }
   if (s == "__builtin_inf" || s == "__builtin_huge_val" || s == "__builtin_inff" || s == "__builtin_huge_valf" ||
       s == "__builtin_infl" || s == "__builtin_huge_vall") {
-    bool f32 = s.back() == 'f';
+    bool extended = s == "__builtin_infl" || s == "__builtin_huge_vall";
+    bool single = s == "__builtin_inff" || s == "__builtin_huge_valf";
+    Type* ft = extended && longDouble() ? tldouble : single ? types.tf32 : types.tf64;
     at++;
     expect(T_LPAREN);
     expect(T_RPAREN);
-    return fnum(__builtin_inf(), f32 ? types.tf32 : types.tf64, l);
+    return fnum(__builtin_infl(), ft, l);
   }
   if (s == "__builtin_nan" || s == "__builtin_nanf" || s == "__builtin_nanl" ||
       s == "__builtin_nans" || s == "__builtin_nansf" || s == "__builtin_nansl") {
-    bool f32 = s.back() == 'f';
+    Type* ft = s.back() == 'l' && longDouble() ? tldouble : s.back() == 'f' ? types.tf32
+                                                                            : types.tf64;
     at++;
     expect(T_LPAREN);
     if (k() != T_RPAREN)
       assignment();
     expect(T_RPAREN);
-    return fnum(__builtin_nan(""), f32 ? types.tf32 : types.tf64, l);
+    return fnum(__builtin_nanl(""), ft, l);
   }
   if (s == "__builtin___clear_cache") {
     at++;
@@ -2569,14 +2595,10 @@ Expr* CParser::primary() {
       } else if (s == "__builtin_ceilf" || s == "__builtin_floorf") {
         ps.push(types.tf32);
         rt = types.tf32;
-      } else if (s == "__builtin_frexp" || s == "__builtin_frexpl") {
-        ps.push(types.tf64);
+      } else if (s == "__builtin_frexp" || s == "__builtin_frexpf" || s == "__builtin_frexpl") {
+        rt = s.back() == 'l' ? tldouble : s.back() == 'f' ? types.tf32 : types.tf64;
+        ps.push(rt);
         ps.push(ptrTo(types.ti32));
-        rt = types.tf64;
-      } else if (s == "__builtin_frexpf") {
-        ps.push(types.tf32);
-        ps.push(ptrTo(types.ti32));
-        rt = types.tf32;
       } else {
         rt = types.tvoid;
       }

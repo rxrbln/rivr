@@ -598,7 +598,7 @@ struct X86 : Target {
   // range; vectors whole, aligned as the ABI's stack (16 bytes) at most,
   // through unaligned moves
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? vec.maxBytes() : m32 && cls == RC_INT ? 4
-                                                                       : m32 && cls == RC_X87   ? 16
+                                                                       : cls == RC_X87          ? 16
                                                                                                 : 8; }
   u32 spillAlign(u8 cls) override { return spillSize(cls) < 16 ? spillSize(cls) : 16; }
   bool vecSpills() override { return true; }
@@ -695,6 +695,6 @@ struct X86 : Target {
 // i386 results: eax, edx (a pair's high word), ecx; P_RET and P_CALL aux
 // bits 0-2 for them, bit 3 for st(0); P_RET imm: argument bytes it pops
 inline constexpr u32 retRegs32[] = {RAX, RDX, RCX};
-const u32 RET_X87 = 8;
+const u32 RET_X87 = 1u << 16;
 
 }  // namespace x86

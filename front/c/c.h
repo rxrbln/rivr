@@ -7,6 +7,7 @@
 
 struct IRModule;
 struct Target;
+bool cNativeLongDouble(const Target& T);
 
 // C's own tokens after those it shares with rivr (Tok)
 enum CTokKind : u16 {

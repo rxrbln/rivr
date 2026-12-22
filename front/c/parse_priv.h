@@ -7,6 +7,7 @@
 #include "comp/fold.h"
 #include "comp/ir.h"
 #include <errno.h>
+#include <math.h>
 
 namespace rivr_c {
 
@@ -1368,8 +1369,23 @@ struct CParser {
   const char* tn(Type* t) { return typeName(t); }
   void needComplete(Type* t, const Loc& l);
   u32 unevalDepth = 0;
+  bool longDouble() const { return cNativeLongDouble(T); }
+  void checkFloatCast(Type* from, Type* to, const Loc& l) {
+    noLongDouble(to, l);
+    if (!unevalDepth && from == tldouble && to->isFloat() && to->bits == 16)
+      cError(l, "conversion from long double to _Float16 is not supported yet");
+  }
   void noLongDouble(Type* t, const Loc& l) {
-    if (!unevalDepth && !cxx && t->plain() == tldouble)
+    if (!unevalDepth && !cxx && t->plain() == tldouble && !longDouble())
+      cError(l, "long double is not supported yet");
+  }
+
+  void checkReturnAbi(Type* t, const Loc& l) {
+    if (unevalDepth)
+      return;
+    if (complexElemOf(t) == tldouble)
+      cError(l, "returning complex long double is not supported yet");
+    if (t->plain() == tldouble && !longDouble())
       cError(l, "long double is not supported yet");
   }
 
@@ -1438,12 +1454,39 @@ struct CParser {
     e->ival = wrap(v, t);
     return e;
   }
-  Expr* fnum(double v, Type* t, const Loc& l) {
+  Expr* fnum(long double v, Type* t, const Loc& l) {
     Expr* e = mk(EK::Float, t, l);
-    e->ival = (u64)encodeFloat(floatTy(t->bits), v);
+    if (t == tldouble && longDouble()) {
+      // x87 extended precision: separate sign/exponent and explicit integer bit.
+      e->sym = __builtin_signbit(v) ? 0x8000 : 0;
+      v = __builtin_fabsl(v);
+      if (__builtin_isnan(v) || __builtin_isinf(v)) {
+        e->sym |= 0x7fff;
+        e->ival = __builtin_isnan(v) ? 0xc000000000000000ull : 0x8000000000000000ull;
+      } else if (v) {
+        int exp;
+        long double fraction = frexpl(v, &exp);
+        int biased = exp + 16382;
+        if (biased > 0) {
+          e->sym |= (u32)biased;
+          e->ival = (u64)ldexpl(fraction, 64);
+        } else {
+          e->ival = (u64)ldexpl(v, 16445);
+        }
+      }
+    } else {
+      e->ival = (u64)encodeFloat(floatTy(t->bits > 64 ? 64 : t->bits), t->bits == 32 ? (double)(float)v : (double)v);
+    }
     return e;
   }
-  static double fval(Expr* e) { return decodeFloat(floatTy(e->ty->bits), (i64)e->ival); }
+  long double fval(Expr* e) {
+    if (e->ty->bits != 128 || !longDouble())
+      return decodeFloat(floatTy(e->ty->bits > 64 ? 64 : e->ty->bits), (i64)e->ival);
+    u32 exp = e->sym & 0x7fff;
+    long double v = exp == 0x7fff ? (e->ival == 1ull << 63 ? __builtin_infl() : __builtin_nanl(""))
+                                  : ldexpl((long double)e->ival, (exp ? (int)exp : 1) - 16446);
+    return e->sym & 0x8000 ? -v : v;
+  }
   Expr* zero(Type* t, const Loc& l) {
     t = t->plain();
     if (t->kind == Type::Array)
@@ -1612,7 +1655,9 @@ struct CParser {
     return c;
   }
   Expr* intToFloatConst(Expr* e, Type* t) {
-    // one rounding to the float type (through double would round twice); long double constants are doubles
+    if (t == tldouble && longDouble())
+      return fnum(e->ty->sign ? (long double)(i64)e->ival : (long double)e->ival, t, e->loc);
+    // one rounding to the float type (through double would round twice)
     i64 r;
     foldUnary(Op::IToF, floatTy(t->bits > 64 ? 64 : t->bits), IT_I64, (i64)e->ival, 0, e->ty->plain()->sign, 64, r);
     Expr* x = mk(EK::Float, t, e->loc);
@@ -2313,7 +2358,7 @@ struct CParser {
           return false;
       return true;
     }
-    return (e->k == EK::Int || e->k == EK::Float) && !e->ival;
+    return (e->k == EK::Int || (e->k == EK::Float && !e->sym)) && !e->ival;
   }
   // "name" after a declarator names its symbol
   Sym asmName(Sym s) {

@@ -120,8 +120,8 @@ struct Sel : ISel {
   // where vectors hold the xmm registers; else the x87)
   u32 scal = 0;
   u32 kreg = 0;
-  bool sseF(u8 ty) { return !m32 || (scal & (ty == IT_F32 ? EXT_SSE | EXT_SSE2 : EXT_SSE2)); }
-  u8 cls(Inst* i) override { return m32 && isFloatTy(i->ty) && !sseF(i->ty) ? (u8)RC_X87 : ISel::cls(i); }
+  bool sseF(u8 ty) { return ty != IT_F128 && (!m32 || (scal & (ty == IT_F32 ? EXT_SSE | EXT_SSE2 : EXT_SSE2))); }
+  u8 cls(Inst* i) override { return isFloatTy(i->ty) && !sseF(i->ty) ? (u8)RC_X87 : ISel::cls(i); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= XMM0 && !isX87(r); }
   bool x87(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_X87 : isX87(r); }
   MInst& putRR(u16 op, u32 d, u32 s) { return putI(op, d, s, 0); }
@@ -154,7 +154,7 @@ struct Sel : ISel {
 
   // float constants from the read-only pool (RIP-relative on x86-64)
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
-    if (m32) {
+    if (m32 || c->ty == IT_F128) {
       fconst32(d, c);
       return;
     }
@@ -191,12 +191,16 @@ struct Sel : ISel {
   u32 argReg(const ArgLoc& l) { return l.fp ? XMM0 + l.reg : m32 ? retRegs32[l.reg]
                                                                  : argRegOf(T->pe, l.reg); }
   // results in rax, rdx and xmm0, xmm1; P_RET and P_CALL aux bits 1, 4 and 2, 8
-  u32 retReg(const ArgLoc& l) {
+  u32 retReg(const ArgLoc& l, u8 ty) {
+    if (ty == IT_F128)
+      return FP0;
     if (m32)
       return l.fp ? (u32)FP0 : retRegs32[l.reg];
     return l.fp ? XMM0 + l.reg : retRegOf(T->pe, l.reg);
   }
-  u32 retBit(const ArgLoc& l) {
+  u32 retBit(const ArgLoc& l, u8 ty) {
+    if (ty == IT_F128)
+      return RET_X87;
     if (m32)
       return l.fp ? RET_X87 : 1u << l.reg;
     return l.fp ? 2u << (2 * l.reg) : 1u << (2 * l.reg);
@@ -285,6 +289,10 @@ struct Sel : ISel {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 p = fprec(a->ty);
+    if (!m32 && (a->ty == IT_F128 || i->ty == IT_F128)) {
+      fop80(i);
+      return;
+    }
     if (m32 && fop32(i))
       return;
     switch (i->op) {
@@ -1125,7 +1133,7 @@ struct Sel : ISel {
     }
     if (x87(v(i))) {
       m.op = XLD;
-      m.aux = i->ty == IT_F32 ? XK_F32 : XK_F64;
+      m.aux = xkind(i->ty);
     }
     if (dataAddr(i->args[0], m, i->size, m.op != XLD)) {
       m.nu = 0;
@@ -1159,9 +1167,9 @@ struct Sel : ISel {
       m.op = STF;
       m.aux = fprec(val->ty);
     }
-    if (f && m32 && !sseF(val->ty)) {
+    if (f && !sseF(val->ty)) {
       m.op = XST;
-      m.aux = val->ty == IT_F32 ? XK_F32 : XK_F64;
+      m.aux = xkind(val->ty);
     }
     // i386: a float constant as its bits, the words of a double
     if (f && m32 && isC(val)) {
@@ -1290,7 +1298,7 @@ struct Sel : ISel {
       }
       if (x87(av[k])) {
         s.op = XST;
-        s.aux = i->args[k + first]->ty == IT_F32 ? XK_F32 : XK_F64;
+        s.aux = xkind(i->args[k + first]->ty);
       }
     }
     MInst c = mP(op);
@@ -1330,6 +1338,9 @@ struct Sel : ISel {
     if (m32)
       for (const ArgLoc& l : g.rets)
         c.aux |= l.fp ? RET_X87 : 0;
+    for (u8 ty : g.retTy)
+      if (ty == IT_F128)
+        c.aux |= RET_X87;
     // i386: the call itself brings esp back (X64Emitter::callEnd), so that
     // nothing placed after it addresses the frame from a moved esp
     if (keep) {
@@ -1346,9 +1357,16 @@ struct Sel : ISel {
   // i386: not position independent (calls through the PLT want ebx, which
   // the epilogue restores), no x87 arguments or results
   bool tailOk(Inst* i) override {
-    if (!m32)
-      return true;
     const CallSig& g = callSig(i);
+    if (!m32) {
+      for (Inst* a : i->args)
+        if (a->ty == IT_F128)
+          return false;
+      for (u8 ty : g.retTy)
+        if (ty == IT_F128)
+          return false;
+      return true;
+    }
     bool x87 = false;
     for (const ArgLoc& l : g.locs)
       x87 |= l.fp;
@@ -1378,7 +1396,7 @@ struct Sel : ISel {
       xfer(d, FP0, ty);
       return;
     }
-    putMov(d, retReg(l));
+    putMov(d, retReg(l, ty));
   }
   // i386: values through memory (a float between the x87 and an SSE
   // register, rounding): a slot of the block, shared after scheduling
@@ -1440,7 +1458,12 @@ struct Sel : ISel {
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || sseCmp(c) || x87Cmp(c) || pairOf(c, pr); }
-  bool foldsSelect(Inst* c) override { return isCmp(c->op) || sseCmp(c) || ((unit & EXT_CMOV) && x87Cmp(c)) || pairOf(c, pr); }
+  bool foldsSelect(Inst* c) override {
+    for (Inst* u : c->users)
+      if (u->op == ::Op::Select && u->ty == IT_F128)
+        return false;
+    return isCmp(c->op) || sseCmp(c) || (m32 && (unit & EXT_CMOV) && x87Cmp(c)) || pairOf(c, pr);
+  }
   // i386: a two-word compare as legalization builds it, hi < || (hi == &&
   // lo < or <=), as the flags of a - b by cmp of the low and sbb of the high
   // words (GCC's and LLVM's i386 forms), its parts F_PART
@@ -1878,13 +1901,13 @@ struct Sel : ISel {
     putRR(op, v(i), v(i));
   }
   bool sseCmp(Inst* c) { return isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64) && sseF(c->args[0]->ty); }
-  bool x87Cmp(Inst* c) { return m32 && isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64) && !sseF(c->args[0]->ty); }
+  bool x87Cmp(Inst* c) { return isFCmp(c->op) && !sseF(c->args[0]->ty) && c->args[0]->ty != IT_F16; }
   // x87 float compare c: flags of fucomi (EXT_CMOV) or fnstsw+ahop, and condition of its result
   RIVR_NOINLINE u8 xfcmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
     if (c->op == ::Op::FLt || c->op == ::Op::FLe) {
       xcmp(b, a);
-      if (!(unit & EXT_CMOV)) {
+      if (m32 && !(unit & EXT_CMOV)) {
         ahop(0, c->op == ::Op::FLt ? 0x41 : 0x01);
         return CE;
       }
@@ -1893,7 +1916,7 @@ struct Sel : ISel {
     if (dies(b, c) && !dies(a, c))
       std::swap(a, b);
     xcmp(a, b);
-    if (!(unit & EXT_CMOV)) {
+    if (m32 && !(unit & EXT_CMOV)) {
       ahop(1, 0x44);
       ahop(2, 0x40);
     }
@@ -2022,7 +2045,7 @@ struct Sel : ISel {
       // unordered (PF) is false for ==, true for != (fnstsw+ahop already checks C2)
       bool x87 = x87Cmp(c);
       cc = x87 ? xfcmp(c) : fcmp(c);
-      if ((!x87 || (unit & EXT_CMOV)) && (c->op == ::Op::FEq || c->op == ::Op::FNe)) {
+      if ((!x87 || !m32 || (unit & EXT_CMOV)) && (c->op == ::Op::FEq || c->op == ::Op::FNe)) {
         MInst& p = putP(JCC);
         p.imm = CP;
         p.sym = t->tgt[c->op == ::Op::FEq ? 1 : 0]->id;
@@ -4186,7 +4209,7 @@ struct Sel : ISel {
       }
       if (x87(m.r[0])) {
         m.op = XLD;
-        m.aux = i->ty == IT_F32 ? XK_F32 : XK_F64;
+        m.aux = xkind(i->ty);
       }
       m.flags = MF_INARG;
       break;
@@ -4587,8 +4610,8 @@ struct Sel : ISel {
         if (m32 && l.fp && sseF(i->args[k]->ty))
           xfer(FP0, reg(i->args[k]), i->args[k]->ty);
         else
-          copyTo(retReg(l), i->args[k]);
-        r.aux |= retBit(l);
+          copyTo(retReg(l, i->args[k]->ty), i->args[k]);
+        r.aux |= retBit(l, i->args[k]->ty);
       }
       if (m32) {
         r.imm = f.abi.pop;
@@ -4739,6 +4762,12 @@ struct Sel : ISel {
   }
 
   RIVR_NOINLINE void selectOp(Inst* i, Inst* a, Inst* b) {
+    if (i->ty == IT_F128) {
+      u32 x = reg(b), y = reg(i->args[2]), c = reg(a);
+      putS(TEST, c, c, 0);
+      xchoose(v(i), x, y, CNE);
+      return;
+    }
     if (isFloatTy(i->ty)) {
       u32 rx = reg(b), ry = reg(i->args[2]), p = fprec(i->ty);
       u16 bop = p ? BLENDVPD : BLENDVPS;
@@ -4996,7 +5025,7 @@ struct Sel : ISel {
       putMov(v(i), t);
       return;
     }
-    u32 ts = tmpSlot(), k = i->ty == IT_F32 ? XK_F32 : XK_F64;
+    u32 ts = tmpSlot(), k = xkind(i->ty);
     putSlotSt(XST, t, ts, 0, k);
     putSlotLd(XLD, v(i), ts, 0, k);
   }
@@ -5233,8 +5262,128 @@ struct Sel : ISel {
     c.nu = 2;
     c.r[0] = _h0;
     c.r[1] = _h1;
-    c.aux = unit & EXT_CMOV ? 1 : 0;
+    c.aux = !m32 || (unit & EXT_CMOV) ? 1 : 0;
   }
+  static u32 xkind(u8 ty) { return ty == IT_F128 ? XK_F80 : ty == IT_F32 ? XK_F32
+                                                                         : XK_F64; }
+
+  RIVR_NOINLINE void xchoose(u32 d, u32 x, u32 y, u8 cc) {
+    u32 slot = tmpSlot(32), a = newV(), b = newV();
+    putSlotSt(XST, x, slot, 0, XK_F80);
+    putSlotSt(XST, y, slot, 16, XK_F80);
+    putSlotLd(LEA, a, slot, 16);
+    putSlotLd(LEA, b, slot, 0);
+    put2(CMOVCC, a, b).imm = cc;
+    putLd(XLD, d, a, 0).aux = XK_F80;
+  }
+
+  RIVR_NOINLINE void fop80(Inst* i) {
+    Inst* a = i->args[0];
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u32 x = reg(a), d = v(i);
+    switch (i->op) {
+    case ::Op::FAdd:
+    case ::Op::FSub:
+    case ::Op::FMul:
+    case ::Op::FDiv: {
+      static const u32 ops[] = {XA_ADD, XA_SUB, XA_MUL, XA_DIV};
+      xop(d, nullptr, x, nullptr, reg(b), ops[(u32)i->op - (u32)::Op::FAdd]);
+      break;
+    }
+    case ::Op::FMin:
+    case ::Op::FMax:
+      xcmp(i->op == ::Op::FMin ? b : a, i->op == ::Op::FMin ? a : b);
+      xchoose(d, x, reg(b), CA);
+      break;
+    case ::Op::FNeg:
+    case ::Op::FAbs:
+    case ::Op::FSqrt:
+      putRR(XUN, d, x).aux = i->op == ::Op::FNeg ? XU_CHS : i->op == ::Op::FAbs ? XU_ABS
+                                                                                : XU_SQRT;
+      break;
+    case ::Op::FLt:
+    case ::Op::FLe:
+    case ::Op::FEq:
+    case ::Op::FNe: {
+      if (i->op == ::Op::FLt || i->op == ::Op::FLe) {
+        xcmp(b, a);
+        putMv(d, flag(i->op == ::Op::FLt ? CA : CAE));
+      } else {
+        xcmp(a, b);
+        bool eq = i->op == ::Op::FEq;
+        u32 z = flag(eq ? CE : CNE), p = flag(eq ? CNP : CP);
+        putMv(d, z);
+        put2(eq ? AND : OR, d, p);
+      }
+      break;
+    }
+    case ::Op::FConv:
+      if (i->ty == a->ty)
+        putMov(d, x);
+      else
+        xfer(d, x, i->ty == IT_F128 ? a->ty : i->ty);
+      break;
+    case ::Op::IToF: {
+      u32 slot = tmpSlot(i->sign ? 8 : 16);
+      bool small = a->ty == IT_I32 && i->sign;
+      putSlotSt(small ? ST32 : ST64, x, slot);
+      if (i->sign) {
+        putSlotLd(XLD, d, slot, 0, small ? XK_I32 : XK_I64);
+        break;
+      }
+      u32 n = newV(), sx = newV(RC_X87);
+      putMv(n, x);
+      put2i(SARI, n, 63);
+      put2i(ANDI, n, 0x5f800000);  // 2^64 if the signed load interpreted the sign bit
+      putSlotSt(ST32, n, slot, 8);
+      putSlotLd(XLD, sx, slot, 0, XK_I64);
+      MInst& add = putRR(XOPM, d, sx);
+      add.flags = MF_FRAME;
+      add.sym = slot;
+      add.imm = 8;
+      add.aux = XA_ADD | XK_F32 << 4;
+      add.nu = 2;
+      add.r[2] = RSP;
+      break;
+    }
+    case ::Op::FToI: {
+      u32 slot = tmpSlot(16), high = 0;
+      if (!i->sign) {
+        u32 adjusted = newV(RC_X87), scale = newV(RC_X87), selected = newV(RC_X87);
+        putPoolLoad(XLD, scale, 0x5f000000, 4);  // 2^63
+        xop(adjusted, nullptr, x, nullptr, scale, XA_SUB);
+        MInst& cmp = putP(XCMP);
+        cmp.nu = 2;
+        cmp.r[0] = x;
+        cmp.r[1] = scale;
+        cmp.aux = 1;
+        xchoose(selected, adjusted, x, CAE);
+        high = flag(CAE);
+        put2i(SHLI, high, 63);
+        x = selected;
+      }
+      if (unit & EXT_SSE3) {
+        putSlotSt(XST, x, slot, 0, XK_I64 | XK_TRUNC);
+      } else {
+        u32 control = newV();
+        MInst& save = putSlotSt(XSTCW, 0, slot, 8);
+        save.nu = 1;
+        putSlotLd(LD16U, control, slot, 8);
+        put2i(ORI, control, 0xc00);  // round toward zero, preserving the other control bits
+        putSlotSt(ST16, control, slot, 10);
+        putSlotSt(XLDCW, 0, slot, 10).nu = 1;
+        putSlotSt(XST, x, slot, 0, XK_I64);
+        putSlotSt(XLDCW, 0, slot, 8).nu = 1;
+      }
+      putSlotLd(i->ty == IT_I32 ? LD32U : LD64, d, slot);
+      if (high)
+        put2(OR, d, high);
+      break;
+    }
+    default: fatal("internal: no extended precision form of '%s'", opName(i->op));
+    }
+  }
+
   // i386 float operations the x87 or memory transfers do; false for those
   // of the SSE registers (fop)
   RIVR_NOINLINE bool fop32(Inst* i) {

@@ -60,6 +60,13 @@ static Entry* lookup(const char* w) {
 }
 
 int main(int argc, char** argv) {
+#if defined(__x86_64__) && defined(__ELF__)
+  _Static_assert(sizeof(__builtin_frexpl(1.0, (int*)0)) == sizeof(long double), "frexpl result");
+  volatile long double value = 12.0L;
+  int exponent;
+  if (__builtin_frexpl(value, &exponent) != 0.75L || exponent != 4)
+    return 1;
+#endif
   printf("%s %d %c %5.2f %g %s\n", "args:", argc, 'x', 3.14159, 1e100, argv[1] ? argv[1] : "-");
   printf("%d %d %d %d %d %d %d %f %f %f %f %f %f %f %f %f %f\n", 1, 2, 3, 4, 5, 6, 7, .1, .2, .3, .4, .5, .6, .7, .8, .9, 1.0);
   char text[] = "the quick brown fox jumps over the lazy dog the end";

@@ -2023,15 +2023,15 @@ Expr* CParser::cast(Expr* e, Type* t) {
   Type* f = e->ty->plain();
   if (f == t)
     return e;
+  checkFloatCast(f, t, e->loc);
   if (e->k == EK::Float && t->isFloat())
     return fnum(fval(e), t, e->loc);
   if (e->k == EK::Int && t->isFloat())
     return intToFloatConst(e, t);
   if (e->k == EK::Float && t->isInt()) {
-    double dv = fval(e);
+    long double dv = fval(e);
     return num(t->sign ? (u64)(i64)dv : (u64)dv, t, e->loc);
   }
-  noLongDouble(t, e->loc);
   if (t->kind == Type::Void)
     return retypeVoid(e);
   if (Type* te = complexElemOf(t))
@@ -2072,7 +2072,7 @@ Expr* CParser::cast(Expr* e, Type* t) {
     return intToFloatConst(e, t);
   }
   if (e->k == EK::Float) {
-    double v = fval(e);
+    long double v = fval(e);
     if (t->isFloat())
       return fnum(v, t, e->loc);
     if (t->isInt() && v >= -9223372036854775808.0 && v < 18446744073709551616.0)
@@ -2095,12 +2095,13 @@ Expr* CParser::convert(Expr* e, Type* t, const char* what) {
   Type* f = e->ty->plain();
   if (f == t)
     return e;
+  checkFloatCast(f, t, e->loc);
   if (e->k == EK::Float && t->isFloat())
     return fnum(fval(e), t, e->loc);
   if (e->k == EK::Int && t->isFloat())
     return intToFloatConst(e, t);
   if (e->k == EK::Float && t->isInt()) {
-    double dv = fval(e);
+    long double dv = fval(e);
     return num(t->sign ? (u64)(i64)dv : (u64)dv, t, e->loc);
   }
   if (Type* te = complexElemOf(t))
@@ -2291,7 +2292,7 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     if (a->k == EK::Int && b->k == EK::Int)
       return foldRel(op, (i64)a->ival, (i64)b->ival, !t->sign, l);
     if (a->k == EK::Float && b->k == EK::Float) {
-      double x = fval(a), y = fval(b);
+      long double x = fval(a), y = fval(b);
       bool r = op == T_EQ ? x == y : op == T_NE ? x != y
                                  : op == T_LT   ? x < y
                                  : op == T_LE   ? x <= y
@@ -2302,22 +2303,11 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     return cast(mkBin(op, a, b, types.tbool, l), boolRes);
   }
   if (a->k == EK::Float && b->k == EK::Float) {
-    double x = fval(a), y = fval(b);
-    if (op == T_PLUS)
-      return fnum(x + y, t, l);
-    if (op == T_MINUS)
-      return fnum(x - y, t, l);
-    if (op == T_STAR)
-      return fnum(x * y, t, l);
-    if (op == T_SLASH && y != 0.0)
-      return fnum(x / y, t, l);
-  }
-  if (a->k == EK::Float && b->k == EK::Float) {
-    double x = fval(a), y = fval(b);
-    return fnum(op == T_PLUS ? x + y : op == T_MINUS ? x - y
-                                   : op == T_STAR    ? x * y
-                                                     : x / y,
-                t, l);
+    auto eval = [&](auto x, auto y) { return op == T_PLUS ? x + y : op == T_MINUS ? x - y
+                                                                : op == T_STAR    ? x * y
+                                                                                  : x / y; };
+    long double x = fval(a), y = fval(b);
+    return fnum(t == tldouble ? eval(x, y) : eval((double)x, (double)y), t, l);
   }
   u64 r;
   if (a->k == EK::Int && b->k == EK::Int && foldInt(op, a->ival, b->ival, t, r))
@@ -3170,7 +3160,7 @@ Expr* CParser::number(const CTok& t) {
     std::string_view sfx = e;
     if (sfx == "l" || sfx == "L") {
       noLongDouble(tldouble, t.loc);
-      return fnum(v, tldouble, t.loc);
+      return fnum(longDouble() ? strtold(p, &e) : v, tldouble, t.loc);
     }
     if (sfx == "f" || sfx == "F")
       return fnum(strtof(p, &e), types.tf32, t.loc);
@@ -3865,6 +3855,9 @@ void CParser::define(Declor& d, const Spec& sp) {
   if (x)
     x->defined = true;
   Type* ft = d.ty->elem;
+  if (ft->elem->kind != Type::Void)
+    needComplete(ft->elem, d.loc);
+  checkReturnAbi(ft->elem, d.loc);
   if (variadic(ft)) {
     if (T.cc != CC_SYSV_X64 && T.cc != CC_AAPCS64)
       cError(d.loc, "definitions of functions with '...' are not supported yet");

@@ -1389,10 +1389,12 @@ struct Lower {
     }
     Vec<u8>& out = M.globals[gi].data;
     u64 v = e->k == EK::Int && e->neg ? 0 - e->ival : e->ival;
+    u32 high = e->k == EK::Float && t->bits == 128 ? e->sym : 0;
     u32 n = (u32)t->size();
     for (u32 j = 0; j < n; j++) {
       u32 b = M.bigEndian ? n - 1 - j : j;
-      out[at + j] = b < 8 ? (u8)(v >> (8 * b)) : 0;
+      out[at + j] = b < 8 ? (u8)(v >> (8 * b)) : b < 10 ? (u8)(high >> (8 * (b - 8)))
+                                                        : 0;
     }
   }
   RIVR_NOINLINE static bool hasAddr(Expr* e) {
@@ -1723,6 +1725,19 @@ struct Lower {
     return strGlobal[s] - 1;
   }
 
+  RIVR_NOINLINE Inst* extendedConst(Expr* e) {
+    if (!e->ival && !e->sym)
+      return fcnst(0, IT_F128);
+    u32 gi = M.globals.n;
+    Global& g = M.globals.add();
+    g.name = strtab.internf(".Lldbl%u", gi);
+    g.align = 16;
+    g.size = 16;
+    g.data.resize(g.size);
+    encode(e, e->ty, gi, 0);
+    return load(vnEmit(Op::Global, nullptr, nullptr, IT_W, gi), e->ty, typeClass(e->ty));
+  }
+
   // --- expressions ---
   RIVR_NOINLINE Inst* arith(Tok op, Inst* a, Inst* b, Type* t) {
     if (t->isFloat())
@@ -1822,14 +1837,14 @@ struct Lower {
       // the same type: a rounding where values may hold more
       if (from->bits == to->bits)
         return M.excess && from->bits >= 32 && !foldable(v) ? conv(Op::FConv, v, ity(to), true) : v;
-      if (foldable(v))
+      if (foldable(v) && to->bits != 128)
         return fconst(fval(v), ity(to));
       return conv(Op::FConv, v, ity(to), true);
     }
     // f16 through f32 is exact (integers from 65520 on are infinite), where
     // the target has no f16 conversion or the integer is wider than a word
     bool half = (to->isFloat() && to->bits == 16) || (from->isFloat() && from->bits == 16);
-    if (half && !isC(v) && (!(M.features & FT_F16) || ity(to->isFloat() ? from : to) != IT_W))
+    if (half && !isC(v) && (!(M.features & FT_F16) || ity(to->isFloat() ? from : to) != IT_W || from->bits == 128 || to->bits == 128))
       return fcast(fcast(v, from, types.tf32), types.tf32, to);
     if (to->isFloat()) {
       // unsigned conversion when the value fills its register
@@ -1841,7 +1856,7 @@ struct Lower {
         memcpy(&u, &fl, 4);
         return fcnst(u, IT_F32);
       }
-      if (isC(v))
+      if (isC(v) && to->bits != 128)
         return fconst(uns ? (double)uv : (double)v->imm, ity(to));
       return conv(Op::IToF, v, ity(to), !uns);
     }
@@ -2158,7 +2173,7 @@ struct Lower {
   RIVR_NOINLINE Inst* rval(Expr* e) {
     switch (e->k) {
     case EK::Int: return icnst(e->neg ? (i64)(0 - e->ival) : (i64)e->ival, ity(e->ty));
-    case EK::Float: return fcnst(e->ival, ity(e->ty));
+    case EK::Float: return e->ty->bits == 128 ? extendedConst(e) : fcnst(e->ival, ity(e->ty));
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Null: return cnst(0);
     case EK::Str: return vnEmit(Op::Global, nullptr, nullptr, IT_W, strIndex(e->sym));
