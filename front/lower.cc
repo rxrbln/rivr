@@ -244,24 +244,30 @@ struct Lower {
     b->ehAction = curEhAction;
     return b;
   }
-  u16 addEhType(Var* ti) {
+  // Block::ehPadIdx and ehAction are 16 bits wide
+  u16 ehIndex(u32 n) {
+    if (n == UINT16_MAX + 1u)
+      errorAt(fn->loc, "more than %u exception scopes in '%s'", UINT16_MAX, S(fn->name));
+    return (u16)n;
+  }
+  i32 addEhType(Var* ti) {
     i32 gi = ti ? (i32)ti->id : -1;
     for (u32 i = 0; i < f->ehTypes.n; i++)
       if (f->ehTypes[i] == gi)
-        return (u16)(i + 1);
+        return (i32)i + 1;
     f->ehTypes.push(gi);
-    return (u16)f->ehTypes.n;
+    return (i32)f->ehTypes.n;
   }
   u16 addEhAction(i32 filter, u16 next) {
     f->ehActions.push(makePair(filter, (i32)next));
-    return (u16)f->ehActions.n;
+    return ehIndex(f->ehActions.n);
   }
   u16 regEhPad(Block* lp) {
     lp->isEhPad = true;
     lp->ehPadIdx = 0;
     lp->ehAction = 0;
     f->ehPads.push(lp);
-    return (u16)f->ehPads.n;
+    return ehIndex(f->ehPads.n);
   }
   void setEhState(u16 pad, u16 act) {
     if (curEhPad == pad && curEhAction == act)
@@ -3183,7 +3189,7 @@ struct Lower {
       Vec<i32> filters;
       filters.resize(s->catches.n);
       for (u32 ci = s->catches.n; ci-- > 0;) {
-        i32 filt = (i32)addEhType(s->catches[ci].typeInfo);
+        i32 filt = addEhType(s->catches[ci].typeInfo);
         filters[ci] = filt;
         nextAct = addEhAction(filt, nextAct);
       }
