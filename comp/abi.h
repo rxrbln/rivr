@@ -24,7 +24,8 @@ struct AbiArg {
   static constexpr bool zeroInit = true;
   u8 ty = IT_VOID;
   u32 size = 0;
-  u32 align = 0;            // of the aggregate (AAPCS32 places 8-byte aligned ones at even registers)
+  u32 align = 0;            // of the aggregate
+  u32 natAlign = 0;         // of its members, without an attribute of its own (AAPCS)
   bool unions = false;      // holds a union
   bool multi = false;       // several results: each in its own register, like arguments
   bool nonTrivial = false;  // C++ non-trivial return: always via sret

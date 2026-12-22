@@ -1418,6 +1418,7 @@ void CParser::layoutStruct(CStruct* d, bool structPacked) {
     if ((bit + 7) / 8 > size)
       size = (bit + 7) / 8;
   }
+  d->natAlign = d->align;
   d->fields = A.slice(fs);
   u64 finalSize = alignUp(size, d->align);
   if (finalSize > MAX_OBJ_SIZE)

@@ -322,7 +322,7 @@ struct Abi {
         }
         fr = 8;
         imageWords(a, p);
-        if (a.align >= 16)
+        if (a.natAlign >= 16)
           st = (u32)alignUp(st, 16);
         for (u32 k = 0; k < p.pieces.n; k++)
           stackSlot(8, false);
@@ -333,7 +333,7 @@ struct Abi {
         return;
       }
       imageWords(a, p);
-      if (a.align >= 16)
+      if (a.natAlign >= 16)
         g = (g + 1) & ~1u;
       if (g + p.pieces.n <= 8) {
         for (u32 k = 0; k < p.pieces.n; k++)
@@ -341,7 +341,7 @@ struct Abi {
         return;
       }
       g = 8;
-      if (a.align >= 16)
+      if (a.natAlign >= 16)
         st = (u32)alignUp(st, 16);
       for (u32 k = 0; k < p.pieces.n; k++)
         stackSlot(8, false);
@@ -421,7 +421,7 @@ struct Abi {
         return;
       }
       imageWords(a, p, 4);
-      aapcsCore(p.pieces.n, a.align >= 8);
+      aapcsCore(p.pieces.n, a.natAlign >= 8);
       return;
     }
     case CC_ALPHA: {

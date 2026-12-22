@@ -1324,6 +1324,7 @@ struct Lower {
     }
     a.size = (u32)t->size();
     a.align = (u32)t->align();
+    a.natAlign = t->sd->natAlign ? t->sd->natAlign : a.align;
     a.multi = t->sd->multi;
     a.nonTrivial = t->sd->nonTrivial;
     if (a.size <= 64 || a.multi)

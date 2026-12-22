@@ -48,6 +48,12 @@ F(int packArg(int x, struct PkI s, struct PkD t, int y), return x + s.i * 10 + (
 F(struct PkD packRet(int x), struct PkD r; r.c = (char)x; r.d = x + 0.5; return r;)
 #endif
 
+// AAPCS: aligned by the members, not by an attribute of the struct itself
+struct __attribute__((aligned(16))) Nat16 { unsigned short x; };
+struct __attribute__((aligned(8))) Nat8 { int a, b; };
+F(int nat16(long a, struct Nat16 s, _Bool c), return (int)a + s.x * 10 + c * 100;)
+F(int nat8(int a, struct Nat8 s, int b), return a + s.a * 10 + s.b * 100 + b * 1000;)
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -75,6 +81,9 @@ int check(void) {
   pd = packRet(7 * k);
   if (pd.c != 7 || pd.d != 7.5) return 7;
 #endif
+  struct Nat16 n16; n16.x = (unsigned short)(2 * k);
+  struct Nat8 n8; n8.a = 2 * k; n8.b = 3;
+  if (nat16(1, n16, k) != 121 || nat8(1, n8, 4) != 4321) return 8;
   return 0;
 }
 #endif

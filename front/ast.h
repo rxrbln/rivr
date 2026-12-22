@@ -361,7 +361,8 @@ struct StructDecl {
   Type* ty = nullptr;
   u64 size = 0;
   u32 align = 1;
-  u8 state = 0;  // layout: 0 not yet, 1 in progress, 2 done
+  u32 natAlign = 0;  // of the members where the struct's own attribute raised align
+  u8 state = 0;      // layout: 0 not yet, 1 in progress, 2 done
   bool isUnion = false;
   bool multi = false;       // the hidden struct of a function's results
   bool nonTrivial = false;  // C++ non-trivial copy/move/dtor: returned via sret
