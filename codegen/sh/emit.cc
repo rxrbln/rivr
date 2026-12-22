@@ -117,6 +117,8 @@ static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 SH4::SH4() {
   stackAlign = 4;
+  trap = 0xfffd;  // the undefined instruction
+  trapBytes = 2;
   name = "sh4";
   is64 = false;
   elfMachine = 42;  // EM_SH

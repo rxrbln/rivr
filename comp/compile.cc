@@ -854,6 +854,8 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.syscallFn = T.syscallFn;
   M.argsFn = T.argsFn;
   M.pe = T.pe;
+  M.trap = T.trap;
+  M.trapBytes = T.trapBytes;
   M.interpose = opt.object && T.pic && !T.pe && !T.macho;
   M.dynamic = (opt.shared || opt.dynamic) && !T.pe && !T.macho && pltRelocType(T);
   M.bigEndian = T.bigEndian;

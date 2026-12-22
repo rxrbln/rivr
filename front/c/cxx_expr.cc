@@ -2741,7 +2741,7 @@ Expr* CParser::primary() {
       expect(T_LPAREN);
       expect(T_RPAREN);
       Expr* e = mk(EK::Call, types.tvoid, l);
-      e->builtin = BI_UNREACHABLE;
+      e->builtin = BI_TRAP;
       return e;
     }
     if ((!ge || ge->k != Ent::Func_) && s.size() > 11 && s.substr(0, 11) == "__builtin_c") {

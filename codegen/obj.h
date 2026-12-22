@@ -297,6 +297,9 @@ struct ObjTarget {
   // executables: the bytes around gp one instruction reaches, for the small
   // globals of the program (0: none)
   u32 gpWindow = 0;
+  // the instruction that ends the program with a signal: trapBytes of the
+  // word trap, repeated (0: none, an endless loop)
+  u32 trap = 0, trapBytes = 0;
   virtual void elfBranches(const Obj& o, u32 start, u32 end, Vec<ElfBranch>& out) {}
   // the COFF relocation type of r in an object; its field holds the addend
   // (changed here by what the type implies)

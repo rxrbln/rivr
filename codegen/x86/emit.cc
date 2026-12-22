@@ -383,6 +383,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   this->krnl = krnl;
   // Windows: the kernel's interface is its DLLs' functions, the POSIX-like
   // calls of the library a runtime function over them (lib/sys/windows.rv)
+  trap = 0x0b0f;  // ud2
+  trapBytes = 2;
   pe = windows;
   if (windows) {
     syscallFn = "__rv_syscall";

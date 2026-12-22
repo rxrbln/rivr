@@ -338,6 +338,8 @@ static bool isStore(u16 op) {
 
 ARM::ARM(bool macos, bool krnl) {
   this->krnl = krnl;
+  trap = 0xd4200020;  // brk #1
+  trapBytes = 4;
   name = macos ? "arm64-macos" : krnl ? "arm64-krnl"
                                       : "arm64";
   macho = macos;

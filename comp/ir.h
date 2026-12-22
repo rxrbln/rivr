@@ -982,6 +982,7 @@ struct IRModule {
   Vec<CallSig> sigs;                // signatures of indirect calls
   const char* syscallFn = nullptr;  // Target::syscallFn
   const char* argsFn = nullptr;     // Target::argsFn
+  u32 trap = 0, trapBytes = 0;      // ObjTarget::trap
   bool pe = false;                  // Target::pe
   bool interpose = false;           // a PIC object: its exported functions may be replaced at load time
   bool dynamic = false;             // ELF, dynamically linked: addresses of imported functions are words the loader fills

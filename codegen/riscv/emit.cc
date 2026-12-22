@@ -831,6 +831,8 @@ bool RISCV::enableExt(ExtQuery q) {
 RISCV::RISCV(bool krnl) {
   stackOps = true;
   this->krnl = krnl;
+  trap = 0x00100073;  // ebreak
+  trapBytes = 4;
   name = krnl ? "rv64-krnl" : "rv64";
   dwarfSP = SP;
   dwarfRA = RA;

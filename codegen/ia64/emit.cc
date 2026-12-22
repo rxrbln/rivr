@@ -144,6 +144,8 @@ static constexpr char names[] =
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 IA64::IA64(bool krnl) : krnl(krnl) {
+  trap = 0;  // a bundle of break 0
+  trapBytes = 16;
   name = krnl ? "ia64-krnl" : "ia64";
   elfMachine = 50;  // EM_IA_64
   elfFlags = 0x10;  // EF_IA_64_ABI64

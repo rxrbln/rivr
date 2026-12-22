@@ -308,6 +308,8 @@ static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   stackOps = true;
   froundModes = 0x0f;  // frin rounds halves away from zero, none to even
+  trap = 0x7fe00008;   // trap
+  trapBytes = 4;
   name = w32 ? (krnl ? "ppc-krnl" : "ppc") : be ? (krnl ? "ppc64-krnl" : "ppc64be")
                                                 : (krnl ? "ppc64le-krnl" : "ppc64");
   dwarfSP = R1;

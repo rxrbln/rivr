@@ -314,6 +314,8 @@ bool Alpha::machineOption(std::string_view name) {
 }
 
 Alpha::Alpha() {
+  trap = 0x00000081;  // call_pal bugchk
+  trapBytes = 4;
   name = "alpha";
   elfMachine = 0x9026;  // EM_ALPHA
   dwarfSP = SP;

@@ -220,6 +220,9 @@ argument pairs. The `--cpu +EXT` rows list available ISA extensions.
 The `--no-feature NAME` rows show active features that can be disabled
 to test generic code, taking the selected CPU and options into account.
 
+`__builtin_trap` is the target's trapping instruction (SIGILL or SIGTRAP on
+Linux), an endless loop on AVR, Blackfin, i860 and BPF.
+
 On x86-64 ELF, C `long double` uses x87 extended precision in 16 bytes.
 Arguments use aligned stack slots and results return in ST(0). Literal
 evaluation requires a bootstrap host with the x87 long double format.

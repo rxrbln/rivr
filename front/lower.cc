@@ -773,7 +773,31 @@ struct Lower {
     }
     if (e->builtin == BI_SRET_ADDR)
       return sretPtr;
-    if (e->builtin == BI_UNREACHABLE) {
+    if (e->builtin == BI_TRAP) {
+      if (!M.trapBytes) {
+        Block* b = newBlock(false);
+        br(b);
+        cur = b;
+        br(b);
+        seal(b);
+        deadBlock();
+        return nullptr;
+      }
+      Inst* t = emit(Op::Asm);
+      t->ty = IT_VOID;
+      t->imm = M.asms.n;
+      t->vol = true;
+      AsmBlob& blob = M.asms.add();
+      blob.vol = blob.clobMem = true;
+      while (blob.bytes.n < M.trapBytes) {
+        u8 word[sizeof(M.trap)];
+        u32 n = M.trapBytes < sizeof(word) ? M.trapBytes : (u32)sizeof(word);
+        setN(word, M.trap, n, M.bigEndian);
+        for (u32 j = 0; j < n; j++)
+          blob.bytes.push(word[j]);
+      }
+    }
+    if (e->builtin == BI_UNREACHABLE || e->builtin == BI_TRAP) {
       Inst* r = emit(Op::Ret);
       r->ty = IT_VOID;
       r->imm = RET_NEVER;

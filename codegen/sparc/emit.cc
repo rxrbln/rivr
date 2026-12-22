@@ -143,6 +143,8 @@ const u32 YREG = NPHYS - 3;  // %y, the same way
 
 SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64 || krnl), krnl(krnl) {
   stackAlign = w64 ? 16 : 8;
+  trap = 0x91d02005;  // ta 5
+  trapBytes = 4;
   name = v9 ? (krnl ? "sparc64-krnl" : "sparc64") : (krnl ? "sparc-krnl" : "sparc");
   bigEndian = true;
   is64 = v9;

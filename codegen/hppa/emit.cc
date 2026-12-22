@@ -281,6 +281,8 @@ static u32 fwmem(bool store, u32 b, i64 d, u32 r, bool right) {
 }
 
 HPPA::HPPA(bool wide) : w64(wide) {
+  trap = 0;  // break 0,0
+  trapBytes = 4;
   name = w64 ? "hppa64" : "hppa";
   elfMachine = 15;                       // EM_PARISC
   elfOsabi = 3;                          // ELFOSABI_GNU, as GCC on hppa-linux
