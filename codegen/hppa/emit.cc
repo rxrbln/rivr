@@ -280,10 +280,10 @@ static u32 fwmem(bool store, u32 b, i64 d, u32 r, bool right) {
   return (store ? 0x7c000000u : 0x5c000000u) | b << 21 | fr(r) << 16 | ((u32)d & 0x1fff) >> 2 << 3 | (u32)right << 1 | (d < 0 ? 1u : 0u);
 }
 
-HPPA::HPPA(bool wide) : w64(wide) {
+HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   trap = 0;  // break 0,0
   trapBytes = 4;
-  name = w64 ? "hppa64" : "hppa";
+  name = w64 ? "hppa64" : (krnl ? "hppa-krnl" : "hppa");
   elfMachine = 15;                       // EM_PARISC
   elfOsabi = 3;                          // ELFOSABI_GNU, as GCC on hppa-linux
   elfFlags = w64 ? 0x00080214 : 0x0210;  // EFA_PARISC_2_0 | EF_PARISC_WIDE, EFA_PARISC_1_1
@@ -353,7 +353,7 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // PA-8x00 line sizes not at hand (no manual): 64 bytes until measured
   prefetchAhead = 256;
   prefetchLine = 64;
-  baseAddr = 0x10000;
+  baseAddr = krnl ? 0x10000000u : 0x10000u;
   // caller saved first; r1 (addil, long displacements), rp, dp and sp are
   // not allocated. Spill scratch: r19 and r31 (32-bit); r31 and dp (r27,
   // hppa64, where r19-r26 hold arguments and the 64-bit runtime has callers
@@ -1552,9 +1552,13 @@ struct HppaEmitter : Emitter {
       break;
     }
     case P_SC:
-      b32(ble(R0, 2, 0x100));
-      if (!(m.ds & DS_SLOT))
-        b32(NOP);
+      if (T.krnl) {
+        b32(0x00000008u);  // break 0, 8 (krnl syscall)
+      } else {
+        b32(ble(R0, 2, 0x100));
+        if (!(m.ds & DS_SLOT))
+          b32(NOP);
+      }
       break;
     case P_ENTRY: break;
     }
@@ -1610,6 +1614,50 @@ void HPPA::emit(MFunc& f, Obj& o) {
 // argc in r25 and argv in r24, main takes them in r26 and r25
 void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
+  if (krnl) {
+    // krnl places [sp-8]=argc, [sp-4]=argv below the 64-byte-aligned upward-growing sp.
+    if (args) {
+      putN(o.text, memop(0x12, SP, 26, -8), 4, true);    // ldw -8(sp), r26 (argc)
+      putN(o.text, memop(0x12, SP, 25, -4), 4, true);    // ldw -4(sp), r25 (argv)
+    }
+    putN(o.text, ldo(SP, SP, 64), 4, true);              // allocate main's 64-byte frame
+    o.relocs.push(Reloc{o.text.n, REL_PCREL17, RS_FUNC, mainIdx, 0});
+    putN(o.text, bl(RP, 0, false), 4, true);
+    putN(o.text, NOP, 4, true);
+    // Save main's exit code in r19.
+    if (!w64 && mainTy == IT_I64)
+      putN(o.text, copy(RET1, R19), 4, true);
+    else if (mainTy != IT_VOID)
+      putN(o.text, copy(RET0, R19), 4, true);
+    else
+      putN(o.text, ldo(R0, R19, 0), 4, true);
+    // Allocate 64-byte-aligned 1344-byte abi::IoRing at sp (already 64-byte aligned).
+    putN(o.text, copy(SP, 26), 4, true);                 // r26 = &ring
+    putN(o.text, ldo(SP, SP, 1408), 4, true);            // advance sp past ring + frame
+    putN(o.text, copy(26, R21), 4, true);                // r21 = cursor
+    putN(o.text, ldo(26, R22, 1344), 4, true);           // r22 = end
+    // Zero loop: stw r0, 0(r21); ldo 4(r21), r21; comb,<< r21, r22, -16; nop
+    putN(o.text, memop(0x1a, R21, R0, 0), 4, true);
+    putN(o.text, ldo(R21, R21, 4), 4, true);
+    putN(o.text, cmpb(C_LTU, R21, R22, -16, false), 4, true);
+    putN(o.text, NOP, 4, true);
+    // Populate abi::IoRing: [r26+4]=1, [r26+16]=16, [r26+20]=15, [r26+64]=5 (kExit), [r26+92]=r19
+    putN(o.text, ldo(R0, R21, 1), 4, true);
+    putN(o.text, memop(0x1a, 26, R21, 4), 4, true);
+    putN(o.text, ldo(R0, R21, 16), 4, true);
+    putN(o.text, memop(0x1a, 26, R21, 16), 4, true);
+    putN(o.text, ldo(R0, R21, 15), 4, true);
+    putN(o.text, memop(0x1a, 26, R21, 20), 4, true);
+    putN(o.text, ldo(R0, R21, 5), 4, true);
+    putN(o.text, memop(0x18, 26, R21, 64), 4, true);     // stb r21, 64(r26)
+    putN(o.text, memop(0x1a, 26, R19, 92), 4, true);     // stw r19, 92(r26)
+    putN(o.text, ldo(R0, 25, 0), 4, true);               // r25 = flags = 0
+    putN(o.text, ldo(R0, R20, 1), 4, true);              // r20 = kRingEnter = 1
+    putN(o.text, 0x00000008u, 4, true);                  // break 0, 8
+    putN(o.text, bl(R0, -8, true), 4, true);             // b,n .
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   putN(o.text, ldo(SP, SP, w64 ? 128 : 64), 4, true);
   if (args)
     putN(o.text, copy(25, 26), 4, true);
@@ -1720,4 +1768,5 @@ u8 HPPA::symKind(u16 op) {
 }  // namespace hppa
 
 Target* targetHPPA() { return new hppa::HPPA(false); }
+Target* targetHPPAKrnl() { return new hppa::HPPA(false, true); }
 Target* targetHPPA64() { return new hppa::HPPA(true); }

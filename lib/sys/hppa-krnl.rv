@@ -1,0 +1,4 @@
+// rivr - krnl microkernel target (hppa-krnl)
+import krnl;
+pub const *u8 KRNL_ARCH = "hppa";
+pub const u64 KRNL_USER_BASE = 0x10000000;

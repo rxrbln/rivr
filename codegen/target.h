@@ -329,6 +329,7 @@ Target* targetSPARC64();
 Target* targetSPARC64Krnl();
 Target* targetM68K();
 Target* targetHPPA();
+Target* targetHPPAKrnl();
 Target* targetSH4();
 Target* targetI860();
 Target* targetHPPA64();

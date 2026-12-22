@@ -1399,9 +1399,11 @@ static const auto& targetRegistry() {
 #endif
 #ifdef RIVR_BACKEND_HPPA
       {"hppa", "hppa", targetHPPA},
+      {"hppa-krnl", "hppa", targetHPPAKrnl},
       {"hppa64", "hppa", targetHPPA64},
 #else
       {"hppa", "hppa", nullptr},
+      {"hppa-krnl", "hppa", nullptr},
       {"hppa64", "hppa", nullptr},
 #endif
 #ifdef RIVR_BACKEND_SH
