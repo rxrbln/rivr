@@ -3682,7 +3682,8 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
   Vec<u8> dfVis;
   auto meetSlots = [&](u32 bi, bool requireAll) {
     h.reset();
-    if (bi == 0 || !preds.n || !preds[bi].n)
+    // a landing pad is entered out of the middle of its predecessors
+    if (bi == 0 || !preds.n || !preds[bi].n || f.blocks[bi].isEhPad)
       return;
     bool firstP = true;
     for (u32 p : preds[bi]) {
@@ -3813,7 +3814,7 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
       else
         h.reset();
     }
-    u32 pred = bi > 0 && preds.n && preds[bi].n == 1 && preds[bi][0] != bi ? preds[bi][0] : NONE;
+    u32 pred = bi > 0 && preds.n && preds[bi].n == 1 && preds[bi][0] != bi && !mb.isEhPad ? preds[bi][0] : NONE;
     if (pred != NONE && exitAt[pred].saved) {
       const ExitSpan& es = exitAt[pred];
       ct.reset();
