@@ -38,7 +38,7 @@ struct Lower {
     Func* dtor;
     Inst* ptr;
     u32 defers;    // deferred statements pending when it was made
-    u32 flag = 0;  // SSA var id + 1 for guarded dtor (0 = unguarded)
+    u32 flag = 0;  // SSA var id (with landing pads: slot) + 1 for guarded dtor (0 = unguarded)
     bool hasEhScope = false;
     bool arg = false;  // a by-value argument, the callee's from the call on
   };
@@ -70,7 +70,9 @@ struct Lower {
       fire();
       return;
     }
-    Inst* fl = readVar(td.flag - 1, cur);
+    Inst* fl = f->hasEh ? emit(Op::Load, slotAt(td.flag - 1)) : readVar(td.flag - 1, cur);
+    if (f->hasEh)
+      fl->size = 4;
     if (fl->op == Op::Const) {
       if (fl->imm)
         fire();
@@ -139,18 +141,38 @@ struct Lower {
     tempDtors.push(td);
   }
   // the temporaries above 'from' exist only on this path from pre, where
-  // others meet it: each gets a flag its destructor tests
+  // others meet it: each gets a flag its destructor tests, also in the landing
+  // pad that protectTemps gives it behind the join
   RIVR_NOINLINE void flagTemps(u32 from, Block* pre, Inst* zero) {
     for (u32 k = tempDtors.n; k-- > from;)
       popTempEhScope(tempDtors[k]);
+    auto set = [&](Block* b, u32 at, u32 slot, i64 v) {
+      Inst *s = f->emitAt(b, at, Op::Slot), *c = f->emitAt(b, at + 1, Op::Const);
+      s->imm = slot;
+      c->imm = v;
+      f->emitAt(b, at + 2, Op::Store, IT_VOID, curLoc, s, c)->size = 4;
+    };
     for (u32 k = from; k < tempDtors.n; k++) {
       TempDtor& td = tempDtors[k];
+      if (f->hasEh) {
+        if (!td.flag) {
+          td.flag = addSlot(4, 4) + 1;
+          if (!cur->term())
+            set(cur, cur->insts.n, td.flag - 1, 1);
+        }
+        set(pre, pre->insts.n - 1, td.flag - 1, 0);
+        continue;
+      }
       if (!td.flag) {
         td.flag = newTemp(IT_W) + 1;
         writeVar(td.flag - 1, cur, cnst(1));
       }
       writeVar(td.flag - 1, pre, zero);
     }
+  }
+  void protectTemps(u32 from) {
+    for (u32 k = from; k < tempDtors.n; k++)
+      protectTemp(tempDtors[k]);
   }
   // the block's deferred statements at its end; the temporaries of its value
   // above 'from' live on
@@ -169,9 +191,7 @@ struct Lower {
       return;
     ehScopes.resize(ehMark);
     setEhState(ehMark ? ehScopes.back().padIdx : 0, ehMark ? ehScopes.back().action : 0);
-    for (u32 k = from; k < tempDtors.n; k++)
-      if (!tempDtors[k].flag)
-        protectTemp(tempDtors[k]);
+    protectTemps(from);
   }
   RIVR_NOINLINE void runTempDtors(u32 to) {
     while (tempDtors.n > to) {
@@ -1993,7 +2013,9 @@ struct Lower {
     region(pre, d0, join);
     seal(join);
     cur = join;
-    return readVar(tv, join);
+    Inst* v = readVar(tv, join);
+    protectTemps(tm);
+    return v;
   }
 
   // only u64 needs the unsigned conversion, narrower ints are exact in i64
@@ -2466,12 +2488,14 @@ struct Lower {
       u32 tv = dst ? 0 : newTemp(ity(s->ty));
       Block* e0 = cur;
       u32 d0 = defs;
+      // (the temporaries of a ?:'s condition live on, their landing pads cover the arms)
+      Inst* c = fn->cxx && makesTemp(s->e) ? rval(s->e) : nullptr;
       Block *th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
       Block* pre = cur;
       Inst* zero = cnst(0);
-      // (the temporaries of a ?:'s condition live on)
-      if (fn->cxx && makesTemp(s->e))
-        condbr(rval(s->e), th, el);
+      u32 made = tempDtors.n;
+      if (c)
+        condbr(c, th, el);
       else
         branch(s->e, th, el);
       seal(th);
@@ -2493,7 +2517,9 @@ struct Lower {
       region(e0, d0, join);
       seal(join);
       cur = join;
-      return dst ? nullptr : readVar(tv, join);
+      Inst* v = dst ? nullptr : readVar(tv, join);
+      protectTemps(made);
+      return v;
     }
     case SK::Switch: return switchStmt(s, true, dst, dstTy, dstAl);
     default: fatal("internal: statement has no value");
