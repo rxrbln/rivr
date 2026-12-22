@@ -41,7 +41,9 @@ void CParser::members(CStruct* d, bool structPacked) {
       x.name = dc.name;
       x.loc = dc.loc;
       x.ty = dc.ty;
-      x.rank = dc.ty == sp.ty ? sp.rank : 0;
+      x.rank = dc.ty == sp.ty || ((dc.ty->kind == Type::Ptr || dc.ty->kind == Type::Array) && dc.ty->elem->plain() == sp.ty->plain()) ? sp.rank : 0;
+      x.isConst = dc.cnst;
+      x.ptrConst = dc.ptrConst || (dc.ty == sp.ty && sp.ptrConst);
       if (accept(T_COLON)) {
         if (x.ty->atom)
           cError(dc.loc, "'_Atomic' bit-field is not allowed");
@@ -135,15 +137,19 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
   Type* boolRes = cxx ? types.tbool : types.ti32;
   if (e->k == EK::Float)
     return fnum(-fval(e), t, l);
+  u8 rank = op == T_BANG ? 0 : arithRank(t, e, e);
   if (e->k == EK::Int) {
     u64 v = e->ival;
-    return num(op == T_MINUS ? 0 - v : op == T_TILDE ? ~v
-                                                     : !v,
-               op == T_BANG ? boolRes : t, l);
+    Expr* n = num(op == T_MINUS ? 0 - v : op == T_TILDE ? ~v
+                                                        : !v,
+                  op == T_BANG ? boolRes : t, l);
+    n->cRank = rank;
+    return n;
   }
   Expr* x = mk(EK::Unary, t, l);
   x->op = op;
   x->a = e;
+  x->cRank = rank;
   return op == T_BANG ? cast(x, boolRes) : x;
 }
 
@@ -188,15 +194,7 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
     a = promote(a);
     b = promote(b);
     t = common(a->ty, b->ty);
-    u8 crk = 0;
-    if (t->kind == Type::Int && t->bits == 64) {
-      u8 ar = a->ty->plain()->bits == 64 ? a->cRank : 0;
-      u8 br = b->ty->plain()->bits == 64 ? b->cRank : 0;
-      if (ar == 2 || br == 2)
-        crk = 2;
-      else if (ar == 1 || br == 1)
-        crk = 1;
-    }
+    u8 crk = arithRank(t, a, b);
     if (known && !c->ival)
       unevalDepth++;
     a = cast(a, t);
@@ -708,13 +706,15 @@ Expr* CParser::member(Expr* e, Sym s, const Loc& l) {
   Vec<const Member_*> path;
   if (!findMember(t, s, path))
     cError(l, "%s has no member '%s'", tn(t), S(s));
-  bool vol = t->vol;
+  bool vol = t->vol, cnst = e->ty->kind == Type::Ptr ? e->cPtrConst : e->cConst;
   for (const Member_* x : path) {
     if (x->bits)
       return bitMember(e, *x, vol, l);
     e = field(e, vol ? types.volat(x->ty) : x->ty, x->off, l);
     e->sym = x->name;
     e->cRank = x->rank;
+    e->cConst = cnst |= x->isConst;
+    e->cPtrConst = x->ptrConst;
     vol = e->ty->vol;
   }
   return e;
@@ -1010,6 +1010,10 @@ Expr* CParser::call(Expr* f) {
     e->a = f;
   }
   e->args = A.slice(av);
+  if (isFnName(f)) {
+    e->cRank = f->fn->retRank;
+    e->cPtrConst = f->fn->retPtrConst;
+  }
   if (cxx) {
     if (u8 rf = getFnRetRef(ft)) {
       e = deref(e, l);
@@ -1031,18 +1035,15 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
     unevalDepth++;
     Expr* ctrl = assignment();
     unevalDepth--;
-    Type* ct = ctrl->ty->plain();
-    u8 crk = ctrl->cRank;
-    if (ct->kind == Type::Array)
-      ct = types.ptr(ct->elem), crk = 0;
+    GenericType ct;
+    if (ctrl->ty->kind == Type::Array)
+      ct = genericType(types.ptr(ctrl->ty->elem), ctrl->cRank, ctrl->k != EK::Str && ctrl->cConst);
+    else
+      ct = genericType(ctrl->ty, ctrl->cRank, ctrl->cPtrConst);
     Expr* match = nullptr;
     Expr* def = nullptr;
     u32 defPos = 0;
-    struct SeenTy {
-      Type* ty;
-      u8 rank;
-    };
-    Vec<SeenTy> seen;
+    Vec<GenericType> seen;
     while (accept(T_COMMA)) {
       if (acceptKey(K_default)) {
         expect(T_COLON);
@@ -1054,13 +1055,15 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
         unevalDepth--;
       } else {
         u8 rk = 0;
-        Type* ty = typeName_(&rk)->plain();
+        bool pc = false;
+        Type* ty = typeName_(&rk, nullptr, nullptr, nullptr, &pc, nullptr, true);
         expect(T_COLON);
-        for (SeenTy prev : seen)
-          if (prev.ty == ty && prev.rank == rk)
+        GenericType g = genericType(ty, rk, pc);
+        for (const GenericType& prev : seen)
+          if (prev == g)
             cError(l, "duplicate type %s in _Generic", tn(ty));
-        seen.push(SeenTy{ty, rk});
-        bool hit = ty == ct && rk == crk;
+        seen.push(g);
+        bool hit = g == ct;
         if (!hit)
           unevalDepth++;
         Expr* e = assignment();
@@ -1079,7 +1082,7 @@ Expr* CParser::cxxPrimaryBuiltin(const Loc& l) {
     }
     Expr* res = match ? match : def;
     if (!res)
-      cError(l, "no matching type %s in _Generic", tn(ct));
+      cError(l, "no matching type %s in _Generic", tn(ct.ty));
     return res;
   }
   if (key() == K___builtin_va_start || key() == K___builtin_va_end ||

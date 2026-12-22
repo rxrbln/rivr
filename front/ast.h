@@ -467,6 +467,8 @@ struct Func {
   bool variadic = false;  // C function defined with '...'
   bool variant = false;   // the declaration of one with '...' for the calls of one signature
   bool isConst = false, isPure = false;
+  u8 retRank = 0;             // C: of the result, as Expr::cRank
+  bool retPtrConst = false;   // C: it points to const
   bool returnsTwice = false;  // setjmp and the like
   Sym section = 0;            // custom ELF section name, 0 = default
   bool pub = false;           // exported, visible in every file

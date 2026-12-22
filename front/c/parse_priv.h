@@ -1742,11 +1742,51 @@ struct CParser {
     bool bits = isBits(e);
     u32 w = bits ? bitRefs[(u32)e->ival].bits : 0;
     e = rv(e);
-    if (bits && w < 32)
-      return cast(e, types.ti32);
+    if (bits && w <= 32 && e->ty->isInt())
+      return cast(e, w == 32 && !e->ty->sign ? types.tu32 : types.ti32);
     if (e->ty->kind == Type::Bool || (e->ty->isInt() && e->ty->bits < 32))
       return cast(e, types.ti32);
     return e;
+  }
+  // an integer type's rank as cRank: 1 long, 2 long long, 0 int (6.3.1.1)
+  u8 intRank(Type* t, u8 rank) const {
+    bool l64 = tlong->bits == 64;
+    return t->bits == 64 ? (l64 ? (rank == 2 ? 2 : 1) : 2) : (rank == 1 && t->bits == 32 && !l64 ? 1 : 0);
+  }
+  // a type as _Generic distinguishes them: with the rank and constness (of
+  // what a pointer points to) that Type does not have
+  struct GenericType {
+    Type* ty = nullptr;
+    u8 rank = 0;
+    bool ptrConst = false;
+    bool operator==(const GenericType& o) const { return ty == o.ty && rank == o.rank && ptrConst == o.ptrConst; }
+  };
+  GenericType genericType(Type* t, u8 rank, bool ptrConst) const {
+    t = t->plain();
+    Type* of = t;
+    if (t->kind == Type::Ptr) {
+      of = types.qual(t->elem->plain(), t->elem->vol, t->elem->atom, false, 0);
+      t = types.ptr(of);
+      of = of->plain();
+    } else {
+      ptrConst = false;
+    }
+    if (of->isInt() && of->bits >= 32)
+      rank = intRank(of, rank);
+    else if (!of->isInt() || rank != 3)
+      rank = 0;
+    return GenericType{t, rank, ptrConst};
+  }
+  // of an operation's result of type t
+  u8 arithRank(Type* t, Expr* a, Expr* b) const {
+    u8 r = 0;
+    for (Expr* e : {a, b}) {
+      Type* x = e->ty->plain();
+      u8 er = t->isInt() && x->isInt() && x->bits == t->bits ? intRank(x, e->cRank) : 0;
+      if (er > r)
+        r = er;
+    }
+    return r;
   }
   // 6.3.1.8
   static Type* common(Type* a, Type* b) {

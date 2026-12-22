@@ -930,6 +930,7 @@ void CParser::specifiers(Spec& sp) {
         if (e && e->k == Ent::Typedef) {
           ty = e->ty;
           sp.cnst |= e->cnst;
+          sp.ptrConst |= e->ptrConst;
           sp.rank = e->rank;
           continue;
         }
@@ -2049,10 +2050,8 @@ Expr* CParser::rv(Expr* e) {
         }
         acc = acc ? mkBin(T_PIPE, acc, bv, ut, e->loc) : bv;
       }
-      if (e->ty->sign && r.bits < n) {
-        acc = shift(T_SHL, acc, n - r.bits);
-        acc = shift(T_SHR, cast(acc, n == 64 ? types.ti64 : types.ti32), n - r.bits);
-      }
+      if (e->ty->sign)
+        acc = shift(T_SHR, cast(shift(T_SHL, acc, n - r.bits), n == 64 ? types.ti64 : types.ti32), n - r.bits);
       Expr* res = cast(acc, e->ty->plain());
       Expr* out = ss.n ? seq(ss, res) : res;
       if (bitEnum)
@@ -2291,7 +2290,7 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
   bool rel = op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE;
   if (isPtr(a->ty) || isPtr(b->ty)) {
     if (rel) {
-      if (!isPtr(a->ty) || isNullConst(a))
+      if (!isPtr(a->ty) || (isPtr(b->ty) && isNullConst(a)))
         a = convert(a, b->ty, "comparison");
       else if (!isPtr(b->ty) || isNullConst(b))
         b = convert(b, a->ty, "comparison");
@@ -2346,6 +2345,7 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     cError(l, "invalid operands %s and %s", tn(a->ty), tn(b->ty));
   bool sh = op == T_SHL || op == T_SHR;
   Type* t = sh ? a->ty->plain() : common(a->ty, b->ty);
+  u8 rank = arithRank(t, a, sh ? a : b);
   if (t->isFloat() || (sh && b->ty->isFloat())) {
     if (sh || op == T_PERCENT || op == T_AMP || op == T_PIPE || op == T_CARET)
       cError(l, "invalid operands %s and %s", tn(a->ty), tn(b->ty));
@@ -2374,9 +2374,9 @@ Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
     return fnum(t == tldouble ? eval(x, y) : eval((double)x, (double)y), t, l);
   }
   u64 r;
-  if (a->k == EK::Int && b->k == EK::Int && foldInt(op, a->ival, b->ival, t, r))
-    return num(r, t, l);
-  return mkBin(op, a, b, t, l);
+  Expr* e = a->k == EK::Int && b->k == EK::Int && foldInt(op, a->ival, b->ival, t, r) ? num(r, t, l) : mkBin(op, a, b, t, l);
+  e->cRank = rank;
+  return e;
 }
 
 Expr* CParser::once(Expr* e, Vec<Stmt*>& ss) {
@@ -3891,6 +3891,11 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
     f->ty = ft;
     f->ret = ft->elem;
   }
+  if (!cxx) {
+    Type* rt = ft->elem;
+    f->retRank = rt == sp.ty->plain() || (rt->kind == Type::Ptr && rt->elem->plain() == sp.ty->plain()) ? sp.rank : 0;
+    f->retPtrConst = d.ptrConst || (rt == sp.ty->plain() && sp.ptrConst);
+  }
   Ent* e = bind(d.name, Ent::Func_, noproto(ft) && old && old->k == Ent::Func_ ? old->ty : d.ty, d.loc);
   e->fn = f;
   e->hooks = hooks;
@@ -4436,7 +4441,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     e = bind(d.name, Ent::Var_, d.ty->kind == Type::Array && !d.ty->len ? v->ty : d.ty, d.loc);
     e->var = v;
     e->cnst = d.cnst;
-    e->ptrConst = d.ptrConst;
+    e->ptrConst = d.ptrConst || (d.ty == sp.ty && sp.ptrConst);
     if (cxx && !out)
       cxxRecordScope(d.name, e, false);
   }
@@ -4892,7 +4897,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
   Ent* e = bind(d.name, Ent::Var_, d.ty, d.loc);
   e->var = v;
   e->cnst = d.cnst;
-  e->ptrConst = d.ptrConst;
+  e->ptrConst = d.ptrConst || (d.ty == sp.ty && sp.ptrConst);
   if (d.ty == sp.ty || ((d.ty->kind == Type::Ptr || d.ty->kind == Type::Array) && sp.ty && d.ty->elem->plain() == sp.ty->plain())) {
     e->rank = sp.rank;
     e->enumScope = sp.enumScope;
