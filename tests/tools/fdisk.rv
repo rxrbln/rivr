@@ -807,7 +807,7 @@ fn bool gpt_header(u64 lba, *u8 h) {
     if (hs < 92 || hs > d.ss || le(&h[24], 8) != lba)
         return false;
     put_le(&h[16], 4, 0);
-    bool ok = crc32(h, hs as isize) as u64 == want;
+    bool ok = crc32_update(0, h, hs as isize) as u64 == want;
     put_le(&h[16], 4, want);
     ok
 }
@@ -825,7 +825,7 @@ fn bool gpt_load(u64 lba) {
         return false;
     *u8 e = zbuf(secs);
     defer free(e);
-    if (!rd(elba, e, secs) || crc32(e, (cnt * esz) as isize) as u64 != le(&h[88], 4))
+    if (!rd(elba, e, secs) || crc32_update(0, e, (cnt * esz) as isize) as u64 != le(&h[88], 4))
         return false;
 
     d.label = Label.Gpt;
@@ -1060,7 +1060,7 @@ fn gpt_fill_header(*u8 h, u64 my, u64 alt, u64 elba, u32 ecrc) {
     put_le(&h[80], 4, d.gptents);
     put_le(&h[84], 4, GPT_ENTRY as u64);
     put_le(&h[88], 4, ecrc as u64);
-    put_le(&h[16], 4, crc32(h, 92) as u64);
+    put_le(&h[16], 4, crc32_update(0, h, 92) as u64);
 }
 
 fn bool write_gpt() {
@@ -1080,7 +1080,7 @@ fn bool write_gpt() {
         put_le(&q[48], 8, p.attrs);
         utf8_to_utf16(Str(&p.name[0]), &q[56], GPT_NAME_UNITS);
     }
-    u32 ecrc = crc32(e, (d.gptents * GPT_ENTRY as u64) as isize);
+    u32 ecrc = crc32_update(0, e, (d.gptents * GPT_ENTRY as u64) as isize);
 
     // the backup first (UEFI 2.10 5.3.2), then the primary and the protective MBR
     gpt_fill_header(h, d.n - 1, 1, d.n - 1 - arr, ecrc);

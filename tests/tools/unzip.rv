@@ -144,7 +144,7 @@ fn bool decompress_entry(*u8 p, isize n, *CdEntry e, *String out) {
     }
     if (out.len() as u32 != e.uncomp_size)
         return false;
-    u32 got = crc32(out.c(), out.len());
+    u32 got = crc32_update(0, out.c(), out.len());
     got == e.crc
 }
 

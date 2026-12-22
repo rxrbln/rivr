@@ -165,7 +165,7 @@ struct Archive {
 
     fn bool add_entry(*u8 arc_name, isize arc_len, *u8 data, isize data_len, u32 mode,
             i64 mtime_sec, bool is_dir, bool store_only, bool quiet) {
-        u32 crc = if (is_dir) 0 else crc32(data, data_len);
+        u32 crc = if (is_dir) 0 else crc32_update(0, data, data_len);
         u16 method = METHOD_STORE;
         String comp;
         *u8 out_ptr = data;
