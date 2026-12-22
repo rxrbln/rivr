@@ -4298,6 +4298,26 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
 
   // Implicit captures for [=] or [&]
   if (defCap != 0) {
+    // variables of this function, or that the lambda around it holds: where
+    // the first use defines a member function, others are in names as well
+    auto capture = [&](Ent* e, Sym s) {
+      u64 off = 0;
+      if (!e || e->k != Ent::Var_ || !e->var || e->var->global || !s || hasCap(s))
+        return;
+      bool held = e->depth < fnBaseDepth;
+      if (held && !(curClass && curClass->isLambda && thisVar && cxxFindField(curClass, s, off)))
+        return;
+      LamCap lc;
+      lc.name = s;
+      lc.byRef = defCap == 2;
+      lc.ty = e->ty->plain();
+      lc.cnst = e->cnst;
+      lc.ptrConst = e->ptrConst;
+      lc.rank = e->rank;
+      lc.enumScope = e->enumScope;
+      lc.initExpr = held ? member(nameOf(thisVar, l), s, l) : use(e, s, l);
+      caps.push(lc);
+    };
     if (thisVar && encClass && !hasCap(strtab.intern("__this")))
       makeThisCap();
     for (u32 j = bodyTok; j < bodyEnd; j++) {
@@ -4323,46 +4343,11 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
       if (isPar)
         continue;
       Ent* e = get(names, s);
-      if (e && e->k == Ent::ValPack && e->valPack) {
-        for (Ent* pe : *e->valPack) {
-          if (!pe || pe->k != Ent::Var_ || pe->depth == 0 || !pe->var || pe->var->global || !pe->var->name)
-            continue;
-          Sym fsym = pe->var->name;
-          if (hasCap(fsym))
-            continue;
-          LamCap lc;
-          lc.name = fsym;
-          lc.byRef = defCap == 2;
-          lc.ty = pe->ty->plain();
-          lc.cnst = pe->cnst;
-          lc.ptrConst = pe->ptrConst;
-          lc.rank = pe->rank;
-          lc.enumScope = pe->enumScope;
-          u64 loff = 0;
-          if (curClass && curClass->isLambda && thisVar && cxxFindField(curClass, fsym, loff))
-            lc.initExpr = member(nameOf(thisVar, l), fsym, l);
-          else
-            lc.initExpr = use(pe, fsym, l);
-          caps.push(lc);
-        }
-        continue;
-      }
-      if (e && e->k == Ent::Var_ && e->depth > 0 && e->var && !e->var->global) {
-        LamCap lc;
-        lc.name = s;
-        lc.byRef = defCap == 2;
-        lc.ty = e->ty->plain();
-        lc.cnst = e->cnst;
-        lc.ptrConst = e->ptrConst;
-        lc.rank = e->rank;
-        lc.enumScope = e->enumScope;
-        u64 loff = 0;
-        if (curClass && curClass->isLambda && thisVar && cxxFindField(curClass, s, loff))
-          lc.initExpr = member(nameOf(thisVar, l), s, l);
-        else
-          lc.initExpr = use(e, s, l);
-        caps.push(lc);
-      }
+      if (e && e->k == Ent::ValPack && e->valPack)
+        for (Ent* pe : *e->valPack)
+          capture(pe, pe && pe->var ? pe->var->name : 0);
+      else
+        capture(e, s);
     }
   }
 
