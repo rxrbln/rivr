@@ -107,15 +107,7 @@ pub fn i64 terminal_read(i64 fd, *u8 buf, isize cap, *bool last_cr) {
 
 pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *u8 path, *u8 term,
         *i64 done) {
-    i64 pid;
-    if cmd != null {
-        pid = spawn_shell(cmd, slave, slave, slave);
-    } else {
-        String args;
-        args.append("sh --pty ");
-        args.append(path);
-        pid = spawn_boot_shell(args.c(), -1, -1, -1);
-    }
+    i64 pid = spawn_shell(cmd, slave, slave, slave, KRNL_SPAWN_TTY);
     if (pid < 0)
         return pid;
     // A PTY master can stay open after shell exit. Poll the process for hangup.
@@ -134,5 +126,5 @@ pub fn i64 start_terminal(i64 sock, *u8 cmd, **u8 envp, i64 master, i64 slave, *
 }
 
 pub fn i64 start_piped(i64 sock, *u8 cmd, **u8 envp, *i32 in_p, *i32 out_p, *i32 err_p) {
-    spawn_shell(cmd, in_p[0] as i64, out_p[1] as i64, err_p[1] as i64)
+    spawn_shell(cmd, in_p[0] as i64, out_p[1] as i64, err_p[1] as i64, KRNL_SPAWN_DETACH)
 }

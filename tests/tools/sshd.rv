@@ -488,7 +488,8 @@ fn bool relay(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, i64 pid, i64 child_
             nfds += 1;
         }
 
-        i64 pr = poll(&pfds[0], nfds, -1);
+        // After exit the PTY master can stay open. Drain buffered output without waiting for more.
+        i64 pr = poll(&pfds[0], nfds, if (child_exited && idx_out >= 0) 0 else -1);
         if pr < 0 {
             if (pr == -EINTR)
                 continue;

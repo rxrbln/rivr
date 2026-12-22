@@ -157,7 +157,8 @@ fn u64 spawn_stdio(i64 input, i64 output, i64 error) {
     flags
 }
 
-fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1) {
+fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1,
+        u32 flags = 0) {
     if (path == null)
         return -22;
     [128]u8 full;
@@ -208,7 +209,7 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1) {
     pack_argv(path, argv, &args);
     // kSpawn selects the inherited descriptors in aux[2].
     i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, elf_buf as usize as u64, total as u32,
-        2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, args.c() as usize as u64, args.len() as u64,
+        2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV | flags, 0, args.c() as usize as u64, args.len() as u64,
         spawn_stdio(input as i64, output, error));
     free(elf_buf);
     tid
@@ -294,22 +295,27 @@ pub fn *u8 getenv(**u8 envp, *u8 name) {
     null
 }
 
-// The krnl shell is a boot module and reads its command from /proc/args.
-pub fn i64 spawn_boot_shell(*u8 args, i64 input, i64 output, i64 error) {
+pub fn i64 spawn_boot_shell(*u8 args, i64 input, i64 output, i64 error, u32 flags = 0,
+        isize size = 0) {
     *u8 sh = "sh";
-    krnl_ring_call(KRNL_OP_SPAWN, 0, sh as usize as u64, krnl_cstrlen(sh), 2, 0,
-        args as usize as u64, krnl_cstrlen(args) as u64, spawn_stdio(input, output, error))
+    u32 n = if (size > 0) size as u32 else krnl_cstrlen(args);
+    krnl_ring_call(KRNL_OP_SPAWN, 0, sh as usize as u64, krnl_cstrlen(sh), 2 | flags,
+        if ((flags & KRNL_SPAWN_TTY) != 0) input as u64 else 0, args as usize as u64, n as u64,
+        spawn_stdio(input, output, error))
 }
 
-pub fn i64 spawn_shell(*u8 cmd, i64 input, i64 output, i64 error) {
-    if cmd == null {
-        [2]*u8 av = ["sh", null];
-        return launch("/ext2/bin/sh", &av[0], input as u32, output, error);
+// Preserve the entire command as one argument to sh -c. The native shell
+// also sees the space-joined command through /proc/args.
+pub fn i64 spawn_shell(*u8 cmd, i64 input, i64 output, i64 error, u32 flags = 0) {
+    *u8 sh = "sh";
+    if cmd == null && (flags & KRNL_SPAWN_TTY) == 0 {
+        [2]*u8 av = [sh, null];
+        return launch("/ext2/bin/sh", &av[0], input as u32, output, error, flags);
     }
+    [4]*u8 av = [sh, if (cmd != null) "-c" else null, cmd, null];
     String args;
-    args.append("sh -c ");
-    args.append(cmd);
-    spawn_boot_shell(args.c(), input, output, error)
+    pack_argv(sh, &av[0], &args);
+    spawn_boot_shell(args.c(), input, output, error, KRNL_SPAWN_ARGV | flags, args.len())
 }
 
 pub fn i64 start_shell(*u8 cmd, **u8 envp, *i32 pipes) return spawn_shell(cmd, -1, pipes[1] as i64,
