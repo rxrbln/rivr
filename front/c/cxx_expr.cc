@@ -2575,6 +2575,12 @@ Expr* CParser::primary() {
       expect(T_RPAREN);
       return mk(EK::Int, types.tvoid, l);
     }
+    if (s == "__builtin_is_constant_evaluated") {
+      at++;
+      expect(T_LPAREN);
+      expect(T_RPAREN);
+      return constEval(l);
+    }
     if (s == "__builtin_constant_p") {
       at++;
       expect(T_LPAREN);

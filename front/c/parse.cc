@@ -1918,7 +1918,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     } else if (depSig && k() != T_RBRACK && cxxDepArg(skipGroup(at - 1) - 1, dep)) {
       n = depLen + (u64)dep.val;
     } else if (k() != T_RBRACK) {
-      Expr* e = fold(assignment());
+      Expr* e = foldConst(assignment());
       if (e->k != EK::Int) {
         if (!fn && !paramDepth)
           cError(l, "variably modified type at file scope");
@@ -5008,7 +5008,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     }
     Expr* iv = rv(ie);
     if (d.cnst || sp.isConstexpr) {
-      Expr* fi = fold(iv);
+      Expr* fi = foldConst(iv);
       if (fi->k == EK::Int || fi->k == EK::Float)
         v->value = fi;
     }
@@ -5283,7 +5283,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     v->ty = e->ty = d.ty;
   }
   if (init && (d.cnst || sp.isConstexpr) && !d.ty->anyVol()) {
-    Expr* fi = fold(init);
+    Expr* fi = foldConst(init);
     if (fi->k == EK::Int)
       v->value = fi;
   }
@@ -5426,8 +5426,7 @@ void CParser::statement(Vec<Stmt*>& out) {
       bool neg = k(1) == T_BANG;
       at += neg ? 3 : 2;
       Stmt* s = mkS(SK::If, l);
-      s->e = num(neg ? 1 : 0, types.tbool, l);
-      s->tail = true;
+      s->e = neg ? unary(T_BANG, constEval(l), l) : constEval(l);
       s->then_ = one();
       if (acceptKey(K_else))
         s->else_ = one();

@@ -2204,17 +2204,28 @@ struct CParser {
     i64 v;
     return isInt(e->ty) && e->k != EK::Int && evalInt(e, v) ? num((u64)v, e->ty->unqual(), e->loc) : e;
   }
+  // of an expression that has to be constant, or is where it can ([expr.const])
+  bool manifest = false;
+  Expr* foldConst(Expr* e) {
+    bool saved = manifest;
+    manifest = true;
+    e = fold(e);
+    if (i64 v; cxx && e->k != EK::Int && isInt(e->ty) && cxxEvalConstExpr(e, v))
+      e = num((u64)v, e->ty->unqual(), e->loc);
+    manifest = saved;
+    return e;
+  }
+  Expr* constEval(const Loc& l) {
+    Expr* e = mk(EK::Call, types.tbool, l);
+    e->builtin = BI_CONST_EVAL;
+    return e;
+  }
   i64 constInt(const char* what) {
     Loc l = loc();
     return constOf(conditional(), what, l);
   }
   i64 constOf(Expr* e, const char* what, const Loc& l) {
-    e = fold(e);
-    if (cxx && e->k != EK::Int && isInt(e->ty)) {
-      i64 cv = 0;
-      if (cxxEvalConstExpr(e, cv))
-        return cv;
-    }
+    e = foldConst(e);
     if (e->k != EK::Int || !isInt(e->ty))
       cError(l, "%s has to be an integer constant", what);
     return (i64)e->ival;
@@ -2228,7 +2239,7 @@ struct CParser {
           return false;
       return true;
     }
-    e = fold(e);
+    e = foldConst(e);
     if (e->k == EK::Int || e->k == EK::Float)
       return true;
     Address a;
@@ -2267,7 +2278,7 @@ struct CParser {
           x = constant(x);
       return e;
     }
-    e = fold(e);
+    e = foldConst(e);
     if (e->k == EK::Int || e->k == EK::Float)
       return e;
     Address a;

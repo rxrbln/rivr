@@ -184,6 +184,7 @@ enum Builtin : u8 { BI_NONE,
                     BI_ATOMIC_LOAD,
                     BI_ATOMIC_STORE,
                     BI_SRET_ADDR,
+                    BI_CONST_EVAL,  // C++: is this constant evaluation?
                     BI_COUNT };
 enum class EK : u8 { Int,
                      Float,

@@ -771,6 +771,8 @@ struct Lower {
       p->imm = rw && isC(rw) ? rw->imm : 0;
       return nullptr;
     }
+    if (e->builtin == BI_CONST_EVAL)
+      return cnst(0);
     if (e->builtin == BI_SRET_ADDR)
       return sretPtr;
     if (e->builtin == BI_TRAP) {

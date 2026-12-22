@@ -1531,7 +1531,7 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
       cSfinaeJmp = &jb;
       volatile bool ok = false;
       if (setjmp(jb) == 0) {
-        iv = fold(assignment());
+        iv = foldConst(assignment());
         ok = true;
       }
       cSfinaeJmp = prevJmp;
@@ -1547,10 +1547,10 @@ Ent* CParser::instantiateVarTmpl(CxxVarTmpl* vt, Vec<CxxTmplArg>& args, const Lo
       depth = savedDepth;
       blockUsedNs.resize(savedBlockUsedNs);
     } else if (accept(T_LBRACE)) {
-      iv = k() == T_RBRACE ? zero(sp.ty, l) : fold(assignment());
+      iv = k() == T_RBRACE ? zero(sp.ty, l) : foldConst(assignment());
       expect(T_RBRACE);
     } else {
-      iv = fold(assignment());
+      iv = foldConst(assignment());
     }
   } else {
     iv = zero(sp.ty, l);
@@ -1747,12 +1747,7 @@ void CParser::cxxValueArg(CxxTmplArg& a, Type* want, bool isRef) {
     a.valTy = want ? want : e->ty->unqual();
     return;
   }
-  e = fold(e);
-  if (e->k != EK::Int && isInt(e->ty)) {
-    i64 v = 0;
-    if (cxxEvalConstExpr(e, v))
-      e = num((u64)v, e->ty->unqual(), e->loc);
-  }
+  e = foldConst(e);
   if (e->k == EK::Null)
     e = num(0, e->ty, e->loc);
   if (e->k != EK::Int)
@@ -2981,7 +2976,7 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
     Vec<CxxTmplArg> vargs;
     parseTemplateArgs(vargs, &specEnt->vtmpl->params);
     if (accept(T_ASSIGN)) {
-      Expr* iv = fold(assignment());
+      Expr* iv = foldConst(assignment());
       expect(T_SEMI);
       Sym key = mangleTmplArgs(vargs);
       Ent* ve = A.make<Ent>();
@@ -3015,10 +3010,10 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
     if (ov && ov->k == Ent::VarTmpl && (k() == T_ASSIGN || k() == T_LBRACE)) {
       Expr* iv = nullptr;
       if (accept(T_ASSIGN)) {
-        iv = fold(assignment());
+        iv = foldConst(assignment());
       } else {
         expect(T_LBRACE);
-        iv = k() != T_RBRACE ? fold(assignment()) : num(0, d.ty, nl);
+        iv = k() != T_RBRACE ? foldConst(assignment()) : num(0, d.ty, nl);
         expect(T_RBRACE);
       }
       expect(T_SEMI);

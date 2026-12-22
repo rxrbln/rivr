@@ -1259,6 +1259,7 @@ struct PP {
           "__builtin_parityl",
           "__builtin_parityll",
           "__builtin_constant_p",
+          "__builtin_is_constant_evaluated",
           "__builtin_prefetch",
           "__builtin_huge_val",
           "__builtin_huge_valf",

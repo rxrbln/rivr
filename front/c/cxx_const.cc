@@ -321,6 +321,11 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       return val.valid;
     }
     case EK::Call: {
+      // where the value may be needed at run time as well, that decides
+      if (e->builtin == BI_CONST_EVAL) {
+        val = CVal{1, nullptr, 0};
+        return manifest;
+      }
       if (e->builtin == BI_SRET_ADDR) {
         if (fr.sretObj < 0)
           fr.sretObj = st.newObj();
@@ -571,8 +576,6 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       if (!selfE(selfE, selfS, fr, s->e, c))
         return false;
       bool take = c.arr || c.obj >= 0 || c.i;
-      if (!tailOut && s->tail)
-        take = !take;  // C++23 if [!] consteval: invert runtime condition for constexpr eval
       if (take)
         return selfS(selfS, selfE, fr, s->then_, tailOut);
       if (s->else_)
