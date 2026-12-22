@@ -903,9 +903,17 @@ Type* CParser::cxxMatchDeclarator(u32 s, u32 e, Type* t, TmplDeduct& d, bool rel
     param = false;
     if (o.k == C_DCOLON) {
       const MemberPtrInfo* mi = findMemberPtr(t);
-      bool top = false;
-      if (!mi || !mi->cls || !cxxMatchBase(o.s, o.e, mi->cls->ty, d, false, top))
+      bool top = false, dep = false;
+      for (u32 q = o.s; q < o.e; q++)
+        dep |= toks[q].k == T_IDENT && cxxFindTmplParam(toks[q].s, d.params) >= 0;
+      if (!mi || !mi->cls || (dep && !cxxMatchBase(o.s, o.e, mi->cls->ty, d, false, top)))
         return nullptr;
+      if (!dep) {
+        CxxScope* sc = nullptr;
+        u32 off = 0;
+        if (!peekScopePrefix(o.s - at, sc, off) || sc != mi->cls->scope)
+          return nullptr;
+      }
       t = mi->elem;
     } else if (t->kind == Type::Fn) {
       t = fnTypeOf(t->unqual());
@@ -1067,8 +1075,9 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
     }
   }
   // an argument may be converted to a type that takes no part in the deduction
-  if (relax)
-    return true;
+  for (u32 q = s; relax && q < e; q++)
+    if (toks[q].k == T_IDENT && cxxFindTmplParam(toks[q].s, d.params) >= 0)
+      return true;
   // [temp.deduct.type]/5: T:: in front of a name is not deduced
   for (u32 q = s, last = e; q < e; q++)
     if (i32 pi = toks[q].k == T_IDENT ? cxxFindTmplParam(toks[q].s, d.params) : -1; pi >= 0 && !d.bound[(u32)pi]) {
@@ -1086,7 +1095,7 @@ bool CParser::cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, boo
   if (param && !cRef)
     return (c->kind == Type::Array ? types.ptr(full(c, cConst)->elem) : isFnType(c) ? c->elem
                                                                                     : c->unqual()) == all->unqual();
-  return full(c, cConst, cRef, cRval) == all;
+  return full(c, cConst, cRef, cRval) == (relax && cConst ? full(all, true) : all);
 }
 
 bool CParser::cxxMatchPattern(u32 s, u32 e, CxxTmplArg actual, const Vec<CxxTmplParam>& tparams, Vec<bool>& bound,
@@ -2070,6 +2079,33 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
           return false;
       return true;
     };
+    // [temp.deduct.call]/6: the one function of a set that matches
+    auto matchSet = [&](const FnSet& set, u32 s, u32 e) -> bool {
+      if (set.expl || set.e->ftmpls)
+        return true;
+      const CxxFunc* one = nullptr;
+      u32 found = 0;
+      auto match = [&](const CxxFunc* f, Vec<bool>& b, Vec<CxxTmplArg>& d) {
+        CxxTmplArg x;
+        x.isType = true;
+        x.ty = f->member == MK_METHOD ? memberPtrType(f->owner, fnTypeOf(fnTy(f))) : fnTypeOf(fnTy(f));
+        x.isRef = f->member != MK_METHOD;
+        return cxxMatchPattern(s, e, x, ft->params, b, d, ft->scope, true);
+      };
+      for (const CxxFunc* f : *set.e->overloads) {
+        Vec<bool> b;
+        Vec<CxxTmplArg> d;
+        for (u32 i = 0; i < bound.n; i++) {
+          b.push(bound[i]);
+          d.push(outDeduced[i]);
+        }
+        if (match(f, b, d)) {
+          found++;
+          one = f;
+        }
+      }
+      return found > 1 || (found && match(one, bound, outDeduced));
+    };
     bool ok = true;
     for (u32 k = 0; ok && k < args.n && k < fixed; k++) {
       u32 s = pats[k].first, e = pats[k].second;
@@ -2096,6 +2132,8 @@ bool CParser::cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicit
             mentions |= !explBound[p] && ft->params[p].name && ft->params[p].name == toks[t].s;
       if (mentions && isBraces(args[k]))
         ok = matchList(matchList, args[k], s, e);
+      else if (const FnSet* set = mentions ? fnSetOf(args[k]) : nullptr)
+        ok = matchSet(*set, s, e);
       else if (mentions)
         ok = cxxMatchPattern(s, e, actuals[k], ft->params, bound, outDeduced, ft->scope, true);
     }
