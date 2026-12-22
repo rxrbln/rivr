@@ -482,7 +482,9 @@ struct Unroller {
     Inst* lt0 = L->term();
     Block* XE = nullptr;
     Vec<Inst*> outs, xphis, users;
-    Vec<Vec<Inst*>> outUsers;
+    Vec<Inst*> outUsers;  // exact: each once
+    Vec<u8> isUser;
+    isUser.resize(f->nextId);
     if (!exact) {
       // the exit X gets a block of its own, with phis of the loop's values used after it
       XE = block(at);
@@ -513,7 +515,11 @@ struct Unroller {
           continue;
         if (exact) {
           outs.push(v);
-          outUsers.add() = std::move(users);
+          for (Inst* u : users)
+            if (!isUser[u->id]) {
+              isUser[u->id] = 1;
+              outUsers.push(u);
+            }
           continue;
         }
         if (!realOut) {
@@ -709,11 +715,18 @@ struct Unroller {
           nv->users.push(x);
         }
       }
-      for (u32 q = 0; q < outs.n; q++) {
-        Inst *v = outs[q], *nv = v->id < redComb.n && redComb[v->id] ? redComb[v->id] : mapped(v);
-        if (nv != v)
-          rewriteUsers(v, nv, outUsers[q]);
-      }
+      // at once: a value of the last iteration may be another's of the one before
+      Vec<Inst*> last;
+      last.resize(f->nextId);
+      for (Inst* v : outs)
+        last[v->id] = v->id < redComb.n && redComb[v->id] ? redComb[v->id] : mapped(v);
+      for (Inst* u : outUsers)
+        for (Inst*& a : u->args)
+          if (Inst* nv = last[a->id]; nv && nv != a) {
+            removeUser(a, u);
+            a = nv;
+            nv->users.push(u);
+          }
     } else {
       // guarded ascending loops run the remainder tc mod K times, counted by a counter
       // of its own after a test of that count (the guard of counted loops)
