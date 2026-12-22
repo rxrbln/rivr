@@ -11,6 +11,7 @@ struct H {
   int g() const { return v; }
 };
 int f(const H& h) { return h.v; }
+void put(int x) { P("p", x); }
 int main() {
   H(1).g(), H(2).g(), putstr("x ");
   putstr("|1\n");
@@ -39,4 +40,9 @@ int main() {
     I(k.v);
   }
   putstr("|10\n");
+  for (int c = 0; c < 2; c++) {
+    c ? put(H(1).g()) : put(H(2).g()), put(3);
+    c ? (void)H(4) : (void)0, put(5);
+    putstr("|c\n");
+  }
 }

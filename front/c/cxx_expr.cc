@@ -343,10 +343,27 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
       return res;
     }
   }
+  if (cxx && t->kind == Type::Void) {
+    // values, as their temporaries end with the full expression
+    for (Expr** x : {&a, &b}) {
+      Vec<Stmt*> one;
+      one.push(exprStmt(*x));
+      dropValue(one[0]);
+      *x = seq(one, num(0, types.ti32, l));
+    }
+  }
   Stmt* s = mkS(SK::If, l);
   s->e = c;
   s->then_ = exprStmt(a);
   s->else_ = exprStmt(b);
+  if (cxx && t->kind == Type::Void) {
+    s->ty = s->then_->ty = s->else_->ty = types.ti32;
+    s->then_->tail = s->else_->tail = true;
+    Expr* e = mk(EK::If, types.ti32, l);
+    e->st = s;
+    s = exprStmt(e);
+    dropValue(s);
+  }
   if (t->kind == Type::Void) {
     Vec<Stmt*> ss;
     ss.push(s);
