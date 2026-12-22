@@ -8813,6 +8813,11 @@ void Opt::run() {
     if (unswitchLoops(unswitchBudget, false)) {
       irCleanup(f, false);
       fixpoint(true, false);
+      // loops without the branches may be short enough
+      if (unrollLoops(true)) {
+        irCleanup(f, false);
+        fixpoint(true, false);
+      }
     }
     if (hoistInvariants()) {
       irCleanup(f, false);

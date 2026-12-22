@@ -1322,7 +1322,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
 // single paths do not follow, runs as copies of the whole body ahead of the
 // loop, which is left with its last test, decided.
 RIVR_NOINLINE bool Opt::peelShort(Block* H) {
-  const u32 MAXTRIPS = 4, MAXOPS = M.level >= 3 ? 128 : 64;
+  const u32 MAXTRIPS = 4, MAXOPS = M.level >= 3 ? 160 : 64;
   if (lean() || !M.unroll)
     return false;
   if (stale) {
@@ -1347,7 +1347,7 @@ RIVR_NOINLINE bool Opt::peelShort(Block* H) {
     for (Inst* i : b->insts) {
       if (i->dead || i->op == Op::Phi || i->op == Op::DbgValue || isC(i))
         continue;
-      if (isMemEffect(i->op) || i->op == Op::VLen || isVecTy(i->ty))
+      if (isMemEffect(i->op) || i->op == Op::VLen || i->op == Op::VStore || isVecTy(i->ty))
         return false;
       ops++;
     }
@@ -1372,11 +1372,13 @@ RIVR_NOINLINE bool Opt::peelShort(Block* H) {
     return false;
   auto extend = [](Inst* e, i64 x) { return e ? extConst(x, (u32)e->imm, e->op == Op::SExt) : x; };
   u32 trips = 0;
+  i64 leave = 0;
   for (i64 x = iv->args[L.pk]->imm;; trips++) {
     i64 y = canonW((i64)((u64)x + (u64)step), M.wordBits), r;
     i64 z = extend(ext, v == iv || (ext && ext->args[0] == iv) ? x : y), k = c->args[1 - s]->imm;
     if (!foldBinary(c->op, IT_W, s ? k : z, s ? z : k, M.wordBits, r, (u32)c->imm))
       return false;
+    leave = r;
     if (!L.in[decided(t, r)->id])
       break;
     if (trips == MAXTRIPS)
@@ -1409,6 +1411,8 @@ RIVR_NOINLINE bool Opt::peelShort(Block* H) {
     L.P = last;
     L.pk = H->preds.n - 1;
   }
+  // the loop left takes its last test
+  setArg(t, 0, constBefore(t, leave, IT_W));
   f->cfgEpoch++;
   stale = changed = true;
   return true;
@@ -1550,7 +1554,7 @@ RIVR_NOINLINE bool Opt::splitTrips() {
   return true;
 }
 
-bool Opt::unrollLoops() {
+bool Opt::unrollLoops(bool onlyShort) {
   if (!hasLoops())
     return false;
   bool any = false;
@@ -1590,7 +1594,7 @@ bool Opt::unrollLoops() {
         }
       if (!back)
         continue;
-      if (unroll(h) || peelShort(h)) {
+      if ((!onlyShort && unroll(h)) || peelShort(h)) {
         roundAny = true;
         any = true;
       }

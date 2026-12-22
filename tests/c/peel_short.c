@@ -4,6 +4,7 @@
 // Loops of a few steps with branches in their bodies are unrolled whole.
 // codegen: x86-64 - twice ops<=62
 // codegen: x86-64 - stores branches<=8
+// codegen: x86-64 - three branches<=12
 #include "rt.h"
 
 #define FN __attribute__((noinline))
