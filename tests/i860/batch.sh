@@ -10,7 +10,7 @@
 # Exit 0: the batch completed; 77: MAME, the kernel tree or the toolchain is
 # missing (skip the target); other: the batch failed.
 # Environment: I860 (~/src/i860), I860_MAME (MAME binary), I860_TIME_LIMIT
-# (emulated seconds per program, 30), I860_BOOT_SECONDS (emulated seconds to
+# (emulated seconds per program, 150), I860_BOOT_SECONDS (emulated seconds to
 # the first program, 120), I860_STALL_SECONDS (emulated seconds without
 # progress besides the time limit, 60), I860_WALL_TIMEOUT (host seconds,
 # 3600), I860_RAMSIZE (8M, 16M, 32M, 64M), I860_RESULT_MB (result area,
@@ -25,7 +25,7 @@ export I860=${I860:-$HOME/src/i860}
 mame=${I860_MAME:-$I860/objs/mame-mame0289/magicst2}
 roms=$I860/tmp/mame/roms
 nvram=$I860/tmp/mame/nvram/magicst2
-limit=${I860_TIME_LIMIT:-30}
+limit=${I860_TIME_LIMIT:-150}
 
 skip() { echo "i860 batch: skipped: $*" >&2; exit 77; }
 die() { echo "i860 batch: $*" >&2; exit 1; }

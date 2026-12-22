@@ -396,6 +396,7 @@ struct Abi {
       return;
     }
     case CC_IA64: {
+      evenSlot(a);
       u32 s, n = homogeneous(a, 8, s), w = words(a.size);
       if (n && fr + n <= 8 && dw + w <= 8) {
         floatPieces(n, s, p);

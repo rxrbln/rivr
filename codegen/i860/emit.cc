@@ -147,6 +147,11 @@ I860::I860() {
   initRegs(RC_FP, forder, countof(forder), F0, F0 + 28, F0 + 30, 3);
   for (u32 k = 2; k <= 6; k += 2)
     ri.calleeSaved.set(F0 + k);
+  // an odd single is the high word of its pair
+  for (u32 k = 1; k < 32; k += 2) {
+    ri.alias[F0 + k].push(F0 + k - 1);
+    ri.alias[F0 + k - 1].push(F0 + k);
+  }
   static_assert(OP_COUNT <= 512, "i860ImpOps covers opcodes 0..511");
   static constexpr ImpOpBits i860ImpOps = {
       P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,

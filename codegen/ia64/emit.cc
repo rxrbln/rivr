@@ -3273,16 +3273,16 @@ struct IaEmitter : Emitter {
         mapOut(us, m.nu);
         mapOut(ds, m.nd);
         if (rets && (m.op == P_RET || m.op == P_TAIL)) {
+          const u32 own = us.n;
           for (u32 r = 1; r < 32; r++) {
             if (!T.ri.callerSaved.has(r))
               us.push(r);
             if (r >= 2 && !T.ri.callerSaved.has(F0 + r))
               us.push(F0 + r);
           }
-          if (m.op == P_RET)
-            for (u32 u : us)
-              if (u < NPHYS)
-                retLive.set(u);
+          for (u32 k = m.op == P_RET ? 0 : own; k < us.n; k++)
+            if (us[k] < NPHYS)
+              retLive.set(us[k]);
         }
         for (u32 u : us)
           if (u < NPHYS && !def[b].has(u) && !(m.pred && under[u] == m.pred))
@@ -4688,6 +4688,7 @@ struct IaEmitter : Emitter {
       return true;
     }
     if (m.op == P_TAIL) {
+      out = retLive;
       Vec<u32> us, ds;
       bool clob;
       instOperands(T, f, m, us, ds, clob);

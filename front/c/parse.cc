@@ -3238,6 +3238,8 @@ Expr* CParser::bitMember(Expr* e, const Member_& x, bool vol, const Loc& l) {
 }
 
 void CParser::varArgs(Vec<Expr*>& av, Vec<Type*>& ts, u32 np, const Loc& l) {
+  if (unevalDepth)
+    return;
   std::string_view n = T.name;
   if (n.substr(0, 6) == "x86-64" && !T.pe) {
     // al bounds the vector registers used (System V x86-64 ABI 3.5.7)
