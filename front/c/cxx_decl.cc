@@ -3347,6 +3347,7 @@ Var* CParser::cxxListArray(Type* ety, const Vec<Expr*>& args, const Loc& l, Vec<
 // an initializer_list il of args: the elements live in the scope of keep or
 // to the end of the full expression
 Expr* CParser::cxxListExpr(CStruct* il, const Vec<Expr*>& args, const Loc& l, Vec<Stmt*>* keep) {
+  needComplete(il->ty, l);
   Type *ety = il->tmplArgs[0].ty->plain(), *pty = types.ptr(ety);
   Vec<Stmt*> ss;
   Expr* first = mk(EK::Null, pty, l);
