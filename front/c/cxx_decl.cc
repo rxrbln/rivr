@@ -706,7 +706,7 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
         if (owner)
           cxxSpecial(ex);
         if (ex->fn)
-          fnAttrs(ex->fn, sp);
+          fnAttrs(ex->fn, sp, d);
         ex->pos = std::min(ex->pos, cand->pos);
         ex->weakAttr |= sp.weak;
         ex->hooks |= (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
@@ -764,7 +764,7 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
     else
       internalFns.set(cand->mangled, f);
   }
-  fnAttrs(f, sp);
+  fnAttrs(f, sp, d);
   f->weak |= sp.weak && !isStat;
   cand->weakAttr = sp.weak;
   cand->hooks = (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);

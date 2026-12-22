@@ -623,7 +623,7 @@ bool CParser::isType(u32 n) {
 // what only advises, or what rivr does anyway
 static const char* const adviceAttrs[] = {
     "abi_tag", "access", "alloc_align", "alloc_size", "artificial", "assume", "assume_aligned", "availability", "btf_decl_tag",
-    "btf_type_tag", "carries_dependency", "cdecl", "cold", "copy", "counted_by", "deprecated", "designated_init", "diagnose_if",
+    "btf_type_tag", "carries_dependency", "cold", "copy", "counted_by", "deprecated", "designated_init", "diagnose_if",
     "error", "exclude_from_explicit_instantiation", "externally_visible", "fallthrough", "fd_arg", "fd_arg_read", "fd_arg_write", "flag_enum",
     "flatten", "format", "format_arg", "gcc_struct", "hot", "internal_linkage", "leaf", "likely", "malloc", "maybe_unused",
     "no_icf", "no_instrument_function", "no_profile_instrument_function", "no_reorder", "no_sanitize", "no_sanitize_address",
@@ -635,7 +635,7 @@ static const char* const adviceAttrs[] = {
 // what changes the meaning of the program
 static const char* const missingAttrs[] = {
     "address_space", "alias", "dllexport", "dllimport", "fastcall", "ifunc", "interrupt", "mode", "ms_abi",
-    "ms_struct", "naked", "pcs", "regparm", "scalar_storage_order", "signal", "stdcall", "symver", "target_clones", "thiscall",
+    "ms_struct", "naked", "pcs", "regparm", "scalar_storage_order", "signal", "stdcall", "symver", "target_clones", "thiscall", "thread",
     "vector_size", "weakref"};
 
 // one attribute, its name read already, with its arguments
@@ -646,7 +646,7 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
   static constexpr struct {
     std::string_view s;
     bool Spec::* flag;
-  } flags[] = {{"constructor", &Spec::ctor}, {"destructor", &Spec::dtor}, {"always_inline", &Spec::alwaysInline}, {"noinline", &Spec::noinline}, {"returns_twice", &Spec::returnsTwice}, {"const", &Spec::isConst}, {"pure", &Spec::isPure}, {"packed", &Spec::packed}, {"may_alias", &Spec::mayAlias}, {"gnu_inline", &Spec::gnuInline}, {"no_unique_address", &Spec::overlaps}, {"transparent_union", &Spec::transparent}};
+  } flags[] = {{"constructor", &Spec::ctor}, {"destructor", &Spec::dtor}, {"always_inline", &Spec::alwaysInline}, {"noinline", &Spec::noinline}, {"returns_twice", &Spec::returnsTwice}, {"const", &Spec::isConst}, {"pure", &Spec::isPure}, {"packed", &Spec::packed}, {"may_alias", &Spec::mayAlias}, {"gnu_inline", &Spec::gnuInline}, {"no_unique_address", &Spec::overlaps}, {"transparent_union", &Spec::transparent}, {"cdecl", &Spec::cConv}};
   for (auto& f : flags)
     if (s == f.s) {
       if (sp)
@@ -657,7 +657,7 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
       }
       return;
     }
-  if (s == "aligned") {
+  if (s == "aligned" || s == "align") {
     u32 n = cMaxAlign(T);
     if (accept(T_LPAREN)) {
       i64 v = constInt("an alignment");
@@ -710,6 +710,10 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     sp->weak = true;
     return;
   }
+  // the functions' convention without it, 64-bit targets have only one; what a DLL has needs no mark
+  if (((s == "stdcall" || s == "dllimport" || s == "dllexport") && T.pe) ||
+      ((s == "stdcall" || s == "fastcall" || s == "thiscall") && T.cc != CC_I386))
+    return;
   for (const char* m : missingAttrs)
     if (s == m)
       cError(al, "the attribute '%s' is not supported yet", m);
@@ -795,6 +799,22 @@ void CParser::attributes(Spec* sp) {
       }
     expect(T_RPAREN);
   }
+}
+
+// attributes and then a '*' at n, in the parentheses of a function pointer's declarator
+bool CParser::atAttrStar(u32 n) const {
+  if (key(n) != K___attribute__)
+    return false;
+  while (key(n) == K___attribute__) {
+    u32 nest = 0;
+    do {
+      n++;
+      nest += k(n) == T_LPAREN;
+      nest -= k(n) == T_RPAREN;
+    } while (nest && at + n < toks.n);
+    n++;
+  }
+  return k(n) == T_STAR;
 }
 
 void CParser::specifiers(Spec& sp) {
@@ -1824,7 +1844,10 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
   bool isRef = initRef;
   bool isRvalRef = initRvalRef;
   for (;;) {
-    attributes();
+    Spec asp;
+    attributes(&asp);
+    // before a '*' it is the convention of the function pointed to
+    d.cConv |= asp.cConv && k() != T_STAR;
     if (cxx) {
       CxxScope* qsc = nullptr;
       u32 nextOff = 0;
@@ -1904,7 +1927,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
       isMemPtrParen = true;
   }
   if (k() == T_LPAREN &&
-      (isMemPtrParen ||
+      (isMemPtrParen || atAttrStar(1) ||
        (k(1) != T_RPAREN && !isType(1) &&
         !(cxx && (k(1) == T_IDENT && !key(1) && k(2) != T_RPAREN && k(2) != T_LBRACK && k(2) != T_LPAREN))))) {
     u32 in = at;
@@ -4390,7 +4413,7 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
   if (lsp.weak && (stat || hooks & Ent::HOOK_DEFINED))
     cError(d.loc, "weak requires an external function declaration");
   f->weak |= lsp.weak && !f->checked;
-  fnAttrs(f, lsp);
+  fnAttrs(f, lsp, d);
   if (std::string_view(S(link)) == "__jit_debug_register_code")
     f->noinline = true;
   if (x && !x->fn) {
@@ -6736,7 +6759,7 @@ CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStru
     else
       internalFns.set(cf->mangled, f);
   }
-  fnAttrs(f, sp);
+  fnAttrs(f, sp, d);
   cf->hooks = (sp.ctor ? 1 : 0) | (sp.dtor ? 2 : 0);
   cf->fn = f;
   return cf;

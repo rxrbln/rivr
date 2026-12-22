@@ -1908,6 +1908,11 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
     def("_WIN32");
     if (p64)
       def("_WIN64");
+    // the Windows compilers' keywords, as MinGW's gcc has them
+    def("__declspec(x)", "__attribute__((x))");
+    for (const char* s : {"cdecl", "stdcall", "fastcall", "thiscall"})
+      for (const char* u : {"_", "__"})
+        out.put(u).put(s).put(" __attribute__((").put(s).put("))\n");
   } else if (T.macho) {
     def("__APPLE__");
     def("__MACH__");

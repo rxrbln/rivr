@@ -674,7 +674,8 @@ struct Declor {
   bool isConstMethod = false;
   bool isVolatileMethod = false;
   bool isTrailing = false, hasTrailingRet = false;  // '-> T', not '-> auto'
-  Spec* lambda = nullptr;                           // of one, for its attributes
+  bool cConv = false;
+  Spec* lambda = nullptr;  // of one, for its attributes
   u8 refQual = 0;
   bool isPure = false;
   bool ownParams = false;  // a parameter list of its own follows the name
@@ -697,7 +698,7 @@ struct Spec {
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, overlaps = false, isConst = false, isPure = false,
        tls = false, isTlsClass = false, isConstinit = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
        isRef = false, isRvalRef = false, isAuto = false, isPrefix = false,  // (the decltype before a '::')
-      mayAlias = false, gnuInline = false, transparent = false;
+      mayAlias = false, gnuInline = false, transparent = false, cConv = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
   bool weak = false;
@@ -1874,6 +1875,7 @@ struct CParser : ConstHooks {
     return lo ? packs[lo - 1].al : 0;
   }
   void classAttrs(Spec& sp);
+  bool atAttrStar(u32 n) const;
 
   void specifiers(Spec& sp);
 
@@ -2854,6 +2856,7 @@ struct CParser : ConstHooks {
     v->loc = f->loc;
     v->pub = v->variant = true;
     v->returnsTwice = f->returnsTwice;
+    v->cConv = true;
     v->ty = t;
     v->ret = t->elem;
     addFunc(v);
@@ -3145,7 +3148,9 @@ struct CParser : ConstHooks {
     return s;
   }
   // a declaration's function attributes, accumulated over redeclarations (C and C++)
-  void fnAttrs(Func* f, const Spec& sp) {
+  void fnAttrs(Func* f, const Spec& sp, const Declor& d) {
+    // a callee with '...' can not know the bytes to pop
+    f->cConv |= sp.cConv || d.cConv || variadic(d.ty->elem);
     f->isConst |= sp.isConst;
     f->isPure |= sp.isPure;
     f->noinline |= sp.noinline;

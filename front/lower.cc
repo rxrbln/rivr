@@ -4263,6 +4263,7 @@ void lowerModule(Module& m, IRModule& M) {
       stub->isConst = fn->isConst;
       stub->isPure = fn->isPure;
       stub->nothrow = fn->nothrow;
+      stub->cConv = fn->cConv;
       // a C function another object defines
       if (fn->used && fn->ty && (!fn->body || fn->replaceable))
         L.callSig(L.sigOf(fn), stub->abi);
