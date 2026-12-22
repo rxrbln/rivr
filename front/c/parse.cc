@@ -565,7 +565,6 @@ bool CParser::isType(u32 n) {
   case K___int128_t:
   case K___uint128_t:
   case K___attribute__:
-  case K___extension__:
   case K___typeof__:
   case K___builtin_va_list:
   case K__Float16:
@@ -587,6 +586,7 @@ bool CParser::isType(u32 n) {
   case K_char16_t:
   case K_char32_t:
   case K_wchar_t: return true;
+  case K___extension__: return isType(n + 1);  // else of an expression
   default: return false;
   }
   if (cxx) {
@@ -1848,11 +1848,13 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
         isRef = true;
         isRvalRef = true;
       }
+      acceptKey(K_restrict);
       continue;
     }
     if (cxx && accept(T_AMP)) {
       isRef = true;
       isRvalRef = false;
+      acceptKey(K_restrict);
       continue;
     }
     break;

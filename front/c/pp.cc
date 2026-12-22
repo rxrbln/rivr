@@ -1873,6 +1873,17 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   bool atomics = hasAtomics(T.features);
   for (const char* s : {"__STDC__", "__STDC_HOSTED__", "__STDC_NO_COMPLEX__", "__STDC_NO_THREADS__", "__rivr__"})
     def(s);
+  // the level of GNU C that headers and programs take for granted (as clang's), not on Windows
+  if (!T.pe) {
+    def("__GNUC__", "4");
+    def("__GNUC_MINOR__", "2");
+    def("__GNUC_PATCHLEVEL__", "1");
+    def("__GNUC_STDC_INLINE__");
+    def("__USER_LABEL_PREFIX__", T.macho ? "_" : "");
+    def("__VERSION__", "\"4.2.1 rivr\"");
+    if (cxx)
+      def("__GNUG__", "4");
+  }
   if (!atomics)
     def("__STDC_NO_ATOMICS__");
   // the memory orders of the __atomic builtins

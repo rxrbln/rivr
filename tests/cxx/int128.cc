@@ -9,7 +9,7 @@ typedef unsigned __int128 U128;
 static int pick(int) { return 1; }
 static int pick(__int128) { return 2; }
 static int pick(U128) { return 3; }
-static unsigned long high(U128 v) { return v >> 64; }
+static unsigned long high(const U128& __restrict v) { return v >> 64; }
 
 template <class T>
 static T twice(T x) { return x + x; }

@@ -3,6 +3,10 @@
    SPDX-License-Identifier: GPL-2.0-only */
 #ifndef _STDINT_H
 #define _STDINT_H
+/* glibc's headers take what its own includes for granted */
+#if __has_include(<features.h>)
+#include <features.h>
+#endif
 typedef signed char int8_t;
 typedef unsigned char uint8_t;
 typedef short int16_t;

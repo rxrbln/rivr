@@ -698,7 +698,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
         const char* mn;
         u32 opc;
         u8 n, mode;  // mode: 0 both, 1 only 64-bit, 2 only 32-bit
-      } plain[] = {{"nop", 0x90, 1, 0}, {"pause", 0xF390, 2, 0}, {"mfence", 0x0FAEF0, 3, 0}, {"lfence", 0x0FAEE8, 3, 0}, {"sfence", 0x0FAEF8, 3, 0}, {"cpuid", 0x0FA2, 2, 0}, {"rdtsc", 0x0F31, 2, 0}, {"rdtscp", 0x0F01F9, 3, 0}, {"xgetbv", 0x0F01D0, 3, 0}, {"syscall", 0x0F05, 2, 0}, {"ud2", 0x0F0B, 2, 0}, {"ret", 0xC3, 1, 0}, {"retq", 0xC3, 1, 1}, {"retl", 0xC3, 1, 2}, {"hlt", 0xF4, 1, 0}, {"cli", 0xFA, 1, 0}, {"sti", 0xFB, 1, 0}, {"cld", 0xFC, 1, 0}, {"std", 0xFD, 1, 0}, {"clc", 0xF8, 1, 0}, {"stc", 0xF9, 1, 0}, {"cmc", 0xF5, 1, 0}, {"int3", 0xCC, 1, 0}, {"leave", 0xC9, 1, 0}, {"cltd", 0x99, 1, 0}, {"cwtl", 0x98, 1, 0}, {"cltq", 0x4898, 2, 1}, {"cqto", 0x4899, 2, 1}};
+      } plain[] = {{"nop", 0x90, 1, 0}, {"pause", 0xF390, 2, 0}, {"mfence", 0x0FAEF0, 3, 0}, {"lfence", 0x0FAEE8, 3, 0}, {"sfence", 0x0FAEF8, 3, 0}, {"cpuid", 0x0FA2, 2, 0}, {"rdtsc", 0x0F31, 2, 0}, {"rdtscp", 0x0F01F9, 3, 0}, {"xgetbv", 0x0F01D0, 3, 0}, {"syscall", 0x0F05, 2, 0}, {"ud2", 0x0F0B, 2, 0}, {"ret", 0xC3, 1, 0}, {"retq", 0xC3, 1, 1}, {"retl", 0xC3, 1, 2}, {"hlt", 0xF4, 1, 0}, {"cli", 0xFA, 1, 0}, {"sti", 0xFB, 1, 0}, {"cld", 0xFC, 1, 0}, {"std", 0xFD, 1, 0}, {"clc", 0xF8, 1, 0}, {"stc", 0xF9, 1, 0}, {"cmc", 0xF5, 1, 0}, {"int3", 0xCC, 1, 0}, {"leave", 0xC9, 1, 0}, {"cltd", 0x99, 1, 0}, {"cwtl", 0x98, 1, 0}, {"cltq", 0x4898, 2, 1}, {"cqto", 0x4899, 2, 1}, {"rep", 0xF3, 1, 0}, {"insb", 0x6C, 1, 0}, {"insw", 0x666D, 2, 0}, {"insl", 0x6D, 1, 0}, {"outsb", 0x6E, 1, 0}, {"outsw", 0x666F, 2, 0}, {"outsl", 0x6F, 1, 0}};
       bool done = false;
       for (const auto& p : plain)
         if (mn == p.mn && !na && !lock && p.mode != (isX64 ? 2 : 1)) {
@@ -723,6 +723,35 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>& out) {
           continue;
         }
       }
+      // in and out: the port in %dx or an immediate, the value in the accumulator
+      if (bool in = mn == "inb" || mn == "inw" || mn == "inl"; (in || mn == "outb" || mn == "outw" || mn == "outl") && na == 2 && !lock) {
+        XOp port = xOp(argStrs[!in]), v = xOp(argStrs[in]);
+        u32 w = mn.back() == 'b' ? 1 : mn.back() == 'w' ? 2
+                                                        : 4;
+        bool dx = port.k == XOp::Reg && port.reg == 2 && port.width == 2;
+        if (v.k != XOp::Reg || v.reg || v.width != w || !(dx || (port.k == XOp::Imm && port.imm >= 0 && port.imm < 256)))
+          bad("unsupported operands", line);
+        if (w == 2)
+          emitB(0x66);
+        emitB((u8)((dx ? 0xEC : 0xE4) + (in ? 0 : 2) + (w > 1)));
+        if (!dx)
+          emitB((u8)port.imm);
+        continue;
+      }
+      static const struct {
+        const char* mn;
+        u32 opc, ext;
+      } prefetches[] = {{"prefetchnta", 0x0F18, 0}, {"prefetcht0", 0x0F18, 1}, {"prefetcht1", 0x0F18, 2}, {"prefetcht2", 0x0F18, 3}, {"prefetch", 0x0F0D, 0}, {"prefetchw", 0x0F0D, 1}};
+      for (const auto& p : prefetches)
+        if (mn == p.mn && na == 1 && !lock) {
+          XOp o = xOp(argStrs[0]);
+          if (o.k != XOp::Mem)
+            bad("unsupported operands", line);
+          xEnc(4, 0, p.opc, nullptr, p.ext, o, false, 0, 0);
+          done = true;
+        }
+      if (done)
+        continue;
       if (mn.substr(0, 4) == "cmov" && na == 2 && !lock) {
         u32 cc = cond(mn.substr(4)), w = 0;
         if (cc == countof(conds)) {  // with a size suffix
