@@ -141,7 +141,8 @@ struct Lower {
   // for the other ways out). Steps curEhPad/curEhAction past each defer
   // before running it so a throwing destructor never double-destroys itself
   // and still unwinds outer defers/catches.
-  RIVR_NOINLINE void runDefers(u32 to) {
+  // kept: the destructor of the variable that is the result is not
+  RIVR_NOINLINE void runDefers(u32 to, Var* kept = nullptr) {
     u16 savedPad = curEhPad, savedAct = curEhAction;
     u32 ehIdx = ehScopes.n;
     for (u32 k = defers.n; k-- > to;) {
@@ -152,6 +153,8 @@ struct Lower {
         u16 oa = ehIdx ? ehScopes[ehIdx - 1].action : 0;
         setEhState(op, oa);
       }
+      if (kept && defers[k]->var == kept)
+        continue;
       u32 dmark = defers.n;
       stmt(defers[k]);
       if (defers.n > dmark) {
@@ -1179,7 +1182,7 @@ struct Lower {
   RIVR_NOINLINE Inst* slotAddr(Var* v) {
     if (v->global)
       return vnEmit(Op::Global, nullptr, nullptr, IT_W, v->id);
-    return slotAt(slotOf[v->id]);
+    return v->inRet ? sretPtr : slotAt(slotOf[v->id]);
   }
   Inst* slotAt(u32 slot) { return vnEmit(Op::Slot, nullptr, nullptr, IT_W, slot); }
 
@@ -1654,7 +1657,12 @@ struct Lower {
       scoped.push(f->slots.n - 1);
     return f->slots.n - 1;
   }
+  u32 varAlign(Var* v) { return v->inRet ? v->ty->align() : f->slots[slotOf[v->id]].align; }
   RIVR_NOINLINE void varSlot(Var* v) {
+    if (v->inRet) {
+      dbgValue(v->id, sretPtr);
+      return;
+    }
     slotOf[v->id] = newSlot(v->ty, v->align);
     isVar.back() = 1;
     if (M.debug)
@@ -2666,13 +2674,15 @@ struct Lower {
       if (v->mem) {
         varSlot(v);
         if (s->e && (s->e->k == EK::ArrayLit || s->e->k == EK::StructLit)) {
-          storeLit(slotAddr(v), s->e, v->ty, f->slots[slotOf[v->id]].align);
+          storeLit(slotAddr(v), s->e, v->ty, varAlign(v));
         } else if (s->e && v->ty->kind == Type::Struct) {
-          storeStruct(slotAddr(v), s->e, v->ty, f->slots[slotOf[v->id]].align);
+          storeStruct(slotAddr(v), s->e, v->ty, varAlign(v));
         } else if (s->e) {
           Inst* val = rval(s->e);
           Inst* a = slotAddr(v);
           store(a, val, (u32)v->ty->size(), v->ty->vol, typeClass(v->ty));
+        } else if (v->inRet) {
+          zeroRange(sretPtr, 0, v->ty->size(), v->ty->align(), v->ty->anyVol());
         } else if (v->ty->kind == Type::Array || v->ty->kind == Type::Struct) {
           zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size, v->ty->anyVol());
         } else {
@@ -2912,10 +2922,10 @@ struct Lower {
         deadBlock();
         break;
       }
-      if (s->e && s->e->k == EK::Call && s->e->builtin == BI_SRET_ADDR) {
+      if (s->e && ((s->e->k == EK::Call && s->e->builtin == BI_SRET_ADDR) || (s->e->k == EK::Name && s->e->var && s->e->var->inRet))) {
         runTempDtors(tm);
         emitTempDtors(0);
-        runDefers(0);
+        runDefers(0, s->lhs ? s->lhs->var : nullptr);
         Inst* r = sigOf(fn).retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
         r->ty = IT_VOID;
         deadBlock();
@@ -2925,7 +2935,8 @@ struct Lower {
         deadBlock();
         break;
       }
-      if (s->e && s->e->k == EK::Call && fn->ret->kind == Type::Struct && sigOf(fn).sret &&
+      // (where the result holds a variable, the callee may read it)
+      if (s->e && s->e->k == EK::Call && fn->ret->kind == Type::Struct && sigOf(fn).sret && !(retVar && retVar->inRet) &&
           s->e->ty->plain() == fn->ret->plain()) {
         Type* ft = s->e->fn ? s->e->fn->ty : s->e->a->ty->plain();
         bool isSret = (s->e->fn ? sigOf(s->e->fn) : *typeSigs[sigOfType(ft)]).sret;
@@ -3206,6 +3217,16 @@ struct Lower {
   };
   Vec<LabelDefer> labelDefers;
   Vec<Stmt*> labelDeferBuf;
+  Var* retVar = nullptr;  // the variable every return but of literals returns, unless retMixed
+  bool retMixed = false;
+  static bool hasArray(Type* t) {
+    t = t->plain();
+    if (t->kind == Type::Struct)
+      for (const Field& fl : t->sd->fields)
+        if (hasArray(fl.ty))
+          return true;
+    return t->kind == Type::Array;
+  }
   void collectLabelDefers(Stmt* s, Vec<Stmt*>& curD) {
     if (!s)
       return;
@@ -3245,7 +3266,16 @@ struct Lower {
       break;
     case SK::Defer:
       curD.push(s->then_);
+      retMixed = true;
       break;
+    case SK::Return: {
+      Var* v = s->e && s->e->k == EK::Name ? s->e->var : nullptr;
+      if (s->e && s->e->k == EK::StructLit)
+        break;
+      retMixed |= !v || (retVar && retVar != v);
+      retVar = v;
+      break;
+    }
     case SK::Label: {
       u32 off = labelDeferBuf.n;
       for (Stmt* d : curD)
@@ -3284,6 +3314,18 @@ struct Lower {
     mainVoid = fn->ret->kind == Type::Void && std::string_view(S(fn->name)) == "main";
     f->retVal = fn->ret->kind != Type::Void || mainVoid;
     f->retTy = mainVoid ? (u8)IT_W : ity(fn->ret);
+    labelDefers.clear();
+    labelDeferBuf.clear();
+    retVar = nullptr;
+    retMixed = fn->body->tail;
+    {
+      Vec<Stmt*> curD;
+      collectLabelDefers(fn->body, curD);
+    }
+    // a result in memory is built there; fields without arrays are better off in registers
+    if (Var* v = retVar; M.level && v && !retMixed && v->mem && !v->param && !v->global && v->ty->plain() == fn->ret->plain() &&
+                         !v->align && !v->ty->anyVol() && sigOf(fn).sret && hasArray(v->ty))
+      v->inRet = true;
     nvars = fn->vars.n;
     varTy.clear();
     for (Var* v : fn->vars)
@@ -3294,7 +3336,7 @@ struct Lower {
       for (Var* v : fn->vars) {
         DbgVar& d = f->dbgVars.add();
         d.name = v->name;
-        d.type = dbgType(v->ty);
+        d.type = dbgType(v->inRet && v->ty->ptrTo ? v->ty->ptrTo : v->ty);
         d.loc = v->loc;
         d.param = v->param;
       }
@@ -3386,12 +3428,6 @@ struct Lower {
       f->slots.push(Slot{wb, wb});
       ehSelSlot = f->slots.n;
       f->slots.push(Slot{wb, wb});
-    }
-    labelDefers.clear();
-    labelDeferBuf.clear();
-    {
-      Vec<Stmt*> curD;
-      collectLabelDefers(fn->body, curD);
     }
     vnReset();
     ssaReset();

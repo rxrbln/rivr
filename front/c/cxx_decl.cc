@@ -3453,6 +3453,8 @@ void CParser::cxxDestructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l
 
 // v is destroyed at the end of its scope
 void CParser::cxxDeferDestroy(Var* v, const Loc& l, Vec<Stmt*>& out) {
+  if (v->ty->plain()->kind == Type::Struct && v->align <= v->ty->align() && !v->ty->anyVol())
+    named.push(Named{fn, v, depth, false});
   if (!cxxNeedsMemberDtor(v->ty->plain()))
     return;
   Vec<Stmt*> ss;
@@ -3460,7 +3462,39 @@ void CParser::cxxDeferDestroy(Var* v, const Loc& l, Vec<Stmt*>& out) {
   Stmt* def = mkS(SK::Defer, l);
   def->then_ = mkS(SK::Block, l);
   def->then_->body = A.slice(ss);
+  def->then_->var = v;
   out.push(def);
+}
+
+// a return of the local v (copy constructs the result), or of something else (null)
+void CParser::namedReturn(Var* v, Stmt* copy, Stmt* ret) {
+  for (Named& n : named)
+    n.other |= n.fn == fn && n.v != v;
+  if (v)
+    namedRets.push(NamedRet{copy, ret, v});
+}
+
+// the end of the current scope
+void CParser::endNamed() {
+  u32 w = 0;
+  for (const Named& n : named) {
+    if (n.fn != fn || n.depth < depth) {
+      named[w++] = n;
+      continue;
+    }
+    u32 rw = 0;
+    for (const NamedRet& r : namedRets) {
+      if (r.v != n.v) {
+        namedRets[rw++] = r;
+      } else if (!n.other) {
+        n.v->inRet = true;
+        r.ret->lhs = nameOf(n.v, r.ret->loc);
+        r.copy->body = {};
+      }
+    }
+    namedRets.resize(rw);
+  }
+  named.resize(w);
 }
 
 // where the type i tokens ahead ends, one that T(...) can name (0: none)

@@ -981,11 +981,29 @@ struct CParser {
     v[s] = e;
     return e;
   }
+  // class objects in scope and the returns of them so far: where there is no
+  // other return, the object is the function's result (Var::inRet)
+  struct NamedRet {
+    Stmt *copy, *ret;
+    Var* v;
+  };
+  struct Named {
+    Func* fn;
+    Var* v;
+    u32 depth;
+    bool other;
+  };
+  Vec<Named> named;
+  Vec<NamedRet> namedRets;
+  void endNamed();
+  void namedReturn(Var* v, Stmt* copy, Stmt* ret);
   u32 enter() {
     depth++;
     return undo.n;
   }
   void leave(u32 mark) {
+    if (named.n)
+      endNamed();
     while (undo.n > mark) {
       Undo& u = undo.back();
       (u.tag ? tags : names)[u.s] = u.old;

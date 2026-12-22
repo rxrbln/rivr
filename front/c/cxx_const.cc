@@ -468,7 +468,7 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
     }
     case SK::Return: {
       CVal v;
-      if (s->e && !selfE(selfE, selfS, fr, s->e, v))
+      if (s->e && !selfE(selfE, selfS, fr, s->lhs ? s->lhs : s->e, v))
         return false;
       fr.ret = v;
       fr.flow = 1;

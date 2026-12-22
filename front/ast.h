@@ -406,6 +406,7 @@ struct Var {
   bool mut = false;
   bool mem = false;  // lives in a stack slot (array or address taken)
   bool param = false;
+  bool inRet = false;          // a struct every return in its scope returns: it is the function's result
   bool read = false;           // value used
   bool written = false;        // assigned after its declaration
   bool everMoved = false;      // moved out at least once (needs SSA drop flag if it has a dtor)

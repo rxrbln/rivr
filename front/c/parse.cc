@@ -5318,6 +5318,7 @@ void CParser::statement(Vec<Stmt*>& out) {
   case K_return: {
     at++;
     Stmt* s = mkS(SK::Return, l);
+    Var* local = nullptr;
     if (k() != T_SEMI) {
       if (cxx && k() == T_LBRACE && fn->ret->kind != Type::Void) {
         Type* rt = fn->ret->plain();
@@ -5419,8 +5420,16 @@ void CParser::statement(Vec<Stmt*>& out) {
               sr->builtin = BI_SRET_ADDR;
               Vec<Expr*> rargs;
               rargs.push(e);
-              cxxConstruct(cs, sr, rargs, l, out);
+              Stmt* copy = mkS(SK::Block, l);
+              Vec<Stmt*> ccs;
+              cxxConstruct(cs, sr, rargs, l, ccs);
+              copy->body = A.slice(ccs);
+              out.push(copy);
               s->e = sr;
+              if (e->k == EK::Name && e->var && !e->var->global && !e->var->param && e->ty->plain() == cs->ty)
+                local = e->var;
+              if (local)
+                namedReturn(local, copy, s);
             }
           } else if (cxx && fn->ret->plain()->kind == Type::Struct && e->ty->plain() == fn->ret->plain() &&
                      (((CStruct*)fn->ret->plain()->sd)->moveCtor || ((CStruct*)fn->ret->plain()->sd)->copyCtor)) {
@@ -5441,6 +5450,8 @@ void CParser::statement(Vec<Stmt*>& out) {
     } else if (fn->ret->kind != Type::Void) {
       s->e = zero(fn->ret, l);
     }
+    if (!local)
+      namedReturn(nullptr, nullptr, s);
     expect(T_SEMI);
     out.push(s);
     return;
