@@ -978,10 +978,16 @@ void CParser::specifiers(Spec& sp) {
         ty = typeName_(&sp.rank);
       } else {
         const u32 from = at;
+        // only its type is read: a declaration can still name it anew
+        Ent* id = k() == T_IDENT && k(1) == T_RPAREN ? get(names, peek().s) : nullptr;
+        Extern* x = id && id->k == Ent::Func_ && id->fn && id->fn->pub ? ext(id->fn->name) : nullptr;
+        bool used = x && x->used;
         unevalDepth++;
         u32 savedThrowing = throwing;
         Expr* te = expr();
         throwing = savedThrowing;
+        if (x)
+          x->used = used;
         ty = te->ty;
         sp.rank = te->cRank;
         if (isDecltype) {
@@ -990,6 +996,8 @@ void CParser::specifiers(Spec& sp) {
           sp.isRef = d.ref;
           sp.isRvalRef = d.ref == 2;
           (d.ref ? refConst : sp.cnst) |= d.cnst;
+        } else if (isFnLval(te)) {
+          ty = fnTypeOf(ty);
         }
         unevalDepth--;
       }
@@ -4429,12 +4437,21 @@ Func* CParser::declareFunc(Declor& d, const Spec& sp) {
     else
       attributes(&lsp);
   u8 hooks = (old && old->k == Ent::Func_ ? old->hooks : 0) | (lsp.ctor ? 1 : 0) | (lsp.dtor ? 2 : 0) | (lsp.weak ? Ent::HOOK_WEAK : 0);
+  if (f && link != d.name && link != f->name) {
+    if (stat || f->checked || ext(f->name)->used)
+      cError(d.loc, "'%s' is named '%s' too late", S(d.name), S(link));
+    f = nullptr;
+  }
   Extern* x = stat ? nullptr : ext(link);
   if (!f && x && x->fn) {
     f = x->fn;
-    // rivr's function, or the one of another file
-    if (f->ty != ft && !sameAbi(f->ty, f->variadic ? fixedPart(ft) : ft))
-      cError(d.loc, "'%s' is defined with another type", S(link));
+    // rivr's function, or the one of another file; another C name for a symbol
+    // from outside can have a type of its own (glibc's nexttoward: nextafter)
+    if (f->ty != ft && !sameAbi(f->ty, f->variadic ? fixedPart(ft) : ft)) {
+      if (link == d.name || f->checked)
+        cError(d.loc, "'%s' is defined with another type", S(link));
+      f = nullptr;
+    }
   }
   if (!f) {
     f = A.make<Func>();
@@ -4958,7 +4975,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   Sym link = asmName(d.name);
   if (d.instLink) {
     link = d.instLink;
-  } else if (cxx && !out) {
+  } else if (cxx && !out && !named) {
     CxxScope* vsc = d.qualScope ? d.qualScope : curNs;
     link = mangleGlobal(d.name, vsc, d.ty);
   }
@@ -5040,6 +5057,12 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       stat = false;
     else
       stat |= !v->pub;
+    if (named && link != v->name) {
+      Extern* o = v->pub ? ext(v->name) : nullptr;
+      if (!o || o->used || o->defined || o->tentative)
+        cError(d.loc, "'%s' is named '%s' too late", S(d.name), S(link));
+      v = nullptr;
+    }
   }
   // static ones are completed at the end of their file too
   x = stat ? (v ? old->stat : nullptr) : ext(link);

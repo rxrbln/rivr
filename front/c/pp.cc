@@ -1919,6 +1919,11 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   } else {
     for (const char* s : {"__linux__", "__linux", "__unix__", "__unix", "__ELF__", "__gnu_linux__"})
       def(s);
+    // glibc renames functions by these where the compiler is none it knows
+    def("__REDIRECT(name,proto,alias)", "name proto __asm__(#alias)");
+    def("__ASMNAME(cname)", "cname");
+    for (const char* s : {"", "NL"})
+      out.put("__REDIRECT_NTH").put(s).put("(name,proto,alias) name proto ").put(cxx ? "__THROW" : "").put(cxx ? s : "").put(" __asm__(#alias) ").put(cxx ? "" : "__THROW").put(cxx ? "" : s).put("\n");
   }
   if (l64)
     def("__LP64__"), def("_LP64");
@@ -2051,6 +2056,16 @@ void cPredefine(const Target& T, StrBuf& out, u32 cStd, bool cxx, u32 cxxStd) {
   for (auto& a : arch)
     if (isTarget(a.target))
       def(a.macro);
+  if (T.cc == CC_O32 || isTarget("mips64") || isTarget("mips64el")) {
+    def("__mips", p64 ? "4" : "2");
+    if (p64)
+      def("__mips64");
+    def("_MIPS_SIM", p64 ? "_ABI64" : "_ABIO32");
+    def("_MIPS_SZINT", "32");
+    def("_MIPS_SZLONG", l64 ? "64" : "32");
+    def("_MIPS_SZPTR", p64 ? "64" : "32");
+    def(T.bigEndian ? "__MIPSEB__" : "__MIPSEL__");
+  }
   if (isTarget("rv64"))
     def("__riscv_xlen", "64"), def("__riscv_flen", "64"), def("__riscv_float_abi_double");
   if (isTarget("rv32")) {
