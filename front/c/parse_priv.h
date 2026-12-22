@@ -498,6 +498,7 @@ struct CStruct : StructDecl {
   CStruct* lamOuterClass = nullptr;
   u64 lamThisOff = 0;
   bool lamHasThis = false;
+  bool lamThisCopy = false;  // [*this]
   bool lamOuterThisConst = false;
   bool isLambda = false;
   bool isMemberFn = false;  // a pointer to member function
@@ -2411,7 +2412,10 @@ struct CParser {
   Expr* select(Expr* c, Expr* a, Expr* b, const Loc& l);
 
   Expr* cxxOuterThis(const Loc& l) {
-    return field(nameOf(thisVar, l), types.ptr(curClass->lamOuterClass->ty), curClass->lamThisOff, l);
+    Type *c = curClass->lamOuterClass->ty, *p = types.ptr(c);
+    if (curClass->lamThisCopy)
+      return addrOf(field(nameOf(thisVar, l), c, curClass->lamThisOff, l), p);
+    return field(nameOf(thisVar, l), p, curClass->lamThisOff, l);
   }
   Expr* expr() {
     Expr* e = assignment();
@@ -3393,6 +3397,8 @@ struct CParser {
   CxxScope* exprEnumScope(Expr* e) const;
   Expr* cxxThrowExpr(const Loc& l);
   void cxxTryStmt(const Loc& l, Vec<Stmt*>& out);
+  Stmt* cxxHandlers(const Loc& l, Stmt* body, bool rethrow);
+  void cxxFnTries();
   Expr* cxxTypeidExpr(const Loc& l);
   void cxxEmitVtable(CStruct* d);
   void cxxEmitThunks(CxxFunc* cf);
@@ -3473,6 +3479,7 @@ struct CParser {
   bool declAt(u32 i);
   u32 cxxCastType(u32 i);
   bool cxxTempAt(u32 i);
+  bool cxxValueAt(u32 i);
   bool cxxArgsAt(u32 i);
   void cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out);
   void cxxExitHook();

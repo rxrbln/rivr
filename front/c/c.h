@@ -36,7 +36,7 @@ struct CTok {
   u16 k = T_EOF;
   bool nl = false;     // first of its line
   bool sp = false;     // white space before it
-  bool noexp = false;  // a macro's name met within its own expansion
+  bool noexp = false;  // a macro's name met within its own expansion, 'try' of a function-try-block
   Sym s = 0;           // its spelling
   u32 hide = 0;        // Prosser hide-set index (0 = empty)
   Loc loc;

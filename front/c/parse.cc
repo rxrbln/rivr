@@ -3097,7 +3097,7 @@ Expr* CParser::sizeofExpr(bool align) {
   }
   Type* t;
   u32 from = at, al = 0;
-  bool type = k() == T_LPAREN && isType(1);
+  bool type = k() == T_LPAREN && isType(1) && !(cxx && cxxValueAt(1));
   if (type) {
     at++;
     t = typeName_();
@@ -6901,6 +6901,8 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
       cxxEnableEh();
       break;
     }
+  if (cxx)
+    cxxFnTries();
   inlineNames(cStd < 1999);
   at = 0;
   u32 mark = enter();

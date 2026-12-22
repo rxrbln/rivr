@@ -153,7 +153,34 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
   return op == T_BANG ? cast(x, boolRes) : x;
 }
 
+// a throw-expression
+static bool isThrow(const Expr* e) {
+  while (e && e->k == EK::Block && e->st && e->st->body.n)
+    e = e->st->body[e->st->body.n - 1]->e;
+  return e && e->k == EK::Call && e->fn && (std::string_view(S(e->fn->name)) == "__cxa_throw" || std::string_view(S(e->fn->name)) == "__cxa_rethrow");
+}
+
 Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
+  // [expr.cond]/2: the type and category of the operand that is no throw
+  if (cxx && isThrow(a) != isThrow(b)) {
+    Expr *&t = isThrow(a) ? a : b, *v = isThrow(a) ? b : a;
+    if (v->ty->plain()->kind != Type::Void) {
+      // a value that is not reached
+      Var* none = newVar(strtab.internf("__none_%u", statics++), v->ty->plain(), l);
+      none->mem = true;
+      Expr* d = nameOf(none, l);
+      d->cXval = !isLval(v);
+      d->cConst = v->cConst;
+      d->cPtrConst = v->cPtrConst;
+      d->cRank = v->cRank;
+      if (Sym es = getExprEnum(v))
+        setExprEnum(d, es);
+      Vec<Stmt*> ss;
+      ss.push(exprStmt(t));
+      ss.push(let(none, nullptr, l));
+      t = seq(ss, d);
+    }
+  }
   if (cxx && isLval(a) && isLval(b) && a->cXval == b->cXval && a->ty->plain() == b->ty->plain() && !isBits(a) &&
       !isBits(b)) {
     Type* pt = types.ptr(a->ty->plain());
@@ -416,7 +443,7 @@ Expr* CParser::conditional() {
   expect(T_COLON);
   if (known && cv)
     unevalDepth++;
-  Expr* b = conditional();
+  Expr* b = cxx ? assignment() : conditional();
   if (known && cv)
     unevalDepth--;
   return select(c, a, b, l);
@@ -537,15 +564,11 @@ Expr* CParser::castExpr() {
       }
     }
     // Distinguish '(T(expr))' parenthesized functional cast from '(T)expr' C-style cast
-    u32 nextTok = cxxCastType(1);
-    if (!nextTok && k(1) == T_IDENT && !key(1)) {
+    if (!cxxCastType(1) && k(1) == T_IDENT && !key(1)) {
       if (Ent* e = cxxLookupName(peek(1).s); e && e->k == Ent::Pack)
         return unaryExpr();
     }
-    CxxScope* memSc = nullptr;
-    u32 star = 0;
-    bool memPtr = nextTok && k(nextTok) == T_LPAREN && peekScopePrefix(nextTok + 1, memSc, star) && k(star) == T_STAR;
-    if (nextTok && !memPtr && ((k(nextTok) == T_LPAREN && k(nextTok + 1) != T_STAR && k(nextTok + 1) != T_AMP && !isType(nextTok + 1)) || k(nextTok) == T_LBRACE))
+    if (cxxValueAt(1))
       return unaryExpr();
   }
   Loc l = loc();
@@ -3369,6 +3392,24 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
       ts.push(vtt->ty);
     }
   }
+  // the address of a copy for the call
+  auto copied = [&](Expr* a, CStruct* pcs) {
+    Var* atmp = newVar(strtab.internf("__arg_%u", statics++), pcs->ty, l);
+    atmp->mem = true;
+    pre.push(let(atmp, nullptr, l));
+    Expr* aAddr = addrOf(nameOf(atmp, l), types.ptr(pcs->ty));
+    Vec<Expr*> cargs;
+    cargs.push(a);
+    cxxConstruct(pcs, aAddr, cargs, l, pre);
+    if (pcs->dtorFn) {
+      cxxEnsureFuncDefined(pcs->dtorFn);
+      Stmt* def = mkS(SK::Defer, l);
+      def->then_ = cxxDestruct(pcs, addrOf(nameOf(atmp, l), types.ptr(pcs->ty)), l, false);
+      pre.push(def);
+    }
+    ts.push(types.ptr(pcs->ty));
+    return addrOf(nameOf(atmp, l), types.ptr(pcs->ty));
+  };
   u32 np = cf->params.n;
   u32 totalArgs = rawArgs.n < np ? np : rawArgs.n;
   for (u32 i = 0; i < totalArgs; i++) {
@@ -3401,26 +3442,13 @@ Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs
         a = cxxBindRef(a, p.ty, p.isConst, pre, l, p.isRvalRef);
         ts.push(types.ptr(p.ty->plain()));
       } else if (cxxIsNonTrivialByVal(p.ty)) {
-        CStruct* pcs = (CStruct*)p.ty->plain()->sd;
-        Var* atmp = newVar(strtab.internf("__arg_%u", statics++), pcs->ty, l);
-        atmp->mem = true;
-        pre.push(let(atmp, nullptr, l));
-        Expr* aAddr = addrOf(nameOf(atmp, l), types.ptr(pcs->ty));
-        Vec<Expr*> cargs;
-        cargs.push(a);
-        cxxConstruct(pcs, aAddr, cargs, l, pre);
-        if (pcs->dtorFn) {
-          cxxEnsureFuncDefined(pcs->dtorFn);
-          Stmt* def = mkS(SK::Defer, l);
-          def->then_ = cxxDestruct(pcs, addrOf(nameOf(atmp, l), types.ptr(pcs->ty)), l, false);
-          pre.push(def);
-        }
-        a = addrOf(nameOf(atmp, l), types.ptr(pcs->ty));
-        ts.push(types.ptr(pcs->ty));
+        a = copied(a, (CStruct*)p.ty->plain()->sd);
       } else {
         a = convert(a, p.ty, "argument");
         ts.push(p.ty->plain());
       }
+    } else if (cxxIsNonTrivialByVal(a->ty)) {
+      a = copied(a, (CStruct*)a->ty->plain()->sd);
     } else {
       a = promote(a);
       if (a->ty->plain() == types.tf32)
@@ -4486,12 +4514,14 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
   u8 defCap = 0;  // 0=none, 1=val (=), 2=ref (&)
   Vec<LamCap> caps;
   CStruct* encClass = (curClass && curClass->lamOuterClass) ? curClass->lamOuterClass : curClass;
-  auto makeThisCap = [&]() {
+  auto makeThisCap = [&](bool copy = false) {
     LamCap lc;
     lc.name = strtab.intern("__this");
     lc.isThis = true;
     lc.initExpr = (curClass && curClass->lamOuterClass) ? cxxOuterThis(l) : nameOf(thisVar, l);
-    lc.ty = lc.initExpr->ty;
+    if (copy)
+      lc.initExpr = deref(lc.initExpr, l);
+    lc.ty = lc.initExpr->ty->plain();
     caps.push(lc);
   };
   auto hasCap = [&](Sym s) {
@@ -4514,12 +4544,13 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
       }
     }
     while (k() != T_RBRACK && k() != T_EOF) {
-      bool byRef = accept(T_AMP);
+      bool byRef = accept(T_AMP), copy = k() == T_STAR && key(1) == K_this;
+      at += copy;
       if (acceptKey(K_this)) {
         if (!thisVar)
           cError(l, "'this' captured outside member function");
         if (!hasCap(strtab.intern("__this")))
-          makeThisCap();
+          makeThisCap(copy);
       } else {
         Sym nm = ident("capture name");
         LamCap lc;
@@ -4743,6 +4774,8 @@ Expr* CParser::cxxLambdaExpr(const Loc& l) {
       lam->lamHasThis = true;
       lam->lamThisOff = lam->members[ci].off;
       lam->lamOuterThisConst = (curClass && curClass->lamOuterClass) ? curClass->lamOuterThisConst : thisConst;
+      lam->lamThisCopy = caps[ci].ty->kind == Type::Struct;
+      lam->lamOuterThisConst |= lam->lamThisCopy && !isMut;
     }
   }
   if (!lam->size)

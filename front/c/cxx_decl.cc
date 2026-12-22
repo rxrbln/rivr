@@ -940,6 +940,32 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   if (f != cf->fn)
     cxxWholeFn(cf);
 
+  // the body, and the handlers around it, the bases and the members
+  Stmt* fnTry = nullptr;
+  auto readBody = [&]() {
+    if (!((cf->member == MK_CTOR || cf->member == MK_DTOR) && k() == T_LBRACE && key(1) == K_try && toks[at + 1].noexp))
+      return block(false);
+    at += 2;
+    cxxEnableEh();
+    u32 outerTry = tryDepth;
+    tryDepth = depth + 1;
+    Stmt* b = block();
+    tryDepth = outerTry;
+    fnTry = cxxHandlers(b->loc, b, true);
+    expect(T_RBRACE);
+    return b;
+  };
+  auto setBody = [&](Stmt* b) {
+    f->body = b;
+    if (!fnTry)
+      return;
+    f->body = mkS(SK::Block, b->loc);
+    f->body->end = b->end;
+    Vec<Stmt*> one;
+    one.push(fnTry);
+    f->body->body = A.slice(one);
+  };
+
   if (cf->member == MK_CTOR && cf->owner) {
     // Parse optional member initializer list: : Base(args), m1(v1), ...
     Vec<CxxMemInit> minits;
@@ -1192,7 +1218,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
     }
     if (ctorOk) {
       // Mark construction complete before normal returns or fallthrough
-      Stmt* body = block(false);
+      Stmt* body = readBody();
       leave(mark);
       auto markReturns = [&](auto& self, Stmt* s) -> void {
         if (!s)
@@ -1242,7 +1268,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
         ss.push(s);
       ss.push(store(nameOf(ctorOk, body->end), num(1, types.tbool, body->end)));
       body->body = A.slice(ss);
-      f->body = body;
+      setBody(body);
       for (LabelRef& r : labels)
         if (!r.defined)
           cError(r.loc, "the label '%s' is not defined", S(r.name));
@@ -1278,7 +1304,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
       }
   }
 
-  Stmt* body = block(false);
+  Stmt* body = readBody();
   leave(mark);
   Vec<Stmt*> ss;
   for (Stmt* h : hoisted)
@@ -1293,7 +1319,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
     ss.push(r);
   }
   body->body = A.slice(ss);
-  f->body = body;
+  setBody(body);
   for (LabelRef& r : labels)
     if (!r.defined)
       cError(r.loc, "the label '%s' is not defined", S(r.name));
@@ -2005,6 +2031,76 @@ Expr* CParser::cxxThrowExpr(const Loc& l) {
   return seq(ss, cxxCallDirectFn(throwFn, targs, l));
 }
 
+// 'try : inits { } catch ...' as a function's body [except.pre]/4 becomes
+// ': inits { try { } catch ... }', this 'try' marked for constructors and destructors
+void CParser::cxxFnTries() {
+  auto ofFunction = [&](u32 i) {
+    if (!i || toks[i].k != T_IDENT || toks[i].s >= kw.n || kw[toks[i].s] != K_try)
+      return false;
+    CTok p = toks[--i];
+    if (p.k == T_RPAREN) {
+      for (u32 n = 0; i; i--) {
+        n += toks[i].k == T_RPAREN;
+        if (toks[i].k == T_LPAREN && !--n)
+          break;
+      }
+      p = toks[i ? i - 1 : 0];
+    }
+    u8 w = p.k == T_IDENT && p.s < kw.n ? kw[p.s] : 0;
+    return p.k != T_SEMI && p.k != T_LBRACE && p.k != T_RBRACE && p.k != T_COLON && p.k != T_RBRACK && w != K_else && w != K_do &&
+           w != K_if && w != K_constexpr && w != K_for && w != K_while && w != K_switch;
+  };
+  enum : u8 { Moved = 1,
+              Body = 2,
+              End = 4 };
+  Vec<u8> marks;
+  u32 savedAt = at;
+  for (u32 i = 0; i < toks.n; i++) {
+    if (!ofFunction(i))
+      continue;
+    at = i + 1;
+    if (accept(T_COLON))
+      do {
+        while (at < toks.n && k() != T_LPAREN && k() != T_LBRACE)
+          at = k() == T_LT ? skipAngleBrackets(at) : at + 1;
+        k() == T_LPAREN ? skipParens() : skipBraces();
+        accept(T_ELLIPSIS);
+      } while (accept(T_COMMA));
+    if (!marks.n)
+      marks.resize(toks.n + 1);
+    marks[i] |= Moved;
+    marks[at] |= Body;
+    skipBraces();
+    while (acceptKey(K_catch)) {
+      skipParens();
+      skipBraces();
+    }
+    marks[at] |= End;
+  }
+  at = savedAt;
+  if (!marks.n)
+    return;
+  Vec<CTok> out;
+  auto put = [&](u32 i, u16 kind, std::string_view s) {
+    CTok t = toks[i];
+    t.k = kind;
+    t.s = strtab.intern(s);
+    t.noexp = kind == T_IDENT;
+    out.push(t);
+  };
+  for (u32 i = 0; i < toks.n; i++) {
+    if (marks[i] & End)
+      put(i - 1, T_RBRACE, "}");
+    if (marks[i] & Body) {
+      put(i, T_LBRACE, "{");
+      put(i, T_IDENT, "try");
+    }
+    if (!(marks[i] & Moved))
+      out.push(toks[i]);
+  }
+  toks = std::move(out);
+}
+
 void CParser::cxxTryStmt(const Loc& l, Vec<Stmt*>& out) {
   at++;  // consume 'try'
   cxxEnableEh();
@@ -2012,6 +2108,11 @@ void CParser::cxxTryStmt(const Loc& l, Vec<Stmt*>& out) {
   tryDepth = depth + 1;
   Stmt* tryBody = block();
   tryDepth = outerTry;
+  out.push(cxxHandlers(l, tryBody, false));
+}
+
+// the handlers of a try block, 'rethrow' at the end of each
+Stmt* CParser::cxxHandlers(const Loc& l, Stmt* tryBody, bool rethrow) {
   Func* endCatchFn = cxxEhFn("__cxa_end_catch", types.tvoid, {}, l);
   Vec<CatchClause> catches;
   while (acceptKey(K_catch)) {
@@ -2094,6 +2195,8 @@ void CParser::cxxTryStmt(const Loc& l, Vec<Stmt*>& out) {
     }
     cbStmts.push(block());
     leave(mark);
+    if (rethrow)
+      cbStmts.push(exprStmt(cxxCallDirectFn(cxxEhFn("__cxa_rethrow", types.tvoid, {}, cc.loc), noArgs, cc.loc)));
     Stmt* cb = mkS(SK::Block, cc.loc);
     cb->body = A.slice(cbStmts);
     cc.body = cb;
@@ -2104,7 +2207,7 @@ void CParser::cxxTryStmt(const Loc& l, Vec<Stmt*>& out) {
   Stmt* ts = mkS(SK::Try, l);
   ts->then_ = tryBody;
   ts->catches = A.slice(catches);
-  out.push(ts);
+  return ts;
 }
 
 Expr* CParser::cxxTypeidExpr(const Loc& l) {
@@ -3653,6 +3756,17 @@ bool CParser::cxxArgsAt(u32 i) {
     if (k(i) == T_RPAREN)
       return false;
   }
+}
+
+// T(x) or T{x}, i tokens ahead, is a value, not T with an abstract declarator
+bool CParser::cxxValueAt(u32 i) {
+  u32 n = cxxCastType(i), star = 0;
+  CxxScope* cls = nullptr;
+  if (!n || k(n) != T_LPAREN)
+    return n && k(n) == T_LBRACE;
+  if (k(n + 1) == T_STAR || k(n + 1) == T_AMP || k(n + 1) == T_ANDAND || (peekScopePrefix(n + 1, cls, star) && k(star) == T_STAR))
+    return false;
+  return k(n + 1) == T_RPAREN || cxxArgsAt(n + 1);
 }
 
 // v = init while the program runs, after the statements init needs
