@@ -60,26 +60,45 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
     i64 off = 0;
     i32 obj = -1;
     bool valid = true;
+    bool cell = false;  // a variable whose address was taken: its value is in obj
+    bool ref() const { return arr || obj >= 0; }
   };
+  // objects by the scalars at their offsets (zero where none is); structs are
+  // values: a CVal of one names its object, copied where C++ copies
   struct State {
-    Vec<Pair<u32, Pair<u64, CVal>>> fields;
-    u32 nextObj = 1;
+    Vec<Vec<Pair<u64, CVal>>> objs;
     u32 steps = 0;
+    u32 writes = 0;
     u32 callDepth = 0;
-    i32 newObj() { return (i32)nextObj++; }
+    i32 newObj() {
+      objs.add();
+      return (i32)objs.n - 1;
+    }
     void setField(u32 obj, u64 off, CVal v) {
-      for (u32 i = 0; i < fields.n; i++)
-        if (fields[i].first == obj && fields[i].second.first == off) {
-          fields[i].second.second = v;
+      writes++;
+      for (auto& f : objs[obj])
+        if (f.first == off) {
+          f.second = v;
           return;
         }
-      fields.push(makePair(obj, makePair(off, v)));
+      objs[obj].push(makePair(off, v));
     }
     CVal getField(u32 obj, u64 off) const {
-      for (u32 i = 0; i < fields.n; i++)
-        if (fields[i].first == obj && fields[i].second.first == off)
-          return fields[i].second.second;
+      for (const auto& f : objs[obj])
+        if (f.first == off)
+          return f.second;
       return CVal{};
+    }
+    void copy(u32 to, u64 toOff, u32 from, u64 off, u64 size) {
+      Vec<Pair<u64, CVal>> vals;
+      for (const auto& f : objs[from])
+        if (f.first - off < size)
+          vals.push(f);
+      for (auto& f : objs[to])
+        if (f.first - toOff < size)
+          f.second = CVal{};
+      for (const auto& v : vals)
+        setField(to, v.first - off + toOff, v.second);
     }
   };
   struct Frame {
@@ -89,13 +108,13 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
     i32 sretObj = -1;
   };
   State st;
-  auto getVar = [](Frame& fr, Var* v, CVal& val) -> bool {
+  auto getVar = [&](Frame& fr, Var* v, CVal& val) -> bool {
     for (u32 i = fr.env.n; i-- > 0;)
       if (fr.env[i].first == v) {
-        if (!fr.env[i].second.valid)
-          return false;
         val = fr.env[i].second;
-        return true;
+        if (val.cell)
+          val = st.getField((u32)val.obj, 0);
+        return val.valid;
       }
     if (v && v->global && v->value) {
       if (v->value->k == EK::Int || v->value->k == EK::Bool) {
@@ -109,13 +128,38 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
     }
     return false;
   };
-  auto setVar = [](Frame& fr, Var* v, CVal val) -> bool {
+  auto isStruct = [](Type* t) { return t->plain()->kind == Type::Struct; };
+  // *(to at off) = v of type t
+  auto put = [&](i32 to, u64 off, const CVal& v, Type* t) -> bool {
+    if (to < 0 || (isStruct(t) && v.obj < 0))
+      return false;
+    if (isStruct(t))
+      st.copy((u32)to, off, (u32)v.obj, (u64)v.off, t->plain()->size());
+    else
+      st.setField((u32)to, off, v);
+    return true;
+  };
+  auto setVar = [&](Frame& fr, Var* v, const CVal& val) -> bool {
     for (u32 i = fr.env.n; i-- > 0;)
       if (fr.env[i].first == v) {
-        fr.env[i].second = val;
+        CVal& e = fr.env[i].second;
+        if (e.cell || isStruct(v->ty))
+          return put(e.obj, (u64)e.off, val, v->ty);
+        e = val;
+        st.writes++;
         return true;
       }
     return false;
+  };
+  // a new variable or parameter
+  auto declare = [&](Frame& fr, Var* v, CVal val) {
+    if (val.valid && isStruct(v->ty)) {
+      CVal own;
+      own.obj = st.newObj();
+      own.valid = put(own.obj, 0, val, v->ty);
+      val = own;
+    }
+    fr.env.push(makePair(v, val));
   };
   auto readElem = [&](const Expr* arr, i64 idx, Type* ety, CVal& val) -> bool {
     if (!arr || idx < 0)
@@ -144,12 +188,36 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
   auto evalE = [&](auto& selfE, auto& selfS, Frame& fr, const Expr* e, CVal& val) -> bool {
     if (!e || ++st.steps > 100000)
       return false;
+    // (a struct of a constant array is a value too, with no variables)
+    auto elem = [&](const Expr* arr, i64 idx) -> bool {
+      Frame none;
+      return readElem(arr, idx, e->ty->plain(), val) &&
+             (!val.arr || val.arr->k != EK::StructLit || selfE(selfE, selfS, none, val.arr, val));
+    };
     switch (e->k) {
     case EK::Int:
     case EK::Bool: val = CVal{(i64)e->ival, nullptr, 0}; return true;
     case EK::Null: val = CVal{0, nullptr, 0}; return true;
+    case EK::StructLit: {
+      const StructDecl* sd = e->ty->plain()->sd;
+      i32 oid = st.newObj();
+      for (u32 k = 0; k < e->args.n && k < sd->fields.n; k++) {
+        CVal v;
+        if (!e->args[k])
+          continue;
+        // (only reading an unknown one fails)
+        u32 w = st.writes;
+        if (!selfE(selfE, selfS, fr, e->args[k], v) || !put(oid, sd->fields[k].off, v, sd->fields[k].ty)) {
+          if (st.writes != w)
+            return false;
+          v.valid = false;
+          st.setField((u32)oid, sd->fields[k].off, v);
+        }
+      }
+      val = CVal{0, nullptr, 0, oid};
+      return true;
+    }
     case EK::Str:
-    case EK::StructLit:
     case EK::ArrayLit: val = CVal{0, e, 0}; return true;
     case EK::Name: return getVar(fr, e->var, val);
     case EK::AddrOf:
@@ -158,14 +226,22 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         return true;
       }
       if (e->a && e->a->k == EK::Name) {
-        if (!getVar(fr, e->a->var, val))
+        Var* v = e->a->var;
+        if (!getVar(fr, v, val))
           return false;
-        if (!val.arr && val.obj < 0) {
-          i32 oid = st.newObj();
-          st.setField((u32)oid, 0, val);
-          val = CVal{0, nullptr, 0, oid};
-        }
-        return true;
+        if (isStruct(v->ty) || v->ty->plain()->kind == Type::Array)
+          return true;
+        for (u32 i = fr.env.n; i-- > 0;)
+          if (CVal& c = fr.env[i].second; fr.env[i].first == v) {
+            if (!c.cell) {
+              c = CVal{0, nullptr, 0, st.newObj()};
+              c.cell = true;
+              st.setField((u32)c.obj, 0, val);
+            }
+            val = CVal{0, nullptr, 0, c.obj};
+            return true;
+          }
+        return false;
       }
       if (e->a && e->a->k == EK::Index) {
         CVal b, idx;
@@ -202,36 +278,25 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       }
       if (!p.arr && p.obj >= 0) {
         val = st.getField((u32)p.obj, (u64)p.off);
-        return true;
+        return val.valid;
       }
-      return readElem(p.arr, p.off, e->ty->plain(), val);
+      return elem(p.arr, p.off);
     }
     case EK::Index: {
       CVal b, idx;
       if (!selfE(selfE, selfS, fr, e->a, b) || !selfE(selfE, selfS, fr, e->b, idx))
         return false;
-      return readElem(b.arr, b.off + idx.i, e->ty->plain(), val);
+      return elem(b.arr, b.off + idx.i);
     }
     case EK::Field: {
       CVal b;
       if (!selfE(selfE, selfS, fr, e->a, b))
         return false;
-      if (b.obj >= 0) {
-        val = st.getField((u32)b.obj, (u64)(b.off + (i64)e->ival));
-        return true;
-      }
-      if (!b.arr || b.arr->k != EK::StructLit)
+      if (b.obj < 0)
         return false;
-      Type* st_ = e->a->ty->plain();
-      if (st_->kind == Type::Ptr)
-        st_ = st_->elem->plain();
-      if (st_->kind != Type::Struct)
-        return false;
-      const StructDecl* sd = st_->sd;
-      for (u32 fi = 0; fi < sd->fields.n && fi < b.arr->args.n; fi++)
-        if (sd->fields[fi].off == e->ival)
-          return selfE(selfE, selfS, fr, b.arr->args[fi], val);
-      return false;
+      val = isStruct(e->ty) ? CVal{0, nullptr, b.off + (i64)e->ival, b.obj}
+                            : st.getField((u32)b.obj, (u64)(b.off + (i64)e->ival));
+      return val.valid;
     }
     case EK::Call: {
       if (e->builtin == BI_SRET_ADDR) {
@@ -272,9 +337,13 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         child.sretObj = st.newObj();
       for (u32 i = 0; i < e->args.n; i++) {
         CVal av;
-        if (!selfE(selfE, selfS, fr, e->args[i], av))
+        u32 w = st.writes;
+        if (!selfE(selfE, selfS, fr, e->args[i], av)) {
+          if (st.writes != w)
+            return false;
           av.valid = false;
-        child.env.push(makePair(fn_->params[i].var, av));
+        }
+        declare(child, fn_->params[i].var, av);
       }
       st.callDepth++;
       bool ok = selfS(selfS, selfE, child, fn_->body, nullptr);
@@ -310,6 +379,8 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       if (!selfE(selfE, selfS, fr, e->a, a))
         return false;
       Type* ty = e->ty->plain();
+      if (a.ref() && e->op != T_BANG)
+        return false;
       if (e->op == T_MINUS)
         val = CVal{(i64)wrap((u64)-a.i, ty), nullptr, 0};
       else if (e->op == T_TILDE)
@@ -327,25 +398,25 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       if (!selfE(selfE, selfS, fr, e->a, a))
         return false;
       if (e->op == T_ANDAND) {
-        if (!a.i) {
+        if (!a.i && !a.ref()) {
           val = CVal{0, nullptr, 0};
           return true;
         }
         CVal b;
         if (!selfE(selfE, selfS, fr, e->b, b))
           return false;
-        val = CVal{b.i != 0 ? 1 : 0, nullptr, 0};
+        val = CVal{b.i || b.ref() ? 1 : 0, nullptr, 0};
         return true;
       }
       if (e->op == T_OROR) {
-        if (a.i) {
+        if (a.i || a.ref()) {
           val = CVal{1, nullptr, 0};
           return true;
         }
         CVal b;
         if (!selfE(selfE, selfS, fr, e->b, b))
           return false;
-        val = CVal{b.i != 0 ? 1 : 0, nullptr, 0};
+        val = CVal{b.i || b.ref() ? 1 : 0, nullptr, 0};
         return true;
       }
       CVal b;
@@ -355,6 +426,8 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       Type* ty = e->ty->plain();
       bool sg = at->sign;
       u64 ua = (u64)a.i, ub = (u64)b.i, r = 0;
+      if ((a.ref() || b.ref()) && e->op != T_EQ && e->op != T_NE && !(e->op == T_PLUS && a.arr && !b.ref()))
+        return false;
       switch (e->op) {
       case T_PLUS:
         if (a.arr) {
@@ -416,7 +489,6 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
     if (!s || ++st.steps > 100000)
       return false;
     switch (s->k) {
-    case SK::Defer: return true;
     case SK::Assign: {
       if (!s->lhs)
         return false;
@@ -425,14 +497,10 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
         return false;
       if (s->lhs->k == EK::Name)
         return setVar(fr, s->lhs->var, b);
-      if (s->lhs->k == EK::Field) {
-        CVal base;
-        if (!selfE(selfE, selfS, fr, s->lhs->a, base) || base.obj < 0)
-          return false;
-        st.setField((u32)base.obj, (u64)(base.off + (i64)s->lhs->ival), b);
-        return true;
-      }
-      return false;
+      if (s->lhs->k != EK::Field && s->lhs->k != EK::Deref)
+        return false;
+      CVal to;
+      return selfE(selfE, selfS, fr, s->lhs->a, to) && put(to.obj, (u64)(to.off + (s->lhs->k == EK::Field ? (i64)s->lhs->ival : 0)), b, s->lhs->ty);
     }
     case SK::Block: {
       u32 mark = fr.env.n;
@@ -452,10 +520,10 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       if (s->e) {
         if (!selfE(selfE, selfS, fr, s->e, v))
           return false;
-      } else if (s->var && s->var->ty->plain()->kind == Type::Struct) {
+      } else if (s->var && isStruct(s->var->ty)) {
         v.obj = st.newObj();
       }
-      fr.env.push(makePair(s->var, v));
+      declare(fr, s->var, v);
       return true;
     }
     case SK::Expr: {
@@ -520,9 +588,9 @@ bool CParser::cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topE
       CVal av;
       if (!evalE(evalE, evalS, fr, (*args)[i], av))
         av.valid = false;
-      fr.env.push(makePair(f->params[i].var, av));
+      declare(fr, f->params[i].var, av);
     }
-    if (!evalS(evalS, evalE, fr, f->body, nullptr) || fr.flow != 1)
+    if (!evalS(evalS, evalE, fr, f->body, nullptr) || fr.flow != 1 || fr.ret.ref())
       return false;
     out = fr.ret.i;
     return true;

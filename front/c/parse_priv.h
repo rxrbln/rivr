@@ -1749,7 +1749,10 @@ struct CParser {
   }
   i64 constInt(const char* what) {
     Loc l = loc();
-    Expr* e = fold(conditional());
+    return constOf(conditional(), what, l);
+  }
+  i64 constOf(Expr* e, const char* what, const Loc& l) {
+    e = fold(e);
     if (cxx && e->k != EK::Int && isInt(e->ty)) {
       i64 cv = 0;
       if (cxxEvalConstExpr(e, cv))
@@ -2317,10 +2320,7 @@ struct CParser {
     Expr* ce = conditional();
     if (cxx && !isInt(ce->ty))
       ce = convert(ce, types.tbool, "a static assertion");
-    ce = fold(ce);
-    if (ce->k != EK::Int || !isInt(ce->ty))
-      cError(l, "a static assertion has to be an integer constant");
-    i64 v = (i64)ce->ival;
+    i64 v = constOf(ce, "a static assertion", l);
     const char* msg = "";
     if (accept(T_COMMA))
       msg = S(string()->sym);
