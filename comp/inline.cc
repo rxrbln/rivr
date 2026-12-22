@@ -1650,11 +1650,15 @@ struct Inliner {
                      isLeaf[g->index] && loopSite();
           bool tailLeaf = !M.size && M.level >= 2 && M.level < 3 && !hardHint && !once && !hot &&
                           isLeaf[g->index] && gc <= 3 * SMALL / 2 && isTailCall(call);
-          u32 lim = M.size >= 2 ? TINY_SMALL : M.size                                   ? SIZE_SMALL
-                                           : g->softInline && g->inlineHint && !g->weak ? SOFT_SMALL
-                                           : M.level >= 3 || hot || g->inlineHint       ? 2 * SMALL
-                                           : tailLeaf                                   ? 3 * SMALL / 2
-                                                                                        : SMALL;
+          bool soft = g->softInline && g->inlineHint && !g->weak;
+          // C's 'inline' functions called in a loop: the call-site analysis' limit
+          bool softHot = soft && !M.size && M.level >= 2 && gc > SOFT_SMALL && gc <= SITE_MAX && loopSite();
+          u32 lim = M.size >= 2 ? TINY_SMALL : M.size                             ? SIZE_SMALL
+                                           : softHot                              ? SITE_MAX
+                                           : soft                                 ? SOFT_SMALL
+                                           : M.level >= 3 || hot || g->inlineHint ? 2 * SMALL
+                                           : tailLeaf                             ? 3 * SMALL / 2
+                                                                                  : SMALL;
           // a single-block callee passed a stack slot (e.g. a small constructor)
           // lets SROA remove the slot, its zeroing, address and reload
           if (M.size && g->blocks.n == 1)

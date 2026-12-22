@@ -5,6 +5,8 @@
 // codegen: x86-64 - small_twice !call ops<=16
 // codegen: x86-64 - large_twice call|tail ops<=24
 // codegen: x86-64 - forced_twice !call
+// codegen: x86-64 - medium_twice call|tail
+// codegen: x86-64 - medium_loop !call
 #include "rt.h"
 
 #define ROUND(STEP) \
@@ -39,6 +41,21 @@ static inline unsigned large(const unsigned char *p, int n, unsigned seed) {
   MIX
 }
 
+static inline unsigned medium(const unsigned char *p, int n, unsigned h) {
+  ROUND(1)
+  for (int k = 3; k < 6; k++) {
+    h ^= h >> k * 2;
+    h = h * 0x5bd1e995u + (unsigned)(n >> k);
+    h ^= h << k ^ p[k];
+    h -= h >> 1 & 0x33333333u;
+    h = (h & 0xff00ffu) << 8 | (h >> 8 & 0xff00ffu);
+    h += (h ^ (unsigned)n) / 7;
+    h ^= h * 9 >> k;
+    h = (h << 13 ^ p[0]) - (h >> 19);
+  }
+  return h ^ h >> 16;
+}
+
 static inline __attribute__((always_inline)) unsigned forced(const unsigned char *p, int n, unsigned seed) {
   MIX
 }
@@ -47,11 +64,20 @@ unsigned small_twice(unsigned a, unsigned b) { return small(a, b) - small(b, a);
 unsigned large_twice(const unsigned char *p, int n, unsigned a, unsigned b) { return large(p, n, a) - large(p, n, b); }
 unsigned forced_twice(const unsigned char *p, int n, unsigned a, unsigned b) { return forced(p, n, a) - forced(p, n, b); }
 
+unsigned medium_twice(const unsigned char *p, int n, unsigned a, unsigned b) { return medium(p, n, a) - medium(p, n, b); }
+unsigned medium_loop(const unsigned char *p, int n, unsigned h) {
+  for (int k = 1; k < n; k++)
+    h = medium(p, k, h);
+  return h;
+}
+
 int main(void) {
   static const unsigned char text[] = "inline is a hint, always_inline a demand";
   int n = (int)sizeof text - 1;
   U(small_twice(7, 9)); NL;
   U(large_twice(text, n, 1, 2)); NL;
   U(forced_twice(text, n, 1, 2)); NL;
+  U(medium_twice(text, n, 1, 2)); NL;
+  U(medium_loop(text, n, 1)); NL;
   return 0;
 }
