@@ -1053,6 +1053,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   SpillStats spill;
   regalloc(mf, T, stats ? &spill : nullptr);
   T.afterAlloc(mf);
+  if (opt.optLevel)
+    mergeTails(mf, T);
   if (opt.verifyMir)
     verifyMIR(T, M, mf, true);
   u64 est[2] = {0, 0};

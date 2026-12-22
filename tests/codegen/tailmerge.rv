@@ -1,0 +1,132 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Blocks ending with the same instructions share one copy of them: before a
+// jump to one block, a return or a tail call, whole blocks, and tails whose
+// condition flags are set before them, which stay apart or take the compare.
+// exit: 0
+// codegen: x86-64 - cases ops<=44
+// codegen: x86-64 - same ops<=17
+// codegen: arm64 - cases ops<=56
+// codegen: arm64 - same ops<=21
+// codegen: rv64 - same ops<=21
+
+[8]i32 G;
+i32 calls;
+
+fn i32 h(i32 a, i32 b) {
+    calls += 1;
+    a * 7 + b
+}
+
+// four cases that differ in one argument
+pub fn i32 cases(i32 c, i32 a) {
+    i32 r = 0;
+    switch c {
+    case 0:
+        {
+            r = h(a, 1);
+            G[1] = r;
+            G[2] = a;
+            G[3] += r;
+        }
+    case 1:
+        {
+            r = h(a, 2);
+            G[1] = r;
+            G[2] = a;
+            G[3] += r;
+        }
+    case 2:
+        {
+            r = h(a, 3);
+            G[1] = r;
+            G[2] = a;
+            G[3] += r;
+        }
+    case 3:
+        {
+            r = h(a, 4);
+            G[1] = r;
+            G[2] = a;
+            G[3] += r;
+        }
+    }
+    r
+}
+
+// one arm is the end of the other
+pub fn i32 same(i32 c, i32 a, i32 b) {
+    if c != 0 {
+        G[0] = a;
+        G[4] = b;
+        G[5] = a + b;
+        return h(a, b);
+    }
+    G[6] += 1;
+    G[0] = a;
+    G[4] = b;
+    G[5] = a + b;
+    h(a, b)
+}
+
+// the tails take different compares: the branch after them alone is no tail
+pub fn i32 flags(i32 c, i32 a, i32 b) {
+    i32 r;
+    if c == 0 {
+        G[0] = a;
+        G[4] = b;
+        G[5] = 7;
+        if (a < b)
+            r = h(a, 1);
+        else
+            r = h(b, 2);
+    } else {
+        G[0] = b;
+        G[4] = b;
+        G[5] = 7;
+        if (b < a)
+            r = h(a, 1);
+        else
+            r = h(b, 2);
+    }
+    r + G[0]
+}
+
+// a hot loop's arms stay apart or merge, the sums are the same
+pub fn i32 loop(*i32 p, i32 n) {
+    i32 s = 0;
+    i32 i = 0;
+    while i < n {
+        if p[i] & 1 != 0 {
+            s = h(s, p[i]);
+            G[i & 7] = s;
+            s = s ^ i;
+        } else {
+            s = h(p[i], 3);
+            G[i & 7] = s;
+            s = s ^ i;
+        }
+        i += 1;
+    }
+    s
+}
+
+pub fn isize main() {
+    i32 i = 0;
+    i32 sum = 0;
+    while i < 5 {
+        sum += cases(i, i + 5);
+        i += 1;
+    }
+    if (sum != 192 || G[1] != 60 || G[2] != 8 || G[3] != 192 || calls != 4)
+        return 1;
+    if (same(1, 3, 4) != 25 || G[5] != 7 || G[6] != 0 || same(0, 5, 6) != 41 || G[5] != 11 ||
+            G[6] != 1)
+        return 2;
+    if (flags(0, 1, 2) != 9 || flags(0, 2, 1) != 11 || flags(1, 1, 2) != 18 || flags(1, 2, 1) != 16)
+        return 3;
+    [5]i32 v = [3, 4, 6, 7, 1];
+    if (loop(&v[0], 5) != 2370)
+        return 4;
+    0
+}

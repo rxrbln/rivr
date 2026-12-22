@@ -343,6 +343,8 @@ struct SpillStats {
 void regalloc(MFunc& f, Target& T, SpillStats* stats = nullptr);
 // moves invariant constants and addresses out of loops (codegen/licm.cc)
 void hoistInvariants(MFunc& f, Target& T);
+// one copy of the instructions blocks end with alike, after register allocation (codegen/tails.cc)
+void mergeTails(MFunc& f, Target& T);
 struct CpuModel;
 // list scheduling of each block for in-order CPU model C (codegen/sched.cc),
 // false if C is none such; the model's cycle estimates before and after add to est
