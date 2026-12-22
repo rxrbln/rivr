@@ -115,6 +115,7 @@ struct Opt : OptEpochs {
   RIVR_NOINLINE bool simplifyPhi(Inst* i);
   bool choose(Inst* i);
   bool negCount(Inst* i);
+  bool composeSwitch(Block* b);
   bool simplifyInst(Inst* i);
   Vec<Inst*> simpWl;
   Vec<u8> simpIn;

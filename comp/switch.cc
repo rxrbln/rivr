@@ -492,6 +492,7 @@ struct Lower {
           break;
         removeEdge(f, b, s);
       }
+    u64 known = (u64)t->imm;
     dropArgs(t);
     t->dead = true;
     irEpoch++;
@@ -504,7 +505,7 @@ struct Lower {
       // Cover a bounded index with a dense table instead of a range check.
       if (M.level >= 2 && !M.size && cls.n == 1 && !cls[0].to && cls[0].lo == 0 && v->ty == IT_W) {
         Cluster& c = cls[0];
-        u64 top = ~knownZeroBits(v, M.wordBits) & (~0ull >> (64 - M.wordBits));
+        u64 top = known ? known - 1 : ~knownZeroBits(v, M.wordBits) & (~0ull >> (64 - M.wordBits));
         if (top <= (u64)hi && top < MAX_VALTAB && top >= (u64)c.hi && top + 1 <= 2ull * cases &&
             !bitTest(ranges, c.first, c.last, cases)) {
           lo = 0;

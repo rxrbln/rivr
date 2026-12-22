@@ -63,8 +63,9 @@ enum class Op : u8 {
   Ret,  // CondBr aux: 1 + permille probability of tgt[0] (-O1), 0 unknown
   // multi-way branches, their targets are the block's successors in order:
   // Switch(v, c1, ..., cn) goes to succs[k] for v == ck, else succs[0]
-  // (constants ck, until the generic expansion); JumpTable(i) to succs[i]
-  // for 0 <= i < succs.n, with imm extra copies of the last entry
+  // (constants ck, until the generic expansion), with imm 0 <= v < imm is
+  // known; JumpTable(i) to succs[i] for 0 <= i < succs.n, with imm extra
+  // copies of the last entry
   Switch,
   JumpTable,
   // counted loops (FT_CLOOP): CountSet(n) sets the loop count register,

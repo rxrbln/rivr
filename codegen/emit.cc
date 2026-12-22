@@ -509,8 +509,11 @@ static double branchCost(const MBlock& B, const Vec<u32>& to, u32 nx, double sca
 // jump to a lone return, no longer than the jump), becomes
 // a copy of that block placed after it where the costs of placeBlocks fall;
 // the copy takes the jump's share of the block's weights. Blocks nothing
-// reaches any more are dropped.
-const u32 TAIL_DUP = 4;
+// reaches any more are dropped. A jump through a table is copied up to
+// TABLE_DUP instructions, the copies share the table: each has its own
+// history in a branch predictor (Ertl and Gregg, "The Structure and
+// Performance of Efficient Interpreters", JILP 2003).
+const u32 TAIL_DUP = 4, TABLE_DUP = 8;
 void duplicateTails(MFunc& f, Target& T) {
   u32 nb = f.blocks.n;
   if (nb < 2)
@@ -519,11 +522,12 @@ void duplicateTails(MFunc& f, Target& T) {
   auto toBlock = [&](const MInst& m) { return m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_BLOCK; };
   Vec<u32> len;
   Vec<i32> lastAt;
-  Vec<u8> skip, ok;
+  Vec<u8> skip, ok, viaTable;
   len.resize(nb);
   lastAt.resize(nb);
   skip.resize(nb);
   ok.resize(nb);
+  viaTable.assign(nb, 0);
   for (u32 b = 0; b < nb; b++) {
     const MBlock& B = f.blocks[b];
     len[b] = 0;
@@ -534,10 +538,15 @@ void duplicateTails(MFunc& f, Target& T) {
         len[b]++;
         lastAt[b] = (i32)j;
         ok[b] &= B.insts[j].op != OP_TABLE && B.insts[j].op != OP_ASM && !(B.insts[j].flags & MF_HERE);
+        if (toBlock(B.insts[j])) {
+          const MBlock& R = f.blocks[B.insts[j].sym];
+          viaTable[b] |= R.insts.n && R.insts[0].op == OP_TABLE;
+        }
       }
     skip[b] = b && len[b] == 1 && B.succs.n == 1 && toBlock(B.insts[(u32)lastAt[b]]);
     // every transfer explicit, the weights known
-    ok[b] &= len[b] && len[b] <= TAIL_DUP && !skip[b] && (!B.succs.n || (toBlock(B.insts[(u32)lastAt[b]]) && B.weight.n == B.succs.n));
+    ok[b] &= len[b] && len[b] <= (viaTable[b] ? TABLE_DUP : TAIL_DUP) && !skip[b] &&
+             (!B.succs.n || ((viaTable[b] || toBlock(B.insts[(u32)lastAt[b]])) && B.weight.n == B.succs.n));
   }
   auto fwd = [&](u32 s) {
     for (u32 k = 0; k < nb && skip[s]; k++)
@@ -589,7 +598,7 @@ void duplicateTails(MFunc& f, Target& T) {
       continue;
     MBlock& S = f.blocks[s];
     double share = w < in[s] ? w / in[s] : 1;
-    if (2 * w + branchCost(S, to[s], nxt[s], share) - branchCost(S, to[s], nxt[p], share) <= 0)
+    if (!viaTable[s] && 2 * w + branchCost(S, to[s], nxt[s], share) - branchCost(S, to[s], nxt[p], share) <= 0)
       continue;
     // the target's hazards where the code of p runs into the copy
     bool hazard = false;
@@ -769,12 +778,20 @@ void Emitter::run() {
         if (head[b])
           inner[h] = 0;
     }
+  // loops with others within
+  Vec<u8> outer;
+  outer.assign(nb, 0);
+  for (u32 h = nb, next = nb; h-- > 0;)
+    if (head[h]) {
+      outer[h] = next <= last[h];
+      next = h;
+    }
   // the fetch placement and the loop alignment pad where no instruction
   // runs the nops: before a block the code before does not fall into (a
   // jump, no successors), for a loop entered by falling through at the
   // nearest such block before it (the code between moves along) or before
-  // the function (nb), one loop per place; a loop without one pads before
-  // its head (970FX User's Manual 6.2: branch targets at fetch block
+  // the function (nb), one loop per place; an innermost loop without one pads
+  // before its head (970FX User's Manual 6.2: branch targets at fetch block
   // boundaries)
   Vec<u32> host, carry;
   host.assign(nb, ~0u);
@@ -864,7 +881,7 @@ void Emitter::run() {
   res.assign(nb, 0);
   for (u32 b = 0, pair = 0; shrink && la > 4 && b < nb; b++) {
     if (pair) {
-      if (head[b] && !f.blocks[b].rem && (host[b] == b || host[b] == ~0u))
+      if (head[b] && !f.blocks[b].rem && (host[b] == b || (host[b] == ~0u && !outer[b])))
         aligns[b] = host[b] == b ? AL_JUMPS : AL_FALLS;
       for (u32 h = b + 1; h < nb; h++)
         if (head[h] && host[h] == b)
@@ -883,7 +900,7 @@ void Emitter::run() {
     for (u32 b = 0; b < nb; b++) {
       u32 old = pad[b];
       pad[b] = 0;
-      if (head[b] && b && la && !f.blocks[b].rem) {
+      if (head[b] && b && la && !f.blocks[b].rem && !(outer[b] && host[b] == ~0u)) {
         u32 p = (la - (base + pos) % la) % la;
         if (p <= lp)
           pad[b] = p;

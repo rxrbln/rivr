@@ -8596,6 +8596,112 @@ void foldTableLookups(Opt& O) {
 
 }  // namespace
 
+// A switch on a value loaded from a constant table (also through phis, as an
+// interpreter's 'goto *table[op]') becomes one on the table's index: one
+// jump table instead of two lookups. No index is outside of the table.
+RIVR_NOINLINE bool Opt::composeSwitch(Block* b) {
+  Inst* t = b->term();
+  if (!t || t->op != Op::Switch || t->args[0]->ty != IT_W)
+    return false;
+  TableLoad T{}, l;
+  auto fromTable = [&](Inst* x) {
+    if (!matchTableLoad(*this, x, l) || (T.idx && (l.g != T.g || l.stride != T.stride || l.baseOff != T.baseOff ||
+                                                   l.size != T.size || l.sign != T.sign)))
+      return false;
+    T = l;
+    return true;
+  };
+  Vec<Inst*> phis, made;
+  Vec<u32> at;  // by id: the phi's place in phis + 1
+  at.assign(f->nextId, 0);
+  auto visit = [&](Inst* x) {
+    if (x->op != Op::Phi)
+      return fromTable(x);
+    if (!at[x->id]) {
+      phis.push(x);
+      at[x->id] = phis.n;
+    }
+    return true;
+  };
+  if (!visit(t->args[0]))
+    return false;
+  for (u32 k = 0; k < phis.n; k++)
+    for (Inst* a : phis[k]->args)
+      if (!visit(a))
+        return false;
+  // an entry further on also has negative indices
+  if (!T.idx || (u64)T.baseOff >= T.stride)
+    return false;
+  u64 n = (M.globals[T.g].data.n - (u64)T.baseOff - T.size) / T.stride + 1;
+  if (n > 2 * (u64)(t->args.n - 1))
+    return false;
+  Vec<Pair<i64, Block*>> cases;
+  for (u32 k = 1; k < t->args.n; k++)
+    cases.push(makePair(t->args[k]->imm, b->succs[k]));
+  msort(cases, [](const Pair<i64, Block*>& x, const Pair<i64, Block*>& y) { return x.first < y.first; });
+  Vec<Block*> to;
+  to.push(b->succs[0]);
+  for (u64 k = 0; k < n; k++) {
+    u64 raw;
+    if (!rodata(T.g, T.baseOff + (i64)(k * T.stride), T.size, raw))
+      return false;
+    i64 v = canonW(extConst((i64)raw, T.size * 8, T.sign), M.wordBits);
+    u32 lo = 0, hi = cases.n;
+    while (lo < hi) {
+      u32 mid = (lo + hi) / 2;
+      if (cases[mid].first < v)
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+    to.push(lo < cases.n && cases[lo].first == v ? cases[lo].second : to[0]);
+  }
+  auto index = [&](Inst* x) {
+    if (x->op == Op::Phi)
+      return made[at[x->id] - 1];
+    fromTable(x);
+    return l.idx;
+  };
+  for (Inst* p : phis) {
+    made.push(f->newInst(Op::Phi, IT_W, p->bb, p->loc));
+    p->bb->insts.insert(0, made.back());
+  }
+  for (u32 k = 0; k < phis.n; k++)
+    for (Inst* a : phis[k]->args)
+      addArg(made[k], index(a));
+  Inst* v = index(t->args[0]);
+  // the edges again, with the values their phis had
+  Vec<Pair<Inst*, Inst*>> vals;
+  while (b->succs.n) {
+    Block* s = b->succs.back();
+    u32 e = 0;
+    while (s->preds[e] != b)
+      e++;
+    bool last = true;
+    for (u32 k = 0; k + 1 < b->succs.n; k++)
+      last &= b->succs[k] != s;
+    if (last)
+      for (Inst* p : s->insts)
+        if (!p->dead && p->op == Op::Phi)
+          vals.push(makePair(p, p->args[e]));
+    removeEdge(f, b, s);
+  }
+  dropArgs(t);
+  addArg(t, v);
+  t->imm = (i64)n;
+  for (u32 k = 0; k < to.n; k++) {
+    if (k)
+      addArg(t, constBefore(t, (i64)(k - 1), IT_W));
+    irAddEdge(b, to[k]);
+    for (auto& pv : vals)
+      if (pv.first->bb == to[k])
+        addArg(pv.first, pv.second);
+  }
+  f->cfgEpoch++;
+  irEpoch++;
+  return changed = true;
+}
+
 RIVR_NOINLINE void Opt::fixpoint(bool late) {
   if (M.level < 2) {
     changed = false;
@@ -9016,6 +9122,13 @@ void Opt::run() {
     }
   }
   changed = false;
+  if (M.level >= 2)
+    for (Block* b : f->blocks)
+      composeSwitch(b);
+  if (changed) {
+    irCleanup(f);
+    changed = false;
+  }
   if (M.level >= 2) {
     loadIn.reset();
     loadOut.reset();
