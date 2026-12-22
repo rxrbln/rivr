@@ -159,6 +159,8 @@ bool CParser::peekScopePrefix(u32 n, CxxScope*& outScope, u32& nextOff) {
     }
     Sym seg = peek().s;
     if (k(1) == C_DCOLON) {
+      if (depSig && sc && sc->isClass && sc->cls && sc->cls->uniq && !sc->findEnt(seg))
+        cxxDepMember(sc, seg, false);
       CxxScope* next = sc ? cxxLookupScopeIn(sc, seg) : cxxLookupScope(seg);
       if (!next) {
         restorePos(saved);
@@ -174,6 +176,8 @@ bool CParser::peekScopePrefix(u32 n, CxxScope*& outScope, u32& nextOff) {
     }
     if (k(1) == T_LT) {
       Ent* te = sc ? cxxLookupInScope(sc, seg, false) : cxxLookupName(seg);
+      if (!te && depSig && sc && sc->isClass && sc->cls && sc->cls->uniq)
+        te = cxxDepMember(sc, seg, true);
       CxxClassTmpl* ct = entAsClassTmpl(te);
       CxxAliasTmpl* at_ = (te && te->k == Ent::AliasTmpl) ? te->atmpl : nullptr;
       if (!ct && !at_) {
@@ -245,12 +249,8 @@ Ent* CParser::cxxLookupTypeAt(u32 n, u32* afterOff, bool* outSplitGt) {
       return nullptr;
     Sym s = peek(i).s;
     Ent* e = cxxLookupInScope(sc, s, false);
-    if (!e && sc->isClass && sc->cls && sc->cls->unique && at + n && (key(n) == K_typename || kwAt(at + n - 1) == K_typename)) {
-      e = A.make<Ent>();
-      e->k = Ent::Typedef;
-      e->ty = cxxUniqueClass(strtab.internf("%s.%s", S(sc->cls->name), S(s)));
-      sc->setEnt(s, e);
-    }
+    if (!e && sc->isClass && sc->cls && sc->cls->uniq && (depSig || (at + n && (key(n) == K_typename || kwAt(at + n - 1) == K_typename))))
+      e = cxxDepMember(sc, s, k(i + 1) == T_LT);
     if (e && e->k == Ent::AliasTmpl && k(i + 1) == T_LT) {
       TokPos saved = savePos();
       at += i + 1;
@@ -747,7 +747,7 @@ void CParser::specifiers(Spec& sp) {
           continue;
         }
         sp.isAuto = true;
-        ty = types.tvoid;
+        ty = depSig ? cxxDepType(strtab.internf("Da"), CStruct::UniqText) : types.tvoid;
         continue;
       }
       // fall through
@@ -860,9 +860,14 @@ void CParser::specifiers(Spec& sp) {
       bool isDecltype = key() == K_decltype || key() == K___decltype;
       at++;
       expect(T_LPAREN);
+      bool dep = false;
+      Sym text = depSig ? cxxDepText(at, skipGroup(at - 1) - 1, dep) : 0;
       if (isDecltype && acceptKey(K_auto)) {
         sp.isAuto = true;
-        ty = types.tvoid;
+        ty = depSig ? cxxDepType(strtab.internf("Dc"), CStruct::UniqText) : types.tvoid;
+      } else if (dep) {
+        ty = cxxDepType(strtab.internf("DT%sE", S(text)), CStruct::UniqText);
+        at = skipGroup(at - 1) - 1;
       } else if (!isDecltype && isType()) {
         ty = typeName_(&sp.rank);
       } else {
@@ -1567,6 +1572,34 @@ void CParser::layoutStruct(CStruct* d, bool structPacked, u32 minAlign) {
   d->size = finalSize;
 }
 
+// the declaration of a conversion function behind 'operator' ([class.conv.fct])
+void CParser::cxxConvDeclor(Declor& d) {
+  Spec sp;
+  specifiers(sp);
+  Type* t = sp.ty;
+  bool cnst = sp.cnst;
+  d.isRef = sp.isRef;
+  d.isRvalRef = sp.isRvalRef;
+  while (!d.isRef && accept(T_STAR)) {
+    t = ptrTo(cnst ? types.constOf(t) : t);
+    cnst = false;
+    for (; key() == K_const || key() == K_volatile || key() == K_restrict; at++)
+      if (key() == K_const)
+        cnst = true;
+      else if (key() == K_volatile)
+        t = types.volat(t);
+  }
+  while (k() == T_AMP || k() == T_ANDAND) {
+    d.isRvalRef = k() == T_ANDAND && (!d.isRef || d.isRvalRef);
+    d.isRef = true;
+    at++;
+  }
+  d.name = strtab.internf("operator %s", typeName(t->unqual()));
+  d.isOp = true;
+  d.cnst = cnst;
+  d.ty = suffix(t, &d.params, cnst, false, d.isRef, &d, d.isRvalRef);
+}
+
 Sym CParser::parseOperatorName() {
   Loc l = loc();
   at++;  // consume 'operator'
@@ -1750,7 +1783,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
   if (cxx && k() == T_LPAREN) {
     CxxScope* qsc = nullptr;
     u32 nextOff = 0;
-    if ((peekScopePrefix(1, qsc, nextOff) && k(1 + nextOff) == T_STAR) ||
+    if ((peekScopePrefix(1, qsc, nextOff) && k(nextOff) == T_STAR) ||
         (k(1) == T_IDENT && !key(1) && k(2) == C_DCOLON && k(3) == T_STAR))
       isMemPtrParen = true;
   }
@@ -1815,6 +1848,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
            key() == K__Atomic)
       at++;
     u64 n = 0;
+    CxxTmplArg dep;
     Expr* vlaLen = nullptr;
     if (param) {
       // a parameter is a pointer, its length is not used
@@ -1826,6 +1860,8 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
       // of unspecified length, in a prototype
       at++;
       vlaLen = num(1, tuintptr(), l);
+    } else if (depSig && k() != T_RBRACK && cxxDepArg(skipGroup(at - 1) - 1, dep)) {
+      n = depLen + (u64)dep.val;
     } else if (k() != T_RBRACK) {
       Expr* e = fold(assignment());
       if (e->k != EK::Int) {
@@ -1846,7 +1882,7 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
     if (vlaLen || isVla(t))
       return vlaArray(t, vlaLen ? vlaLen : num(n, tuintptr(), l));
     u64 es = t->size();
-    if (n > MAX_OBJ_SIZE || (es && n > MAX_OBJ_SIZE / es))
+    if (dep.isType && (n > MAX_OBJ_SIZE || (es && n > MAX_OBJ_SIZE / es)))
       cError(l, "array too large");
     return types.array(t, n);
   }
@@ -1928,6 +1964,10 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
             defEnd = at;
           } else if (sawDef && !dots) {
             cError(d.loc, "missing default argument on parameter");
+          }
+          if (depSig && dots) {
+            p = cxxDots(full(p, d.cnst, d.isRef, d.isRvalRef));
+            d.isRef = d.isRvalRef = d.cnst = false;
           }
           ps.push(Param_{d.name, p, d.loc,
                          (p == sp.ty || (p->plain()->kind == Type::Ptr && p->plain()->elem->plain() == sp.ty->plain()))
@@ -4290,41 +4330,9 @@ void CParser::declaration(Vec<Stmt*>* out) {
         at += nextOff + 1;
         CStruct* savedCls = curClass;
         curClass = cls;
-        Spec tsp;
-        specifiers(tsp);
-        Type* convTy = tsp.ty;
-        bool isCnst = tsp.cnst, isRef = tsp.isRef, isRval = tsp.isRvalRef;
-        for (;;) {
-          if (accept(T_STAR)) {
-            convTy = ptrTo(convTy);
-            isCnst = false;
-            isRef = false;
-            isRval = false;
-            while (key() == K_const || key() == K_volatile || key() == K_restrict) {
-              if (key() == K_const)
-                isCnst = true;
-              at++;
-            }
-          } else if (accept(T_ANDAND)) {
-            if (!isRef) {
-              isRef = true;
-              isRval = true;
-            }
-          } else if (accept(T_AMP)) {
-            isRef = true;
-            isRval = false;
-          } else {
-            break;
-          }
-        }
         Declor dc;
-        dc.name = strtab.internf("operator %s", typeName(convTy->unqual()));
         dc.loc = ol;
-        dc.isOp = true;
-        dc.isRef = isRef;
-        dc.isRvalRef = isRval;
-        dc.cnst = isCnst;
-        dc.ty = suffix(convTy, &dc.params, isCnst, false, isRef, &dc);
+        cxxConvDeclor(dc);
         curClass = savedCls;
         Spec osp;
         osp.inl = ctorInl;
@@ -6197,8 +6205,30 @@ bool CParser::cxxIsTypeTraitName(std::string_view tr) {
   return false;
 }
 
-CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, Sym tmplKey, const Vec<CxxTmplArg>& args) {
+void CParser::cxxSetSig(CxxFunc* cf, const Declor& d) {
   Type* ft = d.ty->elem;
+  cf->isVariadic = variadic(ft);
+  cf->retRef = d.isRef;
+  cf->retRvalRef = d.isRvalRef;
+  cf->retConst = d.cnst;
+  cf->retTy = types.unconst(d.isRef ? ft->elem->elem : ft->elem);
+  for (const Param_& p : d.params) {
+    CxxParam cp;
+    cp.name = p.name;
+    cp.packName = p.packName;
+    cp.ty = p.ty;
+    cp.isRef = p.isRef;
+    cp.isRvalRef = p.isRvalRef;
+    cp.isConst = p.isConst;
+    cp.defStart = p.defStart;
+    cp.defEnd = p.defEnd;
+    cp.loc = p.loc;
+    cf->params.push(cp);
+  }
+}
+
+CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, CxxFuncTmpl* ft,
+                                  const Vec<CxxTmplArg>& args, Sym tmplKey) {
   CxxFunc* cf = A.make<CxxFunc>();
   cf->name = d.name;
   cf->scope = sc ? sc : curNs;
@@ -6215,29 +6245,17 @@ CxxFunc* CParser::cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStru
   cf->isConstexpr = sp.isConstexpr;
   cf->isExplicit = sp.isExplicit;
   cf->isExternC = false;
-  cf->isVariadic = variadic(ft);
-  cf->retRef = d.isRef;
-  cf->retRvalRef = d.isRvalRef;
-  cf->retConst = d.cnst;
-  cf->retTy = types.unconst(d.isRef ? ft->elem->elem : ft->elem);
   cf->isTmplInst = true;
   cf->tmplArgsMangled = tmplKey;
   cf->loc = d.loc;
   for (Sym ep : d.emptyPacks)
     cf->emptyPacks.push(ep);
-  for (const Param_& p : d.params) {
-    CxxParam cp;
-    cp.name = p.name;
-    cp.packName = p.packName;
-    cp.ty = p.ty;
-    cp.isRef = p.isRef;
-    cp.isRvalRef = p.isRvalRef;
-    cp.isConst = p.isConst;
-    cp.defStart = p.defStart;
-    cp.defEnd = p.defEnd;
-    cp.loc = p.loc;
-    cf->params.push(cp);
-  }
+  cxxSetSig(cf, d);
+  cf->isConvOp = ft->isConvOp;
+  cf->tmpl = ft;
+  for (const CxxTmplArg& t : args)
+    cf->tmplArgs.push(t);
+  cxxTmplSig(ft);
   cf->mangled = mangleFunc(cf);
   bool isStat = sp.store == K_static || isInAnonNs(cf->scope);
   if (owner && member == MK_STATIC)

@@ -321,6 +321,7 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
     return i < expectedParams->n ? (*expectedParams)[i].isType : isType();
   };
   for (u32 idx = 0;; idx++) {
+    u32 argEnd = 0;
     // Check for pack expansion: <pattern>...
     {
       u32 scan = at, ang = 0, par = 0;
@@ -350,6 +351,7 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
         }
         scan++;
       }
+      argEnd = scan;
       if (ang == 0 && scan > at && toks[scan - 1].k == T_ELLIPSIS)
         ellPos = scan - 1;
       if (ellPos) {
@@ -425,6 +427,9 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
               inTmplArg = false;
               part(a, typeId());
               inTmplArg = savedInTmpl;
+              if (depSig && cxxDependent(a))
+                a.ty = cxxDots(full(a.ty, a.cnst, a.isRef, a.isRvalRef)), a.cnst = a.isRef = a.isRvalRef = false;
+            } else if (depSig && cxxDepArg(ellPos, a, true)) {
             } else {
               a.isType = false;
               bool savedInTmpl = inTmplArg;
@@ -483,7 +488,7 @@ void CParser::parseTemplateArgs(Vec<CxxTmplArg>& args, const Vec<CxxTmplParam>* 
       inTmplArg = false;
       part(a, typeId());
       inTmplArg = savedInTmpl;
-    } else {
+    } else if (!depSig || !cxxDepArg(argEnd, a)) {
       a.isType = false;
       bool savedInTmpl = inTmplArg;
       inTmplArg = true;
@@ -571,7 +576,7 @@ CxxTmplArg CParser::cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplP
     a.isType = true;
     inTmplArg = false;
     part(a, typeId());
-  } else {
+  } else if (!depSig || !cxxDepArg(p.defEnd, a)) {
     a.isType = false;
     inTmplArg = true;
     Expr* e = fold(assignment());
@@ -1378,7 +1383,7 @@ Ent* CParser::instantiateAliasTmpl(CxxAliasTmpl* at_, Vec<CxxTmplArg>& args, con
       cxxBindTmplArg(at_->params[i].name, args[i], at_->loc);
     }
   }
-  if (at_->reqTok && !cxxEvalRequiresClause(at_->reqTok, at_->scope, nullptr, nullptr, at_->loc)) {
+  if (at_->reqTok && !depSig && !cxxEvalRequiresClause(at_->reqTok, at_->scope, nullptr, nullptr, at_->loc)) {
     leave(mark);
     curClass = savedCls;
     curNs = savedNs;
@@ -1703,8 +1708,22 @@ bool CParser::cxxEvalRequiresClause(u32 reqTok, CxxScope* sc, const Vec<CxxTmplP
   return reqOk;
 }
 
+// [temp.arg.nontype]: a value has the type of its parameter
+static void typeValues(const Vec<CxxTmplParam>& ps, Vec<CxxTmplArg>& args, const Type* dep) {
+  for (u32 i = 0; i < args.n && ps.n; i++) {
+    Type* t = ps[i < ps.n ? i : ps.n - 1].valTy;
+    auto set = [&](CxxTmplArg& a) {
+      if (!a.isType && !a.isPack && t && t->kind != Type::Void && a.valTy != dep)
+        a.valTy = t;
+    };
+    set(args[i]);
+    for (u32 j = 0; args[i].isPack && args[i].packElems && j < args[i].packElems->n; j++)
+      set((*args[i].packElems)[j]);
+  }
+}
+
 CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, const Loc& l, bool fwdOnly) {
-  bool hasPack = ct->params.n && ct->params[ct->params.n - 1].isPack;
+  bool hasPack = (ct->params.n && ct->params[ct->params.n - 1].isPack) || ct->uniq;
   if (!hasPack && args.n > ct->params.n)
     cError(l, "too many template arguments for class template '%s'", S(ct->name));
   while (args.n < ct->params.n && !ct->params[args.n].isPack) {
@@ -1713,13 +1732,18 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
       cError(l, "too few template arguments for class template '%s'", S(ct->name));
     args.push(cxxEvalTmplDefault(p, ct->params, args, ct->scope));
   }
+  typeValues(ct->params, args, tdep);
   Sym key = mangleTmplArgs(args);
   CStruct* existing = ct->instMap.find(key);
   if (existing && (fwdOnly || complete(existing->ty) || existing->instantiating))
     return existing;
+  bool dep = false;
+  for (u32 i = 0; depSig && i < args.n; i++)
+    dep |= cxxDependent(args[i]);
+  fwdOnly |= dep;
 
   Vec<Pair<Sym, CxxTmplArg>> chosenBindings;
-  CxxClassSpec* chosenSpec = cxxPickSpec(ct->specs, ct->params, ct->scope, args, key, chosenBindings, l);
+  CxxClassSpec* chosenSpec = dep ? nullptr : cxxPickSpec(ct->specs, ct->params, ct->scope, args, key, chosenBindings, l);
   if (!chosenSpec)
     for (u32 i = 0; i < ct->params.n; i++) {
       if (ct->params[i].isPack) {
@@ -1749,6 +1773,10 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
   d->name = ct->name;
   d->tmplArgsMangled = key;
   d->tmpl = ct;
+  if (dep) {
+    d->uniq = CStruct::UniqInst;
+    d->state = 2;
+  }
   d->isTmplSpec = chosenSpec != nullptr;
   if (!existing)
     for (const CxxTmplArg& a : args)
@@ -1793,7 +1821,10 @@ CStruct* CParser::instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, 
     d->scope->setTag(d->name, se);
 
     // Cache before parsing body so self-references resolve to this instance
-    ct->addInst(key, d);
+    if (dep)
+      ct->instMap.set(key, d);
+    else
+      ct->addInst(key, d);
   }
 
   u32 bodyTok = chosenSpec ? chosenSpec->bodyTok : (ct->hasBody ? ct->defTok : 0);
@@ -2162,9 +2193,57 @@ CStruct* CParser::cxxCtadDeduce(CxxClassTmpl* ct, const Vec<Expr*>& args, const 
   return nullptr;
 }
 
-CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& args, const Loc& l, bool sfinaeSig,
+// the declaration of ft with the arguments now bound
+void CParser::cxxTmplDeclor(const CxxFuncTmpl* ft, Spec& sp, Declor& d, const Loc& l) {
+  if (!ft->isConvOp && !(ft->owner && ft->name == ft->owner->name)) {
+    specifiers(sp);
+    declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
+    if (!isFnType(d.ty))
+      cError(l, "expected function template definition for '%s'", S(ft->name));
+    return;
+  }
+  attributes();
+  for (;; attributes()) {
+    if (key() == K_explicit && k(1) == T_LPAREN) {
+      at += 2;
+      i64 ev = 1;
+      Expr* ee = expr();
+      evalInt(ee, ev);
+      sp.isExplicit = ev != 0;
+      expect(T_RPAREN);
+      continue;
+    }
+    sp.isExplicit |= key() == K_explicit;
+    sp.isVirtual |= key() == K_virtual;
+    if (key() == K_inline || key() == K_constexpr || key() == K_consteval)
+      sp.inl = true;
+    else if (key() != K_explicit && key() != K_virtual)
+      break;
+    at++;
+  }
+  if (ft->isConvOp) {
+    d.loc = loc();
+    acceptKey(K_operator);
+    cxxConvDeclor(d);
+    return;
+  }
+  CxxScope* qsc = nullptr;
+  u32 qoff = 0;
+  if (peekScopePrefix(0, qsc, qoff))
+    at += qoff;
+  d.loc = loc();
+  at++;  // the class name
+  d.name = ft->name;
+  d.ty = suffix(types.tvoid, &d.params, false, false, false, &d);
+}
+
+CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& given, const Loc& l, bool sfinaeSig,
                                       bool deferBody) {
   bool uneval = unevalDepth != 0;
+  Vec<CxxTmplArg> args;
+  for (const CxxTmplArg& a : given)
+    args.push(a);
+  typeValues(ft->params, args, tdep);
   Sym key = mangleTmplArgs(args);
   if (CxxFunc* cached = ft->instMap.find(key)) {
     if (!deferBody && !uneval && !cached->defined && (cached->bodyTok || cached->initListTok))
@@ -2230,179 +2309,32 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& ar
     }
     Spec sp;
     sp.inl = true;
-    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, key, args);
+    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, ft, args, key);
     if (!ft->lamRetTy)
       cf->autoRet = true;
     ft->addInst(key, cf);
     at = ft->declTok;
     cxxDefineFunc(cf, false);
-  } else if (ft->isConvOp) {
-    Spec sp;
-    while (this->key() == K_explicit || this->key() == K_inline || this->key() == K_constexpr ||
-           this->key() == K_consteval || this->key() == K_virtual) {
-      sp.isExplicit |= this->key() == K_explicit;
-      sp.inl |= this->key() == K_inline || this->key() == K_constexpr || this->key() == K_consteval;
-      sp.isVirtual |= this->key() == K_virtual;
-      at++;
-    }
-    Loc cl = loc();
-    acceptKey(K_operator);
-    bool rRef = false, rCnst = false, rRval = false;
-    Type* convTy = typeName_(nullptr, &rRef, &rCnst, &rRval);
-    Declor d;
-    d.name = strtab.internf("operator %s", typeName(convTy->unqual()));
-    d.loc = cl;
-    d.isOp = true;
-    d.isRef = rRef;
-    d.isRvalRef = rRval;
-    d.cnst = rCnst;
-    d.ty = suffix(convTy, &d.params, rCnst, false, rRef, &d, rRval);
-    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_METHOD, ft->access, key, args);
-    cf->isConvOp = true;
-    ft->addInst(key, cf);
-    if (k() == T_LBRACE)
-      cxxDefineFunc(cf, false);
-  } else if (ft->owner && ft->name == ft->owner->name) {
-    // Templated constructor
-    Spec sp;
-    Declor d;
-    auto parseCtorSig = [&]() {
-      attributes();
-      while (this->key() == K_explicit || this->key() == K_inline || this->key() == K_constexpr ||
-             this->key() == K_consteval) {
-        if (this->key() == K_explicit) {
-          sp.isExplicit = true;
-          at++;
-          if (k() == T_LPAREN) {
-            at++;
-            i64 ev = 1;
-            Expr* ee = expr();
-            evalInt(ee, ev);
-            sp.isExplicit = ev != 0;
-            expect(T_RPAREN);
-          }
-          attributes();
-          continue;
-        }
-        sp.inl |= this->key() == K_inline || this->key() == K_constexpr || this->key() == K_consteval;
-        at++;
-        attributes();
-      }
-      CxxScope* qsc = nullptr;
-      u32 qoff = 0;
-      if (peekScopePrefix(0, qsc, qoff))
-        at += qoff;
-      Loc cl = loc();
-      at++;  // consume class name
-      d.name = ft->name;
-      d.loc = cl;
-      d.ty = suffix(types.tvoid, &d.params, false, false, false, &d);
-    };
-    if (sfinaeSig) {
-      u32 savedParseDepth = parseDepth;
-      u32 savedDepth = depth;
-      u32 savedBlockUsedNs = blockUsedNs.n;
-      u32 savedUneval = unevalDepth;
-      u32 instMark = sfinaeInsts.n;
-      u32 smark = enter();
-      jmp_buf jb;
-      jmp_buf* prevJmp = cSfinaeJmp;
-      cSfinaeJmp = &jb;
-      volatile bool ok = false;
-      if (setjmp(jb) == 0) {
-        parseCtorSig();
-        ok = true;
-      }
-      cSfinaeJmp = prevJmp;
-      unevalDepth = savedUneval;
-      parseDepth = savedParseDepth;
-      if (!ok) {
-        rollbackSfinaeInsts(instMark);
-        leave(smark);
-        depth = savedDepth;
-        blockUsedNs.resize(savedBlockUsedNs);
-        leave(mark);
-        return nullptr;
-      }
-      sfinaeInsts.resize(instMark);
-      leave(smark);
-    } else {
-      parseCtorSig();
-    }
-    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, MK_CTOR, ft->access, key, args);
-    for (u32 i = 0; i < ft->params.n; i++) {
-      if (ft->params[i].isPack) {
-        if (i < args.n && args[i].isPack) {
-          cf->tmplBindings.push(makePair(ft->params[i].name, args[i]));
-          continue;
-        }
-        CxxTmplArg pk;
-        pk.isType = ft->params[i].isType;
-        pk.isPack = true;
-        pk.packElems = A.make<Vec<CxxTmplArg>>();
-        for (u32 j = i; j < args.n; j++)
-          pk.packElems->push(args[j]);
-        cf->tmplBindings.push(makePair(ft->params[i].name, pk));
-        break;
-      }
-      if (i < args.n)
-        cf->tmplBindings.push(makePair(ft->params[i].name, args[i]));
-    }
-    ft->addInst(key, cf);
-    if (this->key() == K_requires)
-      cxxSkipRequiresClause();
-    if (k() == T_ASSIGN && this->key(1) == K_delete) {
-      cf->isDeleted = true;
-    } else if (k() == T_COLON || k() == T_LBRACE) {
-      if (k() == T_COLON)
-        cf->initListTok = at;
-      else
-        cf->bodyTok = at;
-      if (!deferBody && !uneval)
-        cxxDefineFunc(cf, k() == T_COLON);
-    }
   } else {
     Spec sp;
     Declor d;
     if (sfinaeSig) {
-      u32 savedParseDepth = parseDepth;
-      u32 savedDepth = depth;
-      u32 savedBlockUsedNs = blockUsedNs.n;
-      u32 savedUneval = unevalDepth;
-      u32 instMark = sfinaeInsts.n;
-      u32 smark = enter();
-      jmp_buf jb;
-      jmp_buf* prevJmp = cSfinaeJmp;
-      cSfinaeJmp = &jb;
-      volatile bool ok = false;
-      if (setjmp(jb) == 0) {
-        specifiers(sp);
-        declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
-        if (!isFnType(d.ty))
-          cError(l, "expected function template definition for '%s'", S(ft->name));
-        ok = true;
-      }
-      cSfinaeJmp = prevJmp;
-      unevalDepth = savedUneval;
-      parseDepth = savedParseDepth;
-      if (!ok) {
-        rollbackSfinaeInsts(instMark);
-        leave(smark);
-        depth = savedDepth;
-        blockUsedNs.resize(savedBlockUsedNs);
+      volatile u32 end = 0;
+      if (!sfinae([&] {
+            cxxTmplDeclor(ft, sp, d, l);
+            end = at;
+          })) {
         leave(mark);
         return nullptr;
       }
-      sfinaeInsts.resize(instMark);
-      leave(smark);
+      at = end;
     } else {
-      specifiers(sp);
-      declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
-      if (!isFnType(d.ty))
-        cError(l, "expected function template definition for '%s'", S(ft->name));
+      cxxTmplDeclor(ft, sp, d, l);
     }
-    u8 mk = ft->owner ? ((sp.store == K_static || ft->isStatic) ? MK_STATIC : MK_METHOD) : MK_NONE;
-    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, mk, ft->access, key, args);
+    const bool ctor = ft->owner && !ft->isConvOp && ft->name == ft->owner->name;
+    u8 mk = ctor ? MK_CTOR : ft->owner ? ((sp.store == K_static || ft->isStatic) ? MK_STATIC : MK_METHOD)
+                                       : MK_NONE;
+    cf = cxxMakeTmplFunc(d, sp, ft->scope, ft->owner, mk, ft->access, ft, args, key);
     cf->friendClass = ft->friendClass;
     if (ft->declParamStart && ft->declParamStart < ft->declParamEnd) {
       u32 pi = 0, p2 = 0, a2 = 0;
@@ -2450,10 +2382,10 @@ CxxFunc* CParser::instantiateFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& ar
     ft->addInst(key, cf);
     if (k() == T_ASSIGN && this->key(1) == K_delete) {
       cf->isDeleted = true;
-    } else if (k() == T_LBRACE) {
-      cf->bodyTok = at;
+    } else if (k() == T_LBRACE || (ctor && k() == T_COLON)) {
+      (k() == T_COLON ? cf->initListTok : cf->bodyTok) = at;
       if (!deferBody && (!uneval || cf->autoRet))
-        cxxDefineFunc(cf, false);
+        cxxDefineFunc(cf, k() == T_COLON);
     }
   }
 
@@ -3044,7 +2976,7 @@ void CParser::cxxParseTemplateExplicitSpec(CxxScope* sc, bool inClass, u8 access
     cError(nl, "no function template '%s' has this specialization", S(nm));
   Sym key = mangleTmplArgs(args);
   u8 mk = owner ? (sp.store == K_static ? MK_STATIC : MK_METHOD) : MK_NONE;
-  CxxFunc* cf = cxxMakeTmplFunc(d, sp, fsc, owner, mk, access, key, explArgs);
+  CxxFunc* cf = cxxMakeTmplFunc(d, sp, fsc, owner, mk, access, targetFt, args, key);
   targetFt->addInst(key, cf);
   if (k() == T_LBRACE)
     cxxDefineFunc(cf, false);

@@ -666,15 +666,16 @@ void CParser::cxxCopyConstruct(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, 
 
 static const i64 uniqueValue = 0x5a17c0;  // no array too large
 
-Type* CParser::cxxUniqueClass(Sym name) {
+Type* CParser::cxxUniqueClass(Sym name, u32 uniq, CxxScope* parent) {
   CStruct* c = A.make<CStruct>();
   c->name = name;
   c->state = 2;
-  c->unique = true;
+  c->uniq = uniq;
   c->scope = A.make<CxxScope>();
+  c->scope->name = name;
   c->scope->isClass = true;
   c->scope->cls = c;
-  c->scope->parent = globalNs;
+  c->scope->parent = parent ? parent : globalNs;
   Type* t = A.make<Type>();
   t->kind = Type::Struct;
   t->sd = c;
@@ -682,31 +683,205 @@ Type* CParser::cxxUniqueClass(Sym name) {
   return t;
 }
 
+// the member s of a type sc that depends on template parameters
+Ent* CParser::cxxDepMember(CxxScope* sc, Sym s, bool tmpl) {
+  Ent* e = A.make<Ent>();
+  if (tmpl) {
+    e->k = Ent::ClassTmpl;
+    e->ctmpl = A.make<CxxClassTmpl>();
+    e->ctmpl->name = s;
+    e->ctmpl->scope = sc;
+    e->ctmpl->uniq = CStruct::UniqMember;
+  } else {
+    e->k = Ent::Typedef;
+    e->ty = cxxUniqueClass(s, CStruct::UniqMember, sc);
+  }
+  sc->setEnt(s, e);
+  return e;
+}
+
 // a type or value no other one is equal to, in place of the template parameter p
 CxxTmplArg CParser::cxxUnique(const CxxTmplParam& p, u32 i) {
   CxxTmplArg a;
   a.isType = p.isType;
-  i = 2 * i + p.isPack;
-  while (uniqueTys.n <= i)
-    uniqueTys.push(cxxUniqueClass(strtab.internf("$%u", uniqueTys.n)));
+  StrBuf name;
+  if (depSig) {
+    mangleParam(name, i + 1);
+  } else {
+    i = 2 * i + p.isPack;
+    while (uniqueTys.n <= i)
+      uniqueTys.push(cxxUniqueClass(strtab.internf("$%u", uniqueTys.n)));
+  }
   if (!p.isType) {
-    a.val = uniqueValue + i;
-    a.valTy = p.valTy && p.valTy->kind != Type::Void ? p.valTy : types.ti32;
+    a.val = depSig ? cxxDepVal(name.intern()) : uniqueValue + i;
+    a.valTy = depSig ? tdep : p.valTy && p.valTy->kind != Type::Void ? p.valTy
+                                                                     : types.ti32;
     return a;
   }
-  a.ty = uniqueTys[i];
+  a.ty = depSig ? cxxDepType(name.intern(), i + 1) : uniqueTys[i];
   if (p.isTmplTmpl) {
     CxxClassTmpl* ct = A.make<CxxClassTmpl>();
     ct->name = ((CStruct*)a.ty->sd)->name;
     ct->scope = globalNs;
-    CxxTmplParam any;
-    any.isPack = true;
-    ct->params.push(any);
+    if (depSig) {
+      ct->uniq = i + 1;
+    } else {
+      CxxTmplParam any;
+      any.isPack = true;
+      ct->params.push(any);
+    }
     a.tmplEnt = A.make<Ent>();
     a.tmplEnt->k = Ent::ClassTmpl;
     a.tmplEnt->ctmpl = ct;
   }
   return a;
+}
+
+// --- a function template's own signature, which its functions' names have (Itanium C++ ABI 5.1.5) ---
+
+Type* CParser::cxxDepType(Sym key, u32 uniq, Type* dots) {
+  if (Type* t = depTys.find(key))
+    return t;
+  Type* t = cxxUniqueClass(key, uniq);
+  ((CStruct*)t->sd)->dots = dots;
+  depTys.set(key, t);
+  return t;
+}
+
+Type* CParser::cxxDots(Type* t) {
+  StrBuf key;
+  key.put("Dp");
+  mangleType(key, t);
+  return cxxDepType(key.intern(), CStruct::UniqDots, t);
+}
+
+i64 CParser::cxxDepVal(Sym text) {
+  u32 i = 0;
+  while (i < depVals.n && depVals[i] != text)
+    i++;
+  if (i == depVals.n)
+    depVals.push(text);
+  return i;
+}
+
+bool CParser::cxxDependent(const Type* t) const {
+  for (; t; t = t->elem) {
+    if (t->kind == Type::Struct)
+      return ((const CStruct*)t->sd)->uniq != 0;
+    if (t->kind == Type::Array && t->len >= depLen)
+      return true;
+    if (const MemberPtrInfo* mi = findMemberPtr((Type*)t))
+      return (mi->cls && mi->cls->uniq) || cxxDependent(mi->elem);
+    if (t->kind == Type::Fn)
+      for (const Type* p : t->params)
+        if (cxxDependent(p))
+          return true;
+  }
+  return false;
+}
+
+bool CParser::cxxDependent(const CxxTmplArg& a) const {
+  if (a.isPack) {
+    for (u32 i = 0; a.packElems && i < a.packElems->n; i++)
+      if (cxxDependent((*a.packElems)[i]))
+        return true;
+    return false;
+  }
+  if (a.tmplEnt)
+    return a.tmplEnt->ctmpl && a.tmplEnt->ctmpl->uniq;
+  return a.isType ? cxxDependent(a.ty) : a.valTy == tdep;
+}
+
+// the expression of the tokens as a vendor extended one, parameters by number; dep: whether it depends on them
+Sym CParser::cxxDepText(u32 s, u32 e, bool& dep) {
+  StrBuf b;
+  for (u32 i = s; i < e; i++) {
+    if (i > s)
+      b.put('.');
+    Ent* n = toks[i].k == T_IDENT && toks[i ? i - 1 : 0].k != C_DCOLON ? cxxLookupName(toks[i].s) : nullptr;
+    if (n && n->isTmplParam) {
+      CxxTmplArg a;
+      a.isPack = n->k == Ent::Pack;
+      a.packElems = n->packElems;
+      a.isType = n->k != Ent::Enum;
+      a.ty = n->ty;
+      a.cnst = n->cnst;
+      a.isRef = n->isRef;
+      a.isRvalRef = n->isRvalRef;
+      a.val = n->val;
+      a.valTy = n->ty;
+      a.tmplEnt = n->k == Ent::ClassTmpl || n->k == Ent::AliasTmpl ? n : nullptr;
+      dep |= cxxDependent(a);
+      if (s + 1 == e && a.valTy == tdep && !a.isType)
+        return depVals[(u32)a.val];
+      mangleTmplArgOne(b, a, nullptr);
+      continue;
+    }
+    dep |= n && n->k == Ent::Var_ && cxxDependent(n->ty);
+    for (char c : std::string_view(S(toks[i].s)))
+      if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_')
+        b.put(c);
+      else
+        b.put('$').put("0123456789abcdef"[(u8)c >> 4]).put("0123456789abcdef"[c & 15]);
+  }
+  StrBuf x;
+  x.put('u');
+  mangleNamePart(x, b.c_str());
+  return x.put('E').intern();
+}
+
+// the value argument from here to e where it depends on parameters
+bool CParser::cxxDepArg(u32 e, CxxTmplArg& a, bool dots) {
+  bool dep = false;
+  Sym text = cxxDepText(at, e, dep);
+  if (!dep)
+    return false;
+  a.isType = false;
+  a.valTy = tdep;
+  a.val = cxxDepVal(dots ? strtab.internf("sp%s", S(text)) : text);
+  at = e;
+  return true;
+}
+
+const CxxFunc* CParser::cxxTmplSig(CxxFuncTmpl* ft) {
+  if (ft->sigDone || ft->isGenericLambda)
+    return ft->sig;
+  ft->sigDone = true;
+  const bool saved = depSig;
+  const Vec<CxxTmplArg>* savedArgs = abbrevAutoArgs;
+  const u32 savedIdx = abbrevAutoIdx;
+  CxxFunc* cf = A.make<CxxFunc>();
+  Vec<CxxTmplArg> autos;
+  bool ok = sfinae([&] {
+    depSig = true;
+    unevalDepth++;
+    curClass = ft->owner ? ft->owner : ft->friendClass;
+    curNs = ft->scope;
+    if (curClass)
+      for (const auto& b : curClass->tmplBindings)
+        cxxBindTmplArg(b.first, b.second, ft->loc);
+    cxxBindUnique(ft->params);
+    for (u32 i = 0; ft->isAbbrevTmpl && i < ft->params.n; i++)
+      autos.push(cxxUnique(ft->params[i], i));
+    abbrevAutoArgs = ft->isAbbrevTmpl ? &autos : nullptr;
+    abbrevAutoIdx = 0;
+    at = ft->declTok;
+    pendingGt = inTmplArg = false;
+    Spec sp;
+    Declor d;
+    cxxTmplDeclor(ft, sp, d, ft->loc);
+    cxxSetSig(cf, d);
+  });
+  if (ok) {
+    ft->sig = cf;
+  } else {
+    bool dep = false;
+    ft->sigText = cxxDepText(ft->declTok, ft->paramEndTok, dep);
+  }
+  depSig = saved;
+  abbrevAutoArgs = savedArgs;
+  abbrevAutoIdx = savedIdx;
+  return ft->sig;
 }
 
 // whether a is an element of a unique pack, which no other parameter takes

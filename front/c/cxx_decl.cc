@@ -95,19 +95,61 @@ const char* CParser::mangleOpCode(std::string_view op, bool unary) {
   return nullptr;
 }
 
-// the name of the template that the class of scope sc is of, a substitution of its own
-void CParser::mangleTmplName(StrBuf& b, CxxScope* parent, Sym name, MangleSubs* subs) const {
+// the name of a template, a substitution of its own; uniq: of a template template parameter
+void CParser::mangleTmplName(StrBuf& b, CxxScope* parent, Sym name, MangleSubs* subs, u32 uniq) const {
   StrBuf key;
-  mangleScopeChain(key, parent, nullptr, false);
-  mangleNamePart(key, S(name));
+  if (CStruct::isParam(uniq)) {
+    mangleParam(key, uniq);
+  } else {
+    mangleScopeChain(key, parent, nullptr, false);
+    mangleNamePart(key, S(name));
+  }
   Sym ks = key.intern();
-  if (i32 idx = subs->find(ks); idx >= 0) {
+  if (i32 idx = subs ? subs->find(ks) : -1; idx >= 0) {
     MangleSubs::emitRef(b, (u32)idx);
     return;
   }
-  mangleScopeChain(b, parent, subs, false);
-  mangleNamePart(b, S(name));
+  if (CStruct::isParam(uniq)) {
+    b.put(S(ks));
+  } else {
+    mangleScopeChain(b, parent, subs, false);
+    mangleNamePart(b, S(name));
+  }
+  if (subs)
+    subs->add(ks);
+}
+
+// c in place of what depends on a template parameter
+bool CParser::mangleUniq(StrBuf& b, const CStruct* c, MangleSubs* subs) const {
+  if (!CStruct::isParam(c->uniq) && c->uniq != CStruct::UniqText && c->uniq != CStruct::UniqDots)
+    return false;
+  StrBuf key;
+  if (CStruct::isParam(c->uniq)) {
+    mangleParam(key, c->uniq);
+  } else if (c->uniq == CStruct::UniqDots) {
+    key.put("Dp");
+    mangleType(key, c->dots);
+  } else {
+    key.put(S(c->name));
+  }
+  Sym ks = key.intern();
+  // (a placeholder type is as a builtin one)
+  if (!subs || S(ks) == std::string_view("Da") || S(ks) == std::string_view("Dc")) {
+    b.put(S(ks));
+    return true;
+  }
+  if (i32 idx = subs->find(ks); idx >= 0) {
+    MangleSubs::emitRef(b, (u32)idx);
+    return true;
+  }
+  if (c->uniq == CStruct::UniqDots) {
+    b.put("Dp");
+    mangleType(b, c->dots, subs);
+  } else {
+    b.put(S(ks));
+  }
   subs->add(ks);
+  return true;
 }
 
 void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool isLast) const {
@@ -118,6 +160,8 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
     return;
   }
   if (sc->isClass && sc->cls) {
+    if (mangleUniq(b, sc->cls, subs))
+      return;
     if (const char* abbr = mangleStdClassAbbr(sc->cls)) {
       b.put(abbr);
       return;
@@ -136,14 +180,14 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
     if (sc->isClass && sc->cls && mangleIsStdAllocator(sc->cls)) {
       b.put("Sa");
       if (sc->cls->tmplArgs.n) {
-        mangleTmplArgsTo(b, sc->cls->tmplArgs, subs);
+        mangleTmplArgsTo(b, sc->cls, subs);
         subs->add(ks);
       }
       return;
     }
     if (sc->isClass && sc->cls && sc->cls->tmplArgs.n) {
-      mangleTmplName(b, sc->parent, sc->name, subs);
-      mangleTmplArgsTo(b, sc->cls->tmplArgs, subs);
+      mangleTmplName(b, sc->parent, sc->name, subs, sc->cls->tmpl ? sc->cls->tmpl->uniq : 0);
+      mangleTmplArgsTo(b, sc->cls, subs);
     } else {
       mangleScopeChain(b, sc->parent, subs, false);
       mangleNamePart(b, S(sc->name));
@@ -158,18 +202,18 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
   if (sc->isClass && sc->cls && mangleIsStdAllocator(sc->cls)) {
     b.put("Sa");
     if (sc->cls->tmplArgs.n)
-      mangleTmplArgsTo(b, sc->cls->tmplArgs, subs);
+      mangleTmplArgsTo(b, sc->cls, subs);
     return;
   }
   if (subs && sc->isClass && sc->cls && sc->cls->tmplArgs.n) {
-    mangleTmplName(b, sc->parent, sc->name, subs);
-    mangleTmplArgsTo(b, sc->cls->tmplArgs, subs);
+    mangleTmplName(b, sc->parent, sc->name, subs, sc->cls->tmpl ? sc->cls->tmpl->uniq : 0);
+    mangleTmplArgsTo(b, sc->cls, subs);
     return;
   }
   mangleScopeChain(b, sc->parent, subs, false);
   mangleNamePart(b, S(sc->name));
   if (sc->isClass && sc->cls && sc->cls->tmplArgs.n)
-    mangleTmplArgsTo(b, sc->cls->tmplArgs, subs);
+    mangleTmplArgsTo(b, sc->cls, subs);
   else if (sc->isClass && sc->cls && sc->cls->tmplArgsMangled)
     b.put(S(sc->cls->tmplArgsMangled));
   if (sc->isClass && sc->cls && sc->cls->localId)
@@ -193,7 +237,7 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
   }
   struct Added {
     MangleSubs* subs;
-    Sym ks;
+    Sym& ks;
     ~Added() {
       if (ks)
         subs->add(ks);
@@ -293,7 +337,10 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
   }
   if (t->kind == Type::Array) {
     b.put('A');
-    b.putU64(t->len);
+    if (t->len >= depLen)
+      b.put(S(depVals[(u32)(t->len - depLen)]));
+    else if (t->len)
+      b.putU64(t->len);
     b.put('_');
     mangleType(b, t->elem, subs);
     return;
@@ -309,82 +356,46 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
       b.put(abbr);
       return;
     }
+    if (mangleUniq(b, cs, subs))
+      return;
+    CxxScope* in = cs->scope ? cs->scope->parent : nullptr;
+    bool isStd = mangleIsDirectStd(in), alloc = mangleIsStdAllocator(cs),
+         nested = !cs->localId && !alloc && in && in != globalNs && !isStd;
     if (subs) {
       StrBuf key;
-      bool isNestedCls = !cs->localId && !mangleIsStdAllocator(cs) && cs->scope && cs->scope->parent &&
-                         cs->scope->parent != globalNs && !mangleIsDirectStd(cs->scope->parent);
-      if (isNestedCls)
+      if (nested)
         mangleScopeChain(key, cs->scope, nullptr, false);
       else
         mangleType(key, t, nullptr);
       ks = key.intern();
-      i32 idx = subs->find(ks);
-      if (idx >= 0) {
+      if (i32 idx = subs->find(ks); idx >= 0) {
+        ks = 0;
         MangleSubs::emitRef(b, (u32)idx);
         return;
       }
-      if (cs->localId) {
-        StrBuf lbuf;
-        lbuf.put('L').putU64(cs->localId).put('_').put(S(cs->name));
-        mangleNamePart(b, lbuf.c_str());
-      } else if (mangleIsStdAllocator(cs)) {
-        b.put("Sa");
-        if (cs->tmplArgs.n)
-          mangleTmplArgsTo(b, cs->tmplArgs, subs);
-      } else if (cs->scope && cs->scope->parent && cs->scope->parent != globalNs) {
-        if (mangleIsDirectStd(cs->scope->parent)) {
-          if (cs->tmplArgs.n) {
-            mangleTmplName(b, cs->scope->parent, cs->name, subs);
-            mangleTmplArgsTo(b, cs->tmplArgs, subs);
-          } else {
-            b.put("St");
-            mangleNamePart(b, S(cs->name));
-            if (cs->tmplArgsMangled)
-              b.put(S(cs->tmplArgsMangled));
-          }
-        } else {
-          b.put('N');
-          mangleScopeChain(b, cs->scope, subs, true);
-          b.put('E');
-        }
-      } else if (cs->tmplArgs.n) {
-        mangleTmplName(b, nullptr, cs->name, subs);
-        mangleTmplArgsTo(b, cs->tmplArgs, subs);
-      } else {
-        mangleNamePart(b, S(cs->name));
-        if (cs->tmplArgsMangled)
-          b.put(S(cs->tmplArgsMangled));
-      }
-      subs->add(ks);
-      return;
     }
     if (cs->localId) {
       StrBuf lbuf;
       lbuf.put('L').putU64(cs->localId).put('_').put(S(cs->name));
       mangleNamePart(b, lbuf.c_str());
-    } else if (mangleIsStdAllocator(cs)) {
+    } else if (nested) {
+      b.put('N');
+      mangleScopeChain(b, cs->scope, subs, true);
+      b.put('E');
+    } else if (alloc) {
       b.put("Sa");
-      if (cs->tmplArgs.n)
-        mangleTmplArgsTo(b, cs->tmplArgs, nullptr);
-    } else if (cs->scope && cs->scope->parent && cs->scope->parent != globalNs) {
-      if (mangleIsDirectStd(cs->scope->parent)) {
-        b.put("St");
-        mangleNamePart(b, S(cs->name));
-        if (cs->tmplArgs.n)
-          mangleTmplArgsTo(b, cs->tmplArgs, nullptr);
-        else if (cs->tmplArgsMangled)
-          b.put(S(cs->tmplArgsMangled));
-      } else {
-        b.put('N');
-        mangleScopeChain(b, cs->scope);
-        b.put('E');
-      }
+    } else if (cs->tmplArgs.n || cs->tmplArgsMangled) {
+      mangleTmplName(b, in, cs->name, subs, cs->tmpl ? cs->tmpl->uniq : 0);
     } else {
+      if (isStd)
+        b.put("St");
       mangleNamePart(b, S(cs->name));
-      if (cs->tmplArgs.n)
-        mangleTmplArgsTo(b, cs->tmplArgs, nullptr);
-      else if (cs->tmplArgsMangled)
-        b.put(S(cs->tmplArgsMangled));
+    }
+    if (!cs->localId && !nested && (cs->tmplArgs.n || cs->tmplArgsMangled))
+      mangleTmplArgsTo(b, cs, subs);
+    if (ks) {
+      subs->add(ks);
+      ks = 0;
     }
     return;
   }
@@ -418,19 +429,28 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
     mangleScopeChain(b, cf->owner ? cf->owner->scope : cf->scope, &subs, false);
   }
   bool unaryOp = (cf->member == MK_METHOD && cf->params.n == 0) || (!cf->owner && cf->params.n == 1);
+  const u32 nameAt = (u32)std::string_view(b.c_str()).size();
+  // a template's function has the types of its template
+  const CxxFunc* sig = cf->tmpl && cf->tmpl->sig ? cf->tmpl->sig : cf;
+  const bool conv = !mangleOpCode(nm, unaryOp) && (cf->isConvOp || nm.substr(0, 9) == "operator "),
+             special = cf->member == MK_CTOR || cf->member == MK_DTOR || conv;
   if (cf->member == MK_CTOR)
     b.put('C').put(variant);
   else if (cf->member == MK_DTOR)
     b.put('D').put(variant);
   else if (const char* oc = mangleOpCode(nm, unaryOp))
     b.put(oc);
-  else if (cf->isConvOp || (nm.size() > 9 && nm.substr(0, 9) == "operator ")) {
+  else if (std::string_view lit = "operator\"\""; nm.substr(0, lit.size()) == lit) {
+    b.put("li");
+    mangleNamePart(b, nm.substr(nm.find_first_not_of(' ', lit.size())));
+  } else if (conv) {
     b.put("cv");
-    mangleType(b, full(cf->retTy, cf->retConst, cf->retRef, cf->retRvalRef), &subs);
-  } else
+    mangleType(b, full(sig->retTy, sig->retConst, sig->retRef, sig->retRvalRef), &subs);
+  } else {
     mangleNamePart(b, nm);
+  }
   // Itanium C++ ABI: propagate [abi:cxx11] ("B5cxx11") from return type when not already in scope/params
-  if (!cf->tmplArgsMangled && cf->member != MK_CTOR && cf->member != MK_DTOR && cf->retTy) {
+  if (!cf->tmpl && cf->member != MK_CTOR && cf->member != MK_DTOR && cf->retTy) {
     auto scopeHasCxx11 = [&](CxxScope* sc) -> bool {
       for (; sc; sc = sc->parent)
         if (sc->name && std::string_view(S(sc->name)) == "__cxx11")
@@ -455,6 +475,8 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
     };
     if (typeHasCxx11(typeHasCxx11, cf->retTy) && !scopeHasCxx11(cf->owner ? cf->owner->scope : cf->scope)) {
       bool inParam = false;
+      for (CxxScope* sc = cf->owner ? cf->owner->scope : nullptr; sc && sc->isClass && sc->cls; sc = sc->parent)
+        inParam |= typeHasCxx11(typeHasCxx11, sc->cls->ty);
       for (const CxxParam& p : cf->params)
         if (typeHasCxx11(typeHasCxx11, p.ty)) {
           inParam = true;
@@ -464,14 +486,25 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
         b.put("B5cxx11");
     }
   }
-  if (cf->tmplArgsMangled)
-    b.put(S(cf->tmplArgsMangled));
+  if (cf->tmpl) {
+    if (Sym t = cf->tmpl->sig ? 0 : cf->tmpl->sigText) {
+      b.put('B');
+      mangleNamePart(b, S(t));
+    }
+    StrBuf key;
+    mangleScopeChain(key, cf->owner ? cf->owner->scope : cf->scope);
+    key.put(b.c_str() + nameAt);
+    subs.add(key.intern());
+    mangleTmplArgsTo(b, cf->tmplArgs, &subs, &cf->tmpl->params);
+  }
   if (nested)
     b.put('E');
-  if (!cf->params.n && !cf->isVariadic) {
+  if (cf->tmpl && !special)
+    mangleType(b, full(sig->retTy, sig->retConst, sig->retRef, sig->retRvalRef), &subs);
+  if (!sig->params.n && !cf->isVariadic) {
     b.put('v');
   } else {
-    for (const CxxParam& p : cf->params)
+    for (const CxxParam& p : sig->params)
       mangleType(b, p.isRef ? full(p.ty, p.isConst, true, p.isRvalRef) : p.ty->unqual(), &subs);
     if (cf->isVariadic)
       b.put('z');
@@ -2293,41 +2326,9 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
     if (key() == K_operator) {
       Loc ol = loc();
       at++;
-      Spec tsp;
-      specifiers(tsp);
-      Type* convTy = tsp.ty;
-      bool isCnst = tsp.cnst, isRef = tsp.isRef, isRval = tsp.isRvalRef;
-      for (;;) {
-        if (accept(T_STAR)) {
-          convTy = ptrTo(convTy);
-          isCnst = false;
-          isRef = false;
-          isRval = false;
-          while (key() == K_const || key() == K_volatile || key() == K_restrict) {
-            if (key() == K_const)
-              isCnst = true;
-            at++;
-          }
-        } else if (accept(T_ANDAND)) {
-          if (!isRef) {
-            isRef = true;
-            isRval = true;
-          }
-        } else if (accept(T_AMP)) {
-          isRef = true;
-          isRval = false;
-        } else {
-          break;
-        }
-      }
       Declor dc;
-      dc.name = strtab.internf("operator %s", typeName(convTy->unqual()));
       dc.loc = ol;
-      dc.isOp = true;
-      dc.isRef = isRef;
-      dc.isRvalRef = isRval;
-      dc.cnst = isCnst;
-      dc.ty = suffix(convTy, &dc.params, isCnst, false, isRef, &dc);
+      cxxConvDeclor(dc);
       Spec osp = asp;
       attributes(&osp);
       osp.isExplicit = ctorExplicit;
@@ -3762,12 +3763,23 @@ void CParser::mangleTmplArgOne(StrBuf& b, const CxxTmplArg& a, MangleSubs* subs)
     b.put('E');
   } else if (a.isType) {
     if (a.tmplEnt) {
-      Sym tn = a.tmplEnt->k == Ent::AliasTmpl ? a.tmplEnt->atmpl->name : a.tmplEnt->ctmpl->name;
-      b.put('T');
-      mangleNamePart(b, S(tn));
+      bool alias = a.tmplEnt->k == Ent::AliasTmpl;
+      Sym tn = alias ? a.tmplEnt->atmpl->name : a.tmplEnt->ctmpl->name;
+      CxxScope* in = alias ? a.tmplEnt->atmpl->scope : a.tmplEnt->ctmpl->scope;
+      bool nested = in && in != globalNs && !mangleIsDirectStd(in);
+      StrBuf nb;
+      mangleTmplName(nb, in, tn, subs, alias ? 0 : a.tmplEnt->ctmpl->uniq);
+      nested &= nb.c_str()[0] != 'S' || nb.c_str()[1] == 't';
+      if (nested)
+        b.put('N');
+      b.put(nb.c_str());
+      if (nested)
+        b.put('E');
       return;
     }
     mangleType(b, full(a.ty, a.cnst, a.isRef, a.isRvalRef), subs);
+  } else if (a.valTy == tdep) {
+    b.put('X').put(S(depVals[(u32)a.val])).put('E');
   } else {
     b.put('L');
     Type* vt = a.valTy ? a.valTy : types.ti32;

@@ -257,6 +257,7 @@ struct CxxClassSpec : CxxSpec {
 
 struct CxxClassTmpl {
   Sym name = 0;
+  u32 uniq = 0;  // as CStruct's
   CxxScope* scope = nullptr;
   Vec<CxxTmplParam> params;
   u32 defTok = 0;  // ':' or '{'
@@ -304,6 +305,10 @@ struct CxxFuncTmpl {
   Loc loc;
   Vec<Pair<Sym, CxxFunc*>> instances;
   SymMap<CxxFunc*> instMap;
+  // the types of the template itself, as the ABI encodes them; else its tokens
+  CxxFunc* sig = nullptr;
+  Sym sigText = 0;
+  bool sigDone = false;
   inline void addInst(Sym k, CxxFunc* f);
 };
 
@@ -376,6 +381,7 @@ struct CxxFunc {
   u32 noexcTok = 0;  // the condition of its noexcept-specifier
   bool isTmplInst = false;
   CxxFuncTmpl* tmpl = nullptr;  // of an instance
+  Vec<CxxTmplArg> tmplArgs;
   Sym tmplArgsMangled = 0;
   u32 vslot = 0;
   // of a class with virtual bases: the constructor or destructor of a base
@@ -439,7 +445,15 @@ struct CStruct : StructDecl {
   };
   Vec<Member_> members;
   u32 pack = 0;         // #pragma pack: the largest alignment of a member
-  bool unique = false;  // in place of a template parameter
+  // in place of a template parameter, in a template's own signature 1 + its number
+  u32 uniq = 0;
+  enum : u32 { UniqMember = ~0u,  // the member of a type that depends on parameters
+               UniqInst = ~0u - 1,
+               UniqText = ~0u - 2,  // the name is the whole encoding
+               UniqDots = ~0u - 3,  // the expansion of dots
+               UniqOrder = ~0u - 4 };
+  Type* dots = nullptr;
+  static bool isParam(u32 u) { return u && u < UniqOrder; }
   CxxScope* scope = nullptr;
   CStruct* cxxBase = nullptr;
   u8 baseAccess = 0;
@@ -678,7 +692,7 @@ struct CParser {
   Vec<Pair<CxxVarTmpl*, Sym>> activeVarTmpls;
   const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
   u32 abbrevAutoIdx = 0;
-  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tldouble, *tvalist, *tvaTag = nullptr;
+  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tdep, *tldouble, *tvalist, *tvaTag = nullptr;
   // C++: with their identities; C: the representations
   Type *tllong, *tullong, *tnullptr, *tsize, *tdiff, *tchar8, *tchar16, *tchar32, *twchar;
   // the name of several functions, of type void: its context has to choose ([over.over])
@@ -908,6 +922,10 @@ struct CParser {
     setLang(false);
     tdots = types.A.make<Type>();
     tnoproto = types.A.make<Type>();
+    tdep = types.A.make<Type>();
+    tdep->kind = Type::Int;
+    tdep->bits = 64;
+    tdep->sign = true;
     tldouble = types.A.make<Type>();
     tldouble->kind = Type::Float;
     LongDouble ld = cLongDouble(T);
@@ -1680,6 +1698,7 @@ struct CParser {
   void members(CStruct* d, bool structPacked);
 
   Sym parseOperatorName();
+  void cxxConvDeclor(Declor& d);
 
   Type* typeName_(u8* rankOut = nullptr, bool* isRefOut = nullptr, bool* isConstOut = nullptr,
                   bool* isRvalRefOut = nullptr, bool* isAutoOut = nullptr);
@@ -3015,6 +3034,12 @@ struct CParser {
 
   // --- C++ Tier 1 Engine ---
   static const char* mangleOpCode(std::string_view op, bool unary);
+  static void mangleParam(StrBuf& b, u32 uniq) {
+    b.put('T');
+    if (uniq > 1)
+      b.putU64(uniq - 2);
+    b.put('_');
+  }
   static void mangleNamePart(StrBuf& b, std::string_view s) {
     b.putU64(s.size()).put(s);
   }
@@ -3075,23 +3100,25 @@ struct CParser {
     return cs && cs->scope && mangleIsDirectStd(cs->scope->parent) &&
            std::string_view(S(cs->name)) == "allocator";
   }
-  void mangleTmplArgsTo(StrBuf& b, const Vec<CxxTmplArg>& args, MangleSubs* subs) const {
+  // ps: the parameters, the last a pack that the other arguments are in
+  void mangleTmplArgsTo(StrBuf& b, const Vec<CxxTmplArg>& args, MangleSubs* subs, const Vec<CxxTmplParam>* ps = nullptr) const {
+    bool pack = ps && ps->n && (*ps)[ps->n - 1].isPack && !(args.n == ps->n && args[args.n - 1].isPack);
     b.put('I');
-    for (const CxxTmplArg& a : args) {
-      if (a.isPack) {
+    for (u32 i = 0; i < args.n; i++) {
+      if (pack && i == ps->n - 1)
         b.put('J');
-        if (a.packElems)
-          for (const CxxTmplArg& e : *a.packElems)
-            mangleTmplArgOne(b, e, subs);
-        b.put('E');
-      } else {
-        mangleTmplArgOne(b, a, subs);
-      }
+      mangleTmplArgOne(b, args[i], subs);
     }
+    if (pack)
+      b.put(args.n < ps->n ? "JE" : "E");
     b.put('E');
   }
+  void mangleTmplArgsTo(StrBuf& b, const CStruct* c, MangleSubs* subs) const {
+    mangleTmplArgsTo(b, c->tmplArgs, subs, c->tmpl ? &c->tmpl->params : nullptr);
+  }
   void mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs = nullptr, bool isLast = false) const;
-  void mangleTmplName(StrBuf& b, CxxScope* parent, Sym name, MangleSubs* subs) const;
+  bool mangleUniq(StrBuf& b, const CStruct* c, MangleSubs* subs) const;
+  void mangleTmplName(StrBuf& b, CxxScope* parent, Sym name, MangleSubs* subs, u32 uniq = 0) const;
   void mangleType(StrBuf& b, Type* t, MangleSubs* subs = nullptr) const;
   Sym mangleFunc(const CxxFunc* cf, char variant = '1') const;
   Sym mangleGlobal(Sym name, CxxScope* sc) const {
@@ -3186,7 +3213,23 @@ struct CParser {
   u32 cxxStd = 1998;
   Vec<Pair<Expr*, Vec<Expr*>*>> listElems;
   Vec<Type*> uniqueTys;
-  Type* cxxUniqueClass(Sym name);
+  Type* cxxUniqueClass(Sym name, u32 uniq = CStruct::UniqOrder, CxxScope* parent = nullptr);
+  // a function template's own signature is parsed: what depends on its parameters is named, not computed
+  bool depSig = false;
+  SymMap<Type*> depTys;
+  Vec<Sym> depVals;
+  static constexpr u64 depLen = 1ull << 62;  // + the number in depVals, of an array
+  bool cxxDependent(const Type* t) const;
+  bool cxxDependent(const CxxTmplArg& a) const;
+  Type* cxxDepType(Sym key, u32 uniq, Type* dots = nullptr);
+  Type* cxxDots(Type* t);
+  i64 cxxDepVal(Sym text);
+  Ent* cxxDepMember(CxxScope* sc, Sym s, bool tmpl);
+  Sym cxxDepText(u32 s, u32 e, bool& dep);
+  bool cxxDepArg(u32 e, CxxTmplArg& a, bool dots = false);
+  const CxxFunc* cxxTmplSig(CxxFuncTmpl* ft);
+  void cxxTmplDeclor(const CxxFuncTmpl* ft, Spec& sp, Declor& d, const Loc& l);
+  void cxxSetSig(CxxFunc* cf, const Declor& d);
   // the element type of a std::initializer_list
   static Type* initListElem(Type* t) {
     const CStruct* c = t->kind == Type::Struct ? (const CStruct*)t->sd : nullptr;
@@ -3986,7 +4029,8 @@ struct CParser {
   bool cxxEvalRequiresClause(u32 reqTok, CxxScope* sc, const Vec<CxxTmplParam>* params,
                              const Vec<CxxTmplArg>* args, const Loc& l);
   CStruct* instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, const Loc& l, bool fwdOnly = false);
-  CxxFunc* cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, Sym tmplKey, const Vec<CxxTmplArg>& args);
+  CxxFunc* cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, CxxFuncTmpl* ft,
+                           const Vec<CxxTmplArg>& args, Sym tmplKey);
   bool cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                          Vec<CxxTmplArg>& outDeduced, Type* fty = nullptr);
   void cxxDefineTmplFuncBody(CxxFunc* cf) {

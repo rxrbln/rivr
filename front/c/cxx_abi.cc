@@ -825,13 +825,18 @@ void CParser::cxxEmitThunks(CxxFunc* cf) {
 void CParser::cxxEmitVtable(CStruct* d) {
   if (!d->hasVptr)
     return;
-  StrBuf tn;
-  mangleType(tn, d->ty);
+  auto name = [&](const char* kind) {
+    StrBuf b;
+    MangleSubs subs;
+    b.put(kind);
+    mangleType(b, d->ty, &subs);
+    return b.intern();
+  };
   bool pub = !d->localId && !isInAnonNs(d->scope);
   VtGroup::Mode mode = cxxVtableElsewhere(d) ? VtGroup::Layout : VtGroup::Tables;
   VtGroup g{d, d, 0, mode, nullptr, {}, {}};
   vtTables(*this, g);
-  d->cxxVtable = vtGlobal(*this, d, strtab.internf("_ZTV%s", tn.c_str()), g.elems, pub);
+  d->cxxVtable = vtGlobal(*this, d, name("_ZTV"), g.elems, pub);
   d->vtPoints.clear();
   for (const CStruct::VtPoint& p : g.points)
     d->vtPoints.push(p);
@@ -857,7 +862,13 @@ void CParser::cxxEmitVtable(CStruct* d) {
         d->vttSubs.push(CStruct::VttEntry{b, bv, bo, tt.n});
       VtGroup bg{b, d, place(bv, bo), mode, nullptr, {}, {}};
       vtTables(*this, bg);
-      Var* bt = mode == VtGroup::Layout ? nullptr : vtGlobal(*this, d, strtab.internf("_ZTC%s%llu_%s", tn.c_str(), (unsigned long long)bg.off, S(b->name)), bg.elems, pub);
+      StrBuf ctc;
+      MangleSubs subs;
+      ctc.put("_ZTC");
+      mangleType(ctc, d->ty, &subs);
+      ctc.putU64(bg.off).put('_');
+      mangleType(ctc, b->ty, &subs);
+      Var* bt = mode == VtGroup::Layout ? nullptr : vtGlobal(*this, d, ctc.intern(), bg.elems, pub);
       self(self, b, bv, bo, bg, bt);
     };
     add(vg, tab, c, vg.off);
@@ -893,7 +904,7 @@ void CParser::cxxEmitVtable(CStruct* d) {
           sub(v.base, v.base, 0);
   };
   table(table, d, nullptr, 0, g, d->cxxVtable);
-  d->cxxVtt = vtGlobal(*this, d, strtab.internf("_ZTT%s", tn.c_str()), tt, pub);
+  d->cxxVtt = vtGlobal(*this, d, name("_ZTT"), tt, pub);
 }
 
 // --- constructors and destructors ---
@@ -1480,7 +1491,8 @@ static u32 vmiFlags(const CStruct* d) {
 Var* CParser::cxxTypeInfoGlobal(Type* t, const Loc& l) {
   t = types.unconst(t)->unqual();
   StrBuf mb;
-  mangleType(mb, t);
+  MangleSubs subs;
+  mangleType(mb, t, &subs);
   Sym ztiSym = strtab.internf("_ZTI%s", mb.c_str());
   const MemberPtrInfo* mi = findMemberPtr(t);
   CStruct* d = t->kind == Type::Struct && !mi ? (CStruct*)t->sd : nullptr;
