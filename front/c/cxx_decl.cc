@@ -711,6 +711,11 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   Func* f = nullptr;
   if (x && x->fn) {
     f = x->fn;
+    // with this file's types
+    if (!f->checked) {
+      f->ty = astFt;
+      f->ret = astRet;
+    }
   } else {
     f = A.make<Func>();
     f->name = cand->mangled;
@@ -2680,7 +2685,7 @@ void CParser::cxxClassBody(CStruct* d, bool structPacked) {
               x->tentative = true;
             else
               addGlobal(gv, nullptr);
-            cxxGlobalInits.push(effect(assign(nameOf(gv, dc.loc), raw, dc.loc)));
+            globalInits(x).push(effect(assign(nameOf(gv, dc.loc), raw, dc.loc)));
           }
         } else if (sp.inl) {
           if (x)

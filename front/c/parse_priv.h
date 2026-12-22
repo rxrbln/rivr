@@ -521,6 +521,9 @@ struct Extern {
   Var* var = nullptr;
   Func* fn = nullptr;
   bool defined = false, tentative = false, used = false;
+  // C++ names, for the files after the first: other files have this one too,
+  // define it, use it undefined
+  bool split = false, elsewhere = false, wanted = false;
   Expr* init = nullptr;
   Loc useLoc;
 };
@@ -774,6 +777,8 @@ struct CParser {
   u32 parseDepth = 0;
   Vec<CxxFunc*> cxxPendingBodies;
   Vec<Stmt*> cxxGlobalInits;
+  Vec<Stmt*> repeatedInits;  // an inline variable is initialized once, by its first file
+  Vec<Stmt*>& globalInits(Extern* x) { return x && x->elsewhere ? repeatedInits : cxxGlobalInits; }
   struct MemberPtrInfo {
     Type* ty;
     CStruct* cls;
@@ -2154,7 +2159,7 @@ struct CParser {
     Func* v = A.make<Func>();
     v->name = f->name;
     v->loc = f->loc;
-    v->pub = true;
+    v->pub = v->variant = true;
     v->ty = t;
     v->ret = t->elem;
     addFunc(v);
@@ -3447,22 +3452,102 @@ struct CParser {
     }
     addGlobal(x->var, x->init);
   }
-  void finishAll() {
-    for (auto& c : variantCalls)
-      if (c.second->checked) {
-        Expr* f = mk(EK::Name, c.second->ty, c.first->loc);
-        f->fn = c.second;
-        c.first->a = retype(f, c.first->fn->ty);
-        c.first->fn = nullptr;
-      }
+  // each file has its own copies of C++ functions and variables, with its own
+  // types; joinCopies() makes them one, as a linker
+  void nextFile() {
     for (Extern* x : externs) {
-      if (!x)
+      if (!x || (!x->fn && !x->var))
+        continue;
+      bool weak = (x->fn && x->fn->weak) || (x->var && x->var->weak);
+      if (!weak && !isCxxName(x->name))
         continue;
       finish(x);
-      // a static executable has no other place for them
-      if (!object && !allowUndef && x->used && !x->defined && !x->tentative)
-        errorAt(x->useLoc, "'%s' is not defined in the files given", S(x->name));
+      Extern y;
+      y.name = x->name;
+      y.split = true;
+      y.elsewhere = x->elsewhere || isDefined(x);
+      y.wanted = x->wanted || (x->used && !isDefined(x));
+      y.useLoc = x->useLoc;
+      *x = y;
     }
+  }
+  static bool isCxxName(Sym s) { return std::string_view(S(s)).substr(0, 2) == "_Z"; }
+  static bool isDefined(const Extern* x) { return x->defined || x->tentative; }
+  Extern* splitOf(Sym s, bool pub) {
+    return pub && s < externs.n && externs[s] && externs[s]->split ? externs[s] : nullptr;
+  }
+  // t instead of first: a definition before a declaration, a weak one last
+  template <class T>
+  void pick(T*& first, T* t, bool def, bool firstDef) {
+    if (first && def && firstDef && !first->weak && !t->weak)
+      errorAt(t->loc, "redefinition of '%s'", S(t->name));
+    if (!first || (def && (!firstDef || (first->weak && !t->weak))))
+      first = t;
+  }
+  void joinCopies() {
+    for (Extern* x : externs)
+      if (x && x->split) {
+        x->fn = nullptr;
+        x->var = nullptr;
+      }
+    Vec<Func*> funcs = std::move(m.funcs);
+    m.funcs.clear();
+    for (Func* f : funcs)
+      if (Extern* x = splitOf(f->name, f->pub && !f->variant))
+        pick(x->fn, f, f->checked, x->fn && x->fn->checked);
+    for (Func* f : funcs) {
+      Extern* x = splitOf(f->name, f->pub && !f->variant);
+      if (x && x->fn != f)
+        continue;
+      f->index = m.funcs.n;
+      m.funcs.push(f);
+    }
+    for (Func* f : funcs)
+      if (Extern* x = splitOf(f->name, f->pub && !f->variant))
+        f->index = x->fn->index;
+    Vec<Stmt*> globals = std::move(m.globals);
+    m.globals.clear();
+    for (Stmt* s : globals)
+      if (Extern* x = s->var ? splitOf(s->var->name, s->var->pub) : nullptr)
+        pick(x->var, s->var, !s->var->undef, x->var && !x->var->undef);
+    for (Stmt* s : globals) {
+      Extern* x = s->var ? splitOf(s->var->name, s->var->pub) : nullptr;
+      if (x && x->var != s->var)
+        m.copies.push(makePair(s->var, x->var));
+      else
+        m.globals.push(s);
+    }
+  }
+  void finishAll() {
+    for (Extern* x : externs)
+      if (x)
+        finish(x);
+    joinCopies();
+    for (auto& c : variantCalls) {
+      Extern* x = splitOf(c.second->name, true);
+      Func* f = x ? x->fn : c.second;
+      if (f && f->checked) {
+        Expr* e = mk(EK::Name, f->ty, c.first->loc);
+        e->fn = f;
+        c.first->a = retype(e, c.first->fn->ty);
+        c.first->fn = nullptr;
+      } else if (!object && !allowUndef) {
+        c.first->fn->undef = true;
+        c.first->fn->loc = c.first->loc;
+      }
+    }
+    // a static executable has no other place for them
+    for (Extern* x : externs)
+      if (x && !object && !allowUndef && (x->used || x->wanted) && !isDefined(x) && !x->elsewhere) {
+        if (isCxxName(x->name) && !x->var) {
+          if (x->fn) {
+            x->fn->undef = true;
+            x->fn->loc = x->useLoc;
+          }
+        } else {
+          errorAt(x->useLoc, "'%s' is not defined in the files given", S(x->name));
+        }
+      }
     if (!object) {
       bool any = false;
       for (Func* f : m.funcs)

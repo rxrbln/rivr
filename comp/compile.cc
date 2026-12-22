@@ -1986,6 +1986,10 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   // without floating point, functions with float operations that nothing
   // reaches are left out (the runtime's printing), the others are errors
   reach(M, lib, true, live);
+  for (IRFunc* f : M.funcs)
+    if (f->undef && live[f->index])
+      errorAt(f->loc, "'%s' is not defined in the files given", S(f->name));
+  exitOnErrors();
   done.resize(M.funcs.n);
   if (opt.dumpIr)
     for (u32 k = 0; k < M.funcs.n; k++)

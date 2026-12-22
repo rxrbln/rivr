@@ -4438,7 +4438,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       }
       v->mut = true;
       x->tentative = true;
-      cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, cxxGlobalInits, false, fromBraced);
+      cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, globalInits(x), false, fromBraced);
       return;
     }
   }
@@ -4455,14 +4455,14 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         Vec<Expr*> cargs;
         cxxParseArgList(cargs, nullptr, nullptr, T_RBRACE);
         expect(T_RBRACE);
-        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, cxxGlobalInits, false, true);
+        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, globalInits(x), false, true);
       } else {
         Expr* ie = autoInit ? autoInit : assignment();
         if (sp.isConstexpr && std::string_view(S(cs->name)) == "basic_string_view" && ie->k == EK::Str)
           v->value = ie;
         Vec<Expr*> cargs;
         cargs.push(ie);
-        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, cxxGlobalInits, false, false);
+        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, globalInits(x), false, false);
       }
       return;
     }
@@ -6606,7 +6606,13 @@ u32 CParser::cxxFindRangeColon() const {
 
 void CParser::file(const char* path, std::string_view defs, const Vec<const char*>& dirs,
                    const Vec<const char*>& includes, bool c23, bool isCpp) {
+  nextFile();
   cxx = isCpp;
+  globalNs = A.make<CxxScope>();
+  srcLocImplTy = nullptr;
+  exprEnums.clear();
+  exprTmplSets.clear();
+  pmfBound.clear();
   curNs = globalNs;
   curClass = nullptr;
   curCxxFn = nullptr;

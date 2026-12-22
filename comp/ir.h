@@ -526,6 +526,7 @@ struct IRFunc {
   bool noinline = false;
   bool exported = false;          // pub (and main): a global symbol, a root of objects
   bool weak = false;              // STB_WEAK linkage
+  bool undef = false;             // Func::undef
   bool cConv = false;             // 'fn cdecl': the C convention where the default is another
   bool sret = false;              // the result through memory, the first argument its address
   bool variadic = false;          // C function defined with '...'

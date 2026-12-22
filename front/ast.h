@@ -455,12 +455,14 @@ struct Func {
   bool noinline = false;  // never inlined (C noinline attribute)
   bool cConv = false;     // 'fn cdecl'
   bool variadic = false;  // C function defined with '...'
+  bool variant = false;   // the declaration of one with '...' for the calls of one signature
   bool isConst = false, isPure = false;
   bool returnsTwice = false;  // setjmp and the like
-  Sym section = 0;           // custom ELF section name, 0 = default
-  bool pub = false;          // exported, visible in every file
-  bool weak = false;         // ELF STB_WEAK linkage (C++ inline/template)
-  Func* nextSame = nullptr;  // other functions of the name, in other files
+  Sym section = 0;            // custom ELF section name, 0 = default
+  bool pub = false;           // exported, visible in every file
+  bool weak = false;          // ELF STB_WEAK linkage (C++ inline/template)
+  bool undef = false;         // C++: used at loc, defined nowhere: an error where the program reaches it
+  Func* nextSame = nullptr;   // other functions of the name, in other files
   Vec<Var*> vars;
   Type* ty = nullptr;  // its function type
   u8 sigState = 0;     // signature: 0 unchecked, 1 in progress, 2 done
@@ -500,6 +502,7 @@ struct Module {
   Vec<EnumDecl*> enums;
   Vec<Stmt*> globals;  // top-level declarations (SK::Let)
   Vec<Pair<Stmt*, Sym>> globalSections;
+  Vec<Pair<Var*, Var*>> copies;  // globals that are another file's: C++ inline variables
   Vec<Generic*> generics;
   bool emitEhFrame = false;
   Func* fnCxaBeginCatch = nullptr;

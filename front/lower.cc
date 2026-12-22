@@ -1413,6 +1413,8 @@ struct Lower {
         s->var->id = M.globals.n;
         M.globals.add();
       }
+    for (const auto& c : m.copies)
+      c.first->id = c.second->id;
     for (Stmt* s : m.globals) {
       Var* v = s->var;
       if (!v)
@@ -3481,6 +3483,7 @@ void lowerModule(Module& m, IRModule& M) {
       stub->section = fn->section;
       stub->loc = fn->loc;
       stub->index = fn->index;
+      stub->undef = fn->undef;
       stub->exported = fn->pub;
       stub->isConst = fn->isConst;
       stub->isPure = fn->isPure;
