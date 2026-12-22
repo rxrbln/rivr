@@ -117,6 +117,8 @@ pub fn i64 start_pane(i64 master, *u8 path, **u8 argv, **u8 envp) {
 
 // An empty master returns zero even when its child is still running.
 pub fn bool pane_exited(i64 pid) {
+    if (pid <= 0)
+        return false;
     i32 status;
     waitpid(pid, &status, WNOHANG) == pid
 }

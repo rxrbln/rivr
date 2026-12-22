@@ -241,18 +241,19 @@ fn isize main(isize argc, **u8 argv) {
             }
 
             // Numbering restarts after the highest operand used on each format pass.
-            isize end = i, numbered = 0;
+            isize end = i;
+            u64 numbered = 0;
             while (is_digit(fmt[end]))
                 end += 1;
             if end > i && fmt[end] == '$' {
                 Str digits(&fmt[i], end - i);
-                u64 index, bool ok = digits.to_uint((argc - start_pos) as u64);
+                u64 index, bool ok = digits.to_uint(0xffffffff);
                 if !ok || index == 0 {
                     fprintf(stderr, "printf: invalid or missing argument number\n");
                     out.flush();
                     return 1;
                 }
-                numbered = start_pos + index as isize;
+                numbered = index;
                 i = end + 1;
             }
 
@@ -324,8 +325,14 @@ fn isize main(isize argc, **u8 argv) {
 
             *u8 arg;
             if numbered != 0 {
-                arg = argv[numbered - 1];
-                pos = max(pos, numbered);
+                u64 avail = (argc - start_pos) as u64;
+                if numbered <= avail {
+                    arg = argv[start_pos + numbered as isize - 1];
+                    pos = max(pos, start_pos + numbered as isize);
+                } else {
+                    arg = "";
+                    pos = argc;
+                }
             } else {
                 arg = next_arg(argc, argv, &pos);
             }

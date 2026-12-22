@@ -31,10 +31,10 @@ export PROG
 export LS_DIR="$d/dir"
 echo "== terminal columns"
 for cols in 12 80; do
-    LS_COLS=$cols script -qec 'stty cols "$LS_COLS" -onlcr; "$PROG" "$LS_DIR"' /dev/null </dev/null | awk '{$1=$1; print}'
+    LS_COLS=$cols script -qec 'stty cols "$LS_COLS" -onlcr; $PROG "$LS_DIR"' /dev/null </dev/null | awk '{$1=$1; print}'
 done
 echo "== terminal -1"
-script -qec 'stty cols 80 -onlcr; "$PROG" -1 "$LS_DIR"' /dev/null </dev/null
+script -qec 'stty cols 80 -onlcr; $PROG -1 "$LS_DIR"' /dev/null </dev/null
 
 echo "== -a"
 $PROG -a "$d/dir"

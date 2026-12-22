@@ -65,6 +65,7 @@ pub const u32 KRNL_CREATE_MODE = 64;
 pub const u32 KRNL_CREATE_MODE_SHIFT = 8;
 pub const u32 KRNL_STAT_NOFOLLOW = 1;
 pub const u32 KRNL_STAT_MODE = 4;
+pub const u32 KRNL_STAT_MTIME = 8;
 pub const u32 KRNL_STAT_MODE_VALID = 4096;
 
 // krnl abi::PositionOp
@@ -107,11 +108,9 @@ pub struct KrnlRing {
     [KRNL_RING_ENTRIES]KrnlCqe cq;
 }
 
-pub const u32 KRNL_STAT_MTIME = 8;
 pub struct KrnlClockTime {
     i64 sec;
-    u32 nsec;
-    u32 reserved;
+    u32 nsec, reserved;
 }
 
 // 16-byte abi::StatInfo
@@ -330,7 +329,11 @@ fn i64 krnl_dup(i64 oldfd, u32 target, u64 lowest = 0) {
     newfd
 }
 
-pub fn i64 krnl_dup2(i64 oldfd, i64 newfd) return krnl_dup(oldfd, newfd as u32);
+pub fn i64 krnl_dup2(i64 oldfd, i64 newfd) {
+    if (oldfd < 0 || oldfd > 0x7fffffff || newfd < 0 || newfd > 0x7fffffff)
+        return -9;
+    krnl_dup(oldfd, newfd as u32)
+}
 
 pub fn i64 krnl_dup_from(i64 fd, i64 lowest) {
     if (fd < 0 || fd > 0x7fffffff)
