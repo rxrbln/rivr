@@ -29,7 +29,7 @@ struct CompileOptions {
   bool object = false;    // relocatable object: all functions, main optional
   bool shared = false;    // shared object: as an object, exported data reached through words of its address
   bool dynamic = false;   // dynamic executable (-pie or -l): undefined externs resolved via PLT/GOT
-  bool libcExit = false;  // linked with -lc: call libc exit() after main so stdio flushes
+  bool libc = false;      // linked with -lc: its exit() runs the hooks, after main too so that stdio flushes
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
   bool verifyMir = false;
   const char* emitIr = nullptr;      // --emit-ir: write binary SSA IR after lowering and stop

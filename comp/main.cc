@@ -601,7 +601,7 @@ int main(int argc, char** argv) {
   }
   for (const char* n : needed)
     if (std::string_view(n).substr(0, 7) == "libc.so")
-      opt.libcExit = opt.dynamic && !jit;
+      opt.libc = opt.dynamic || jit;
   StrBuf irPath;
   if (cli.emitIr) {
     defaultOut(irPath, ".rvir");
@@ -612,7 +612,8 @@ int main(int argc, char** argv) {
     return done(0);
 
   if (jit) {
-    JitImage img;
+    // until the process ends: libc's exit() calls the program's hooks
+    JitImage& img = *new JitImage;
     img.load(o, *T, opt.debug, &needed);
     // the program writes with system calls, ours must be out first
     fflush(stdout);

@@ -1855,42 +1855,82 @@ RIVR_NOINLINE static void hookArrays(IRModule& M, Obj& o) {
 }
 
 // a program started by rivr's _start or the JIT calls the hooks before main
-// and, last first, after it; with -lc main's result goes to libc's exit(),
-// which flushes stdio buffers
-RIVR_NOINLINE static void wrapMain(IRModule& M, bool libcExit) {
+// and, last first, after it or from its own exit(); with -lc main's result goes
+// to libc's exit(), which flushes stdio buffers
+RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
   Vec<Hook> init, fini;
   collectHooks(M, init, fini);
   if (!libcExit && !init.n && !fini.n)
     return;
-  IRFunc* orig = M.funcs[M.mainIdx];
-  IRFunc* exitFn = nullptr;
-  for (IRFunc* f : M.funcs)
-    if (libcExit && std::string_view(S(f->name)) == "exit" && !f->blocks.n) {
-      exitFn = f;
-      break;
+  // the hooks after main, once: one may call exit() itself
+  IRFunc* after = nullptr;
+  if (fini.n) {
+    Global& done = M.globals.add();
+    done.name = strtab.intern("__rivr_exiting");
+    done.sect = Global::BSS;
+    done.size = 1;
+    after = M.A.make<IRFunc>();
+    after->name = strtab.intern("__rivr_exit_hooks");
+    after->index = M.funcs.n;
+    M.funcs.push(after);
+    Block *b = after->newBlock(), *run = after->newBlock(), *ret = after->newBlock();
+    Inst* p = after->emitEnd(b, Op::Global);
+    p->imm = M.globals.n - 1;
+    Inst* v = after->emitEnd(b, Op::Load, IT_W, Loc{}, p);
+    v->size = 1;
+    Inst* br = after->emitEnd(b, Op::CondBr, IT_VOID, Loc{}, v);
+    br->tgt[0] = ret;
+    br->tgt[1] = run;
+    for (Block* s : {ret, run}) {
+      b->succs.push(s);
+      s->preds.push(b);
     }
-  if (libcExit && !exitFn) {
-    exitFn = M.A.make<IRFunc>();
-    exitFn->name = strtab.intern("exit");
-    exitFn->index = M.funcs.n;
-    exitFn->nparams = 1;
-    exitFn->paramTy.push(IT_W);
+    Inst* one = after->emitEnd(run, Op::Const);
+    one->imm = 1;
+    after->emitEnd(run, Op::Store, IT_VOID, Loc{}, p, one)->size = 1;
+    for (u32 k = fini.n; k-- > 0;)
+      if (!M.funcs[fini[k].fn]->nparams)
+        after->emitEnd(run, Op::Call, M.funcs[fini[k].fn]->retTy)->imm = fini[k].fn;
+    after->emitEnd(run, Op::Br, IT_VOID)->tgt[0] = ret;
+    run->succs.push(ret);
+    ret->preds.push(run);
+    after->emitEnd(ret, Op::Ret, IT_VOID);
+    for (IRFunc* f : M.funcs)
+      if (std::string_view(S(f->name)) == "exit" && f->blocks.n) {
+        u32 at = 0;
+        while (f->blocks[0]->insts[at]->op == Op::Arg)
+          at++;
+        f->emitAt(f->blocks[0], at, Op::Call, IT_VOID)->imm = after->index;
+      }
+  }
+  IRFunc* orig = M.funcs[M.mainIdx];
+  auto libcFn = [&](const char* name, u32 nparams, u8 ret) {
+    for (IRFunc* f : M.funcs)
+      if (std::string_view(S(f->name)) == name && !f->blocks.n)
+        return f;
+    IRFunc* f = M.A.make<IRFunc>();
+    f->name = strtab.intern(name);
+    f->index = M.funcs.n;
+    f->nparams = nparams;
     Vec<AbiArg> ps;
-    ps.add().ty = IT_W;
+    for (u32 k = 0; k < nparams; k++) {
+      f->paramTy.push(IT_W);
+      ps.add().ty = IT_W;
+    }
     AbiArg r;
-    r.ty = IT_VOID;
+    r.ty = ret;
     AbiSig sig;
     abiSignature(M, ps, r, sig);
-    for (ArgLoc x : sig.locs)
-      exitFn->abi.locs.push(x);
-    for (ArgLoc x : sig.rets)
-      exitFn->abi.rets.push(x);
-    for (u32 x : sig.locFirst)
-      exitFn->abi.locFirst.push(x);
-    exitFn->abi.argStack = sig.argStack;
-    exitFn->abi.pop = sig.pop;
-    M.funcs.push(exitFn);
-  }
+    f->abi.locs = std::move(sig.locs);
+    f->abi.rets = std::move(sig.rets);
+    f->abi.locFirst = std::move(sig.locFirst);
+    f->abi.argStack = sig.argStack;
+    f->abi.pop = sig.pop;
+    M.funcs.push(f);
+    return f;
+  };
+  IRFunc* exitFn = libcExit ? libcFn("exit", 1, IT_VOID) : nullptr;
+  IRFunc* atExit = libc && after ? libcFn("__cxa_atexit", 3, IT_VOID) : nullptr;
   IRFunc* w = M.A.make<IRFunc>();
   w->name = strtab.intern("__rivr_start_main");
   w->index = M.funcs.n;
@@ -1923,15 +1963,22 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libcExit) {
     a->imm = k;
     args.push(a);
   }
+  // libc's exit() runs them wherever it is called
+  if (atExit) {
+    Inst *fn = emit(Op::Func, IT_W), *zero = emit(Op::Const, IT_W);
+    fn->imm = after->index;
+    Inst* c = call(atExit->index, IT_VOID);
+    for (Inst* a : {fn, zero, zero})
+      addArg(c, a);
+  }
   for (const Hook& h : init)
     if (!M.funcs[h.fn]->nparams)
       call(h.fn, M.funcs[h.fn]->retTy);
   Inst* callMain = call(orig->index, orig->retTy);
   for (Inst* a : args)
     addArg(callMain, a);
-  for (u32 k = fini.n; k-- > 0;)
-    if (!M.funcs[fini[k].fn]->nparams)
-      call(fini[k].fn, M.funcs[fini[k].fn]->retTy);
+  if (after && !libcExit)
+    call(after->index, IT_VOID);
   if (libcExit) {
     Inst* code = callMain;
     if (orig->retTy == IT_VOID) {
@@ -2000,8 +2047,10 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     pgoInstrument(M, opt.profileGen);
   else if (opt.profileUse)
     pgoApply(M, opt.profileUse);
-  if (M.hasMain && !opt.shared)
-    wrapMain(M, opt.libcExit && opt.startStub && !T.pe && !T.macho);
+  if (M.hasMain && !opt.shared) {
+    bool libc = opt.libc && !T.pe && !T.macho;
+    wrapMain(M, libc, libc && opt.dynamic && opt.startStub);
+  }
   if (opt.shared && !T.pe && !T.macho)
     hookArrays(M, o);
   if (!opt.object)
