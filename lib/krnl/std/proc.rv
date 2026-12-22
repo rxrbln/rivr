@@ -21,6 +21,18 @@ pub fn i64 fork() {
 }
 
 // Replaces the current task image with the ELF at path, keeping the PID and fds.
+fn pack_argv(*u8 path, **u8 argv, *String out) {
+    isize argc = 0;
+    if argv != null {
+        for (isize i = 0; argv[i] != null; i += 1) {
+            out.append(argv[i], strlen(argv[i]) as isize + 1);
+            argc += 1;
+        }
+    }
+    if (argc == 0)
+        out.append(path, strlen(path) as isize + 1);
+}
+
 pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
     if (path == null)
         return -22;
@@ -56,29 +68,8 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
         free(elf_buf);
         return -5;
     }
-    [KRNL_SPAWN_ARG_BYTES]u8 args;
-    isize len = 0;
-    if argv != null {
-        for (isize i = 0; argv[i] != null; i += 1) {
-            isize n = strlen(argv[i]) as isize + 1;
-            if i >= KRNL_SPAWN_ARG_COUNT || n > countof(args) - len {
-                free(elf_buf);
-                return -7;
-            }
-            for (isize j = 0; j < n; j += 1)
-                args[len + j] = argv[i][j];
-            len += n;
-        }
-    }
-    if len == 0 {
-        len = strlen(path) as isize + 1;
-        if len > countof(args) {
-            free(elf_buf);
-            return -7;
-        }
-        for (isize j = 0; j < len; j += 1)
-            args[j] = path[j];
-    }
+    String args;
+    pack_argv(path, argv, &args);
     String old_env;
     bool had_env = false;
     if envp != null {
@@ -103,7 +94,7 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) {
         krnl_writefile("/proc/env", new_env.c(), new_env.len() as i64);
     }
     i64 r = krnl_ring_call(KRNL_OP_EXEC, 0, elf_buf as usize as u64, total as u32,
-        KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, (&args[0]) as usize as u64, len as u64);
+        KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, args.c() as usize as u64, args.len() as u64);
     if (envp != null && had_env)
         krnl_writefile("/proc/env", old_env.c(), old_env.len() as i64);
     free(elf_buf);
@@ -213,32 +204,11 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1) {
         return -5;
     }
     // kSpawnArgv preserves whitespace and empty arguments. Never truncate a command.
-    [KRNL_SPAWN_ARG_BYTES]u8 args;
-    isize len = 0;
-    if argv != null {
-        for (isize i = 0; argv[i] != null; i += 1) {
-            isize n = strlen(argv[i]) as isize + 1;
-            if i >= KRNL_SPAWN_ARG_COUNT || n > countof(args) - len {
-                free(elf_buf);
-                return -7;
-            }
-            for (isize j = 0; j < n; j += 1)
-                args[len + j] = argv[i][j];
-            len += n;
-        }
-    }
-    if len == 0 {
-        len = strlen(path) as isize + 1;
-        if len > countof(args) {
-            free(elf_buf);
-            return -7;
-        }
-        for (isize j = 0; j < len; j += 1)
-            args[j] = path[j];
-    }
+    String args;
+    pack_argv(path, argv, &args);
     // kSpawn selects the inherited descriptors in aux[2].
     i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, elf_buf as usize as u64, total as u32,
-        2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, (&args[0]) as usize as u64, len as u64,
+        2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, args.c() as usize as u64, args.len() as u64,
         spawn_stdio(input as i64, output, error));
     free(elf_buf);
     tid

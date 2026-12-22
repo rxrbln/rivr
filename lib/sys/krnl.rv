@@ -49,8 +49,8 @@ pub const u8 KRNL_SQE_LAST_FD = 4;
 pub const u8 KRNL_SQE_WAIT_REPLY = 8;
 pub const u32 KRNL_SPAWN_ELF_BUF = 512;
 pub const u32 KRNL_SPAWN_ARGV = 4096;
-pub const isize KRNL_SPAWN_ARG_COUNT = 15;
-pub const isize KRNL_SPAWN_ARG_BYTES = 128;
+pub const isize KRNL_SPAWN_ARG_COUNT = 0;
+pub const isize KRNL_SPAWN_ARG_BYTES = 0;
 
 // krnl abi::OpenFlags
 pub const u32 KRNL_OPEN_READ = 1;
