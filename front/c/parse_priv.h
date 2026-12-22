@@ -3191,6 +3191,7 @@ struct CParser {
   void mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs = nullptr, bool isLast = false) const;
   bool mangleUniq(StrBuf& b, const CStruct* c, MangleSubs* subs) const;
   void mangleTmplName(StrBuf& b, CxxScope* parent, Sym name, MangleSubs* subs, u32 uniq = 0) const;
+  void mangleFnType(StrBuf& b, Type* f, MangleSubs* subs) const;
   void mangleType(StrBuf& b, Type* t, MangleSubs* subs = nullptr) const;
   Sym mangleFunc(const CxxFunc* cf, char variant = '1') const;
   Sym mangleGlobal(Sym name, CxxScope* sc) const {

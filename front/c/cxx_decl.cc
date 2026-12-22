@@ -222,13 +222,35 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
     b.put("_L").putU64(sc->localId);
 }
 
+void CParser::mangleFnType(StrBuf& b, Type* f, MangleSubs* subs) const {
+  if (f->id.quals & FQ_VOLATILE)
+    b.put('V');
+  if (f->id.quals & FQ_CONST)
+    b.put('K');
+  if (f->id.quals & FQ_NOEXCEPT)
+    b.put("Do");
+  b.put('F');
+  mangleType(b, f->elem, subs);
+  for (Type* p : f->params)
+    if (p == tdots)
+      b.put('z');
+    else
+      mangleType(b, p, subs);
+  if (!f->params.n)
+    b.put('v');
+  if (f->id.quals & (FQ_LREF | FQ_RREF))
+    b.put(f->id.quals & FQ_LREF ? 'R' : 'O');
+  b.put('E');
+}
+
 // Itanium C++ ABI 5.1.5: t's encoding; without subs the complete one, their key
 void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
   bool isFn = t->kind == Type::Void && t->elem, cv = t->vol || t->id.vol || t->id.cnst;
-  bool simple = !cv && ((t->isNum() && !t->ed) || t->kind == Type::Bool || (t->kind == Type::Void && !isFn) ||
+  const MemberPtrInfo* mi = findMemberPtr(t);
+  bool simple = !cv && ((t->isNum() && !t->ed && !mi) || t->kind == Type::Bool || (t->kind == Type::Void && !isFn) ||
                         t->id.rank == 6);
   Sym ks = 0;
-  if (subs && !simple && (cv || t->kind != Type::Struct)) {
+  if (subs && !simple && (cv || mi || t->kind != Type::Struct)) {
     StrBuf key;
     mangleType(key, t, nullptr);
     ks = key.intern();
@@ -281,25 +303,7 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
     }
   }
   if (isFn || t->kind == Type::Fn) {
-    Type* f = isFn ? t->elem : t;
-    if (f->id.quals & FQ_VOLATILE)
-      b.put('V');
-    if (f->id.quals & FQ_CONST)
-      b.put('K');
-    if (f->id.quals & FQ_NOEXCEPT)
-      b.put("Do");
-    b.put('F');
-    mangleType(b, f->elem, subs);
-    for (Type* p : f->params)
-      if (p == tdots)
-        b.put('z');
-      else
-        mangleType(b, p, subs);
-    if (!f->params.n)
-      b.put('v');
-    if (f->id.quals & (FQ_LREF | FQ_RREF))
-      b.put(f->id.quals & FQ_LREF ? 'R' : 'O');
-    b.put('E');
+    mangleFnType(b, isFn ? t->elem : t, subs);
     return;
   }
   if (t->kind == Type::Bool) {
@@ -312,13 +316,19 @@ void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
                                                        : "DF16_");
     return;
   }
-  if (const MemberPtrInfo* mi = findMemberPtr(t)) {
+  if (mi) {
     b.put('M');
     if (mi->cls)
       mangleType(b, mi->cls->ty, subs);
     else
       b.put('v');
-    mangleType(b, mi->elem, subs);
+    if (subs && isFnType(mi->elem)) {
+      // the type of a member function of this class is a substitution of its own
+      mangleFnType(b, mi->elem->elem, subs);
+      subs->entries.push(0);
+    } else {
+      mangleType(b, mi->elem, subs);
+    }
     return;
   }
   if (t->kind == Type::Int) {

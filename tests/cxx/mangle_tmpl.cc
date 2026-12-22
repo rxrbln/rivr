@@ -62,6 +62,9 @@ KEEP int f1(E*, const char* const*, int (n::S::*f)(int) const, void (*)() noexce
   return (s.*f)(1);
 }
 KEEP int f2(P<>, P<int, char>&, long double) { return 2; }
+// a function type of a member is one of its class only, the pointer a type again
+KEEP int f3(int (n::S::*)(int) const, int (n::S::*)(int) const, int (Ty::*)(int) const, int (*)(int)) { return 3; }
+KEEP int f4(int (n::S::*)(), int (Ty::*)(), int n::S::*, int n::S::*) { return 4; }
 KEEP int operator""_q(unsigned long long x) { return (int)x; }
 
 // overloads that only the template's own types tell apart
@@ -92,6 +95,8 @@ int _Z2t6IiN1n1SEEiMT0_T_PFS3_S3_E(int n::S::*, int (*)(int));
 int _Z2t7IiEDaT_(int);
 int _Z2f1P1EPKPKcMN1n1SEKFiiEPDoFvvE(E*, const char* const*, int (n::S::*)(int) const, void (*)() noexcept);
 int _Z2f21PIJEERS_IJicEEe(P<>, P<int, char>&, long double);
+int _Z2f3MN1n1SEKFiiES2_M2TyKFiiEPFiiE(int (n::S::*)(int) const, int (n::S::*)(int) const, int (Ty::*)(int) const, int (*)(int));
+int _Z2f4MN1n1SEFivEM2TyFivEMS0_iS6_(int (n::S::*)(), int (Ty::*)(), int n::S::*, int n::S::*);
 int _Zli2_qy(unsigned long long);
 char _ZN1n1VIiE1hIcEET_S3_i(n::V<int>*, char, int);
 const int* _ZNK1n1ScvPKiEv(const n::S*);
@@ -113,6 +118,8 @@ int main() {
   NL;
   I(f1(nullptr, nullptr, &n::S::m, nullptr) == _Z2f1P1EPKPKcMN1n1SEKFiiEPDoFvvE(nullptr, nullptr, &n::S::m, nullptr));
   I(f2(P<>(), p, 0) == _Z2f21PIJEERS_IJicEEe(P<>(), p, 0));
+  I(_Z2f3MN1n1SEKFiiES2_M2TyKFiiEPFiiE(&n::S::m, nullptr, nullptr, id));
+  I(_Z2f4MN1n1SEFivEM2TyFivEMS0_iS6_(nullptr, nullptr, &n::S::x, nullptr));
   I(7_q == _Zli2_qy(7));
   I(v.h(c, 1) == _ZN1n1VIiE1hIcEET_S3_i(&v, c, 1));
   I((const int*)s == _ZNK1n1ScvPKiEv(&s));
