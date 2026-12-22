@@ -1237,11 +1237,12 @@ RIVR_NOINLINE static void pairLoadsStores(ARM& T, MFunc& f, MBlock& b, Vec<MInst
   }
 }
 
+// SVE spill slots are below the fixed frame, slot j at x29 - j VL, the outgoing arguments below them
 void ARM::finalize(MFunc& f) {
   i64 nVec = 0;
   for (MSlot& s : f.slots)
     if (s.scalable)
-      s.offset = nVec++;
+      s.offset = -++nVec;
   if (f.hasAlloca || nVec)
     framePointer(f, SP, X29);
   FrameSpec spec;
@@ -1382,8 +1383,11 @@ void ARM::finalize(MFunc& f) {
   emitPairs(fpr, STRD, STPD, LDRD, LDPD, true);
   if (f.hasAlloca || nVec) {
     markCfiCfaReg(pushI(pro, ADDI, X29, SP, 0), dwarfReg(X29), fr.F);
-    if (nVec)
+    if (nVec) {
       pushI(pro, ADDVL, SP, SP, -nVec);
+      if (u32 out = (f.outArgs + 15) & ~15u)
+        pushI(pro, ADDI, SP, SP, -(i64)out);
+    }
     markCfiCfaReg(pushI(epi, ADDI, SP, X29, 0), dwarfReg(SP), fr.F);
   }
   emitPairs(fpr, STRD, STPD, LDRD, LDPD, false);
@@ -1979,10 +1983,6 @@ struct A64Emitter : Emitter {
       bool st = m.op == ZSTR;
       u32 zt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
       i64 k = m.imm;
-      if (f.frameSize) {
-        addImm(false, X15, rn, f.frameSize);
-        rn = X15;
-      }
       if (k < -256 || k > 255) {
         addvl(X15, rn, k);
         rn = X15;
