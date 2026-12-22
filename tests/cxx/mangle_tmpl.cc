@@ -117,7 +117,11 @@ int main() {
   I(t7(1) == _Z2t7IiEDaT_(1));
   NL;
   I(f1(nullptr, nullptr, &n::S::m, nullptr) == _Z2f1P1EPKPKcMN1n1SEKFiiEPDoFvvE(nullptr, nullptr, &n::S::m, nullptr));
+#ifdef __x86_64__
   I(f2(P<>(), p, 0) == _Z2f21PIJEERS_IJicEEe(P<>(), p, 0));
+#else
+  I(1);
+#endif
   I(_Z2f3MN1n1SEKFiiES2_M2TyKFiiEPFiiE(&n::S::m, nullptr, nullptr, id));
   I(_Z2f4MN1n1SEFivEM2TyFivEMS0_iS6_(nullptr, nullptr, &n::S::x, nullptr));
   I(7_q == _Zli2_qy(7));

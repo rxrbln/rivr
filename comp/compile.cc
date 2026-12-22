@@ -423,17 +423,20 @@ RIVR_NOINLINE static void unsupportedOps(IRModule& M, Target& T, const Vec<u8>& 
       for (Inst* i : b->insts) {
         if (i->dead || any)
           continue;
-        bool fl = !fpu && isFloatTy(i->ty);
-        for (Inst* a : i->args)
+        bool fl = !fpu && isFloatTy(i->ty), ld = !T.f128 && i->ty == IT_F128;
+        for (Inst* a : i->args) {
           fl |= !fpu && isFloatTy(a->ty);
+          ld |= !T.f128 && a->ty == IT_F128;
+        }
         bool at = !atomics && i->ty != IT_VOID && (i->op == Op::AtomicRmw || i->op == Op::AtomicCmpXchg);
         bool eh = !T.exceptions && i->op == Op::EhPtr;
-        if (!fl && !at && !eh)
+        if (!fl && !ld && !at && !eh)
           continue;
         any = true;
         done[f->index] = 0;
         if (live[f->index])
-          errorAt(i->loc, "%s not supported on %s yet", fl ? "floating point is" : at ? "atomic operations are"
+          errorAt(i->loc, "%s not supported on %s yet", fl ? "floating point is" : ld ? "long double is"
+                                                                               : at   ? "atomic operations are"
                                                                                       : "C++ exceptions are",
                   T.name);
       }
@@ -2158,7 +2161,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   for (IRFunc* f : M.funcs)
     if (done[f->index])
       alignSlots(M, f);
-  if (!T.fpu || !hasAtomics(M.features) || !T.exceptions)
+  if (!T.fpu || !T.f128 || !hasAtomics(M.features) || !T.exceptions)
     unsupportedOps(M, T, live, done);
   if (T.softFloat) {
     for (IRFunc* f : M.funcs)

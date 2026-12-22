@@ -8,9 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-bool cNativeLongDouble(const Target& T) {
-  return T.is64 && T.elfMachine == 62 && !T.pe && !T.macho && LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384;
-}
+bool cNativeLongDouble(const Target& T) { return T.f128; }
 
 CTry* cSfinaeJmp = nullptr;
 CSaved* cSaved = nullptr;

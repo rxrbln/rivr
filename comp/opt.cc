@@ -1744,7 +1744,8 @@ RIVR_NOINLINE bool Opt::byteTree(Inst* i) {
   if (s) {
     if (!above)
       return mutate2K(i, Op::ShrL, v, s * 8);
-    v = insertAt(i->bb, indexOf(i->bb, i), Op::ShrL, IT_W, i->loc, v, entryConst(f, i, s * 8, IT_W));
+    Inst* c = entryConst(f, i, s * 8, IT_W);  // may move i
+    v = insertAt(i->bb, indexOf(i->bb, i), Op::ShrL, IT_W, i->loc, v, c);
   }
   if (above) {
     i->imm = n * 8;
@@ -2054,7 +2055,8 @@ bool Opt::simplifyInst(Inst* i) {
         }
         // c - clz(x) of an x not 0 -> the top bit's number (clz(x) ^ (n - 1)) plus c - (n - 1)
         if (isC(a) && b->op == Op::Clz && b->sign && isPow2((u64)b->imm) && irRealUsers(b, 2) == 1) {
-          Inst* n = insertAt(i->bb, indexOf(i->bb, i), Op::Xor, IT_W, i->loc, b, entryConst(f, i, b->imm - 1, IT_W));
+          Inst* n = entryConst(f, i, b->imm - 1, IT_W);  // may move i
+          n = insertAt(i->bb, indexOf(i->bb, i), Op::Xor, IT_W, i->loc, b, n);
           return mutate2K(i, Op::Add, n, canonW((i64)((u64)a->imm - (u64)b->imm + 1), W));
         }
         // (x + y) - y -> x, (y + x) - y -> x
