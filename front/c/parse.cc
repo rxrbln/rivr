@@ -6587,6 +6587,8 @@ void CParser::file(const char* path, std::string_view defs, const Vec<const char
   while (at < toks.n)
     if (!accept(T_SEMI))
       declaration(nullptr);
+  if (cxx)
+    cxxDefinePending(nullptr);
   if (cxx && cxxGlobalInits.n) {
     Loc gl;
     Func* initFn = A.make<Func>();

@@ -2981,15 +2981,7 @@ Expr* CParser::cxxEvalDefaultArg(const CxxParam& p, CxxFunc* cf, const Loc& call
 Expr* CParser::cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs, const Loc& l, bool nonVirtual) {
   if (cf->isDeleted)
     cError(l, "use of deleted function '%s'", S(cf->name));
-  if (!unevalDepth || cf->autoRet) {
-    if (!cf->defined && cf->isDefaulted && (cf->owner || cf->friendClass))
-      cxxEmitDefaultedFn(cf->owner ? cf->owner : cf->friendClass, cf);
-    else if (!cf->defined && (cf->bodyTok || cf->initListTok) && cf->isTmplInst)
-      cxxDefineTmplFuncBody(cf);
-    else if (!cf->defined && (cf->bodyTok || cf->initListTok) &&
-             (cf->owner || cf->friendClass || cf->autoRet))
-      cxxInstantiateClassTmplMethod(cf);
-  }
+  cxxDefineUsed(cf);
   if (!cf->retRef && !cf->isVirtual && cf->defined && cf->fn && cf->fn->body &&
       cf->fn->body->k == SK::Block && cf->fn->body->body.n >= 1 && cf->fn->body->body[0]->k == SK::Return &&
       cf->fn->body->body[0]->e &&

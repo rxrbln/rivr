@@ -775,6 +775,8 @@ struct CParser {
   }
   u32 parseDepth = 0;
   Vec<CxxFunc*> cxxPendingBodies;
+  static bool cxxClassesDone(const CxxFunc* cf);
+  void cxxDefinePending(const CStruct* d);
   Vec<Stmt*> cxxGlobalInits;
   Vec<Stmt*> repeatedInits;  // an inline variable is initialized once, by its first file
   Vec<Stmt*>& globalInits(Extern* x) { return x && x->elsewhere ? repeatedInits : cxxGlobalInits; }
@@ -2724,18 +2726,23 @@ struct CParser {
     return cxxEvalConstCore(f, &args, nullptr, out);
   }
   bool cxxEvalConstExpr(const Expr* e, i64& out) const { return cxxEvalConstCore(nullptr, nullptr, e, out); }
+  void cxxDefineUsed(CxxFunc* cf) {
+    if (cf->defined || (unevalDepth && !cf->autoRet))
+      return;
+    bool body = cf->bodyTok || cf->initListTok;
+    if (cf->isDefaulted && (cf->owner || cf->friendClass))
+      cxxEmitDefaultedFn(cf->owner ? cf->owner : cf->friendClass, cf);
+    else if (body && cf->isTmplInst)
+      cxxDefineTmplFuncBody(cf);
+    else if (body && (cf->autoRet || ((cf->owner || cf->friendClass) && cxxClassesDone(cf))))
+      cxxInstantiateClassTmplMethod(cf);
+    else if (body && cf->owner)
+      cxxPendingBodies.push(cf);
+  }
   void cxxEnsureFuncDefined(CxxFunc* cf) {
     if (!cf)
       return;
-    if (!unevalDepth || cf->autoRet) {
-      if (!cf->defined && cf->isDefaulted && (cf->owner || cf->friendClass))
-        cxxEmitDefaultedFn(cf->owner ? cf->owner : cf->friendClass, cf);
-      else if (!cf->defined && (cf->bodyTok || cf->initListTok) && cf->isTmplInst)
-        cxxDefineTmplFuncBody(cf);
-      else if (!cf->defined && (cf->bodyTok || cf->initListTok) &&
-               (cf->owner || cf->friendClass || cf->autoRet))
-        cxxInstantiateClassTmplMethod(cf);
-    }
+    cxxDefineUsed(cf);
     if (cf->fn)
       addFunc(cf->fn);
   }

@@ -3072,41 +3072,49 @@ void CParser::cxxClassBody(CStruct* d, bool structPacked) {
       cxxDefineFunc(cf, cf->initListTok != 0);
       unevalDepth = savedUneval;
     }
-    while (cxxPendingBodies.n) {
-      Vec<CxxFunc*> batch = std::move(cxxPendingBodies);
-      cxxPendingBodies.clear();
-      Vec<CxxFunc*> stillPending;
-      u32 done = 0;
-      for (CxxFunc* cf : batch) {
-        if (cf->defined)
-          continue;
-        bool ready = true;
-        for (CxxScope* sc = cf->owner->scope; sc; sc = sc->parent)
-          if (sc->isClass && sc->cls && sc->cls->state != 2) {
-            ready = false;
-            break;
-          }
-        if (!ready) {
-          stillPending.push(cf);
-          continue;
-        }
-        curClass = cf->owner ? cf->owner : cf->friendClass;
-        at = cf->initListTok ? cf->initListTok : cf->bodyTok;
-        u32 savedUneval = unevalDepth;
-        if (cf->autoRet)
-          unevalDepth = 0;
-        cxxDefineFunc(cf, cf->initListTok != 0);
-        unevalDepth = savedUneval;
-        done++;
-      }
-      for (CxxFunc* cf : stillPending)
-        cxxPendingBodies.push(cf);
-      if (!done)
-        break;
-    }
+    cxxDefinePending(d);
     at = savedAt;
   }
   curClass = savedCls;
+}
+
+// are the classes around the member cf complete (its body may use all of them)?
+bool CParser::cxxClassesDone(const CxxFunc* cf) {
+  for (CxxScope* sc = cf->owner ? cf->owner->scope : nullptr; sc; sc = sc->parent)
+    if (sc->isClass && sc->cls && sc->cls->state != 2)
+      return false;
+  return true;
+}
+
+// the member functions that waited for the classes around them: d, just
+// complete, or null at the end of the file. A template instance defines only
+// its own, others would be parsed among its names and in what tries it
+void CParser::cxxDefinePending(const CStruct* d) {
+  bool all = !d || (!d->tmpl && !cSfinaeJmp);
+  for (bool done = true; done && cxxPendingBodies.n;) {
+    Vec<CxxFunc*> batch = std::move(cxxPendingBodies);
+    cxxPendingBodies.clear();
+    done = false;
+    for (CxxFunc* cf : batch) {
+      if (cf->defined)
+        continue;
+      bool own = all;
+      for (CxxScope* sc = cf->owner->scope; sc && !own; sc = sc->parent)
+        own = sc->cls == d;
+      if (!own || !cxxClassesDone(cf)) {
+        cxxPendingBodies.push(cf);
+        continue;
+      }
+      curClass = cf->owner;
+      at = cf->initListTok ? cf->initListTok : cf->bodyTok;
+      u32 savedUneval = unevalDepth;
+      if (cf->autoRet)
+        unevalDepth = 0;
+      cxxDefineFunc(cf, cf->initListTok != 0);
+      unevalDepth = savedUneval;
+      done = true;
+    }
+  }
 }
 
 // a temporary e that initializes a d is the object itself (C++17's copy elision)
