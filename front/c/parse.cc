@@ -3419,8 +3419,11 @@ Expr* CParser::string() {
     return ws;
   }
   StrBuf b;
+  Type* et = tchar;
   for (; k() == T_STR; at++) {
     const char* p = S(peek().s);
+    if (cxxStd >= 2020 && cxx && *p == 'u')
+      et = tchar8;
     while (*p++ != '"')
       ;
     while (*p != '"')
@@ -3442,7 +3445,7 @@ Expr* CParser::string() {
         b.put(*p++);
       }
   }
-  Expr* e = mk(EK::Str, types.array(tchar, b.size() + 1), l);
+  Expr* e = mk(EK::Str, types.array(et, b.size() + 1), l);
   e->sym = b.intern();
   e->cRank = 3;
   e->cConst = cxx;
