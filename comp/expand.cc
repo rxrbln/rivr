@@ -876,8 +876,7 @@ struct Expander : Rewriter {
       Inst* w32 = w(Op::Mul, b8, k(0x01010101));
       Inst* vval = raw(Op::VSplat, w32, nullptr);
       vval->ty = IT_V32;
-      Inst* vl = raw(Op::VLen, k(4), nullptr);
-      vl->imm = 4;
+      Inst* vl = k(4);  // a fixed unit: its lanes
       Inst* nvec = w(Op::ShrL, len, k(4));
       Inst* tail = w(Op::And, len, k(15));
       Inst *vInits[2] = {nvec, dst}, *vPhis[2] = {};
@@ -929,8 +928,7 @@ struct Expander : Rewriter {
       return;
     }
     if (has(FT_VEC) && M.vec.width(IT_V32) == 16 && !M.bigEndian && has(FT_MISALIGNED)) {
-      Inst* vl = raw(Op::VLen, k(4), nullptr);
-      vl->imm = 4;
+      Inst* vl = k(4);  // a fixed unit: its lanes
       Inst* nvec = w(Op::ShrL, len, k(4));
       Inst* tail = w(Op::And, len, k(15));
       Inst *vInits[3] = {nvec, dst, src}, *vPhis[3] = {};
