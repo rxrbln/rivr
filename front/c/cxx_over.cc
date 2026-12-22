@@ -1,0 +1,1175 @@
+// rivr - C/C++ front end (overload resolution, partial ordering of templates)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "parse_priv.h"
+
+namespace rivr_c {
+
+// --- implicit conversion sequences ([over.best.ics]) ---
+
+// the standard conversion of a value; null: of a null pointer constant
+CParser::Conv CParser::cxxStdConv(Type* from, Type* to, bool null) const {
+  from = from->kind == Type::Array ? types.ptr(from->elem) : isFnType(from) ? from->elem
+                                                                            : from->unqual();
+  to = to->unqual();
+  Conv r;
+  r.from = from;
+  r.to = to;
+  auto is = [&](u8 rank) {
+    r.kind = Conv::Std;
+    r.rank = rank;
+    return r;
+  };
+  if (from == to)
+    return is(Conv::Exact);
+  const MemberPtrInfo *mf = findMemberPtr(from), *mt = findMemberPtr(to);
+  if (!mf && !mt && from->kind == Type::Struct && to->kind == Type::Struct && isBaseOf((CStruct*)to->sd, (CStruct*)from->sd))
+    return is(Conv::Conversion);
+  if ((!isScalar(from) && !mf) || (!isScalar(to) && !mt))
+    return r;
+  if (isPtr(to) || mt)
+    if (null || isNullptr(from))
+      return is(Conv::Conversion);
+  if (isNullptr(from) || isNullptr(to))
+    return r;
+  if (isPtr(from) && isPtr(to)) {
+    if (cxxComposite(from, to, false) == to) {
+      r.qual = true;
+      return is(Conv::Exact);
+    }
+    if (from->kind != Type::Ptr || to->kind != Type::Ptr || (from->elem->isConst() && !to->elem->isConst()) ||
+        (from->elem->vol && !to->elem->vol))
+      return r;
+    Type *fe = types.unconst(from->elem)->unqual(), *te = types.unconst(to->elem)->unqual();
+    if ((te->kind == Type::Void && !te->elem && !isFnType(fe)) ||
+        (fe->kind == Type::Struct && te->kind == Type::Struct && isBaseOf((CStruct*)te->sd, (CStruct*)fe->sd)))
+      return is(Conv::Conversion);
+    return r;
+  }
+  if (mf && mt) {
+    Type* q = mf->elem;
+    if (isFnType(q))
+      q = isFnType(mt->elem) && cxxComposite(q->elem, mt->elem->elem, false) == mt->elem->elem ? mt->elem : q;
+    else
+      q = full(mt->elem->vol ? volatOf(q) : q, q->isConst() || mt->elem->isConst());
+    if (q != mt->elem || !mf->cls || !mt->cls || !isBaseOf(mf->cls, mt->cls))
+      return r;
+    r.qual = q != mf->elem;
+    return is(mf->cls == mt->cls ? Conv::Exact : Conv::Conversion);
+  }
+  if (from->ed && enumOf(from)->scoped)
+    return r;
+  if (to->kind == Type::Bool) {
+    r.toBool = isPtr(from) || mf;
+    return is(Conv::Conversion);
+  }
+  if (isPtr(from) || isPtr(to) || mf || mt || to->ed)
+    return r;
+  // [conv.prom], [conv.fpprom]
+  if (to == promoted(from) || (from == types.tf32 && to == types.tf64))
+    return is(Conv::Promotion);
+  if (from->ed && enumOf(from)->fixed && to == enumOf(from)->under) {
+    r.under = true;
+    return is(Conv::Promotion);
+  }
+  return is(Conv::Conversion);
+}
+
+CParser::Conv CParser::cxxConvSeq(Expr* a, bool lv, bool cs, const CxxParam& p, bool user) {
+  Conv r;
+  if (isBraces(a))
+    return cxxListConv(a, p, user);
+  if (Ent* set = a->ty->kind == Type::Void && !a->ty->elem ? getExprTmplSet(a) : nullptr) {
+    if (cxxResolveTmplFnPtr(set, p.ty, a->loc)) {
+      r.kind = Conv::Std;
+      r.from = r.to = p.ty;
+    }
+    return r;
+  }
+  bool fn = isFnName(a) && a->ty->kind == Type::Fn;
+  Type* from = fn ? fnTypeOf(a->ty) : a->ty;
+  lv |= fn;
+  if (from->kind == Type::Void && !from->elem)
+    return r;
+  if (!p.isRef) {
+    r = cxxStdConv(cs ? full(from, true) : from, p.ty, isNullConst(a));
+    if (r.kind || !user)
+      return r;
+    return from->kind == Type::Struct || p.ty->kind == Type::Struct ? cxxUserConv(a, lv, cs, p) : r;
+  }
+  // [over.ics.ref], [dcl.init.ref]/5
+  Type *f = from->unqual(), *t = p.ty->unqual();
+  bool same = f == t || (isFnType(f) && isFnType(t) && cxxComposite(f->elem, t->elem, false) == t->elem);
+  r.ref = p.isRvalRef ? 2 : 1;
+  r.rval = !lv;
+  r.fn = isFnType(f);
+  if (same || (f->kind == Type::Struct && t->kind == Type::Struct && isBaseOf((CStruct*)t->sd, (CStruct*)f->sd))) {
+    if ((cs && !p.isConst) || (from->vol && !p.ty->vol) ||
+        (p.isRvalRef ? lv && !r.fn : !lv && (!p.isConst || p.ty->vol)))
+      return r;
+    r.kind = Conv::Std;
+    r.rank = same ? Conv::Exact : Conv::Conversion;
+    r.from = f;
+    r.to = full(p.ty, p.isConst);
+    return r;
+  }
+  if (!p.isRvalRef && (!p.isConst || p.ty->vol))
+    return user && f->kind == Type::Struct ? cxxUserConv(a, lv, cs, p) : r;
+  CxxParam v = p;
+  v.isRef = v.isRvalRef = v.isConst = false;
+  Conv c = cxxConvSeq(a, lv, cs, v, user);
+  c.ref = r.ref;
+  c.rval = true;
+  if (c.kind)
+    c.to = full(p.ty, p.isConst);
+  return c;
+}
+
+// the elements of a braced list, read at its place in the source
+const Vec<Expr*>& CParser::cxxListElems(Expr* a) {
+  for (const auto& l : listElems)
+    if (l.first == a)
+      return *l.second;
+  Vec<Expr*>* v = A.make<Vec<Expr*>>();
+  TokPos sv = savePos();
+  at = (u32)a->ival;
+  unevalDepth++;
+  expect(T_LBRACE);
+  cxxParseArgList(*v, nullptr, nullptr, T_RBRACE);
+  unevalDepth--;
+  restorePos(sv);
+  listElems.push(makePair(a, v));
+  for (Expr* e : *v)
+    if (isBraces(e))
+      cxxListElems(e);
+  return *v;
+}
+
+// [over.ics.list]
+CParser::Conv CParser::cxxListConv(Expr* a, const CxxParam& p, bool user) {
+  Conv r;
+  if (p.isRef && !p.isRvalRef && !p.isConst)
+    return r;
+  const Vec<Expr*>& els = cxxListElems(a);
+  Type* t = p.ty->unqual();
+  auto worst = [&](Type* e) {
+    CxxParam ep;
+    ep.ty = e;
+    Conv w;
+    w.kind = Conv::Std;
+    w.from = w.to = t;
+    for (Expr* x : els) {
+      Conv c = cxxConvSeq(x, isLval(x), x->cConst, ep, user);
+      if (!c.kind || c.kind > w.kind || (c.kind == w.kind && c.rank > w.rank))
+        w = c;
+      if (!w.kind)
+        break;
+    }
+    return w;
+  };
+  auto done = [&](Conv c) {
+    c.ref = p.isRef ? 1 + p.isRvalRef : 0;
+    c.rval = true;
+    return c;
+  };
+  if (t->kind == Type::Array)
+    return els.n <= t->len || !t->len ? done(worst(types.unconst(t->elem))) : r;
+  if (t->kind != Type::Struct || findMemberPtr(t)) {
+    if (els.n == 1)
+      return cxxConvSeq(els[0], isLval(els[0]), els[0]->cConst, p, user);
+    r.kind = els.n ? Conv::None : Conv::Std;
+    r.from = r.to = t;
+    return done(r);
+  }
+  CStruct* c = (CStruct*)t->sd;
+  cxxComplete(c, a->loc);
+  if (Type* e = initListElem(t)) {
+    r = done(worst(types.unconst(e)));
+    r.list = true;
+    return r;
+  }
+  if (els.n == 1 && els[0]->ty->kind == Type::Struct && isBaseOf(c, (CStruct*)els[0]->ty->sd)) {
+    CxxParam v;
+    v.ty = t;
+    return done(cxxConvSeq(els[0], isLval(els[0]), els[0]->cConst, v, false));
+  }
+  if (!user)
+    return r;
+  if (!c->hasUserCtor && !c->ctorTmpls.n) {
+    // the elements of an aggregate in their order, braces may be omitted
+    u32 i = 0;
+    auto fits = [&](auto& self, const CxxParam& m, bool top) -> bool {
+      if (i == els.n)
+        return true;
+      if (!top && cxxConvSeq(els[i], isLval(els[i]), els[i]->cConst, m, true).kind)
+        return ++i;
+      CStruct* c = m.ty->kind == Type::Struct && !findMemberPtr(m.ty) ? (CStruct*)m.ty->plain()->sd : nullptr;
+      CxxParam e;
+      if (m.isRef || (!top && isBraces(els[i])))
+        return false;
+      if (m.ty->kind == Type::Array) {
+        e.ty = m.ty->elem;
+        for (u64 k = 0; k < m.ty->len && i < els.n; k++)
+          if (!self(self, e, false))
+            return false;
+        return true;
+      }
+      if (!c || c->hasUserCtor || c->hasVptr)
+        return false;
+      bool any = false;
+      for (const Member_& x : c->members)
+        if (takesInit(x) && !(c->isUnion && any)) {
+          any = true;
+          e.ty = x.ty;
+          e.isRef = x.isRef;
+          e.isRvalRef = x.isRvalRef;
+          e.isConst = x.isConst;
+          if (!self(self, e, false))
+            return false;
+        }
+      return true;
+    };
+    CxxParam self;
+    self.ty = t;
+    if (!fits(fits, self, true) || i < els.n)
+      return r;
+    r.kind = Conv::User;
+    return done(r);
+  }
+  // [over.match.list]
+  Vec<bool> lv, cs;
+  for (Expr* x : els) {
+    lv.push(isLval(x));
+    cs.push((bool)x->cConst);
+  }
+  Vec<CxxTmplArg> none;
+  for (CxxFunc* f : c->ctors)
+    if (f->params.n && initListElem(f->params[0].ty) && (f->params.n == 1 || f->params[1].defStart) && els.n &&
+        cxxListConv(a, f->params[0], true).kind)
+      r.conv = f;
+  if (!r.conv)
+    r.conv = cxxResolveCall(c->ctors, c->ctorTmpls, none, false, els, lv, cs, a->loc, S(c->name), true);
+  if (r.conv || (!els.n && !c->hasUserCtor))
+    r.kind = Conv::User;
+  r.from = r.to = t;
+  return done(r);
+}
+
+// the conversion functions of c that may give a value of the type to
+void CParser::cxxConvFns(CStruct* c, Type* to, Vec<CxxFunc*>& out, const Loc& l) {
+  cxxComplete(c, l);
+  u32 own = out.n;
+  for (CxxFunc* f : c->convOps)
+    out.push(f);
+  for (u32 i = 0; i < c->convOpTmpls.n; i++)
+    if (CxxFuncTmpl* ft = c->convOpTmpls[i]; ft->params.n && ft->params[0].isType)
+      if (CxxFunc* f = tryInstConvOp(ft, to->unqual(), l))
+        out.push(f);
+  for (const CStruct::BaseSub& bs : c->cxxBases) {
+    Vec<CxxFunc*> in;
+    cxxConvFns(bs.base, to, in, l);
+    for (CxxFunc* f : in) {
+      bool hidden = false;
+      for (u32 i = own; i < out.n; i++)
+        hidden |= out[i]->retTy == f->retTy && out[i]->retRef == f->retRef;
+      if (!hidden)
+        out.push(f);
+    }
+  }
+}
+
+// [over.match.conv], [over.match.ref]: the conversion function for p; second: what follows it
+CxxFunc* CParser::cxxConvFn(Expr* a, bool lv, bool cs, const CxxParam& p, bool expl, Conv& second) {
+  Vec<CxxFunc*> fns;
+  cxxConvFns((CStruct*)a->ty->sd, p.ty, fns, a->loc);
+  CxxFunc* best = nullptr;
+  bool ambig = false;
+  for (CxxFunc* f : fns) {
+    if ((f->isExplicit && !expl) || (cs && !f->isConstMethod) || (a->ty->vol && !f->isVolatileMethod) ||
+        (f->refQual == 1 && !lv && !f->isConstMethod) || (f->refQual == 2 && lv))
+      continue;
+    CxxTmplArg r;
+    r.ty = f->retTy;
+    r.isRef = f->retRef;
+    r.isRvalRef = f->retRvalRef;
+    r.cnst = f->retConst;
+    Expr* v = cxxDeclval(r, a->loc);
+    Conv c = cxxConvSeq(v, isLval(v), v->cConst, p, false);
+    if (!c.kind || (f->isExplicit && c.rank))
+      continue;
+    i32 o = best ? best->isConstMethod - f->isConstMethod : 1;
+    if (!cs && lv && o)
+      o = o > 0 ? 1 : -1;
+    else
+      o = best ? -cxxCmpConv(c, second) : 1;
+    if (!o && best && best->isTmplInst != f->isTmplInst)
+      o = best->isTmplInst ? 1 : -1;
+    if (o > 0) {
+      best = f;
+      second = c;
+      ambig = false;
+    } else if (!o) {
+      ambig = true;
+    }
+  }
+  return ambig ? nullptr : best;
+}
+
+// [over.best.ics.user]: by a constructor of the target or a conversion function
+CParser::Conv CParser::cxxUserConv(Expr* a, bool lv, bool cs, const CxxParam& p) {
+  Conv r;
+  Type* t = p.ty->unqual();
+  CStruct* from = a->ty->kind == Type::Struct ? (CStruct*)a->ty->sd : nullptr;
+  if (t->kind == Type::Struct && !p.isRef) {
+    CStruct* c = (CStruct*)t->sd;
+    cxxComplete(c, a->loc);
+    Vec<Expr*> args;
+    args.push(a);
+    Vec<bool> alv, acs;
+    alv.push(lv);
+    acs.push(cs);
+    r.conv = cxxResolveCtor(c, args, alv, acs, a->loc, true);
+    r.from = r.to = t;
+  }
+  if (from)
+    if (Conv second; CxxFunc* f = cxxConvFn(a, lv, cs, p, false, second)) {
+      r = second;
+      r.conv = f;
+    }
+  r.kind = r.conv ? Conv::User : Conv::None;
+  return r;
+}
+
+// implicit: [over.match.copy], only converting constructors without a user's conversion in front
+CxxFunc* CParser::cxxResolveCtor(CStruct* c, const Vec<Expr*>& args, const Vec<bool>& lv, const Vec<bool>& cs,
+                                 const Loc& l, bool implicit) {
+  Vec<CxxTmplArg> none;
+  return cxxResolveCall(c->ctors, c->ctorTmpls, none, false, args, lv, cs, l, S(c->name), true, false, false, false,
+                        implicit);
+}
+
+// [over.ics.rank]: below 0 where a is the better one
+i32 CParser::cxxCmpConv(const Conv& a, const Conv& b) const {
+  if (a.kind != b.kind)
+    return a.kind < b.kind ? -1 : 1;
+  if (a.list != b.list)
+    return a.list ? -1 : 1;
+  if (a.kind == Conv::Ellipsis || (a.kind == Conv::User && (a.conv != b.conv || !a.conv)))
+    return 0;
+  if (a.rank != b.rank)
+    return a.rank < b.rank ? -1 : 1;
+  if (a.rank == Conv::Exact && a.qual != b.qual)
+    return b.qual ? -1 : 1;
+  if (a.toBool != b.toBool)
+    return b.toBool ? -1 : 1;
+  if (a.under != b.under)
+    return a.under ? -1 : 1;
+  Type *x = types.unconst(a.to)->unqual(), *y = types.unconst(b.to)->unqual();
+  if (a.rank == Conv::Conversion && x != y) {
+    // the nearer base class, a pointer to one rather than void*
+    Type *cx = x, *cy = y;
+    const MemberPtrInfo *mx = findMemberPtr(x), *my = findMemberPtr(y);
+    if (mx && my && mx->cls && my->cls && mx->cls != my->cls)
+      return isBaseOf(mx->cls, my->cls) ? -1 : isBaseOf(my->cls, mx->cls) ? 1
+                                                                          : 0;
+    if (x->kind == Type::Ptr && y->kind == Type::Ptr) {
+      cx = types.unconst(x->elem)->unqual();
+      cy = types.unconst(y->elem)->unqual();
+      if (cx != cy && (cx->kind == Type::Void || cy->kind == Type::Void))
+        return cy->kind == Type::Void ? -1 : 1;
+    }
+    if (cx != cy && cx->kind == Type::Struct && cy->kind == Type::Struct) {
+      if (isBaseOf((CStruct*)cy->sd, (CStruct*)cx->sd))
+        return -1;
+      if (isBaseOf((CStruct*)cx->sd, (CStruct*)cy->sd))
+        return 1;
+    }
+  }
+  if (a.ref && b.ref && a.ref != b.ref && !a.obj && !b.obj) {
+    if (a.fn)
+      return a.ref == 1 ? -1 : 1;
+    if (a.rval && b.rval)
+      return a.ref == 2 ? -1 : 1;
+  }
+  if (x != y) {
+    Type* c = cxxComposite(x, y, false);
+    return !c ? 0 : c == y ? -1
+                : c == x   ? 1
+                           : 0;
+  }
+  if (a.ref && b.ref && a.to != b.to) {
+    bool ac = a.to->isConst(), bc = b.to->isConst(), av = a.to->vol, bv = b.to->vol;
+    if (ac <= bc && av <= bv)
+      return -1;
+    if (bc <= ac && bv <= av)
+      return 1;
+  }
+  return 0;
+}
+
+// --- the best viable function ([over.match.best]) ---
+
+// the sequence of an object argument of type cv T for f
+CParser::Conv CParser::cxxObjConv(const CxxFunc* f, Type* t, bool lv, bool cs, bool vol) const {
+  Conv r;
+  if (f->member == MK_METHOD) {
+    if ((cs && !f->isConstMethod) || (vol && !f->isVolatileMethod) || (f->refQual == 2 && lv) ||
+        (f->refQual == 1 && !lv && (!f->isConstMethod || f->isVolatileMethod)))
+      return r;
+    r.ref = f->refQual ? f->refQual : 1;
+    r.rval = !lv;
+    r.obj = !f->refQual;
+    r.from = t;
+    r.to = full(f->isVolatileMethod ? volatOf(t) : t, f->isConstMethod);
+  }
+  r.kind = Conv::Std;
+  return r;
+}
+
+bool CParser::cxxBetter(const CxxMatch& a, const CxxMatch& b) {
+  bool any = false;
+  for (u32 i = 0; i < a.seq.n; i++) {
+    // the object does not count for a static member function
+    auto none = [&](const Conv& c) { return c.kind == Conv::Std && !c.to; };
+    i32 c = none(a.seq[i]) || none(b.seq[i]) ? 0 : cxxCmpConv(a.seq[i], b.seq[i]);
+    if (c > 0)
+      return false;
+    any |= c < 0;
+  }
+  if (any)
+    return true;
+  // a null function is a built-in operator, hidden by a declared one of the same parameters
+  if (!a.cf || !b.cf)
+    return a.cf ? !a.cf->tmpl : b.cf && b.cf->tmpl;
+  if (!a.cf->tmpl != !b.cf->tmpl)
+    return !a.cf->tmpl;
+  if (a.cf->tmpl) {
+    if (i32 o = cxxOrder(a.cf->tmpl, b.cf->tmpl, a.args))
+      return o < 0;
+  } else if (i32 o = cxxCmpConstraints(nullptr, a.cf->reqTok, nullptr, b.cf->reqTok)) {
+    return o < 0;
+  }
+  if (a.cf->owner && b.cf->owner && a.cf->owner != b.cf->owner && isBaseOf(b.cf->owner, a.cf->owner))
+    return true;
+  return !a.rev && b.rev;
+}
+
+// the index of the best one in v; -1 without one, -2 where it is ambiguous
+i32 CParser::cxxBest(const Vec<CxxMatch>& v) {
+  if (!v.n)
+    return -1;
+  u32 best = 0;
+  for (u32 i = 1; i < v.n; i++)
+    if (!cxxBetter(v[best], v[i]))
+      best = i;
+  // a template declared again has several instances, one of them with the body
+  auto same = [&](u32 i) { return v[i].cf && v[best].cf && v[i].cf->fn == v[best].cf->fn; };
+  auto body = [&](u32 i) { return v[i].cf->defined || v[i].cf->bodyTok || v[i].cf->initListTok; };
+  for (u32 i = 0; i < v.n; i++)
+    if (i < best && !same(i) && !cxxBetter(v[best], v[i]))
+      return -2;
+  for (u32 i = 0; i < v.n; i++)
+    if (same(i) && body(i) && !body(best))
+      best = i;
+  return (i32)best;
+}
+
+// adds cf to out where the arguments fit; a member function's object is not among them
+void CParser::cxxAddMatch(CxxFunc* cf, const Vec<Expr*>& args, const Vec<bool>& lv, const Vec<bool>& cs, const Conv* obj,
+                          bool implicit, Vec<CxxMatch>& out) {
+  u32 minArgs = 0;
+  while (minArgs < cf->params.n && !cf->params[minArgs].defStart)
+    minArgs++;
+  if (args.n < minArgs || (args.n > cf->params.n && !cf->isVariadic) || (obj && !obj->kind) ||
+      (implicit && cf->isExplicit))
+    return;
+  CxxMatch m;
+  m.cf = cf;
+  m.args = args.n;
+  if (obj)
+    m.seq.push(*obj);
+  for (u32 i = 0; i < args.n; i++) {
+    Conv c;
+    c.kind = Conv::Ellipsis;
+    if (i < cf->params.n) {
+      const CxxParam& p = cf->params[i];
+      // [over.best.ics]/4: a copy constructor's argument is not converted by another constructor
+      bool user = !implicit && !(cf->member == MK_CTOR && args.n == 1 && p.ty->unqual() == cf->owner->ty &&
+                                 args[i]->ty->kind != Type::Struct && !isBraces(args[i]));
+      c = cxxConvSeq(args[i], lv[i], cs[i], p, user);
+    }
+    if (!c.kind)
+      return;
+    m.seq.push(c);
+  }
+  if (cf->reqTok && !cf->tmpl) {
+    u32 mark = enter();
+    CStruct* cls = cf->owner ? cf->owner : cf->friendClass;
+    Vec<CStruct*> chain;
+    for (CStruct* c = cls; c; c = c->deferredOwner)
+      chain.push(c);
+    for (u32 i = chain.n; i-- > 0;)
+      for (const auto& b : chain[i]->tmplBindings)
+        cxxBindTmplArg(b.first, b.second, chain[i]->loc);
+    bool ok = cxxEvalRequiresClause(cf->reqTok, cls && cls->scope ? cls->scope : cf->scope, nullptr, nullptr, cf->loc);
+    leave(mark);
+    if (!ok)
+      return;
+  }
+  out.push(std::move(m));
+}
+
+// the instances of the templates that the arguments fit
+void CParser::cxxAddInstances(const Vec<CxxFuncTmpl*>& tmpls, const Vec<CxxTmplArg>& expl, const Vec<Expr*>& args,
+                              const Loc& l, bool sfinaeSig, bool implicit, Vec<CxxFunc*>& out) {
+  // an instance may declare further templates
+  for (u32 i = 0, n = tmpls.n; i < n && i < tmpls.n; i++) {
+    CxxFuncTmpl* ft = tmpls[i];
+    bool skip = false;
+    for (u32 t = ft->declTok; implicit && t < ft->paramStartTok; t++)
+      skip |= kwAt(t) == K_explicit && toks[t + 1].k != T_LPAREN;
+    Vec<CxxTmplArg> deduced;
+    if (!skip && cxxDeduceFuncTmpl(ft, expl, args, deduced))
+      if (CxxFunc* f = instantiateFuncTmpl(ft, deduced, l, sfinaeSig, true))
+        out.push(f);
+  }
+}
+
+CxxFunc* CParser::cxxResolveOverload(const Vec<CxxFunc*>& cands, const Vec<Expr*>& args, const Vec<bool>& argLval,
+                                     const Vec<bool>& argConst, const Loc& l, const char* name, bool allowFail,
+                                     bool objConst, bool objVol, bool objRval, bool implicit) {
+  Vec<CxxMatch> v;
+  for (CxxFunc* cf : cands) {
+    Conv o;
+    if (cf->owner)
+      o = cxxObjConv(cf, cf->owner->ty, !objRval, objConst, objVol);
+    cxxAddMatch(cf, args, argLval, argConst, cf->owner ? &o : nullptr, implicit, v);
+  }
+  i32 best = cxxBest(v);
+  if (best >= 0)
+    return v[(u32)best].cf;
+  if (allowFail)
+    return nullptr;
+  if (best == -1)
+    cError(l, "no matching function for call to '%s'", name);
+  cError(l, "call to '%s' is ambiguous", name);
+}
+
+// [dcl.init]: the object of d at objPtr as in d x = e;
+void CParser::cxxCopyConstruct(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, Vec<Stmt*>& out) {
+  CxxFunc* ctor = nullptr;
+  Type* f = e->ty->unqual();
+  if (!d->isMemberFn && (f->kind != Type::Struct || !isBaseOf(d, (CStruct*)f->sd))) {
+    CxxParam p;
+    p.ty = d->ty;
+    Conv c = cxxUserConv(e, isLval(e), e->cConst, p);
+    if (!c.conv)
+      cError(l, "cannot convert %s to %s", tn(f), tn(d->ty));
+    if (c.conv->member == MK_CTOR)
+      ctor = c.conv;
+    else
+      e = cxxTryConvOp(e, d->ty, false, l);
+  }
+  Vec<Expr*> args;
+  args.push(e);
+  cxxConstruct(d, objPtr, args, l, out, false, false, nullptr, ctor);
+}
+
+// --- which of two templates is more specialized ([temp.func.order], [temp.spec.partial.order]) ---
+
+static const i64 uniqueValue = 0x5a17c0;  // no array too large
+
+// a type or value no other one is equal to, in place of the template parameter p
+CxxTmplArg CParser::cxxUnique(const CxxTmplParam& p, u32 i) {
+  CxxTmplArg a;
+  a.isType = p.isType;
+  i = 2 * i + p.isPack;
+  while (uniqueTys.n <= i) {
+    CStruct* c = A.make<CStruct>();
+    c->name = strtab.internf("$%u", uniqueTys.n);
+    c->state = 2;
+    c->scope = A.make<CxxScope>();
+    c->scope->isClass = true;
+    c->scope->cls = c;
+    c->scope->parent = globalNs;
+    Type* t = A.make<Type>();
+    t->kind = Type::Struct;
+    t->sd = c;
+    c->ty = t;
+    uniqueTys.push(t);
+  }
+  if (!p.isType) {
+    a.val = uniqueValue + i;
+    a.valTy = p.valTy && p.valTy->kind != Type::Void ? p.valTy : types.ti32;
+    return a;
+  }
+  a.ty = uniqueTys[i];
+  if (p.isTmplTmpl) {
+    CxxClassTmpl* ct = A.make<CxxClassTmpl>();
+    ct->name = ((CStruct*)a.ty->sd)->name;
+    ct->scope = globalNs;
+    CxxTmplParam any;
+    any.isPack = true;
+    ct->params.push(any);
+    a.tmplEnt = A.make<Ent>();
+    a.tmplEnt->k = Ent::ClassTmpl;
+    a.tmplEnt->ctmpl = ct;
+  }
+  return a;
+}
+
+// binds the parameters to unique arguments, a pack to one
+// whether a is an element of a unique pack, which no other parameter takes
+bool CParser::cxxUniquePack(const CxxTmplArg& a) const {
+  Type* t = a.ty;
+  while (a.isType && t && (t->kind == Type::Ptr || t->kind == Type::Array) && t->elem)
+    t = t->elem;
+  for (u32 i = 1; i < uniqueTys.n; i += 2)
+    if (a.isType ? t && t->unqual() == uniqueTys[i] : a.val == uniqueValue + i)
+      return true;
+  return false;
+}
+
+u32 CParser::cxxBindUnique(const Vec<CxxTmplParam>& params) {
+  u32 mark = enter();
+  for (u32 i = 0; i < params.n; i++) {
+    CxxTmplArg a = cxxUnique(params[i], i);
+    if (params[i].isPack) {
+      CxxTmplArg pk;
+      pk.isType = a.isType;
+      pk.isPack = true;
+      pk.packElems = A.make<Vec<CxxTmplArg>>();
+      pk.packElems->push(a);
+      a = pk;
+    }
+    if (params[i].name)
+      cxxBindTmplArg(params[i].name, a, params[i].loc);
+  }
+  return mark;
+}
+
+// f's parameter k of the unique arguments; null where it cannot be formed
+bool CParser::cxxUniqueParam(const CxxFuncTmpl* f, const Vec<Pair<u32, u32>>& ps, u32 k, CxxTmplArg& out) {
+  u32 outer = enter();
+  if (CStruct* c = f->owner ? f->owner : f->friendClass)
+    for (const auto& b : c->tmplBindings)
+      cxxBindTmplArg(b.first, b.second, c->loc);
+  u32 mark = cxxBindUnique(f->params), dots = cxxPackEnd(ps[k].first, ps[k].second);
+  Type* t = nullptr;
+  bool isRef = false, cnst = false, rval = false;
+  CStruct* savedCls = curClass;
+  curClass = f->owner ? f->owner : f->friendClass;
+  bool ok = sfinaeTypeName(ps[k].first, f->scope, &t, &isRef, &cnst, &rval, dots ? TypeId : ParamDecl);
+  curClass = savedCls;
+  leave(mark);
+  leave(outer);
+  out.isType = true;
+  out.ty = t;
+  out.isRef = isRef;
+  out.isRvalRef = rval;
+  out.cnst = cnst;
+  return ok && t;
+}
+
+i32 CParser::cxxOrder(CxxFuncTmpl* f, CxxFuncTmpl* g, u32 args) {
+  if (f == g || f->isGenericLambda || g->isGenericLambda || f->isAbbrevTmpl || g->isAbbrevTmpl)
+    return 0;
+  Vec<Pair<u32, u32>> ps[2];
+  CxxFuncTmpl* ts[2] = {f, g};
+  bool isVar = false;
+  u32 dots[2], fixed[2];
+  for (u32 i = 0; i < 2; i++) {
+    cxxParamPats(ts[i]->paramStartTok, ts[i]->paramEndTok, ps[i], isVar);
+    dots[i] = ps[i].n ? cxxPackEnd(ps[i].back().first, ps[i].back().second) : 0;
+    fixed[i] = ps[i].n - (dots[i] != 0);
+  }
+  // ok[i]: the parameters of ts[1 - i] deduced from those of ts[i]
+  bool ok[2] = {true, true};
+  for (u32 i = 0; i < 2; i++) {
+    const u32 o = 1 - i;
+    Vec<bool> bound;
+    Vec<CxxTmplArg> deduced;
+    bound.resize(ts[o]->params.n);
+    deduced.resize(ts[o]->params.n);
+    TmplDeduct d{ts[o]->params, bound, deduced, ts[o]->scope, true};
+    Vec<CxxTmplArg> rest;
+    for (u32 k = 0; ok[i] && k < args; k++) {
+      bool pack = k >= fixed[i], intoPack = k >= fixed[o];
+      if ((pack && !dots[i]) || (intoPack && !dots[o]))
+        break;
+      CxxTmplArg a;
+      bool formed = cxxUniqueParam(ts[i], ps[i], pack ? fixed[i] : k, a);
+      const Pair<u32, u32>& p = ps[o][intoPack ? fixed[o] : k];
+      if (pack && !intoPack) {
+        ok[i] = false;
+        break;
+      }
+      if (!formed)
+        continue;
+      Type* t = types.unconst(a.ty)->unqual();
+      if (u32 ref = cxxDeclRef(cxxDeclStart(p.first, p.second), intoPack ? dots[o] : p.second))
+        t = types.ref(t, ref == 2);
+      if (!intoPack) {
+        ok[i] = cxxMatchType(p.first, cxxFindTop(T_ASSIGN, p.first, p.second), t, d, false, true);
+        continue;
+      }
+      part(a, t);
+      rest.push(a);
+      if (pack)
+        break;
+    }
+    if (ok[i] && rest.n)
+      ok[i] = cxxMatchPack(ps[o].back().first, dots[o], rest, 0, d, true, false);
+  }
+  if (ok[0] != ok[1])
+    return ok[0] ? -1 : 1;
+  if (!ok[0])
+    return 0;
+  // [temp.deduct.partial]/9: of two references
+  i32 r = 0;
+  for (u32 k = 0; k < args && k < fixed[0] && k < fixed[1]; k++) {
+    CxxTmplArg a, b;
+    if (!cxxUniqueParam(f, ps[0], k, a) || !cxxUniqueParam(g, ps[1], k, b) || !a.isRef || !b.isRef)
+      continue;
+    i32 c = a.isRvalRef != b.isRvalRef ? (b.isRvalRef ? -1 : 1) : (i32)b.cnst - (i32)a.cnst;
+    if (r && c && r != c)
+      return 0;
+    r = c ? c : r;
+  }
+  if (r)
+    return r;
+  if (!dots[0] != !dots[1])
+    return dots[1] ? -1 : 1;
+  return cxxCmpConstraints(&f->params, f->reqTok, &g->params, g->reqTok);
+}
+
+// the same for the partial specializations with the arguments at the '<' as and bs
+i32 CParser::cxxOrderSpecs(const CxxSpec& a, const CxxSpec& b, const Vec<CxxTmplParam>& primary, CxxScope* scope) {
+  const CxxSpec* ss[2] = {&a, &b};
+  bool ok[2];
+  for (u32 i = 0; i < 2; i++) {
+    const CxxSpec &from = *ss[i], &to = *ss[1 - i];
+    Vec<CxxTmplArg> args, deduced;
+    u32 mark = cxxBindUnique(from.params);
+    ok[i] = sfinae([&] {
+      curNs = scope;
+      at = from.specArgsStart;
+      pendingGt = inTmplArg = false;
+      parseTemplateArgs(args, &primary);
+    });
+    leave(mark);
+    Vec<bool> bound;
+    bound.resize(to.params.n);
+    deduced.resize(to.params.n);
+    TmplDeduct d{to.params, bound, deduced, scope, true};
+    Vec<Pair<u32, u32>> pats;
+    cxxSplitAngleArgs(to.specArgsStart, pats);
+    ok[i] = ok[i] && cxxMatchArgs(pats, args, d, false);
+  }
+  if (ok[0] != ok[1])
+    return ok[0] ? -1 : 1;
+  return ok[0] ? cxxCmpConstraints(&a.params, a.reqTok, &b.params, b.reqTok) : 0;
+}
+
+bool CParser::cxxMatchSpec(CxxSpec& s, const Vec<CxxTmplParam>& primary, CxxScope* scope, const Vec<CxxTmplArg>& args,
+                           Sym key, Vec<Pair<Sym, CxxTmplArg>>& binds) {
+  auto defaults = [&](Vec<CxxTmplArg>& as) {
+    while (as.n < primary.n && primary[as.n].defStart)
+      as.push(cxxEvalTmplDefault(primary[as.n], primary, as, scope));
+  };
+  if (!s.params.n) {
+    if (!s.fullSpecKey) {
+      TokPos saved = savePos();
+      CxxScope* savedNs = curNs;
+      curNs = scope;
+      at = s.specArgsStart;
+      pendingGt = false;
+      Vec<CxxTmplArg> as;
+      parseTemplateArgs(as, &primary);
+      curNs = savedNs;
+      restorePos(saved);
+      defaults(as);
+      s.fullSpecKey = mangleTmplArgs(as);
+    }
+    return s.fullSpecKey == key;
+  }
+  Vec<Pair<u32, u32>> pats;
+  cxxSplitAngleArgs(s.specArgsStart, pats);
+  Vec<bool> bound;
+  Vec<CxxTmplArg> deduced, given;
+  bound.resize(s.params.n);
+  deduced.resize(s.params.n);
+  bool dots = pats.n && cxxPackEnd(pats.back().first, pats.back().second);
+  for (u32 i = 0; i < args.n && (dots || i < pats.n); i++)
+    given.push(args[i]);
+  TmplDeduct d{s.params, bound, deduced, scope};
+  if (!cxxMatchArgs(pats, given, d, false))
+    return false;
+  if (given.n < args.n) {
+    defaults(given);
+    for (u32 i = pats.n; i < args.n; i++)
+      if (i >= given.n || !cxxTmplArgEq(given[i], args[i]))
+        return false;
+  }
+  for (u32 i = 0; i < s.params.n; i++) {
+    if (!bound[i] && !s.params[i].isPack)
+      return false;
+    deduced[i].isPack |= s.params[i].isPack;
+    if (s.params[i].isPack && !deduced[i].packElems)
+      deduced[i].packElems = A.make<Vec<CxxTmplArg>>();
+  }
+  if ((s.reqTok && !cxxEvalRequiresClause(s.reqTok, scope, &s.params, &deduced, s.loc)) ||
+      !cxxCheckParamConcepts(s.params, deduced, scope, s.loc))
+    return false;
+  for (u32 i = 0; i < s.params.n; i++)
+    binds.push(makePair(s.params[i].name, deduced[i]));
+  return true;
+}
+
+// --- which of two constraints subsumes the other ([temp.constr.order]) ---
+
+// the tokens [s, e) as text, the names in map replaced
+void CParser::cxxTokText(u32 s, u32 e, const Vec<Pair<Sym, Sym>>& map, StrBuf& t) const {
+  for (; s < e; s++) {
+    if (toks[s].k != T_IDENT && toks[s].k != C_NUM) {
+      t.put(" #").putU64(toks[s].k);
+      continue;
+    }
+    Sym n = toks[s].s;
+    for (const auto& m : map)
+      if (toks[s].k == T_IDENT && m.first == n) {
+        n = m.second;
+        break;
+      }
+    if (n == toks[s].s)
+      t.put(' ');
+    t.put(S(n));
+  }
+}
+
+// the normal form of the constraint in [s, e) ([temp.constr.normal]), its node in out
+u32 CParser::cxxNormal(u32 s, u32 e, const Vec<Pair<Sym, Sym>>& map, Vec<Constraint>& out) {
+  while (toks[s].k == T_LPAREN && skipGroup(s) == e) {
+    s++;
+    e--;
+  }
+  for (u16 op : {(u16)T_OROR, (u16)T_ANDAND})
+    if (u32 c = cxxFindTop(op, s, e); c < e) {
+      u32 l = cxxNormal(s, c, map, out), r = cxxNormal(c + 1, e, map, out);
+      out.push(Constraint{op, l, r, 0});
+      return out.n - 1;
+    }
+  if (toks[s].k == T_IDENT && !kwAt(s) && skipQualified(s) == e) {
+    u32 last = s;
+    CxxScope* sc = nullptr;
+    while (toks[last + 1].k == C_DCOLON) {
+      sc = sc ? cxxLookupScopeIn(sc, toks[last].s) : cxxLookupScope(toks[last].s);
+      last += 2;
+    }
+    Ent* c = sc ? cxxLookupInScope(sc, toks[last].s, false) : cxxLookupName(toks[last].s);
+    if (c && c->k == Ent::VarTmpl && c->vtmpl && !c->vtmpl->typeTok) {
+      Vec<Pair<u32, u32>> args;
+      cxxSplitAngleArgs(last + 1, args);
+      Vec<Sym> texts;
+      for (const auto& a : args) {
+        StrBuf t;
+        cxxTokText(a.first, a.second, map, t);
+        texts.push(t.intern());
+      }
+      return cxxNormalConcept(c->vtmpl, texts, out);
+    }
+  }
+  // atomic: the same expression with the same parameter mapping
+  StrBuf id;
+  id.putU64(s);
+  for (u32 t = s; t < e; t++)
+    if (toks[t].k == T_IDENT)
+      for (const auto& m : map)
+        if (m.first == toks[t].s)
+          cxxTokText(t, t + 1, map, id);
+  out.push(Constraint{0, 0, 0, id.intern()});
+  return out.n - 1;
+}
+
+u32 CParser::cxxNormalConcept(CxxVarTmpl* c, const Vec<Sym>& args, Vec<Constraint>& out) {
+  Vec<Pair<Sym, Sym>> map;
+  for (u32 i = 0; i < c->params.n && i < args.n; i++) {
+    StrBuf t;
+    t.put(S(args[i]));
+    for (u32 k = i + 1; c->params[i].isPack && k < args.n; k++)
+      t.put(S(args[k]));
+    map.push(makePair(c->params[i].name, t.intern()));
+  }
+  return cxxNormal(c->initTok, cxxFindTop(T_SEMI, c->initTok, toks.n), map, out);
+}
+
+// whether q holds wherever all of todo and the atoms known do
+static bool implies(const Vec<Constraint>& cs, Vec<u32>& todo, Vec<Sym>& known, u32 q) {
+  if (!todo.n) {
+    auto holds = [&](auto& self, u32 i) -> bool {
+      const Constraint& c = cs[i];
+      if (c.op)
+        return c.op == T_ANDAND ? self(self, c.l) && self(self, c.r) : self(self, c.l) || self(self, c.r);
+      for (Sym s : known)
+        if (s == c.atom)
+          return true;
+      return false;
+    };
+    return holds(holds, q);
+  }
+  u32 i = todo.back(), n = todo.n, nk = known.n;
+  const Constraint c = cs[i];
+  todo.pop();
+  bool ok = true;
+  for (u32 side = 0; ok && side < (c.op == T_OROR ? 2 : 1); side++) {
+    if (!c.op)
+      known.push(c.atom);
+    else
+      todo.push(side ? c.r : c.l);
+    if (c.op == T_ANDAND)
+      todo.push(c.r);
+    ok = implies(cs, todo, known, q);
+    known.resize(nk);
+    todo.resize(n - 1);
+  }
+  todo.push(i);
+  return ok;
+}
+
+// below 0 where a's constraints, those of its parameters and its requires-clause, are the stronger ones
+i32 CParser::cxxCmpConstraints(const Vec<CxxTmplParam>* pa, u32 ra, const Vec<CxxTmplParam>* pb, u32 rb) {
+  Vec<Constraint> cs;
+  auto normal = [&](const Vec<CxxTmplParam>* ps, u32 req) {
+    Vec<Pair<Sym, Sym>> map;
+    u32 all = 0;
+    auto add = [&](u32 c) {
+      if (all)
+        cs.push(Constraint{T_ANDAND, all - 1, c, 0});
+      all = cs.n;
+    };
+    for (u32 i = 0; ps && i < ps->n; i++)
+      if ((*ps)[i].name)
+        map.push(makePair((*ps)[i].name, strtab.internf("$%u", i)));
+    for (u32 i = 0; ps && i < ps->n; i++)
+      if (const CxxTmplParam& p = (*ps)[i]; p.conceptTmpl) {
+        Vec<Sym> args;
+        args.push(strtab.internf(" $%u", i));
+        Vec<Pair<u32, u32>> more;
+        if (p.conceptArgsStart)
+          cxxSplitAngleArgs(p.conceptArgsStart, more);
+        for (const auto& a : more) {
+          StrBuf t;
+          cxxTokText(a.first, a.second, map, t);
+          args.push(t.intern());
+        }
+        add(cxxNormalConcept(p.conceptTmpl, args, cs));
+      }
+    if (req) {
+      TokPos sv = savePos();
+      at = req - 1;
+      cxxSkipRequiresClause();
+      u32 e = at;
+      restorePos(sv);
+      add(cxxNormal(req, e, map, cs));
+    }
+    return all;
+  };
+  u32 a = normal(pa, ra), b = normal(pb, rb);
+  if (!a || !b)
+    return a ? -1 : b ? 1
+                      : 0;
+  auto subsumes = [&](u32 x, u32 y) {
+    Vec<u32> todo;
+    Vec<Sym> known;
+    todo.push(x - 1);
+    return implies(cs, todo, known, y - 1);
+  };
+  return (i32)subsumes(b, a) - (i32)subsumes(a, b);
+}
+
+// --- operators ([over.match.oper]) ---
+
+// the operand of a built-in operator x becomes; a class by its one conversion to a scalar
+CParser::Conv CParser::cxxBuiltinOperand(Expr* x, bool cond) {
+  Conv c;
+  Type* t = x->ty->unqual();
+  if (t->kind == Type::Struct && !findMemberPtr(t)) {
+    Vec<CxxFunc*> fns;
+    cxxConvFns((CStruct*)t->sd, types.tbool, fns, x->loc);
+    for (CxxFunc* f : fns) {
+      Type* r = f->retTy->unqual();
+      if (!isScalar(r) || (f->isExplicit && !(cond && r->kind == Type::Bool)) || (x->cConst && !f->isConstMethod))
+        continue;
+      if (c.conv)
+        return Conv();
+      c.kind = Conv::User;
+      c.conv = f;
+      c.from = r;
+      c.to = promoted(r);
+    }
+    return c;
+  }
+  if (!isScalar(t) && !findMemberPtr(t) && t->kind != Type::Array && !isFnType(t))
+    return c;
+  c.kind = Conv::Std;
+  c.from = t;
+  c.to = isScalar(t) ? promoted(t) : t;
+  c.rank = c.to == t ? Conv::Exact : Conv::Promotion;
+  return c;
+}
+
+// the call of the best declared operator, also through == and <=> by the C++20
+// rules; null for the built-in one, class operands are then converted
+Expr* CParser::cxxOperator(const char* name, Expr** ops, u32 n, const Loc& l, u16 op, bool post) {
+  if (!cxx)
+    return nullptr;
+  bool cls = false, en = false;
+  for (u32 i = 0; i < n; i++) {
+    cls |= ops[i]->ty->kind == Type::Struct && !findMemberPtr(ops[i]->ty);
+    en |= ops[i]->ty->ed != nullptr;
+    if (isBraces(ops[i]))
+      cxxListElems(ops[i]);
+    if (ops[i]->ty->kind == Type::Struct)
+      cxxComplete((CStruct*)ops[i]->ty->sd, l);
+  }
+  if (!cls && !en)
+    return nullptr;
+  Vec<CxxMatch> v;
+  Vec<CxxTmplArg> none;
+  // the candidates of the operator o for x and, with two operands, y
+  auto collect = [&](const char* o, Expr* x, Expr* y, u8 rev) {
+    Sym s = strtab.intern(o);
+    Vec<Expr*> args;
+    args.push(x);
+    if (y)
+      args.push(y);
+    if (post)
+      args.push(num(0, types.ti32, l));
+    for (u32 member = 0; member < 2; member++) {
+      Vec<CxxFunc*> fns;
+      Vec<CxxFuncTmpl*> tmpls;
+      Vec<Expr*> as;
+      Vec<bool> lv, cs;
+      if (member && x->ty->kind != Type::Struct)
+        break;
+      if (member)
+        cxxCollectMethods((CStruct*)x->ty->sd, s, fns, &tmpls);
+      else
+        cxxCollectFreeOps(s, x->ty, y ? y->ty : nullptr, fns, &tmpls);
+      for (u32 i = member; i < args.n; i++) {
+        as.push(args[i]);
+        lv.push(isLval(args[i]));
+        cs.push((bool)args[i]->cConst);
+      }
+      cxxAddInstances(tmpls, none, as, l, true, false, fns);
+      for (CxxFunc* f : fns) {
+        if (!member && !cls) {
+          // [over.match.oper]/3.2: functions with a parameter of the enumeration
+          bool of = false;
+          for (const CxxParam& p : f->params)
+            of |= p.ty->ed != nullptr;
+          if (!of)
+            continue;
+        }
+        Conv obj;
+        if (member)
+          obj = cxxObjConv(f, x->ty->unqual(), isLval(x), x->cConst, x->ty->vol);
+        if (member && f->member == MK_STATIC)
+          continue;
+        u32 had = v.n;
+        cxxAddMatch(f, as, lv, cs, member ? &obj : nullptr, false, v);
+        if (v.n > had) {
+          v.back().rev = rev;
+          if (rev > 1 && v.back().seq.n == 2)
+            std::swap(v.back().seq[0], v.back().seq[1]);
+        }
+      }
+    }
+  };
+  Expr *a = ops[0], *b = n > 1 ? ops[1] : nullptr;
+  bool rel = op == T_LT || op == T_LE || op == T_GT || op == T_GE;
+  collect(name, a, b, 0);
+  if (n > 1 && (cxxStd >= 2020 || !v.n)) {
+    const char* other = op == T_EQ || op == T_NE ? "operator==" : rel || op == (Tok)C_SPACESHIP ? "operator<=>"
+                                                                                                : nullptr;
+    if (other) {
+      if (op == T_NE || rel)
+        collect(other, a, b, 1);
+      collect(other, b, a, 2);
+    }
+  }
+  if (!v.n && !cls)
+    return nullptr;
+  bool special = n == 1 && op == T_AMP, assigns = n > 1 && op >= T_PLUSEQ && std::string_view(name).back() == '=' && !rel && op != T_EQ && op != T_NE;
+  if (op == T_COMMA)
+    special = true;
+  if (!special) {
+    CxxMatch m;
+    m.cf = nullptr;
+    m.args = n;
+    bool ok = true;
+    for (u32 i = 0; ok && i < n; i++) {
+      Conv c;
+      if (!i && (assigns || post || (n == 1 && (op == C_INC || op == C_DEC))))
+        c.kind = ops[i]->ty->kind == Type::Struct ? Conv::None : Conv::Std;
+      else
+        c = cxxBuiltinOperand(ops[i], op == T_BANG || op == T_ANDAND || op == T_OROR);
+      ok = c.kind;
+      m.seq.push(c);
+    }
+    // a scoped enumeration has only comparisons with itself
+    for (u32 i = 0; i < n; i++)
+      if (ops[i]->ty->ed && enumOf(ops[i]->ty)->scoped)
+        ok = false;
+    if (ok)
+      v.push(std::move(m));
+  }
+  i32 best = cxxBest(v);
+  if (best == -2) {
+    // of a declared and the built-in one the declared
+    if (v.back().cf)
+      cError(l, "call to '%s' is ambiguous", name);
+    v.pop();
+    best = cxxBest(v);
+    if (best == -2)
+      cError(l, "call to '%s' is ambiguous", name);
+  }
+  if (best < 0)
+    return nullptr;
+  const CxxMatch& m = v[(u32)best];
+  if (!m.cf) {
+    for (u32 i = 0; i < n; i++)
+      if (m.seq[i].conv)
+        ops[i] = cxxTryConvOp(ops[i], m.seq[i].from, true, l);
+    return nullptr;
+  }
+  Expr *x = m.rev > 1 ? b : a, *y = m.rev > 1 ? a : b;
+  Vec<Expr*> args;
+  Vec<Stmt*> pre;
+  Expr* self = nullptr;
+  if (m.cf->member == MK_METHOD) {
+    Type* t = x->ty->unqual();
+    self = isLval(x) ? addrOf(x, types.ptr(t)) : cxxBindRef(x, t, true, pre, l);
+  } else {
+    args.push(x);
+  }
+  if (y)
+    args.push(y);
+  if (post)
+    args.push(num(0, types.ti32, l));
+  if (m.cf->tmpl && !m.cf->defined && (m.cf->bodyTok || m.cf->initListTok))
+    cxxDefineTmplFuncBody(m.cf);
+  u8 rev = m.rev;
+  Expr* r = cxxCallFunc(m.cf, self, args, l);
+  if (pre.n)
+    r = seq(pre, r);
+  if (!rev)
+    return r;
+  if (op == T_NE)
+    return unary(T_BANG, r, l);
+  if (!rel && op != (Tok)C_SPACESHIP)
+    return r;
+  Expr* zero = num(0, types.ti32, l);
+  return rev > 1 ? binary((Tok)op, zero, r, l) : binary((Tok)op, r, zero, l);
+}
+}  // namespace rivr_c

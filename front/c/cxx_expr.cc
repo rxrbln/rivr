@@ -103,7 +103,7 @@ Expr* CParser::unary(Tok op, Expr* e, const Loc& l) {
                                                : op == T_TILDE  ? "operator~"
                                                                 : nullptr;
     if (on)
-      if (Expr* ov = cxxTryUnaryOp(on, e, false, l))
+      if (Expr* ov = cxxOperator(on, &e, 1, l, op))
         return ov;
   }
   if (Type* ce = complexElemOf(e->ty)) {
@@ -438,9 +438,12 @@ Expr* CParser::assignment() {
   }
   at++;
   Expr* r = assignment();
-  if (cxx)
-    if (Expr* ov = cxxTryBinaryOp(rawOp, l, r, at_))
+  if (cxx) {
+    Expr* ops[] = {l, r};
+    if (Expr* ov = cxxOperator(tokToOpName(rawOp), ops, countof(ops), at_, rawOp))
       return ov;
+    r = ops[1];
+  }
   return update(op, l, r, false, at_);
 }
 
@@ -627,7 +630,7 @@ Expr* CParser::unaryExpr() {
     at++;
     Expr* e = unaryExpr();
     if (cxx)
-      if (Expr* ov = cxxTryUnaryOp(isInc ? "operator++" : "operator--", e, false, l))
+      if (Expr* ov = cxxOperator(isInc ? "operator++" : "operator--", &e, 1, l, isInc ? C_INC : C_DEC))
         return ov;
     return update(op, e, num(1, types.ti32, l), false, l);
   }
@@ -668,8 +671,8 @@ Expr* CParser::unaryExpr() {
   case T_STAR: {
     at++;
     Expr* e = castExpr();
-    if (cxx && e->ty->plain()->kind == Type::Struct)
-      if (Expr* ov = cxxTryUnaryOp("operator*", e, false, l))
+    if (cxx)
+      if (Expr* ov = cxxOperator("operator*", &e, 1, l, T_STAR))
         return ov;
     e = rv(e);
     if (e->ty->kind == Type::Fn)
@@ -828,12 +831,13 @@ Expr* CParser::postfix(Expr* e) {
       bool arrow = k() == C_ARROW;
       at++;
       if (cxx && accept(T_STAR)) {
-        Expr* pm = castExpr();
-        if (Expr* ov = arrow ? cxxTryBinaryOp(C_ARROW, e, pm, l) : nullptr) {
+        Expr* ops[] = {e, castExpr()};
+        if (Expr* ov = arrow ? cxxOperator("operator->*", ops, countof(ops), l, C_ARROW) : nullptr) {
           e = ov;
           break;
         }
-        pm = rv(pm);
+        e = ops[0];
+        Expr* pm = rv(ops[1]);
         if (!findMemberPtr(pm->ty))
           cError(l, "right operand of '%s*' is not a pointer to member", arrow ? "->" : ".");
         Vec<Stmt*> pre;
@@ -954,8 +958,8 @@ Expr* CParser::postfix(Expr* e) {
     case C_DEC: {
       bool isInc = k() == C_INC;
       at++;
-      if (cxx && e->ty->plain()->kind == Type::Struct) {
-        if (Expr* ov = cxxTryUnaryOp(isInc ? "operator++" : "operator--", e, true, l)) {
+      if (cxx) {
+        if (Expr* ov = cxxOperator(isInc ? "operator++" : "operator--", &e, 1, l, isInc ? C_INC : C_DEC, true)) {
           e = ov;
           break;
         }
@@ -2829,228 +2833,6 @@ Expr* CParser::primary() {
   cError(l, "'%s' is not declared", S(t.s));
 }
 
-void CParser::cxxBraceElems(const Expr* arg, Vec<Expr*>& es) {
-  TokPos sv = savePos();
-  at = (u32)arg->ival;
-  unevalDepth++;
-  expect(T_LBRACE);
-  cxxParseArgList(es, nullptr, nullptr, T_RBRACE);
-  unevalDepth--;
-  restorePos(sv);
-}
-
-// the conversion of {..} to a parameter [over.ics.list]
-i32 CParser::cxxRankList(Expr* arg, const CxxParam& p) {
-  if (p.isRef && !p.isConst && !p.isRvalRef)
-    return -1;
-  Type* to = p.ty->plain();
-  Vec<Expr*> es;
-  cxxBraceElems(arg, es);
-  auto rank = [&](Expr* e, Type* t) {
-    CxxParam q;
-    q.ty = t;
-    return cxxRankArg(e, isLval(e), (bool)e->cConst, q);
-  };
-  auto all = [&](Type* t) {
-    for (Expr* e : es)
-      if (rank(e, t) < 0)
-        return -1;
-    return 1;
-  };
-  if (to->kind == Type::Array)
-    return to->len && es.n > to->len ? -1 : all(to->elem->plain());
-  if (to->kind != Type::Struct || findMemberPtr(to))
-    return es.n > 1 ? -1 : es.n ? rank(es[0], to)
-                                : 0;
-  needComplete(to, arg->loc);
-  CStruct* cs = (CStruct*)to->sd;
-  if (isInitList(cs))
-    return all(cs->tmplArgs[0].ty->plain());
-  i32 user = p.isRef && !p.isRvalRef ? 6 : 5;
-  if (es.n == 1 && es[0]->ty->plain()->kind == Type::Struct && rank(es[0], to) >= 0)
-    return user;
-  if (!cs->hasUserCtor) {
-    // the elements in their order, braces may be omitted
-    u32 i = 0;
-    auto fits = [&](auto& self, Type* t, bool top) -> bool {
-      if (i == es.n)
-        return true;
-      CStruct* c = t->kind == Type::Struct && !findMemberPtr(t) ? (CStruct*)t->sd : nullptr;
-      if (!top && rank(es[i], t) >= 0)
-        return ++i;
-      if (!top && isBraces(es[i]))
-        return false;
-      if (t->kind == Type::Array) {
-        for (u64 k = 0; k < t->len && i < es.n; k++)
-          if (!self(self, t->elem->plain(), false))
-            return false;
-        return true;
-      }
-      if (!c || c->hasUserCtor || c->hasVptr)
-        return false;
-      bool any = false;
-      for (const Member_& mb : c->members)
-        if (takesInit(mb) && !(c->isUnion && any)) {
-          any = true;
-          if (!self(self, mb.ty->plain(), false))
-            return false;
-        }
-      return true;
-    };
-    return fits(fits, to, true) && i == es.n ? user : -1;
-  }
-  if (!es.n && cs->defCtor)
-    return user;
-  Vec<bool> lv, cnst;
-  for (Expr* e : es) {
-    lv.push(isLval(e));
-    cnst.push((bool)e->cConst);
-  }
-  for (const CxxFunc* c : cs->ctors)
-    if (c->params.n && (c->params.n == 1 || c->params[1].defStart) && c->params[0].ty->plain()->kind == Type::Struct &&
-        isInitList((CStruct*)c->params[0].ty->plain()->sd) && rank(arg, c->params[0].ty) >= 0)
-      return user;
-  Vec<CxxTmplArg> none;
-  return cxxResolveCall(cs->ctors, cs->ctorTmpls, none, false, es, lv, cnst, arg->loc, S(cs->name), true) ? user : -1;
-}
-
-i32 CParser::cxxRankArg(Expr* arg, bool argLval, bool argConst, const CxxParam& p, CStruct* skipConvCtorFor) {
-  if (isBraces(arg))
-    return cxxRankList(arg, p);
-  if (arg->k == EK::Name && arg->ty->kind == Type::Void) {
-    if (Ent* ts = getExprTmplSet(arg)) {
-      if (cxxResolveTmplFnPtr(ts, p.ty, arg->loc))
-        return 0;
-      return -1;
-    }
-  }
-  Type* from = arg->ty->unqual();
-  Type* to = p.ty->unqual();
-  if (from != to && memberPtrs.n) {
-    const MemberPtrInfo *mf = findMemberPtr(from), *mt = findMemberPtr(to);
-    if (mt && p.isRef && !p.isConst && !p.isRvalRef)
-      return -1;
-    if (mt)
-      return mf ? (isBaseOf(mf->cls, mt->cls) && mf->elem == mt->elem ? 3 : -1) : isNullConst(arg) ? 3
-                                                                                                   : -1;
-    if (mf && to->kind != Type::Struct)
-      return to->kind == Type::Bool ? 4 : -1;
-  }
-  bool decayed = false;
-  if (from->kind == Type::Array && !(p.isRef && to->kind == Type::Array)) {
-    from = types.ptr(full(from, argConst)->elem);
-    decayed = true;
-  }
-  if (from != to && ((from->ed && enumOf(from)->scoped) || to->ed) && from->kind != Type::Struct)
-    return to->kind == Type::Struct && cxxHasConvCtor((CStruct*)to->sd, arg, argLval, argConst, false) ? 4 : -1;
-  if (p.isRef) {
-    if (p.isRvalRef) {
-      if (argLval)
-        return -1;
-      if (from == to)
-        return 0;
-      if (from->kind == Type::Struct && to->kind == Type::Struct && isBaseOf((CStruct*)to->sd, (CStruct*)from->sd))
-        return 4;
-      if (isScalar(from) && isScalar(to) && !(from->isFloat() && isPtr(to)) && !(isPtr(from) && to->isFloat())) {
-        if (isPtr(to) && !isPtr(from) && !isNullConst(arg))
-          return -1;
-        if (isPtr(from) && !isPtr(to) && to->kind != Type::Bool)
-          return -1;
-        return 4;
-      }
-      return -1;
-    }
-    if (from == to) {
-      if (!p.isConst) {
-        if ((!argLval && !(arg->k == EK::Name && arg->fn)) || argConst)
-          return -1;
-        return 0;
-      }
-      return (argLval || (arg->k == EK::Name && arg->fn)) ? 0 : 1;
-    }
-    if (from->kind == Type::Struct && to->kind == Type::Struct) {
-      i32 bd = baseDepth((CStruct*)from->sd, (CStruct*)to->sd);
-      if (bd > 0) {
-        if (!p.isConst && (!argLval || argConst))
-          return -1;
-        return 4 + bd * 2 + ((argLval && !argConst && !p.isConst) ? 0 : 1);
-      }
-    }
-    if (!p.isConst)
-      return -1;
-    // const T& can bind to temporary via standard or user-defined conversion
-    if (isScalar(from) && isScalar(to) && !(from->isFloat() && isPtr(to)) && !(isPtr(from) && to->isFloat())) {
-      if (isPtr(to) && !isPtr(from) && !isNullConst(arg))
-        return -1;
-      if (isPtr(from) && !isPtr(to) && to->kind != Type::Bool)
-        return -1;
-      return 4;
-    }
-    if (from->kind == Type::Struct && to->kind == Type::Struct) {
-      i32 bd = baseDepth((CStruct*)from->sd, (CStruct*)to->sd);
-      if (bd > 0)
-        return 4 + bd * 2;
-    }
-    if (from->kind == Type::Struct && cxxHasConvOp((CStruct*)from->sd, to, false))
-      return 4;
-    if (to->kind == Type::Struct && (CStruct*)to->sd != skipConvCtorFor &&
-        cxxHasConvCtor((CStruct*)to->sd, arg, argLval, argConst, false))
-      return 4;
-    return -1;
-  }
-  if (from == to)
-    return decayed ? 1 : 0;
-  if (isNullptr(to))
-    return isNullConst(arg) ? 3 : -1;
-  if (isPtr(to) && (isNullConst(arg) || isNullptr(from)))
-    return 3;
-  if (isNullptr(from) && to->kind != Type::Struct)
-    return -1;
-  if (isPtr(from) && isPtr(to)) {
-    if (cxxComposite(from, to, false) == to)
-      return 1;
-    if (from->kind != Type::Ptr || to->kind != Type::Ptr || (from->elem->isConst() && !to->elem->isConst()) ||
-        (from->elem->vol && !to->elem->vol))
-      return -1;
-    Type *fe = from->elem->plain(), *te = to->elem->plain();
-    if (te->kind == Type::Void && !te->elem)
-      return 3;
-    if (fe->kind == Type::Struct && te->kind == Type::Struct) {
-      i32 bd = baseDepth((CStruct*)fe->sd, (CStruct*)te->sd);
-      if (bd > 0)
-        return 4 + bd * 2;
-    }
-    return -1;
-  }
-  if (isPtr(from) && to->kind == Type::Bool)
-    return 3;
-  if (from->kind == Type::Struct && to->kind == Type::Struct) {
-    i32 bd = baseDepth((CStruct*)from->sd, (CStruct*)to->sd);
-    if (bd > 0)
-      return 4 + bd * 2;
-  }
-  if (from->kind == Type::Struct && cxxHasConvOp((CStruct*)from->sd, to, false))
-    return 4;
-  if (to->kind == Type::Struct && cxxHasConvCtor((CStruct*)to->sd, arg, argLval, argConst, false))
-    return 4;
-  if (from->kind == Type::Struct || to->kind == Type::Struct || from->kind == Type::Void || to->kind == Type::Void)
-    return -1;
-  if (isPtr(from) || isPtr(to))
-    return -1;
-  // Numeric promotions vs standard conversions
-  if (from->ed)
-    return to == enumOf(from)->promo ? 2 : 3;
-  if ((from->kind == Type::Bool || (from->isInt() && from->bits < 32)) && to == types.ti32)
-    return 2;
-  if (from->id.rank >= 4 && from->isInt() && from->bits == 32 && to == (from->sign ? types.ti32 : types.tu32))
-    return 2;
-  if (from == types.tf32 && to == types.tf64)
-    return 2;
-  if (isScalar(from) && isScalar(to))
-    return 3;
-  return -1;
-}
-
 CxxFunc* CParser::tryInstConvOp(CxxFuncTmpl* ft, Type* to, const Loc& l) {
   Vec<CxxTmplArg> targs;
   CxxTmplArg ta;
@@ -3878,8 +3660,9 @@ Expr* CParser::cxxDeleteExpr(const Loc& l) {
   if (p->k == EK::Null)
     return zero(types.tvoid, l);
   if (p->ty->plain()->kind != Type::Ptr) {
-    if (p->ty->plain()->kind == Type::Struct && cxxHasConvOp((CStruct*)p->ty->plain()->sd, types.ptr(types.tvoid), false))
-      p = convert(p, types.ptr(types.tvoid), "delete");
+    Conv c = cxxBuiltinOperand(p, false);
+    if (c.conv && c.from->kind == Type::Ptr)
+      p = cxxTryConvOp(p, c.from, false, l);
     else
       cError(l, "delete operand must be a pointer");
   }
@@ -4185,7 +3968,8 @@ void CParser::cxxRangeFor(const Loc& l, u32 colonPos, Vec<Stmt*>& out) {
   loop->e = isTrue(binary(T_NE, nameOf(itV, l), nameOf(endV, l), l));
   // Step: ++it
   if (itTy->kind == Type::Struct) {
-    Expr* inc = cxxTryUnaryOp("operator++", nameOf(itV, l), false, l);
+    Expr* it = nameOf(itV, l);
+    Expr* inc = cxxOperator("operator++", &it, 1, l, C_INC);
     if (!inc)
       cError(l, "iterator type %s has no operator++", tn(itTy));
     loop->else_ = effect(inc);
@@ -4197,7 +3981,8 @@ void CParser::cxxRangeFor(const Loc& l, u32 colonPos, Vec<Stmt*>& out) {
   Vec<Stmt*> lb;
   Expr* elemE = nullptr;
   if (itTy->kind == Type::Struct) {
-    elemE = cxxTryUnaryOp("operator*", nameOf(itV, l), false, l);
+    Expr* it = nameOf(itV, l);
+    elemE = cxxOperator("operator*", &it, 1, l, T_STAR);
     if (!elemE)
       cError(l, "iterator type %s has no operator*", tn(itTy));
   } else {

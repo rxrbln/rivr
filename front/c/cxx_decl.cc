@@ -674,19 +674,10 @@ Expr* CParser::cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l)
   to = to->unqual();
   CStruct* from = (CStruct*)e->ty->plain()->sd;
   needComplete(from->ty, l);
-  CxxFunc* best = cxxFindConvOp(from, to, allowExplicit);
-  if (!best && from->convOpTmpls.n) {
-    for (u32 ci = 0; ci < from->convOpTmpls.n; ci++) {
-      CxxFuncTmpl* ft = from->convOpTmpls[ci];
-      if (!ft->params.n || !ft->params[0].isType)
-        continue;
-      CxxFunc* inst = tryInstConvOp(ft, to, l);
-      if (inst && (!inst->isExplicit || allowExplicit)) {
-        best = inst;
-        break;
-      }
-    }
-  }
+  CxxParam p;
+  p.ty = to;
+  Conv second;
+  CxxFunc* best = cxxConvFn(e, isLval(e), e->cConst, p, allowExplicit, second);
   if (!best)
     return nullptr;
   Vec<Stmt*> pre;
@@ -2965,13 +2956,13 @@ bool CParser::cxxInitFrom(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, Vec<S
     Vec<Expr*> args;
     for (Expr* a : t->args)
       args.push(a);
-    cxxConstruct(d, objPtr, args, l, out, isBaseSubobj, t->braced, vtt);
+    cxxConstruct(d, objPtr, args, l, out, isBaseSubobj, t->braced, vtt, t->ctor);
   }
   return true;
 }
 
 void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out,
-                           bool isBaseSubobj, bool fromBraced, Expr* vtt) {
+                           bool isBaseSubobj, bool fromBraced, Expr* vtt, CxxFunc* ctor) {
   if (d->deferredBodyTok && !d->instantiating)
     needComplete(d->ty, l);
   else if (d->tmpl && !complete(d->ty) && !d->instantiating)
@@ -3001,7 +2992,7 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
           ep.ty = il->tmplArgs[0].ty->unqual();
           bool allConv = true;
           for (Expr* a : args)
-            allConv &= (a->k == EK::Block && !a->st && a->ty->kind == Type::Void) || cxxRankArg(a, isLval(a), (bool)a->cConst, ep) >= 0;
+            allConv &= cxxConvSeq(a, isLval(a), a->cConst, ep).kind != Conv::None;
           if (!allConv)
             continue;
           Vec<Expr*> cargs;
@@ -3037,7 +3028,8 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
       cs.push((bool)a->cConst);
     }
     Vec<CxxTmplArg> noExpl;
-    CxxFunc* ctor = cxxResolveCall(d->ctors, d->ctorTmpls, noExpl, false, args, lv, cs, l, S(d->name), true);
+    if (!ctor)
+      ctor = cxxResolveCall(d->ctors, d->ctorTmpls, noExpl, false, args, lv, cs, l, S(d->name), true);
     if (ctor) {
       // the result of a conversion function is the object
       if (args.n == 1 && (ctor == d->copyCtor || ctor == d->moveCtor) && args[0]->ty->plain() != d->ty &&
@@ -3112,7 +3104,7 @@ void CParser::cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, 
         cError(l, "reference member '%s' requires one initializer", S(mb->name));
       out.push(store(p, cxxBindRef(args[i++], mb->ty, mb->isConst, out, l, mb->isRvalRef)));
     } else {
-      cxxElement(p, mb->ty->plain(), mb->isBase, args, i, l, out);
+      cxxElement(p, mb->ty->unqual(), mb->isBase, args, i, l, out);
     }
     if (built)
       out.push(store(nameOf(built, l), num(++done == elems.n ? 0 : done, tuintptr(), l)));
@@ -3146,7 +3138,7 @@ void CParser::cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u3
     needComplete(t, l);
     CxxParam to;
     to.ty = t;
-    if (cxxRankArg(a, isLval(a), (bool)a->cConst, to) < 0) {
+    if (!cxxConvSeq(a, isLval(a), a->cConst, to).kind) {
       cxxAggregate(cs, p, args, i, l, out);
       return;
     }
@@ -3258,10 +3250,14 @@ void CParser::cxxDestructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l
 }
 
 // the named object v from args: what an initializer_list refers to lives as long
-void CParser::cxxConstructVar(Var* v, Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out, bool braced) {
+void CParser::cxxConstructVar(Var* v, Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out, bool braced, bool copy) {
   CStruct* cs = (CStruct*)v->ty->plain()->sd;
   TempsOf temps(*this, true, v->global);
-  cxxConstruct(cs, addrOf(nameOf(v, l), types.ptr(cs->ty)), args, l, out, false, braced);
+  Expr* p = addrOf(nameOf(v, l), types.ptr(cs->ty));
+  if (copy)
+    cxxCopyConstruct(cs, p, args[0], l, out);
+  else
+    cxxConstruct(cs, p, args, l, out, false, braced);
 }
 
 // std::initializer_list of the type of args
@@ -3763,162 +3759,6 @@ void CParser::mangleTmplArgOne(StrBuf& b, const CxxTmplArg& a, MangleSubs* subs)
   }
 }
 
-Expr* CParser::cxxTryBinaryOp(u16 op, Expr* a, Expr* b, const Loc& l) {
-  if (!cxx)
-    return nullptr;
-  Type *ta = a->ty->unqual(), *tb = b->ty->unqual();
-  bool isEnumOnly = ta->kind != Type::Struct && tb->kind != Type::Struct;
-  if (isEnumOnly && !ta->ed && !tb->ed)
-    return nullptr;
-  const char* opName = tokToOpName(op);
-  if (!opName)
-    return nullptr;
-  Sym opSym = strtab.intern(opName);
-  if (ta->kind == Type::Struct)
-    needComplete(ta, l);
-  if (tb->kind == Type::Struct)
-    needComplete(tb, l);
-  // 1. Check member operator on lhs
-  if (ta->kind == Type::Struct) {
-    Vec<CxxFunc*> mcands;
-    Vec<CxxFuncTmpl*> mftmpls;
-    cxxCollectMethods((CStruct*)ta->sd, opSym, mcands, &mftmpls);
-    if (mcands.n || mftmpls.n) {
-      Vec<Expr*> margs;
-      margs.push(b);
-      Vec<bool> lv, cs;
-      lv.push(isLval(b));
-      cs.push((bool)b->cConst);
-      Vec<CxxTmplArg> noExpl;
-      if (CxxFunc* cf = cxxResolveCall(mcands, mftmpls, noExpl, false, margs, lv, cs, l, opName, true, a->cConst)) {
-        Vec<Stmt*> pre;
-        Expr* thisPtr = isLval(a) ? addrOf(a, types.ptr(ta)) : cxxBindRef(a, ta, true, pre, l);
-        Expr* res = cxxCallFunc(cf, thisPtr, margs, l);
-        return pre.n ? seq(pre, res) : res;
-      }
-    }
-  }
-  // 2. Check free operator(a, b)
-  Vec<CxxFunc*> fcands;
-  Vec<CxxFuncTmpl*> fftmpls;
-  cxxCollectFreeOps(opSym, ta, tb, fcands, isEnumOnly ? nullptr : &fftmpls);
-  if (isEnumOnly) {
-    Vec<CxxFunc*> ecands;
-    for (CxxFunc* cf : fcands) {
-      bool hasEnumParam = false;
-      for (const CxxParam& p : cf->params)
-        if (p.ty->ed)
-          hasEnumParam = true;
-      if (hasEnumParam)
-        ecands.push(cf);
-    }
-    fcands = std::move(ecands);
-  }
-  if (fcands.n || fftmpls.n) {
-    Vec<Expr*> fargs;
-    fargs.push(a);
-    fargs.push(b);
-    Vec<bool> lv, cs;
-    lv.push(isLval(a));
-    lv.push(isLval(b));
-    cs.push((bool)a->cConst);
-    cs.push((bool)b->cConst);
-    Vec<CxxTmplArg> noExpl;
-    if (CxxFunc* cf = cxxResolveCall(fcands, fftmpls, noExpl, false, fargs, lv, cs, l, opName, true))
-      return cxxCallFunc(cf, nullptr, fargs, l);
-  }
-  // C++20 [over.match.oper]: reversed candidate operator==(b, a)
-  if (op == T_EQ) {
-    if (tb->kind == Type::Struct) {
-      Vec<CxxFunc*> mcands;
-      Vec<CxxFuncTmpl*> mftmpls;
-      cxxCollectMethods((CStruct*)tb->sd, opSym, mcands, &mftmpls);
-      if (mcands.n || mftmpls.n) {
-        Vec<Expr*> margs;
-        margs.push(a);
-        Vec<bool> lv, cs;
-        lv.push(isLval(a));
-        cs.push((bool)a->cConst);
-        Vec<CxxTmplArg> noExpl;
-        if (CxxFunc* cf =
-                cxxResolveCall(mcands, mftmpls, noExpl, false, margs, lv, cs, l, opName, true, b->cConst)) {
-          Vec<Stmt*> pre;
-          Expr* thisPtr = isLval(b) ? addrOf(b, types.ptr(tb)) : cxxBindRef(b, tb, true, pre, l);
-          Expr* res = cxxCallFunc(cf, thisPtr, margs, l);
-          return pre.n ? seq(pre, res) : res;
-        }
-      }
-    }
-    if (fcands.n || fftmpls.n) {
-      Vec<Expr*> rargs;
-      rargs.push(b);
-      rargs.push(a);
-      Vec<bool> lv, cs;
-      lv.push(isLval(b));
-      lv.push(isLval(a));
-      cs.push((bool)b->cConst);
-      cs.push((bool)a->cConst);
-      Vec<CxxTmplArg> noExpl;
-      if (CxxFunc* cf = cxxResolveCall(fcands, fftmpls, noExpl, false, rargs, lv, cs, l, opName, true))
-        return cxxCallFunc(cf, nullptr, rargs, l);
-    }
-  }
-  // C++20 [over.match.oper]: synthesize a != b as !(a == b), and a @ b as (a <=> b) @ 0
-  if (op == T_NE) {
-    if (Expr* eq = cxxTryBinaryOp(T_EQ, a, b, l))
-      return unary(T_BANG, eq, l);
-  }
-  if (op == T_LT || op == T_LE || op == T_GT || op == T_GE) {
-    if (Expr* cmp = cxxTryBinaryOp(C_SPACESHIP, a, b, l))
-      return binary((Tok)op, cmp, num(0, types.ti32, l), l);
-  }
-  return nullptr;
-}
-
-Expr* CParser::cxxTryUnaryOp(const char* opName, Expr* a, bool postIncDec, const Loc& l) {
-  if (!cxx)
-    return nullptr;
-  Type* ta = a->ty->plain();
-  if (ta->kind != Type::Struct && !a->ty->ed)
-    return nullptr;
-  Sym opSym = strtab.intern(opName);
-  Vec<CxxFunc*> mcands;
-  if (ta->kind == Type::Struct)
-    cxxCollectMethods((CStruct*)ta->sd, opSym, mcands);
-  if (mcands.n) {
-    Vec<Expr*> margs;
-    Vec<bool> lv, cs;
-    if (postIncDec) {
-      margs.push(num(0, types.ti32, l));
-      lv.push(false);
-      cs.push(false);
-    }
-    if (CxxFunc* cf = cxxResolveOverload(mcands, margs, lv, cs, l, opName, true, a->cConst)) {
-      Vec<Stmt*> pre;
-      Expr* thisPtr = isLval(a) ? addrOf(a, types.ptr(ta)) : cxxBindRef(a, ta, true, pre, l);
-      Expr* res = cxxCallFunc(cf, thisPtr, margs, l);
-      return pre.n ? seq(pre, res) : res;
-    }
-  }
-  Vec<CxxFunc*> fcands;
-  cxxCollectFreeOps(opSym, a->ty->unqual(), nullptr, fcands);
-  if (fcands.n) {
-    Vec<Expr*> fargs;
-    fargs.push(a);
-    Vec<bool> lv, cs;
-    lv.push(isLval(a));
-    cs.push((bool)a->cConst);
-    if (postIncDec) {
-      fargs.push(num(0, types.ti32, l));
-      lv.push(false);
-      cs.push(false);
-    }
-    if (CxxFunc* cf = cxxResolveOverload(fcands, fargs, lv, cs, l, opName, true))
-      return cxxCallFunc(cf, nullptr, fargs, l);
-  }
-  return nullptr;
-}
-
 void CParser::cxxUsing(Vec<Stmt*>* out) {
   Loc l = loc();
   at++;  // consume 'using'
@@ -3976,7 +3816,7 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
     Type* ty = typeName_(nullptr, &isRef, &isCnst, &isRvalRef);
     expect(T_SEMI);
     Ent* td = nullptr;
-    if (curClass) {
+    if (curClass && !out) {
       td = A.make<Ent>();
       td->k = Ent::Typedef;
       td->ty = ty;

@@ -1022,6 +1022,7 @@ Type* CParser::cxxEnumType(CEnum* d, Type* under, Type* pack, bool neg, u64 most
     return !allowUns && most <= INT64_MAX ? (l64 ? tlong : tllong) : l64 ? tulong
                                                                          : tullong;
   };
+  d->fixed = under;
   d->under = under ? under : pack ? pack
                                   : fit(false, true);
   if (!under)
@@ -2345,12 +2346,16 @@ Expr* CParser::convertRep(Expr* e, Type* t, const char* what) {
 
 Expr* CParser::binary(Tok op, Expr* a, Expr* b, const Loc& l) {
   if (cxx) {
+    Expr* ops[] = {a, b};
+    const char* name = tokToOpName(op);
+    if (Expr* ov = name ? cxxOperator(name, ops, countof(ops), l, op) : nullptr)
+      return ov;
+    a = ops[0];
+    b = ops[1];
     if ((op == T_EQ || op == T_NE) && memberPtrs.n && (findMemberPtr(a->ty) || findMemberPtr(b->ty))) {
       Expr* r = cxxMemberPtrEq(rv(a), rv(b), l);
       return op == T_EQ ? r : unary(T_BANG, r, l);
     }
-    if (Expr* ov = cxxTryBinaryOp((u16)op, a, b, l))
-      return ov;
     bool aSt = a->ty->plain()->kind == Type::Struct, bSt = b->ty->plain()->kind == Type::Struct;
     if (aSt != bSt) {
       if (aSt) {
@@ -2995,6 +3000,8 @@ Expr* CParser::update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
 
 Expr* CParser::cxxBracedExpr(Type* rt, const Loc& l, Vec<Stmt*>* keep) {
   rt = rt->unqual();
+  if (rt->kind == Type::Array)
+    return cxxTempAggregate(rt, l);
   if (rt->kind == Type::Struct) {
     needComplete(rt, l);
     CStruct* cs = (CStruct*)rt->sd;
@@ -4790,7 +4797,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
           v->value = ie;
         Vec<Expr*> cargs;
         cargs.push(ie);
-        cxxConstructVar(v, cargs, d.loc, globalInits(x));
+        cxxConstructVar(v, cargs, d.loc, globalInits(x), false, true);
       }
       return;
     }
@@ -5046,7 +5053,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
         Vec<Stmt*> gs;
         Var* g = guard();
         Vec<Expr*> args;
-        bool fromBraced = false;
+        bool fromBraced = false, copy = false;
         if (autoInit) {
           args.push(autoInit);
         } else if (accept(T_LPAREN)) {
@@ -5063,9 +5070,10 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
             expect(T_RBRACE);
           } else {
             args.push(assignment());
+            copy = true;
           }
         }
-        cxxConstructVar(v, args, d.loc, gs, fromBraced);
+        cxxConstructVar(v, args, d.loc, gs, fromBraced, copy);
         once(g, gs);
         return;
       }
@@ -5187,7 +5195,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
           out.push(let(v, nullptr, d.loc));
           Vec<Expr*> args;
           args.push(ie);
-          cxxConstructVar(v, args, d.loc, out);
+          cxxConstructVar(v, args, d.loc, out, false, true);
         }
       }
     } else {
@@ -5737,11 +5745,9 @@ void CParser::statement(Vec<Stmt*>& out) {
                 e->cXval = true;
               Expr* sr = mk(EK::Call, types.ptr(cs->ty), l);
               sr->builtin = BI_SRET_ADDR;
-              Vec<Expr*> rargs;
-              rargs.push(e);
               Stmt* copy = mkS(SK::Block, l);
               Vec<Stmt*> ccs;
-              cxxConstruct(cs, sr, rargs, l, ccs);
+              cxxCopyConstruct(cs, sr, e, l, ccs);
               copy->body = A.slice(ccs);
               out.push(copy);
               s->e = sr;
@@ -6003,213 +6009,6 @@ CxxFunc* CParser::cxxResolveTmplFnPtr(Ent* ts, Type* fnPtrTy, const Loc& l) {
   return nullptr;
 }
 
-CxxFunc* CParser::cxxResolveOverload(const Vec<CxxFunc*>& cands, const Vec<Expr*>& args, const Vec<bool>& argLval,
-                                     const Vec<bool>& argConst, const Loc& l, const char* name, bool allowFail,
-                                     bool objConst, bool objVol, bool objRval) {
-  Vec<CxxMatch> viable;
-  for (CxxFunc* cf : cands) {
-    if (cf->reqTok && (cf->member == MK_CTOR || cands.n > 1)) {
-      u32 rmark = enter();
-      CStruct* reqCls = cf->owner ? cf->owner : cf->friendClass;
-      if (reqCls) {
-        Vec<CStruct*> chain;
-        for (CStruct* ow = reqCls; ow; ow = ow->deferredOwner)
-          chain.push(ow);
-        for (i32 ci = (i32)chain.n - 1; ci >= 0; ci--)
-          for (const auto& b : chain[(u32)ci]->tmplBindings)
-            cxxBindTmplArg(b.first, b.second, chain[(u32)ci]->loc);
-      }
-      CxxScope* reqScope = (reqCls && reqCls->scope) ? reqCls->scope : cf->scope;
-      bool rOk = cxxEvalRequiresClause(cf->reqTok, reqScope, nullptr, nullptr, cf->loc);
-      leave(rmark);
-      if (!rOk)
-        continue;
-    }
-    if (objConst && cf->member == MK_METHOD && !cf->isConstMethod)
-      continue;
-    if (objVol && cf->member == MK_METHOD && !cf->isVolatileMethod)
-      continue;
-    if (cf->member == MK_METHOD && cf->refQual) {
-      if (!objRval && cf->refQual == 2)
-        continue;
-      if (objRval && cf->refQual == 1 && !cf->isConstMethod)
-        continue;
-    }
-    u32 minArgs = 0;
-    while (minArgs < cf->params.n && !cf->params[minArgs].defStart)
-      minArgs++;
-    if (args.n < minArgs || (args.n > cf->params.n && !cf->isVariadic))
-      continue;
-    CxxMatch m;
-    m.cf = cf;
-    m.constPen = ((!objConst && cf->member == MK_METHOD && cf->isConstMethod) ? 1 : 0) +
-                 ((!objVol && cf->member == MK_METHOD && cf->isVolatileMethod) ? 2 : 0);
-    bool ok = true;
-    for (u32 i = 0; i < args.n; i++) {
-      i32 r = i < cf->params.n
-                  ? cxxRankArg(args[i], argLval[i], argConst[i], cf->params[i], cf->member == MK_CTOR ? cf->owner : nullptr)
-                  : 5;
-      if (r < 0) {
-        ok = false;
-        break;
-      }
-      m.ranks.push(r);
-    }
-    if (ok)
-      viable.push(std::move(m));
-  }
-  if (!viable.n) {
-    if (allowFail)
-      return nullptr;
-    cError(l, "no matching function for call to '%s'", name);
-  }
-  auto better = [](const CxxMatch& a, const CxxMatch& b) -> bool {
-    bool anyBetter = false;
-    for (u32 i = 0; i < a.ranks.n; i++) {
-      if (a.ranks[i] > b.ranks[i])
-        return false;
-      if (a.ranks[i] < b.ranks[i])
-        anyBetter = true;
-    }
-    if (anyBetter)
-      return true;
-    {
-      bool aBetterRef = false, bBetterRef = false;
-      for (u32 i = 0; i < a.ranks.n && i < a.cf->params.n && i < b.cf->params.n; i++) {
-        const CxxParam& pa = a.cf->params[i];
-        const CxxParam& pb = b.cf->params[i];
-        if (pa.isRef && pb.isRef && pa.isConst != pb.isConst) {
-          if (!pa.isConst)
-            aBetterRef = true;
-          else
-            bBetterRef = true;
-        }
-      }
-      if (aBetterRef && !bBetterRef)
-        return true;
-      if (bBetterRef && !aBetterRef)
-        return false;
-    }
-    if (a.constPen != b.constPen)
-      return a.constPen < b.constPen;
-    if (a.cf->isTmplInst != b.cf->isTmplInst)
-      return !a.cf->isTmplInst;
-    if (a.cf->tmplSpecScore != b.cf->tmplSpecScore)
-      return a.cf->tmplSpecScore > b.cf->tmplSpecScore;
-    if ((a.cf->reqTok != 0) != (b.cf->reqTok != 0))
-      return a.cf->reqTok != 0;
-    {
-      bool aVal = false, bVal = false;
-      for (u32 i = 0; i < a.ranks.n && i < a.cf->params.n && i < b.cf->params.n; i++) {
-        const CxxParam& pa = a.cf->params[i];
-        const CxxParam& pb = b.cf->params[i];
-        if (pa.isRef != pb.isRef) {
-          if (!pa.isRef && pb.isConst)
-            aVal = true;
-          else if (!pb.isRef && pa.isConst)
-            bVal = true;
-        }
-      }
-      if (aVal && !bVal)
-        return true;
-      if (bVal && !aVal)
-        return false;
-    }
-    if (a.cf->owner && b.cf->owner && a.cf->owner != b.cf->owner && isBaseOf(b.cf->owner, a.cf->owner))
-      return true;
-    return false;
-  };
-  u32 best = 0;
-  for (u32 i = 1; i < viable.n; i++)
-    if (better(viable[i], viable[best]))
-      best = i;
-  for (u32 i = 0; i < viable.n; i++)
-    if (i != best && viable[i].cf->fn != viable[best].cf->fn && !better(viable[best], viable[i])) {
-      if (allowFail)
-        return nullptr;
-      cError(l, "call to '%s' is ambiguous", name);
-    }
-  return viable[best].cf;
-}
-
-bool CParser::cxxHasConvCtor(CStruct* to, Expr* arg, bool argLval, bool argConst, bool allowExplicit) {
-  if (inUserConvRank || arg->ty->plain() == to->ty)
-    return false;
-  if (to->deferredBodyTok && !to->instantiating)
-    needComplete(to->ty, arg->loc);
-  else if (to->tmpl && !complete(to->ty) && !to->instantiating)
-    instantiateClassTmpl(to->tmpl, to->tmplArgs, arg->loc, false);
-  int bestRank = 999;
-  CxxFunc* bestCtor = nullptr;
-  for (CxxFunc* ctor : to->ctors) {
-    if (ctor->isExplicit && !allowExplicit)
-      continue;
-    if (!ctor->params.n)
-      continue;
-    if (ctor->params.n > 1 && !ctor->params[1].defStart)
-      continue;
-    if (ctor->params[0].ty->plain() == to->ty)
-      continue;
-    // Avoid recursive user-defined conversions
-    Type* pt = ctor->params[0].ty->plain();
-    Type* ft = arg->ty->plain();
-    if (ft->kind == Type::Array && !(ctor->params[0].isRef && pt->kind == Type::Array))
-      ft = types.ptr(ft->elem);
-    if (pt->kind == Type::Struct && ft->kind != Type::Struct)
-      continue;
-    bool prevUcr = inUserConvRank;
-    inUserConvRank = true;
-    int rk = cxxRankArg(arg, argLval, argConst, ctor->params[0]);
-    inUserConvRank = prevUcr;
-    if (rk >= 0 && rk < bestRank) {
-      bestRank = rk;
-      bestCtor = ctor;
-    }
-  }
-  if (bestCtor && (!bestCtor->isDeleted || bestRank == 0))
-    return !bestCtor->isDeleted;
-  if (to->ctorTmpls.n) {
-    Vec<Expr*> one;
-    one.push(arg);
-    Vec<CxxTmplArg> noExpl;
-    for (CxxFuncTmpl* ct : to->ctorTmpls) {
-      bool hasPlainExpl = false, hasCondExpl = false;
-      if (!allowExplicit) {
-        for (u32 ti = ct->declTok; ti < ct->paramStartTok; ti++)
-          if (toks[ti].k == T_IDENT && toks[ti].s < kw.n && kw[toks[ti].s] == K_explicit) {
-            if (ti + 1 < ct->paramStartTok && toks[ti + 1].k == T_LPAREN)
-              hasCondExpl = true;
-            else
-              hasPlainExpl = true;
-          }
-        if (hasPlainExpl)
-          continue;
-      }
-      Vec<CxxTmplArg> deduced;
-      if (cxxDeduceFuncTmpl(ct, noExpl, one, deduced)) {
-        (void)hasCondExpl;
-        CxxFunc* inst = instantiateFuncTmpl(ct, deduced, arg->loc, true, true);
-        if (!inst || inst->isDeleted || (!allowExplicit && inst->isExplicit))
-          continue;
-        if (!inst->params.n || (inst->params.n > 1 && !inst->params[1].defStart))
-          continue;
-        bool prevUcr = inUserConvRank;
-        inUserConvRank = true;
-        int rk = cxxRankArg(arg, argLval, argConst, inst->params[0]);
-        inUserConvRank = prevUcr;
-        if (rk < 0)
-          continue;
-        if (bestCtor && bestCtor->isDeleted && rk >= bestRank)
-          continue;
-        return true;
-      }
-    }
-  }
-  if (bestCtor)
-    return !bestCtor->isDeleted;
-  return false;
-}
-
 void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef, bool sbConst, const Loc& sbl,
                                    Vec<Stmt*>& out) {
   Type* ity = ie->ty->unqual();
@@ -6349,33 +6148,8 @@ void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef,
 }
 
 bool CParser::sfinaeTypeName(u32 tokPos, CxxScope* scope, Type** outTy, bool* isRefOut, bool* isConstOut,
-                             bool* isRvalRefOut, bool spec) {
-  SavedFnState sv(*this, true, false);
-  u32 savedParseDepth = parseDepth;
-  u32 savedDepth = depth;
-  u32 savedBlockUsedNs = blockUsedNs.n;
-  u32 instMark = sfinaeInsts.n;
-  u32 savedUneval = unevalDepth;
-  u32 mark = enter();
-  jmp_buf jb;
-  jmp_buf* prevJmp = cSfinaeJmp;
-  cSfinaeJmp = &jb;
-  volatile bool ok = false;
-  if (setjmp(jb) == 0) {
-    *outTy = parseTypeAtNoThrow(tokPos, scope, isRefOut, isConstOut, isRvalRefOut, spec);
-    ok = true;
-  }
-  cSfinaeJmp = prevJmp;
-  unevalDepth = savedUneval;
-  parseDepth = savedParseDepth;
-  if (!ok)
-    rollbackSfinaeInsts(instMark);
-  else
-    sfinaeInsts.resize(instMark);
-  leave(mark);
-  depth = savedDepth;
-  blockUsedNs.resize(savedBlockUsedNs);
-  return ok;
+                             bool* isRvalRefOut, TypeForm form) {
+  return sfinae([&] { *outTy = parseTypeAtNoThrow(tokPos, scope, isRefOut, isConstOut, isRvalRefOut, form); });
 }
 
 void CParser::cxxSplitAngleArgs(u32 ltPos, Vec<Pair<u32, u32>>& out) const {
@@ -6906,6 +6680,7 @@ void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const ch
               const Vec<const char*>& defines, const Vec<const char*>& includes, bool object, Module& m,
               bool allowUndef, u32 cStd, const Vec<u8>* isCxx, u32 cxxStd) {
   rivr_c::CParser p(T, m, object, allowUndef);
+  p.cxxStd = cxxStd;
   auto mkDefs = [&](bool isCpp) {
     StrBuf d;
     cPredefine(T, d, cStd, isCpp, cxxStd);
