@@ -1486,7 +1486,10 @@ static void dataOrder(const IRModule& M, Vec<u32>& order) {
     (M.globals[g].near ? near : M.globals[g].sect == Global::BSS ? zeroed
                                                                  : order)
         .push(g);
-  std::stable_sort(near.p, near.p + near.n, [&](u32 a, u32 b) { return M.globals[a].align > M.globals[b].align; });
+  std::stable_sort(near.p, near.p + near.n, [&](u32 a, u32 b) {
+    const Global &x = M.globals[a], &y = M.globals[b];
+    return x.sect != y.sect ? y.sect == Global::BSS : x.align > y.align;
+  });
   for (u32 g : near)
     order.push(g);
   for (u32 g : zeroed)
