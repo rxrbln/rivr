@@ -370,13 +370,14 @@ struct Abi {
     case CC_ELFV2: {
       u32 s, n = homogeneous(a, 8, s), dw0 = dw;
       if (n) {
-        // members beyond f13 go to their place in the save area
+        // members beyond f13 go to their place in the save area, less than a doubleword right-justified
         floatPieces(n, s, p);
+        u32 pad = M.bigEndian && a.size < 8 ? 8 - a.size : 0;
         for (u32 k = 0; k < n; k++) {
           if (fr < 13)
             loc(sig.locs, false, true, fr++, 0);
           else {
-            loc(sig.locs, true, true, 0, (i32)(32 + 8 * dw0 + k * s));
+            loc(sig.locs, true, true, 0, (i32)(32 + 8 * dw0 + pad + k * s));
             sig.locs.back().single = s == 4;
           }
         }

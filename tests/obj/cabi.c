@@ -69,6 +69,11 @@ F(int evenReg(int x, struct Quad s, int y), return x + (int)s.a * 10 + (int)s.b 
 F(int evenStack(long a, long b, long c, long d, long e, long f, long g, long h, long i, struct Quad s, int y),
   return (int)(a + i * 10 + s.a * 100 + s.b * 1000) + y * 10000;)
 
+// ELFv2 big endian: a struct below a doubleword on the stack is right-justified
+struct F1 { float f; };
+F(double lateFloat(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j,
+                   double k, double l, double m, struct F1 s), return a + m * 10 + s.f * 100;)
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -110,6 +115,8 @@ int check(void) {
   if (evenReg(1, q, 4) != 4321) return 12;
   q.a = 3; q.b = 4 * k;
   if (evenStack(1, 0, 0, 0, 0, 0, 0, 0, 2 * k, q, 5) != 54321) return 13;
+  struct F1 f1; f1.f = 3 * (float)k;
+  if (lateFloat(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 * k, f1) != 321) return 14;
   return 0;
 }
 #endif
