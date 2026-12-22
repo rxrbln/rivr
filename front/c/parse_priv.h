@@ -51,7 +51,8 @@ namespace rivr_c {
   X(static_assert)                                                                                       \
   X(constexpr)                                                                                           \
   X(consteval)                                                                                           \
-  X(constinit) X(decltype)                                                                               \
+  X(constinit)                                                                                           \
+  X(decltype)                                                                                            \
       X(__decltype) X(noexcept) X(alignof) X(alignas) X(thread_local) X(char8_t) X(char16_t) X(char32_t) \
           X(wchar_t) X(concept) X(requires)
 
@@ -443,7 +444,7 @@ struct CStruct : StructDecl {
   u8 baseAccess = 0;
   Vec<BaseSub> cxxBases;
   Vec<CxxFunc*> methods;
-  Vec<CxxFunc*> ctors;  // with inherited ones of a base class
+  Vec<CxxFunc*> ctors;                      // with inherited ones of a base class
   Vec<Pair<CxxFunc*, CxxFunc*>> inherited;  // constructors of bases, and this class's by them
   Vec<CxxFuncTmpl*> ctorTmpls;
   Vec<CxxFunc*> convOps;
@@ -554,6 +555,7 @@ struct Ent {
   CxxVarTmpl* vtmpl = nullptr;
   Vec<CxxTmplArg>* packElems = nullptr;
   Vec<Ent*>* valPack = nullptr;
+  const Member_* bits = nullptr;  // the bit-field of the struct at var that it names
   CxxScope* enumScope = nullptr;
   Sym enumName = 0;
   u32 depth = 0;

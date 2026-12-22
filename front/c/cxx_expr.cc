@@ -3110,6 +3110,14 @@ Expr* CParser::cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>
       }
     }
   }
+  if (isBits(arg)) {
+    // [dcl.init.ref]/5: a copy
+    if (!isConstRef && !isRvalRef)
+      cError(l, "cannot bind non-const reference to bit-field");
+    if (isRvalRef && from == targetTy && !arg->cXval && (arg->a->ty->kind == Type::Ptr || isLval(arg->a)))
+      cError(l, "cannot bind rvalue reference to lvalue");
+    arg = rv(arg);
+  }
   if (isRvalRef && arg->cXval) {
     Expr* ptr = arg->k == EK::Deref ? arg->a : (arg->k == EK::Name || arg->k == EK::Field || arg->k == EK::Index ? addrOf(arg, types.ptr(from)) : nullptr);
     if (ptr) {

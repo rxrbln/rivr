@@ -3278,6 +3278,8 @@ Expr* CParser::use(Ent* e, Sym s, const Loc& l) {
       g->used = true;
     }
     Expr* d = deref(p, l);
+    if (e->bits)
+      d = bitMember(d, *e->bits, false, l);
     d->cConst = e->cnst;
     d->cPtrConst = e->ptrConst;
     d->cRank = e->rank;
@@ -6352,15 +6354,20 @@ void CParser::cxxStructuredBinding(const Vec<Sym>& bnames, Expr* ie, bool sbRef,
     for (u32 bi = 0; bi < bnames.n; bi++) {
       const Member_* mb = flds[bi];
       Type* fty = mb->ty->plain();
-      Expr* fl = field(bptr, mb->isRef ? types.ptr(fty) : fty, mb->off, sbl);
-      Expr* fptr = mb->isRef ? rv(fl) : addrOf(fl, types.ptr(fty));
-      Var* rv_ = newVar(bnames[bi], types.ptr(fty), sbl);
+      Expr* fptr = bptr;
+      if (!mb->isBit) {
+        Expr* fl = field(bptr, mb->isRef ? types.ptr(fty) : fty, mb->off, sbl);
+        fptr = mb->isRef ? rv(fl) : addrOf(fl, types.ptr(fty));
+      }
+      Var* rv_ = newVar(bnames[bi], fptr->ty, sbl);
       rv_->mut = false;
       out.push(let(rv_, fptr, sbl));
       Ent* be = bind(bnames[bi], Ent::Var_, fty, sbl);
       be->var = rv_;
       be->isRef = true;
-      be->cnst = sbConst || mb->isConst;
+      be->bits = mb->isBit ? mb : nullptr;
+      be->enumScope = mb->enumScope;
+      be->cnst = (sbConst && !mb->isRef) || mb->isConst;
     }
   } else {
     cError(sbl, "cannot decompose type %s in structured binding", tn(ity));
