@@ -37,6 +37,17 @@ F(long vaStruct(int n, ...),
   long r = n + (long)x.d * 10 + x.l * 100 + y.a[3] * 1000 + va_arg(ap, int) * 10000; va_end(ap); return r;)
 #endif
 
+// x86-64: an eightbyte of padding takes no register, unaligned fields are in memory
+struct __attribute__((aligned(16))) Pad { _Bool m; };
+F(int padArg(int x, struct Pad s, int y, int z), return x + s.m * 10 + y * 100 + z * 1000;)
+F(struct Pad padRet(int x), struct Pad r; r.m = x > 1; return r;)
+#ifdef __x86_64__
+struct __attribute__((packed)) PkI { char c; int i; };
+struct __attribute__((packed)) PkD { char c; double d; };
+F(int packArg(int x, struct PkI s, struct PkD t, int y), return x + s.i * 10 + (int)t.d * 100 + y * 1000;)
+F(struct PkD packRet(int x), struct PkD r; r.c = (char)x; r.d = x + 0.5; return r;)
+#endif
+
 #ifdef CALLER
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -54,6 +65,15 @@ int check(void) {
 #ifdef VASTRUCT
   struct DL dl; dl.d = 2 * k; dl.l = 3;
   if (vaStruct(1, dl, big, 5) != 54321) return 4;
+#endif
+  struct Pad pad; pad.m = k;
+  if (padArg(1, pad, 2 * k, 3) != 3211 || !padRet(2 * k).m || padRet(0).m) return 5;
+#ifdef __x86_64__
+  struct PkI pi; pi.c = 0; pi.i = 2 * k;
+  struct PkD pd; pd.c = 0; pd.d = 3 * k;
+  if (packArg(1, pi, pd, 4) != 4321) return 6;
+  pd = packRet(7 * k);
+  if (pd.c != 7 || pd.d != 7.5) return 7;
 #endif
   return 0;
 }

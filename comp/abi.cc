@@ -225,7 +225,10 @@ struct Abi {
         if (l.off < first)
           first = l.off;
       }
-      if (!any || intg) {
+      // padding alone is NO_CLASS and takes no register
+      if (!any)
+        continue;
+      if (intg) {
         p.pieces.push(piece(IT_W, 8, false, 8 * e));
         ni++;
         continue;
@@ -256,6 +259,14 @@ struct Abi {
     return true;
   }
 
+  // System V AMD64 ABI 3.2.3: an aggregate with unaligned fields is MEMORY
+  static bool x64Unaligned(const AbiArg& a) {
+    for (const AbiLeaf& l : a.leaves)
+      if (l.off % l.size)
+        return true;
+    return false;
+  }
+
   // --- parameters ---
 
   RIVR_NOINLINE void param(const AbiArg& a, AbiPart& p) {
@@ -284,7 +295,7 @@ struct Abi {
     case CC_SYSV_X64: {
       u32 ni = 0, nf = 0;
       bool x87;
-      bool memory = a.size > 16 || x64Extended(a, x87);
+      bool memory = a.size > 16 || x64Unaligned(a) || x64Extended(a, x87);
       if (!memory)
         x64Classes(a, p, ni, nf);
       if (memory || g + ni > 6 || fr + nf > 8) {
@@ -971,7 +982,7 @@ struct Abi {
   RIVR_NOINLINE bool retAggregate(const AbiArg& a, AbiPart& p) {
     switch (M.cc) {
     case CC_SYSV_X64: {
-      if (a.size > 16)
+      if (a.size > 16 || x64Unaligned(a))
         return false;
       bool x87;
       if (x64Extended(a, x87)) {
