@@ -4701,7 +4701,182 @@ RIVR_NOINLINE Block* Opt::promotedCopy(Block* H, Inst*& enter) {
   return loopAt(C, L) && promoteLoop(L, P2, P1) ? C : nullptr;
 }
 
-bool Opt::promoteLoops() {
+// A loop tested in its header that loads from invariant addresses: loaded
+// before it, for the vectorizer, where it runs at all; if its stores may
+// alias them checks that their bytes are apart choose that loop or a copy.
+RIVR_NOINLINE bool Opt::versionLoads(Loop& L) {
+  Block* H = L.H;
+  Inst* c = hasInnerLoop(*this, L) ? nullptr : loopTest(L, H);
+  if (!c || c->args[0]->op != Op::Phi || c->args[0]->bb != H)
+    return false;
+  Inst *iv = c->args[0], *n = c->args[1], *x = ivStep(L, iv);
+  Inst* i0 = iv->args[L.pk];
+  if (!x || x->args[1]->imm != 1 || !invariant(L, n) || !wordTest(c, i0, n))
+    return false;
+  Vec<Inst*> loads, stores, st;
+  u32 ops = 0, j = 0;
+  for (Block* b : L.blocks) {
+    for (Block* s : b->succs)
+      if (!L.in[s->id] && b != H)
+        return false;
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op == Op::DbgValue)
+        continue;
+      ops += i->op != Op::Phi && !isC(i);
+      bool ld = i->op == Op::Load;
+      if (isMemBarrier(i->op) || i->op == Op::SlotEnd || i->vol)
+        return false;
+      if (!ld && i->op != Op::Store)
+        continue;
+      Inst* a;
+      i64 o = 0;
+      bool each = dominates(b, L.latches[0]);
+      if (ld && each && invariant(L, addrBase(i->args[0], o)))
+        loads.push(i);
+      else if ((!ld && (!each || b == H)) || !affineOf(&L, nullptr, 1, i->args[0], a, st, false, nullptr, j))
+        return false;
+      else if (!ld)
+        stores.push(i);
+    }
+  }
+  if (!loads.n || ops > (M.level >= 3 ? 128u : 64u))
+    return false;
+  // the loads off one base as one range, unless they are far apart
+  const u64 MAX_RANGE = 1u << 30;
+  Vec<Promo> ps;
+  Vec<Inst*> chk;
+  for (Inst* l : loads) {
+    i64 o = 0, po = 0;
+    Inst* base = addrBase(l->args[0], o);
+    Promo* q = nullptr;
+    u64 sz = 0;
+    for (Promo& p : ps) {
+      if (q || addrBase(p.X, po) != base)
+        continue;
+      u64 far = (u64)std::max(o, po) - (u64)std::min(o, po);
+      sz = o < po ? std::max(far + p.sz, (u64)l->size) : std::max((u64)p.sz, far + l->size);
+      if (far < MAX_RANGE && sz < MAX_RANGE)
+        q = &p;
+    }
+    if (!q) {
+      ps.push(Promo{l->args[0], l->size, l->ty, 0, 0, l->tc, 0});
+      continue;
+    }
+    if (o < po)
+      q->X = l->args[0];
+    q->sz = (u32)sz;
+    if (q->tc != l->tc)
+      q->tc = TC_ANY;
+  }
+  for (Promo& p : ps) {
+    p.c0 = chk.n;
+    for (Inst* s : stores)
+      if (mayAlias(p.X, p.sz, s->args[0], s->size, nullptr, p.tc, s->tc))
+        chk.push(s);
+    p.cn = chk.n - p.c0;
+  }
+  Vec<Level> ls;
+  Level& z = ls.add();
+  loopAt(H, z.L);
+  z.i0 = i0;
+  z.n = n;
+  z.g = nullptr;
+  z.down = false;
+  Inst* bad = nullptr;
+  j = 0;
+  if (chk.n > 8 || !nestCheck(ls, 1, ps, chk, false, nullptr, j, bad))
+    return false;
+  // only where the vectorizer takes the loop without them
+  struct Place {
+    Block* b;
+    Inst* a;
+    u32 k;
+  };
+  Vec<Place> was;
+  for (Inst* l : loads) {
+    i64 o;
+    was.push(Place{l->bb, l->args[0], indexOf(l->bb, l)});
+    l->bb->insts.erase(was.back().k);
+    l->bb = L.P;
+    setArg(l, 0, addrBase(l->args[0], o));
+  }
+  bool ok = vectorizable(H);
+  for (u32 k = loads.n; k-- > 0;) {
+    loads[k]->bb = was[k].b;
+    was[k].b->insts.insert(was[k].k, loads[k]);
+    setArg(loads[k], 0, was[k].a);
+  }
+  if (!ok)
+    return false;
+  if (L.P->succs.n != 1)
+    L.P = splitEdge(H, L.pk);
+  Block* G = L.P;
+  j = G->insts.n - 1;
+  nestCheck(ls, 1, ps, chk, true, G, j, bad);
+  Loc loc = G->term()->loc;
+  auto at = [&](Inst* v) { return L.in[v->bb->id] ? fixedCopy(v, G, j) : v; };
+  Inst* runs = op2(c->op, at(i0), at(n), G, j, loc);
+  runs->imm = c->imm;
+  Block *P1, *P2;
+  if (chk.n) {
+    Vec<Block*> cb;
+    versionLoop(L, L.blocks, op2(Op::LtU, bad, runs, G, j, loc), P1, P2, cb);
+    for (Block* b : cb)
+      b->rem = true;
+  } else {
+    // G -> P1 -> P2 -> H, G -> P2
+    Inst* t = G->term();
+    P1 = blockAfter(G);
+    P2 = blockAfter(P1);
+    clone(t, P1)->tgt[0] = P2;
+    clone(t, P2);
+    t->op = Op::CondBr;
+    addArg(t, runs);
+    t->tgt[0] = P1;
+    t->tgt[1] = P2;
+    G->succs[0] = P1;
+    G->succs.push(P2);
+    P1->preds.push(G);
+    P1->succs.push(P2);
+    P2->preds.push(P1);
+    P2->preds.push(G);
+    P2->succs.push(H);
+    H->preds[L.pk] = P2;
+  }
+  G->term()->aux = 951;
+  j = P1->insts.n - 1;
+  for (Inst* l : loads) {
+    i64 o = 0;
+    Inst *A = addrBase(l->args[0], o), *k;
+    // the header runs even where the body does not
+    bool once = !chk.n && l->bb == H;
+    u32 g = G->insts.n - 1, &at = once ? g : j;
+    Block* B = once ? G : P1;
+    if (fixedAddr(A))
+      A = fixedCopy(A, B, at);
+    if (o) {
+      k = op2(Op::Const, nullptr, nullptr, B, at, l->loc);
+      k->imm = o;
+      A = op2(Op::Add, A, k, B, at, l->loc);
+    }
+    l->bb->insts.erase(indexOf(l->bb, l));
+    setArg(l, 0, A);
+    putAt(B, at++, l);
+    l->bb = B;
+    if (!chk.n && !once) {
+      Inst* v = insertAt(P2, 0, Op::Phi, l->ty, l->loc);
+      replaceAllUses(l, v);
+      u32 e = G->insts.n - 1;
+      Inst* zero = op2(Op::Const, nullptr, nullptr, G, e, l->loc);
+      zero->ty = l->ty;
+      addArg(v, l);
+      addArg(v, zero);
+    }
+  }
+  return true;
+}
+
+bool Opt::promoteLoops(bool loads) {
   if (!hasLoops())
     return false;
   Vec<Block*> heads;
@@ -4723,7 +4898,7 @@ bool Opt::promoteLoops() {
       slotEscapeAnalysis();
       escFresh = true;
     }
-    if (!promoteLoop(L))
+    if (!(loads ? versionLoads(L) : promoteLoop(L)))
       continue;
     any = changed = true;
     fresh = false;

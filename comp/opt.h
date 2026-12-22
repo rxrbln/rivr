@@ -893,6 +893,7 @@ struct Opt : OptEpochs {
   // element-wise loops to scalable vector loops (-O1, FT_VEC)
   bool vectorize();
   bool vectorizeLoops();
+  bool vectorizable(Block* h);
   bool hoistOuterVRed();
 
   struct Promo {
@@ -929,7 +930,8 @@ struct Opt : OptEpochs {
   void readIn(const Loop& L, Inst* s, Block* latch, const Vec<Inst*>& acc, Vec<Promo>& ps, Vec<Inst*>& chk);
   bool promoteLoop(Loop& L, Block* G = nullptr, Block* other = nullptr);
   Block* promotedCopy(Block* H, Inst*& enter);
-  bool promoteLoops();
+  bool versionLoads(Loop& L);
+  bool promoteLoops(bool loads = false);
   bool sinkLoopStores();
 
   // --- scalar replacement of array references across iterations ---

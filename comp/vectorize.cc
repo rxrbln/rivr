@@ -7144,6 +7144,12 @@ static bool vectorizeRolled(IRModule& m, IRFunc* f, const Rerolled& r) {
   return true;
 }
 
+bool Opt::vectorizable(Block* h) {
+  ensureDominators(f);
+  Vectorizer v(M, f);
+  return v.analyze(h) && v.feasible() && v.profitable();
+}
+
 bool Opt::vectorizeLoops() {
   IRModule& m = M;
   Opt& o = *this;

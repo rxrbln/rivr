@@ -8666,8 +8666,14 @@ void Opt::run() {
     irCleanup(f, false);
     fixpoint();
   }
-  if (!lean() && (M.features & FT_VEC) && M.vec.regs)
+  if (!lean() && (M.features & FT_VEC) && M.vec.regs) {
+    if (promoteLoops(true)) {
+      irCleanup(f, false);
+      fixpoint();
+      verify("opt-versioned");
+    }
     setZeroAbove();
+  }
   bool dirty = !lean() && vectorize();
   postVec = true;
   if (!lean()) {
