@@ -1119,6 +1119,17 @@ void Sema::desugarRaii(Func* f) {
         return;
       }
       case SK::Let: {
+        // a declarator list sema made of T a, b = f() (f one result)
+        if (!s->ctor && s->body.n && !s->e) {
+          Vec<Stmt*> seq;
+          for (Stmt* v : s->body)
+            stmt(v, out ? out : &seq);
+          if (!out) {
+            s->k = SK::Block;
+            s->body = S.m.A.slice(seq);
+          }
+          return;
+        }
         expr(s->e);
         Expr* ctor = s->lhs;
         Stmt* dtor = s->else_;

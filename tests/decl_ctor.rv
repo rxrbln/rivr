@@ -1,4 +1,5 @@
-// constructors and destructors of a declaration as a switch case's statement
+// constructors and destructors of declarator lists whose last name takes a
+// call's one result, and of a declaration as a switch case's statement
 // modes: soft jit
 import std;
 
@@ -15,6 +16,29 @@ struct H {
     ~H() {
         printf(" -%d", id);
     }
+}
+
+fn H make(i64 x) {
+    H h(x);
+    move h
+}
+
+fn i64, i64 pair() {
+    return 1, 2;
+}
+
+fn list() {
+    H a, b = make(5);
+    H c, d, e = move b;
+    printf(" (%d %d %d %d)", a.id, c.id, d.id, e.id);
+}
+
+fn single(bool c) {
+    if (c)
+        H a, b = make(6);
+    printf(" after");
+    i64 p, q = pair();
+    printf(" %d", p + q);
 }
 
 fn i64 choose(i64 k) {
@@ -39,6 +63,10 @@ fn i64 choose(i64 k) {
 }
 
 fn isize main() {
+    list();
+    printf("\n");
+    single(true);
+    printf("\n");
     for (i64 k = 0; k < 4; k += 1)
         printf(" = %d\n", choose(k));
     0
