@@ -2825,11 +2825,14 @@ struct Lower {
     // a branch or loop body may run any number of times
     TempEnd saved = tempEnd;
     bool line = s->k == SK::Let || s->k == SK::Assign || s->k == SK::Expr || s->k == SK::Block;
+    u32 tm = tempDtors.n;
     if (saved != JOINED || !line)
-      tempEnd = OWN;
+      tempEnd = s->joined && fn->cxx ? JOINED : OWN;
     stmtOf(s);
     tempEnd = saved;
     if (saved != JOINED) {
+      if (s->joined)
+        runTempDtors(tm);
       endSlots(mark, s->k != SK::Block);
       if (s->k == SK::Block) {
         scoped.resize(mark);
@@ -3168,10 +3171,14 @@ struct Lower {
       break;
     }
     case SK::Block: {
-      u32 mark = defers.n;
+      u32 mark = defers.n, vmark = scopedVars.n, tm = tempDtors.n;
       u32 ehMark = ehScopes.n;
       for (Stmt* b : s->body)
         stmt(b);
+      if (tempDtors.n > tm) {
+        leaveBlock(tm, mark, ehMark, vmark);
+        break;
+      }
       runDefers(mark);
       defers.resize(mark);
       if (ehScopes.n > ehMark) {

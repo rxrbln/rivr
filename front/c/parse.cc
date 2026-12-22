@@ -625,6 +625,23 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
       sp->section = sec;
     return;
   }
+  if (s == "mode" && sp && sp->store == K_typedef && accept(T_LPAREN)) {
+    static constexpr struct {
+      std::string_view s;
+      u32 bytes;
+    } modes[] = {{"QI", 1}, {"byte", 1}, {"HI", 2}, {"SI", 4}, {"DI", 8}};
+    std::string_view m = S(ident("a mode"));
+    if (m.size() > 4 && m.substr(0, 2) == "__" && m.substr(m.size() - 2) == "__")
+      m = m.substr(2, m.size() - 4);
+    sp->mode = m == "word" || m == "pointer" ? types.ptrBytes : 0;
+    for (auto& x : modes)
+      if (m == x.s)
+        sp->mode = x.bytes;
+    if (!sp->mode)
+      cError(al, "the mode '%.*s' is not supported yet", (int)m.size(), m.data());
+    expect(T_RPAREN);
+    return;
+  }
   if (s == "weak" && sp) {
     sp->weak = true;
     return;
@@ -639,6 +656,22 @@ void CParser::attribute(Sym name, const Loc& al, Spec* sp) {
     warnAt(W_ATTRIBUTES, al, "unknown attribute '%s' ignored", S(name));
   if (k() == T_LPAREN)
     skipParens();
+}
+
+// t with the attributes of a typedef
+Type* CParser::typedefType(Type* t, const Spec& sp, const Loc& l) {
+  if (sp.mode) {
+    if (!t->isInt())
+      cError(l, "the attribute 'mode' needs an integer type");
+    bool sg = t->plain()->sign;
+    t = sp.mode == 1 ? sg ? types.ti8 : types.tu8 : sp.mode == 2 ? sg ? types.ti16 : types.tu16
+                                                : sp.mode == 4   ? sg ? types.ti32 : types.tu32
+                                                : sg             ? types.ti64
+                                                                 : types.tu64;
+  }
+  if (sp.align && t->kind != Type::Void)
+    t = types.aligned(t, sp.align);
+  return sp.mayAlias ? types.aliasing(t) : t;
 }
 
 void CParser::attributes(Spec* sp) {
@@ -1737,7 +1770,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
       d.isDtor = true;
     } else if (k() == T_IDENT && !key() && (allowName || (!isCtxKey("override") && !isCtxKey("final")))) {
       d.name = toks[at++].s;
-      attributes();
+      attributes(d.attrs);
     }
   } else if (k() == T_IDENT && !key()) {
     d.name = toks[at++].s;
@@ -2981,67 +3014,17 @@ Expr* CParser::update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
   return pr;
 }
 
-Expr* CParser::cxxBracedExpr(Type* rt, const Loc& l) {
+Expr* CParser::cxxBracedExpr(Type* rt, const Loc& l, Vec<Stmt*>* keep) {
   rt = rt->plain();
   if (rt->kind == Type::Struct) {
     needComplete(rt, l);
     CStruct* cs = (CStruct*)rt->sd;
-    if (std::string_view(S(cs->name)) == "initializer_list" && cs->tmplArgs.n && cs->tmplArgs[0].isType) {
-      Type* elemTy = cs->tmplArgs[0].ty->plain();
+    if (isInitList(cs)) {
       expect(T_LBRACE);
-      Vec<Stmt*> ss;
-      Vec<Expr*> rawArgs;
-      cxxParseArgList(rawArgs, nullptr, nullptr, T_RBRACE);
+      Vec<Expr*> args;
+      cxxParseArgList(args, nullptr, nullptr, T_RBRACE);
       expect(T_RBRACE);
-      u64 n = rawArgs.n;
-      Expr* arrPtr = mk(EK::Null, types.ptr(elemTy), l);
-      if (n) {
-        Type* arrTy = types.array(elemTy, n);
-        Var* arrV = newVar(strtab.internf("__il_%u", statics++), arrTy, l);
-        arrV->mem = true;
-        ss.push(let(arrV, nullptr, l));
-        for (u64 i = 0; i < n; i++) {
-          Expr* el = index(nameOf(arrV, l), num(i, types.ti64, l), l);
-          Expr* a = rawArgs[(u32)i];
-          if (elemTy->kind == Type::Struct) {
-            CStruct* ecs = (CStruct*)elemTy->sd;
-            if (a->k == EK::Block && !a->st && a->ty->kind == Type::Void) {
-              TokPos sv = savePos();
-              at = (u32)a->ival;
-              expect(T_LBRACE);
-              Vec<Expr*> bargs;
-              cxxParseArgList(bargs, nullptr, nullptr, T_RBRACE);
-              expect(T_RBRACE);
-              restorePos(sv);
-              cxxConstruct(ecs, addrOf(el, types.ptr(elemTy)), bargs, a->loc, ss, false, true);
-            } else {
-              Vec<Expr*> ea;
-              ea.push(a);
-              cxxConstruct(ecs, addrOf(el, types.ptr(elemTy)), ea, l, ss);
-            }
-          } else {
-            if (a->k == EK::Block && !a->st && a->ty->kind == Type::Void) {
-              TokPos sv = savePos();
-              at = (u32)a->ival;
-              a = cxxBracedExpr(elemTy, a->loc);
-              restorePos(sv);
-            }
-            ss.push(store(el, convert(a, elemTy, "initializer_list element")));
-          }
-        }
-        arrPtr = addrOf(nameOf(arrV, l), types.ptr(elemTy));
-      }
-      Var* ilV = newVar(strtab.internf("__il_obj_%u", statics++), cs->ty, l);
-      ilV->mem = true;
-      ss.push(let(ilV, zero(cs->ty, l), l));
-      Expr* ilPtr = addrOf(nameOf(ilV, l), types.ptr(cs->ty));
-      if (cs->members.n >= 2) {
-        ss.push(store(field(ilPtr, cs->members[0].ty, cs->members[0].off, l), arrPtr));
-        ss.push(store(field(ilPtr, cs->members[1].ty, cs->members[1].off, l), num(n, cs->members[1].ty, l)));
-      }
-      Expr* res = seq(ss, nameOf(ilV, l));
-      res->cXval = true;
-      return res;
+      return cxxListExpr(cs, args, l, keep);
     }
     if (!cs->hasUserCtor && !(k() == T_LBRACE && k(1) == T_RBRACE && cs->defCtor))
       return cxxTempAggregate(rt, l);
@@ -3051,6 +3034,8 @@ Expr* CParser::cxxBracedExpr(Type* rt, const Loc& l) {
     expect(T_RBRACE);
     return cxxTempConstruct(cs, args, l, true);
   }
+  if (rt->kind == Type::Array)
+    return cxxTempAggregate(rt, l);
   expect(T_LBRACE);
   Expr* e = k() == T_RBRACE ? zero(rt, l) : convert(assignment(), rt, "initializer");
   expect(T_RBRACE);
@@ -3623,7 +3608,7 @@ void CParser::initOf(Type* t, Init* i) {
         if (((CStruct*)t->sd)->hasUserCtor) {
           at--;
           i->sub.clear();
-          i->e = cxxBracedExpr(t, loc());
+          i->e = cxxBracedExpr(t, loc(), extendInit ? &initPre : nullptr);
           return;
         }
       }
@@ -3806,7 +3791,7 @@ void CParser::initList(Type* t, Init* i, u32 n, bool braces) {
         setUnion(i, n);
       if (cxx && t->kind == Type::Struct && ((CStruct*)t->sd)->members[n].isRef) {
         const Member_& mb = ((CStruct*)t->sd)->members[n];
-        subInit(i, n)->e = cxxBindRef(assignment(), mb.ty, mb.isConst, initPre, loc());
+        subInit(i, n)->e = cxxBindRef(k() == T_LBRACE ? cxxBracedExpr(mb.ty, loc()) : assignment(), mb.ty, mb.isConst, initPre, loc(), mb.isRvalRef, extendInit);
       } else {
         initOf(subType(t, n), subInit(i, n));
       }
@@ -4457,16 +4442,15 @@ void CParser::declaration(Vec<Stmt*>* out) {
   }
   for (bool first = true;; first = false) {
     Declor d;
+    Spec dsp = sp;
+    d.attrs = &dsp;
     declarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
     if (!d.name)
       cError(d.loc, "expected a name, found '%s'", S(peek().s));
     if (sp.store == K_typedef) {
-      Spec tsp = sp;
+      Spec tsp = dsp;
       attributes(&tsp);
-      if (tsp.align && d.ty->kind != Type::Void)
-        d.ty = types.aligned(d.ty, tsp.align);
-      if (tsp.mayAlias)
-        d.ty = types.aliasing(d.ty);
+      d.ty = typedefType(d.ty, tsp, d.loc);
       if (out)
         materializeVla(d.ty, *out, d.loc);
       if (cxx && d.ty->plain() == sp.ty->plain() && d.ty->plain()->kind == Type::Struct) {
@@ -4493,11 +4477,13 @@ void CParser::declaration(Vec<Stmt*>* out) {
       td->isRvalRef = d.isRvalRef;
       if (d.ty == sp.ty || ((d.ty->kind == Type::Ptr || d.ty->kind == Type::Array) && sp.ty && d.ty->elem->plain() == sp.ty->plain()))
         td->rank = sp.rank;
+      if (tsp.mode)
+        td->rank = modeRank(tsp);
       cxxRecordScope(d.name, td, false);
     } else if (isFnType(d.ty)) {
       if (sp.tls)
         cError(d.loc, "'_Thread_local' cannot be applied to a function");
-      Spec lsp = sp;
+      Spec lsp = dsp;
       if (cxx) {
         Sym asmLink = 0;
         while (key() == K___attribute__ || key() == K___asm__ || (k() == T_LBRACK && k(1) == T_LBRACK))
@@ -4556,7 +4542,7 @@ void CParser::declaration(Vec<Stmt*>* out) {
     } else {
       if (sp.isConstexpr)
         d.cnst = true;
-      variable(d, sp, out);
+      variable(d, dsp, out);
     }
     if (!accept(T_COMMA))
       break;
@@ -4601,21 +4587,21 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   }
   if (cxx)
     cxxCheckAbstract(d.ty, d.loc);
+  // a reference is a pointer
+  Type* rt = cxx && d.isRef ? d.ty->plain() : nullptr;
+  if (rt)
+    d.ty = types.ptr(rt);
   bool stat = sp.store == K_static ||
               (cxx && !out &&
                (isInAnonNs(d.qualScope ? d.qualScope : curNs) ||
-                ((d.cnst || sp.isConstexpr) && sp.store != K_extern && !sp.inl &&
+                ((d.cnst || sp.isConstexpr) && !rt && sp.store != K_extern && !sp.inl &&
                  !(d.qualScope && d.qualScope->isClass))));
   bool init = k() == T_ASSIGN;
   Expr* autoInit = nullptr;
-  if (cxx && !out && sp.isAuto && d.ty->kind == Type::Void && init) {
+  if (cxx && !out && !rt && sp.isAuto && d.ty->kind == Type::Void && init) {
     at++;
     autoInit = assignment();
     d.ty = autoInit->ty->plain();
-    if (d.isRef) {
-      d.ty = types.ptr(d.ty);
-      autoInit = addrOf(autoInit, d.ty);
-    }
   }
   CxxScope* vsc = cxx && !out ? (d.qualScope ? d.qualScope : curNs) : nullptr;
   Ent* old = (cxx && !out && vsc) ? vsc->findEnt(d.name) : get(names, d.name);
@@ -4637,7 +4623,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     v->pub = !stat;
     v->weak = cxx && !stat && (sp.inl || sp.isConstexpr);
     v->tls = lsp.tls;
-    v->mut = !d.cnst || d.ty->anyVol();
+    v->mut = !(d.cnst || rt) || d.ty->anyVol();
   } else if (v->tls != lsp.tls) {
     cError(d.loc, "conflicting '_Thread_local' declaration of '%s'", S(d.name));
   } else if (cxx && !stat && (sp.inl || sp.isConstexpr)) {
@@ -4723,6 +4709,26 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       curNs = d.qualScope;
     }
   }
+  if (rt) {
+    e->ty = rt;
+    e->isRef = true;
+    e->isRvalRef = d.isRvalRef;
+    if (k() == T_ASSIGN || k() == T_LPAREN || k() == T_LBRACE) {
+      if (x->defined)
+        cError(d.loc, "redefinition of '%s'", S(d.name));
+      Vec<Stmt*> pre;
+      Expr* p = cxxStaticRef(d, e->ty, nullptr, sp.isAuto, pre);
+      v->ty = p->ty;
+      x->init = pre.n ? nullptr : tryConstant(p);
+      x->defined = x->init;
+      v->mut = !x->init;
+      if (!x->init)
+        cxxDynInit(v, p, pre, globalInits(x));
+    } else if (sp.store != K_extern) {
+      cError(d.loc, "reference '%s' must be initialized", S(d.name));
+    }
+    return;
+  }
   // T x{a, ..} or T x = {a, ..} of an aggregate
   auto aggregate = [&](CStruct* cs, u32 i) {
     return !autoInit && !cs->hasUserCtor && !cs->hasVptr && !cs->base && k(i) == T_LBRACE && k(i + 1) != T_RBRACE;
@@ -4744,7 +4750,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       }
       v->mut = true;
       x->tentative = true;
-      cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, globalInits(x), false, fromBraced);
+      cxxConstructVar(v, cargs, d.loc, globalInits(x), fromBraced);
       return;
     }
   }
@@ -4761,14 +4767,14 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         Vec<Expr*> cargs;
         cxxParseArgList(cargs, nullptr, nullptr, T_RBRACE);
         expect(T_RBRACE);
-        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, globalInits(x), false, true);
+        cxxConstructVar(v, cargs, d.loc, globalInits(x), true);
       } else {
         Expr* ie = autoInit ? autoInit : assignment();
         if (sp.isConstexpr && std::string_view(S(cs->name)) == "basic_string_view" && ie->k == EK::Str)
           v->value = ie;
         Vec<Expr*> cargs;
         cargs.push(ie);
-        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), cargs, d.loc, globalInits(x), false, false);
+        cxxConstructVar(v, cargs, d.loc, globalInits(x));
       }
       return;
     }
@@ -4805,10 +4811,11 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         at += 2;
         x->init = zero(t, d.loc);
       } else {
-        set(initializer(t, d.loc, cxx ? &pre : nullptr));
+        set(cxxStaticInit(t, d.loc, pre));
       }
     } else {
-      set(autoInit ? autoInit : initializer(t, d.loc, cxx ? &pre : nullptr));
+      set(autoInit ? autoInit : cxx ? cxxStaticInit(t, d.loc, pre)
+                                    : initializer(t, d.loc));
       if (parenInit)
         expect(T_RPAREN);
     }
@@ -4860,7 +4867,18 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     // C++11 auto variable type deduction
     Expr* ie = nullptr;
     if (accept(T_ASSIGN)) {
-      ie = assignment();
+      if (k() == T_LBRACE) {
+        // an initializer_list, its elements in this scope
+        at++;
+        Vec<Expr*> args;
+        cxxParseArgList(args, nullptr, nullptr, T_RBRACE);
+        expect(T_RBRACE);
+        if (sp.store == K_static)
+          cError(d.loc, "'static auto' of an initializer list is not supported yet");
+        ie = cxxListExpr(cxxListClass(args, d.loc), args, d.loc, &out);
+      } else {
+        ie = assignment();
+      }
     } else if (accept(T_LPAREN)) {
       ie = assignment();
       expect(T_RPAREN);
@@ -4889,7 +4907,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       d.ty = ity->kind == Type::Array ? types.ptr(ity->elem) : ity;
       needComplete(d.ty, d.loc);
     }
-    if (d.isRef) {
+    if (d.isRef && sp.store != K_static) {
       Expr* rptr = cxxBindRef(ie, d.ty, d.cnst, out, d.loc, d.isRvalRef, true);
       Var* v = newVar(d.name, types.ptr(d.ty->plain()), d.loc);
       v->mut = false;
@@ -4927,7 +4945,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
         out.push(let(v, nullptr, d.loc));
         Vec<Expr*> args;
         args.push(ie);
-        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, out);
+        cxxConstructVar(v, args, d.loc, out);
       }
       cxxDeferDestroy(v, d.loc, out);
       return;
@@ -4974,7 +4992,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       vSym = strtab.internf("%s.%u", S(d.name), statics++);
       gSym = strtab.internf("__guard.%u", statics++);
     }
-    Var* v = global(vSym, d.ty, d.loc);
+    Var* v = global(vSym, d.isRef ? types.ptr(d.ty->plain()) : d.ty, d.loc);
     v->pub = weakLocal;
     v->weak = weakLocal;
     v->tls = sp.tls;
@@ -5002,6 +5020,22 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       ifs->then_ = gb;
       out.push(ifs);
     };
+    if (d.isRef) {
+      Vec<Stmt*> gs;
+      Expr* p = cxxStaticRef(d, d.ty, autoInit, false, gs);
+      e->ty = d.ty;
+      e->isRef = true;
+      e->isRvalRef = d.isRvalRef;
+      e->cnst = d.cnst;
+      e->ptrConst = d.ptrConst;
+      v->mut = gs.n || !isStaticConstExpr(p);
+      addGlobal(v, v->mut ? nullptr : constant(p));
+      if (v->mut) {
+        gs.push(store(nameOf(v, d.loc), p));
+        once(guard(), gs);
+      }
+      return;
+    }
     if (cxx && d.ty->plain()->kind == Type::Struct) {
       needComplete(d.ty, d.loc);
       CStruct* cs = (CStruct*)d.ty->plain()->sd;
@@ -5032,7 +5066,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
             args.push(assignment());
           }
         }
-        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, gs, false, fromBraced);
+        cxxConstructVar(v, args, d.loc, gs, fromBraced);
         once(g, gs);
         return;
       }
@@ -5052,7 +5086,8 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
     Vec<Stmt*> initPre;
     if (autoInit || accept(T_ASSIGN)) {
       flexInit = !autoInit;
-      Expr* raw = autoInit ? autoInit : initializer(d.ty, d.loc, cxx ? &initPre : nullptr);
+      Expr* raw = autoInit ? autoInit : cxx ? cxxStaticInit(d.ty, d.loc, initPre)
+                                            : initializer(d.ty, d.loc);
       v->ty = e->ty = d.ty;
       v->mut = !d.cnst || d.ty->anyVol();
       if (cxx && (initPre.n || cxxOmits(raw) || !isStaticConstExpr(raw))) {
@@ -5070,7 +5105,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       if (accept(T_RBRACE)) {
         init = zero(d.ty, d.loc);
       } else {
-        Expr* raw = initializer(d.ty, d.loc, &initPre);
+        Expr* raw = cxxStaticInit(d.ty, d.loc, initPre);
         expect(T_RBRACE);
         if (initPre.n || cxxOmits(raw) || !isStaticConstExpr(raw)) {
           dynInit = true;
@@ -5103,15 +5138,9 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
   if (sp.tls)
     cError(d.loc, "block-scope '_Thread_local' variable must be 'static' or 'extern'");
   if (cxx && d.isRef) {
-    Expr* ie = nullptr;
-    if (accept(T_ASSIGN)) {
-      ie = assignment();
-    } else if (accept(T_LPAREN)) {
-      ie = assignment();
-      expect(T_RPAREN);
-    } else {
+    if (k() != T_ASSIGN && k() != T_LPAREN && k() != T_LBRACE)
       cError(d.loc, "reference '%s' must be initialized", S(d.name));
-    }
+    Expr* ie = cxxRefInit(d.ty);
     Expr* rptr = cxxBindRef(ie, d.ty, d.cnst, out, d.loc, d.isRvalRef, true);
     Var* v = newVar(d.name, types.ptr(d.ty->plain()), d.loc);
     v->mut = false;
@@ -5147,10 +5176,10 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
       cxxParseArgList(args, nullptr, nullptr, T_RPAREN);
       expect(T_RPAREN);
       out.push(let(v, nullptr, d.loc));
-      cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, out);
+      cxxConstructVar(v, args, d.loc, out);
     } else if (k() == T_LBRACE) {
       if (!cs->hasUserCtor) {
-        Expr* init = initializer(d.ty, d.loc, &out);
+        Expr* init = cxxNamedInit(d.ty, d.loc, out);
         letInit(v, init, d.loc, out);
       } else {
         at++;
@@ -5158,7 +5187,7 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
         cxxParseArgList(args, nullptr, nullptr, T_RBRACE);
         expect(T_RBRACE);
         out.push(let(v, nullptr, d.loc));
-        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, out, false, true);
+        cxxConstructVar(v, args, d.loc, out, true);
       }
     } else if (accept(T_ASSIGN)) {
       if (k() == T_LBRACE) {
@@ -5168,9 +5197,9 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
           cxxParseArgList(args, nullptr, nullptr, T_RBRACE);
           expect(T_RBRACE);
           out.push(let(v, nullptr, d.loc));
-          cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, out, false, true);
+          cxxConstructVar(v, args, d.loc, out, true);
         } else {
-          Expr* init = initializer(d.ty, d.loc, &out);
+          Expr* init = cxxNamedInit(d.ty, d.loc, out);
           letInit(v, init, d.loc, out);
         }
       } else {
@@ -5181,14 +5210,14 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
           out.push(let(v, nullptr, d.loc));
           Vec<Expr*> args;
           args.push(ie);
-          cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), args, d.loc, out);
+          cxxConstructVar(v, args, d.loc, out);
         }
       }
     } else {
       out.push(let(v, nullptr, d.loc));
       if (cs->defCtor || cs->ctorTmpls.n || cs->hasVptr) {
         Vec<Expr*> none;
-        cxxConstruct(cs, addrOf(nameOf(v, d.loc), types.ptr(cs->ty)), none, d.loc, out);
+        cxxConstructVar(v, none, d.loc, out);
       }
     }
     cxxDeferDestroy(v, d.loc, out);
@@ -5206,14 +5235,14 @@ void CParser::localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoIni
   }
   Expr* init = nullptr;
   if (accept(T_ASSIGN)) {
-    init = initializer(d.ty, d.loc, &out);
+    init = cxxNamedInit(d.ty, d.loc, out);
     v->ty = e->ty = d.ty;
   } else if (cxx && accept(T_LPAREN)) {
     Expr* ie = k() == T_RPAREN ? zero(d.ty, d.loc) : convert(assignment(), d.ty, "initializer");
     expect(T_RPAREN);
     init = ie;
   } else if (cxx && k() == T_LBRACE) {
-    init = initializer(d.ty, d.loc, &out);
+    init = cxxNamedInit(d.ty, d.loc, out);
     v->ty = e->ty = d.ty;
   }
   if (init && (d.cnst || sp.isConstexpr) && !d.ty->anyVol()) {

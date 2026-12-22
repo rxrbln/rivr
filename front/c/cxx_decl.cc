@@ -2446,7 +2446,11 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
     if (sp.store == K_typedef) {
       do {
         Declor dc;
+        Spec tsp = sp;
+        dc.attrs = &tsp;
         declarator(sp.ty, sp.cnst, dc, sp.isRef, sp.isRvalRef);
+        attributes(&tsp);
+        dc.ty = typedefType(dc.ty, tsp, dc.loc);
         if (dc.ty->plain() == sp.ty->plain() && dc.ty->plain()->kind == Type::Struct) {
           CStruct* cs = (CStruct*)dc.ty->plain()->sd;
           if (std::string_view(S(cs->name)) == "anonymous") {
@@ -2463,6 +2467,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
                                        dc.ty->elem->plain() == sp.ty->plain()))
                        ? sp.rank
                        : 0;
+        if (tsp.mode)
+          td->rank = modeRank(tsp);
         td->isRef = dc.isRef;
         td->isRvalRef = dc.isRvalRef;
         td->ptrConst = dc.ptrConst || (sp.ptrConst && dc.ty == sp.ty);
@@ -2476,15 +2482,16 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
     bool first = true;
     for (;; first = false) {
       Declor dc;
+      Spec msp = sp;
+      dc.attrs = &msp;
       if (k() != T_COLON)
         declarator(sp.ty, sp.cnst, dc, sp.isRef, sp.isRvalRef);
       else
         dc.ty = sp.ty, dc.loc = loc();
       if (isFnType(dc.ty)) {
         u8 mk = sp.store == K_static ? MK_STATIC : MK_METHOD;
-        Spec fsp = sp;
-        attributes(&fsp);
-        CxxFunc* cf = cxxDeclareFunc(dc, fsp, d->scope, d, mk, curAccess);
+        attributes(&msp);
+        CxxFunc* cf = cxxDeclareFunc(dc, msp, d->scope, d, mk, curAccess);
         if (first && k() == T_ASSIGN && (key(1) == K_default || key(1) == K_delete)) {
           bool isDel = key(1) == K_delete;
           at += 2;
@@ -2513,8 +2520,13 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       }
       if (sp.store == K_static) {
         // Static data member
+        attributes(&msp);
         Sym link = mangleGlobal(dc.name, d->scope);
+        Type* rt = dc.isRef ? dc.ty->plain() : nullptr;
+        if (rt)
+          dc.ty = types.ptr(rt);
         Var* gv = global(link, dc.ty, dc.loc);
+        gv->align = msp.align;
         gv->pub = !isInAnonNs(d->scope);
         gv->weak = gv->pub && (sp.inl || sp.isConstexpr || (dc.cnst && k() == T_ASSIGN) || d->tmpl != nullptr);
         gv->mut = !dc.cnst || dc.ty->anyVol();
@@ -2523,8 +2535,11 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
           x->var = gv;
         Ent* e = A.make<Ent>();
         e->k = Ent::Var_;
-        e->ty = dc.ty;
+        e->ty = rt ? rt : dc.ty;
+        e->isRef = dc.isRef;
+        e->isRvalRef = dc.isRvalRef;
         e->cnst = dc.cnst;
+        e->ptrConst = dc.ptrConst;
         e->var = gv;
         e->loc = dc.loc;
         e->enumScope = sp.enumScope;
@@ -2534,8 +2549,12 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         u32 initMark = cxxGlobalInits.n;
         if (accept(T_ASSIGN) || k() == T_LBRACE) {
           Vec<Stmt*> pre;
-          Expr* raw = sp.isAuto ? rv(assignment()) : initializer(dc.ty, dc.loc, &pre);
-          if (sp.isAuto) {
+          Expr* raw = rt          ? cxxStaticRef(dc, rt, nullptr, sp.isAuto, pre)
+                      : sp.isAuto ? rv(assignment())
+                                  : cxxStaticInit(dc.ty, dc.loc, pre);
+          if (rt) {
+            e->ty = rt;
+          } else if (sp.isAuto) {
             dc.ty = raw->ty->plain();
             if (!e->enumName) {
               e->enumName = getExprEnum(raw);
@@ -2543,10 +2562,12 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
                 e->enumName = raw->sym;
             }
           }
-          gv->ty = e->ty = dc.ty;
+          gv->ty = dc.ty;
+          if (!rt)
+            e->ty = dc.ty;
           Expr* iv = pre.n || cxxOmits(raw) ? nullptr : tryConstant(raw);
           if (iv) {
-            if ((dc.cnst || sp.isConstexpr) && iv->k == EK::Int) {
+            if (!rt && (dc.cnst || sp.isConstexpr) && iv->k == EK::Int) {
               gv->value = iv;
               e->k = Ent::Enum;
               e->val = (i64)iv->ival;
@@ -2611,7 +2632,6 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
           needComplete(mb.ty, dc.loc);
         cxxCheckAbstract(mb.ty, dc.loc);
       }
-      Spec msp = sp;
       attributes(&msp);
       mb.align = msp.align;
       mb.packed = msp.packed;
@@ -2829,6 +2849,32 @@ void CParser::cxxDefinePending(const CStruct* d) {
   at = savedAt;
 }
 
+// an implicit destructor of the complete class d
+void CParser::cxxAddDtor(CStruct* d) {
+  CxxFunc* dcf = A.make<CxxFunc>();
+  dcf->name = d->name;
+  dcf->scope = d->scope;
+  dcf->owner = d;
+  dcf->member = MK_DTOR;
+  dcf->retTy = types.tvoid;
+  dcf->isImplicit = true;
+  dcf->loc = d->loc;
+  dcf->mangled = mangleFunc(dcf);
+  Vec<Type*> dps;
+  dps.push(types.ptr(d->ty));
+  Func* df = A.make<Func>();
+  df->name = dcf->mangled;
+  df->loc = d->loc;
+  df->pub = false;
+  df->ty = types.fn(types.tvoid, dps);
+  df->ret = types.tvoid;
+  dcf->fn = df;
+  d->dtorFn = dcf;
+  d->dtor = df;
+  cxxEmitDefaultedFn(d, dcf);
+  addFunc(df);
+}
+
 // a temporary e that initializes a d is the object itself (C++17's copy elision)
 bool CParser::cxxInitFrom(CStruct* d, Expr* objPtr, Expr* e, const Loc& l, Vec<Stmt*>& to, bool isBaseSubobj, Expr* vtt) {
   // with deferred statements (the arguments' destructors) in a block of its own
@@ -2921,6 +2967,11 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
     instantiateClassTmpl(d->tmpl, d->tmplArgs, l, false);
   if (!isBaseSubobj)
     cxxCheckAbstract(d->ty, l);
+  if (fromBraced && args.n && isInitList(d) && !(args.n == 1 && args[0]->ty->plain() == d->ty)) {
+    out.push(initStore(deref(objPtr, l), cxxListExpr(d, args, l, extendInit ? &out : nullptr)));
+    return;
+  }
+  TempsOf temps(*this);
   if (d->isMemberFn) {
     if (args.n)
       out.push(store(deref(objPtr, l), convert(args[0], d->ty, "initializer")));
@@ -2928,78 +2979,24 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
   }
   if (args.n == 1 && cxxInitFrom(d, objPtr, args[0], l, out, isBaseSubobj, vtt))
     return;
-  if (fromBraced && d->ctors.n) {
+  if (fromBraced && d->ctors.n && (args.n || !d->defCtor)) {
     // Check for a constructor taking std::initializer_list<E>
     for (CxxFunc* ctor : d->ctors) {
       if (ctor->params.n >= 1 && (ctor->params.n == 1 || ctor->params[1].defStart)) {
         Type* pt = ctor->params[0].ty->plain();
-        if (pt->kind == Type::Struct && std::string_view(S(((CStruct*)pt->sd)->name)) == "initializer_list") {
+        if (pt->kind == Type::Struct && isInitList((CStruct*)pt->sd)) {
           CStruct* il = (CStruct*)pt->sd;
-          if (il->tmplArgs.n == 1 && il->tmplArgs[0].isType) {
-            Type* ety = il->tmplArgs[0].ty->plain();
-            CxxParam ep;
-            ep.ty = ety;
-            bool allConv = true;
-            for (Expr* a : args)
-              if (!(a->k == EK::Block && !a->st && a->ty->kind == Type::Void) &&
-                  cxxRankArg(a, isLval(a), (bool)a->cConst, ep) < 0) {
-                allConv = false;
-                break;
-              }
-            if (!allConv)
-              continue;
-            Expr* arrPtr = nullptr;
-            Var* arr = nullptr;
-            Type* aty = nullptr;
-            if (args.n) {
-              aty = types.array(ety, args.n);
-              arr = newVar(strtab.internf("__ilist_%u", statics++), aty, l);
-              arr->mem = true;
-              out.push(let(arr, nullptr, l));
-              for (u32 ai = 0; ai < args.n; ai++) {
-                Expr* el = index(nameOf(arr, l), num(ai, types.ti64, l), l);
-                Expr* a = args[ai];
-                if (ety->kind == Type::Struct) {
-                  CStruct* ecs = (CStruct*)ety->sd;
-                  if (a->k == EK::Block && !a->st && a->ty->kind == Type::Void) {
-                    TokPos sv = savePos();
-                    at = (u32)a->ival;
-                    expect(T_LBRACE);
-                    Vec<Expr*> bargs;
-                    cxxParseArgList(bargs, nullptr, nullptr, T_RBRACE);
-                    expect(T_RBRACE);
-                    restorePos(sv);
-                    cxxConstruct(ecs, addrOf(el, types.ptr(ety)), bargs, a->loc, out, false, true);
-                  } else {
-                    Vec<Expr*> ea;
-                    ea.push(a);
-                    cxxConstruct(ecs, addrOf(el, types.ptr(ety)), ea, l, out);
-                  }
-                } else {
-                  if (a->k == EK::Block && !a->st && a->ty->kind == Type::Void) {
-                    TokPos sv = savePos();
-                    at = (u32)a->ival;
-                    a = cxxBracedExpr(ety, a->loc);
-                    restorePos(sv);
-                  }
-                  out.push(store(el, convert(a, ety, "initializer_list element")));
-                }
-              }
-              arrPtr = addrOf(nameOf(arr, l), types.ptr(ety));
-            } else {
-              arrPtr = mk(EK::Null, types.ptr(ety), l);
-            }
-            Vec<Expr*> ilArgs;
-            ilArgs.push(arrPtr);
-            ilArgs.push(num(args.n, tuintptr(), l));
-            Expr* ilVal = cxxTempConstruct(il, ilArgs, l);
-            Vec<Expr*> cargs;
-            cargs.push(ilVal);
-            out.push(exprStmt(cxxCallFunc(ctor, objPtr, cargs, l, true, vtt)));
-            if (arr && aty && cxxNeedsMemberDtor(aty))
-              cxxDestructMember(aty, nameOf(arr, l), out, l);
-            return;
-          }
+          CxxParam ep;
+          ep.ty = il->tmplArgs[0].ty->plain();
+          bool allConv = true;
+          for (Expr* a : args)
+            allConv &= (a->k == EK::Block && !a->st && a->ty->kind == Type::Void) || cxxRankArg(a, isLval(a), (bool)a->cConst, ep) >= 0;
+          if (!allConv)
+            continue;
+          Vec<Expr*> cargs;
+          cargs.push(cxxListExpr(il, args, l));
+          out.push(exprStmt(cxxCallFunc(ctor, objPtr, cargs, l, true, vtt)));
+          return;
         }
       }
     }
@@ -3178,6 +3175,119 @@ void CParser::cxxDestructMember(Type* t, Expr* fld, Vec<Stmt*>& ss, const Loc& l
       ss.push(wh);
     }
   }
+}
+
+// the named object v from args: what an initializer_list refers to lives as long
+void CParser::cxxConstructVar(Var* v, Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out, bool braced) {
+  CStruct* cs = (CStruct*)v->ty->plain()->sd;
+  TempsOf temps(*this, true, v->global);
+  cxxConstruct(cs, addrOf(nameOf(v, l), types.ptr(cs->ty)), args, l, out, false, braced);
+}
+
+// std::initializer_list of the type of args
+CStruct* CParser::cxxListClass(const Vec<Expr*>& args, const Loc& l) {
+  CxxScope* std = cxxLookupScopeIn(globalNs, strtab.intern("std"));
+  Ent* t = std ? cxxLookupInScope(std, strtab.intern("initializer_list"), false) : nullptr;
+  if (!args.n || !t || t->k != Ent::ClassTmpl)
+    cError(l, !args.n ? "cannot deduce the type of an empty initializer list" : "an initializer list needs <initializer_list>");
+  Expr* e = rv(args[0]);
+  Vec<CxxTmplArg> targs;
+  CxxTmplArg a;
+  a.isType = true;
+  a.ty = e->ty->plain();
+  a.rank = e->cRank;
+  a.ptrConst = e->cPtrConst;
+  targs.push(a);
+  return instantiateClassTmpl(t->ctmpl, targs, l);
+}
+
+// the elements of an initializer_list<ety>, constructed in out
+Var* CParser::cxxListArray(Type* ety, const Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out) {
+  Type* aty = types.array(ety, args.n);
+  Var* arr = staticTemps ? global(strtab.internf("__ilist_%u", statics++), aty, l) : newVar(strtab.internf("__ilist_%u", statics++), aty, l);
+  arr->mem = true;
+  if (staticTemps)
+    addGlobal(arr, nullptr);
+  else
+    out.push(let(arr, nullptr, l));
+  for (u32 i = 0; i < args.n; i++) {
+    Expr *el = index(nameOf(arr, l), num(i, types.ti64, l), l), *a = args[i];
+    bool braces = a->k == EK::Block && !a->st && a->ty->kind == Type::Void;
+    TokPos sv = savePos();
+    if (braces)
+      at = (u32)a->ival;
+    if (ety->kind == Type::Struct) {
+      Vec<Expr*> one;
+      if (braces) {
+        expect(T_LBRACE);
+        cxxParseArgList(one, nullptr, nullptr, T_RBRACE);
+        expect(T_RBRACE);
+      } else {
+        one.push(a);
+      }
+      cxxConstruct((CStruct*)ety->sd, addrOf(el, types.ptr(ety)), one, a->loc, out, false, braces);
+    } else {
+      out.push(store(el, convert(braces ? cxxBracedExpr(ety, a->loc) : a, ety, "initializer_list element")));
+    }
+    if (braces)
+      restorePos(sv);
+  }
+  return arr;
+}
+
+// an initializer_list il of args: the elements live in the scope of keep or
+// to the end of the full expression
+Expr* CParser::cxxListExpr(CStruct* il, const Vec<Expr*>& args, const Loc& l, Vec<Stmt*>* keep) {
+  Type *ety = il->tmplArgs[0].ty->plain(), *pty = types.ptr(ety);
+  Vec<Stmt*> ss;
+  Expr* first = mk(EK::Null, pty, l);
+  if (args.n) {
+    needComplete(ety, l);
+    Vec<Stmt*>& to = keep ? *keep : ss;
+    TempsOf temps(*this, false, keep && staticTemps);
+    Var* arr = cxxListArray(ety, args, l, to);
+    if (staticTemps)
+      cxxAtExit(arr, l, to);
+    else if (keep)
+      cxxDeferDestroy(arr, l, to);
+    first = addrOf(nameOf(arr, l), pty);
+    if (!keep && cxxNeedsMemberDtor(ety)) {
+      // a class around the array is the temporary to destroy
+      CStruct* w = A.make<CStruct>();
+      w->name = strtab.internf("__ilist_%u", statics++);
+      w->loc = l;
+      w->ty = types.A.make<Type>();
+      w->ty->kind = Type::Struct;
+      w->ty->sd = w;
+      w->scope = A.make<CxxScope>();
+      w->scope->name = w->name;
+      w->scope->isClass = true;
+      w->scope->cls = w;
+      w->scope->parent = curNs;
+      Member_ mb;
+      mb.name = w->name;
+      mb.loc = l;
+      mb.ty = arr->ty;
+      w->members.push(mb);
+      layoutStruct(w, false);
+      w->state = 2;
+      cxxAddDtor(w);
+      arr->ty = w->ty;
+      ss[0]->var = arr;
+      first = retype(addrOf(seq(ss, nameOf(arr, l)), types.ptr(w->ty)), pty);
+      ss.clear();
+    }
+  }
+  Expr* lit = mk(EK::StructLit, il->ty, l);
+  Vec<Expr*> fs;
+  fs.push(first);
+  fs.push(num(args.n, il->fields[1].ty, l));
+  lit->args = A.slice(fs);
+  Expr* e = lit;
+  if (ss.n)
+    e = seq(ss, lit);
+  e->cXval = true;
+  return e;
 }
 
 // v is destroyed at the end of its scope

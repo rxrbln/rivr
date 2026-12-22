@@ -588,6 +588,7 @@ struct Param_ {
   CxxScope* enumScope = nullptr;
   Var* var = nullptr;  // C
 };
+struct Spec;
 struct Declor {
   Sym name = 0;
   Loc loc;
@@ -610,6 +611,7 @@ struct Declor {
   Vec<Param_> params;
   Vec<Sym> emptyPacks;
   u32 reqTok = 0;
+  Spec* attrs = nullptr;  // takes the attributes after the name
 };
 struct Spec {
   Type* ty = nullptr;
@@ -620,6 +622,7 @@ struct Spec {
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
   bool weak = false;
+  u32 mode = 0;  // bytes of __attribute__((mode)), of a typedef
   CxxScope* enumScope = nullptr;
   CxxClassTmpl* ctadTmpl = nullptr;
   u8 store = K_NONE, rank = 0;
@@ -1326,6 +1329,7 @@ struct CParser {
     bool jumps;
     u32 fnBaseDepth;
     u32 unevalDepth;
+    bool extendInit, staticTemps;
     Vec<Sw*> ctl;
     Vec<LabelRef> labels;
     Vec<Stmt*> hoisted;
@@ -1350,6 +1354,8 @@ struct CParser {
           jumps(p_.jumps),
           fnBaseDepth(p_.fnBaseDepth),
           unevalDepth(p_.unevalDepth),
+          extendInit(p_.extendInit),
+          staticTemps(p_.staticTemps),
           ctl(std::move(p_.ctl)),
           labels(std::move(p_.labels)),
           hoisted(std::move(p_.hoisted)),
@@ -1359,6 +1365,7 @@ struct CParser {
           exprTmplSets(std::move(p_.exprTmplSets)),
           pmfBound(std::move(p_.pmfBound)),
           restoreTokPos(resetPos) {
+      p.extendInit = p.staticTemps = false;
       p.ctl.clear();
       p.labels.clear();
       p.hoisted.clear();
@@ -1394,6 +1401,8 @@ struct CParser {
       p.jumps = jumps;
       p.fnBaseDepth = fnBaseDepth;
       p.unevalDepth = unevalDepth;
+      p.extendInit = extendInit;
+      p.staticTemps = staticTemps;
       p.ctl = std::move(ctl);
       p.labels = std::move(labels);
       p.hoisted = std::move(hoisted);
@@ -1556,6 +1565,9 @@ struct CParser {
   // or rejected when unsupported
   void attributes(Spec* sp = nullptr);
   void attribute(Sym name, const Loc& al, Spec* sp);
+  Type* typedefType(Type* t, const Spec& sp, const Loc& l);
+  u8 modeRank(const Spec& sp) const { return sp.mode != 8 ? 0 : types.ptrBytes == 8 ? 1
+                                                                                    : 2; }
   Vec<PackAt> packs;
   u32 packHere() const {
     u32 lo = 0, hi = packs.n;
@@ -2365,12 +2377,15 @@ struct CParser {
   Expr* update(Tok op, Expr* l, Expr* r, bool post, const Loc& at_);
   // a statement's expression without its value
   static void dropValue(Stmt* s) {
+    bool joined = true;
     while (s->k == SK::Expr && s->e->k == EK::Block) {
       if (s->e->ty && s->e->ty->plain()->kind == Type::Struct && s->e->ty->plain()->sd->dtor)
         return;
       Stmt* b = s->e->st;
       bool tail = b->tail;
+      joined &= !b->full;
       *s = *b;
+      s->joined = joined;
       s->tail = false;
       s->ty = nullptr;
       if (!tail || !s->body.n)
@@ -2411,7 +2426,7 @@ struct CParser {
     }
     return e;
   }
-  Expr* cxxBracedExpr(Type* rt, const Loc& l);
+  Expr* cxxBracedExpr(Type* rt, const Loc& l, Vec<Stmt*>* keep = nullptr);
   Expr* assignment();
   Expr* conditional();
   Expr* binaries(int min);
@@ -3030,6 +3045,33 @@ struct CParser {
   }
   Expr* cxxBindRef(Expr* arg, Type* targetTy, bool isConstRef, Vec<Stmt*>& pre, const Loc& l, bool isRvalRef = false,
                    bool extendLife = false);
+  bool extendInit = false;   // an aggregate's reference members extend their temporaries
+  bool staticTemps = false;  // extended temporaries have static storage duration
+  // whose temporaries the current initializer makes: by default nobody's
+  struct TempsOf {
+    CParser& p;
+    bool extend, stat;
+    TempsOf(CParser& p_, bool e = false, bool s = false) : p(p_), extend(p_.extendInit), stat(p_.staticTemps) {
+      p.extendInit = e;
+      p.staticTemps = s;
+    }
+    ~TempsOf() {
+      p.extendInit = extend;
+      p.staticTemps = stat;
+    }
+  };
+  Var* cxxKeepTemp(Expr* val, Vec<Stmt*>& out, const Loc& l);
+  Expr** cxxTempIn(Expr*& e, bool ptr, Vec<Stmt*>& out);
+  Expr* cxxRefInit(Type* t);
+  Expr* cxxStaticRef(Declor& d, Type*& t, Expr* ie, bool isAuto, Vec<Stmt*>& pre);
+  Var* cxxListArray(Type* ety, const Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out);
+  static bool isInitList(const CStruct* d) {
+    return std::string_view(S(d->name)) == "initializer_list" && d->tmplArgs.n == 1 && d->tmplArgs[0].isType;
+  }
+  CStruct* cxxListClass(const Vec<Expr*>& args, const Loc& l);
+  void cxxConstructVar(Var* v, Vec<Expr*>& args, const Loc& l, Vec<Stmt*>& out, bool braced = false);
+  Expr* cxxListExpr(CStruct* il, const Vec<Expr*>& args, const Loc& l, Vec<Stmt*>* keep = nullptr);
+  void cxxAddDtor(CStruct* d);
   Expr* cxxEvalDefaultArg(const CxxParam& p, CxxFunc* cf = nullptr, const Loc& callLoc = {});
   bool cxxEvalConstCore(Func* f, const Vec<Expr*>* args, const Expr* topExpr, i64& out) const;
   bool cxxEvalConstFunc(Func* f, const Vec<Expr*>& args, i64& out) const {
@@ -3395,8 +3437,18 @@ struct CParser {
   void letInit(Var* v, Expr* init, const Loc& l, Vec<Stmt*>& out) {
     bool ctors = cxx && init && cxxByCtor(v->ty);
     out.push(let(v, ctors ? nullptr : init, l));
-    if (ctors)
-      cxxInitAs(nameOf(v, l), init, l, out);
+    if (!ctors)
+      return;
+    Vec<Stmt*> ss;
+    cxxInitAs(nameOf(v, l), init, l, ss);
+    // one full expression: the temporaries live to its end
+    if (ss.n > 1) {
+      Expr* e = seq(ss, retypeVoid(num(0, types.ti32, l)));
+      ss.clear();
+      ss.push(exprStmt(e));
+    }
+    for (Stmt* s : ss)
+      out.push(s);
   }
   void cxxInitOnce(Var* v, u32 from, const Loc& l);
   Var* cxxUndoParts(const Vec<Stmt*>& parts, SK k, const Loc& l, Vec<Stmt*>& out, Var* n = nullptr);
@@ -3439,7 +3491,17 @@ struct CParser {
     res->cXval = true;
     return res;
   }
+  // the initializer of a named object, its temporaries bound to references live on in pre's scope
+  Expr* cxxNamedInit(Type*& t, const Loc& l, Vec<Stmt*>& pre) {
+    TempsOf temps(*this, true, staticTemps);
+    return initializer(t, l, &pre);
+  }
+  Expr* cxxStaticInit(Type*& t, const Loc& l, Vec<Stmt*>& pre) {
+    TempsOf temps(*this, true, true);
+    return initializer(t, l, &pre);
+  }
   Expr* cxxTempAggregate(Type* t, const Loc& l) {
+    TempsOf temps(*this);
     Vec<Stmt*> ss;
     Expr* init = initializer(t, l, &ss);
     return cxxTempInit(t, init, ss, l);
