@@ -1025,6 +1025,7 @@ struct Lower {
   }
   // --- debug info, only with -g ---
   RIVR_NOINLINE u32 dbgType(Type* t) {
+    t = t->code();
     if (t->dbgIndex)
       return t->dbgIndex - 1;
     if (t->vol) {
@@ -1424,6 +1425,7 @@ struct Lower {
   // M.sigs; arena allocated, nested calls add more while one is in use
   Vec<AbiSig*> typeSigs;
   RIVR_NOINLINE u32 sigOfType(Type* ft) {
+    ft = ft->code();
     if (!ft->sigIndex) {
       AbiSig& s = *M.A.make<AbiSig>();
       typeSigs.push(&s);

@@ -205,7 +205,7 @@ void CParser::cxxLayoutClass(CStruct* d, const Vec<Member_>& data, const Spec& s
   for (const Member_& x : data) {
     d->members.push(x);
     if (x.isRef)  // stored as a pointer
-      d->members.back().ty = types.ptr(x.ty->plain());
+      d->members.back().ty = types.ptr(x.ty->unqual());
   }
   u32 firstVirt = d->members.n;
   for (const CStruct::VBase& v : d->vbases)
@@ -708,7 +708,7 @@ static void vtTable(CParser& p, VtGroup& g, CStruct* c, u64 at, bool virt) {
     word(o.fn ? (i64)(o.off - at) : 0);
   }
   word(-(i64)(at - g.off));
-  g.elems.push(g.mode != VtGroup::Tables ? nullptr : p.varAddr(p.cxxTypeInfoGlobal(g.cls->ty, false, false, 0, nullptr, l), 0, pu8, l));
+  g.elems.push(g.mode != VtGroup::Tables ? nullptr : p.varAddr(p.cxxTypeInfoGlobal(g.cls->ty, l), 0, pu8, l));
   // (a virtual primary base may be elsewhere in the whole object)
   Vec<CStruct*> chain;
   for (CStruct* x = c; x; x = x->primaryVirt && g.virtOff(x->vptrBase) != at ? nullptr : x->vptrBase) {
@@ -826,7 +826,7 @@ void CParser::cxxEmitVtable(CStruct* d) {
   if (!d->hasVptr)
     return;
   StrBuf tn;
-  mangleType(tn, d->ty, false, false, false, 0, false, nullptr, nullptr);
+  mangleType(tn, d->ty);
   bool pub = !d->localId && !isInAnonNs(d->scope);
   VtGroup::Mode mode = cxxVtableElsewhere(d) ? VtGroup::Layout : VtGroup::Tables;
   VtGroup g{d, d, 0, mode, nullptr, {}, {}};
@@ -1230,12 +1230,17 @@ void CParser::cxxCollectMethods(CStruct* d, Sym s, Vec<CxxFunc*>& out, Vec<CxxFu
 // an integer for data, -1 the null one; for a function its address (or a
 // virtual one's place in the virtual table, marked) and the adjustment of this
 Type* CParser::memberPtrType(CStruct* cls, Type* elem) {
-  elem = elem->plain();
   for (const MemberPtrInfo& m : memberPtrs)
     if (m.cls == cls && m.elem == elem)
       return m.ty;
   Type* mt = types.A.make<Type>();
-  if (elem->kind == Type::Fn || isFnType(elem)) {
+  if (elem->rep) {
+    Type* rep = memberPtrType(cls, elem->rep);
+    mt->kind = rep->kind;
+    mt->bits = rep->bits;
+    mt->sd = rep->sd;
+    mt->base = mt->rep = rep;
+  } else if (isFnType(elem)) {
     CStruct* d = A.make<CStruct>();
     d->name = strtab.internf("__member_fn_%u", memberPtrs.n);
     d->isMemberFn = true;
@@ -1289,11 +1294,7 @@ static Expr* memberFn(CParser& p, Type* t, Expr* fn, Expr* adj, const Loc& l) {
 }
 
 Expr* CParser::cxxMemberFnPtr(const CxxFunc* cf, const Loc& l) {
-  Vec<Type*> ps;
-  for (u32 i = 1; i < cf->fn->ty->params.n; i++)
-    ps.push(cf->fn->ty->params[i]);
-  u8 flags = cf->retRef || cf->retRvalRef ? 1 | cf->retRvalRef << 1 | cf->retConst << 2 | cf->retPtrConst << 3 : 0;
-  Type *t = memberPtrType(cf->owner, fnTypeOf(fnWithRetRef(types.fn(cf->fn->ty->elem, ps), flags))), *pu8 = types.ptr(types.tu8);
+  Type *t = memberPtrType(cf->owner, fnTypeOf(fnTy(cf))), *pu8 = types.ptr(types.tu8);
   if (!cf->isVirtual)
     return memberFn(*this, t, fnAddr(cf->fn, pu8, l), num(0, tintptr(), l), l);
   bool adj = pmfMarksAdj();
@@ -1310,10 +1311,10 @@ Expr* CParser::cxxMemberPtrCast(Expr* e, Type* t, bool isCast) {
     return nullptr;
   if (!from)
     return isNullConst(e) ? zero(t, l) : nullptr;
-  bool fn = to->elem->kind == Type::Fn || isFnType(to->elem);
+  bool fn = isFnType(to->elem);
   BasePart p;
   i64 delta = 0;
-  if (fn != (from->elem->kind == Type::Fn || isFnType(from->elem)))
+  if (fn != isFnType(from->elem))
     cError(l, "conversion between pointers to a data member and a member function");
   if (u32 n = findBase(to->cls, from->cls, p)) {
     if (n > 1 || p.virt)
@@ -1372,13 +1373,14 @@ Expr* CParser::cxxMemberPtrEq(Expr* a, Expr* b, const Loc& l) {
 Expr* CParser::cxxMemberPtrCall(Expr* obj, Expr* pm, const Loc& l) {
   MemberPtrInfo mi = *findMemberPtr(pm->ty);
   Type* pu8 = types.ptr(types.tu8);
+  const bool cnst = toConst(obj->ty);
   if (mi.cls)
-    obj = convert(obj, types.ptr(mi.cls->ty), "object of a pointer to member");
+    obj = convert(obj, types.ptr(full(mi.cls->ty, cnst)), "object of a pointer to member");
   if (pm->ty->plain()->kind == Type::Int)
-    return deref(retype(advance(retype(obj, pu8), cast(pm, tintptr()), false, l), types.ptr(mi.elem)), l);
+    return deref(retype(advance(retype(obj, pu8), cast(pm, tintptr()), false, l), types.ptr(full(mi.elem, cnst))), l);
   PmfCall c;
   auto keep = [&](const char* name, Expr* e) {
-    Var* v = newVar(strtab.internf("__%s_%u", name, statics++), e->ty->plain(), l);
+    Var* v = newVar(strtab.internf("__%s_%u", name, statics++), e->ty->unqual(), l);
     v->mem = v->ty->kind == Type::Struct;
     c.pre.push(let(v, e, l));
     return v;
@@ -1398,12 +1400,12 @@ Expr* CParser::cxxMemberPtrCall(Expr* obj, Expr* pm, const Loc& l) {
   Expr* tab = deref(retype(nameOf(at, l), types.ptr(pu8)), l);
   Expr* virt = deref(retype(advance(tab, entry, false, l), types.ptr(pu8)), l);
   Var* f = keep("fn", select(isTrue(mark), virt, fn, l));
-  Type *ft = mi.elem->kind == Type::Fn ? mi.elem : mi.elem->elem, *ps = types.ptr(mi.cls ? mi.cls->ty : types.tvoid);
+  Type *ft = mi.elem->elem, *ps = types.ptr(mi.cls ? mi.cls->ty : types.tvoid);
   Vec<Type*> ts;
   ts.push(ps);
   for (Type* t : ft->params)
     ts.push(t);
-  c.fn = retype(nameOf(f, l), fnWithRetRef(types.fn(ft->elem, ts), getFnRetRef(ft)));
+  c.fn = retype(nameOf(f, l), types.fn(ft->elem, ts));
   c.self = retype(nameOf(at, l), ps);
   Expr* r = c.fn;
   pmfBound.push(std::move(c));
@@ -1413,9 +1415,10 @@ Expr* CParser::cxxMemberPtrCall(Expr* obj, Expr* pm, const Loc& l) {
 // --- type information (ABI 2.9.4) ---
 
 bool CParser::cxxInternal(Type* t) const {
-  t = t->plain();
   if (const MemberPtrInfo* mi = findMemberPtr(t))
     return cxxInternal(mi->elem) || cxxInternal(mi->cls->ty);
+  if (CxxScope* es = enumScopeOf(t))
+    return isInAnonNs(es);
   if (t->kind == Type::Fn)
     for (Type* p : t->params)
       if (cxxInternal(p))
@@ -1429,15 +1432,16 @@ bool CParser::cxxInternal(const CxxTmplArg& a) const {
     for (const CxxTmplArg& x : *a.packElems)
       if (cxxInternal(x))
         return true;
-  return (a.isType && a.ty && cxxInternal(a.ty)) || (a.enumScope && isInAnonNs(a.enumScope));
+  return a.isType && a.ty && cxxInternal(a.ty);
 }
 
 // the class t is or points to, by any number of steps, if types of other files
 // cannot be the same (local) or its definition is not known (incomplete)
 static void typeInfoScope(CParser& p, Type* t, bool& local, bool& incomplete) {
   while (t->plain()->kind == Type::Ptr || t->plain()->kind == Type::Array)
-    t = t->plain()->elem;
-  t = t->plain();
+    t = t->elem;
+  if (CxxScope* es = CParser::enumScopeOf(t))
+    local |= CParser::isInAnonNs(es);
   if (const CParser::MemberPtrInfo* mi = p.findMemberPtr(t)) {
     typeInfoScope(p, mi->elem, local, incomplete);
     t = mi->cls->ty;
@@ -1477,10 +1481,10 @@ static u32 vmiFlags(const CStruct* d) {
   return flags;
 }
 
-Var* CParser::cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, CxxScope* enumScope, const Loc& l) {
-  t = t->plain();
+Var* CParser::cxxTypeInfoGlobal(Type* t, const Loc& l) {
+  t = types.unconst(t)->unqual();
   StrBuf mb;
-  mangleType(mb, t, false, isConst, ptrConst, rank, false, enumScope, nullptr);
+  mangleType(mb, t);
   Sym ztiSym = strtab.internf("_ZTI%s", mb.c_str());
   const MemberPtrInfo* mi = findMemberPtr(t);
   CStruct* d = t->kind == Type::Struct && !mi ? (CStruct*)t->sd : nullptr;
@@ -1489,15 +1493,15 @@ Var* CParser::cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, C
     return v;
   Type* pu8 = types.ptr(types.tu8);
   // the C++ library has those of the fundamental types and pointers to them
-  auto fundamental = [&](Type* x) { return (x->isNum() && !findMemberPtr(x)) || x->kind == Type::Bool || (x->kind == Type::Void && !x->elem); };
-  if ((fundamental(t) && !enumScope) || (t->kind == Type::Ptr && fundamental(t->elem->plain())) || elsewhere) {
+  auto fundamental = [&](Type* x) { return (x->isNum() && !x->ed && !findMemberPtr(x)) || isNullptr(x) || x->kind == Type::Bool || (x->kind == Type::Void && !x->elem); };
+  if (fundamental(t) || (t->kind == Type::Ptr && fundamental(t->elem)) || elsewhere) {
     if (d)
       d->typeInfoExt = true;
     Var* v = cxxExtGlobal(S(ztiSym), types.array(pu8, 2), l);
     cxxTypeInfos.set(ztiSym, v);
     return v;
   }
-  bool local = enumScope && isInAnonNs(enumScope), incomplete = false;
+  bool local = false, incomplete = false;
   typeInfoScope(*this, t, local, incomplete);
   auto table = [&](Sym name, Type* elem, Vec<Expr*>& elems) {
     Type* ty = types.array(elem, elems.n);
@@ -1527,7 +1531,7 @@ Var* CParser::cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, C
     elems.push(varAddr(vtv, 2 * types.ptrBytes, pu8, l));
     elems.push(varAddr(zts, 0, pu8, l));
   };
-  auto info = [&](Type* x, u8 rk) { elems.push(varAddr(cxxTypeInfoGlobal(x, false, false, rk, nullptr, l), 0, pu8, l)); };
+  auto info = [&](Type* x) { elems.push(varAddr(cxxTypeInfoGlobal(x, l), 0, pu8, l)); };
   // two unsigned ints, or one that a pointer follows
   auto uints = [&](u64 a, u64 b, bool two) {
     if (types.ptrBytes == 8) {
@@ -1538,22 +1542,23 @@ Var* CParser::cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, C
     if (two)
       elems.push(num(b, pu8, l));
   };
-  auto pointee = [&](Type* x, bool cnst, u8 rk) {
+  auto pointee = [&](Type* x) {
     bool part = false, all = false;
     typeInfoScope(*this, x, part, all);
-    uints((cnst ? 1 : 0) | (x->vol ? 2 : 0) | (all ? 8 : 0), 0, false);
-    info(x, rk);
+    const bool noexc = isFnType(x) && x->elem->id.quals & FQ_NOEXCEPT;
+    uints((x->isConst() ? 1 : 0) | (x->vol || x->id.vol ? 2 : 0) | (all ? 8 : 0) | (noexc ? 64 : 0), 0, false);
+    info(noexc ? fnTypeOf(fnQuals(x->elem, x->elem->id.quals & ~FQ_NOEXCEPT)) : x);
   };
   if (mi) {
     head("_ZTVN10__cxxabiv129__pointer_to_member_type_infoE");
-    pointee(mi->elem, false, 0);
-    info(mi->cls->ty, 0);
+    pointee(mi->elem);
+    info(mi->cls->ty);
   } else if (t->kind == Type::Ptr) {
     head("_ZTVN10__cxxabiv119__pointer_type_infoE");
-    pointee(t->elem, ptrConst, rank);
+    pointee(t->elem);
   } else if (t->kind == Type::Fn) {
     head("_ZTVN10__cxxabiv119__pointer_type_infoE");
-    pointee(fnTypeOf(t), false, 0);
+    pointee(fnTypeOf(t));
   } else if (t->kind == Type::Void) {
     head("_ZTVN10__cxxabiv120__function_type_infoE");
   } else if (t->kind == Type::Array) {
@@ -1564,12 +1569,12 @@ Var* CParser::cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, C
     head("_ZTVN10__cxxabiv117__class_type_infoE");
   } else if (d->cxxBases.n == 1 && !d->cxxBases[0].isVirtual && !d->cxxBases[0].access && !d->cxxBases[0].off) {
     head("_ZTVN10__cxxabiv120__si_class_type_infoE");
-    info(d->cxxBases[0].base->ty, 0);
+    info(d->cxxBases[0].base->ty);
   } else {
     head("_ZTVN10__cxxabiv121__vmi_class_type_infoE");
     uints(vmiFlags(d), d->cxxBases.n, true);
     for (const CStruct::BaseSub& b : d->cxxBases) {
-      info(b.base->ty, 0);
+      info(b.base->ty);
       // of a virtual base where the virtual table has its offset
       i64 off = b.isVirtual ? negEntry(d, false, b.base, nullptr) : (i64)b.off;
       elems.push(num((u64)off << 8 | (b.access ? 0 : 2) | b.isVirtual, pu8, l));

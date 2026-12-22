@@ -120,10 +120,8 @@ struct CxxTmplParam {
   bool isTmplTmpl = false;
   Sym depTyParam = 0;  // non-type param whose type is an earlier type param (e.g. template <typename T, T V>)
   Type* valTy = nullptr;
-  CxxScope* valEnumScope = nullptr;
   CxxVarTmpl* conceptTmpl = nullptr;
   u32 conceptArgsStart = 0;
-  u8 valRank = 0;
   u32 defStart = 0;
   u32 defEnd = 0;
   u32 depTypeStart = 0;
@@ -136,12 +134,9 @@ struct CxxTmplArg {
   bool isTmplTmpl = false;
   Type* ty = nullptr;
   Ent* tmplEnt = nullptr;
-  CxxScope* enumScope = nullptr;
   bool cnst = false;
-  bool ptrConst = false;
   bool isRef = false;
   bool isRvalRef = false;
-  u8 rank = 0;
   i64 val = 0;
   Type* valTy = nullptr;
   Vec<CxxTmplArg>* packElems = nullptr;
@@ -345,11 +340,8 @@ struct CxxParam {
   bool isRef = false;
   bool isRvalRef = false;
   bool isConst = false;
-  bool ptrConst = false;
-  u8 rank = 0;
   u32 defStart = 0;
   u32 defEnd = 0;
-  CxxScope* enumScope = nullptr;
   Loc loc;
 };
 
@@ -376,7 +368,6 @@ struct CxxFunc {
   bool retRef = false;
   bool retRvalRef = false;
   bool retConst = false;
-  bool retPtrConst = false;
   bool defined = false;
   bool isImplicit = false;
   bool isCopyCtor = false;
@@ -393,8 +384,6 @@ struct CxxFunc {
   // class part (C2, D2), which is given the VTT and leaves the virtual bases out
   Func* partFn = nullptr;
   Func* delFn = nullptr;  // a virtual destructor's D0
-  u8 retRank = 0;
-  CxxScope* retEnumScope = nullptr;
   Type* retTy = nullptr;  // logical return type (for T&, this is T)
   Vec<CxxParam> params;
   Vec<Sym> emptyPacks;  // parameter pack names expanded with 0 arguments
@@ -416,19 +405,17 @@ struct Member_ {
   u32 bit = 0;     // its first bit from the start of the struct, in memory order
   u32 bits = 0;
   u32 align = 0;  // explicit member alignment (_Alignas / __attribute__((aligned)))
-  u8 rank = 0;
+  u8 rank = 0;    // C, as Expr::cRank
   bool isBit = false;
   bool packed = false;
   bool isRef = false;
   bool isRvalRef = false;
   bool isConst = false;
-  bool ptrConst = false;
   bool isMutable = false;
   bool isBase = false;      // a base class part
   bool isVirtBase = false;  // allocated behind all else of the complete object
   bool overlaps = false;    // [[no_unique_address]]
   u8 access = 0;
-  CxxScope* enumScope = nullptr;
   u32 defInitTok = 0;  // C++11 in-class default member initializer ('=' or '{'), 0 if none
   u32 defInitEnd = 0;
 };
@@ -543,11 +530,10 @@ struct Ent {
   bool cnst = false;
   bool isRef = false;
   bool isRvalRef = false;
-  bool ptrConst = false;
   bool isTmplParam = false;
   u8 tag = 0;
   u8 hooks = 0;  // 1 = constructor, 2 = destructor
-  u8 rank = 0;
+  u8 rank = 0;   // C, as Expr::cRank
   i64 val = 0;
   Var* var = nullptr;
   Func* fn = nullptr;
@@ -559,8 +545,6 @@ struct Ent {
   Vec<CxxTmplArg>* packElems = nullptr;
   Vec<Ent*>* valPack = nullptr;
   const Member_* bits = nullptr;  // the bit-field of the struct at var that it names
-  CxxScope* enumScope = nullptr;
-  Sym enumName = 0;
   u32 depth = 0;
   u32 fnBaseDepth = 0;
   Loc loc;
@@ -583,15 +567,13 @@ struct Param_ {
   Sym name;
   Type* ty;
   Loc loc;
-  u8 rank = 0;
+  u8 rank = 0;  // C, as Expr::cRank
   bool isRef = false;
   bool isRvalRef = false;
   bool isConst = false;
-  bool ptrConst = false;
   u32 defStart = 0;
   u32 defEnd = 0;
   Sym packName = 0;
-  CxxScope* enumScope = nullptr;
   Var* var = nullptr;  // C
 };
 struct Spec;
@@ -603,7 +585,6 @@ struct Declor {
   bool cnst = false;
   bool isRef = false;
   bool isRvalRef = false;
-  bool ptrConst = false;
   bool isConstMethod = false;
   bool isVolatileMethod = false;
   bool hasTrailingRet = false;
@@ -611,8 +592,6 @@ struct Declor {
   bool isPure = false;
   bool isDtor = false;
   bool isOp = false;
-  u8 retRank = 0;
-  CxxScope* retEnumScope = nullptr;
   CxxScope* qualScope = nullptr;  // for out-of-line Cls::method or ns::func
   Vec<Param_> params;
   Vec<Sym> emptyPacks;
@@ -623,13 +602,12 @@ struct Spec {
   Type* ty = nullptr;
   bool cnst = false, inl = false, alwaysInline = false, noinline = false, returnsTwice = false, ctor = false, dtor = false, packed = false, overlaps = false, isConst = false, isPure = false,
        tls = false, isVirtual = false, isExplicit = false, isMutable = false, isFriend = false, isConstexpr = false,
-       isRef = false, isRvalRef = false, isAuto = false, ptrConst = false,
+       isRef = false, isRvalRef = false, isAuto = false,
        mayAlias = false, gnuInline = false;
   u32 align = 0;  // _Alignas / __attribute__((aligned))
   Sym section = 0;
   bool weak = false;
   u32 mode = 0;  // bytes of __attribute__((mode)), of a typedef
-  CxxScope* enumScope = nullptr;
   CxxClassTmpl* ctadTmpl = nullptr;
   u8 store = K_NONE, rank = 0;
 };
@@ -685,31 +663,9 @@ struct CParser {
   Vec<Pair<CxxVarTmpl*, Sym>> activeVarTmpls;
   const Vec<CxxTmplArg>* abbrevAutoArgs = nullptr;
   u32 abbrevAutoIdx = 0;
-  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tldouble, *twchar, *tvalist, *tvaTag = nullptr;
-  Vec<Pair<Type*, Type*>> fnTypes;  // a function's type (void of elem) by its pointer's
-  struct FnRetRefEntry {
-    Type* base;
-    Type* fn;
-    u8 flags;  // 1:isRef, 2:isRvalRef, 4:cnst, 8:ptrConst
-  };
-  Vec<FnRetRefEntry> fnRetRefs;
-  Vec<Pair<Expr*, Sym>> exprEnums;
-  void setExprEnum(Expr* e, Sym s) {
-    if (!s)
-      return;
-    for (auto& p : exprEnums)
-      if (p.first == e) {
-        p.second = s;
-        return;
-      }
-    exprEnums.push(makePair(e, s));
-  }
-  Sym getExprEnum(Expr* e) const {
-    for (const auto& p : exprEnums)
-      if (p.first == e)
-        return p.second;
-    return 0;
-  }
+  Type *tchar, *tlong, *tulong, *tdots, *tnoproto, *tldouble, *tvalist, *tvaTag = nullptr;
+  // C++: with their identities; C: the representations
+  Type *tllong, *tullong, *tnullptr, *tsize, *tdiff, *tchar8, *tchar16, *tchar32, *twchar;
   Vec<Pair<Expr*, Ent*>> exprTmplSets;
   void setExprTmplSet(Expr* e, Ent* ent) {
     exprTmplSets.push(makePair(e, ent));
@@ -812,7 +768,6 @@ struct CParser {
     Ent* e = bind(p.name, Ent::Var_, p.ty, p.loc);
     e->var = p.var;
     e->rank = p.rank;
-    e->ptrConst = p.ptrConst;
     e->cnst = p.isConst && p.ty->kind != Type::Ptr;
   }
   enum : u8 { IN_STATIC = 1,
@@ -895,7 +850,7 @@ struct CParser {
   }
   Type* memberPtrType(CStruct* cls, Type* elem);
   const MemberPtrInfo* findMemberPtr(Type* t) const {
-    t = t->plain();
+    t = t->unqual();
     if (t->kind != Type::Int && (t->kind != Type::Struct || !((CStruct*)t->sd)->isMemberFn))
       return nullptr;
     for (const MemberPtrInfo& m : memberPtrs)
@@ -928,10 +883,7 @@ struct CParser {
       setAt(kw, strtab.intern(k.s), k.k);
     for (u32 k = 0; k < countof(builtinNames); k++)
       setAt(bname, strtab.intern(builtinNames[k].s), (u8)(k + 1));
-    tchar = cUnsignedChar(T) ? types.tu8 : types.ti8;
-    bool l64 = types.ptrBytes == 8 && !T.pe;
-    tlong = l64 ? types.ti64 : types.ti32;
-    tulong = l64 ? types.tu64 : types.tu32;
+    setLang(false);
     tdots = types.A.make<Type>();
     tnoproto = types.A.make<Type>();
     tldouble = types.A.make<Type>();
@@ -1005,6 +957,29 @@ struct CParser {
       }
     globalNs = A.make<CxxScope>();
     curNs = globalNs;
+  }
+  void setLang(bool isCpp) {
+    cxx = isCpp;
+    bool p64 = types.ptrBytes == 8, l64 = p64 && !T.pe;
+    auto id = [&](Type* t, u8 rank) {
+      Type::Ident i;
+      i.rank = rank;
+      return cxx ? types.kin(t, i) : t;
+    };
+    tchar = id(cUnsignedChar(T) ? types.tu8 : types.ti8, 3);
+    tlong = id(l64 ? types.ti64 : types.ti32, 1);
+    tulong = id(l64 ? types.tu64 : types.tu32, 1);
+    tllong = id(types.ti64, 2);
+    tullong = id(types.tu64, 2);
+    tnullptr = id(types.ptr(types.tvoid), 6);
+    tchar8 = id(types.tu8, 4);
+    tchar16 = id(types.tu16, 4);
+    tchar32 = id(types.tu32, 4);
+    twchar = id(T.pe ? types.tu16 : types.ti32, 5);
+    tsize = l64 ? tulong : p64 ? tullong
+                               : types.tu32;
+    tdiff = l64 ? tlong : p64 ? tllong
+                              : types.ti32;
   }
   static void setAt(Vec<u8>& v, Sym s, u8 x) {
     if (v.n <= s)
@@ -1199,7 +1174,7 @@ struct CParser {
       return retype(p, targetPtrTy);
     }
     // Preserve null pointers when adjusting a nullable pointer
-    Var* pv = newVar(strtab.internf("__padj_%u", statics++), ptr->ty->plain(), l);
+    Var* pv = newVar(strtab.internf("__padj_%u", statics++), ptr->ty->unqual(), l);
     Vec<Stmt*> ss;
     ss.push(let(pv, ptr, l));
     Expr* cond = isTrue(nameOf(pv, noLoc));  // (no check of the source's)
@@ -1281,14 +1256,14 @@ struct CParser {
     if (Ent* t = sc->findTag(s)) {
       if (t->ty && t->ty->kind == Type::Struct && ((CStruct*)t->ty->sd)->scope)
         return ((CStruct*)t->ty->sd)->scope;
-      if (t->tag == K_enum && t->enumScope)
-        return t->enumScope;
+      if (t->tag == K_enum && t->ty)
+        return enumScopeOf(t->ty);
     }
     if (Ent* td = sc->findEnt(s)) {
       if (td->k == Ent::Typedef && td->ty && td->ty->kind == Type::Struct && ((CStruct*)td->ty->sd)->scope)
         return ((CStruct*)td->ty->sd)->scope;
-      if (td->k == Ent::Typedef && td->enumScope)
-        return td->enumScope;
+      if (td->k == Ent::Typedef && td->ty)
+        return enumScopeOf(td->ty);
     }
     return nullptr;
   }
@@ -1364,7 +1339,6 @@ struct CParser {
     Vec<Stmt*> hoisted;
     Vec<BitRef> bitRefs;
     Vec<VlaInfo> vlaTypes;
-    Vec<Pair<Expr*, Sym>> exprEnums;
     Vec<Pair<Expr*, Ent*>> exprTmplSets;
     Vec<PmfCall> pmfBound;
     bool restoreTokPos;
@@ -1390,7 +1364,6 @@ struct CParser {
           hoisted(std::move(p_.hoisted)),
           bitRefs(std::move(p_.bitRefs)),
           vlaTypes(std::move(p_.vlaTypes)),
-          exprEnums(std::move(p_.exprEnums)),
           exprTmplSets(std::move(p_.exprTmplSets)),
           pmfBound(std::move(p_.pmfBound)),
           restoreTokPos(resetPos) {
@@ -1400,7 +1373,6 @@ struct CParser {
       p.hoisted.clear();
       p.bitRefs.clear();
       p.vlaTypes.clear();
-      p.exprEnums.clear();
       p.exprTmplSets.clear();
       p.pmfBound.clear();
       if (clearState) {
@@ -1437,7 +1409,6 @@ struct CParser {
       p.hoisted = std::move(hoisted);
       p.bitRefs = std::move(bitRefs);
       p.vlaTypes = std::move(vlaTypes);
-      p.exprEnums = std::move(exprEnums);
       p.exprTmplSets = std::move(exprTmplSets);
       p.pmfBound = std::move(pmfBound);
       if (restoreTokPos)
@@ -1523,34 +1494,86 @@ struct CParser {
 
   // --- types ---
   static bool isFnType(Type* t) { return t->kind == Type::Void && t->elem; }
-  Type* fnTypeOf(Type* f) {
-    for (auto& p : fnTypes)
-      if (p.first == f)
-        return p.second;
-    Type* t = types.A.make<Type>();
-    t->elem = f;
-    fnTypes.push(makePair(f, t));
-    return t;
+  static Type* fnTypeOf(Type* f) {
+    if (!f->fnOf) {
+      Type* t = f->fnOf = types.A.make<Type>();
+      t->elem = f;
+      if (f->rep)
+        t->base = t->rep = fnTypeOf(f->rep);
+    }
+    return f->fnOf;
   }
-  Type* fnWithRetRef(Type* base, u8 flags) {
-    if (!flags)
-      return base;
-    for (const auto& e : fnRetRefs)
-      if (e.base == base && e.flags == flags)
-        return e.fn;
-    Type* t = types.A.make<Type>();
-    t->kind = base->kind;
-    t->elem = base->elem;
-    for (Type* p : base->params)
-      t->params.push(p);
-    fnRetRefs.push(FnRetRefEntry{base, t, flags});
-    return t;
+  // --- C++ type identity: a declared type keeps its reference and its const in
+  // flags beside it (Ent, CxxParam, CxxTmplArg, an expression's cConst); full()
+  // puts them into the type, part() takes them out of it
+  static Type* full(Type* t, bool cnst, bool isRef = false, bool isRvalRef = false) {
+    if (cnst)
+      t = types.constOf(t);
+    return isRef ? types.ref(t, isRvalRef) : t;
   }
-  u8 getFnRetRef(Type* f) const {
-    for (const auto& e : fnRetRefs)
-      if (e.fn == f)
-        return e.flags;
-    return 0;
+  template <class D>
+  static void part(D& d, Type* t) {
+    d.isRef = t->id.ref;
+    d.isRvalRef = t->id.ref == 2;
+    if (t->id.ref)
+      t = t->elem;
+    d.cnst = t->isConst();
+    d.ty = types.unconst(t);
+  }
+  static Type* fnQuals(Type* f, u8 quals) {
+    Type::Ident id;
+    id.quals = quals;
+    f = types.fn(f->elem, f->params);
+    return quals ? types.kin(f, id) : f;
+  }
+  Type* volatOf(Type* t) const {
+    if (!cxx || t->kind != Type::Void || t->elem || t->id.vol)
+      return types.volat(t);
+    Type::Ident id;
+    id.vol = true;
+    Type* q = types.kin(types.tvoid, id);
+    q->unq = types.tvoid;
+    return t->id.cnst ? types.constOf(q) : q;
+  }
+  static Type* argTy(const CxxParam& p) {
+    return p.isRef ? full(p.ty, p.isConst, true, p.isRvalRef) : cxxIsNonTrivialByVal(p.ty) ? types.ptr(p.ty->plain())
+                                                                                           : p.ty->unqual();
+  }
+  static Type* retTy(const CxxFunc* cf) {
+    return cf->retRef ? full(cf->retTy, cf->retConst, true, cf->retRvalRef) : cf->retTy->unqual();
+  }
+  // f's type as declared, in place of its Func's (with 'this', objects by address)
+  Type* fnTy(const CxxFunc* cf) const {
+    Vec<Type*> ps;
+    for (const CxxParam& p : cf->params)
+      ps.push(full(p.ty->unqual(), p.isRef && p.isConst, p.isRef, p.isRvalRef));
+    if (cf->isVariadic)
+      ps.push(tdots);
+    u8 quals = (cf->isConstMethod ? FQ_CONST : 0) | (cf->isVolatileMethod ? FQ_VOLATILE : 0) |
+               (cf->refQual == 1 ? FQ_LREF : cf->refQual == 2 ? FQ_RREF
+                                                              : 0);
+    return fnQuals(types.fn(full(cf->retTy, cf->retConst, cf->retRef, cf->retRvalRef), ps), quals);
+  }
+  static bool isNullptr(Type* t) { return t->unqual()->id.rank == 6; }
+  static bool toConst(Type* t) { return t->kind == Type::Ptr && t->elem->isConst(); }
+  // the enumeration of an expression's type
+  struct CEnum : EnumDecl {
+    CxxScope* scope = nullptr;
+    Type *under = nullptr, *promo = nullptr;  // underlying, promoted
+    bool scoped = false;
+  };
+  static CEnum* enumOf(Type* t) { return (CEnum*)t->ed; }
+  static CxxScope* enumScopeOf(Type* t) { return t->ed ? enumOf(t)->scope : nullptr; }
+  // e with the type t of the same representation; what is still to be read
+  // keeps how (volatile, may_alias, its alignment)
+  Expr* as(Expr* e, Type* t) {
+    t = types.unconst(t->unqual());
+    t = types.qual(t, e->ty->vol, e->ty->atom, e->ty->any, e->ty->al);
+    if (e->ty == t || e->ty->plain() != t->plain())
+      return e;
+    Expr* x = A.make<Expr>(*e);
+    x->ty = t;
+    return x;
   }
   // a pointer to a function is the core language's function value
   static Type* ptrTo(Type* t) { return isFnType(t) ? t->elem : types.ptr(t); }
@@ -1610,6 +1633,7 @@ struct CParser {
 
   void specifiers(Spec& sp);
 
+  Type* cxxEnumType(CEnum* d, Type* under, Type* pack, bool neg, u64 most);
   Type* enumType();
 
   Type* structType();
@@ -1633,14 +1657,25 @@ struct CParser {
   Sym parseOperatorName();
 
   Type* typeName_(u8* rankOut = nullptr, bool* isRefOut = nullptr, bool* isConstOut = nullptr,
-                  bool* isRvalRefOut = nullptr, bool* ptrConstOut = nullptr, CxxScope** enumScopeOut = nullptr,
-                  bool ptrRank = true, bool* isAutoOut = nullptr);
+                  bool* isRvalRefOut = nullptr, bool* isAutoOut = nullptr);
+  // C++: a type name with its reference and const
+  Type* typeId() {
+    bool isRef = false, cnst = false, rval = false;
+    Type* t = typeName_(nullptr, &isRef, &cnst, &rval);
+    return full(t, cnst, isRef, rval);
+  }
+  CxxTmplArg typeArg() {
+    CxxTmplArg a;
+    a.isType = true;
+    part(a, typeId());
+    return a;
+  }
 
   // 6.7.6; a nested declarator is read again once the type around it is known
   void declarator(Type* t, bool cnst, Declor& d, bool initRef = false, bool initRvalRef = false,
                   bool allowName = true);
   Type* suffix(Type* t, Vec<Param_>* params, bool cnst, bool param = false, bool retRef = false, Declor* decl = nullptr,
-               bool retRvalRef = false, bool retPtrConst = false);
+               bool retRvalRef = false);
   // T name[n]: the outermost length of a parameter may be anything
   void paramDeclarator(Type* t, bool cnst, Declor& d, bool initRef = false, bool initRvalRef = false);
 
@@ -1648,6 +1683,10 @@ struct CParser {
   Expr* mk(EK kind, Type* t, const Loc& l) {
     Expr* e = A.make<Expr>();
     e->k = kind;
+    if (cxx && t->isConst()) {
+      e->cConst = true;
+      t = types.unconst(t);
+    }
     e->ty = t;
     e->loc = l;
     return e;
@@ -1702,7 +1741,7 @@ struct CParser {
     return e->sym & 0x8000 ? -v : v;
   }
   Expr* zero(Type* t, const Loc& l) {
-    t = t->plain();
+    t = t->unqual();
     // (a null pointer to data member is not zero)
     bool nulls = cxx && memberPtrs.n && hasMemberPtr(t);
     if (t->kind == Type::Array) {
@@ -1767,18 +1806,15 @@ struct CParser {
     Stmt* t = exprStmt(v);
     if (v->ty->kind != Type::Void) {
       t->tail = b->tail = true;
-      t->ty = b->ty = v->ty->plain();
+      t->ty = b->ty = v->ty->unqual();
     }
     ss.push(t);
     b->body = A.slice(ss);
-    Expr* e = mk(EK::Block, v->ty->plain(), v->loc);
+    Expr* e = mk(EK::Block, v->ty->unqual(), v->loc);
     e->st = b;
     e->cRank = v->cRank;
     e->cConst = v->cConst;
-    e->cPtrConst = v->cPtrConst;
     e->cXval = v->cXval;
-    if (Sym es = getExprEnum(v))
-      setExprEnum(e, es);
     return e;
   }
 
@@ -1836,6 +1872,8 @@ struct CParser {
   Expr* retype(Expr* e, Type* t) {
     if (e->ty == t)
       return e;
+    if (cxx && e->ty->plain() == t->plain())
+      return as(e, t);
     Expr* c = mk(EK::Cast, t, e->loc);
     c->a = e;
     return c;
@@ -1845,10 +1883,19 @@ struct CParser {
       return mkVlaExpr(cast(p, types.ptr(types.tu8)), p->ty->elem, l);
     Expr* e = mk(EK::Deref, p->ty->elem, l);
     e->a = p;
-    if (Sym es = getExprEnum(p))
-      setExprEnum(e, es);
     return e;
   }
+  // C++: e as a prvalue of the type t
+  Expr* prvalue(Expr* e, Type* t) {
+    e = cast(rv(e), t);
+    if (!isLval(e))
+      return e;
+    Expr* c = mk(EK::Cast, e->ty->unqual(), e->loc);
+    c->a = e;
+    return c;
+  }
+  // an array or function as the pointer it decays to
+  Expr* rvArray(Expr* e) { return e->ty->kind == Type::Array || isFnType(e->ty) ? rv(e) : e; }
   // the value of an operand: arrays and functions as pointers, bit-fields
   // extracted
   Expr* rv(Expr* e);
@@ -1867,6 +1914,8 @@ struct CParser {
       return e;
     if (cxx && findMemberPtr(e->ty))
       return unary(T_BANG, cxxMemberPtrEq(e, zero(e->ty, e->loc), e->loc), e->loc);
+    if (cxx && e->ty->ed)
+      e = as(e, e->ty->plain());
     if (cxx && e->ty->plain()->kind == Type::Struct) {
       if (Expr* c = cxxTryConvOp(e, types.tbool, true, e->loc))
         return c;
@@ -1904,8 +1953,9 @@ struct CParser {
   }
   // a value to type t, explicitly or with the checks done
   Expr* cast(Expr* e, Type* t);
-  Type* tintptr() { return types.ptrBytes == 8 ? types.ti64 : types.ti32; }
-  Type* tuintptr() { return types.ptrBytes == 8 ? types.tu64 : types.tu32; }
+  Expr* castRep(Expr* e, Type* t);
+  Type* tintptr() { return tdiff; }
+  Type* tuintptr() { return tsize; }
   Expr* retypeVoid(Expr* e) {
     if (e->ty->kind == Type::Void)
       return e;
@@ -1920,13 +1970,18 @@ struct CParser {
   static bool isNullConst(Expr* e) { return e->k == EK::Null || (e->k == EK::Int && isInt(e->ty) && !e->ival) || (e->k == EK::Cast && e->ty->kind == Type::Ptr && e->ty->elem->kind == Type::Void && e->a->k == EK::Int && !e->a->ival); }
   // as by assignment (6.5.16.1)
   Expr* convert(Expr* e, Type* t, const char* what);
+  Expr* convertRep(Expr* e, Type* t, const char* what);
   // 6.3.1.1: types narrower than int become int
   Expr* promote(Expr* e) {
     bool bits = isBits(e);
     u32 w = bits ? bitRefs[(u32)e->ival].bits : 0;
     e = rv(e);
+    if (cxx && e->ty->ed)
+      return enumOf(e->ty)->scoped ? e : cast(e, enumOf(e->ty)->promo);
     if (bits && w <= 32 && e->ty->isInt())
       return cast(e, w == 32 && !e->ty->sign ? types.tu32 : types.ti32);
+    if (e->ty->id.rank >= 4 && e->ty->isInt() && e->ty->bits == 32)  // [conv.prom]/2
+      return cast(e, e->ty->sign ? types.ti32 : types.tu32);
     if (e->ty->kind == Type::Bool || (e->ty->isInt() && e->ty->bits < 32))
       return cast(e, types.ti32);
     return e;
@@ -1936,29 +1991,26 @@ struct CParser {
     bool l64 = tlong->bits == 64;
     return t->bits == 64 ? (l64 ? (rank == 2 ? 2 : 1) : 2) : (rank == 1 && t->bits == 32 && !l64 ? 1 : 0);
   }
-  // a type as _Generic distinguishes them: with the rank and constness (of
-  // what a pointer points to) that Type does not have
+  // a type as _Generic distinguishes them: with the rank that a C type does not have
   struct GenericType {
     Type* ty = nullptr;
     u8 rank = 0;
-    bool ptrConst = false;
-    bool operator==(const GenericType& o) const { return ty == o.ty && rank == o.rank && ptrConst == o.ptrConst; }
+    bool operator==(const GenericType& o) const { return ty == o.ty && rank == o.rank; }
   };
-  GenericType genericType(Type* t, u8 rank, bool ptrConst) const {
-    t = t->plain();
-    Type* of = t;
+  GenericType genericType(Type* t, u8 rank) const {
+    Type* of = t->plain();
     if (t->kind == Type::Ptr) {
-      of = types.qual(t->elem->plain(), t->elem->vol, t->elem->atom, false, 0);
-      t = types.ptr(of);
-      of = of->plain();
+      Type* q = types.qual(of->elem->plain(), t->elem->vol, t->elem->atom, false, 0);
+      t = types.ptr(t->elem->isConst() ? types.constOf(q) : q);
+      of = q->plain();
     } else {
-      ptrConst = false;
+      t = of;
     }
     if (of->isInt() && of->bits >= 32)
       rank = intRank(of, rank);
     else if (!of->isInt() || rank != 3)
       rank = 0;
-    return GenericType{t, rank, ptrConst};
+    return GenericType{t, rank};
   }
   // of an operation's result of type t
   u8 arithRank(Type* t, Expr* a, Expr* b) const {
@@ -1971,12 +2023,27 @@ struct CParser {
     }
     return r;
   }
-  // 6.3.1.8
-  static Type* common(Type* a, Type* b) {
-    a = a->plain();
-    b = b->plain();
+  // 6.3.1.8; [expr.arith.conv]
+  Type* common(Type* a, Type* b) const {
+    a = a->unqual();
+    b = b->unqual();
     if (a->isFloat() || b->isFloat())
       return !b->isFloat() || (a->isFloat() && a->bits >= b->bits) ? a : b;
+    if (cxx) {
+      // conversion ranks: int, long, long long
+      auto rank = [&](Type* t) { return t->id.rank ? t->id.rank : t->bits <= 32   ? 0
+                                                              : tlong->bits == 64 ? 1
+                                                                                  : 2; };
+      u32 ra = rank(a), rb = rank(b), r = ra > rb ? ra : rb;
+      bool sign = a->sign && b->sign;
+      if (a->sign != b->sign) {
+        Type *s = a->sign ? a : b, *u = a->sign ? b : a;
+        sign = rank(s) > rank(u) && s->bits > u->bits;
+      }
+      return r == 2 ? (sign ? tllong : tullong) : r  ? (sign ? tlong : tulong)
+                                              : sign ? types.ti32
+                                                     : types.tu32;
+    }
     if (a->bits != b->bits)
       return a->bits > b->bits ? a : b;
     return a->sign ? b : a;
@@ -2055,7 +2122,7 @@ struct CParser {
   Expr* fold(Expr* e) {
     e = rv(e);
     i64 v;
-    return isInt(e->ty) && e->k != EK::Int && evalInt(e, v) ? num((u64)v, e->ty->plain(), e->loc) : e;
+    return isInt(e->ty) && e->k != EK::Int && evalInt(e, v) ? num((u64)v, e->ty->unqual(), e->loc) : e;
   }
   i64 constInt(const char* what) {
     Loc l = loc();
@@ -2132,7 +2199,7 @@ struct CParser {
     if (e->ty->size() != types.ptrBytes || e->ty->isFloat() || !address(e, a))
       cError(e->loc, "the initializer of a static object has to be constant");
     if (!a.any())
-      return num((u64)a.off, e->ty->plain(), e->loc);
+      return num((u64)a.off, e->ty->unqual(), e->loc);
     Expr* x = mk(EK::Addr, e->ty, e->loc);
     x->fn = a.fn;
     if (!a.fn)
@@ -2173,7 +2240,7 @@ struct CParser {
     return p->elem->size();
   }
   Expr* advance(Expr* p, Expr* i, bool neg, const Loc& l) {
-    Type* t = p->ty->plain();
+    Type* t = p->ty->unqual();
     if (t->kind == Type::Ptr && isVla(t->elem)) {
       Expr* idx = cast(i, tintptr());
       if (neg)
@@ -2188,11 +2255,8 @@ struct CParser {
     bool bytes = t->kind == Type::Fn || t->elem->kind == Type::Void;
     if (bytes)
       p = cast(p, types.ptr(types.tu8));
-    Expr* r = retype(addrOf(index(p, i, l), p->ty->plain()), t);
+    Expr* r = retype(addrOf(index(p, i, l), t), t);
     r->cRank = p->cRank;
-    r->cPtrConst = p->cPtrConst;
-    if (Sym es = getExprEnum(p))
-      setExprEnum(r, es);
     return r;
   }
   Expr* index(Expr* a, Expr* i, const Loc& l) {
@@ -2201,12 +2265,10 @@ struct CParser {
     e->b = i;
     if (a->cRank)
       e->cRank = a->cRank;
-    else if (a->k == EK::Str && a->ty->elem->plain() == tchar)
+    else if (a->k == EK::Str && a->ty->elem->plain() == tchar->plain())
       e->cRank = 3;
-    if (Sym es = getExprEnum(a))
-      setExprEnum(e, es);
-    if (a->ty->kind == Type::Array ? a->cConst : a->cPtrConst)
-      e->cConst = true;
+    if (a->ty->kind == Type::Array)
+      e->cConst = a->cConst;
     return e;
   }
   Expr* unary(Tok op, Expr* e, const Loc& l);
@@ -2265,7 +2327,7 @@ struct CParser {
     Vec<Stmt*> ss;
     Expr *re = nullptr, *im = nullptr;
     if (Type* fe = complexElemOf(e->ty)) {
-      Var* tv = newVar(0, e->ty->plain(), l);
+      Var* tv = newVar(0, e->ty->unqual(), l);
       tv->mem = true;
       ss.push(let(tv, e, l));
       re = cast(field(nameOf(tv, l), fe, 0, l), te);
@@ -2333,7 +2395,7 @@ struct CParser {
     return seq(ss, nameOf(v, l));
   }
   Expr* atomicAssign(Expr* l, Expr* r, const Loc& at_) {
-    Type* t = l->ty->plain();
+    Type* t = l->ty->unqual();
     r = convert(r, t, "assignment");
     Vec<Stmt*> ss;
     Var* v = newVar(0, t, at_);
@@ -2354,7 +2416,7 @@ struct CParser {
   // operations, the others by a compare-exchange loop of the object's bits
   Expr* atomRmw(Tok op, Expr* p, Type* t, Expr* x, bool post, const Loc& at_);
   Expr* atomicUpdate(Tok op, Expr* l, Expr* r, bool post, const Loc& at_) {
-    return atomRmw(op, addrOf(l, types.ptr(l->ty)), l->ty->plain(), rv(r), post, at_);
+    return atomRmw(op, addrOf(l, types.ptr(l->ty)), l->ty->unqual(), rv(r), post, at_);
   }
   // GCC's __atomic and __sync builtins (GCC manual, "Built-in Functions for
   // Memory Model Aware Atomic Operations" and "Legacy __sync Built-in
@@ -2430,10 +2492,11 @@ struct CParser {
     }
   }
 
+  Type* cxxComposite(Type* x, Type* y, bool top = true) const;
   Expr* select(Expr* c, Expr* a, Expr* b, const Loc& l);
 
   Expr* cxxOuterThis(const Loc& l) {
-    Type *c = curClass->lamOuterClass->ty, *p = types.ptr(c);
+    Type *c = full(curClass->lamOuterClass->ty, curClass->lamOuterThisConst), *p = types.ptr(c);
     if (curClass->lamThisCopy)
       return addrOf(field(nameOf(thisVar, l), c, curClass->lamThisOff, l), p);
     return field(nameOf(thisVar, l), p, curClass->lamThisOff, l);
@@ -2447,7 +2510,7 @@ struct CParser {
       dropValue(ss[0]);
       Expr* r = assignment();
       if (cxx && isLval(r) && !isBits(r) && r->ty->plain()->kind != Type::Array) {
-        Expr* p = seq(ss, addrOf(r, types.ptr(r->ty->plain())));
+        Expr* p = seq(ss, addrOf(r, types.ptr(r->ty->unqual())));
         Expr* d = deref(p, r->loc);
         d->cConst = r->cConst;
         d->cXval = r->cXval;
@@ -2520,11 +2583,8 @@ struct CParser {
   // aliases the members it shares bytes with
   Expr* bitMember(Expr* e, const Member_& x, bool vol, const Loc& l);
   Expr* memberField(Expr* base, const Member_& mb, const Loc& l) {
-    Expr* f = mb.isBit ? bitMember(base, mb, false, l)
-                       : field(base, mb.isRef ? types.ptr(mb.ty->plain()) : mb.ty, mb.off, l);
-    if (mb.enumScope)
-      setExprEnum(f, mb.enumScope->name);
-    return f;
+    return mb.isBit ? bitMember(base, mb, false, l)
+                    : field(base, mb.isRef ? full(mb.ty, mb.isConst, true, mb.isRvalRef) : mb.ty, mb.off, l);
   }
   Expr* postfix(Expr* e);
   Expr* call(Expr* f);
@@ -2569,9 +2629,13 @@ struct CParser {
     at++;
     expect(T_LPAREN);
     u32 w = b.bits ? b.bits : tulong->bits;
-    Type* t = b.fp ? (w == 32 ? types.tf32 : w == 80 && longDouble() ? tldouble : types.tf64) : w == 16 ? types.tu16
-                                                       : w == 32   ? types.tu32
-                                                                   : types.tu64;
+    Type* t = b.fp                 ? (w == 32 ? types.tf32 : w == 80 && longDouble() ? tldouble
+                                                                                     : types.tf64)
+              : w == 16            ? types.tu16
+              : !b.bits            ? tulong
+              : w == 32            ? types.tu32
+              : tulong->bits == 64 ? tulong
+                                   : tullong;
     Vec<Expr*> av;
     av.push(convert(assignment(), t, "argument"));
     expect(T_RPAREN);
@@ -2637,7 +2701,7 @@ struct CParser {
       bool simple = !fn || val->k == EK::Int || val->k == EK::Float || val->k == EK::Bool || val->k == EK::Null ||
                     val->k == EK::Str;
       if (!simple) {
-        Var* tmp = newVar(strtab.intern(""), val->ty->plain(), val->loc);
+        Var* tmp = newVar(strtab.intern(""), val->ty->unqual(), val->loc);
         initPre.push(let(tmp, val, val->loc));
         val = nameOf(tmp, val->loc);
       }
@@ -2794,6 +2858,19 @@ struct CParser {
     return nullptr;
   }
   void localVar(Declor& d, const Spec& sp, Vec<Stmt*>& out, Expr* autoInit = nullptr);
+  // the declared type p, 'auto' read as void, with the initializer's type t for it
+  Type* cxxAutoType(Type* p, Type* t, const Loc& l) {
+    if (p->kind == Type::Void && !p->elem) {
+      if (p->vol || p->id.vol)
+        t = volatOf(t);
+      return full(t, p->id.cnst);
+    }
+    if (p->kind == Type::Fn && t->kind == Type::Fn)
+      return t;
+    if (p->kind != Type::Ptr || t->kind != Type::Ptr)
+      cError(l, "cannot deduce 'auto*' from non-pointer %s", tn(t));
+    return types.ptr(cxxAutoType(p->elem, t->elem, l));
+  }
 
   // --- statements (6.8) ---
   Stmt* block(bool scope = true);
@@ -2931,12 +3008,12 @@ struct CParser {
       return nullptr;
     std::string_view nm = S(cs->name);
     if ((nm == "basic_ostream" || nm == "basic_istream" || nm == "basic_iostream") &&
-        cs->tmplArgs.n == 2 && cs->tmplArgs[0].isType && cs->tmplArgs[0].rank == 3 &&
+        cs->tmplArgs.n == 2 && cs->tmplArgs[0].isType && cs->tmplArgs[0].ty == tchar &&
         cs->tmplArgs[1].isType && cs->tmplArgs[1].ty->plain()->kind == Type::Struct) {
       CStruct* tr = (CStruct*)cs->tmplArgs[1].ty->plain()->sd;
       if (std::string_view(S(tr->name)) == "char_traits" && tr->scope &&
           mangleIsDirectStd(tr->scope->parent) && tr->tmplArgs.n == 1 &&
-          tr->tmplArgs[0].isType && tr->tmplArgs[0].rank == 3) {
+          tr->tmplArgs[0].isType && tr->tmplArgs[0].ty == tchar) {
         if (nm == "basic_ostream")
           return "So";
         if (nm == "basic_istream")
@@ -2967,8 +3044,7 @@ struct CParser {
   }
   void mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs = nullptr, bool isLast = false) const;
   void mangleTmplName(StrBuf& b, CxxScope* parent, Sym name, MangleSubs* subs) const;
-  void mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrConst, u8 rank,
-                  bool isRvalRef = false, CxxScope* enumScope = nullptr, MangleSubs* subs = nullptr) const;
+  void mangleType(StrBuf& b, Type* t, MangleSubs* subs = nullptr) const;
   Sym mangleFunc(const CxxFunc* cf, char variant = '1') const;
   Sym mangleGlobal(Sym name, CxxScope* sc) const {
     if (externCDepth || !sc || sc == globalNs)
@@ -2991,19 +3067,14 @@ struct CParser {
       return false;
     std::string_view an = strtab.str(a->name);
     if (a->isConvOp || b->isConvOp || (an.size() > 9 && an.substr(0, 9) == "operator "))
-      if (a->retTy->plain() != b->retTy->plain() || a->retConst != b->retConst || a->retRef != b->retRef ||
+      if (a->retTy->unqual() != b->retTy->unqual() || a->retConst != b->retConst || a->retRef != b->retRef ||
           a->retRvalRef != b->retRvalRef)
         return false;
     for (u32 i = 0; i < a->params.n; i++) {
       const CxxParam &pa = a->params[i], &pb = b->params[i];
-      if (pa.ty->plain() != pb.ty->plain() || pa.isRef != pb.isRef || pa.isRvalRef != pb.isRvalRef)
+      if (pa.ty->unqual() != pb.ty->unqual() || pa.isRef != pb.isRef || pa.isRvalRef != pb.isRvalRef)
         return false;
       if (pa.isRef && pa.isConst != pb.isConst)
-        return false;
-      if (pa.ty->kind == Type::Ptr &&
-          (pa.ptrConst != pb.ptrConst || pa.ty->elem->vol != pb.ty->elem->vol || (pa.rank == 6) != (pb.rank == 6)))
-        return false;
-      if (pa.ty->kind == Type::Int && (pa.rank != pb.rank || pa.enumScope != pb.enumScope))
         return false;
     }
     return true;
@@ -3019,6 +3090,7 @@ struct CParser {
   CxxFunc* cxxResolveTmplFnPtr(Ent* ts, Type* fnPtrTy, const Loc& l);
   // an argument {..}, parsed for each parameter that it is for
   static bool isBraces(const Expr* a) { return a->k == EK::Block && !a->st && a->ty->kind == Type::Void; }
+  bool cxxListActual(u32 s, u32 e, const Expr* arg, CxxTmplArg& x);
   void cxxBraceElems(const Expr* arg, Vec<Expr*>& es);
   i32 cxxRankList(Expr* arg, const CxxParam& p);
   i32 cxxRankArg(Expr* arg, bool argLval, bool argConst, const CxxParam& p, CStruct* skipConvCtorFor = nullptr);
@@ -3032,11 +3104,11 @@ struct CParser {
                               const Vec<bool>& argConst, const Loc& l, const char* name, bool allowFail = false,
                               bool objConst = false, bool objVol = false, bool objRval = false);
   bool cxxHasConvOp(CStruct* from, Type* to, bool allowExplicit) const {
-    to = to->plain();
+    to = to->unqual();
     for (CxxFunc* op : from->convOps) {
       if (op->isExplicit && !allowExplicit)
         continue;
-      Type* rt = op->retTy->plain();
+      Type* rt = op->retTy->unqual();
       if (rt == to)
         return true;
       if (isScalar(rt) && isScalar(to) && !(rt->isFloat() && isPtr(to)) && !(isPtr(rt) && to->isFloat()))
@@ -3054,7 +3126,7 @@ struct CParser {
     for (CxxFunc* op : from->convOps) {
       if (op->isExplicit && !allowExplicit)
         continue;
-      Type* rt = op->retTy->plain();
+      Type* rt = op->retTy->unqual();
       if (rt == to)
         return op;
       if (!best && isScalar(rt) && isScalar(to) && !(rt->isFloat() && isPtr(to)) && !(isPtr(rt) && to->isFloat()))
@@ -3062,7 +3134,7 @@ struct CParser {
     }
     for (const CStruct::BaseSub& bs : from->cxxBases) {
       if (CxxFunc* sub = cxxFindConvOp(bs.base, to, allowExplicit)) {
-        if (sub->retTy->plain() == to)
+        if (sub->retTy->unqual() == to)
           return sub;
         if (!best)
           best = sub;
@@ -3143,6 +3215,8 @@ struct CParser {
     if (cf->fn)
       addFunc(cf->fn);
   }
+  Expr* cxxArgCopy(Expr* a, CStruct* pcs, Vec<Stmt*>& pre, const Loc& l);
+  Expr* cxxPassArg(Expr* a, const CxxParam& p, Vec<Stmt*>& pre, const Loc& l);
   Expr* cxxCallFunc(CxxFunc* cf, Expr* thisPtr, const Vec<Expr*>& rawArgs, const Loc& l, bool nonVirtual = false, Expr* vtt = nullptr);
   struct CxxMemInit {
     static constexpr bool relocatable = true;
@@ -3429,8 +3503,7 @@ struct CParser {
     c->args = A.slice(args);
     return c;
   }
-  Var* cxxTypeInfoGlobal(Type* t, bool isConst, bool ptrConst, u8 rank, CxxScope* enumScope, const Loc& l);
-  CxxScope* exprEnumScope(Expr* e) const;
+  Var* cxxTypeInfoGlobal(Type* t, const Loc& l);
   Expr* cxxThrowExpr(const Loc& l);
   void cxxTryStmt(const Loc& l, Vec<Stmt*>& out);
   Stmt* cxxHandlers(const Loc& l, Stmt* body, bool rethrow);
@@ -3616,24 +3689,43 @@ struct CParser {
   void cxxBindTmplArg(Sym name, const CxxTmplArg& arg, const Loc& l);
   CxxTmplArg cxxEvalTmplDefault(const CxxTmplParam& p, const Vec<CxxTmplParam>& prevParams, const Vec<CxxTmplArg>& prevArgs, CxxScope* sc, CStruct* owner = nullptr);
   static bool cxxTmplArgEq(const CxxTmplArg& a, const CxxTmplArg& b) {
-    if (a.isType != b.isType)
+    if (a.isType != b.isType || a.isPack != b.isPack)
       return false;
+    if (a.isPack) {
+      u32 n = a.packElems ? a.packElems->n : 0;
+      if (n != (b.packElems ? b.packElems->n : 0))
+        return false;
+      for (u32 i = 0; i < n; i++)
+        if (!cxxTmplArgEq((*a.packElems)[i], (*b.packElems)[i]))
+          return false;
+      return true;
+    }
     if (a.isType) {
       if (a.tmplEnt || b.tmplEnt)
-        return a.tmplEnt == b.tmplEnt;
-      return a.ty->plain() == b.ty->plain() && a.isRef == b.isRef && a.isRvalRef == b.isRvalRef && a.cnst == b.cnst;
+        return a.tmplEnt && b.tmplEnt && a.tmplEnt->ctmpl == b.tmplEnt->ctmpl && a.tmplEnt->atmpl == b.tmplEnt->atmpl;
+      return a.ty == b.ty && a.isRef == b.isRef && a.isRvalRef == b.isRvalRef && a.cnst == b.cnst;
     }
     return a.val == b.val;
   }
-  Type* parseTypeAtNoThrow(u32 tokPos, CxxScope* scope, bool* isRefOut, bool* isConstOut, bool* isRvalRefOut) {
+  Type* parseTypeAtNoThrow(u32 tokPos, CxxScope* scope, bool* isRefOut, bool* isConstOut, bool* isRvalRefOut,
+                           bool spec) {
     at = tokPos;
     pendingGt = false;
     inTmplArg = false;
     curNs = scope;
+    if (spec) {
+      Spec sp;
+      specifiers(sp);
+      *isRefOut = sp.isRef;
+      *isConstOut = sp.cnst;
+      *isRvalRefOut = sp.isRvalRef;
+      return sp.ty;
+    }
     return typeName_(nullptr, isRefOut, isConstOut, isRvalRefOut);
   }
+  // spec: only the specifiers there
   bool sfinaeTypeName(u32 tokPos, CxxScope* scope, Type** outTy, bool* isRefOut = nullptr, bool* isConstOut = nullptr,
-                      bool* isRvalRefOut = nullptr);
+                      bool* isRvalRefOut = nullptr, bool spec = false);
   void cxxSplitAngleArgs(u32 ltPos, Vec<Pair<u32, u32>>& out) const;
   i32 cxxFindTmplParam(Sym s, const Vec<CxxTmplParam>& tparams) const {
     for (u32 i = 0; i < tparams.n; i++)
@@ -3642,8 +3734,35 @@ struct CParser {
     return -1;
   }
   bool tryEvalNonTypePattern(u32 s, CxxScope* scope, i64& outVal);
+  // the template parameters that a match deduces, their names seen from scope
+  struct TmplDeduct {
+    const Vec<CxxTmplParam>& params;
+    Vec<bool>& bound;
+    Vec<CxxTmplArg>& args;
+    CxxScope* scope;
+  };
+  u8 kwAt(u32 i) const { return i < toks.n && toks[i].k == T_IDENT && toks[i].s < kw.n ? kw[toks[i].s] : (u8)K_NONE; }
+  u32 skipGroup(u32 i) const;
+  u32 skipQualified(u32 i) const;
+  u32 cxxFindTop(u16 tk, u32 i, u32 e) const;
+  void cxxSplitList(u32 s, u32 e, Vec<Pair<u32, u32>>& out) const;
+  u32 cxxDeclStart(u32 s, u32 e) const;
+  bool cxxNested(u32 s) const;
+  u32 cxxDeclRef(u32 s, u32 e) const;
+  u32 cxxPackEnd(u32 s, u32 e) const;
+  void cxxParamPats(u32 s, u32 e, Vec<Pair<u32, u32>>& out, bool& isVar) const;
+  bool cxxBindParam(TmplDeduct& d, u32 i, CxxTmplArg a);
+  u32 cxxBindDeduced(const TmplDeduct& d);
+  bool cxxMatchArgs(const Vec<Pair<u32, u32>>& pats, const Vec<CxxTmplArg>& args, TmplDeduct& d, bool param);
+  bool cxxMatchPack(u32 s, u32 e, const Vec<CxxTmplArg>& args, u32 from, TmplDeduct& d, bool param, bool call);
+  bool cxxMatchArg(u32 s, u32 e, const CxxTmplArg& a, TmplDeduct& d, bool param);
+  bool cxxMatchType(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, bool param);
+  Type* cxxMatchDeclarator(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, bool& param);
+  bool cxxMatchBase(u32 s, u32 e, Type* t, TmplDeduct& d, bool relax, bool param);
   bool cxxMatchPattern(u32 pStart, u32 pEnd, CxxTmplArg actual, const Vec<CxxTmplParam>& tparams,
                        Vec<bool>& bound, Vec<CxxTmplArg>& deduced, CxxScope* scope, bool isFuncParam);
+  Expr* cxxDeclval(const CxxTmplArg& a, const Loc& l);
+  bool cxxConstructible(const CxxTmplArg& to, const Vec<Expr*>& args, bool direct);
   static bool cxxIsTriviallyDestructible(Type* t) {
     t = t->plain();
     if (t->kind == Type::Array)
@@ -3708,7 +3827,6 @@ struct CParser {
                              const Vec<CxxTmplArg>* args, const Loc& l);
   CStruct* instantiateClassTmpl(CxxClassTmpl* ct, Vec<CxxTmplArg>& args, const Loc& l, bool fwdOnly = false);
   CxxFunc* cxxMakeTmplFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruct* owner, u8 member, u8 access, Sym tmplKey, const Vec<CxxTmplArg>& args);
-  CxxScope* cxxArgEnum(Expr* e, CxxScope* sc);
   bool cxxDeduceFuncTmpl(CxxFuncTmpl* ft, const Vec<CxxTmplArg>& explicitArgs, const Vec<Expr*>& args,
                          Vec<CxxTmplArg>& outDeduced);
   void cxxDefineTmplFuncBody(CxxFunc* cf) {
@@ -3869,7 +3987,7 @@ struct CParser {
 
   // --- C++ casts, namespace, using, extern "C", cond decl ---
   Expr* cxxCastExpr(u8 kind, const Loc& l);
-  Expr* cxxRefCast(u8 kind, Expr* e, Type* t, bool isConst, bool isRvalRef, CxxScope* esc, const Loc& l);
+  Expr* cxxRefCast(u8 kind, Expr* e, Type* t, bool isConst, bool isRvalRef, const Loc& l);
   void cxxNamespace();
   void cxxUsing(Vec<Stmt*>* out);
   void cxxExternC() {
@@ -3927,9 +4045,6 @@ struct CParser {
     bool isThis = false;
     Type* ty = nullptr;
     bool cnst = false;
-    bool ptrConst = false;
-    u8 rank = 0;
-    CxxScope* enumScope = nullptr;
     Expr* initExpr = nullptr;
   };
   struct CtadLam {

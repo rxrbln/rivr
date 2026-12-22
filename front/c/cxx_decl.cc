@@ -176,151 +176,87 @@ void CParser::mangleScopeChain(StrBuf& b, CxxScope* sc, MangleSubs* subs, bool i
     b.put("_L").putU64(sc->cls->localId);
 }
 
-void CParser::mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrConst, u8 rank,
-                         bool isRvalRef, CxxScope* enumScope, MangleSubs* subs) const {
-  bool isVol = t->vol;
-  Type* origT = t;
-  t = t->plain();
-  if (isRef) {
-    if (subs) {
-      StrBuf key;
-      mangleType(key, origT, true, isConst, ptrConst, rank, isRvalRef, enumScope, nullptr);
-      Sym ks = key.intern();
-      i32 idx = subs->find(ks);
-      if (idx >= 0) {
-        MangleSubs::emitRef(b, (u32)idx);
-        return;
-      }
-      b.put(isRvalRef ? 'O' : 'R');
-      if (isConst || isVol) {
-        StrBuf ckey;
-        mangleType(ckey, origT, false, isConst, ptrConst, rank, false, enumScope, nullptr);
-        Sym cks = ckey.intern();
-        i32 cidx = subs->find(cks);
-        if (cidx >= 0) {
-          MangleSubs::emitRef(b, (u32)cidx);
-        } else {
-          if (isVol)
-            b.put('V');
-          if (isConst)
-            b.put('K');
-          mangleType(b, t, false, false, ptrConst, rank, false, enumScope, subs);
-          subs->add(cks);
-        }
-      } else {
-        mangleType(b, t, false, false, ptrConst, rank, false, enumScope, subs);
-      }
-      subs->add(ks);
+// Itanium C++ ABI 5.1.5: t's encoding; without subs the complete one, their key
+void CParser::mangleType(StrBuf& b, Type* t, MangleSubs* subs) const {
+  bool isFn = t->kind == Type::Void && t->elem, cv = t->vol || t->id.vol || t->id.cnst;
+  bool simple = !cv && ((t->isNum() && !t->ed) || t->kind == Type::Bool || (t->kind == Type::Void && !isFn) ||
+                        t->id.rank == 6);
+  Sym ks = 0;
+  if (subs && !simple && (cv || t->kind != Type::Struct)) {
+    StrBuf key;
+    mangleType(key, t, nullptr);
+    ks = key.intern();
+    if (i32 idx = subs->find(ks); idx >= 0) {
+      MangleSubs::emitRef(b, (u32)idx);
       return;
     }
-    b.put(isRvalRef ? 'O' : 'R');
-    if (isVol)
-      b.put('V');
-    if (isConst)
-      b.put('K');
-  } else if (isConst || isVol) {
-    if (subs) {
-      StrBuf key;
-      mangleType(key, origT, false, isConst, ptrConst, rank, false, enumScope, nullptr);
-      Sym ks = key.intern();
-      i32 idx = subs->find(ks);
-      if (idx >= 0) {
-        MangleSubs::emitRef(b, (u32)idx);
-        return;
-      }
-      if (isVol)
-        b.put('V');
-      if (isConst)
-        b.put('K');
-      mangleType(b, t, false, false, ptrConst, rank, false, enumScope, subs);
-      subs->add(ks);
-      return;
-    }
-    if (isVol)
-      b.put('V');
-    if (isConst)
-      b.put('K');
   }
-  if (enumScope && t->kind == Type::Int) {
-    if (subs) {
-      StrBuf key;
-      mangleType(key, t, false, false, false, 0, false, enumScope, nullptr);
-      Sym ks = key.intern();
-      i32 idx = subs->find(ks);
-      if (idx >= 0) {
-        MangleSubs::emitRef(b, (u32)idx);
-        return;
-      }
-      if (enumScope->parent && enumScope->parent != globalNs) {
-        if (mangleIsDirectStd(enumScope->parent)) {
-          b.put("St");
-          mangleNamePart(b, S(enumScope->name));
-        } else {
-          b.put('N');
-          mangleScopeChain(b, enumScope, subs, true);
-          b.put('E');
-        }
-      } else {
-        mangleNamePart(b, S(enumScope->name));
-      }
-      subs->add(ks);
-      return;
+  struct Added {
+    MangleSubs* subs;
+    Sym ks;
+    ~Added() {
+      if (ks)
+        subs->add(ks);
     }
-    if (enumScope->parent && enumScope->parent != globalNs) {
-      if (mangleIsDirectStd(enumScope->parent)) {
-        b.put("St");
-        mangleNamePart(b, S(enumScope->name));
-      } else {
-        b.put('N');
-        mangleScopeChain(b, enumScope);
-        b.put('E');
-      }
+  } added{subs, ks};
+  if (cv) {
+    if (t->vol || t->id.vol)
+      b.put('V');
+    if (t->id.cnst)
+      b.put('K');
+    mangleType(b, t->unqual(), subs);
+    return;
+  }
+  if (CxxScope* es = enumScopeOf(t)) {
+    if (!es->parent || es->parent == globalNs) {
+      mangleNamePart(b, S(es->name));
+    } else if (mangleIsDirectStd(es->parent)) {
+      b.put("St");
+      mangleNamePart(b, S(es->name));
     } else {
-      mangleNamePart(b, S(enumScope->name));
+      b.put('N');
+      mangleScopeChain(b, es, subs, true);
+      b.put('E');
     }
+    return;
+  }
+  if (t->id.rank == 6) {
+    b.put("Dn");
     return;
   }
   if (t->kind == Type::Ptr) {
-    if (rank == 6 && t->elem->plain()->kind == Type::Void) {
-      b.put("Dn");
-      return;
-    }
-    u8 er = subs ? (rank ? rank : (t->elem->plain() == tchar ? 3 : 0)) : rank;
-    if (subs) {
-      StrBuf key;
-      mangleType(key, t, false, false, ptrConst, er, false, nullptr, nullptr);
-      Sym ks = key.intern();
-      i32 idx = subs->find(ks);
-      if (idx >= 0) {
-        MangleSubs::emitRef(b, (u32)idx);
-        return;
-      }
-      b.put('P');
-      mangleType(b, t->elem, false, ptrConst, false, er, false, nullptr, subs);
-      subs->add(ks);
-      return;
-    }
-    b.put('P');
-    mangleType(b, t->elem, false, ptrConst, false, er);
+    b.put(t->id.ref == 1 ? 'R' : t->id.ref ? 'O'
+                                           : 'P');
+    mangleType(b, t->elem, subs);
     return;
   }
-  if (t->kind == Type::Void) {
-    if (t->elem && t->elem->kind == Type::Fn) {
-      Type* f = t->elem;
-      b.put('F');
-      if (u8 rr = getFnRetRef(f))
-        mangleType(b, f->elem->elem, true, (rr & 4) != 0, (rr & 8) != 0, 0, (rr & 2) != 0);
-      else
-        mangleType(b, f->elem, false, false, false, 0);
-      if (!f->params.n)
-        b.put('v');
-      else
-        for (Type* pt : f->params)
-          mangleType(b, pt, false, false, false, 0);
-      b.put('E');
+  if (t->kind == Type::Fn) {
+    b.put('P');
+    if (subs) {
+      mangleType(b, fnTypeOf(t), subs);
       return;
     }
-    b.put('v');
+  }
+  if (isFn || t->kind == Type::Fn) {
+    Type* f = isFn ? t->elem : t;
+    if (f->id.quals & FQ_VOLATILE)
+      b.put('V');
+    if (f->id.quals & FQ_CONST)
+      b.put('K');
+    if (f->id.quals & FQ_NOEXCEPT)
+      b.put("Do");
+    b.put('F');
+    mangleType(b, f->elem, subs);
+    for (Type* p : f->params)
+      if (p == tdots)
+        b.put('z');
+      else
+        mangleType(b, p, subs);
+    if (!f->params.n)
+      b.put('v');
+    if (f->id.quals & (FQ_LREF | FQ_RREF))
+      b.put(f->id.quals & FQ_LREF ? 'R' : 'O');
+    b.put('E');
     return;
   }
   if (t->kind == Type::Bool) {
@@ -328,76 +264,45 @@ void CParser::mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrC
     return;
   }
   if (t->kind == Type::Float) {
-    if (t->bits == 32)
-      b.put('f');
-    else if (t->bits == 64)
-      b.put('d');
-    else
-      b.put("DF16_");
+    b.put(t->plain() == tldouble ? "e" : t->bits == 32 ? "f"
+                                     : t->bits == 64   ? "d"
+                                                       : "DF16_");
     return;
   }
   if (const MemberPtrInfo* mi = findMemberPtr(t)) {
-    u8 er = mi->elem == tchar ? 3 : 0;
-    if (subs) {
-      StrBuf key;
-      mangleType(key, t, false, false, false, 0, false, nullptr, nullptr);
-      Sym ks = key.intern();
-      i32 idx = subs->find(ks);
-      if (idx >= 0) {
-        MangleSubs::emitRef(b, (u32)idx);
-        return;
-      }
-      b.put('M');
-      if (mi->cls)
-        mangleType(b, mi->cls->ty, false, false, false, 0, false, nullptr, subs);
-      else
-        b.put('v');
-      mangleType(b, mi->elem, false, false, false, er, false, nullptr, subs);
-      subs->add(ks);
-      return;
-    }
     b.put('M');
     if (mi->cls)
-      mangleType(b, mi->cls->ty, false, false, false, 0);
+      mangleType(b, mi->cls->ty, subs);
     else
       b.put('v');
-    mangleType(b, mi->elem, false, false, false, er);
+    mangleType(b, mi->elem, subs);
     return;
   }
   if (t->kind == Type::Int) {
-    if (rank == 5)
-      b.put('w');
-    else if (rank == 4)
-      b.put(t->bits == 8 ? "Du" : t->bits == 16 ? "Ds"
-                                                : "Di");
-    else if (rank == 3)
-      b.put('c');
-    else if (rank == 1)
-      b.put(t->sign ? 'l' : 'm');
-    else if (rank == 2)
-      b.put(t->sign ? 'x' : 'y');
-    else if (t->bits == 8)
-      b.put(t->sign ? 'a' : 'h');
-    else if (t->bits == 16)
-      b.put(t->sign ? 's' : 't');
-    else if (t->bits == 32)
-      b.put(t->sign ? 'i' : 'j');
-    else
-      b.put(t->sign ? 'x' : 'y');
+    static const char* const sized[][2] = {{"h", "a"}, {"t", "s"}, {"j", "i"}, {"y", "x"}};
+    static const char* const ranked[][2] = {{"m", "l"}, {"y", "x"}, {"c", "c"}};
+    static const char* const chars[] = {"Du", "Ds", "Di"};
+    u32 size = t->bits == 8 ? 0 : t->bits == 16 ? 1
+                              : t->bits == 32   ? 2
+                                                : 3,
+        rk = t->id.rank;
+    b.put(rk == 5 ? "w" : rk == 4 ? chars[size]
+                      : rk        ? ranked[rk - 1][t->sign]
+                                  : sized[size][t->sign]);
     return;
   }
   if (t->kind == Type::Array) {
     b.put('A');
     b.putU64(t->len);
     b.put('_');
-    mangleType(b, t->elem, false, false, false, 0, false, nullptr, subs);
+    mangleType(b, t->elem, subs);
     return;
   }
   if (t->kind == Type::Struct) {
     CStruct* cs = (CStruct*)t->sd;
     if (cs->complexElem) {
       b.put('C');
-      mangleType(b, cs->complexElem, false, false, false, 0, false, nullptr, subs);
+      mangleType(b, cs->complexElem, subs);
       return;
     }
     if (const char* abbr = mangleStdClassAbbr(cs)) {
@@ -411,8 +316,8 @@ void CParser::mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrC
       if (isNestedCls)
         mangleScopeChain(key, cs->scope, nullptr, false);
       else
-        mangleType(key, t, false, false, false, 0, false, nullptr, nullptr);
-      Sym ks = key.intern();
+        mangleType(key, t, nullptr);
+      ks = key.intern();
       i32 idx = subs->find(ks);
       if (idx >= 0) {
         MangleSubs::emitRef(b, (u32)idx);
@@ -483,17 +388,6 @@ void CParser::mangleType(StrBuf& b, Type* t, bool isRef, bool isConst, bool ptrC
     }
     return;
   }
-  if (t->kind == Type::Fn) {
-    b.put("PF");
-    mangleType(b, t->elem, false, false, false, 0, false, nullptr, subs);
-    if (!t->params.n)
-      b.put('v');
-    else
-      for (Type* p : t->params)
-        mangleType(b, p, false, false, false, 0, false, nullptr, subs);
-    b.put('E');
-    return;
-  }
   b.put('v');
 }
 
@@ -532,8 +426,7 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
     b.put(oc);
   else if (cf->isConvOp || (nm.size() > 9 && nm.substr(0, 9) == "operator ")) {
     b.put("cv");
-    mangleType(b, cf->retTy, cf->retRef, cf->retConst, cf->retPtrConst, cf->retRank, cf->retRvalRef, cf->retEnumScope,
-               &subs);
+    mangleType(b, full(cf->retTy, cf->retConst, cf->retRef, cf->retRvalRef), &subs);
   } else
     mangleNamePart(b, nm);
   // Itanium C++ ABI: propagate [abi:cxx11] ("B5cxx11") from return type when not already in scope/params
@@ -579,8 +472,7 @@ Sym CParser::mangleFunc(const CxxFunc* cf, char variant) const {
     b.put('v');
   } else {
     for (const CxxParam& p : cf->params)
-      mangleType(b, p.isRef ? p.ty : p.ty->plain(), p.isRef, p.isRef && p.isConst, p.ptrConst, p.rank, p.isRvalRef,
-                 p.enumScope, &subs);
+      mangleType(b, p.isRef ? full(p.ty, p.isConst, true, p.isRvalRef) : p.ty->unqual(), &subs);
     if (cf->isVariadic)
       b.put('z');
   }
@@ -607,16 +499,9 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
   cand->retRef = d.isRef;
   cand->retRvalRef = d.isRvalRef;
   cand->retConst = d.cnst;
-  cand->retTy = d.isRef ? ft->elem->elem : ft->elem;
-  cand->retPtrConst = d.ptrConst || (sp.ptrConst && sp.ty && cand->retTy->plain() == sp.ty->plain());
-  if (sp.isAuto && !d.hasTrailingRet && cand->retTy->plain() == types.tvoid)
+  cand->retTy = types.unconst(d.isRef ? ft->elem->elem : ft->elem);
+  if (sp.isAuto && !d.hasTrailingRet)
     cand->autoRet = true;
-  if (d.retRank)
-    cand->retRank = d.retRank;
-  else if (sp.ty && (cand->retTy->plain() == sp.ty->plain() ||
-                     (cand->retTy->plain()->kind == Type::Ptr && cand->retTy->plain()->elem->plain() == sp.ty->plain())))
-    cand->retRank = sp.rank;
-  cand->retEnumScope = d.retEnumScope ? d.retEnumScope : (sp.ty && cand->retTy->plain() == sp.ty->plain() ? sp.enumScope : nullptr);
   cand->reqTok = d.reqTok;
   cand->loc = d.loc;
   for (const Param_& p : d.params) {
@@ -627,11 +512,8 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
     cp.isRef = p.isRef;
     cp.isRvalRef = p.isRvalRef;
     cp.isConst = p.isConst;
-    cp.ptrConst = p.ptrConst;
-    cp.rank = p.rank;
     cp.defStart = p.defStart;
     cp.defEnd = p.defEnd;
-    cp.enumScope = p.enumScope;
     cp.loc = p.loc;
     cand->params.push(cp);
   }
@@ -789,7 +671,7 @@ CxxFunc* CParser::cxxDeclareFunc(Declor& d, const Spec& sp, CxxScope* sc, CStruc
 }
 
 Expr* CParser::cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l) {
-  to = to->plain();
+  to = to->unqual();
   CStruct* from = (CStruct*)e->ty->plain()->sd;
   needComplete(from->ty, l);
   CxxFunc* best = cxxFindConvOp(from, to, allowExplicit);
@@ -812,8 +694,8 @@ Expr* CParser::cxxTryConvOp(Expr* e, Type* to, bool allowExplicit, const Loc& l)
   Vec<Expr*> none;
   Expr* res = cxxCallFunc(best, thisPtr, none, l);
   if (res->k == EK::Int && !from->fields.n)
-    return res->ty->plain() == to ? res : cast(res, to);
-  if (res->ty->plain() != to)
+    return cast(res, to);
+  if (res->ty->unqual() != to)
     res = cast(rv(res), to);
   return pre.n ? seq(pre, res) : res;
 }
@@ -877,7 +759,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
   fnBaseDepth = depth;
   Vec<Param> ps;
   if (cf->owner && cf->member != MK_STATIC) {
-    Type* thisTy = types.ptr(cf->owner->ty);
+    Type* thisTy = types.ptr(full(cf->isVolatileMethod ? types.volat(cf->owner->ty) : cf->owner->ty, cf->isConstMethod));
     Var* tv = newVar(strtab.intern("this"), thisTy, cf->loc);
     tv->param = true;
     tv->mut = false;
@@ -896,7 +778,7 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
     bool byPtr = cxxByHiddenPtr(cp);
     if (byPtr && !cp.isRef)
       refreshFnTy = true;
-    Type* pty = byPtr ? types.ptr(cp.ty->plain()) : cp.ty->plain();
+    Type* pty = byPtr ? types.ptr(cp.ty) : cp.ty->unqual();
     needComplete(pty, cp.loc);
     noLongDouble(pty, cp.loc);
     Var* v = newVar(cp.name, pty, cp.loc);
@@ -913,9 +795,6 @@ void CParser::cxxDefineFunc(CxxFunc* cf, bool hasInitList) {
       e->isRef = byPtr;
       e->isRvalRef = cp.isRvalRef;
       e->cnst = cp.isConst;
-      e->ptrConst = cp.ptrConst;
-      e->rank = cp.rank;
-      e->enumScope = cp.enumScope;
       if (cp.packName) {
         Ent* vp = get(names, cp.packName);
         if (!vp || vp->k != Ent::ValPack || vp->depth != depth) {
@@ -1432,7 +1311,7 @@ void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf, CxxFunc* by, CStruct
   if (by)
     for (const CxxParam& p : by->params) {
       bool ptr = cxxByHiddenPtr(p);
-      Var* v = newVar(strtab.internf("__arg_%u", statics++), ptr ? types.ptr(p.ty->plain()) : p.ty->plain(), d->loc);
+      Var* v = newVar(strtab.internf("__arg_%u", statics++), ptr ? types.ptr(p.ty->unqual()) : p.ty->unqual(), d->loc);
       v->param = true;
       q.name = v->name;
       q.var = v;
@@ -1442,10 +1321,6 @@ void CParser::cxxEmitSynthCtorBody(CStruct* d, CxxFunc* cf, CxxFunc* by, CStruct
         e = deref(e, d->loc);
       e->cXval = !p.isRef || p.isRvalRef;
       e->cConst = p.isConst;
-      e->cPtrConst = p.ptrConst;
-      e->cRank = p.rank;
-      if (p.enumScope)
-        setExprEnum(e, p.enumScope->name);
       given.push(e);
     }
   f->params = A.slice(fps);
@@ -1588,7 +1463,7 @@ CxxFunc* CParser::cxxInheritCtor(CStruct* d, CxxFunc* by) {
   ps.push(types.ptr(d->ty));
   for (const CxxParam& p : by->params) {
     cf->params.push(p);
-    ps.push(cxxByHiddenPtr(p) ? types.ptr(p.ty->plain()) : p.ty->plain());
+    ps.push(argTy(p));
   }
   Func* f = cf->fn = A.make<Func>();
   f->name = cf->mangled;
@@ -1644,7 +1519,7 @@ void CParser::cxxEmitDefaultedFn(CStruct* d, CxxFunc* cf) {
   Var* p0 = nullptr;
   Var* p1 = nullptr;
   for (const CxxParam& cp : cf->params) {
-    Type* pty = cxxByHiddenPtr(cp) ? types.ptr(cp.ty->plain()) : cp.ty->plain();
+    Type* pty = cxxByHiddenPtr(cp) ? types.ptr(cp.ty) : cp.ty->unqual();
     Var* v = newVar(cp.name ? cp.name : strtab.internf("__o%u", fps.n), pty, cp.loc);
     v->param = true;
     v->mut = false;
@@ -1796,7 +1671,7 @@ void CParser::cxxEmitCopyOrMoveMembers(CStruct* d, Var* tv, Var* other, bool isM
       continue;
     if (mb.isRef) {
       if (!isAssign) {
-        Type* pt = types.ptr(mb.ty->plain());
+        Type* pt = types.ptr(mb.ty->unqual());
         ss.push(store(field(nameOf(tv, l), pt, mb.off, l), rv(field(nameOf(other, l), pt, mb.off, l))));
       }
       continue;
@@ -1945,17 +1820,6 @@ Var* CParser::cxxLocalObj(Expr* e) const {
   return nullptr;
 }
 
-// the enumeration of the value e, if it is of one
-CxxScope* CParser::exprEnumScope(Expr* e) const {
-  Sym s = getExprEnum(e);
-  if (!s && e->k == EK::Int)
-    s = e->sym;
-  if (!s || !e->ty->plain()->isInt())
-    return nullptr;
-  Ent* t = cxxLookupTag(s);
-  return t && t->enumScope ? t->enumScope : cxxLookupScope(s);
-}
-
 Expr* CParser::cxxThrowExpr(const Loc& l) {
   cxxEnableEh();
   if (k() == T_SEMI || k() == T_RPAREN || k() == T_COMMA || k() == T_COLON || k() == T_RBRACE) {
@@ -1964,17 +1828,9 @@ Expr* CParser::cxxThrowExpr(const Loc& l) {
     return cxxCallDirectFn(rth, none, l);
   }
   Expr* e = assignment();
-  Type* et = e->ty->plain();
-  bool ptrC = e->cPtrConst;
-  u8 rk = e->cRank;
-  if (et->kind == Type::Array) {
-    ptrC = e->cConst;
+  if (e->ty->kind == Type::Array || isFnType(e->ty))
     e = rv(e);
-    et = e->ty->plain();
-  } else if (et->kind == Type::Fn) {
-    e = rv(e);
-    et = e->ty->plain();
-  }
+  Type* et = e->ty->unqual();
   Type* pvoid = types.ptr(types.tvoid);
   Func* allocFn = cxxEhFn("__cxa_allocate_exception", pvoid, {tuintptr()}, l);
   Func* throwFn = cxxEhFn("__cxa_throw", types.tvoid, {pvoid, pvoid, pvoid}, l);
@@ -1995,7 +1851,7 @@ Expr* CParser::cxxThrowExpr(const Loc& l) {
   } else {
     ss.push(store(deref(retype(nameOf(pv, l), types.ptr(et)), l), rv(e)));
   }
-  Var* zti = cxxTypeInfoGlobal(et, false, ptrC, rk, exprEnumScope(e), l);
+  Var* zti = cxxTypeInfoGlobal(et, l);
   Expr* ztiAddr = mk(EK::Addr, pvoid, l);
   ztiAddr->var = zti;
   Expr* dtorArg = mk(EK::Null, pvoid, l);
@@ -2118,10 +1974,10 @@ Stmt* CParser::cxxHandlers(const Loc& l, Stmt* tryBody, bool rethrow) {
       Declor d;
       paramDeclarator(sp.ty, sp.cnst, d, sp.isRef, sp.isRvalRef);
       expect(T_RPAREN);
-      Type* ct = d.ty->plain();
+      Type* ct = d.ty->unqual();
       if (ct->kind == Type::Array)
-        ct = types.ptr(ct->elem);
-      cc.typeInfo = cxxTypeInfoGlobal(ct, false, d.ptrConst, sp.rank, sp.enumScope, cc.loc);
+        ct = types.ptr(full(ct, d.cnst)->elem);
+      cc.typeInfo = cxxTypeInfoGlobal(ct, cc.loc);
       Var* pv = newVar(strtab.internf("__ehp_%u", statics++), types.ptr(types.tvoid), cc.loc);
       pv->mem = true;
       cc.ptrVar = pv;
@@ -2134,9 +1990,6 @@ Stmt* CParser::cxxHandlers(const Loc& l, Stmt* tryBody, bool rethrow) {
           e->var = rv_;
           e->isRef = true;
           e->cnst = d.cnst;
-          e->ptrConst = d.ptrConst;
-          e->rank = sp.rank;
-          e->enumScope = sp.enumScope;
         } else if (ct->kind == Type::Ptr) {
           // Itanium ABI: for catch (T* p), __cxa_begin_catch returns the T* value directly
           Var* lv = newVar(d.name, ct, d.loc);
@@ -2145,8 +1998,6 @@ Stmt* CParser::cxxHandlers(const Loc& l, Stmt* tryBody, bool rethrow) {
           Ent* e = bind(d.name, Ent::Var_, ct, d.loc);
           e->var = lv;
           e->cnst = d.cnst;
-          e->ptrConst = d.ptrConst;
-          e->rank = sp.rank;
         } else if (ct->kind == Type::Struct) {
           CStruct* cs = (CStruct*)ct->sd;
           Var* lv = newVar(d.name, ct, d.loc);
@@ -2170,8 +2021,6 @@ Stmt* CParser::cxxHandlers(const Loc& l, Stmt* tryBody, bool rethrow) {
           Ent* e = bind(d.name, Ent::Var_, ct, d.loc);
           e->var = lv;
           e->cnst = d.cnst;
-          e->rank = sp.rank;
-          e->enumScope = sp.enumScope;
         }
       }
     }
@@ -2204,11 +2053,9 @@ Expr* CParser::cxxTypeidExpr(const Loc& l) {
     tiTy = types.tvoid;
   Expr* tiPtr = nullptr;
   if (isType()) {
-    bool isRef = false, isConst = false, isRval = false, ptrC = false;
-    u8 rk = 0;
-    CxxScope* esc = nullptr;
-    Type* t = typeName_(&rk, &isRef, &isConst, &isRval, &ptrC, &esc);
-    Var* zti = cxxTypeInfoGlobal(t, false, ptrC, rk, esc, l);
+    bool isRef = false, isConst = false;
+    Type* t = typeName_(nullptr, &isRef, &isConst);
+    Var* zti = cxxTypeInfoGlobal(t, l);
     tiPtr = mk(EK::Addr, types.ptr(tiTy), l);
     tiPtr->var = zti;
   } else {
@@ -2238,7 +2085,7 @@ Expr* CParser::cxxTypeidExpr(const Loc& l) {
       Expr* vp = deref(retype(nameOf(pv, l), types.ptr(types.ptr(types.ptr(tiTy)))), l);
       tiPtr = seq(ss, deref(advance(vp, num((u64)(i64)-1, tintptr(), l), false, l), l));
     } else {
-      Var* zti = cxxTypeInfoGlobal(et, false, e->cPtrConst, e->cRank, exprEnumScope(e), l);
+      Var* zti = cxxTypeInfoGlobal(e->ty, l);
       tiPtr = mk(EK::Addr, types.ptr(tiTy), l);
       tiPtr->var = zti;
     }
@@ -2462,7 +2309,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         }
       }
       Declor dc;
-      dc.name = strtab.internf("operator %s", typeName(convTy->plain()));
+      dc.name = strtab.internf("operator %s", typeName(convTy->unqual()));
       dc.loc = ol;
       dc.isOp = true;
       dc.isRef = isRef;
@@ -2635,16 +2482,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         td->k = Ent::Typedef;
         td->ty = dc.ty;
         td->cnst = dc.cnst;
-        td->rank = (dc.ty == sp.ty || ((dc.ty->kind == Type::Ptr || dc.ty->kind == Type::Array) && sp.ty &&
-                                       dc.ty->elem->plain() == sp.ty->plain()))
-                       ? sp.rank
-                       : 0;
-        if (tsp.mode)
-          td->rank = modeRank(tsp);
         td->isRef = dc.isRef;
         td->isRvalRef = dc.isRvalRef;
-        td->ptrConst = dc.ptrConst || (sp.ptrConst && dc.ty == sp.ty);
-        td->enumScope = dc.ty == sp.ty ? sp.enumScope : nullptr;
         td->loc = dc.loc;
         d->scope->setEnt(dc.name, td);
       } while (accept(T_COMMA));
@@ -2711,12 +2550,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
         e->isRef = dc.isRef;
         e->isRvalRef = dc.isRvalRef;
         e->cnst = dc.cnst;
-        e->ptrConst = dc.ptrConst;
         e->var = gv;
         e->loc = dc.loc;
-        e->enumScope = sp.enumScope;
-        if (sp.enumScope)
-          e->enumName = sp.enumScope->name;
         d->scope->setEnt(dc.name, e);
         u32 initMark = cxxGlobalInits.n;
         if (accept(T_ASSIGN) || k() == T_LBRACE) {
@@ -2727,12 +2562,7 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
           if (rt) {
             e->ty = rt;
           } else if (sp.isAuto) {
-            dc.ty = raw->ty->plain();
-            if (!e->enumName) {
-              e->enumName = getExprEnum(raw);
-              if (!e->enumName && raw->k == EK::Int && raw->sym)
-                e->enumName = raw->sym;
-            }
+            dc.ty = cxxAutoType(dc.ty, raw->ty->unqual(), dc.loc);
           }
           gv->ty = dc.ty;
           if (!rt)
@@ -2786,15 +2616,8 @@ void CParser::cxxClassBody(CStruct* d, Spec& sp) {
       mb.ty = dc.ty;
       mb.isRef = dc.isRef;
       mb.isConst = dc.cnst;
-      mb.ptrConst = dc.ptrConst;
       mb.isMutable = sp.isMutable;
       mb.access = curAccess;
-      mb.rank = dc.ty == sp.ty ? sp.rank : 0;
-      mb.enumScope = (dc.ty == sp.ty ||
-                      ((dc.ty->kind == Type::Ptr || dc.ty->kind == Type::Array) &&
-                       dc.ty->elem->plain() == sp.ty->plain()))
-                         ? sp.enumScope
-                         : nullptr;
       if (accept(T_COLON)) {
         i64 w = constInt("a bit-field's width");
         mb.isBit = true;
@@ -3175,7 +2998,7 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
         if (pt->kind == Type::Struct && isInitList((CStruct*)pt->sd)) {
           CStruct* il = (CStruct*)pt->sd;
           CxxParam ep;
-          ep.ty = il->tmplArgs[0].ty->plain();
+          ep.ty = il->tmplArgs[0].ty->unqual();
           bool allConv = true;
           for (Expr* a : args)
             allConv &= (a->k == EK::Block && !a->st && a->ty->kind == Type::Void) || cxxRankArg(a, isLval(a), (bool)a->cConst, ep) >= 0;
@@ -3311,7 +3134,7 @@ void CParser::cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u3
   if (a && !braces && t->kind == Type::Array && a->ty->plain()->kind != Type::Array) {
     u64 k = 0;
     for (; k < t->len && i < args.n; k++)
-      cxxElement(index(p, num(k, tuintptr(), l), l), t->elem->plain(), false, args, i, l, out);
+      cxxElement(index(p, num(k, tuintptr(), l), l), t->elem->unqual(), false, args, i, l, out);
     if (k < t->len) {
       Type* rest = types.array(t->elem, t->len - k);
       p = deref(retype(addrOf(index(p, num(k, tuintptr(), l), l), types.ptr(t->elem)), types.ptr(rest)), l);
@@ -3353,9 +3176,9 @@ void CParser::cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u3
     Expr* lit = mk(EK::ArrayLit, t, l);
     Vec<Expr*> cs;
     for (char c : s)
-      cs.push(num((u8)c, t->elem->plain(), l));
+      cs.push(num((u8)c, t->elem->unqual(), l));
     if (s.size() < t->len)
-      cs.push(num(0, t->elem->plain(), l));
+      cs.push(num(0, t->elem->unqual(), l));
     lit->args = A.slice(cs);
     cxxInitAs(p, lit, l, out);
   } else {
@@ -3451,9 +3274,7 @@ CStruct* CParser::cxxListClass(const Vec<Expr*>& args, const Loc& l) {
   Vec<CxxTmplArg> targs;
   CxxTmplArg a;
   a.isType = true;
-  a.ty = e->ty->plain();
-  a.rank = e->cRank;
-  a.ptrConst = e->cPtrConst;
+  a.ty = e->ty->unqual();
   targs.push(a);
   return instantiateClassTmpl(t->ctmpl, targs, l);
 }
@@ -3496,7 +3317,7 @@ Var* CParser::cxxListArray(Type* ety, const Vec<Expr*>& args, const Loc& l, Vec<
 // to the end of the full expression
 Expr* CParser::cxxListExpr(CStruct* il, const Vec<Expr*>& args, const Loc& l, Vec<Stmt*>* keep) {
   needComplete(il->ty, l);
-  Type *ety = il->tmplArgs[0].ty->plain(), *pty = types.ptr(ety);
+  Type *ety = il->tmplArgs[0].ty->unqual(), *pty = types.ptr(ety);
   Vec<Stmt*> ss;
   Expr* first = mk(EK::Null, pty, l);
   if (args.n) {
@@ -3929,17 +3750,11 @@ void CParser::mangleTmplArgOne(StrBuf& b, const CxxTmplArg& a, MangleSubs* subs)
       mangleNamePart(b, S(tn));
       return;
     }
-    u8 rk = a.rank;
-    if (!rk && a.ty->plain()->kind == Type::Int && a.ty->plain()->bits == 64 && types.ptrBytes == 8 && !T.pe)
-      rk = 1;
-    mangleType(b, a.ty, a.isRef, a.cnst, a.ptrConst, rk, a.isRvalRef, a.enumScope, subs);
+    mangleType(b, full(a.ty, a.cnst, a.isRef, a.isRvalRef), subs);
   } else {
     b.put('L');
     Type* vt = a.valTy ? a.valTy : types.ti32;
-    u8 rk = a.rank;
-    if (!rk && vt->plain()->kind == Type::Int && vt->plain()->bits == 64 && types.ptrBytes == 8 && !T.pe)
-      rk = 1;
-    mangleType(b, vt, false, false, false, rk, false, a.enumScope);
+    mangleType(b, vt->unqual(), subs);
     if (a.val < 0)
       b.put('n').putU64((u64)(-a.val));
     else
@@ -3951,10 +3766,9 @@ void CParser::mangleTmplArgOne(StrBuf& b, const CxxTmplArg& a, MangleSubs* subs)
 Expr* CParser::cxxTryBinaryOp(u16 op, Expr* a, Expr* b, const Loc& l) {
   if (!cxx)
     return nullptr;
-  Type *ta = a->ty->plain(), *tb = b->ty->plain();
+  Type *ta = a->ty->unqual(), *tb = b->ty->unqual();
   bool isEnumOnly = ta->kind != Type::Struct && tb->kind != Type::Struct;
-  if (isEnumOnly && !getExprEnum(a) && !getExprEnum(b) && !(a->k == EK::Int && a->sym) &&
-      !(b->k == EK::Int && b->sym))
+  if (isEnumOnly && !ta->ed && !tb->ed)
     return nullptr;
   const char* opName = tokToOpName(op);
   if (!opName)
@@ -3993,7 +3807,7 @@ Expr* CParser::cxxTryBinaryOp(u16 op, Expr* a, Expr* b, const Loc& l) {
     for (CxxFunc* cf : fcands) {
       bool hasEnumParam = false;
       for (const CxxParam& p : cf->params)
-        if (p.enumScope)
+        if (p.ty->ed)
           hasEnumParam = true;
       if (hasEnumParam)
         ecands.push(cf);
@@ -4065,11 +3879,12 @@ Expr* CParser::cxxTryUnaryOp(const char* opName, Expr* a, bool postIncDec, const
   if (!cxx)
     return nullptr;
   Type* ta = a->ty->plain();
-  if (ta->kind != Type::Struct)
+  if (ta->kind != Type::Struct && !a->ty->ed)
     return nullptr;
   Sym opSym = strtab.intern(opName);
   Vec<CxxFunc*> mcands;
-  cxxCollectMethods((CStruct*)ta->sd, opSym, mcands);
+  if (ta->kind == Type::Struct)
+    cxxCollectMethods((CStruct*)ta->sd, opSym, mcands);
   if (mcands.n) {
     Vec<Expr*> margs;
     Vec<bool> lv, cs;
@@ -4086,7 +3901,7 @@ Expr* CParser::cxxTryUnaryOp(const char* opName, Expr* a, bool postIncDec, const
     }
   }
   Vec<CxxFunc*> fcands;
-  cxxCollectFreeOps(opSym, ta, nullptr, fcands);
+  cxxCollectFreeOps(opSym, a->ty->unqual(), nullptr, fcands);
   if (fcands.n) {
     Vec<Expr*> fargs;
     fargs.push(a);
@@ -4133,7 +3948,7 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
     Ent* te = esc ? cxxLookupInScope(esc, enm, true) : cxxLookupTag(enm);
     if (!te)
       te = esc ? cxxLookupInScope(esc, enm, false) : cxxLookupName(enm);
-    CxxScope* enumSc = te ? te->enumScope : nullptr;
+    CxxScope* enumSc = te && te->ty ? enumScopeOf(te->ty) : nullptr;
     if (!enumSc)
       cError(l, "'%s' is not an enum", S(enm));
     CxxScope* dst = curClass ? curClass->scope : curNs;
@@ -4157,10 +3972,8 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
     Sym alias = toks[at++].s;
     attributes();
     expect(T_ASSIGN);
-    u8 rk = 0;
-    bool isRef = false, isCnst = false, isRvalRef = false, ptrCnst = false;
-    CxxScope* esc = nullptr;
-    Type* ty = typeName_(&rk, &isRef, &isCnst, &isRvalRef, &ptrCnst, &esc, true);
+    bool isRef = false, isCnst = false, isRvalRef = false;
+    Type* ty = typeName_(nullptr, &isRef, &isCnst, &isRvalRef);
     expect(T_SEMI);
     Ent* td = nullptr;
     if (curClass) {
@@ -4168,11 +3981,8 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
       td->k = Ent::Typedef;
       td->ty = ty;
       td->cnst = isCnst;
-      td->ptrConst = ptrCnst;
       td->isRef = isRef;
       td->isRvalRef = isRvalRef;
-      td->rank = rk;
-      td->enumScope = esc;
       td->depth = depth;
       td->loc = l;
       curClass->scope->setEnt(alias, td);
@@ -4181,22 +3991,16 @@ void CParser::cxxUsing(Vec<Stmt*>* out) {
       td->k = Ent::Typedef;
       td->ty = ty;
       td->cnst = isCnst;
-      td->ptrConst = ptrCnst;
       td->isRef = isRef;
       td->isRvalRef = isRvalRef;
-      td->rank = rk;
-      td->enumScope = esc;
       td->depth = depth;
       td->loc = l;
       curNs->setEnt(alias, td);
     } else {
       td = bind(alias, Ent::Typedef, ty, l);
       td->cnst = isCnst;
-      td->ptrConst = ptrCnst;
       td->isRef = isRef;
       td->isRvalRef = isRvalRef;
-      td->rank = rk;
-      td->enumScope = esc;
       if (!out)
         cxxRecordScope(alias, td, false);
     }

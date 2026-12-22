@@ -40,7 +40,25 @@ struct Type {
   u32 al = 0;             // an alignment that is not its layout's (C aligned, packed members)
   Type* base = nullptr;
   Type *quals = nullptr, *nextQual = nullptr;  // of an unqualified type: its qualified ones
+  // C++ types are more than their representation: const (below the top level),
+  // the integer types of one width, enums, references, qualified functions, at
+  // any depth. rep is the code generator's type then, base that without cv
+  struct Ident {
+    bool cnst = false, vol = false;  // vol: of void only
+    u8 rank = 0;                     // as Expr::cRank, 6: nullptr_t
+    u8 ref = 0;                      // Ptr: 1 a reference, 2 an rvalue reference
+    u8 quals = 0;                    // Fn: FQ_*
+    bool operator==(const Ident& o) const {
+      return cnst == o.cnst && vol == o.vol && rank == o.rank && ref == o.ref && quals == o.quals;
+    }
+  } id;
+  Type *rep = nullptr, *unq = nullptr;  // unq: without cv
+  Type *kins = nullptr, *nextKin = nullptr;
+  Type* fnOf = nullptr;  // Fn: from C and C++, the function itself (Void with elem)
   Type* plain() { return base ? base : this; }
+  Type* unqual() { return unq ? unq : this; }
+  Type* code() { return rep ? rep : this; }
+  bool isConst() const { return kind == Array ? elem->isConst() : id.cnst; }
   bool anyVol() const;  // volatile, or holds volatile elements or fields
   u64 size() const;
   u32 align() const;
@@ -50,6 +68,13 @@ struct Type {
   bool isFloat() const { return kind == Float; }
   bool isNum() const { return kind == Int || kind == Float; }
 };
+
+// the qualifiers of a C++ function type
+enum : u8 { FQ_CONST = 1,
+            FQ_VOLATILE = 2,
+            FQ_LREF = 4,
+            FQ_RREF = 8,
+            FQ_NOEXCEPT = 16 };
 
 struct Types {
   Arena A;
@@ -68,6 +93,11 @@ struct Types {
   Type* aliasing(Type* t);                  // C's may_alias
   Type* aligned(Type* t, u32 al);
   Type* fn(Type* ret, const Vec<Type*>& params, bool variadic = false);  // interned, equal ones are one
+  Type* like(Type* t);
+  Type* kin(Type* t, const Type::Ident& id, EnumDecl* ed = nullptr);  // C++: t told apart by id (and ed), interned
+  Type* constOf(Type* t);
+  Type* unconst(Type* t);
+  Type* ref(Type* t, bool rval);
   // the results of a function with several: a hidden struct of them, interned
   Type* multi(const Vec<Type*>& results);
   Vec<Type*> multis;
@@ -190,11 +220,10 @@ struct Expr {
   u8 cRank : 3;        // C integer rank (1: long, 2: long long, 3: plain char, 4: char8/16/32_t, 5: wchar_t)
   bool cConst : 1;     // C++ const-qualified lvalue
   bool cXval : 1;      // C++ xvalue (rvalue reference result)
-  bool cPtrConst : 1;  // C++ pointer-to-const (const T*)
   bool exact : 1;      // Binary T_SLASH: no remainder (a pointer difference)
   bool noOvf : 1;      // Binary T_SLASH, T_PERCENT: never INT_MIN / -1; clz, ctz: never of 0; + - *: no overflow (undefined in C)
   u8 expect : 2;       // a condition expected to be 1 true, 2 false (__builtin_expect)
-  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), cPtrConst(false), exact(false), noOvf(false), expect(0) {}
+  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), exact(false), noOvf(false), expect(0) {}
   Loc loc;
   Sym sym = 0;  // C extended Float: the x87 sign and exponent word
   Type* ty = nullptr;
@@ -477,7 +506,6 @@ struct Func {
   bool variant = false;   // the declaration of one with '...' for the calls of one signature
   bool isConst = false, isPure = false;
   u8 retRank = 0;             // C: of the result, as Expr::cRank
-  bool retPtrConst = false;   // C: it points to const
   bool returnsTwice = false;  // setjmp and the like
   Sym section = 0;            // custom ELF section name, 0 = default
   bool pub = false;           // exported, visible in every file

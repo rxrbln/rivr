@@ -71,40 +71,107 @@ Type* Types::ptr(Type* e) {
     Type* t = A.make<Type>();
     t->kind = Type::Ptr;
     t->elem = e;
+    if (e->rep)
+      t->base = t->rep = ptr(e->rep);
     e->ptrTo = t;
   }
   return e->ptrTo;
 }
 
-RIVR_NOINLINE Type* Types::qual(Type* t, bool vol, bool atom, bool any, u32 al) {
-  t = t->plain();
-  if (al == t->align())
-    al = 0;
-  any |= t->any;
-  if (!(vol || any != t->any || al) || t->isErr() || t->kind == Type::Void)
-    return t;
-  for (Type* q = t->quals; q; q = q->nextQual)
-    if (q->vol == vol && q->atom == atom && q->any == any && q->al == al)
-      return q;
+Type* Types::like(Type* t) {
   Type* q = A.make<Type>();
   q->kind = t->kind;
   q->bits = t->bits;
   q->sign = t->sign;
   q->word = t->word;
+  q->variadic = t->variadic;
   q->elem = t->elem;
   q->len = t->len;
   q->sd = t->sd;
   q->ed = t->ed;
   for (Type* p : t->params)
     q->params.push(p);
-  q->vol = vol;
-  q->atom = atom;
-  q->any = any;
-  q->al = al;
-  q->base = t;
-  q->nextQual = t->quals;
-  t->quals = q;
+  q->vol = t->vol;
+  q->atom = t->atom;
+  q->any = t->any;
+  q->al = t->al;
+  q->id = t->id;
+  q->base = t->plain();
   return q;
+}
+
+RIVR_NOINLINE Type* Types::qual(Type* t, bool vol, bool atom, bool any, u32 al) {
+  const bool cnst = t->id.cnst;
+  t = t->unqual();
+  if (al == t->align())
+    al = 0;
+  any |= t->any;
+  Type* q = t;
+  if ((vol || any != t->any || al) && !t->isErr() && t->kind != Type::Void) {
+    for (q = t->quals; q; q = q->nextQual)
+      if (q->vol == vol && q->atom == atom && q->any == any && q->al == al)
+        break;
+    if (!q) {
+      q = like(t);
+      q->vol = vol;
+      q->atom = atom;
+      q->any = any;
+      q->al = al;
+      q->unq = t;
+      if (t->rep)
+        q->rep = qual(t->rep, vol, atom, any, al);
+      q->nextQual = t->quals;
+      t->quals = q;
+    }
+  }
+  return cnst ? constOf(q) : q;
+}
+
+Type* Types::kin(Type* t, const Type::Ident& id, EnumDecl* ed) {
+  for (Type* k = t->kins; k; k = k->nextKin)
+    if (k->id == id && k->ed == ed)
+      return k;
+  Type* q = like(t);
+  q->id = id;
+  q->ed = ed;
+  q->rep = t->code();
+  q->nextKin = t->kins;
+  return t->kins = q;
+}
+
+// a const array is an array of const elements, functions and references are not const
+Type* Types::constOf(Type* t) {
+  if (t->kind == Type::Array)
+    return array(constOf(t->elem), t->len);
+  if (t->id.cnst || t->id.ref || t->isErr() || (t->kind == Type::Void && t->elem))
+    return t;
+  Type::Ident id = t->id;
+  id.cnst = true;
+  Type* q = kin(t, id, t->ed);
+  q->unq = t->unqual();
+  return q;
+}
+
+Type* Types::unconst(Type* t) {
+  if (!t->isConst())
+    return t;
+  if (t->kind == Type::Array)
+    return array(unconst(t->elem), t->len);
+  Type* u = t->unqual();
+  if (t->id.vol) {
+    Type::Ident id = u->id;
+    id.vol = true;
+    Type* q = kin(u, id, u->ed);
+    q->unq = u;
+    return q;
+  }
+  return qual(u, t->vol, t->atom, t->any, t->al);
+}
+
+Type* Types::ref(Type* t, bool rval) {
+  Type::Ident id;
+  id.ref = rval ? 2 : 1;
+  return kin(ptr(t), id);
 }
 
 // a volatile array is an array of volatile elements
@@ -156,8 +223,17 @@ Type* Types::fn(Type* ret, const Vec<Type*>& ps, bool variadic) {
   t->kind = Type::Fn;
   t->elem = ret;
   t->variadic = variadic;
-  for (Type* p : ps)
+  bool reps = ret->rep;
+  for (Type* p : ps) {
     t->params.push(p);
+    reps |= p->rep != nullptr;
+  }
+  if (reps) {
+    Vec<Type*> rs;
+    for (Type* p : ps)
+      rs.push(p->code());
+    t->base = t->rep = fn(ret->code(), rs, variadic);
+  }
   t->nextFn = first;
   first = t;
   return t;
@@ -216,13 +292,30 @@ Type* Types::array(Type* e, u64 n) {
   t->kind = Type::Array;
   t->elem = e;
   t->len = n;
+  if (e->rep)
+    t->base = t->rep = array(e->rep, n);
   e->arrays.push(t);
   return t;
 }
 
 RIVR_NOINLINE static void typeStr(Type* t, StrBuf& s) {
-  if (t->vol)
+  static const char* const ranks[] = {"long", "long long", "char", "char", "wchar_t", "nullptr_t"};
+  if (t->id.cnst)
+    s.put("const ");
+  if (t->vol || t->id.vol)
     s.put("volatile ");
+  if (t->id.ref) {
+    s.put(t->id.ref == 1 ? "&" : "&&");
+    return typeStr(t->elem, s);
+  }
+  if (t->id.rank && !t->ed) {
+    if (t->id.rank < 3 && !t->sign)
+      s.put("unsigned ");
+    s.put(ranks[t->id.rank - 1]);
+    if (t->id.rank == 4)
+      s.putU64(t->bits).put("_t");
+    return;
+  }
   switch (t->kind) {
   case Type::Void: s.put("void"); break;
   case Type::Error: s.put("<error>"); break;
