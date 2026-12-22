@@ -6,7 +6,7 @@ import std;
 import std.deflate;
 import std.string;
 
-pub fn u32 rv_crc32(*u8 p, isize n) return crc32(p, n);
+pub fn u32 rv_crc32(*u8 p, isize n) return crc32_update(0, p, n);
 
 pub fn isize rv_deflate(*u8 src, isize src_len, *u8 dst, isize dst_cap) {
     String out;

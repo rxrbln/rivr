@@ -67,7 +67,7 @@ fn show() {
     [SHA256_SIZE]u8 sum;
     isize m = SHA256_SIZE;
     if kind == 0 {
-        u32 c = crc32(text, n as isize);
+        u32 c = crc32_update(0, text, n as isize);
         m = sizeof(c) as isize;
         for (isize k = 0; k < m; k += 1)
             sum[k] = (c >> (8 * (m - 1 - k)) as u32) as u8;
