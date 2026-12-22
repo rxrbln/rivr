@@ -4782,6 +4782,7 @@ void Opt::hoistCommon() {
   Vec<u8>& late = scrByte;
   Vec<HEnt>& ents = scrHEnts;
   Vec<i32>& heads = scrI32;
+  bool haveDom = false;
   for (Block* B : f->blocks) {
     Inst* t = B->term();
     if (!t || t->op != Op::CondBr)
@@ -4789,6 +4790,20 @@ void Opt::hoistCommon() {
     Block *s0 = t->tgt[0], *s1 = t->tgt[1];
     if (s0 == s1 || s0 == B || s1 == B || s0->preds.n != 1 || s1->preds.n != 1)
       continue;
+    // not from a loop's body and what follows it into its test: the next
+    // step's value would live through the body
+    if (!M.size && B->preds.n > 1) {
+      if (!haveDom)
+        dominators();
+      haveDom = true;
+      bool in0 = false, in1 = false;
+      for (Block* p : B->preds) {
+        in0 |= dominates(s0, p);
+        in1 |= dominates(s1, p);
+      }
+      if (in0 != in1)
+        continue;
+    }
     late.resize(f->nextId);
     u32 n = 16;
     while (n < 2 * s1->insts.n)
