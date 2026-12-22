@@ -100,3 +100,34 @@ int useMember(Diamond* d, int (Diamond::*f)(), int (Right::*g)(), char Diamond::
 int (Diamond::*memberOf(int i))();
 Diamond copyOf(const Diamond& d);
 void sizes(int* out);
+
+// trivially copyable classes with bases, passed in registers by their eightbytes
+struct Num {
+  Num(double x) : d(x) {}
+  double d;
+  float f = 2;
+};
+struct Tail {
+  Tail(int x) : n(x) {}
+  int n;
+  char c = 3;
+};
+struct FloatInt : Num, Tail {
+  FloatInt() : Num(1.5), Tail(4) {}
+};
+struct Packed : Tail {
+  Packed(int x) : Tail(x) {}
+  char p = 6;
+  float g = 7;
+};
+struct NoData : Empty, Num {
+  NoData(double x) : Num(x) {}
+};
+struct Pair2 : Empty {
+  Empty e;
+  float a = 8, b = 9;
+};
+double byValue(int k, FloatInt a, Packed b, NoData c, Pair2 d, int z);
+Packed makePacked(int x);
+Pair2 makePair2(float x);
+NoData makeNoData(double x);

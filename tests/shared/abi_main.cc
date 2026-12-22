@@ -78,4 +78,9 @@ int main() {
   printf("\n%d %d %d\n", pairs(i, c, &both, i), boxes(a, b, {5}, {{6}}, &pt, in), nested(&x, &y));
   printf("%d\n", sum(3, 4));
   inherit();
+  Packed p = makePacked(21);
+  Pair2 q = makePair2(22);
+  NoData n = makeNoData(23);
+  printf("%d %d %d %d %d %d %d\n", p.n, p.c, p.p, (int)p.g, (int)q.a, (int)q.b, (int)(n.d + n.f));
+  printf("%.1f\n", byValue(1, FloatInt(), p, n, q, 5));
 }

@@ -45,3 +45,17 @@ void sizes(int* out) {
   static Tight t;
   *out++ = (char*)&d.d - (char*)&d, *out++ = (char*)&d.n - (char*)&d, *out++ = (char*)&d.k - (char*)&d, *out++ = (char*)&t.t - (char*)&t;
 }
+double byValue(int k, FloatInt a, Packed b, NoData c, Pair2 d, int z) {
+  return k + a.d + a.f * 10 + a.n * 100 + a.c + b.n * 1000 + b.c + b.p * 10 + b.g * 1e4 + c.d * 1e5 + c.f + d.a * 1e6 + d.b * 1e7 + z;
+}
+Packed makePacked(int x) {
+  Packed p(x);
+  p.p = 11;
+  return p;
+}
+Pair2 makePair2(float x) {
+  Pair2 p;
+  p.b = x;
+  return p;
+}
+NoData makeNoData(double x) { return NoData(x); }
