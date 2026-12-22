@@ -421,7 +421,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   cfaEntry = 8;
   elfMachine = 62;  // EM_X86_64
   // FT_ANDN: two-operand code gains nothing from the form without it
-  features = FT_PREFETCH_OP | FT_ATOMIC | FT_ATOMIC_NARROW | FT_ANDN | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CLZNZ | FT_CTZ | FT_COUNT32 | FT_UADDSAT | FT_ABS | FT_MULHS | FT_REP_MEM;
+  features = FT_PREFETCH_OP | FT_ATOMIC | FT_ATOMIC_NARROW | FT_ANDN | FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CLZNZ | FT_CTZ | FT_COUNT32 | FT_UADDSAT | FT_ABS | FT_MULHS | FT_REP_MEM | FT_CARRY;
   // SSE2, baseline x86-64: no byte shifts, no 64-bit multiplication, less
   // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
   vec.bytes = 16;

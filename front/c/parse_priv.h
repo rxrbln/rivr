@@ -2577,6 +2577,7 @@ struct CParser {
     expect(T_RPAREN);
     Expr* e = mk(EK::Call, t, l);
     e->builtin = b.bi;
+    e->noOvf = b.bi == BI_CLZ || b.bi == BI_CTZ;
     e->args = A.slice(av);
     return b.same ? e : cast(e, types.ti32);
   }

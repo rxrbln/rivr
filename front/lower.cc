@@ -830,7 +830,7 @@ struct Lower {
       i64 r;
       if (isC(a) && foldUnary(op, ty, ty, a->imm, t->bits, false, M.wordBits, r))
         return icnst(r, ty);
-      return vnEmit(op, a, nullptr, ty, t->bits);
+      return vnEmit(op, a, nullptr, ty, t->bits, 0, e->noOvf);
     }
     case BI_BSWAP:
     case BI_BITREV: {

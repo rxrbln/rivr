@@ -1574,6 +1574,12 @@ struct Sel : ISel {
           (i->op == ::Op::CondBr || (i->args[1] != a && i->args[2] != a)))
         folded[a->id] = F_AND;
     }
+    // the top bit's number clz(x) ^ (n - 1), x not 0: bsr alone
+    for (Inst* i : b->insts) {
+      Inst* a = i->dead || i->op != ::Op::Xor || (T->ext & EXT_LZCNT) ? nullptr : i->args[0];
+      if (a && a->op == ::Op::Clz && a->sign && isC(i->args[1]) && i->args[1]->imm == a->imm - 1 && a->bb == b && !folded[a->id] && oneRealUse(a, i))
+        folded[a->id] = F_PART;
+    }
     // funnel shift right (lo >> k) | (hi << (W - k)): fold single-use shifts into shrd
     for (Inst* i : b->insts) {
       Inst *hi, *lo;
@@ -4399,6 +4405,8 @@ struct Sel : ISel {
         put2(XOR, d, rg);
       } else if (const Bit* r = bitAt(i))
         bitOp(i, *r);
+      else if (a->op == ::Op::Clz && folded[a->id] == F_PART)
+        putRR(BSR, v(i), reg(a->args[0])).aux = a->imm == 32;
       else if (!aluMem(XORM, i, a, b, true))
         alu(XOR, XORI, i, a, b, true);
       break;

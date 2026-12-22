@@ -3101,6 +3101,11 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
           u32 c = maxChunk;
           while (c > n - off)
             c >>= 1;
+          // the rest in one piece that overlaps the one before
+          if (mis && c < maxChunk && c < n - off && 2 * c <= n) {
+            c *= 2;
+            off = n - c;
+          }
           Inst* ld = insertAt(b, at++, Op::Load, IT_W, i->loc, ptrAt(src, off));
           ld->size = (u8)c;
           ld->aux = 1;

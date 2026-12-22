@@ -463,7 +463,7 @@ RIVR_NOINLINE static Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValB
     break;
   case Op::Clz:
   case Op::Ctz:
-  case Op::Popcnt: u = bitsOf((u64)x->imm); break;
+  case Op::Popcnt: u = bitsOf((u64)x->imm - x->sign); break;
   case Op::ZBytes: u = W / 8; break;
   case Op::Crc32: u = 32; break;
   case Op::UMin: {
@@ -2052,6 +2052,11 @@ bool Opt::simplifyInst(Inst* i) {
           if ((c & (c + 1)) == 0 && (bounds(b).uMask() & ~c) == 0)
             return mutate2(i, Op::Xor, b, a);
         }
+        // c - clz(x) of an x not 0 -> the top bit's number (clz(x) ^ (n - 1)) plus c - (n - 1)
+        if (isC(a) && b->op == Op::Clz && b->sign && isPow2((u64)b->imm) && irRealUsers(b, 2) == 1) {
+          Inst* n = insertAt(i->bb, indexOf(i->bb, i), Op::Xor, IT_W, i->loc, b, entryConst(f, i, b->imm - 1, IT_W));
+          return mutate2K(i, Op::Add, n, canonW((i64)((u64)a->imm - (u64)b->imm + 1), W));
+        }
         // (x + y) - y -> x, (y + x) - y -> x
         if (a->op == Op::Add && a->ty == IT_W) {
           if (a->args[1] == b) {
@@ -2088,11 +2093,25 @@ bool Opt::simplifyInst(Inst* i) {
       // strength reduction of a multiplication by a power of two
       if (isC(b) && b->imm > 1 && isPow2((u64)b->imm))
         return mutate2K(i, Op::Shl, a, log2u((u64)b->imm));
+      // (x << c) * k -> x * (k << c), unless the constant gets long
+      if (i->ty == IT_W && isC(b) && a->op == Op::Shl && isC(a->args[1]) && (u64)a->args[1]->imm < W && irRealUsers(a, 2) == 1) {
+        i64 k = canonW((i64)((u64)b->imm << a->args[1]->imm), W);
+        if (k == (i32)k || b->imm != (i32)b->imm)
+          return mutate2K(i, Op::Mul, a->args[0], k);
+      }
       break;
     case Op::And:
       // An outer mask discards all the bits set by the inner OR.
       if (i->ty == IT_W && isC(b) && a->op == Op::Or && isC(a->args[1]) && !(a->args[1]->imm & b->imm))
         return mutate2(i, Op::And, a->args[0], b);
+      // ((x & m1) | k) & m2 -> (x & (m1 & m2)) | (k & m2)
+      if (i->ty == IT_W && isC(b) && a->op == Op::Or && isC(a->args[1]) && irRealUsers(a, 2) == 1 &&
+          a->args[0]->op == Op::And && isC(a->args[0]->args[1])) {
+        Inst* y = a->args[0];
+        Inst* m = entryConst(f, i, y->args[1]->imm & b->imm, IT_W);
+        Inst* x = insertAt(i->bb, indexOf(i->bb, i), Op::And, IT_W, i->loc, y->args[0], m);
+        return mutate2K(i, Op::Or, x, a->args[1]->imm & b->imm);
+      }
       // (-x) & 2^k -> x << k (or x when k == 0) for 1-bit x
       if (i->ty == IT_W && isC(b) && a->op == Op::Neg && a->ty == IT_W && bounds(a->args[0]).isBool()) {
         u64 u = (u64)b->imm & wmask;
@@ -2175,6 +2194,9 @@ bool Opt::simplifyInst(Inst* i) {
         Inst* x = a->args[0];
         if (n && (knownZeroBits(x, W) & lowMask(n)) == lowMask(n))
           return mutate2K(i, Op::Shl, x, m - n);
+        // (a mask every target has as an immediate)
+        if (n == m && n && n < 12)
+          return mutate2K(i, Op::And, x, (i64)~lowMask(n));
         Inst* u = irSoleUser(i);
         if (n && n < 32 && u && u->op == Op::Add && (M.shAdd >> (m - n) & 1) && !(M.shAdd >> m & 1)) {
           Inst* k = entryConst(f, i, (i64)~lowMask(n), IT_W);

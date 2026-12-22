@@ -12,6 +12,27 @@
 #include <time.h>
 #include <unistd.h>
 
+/* copies of N bytes, also overlapping: the bytes around them stay */
+#define COPY(N) \
+  memset(to, 0, sizeof to); \
+  memcpy(to + 1, from + 3, N); \
+  for (int i = 0; i < 64; i++) \
+    bad += to[i] != (i >= 1 && i <= N ? from[i + 2] : 0); \
+  for (int i = 0; i < 64; i++) \
+    to[i] = from[i]; \
+  memmove(to + 2, to, N); \
+  for (int i = 0; i < 64; i++) \
+    bad += to[i] != from[i >= 2 && i < N + 2 ? i - 2 : i];
+static int copies(void) {
+  static unsigned char from[64], to[64];
+  int bad = 0;
+  for (int i = 0; i < 64; i++)
+    from[i] = (unsigned char)(i * 37 + 11);
+  COPY(1) COPY(2) COPY(3) COPY(5) COPY(6) COPY(7) COPY(9) COPY(11) COPY(13) COPY(14) COPY(15) COPY(17)
+  COPY(21) COPY(23) COPY(27) COPY(29) COPY(31) COPY(33) COPY(47) COPY(61)
+  return bad;
+}
+
 extern char** environ;
 static int compares;
 
@@ -156,6 +177,7 @@ int main(int argc, char** argv) {
            (int)(strchr(s, '\0') - s), strchr(s, 'z') == NULL,
            (strcmp("abc", "abd") < 0) + (strcmp("abd", "abc") > 0) * 2 + (strcmp("abc", "abc") == 0) * 4);
   }
+  printf("copies %d\n", copies());
   fputs("done\n", stdout);
   return fflush(stdout) ? EXIT_FAILURE : 0;
 }
