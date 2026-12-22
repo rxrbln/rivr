@@ -88,13 +88,13 @@ pub const i64 NR_PPOLL = 25;
 pub const i64 NR_SPAWN = 26;
 pub const i64 NR_EXECVE = 27;
 pub const i64 NR_WAIT4 = 28;
+pub const i64 NR_READLINKAT = 29;
 // not on Windows, or not yet: -ENOSYS
 pub const i64 NR_FCHMODAT = 104;
 pub const i64 NR_FCHOWNAT = 105;
 pub const i64 NR_IOCTL = 106;
 pub const i64 NR_LINKAT = 107;
 pub const i64 NR_MKNODAT = 108;
-pub const i64 NR_READLINKAT = 109;
 pub const i64 NR_STATFS = 110;
 pub const i64 NR_SYMLINKAT = 111;
 pub const i64 NR_TRUNCATE = 112;
@@ -1024,6 +1024,23 @@ fn isize getcwd_op(isize a, isize b) {
     if (n == 0) -ERANGE else n
 }
 
+// readlink of the program's own file, there are no links; n when it does not fit
+fn isize program(isize path, *u8 out, isize n) {
+    if (!same(path as usize as *u8, "/proc/self/exe"))
+        return -EINVAL;
+    [PATH_UNITS]u16 w;
+    isize len = (syscall("kernel32.dll!GetModuleFileNameW", 0, &w[0], PATH_UNITS) as u32) as isize;
+    if (len != 0)
+        len = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &w[0], len, out, n, 0,
+            0) as u32) as isize;
+    if (len == 0)
+        return if ((syscall("kernel32.dll!GetLastError") as u32) == 122) n else fail();
+    for (isize i = 0; i < len; i += 1)
+        if (out[i] == '\\')
+            out[i] = '/';
+    len
+}
+
 fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     // no negative descriptors: those are the pseudo handles of the process
     // and the thread
@@ -1099,6 +1116,8 @@ fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
         return rename_op(a, b, c, d);
     if (nr == NR_GETCWD as isize)
         return getcwd_op(a, b);
+    if (nr == NR_READLINKAT as isize)
+        return program(b, c as usize as *u8, d);
     if (nr == NR_STATX as isize)
         return if (a == AT_FDCWD as isize) stat(b, c, e as usize as *u8) else -(ENOSYS as isize);
     if (nr == NR_GETDENTS64 as isize)

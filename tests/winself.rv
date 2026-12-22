@@ -1,0 +1,22 @@
+// only: x86-64-windows i386-windows
+// readlink of /proc/self/exe on Windows: the program's own file, with slashes
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+import std.fs;
+
+fn isize main() {
+    [1024]u8 path;
+    i64 n = readlink("/proc/self/exe", &path[0], countof(path) - 1), slash = 0, back = 0;
+    if (n > 0)
+        path[n] = 0;
+    for (i64 i = 0; i < n; i += 1) {
+        slash += (path[i] == '/') as i64;
+        back += (path[i] == '\\') as i64;
+    }
+    [2]u8 head;
+    i64 fd = open(&path[0], O_RDONLY, 0);
+    read(fd, &head[0], 2);
+    printf("slashes=%d back=%d head=%c%c short=%d other=%d\n", (slash > 0) as i64, back, head[0],
+        head[1], readlink("/proc/self/exe", &path[0], 3), readlink("nothing", &path[0], 3));
+    0
+}
